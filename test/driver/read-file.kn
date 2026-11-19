@@ -1,0 +1,4 @@
+// 读入自己。词法分析器接上之后，这个测试要改成检查 token 输出。
+// RUN: %kernc %s 2>&1 | FileCheck %s
+
+// CHECK: kernc: note: read {{[0-9]+}} bytes

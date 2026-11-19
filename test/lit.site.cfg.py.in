@@ -1,0 +1,7 @@
+# 由 CMake 生成到 build/test/，记录本次构建的路径。
+config.kern_src_root = "@PROJECT_SOURCE_DIR@"
+config.kern_obj_root = "@PROJECT_BINARY_DIR@"
+config.kern_tools_dir = "@CMAKE_RUNTIME_OUTPUT_DIRECTORY@"
+config.llvm_tools_dir = "@LLVM_TOOLS_BINARY_DIR@"
+
+lit_config.load_config(config, "@CMAKE_CURRENT_SOURCE_DIR@/lit.cfg.py")

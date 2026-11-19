@@ -1,0 +1,628 @@
+# Kern 语言规范 v0.2（草案）
+
+> Kern 是工作代号，随时可改。源文件扩展名暂定 `.kn`。
+> v0.2 按"路线 B"重写：语法和语义尽量贴近 C++，只在去掉历史包袱的地方偏离。
+
+## 0. 总原则
+
+**Kern 就是 C++，只是去掉了设计上的历史包袱。** 一段 Kern 代码，C++ 程序员应该一眼就能读懂。偏离 C++ 的地方只限于下面三类：
+
+1. **C 兼容带来的包袱**：预处理器、头文件、C 数组退化、整数提升、隐式窄化、C 风格转换、声明符语法。
+2. **C++ 自己已经打过补丁的地方**：只保留补丁之后的版本。比如有了 `enum class` 就不要 `enum`，有了 concepts 就不要 SFINAE，有了 `std::expected` 就不要异常。
+3. **语法歧义**：歧义的写法**直接禁止**，而不是费力去消歧（§3.4、§13）。
+
+除此之外的一切（构造函数、析构函数、拷贝和移动、`const`、成员函数、访问控制、模板、运算符重载、标准库的名字）都照 C++ 来。
+
+**非目标：**
+
+- 能编译现有的 C++ 代码，或者和 C++ 互操作（只支持 C ABI）。
+- 内存安全保证。悬垂引用、use-after-free 和 C++ 一样是 UB。
+- 跨编译器版本的稳定 ABI。
+
+**怎么用这份文档：** 每一节都标出它和 C++ 的差别。实现过程中，凡是"去掉了某个包袱，结果发现非得把它请回来"的情况，都记到 `docs/cpp-pain-log.md`。
+
+### 0.1 偏离 C++ 的完整清单
+
+| 方面 | C++ | Kern | 节 |
+|---|---|---|---|
+| 代码组织 | 预处理器 + 头文件 + C++20 模块 | 只有模块，模块名 = 目录路径 = 命名空间 | §2 |
+| 基本类型 | `int`/`long` 等宽度依赖平台，`int64_t` 在不同平台上是不同类型的 typedef | 只保留 `int32_t`、`uint8_t`、`size_t` 这类固定宽度的名字，并且都是内建类型；删掉 `int`/`long`/`short`/`unsigned` | §4.1 |
+| 算术 | 整数提升、有符号/无符号混用、隐式窄化 | 没有提升；混合类型运算报错；只允许无损的隐式拓宽 | §4.2 |
+| 有符号溢出 | UB | 补码回绕 | §4.2 |
+| 数组 | C 数组，会退化成指针 | 只有 `array<T, N>`；标准容器的 `[]` 一律做边界检查，不检查要显式写 `unchecked(i)`，没有全局开关 | §4.5 |
+| 转换 | C 风格转换，单参数构造函数默认可隐式转换 | 没有 C 风格转换；构造函数默认 explicit，要隐式转换须标 `implicit` | §4.3、§5.2 |
+| 初始化 | `()`、`{}`、`=`，加上 `initializer_list` 的优先级规则 | `T x = e;`、`T x{args};`、`T x = {list};` 各管一件事 | §3.2 |
+| 未初始化变量 | 允许 | 标量必须初始化 | §3.2 |
+| 全局变量 | 动态初始化，初始化顺序问题（static initialization order fiasco） | 只允许常量初始化（`constinit`） | §3.3 |
+| 特殊成员函数 | 自动生成规则复杂，有一部分已被弃用 | 声明了五个特殊成员中的任何一个，其余不再自动生成 | §5.4 |
+| `switch` | 默认 fallthrough | 不写 `break` 又没写 `[[fallthrough]]` 就报错 | §7.3 |
+| 条件 | 整数、指针可以隐式转成 bool | 条件必须是 `bool` | §7.1 |
+| 求值顺序 | 部分未规定 | 全部从左到右 | §7.1 |
+| 异常 | 有 | 没有，用 `std::expected` + `try` 表达式 | §9 |
+| `new`/`delete` | 关键字 | 库函数（`std::construct_at` 等） | §11 |
+| 模板 | SFINAE、偏特化、模板模板参数 | 只用 concepts；只有全特化 | §8 |
+| 继承 | 多重继承、虚继承 | 只有单继承；`override` 必须写；有虚函数的类，析构函数自动是虚的 | §5.7 |
+| RTTI | `typeid`、`dynamic_cast` | v0 没有 | §5.7 |
+
+---
+
+## 1. 词法
+
+- 源文件是 UTF-8。标识符只能用 ASCII。
+- 注释：`//` 和 `/* */`，块注释**可以嵌套**。
+- 没有三字符组、双字符组、续行符，也没有任何预处理指令。
+- 数字字面量：`123`、`0x1F`、`0b1010`、`1'000'000`（和 C++14 一样用 `'` 做分隔符）、`1.5`、`1e-9`、`1.5f`。
+- 整数字面量**没有后缀**：类型取上下文期望的类型，没有期望类型时整数默认 `int32_t`。浮点字面量默认 `double`，带 `f` 后缀的是 `float`。字面量超出目标类型的范围是编译错误。
+- 字符字面量 `'a'` 的类型是 `char`（§4.1）。
+- 字符串字面量 `"..."` 的类型是 `std::string_view`，没有末尾的 `\0`。`c"..."` 的类型是 `const char*`，带末尾 `\0`，用于 C 互操作。
+
+**相对 C++ 删掉的关键字：** `goto`、`register`、`volatile`、`typedef`、`throw`、`catch`、`noexcept`、`typeid`、`dynamic_cast`、`inline`、`int`、`long`、`short`、`signed`、`unsigned`、`wchar_t`、`char16_t`、`char32_t`、`char8_t`、`NULL`（本来就不是关键字，这里一并列出）。
+
+`volatile` 的唯一正当用途是内存映射 I/O，改成内建函数 `std::volatile_load(p)` / `std::volatile_store(p, v)`。
+
+**新增或改变含义的关键字：** `import`、`export`（§2）；`implicit`（§5.2）；`try`（含义变了，见 §9）。
+
+---
+
+## 2. 模块
+
+### 2.1 模块 = 目录 = 命名空间
+
+- 一个**模块**就是一个目录下的所有 `.kn` 文件，不递归进子目录。文件本身不写模块声明。
+- 模块名由它相对包根的路径决定：`<root>/net/http/` 就是模块 `net.http`。
+- **每个模块自动就是同名的命名空间**：模块 `net.http` 里的声明都在命名空间 `net::http` 里。包根目录本身是一个模块，对应全局命名空间，`main` 写在这里。
+- **没有 `namespace` 声明**，但可以用 `namespace h = net::http;` 起别名。
+
+C++ 对应：C++20 里模块名和命名空间是两套互不相干的东西，模块名也和文件路径无关，所以构建系统必须先扫描所有源文件，才能知道依赖关系（P1689）。Kern 把三者统一起来，编译器看到 `import` 就知道去哪个目录找。
+
+### 2.2 import 与 export
+
+```cpp
+import std;
+import net.http;
+
+export int32_t fetch_status(std::string_view url) {
+    auto resp = net::http::get(url);
+    return resp.status();
+}
+```
+
+- `import` 只能写在文件开头，只对当前文件生效。
+- `export` 加在声明前面，表示导出给其他模块，写法和 C++20 一样。没有 `export` 的声明只在模块内可见。
+- `export import a.b;` 表示把 `a.b` 转发导出，和 C++20 一样。
+- `using net::http::get;` 可以在任何作用域使用。`using namespace` 只能用在函数体内部。
+- 模块之间**不能有循环依赖**。
+- 模块内的声明**与声明顺序无关**，不需要前向声明。
+
+### 2.3 包
+
+- **包**是一个带 `kern.toml` 的目录树，它的根目录就是包根。v0 只支持一个用户包，外加编译器自带的 `core` 和 `std`。
+- `core` 里放语言本身依赖的东西：`std::expected`、`std::optional`、`std::move`、`std::forward`、类型 trait、目标平台信息。它对编译器总是可见。`std` 通过 `export import` 转发 `core` 的内容。
+- `core` 是"模块 = 命名空间"规则的唯一例外：它的声明放在命名空间 `std` 里，这样用户只需要认识 `std::`。
+
+### 2.4 编译模型
+
+- 一个模块就是一个编译单元，编译器一次读入整个目录。
+- 编译完生成**模块接口文件**（`.kni`，格式由编译器自己定），里面有导出的声明，以及模板和小函数的函数体（以 KIR 形式存放，见 §15）。
+- 编译器根据 import 图自己决定编译顺序和增量重编，不需要 CMake。
+- 代价：改一个文件，整个模块都要重编。缓解办法是把模块拆小。
+
+### 2.5 预处理器的替代品
+
+| C++ 里用预处理器做的事 | Kern |
+|---|---|
+| `#include`、include guard | `import` |
+| `#define N 16` | `constexpr size_t N = 16;` |
+| 函数式宏 | 函数模板，由编译器决定是否内联 |
+| `#ifdef _WIN32` | 函数体里写 `if constexpr (std::target::os == std::os::macos)`。v0 不支持按平台切换整个声明 |
+| `__FILE__`、`__LINE__` | `std::source_location`（C++20），可以作为默认参数 |
+| `assert` 宏 | 内建的 `assert(cond)`，自动带上源码位置 |
+| X-macro | 等以后有了反射再说 |
+
+---
+
+## 3. 声明
+
+### 3.1 写法：和 C++ 一样，类型在前
+
+```cpp
+int32_t add(int32_t a, int32_t b) { return a + b; }
+auto mul(int32_t a, int32_t b) -> int32_t { return a * b; }
+
+int32_t n = 10;
+const auto& name = person.name();
+constexpr size_t N = 16;
+```
+
+为了让解析简单，有几条限制：
+
+- **一条声明只声明一个名字**。`int32_t a = 1, b = 2;` 和 `int32_t a, *b;` 都不允许，所以 `*` 和 `&` 总是属于类型。
+- **不能把声明符括起来**，比如 `int32_t (x) = 1;` 和 `T(x);`。所以 `T(x);` 总是表达式。
+- **函数指针类型只能用 `using` 起别名**：`using Callback = void(*)(int32_t);`。不能直接写在变量或参数声明里。
+- C 风格的数组声明符 `int32_t a[10];` 不存在，用 `array<int32_t, 10>`（§4.5）。
+
+### 3.2 初始化：三种写法，各管一件事
+
+```cpp
+auto s = std::string("hi");         // ① 用一个表达式初始化（拷贝或移动）
+std::string t{"hi"};                // ② 直接调用构造函数
+std::vector<int32_t> v = {1, 2, 3};     // ③ 列表初始化
+Point p{.x = 1.0, .y = 2.0};        // ② 聚合类型用指定初始化
+```
+
+- ① `T x = expr;`：拷贝或移动初始化。如果 `expr` 的类型不是 `T`，只允许无损拓宽（§4.2）和 `implicit` 构造函数（§5.2）这两种转换。
+- ② `T x{args...};`：直接调用构造函数。**不会**优先匹配 `initializer_list`，所以 `std::vector<int32_t> v{10};` 就是"10 个元素"。没有用户构造函数的聚合类型可以按位置初始化，也可以用 C++20 的指定初始化。
+- ③ `T x = {elems...};`：只会匹配接受 `std::initializer_list<E>` 的构造函数，以及 `array<T, N>`。
+- **`T x(args);` 这种写法不存在**，所以没有 most vexing parse。
+- `auto x = {1, 2};` 和 `auto x{1};` 不允许，避免 C++ 里推导出 `initializer_list` 的意外。
+
+**必须初始化：** 标量（整数、浮点、bool、char、指针、枚举）声明时必须有初始值。类类型可以不写初始值，此时调用默认构造函数；如果没有默认构造函数就报错。
+
+C++ 对应：C++26 把读取未初始化变量改成了"错误行为"（erroneous behavior），Kern 更进一步，在编译期直接禁止。
+
+### 3.3 全局变量
+
+- 命名空间作用域的变量必须是 `constexpr`，或者是用常量初始化的 `constinit` 变量（C++20）。
+- 需要在运行时初始化的全局状态，用函数内的 `static` 局部变量（初始化是线程安全的，和 C++ 一样），或者在 `main` 里创建后显式传递。
+
+C++ 对应：这样一来，不同翻译单元之间全局变量初始化顺序不确定的问题（static initialization order fiasco）就不存在了。
+
+### 3.4 解析方式
+
+C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点，和 clang 一样，**解析器边解析边查符号表**：
+
+1. **预扫描**：先扫一遍本模块所有文件的顶层声明，记下哪些名字是类型、哪些是模板；import 进来的名字从 `.kni` 里读。
+2. **正式解析**：遇到 `a * b;` 或 `a < b > c` 这类写法，查 `a` 是不是类型或模板，再决定怎么解析。
+3. 依赖名字和 C++ 一样，必须写 `typename` / `template` 消歧义。
+
+再加上 §3.1 的限制，C++ 里最麻烦的那几种歧义（most vexing parse、`T(x);`、C 风格转换 `(T)x` 和 `(a) - b`）都不存在了。剩下的情况要靠试探解析处理，可以参考 clang 的 `lib/Parse/ParseTentative.cpp`。
+
+---
+
+## 4. 类型
+
+### 4.1 基本类型
+
+只保留 C++ 里宽度固定的那些名字（`<cstdint>` 的名字加上 `float`/`double`/`bool`/`char`），宽度依赖平台的类型全部删掉：
+
+| 类型 | 宽度 | 和 C++ 的差别 |
+|---|---|---|
+| `int8_t` `int16_t` `int32_t` `int64_t` | 8/16/32/64 位有符号 | 是内建类型，不是 typedef |
+| `uint8_t` `uint16_t` `uint32_t` `uint64_t` | 8/16/32/64 位无符号 | 是内建类型，不是 typedef |
+| `size_t` `ptrdiff_t` | 指针宽度 | 是内建类型，不需要 import |
+| `float` `double` | IEEE 754 的 32/64 位 | C++ 不保证是 IEEE 754，Kern 保证 |
+| `bool` | 1 字节 | 一样 |
+| `char` | 8 位，一个 UTF-8 编码单元 | 和 `int8_t`、`uint8_t` 都不是同一个类型，没有符号问题 |
+| `void` | — | 一样 |
+
+**删掉的类型：** `int`、`long`、`short`、`long long`、`signed`/`unsigned` 修饰符、`signed char`、`unsigned char`、`wchar_t`、`char8_t`、`char16_t`、`char32_t`、`long double`。
+
+为什么这样定：
+
+- **问题不在名字，而在宽度依赖平台，以及 typedef 在不同平台上指向不同的类型。** C++ 的 `int64_t` 在 Linux 上是 `long`，在 macOS 上是 `long long`，于是重载和模板特化在不同平台上表现不同。Kern 里每种宽度只有一个内建类型，这个问题就不存在了。
+- **`int`、`long` 这些宽度依赖平台的名字全部删掉。** `int` 在 C++ 里只保证至少 16 位；`long` 在 Linux/macOS 上是 64 位、在 Windows 上是 32 位。与其给它们重新规定宽度、让同一个名字在两门语言里含义不同，不如直接删掉，统一写 `int32_t`、`int64_t`。
+- **`char` 和 `int8_t`/`uint8_t` 是不同的类型。** 在 C++ 里，`uint8_t` 通常就是 `unsigned char`，所以 `std::cout << uint8_t(65)` 打印出来是 `A`；而且 `char` 有没有符号由平台决定。在 Kern 里，`uint8_t` 打印出来是 `65`，`char` 只用来表示文本，只能比较，不能做算术，要算术先转成 `uint8_t`。
+
+### 4.2 算术与转换
+
+- **没有整数提升**：`uint8_t + uint8_t` 的结果是 `uint8_t`。
+- **二元运算的两个操作数必须是同一类型**：`int32_t + int64_t` 报错，有符号数和无符号数比较也报错。
+- **隐式转换只允许无损拓宽**，而且只发生在初始化、赋值、传参、返回这几个地方：`int32_t→int64_t`、`uint8_t→uint32_t`、`uint32_t→int64_t`、`float→double`。其他转换（窄化、整数和浮点互转、整数转 `bool`）一律显式写 `int32_t(x)` 或 `static_cast<int32_t>(x)`。
+- **有符号和无符号整数都按补码回绕**，行为有定义（相当于 `-fwrapv`）。代价：失去 LLVM `nsw` 的一部分优化，见 §16 第 1 条。
+- 除以零、移位量 ≥ 位宽：运行时 trap。
+
+### 4.3 指针
+
+- `T*`、`const T*`，空指针只有 `nullptr`，`0` 不能当空指针用。
+- 指针算术和 `p[i]` 和 C++ 一样，**不做检查**。
+- 没有 C 风格转换 `(T)x`。要转换就用 `static_cast`、`reinterpret_cast`、`const_cast`，或者 `std::bit_cast`。
+- `T(x)` 这种函数式写法，对数值类型表示显式数值转换，对类类型表示调用构造函数。
+
+### 4.4 引用
+
+- `T&`、`const T&`、`T&&`，规则和 C++ 一样。
+- 值类别只分**左值和右值**两种：C++ 的 prvalue 和 xvalue 在规范里统一称为右值，`std::move(x)` 产生右值。
+- **类的成员不能是引用类型**。C++ 的引用成员会让拷贝赋值失效，Kern 直接禁止，需要时用指针。
+- 转发引用（模板里的 `T&&`）和引用折叠暂时照搬 C++ 规则，见 §16 第 3 条。
+
+### 4.5 数组
+
+- **没有 C 数组。** `array<T, N>` 是语言内建的值类型，可以拷贝、可以按值返回，**不会退化成指针**，写法和 `std::array` 一样。
+- `std::span<T>` 和 C++20 的 `std::span` 一样。
+#### 边界检查
+
+```cpp
+std::vector<int32_t> v = {1, 2, 3};
+int32_t a = v[1];              // 检查，越界就 panic
+int32_t b = v.unchecked(1);    // 不检查，越界是 UB
+
+for (const auto& x : v) { }    // range-for 不需要逐个元素检查
+```
+
+- `array`、`span`、`vector`、`string`、`string_view` 的 `operator[]` **总是检查边界**，越界就 panic（§9）。`front()`、`back()` 在容器为空时同样 panic。
+- **不检查的版本是 `unchecked(i)` 成员函数**，生成的代码和裸指针下标完全一样，越界是 UB。用一个有名字的函数，是为了让"这里有意不检查"在代码里看得见，也方便用 grep 找出所有这样的地方。
+- **没有全局关闭检查的开关**：没有编译选项，也没有宏。否则同一份代码，越界在 debug 下是 panic、在 release 下是 UB，这正是 C++ 现在的问题。要去掉某处检查的开销，就在那里写 `unchecked`。
+- 指针下标 `p[i]` 和迭代器解引用不检查，和 C++ 一样。
+- 没有 `at()`：在 C++ 里，它和 `operator[]` 的区别是越界时抛 `std::out_of_range`，而 Kern 没有异常。
+
+**和零开销原则的关系：** 零开销原则要求"用了的东西，手写也不会更快"，它不规定默认行为。只要 `unchecked` 本身零开销，这一条就满足。Kern 只是把默认行为从不检查改成了检查。
+
+**C++ 对应：** C++26 采纳了标准库 hardening，让这些前提条件可以检查，但开不开由实现决定，通常是一个构建选项。Kern 规定一律检查。Google 2024 年报告说，在生产环境中给 C++ 代码打开 libc++ hardening，平均性能开销约 0.3%，因为 LLVM 能消掉大部分检查，比如 `i < v.size()` 循环里的那些。
+
+**代价：** 如果 LLVM 消不掉某个循环里的检查，这个循环可能就没法向量化。等 M6 写出 `vector` 之后要实测一下，结果记到 `cpp-pain-log.md`。
+
+### 4.6 枚举与 union
+
+```cpp
+enum class Color : uint8_t { Red, Green, Blue };
+```
+
+- **只有 `enum class`**，单独写 `enum` 是语法错误。
+- 保留 `union`，按 C++11 的 unrestricted union 处理，主要给库作者用（`std::optional`、`std::expected`、`std::variant` 都靠它实现）。读取非活跃成员是 UB；类型双关请用 `std::bit_cast`。
+- 没有位域。
+
+### 4.7 其他
+
+- 类型别名只能用 `using`，没有 `typedef`。
+- 可以用 `auto` 推导类型；v0 没有 `decltype`（§14）。
+- 字符串：`std::string_view` 和 `std::string`，和 C++ 一样。
+
+---
+
+## 5. 类
+
+### 5.1 定义
+
+```cpp
+export class Buffer {
+public:
+    Buffer(size_t n) : data_(std::allocate<int32_t>(n)), size_(n) {}
+    ~Buffer() { std::deallocate(data_, size_); }
+
+    Buffer(Buffer&& o) : data_(o.data_), size_(o.size_) {
+        o.data_ = nullptr;
+        o.size_ = 0;
+    }
+    Buffer& operator=(Buffer&& o);
+
+    size_t size() const { return size_; }
+
+private:
+    int32_t* data_;
+    size_t size_;
+};
+
+// 在类外定义成员函数：可以写在同一模块的任何一个文件里
+Buffer& Buffer::operator=(Buffer&& o) { ... }
+```
+
+- `class` 和 `struct` 都有，唯一区别是默认访问权限，和 C++ 一样。
+- `public`、`private`、`protected`、`friend`、`static` 成员、`mutable`、嵌套类型、`this` 指针，全部和 C++ 一样。
+- 成员函数的 `const` 限定和 `&`/`&&` 引用限定，和 C++ 一样。
+- 成员函数可以写在类里，也可以在类外定义。因为没有头文件，类外定义只是代码组织上的选择，可以写在同一模块的任何文件里。
+
+### 5.2 构造函数
+
+- 写法和 C++ 一样，包括成员初始化列表、委托构造、`= default`、`= delete`。
+- **成员初始化列表的顺序必须和成员声明顺序一致**，否则报错（相当于把 `-Wreorder` 当成错误）。
+- **构造函数不能失败。** 可能失败的构造写成静态工厂函数，返回 `std::expected<T, E>`（§9）。LLVM 自己的代码就是这么写的。
+- **构造函数默认就是 explicit 的**，所以 `explicit` 关键字被删掉了。要支持隐式转换，单参数构造函数要标 `implicit`：
+
+```cpp
+class string {
+public:
+    implicit string(std::string_view sv);   // 允许 f("abc") 传给 const string& 参数
+};
+```
+
+- 转换运算符 `operator T()` 也默认是 explicit 的，要隐式转换就标 `implicit`。
+- 每次隐式转换**最多经过一次**用户定义的转换。
+
+### 5.3 析构函数
+
+- `~T()`，和 C++ 一样。因为没有异常，所有函数天然都不会抛出，也就没有 `noexcept` 这个关键字。
+- 析构顺序和 C++ 一样：局部变量按声明的逆序析构；一个对象先执行析构函数体，再按声明的逆序析构各个成员，最后是基类。
+- 临时对象的生命周期按 C++23 的规则，包括 range-for 的修正（P2718）。
+
+### 5.4 拷贝与移动
+
+语义和 C++ 一样：默认按成员拷贝；`std::move(x)` 把 `x` 转成右值；移动构造和移动赋值可以自定义；被移走的对象仍然有效（具体状态由类型自己决定），作用域结束时照常析构。
+
+**只有自动生成的规则被简化了：**
+
+- 用户一个特殊成员都没声明（拷贝构造、拷贝赋值、移动构造、移动赋值、析构）：编译器生成全部五个，前提是所有成员都支持对应操作。这就是 rule of zero。
+- 用户声明了其中**任何一个**：其余几个**都不再自动生成**，需要的话自己写或者用 `= default`。
+
+C++ 对应：在 C++ 里，只声明析构函数时，拷贝操作仍然会自动生成（这一行为已被弃用），而 RAII 类型这样被拷贝，往往就是二次释放。Kern 里这种类型默认既不能拷贝也不能移动，代价是要多写几行 `= default`。
+
+- 使用已被移走的对象只给**警告**（和 clang-tidy 的 `bugprone-use-after-move` 一样），不报错，因为它不一定是错的。
+
+### 5.5 聚合类型
+
+- 没有用户声明的构造函数、所有非静态成员都是 public、没有基类和虚函数的类是**聚合类型**，可以用 `T{a, b}` 或 `T{.x = a, .y = b}` 初始化。
+- 成员可以有默认初始值：`double y = 0.0;`。
+
+### 5.6 运算符重载
+
+- 可重载的运算符和 C++ 一样，包括 `->`、一元 `*`、`[]`、`()`、`++`/`--`。
+- `<`、`<=`、`>`、`>=` 由 `operator<=>` 生成，`!=` 由 `operator==` 生成，和 C++20 一样。
+- **不能重载**：`&&`、`||`、`,`、一元 `&`、`->*`。
+
+### 5.7 继承（M8 实现）
+
+- **只有单继承**，而且只能是 public 继承。没有多重继承、虚继承、private/protected 继承。
+- `virtual`、纯虚函数 `= 0`、`final`，和 C++ 一样。
+- 覆盖基类虚函数时**必须写 `override`**，不写就报错。
+- **有虚函数的类，析构函数自动是虚的。**
+- **不能把派生类对象按值转换成基类对象**（对象切片），报错。派生类指针或引用转成基类指针或引用是允许的。
+- v0 没有 RTTI，所以没有 `typeid` 和 `dynamic_cast`。需要的时候用 LLVM 那种手写 `kind` 字段的做法。
+
+---
+
+## 6. 函数
+
+- 写法和 C++ 一样：返回类型写在前面，或者用尾置返回类型。
+- 支持默认参数和函数重载。
+- **重载决议简化为三个等级**：
+  1. 精确匹配（包括加 `const`、引用绑定）；
+  2. 无损拓宽，或者派生类指针/引用转成基类；
+  3. 一次 `implicit` 用户定义转换。
+
+  最佳候选的判定和 C++ 一样：每个参数都不比其他候选差，并且至少有一个参数更好。找不到就报歧义错误。
+- 没有 C 风格变参，`extern "C"` 声明除外。
+- 没有 `inline` 关键字。模块内没有 ODR 问题，跨模块的内联由编译器根据 `.kni` 里的函数体决定。
+- 命名空间作用域的 `static`（内部链接）去掉了，因为不 `export` 就已经是模块私有的。
+- 保留属性 `[[nodiscard]]`、`[[maybe_unused]]`、`[[fallthrough]]`、`[[deprecated]]`。
+- lambda 在 M7 实现，语法和 C++ 一样。
+
+---
+
+## 7. 语句与表达式
+
+### 7.1 表达式
+
+- 运算符和优先级都和 C++ 一样，保留 `++`、`--` 和三元运算符。
+- **没有逗号运算符**，逗号只做分隔符。
+- **求值顺序全部从左到右**，包括函数参数和二元运算的两个操作数。
+- **条件必须是 `bool`**：`if (p)`、`while (n)` 都不允许，要写 `if (p != nullptr)`、`while (n != 0)`。`!` 也只能作用于 `bool`，`!p`（`p` 是指针）不允许。
+- **赋值不能直接作为条件**：`if (a = b)` 报错。其他地方赋值仍然是表达式，`a = b = c` 可以用。
+- `sizeof(T)`、`alignof(T)` 和 C++ 一样。
+
+### 7.2 控制流
+
+- `if`、`if (init; cond)`、`if constexpr`、`while`、`do-while`、C 风格 `for`、range-for `for (auto& x : v)`，都和 C++ 一样。
+- **没有 `goto`。**
+
+### 7.3 switch
+
+```cpp
+switch (c) {
+    case Color::Red:   paint(1); break;
+    case Color::Green: [[fallthrough]];
+    case Color::Blue:  paint(2); break;
+}
+```
+
+- 每个非空的 `case` 必须以 `break`、`return`、`continue`、panic 结束，或者写明 `[[fallthrough]]`，否则报错。
+- 对 `enum class` 做 `switch` 时，如果没有 `default`，就必须覆盖所有枚举值，否则报错。
+- 只能对整数、`char` 和 `enum class` 做 `switch`。
+
+---
+
+## 8. 模板
+
+### 8.1 和 C++ 一样的部分
+
+```cpp
+template<typename T>
+concept Ordered = requires(const T& a, const T& b) {
+    { a < b } -> std::same_as<bool>;
+};
+
+template<Ordered T>
+const T& max(const T& a, const T& b) { return a < b ? b : a; }
+
+template<typename T>
+class vector { ... };
+
+auto m = max<int32_t>(1, 2);
+void f(Ordered auto x);
+```
+
+- 类模板、函数模板、别名模板、变量模板。
+- concepts、`requires` 子句、`requires` 表达式、简写的 `auto` 参数。
+- 非类型模板参数：整数、`bool`、`enum class`。
+- `if constexpr`、`static_assert`。
+- 依赖名字的 `typename` 和 `template` 消歧义符。
+- 实现方式是单态化。相同的实例化在不同模块里会合并（LLVM 的 `linkonce_odr`）。
+
+### 8.2 去掉的部分
+
+| 去掉 | 替代 |
+|---|---|
+| SFINAE：签名替换失败时不报错，而是把这个候选移除 | 替换失败直接报错。要按条件启用候选，用 `requires` |
+| `std::enable_if` | `requires` |
+| 偏特化 | `if constexpr` + concepts，见 §16 第 4 条 |
+| 函数模板特化 | 重载 |
+| 模板模板参数 | 暂不支持 |
+| 递归模板元编程 | `constexpr` 函数（§10） |
+
+### 8.3 全特化（customization point）
+
+```cpp
+// core 里：主模板只声明、不定义
+export template<typename T> struct hash;
+
+// 用户模块里
+template<> struct std::hash<Point> {
+    uint64_t operator()(const Point& p) const { ... }
+};
+```
+
+- 只允许**类模板的全特化**，写法和 C++ 一样。
+- **特化只能写在两个地方**：主模板所在的模块，或者某个模板实参类型所在的模块。编译器在组装最终程序时，如果发现同一个特化出现了两次，就报错。
+- 按这条规则，凡是能写出 `hash<Point>` 的地方，一定已经 import 了 `Point` 所在的模块，所以一定能看到这个特化。
+
+C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有的看到了特化、有的没看到，都是 ODR 违规，属于不要求诊断的 UB。
+
+### 8.4 类型 trait
+
+- `std::is_trivially_copyable_v<T>`、`std::is_same_v<A, B>` 等名字和 C++ 一样，但由编译器内建实现，不是靠特化写出来的。
+
+### 8.5 变参模板（M4b）
+
+- `template<typename... Ts>`、`Ts... args`、`args...` 展开、`sizeof...(Ts)`，和 C++ 一样。
+- fold 表达式以后再做。
+
+---
+
+## 9. 错误处理
+
+```cpp
+std::expected<int32_t, ParseError> parse(std::string_view s);
+
+std::expected<int32_t, ParseError> sum(std::string_view a, std::string_view b) {
+    int32_t x = try parse(a);
+    int32_t y = try parse(b);
+    return x + y;
+}
+
+class File {
+public:
+    static std::expected<File, IoError> open(std::string_view path);
+private:
+    File(int32_t fd) : fd_(fd) {}
+    int32_t fd_;
+};
+```
+
+- **没有异常**：没有 `throw`、`catch`、`noexcept`，也没有 function-try-block。
+- **`try` 的含义变了**：`try e` 是一个前缀表达式，`e` 必须是 `std::expected<T, E>` 或 `std::optional<T>`。
+  - 如果有值，结果就是那个值。
+  - 如果是错误，从当前函数返回 `std::unexpected(e.error())`；如果是 `optional`，返回 `std::nullopt`。当前函数的返回类型必须是错误类型完全相同的 `expected`，或者是 `optional`。
+  - 和 `return` 一样，提前返回时会正常析构局部变量。
+- `std::expected` 和 `std::optional` 的接口和 C++23 一样，而且**自带 `[[nodiscard]]`**。从 `T` 构造它们的构造函数标了 `implicit`，所以可以直接 `return x + y;`。
+- **不可恢复的错误调用 `std::panic(msg)`**：打印消息后 `abort()`，不展开栈，也不运行析构函数。越界访问、除以零、内存分配失败、`assert` 失败都走这条路。
+
+代码生成：所有函数都标 LLVM 的 `nounwind`，没有 landing pad，也没有 unwind 表。
+
+---
+
+## 10. 编译期计算
+
+- `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。
+- 编译期函数调用要等 KIR 解释器做出来（M6 之后）。目标是：只要不做 I/O、不 `reinterpret_cast`，任何函数都能在编译期执行。不需要像 C++ 那样，每个标准版本放宽一点限制。
+- 不提供 `consteval`。
+
+---
+
+## 11. 内存
+
+**没有 `new`/`delete` 关键字**，对应的能力都由库函数提供，而且基本都沿用 C++ 已有的库名：
+
+| C++ | Kern |
+|---|---|
+| `operator new(n)` / `operator delete(p)` | `std::allocate<T>(n)` / `std::deallocate(p, n)` |
+| placement new：`new (p) T(args...)` | `std::construct_at(p, args...)`（C++20 已有） |
+| 显式析构：`p->~T()` | `std::destroy_at(p)`（C++17 已有） |
+| `new T(args)` | `std::make_unique<T>(args...)` |
+| 全局替换 `operator new` | 链接期可替换的符号 `__kern_alloc` / `__kern_free`，默认调用 libc 的 `malloc`/`free` |
+| 为某个类重载 `operator new` | 不支持。需要的话，把分配器作为模板参数传入 |
+
+- `std::unique_ptr` 在 M6 实现。`std::shared_ptr` 要等有了原子操作。
+- 对象生命周期的规则和 C++ 一样：`construct_at` 开始生命周期，`destroy_at` 结束生命周期。在未构造的内存上读取对象是 UB。
+
+---
+
+## 12. 与 C 互操作
+
+```cpp
+extern "C" int32_t printf(const char* fmt, ...);
+extern "C" void* malloc(size_t n);
+
+export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
+```
+
+- `extern "C"` 声明的函数按 C ABI 调用，只有这种声明可以带 `...`。
+- `export extern "C"` 定义的函数按 C ABI 导出，名字不做修饰。
+- 类的布局按成员声明顺序；只要成员类型兼容，就能和 C 结构体对应上。
+- 普通 Kern 函数的名字修饰方案由编译器自己定。
+
+---
+
+## 13. 禁用的写法汇总
+
+这些都是 C++ 里合法、Kern 里报错的写法，并附上对应的替代写法。
+
+| C++ 写法 | 原因 | Kern 写法 |
+|---|---|---|
+| `#include`、`#define`、`#ifdef` | 预处理器 | §2.5 |
+| `T x(args);` | most vexing parse | `T x{args};` |
+| `T(x);` 当声明 | 和函数式转换有歧义 | 本来就是声明的话，写 `T x;` |
+| `int32_t a, *b;` | 声明符语法 | 一条声明只写一个名字 |
+| `void (*f)(int32_t);` | 声明符语法 | `using F = void(*)(int32_t); F f = ...;` |
+| `int32_t a[10];` | C 数组会退化 | `array<int32_t, 10> a{};` |
+| `(T)x` | C 风格转换 | `static_cast<T>(x)` 或 `T(x)` |
+| `enum E { A };` | 无作用域，可隐式转整数 | `enum class E { A };` |
+| `typedef` | 被 `using` 取代 | `using` |
+| `int32_t x;` | 未初始化 | `int32_t x = 0;` |
+| `if (ptr)`、`!n` | 隐式转 bool | `ptr != nullptr`、`n == 0` |
+| `if (a = b)` | 赋值当条件 | 先赋值，再单独写条件 |
+| `a, b` | 逗号运算符 | 拆成两条语句 |
+| `goto` | — | 结构化控制流 |
+| `0` / `NULL` 当空指针 | — | `nullptr` |
+| `throw` / `catch` | 没有异常 | `std::expected` + `try` |
+| `new` / `delete` | — | §11 |
+| 只用 `std::enable_if` 区分的重载 | SFINAE | `requires` |
+
+---
+
+## 14. 推迟到以后的功能
+
+- **M7**：lambda
+- **M8**：单继承和虚函数
+- **以后**：fold 表达式、`decltype`、反射、偏特化（§16 第 4 条）、线程与原子操作、`shared_ptr`、协程（暂不打算做）、调试信息（DWARF）、LSP
+
+---
+
+## 15. 实现
+
+- **实现语言**：C++20。
+- **后端**：LLVM，固定一个大版本。目前本机是 LLVM 23（Homebrew 安装），升级时集中处理 API 变化。
+- **构建**：CMake + Ninja，只用于构建编译器本身。
+- **测试**：LLVM 的 `lit` + `FileCheck`。每个测试是一个 `.kn` 文件，在注释里写期望的输出或诊断信息。
+- **流水线**：
+
+```
+源文件 → 词法分析
+      → 预扫描顶层声明（收集类型名和模板名，读取 import 的 .kni）
+      → 解析 + 语义分析（解析器调用 Sema 查名字，和 clang 的 Parser/Sema 分工一样）→ 带类型的 AST
+      → 降级到 KIR（Kern 自己的中间 IR：插入析构、临时对象生命周期、编译期求值）
+      → LLVM IR → 目标文件 → 链接
+```
+
+### 里程碑
+
+| 阶段 | 覆盖 | 验收 |
+|---|---|---|
+| M1 | §1、§3（不含类）、§4.1–4.3、§6（无重载）、§7.1–7.2、§12 的 `extern "C"` 声明 | 编译 fib，用 `printf` 打印 |
+| M2 | §4.4、§5.1–5.6、§6 的重载；引入 KIR | 自己写一个 RAII 的 `Buffer`，拷贝和移动语义正确，析构次数对得上 |
+| M3 | §2 | 多模块程序，增量编译 |
+| M4 | §8.1–8.4、§11、§7.3 | 用 Kern 写出 `vector<T>`，用 `construct_at`/`destroy_at` 管理元素 |
+| M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
+| M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
+| M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |
+| M7 | lambda | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })` |
+| M8 | §5.7 | 虚函数和 vtable |
+
+---
+
+## 16. 待定问题
+
+1. **整数溢出**：回绕（当前），还是 debug 构建 trap、release 构建回绕？
+2. **`try` 的错误类型转换**：能不能把 `expected<T, E1>` 的错误自动转成 `E2`？如果允许，就需要一个 `implicit` 转换，否则就要求类型完全一致（当前）。
+3. **转发引用**：C++ 里模板参数的 `T&&` 一会儿是右值引用、一会儿是转发引用，要看上下文。要不要给转发引用一个单独的写法？
+4. **偏特化**：`if constexpr` + concepts 能不能覆盖实际需要？等写到 `std` 再决定。
+5. **从期望类型推导模板参数**：比如 `std::vector<int32_t> v = std::vector();`。目前只支持 C++17 的类模板参数推导（CTAD）的子集，还是什么都不支持？
+6. **全特化的冲突检测时机**：现在是在组装最终程序时报错，能不能在编译模块时就提前发现？
+7. **panic 时要不要运行析构函数**：现在是直接 abort，代价是文件缓冲区不会被刷新。
