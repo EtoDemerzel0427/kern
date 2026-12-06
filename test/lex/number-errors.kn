@@ -1,0 +1,23 @@
+// RUN: not %kernc %s 2>&1 | FileCheck %s
+
+// In C, 010 is 8. Kern has no octal literals, so this is an error.
+010
+// CHECK: :[[#@LINE-1]]:1: error: integer literal cannot have leading zeros; C-style octal literals are not supported
+
+// Integer literals take no suffixes.
+10u 10ull
+// CHECK: :[[#@LINE-1]]:3: error: invalid suffix 'u' on integer literal
+// CHECK: :[[#@LINE-2]]:7: error: invalid suffix 'ull' on integer literal
+
+1.5x 1f
+// CHECK: :[[#@LINE-1]]:4: error: invalid suffix 'x' on floating-point literal; only 'f' is allowed
+// CHECK: :[[#@LINE-2]]:7: error: invalid suffix 'f' on integer literal
+
+0x 0b 0b102
+// CHECK: :[[#@LINE-1]]:1: error: hexadecimal literal has no digits
+// CHECK: :[[#@LINE-2]]:4: error: binary literal has no digits
+// CHECK: :[[#@LINE-3]]:11: error: invalid digit '2' in binary literal
+
+// A separator must sit between two digits: in 1'' the first ' is not part of the number, so '' lexes as an empty character literal.
+1''
+// CHECK: :[[#@LINE-1]]:2: error: empty character literal

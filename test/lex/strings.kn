@@ -1,0 +1,37 @@
+// Character and string literals. The token text includes quotes and prefix.
+// RUN: %kernc --dump-tokens %s | FileCheck %s
+
+"hello" "" "a\n\t\\\"b" "\x41\0"
+// CHECK:      string_literal '"hello"'
+// CHECK-NEXT: string_literal '""'
+// CHECK-NEXT: string_literal '"a\n\t\\\"b"'
+// CHECK-NEXT: string_literal '"\x41\0"'
+
+// Hex escapes: one or two digits as in C++, or the delimited C++23 form.
+"\x4" "\x41" "\x41" "BC" "\x{41}BC" "\x4G"
+// CHECK-NEXT: string_literal '"\x4"'
+// CHECK-NEXT: string_literal '"\x41"'
+// CHECK-NEXT: string_literal '"\x41"'
+// CHECK-NEXT: string_literal '"BC"'
+// CHECK-NEXT: string_literal '"\x{41}BC"'
+// CHECK-NEXT: string_literal '"\x4G"'
+
+// c"..." is a C string; with a space after the c it is an identifier and a plain string.
+c"abc" c "abc" cc"abc"
+// CHECK-NEXT: c_string_literal 'c"abc"'
+// CHECK-NEXT: identifier 'c'
+// CHECK-NEXT: string_literal '"abc"'
+// CHECK-NEXT: identifier 'cc'
+// CHECK-NEXT: string_literal '"abc"'
+
+'a' '\n' '\'' '\x7F' '"'
+// CHECK-NEXT: char_literal ''a''
+// CHECK-NEXT: char_literal ''\n''
+// CHECK-NEXT: char_literal ''\'''
+// CHECK-NEXT: char_literal ''\x7F''
+// CHECK-NEXT: char_literal ''"''
+
+// A string may contain non-ASCII characters and comment markers.
+"中文 // not a comment /* neither */"
+// CHECK-NEXT: string_literal '"中文 // not a comment /* neither */"'
+// CHECK-NEXT: eof

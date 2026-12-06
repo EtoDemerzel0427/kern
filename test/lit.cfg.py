@@ -1,4 +1,5 @@
-# Kern 的 lit 配置。每个测试是一个 .kn 文件，用 // RUN: 和 // CHECK: 写在注释里。
+# lit configuration for Kern. Each test is a .kn file whose // RUN: and
+# // CHECK: lines live in comments.
 import os
 
 import lit.formats
@@ -13,7 +14,7 @@ config.test_exec_root = os.path.join(config.kern_obj_root, "test")
 
 config.substitutions.append(("%kernc", os.path.join(config.kern_tools_dir, "kernc")))
 
-# FileCheck、not 等工具从 LLVM 的 bin 目录里找。
+# FileCheck, not and friends come from LLVM's bin directory.
 config.environment["PATH"] = os.pathsep.join(
     [config.kern_tools_dir, config.llvm_tools_dir, config.environment.get("PATH", "")]
 )

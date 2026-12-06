@@ -1,3 +1,4 @@
 add_executable(kernc main.cpp)
 target_compile_definitions(kernc PRIVATE KERN_VERSION="${PROJECT_VERSION}")
+target_link_libraries(kernc PRIVATE kernLex)
 kern_link_llvm(kernc support core targetparser)

@@ -1,5 +1,6 @@
-# lit 优先用项目自带的虚拟环境（python3 -m venv .venv && .venv/bin/pip install lit），
-# 其次找 PATH 里的 lit 或 LLVM 自带的 llvm-lit。
+# Prefer lit from the project's own virtualenv
+# (python3 -m venv .venv && .venv/bin/pip install lit), then fall back to a
+# lit on PATH or LLVM's llvm-lit.
 find_program(KERN_LIT NAMES lit llvm-lit
   HINTS ${PROJECT_SOURCE_DIR}/.venv/bin ${LLVM_TOOLS_BINARY_DIR}
   REQUIRED)

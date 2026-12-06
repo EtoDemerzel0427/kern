@@ -1,0 +1,4 @@
+// A file with only comments lexes successfully to a single eof.
+// RUN: %kernc --dump-tokens %s | FileCheck %s
+// CHECK: eof '' <[[#@LINE+2]]:1>
+// CHECK-NOT: {{.}}

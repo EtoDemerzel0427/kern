@@ -1,0 +1,20 @@
+// Comments produce no tokens. Block comments nest.
+// RUN: %kernc --dump-tokens %s | FileCheck %s
+
+a /* one */ b /* outer /* inner */ still outer */ c // tail
+// CHECK:      identifier 'a'
+// CHECK-NEXT: identifier 'b'
+// CHECK-NEXT: identifier 'c'
+
+/* multi-line
+   /* nested */
+   a comment may hold "quotes" and an 'apostrophe */ d
+// CHECK-NEXT: identifier 'd'
+
+// a/b is a division; everything after a// is a comment.
+a/b a//b
+// CHECK-NEXT: identifier 'a'
+// CHECK-NEXT: slash '/'
+// CHECK-NEXT: identifier 'b'
+// CHECK-NEXT: identifier 'a'
+// CHECK-NEXT: eof

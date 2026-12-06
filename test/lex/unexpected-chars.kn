@@ -1,0 +1,26 @@
+// RUN: not %kernc %s 2>&1 | FileCheck %s
+// RUN: not %kernc --dump-tokens %s 2>/dev/null | FileCheck --check-prefix=TOKENS %s
+
+#include <stdio.h>
+// CHECK: :[[#@LINE-1]]:1: error: '#' is not valid here; Kern has no preprocessor
+
+a @ b $ c ` d \ e
+// CHECK: :[[#@LINE-1]]:3: error: unexpected character '@'
+// CHECK: :[[#@LINE-2]]:7: error: unexpected character '$'
+// CHECK: :[[#@LINE-3]]:11: error: unexpected character '`'
+// CHECK: :[[#@LINE-4]]:15: error: unexpected character '\'
+
+// The offending characters are skipped; the tokens around them still come out.
+// TOKENS:      identifier 'a'
+// TOKENS-NEXT: identifier 'b'
+// TOKENS-NEXT: identifier 'c'
+// TOKENS-NEXT: identifier 'd'
+// TOKENS-NEXT: identifier 'e'
+
+// A multi-byte character is reported once.
+变量 = 1;
+// CHECK: :[[#@LINE-1]]:1: error: non-ASCII character outside of a string literal or comment
+// CHECK: :[[#@LINE-2]]:4: error: non-ASCII character outside of a string literal or comment
+// CHECK-NOT: error:
+// TOKENS-NEXT: equal '='
+// TOKENS-NEXT: integer_literal '1'

@@ -1,0 +1,188 @@
+// Every token kind in Kern.
+//
+// This file is a table, not an ordinary header. A user defines the macros
+// below and then includes it, generating the enum, the name table, the keyword
+// lookup and so on from one source of truth (an "X-macro"). Clang's
+// TokenKinds.def works the same way.
+//
+//   TOK(Name)                    any token kind
+//   PUNCT(Name, Spelling)        a punctuator
+//   KEYWORD(Spelling)            a keyword; its enumerator is kw_<Spelling>
+//   REMOVED_KEYWORD(Spelling, Hint)
+//       a C++ keyword that Kern dropped. These are not token kinds: the lexer
+//       reports an error carrying Hint when it sees one (spec §1, §13).
+
+#ifndef TOK
+#define TOK(Name)
+#endif
+#ifndef PUNCT
+#define PUNCT(Name, Spelling) TOK(Name)
+#endif
+#ifndef KEYWORD
+#define KEYWORD(Spelling) TOK(kw_##Spelling)
+#endif
+#ifndef REMOVED_KEYWORD
+#define REMOVED_KEYWORD(Spelling, Hint)
+#endif
+
+TOK(eof)
+TOK(identifier)
+TOK(integer_literal)
+TOK(float_literal)
+TOK(char_literal)
+TOK(string_literal)   // "...", of type std::string_view
+TOK(c_string_literal) // c"...", of type const char*
+
+PUNCT(l_brace, "{")
+PUNCT(r_brace, "}")
+PUNCT(l_square, "[")
+PUNCT(r_square, "]")
+PUNCT(l_paren, "(")
+PUNCT(r_paren, ")")
+PUNCT(semi, ";")
+PUNCT(colon, ":")
+PUNCT(coloncolon, "::")
+PUNCT(comma, ",")
+PUNCT(period, ".")
+PUNCT(ellipsis, "...")
+PUNCT(arrow, "->")
+PUNCT(question, "?")
+PUNCT(tilde, "~")
+PUNCT(exclaim, "!")
+PUNCT(exclaimequal, "!=")
+PUNCT(equal, "=")
+PUNCT(equalequal, "==")
+PUNCT(plus, "+")
+PUNCT(plusplus, "++")
+PUNCT(plusequal, "+=")
+PUNCT(minus, "-")
+PUNCT(minusminus, "--")
+PUNCT(minusequal, "-=")
+PUNCT(star, "*")
+PUNCT(starequal, "*=")
+PUNCT(slash, "/")
+PUNCT(slashequal, "/=")
+PUNCT(percent, "%")
+PUNCT(percentequal, "%=")
+PUNCT(caret, "^")
+PUNCT(caretequal, "^=")
+PUNCT(amp, "&")
+PUNCT(ampamp, "&&")
+PUNCT(ampequal, "&=")
+PUNCT(pipe, "|")
+PUNCT(pipepipe, "||")
+PUNCT(pipeequal, "|=")
+PUNCT(less, "<")
+PUNCT(lessequal, "<=")
+PUNCT(spaceship, "<=>")
+PUNCT(lessless, "<<")
+PUNCT(lesslessequal, "<<=")
+PUNCT(greater, ">")
+PUNCT(greaterequal, ">=")
+PUNCT(greatergreater, ">>")
+PUNCT(greatergreaterequal, ">>=")
+
+// Built-in types (spec §4.1)
+KEYWORD(void)
+KEYWORD(bool)
+KEYWORD(char)
+KEYWORD(int8_t)
+KEYWORD(int16_t)
+KEYWORD(int32_t)
+KEYWORD(int64_t)
+KEYWORD(uint8_t)
+KEYWORD(uint16_t)
+KEYWORD(uint32_t)
+KEYWORD(uint64_t)
+KEYWORD(size_t)
+KEYWORD(ptrdiff_t)
+KEYWORD(float)
+KEYWORD(double)
+KEYWORD(auto)
+
+// Literals
+KEYWORD(true)
+KEYWORD(false)
+KEYWORD(nullptr)
+KEYWORD(this)
+
+// Declarations
+KEYWORD(class)
+KEYWORD(struct)
+KEYWORD(union)
+KEYWORD(enum)
+KEYWORD(using)
+KEYWORD(namespace)
+KEYWORD(template)
+KEYWORD(typename)
+KEYWORD(concept)
+KEYWORD(requires)
+KEYWORD(operator)
+KEYWORD(import)
+KEYWORD(export)
+KEYWORD(extern)
+KEYWORD(static)
+KEYWORD(const)
+KEYWORD(constexpr)
+KEYWORD(constinit)
+KEYWORD(mutable)
+KEYWORD(virtual)
+KEYWORD(implicit)
+KEYWORD(friend)
+KEYWORD(public)
+KEYWORD(private)
+KEYWORD(protected)
+KEYWORD(default)
+KEYWORD(delete)
+KEYWORD(static_assert)
+
+// Statements
+KEYWORD(if)
+KEYWORD(else)
+KEYWORD(while)
+KEYWORD(do)
+KEYWORD(for)
+KEYWORD(switch)
+KEYWORD(case)
+KEYWORD(break)
+KEYWORD(continue)
+KEYWORD(return)
+KEYWORD(try)
+
+// Expressions
+KEYWORD(sizeof)
+KEYWORD(alignof)
+KEYWORD(static_cast)
+KEYWORD(reinterpret_cast)
+KEYWORD(const_cast)
+
+// `override` and `final` are contextual keywords, as in C++. The parser
+// recognizes them by position, so they are not listed here.
+
+REMOVED_KEYWORD(int, "use 'int32_t'")
+REMOVED_KEYWORD(long, "use 'int64_t'")
+REMOVED_KEYWORD(short, "use 'int16_t'")
+REMOVED_KEYWORD(signed, "use a fixed-width type such as 'int32_t'")
+REMOVED_KEYWORD(unsigned, "use a fixed-width type such as 'uint32_t'")
+REMOVED_KEYWORD(wchar_t, "use 'char' and UTF-8")
+REMOVED_KEYWORD(char8_t, "'char' is already a UTF-8 code unit")
+REMOVED_KEYWORD(char16_t, "use 'char' and UTF-8")
+REMOVED_KEYWORD(char32_t, "use 'char' and UTF-8")
+REMOVED_KEYWORD(goto, "use structured control flow")
+REMOVED_KEYWORD(register, "it has no effect; remove it")
+REMOVED_KEYWORD(volatile, "use 'std::volatile_load' and 'std::volatile_store'")
+REMOVED_KEYWORD(typedef, "use a 'using' alias")
+REMOVED_KEYWORD(throw, "Kern has no exceptions; return 'std::unexpected' or call 'std::panic'")
+REMOVED_KEYWORD(catch, "Kern has no exceptions; use 'std::expected' and 'try'")
+REMOVED_KEYWORD(noexcept, "no function can throw; remove it")
+REMOVED_KEYWORD(typeid, "Kern has no RTTI")
+REMOVED_KEYWORD(dynamic_cast, "Kern has no RTTI")
+REMOVED_KEYWORD(inline, "the compiler decides inlining; remove it")
+REMOVED_KEYWORD(explicit, "constructors are explicit by default; remove it")
+REMOVED_KEYWORD(new, "use 'std::make_unique' or 'std::construct_at'")
+REMOVED_KEYWORD(NULL, "use 'nullptr'")
+
+#undef TOK
+#undef PUNCT
+#undef KEYWORD
+#undef REMOVED_KEYWORD

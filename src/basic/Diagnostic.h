@@ -1,0 +1,45 @@
+#ifndef KERN_BASIC_DIAGNOSTIC_H
+#define KERN_BASIC_DIAGNOSTIC_H
+
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/Twine.h"
+#include "llvm/Support/SMLoc.h"
+#include "llvm/Support/SourceMgr.h"
+
+namespace llvm {
+class raw_ostream;
+}
+
+namespace kern {
+
+/// The single exit point for every diagnostic.
+///
+/// A source location is an llvm::SMLoc, which is just a pointer into the
+/// source buffer. llvm::SourceMgr computes the line and column only when a
+/// diagnostic is actually printed, so tokens and AST nodes store one pointer.
+class DiagnosticEngine {
+public:
+  DiagnosticEngine(const llvm::SourceMgr &SM, llvm::raw_ostream &OS)
+      : SM(SM), OS(OS) {}
+
+  void error(llvm::SMLoc Loc, const llvm::Twine &Msg,
+             llvm::ArrayRef<llvm::SMRange> Ranges = {});
+  void warning(llvm::SMLoc Loc, const llvm::Twine &Msg,
+               llvm::ArrayRef<llvm::SMRange> Ranges = {});
+  void note(llvm::SMLoc Loc, const llvm::Twine &Msg,
+            llvm::ArrayRef<llvm::SMRange> Ranges = {});
+
+  unsigned getNumErrors() const { return NumErrors; }
+  bool hasErrors() const { return NumErrors != 0; }
+
+  const llvm::SourceMgr &getSourceMgr() const { return SM; }
+
+private:
+  const llvm::SourceMgr &SM;
+  llvm::raw_ostream &OS;
+  unsigned NumErrors = 0;
+};
+
+} // namespace kern
+
+#endif

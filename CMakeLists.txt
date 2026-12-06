@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
-# 只写 C++，但 LLVM 的 CMake 配置会用 C 做 check_include_file，所以要启用 C。
+# The project is C++ only, but LLVM's CMake config runs check_include_file,
+# which compiles C, so C must be enabled too.
 project(kern VERSION 0.0.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -11,9 +12,10 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
 
-# LLVM：固定大版本。Homebrew 的安装路径作为默认提示，
-# 其他位置用 -DLLVM_DIR=<prefix>/lib/cmake/llvm 指定。
-# LLVMConfigVersion.cmake 要求 major.minor 完全一致，所以这里不传版本号，只检查大版本。
+# LLVM is pinned to one major version. The Homebrew install path is the
+# default hint; for any other location pass -DLLVM_DIR=<prefix>/lib/cmake/llvm.
+# LLVMConfigVersion.cmake demands an exact major.minor match, so no version is
+# passed to find_package and only the major version is checked afterwards.
 set(KERN_LLVM_MAJOR 23)
 find_package(LLVM REQUIRED CONFIG
   HINTS /opt/homebrew/opt/llvm/lib/cmake/llvm)
@@ -26,11 +28,12 @@ include_directories(SYSTEM ${LLVM_INCLUDE_DIRS})
 separate_arguments(KERN_LLVM_DEFINITIONS NATIVE_COMMAND "${LLVM_DEFINITIONS}")
 add_compile_definitions(${KERN_LLVM_DEFINITIONS})
 
-# 编译器本身也不用异常和 RTTI，和 LLVM 的代码风格一致。
+# The compiler itself is built without exceptions or RTTI, like LLVM.
 add_compile_options(-Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti)
 
 # kern_link_llvm(<target> <component>...)
-# Homebrew 的 LLVM 默认链接 libLLVM.dylib；否则按组件链接静态库。
+# Homebrew's LLVM links against libLLVM.dylib; otherwise link the static
+# component libraries.
 function(kern_link_llvm target)
   if(LLVM_LINK_LLVM_DYLIB)
     target_link_libraries(${target} PRIVATE LLVM)

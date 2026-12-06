@@ -1,0 +1,42 @@
+// Keywords, built-in type names and plain identifiers.
+// RUN: %kernc --dump-tokens %s | FileCheck %s
+
+int32_t fib(int32_t n) { return n; }
+// CHECK:      kw_int32_t 'int32_t' <[[#@LINE-1]]:1>
+// CHECK-NEXT: identifier 'fib' <[[#@LINE-2]]:9>
+// CHECK-NEXT: l_paren '('
+// CHECK-NEXT: kw_int32_t 'int32_t'
+// CHECK-NEXT: identifier 'n'
+// CHECK-NEXT: r_paren ')'
+// CHECK-NEXT: l_brace '{'
+// CHECK-NEXT: kw_return 'return'
+// CHECK-NEXT: identifier 'n'
+// CHECK-NEXT: semi ';'
+// CHECK-NEXT: r_brace '}'
+
+// A keyword must match whole: one extra character makes it an identifier.
+iff _if if2 if
+// CHECK-NEXT: identifier 'iff'
+// CHECK-NEXT: identifier '_if'
+// CHECK-NEXT: identifier 'if2'
+// CHECK-NEXT: kw_if 'if'
+
+// override and final are contextual keywords, so the lexer sees identifiers.
+override final implicit import export try
+// CHECK-NEXT: identifier 'override'
+// CHECK-NEXT: identifier 'final'
+// CHECK-NEXT: kw_implicit 'implicit'
+// CHECK-NEXT: kw_import 'import'
+// CHECK-NEXT: kw_export 'export'
+// CHECK-NEXT: kw_try 'try'
+
+uint8_t size_t ptrdiff_t float double char bool void
+// CHECK-NEXT: kw_uint8_t 'uint8_t'
+// CHECK-NEXT: kw_size_t 'size_t'
+// CHECK-NEXT: kw_ptrdiff_t 'ptrdiff_t'
+// CHECK-NEXT: kw_float 'float'
+// CHECK-NEXT: kw_double 'double'
+// CHECK-NEXT: kw_char 'char'
+// CHECK-NEXT: kw_bool 'bool'
+// CHECK-NEXT: kw_void 'void'
+// CHECK-NEXT: eof '' <[[#@LINE+1]]:1>

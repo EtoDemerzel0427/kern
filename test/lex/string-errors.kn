@@ -1,0 +1,25 @@
+// RUN: not %kernc %s 2>&1 | FileCheck %s
+
+"abc
+// CHECK: :[[#@LINE-1]]:1: error: unterminated string literal
+
+"\q" "\x" "\xZ"
+// CHECK: :[[#@LINE-1]]:2: error: unknown escape sequence '\q'
+// CHECK: :[[#@LINE-2]]:7: error: \x must be followed by hexadecimal digits
+// CHECK: :[[#@LINE-3]]:12: error: \x must be followed by hexadecimal digits
+
+// C++ lets \x swallow every hex digit that follows. Kern stops at two and
+// rejects a third instead of reading "\x41BC" differently from C++.
+"\x41BC" "\x{}" "\x{41"
+// CHECK: :[[#@LINE-1]]:2: error: \x takes at most two hexadecimal digits; write \x{...} or split the string literal
+// CHECK: :[[#@LINE-2]]:11: error: \x{} has no hexadecimal digits
+// CHECK: :[[#@LINE-3]]:18: error: \x{ must be closed by '}' after its hexadecimal digits
+
+'' 'ab' 'a
+// CHECK: :[[#@LINE-1]]:1: error: empty character literal
+// CHECK: :[[#@LINE-2]]:4: error: character literal must contain exactly one character
+// CHECK: :[[#@LINE-3]]:9: error: unterminated character literal
+
+// A char is one UTF-8 code unit and cannot hold a multi-byte character.
+'中'
+// CHECK: :[[#@LINE-1]]:1: error: character literal must be a single ASCII character

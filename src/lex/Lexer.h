@@ -1,0 +1,62 @@
+#ifndef KERN_LEX_LEXER_H
+#define KERN_LEX_LEXER_H
+
+#include "lex/Token.h"
+#include "llvm/ADT/Twine.h"
+#include <vector>
+
+namespace llvm {
+class MemoryBuffer;
+}
+
+namespace kern {
+
+class DiagnosticEngine;
+
+/// Splits one source file into tokens (spec §1).
+///
+/// Whitespace and comments are skipped and produce no tokens. After an error
+/// the lexer reports it and keeps going, so that one compilation reports as
+/// many problems as possible.
+class Lexer {
+public:
+  /// Buffer must be null-terminated, which llvm::MemoryBuffer::getFile does by
+  /// default. The terminating '\0' serves as a sentinel.
+  Lexer(const llvm::MemoryBuffer &Buffer, DiagnosticEngine &Diags);
+
+  /// Returns the next token. Keeps returning eof once the end is reached.
+  Token lex();
+
+  /// Lexes the whole file. The last token of the result is always eof.
+  ///
+  /// This is what the parser uses. C++'s grammar needs tentative parsing
+  /// (spec §3.4), and with every token in an array, backtracking is just
+  /// resetting an index.
+  std::vector<Token> lexAll();
+
+private:
+  void skipTrivia();
+  void skipBlockComment();
+
+  Token lexIdentifierOrKeyword(const char *Start);
+  Token lexNumber(const char *Start);
+  Token lexCharLiteral(const char *Start);
+  Token lexStringLiteral(const char *Start, tok::TokenKind Kind);
+  void lexEscape();
+  tok::TokenKind lexPunctuator();
+  void diagnoseUnexpectedChar();
+
+  Token formToken(tok::TokenKind Kind, const char *Start) const {
+    return Token(Kind, llvm::StringRef(Start, Cur - Start));
+  }
+  bool atEnd() const { return Cur == BufEnd; }
+  void error(const char *Loc, const llvm::Twine &Msg);
+
+  DiagnosticEngine &Diags;
+  const char *BufEnd;
+  const char *Cur;
+};
+
+} // namespace kern
+
+#endif

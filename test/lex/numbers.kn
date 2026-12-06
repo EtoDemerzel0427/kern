@@ -1,0 +1,41 @@
+// Numeric literals: the lexer only tells integers from floats; it computes no values.
+// RUN: %kernc --dump-tokens %s | FileCheck %s
+
+0 123 1'000'000 0x1F 0XfF'FF 0b1010 0B1'0
+// CHECK:      integer_literal '0'
+// CHECK-NEXT: integer_literal '123'
+// CHECK-NEXT: integer_literal '1'000'000'
+// CHECK-NEXT: integer_literal '0x1F'
+// CHECK-NEXT: integer_literal '0XfF'FF'
+// CHECK-NEXT: integer_literal '0b1010'
+// CHECK-NEXT: integer_literal '0B1'0'
+
+1.5 0.5 .5 2. 1e9 1e-9 1E+9 1.5e3 1.5f 1e3f 0.0
+// CHECK-NEXT: float_literal '1.5'
+// CHECK-NEXT: float_literal '0.5'
+// CHECK-NEXT: float_literal '.5'
+// CHECK-NEXT: float_literal '2.'
+// CHECK-NEXT: float_literal '1e9'
+// CHECK-NEXT: float_literal '1e-9'
+// CHECK-NEXT: float_literal '1E+9'
+// CHECK-NEXT: float_literal '1.5e3'
+// CHECK-NEXT: float_literal '1.5f'
+// CHECK-NEXT: float_literal '1e3f'
+// CHECK-NEXT: float_literal '0.0'
+
+// A ... after a number is an ellipsis, not a decimal point.
+f(1...)
+// CHECK-NEXT: identifier 'f'
+// CHECK-NEXT: l_paren '('
+// CHECK-NEXT: integer_literal '1'
+// CHECK-NEXT: ellipsis '...'
+// CHECK-NEXT: r_paren ')'
+
+// A minus sign is never part of a literal.
+-1 1-1
+// CHECK-NEXT: minus '-'
+// CHECK-NEXT: integer_literal '1'
+// CHECK-NEXT: integer_literal '1'
+// CHECK-NEXT: minus '-'
+// CHECK-NEXT: integer_literal '1'
+// CHECK-NEXT: eof

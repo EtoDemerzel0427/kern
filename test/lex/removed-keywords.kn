@@ -1,0 +1,27 @@
+// C++ keywords that Kern dropped: an error with a hint, then lexed as identifiers.
+// RUN: not %kernc %s 2>&1 | FileCheck %s
+// RUN: not %kernc --dump-tokens %s 2>/dev/null | FileCheck --check-prefix=TOKENS %s
+
+int x;
+// CHECK: :[[#@LINE-1]]:1: error: 'int' is not part of Kern; use 'int32_t'
+// TOKENS:      identifier 'int'
+// TOKENS-NEXT: identifier 'x'
+// TOKENS-NEXT: semi ';'
+
+unsigned long y;
+// CHECK: :[[#@LINE-1]]:1: error: 'unsigned' is not part of Kern; use a fixed-width type such as 'uint32_t'
+// CHECK: :[[#@LINE-2]]:10: error: 'long' is not part of Kern; use 'int64_t'
+
+goto done;
+// CHECK: :[[#@LINE-1]]:1: error: 'goto' is not part of Kern; use structured control flow
+
+throw e;
+// CHECK: :[[#@LINE-1]]:1: error: 'throw' is not part of Kern; Kern has no exceptions
+
+p = NULL;
+// CHECK: :[[#@LINE-1]]:5: error: 'NULL' is not part of Kern; use 'nullptr'
+
+// Longer identifiers that merely contain those words are unaffected.
+// TOKENS: identifier 'integer'
+// TOKENS-NEXT: identifier 'longer'
+integer longer

@@ -1,0 +1,71 @@
+// Punctuators use maximal munch.
+// RUN: %kernc --dump-tokens %s | FileCheck %s
+
+a <=> b <= c < d
+// CHECK:      identifier 'a'
+// CHECK-NEXT: spaceship '<=>'
+// CHECK-NEXT: identifier 'b'
+// CHECK-NEXT: lessequal '<='
+// CHECK-NEXT: identifier 'c'
+// CHECK-NEXT: less '<'
+// CHECK-NEXT: identifier 'd'
+
+<<= << >>= >> >= >
+// CHECK-NEXT: lesslessequal '<<='
+// CHECK-NEXT: lessless '<<'
+// CHECK-NEXT: greatergreaterequal '>>='
+// CHECK-NEXT: greatergreater '>>'
+// CHECK-NEXT: greaterequal '>='
+// CHECK-NEXT: greater '>'
+
+-> -- -= - ++ += +
+// CHECK-NEXT: arrow '->'
+// CHECK-NEXT: minusminus '--'
+// CHECK-NEXT: minusequal '-='
+// CHECK-NEXT: minus '-'
+// CHECK-NEXT: plusplus '++'
+// CHECK-NEXT: plusequal '+='
+// CHECK-NEXT: plus '+'
+
+:: : ... . == = != !
+// CHECK-NEXT: coloncolon '::'
+// CHECK-NEXT: colon ':'
+// CHECK-NEXT: ellipsis '...'
+// CHECK-NEXT: period '.'
+// CHECK-NEXT: equalequal '=='
+// CHECK-NEXT: equal '='
+// CHECK-NEXT: exclaimequal '!='
+// CHECK-NEXT: exclaim '!'
+
+&& &= & || |= | ^= ^ *= * /= / %= % ~ ? ,
+// CHECK-NEXT: ampamp '&&'
+// CHECK-NEXT: ampequal '&='
+// CHECK-NEXT: amp '&'
+// CHECK-NEXT: pipepipe '||'
+// CHECK-NEXT: pipeequal '|='
+// CHECK-NEXT: pipe '|'
+// CHECK-NEXT: caretequal '^='
+// CHECK-NEXT: caret '^'
+// CHECK-NEXT: starequal '*='
+// CHECK-NEXT: star '*'
+// CHECK-NEXT: slashequal '/='
+// CHECK-NEXT: slash '/'
+// CHECK-NEXT: percentequal '%='
+// CHECK-NEXT: percent '%'
+// CHECK-NEXT: tilde '~'
+// CHECK-NEXT: question '?'
+// CHECK-NEXT: comma ','
+
+// The same without spaces: a+++b is a ++ + b; two dots are not an ellipsis; the [[ of an attribute is two [.
+a+++b x..y [[
+// CHECK-NEXT: identifier 'a'
+// CHECK-NEXT: plusplus '++'
+// CHECK-NEXT: plus '+'
+// CHECK-NEXT: identifier 'b'
+// CHECK-NEXT: identifier 'x'
+// CHECK-NEXT: period '.'
+// CHECK-NEXT: period '.'
+// CHECK-NEXT: identifier 'y'
+// CHECK-NEXT: l_square '['
+// CHECK-NEXT: l_square '['
+// CHECK-NEXT: eof
