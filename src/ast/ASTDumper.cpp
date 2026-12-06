@@ -3,6 +3,7 @@
 #include "ast/Decl.h"
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
+#include "ast/Type.h"
 #include "ast/TypeRepr.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/SourceMgr.h"
@@ -51,6 +52,19 @@ private:
     return OS << '\'';
   }
 
+  /// After semantic analysis every expression has a type; print it, and mark
+  /// lvalues. Straight out of the parser there is nothing to print.
+  llvm::raw_ostream &exprType(const Expr *E) {
+    if (E->getType()) {
+      OS << " : '";
+      printType(E->getType(), OS);
+      OS << '\'';
+      if (E->isLValue())
+        OS << " lvalue";
+    }
+    return OS;
+  }
+
   struct Indent {
     explicit Indent(Dumper &D) : D(D) { ++D.Depth; }
     ~Indent() { --D.Depth; }
@@ -67,7 +81,7 @@ void Dumper::dump(const Decl *D) {
   case Decl::K_Function: {
     const auto *F = cast<FunctionDecl>(D);
     header("FunctionDecl", F->getLoc()) << ' ' << F->getName();
-    type(F->getReturnType());
+    type(F->getReturnTypeRepr());
     if (F->isExternC())
       OS << " extern_c";
     if (F->isVariadic())
@@ -84,13 +98,13 @@ void Dumper::dump(const Decl *D) {
     const auto *P = cast<ParamDecl>(D);
     header("ParamDecl", P->getLoc())
         << ' ' << (P->getName().empty() ? "<unnamed>" : P->getName());
-    type(P->getType()) << '\n';
+    type(P->getTypeRepr()) << '\n';
     return;
   }
   case Decl::K_Var: {
     const auto *V = cast<VarDecl>(D);
     header("VarDecl", V->getLoc()) << ' ' << V->getName();
-    type(V->getType());
+    type(V->getTypeRepr());
     switch (V->getInitStyle()) {
     case VarDecl::InitStyle::None:
       OS << " init=none";
@@ -195,33 +209,41 @@ void Dumper::dump(const Expr *E) {
   switch (E->getKind()) {
   case Expr::K_IntegerLiteral:
     header("IntegerLiteral", E->getLoc())
-        << ' ' << cast<IntegerLiteral>(E)->getText() << '\n';
+        << ' ' << cast<IntegerLiteral>(E)->getText();
+    exprType(E) << '\n';
     return;
   case Expr::K_FloatLiteral:
     header("FloatLiteral", E->getLoc())
-        << ' ' << cast<FloatLiteral>(E)->getText() << '\n';
+        << ' ' << cast<FloatLiteral>(E)->getText();
+    exprType(E) << '\n';
     return;
   case Expr::K_BoolLiteral:
     header("BoolLiteral", E->getLoc())
-        << ' ' << (cast<BoolLiteral>(E)->getValue() ? "true" : "false") << '\n';
+        << ' ' << (cast<BoolLiteral>(E)->getValue() ? "true" : "false");
+    exprType(E) << '\n';
     return;
   case Expr::K_CharLiteral:
     header("CharLiteral", E->getLoc())
-        << ' ' << cast<CharLiteral>(E)->getText() << '\n';
+        << ' ' << cast<CharLiteral>(E)->getText();
+    exprType(E) << '\n';
     return;
   case Expr::K_StringLiteral:
     header("StringLiteral", E->getLoc())
-        << ' ' << cast<StringLiteral>(E)->getText() << '\n';
+        << ' ' << cast<StringLiteral>(E)->getText();
+    exprType(E) << '\n';
     return;
   case Expr::K_NullptrLiteral:
-    header("NullptrLiteral", E->getLoc()) << '\n';
+    header("NullptrLiteral", E->getLoc());
+    exprType(E) << '\n';
     return;
   case Expr::K_DeclRef:
     header("DeclRefExpr", E->getLoc())
-        << ' ' << cast<DeclRefExpr>(E)->getName() << '\n';
+        << ' ' << cast<DeclRefExpr>(E)->getName();
+    exprType(E) << '\n';
     return;
   case Expr::K_Paren: {
-    header("ParenExpr", E->getLoc()) << '\n';
+    header("ParenExpr", E->getLoc());
+    exprType(E) << '\n';
     Indent I(*this);
     dump(cast<ParenExpr>(E)->getInner());
     return;
@@ -230,14 +252,16 @@ void Dumper::dump(const Expr *E) {
     const auto *U = cast<UnaryExpr>(E);
     header("UnaryExpr", E->getLoc())
         << (isPostfix(U->getOp()) ? " postfix '" : " prefix '")
-        << getSpelling(U->getOp()) << "'\n";
+        << getSpelling(U->getOp()) << "'";
+    exprType(E) << '\n';
     Indent I(*this);
     dump(U->getOperand());
     return;
   }
   case Expr::K_Binary: {
     const auto *B = cast<BinaryExpr>(E);
-    header("BinaryExpr", E->getLoc()) << " '" << getSpelling(B->getOp()) << "'\n";
+    header("BinaryExpr", E->getLoc()) << " '" << getSpelling(B->getOp()) << "'";
+    exprType(E) << '\n';
     Indent I(*this);
     dump(B->getLHS());
     dump(B->getRHS());
@@ -245,7 +269,8 @@ void Dumper::dump(const Expr *E) {
   }
   case Expr::K_Conditional: {
     const auto *C = cast<ConditionalExpr>(E);
-    header("ConditionalExpr", E->getLoc()) << '\n';
+    header("ConditionalExpr", E->getLoc());
+    exprType(E) << '\n';
     Indent I(*this);
     dump(C->getCond());
     dump(C->getThen());
@@ -255,7 +280,8 @@ void Dumper::dump(const Expr *E) {
   case Expr::K_Call: {
     // Children: the callee, then the arguments.
     const auto *C = cast<CallExpr>(E);
-    header("CallExpr", E->getLoc()) << '\n';
+    header("CallExpr", E->getLoc());
+    exprType(E) << '\n';
     Indent I(*this);
     dump(C->getCallee());
     for (const Expr *Arg : C->getArgs())
@@ -264,7 +290,8 @@ void Dumper::dump(const Expr *E) {
   }
   case Expr::K_Subscript: {
     const auto *Sub = cast<SubscriptExpr>(E);
-    header("SubscriptExpr", E->getLoc()) << '\n';
+    header("SubscriptExpr", E->getLoc());
+    exprType(E) << '\n';
     Indent I(*this);
     dump(Sub->getBase());
     dump(Sub->getIndex());
@@ -273,9 +300,17 @@ void Dumper::dump(const Expr *E) {
   case Expr::K_Cast: {
     const auto *C = cast<CastExpr>(E);
     header("CastExpr", E->getLoc()) << ' ' << getCastKindName(C->getCastKind());
-    type(C->getType()) << '\n';
+    type(C->getTypeRepr());
+    exprType(E) << '\n';
     Indent I(*this);
     dump(C->getOperand());
+    return;
+  }
+  case Expr::K_ImplicitCast: {
+    header("ImplicitCastExpr", E->getLoc());
+    exprType(E) << '\n';
+    Indent I(*this);
+    dump(cast<ImplicitCastExpr>(E)->getOperand());
     return;
   }
   }

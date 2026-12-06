@@ -24,6 +24,27 @@ ninja -C build check-kern
 
 LLVM 不在 Homebrew 默认路径时，配置时加上 `-DLLVM_DIR=<prefix>/lib/cmake/llvm`。
 
+## 用法
+
+```bash
+build/bin/kernc hello.kn -o hello    # 编译并链接（链接调用系统的 cc）
+build/bin/kernc -O2 hello.kn -o hello
+build/bin/kernc -c hello.kn          # 只生成 hello.o
+```
+
+查看每个阶段的输出：
+
+| 选项 | 输出 |
+|---|---|
+| `--dump-tokens` | token 流 |
+| `--dump-ast` | 语法分析后的语法树 |
+| `--dump-typed-ast` | 语义分析后的语法树，带类型和隐式转换 |
+| `--emit-llvm` | LLVM IR |
+
+## 进度
+
+M1 已完成：函数、局部变量、`if`/`while`/`do`/`for`、表达式、指针、`extern "C"`。还没有的：类、引用、全局变量、`switch`、`sizeof`、`std::string_view` 字符串、模块、模板。里程碑见 `docs/spec.md` §15。
+
 ## 目录
 
 | 目录 | 内容 |
@@ -33,7 +54,9 @@ LLVM 不在 Homebrew 默认路径时，配置时加上 `-DLLVM_DIR=<prefix>/lib/
 | `src/lex/` | 词法分析器 |
 | `src/ast/` | 语法树节点（`Decl`、`Stmt`、`Expr`、`TypeRepr`）、分配节点的 `ASTContext`、打印语法树的 `ASTDumper` |
 | `src/parse/` | 语法分析器：手写的递归下降，把 token 数组变成语法树 |
-| `src/driver/` | `kernc` 命令行入口。`kernc --dump-tokens file.kn` 打印 token 流，`kernc --dump-ast file.kn` 打印语法树 |
+| `src/sema/` | 语义分析：名字查找、类型检查、插入隐式转换，在语法树上原地标注 |
+| `src/codegen/` | 把检查过的语法树翻译成 LLVM IR；优化和生成目标文件交给 LLVM |
+| `src/driver/` | `kernc` 命令行入口 |
 | `test/` | lit 测试，每个测试是一个 `.kn` 文件，用 `// RUN:` 和 `// CHECK:` 写在注释里 |
 
 ## 约定

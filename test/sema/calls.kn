@@ -1,0 +1,41 @@
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+extern "C" int32_t printf(const char* fmt, ...);
+int32_t one(int32_t a) { return a; }
+void nothing() { }
+
+void f(int32_t a, int64_t b, float fl) {
+    one(1);
+    one(a);
+    (one)(a);
+    nothing();
+    printf(c"%d %f\n", a, fl);
+    later(a);
+
+    one();
+    // CHECK: calls.kn:[[@LINE-1]]:5: error: 'one' takes 1 argument, but 0 were given
+    one(1, 2);
+    // CHECK: calls.kn:[[@LINE-1]]:5: error: 'one' takes 1 argument, but 2 were given
+    one(b);
+    // CHECK: calls.kn:[[@LINE-1]]:9: error: cannot pass a value of type 'int64_t' to a parameter of type 'int32_t'
+    printf();
+    // CHECK: calls.kn:[[@LINE-1]]:5: error: 'printf' takes at least 1 argument, but 0 were given
+    printf(a);
+    // CHECK: calls.kn:[[@LINE-1]]:12: error: cannot pass a value of type 'int32_t' to a parameter of type 'const char*'
+    printf(c"%d", nothing());
+    // CHECK: calls.kn:[[@LINE-1]]:19: error: a 'void' value cannot be passed as an argument
+    missing(1);
+    // CHECK: calls.kn:[[@LINE-1]]:5: error: use of undeclared name 'missing'
+    a(1);
+    // CHECK: calls.kn:[[@LINE-1]]:5: error: 'a' is not a function
+    one(1)(2);
+    // CHECK: calls.kn:[[@LINE-1]]:5: error: only a function named directly can be called for now
+    one;
+    // CHECK: calls.kn:[[@LINE-1]]:5: error: 'one' is a function
+    int32_t x = nothing();
+    // CHECK: calls.kn:[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'void'
+    nothing() + 1;
+    // CHECK: calls.kn:[[@LINE-1]]:15: error: operator '+' cannot be applied to 'void' and 'int32_t'
+}
+
+void later(int32_t x) { }

@@ -1,0 +1,35 @@
+// Reaching the end of a function that returns a value is undefined behavior
+// in C++ and a compile error in Kern.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+int32_t ok1(bool b) { if (b) return 1; else return 2; }
+int32_t ok2(bool b) { if (b) { return 1; } return 2; }
+int32_t ok3() { while (true) { } }
+int32_t ok4() { for (;;) { } }
+int32_t ok5(int32_t n) { do { return n; } while (n > 0); }
+int32_t ok6(bool b) { while (true) { if (b) return 1; } }
+int32_t ok7(bool b) { for (;;) { while (b) { break; } } }
+void ok8() { }
+void ok9(bool b) { if (b) return; }
+int32_t main() { }
+
+int32_t bad1() { }
+// CHECK: returns.kn:[[@LINE-1]]:19: error: control can reach the end of 'bad1' without returning a value
+int32_t bad2(bool b) { if (b) return 1; }
+// CHECK: returns.kn:[[@LINE-1]]:42: error: control can reach the end of 'bad2' without returning a value
+int32_t bad3(bool b) { while (b) { return 1; } }
+// CHECK: returns.kn:[[@LINE-1]]:49: error: control can reach the end of 'bad3' without returning a value
+int32_t bad4(bool b) { while (true) { if (b) break; } }
+// CHECK: returns.kn:[[@LINE-1]]:56: error: control can reach the end of 'bad4' without returning a value
+int32_t bad5(int32_t n) { for (; n > 0; ) { return 1; } }
+// CHECK: returns.kn:[[@LINE-1]]:58: error: control can reach the end of 'bad5' without returning a value
+int32_t bad6() { return; }
+// CHECK: returns.kn:[[@LINE-1]]:18: error: 'bad6' must return a value of type 'int32_t'
+void bad7() { return 1; }
+// CHECK: returns.kn:[[@LINE-1]]:22: error: 'bad7' returns 'void' and cannot return a value
+int64_t bad8(double d) { return d; }
+// CHECK: returns.kn:[[@LINE-1]]:33: error: cannot return a value of type 'double' from a function returning 'int64_t'
+void bad9() { break; }
+// CHECK: returns.kn:[[@LINE-1]]:15: error: 'break' is only allowed inside a loop
+void bad10() { continue; }
+// CHECK: returns.kn:[[@LINE-1]]:16: error: 'continue' is only allowed inside a loop

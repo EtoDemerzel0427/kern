@@ -1,0 +1,21 @@
+// A condition must be a bool; nothing converts to bool implicitly (spec §7.1).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+void f(int32_t n, int32_t* p, double d, bool b) {
+    if (b) { }
+    if (n != 0) { }
+    while (p != nullptr) { break; }
+    for (; n < 10; ++n) { }
+    do { } while (!b);
+
+    if (n) { }
+    // CHECK: conditions.kn:[[@LINE-1]]:9: error: a condition must have type 'bool', not 'int32_t'
+    while (p) { }
+    // CHECK: conditions.kn:[[@LINE-1]]:12: error: a condition must have type 'bool', not 'int32_t*'
+    for (; d; ) { }
+    // CHECK: conditions.kn:[[@LINE-1]]:12: error: a condition must have type 'bool', not 'double'
+    do { } while (n);
+    // CHECK: conditions.kn:[[@LINE-1]]:19: error: a condition must have type 'bool', not 'int32_t'
+    n = n ? 1 : 2;
+    // CHECK: conditions.kn:[[@LINE-1]]:9: error: a condition must have type 'bool', not 'int32_t'
+}

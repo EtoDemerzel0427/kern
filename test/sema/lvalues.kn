@@ -1,0 +1,54 @@
+// What can be assigned to, incremented and have its address taken.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+int32_t value() { return 1; }
+
+void f(int32_t a, int32_t* p, const int32_t c, const int32_t* cp,
+       int32_t* const pc) {
+    a = 1;
+    *p = 1;
+    p[2] = 1;
+    (a) = 1;
+    ++a;
+    ++++a;
+    (a = 2) = 3;
+    *pc = 1;
+    p = &a;
+    cp = &c;
+    int32_t** pp = &p;
+    p++;
+    a += 1;
+
+    c = 1;
+    // CHECK: lvalues.kn:[[@LINE-1]]:7: error: cannot assign to a const object
+    *cp = 1;
+    // CHECK: lvalues.kn:[[@LINE-1]]:9: error: cannot assign to a const object
+    cp[0] = 1;
+    // CHECK: lvalues.kn:[[@LINE-1]]:11: error: cannot assign to a const object
+    pc = p;
+    // CHECK: lvalues.kn:[[@LINE-1]]:8: error: cannot assign to a const object
+    1 = a;
+    // CHECK: lvalues.kn:[[@LINE-1]]:7: error: cannot assign to a temporary value
+    a + 1 = 2;
+    // CHECK: lvalues.kn:[[@LINE-1]]:11: error: cannot assign to a temporary value
+    a++ = 2;
+    // CHECK: lvalues.kn:[[@LINE-1]]:9: error: cannot assign to a temporary value
+    value() = 2;
+    // CHECK: lvalues.kn:[[@LINE-1]]:13: error: cannot assign to a temporary value
+    ++c;
+    // CHECK: lvalues.kn:[[@LINE-1]]:5: error: cannot increment a const object
+    a++++;
+    // CHECK: lvalues.kn:[[@LINE-1]]:8: error: cannot increment a temporary value
+    &1;
+    // CHECK: lvalues.kn:[[@LINE-1]]:5: error: cannot take the address of a temporary value
+    &value();
+    // CHECK: lvalues.kn:[[@LINE-1]]:5: error: cannot take the address of a temporary value
+    p = &c;
+    // CHECK: lvalues.kn:[[@LINE-1]]:9: error: cannot assign a value of type 'const int32_t*' to an object of type 'int32_t*'
+    *a;
+    // CHECK: lvalues.kn:[[@LINE-1]]:5: error: operator '*' needs a pointer, but the operand has type 'int32_t'
+    a[0];
+    // CHECK: lvalues.kn:[[@LINE-1]]:5: error: cannot index a value of type 'int32_t'
+    p[1.5];
+    // CHECK: lvalues.kn:[[@LINE-1]]:7: error: an index must be an integer, not 'double'
+}

@@ -1,0 +1,69 @@
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+int32_t proto(int32_t a);
+int32_t proto(int32_t b) { return b; }
+int32_t proto(int32_t c);
+
+void dup() { }
+void dup() { }
+// CHECK: declarations.kn:[[@LINE-1]]:6: error: redefinition of 'dup'
+// CHECK: declarations.kn:[[@LINE-3]]:6: note: previous definition is here
+void overload(int32_t a) { }
+void overload(int64_t a) { }
+// CHECK: declarations.kn:[[@LINE-1]]:6: error: 'overload' is declared again with a different signature
+auto deduced() { return 1; }
+// CHECK: declarations.kn:[[@LINE-1]]:1: error: return type deduction is not implemented yet
+void params(void v, auto x) { }
+// CHECK: declarations.kn:[[@LINE-1]]:13: error: a parameter cannot have type 'void'
+// CHECK: declarations.kn:[[@LINE-2]]:21: error: 'auto' is not allowed here
+int32_t global = 1;
+// CHECK: declarations.kn:[[@LINE-1]]:1: error: namespace-scope variables are not implemented yet
+
+void same_name(int32_t a, int32_t a) { }
+// CHECK: declarations.kn:[[@LINE-1]]:35: error: redefinition of 'a'
+
+void locals(int32_t p) {
+    int32_t a = 1;
+    { int32_t a = 2; }
+    for (int32_t i = 0; i < 1; ++i) { int32_t a = 3; }
+    if (int32_t t = a; t > 0) { int32_t u = t; }
+    auto b = a;
+    b = 5;
+    const auto c = a;
+    int32_t z{};
+    constexpr int32_t k = 10;
+    constexpr double pi = 3.14;
+
+    int32_t a = 4;
+    // CHECK: declarations.kn:[[@LINE-1]]:13: error: redefinition of 'a'
+    int32_t p = 5;
+    // CHECK: declarations.kn:[[@LINE-1]]:13: error: redefinition of 'p'
+    int32_t x;
+    // CHECK: declarations.kn:[[@LINE-1]]:13: error: variable 'x' must be initialized
+    int32_t* ptr;
+    // CHECK: declarations.kn:[[@LINE-1]]:14: error: variable 'ptr' must be initialized
+    auto y;
+    // CHECK: declarations.kn:[[@LINE-1]]:10: error: a variable declared 'auto' needs an initializer of the form '= value'
+    auto n = nullptr;
+    // CHECK: declarations.kn:[[@LINE-1]]:14: error: cannot deduce a variable type from an initializer of type 'nullptr_t'
+    auto w{1};
+    // CHECK: declarations.kn:[[@LINE-1]]:10: error: a variable declared 'auto' needs an initializer of the form '= value'
+    void v = 0;
+    // CHECK: declarations.kn:[[@LINE-1]]:5: error: a variable cannot have type 'void'
+    int32_t two{1, 2};
+    // CHECK: declarations.kn:[[@LINE-1]]:20: error: a variable of type 'int32_t' is initialized from a single value
+    c = 1;
+    // CHECK: declarations.kn:[[@LINE-1]]:7: error: cannot assign to a const object
+    k = 11;
+    // CHECK: declarations.kn:[[@LINE-1]]:7: error: cannot assign to a const object
+    constexpr int32_t ce = a;
+    // CHECK: declarations.kn:[[@LINE-1]]:28: error: constant evaluation is not implemented yet
+    int32_t self = self;
+    // CHECK: declarations.kn:[[@LINE-1]]:20: error: use of undeclared name 'self'
+    t = 1;
+    // CHECK: declarations.kn:[[@LINE-1]]:5: error: use of undeclared name 't'
+    undeclared = 1;
+    // CHECK: declarations.kn:[[@LINE-1]]:5: error: use of undeclared name 'undeclared'
+    int32_t s = "text";
+    // CHECK: declarations.kn:[[@LINE-1]]:17: error: a string literal has type 'std::string_view', which is not implemented yet
+}

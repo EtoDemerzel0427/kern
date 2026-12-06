@@ -1,0 +1,116 @@
+#include "ast/Type.h"
+
+#include "ast/ASTContext.h"
+#include "llvm/Support/Casting.h"
+#include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/raw_ostream.h"
+
+using namespace kern;
+using llvm::cast;
+using llvm::dyn_cast;
+
+bool Type::isBuiltin(BuiltinTypeKind BK) const {
+  const auto *B = dyn_cast<BuiltinType>(this);
+  return B && B->getBuiltinKind() == BK;
+}
+
+bool Type::isInteger() const {
+  const auto *B = dyn_cast<BuiltinType>(this);
+  return B && B->getBuiltinKind() >= BuiltinTypeKind::Int8 &&
+         B->getBuiltinKind() <= BuiltinTypeKind::PtrDiff;
+}
+
+bool Type::isSignedInteger() const {
+  const auto *B = dyn_cast<BuiltinType>(this);
+  if (!B)
+    return false;
+  switch (B->getBuiltinKind()) {
+  case BuiltinTypeKind::Int8:
+  case BuiltinTypeKind::Int16:
+  case BuiltinTypeKind::Int32:
+  case BuiltinTypeKind::Int64:
+  case BuiltinTypeKind::PtrDiff:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool Type::isFloating() const {
+  return isBuiltin(BuiltinTypeKind::Float) ||
+         isBuiltin(BuiltinTypeKind::Double);
+}
+
+unsigned Type::getIntegerWidth() const {
+  switch (cast<BuiltinType>(this)->getBuiltinKind()) {
+  case BuiltinTypeKind::Bool:
+  case BuiltinTypeKind::Char:
+  case BuiltinTypeKind::Int8:
+  case BuiltinTypeKind::UInt8:
+    return 8;
+  case BuiltinTypeKind::Int16:
+  case BuiltinTypeKind::UInt16:
+    return 16;
+  case BuiltinTypeKind::Int32:
+  case BuiltinTypeKind::UInt32:
+    return 32;
+  case BuiltinTypeKind::Int64:
+  case BuiltinTypeKind::UInt64:
+  // Only 64-bit targets are supported for now.
+  case BuiltinTypeKind::Size:
+  case BuiltinTypeKind::PtrDiff:
+    return 64;
+  default:
+    llvm_unreachable("not an integer-like type");
+  }
+}
+
+QualType Type::getPointee() const { return cast<PointerType>(this)->getPointee(); }
+
+void kern::printType(QualType T, llvm::raw_ostream &OS) {
+  if (T.isNull()) {
+    OS << "<error>";
+    return;
+  }
+  if (const auto *P = dyn_cast<PointerType>(T.getType())) {
+    printType(P->getPointee(), OS);
+    OS << '*';
+    if (T.isConst())
+      OS << " const";
+    return;
+  }
+  if (T.isConst())
+    OS << "const ";
+  OS << getBuiltinTypeName(cast<BuiltinType>(T.getType())->getBuiltinKind());
+}
+
+std::string kern::toString(QualType T) {
+  std::string S;
+  llvm::raw_string_ostream OS(S);
+  printType(T, OS);
+  return S;
+}
+
+//===----------------------------------------------------------------------===//
+// ASTContext: type uniquing
+//===----------------------------------------------------------------------===//
+
+ASTContext::ASTContext() {
+  for (unsigned I = 0; I != NumBuiltinTypes; ++I)
+    Builtins[I] = new (Allocator.Allocate<BuiltinType>())
+        BuiltinType(static_cast<BuiltinTypeKind>(I));
+}
+
+QualType ASTContext::getBuiltinType(BuiltinTypeKind BK) const {
+  return QualType(Builtins[static_cast<unsigned>(BK)]);
+}
+
+QualType ASTContext::getPointerType(QualType Pointee) {
+  // The key packs the pointee's Type pointer and its const bit into one word.
+  uintptr_t Key = reinterpret_cast<uintptr_t>(Pointee.getType()) |
+                  (Pointee.isConst() ? 1 : 0);
+  const PointerType *&Slot = PointerTypes[Key];
+  if (!Slot)
+    Slot = new (Allocator.Allocate<PointerType>()) PointerType(Pointee);
+  return QualType(Slot);
+}

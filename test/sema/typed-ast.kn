@@ -1,0 +1,47 @@
+// After semantic analysis every expression has a type, names are resolved,
+// and each implicit conversion is its own node.
+// RUN: %kernc --dump-typed-ast %s | FileCheck %s
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int64_t widen(int32_t a, const int32_t* p) {
+    int8_t s = -128;
+    // CHECK:      VarDecl {{.*}} s 'int8_t'
+    // CHECK-NEXT:   UnaryExpr {{.*}} prefix '-' : 'int8_t'
+    // CHECK-NEXT:     IntegerLiteral {{.*}} 128 : 'int8_t'
+    float f = 1.5f;
+    // CHECK:      FloatLiteral {{.*}} 1.5f : 'float'
+
+    // Arguments matching "..." get C's default promotions.
+    printf(c"%d %f %c\n", s, f, 'a');
+    // CHECK:      CallExpr {{.*}} : 'int32_t'
+    // CHECK:        StringLiteral {{.*}} : 'const char*'
+    // CHECK-NEXT:   ImplicitCastExpr {{.*}} : 'int32_t'
+    // CHECK-NEXT:     DeclRefExpr {{.*}} s : 'int8_t' lvalue
+    // CHECK-NEXT:   ImplicitCastExpr {{.*}} : 'double'
+    // CHECK-NEXT:     DeclRefExpr {{.*}} f : 'float' lvalue
+    // CHECK-NEXT:   ImplicitCastExpr {{.*}} : 'int32_t'
+    // CHECK-NEXT:     CharLiteral {{.*}} 'a' : 'char'
+
+    int64_t w = a;
+    // CHECK:      VarDecl {{.*}} w 'int64_t'
+    // CHECK-NEXT:   ImplicitCastExpr {{.*}} : 'int64_t'
+    // CHECK-NEXT:     DeclRefExpr {{.*}} a : 'int32_t' lvalue
+
+    // The literal takes the type of the operand next to it.
+    w = w + 1;
+    // CHECK:      BinaryExpr {{.*}} '=' : 'int64_t' lvalue
+    // CHECK:        BinaryExpr {{.*}} '+' : 'int64_t'
+    // CHECK:          IntegerLiteral {{.*}} 1 : 'int64_t'
+
+    return p == nullptr ? a : p[0];
+    // CHECK:      ReturnStmt
+    // CHECK-NEXT:   ImplicitCastExpr {{.*}} : 'int64_t'
+    // CHECK-NEXT:     ConditionalExpr {{.*}} : 'int32_t'
+    // CHECK-NEXT:       BinaryExpr {{.*}} '==' : 'bool'
+    // CHECK-NEXT:         DeclRefExpr {{.*}} p : 'const int32_t*' lvalue
+    // CHECK-NEXT:         ImplicitCastExpr {{.*}} : 'const int32_t*'
+    // CHECK-NEXT:           NullptrLiteral {{.*}} : 'nullptr_t'
+    // CHECK-NEXT:       DeclRefExpr {{.*}} a : 'int32_t' lvalue
+    // CHECK-NEXT:       SubscriptExpr {{.*}} : 'const int32_t' lvalue
+}

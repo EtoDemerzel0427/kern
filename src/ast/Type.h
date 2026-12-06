@@ -1,0 +1,113 @@
+#ifndef KERN_AST_TYPE_H
+#define KERN_AST_TYPE_H
+
+#include "ast/TypeRepr.h"
+#include <cstdint>
+#include <string>
+
+namespace llvm {
+class raw_ostream;
+}
+
+namespace kern {
+
+class Type;
+
+/// A type together with its top-level const qualifier.
+///
+/// "const int32_t" and "int32_t" share one Type object and differ only in
+/// this bit, the same split clang makes. Two QualTypes are the same type
+/// exactly when they compare equal, because Type objects are unique (see
+/// ASTContext).
+class QualType {
+public:
+  QualType() = default;
+  QualType(const Type *Ty, bool IsConst = false) : Ty(Ty), Const(IsConst) {}
+
+  /// A null QualType marks an expression whose type could not be computed
+  /// because an error was already reported inside it.
+  bool isNull() const { return Ty == nullptr; }
+  explicit operator bool() const { return Ty != nullptr; }
+
+  const Type *getType() const { return Ty; }
+  const Type *operator->() const { return Ty; }
+  bool isConst() const { return Const; }
+
+  QualType withConst() const { return QualType(Ty, true); }
+  QualType withoutConst() const { return QualType(Ty, false); }
+
+  friend bool operator==(QualType A, QualType B) {
+    return A.Ty == B.Ty && A.Const == B.Const;
+  }
+  friend bool operator!=(QualType A, QualType B) { return !(A == B); }
+
+private:
+  const Type *Ty = nullptr;
+  bool Const = false;
+};
+
+/// A type as the language sees it, as opposed to TypeRepr, which is a type as
+/// the programmer wrote it.
+///
+/// Every distinct type exists exactly once: ASTContext hands out the same
+/// object for the same type, so comparing two types is comparing two
+/// pointers.
+class Type {
+public:
+  enum Kind : uint8_t { K_Builtin, K_Pointer };
+
+  Kind getKind() const { return TheKind; }
+
+  bool isBuiltin(BuiltinTypeKind BK) const;
+  bool isVoid() const { return isBuiltin(BuiltinTypeKind::Void); }
+  bool isBool() const { return isBuiltin(BuiltinTypeKind::Bool); }
+  bool isChar() const { return isBuiltin(BuiltinTypeKind::Char); }
+  bool isNullPtr() const { return isBuiltin(BuiltinTypeKind::NullPtr); }
+  /// int8_t ... uint64_t, size_t, ptrdiff_t. Not bool and not char: Kern
+  /// keeps both out of arithmetic (spec §4.1).
+  bool isInteger() const;
+  bool isSignedInteger() const;
+  bool isFloating() const;
+  bool isArithmetic() const { return isInteger() || isFloating(); }
+  bool isPointer() const { return TheKind == K_Pointer; }
+
+  /// Width in bits of an integer, bool or char type.
+  unsigned getIntegerWidth() const;
+
+  /// For a pointer type, what it points to.
+  QualType getPointee() const;
+
+protected:
+  explicit Type(Kind K) : TheKind(K) {}
+
+private:
+  Kind TheKind;
+};
+
+class BuiltinType : public Type {
+public:
+  explicit BuiltinType(BuiltinTypeKind BK) : Type(K_Builtin), BK(BK) {}
+  BuiltinTypeKind getBuiltinKind() const { return BK; }
+  static bool classof(const Type *T) { return T->getKind() == K_Builtin; }
+
+private:
+  BuiltinTypeKind BK;
+};
+
+class PointerType : public Type {
+public:
+  explicit PointerType(QualType Pointee) : Type(K_Pointer), Pointee(Pointee) {}
+  QualType getPointee() const { return Pointee; }
+  static bool classof(const Type *T) { return T->getKind() == K_Pointer; }
+
+private:
+  QualType Pointee;
+};
+
+/// Prints the type the way it is written in source: "const char*".
+void printType(QualType T, llvm::raw_ostream &OS);
+std::string toString(QualType T);
+
+} // namespace kern
+
+#endif

@@ -1,6 +1,7 @@
 #ifndef KERN_AST_DECL_H
 #define KERN_AST_DECL_H
 
+#include "ast/Type.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/SMLoc.h"
@@ -41,11 +42,15 @@ public:
   ParamDecl(TypeRepr *Type, llvm::StringRef Name, llvm::SMLoc NameLoc,
             llvm::SMRange Range)
       : Decl(K_Param, Name, NameLoc, Range), Type(Type) {}
-  TypeRepr *getType() const { return Type; }
+  TypeRepr *getTypeRepr() const { return Type; }
+  /// The resolved type. Set by semantic analysis.
+  QualType getType() const { return Ty; }
+  void setType(QualType T) { Ty = T; }
   static bool classof(const Decl *D) { return D->getKind() == K_Param; }
 
 private:
   TypeRepr *Type;
+  QualType Ty;
 };
 
 /// A variable, local or at namespace scope.
@@ -59,21 +64,28 @@ public:
   };
 
   VarDecl(TypeRepr *Type, llvm::StringRef Name, llvm::SMLoc NameLoc,
-          InitStyle Style, llvm::ArrayRef<Expr *> InitArgs, bool IsConstexpr,
+          InitStyle Style, llvm::MutableArrayRef<Expr *> InitArgs,
+          bool IsConstexpr,
           llvm::SMRange Range)
       : Decl(K_Var, Name, NameLoc, Range), Type(Type), InitArgs(InitArgs),
         Style(Style), IsConstexpr(IsConstexpr) {}
 
-  TypeRepr *getType() const { return Type; }
+  TypeRepr *getTypeRepr() const { return Type; }
+  /// The resolved type; for "auto", the deduced one. Set by semantic
+  /// analysis, and null if the declaration is ill-formed.
+  QualType getType() const { return Ty; }
+  void setType(QualType T) { Ty = T; }
   InitStyle getInitStyle() const { return Style; }
   /// One expression for Copy, any number for Direct, none for None.
   llvm::ArrayRef<Expr *> getInitArgs() const { return InitArgs; }
+  void setInitArg(unsigned I, Expr *E) { InitArgs[I] = E; }
   bool isConstexpr() const { return IsConstexpr; }
   static bool classof(const Decl *D) { return D->getKind() == K_Var; }
 
 private:
   TypeRepr *Type;
-  llvm::ArrayRef<Expr *> InitArgs;
+  QualType Ty;
+  llvm::MutableArrayRef<Expr *> InitArgs;
   InitStyle Style;
   bool IsConstexpr;
 };
@@ -87,7 +99,10 @@ public:
         Params(Params), Body(Body), IsExternC(IsExternC),
         IsVariadic(IsVariadic) {}
 
-  TypeRepr *getReturnType() const { return ReturnType; }
+  TypeRepr *getReturnTypeRepr() const { return ReturnType; }
+  /// The resolved return type. Set by semantic analysis.
+  QualType getReturnType() const { return ReturnTy; }
+  void setReturnType(QualType T) { ReturnTy = T; }
   llvm::ArrayRef<ParamDecl *> getParams() const { return Params; }
   /// Null for a declaration without a definition.
   CompoundStmt *getBody() const { return Body; }
@@ -98,6 +113,7 @@ public:
 
 private:
   TypeRepr *ReturnType;
+  QualType ReturnTy;
   llvm::ArrayRef<ParamDecl *> Params;
   CompoundStmt *Body;
   bool IsExternC;

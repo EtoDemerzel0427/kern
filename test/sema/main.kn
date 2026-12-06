@@ -1,0 +1,4 @@
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+void main() { }
+// CHECK: main.kn:[[@LINE-1]]:1: error: 'main' must return 'int32_t'

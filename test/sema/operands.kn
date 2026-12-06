@@ -1,0 +1,76 @@
+// Binary operators do not convert their operands (spec §4.2), and bool and
+// char stay out of arithmetic (spec §4.1).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+void f(int32_t a, int64_t b, uint32_t u, double d, bool t, char c, int32_t* p,
+       const int32_t* cp, void* vp) {
+    a + a;
+    b * b;
+    d / d;
+    a << b;
+    p + a;
+    a + p;
+    p - p;
+    p - a;
+    p == cp;
+    p != nullptr;
+    c < 'z';
+    t == true;
+    t && !t;
+    a = b > 0 ? a : a + 1;
+    p = t ? p : nullptr;
+    b += a;
+    d -= d;
+    u <<= a;
+    p += b;
+
+    a + b;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: the operands of '+' have different types, 'int32_t' and 'int64_t'
+    a < u;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: the operands of '<' have different types, 'int32_t' and 'uint32_t'
+    a == d;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: the operands of '==' have different types, 'int32_t' and 'double'
+    d % d;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: operator '%' cannot be applied to 'double' and 'double'
+    a & b;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: the operands of '&' have different types, 'int32_t' and 'int64_t'
+    c + c;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: operator '+' cannot be applied to 'char' and 'char'
+    t + t;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: operator '+' cannot be applied to 'bool' and 'bool'
+    t < t;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: operator '<' cannot be applied to 'bool' and 'bool'
+    p + p;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: operator '+' cannot be applied to 'int32_t*' and 'int32_t*'
+    p * a;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: operator '*' cannot be applied to 'int32_t*' and 'int32_t'
+    vp + a;
+    // CHECK: operands.kn:[[@LINE-1]]:8: error: operator '+' cannot be applied to 'void*' and 'int32_t'
+    a << d;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: operator '<<' cannot be applied to 'int32_t' and 'double'
+    a && t;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: operator '&&' cannot be applied to 'int32_t' and 'bool'
+    !a;
+    // CHECK: operands.kn:[[@LINE-1]]:5: error: operator '!' needs a 'bool', but the operand has type 'int32_t'
+    ~d;
+    // CHECK: operands.kn:[[@LINE-1]]:5: error: operator '~' needs an integer, but the operand has type 'double'
+    -t;
+    // CHECK: operands.kn:[[@LINE-1]]:5: error: operator '-' needs a number, but the operand has type 'bool'
+    -p;
+    // CHECK: operands.kn:[[@LINE-1]]:5: error: operator '-' needs a number, but the operand has type 'int32_t*'
+    a <=> a;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: operator '<=>' is not implemented yet
+    a = t ? a : b;
+    // CHECK: operands.kn:[[@LINE-1]]:9: error: the two branches of '?:' have different types, 'int32_t' and 'int64_t'
+    p == vp;
+    p == a;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: operator '==' cannot be applied to 'int32_t*' and 'int32_t'
+    a += b;
+    // CHECK: operands.kn:[[@LINE-1]]:10: error: cannot assign a value of type 'int64_t' to an object of type 'int32_t'
+    a += d;
+    // CHECK: operands.kn:[[@LINE-1]]:10: error: cannot assign a value of type 'double' to an object of type 'int32_t'
+    u *= a;
+    // CHECK: operands.kn:[[@LINE-1]]:10: error: cannot assign a value of type 'int32_t' to an object of type 'uint32_t'
+    t += t;
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: operator '+=' cannot be applied to 'bool' and 'bool'
+}

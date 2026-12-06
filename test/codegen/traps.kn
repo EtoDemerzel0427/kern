@@ -1,0 +1,26 @@
+// Division by zero and oversized shifts stop the program instead of being
+// undefined behavior (spec §4.2).
+// RUN: %kernc %s -o %t
+// RUN: %t | FileCheck %s
+// RUN: not --crash %t div
+// RUN: not --crash %t rem
+// RUN: not --crash %t shift
+// RUN: %kernc -O2 %s -o %t.opt
+// RUN: not --crash %t.opt div
+
+extern "C" int32_t printf(const char* fmt, ...);
+extern "C" int32_t strcmp(const char* a, const char* b);
+
+int32_t divide(int32_t a, int32_t b) { return a / b; }
+int32_t remainder(int32_t a, int32_t b) { return a % b; }
+int32_t shift(int32_t a, int32_t n) { return a << n; }
+
+int32_t main(int32_t argc, char** argv) {
+    int32_t zero = argc - argc;
+    if (argc > 1 && strcmp(argv[1], c"div") == 0) return divide(1, zero);
+    if (argc > 1 && strcmp(argv[1], c"rem") == 0) return remainder(1, zero);
+    if (argc > 1 && strcmp(argv[1], c"shift") == 0) return shift(1, zero + 32);
+    printf(c"%d %d %d\n", divide(7, 2), remainder(7, 2), shift(1, 31));
+    // CHECK: 3 1 -2147483648
+    return 0;
+}

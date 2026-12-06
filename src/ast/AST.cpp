@@ -42,6 +42,8 @@ const char *getBuiltinTypeName(BuiltinTypeKind Kind) {
     return "double";
   case BuiltinTypeKind::Auto:
     return "auto";
+  case BuiltinTypeKind::NullPtr:
+    return "nullptr_t";
   }
   llvm_unreachable("unknown builtin type kind");
 }

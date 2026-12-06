@@ -1,0 +1,33 @@
+// The M1 milestone: compile a program, link it against the C library, run it.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+
+// extern "C" names are kept; Kern functions get a prefix; main is main.
+// IR-DAG: declare i32 @printf(ptr, ...)
+// IR-DAG: define i32 @_K3fib(i32 %n)
+// IR-DAG: define i32 @main()
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t fib(int32_t n) {
+    if (n <= 1) return n;
+    return fib(n - 1) + fib(n - 2);
+}
+
+int32_t main() {
+    for (int32_t i = 0; i < 10; ++i)
+        printf(c"%d\n", fib(i));
+    return 0;
+}
+
+// CHECK:0
+// CHECK-NEXT:1
+// CHECK-NEXT:1
+// CHECK-NEXT:2
+// CHECK-NEXT:3
+// CHECK-NEXT:5
+// CHECK-NEXT:8
+// CHECK-NEXT:13
+// CHECK-NEXT:21
+// CHECK-NEXT:34

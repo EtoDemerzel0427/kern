@@ -1,0 +1,36 @@
+// An integer literal takes its type from context and must fit (spec §1).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+void f(int64_t wide, uint8_t small) {
+    int64_t a = 5000000000;
+    uint8_t b = 255;
+    int8_t c = -128;
+    uint64_t d = 0xFFFF'FFFF'FFFF'FFFF;
+    wide = wide + 1;
+    small = small & 0x0F;
+    bool e = wide < 3000000000;
+    int64_t g = int64_t(3000000000) * 2;
+
+    uint8_t h = 300;
+    // CHECK: literals.kn:[[@LINE-1]]:17: error: literal 300 does not fit in 'uint8_t'
+    int8_t i = -129;
+    // CHECK: literals.kn:[[@LINE-1]]:17: error: literal -129 does not fit in 'int8_t'
+    uint8_t j = -1;
+    // CHECK: literals.kn:[[@LINE-1]]:18: error: literal -1 does not fit in 'uint8_t'
+    int32_t k = 3000000000;
+    // CHECK: literals.kn:[[@LINE-1]]:17: error: literal 3000000000 does not fit in 'int32_t'
+    auto l = 3000000000;
+    // CHECK: literals.kn:[[@LINE-1]]:14: error: literal 3000000000 does not fit in 'int32_t', the type of an integer literal when nothing else decides it
+    uint64_t m = 18446744073709551616;
+    // CHECK: literals.kn:[[@LINE-1]]:18: error: integer literal is too large for any integer type
+    small = small + 256;
+    // CHECK: literals.kn:[[@LINE-1]]:21: error: literal 256 does not fit in 'uint8_t'
+    uint8_t n = uint8_t(256);
+    // CHECK: literals.kn:[[@LINE-1]]:25: error: literal 256 does not fit in 'uint8_t'
+    double o = 1;
+    // CHECK: literals.kn:[[@LINE-1]]:16: error: cannot initialize a variable of type 'double' with a value of type 'int32_t'
+    float p = 1.5;
+    // CHECK: literals.kn:[[@LINE-1]]:15: error: cannot initialize a variable of type 'float' with a value of type 'double'
+    float q = 1.5f;
+    double r = 1.5f;
+}

@@ -1,0 +1,120 @@
+// Runs a program that touches every operator and conversion, with and
+// without optimization: the two must agree, since Kern has no undefined
+// behavior here for the optimizer to exploit.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char* fmt, ...);
+extern "C" void* malloc(size_t n);
+extern "C" void free(void* p);
+
+int32_t gcd(int32_t a, int32_t b) {
+    while (b != 0) {
+        int32_t t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+bool is_even(uint32_t n);
+bool is_odd(uint32_t n) { return n == 0 ? false : is_even(n - 1); }
+bool is_even(uint32_t n) { return n == 0 ? true : is_odd(n - 1); }
+
+void swap(int32_t* a, int32_t* b) {
+    int32_t t = *a;
+    *a = *b;
+    *b = t;
+}
+
+int64_t sum(const int32_t* p, size_t n) {
+    int64_t s = 0;
+    for (size_t i = 0; i < n; ++i) s += p[i];
+    return s;
+}
+
+bool side(int32_t* counter) { ++*counter; return true; }
+
+int32_t main() {
+    printf(c"gcd %d\n", gcd(48, 18));
+    printf(c"even %d odd %d\n", is_even(10), is_odd(10));
+
+    int32_t x = 3;
+    int32_t y = 4;
+    swap(&x, &y);
+    printf(c"swap %d %d\n", x, y);
+
+    int8_t small = -128;
+    int8_t wrapped = small - 1;
+    uint8_t byte = 255;
+    ++byte;
+    printf(c"wrap %d %d\n", wrapped, byte);
+
+    int32_t min = -2147483647 - 1;
+    printf(c"min/-1 %d min%%-1 %d\n", min / -1, min % -1);
+    printf(c"div %d %d rem %d %d\n", -7 / 2, 7 / -2, -7 % 2, 7 % -2);
+
+    uint32_t u = 4000000000;
+    int32_t neg = -8;
+    printf(c"shift %u %d %u\n", u >> 4, neg >> 1, uint32_t(1) << 31);
+
+    int64_t wide = x;
+    double d = 2.5;
+    float f = 1.5f;
+    double fd = f;
+    printf(c"conv %lld %.2f %d %d\n", wide + 1, d * fd, int32_t(d), int32_t(1e20));
+    printf(c"bool %d %d\n", bool(7), bool(0.0));
+    printf(c"char %c %d\n", 'A', int32_t('\n'));
+
+    int32_t* arr = static_cast<int32_t*>(malloc(size_t(40)));
+    for (int32_t i = 0; i < 10; i++) arr[i] = i * i;
+    int32_t* end = arr + 10;
+    printf(c"sum %lld dist %lld last %d\n", sum(arr, size_t(10)), int64_t(end - arr), *(end - 1));
+    int32_t* q = arr;
+    q += 3;
+    printf(c"ptr %d %d %d\n", *q++, *q, *--q);
+    free(arr);
+
+    int32_t calls = 0;
+    bool r1 = false && side(&calls);
+    bool r2 = true || side(&calls);
+    bool r3 = true && side(&calls);
+    printf(c"logic %d %d %d calls %d\n", r1, r2, r3, calls);
+
+    int32_t n = 0;
+    do { n += 2; if (n == 6) continue; if (n > 8) break; } while (true);
+    printf(c"loop %d\n", n);
+
+    int32_t a = 1;
+    int32_t b = 2;
+    a = b = 5;
+    (a += 1) += 1;
+    printf(c"assign %d %d\n", a, b);
+
+    int32_t* nothing = nullptr;
+    if (nothing == nullptr && !(x < y)) printf(c"null ok\n");
+    const int32_t k{7};
+    int32_t z{};
+    auto w = k + z;
+    printf(c"init %d %d %d\n", k, z, w);
+    printf(c"hex %d %d %d\n", 0xFF, 0b1010, 1'000'000);
+}
+
+// CHECK:gcd 6
+// CHECK-NEXT:even 1 odd 0
+// CHECK-NEXT:swap 4 3
+// CHECK-NEXT:wrap 127 0
+// CHECK-NEXT:min/-1 -2147483648 min%-1 0
+// CHECK-NEXT:div -3 -3 rem -1 1
+// CHECK-NEXT:shift 250000000 -4 2147483648
+// CHECK-NEXT:conv 5 3.75 2 2147483647
+// CHECK-NEXT:bool 1 0
+// CHECK-NEXT:char A 10
+// CHECK-NEXT:sum 285 dist 10 last 81
+// CHECK-NEXT:ptr 9 16 9
+// CHECK-NEXT:logic 0 1 1 calls 1
+// CHECK-NEXT:loop 10
+// CHECK-NEXT:assign 7 5
+// CHECK-NEXT:null ok
+// CHECK-NEXT:init 7 0 7
+// CHECK-NEXT:hex 255 10 1000000

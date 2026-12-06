@@ -1,0 +1,79 @@
+// Implicit conversions happen only on initialization, assignment, argument
+// passing and return, and only when no value can be lost (spec §4.2).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+void take32(int32_t x) { }
+void take64(int64_t x) { }
+void takeptr(const void* p) { }
+
+int64_t ok(int8_t i8, int32_t i32, uint32_t u32, float f, int32_t* p) {
+    int64_t a = i32;
+    int64_t b = u32;
+    uint64_t c = u32;
+    double d = f;
+    ptrdiff_t e = a;
+    const int32_t* cp = p;
+    void* vp = p;
+    const void* cvp = cp;
+    take64(i8);
+    takeptr(p);
+    a = i32;
+    int32_t g = int32_t(a);
+    uint32_t h = static_cast<uint32_t>(i32);
+    double i = double(i32);
+    bool j = bool(i32);
+    char k = char(65);
+    int32_t* back = static_cast<int32_t*>(vp);
+    int32_t* cc = const_cast<int32_t*>(cp);
+    size_t addr = reinterpret_cast<size_t>(p);
+    float* fp = reinterpret_cast<float*>(p);
+    return i32;
+}
+
+int32_t bad(int64_t i64, int32_t i32, uint32_t u32, double d, bool t, char c,
+            const int32_t* cp, void* vp) {
+    int32_t a = i64;
+    // CHECK: conversions.kn:[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'int64_t'
+    uint32_t b = i32;
+    // CHECK: conversions.kn:[[@LINE-1]]:18: error: cannot initialize a variable of type 'uint32_t' with a value of type 'int32_t'
+    int32_t e = u32;
+    // CHECK: conversions.kn:[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'uint32_t'
+    float f = d;
+    // CHECK: conversions.kn:[[@LINE-1]]:15: error: cannot initialize a variable of type 'float' with a value of type 'double'
+    int32_t g = d;
+    // CHECK: conversions.kn:[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'double'
+    int32_t h = t;
+    // CHECK: conversions.kn:[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'bool'
+    int32_t i = c;
+    // CHECK: conversions.kn:[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'char'
+    bool j = i32;
+    // CHECK: conversions.kn:[[@LINE-1]]:14: error: cannot initialize a variable of type 'bool' with a value of type 'int32_t'
+    size_t k = i64;
+    // CHECK: conversions.kn:[[@LINE-1]]:16: error: cannot initialize a variable of type 'size_t' with a value of type 'int64_t'
+    int32_t* p = cp;
+    // CHECK: conversions.kn:[[@LINE-1]]:18: error: cannot initialize a variable of type 'int32_t*' with a value of type 'const int32_t*'
+    int32_t* q = vp;
+    // CHECK: conversions.kn:[[@LINE-1]]:18: error: cannot initialize a variable of type 'int32_t*' with a value of type 'void*'
+    int32_t* r = 0;
+    // CHECK: conversions.kn:[[@LINE-1]]:18: error: cannot initialize a variable of type 'int32_t*' with a value of type 'int32_t'
+    take32(i64);
+    // CHECK: conversions.kn:[[@LINE-1]]:12: error: cannot pass a value of type 'int64_t' to a parameter of type 'int32_t'
+    i32 = i64;
+    // CHECK: conversions.kn:[[@LINE-1]]:11: error: cannot assign a value of type 'int64_t' to an object of type 'int32_t'
+    p = static_cast<int32_t*>(cp);
+    // CHECK: conversions.kn:[[@LINE-1]]:9: error: cannot convert 'const int32_t*' to 'int32_t*' with static_cast
+    p = reinterpret_cast<int32_t*>(cp);
+    // CHECK: conversions.kn:[[@LINE-1]]:9: error: cannot convert 'const int32_t*' to 'int32_t*' with reinterpret_cast
+    p = const_cast<int32_t*>(vp);
+    // CHECK: conversions.kn:[[@LINE-1]]:9: error: cannot convert 'void*' to 'int32_t*' with const_cast
+    p = static_cast<int32_t*>(i64);
+    // CHECK: conversions.kn:[[@LINE-1]]:9: error: cannot convert 'int64_t' to 'int32_t*' with static_cast
+    int32_t* good = &i32;
+    float* fp = static_cast<float*>(good);
+    // CHECK: conversions.kn:[[@LINE-1]]:17: error: cannot convert 'int32_t*' to 'float*' with static_cast
+    i32 = reinterpret_cast<int32_t>(good);
+    // CHECK: conversions.kn:[[@LINE-1]]:11: error: cannot convert 'int32_t*' to 'int32_t' with reinterpret_cast
+    fp = good;
+    return i64;
+    // CHECK: conversions.kn:[[@LINE-1]]:12: error: cannot return a value of type 'int64_t' from a function returning 'int32_t'
+}

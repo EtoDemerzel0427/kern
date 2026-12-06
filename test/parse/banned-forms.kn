@@ -1,6 +1,6 @@
 // C++ forms that Kern removes get a targeted message, and parsing resumes
 // at the next statement.
-// RUN: not %kernc %s 2>&1 | FileCheck %s
+// RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s
 
 void f() {
     int32_t a(1);
