@@ -1,0 +1,12 @@
+// Features planned for later milestones are rejected clearly instead of
+// producing a confusing syntax error.
+// RUN: not %kernc %s 2>&1 | FileCheck %s
+
+void f(int32_t x) {
+    switch (x) { }
+    // CHECK: not-yet.kn:[[@LINE-1]]:5: error: switch statements are not implemented yet
+    x = sizeof(x);
+    // CHECK: not-yet.kn:[[@LINE-1]]:9: error: {{.*}}not implemented yet
+    x = this;
+    // CHECK: not-yet.kn:[[@LINE-1]]:9: error: {{.*}}not implemented yet
+}

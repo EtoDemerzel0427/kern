@@ -1,10 +1,13 @@
 // kernc: the command-line entry point of the Kern compiler.
 //
-// It currently stops after lexing. Once the parser exists, this is where
-// parsing, semantic analysis and code generation will be driven from.
+// It currently stops after parsing. Semantic analysis and code generation
+// will be driven from here once they exist.
 
+#include "ast/ASTContext.h"
+#include "ast/ASTDumper.h"
 #include "basic/Diagnostic.h"
 #include "lex/Lexer.h"
+#include "parse/Parser.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/InitLLVM.h"
@@ -23,6 +26,9 @@ llvm::cl::opt<std::string> InputFile(llvm::cl::Positional,
 llvm::cl::opt<bool>
     DumpTokens("dump-tokens",
                llvm::cl::desc("Print the token stream and stop"));
+
+llvm::cl::opt<bool> DumpAST("dump-ast",
+                           llvm::cl::desc("Print the syntax tree and stop"));
 
 void printVersion(llvm::raw_ostream &OS) {
   OS << "kernc " KERN_VERSION " (LLVM " LLVM_VERSION_STRING ")\n";
@@ -63,8 +69,19 @@ int main(int argc, char **argv) {
   kern::Lexer Lex(*SM.getMemoryBuffer(BufferID), Diags);
   std::vector<kern::Token> Tokens = Lex.lexAll();
 
-  if (DumpTokens)
+  if (DumpTokens) {
     dumpTokens(Tokens, SM, BufferID);
+    return Diags.hasErrors() ? 1 : 0;
+  }
+
+  // The parser runs even after lexical errors: the lexer still produced a
+  // usable token array, and more errors per run is better.
+  kern::ASTContext Ctx;
+  kern::Parser P(Tokens, Ctx, Diags);
+  kern::TranslationUnit *TU = P.parseTranslationUnit();
+
+  if (DumpAST)
+    kern::dumpAST(*TU, SM, llvm::outs());
 
   return Diags.hasErrors() ? 1 : 0;
 }

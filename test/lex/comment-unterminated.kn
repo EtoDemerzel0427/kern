@@ -1,4 +1,4 @@
-// RUN: not %kernc %s 2>&1 | FileCheck %s
+// RUN: not %kernc --dump-tokens %s 2>&1 | FileCheck %s
 
 a /* outer /* inner */ never closed
 // CHECK: :[[#@LINE-1]]:3: error: unterminated /* comment

@@ -1,0 +1,22 @@
+// C++ forms that Kern removes get a targeted message, and parsing resumes
+// at the next statement.
+// RUN: not %kernc %s 2>&1 | FileCheck %s
+
+void f() {
+    int32_t a(1);
+    // CHECK: banned-forms.kn:[[@LINE-1]]:14: error:
+    int32_t b = 1, c = 2;
+    // CHECK: banned-forms.kn:[[@LINE-1]]:18: error:
+    int32_t d[4];
+    // CHECK: banned-forms.kn:[[@LINE-1]]:14: error:
+    int64_t e = (int64_t)a;
+    // CHECK: banned-forms.kn:[[@LINE-1]]:17: error:
+    if (a = 1) { }
+    // CHECK: banned-forms.kn:[[@LINE-1]]:11: error: an assignment cannot be used as a condition
+    while (a += 1) { }
+    // CHECK: banned-forms.kn:[[@LINE-1]]:14: error: an assignment cannot be used as a condition
+    static int32_t s = 0;
+    // CHECK: banned-forms.kn:[[@LINE-1]]:5: error: static local variables are not implemented yet
+}
+
+// CHECK-NOT: error:

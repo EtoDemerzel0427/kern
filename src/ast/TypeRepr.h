@@ -1,0 +1,89 @@
+#ifndef KERN_AST_TYPEREPR_H
+#define KERN_AST_TYPEREPR_H
+
+#include "llvm/Support/SMLoc.h"
+#include <cstdint>
+
+namespace llvm {
+class raw_ostream;
+}
+
+namespace kern {
+
+enum class BuiltinTypeKind : uint8_t {
+  Void,
+  Bool,
+  Char,
+  Int8,
+  Int16,
+  Int32,
+  Int64,
+  UInt8,
+  UInt16,
+  UInt32,
+  UInt64,
+  Size,
+  PtrDiff,
+  Float,
+  Double,
+  Auto,
+};
+
+const char *getBuiltinTypeName(BuiltinTypeKind Kind);
+
+/// A type as it was written in the source: "const char*", "int32_t".
+///
+/// This is syntax only. What the type means (its size, whether two of them
+/// are the same type) is decided by semantic analysis, which will map each
+/// TypeRepr to a canonical type of its own.
+class TypeRepr {
+public:
+  enum Kind : uint8_t { K_Builtin, K_Pointer };
+
+  Kind getKind() const { return TheKind; }
+  bool isConst() const { return IsConst; }
+  llvm::SMRange getRange() const { return Range; }
+
+protected:
+  TypeRepr(Kind K, bool IsConst, llvm::SMRange Range)
+      : TheKind(K), IsConst(IsConst), Range(Range) {}
+
+private:
+  Kind TheKind;
+  bool IsConst;
+  llvm::SMRange Range;
+};
+
+class BuiltinTypeRepr : public TypeRepr {
+public:
+  BuiltinTypeRepr(BuiltinTypeKind BK, bool IsConst, llvm::SMRange Range)
+      : TypeRepr(K_Builtin, IsConst, Range), BK(BK) {}
+
+  BuiltinTypeKind getBuiltinKind() const { return BK; }
+
+  static bool classof(const TypeRepr *T) { return T->getKind() == K_Builtin; }
+
+private:
+  BuiltinTypeKind BK;
+};
+
+/// "T*". isConst() says whether the pointer itself is const ("T* const").
+class PointerTypeRepr : public TypeRepr {
+public:
+  PointerTypeRepr(TypeRepr *Pointee, bool IsConst, llvm::SMRange Range)
+      : TypeRepr(K_Pointer, IsConst, Range), Pointee(Pointee) {}
+
+  TypeRepr *getPointee() const { return Pointee; }
+
+  static bool classof(const TypeRepr *T) { return T->getKind() == K_Pointer; }
+
+private:
+  TypeRepr *Pointee;
+};
+
+/// Prints the type the way a C++ programmer would write it.
+void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS);
+
+} // namespace kern
+
+#endif

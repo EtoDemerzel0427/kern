@@ -1,0 +1,62 @@
+// The M1 target program: the whole tree is checked, indentation included.
+// RUN: %kernc --dump-ast %s | FileCheck %s --strict-whitespace --match-full-lines
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t fib(int32_t n) {
+    if (n <= 1) return n;
+    return fib(n - 1) + fib(n - 2);
+}
+
+int32_t main() {
+    for (int32_t i = 0; i < 10; ++i)
+        printf(c"%d\n", fib(i));
+    return 0;
+}
+
+// CHECK:TranslationUnit
+// CHECK-NEXT:  FunctionDecl <4:1> printf 'int32_t' extern_c variadic
+// CHECK-NEXT:    ParamDecl <4:27> fmt 'const char*'
+// CHECK-NEXT:  FunctionDecl <6:1> fib 'int32_t'
+// CHECK-NEXT:    ParamDecl <6:13> n 'int32_t'
+// CHECK-NEXT:    CompoundStmt <6:24>
+// CHECK-NEXT:      IfStmt <7:5>
+// CHECK-NEXT:        <<null>>
+// CHECK-NEXT:        BinaryExpr <7:9> '<='
+// CHECK-NEXT:          DeclRefExpr <7:9> n
+// CHECK-NEXT:          IntegerLiteral <7:14> 1
+// CHECK-NEXT:        ReturnStmt <7:17>
+// CHECK-NEXT:          DeclRefExpr <7:24> n
+// CHECK-NEXT:        <<null>>
+// CHECK-NEXT:      ReturnStmt <8:5>
+// CHECK-NEXT:        BinaryExpr <8:12> '+'
+// CHECK-NEXT:          CallExpr <8:12>
+// CHECK-NEXT:            DeclRefExpr <8:12> fib
+// CHECK-NEXT:            BinaryExpr <8:16> '-'
+// CHECK-NEXT:              DeclRefExpr <8:16> n
+// CHECK-NEXT:              IntegerLiteral <8:20> 1
+// CHECK-NEXT:          CallExpr <8:25>
+// CHECK-NEXT:            DeclRefExpr <8:25> fib
+// CHECK-NEXT:            BinaryExpr <8:29> '-'
+// CHECK-NEXT:              DeclRefExpr <8:29> n
+// CHECK-NEXT:              IntegerLiteral <8:33> 2
+// CHECK-NEXT:  FunctionDecl <11:1> main 'int32_t'
+// CHECK-NEXT:    CompoundStmt <11:16>
+// CHECK-NEXT:      ForStmt <12:5>
+// CHECK-NEXT:        DeclStmt <12:10>
+// CHECK-NEXT:          VarDecl <12:10> i 'int32_t' init=copy
+// CHECK-NEXT:            IntegerLiteral <12:22> 0
+// CHECK-NEXT:        BinaryExpr <12:25> '<'
+// CHECK-NEXT:          DeclRefExpr <12:25> i
+// CHECK-NEXT:          IntegerLiteral <12:29> 10
+// CHECK-NEXT:        UnaryExpr <12:33> prefix '++'
+// CHECK-NEXT:          DeclRefExpr <12:35> i
+// CHECK-NEXT:        ExprStmt <13:9>
+// CHECK-NEXT:          CallExpr <13:9>
+// CHECK-NEXT:            DeclRefExpr <13:9> printf
+// CHECK-NEXT:            StringLiteral <13:16> c"%d\n"
+// CHECK-NEXT:            CallExpr <13:25>
+// CHECK-NEXT:              DeclRefExpr <13:25> fib
+// CHECK-NEXT:              DeclRefExpr <13:29> i
+// CHECK-NEXT:      ReturnStmt <14:5>
+// CHECK-NEXT:        IntegerLiteral <14:12> 0

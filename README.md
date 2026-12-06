@@ -31,7 +31,9 @@ LLVM 不在 Homebrew 默认路径时，配置时加上 `-DLLVM_DIR=<prefix>/lib/
 | `docs/` | 语言规范、`cpp-pain-log.md` |
 | `src/basic/` | 各阶段共用的基础设施：报错（`DiagnosticEngine`）、token 种类表 |
 | `src/lex/` | 词法分析器 |
-| `src/driver/` | `kernc` 命令行入口。`kernc --dump-tokens file.kn` 打印 token 流 |
+| `src/ast/` | 语法树节点（`Decl`、`Stmt`、`Expr`、`TypeRepr`）、分配节点的 `ASTContext`、打印语法树的 `ASTDumper` |
+| `src/parse/` | 语法分析器：手写的递归下降，把 token 数组变成语法树 |
+| `src/driver/` | `kernc` 命令行入口。`kernc --dump-tokens file.kn` 打印 token 流，`kernc --dump-ast file.kn` 打印语法树 |
 | `test/` | lit 测试，每个测试是一个 `.kn` 文件，用 `// RUN:` 和 `// CHECK:` 写在注释里 |
 
 ## 约定

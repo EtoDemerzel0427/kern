@@ -1,4 +1,4 @@
-// RUN: not %kernc %s 2>&1 | FileCheck %s
+// RUN: not %kernc --dump-tokens %s 2>&1 | FileCheck %s
 
 "abc
 // CHECK: :[[#@LINE-1]]:1: error: unterminated string literal

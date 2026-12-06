@@ -1,4 +1,4 @@
-// RUN: not %kernc %s 2>&1 | FileCheck %s
+// RUN: not %kernc --dump-tokens %s 2>&1 | FileCheck %s
 
 // In C, 010 is 8. Kern has no octal literals, so this is an error.
 010

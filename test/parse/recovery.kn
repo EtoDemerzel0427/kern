@@ -1,0 +1,29 @@
+// One error does not hide the code after it: later statements and later
+// functions are still parsed.
+// RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s
+
+void f() {
+    int32_t a = 1
+    int32_t b = 2;
+    // CHECK: recovery.kn:[[@LINE-2]]:18: error: expected ';'
+    a = ;
+    // CHECK: recovery.kn:[[@LINE-1]]:9: error: expected an expression
+    Foo t = 1;
+    // CHECK: recovery.kn:[[@LINE-1]]:5: error: unknown type name 'Foo'
+    b = (a + 1;
+    // CHECK: recovery.kn:[[@LINE-1]]:15: error: expected ')'
+    return;
+}
+
+void g( { }
+// CHECK: recovery.kn:[[@LINE-1]]:9: error:
+
+int32_t h() { return 7; }
+
+// CHECK-NOT: error:
+// CHECK: FunctionDecl <{{.*}}> f 'void'
+// CHECK: VarDecl <{{.*}}> a 'int32_t' init=copy
+// CHECK: VarDecl <{{.*}}> b 'int32_t' init=copy
+// CHECK: ReturnStmt
+// CHECK: FunctionDecl <{{.*}}> h 'int32_t'
+// CHECK: IntegerLiteral <{{.*}}> 7

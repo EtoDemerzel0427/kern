@@ -1,5 +1,5 @@
 // C++ keywords that Kern dropped: an error with a hint, then lexed as identifiers.
-// RUN: not %kernc %s 2>&1 | FileCheck %s
+// RUN: not %kernc --dump-tokens %s 2>&1 | FileCheck %s
 // RUN: not %kernc --dump-tokens %s 2>/dev/null | FileCheck --check-prefix=TOKENS %s
 
 int x;

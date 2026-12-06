@@ -1,0 +1,289 @@
+#include "ast/ASTDumper.h"
+
+#include "ast/Decl.h"
+#include "ast/Expr.h"
+#include "ast/Stmt.h"
+#include "ast/TypeRepr.h"
+#include "llvm/Support/Casting.h"
+#include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/raw_ostream.h"
+
+using namespace kern;
+using llvm::cast;
+
+namespace {
+
+class Dumper {
+public:
+  Dumper(const llvm::SourceMgr &SM, llvm::raw_ostream &OS) : SM(SM), OS(OS) {}
+
+  void dump(const TranslationUnit &TU) {
+    OS << "TranslationUnit\n";
+    Indent I(*this);
+    for (const Decl *D : TU.getDecls())
+      dump(D);
+  }
+  void dump(const Decl *D);
+  void dump(const Stmt *S);
+  void dump(const Expr *E);
+
+private:
+  /// Starts a line: indentation, the node's name and its location.
+  llvm::raw_ostream &header(const char *Name, llvm::SMLoc Loc) {
+    auto [Line, Col] = SM.getLineAndColumn(Loc);
+    return OS.indent(Depth * 2) << Name << " <" << Line << ':' << Col << '>';
+  }
+
+  /// An optional child that is absent. Printing a placeholder keeps the
+  /// position of every child fixed, so "for (;;)" stays unambiguous.
+  void dumpNull() { OS.indent(Depth * 2) << "<<null>>\n"; }
+
+  template <typename NodeT> void dumpOrNull(const NodeT *N) {
+    if (N)
+      dump(N);
+    else
+      dumpNull();
+  }
+
+  llvm::raw_ostream &type(const TypeRepr *T) {
+    OS << " '";
+    printTypeRepr(T, OS);
+    return OS << '\'';
+  }
+
+  struct Indent {
+    explicit Indent(Dumper &D) : D(D) { ++D.Depth; }
+    ~Indent() { --D.Depth; }
+    Dumper &D;
+  };
+
+  const llvm::SourceMgr &SM;
+  llvm::raw_ostream &OS;
+  unsigned Depth = 0;
+};
+
+void Dumper::dump(const Decl *D) {
+  switch (D->getKind()) {
+  case Decl::K_Function: {
+    const auto *F = cast<FunctionDecl>(D);
+    header("FunctionDecl", F->getLoc()) << ' ' << F->getName();
+    type(F->getReturnType());
+    if (F->isExternC())
+      OS << " extern_c";
+    if (F->isVariadic())
+      OS << " variadic";
+    OS << '\n';
+    Indent I(*this);
+    for (const ParamDecl *P : F->getParams())
+      dump(P);
+    if (F->getBody())
+      dump(F->getBody());
+    return;
+  }
+  case Decl::K_Param: {
+    const auto *P = cast<ParamDecl>(D);
+    header("ParamDecl", P->getLoc())
+        << ' ' << (P->getName().empty() ? "<unnamed>" : P->getName());
+    type(P->getType()) << '\n';
+    return;
+  }
+  case Decl::K_Var: {
+    const auto *V = cast<VarDecl>(D);
+    header("VarDecl", V->getLoc()) << ' ' << V->getName();
+    type(V->getType());
+    switch (V->getInitStyle()) {
+    case VarDecl::InitStyle::None:
+      OS << " init=none";
+      break;
+    case VarDecl::InitStyle::Copy:
+      OS << " init=copy";
+      break;
+    case VarDecl::InitStyle::Direct:
+      OS << " init=direct";
+      break;
+    }
+    if (V->isConstexpr())
+      OS << " constexpr";
+    OS << '\n';
+    Indent I(*this);
+    for (const Expr *Arg : V->getInitArgs())
+      dump(Arg);
+    return;
+  }
+  }
+}
+
+void Dumper::dump(const Stmt *S) {
+  switch (S->getKind()) {
+  case Stmt::K_Compound: {
+    header("CompoundStmt", S->getLoc()) << '\n';
+    Indent I(*this);
+    for (const Stmt *Child : cast<CompoundStmt>(S)->getBody())
+      dump(Child);
+    return;
+  }
+  case Stmt::K_Decl: {
+    header("DeclStmt", S->getLoc()) << '\n';
+    Indent I(*this);
+    dump(cast<DeclStmt>(S)->getVar());
+    return;
+  }
+  case Stmt::K_Expr: {
+    header("ExprStmt", S->getLoc()) << '\n';
+    Indent I(*this);
+    dump(cast<ExprStmt>(S)->getExpr());
+    return;
+  }
+  case Stmt::K_If: {
+    // Children: init, condition, then, else.
+    const auto *If = cast<IfStmt>(S);
+    header("IfStmt", S->getLoc()) << '\n';
+    Indent I(*this);
+    dumpOrNull(If->getInit());
+    dump(If->getCond());
+    dump(If->getThen());
+    dumpOrNull(If->getElse());
+    return;
+  }
+  case Stmt::K_While: {
+    const auto *W = cast<WhileStmt>(S);
+    header("WhileStmt", S->getLoc()) << '\n';
+    Indent I(*this);
+    dump(W->getCond());
+    dump(W->getBody());
+    return;
+  }
+  case Stmt::K_Do: {
+    const auto *Do = cast<DoStmt>(S);
+    header("DoStmt", S->getLoc()) << '\n';
+    Indent I(*this);
+    dump(Do->getBody());
+    dump(Do->getCond());
+    return;
+  }
+  case Stmt::K_For: {
+    // Children: init, condition, increment, body.
+    const auto *For = cast<ForStmt>(S);
+    header("ForStmt", S->getLoc()) << '\n';
+    Indent I(*this);
+    dumpOrNull(For->getInit());
+    dumpOrNull(For->getCond());
+    dumpOrNull(For->getInc());
+    dump(For->getBody());
+    return;
+  }
+  case Stmt::K_Return: {
+    header("ReturnStmt", S->getLoc()) << '\n';
+    Indent I(*this);
+    if (const Expr *Value = cast<ReturnStmt>(S)->getValue())
+      dump(Value);
+    return;
+  }
+  case Stmt::K_Break:
+    header("BreakStmt", S->getLoc()) << '\n';
+    return;
+  case Stmt::K_Continue:
+    header("ContinueStmt", S->getLoc()) << '\n';
+    return;
+  case Stmt::K_Null:
+    header("NullStmt", S->getLoc()) << '\n';
+    return;
+  }
+}
+
+void Dumper::dump(const Expr *E) {
+  switch (E->getKind()) {
+  case Expr::K_IntegerLiteral:
+    header("IntegerLiteral", E->getLoc())
+        << ' ' << cast<IntegerLiteral>(E)->getText() << '\n';
+    return;
+  case Expr::K_FloatLiteral:
+    header("FloatLiteral", E->getLoc())
+        << ' ' << cast<FloatLiteral>(E)->getText() << '\n';
+    return;
+  case Expr::K_BoolLiteral:
+    header("BoolLiteral", E->getLoc())
+        << ' ' << (cast<BoolLiteral>(E)->getValue() ? "true" : "false") << '\n';
+    return;
+  case Expr::K_CharLiteral:
+    header("CharLiteral", E->getLoc())
+        << ' ' << cast<CharLiteral>(E)->getText() << '\n';
+    return;
+  case Expr::K_StringLiteral:
+    header("StringLiteral", E->getLoc())
+        << ' ' << cast<StringLiteral>(E)->getText() << '\n';
+    return;
+  case Expr::K_NullptrLiteral:
+    header("NullptrLiteral", E->getLoc()) << '\n';
+    return;
+  case Expr::K_DeclRef:
+    header("DeclRefExpr", E->getLoc())
+        << ' ' << cast<DeclRefExpr>(E)->getName() << '\n';
+    return;
+  case Expr::K_Paren: {
+    header("ParenExpr", E->getLoc()) << '\n';
+    Indent I(*this);
+    dump(cast<ParenExpr>(E)->getInner());
+    return;
+  }
+  case Expr::K_Unary: {
+    const auto *U = cast<UnaryExpr>(E);
+    header("UnaryExpr", E->getLoc())
+        << (isPostfix(U->getOp()) ? " postfix '" : " prefix '")
+        << getSpelling(U->getOp()) << "'\n";
+    Indent I(*this);
+    dump(U->getOperand());
+    return;
+  }
+  case Expr::K_Binary: {
+    const auto *B = cast<BinaryExpr>(E);
+    header("BinaryExpr", E->getLoc()) << " '" << getSpelling(B->getOp()) << "'\n";
+    Indent I(*this);
+    dump(B->getLHS());
+    dump(B->getRHS());
+    return;
+  }
+  case Expr::K_Conditional: {
+    const auto *C = cast<ConditionalExpr>(E);
+    header("ConditionalExpr", E->getLoc()) << '\n';
+    Indent I(*this);
+    dump(C->getCond());
+    dump(C->getThen());
+    dump(C->getElse());
+    return;
+  }
+  case Expr::K_Call: {
+    // Children: the callee, then the arguments.
+    const auto *C = cast<CallExpr>(E);
+    header("CallExpr", E->getLoc()) << '\n';
+    Indent I(*this);
+    dump(C->getCallee());
+    for (const Expr *Arg : C->getArgs())
+      dump(Arg);
+    return;
+  }
+  case Expr::K_Subscript: {
+    const auto *Sub = cast<SubscriptExpr>(E);
+    header("SubscriptExpr", E->getLoc()) << '\n';
+    Indent I(*this);
+    dump(Sub->getBase());
+    dump(Sub->getIndex());
+    return;
+  }
+  case Expr::K_Cast: {
+    const auto *C = cast<CastExpr>(E);
+    header("CastExpr", E->getLoc()) << ' ' << getCastKindName(C->getCastKind());
+    type(C->getType()) << '\n';
+    Indent I(*this);
+    dump(C->getOperand());
+    return;
+  }
+  }
+}
+
+} // namespace
+
+void kern::dumpAST(const TranslationUnit &TU, const llvm::SourceMgr &SM,
+                   llvm::raw_ostream &OS) {
+  Dumper(SM, OS).dump(TU);
+}

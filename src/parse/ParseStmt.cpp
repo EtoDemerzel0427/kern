@@ -1,0 +1,259 @@
+#include "ast/ASTContext.h"
+#include "parse/Parser.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/Casting.h"
+
+using namespace kern;
+
+// When the only thing wrong with a statement is a missing ';', the error is
+// reported and the statement is kept as if the ';' were there. Skipping ahead
+// to the next ';' instead would swallow the following statement.
+//
+// statement:
+//   compound-stmt | if-stmt | while-stmt | do-stmt | for-stmt
+//   'return' expression? ';' | 'break' ';' | 'continue' ';' | ';'
+//   var-decl
+//   expression ';'
+Stmt *Parser::parseStatement() {
+  llvm::SMLoc Start = cur().getLocation();
+
+  switch (cur().getKind()) {
+  case tok::l_brace:
+    return parseCompoundStmt();
+  case tok::semi:
+    consume();
+    return Ctx.create<NullStmt>(rangeFrom(Start));
+  case tok::kw_if:
+    return parseIfStmt();
+  case tok::kw_while:
+    return parseWhileStmt();
+  case tok::kw_do:
+    return parseDoStmt();
+  case tok::kw_for:
+    return parseForStmt();
+  case tok::kw_return:
+    return parseReturnStmt();
+  case tok::kw_break:
+    consume();
+    expect(tok::semi, "after 'break'");
+    return Ctx.create<BreakStmt>(rangeFrom(Start));
+  case tok::kw_continue:
+    consume();
+    expect(tok::semi, "after 'continue'");
+    return Ctx.create<ContinueStmt>(rangeFrom(Start));
+  case tok::kw_switch:
+  case tok::kw_case:
+  case tok::kw_default:
+    errorAtCur("switch statements are not implemented yet");
+    return nullptr;
+  default:
+    break;
+  }
+
+  if (isStartOfDeclaration()) {
+    VarDecl *Var = parseVarDecl();
+    if (!Var)
+      return nullptr;
+    return Ctx.create<DeclStmt>(Var, rangeFrom(Start));
+  }
+
+  // "Foo x" can only be a declaration, so Foo was meant to be a type.
+  if (cur().is(tok::identifier) && peek().is(tok::identifier)) {
+    errorAtCur("unknown type name '" + cur().getText() + "'");
+    return nullptr;
+  }
+
+  Expr *E = parseExpression();
+  if (!E)
+    return nullptr;
+  expect(tok::semi, "after expression");
+  return Ctx.create<ExprStmt>(E, rangeFrom(Start));
+}
+
+// compound-stmt:
+//   '{' statement* '}'
+CompoundStmt *Parser::parseCompoundStmt() {
+  llvm::SMLoc Start = cur().getLocation();
+  consume(); // '{'
+
+  llvm::SmallVector<Stmt *, 16> Body;
+  while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
+    if (Stmt *S = parseStatement())
+      Body.push_back(S);
+    else
+      skipToStmtEnd(); // drop the broken statement and keep going
+  }
+  if (!expect(tok::r_brace, "to close the block"))
+    return nullptr;
+  return Ctx.create<CompoundStmt>(Ctx.copyArray<Stmt *>(Body), rangeFrom(Start));
+}
+
+Expr *Parser::parseCondition() {
+  Expr *Cond = parseExpression();
+  if (!Cond)
+    return nullptr;
+  // "if (a = b)" is almost always a typo for "==" (spec §7.1). The syntax is
+  // fine, so the error is reported and the condition is kept: the rest of the
+  // statement still gets parsed and checked.
+  if (const auto *B = llvm::dyn_cast<BinaryExpr>(Cond)) {
+    if (isAssignment(B->getOp()))
+      error(B->getOpLoc(), "an assignment cannot be used as a condition; "
+                           "assign first, then test the value");
+  }
+  return Cond;
+}
+
+// if-stmt:
+//   'if' '(' (var-decl)? expression ')' statement ('else' statement)?
+Stmt *Parser::parseIfStmt() {
+  llvm::SMLoc Start = cur().getLocation();
+  consume(); // 'if'
+
+  if (cur().is(tok::kw_constexpr)) {
+    errorAtCur("'if constexpr' is not implemented yet");
+    return nullptr;
+  }
+  if (!expect(tok::l_paren, "after 'if'"))
+    return nullptr;
+
+  // if (init; cond): the init is a declaration, which brings its own ';'.
+  Stmt *Init = nullptr;
+  if (isStartOfDeclaration()) {
+    llvm::SMLoc InitStart = cur().getLocation();
+    VarDecl *Var = parseVarDecl();
+    if (!Var)
+      return nullptr;
+    Init = Ctx.create<DeclStmt>(Var, rangeFrom(InitStart));
+  }
+
+  Expr *Cond = parseCondition();
+  if (!Cond)
+    return nullptr;
+  if (!expect(tok::r_paren, "after the condition"))
+    return nullptr;
+
+  Stmt *Then = parseStatement();
+  if (!Then)
+    return nullptr;
+
+  // An 'else' binds to the nearest 'if', which falls out of the recursion.
+  Stmt *Else = nullptr;
+  if (tryConsume(tok::kw_else)) {
+    Else = parseStatement();
+    if (!Else)
+      return nullptr;
+  }
+  return Ctx.create<IfStmt>(Init, Cond, Then, Else, rangeFrom(Start));
+}
+
+// while-stmt:
+//   'while' '(' expression ')' statement
+Stmt *Parser::parseWhileStmt() {
+  llvm::SMLoc Start = cur().getLocation();
+  consume(); // 'while'
+
+  if (!expect(tok::l_paren, "after 'while'"))
+    return nullptr;
+  Expr *Cond = parseCondition();
+  if (!Cond)
+    return nullptr;
+  if (!expect(tok::r_paren, "after the condition"))
+    return nullptr;
+
+  Stmt *Body = parseStatement();
+  if (!Body)
+    return nullptr;
+  return Ctx.create<WhileStmt>(Cond, Body, rangeFrom(Start));
+}
+
+// do-stmt:
+//   'do' statement 'while' '(' expression ')' ';'
+Stmt *Parser::parseDoStmt() {
+  llvm::SMLoc Start = cur().getLocation();
+  consume(); // 'do'
+
+  Stmt *Body = parseStatement();
+  if (!Body)
+    return nullptr;
+
+  if (!expect(tok::kw_while, "after the body of a do loop"))
+    return nullptr;
+  if (!expect(tok::l_paren, "after 'while'"))
+    return nullptr;
+  Expr *Cond = parseCondition();
+  if (!Cond)
+    return nullptr;
+  if (!expect(tok::r_paren, "after the condition"))
+    return nullptr;
+  expect(tok::semi, "after do-while statement");
+  return Ctx.create<DoStmt>(Body, Cond, rangeFrom(Start));
+}
+
+// for-stmt:
+//   'for' '(' for-init expression? ';' expression? ')' statement
+// for-init:
+//   ';' | var-decl | expression ';'
+Stmt *Parser::parseForStmt() {
+  llvm::SMLoc Start = cur().getLocation();
+  consume(); // 'for'
+
+  if (!expect(tok::l_paren, "after 'for'"))
+    return nullptr;
+
+  Stmt *Init = nullptr;
+  llvm::SMLoc InitStart = cur().getLocation();
+  if (tryConsume(tok::semi)) {
+    // no initializer
+  } else if (isStartOfDeclaration()) {
+    VarDecl *Var = parseVarDecl(/*InForInit=*/true);
+    if (!Var)
+      return nullptr;
+    Init = Ctx.create<DeclStmt>(Var, rangeFrom(InitStart));
+  } else {
+    Expr *E = parseExpression();
+    if (!E)
+      return nullptr;
+    if (!expect(tok::semi, "after the for-loop initializer"))
+      return nullptr;
+    Init = Ctx.create<ExprStmt>(E, rangeFrom(InitStart));
+  }
+
+  Expr *Cond = nullptr;
+  if (cur().isNot(tok::semi)) {
+    Cond = parseCondition();
+    if (!Cond)
+      return nullptr;
+  }
+  if (!expect(tok::semi, "after the for-loop condition"))
+    return nullptr;
+
+  Expr *Inc = nullptr;
+  if (cur().isNot(tok::r_paren)) {
+    Inc = parseExpression();
+    if (!Inc)
+      return nullptr;
+  }
+  if (!expect(tok::r_paren, "to close the for-loop header"))
+    return nullptr;
+
+  Stmt *Body = parseStatement();
+  if (!Body)
+    return nullptr;
+  return Ctx.create<ForStmt>(Init, Cond, Inc, Body, rangeFrom(Start));
+}
+
+// return-stmt:
+//   'return' expression? ';'
+Stmt *Parser::parseReturnStmt() {
+  llvm::SMLoc Start = cur().getLocation();
+  consume(); // 'return'
+
+  Expr *Value = nullptr;
+  if (cur().isNot(tok::semi)) {
+    Value = parseExpression();
+    if (!Value)
+      return nullptr;
+  }
+  expect(tok::semi, "after return statement");
+  return Ctx.create<ReturnStmt>(Value, rangeFrom(Start));
+}

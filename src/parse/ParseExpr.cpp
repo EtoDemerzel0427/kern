@@ -1,0 +1,403 @@
+#include "ast/ASTContext.h"
+#include "parse/Parser.h"
+#include "llvm/ADT/SmallVector.h"
+#include <optional>
+
+using namespace kern;
+
+// Expression grammar, lowest precedence first. It follows C++ except that
+// there is no comma operator (spec §7.1).
+//
+//   expression:  assignment
+//   assignment:  binary
+//                binary '?' expression ':' assignment
+//                binary assignment-op assignment
+//   binary:      unary (binary-op unary)*      -- see the precedence table
+//   unary:       prefix-op unary | postfix
+//   postfix:     primary ('(' args ')' | '[' expression ']' | '++' | '--')*
+//   primary:     literal | name | '(' expression ')' | cast
+
+namespace {
+
+struct BinaryOpInfo {
+  BinaryOp Op;
+  unsigned Prec; // higher binds tighter
+};
+
+} // namespace
+
+// The C++ precedence of the left-associative binary operators. Note that <=>
+// sits between the shifts and the relational operators.
+static std::optional<BinaryOpInfo> getBinaryOpInfo(tok::TokenKind Kind) {
+  switch (Kind) {
+  case tok::pipepipe:
+    return BinaryOpInfo{BinaryOp::LogicalOr, 1};
+  case tok::ampamp:
+    return BinaryOpInfo{BinaryOp::LogicalAnd, 2};
+  case tok::pipe:
+    return BinaryOpInfo{BinaryOp::BitOr, 3};
+  case tok::caret:
+    return BinaryOpInfo{BinaryOp::BitXor, 4};
+  case tok::amp:
+    return BinaryOpInfo{BinaryOp::BitAnd, 5};
+  case tok::equalequal:
+    return BinaryOpInfo{BinaryOp::Equal, 6};
+  case tok::exclaimequal:
+    return BinaryOpInfo{BinaryOp::NotEqual, 6};
+  case tok::less:
+    return BinaryOpInfo{BinaryOp::Less, 7};
+  case tok::greater:
+    return BinaryOpInfo{BinaryOp::Greater, 7};
+  case tok::lessequal:
+    return BinaryOpInfo{BinaryOp::LessEqual, 7};
+  case tok::greaterequal:
+    return BinaryOpInfo{BinaryOp::GreaterEqual, 7};
+  case tok::spaceship:
+    return BinaryOpInfo{BinaryOp::Spaceship, 8};
+  case tok::lessless:
+    return BinaryOpInfo{BinaryOp::Shl, 9};
+  case tok::greatergreater:
+    return BinaryOpInfo{BinaryOp::Shr, 9};
+  case tok::plus:
+    return BinaryOpInfo{BinaryOp::Add, 10};
+  case tok::minus:
+    return BinaryOpInfo{BinaryOp::Sub, 10};
+  case tok::star:
+    return BinaryOpInfo{BinaryOp::Mul, 11};
+  case tok::slash:
+    return BinaryOpInfo{BinaryOp::Div, 11};
+  case tok::percent:
+    return BinaryOpInfo{BinaryOp::Rem, 11};
+  default:
+    return std::nullopt;
+  }
+}
+
+static const unsigned LowestBinaryPrec = 1;
+
+static std::optional<BinaryOp> getAssignmentOp(tok::TokenKind Kind) {
+  switch (Kind) {
+  case tok::equal:
+    return BinaryOp::Assign;
+  case tok::starequal:
+    return BinaryOp::MulAssign;
+  case tok::slashequal:
+    return BinaryOp::DivAssign;
+  case tok::percentequal:
+    return BinaryOp::RemAssign;
+  case tok::plusequal:
+    return BinaryOp::AddAssign;
+  case tok::minusequal:
+    return BinaryOp::SubAssign;
+  case tok::lesslessequal:
+    return BinaryOp::ShlAssign;
+  case tok::greatergreaterequal:
+    return BinaryOp::ShrAssign;
+  case tok::ampequal:
+    return BinaryOp::AndAssign;
+  case tok::caretequal:
+    return BinaryOp::XorAssign;
+  case tok::pipeequal:
+    return BinaryOp::OrAssign;
+  default:
+    return std::nullopt;
+  }
+}
+
+static std::optional<UnaryOp> getPrefixOp(tok::TokenKind Kind) {
+  switch (Kind) {
+  case tok::plus:
+    return UnaryOp::Plus;
+  case tok::minus:
+    return UnaryOp::Minus;
+  case tok::exclaim:
+    return UnaryOp::LogicalNot;
+  case tok::tilde:
+    return UnaryOp::BitNot;
+  case tok::star:
+    return UnaryOp::Deref;
+  case tok::amp:
+    return UnaryOp::AddrOf;
+  case tok::plusplus:
+    return UnaryOp::PreInc;
+  case tok::minusminus:
+    return UnaryOp::PreDec;
+  default:
+    return std::nullopt;
+  }
+}
+
+// A built-in type that can head a functional cast such as int64_t(x).
+// 'auto' names no type of its own, so it cannot.
+static std::optional<BuiltinTypeKind> getCastableBuiltin(tok::TokenKind Kind) {
+  std::optional<BuiltinTypeKind> BK = getBuiltinTypeKind(Kind);
+  if (BK == BuiltinTypeKind::Auto)
+    return std::nullopt;
+  return BK;
+}
+
+Expr *Parser::parseExpression() { return parseAssignment(); }
+
+// Assignment and ?: are right-associative and share the lowest precedence.
+// As in C++, "a ? b : c = d" parses as "a ? b : (c = d)".
+Expr *Parser::parseAssignment() {
+  Expr *LHS = parseBinary(LowestBinaryPrec);
+  if (!LHS)
+    return nullptr;
+  llvm::SMLoc Start = LHS->getRange().Start;
+
+  if (tryConsume(tok::question)) {
+    Expr *Then = parseExpression();
+    if (!Then)
+      return nullptr;
+    if (!expect(tok::colon, "in conditional expression"))
+      return nullptr;
+    Expr *Else = parseAssignment();
+    if (!Else)
+      return nullptr;
+    return Ctx.create<ConditionalExpr>(LHS, Then, Else, rangeFrom(Start));
+  }
+
+  if (std::optional<BinaryOp> Op = getAssignmentOp(cur().getKind())) {
+    llvm::SMLoc OpLoc = consume().getLocation();
+    Expr *RHS = parseAssignment();
+    if (!RHS)
+      return nullptr;
+    return Ctx.create<BinaryExpr>(*Op, LHS, RHS, OpLoc, rangeFrom(Start));
+  }
+
+  return LHS;
+}
+
+// Precedence climbing. Parses a chain of binary operators whose precedence is
+// at least MinPrec. For "a + b * c - d" with MinPrec = 1:
+//
+//   parse a; see '+' (10): its right operand is parseBinary(11),
+//     which parses b, sees '*' (11) and takes c, then stops at '-' (10 < 11);
+//   the tree so far is a + (b * c); see '-' (10): right operand d;
+//   result: (a + (b * c)) - d.
+//
+// Asking for Prec + 1 on the right is what makes operators left-associative.
+Expr *Parser::parseBinary(unsigned MinPrec) {
+  Expr *LHS = parseUnary();
+  if (!LHS)
+    return nullptr;
+  llvm::SMLoc Start = LHS->getRange().Start;
+
+  while (true) {
+    std::optional<BinaryOpInfo> Info = getBinaryOpInfo(cur().getKind());
+    if (!Info || Info->Prec < MinPrec)
+      return LHS;
+
+    llvm::SMLoc OpLoc = consume().getLocation();
+    Expr *RHS = parseBinary(Info->Prec + 1);
+    if (!RHS)
+      return nullptr;
+    LHS = Ctx.create<BinaryExpr>(Info->Op, LHS, RHS, OpLoc, rangeFrom(Start));
+  }
+}
+
+Expr *Parser::parseUnary() {
+  llvm::SMLoc Start = cur().getLocation();
+
+  if (std::optional<UnaryOp> Op = getPrefixOp(cur().getKind())) {
+    llvm::SMLoc OpLoc = consume().getLocation();
+    Expr *Operand = parseUnary();
+    if (!Operand)
+      return nullptr;
+    return Ctx.create<UnaryExpr>(*Op, Operand, OpLoc, rangeFrom(Start));
+  }
+
+  switch (cur().getKind()) {
+  case tok::kw_sizeof:
+  case tok::kw_alignof:
+    errorAtCur("'" + cur().getText() + "' is not implemented yet");
+    return nullptr;
+  case tok::kw_try:
+    errorAtCur("'try' expressions are not implemented yet");
+    return nullptr;
+  default:
+    break;
+  }
+
+  Expr *Primary = parsePrimary();
+  if (!Primary)
+    return nullptr;
+  return parsePostfix(Primary);
+}
+
+Expr *Parser::parsePostfix(Expr *Base) {
+  llvm::SMLoc Start = Base->getRange().Start;
+
+  while (true) {
+    switch (cur().getKind()) {
+    case tok::l_paren: {
+      consume();
+      llvm::SmallVector<Expr *, 8> Args;
+      if (!parseCallArgs(Args))
+        return nullptr;
+      Base = Ctx.create<CallExpr>(Base, Ctx.copyArray<Expr *>(Args),
+                                  rangeFrom(Start));
+      break;
+    }
+    case tok::l_square: {
+      consume();
+      Expr *Index = parseExpression();
+      if (!Index)
+        return nullptr;
+      if (!expect(tok::r_square, "to close the subscript"))
+        return nullptr;
+      Base = Ctx.create<SubscriptExpr>(Base, Index, rangeFrom(Start));
+      break;
+    }
+    case tok::plusplus:
+    case tok::minusminus: {
+      UnaryOp Op =
+          cur().is(tok::plusplus) ? UnaryOp::PostInc : UnaryOp::PostDec;
+      llvm::SMLoc OpLoc = consume().getLocation();
+      Base = Ctx.create<UnaryExpr>(Op, Base, OpLoc, rangeFrom(Start));
+      break;
+    }
+    case tok::period:
+    case tok::arrow:
+      errorAtCur("member access is not implemented yet");
+      return nullptr;
+    default:
+      return Base;
+    }
+  }
+}
+
+bool Parser::parseCallArgs(llvm::SmallVectorImpl<Expr *> &Args) {
+  if (tryConsume(tok::r_paren))
+    return true;
+  do {
+    Expr *Arg = parseExpression();
+    if (!Arg)
+      return false;
+    Args.push_back(Arg);
+  } while (tryConsume(tok::comma));
+  return expect(tok::r_paren, "to close the argument list");
+}
+
+// static_cast<T>(x), reinterpret_cast<T>(x), const_cast<T>(x)
+Expr *Parser::parseNamedCast(CastKind Kind) {
+  llvm::SMLoc Start = cur().getLocation();
+  llvm::StringRef Keyword = consume().getText();
+
+  if (!expect(tok::less, "after '" + Keyword + "'"))
+    return nullptr;
+  TypeRepr *Type = parseType();
+  if (!Type)
+    return nullptr;
+  if (!expect(tok::greater, "after the target type"))
+    return nullptr;
+  if (!expect(tok::l_paren, "after '" + Keyword + "<...>'"))
+    return nullptr;
+  Expr *Operand = parseExpression();
+  if (!Operand)
+    return nullptr;
+  if (!expect(tok::r_paren, "to close the cast"))
+    return nullptr;
+  return Ctx.create<CastExpr>(Kind, Type, Operand, rangeFrom(Start));
+}
+
+Expr *Parser::parsePrimary() {
+  llvm::SMLoc Start = cur().getLocation();
+
+  switch (cur().getKind()) {
+  case tok::integer_literal: {
+    llvm::StringRef Text = consume().getText();
+    return Ctx.create<IntegerLiteral>(Text, rangeFrom(Start));
+  }
+  case tok::float_literal: {
+    llvm::StringRef Text = consume().getText();
+    return Ctx.create<FloatLiteral>(Text, rangeFrom(Start));
+  }
+  case tok::char_literal: {
+    llvm::StringRef Text = consume().getText();
+    return Ctx.create<CharLiteral>(Text, rangeFrom(Start));
+  }
+  case tok::string_literal:
+  case tok::c_string_literal: {
+    bool IsCString = cur().is(tok::c_string_literal);
+    llvm::StringRef Text = consume().getText();
+    return Ctx.create<StringLiteral>(Text, IsCString, rangeFrom(Start));
+  }
+  case tok::kw_true:
+  case tok::kw_false: {
+    bool Value = cur().is(tok::kw_true);
+    consume();
+    return Ctx.create<BoolLiteral>(Value, rangeFrom(Start));
+  }
+  case tok::kw_nullptr:
+    consume();
+    return Ctx.create<NullptrLiteral>(rangeFrom(Start));
+  case tok::identifier: {
+    llvm::StringRef Name = consume().getText();
+    return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start));
+  }
+  case tok::kw_static_cast:
+    return parseNamedCast(CastKind::Static);
+  case tok::kw_reinterpret_cast:
+    return parseNamedCast(CastKind::Reinterpret);
+  case tok::kw_const_cast:
+    return parseNamedCast(CastKind::Const);
+  case tok::kw_this:
+    errorAtCur("'this' is not implemented yet");
+    return nullptr;
+  case tok::l_paren: {
+    // "(int32_t)x" is a C-style cast, which Kern does not have (spec §4.3).
+    // "(int32_t(x))" is fine: parentheses around a functional cast.
+    bool IsCStyleCast =
+        peek().is(tok::kw_const) ||
+        (getCastableBuiltin(peek().getKind()) && peek(2).isNot(tok::l_paren));
+    if (IsCStyleCast) {
+      errorAtCur("C-style casts are not part of Kern; write "
+                 "'static_cast<T>(x)' or 'T(x)'");
+      // Parse it anyway, as if it were T(x), so that the rest of the
+      // expression is still checked.
+      consume();
+      TypeRepr *Type = parseType();
+      if (!Type || !expect(tok::r_paren, "to close the cast"))
+        return nullptr;
+      Expr *Operand = parseUnary();
+      if (!Operand)
+        return nullptr;
+      return Ctx.create<CastExpr>(CastKind::Functional, Type, Operand,
+                                  rangeFrom(Start));
+    }
+
+    consume();
+    Expr *Inner = parseExpression();
+    if (!Inner)
+      return nullptr;
+    if (!expect(tok::r_paren, "to close the parenthesized expression"))
+      return nullptr;
+    return Ctx.create<ParenExpr>(Inner, rangeFrom(Start));
+  }
+  default:
+    break;
+  }
+
+  // int64_t(x): a functional cast to a built-in type.
+  if (std::optional<BuiltinTypeKind> BK = getCastableBuiltin(cur().getKind())) {
+    llvm::StringRef TypeName = consume().getText();
+    TypeRepr *Type =
+        Ctx.create<BuiltinTypeRepr>(*BK, /*IsConst=*/false, rangeFrom(Start));
+    if (!expect(tok::l_paren, "after '" + TypeName +
+                                  "'; a type in an expression must be a cast "
+                                  "such as '" + TypeName + "(x)'"))
+      return nullptr;
+    Expr *Operand = parseExpression();
+    if (!Operand)
+      return nullptr;
+    if (!expect(tok::r_paren, "to close the cast"))
+      return nullptr;
+    return Ctx.create<CastExpr>(CastKind::Functional, Type, Operand,
+                                rangeFrom(Start));
+  }
+
+  errorAtCur("expected an expression");
+  return nullptr;
+}

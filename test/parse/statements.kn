@@ -1,0 +1,80 @@
+// RUN: %kernc --dump-ast %s | FileCheck %s --strict-whitespace --match-full-lines
+
+void g() {
+    ;
+    { }
+    if (a) b; else if (c) d; else e;
+    if (a) if (b) c; else d;
+    if (int32_t x = h(); x > 0) return;
+    while (a) { break; continue; }
+    do a; while (b);
+    for (;;) ;
+    for (i = 0; i < n; i++) { }
+    return a;
+}
+
+// CHECK:TranslationUnit
+// CHECK-NEXT:  FunctionDecl <3:1> g 'void'
+// CHECK-NEXT:    CompoundStmt <3:10>
+// CHECK-NEXT:      NullStmt <4:5>
+// CHECK-NEXT:      CompoundStmt <5:5>
+// CHECK-NEXT:      IfStmt <6:5>
+// CHECK-NEXT:        <<null>>
+// CHECK-NEXT:        DeclRefExpr <6:9> a
+// CHECK-NEXT:        ExprStmt <6:12>
+// CHECK-NEXT:          DeclRefExpr <6:12> b
+// CHECK-NEXT:        IfStmt <6:20>
+// CHECK-NEXT:          <<null>>
+// CHECK-NEXT:          DeclRefExpr <6:24> c
+// CHECK-NEXT:          ExprStmt <6:27>
+// CHECK-NEXT:            DeclRefExpr <6:27> d
+// CHECK-NEXT:          ExprStmt <6:35>
+// CHECK-NEXT:            DeclRefExpr <6:35> e
+// CHECK-NEXT:      IfStmt <7:5>
+// CHECK-NEXT:        <<null>>
+// CHECK-NEXT:        DeclRefExpr <7:9> a
+// CHECK-NEXT:        IfStmt <7:12>
+// CHECK-NEXT:          <<null>>
+// CHECK-NEXT:          DeclRefExpr <7:16> b
+// CHECK-NEXT:          ExprStmt <7:19>
+// CHECK-NEXT:            DeclRefExpr <7:19> c
+// CHECK-NEXT:          ExprStmt <7:27>
+// CHECK-NEXT:            DeclRefExpr <7:27> d
+// CHECK-NEXT:        <<null>>
+// CHECK-NEXT:      IfStmt <8:5>
+// CHECK-NEXT:        DeclStmt <8:9>
+// CHECK-NEXT:          VarDecl <8:9> x 'int32_t' init=copy
+// CHECK-NEXT:            CallExpr <8:21>
+// CHECK-NEXT:              DeclRefExpr <8:21> h
+// CHECK-NEXT:        BinaryExpr <8:26> '>'
+// CHECK-NEXT:          DeclRefExpr <8:26> x
+// CHECK-NEXT:          IntegerLiteral <8:30> 0
+// CHECK-NEXT:        ReturnStmt <8:33>
+// CHECK-NEXT:        <<null>>
+// CHECK-NEXT:      WhileStmt <9:5>
+// CHECK-NEXT:        DeclRefExpr <9:12> a
+// CHECK-NEXT:        CompoundStmt <9:15>
+// CHECK-NEXT:          BreakStmt <9:17>
+// CHECK-NEXT:          ContinueStmt <9:24>
+// CHECK-NEXT:      DoStmt <10:5>
+// CHECK-NEXT:        ExprStmt <10:8>
+// CHECK-NEXT:          DeclRefExpr <10:8> a
+// CHECK-NEXT:        DeclRefExpr <10:18> b
+// CHECK-NEXT:      ForStmt <11:5>
+// CHECK-NEXT:        <<null>>
+// CHECK-NEXT:        <<null>>
+// CHECK-NEXT:        <<null>>
+// CHECK-NEXT:        NullStmt <11:14>
+// CHECK-NEXT:      ForStmt <12:5>
+// CHECK-NEXT:        ExprStmt <12:10>
+// CHECK-NEXT:          BinaryExpr <12:10> '='
+// CHECK-NEXT:            DeclRefExpr <12:10> i
+// CHECK-NEXT:            IntegerLiteral <12:14> 0
+// CHECK-NEXT:        BinaryExpr <12:17> '<'
+// CHECK-NEXT:          DeclRefExpr <12:17> i
+// CHECK-NEXT:          DeclRefExpr <12:21> n
+// CHECK-NEXT:        UnaryExpr <12:24> postfix '++'
+// CHECK-NEXT:          DeclRefExpr <12:24> i
+// CHECK-NEXT:        CompoundStmt <12:29>
+// CHECK-NEXT:      ReturnStmt <13:5>
+// CHECK-NEXT:        DeclRefExpr <13:12> a
