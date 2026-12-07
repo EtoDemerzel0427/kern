@@ -480,11 +480,20 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     return checkBuiltinCall(cast<BuiltinCallExpr>(E));
   case Expr::K_TypeTrait:
     return checkTypeTrait(cast<TypeTraitExpr>(E));
+  case Expr::K_Requires:
+    return checkRequiresExpr(cast<RequiresExpr>(E));
   }
   llvm_unreachable("unknown expression kind");
 }
 
 QualType Sema::checkDeclRef(DeclRefExpr *E) {
+  // "Hashable<T>": whether the concept holds, a bool.
+  bool Hidden = false;
+  if (const ConceptDecl *C = findConcept(E->getQualifier(), E->getName(),
+                                         E->getRange(), &Hidden))
+    return checkConceptId(E, C);
+  if (Hidden)
+    return {};
   // "geom::area" outside a call. Functions are all a module has at
   // namespace scope besides classes, and a function can only be called.
   if (!E->getQualifier().empty()) {

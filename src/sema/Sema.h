@@ -381,6 +381,20 @@ private:
 
   /// Resolves the types written between '<' and '>' and checks their
   /// number against the template's parameters.
+  /// What a list of template arguments is for: a template or a concept.
+  struct TemplateHead {
+    llvm::StringRef Name;
+    llvm::SMLoc NameLoc;
+    llvm::ArrayRef<TemplateParam> Params;
+    /// Every parameter needs an argument: there is nothing to deduce the
+    /// rest from.
+    bool Exact;
+  };
+  /// Written are the arguments for the parameters after those that have
+  /// one in Args already.
+  bool resolveArgsFor(const TemplateHead &Head,
+                      llvm::ArrayRef<TypeRepr *> Written, llvm::SMRange Range,
+                      llvm::SmallVectorImpl<TemplateArg> &Args);
   bool resolveTemplateArgs(const TemplateDecl *T,
                            llvm::ArrayRef<TypeRepr *> Written,
                            llvm::SMRange Range,
@@ -471,6 +485,53 @@ private:
     TemplateCall() = default;
     TemplateCall(const DeclRefExpr *Callee, const CallExpr *E);
   };
+  //===--- Constraints (spec §8.7) ----------------------------------------===//
+
+  /// While one is set, errors are counted in it and not reported: the
+  /// question is only whether some code is valid.
+  struct DiagTrap {
+    unsigned Errors = 0;
+    /// The first error, to say why the code is not valid.
+    std::string First;
+  };
+  DiagTrap *Trap = nullptr;
+  /// The code being checked is never run: what it calls does not count as
+  /// used, so nothing is compiled because of it.
+  bool Unevaluated = false;
+  unsigned ConstraintDepth = 0;
+  class ConstraintScope;
+  /// Makes the names of template parameters stand for the arguments, in
+  /// the innermost scope.
+  void bindTemplateParams(llvm::ArrayRef<TemplateParam> Params,
+                          llvm::ArrayRef<TemplateArg> Args, llvm::SMLoc Loc);
+
+  /// Whether a constraint holds: "A && B", "A || B", the name of a
+  /// concept with arguments, a requires-expression, or any other
+  /// expression that is a bool known while compiling. Code that is not
+  /// valid makes it false, not an error. Why, if not null, is told what
+  /// failed.
+  bool isSatisfied(Expr *E, std::string *Why);
+  bool isConceptSatisfied(const ConceptDecl *C,
+                          llvm::ArrayRef<TemplateArg> Args, std::string *Why);
+  /// The requires-clause of a template, for these arguments.
+  bool checkTemplateConstraint(const TemplateDecl *T,
+                               llvm::ArrayRef<TemplateArg> Args,
+                               std::string *Why);
+  bool checkRequirements(RequiresExpr *E, std::string *Why);
+  /// The concept a name with template arguments refers to, null if it is
+  /// something else. One of another module that is not exported is not
+  /// found; that is reported if Hidden is given, and nothing else is.
+  const ConceptDecl *findConcept(llvm::StringRef Qualifier,
+                                 llvm::StringRef Name, llvm::SMRange Range,
+                                 bool *Hidden = nullptr);
+  /// The arguments a concept is named with, after those in Args already.
+  bool resolveConceptArgs(const ConceptDecl *C,
+                          llvm::ArrayRef<TypeRepr *> Written,
+                          llvm::SMRange Range,
+                          llvm::SmallVectorImpl<TemplateArg> &Args);
+  QualType checkRequiresExpr(RequiresExpr *E);
+  QualType checkConceptId(DeclRefExpr *E, const ConceptDecl *C);
+
   /// Why the template arguments of a call could not be found.
   struct DeductionFailure {
     llvm::SMLoc Loc;
@@ -582,6 +643,21 @@ private:
   /// declared, so that those of a new instantiation can be as well.
   bool MembersDeclared = false;
   std::vector<RecordDecl *> AwaitingMembers;
+  /// Whether every function of the module has been declared. A constraint
+  /// asks whether expressions are valid, which depends on the functions
+  /// there are, so none is checked before. The classes that were made
+  /// from a constrained template, or that specialize one, before that
+  /// point wait here, with the place that asked for them.
+  bool FunctionsDeclared = false;
+  std::vector<std::pair<RecordDecl *, llvm::SMLoc>> AwaitingConstraint;
+  /// Reports that the arguments of the class R, an instantiation or a
+  /// specialization, do not satisfy the constraint of its template.
+  /// False if they do not.
+  bool checkClassConstraint(const TemplateDecl *T,
+                            llvm::ArrayRef<TemplateArg> Args, llvm::SMLoc Loc,
+                            bool IsSpecialization);
+  /// Reports a constraint that is asked about too early. False if so.
+  bool constraintsUsable(llvm::SMLoc Loc, llvm::SMRange Range);
   /// The classes markDestroyUsed has dealt with.
   llvm::DenseSet<const RecordDecl *> DestroyMarked;
   /// In-class declarations that already have an out-of-class definition.

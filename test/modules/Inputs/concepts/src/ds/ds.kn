@@ -1,0 +1,30 @@
+export template <typename T> struct hash;
+template <> struct hash<int32_t> {
+    uint64_t operator()(const int32_t& v) const { return uint64_t(uint32_t(v)); }
+};
+
+export template <typename T>
+concept Equal = requires(const T& a, const T& b) {
+    { a == b } -> std::same_as<bool>;
+};
+// "hash" is the one of this module, wherever the concept is asked about.
+export template <typename T>
+concept Hashable = requires(const T& v) {
+    { hash<T>{}(v) } -> std::convertible_to<uint64_t>;
+};
+export template <typename T>
+concept Key = Equal<T> && Hashable<T>;
+
+// A slot of a hash table: only for keys that can be hashed and compared.
+export template <typename K, typename V> requires Key<K>
+struct Slot {
+    K key;
+    V value;
+    uint64_t bucket(uint64_t n) const { return hash<K>{}(key) % n; }
+    bool holds(const K& k) const { return key == k; }
+};
+
+export template <typename T> requires Key<T>
+int32_t describe(const T& v) { return 1; }
+export template <typename T> requires (!Key<T>)
+int32_t describe(const T& v) { return 0; }

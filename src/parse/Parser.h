@@ -142,6 +142,10 @@ private:
   /// the name on: "allocate<T>(n)" after "std::".
   Expr *parseBuiltinCall(llvm::SMLoc Start);
   Expr *parseTypeTrait(llvm::SMLoc Start);
+  Expr *parseRequiresExpr();
+  /// What follows "requires" in front of a declaration.
+  Expr *parseConstraintClause();
+  Decl *parseConcept(llvm::SMLoc Start, llvm::ArrayRef<TemplateParam> Params);
 
   /// "net::http::get": a name with the module it comes from in front.
   struct QualifiedName {

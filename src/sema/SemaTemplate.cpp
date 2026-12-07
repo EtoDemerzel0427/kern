@@ -23,8 +23,14 @@ public:
       : S(S), Scopes(std::move(S.Scopes)), Module(S.CurModule),
         File(S.CurFile), Function(S.CurFunction), LoopDepth(S.LoopDepth),
         Body(S.Body), Uses(S.CurUses), InInstantiation(S.InInstantiation),
-        Depth(S.InstantiationDepth) {
+        Depth(S.InstantiationDepth), Trap(S.Trap),
+        Unevaluated(S.Unevaluated) {
     S.InInstantiation = true;
+    // What is checked for an instantiation is checked for good: its
+    // errors are errors even if it was first named where the question
+    // was only whether some code is valid.
+    S.Trap = nullptr;
+    S.Unevaluated = false;
     S.InstantiationDepth = S.InstantiationDepths.lookup(Instance);
     const TemplateDecl *T = Instance->getTemplate();
     if (S.Deps)
@@ -38,22 +44,13 @@ public:
     // what the template parameters stand for. Local scopes come on top.
     S.Scopes.clear();
     S.Scopes.resize(2);
-    auto Bind = [&](llvm::StringRef Name, QualType Ty) {
-      S.Scopes[1][Name] = S.Ctx.create<TypeAliasDecl>(Name, T->getNameLoc(), Ty);
-    };
-    for (size_t I = 0; I != T->getParams().size(); ++I) {
-      llvm::StringRef Name = T->getParams()[I].Name;
-      const TemplateArg &Arg = Instance->getTemplateArgs()[I];
-      if (Arg.IsValue)
-        S.Scopes[1][Name] = S.Ctx.create<ConstantDecl>(Name, T->getNameLoc(),
-                                                       Arg.Ty, Arg.Value);
-      else
-        Bind(Name, Arg.Ty);
-    }
+    S.bindTemplateParams(T->getParams(), Instance->getTemplateArgs(),
+                         T->getNameLoc());
     // Inside "template<typename T> class vector", "vector" on its own is
     // the class being instantiated.
     if (const auto *R = dyn_cast<RecordDecl>(Instance))
-      Bind(T->getName(), R->getType());
+      S.Scopes[1][T->getName()] = S.Ctx.create<TypeAliasDecl>(
+          T->getName(), T->getNameLoc(), R->getType());
   }
   ~InstantiationScope() {
     S.Scopes = std::move(Scopes);
@@ -65,6 +62,8 @@ public:
     S.CurUses = Uses;
     S.InInstantiation = InInstantiation;
     S.InstantiationDepth = Depth;
+    S.Trap = Trap;
+    S.Unevaluated = Unevaluated;
   }
 
 private:
@@ -78,6 +77,71 @@ private:
   UseSet *Uses;
   bool InInstantiation;
   unsigned Depth;
+  DiagTrap *Trap;
+  bool Unevaluated;
+};
+
+void Sema::bindTemplateParams(llvm::ArrayRef<TemplateParam> Params,
+                              llvm::ArrayRef<TemplateArg> Args,
+                              llvm::SMLoc Loc) {
+  for (size_t I = 0; I != Params.size(); ++I) {
+    llvm::StringRef Name = Params[I].Name;
+    const TemplateArg &Arg = Args[I];
+    if (Arg.IsValue)
+      Scopes.back()[Name] =
+          Ctx.create<ConstantDecl>(Name, Loc, Arg.Ty, Arg.Value);
+    else
+      Scopes.back()[Name] = Ctx.create<TypeAliasDecl>(Name, Loc, Arg.Ty);
+  }
+}
+
+/// Where a constraint is checked: in the module and file it is written
+/// in, with the template parameters standing for the arguments it is
+/// asked about. Unlike an instantiation, nothing checked here stays.
+class Sema::ConstraintScope {
+public:
+  ConstraintScope(Sema &S, const ModuleDecl *Module, TranslationUnit *File,
+                  llvm::ArrayRef<TemplateParam> Params,
+                  llvm::ArrayRef<TemplateArg> Args, llvm::SMLoc Loc)
+      : S(S), Scopes(std::move(S.Scopes)), Module(S.CurModule),
+        File(S.CurFile), Function(S.CurFunction), Record(S.CurRecord),
+        LoopDepth(S.LoopDepth), Body(S.Body),
+        InInstantiation(S.InInstantiation) {
+    S.CurModule = const_cast<ModuleDecl *>(Module);
+    S.CurFile = File;
+    S.CurFunction = nullptr;
+    S.CurRecord = nullptr;
+    S.LoopDepth = 0;
+    S.Body = &Own;
+    S.InInstantiation = true;
+    S.Scopes.clear();
+    S.Scopes.resize(2);
+    S.bindTemplateParams(Params, Args, Loc);
+    ++S.ConstraintDepth;
+  }
+  ~ConstraintScope() {
+    --S.ConstraintDepth;
+    S.Scopes = std::move(Scopes);
+    S.CurModule = Module;
+    S.CurFile = File;
+    S.CurFunction = Function;
+    S.CurRecord = Record;
+    S.LoopDepth = LoopDepth;
+    S.Body = Body;
+    S.InInstantiation = InInstantiation;
+  }
+
+private:
+  Sema &S;
+  std::vector<llvm::StringMap<Decl *>> Scopes;
+  ModuleDecl *Module;
+  TranslationUnit *File;
+  FunctionDecl *Function;
+  const RecordDecl *Record;
+  unsigned LoopDepth;
+  BodyInfo *Body;
+  bool InInstantiation;
+  BodyInfo Own;
 };
 
 bool Sema::enterInstantiation(const TemplateDecl *T, const Decl *D,
@@ -97,22 +161,32 @@ bool Sema::resolveTemplateArgs(const TemplateDecl *T,
                                llvm::ArrayRef<TypeRepr *> Written,
                                llvm::SMRange Range,
                                llvm::SmallVectorImpl<TemplateArg> &Args) {
-  size_t NumParams = T->getParams().size();
+  return resolveArgsFor(
+      {T->getName(), T->getNameLoc(), T->getParams(), T->isClassTemplate()},
+      Written, Range, Args);
+}
+
+bool Sema::resolveArgsFor(const TemplateHead &Head,
+                          llvm::ArrayRef<TypeRepr *> Written,
+                          llvm::SMRange Range,
+                          llvm::SmallVectorImpl<TemplateArg> &Args) {
+  size_t First = Args.size();
+  size_t NumParams = Head.Params.size() - First;
   if (Written.size() > NumParams ||
-      (T->isClassTemplate() && Written.size() != NumParams)) {
+      (Head.Exact && Written.size() != NumParams)) {
     error(Range.Start,
-          "'" + T->getName() + "' takes " + llvm::Twine(NumParams) +
+          "'" + Head.Name + "' takes " + llvm::Twine(NumParams) +
               " template argument" + (NumParams == 1 ? "" : "s") + ", but " +
               llvm::Twine(Written.size()) +
               (Written.size() == 1 ? " was" : " were") + " given",
           Range);
-    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+    note(Head.NameLoc, "'" + Head.Name + "' is declared here");
     return false;
   }
   bool Valid = true;
   for (size_t I = 0; I != Written.size(); ++I) {
     const TypeRepr *Repr = Written[I];
-    const TemplateParam &Param = T->getParams()[I];
+    const TemplateParam &Param = Head.Params[First + I];
     const auto *Value = dyn_cast<ValueTypeRepr>(Repr);
     if (Param.ValueType || Value) {
       // One of them is a value: then both have to be.
@@ -121,7 +195,7 @@ bool Sema::resolveTemplateArgs(const TemplateDecl *T,
           Param.ValueType ? Ctx.getBuiltinType(*Param.ValueType) : QualType();
       if (!Value || !Param.ValueType)
         error(Repr->getRange().Start,
-              "template parameter '" + Param.Name + "' of '" + T->getName() +
+              "template parameter '" + Param.Name + "' of '" + Head.Name +
                   "' is a " +
                   (Value ? llvm::Twine("type, but a value was given")
                          : "value of type '" + toString(ParamTy) +
@@ -198,6 +272,16 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     Find();
   }
 
+  // What the check of the constraint looks up belongs to the class that
+  // is made: it is checked once, and every module that uses the class
+  // depends on how the check came out.
+  UseSet ConstraintUses;
+  if (!R && T->getRequiresClause() && FunctionsDeclared) {
+    llvm::SaveAndRestore<UseSet *> Uses(CurUses,
+                                        Deps ? &ConstraintUses : nullptr);
+    if (!checkClassConstraint(T, Args, Loc, /*IsSpecialization=*/false))
+      return {};
+  }
   if (!R && !cast<RecordDecl>(T->getPattern())->isDefined()) {
     std::string Name = T->getName().str() + "<";
     for (size_t I = 0; I != Args.size(); ++I)
@@ -222,6 +306,15 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     // Entered before its members are looked at: they may name the class
     // itself, as in "vector<T>* next".
     Ctx.addInstantiation(T, Args, R, Loc);
+    if (T->getRequiresClause() && !FunctionsDeclared)
+      AwaitingConstraint.push_back({R, Loc});
+    if (Deps) {
+      UseSet &Own = Deps->of(R);
+      for (const UseSet::Name &N : ConstraintUses.Names)
+        Own.addName(N.first, N.second);
+      for (const Decl *D : ConstraintUses.Instances)
+        Own.addInstance(D);
+    }
     {
       InstantiationScope Scope(*this, R);
       checkRecordFields(R);
@@ -260,6 +353,8 @@ void Sema::declarePendingSpecializations(llvm::StringRef Name) {
   llvm::SaveAndRestore SavedDepth(InstantiationDepth, 0u);
   llvm::SaveAndRestore<UseSet *> SavedUses(CurUses,
                                            Deps ? &Deps->of(Mod) : nullptr);
+  llvm::SaveAndRestore<DiagTrap *> SavedTrap(Trap, nullptr);
+  llvm::SaveAndRestore SavedUnevaluated(Unevaluated, false);
   Scopes.clear();
   Scopes.resize(1);
   for (auto [R, File] : Now) {
@@ -357,6 +452,10 @@ void Sema::declareSpecialization(RecordDecl *R) {
   R->setExported(T->isExported());
   R->setSpecOwner(Owner);
   Ctx.addSpecialization(T, Args, R);
+  // A specialization is for arguments the template accepts. Whether it
+  // is can only be told when the functions of the module are known.
+  if (T->getRequiresClause())
+    AwaitingConstraint.push_back({R, R->getNameLoc()});
   CurModule->Specializations.push_back(R);
 }
 
@@ -457,7 +556,7 @@ static const RecordDecl *getMemberClass(const FieldDecl *F) {
 }
 
 void Sema::markUsed(const FunctionDecl *F) {
-  if (!F)
+  if (!F || Unevaluated)
     return;
   const RecordDecl *R = F->getParent();
   if (R && F->isDefaulted()) {
@@ -691,8 +790,18 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   bool Complete = Args.size() == NumParams;
   Args.resize(NumParams);
   llvm::ArrayRef<ParamDecl *> Params = Pattern->getParams();
+  // With the arguments known: what the template requires of them.
+  auto Constrained = [&] {
+    std::string Why;
+    if (checkTemplateConstraint(T, Args, &Why))
+      return true;
+    return Fail(Call.Loc, Call.Range,
+                "the constraint of '" + T->getName().str() +
+                    "' is not satisfied: " + Why,
+                /*NoteDecl=*/true);
+  };
   if (Complete && !Quiet)
-    return true;
+    return Constrained();
   size_t NumArgs = Call.Args.size();
   if (NumArgs + Call.MarkerParams != Params.size())
     return Fail(Call.Loc, Call.Range,
@@ -703,7 +812,7 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                     (NumArgs == 1 ? " was" : " were") + " given",
                 /*NoteDecl=*/true);
   if (Complete)
-    return true;
+    return Constrained();
 
   for (size_t I = 0; I != NumArgs; ++I) {
     const Expr *Arg = Call.Args[I];
@@ -732,7 +841,7 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                       "' of '" + T->getName().str() +
                       "' cannot be worked out from the arguments; write it: '" +
                       T->getName().str() + "<...>(...)'");
-  return true;
+  return Constrained();
 }
 
 FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
@@ -1020,6 +1129,25 @@ int kern::compareSpecialization(const TemplateDecl *A, const TemplateDecl *B) {
   return ABetter == BBetter ? 0 : ABetter ? -1 : 1;
 }
 
+/// The source text of an expression or a requirement, on one line.
+static std::string sourceText(llvm::SMRange Range) {
+  llvm::StringRef Text(Range.Start.getPointer(),
+                       Range.End.getPointer() - Range.Start.getPointer());
+  std::string Out;
+  bool Space = false;
+  for (char C : Text) {
+    if (C == ' ' || C == '\n' || C == '\t' || C == '\r') {
+      Space = !Out.empty();
+      continue;
+    }
+    if (Space)
+      Out += ' ';
+    Space = false;
+    Out += C;
+  }
+  return Out;
+}
+
 void Sema::checkOperatorTemplate(TemplateDecl *T) {
   auto *F = cast<FunctionDecl>(T->getPattern());
   auto &List = CurModule->FunctionTemplates[T->getName()];
@@ -1089,6 +1217,14 @@ void Sema::declareFunctionTemplate(TemplateDecl *T) {
       SameParams = A[I].ValueType == B[I].ValueType;
     if (!SameParams || !isAtLeastAsSpecialized(Prev, T, /*Exact=*/true) ||
         !isAtLeastAsSpecialized(T, Prev, /*Exact=*/true))
+      continue;
+    // Templates that require different things are different templates.
+    auto Clause = [](const TemplateDecl *D) {
+      return D->getRequiresClause()
+                 ? sourceText(D->getRequiresClause()->getRange())
+                 : std::string();
+    };
+    if (Clause(Prev) != Clause(T))
       continue;
     error(T->getNameLoc(), "redefinition of '" + T->getName() +
                                "': there is already a template of this name "
@@ -1206,4 +1342,349 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
     return {};
   setType(E, Result);
   return Result;
+}
+
+//===----------------------------------------------------------------------===//
+// Constraints (spec §8.7)
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+const Expr *withoutParens(const Expr *E) {
+  while (const auto *P = dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  return E;
+}
+
+} // namespace
+
+const ConceptDecl *Sema::findConcept(llvm::StringRef Qualifier,
+                                     llvm::StringRef Name,
+                                     llvm::SMRange Range, bool *Hidden) {
+  if (Qualifier.empty())
+    return llvm::dyn_cast_if_present<ConceptDecl>(lookup(Name));
+  const ModuleDecl *Mod;
+  {
+    DiagTrap Quiet;
+    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+    if (!findModule(Qualifier, Range, Mod))
+      return nullptr;
+  }
+  noteName(Mod, Name);
+  const auto *C = llvm::dyn_cast_if_present<ConceptDecl>(Mod->Names.lookup(Name));
+  if (!C || Mod == CurModule || C->isExported())
+    return C;
+  if (Hidden) {
+    *Hidden = true;
+    error(Range.Start,
+          "'" + Name + "' is not exported from module '" + Mod->getName() +
+              "'; only declarations marked 'export' can be used from another "
+              "module",
+          Range);
+    note(C->getNameLoc(), "'" + Name + "' is declared here");
+  }
+  return nullptr;
+}
+
+bool Sema::resolveConceptArgs(const ConceptDecl *C,
+                              llvm::ArrayRef<TypeRepr *> Written,
+                              llvm::SMRange Range,
+                              llvm::SmallVectorImpl<TemplateArg> &Args) {
+  return resolveArgsFor(
+      {C->getName(), C->getNameLoc(), C->getParams(), /*Exact=*/true}, Written,
+      Range, Args);
+}
+
+bool Sema::constraintsUsable(llvm::SMLoc Loc, llvm::SMRange Range) {
+  if (FunctionsDeclared)
+    return true;
+  error(Loc,
+        "a constraint cannot be asked about in the declaration of a class "
+        "member or a function: whether it holds depends on the functions of "
+        "the module, which are not all declared at this point",
+        Range);
+  return false;
+}
+
+bool Sema::checkClassConstraint(const TemplateDecl *T,
+                                llvm::ArrayRef<TemplateArg> Args,
+                                llvm::SMLoc Loc, bool IsSpecialization) {
+  std::string Why;
+  if (checkTemplateConstraint(T, Args, &Why))
+    return true;
+  std::string Name = T->getName().str() + "<";
+  for (size_t I = 0; I != Args.size(); ++I)
+    Name += (I ? ", " : "") + toString(Args[I]);
+  error(Loc, "'" + Name + ">' cannot be " +
+                 (IsSpecialization ? "specialized" : "used") +
+                 ": the constraint of '" + T->getName() +
+                 "' is not satisfied: " + Why);
+  note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+  return false;
+}
+
+bool Sema::checkTemplateConstraint(const TemplateDecl *T,
+                                   llvm::ArrayRef<TemplateArg> Args,
+                                   std::string *Why) {
+  if (!T->getRequiresClause())
+    return true;
+  if (!constraintsUsable(T->getNameLoc(), {})) {
+    if (Why)
+      *Why = "it cannot be checked here";
+    return false;
+  }
+  ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
+                        Args, T->getNameLoc());
+  return isSatisfied(T->getRequiresClause(), Why);
+}
+
+bool Sema::isConceptSatisfied(const ConceptDecl *C,
+                              llvm::ArrayRef<TemplateArg> Args,
+                              std::string *Why) {
+  // A concept that leads to itself: "concept A = A<T*>".
+  if (ConstraintDepth >= MaxInstantiationDepth) {
+    error(C->getNameLoc(), "checking the concept '" + C->getName() +
+                               "' is more than " +
+                               llvm::Twine(MaxInstantiationDepth) +
+                               " concepts deep; it probably leads to itself");
+    return false;
+  }
+  std::string Inner;
+  bool Satisfied;
+  {
+    ConstraintScope Scope(*this, C->getModule(), C->getFile(), C->getParams(),
+                          Args, C->getNameLoc());
+    Satisfied = isSatisfied(C->getConstraint(), Why ? &Inner : nullptr);
+  }
+  if (!Satisfied && Why) {
+    // "'Point' does not satisfy 'Hashable'", or for several arguments
+    // "'Same<int32_t, bool>' does not hold".
+    if (Args.size() == 1)
+      *Why = "'" + toString(Args[0]) + "' does not satisfy '" +
+             C->getName().str() + "'";
+    else {
+      *Why = "'" + C->getName().str() + "<";
+      for (size_t I = 0; I != Args.size(); ++I)
+        *Why += (I ? ", " : "") + toString(Args[I]);
+      *Why += ">' does not hold";
+    }
+    if (!Inner.empty())
+      *Why += ", because " + Inner;
+  }
+  return Satisfied;
+}
+
+bool Sema::isSatisfied(Expr *E, std::string *Why) {
+  Expr *Inner = const_cast<Expr *>(withoutParens(E));
+  if (auto *B = dyn_cast<BinaryExpr>(Inner)) {
+    // The right side is not looked at when the left side decides: it may
+    // not even make sense then.
+    if (B->getOp() == BinaryOp::LogicalAnd)
+      return isSatisfied(B->getLHS(), Why) && isSatisfied(B->getRHS(), Why);
+    if (B->getOp() == BinaryOp::LogicalOr) {
+      if (isSatisfied(B->getLHS(), nullptr))
+        return true;
+      if (isSatisfied(B->getRHS(), nullptr))
+        return true;
+      if (Why)
+        *Why = "neither side of '" + sourceText(B->getRange()) + "' holds";
+      return false;
+    }
+  }
+  if (auto *R = dyn_cast<RequiresExpr>(Inner))
+    return checkRequirements(R, Why);
+  if (auto *Ref = dyn_cast<DeclRefExpr>(Inner); Ref && Ref->hasTemplateArgs())
+    if (const ConceptDecl *C =
+            findConcept(Ref->getQualifier(), Ref->getName(), Ref->getRange())) {
+      llvm::SmallVector<TemplateArg, 2> Args;
+      DiagTrap Quiet;
+      {
+        llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+        if (!resolveConceptArgs(C, Ref->getTemplateArgs(), Ref->getRange(),
+                                Args))
+          Quiet.Errors += Quiet.Errors == 0;
+      }
+      if (Quiet.Errors) {
+        if (Why)
+          *Why = "'" + sourceText(Ref->getRange()) + "' is not valid: " +
+                 Quiet.First;
+        return false;
+      }
+      return isConceptSatisfied(C, Args, Why);
+    }
+
+  // Anything else: a bool that is known while compiling.
+  DiagTrap Quiet;
+  QualType Ty;
+  {
+    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+    llvm::SaveAndRestore InUnevaluated(Unevaluated, true);
+    Ty = checkExpr(E, Ctx.getBoolType());
+  }
+  if (Quiet.Errors || !Ty) {
+    if (Why)
+      *Why = "'" + sourceText(E->getRange()) + "' is not valid: " + Quiet.First;
+    return false;
+  }
+  if (!Ty.withoutConst()->isBool()) {
+    error(E->getLoc(),
+          "a constraint has to be of type 'bool', not '" +
+              toString(Ty.withoutConst()) + "'",
+          E->getRange());
+    if (Why)
+      *Why = "'" + sourceText(E->getRange()) + "' is not a 'bool'";
+    return false;
+  }
+  std::optional<llvm::APSInt> Value = evaluateConstant(E, "a constraint");
+  if (!Value || !Value->getBoolValue()) {
+    if (Why)
+      *Why = "'" + sourceText(E->getRange()) +
+             (Value ? "' is false" : "' is not a constant");
+    return false;
+  }
+  return true;
+}
+
+bool Sema::checkRequirements(RequiresExpr *E, std::string *Why) {
+  llvm::SaveAndRestore InUnevaluated(Unevaluated, true);
+  Scopes.emplace_back();
+  struct Pop {
+    Sema &S;
+    ~Pop() { S.Scopes.pop_back(); }
+  } PopScope{*this};
+
+  auto Fail = [&](llvm::SMRange Range, const llvm::Twine &Reason) {
+    if (Why)
+      *Why = ("'" + sourceText(Range) + "' " + Reason).str();
+    return false;
+  };
+
+  // The parameters only give names to objects of some type; there never
+  // are such objects. Their types depend on the template arguments, so
+  // each check declares its own.
+  for (const ParamDecl *Written : E->getParams()) {
+    DiagTrap Quiet;
+    QualType Ty;
+    {
+      llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+      Ty = resolveType(Written->getTypeRepr());
+    }
+    if (!Ty || Quiet.Errors)
+      return Fail(Written->getRange(), "is not valid: " + Quiet.First);
+    auto *P = Ctx.create<ParamDecl>(Written->getTypeRepr(), Written->getName(),
+                                    Written->getNameLoc(), Written->getRange());
+    P->setType(Ty);
+    if (!P->getName().empty())
+      Scopes.back()[P->getName()] = P;
+  }
+
+  for (const Requirement &Req : E->getRequirements()) {
+    if (Req.TheKind == Requirement::Nested) {
+      std::string Inner;
+      if (!isSatisfied(Req.E, Why ? &Inner : nullptr)) {
+        if (Why)
+          *Why = Inner;
+        return false;
+      }
+      continue;
+    }
+    DiagTrap Quiet;
+    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+    if (Req.TheKind == Requirement::Type) {
+      if (!resolveType(Req.Repr) || Quiet.Errors)
+        return Fail(Req.Repr->getRange(), "is not valid: " + Quiet.First);
+      continue;
+    }
+    QualType Ty = checkExpr(Req.E);
+    if (Quiet.Errors || !Ty)
+      return Fail(Req.E->getRange(), "is not valid: " + Quiet.First);
+    if (Req.TheKind != Requirement::Compound || !Req.Repr)
+      continue;
+
+    // "{ e } -> C<Args>": C<decltype((e)), Args> holds. The type of an
+    // expression that names an object is a reference to it.
+    QualType ExprTy = Ty;
+    if (isLValue(Req.E))
+      ExprTy = Ctx.getReferenceType(Ty);
+    else if (isXValue(Req.E))
+      ExprTy = Ctx.getReferenceType(Ty, /*IsRValue=*/true);
+    const auto *Named = cast<NamedTypeRepr>(Req.Repr);
+    llvm::ArrayRef<TypeRepr *> Written = Named->getTemplateArgs();
+    if (Named->getQualifier() == "std") {
+      // The two the compiler provides until there is a standard library.
+      bool IsSame = Named->getName() == "same_as";
+      if ((!IsSame && Named->getName() != "convertible_to") ||
+          Written.size() != 1) {
+        Trap = Trapped.get();
+        error(Named->getRange().Start,
+              "after '->' the compiler knows 'std::same_as<T>' and "
+              "'std::convertible_to<T>' from the standard library",
+              Named->getRange());
+        return Fail(Named->getRange(), "is not a concept");
+      }
+      QualType Wanted = resolveType(Written[0]);
+      if (!Wanted || Quiet.Errors)
+        return Fail(Written[0]->getRange(), "is not valid: " + Quiet.First);
+      bool Holds = IsSame ? ExprTy == Wanted
+                          : !Wanted->isVoid() &&
+                                conversionRank(Req.E, Wanted) >= 0;
+      if (!Holds)
+        return Fail(Req.E->getRange(),
+                    "has type '" + toString(ExprTy) + "', which " +
+                        (IsSame ? "is not '" : "does not convert to '") +
+                        toString(Wanted) + "'");
+      continue;
+    }
+    const ConceptDecl *C =
+        findConcept(Named->getQualifier(), Named->getName(), Named->getRange());
+    if (!C) {
+      Trap = Trapped.get();
+      error(Named->getRange().Start,
+            "'" + Named->getName() + "' is not a concept; what follows '->' "
+            "says which concept the type of the expression satisfies",
+            Named->getRange());
+      return Fail(Named->getRange(), "is not a concept");
+    }
+    llvm::SmallVector<TemplateArg, 2> Args;
+    Args.push_back(ExprTy.getNonReferenceType().withoutConst());
+    if (!resolveConceptArgs(C, Written, Named->getRange(), Args) ||
+        Quiet.Errors)
+      return Fail(Named->getRange(), "is not valid: " + Quiet.First);
+    Trap = Trapped.get();
+    std::string Inner;
+    if (!isConceptSatisfied(C, Args, Why ? &Inner : nullptr)) {
+      if (Why)
+        *Why = "the type of '" + sourceText(Req.E->getRange()) + "': " + Inner;
+      return false;
+    }
+  }
+  return true;
+}
+
+QualType Sema::checkRequiresExpr(RequiresExpr *E) {
+  if (!constraintsUsable(E->getLoc(), E->getRange()))
+    return {};
+  bool Holds = checkRequirements(E, nullptr);
+  setType(E, Ctx.getBoolType());
+  setValue(E, Holds);
+  return Ctx.getBoolType();
+}
+
+QualType Sema::checkConceptId(DeclRefExpr *E, const ConceptDecl *C) {
+  setTarget(E, const_cast<ConceptDecl *>(C));
+  if (!E->hasTemplateArgs()) {
+    error(E->getLoc(),
+          "'" + E->getName() + "' is a concept; say what it is asked about: '" +
+              E->getName() + "<...>'",
+          E->getRange());
+    return {};
+  }
+  llvm::SmallVector<TemplateArg, 2> Args;
+  if (!constraintsUsable(E->getLoc(), E->getRange()) ||
+      !resolveConceptArgs(C, E->getTemplateArgs(), E->getRange(), Args))
+    return {};
+  bool Holds = isConceptSatisfied(C, Args, nullptr);
+  setType(E, Ctx.getBoolType());
+  setValue(E, Holds);
+  return Ctx.getBoolType();
 }

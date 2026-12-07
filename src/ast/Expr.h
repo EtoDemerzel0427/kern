@@ -10,6 +10,7 @@
 namespace kern {
 
 class Decl;
+class ParamDecl;
 class FunctionDecl;
 class TypeRepr;
 
@@ -110,6 +111,7 @@ public:
     K_Move,
     K_BuiltinCall,
     K_TypeTrait,
+    K_Requires,
   };
 
   Kind getKind() const { return TheKind; }
@@ -438,14 +440,16 @@ enum class TypeTrait : uint8_t {
   AlignOf,                 // alignof(T)
   IsTriviallyCopyable,     // std::is_trivially_copyable_v<T>
   IsTriviallyDestructible, // std::is_trivially_destructible_v<T>
-  IsSame,                  // std::is_same_v<A, B>
+  IsSame,                  // std::is_same_v<A, B>, std::same_as<A, B>
+  IsConvertible,           // std::convertible_to<From, To>
 };
 
 /// The spelling of a trait, as in source.
 inline const char *getSpelling(TypeTrait T) {
   static const char *const Names[] = {
       "sizeof", "alignof", "std::is_trivially_copyable_v",
-      "std::is_trivially_destructible_v", "std::is_same_v"};
+      "std::is_trivially_destructible_v", "std::is_same_v",
+      "std::convertible_to"};
   return Names[static_cast<unsigned>(T)];
 }
 
@@ -463,6 +467,42 @@ public:
 private:
   TypeTrait Trait;
   llvm::ArrayRef<TypeRepr *> Types;
+};
+
+/// One line of a requires-expression (spec §8.7).
+struct Requirement {
+  enum Kind : uint8_t {
+    Simple,   // a + b;                     the expression is valid
+    Type,     // typename vector<T>;        the type is valid
+    Compound, // { a + b } -> C<int32_t>;   valid, and its type satisfies C
+    Nested,   // requires C<T>;             the constraint holds
+  };
+  Kind TheKind;
+  /// The expression; for Nested the constraint.
+  Expr *E = nullptr;
+  /// For Type the type; for Compound what follows "->", written like a
+  /// type with one template argument less than the concept takes, or null.
+  TypeRepr *Repr = nullptr;
+  llvm::SMRange Range;
+};
+
+/// "requires(const T& a, const T& b) { a + b; }": whether what is written
+/// between the braces is valid code. A bool that is known while compiling;
+/// nothing in it is ever evaluated.
+class RequiresExpr : public Expr {
+public:
+  RequiresExpr(llvm::ArrayRef<ParamDecl *> Params,
+               llvm::ArrayRef<Requirement> Requirements, llvm::SMRange Range)
+      : Expr(K_Requires, Range), Params(Params), Requirements(Requirements) {}
+  /// As written. Their types depend on the template arguments, so
+  /// semantic analysis declares objects of its own for them each time.
+  llvm::ArrayRef<ParamDecl *> getParams() const { return Params; }
+  llvm::ArrayRef<Requirement> getRequirements() const { return Requirements; }
+  static bool classof(const Expr *E) { return E->getKind() == K_Requires; }
+
+private:
+  llvm::ArrayRef<ParamDecl *> Params;
+  llvm::ArrayRef<Requirement> Requirements;
 };
 
 } // namespace kern

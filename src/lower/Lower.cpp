@@ -1082,6 +1082,9 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
     if (const auto *C =
             dyn_cast<ConstantDecl>(declOf(cast<DeclRefExpr>(E))))
       return B.constInt(T, C->getValue());
+    // "Hashable<T>": whether it holds was found out when it was checked.
+    if (isa<ConceptDecl>(declOf(cast<DeclRefExpr>(E))))
+      return B.constInt(T, Info->isSatisfied(E));
     return B.load(emitLValue(E), T);
 
   case Expr::K_Subscript:
@@ -1121,6 +1124,10 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
 
   case Expr::K_TypeTrait:
     return B.constInt(T, Info->valueOf(cast<TypeTraitExpr>(E)));
+
+  case Expr::K_Requires:
+    // Nothing between its braces is ever run.
+    return B.constInt(T, Info->isSatisfied(E));
 
   case Expr::K_This:
     return ThisValue;

@@ -148,6 +148,13 @@ private:
     if (const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
         T && T->isClassTemplate()) {
       AppendTemplate(T);
+    } else if (const auto *C = llvm::dyn_cast_if_present<ConceptDecl>(D)) {
+      // All of it, like a template: whoever asks whether it holds depends
+      // on how it is defined. What checking it looks up is a dependency
+      // of the code that asked.
+      Text += C->isExported() ? "export " : "module ";
+      appendCollapsed(textOf(C->getRange().Start, C->getRange().End), Text);
+      Text += '\n';
     } else if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
       appendRecord(R, Text);
       addRecordEdges(R, Edges);

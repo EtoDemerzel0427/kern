@@ -73,6 +73,8 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
     return fromBits(cast<BoolLiteral>(E)->getValue(), T);
   case Expr::K_TypeTrait:
     return fromBits(Body->valueOf(cast<TypeTraitExpr>(E)), T);
+  case Expr::K_Requires:
+    return fromBits(Body->isSatisfied(E), T);
   case Expr::K_Paren:
     return evaluate(cast<ParenExpr>(E)->getInner());
 
@@ -80,6 +82,8 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
     if (const auto *C = llvm::dyn_cast_or_null<ConstantDecl>(
             Body->declOf(cast<DeclRefExpr>(E))))
       return fromBits(C->getValue(), T);
+    if (llvm::isa_and_present<ConceptDecl>(Body->declOf(cast<DeclRefExpr>(E))))
+      return fromBits(Body->isSatisfied(E), T);
     // A local constexpr variable: its initializer was checked, and found
     // to be a constant, before anything could name the variable.
     const auto *V = llvm::dyn_cast_or_null<VarDecl>(
@@ -289,6 +293,30 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
   case TypeTrait::IsSame:
     Value = Types[0] == Types[1];
     break;
+  case TypeTrait::IsConvertible: {
+    // Whether "To x = <a value of type From>;" works. A From that is
+    // "T&" stands for an object, anything else for a value.
+    QualType From = Types[0], To = Types[1];
+    bool FromObject = From->isReference() && !From->isRValueReference();
+    QualType F = From.getNonReferenceType();
+    if (F->isVoid() || To->isVoid()) {
+      Value = F->isVoid() && To->isVoid();
+    } else if (!To->isReference()) {
+      Value = isImplicitlyConvertible(F.withoutConst(), To.withoutConst());
+    } else {
+      QualType Referent = To->getReferent();
+      bool Same = F.getType() == Referent.getType();
+      bool ConstOk = Referent.isConst() || !F.isConst();
+      if (To->isRValueReference())
+        Value = !FromObject && Same && ConstOk;
+      else if (Referent.isConst())
+        Value = isImplicitlyConvertible(F.withoutConst(),
+                                        Referent.withoutConst());
+      else
+        Value = FromObject && Same && ConstOk;
+    }
+    break;
+  }
   }
   QualType Ty = Ctx.getBuiltinType(Result);
   Body->setType(E, Ty);

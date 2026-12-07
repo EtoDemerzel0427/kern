@@ -1,0 +1,9 @@
+import lib;
+struct Plain { int32_t x = 0; };
+int32_t main() {
+    Plain p;
+    bool h = lib::Hidden<Plain>;
+    lib::Box<Plain> b{p};
+    lib::run(p);
+    return 0;
+}

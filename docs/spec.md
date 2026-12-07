@@ -671,7 +671,7 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 
 还没有的：
 
-- concepts、`requires`、简写的 `auto` 参数。`if constexpr`、`static_assert`、`sizeof` 和三个类型 trait 已经有了，见 §8.4 和 §10。
+- concepts 已经有了，见 §8.7；其中 `template<C T>`、`C auto` 参数、成员函数后面的 `requires`、按约束强弱在候选里选，还没有。
 - 默认模板实参、别名模板、变量模板、成员模板。
 - 值参数的类型不能是前面的类型参数（`template<typename T, T v>`），也不能是 `enum class`（还没有枚举）。
 - §8.3 的全特化已经有了。
@@ -680,6 +680,75 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 - 依赖名字的 `typename`/`template` 消歧义符：还没有成员类型（`T::value_type`），用不上。
 - 有些报错消息里实例化出来的类只写了模板名（`'Box' has no member`）。成员函数体出错时，"in the instantiation of" 指向的是类第一次实例化的位置，不是调用这个成员函数的位置。
 - `--dump-typed-ast` 只打印模块自己的声明，不打印实例化出来的类和函数。
+
+### 8.7 Concepts（M4g）
+
+写法和 C++20 一样：
+
+```cpp
+template <typename T>
+concept Equal = requires(const T& a, const T& b) {
+    { a == b } -> std::same_as<bool>;
+};
+template <typename T>
+concept Hashable = requires(const T& v) {
+    typename hash<T>;
+    { hash<T>{}(v) } -> std::convertible_to<uint64_t>;
+};
+template <typename T>
+concept Key = Equal<T> && Hashable<T>;
+
+template <typename K, typename V> requires Key<K>
+struct Slot { K key; V value; };
+
+template <typename T> requires Key<T>
+int32_t describe(const T& v) { return 1; }
+template <typename T> requires (!Key<T>)
+int32_t describe(const T& v) { return 0; }
+```
+
+- **concept** 是一个有名字的条件，参数是模板参数，值是 `bool`。`Key<Point>` 是一个常量表达式，可以用在 `static_assert`、`if constexpr` 和任何要 `bool` 的地方。concept 可以 `export`。
+- **`requires` 表达式**问"这些写法对不对"，值是 `bool`，不生成任何代码。括号里的参数只是给某个类型的对象起名字。花括号里有四种要求：
+  - `a + b;`：这个表达式合法。
+  - `typename hash<T>;`：这个类型存在。
+  - `{ a == b } -> std::same_as<bool>;`：表达式合法，并且它的类型满足箭头后面的 concept。和 C++ 一样，"它的类型"是 `decltype((a == b))`：表达式是左值时是引用类型，所以 `{ v.x } -> std::same_as<int32_t&>`。箭头后面可以是程序自己的 concept（`{ v.x } -> Small`，这时比的是去掉引用和 `const` 的类型），或者编译器内建的 `std::same_as<T>`、`std::convertible_to<T>`（标准库写出来以前由编译器提供）。
+  - `requires Small<T>;`：另一个约束成立。
+- **`requires` 子句**写在模板参数表后面。里面用 `&&`、`||`、括号把 concept、`requires` 表达式和别的 `bool` 常量表达式连起来；和 C++ 一样，不加括号时只能写这几样，`requires (sizeof(T) > 4)` 要括号。
+- `&&` 和 `||` 从左到右，左边已经能决定结果时不看右边。右边可以是对这个类型根本不成立的写法。
+
+**什么时候检查。** 只在使用的地方检查，模板定义的地方不检查（见下面"和 C++ 不同的地方"）。
+
+- 函数模板：实参推导成功之后检查约束，不成立的模板**不算候选**。所以两个模板可以名字、参数都一样，只是约束不同，上面的两个 `describe` 就是。约束的写法也一样才算重复定义。
+- 类模板：第一次用到 `Slot<K, V>` 时检查，不成立是错误。
+- 全特化：`template <> struct Slot<Tag, int32_t>` 的实参也要满足主模板的约束。
+
+**不成立和出错的区别。** 检查约束时，`requires` 表达式里的写法不合法，结果是"不成立"，不报错。但检查过程中如果要实例化别的类模板，**实例化内部**的错误是真的错误：`requires { typename Bad<T>; }` 里 `Bad<T>` 的某个成员的类型不成立，报的是 `Bad` 里面的错，不会当作"`Bad<T>` 不存在"。这和 C++ 一样（只有"直接上下文"里的失败算不成立）。函数模板的函数体不会因为被 `requires` 提到而实例化：`requires { f(v); }` 只看 `f` 能不能这样调用，函数体里的错不影响结果，也是和 C++ 一样的。约束本身不是 `bool`、concept 绕回自己，也是错误。
+
+**报错。** 约束不成立时，一路说到最里面不成立的那一个写法：
+
+```
+error: the constraint of 'same' is not satisfied: 'Opaque' does not satisfy 'Key',
+       because 'Opaque' does not satisfy 'Equal', because 'a == b' is not valid:
+       operator '==' cannot be applied to 'Opaque' and 'Opaque': no 'operator==' is declared for them
+```
+
+一个名字的几个模板都因为约束被排除时，每个模板一条 note，各说各的原因。
+
+**名字在哪里找。** concept 里的名字按 concept 所在的模块查找：`ds` 模块写的 `Hashable` 里的 `hash<T>` 是 `ds::hash`，不管是谁在问。运算符按操作数的类型找（§5.6），特化按实参的类找（§8.3），所以别的模块给自己的类型写的 `operator==` 和 `hash` 特化都能被看到，不需要 ADL。模板要求的 concept 不必导出：`export` 的模板可以用模块内部的 concept 做约束。
+
+**和 C++ 不同的地方：**
+
+- **定义处不检查。** C++ 也不检查（"concepts lite"）：模板体里用了约束没提到的操作，要到实例化才报错。Rust 的 trait 和 Swift 的 protocol 在定义处检查，换来的是模板体里只能用约束声明过的操作。这里选和 C++ 一样，原因是 §8.6 的实现方式：模板体是在"`T` 是某个具体类型"的作用域里检查的，没有"只知道 `T` 满足某个 concept"的类型。代价是约束写漏了不会被发现，直到有人用一个不满足的类型去实例化。
+- **不记住结果。** 同一个 `Key<Point>` 每问一次算一次。C++ 编译器会缓存，并且规定同一个约束在程序的不同位置结果不同是 ill-formed, no diagnostic required。这里不缓存有两个原因：结果确实可能随位置变（见下一条）；增量编译要知道每个模块的每次检查查找过哪些名字（§2.4），缓存会把这些查找记到第一个问的模块头上。代价是编译时间，约束嵌套很深的程序里会看得出来；等 `std` 写出来再量。
+- **类成员和函数签名的声明里不能问约束。** 约束成立与否取决于模块里有哪些函数（`a == b` 要找 `operator==`），而声明类成员、函数签名时，模块的函数还没有声明完。所以 `struct Early { Flag<Small<Point>> f; };` 是错误。成员的类型是受约束的类模板的实例（`struct Table { Slot<Point, int32_t> first; };`）没有问题：这个约束推迟到模块的函数都声明完再检查，全特化的也是。代价是这种情况下约束的错误排在别的声明错误后面。
+- **`std::same_as` 只有内建的这一个用法**（箭头后面，和表达式里的 `std::same_as<A, B>`）。
+
+**增量编译。** 检查约束时查找过的名字记在提问的代码头上，包括没找到的：`main` 问过 `Key<geom::Tag>`，结果是否定的，因为 `geom` 里没有 `Tag` 的 `operator==`；`geom` 加上它以后 `main` 要重编。类模板实例的约束只检查一次，查找过的名字记在这个实例上，每个用到它的模块都算依赖。`test/modules/concepts.kn`。
+
+**还没有的：**
+
+- `template <Key K>` 和 `void f(Key auto x)` 两种简写，成员函数后面的 `requires`。
+- 两个模板的约束都成立时，按约束的强弱选（C++ 的 subsumption）。现在是二义。
 
 ---
 
@@ -988,7 +1057,8 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4d（已完成） | §8.1 的非类型模板参数：值实参、推导、实例化深度上限 | 固定容量的 `Ring<T, N>`：`test/codegen/run-template-values.kn` |
 | M4e（已完成） | §8.3：类模板的全特化、只声明不定义的主模板 | 每个类型在自己的模块里特化 `hash`：`test/modules/specialize.kn` |
 | M4f（已完成） | 函数模板的重载（§8.6）、`operator()`、非成员运算符按操作数查找、运算符函数模板（§5.6） | `test/codegen/run-template-overloads.kn`；`hash<Point>` 用 `h(p)` 调用：`test/modules/specialize.kn`；`test/modules/operators.kn`、`test/modules/operator-templates.kn` |
-| M4 剩下的 | §8.1 的 concepts、别名模板；§7.3；非导出函数改内部链接 | 待定 |
+| M4g（进行中） | concepts（§8.7）：`concept`、`requires` 表达式、`requires` 子句 | `test/codegen/run-concepts.kn`；跨模块：`test/modules/concepts.kn` |
+| M4 剩下的 | §8.7 没做完的部分、别名模板；§7.3；非导出函数改内部链接 | 待定 |
 | M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |

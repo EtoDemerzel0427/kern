@@ -36,7 +36,8 @@ public:
     K_Field,
     K_Template,
     K_TypeAlias,
-    K_Constant
+    K_Constant,
+    K_Concept
   };
 
   Kind getKind() const { return TheKind; }
@@ -567,11 +568,40 @@ public:
   TranslationUnit *getFile() const { return File; }
   void setFile(TranslationUnit *TU) { File = TU; }
 
+  /// "template<typename T> requires C<T>": what the template arguments
+  /// have to satisfy (spec §8.7). Null if nothing is required.
+  Expr *getRequiresClause() const { return Requires; }
+  void setRequiresClause(Expr *E) { Requires = E; }
+
   static bool classof(const Decl *D) { return D->getKind() == K_Template; }
 
 private:
   llvm::ArrayRef<TemplateParam> Params;
   Decl *Pattern;
+  Expr *Requires = nullptr;
+  TranslationUnit *File = nullptr;
+};
+
+/// "template<typename T> concept Hashable = ...;": a name for a condition
+/// on template arguments (spec §8.7). Nothing is ever made from it; it is
+/// asked whether it holds for given arguments.
+class ConceptDecl : public Decl {
+public:
+  ConceptDecl(llvm::StringRef Name, llvm::SMLoc NameLoc,
+              llvm::ArrayRef<TemplateParam> Params, Expr *Constraint,
+              llvm::SMRange Range)
+      : Decl(K_Concept, Name, NameLoc, Range), Params(Params),
+        Constraint(Constraint) {}
+  llvm::ArrayRef<TemplateParam> getParams() const { return Params; }
+  Expr *getConstraint() const { return Constraint; }
+  /// The file it is written in: names in it mean what they mean there.
+  TranslationUnit *getFile() const { return File; }
+  void setFile(TranslationUnit *TU) { File = TU; }
+  static bool classof(const Decl *D) { return D->getKind() == K_Concept; }
+
+private:
+  llvm::ArrayRef<TemplateParam> Params;
+  Expr *Constraint;
   TranslationUnit *File = nullptr;
 };
 

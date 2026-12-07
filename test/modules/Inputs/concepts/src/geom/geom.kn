@@ -1,0 +1,10 @@
+import ds;
+export struct Point {
+    int32_t x = 0;
+    int32_t y = 0;
+    bool operator==(const Point& o) const { return x == o.x && y == o.y; }
+};
+template <> struct ds::hash<Point> {
+    uint64_t operator()(const Point& p) const { return uint64_t(uint32_t(p.x * 31 + p.y)); }
+};
+export struct Tag { int32_t id = 0; };

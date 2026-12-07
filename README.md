@@ -81,6 +81,8 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 
 - M4f：函数模板可以重载，也可以和同名的普通函数并存（`test/codegen/run-template-overloads.kn`）；`operator()`（`test/codegen/run-call-operator.kn`）。
 
+- M4g（进行中）：concepts。`concept`、`requires` 表达式、`requires` 子句；约束不成立的函数模板不算候选，类模板报错并说明原因（`test/codegen/run-concepts.kn`）。
+
 还没有的：`export import`、命名空间别名、`using`、`operator<=>` 和类的大小比较、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`std::string_view` 字符串、`std::bit_cast`、concepts。里程碑见 `docs/spec.md` §15。
 
 ## 目录

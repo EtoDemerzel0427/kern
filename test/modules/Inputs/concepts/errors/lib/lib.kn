@@ -1,0 +1,5 @@
+template <typename T> concept Hidden = sizeof(T) <= 4;
+export template <typename T> concept Stepper = requires(T v) { v.step(); };
+// A concept that is not exported can still be what an exported template requires.
+export template <typename T> requires Stepper<T> && Hidden<T> struct Box { T v; };
+export template <typename T> requires Stepper<T> void run(T v) { v.step(); }

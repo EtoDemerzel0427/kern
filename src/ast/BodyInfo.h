@@ -202,6 +202,9 @@ public:
     return static_cast<uint8_t>(get(E).Value);
   }
   uint64_t valueOf(const TypeTraitExpr *E) const { return get(E).Value; }
+  /// Whether a requires-expression holds, or a concept for the arguments
+  /// it is named with ("Hashable<T>").
+  bool isSatisfied(const Expr *E) const { return get(E).Value != 0; }
   /// Which branch of an "if constexpr" becomes code.
   bool takesThen(const IfStmt *If) const {
     return get(If->getCond()).Value != 0;

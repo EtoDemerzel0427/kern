@@ -1,0 +1,58 @@
+// Concepts across modules (spec §8.7). The names in a concept are those
+// of the module that wrote it; whether it holds for a type depends on what
+// the module of that type declares. So a module that asks depends on
+// both, including on names that were looked for and not found.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/concepts/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling ds
+// COLD-NEXT: compiling geom
+// COLD-NEXT: compiling other
+// COLD-NEXT: compiling (root)
+// Tag has no '==' and no hash: it is not a Key, and the other 'describe'
+// is the one that is called.
+// FIRST:      3 1 5
+// FIRST-NEXT: 1 0 1
+// FIRST-NEXT: 0 0 1
+
+// geom declares 'operator==' for Tag. The root module looked for one and
+// found none, so it is compiled again; other never asked.
+// RUN: cp %S/Inputs/concepts/edits/geom-equal.kn %t/src/geom/geom.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=GEOM
+// RUN: %t/a | FileCheck %s --check-prefix=EQUAL --match-full-lines
+// GEOM:      up to date ds
+// GEOM-NEXT: compiling geom
+// GEOM-NEXT: up to date other
+// GEOM-NEXT: compiling (root)
+// EQUAL:      3 1 5
+// EQUAL-NEXT: 1 0 1
+// EQUAL-NEXT: 0 1 1
+
+// geom specializes ds::hash for Tag: now Tag is a Key.
+// RUN: cp %S/Inputs/concepts/edits/geom-hash.kn %t/src/geom/geom.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=GEOM
+// RUN: %t/a | FileCheck %s --check-prefix=HASH --match-full-lines
+// HASH:      3 1 5
+// HASH-NEXT: 1 1 1
+// HASH-NEXT: 1 1 1
+
+// The concept Key itself asks for more. geom does not use it; other uses
+// Equal, which is what it was.
+// RUN: cp %S/Inputs/concepts/edits/ds-key.kn %t/src/ds/ds.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=KEY
+// RUN: %t/a | FileCheck %s --check-prefix=LARGE --match-full-lines
+// KEY:      compiling ds
+// KEY-NEXT: up to date geom
+// KEY-NEXT: up to date other
+// KEY-NEXT: compiling (root)
+// LARGE:      3 1 5
+// LARGE-NEXT: 1 0 0
+// LARGE-NEXT: 0 1 1
+
+// A concept that is not exported cannot be named from another module, and
+// a constraint that fails says so with the names of the other module.
+// RUN: not %kernc %S/Inputs/concepts/errors --no-cache 2>&1 | FileCheck %s --check-prefix=ERR --implicit-check-not=error:
+// ERR-DAG: main.kn:5:14: error: 'Hidden' is not exported from module 'lib'
+// ERR-DAG: main.kn:6:5: error: 'Box<Plain>' cannot be used: the constraint of 'Box' is not satisfied: 'Plain' does not satisfy 'Stepper', because 'v.step()' is not valid: 'Plain' has no member function 'step'
+// ERR-DAG: main.kn:7:5: error: the constraint of 'run' is not satisfied: 'Plain' does not satisfy 'Stepper'

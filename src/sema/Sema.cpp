@@ -15,11 +15,17 @@ Sema::Sema(ASTContext &Ctx, DiagnosticEngine &Diags) : Ctx(Ctx), Diags(Diags) {}
 
 void Sema::error(llvm::SMLoc Loc, const llvm::Twine &Msg,
                  llvm::ArrayRef<llvm::SMRange> Ranges) {
+  if (Trap) {
+    if (Trap->Errors++ == 0)
+      Trap->First = Msg.str();
+    return;
+  }
   Diags.error(Loc, Msg, Ranges);
 }
 
 void Sema::note(llvm::SMLoc Loc, const llvm::Twine &Msg) {
-  Diags.note(Loc, Msg);
+  if (!Trap)
+    Diags.note(Loc, Msg);
 }
 
 //===----------------------------------------------------------------------===//
@@ -210,6 +216,9 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
         declare(T);
       else
         declareFunctionTemplate(T);
+    } else if (auto *C = dyn_cast<ConceptDecl>(D)) {
+      C->setFile(CurFile);
+      declare(C);
     }
   });
 
@@ -275,6 +284,19 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       error(D->getLoc(), "namespace-scope variables are not implemented yet");
     }
   });
+  // Every function is known: what the constrained class templates used
+  // so far require can be checked.
+  FunctionsDeclared = true;
+  for (size_t I = 0; I != AwaitingConstraint.size(); ++I) {
+    auto [R, Loc] = AwaitingConstraint[I];
+    // What the check looks up belongs to the class, as it does when the
+    // class is made later on (instantiateClass).
+    llvm::SaveAndRestore<UseSet *> Uses(
+        CurUses, Deps && !R->isSpecialization() ? &Deps->of(R) : CurUses);
+    checkClassConstraint(R->getTemplate(), R->getTemplateArgs(), Loc,
+                         R->isSpecialization());
+  }
+  AwaitingConstraint.clear();
 
   // What the modules importing this one can see is complete from here
   // on; only function bodies are left, and they are private to the module.

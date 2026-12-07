@@ -52,18 +52,52 @@ void Parser::collectTemplateNames(llvm::ArrayRef<Token> Tokens,
     while (I + 1 < Tokens.size() && Tokens[I].isNot(tok::greater))
       ++I;
     size_t J = I + 1;
-    if (J + 1 < Tokens.size() &&
-        Tokens[J].isOneOf(tok::kw_struct, tok::kw_class)) {
+    // "concept Name = ...;"
+    if (J + 1 < Tokens.size() && Tokens[J].is(tok::kw_concept)) {
       if (Tokens[J + 1].is(tok::identifier))
         Names.insert(Tokens[J + 1].getText());
       continue;
     }
+    auto SkipBalanced = [&](tok::TokenKind Open, tok::TokenKind Close) {
+      unsigned Depth = 0;
+      for (; J < Tokens.size() && Tokens[J].isNot(tok::eof); ++J) {
+        if (Tokens[J].is(Open))
+          ++Depth;
+        else if (Tokens[J].is(Close) && --Depth == 0) {
+          ++J;
+          return;
+        }
+      }
+    };
+    // Up to the body or the ';'. A requires-clause may come first, and
+    // has parentheses and braces of its own: "requires (A<T> || B<T>)",
+    // "requires requires(T x) { x.f(); }".
     while (J < Tokens.size() &&
-           !Tokens[J].isOneOf(tok::l_paren, tok::semi, tok::l_brace, tok::eof))
+           !Tokens[J].isOneOf(tok::semi, tok::l_brace, tok::eof)) {
+      if (Tokens[J].is(tok::kw_requires)) {
+        ++J;
+        if (J < Tokens.size() && Tokens[J].is(tok::l_paren))
+          SkipBalanced(tok::l_paren, tok::r_paren);
+        if (J < Tokens.size() && Tokens[J].is(tok::l_brace))
+          SkipBalanced(tok::l_brace, tok::r_brace);
+        continue;
+      }
+      if (Tokens[J].isOneOf(tok::kw_struct, tok::kw_class)) {
+        if (J + 1 < Tokens.size() && Tokens[J + 1].is(tok::identifier))
+          Names.insert(Tokens[J + 1].getText());
+        break;
+      }
+      if (Tokens[J].is(tok::l_paren)) {
+        // The parameter list of a function comes after its name.
+        if (Tokens[J - 1].is(tok::identifier)) {
+          Names.insert(Tokens[J - 1].getText());
+          break;
+        }
+        SkipBalanced(tok::l_paren, tok::r_paren);
+        continue;
+      }
       ++J;
-    if (J < Tokens.size() && Tokens[J].is(tok::l_paren) &&
-        Tokens[J - 1].is(tok::identifier))
-      Names.insert(Tokens[J - 1].getText());
+    }
   }
 }
 
@@ -609,10 +643,24 @@ Decl *Parser::parseTemplateDecl() {
   SkipBodies = false;
   TemplateParams = TypeParams;
   InTemplate = true;
-  Decl *Pattern = parseDeclAfterExport();
+  Decl *Pattern = nullptr;
+  Decl *Concept = nullptr;
+  Expr *Requires = nullptr;
+  if (cur().is(tok::kw_concept)) {
+    Concept = parseConcept(Start, Params);
+  } else {
+    // "template<typename T> requires C<T>"
+    bool Ok = true;
+    if (tryConsume(tok::kw_requires))
+      Ok = (Requires = parseConstraintClause()) != nullptr;
+    if (Ok)
+      Pattern = parseDeclAfterExport();
+  }
   InTemplate = false;
   TemplateParams.clear();
   SkipBodies = SavedSkipBodies;
+  if (Concept)
+    return Concept;
   if (!Pattern)
     return nullptr;
   // The declaration has been parsed to its end, so after these errors the
@@ -627,9 +675,32 @@ Decl *Parser::parseTemplateDecl() {
     error(Start, "only classes and functions can be templates");
     return nullptr;
   }
-  return Ctx.create<TemplateDecl>(Pattern->getName(), Pattern->getNameLoc(),
-                                  Ctx.copyArray<TemplateParam>(Params),
-                                  Pattern, rangeFrom(Start));
+  auto *T = Ctx.create<TemplateDecl>(Pattern->getName(), Pattern->getNameLoc(),
+                                     Ctx.copyArray<TemplateParam>(Params),
+                                     Pattern, rangeFrom(Start));
+  T->setRequiresClause(Requires);
+  return T;
+}
+
+// concept-decl:
+//   'concept' identifier '=' constraint ';'      (after the parameters)
+Decl *Parser::parseConcept(llvm::SMLoc Start,
+                           llvm::ArrayRef<TemplateParam> Params) {
+  consume(); // 'concept'
+  if (cur().isNot(tok::identifier)) {
+    errorAtCur("expected the name of the concept");
+    return nullptr;
+  }
+  Token Name = consume();
+  if (!expect(tok::equal, "after the name of the concept: a concept is "
+                          "defined as 'concept Name = condition;'"))
+    return nullptr;
+  Expr *Constraint = parseBinary(1); // up to '||'
+  if (!Constraint || !expect(tok::semi, "after the definition of a concept"))
+    return nullptr;
+  return Ctx.create<ConceptDecl>(Name.getText(), Name.getLocation(),
+                                 Ctx.copyArray<TemplateParam>(Params),
+                                 Constraint, rangeFrom(Start));
 }
 
 Decl *Parser::parseDeclAfterExport() {

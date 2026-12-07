@@ -225,7 +225,25 @@ void Dumper::dumpDecl(const Decl *D) {
     OS << ">\n";
     // The pattern is shown as it was parsed; it is never checked.
     Indent I(*this);
+    if (T->getRequiresClause())
+      dump(T->getRequiresClause());
     dump(T->getPattern());
+    return;
+  }
+  case Decl::K_Concept: {
+    const auto *C = cast<ConceptDecl>(D);
+    header("ConceptDecl", C->getLoc())
+        << (C->isExported() ? " export " : " ") << C->getName() << " <";
+    for (size_t I = 0; I != C->getParams().size(); ++I) {
+      const TemplateParam &P = C->getParams()[I];
+      OS << (I ? ", " : "");
+      if (P.ValueType)
+        OS << getBuiltinTypeName(*P.ValueType) << ' ';
+      OS << P.Name;
+    }
+    OS << ">\n";
+    Indent I(*this);
+    dump(C->getConstraint());
     return;
   }
   case Decl::K_Constant:
@@ -515,6 +533,29 @@ void Dumper::dumpExpr(const Expr *E) {
     exprType(E) << '\n';
     Indent I(*this);
     dump(M->getOperand());
+    return;
+  }
+  case Expr::K_Requires: {
+    const auto *R = cast<RequiresExpr>(E);
+    header("RequiresExpr", E->getLoc());
+    if (Info && Info->get(E).Ty)
+      OS << " = " << (Info->isSatisfied(E) ? "true" : "false");
+    exprType(E) << '\n';
+    Indent I(*this);
+    for (const ParamDecl *P : R->getParams())
+      dump(P);
+    for (const Requirement &Req : R->getRequirements()) {
+      static const char *const Kinds[] = {"simple", "type", "compound",
+                                          "nested"};
+      header("Requirement", Req.Range.Start) << ' ' << Kinds[Req.TheKind];
+      if (Req.Repr)
+        type(Req.Repr);
+      OS << '\n';
+      if (Req.E) {
+        Indent Inner(*this);
+        dump(Req.E);
+      }
+    }
     return;
   }
   case Expr::K_TypeTrait: {

@@ -1,0 +1,131 @@
+// Concepts (spec §8.7): what is reported when a constraint does not hold,
+// and the ways a concept cannot be written or used.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Point { int32_t x = 0; bool operator==(const Point& o) const { return x == o.x; } };
+struct Opaque { int32_t x = 0; };
+struct Wide { int64_t a = 0; int64_t b = 0; };
+template <typename T> struct hash;
+
+template <typename T>
+concept Equal = requires(const T& a, const T& b) {
+    { a == b } -> std::same_as<bool>;
+};
+template <typename T>
+concept Small = sizeof(T) <= 4;
+template <typename T>
+concept Both = Equal<T> && Small<T>;
+template <typename T>
+concept Either = Small<T> || requires(T v) { v.step(); };
+template <typename T, typename U>
+concept SameSize = sizeof(T) == sizeof(U);
+template <typename T>
+concept Hashed = requires { typename hash<T>; };
+template <typename T>
+concept Field = requires(T v) { { v.x } -> std::same_as<int64_t&>; };
+template <typename T>
+concept SmallField = requires(T v) { { v.a } -> Small; };
+template <typename T>
+concept Nested = requires { requires Small<T>; };
+
+template <typename T> requires Equal<T>
+bool same(const T& a, const T& b) { return a == b; }
+template <typename T> requires Either<T> void either(T v) {}
+template <typename T, typename U> requires SameSize<T, U> void sized(T a, U b) {}
+template <typename T> requires Hashed<T> void hashed(T v) {}
+template <typename T> requires Field<T> void field(T v) {}
+template <typename T> requires SmallField<T> void small_field(T v) {}
+template <typename T> requires Nested<T> void nested(T v) {}
+template <typename T> requires (sizeof(T) > 100) void big(T v) {}
+
+void calls() {
+    Point p;
+    Opaque o;
+    Wide w;
+    same(p, p);
+    // The reason is followed down to the expression that is not valid.
+    same(o, o);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'same' is not satisfied: 'Opaque' does not satisfy 'Equal', because 'a == b' is not valid: operator '==' cannot be applied to 'Opaque' and 'Opaque': no 'operator==' is declared for them
+    // CHECK-DAG: :[[@LINE-17]]:6: note: 'same' is declared here
+    either(w);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'either' is not satisfied: 'Wide' does not satisfy 'Either', because neither side of 'Small<T> || requires(T v) { v.step(); }' holds
+    sized(p, w);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'sized' is not satisfied: 'SameSize<Point, Wide>' does not hold, because 'sizeof(T) == sizeof(U)' is false
+    hashed(p);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'hashed' is not satisfied: 'Point' does not satisfy 'Hashed', because 'hash<T>' is not valid: 'hash<Point>' cannot be used: 'hash' is declared without a definition, and there is no specialization for these arguments
+    field(p);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'field' is not satisfied: 'Point' does not satisfy 'Field', because 'v.x' has type 'int32_t&', which is not 'int64_t&'
+    small_field(w);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'small_field' is not satisfied: 'Wide' does not satisfy 'SmallField', because the type of 'v.a': 'int64_t' does not satisfy 'Small', because 'sizeof(T) <= 4' is false
+    nested(w);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'nested' is not satisfied: 'Wide' does not satisfy 'Nested', because 'Wide' does not satisfy 'Small', because 'sizeof(T) <= 4' is false
+    big(p);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'big' is not satisfied: '(sizeof(T) > 100)' is false
+    // With the template arguments written out: the same check.
+    same<Opaque>(o, o);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'same' is not satisfied: 'Opaque' does not satisfy 'Equal'
+}
+
+// Every template of the name is tried; each one says why it was not used.
+template <typename T> requires Small<T> int32_t pick(T v) { return 1; }
+template <typename T> requires Equal<T> int32_t pick(T v) { return 2; }
+// Both hold for Point: neither is better than the other.
+void picks() {
+    Wide w;
+    Point p;
+    pick(w);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: no overload of 'pick' accepts these arguments
+    // CHECK-DAG: :[[@LINE-8]]:49: note: this template is not a candidate: the constraint of 'pick' is not satisfied: 'Wide' does not satisfy 'Small'
+    // CHECK-DAG: :[[@LINE-8]]:49: note: this template is not a candidate: the constraint of 'pick' is not satisfied: 'Wide' does not satisfy 'Equal'
+    pick(p);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: this call to 'pick' is ambiguous
+}
+
+// A class template: checked where the class is first asked for, which can
+// be before the functions of the module are known.
+template <typename K> requires Both<K>
+struct Slot { K key; };
+struct Table { Slot<Opaque> first; };
+// CHECK-DAG: :[[@LINE-1]]:16: error: 'Slot<Opaque>' cannot be used: the constraint of 'Slot' is not satisfied: 'Opaque' does not satisfy 'Both', because 'Opaque' does not satisfy 'Equal', because 'a == b' is not valid
+// CHECK-DAG: :[[@LINE-3]]:8: note: 'Slot' is declared here
+template <> struct Slot<Wide> { int32_t n = 0; };
+// CHECK-DAG: :[[@LINE-1]]:20: error: 'Slot<Wide>' cannot be specialized: the constraint of 'Slot' is not satisfied: 'Wide' does not satisfy 'Both', because 'Wide' does not satisfy 'Equal'
+void classes() {
+    Slot<Point> a{};
+    Slot<int64_t> c{};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Slot<int64_t>' cannot be used: the constraint of 'Slot' is not satisfied: 'int64_t' does not satisfy 'Both', because 'int64_t' does not satisfy 'Small', because 'sizeof(T) <= 4' is false
+}
+
+// Two templates that differ only in what they require are two templates;
+// the same requirement twice is a redefinition.
+template <typename T> requires Small<T> void twice(T v) {}
+template <typename T> requires (!Small<T>) void twice(T v) {}
+template <typename T> requires Small<T> void twice(T v) {}
+// CHECK-DAG: :[[@LINE-1]]:46: error: redefinition of 'twice': there is already a template of this name with the same parameters
+
+// A constraint is a bool known while compiling.
+template <typename T> concept NotBool = sizeof(T);
+template <typename T> requires NotBool<T> void not_bool(T v) {}
+template <typename T> concept Loop = Loop<T>;
+void misuse() {
+    Point p;
+    not_bool(p);
+    // CHECK-DAG: :[[@LINE-6]]:41: error: a constraint has to be of type 'bool', not 'size_t'
+    // CHECK-DAG: :[[@LINE-2]]:5: error: the constraint of 'not_bool' is not satisfied: 'Point' does not satisfy 'NotBool', because 'sizeof(T)' is not a 'bool'
+    bool l = Loop<Point>;
+    // CHECK-DAG: :[[@LINE-7]]:31: error: checking the concept 'Loop' is more than 512 concepts deep; it probably leads to itself
+    bool y = Equal<Point, Point>;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: 'Equal' takes 1 template argument, but 2 were given
+    bool z = Equal;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: 'Equal' is a concept; say what it is asked about: 'Equal<...>'
+    bool r = requires(Point q) { { q.x } -> Point; };
+    // CHECK-DAG: :[[@LINE-1]]:45: error: 'Point' is not a concept; what follows '->' says which concept the type of the expression satisfies
+    bool s = requires(Point q) { { q.x } -> std::derived_from<Point>; };
+    // CHECK-DAG: :[[@LINE-1]]:45: error: after '->' the compiler knows 'std::same_as<T>' and 'std::convertible_to<T>' from the standard library
+}
+
+// Whether a constraint holds depends on the functions of the module, so
+// it cannot decide what a declaration is.
+template <bool B> struct Flag { bool b = B; };
+struct Early { Flag<Small<Point>> s; };
+// CHECK-DAG: :[[@LINE-1]]:21: error: a constraint cannot be asked about in the declaration of a class member or a function

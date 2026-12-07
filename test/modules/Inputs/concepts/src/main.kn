@@ -1,0 +1,13 @@
+import ds;
+import geom;
+import other;
+extern "C" int32_t printf(const char* fmt, ...);
+int32_t main() {
+    geom::Point p{1, 2};
+    geom::Tag t{7};
+    ds::Slot<geom::Point, int32_t> s{p, 5};
+    printf(c"%d %d %d\n", int32_t(s.bucket(uint64_t(10))), int32_t(s.holds(p)), s.value);
+    printf(c"%d %d %d\n", ds::describe(p), ds::describe(t), ds::describe(3));
+    printf(c"%d %d %d\n", int32_t(ds::Key<geom::Tag>), int32_t(ds::Equal<geom::Tag>), other::small());
+    return 0;
+}

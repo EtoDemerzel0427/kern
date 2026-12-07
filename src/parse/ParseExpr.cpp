@@ -212,6 +212,8 @@ Expr *Parser::parseUnary() {
   case tok::kw_sizeof:
   case tok::kw_alignof:
     return parseTypeTrait(Start);
+  case tok::kw_requires:
+    return parseRequiresExpr();
   case tok::kw_try:
     errorAtCur("'try' expressions are not implemented yet");
     return nullptr;
@@ -410,8 +412,11 @@ Expr *Parser::parseTypeTrait(llvm::SMLoc Start) {
                         ? TypeTrait::IsTriviallyCopyable
                     : Name.getText() == "is_trivially_destructible_v"
                         ? TypeTrait::IsTriviallyDestructible
+                    : Name.getText() == "convertible_to"
+                        ? TypeTrait::IsConvertible
                         : TypeTrait::IsSame;
-  unsigned Wanted = Trait == TypeTrait::IsSame ? 2 : 1;
+  unsigned Wanted =
+      Trait == TypeTrait::IsSame || Trait == TypeTrait::IsConvertible ? 2 : 1;
   if (!expect(tok::less, "after 'std::" + Name.getText() +
                              "': the type it is asked about"))
     return nullptr;
@@ -432,6 +437,149 @@ Expr *Parser::parseTypeTrait(llvm::SMLoc Start) {
   }
   return Ctx.create<TypeTraitExpr>(Trait, Ctx.copyArray<TypeRepr *>(Types),
                                    rangeFrom(Start));
+}
+
+// requires-expr:
+//   'requires' ('(' param (',' param)* ')')? '{' requirement+ '}'
+// requirement:
+//   expr ';'
+//   'typename' type ';'
+//   '{' expr '}' ('->' concept-name ('<' args '>')?)? ';'
+//   'requires' constraint ';'
+Expr *Parser::parseRequiresExpr() {
+  llvm::SMLoc Start = consume().getLocation(); // 'requires'
+  llvm::SmallVector<ParamDecl *, 4> Params;
+  if (tryConsume(tok::l_paren)) {
+    if (cur().isNot(tok::r_paren)) {
+      do {
+        ParamDecl *P = parseParam();
+        if (!P)
+          return nullptr;
+        Params.push_back(P);
+      } while (tryConsume(tok::comma));
+    }
+    if (!expect(tok::r_paren, "to close the parameters of 'requires'"))
+      return nullptr;
+  }
+  if (!expect(tok::l_brace, "to open the requirements: 'requires { ... }'"))
+    return nullptr;
+  llvm::SmallVector<Requirement, 4> Requirements;
+  while (cur().isNot(tok::r_brace)) {
+    if (cur().is(tok::eof)) {
+      errorAtCur("expected '}' to close the requirements");
+      return nullptr;
+    }
+    Requirement Req;
+    llvm::SMLoc ReqStart = cur().getLocation();
+    if (tryConsume(tok::kw_requires)) {
+      Req.TheKind = Requirement::Nested;
+      Req.E = parseBinary(1);
+    } else if (tryConsume(tok::kw_typename)) {
+      Req.TheKind = Requirement::Type;
+      Req.Repr = parseType();
+      if (!Req.Repr)
+        return nullptr;
+    } else if (tryConsume(tok::l_brace)) {
+      Req.TheKind = Requirement::Compound;
+      Req.E = parseExpression();
+      if (!Req.E || !expect(tok::r_brace, "after the expression"))
+        return nullptr;
+      if (tryConsume(tok::arrow)) {
+        // The name of a concept: "std::same_as<bool>", "Hashable",
+        // "core::Number".
+        llvm::SMLoc TypeStart = cur().getLocation();
+        llvm::StringRef Qualifier;
+        if (cur().is(tok::identifier) && cur().getText() == "std" &&
+            peek().is(tok::coloncolon)) {
+          Qualifier = "std";
+          consume();
+          consume();
+        } else if (QualifiedName Q; peekQualifiedName(Q)) {
+          for (unsigned I = 0; I + 1 != Q.NumTokens; ++I)
+            consume();
+          Qualifier = Ctx.copyString(Q.Qualifier);
+        }
+        if (cur().isNot(tok::identifier)) {
+          errorAtCur("expected the name of a concept after '->'; the type "
+                     "of the expression is said with one, as in "
+                     "'-> std::same_as<bool>'");
+          return nullptr;
+        }
+        llvm::StringRef Name = consume().getText();
+        llvm::SmallVector<TypeRepr *, 2> Args;
+        bool HasArgs = cur().is(tok::less);
+        if (HasArgs && !parseTemplateArgs(Args))
+          return nullptr;
+        Req.Repr = Ctx.create<NamedTypeRepr>(
+            Name, /*IsConst=*/false, rangeFrom(TypeStart), Qualifier,
+            Ctx.copyArray<TypeRepr *>(Args), HasArgs);
+      }
+    } else {
+      Req.TheKind = Requirement::Simple;
+      Req.E = parseExpression();
+    }
+    if (Req.TheKind != Requirement::Type && !Req.E)
+      return nullptr;
+    Req.Range = rangeFrom(ReqStart);
+    if (!expect(tok::semi, "after a requirement"))
+      return nullptr;
+    Requirements.push_back(Req);
+  }
+  consume(); // '}'
+  if (Requirements.empty()) {
+    error(Start, "'requires { }' has to require something");
+    return nullptr;
+  }
+  return Ctx.create<RequiresExpr>(Ctx.copyArray<ParamDecl *>(Params),
+                                  Ctx.copyArray<Requirement>(Requirements),
+                                  rangeFrom(Start));
+}
+
+// constraint-clause:
+//   constraint-and ('||' constraint-and)*
+// constraint-and:
+//   constraint-primary ('&&' constraint-primary)*
+// constraint-primary:
+//   '(' expr ')' | requires-expr | name ('<' args '>')? | literal | trait
+//
+// As in C++, anything else has to be in parentheses: what follows the
+// clause is a declaration, and "requires C<T> * p" must not read on.
+Expr *Parser::parseConstraintClause() {
+  auto Primary = [&]() -> Expr * {
+    if (cur().is(tok::l_paren)) {
+      llvm::SMLoc Start = consume().getLocation();
+      Expr *Inner = parseExpression();
+      if (!Inner || !expect(tok::r_paren, "to close the constraint"))
+        return nullptr;
+      return Ctx.create<ParenExpr>(Inner, rangeFrom(Start));
+    }
+    // "requires requires(T v) { v.f(); }"
+    if (cur().is(tok::kw_requires))
+      return parseRequiresExpr();
+    return parsePrimary();
+  };
+  auto And = [&]() -> Expr * {
+    Expr *LHS = Primary();
+    while (LHS && cur().is(tok::ampamp)) {
+      llvm::SMLoc OpLoc = consume().getLocation();
+      Expr *RHS = Primary();
+      if (!RHS)
+        return nullptr;
+      LHS = Ctx.create<BinaryExpr>(BinaryOp::LogicalAnd, LHS, RHS, OpLoc,
+                                   rangeFrom(LHS->getRange().Start));
+    }
+    return LHS;
+  };
+  Expr *LHS = And();
+  while (LHS && cur().is(tok::pipepipe)) {
+    llvm::SMLoc OpLoc = consume().getLocation();
+    Expr *RHS = And();
+    if (!RHS)
+      return nullptr;
+    LHS = Ctx.create<BinaryExpr>(BinaryOp::LogicalOr, LHS, RHS, OpLoc,
+                                 rangeFrom(LHS->getRange().Start));
+  }
+  return LHS;
 }
 
 // builtin-call:
@@ -525,7 +673,8 @@ Expr *Parser::parsePrimary() {
       if (cur().is(tok::identifier) &&
           (cur().getText() == "is_trivially_copyable_v" ||
            cur().getText() == "is_trivially_destructible_v" ||
-           cur().getText() == "is_same_v"))
+           cur().getText() == "is_same_v" || cur().getText() == "same_as" ||
+           cur().getText() == "convertible_to"))
         return parseTypeTrait(Start);
       if (cur().isNot(tok::identifier) || cur().getText() != "move") {
         errorAtCur("the standard library is not implemented yet; only "

@@ -1,0 +1,3 @@
+import ds;
+// Uses ds, but nothing of geom and not the concept Key.
+export int32_t small() { return int32_t(ds::Equal<int32_t>); }
