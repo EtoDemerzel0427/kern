@@ -12,11 +12,16 @@ using llvm::isa;
 
 class Sema::InstantiationScope {
 public:
-  InstantiationScope(Sema &S, const Decl *Instance)
+  /// Instance is what the template arguments belong to. What the code
+  /// looks up is written down for Code: the same, or a member function
+  /// of the class Instance whose body is being checked.
+  InstantiationScope(Sema &S, const Decl *Instance, const Decl *Code = nullptr)
       : S(S), Scopes(std::move(S.Scopes)), Module(S.CurModule),
         File(S.CurFile), Function(S.CurFunction), LoopDepth(S.LoopDepth),
-        Body(S.Body) {
+        Body(S.Body), Uses(S.CurUses) {
     const TemplateDecl *T = Instance->getTemplate();
+    if (S.Deps)
+      S.CurUses = &S.Deps->of(Code ? Code : Instance);
     S.CurModule = const_cast<ModuleDecl *>(T->getModule());
     S.CurFile = T->getFile();
     S.CurFunction = nullptr;
@@ -43,6 +48,7 @@ public:
     S.CurFunction = Function;
     S.LoopDepth = LoopDepth;
     S.Body = Body;
+    S.CurUses = Uses;
   }
 
 private:
@@ -53,6 +59,7 @@ private:
   FunctionDecl *Function;
   unsigned LoopDepth;
   BodyInfo *Body;
+  UseSet *Uses;
 };
 
 bool Sema::resolveTemplateArgs(const TemplateDecl *T,
@@ -130,6 +137,7 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     else
       AwaitingMembers.push_back(R);
   }
+  noteInstance(R);
   return R->getType();
 }
 
@@ -162,6 +170,7 @@ FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
     }
     noteInstantiation(F, ErrorsBefore);
   }
+  noteInstance(F);
   // A signature that failed leaves the return type null.
   return F->getReturnType() ? F : nullptr;
 }
@@ -196,7 +205,7 @@ void Sema::checkInstantiatedBody(FunctionDecl *F) {
                                           : F->getParent();
   unsigned ErrorsBefore = Diags.getNumErrors();
   {
-    InstantiationScope Scope(*this, Instance);
+    InstantiationScope Scope(*this, Instance, F);
     if (F->getBody() && F->getReturnType())
       checkFunctionBody(F);
   }
@@ -250,7 +259,11 @@ void Sema::markUsed(const FunctionDecl *F) {
     return;
   }
   bool FromTemplate = F->getTemplate() || (R && R->getTemplate());
-  if (!FromTemplate || !F->getBody() || F->isUsed())
+  if (!FromTemplate || !F->getBody())
+    return;
+  // Whoever uses the function depends on what its body looks up.
+  noteInstance(F);
+  if (F->isUsed())
     return;
   auto *Fn = const_cast<FunctionDecl *>(F);
   Fn->setUsed();

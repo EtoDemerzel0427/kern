@@ -17,6 +17,7 @@
 #include "llvm/Support/WithColor.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
+#include <tuple>
 
 using namespace kern;
 
@@ -113,11 +114,13 @@ std::vector<Compilation::Unit> Compilation::getUnits() const {
 
 // The stamp of a module, one fact per line:
 //
-//   kern-stamp 1
+//   kern-stamp 2
 //   compiler <id>
 //   source <hash>
-//   interface <hash>
-//   import <namespace> <interface hash>     for each module it imports
+//   import <namespace>               for each module it imports
+//   use <hash> <namespace> <name>    for each name of another module that
+//                                    its code depends on
+//   name <hash> <name>               for each name it declares
 bool Compilation::markBuilt(const ModuleDecl *M) {
   const ModuleState &State = Modules.find(M->getNamespace())->second;
   // The cache is not source: keep it out of version control without the
@@ -126,16 +129,32 @@ bool Compilation::markBuilt(const ModuleDecl *M) {
   llvm::sys::path::append(Ignore, ".gitignore");
   if (!llvm::sys::fs::exists(Ignore))
     writeFileAtomically(Ignore, "*\n");
-  std::string Stamp = "kern-stamp 1\ncompiler " + CompilerID + "\nsource " +
-                      State.SourceHash + "\ninterface " +
-                      State.InterfaceHash + "\n";
-  for (const auto &[Namespace, Hash] : State.Imports)
-    Stamp += "import " + Namespace + " " + Hash + "\n";
+  std::string Stamp = "kern-stamp 2\ncompiler " + CompilerID + "\nsource " +
+                      State.SourceHash + "\n";
+  for (const std::string &Namespace : State.Imports)
+    Stamp += "import " + Namespace + "\n";
+  for (const ModuleState::Use &Use : State.Uses)
+    Stamp += "use " + Use.Hash + " " + Use.Namespace + " " + Use.Name + "\n";
+  std::vector<std::string> Names;
+  for (const auto &Entry : State.NameHashes)
+    Names.push_back("name " + Entry.second + " " + Entry.first().str() + "\n");
+  std::sort(Names.begin(), Names.end());
+  for (const std::string &Line : Names)
+    Stamp += Line;
   // The interface is kept next to the stamp for people to read. The
-  // compiler only ever compares its hash.
+  // compiler only ever compares the hashes.
   return writeFileAtomically(cachePath(M->getNamespace(), ".kni"),
                              State.InterfaceText) &&
          writeFileAtomically(cachePath(M->getNamespace(), ".stamp"), Stamp);
+}
+
+std::string Compilation::hashOf(llvm::StringRef Namespace,
+                                llvm::StringRef Name) const {
+  auto Module = Modules.find(Namespace);
+  if (Module == Modules.end())
+    return "(none)";
+  auto Found = Module->second.NameHashes.find(Name);
+  return Found == Module->second.NameHashes.end() ? "(none)" : Found->second;
 }
 
 bool Compilation::isUpToDate(llvm::StringRef Namespace) {
@@ -146,36 +165,55 @@ bool Compilation::isUpToDate(llvm::StringRef Namespace) {
 
   llvm::SmallVector<llvm::StringRef, 16> Lines;
   (*Stamp)->getBuffer().split(Lines, '\n', -1, /*KeepEmpty=*/false);
-  if (Lines.size() < 4 || Lines[0] != "kern-stamp 1" ||
+  if (Lines.size() < 3 || Lines[0] != "kern-stamp 2" ||
       Lines[1] != "compiler " + CompilerID ||
-      Lines[2] != "source " + State.SourceHash ||
-      !Lines[3].consume_front("interface "))
+      Lines[2] != "source " + State.SourceHash)
     return false;
 
-  // The source is what it was. What is left is whether the modules it
-  // imports still look the same from outside.
-  std::vector<std::pair<std::string, std::string>> Imports;
-  for (llvm::StringRef Line : llvm::ArrayRef(Lines).drop_front(4)) {
-    if (!Line.consume_front("import "))
-      return false;
-    auto [Imported, Hash] = Line.split(' ');
-    auto Found = Modules.find(Imported);
+  // The source is what it was. What is left is whether the names it uses
+  // from other modules still stand for the same.
+  //
+  // A module the stamp mentions is loaded first, and brought up to date
+  // if it is not. Anything wrong with it is reported where the import is
+  // written, so this module is parsed after all.
+  auto Load = [&](llvm::StringRef Other) {
+    auto Found = Modules.find(Other);
     if (Found == Modules.end()) {
-      // Anything wrong with the import is reported where the import is
-      // written, so the module is parsed after all.
-      std::string Dir = moduleDir(Imported);
+      std::string Dir = moduleDir(Other);
       std::vector<std::string> Files = listSources(Dir);
       if (!llvm::sys::fs::is_directory(Dir) || Files.empty())
         return false;
-      loadModule(Imported, Files, /*ParseOnly=*/false);
-      Found = Modules.find(Imported);
+      loadModule(Other, Files, /*ParseOnly=*/false);
+      Found = Modules.find(Other);
     }
-    if (Found->second.Loading || Found->second.InterfaceHash != Hash)
+    return !Found->second.Loading;
+  };
+  std::vector<std::string> Imports;
+  std::vector<ModuleState::Use> Uses;
+  llvm::StringMap<std::string> Names;
+  for (llvm::StringRef Line : llvm::ArrayRef(Lines).drop_front(3)) {
+    if (Line.consume_front("import ")) {
+      if (!Load(Line))
+        return false;
+      Imports.push_back(Line.str());
+    } else if (Line.consume_front("use ")) {
+      auto [Hash, Rest] = Line.split(' ');
+      auto [Other, Name] = Rest.split(' ');
+      if (!Load(Other) || hashOf(Other, Name) != Hash)
+        return false;
+      Uses.push_back({Other.str(), Name.str(), Hash.str()});
+    } else if (Line.consume_front("name ")) {
+      auto [Hash, Name] = Line.split(' ');
+      Names[Name] = Hash.str();
+    } else {
       return false;
-    Imports.emplace_back(Imported.str(), Hash.str());
+    }
   }
-  State.InterfaceHash = Lines[3].str();
-  State.Imports = std::move(Imports);
+  // Loading another module may have moved the entries of the map.
+  ModuleState &Now = Modules[Namespace];
+  Now.NameHashes = std::move(Names);
+  Now.Imports = std::move(Imports);
+  Now.Uses = std::move(Uses);
   return true;
 }
 
@@ -381,6 +419,7 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
     return;
   Sema S(Ctx, Diags);
   S.KeepBodyInfo = KeepBodyInfo;
+  S.Deps = &Deps;
   // Each body becomes KIR as soon as it has been checked.
   S.OnBodyChecked = [this](const FunctionDecl *F, const BodyInfo &Info) {
     KIR[F] = Lower.lower(F, Info);
@@ -392,31 +431,33 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   if (InterfaceOnly || Diags.hasErrors())
     return;
   for (const TranslationUnit *TU : M->getFiles())
-    for (const ImportDecl &Import : TU->getImports()) {
-      if (!Import.Target)
-        continue; // "import std;"
-      std::pair<std::string, std::string> Entry(
-          Import.Namespace.str(), Modules[Import.Namespace].InterfaceHash);
-      if (std::find(State.Imports.begin(), State.Imports.end(), Entry) ==
-          State.Imports.end())
-        State.Imports.push_back(std::move(Entry));
-    }
-  llvm::SmallVector<const ModuleDecl *, 4> Uses;
-  State.InterfaceText = "module " + M->getName() + "\n";
-  std::string Declarations = getInterfaceText(*M, Uses);
-  // A class of another module in a signature or in a class of this module:
-  // whoever depends on this interface depends on that one too.
-  std::vector<std::string> UseLines;
-  for (const ModuleDecl *Used : Uses)
-    UseLines.push_back("uses " + Used->getName() + " " +
-                       Modules[Used->getNamespace()].InterfaceHash + "\n");
-  std::sort(UseLines.begin(), UseLines.end());
-  for (const std::string &Line : UseLines)
-    State.InterfaceText += Line;
-  State.InterfaceText += Declarations;
-  Hasher Interface;
-  Interface.add(State.InterfaceText);
-  State.InterfaceHash = Interface.result();
+    for (const ImportDecl &Import : TU->getImports())
+      if (Import.Target && // not "import std;"
+          std::find(State.Imports.begin(), State.Imports.end(),
+                    Import.Namespace) == State.Imports.end())
+        State.Imports.push_back(Import.Namespace.str());
+
+  Interface I = getInterface(
+      *M, Deps, [&](const ModuleDecl &Other, llvm::StringRef Name) {
+        return hashOf(Other.getNamespace(), Name);
+      });
+  State.InterfaceText = std::move(I.Text);
+  for (auto &[Name, Hash] : I.Hashes)
+    State.NameHashes[Name] = std::move(Hash);
+
+  // What this module was compiled against: every name of another module
+  // that its code looked up, or that the code of an instantiation it uses
+  // did.
+  for (const UseSet::Name &Name : Deps.getAllNames(M)) {
+    llvm::StringRef Other = Name.first->getNamespace();
+    State.Uses.push_back(
+        {Other.str(), Name.second.str(), hashOf(Other, Name.second)});
+  }
+  std::sort(State.Uses.begin(), State.Uses.end(),
+            [](const ModuleState::Use &A, const ModuleState::Use &B) {
+              return std::tie(A.Namespace, A.Name) <
+                     std::tie(B.Namespace, B.Name);
+            });
 }
 
 /// Calls Fn with every function a module defines that has a body, in the

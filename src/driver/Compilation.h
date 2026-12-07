@@ -2,6 +2,7 @@
 #define KERN_DRIVER_COMPILATION_H
 
 #include "ast/Decl.h"
+#include "ast/Dependencies.h"
 #include "kir/KIR.h"
 #include "lower/Lower.h"
 #include "llvm/ADT/DenseMap.h"
@@ -34,8 +35,9 @@ class Sema;
 ///
 /// With a build cache, a module is only loaded as far as it has to be
 /// (spec §2.4). The cache keeps, for every module, its object file and a
-/// stamp: what the source and the interfaces of its imports were when the
-/// object file was made. A module whose stamp still holds is up to date.
+/// stamp: what the source was when the object file was made, and, for
+/// every name of another module that the code depended on, what that name
+/// stood for. A module whose stamp still holds is up to date.
 /// It is not parsed at all unless a module that has to be compiled imports
 /// it, and then only its declarations are read: function bodies are
 /// skipped.
@@ -121,12 +123,18 @@ private:
     bool UpToDate = false;
     /// Identifies the text of all source files.
     std::string SourceHash;
-    /// Identifies the interface (ast/Interface.h). Empty if the module
-    /// has errors.
-    std::string InterfaceHash;
+    /// The interface (ast/Interface.h): a hash for every name the module
+    /// declares at namespace scope. Empty if the module has errors.
+    llvm::StringMap<std::string> NameHashes;
     std::string InterfaceText;
-    /// The modules imported, by namespace, with their interface hashes.
-    std::vector<std::pair<std::string, std::string>> Imports;
+    /// The modules imported, by namespace.
+    std::vector<std::string> Imports;
+    /// A name of another module that the code of this one depends on,
+    /// with the hash it had when this module was compiled.
+    struct Use {
+      std::string Namespace, Name, Hash;
+    };
+    std::vector<Use> Uses;
   };
 
   ModuleState *loadModule(llvm::StringRef Namespace,
@@ -142,6 +150,9 @@ private:
   /// syntax tree. Returns null after reporting an error.
   const ModuleDecl *resolveImport(const ImportDecl &Import,
                                   llvm::StringRef Importer);
+  /// The hash of a name of a module that has been loaded; "(none)" if
+  /// the module declares no such name.
+  std::string hashOf(llvm::StringRef Namespace, llvm::StringRef Name) const;
   /// The directory of a module and the .kn files in it.
   std::string moduleDir(llvm::StringRef Namespace) const;
   /// "<cache>/<config>/<module>" + Extension.
@@ -156,6 +167,8 @@ private:
   /// The KIR of every function body checked so far.
   llvm::DenseMap<const FunctionDecl *, std::unique_ptr<kir::Function>> KIR;
   Lowerer Lower;
+  /// Which names each module, and each instantiation, looked up.
+  Dependencies Deps;
   bool KeepBodyInfo = false;
   std::string RootDir;
   bool UseCache = false;

@@ -1,6 +1,7 @@
 #ifndef KERN_SEMA_SEMA_H
 #define KERN_SEMA_SEMA_H
 
+#include "ast/Dependencies.h"
 #include "ast/BodyInfo.h"
 #include <functional>
 #include "ast/Decl.h"
@@ -44,6 +45,10 @@ public:
   /// With InterfaceOnly the function bodies are left alone: the module is
   /// only needed for what other modules can see of it.
   void checkModule(ModuleDecl &M, bool InterfaceOnly = false);
+
+  /// Where the names the code depends on are written down (spec §2.4).
+  /// Null if nobody wants to know.
+  Dependencies *Deps = nullptr;
 
   /// Called with each function whose body has been checked, right after,
   /// as long as the program has had no errors. Info is what was found out
@@ -443,6 +448,19 @@ private:
   BodyInfo ScratchBody;
   /// The function whose body is being checked.
   FunctionDecl *CurFunction = nullptr;
+  /// The use set of the code being checked: that of the module, or of
+  /// the instantiation or class the code belongs to.
+  UseSet *CurUses = nullptr;
+  /// Writes down that the code being checked looked Name up at the
+  /// namespace scope of M. Name must outlive the compilation.
+  void noteName(const ModuleDecl *M, llvm::StringRef Name) const {
+    if (CurUses)
+      CurUses->addName(M, Name);
+  }
+  void noteInstance(const Decl *D) const {
+    if (CurUses)
+      CurUses->addInstance(D);
+  }
   /// Whether only declarations are being checked (see checkModule).
   bool InterfaceOnly = false;
   /// Whether the member functions of the module's classes have been

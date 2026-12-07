@@ -35,7 +35,7 @@ build/bin/kernc myprog -o myprog     # 目录：整个包，根模块是 myprog/
 
 `import a.b;` 去 `<包根>/a/b/` 找模块。给的是文件时，包根是文件所在的目录，根模块只有这一个文件；给的是目录时，包根就是它。每个模块生成一个目标文件，最后一起链接。`-c` 只能用于单模块的程序。
 
-目标文件缓存在包根下的 `.kern/` 里。一个模块只有在自己的源码变了、或者它 import 的模块的接口变了的时候才重新编译；改函数体不算接口变化。规则见 `docs/spec.md` §2.4。
+目标文件缓存在包根下的 `.kern/` 里。一个模块只有在自己的源码变了、或者它用到的别的模块的某个名字变了的时候才重新编译：改函数体、加一个新函数，import 它的模块都不用重编。规则见 `docs/spec.md` §2.4。
 
 ```bash
 build/bin/kernc myprog -v -o myprog  # -v：打印每个模块是重新编译了还是用了缓存
@@ -67,7 +67,7 @@ build/bin/kernc myprog -j4 -o myprog # 同时编译 4 个模块；默认是处�
 
 - M3a：模块。目录 = 模块 = 命名空间，一个模块可以有多个文件，`import a.b;`、`export`、`a::b::name` 限定名，模块循环依赖检查。例子：`test/modules/Inputs/shapes/`。
 
-- M3b：增量编译。每个模块算一个接口哈希，目标文件按模块缓存；没改动的模块不解析，被依赖时只读声明、跳过函数体。例子：`test/modules/incremental.kn`。
+- M3b：增量编译。每个名字算一个哈希，模块记下自己用到的外部名字，目标文件按模块缓存；没改动的模块不解析，被依赖时只读声明、跳过函数体。例子：`test/modules/incremental.kn`。
 
 - M4a：模板。类模板和函数模板（类型参数）、实参推导、跨模块实例化，以及 `std::allocate`/`deallocate`/`construct_at`/`destroy_at`。验收程序是一个手写的 `vector<T>`：`test/codegen/run-vector.kn`。
 

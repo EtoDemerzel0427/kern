@@ -1048,6 +1048,7 @@ QualType Sema::checkCall(CallExpr *E) {
     Site.ObjectRange = Qualified->getRange();
     const ModuleDecl *Mod;
     if (findModule(Qualified->getQualifier(), Qualified->getRange(), Mod)) {
+      noteName(Mod, Qualified->getName());
       auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(
           Mod->Names.lookup(Qualified->getName()));
       if (!Template || Template->isClassTemplate()) {
@@ -1097,6 +1098,7 @@ QualType Sema::checkCall(CallExpr *E) {
       Site.ObjectIsConst = CurFunction->isConst();
       Found = true;
     } else {
+      noteName(CurModule, Callee->getName());
       Candidates = CurModule->Functions.lookup(Callee->getName());
       Found = true;
     }
@@ -1783,6 +1785,9 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
       Object && Object->isRecord() ? Object->getRecordDecl() : nullptr;
   if (R)
     collectMethods(R, Name, Candidates);
+  // Also when there is none: one declared later would be a candidate.
+  if (Deps)
+    noteName(CurModule, Deps->save(Name));
   if (auto It = CurModule->Functions.find(Name);
       It != CurModule->Functions.end())
     Candidates.append(It->second.begin(), It->second.end());

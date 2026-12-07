@@ -1,5 +1,6 @@
 // The build cache (spec §2.4): a module is compiled again only if its own
-// source changed or the interface of a module it imports did.
+// source changed or a name it uses from another module stands for
+// something else.
 //
 // main imports mid and leaf; mid imports base.
 
@@ -51,13 +52,25 @@
 // LAYOUT-NEXT: up to date leaf
 // LAYOUT-NEXT: compiling (root)
 
-// leaf exports one more function: the root imports leaf and is compiled.
+// leaf exports one more function. The root imports leaf, but the only
+// name it uses is leaf::one, which is what it was.
 // RUN: cp %S/Inputs/incremental/edits/leaf-export.kn %t/src/leaf/leaf.kn
 // RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=EXPORT
+// RUN: %t/a | FileCheck %s --check-prefix=DOUBLED
 // EXPORT:      up to date base
 // EXPORT-NEXT: up to date mid
 // EXPORT-NEXT: compiling leaf
-// EXPORT-NEXT: compiling (root)
+// EXPORT-NEXT: up to date (root)
+
+// leaf::one gets an overload: a call of leaf::one now chooses among two
+// functions, so the root is compiled.
+// RUN: cp %S/Inputs/incremental/edits/leaf-overload.kn %t/src/leaf/leaf.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=OVERLOAD
+// RUN: %t/a | FileCheck %s --check-prefix=DOUBLED
+// OVERLOAD:      up to date base
+// OVERLOAD-NEXT: up to date mid
+// OVERLOAD-NEXT: compiling leaf
+// OVERLOAD-NEXT: compiling (root)
 
 // An error in mid is reported with its place in the source, and the
 // modules mid needs are read from the cache without being compiled.
@@ -84,6 +97,18 @@
 // The interface the compiler compared, kept in the cache to be read.
 // RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O0/mid.kni
 // KNI:      module mid
-// KNI-NEXT: uses base {{[0-9a-f]+}}
+// KNI-NEXT: [Box] {{[0-9a-f]+}}
 // KNI-NEXT: export struct Box { base::Vec v; int32_t tag = 0; };
+// KNI-NEXT:   needs: base::Vec
+// KNI-NEXT: [weight] {{[0-9a-f]+}}
 // KNI-NEXT: export int32_t weight(const Box& b)
+// KNI-NEXT:   needs: base::Vec, Box
+
+// What the root module was compiled against.
+// RUN: FileCheck %s --check-prefix=STAMP --input-file %t/cache/O0/_root.stamp
+// STAMP:      import mid
+// STAMP-NEXT: import leaf
+// STAMP-NEXT: use {{[0-9a-f]+}} leaf one
+// STAMP-NEXT: use {{[0-9a-f]+}} mid Box
+// STAMP-NEXT: use {{[0-9a-f]+}} mid weight
+// STAMP-NEXT: name

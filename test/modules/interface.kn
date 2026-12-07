@@ -1,23 +1,32 @@
-// What counts as the interface of a module (spec §2.4): the exported
-// declarations, the classes they mention, and nothing else.
+// The interface of a module (spec §2.4): every name it declares, with
+// what the name stands for to the code that uses it.
 
 // RUN: rm -rf %t && mkdir %t
 // RUN: %kernc %S/Inputs/interface --cache-dir %t -o %t/a && %t/a | FileCheck %s
 // CHECK: 0 5
 
-// A class that is not exported is part of the interface once an exported
-// function returns it. 'module' marks what importers cannot name. Private
-// and helper() are only used inside function bodies and are left out.
+// A class that is not exported is part of what an exported function
+// stands for once the function returns it. 'module' marks what importers
+// cannot name. Private and helper() are only used inside function bodies:
+// they have entries of their own, and no other name needs them.
 // RUN: FileCheck %s --check-prefix=REACH --input-file %t/O0/reach.kni
 // REACH:      module reach
+// REACH:      [make] {{[0-9a-f]+}}
 // REACH-NEXT: export Token make()
-// REACH-NEXT: module struct Token { int32_t id = 0; ~Token(); };
-// REACH-NOT:  Private
-// REACH-NOT:  helper
+// REACH-NEXT:   needs: Token
+// REACH-NOT:  needs: {{.*}}Private
+// REACH-NOT:  needs: {{.*}}helper
+// RUN: FileCheck %s --check-prefix=USES --input-file %t/O0/_root.stamp
+// USES:     use {{[0-9a-f]+}} init Config
+// USES-NEXT: use {{[0-9a-f]+}} reach make
+// USES-NOT: use
 
-// A default member initializer that calls a function makes every
-// declaration of the module part of the interface.
+// A default member initializer runs in the module that creates the
+// object, so what it calls is part of what the class stands for.
 // RUN: FileCheck %s --check-prefix=INIT --input-file %t/O0/init.kni
 // INIT:      module init
+// INIT-NEXT: [Config] {{[0-9a-f]+}}
 // INIT-NEXT: export struct Config { int32_t n = seed(); };
+// INIT-NEXT:   needs: seed
+// INIT-NEXT: [seed] {{[0-9a-f]+}}
 // INIT-NEXT: module int32_t seed()

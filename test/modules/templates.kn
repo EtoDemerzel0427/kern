@@ -25,6 +25,27 @@
 // BODY-NEXT: up to date user
 // BODY-NEXT: up to date (root)
 
+// A function that only ds calls gets an overload: nobody else looked the
+// name up.
+// RUN: cp %S/Inputs/templates/edits/ds-internal-overload.kn %t/src/ds/ds.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+
+// bump is not exported, but the body of the template tag calls it, and
+// that body is compiled by the module that instantiates tag. user does;
+// the root module does not, and stays as it is.
+// RUN: cp %S/Inputs/templates/edits/ds-bump-overload.kn %t/src/ds/ds.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BUMP
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// BUMP:      compiling ds
+// BUMP-NEXT: compiling user
+// BUMP-NEXT: up to date (root)
+// RUN: FileCheck %s --check-prefix=STAMP --input-file %t/cache/O0/user.stamp
+// STAMP-DAG: use {{[0-9a-f]+}} ds Box
+// STAMP-DAG: use {{[0-9a-f]+}} ds bump
+// STAMP-DAG: use {{[0-9a-f]+}} ds tag
+// STAMP-DAG: use {{[0-9a-f]+}} ds twice
+
 // user is up to date and was not parsed, yet its object file is linked
 // with its own copies of the instantiations.
 // RUN: %kernc -O2 %t/src --cache-dir %t/cache -o %t/b && %t/b | FileCheck %s --check-prefix=SECOND

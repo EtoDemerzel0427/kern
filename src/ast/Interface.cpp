@@ -1,11 +1,16 @@
 #include "ast/Interface.h"
 
 #include "ast/Decl.h"
+#include "ast/Dependencies.h"
+#include "ast/Mangle.h"
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
 #include "ast/Type.h"
-#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/Support/BLAKE3.h"
 #include "llvm/Support/Casting.h"
 #include <algorithm>
 
@@ -35,69 +40,158 @@ void appendCollapsed(llvm::StringRef Text, std::string &Out) {
   }
 }
 
-/// Whether an initializer means the same in every module: a literal,
-/// possibly negated or converted. Anything else can name functions and
-/// classes of its module.
-bool isSelfContained(const Expr *E) {
-  if (const auto *Unary = dyn_cast<UnaryExpr>(E))
-    return isSelfContained(Unary->getOperand());
-  if (const auto *Paren = dyn_cast<ParenExpr>(E))
-    return isSelfContained(Paren->getInner());
-  return isa<IntegerLiteral>(E) || isa<FloatLiteral>(E) ||
-         isa<BoolLiteral>(E) || isa<CharLiteral>(E) ||
-         isa<StringLiteral>(E) || isa<NullptrLiteral>(E);
-}
-
+/// The interface of a module as a graph. A node is something a module
+/// that uses this one can depend on; an edge says that depending on one
+/// node means depending on another, the way a function that returns a
+/// Token makes its callers depend on the layout of Token.
 class InterfaceWriter {
 public:
-  InterfaceWriter(const ModuleDecl &M,
-                  llvm::SmallVectorImpl<const ModuleDecl *> &Uses)
-      : M(M), Uses(Uses) {}
+  InterfaceWriter(const ModuleDecl &M, const Dependencies &Deps,
+                  ForeignHashFn Foreign)
+      : M(M), Deps(Deps), Foreign(Foreign) {}
 
-  std::string run() {
-    for (const TranslationUnit *TU : M.getFiles())
-      for (const Decl *D : TU->getDecls()) {
-        if (const auto *T = dyn_cast<TemplateDecl>(D)) {
-          // A template is instantiated, and its code generated, in the
-          // modules that use it. So its whole text is interface, bodies
-          // included, and so is everything those bodies may name.
-          if (T->isExported())
-            Everything = true;
-        } else if (const auto *R = dyn_cast<RecordDecl>(D)) {
-          if (R->isExported())
-            addRecord(R);
-        } else if (const auto *F = dyn_cast<FunctionDecl>(D)) {
-          if (F->getQualifier().empty() && F->getCanonical()->isExported())
-            addFunction(F);
-        }
+  Interface run() {
+    std::vector<llvm::StringRef> Names;
+    for (const auto &Entry : M.Names)
+      Names.push_back(Entry.first());
+    std::sort(Names.begin(), Names.end());
+
+    Interface Out;
+    Out.Text = "module " + M.getName() + "\n";
+    for (llvm::StringRef Name : Names) {
+      unsigned Root = nameNode(&M, Name);
+      // Everything that can be reached, in an order that does not depend
+      // on how it was reached.
+      std::vector<unsigned> Reached = {Root};
+      llvm::DenseSet<unsigned> Seen = {Root};
+      for (size_t I = 0; I != Reached.size(); ++I)
+        for (unsigned To : Nodes[Reached[I]].Edges)
+          if (Seen.insert(To).second)
+            Reached.push_back(To);
+      std::sort(Reached.begin() + 1, Reached.end(), [&](unsigned A, unsigned B) {
+        return Nodes[A].Key < Nodes[B].Key;
+      });
+
+      llvm::BLAKE3 Hash;
+      auto Add = [&](llvm::StringRef Text) {
+        // The length keeps "ab" + "c" apart from "a" + "bc".
+        uint64_t Size = Text.size();
+        Hash.update(llvm::ArrayRef<uint8_t>(
+            reinterpret_cast<const uint8_t *>(&Size), sizeof(Size)));
+        Hash.update(Text);
+      };
+      for (unsigned N : Reached) {
+        Add(Nodes[N].Key);
+        Add(Nodes[N].Content);
       }
+      std::string Hex = llvm::toHex(Hash.final<16>(), /*LowerCase=*/true);
 
-    // A default member initializer that is not a literal is evaluated in
-    // the importing module, where it may call any function of this one and
-    // create objects of any of its classes. The same goes for the body of
-    // an exported template. Working out which names they use would mean
-    // walking the code; until that is worth it, every declaration of the
-    // module counts as part of the interface.
-    if (Everything)
-      for (const TranslationUnit *TU : M.getFiles())
-        for (const Decl *D : TU->getDecls()) {
-          if (const auto *R = dyn_cast<RecordDecl>(D)) {
-            addRecord(R);
-          } else if (const auto *F = dyn_cast<FunctionDecl>(D)) {
-            if (F->getQualifier().empty())
-              addFunction(F);
-          } else if (const auto *T = dyn_cast<TemplateDecl>(D)) {
-            Text += T->isExported() ? "export " : "module ";
-            appendCollapsed(textOf(T->getRange().Start, T->getRange().End),
-                            Text);
-            Text += '\n';
-          }
-        }
-    return std::move(Text);
+      Out.Text += "[" + Name.str() + "] " + Hex + "\n" + Nodes[Root].Content;
+      for (size_t I = 1; I != Reached.size(); ++I)
+        Out.Text += (I == 1 ? "  needs: " : ", ") + Nodes[Reached[I]].Shown;
+      if (Reached.size() > 1)
+        Out.Text += '\n';
+      Out.Hashes.emplace_back(Name.str(), std::move(Hex));
+    }
+    return Out;
   }
 
 private:
-  void addType(QualType T) {
+  struct Node {
+    /// Tells nodes apart and sorts them.
+    std::string Key;
+    /// The key as the interface text shows it.
+    std::string Shown;
+    /// What the node itself says: source text, or the hash of a name of
+    /// another module.
+    std::string Content;
+    std::vector<unsigned> Edges;
+  };
+
+  /// The node with a key, and whether it is new.
+  std::pair<unsigned, bool> getNode(std::string Key, std::string Shown) {
+    auto [It, New] = Index.try_emplace(Key, Nodes.size());
+    if (New) {
+      Nodes.emplace_back();
+      Nodes.back().Key = std::move(Key);
+      Nodes.back().Shown = std::move(Shown);
+    }
+    return {It->second, New};
+  }
+
+  /// A name at the namespace scope of a module. For another module that
+  /// is one hash, which already covers what the name leads to there.
+  unsigned nameNode(const ModuleDecl *Mod, llvm::StringRef Name) {
+    if (Mod != &M) {
+      std::string Qualified = (Mod->getNamespace() + "::" + Name).str();
+      auto [N, New] = getNode("ext " + Qualified, Qualified);
+      if (New)
+        Nodes[N].Content = Foreign(*Mod, Name);
+      return N;
+    }
+    auto [N, New] = getNode(("name " + Name).str(), Name.str());
+    if (!New)
+      return N;
+
+    std::string Text;
+    std::vector<unsigned> Edges;
+    const Decl *D = M.Names.lookup(Name);
+    if (const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D)) {
+      // A template is instantiated, and its code generated, in the modules
+      // that use it, so all of its text counts, bodies included. What the
+      // bodies look up is known once they are instantiated, and is then a
+      // dependency of whoever uses the instantiation.
+      Text += T->isExported() ? "export " : "module ";
+      appendCollapsed(textOf(T->getRange().Start, T->getRange().End), Text);
+      Text += '\n';
+    } else if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
+      appendRecord(R, Text);
+      addRecordEdges(R, Edges);
+    } else {
+      // Every function of the name: a call chooses among all of them.
+      for (const FunctionDecl *F : M.Functions.lookup(Name)) {
+        Text += F->getCanonical()->isExported() ? "export " : "module ";
+        appendSignature(F, Text);
+        Text += '\n';
+        addSignatureEdges(F, Edges);
+      }
+    }
+    // Nothing of that name: declaring one later is a change.
+    if (Text.empty())
+      Text = "(none)\n";
+    Nodes[N].Content = std::move(Text);
+    Nodes[N].Edges = std::move(Edges);
+    return N;
+  }
+
+  /// A class or function made from a template: the template, the
+  /// arguments, and what its code looked up.
+  unsigned instanceNode(const Decl *D) {
+    const auto *R = dyn_cast<RecordDecl>(D);
+    const auto *F = dyn_cast<FunctionDecl>(D);
+    std::string Name = R ? R->getQualifiedName() : getSymbolName(F);
+    auto [N, New] = getNode("inst " + Name, Name);
+    if (!New)
+      return N;
+    std::vector<unsigned> Edges;
+    // A member function of an instantiated class is described by its
+    // class and by what its own body looked up.
+    if (F && !F->getTemplate() && F->getParent()) {
+      Edges.push_back(instanceNode(F->getParent()));
+    } else if (const TemplateDecl *T = D->getTemplate()) {
+      Edges.push_back(nameNode(T->getModule(), T->getName()));
+      for (QualType Arg : D->getTemplateArgs())
+        addType(Arg, Edges);
+    }
+    if (R)
+      addRecordEdges(R, Edges);
+    else
+      addSignatureEdges(F, Edges);
+    Nodes[N].Edges = std::move(Edges);
+    return N;
+  }
+
+  void addType(QualType T, std::vector<unsigned> &Edges) {
     while (T) {
       if (T->isReference())
         T = T->getReferent();
@@ -106,19 +200,59 @@ private:
       else
         break;
     }
-    if (T && T->isRecord())
-      addRecord(T->getRecordDecl());
+    if (!T || !T->isRecord())
+      return;
+    const RecordDecl *R = T->getRecordDecl();
+    if (R->getTemplate())
+      Edges.push_back(instanceNode(R));
+    else if (R->getModule())
+      Edges.push_back(nameNode(R->getModule(), R->getName()));
   }
 
-  void addSignatureTypes(const FunctionDecl *F) {
-    addType(F->getReturnType());
+  void addUses(const Decl *D, std::vector<unsigned> &Edges) {
+    const UseSet *Uses = Deps.find(D);
+    if (!Uses)
+      return;
+    for (const UseSet::Name &Name : Uses->Names)
+      Edges.push_back(nameNode(Name.first, Name.second));
+    for (const Decl *Instance : Uses->Instances)
+      Edges.push_back(instanceNode(Instance));
+  }
+
+  void addSignatureEdges(const FunctionDecl *F, std::vector<unsigned> &Edges) {
+    addType(F->getReturnType(), Edges);
     for (const ParamDecl *P : F->getParams())
-      addType(P->getType());
+      addType(P->getType(), Edges);
+    addUses(F, Edges);
+  }
+
+  static void members(const RecordDecl *R,
+                      llvm::SmallVectorImpl<const FunctionDecl *> &Out) {
+    Out.append(R->getConstructors().begin(), R->getConstructors().end());
+    if (const FunctionDecl *Dtor = R->getDestructor())
+      Out.push_back(Dtor);
+    Out.append(R->getMethods().begin(), R->getMethods().end());
+  }
+
+  /// A caller needs the layout of a class it receives by value, the
+  /// signatures of its members, and whatever its default member
+  /// initializers use: they run where the object is created.
+  void addRecordEdges(const RecordDecl *R, std::vector<unsigned> &Edges) {
+    for (const FieldDecl *Field : R->getFields())
+      addType(Field->getType(), Edges);
+    llvm::SmallVector<const FunctionDecl *, 16> Members;
+    members(R, Members);
+    for (const FunctionDecl *F : Members) {
+      addType(F->getReturnType(), Edges);
+      for (const ParamDecl *P : F->getParams())
+        addType(P->getType(), Edges);
+    }
+    addUses(R, Edges);
   }
 
   /// The declaration up to its body. For a constructor that includes the
   /// member initializer list, which is more than a caller depends on.
-  void appendSignature(const FunctionDecl *F) {
+  static void appendSignature(const FunctionDecl *F, std::string &Text) {
     llvm::SMRange Range = F->getRange();
     appendCollapsed(textOf(Range.Start, F->getBody()
                                             ? F->getBody()->getRange().Start
@@ -126,41 +260,11 @@ private:
                     Text);
   }
 
-  void addFunction(const FunctionDecl *F) {
-    if (!Seen.insert(F).second)
-      return;
-    Text += F->getCanonical()->isExported() ? "export " : "module ";
-    appendSignature(F);
-    Text += '\n';
-    addSignatureTypes(F);
-  }
-
-  void addRecord(const RecordDecl *R) {
-    if (!Seen.insert(R).second)
-      return;
-    // "vector<Point>": the layout depends on Point as well as on vector.
-    for (QualType Arg : R->getTemplateArgs())
-      addType(Arg);
-    if (R->getModule() != &M) {
-      if (R->getModule() &&
-          std::find(Uses.begin(), Uses.end(), R->getModule()) == Uses.end())
-        Uses.push_back(R->getModule());
-      return;
-    }
-    // An instantiation is described by its template, which is listed
-    // whole, and by its arguments.
-    if (R->getTemplate()) {
-      Everything = true;
-      return;
-    }
-
-    // The source text of the class with the bodies of the member functions
-    // defined in it cut out.
+  /// The source text of the class with the bodies of the member functions
+  /// defined in it cut out.
+  static void appendRecord(const RecordDecl *R, std::string &Text) {
     llvm::SmallVector<const FunctionDecl *, 16> Members;
-    Members.append(R->getConstructors().begin(), R->getConstructors().end());
-    if (const FunctionDecl *Dtor = R->getDestructor())
-      Members.push_back(Dtor);
-    Members.append(R->getMethods().begin(), R->getMethods().end());
+    members(R, Members);
     llvm::SmallVector<llvm::SMRange, 16> Bodies;
     for (const FunctionDecl *F : Members)
       if (F->getBody())
@@ -173,33 +277,28 @@ private:
     Text += R->isExported() ? "export " : "module ";
     llvm::SMLoc At = R->getRange().Start;
     for (llvm::SMRange Body : Bodies) {
+      // A member function defined outside the class has its body there.
+      if (Body.Start.getPointer() < At.getPointer() ||
+          Body.End.getPointer() > R->getRange().End.getPointer())
+        continue;
       appendCollapsed(textOf(At, Body.Start), Text);
       Text += ';';
       At = Body.End;
     }
     appendCollapsed(textOf(At, R->getRange().End), Text);
     Text += '\n';
-
-    for (const FieldDecl *Field : R->getFields()) {
-      addType(Field->getType());
-      if (const Expr *Init = Field->getDefaultInit())
-        Everything |= !isSelfContained(Init);
-    }
-    for (const FunctionDecl *F : Members)
-      addSignatureTypes(F);
   }
 
   const ModuleDecl &M;
-  llvm::SmallVectorImpl<const ModuleDecl *> &Uses;
-  llvm::SmallPtrSet<const Decl *, 32> Seen;
-  std::string Text;
-  bool Everything = false;
+  const Dependencies &Deps;
+  ForeignHashFn Foreign;
+  std::vector<Node> Nodes;
+  llvm::StringMap<unsigned> Index;
 };
 
 } // namespace
 
-std::string
-kern::getInterfaceText(const ModuleDecl &M,
-                       llvm::SmallVectorImpl<const ModuleDecl *> &Uses) {
-  return InterfaceWriter(M, Uses).run();
+Interface kern::getInterface(const ModuleDecl &M, const Dependencies &Deps,
+                             ForeignHashFn Foreign) {
+  return InterfaceWriter(M, Deps, Foreign).run();
 }

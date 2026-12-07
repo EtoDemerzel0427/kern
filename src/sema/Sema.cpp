@@ -54,6 +54,7 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
     if (FunctionDecl *M = R->findMethod(Name))
       return M;
   }
+  noteName(CurModule, Name);
   return CurModule->Names.lookup(Name);
 }
 
@@ -89,13 +90,16 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
       D = lookup(N->getName());
       // Inside a class template its name stands for the class being
       // instantiated. With arguments, "vector<U>", it is the template.
-      if (N->hasTemplateArgs() && llvm::isa_and_present<TypeAliasDecl>(D))
+      if (N->hasTemplateArgs() && llvm::isa_and_present<TypeAliasDecl>(D)) {
+        noteName(CurModule, N->getName());
         D = CurModule->Names.lookup(N->getName());
+      }
     } else {
       // "geom::Point": a class another module exports.
       const ModuleDecl *Mod;
       if (!findModule(N->getQualifier(), T->getRange(), Mod))
         return {};
+      noteName(Mod, N->getName());
       D = Mod->Names.lookup(N->getName());
       if (D && Mod != CurModule && !D->isExported()) {
         error(T->getRange().Start,
@@ -169,6 +173,7 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   ScopeRAII NamespaceScope(*this);
   CurModule = &M;
   this->InterfaceOnly = InterfaceOnly;
+  CurUses = Deps ? &Deps->of(&M) : nullptr;
 
   // Nothing at namespace scope depends on declaration order (spec §2), so
   // the module is checked in layers, each one using only what the layers
@@ -297,6 +302,7 @@ bool Sema::findModule(llvm::StringRef Namespace, llvm::SMRange Range,
 bool Sema::lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
                                  llvm::SMRange Range,
                                  llvm::SmallVectorImpl<FunctionDecl *> &Out) {
+  noteName(Mod, Name);
   llvm::SmallVector<FunctionDecl *, 2> All = Mod->Functions.lookup(Name);
   std::string Shown = Mod->isRoot() ? "the root module"
                                     : "module '" + Mod->getName() + "'";
@@ -383,11 +389,17 @@ void Sema::checkRecordCycles(RecordDecl *Root) {
 
 void Sema::checkDefaultMemberInits(RecordDecl *R) {
   // What is found out about the initializers is recorded with the class.
+  // So is what they look up: an initializer is evaluated wherever an
+  // object of the class is created, in any module.
   BodyInfo *Outer = Body;
+  UseSet *OuterUses = CurUses;
   Body = Ctx.createBodyInfo(R->getFirstExpr(), R->getNumExprs());
   R->setBodyInfo(Body);
+  if (Deps)
+    CurUses = &Deps->of(R);
   checkDefaultMemberInitsImpl(R);
   Body = Outer;
+  CurUses = OuterUses;
 }
 
 void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
