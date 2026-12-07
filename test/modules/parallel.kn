@@ -1,0 +1,21 @@
+// Modules are compiled at the same time (-j). What comes out must not
+// depend on how many are, or on which one finishes first.
+
+// RUN: rm -rf %t && mkdir %t
+// RUN: %kernc %S/Inputs/incremental/src -j1 --cache-dir %t/one -v -o %t/a1 2>&1 | FileCheck %s
+// RUN: %kernc %S/Inputs/incremental/src -j4 --cache-dir %t/four -v -o %t/a4 2>&1 | FileCheck %s
+// RUN: diff -r %t/one %t/four
+// RUN: %t/a4 | FileCheck %s --check-prefix=OUT
+// CHECK:      compiling base
+// CHECK-NEXT: compiling mid
+// CHECK-NEXT: compiling leaf
+// CHECK-NEXT: compiling (root)
+// OUT: weight 26
+
+// The printed forms are put together in the order of the modules.
+// RUN: %kernc %S/Inputs/incremental/src -j1 --emit-llvm > %t/one.ll
+// RUN: %kernc %S/Inputs/incremental/src -j4 --emit-llvm > %t/four.ll
+// RUN: diff %t/one.ll %t/four.ll
+// RUN: %kernc %S/Inputs/incremental/src -j1 --dump-kir > %t/one.kir
+// RUN: %kernc %S/Inputs/incremental/src -j4 --dump-kir > %t/four.kir
+// RUN: diff %t/one.kir %t/four.kir

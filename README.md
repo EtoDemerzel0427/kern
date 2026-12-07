@@ -41,6 +41,7 @@ build/bin/kernc myprog -o myprog     # 目录：整个包，根模块是 myprog/
 build/bin/kernc myprog -v -o myprog  # -v：打印每个模块是重新编译了还是用了缓存
 build/bin/kernc myprog --no-cache -o myprog
 build/bin/kernc myprog --cache-dir /tmp/kc -o myprog
+build/bin/kernc myprog -j4 -o myprog # 同时编译 4 个模块；默认是处理器的核数
 ```
 
 查看每个阶段的输出：

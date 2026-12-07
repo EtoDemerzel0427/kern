@@ -12,15 +12,20 @@
 #include "llvm/Target/TargetOptions.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
+#include <mutex>
 
 using namespace kern;
 
 std::unique_ptr<llvm::TargetMachine>
 kern::createHostTargetMachine(unsigned OptLevel, std::string &Error) {
   // Only the backend for the host is linked in; cross-compilation would
-  // initialize all targets here instead.
-  llvm::InitializeNativeTarget();
-  llvm::InitializeNativeTargetAsmPrinter();
+  // initialize all targets here instead. Once: every job of a parallel
+  // build creates its own TargetMachine.
+  static std::once_flag Initialized;
+  std::call_once(Initialized, [] {
+    llvm::InitializeNativeTarget();
+    llvm::InitializeNativeTargetAsmPrinter();
+  });
 
   llvm::Triple TT(llvm::sys::getDefaultTargetTriple());
   const llvm::Target *T = llvm::TargetRegistry::lookupTarget(TT, Error);

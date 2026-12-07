@@ -7,8 +7,9 @@
 //   executable
 //
 // A program is made of modules, one per directory. The front end runs on a
-// module after the modules it imports; the back end runs on each module
-// separately, and the linker joins the object files.
+// module after the modules it imports; when it is done with all of them,
+// the back end runs on the modules separately, several at a time, and the
+// linker joins the object files.
 //
 // A --dump-* or --emit-* option stops the pipeline early and prints what
 // that stage produced.
@@ -35,10 +36,13 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/ThreadPool.h"
+#include "llvm/Support/Threading.h"
 #include "llvm/Support/WithColor.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/TargetParser/Host.h"
+#include <mutex>
 
 namespace {
 
@@ -99,6 +103,12 @@ llvm::cl::opt<std::string> CacheDir(
 
 llvm::cl::opt<bool>
     Verbose("v", llvm::cl::desc("Say which modules are compiled"));
+
+llvm::cl::opt<unsigned> NumJobs(
+    "j", llvm::cl::Prefix,
+    llvm::cl::desc("How many modules to compile at the same time (default: "
+                   "one per processor core)"),
+    llvm::cl::init(0));
 
 void printVersion(llvm::raw_ostream &OS) {
   OS << "kernc " KERN_VERSION " (LLVM " LLVM_VERSION_STRING ")\n";
@@ -207,10 +217,9 @@ int main(int argc, char **argv) {
   if (DumpAST || DumpTypedAST)
     return 0;
 
+  // Fails here, once, if LLVM cannot generate code for this machine.
   std::string Error;
-  std::unique_ptr<llvm::TargetMachine> TM =
-      kern::createHostTargetMachine(OptLevel, Error);
-  if (!TM)
+  if (!kern::createHostTargetMachine(OptLevel, Error))
     return fail(Error);
 
   std::vector<kern::Compilation::Unit> Units = Program.getUnits();
@@ -233,100 +242,160 @@ int main(int argc, char **argv) {
 
   // The back end: each module becomes one LLVM module and one object file,
   // independent of the others. That is what lets an unchanged module keep
-  // its object file from the previous build.
-  std::vector<std::string> Objects;
+  // its object file from the previous build, and what lets the modules be
+  // compiled at the same time: the front end is finished, so the syntax
+  // tree and the KIR are only read from here on, and every job has its own
+  // LLVMContext and TargetMachine.
+  struct Job {
+    const kern::Compilation::Unit *Unit;
+    std::string Name;
+    kern::kir::Module KIR;
+    /// Where the object file is written. For a cached module that is a
+    /// name next to the final one: it is moved into place when complete,
+    /// so that a build that is interrupted, or one running next to this
+    /// one, never leaves half an object file under the final name.
+    std::string Object;
+    /// What --dump-kir or --emit-llvm print for the module.
+    std::string Text;
+    std::string Error;
+  };
+  std::vector<Job> Jobs;
+  Jobs.reserve(Units.size());
   std::vector<std::string> Temporaries;
   auto RemoveTemporaries = [&] {
     for (const std::string &Object : Temporaries)
       llvm::sys::fs::remove(Object);
   };
+  bool WritesObjects = !DumpKIR && !EmitLLVM;
   for (const kern::Compilation::Unit &Unit : Units) {
     const kern::ModuleDecl *Mod = Unit.Module;
     std::string Name = Mod->isRoot() ? "(root)" : Mod->getName();
-    if (Unit.UpToDate) {
-      if (Verbose)
-        llvm::errs() << "kernc: up to date  " << Name << "\n";
-      Objects.push_back(Unit.Object);
-      continue;
-    }
     if (Verbose)
-      llvm::errs() << "kernc: compiling   " << Name << "\n";
+      llvm::errs() << (Unit.UpToDate ? "kernc: up to date  "
+                                     : "kernc: compiling   ")
+                   << Name << "\n";
+    if (Unit.UpToDate)
+      continue;
 
     // KIR spells out everything the language does implicitly; the back
     // end translates that. Every function body became KIR when it was
     // checked.
-    kern::kir::Module KIR = Program.getKIR(*Mod);
+    Job J{&Unit, Name, Program.getKIR(*Mod), {}, {}, {}};
+    if (WritesObjects) {
+      // Where the object file goes: where the user said for -c, into the
+      // cache if the module is cached, and otherwise to a temporary file
+      // that is removed after linking.
+      llvm::SmallString<128> Object;
+      if (CompileOnly) {
+        Object = OutputFile;
+        if (Object.empty()) {
+          Object = llvm::sys::path::filename(InputFile);
+          llvm::sys::path::replace_extension(Object, "o");
+        }
+      } else if (!Unit.Object.empty()) {
+        if (std::error_code EC = Program.createCacheDir()) {
+          RemoveTemporaries();
+          return fail("cannot create the build cache for '" + Unit.Object +
+                      "': " + EC.message());
+        }
+        Object = Unit.Object + ".tmp" +
+                 std::to_string(llvm::sys::Process::getProcessId());
+      } else if (std::error_code EC = llvm::sys::fs::createTemporaryFile(
+                     "kernc", "o", Object)) {
+        RemoveTemporaries();
+        return fail("cannot create a temporary file: " + EC.message());
+      }
+      if (!CompileOnly)
+        Temporaries.push_back(std::string(Object));
+      J.Object = std::string(Object);
+    }
+    Jobs.push_back(std::move(J));
+  }
+
+  std::mutex ProgramLock;
+  auto Compile = [&](Job &J) {
+    const kern::ModuleDecl *Mod = J.Unit->Module;
     if (VerifyKIR)
-      kern::kir::verifyOrDie(KIR);
+      kern::kir::verifyOrDie(J.KIR);
     if (DumpKIR) {
+      llvm::raw_string_ostream OS(J.Text);
       if (Units.size() > 1)
-        llvm::outs() << "; module " << Name << "\n";
-      KIR.print(llvm::outs());
-      continue;
+        OS << "; module " << J.Name << "\n";
+      J.KIR.print(OS);
+      return;
     }
 
+    std::unique_ptr<llvm::TargetMachine> TM =
+        kern::createHostTargetMachine(OptLevel, J.Error);
+    if (!TM)
+      return;
     llvm::LLVMContext LLVMCtx;
     std::unique_ptr<llvm::Module> M = kern::generateIR(
-        KIR, LLVMCtx, Mod->isRoot() ? std::string(InputFile) : Mod->getName(),
-        *TM);
-    Program.discardKIR(*Mod);
+        J.KIR, LLVMCtx,
+        Mod->isRoot() ? std::string(InputFile) : Mod->getName(), *TM);
+    // The functions this module defines are in no other module's list.
+    J.KIR.Functions.clear();
+    {
+      std::lock_guard<std::mutex> Lock(ProgramLock);
+      Program.discardKIR(*Mod);
+    }
     kern::optimizeModule(*M, *TM, OptLevel);
 
     if (EmitLLVM) {
-      M->print(IRFile ? *IRFile : llvm::outs(), nullptr);
+      llvm::raw_string_ostream OS(J.Text);
+      M->print(OS, nullptr);
+      return;
+    }
+    std::string Error;
+    if (!kern::emitObjectFile(*M, *TM, J.Object, Error))
+      J.Error = J.Object + ": " + Error;
+  };
+  {
+    llvm::DefaultThreadPool Pool(llvm::hardware_concurrency(NumJobs));
+    for (Job &J : Jobs)
+      Pool.async([&Compile, &J] { Compile(J); });
+    Pool.wait();
+  }
+
+  // What the jobs made is put together in the order of the modules, so the
+  // output does not depend on which job finished first.
+  for (const Job &J : Jobs)
+    if (!J.Error.empty()) {
+      RemoveTemporaries();
+      return fail(J.Error);
+    }
+  if (DumpKIR || EmitLLVM) {
+    for (const Job &J : Jobs)
+      (IRFile ? *IRFile : llvm::outs()) << J.Text;
+    return 0;
+  }
+  if (CompileOnly)
+    return 0;
+
+  std::vector<std::string> Objects;
+  size_t NextJob = 0;
+  for (const kern::Compilation::Unit &Unit : Units) {
+    if (Unit.UpToDate) {
+      Objects.push_back(Unit.Object);
       continue;
     }
-
-    // Where the object file goes: where the user said for -c, into the
-    // cache if the module is cached, and otherwise to a temporary file
-    // that is removed after linking.
-    llvm::SmallString<128> Object;
-    if (CompileOnly) {
-      Object = OutputFile;
-      if (Object.empty()) {
-        Object = llvm::sys::path::filename(InputFile);
-        llvm::sys::path::replace_extension(Object, "o");
-      }
-    } else if (!Unit.Object.empty()) {
-      // Written under another name first and moved into place, so that a
-      // build that is interrupted, or one running next to this one, never
-      // leaves half an object file under the final name.
-      if (std::error_code EC = Program.createCacheDir()) {
-        RemoveTemporaries();
-        return fail("cannot create the build cache for '" + Unit.Object +
-                    "': " + EC.message());
-      }
-      Object = Unit.Object + ".tmp" +
-               std::to_string(llvm::sys::Process::getProcessId());
-    } else if (std::error_code EC = llvm::sys::fs::createTemporaryFile(
-                   "kernc", "o", Object)) {
+    const Job &J = Jobs[NextJob++];
+    if (Unit.Object.empty()) {
+      Objects.push_back(J.Object);
+      continue;
+    }
+    if (std::error_code EC = llvm::sys::fs::rename(J.Object, Unit.Object)) {
       RemoveTemporaries();
-      return fail("cannot create a temporary file: " + EC.message());
+      return fail(Unit.Object + ": " + EC.message());
     }
-    if (!CompileOnly)
-      Temporaries.push_back(std::string(Object));
-    if (!kern::emitObjectFile(*M, *TM, Object, Error)) {
+    // The stamp comes last: it is what makes the object file count.
+    if (!Program.markBuilt(Unit.Module)) {
       RemoveTemporaries();
-      return fail(Object + ": " + Error);
+      return fail("cannot write to the build cache next to '" + Unit.Object +
+                  "'");
     }
-    if (!Unit.Object.empty()) {
-      if (std::error_code EC = llvm::sys::fs::rename(Object, Unit.Object)) {
-        RemoveTemporaries();
-        return fail(Unit.Object + ": " + EC.message());
-      }
-      Temporaries.pop_back();
-      // The stamp comes last: it is what makes the object file count.
-      if (!Program.markBuilt(Mod)) {
-        RemoveTemporaries();
-        return fail("cannot write to the build cache next to '" +
-                    Unit.Object + "'");
-      }
-      Object = Unit.Object;
-    }
-    Objects.push_back(std::string(Object));
+    Objects.push_back(Unit.Object);
   }
-  if (EmitLLVM || CompileOnly || DumpKIR)
-    return 0;
 
   int Result = linkExecutable(
       Objects, OutputFile.empty() ? llvm::StringRef("a.out")
