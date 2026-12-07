@@ -1,0 +1,573 @@
+#include "kir/KIR.h"
+
+#include "ast/Decl.h"
+#include "ast/Mangle.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/raw_ostream.h"
+
+using namespace kern;
+using namespace kern::kir;
+
+namespace {
+
+/// What kind of value an instruction computes, as far as the rules below
+/// need to tell values apart.
+struct ValueKind {
+  enum Kind : uint8_t {
+    None,    // the instruction computes nothing
+    Address, // an address; also how a value of class type is passed around
+    Bool,
+    Integer, // an integer whose exact type the instruction does not record
+    Typed,   // a number of type Ty
+  };
+  Kind K = None;
+  const Type *Ty = nullptr;
+};
+
+class Verifier {
+public:
+  Verifier(const Function &F, llvm::raw_ostream &OS) : F(F), OS(OS) {}
+  bool run();
+
+private:
+  // One line per broken rule; the function is printed once, after them.
+  llvm::raw_ostream &fail(uint32_t Inst) {
+    Broken = true;
+    OS << "  %" << Inst << " (" << getName(F.getInst({Inst}).Opcode) << "): ";
+    return OS;
+  }
+  llvm::raw_ostream &failBlock(Block B) {
+    Broken = true;
+    OS << "  block " << F.getBlock(B).Name << "." << B.Id << ": ";
+    return OS;
+  }
+
+  ValueKind kindOfType(uint32_t Index) const;
+  ValueKind kindOf(uint32_t Inst) const;
+  static bool same(ValueKind A, ValueKind B);
+  static const char *describe(ValueKind K);
+
+  bool checkStructure();
+  void computeDominators();
+  bool dominates(Block A, Block B) const;
+  /// Whether the value Def is computed on every path to instruction number
+  /// Pos of block UseBlock.
+  bool isAvailable(uint32_t Def, Block UseBlock, uint32_t Pos) const;
+  void use(uint32_t User, uint32_t Def, Block B, uint32_t Pos,
+           ValueKind::Kind Want = ValueKind::None);
+  void useTyped(uint32_t User, uint32_t Def, Block B, uint32_t Pos,
+                uint32_t Type);
+  void checkInst(uint32_t Id, Block B, uint32_t Pos);
+  void checkCall(uint32_t Id, Block B, uint32_t Pos);
+  void checkPhi(uint32_t Id, Block B);
+
+  const Function &F;
+  llvm::raw_ostream &OS;
+  bool Broken = false;
+
+  std::vector<Block> Order;
+  /// Position in Order of each block; ~0u for one control cannot reach.
+  std::vector<uint32_t> OrderIndex;
+  /// The block right above in the dominator tree, as a position in Order.
+  std::vector<uint32_t> IDom;
+  std::vector<llvm::SmallVector<Block, 2>> Preds;
+  /// Where each instruction is: its block, and its position in the block.
+  /// A block id of ~0u is an instruction that is in no reachable block.
+  std::vector<std::pair<uint32_t, uint32_t>> Where;
+};
+
+ValueKind Verifier::kindOfType(uint32_t Index) const {
+  QualType T = F.getType(Index);
+  if (!T || T->isPointer() || T->isReference() || T->isNullPtr() ||
+      T->isRecord())
+    return {ValueKind::Address};
+  if (T->isVoid())
+    return {ValueKind::None};
+  if (T->isBool())
+    return {ValueKind::Bool};
+  return {ValueKind::Typed, T.getType()};
+}
+
+ValueKind Verifier::kindOf(uint32_t Id) const {
+  const Inst &I = F.getInst({Id});
+  switch (I.Opcode) {
+  case Op::Param:
+  case Op::ConstInt:
+  case Op::ConstFloat:
+  case Op::Load:
+  case Op::Neg:
+  case Op::Not:
+  case Op::Add:
+  case Op::Sub:
+  case Op::Mul:
+  case Op::Div:
+  case Op::Rem:
+  case Op::Shl:
+  case Op::Shr:
+  case Op::And:
+  case Op::Xor:
+  case Op::Or:
+  case Op::Convert:
+  case Op::Phi:
+    return kindOfType(I.Ty);
+  case Op::Call:
+    return kindOfType(I.Ty);
+  case Op::ConstNull:
+  case Op::String:
+  case Op::Slot:
+  case Op::Field:
+  case Op::Offset:
+  case Op::Allocate:
+    return {ValueKind::Address};
+  case Op::PtrDiff:
+    return {ValueKind::Integer};
+  case Op::Lt:
+  case Op::Gt:
+  case Op::Le:
+  case Op::Ge:
+  case Op::Eq:
+  case Op::Ne:
+    return {ValueKind::Bool};
+  default:
+    return {ValueKind::None};
+  }
+}
+
+bool Verifier::same(ValueKind A, ValueKind B) {
+  if (A.K == ValueKind::Integer || B.K == ValueKind::Integer) {
+    const ValueKind &Other = A.K == ValueKind::Integer ? B : A;
+    return Other.K == ValueKind::Integer ||
+           (Other.K == ValueKind::Typed && Other.Ty->isInteger());
+  }
+  return A.K == B.K && A.Ty == B.Ty;
+}
+
+const char *Verifier::describe(ValueKind K) {
+  switch (K.K) {
+  case ValueKind::None:    return "nothing";
+  case ValueKind::Address: return "an address";
+  case ValueKind::Bool:    return "a bool";
+  case ValueKind::Integer: return "an integer";
+  case ValueKind::Typed:   return "a number";
+  }
+  return "?";
+}
+
+/// The rules about the shape of the function. The others assume them, so
+/// nothing else is checked if one is broken.
+bool Verifier::checkStructure() {
+  if (F.getNumBlocks() == 0) {
+    Broken = true;
+    OS << "  the function has no blocks\n";
+    return false;
+  }
+  Order = F.getBlockOrder();
+  OrderIndex.assign(F.getNumBlocks(), ~0u);
+  for (uint32_t I = 0; I != Order.size(); ++I)
+    OrderIndex[Order[I].Id] = I;
+  Where.assign(F.getNumInsts(), {~0u, 0});
+
+  for (Block B : Order) {
+    const BlockData &Data = F.getBlock(B);
+    if (Data.Insts.empty()) {
+      failBlock(B) << "is empty\n";
+      continue;
+    }
+    for (uint32_t Pos = 0; Pos != Data.Insts.size(); ++Pos) {
+      uint32_t Id = Data.Insts[Pos];
+      if (Id == 0 || Id >= F.getNumInsts()) {
+        failBlock(B) << "holds instruction number " << Id
+                     << ", which does not exist\n";
+        continue;
+      }
+      if (Where[Id].first != ~0u)
+        fail(Id) << "is in two blocks\n";
+      Where[Id] = {B.Id, Pos};
+      const Inst &I = F.getInst({Id});
+      bool IsLast = Pos + 1 == Data.Insts.size();
+      if (isTerminator(I.Opcode) != IsLast)
+        fail(Id) << (IsLast ? "the block does not end in a jump, branch or "
+                              "return\n"
+                            : "ends the block before its last instruction\n");
+      // The blocks a jump or branch names.
+      auto CheckTarget = [&](uint32_t Target) {
+        if (Target >= F.getNumBlocks())
+          fail(Id) << "continues at block " << Target
+                   << ", which does not exist\n";
+      };
+      if (I.Opcode == Op::Jump) {
+        CheckTarget(I.A);
+      } else if (I.Opcode == Op::Branch) {
+        CheckTarget(I.B);
+        CheckTarget(I.C);
+      }
+    }
+  }
+  return !Broken;
+}
+
+/// Cooper, Harvey and Kennedy, "A Simple, Fast Dominance Algorithm".
+void Verifier::computeDominators() {
+  Preds.assign(F.getNumBlocks(), {});
+  for (Block B : Order) {
+    llvm::SmallVector<Block, 2> Succs;
+    F.getSuccessors(B, Succs);
+    for (Block S : Succs)
+      Preds[S.Id].push_back(B);
+  }
+  IDom.assign(Order.size(), ~0u);
+  IDom[0] = 0;
+  auto Intersect = [&](uint32_t A, uint32_t B) {
+    while (A != B) {
+      while (A > B)
+        A = IDom[A];
+      while (B > A)
+        B = IDom[B];
+    }
+    return A;
+  };
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (uint32_t I = 1; I != Order.size(); ++I) {
+      uint32_t New = ~0u;
+      for (Block P : Preds[Order[I].Id]) {
+        uint32_t PI = OrderIndex[P.Id];
+        if (IDom[PI] == ~0u)
+          continue;
+        New = New == ~0u ? PI : Intersect(PI, New);
+      }
+      if (New != IDom[I]) {
+        IDom[I] = New;
+        Changed = true;
+      }
+    }
+  }
+}
+
+bool Verifier::dominates(Block A, Block B) const {
+  uint32_t AI = OrderIndex[A.Id], BI = OrderIndex[B.Id];
+  while (BI > AI)
+    BI = IDom[BI];
+  return AI == BI;
+}
+
+bool Verifier::isAvailable(uint32_t Def, Block UseBlock, uint32_t Pos) const {
+  auto [DefBlock, DefPos] = Where[Def];
+  if (DefBlock == ~0u)
+    return false;
+  // Storage on the stack exists from the start of the function, wherever
+  // the instruction that names it is.
+  if (F.getInst({Def}).Opcode == Op::Slot)
+    return true;
+  if (DefBlock == UseBlock.Id)
+    return DefPos < Pos;
+  return dominates({DefBlock}, UseBlock);
+}
+
+void Verifier::use(uint32_t User, uint32_t Def, Block B, uint32_t Pos,
+                   ValueKind::Kind Want) {
+  if (Def == 0 || Def >= F.getNumInsts()) {
+    fail(User) << "uses value %" << Def << ", which does not exist\n";
+    return;
+  }
+  if (!isAvailable(Def, B, Pos)) {
+    fail(User) << "uses %" << Def
+               << ", which is not computed on every path to it\n";
+    return;
+  }
+  ValueKind Got = kindOf(Def);
+  if (Got.K == ValueKind::None)
+    fail(User) << "uses %" << Def << ", which computes nothing\n";
+  else if (Want != ValueKind::None && !same(Got, {Want}))
+    fail(User) << "needs " << describe({Want}) << " but %" << Def << " is "
+               << describe(Got) << "\n";
+}
+
+void Verifier::useTyped(uint32_t User, uint32_t Def, Block B, uint32_t Pos,
+                        uint32_t Type) {
+  use(User, Def, B, Pos);
+  if (Def == 0 || Def >= F.getNumInsts())
+    return;
+  ValueKind Want = kindOfType(Type), Got = kindOf(Def);
+  if (Got.K != ValueKind::None && !same(Got, Want)) {
+    fail(User) << "works on '" << toString(F.getType(Type)) << "' but %"
+               << Def << " is ";
+    if (Got.K == ValueKind::Typed)
+      OS << "'" << toString(QualType(Got.Ty, false)) << "'\n";
+    else
+      OS << describe(Got) << "\n";
+  }
+}
+
+void Verifier::checkCall(uint32_t Id, Block B, uint32_t Pos) {
+  const Inst &I = F.getInst({Id});
+  if (I.A >= F.getCallees().size()) {
+    fail(Id) << "calls function number " << I.A << ", which does not exist\n";
+    return;
+  }
+  const FunctionDecl *Callee = F.getCallee(I.A);
+  for (uint32_t Arg : F.getOperands(I.B, I.C))
+    use(Id, Arg, B, Pos);
+
+  // The values a function is called with, in the order Op::Param lists
+  // them.
+  llvm::SmallVector<uint32_t, 8> Args(F.getOperands(I.B, I.C));
+  size_t Fixed = Callee->getParams().size();
+  size_t Leading = 0;
+  if (Callee->getReturnType()->isRecord())
+    ++Leading;
+  if (Callee->isMethod())
+    ++Leading;
+  if (Args.size() < Leading + Fixed ||
+      (Args.size() > Leading + Fixed && !Callee->isVariadic())) {
+    fail(Id) << "passes " << Args.size() << " values to '"
+             << getSymbolName(Callee) << "', which takes " << Leading + Fixed
+             << "\n";
+    return;
+  }
+  auto Check = [&](size_t Index, QualType T, const char *What) {
+    uint32_t Arg = Args[Index];
+    if (Arg == 0 || Arg >= F.getNumInsts())
+      return;
+    ValueKind Want;
+    if (T->isPointer() || T->isReference() || T->isNullPtr() || T->isRecord())
+      Want = {ValueKind::Address};
+    else if (T->isBool())
+      Want = {ValueKind::Bool};
+    else
+      Want = {ValueKind::Typed, T.getType()};
+    ValueKind Got = kindOf(Arg);
+    if (Got.K != ValueKind::None && !same(Got, Want))
+      fail(Id) << "passes %" << Arg << " as " << What << " of '"
+               << getSymbolName(Callee) << "', which is '" << toString(T)
+               << "'\n";
+  };
+  for (size_t P = 0; P != Fixed; ++P)
+    Check(Leading + P, Callee->getParams()[P]->getType(), "a parameter");
+  for (size_t L = 0; L != Leading; ++L)
+    if (uint32_t Arg = Args[L]; Arg != 0 && Arg < F.getNumInsts() &&
+                                kindOf(Arg).K != ValueKind::None &&
+                                kindOf(Arg).K != ValueKind::Address)
+      fail(Id) << "passes %" << Arg << " where '" << getSymbolName(Callee)
+               << "' takes the address of an object\n";
+
+  QualType Ret = Callee->getReturnType();
+  QualType Stated = F.getType(I.Ty);
+  bool Same;
+  if (Ret->isRecord()) // built at the address passed first
+    Same = Stated && Stated->isVoid();
+  else if (!Stated)
+    Same = Ret->isPointer() || Ret->isReference();
+  else
+    Same = Stated.getType() == Ret.getType() ||
+           Stated.getType() == Ret.getNonReferenceType().getType();
+  if (!Same)
+    fail(Id) << "says '" << getSymbolName(Callee) << "' returns '"
+             << (Stated ? toString(Stated) : "an address")
+             << "', but it returns '" << toString(Ret) << "'\n";
+}
+
+void Verifier::checkPhi(uint32_t Id, Block B) {
+  const Inst &I = F.getInst({Id});
+  llvm::ArrayRef<uint32_t> Edges = F.getOperands(I.A, I.B * 2);
+  llvm::SmallVector<Block, 4> Missing(Preds[B.Id].begin(), Preds[B.Id].end());
+  for (size_t E = 0; E != Edges.size(); E += 2) {
+    Block From{Edges[E + 1]};
+    if (From.Id >= F.getNumBlocks()) {
+      fail(Id) << "names block " << From.Id << ", which does not exist\n";
+      continue;
+    }
+    // An edge from a block control cannot reach is never taken.
+    if (OrderIndex[From.Id] == ~0u)
+      continue;
+    auto It = std::find(Missing.begin(), Missing.end(), From);
+    if (It == Missing.end()) {
+      fail(Id) << "has a value for block " << F.getBlock(From).Name << "."
+               << From.Id << ", which does not continue here (or is named "
+               << "twice)\n";
+      continue;
+    }
+    Missing.erase(It);
+    // The value has to exist where the edge leaves its block.
+    useTyped(Id, Edges[E], From,
+             static_cast<uint32_t>(F.getBlock(From).Insts.size()), I.Ty);
+  }
+  for (Block From : Missing)
+    fail(Id) << "has no value for block " << F.getBlock(From).Name << "."
+             << From.Id << "\n";
+}
+
+void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
+  const Inst &I = F.getInst({Id});
+  auto Use = [&](uint32_t Def, ValueKind::Kind Want = ValueKind::None) {
+    use(Id, Def, B, Pos, Want);
+  };
+  auto UseTyped = [&](uint32_t Def, uint32_t Type) {
+    useTyped(Id, Def, B, Pos, Type);
+  };
+  auto NeedsObjectType = [&] {
+    QualType T = F.getType(I.Ty);
+    if (T && (T->isVoid() || T->isReference()))
+      fail(Id) << "'" << toString(T) << "' is not the type of an object\n";
+  };
+
+  switch (I.Opcode) {
+  case Op::Invalid:
+    fail(Id) << "is not an instruction\n";
+    return;
+  case Op::Param:
+  case Op::ConstInt:
+  case Op::ConstFloat:
+  case Op::ConstNull:
+  case Op::String:
+    return;
+  case Op::Slot:
+    NeedsObjectType();
+    return;
+  case Op::Load:
+    NeedsObjectType();
+    Use(I.A, ValueKind::Address);
+    return;
+  case Op::Store:
+    NeedsObjectType();
+    UseTyped(I.A, I.Ty);
+    Use(I.B, ValueKind::Address);
+    return;
+  case Op::Zero:
+    Use(I.A, ValueKind::Address);
+    return;
+  case Op::Copy:
+    Use(I.A, ValueKind::Address);
+    Use(I.B, ValueKind::Address);
+    return;
+  case Op::Field: {
+    Use(I.A, ValueKind::Address);
+    QualType T = F.getType(I.Ty);
+    if (!T || !T->isRecord())
+      fail(Id) << "takes a member of something that is not a class\n";
+    else if (I.B >= T->getRecordDecl()->getFields().size())
+      fail(Id) << "takes member " << I.B << " of '" << toString(T)
+               << "', which has "
+               << T->getRecordDecl()->getFields().size() << "\n";
+    return;
+  }
+  case Op::Offset:
+    Use(I.A, ValueKind::Address);
+    Use(I.B, ValueKind::Integer);
+    return;
+  case Op::PtrDiff:
+    Use(I.A, ValueKind::Address);
+    Use(I.B, ValueKind::Address);
+    return;
+  case Op::Neg:
+  case Op::Not:
+    UseTyped(I.A, I.Ty);
+    return;
+  case Op::Shl:
+  case Op::Shr:
+    UseTyped(I.A, I.Ty);
+    UseTyped(I.B, I.C);
+    return;
+  case Op::Add:
+  case Op::Sub:
+  case Op::Mul:
+  case Op::Div:
+  case Op::Rem:
+  case Op::And:
+  case Op::Xor:
+  case Op::Or:
+  case Op::Lt:
+  case Op::Gt:
+  case Op::Le:
+  case Op::Ge:
+  case Op::Eq:
+  case Op::Ne:
+    UseTyped(I.A, I.Ty);
+    UseTyped(I.B, I.Ty);
+    return;
+  case Op::Convert:
+    UseTyped(I.A, I.B);
+    return;
+  case Op::Phi:
+    if (Pos != 0 && F.getInst({F.getBlock(B).Insts[Pos - 1]}).Opcode != Op::Phi)
+      fail(Id) << "is not at the start of its block\n";
+    checkPhi(Id, B);
+    return;
+  case Op::Call:
+    checkCall(Id, B, Pos);
+    return;
+  case Op::Allocate:
+    NeedsObjectType();
+    Use(I.A, ValueKind::Integer);
+    return;
+  case Op::Deallocate:
+    Use(I.A, ValueKind::Address);
+    return;
+  case Op::Jump:
+  case Op::Unreachable:
+    return;
+  case Op::Branch:
+    Use(I.A, ValueKind::Bool);
+    return;
+  case Op::Return: {
+    QualType Ret = F.getDecl()->getReturnType();
+    bool HasValue = !Ret->isVoid() && !Ret->isRecord();
+    if (HasValue != (I.Flags == 1)) {
+      fail(Id) << (HasValue ? "returns nothing from" : "returns a value from")
+               << " a function returning '" << toString(Ret) << "'\n";
+      return;
+    }
+    if (!HasValue)
+      return;
+    Use(I.A);
+    if (I.A == 0 || I.A >= F.getNumInsts())
+      return;
+    ValueKind Want;
+    if (Ret->isPointer() || Ret->isReference())
+      Want = {ValueKind::Address};
+    else if (Ret->isBool())
+      Want = {ValueKind::Bool};
+    else
+      Want = {ValueKind::Typed, Ret.getType()};
+    ValueKind Got = kindOf(I.A);
+    if (Got.K != ValueKind::None && !same(Got, Want))
+      fail(Id) << "returns %" << I.A << ", which is not a '" << toString(Ret)
+               << "'\n";
+    return;
+  }
+  }
+}
+
+bool Verifier::run() {
+  if (checkStructure()) {
+    computeDominators();
+    for (Block B : Order) {
+      const BlockData &Data = F.getBlock(B);
+      for (uint32_t Pos = 0; Pos != Data.Insts.size(); ++Pos)
+        checkInst(Data.Insts[Pos], B, Pos);
+    }
+  }
+  return !Broken;
+}
+
+} // namespace
+
+bool kir::verify(const Function &F, llvm::raw_ostream &OS) {
+  return Verifier(F, OS).run();
+}
+
+void kir::verifyOrDie(const Module &M) {
+  for (const std::unique_ptr<Function> &F : M.Functions) {
+    std::string Errors;
+    llvm::raw_string_ostream OS(Errors);
+    if (verify(*F, OS))
+      continue;
+    llvm::errs() << "kernc: internal error: the compiler produced KIR that "
+                    "breaks the rules of KIR, in '"
+                 << getSymbolName(F->getDecl()) << "':\n"
+                 << Errors << "\n";
+    F->print(llvm::errs());
+    llvm::report_fatal_error("invalid KIR", /*gen_crash_diag=*/false);
+  }
+}

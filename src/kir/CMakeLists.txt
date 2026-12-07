@@ -1,4 +1,5 @@
 add_library(kernKIR
-  KIR.cpp)
+  KIR.cpp
+  Verify.cpp)
 target_link_libraries(kernKIR PUBLIC kernAST)
 kern_link_llvm(kernKIR support)

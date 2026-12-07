@@ -49,8 +49,9 @@ build/bin/kernc myprog --cache-dir /tmp/kc -o myprog
 |---|---|
 | `--dump-tokens` | token 流 |
 | `--dump-ast` | 语法分析后的语法树 |
-| `--dump-typed-ast` | 语义分析后的语法树，带类型和隐式转换 |
+| `--dump-typed-ast` | 语法树加上语义分析的结果：类型、隐式转换 |
 | `--dump-kir` | KIR，Kern 自己的中间表示 |
+| `--verify-kir` | 检查编译器生成的 KIR 是否守规则（带断言的构建默认打开） |
 | `--emit-llvm` | LLVM IR |
 
 ## 进度
@@ -80,7 +81,7 @@ build/bin/kernc myprog --cache-dir /tmp/kc -o myprog
 | `src/lex/` | 词法分析器 |
 | `src/ast/` | 语法树节点（`Decl`、`Stmt`、`Expr`、`TypeRepr`）、分配节点的 `ASTContext`、打印语法树的 `ASTDumper`、生成模块接口文本的 `Interface` |
 | `src/parse/` | 语法分析器：手写的递归下降，把 token 数组变成语法树 |
-| `src/sema/` | 语义分析：名字查找、类型检查、插入隐式转换，在语法树上原地标注 |
+| `src/sema/` | 语义分析：名字查找、类型检查、隐式转换。函数体的语法树只读，查出来的结果记在树旁边的 `BodyInfo` 里（`src/ast/BodyInfo.h`） |
 | `src/kir/` | KIR：Kern 自己的中间表示，每个函数一个控制流图，语言自动做的事（析构、拷贝、转换）都是显式的指令。`kernc --dump-kir` 打印它 |
 | `src/lower/` | 把检查过的语法树翻译成 KIR |
 | `src/codegen/` | 把 KIR 直译成 LLVM IR；优化和生成目标文件交给 LLVM |

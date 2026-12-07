@@ -117,7 +117,8 @@ enum class Op : uint8_t {
   Phi,
   /// Calls function A (an index into Function::Callees) with the C values
   /// starting at operand B, in the order Param describes. Ty is what the
-  /// function returns.
+  /// function returns; void for a class, which is built at the address
+  /// passed first.
   Call,
   /// The address of new storage for A objects of type Ty. Stops the
   /// program if that many bytes cannot be counted.
@@ -222,6 +223,17 @@ struct Module {
   std::vector<std::unique_ptr<Function>> Functions;
   void print(llvm::raw_ostream &OS) const;
 };
+
+/// Checks that a function keeps the rules of KIR: every block ends in
+/// exactly one jump, branch or return; every value an instruction uses is
+/// computed on every path to it and is of the kind the instruction works
+/// on; a call passes what the function takes. A broken rule is a mistake
+/// in the compiler, never in the program being compiled. Writes one line
+/// per broken rule and returns false if there is any.
+bool verify(const Function &F, llvm::raw_ostream &OS);
+/// Stops the compiler, after printing what is wrong, if a function of the
+/// module breaks the rules.
+void verifyOrDie(const Module &M);
 
 /// Appends instructions to the blocks of a function.
 class Builder {

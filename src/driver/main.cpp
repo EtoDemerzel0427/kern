@@ -57,6 +57,19 @@ llvm::cl::opt<bool> DumpTypedAST(
     "dump-typed-ast",
     llvm::cl::desc("Print the syntax tree after semantic analysis and stop"));
 
+// On by default in a compiler built with assertions, which is the one the
+// tests run.
+llvm::cl::opt<bool> VerifyKIR(
+    "verify-kir",
+    llvm::cl::desc("Check the KIR the compiler produces against the rules "
+                   "of KIR"),
+#ifdef NDEBUG
+    llvm::cl::init(false)
+#else
+    llvm::cl::init(true)
+#endif
+);
+
 llvm::cl::opt<bool> DumpKIR(
     "dump-kir",
     llvm::cl::desc("Print Kern's intermediate representation and stop"));
@@ -240,6 +253,8 @@ int main(int argc, char **argv) {
     // The checked tree becomes KIR, which spells out everything the
     // language does implicitly; the back end translates that.
     kern::kir::Module KIR = kern::lowerModule(*Mod, Ctx);
+    if (VerifyKIR)
+      kern::kir::verifyOrDie(KIR);
     if (DumpKIR) {
       if (Units.size() > 1)
         llvm::outs() << "; module " << Name << "\n";
