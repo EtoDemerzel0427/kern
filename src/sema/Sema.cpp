@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/SmallVector.h"
@@ -1281,9 +1282,173 @@ bool Sema::neverFallsThrough(const Stmt *S) const {
   }
   case Stmt::K_Do:
     return neverFallsThrough(cast<DoStmt>(S)->getBody());
+  case Stmt::K_Switch: {
+    // Every case ends by leaving (checkSwitch), so control gets past the
+    // switch only if no case matches or one leaves with 'break'. A
+    // 'continue' does not get past it either, but goes on in the loop
+    // around it, which is not "never" for that loop.
+    const auto *Sw = cast<SwitchStmt>(S);
+    if (!Sw->hasDefault())
+      return false;
+    struct Finder {
+      const BodyInfo &Info;
+      bool find(const Stmt *S, bool BreakCounts) const {
+        if (!S)
+          return false;
+        switch (S->getKind()) {
+        case Stmt::K_Break:
+          return BreakCounts;
+        case Stmt::K_Continue:
+          return true;
+        case Stmt::K_Compound:
+          for (const Stmt *Child : cast<CompoundStmt>(S)->getBody())
+            if (find(Child, BreakCounts))
+              return true;
+          return false;
+        case Stmt::K_If: {
+          const auto *If = cast<IfStmt>(S);
+          if (If->isConstexpr())
+            return find(Info.takesThen(If) ? If->getThen() : If->getElse(),
+                        BreakCounts);
+          return find(If->getThen(), BreakCounts) ||
+                 find(If->getElse(), BreakCounts);
+        }
+        case Stmt::K_Switch:
+          // A break in there leaves the inner switch only.
+          for (const SwitchSection &Section :
+               cast<SwitchStmt>(S)->getSections())
+            if (find(Section.Body, /*BreakCounts=*/false))
+              return true;
+          return false;
+        default:
+          return false; // a loop keeps both
+        }
+      }
+    } Leaves{*Body};
+    for (const SwitchSection &Section : Sw->getSections())
+      if (Leaves.find(Section.Body, /*BreakCounts=*/true))
+        return false;
+    return true;
+  }
   default:
     return false;
   }
+}
+
+bool Sema::leavesCase(const Stmt *S) const {
+  switch (S->getKind()) {
+  case Stmt::K_Break:
+  case Stmt::K_Continue:
+    return true;
+  case Stmt::K_Compound:
+    for (const Stmt *Child : cast<CompoundStmt>(S)->getBody())
+      if (leavesCase(Child))
+        return true;
+    return false;
+  case Stmt::K_If: {
+    const auto *If = cast<IfStmt>(S);
+    if (If->isConstexpr()) {
+      const Stmt *Taken = Body->takesThen(If) ? If->getThen() : If->getElse();
+      return Taken && leavesCase(Taken);
+    }
+    return If->getElse() && leavesCase(If->getThen()) &&
+           leavesCase(If->getElse());
+  }
+  default:
+    return neverFallsThrough(S);
+  }
+}
+
+void Sema::checkSwitch(SwitchStmt *S) {
+  QualType Ty = checkExpr(S->getCond()).withoutConst();
+  if (Ty && !Ty->isInteger() && !Ty->isChar()) {
+    error(S->getCond()->getLoc(),
+          "cannot switch on a value of type '" + toString(Ty) +
+              "'; only on an integer or a char (spec §7.3)" +
+              (Ty->isBool() ? "; use 'if'" : ""),
+          S->getCond()->getRange());
+    Ty = {};
+  }
+
+  ++SwitchDepth;
+  llvm::DenseMap<uint64_t, llvm::SMLoc> Seen;
+  llvm::SMLoc Default;
+  llvm::ArrayRef<SwitchSection> Sections = S->getSections();
+  for (size_t I = 0; I != Sections.size(); ++I) {
+    const SwitchSection &Section = Sections[I];
+    for (const CaseLabel &L : Section.Labels) {
+      if (!L.Value) {
+        if (Default.isValid()) {
+          error(L.Loc, "a switch has one 'default' at most");
+          note(Default, "the first one is here");
+        }
+        Default = L.Loc;
+        continue;
+      }
+      QualType LabelTy = checkExpr(L.Value).withoutConst();
+      if (!LabelTy || !Ty)
+        continue;
+      // The kind has to be the same; the width does not, since the value
+      // is known here and is checked instead.
+      if (Ty->isChar() != LabelTy->isChar() ||
+          (!LabelTy->isChar() && !LabelTy->isInteger())) {
+        error(L.Value->getLoc(),
+              "the value of a case has type '" + toString(LabelTy) +
+                  "', but the switch is on a value of type '" + toString(Ty) +
+                  "'",
+              L.Value->getRange());
+        continue;
+      }
+      std::optional<llvm::APSInt> V =
+          evaluateConstant(L.Value, "the value of a case");
+      if (!V)
+        continue;
+      unsigned Width = Ty->getIntegerWidth();
+      bool Signed = Ty->isSignedInteger();
+      bool Fits = Signed ? (V->isSigned() ? V->getSignificantBits() <= Width
+                                          : V->getActiveBits() < Width)
+                         : (!V->isNegative() && V->getActiveBits() <= Width);
+      if (!Fits) {
+        error(L.Value->getLoc(),
+              "the case value " + llvm::toString(*V, 10, V->isSigned()) +
+                  " is not a value of type '" + toString(Ty) + "'",
+              L.Value->getRange());
+        continue;
+      }
+      uint64_t Bits = V->extOrTrunc(Width).getZExtValue();
+      auto [It, New] = Seen.insert({Bits, L.Loc});
+      if (!New) {
+        error(L.Loc, "there is a case for the value " + llvm::toString(*V, 10, V->isSigned()) +
+                         " already");
+        note(It->second, "it is here");
+      }
+      Body->setCaseValue(L.Value, Bits);
+    }
+
+    llvm::ArrayRef<Stmt *> Stmts = Section.Body->getBody();
+    bool Last = I + 1 == Sections.size();
+    const Stmt *Final = Stmts.empty() ? nullptr : Stmts.back();
+    if (Final && isa<FallthroughStmt>(Final) && !Last)
+      Fallthroughs.insert(Final);
+    {
+      // The statements of a case are a scope: a variable declared in one
+      // case does not exist in the next, so no case starts in the middle
+      // of the life of an object.
+      checkCompound(Section.Body, /*NewScope=*/true);
+    }
+    if (Final && isa<FallthroughStmt>(Final))
+      continue; // allowed, or reported where it is
+    // Labels with nothing after them share the statements of the next
+    // case. Anything else has to say where control goes (spec §7.3).
+    if (Stmts.empty() ? Last : !leavesCase(Section.Body))
+      error(Section.Labels.back().Loc,
+            Last ? "the last case of a switch has to end with 'break', "
+                   "'return' or 'continue'"
+                 : "this case runs into the next one; end it with 'break', "
+                   "'return' or 'continue', or with '[[fallthrough]];' if "
+                   "that is meant");
+  }
+  --SwitchDepth;
 }
 
 void Sema::checkLocalVar(VarDecl *V) {
@@ -1684,11 +1849,25 @@ void Sema::checkStmt(Stmt *S) {
   }
 
   case Stmt::K_Break:
+    if (LoopDepth == 0 && SwitchDepth == 0)
+      error(S->getLoc(), "'break' is only allowed inside a loop or a switch");
+    return;
+
   case Stmt::K_Continue:
     if (LoopDepth == 0)
-      error(S->getLoc(), llvm::Twine("'") +
-                             (isa<BreakStmt>(S) ? "break" : "continue") +
-                             "' is only allowed inside a loop");
+      error(S->getLoc(), "'continue' is only allowed inside a loop");
+    return;
+
+  case Stmt::K_Switch:
+    checkSwitch(cast<SwitchStmt>(S));
+    return;
+
+  case Stmt::K_Fallthrough:
+    if (!Fallthroughs.count(S))
+      error(S->getLoc(),
+            SwitchDepth ? "'[[fallthrough]]' has to be the last statement of "
+                          "a case, with another case after it"
+                        : "'[[fallthrough]]' is only allowed inside a switch");
     return;
 
   case Stmt::K_Null:

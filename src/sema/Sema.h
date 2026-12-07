@@ -9,6 +9,7 @@
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
 #include "ast/Type.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -706,6 +707,15 @@ private:
   llvm::DenseSet<const FunctionDecl *> DefinedOutOfClass;
   /// How many loops enclose the current statement.
   unsigned LoopDepth = 0;
+  /// How many switch statements the statement being checked is inside of.
+  unsigned SwitchDepth = 0;
+  /// The [[fallthrough]] statements that are where one may be: the last
+  /// statement of a case that is not the last.
+  llvm::SmallPtrSet<const Stmt *, 4> Fallthroughs;
+  void checkSwitch(SwitchStmt *S);
+  /// Whether control never gets past S to the statement after it in a
+  /// case of a switch: it returns, or leaves with break or continue.
+  bool leavesCase(const Stmt *S) const;
 };
 
 } // namespace kern

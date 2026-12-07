@@ -1,0 +1,115 @@
+// switch (spec §7.3): the ways one cannot be written.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+int32_t f(int32_t n, uint8_t u, char c, bool b, double d) {
+    switch (n) {
+        case 1:
+            n = 2;
+        case 2:
+            break;
+    }
+    switch (n) {
+        case 1:
+            break;
+        case 1:
+            break;
+        default:
+            break;
+        default:
+            break;
+    }
+    switch (u) {
+        case 256:
+            break;
+        case -1:
+            break;
+        case 'a':
+            break;
+        case n:
+            break;
+    }
+    switch (b) { case true: break; }
+    switch (d) { default: break; }
+    switch (c) {
+        case 'a':
+            [[fallthrough]];
+        case 'b':
+            n = 1;
+    }
+    switch (n) {
+        case 1:
+            [[fallthrough]];
+            n = 3;
+            break;
+        case 2:
+            n = 4;
+            [[fallthrough]];
+    }
+    switch (n) {
+        n = 1;
+        case 3:
+    }
+    [[fallthrough]];
+    [[nodiscard]];
+    case 4: n = 1;
+    continue;
+    break;
+    switch (n) {
+        case 1:
+            int32_t v = 1;
+            break;
+        case 2:
+            return v;
+    }
+    while (true) {
+        switch (n) { case 1: continue; default: break; }
+    }
+}
+
+int32_t g(int32_t n) {
+    switch (n) {
+        case 1: return 1;
+        default: return 2;
+    }
+}
+
+int32_t h(int32_t n) {
+    switch (n) {
+        case 1: return 1;
+        default: break;
+    }
+}
+
+int32_t k(int32_t n) {
+    do {
+        switch (n) {
+            case 1: return 1;
+            default: continue;
+        }
+    } while (n > 100);
+}
+
+// CHECK-DAG: {{.*}}:49:9: error: a statement in a switch has to come after a 'case' or 'default'
+// CHECK-DAG: {{.*}}:53:7: error: unknown attribute; the only one is '{{\[\[}}fallthrough]]'
+// CHECK-DAG: {{.*}}:54:5: error: 'case' is only allowed directly inside the braces of a switch
+// CHECK-DAG: {{.*}}:6:9: error: this case runs into the next one; end it with 'break', 'return' or 'continue', or with '{{\[\[}}fallthrough]];' if that is meant
+// CHECK-DAG: {{.*}}:14:9: error: there is a case for the value 1 already
+// CHECK-DAG: {{.*}}:12:9: note: it is here
+// CHECK-DAG: {{.*}}:18:9: error: a switch has one 'default' at most
+// CHECK-DAG: {{.*}}:16:9: note: the first one is here
+// CHECK-DAG: {{.*}}:22:14: error: the case value 256 is not a value of type 'uint8_t'
+// CHECK-DAG: {{.*}}:24:14: error: the case value -1 is not a value of type 'uint8_t'
+// CHECK-DAG: {{.*}}:26:14: error: the value of a case has type 'char', but the switch is on a value of type 'uint8_t'
+// CHECK-DAG: {{.*}}:28:14: error: the value of a case has to be a constant, and this cannot be computed while compiling
+// CHECK-DAG: {{.*}}:31:13: error: cannot switch on a value of type 'bool'; only on an integer or a char (spec §7.3); use 'if'
+// CHECK-DAG: {{.*}}:32:13: error: cannot switch on a value of type 'double'; only on an integer or a char (spec §7.3)
+// CHECK-DAG: {{.*}}:36:9: error: the last case of a switch has to end with 'break', 'return' or 'continue'
+// CHECK-DAG: {{.*}}:41:13: error: '{{\[\[}}fallthrough]]' has to be the last statement of a case, with another case after it
+// CHECK-DAG: {{.*}}:46:13: error: '{{\[\[}}fallthrough]]' has to be the last statement of a case, with another case after it
+// CHECK-DAG: {{.*}}:50:9: error: the last case of a switch has to end with 'break', 'return' or 'continue'
+// CHECK-DAG: {{.*}}:52:5: error: '{{\[\[}}fallthrough]]' is only allowed inside a switch
+// CHECK-DAG: {{.*}}:55:5: error: 'continue' is only allowed inside a loop
+// CHECK-DAG: {{.*}}:56:5: error: 'break' is only allowed inside a loop or a switch
+// CHECK-DAG: {{.*}}:62:20: error: use of undeclared name 'v'
+// CHECK-DAG: {{.*}}:81:2: error: control can reach the end of 'h' without returning a value
+// CHECK-DAG: {{.*}}:90:2: error: control can reach the end of 'k' without returning a value

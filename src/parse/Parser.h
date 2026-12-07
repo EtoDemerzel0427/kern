@@ -212,6 +212,7 @@ private:
   Stmt *parseIfStmt();
   Stmt *parseStaticAssert();
   Stmt *parseWhileStmt();
+  Stmt *parseSwitchStmt();
   Stmt *parseDoStmt();
   Stmt *parseForStmt();
   Stmt *parseReturnStmt();

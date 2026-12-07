@@ -131,6 +131,11 @@ enum class Op : uint8_t {
   Jump,
   /// Continues at block B if A is true, at block C otherwise.
   Branch,
+  /// Continues at the block paired with the value of A, which is of type
+  /// Ty, or at the default block if no pair has it. The operands start at
+  /// B: the default block, then C pairs (an index into Function::Ints,
+  /// block), no value twice.
+  Switch,
   /// Returns, with value A if Flags = 1.
   Return,
   /// Control never gets here.
@@ -275,6 +280,8 @@ public:
 
   void jump(Block Target);
   void branch(Value Cond, Block Then, Block Else);
+  void switchOn(Value V, QualType T, Block Default,
+                llvm::ArrayRef<std::pair<uint64_t, Block>> Cases);
   void ret(Value V = {});
   void unreachable();
 

@@ -1,0 +1,27 @@
+// switch in the grammar (spec §7.3): labels written one after another
+// share the statements that follow, and those statements are a block.
+// RUN: %kernc --dump-ast %s | FileCheck %s
+
+int32_t f(int32_t n) {
+    switch (n + 1) {
+        case 1:
+        case 2:
+            n = 0;
+            [[fallthrough]];
+        default:
+            return n;
+    }
+}
+
+// CHECK:      SwitchStmt <6:5>
+// CHECK-NEXT:   BinaryExpr <6:13> '+'
+// CHECK:        Case <7:9>
+// CHECK-NEXT:     IntegerLiteral <7:14> 1
+// CHECK-NEXT:   Case <8:9>
+// CHECK-NEXT:     IntegerLiteral <8:14> 2
+// CHECK-NEXT:   CompoundStmt <9:13>
+// CHECK-NEXT:     ExprStmt <9:13>
+// CHECK:          FallthroughStmt <10:13>
+// CHECK-NEXT:   Default <11:9>
+// CHECK-NEXT:   CompoundStmt <12:13>
+// CHECK-NEXT:     ReturnStmt <12:13>

@@ -3,8 +3,6 @@
 // RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s
 
 void f(int32_t x) {
-    switch (x) { }
-    // CHECK: not-yet.kn:[[@LINE-1]]:5: error: switch statements are not implemented yet
     x = sizeof(x);
     // CHECK: not-yet.kn:[[@LINE-1]]:16: error: 'sizeof' of an expression is not implemented yet; write the type, as in 'sizeof(int32_t)'
     int32_t y = std::max(x, 1);

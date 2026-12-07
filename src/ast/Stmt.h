@@ -26,6 +26,8 @@ public:
     K_Continue,
     K_Null,
     K_StaticAssert,
+    K_Switch,
+    K_Fallthrough,
   };
 
   Kind getKind() const { return TheKind; }
@@ -191,6 +193,50 @@ public:
 private:
   Expr *Cond;
   llvm::StringRef Message;
+};
+
+/// "case value:", or "default:" if Value is null.
+struct CaseLabel {
+  Expr *Value;
+  llvm::SMLoc Loc;
+};
+
+/// The labels written one after another and the statements up to the next
+/// label. The statements have a scope of their own (spec §7.3), so they
+/// are a block here although none is written.
+struct SwitchSection {
+  llvm::ArrayRef<CaseLabel> Labels;
+  CompoundStmt *Body;
+};
+
+/// switch (cond) { case a: ... default: ... }
+class SwitchStmt : public Stmt {
+public:
+  SwitchStmt(Expr *Cond, llvm::ArrayRef<SwitchSection> Sections,
+             llvm::SMRange Range)
+      : Stmt(K_Switch, Range), Cond(Cond), Sections(Sections) {}
+  Expr *getCond() const { return Cond; }
+  llvm::ArrayRef<SwitchSection> getSections() const { return Sections; }
+  bool hasDefault() const {
+    for (const SwitchSection &S : Sections)
+      for (const CaseLabel &L : S.Labels)
+        if (!L.Value)
+          return true;
+    return false;
+  }
+  static bool classof(const Stmt *S) { return S->getKind() == K_Switch; }
+
+private:
+  Expr *Cond;
+  llvm::ArrayRef<SwitchSection> Sections;
+};
+
+/// [[fallthrough]]; as the last statement of a case: control goes on into
+/// the next one.
+class FallthroughStmt : public Stmt {
+public:
+  explicit FallthroughStmt(llvm::SMRange Range) : Stmt(K_Fallthrough, Range) {}
+  static bool classof(const Stmt *S) { return S->getKind() == K_Fallthrough; }
 };
 
 } // namespace kern

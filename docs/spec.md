@@ -624,6 +624,21 @@ switch (c) {
 - 对 `enum class` 做 `switch` 时，如果没有 `default`，就必须覆盖所有枚举值，否则报错。
 - 只能对整数、`char` 和 `enum class` 做 `switch`。
 
+**目前实现到哪里（M4j）**。整数和 `char` 的 `switch` 已经实现；`enum class` 还没有（语言里还没有枚举，§4.6），所以上面第二条和 panic 结尾也还没有。细节：
+
+- **连着写的标签共用后面的语句**：`case 1: case 2: f(); break;`。标签后面什么都没有、直接是下一个标签，不算"非空的 case"，不需要 `[[fallthrough]]`。
+- **"结束"是按结构判断的**，和"函数是否一定返回"用同一套分析：最后是 `break`/`return`/`continue`，或者 `if`/`else` 两边都结束，或者不会结束的循环。不看条件的值。
+- **最后一个 case 也要结束**，不能靠"后面没有了"。这样以后在它后面再加一个 case 不会改变它的含义。最后一个 case 里写 `[[fallthrough]]` 是错误。
+- **`[[fallthrough]];` 只能是一个 case 的最后一条语句**。写在别处（`if` 里面、语句中间）报错。
+- **每个 case 的语句是一个作用域**。`case 1: int32_t v = 1; break; case 2: return v;` 里第二个 `v` 是未声明的名字。C++ 里这是"跳过了变量的初始化"的错误，要自己加花括号；这里不存在一个 case 从别的对象的生命期中间开始的情况，`[[fallthrough]]` 之前本 case 的局部对象先析构。
+- **case 的值是常量表达式**，可以用模板的值参数和 `sizeof`。它的类别要和 `switch` 的值一样（整数对整数，`char` 对 `char`），宽度不要求一样，但值必须是那个类型能表示的：对 `uint8_t` 写 `case 256:` 或 `case -1:` 报错，而不是像 C++ 那样悄悄截断成永远匹配不上或者匹配到别的值。同一个值出现两次报错；在模板里是实例化时才知道值，那时报。
+- **`case`/`default` 只能直接写在 `switch` 的花括号里**，不能在里面的循环或块里（Duff's device）。`default` 最多一个，位置不限。
+- **`break` 离开 `switch`，`continue` 作用于外面的循环**，和 C++ 一样。两者要析构的局部对象范围不同。
+- `switch (init; cond)` 还没有。`bool` 不能 `switch`，报错里建议用 `if`。
+- 生成的代码：KIR 里是一条 `switch` 指令，LLVM IR 里也是一条，用跳转表、二分还是比较链由 LLVM 决定。
+
+测试：`test/codegen/run-switch.kn`、`test/sema/switch.kn`、`test/parse/switch.kn`、`test/kir/switch.kn`。
+
 ---
 
 ## 8. 模板
@@ -1177,7 +1192,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4g（已完成） | concepts（§8.7）：`concept`、`requires` 表达式、`requires` 子句和三种简写、成员函数的 `requires`、按约束的包含关系选候选 | `test/codegen/run-concepts.kn`；跨模块：`test/modules/concepts.kn` |
 | M4h（已完成） | 类型别名和别名模板（§4.7） | `test/codegen/run-aliases.kn`；跨模块和增量：`test/modules/aliases.kn` |
 | M4i（已完成） | 没有导出的函数是内部链接（§2.7） | `test/modules/linkage.kn` |
-| M4 剩下的 | §7.3 | 待定 |
+| M4j（已完成） | 整数和 `char` 的 `switch`（§7.3）；`enum class` 的部分等枚举 | `test/codegen/run-switch.kn`、`test/sema/switch.kn` |
 | M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |

@@ -2,6 +2,7 @@
 
 #include "ast/Decl.h"
 #include "ast/Mangle.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/raw_ostream.h"
@@ -50,6 +51,7 @@ const char *kir::getName(Op O) {
   case Op::Deallocate:  return "deallocate";
   case Op::Jump:        return "jump";
   case Op::Branch:      return "branch";
+  case Op::Switch:      return "switch";
   case Op::Return:      return "return";
   case Op::Unreachable: return "unreachable";
   }
@@ -76,6 +78,11 @@ void Function::getSuccessors(Block B,
   } else if (Last.Opcode == Op::Branch) {
     Out.push_back({Last.B});
     Out.push_back({Last.C});
+  } else if (Last.Opcode == Op::Switch) {
+    llvm::ArrayRef<uint32_t> Ops = getOperands(Last.B, 1 + Last.C * 2);
+    Out.push_back({Ops[0]});
+    for (unsigned I = 0; I != Last.C; ++I)
+      Out.push_back({Ops[2 + I * 2]});
   }
 }
 
@@ -275,6 +282,19 @@ void Builder::branch(Value Cond, Block Then, Block Else) {
   append({Op::Branch, 0, 0, Cond.Id, Then.Id, Else.Id});
 }
 
+void Builder::switchOn(Value V, QualType T, Block Default,
+                       llvm::ArrayRef<std::pair<uint64_t, Block>> Cases) {
+  uint32_t First = F->Operands.size();
+  F->Operands.push_back(Default.Id);
+  for (auto [Value, Target] : Cases) {
+    F->Ints.push_back(Value);
+    F->Operands.push_back(F->Ints.size() - 1);
+    F->Operands.push_back(Target.Id);
+  }
+  append({Op::Switch, 0, internType(T), V.Id, First,
+          static_cast<uint32_t>(Cases.size())});
+}
+
 void Builder::ret(Value V) {
   append({Op::Return, static_cast<uint8_t>(V ? 1 : 0), 0, V.Id, 0, 0});
 }
@@ -383,6 +403,19 @@ void Function::print(llvm::raw_ostream &OS) const {
       case Op::Branch:
         OS << " %" << I.A << ", " << BlockName(I.B) << ", " << BlockName(I.C);
         break;
+      case Op::Switch: {
+        llvm::ArrayRef<uint32_t> Ops = getOperands(I.B, 1 + I.C * 2);
+        OS << ' ' << TypeName(I.Ty) << " %" << I.A;
+        QualType T = Types[I.Ty];
+        for (unsigned C = 0; C != I.C; ++C) {
+          llvm::APInt V(T->getIntegerWidth(), Ints[Ops[1 + C * 2]]);
+          OS << ", ";
+          V.print(OS, T->isSignedInteger());
+          OS << " -> " << BlockName(Ops[2 + C * 2]);
+        }
+        OS << ", default -> " << BlockName(Ops[0]);
+        break;
+      }
       case Op::Return:
         if (I.Flags)
           OS << " %" << I.A;

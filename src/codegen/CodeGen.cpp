@@ -395,6 +395,15 @@ void CodeGen::emitFunction(const kir::Function &F) {
       case Op::Branch:
         B.CreateCondBr(Values[I.A], Blocks[I.B], Blocks[I.C]);
         break;
+      case Op::Switch: {
+        llvm::ArrayRef<uint32_t> Ops = F.getOperands(I.B, 1 + I.C * 2);
+        auto *Ty = llvm::cast<llvm::IntegerType>(valueType(F.getType(I.Ty)));
+        llvm::SwitchInst *Sw = B.CreateSwitch(Values[I.A], Blocks[Ops[0]], I.C);
+        for (unsigned C = 0; C != I.C; ++C)
+          Sw->addCase(llvm::ConstantInt::get(Ty, F.getInt(Ops[1 + C * 2])),
+                      Blocks[Ops[2 + C * 2]]);
+        break;
+      }
       default:
         Values[Id] = emitInst(F, I);
         if (I.Opcode == Op::Field) {
@@ -554,6 +563,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   case Op::Phi:
   case Op::Jump:
   case Op::Branch:
+  case Op::Switch:
     break; // handled by the caller
   }
   llvm_unreachable("unknown KIR instruction");

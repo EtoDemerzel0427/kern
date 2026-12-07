@@ -289,8 +289,11 @@ private:
     Block Break;
     Block Continue;
     /// How many cleanups were live when the loop body was entered; break
-    /// and continue destroy everything above that.
+    /// destroys everything above that.
     size_t CleanupDepth;
+    /// The same for continue. Inside a switch the two differ: break
+    /// leaves the switch, continue the body of the loop around it.
+    size_t ContinueDepth;
   };
   llvm::SmallVector<LoopTargets, 4> Loops;
 };
@@ -552,7 +555,44 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
 
   case Stmt::K_Null:
   case Stmt::K_StaticAssert:
+  case Stmt::K_Fallthrough: // the switch below sees it
     return;
+
+  case Stmt::K_Switch: {
+    //   value ─┬─ a ──> case ──┐      a case runs into the next one only
+    //          ├─ b ──> case ──┤      where the source says so
+    //          └─ else ────────┴─> end
+    const auto *Sw = cast<SwitchStmt>(S);
+    llvm::ArrayRef<SwitchSection> Sections = Sw->getSections();
+    Value V = emitCondition(Sw->getCond());
+    Block End = B.createBlock("switch.end");
+    Block Default = End;
+    llvm::SmallVector<Block, 8> Blocks;
+    llvm::SmallVector<std::pair<uint64_t, Block>, 8> Cases;
+    for (const SwitchSection &Section : Sections) {
+      Blocks.push_back(B.createBlock("switch.case"));
+      for (const CaseLabel &L : Section.Labels)
+        if (L.Value)
+          Cases.push_back({Info->caseValueOf(L.Value), Blocks.back()});
+        else
+          Default = Blocks.back();
+    }
+    B.switchOn(V, typeOf(Sw->getCond()).withoutConst(), Default, Cases);
+
+    // 'continue' still means the loop around the switch, if there is one.
+    LoopTargets Outer = Loops.empty() ? LoopTargets{} : Loops.back();
+    Loops.push_back({End, Outer.Continue, Cleanups.size(), Outer.ContinueDepth});
+    for (size_t I = 0; I != Sections.size(); ++I) {
+      B.setInsertPoint(Blocks[I]);
+      emitScoped(Sections[I].Body);
+      // Labels with nothing after them, or [[fallthrough]]. Every other
+      // case has left by now.
+      branchTo(I + 1 != Sections.size() ? Blocks[I + 1] : End);
+    }
+    Loops.pop_back();
+    B.setInsertPoint(End);
+    return;
+  }
 
   case Stmt::K_If: {
     //        cond ──true──> then ──┐
@@ -601,7 +641,7 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
     B.branch(emitCondition(W->getCond()), Body, End);
 
     B.setInsertPoint(Body);
-    Loops.push_back({End, Cond, Cleanups.size()});
+    Loops.push_back({End, Cond, Cleanups.size(), Cleanups.size()});
     emitScoped(W->getBody());
     Loops.pop_back();
     branchTo(Cond);
@@ -619,7 +659,7 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
 
     B.jump(Body);
     B.setInsertPoint(Body);
-    Loops.push_back({End, Cond, Cleanups.size()});
+    Loops.push_back({End, Cond, Cleanups.size(), Cleanups.size()});
     emitScoped(D->getBody());
     Loops.pop_back();
     branchTo(Cond);
@@ -653,7 +693,7 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
       B.jump(Body); // for (;;)
 
     B.setInsertPoint(Body);
-    Loops.push_back({End, Inc, Cleanups.size()});
+    Loops.push_back({End, Inc, Cleanups.size(), Cleanups.size()});
     emitScoped(F->getBody());
     Loops.pop_back();
     branchTo(Inc);
@@ -699,7 +739,7 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
     return;
 
   case Stmt::K_Continue:
-    emitCleanupsTo(Loops.back().CleanupDepth);
+    emitCleanupsTo(Loops.back().ContinueDepth);
     B.jump(Loops.back().Continue);
     startDeadBlock();
     return;

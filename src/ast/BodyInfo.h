@@ -222,6 +222,11 @@ public:
     get(E).Target = const_cast<Decl *>(D);
   }
   void setValue(const Expr *E, uint64_t V) { get(E).Value = V; }
+  /// The value of "case E:", as a value of the type switched on: its low
+  /// bits, the rest zero. Kept apart from setValue, which an expression
+  /// that is a literal already uses for the value in its own type.
+  void setCaseValue(const Expr *E, uint64_t V) { CaseValues[E] = V; }
+  uint64_t caseValueOf(const Expr *E) const { return CaseValues.lookup(E); }
   void setImplicitMove(const Expr *E) { get(E).Moved = true; }
   void setCopy(const InitListExpr *E) { get(E).IsCopy = true; }
   void setBytes(const StringLiteral *E, llvm::StringRef Bytes) {
@@ -253,6 +258,7 @@ private:
   // Kept apart because few expressions are of these kinds.
   llvm::DenseMap<uint32_t, llvm::StringRef> Strings;
   llvm::DenseMap<uint32_t, BuiltinCallInfo> Builtins;
+  llvm::DenseMap<const Expr *, uint64_t> CaseValues;
 };
 
 } // namespace kern

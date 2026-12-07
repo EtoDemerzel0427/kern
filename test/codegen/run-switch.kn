@@ -1,0 +1,89 @@
+// switch (spec §7.3): a case runs into the next one only where the source
+// says [[fallthrough]], the statements of a case are a scope of their own,
+// 'break' leaves the switch and 'continue' the body of the loop around it.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      100 200 200 -6 -1
+// CHECK-NEXT: ~10 | ~0 ~11 | ~1 ~2 | ~3 ~4 
+// CHECK-NEXT: 1021
+// CHECK-NEXT: max
+// CHECK-NEXT: 8 3 3 0
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t classify(int32_t n) {
+    switch (n) {
+        case 0:
+            return 100;
+        case 1:
+        case 2:
+            return 200;
+        case -3: {
+            int32_t t = n * 2;
+            return t;
+        }
+        default:
+            return -1;
+    }
+}
+
+struct Noisy {
+    int32_t id;
+    ~Noisy() { printf(c"~%d ", id); }
+};
+
+int32_t walk(const char* s) {
+    int32_t score = 0;
+    for (int32_t i = 0; s[i] != '\0'; ++i) {
+        Noisy outer{i};
+        switch (s[i]) {
+            case 'a':
+                score += 1;
+                [[fallthrough]];
+            case 'b': {
+                Noisy n{10 + i};
+                score += 10;
+                break;
+            }
+            case 'c':
+                continue;
+            case 'x':
+                if (score > 0) {
+                    return score;
+                } else {
+                    break;
+                }
+            default:
+                score += 1000;
+                break;
+        }
+        printf(c"| ");
+    }
+    return score;
+}
+
+template<typename T, int32_t N>
+int32_t pick(T v) {
+    switch (v) {
+        case N: return 1;
+        case N + 1: {
+            if constexpr (sizeof(T) == 1) { return 8; } else { break; }
+        }
+        case sizeof(T) * 10: return 3;
+        default: break;
+    }
+    return 0;
+}
+
+int32_t main() {
+    printf(c"%d %d %d %d %d\n", classify(0), classify(1), classify(2), classify(-3), classify(9));
+    int32_t r = walk(c"abc?x");
+    printf(c"\n%d\n", r);
+    uint8_t u = 255;
+    switch (u) { case 255: printf(c"max\n"); break; case 0: break; }
+    uint8_t a = 6;
+    int64_t b = 80;
+    printf(c"%d %d %d %d\n", pick<uint8_t, 5>(a), pick<int64_t, 70>(b),
+           pick<int32_t, 7>(40), pick<int32_t, 7>(8));
+    return 0;
+}

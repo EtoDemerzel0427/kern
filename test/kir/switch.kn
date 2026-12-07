@@ -1,0 +1,33 @@
+// A switch is one instruction in KIR and one in LLVM, which chooses between a
+// jump table, a search and a chain of comparisons.
+// RUN: %kernc --dump-kir %s | FileCheck %s
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+
+export int32_t f(int8_t n) {
+    switch (n) {
+        case -1:
+        case 3:
+            return 10;
+        case 5:
+            n = 7;
+            [[fallthrough]];
+        case 7:
+            break;
+    }
+    return n;
+}
+
+// The two labels share a block; without a default, no match goes on after
+// the switch; [[fallthrough]] is a jump to the next case.
+// CHECK:      switch int8_t %{{[0-9]+}}, -1 -> [[A:switch.case.[0-9]+]], 3 -> [[A]], 5 -> [[B:switch.case.[0-9]+]], 7 -> [[C:switch.case.[0-9]+]], default -> [[END:switch.end.[0-9]+]]
+// CHECK:      [[B]]:
+// CHECK:        jump [[C]]
+// CHECK:      [[C]]:
+// CHECK-NEXT:   jump [[END]]
+
+// IR:      switch i8 %{{.*}}, label %switch.end [
+// IR-NEXT:   i8 -1, label %[[A:switch.case[0-9]*]]
+// IR-NEXT:   i8 3, label %[[A]]
+// IR-NEXT:   i8 5, label %{{.*}}
+// IR-NEXT:   i8 7, label %{{.*}}
+// IR-NEXT: ]

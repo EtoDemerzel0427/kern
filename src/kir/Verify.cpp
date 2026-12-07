@@ -2,6 +2,7 @@
 
 #include "ast/Decl.h"
 #include "ast/Mangle.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -201,6 +202,16 @@ bool Verifier::checkStructure() {
       } else if (I.Opcode == Op::Branch) {
         CheckTarget(I.B);
         CheckTarget(I.C);
+      } else if (I.Opcode == Op::Switch) {
+        llvm::ArrayRef<uint32_t> Ops = F.getOperands(I.B, 1 + I.C * 2);
+        CheckTarget(Ops[0]);
+        llvm::DenseSet<uint64_t> Values;
+        for (unsigned C = 0; C != I.C; ++C) {
+          CheckTarget(Ops[2 + C * 2]);
+          if (!Values.insert(F.getInt(Ops[1 + C * 2])).second)
+            fail(Id) << "has the value " << F.getInt(Ops[1 + C * 2])
+                     << " twice\n";
+        }
       }
     }
   }
@@ -510,6 +521,13 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   case Op::Branch:
     Use(I.A, ValueKind::Bool);
     return;
+  case Op::Switch: {
+    QualType T = F.getType(I.Ty);
+    if (!T || !(T->isInteger() || T->isChar()))
+      fail(Id) << "switches on a value that is not an integer or a char\n";
+    UseTyped(I.A, I.Ty);
+    return;
+  }
   case Op::Return: {
     QualType Ret = F.getDecl()->getReturnType();
     bool HasValue = !Ret->isVoid() && !Ret->isRecord();

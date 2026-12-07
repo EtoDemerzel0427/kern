@@ -48,10 +48,30 @@ Stmt *Parser::parseStatement() {
                "function or a class it is not implemented yet");
     return nullptr;
   case tok::kw_switch:
+    return parseSwitchStmt();
   case tok::kw_case:
   case tok::kw_default:
-    errorAtCur("switch statements are not implemented yet");
+    // No jumping into the middle of a loop or a block (Duff's device).
+    errorAtCur(llvm::Twine("'") + cur().getText() +
+               "' is only allowed directly inside the braces of a switch");
     return nullptr;
+  case tok::l_square:
+    if (peek(1).is(tok::l_square)) {
+      // The only attribute so far.
+      consume();
+      consume();
+      if (cur().isNot(tok::identifier) || cur().getText() != "fallthrough") {
+        errorAtCur("unknown attribute; the only one is '[[fallthrough]]'");
+        return nullptr;
+      }
+      consume();
+      if (!expect(tok::r_square, "to close the attribute") ||
+          !expect(tok::r_square, "to close the attribute"))
+        return nullptr;
+      expect(tok::semi, "after '[[fallthrough]]'");
+      return Ctx.create<FallthroughStmt>(rangeFrom(Start));
+    }
+    break;
   default:
     break;
   }
@@ -205,6 +225,76 @@ Stmt *Parser::parseWhileStmt() {
   if (!Body)
     return nullptr;
   return Ctx.create<WhileStmt>(Cond, Body, rangeFrom(Start));
+}
+
+// switch-stmt:
+//   'switch' '(' expression ')' '{' section* '}'
+// section:
+//   label+ statement*
+// label:
+//   'case' expression ':' | 'default' ':'
+Stmt *Parser::parseSwitchStmt() {
+  llvm::SMLoc Start = cur().getLocation();
+  consume(); // 'switch'
+
+  if (!expect(tok::l_paren, "after 'switch'"))
+    return nullptr;
+  Expr *Cond = parseExpression();
+  if (!Cond)
+    return nullptr;
+  if (!expect(tok::r_paren, "after the value to switch on"))
+    return nullptr;
+  if (!expect(tok::l_brace, "to open the body of the switch"))
+    return nullptr;
+
+  llvm::SmallVector<SwitchSection, 8> Sections;
+  bool Broken = false;
+  while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
+    llvm::SmallVector<CaseLabel, 4> Labels;
+    while (cur().isOneOf(tok::kw_case, tok::kw_default)) {
+      llvm::SMLoc Loc = cur().getLocation();
+      Expr *Value = nullptr;
+      if (consume().is(tok::kw_case)) {
+        Value = parseExpression();
+        if (!Value) {
+          // Go on at the ':' if there is one close by.
+          Broken = true;
+          while (!cur().isOneOf(tok::colon, tok::semi, tok::r_brace, tok::eof))
+            consume();
+          tryConsume(tok::colon);
+          continue;
+        }
+      }
+      expect(tok::colon, Value ? "after the value of a case"
+                               : "after 'default'");
+      Labels.push_back({Value, Loc});
+    }
+    if (Labels.empty() && !Broken && Sections.empty()) {
+      errorAtCur("a statement in a switch has to come after a 'case' or "
+                 "'default'");
+      Broken = true;
+    }
+
+    llvm::SMLoc BodyStart = cur().getLocation();
+    llvm::SmallVector<Stmt *, 8> Body;
+    while (!cur().isOneOf(tok::kw_case, tok::kw_default, tok::r_brace,
+                          tok::eof)) {
+      if (Stmt *S = parseStatement())
+        Body.push_back(S);
+      else
+        skipToStmtEnd();
+    }
+    if (Labels.empty())
+      continue; // after an error
+    Sections.push_back(
+        {Ctx.copyArray<CaseLabel>(Labels),
+         Ctx.create<CompoundStmt>(Ctx.copyArray<Stmt *>(Body),
+                                  rangeFrom(BodyStart))});
+  }
+  if (!expect(tok::r_brace, "to close the switch"))
+    return nullptr;
+  return Ctx.create<SwitchStmt>(Cond, Ctx.copyArray<SwitchSection>(Sections),
+                                rangeFrom(Start));
 }
 
 // do-stmt:

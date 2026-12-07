@@ -367,6 +367,27 @@ void Dumper::dump(const Stmt *S) {
       dump(Value);
     return;
   }
+  case Stmt::K_Switch: {
+    // Children: the value, then per section its labels and its block.
+    const auto *Sw = cast<SwitchStmt>(S);
+    header("SwitchStmt", S->getLoc()) << '\n';
+    Indent I(*this);
+    dump(Sw->getCond());
+    for (const SwitchSection &Section : Sw->getSections()) {
+      for (const CaseLabel &L : Section.Labels) {
+        header(L.Value ? "Case" : "Default", L.Loc) << '\n';
+        if (L.Value) {
+          Indent Inner(*this);
+          dump(L.Value);
+        }
+      }
+      dump(Section.Body);
+    }
+    return;
+  }
+  case Stmt::K_Fallthrough:
+    header("FallthroughStmt", S->getLoc()) << '\n';
+    return;
   case Stmt::K_Break:
     header("BreakStmt", S->getLoc()) << '\n';
     return;
