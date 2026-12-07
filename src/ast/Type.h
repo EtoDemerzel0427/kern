@@ -11,6 +11,7 @@ class raw_ostream;
 
 namespace kern {
 
+class RecordDecl;
 class Type;
 
 /// A type together with its top-level const qualifier.
@@ -33,6 +34,9 @@ public:
   const Type *operator->() const { return Ty; }
   bool isConst() const { return Const; }
 
+  /// T for "T&", and the type itself for anything else.
+  QualType getNonReferenceType() const;
+
   QualType withConst() const { return QualType(Ty, true); }
   QualType withoutConst() const { return QualType(Ty, false); }
 
@@ -54,7 +58,7 @@ private:
 /// pointers.
 class Type {
 public:
-  enum Kind : uint8_t { K_Builtin, K_Pointer };
+  enum Kind : uint8_t { K_Builtin, K_Pointer, K_Reference, K_Record };
 
   Kind getKind() const { return TheKind; }
 
@@ -70,12 +74,24 @@ public:
   bool isFloating() const;
   bool isArithmetic() const { return isInteger() || isFloating(); }
   bool isPointer() const { return TheKind == K_Pointer; }
+  /// A class or struct. Unlike every other type so far, a value of record
+  /// type does not fit in a register and is always handled through memory.
+  bool isRecord() const { return TheKind == K_Record; }
 
   /// Width in bits of an integer, bool or char type.
   unsigned getIntegerWidth() const;
 
+  /// "T&". Only declarations have reference type: a variable, a parameter,
+  /// a function result. An expression never does. Naming a variable of type
+  /// "T&" is an lvalue of type T, the same as naming a plain T variable.
+  bool isReference() const { return TheKind == K_Reference; }
+
   /// For a pointer type, what it points to.
   QualType getPointee() const;
+  /// For a reference type, what it refers to.
+  QualType getReferent() const;
+  /// For a record type, the class definition.
+  const RecordDecl *getRecordDecl() const;
 
 protected:
   explicit Type(Kind K) : TheKind(K) {}
@@ -102,6 +118,29 @@ public:
 
 private:
   QualType Pointee;
+};
+
+class ReferenceType : public Type {
+public:
+  explicit ReferenceType(QualType Referent)
+      : Type(K_Reference), Referent(Referent) {}
+  QualType getReferent() const { return Referent; }
+  static bool classof(const Type *T) { return T->getKind() == K_Reference; }
+
+private:
+  QualType Referent;
+};
+
+/// The type of a class or struct. There is one per definition, created
+/// together with it.
+class RecordType : public Type {
+public:
+  explicit RecordType(const RecordDecl *D) : Type(K_Record), D(D) {}
+  const RecordDecl *getDecl() const { return D; }
+  static bool classof(const Type *T) { return T->getKind() == K_Record; }
+
+private:
+  const RecordDecl *D;
 };
 
 /// Prints the type the way it is written in source: "const char*".

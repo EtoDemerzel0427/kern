@@ -1,6 +1,7 @@
 #include "ast/Type.h"
 
 #include "ast/ASTContext.h"
+#include "ast/Decl.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -67,9 +68,26 @@ unsigned Type::getIntegerWidth() const {
 
 QualType Type::getPointee() const { return cast<PointerType>(this)->getPointee(); }
 
+QualType Type::getReferent() const {
+  return cast<ReferenceType>(this)->getReferent();
+}
+
+QualType QualType::getNonReferenceType() const {
+  return Ty && Ty->isReference() ? Ty->getReferent() : *this;
+}
+
+const RecordDecl *Type::getRecordDecl() const {
+  return cast<RecordType>(this)->getDecl();
+}
+
 void kern::printType(QualType T, llvm::raw_ostream &OS) {
   if (T.isNull()) {
     OS << "<error>";
+    return;
+  }
+  if (const auto *R = dyn_cast<ReferenceType>(T.getType())) {
+    printType(R->getReferent(), OS);
+    OS << '&';
     return;
   }
   if (const auto *P = dyn_cast<PointerType>(T.getType())) {
@@ -81,6 +99,10 @@ void kern::printType(QualType T, llvm::raw_ostream &OS) {
   }
   if (T.isConst())
     OS << "const ";
+  if (const auto *R = dyn_cast<RecordType>(T.getType())) {
+    OS << R->getDecl()->getName();
+    return;
+  }
   OS << getBuiltinTypeName(cast<BuiltinType>(T.getType())->getBuiltinKind());
 }
 
@@ -103,6 +125,19 @@ ASTContext::ASTContext() {
 
 QualType ASTContext::getBuiltinType(BuiltinTypeKind BK) const {
   return QualType(Builtins[static_cast<unsigned>(BK)]);
+}
+
+QualType ASTContext::getReferenceType(QualType Referent) {
+  uintptr_t Key = reinterpret_cast<uintptr_t>(Referent.getType()) |
+                  (Referent.isConst() ? 1 : 0);
+  const ReferenceType *&Slot = ReferenceTypes[Key];
+  if (!Slot)
+    Slot = new (Allocator.Allocate<ReferenceType>()) ReferenceType(Referent);
+  return QualType(Slot);
+}
+
+QualType ASTContext::createRecordType(const RecordDecl *D) {
+  return QualType(new (Allocator.Allocate<RecordType>()) RecordType(D));
 }
 
 QualType ASTContext::getPointerType(QualType Pointee) {

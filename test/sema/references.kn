@@ -1,0 +1,69 @@
+// Reference binding: what a reference may refer to, and what may be
+// returned by reference.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct P { int32_t x; };
+void take(int32_t& r) { }
+void view(const int64_t& r) { }
+void obj(P& p) { }
+int32_t make() { return 1; }
+
+int32_t& dangling1() { return 1; }
+// CHECK-DAG: references.kn:[[@LINE-1]]:31: error: cannot bind a reference of type 'int32_t&' to a temporary value
+int32_t& dangling2() { int32_t local = 1; return local; }
+// CHECK-DAG: references.kn:[[@LINE-1]]:50: error: cannot return a reference to 'local'
+int32_t& dangling3(int32_t byval) { return (byval); }
+// CHECK-DAG: references.kn:[[@LINE-1]]:44: error: cannot return a reference to 'byval'
+const int32_t& dangling4() { return make(); }
+// CHECK-DAG: references.kn:[[@LINE-1]]:37: error: cannot return a reference to a temporary value
+int32_t& fine(int32_t& r) { return r; }
+int32_t& unconst(const int32_t& r) { return r; }
+// CHECK-DAG: references.kn:[[@LINE-1]]:45: error: cannot bind a reference of type 'int32_t&' to a const object
+
+void g() {
+    int32_t a = 1;
+    const int32_t c = 2;
+    int64_t wide = 3;
+    int32_t& r0;
+    // CHECK-DAG: references.kn:[[@LINE-1]]:14: error: reference 'r0' must be bound to an object where it is declared
+    int32_t& r1 = 1;
+    // CHECK-DAG: references.kn:[[@LINE-1]]:19: error: cannot bind a reference of type 'int32_t&' to a temporary value
+    int32_t& r2 = c;
+    // CHECK-DAG: references.kn:[[@LINE-1]]:19: error: cannot bind a reference of type 'int32_t&' to a const object
+    int32_t& r3 = wide;
+    // CHECK-DAG: references.kn:[[@LINE-1]]:19: error: cannot bind a reference of type 'int32_t&' to an object of type 'int64_t'
+    int32_t& r4 = make();
+    // CHECK-DAG: references.kn:[[@LINE-1]]:19: error: cannot bind a reference of type 'int32_t&' to a temporary value
+    const int32_t& ok1 = 1;
+    const int32_t& ok2 = c;
+    const int64_t& ok3 = a;
+    const int32_t& bad1 = wide;
+    // CHECK-DAG: references.kn:[[@LINE-1]]:27: error: cannot initialize a variable of type 'int32_t' with a value of type 'int64_t'
+    ok1 = 5;
+    // CHECK-DAG: references.kn:[[@LINE-1]]:9: error: cannot assign to a const object
+    take(1);
+    // CHECK-DAG: references.kn:[[@LINE-1]]:10: error: cannot bind a reference of type 'int32_t&' to a temporary value
+    take(c);
+    // CHECK-DAG: references.kn:[[@LINE-1]]:10: error: cannot bind a reference of type 'int32_t&' to a const object
+    take(wide);
+    // CHECK-DAG: references.kn:[[@LINE-1]]:10: error: cannot bind a reference of type 'int32_t&' to an object of type 'int64_t'
+    take(a);
+    view(a);
+    view(1);
+    obj(P{1});
+    // CHECK-DAG: references.kn:[[@LINE-1]]:9: error: cannot bind a reference of type 'P&' to a temporary value
+    auto& d1 = c;
+    d1 = 3;
+    // CHECK-DAG: references.kn:[[@LINE-1]]:8: error: cannot assign to a const object
+    auto& d2 = make();
+    // CHECK-DAG: references.kn:[[@LINE-1]]:16: error: cannot bind a reference of type 'int32_t&' to a temporary value
+    auto& d3 = nullptr;
+    // CHECK-DAG: references.kn:[[@LINE-1]]:16: error: cannot deduce a reference type from an initializer of type 'nullptr_t'
+    int32_t x = static_cast<int32_t&>(a);
+    // CHECK-DAG: references.kn:[[@LINE-1]]:17: error: casts to a reference type are not implemented yet
+    fine(a) = 2;
+    make() = 2;
+    // CHECK-DAG: references.kn:[[@LINE-1]]:12: error: cannot assign to a temporary value
+    constexpr int32_t& cr = a;
+    // CHECK-DAG: references.kn:[[@LINE-1]]:5: error: constexpr references are not implemented yet
+}

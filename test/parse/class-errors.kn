@@ -1,0 +1,52 @@
+// Members and forms that come later each get their own message, and the
+// members that do parse are kept.
+// RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct NoSemi { int32_t x; }
+// CHECK: class-errors.kn:[[@LINE-1]]:29: error: expected ';' after the class definition
+struct Members {
+    Members();
+    // CHECK: class-errors.kn:[[@LINE-1]]:5: error: constructors are not implemented yet
+    ~Members();
+    // CHECK: class-errors.kn:[[@LINE-1]]:5: error: destructors are not implemented yet
+    static int32_t count;
+    // CHECK: class-errors.kn:[[@LINE-1]]:5: error: static members are not implemented yet
+    int32_t a, b;
+    // CHECK: class-errors.kn:[[@LINE-1]]:14: error: a declaration introduces exactly one name
+    int32_t arr[4];
+    // CHECK: class-errors.kn:[[@LINE-1]]:16: error: C arrays are not part of Kern
+    struct Inner { };
+    // CHECK: class-errors.kn:[[@LINE-1]]:5: error: nested types are not implemented yet
+    int32_t ok;
+};
+struct Fwd;
+// CHECK: class-errors.kn:[[@LINE-1]]:11: error: 'Fwd' does not need a forward declaration
+struct Derived : Members { };
+// CHECK: class-errors.kn:[[@LINE-1]]:16: error: inheritance is not implemented yet
+struct { int32_t x; };
+// CHECK: class-errors.kn:[[@LINE-1]]:8: error: expected a name after 'struct'
+
+void f(Members m) {
+    Members n(1);
+    // CHECK: class-errors.kn:[[@LINE-1]]:14: error: 'n(...)' is not a valid initializer
+    Members(1);
+    // CHECK: class-errors.kn:[[@LINE-1]]:12: error: constructors are not implemented yet
+    Members;
+    // CHECK: class-errors.kn:[[@LINE-1]]:12: error: expected a variable name after the type
+    int32_t x = (Members)m;
+    // CHECK: class-errors.kn:[[@LINE-1]]:17: error: C-style casts are not part of Kern
+    Members o{.ok = 1};
+    // CHECK: class-errors.kn:[[@LINE-1]]:15: error: designated initializers are not implemented yet
+    m.;
+    // CHECK: class-errors.kn:[[@LINE-1]]:7: error: expected a member name after '.'
+    int32_t& & rr = x;
+    // CHECK: class-errors.kn:[[@LINE-1]]:14: error: '&' cannot follow '&' in a type
+    int32_t&* pr = nullptr;
+    // CHECK: class-errors.kn:[[@LINE-1]]:13: error: '*' cannot follow '&' in a type
+    m->1;
+    // CHECK: class-errors.kn:[[@LINE-1]]:8: error: expected a member name after '->'
+}
+
+// The members that did parse are still there.
+// CHECK: RecordDecl {{.*}} struct Members
+// CHECK-NEXT: FieldDecl {{.*}} ok 'int32_t' public

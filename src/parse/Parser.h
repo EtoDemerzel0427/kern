@@ -8,6 +8,7 @@
 #include "lex/Token.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
 #include <optional>
 
@@ -73,15 +74,32 @@ private:
 
   /// Decides whether a statement is a declaration or an expression.
   ///
-  /// This is the one place where C++'s grammar needs to know what a name
-  /// means (spec §3.4). For now every type is a keyword, so looking at one or
-  /// two tokens is enough. Once user-defined types exist, this is where the
-  /// table of type names collected by the pre-scan gets consulted.
+  /// This is where C++'s grammar needs to know what a name means
+  /// (spec §3.4): "Point p;" is a declaration and "point * p;" is a
+  /// multiplication, and only knowing that Point is a type tells them apart.
   bool isStartOfDeclaration() const;
 
+  /// Collects the name of every class in the file before parsing starts.
+  /// Declaration order does not matter in Kern, so a type may be used above
+  /// its definition, and the parser has to know it is a type by then.
+  void prescanTypeNames();
+  bool isTypeName(const Token &Tok) const {
+    return Tok.is(tok::identifier) && TypeNames.contains(Tok.getText());
+  }
+  /// Whether Tok can begin a type: a built-in type keyword or a class name.
+  bool isTypeStart(const Token &Tok) const;
+
+  RecordDecl *parseRecordDecl();
+  /// Parses one data member or member function. Index is the position a
+  /// data member would get among the fields.
+  Decl *parseMember(AccessSpecifier Access, unsigned Index,
+                    llvm::StringRef ClassName);
+
   Decl *parseTopLevelDecl();
+  /// IsMember allows the 'const' qualifier after the parameter list.
   FunctionDecl *parseFunctionAfterName(llvm::SMLoc Start, TypeRepr *ReturnType,
-                                       Token Name, bool IsExternC);
+                                       Token Name, bool IsExternC,
+                                       bool IsMember);
   ParamDecl *parseParam();
   /// Parses a whole variable declaration including the ';'.
   VarDecl *parseVarDecl(bool InForInit = false);
@@ -111,10 +129,15 @@ private:
   Expr *parsePostfix(Expr *Base);
   Expr *parsePrimary();
   Expr *parseNamedCast(CastKind Kind);
+  /// Parses "a, b, ...}" after the opening brace of an initializer list.
+  bool parseInitListArgs(llvm::SmallVectorImpl<Expr *> &Args);
+  /// Parses "{a, b, ...}" after a type, giving T{a, b, ...}.
+  Expr *parseInitList(TypeRepr *Type, llvm::SMLoc Start);
   /// Parses "arg, arg, ...)" after the opening parenthesis of a call.
   bool parseCallArgs(llvm::SmallVectorImpl<Expr *> &Args);
 
   llvm::ArrayRef<Token> Tokens;
+  llvm::StringSet<> TypeNames;
   size_t Index = 0;
   /// End of the most recently consumed token.
   llvm::SMLoc PrevEnd;

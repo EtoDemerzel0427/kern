@@ -80,8 +80,13 @@ void Dumper::dump(const Decl *D) {
   switch (D->getKind()) {
   case Decl::K_Function: {
     const auto *F = cast<FunctionDecl>(D);
-    header("FunctionDecl", F->getLoc()) << ' ' << F->getName();
+    header("FunctionDecl", F->getLoc()) << ' ';
+    if (!F->getQualifier().empty())
+      OS << F->getQualifier() << "::";
+    OS << F->getName();
     type(F->getReturnTypeRepr());
+    if (F->isConst())
+      OS << " const";
     if (F->isExternC())
       OS << " extern_c";
     if (F->isVariadic())
@@ -92,6 +97,39 @@ void Dumper::dump(const Decl *D) {
       dump(P);
     if (F->getBody())
       dump(F->getBody());
+    return;
+  }
+  case Decl::K_Record: {
+    const auto *R = cast<RecordDecl>(D);
+    header("RecordDecl", R->getLoc())
+        << ' ' << (R->isClass() ? "class " : "struct ") << R->getName() << '\n';
+    Indent I(*this);
+    for (const FieldDecl *F : R->getFields())
+      dump(F);
+    for (const FunctionDecl *M : R->getMethods())
+      dump(M);
+    return;
+  }
+  case Decl::K_Field: {
+    const auto *F = cast<FieldDecl>(D);
+    header("FieldDecl", F->getLoc()) << ' ' << F->getName();
+    type(F->getTypeRepr());
+    switch (F->getAccess()) {
+    case AccessSpecifier::Public:
+      OS << " public";
+      break;
+    case AccessSpecifier::Protected:
+      OS << " protected";
+      break;
+    case AccessSpecifier::Private:
+      OS << " private";
+      break;
+    }
+    OS << '\n';
+    if (F->getDefaultInit()) {
+      Indent I(*this);
+      dump(F->getDefaultInit());
+    }
     return;
   }
   case Decl::K_Param: {
@@ -306,6 +344,30 @@ void Dumper::dump(const Expr *E) {
     dump(C->getOperand());
     return;
   }
+  case Expr::K_Member: {
+    const auto *M = cast<MemberExpr>(E);
+    header("MemberExpr", E->getLoc())
+        << ' ' << (M->isArrow() ? "->" : ".") << M->getName();
+    exprType(E) << '\n';
+    Indent I(*this);
+    dump(M->getBase());
+    return;
+  }
+  case Expr::K_InitList: {
+    const auto *L = cast<InitListExpr>(E);
+    header("InitListExpr", E->getLoc());
+    if (L->getTypeRepr())
+      type(L->getTypeRepr());
+    exprType(E) << '\n';
+    Indent I(*this);
+    for (const Expr *Arg : L->getArgs())
+      dump(Arg);
+    return;
+  }
+  case Expr::K_This:
+    header("ThisExpr", E->getLoc());
+    exprType(E) << '\n';
+    return;
   case Expr::K_ImplicitCast: {
     header("ImplicitCastExpr", E->getLoc());
     exprType(E) << '\n';

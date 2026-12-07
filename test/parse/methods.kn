@@ -1,0 +1,51 @@
+// Member functions, definitions outside the class, references and this.
+// RUN: %kernc --dump-ast %s | FileCheck %s --strict-whitespace --match-full-lines
+
+struct Vec {
+    int32_t x;
+    int32_t dot(const Vec& o) const { return x * o.x; }
+    void scale(int32_t k);
+private:
+    Vec* self() { return this; }
+};
+
+void Vec::scale(int32_t k) { this->x *= k; }
+
+int32_t& pick(int32_t& a) {
+    auto& r = a;
+    return r;
+}
+
+// CHECK:TranslationUnit
+// CHECK-NEXT:  RecordDecl <4:1> struct Vec
+// CHECK-NEXT:    FieldDecl <5:5> x 'int32_t' public
+// CHECK-NEXT:    FunctionDecl <6:5> dot 'int32_t' const
+// CHECK-NEXT:      ParamDecl <6:17> o 'const Vec&'
+// CHECK-NEXT:      CompoundStmt <6:37>
+// CHECK-NEXT:        ReturnStmt <6:39>
+// CHECK-NEXT:          BinaryExpr <6:46> '*'
+// CHECK-NEXT:            DeclRefExpr <6:46> x
+// CHECK-NEXT:            MemberExpr <6:50> .x
+// CHECK-NEXT:              DeclRefExpr <6:50> o
+// CHECK-NEXT:    FunctionDecl <7:5> scale 'void'
+// CHECK-NEXT:      ParamDecl <7:16> k 'int32_t'
+// CHECK-NEXT:    FunctionDecl <9:5> self 'Vec*'
+// CHECK-NEXT:      CompoundStmt <9:17>
+// CHECK-NEXT:        ReturnStmt <9:19>
+// CHECK-NEXT:          ThisExpr <9:26>
+// CHECK-NEXT:  FunctionDecl <12:1> Vec::scale 'void'
+// CHECK-NEXT:    ParamDecl <12:17> k 'int32_t'
+// CHECK-NEXT:    CompoundStmt <12:28>
+// CHECK-NEXT:      ExprStmt <12:30>
+// CHECK-NEXT:        BinaryExpr <12:30> '*='
+// CHECK-NEXT:          MemberExpr <12:30> ->x
+// CHECK-NEXT:            ThisExpr <12:30>
+// CHECK-NEXT:          DeclRefExpr <12:41> k
+// CHECK-NEXT:  FunctionDecl <14:1> pick 'int32_t&'
+// CHECK-NEXT:    ParamDecl <14:15> a 'int32_t&'
+// CHECK-NEXT:    CompoundStmt <14:27>
+// CHECK-NEXT:      DeclStmt <15:5>
+// CHECK-NEXT:        VarDecl <15:5> r 'auto&' init=copy
+// CHECK-NEXT:          DeclRefExpr <15:15> a
+// CHECK-NEXT:      ReturnStmt <16:5>
+// CHECK-NEXT:        DeclRefExpr <16:12> r

@@ -11,12 +11,13 @@ namespace kern {
 
 class CompoundStmt;
 class Expr;
+class RecordDecl;
 class TypeRepr;
 
 /// Base class of everything that introduces a name.
 class Decl {
 public:
-  enum Kind : uint8_t { K_Function, K_Param, K_Var };
+  enum Kind : uint8_t { K_Function, K_Param, K_Var, K_Record, K_Field };
 
   Kind getKind() const { return TheKind; }
   llvm::SMRange getRange() const { return Range; }
@@ -36,6 +37,8 @@ private:
   llvm::StringRef Name;
   llvm::SMLoc NameLoc;
 };
+
+enum class AccessSpecifier : uint8_t { Public, Protected, Private };
 
 class ParamDecl : public Decl {
 public:
@@ -78,7 +81,15 @@ public:
   InitStyle getInitStyle() const { return Style; }
   /// One expression for Copy, any number for Direct, none for None.
   llvm::ArrayRef<Expr *> getInitArgs() const { return InitArgs; }
+  llvm::MutableArrayRef<Expr *> getMutableInitArgs() { return InitArgs; }
   void setInitArg(unsigned I, Expr *E) { InitArgs[I] = E; }
+  /// Replaces the initializer as a whole. Semantic analysis uses this to
+  /// rewrite "T x{a, b};" for a class type into "T x = T{a, b};", so that
+  /// later stages see a single way of initializing an object from a list.
+  void setInit(InitStyle S, llvm::MutableArrayRef<Expr *> Args) {
+    Style = S;
+    InitArgs = Args;
+  }
   bool isConstexpr() const { return IsConstexpr; }
   static bool classof(const Decl *D) { return D->getKind() == K_Var; }
 
@@ -109,6 +120,31 @@ public:
   bool isExternC() const { return IsExternC; }
   /// Whether the parameter list ends in "...".
   bool isVariadic() const { return IsVariadic; }
+
+  //===--- Member functions -----------------------------------------------===//
+
+  /// The class this function is a member of, or null for a free function.
+  /// The parser sets it for a function written inside a class; semantic
+  /// analysis sets it for "T C::f() { }" once it has found C.
+  const RecordDecl *getParent() const { return Parent; }
+  void setParent(const RecordDecl *R) { Parent = R; }
+  bool isMethod() const { return Parent != nullptr; }
+  /// Meaningful for member functions only.
+  AccessSpecifier getAccess() const { return Access; }
+  void setAccess(AccessSpecifier A) { Access = A; }
+  /// Whether the function was declared "... f() const": 'this' points to a
+  /// const object and the function may be called on one.
+  bool isConst() const { return IsConst; }
+  void setConst(bool C) { IsConst = C; }
+  /// For "T C::f() { }" written outside the class: the name C. Empty
+  /// otherwise.
+  llvm::StringRef getQualifier() const { return Qualifier; }
+  llvm::SMLoc getQualifierLoc() const { return QualifierLoc; }
+  void setQualifier(llvm::StringRef Q, llvm::SMLoc Loc) {
+    Qualifier = Q;
+    QualifierLoc = Loc;
+  }
+
   static bool classof(const Decl *D) { return D->getKind() == K_Function; }
 
 private:
@@ -116,8 +152,89 @@ private:
   QualType ReturnTy;
   llvm::ArrayRef<ParamDecl *> Params;
   CompoundStmt *Body;
+  const RecordDecl *Parent = nullptr;
+  llvm::StringRef Qualifier;
+  llvm::SMLoc QualifierLoc;
   bool IsExternC;
   bool IsVariadic;
+  bool IsConst = false;
+  AccessSpecifier Access = AccessSpecifier::Public;
+};
+
+
+/// A non-static data member.
+class FieldDecl : public Decl {
+public:
+  FieldDecl(TypeRepr *Type, llvm::StringRef Name, llvm::SMLoc NameLoc,
+            AccessSpecifier Access, Expr *DefaultInit, unsigned Index,
+            llvm::SMRange Range)
+      : Decl(K_Field, Name, NameLoc, Range), Type(Type),
+        DefaultInit(DefaultInit), Index(Index), Access(Access) {}
+
+  TypeRepr *getTypeRepr() const { return Type; }
+  /// The resolved type. Set by semantic analysis.
+  QualType getType() const { return Ty; }
+  void setType(QualType T) { Ty = T; }
+  AccessSpecifier getAccess() const { return Access; }
+  /// The "= value" written after the member, or null. It is used whenever
+  /// an object is created without a value for this member.
+  Expr *getDefaultInit() const { return DefaultInit; }
+  void setDefaultInit(Expr *E) { DefaultInit = E; }
+  /// Position among the fields of the class, in declaration order. This is
+  /// also the field's position in the object's layout.
+  unsigned getIndex() const { return Index; }
+  static bool classof(const Decl *D) { return D->getKind() == K_Field; }
+
+private:
+  TypeRepr *Type;
+  QualType Ty;
+  Expr *DefaultInit;
+  unsigned Index;
+  AccessSpecifier Access;
+};
+
+/// A class or struct definition.
+class RecordDecl : public Decl {
+public:
+  RecordDecl(llvm::StringRef Name, llvm::SMLoc NameLoc, bool IsClass,
+             llvm::ArrayRef<FieldDecl *> Fields,
+             llvm::ArrayRef<FunctionDecl *> Methods, llvm::SMRange Range)
+      : Decl(K_Record, Name, NameLoc, Range), Fields(Fields), Methods(Methods),
+        IsClass(IsClass) {}
+
+  /// Whether it was introduced with 'class' rather than 'struct'. The only
+  /// difference is the default access, as in C++.
+  bool isClass() const { return IsClass; }
+  llvm::ArrayRef<FieldDecl *> getFields() const { return Fields; }
+  const FieldDecl *findField(llvm::StringRef Name) const {
+    for (const FieldDecl *F : Fields)
+      if (F->getName() == Name)
+        return F;
+    return nullptr;
+  }
+  /// The member functions declared inside the class, in order.
+  llvm::ArrayRef<FunctionDecl *> getMethods() const { return Methods; }
+  FunctionDecl *findMethod(llvm::StringRef Name) const {
+    for (FunctionDecl *M : Methods)
+      if (M->getName() == Name)
+        return M;
+    return nullptr;
+  }
+
+  /// The type this definition introduces. Set by semantic analysis.
+  QualType getType() const { return Ty; }
+  void setType(QualType T) { Ty = T; }
+  /// False if a field could not be resolved; such a class is not laid out.
+  bool isValid() const { return Valid; }
+  void setInvalid() { Valid = false; }
+  static bool classof(const Decl *D) { return D->getKind() == K_Record; }
+
+private:
+  llvm::ArrayRef<FieldDecl *> Fields;
+  llvm::ArrayRef<FunctionDecl *> Methods;
+  QualType Ty;
+  bool IsClass;
+  bool Valid = true;
 };
 
 /// The root of the tree: everything declared in one source file.

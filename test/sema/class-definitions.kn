@@ -1,0 +1,41 @@
+// Errors in class definitions. Sema checks a file in layers (all member
+// types, then cycles, then default values), so the diagnostics do not come
+// in source order and are matched in any order.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Point { int32_t x; int32_t y = 0; };
+
+struct Node { int32_t value; Node next; };
+// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:35: error: member 'next' makes 'Node' contain itself, so it would have infinite size
+struct A { B b; };
+// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:14: error: member 'b' makes 'B' contain itself, so it would have infinite size
+struct B { A a; };
+// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:14: error: member 'a' makes 'A' contain itself, so it would have infinite size
+struct List { int32_t value; List* next; };
+
+struct Dup { int32_t x; double x; };
+// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:32: error: duplicate member 'x'
+struct Void { void v; };
+// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:15: error: a member cannot have type 'void'
+struct Defaults {
+    int32_t a = 1.5;
+    // CHECK-DAG: class-definitions.kn:[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'double'
+    uint8_t b = 300;
+    // CHECK-DAG: class-definitions.kn:[[@LINE-1]]:17: error: literal 300 does not fit in 'uint8_t'
+    Point p = 1;
+    // CHECK-DAG: class-definitions.kn:[[@LINE-1]]:15: error: cannot initialize a variable of type 'Point' with a value of type 'int32_t'
+    Point q{1, 2, 3};
+    // CHECK-DAG: class-definitions.kn:[[@LINE-1]]:19: error: too many values for 'Point', which has 2 members
+    int32_t c = missing;
+    // CHECK-DAG: class-definitions.kn:[[@LINE-1]]:17: error: use of undeclared name 'missing'
+    Point ok{1};
+    int64_t wide = 1;
+};
+
+extern "C" void take(Point p);
+// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:1: error: passing or returning a class by value in an extern "C" function is not implemented yet
+extern "C" Point give();
+// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:1: error: passing or returning a class by value in an extern "C" function is not implemented yet
+extern "C" void fine(Point* p);
+Point origin{0, 0};
+// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:1: error: namespace-scope variables are not implemented yet

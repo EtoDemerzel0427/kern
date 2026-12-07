@@ -5,6 +5,7 @@
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
 #include "ast/Type.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/Twine.h"
 #include <vector>
@@ -48,7 +49,15 @@ private:
 
   /// Adds D to the innermost scope, or reports a redefinition.
   void declare(Decl *D);
+  /// Finds what a plain name refers to. Inside a member function the
+  /// search goes: local scopes, then the members of the class, then
+  /// namespace scope. So a local variable hides a member, and a member
+  /// hides a global, as in C++.
   Decl *lookup(llvm::StringRef Name) const;
+  /// The class whose member function is being checked, or null.
+  const RecordDecl *currentClass() const {
+    return CurFunction ? CurFunction->getParent() : nullptr;
+  }
 
   //===--- Declarations and statements (Sema.cpp) -------------------------===//
 
@@ -57,10 +66,31 @@ private:
   /// back as the Auto builtin for the caller to replace.
   QualType resolveType(const TypeRepr *T, bool AllowAuto = false);
 
-  /// First pass: resolves the signature and enters the function into
-  /// namespace scope, so that bodies can call functions declared later in
-  /// the file (spec §2: declaration order does not matter).
+  /// Resolves the member types of a class and checks them.
+  void checkRecordFields(RecordDecl *R);
+  /// Reports a class that contains itself by value, directly or through
+  /// other classes: such an object would be infinitely large.
+  void checkRecordCycles(RecordDecl *R);
+  void checkDefaultMemberInits(RecordDecl *R);
+  /// The first member that has no value when an object is created without
+  /// an initializer ("T x;"), or null if every member has one.
+  const FieldDecl *findUninitializedField(const RecordDecl *R) const;
+  /// The first const member, looking into members of class type too. A
+  /// class with one cannot be assigned to.
+  const FieldDecl *findConstField(const RecordDecl *R) const;
+
+  /// Resolves the return and parameter types of F. On failure the return
+  /// type stays null, which marks the function as unusable.
+  bool resolveSignature(FunctionDecl *F);
+  static bool haveSameSignature(const FunctionDecl *A, const FunctionDecl *B);
+  /// Resolves the signature and enters the function into namespace scope,
+  /// so that bodies can call functions declared later in the file
+  /// (spec §2: declaration order does not matter).
   void declareFunction(FunctionDecl *F);
+  /// The same for a function declared inside class R.
+  void declareMethod(RecordDecl *R, FunctionDecl *M);
+  /// "T C::f() { }": matches the definition to the declaration inside C.
+  void checkOutOfClassDefinition(FunctionDecl *F);
   /// Second pass.
   void checkFunctionBody(FunctionDecl *F);
   void checkLocalVar(VarDecl *V);
@@ -92,6 +122,18 @@ private:
   QualType checkCall(CallExpr *E);
   QualType checkSubscript(SubscriptExpr *E);
   QualType checkCast(CastExpr *E);
+  QualType checkMember(MemberExpr *E);
+  QualType checkThis(ThisExpr *E);
+  /// Checks the left side of "o.m" or "p->m". Returns the class of the
+  /// object and says whether the object is const and whether it is an
+  /// lvalue; returns null after reporting an error.
+  const RecordDecl *checkMemberObject(MemberExpr *E, QualType &Object,
+                                      bool &ObjectIsLValue);
+  /// Reports an error if the code being checked may not use a member with
+  /// the given access.
+  bool checkMemberAccess(const RecordDecl *R, const Decl *Member,
+                         AccessSpecifier Access, llvm::SMLoc UseLoc);
+  QualType checkInitList(InitListExpr *E);
 
   /// Checks two sibling operands. An integer literal takes its type from the
   /// operand next to it, so the non-literal side is checked first.
@@ -111,6 +153,9 @@ private:
   /// Converts E to type To: returns E itself, E wrapped in an
   /// ImplicitCastExpr, or null after reporting an error.
   Expr *convertTo(Expr *E, QualType To, ConversionSite Site);
+  /// The part of convertTo for a destination of type "T&": decides whether
+  /// the reference can refer to E directly or needs a temporary.
+  Expr *bindReference(Expr *E, QualType RefTy, ConversionSite Site);
   Expr *implicitCast(Expr *E, QualType To);
 
   /// Reports an error unless E is an lvalue that may be written to.
@@ -132,6 +177,8 @@ private:
   DiagnosticEngine &Diags;
   /// The function whose body is being checked.
   FunctionDecl *CurFunction = nullptr;
+  /// In-class declarations that already have an out-of-class definition.
+  llvm::DenseSet<const FunctionDecl *> DefinedOutOfClass;
   /// How many loops enclose the current statement.
   unsigned LoopDepth = 0;
 };

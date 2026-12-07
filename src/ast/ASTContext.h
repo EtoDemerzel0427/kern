@@ -59,6 +59,10 @@ public:
 
   QualType getBuiltinType(BuiltinTypeKind BK) const;
   QualType getPointerType(QualType Pointee);
+  QualType getReferenceType(QualType Referent);
+  /// Called once per class definition; the result is stored in the
+  /// RecordDecl, which is what keeps record types unique.
+  QualType createRecordType(const RecordDecl *D);
 
   QualType getVoidType() const { return getBuiltinType(BuiltinTypeKind::Void); }
   QualType getBoolType() const { return getBuiltinType(BuiltinTypeKind::Bool); }
@@ -75,6 +79,7 @@ private:
   llvm::BumpPtrAllocator Allocator;
   const BuiltinType *Builtins[NumBuiltinTypes];
   llvm::DenseMap<uintptr_t, const PointerType *> PointerTypes;
+  llvm::DenseMap<uintptr_t, const ReferenceType *> ReferenceTypes;
 };
 
 } // namespace kern

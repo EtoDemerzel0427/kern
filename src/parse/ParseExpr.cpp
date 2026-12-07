@@ -259,9 +259,18 @@ Expr *Parser::parsePostfix(Expr *Base) {
       break;
     }
     case tok::period:
-    case tok::arrow:
-      errorAtCur("member access is not implemented yet");
-      return nullptr;
+    case tok::arrow: {
+      bool IsArrow = consume().is(tok::arrow);
+      if (cur().isNot(tok::identifier)) {
+        errorAtCur(llvm::Twine("expected a member name after '") +
+                   (IsArrow ? "->" : ".") + "'");
+        return nullptr;
+      }
+      Token Name = consume();
+      Base = Ctx.create<MemberExpr>(Base, IsArrow, Name.getText(),
+                                    Name.getLocation(), rangeFrom(Start));
+      break;
+    }
     default:
       return Base;
     }
@@ -278,6 +287,55 @@ bool Parser::parseCallArgs(llvm::SmallVectorImpl<Expr *> &Args) {
     Args.push_back(Arg);
   } while (tryConsume(tok::comma));
   return expect(tok::r_paren, "to close the argument list");
+}
+
+bool Parser::parseInitListArgs(llvm::SmallVectorImpl<Expr *> &Args) {
+  // After an error inside the list, move past the list's own '}'. Left in
+  // place, statement-level recovery would take it for the end of the
+  // enclosing block and misread everything after it.
+  auto Fail = [this] {
+    unsigned Depth = 0;
+    while (cur().isNot(tok::eof) && cur().isNot(tok::semi)) {
+      if (cur().is(tok::l_brace)) {
+        ++Depth;
+      } else if (cur().is(tok::r_brace)) {
+        if (Depth == 0) {
+          consume();
+          break;
+        }
+        --Depth;
+      }
+      consume();
+    }
+    return false;
+  };
+
+  if (cur().isNot(tok::r_brace)) {
+    do {
+      if (cur().is(tok::period)) {
+        errorAtCur("designated initializers are not implemented yet; list "
+                   "the values in member order");
+        return Fail();
+      }
+      Expr *Arg = parseExpression();
+      if (!Arg)
+        return Fail();
+      Args.push_back(Arg);
+    } while (tryConsume(tok::comma));
+  }
+  if (!expect(tok::r_brace, "to close the initializer list"))
+    return Fail();
+  return true;
+}
+
+// T{a, b, ...}. The current token is the '{'.
+Expr *Parser::parseInitList(TypeRepr *Type, llvm::SMLoc Start) {
+  consume(); // '{'
+  llvm::SmallVector<Expr *, 8> Args;
+  if (!parseInitListArgs(Args))
+    return nullptr;
+  return Ctx.create<InitListExpr>(Type, Ctx.copyArray<Expr *>(Args),
+                                  rangeFrom(Start));
 }
 
 // static_cast<T>(x), reinterpret_cast<T>(x), const_cast<T>(x)
@@ -334,6 +392,21 @@ Expr *Parser::parsePrimary() {
     consume();
     return Ctx.create<NullptrLiteral>(rangeFrom(Start));
   case tok::identifier: {
+    if (isTypeName(cur())) {
+      // A class name in an expression starts a value of that class.
+      llvm::StringRef TypeName = consume().getText();
+      TypeRepr *Type = Ctx.create<NamedTypeRepr>(TypeName, /*IsConst=*/false,
+                                                 rangeFrom(Start));
+      if (cur().is(tok::l_brace))
+        return parseInitList(Type, Start);
+      if (cur().is(tok::l_paren))
+        errorAtCur("constructors are not implemented yet; write '" + TypeName +
+                   "{...}'");
+      else
+        error(Start, "'" + TypeName + "' is a type, not a value; to create "
+                                      "one write '" + TypeName + "{...}'");
+      return nullptr;
+    }
     llvm::StringRef Name = consume().getText();
     return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start));
   }
@@ -344,14 +417,15 @@ Expr *Parser::parsePrimary() {
   case tok::kw_const_cast:
     return parseNamedCast(CastKind::Const);
   case tok::kw_this:
-    errorAtCur("'this' is not implemented yet");
-    return nullptr;
+    consume();
+    return Ctx.create<ThisExpr>(rangeFrom(Start));
   case tok::l_paren: {
     // "(int32_t)x" is a C-style cast, which Kern does not have (spec §4.3).
     // "(int32_t(x))" is fine: parentheses around a functional cast.
     bool IsCStyleCast =
         peek().is(tok::kw_const) ||
-        (getCastableBuiltin(peek().getKind()) && peek(2).isNot(tok::l_paren));
+        ((getCastableBuiltin(peek().getKind()) || isTypeName(peek())) &&
+         peek(2).isNot(tok::l_paren) && peek(2).isNot(tok::l_brace));
     if (IsCStyleCast) {
       errorAtCur("C-style casts are not part of Kern; write "
                  "'static_cast<T>(x)' or 'T(x)'");
@@ -385,6 +459,8 @@ Expr *Parser::parsePrimary() {
     llvm::StringRef TypeName = consume().getText();
     TypeRepr *Type =
         Ctx.create<BuiltinTypeRepr>(*BK, /*IsConst=*/false, rangeFrom(Start));
+    if (cur().is(tok::l_brace)) // int32_t{}, double{x}
+      return parseInitList(Type, Start);
     if (!expect(tok::l_paren, "after '" + TypeName +
                                   "'; a type in an expression must be a cast "
                                   "such as '" + TypeName + "(x)'"))

@@ -119,6 +119,8 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
   QualType From = E->getType();
   if (!From || !To)
     return nullptr; // an error was already reported
+  if (To->isReference())
+    return bindReference(E, To, Site);
   if (isImplicitlyConvertible(From, To))
     return implicitCast(E, To);
 
@@ -150,13 +152,57 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
   return nullptr;
 }
 
+Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
+  QualType Referent = RefTy->getReferent();
+  QualType From = E->getType();
+  bool SameType = From.getType() == Referent.getType();
+
+  // The normal case: the reference becomes another name for the object E
+  // names. The reference may promise more constness than the object has,
+  // never less.
+  if (E->isLValue() && SameType && (Referent.isConst() || !From.isConst()))
+    return E;
+
+  // "const T&" also accepts a value that is not an object yet: a temporary,
+  // or something that first has to be converted to T. The value is put in
+  // a temporary object and the reference refers to that. The result of
+  // this function is then an rvalue, which is how code generation knows.
+  if (Referent.isConst()) {
+    if (isImplicitlyConvertible(From, Referent))
+      return implicitCast(E, Referent);
+    // Fall back to the message for an ordinary conversion to T.
+    return convertTo(E, Referent.withoutConst(), Site);
+  }
+
+  std::string Ref = "'" + toString(RefTy) + "'";
+  if (!E->isLValue())
+    error(E->getLoc(),
+          "cannot bind a reference of type " + Ref +
+              " to a temporary value; it needs an object to refer to. Use '" +
+              toString(Ctx.getReferenceType(Referent.withConst())) +
+              "' to accept temporaries",
+          E->getRange());
+  else if (SameType)
+    error(E->getLoc(),
+          "cannot bind a reference of type " + Ref +
+              " to a const object; that would allow modifying it",
+          E->getRange());
+  else
+    error(E->getLoc(),
+          "cannot bind a reference of type " + Ref +
+              " to an object of type '" + toString(From.withoutConst()) +
+              "'; the types must be the same",
+          E->getRange());
+  return nullptr;
+}
+
 bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
                                    const char *Action) {
   if (!E->isLValue()) {
     error(OpLoc,
           llvm::Twine("cannot ") + Action +
-              " a temporary value; the operand must be a variable, '*p' or "
-              "'p[i]'",
+              " a temporary value; the operand must name an object: a "
+              "variable, '*p', 'p[i]' or a member of one",
           E->getRange());
     return false;
   }
@@ -173,6 +219,9 @@ bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
 //===----------------------------------------------------------------------===//
 
 QualType Sema::checkExpr(Expr *E, QualType Hint) {
+  // A destination of type "T&" asks for a T.
+  Hint = Hint.getNonReferenceType();
+
   switch (E->getKind()) {
   case Expr::K_IntegerLiteral:
     return checkIntegerLiteral(cast<IntegerLiteral>(E), Hint,
@@ -250,6 +299,12 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
     return checkSubscript(cast<SubscriptExpr>(E));
   case Expr::K_Cast:
     return checkCast(cast<CastExpr>(E));
+  case Expr::K_Member:
+    return checkMember(cast<MemberExpr>(E));
+  case Expr::K_InitList:
+    return checkInitList(cast<InitListExpr>(E));
+  case Expr::K_This:
+    return checkThis(cast<ThisExpr>(E));
   case Expr::K_ImplicitCast:
     llvm_unreachable("implicit casts are only created by Sema");
   }
@@ -270,6 +325,13 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
     Ty = V->getType();
   } else if (const auto *P = dyn_cast<ParamDecl>(D)) {
     Ty = P->getType();
+  } else if (const auto *F = dyn_cast<FieldDecl>(D)) {
+    // A member named on its own inside a member function means
+    // "this->member". In a const member function *this is const, and so
+    // are its members.
+    Ty = F->getType();
+    if (Ty && CurFunction->isConst())
+      Ty = Ty.withConst();
   } else {
     // checkCall handles a function name in callee position itself.
     error(E->getLoc(),
@@ -281,8 +343,23 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
   }
   if (!Ty)
     return {}; // the declaration itself was ill-formed
+  // Naming a "T&" variable gives the T it refers to.
+  Ty = Ty.getNonReferenceType();
   E->setType(Ty, /*IsLValue=*/true);
   return Ty;
+}
+
+QualType Sema::checkThis(ThisExpr *E) {
+  const RecordDecl *R = currentClass();
+  if (!R) {
+    error(E->getLoc(), "'this' can only be used inside a member function");
+    return {};
+  }
+  QualType Object = R->getType();
+  if (CurFunction->isConst())
+    Object = Object.withConst();
+  E->setType(Ctx.getPointerType(Object));
+  return E->getType();
 }
 
 QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
@@ -537,6 +614,14 @@ QualType Sema::checkAssignment(BinaryExpr *E) {
     return {};
   if (!requireModifiableLValue(E->getLHS(), E->getOpLoc(), "assign to"))
     return {};
+  // Assigning a class object assigns every member, const ones included.
+  if (L->isRecord())
+    if (const FieldDecl *F = findConstField(L->getRecordDecl())) {
+      error(E->getOpLoc(), "cannot assign to an object of type '" +
+                               toString(L) + "' because its member '" +
+                               F->getName() + "' is const");
+      return {};
+    }
 
   if (E->getOp() == BinaryOp::Assign) {
     Expr *RHS = convertTo(E->getRHS(), L, ConversionSite::Assignment);
@@ -615,9 +700,11 @@ QualType Sema::checkConditional(ConditionalExpr *E, QualType Hint) {
 }
 
 QualType Sema::checkCall(CallExpr *E) {
-  auto *Callee = dyn_cast<DeclRefExpr>(ignoreParens(E->getCallee()));
+  // The callee is a name, "f(x)", or a member access, "o.f(x)" / "p->f(x)".
+  Expr *CalleeExpr = ignoreParens(E->getCallee());
   FunctionDecl *F = nullptr;
-  if (Callee) {
+
+  if (auto *Callee = dyn_cast<DeclRefExpr>(CalleeExpr)) {
     Decl *D = lookup(Callee->getName());
     if (!D) {
       error(Callee->getLoc(),
@@ -628,6 +715,48 @@ QualType Sema::checkCall(CallExpr *E) {
             Callee->getRange());
     } else {
       Callee->setDecl(F);
+      // A member function called by its bare name is called on *this,
+      // which a const member function only has as a const object.
+      if (F->isMethod() && CurFunction->isConst() && !F->isConst()) {
+        error(Callee->getLoc(),
+              "cannot call '" + F->getName() + "' from the const member "
+              "function '" + CurFunction->getName() + "' because '" +
+              F->getName() + "' is not const",
+              Callee->getRange());
+        note(F->getNameLoc(), "'" + F->getName() + "' is declared here");
+        F = nullptr;
+      }
+    }
+  } else if (auto *Callee = dyn_cast<MemberExpr>(CalleeExpr)) {
+    QualType Object;
+    bool ObjectIsLValue;
+    if (const RecordDecl *R =
+            checkMemberObject(Callee, Object, ObjectIsLValue)) {
+      FunctionDecl *Method = R->findMethod(Callee->getName());
+      if (!Method) {
+        if (R->findField(Callee->getName()))
+          error(Callee->getNameLoc(), "'" + Callee->getName() +
+                                          "' is a data member, not a function");
+        else
+          error(Callee->getNameLoc(),
+                "'" + R->getName() + "' has no member function '" +
+                    Callee->getName() + "'");
+        note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      } else if (checkMemberAccess(R, Method, Method->getAccess(),
+                                   Callee->getNameLoc())) {
+        Callee->setMember(Method);
+        if (Object.isConst() && !Method->isConst()) {
+          error(Callee->getNameLoc(),
+                "cannot call '" + Method->getName() +
+                    "' on a const object because it is not a const member "
+                    "function",
+                Callee->getBase()->getRange());
+          note(Method->getNameLoc(),
+               "'" + Method->getName() + "' is declared here");
+        } else {
+          F = Method;
+        }
+      }
     }
   } else {
     error(E->getCallee()->getLoc(),
@@ -675,6 +804,10 @@ QualType Sema::checkCall(CallExpr *E) {
       if (Ty->isVoid()) {
         error(Arg->getLoc(), "a 'void' value cannot be passed as an argument",
               Arg->getRange());
+      } else if (Ty->isRecord()) {
+        error(Arg->getLoc(),
+              "a class object cannot be passed to a C variadic function",
+              Arg->getRange());
       } else if (Ty->isBuiltin(BuiltinTypeKind::Float)) {
         Converted = implicitCast(Arg, Ctx.getDoubleType());
       } else if (Ty->isBool() || Ty->isChar() ||
@@ -693,7 +826,13 @@ QualType Sema::checkCall(CallExpr *E) {
   if (!Valid)
     return {};
 
-  E->setType(F->getReturnType().withoutConst());
+  E->setCalleeDecl(F);
+  // A call to a function returning "T&" names the object referred to.
+  QualType Ret = F->getReturnType();
+  if (Ret->isReference())
+    E->setType(Ret->getReferent(), /*IsLValue=*/true);
+  else
+    E->setType(Ret.withoutConst());
   return E->getType();
 }
 
@@ -722,6 +861,10 @@ QualType Sema::checkSubscript(SubscriptExpr *E) {
 
 QualType Sema::checkCast(CastExpr *E) {
   QualType To = resolveType(E->getTypeRepr()).withoutConst();
+  if (To && To->isReference()) {
+    error(E->getLoc(), "casts to a reference type are not implemented yet");
+    To = {};
+  }
   // A literal operand takes the target type directly, so uint8_t(300) is
   // reported as a literal that does not fit.
   QualType From = checkExpr(E->getOperand(), To).withoutConst();
@@ -772,4 +915,169 @@ QualType Sema::checkCast(CastExpr *E) {
 
   E->setType(To);
   return To;
+}
+
+const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
+                                          bool &ObjectIsLValue) {
+  QualType Base = checkExpr(E->getBase());
+  if (!Base)
+    return nullptr;
+
+  // The object whose member is named: the operand itself for '.', what the
+  // operand points to for '->'.
+  if (E->isArrow()) {
+    if (!Base->isPointer()) {
+      error(E->getNameLoc(),
+            "'->' needs a pointer, but the operand has type '" +
+                toString(Base.withoutConst()) + "'; use '.'",
+            E->getBase()->getRange());
+      return nullptr;
+    }
+    Object = Base->getPointee();
+    ObjectIsLValue = true; // *p always names an object
+  } else {
+    if (Base->isPointer() && Base->getPointee()->isRecord()) {
+      error(E->getNameLoc(),
+            "the operand is a pointer of type '" +
+                toString(Base.withoutConst()) + "'; use '->'",
+            E->getBase()->getRange());
+      return nullptr;
+    }
+    Object = Base;
+    ObjectIsLValue = E->getBase()->isLValue();
+  }
+
+  if (!Object->isRecord()) {
+    error(E->getNameLoc(),
+          "type '" + toString(Object.withoutConst()) + "' has no members",
+          E->getBase()->getRange());
+    return nullptr;
+  }
+  return Object->getRecordDecl();
+}
+
+bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
+                             AccessSpecifier Access, llvm::SMLoc UseLoc) {
+  // Private and protected members are for the class's own member
+  // functions. (Protected will also admit derived classes once inheritance
+  // exists.)
+  if (Access == AccessSpecifier::Public || currentClass() == R)
+    return true;
+  error(UseLoc, "'" + Member->getName() + "' is a " +
+                    (Access == AccessSpecifier::Private ? "private"
+                                                        : "protected") +
+                    " member of '" + R->getName() + "'");
+  note(Member->getNameLoc(), "'" + Member->getName() + "' is declared here");
+  return false;
+}
+
+QualType Sema::checkMember(MemberExpr *E) {
+  QualType Object;
+  bool ObjectIsLValue;
+  const RecordDecl *R = checkMemberObject(E, Object, ObjectIsLValue);
+  if (!R)
+    return {};
+
+  const FieldDecl *F = R->findField(E->getName());
+  if (!F) {
+    // checkCall handles "o.f(x)" itself, so a member function that gets
+    // here is being used as a value.
+    if (R->findMethod(E->getName()))
+      error(E->getNameLoc(), "'" + E->getName() +
+                                 "' is a member function; it can only be "
+                                 "called");
+    else
+      error(E->getNameLoc(), "'" + R->getName() + "' has no member named '" +
+                                 E->getName() + "'");
+    note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+    return {};
+  }
+  if (!checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
+    return {};
+  E->setMember(F);
+  if (!F->getType())
+    return {};
+
+  // A member of a const object is const, and a member of a temporary is a
+  // temporary.
+  QualType Ty = Object.isConst() ? F->getType().withConst() : F->getType();
+  E->setType(Ty, ObjectIsLValue);
+  return Ty;
+}
+
+QualType Sema::checkInitList(InitListExpr *E) {
+  // A list that Sema built for "T x{...}" already carries its type.
+  QualType Ty = E->getTypeRepr() ? resolveType(E->getTypeRepr()) : E->getType();
+  Ty = Ty.withoutConst();
+  if (!Ty) {
+    for (Expr *Arg : E->getArgs())
+      checkExpr(Arg);
+    return {};
+  }
+  E->setType({}); // stays null unless everything below succeeds
+
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  bool Valid = true;
+
+  if (!Ty->isRecord()) {
+    // int32_t{} is zero and int32_t{x} is x converted as by initialization.
+    if (Ty->isVoid()) {
+      error(E->getLoc(), "cannot create a value of type 'void'");
+      Valid = false;
+    } else if (Args.size() > 1) {
+      error(Args[1]->getLoc(), "a value of type '" + toString(Ty) +
+                                   "' is initialized from a single value");
+      Valid = false;
+    }
+    for (unsigned I = 0; I != Args.size(); ++I) {
+      Expr *Converted = nullptr;
+      if (checkExpr(Args[I], Ty) && Valid)
+        Converted = convertTo(Args[I], Ty, ConversionSite::Initialization);
+      if (Converted)
+        E->setArg(I, Converted);
+      else
+        Valid = false;
+    }
+  } else {
+    // Aggregate initialization: the values initialize the members in
+    // declaration order. Members without a value get their default member
+    // initializer, or zero if they have none, as in C++.
+    const RecordDecl *R = Ty->getRecordDecl();
+    llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+
+    for (const FieldDecl *F : Fields)
+      if (F->getAccess() != AccessSpecifier::Public) {
+        error(E->getLoc(),
+              "'" + R->getName() + "' cannot be initialized from a list "
+              "because its member '" + F->getName() + "' is not public; that "
+              "takes a constructor, and constructors are not implemented yet");
+        Valid = false;
+        break;
+      }
+    if (Valid && Args.size() > Fields.size()) {
+      error(Args[Fields.size()]->getLoc(),
+            "too many values for '" + R->getName() + "', which has " +
+                llvm::Twine(Fields.size()) +
+                (Fields.size() == 1 ? " member" : " members"));
+      note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      Valid = false;
+    }
+    for (unsigned I = 0; I != Args.size(); ++I) {
+      QualType FieldTy =
+          Valid && I < Fields.size() ? Fields[I]->getType() : QualType();
+      Expr *Converted = nullptr;
+      if (checkExpr(Args[I], FieldTy) && FieldTy)
+        Converted = convertTo(Args[I], FieldTy, ConversionSite::Initialization);
+      if (Converted)
+        E->setArg(I, Converted);
+      else
+        Valid = false;
+    }
+    Valid &= R->isValid();
+  }
+
+  if (!Valid)
+    return {};
+  E->setType(Ty);
+  return Ty;
 }

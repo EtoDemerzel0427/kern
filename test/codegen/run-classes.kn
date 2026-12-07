@@ -1,0 +1,95 @@
+// Class objects as values: initialization, default member values, copies,
+// passing and returning by value, and access through pointers.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t area(Rect r) { return (r.max.x - r.min.x) * (r.max.y - r.min.y); }
+
+struct Rect {
+    Point min;
+    Point max;
+    bool filled = true;
+};
+
+struct Point {
+    int32_t x;
+    int32_t y = 7;
+};
+
+struct Mixed {
+    char tag = 'm';
+    double weight = 1.5;
+    int8_t small{};
+    const char* name = c"mixed";
+    Point origin{1};
+};
+
+Point make(int32_t x, int32_t y) { return Point{x, y}; }
+Point mirror(Point p) { int32_t t = p.x; p.x = p.y; p.y = t; return p; }
+void shift(Point* p, int32_t d) { p->x += d; p->y += d; }
+Rect around(Point c, int32_t r) {
+    return Rect{Point{c.x - r, c.y - r}, Point{c.x + r, c.y + r}};
+}
+int32_t sum(const Point* ps, int32_t n) {
+    int32_t s = 0;
+    for (int32_t i = 0; i < n; ++i) s += ps[i].x + ps[i].y;
+    return s;
+}
+Point pick(bool first, Point a, Point b) { return first ? a : b; }
+
+int32_t main() {
+    Point a{1, 2};
+    Point b = make(3, 4);
+    Point c{5};
+    Point z{};
+    auto d = Point{9, 9};
+    printf(c"init %d %d | %d %d | %d %d | %d %d | %d %d\n", a.x, a.y, b.x, b.y, c.x, c.y, z.x, z.y, d.x, d.y);
+
+    Point m = mirror(a);
+    printf(c"byvalue %d %d (a still %d %d)\n", m.x, m.y, a.x, a.y);
+
+    shift(&a, 10);
+    Point* p = &a;
+    p->y = p->y * 2;
+    (*p).x++;
+    printf(c"pointer %d %d\n", a.x, a.y);
+
+    Rect r = around(Point{10, 10}, 3);
+    printf(c"nested %d %d %d %d filled=%d area=%d\n", r.min.x, r.min.y, r.max.x, r.max.y, r.filled, area(r));
+    r.max = Point{20, 20};
+    r.min.x = 0;
+    printf(c"assign %d %d %d %d\n", r.min.x, r.min.y, r.max.x, r.max.y);
+
+    a = Point{a.y, a.x};
+    printf(c"swap %d %d\n", a.x, a.y);
+    a = a;
+    b = a = c;
+    printf(c"chain %d %d %d %d\n", a.x, a.y, b.x, b.y);
+
+    printf(c"temp %d %d\n", make(6, 8).y, Point{4}.y);
+    Point q = pick(false, Point{1, 1}, Point{2, 2});
+    printf(c"cond %d %d\n", q.x, q.y);
+
+    Mixed mx;
+    printf(c"defaults %c %.1f %d %s %d %d\n", mx.tag, mx.weight, mx.small, mx.name, mx.origin.x, mx.origin.y);
+    const Mixed cm{'c', 2.5};
+    printf(c"partial %c %.1f %d %s %d\n", cm.tag, cm.weight, cm.small, cm.name, cm.origin.y);
+    make(1, 1);
+    printf(c"scalar %d %d %.1f\n", int32_t{}, int32_t{42}, double{2.5});
+    return 0;
+}
+
+// CHECK:init 1 2 | 3 4 | 5 7 | 0 7 | 9 9
+// CHECK-NEXT:byvalue 2 1 (a still 1 2)
+// CHECK-NEXT:pointer 12 24
+// CHECK-NEXT:nested 7 7 13 13 filled=1 area=36
+// CHECK-NEXT:assign 0 7 20 20
+// CHECK-NEXT:swap 24 12
+// CHECK-NEXT:chain 5 7 5 7
+// CHECK-NEXT:temp 8 7
+// CHECK-NEXT:cond 2 2
+// CHECK-NEXT:defaults m 1.5 0 mixed 1 7
+// CHECK-NEXT:partial c 2.5 0 mixed 7
+// CHECK-NEXT:scalar 0 42 2.5

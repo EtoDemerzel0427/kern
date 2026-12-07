@@ -1,0 +1,92 @@
+// RUN: %kernc --dump-ast %s | FileCheck %s --strict-whitespace --match-full-lines
+
+struct Point {
+    int32_t x;
+    int32_t y = 0;
+};
+
+class Account {
+    int64_t balance{};
+public:
+    const char* owner = c"nobody";
+protected:
+    Point home{1, 2};
+private:
+    Account* parent = nullptr;
+};
+
+// A class name is a type even above its definition.
+Later make(Later* p) {
+    Point a{1, 2};
+    Point* q = &a;
+    const Point c = Point{3};
+    q->x = a.y;
+    (*q).y++;
+    make(p).value.x;
+    // Not a declaration: "a" and "q" are not types.
+    a * q;
+    return Later{Point{}, int32_t{}};
+}
+
+struct Later { Point value; int32_t n; };
+
+// CHECK:TranslationUnit
+// CHECK-NEXT:  RecordDecl <3:1> struct Point
+// CHECK-NEXT:    FieldDecl <4:5> x 'int32_t' public
+// CHECK-NEXT:    FieldDecl <5:5> y 'int32_t' public
+// CHECK-NEXT:      IntegerLiteral <5:17> 0
+// CHECK-NEXT:  RecordDecl <8:1> class Account
+// CHECK-NEXT:    FieldDecl <9:5> balance 'int64_t' private
+// CHECK-NEXT:      InitListExpr <9:20> 'int64_t'
+// CHECK-NEXT:    FieldDecl <11:5> owner 'const char*' public
+// CHECK-NEXT:      StringLiteral <11:25> c"nobody"
+// CHECK-NEXT:    FieldDecl <13:5> home 'Point' protected
+// CHECK-NEXT:      InitListExpr <13:15> 'Point'
+// CHECK-NEXT:        IntegerLiteral <13:16> 1
+// CHECK-NEXT:        IntegerLiteral <13:19> 2
+// CHECK-NEXT:    FieldDecl <15:5> parent 'Account*' private
+// CHECK-NEXT:      NullptrLiteral <15:23>
+// CHECK-NEXT:  FunctionDecl <19:1> make 'Later'
+// CHECK-NEXT:    ParamDecl <19:12> p 'Later*'
+// CHECK-NEXT:    CompoundStmt <19:22>
+// CHECK-NEXT:      DeclStmt <20:5>
+// CHECK-NEXT:        VarDecl <20:5> a 'Point' init=direct
+// CHECK-NEXT:          IntegerLiteral <20:13> 1
+// CHECK-NEXT:          IntegerLiteral <20:16> 2
+// CHECK-NEXT:      DeclStmt <21:5>
+// CHECK-NEXT:        VarDecl <21:5> q 'Point*' init=copy
+// CHECK-NEXT:          UnaryExpr <21:16> prefix '&'
+// CHECK-NEXT:            DeclRefExpr <21:17> a
+// CHECK-NEXT:      DeclStmt <22:5>
+// CHECK-NEXT:        VarDecl <22:5> c 'const Point' init=copy
+// CHECK-NEXT:          InitListExpr <22:21> 'Point'
+// CHECK-NEXT:            IntegerLiteral <22:27> 3
+// CHECK-NEXT:      ExprStmt <23:5>
+// CHECK-NEXT:        BinaryExpr <23:5> '='
+// CHECK-NEXT:          MemberExpr <23:5> ->x
+// CHECK-NEXT:            DeclRefExpr <23:5> q
+// CHECK-NEXT:          MemberExpr <23:12> .y
+// CHECK-NEXT:            DeclRefExpr <23:12> a
+// CHECK-NEXT:      ExprStmt <24:5>
+// CHECK-NEXT:        UnaryExpr <24:5> postfix '++'
+// CHECK-NEXT:          MemberExpr <24:5> .y
+// CHECK-NEXT:            ParenExpr <24:5>
+// CHECK-NEXT:              UnaryExpr <24:6> prefix '*'
+// CHECK-NEXT:                DeclRefExpr <24:7> q
+// CHECK-NEXT:      ExprStmt <25:5>
+// CHECK-NEXT:        MemberExpr <25:5> .x
+// CHECK-NEXT:          MemberExpr <25:5> .value
+// CHECK-NEXT:            CallExpr <25:5>
+// CHECK-NEXT:              DeclRefExpr <25:5> make
+// CHECK-NEXT:              DeclRefExpr <25:10> p
+// CHECK-NEXT:      ExprStmt <27:5>
+// CHECK-NEXT:        BinaryExpr <27:5> '*'
+// CHECK-NEXT:          DeclRefExpr <27:5> a
+// CHECK-NEXT:          DeclRefExpr <27:9> q
+// CHECK-NEXT:      ReturnStmt <28:5>
+// CHECK-NEXT:        InitListExpr <28:12> 'Later'
+// CHECK-NEXT:          InitListExpr <28:18> 'Point'
+// CHECK-NEXT:          InitListExpr <28:27> 'int32_t'
+// CHECK-NEXT:  RecordDecl <31:1> struct Later
+// CHECK-NEXT:    FieldDecl <31:16> value 'Point' public
+// CHECK-NEXT:    FieldDecl <31:29> n 'int32_t' public

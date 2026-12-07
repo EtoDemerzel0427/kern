@@ -73,7 +73,14 @@ private:
   llvm::Type *valueType(QualType T);
   /// The LLVM type of the same value stored in memory. It differs for bool
   /// only: i1 as a value, a whole byte in memory, which is the C ABI.
+  /// A class has a memory type and no value type: see isAggregate.
   llvm::Type *memoryType(QualType T);
+  llvm::StructType *recordType(const RecordDecl *R);
+  /// Whether values of this type live in memory rather than in a register.
+  /// Scalars are computed as LLVM values (emitRValue). Class objects are
+  /// instead built directly in the storage they are meant for
+  /// (emitAggregate), which is how clang does it too.
+  static bool isAggregate(QualType T) { return T->isRecord(); }
   /// bool, char and unsigned integers are zero-extended when widened.
   static bool isSigned(QualType T) { return T->isSignedInteger(); }
 
@@ -85,6 +92,10 @@ private:
   void emitLocalVar(const VarDecl *V);
 
   llvm::AllocaInst *createAlloca(QualType T, llvm::StringRef Name);
+  /// Whether F returns its result through a hidden pointer parameter.
+  static bool returnsIndirectly(const FunctionDecl *F) {
+    return isAggregate(F->getReturnType());
+  }
   llvm::BasicBlock *createBlock(const char *Name) {
     return llvm::BasicBlock::Create(Context, Name, CurFn);
   }
@@ -106,6 +117,23 @@ private:
   /// Evaluates E, which must name an object, and returns the object's
   /// address.
   llvm::Value *emitLValue(const Expr *E);
+  /// Evaluates E, of class type, and leaves the result in the storage at
+  /// Dest.
+  void emitAggregate(const Expr *E, llvm::Value *Dest);
+  /// The address of the object E denotes. If E is a temporary of class
+  /// type, it is first evaluated into a fresh stack slot.
+  llvm::Value *emitObjectAddress(const Expr *E);
+  /// Initializes the storage at Dest from E, whatever kind of type T is.
+  void emitInit(const Expr *E, llvm::Value *Dest, QualType T);
+  /// Gives the storage at Dest the value an object of type T has when no
+  /// initializer is written for it.
+  void emitDefaultInit(llvm::Value *Dest, QualType T);
+  void emitInitList(const InitListExpr *E, llvm::Value *Dest);
+  void emitCopy(llvm::Value *Dest, llvm::Value *Src, QualType T);
+  llvm::Value *emitMemberAddress(const MemberExpr *E);
+  /// The address a reference bound to E holds: the object E names, or a
+  /// temporary made to hold E's value.
+  llvm::Value *emitReferenceBinding(const Expr *E);
 
   llvm::Value *emitLoad(llvm::Value *Addr, QualType T);
   void emitStore(llvm::Value *V, llvm::Value *Addr, QualType T);
@@ -116,7 +144,9 @@ private:
   llvm::Value *emitAssignment(const BinaryExpr *E, bool WantAddress);
   llvm::Value *emitLogical(const BinaryExpr *E);
   llvm::Value *emitConditional(const ConditionalExpr *E);
-  llvm::Value *emitCall(const CallExpr *E);
+  /// Dest receives the result of a call that returns a class; it is null
+  /// for every other call.
+  llvm::Value *emitCall(const CallExpr *E, llvm::Value *Dest = nullptr);
 
   /// The operation itself, once both operands are values.
   llvm::Value *emitBinaryOp(BinaryOp Op, llvm::Value *L, llvm::Value *R,
@@ -142,9 +172,12 @@ private:
 
   /// The stack slot of every local variable and parameter of the current
   /// function.
-  llvm::DenseMap<const Decl *, llvm::AllocaInst *> Locals;
+  llvm::DenseMap<const Decl *, llvm::Value *> Locals;
+  llvm::DenseMap<const RecordDecl *, llvm::StructType *> RecordTypes;
   llvm::Function *CurFn = nullptr;
   const FunctionDecl *CurDecl = nullptr;
+  /// The 'this' pointer of the member function being emitted.
+  llvm::Value *ThisValue = nullptr;
   llvm::BasicBlock *TrapBlock = nullptr;
 
   struct LoopTargets {
@@ -160,7 +193,8 @@ private:
 
 llvm::Type *CodeGen::valueType(QualType T) {
   // LLVM pointers carry no pointee type; every pointer is just "ptr".
-  if (T->isPointer() || T->isNullPtr())
+  // A reference is an address too: the address of the object it names.
+  if (T->isPointer() || T->isNullPtr() || T->isReference())
     return B.getPtrTy();
   if (T->isVoid())
     return B.getVoidTy();
@@ -175,7 +209,37 @@ llvm::Type *CodeGen::valueType(QualType T) {
 }
 
 llvm::Type *CodeGen::memoryType(QualType T) {
+  if (T->isRecord())
+    return recordType(T->getRecordDecl());
   return T->isBool() ? B.getInt8Ty() : valueType(T);
+}
+
+// A class becomes an LLVM struct with one element per member, in declaration
+// order. LLVM computes offsets and padding from the target's data layout,
+// using the same rules as C, so the layout matches the equivalent C struct.
+llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
+  llvm::StructType *&Ty = RecordTypes[R];
+  if (Ty)
+    return Ty;
+  // Sema rejected classes that contain themselves, so this recursion ends.
+  llvm::SmallVector<llvm::Type *, 8> Elements;
+  for (const FieldDecl *F : R->getFields())
+    Elements.push_back(memoryType(F->getType()));
+  llvm::StructType *Result =
+      llvm::StructType::create(Context, Elements, R->getName());
+  // Look the slot up again: the recursion above may have grown the map.
+  RecordTypes[R] = Result;
+  return Result;
+}
+
+void CodeGen::emitCopy(llvm::Value *Dest, llvm::Value *Src, QualType T) {
+  // Copying a class object copies its bytes. That stops being true once
+  // classes can define their own copy operations.
+  const llvm::DataLayout &DL = M->getDataLayout();
+  llvm::Type *Ty = memoryType(T);
+  // memmove, not memcpy: "a = a" passes the same address twice.
+  B.CreateMemMove(Dest, DL.getABITypeAlign(Ty), Src, DL.getABITypeAlign(Ty),
+                  DL.getTypeAllocSize(Ty));
 }
 
 llvm::Value *CodeGen::emitLoad(llvm::Value *Addr, QualType T) {
@@ -197,10 +261,18 @@ void CodeGen::emitStore(llvm::Value *V, llvm::Value *Addr, QualType T) {
 /// Everything else gets a prefix so that a Kern function called "abs" or
 /// "exit" cannot collide with the C library. This is a placeholder until
 /// modules and overloading define the real mangling scheme.
+///
+/// A member function carries its class: Point::length is _K5Point6length.
+/// The declaration in the class and a definition outside it are two
+/// FunctionDecls with the same parent and name, so they get one symbol.
 std::string getSymbolName(const FunctionDecl *F) {
   if (F->isExternC() || F->getName() == "main")
     return F->getName().str();
-  return ("_K" + llvm::Twine(F->getName().size()) + F->getName()).str();
+  std::string Name = "_K";
+  if (const RecordDecl *R = F->getParent())
+    Name += (llvm::Twine(R->getName().size()) + R->getName()).str();
+  Name += (llvm::Twine(F->getName().size()) + F->getName()).str();
+  return Name;
 }
 
 llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
@@ -208,17 +280,48 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
   if (llvm::Function *Existing = M->getFunction(Name))
     return Existing;
 
+  // Kern's own convention for class types, used between Kern functions:
+  //  - a class argument is passed as a pointer to a copy the caller made;
+  //  - a class result is written through a hidden first parameter that
+  //    points at storage the caller provides ("sret").
+  // No bytes travel in registers, which is not the fastest choice for small
+  // classes but is simple and correct. extern "C" functions cannot take
+  // classes by value yet, so the C convention never comes into it.
+  //
+  // A member function is an ordinary function with one more parameter in
+  // front: 'this', the address of the object it was called on.
+  bool Indirect = returnsIndirectly(F);
   llvm::SmallVector<llvm::Type *, 8> ParamTypes;
+  if (Indirect)
+    ParamTypes.push_back(B.getPtrTy());
+  if (F->isMethod())
+    ParamTypes.push_back(B.getPtrTy());
   for (const ParamDecl *P : F->getParams())
-    ParamTypes.push_back(valueType(P->getType()));
-  auto *FnTy = llvm::FunctionType::get(valueType(F->getReturnType()),
-                                       ParamTypes, F->isVariadic());
+    ParamTypes.push_back(isAggregate(P->getType()) ? B.getPtrTy()
+                                                   : valueType(P->getType()));
+  llvm::Type *RetTy = Indirect ? B.getVoidTy() : valueType(F->getReturnType());
+  auto *FnTy = llvm::FunctionType::get(RetTy, ParamTypes, F->isVariadic());
   auto *Fn = llvm::Function::Create(FnTy, llvm::Function::ExternalLinkage,
                                     Name, M.get());
+  if (Indirect) {
+    Fn->addParamAttr(0, llvm::Attribute::getWithStructRetType(
+                            Context, memoryType(F->getReturnType())));
+    Fn->addParamAttr(0, llvm::Attribute::NoAlias);
+    Fn->getArg(0)->setName("result");
+  }
+  unsigned FirstParam = Indirect ? 1 : 0;
+  if (F->isMethod()) {
+    // 'this' always points at an object.
+    Fn->addParamAttr(FirstParam, llvm::Attribute::NonNull);
+    Fn->getArg(FirstParam)->setName("this");
+    ++FirstParam;
+  }
 
   // Integers narrower than a register must say how they are extended; some
   // C ABIs (arm64 on macOS, for one) let the callee rely on it.
   auto ExtAttr = [](QualType T) {
+    if (T->isReference())
+      return llvm::Attribute::None;
     if (T->isBool() || T->isChar() ||
         (T->isInteger() && T->getIntegerWidth() < 32))
       return T->isSignedInteger() ? llvm::Attribute::SExt
@@ -230,9 +333,9 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
   for (unsigned I = 0; I != F->getParams().size(); ++I) {
     const ParamDecl *P = F->getParams()[I];
     if (auto A = ExtAttr(P->getType()); A != llvm::Attribute::None)
-      Fn->addParamAttr(I, A);
+      Fn->addParamAttr(FirstParam + I, A);
     if (!P->getName().empty())
-      Fn->getArg(I)->setName(P->getName());
+      Fn->getArg(FirstParam + I)->setName(P->getName());
   }
   return Fn;
 }
@@ -260,10 +363,25 @@ void CodeGen::emitFunctionBody(const FunctionDecl *F) {
 
   // Parameters arrive as values. Copying each into a stack slot makes them
   // ordinary variables that can be assigned to and have their address taken.
+  unsigned FirstParam = returnsIndirectly(F) ? 1 : 0;
+  ThisValue = F->isMethod() ? CurFn->getArg(FirstParam++) : nullptr;
   for (unsigned I = 0; I != F->getParams().size(); ++I) {
     const ParamDecl *P = F->getParams()[I];
+    llvm::Argument *Arg = CurFn->getArg(FirstParam + I);
+    // The definition's parameter names win over the declaration's.
+    if (!P->getName().empty())
+      Arg->setName(P->getName());
+    if (isAggregate(P->getType()) || P->getType()->isReference()) {
+      // A class: the caller already made a copy just for this call and
+      // passed its address, so that copy is the parameter.
+      // A reference: the argument is the address of the object referred
+      // to, and a reference can never be made to refer to something else,
+      // so no slot is needed.
+      Locals[P] = Arg;
+      continue;
+    }
     llvm::AllocaInst *Slot = createAlloca(P->getType(), P->getName());
-    emitStore(CurFn->getArg(I), Slot, P->getType());
+    emitStore(Arg, Slot, P->getType());
     Locals[P] = Slot;
   }
 
@@ -289,11 +407,21 @@ void CodeGen::emitFunctionBody(const FunctionDecl *F) {
 
 std::unique_ptr<llvm::Module> CodeGen::run(const TranslationUnit &TU) {
   // Declare everything first so that the order of definitions is free.
-  for (const Decl *D : TU.getDecls())
-    getFunction(cast<FunctionDecl>(D));
-  for (const Decl *D : TU.getDecls())
-    if (cast<FunctionDecl>(D)->getBody())
-      emitFunctionBody(cast<FunctionDecl>(D));
+  // Classes need nothing up front: their LLVM types are made on first use.
+  // A member function is either defined inside its class or by a separate
+  // top-level "T C::f() {...}"; both kinds are collected here.
+  llvm::SmallVector<const FunctionDecl *, 32> Functions;
+  for (const Decl *D : TU.getDecls()) {
+    if (const auto *F = dyn_cast<FunctionDecl>(D))
+      Functions.push_back(F);
+    else if (const auto *R = dyn_cast<RecordDecl>(D))
+      Functions.append(R->getMethods().begin(), R->getMethods().end());
+  }
+  for (const FunctionDecl *F : Functions)
+    getFunction(F);
+  for (const FunctionDecl *F : Functions)
+    if (F->getBody())
+      emitFunctionBody(F);
 
   // A failure here is a bug in this file, never in the user's program.
   if (llvm::verifyModule(*M, &llvm::errs()))
@@ -307,13 +435,59 @@ std::unique_ptr<llvm::Module> CodeGen::run(const TranslationUnit &TU) {
 
 void CodeGen::emitLocalVar(const VarDecl *V) {
   QualType T = V->getType();
+  if (T->isReference()) {
+    // A reference is bound once and never changes, so it needs no storage
+    // of its own: the name simply stands for the address it was bound to.
+    Locals[V] = emitReferenceBinding(V->getInitArgs()[0]);
+    return;
+  }
   llvm::AllocaInst *Slot = createAlloca(T, V->getName());
   Locals[V] = Slot;
 
-  llvm::Value *Init = V->getInitArgs().empty()
-                          ? llvm::Constant::getNullValue(valueType(T)) // T x{};
-                          : emitRValue(V->getInitArgs()[0]);
-  emitStore(Init, Slot, T);
+  if (!V->getInitArgs().empty())
+    emitInit(V->getInitArgs()[0], Slot, T);
+  else if (V->getInitStyle() == VarDecl::InitStyle::None)
+    emitDefaultInit(Slot, T); // "T x;", a class whose members have defaults
+  else
+    B.CreateStore(llvm::Constant::getNullValue(memoryType(T)), Slot); // T x{};
+}
+
+void CodeGen::emitInit(const Expr *E, llvm::Value *Dest, QualType T) {
+  if (isAggregate(T))
+    emitAggregate(E, Dest); // built in place, no temporary and no copy
+  else
+    emitStore(emitRValue(E), Dest, T);
+}
+
+void CodeGen::emitDefaultInit(llvm::Value *Dest, QualType T) {
+  if (!isAggregate(T)) {
+    B.CreateStore(llvm::Constant::getNullValue(memoryType(T)), Dest);
+    return;
+  }
+  const RecordDecl *R = T->getRecordDecl();
+  for (const FieldDecl *F : R->getFields()) {
+    llvm::Value *Addr = B.CreateStructGEP(recordType(R), Dest, F->getIndex());
+    if (F->getDefaultInit())
+      emitInit(F->getDefaultInit(), Addr, F->getType());
+    else
+      emitDefaultInit(Addr, F->getType());
+  }
+}
+
+// T{a, b}: each value initializes the member in the same position; the
+// members after the last value get their default.
+void CodeGen::emitInitList(const InitListExpr *E, llvm::Value *Dest) {
+  const RecordDecl *R = E->getType()->getRecordDecl();
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  for (const FieldDecl *F : R->getFields()) {
+    llvm::Value *Addr = B.CreateStructGEP(recordType(R), Dest, F->getIndex());
+    if (F->getIndex() < Args.size())
+      emitInit(Args[F->getIndex()], Addr, F->getType());
+    else if (F->getDefaultInit())
+      emitInit(F->getDefaultInit(), Addr, F->getType());
+    else
+      emitDefaultInit(Addr, F->getType());
+  }
 }
 
 void CodeGen::emitStmt(const Stmt *S) {
@@ -327,9 +501,16 @@ void CodeGen::emitStmt(const Stmt *S) {
     emitLocalVar(cast<DeclStmt>(S)->getVar());
     return;
 
-  case Stmt::K_Expr:
-    emitRValue(cast<ExprStmt>(S)->getExpr());
+  case Stmt::K_Expr: {
+    const Expr *E = cast<ExprStmt>(S)->getExpr();
+    // The value is thrown away, but a class value still needs somewhere to
+    // be built.
+    if (isAggregate(E->getType()))
+      emitObjectAddress(E);
+    else
+      emitRValue(E);
     return;
+  }
 
   case Stmt::K_Null:
     return;
@@ -431,8 +612,12 @@ void CodeGen::emitStmt(const Stmt *S) {
     branchTo(Inc);
 
     B.SetInsertPoint(Inc);
-    if (F->getInc())
-      emitRValue(F->getInc());
+    if (F->getInc()) {
+      if (isAggregate(F->getInc()->getType()))
+        emitObjectAddress(F->getInc());
+      else
+        emitRValue(F->getInc());
+    }
     B.CreateBr(Cond);
 
     B.SetInsertPoint(End);
@@ -441,10 +626,17 @@ void CodeGen::emitStmt(const Stmt *S) {
 
   case Stmt::K_Return: {
     const auto *R = cast<ReturnStmt>(S);
-    if (R->getValue())
-      B.CreateRet(emitRValue(R->getValue()));
-    else
+    if (!R->getValue()) {
       B.CreateRetVoid();
+    } else if (returnsIndirectly(CurDecl)) {
+      // Build the result directly in the caller's storage.
+      emitAggregate(R->getValue(), CurFn->getArg(0));
+      B.CreateRetVoid();
+    } else if (CurDecl->getReturnType()->isReference()) {
+      B.CreateRet(emitReferenceBinding(R->getValue()));
+    } else {
+      B.CreateRet(emitRValue(R->getValue()));
+    }
     startDeadBlock();
     return;
   }
@@ -467,8 +659,18 @@ void CodeGen::emitStmt(const Stmt *S) {
 
 llvm::Value *CodeGen::emitLValue(const Expr *E) {
   switch (E->getKind()) {
-  case Expr::K_DeclRef:
-    return Locals.lookup(cast<DeclRefExpr>(E)->getDecl());
+  case Expr::K_DeclRef: {
+    const Decl *D = cast<DeclRefExpr>(E)->getDecl();
+    // A data member named inside a member function: this->m.
+    if (const auto *F = dyn_cast<FieldDecl>(D))
+      return B.CreateStructGEP(recordType(CurDecl->getParent()), ThisValue,
+                               F->getIndex(), F->getName());
+    // For a reference this is the address of the object it is bound to.
+    return Locals.lookup(D);
+  }
+
+  case Expr::K_Call: // a call returning T& gives the object's address
+    return emitCall(cast<CallExpr>(E));
 
   case Expr::K_Paren:
     return emitLValue(cast<ParenExpr>(E)->getInner());
@@ -493,13 +695,93 @@ llvm::Value *CodeGen::emitLValue(const Expr *E) {
   case Expr::K_Binary:
     return emitAssignment(cast<BinaryExpr>(E), /*WantAddress=*/true);
 
+  case Expr::K_Member:
+    return emitMemberAddress(cast<MemberExpr>(E));
+
   default:
     llvm_unreachable("not an lvalue expression");
   }
 }
 
+llvm::Value *CodeGen::emitObjectAddress(const Expr *E) {
+  if (E->isLValue())
+    return emitLValue(E);
+  llvm::AllocaInst *Temp = createAlloca(E->getType(), "tmp");
+  emitAggregate(E, Temp);
+  return Temp;
+}
+
+llvm::Value *CodeGen::emitReferenceBinding(const Expr *E) {
+  if (E->isLValue() || isAggregate(E->getType()))
+    return emitObjectAddress(E);
+  // "const int32_t& r = 5": the value needs an object to live in.
+  llvm::AllocaInst *Temp = createAlloca(E->getType(), "ref.tmp");
+  emitStore(emitRValue(E), Temp, E->getType());
+  return Temp;
+}
+
+llvm::Value *CodeGen::emitMemberAddress(const MemberExpr *E) {
+  // p->m starts from the pointer's value; o.m from o's address, which for a
+  // temporary such as f().m means giving the temporary a stack slot first.
+  const Expr *Base = E->getBase();
+  llvm::Value *Object =
+      E->isArrow() ? emitRValue(Base) : emitObjectAddress(Base);
+  QualType ObjectTy =
+      E->isArrow() ? Base->getType()->getPointee() : Base->getType();
+  return B.CreateStructGEP(recordType(ObjectTy->getRecordDecl()), Object,
+                           cast<FieldDecl>(E->getMember())->getIndex(), E->getName());
+}
+
+void CodeGen::emitAggregate(const Expr *E, llvm::Value *Dest) {
+  // An expression that names an existing object is copied from there.
+  if (E->isLValue()) {
+    emitCopy(Dest, emitLValue(E), E->getType());
+    return;
+  }
+
+  switch (E->getKind()) {
+  case Expr::K_Paren:
+    emitAggregate(cast<ParenExpr>(E)->getInner(), Dest);
+    return;
+  case Expr::K_InitList:
+    emitInitList(cast<InitListExpr>(E), Dest);
+    return;
+  case Expr::K_Call:
+    emitCall(cast<CallExpr>(E), Dest);
+    return;
+  case Expr::K_Cast: // a cast to the operand's own type
+    emitAggregate(cast<CastExpr>(E)->getOperand(), Dest);
+    return;
+  case Expr::K_ImplicitCast: // a temporary bound to "const T&"
+    emitAggregate(cast<ImplicitCastExpr>(E)->getOperand(), Dest);
+    return;
+  case Expr::K_Member: // f().m, a member of a temporary
+    emitCopy(Dest, emitMemberAddress(cast<MemberExpr>(E)), E->getType());
+    return;
+  case Expr::K_Conditional: {
+    // Only the chosen branch is evaluated, straight into Dest.
+    const auto *C = cast<ConditionalExpr>(E);
+    llvm::BasicBlock *Then = createBlock("cond.then");
+    llvm::BasicBlock *Else = createBlock("cond.else");
+    llvm::BasicBlock *End = createBlock("cond.end");
+    B.CreateCondBr(emitRValue(C->getCond()), Then, Else);
+    B.SetInsertPoint(Then);
+    emitAggregate(C->getThen(), Dest);
+    B.CreateBr(End);
+    B.SetInsertPoint(Else);
+    emitAggregate(C->getElse(), Dest);
+    B.CreateBr(End);
+    B.SetInsertPoint(End);
+    return;
+  }
+  default:
+    llvm_unreachable("not an expression of class type");
+  }
+}
+
 llvm::Value *CodeGen::emitRValue(const Expr *E) {
   QualType T = E->getType();
+  assert(!isAggregate(T) && "class values are built with emitAggregate");
 
   switch (E->getKind()) {
   case Expr::K_IntegerLiteral:
@@ -538,6 +820,17 @@ llvm::Value *CodeGen::emitRValue(const Expr *E) {
   case Expr::K_Subscript:
     return emitLoad(emitLValue(E), T);
 
+  case Expr::K_Member:
+    return emitLoad(emitMemberAddress(cast<MemberExpr>(E)), T);
+
+  case Expr::K_InitList: {
+    // A scalar: int32_t{} is zero, int32_t{x} is x.
+    const auto *L = cast<InitListExpr>(E);
+    if (L->getArgs().empty())
+      return llvm::Constant::getNullValue(valueType(T));
+    return emitRValue(L->getArgs()[0]);
+  }
+
   case Expr::K_Paren:
     return emitRValue(cast<ParenExpr>(E)->getInner());
 
@@ -547,8 +840,14 @@ llvm::Value *CodeGen::emitRValue(const Expr *E) {
     return emitBinary(cast<BinaryExpr>(E));
   case Expr::K_Conditional:
     return emitConditional(cast<ConditionalExpr>(E));
-  case Expr::K_Call:
-    return emitCall(cast<CallExpr>(E));
+  case Expr::K_Call: {
+    llvm::Value *V = emitCall(cast<CallExpr>(E));
+    // A call returning T& yields an address; the value is behind it.
+    return E->isLValue() ? emitLoad(V, T) : V;
+  }
+
+  case Expr::K_This:
+    return ThisValue;
 
   case Expr::K_Cast: {
     const Expr *Operand = cast<CastExpr>(E)->getOperand();
@@ -631,6 +930,12 @@ llvm::Value *CodeGen::emitAssignment(const BinaryExpr *E, bool WantAddress) {
   // Kern evaluates strictly left to right, so the destination is computed
   // before the value. (C++17 does it the other way round for assignments.)
   llvm::Value *Addr = emitLValue(E->getLHS());
+  if (isAggregate(T)) {
+    // The right side is completed before the left side is overwritten, so
+    // "p = Point{p.y, p.x}" reads the old members.
+    emitCopy(Addr, emitObjectAddress(E->getRHS()), T);
+    return Addr;
+  }
   llvm::Value *Value;
   if (E->getOp() == BinaryOp::Assign) {
     Value = emitRValue(E->getRHS());
@@ -696,16 +1001,43 @@ llvm::Value *CodeGen::emitConditional(const ConditionalExpr *E) {
   return Phi;
 }
 
-llvm::Value *CodeGen::emitCall(const CallExpr *E) {
+llvm::Value *CodeGen::emitCall(const CallExpr *E, llvm::Value *Dest) {
   const Expr *CalleeExpr = E->getCallee();
   while (const auto *P = dyn_cast<ParenExpr>(CalleeExpr))
     CalleeExpr = P->getInner();
-  llvm::Function *Callee =
-      getFunction(cast<FunctionDecl>(cast<DeclRefExpr>(CalleeExpr)->getDecl()));
+  const FunctionDecl *Decl = E->getCalleeDecl();
+  llvm::Function *Callee = getFunction(Decl);
 
   llvm::SmallVector<llvm::Value *, 8> Args;
-  for (const Expr *Arg : E->getArgs()) // left to right
-    Args.push_back(emitRValue(Arg));
+  if (returnsIndirectly(Decl)) {
+    // The result needs storage even if the caller ignores it.
+    if (!Dest)
+      Dest = createAlloca(Decl->getReturnType(), "tmp");
+    Args.push_back(Dest);
+  }
+  if (Decl->isMethod()) {
+    // The object comes first and is evaluated first: o.f(a) is f(&o, a).
+    if (const auto *Member = dyn_cast<MemberExpr>(CalleeExpr))
+      Args.push_back(Member->isArrow() ? emitRValue(Member->getBase())
+                                       : emitObjectAddress(Member->getBase()));
+    else
+      Args.push_back(ThisValue); // f(a) inside a member function
+  }
+  llvm::ArrayRef<ParamDecl *> Params = Decl->getParams();
+  for (size_t I = 0; I != E->getArgs().size(); ++I) { // left to right
+    const Expr *Arg = E->getArgs()[I];
+    if (I < Params.size() && Params[I]->getType()->isReference()) {
+      Args.push_back(emitReferenceBinding(Arg));
+    } else if (isAggregate(Arg->getType())) {
+      // Pass by value: the callee gets its own copy, built in a slot of
+      // this frame. A temporary is built there directly.
+      llvm::AllocaInst *Copy = createAlloca(Arg->getType(), "arg");
+      emitAggregate(Arg, Copy);
+      Args.push_back(Copy);
+    } else {
+      Args.push_back(emitRValue(Arg));
+    }
+  }
 
   llvm::CallInst *Call = B.CreateCall(Callee, Args);
   // The sign/zero-extension attributes have to be repeated at the call.

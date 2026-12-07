@@ -10,6 +10,7 @@
 namespace kern {
 
 class Decl;
+class FunctionDecl;
 class TypeRepr;
 
 enum class UnaryOp : uint8_t {
@@ -103,6 +104,9 @@ public:
     K_Subscript,
     K_Cast,
     K_ImplicitCast,
+    K_Member,
+    K_InitList,
+    K_This,
   };
 
   Kind getKind() const { return TheKind; }
@@ -304,10 +308,16 @@ public:
   Expr *getCallee() const { return Callee; }
   llvm::ArrayRef<Expr *> getArgs() const { return Args; }
   void setArg(unsigned I, Expr *E) { Args[I] = E; }
+  /// The function being called. Set by semantic analysis, whichever way
+  /// the callee was written: f(x), obj.f(x), ptr->f(x), or a member
+  /// function calling another one on the same object.
+  FunctionDecl *getCalleeDecl() const { return CalleeDecl; }
+  void setCalleeDecl(FunctionDecl *F) { CalleeDecl = F; }
   static bool classof(const Expr *E) { return E->getKind() == K_Call; }
 
 private:
   Expr *Callee;
+  FunctionDecl *CalleeDecl = nullptr;
   llvm::MutableArrayRef<Expr *> Args;
 };
 
@@ -343,6 +353,61 @@ private:
   CastKind CK;
   TypeRepr *Type;
   Expr *Operand;
+};
+
+/// base.name or base->name
+class MemberExpr : public Expr {
+public:
+  MemberExpr(Expr *Base, bool IsArrow, llvm::StringRef Name,
+             llvm::SMLoc NameLoc, llvm::SMRange Range)
+      : Expr(K_Member, Range), Base(Base), Name(Name), NameLoc(NameLoc),
+        IsArrow(IsArrow) {}
+  Expr *getBase() const { return Base; }
+  bool isArrow() const { return IsArrow; }
+  llvm::StringRef getName() const { return Name; }
+  llvm::SMLoc getNameLoc() const { return NameLoc; }
+  /// The member the name refers to: a FieldDecl, or a FunctionDecl when
+  /// the expression is the callee of a member function call. Set by
+  /// semantic analysis.
+  const Decl *getMember() const { return Member; }
+  void setMember(const Decl *D) { Member = D; }
+  static bool classof(const Expr *E) { return E->getKind() == K_Member; }
+
+private:
+  Expr *Base;
+  llvm::StringRef Name;
+  llvm::SMLoc NameLoc;
+  const Decl *Member = nullptr;
+  bool IsArrow;
+};
+
+/// T{a, b}: a new value of type T built from a list. For a class this
+/// initializes the members in order; for a scalar the list holds at most
+/// one value, and T{} is zero.
+///
+/// The TypeRepr is null for a node that semantic analysis created itself
+/// when rewriting "T x{a, b};".
+class InitListExpr : public Expr {
+public:
+  InitListExpr(TypeRepr *Type, llvm::MutableArrayRef<Expr *> Args,
+               llvm::SMRange Range)
+      : Expr(K_InitList, Range), Type(Type), Args(Args) {}
+  TypeRepr *getTypeRepr() const { return Type; }
+  llvm::ArrayRef<Expr *> getArgs() const { return Args; }
+  void setArg(unsigned I, Expr *E) { Args[I] = E; }
+  static bool classof(const Expr *E) { return E->getKind() == K_InitList; }
+
+private:
+  TypeRepr *Type;
+  llvm::MutableArrayRef<Expr *> Args;
+};
+
+/// 'this': inside a member function, a pointer to the object the function
+/// was called on.
+class ThisExpr : public Expr {
+public:
+  explicit ThisExpr(llvm::SMRange Range) : Expr(K_This, Range) {}
+  static bool classof(const Expr *E) { return E->getKind() == K_This; }
 };
 
 /// A conversion the programmer did not write: int32_t widened to int64_t,

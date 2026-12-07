@@ -43,7 +43,13 @@ build/bin/kernc -c hello.kn          # 只生成 hello.o
 
 ## 进度
 
-M1 已完成：函数、局部变量、`if`/`while`/`do`/`for`、表达式、指针、`extern "C"`。还没有的：类、引用、全局变量、`switch`、`sizeof`、`std::string_view` 字符串、模块、模板。里程碑见 `docs/spec.md` §15。
+已完成：
+
+- M1：函数、局部变量、`if`/`while`/`do`/`for`、表达式、指针、`extern "C"`。
+- M2a：`struct`/`class` 的数据成员、访问控制、默认成员初始值、`T{a, b}` 初始化、按值传递和返回、`.` 和 `->`。
+- M2b：成员函数（类内定义或类外 `T C::f()` 定义）、`this`、`const` 成员函数、引用（`T&`、`const T&`、`auto&`，用于参数、局部变量和返回值）。
+
+还没有的：构造和析构、右值引用、重载、全局变量、`switch`、`sizeof`、`std::string_view` 字符串、模块、模板。里程碑见 `docs/spec.md` §15。
 
 ## 目录
 

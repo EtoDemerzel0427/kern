@@ -1,0 +1,75 @@
+// Errors in member functions: declarations, definitions outside the class,
+// const, access. Sema checks a file in layers, so the diagnostics are matched
+// in any order.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct P {
+    int32_t x;
+    int32_t get() const;
+    void set(int32_t v);
+    void twice() { }
+    int32_t bad() const { x = 1; set(2); return this->x; }
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:29: error: cannot assign to a const object
+    // CHECK-DAG: methods.kn:[[@LINE-2]]:34: error: cannot call 'set' from the const member function 'bad' because 'set' is not const
+    void dup();
+    void dup();
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:10: error: 'dup' is already a member of 'P'
+    int32_t x();
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:13: error: 'x' is already a member of 'P'
+    int32_t& ref;
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:5: error: a class member cannot be a reference
+private:
+    void hidden() { }
+    int32_t secret = 0;
+};
+class Q {
+    int32_t v = 0;
+public:
+    int32_t peek(const Q& o) const { return o.v + v; }
+};
+
+int32_t P::get() const { return x; }
+int32_t P::get() const { return x; }
+// CHECK-DAG: methods.kn:[[@LINE-1]]:12: error: redefinition of 'P::get'
+void P::set(int64_t v) { }
+// CHECK-DAG: methods.kn:[[@LINE-1]]:9: error: this definition of 'P::set' does not match its declaration in the class
+void P::twice() { }
+// CHECK-DAG: methods.kn:[[@LINE-1]]:9: error: redefinition of 'P::twice'
+void P::nothere() { }
+// CHECK-DAG: methods.kn:[[@LINE-1]]:9: error: 'P' has no member function 'nothere'
+void Nope::f() { }
+// CHECK-DAG: methods.kn:[[@LINE-1]]:6: error: 'Nope' is not a class
+void P::dup();
+// CHECK-DAG: methods.kn:[[@LINE-1]]:9: error: a member function is declared inside its class
+int32_t free_fn() { return this->x; }
+// CHECK-DAG: methods.kn:[[@LINE-1]]:28: error: 'this' can only be used inside a member function
+
+void g(const P& c, P m) {
+    c.set(1);
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:7: error: cannot call 'set' on a const object because it is not a const member function
+    c.get();
+    m.hidden();
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:7: error: 'hidden' is a private member of 'P'
+    m.secret = 1;
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:7: error: 'secret' is a private member of 'P'
+    m.nothere();
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:7: error: 'P' has no member function 'nothere'
+    m.get;
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:7: error: 'get' is a member function
+    m.x(1);
+    m.get(1);
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:5: error: 'get' takes 0 arguments, but 1 was given
+    get();
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:5: error: use of undeclared name 'get'
+    Q q;
+    q.v = 1;
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:7: error: 'v' is a private member of 'Q'
+    int32_t n = 0;
+    n.get();
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:7: error: type 'int32_t' has no members
+    P* pp = &m;
+    pp.get();
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:8: error: the operand is a pointer of type 'P*'
+    m->get();
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:8: error: '->' needs a pointer, but the operand has type 'P'
+}

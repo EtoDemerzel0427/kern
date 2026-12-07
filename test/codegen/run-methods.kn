@@ -1,0 +1,102 @@
+// Member functions and references: calls through objects, pointers and
+// temporaries, the implicit 'this', const member functions, definitions
+// outside the class, reference parameters, locals and results.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Vec {
+    int32_t x;
+    int32_t y;
+
+    int32_t dot(const Vec& o) const { return x * o.x + y * o.y; }
+    void scale(int32_t k);
+    Vec plus(Vec o) const;
+    int32_t& first() { return x; }
+    Vec* self() { return this; }
+};
+
+void Vec::scale(int32_t k) {
+    x *= k;
+    this->y *= k;
+}
+
+Vec Vec::plus(Vec o) const { return Vec{x + o.x, y + o.y}; }
+
+class Counter {
+public:
+    void bump() { add(1); }
+    void add(int32_t n) { count += n; total = total + widen(n); }
+    int32_t get() const { return count; }
+    int64_t sum() const { return total; }
+private:
+    int64_t widen(int32_t n) const { return n; }
+    int32_t count = 0;
+    int64_t total = 0;
+};
+
+void swap(int32_t& a, int32_t& b) {
+    int32_t t = a;
+    a = b;
+    b = t;
+}
+
+int64_t twice(const int64_t& v) { return v + v; }
+
+int32_t& pick(bool first, int32_t& a, int32_t& b) {
+    if (first) { return a; }
+    return b;
+}
+
+int32_t main() {
+    Vec a{1, 2};
+    Vec b{3, 4};
+    printf(c"dot %d\n", a.dot(b));
+    a.scale(10);
+    printf(c"scaled %d %d\n", a.x, a.y);
+    Vec c = a.plus(b).plus(Vec{100, 200});
+    printf(c"plus %d %d\n", c.x, c.y);
+    c.first() = 7;
+    c.self()->first() += 1;
+    printf(c"first %d\n", c.x);
+    printf(c"temp dot %d\n", Vec{2, 3}.dot(Vec{4, 5}));
+
+    Counter n;
+    n.bump();
+    n.bump();
+    n.add(40);
+    printf(c"counter %d %lld\n", n.get(), n.sum());
+
+    int32_t p = 1;
+    int32_t q = 2;
+    swap(p, q);
+    printf(c"swap %d %d\n", p, q);
+    pick(true, p, q) = 50;
+    pick(false, p, q) += 5;
+    printf(c"pick %d %d\n", p, q);
+
+    int32_t& r = p;
+    r += 1;
+    const auto& cr = q;
+    auto& ar = a;
+    ar.x = 99;
+    Vec* pa = &ar;
+    printf(c"refs %d %d %d %d\n", p, cr, a.x, pa->dot(b));
+    printf(c"twice %lld %lld\n", twice(p), twice(21));
+    const Vec& tv = Vec{8, 9};
+    printf(c"tv %d\n", tv.dot(tv));
+    return 0;
+}
+
+// CHECK: dot 11
+// CHECK-NEXT: scaled 10 20
+// CHECK-NEXT: plus 113 224
+// CHECK-NEXT: first 8
+// CHECK-NEXT: temp dot 23
+// CHECK-NEXT: counter 42 42
+// CHECK-NEXT: swap 2 1
+// CHECK-NEXT: pick 50 6
+// CHECK-NEXT: refs 51 6 99 377
+// CHECK-NEXT: twice 102 42
+// CHECK-NEXT: tv 145

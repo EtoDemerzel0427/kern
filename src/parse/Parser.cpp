@@ -14,6 +14,21 @@ Parser::Parser(llvm::ArrayRef<Token> Tokens, ASTContext &Ctx,
       Diags(Diags) {
   assert(!Tokens.empty() && Tokens.back().is(tok::eof) &&
          "token array must end with eof");
+  prescanTypeNames();
+}
+
+// "struct Name" and "class Name" are the only ways to introduce a type so
+// far, and both announce themselves with a keyword, so one linear pass over
+// the tokens finds them all without parsing anything.
+void Parser::prescanTypeNames() {
+  for (size_t I = 0; I + 1 < Tokens.size(); ++I)
+    if (Tokens[I].isOneOf(tok::kw_struct, tok::kw_class) &&
+        Tokens[I + 1].is(tok::identifier))
+      TypeNames.insert(Tokens[I + 1].getText());
+}
+
+bool Parser::isTypeStart(const Token &Tok) const {
+  return getBuiltinTypeKind(Tok.getKind()).has_value() || isTypeName(Tok);
 }
 
 //===----------------------------------------------------------------------===//
@@ -162,23 +177,27 @@ bool Parser::isStartOfDeclaration() const {
   case tok::kw_auto:
     return true;
   default:
-    if (!getBuiltinTypeKind(cur().getKind()))
+    if (!isTypeStart(cur()))
       return false;
-    // "int32_t(x)" is a functional cast. A declarator cannot be parenthesized
-    // (spec §3.1), so a type followed by '(' is never a declaration.
-    return peek().isNot(tok::l_paren);
+    // "int32_t(x)" is a cast and "Point{1, 2}" is a value. A declarator
+    // cannot be parenthesized (spec §3.1), so a type followed by '(' or '{'
+    // is never a declaration.
+    return peek().isNot(tok::l_paren) && peek().isNot(tok::l_brace);
   }
 }
 
 // type:
-//   'const'? builtin-type 'const'? ('*' 'const'?)*
+//   'const'? (builtin-type | class-name) 'const'? ('*' 'const'?)* '&'?
 TypeRepr *Parser::parseType() {
   llvm::SMLoc Start = cur().getLocation();
 
   bool IsConst = tryConsume(tok::kw_const);
 
   std::optional<BuiltinTypeKind> BK = getBuiltinTypeKind(cur().getKind());
-  if (!BK) {
+  llvm::StringRef Name;
+  if (isTypeName(cur())) {
+    Name = cur().getText();
+  } else if (!BK) {
     if (cur().is(tok::identifier))
       errorAtCur("unknown type name '" + cur().getText() + "'");
     else
@@ -195,15 +214,28 @@ TypeRepr *Parser::parseType() {
     consume();
   }
 
-  TypeRepr *T = Ctx.create<BuiltinTypeRepr>(*BK, IsConst, rangeFrom(Start));
+  TypeRepr *T;
+  if (BK)
+    T = Ctx.create<BuiltinTypeRepr>(*BK, IsConst, rangeFrom(Start));
+  else
+    T = Ctx.create<NamedTypeRepr>(Name, IsConst, rangeFrom(Start));
   while (tryConsume(tok::star)) {
     bool IsPointerConst = tryConsume(tok::kw_const);
     T = Ctx.create<PointerTypeRepr>(T, IsPointerConst, rangeFrom(Start));
   }
 
-  if (cur().isOneOf(tok::amp, tok::ampamp)) {
-    errorAtCur("reference types are not implemented yet");
+  if (cur().is(tok::ampamp)) {
+    errorAtCur("rvalue references are not implemented yet");
     return nullptr;
+  }
+  if (tryConsume(tok::amp)) {
+    T = Ctx.create<ReferenceTypeRepr>(T, rangeFrom(Start));
+    // Nothing can follow the '&': no pointer to a reference, no reference
+    // to a reference, and a reference is never const itself.
+    if (cur().isOneOf(tok::star, tok::amp, tok::ampamp, tok::kw_const)) {
+      errorAtCur("'" + cur().getText() + "' cannot follow '&' in a type");
+      return nullptr;
+    }
   }
   return T;
 }
@@ -227,11 +259,15 @@ TranslationUnit *Parser::parseTranslationUnit() {
 }
 
 // top-level-decl:
+//   record-decl
 //   'extern' "C" type name function-rest
 //   type name function-rest
 //   'constexpr'? type name initializer ';'
 Decl *Parser::parseTopLevelDecl() {
   llvm::SMLoc Start = cur().getLocation();
+
+  if (cur().isOneOf(tok::kw_struct, tok::kw_class))
+    return parseRecordDecl();
 
   bool IsExternC = false;
   if (tryConsume(tok::kw_extern)) {
@@ -271,12 +307,38 @@ Decl *Parser::parseTopLevelDecl() {
   }
   Token Name = consume();
 
+  // "T C::f(...) { }" defines, outside the class, a member function that
+  // was declared inside it.
+  Token Qualifier;
+  bool IsQualified = cur().is(tok::coloncolon);
+  if (IsQualified) {
+    Qualifier = Name;
+    consume();
+    if (cur().isNot(tok::identifier)) {
+      errorAtCur("expected a member name after '::'");
+      return nullptr;
+    }
+    Name = consume();
+    if (cur().isNot(tok::l_paren)) {
+      errorAtCur("only member functions can be defined outside their class");
+      return nullptr;
+    }
+    if (IsExternC) {
+      error(Start, "a member function cannot be extern \"C\"");
+      return nullptr;
+    }
+  }
+
   if (cur().is(tok::l_paren)) {
     if (IsConstexpr) {
       error(Start, "constexpr functions are not implemented yet");
       return nullptr;
     }
-    return parseFunctionAfterName(Start, Type, Name, IsExternC);
+    FunctionDecl *F = parseFunctionAfterName(Start, Type, Name, IsExternC,
+                                             /*IsMember=*/IsQualified);
+    if (F && IsQualified)
+      F->setQualifier(Qualifier.getText(), Qualifier.getLocation());
+    return F;
   }
 
   if (IsExternC) {
@@ -287,14 +349,158 @@ Decl *Parser::parseTopLevelDecl() {
                                /*InForInit=*/false);
 }
 
+// record-decl:
+//   ('struct' | 'class') name '{' member* '}' ';'
+// member:
+//   ('public' | 'protected' | 'private') ':'
+//   field
+//   type name function-rest
+RecordDecl *Parser::parseRecordDecl() {
+  llvm::SMLoc Start = cur().getLocation();
+  bool IsClass = consume().is(tok::kw_class);
+
+  if (cur().isNot(tok::identifier)) {
+    errorAtCur(llvm::Twine("expected a name after '") +
+               (IsClass ? "class" : "struct") + "'");
+    return nullptr;
+  }
+  Token Name = consume();
+
+  if (cur().is(tok::semi)) {
+    errorAtCur("'" + Name.getText() +
+               "' does not need a forward declaration; a type can be used "
+               "before its definition");
+    return nullptr;
+  }
+  if (cur().is(tok::colon)) {
+    errorAtCur("inheritance is not implemented yet");
+    return nullptr;
+  }
+  if (!expect(tok::l_brace, "to begin the definition of '" + Name.getText() +
+                                "'"))
+    return nullptr;
+
+  // The one difference between the two keywords, as in C++.
+  AccessSpecifier Access =
+      IsClass ? AccessSpecifier::Private : AccessSpecifier::Public;
+
+  llvm::SmallVector<FieldDecl *, 8> Fields;
+  llvm::SmallVector<FunctionDecl *, 8> Methods;
+  while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
+    if (cur().isOneOf(tok::kw_public, tok::kw_protected, tok::kw_private)) {
+      tok::TokenKind Kind = consume().getKind();
+      Access = Kind == tok::kw_public      ? AccessSpecifier::Public
+               : Kind == tok::kw_protected ? AccessSpecifier::Protected
+                                           : AccessSpecifier::Private;
+      expect(tok::colon, "after the access specifier");
+      continue;
+    }
+    if (tryConsume(tok::semi))
+      continue;
+    Decl *Member = parseMember(Access, Fields.size(), Name.getText());
+    if (!Member)
+      skipToStmtEnd(); // drop the broken member and keep going
+    else if (auto *Field = llvm::dyn_cast<FieldDecl>(Member))
+      Fields.push_back(Field);
+    else
+      Methods.push_back(llvm::cast<FunctionDecl>(Member));
+  }
+  if (!expect(tok::r_brace, "to close the definition of '" + Name.getText() +
+                                "'"))
+    return nullptr;
+  // Easy to forget, and what follows is unaffected, so the class is kept.
+  expect(tok::semi, "after the class definition");
+
+  auto *R = Ctx.create<RecordDecl>(Name.getText(), Name.getLocation(), IsClass,
+                                   Ctx.copyArray<FieldDecl *>(Fields),
+                                   Ctx.copyArray<FunctionDecl *>(Methods),
+                                   rangeFrom(Start));
+  for (FunctionDecl *M : Methods)
+    M->setParent(R);
+  return R;
+}
+
+// field:
+//   type name ('=' expression | '{' (expression (',' expression)*)? '}')? ';'
+Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
+                          llvm::StringRef ClassName) {
+  llvm::SMLoc Start = cur().getLocation();
+
+  // Everything a class can contain besides data members comes later. Each
+  // gets its own message so that the limitation is obvious.
+  switch (cur().getKind()) {
+  case tok::tilde:
+    errorAtCur("destructors are not implemented yet");
+    return nullptr;
+  case tok::kw_static:
+    errorAtCur("static members are not implemented yet");
+    return nullptr;
+  case tok::kw_struct:
+  case tok::kw_class:
+    errorAtCur("nested types are not implemented yet");
+    return nullptr;
+  default:
+    break;
+  }
+  if (cur().is(tok::identifier) && cur().getText() == ClassName &&
+      peek().is(tok::l_paren)) {
+    errorAtCur("constructors are not implemented yet; a class without "
+               "constructors is initialized with '" + ClassName + "{...}'");
+    return nullptr;
+  }
+
+  TypeRepr *Type = parseType();
+  if (!Type)
+    return nullptr;
+  if (cur().isNot(tok::identifier)) {
+    errorAtCur("expected a member name after the type");
+    return nullptr;
+  }
+  Token Name = consume();
+
+  if (cur().is(tok::l_paren)) {
+    FunctionDecl *F = parseFunctionAfterName(Start, Type, Name,
+                                             /*IsExternC=*/false,
+                                             /*IsMember=*/true);
+    if (F)
+      F->setAccess(Access);
+    return F;
+  }
+  if (cur().is(tok::l_square)) {
+    errorAtCur("C arrays are not part of Kern; use 'array<T, N>'");
+    return nullptr;
+  }
+  if (cur().is(tok::comma)) {
+    errorAtCur("a declaration introduces exactly one name; write a separate "
+               "declaration for each member");
+    return nullptr;
+  }
+
+  Expr *DefaultInit = nullptr;
+  if (tryConsume(tok::equal)) {
+    DefaultInit = parseExpression();
+    if (!DefaultInit)
+      return nullptr;
+  } else if (cur().is(tok::l_brace)) {
+    // "T m{a, b};" means the same as "T m = T{a, b};".
+    DefaultInit = parseInitList(Type, cur().getLocation());
+    if (!DefaultInit)
+      return nullptr;
+  }
+  expect(tok::semi, "after the member declaration");
+
+  return Ctx.create<FieldDecl>(Type, Name.getText(), Name.getLocation(), Access,
+                               DefaultInit, Index, rangeFrom(Start));
+}
+
 // function-rest:
-//   '(' param-list? ')' ('->' type)? (';' | compound-stmt)
+//   '(' param-list? ')' 'const'? ('->' type)? (';' | compound-stmt)
 // param-list:
 //   param (',' param)* (',' '...')?
 //   '...'
 FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                              TypeRepr *ReturnType, Token Name,
-                                             bool IsExternC) {
+                                             bool IsExternC, bool IsMember) {
   consume(); // '('
 
   llvm::SmallVector<ParamDecl *, 8> Params;
@@ -317,6 +523,16 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   }
   if (!expect(tok::r_paren, "to close the parameter list"))
     return nullptr;
+
+  bool IsConst = false;
+  if (cur().is(tok::kw_const)) {
+    if (!IsMember) {
+      errorAtCur("only a member function can be 'const'");
+      return nullptr;
+    }
+    consume();
+    IsConst = true;
+  }
 
   // auto f() -> T
   if (cur().is(tok::arrow)) {
@@ -341,10 +557,12 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
     return nullptr;
   }
 
-  return Ctx.create<FunctionDecl>(ReturnType, Name.getText(),
-                                  Name.getLocation(),
-                                  Ctx.copyArray<ParamDecl *>(Params), Body,
-                                  IsExternC, IsVariadic, rangeFrom(Start));
+  auto *F = Ctx.create<FunctionDecl>(ReturnType, Name.getText(),
+                                     Name.getLocation(),
+                                     Ctx.copyArray<ParamDecl *>(Params), Body,
+                                     IsExternC, IsVariadic, rangeFrom(Start));
+  F->setConst(IsConst);
+  return F;
 }
 
 // param:
@@ -434,15 +652,7 @@ VarDecl *Parser::parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
     Args.push_back(Init);
   } else if (tryConsume(tok::l_brace)) {
     Style = VarDecl::InitStyle::Direct;
-    if (cur().isNot(tok::r_brace)) {
-      do {
-        Expr *Arg = parseExpression();
-        if (!Arg)
-          return nullptr;
-        Args.push_back(Arg);
-      } while (tryConsume(tok::comma));
-    }
-    if (!expect(tok::r_brace, "to close the initializer"))
+    if (!parseInitListArgs(Args))
       return nullptr;
   } else if (cur().is(tok::l_paren)) {
     // "T x(args);" is where C++'s most vexing parse comes from.

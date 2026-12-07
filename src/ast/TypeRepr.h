@@ -1,6 +1,7 @@
 #ifndef KERN_AST_TYPEREPR_H
 #define KERN_AST_TYPEREPR_H
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/SMLoc.h"
 #include <cstdint>
 
@@ -39,7 +40,7 @@ const char *getBuiltinTypeName(BuiltinTypeKind Kind);
 /// TypeRepr to a canonical type of its own.
 class TypeRepr {
 public:
-  enum Kind : uint8_t { K_Builtin, K_Pointer };
+  enum Kind : uint8_t { K_Builtin, K_Named, K_Pointer, K_Reference };
 
   Kind getKind() const { return TheKind; }
   bool isConst() const { return IsConst; }
@@ -68,6 +69,21 @@ private:
   BuiltinTypeKind BK;
 };
 
+/// A type referred to by name: a class or struct. Which declaration the name
+/// means is found by semantic analysis.
+class NamedTypeRepr : public TypeRepr {
+public:
+  NamedTypeRepr(llvm::StringRef Name, bool IsConst, llvm::SMRange Range)
+      : TypeRepr(K_Named, IsConst, Range), Name(Name) {}
+
+  llvm::StringRef getName() const { return Name; }
+
+  static bool classof(const TypeRepr *T) { return T->getKind() == K_Named; }
+
+private:
+  llvm::StringRef Name;
+};
+
 /// "T*". isConst() says whether the pointer itself is const ("T* const").
 class PointerTypeRepr : public TypeRepr {
 public:
@@ -80,6 +96,20 @@ public:
 
 private:
   TypeRepr *Pointee;
+};
+
+/// "T&". A reference is never const itself, so isConst() is always false.
+class ReferenceTypeRepr : public TypeRepr {
+public:
+  ReferenceTypeRepr(TypeRepr *Referent, llvm::SMRange Range)
+      : TypeRepr(K_Reference, /*IsConst=*/false, Range), Referent(Referent) {}
+
+  TypeRepr *getReferent() const { return Referent; }
+
+  static bool classof(const TypeRepr *T) { return T->getKind() == K_Reference; }
+
+private:
+  TypeRepr *Referent;
 };
 
 /// Prints the type the way a C++ programmer would write it.

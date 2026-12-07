@@ -55,6 +55,17 @@ void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS) {
     OS << getBuiltinTypeName(B->getBuiltinKind());
     return;
   }
+  if (const auto *N = llvm::dyn_cast<NamedTypeRepr>(T)) {
+    if (N->isConst())
+      OS << "const ";
+    OS << N->getName();
+    return;
+  }
+  if (const auto *R = llvm::dyn_cast<ReferenceTypeRepr>(T)) {
+    printTypeRepr(R->getReferent(), OS);
+    OS << '&';
+    return;
+  }
   const auto *P = llvm::cast<PointerTypeRepr>(T);
   printTypeRepr(P->getPointee(), OS);
   OS << '*';
