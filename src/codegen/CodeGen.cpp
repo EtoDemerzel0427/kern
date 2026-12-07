@@ -151,8 +151,17 @@ llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
   llvm::SmallVector<llvm::Type *, 8> Elements;
   for (const FieldDecl *F : R->getFields())
     Elements.push_back(memoryType(F->getType()));
+  // An object takes at least one byte (spec §5.1).
+  if (Elements.empty())
+    Elements.push_back(B.getInt8Ty());
   llvm::StructType *Result =
       llvm::StructType::create(Context, Elements, getStructName(R));
+  // sizeof and alignof were answered by the front end.
+  assert(M->getDataLayout().getTypeAllocSize(Result) ==
+             getLayout(R->getType()).Size &&
+         M->getDataLayout().getABITypeAlign(Result).value() ==
+             getLayout(R->getType()).Align &&
+         "the front end and LLVM lay the class out differently");
   // Look the slot up again: the recursion above may have grown the map.
   RecordTypes[R] = Result;
   return Result;

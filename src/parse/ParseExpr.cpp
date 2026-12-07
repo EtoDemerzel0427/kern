@@ -211,8 +211,7 @@ Expr *Parser::parseUnary() {
   switch (cur().getKind()) {
   case tok::kw_sizeof:
   case tok::kw_alignof:
-    errorAtCur("'" + cur().getText() + "' is not implemented yet");
-    return nullptr;
+    return parseTypeTrait(Start);
   case tok::kw_try:
     errorAtCur("'try' expressions are not implemented yet");
     return nullptr;
@@ -379,6 +378,62 @@ Expr *Parser::parseValueOfType(TypeRepr *Type, llvm::SMLoc Start,
   return nullptr;
 }
 
+// type-trait:
+//   ('sizeof' | 'alignof') '(' type ')'
+//   'is_trivially_copyable_v' '<' type '>'       (after 'std' '::')
+//   'is_trivially_destructible_v' '<' type '>'
+//   'is_same_v' '<' type ',' type '>'
+Expr *Parser::parseTypeTrait(llvm::SMLoc Start) {
+  Token Name = consume();
+  llvm::SmallVector<TypeRepr *, 2> Types;
+  if (Name.is(tok::kw_sizeof) || Name.is(tok::kw_alignof)) {
+    if (!expect(tok::l_paren, "after '" + Name.getText() + "'"))
+      return nullptr;
+    if (!isTypeStart(cur()) && cur().isNot(tok::kw_const)) {
+      errorAtCur("'" + Name.getText() + "' of an expression is not "
+                 "implemented yet; write the type, as in '" +
+                 Name.getText() + "(int32_t)'");
+      return nullptr;
+    }
+    TypeRepr *Type = parseType();
+    if (!Type || !expect(tok::r_paren, "after the type"))
+      return nullptr;
+    Types.push_back(Type);
+    return Ctx.create<TypeTraitExpr>(Name.is(tok::kw_sizeof)
+                                         ? TypeTrait::SizeOf
+                                         : TypeTrait::AlignOf,
+                                     Ctx.copyArray<TypeRepr *>(Types),
+                                     rangeFrom(Start));
+  }
+
+  TypeTrait Trait = Name.getText() == "is_trivially_copyable_v"
+                        ? TypeTrait::IsTriviallyCopyable
+                    : Name.getText() == "is_trivially_destructible_v"
+                        ? TypeTrait::IsTriviallyDestructible
+                        : TypeTrait::IsSame;
+  unsigned Wanted = Trait == TypeTrait::IsSame ? 2 : 1;
+  if (!expect(tok::less, "after 'std::" + Name.getText() +
+                             "': the type it is asked about"))
+    return nullptr;
+  do {
+    TypeRepr *Type = parseType();
+    if (!Type)
+      return nullptr;
+    Types.push_back(Type);
+  } while (tryConsume(tok::comma));
+  if (!consumeTemplateClose("after the type"))
+    return nullptr;
+  if (Types.size() != Wanted) {
+    error(Name.getLocation(),
+          "'std::" + Name.getText() + "' takes " +
+              (Wanted == 1 ? "one type" : "two types") + ", not " +
+              llvm::Twine(Types.size()));
+    return nullptr;
+  }
+  return Ctx.create<TypeTraitExpr>(Trait, Ctx.copyArray<TypeRepr *>(Types),
+                                   rangeFrom(Start));
+}
+
 // builtin-call:
 //   'std' '::' name ('<' type '>')? '(' args ')'
 Expr *Parser::parseBuiltinCall(llvm::SMLoc Start) {
@@ -467,11 +522,19 @@ Expr *Parser::parsePrimary() {
            cur().getText() == "construct_at" ||
            cur().getText() == "destroy_at"))
         return parseBuiltinCall(Start);
+      if (cur().is(tok::identifier) &&
+          (cur().getText() == "is_trivially_copyable_v" ||
+           cur().getText() == "is_trivially_destructible_v" ||
+           cur().getText() == "is_same_v"))
+        return parseTypeTrait(Start);
       if (cur().isNot(tok::identifier) || cur().getText() != "move") {
         errorAtCur("the standard library is not implemented yet; only "
-                   "'std::move' and the memory functions 'std::allocate', "
+                   "'std::move', the memory functions 'std::allocate', "
                    "'std::deallocate', 'std::construct_at' and "
-                   "'std::destroy_at' are available");
+                   "'std::destroy_at', and the type traits "
+                   "'std::is_trivially_copyable_v', "
+                   "'std::is_trivially_destructible_v' and 'std::is_same_v' "
+                   "are available");
         return nullptr;
       }
       consume();

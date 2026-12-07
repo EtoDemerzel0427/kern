@@ -6,7 +6,7 @@ void f(int32_t x) {
     switch (x) { }
     // CHECK: not-yet.kn:[[@LINE-1]]:5: error: switch statements are not implemented yet
     x = sizeof(x);
-    // CHECK: not-yet.kn:[[@LINE-1]]:9: error: {{.*}}not implemented yet
+    // CHECK: not-yet.kn:[[@LINE-1]]:16: error: 'sizeof' of an expression is not implemented yet; write the type, as in 'sizeof(int32_t)'
     int32_t y = std::max(x, 1);
     // CHECK: not-yet.kn:[[@LINE-1]]:22: error: the standard library is not implemented yet
 }

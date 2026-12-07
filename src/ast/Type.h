@@ -148,6 +148,21 @@ private:
   const RecordDecl *D;
 };
 
+/// How many bytes an object of a type takes, padding at the end
+/// included, and what its address must be a multiple of.
+struct TypeLayout {
+  uint64_t Size = 0;
+  uint64_t Align = 1;
+};
+
+/// The layout of an object type. That of a class follows the rules of C:
+/// members in declaration order, each at the next offset that suits its
+/// alignment. A class without members takes one byte, so that two objects
+/// never share an address. The back end lays classes out by the same
+/// rules and checks that it arrives at the same numbers. Only 64-bit
+/// targets are supported for now.
+TypeLayout getLayout(QualType T);
+
 /// Prints the type the way it is written in source: "const char*".
 void printType(QualType T, llvm::raw_ostream &OS);
 std::string toString(QualType T);

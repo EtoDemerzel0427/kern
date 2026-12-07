@@ -18,7 +18,8 @@ public:
   InstantiationScope(Sema &S, const Decl *Instance, const Decl *Code = nullptr)
       : S(S), Scopes(std::move(S.Scopes)), Module(S.CurModule),
         File(S.CurFile), Function(S.CurFunction), LoopDepth(S.LoopDepth),
-        Body(S.Body), Uses(S.CurUses) {
+        Body(S.Body), Uses(S.CurUses), InInstantiation(S.InInstantiation) {
+    S.InInstantiation = true;
     const TemplateDecl *T = Instance->getTemplate();
     if (S.Deps)
       S.CurUses = &S.Deps->of(Code ? Code : Instance);
@@ -49,6 +50,7 @@ public:
     S.LoopDepth = LoopDepth;
     S.Body = Body;
     S.CurUses = Uses;
+    S.InInstantiation = InInstantiation;
   }
 
 private:
@@ -60,6 +62,7 @@ private:
   unsigned LoopDepth;
   BodyInfo *Body;
   UseSet *Uses;
+  bool InInstantiation;
 };
 
 bool Sema::resolveTemplateArgs(const TemplateDecl *T,

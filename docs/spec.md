@@ -535,7 +535,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **求值顺序全部从左到右**，包括函数参数和二元运算的两个操作数。
 - **条件必须是 `bool`**：`if (p)`、`while (n)` 都不允许，要写 `if (p != nullptr)`、`while (n != 0)`。`!` 也只能作用于 `bool`，`!p`（`p` 是指针）不允许。
 - **赋值不能直接作为条件**：`if (a = b)` 报错。其他地方赋值仍然是表达式，`a = b = c` 可以用。
-- `sizeof(T)`、`alignof(T)` 和 C++ 一样。
+- `sizeof(T)`、`alignof(T)` 和 C++ 一样，类型是 `size_t`。类的布局和等价的 C 结构体相同；没有成员的类占 1 个字节。目前只能写类型，`sizeof(表达式)` 还没有实现。
 - `c ? a : b` 的两个分支必须是同一类型（指针和 `nullptr` 除外）。两个分支都是同一类型的左值时结果是左值，否则是右值，和 C++ 一样。`const T& max(const T& a, const T& b) { return a < b ? b : a; }` 靠的就是这一条：结果如果是右值，返回的就是临时对象的引用。
 - `T(x)` 在 `T` 不是类类型时是显式转换，等于 `static_cast<T>(x)`。模板里写 `T(1)`，`T` 是 `double` 或者是一个有构造函数的类都能用。
 
@@ -619,6 +619,8 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 ### 8.4 类型 trait
 
 - `std::is_trivially_copyable_v<T>`、`std::is_same_v<A, B>` 等名字和 C++ 一样，但由编译器内建实现，不是靠特化写出来的。
+- 已经有的三个：`std::is_trivially_copyable_v<T>`、`std::is_trivially_destructible_v<T>`、`std::is_same_v<A, B>`，不需要 `import std;`。
+- "可平凡拷贝"的定义和 C++ 一样：类有的每个拷贝/移动操作都是编译器生成的（没声明，或者写了 `= default`），至少有一个，析构函数也是编译器生成的，并且每个成员都满足同样的条件。只写了 `~T() = default;` 的类按 §5.4 没有任何拷贝/移动操作，所以不算；它仍然是可平凡析构的。
 
 ### 8.5 变参模板（M4b）
 
@@ -645,7 +647,7 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 
 还没有的：
 
-- concepts、`requires`、简写的 `auto` 参数、`if constexpr`、`static_assert`。
+- concepts、`requires`、简写的 `auto` 参数。`if constexpr`、`static_assert`、`sizeof` 和三个类型 trait 已经有了，见 §8.4 和 §10。
 - 非类型模板参数、默认模板实参、别名模板、变量模板、成员模板。
 - 全特化（§8.3）、类型 trait（§8.4）。
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。
@@ -693,6 +695,9 @@ private:
 ## 10. 编译期计算
 
 - `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。
+- 目前能在编译期算的：整数、`bool`、`char` 类型的表达式，由字面量、`sizeof`、`alignof`、类型 trait、局部的 `constexpr` 变量，经过内建运算符和这几种类型之间的转换组成。运行时会终止程序的运算（除以零、移位超出位宽）在编译期没有值，用在需要常量的地方会报错。溢出按回绕算，和运行时一样。
+- `static_assert(条件);` 和 `static_assert(条件, "说明");` 目前只能写在函数体里，命名空间作用域和类里的还没有实现。
+- `if constexpr (条件)`：条件必须是常量，只有被选中的分支生成代码。在模板的实例化里，没被选中的分支不做语义检查，所以可以写对这组模板实参不成立的代码；在模板之外，两个分支都要检查。和 C++ 的差别：C++ 在模板里只对"依赖模板参数的条件"跳过检查，Kern 的模板在实例化之前本来就不检查（§8.6），所以实例化里一律跳过。判断"函数会不会不返回值就结束"（§6）时只看被选中的分支。
 - 编译期函数调用要等 KIR 解释器做出来（M6 之后）。目标是：只要不做 I/O、不 `reinterpret_cast`，任何函数都能在编译期执行。不需要像 C++ 那样，每个标准版本放宽一点限制。
 - 不提供 `consteval`。
 
@@ -956,7 +961,8 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M3b（已完成） | §2.4：接口哈希、构建缓存、增量编译 | 改一个模块的函数体，依赖它的模块不重编：`test/modules/incremental.kn` |
 | M3c | `export import`、命名空间别名、`using`（等 `std` 需要它们时再做，不挡 M4） | `std` 转发 `core` |
 | M4a（已完成） | §8.1 的类模板和函数模板（只有类型参数）、实参推导、§11 的四个内存函数，细节见 §8.6 | 用 Kern 写出 `vector<T>`，用 `construct_at`/`destroy_at` 管理元素：`test/codegen/run-vector.kn` |
-| M4 剩下的 | §8.1 的 concepts、`if constexpr`、非类型参数、别名模板；§8.3、§8.4；§7.3；`sizeof`；非导出函数改内部链接 | `vector<T>` 对可平凡拷贝的 `T` 用 `memcpy` 扩容；`hash<Point>` 特化 |
+| M4c（已完成） | `if constexpr`、`static_assert`、`sizeof`/`alignof`、§8.4 的三个 trait、整数的常量求值（§10） | `vector<T>` 对可平凡拷贝的 `T` 用 `memcpy` 扩容：`test/codegen/run-relocate.kn` |
+| M4 剩下的 | §8.1 的 concepts、非类型参数、别名模板；§8.3；§7.3；非导出函数改内部链接 | `hash<Point>` 特化 |
 | M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |

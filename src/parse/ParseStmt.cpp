@@ -41,6 +41,8 @@ Stmt *Parser::parseStatement() {
     consume();
     expect(tok::semi, "after 'continue'");
     return Ctx.create<ContinueStmt>(rangeFrom(Start));
+  case tok::kw_static_assert:
+    return parseStaticAssert();
   case tok::kw_switch:
   case tok::kw_case:
   case tok::kw_default:
@@ -110,17 +112,44 @@ Expr *Parser::parseCondition() {
   return Cond;
 }
 
+// static-assert:
+//   'static_assert' '(' expression (',' string-literal)? ')' ';'
+Stmt *Parser::parseStaticAssert() {
+  llvm::SMLoc Start = cur().getLocation();
+  consume(); // 'static_assert'
+  if (!expect(tok::l_paren, "after 'static_assert'"))
+    return nullptr;
+  Expr *Cond = parseAssignment();
+  if (!Cond)
+    return nullptr;
+  llvm::StringRef Message;
+  if (tryConsume(tok::comma)) {
+    if (cur().isNot(tok::string_literal) &&
+        cur().isNot(tok::c_string_literal)) {
+      errorAtCur("expected the message of the static_assert, a string "
+                 "literal");
+      return nullptr;
+    }
+    // The message is shown as written: nothing reads its bytes.
+    Message = consume().getText();
+    Message.consume_front("c");
+    Message = Message.drop_front().drop_back();
+  }
+  if (!expect(tok::r_paren, "after the static_assert") ||
+      !expect(tok::semi, "after the static_assert"))
+    return nullptr;
+  return Ctx.create<StaticAssertStmt>(Cond, Message, rangeFrom(Start));
+}
+
 // if-stmt:
-//   'if' '(' (var-decl)? expression ')' statement ('else' statement)?
+//   'if' 'constexpr'? '(' (var-decl)? expression ')' statement
+//   ('else' statement)?
 Stmt *Parser::parseIfStmt() {
   llvm::SMLoc Start = cur().getLocation();
   consume(); // 'if'
 
-  if (cur().is(tok::kw_constexpr)) {
-    errorAtCur("'if constexpr' is not implemented yet");
-    return nullptr;
-  }
-  if (!expect(tok::l_paren, "after 'if'"))
+  bool IsConstexpr = tryConsume(tok::kw_constexpr);
+  if (!expect(tok::l_paren, IsConstexpr ? "after 'if constexpr'" : "after 'if'"))
     return nullptr;
 
   // if (init; cond): the init is a declaration, which brings its own ';'.
@@ -150,7 +179,8 @@ Stmt *Parser::parseIfStmt() {
     if (!Else)
       return nullptr;
   }
-  return Ctx.create<IfStmt>(Init, Cond, Then, Else, rangeFrom(Start));
+  return Ctx.create<IfStmt>(Init, Cond, Then, Else, IsConstexpr,
+                            rangeFrom(Start));
 }
 
 // while-stmt:

@@ -478,6 +478,8 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     return checkMove(cast<MoveExpr>(E), Hint);
   case Expr::K_BuiltinCall:
     return checkBuiltinCall(cast<BuiltinCallExpr>(E));
+  case Expr::K_TypeTrait:
+    return checkTypeTrait(cast<TypeTraitExpr>(E));
   }
   llvm_unreachable("unknown expression kind");
 }

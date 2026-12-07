@@ -277,7 +277,7 @@ void Dumper::dump(const Stmt *S) {
   case Stmt::K_If: {
     // Children: init, condition, then, else.
     const auto *If = cast<IfStmt>(S);
-    header("IfStmt", S->getLoc()) << '\n';
+    header("IfStmt", S->getLoc()) << (If->isConstexpr() ? " constexpr\n" : "\n");
     Indent I(*this);
     dumpOrNull(If->getInit());
     dump(If->getCond());
@@ -328,6 +328,16 @@ void Dumper::dump(const Stmt *S) {
   case Stmt::K_Null:
     header("NullStmt", S->getLoc()) << '\n';
     return;
+  case Stmt::K_StaticAssert: {
+    const auto *A = cast<StaticAssertStmt>(S);
+    header("StaticAssertStmt", S->getLoc());
+    if (!A->getMessage().empty())
+      OS << " \"" << A->getMessage() << '"';
+    OS << '\n';
+    Indent I(*this);
+    dump(A->getCond());
+    return;
+  }
   }
 }
 
@@ -485,6 +495,16 @@ void Dumper::dumpExpr(const Expr *E) {
     exprType(E) << '\n';
     Indent I(*this);
     dump(M->getOperand());
+    return;
+  }
+  case Expr::K_TypeTrait: {
+    const auto *T = cast<TypeTraitExpr>(E);
+    header("TypeTraitExpr", E->getLoc()) << ' ' << getSpelling(T->getTrait());
+    for (const TypeRepr *Type : T->getTypes())
+      type(Type);
+    if (Info && Info->get(E).Ty)
+      OS << " = " << Info->valueOf(T);
+    exprType(E) << '\n';
     return;
   }
   case Expr::K_BuiltinCall: {

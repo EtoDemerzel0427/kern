@@ -1,0 +1,111 @@
+// The M4 acceptance test for "if constexpr" and the type traits: a vector
+// that grows by copying bytes when its elements allow that, and by moving
+// them one at a time when they do not.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// RUN: %kernc --dump-typed-ast %s | FileCheck %s --check-prefix=AST
+
+extern "C" int32_t printf(const char* fmt, ...);
+extern "C" void* memcpy(void* dst, const void* src, size_t n);
+
+struct Point { int32_t x = 0; int32_t y = 0; };
+
+struct Tracked {
+    int32_t v = 0;
+    int32_t* moves = nullptr; // counts the moves, in main
+    Tracked(int32_t v, int32_t* moves) : v{v}, moves{moves} {}
+    Tracked(Tracked&& other) : v{other.v}, moves{other.moves} { *moves += 1; }
+    ~Tracked() {}
+};
+
+template <typename T>
+class vector {
+public:
+    vector() {}
+    ~vector() {
+        if constexpr (!std::is_trivially_destructible_v<T>) {
+            for (size_t i = 0; i < len; ++i) {
+                std::destroy_at(data + i);
+            }
+        }
+        std::deallocate(data, cap);
+    }
+
+    void push(T value) {
+        if (len == cap) {
+            grow();
+        }
+        std::construct_at(data + len, std::move(value));
+        len += 1;
+    }
+    T& operator[](size_t i) { return data[i]; }
+    size_t size() const { return len; }
+
+private:
+    void grow() {
+        size_t wider = cap == 0 ? 2 : cap * 2;
+        T* fresh = std::allocate<T>(wider);
+        if constexpr (std::is_trivially_copyable_v<T>) {
+            // The bytes are the object.
+            if (len != 0) {
+                memcpy(fresh, data, len * sizeof(T));
+            }
+        } else {
+            for (size_t i = 0; i < len; ++i) {
+                std::construct_at(fresh + i, std::move(data[i]));
+                std::destroy_at(data + i);
+            }
+        }
+        std::deallocate(data, cap);
+        data = fresh;
+        cap = wider;
+    }
+
+    T* data = nullptr;
+    size_t len = 0;
+    size_t cap = 0;
+};
+
+// The instantiation for Point has the memcpy and no loop; the one for
+// Tracked has the loop and no memcpy.
+// IR-LABEL: define linkonce_odr void @_K6vectorI5PointE4grow(
+// IR-NOT:     for.cond:
+// IR:         call ptr @memcpy(
+// IR-NOT:     for.cond:
+// IR:         ret void
+// IR-LABEL: define linkonce_odr void @_K6vectorI7TrackedE4grow(
+// IR-NOT:     @memcpy
+// IR:       for.cond:
+// IR-NOT:     @memcpy
+// IR:         ret void
+
+// AST: StaticAssertStmt {{.*}} "sizes"
+// AST: TypeTraitExpr {{.*}} sizeof 'Point' = 8 : 'size_t'
+// AST: IfStmt {{.*}} constexpr
+// AST: TypeTraitExpr {{.*}} std::is_same_v 'int32_t' 'int64_t' = 0 : 'bool'
+
+int32_t main() {
+    static_assert(sizeof(Point) == 8, "sizes");
+    if constexpr (std::is_same_v<int32_t, int64_t>) {
+        printf(c"never\n");
+    }
+
+    vector<Point> points;
+    for (int32_t i = 0; i < 9; ++i) {
+        points.push(Point{i, i * 2});
+    }
+    // CHECK: points 9: 0 16
+    printf(c"points %d: %d %d\n", int32_t(points.size()), points[0].x, points[8].y);
+
+    vector<Tracked> tracked;
+    int32_t moves = 0;
+    for (int32_t i = 0; i < 5; ++i) {
+        tracked.push(Tracked{i, &moves});
+    }
+    // Growing to 2, 4 and 8 moves 2 and then 4 elements; each push moves
+    // its argument into place.
+    // CHECK: tracked 5: 0 4, moves 11
+    printf(c"tracked %d: %d %d, moves %d\n", int32_t(tracked.size()), tracked[0].v, tracked[4].v, moves);
+    return 0;
+}

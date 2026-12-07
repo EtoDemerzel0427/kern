@@ -1099,10 +1099,11 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
 // A deliberately simple, purely structural analysis. It never looks at the
 // value of a condition, except that "while (true)" and "for (;;)" without a
 // break are known not to finish.
-bool Sema::neverFallsThrough(const Stmt *S) {
+bool Sema::neverFallsThrough(const Stmt *S) const {
   // Whether a loop body contains a break that leaves this very loop.
   struct BreakFinder {
-    static bool find(const Stmt *S) {
+    const BodyInfo &Info;
+    bool find(const Stmt *S) const {
       if (!S)
         return false;
       switch (S->getKind()) {
@@ -1113,15 +1114,19 @@ bool Sema::neverFallsThrough(const Stmt *S) {
           if (find(Child))
             return true;
         return false;
-      case Stmt::K_If:
-        return find(cast<IfStmt>(S)->getThen()) ||
-               find(cast<IfStmt>(S)->getElse());
+      case Stmt::K_If: {
+        const auto *If = cast<IfStmt>(S);
+        // Only one branch of an "if constexpr" is part of the function.
+        if (If->isConstexpr())
+          return find(Info.takesThen(If) ? If->getThen() : If->getElse());
+        return find(If->getThen()) || find(If->getElse());
+      }
       default:
         // A break inside a nested loop belongs to that loop.
         return false;
       }
     }
-  };
+  } Breaks{*Body};
 
   switch (S->getKind()) {
   case Stmt::K_Return:
@@ -1133,17 +1138,21 @@ bool Sema::neverFallsThrough(const Stmt *S) {
     return false;
   case Stmt::K_If: {
     const auto *If = cast<IfStmt>(S);
+    if (If->isConstexpr()) {
+      const Stmt *Taken = Body->takesThen(If) ? If->getThen() : If->getElse();
+      return Taken && neverFallsThrough(Taken);
+    }
     return If->getElse() && neverFallsThrough(If->getThen()) &&
            neverFallsThrough(If->getElse());
   }
   case Stmt::K_While: {
     const auto *W = cast<WhileStmt>(S);
     const auto *Cond = dyn_cast<BoolLiteral>(W->getCond());
-    return Cond && Cond->getValue() && !BreakFinder::find(W->getBody());
+    return Cond && Cond->getValue() && !Breaks.find(W->getBody());
   }
   case Stmt::K_For: {
     const auto *F = cast<ForStmt>(S);
-    return !F->getCond() && !BreakFinder::find(F->getBody());
+    return !F->getCond() && !Breaks.find(F->getBody());
   }
   case Stmt::K_Do:
     return neverFallsThrough(cast<DoStmt>(S)->getBody());
@@ -1306,9 +1315,14 @@ void Sema::checkLocalVar(VarDecl *V) {
 
   markDestroyUsed(Ty);
 
-  // There is no constant evaluator yet, so constexpr is limited to what is
-  // constant by construction.
-  if (V->isConstexpr()) {
+  // An integer, bool or char has to be something the compiler can compute
+  // (ConstantEval.cpp). For the other types constexpr is still limited to
+  // what is constant by construction.
+  if (V->isConstexpr() && !Args.empty() &&
+      (Ty->isInteger() || Ty->isBool() || Ty->isChar())) {
+    if (!evaluateConstant(Args[0], "the initializer of a constexpr variable"))
+      return;
+  } else if (V->isConstexpr()) {
     const Expr *Init = Args.empty() ? nullptr : V->getInitArgs()[0];
     while (Init && (isa<ParenExpr>(Init) || isa<UnaryExpr>(Init))) {
       if (const auto *P = dyn_cast<ParenExpr>(Init))
@@ -1319,9 +1333,10 @@ void Sema::checkLocalVar(VarDecl *V) {
     if (Init && !isa<IntegerLiteral>(Init) && !isa<FloatLiteral>(Init) &&
         !isa<BoolLiteral>(Init) && !isa<CharLiteral>(Init) &&
         !isa<NullptrLiteral>(Init)) {
-      error(Init->getLoc(), "constant evaluation is not implemented yet; a "
-                            "constexpr variable can only be initialized from "
-                            "a literal for now");
+      error(Init->getLoc(), "constant evaluation is only implemented for "
+                            "integers, 'bool' and 'char'; a constexpr "
+                            "variable of another type can only be "
+                            "initialized from a literal for now");
       return;
     }
   }
@@ -1378,14 +1393,44 @@ void Sema::checkStmt(Stmt *S) {
     if (If->getInit())
       checkStmt(If->getInit());
     checkCondition(If->getCond());
-    {
+
+    // "if constexpr": the branch that is not taken is no part of the
+    // function. In an instantiation it is not checked either, which is
+    // the point: it may be code that only works for other template
+    // arguments. Code outside templates is the same for everybody who
+    // compiles it, so there both branches have to be correct.
+    bool CheckThen = true, CheckElse = true;
+    if (If->isConstexpr()) {
+      std::optional<llvm::APSInt> Cond = evaluateConstant(
+          If->getCond(), "the condition of 'if constexpr'");
+      if (Cond) {
+        Body->setValue(If->getCond(), Cond->getBoolValue());
+        if (InInstantiation)
+          (Cond->getBoolValue() ? CheckElse : CheckThen) = false;
+      }
+    }
+    if (CheckThen) {
       ScopeRAII ThenScope(*this);
       checkStmt(If->getThen());
     }
-    if (If->getElse()) {
+    if (If->getElse() && CheckElse) {
       ScopeRAII ElseScope(*this);
       checkStmt(If->getElse());
     }
+    return;
+  }
+
+  case Stmt::K_StaticAssert: {
+    auto *A = cast<StaticAssertStmt>(S);
+    checkCondition(A->getCond());
+    std::optional<llvm::APSInt> Cond =
+        evaluateConstant(A->getCond(), "the condition of a static_assert");
+    if (Cond && !Cond->getBoolValue())
+      error(S->getLoc(),
+            A->getMessage().empty()
+                ? llvm::Twine("static assertion failed")
+                : "static assertion failed: " + A->getMessage(),
+            A->getCond()->getRange());
     return;
   }
 

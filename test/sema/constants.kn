@@ -1,0 +1,118 @@
+// sizeof, alignof, the type traits, static_assert and "if constexpr": what
+// the compiler computes while compiling (spec §8.4, §10).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Point { int32_t x = 0; int32_t y = 0; };
+struct Mixed { char c = 'a'; int64_t n = 0; bool b = false; };
+struct Empty {};
+struct Owner { int32_t* p = nullptr; ~Owner() {} };
+struct HoldsOwner { Owner o; };
+// "= default" is the compiler's operation, as in C++.
+struct OnlyCopy { int32_t x = 0; OnlyCopy() = default; OnlyCopy(const OnlyCopy& o) = default; };
+struct OnlyMove { int32_t x = 0; ~OnlyMove() = default; OnlyMove(OnlyMove&& o) = default; };
+// Declaring the destructor leaves the class without copy and move.
+struct Pinned { int32_t x = 0; ~Pinned() = default; };
+struct OwnCopy { int32_t x = 0; OwnCopy(const OwnCopy& o) : x{o.x} {} };
+struct HoldsOnlyCopy { OnlyCopy c; };
+struct HoldsOwnCopy { OwnCopy c; };
+int32_t runtime();
+
+// In an instantiation the branch that is not taken is not checked: "t.x"
+// means nothing for an int32_t.
+template <typename T>
+int32_t only_for_points(T& t) {
+    if constexpr (std::is_same_v<T, Point>) {
+        return t.x;
+    } else {
+        return 0;
+    }
+}
+
+template <typename T>
+void needs_small() {
+    static_assert(sizeof(T) <= 4, "T has to fit in four bytes");
+}
+
+// Only the branch that is taken counts for whether the function returns.
+int32_t returns() {
+    if constexpr (sizeof(int32_t) == 4) {
+        return 1;
+    }
+}
+int32_t falls(int32_t a) {
+    if constexpr (sizeof(int32_t) == 4) {
+        if (a > 0) { return 1; }
+    } else {
+        return 2;
+    }
+}
+// CHECK: constants.kn:[[@LINE-1]]:2: error: control can reach the end of 'falls' without returning a value
+int32_t loops() {
+    while (true) {
+        if constexpr (sizeof(int32_t) == 8) { break; }
+    }
+}
+
+void values(int32_t a) {
+    // The layout of a class is that of the same struct in C.
+    static_assert(sizeof(Point) == 8 && alignof(Point) == 4);
+    static_assert(sizeof(Mixed) == 24 && alignof(Mixed) == 8, "layout");
+    static_assert(sizeof(Empty) == 1);
+    static_assert(sizeof(Point*) == 8 && sizeof(Point&) == 8 && sizeof(bool) == 1);
+    static_assert(sizeof(const int16_t) == 2);
+
+    static_assert(std::is_same_v<int32_t, int32_t>);
+    static_assert(!std::is_same_v<int32_t, uint32_t> && !std::is_same_v<Point, const Point>);
+    static_assert(std::is_trivially_copyable_v<Point> && std::is_trivially_copyable_v<Point*>);
+    static_assert(!std::is_trivially_copyable_v<Owner> && !std::is_trivially_copyable_v<HoldsOwner>);
+    static_assert(std::is_trivially_destructible_v<Mixed> && !std::is_trivially_destructible_v<HoldsOwner>);
+    static_assert(std::is_trivially_copyable_v<OnlyCopy> && std::is_trivially_copyable_v<OnlyMove>);
+    static_assert(std::is_trivially_copyable_v<HoldsOnlyCopy>);
+    static_assert(!std::is_trivially_copyable_v<OwnCopy> && !std::is_trivially_copyable_v<HoldsOwnCopy>);
+    static_assert(!std::is_trivially_copyable_v<Pinned> && std::is_trivially_destructible_v<Pinned>);
+
+    // Arithmetic wraps around, as it does when the program runs.
+    constexpr int32_t n = int32_t(sizeof(Point)) - 9;
+    static_assert(n == -1 && uint8_t(n) == 255 && -n == 1 && ~n == 0);
+    static_assert(uint32_t(0) - 1 == 4294967295 && (7 / 2 == 3) && (7 % 2 == 1));
+    static_assert((1 << 4 | 1) == 17 && (-16 >> 2) == -4 && (6 ^ 3) == 5);
+    constexpr bool wide = sizeof(size_t) > 4 ? true : false;
+    static_assert(wide && 'a' < 'b');
+    // What is not needed for the answer is not looked at.
+    static_assert(true || runtime() > 0);
+
+    static_assert(sizeof(Point) == 4);
+    // CHECK: constants.kn:[[@LINE-1]]:5: error: static assertion failed
+    static_assert(std::is_trivially_destructible_v<Owner>, "Owner has a destructor");
+    // CHECK: constants.kn:[[@LINE-1]]:5: error: static assertion failed: Owner has a destructor
+
+    if constexpr (a > 0) { }
+    // CHECK: constants.kn:[[@LINE-1]]:19: error: the condition of 'if constexpr' has to be a constant, and this cannot be computed while compiling
+    static_assert(runtime() > 0);
+    // CHECK: constants.kn:[[@LINE-1]]:19: error: the condition of a static_assert has to be a constant, and this cannot be computed while compiling
+    constexpr int32_t m = a + 1;
+    // CHECK: constants.kn:[[@LINE-1]]:27: error: the initializer of a constexpr variable has to be a constant, and this cannot be computed while compiling
+    if constexpr (sizeof(Point)) { }
+    // CHECK: constants.kn:[[@LINE-1]]:19: error: a condition must have type 'bool', not 'size_t'; compare it with 0
+    // What would stop the program when it runs has no value.
+    static_assert(1 / (sizeof(Point) - 8) == 0);
+    // CHECK: constants.kn:[[@LINE-1]]:19: error: the condition of a static_assert has to be a constant
+    static_assert((1 << 40) == 0);
+    // CHECK: constants.kn:[[@LINE-1]]:20: error: the condition of a static_assert has to be a constant
+    static_assert(sizeof(void) == 1);
+    // CHECK: constants.kn:[[@LINE-1]]:19: error: 'sizeof' needs a type that objects can have, not 'void'
+
+    // Outside a template both branches have to be correct.
+    if constexpr (false) { undeclared(); }
+    // CHECK: constants.kn:[[@LINE-1]]:28: error: use of undeclared name 'undeclared'
+
+    int32_t i = 0;
+    Point p;
+    only_for_points(i);
+    only_for_points(p);
+    needs_small<int32_t>();
+    needs_small<Point>();
+    // Instantiations are checked after the code that asks for them.
+    // CHECK: constants.kn:33:5: error: static assertion failed: T has to fit in four bytes
+    // CHECK: constants.kn:[[@LINE-3]]:5: note: in the instantiation of 'needs_small<Point>' requested here
+}

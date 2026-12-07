@@ -25,6 +25,7 @@ public:
     K_Break,
     K_Continue,
     K_Null,
+    K_StaticAssert,
   };
 
   Kind getKind() const { return TheKind; }
@@ -74,10 +75,18 @@ private:
 };
 
 /// if (init; cond) then else else_. Init and Else may be null.
+///
+/// "if constexpr": the condition is a constant, and only the branch it
+/// selects becomes code. In an instantiation of a template the other
+/// branch is not even checked, so it may contain what makes no sense for
+/// these template arguments.
 class IfStmt : public Stmt {
 public:
-  IfStmt(Stmt *Init, Expr *Cond, Stmt *Then, Stmt *Else, llvm::SMRange Range)
-      : Stmt(K_If, Range), Init(Init), Cond(Cond), Then(Then), Else(Else) {}
+  IfStmt(Stmt *Init, Expr *Cond, Stmt *Then, Stmt *Else, bool IsConstexpr,
+         llvm::SMRange Range)
+      : Stmt(K_If, Range), Init(Init), Cond(Cond), Then(Then), Else(Else),
+        IsConstexpr(IsConstexpr) {}
+  bool isConstexpr() const { return IsConstexpr; }
   Stmt *getInit() const { return Init; }
   Expr *getCond() const { return Cond; }
   Stmt *getThen() const { return Then; }
@@ -89,6 +98,7 @@ private:
   Expr *Cond;
   Stmt *Then;
   Stmt *Else;
+  bool IsConstexpr;
 };
 
 class WhileStmt : public Stmt {
@@ -165,6 +175,22 @@ class NullStmt : public Stmt {
 public:
   explicit NullStmt(llvm::SMRange Range) : Stmt(K_Null, Range) {}
   static bool classof(const Stmt *S) { return S->getKind() == K_Null; }
+};
+
+/// static_assert(cond); or static_assert(cond, "message");
+/// Compilation fails if the constant cond is false.
+class StaticAssertStmt : public Stmt {
+public:
+  StaticAssertStmt(Expr *Cond, llvm::StringRef Message, llvm::SMRange Range)
+      : Stmt(K_StaticAssert, Range), Cond(Cond), Message(Message) {}
+  Expr *getCond() const { return Cond; }
+  /// The text between the quotes as written, or empty.
+  llvm::StringRef getMessage() const { return Message; }
+  static bool classof(const Stmt *S) { return S->getKind() == K_StaticAssert; }
+
+private:
+  Expr *Cond;
+  llvm::StringRef Message;
 };
 
 } // namespace kern

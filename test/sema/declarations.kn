@@ -57,7 +57,7 @@ void locals(int32_t p) {
     k = 11;
     // CHECK: declarations.kn:[[@LINE-1]]:7: error: cannot assign to a const object
     constexpr int32_t ce = a;
-    // CHECK: declarations.kn:[[@LINE-1]]:28: error: constant evaluation is not implemented yet
+    // CHECK: declarations.kn:[[@LINE-1]]:28: error: the initializer of a constexpr variable has to be a constant, and this cannot be computed while compiling
     int32_t self = self;
     // CHECK: declarations.kn:[[@LINE-1]]:20: error: use of undeclared name 'self'
     t = 1;

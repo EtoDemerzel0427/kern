@@ -7,6 +7,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace kern {
@@ -194,7 +195,8 @@ const char *getCastKindName(CastKind Kind) {
 } // namespace kern
 
 bool kern::RecordDecl::needsDestruction() const {
-  if (Destructor)
+  // "~T() = default;" does what no destructor at all does.
+  if (Destructor && !Destructor->isDefaulted())
     return true;
   for (const FieldDecl *F : Fields)
     if (F->getType() && F->getType()->isRecord() &&
@@ -203,10 +205,60 @@ bool kern::RecordDecl::needsDestruction() const {
   return false;
 }
 
+kern::TypeLayout kern::getLayout(QualType T) {
+  if (T->isPointer() || T->isReference())
+    return {8, 8};
+  if (T->isRecord()) {
+    TypeLayout L;
+    for (const FieldDecl *F : T->getRecordDecl()->getFields()) {
+      TypeLayout Member = getLayout(F->getType());
+      L.Size = llvm::alignTo(L.Size, Member.Align) + Member.Size;
+      L.Align = std::max(L.Align, Member.Align);
+    }
+    L.Size = L.Size ? llvm::alignTo(L.Size, L.Align) : 1;
+    return L;
+  }
+  switch (llvm::cast<BuiltinType>(T.getType())->getBuiltinKind()) {
+  case BuiltinTypeKind::Float:
+    return {4, 4};
+  case BuiltinTypeKind::Double:
+  case BuiltinTypeKind::NullPtr:
+    return {8, 8};
+  case BuiltinTypeKind::Void:
+  case BuiltinTypeKind::Auto:
+    llvm_unreachable("not an object type");
+  default: {
+    uint64_t Bytes = T->getIntegerWidth() / 8;
+    return {Bytes, Bytes};
+  }
+  }
+}
+
 bool kern::RecordDecl::hasUserSpecialMember() const {
   auto IsUser = [](const FunctionDecl *F) { return F && !F->isImplicit(); };
   return Destructor || IsUser(CopyCtor) || IsUser(MoveCtor) ||
          IsUser(CopyAssign) || IsUser(MoveAssign);
+}
+
+bool kern::RecordDecl::isTriviallyCopyable() const {
+  if (needsDestruction())
+    return false;
+  // The implicit operations count as defaulted. One that is missing does
+  // not stand in the way, as long as the class can be copied or moved
+  // at all.
+  bool Any = false;
+  for (const FunctionDecl *F : {CopyCtor, MoveCtor, CopyAssign, MoveAssign}) {
+    if (F && !F->isDefaulted())
+      return false;
+    Any |= F != nullptr;
+  }
+  if (!Any)
+    return false;
+  for (const FieldDecl *F : Fields)
+    if (F->getType() && F->getType()->isRecord() &&
+        !F->getType()->getRecordDecl()->isTriviallyCopyable())
+      return false;
+  return true;
 }
 
 bool kern::RecordDecl::hasTrivialCopy() const {

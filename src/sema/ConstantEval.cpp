@@ -1,0 +1,275 @@
+// Computing the value of an expression while compiling, and the questions
+// about types whose answers are such values (spec §8.4, §10).
+#include "sema/Sema.h"
+#include "ast/ASTContext.h"
+
+using namespace kern;
+using llvm::cast;
+using llvm::dyn_cast;
+
+namespace {
+
+/// Whether values of the type can be computed here.
+bool isIntegral(QualType T) {
+  return T && (T->isInteger() || T->isBool() || T->isChar());
+}
+
+/// Gives a value the width and signedness of a type. A bool is one bit;
+/// everything turned into a bool is compared with zero.
+llvm::APSInt toType(const llvm::APSInt &V, QualType T) {
+  if (T->isBool())
+    return llvm::APSInt(llvm::APInt(1, V.getBoolValue()), /*isUnsigned=*/true);
+  llvm::APSInt Result = V.extOrTrunc(T->getIntegerWidth());
+  Result.setIsUnsigned(!T->isSignedInteger());
+  return Result;
+}
+
+llvm::APSInt fromBits(uint64_t Bits, QualType T) {
+  return toType(llvm::APSInt(llvm::APInt(64, Bits), /*isUnsigned=*/true), T);
+}
+
+} // namespace
+
+std::optional<llvm::APSInt> Sema::evaluate(const Expr *E) {
+  std::optional<llvm::APSInt> V = evaluateUnconverted(E);
+  QualType Converted = Body->get(E).Converted;
+  if (V && Converted) {
+    if (isIntegral(Converted))
+      return toType(*V, Converted);
+    V.reset();
+  }
+  if (!V && !NotConstant)
+    NotConstant = E;
+  return V;
+}
+
+std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
+  QualType T = Body->get(E).Ty.withoutConst();
+  if (!isIntegral(T))
+    return std::nullopt;
+
+  switch (E->getKind()) {
+  case Expr::K_IntegerLiteral:
+    return fromBits(Body->valueOf(cast<IntegerLiteral>(E)), T);
+  case Expr::K_CharLiteral:
+    return fromBits(Body->valueOf(cast<CharLiteral>(E)), T);
+  case Expr::K_BoolLiteral:
+    return fromBits(cast<BoolLiteral>(E)->getValue(), T);
+  case Expr::K_TypeTrait:
+    return fromBits(Body->valueOf(cast<TypeTraitExpr>(E)), T);
+  case Expr::K_Paren:
+    return evaluate(cast<ParenExpr>(E)->getInner());
+
+  case Expr::K_DeclRef: {
+    // A local constexpr variable: its initializer was checked, and found
+    // to be a constant, before anything could name the variable.
+    const auto *V = llvm::dyn_cast_or_null<VarDecl>(
+        Body->declOf(cast<DeclRefExpr>(E)));
+    if (!V || !V->isConstexpr() || V->getInitArgs().size() != 1)
+      return std::nullopt;
+    std::optional<llvm::APSInt> Init = evaluate(V->getInitArgs()[0]);
+    if (!Init)
+      return std::nullopt;
+    return toType(*Init, T);
+  }
+
+  case Expr::K_Unary: {
+    const auto *U = cast<UnaryExpr>(E);
+    if (Body->operatorOf(E))
+      return std::nullopt;
+    std::optional<llvm::APSInt> V;
+    switch (U->getOp()) {
+    case UnaryOp::Plus:
+    case UnaryOp::Minus:
+    case UnaryOp::BitNot:
+    case UnaryOp::LogicalNot:
+      V = evaluate(U->getOperand());
+      break;
+    default:
+      return std::nullopt;
+    }
+    if (!V)
+      return std::nullopt;
+    // Unsigned and signed alike wrap around (spec §4.2).
+    if (U->getOp() == UnaryOp::Minus)
+      return toType(-*V, T);
+    if (U->getOp() == UnaryOp::BitNot)
+      return toType(~*V, T);
+    if (U->getOp() == UnaryOp::LogicalNot)
+      return fromBits(!V->getBoolValue(), T);
+    return toType(*V, T);
+  }
+
+  case Expr::K_Binary: {
+    const auto *B = cast<BinaryExpr>(E);
+    if (Body->operatorOf(E))
+      return std::nullopt;
+    BinaryOp Op = B->getOp();
+    if (Op == BinaryOp::LogicalAnd || Op == BinaryOp::LogicalOr) {
+      // The right side is only evaluated if the left side leaves the
+      // answer open, so it may be something that has no value.
+      std::optional<llvm::APSInt> L = evaluate(B->getLHS());
+      if (!L)
+        return std::nullopt;
+      if (L->getBoolValue() == (Op == BinaryOp::LogicalOr))
+        return fromBits(L->getBoolValue(), T);
+      std::optional<llvm::APSInt> R = evaluate(B->getRHS());
+      if (!R)
+        return std::nullopt;
+      return fromBits(R->getBoolValue(), T);
+    }
+    if (Op >= BinaryOp::Assign || Op == BinaryOp::Spaceship)
+      return std::nullopt;
+
+    std::optional<llvm::APSInt> L = evaluate(B->getLHS());
+    std::optional<llvm::APSInt> R = L ? evaluate(B->getRHS()) : std::nullopt;
+    if (!R)
+      return std::nullopt;
+    auto Fail = [&]() -> std::optional<llvm::APSInt> {
+      NotConstant = E;
+      return std::nullopt;
+    };
+
+    if (Op == BinaryOp::Shl || Op == BinaryOp::Shr) {
+      // A shift by a negative amount, or by the width or more, stops the
+      // program when it runs (spec §4.2). It has no value here either.
+      if (R->isNegative() || R->uge(L->getBitWidth()))
+        return Fail();
+      unsigned Amount = static_cast<unsigned>(R->getZExtValue());
+      return toType(Op == BinaryOp::Shl ? *L << Amount : *L >> Amount, T);
+    }
+
+    // The operands were converted to a common type when they were checked.
+    if (L->getBitWidth() != R->getBitWidth() ||
+        L->isUnsigned() != R->isUnsigned())
+      return std::nullopt;
+    switch (Op) {
+    case BinaryOp::Mul:
+      return toType(*L * *R, T);
+    case BinaryOp::Add:
+      return toType(*L + *R, T);
+    case BinaryOp::Sub:
+      return toType(*L - *R, T);
+    case BinaryOp::Div:
+    case BinaryOp::Rem:
+      // Division by zero and INT_MIN / -1 stop the program (spec §4.2).
+      if (R->isZero() ||
+          (L->isSigned() && L->isMinSignedValue() && R->isAllOnes()))
+        return Fail();
+      return toType(Op == BinaryOp::Div ? *L / *R : *L % *R, T);
+    case BinaryOp::BitAnd:
+      return toType(*L & *R, T);
+    case BinaryOp::BitXor:
+      return toType(*L ^ *R, T);
+    case BinaryOp::BitOr:
+      return toType(*L | *R, T);
+    case BinaryOp::Less:
+      return fromBits(*L < *R, T);
+    case BinaryOp::Greater:
+      return fromBits(*L > *R, T);
+    case BinaryOp::LessEqual:
+      return fromBits(*L <= *R, T);
+    case BinaryOp::GreaterEqual:
+      return fromBits(*L >= *R, T);
+    case BinaryOp::Equal:
+      return fromBits(*L == *R, T);
+    case BinaryOp::NotEqual:
+      return fromBits(*L != *R, T);
+    default:
+      return std::nullopt;
+    }
+  }
+
+  case Expr::K_Conditional: {
+    const auto *C = cast<ConditionalExpr>(E);
+    std::optional<llvm::APSInt> Cond = evaluate(C->getCond());
+    if (!Cond)
+      return std::nullopt;
+    std::optional<llvm::APSInt> V =
+        evaluate(Cond->getBoolValue() ? C->getThen() : C->getElse());
+    if (!V)
+      return std::nullopt;
+    return toType(*V, T);
+  }
+
+  case Expr::K_Cast: {
+    const auto *C = cast<CastExpr>(E);
+    if (C->getCastKind() != CastKind::Functional &&
+        C->getCastKind() != CastKind::Static)
+      return std::nullopt;
+    std::optional<llvm::APSInt> V = evaluate(C->getOperand());
+    if (!V)
+      return std::nullopt;
+    return toType(*V, T);
+  }
+
+  default:
+    return std::nullopt;
+  }
+}
+
+std::optional<llvm::APSInt> Sema::evaluateConstant(const Expr *E,
+                                                   const llvm::Twine &What) {
+  // Stay quiet about an expression that has an error of its own.
+  if (!Body->get(E).Ty)
+    return std::nullopt;
+  NotConstant = nullptr;
+  std::optional<llvm::APSInt> V = evaluate(E);
+  if (!V) {
+    const Expr *Culprit = NotConstant ? NotConstant : E;
+    error(Culprit->getLoc(),
+          What + " has to be a constant, and this cannot be computed while "
+                 "compiling",
+          Culprit->getRange());
+  }
+  return V;
+}
+
+QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
+  llvm::SmallVector<QualType, 2> Types;
+  for (const TypeRepr *Written : E->getTypes()) {
+    QualType T = resolveType(Written);
+    if (!T)
+      return {};
+    Types.push_back(T);
+  }
+  QualType T = Types[0];
+  const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
+  bool IsObject = !T->isVoid() && !T->isReference();
+
+  uint64_t Value = 0;
+  BuiltinTypeKind Result = BuiltinTypeKind::Bool;
+  switch (E->getTrait()) {
+  case TypeTrait::SizeOf:
+  case TypeTrait::AlignOf: {
+    // Of a reference: that of the type it refers to, as in C++.
+    T = T.getNonReferenceType();
+    if (T->isVoid()) {
+      error(E->getLoc(),
+            llvm::Twine("'") + getSpelling(E->getTrait()) +
+                "' needs a type that objects can have, not 'void'",
+            E->getRange());
+      return {};
+    }
+    TypeLayout L = getLayout(T);
+    Value = E->getTrait() == TypeTrait::SizeOf ? L.Size : L.Align;
+    Result = BuiltinTypeKind::Size;
+    break;
+  }
+  case TypeTrait::IsTriviallyCopyable:
+    // Copying the bytes copies the object, and nothing has to be done
+    // when it goes away.
+    Value = IsObject && (!R || R->isTriviallyCopyable());
+    break;
+  case TypeTrait::IsTriviallyDestructible:
+    Value = !T->isVoid() && (!R || !R->needsDestruction());
+    break;
+  case TypeTrait::IsSame:
+    Value = Types[0] == Types[1];
+    break;
+  }
+  QualType Ty = Ctx.getBuiltinType(Result);
+  Body->setType(E, Ty);
+  Body->setValue(E, Value);
+  return Ty;
+}

@@ -551,6 +551,7 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
   }
 
   case Stmt::K_Null:
+  case Stmt::K_StaticAssert:
     return;
 
   case Stmt::K_If: {
@@ -559,6 +560,14 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
     const auto *If = cast<IfStmt>(S);
     if (If->getInit())
       emitStmt(If->getInit());
+
+    // "if constexpr": semantic analysis knows which branch it is.
+    if (If->isConstexpr()) {
+      if (const Stmt *Taken =
+              Info->takesThen(If) ? If->getThen() : If->getElse())
+        emitScoped(Taken);
+      return;
+    }
 
     Block Then = B.createBlock("if.then");
     Block End = B.createBlock("if.end");
@@ -1103,6 +1112,9 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
 
   case Expr::K_BuiltinCall:
     return emitBuiltinCall(cast<BuiltinCallExpr>(E));
+
+  case Expr::K_TypeTrait:
+    return B.constInt(T, Info->valueOf(cast<TypeTraitExpr>(E)));
 
   case Expr::K_This:
     return ThisValue;

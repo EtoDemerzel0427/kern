@@ -3,6 +3,7 @@
 
 #include "ast/Decl.h"
 #include "ast/Expr.h"
+#include "ast/Stmt.h"
 #include "ast/Type.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/Casting.h"
@@ -33,7 +34,8 @@ struct ExprInfo {
   ///    class is an aggregate and the values initialize its members.
   Decl *Target = nullptr;
   /// An integer literal: its value. A character literal: the code unit it
-  /// stands for.
+  /// stands for. sizeof, alignof or a type trait: the answer. The
+  /// condition of an "if constexpr": 1 if it is true.
   uint64_t Value = 0;
   bool LValue = false;
   bool XValue = false;
@@ -194,6 +196,11 @@ public:
   uint64_t valueOf(const IntegerLiteral *E) const { return get(E).Value; }
   uint8_t valueOf(const CharLiteral *E) const {
     return static_cast<uint8_t>(get(E).Value);
+  }
+  uint64_t valueOf(const TypeTraitExpr *E) const { return get(E).Value; }
+  /// Which branch of an "if constexpr" becomes code.
+  bool takesThen(const IfStmt *If) const {
+    return get(If->getCond()).Value != 0;
   }
   /// The bytes of the string with escapes decoded and without a terminating
   /// NUL.

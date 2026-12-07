@@ -1,0 +1,14 @@
+// RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+void f(int32_t x) {
+    x = std::is_same_v<int32_t>;
+    // CHECK: constants.kn:[[@LINE-1]]:14: error: 'std::is_same_v' takes two types, not 1
+}
+void g() {
+    static_assert(true, 1);
+    // CHECK: constants.kn:[[@LINE-1]]:25: error: expected the message of the static_assert, a string literal
+}
+void h() {
+    bool b = std::is_trivially_copyable_v(int32_t);
+    // CHECK: constants.kn:[[@LINE-1]]:42: error: expected '<' after 'std::is_trivially_copyable_v': the type it is asked about
+}

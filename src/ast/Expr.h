@@ -109,6 +109,7 @@ public:
     K_This,
     K_Move,
     K_BuiltinCall,
+    K_TypeTrait,
   };
 
   Kind getKind() const { return TheKind; }
@@ -429,6 +430,39 @@ private:
   BuiltinFn Fn;
   TypeRepr *TypeArg;
   llvm::ArrayRef<Expr *> Args;
+};
+
+/// A question about types that the compiler answers while compiling.
+enum class TypeTrait : uint8_t {
+  SizeOf,                  // sizeof(T)
+  AlignOf,                 // alignof(T)
+  IsTriviallyCopyable,     // std::is_trivially_copyable_v<T>
+  IsTriviallyDestructible, // std::is_trivially_destructible_v<T>
+  IsSame,                  // std::is_same_v<A, B>
+};
+
+/// The spelling of a trait, as in source.
+inline const char *getSpelling(TypeTrait T) {
+  static const char *const Names[] = {
+      "sizeof", "alignof", "std::is_trivially_copyable_v",
+      "std::is_trivially_destructible_v", "std::is_same_v"};
+  return Names[static_cast<unsigned>(T)];
+}
+
+/// sizeof(T), alignof(T) and the type traits of the standard library
+/// (spec §8.4). The value is a constant; semantic analysis records it.
+class TypeTraitExpr : public Expr {
+public:
+  TypeTraitExpr(TypeTrait Trait, llvm::ArrayRef<TypeRepr *> Types,
+                llvm::SMRange Range)
+      : Expr(K_TypeTrait, Range), Trait(Trait), Types(Types) {}
+  TypeTrait getTrait() const { return Trait; }
+  llvm::ArrayRef<TypeRepr *> getTypes() const { return Types; }
+  static bool classof(const Expr *E) { return E->getKind() == K_TypeTrait; }
+
+private:
+  TypeTrait Trait;
+  llvm::ArrayRef<TypeRepr *> Types;
 };
 
 } // namespace kern

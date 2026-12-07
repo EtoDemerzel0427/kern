@@ -363,11 +363,11 @@ public:
   /// The destructor the class declares, or null.
   FunctionDecl *getDestructor() const { return Destructor; }
 
-  /// Whether something has to run when an object of this class dies: its
-  /// own destructor, or the destructor of a member.
   /// The name other modules use: "net::http::Response". Just the name for
   /// a class of the root module.
   std::string getQualifiedName() const;
+  /// Whether something has to run when an object of this class dies: a
+  /// destructor with a body, its own or that of a member.
   bool needsDestruction() const;
 
   //===--- Copy and move --------------------------------------------------===//
@@ -395,6 +395,12 @@ public:
   /// copying its bytes: neither the class nor any member, at any depth,
   /// declares a special member.
   bool hasTrivialCopy() const;
+  /// Whether an object can be copied by copying its bytes, as C++ defines
+  /// it: every copy and move operation the class has is the compiler's,
+  /// here and in the members, it has at least one, and nothing runs when
+  /// an object dies. Unlike hasTrivialCopy this allows the class to
+  /// declare operations as "= default", and with that to lack the others.
+  bool isTriviallyCopyable() const;
 
   /// The type this definition introduces. Set by semantic analysis.
   QualType getType() const { return Ty; }

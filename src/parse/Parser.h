@@ -141,6 +141,7 @@ private:
   /// A call of one of the memory functions the compiler provides, from
   /// the name on: "allocate<T>(n)" after "std::".
   Expr *parseBuiltinCall(llvm::SMLoc Start);
+  Expr *parseTypeTrait(llvm::SMLoc Start);
 
   /// "net::http::get": a name with the module it comes from in front.
   struct QualifiedName {
@@ -205,6 +206,7 @@ private:
   Stmt *parseStatement();
   CompoundStmt *parseCompoundStmt();
   Stmt *parseIfStmt();
+  Stmt *parseStaticAssert();
   Stmt *parseWhileStmt();
   Stmt *parseDoStmt();
   Stmt *parseForStmt();

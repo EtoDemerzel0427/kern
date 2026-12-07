@@ -3,11 +3,13 @@
 
 #include "ast/Dependencies.h"
 #include "ast/BodyInfo.h"
+#include <optional>
 #include <functional>
 #include "ast/Decl.h"
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
 #include "ast/Type.h"
+#include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -173,7 +175,7 @@ private:
   Expr *checkCondition(Expr *Cond);
 
   /// True if control can never run off the end of S.
-  static bool neverFallsThrough(const Stmt *S);
+  bool neverFallsThrough(const Stmt *S) const;
 
   //===--- Expressions (SemaExpr.cpp) -------------------------------------===//
 
@@ -423,6 +425,25 @@ private:
   FunctionDecl *resolveTemplateCall(const TemplateDecl *T, DeclRefExpr *Callee,
                                     CallExpr *E);
   QualType checkBuiltinCall(BuiltinCallExpr *E);
+  QualType checkTypeTrait(TypeTraitExpr *E);
+
+  //===--- Constants (ConstantEval.cpp) -----------------------------------===//
+  //
+  // What can be computed while compiling, for now: integers, bool and char,
+  // from literals, sizeof, alignof, the type traits and local constexpr
+  // variables, with the built-in operators and conversions between these
+  // types. Calling functions waits for the KIR interpreter (spec §10).
+
+  /// The value of a checked expression, converted the way the code around
+  /// it uses it. Empty if it cannot be computed; NotConstant then names
+  /// the innermost part that is to blame.
+  std::optional<llvm::APSInt> evaluate(const Expr *E);
+  std::optional<llvm::APSInt> evaluateUnconverted(const Expr *E);
+  const Expr *NotConstant = nullptr;
+  /// The same, reporting an error if there is no value. What names the
+  /// expression: "the condition of 'if constexpr'".
+  std::optional<llvm::APSInt> evaluateConstant(const Expr *E,
+                                               const llvm::Twine &What);
 
   //===--- Literals (Literals.cpp) ----------------------------------------===//
 
@@ -448,6 +469,8 @@ private:
   BodyInfo ScratchBody;
   /// The function whose body is being checked.
   FunctionDecl *CurFunction = nullptr;
+  /// Whether the code being checked is an instantiation of a template.
+  bool InInstantiation = false;
   /// The use set of the code being checked: that of the module, or of
   /// the instantiation or class the code belongs to.
   UseSet *CurUses = nullptr;
