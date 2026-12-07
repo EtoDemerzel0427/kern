@@ -13,8 +13,8 @@ struct Members {
     // CHECK: class-errors.kn:[[@LINE-1]]:14: error: a destructor takes no parameters
     Members() = delete;
     // CHECK: class-errors.kn:[[@LINE-1]]:17: error: '= delete' is not implemented yet
-    Members(int32_t a) = default;
-    // CHECK: class-errors.kn:[[@LINE-1]]:26: error: only a constructor without parameters can be '= default' for now
+    int32_t f() = delete;
+    // CHECK: class-errors.kn:[[@LINE-1]]:19: error: '= delete' is not implemented yet
     Members() : Members{1};
     // CHECK: class-errors.kn:[[@LINE-1]]:17: error: delegating constructors are not implemented yet
     Members(char c) : ok = 1 { }

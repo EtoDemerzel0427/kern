@@ -224,16 +224,15 @@ TypeRepr *Parser::parseType() {
     T = Ctx.create<PointerTypeRepr>(T, IsPointerConst, rangeFrom(Start));
   }
 
-  if (cur().is(tok::ampamp)) {
-    errorAtCur("rvalue references are not implemented yet");
-    return nullptr;
-  }
-  if (tryConsume(tok::amp)) {
-    T = Ctx.create<ReferenceTypeRepr>(T, rangeFrom(Start));
-    // Nothing can follow the '&': no pointer to a reference, no reference
-    // to a reference, and a reference is never const itself.
+  if (cur().isOneOf(tok::amp, tok::ampamp)) {
+    Token Ref = consume();
+    T = Ctx.create<ReferenceTypeRepr>(T, /*IsRValue=*/Ref.is(tok::ampamp),
+                                      rangeFrom(Start));
+    // Nothing can follow: no pointer to a reference, no reference to a
+    // reference, and a reference is never const itself.
     if (cur().isOneOf(tok::star, tok::amp, tok::ampamp, tok::kw_const)) {
-      errorAtCur("'" + cur().getText() + "' cannot follow '&' in a type");
+      errorAtCur("'" + cur().getText() + "' cannot follow '" + Ref.getText() +
+                 "' in a type");
       return nullptr;
     }
   }
@@ -331,24 +330,39 @@ Decl *Parser::parseTopLevelDecl() {
                "type a name with 'using'");
     return nullptr;
   }
-  if (cur().isNot(tok::identifier)) {
+  // "T operator+(...)": an operator function is a function whose name is
+  // the keyword followed by the operator.
+  Token Name = cur();
+  llvm::StringRef OperatorName;
+  if (cur().is(tok::kw_operator)) {
+    OperatorName = parseOperatorName();
+    if (OperatorName.empty())
+      return nullptr;
+  } else if (cur().isNot(tok::identifier)) {
     errorAtCur("expected a name after the type");
     return nullptr;
+  } else {
+    consume();
   }
-  Token Name = consume();
 
   // "T C::f(...) { }" defines, outside the class, a member function that
   // was declared inside it.
   Token Qualifier;
-  bool IsQualified = cur().is(tok::coloncolon);
+  bool IsQualified = OperatorName.empty() && cur().is(tok::coloncolon);
   if (IsQualified) {
     Qualifier = Name;
     consume();
-    if (cur().isNot(tok::identifier)) {
+    Name = cur();
+    if (cur().is(tok::kw_operator)) {
+      OperatorName = parseOperatorName();
+      if (OperatorName.empty())
+        return nullptr;
+    } else if (cur().isNot(tok::identifier)) {
       errorAtCur("expected a member name after '::'");
       return nullptr;
+    } else {
+      consume();
     }
-    Name = consume();
     if (cur().isNot(tok::l_paren)) {
       errorAtCur("only member functions can be defined outside their class");
       return nullptr;
@@ -364,13 +378,22 @@ Decl *Parser::parseTopLevelDecl() {
       error(Start, "constexpr functions are not implemented yet");
       return nullptr;
     }
+    if (IsExternC && !OperatorName.empty()) {
+      error(Start, "an operator function cannot be extern \"C\"");
+      return nullptr;
+    }
     FunctionDecl *F = parseFunctionAfterName(Start, Type, Name, IsExternC,
-                                             /*IsMember=*/IsQualified);
+                                             /*IsMember=*/IsQualified,
+                                             OperatorName);
     if (F && IsQualified)
       F->setQualifier(Qualifier.getText(), Qualifier.getLocation());
     return F;
   }
 
+  if (!OperatorName.empty()) {
+    errorAtCur("expected '(' after the operator name");
+    return nullptr;
+  }
   if (IsExternC) {
     error(Start, "extern \"C\" can only be applied to a function");
     return nullptr;
@@ -494,6 +517,11 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   case tok::kw_class:
     errorAtCur("nested types are not implemented yet");
     return nullptr;
+  case tok::kw_operator:
+    // No return type in front: "operator T()".
+    errorAtCur("conversion operators are not implemented yet; an operator "
+               "function needs its return type in front");
+    return nullptr;
   default:
     break;
   }
@@ -509,16 +537,27 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   TypeRepr *Type = parseType();
   if (!Type)
     return nullptr;
-  if (cur().isNot(tok::identifier)) {
+  Token Name = cur();
+  llvm::StringRef OperatorName;
+  if (cur().is(tok::kw_operator)) {
+    OperatorName = parseOperatorName();
+    if (OperatorName.empty())
+      return nullptr;
+    if (cur().isNot(tok::l_paren)) {
+      errorAtCur("expected '(' after the operator name");
+      return nullptr;
+    }
+  } else if (cur().isNot(tok::identifier)) {
     errorAtCur("expected a member name after the type");
     return nullptr;
+  } else {
+    consume();
   }
-  Token Name = consume();
 
   if (cur().is(tok::l_paren)) {
     FunctionDecl *F = parseFunctionAfterName(Start, Type, Name,
                                              /*IsExternC=*/false,
-                                             /*IsMember=*/true);
+                                             /*IsMember=*/true, OperatorName);
     if (F)
       F->setAccess(Access);
     return F;
@@ -555,9 +594,84 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
 // param-list:
 //   param (',' param)* (',' '...')?
 //   '...'
+llvm::StringRef Parser::parseOperatorName() {
+  consume(); // 'operator'
+  Token Op = cur();
+  switch (Op.getKind()) {
+  case tok::l_square:
+    if (peek().isNot(tok::r_square)) {
+      error(peek().getLocation(), "expected ']' after 'operator['");
+      return {};
+    }
+    consume();
+    consume();
+    return "operator[]";
+
+  case tok::plus:
+  case tok::minus:
+  case tok::star:
+  case tok::slash:
+  case tok::percent:
+  case tok::caret:
+  case tok::amp:
+  case tok::pipe:
+  case tok::tilde:
+  case tok::exclaim:
+  case tok::lessless:
+  case tok::greatergreater:
+  case tok::equal:
+  case tok::plusequal:
+  case tok::minusequal:
+  case tok::starequal:
+  case tok::slashequal:
+  case tok::percentequal:
+  case tok::caretequal:
+  case tok::ampequal:
+  case tok::pipeequal:
+  case tok::lesslessequal:
+  case tok::greatergreaterequal:
+  case tok::equalequal:
+  case tok::plusplus:
+  case tok::minusminus:
+    consume();
+    return Ctx.copyString(("operator" + Op.getText()).str());
+
+  case tok::exclaimequal:
+    errorAtCur("'!=' cannot be overloaded: 'a != b' always means "
+               "'!(a == b)'; define 'operator==' and both work");
+    return {};
+  case tok::less:
+  case tok::greater:
+  case tok::lessequal:
+  case tok::greaterequal:
+  case tok::spaceship:
+    errorAtCur("ordering comparisons of class types are not implemented yet; "
+               "'<', '<=', '>' and '>=' will be generated from 'operator<=>'");
+    return {};
+  case tok::ampamp:
+  case tok::pipepipe:
+  case tok::comma:
+    errorAtCur("operator '" + Op.getText() + "' cannot be overloaded");
+    return {};
+  case tok::l_paren:
+    errorAtCur("the call operator 'operator()' is not implemented yet");
+    return {};
+  case tok::arrow:
+    errorAtCur("'operator->' is not implemented yet");
+    return {};
+  default:
+    if (isTypeStart(Op))
+      errorAtCur("conversion operators are not implemented yet");
+    else
+      errorAtCur("expected an operator after 'operator'");
+    return {};
+  }
+}
+
 FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                              TypeRepr *ReturnType, Token Name,
-                                             bool IsExternC, bool IsMember) {
+                                             bool IsExternC, bool IsMember,
+                                             llvm::StringRef OperatorName) {
   consume(); // '('
 
   llvm::SmallVector<ParamDecl *, 8> Params;
@@ -606,19 +720,35 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   }
 
   CompoundStmt *Body = nullptr;
+  bool IsDefaulted = false;
   if (cur().is(tok::l_brace)) {
     Body = parseCompoundStmt();
     if (!Body)
       return nullptr;
+  } else if (IsMember && tryConsume(tok::equal)) {
+    // "T& operator=(const T&) = default;". Semantic analysis checks that
+    // the function is one the compiler knows how to write.
+    if (cur().is(tok::kw_delete)) {
+      errorAtCur("'= delete' is not implemented yet");
+      return nullptr;
+    }
+    if (!expect(tok::kw_default, "after '=' in a member function declaration"))
+      return nullptr;
+    IsDefaulted = true;
+    expect(tok::semi, "after '= default'");
   } else if (!expect(tok::semi, "after function declaration")) {
     return nullptr;
   }
 
-  auto *F = Ctx.create<FunctionDecl>(ReturnType, Name.getText(),
+  auto *F = Ctx.create<FunctionDecl>(ReturnType,
+                                     OperatorName.empty() ? Name.getText()
+                                                          : OperatorName,
                                      Name.getLocation(),
                                      Ctx.copyArray<ParamDecl *>(Params), Body,
                                      IsExternC, IsVariadic, rangeFrom(Start));
   F->setConst(IsConst);
+  if (IsDefaulted)
+    F->setDefaulted();
   return F;
 }
 
@@ -662,6 +792,7 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
 
   llvm::SmallVector<MemberInit, 8> Inits;
   CompoundStmt *Body = nullptr;
+  bool IsDefaulted = false;
   if (tryConsume(tok::equal)) {
     // "= default" asks for the function the compiler would write: one with
     // an empty body. An empty body is exactly how it is represented.
@@ -673,13 +804,14 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
     if (!expect(tok::kw_default, llvm::Twine("after '=' in a ") + What +
                                      " declaration"))
       return nullptr;
-    if (!Params.empty()) {
-      error(DefaultLoc, "only a constructor without parameters can be "
-                        "'= default' for now");
-      return nullptr;
-    }
-    Body = Ctx.create<CompoundStmt>(llvm::ArrayRef<Stmt *>(),
-                                    rangeFrom(DefaultLoc));
+    // For the default constructor and the destructor the generated
+    // function is one with an empty body, and that is how it is
+    // represented. A defaulted copy or move constructor has parameters and
+    // no body; semantic analysis checks that it is one.
+    IsDefaulted = true;
+    if (Params.empty())
+      Body = Ctx.create<CompoundStmt>(llvm::ArrayRef<Stmt *>(),
+                                      rangeFrom(DefaultLoc));
     expect(tok::semi, "after '= default'");
   } else {
     if (cur().is(tok::colon)) {
@@ -738,6 +870,8 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
   F->setFunctionKind(IsDestructor ? FunctionDecl::FunctionKind::Destructor
                                   : FunctionDecl::FunctionKind::Constructor);
   F->setMemberInits(Ctx.copyArray<MemberInit>(Inits));
+  if (IsDefaulted)
+    F->setDefaulted();
   return F;
 }
 

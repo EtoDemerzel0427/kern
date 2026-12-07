@@ -1,0 +1,51 @@
+// Overloaded functions and member functions: the call picks the one whose
+// parameters fit best. An exact match beats a widening; a non-const object
+// prefers the non-const member function and T& over const T&.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t pick(int32_t x) { return 1; }
+int32_t pick(int64_t x) { return 2; }
+int32_t pick(double x) { return 3; }
+int32_t pick(const char* s) { return 4; }
+int32_t pick(int32_t a, int32_t b) { return 5; }
+int32_t pick(bool b);
+int32_t pick(bool b) { return 6; }
+
+struct Box {
+    int32_t v;
+    int32_t& get() { return v; }
+    int32_t get() const { return v + 100; }
+    int32_t add(int32_t n) const { return v + n; }
+    int64_t add(int64_t n) const;
+    void set(int32_t n) { v = n; }
+    void set(int32_t a, int32_t b) { set(a + b); }
+};
+int64_t Box::add(int64_t n) const { return 1000 + n; }
+
+int32_t ref(int32_t& r) { return 1; }
+int32_t ref(const int32_t& r) { return 2; }
+
+int32_t main() {
+    int64_t wide = 1;
+    uint8_t small = 1;
+    float f = 1.0f;
+    printf(c"%d %d %d %d %d %d\n", pick(1), pick(wide), pick(1.5), pick(c"s"), pick(1, 2), pick(true));
+    printf(c"%d %d\n", pick(f), pick(nullptr));
+    Box b{1};
+    const Box cb{2};
+    b.get() = 5;
+    b.set(1, 2);
+    printf(c"%d %d %d %lld\n", b.get(), cb.get(), b.add(1), b.add(wide));
+    int32_t n = 0;
+    const int32_t cn = 0;
+    printf(c"%d %d %d\n", ref(n), ref(cn), ref(3));
+    return 0;
+}
+
+// CHECK: 1 2 3 4 5 6
+// CHECK-NEXT: 3 4
+// CHECK-NEXT: 3 102 4 1001
+// CHECK-NEXT: 1 2 2

@@ -70,6 +70,11 @@ const char *getSpelling(UnaryOp Op);
 const char *getSpelling(BinaryOp Op);
 const char *getCastKindName(CastKind Kind);
 
+class Expr;
+/// The operator function an expression calls, if it is an operator applied
+/// to an object of class type; null otherwise.
+const FunctionDecl *getOperatorDecl(const Expr *E);
+
 inline bool isPostfix(UnaryOp Op) {
   return Op == UnaryOp::PostInc || Op == UnaryOp::PostDec;
 }
@@ -107,6 +112,7 @@ public:
     K_Member,
     K_InitList,
     K_This,
+    K_Move,
   };
 
   Kind getKind() const { return TheKind; }
@@ -119,9 +125,28 @@ public:
   /// Whether the expression names an object (a variable, *p, p[i]) rather
   /// than producing a temporary value.
   bool isLValue() const { return LValue; }
+  /// Whether the expression is an rvalue that nevertheless refers to an
+  /// existing object: std::move(x), a call returning T&&, a member of a
+  /// temporary. To the programmer it is simply an rvalue (spec §4.4); the
+  /// compiler has to know that the object is already there, so that it
+  /// moves from it instead of building a new one.
+  bool isXValue() const { return XValue; }
+  /// Whether the expression refers to an object that has an address.
+  bool isGLValue() const { return LValue || XValue; }
   void setType(QualType T, bool IsLValue = false) {
     Ty = T;
     LValue = IsLValue;
+    XValue = false;
+  }
+  void setXValue() {
+    LValue = false;
+    XValue = true;
+  }
+  /// Copies type and value category from another expression.
+  void setTypeFrom(const Expr *Other) {
+    Ty = Other->Ty;
+    LValue = Other->LValue;
+    XValue = Other->XValue;
   }
 
 protected:
@@ -130,6 +155,7 @@ protected:
 private:
   Kind TheKind;
   bool LValue = false;
+  bool XValue = false;
   llvm::SMRange Range;
   QualType Ty;
 };
@@ -252,12 +278,17 @@ public:
   Expr *getOperand() const { return Operand; }
   void setOperand(Expr *E) { Operand = E; }
   llvm::SMLoc getOpLoc() const { return OpLoc; }
+  /// For an operand of class type: the operator function this calls
+  /// (spec §5.6). Null for the built-in operators.
+  const FunctionDecl *getOperator() const { return Operator; }
+  void setOperator(const FunctionDecl *F) { Operator = F; }
   static bool classof(const Expr *E) { return E->getKind() == K_Unary; }
 
 private:
   UnaryOp Op;
   Expr *Operand;
   llvm::SMLoc OpLoc;
+  const FunctionDecl *Operator = nullptr;
 };
 
 /// Covers arithmetic, comparison, logical and assignment operators.
@@ -272,6 +303,11 @@ public:
   void setLHS(Expr *E) { LHS = E; }
   void setRHS(Expr *E) { RHS = E; }
   llvm::SMLoc getOpLoc() const { return OpLoc; }
+  /// For operands of class type: the operator function this calls
+  /// (spec §5.6). Null for the built-in operators. "a != b" refers to
+  /// operator== and negates its result.
+  const FunctionDecl *getOperator() const { return Operator; }
+  void setOperator(const FunctionDecl *F) { Operator = F; }
   static bool classof(const Expr *E) { return E->getKind() == K_Binary; }
 
 private:
@@ -279,6 +315,7 @@ private:
   Expr *LHS;
   Expr *RHS;
   llvm::SMLoc OpLoc;
+  const FunctionDecl *Operator = nullptr;
 };
 
 /// cond ? then : else
@@ -330,11 +367,16 @@ public:
   Expr *getIndex() const { return Index; }
   void setBase(Expr *E) { Base = E; }
   void setIndex(Expr *E) { Index = E; }
+  /// For a base of class type: the operator[] this calls. Null for a
+  /// pointer.
+  const FunctionDecl *getOperator() const { return Operator; }
+  void setOperator(const FunctionDecl *F) { Operator = F; }
   static bool classof(const Expr *E) { return E->getKind() == K_Subscript; }
 
 private:
   Expr *Base;
   Expr *Index;
+  const FunctionDecl *Operator = nullptr;
 };
 
 /// An explicit conversion. Kern has no C-style casts (spec §4.3).
@@ -400,12 +442,17 @@ public:
   /// semantic analysis.
   const FunctionDecl *getConstructor() const { return Ctor; }
   void setConstructor(const FunctionDecl *F) { Ctor = F; }
+  /// "T{x}" where x is itself a T and T has no constructors: the new
+  /// object is a copy of x, or x itself if x is a temporary.
+  bool isCopy() const { return IsCopy; }
+  void setCopy() { IsCopy = true; }
   static bool classof(const Expr *E) { return E->getKind() == K_InitList; }
 
 private:
   TypeRepr *Type;
   llvm::MutableArrayRef<Expr *> Args;
   const FunctionDecl *Ctor = nullptr;
+  bool IsCopy = false;
 };
 
 /// 'this': inside a member function, a pointer to the object the function
@@ -414,6 +461,25 @@ class ThisExpr : public Expr {
 public:
   explicit ThisExpr(llvm::SMRange Range) : Expr(K_This, Range) {}
   static bool classof(const Expr *E) { return E->getKind() == K_This; }
+};
+
+/// std::move(x): says that x's value is no longer needed, so it may be
+/// moved from. It generates no code of its own. Semantic analysis also
+/// wraps the operand of "return local;" in one, which is how a local
+/// variable is moved out of a function instead of copied.
+class MoveExpr : public Expr {
+public:
+  MoveExpr(Expr *Operand, bool IsImplicit, llvm::SMRange Range)
+      : Expr(K_Move, Range), Operand(Operand), IsImplicit(IsImplicit) {}
+  Expr *getOperand() const { return Operand; }
+  void setOperand(Expr *E) { Operand = E; }
+  /// Whether the compiler added it.
+  bool isImplicit() const { return IsImplicit; }
+  static bool classof(const Expr *E) { return E->getKind() == K_Move; }
+
+private:
+  Expr *Operand;
+  bool IsImplicit;
 };
 
 /// A conversion the programmer did not write: int32_t widened to int64_t,

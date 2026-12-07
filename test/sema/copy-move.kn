@@ -1,0 +1,93 @@
+// Copying and moving (spec §5.4): rvalue references, std::move, and which
+// classes can be copied or moved at all. A class that declares any special
+// member gets only the ones it declares. Sema checks a file in layers, so
+// the diagnostics are matched in any order.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Res {
+    Res(int32_t f) : fd{f} { }
+    ~Res() { }
+    int32_t fd;
+};
+struct Mov {
+    Mov(int32_t v) : v{v} { }
+    Mov(Mov&& o) : v{o.v} { }
+    int32_t v;
+};
+struct ByValue { ByValue(ByValue o) { } };
+// CHECK-DAG: copy-move.kn:[[@LINE-1]]:18: error: a constructor cannot take its own class by value: passing the argument would itself need this constructor
+struct BadDefault { BadDefault(int32_t x) = default; int32_t v = 0; };
+// CHECK-DAG: copy-move.kn:[[@LINE-1]]:21: error: only the default constructor, the copy constructor and the move constructor can be '= default'
+struct HoldsRes {
+    HoldsRes(int32_t n) : r{n} { }
+    HoldsRes(const HoldsRes& o) = default;
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:5: error: the copy constructor of 'HoldsRes' cannot be '= default' because its member 'r' cannot be copied
+    HoldsRes(HoldsRes&& o) = default;
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:5: error: the move constructor of 'HoldsRes' cannot be '= default' because its member 'r' cannot be moved
+    Res r;
+};
+struct HoldsMov { Mov m; };
+class Hidden {
+public:
+    Hidden(int32_t n) : n{n} { }
+private:
+    Hidden(const Hidden& o) : n{o.n} { }
+    int32_t n;
+};
+struct Plain { int32_t a = 0; };
+
+int32_t&& dangling() { int32_t x = 1; return std::move(x); }
+// CHECK-DAG: copy-move.kn:[[@LINE-1]]:46: error: cannot return a reference to 'x'
+Mov&& danglingObject() { Mov m{1}; return std::move(m); }
+// CHECK-DAG: copy-move.kn:[[@LINE-1]]:43: error: cannot return a reference to 'm'
+Mov fine() { Mov m{1}; return m; }
+Res noMove() { Res r{1}; return r; }
+// CHECK-DAG: copy-move.kn:[[@LINE-1]]:33: error: cannot move an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
+void take(Mov&& m) { }
+void takeInt(int32_t&& n) { }
+Mov forward(Mov&& m) { return m; }
+
+void g() {
+    Mov a{1};
+    Mov b = a;
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:13: error: cannot copy an object of type 'Mov' because 'Mov' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
+    Mov c = std::move(a);
+    Mov d{a};
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:5: error: no constructor of 'Mov' accepts these arguments
+    Mov e{std::move(a)};
+    take(a);
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:10: error: cannot bind a reference of type 'Mov&&' to an object that is still in use
+    take(std::move(a));
+    take(Mov{2});
+    int32_t n = 0;
+    int32_t&& r1 = 1;
+    int32_t&& r2 = n;
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:20: error: cannot bind a reference of type 'int32_t&&' to an object that is still in use
+    int32_t&& r3 = std::move(n);
+    auto&& u = n;
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:5: error: 'auto&&' is not implemented yet
+    takeInt(n);
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:13: error: cannot bind a reference of type 'int32_t&&' to an object that is still in use
+    takeInt(n + 1);
+    const Mov k{3};
+    Mov f = std::move(k);
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:13: error: cannot copy an object of type 'Mov' because 'Mov' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
+    Res r{1};
+    Res s = std::move(r);
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:13: error: cannot move an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
+    HoldsMov h{Mov{1}};
+    HoldsMov h2 = h;
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:19: error: cannot copy an object of type 'HoldsMov' because its member 'm' cannot be copied
+    HoldsMov h3 = std::move(h);
+    Hidden hid{1};
+    Hidden hid2 = hid;
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:19: error: cannot copy an object of type 'Hidden' because its copy constructor is private
+    Plain p;
+    Plain q = std::move(p);
+    Plain t = Plain{p};
+    std::move(1);
+    Mov& lref = std::move(a);
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:17: error: cannot bind a reference of type 'Mov&' to a temporary value
+    const Mov& cref = std::move(a);
+    Mov g = true ? std::move(a) : Mov{1};
+}

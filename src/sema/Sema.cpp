@@ -70,7 +70,7 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
             T->getRange());
       return {};
     }
-    return Ctx.getReferenceType(Referent);
+    return Ctx.getReferenceType(Referent, R->isRValue());
   }
 
   if (const auto *P = dyn_cast<PointerTypeRepr>(T)) {
@@ -139,6 +139,9 @@ void Sema::checkTranslationUnit(TranslationUnit &TU) {
       for (FunctionDecl *M : R->getMethods())
         declareMethod(R, M);
     }
+  for (Decl *D : TU.getDecls())
+    if (auto *R = dyn_cast<RecordDecl>(D))
+      declareSpecialMembers(R);
   for (Decl *D : TU.getDecls()) {
     if (auto *F = dyn_cast<FunctionDecl>(D)) {
       if (F->getQualifier().empty())
@@ -272,18 +275,37 @@ void Sema::declareConstructors(RecordDecl *R) {
     if (!resolveSignature(C))
       continue;
 
-    // A constructor taking another object of the same class is a copy (or
-    // move) constructor, which changes how objects are passed around.
+    // A constructor taking a reference to another object of the same
+    // class is the copy constructor (T(const T&)) or the move constructor
+    // (T(T&&)). They are what runs when an object is initialized from
+    // another one.
+    bool IsCopyOrMove = false;
     if (C->getParams().size() == 1) {
       QualType P = C->getParams()[0]->getType();
-      if (P->isReference())
-        P = P->getReferent();
-      if (P.getType() == R->getType().getType()) {
-        error(C->getNameLoc(), "copy and move constructors are not "
-                               "implemented yet");
+      bool SameClass =
+          P.getNonReferenceType().getType() == R->getType().getType();
+      if (SameClass && !P->isReference()) {
+        error(C->getNameLoc(),
+              "a constructor cannot take its own class by value: passing "
+              "the argument would itself need this constructor; take "
+              "'const " + R->getName() + "&'");
         C->setReturnType({});
         continue;
       }
+      if (SameClass) {
+        IsCopyOrMove = true;
+        if (P->isRValueReference())
+          R->setMoveConstructor(C);
+        else
+          R->setCopyConstructor(C);
+      }
+    }
+    if (C->isDefaulted() && !C->getParams().empty() && !IsCopyOrMove) {
+      error(C->getNameLoc(), "only the default constructor, the copy "
+                             "constructor and the move constructor can be "
+                             "'= default'");
+      C->setReturnType({});
+      continue;
     }
 
     // Constructors are told apart by their parameters, so two with the
@@ -300,6 +322,137 @@ void Sema::declareConstructors(RecordDecl *R) {
   }
   if (FunctionDecl *D = R->getDestructor())
     resolveSignature(D);
+}
+
+FunctionDecl *Sema::createImplicitMember(RecordDecl *R,
+                                         FunctionDecl::FunctionKind Kind,
+                                         llvm::StringRef Name, QualType ParamTy,
+                                         QualType ReturnTy) {
+  auto *Param = Ctx.create<ParamDecl>(nullptr, "", R->getNameLoc(),
+                                      R->getRange());
+  Param->setType(ParamTy);
+  ParamDecl *Params[] = {Param};
+  auto *F = Ctx.create<FunctionDecl>(nullptr, Name, R->getNameLoc(),
+                                     Ctx.copyArray<ParamDecl *>(Params),
+                                     /*Body=*/nullptr, /*IsExternC=*/false,
+                                     /*IsVariadic=*/false, R->getRange());
+  F->setFunctionKind(Kind);
+  F->setParent(R);
+  F->setReturnType(ReturnTy);
+  F->setDefaulted();
+  F->setImplicit();
+  return F;
+}
+
+void Sema::declareSpecialMembers(RecordDecl *R) {
+  if (!SpecialMembersDeclared.insert(R).second)
+    return;
+  // What a class can do depends on what its members can do, so they go
+  // first. A class cannot contain itself, so this ends.
+  llvm::SmallVector<std::pair<const FieldDecl *, RecordDecl *>, 8> Members;
+  for (const FieldDecl *F : R->getFields())
+    if (F->getType() && F->getType()->isRecord()) {
+      auto *Member = const_cast<RecordDecl *>(F->getType()->getRecordDecl());
+      declareSpecialMembers(Member);
+      Members.push_back({F, Member});
+    }
+  // An object is moved with its move constructor if it has one and copied
+  // otherwise, so "can be moved" includes "can be copied".
+  auto CanMove = [](const RecordDecl *M) {
+    return M->getMoveConstructor() || M->getCopyConstructor();
+  };
+  auto CanMoveAssign = [](const RecordDecl *M) {
+    return M->getMoveAssignment() || M->getCopyAssignment();
+  };
+  // Assignment writes to every member, so a const member rules it out.
+  const FieldDecl *ConstField = nullptr;
+  for (const FieldDecl *F : R->getFields())
+    if (F->getType() && F->getType().isConst() && !ConstField)
+      ConstField = F;
+
+  if (R->hasUserSpecialMember()) {
+    // The class manages itself: it gets nothing it did not declare. What
+    // it declared "= default" works member by member, so the members have
+    // to support it.
+    for (auto [Field, Member] : Members) {
+      FunctionDecl *Copy = R->getCopyConstructor();
+      if (Copy && Copy->isDefaulted() && !Member->getCopyConstructor()) {
+        error(Copy->getNameLoc(),
+              "the copy constructor of '" + R->getName() + "' cannot be "
+              "'= default' because its member '" + Field->getName() +
+                  "' cannot be copied");
+        R->setCopyConstructor(nullptr);
+      }
+      FunctionDecl *Move = R->getMoveConstructor();
+      if (Move && Move->isDefaulted() && !CanMove(Member)) {
+        error(Move->getNameLoc(),
+              "the move constructor of '" + R->getName() + "' cannot be "
+              "'= default' because its member '" + Field->getName() +
+                  "' cannot be moved");
+        R->setMoveConstructor(nullptr);
+      }
+    }
+    // The same for the assignment operators.
+    for (bool IsMove : {false, true}) {
+      FunctionDecl *Op =
+          IsMove ? R->getMoveAssignment() : R->getCopyAssignment();
+      if (!Op || !Op->isDefaulted())
+        continue;
+      const FieldDecl *Culprit = ConstField;
+      for (auto [Field, Member] : Members)
+        if (!Culprit &&
+            !(IsMove ? CanMoveAssign(Member)
+                     : Member->getCopyAssignment() != nullptr))
+          Culprit = Field;
+      if (!Culprit)
+        continue;
+      error(Op->getNameLoc(),
+            llvm::Twine("the ") + (IsMove ? "move" : "copy") +
+                " assignment operator of '" + R->getName() +
+                "' cannot be '= default' because its member '" +
+                Culprit->getName() +
+                (Culprit == ConstField ? "' is const"
+                                       : "' cannot be assigned to"));
+      Op->setReturnType({});
+      if (IsMove)
+        R->setMoveAssignment(nullptr);
+      else
+        R->setCopyAssignment(nullptr);
+    }
+    return;
+  }
+
+  // Rule of zero: the compiler declares both, each working member by
+  // member, provided every member supports it.
+  bool Copyable = true, Movable = true;
+  for (auto [Field, Member] : Members) {
+    Copyable &= Member->getCopyConstructor() != nullptr;
+    Movable &= CanMove(Member);
+  }
+  QualType Self = R->getType();
+  if (Copyable)
+    R->setCopyConstructor(createImplicitMember(
+        R, FunctionDecl::FunctionKind::Constructor, R->getName(),
+        Ctx.getReferenceType(Self.withConst()), Ctx.getVoidType()));
+  if (Movable)
+    R->setMoveConstructor(createImplicitMember(
+        R, FunctionDecl::FunctionKind::Constructor, R->getName(),
+        Ctx.getReferenceType(Self, /*IsRValue=*/true), Ctx.getVoidType()));
+
+  bool CopyAssignable = !ConstField, MoveAssignable = !ConstField;
+  for (auto [Field, Member] : Members) {
+    CopyAssignable &= Member->getCopyAssignment() != nullptr;
+    MoveAssignable &= CanMoveAssign(Member);
+  }
+  QualType SelfRef = Ctx.getReferenceType(Self);
+  if (CopyAssignable)
+    R->setCopyAssignment(createImplicitMember(
+        R, FunctionDecl::FunctionKind::Function, "operator=",
+        Ctx.getReferenceType(Self.withConst()), SelfRef));
+  if (MoveAssignable)
+    R->setMoveAssignment(createImplicitMember(
+        R, FunctionDecl::FunctionKind::Function, "operator=",
+        Ctx.getReferenceType(Self, /*IsRValue=*/true), SelfRef));
 }
 
 void Sema::checkMemberInits(FunctionDecl *Ctor) {
@@ -423,11 +576,9 @@ bool Sema::resolveSignature(FunctionDecl *F) {
   return true;
 }
 
-bool Sema::haveSameSignature(const FunctionDecl *A, const FunctionDecl *B) {
-  if (A->getReturnType() != B->getReturnType() ||
-      A->getParams().size() != B->getParams().size() ||
-      A->isVariadic() != B->isVariadic() || A->isExternC() != B->isExternC() ||
-      A->isConst() != B->isConst())
+bool Sema::haveSameParams(const FunctionDecl *A, const FunctionDecl *B) {
+  if (A->getParams().size() != B->getParams().size() ||
+      A->isVariadic() != B->isVariadic() || A->isConst() != B->isConst())
     return false;
   // "f(int32_t)" and "f(const int32_t)" are the same function: the const
   // only concerns the function's own copy of the argument.
@@ -436,6 +587,18 @@ bool Sema::haveSameSignature(const FunctionDecl *A, const FunctionDecl *B) {
         B->getParams()[I]->getType().withoutConst())
       return false;
   return true;
+}
+
+bool Sema::haveSameSignature(const FunctionDecl *A, const FunctionDecl *B) {
+  return haveSameParams(A, B) && A->getReturnType() == B->getReturnType() &&
+         A->isExternC() == B->isExternC();
+}
+
+void Sema::collectMethods(const RecordDecl *R, llvm::StringRef Name,
+                          llvm::SmallVectorImpl<FunctionDecl *> &Out) {
+  for (FunctionDecl *M : R->getMethods())
+    if (M->getName() == Name)
+      Out.push_back(M);
 }
 
 void Sema::declareFunction(FunctionDecl *F) {
@@ -447,44 +610,179 @@ void Sema::declareFunction(FunctionDecl *F) {
     F->setReturnType({});
     return;
   }
+  if (!checkOperatorDecl(F, nullptr))
+    return;
 
-  // There is no overloading yet, so a second declaration of the same name
-  // must be the same function again: a prototype followed by its definition.
-  auto *Prev = llvm::dyn_cast_if_present<FunctionDecl>(lookup(F->getName()));
-  if (!Prev) {
-    declare(F);
+  auto &Overloads = Functions[F->getName()];
+  for (FunctionDecl *Prev : Overloads) {
+    if (!haveSameParams(Prev, F))
+      continue;
+    // Same name, same parameters: the same function declared again, as in
+    // a prototype followed by its definition.
+    if (!haveSameSignature(Prev, F)) {
+      error(F->getNameLoc(),
+            "'" + F->getName() + "' is declared again with the same "
+            "parameters but a different " +
+                (Prev->getReturnType() != F->getReturnType() ? "return type"
+                                                             : "linkage") +
+                "; overloads must differ in their parameters");
+      note(Prev->getNameLoc(), "previous declaration is here");
+      F->setReturnType({});
+    } else if (Prev->getBody() && F->getBody()) {
+      error(F->getNameLoc(), "redefinition of '" + F->getName() + "'");
+      note(Prev->getNameLoc(), "previous definition is here");
+      F->setReturnType({});
+    } else {
+      F->setCanonical(Prev);
+    }
     return;
   }
 
-  if (!haveSameSignature(Prev, F)) {
-    error(F->getNameLoc(), "'" + F->getName() +
-                               "' is declared again with a different "
-                               "signature; overloading is not implemented yet");
-    note(Prev->getNameLoc(), "previous declaration is here");
+  // A different parameter list: an overload.
+  if (!Overloads.empty() && (F->isExternC() || Overloads[0]->isExternC())) {
+    error(F->getNameLoc(),
+          "'" + F->getName() + "' cannot be overloaded because one of the "
+          "declarations is extern \"C\"; a C function is known to the "
+          "linker by its name alone");
+    note(Overloads[0]->getNameLoc(), "previous declaration is here");
     F->setReturnType({});
-  } else if (Prev->getBody() && F->getBody()) {
-    error(F->getNameLoc(), "redefinition of '" + F->getName() + "'");
-    note(Prev->getNameLoc(), "previous definition is here");
-    F->setReturnType({});
+    return;
   }
+  if (Overloads.empty()) {
+    if (Scopes[0].count(F->getName())) {
+      declare(F); // reports the clash with a class of the same name
+      F->setReturnType({});
+      return;
+    }
+    declare(F);
+  }
+  Overloads.push_back(F);
 }
 
 void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
   if (!resolveSignature(M))
     return;
 
-  // Members share one set of names; without overloading each name can be
-  // used once.
-  const Decl *Clash = R->findField(M->getName());
-  if (!Clash && R->findMethod(M->getName()) != M)
-    Clash = R->findMethod(M->getName());
-  if (Clash) {
-    error(M->getNameLoc(), "'" + M->getName() + "' is already a member of '" +
-                               R->getName() +
-                               "'; overloading is not implemented yet");
+  if (const FieldDecl *Clash = R->findField(M->getName())) {
+    error(M->getNameLoc(), "'" + M->getName() + "' is already a data member "
+                           "of '" + R->getName() + "'");
     note(Clash->getNameLoc(), "previous declaration is here");
     M->setReturnType({});
+    return;
   }
+  // Member functions with the same name are overloads, as long as a call
+  // can tell them apart.
+  for (FunctionDecl *Prev : R->getMethods()) {
+    if (Prev == M)
+      break;
+    if (Prev->getName() == M->getName() && Prev->getReturnType() &&
+        haveSameParams(Prev, M)) {
+      error(M->getNameLoc(), "'" + R->getName() + "' already has a member "
+                             "function '" + M->getName() +
+                                 "' with these parameters");
+      note(Prev->getNameLoc(), "previous declaration is here");
+      M->setReturnType({});
+      return;
+    }
+  }
+  checkOperatorDecl(M, R);
+}
+
+bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R) {
+  auto Fail = [&](const llvm::Twine &Msg) {
+    error(F->getNameLoc(), Msg);
+    F->setReturnType({});
+    return false;
+  };
+  llvm::StringRef Op = F->getOperatorSpelling();
+  if (Op.empty()) {
+    if (F->isDefaulted())
+      return Fail("only a constructor, a destructor or an assignment "
+                  "operator can be '= default'");
+    return true;
+  }
+  std::string Name = ("'operator" + Op + "'").str();
+  llvm::ArrayRef<ParamDecl *> Params = F->getParams();
+  if (F->isVariadic())
+    return Fail("an operator function cannot be variadic");
+  if (!R && (Op == "=" || Op == "[]"))
+    return Fail(Name + " must be a member function");
+
+  // The number of operands, counting the object of a member function.
+  size_t Operands = Params.size() + (R ? 1 : 0);
+  bool Unary = Op == "+" || Op == "-" || Op == "*" || Op == "!" || Op == "~";
+  bool Binary = Op != "!" && Op != "~";
+  if (Op == "++" || Op == "--") {
+    // "++a" has one operand. "a++" is told apart by an extra parameter
+    // that carries no value, as in C++.
+    if (Operands != 1 && Operands != 2)
+      return Fail(Name + (R ? " as a member function takes no parameter "
+                              "(prefix) or one 'int32_t' (postfix)"
+                            : " takes one parameter (prefix) or two, the "
+                              "second being 'int32_t' (postfix)"));
+    if (Operands == 2 && Params.back()->getType() != Ctx.getInt32Type())
+      return Fail("the postfix form of " + Name + " is marked by a "
+                  "parameter of type 'int32_t', not '" +
+                  toString(Params.back()->getType()) + "'");
+  } else if (!(Operands == 1 && Unary) && !(Operands == 2 && Binary)) {
+    if (Op == "&" && Operands == 1)
+      return Fail("unary '&' cannot be overloaded; it always takes the "
+                  "address of its operand");
+    const char *Wanted;
+    if (R)
+      Wanted = Unary && Binary ? "no parameter or one"
+               : Unary         ? "no parameters"
+                               : "one parameter";
+    else
+      Wanted = Unary && Binary ? "one or two parameters"
+               : Unary         ? "one parameter"
+                               : "two parameters";
+    return Fail(Name + (R ? " as a member function takes " : " takes ") +
+                Wanted +
+                (R ? "; its first operand is the object it is called on"
+                   : ""));
+  }
+
+  if (!R) {
+    bool AnyClass = false;
+    for (const ParamDecl *P : Params)
+      AnyClass |= P->getType().getNonReferenceType()->isRecord();
+    if (!AnyClass)
+      return Fail("an operator function needs a parameter of class type; "
+                  "the operators of the built-in types cannot be changed");
+  }
+  if (Op == "==" && !F->getReturnType()->isBool())
+    return Fail("'operator==' must return 'bool', because 'a != b' means "
+                "'!(a == b)'");
+
+  // "operator=" taking another object of the same class is the copy
+  // assignment operator or the move assignment operator.
+  bool IsCopyOrMove = false, IsMove = false;
+  if (Op == "=") {
+    QualType P = Params[0]->getType();
+    IsCopyOrMove =
+        P.getNonReferenceType().getType() == R->getType().getType();
+    IsMove = IsCopyOrMove && P->isRValueReference();
+    if (F->isDefaulted()) {
+      if (!IsCopyOrMove || !P->isReference() ||
+          (!IsMove && !P->getReferent().isConst()))
+        return Fail("only the copy assignment operator, taking 'const " +
+                    R->getName() + "&', and the move assignment operator, "
+                    "taking '" + R->getName() + "&&', can be '= default'");
+      if (F->getReturnType() != Ctx.getReferenceType(R->getType()) ||
+          F->isConst())
+        return Fail("a defaulted assignment operator is declared as '" +
+                    R->getName() + "& operator=(...)'");
+    }
+  } else if (F->isDefaulted()) {
+    return Fail("only a constructor, a destructor or an assignment "
+                "operator can be '= default'");
+  }
+  if (IsMove)
+    R->setMoveAssignment(F);
+  else if (IsCopyOrMove)
+    R->setCopyAssignment(F);
+  return true;
 }
 
 void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
@@ -500,12 +798,12 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
       (R->getName() + "::" + (F->isDestructor() ? "~" : "") + F->getName())
           .str();
 
-  // Find the declaration inside the class that this defines. Constructors
-  // share a name, so theirs is found by parameter types.
+  // Find the declaration inside the class that this defines. Overloads
+  // share a name, so it is found by parameter types.
+  if (!resolveSignature(F))
+    return;
   FunctionDecl *Decl = nullptr;
   if (F->isConstructor()) {
-    if (!resolveSignature(F))
-      return;
     for (FunctionDecl *C : R->getConstructors())
       if (C->getReturnType() && haveSameSignature(C, F))
         Decl = C;
@@ -528,20 +826,33 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
       return;
     }
   } else {
-    Decl = R->findMethod(F->getName());
-    if (!Decl) {
+    llvm::SmallVector<FunctionDecl *, 4> Named;
+    collectMethods(R, F->getName(), Named);
+    if (Named.empty()) {
       error(F->getNameLoc(),
             "'" + R->getName() + "' has no member function '" + F->getName() +
                 "'; a member function must be declared inside its class");
       note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      F->setReturnType({});
+      return;
+    }
+    for (FunctionDecl *M : Named)
+      if (M->getReturnType() && haveSameParams(M, F))
+        Decl = M;
+    if (!Decl && Named.size() == 1) {
+      Decl = Named[0]; // reported below as a mismatch with that declaration
+    } else if (!Decl) {
+      error(F->getNameLoc(), "none of the declarations of '" + Name +
+                                 "' in the class has these parameters");
+      for (const FunctionDecl *M : Named)
+        note(M->getNameLoc(), "declared here");
+      F->setReturnType({});
       return;
     }
   }
   F->setAccess(Decl->getAccess());
   F->setCanonical(Decl);
   F->setConstructorIndex(Decl->getConstructorIndex());
-  if (!F->isConstructor() && !resolveSignature(F))
-    return;
   if (!Decl->getReturnType()) {
     F->setReturnType({}); // the declaration is broken; so is this
     return;
@@ -687,11 +998,22 @@ void Sema::checkLocalVar(VarDecl *V) {
               Args[0]->getRange());
         return;
       }
+      if (Declared->isRValueReference()) {
+        error(V->getLoc(), "'auto&&' is not implemented yet");
+        return;
+      }
       Declared = Ctx.getReferenceType(
           QualType(InitTy.getType(), InitTy.isConst() || Referent.isConst()));
     }
     Expr *Init = convertTo(Args[0], Declared, ConversionSite::Initialization);
     if (!Init)
+      return;
+    // A reference bound to a member of a temporary ("const T& r = f().m;")
+    // keeps a copy of that member, which has to be possible.
+    if (Init->isXValue() && isa<MemberExpr>(Init) &&
+        Init->getType()->isRecord() &&
+        !requireCopyOrMove(Init->getType(), Init,
+                           ConversionSite::Initialization))
       return;
     V->setInitArg(0, Init);
     V->setType(Declared);
@@ -933,6 +1255,32 @@ void Sema::checkStmt(Stmt *S) {
     }
     if (!checkExpr(R->getValue(), RetTy))
       return;
+    // "return local;" The variable is about to be destroyed, so its
+    // value is moved out rather than copied, as in C++.
+    if (RetTy->isRecord()) {
+      const Expr *Named = R->getValue();
+      while (const auto *P = dyn_cast<ParenExpr>(Named))
+        Named = P->getInner();
+      if (const auto *Ref = dyn_cast<DeclRefExpr>(Named)) {
+        QualType DeclTy;
+        if (const auto *V = dyn_cast<VarDecl>(Ref->getDecl()))
+          DeclTy = V->getType();
+        else if (const auto *P = dyn_cast<ParamDecl>(Ref->getDecl()))
+          DeclTy = P->getType();
+        // A "T&&" variable counts too: it was bound to something its
+        // owner gave up.
+        bool IsOwnObject = DeclTy && (!DeclTy->isReference() ||
+                                      DeclTy->isRValueReference());
+        if (IsOwnObject && !DeclTy.getNonReferenceType().isConst() &&
+            DeclTy.getNonReferenceType().getType() == RetTy.getType()) {
+          auto *Move = Ctx.create<MoveExpr>(R->getValue(), /*IsImplicit=*/true,
+                                            R->getValue()->getRange());
+          Move->setType(R->getValue()->getType());
+          Move->setXValue();
+          R->setValue(Move);
+        }
+      }
+    }
     Expr *Value = convertTo(R->getValue(), RetTy, ConversionSite::Return);
     if (!Value)
       return;
@@ -943,16 +1291,24 @@ void Sema::checkStmt(Stmt *S) {
     // cases are certain to fail and are rejected: a temporary, and a local
     // variable or by-value parameter of this function. (C++ accepts both
     // and hands the caller a dangling reference.)
-    if (!Value->isLValue()) {
+    if (RetTy->isRValueReference() ? !Value->isXValue() : !Value->isLValue()) {
       error(Value->getLoc(),
             "cannot return a reference to a temporary value; it is destroyed "
             "when '" + CurFunction->getName() + "' returns",
             Value->getRange());
       return;
     }
+    // "return std::move(local);" from a function returning "T&&" names the
+    // local just the same.
     const Expr *Named = Value;
-    while (const auto *P = dyn_cast<ParenExpr>(Named))
-      Named = P->getInner();
+    while (true) {
+      if (const auto *P = dyn_cast<ParenExpr>(Named))
+        Named = P->getInner();
+      else if (const auto *M = dyn_cast<MoveExpr>(Named))
+        Named = M->getOperand();
+      else
+        break;
+    }
     if (const auto *Ref = dyn_cast<DeclRefExpr>(Named)) {
       const Decl *D = Ref->getDecl();
       QualType Ty;

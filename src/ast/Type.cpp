@@ -68,6 +68,11 @@ unsigned Type::getIntegerWidth() const {
 
 QualType Type::getPointee() const { return cast<PointerType>(this)->getPointee(); }
 
+bool Type::isRValueReference() const {
+  const auto *R = dyn_cast<ReferenceType>(this);
+  return R && R->isRValue();
+}
+
 QualType Type::getReferent() const {
   return cast<ReferenceType>(this)->getReferent();
 }
@@ -87,7 +92,7 @@ void kern::printType(QualType T, llvm::raw_ostream &OS) {
   }
   if (const auto *R = dyn_cast<ReferenceType>(T.getType())) {
     printType(R->getReferent(), OS);
-    OS << '&';
+    OS << (R->isRValue() ? "&&" : "&");
     return;
   }
   if (const auto *P = dyn_cast<PointerType>(T.getType())) {
@@ -127,12 +132,13 @@ QualType ASTContext::getBuiltinType(BuiltinTypeKind BK) const {
   return QualType(Builtins[static_cast<unsigned>(BK)]);
 }
 
-QualType ASTContext::getReferenceType(QualType Referent) {
+QualType ASTContext::getReferenceType(QualType Referent, bool IsRValue) {
   uintptr_t Key = reinterpret_cast<uintptr_t>(Referent.getType()) |
-                  (Referent.isConst() ? 1 : 0);
+                  (Referent.isConst() ? 1 : 0) | (IsRValue ? 2 : 0);
   const ReferenceType *&Slot = ReferenceTypes[Key];
   if (!Slot)
-    Slot = new (Allocator.Allocate<ReferenceType>()) ReferenceType(Referent);
+    Slot = new (Allocator.Allocate<ReferenceType>())
+        ReferenceType(Referent, IsRValue);
   return QualType(Slot);
 }
 

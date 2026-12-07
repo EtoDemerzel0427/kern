@@ -35,7 +35,8 @@ public:
     Buf(int32_t n) { }
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: 'Buf' already has a constructor with these parameters
     Buf(const Buf& o) { }
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: copy and move constructors are not implemented yet
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this constructor does not initialize member 'tag'
+    // CHECK-DAG: constructors.kn:[[@LINE-2]]:5: error: this constructor does not initialize member 'res'
     int32_t get() const { return size; }
 private:
     Buf(char c) : size{0}, cap{0}, tag{0} { }
@@ -62,24 +63,24 @@ Buf::get() { }
 
 Res make() { return Res{1}; }
 Res pass(Res r) { return r; }
-// CHECK-DAG: constructors.kn:[[@LINE-1]]:26: error: cannot return a copy of an object of type 'Res' because 'Res' declares a destructor
+// CHECK-DAG: constructors.kn:[[@LINE-1]]:26: error: cannot move an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
 
 void g() {
     Res a{1};
     Res b = a;
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:13: error: cannot copy an object of type 'Res' because 'Res' declares a destructor
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:13: error: cannot copy an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
     Res c;
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: 'Res' has no default constructor
     Res d{1, 2};
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: 'Res' has no constructor taking 2 arguments
     Res e = make();
     a = make();
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: cannot assign to an object of type 'Res' because 'Res' declares a destructor
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:7: error: cannot assign to an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
     pass(a);
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:10: error: cannot pass a copy of an object of type 'Res' because 'Res' declares a destructor
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:10: error: cannot pass a copy of an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
     pass(Res{2});
     auto f = a;
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:14: error: cannot copy an object of type 'Res' because 'Res' declares a destructor
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:14: error: cannot copy an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
     Holder h{Res{1}};
     Holder h2 = h;
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:17: error: cannot copy an object of type 'Holder' because its member 'r' cannot be copied
@@ -98,7 +99,7 @@ void g() {
     Buf q{small};
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this call to a constructor of 'Buf' is ambiguous: more than one fits equally well
     Res r = true ? a : Res{1};
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:13: error: cannot copy an object of type 'Res' because 'Res' declares a destructor
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:13: error: cannot copy an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
     Res s = make().fd;
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:13: error: cannot initialize a variable of type 'Res' with a value of type 'int32_t'
 }

@@ -183,6 +183,20 @@ public:
   /// itself. Calls always refer to the canonical declaration.
   const FunctionDecl *getCanonical() const { return Canonical ? Canonical : this; }
   void setCanonical(const FunctionDecl *F) { Canonical = F; }
+  /// "= default": the function does what the compiler would generate. For
+  /// a copy or move operation that is "do it member by member", which is
+  /// expanded where the operation is used; there is no function to call.
+  bool isDefaulted() const { return IsDefaulted; }
+  void setDefaulted() { IsDefaulted = true; }
+  /// For an operator function, the operator's spelling: "+" for
+  /// "operator+", "[]" for "operator[]". Empty for every other function.
+  /// An operator function is an ordinary function with a special name.
+  llvm::StringRef getOperatorSpelling() const;
+  bool isOperator() const { return !getOperatorSpelling().empty(); }
+  /// Whether the compiler declared it: the copy and move operations of a
+  /// class that declares none of its own (spec §5.4).
+  bool isImplicit() const { return IsImplicit; }
+  void setImplicit() { IsImplicit = true; }
 
   static bool classof(const Decl *D) { return D->getKind() == K_Function; }
 
@@ -196,6 +210,8 @@ private:
   llvm::MutableArrayRef<MemberInit> Inits;
   unsigned CtorIndex = 0;
   FunctionKind FnKind = FunctionKind::Function;
+  bool IsDefaulted = false;
+  bool IsImplicit = false;
   llvm::StringRef Qualifier;
   llvm::SMLoc QualifierLoc;
   bool IsExternC;
@@ -282,10 +298,32 @@ public:
   /// Whether something has to run when an object of this class dies: its
   /// own destructor, or the destructor of a member.
   bool needsDestruction() const;
-  /// Whether an object can be initialized or assigned from another one.
-  /// A class that declares a destructor, or has a member that cannot be
-  /// copied, cannot (spec §5.4), until it can declare copy operations.
-  bool isCopyable() const;
+
+  //===--- Copy and move --------------------------------------------------===//
+  //
+  // Each of the four is the one the class declares, or the one the
+  // compiler declares for a class that declares none of the five special
+  // members (these four and the destructor), or null if the class cannot
+  // do that operation. Set by semantic analysis.
+
+  /// T(const T&)
+  FunctionDecl *getCopyConstructor() const { return CopyCtor; }
+  /// T(T&&)
+  FunctionDecl *getMoveConstructor() const { return MoveCtor; }
+  /// operator=(const T&)
+  FunctionDecl *getCopyAssignment() const { return CopyAssign; }
+  /// operator=(T&&)
+  FunctionDecl *getMoveAssignment() const { return MoveAssign; }
+  void setCopyConstructor(FunctionDecl *F) { CopyCtor = F; }
+  void setMoveConstructor(FunctionDecl *F) { MoveCtor = F; }
+  void setCopyAssignment(FunctionDecl *F) { CopyAssign = F; }
+  void setMoveAssignment(FunctionDecl *F) { MoveAssign = F; }
+  /// Whether the class declares any of the five special members itself.
+  bool hasUserSpecialMember() const;
+  /// Whether copying, moving and assigning an object is the same as
+  /// copying its bytes: neither the class nor any member, at any depth,
+  /// declares a special member.
+  bool hasTrivialCopy() const;
 
   /// The type this definition introduces. Set by semantic analysis.
   QualType getType() const { return Ty; }
@@ -300,6 +338,10 @@ private:
   llvm::ArrayRef<FunctionDecl *> Methods;
   llvm::ArrayRef<FunctionDecl *> Constructors;
   FunctionDecl *Destructor;
+  FunctionDecl *CopyCtor = nullptr;
+  FunctionDecl *MoveCtor = nullptr;
+  FunctionDecl *CopyAssign = nullptr;
+  FunctionDecl *MoveAssign = nullptr;
   QualType Ty;
   bool IsClass;
   bool Valid = true;

@@ -1,0 +1,47 @@
+// Errors in overloading: declarations that cannot be told apart, and
+// calls where no candidate or more than one candidate fits.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+extern "C" int32_t puts(const char* s);
+int32_t f(int32_t x) { return 1; }
+int64_t f(int32_t x) { return 2; }
+// CHECK-DAG: overloads.kn:[[@LINE-1]]:9: error: 'f' is declared again with the same parameters but a different return type
+int32_t f(int32_t x) { return 3; }
+// CHECK-DAG: overloads.kn:[[@LINE-1]]:9: error: redefinition of 'f'
+int32_t puts(int32_t x) { return 0; }
+// CHECK-DAG: overloads.kn:[[@LINE-1]]:9: error: 'puts' cannot be overloaded because one of the declarations is extern "C"
+int32_t g(int32_t a, int64_t b) { return 1; }
+int32_t g(int64_t a, int32_t b) { return 2; }
+int32_t h(int32_t a) { return 1; }
+int32_t h(int64_t a) { return 1; }
+struct S {
+    int32_t m;
+    void m() { }
+    // CHECK-DAG: overloads.kn:[[@LINE-1]]:10: error: 'm' is already a data member of 'S'
+    void k(int32_t a) { }
+    void k(int32_t a) const { }
+    void k(int32_t b) { }
+    // CHECK-DAG: overloads.kn:[[@LINE-1]]:10: error: 'S' already has a member function 'k' with these parameters
+    void only() { }
+    void two(int32_t a);
+    void two(int64_t a);
+};
+void S::two(double d) { }
+// CHECK-DAG: overloads.kn:[[@LINE-1]]:9: error: none of the declarations of 'S::two' in the class has these parameters
+void S::only(int32_t x) { }
+// CHECK-DAG: overloads.kn:[[@LINE-1]]:9: error: this definition of 'S::only' does not match its declaration in the class
+void t(const S& cs) {
+    g(1, 2);
+    // CHECK-DAG: overloads.kn:[[@LINE-1]]:5: error: this call to 'g' is ambiguous: more than one overload fits equally well
+    h(c"x");
+    // CHECK-DAG: overloads.kn:[[@LINE-1]]:5: error: no overload of 'h' accepts these arguments
+    h(1, 2);
+    // CHECK-DAG: overloads.kn:[[@LINE-1]]:5: error: no overload of 'h' takes 2 arguments
+    uint8_t u = 1;
+    h(u);
+    // CHECK-DAG: overloads.kn:[[@LINE-1]]:5: error: this call to 'h' is ambiguous: more than one overload fits equally well
+    cs.only();
+    // CHECK-DAG: overloads.kn:[[@LINE-1]]:8: error: cannot call 'only' on a const object because it is not a const member function
+    f();
+    // CHECK-DAG: overloads.kn:[[@LINE-1]]:5: error: 'f' takes 1 argument, but 0 were given
+}

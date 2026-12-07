@@ -13,9 +13,9 @@ struct P {
     // CHECK-DAG: methods.kn:[[@LINE-2]]:34: error: cannot call 'set' from the const member function 'bad' because 'set' is not const
     void dup();
     void dup();
-    // CHECK-DAG: methods.kn:[[@LINE-1]]:10: error: 'dup' is already a member of 'P'
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:10: error: 'P' already has a member function 'dup' with these parameters
     int32_t x();
-    // CHECK-DAG: methods.kn:[[@LINE-1]]:13: error: 'x' is already a member of 'P'
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:13: error: 'x' is already a data member of 'P'
     int32_t& ref;
     // CHECK-DAG: methods.kn:[[@LINE-1]]:5: error: a class member cannot be a reference
 private:

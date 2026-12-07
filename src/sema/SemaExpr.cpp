@@ -123,11 +123,9 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
   if (To->isReference())
     return bindReference(E, To, Site);
   if (isImplicitlyConvertible(From, To)) {
-    // Initializing a class object from an existing one copies it.
-    static const char *const Actions[] = {"copy", "copy", "pass a copy of",
-                                          "return a copy of"};
-    if (To->isRecord() && requiresCopy(E) &&
-        !requireCopyable(To, E, Actions[static_cast<int>(Site)]))
+    // Initializing a class object from an existing one copies or moves it.
+    if (To->isRecord() && Site != ConversionSite::Assignment &&
+        !requireCopyOrMove(To, E, Site))
       return nullptr;
     return implicitCast(E, To);
   }
@@ -160,66 +158,136 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
   return nullptr;
 }
 
-bool Sema::requiresCopy(const Expr *E) {
+Sema::InitSource Sema::classifyInit(const Expr *E) {
   if (E->isLValue())
-    return true;
+    return InitSource::Copy;
+  // A const object cannot be moved from: moving modifies its source.
+  if (E->isXValue())
+    return E->getType().isConst() ? InitSource::Copy : InitSource::Move;
   switch (E->getKind()) {
   case Expr::K_Paren:
-    return requiresCopy(cast<ParenExpr>(E)->getInner());
+    return classifyInit(cast<ParenExpr>(E)->getInner());
   case Expr::K_Cast:
-    return requiresCopy(cast<CastExpr>(E)->getOperand());
+    return classifyInit(cast<CastExpr>(E)->getOperand());
   case Expr::K_ImplicitCast:
-    return requiresCopy(cast<ImplicitCastExpr>(E)->getOperand());
-  case Expr::K_Conditional:
-    return requiresCopy(cast<ConditionalExpr>(E)->getThen()) ||
-           requiresCopy(cast<ConditionalExpr>(E)->getElse());
-  case Expr::K_InitList: // T{...} builds the object where it is wanted
-  case Expr::K_Call:     // and so does a function returning T
-    return false;
+    return classifyInit(cast<ImplicitCastExpr>(E)->getOperand());
+  case Expr::K_Move: // std::move of a temporary changes nothing
+    return classifyInit(cast<MoveExpr>(E)->getOperand());
+  case Expr::K_Conditional: {
+    InitSource Then = classifyInit(cast<ConditionalExpr>(E)->getThen());
+    InitSource Else = classifyInit(cast<ConditionalExpr>(E)->getElse());
+    if (Then == InitSource::Copy || Else == InitSource::Copy)
+      return InitSource::Copy;
+    return Then == InitSource::Move ? Then : Else;
+  }
   default:
-    return true; // f().m and the like: part of another object
+    // T{...} builds the object where it is wanted, and so does a call to
+    // a function returning T.
+    return InitSource::InPlace;
   }
 }
 
-bool Sema::requireCopyable(QualType T, const Expr *E, const char *Action) {
-  const RecordDecl *R = T->getRecordDecl();
-  if (R->isCopyable())
+bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
+  InitSource Source = classifyInit(E);
+  if (Source == InitSource::InPlace)
     return true;
-  // Name the member that stands in the way, if it is not the class itself.
-  std::string Why;
-  if (R->getDestructor()) {
-    Why = "'" + R->getName().str() + "' declares a destructor";
-  } else {
-    for (const FieldDecl *F : R->getFields())
-      if (F->getType() && F->getType()->isRecord() &&
-          !F->getType()->getRecordDecl()->isCopyable()) {
-        Why = "its member '" + F->getName().str() + "' cannot be copied";
-        break;
+  const RecordDecl *R = T->getRecordDecl();
+  // Moving falls back to copying for a class without a move constructor.
+  const FunctionDecl *Ctor = nullptr;
+  if (Source == InitSource::Move)
+    Ctor = R->getMoveConstructor();
+  if (!Ctor)
+    Ctor = R->getCopyConstructor();
+
+  static const char *const CopyActions[] = {"copy", "copy", "pass a copy of",
+                                            "return a copy of"};
+  const char *Action = Source == InitSource::Move
+                           ? "move"
+                           : CopyActions[static_cast<int>(Site)];
+  const char *Operation = Source == InitSource::Move ? "moved" : "copied";
+  if (!Ctor) {
+    // Say what stands in the way: the class itself, or a member.
+    std::string Why;
+    if (R->hasUserSpecialMember()) {
+      Why = "'" + R->getName().str() +
+            "' declares a destructor or a copy or move operation, and then "
+            "gets only the ones it declares (spec §5.4); it declares no " +
+            (Source == InitSource::Move ? "move or copy" : "copy") +
+            " constructor";
+    } else {
+      for (const FieldDecl *F : R->getFields()) {
+        if (!F->getType() || !F->getType()->isRecord())
+          continue;
+        const RecordDecl *M = F->getType()->getRecordDecl();
+        if (!M->getCopyConstructor() &&
+            (Source == InitSource::Copy || !M->getMoveConstructor())) {
+          Why = "its member '" + F->getName().str() + "' cannot be " +
+                Operation;
+          break;
+        }
       }
+    }
+    error(E->getLoc(),
+          llvm::Twine("cannot ") + Action + " an object of type '" +
+              toString(T.withoutConst()) + "' because " + Why,
+          E->getRange());
+    return false;
   }
-  error(E->getLoc(),
-        llvm::Twine("cannot ") + Action + " an object of type '" +
-            toString(T.withoutConst()) + "' because " + Why +
-            "; such a class can only be copied or moved once it declares "
-            "how, and that is not implemented yet",
-        E->getRange());
-  return false;
+  if (Ctor->getAccess() != AccessSpecifier::Public && currentClass() != R) {
+    error(E->getLoc(),
+          llvm::Twine("cannot ") + Action + " an object of type '" +
+              toString(T.withoutConst()) + "' because its " +
+              (Ctor == R->getMoveConstructor() ? "move" : "copy") +
+              " constructor is " +
+              (Ctor->getAccess() == AccessSpecifier::Private ? "private"
+                                                             : "protected"),
+          E->getRange());
+    note(Ctor->getNameLoc(), "it is declared here");
+    return false;
+  }
+  return true;
+}
+
+QualType Sema::checkMove(MoveExpr *E, QualType Hint) {
+  Expr *Operand = E->getOperand();
+  QualType Ty = checkExpr(Operand, Hint);
+  if (!Ty)
+    return {};
+  // The type stays; only the value category changes. Moving a value that
+  // is already a temporary changes nothing at all.
+  E->setType(Ty);
+  if (Operand->isGLValue())
+    E->setXValue();
+  return Ty;
 }
 
 int Sema::conversionRank(const Expr *E, QualType To) const {
   QualType From = E->getType();
+  // 0 and 1 are both exact matches (spec §6, level 1); 1 is the one that
+  // loses a tie: "f(T&)" is preferred over "f(const T&)" for an object
+  // that is not const. 2 is a lossless widening (level 2).
   if (To->isReference()) {
     QualType Referent = To->getReferent();
     bool SameType = From.getType() == Referent.getType();
-    if (E->isLValue() && SameType && (Referent.isConst() || !From.isConst()))
-      return 0;
+    bool ConstOk = Referent.isConst() || !From.isConst();
+    // "T&&" takes rvalues only, and takes them in preference to
+    // "const T&": that is how a move is chosen over a copy.
+    if (To->isRValueReference()) {
+      if (E->isLValue())
+        return -1;
+      if (SameType && ConstOk)
+        return 0;
+      return isImplicitlyConvertible(From, Referent) ? 2 : -1;
+    }
+    if (E->isLValue() && SameType && ConstOk)
+      return Referent.isConst() && !From.isConst() ? 1 : 0;
     if (Referent.isConst() && isImplicitlyConvertible(From, Referent))
-      return SameType ? 0 : 1;
+      return SameType ? 1 : 2;
     return -1;
   }
   if (!isImplicitlyConvertible(From, To))
     return -1;
-  return From.getType() == To.getType() ? 0 : 1;
+  return From.getType() == To.getType() ? 0 : 2;
 }
 
 Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
@@ -227,10 +295,30 @@ Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
   QualType From = E->getType();
   bool SameType = From.getType() == Referent.getType();
 
+  bool ConstOk = Referent.isConst() || !From.isConst();
+
+  // "T&&" binds to rvalues only: to an object given up with std::move, or
+  // to a temporary, which is put in storage of its own first.
+  if (RefTy->isRValueReference()) {
+    if (E->isLValue()) {
+      error(E->getLoc(),
+            "cannot bind a reference of type '" + toString(RefTy) +
+                "' to an object that is still in use; write "
+                "'std::move(...)' to give its value up",
+            E->getRange());
+      return nullptr;
+    }
+    if (SameType && ConstOk)
+      return E;
+    if (isImplicitlyConvertible(From, Referent))
+      return implicitCast(E, Referent);
+    return convertTo(E, Referent.withoutConst(), Site);
+  }
+
   // The normal case: the reference becomes another name for the object E
   // names. The reference may promise more constness than the object has,
-  // never less.
-  if (E->isLValue() && SameType && (Referent.isConst() || !From.isConst()))
+  // never less. "const T&" can also name an object that was moved.
+  if (SameType && ConstOk && (E->isLValue() || (E->isXValue() && Referent.isConst())))
     return E;
 
   // "const T&" also accepts a value that is not an object yet: a temporary,
@@ -353,7 +441,7 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
     Expr *Inner = cast<ParenExpr>(E)->getInner();
     if (!checkExpr(Inner, Hint))
       return {};
-    E->setType(Inner->getType(), Inner->isLValue());
+    E->setTypeFrom(Inner);
     return E->getType();
   }
 
@@ -375,6 +463,8 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
     return checkInitList(cast<InitListExpr>(E));
   case Expr::K_This:
     return checkThis(cast<ThisExpr>(E));
+  case Expr::K_Move:
+    return checkMove(cast<MoveExpr>(E), Hint);
   case Expr::K_ImplicitCast:
     llvm_unreachable("implicit casts are only created by Sema");
   }
@@ -456,6 +546,20 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
     return {};
   QualType Ty = Full.withoutConst();
   const char *Spelling = getSpelling(Op);
+
+  // On an object of class type the operator calls an operator function.
+  // '&' is the exception: it always takes the address.
+  if (Ty->isRecord() && Op != UnaryOp::AddrOf) {
+    Expr *Operands[] = {Operand};
+    const FunctionDecl *F = resolveOperator(
+        Spelling, Operands,
+        [&](unsigned, Expr *Converted) { E->setOperand(Converted); },
+        E->getOpLoc(), E->getRange(), /*MarkerParams=*/isPostfix(Op) ? 1 : 0);
+    if (!F)
+      return {};
+    E->setOperator(F);
+    return setCallResult(E, F);
+  }
 
   auto Invalid = [&](const char *Wanted) {
     error(E->getOpLoc(),
@@ -552,8 +656,29 @@ QualType Sema::checkBinary(BinaryExpr *E, QualType Hint) {
   // about the 1.
   bool ResultIsOperandType = Op <= BinaryOp::Shr ||
                              (Op >= BinaryOp::BitAnd && Op <= BinaryOp::BitOr);
-  checkOperandPair(E->getLHS(), E->getRHS(),
-                   ResultIsOperandType ? Hint : QualType());
+  QualType OperandHint = ResultIsOperandType ? Hint : QualType();
+  Expr *LHS = E->getLHS(), *RHS = E->getRHS();
+  bool LIsLiteral = isIntegerLiteralForm(LHS);
+  bool RIsLiteral = isIntegerLiteralForm(RHS);
+  if (LIsLiteral && RIsLiteral) {
+    checkOperandPair(LHS, RHS, OperandHint);
+  } else {
+    // An integer literal takes its type from the operand next to it, so
+    // the other operand is checked first. If that one is an object of
+    // class type, the operator is a call to an operator function, and the
+    // literal takes the type of the parameter it is passed to instead.
+    QualType L = LIsLiteral ? QualType() : checkExpr(LHS, OperandHint);
+    QualType R = RIsLiteral ? QualType() : checkExpr(RHS, OperandHint);
+    bool Broken = (!LIsLiteral && !L) || (!RIsLiteral && !R);
+    bool IsLogical = Op == BinaryOp::LogicalAnd || Op == BinaryOp::LogicalOr;
+    if (!Broken && !IsLogical &&
+        ((L && L->isRecord()) || (R && R->isRecord())))
+      return checkOverloadedBinary(E);
+    if (LIsLiteral)
+      checkExpr(LHS, R ? R : OperandHint);
+    if (RIsLiteral)
+      checkExpr(RHS, L ? L : OperandHint);
+  }
   if (!E->getLHS()->getType() || !E->getRHS()->getType())
     return {};
 
@@ -674,8 +799,121 @@ QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
   }
 }
 
+QualType Sema::checkOverloadedBinary(BinaryExpr *E) {
+  // "a < b" will be derived from operator<=>, which needs the ordering
+  // types of the standard library.
+  if (E->getOp() >= BinaryOp::Spaceship &&
+      E->getOp() <= BinaryOp::GreaterEqual) {
+    error(E->getOpLoc(),
+          llvm::Twine("operator '") + getSpelling(E->getOp()) +
+              "' on class types is not implemented yet; it will be "
+              "generated from 'operator<=>'",
+          {E->getLHS()->getRange(), E->getRHS()->getRange()});
+    return {};
+  }
+  // "a != b" means "!(a == b)" (spec §5.6): it calls operator==.
+  BinaryOp Op =
+      E->getOp() == BinaryOp::NotEqual ? BinaryOp::Equal : E->getOp();
+  Expr *Operands[] = {E->getLHS(), E->getRHS()};
+  const FunctionDecl *F = resolveOperator(
+      getSpelling(Op), Operands,
+      [&](unsigned I, Expr *Operand) {
+        I == 0 ? E->setLHS(Operand) : E->setRHS(Operand);
+      },
+      E->getOpLoc(), E->getRange());
+  if (!F)
+    return {};
+  E->setOperator(F);
+  return setCallResult(E, F);
+}
+
+QualType Sema::checkClassAssignment(BinaryExpr *E) {
+  Expr *LHS = E->getLHS(), *RHS = E->getRHS();
+  QualType L = LHS->getType().withoutConst();
+  const RecordDecl *R = L->getRecordDecl();
+  Expr *Operands[] = {LHS, RHS};
+  auto SetOperand = [&](unsigned I, Expr *Operand) {
+    I == 0 ? E->setLHS(Operand) : E->setRHS(Operand);
+  };
+
+  // "a += b" is whatever the class defines "operator+=" to be. It is not
+  // derived from "operator+".
+  if (E->getOp() != BinaryOp::Assign) {
+    const FunctionDecl *F =
+        resolveOperator(getSpelling(E->getOp()), Operands, SetOperand,
+                        E->getOpLoc(), E->getRange());
+    if (!F)
+      return {};
+    E->setOperator(F);
+    return setCallResult(E, F);
+  }
+
+  if (!requireModifiableLValue(LHS, E->getOpLoc(), "assign to")) {
+    checkExpr(RHS, L);
+    return {};
+  }
+  llvm::SmallVector<FunctionDecl *, 4> Declared;
+  collectMethods(R, "operator=", Declared);
+  // The assignment operators the compiler declared (spec §5.4) are not
+  // among the member functions.
+  llvm::SmallVector<FunctionDecl *, 2> Implicit;
+  for (FunctionDecl *F : {R->getCopyAssignment(), R->getMoveAssignment()})
+    if (F && F->isImplicit())
+      Implicit.push_back(F);
+
+  if (Declared.empty() && Implicit.empty()) {
+    // Say what stands in the way.
+    std::string Why;
+    if (const FieldDecl *F = findConstField(R)) {
+      Why = "its member '" + F->getName().str() + "' is const";
+    } else if (R->hasUserSpecialMember()) {
+      Why = "'" + R->getName().str() +
+            "' declares a destructor or a copy or move operation, and then "
+            "gets only the ones it declares (spec §5.4); it declares no "
+            "assignment operator";
+    } else {
+      for (const FieldDecl *F : R->getFields())
+        if (F->getType() && F->getType()->isRecord() &&
+            !F->getType()->getRecordDecl()->getCopyAssignment()) {
+          Why = "its member '" + F->getName().str() +
+                "' cannot be assigned to";
+          break;
+        }
+    }
+    error(E->getOpLoc(),
+          "cannot assign to an object of type '" + toString(L) +
+              "' because " + Why,
+          LHS->getRange());
+    checkExpr(RHS, L);
+    return {};
+  }
+
+  // A class that is copied bit by bit and declares no operator= of its
+  // own: assignment stores the new value, as for a number.
+  if (Declared.empty() && R->hasTrivialCopy()) {
+    if (!checkExpr(RHS, L))
+      return {};
+    Expr *Value = convertTo(RHS, L, ConversionSite::Assignment);
+    if (!Value)
+      return {};
+    E->setRHS(Value);
+    E->setType(L, /*IsLValue=*/true);
+    return L;
+  }
+
+  const FunctionDecl *F =
+      resolveOperator("=", Operands, SetOperand, E->getOpLoc(), E->getRange(),
+                      /*MarkerParams=*/0, Implicit);
+  if (!F)
+    return {};
+  E->setOperator(F);
+  return setCallResult(E, F);
+}
+
 QualType Sema::checkAssignment(BinaryExpr *E) {
   QualType Full = checkExpr(E->getLHS());
+  if (Full && Full->isRecord())
+    return checkClassAssignment(E);
   // The right side is checked even if the left side is broken, to report
   // its errors too.
   QualType L = Full.withoutConst();
@@ -684,19 +922,6 @@ QualType Sema::checkAssignment(BinaryExpr *E) {
     return {};
   if (!requireModifiableLValue(E->getLHS(), E->getOpLoc(), "assign to"))
     return {};
-  // Assignment replaces an object that already exists, so it is a copy
-  // even when the right side is a temporary.
-  if (L->isRecord() && !requireCopyable(L, E->getLHS(), "assign to"))
-    return {};
-  // Assigning a class object assigns every member, const ones included.
-  if (L->isRecord())
-    if (const FieldDecl *F = findConstField(L->getRecordDecl())) {
-      error(E->getOpLoc(), "cannot assign to an object of type '" +
-                               toString(L) + "' because its member '" +
-                               F->getName() + "' is const");
-      return {};
-    }
-
   if (E->getOp() == BinaryOp::Assign) {
     Expr *RHS = convertTo(E->getRHS(), L, ConversionSite::Assignment);
     if (!RHS)
@@ -775,39 +1000,49 @@ QualType Sema::checkConditional(ConditionalExpr *E, QualType Hint) {
 
 QualType Sema::checkCall(CallExpr *E) {
   // The callee is a name, "f(x)", or a member access, "o.f(x)" / "p->f(x)".
+  // Either way the name may stand for several overloaded functions.
   Expr *CalleeExpr = ignoreParens(E->getCallee());
-  FunctionDecl *F = nullptr;
+  llvm::SmallVector<FunctionDecl *, 4> Candidates;
+  const RecordDecl *MemberOf = nullptr; // for "o.f(x)": the class of o
+  bool Found = false;
+  CallSite Site;
+  Site.Loc = E->getLoc();
+  Site.Range = E->getRange();
 
   if (auto *Callee = dyn_cast<DeclRefExpr>(CalleeExpr)) {
+    Site.Name = "'" + Callee->getName().str() + "'";
+    Site.NameLoc = Callee->getLoc();
+    Site.ObjectRange = Callee->getRange();
     Decl *D = lookup(Callee->getName());
+    auto *F = llvm::dyn_cast_if_present<FunctionDecl>(D);
     if (!D) {
       error(Callee->getLoc(),
             "use of undeclared name '" + Callee->getName() + "'",
             Callee->getRange());
-    } else if (!(F = dyn_cast<FunctionDecl>(D))) {
+    } else if (!F) {
       error(Callee->getLoc(), "'" + Callee->getName() + "' is not a function",
             Callee->getRange());
-    } else {
-      Callee->setDecl(F);
+    } else if (F->isMethod()) {
       // A member function called by its bare name is called on *this,
       // which a const member function only has as a const object.
-      if (F->isMethod() && CurFunction->isConst() && !F->isConst()) {
-        error(Callee->getLoc(),
-              "cannot call '" + F->getName() + "' from the const member "
-              "function '" + CurFunction->getName() + "' because '" +
-              F->getName() + "' is not const",
-              Callee->getRange());
-        note(F->getNameLoc(), "'" + F->getName() + "' is declared here");
-        F = nullptr;
-      }
+      collectMethods(currentClass(), Callee->getName(), Candidates);
+      Site.HasObject = Site.ImplicitThis = true;
+      Site.ObjectIsConst = CurFunction->isConst();
+      Found = true;
+    } else {
+      Candidates = Functions.lookup(Callee->getName());
+      Found = true;
     }
   } else if (auto *Callee = dyn_cast<MemberExpr>(CalleeExpr)) {
+    Site.Name = "'" + Callee->getName().str() + "'";
+    Site.NameLoc = Callee->getNameLoc();
+    Site.ObjectRange = Callee->getBase()->getRange();
     QualType Object;
     bool ObjectIsLValue;
     if (const RecordDecl *R =
             checkMemberObject(Callee, Object, ObjectIsLValue)) {
-      FunctionDecl *Method = R->findMethod(Callee->getName());
-      if (!Method) {
+      collectMethods(R, Callee->getName(), Candidates);
+      if (Candidates.empty()) {
         if (R->findField(Callee->getName()))
           error(Callee->getNameLoc(), "'" + Callee->getName() +
                                           "' is a data member, not a function");
@@ -816,20 +1051,11 @@ QualType Sema::checkCall(CallExpr *E) {
                 "'" + R->getName() + "' has no member function '" +
                     Callee->getName() + "'");
         note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
-      } else if (checkMemberAccess(R, Method, Method->getAccess(),
-                                   Callee->getNameLoc())) {
-        Callee->setMember(Method);
-        if (Object.isConst() && !Method->isConst()) {
-          error(Callee->getNameLoc(),
-                "cannot call '" + Method->getName() +
-                    "' on a const object because it is not a const member "
-                    "function",
-                Callee->getBase()->getRange());
-          note(Method->getNameLoc(),
-               "'" + Method->getName() + "' is declared here");
-        } else {
-          F = Method;
-        }
+      } else {
+        MemberOf = R;
+        Site.HasObject = true;
+        Site.ObjectIsConst = Object.isConst();
+        Found = true;
       }
     }
   } else {
@@ -839,39 +1065,38 @@ QualType Sema::checkCall(CallExpr *E) {
   }
 
   // Without a usable callee the arguments are still checked on their own.
-  if (!F || !F->getReturnType()) {
+  if (!Found) {
     for (Expr *Arg : E->getArgs())
       checkExpr(Arg);
     return {};
   }
+  Site.NoMatch = "no overload of " + Site.Name + " accepts these arguments";
+  Site.Ambiguous = "this call to " + Site.Name +
+                   " is ambiguous: more than one overload fits equally well";
+  FunctionDecl *F = resolveOverload(
+      Candidates, E->getArgs(),
+      [&](unsigned I, Expr *Arg) { E->setArg(I, Arg); }, Site);
+  if (!F)
+    return {};
+  // Access is checked for the function that was chosen, as in C++.
+  if (MemberOf) {
+    auto *Callee = cast<MemberExpr>(CalleeExpr);
+    if (!checkMemberAccess(MemberOf, F, F->getAccess(), Callee->getNameLoc()))
+      return {};
+    Callee->setMember(F);
+  } else {
+    cast<DeclRefExpr>(CalleeExpr)->setDecl(F);
+  }
 
+  // What is left are the arguments matching the "..." of a C function.
   llvm::ArrayRef<ParamDecl *> Params = F->getParams();
   size_t NumArgs = E->getArgs().size();
-  if (NumArgs < Params.size() || (NumArgs > Params.size() && !F->isVariadic())) {
-    error(E->getLoc(),
-          "'" + F->getName() + "' takes " +
-              (F->isVariadic() ? "at least " : "") +
-              llvm::Twine(Params.size()) +
-              (Params.size() == 1 ? " argument" : " arguments") + ", but " +
-              llvm::Twine(NumArgs) + (NumArgs == 1 ? " was" : " were") +
-              " given",
-          E->getRange());
-    note(F->getNameLoc(), "'" + F->getName() + "' is declared here");
-    for (Expr *Arg : E->getArgs())
-      checkExpr(Arg);
-    return {};
-  }
-
   bool Valid = true;
-  for (size_t I = 0; I != NumArgs; ++I) {
+  for (size_t I = Params.size(); I != NumArgs; ++I) {
     Expr *Arg = E->getArgs()[I];
     Expr *Converted = nullptr;
-
-    if (I < Params.size()) {
-      QualType ParamTy = Params[I]->getType();
-      if (checkExpr(Arg, ParamTy))
-        Converted = convertTo(Arg, ParamTy, ConversionSite::Argument);
-    } else if (QualType Ty = checkExpr(Arg).withoutConst()) {
+    QualType Ty = Arg->getType() ? Arg->getType() : checkExpr(Arg);
+    if ((Ty = Ty.withoutConst())) {
       // An argument matching the "..." of a C function. The C calling
       // convention passes small integers as int and float as double; both
       // are lossless, so they fit Kern's rules for implicit conversions.
@@ -901,17 +1126,26 @@ QualType Sema::checkCall(CallExpr *E) {
     return {};
 
   E->setCalleeDecl(F);
-  // A call to a function returning "T&" names the object referred to.
-  QualType Ret = F->getReturnType();
-  if (Ret->isReference())
-    E->setType(Ret->getReferent(), /*IsLValue=*/true);
-  else
-    E->setType(Ret.withoutConst());
-  return E->getType();
+  return setCallResult(E, F);
 }
 
 QualType Sema::checkSubscript(SubscriptExpr *E) {
-  QualType Base = checkExpr(E->getBase()).withoutConst();
+  QualType Object = checkExpr(E->getBase());
+  // "o[i]" on an object of class type calls its operator[].
+  if (Object && Object->isRecord()) {
+    Expr *Operands[] = {E->getBase(), E->getIndex()};
+    const FunctionDecl *F = resolveOperator(
+        "[]", Operands,
+        [&](unsigned I, Expr *Operand) {
+          I == 0 ? E->setBase(Operand) : E->setIndex(Operand);
+        },
+        E->getBase()->getLoc(), E->getRange());
+    if (!F)
+      return {};
+    E->setOperator(F);
+    return setCallResult(E, F);
+  }
+  QualType Base = Object.withoutConst();
   QualType Index = checkExpr(E->getIndex()).withoutConst();
   if (!Base || !Index)
     return {};
@@ -1076,6 +1310,10 @@ QualType Sema::checkMember(MemberExpr *E) {
   // temporary.
   QualType Ty = Object.isConst() ? F->getType().withConst() : F->getType();
   E->setType(Ty, ObjectIsLValue);
+  // A class-type member of a temporary is part of an object that already
+  // exists, so using it as a value moves it out.
+  if (!ObjectIsLValue && Ty->isRecord())
+    E->setXValue();
   return Ty;
 }
 
@@ -1127,6 +1365,22 @@ QualType Sema::checkInitList(InitListExpr *E) {
       return Ty;
     }
 
+    // "T{x}" where x is itself a T copies or moves x, as in C++, instead
+    // of initializing the first member with it.
+    bool FirstChecked = false;
+    if (Args.size() == 1 && !isIntegerLiteralForm(Args[0])) {
+      QualType ArgTy = checkExpr(
+          Args[0], Fields.empty() ? QualType() : Fields[0]->getType());
+      FirstChecked = true;
+      if (ArgTy && ArgTy->isRecord() && ArgTy->getRecordDecl() == R) {
+        if (!requireCopyOrMove(Ty, Args[0], ConversionSite::Initialization))
+          return {};
+        E->setCopy();
+        E->setType(Ty);
+        return Ty;
+      }
+    }
+
     for (const FieldDecl *F : Fields)
       if (F->getAccess() != AccessSpecifier::Public) {
         error(E->getLoc(),
@@ -1147,7 +1401,9 @@ QualType Sema::checkInitList(InitListExpr *E) {
       QualType FieldTy =
           Valid && I < Fields.size() ? Fields[I]->getType() : QualType();
       Expr *Converted = nullptr;
-      if (checkExpr(Args[I], FieldTy) && FieldTy)
+      QualType ArgTy = I == 0 && FirstChecked ? Args[0]->getType()
+                                              : checkExpr(Args[I], FieldTy);
+      if (ArgTy && FieldTy)
         Converted = convertTo(Args[I], FieldTy, ConversionSite::Initialization);
       if (Converted)
         E->setArg(I, Converted);
@@ -1180,41 +1436,364 @@ QualType Sema::checkInitList(InitListExpr *E) {
 
 namespace {
 
-/// "Buf(int32_t, const char*)", for listing candidates.
-std::string describeConstructor(const FunctionDecl *C) {
-  std::string S = C->getName().str() + "(";
-  for (size_t I = 0; I != C->getParams().size(); ++I) {
+/// "area(const Rect&)" or "get() const", for listing candidates.
+std::string describeFunction(const FunctionDecl *F) {
+  std::string S = F->getName().str() + "(";
+  for (size_t I = 0; I != F->getParams().size(); ++I) {
     if (I)
       S += ", ";
-    S += toString(C->getParams()[I]->getType());
+    S += toString(F->getParams()[I]->getType());
   }
-  return S + ")";
+  if (F->isVariadic())
+    S += F->getParams().empty() ? "..." : ", ...";
+  S += ")";
+  if (F->isConst())
+    S += " const";
+  return S;
 }
 
 } // namespace
 
-bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
-  llvm::ArrayRef<Expr *> Args = E->getArgs();
-  auto CheckArgsOnly = [&] {
+FunctionDecl *
+Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
+                      llvm::ArrayRef<Expr *> Args,
+                      llvm::function_ref<void(unsigned, Expr *)> SetArg,
+                      const CallSite &Site) {
+  auto CheckArgsOnly = [&]() -> FunctionDecl * {
     for (Expr *Arg : Args)
-      checkExpr(Arg);
-    return false;
+      if (!Arg->getType())
+        checkExpr(Arg);
+    return nullptr;
   };
-  auto NoteCandidates = [&] {
-    for (const FunctionDecl *C : R->getConstructors())
-      if (C->getReturnType())
-        note(C->getNameLoc(), "candidate: '" + describeConstructor(C) + "'");
+  auto NoteCandidates = [&](llvm::ArrayRef<FunctionDecl *> List) {
+    for (const FunctionDecl *F : List)
+      note(F->getNameLoc(), "candidate: '" + describeFunction(F) + "'");
   };
 
-  // Only constructors with the right number of parameters are candidates.
+  // A candidate whose declaration is broken was reported already.
+  llvm::SmallVector<FunctionDecl *, 4> Usable;
+  for (FunctionDecl *F : Candidates)
+    if (F->getReturnType())
+      Usable.push_back(F);
+  if (Usable.empty())
+    return CheckArgsOnly();
+
+  // For an operator, a member candidate is called on the first operand,
+  // so its parameters start at the second one.
+  auto ObjectArgs = [&](const FunctionDecl *F) -> size_t {
+    return Site.OperatorCall && F->isMethod() ? 1 : 0;
+  };
+  auto HasObject = [&](const FunctionDecl *F) {
+    return Site.HasObject || ObjectArgs(F) != 0;
+  };
+  // The parameters that receive an argument.
+  auto ArgParams = [&](const FunctionDecl *F) -> size_t {
+    return F->getParams().size() - Site.MarkerParams;
+  };
+
+  // Step 1: the number of arguments.
+  llvm::SmallVector<FunctionDecl *, 4> Fitting;
+  for (FunctionDecl *F : Usable) {
+    if (F->getParams().size() < Site.MarkerParams)
+      continue;
+    size_t NumParams = ArgParams(F) + ObjectArgs(F);
+    if (Args.size() == NumParams || (F->isVariadic() && Args.size() > NumParams))
+      Fitting.push_back(F);
+  }
+  if (Fitting.empty()) {
+    if (Site.OperatorCall) {
+      error(Site.Loc, Site.NoMatch, Site.Range);
+      NoteCandidates(Usable);
+    } else if (Usable.size() == 1) {
+      const FunctionDecl *F = Usable[0];
+      size_t NumParams = F->getParams().size();
+      error(Site.Loc,
+            Site.Name + " takes " + (F->isVariadic() ? "at least " : "") +
+                llvm::Twine(NumParams) +
+                (NumParams == 1 ? " argument" : " arguments") + ", but " +
+                llvm::Twine(Args.size()) +
+                (Args.size() == 1 ? " was" : " were") + " given",
+            Site.Range);
+      note(F->getNameLoc(), Site.Name + " is declared here");
+    } else {
+      error(Site.Loc,
+            "no overload of " + Site.Name + " takes " +
+                llvm::Twine(Args.size()) +
+                (Args.size() == 1 ? " argument" : " arguments"),
+            Site.Range);
+      NoteCandidates(Usable);
+    }
+    return CheckArgsOnly();
+  }
+
+  // Step 2: a const object only has its const member functions.
+  if (Site.ObjectIsConst) {
+    auto NeedsMutableObject = [&](const FunctionDecl *F) {
+      return HasObject(F) && !F->isConst();
+    };
+    const FunctionDecl *First = nullptr;
+    for (const FunctionDecl *F : Fitting)
+      if (!First && NeedsMutableObject(F))
+        First = F;
+    llvm::erase_if(Fitting, NeedsMutableObject);
+    if (Fitting.empty()) {
+      if (Site.ImplicitThis)
+        error(Site.NameLoc,
+              "cannot call " + Site.Name + " from the const member function '" +
+                  CurFunction->getName() + "' because " + Site.Name +
+                  " is not const",
+              Site.ObjectRange);
+      else
+        error(Site.NameLoc,
+              "cannot call " + Site.Name + " on a const object because it is "
+              "not a const member function",
+              Site.ObjectRange);
+      note(First->getNameLoc(), Site.Name + " is declared here");
+      return CheckArgsOnly();
+    }
+  }
+
+  // Step 3: an integer literal has no type until it meets a parameter, so
+  // it cannot be ranked. But it can only ever be passed to a number, which
+  // usually leaves one candidate: "Buf{5}" does not consider Buf(const Buf&).
+  if (Fitting.size() > 1) {
+    auto Before = Fitting;
+    for (size_t I = 0; I != Args.size(); ++I) {
+      if (!isIntegerLiteralForm(Args[I]))
+        continue;
+      llvm::erase_if(Fitting, [&](const FunctionDecl *F) {
+        if (I < ObjectArgs(F))
+          return true; // a number is not an object to call a member on
+        size_t Param = I - ObjectArgs(F);
+        if (Param >= F->getParams().size())
+          return false;
+        QualType P = F->getParams()[Param]->getType();
+        if (P->isReference()) {
+          if (!P->isRValueReference() && !P->getReferent().isConst())
+            return true; // "T&" needs an object
+          P = P->getReferent();
+        }
+        return P->isRecord() || P->isPointer();
+      });
+    }
+    if (Fitting.empty())
+      Fitting = Before; // report it the ordinary way
+  }
+
+  FunctionDecl *Best = nullptr;
+  if (Fitting.size() == 1) {
+    // No choice to make: check the arguments against its parameters, so
+    // that literals take the parameter types and a mismatch is reported
+    // precisely.
+    Best = Fitting[0];
+    bool Valid = true;
+    size_t First = ObjectArgs(Best);
+    for (size_t I = 0; I != ArgParams(Best); ++I) {
+      QualType ParamTy = Best->getParams()[I]->getType();
+      Expr *Arg = Args[First + I];
+      Expr *Converted = nullptr;
+      // The operands of an operator may have been checked already.
+      if (Arg->getType() || checkExpr(Arg, ParamTy))
+        Converted = convertTo(Arg, ParamTy, ConversionSite::Argument);
+      if (Converted)
+        SetArg(First + I, Converted);
+      else
+        Valid = false;
+    }
+    return Valid ? Best : CheckArgsOnly();
+  }
+
+  // Step 4: several candidates. The arguments are typed on their own; each
+  // candidate is then ranked by how well they fit its parameters.
+  bool Valid = true;
+  for (size_t I = 0; I != Args.size(); ++I) {
+    if (Args[I]->getType())
+      continue;
+    // Where all candidates agree on the parameter type, an integer
+    // literal takes it: "at(size_t)" and "at(size_t) const" called as
+    // "v.at(0)".
+    QualType Common;
+    bool Agree = true;
+    for (const FunctionDecl *F : Fitting) {
+      size_t First = ObjectArgs(F);
+      if (I < First || I - First >= F->getParams().size()) {
+        Agree = false;
+        break;
+      }
+      QualType P = F->getParams()[I - First]
+                       ->getType()
+                       .getNonReferenceType()
+                       .withoutConst();
+      if (!Common)
+        Common = P;
+      else if (Common != P)
+        Agree = false;
+    }
+    Valid &= !checkExpr(Args[I], Agree ? Common : QualType()).isNull();
+  }
+  if (!Valid)
+    return nullptr;
+
+  llvm::SmallVector<FunctionDecl *, 4> Viable;
+  llvm::SmallVector<llvm::SmallVector<int, 4>, 4> Ranks;
+  for (FunctionDecl *F : Fitting) {
+    llvm::SmallVector<int, 4> Rank;
+    bool Ok = true;
+    size_t First = ObjectArgs(F);
+    // The first operand of an operator: a member function takes it as its
+    // object, which fits a non-const one better if the operand is not
+    // const, exactly like a "T&" parameter against a "const T&" one.
+    if (First)
+      Rank.push_back(!Site.ObjectIsConst && F->isConst() ? 1 : 0);
+    for (size_t I = 0; I != ArgParams(F) && Ok; ++I) {
+      Rank.push_back(
+          conversionRank(Args[First + I], F->getParams()[I]->getType()));
+      Ok = Rank.back() >= 0;
+    }
+    // The object a member function is called on counts as an argument:
+    // on an object that is not const, the non-const overload fits better.
+    Rank.push_back(Site.HasObject && !Site.ObjectIsConst && F->isConst() ? 1
+                                                                         : 0);
+    if (Ok) {
+      Viable.push_back(F);
+      Ranks.push_back(std::move(Rank));
+    }
+  }
+  if (Viable.empty()) {
+    error(Site.Loc, Site.NoMatch, Site.Range);
+    NoteCandidates(Fitting);
+    return nullptr;
+  }
+  // The best candidate is at least as good as every other one on every
+  // argument, and better on at least one.
+  for (size_t I = 0; I != Viable.size() && !Best; ++I) {
+    bool BeatsAll = true;
+    for (size_t J = 0; J != Viable.size() && BeatsAll; ++J) {
+      if (I == J)
+        continue;
+      bool NeverWorse = true, OnceBetter = false;
+      for (size_t K = 0; K != Ranks[I].size(); ++K) {
+        NeverWorse &= Ranks[I][K] <= Ranks[J][K];
+        OnceBetter |= Ranks[I][K] < Ranks[J][K];
+      }
+      BeatsAll = NeverWorse && OnceBetter;
+    }
+    if (BeatsAll)
+      Best = Viable[I];
+  }
+  if (!Best) {
+    error(Site.Loc, Site.Ambiguous, Site.Range);
+    NoteCandidates(Viable);
+    return nullptr;
+  }
+  size_t First = ObjectArgs(Best);
+  for (size_t I = 0; I != ArgParams(Best); ++I) {
+    Expr *Converted =
+        convertTo(Args[First + I], Best->getParams()[I]->getType(),
+                  ConversionSite::Argument);
+    if (!Converted)
+      return nullptr;
+    SetArg(First + I, Converted);
+  }
+  return Best;
+}
+
+const FunctionDecl *
+Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
+                      llvm::function_ref<void(unsigned, Expr *)> SetOperand,
+                      llvm::SMLoc OpLoc, llvm::SMRange Range,
+                      unsigned MarkerParams,
+                      llvm::ArrayRef<FunctionDecl *> Extra) {
+  std::string Name = ("operator" + Spelling).str();
+  llvm::SmallVector<FunctionDecl *, 4> Candidates(Extra.begin(), Extra.end());
+  QualType Object = Operands[0]->getType(); // null for an integer literal
+  const RecordDecl *R =
+      Object && Object->isRecord() ? Object->getRecordDecl() : nullptr;
+  if (R)
+    collectMethods(R, Name, Candidates);
+  if (auto It = Functions.find(Name); It != Functions.end())
+    Candidates.append(It->second.begin(), It->second.end());
+
+  if (Candidates.empty()) {
+    for (Expr *Operand : Operands)
+      if (!Operand->getType() && !checkExpr(Operand))
+        return nullptr;
+    auto TypeOf = [&](unsigned I) {
+      return "'" + toString(Operands[I]->getType().withoutConst()) + "'";
+    };
+    if (Spelling == "[]")
+      error(Operands[0]->getLoc(),
+            "cannot index a value of type " + TypeOf(0) + ": '" +
+                R->getName() + "' has no 'operator[]'",
+            Operands[0]->getRange());
+    else if (Operands.size() == 1)
+      error(OpLoc,
+            "operator '" + Spelling + "' cannot be applied to " + TypeOf(0) +
+                ": no '" + Name + "' is declared for it",
+            Operands[0]->getRange());
+    else
+      error(OpLoc,
+            "operator '" + Spelling + "' cannot be applied to " + TypeOf(0) +
+                " and " + TypeOf(1) + ": no '" + Name +
+                "' is declared for them",
+            {Operands[0]->getRange(), Operands[1]->getRange()});
+    return nullptr;
+  }
+
+  CallSite Site;
+  Site.Loc = Site.NameLoc = OpLoc;
+  Site.Range = Range;
+  Site.ObjectRange = Operands[0]->getRange();
+  Site.Name = "'" + Name + "'";
+  Site.NoMatch = "no '" + Name + "' accepts these operands";
+  Site.Ambiguous = "this use of operator '" + Spelling.str() +
+                   "' is ambiguous: more than one '" + Name +
+                   "' fits equally well";
+  Site.OperatorCall = true;
+  Site.ObjectIsConst = R && Object.isConst();
+  Site.MarkerParams = MarkerParams;
+  FunctionDecl *F = resolveOverload(Candidates, Operands, SetOperand, Site);
+  if (!F)
+    return nullptr;
+  if (F->isMethod() &&
+      !checkMemberAccess(F->getParent(), F, F->getAccess(), OpLoc))
+    return nullptr;
+  return F;
+}
+
+QualType Sema::setCallResult(Expr *E, const FunctionDecl *F) {
+  // A call to a function returning "T&" names the object referred to.
+  QualType Ret = F->getReturnType();
+  if (Ret->isReference()) {
+    E->setType(Ret->getReferent(), /*IsLValue=*/!Ret->isRValueReference());
+    if (Ret->isRValueReference())
+      E->setXValue(); // an rvalue that names an existing object
+  } else {
+    E->setType(Ret.withoutConst());
+  }
+  return E->getType();
+}
+
+bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  llvm::ArrayRef<FunctionDecl *> Ctors = R->getConstructors();
+
+  // Constructors with the wrong number of parameters are set aside here,
+  // to say something more useful than "no overload".
   llvm::SmallVector<FunctionDecl *, 4> Candidates;
   bool AnyBroken = false;
-  for (FunctionDecl *C : R->getConstructors()) {
+  for (FunctionDecl *C : Ctors) {
     if (!C->getReturnType())
       AnyBroken = true;
     else if (C->getParams().size() == Args.size())
       Candidates.push_back(C);
   }
+  // "T{other}" copies or moves. The constructors the compiler declared
+  // are not in the list above.
+  if (Args.size() == 1)
+    for (FunctionDecl *C : {R->getCopyConstructor(), R->getMoveConstructor()})
+      if (C && C->isImplicit())
+        Candidates.push_back(C);
   if (Candidates.empty()) {
     if (!AnyBroken) { // otherwise the missing one was already reported
       error(E->getLoc(),
@@ -1225,95 +1804,28 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
                       llvm::Twine(Args.size()) +
                       (Args.size() == 1 ? " argument" : " arguments"),
             E->getRange());
-      NoteCandidates();
+      for (const FunctionDecl *C : Ctors)
+        if (C->getReturnType())
+          note(C->getNameLoc(), "candidate: '" + describeFunction(C) + "'");
     }
-    return CheckArgsOnly();
-  }
-
-  FunctionDecl *Best = nullptr;
-  if (Candidates.size() == 1) {
-    // No choice to make: check the arguments against its parameters, so
-    // that literals take the parameter types and mismatches are reported
-    // as for any call.
-    Best = Candidates[0];
-    bool Valid = true;
-    for (size_t I = 0; I != Args.size(); ++I) {
-      QualType ParamTy = Best->getParams()[I]->getType();
-      Expr *Converted = nullptr;
-      if (checkExpr(Args[I], ParamTy))
-        Converted = convertTo(Args[I], ParamTy, ConversionSite::Argument);
-      if (Converted)
-        E->setArg(I, Converted);
-      else
-        Valid = false;
-    }
-    if (!Valid)
-      return false;
-  } else {
-    // Overload resolution (spec §6). The arguments are typed on their own
-    // first; each candidate is then ranked by how well they fit.
-    bool Valid = true;
     for (Expr *Arg : Args)
-      Valid &= !checkExpr(Arg).isNull();
-    if (!Valid)
-      return false;
-
-    llvm::SmallVector<FunctionDecl *, 4> Viable;
-    llvm::SmallVector<llvm::SmallVector<int, 4>, 4> Ranks;
-    for (FunctionDecl *C : Candidates) {
-      llvm::SmallVector<int, 4> R;
-      bool Ok = true;
-      for (size_t I = 0; I != Args.size() && Ok; ++I) {
-        R.push_back(conversionRank(Args[I], C->getParams()[I]->getType()));
-        Ok = R.back() >= 0;
-      }
-      if (Ok) {
-        Viable.push_back(C);
-        Ranks.push_back(std::move(R));
-      }
-    }
-    if (Viable.empty()) {
-      error(E->getLoc(),
-            "no constructor of '" + R->getName() +
-                "' accepts these arguments",
-            E->getRange());
-      NoteCandidates();
-      return false;
-    }
-    // The best candidate is at least as good as every other one on every
-    // argument, and better on at least one.
-    for (size_t I = 0; I != Viable.size() && !Best; ++I) {
-      bool BeatsAll = true;
-      for (size_t J = 0; J != Viable.size() && BeatsAll; ++J) {
-        if (I == J)
-          continue;
-        bool NeverWorse = true, OnceBetter = false;
-        for (size_t K = 0; K != Args.size(); ++K) {
-          NeverWorse &= Ranks[I][K] <= Ranks[J][K];
-          OnceBetter |= Ranks[I][K] < Ranks[J][K];
-        }
-        BeatsAll = NeverWorse && OnceBetter;
-      }
-      if (BeatsAll)
-        Best = Viable[I];
-    }
-    if (!Best) {
-      error(E->getLoc(),
-            "this call to a constructor of '" + R->getName() +
-                "' is ambiguous: more than one fits equally well",
-            E->getRange());
-      for (const FunctionDecl *C : Viable)
-        note(C->getNameLoc(), "candidate: '" + describeConstructor(C) + "'");
-      return false;
-    }
-    for (size_t I = 0; I != Args.size(); ++I) {
-      Expr *Converted = convertTo(Args[I], Best->getParams()[I]->getType(),
-                                  ConversionSite::Argument);
-      if (!Converted)
-        return false;
-      E->setArg(I, Converted);
-    }
+      checkExpr(Arg);
+    return false;
   }
+
+  CallSite Site;
+  Site.Loc = E->getLoc();
+  Site.Range = E->getRange();
+  Site.Name = "'" + R->getName().str() + "'";
+  Site.NoMatch =
+      "no constructor of '" + R->getName().str() + "' accepts these arguments";
+  Site.Ambiguous = "this call to a constructor of '" + R->getName().str() +
+                   "' is ambiguous: more than one fits equally well";
+  FunctionDecl *Best = resolveOverload(
+      Candidates, Args, [&](unsigned I, Expr *Arg) { E->setArg(I, Arg); },
+      Site);
+  if (!Best)
+    return false;
 
   if (Best->getAccess() != AccessSpecifier::Public && currentClass() != R) {
     error(E->getLoc(),

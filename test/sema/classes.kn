@@ -70,11 +70,11 @@ void bad(Point p, Point* pp, const Point* cp, int32_t n) {
     int32_t* drop = &k.x;
     // CHECK: classes.kn:[[@LINE-1]]:21: error: cannot initialize a variable of type 'int32_t*' with a value of type 'const int32_t*'
     p + p;
-    // CHECK: classes.kn:[[@LINE-1]]:7: error: operator '+' cannot be applied to 'Point' and 'Point'
+    // CHECK: classes.kn:[[@LINE-1]]:7: error: operator '+' cannot be applied to 'Point' and 'Point': no 'operator+' is declared for them
     p == p;
-    // CHECK: classes.kn:[[@LINE-1]]:7: error: operator '==' cannot be applied to 'Point' and 'Point'
+    // CHECK: classes.kn:[[@LINE-1]]:7: error: operator '==' cannot be applied to 'Point' and 'Point': no 'operator==' is declared for them
     -p;
-    // CHECK: classes.kn:[[@LINE-1]]:5: error: operator '-' needs a number, but the operand has type 'Point'
+    // CHECK: classes.kn:[[@LINE-1]]:5: error: operator '-' cannot be applied to 'Point': no 'operator-' is declared for it
     if (p) { }
     // CHECK: classes.kn:[[@LINE-1]]:9: error: a condition must have type 'bool', not 'Point'
     Point{1, 2}.x = 5;

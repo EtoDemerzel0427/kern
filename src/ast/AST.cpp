@@ -3,6 +3,7 @@
 #include "ast/Decl.h"
 #include "ast/Expr.h"
 #include "ast/TypeRepr.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -64,7 +65,7 @@ void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS) {
   }
   if (const auto *R = llvm::dyn_cast<ReferenceTypeRepr>(T)) {
     printTypeRepr(R->getReferent(), OS);
-    OS << '&';
+    OS << (R->isRValue() ? "&&" : "&");
     return;
   }
   const auto *P = llvm::cast<PointerTypeRepr>(T);
@@ -190,12 +191,38 @@ bool kern::RecordDecl::needsDestruction() const {
   return false;
 }
 
-bool kern::RecordDecl::isCopyable() const {
-  if (Destructor)
+bool kern::RecordDecl::hasUserSpecialMember() const {
+  auto IsUser = [](const FunctionDecl *F) { return F && !F->isImplicit(); };
+  return Destructor || IsUser(CopyCtor) || IsUser(MoveCtor) ||
+         IsUser(CopyAssign) || IsUser(MoveAssign);
+}
+
+bool kern::RecordDecl::hasTrivialCopy() const {
+  if (hasUserSpecialMember())
     return false;
   for (const FieldDecl *F : Fields)
     if (F->getType() && F->getType()->isRecord() &&
-        !F->getType()->getRecordDecl()->isCopyable())
+        !F->getType()->getRecordDecl()->hasTrivialCopy())
       return false;
   return true;
+}
+
+llvm::StringRef kern::FunctionDecl::getOperatorSpelling() const {
+  // "operator" is a keyword, so no ordinary function has a name that
+  // continues with punctuation after it.
+  llvm::StringRef Rest = getName();
+  if (FnKind != FunctionKind::Function || !Rest.consume_front("operator") ||
+      Rest.empty() || llvm::isAlnum(Rest[0]) || Rest[0] == '_')
+    return {};
+  return Rest;
+}
+
+const kern::FunctionDecl *kern::getOperatorDecl(const Expr *E) {
+  if (const auto *U = llvm::dyn_cast<UnaryExpr>(E))
+    return U->getOperator();
+  if (const auto *B = llvm::dyn_cast<BinaryExpr>(E))
+    return B->getOperator();
+  if (const auto *S = llvm::dyn_cast<SubscriptExpr>(E))
+    return S->getOperator();
+  return nullptr;
 }

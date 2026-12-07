@@ -1,0 +1,162 @@
+// The M2d acceptance test: an RAII Buffer that owns heap memory, with all
+// five special members written by hand. The counters show that every
+// block is freed exactly once: 'live' returns to 0, which is also the exit
+// code. Named holds a Buffer and gets its copy and move operations member
+// by member.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines --strict-whitespace
+
+extern "C" int32_t printf(const char* fmt, ...);
+extern "C" void* malloc(size_t n);
+extern "C" void free(void* p);
+
+// Counts the blocks that are alive, to show that every one is freed
+// exactly once.
+struct Stats { int32_t live = 0; int32_t allocs = 0; };
+
+class Buffer {
+public:
+    Buffer(Stats* s, size_t n) : stats{s}, data{nullptr}, size{n} {
+        data = allocate(n);
+        for (size_t i = 0; i < n; ++i) { data[i] = 0; }
+    }
+    Buffer(const Buffer& o) : stats{o.stats}, data{nullptr}, size{o.size} {
+        data = allocate(size);
+        for (size_t i = 0; i < size; ++i) { data[i] = o.data[i]; }
+    }
+    Buffer(Buffer&& o) : stats{o.stats}, data{o.data}, size{o.size} {
+        o.data = nullptr;
+        o.size = 0;
+    }
+    Buffer& operator=(const Buffer& o) {
+        if (this == &o) { return *this; }
+        release();
+        size = o.size;
+        data = allocate(size);
+        for (size_t i = 0; i < size; ++i) { data[i] = o.data[i]; }
+        return *this;
+    }
+    Buffer& operator=(Buffer&& o);
+    ~Buffer() { release(); }
+
+    size_t length() const { return size; }
+    int32_t& operator[](size_t i) { return data[i]; }
+    int32_t operator[](size_t i) const { return data[i]; }
+    bool operator==(const Buffer& o) const {
+        if (size != o.size) { return false; }
+        for (size_t i = 0; i < size; ++i) {
+            if (data[i] != o.data[i]) { return false; }
+        }
+        return true;
+    }
+
+private:
+    int32_t* allocate(size_t n) {
+        if (n == 0) { return nullptr; }
+        ++stats->live;
+        ++stats->allocs;
+        return static_cast<int32_t*>(malloc(n * 4));
+    }
+    void release() {
+        if (data != nullptr) {
+            free(data);
+            --stats->live;
+        }
+        data = nullptr;
+        size = 0;
+    }
+
+    Stats* stats;
+    int32_t* data;
+    size_t size;
+};
+
+Buffer& Buffer::operator=(Buffer&& o) {
+    if (this == &o) { return *this; }
+    release();
+    data = o.data;
+    size = o.size;
+    o.data = nullptr;
+    o.size = 0;
+    return *this;
+}
+
+Buffer iota(Stats* s, size_t n) {
+    Buffer b{s, n};
+    for (size_t i = 0; i < n; ++i) { b[i] = static_cast<int32_t>(i); }
+    return b;
+}
+
+int32_t sum(const Buffer& b) {
+    int32_t total = 0;
+    for (size_t i = 0; i < b.length(); ++i) { total += b[i]; }
+    return total;
+}
+
+int32_t sumByValue(Buffer b) { b[0] = 100; return sum(b); }
+
+// A class that only holds a Buffer gets all five operations from it.
+struct Named { Buffer buf; int32_t tag; };
+
+void report(const char* what, const Stats& s) {
+    printf(c"%-22s live %d allocs %d\n", what, s.live, s.allocs);
+}
+
+int32_t main() {
+    Stats s;
+    {
+        Buffer a = iota(&s, 5);
+        report(c"iota", s);
+        Buffer b = a;
+        report(c"copy construct", s);
+        b[0] = 9;
+        printf(c"a %d b %d equal %d\n", sum(a), sum(b), int32_t(a == b));
+        Buffer c = std::move(b);
+        report(c"move construct", s);
+        printf(c"b length %d, c %d\n", int32_t(b.length()), sum(c));
+        a = c;
+        report(c"copy assign", s);
+        printf(c"a %d equal %d differ %d\n", sum(a), int32_t(a == c), int32_t(a != c));
+        a = a;
+        report(c"self assign", s);
+        b = std::move(c);
+        report(c"move assign", s);
+        printf(c"b %d, c length %d\n", sum(b), int32_t(c.length()));
+        a = iota(&s, 3);
+        report(c"assign a temporary", s);
+        printf(c"a %d, by value %d, a again %d\n", sum(a), sumByValue(a), sum(a));
+        report(c"after by-value call", s);
+
+        Named n{iota(&s, 4), 1};
+        Named m = n;
+        report(c"member copy", s);
+        m.buf[3] = 30;
+        n = m;
+        report(c"member assign", s);
+        Named k = std::move(m);
+        n = std::move(k);
+        report(c"member moves", s);
+        printf(c"n %d, m length %d, k length %d\n", sum(n.buf), int32_t(m.buf.length()), int32_t(k.buf.length()));
+    }
+    report(c"scope left", s);
+    return s.live;
+}
+
+// CHECK:iota                   live 1 allocs 1
+// CHECK-NEXT:copy construct         live 2 allocs 2
+// CHECK-NEXT:a 10 b 19 equal 0
+// CHECK-NEXT:move construct         live 2 allocs 2
+// CHECK-NEXT:b length 0, c 19
+// CHECK-NEXT:copy assign            live 2 allocs 3
+// CHECK-NEXT:a 19 equal 1 differ 0
+// CHECK-NEXT:self assign            live 2 allocs 3
+// CHECK-NEXT:move assign            live 2 allocs 3
+// CHECK-NEXT:b 19, c length 0
+// CHECK-NEXT:assign a temporary     live 2 allocs 4
+// CHECK-NEXT:a 3, by value 103, a again 3
+// CHECK-NEXT:after by-value call    live 2 allocs 5
+// CHECK-NEXT:member copy            live 4 allocs 7
+// CHECK-NEXT:member assign          live 4 allocs 8
+// CHECK-NEXT:member moves           live 3 allocs 8
+// CHECK-NEXT:n 33, m length 0, k length 0
+// CHECK-NEXT:scope left             live 0 allocs 8

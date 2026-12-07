@@ -9,8 +9,8 @@ void dup() { }
 // CHECK: declarations.kn:[[@LINE-1]]:6: error: redefinition of 'dup'
 // CHECK: declarations.kn:[[@LINE-3]]:6: note: previous definition is here
 void overload(int32_t a) { }
-void overload(int64_t a) { }
-// CHECK: declarations.kn:[[@LINE-1]]:6: error: 'overload' is declared again with a different signature
+int32_t overload(int32_t a) { return a; }
+// CHECK: declarations.kn:[[@LINE-1]]:9: error: 'overload' is declared again with the same parameters but a different return type
 auto deduced() { return 1; }
 // CHECK: declarations.kn:[[@LINE-1]]:1: error: return type deduction is not implemented yet
 void params(void v, auto x) { }

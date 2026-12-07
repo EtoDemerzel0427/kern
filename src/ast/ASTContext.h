@@ -59,7 +59,7 @@ public:
 
   QualType getBuiltinType(BuiltinTypeKind BK) const;
   QualType getPointerType(QualType Pointee);
-  QualType getReferenceType(QualType Referent);
+  QualType getReferenceType(QualType Referent, bool IsRValue = false);
   /// Called once per class definition; the result is stored in the
   /// RecordDecl, which is what keeps record types unique.
   QualType createRecordType(const RecordDecl *D);

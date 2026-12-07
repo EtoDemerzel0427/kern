@@ -1,0 +1,145 @@
+// Copy and move construction (spec §5.4). The class prints from its
+// constructors and destructor, so the output shows which one ran: a copy
+// for an lvalue, a move for std::move(x) and for a returned local, neither
+// for a temporary. A class that declares no special member copies and
+// moves member by member, and so does '= default'.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines --strict-whitespace
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+class T {
+public:
+    T(int32_t id) : id{id} { printf(c"  +%d\n", id); }
+    T(const T& o) : id{o.id + 100} { printf(c"  copy %d -> %d\n", o.id, id); }
+    T(T&& o) : id{o.id + 200} { o.id = -1; printf(c"  move -> %d\n", id); }
+    ~T() { printf(c"  -%d\n", id); }
+    int32_t get() const { return id; }
+private:
+    int32_t id;
+};
+
+struct Wrap { T inner; int32_t tag = 0; };      // rule of zero: copies and moves its member
+struct OnlyCopy {
+    OnlyCopy(int32_t v) : v{v} { }
+    OnlyCopy(const OnlyCopy& o) : v{o.v + 1} { }
+    int32_t v;
+};
+struct Defaulted {
+    Defaulted(int32_t v) : t{v} { }
+    Defaulted(const Defaulted& o) = default;
+    Defaulted(Defaulted&& o) = default;
+    T t;
+};
+
+T make(int32_t id) { T t{id}; return t; }
+T pass(T t) { return t; }
+int32_t byref(T&& t) { return t.get(); }
+int32_t byref(const T& t) { return -t.get(); }
+T forward(T&& t) { return t; }
+
+int32_t main() {
+    printf(c"copy\n");
+    { T a{1}; T b = a; T c{a}; }
+    printf(c"move\n");
+    { T a{2}; T b = std::move(a); }
+    printf(c"return local\n");
+    { T a = make(3); }
+    printf(c"pass and return\n");
+    { T a{4}; T b = pass(a); }
+    printf(c"pass temporary\n");
+    { T b = pass(T{5}); }
+    printf(c"overload\n");
+    { T a{6}; printf(c"  %d %d %d\n", byref(a), byref(std::move(a)), byref(T{7})); }
+    printf(c"member-wise\n");
+    { Wrap w{T{8}}; Wrap x = w; Wrap y = std::move(w); }
+    printf(c"fallback to copy\n");
+    { OnlyCopy a{1}; OnlyCopy b = std::move(a); printf(c"  %d\n", b.v); }
+    printf(c"defaulted\n");
+    { Defaulted a{9}; Defaulted b = a; Defaulted c = std::move(a); }
+    printf(c"elided\n");
+    { T a = T{T{10}}; }
+    printf(c"rvalue ref local\n");
+    { T a{11}; T&& r = std::move(a); T b = r; T c = std::move(r); }
+    printf(c"braces copy too\n");
+    { Wrap w{T{12}}; Wrap x{w}; Wrap y{std::move(w)}; Wrap z = Wrap{Wrap{T{13}}}; }
+    printf(c"return an rvalue reference parameter\n");
+    { T a = forward(T{14}); }
+    return 0;
+}
+
+// CHECK:copy
+// CHECK-NEXT:  +1
+// CHECK-NEXT:  copy 1 -> 101
+// CHECK-NEXT:  copy 1 -> 101
+// CHECK-NEXT:  -101
+// CHECK-NEXT:  -101
+// CHECK-NEXT:  -1
+// CHECK-NEXT:move
+// CHECK-NEXT:  +2
+// CHECK-NEXT:  move -> 202
+// CHECK-NEXT:  -202
+// CHECK-NEXT:  --1
+// CHECK-NEXT:return local
+// CHECK-NEXT:  +3
+// CHECK-NEXT:  move -> 203
+// CHECK-NEXT:  --1
+// CHECK-NEXT:  -203
+// CHECK-NEXT:pass and return
+// CHECK-NEXT:  +4
+// CHECK-NEXT:  copy 4 -> 104
+// CHECK-NEXT:  move -> 304
+// CHECK-NEXT:  --1
+// CHECK-NEXT:  -304
+// CHECK-NEXT:  -4
+// CHECK-NEXT:pass temporary
+// CHECK-NEXT:  +5
+// CHECK-NEXT:  move -> 205
+// CHECK-NEXT:  --1
+// CHECK-NEXT:  -205
+// CHECK-NEXT:overload
+// CHECK-NEXT:  +6
+// CHECK-NEXT:  +7
+// CHECK-NEXT:  -6 6 7
+// CHECK-NEXT:  -7
+// CHECK-NEXT:  -6
+// CHECK-NEXT:member-wise
+// CHECK-NEXT:  +8
+// CHECK-NEXT:  copy 8 -> 108
+// CHECK-NEXT:  move -> 208
+// CHECK-NEXT:  -208
+// CHECK-NEXT:  -108
+// CHECK-NEXT:  --1
+// CHECK-NEXT:fallback to copy
+// CHECK-NEXT:  2
+// CHECK-NEXT:defaulted
+// CHECK-NEXT:  +9
+// CHECK-NEXT:  copy 9 -> 109
+// CHECK-NEXT:  move -> 209
+// CHECK-NEXT:  -209
+// CHECK-NEXT:  -109
+// CHECK-NEXT:  --1
+// CHECK-NEXT:elided
+// CHECK-NEXT:  +10
+// CHECK-NEXT:  -10
+// CHECK-NEXT:rvalue ref local
+// CHECK-NEXT:  +11
+// CHECK-NEXT:  copy 11 -> 111
+// CHECK-NEXT:  move -> 211
+// CHECK-NEXT:  -211
+// CHECK-NEXT:  -111
+// CHECK-NEXT:  --1
+// CHECK-NEXT:braces copy too
+// CHECK-NEXT:  +12
+// CHECK-NEXT:  copy 12 -> 112
+// CHECK-NEXT:  move -> 212
+// CHECK-NEXT:  +13
+// CHECK-NEXT:  -13
+// CHECK-NEXT:  -212
+// CHECK-NEXT:  -112
+// CHECK-NEXT:  --1
+// CHECK-NEXT:return an rvalue reference parameter
+// CHECK-NEXT:  +14
+// CHECK-NEXT:  move -> 214
+// CHECK-NEXT:  --1
+// CHECK-NEXT:  -214

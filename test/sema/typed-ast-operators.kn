@@ -1,0 +1,66 @@
+// What semantic analysis adds for copies, moves and overloaded operators:
+// which expressions are rvalues that still name an object (xvalue), the
+// move the compiler inserts for "return local;", and which operators call
+// an operator function.
+// RUN: %kernc --dump-typed-ast %s | FileCheck %s --strict-whitespace --match-full-lines
+
+struct V {
+    V(int32_t n) : x{n} { }
+    V(const V& o) : x{o.x} { }
+    V(V&& o) : x{o.x} { }
+    V operator+(const V& o) const { return V{x + o.x}; }
+    V& operator=(const V& o) { x = o.x; return *this; }
+    int32_t& operator[](size_t i) { return x; }
+    bool operator==(const V& o) const { return x == o.x; }
+    int32_t x;
+};
+struct P { int32_t a = 0; };
+
+V make() { V v{1}; return v; }
+void f(V a, V b, P p) {
+    V c = std::move(a);
+    b = a + b;
+    b[0] = 1;
+    bool ne = a != b;
+    P q{p};
+}
+
+// CHECK:  FunctionDecl <19:1> make 'V'
+// CHECK-NEXT:    CompoundStmt <19:10>
+// CHECK-NEXT:      DeclStmt <19:12>
+// CHECK-NEXT:        VarDecl <19:12> v 'V' init=copy
+// CHECK-NEXT:          InitListExpr <19:12> : 'V' constructor
+// CHECK-NEXT:            IntegerLiteral <19:16> 1 : 'int32_t'
+// CHECK-NEXT:      ReturnStmt <19:20>
+// CHECK-NEXT:        MoveExpr <19:27> : 'V' xvalue implicit
+// CHECK-NEXT:          DeclRefExpr <19:27> v : 'V' lvalue
+// CHECK-NEXT:  FunctionDecl <20:1> f 'void'
+// CHECK-NEXT:    ParamDecl <20:8> a 'V'
+// CHECK-NEXT:    ParamDecl <20:13> b 'V'
+// CHECK-NEXT:    ParamDecl <20:18> p 'P'
+// CHECK-NEXT:    CompoundStmt <20:23>
+// CHECK-NEXT:      DeclStmt <21:5>
+// CHECK-NEXT:        VarDecl <21:5> c 'V' init=copy
+// CHECK-NEXT:          MoveExpr <21:11> : 'V' xvalue
+// CHECK-NEXT:            DeclRefExpr <21:21> a : 'V' lvalue
+// CHECK-NEXT:      ExprStmt <22:5>
+// CHECK-NEXT:        BinaryExpr <22:5> '=' overloaded : 'V' lvalue
+// CHECK-NEXT:          DeclRefExpr <22:5> b : 'V' lvalue
+// CHECK-NEXT:          BinaryExpr <22:9> '+' overloaded : 'V'
+// CHECK-NEXT:            DeclRefExpr <22:9> a : 'V' lvalue
+// CHECK-NEXT:            DeclRefExpr <22:13> b : 'V' lvalue
+// CHECK-NEXT:      ExprStmt <23:5>
+// CHECK-NEXT:        BinaryExpr <23:5> '=' : 'int32_t' lvalue
+// CHECK-NEXT:          SubscriptExpr <23:5> overloaded : 'int32_t' lvalue
+// CHECK-NEXT:            DeclRefExpr <23:5> b : 'V' lvalue
+// CHECK-NEXT:            IntegerLiteral <23:7> 0 : 'size_t'
+// CHECK-NEXT:          IntegerLiteral <23:12> 1 : 'int32_t'
+// CHECK-NEXT:      DeclStmt <24:5>
+// CHECK-NEXT:        VarDecl <24:5> ne 'bool' init=copy
+// CHECK-NEXT:          BinaryExpr <24:15> '!=' overloaded : 'bool'
+// CHECK-NEXT:            DeclRefExpr <24:15> a : 'V' lvalue
+// CHECK-NEXT:            DeclRefExpr <24:20> b : 'V' lvalue
+// CHECK-NEXT:      DeclStmt <25:5>
+// CHECK-NEXT:        VarDecl <25:5> q 'P' init=copy
+// CHECK-NEXT:          InitListExpr <25:5> : 'P' copy
+// CHECK-NEXT:            DeclRefExpr <25:9> p : 'P' lvalue

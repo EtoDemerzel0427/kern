@@ -101,15 +101,19 @@ private:
 /// "T&". A reference is never const itself, so isConst() is always false.
 class ReferenceTypeRepr : public TypeRepr {
 public:
-  ReferenceTypeRepr(TypeRepr *Referent, llvm::SMRange Range)
-      : TypeRepr(K_Reference, /*IsConst=*/false, Range), Referent(Referent) {}
+  ReferenceTypeRepr(TypeRepr *Referent, bool IsRValue, llvm::SMRange Range)
+      : TypeRepr(K_Reference, /*IsConst=*/false, Range), Referent(Referent),
+        IsRValue(IsRValue) {}
 
   TypeRepr *getReferent() const { return Referent; }
+  /// "T&&" rather than "T&".
+  bool isRValue() const { return IsRValue; }
 
   static bool classof(const TypeRepr *T) { return T->getKind() == K_Reference; }
 
 private:
   TypeRepr *Referent;
+  bool IsRValue;
 };
 
 /// Prints the type the way a C++ programmer would write it.

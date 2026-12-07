@@ -96,10 +96,17 @@ private:
                     llvm::StringRef ClassName);
 
   Decl *parseTopLevelDecl();
-  /// IsMember allows the 'const' qualifier after the parameter list.
+  /// IsMember allows the 'const' qualifier after the parameter list. For an
+  /// operator function Name is the 'operator' keyword, which gives the
+  /// location, and OperatorName is the name of the function.
   FunctionDecl *parseFunctionAfterName(llvm::SMLoc Start, TypeRepr *ReturnType,
                                        Token Name, bool IsExternC,
-                                       bool IsMember);
+                                       bool IsMember,
+                                       llvm::StringRef OperatorName = {});
+  /// Parses "operator+", "operator[]" and so on, starting at the keyword,
+  /// and returns the name of the function: the same text without spaces.
+  /// Returns an empty string after reporting an error.
+  llvm::StringRef parseOperatorName();
   /// Parses a constructor or destructor from its name on: "C(...)" or
   /// "~C()". Name is the class name token, already consumed.
   FunctionDecl *parseConstructorOrDestructor(llvm::SMLoc Start, Token Name,

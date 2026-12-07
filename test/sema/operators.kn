@@ -1,0 +1,150 @@
+// Operator overloading (spec §5.6): what an operator function may look
+// like, and how an operator applied to an object of class type finds its
+// function. Sema checks a file in layers, so the diagnostics are matched
+// in any order.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct V {
+    int32_t x;
+    V operator+(const V& o, const V& p) const;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: 'operator+' as a member function takes no parameter or one
+    V operator!(const V& o) const;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: 'operator!' as a member function takes no parameters
+    V operator++(double d);
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: the postfix form of 'operator++' is marked by a parameter of type 'int32_t', not 'double'
+    V operator--(int32_t a, int32_t b);
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: 'operator--' as a member function takes no parameter (prefix) or one 'int32_t' (postfix)
+    int32_t operator==(const V& o) const;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:13: error: 'operator==' must return 'bool', because 'a != b' means '!(a == b)'
+    V operator&() const;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: unary '&' cannot be overloaded
+    V operator-(const V& o) const { return V{x - o.x}; }
+    V& operator-=(const V& o) { x -= o.x; return *this; }
+    V operator*(const char* s) const { return V{x}; }
+    V operator*(bool b) const { return V{x}; }
+    V operator%(int64_t k) const { return V{x}; }
+    V operator%(int64_t k, ...) const;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: an operator function cannot be variadic
+private:
+    V operator/(const V& o) const { return V{1}; }
+};
+V operator=(V& a, const V& b);
+// CHECK-DAG: operators.kn:[[@LINE-1]]:3: error: 'operator=' must be a member function
+V operator[](V& a, int32_t i);
+// CHECK-DAG: operators.kn:[[@LINE-1]]:3: error: 'operator[]' must be a member function
+int32_t operator+(int32_t a, int32_t b);
+// CHECK-DAG: operators.kn:[[@LINE-1]]:9: error: an operator function needs a parameter of class type
+V operator-(const V& a, const V& b) { return V{0}; }
+V operator^(const V& a, const V& b, const V& c);
+// CHECK-DAG: operators.kn:[[@LINE-1]]:3: error: 'operator^' takes two parameters
+V operator~(const V& a, const V& b);
+// CHECK-DAG: operators.kn:[[@LINE-1]]:3: error: 'operator~' takes one parameter
+V operator|(const V& a);
+// CHECK-DAG: operators.kn:[[@LINE-1]]:3: error: 'operator|' takes two parameters
+bool operator==(const V& a, int32_t b) { return a.x == b; }
+
+struct D {
+    int32_t v = 0;
+    void f() = default;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:10: error: only a constructor, a destructor or an assignment operator can be '= default'
+    D& operator+=(const D& o) = default;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:8: error: only a constructor, a destructor or an assignment operator can be '= default'
+    D& operator=(int32_t n) = default;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:8: error: only the copy assignment operator, taking 'const D&', and the move assignment operator, taking 'D&&', can be '= default'
+    void operator=(const D& o) = default;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:10: error: a defaulted assignment operator is declared as 'D& operator=(...)'
+    D& operator=(D&& o) const = default;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:8: error: a defaulted assignment operator is declared as 'D& operator=(...)'
+};
+struct W { W(int32_t v) : v{v} { } ~W() { } int32_t v; };
+struct HasW {
+    HasW(int32_t n) : w{n} { }
+    HasW& operator=(const HasW& o) = default;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:11: error: the copy assignment operator of 'HasW' cannot be '= default' because its member 'w' cannot be assigned to
+    HasW& operator=(HasW&& o) = default;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:11: error: the move assignment operator of 'HasW' cannot be '= default' because its member 'w' cannot be assigned to
+    W w;
+};
+struct Frozen {
+    Frozen(int32_t n) : id{n} { }
+    Frozen& operator=(const Frozen& o) = default;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:13: error: the copy assignment operator of 'Frozen' cannot be '= default' because its member 'id' is const
+    const int32_t id;
+};
+struct WrapsW { W w; int32_t n = 0; };
+struct MoveOnly {
+    MoveOnly(int32_t n) : n{n} { }
+    MoveOnly(MoveOnly&& o) : n{o.n} { }
+    MoveOnly& operator=(MoveOnly&& o) { n = o.n; return *this; }
+    int32_t n;
+};
+struct IntOnly { int32_t n = 0; void operator=(const char* s) { } };
+
+void g(V a, const V c, V* p) {
+    a * a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: no 'operator*' accepts these operands
+    a * 1;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:9: error: cannot pass a value of type 'int32_t' to a parameter of type 'bool'
+    a - a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: this use of operator '-' is ambiguous: more than one 'operator-' fits equally well
+    a / a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: 'operator/' is a private member of 'V'
+    a ^ a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: operator '^' cannot be applied to 'V' and 'V': no 'operator^' is declared for them
+    ~a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:5: error: operator '~' cannot be applied to 'V': no 'operator~' is declared for it
+    a++;
+    ++a;
+    a[0];
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:5: error: cannot index a value of type 'V': 'V' has no 'operator[]'
+    c -= a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: cannot call 'operator-=' on a const object because it is not a const member function
+    a -= 1;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:10: error: cannot pass a value of type 'int32_t' to a parameter of type 'V'
+    a == a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:10: error: cannot pass a value of type 'V' to a parameter of type 'int32_t'
+    a != a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:10: error: cannot pass a value of type 'V' to a parameter of type 'int32_t'
+    a == 1;
+    bool ne = a != 2;
+    int8_t small = 1;
+    V m = a % small;
+    1 - a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:5: error: cannot pass a value of type 'int32_t' to a parameter of type 'V'
+    a && a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: operator '&&' cannot be applied to 'V' and 'V'
+    a < a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: operator '<' on class types is not implemented yet
+    p + a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: operator '+' cannot be applied to 'V*' and 'V': no 'operator+' is declared for them
+    V* q = &a;
+    W w1{1};
+    W w2{2};
+    w1 = w2;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:8: error: cannot assign to an object of type 'W' because 'W' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
+    w1 = W{3};
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:8: error: cannot assign to an object of type 'W' because 'W' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
+    WrapsW ww{W{1}};
+    WrapsW ww2{W{2}};
+    ww = ww2;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:8: error: cannot assign to an object of type 'WrapsW' because its member 'w' cannot be assigned to
+    MoveOnly m1{1};
+    MoveOnly m2{2};
+    m1 = m2;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:10: error: cannot bind a reference of type 'MoveOnly&&' to an object that is still in use
+    m1 = std::move(m2);
+    m1 = MoveOnly{3};
+    IntOnly io;
+    IntOnly io2;
+    io = c"text";
+    io = io2;
+    io = 5;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:8: error: no 'operator=' accepts these operands
+    a = c;
+    c = a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: cannot assign to a const object
+    a += a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: operator '+=' cannot be applied to 'V' and 'V': no 'operator+=' is declared for them
+    V{1} = a;
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:10: error: cannot assign to a temporary value
+}

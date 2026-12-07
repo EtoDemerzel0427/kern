@@ -411,6 +411,28 @@ Expr *Parser::parsePrimary() {
                                       "one write '" + TypeName + "{...}'");
       return nullptr;
     }
+    // std::move is the one piece of the standard library the language
+    // itself depends on. Until modules and templates exist to write it in
+    // Kern, the compiler provides it.
+    if (cur().getText() == "std" && peek().is(tok::coloncolon)) {
+      consume();
+      consume();
+      if (cur().isNot(tok::identifier) || cur().getText() != "move") {
+        errorAtCur("the standard library is not implemented yet; only "
+                   "'std::move' is available");
+        return nullptr;
+      }
+      consume();
+      if (!expect(tok::l_paren, "after 'std::move'"))
+        return nullptr;
+      Expr *Operand = parseExpression();
+      if (!Operand)
+        return nullptr;
+      if (!expect(tok::r_paren, "to close 'std::move('"))
+        return nullptr;
+      return Ctx.create<MoveExpr>(Operand, /*IsImplicit=*/false,
+                                  rangeFrom(Start));
+    }
     llvm::StringRef Name = consume().getText();
     return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start));
   }

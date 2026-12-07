@@ -1,0 +1,165 @@
+// Operator overloading (spec §5.6): member and non-member operator
+// functions, the prefix and postfix forms of ++, operator[] on const and
+// non-const objects, '!=' derived from operator==, integer literals as
+// operands, and assignment: user-written, member by member under the rule
+// of zero, and '= default'.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines --strict-whitespace
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Vec {
+    int32_t x;
+    int32_t y;
+    Vec operator+(const Vec& o) const { return Vec{x + o.x, y + o.y}; }
+    Vec operator-(const Vec& o) const { return Vec{x - o.x, y - o.y}; }
+    Vec operator-() const { return Vec{-x, -y}; }
+    Vec operator*(int32_t k) const { return Vec{x * k, y * k}; }
+    Vec& operator+=(const Vec& o) { x += o.x; y += o.y; return *this; }
+    bool operator==(const Vec& o) const { return x == o.x && y == o.y; }
+    int32_t& operator[](size_t i) { if (i == 0) { return x; } return y; }
+    int32_t operator[](size_t i) const { if (i == 0) { return x; } return y; }
+    Vec& operator++() { ++x; ++y; return *this; }
+    Vec operator++(int32_t) { Vec old = *this; ++x; ++y; return old; }
+    bool operator!() const { return x == 0 && y == 0; }
+};
+Vec operator*(int32_t k, const Vec& v) { return Vec{v.x * k, v.y * k}; }
+int32_t operator*(const Vec& a, const Vec& b) { return a.x * b.x + a.y * b.y; }
+
+void show(const char* what, const Vec& v) { printf(c"%s (%d, %d)\n", what, v.x, v.y); }
+
+// A class that traces its copy and move operations.
+class Tr {
+public:
+    Tr(int32_t i) : id{i} { printf(c"  ctor %d\n", id); }
+    Tr(const Tr& o) : id{o.id + 100} { printf(c"  copy-ctor %d\n", id); }
+    Tr(Tr&& o) : id{o.id + 200} { o.id = 0; printf(c"  move-ctor %d\n", id); }
+    Tr& operator=(const Tr& o) { id = o.id + 1000; printf(c"  copy-assign %d\n", id); return *this; }
+    Tr& operator=(Tr&& o);
+    ~Tr() { printf(c"  dtor %d\n", id); }
+    int32_t id;
+};
+Tr& Tr::operator=(Tr&& o) { id = o.id + 2000; o.id = 0; printf(c"  move-assign %d\n", id); return *this; }
+
+struct Pair { Tr a; Tr b; int32_t n = 0; };   // rule of zero: memberwise
+class Keep {
+public:
+    Keep(int32_t i) : t{i} { }
+    Keep(const Keep& o) = default;
+    Keep& operator=(const Keep& o) = default;
+    ~Keep() = default;
+    Tr t;
+};
+
+Tr make(int32_t i) { return Tr{i}; }
+
+int32_t main() {
+    Vec a{1, 2};
+    Vec b{10, 20};
+    show(c"a+b", a + b);
+    show(c"b-a", b - a);
+    show(c"-a", -a);
+    show(c"a*3", a * 3);
+    show(c"3*a", 3 * a);
+    printf(c"a*b %d\n", a * b);
+    a += b;
+    show(c"a+=b", a);
+    (a += b) += b;
+    show(c"chained", a);
+    printf(c"eq %d ne %d\n", int32_t(a == b), int32_t(a != b));
+    printf(c"eq %d ne %d\n", int32_t(b == b), int32_t(b != b));
+    a[0] = 7;
+    a[1] += 1;
+    const Vec c = a;
+    printf(c"index %d %d %d\n", a[0], c[1], a[0] + c[1]);
+    show(c"++a", ++a);
+    show(c"a++", a++);
+    show(c"after", a);
+    printf(c"not %d %d\n", int32_t(!a), int32_t(!Vec{0, 0}));
+    show(c"mix", a + b * 2 - -b);
+    Vec d = a;
+    d = b;                 // trivial: plain copy
+    d = d + d;
+    show(c"d", d);
+
+    printf(c"assign\n");
+    Tr t1{1};
+    Tr t2{2};
+    t1 = t2;
+    t1 = std::move(t2);
+    t1 = make(3);
+    t1 = Tr{4};
+    t2 = t1 = Tr{5};
+    printf(c"memberwise\n");
+    Pair p{Tr{10}, Tr{20}, 1};
+    Pair q{Tr{30}, Tr{40}, 2};
+    p = q;
+    p = std::move(q);
+    printf(c"p.n %d\n", p.n);
+    printf(c"defaulted\n");
+    Keep k1{50};
+    Keep k2{60};
+    k1 = k2;
+    k1 = Keep{70};
+    printf(c"end\n");
+    return 0;
+}
+
+// CHECK:a+b (11, 22)
+// CHECK-NEXT:b-a (9, 18)
+// CHECK-NEXT:-a (-1, -2)
+// CHECK-NEXT:a*3 (3, 6)
+// CHECK-NEXT:3*a (3, 6)
+// CHECK-NEXT:a*b 50
+// CHECK-NEXT:a+=b (11, 22)
+// CHECK-NEXT:chained (31, 62)
+// CHECK-NEXT:eq 0 ne 1
+// CHECK-NEXT:eq 1 ne 0
+// CHECK-NEXT:index 7 63 70
+// CHECK-NEXT:++a (8, 64)
+// CHECK-NEXT:a++ (8, 64)
+// CHECK-NEXT:after (9, 65)
+// CHECK-NEXT:not 0 1
+// CHECK-NEXT:mix (39, 125)
+// CHECK-NEXT:d (20, 40)
+// CHECK-NEXT:assign
+// CHECK-NEXT:  ctor 1
+// CHECK-NEXT:  ctor 2
+// CHECK-NEXT:  copy-assign 1002
+// CHECK-NEXT:  move-assign 2002
+// CHECK-NEXT:  ctor 3
+// CHECK-NEXT:  move-assign 2003
+// CHECK-NEXT:  dtor 0
+// CHECK-NEXT:  ctor 4
+// CHECK-NEXT:  move-assign 2004
+// CHECK-NEXT:  dtor 0
+// CHECK-NEXT:  ctor 5
+// CHECK-NEXT:  move-assign 2005
+// CHECK-NEXT:  copy-assign 3005
+// CHECK-NEXT:  dtor 0
+// CHECK-NEXT:memberwise
+// CHECK-NEXT:  ctor 10
+// CHECK-NEXT:  ctor 20
+// CHECK-NEXT:  ctor 30
+// CHECK-NEXT:  ctor 40
+// CHECK-NEXT:  copy-assign 1030
+// CHECK-NEXT:  copy-assign 1040
+// CHECK-NEXT:  move-assign 2030
+// CHECK-NEXT:  move-assign 2040
+// CHECK-NEXT:p.n 2
+// CHECK-NEXT:defaulted
+// CHECK-NEXT:  ctor 50
+// CHECK-NEXT:  ctor 60
+// CHECK-NEXT:  copy-assign 1060
+// CHECK-NEXT:  ctor 70
+// CHECK-NEXT:  copy-assign 1070
+// CHECK-NEXT:  dtor 70
+// CHECK-NEXT:end
+// CHECK-NEXT:  dtor 60
+// CHECK-NEXT:  dtor 1070
+// CHECK-NEXT:  dtor 0
+// CHECK-NEXT:  dtor 0
+// CHECK-NEXT:  dtor 2040
+// CHECK-NEXT:  dtor 2030
+// CHECK-NEXT:  dtor 3005
+// CHECK-NEXT:  dtor 2005

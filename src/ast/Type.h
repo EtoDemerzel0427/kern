@@ -85,6 +85,7 @@ public:
   /// a function result. An expression never does. Naming a variable of type
   /// "T&" is an lvalue of type T, the same as naming a plain T variable.
   bool isReference() const { return TheKind == K_Reference; }
+  bool isRValueReference() const;
 
   /// For a pointer type, what it points to.
   QualType getPointee() const;
@@ -122,13 +123,17 @@ private:
 
 class ReferenceType : public Type {
 public:
-  explicit ReferenceType(QualType Referent)
-      : Type(K_Reference), Referent(Referent) {}
+  ReferenceType(QualType Referent, bool IsRValue)
+      : Type(K_Reference), Referent(Referent), IsRValue(IsRValue) {}
   QualType getReferent() const { return Referent; }
+  /// "T&&": a reference that binds to a value about to go away, which
+  /// tells the function receiving it that it may take the value's contents.
+  bool isRValue() const { return IsRValue; }
   static bool classof(const Type *T) { return T->getKind() == K_Reference; }
 
 private:
   QualType Referent;
+  bool IsRValue;
 };
 
 /// The type of a class or struct. There is one per definition, created

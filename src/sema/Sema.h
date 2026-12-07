@@ -6,6 +6,8 @@
 #include "ast/Stmt.h"
 #include "ast/Type.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/Twine.h"
 #include <vector>
@@ -83,6 +85,14 @@ private:
   /// type stays null, which marks the function as unusable.
   bool resolveSignature(FunctionDecl *F);
   static bool haveSameSignature(const FunctionDecl *A, const FunctionDecl *B);
+  /// Whether A and B take the same parameters (and, for member functions,
+  /// agree on 'const'). Two such functions with the same name cannot be
+  /// told apart by a call, so they are either the same function declared
+  /// twice or an error.
+  static bool haveSameParams(const FunctionDecl *A, const FunctionDecl *B);
+  /// Every member function of R with the given name.
+  static void collectMethods(const RecordDecl *R, llvm::StringRef Name,
+                             llvm::SmallVectorImpl<FunctionDecl *> &Out);
   /// Resolves the signature and enters the function into namespace scope,
   /// so that bodies can call functions declared later in the file
   /// (spec §2: declaration order does not matter).
@@ -91,6 +101,20 @@ private:
   void declareMethod(RecordDecl *R, FunctionDecl *M);
   /// Resolves the constructors and the destructor of R.
   void declareConstructors(RecordDecl *R);
+  /// Declares the copy and move operations the compiler provides for a
+  /// class that declares no special member of its own (spec §5.4), and
+  /// checks the ones written "= default".
+  void declareSpecialMembers(RecordDecl *R);
+  FunctionDecl *createImplicitMember(RecordDecl *R,
+                                     FunctionDecl::FunctionKind Kind,
+                                     llvm::StringRef Name, QualType ParamTy,
+                                     QualType ReturnTy);
+  /// Checks a function named "operator@": the operator's number of
+  /// operands, and the rules of the individual operators (spec §5.6). R is
+  /// the class for a member function and null otherwise. Also records the
+  /// copy and move assignment operators of R. Returns false, and marks F
+  /// as unusable, after reporting an error.
+  bool checkOperatorDecl(FunctionDecl *F, RecordDecl *R);
   /// Checks the member initializer list of a constructor, and that every
   /// member ends up with a value.
   void checkMemberInits(FunctionDecl *Ctor);
@@ -112,6 +136,10 @@ private:
   static bool neverFallsThrough(const Stmt *S);
 
   //===--- Expressions (SemaExpr.cpp) -------------------------------------===//
+
+  /// Where a value is being converted to a declared type. These four places
+  /// are the only ones with implicit conversions (spec §4.2).
+  enum class ConversionSite { Initialization, Assignment, Argument, Return };
 
   /// Computes and stores the type of E and of everything below it. Returns
   /// that type, or null if an error was reported.
@@ -142,17 +170,79 @@ private:
   bool checkMemberAccess(const RecordDecl *R, const Decl *Member,
                          AccessSpecifier Access, llvm::SMLoc UseLoc);
   QualType checkInitList(InitListExpr *E);
+  /// What a call looks like to overload resolution, and how to talk about
+  /// it in diagnostics.
+  struct CallSite {
+    llvm::SMLoc Loc;
+    llvm::SMRange Range;
+    /// The function's name, quoted: "'f'".
+    std::string Name;
+    /// Messages for "nothing fits" and "more than one fits".
+    std::string NoMatch;
+    std::string Ambiguous;
+    /// For a member function: called on an object ("o.f()") or on *this
+    /// ("f()" inside another member function), and whether that object is
+    /// const.
+    bool HasObject = false;
+    bool ObjectIsConst = false;
+    bool ImplicitThis = false;
+    /// The use of an operator, "a + b". The candidates are member and
+    /// non-member functions together: a member is called on the first
+    /// operand and takes the rest as arguments, a non-member takes them
+    /// all. ObjectIsConst then describes the first operand.
+    bool OperatorCall = false;
+    /// For "a++": the candidates have one int32_t parameter more than
+    /// there are operands. It only marks the postfix form.
+    unsigned MarkerParams = 0;
+    llvm::SMLoc NameLoc;
+    llvm::SMRange ObjectRange;
+  };
+  /// Picks the function a call refers to among the candidates sharing its
+  /// name (spec §6), checks the arguments and converts them to the
+  /// parameter types. SetArg stores a converted argument back into the
+  /// call. Returns null after reporting an error. Arguments beyond the
+  /// parameters of a variadic function are left for the caller.
+  FunctionDecl *resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
+                                llvm::ArrayRef<Expr *> Args,
+                                llvm::function_ref<void(unsigned, Expr *)> SetArg,
+                                const CallSite &Site);
+
   /// The part of checkInitList for a class with constructors: picks the
   /// constructor the values are passed to and converts them.
   bool checkConstructorCall(InitListExpr *E, const RecordDecl *R);
-  /// How well E fits a parameter of type To: 0 for an exact match, 1 for a
-  /// lossless widening, -1 if it cannot be passed (spec §6).
+  /// How well E fits a parameter of type To; lower is better, and -1
+  /// means it cannot be passed (spec §6).
   int conversionRank(const Expr *E, QualType To) const;
-  /// Whether using E to initialize an object copies an existing object,
-  /// as opposed to building the new object directly ("T{...}", "f()").
-  static bool requiresCopy(const Expr *E);
-  /// Reports an error if a value of class type T cannot be copied.
-  bool requireCopyable(QualType T, const Expr *E, const char *Action);
+  /// How an expression of class type initializes a new object.
+  enum class InitSource {
+    InPlace, // T{...} or f(): the new object is built directly
+    Copy,    // an lvalue: the copy constructor runs
+    Move,    // std::move(x) and the like: the move constructor runs
+  };
+  static InitSource classifyInit(const Expr *E);
+  /// Checks that a new object of class type T can be initialized from E,
+  /// that is, that the copy or move constructor it needs exists and is
+  /// accessible.
+  bool requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site);
+  QualType checkMove(MoveExpr *E, QualType Hint);
+
+  /// Finds the operator function for an operator applied to an object of
+  /// class type (spec §5.6): the member functions named "operator@" of the
+  /// first operand's class and the non-member ones compete in one overload
+  /// resolution. Operands that are integer literals arrive unchecked and
+  /// take the type of the parameter they are passed to. Extra adds
+  /// candidates that are not found by name.
+  const FunctionDecl *
+  resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
+                  llvm::function_ref<void(unsigned, Expr *)> SetOperand,
+                  llvm::SMLoc OpLoc, llvm::SMRange Range,
+                  unsigned MarkerParams = 0,
+                  llvm::ArrayRef<FunctionDecl *> Extra = {});
+  QualType checkOverloadedBinary(BinaryExpr *E);
+  /// "a = b" and "a += b" where a is an object of class type.
+  QualType checkClassAssignment(BinaryExpr *E);
+  /// Sets the type and value category of an expression that calls F.
+  QualType setCallResult(Expr *E, const FunctionDecl *F);
 
   /// Checks two sibling operands. An integer literal takes its type from the
   /// operand next to it, so the non-literal side is checked first.
@@ -165,9 +255,6 @@ private:
   /// Whether a value of type From converts to To without being asked
   /// (spec §4.2: only lossless widening, plus the pointer conversions).
   bool isImplicitlyConvertible(QualType From, QualType To) const;
-  /// Where a value is being converted to a declared type. These four places
-  /// are the only ones with implicit conversions (spec §4.2).
-  enum class ConversionSite { Initialization, Assignment, Argument, Return };
 
   /// Converts E to type To: returns E itself, E wrapped in an
   /// ImplicitCastExpr, or null after reporting an error.
@@ -196,6 +283,11 @@ private:
   DiagnosticEngine &Diags;
   /// The function whose body is being checked.
   FunctionDecl *CurFunction = nullptr;
+  /// The functions at namespace scope, by name. Functions that share a
+  /// name are overloads of each other.
+  llvm::StringMap<llvm::SmallVector<FunctionDecl *, 2>> Functions;
+  /// The classes declareSpecialMembers has finished.
+  llvm::DenseSet<const RecordDecl *> SpecialMembersDeclared;
   /// In-class declarations that already have an out-of-class definition.
   llvm::DenseSet<const FunctionDecl *> DefinedOutOfClass;
   /// How many loops enclose the current statement.

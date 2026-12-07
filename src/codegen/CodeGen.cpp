@@ -4,6 +4,7 @@
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
 #include "ast/Type.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallString.h"
@@ -200,7 +201,14 @@ private:
   /// initializer is written for it.
   void emitDefaultInit(llvm::Value *Dest, QualType T);
   void emitInitList(const InitListExpr *E, llvm::Value *Dest);
+  /// Copies the bytes of an object.
   void emitCopy(llvm::Value *Dest, llvm::Value *Src, QualType T);
+  /// Initializes the raw storage at Dest as a copy of the object at Src,
+  /// or by moving from it: with the class's copy or move constructor if it
+  /// wrote one, member by member if the constructor is the compiler's, or
+  /// as plain bytes if nothing in the class needs more than that.
+  void emitCopyOrMove(llvm::Value *Dest, llvm::Value *Src, QualType T,
+                      bool IsMove);
   llvm::Value *emitMemberAddress(const MemberExpr *E);
   /// The address a reference bound to E holds: the object E names, or a
   /// temporary made to hold E's value.
@@ -222,6 +230,14 @@ private:
   /// them to Out.
   void emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
                     llvm::SmallVectorImpl<llvm::Value *> &Out);
+  /// An operator applied to an object of class type: a call to the
+  /// operator function semantic analysis chose. Dest is as for emitCall.
+  llvm::Value *emitOverloadedOperator(const Expr *E,
+                                      llvm::Value *Dest = nullptr);
+  /// Assigns the object at Src to the one at Dest with the copy or move
+  /// assignment operator of their class.
+  void emitAssign(llvm::Value *Dest, llvm::Value *Src, QualType T,
+                  bool IsMove);
   /// Runs a constructor on the raw storage at Dest.
   void emitConstructorCall(const FunctionDecl *Ctor, llvm::Value *Dest,
                            llvm::ArrayRef<Expr *> Args);
@@ -321,9 +337,74 @@ llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
   return Result;
 }
 
+void CodeGen::emitCopyOrMove(llvm::Value *Dest, llvm::Value *Src, QualType T,
+                             bool IsMove) {
+  const RecordDecl *R = T->getRecordDecl();
+  if (R->hasTrivialCopy()) {
+    emitCopy(Dest, Src, T);
+    return;
+  }
+  // A class without a move constructor is copied instead, as in C++.
+  const FunctionDecl *Ctor = IsMove ? R->getMoveConstructor() : nullptr;
+  if (!Ctor) {
+    Ctor = R->getCopyConstructor();
+    IsMove = false;
+  }
+  if (!Ctor->isDefaulted()) {
+    llvm::Function *Fn = getFunction(Ctor);
+    B.CreateCall(Fn, {Dest, Src})->setAttributes(Fn->getAttributes());
+    return;
+  }
+  // The compiler's version: each member is copied or moved in turn.
+  for (const FieldDecl *F : R->getFields()) {
+    llvm::Value *To = B.CreateStructGEP(recordType(R), Dest, F->getIndex());
+    llvm::Value *From = B.CreateStructGEP(recordType(R), Src, F->getIndex());
+    if (isAggregate(F->getType()))
+      emitCopyOrMove(To, From, F->getType(), IsMove);
+    else
+      emitStore(emitLoad(From, F->getType()), To, F->getType());
+  }
+}
+
+void CodeGen::emitAssign(llvm::Value *Dest, llvm::Value *Src, QualType T,
+                         bool IsMove) {
+  const RecordDecl *R = T->getRecordDecl();
+  if (R->hasTrivialCopy()) {
+    emitCopy(Dest, Src, T);
+    return;
+  }
+  // A class without a move assignment operator is copied instead.
+  const FunctionDecl *Op = IsMove ? R->getMoveAssignment() : nullptr;
+  if (!Op) {
+    Op = R->getCopyAssignment();
+    IsMove = false;
+  }
+  if (!Op->isDefaulted()) {
+    llvm::Function *Fn = getFunction(Op);
+    llvm::SmallVector<llvm::Value *, 3> Args;
+    if (returnsIndirectly(Op)) {
+      // An operator= that returns an object: nobody looks at it here.
+      llvm::AllocaInst *Result = createAlloca(Op->getReturnType(), "tmp");
+      pushTemporary(Result, Op->getReturnType());
+      Args.push_back(Result);
+    }
+    Args.push_back(Dest);
+    Args.push_back(Src);
+    B.CreateCall(Fn, Args)->setAttributes(Fn->getAttributes());
+    return;
+  }
+  // The compiler's version: each member is assigned in turn.
+  for (const FieldDecl *F : R->getFields()) {
+    llvm::Value *To = B.CreateStructGEP(recordType(R), Dest, F->getIndex());
+    llvm::Value *From = B.CreateStructGEP(recordType(R), Src, F->getIndex());
+    if (isAggregate(F->getType()))
+      emitAssign(To, From, F->getType(), IsMove);
+    else
+      emitStore(emitLoad(From, F->getType()), To, F->getType());
+  }
+}
+
 void CodeGen::emitCopy(llvm::Value *Dest, llvm::Value *Src, QualType T) {
-  // Copying a class object copies its bytes. That stops being true once
-  // classes can define their own copy operations.
   const llvm::DataLayout &DL = M->getDataLayout();
   llvm::Type *Ty = memoryType(T);
   // memmove, not memcpy: "a = a" passes the same address twice.
@@ -346,29 +427,86 @@ void CodeGen::emitStore(llvm::Value *V, llvm::Value *Addr, QualType T) {
 // Functions
 //===----------------------------------------------------------------------===//
 
+/// Appends the encoding of a parameter type to a symbol name.
+void mangleType(QualType T, std::string &Out) {
+  if (T.isConst())
+    Out += 'k';
+  if (T->isReference()) {
+    Out += T->isRValueReference() ? 'x' : 'r';
+    mangleType(T->getReferent(), Out);
+  } else if (T->isPointer()) {
+    Out += 'p';
+    mangleType(T->getPointee(), Out);
+  } else if (T->isRecord()) {
+    llvm::StringRef Name = T->getRecordDecl()->getName();
+    Out += (llvm::Twine(Name.size()) + Name).str();
+  } else {
+    static const char *const Codes[] = {
+        "v",   "b",   "c",   "i8",  "i16", "i32", "i64", "u8", "u16",
+        "u32", "u64", "uz",  "iz",  "f32", "f64", "a",   "n"};
+    Out += Codes[static_cast<unsigned>(
+        cast<BuiltinType>(T.getType())->getBuiltinKind())];
+  }
+}
+
 /// The name the linker sees. extern "C" functions and main keep their name.
-/// Everything else gets a prefix so that a Kern function called "abs" or
-/// "exit" cannot collide with the C library. This is a placeholder until
-/// modules and overloading define the real mangling scheme.
+/// Everything else is mangled, for two reasons: a Kern function called
+/// "abs" or "exit" must not collide with the C library, and overloaded
+/// functions need different symbols.
 ///
-/// A member function carries its class: Point::length is _K5Point6length.
-/// The declaration in the class and a definition outside it are two
-/// FunctionDecls with the same parent and name, so they get one symbol.
+///   _K <class>? <name> <param>*
+///   <name> is <length><identifier>, C, D, or o<code> for an operator
+///
+///   class   length + name                      3Vec
+///   name    length + name, or C for a constructor, D for the destructor,
+///           plus K for a const member function  3dot  C  D  3getK
+///   param   '.' + type                          .i32  .rk3Vec  .pkc
+///   type    k = const, r = T&, x = T&&, p = pointer, then a built-in code
+///           or length + class name
+///
+/// So "int32_t Vec::dot(const Vec&) const" is _K3Vec3dotK.rk3Vec. The
+/// declaration in a class and a definition outside it have the same
+/// parent, name and parameters, and therefore the same symbol. The scheme
+/// is a placeholder until modules add their part.
+/// An operator's spelling cannot appear in a symbol, so each operator has
+/// a two-letter code, the one the Itanium C++ ABI uses, after an 'o'. A
+/// plain name starts with its length, so the two cannot be confused.
+std::string mangleOperator(llvm::StringRef Spelling) {
+  const char *Code = llvm::StringSwitch<const char *>(Spelling)
+                         .Case("+", "pl").Case("-", "mi").Case("*", "ml")
+                         .Case("/", "dv").Case("%", "rm").Case("&", "an")
+                         .Case("|", "or").Case("^", "eo").Case("<<", "ls")
+                         .Case(">>", "rs").Case("==", "eq").Case("=", "aS")
+                         .Case("+=", "pL").Case("-=", "mI").Case("*=", "mL")
+                         .Case("/=", "dV").Case("%=", "rM").Case("&=", "aN")
+                         .Case("|=", "oR").Case("^=", "eO").Case("<<=", "lS")
+                         .Case(">>=", "rS").Case("!", "nt").Case("~", "co")
+                         .Case("[]", "ix").Case("++", "pp").Case("--", "mm")
+                         .Default(nullptr);
+  assert(Code && "the parser accepted an operator without a code");
+  return std::string("o") + Code;
+}
+
 std::string getSymbolName(const FunctionDecl *F) {
   if (F->isExternC() || F->getName() == "main")
     return F->getName().str();
   std::string Name = "_K";
   if (const RecordDecl *R = F->getParent())
     Name += (llvm::Twine(R->getName().size()) + R->getName()).str();
-  // Constructors have no name of their own. They are numbered in
-  // declaration order until overloading brings parameter types into
-  // symbol names.
   if (F->isConstructor())
-    Name += ("C" + llvm::Twine(F->getConstructorIndex())).str();
+    Name += 'C';
   else if (F->isDestructor())
-    Name += "D";
+    Name += 'D';
+  else if (F->isOperator())
+    Name += mangleOperator(F->getOperatorSpelling());
   else
     Name += (llvm::Twine(F->getName().size()) + F->getName()).str();
+  if (F->isConst())
+    Name += 'K';
+  for (const ParamDecl *P : F->getParams()) {
+    Name += '.';
+    mangleType(P->getType().withoutConst(), Name);
+  }
   return Name;
 }
 
@@ -561,7 +699,11 @@ void CodeGen::emitLocalVar(const VarDecl *V) {
     // of its own: the name simply stands for the address it was bound to.
     const Expr *Init = V->getInitArgs()[0];
     QualType InitTy = Init->getType();
-    if (!Init->isLValue() && isAggregate(InitTy)) {
+    // A member of a temporary: "const T& r = f().m;". The temporary dies
+    // at the end of this declaration, so the reference keeps its own copy
+    // of the member (moved out of the temporary).
+    bool IsTemporaryMember = Init->isXValue() && isa<MemberExpr>(Init);
+    if ((!Init->isGLValue() || IsTemporaryMember) && isAggregate(InitTy)) {
       // "const T& r = T{...};" The temporary lives as long as the
       // reference does (lifetime extension), so it is created and
       // destroyed like a local variable.
@@ -701,8 +843,27 @@ void CodeGen::emitDefaultInit(llvm::Value *Dest, QualType T) {
 void CodeGen::emitInitList(const InitListExpr *E, llvm::Value *Dest) {
   const RecordDecl *R = E->getType()->getRecordDecl();
   llvm::ArrayRef<Expr *> Args = E->getArgs();
+  if (E->isCopy()) { // "T{other}" for a class without constructors
+    emitAggregate(Args[0], Dest);
+    return;
+  }
   // A class with constructors: the values are arguments to one of them.
   if (const FunctionDecl *Ctor = E->getConstructor()) {
+    if (Ctor == R->getCopyConstructor() || Ctor == R->getMoveConstructor()) {
+      // "T{other}". If other is a temporary, the new object is built
+      // directly from it and no constructor runs (copy elision, as C++
+      // guarantees since C++17).
+      const Expr *Source = Args[0];
+      if (!Source->isGLValue()) {
+        emitAggregate(Source, Dest);
+        return;
+      }
+      if (Ctor->isDefaulted()) {
+        emitCopyOrMove(Dest, emitLValue(Source), E->getType(),
+                       Ctor == R->getMoveConstructor());
+        return;
+      }
+    }
     emitConstructorCall(Ctor, Dest, Args);
     return;
   }
@@ -905,6 +1066,10 @@ void CodeGen::emitStmtImpl(const Stmt *S) {
 //===----------------------------------------------------------------------===//
 
 llvm::Value *CodeGen::emitLValue(const Expr *E) {
+  // An operator function returning "T&": "v[i]", "a = b", "++it".
+  if (getOperatorDecl(E))
+    return emitOverloadedOperator(E);
+
   switch (E->getKind()) {
   case Expr::K_DeclRef: {
     const Decl *D = cast<DeclRefExpr>(E)->getDecl();
@@ -916,8 +1081,11 @@ llvm::Value *CodeGen::emitLValue(const Expr *E) {
     return Locals.lookup(D);
   }
 
-  case Expr::K_Call: // a call returning T& gives the object's address
+  case Expr::K_Call: // a call returning T& or T&& gives the object's address
     return emitCall(cast<CallExpr>(E));
+
+  case Expr::K_Move: // the same object; only what may be done to it changed
+    return emitLValue(cast<MoveExpr>(E)->getOperand());
 
   case Expr::K_Paren:
     return emitLValue(cast<ParenExpr>(E)->getInner());
@@ -951,7 +1119,7 @@ llvm::Value *CodeGen::emitLValue(const Expr *E) {
 }
 
 llvm::Value *CodeGen::emitObjectAddress(const Expr *E) {
-  if (E->isLValue())
+  if (E->isGLValue())
     return emitLValue(E);
   llvm::AllocaInst *Temp = createAlloca(E->getType(), "tmp");
   emitAggregate(E, Temp);
@@ -960,7 +1128,7 @@ llvm::Value *CodeGen::emitObjectAddress(const Expr *E) {
 }
 
 llvm::Value *CodeGen::emitReferenceBinding(const Expr *E) {
-  if (E->isLValue() || isAggregate(E->getType()))
+  if (E->isGLValue() || isAggregate(E->getType()))
     return emitObjectAddress(E);
   // "const int32_t& r = 5": the value needs an object to live in.
   llvm::AllocaInst *Temp = createAlloca(E->getType(), "ref.tmp");
@@ -981,9 +1149,15 @@ llvm::Value *CodeGen::emitMemberAddress(const MemberExpr *E) {
 }
 
 void CodeGen::emitAggregate(const Expr *E, llvm::Value *Dest) {
-  // An expression that names an existing object is copied from there.
-  if (E->isLValue()) {
-    emitCopy(Dest, emitLValue(E), E->getType());
+  // An expression that names an existing object: the new object is a
+  // copy of it, or, for std::move(x) and the like, takes over its value.
+  if (E->isGLValue()) {
+    bool IsMove = E->isXValue() && !E->getType().isConst();
+    emitCopyOrMove(Dest, emitLValue(E), E->getType(), IsMove);
+    return;
+  }
+  if (getOperatorDecl(E)) { // "a + b" builds its result straight in Dest
+    emitOverloadedOperator(E, Dest);
     return;
   }
 
@@ -1002,6 +1176,9 @@ void CodeGen::emitAggregate(const Expr *E, llvm::Value *Dest) {
     return;
   case Expr::K_ImplicitCast: // a temporary bound to "const T&"
     emitAggregate(cast<ImplicitCastExpr>(E)->getOperand(), Dest);
+    return;
+  case Expr::K_Move: // std::move of a temporary: nothing to move from
+    emitAggregate(cast<MoveExpr>(E)->getOperand(), Dest);
     return;
   case Expr::K_Member: // f().m, a member of a temporary
     emitCopy(Dest, emitMemberAddress(cast<MemberExpr>(E)), E->getType());
@@ -1032,6 +1209,12 @@ void CodeGen::emitAggregate(const Expr *E, llvm::Value *Dest) {
 llvm::Value *CodeGen::emitRValue(const Expr *E) {
   QualType T = E->getType();
   assert(!isAggregate(T) && "class values are built with emitAggregate");
+
+  if (getOperatorDecl(E)) {
+    llvm::Value *V = emitOverloadedOperator(E);
+    // An operator function returning T& yields an address.
+    return E->isGLValue() ? emitLoad(V, T) : V;
+  }
 
   switch (E->getKind()) {
   case Expr::K_IntegerLiteral:
@@ -1093,8 +1276,11 @@ llvm::Value *CodeGen::emitRValue(const Expr *E) {
   case Expr::K_Call: {
     llvm::Value *V = emitCall(cast<CallExpr>(E));
     // A call returning T& yields an address; the value is behind it.
-    return E->isLValue() ? emitLoad(V, T) : V;
+    return E->isGLValue() ? emitLoad(V, T) : V;
   }
+
+  case Expr::K_Move:
+    return emitRValue(cast<MoveExpr>(E)->getOperand());
 
   case Expr::K_This:
     return ThisValue;
@@ -1309,6 +1495,60 @@ void CodeGen::emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
       Out.push_back(emitRValue(Arg));
     }
   }
+}
+
+llvm::Value *CodeGen::emitOverloadedOperator(const Expr *E,
+                                             llvm::Value *Dest) {
+  const FunctionDecl *Decl = getOperatorDecl(E);
+  llvm::SmallVector<Expr *, 2> Operands;
+  bool IsPostfix = false, Negate = false;
+  if (const auto *U = dyn_cast<UnaryExpr>(E)) {
+    Operands = {U->getOperand()};
+    IsPostfix = isPostfix(U->getOp());
+  } else if (const auto *Bin = dyn_cast<BinaryExpr>(E)) {
+    Operands = {Bin->getLHS(), Bin->getRHS()};
+    Negate = Bin->getOp() == BinaryOp::NotEqual; // !(a == b)
+  } else {
+    const auto *Sub = cast<SubscriptExpr>(E);
+    Operands = {Sub->getBase(), Sub->getIndex()};
+  }
+
+  // The assignment operators the compiler provides are not functions:
+  // they are expanded here, member by member.
+  if (Decl->isDefaulted()) {
+    llvm::Value *Addr = emitLValue(Operands[0]);
+    llvm::Value *Source = emitReferenceBinding(Operands[1]);
+    const RecordDecl *R = Decl->getParent();
+    emitAssign(Addr, Source, R->getType(), Decl == R->getMoveAssignment());
+    return Addr;
+  }
+
+  llvm::Function *Callee = getFunction(Decl);
+  llvm::SmallVector<llvm::Value *, 4> Args;
+  bool ResultIsTemporary = false;
+  if (returnsIndirectly(Decl)) {
+    if (!Dest) {
+      Dest = createAlloca(Decl->getReturnType(), "tmp");
+      ResultIsTemporary = true;
+    }
+    Args.push_back(Dest);
+  }
+  // A member function is called on the first operand; the operands are
+  // evaluated left to right either way.
+  llvm::ArrayRef<Expr *> Rest = Operands;
+  if (Decl->isMethod()) {
+    Args.push_back(emitObjectAddress(Operands[0]));
+    Rest = Rest.drop_front();
+  }
+  emitCallArgs(Decl, Rest, Args);
+  if (IsPostfix) // the parameter that only marks "a++"
+    Args.push_back(B.getInt32(0));
+
+  llvm::CallInst *Call = B.CreateCall(Callee, Args);
+  Call->setAttributes(Callee->getAttributes());
+  if (ResultIsTemporary)
+    pushTemporary(Dest, Decl->getReturnType());
+  return Negate ? B.CreateNot(Call) : Call;
 }
 
 void CodeGen::emitConstructorCall(const FunctionDecl *Ctor, llvm::Value *Dest,

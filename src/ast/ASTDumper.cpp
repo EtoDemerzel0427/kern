@@ -61,6 +61,8 @@ private:
       OS << '\'';
       if (E->isLValue())
         OS << " lvalue";
+      else if (E->isXValue())
+        OS << " xvalue";
     }
     return OS;
   }
@@ -310,6 +312,8 @@ void Dumper::dump(const Expr *E) {
     header("UnaryExpr", E->getLoc())
         << (isPostfix(U->getOp()) ? " postfix '" : " prefix '")
         << getSpelling(U->getOp()) << "'";
+    if (U->getOperator())
+      OS << " overloaded";
     exprType(E) << '\n';
     Indent I(*this);
     dump(U->getOperand());
@@ -318,6 +322,8 @@ void Dumper::dump(const Expr *E) {
   case Expr::K_Binary: {
     const auto *B = cast<BinaryExpr>(E);
     header("BinaryExpr", E->getLoc()) << " '" << getSpelling(B->getOp()) << "'";
+    if (B->getOperator())
+      OS << " overloaded";
     exprType(E) << '\n';
     Indent I(*this);
     dump(B->getLHS());
@@ -348,6 +354,8 @@ void Dumper::dump(const Expr *E) {
   case Expr::K_Subscript: {
     const auto *Sub = cast<SubscriptExpr>(E);
     header("SubscriptExpr", E->getLoc());
+    if (Sub->getOperator())
+      OS << " overloaded";
     exprType(E) << '\n';
     Indent I(*this);
     dump(Sub->getBase());
@@ -380,6 +388,8 @@ void Dumper::dump(const Expr *E) {
     exprType(E);
     if (L->getConstructor())
       OS << " constructor";
+    if (L->isCopy())
+      OS << " copy";
     OS << '\n';
     Indent I(*this);
     for (const Expr *Arg : L->getArgs())
@@ -390,6 +400,17 @@ void Dumper::dump(const Expr *E) {
     header("ThisExpr", E->getLoc());
     exprType(E) << '\n';
     return;
+  case Expr::K_Move: {
+    const auto *M = cast<MoveExpr>(E);
+    header("MoveExpr", E->getLoc());
+    exprType(E);
+    if (M->isImplicit())
+      OS << " implicit";
+    OS << '\n';
+    Indent I(*this);
+    dump(M->getOperand());
+    return;
+  }
   case Expr::K_ImplicitCast: {
     header("ImplicitCastExpr", E->getLoc());
     exprType(E) << '\n';

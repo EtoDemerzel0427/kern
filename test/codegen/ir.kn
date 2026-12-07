@@ -3,13 +3,13 @@
 
 // Signed arithmetic wraps: no "nsw" flag, so LLVM may not assume overflow
 // never happens.
-// CHECK-LABEL: define i32 @_K3add(
+// CHECK-LABEL: define i32 @_K3add.i32.i32(
 // CHECK:         add i32
 // CHECK-NOT:     nsw
 int32_t add(int32_t a, int32_t b) { return a + b; }
 
 // Division checks for zero and steers INT_MIN / -1 away from sdiv.
-// CHECK-LABEL: define i32 @_K3div(
+// CHECK-LABEL: define i32 @_K3div.i32.i32(
 // CHECK:         icmp eq i32 %{{.*}}, 0
 // CHECK:         br i1 %{{.*}}, label %trap
 // CHECK:         icmp eq i32 %{{.*}}, -1
@@ -20,44 +20,44 @@ int32_t add(int32_t a, int32_t b) { return a + b; }
 int32_t div(int32_t a, int32_t b) { return a / b; }
 
 // Unsigned operations pick the unsigned instructions.
-// CHECK-LABEL: define i32 @_K4udiv(
+// CHECK-LABEL: define i32 @_K4udiv.u32.u32(
 // CHECK:         udiv i32
 uint32_t udiv(uint32_t a, uint32_t b) { return a / b; }
-// CHECK-LABEL: define zeroext i1 @_K5uless(
+// CHECK-LABEL: define zeroext i1 @_K5uless.u32.u32(
 // CHECK:         icmp ult i32
 bool uless(uint32_t a, uint32_t b) { return a < b; }
-// CHECK-LABEL: define i32 @_K4sshr(
+// CHECK-LABEL: define i32 @_K4sshr.i32.i32(
 // CHECK:         ashr i32
 int32_t sshr(int32_t a, int32_t n) { return a >> n; }
 
 // Small integers say how they are extended; bool is i1 as a value and a
 // byte in memory.
-// CHECK-LABEL: define zeroext i1 @_K4flip(i1 zeroext %b)
+// CHECK-LABEL: define zeroext i1 @_K4flip.b(i1 zeroext %b)
 // CHECK:         alloca i8
 // CHECK:         zext i1 %b to i8
 bool flip(bool b) { return !b; }
-// CHECK-LABEL: define signext i8 @_K4tiny(i8 signext %x)
+// CHECK-LABEL: define signext i8 @_K4tiny.i8(i8 signext %x)
 int8_t tiny(int8_t x) { return x; }
 
 // Widening extends by the source's sign; float to integer saturates.
-// CHECK-LABEL: define i64 @_K5widen(
+// CHECK-LABEL: define i64 @_K5widen.i32(
 // CHECK:         sext i32 %{{.*}} to i64
 int64_t widen(int32_t a) { return a; }
-// CHECK-LABEL: define i64 @_K6uwiden(
+// CHECK-LABEL: define i64 @_K6uwiden.u32(
 // CHECK:         zext i32 %{{.*}} to i64
 int64_t uwiden(uint32_t a) { return a; }
-// CHECK-LABEL: define i32 @_K5trunc(
+// CHECK-LABEL: define i32 @_K5trunc.f64(
 // CHECK:         call i32 @llvm.fptosi.sat.i32.f64(double
 int32_t trunc(double d) { return int32_t(d); }
 
 // && evaluates its right side only when needed.
-// CHECK-LABEL: define zeroext i1 @_K4both(
+// CHECK-LABEL: define zeroext i1 @_K4both.b.b(
 // CHECK:         br i1 %{{.*}}, label %and.rhs, label %and.end
 // CHECK:       and.end:
 // CHECK-NEXT:    phi i1 [ false, %entry ], [ %{{.*}}, %and.rhs ]
 bool both(bool a, bool b) { return a && b; }
 
 // Pointer arithmetic scales by the element size.
-// CHECK-LABEL: define ptr @_K4next(
+// CHECK-LABEL: define ptr @_K4next.pi64(
 // CHECK:         getelementptr inbounds i64, ptr %{{.*}}, i64 1
 int64_t* next(int64_t* p) { return p + 1; }

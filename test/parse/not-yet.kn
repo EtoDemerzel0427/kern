@@ -7,6 +7,6 @@ void f(int32_t x) {
     // CHECK: not-yet.kn:[[@LINE-1]]:5: error: switch statements are not implemented yet
     x = sizeof(x);
     // CHECK: not-yet.kn:[[@LINE-1]]:9: error: {{.*}}not implemented yet
-    int32_t&& r = 1;
-    // CHECK: not-yet.kn:[[@LINE-1]]:12: error: rvalue references are not implemented yet
+    int32_t y = std::max(x, 1);
+    // CHECK: not-yet.kn:[[@LINE-1]]:22: error: the standard library is not implemented yet
 }

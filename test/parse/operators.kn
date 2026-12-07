@@ -1,0 +1,68 @@
+// Operator functions, rvalue references and std::move in the grammar. An
+// operator function is a function whose name is 'operator' followed by the
+// operator; forms that are banned or come later each get their own message.
+// RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct V {
+    int32_t x;
+    V operator+(const V& o) const;
+    V& operator = (V&& o) = default;
+    int32_t& operator[](size_t i) { return x; }
+    V operator ++ (int32_t);
+    bool operator<(const V& o) const;
+    // CHECK: operators.kn:[[@LINE-1]]:18: error: ordering comparisons of class types are not implemented yet
+    bool operator!=(const V& o) const;
+    // CHECK: operators.kn:[[@LINE-1]]:18: error: '!=' cannot be overloaded: 'a != b' always means '!(a == b)'
+    bool operator&&(const V& o) const;
+    // CHECK: operators.kn:[[@LINE-1]]:18: error: operator '&&' cannot be overloaded
+    void operator()(int32_t a);
+    // CHECK: operators.kn:[[@LINE-1]]:18: error: the call operator 'operator()' is not implemented yet
+    V* operator->();
+    // CHECK: operators.kn:[[@LINE-1]]:16: error: 'operator->' is not implemented yet
+    operator int32_t() const;
+    // CHECK: operators.kn:[[@LINE-1]]:5: error: conversion operators are not implemented yet
+    int32_t operator int32_t() const;
+    // CHECK: operators.kn:[[@LINE-1]]:22: error: conversion operators are not implemented yet
+    V operator 5;
+    // CHECK: operators.kn:[[@LINE-1]]:16: error: expected an operator after 'operator'
+    V operator+;
+    // CHECK: operators.kn:[[@LINE-1]]:16: error: expected '(' after the operator name
+    void f() = delete;
+    // CHECK: operators.kn:[[@LINE-1]]:16: error: '= delete' is not implemented yet
+};
+V V::operator+(const V& o) const { return V{x + o.x}; }
+V operator-(const V& a, const V& b) { return std::move(a); }
+bool operator<=>(const V& a, const V& b);
+// CHECK: operators.kn:[[@LINE-1]]:14: error: ordering comparisons of class types are not implemented yet
+extern "C" V operator*(const V& a, const V& b);
+// CHECK: operators.kn:[[@LINE-1]]:1: error: an operator function cannot be extern "C"
+int32_t operator/;
+// CHECK: operators.kn:[[@LINE-1]]:18: error: expected '(' after the operator name
+
+void g(V&& r) {
+    V a = std::move(r);
+    std::move(a, a);
+    // CHECK: operators.kn:[[@LINE-1]]:16: error: expected ')' to close 'std::move('
+    std::move();
+    // CHECK: operators.kn:[[@LINE-1]]:15: error: expected an expression
+    std::swap(a, a);
+    // CHECK: operators.kn:[[@LINE-1]]:10: error: the standard library is not implemented yet
+    V&& & rr = a;
+    // CHECK: operators.kn:[[@LINE-1]]:9: error: '&' cannot follow '&&' in a type
+}
+
+// The declarations that did parse. An operator function is a FunctionDecl
+// with the operator in its name, written without spaces.
+// CHECK: RecordDecl {{.*}} struct V
+// CHECK: FunctionDecl <8:5> operator+ 'V' const
+// CHECK-NEXT: ParamDecl <8:17> o 'const V&'
+// CHECK-NEXT: FunctionDecl <9:5> operator= 'V&'
+// CHECK-NEXT: ParamDecl <9:20> o 'V&&'
+// CHECK-NEXT: FunctionDecl <10:5> operator[] 'int32_t&'
+// CHECK: FunctionDecl <11:5> operator++ 'V'
+// CHECK-NEXT: ParamDecl <11:20> <unnamed> 'int32_t'
+// CHECK: FunctionDecl {{.*}} V::operator+ 'V' const
+// CHECK: FunctionDecl {{.*}} operator- 'V'
+// CHECK: MoveExpr
+// CHECK-NEXT: DeclRefExpr {{.*}} a
+// CHECK: ParamDecl {{.*}} r 'V&&'
