@@ -13,9 +13,9 @@
 // A specialization is a class of the module it is written in: its member
 // functions are compiled there, once, and other modules call them.
 // RUN: %kernc %t/src --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
-// IR:     define i64 @_KN4core_4hashIN4geom_5PointE2ofK.rkN4geom_5Point(
-// IR-NOT: define {{.*}}4hashIN4geom_5PointE2ofK
-// IR:     declare i64 @_KN4core_4hashIN4geom_5PointE2ofK.rkN4geom_5Point(
+// IR:     define i64 @_KN4core_4hashIN4geom_5PointEoclK.rkN4geom_5Point(
+// IR-NOT: define {{.*}}4hashIN4geom_5PointEoclK
+// IR:     declare i64 @_KN4core_4hashIN4geom_5PointEoclK.rkN4geom_5Point(
 
 // So changing the body of one compiles that module and nothing else.
 // RUN: cp %S/Inputs/specialize/edits/point-body.kn %t/src/geom/point.kn
@@ -40,7 +40,7 @@
 // RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O0/geom.kni
 // KNI:      [Point]
 // KNI-NEXT: export struct Point { int32_t x = 0; int32_t y = 0; };
-// KNI-NEXT: export struct core::hash<Point> { uint64_t seed = 8; hash(); uint64_t of(const Point& p) const; };
+// KNI-NEXT: export struct core::hash<Point> { uint64_t seed = 8; hash(); uint64_t operator()(const Point& p) const; };
 
 // The arguments may be made of the class in any way, and the order of the
 // specializations in a module does not matter.

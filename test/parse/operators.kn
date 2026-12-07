@@ -16,7 +16,8 @@ struct V {
     bool operator&&(const V& o) const;
     // CHECK: operators.kn:[[@LINE-1]]:18: error: operator '&&' cannot be overloaded
     void operator()(int32_t a);
-    // CHECK: operators.kn:[[@LINE-1]]:18: error: the call operator 'operator()' is not implemented yet
+    void operator(int32_t a);
+    // CHECK: operators.kn:[[@LINE-1]]:19: error: expected ')' after 'operator('; the call operator is written 'operator()(...)'
     V* operator->();
     // CHECK: operators.kn:[[@LINE-1]]:16: error: 'operator->' is not implemented yet
     operator int32_t() const;

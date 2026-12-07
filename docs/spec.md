@@ -490,7 +490,8 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - 一元 `&` 对类对象照常取地址。
 - 赋值只能对左值做：`T{1} = a;` 报错。C++ 允许对临时的类对象赋值。
 - 运算符函数的求值顺序也是从左到右（§7.1）。C++17 规定赋值类运算符先算右边。
-- 暂时没有的：`operator<=>`（以及由它生成的 `<`、`<=`、`>`、`>=`，要等标准库里的 `std::strong_ordering`）、`operator()`、`operator->`、转换运算符。
+- **`operator()`**：只能是成员函数，参数个数不限，可以重载。`o(x)` 里的 `o` 可以是任何表达式（变量、数据成员 `h.add(1)`、函数的返回值 `make()(1)`、临时对象 `Add{3}(4)`），先求值 `o`，再求值实参。同一个类里成员函数和数据成员不能同名，所以 `o.f(x)` 不会有两种读法。
+- 暂时没有的：`operator<=>`（以及由它生成的 `<`、`<=`、`>`、`>=`，要等标准库里的 `std::strong_ordering`）、`operator->`、转换运算符。
 
 ### 5.7 继承（M8 实现）
 
@@ -981,7 +982,8 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4c（已完成） | `if constexpr`、`static_assert`、`sizeof`/`alignof`、§8.4 的三个 trait、整数的常量求值（§10） | `vector<T>` 对可平凡拷贝的 `T` 用 `memcpy` 扩容：`test/codegen/run-relocate.kn` |
 | M4d（已完成） | §8.1 的非类型模板参数：值实参、推导、实例化深度上限 | 固定容量的 `Ring<T, N>`：`test/codegen/run-template-values.kn` |
 | M4e（已完成） | §8.3：类模板的全特化、只声明不定义的主模板 | 每个类型在自己的模块里特化 `hash`：`test/modules/specialize.kn` |
-| M4 剩下的 | §8.1 的 concepts、别名模板；§7.3；`operator()`；非导出函数改内部链接 | `hash<Point>` 用 `operator()` 调用 |
+| M4f（已完成） | 函数模板的重载（§8.6）、`operator()`（§5.6） | `test/codegen/run-template-overloads.kn`；`hash<Point>` 用 `h(p)` 调用：`test/modules/specialize.kn` |
+| M4 剩下的 | §8.1 的 concepts、别名模板；§7.3；非导出函数改内部链接 | 待定 |
 | M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |

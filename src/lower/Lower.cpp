@@ -1302,7 +1302,10 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
     }
     Args.push_back(Dest);
   }
-  if (Decl->isMethod()) {
+  if (Decl->getOperatorSpelling() == "()") {
+    // "o(a)": the callee is the object, whatever expression it is.
+    Args.push_back(emitObjectAddress(CalleeExpr));
+  } else if (Decl->isMethod()) {
     // The object comes first and is evaluated first: o.f(a) is f(&o, a).
     if (const auto *Member = dyn_cast<MemberExpr>(CalleeExpr))
       Args.push_back(Member->isArrow() ? emitRValue(Member->getBase())

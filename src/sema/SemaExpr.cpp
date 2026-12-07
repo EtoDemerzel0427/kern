@@ -1060,6 +1060,48 @@ QualType Sema::checkCall(CallExpr *E) {
   Site.Loc = E->getLoc();
   Site.Range = E->getRange();
 
+  // "o(x)" where o is an object of class type calls its operator(). The
+  // callee is then an expression like any other, evaluated before the
+  // arguments.
+  bool CallsObject = false;
+  auto CallObject = [&](QualType Object) {
+    if (!Object)
+      return;
+    if (!Object->isRecord()) {
+      // Something with a name is said by its name.
+      if (auto *Ref = dyn_cast<DeclRefExpr>(CalleeExpr))
+        error(Ref->getLoc(), "'" + Ref->getName() + "' is not a function",
+              Ref->getRange());
+      else if (auto *Member = dyn_cast<MemberExpr>(CalleeExpr))
+        error(Member->getNameLoc(), "'" + Member->getName() +
+                                        "' is a data member, not a function");
+      else
+        error(CalleeExpr->getLoc(),
+              "a value of type '" + toString(Object.withoutConst()) +
+                  "' cannot be called",
+              CalleeExpr->getRange());
+      return;
+    }
+    const RecordDecl *R = Object->getRecordDecl();
+    collectMethods(R, "operator()", Candidates);
+    if (Candidates.empty()) {
+      error(CalleeExpr->getLoc(),
+            "an object of type '" + toString(Object.withoutConst()) +
+                "' cannot be called: '" + R->getName() +
+                "' has no 'operator()'",
+            CalleeExpr->getRange());
+      note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      return;
+    }
+    Site.Name = "'operator()'";
+    Site.NameLoc = CalleeExpr->getLoc();
+    Site.ObjectRange = CalleeExpr->getRange();
+    MemberOf = R;
+    Site.HasObject = CallsObject = true;
+    Site.ObjectIsConst = Object.isConst();
+    Found = true;
+  };
+
   auto *Qualified = dyn_cast<DeclRefExpr>(CalleeExpr);
   if (Qualified && !Qualified->getQualifier().empty()) {
     // "geom::area(s)": a function of another module.
@@ -1096,6 +1138,8 @@ QualType Sema::checkCall(CallExpr *E) {
       error(Callee->getLoc(),
             "use of undeclared name '" + Callee->getName() + "'",
             Callee->getRange());
+    } else if (isa<VarDecl>(D) || isa<ParamDecl>(D) || isa<FieldDecl>(D)) {
+      CallObject(checkExpr(CalleeExpr));
     } else if (!F) {
       error(Callee->getLoc(), "'" + Callee->getName() + "' is not a function",
             Callee->getRange());
@@ -1120,14 +1164,13 @@ QualType Sema::checkCall(CallExpr *E) {
     if (const RecordDecl *R =
             checkMemberObject(Callee, Object, ObjectIsLValue)) {
       collectMethods(R, Callee->getName(), Candidates);
-      if (Candidates.empty()) {
-        if (R->findField(Callee->getName()))
-          error(Callee->getNameLoc(), "'" + Callee->getName() +
-                                          "' is a data member, not a function");
-        else
-          error(Callee->getNameLoc(),
-                "'" + R->getName() + "' has no member function '" +
-                    Callee->getName() + "'");
+      if (Candidates.empty() && R->findField(Callee->getName())) {
+        // "o.fn(x)" where fn is a data member: the member is called.
+        CallObject(checkExpr(CalleeExpr));
+      } else if (Candidates.empty()) {
+        error(Callee->getNameLoc(),
+              "'" + R->getName() + "' has no member function '" +
+                  Callee->getName() + "'");
         note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
       } else {
         MemberOf = R;
@@ -1137,9 +1180,7 @@ QualType Sema::checkCall(CallExpr *E) {
       }
     }
   } else {
-    error(E->getCallee()->getLoc(),
-          "only a function named directly can be called for now",
-          E->getCallee()->getRange());
+    CallObject(checkExpr(CalleeExpr));
   }
 
   // Without a usable callee the arguments are still checked on their own.
@@ -1156,7 +1197,10 @@ QualType Sema::checkCall(CallExpr *E) {
   if (!F)
     return {};
   // Access is checked for the function that was chosen, as in C++.
-  if (MemberOf) {
+  if (CallsObject) {
+    if (!checkMemberAccess(MemberOf, F, F->getAccess(), CalleeExpr->getLoc()))
+      return {};
+  } else if (MemberOf) {
     auto *Callee = cast<MemberExpr>(CalleeExpr);
     if (!checkMemberAccess(MemberOf, F, F->getAccess(), Callee->getNameLoc()))
       return {};

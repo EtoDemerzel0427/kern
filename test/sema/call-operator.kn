@@ -1,0 +1,40 @@
+// operator() (spec §5.6).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Plain { int32_t x = 0; };
+struct Add {
+    int32_t k = 1;
+    int32_t operator()(int32_t x) { return x + k; }
+    int32_t operator()(int32_t x, int32_t y) const { return x + y; }
+};
+class Hidden {
+    int32_t operator()() const { return 1; }
+};
+int32_t operator()(const Plain& p) { return 1; }
+// CHECK: :[[@LINE-1]]:9: error: 'operator()' must be a member function
+
+void f(const Add& c, Hidden h) {
+    int32_t i = 0;
+    Plain p;
+    Add a;
+    i(1);
+    // CHECK: :[[@LINE-1]]:5: error: 'i' is not a function
+    p(1);
+    // CHECK: :[[@LINE-1]]:5: error: an object of type 'Plain' cannot be called: 'Plain' has no 'operator()'
+    // CHECK: :4:8: note: 'Plain' is defined here
+    c(1);
+    // CHECK: :[[@LINE-1]]:5: error: cannot call 'operator()' on a const object because it is not a const member function
+    // CHECK: :7:13: note: 'operator()' is declared here
+    c(1, 2);
+    a(p);
+    // CHECK: :[[@LINE-1]]:7: error: cannot pass a value of type 'Plain' to a parameter of type 'int32_t'
+    a(1, 2, 3);
+    // CHECK: :[[@LINE-1]]:5: error: no overload of 'operator()' takes 3 arguments
+    // CHECK: :7:13: note: candidate: 'operator()(int32_t)'
+    // CHECK: :8:13: note: candidate: 'operator()(int32_t, int32_t) const'
+    h();
+    // CHECK: :[[@LINE-1]]:5: error: 'operator()' is a private member of 'Hidden'
+    // CHECK: :11:13: note: 'operator()' is declared here
+    f(c, h)(1);
+    // CHECK: :[[@LINE-1]]:5: error: a value of type 'void' cannot be called
+}

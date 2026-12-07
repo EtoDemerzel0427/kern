@@ -1071,8 +1071,14 @@ llvm::StringRef Parser::parseOperatorName() {
     errorAtCur("operator '" + Op.getText() + "' cannot be overloaded");
     return {};
   case tok::l_paren:
-    errorAtCur("the call operator 'operator()' is not implemented yet");
-    return {};
+    if (peek().isNot(tok::r_paren)) {
+      error(peek().getLocation(), "expected ')' after 'operator('; the call "
+                                  "operator is written 'operator()(...)'");
+      return {};
+    }
+    consume();
+    consume();
+    return "operator()";
   case tok::arrow:
     errorAtCur("'operator->' is not implemented yet");
     return {};

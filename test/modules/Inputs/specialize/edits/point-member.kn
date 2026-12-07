@@ -5,8 +5,8 @@ export struct Point { int32_t x = 0; int32_t y = 0; };
 template <> struct core::hash<Point> {
     uint64_t seed = 8;
     hash() {}
-    uint64_t of(const Point& p) const {
+    uint64_t operator()(const Point& p) const {
         core::hash<int32_t> h;
-        return seed + h.of(p.x) * 3 + h.of(p.y);
+        return seed + h(p.x) * 3 + h(p.y);
     }
 };

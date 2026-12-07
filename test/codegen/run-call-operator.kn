@@ -1,0 +1,34 @@
+// operator(): an object of class type is called like a function (spec
+// §5.6). The callee can be any expression, and generic code calls what
+// it is given without knowing whether it is a function or an object.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// IR: define {{.*}} @_K3AddoclK.i32(
+
+extern "C" int32_t printf(const char* fmt, ...);
+struct Add {
+    int32_t k = 1;
+    int32_t operator()(int32_t x) const { return x + k; }
+    int32_t operator()(int32_t x, int32_t y) { k = y; return x + y; }
+    int32_t operator()() const { return k; }
+};
+struct Holder { Add add; int32_t run(int32_t x) const { return add(x); } };
+Add make(int32_t k) { return Add{k}; }
+template <typename F> int32_t apply(const F& f, int32_t x) { return f(x); }
+template <typename T> struct hash;
+template <> struct hash<int32_t> { uint64_t operator()(const int32_t& v) const { return uint64_t(uint32_t(v)) * 31; } };
+template <typename T> uint64_t bucket(const T& v, uint64_t n) { hash<T> h; return h(v) % n; }
+int32_t main() {
+    Add a;
+    Add* p = &a;
+    Holder h;
+    printf(c"%d %d %d %d\n", a(2), a(2, 5), a(), (*p)(1));
+    printf(c"%d %d %d %d\n", h.add(10), h.run(20), make(7)(1), Add{3}(4));
+    printf(c"%d %d\n", apply(a, 100), int32_t(bucket(5, uint64_t(100))));
+    return 0;
+}
+
+// CHECK:      3 7 5 6
+// CHECK-NEXT: 11 21 8 7
+// CHECK-NEXT: 105 55

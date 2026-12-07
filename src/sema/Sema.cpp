@@ -915,8 +915,11 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R) {
   llvm::ArrayRef<ParamDecl *> Params = F->getParams();
   if (F->isVariadic())
     return Fail("an operator function cannot be variadic");
-  if (!R && (Op == "=" || Op == "[]"))
+  if (!R && (Op == "=" || Op == "[]" || Op == "()"))
     return Fail(Name + " must be a member function");
+  // Calling an object takes whatever the operator is declared with.
+  if (Op == "()")
+    return true;
 
   // The number of operands, counting the object of a member function.
   size_t Operands = Params.size() + (R ? 1 : 0);

@@ -29,7 +29,7 @@ void f(int32_t a, int64_t b, float fl) {
     a(1);
     // CHECK: calls.kn:[[@LINE-1]]:5: error: 'a' is not a function
     one(1)(2);
-    // CHECK: calls.kn:[[@LINE-1]]:5: error: only a function named directly can be called for now
+    // CHECK: calls.kn:[[@LINE-1]]:5: error: a value of type 'int32_t' cannot be called
     one;
     // CHECK: calls.kn:[[@LINE-1]]:5: error: 'one' is a function
     int32_t x = nothing();
