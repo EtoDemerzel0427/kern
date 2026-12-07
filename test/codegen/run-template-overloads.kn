@@ -1,0 +1,54 @@
+// A name with several function templates and functions (spec §8.6). A
+// call chooses among all of them: by how well the arguments fit, then a
+// function before a template, then the more specialized template.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char* fmt, ...);
+template <typename T> struct vec { T* data = nullptr; size_t n = 0; };
+struct Point { int32_t x = 0; };
+
+template <typename T> int32_t kind(const T& v) { return 1; }
+template <typename T> int32_t kind(T* p) { return 2; }
+template <typename T> int32_t kind(const vec<T>& v) { return 3; }
+int32_t kind(const Point& p) { return 4; }
+int32_t kind(int64_t v) { return 5; }
+
+template <typename T> int32_t ref(T& v) { return 1; }
+template <typename T> int32_t ref(const T& v) { return 2; }
+
+template <typename T> int32_t two(T a, T b) { return 1; }
+template <typename T, typename U> int32_t two(T a, U b) { return 2; }
+
+template <typename T> int32_t pick() { return 1; }
+template <size_t N> int32_t pick() { return int32_t(N); }
+
+// An integer literal still takes the type of the parameter of a function
+// when the name also has templates.
+int32_t g(size_t n) { return 1; }
+template <typename T> int32_t g(T* p) { return 2; }
+int32_t h(uint8_t n) { return 1; }
+int32_t h(const char* s) { return 3; }
+template <typename T> int32_t h(T* p) { return 2; }
+
+int32_t main() {
+    int32_t i = 7;
+    int64_t l = 7;
+    Point p;
+    vec<int32_t> v;
+    const int32_t c = 1;
+    printf(c"%d %d %d %d %d %d\n", kind(i), kind(&i), kind(v), kind(p), kind(l), kind(&p));
+    printf(c"%d %d %d\n", ref(i), ref(c), kind<int32_t>(i));
+    printf(c"%d %d\n", two(i, i), two(i, l));
+    printf(c"%d %d\n", pick<int32_t>(), pick<9>());
+    printf(c"%d %d\n", kind(5), kind(true));
+    printf(c"%d %d %d %d %d\n", g(5), h(200), h(c"x"), h(nullptr), h(&i));
+    return 0;
+}
+
+// CHECK:      1 2 3 4 5 2
+// CHECK-NEXT: 1 2 1
+// CHECK-NEXT: 1 2
+// CHECK-NEXT: 1 9
+// CHECK-NEXT: 1 1
+// CHECK-NEXT: 1 1 3 3 2

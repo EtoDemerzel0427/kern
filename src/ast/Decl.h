@@ -611,6 +611,9 @@ public:
   /// here and may use the exported ones.
   llvm::StringMap<RecordDecl *> Classes;
   llvm::StringMap<llvm::SmallVector<FunctionDecl *, 2>> Functions;
+  /// The function templates of each name. A name can have functions and
+  /// function templates at once; a call chooses among all of them.
+  llvm::StringMap<llvm::SmallVector<TemplateDecl *, 1>> FunctionTemplates;
   /// Everything a plain name can mean at namespace scope: classes,
   /// templates, and the first function of each name. This is the outermost
   /// scope of name lookup while the module is checked, and again whenever

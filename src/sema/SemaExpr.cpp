@@ -1035,6 +1035,20 @@ QualType Sema::checkConditional(ConditionalExpr *E, QualType Hint) {
   return Result;
 }
 
+void Sema::forgetLiteralType(Expr *E) {
+  if (!isIntegerLiteralForm(E))
+    return;
+  while (true) {
+    setType(E, QualType());
+    if (auto *P = dyn_cast<ParenExpr>(E))
+      E = P->getInner();
+    else if (auto *U = dyn_cast<UnaryExpr>(E))
+      E = U->getOperand();
+    else
+      return;
+  }
+}
+
 QualType Sema::checkCall(CallExpr *E) {
   // The callee is a name, "f(x)", or a member access, "o.f(x)" / "p->f(x)".
   // Either way the name may stand for several overloaded functions.
@@ -1057,24 +1071,12 @@ QualType Sema::checkCall(CallExpr *E) {
     const ModuleDecl *Mod;
     if (findModule(Qualified->getQualifier(), Qualified->getRange(), Mod)) {
       noteName(Mod, Qualified->getName());
-      auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(
-          Mod->Names.lookup(Qualified->getName()));
-      if (!Template || Template->isClassTemplate()) {
+      if (!Mod->FunctionTemplates.count(Qualified->getName())) {
         Found = lookupModuleFunctions(Mod, Qualified->getName(),
                                       Qualified->getRange(), Candidates);
-      } else if (Mod != CurModule && !Template->isExported()) {
-        error(Qualified->getLoc(),
-              "'" + Qualified->getName() + "' is not exported from module '" +
-                  Mod->getName() + "'; only declarations marked 'export' can "
-                  "be used from another module",
-              Qualified->getRange());
-        note(Template->getNameLoc(),
-             "'" + Qualified->getName() + "' is declared here");
       } else {
-        FunctionDecl *F = resolveTemplateCall(Template, Qualified, E);
-        if (!F)
+        if (!collectCallCandidates(Mod, Qualified, E, Candidates, Site))
           return {};
-        Candidates.push_back(F);
         Found = true;
       }
     }
@@ -1086,10 +1088,9 @@ QualType Sema::checkCall(CallExpr *E) {
     auto *F = llvm::dyn_cast_if_present<FunctionDecl>(D);
     if (auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
         Template && !Template->isClassTemplate()) {
-      F = resolveTemplateCall(Template, Callee, E);
-      if (!F)
+      // The functions and the function templates of the name together.
+      if (!collectCallCandidates(CurModule, Callee, E, Candidates, Site))
         return {};
-      Candidates.push_back(F);
       Found = true;
     } else if (!D) {
       error(Callee->getLoc(),
@@ -1544,6 +1545,8 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
   auto NoteCandidates = [&](llvm::ArrayRef<FunctionDecl *> List) {
     for (const FunctionDecl *F : List)
       note(F->getNameLoc(), "candidate: '" + describeFunction(F) + "'");
+    for (const auto &[Loc, Message] : Site.Notes)
+      note(Loc, Message);
   };
 
   // A candidate whose declaration is broken was reported already.
@@ -1759,6 +1762,17 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       for (size_t K = 0; K != Ranks[I].size(); ++K) {
         NeverWorse &= Ranks[I][K] <= Ranks[J][K];
         OnceBetter |= Ranks[I][K] < Ranks[J][K];
+      }
+      // The arguments fit both equally well. Then a function wins over
+      // one made from a template, and of two made from templates the one
+      // from the more specialized template (spec §8.6).
+      if (NeverWorse && !OnceBetter) {
+        const TemplateDecl *TI = Viable[I]->getTemplate();
+        const TemplateDecl *TJ = Viable[J]->getTemplate();
+        if (TI && TJ)
+          OnceBetter = TI != TJ && compareSpecialization(TI, TJ) < 0;
+        else
+          OnceBetter = TJ && !TI;
       }
       BeatsAll = NeverWorse && OnceBetter;
     }

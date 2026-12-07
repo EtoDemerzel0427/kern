@@ -1,0 +1,8 @@
+import lib;
+extern "C" int32_t printf(const char* fmt, ...);
+int32_t main() {
+    int32_t i = 0;
+    int64_t l = 0;
+    printf(c"%d %d %d %d %d\n", lib::show(i), lib::show(&i), lib::show(l), lib::show(true), lib::inside());
+    return 0;
+}

@@ -1,0 +1,4 @@
+import lib;
+int32_t g() { return lib::hidden(1); }
+// CHECK: bad.kn:2:22: error: 'hidden' is not exported from module 'lib'
+// CHECK: l.kn:5:31: note: 'hidden' is declared here

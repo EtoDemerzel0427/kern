@@ -35,6 +35,11 @@ class DiagnosticEngine;
 ///   Sema.cpp      declarations, statements, scopes, type resolution
 ///   SemaExpr.cpp  expressions and conversions
 ///   Literals.cpp  values of integer, character and string literals
+/// Which of two function templates is more specialized: negative if A,
+/// positive if B, zero if neither. A is more specialized if whatever
+/// fits its parameters also fits B's, and not the other way around.
+int compareSpecialization(const TemplateDecl *A, const TemplateDecl *B);
+
 class Sema {
 public:
   Sema(ASTContext &Ctx, DiagnosticEngine &Diags);
@@ -279,6 +284,9 @@ private:
     unsigned MarkerParams = 0;
     llvm::SMLoc NameLoc;
     llvm::SMRange ObjectRange;
+    /// Function templates of the name that are not candidates, each with
+    /// the reason. Shown when the call fails.
+    std::vector<std::pair<llvm::SMLoc, std::string>> Notes;
   };
   /// Picks the function a call refers to among the candidates sharing its
   /// name (spec §6), checks the arguments and converts them to the
@@ -439,6 +447,38 @@ private:
   /// after reporting an error.
   FunctionDecl *resolveTemplateCall(const TemplateDecl *T, DeclRefExpr *Callee,
                                     CallExpr *E);
+  /// Why the template arguments of a call could not be found.
+  struct DeductionFailure {
+    llvm::SMLoc Loc;
+    llvm::SMRange Range;
+    std::string Message;
+    /// The message speaks of the declaration, which is then pointed at.
+    bool NoteDecl = false;
+    /// An error was reported already.
+    bool Reported = false;
+  };
+  /// The template arguments of "f(a, b)" or "f<T>(a, b)": what is written,
+  /// and the rest from the types of the arguments, which have been
+  /// checked. Returns false and says why if they cannot be found.
+  /// Quiet: T is one of several the call chooses among, so written
+  /// arguments that do not fit it are not an error.
+  bool findCallTemplateArgs(const TemplateDecl *T, DeclRefExpr *Callee,
+                            CallExpr *E, bool Quiet,
+                            llvm::SmallVectorImpl<TemplateArg> &Args,
+                            DeductionFailure &Failure);
+  /// The functions "f(...)" chooses among, f being a name of Mod with
+  /// function templates: the functions of that name, and for each
+  /// template the function it makes for these arguments. Returns false
+  /// after reporting an error.
+  bool collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
+                             CallExpr *E,
+                             llvm::SmallVectorImpl<FunctionDecl *> &Out,
+                             CallSite &Site);
+  void declareFunctionTemplate(TemplateDecl *T);
+  /// An integer literal ("1", "-1", "(1)") that was checked on its own
+  /// goes back to having no type, so that it can take the type of the
+  /// parameter it is passed to.
+  void forgetLiteralType(Expr *E);
   QualType checkBuiltinCall(BuiltinCallExpr *E);
   QualType checkTypeTrait(TypeTraitExpr *E);
 

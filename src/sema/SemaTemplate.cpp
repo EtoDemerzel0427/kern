@@ -2,6 +2,8 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Casting.h"
@@ -649,6 +651,86 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
   return Record(Param - T->getParams().begin(), A);
 }
 
+bool Sema::findCallTemplateArgs(const TemplateDecl *T, DeclRefExpr *Callee,
+                                CallExpr *E, bool Quiet,
+                                llvm::SmallVectorImpl<TemplateArg> &Args,
+                                DeductionFailure &Failure) {
+  const auto *Pattern = cast<FunctionDecl>(T->getPattern());
+  size_t NumParams = T->getParams().size();
+  auto Fail = [&](llvm::SMLoc Loc, llvm::SMRange Range, std::string Message,
+                  bool NoteDecl = false) {
+    Failure = {Loc, Range, std::move(Message), NoteDecl, false};
+    return false;
+  };
+
+  // What is written, "max<int64_t>", comes first; the rest is worked out
+  // from the arguments.
+  if (Callee->hasTemplateArgs()) {
+    llvm::ArrayRef<TypeRepr *> Written = Callee->getTemplateArgs();
+    if (Quiet) {
+      if (Written.size() > NumParams)
+        return Fail(Callee->getLoc(), Callee->getRange(),
+                    "it takes " + llvm::utostr(NumParams) +
+                        " template argument" + (NumParams == 1 ? "" : "s"));
+      for (size_t I = 0; I != Written.size(); ++I)
+        if (isa<ValueTypeRepr>(Written[I]) !=
+            T->getParams()[I].ValueType.has_value())
+          return Fail(Written[I]->getRange().Start, Written[I]->getRange(),
+                      "its template parameter '" + T->getParams()[I].Name.str() +
+                          "' is a " +
+                          (T->getParams()[I].ValueType ? "value" : "type"));
+    }
+    if (!resolveTemplateArgs(T, Written, Callee->getRange(), Args)) {
+      Failure.Reported = true;
+      return false;
+    }
+  }
+  bool Complete = Args.size() == NumParams;
+  Args.resize(NumParams);
+  llvm::ArrayRef<ParamDecl *> Params = Pattern->getParams();
+  if (Complete && !Quiet)
+    return true;
+  if (E->getArgs().size() != Params.size())
+    return Fail(E->getLoc(), E->getRange(),
+                "'" + T->getName().str() + "' takes " +
+                    llvm::utostr(Params.size()) + " argument" +
+                    (Params.size() == 1 ? "" : "s") + ", but " +
+                    llvm::utostr(E->getArgs().size()) +
+                    (E->getArgs().size() == 1 ? " was" : " were") + " given",
+                /*NoteDecl=*/true);
+  if (Complete)
+    return true;
+
+  for (size_t I = 0; I != Params.size(); ++I) {
+    const Expr *Arg = E->getArgs()[I];
+    const TypeRepr *P = Params[I]->getTypeRepr();
+    // Passing by value or to "const T&" or "T&&" drops the argument's
+    // own const; "T&" refers to the argument as it is.
+    QualType A = typeOf(Arg);
+    const auto *Ref = dyn_cast<ReferenceTypeRepr>(P);
+    if (!Ref || Ref->isRValue())
+      A = A.withoutConst();
+    unsigned Conflict;
+    TemplateArg Other;
+    if (!deduceTemplateArgs(T, P, A, Args, Conflict, Other))
+      return Fail(Arg->getLoc(), Arg->getRange(),
+                  "template parameter '" + T->getParams()[Conflict].Name.str() +
+                      "' of '" + T->getName().str() + "' would be '" +
+                      toString(Args[Conflict]) +
+                      "' for an earlier argument and '" + toString(Other) +
+                      "' for this one; say which: '" + T->getName().str() +
+                      "<...>(...)'");
+  }
+  for (size_t I = 0; I != NumParams; ++I)
+    if (Args[I].isNull())
+      return Fail(Callee->getLoc(), Callee->getRange(),
+                  "template parameter '" + T->getParams()[I].Name.str() +
+                      "' of '" + T->getName().str() +
+                      "' cannot be worked out from the arguments; write it: '" +
+                      T->getName().str() + "<...>(...)'");
+  return true;
+}
+
 FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
                                         DeclRefExpr *Callee, CallExpr *E) {
   auto CheckArgs = [&] {
@@ -658,71 +740,306 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
         Valid &= !checkExpr(Arg).isNull();
     return Valid;
   };
-  const auto *Pattern = cast<FunctionDecl>(T->getPattern());
-  size_t NumParams = T->getParams().size();
-
-  // What is written, "max<int64_t>", comes first; the rest is worked out
-  // from the arguments.
+  // Everything written, "max<int64_t>(a, b)" with one parameter: the
+  // arguments are checked against the parameter types afterwards, so a
+  // literal takes the type of its parameter.
+  bool AllWritten = Callee->hasTemplateArgs() &&
+                    Callee->getTemplateArgs().size() == T->getParams().size();
+  if (!AllWritten && !CheckArgs())
+    return nullptr;
   llvm::SmallVector<TemplateArg, 2> Args;
-  if (Callee->hasTemplateArgs() &&
-      !resolveTemplateArgs(T, Callee->getTemplateArgs(), Callee->getRange(),
-                           Args)) {
+  DeductionFailure Failure;
+  if (!findCallTemplateArgs(T, Callee, E, /*Quiet=*/false, Args, Failure)) {
+    if (!Failure.Reported) {
+      error(Failure.Loc, Failure.Message, Failure.Range);
+      if (Failure.NoteDecl)
+        note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+    }
     CheckArgs();
     return nullptr;
   }
-  bool Complete = Args.size() == NumParams;
-  Args.resize(NumParams);
-
-  if (!Complete) {
-    if (!CheckArgs())
-      return nullptr;
-    llvm::ArrayRef<ParamDecl *> Params = Pattern->getParams();
-    if (E->getArgs().size() != Params.size()) {
-      error(E->getLoc(),
-            "'" + T->getName() + "' takes " + llvm::Twine(Params.size()) +
-                " argument" + (Params.size() == 1 ? "" : "s") + ", but " +
-                llvm::Twine(E->getArgs().size()) +
-                (E->getArgs().size() == 1 ? " was" : " were") + " given",
-            E->getRange());
-      note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
-      return nullptr;
-    }
-    for (size_t I = 0; I != Params.size(); ++I) {
-      const Expr *Arg = E->getArgs()[I];
-      const TypeRepr *P = Params[I]->getTypeRepr();
-      // Passing by value or to "const T&" or "T&&" drops the argument's
-      // own const; "T&" refers to the argument as it is.
-      QualType A = typeOf(Arg);
-      const auto *Ref = dyn_cast<ReferenceTypeRepr>(P);
-      if (!Ref || Ref->isRValue())
-        A = A.withoutConst();
-      unsigned Conflict;
-      TemplateArg Other;
-      if (!deduceTemplateArgs(T, P, A, Args, Conflict, Other)) {
-        error(Arg->getLoc(),
-              "template parameter '" + T->getParams()[Conflict].Name + "' of '" +
-                  T->getName() + "' would be '" + toString(Args[Conflict]) +
-                  "' for an earlier argument and '" + toString(Other) +
-                  "' for this one; say which: '" + T->getName() + "<...>(...)'",
-              Arg->getRange());
-        return nullptr;
-      }
-    }
-    for (size_t I = 0; I != NumParams; ++I)
-      if (Args[I].isNull()) {
-        error(Callee->getLoc(),
-              "template parameter '" + T->getParams()[I].Name + "' of '" +
-                  T->getName() + "' cannot be worked out from the arguments; "
-                  "write it: '" + T->getName() + "<...>(...)'",
-              Callee->getRange());
-        return nullptr;
-      }
-  }
-
   FunctionDecl *F = instantiateFunction(T, Args, Callee->getLoc());
   if (!F)
     CheckArgs();
   return F;
+}
+
+bool Sema::collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
+                                 CallExpr *E,
+                                 llvm::SmallVectorImpl<FunctionDecl *> &Out,
+                                 CallSite &Site) {
+  llvm::StringRef Name = Callee->getName();
+  auto Visible = [&](const Decl *D) {
+    return Mod == CurModule || D->isExported();
+  };
+  llvm::SmallVector<TemplateDecl *, 2> Templates;
+  for (TemplateDecl *T : Mod->FunctionTemplates.lookup(Name))
+    if (Visible(T))
+      Templates.push_back(T);
+  // "f<int32_t>(x)" can only mean a template.
+  llvm::SmallVector<FunctionDecl *, 2> Functions;
+  if (!Callee->hasTemplateArgs())
+    for (FunctionDecl *F : Mod->Functions.lookup(Name))
+      if (Visible(F->getCanonical()))
+        Functions.push_back(F);
+
+  if (Templates.empty() && Functions.empty()) {
+    const Decl *D = Mod->Names.lookup(Name);
+    error(Callee->getLoc(),
+          "'" + Name + "' is not exported from module '" + Mod->getName() +
+              "'; only declarations marked 'export' can be used from another "
+              "module",
+          Callee->getRange());
+    note(D->getNameLoc(), "'" + Name + "' is declared here");
+    return false;
+  }
+  // One template and nothing else: there is no choice, and what is wrong
+  // with the call can be said precisely.
+  if (Templates.size() == 1 && Functions.empty()) {
+    FunctionDecl *F = resolveTemplateCall(Templates[0], Callee, E);
+    if (F)
+      Out.push_back(F);
+    return F;
+  }
+
+  // The template arguments come from the types of the arguments, so
+  // those are checked on their own first. An integer literal is then an
+  // int32_t (or int64_t) for the templates, but goes back to having no
+  // type afterwards: passed to a function that takes a size_t it is a
+  // size_t (spec §6).
+  bool Valid = true;
+  llvm::SmallVector<Expr *, 4> CheckedHere;
+  for (Expr *Arg : E->getArgs())
+    if (!typeOf(Arg)) {
+      Valid &= !checkExpr(Arg).isNull();
+      CheckedHere.push_back(Arg);
+    }
+  if (!Valid)
+    return false;
+  struct Forget {
+    Sema &S;
+    llvm::SmallVector<Expr *, 4> &Args;
+    ~Forget() {
+      for (Expr *Arg : Args)
+        S.forgetLiteralType(Arg);
+    }
+  } ForgetLiterals{*this, CheckedHere};
+  Out.append(Functions.begin(), Functions.end());
+  for (TemplateDecl *T : Templates) {
+    llvm::SmallVector<TemplateArg, 2> Args;
+    DeductionFailure Failure;
+    if (!findCallTemplateArgs(T, Callee, E, /*Quiet=*/true, Args, Failure)) {
+      if (Failure.Reported)
+        return false;
+      // Without the advice that only fits a name with one template.
+      Site.Notes.push_back(
+          {T->getNameLoc(),
+           "this template is not a candidate: " +
+               llvm::StringRef(Failure.Message).split(';').first.str()});
+      continue;
+    }
+    // A template whose signature does not work with these arguments is an
+    // error, not a candidate less: what a template accepts is said with a
+    // constraint (spec §8.2), not by failing.
+    FunctionDecl *F = instantiateFunction(T, Args, Callee->getLoc());
+    if (!F)
+      return false;
+    Out.push_back(F);
+  }
+  if (Out.empty()) {
+    error(Site.Loc, "no overload of " + Site.Name + " accepts these arguments",
+          Site.Range);
+    for (const auto &[Loc, Message] : Site.Notes)
+      note(Loc, Message);
+    return false;
+  }
+  return true;
+}
+
+//===----------------------------------------------------------------------===//
+// Which of two function templates is more specialized (spec §8.6)
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+std::string textOf(const TypeRepr *T, bool WithConst) {
+  std::string Text;
+  llvm::raw_string_ostream OS(Text);
+  printTypeRepr(T, OS);
+  if (T->isConst() && !WithConst) {
+    // "const X" in front, or " const" after a pointer.
+    if (isa<PointerTypeRepr>(T))
+      Text.resize(Text.size() - 6);
+    else
+      Text.erase(0, 6);
+  }
+  return Text;
+}
+
+/// Matches the types written in one template, P, against those written in
+/// another, A: finds what the parameters of P would have to stand for so
+/// that P's type becomes A's. The parameters of A stand for themselves,
+/// as types nothing else is known about.
+///
+/// The comparison is of what is written. Two spellings of one type, such
+/// as an alias and what it stands for, do not match; the templates are
+/// then not ordered, and a call that fits both is reported as ambiguous.
+class ReprMatcher {
+public:
+  ReprMatcher(const TemplateDecl *P, const TemplateDecl *A)
+      : P(P), A(A), Bound(P->getParams().size()) {}
+
+  bool match(const TypeRepr *Pr, const TypeRepr *Ar, bool IgnoreConst) {
+    bool PConst = !IgnoreConst && Pr->isConst();
+    bool AConst = !IgnoreConst && Ar->isConst();
+    if (const auto *Value = dyn_cast<ValueTypeRepr>(Pr)) {
+      // "N" on its own is a parameter; any other expression is compared
+      // as it is written.
+      const auto *Ref = dyn_cast<DeclRefExpr>(Value->getValue());
+      int I = Ref && Ref->getQualifier().empty() && !Ref->hasTemplateArgs()
+                  ? find(P, Ref->getName())
+                  : -1;
+      if (I >= 0 && P->getParams()[I].ValueType)
+        return isa<ValueTypeRepr>(Ar) && bind(I, textOf(Ar, true));
+      return textOf(Pr, true) == textOf(Ar, true);
+    }
+    if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(Pr)) {
+      const auto *Other = dyn_cast<ReferenceTypeRepr>(Ar);
+      return Other && Ref->isRValue() == Other->isRValue() &&
+             match(Ref->getReferent(), Other->getReferent(), false);
+    }
+    if (const auto *Ptr = dyn_cast<PointerTypeRepr>(Pr)) {
+      const auto *Other = dyn_cast<PointerTypeRepr>(Ar);
+      return Other && PConst == AConst &&
+             match(Ptr->getPointee(), Other->getPointee(), false);
+    }
+    if (const auto *Named = dyn_cast<NamedTypeRepr>(Pr)) {
+      if (Named->getQualifier().empty() && !Named->hasTemplateArgs()) {
+        int I = find(P, Named->getName());
+        if (I >= 0 && !P->getParams()[I].ValueType) {
+          // "const T" against "const X" gives T = X; against a type that
+          // is not const it gives nothing.
+          if (isa<ValueTypeRepr>(Ar) || (PConst && !AConst))
+            return false;
+          return bind(I, (AConst && !PConst ? "const " : "") +
+                             textOf(Ar, false));
+        }
+      }
+      const auto *Other = dyn_cast<NamedTypeRepr>(Ar);
+      if (!Other || PConst != AConst || Named->getName() != Other->getName() ||
+          Named->getQualifier() != Other->getQualifier() ||
+          Named->getTemplateArgs().size() != Other->getTemplateArgs().size())
+        return false;
+      // A parameter of A is a type of its own, whatever it is called.
+      if (Other->getQualifier().empty() && !Other->hasTemplateArgs() &&
+          find(A, Other->getName()) >= 0)
+        return false;
+      for (size_t I = 0; I != Named->getTemplateArgs().size(); ++I)
+        if (!match(Named->getTemplateArgs()[I], Other->getTemplateArgs()[I],
+                   false))
+          return false;
+      return true;
+    }
+    return isa<BuiltinTypeRepr>(Ar) && PConst == AConst &&
+           textOf(Pr, false) == textOf(Ar, false);
+  }
+
+private:
+  static int find(const TemplateDecl *T, llvm::StringRef Name) {
+    for (size_t I = 0; I != T->getParams().size(); ++I)
+      if (T->getParams()[I].Name == Name)
+        return int(I);
+    return -1;
+  }
+  bool bind(unsigned I, std::string Text) {
+    if (Bound[I].empty()) {
+      Bound[I] = std::move(Text);
+      return true;
+    }
+    return Bound[I] == Text;
+  }
+
+  const TemplateDecl *P, *A;
+  std::vector<std::string> Bound;
+};
+
+const TypeRepr *withoutReference(const TypeRepr *T) {
+  const auto *Ref = dyn_cast<ReferenceTypeRepr>(T);
+  return Ref ? Ref->getReferent() : T;
+}
+
+/// Whether every list of arguments that A's parameters accept is also
+/// accepted by B's. Exact: references and const count; otherwise they are
+/// left out of the comparison, as they are when a call is matched.
+bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
+                            bool Exact) {
+  llvm::ArrayRef<ParamDecl *> AP = cast<FunctionDecl>(A->getPattern())->getParams();
+  llvm::ArrayRef<ParamDecl *> BP = cast<FunctionDecl>(B->getPattern())->getParams();
+  if (AP.size() != BP.size())
+    return false;
+  ReprMatcher Matcher(B, A);
+  for (size_t I = 0; I != AP.size(); ++I) {
+    const TypeRepr *Pr = BP[I]->getTypeRepr(), *Ar = AP[I]->getTypeRepr();
+    if (!Exact) {
+      Pr = withoutReference(Pr);
+      Ar = withoutReference(Ar);
+    }
+    if (!Matcher.match(Pr, Ar, /*IgnoreConst=*/!Exact))
+      return false;
+  }
+  return true;
+}
+
+} // namespace
+
+int kern::compareSpecialization(const TemplateDecl *A, const TemplateDecl *B) {
+  bool AB = isAtLeastAsSpecialized(A, B, /*Exact=*/false);
+  bool BA = isAtLeastAsSpecialized(B, A, /*Exact=*/false);
+  if (AB != BA)
+    return AB ? -1 : 1;
+  if (!AB)
+    return 0;
+  // The same without references and const. Then "const T&" is more
+  // specialized than "T&": the latter also takes what is not const.
+  llvm::ArrayRef<ParamDecl *> AP = cast<FunctionDecl>(A->getPattern())->getParams();
+  llvm::ArrayRef<ParamDecl *> BP = cast<FunctionDecl>(B->getPattern())->getParams();
+  bool ABetter = false, BBetter = false;
+  for (size_t I = 0; I != AP.size(); ++I) {
+    const auto *AR = dyn_cast<ReferenceTypeRepr>(AP[I]->getTypeRepr());
+    const auto *BR = dyn_cast<ReferenceTypeRepr>(BP[I]->getTypeRepr());
+    if (!AR || !BR || AR->isRValue() || BR->isRValue())
+      continue;
+    bool AC = AR->getReferent()->isConst(), BC = BR->getReferent()->isConst();
+    ABetter |= AC && !BC;
+    BBetter |= BC && !AC;
+  }
+  return ABetter == BBetter ? 0 : ABetter ? -1 : 1;
+}
+
+void Sema::declareFunctionTemplate(TemplateDecl *T) {
+  auto &List = CurModule->FunctionTemplates[T->getName()];
+  if (List.empty()) {
+    declare(T); // reports the clash with a class of the same name
+    if (CurModule->Names.lookup(T->getName()) != T)
+      return;
+  }
+  // Another template that takes exactly the same arguments, whatever its
+  // parameters are called, is the same template written twice.
+  for (const TemplateDecl *Prev : List) {
+    llvm::ArrayRef<TemplateParam> A = Prev->getParams(), B = T->getParams();
+    bool SameParams = A.size() == B.size();
+    for (size_t I = 0; SameParams && I != A.size(); ++I)
+      SameParams = A[I].ValueType == B[I].ValueType;
+    if (!SameParams || !isAtLeastAsSpecialized(Prev, T, /*Exact=*/true) ||
+        !isAtLeastAsSpecialized(T, Prev, /*Exact=*/true))
+      continue;
+    error(T->getNameLoc(), "redefinition of '" + T->getName() +
+                               "': there is already a template of this name "
+                               "with the same parameters");
+    note(Prev->getNameLoc(), "previous definition is here");
+    return;
+  }
+  List.push_back(T);
 }
 
 //===----------------------------------------------------------------------===//

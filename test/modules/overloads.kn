@@ -1,0 +1,29 @@
+// The functions and function templates of a name across modules: a call
+// from another module chooses among the exported ones.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/overloads/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD:      compiling lib
+// COLD-NEXT: compiling (root)
+// "show(&i)" from outside does not see the template for pointers.
+// FIRST: 1 1 3 1 24
+
+// All of them are the interface of the name: exporting one more changes
+// what the call in the root module chooses.
+// RUN: cp %S/Inputs/overloads/edits/l.kn %t/src/lib/l.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=EDIT
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// EDIT:      compiling lib
+// EDIT-NEXT: compiling (root)
+// SECOND: 1 2 3 1 24
+
+// RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O0/lib.kni
+// KNI:      [show]
+// KNI-NEXT: export template <typename T> int32_t show(const T& v) { return 1; }
+// KNI-NEXT: export template <typename T> int32_t show(T* v) { return 2; }
+// KNI-NEXT: export int32_t show(int64_t v)
+// KNI-NEXT: module int32_t show(bool v)
+
+// RUN: cp %S/Inputs/overloads/bad.kn %t/src/bad.kn
+// RUN: not %kernc %t/src --no-cache 2>&1 | FileCheck %S/Inputs/overloads/bad.kn --implicit-check-not=error:

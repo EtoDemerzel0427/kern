@@ -206,7 +206,10 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       // A template is only a name until it is used (spec §8). What it
       // describes is checked once per set of template arguments.
       T->setFile(CurFile);
-      declare(T);
+      if (T->isClassTemplate())
+        declare(T);
+      else
+        declareFunctionTemplate(T);
     }
   });
 
@@ -852,7 +855,9 @@ void Sema::declareFunction(FunctionDecl *F) {
     F->setReturnType({});
     return;
   }
-  if (Overloads.empty()) {
+  // A function template of the same name is fine: the name then stands
+  // for the template, and a call looks at the functions as well.
+  if (Overloads.empty() && !CurModule->FunctionTemplates.count(F->getName())) {
     if (CurModule->Names.count(F->getName())) {
       declare(F); // reports the clash with a class of the same name
       F->setReturnType({});

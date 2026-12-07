@@ -136,7 +136,7 @@ private:
     std::string Text;
     std::vector<unsigned> Edges;
     const Decl *D = M.Names.lookup(Name);
-    if (const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D)) {
+    auto AppendTemplate = [&](const TemplateDecl *T) {
       // A template is instantiated, and its code generated, in the modules
       // that use it, so all of its text counts, bodies included. What the
       // bodies look up is known once they are instantiated, and is then a
@@ -144,11 +144,18 @@ private:
       Text += T->isExported() ? "export " : "module ";
       appendCollapsed(textOf(T->getRange().Start, T->getRange().End), Text);
       Text += '\n';
+    };
+    if (const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
+        T && T->isClassTemplate()) {
+      AppendTemplate(T);
     } else if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
       appendRecord(R, Text);
       addRecordEdges(R, Edges);
     } else {
-      // Every function of the name: a call chooses among all of them.
+      // Every function and function template of the name: a call chooses
+      // among all of them.
+      for (const TemplateDecl *T : M.FunctionTemplates.lookup(Name))
+        AppendTemplate(T);
       for (const FunctionDecl *F : M.Functions.lookup(Name)) {
         Text += F->getCanonical()->isExported() ? "export " : "module ";
         appendSignature(F, Text);

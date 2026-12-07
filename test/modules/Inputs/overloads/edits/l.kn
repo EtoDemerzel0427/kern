@@ -1,0 +1,7 @@
+export template <typename T> int32_t show(const T& v) { return 1; }
+export template <typename T> int32_t show(T* v) { return 2; }
+export int32_t show(int64_t v) { return 3; }
+int32_t show(bool v) { return 4; }
+template <typename T> int32_t hidden(T v) { return 1; }
+int32_t hidden(int32_t v) { return 2; }
+export int32_t inside() { int32_t i = 0; return show(&i) * 10 + show(true); }

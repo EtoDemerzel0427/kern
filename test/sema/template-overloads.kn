@@ -1,0 +1,47 @@
+// Overloaded function templates (spec §8.6).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Point { int32_t x = 0; };
+template <typename T> struct vec { T* data = nullptr; };
+
+// The same template again, whatever the parameters are called.
+template <typename T> int32_t same(const T& v) { return 1; }
+template <typename U> int32_t same(const U& w) { return 2; }
+// CHECK: :[[@LINE-1]]:31: error: redefinition of 'same': there is already a template of this name with the same parameters
+// CHECK: :[[@LINE-3]]:31: note: previous definition is here
+template <typename T> int32_t same(T& v) { return 3; }
+
+// Neither is more specialized than the other.
+template <typename T> int32_t amb(T a, int32_t b) { return 1; }
+template <typename T> int32_t amb(int32_t a, T b) { return 2; }
+
+template <typename T> int32_t only(T* p) { return 1; }
+template <typename T> int32_t only(const vec<T>& v) { return 2; }
+template <typename T> int32_t only(T a, T b) { return 3; }
+
+template <typename T> struct clash { T v; };
+template <typename T> int32_t clash(T v) { return 1; }
+// CHECK: :[[@LINE-1]]:31: error: redefinition of 'clash'
+// CHECK: :[[@LINE-3]]:30: note: previous definition is here
+
+void f() {
+    int32_t i = 0;
+    int64_t l = 0;
+    amb(i, i);
+    // CHECK: :[[@LINE-1]]:5: error: this call to 'amb' is ambiguous: more than one overload fits equally well
+    // CHECK: :15:31: note: candidate: 'amb(int32_t, int32_t)'
+    // CHECK: :16:31: note: candidate: 'amb(int32_t, int32_t)'
+    amb(l, i);
+    only(i);
+    // CHECK: :[[@LINE-1]]:5: error: no overload of 'only' accepts these arguments
+    // CHECK: :18:31: note: this template is not a candidate: template parameter 'T' of 'only' cannot be worked out from the arguments
+    // CHECK: :19:31: note: this template is not a candidate: template parameter 'T' of 'only' cannot be worked out from the arguments
+    // CHECK: :20:31: note: this template is not a candidate: 'only' takes 2 arguments, but 1 was given
+    only(i, l);
+    // CHECK: :[[@LINE-1]]:5: error: no overload of 'only' accepts these arguments
+    // CHECK: :18:31: note: this template is not a candidate: 'only' takes 1 argument, but 2 were given
+    // CHECK: :20:31: note: this template is not a candidate: template parameter 'T' of 'only' would be 'int32_t' for an earlier argument and 'int64_t' for this one
+    only<int32_t, int32_t>(i);
+    // CHECK: :[[@LINE-1]]:5: error: no overload of 'only' accepts these arguments
+    // CHECK: :18:31: note: this template is not a candidate: it takes 1 template argument
+}
