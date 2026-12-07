@@ -1036,9 +1036,15 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   LoopDepth = 0;
   // What is found out about the body is recorded with the function.
   BodyInfo *Outer = Body;
-  Body = Ctx.createBodyInfo(F->getFirstExpr(), F->getNumExprs(),
-                            F->getNumLocals());
-  F->setBodyInfo(Body);
+  assert(!Outer && "function bodies are not checked inside one another");
+  if (KeepBodyInfo) {
+    Body = Ctx.createBodyInfo(F->getFirstExpr(), F->getNumExprs(),
+                              F->getNumLocals());
+    F->setBodyInfo(Body);
+  } else {
+    ScratchBody.reset(F->getFirstExpr(), F->getNumExprs(), F->getNumLocals());
+    Body = &ScratchBody;
+  }
 
   // Parameters live in the same scope as the outermost block of the body,
   // so a local variable cannot reuse a parameter's name, as in C++.
@@ -1066,7 +1072,16 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
               "' without returning a value");
 
   CurFunction = nullptr;
+  const BodyInfo &Info = *Body;
   Body = Outer;
+
+  // The body goes on to the next stage at once, while what was found out
+  // about it is at hand. The default member initializers of classes that
+  // the body was the first to name are checked before that: code that
+  // creates such an object evaluates them.
+  checkInstantiatedMemberInits();
+  if (OnBodyChecked && Diags.getNumErrors() == 0)
+    OnBodyChecked(F, Info);
 }
 
 // A deliberately simple, purely structural analysis. It never looks at the

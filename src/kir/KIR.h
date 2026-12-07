@@ -201,9 +201,6 @@ public:
 
 private:
   friend class Builder;
-  uint32_t internType(QualType T);
-  uint32_t internString(llvm::StringRef S);
-  uint32_t internCallee(const FunctionDecl *F);
 
   const FunctionDecl *Decl;
   std::vector<Inst> Insts;
@@ -213,14 +210,13 @@ private:
   std::vector<std::string> Strings;
   std::vector<const FunctionDecl *> Callees;
   std::vector<uint32_t> Operands;
-  llvm::DenseMap<const Type *, uint32_t> TypeIndex;
-  llvm::DenseMap<const FunctionDecl *, uint32_t> CalleeIndex;
 };
 
 /// The functions of one Kern module, and the functions made from templates
-/// that they use.
+/// that they use. It does not own them: a function made from a template
+/// is lowered once and is part of every module that uses it.
 struct Module {
-  std::vector<std::unique_ptr<Function>> Functions;
+  std::vector<const Function *> Functions;
   void print(llvm::raw_ostream &OS) const;
 };
 
@@ -240,6 +236,11 @@ class Builder {
 public:
   Builder() = default;
   explicit Builder(Function &F) : F(&F) {}
+
+  /// Starts on another function. One builder is used for every function
+  /// of a program, so that the tables it looks types and callees up in are
+  /// allocated once and not kept with each function.
+  void reset(Function &F);
 
   Block createBlock(const char *Name);
   void setInsertPoint(Block B) { Cur = B; }
@@ -279,9 +280,15 @@ public:
 
 private:
   Value append(Inst I);
+  uint32_t internType(QualType T);
+  uint32_t internString(llvm::StringRef S);
+  uint32_t internCallee(const FunctionDecl *Callee);
 
   Function *F = nullptr;
   Block Cur;
+  /// Where a type or a callee already is in the tables of F.
+  llvm::DenseMap<const Type *, uint32_t> TypeIndex;
+  llvm::DenseMap<const FunctionDecl *, uint32_t> CalleeIndex;
 };
 
 } // namespace kir

@@ -2,6 +2,9 @@
 #define KERN_DRIVER_COMPILATION_H
 
 #include "ast/Decl.h"
+#include "kir/KIR.h"
+#include "lower/Lower.h"
+#include "llvm/ADT/DenseMap.h"
 #include "lex/Token.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
@@ -39,7 +42,6 @@ class Sema;
 class Compilation {
 public:
   Compilation(llvm::SourceMgr &SM, DiagnosticEngine &Diags, ASTContext &Ctx);
-  ~Compilation();
 
   /// Turns the build cache on. Dir is where it lives; empty means ".kern"
   /// under the package root. Config tells apart builds whose object files
@@ -79,6 +81,21 @@ public:
   /// The root module is last.
   std::vector<Unit> getUnits() const;
 
+  /// Keeps what semantic analysis finds out about every function body
+  /// with the function, for --dump-typed-ast. Without it that record
+  /// lasts only until the body has been turned into KIR.
+  void keepBodyInfo() { KeepBodyInfo = true; }
+
+  /// The KIR of a module: the functions it defines, then every function
+  /// made from a template that they call, directly or through one
+  /// another. Each body became KIR when it was checked; this only puts
+  /// the module's part together. The program must have no errors.
+  kir::Module getKIR(const ModuleDecl &M) const;
+  /// Drops the KIR of the functions a module defines, once the module has
+  /// been compiled. Functions made from templates stay: other modules may
+  /// use them too.
+  void discardKIR(const ModuleDecl &M);
+
   /// Creates the directory the object file of a cached module goes to.
   /// The cache appears on disk only once there is something to put in it:
   /// compiling a single file leaves nothing behind.
@@ -96,11 +113,6 @@ private:
     /// The names of all classes the module defines, and of its templates.
     llvm::StringSet<> TypeNames;
     llvm::StringSet<> TemplateNames;
-    /// The tokens and the parser of each file. They stay for as long as
-    /// the program is being compiled: a template is instantiated by
-    /// parsing its tokens again (spec §8), whenever a use of it turns up.
-    std::vector<std::vector<Token>> Tokens;
-    std::vector<std::unique_ptr<Parser>> Parsers;
     /// The source files, as buffers of the SourceMgr.
     std::vector<unsigned> Buffers;
     /// Whether the module has a syntax tree yet.
@@ -141,6 +153,10 @@ private:
   llvm::SourceMgr &SM;
   DiagnosticEngine &Diags;
   ASTContext &Ctx;
+  /// The KIR of every function body checked so far.
+  llvm::DenseMap<const FunctionDecl *, std::unique_ptr<kir::Function>> KIR;
+  Lowerer Lower;
+  bool KeepBodyInfo = false;
   std::string RootDir;
   bool UseCache = false;
   /// Whether the root module is a single file rather than a directory.

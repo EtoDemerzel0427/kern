@@ -65,28 +65,6 @@ Function::Function(const FunctionDecl *Decl) : Decl(Decl) {
   Types.emplace_back();  // type 0 is "an address"
 }
 
-uint32_t Function::internType(QualType T) {
-  // const does not change what an instruction does.
-  if (!T)
-    return 0;
-  auto [It, New] = TypeIndex.try_emplace(T.getType(), Types.size());
-  if (New)
-    Types.push_back(QualType(T.getType(), false));
-  return It->second;
-}
-
-uint32_t Function::internString(llvm::StringRef S) {
-  Strings.emplace_back(S);
-  return Strings.size() - 1;
-}
-
-uint32_t Function::internCallee(const FunctionDecl *Callee) {
-  auto [It, New] = CalleeIndex.try_emplace(Callee, Callees.size());
-  if (New)
-    Callees.push_back(Callee);
-  return It->second;
-}
-
 void Function::getSuccessors(Block B,
                              llvm::SmallVectorImpl<Block> &Out) const {
   const BlockData &Data = Blocks[B.Id];
@@ -141,6 +119,35 @@ std::vector<Block> Function::getBlockOrder() const {
 // Builder
 //===----------------------------------------------------------------------===//
 
+void Builder::reset(Function &Fn) {
+  F = &Fn;
+  Cur = {};
+  TypeIndex.clear();
+  CalleeIndex.clear();
+}
+
+uint32_t Builder::internType(QualType T) {
+  // const does not change what an instruction does.
+  if (!T)
+    return 0;
+  auto [It, New] = TypeIndex.try_emplace(T.getType(), F->Types.size());
+  if (New)
+    F->Types.push_back(QualType(T.getType(), false));
+  return It->second;
+}
+
+uint32_t Builder::internString(llvm::StringRef S) {
+  F->Strings.emplace_back(S);
+  return F->Strings.size() - 1;
+}
+
+uint32_t Builder::internCallee(const FunctionDecl *Callee) {
+  auto [It, New] = CalleeIndex.try_emplace(Callee, F->Callees.size());
+  if (New)
+    F->Callees.push_back(Callee);
+  return It->second;
+}
+
 Block Builder::createBlock(const char *Name) {
   F->Blocks.push_back({Name, {}});
   return {static_cast<uint32_t>(F->Blocks.size() - 1)};
@@ -162,74 +169,74 @@ Value Builder::append(Inst I) {
 }
 
 Value Builder::param(unsigned Index, QualType T) {
-  return append({Op::Param, 0, F->internType(T), Index, 0, 0});
+  return append({Op::Param, 0, internType(T), Index, 0, 0});
 }
 
 Value Builder::constInt(QualType T, uint64_t V) {
   F->Ints.push_back(V);
-  return append({Op::ConstInt, 0, F->internType(T),
+  return append({Op::ConstInt, 0, internType(T),
                  static_cast<uint32_t>(F->Ints.size() - 1), 0, 0});
 }
 
 Value Builder::constFloat(QualType T, llvm::StringRef Digits) {
   return append(
-      {Op::ConstFloat, 0, F->internType(T), F->internString(Digits), 0, 0});
+      {Op::ConstFloat, 0, internType(T), internString(Digits), 0, 0});
 }
 
 Value Builder::constNull() { return append({Op::ConstNull, 0, 0, 0, 0, 0}); }
 
 Value Builder::string(llvm::StringRef Bytes) {
-  return append({Op::String, 0, 0, F->internString(Bytes), 0, 0});
+  return append({Op::String, 0, 0, internString(Bytes), 0, 0});
 }
 
 Value Builder::slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry) {
   return append({Op::Slot, static_cast<uint8_t>(ZeroOnEntry),
-                 F->internType(T), F->internString(Name), 0, 0});
+                 internType(T), internString(Name), 0, 0});
 }
 
 Value Builder::load(Value Addr, QualType T) {
-  return append({Op::Load, 0, F->internType(T), Addr.Id, 0, 0});
+  return append({Op::Load, 0, internType(T), Addr.Id, 0, 0});
 }
 
 void Builder::store(Value V, Value Addr, QualType T) {
-  append({Op::Store, 0, F->internType(T), V.Id, Addr.Id, 0});
+  append({Op::Store, 0, internType(T), V.Id, Addr.Id, 0});
 }
 
 void Builder::zero(Value Addr, QualType T) {
-  append({Op::Zero, 0, F->internType(T), Addr.Id, 0, 0});
+  append({Op::Zero, 0, internType(T), Addr.Id, 0, 0});
 }
 
 void Builder::copy(Value Dest, Value Src, QualType T) {
-  append({Op::Copy, 0, F->internType(T), Dest.Id, Src.Id, 0});
+  append({Op::Copy, 0, internType(T), Dest.Id, Src.Id, 0});
 }
 
 Value Builder::field(Value Object, QualType Class, unsigned Index) {
-  return append({Op::Field, 0, F->internType(Class), Object.Id, Index, 0});
+  return append({Op::Field, 0, internType(Class), Object.Id, Index, 0});
 }
 
 Value Builder::offset(Value Addr, Value Count, QualType Elem) {
-  return append({Op::Offset, 0, F->internType(Elem), Addr.Id, Count.Id, 0});
+  return append({Op::Offset, 0, internType(Elem), Addr.Id, Count.Id, 0});
 }
 
 Value Builder::ptrDiff(Value L, Value R, QualType Elem) {
-  return append({Op::PtrDiff, 0, F->internType(Elem), L.Id, R.Id, 0});
+  return append({Op::PtrDiff, 0, internType(Elem), L.Id, R.Id, 0});
 }
 
 Value Builder::unary(Op O, Value V, QualType T) {
-  return append({O, 0, F->internType(T), V.Id, 0, 0});
+  return append({O, 0, internType(T), V.Id, 0, 0});
 }
 
 Value Builder::binary(Op O, Value L, Value R, QualType T) {
-  return append({O, 0, F->internType(T), L.Id, R.Id, 0});
+  return append({O, 0, internType(T), L.Id, R.Id, 0});
 }
 
 Value Builder::shift(Op O, Value L, Value R, QualType LT, QualType RT) {
-  return append({O, 0, F->internType(LT), L.Id, R.Id, F->internType(RT)});
+  return append({O, 0, internType(LT), L.Id, R.Id, internType(RT)});
 }
 
 Value Builder::convert(Value V, QualType From, QualType To) {
   return append(
-      {Op::Convert, 0, F->internType(To), V.Id, F->internType(From), 0});
+      {Op::Convert, 0, internType(To), V.Id, internType(From), 0});
 }
 
 Value Builder::phi(QualType T,
@@ -239,7 +246,7 @@ Value Builder::phi(QualType T,
     F->Operands.push_back(V.Id);
     F->Operands.push_back(B.Id);
   }
-  return append({Op::Phi, 0, F->internType(T), First,
+  return append({Op::Phi, 0, internType(T), First,
                  static_cast<uint32_t>(Edges.size()), 0});
 }
 
@@ -248,12 +255,12 @@ Value Builder::call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
   uint32_t First = F->Operands.size();
   for (Value V : Args)
     F->Operands.push_back(V.Id);
-  return append({Op::Call, 0, F->internType(Result), F->internCallee(Callee),
+  return append({Op::Call, 0, internType(Result), internCallee(Callee),
                  First, static_cast<uint32_t>(Args.size())});
 }
 
 Value Builder::allocate(Value Count, QualType Elem) {
-  return append({Op::Allocate, 0, F->internType(Elem), Count.Id, 0, 0});
+  return append({Op::Allocate, 0, internType(Elem), Count.Id, 0, 0});
 }
 
 void Builder::deallocate(Value Addr) {

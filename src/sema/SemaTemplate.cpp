@@ -113,9 +113,7 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
       R = cast<RecordDecl>(I.D);
 
   if (!R) {
-    R = llvm::cast_or_null<RecordDecl>(Ctx.ReparseTemplate(T));
-    if (!R)
-      return {};
+    R = cast<RecordDecl>(cloneSignature(T->getPattern(), Ctx));
     R->setTemplate(T, Ctx.copyArray<QualType>(Args));
     R->setModule(T->getModule());
     R->setExported(T->isExported());
@@ -152,9 +150,7 @@ FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
       F = cast<FunctionDecl>(I.D);
 
   if (!F) {
-    F = llvm::cast_or_null<FunctionDecl>(Ctx.ReparseTemplate(T));
-    if (!F)
-      return nullptr;
+    F = cast<FunctionDecl>(cloneSignature(T->getPattern(), Ctx));
     F->setTemplate(T, Ctx.copyArray<QualType>(Args));
     F->setModule(T->getModule());
     F->setExported(T->isExported());

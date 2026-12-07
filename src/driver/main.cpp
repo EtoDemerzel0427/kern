@@ -189,6 +189,8 @@ int main(int argc, char **argv) {
   if (!Stops && (!NoCache || !CacheDir.empty()))
     Program.enableCache(CacheDir, "O" + std::to_string(OptLevel),
                         getCompilerID(argv[0]));
+  if (DumpTypedAST)
+    Program.keepBodyInfo();
   kern::ModuleDecl *Root =
       Program.loadProgram(InputFile, /*ParseOnlyRoot=*/DumpAST);
   if (!Root)
@@ -250,9 +252,10 @@ int main(int argc, char **argv) {
     if (Verbose)
       llvm::errs() << "kernc: compiling   " << Name << "\n";
 
-    // The checked tree becomes KIR, which spells out everything the
-    // language does implicitly; the back end translates that.
-    kern::kir::Module KIR = kern::lowerModule(*Mod, Ctx);
+    // KIR spells out everything the language does implicitly; the back
+    // end translates that. Every function body became KIR when it was
+    // checked.
+    kern::kir::Module KIR = Program.getKIR(*Mod);
     if (VerifyKIR)
       kern::kir::verifyOrDie(KIR);
     if (DumpKIR) {
@@ -266,6 +269,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<llvm::Module> M = kern::generateIR(
         KIR, LLVMCtx, Mod->isRoot() ? std::string(InputFile) : Mod->getName(),
         *TM);
+    Program.discardKIR(*Mod);
     kern::optimizeModule(*M, *TM, OptLevel);
 
     if (EmitLLVM) {

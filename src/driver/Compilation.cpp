@@ -6,7 +6,9 @@
 #include "lex/Lexer.h"
 #include "parse/Parser.h"
 #include "sema/Sema.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/BLAKE3.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -71,13 +73,7 @@ bool writeFileAtomically(llvm::StringRef Path, llvm::StringRef Content) {
 
 Compilation::Compilation(llvm::SourceMgr &SM, DiagnosticEngine &Diags,
                          ASTContext &Ctx)
-    : SM(SM), Diags(Diags), Ctx(Ctx) {
-  Ctx.ReparseTemplate = [](const TemplateDecl *T) {
-    return static_cast<Parser *>(T->getParser())->reparseTemplate(T);
-  };
-}
-
-Compilation::~Compilation() { Ctx.ReparseTemplate = nullptr; }
+    : SM(SM), Diags(Diags), Ctx(Ctx), Lower(Ctx) {}
 
 std::string Compilation::moduleDir(llvm::StringRef Namespace) const {
   llvm::SmallString<128> Dir(RootDir);
@@ -338,7 +334,7 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   // Step 1: tokenize every file. The class names of the whole module have
   // to be known before any of its files is parsed, since a file may use a
   // class that another file defines.
-  std::vector<std::vector<Token>> &Tokens = State.Tokens;
+  std::vector<std::vector<Token>> Tokens;
   for (unsigned ID : State.Buffers) {
     Tokens.push_back(Lexer(*SM.getMemoryBuffer(ID), Diags).lexAll());
     Parser::collectTypeNames(Tokens.back(), State.TypeNames);
@@ -347,7 +343,7 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
 
   // Step 2: the imports of every file, and the modules they name. Those
   // are loaded to the end before this module goes on.
-  std::vector<std::unique_ptr<Parser>> &Parsers = State.Parsers;
+  std::vector<std::unique_ptr<Parser>> Parsers;
   for (const std::vector<Token> &FileTokens : Tokens) {
     Parsers.push_back(std::make_unique<Parser>(FileTokens, Ctx, Diags));
     Parsers.back()->setSkipBodies(InterfaceOnly);
@@ -383,7 +379,13 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   // reporting in the same run.
   if (ParseOnly)
     return;
-  Sema(Ctx, Diags).checkModule(*M, InterfaceOnly);
+  Sema S(Ctx, Diags);
+  S.KeepBodyInfo = KeepBodyInfo;
+  // Each body becomes KIR as soon as it has been checked.
+  S.OnBodyChecked = [this](const FunctionDecl *F, const BodyInfo &Info) {
+    KIR[F] = Lower.lower(F, Info);
+  };
+  S.checkModule(*M, InterfaceOnly);
 
   // Step 5: what the module looks like from outside. An up-to-date module
   // has this in its stamp.
@@ -415,4 +417,55 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   Hasher Interface;
   Interface.add(State.InterfaceText);
   State.InterfaceHash = Interface.result();
+}
+
+/// Calls Fn with every function a module defines that has a body, in the
+/// order they are written. A member function is either defined inside its
+/// class or by a separate top-level "T C::f() {...}".
+template <typename FnT> static void forEachDefinition(const ModuleDecl &M, FnT Fn) {
+  auto Visit = [&](const FunctionDecl *F) {
+    if (F && F->getBody())
+      Fn(F);
+  };
+  for (const TranslationUnit *TU : M.getFiles())
+    for (const Decl *D : TU->getDecls()) {
+      if (const auto *F = llvm::dyn_cast<FunctionDecl>(D)) {
+        Visit(F);
+      } else if (const auto *R = llvm::dyn_cast<RecordDecl>(D)) {
+        for (const FunctionDecl *C : R->getConstructors())
+          Visit(C);
+        Visit(R->getDestructor());
+        for (const FunctionDecl *Method : R->getMethods())
+          Visit(Method);
+      }
+    }
+}
+
+kir::Module Compilation::getKIR(const ModuleDecl &M) const {
+  kir::Module Out;
+  auto Add = [&](const FunctionDecl *F) {
+    auto It = KIR.find(F);
+    // Every body the program uses was checked, and lowered right after.
+    // Going on without one would fail at link time, far from the cause.
+    if (It == KIR.end())
+      llvm::report_fatal_error(
+          llvm::Twine("kernc: internal error: '") + F->getName() +
+          "' is used but its body was never checked");
+    Out.Functions.push_back(It->second.get());
+  };
+  forEachDefinition(M, Add);
+  // An instantiation belongs to no module in particular: every module that
+  // uses one has it (spec §8.1). One instantiation can call for more, so
+  // the list grows while it is walked.
+  llvm::DenseSet<const FunctionDecl *> Seen;
+  for (size_t I = 0; I != Out.Functions.size(); ++I)
+    for (const FunctionDecl *Callee : Out.Functions[I]->getCallees())
+      if (Callee->isInstantiated() && Callee->getBody() &&
+          Seen.insert(Callee).second)
+        Add(Callee);
+  return Out;
+}
+
+void Compilation::discardKIR(const ModuleDecl &M) {
+  forEachDefinition(M, [&](const FunctionDecl *F) { KIR.erase(F); });
 }

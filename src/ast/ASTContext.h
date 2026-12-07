@@ -140,11 +140,6 @@ public:
     return UsedInstantiations[NextUsedInstantiation++];
   }
 
-  /// Parses the declaration of a template again, giving a fresh tree for a
-  /// new instantiation. The driver sets this up: it owns the parsers, and
-  /// semantic analysis does not otherwise depend on the parser.
-  std::function<Decl *(const TemplateDecl *)> ReparseTemplate;
-
 private:
   llvm::DenseMap<const TemplateDecl *, std::vector<Instantiation>>
       Instantiations;

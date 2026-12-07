@@ -1,5 +1,6 @@
 // Names of operators and built-in types, and the type printer.
 
+#include "ast/ASTContext.h"
 #include "ast/Decl.h"
 #include "ast/Expr.h"
 #include "ast/TypeRepr.h"
@@ -242,6 +243,10 @@ const kern::ModuleDecl *kern::FunctionDecl::getOwningModule() const {
   return Parent ? Parent->getModule() : getModule();
 }
 
+bool kern::FunctionDecl::isInstantiated() const {
+  return getTemplate() || (Parent && Parent->getTemplate());
+}
+
 bool kern::FunctionDecl::isMain() const {
   return !Parent && getName() == "main" &&
          (!getModule() || getModule()->isRoot());
@@ -263,4 +268,78 @@ std::string kern::RecordDecl::getQualifiedName() const {
 
 bool kern::TemplateDecl::isClassTemplate() const {
   return llvm::isa<RecordDecl>(Pattern);
+}
+
+//===----------------------------------------------------------------------===//
+// Instantiating a template
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+using namespace kern;
+
+/// What the parser recorded about a declaration, without anything semantic
+/// analysis found out.
+void copyParsedParts(Decl *To, const Decl *From) {
+  To->setExprRange(From->getFirstExpr(), From->getNumExprs());
+  To->setNumLocals(From->getNumLocals());
+}
+
+FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
+                            ASTContext &Ctx) {
+  llvm::SmallVector<ParamDecl *, 8> Params;
+  for (const ParamDecl *P : F->getParams())
+    Params.push_back(Ctx.create<ParamDecl>(P->getTypeRepr(), P->getName(),
+                                           P->getNameLoc(), P->getRange()));
+  auto *New = Ctx.create<FunctionDecl>(
+      F->getReturnTypeRepr(), F->getName(), F->getNameLoc(),
+      Ctx.copyArray<ParamDecl *>(Params), F->getBody(), F->isExternC(),
+      F->isVariadic(), F->getRange());
+  copyParsedParts(New, F);
+  New->setParent(Parent);
+  New->setAccess(F->getAccess());
+  New->setConst(F->isConst());
+  New->setFunctionKind(F->getFunctionKind());
+  New->setMemberInits(F->getMemberInits());
+  New->setConstructorIndex(F->getConstructorIndex());
+  if (F->isDefaulted())
+    New->setDefaulted();
+  return New;
+}
+
+} // namespace
+
+kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx) {
+  if (const auto *F = llvm::dyn_cast<FunctionDecl>(Pattern))
+    return cloneFunction(F, nullptr, Ctx);
+
+  const auto *R = llvm::cast<RecordDecl>(Pattern);
+  llvm::SmallVector<FieldDecl *, 8> Fields;
+  for (const FieldDecl *F : R->getFields())
+    Fields.push_back(Ctx.create<FieldDecl>(
+        F->getTypeRepr(), F->getName(), F->getNameLoc(), F->getAccess(),
+        F->getDefaultInit(), F->getIndex(), F->getRange()));
+  // The member functions are created with a null class and given the new
+  // one below, because the class is made from the lists of its members.
+  llvm::SmallVector<FunctionDecl *, 8> Methods, Constructors;
+  for (const FunctionDecl *M : R->getMethods())
+    Methods.push_back(cloneFunction(M, nullptr, Ctx));
+  for (const FunctionDecl *C : R->getConstructors())
+    Constructors.push_back(cloneFunction(C, nullptr, Ctx));
+  FunctionDecl *Destructor =
+      R->getDestructor() ? cloneFunction(R->getDestructor(), nullptr, Ctx)
+                         : nullptr;
+  auto *New = Ctx.create<RecordDecl>(
+      R->getName(), R->getNameLoc(), R->isClass(),
+      Ctx.copyArray<FieldDecl *>(Fields),
+      Ctx.copyArray<FunctionDecl *>(Methods),
+      Ctx.copyArray<FunctionDecl *>(Constructors), Destructor, R->getRange());
+  copyParsedParts(New, R);
+  for (FunctionDecl *M : Methods)
+    M->setParent(New);
+  for (FunctionDecl *C : Constructors)
+    C->setParent(New);
+  if (Destructor)
+    Destructor->setParent(New);
+  return New;
 }

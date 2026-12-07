@@ -13,6 +13,7 @@
 
 namespace kern {
 
+class ASTContext;
 class BodyInfo;
 class CompoundStmt;
 class Expr;
@@ -86,7 +87,9 @@ public:
   void setNumLocals(unsigned N) { NumLocals = N; }
   /// What semantic analysis found out about the expressions: those of the
   /// body of a function, or of the default member initializers of a class.
-  /// Null until that code has been checked.
+  /// Null until that code has been checked. For a function it stays null
+  /// unless the records are being kept (Sema::KeepBodyInfo): normally the
+  /// record is handed to the lowering and then reused for the next body.
   BodyInfo *getBodyInfo() const { return Info; }
   void setBodyInfo(BodyInfo *I) { Info = I; }
 
@@ -245,6 +248,9 @@ public:
   /// expanded where the operation is used; there is no function to call.
   bool isDefaulted() const { return IsDefaulted; }
   void setDefaulted() { IsDefaulted = true; }
+  /// Whether the function comes from a template, as an instantiated
+  /// function or as a member of an instantiated class.
+  bool isInstantiated() const;
   /// Whether this is the function the program starts in: "main" in the
   /// root module.
   bool isMain() const;
@@ -473,18 +479,17 @@ class TemplateDecl : public Decl {
 public:
   TemplateDecl(llvm::StringRef Name, llvm::SMLoc NameLoc,
                llvm::ArrayRef<llvm::StringRef> Params, Decl *Pattern,
-               void *Parser, size_t TokenBegin, llvm::SMRange Range)
+               llvm::SMRange Range)
       : Decl(K_Template, Name, NameLoc, Range), Params(Params),
-        Pattern(Pattern), Parser(Parser), TokenBegin(TokenBegin) {}
+        Pattern(Pattern) {}
 
   /// The names of the template parameters. All of them are types.
   llvm::ArrayRef<llvm::StringRef> getParams() const { return Params; }
+  /// The class or function as it is written, with the parameters still
+  /// standing for nothing. Semantic analysis never checks it; it checks
+  /// the instantiations made from it (cloneSignature).
   Decl *getPattern() const { return Pattern; }
   bool isClassTemplate() const;
-  /// Where to parse an instantiation from: the parser of the file, which
-  /// knows the names of its types, and the first token of the declaration.
-  void *getParser() const { return Parser; }
-  size_t getTokenBegin() const { return TokenBegin; }
   /// The file the template is written in, set by semantic analysis. Names
   /// in the template mean what they mean there.
   TranslationUnit *getFile() const { return File; }
@@ -495,10 +500,21 @@ public:
 private:
   llvm::ArrayRef<llvm::StringRef> Params;
   Decl *Pattern;
-  void *Parser;
-  size_t TokenBegin;
   TranslationUnit *File = nullptr;
 };
+
+/// Makes the declaration that an instantiation of a template is, from the
+/// template's pattern.
+///
+/// What depends on the template arguments is the types in the signature:
+/// those of parameters, return values and data members. So the
+/// declarations that carry them are made anew - the class or function, its
+/// parameters, the members of a class - with no types yet. Everything
+/// below them is shared with the pattern and with every other
+/// instantiation: the type expressions as written, the function bodies and
+/// the default member initializers. What those mean for one instantiation
+/// is recorded in its BodyInfo.
+Decl *cloneSignature(const Decl *Pattern, ASTContext &Ctx);
 
 /// A module: all source files in one directory (spec §2.1). It is the unit
 /// of compilation, and its name is also the namespace its declarations

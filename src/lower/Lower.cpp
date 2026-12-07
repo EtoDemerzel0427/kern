@@ -52,20 +52,16 @@ BinaryOp getUnderlyingOp(BinaryOp Op) {
   }
 }
 
-/// Whether F comes from a template, as an instantiated function or as a
-/// member of an instantiated class.
-bool isInstantiated(const FunctionDecl *F) {
-  return F->getTemplate() || (F->getParent() && F->getParent()->getTemplate());
-}
+} // namespace
 
-class Lower {
+class kern::Lowerer::Impl {
 public:
-  Lower(ASTContext &Ctx, kir::Module &Out)
-      : Ctx(Ctx), Out(Out), Bool(Ctx.getBoolType()),
-        Int32(Ctx.getInt32Type()),
+  explicit Impl(ASTContext &Ctx)
+      : Ctx(Ctx), Bool(Ctx.getBoolType()), Int32(Ctx.getInt32Type()),
         Int64(Ctx.getBuiltinType(BuiltinTypeKind::Int64)) {}
 
-  void run(const ModuleDecl &Mod);
+  std::unique_ptr<kir::Function> lower(const FunctionDecl *F,
+                                       const BodyInfo &FunctionInfo);
 
 private:
   //===--- Types ----------------------------------------------------------===//
@@ -78,7 +74,6 @@ private:
 
   //===--- Functions and statements ---------------------------------------===//
 
-  void emitFunction(const FunctionDecl *F);
   /// Emits S in a scope of its own: the variables it declares are
   /// destroyed when it is left. A declaration is the exception; its
   /// variable belongs to the scope around it.
@@ -139,13 +134,13 @@ private:
   /// condition. Temporaries created while it is evaluated are destroyed
   /// when it ends, as in C++.
   struct FullExpr {
-    explicit FullExpr(Lower &L) : L(L), Mark(L.Temporaries.size()) {}
+    explicit FullExpr(Lowerer::Impl &L) : L(L), Mark(L.Temporaries.size()) {}
     ~FullExpr() {
       for (size_t I = L.Temporaries.size(); I-- > Mark;)
         L.emitCleanup(L.Temporaries[I]);
       L.Temporaries.truncate(Mark);
     }
-    Lower &L;
+    Lowerer::Impl &L;
     size_t Mark;
   };
   /// Evaluates a condition as a full expression.
@@ -267,16 +262,10 @@ private:
   }
 
   ASTContext &Ctx;
-  kir::Module &Out;
   /// The record of the code the expression being lowered belongs to.
   const BodyInfo *Info = nullptr;
   kir::Builder B;
   QualType Bool, Int32, Int64;
-
-  /// Functions made from templates that the module refers to: those still
-  /// to be lowered, and all that were ever asked for.
-  llvm::SmallVector<const FunctionDecl *, 16> Pending;
-  llvm::DenseSet<const FunctionDecl *> Requested;
 
   /// The address of every local variable and parameter of the current
   /// function.
@@ -310,51 +299,16 @@ private:
 // Functions
 //===----------------------------------------------------------------------===//
 
-void Lower::run(const ModuleDecl &Mod) {
-  // A member function is either defined inside its class or by a separate
-  // top-level "T C::f() {...}"; both kinds are collected here.
-  // Only what this module defines is lowered. A function of another module
-  // is merely referred to by the calls to it.
-  for (const TranslationUnit *TU : Mod.getFiles())
-    for (const Decl *D : TU->getDecls()) {
-      if (const auto *F = dyn_cast<FunctionDecl>(D)) {
-        emitFunction(F);
-      } else if (const auto *R = dyn_cast<RecordDecl>(D)) {
-        for (const FunctionDecl *C : R->getConstructors())
-          emitFunction(C);
-        if (R->getDestructor())
-          emitFunction(R->getDestructor());
-        for (const FunctionDecl *M : R->getMethods())
-          emitFunction(M);
-      }
-    }
-  // An instantiation belongs to no module in particular: every module that
-  // uses one has it (spec §8.1). Lowering one can call for more, so the
-  // list grows while it is walked.
-  for (size_t I = 0; I != Pending.size(); ++I) {
-    const FunctionDecl *F = Pending[I];
-    // Semantic analysis checks the body of every instantiation the
-    // program uses. Lowering a tree that was never checked would go wrong
-    // in ways that are hard to trace back to here.
-    if (!F->isLateChecked())
-      llvm::report_fatal_error(
-          llvm::Twine("kernc: internal error: an instantiation of '") +
-          F->getName() +
-          "' is used but semantic analysis did not mark it as used");
-    emitFunction(F);
-  }
-}
-
-void Lower::emitFunction(const FunctionDecl *F) {
-  if (!F->getBody())
-    return;
-  Out.Functions.push_back(std::make_unique<kir::Function>(F));
-  B = kir::Builder(*Out.Functions.back());
+std::unique_ptr<kir::Function>
+Lowerer::Impl::lower(const FunctionDecl *F, const BodyInfo &FunctionInfo) {
+  auto Out = std::make_unique<kir::Function>(F);
+  B.reset(*Out);
   CurDecl = F;
-  Info = F->getBodyInfo();
+  Info = &FunctionInfo;
   Locals.clear();
   Cleanups.clear();
   Temporaries.clear();
+  Loops.clear();
   ConditionalDepth = 0;
 
   B.setInsertPoint(B.createBlock("entry"));
@@ -420,13 +374,14 @@ void Lower::emitFunction(const FunctionDecl *F) {
     else
       B.unreachable();
   }
+  return Out;
 }
 
 //===----------------------------------------------------------------------===//
 // Copying and assigning objects
 //===----------------------------------------------------------------------===//
 
-void Lower::emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMove) {
+void Lowerer::Impl::emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMove) {
   const RecordDecl *R = T->getRecordDecl();
   if (R->hasTrivialCopy()) {
     B.copy(Dest, Src, T);
@@ -453,7 +408,7 @@ void Lower::emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMove) {
   }
 }
 
-void Lower::emitAssign(Value Dest, Value Src, QualType T, bool IsMove) {
+void Lowerer::Impl::emitAssign(Value Dest, Value Src, QualType T, bool IsMove) {
   const RecordDecl *R = T->getRecordDecl();
   if (R->hasTrivialCopy()) {
     B.copy(Dest, Src, T);
@@ -493,7 +448,7 @@ void Lower::emitAssign(Value Dest, Value Src, QualType T, bool IsMove) {
 // Statements
 //===----------------------------------------------------------------------===//
 
-void Lower::emitLocalVar(const VarDecl *V) {
+void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
   const VarInfo &Var = Info->var(V);
   QualType T = Var.Ty;
   if (T->isReference()) {
@@ -542,7 +497,7 @@ void Lower::emitLocalVar(const VarDecl *V) {
     Cleanups.push_back({Slot, T, {}});
 }
 
-void Lower::emitMemberInits(const FunctionDecl *Ctor) {
+void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
   const RecordDecl *R = Ctor->getParent();
   for (const FieldDecl *F : R->getFields()) {
     Value Addr = B.field(ThisValue, R->getType(), F->getIndex());
@@ -562,7 +517,7 @@ void Lower::emitMemberInits(const FunctionDecl *Ctor) {
   }
 }
 
-void Lower::emitStmt(const Stmt *S) {
+void Lowerer::Impl::emitStmt(const Stmt *S) {
   if (isa<DeclStmt>(S)) {
     emitStmtImpl(S);
     return;
@@ -572,7 +527,7 @@ void Lower::emitStmt(const Stmt *S) {
   popCleanupsTo(Mark);
 }
 
-void Lower::emitStmtImpl(const Stmt *S) {
+void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
   switch (S->getKind()) {
   case Stmt::K_Compound:
     for (const Stmt *Child : cast<CompoundStmt>(S)->getBody())
@@ -746,7 +701,7 @@ void Lower::emitStmtImpl(const Stmt *S) {
 // Destruction
 //===----------------------------------------------------------------------===//
 
-void Lower::emitDestroy(Value Addr, QualType T) {
+void Lowerer::Impl::emitDestroy(Value Addr, QualType T) {
   const RecordDecl *R = T->getRecordDecl();
   if (const FunctionDecl *D = R->getDestructor()) {
     // The destructor function destroys the members itself after its body.
@@ -760,7 +715,7 @@ void Lower::emitDestroy(Value Addr, QualType T) {
       emitDestroy(B.field(Addr, T, I), Fields[I]->getType());
 }
 
-void Lower::emitCleanup(const Cleanup &C) {
+void Lowerer::Impl::emitCleanup(const Cleanup &C) {
   if (!C.Flag) {
     emitDestroy(C.Addr, C.Ty);
     return;
@@ -776,7 +731,7 @@ void Lower::emitCleanup(const Cleanup &C) {
   B.setInsertPoint(Done);
 }
 
-void Lower::pushTemporary(Value Addr, QualType T) {
+void Lowerer::Impl::pushTemporary(Value Addr, QualType T) {
   if (!needsDestruction(T))
     return;
   Value Flag;
@@ -792,14 +747,14 @@ void Lower::pushTemporary(Value Addr, QualType T) {
 // Initialization
 //===----------------------------------------------------------------------===//
 
-void Lower::emitInit(const Expr *E, Value Dest, QualType T) {
+void Lowerer::Impl::emitInit(const Expr *E, Value Dest, QualType T) {
   if (isAggregate(T))
     emitAggregate(E, Dest); // built in place, no temporary and no copy
   else
     B.store(emitRValue(E), Dest, T);
 }
 
-void Lower::emitDefaultInit(Value Dest, QualType T) {
+void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T) {
   if (!isAggregate(T)) {
     B.zero(Dest, T);
     return;
@@ -818,7 +773,7 @@ void Lower::emitDefaultInit(Value Dest, QualType T) {
   }
 }
 
-void Lower::emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *F,
+void Lowerer::Impl::emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *F,
                                   Value Addr) {
   // The initializer was checked with its class, not with the function
   // that is being lowered: what is known about it is recorded there.
@@ -830,7 +785,7 @@ void Lower::emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *F,
 
 // T{a, b}: each value initializes the member in the same position; the
 // members after the last value get their default.
-void Lower::emitInitList(const InitListExpr *E, Value Dest) {
+void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
   const RecordDecl *R = typeOf(E)->getRecordDecl();
   llvm::ArrayRef<Expr *> Args = E->getArgs();
   if (isCopy(E)) { // "T{other}" for a class without constructors
@@ -872,7 +827,7 @@ void Lower::emitInitList(const InitListExpr *E, Value Dest) {
 // Expressions
 //===----------------------------------------------------------------------===//
 
-Value Lower::emitLValue(const Expr *E) {
+Value Lowerer::Impl::emitLValue(const Expr *E) {
   // An operator function returning "T&": "v[i]", "a = b", "++it".
   if (operatorOf(E))
     return emitOverloadedOperator(E);
@@ -946,7 +901,7 @@ Value Lower::emitLValue(const Expr *E) {
   }
 }
 
-Value Lower::emitObjectAddress(const Expr *E) {
+Value Lowerer::Impl::emitObjectAddress(const Expr *E) {
   if (isGLValue(E))
     return emitLValue(E);
   Value Temp = B.slot(typeOf(E), "tmp");
@@ -955,7 +910,7 @@ Value Lower::emitObjectAddress(const Expr *E) {
   return Temp;
 }
 
-Value Lower::emitReferenceBinding(const Expr *E) {
+Value Lowerer::Impl::emitReferenceBinding(const Expr *E) {
   if (isGLValue(E) || isAggregate(typeOf(E)))
     return emitObjectAddress(E);
   // "const int32_t& r = 5": the value needs an object to live in.
@@ -964,7 +919,7 @@ Value Lower::emitReferenceBinding(const Expr *E) {
   return Temp;
 }
 
-Value Lower::emitMemberAddress(const MemberExpr *E) {
+Value Lowerer::Impl::emitMemberAddress(const MemberExpr *E) {
   // p->m starts from the pointer's value; o.m from o's address, which for a
   // temporary such as f().m means giving the temporary a stack slot first.
   const Expr *Base = E->getBase();
@@ -975,7 +930,7 @@ Value Lower::emitMemberAddress(const MemberExpr *E) {
                  cast<FieldDecl>(memberOf(E))->getIndex());
 }
 
-void Lower::emitAggregate(const Expr *E, Value Dest) {
+void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
   // An expression that names an existing object: the new object is a
   // copy of it, or, for std::move(x) and the like, takes over its value.
   if (isGLValue(E)) {
@@ -1031,7 +986,7 @@ void Lower::emitAggregate(const Expr *E, Value Dest) {
 }
 
 // The memory functions (spec §11).
-Value Lower::emitBuiltinCall(const BuiltinCallExpr *E) {
+Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
   BuiltinCallInfo Builtin = Info->builtinOf(E);
   QualType T = Builtin.ObjectTy;
 
@@ -1059,7 +1014,7 @@ Value Lower::emitBuiltinCall(const BuiltinCallExpr *E) {
   llvm_unreachable("unknown builtin");
 }
 
-Value Lower::emitZeroValue(QualType T) {
+Value Lowerer::Impl::emitZeroValue(QualType T) {
   if (T->isPointer() || T->isNullPtr())
     return B.constNull();
   if (T->isFloating())
@@ -1067,14 +1022,14 @@ Value Lower::emitZeroValue(QualType T) {
   return B.constInt(T, 0);
 }
 
-Value Lower::emitRValue(const Expr *E) {
+Value Lowerer::Impl::emitRValue(const Expr *E) {
   // A conversion nobody wrote: the value of E itself, then converted.
   const ExprInfo &I = Info->get(E);
   Value V = emitOwnRValue(E);
   return I.Converted ? emitConversion(V, I.Ty, I.Converted) : V;
 }
 
-Value Lower::emitOwnRValue(const Expr *E) {
+Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
   const ExprInfo &Own = Info->get(E);
   QualType T = Own.Ty;
   bool OwnGLValue = Own.LValue || Own.XValue;
@@ -1160,7 +1115,7 @@ Value Lower::emitOwnRValue(const Expr *E) {
   llvm_unreachable("unknown expression kind");
 }
 
-Value Lower::emitUnary(const UnaryExpr *E) {
+Value Lowerer::Impl::emitUnary(const UnaryExpr *E) {
   QualType T = Info->get(E).Ty;
   switch (E->getOp()) {
   case UnaryOp::Plus:
@@ -1183,7 +1138,7 @@ Value Lower::emitUnary(const UnaryExpr *E) {
   llvm_unreachable("unknown unary operator");
 }
 
-Value Lower::emitIncDec(const UnaryExpr *E, bool WantAddress) {
+Value Lowerer::Impl::emitIncDec(const UnaryExpr *E, bool WantAddress) {
   QualType T = typeOf(E->getOperand());
   bool IsInc = E->getOp() == UnaryOp::PreInc || E->getOp() == UnaryOp::PostInc;
 
@@ -1204,7 +1159,7 @@ Value Lower::emitIncDec(const UnaryExpr *E, bool WantAddress) {
   return isPostfix(E->getOp()) ? Old : New;
 }
 
-Value Lower::emitBinary(const BinaryExpr *E) {
+Value Lowerer::Impl::emitBinary(const BinaryExpr *E) {
   BinaryOp Op = E->getOp();
   if (isAssignment(Op))
     return emitAssignment(E, /*WantAddress=*/false);
@@ -1217,7 +1172,7 @@ Value Lower::emitBinary(const BinaryExpr *E) {
   return emitBinaryOp(Op, L, R, typeOf(E->getLHS()), typeOf(E->getRHS()));
 }
 
-Value Lower::emitAssignment(const BinaryExpr *E, bool WantAddress) {
+Value Lowerer::Impl::emitAssignment(const BinaryExpr *E, bool WantAddress) {
   QualType T = typeOf(E->getLHS());
 
   // Kern evaluates strictly left to right, so the destination is computed
@@ -1244,7 +1199,7 @@ Value Lower::emitAssignment(const BinaryExpr *E, bool WantAddress) {
 
 // a && b: b is evaluated only if a is true. The result is a phi: false when
 // arriving straight from a, the value of b when arriving from b's block.
-Value Lower::emitLogical(const BinaryExpr *E) {
+Value Lowerer::Impl::emitLogical(const BinaryExpr *E) {
   bool IsAnd = E->getOp() == BinaryOp::LogicalAnd;
   Block RHSBlock = B.createBlock(IsAnd ? "and.rhs" : "or.rhs");
   Block End = B.createBlock(IsAnd ? "and.end" : "or.end");
@@ -1270,7 +1225,7 @@ Value Lower::emitLogical(const BinaryExpr *E) {
   return B.phi(Bool, {{Short, LHSEnd}, {R, RHSEnd}});
 }
 
-Value Lower::emitConditional(const ConditionalExpr *E) {
+Value Lowerer::Impl::emitConditional(const ConditionalExpr *E) {
   Block Then = B.createBlock("cond.then");
   Block Else = B.createBlock("cond.else");
   Block End = B.createBlock("cond.end");
@@ -1301,9 +1256,7 @@ Value Lower::emitConditional(const ConditionalExpr *E) {
 // Calls
 //===----------------------------------------------------------------------===//
 
-Value Lower::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args) {
-  if (isInstantiated(F) && F->getBody() && Requested.insert(F).second)
-    Pending.push_back(F);
+Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args) {
   // What the call instruction itself gives back: nothing for a class,
   // which is built at the address passed first, and an address for a
   // reference.
@@ -1315,7 +1268,7 @@ Value Lower::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args) {
   return B.call(F, Args, Result);
 }
 
-Value Lower::emitCall(const CallExpr *E, Value Dest) {
+Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
   const Expr *CalleeExpr = E->getCallee();
   while (const auto *P = dyn_cast<ParenExpr>(CalleeExpr))
     CalleeExpr = P->getInner();
@@ -1347,7 +1300,7 @@ Value Lower::emitCall(const CallExpr *E, Value Dest) {
   return Call;
 }
 
-void Lower::emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
+void Lowerer::Impl::emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
                          llvm::SmallVectorImpl<Value> &Out) {
   llvm::ArrayRef<ParamDecl *> Params = F->getParams();
   for (size_t I = 0; I != Args.size(); ++I) { // left to right
@@ -1368,7 +1321,7 @@ void Lower::emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
   }
 }
 
-Value Lower::emitOverloadedOperator(const Expr *E, Value Dest) {
+Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
   const FunctionDecl *Decl = operatorOf(E);
   llvm::SmallVector<Expr *, 2> Operands;
   bool IsPostfix = false, Negate = false;
@@ -1419,7 +1372,7 @@ Value Lower::emitOverloadedOperator(const Expr *E, Value Dest) {
   return Negate ? B.unary(Op::Not, Call, Bool) : Call;
 }
 
-void Lower::emitConstructorCall(const FunctionDecl *Ctor, Value Dest,
+void Lowerer::Impl::emitConstructorCall(const FunctionDecl *Ctor, Value Dest,
                                 llvm::ArrayRef<Expr *> Args) {
   // A constructor is a member function called on storage that does not
   // hold an object yet.
@@ -1433,7 +1386,7 @@ void Lower::emitConstructorCall(const FunctionDecl *Ctor, Value Dest,
 // Operators
 //===----------------------------------------------------------------------===//
 
-Value Lower::emitPointerOffset(Value Ptr, QualType PtrTy, Value Index,
+Value Lowerer::Impl::emitPointerOffset(Value Ptr, QualType PtrTy, Value Index,
                                QualType IndexTy, bool Negate) {
   // Bring the index to 64 bits, respecting its sign.
   if (IndexTy && IndexTy.getType() != Int64.getType())
@@ -1443,7 +1396,7 @@ Value Lower::emitPointerOffset(Value Ptr, QualType PtrTy, Value Index,
   return B.offset(Ptr, Index, PtrTy->getPointee());
 }
 
-Value Lower::emitBinaryOp(BinaryOp Operator, Value L, Value R, QualType LT,
+Value Lowerer::Impl::emitBinaryOp(BinaryOp Operator, Value L, Value R, QualType LT,
                           QualType RT) {
   switch (Operator) {
   case BinaryOp::Add:
@@ -1499,7 +1452,7 @@ Value Lower::emitBinaryOp(BinaryOp Operator, Value L, Value R, QualType LT,
 
 // Sema decided that the conversion is allowed. Which machine operation it
 // takes is for the back end to say.
-Value Lower::emitConversion(Value V, QualType From, QualType To) {
+Value Lowerer::Impl::emitConversion(Value V, QualType From, QualType To) {
   if (From.getType() == To.getType())
     return V;
   // Pointers to different types are the same kind of value.
@@ -1508,10 +1461,10 @@ Value Lower::emitConversion(Value V, QualType From, QualType To) {
   return B.convert(V, From, To);
 }
 
-} // namespace
+kern::Lowerer::Lowerer(ASTContext &Ctx) : P(std::make_unique<Impl>(Ctx)) {}
+kern::Lowerer::~Lowerer() = default;
 
-kir::Module kern::lowerModule(const ModuleDecl &Mod, ASTContext &Ctx) {
-  kir::Module Out;
-  Lower(Ctx, Out).run(Mod);
-  return Out;
+std::unique_ptr<kir::Function> kern::Lowerer::lower(const FunctionDecl *F,
+                                                    const BodyInfo &Info) {
+  return P->lower(F, Info);
 }

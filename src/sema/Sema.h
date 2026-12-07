@@ -2,6 +2,7 @@
 #define KERN_SEMA_SEMA_H
 
 #include "ast/BodyInfo.h"
+#include <functional>
 #include "ast/Decl.h"
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
@@ -44,6 +45,15 @@ public:
   /// only needed for what other modules can see of it.
   void checkModule(ModuleDecl &M, bool InterfaceOnly = false);
 
+  /// Called with each function whose body has been checked, right after,
+  /// as long as the program has had no errors. Info is what was found out
+  /// about the body. It is only good during the call unless KeepBodyInfo
+  /// is set: the next body is recorded in the same memory.
+  std::function<void(const FunctionDecl *F, const BodyInfo &Info)>
+      OnBodyChecked;
+  /// Leaves the record of every function body with its function
+  /// (Decl::getBodyInfo), for --dump-typed-ast.
+  bool KeepBodyInfo = false;
 
 private:
   //===--- Scopes ---------------------------------------------------------===//
@@ -428,6 +438,9 @@ private:
   /// The record of the code being checked: a function body, or the
   /// default member initializers of a class.
   BodyInfo *Body = nullptr;
+  /// The record all function bodies are checked into, one after another,
+  /// unless they are kept.
+  BodyInfo ScratchBody;
   /// The function whose body is being checked.
   FunctionDecl *CurFunction = nullptr;
   /// Whether only declarations are being checked (see checkModule).

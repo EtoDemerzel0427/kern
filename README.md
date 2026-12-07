@@ -83,7 +83,7 @@ build/bin/kernc myprog --cache-dir /tmp/kc -o myprog
 | `src/parse/` | 语法分析器：手写的递归下降，把 token 数组变成语法树 |
 | `src/sema/` | 语义分析：名字查找、类型检查、隐式转换。函数体的语法树只读，查出来的结果记在树旁边的 `BodyInfo` 里（`src/ast/BodyInfo.h`） |
 | `src/kir/` | KIR：Kern 自己的中间表示，每个函数一个控制流图，语言自动做的事（析构、拷贝、转换）都是显式的指令。`kernc --dump-kir` 打印它 |
-| `src/lower/` | 把检查过的语法树翻译成 KIR |
+| `src/lower/` | 把检查过的函数体翻译成 KIR，一次一个函数，语义分析每检查完一个就调用它 |
 | `src/codegen/` | 把 KIR 直译成 LLVM IR；优化和生成目标文件交给 LLVM |
 | `src/driver/` | `kernc` 命令行入口；`Compilation` 按 import 加载模块树，判断哪些模块要重新编译 |
 | `test/` | lit 测试，每个测试是一个 `.kn` 文件，用 `// RUN:` 和 `// CHECK:` 写在注释里 |

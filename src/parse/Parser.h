@@ -58,11 +58,6 @@ public:
     ModuleTemplateNames[Namespace] = Names;
   }
 
-  /// Parses the declaration of a template again, from its first token,
-  /// and returns the new tree: the class or function for one more set of
-  /// template arguments. The syntax was checked when the template was
-  /// first parsed, so this does not fail.
-  Decl *reparseTemplate(const TemplateDecl *T);
   /// Tells the parser which classes "Namespace::Name" can refer to. Names
   /// has to stay alive while the parser runs.
   void addModuleTypeNames(llvm::StringRef Namespace,

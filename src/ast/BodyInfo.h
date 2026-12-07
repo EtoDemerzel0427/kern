@@ -98,6 +98,20 @@ public:
   BodyInfo(uint32_t First, uint32_t Count, unsigned NumLocals = 0)
       : First(First), Dense(Count), Vars(NumLocals) {}
 
+  BodyInfo() : First(0) {}
+  /// Empties the record and makes it ready for another piece of code. The
+  /// memory is kept: semantic analysis uses one record for all function
+  /// bodies, one after the other.
+  void reset(uint32_t FirstExpr, uint32_t Count, unsigned NumLocals) {
+    First = FirstExpr;
+    Dense.assign(Count, ExprInfo());
+    Vars.assign(NumLocals, VarInfo());
+    Extra.clear();
+    Strings.clear();
+    Builtins.clear();
+    MemberInits.clear();
+  }
+
   ExprInfo &get(const Expr *E) {
     uint32_t Index = E->getId() - First;
     return Index < Dense.size() ? Dense[Index] : Extra[E->getId()];

@@ -546,11 +546,15 @@ Decl *Parser::parseTemplateDecl() {
   if (!expect(tok::greater, "to close the template parameters"))
     return nullptr;
 
-  // Inside the declaration the parameters are type names.
-  size_t TokenBegin = Index;
+  // Inside the declaration the parameters are type names. The bodies are
+  // parsed even in a module that is only read for its declarations: an
+  // instantiation in another module is checked, and compiled, from them.
+  bool SavedSkipBodies = SkipBodies;
+  SkipBodies = false;
   TemplateParams = Params;
   Decl *Pattern = parseDeclAfterExport();
   TemplateParams.clear();
+  SkipBodies = SavedSkipBodies;
   if (!Pattern)
     return nullptr;
   // The declaration has been parsed to its end, so after these errors the
@@ -569,24 +573,7 @@ Decl *Parser::parseTemplateDecl() {
   }
   return Ctx.create<TemplateDecl>(Pattern->getName(), Pattern->getNameLoc(),
                                   Ctx.copyArray<llvm::StringRef>(Params),
-                                  Pattern, this, TokenBegin, rangeFrom(Start));
-}
-
-Decl *Parser::reparseTemplate(const TemplateDecl *T) {
-  // The parser is between declarations, or done with the file, when
-  // semantic analysis asks for this; only the cursor has to be put back.
-  size_t SavedIndex = Index;
-  llvm::SMLoc SavedPrevEnd = PrevEnd;
-  bool SavedSkipBodies = SkipBodies;
-  Index = T->getTokenBegin();
-  SkipBodies = false;
-  TemplateParams.assign(T->getParams().begin(), T->getParams().end());
-  Decl *D = parseDeclAfterExport();
-  TemplateParams.clear();
-  Index = SavedIndex;
-  PrevEnd = SavedPrevEnd;
-  SkipBodies = SavedSkipBodies;
-  return D;
+                                  Pattern, rangeFrom(Start));
 }
 
 Decl *Parser::parseDeclAfterExport() {

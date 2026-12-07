@@ -163,9 +163,7 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
   // A function made from a template belongs to no module in particular:
   // every module that uses one has a copy, and the linker keeps one
   // (spec §8.1).
-  bool FromTemplate =
-      F->getTemplate() || (F->getParent() && F->getParent()->getTemplate());
-  if (FromTemplate && F->getBody())
+  if (F->isInstantiated() && F->getBody())
     Fn->setLinkage(llvm::Function::LinkOnceODRLinkage);
   if (Indirect) {
     Fn->addParamAttr(0, llvm::Attribute::getWithStructRetType(

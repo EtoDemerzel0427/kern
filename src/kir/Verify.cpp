@@ -558,7 +558,7 @@ bool kir::verify(const Function &F, llvm::raw_ostream &OS) {
 }
 
 void kir::verifyOrDie(const Module &M) {
-  for (const std::unique_ptr<Function> &F : M.Functions) {
+  for (const Function *F : M.Functions) {
     std::string Errors;
     llvm::raw_string_ostream OS(Errors);
     if (verify(*F, OS))
