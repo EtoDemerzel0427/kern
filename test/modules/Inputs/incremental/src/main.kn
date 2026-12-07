@@ -1,0 +1,13 @@
+import mid;
+import leaf;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    mid::Box b;
+    b.v.x = 3;
+    b.v.y = 4;
+    b.tag = leaf::one();
+    printf(c"weight %d\n", mid::weight(b));
+    return 0;
+}

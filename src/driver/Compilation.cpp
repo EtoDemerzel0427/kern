@@ -1,15 +1,19 @@
 #include "Compilation.h"
 
 #include "ast/ASTContext.h"
+#include "ast/Interface.h"
 #include "basic/Diagnostic.h"
 #include "lex/Lexer.h"
 #include "parse/Parser.h"
 #include "sema/Sema.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/BLAKE3.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/WithColor.h"
+#include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 
 using namespace kern;
@@ -27,7 +31,147 @@ std::string dotted(llvm::StringRef Namespace) {
   return Name;
 }
 
+/// A short name for a piece of text: equal text, equal name.
+class Hasher {
+public:
+  void add(llvm::StringRef Text) {
+    // The length keeps "ab" + "c" apart from "a" + "bc".
+    uint64_t Size = Text.size();
+    H.update(llvm::ArrayRef<uint8_t>(reinterpret_cast<const uint8_t *>(&Size),
+                                     sizeof(Size)));
+    H.update(Text);
+  }
+  std::string result() {
+    return llvm::toHex(H.final<16>(), /*LowerCase=*/true);
+  }
+
+private:
+  llvm::BLAKE3 H;
+};
+
+/// Writes a file so that a reader sees the old content or the new, never
+/// half of it: two builds may share a cache.
+bool writeFileAtomically(llvm::StringRef Path, llvm::StringRef Content) {
+  llvm::SmallString<128> Temp;
+  int FD;
+  if (llvm::sys::fs::createUniqueFile(Path + ".%%%%%%", FD, Temp))
+    return false;
+  {
+    llvm::raw_fd_ostream OS(FD, /*shouldClose=*/true);
+    OS << Content;
+  }
+  if (llvm::sys::fs::rename(Temp, Path)) {
+    llvm::sys::fs::remove(Temp);
+    return false;
+  }
+  return true;
+}
+
 } // namespace
+
+std::string Compilation::moduleDir(llvm::StringRef Namespace) const {
+  llvm::SmallString<128> Dir(RootDir);
+  for (llvm::StringRef Rest = Namespace; !Rest.empty();) {
+    auto [Part, Tail] = Rest.split("::");
+    llvm::sys::path::append(Dir, Part);
+    Rest = Tail;
+  }
+  return std::string(Dir);
+}
+
+std::string Compilation::cachePath(llvm::StringRef Namespace,
+                                   llvm::StringRef Extension) const {
+  llvm::SmallString<128> Path(CacheDir);
+  llvm::sys::path::append(Path, CacheConfig,
+                          (Namespace.empty() ? "_root" : dotted(Namespace)) +
+                              Extension);
+  return std::string(Path);
+}
+
+std::error_code Compilation::createCacheDir() const {
+  llvm::SmallString<128> Dir(CacheDir);
+  llvm::sys::path::append(Dir, CacheConfig);
+  return llvm::sys::fs::create_directories(Dir);
+}
+
+std::vector<Compilation::Unit> Compilation::getUnits() const {
+  std::vector<Unit> Units;
+  for (const std::string &Namespace : Order) {
+    const ModuleState &State = Modules.find(Namespace)->second;
+    Units.push_back({State.Decl.get(),
+                     State.Cached ? cachePath(Namespace, ".o") : std::string(),
+                     State.UpToDate});
+  }
+  return Units;
+}
+
+// The stamp of a module, one fact per line:
+//
+//   kern-stamp 1
+//   compiler <id>
+//   source <hash>
+//   interface <hash>
+//   import <namespace> <interface hash>     for each module it imports
+bool Compilation::markBuilt(const ModuleDecl *M) {
+  const ModuleState &State = Modules.find(M->getNamespace())->second;
+  // The cache is not source: keep it out of version control without the
+  // user having to know it exists.
+  llvm::SmallString<128> Ignore(CacheDir);
+  llvm::sys::path::append(Ignore, ".gitignore");
+  if (!llvm::sys::fs::exists(Ignore))
+    writeFileAtomically(Ignore, "*\n");
+  std::string Stamp = "kern-stamp 1\ncompiler " + CompilerID + "\nsource " +
+                      State.SourceHash + "\ninterface " +
+                      State.InterfaceHash + "\n";
+  for (const auto &[Namespace, Hash] : State.Imports)
+    Stamp += "import " + Namespace + " " + Hash + "\n";
+  // The interface is kept next to the stamp for people to read. The
+  // compiler only ever compares its hash.
+  return writeFileAtomically(cachePath(M->getNamespace(), ".kni"),
+                             State.InterfaceText) &&
+         writeFileAtomically(cachePath(M->getNamespace(), ".stamp"), Stamp);
+}
+
+bool Compilation::isUpToDate(llvm::StringRef Namespace) {
+  ModuleState &State = Modules[Namespace];
+  auto Stamp = llvm::MemoryBuffer::getFile(cachePath(Namespace, ".stamp"));
+  if (!Stamp || !llvm::sys::fs::exists(cachePath(Namespace, ".o")))
+    return false;
+
+  llvm::SmallVector<llvm::StringRef, 16> Lines;
+  (*Stamp)->getBuffer().split(Lines, '\n', -1, /*KeepEmpty=*/false);
+  if (Lines.size() < 4 || Lines[0] != "kern-stamp 1" ||
+      Lines[1] != "compiler " + CompilerID ||
+      Lines[2] != "source " + State.SourceHash ||
+      !Lines[3].consume_front("interface "))
+    return false;
+
+  // The source is what it was. What is left is whether the modules it
+  // imports still look the same from outside.
+  std::vector<std::pair<std::string, std::string>> Imports;
+  for (llvm::StringRef Line : llvm::ArrayRef(Lines).drop_front(4)) {
+    if (!Line.consume_front("import "))
+      return false;
+    auto [Imported, Hash] = Line.split(' ');
+    auto Found = Modules.find(Imported);
+    if (Found == Modules.end()) {
+      // Anything wrong with the import is reported where the import is
+      // written, so the module is parsed after all.
+      std::string Dir = moduleDir(Imported);
+      std::vector<std::string> Files = listSources(Dir);
+      if (!llvm::sys::fs::is_directory(Dir) || Files.empty())
+        return false;
+      loadModule(Imported, Files, /*ParseOnly=*/false);
+      Found = Modules.find(Imported);
+    }
+    if (Found->second.Loading || Found->second.InterfaceHash != Hash)
+      return false;
+    Imports.emplace_back(Imported.str(), Hash.str());
+  }
+  State.InterfaceHash = Lines[3].str();
+  State.Imports = std::move(Imports);
+  return true;
+}
 
 std::vector<std::string> Compilation::listSources(llvm::StringRef Dir) {
   std::vector<std::string> Files;
@@ -65,9 +209,16 @@ ModuleDecl *Compilation::loadProgram(llvm::StringRef Input,
     RootDir = llvm::sys::path::parent_path(Input).str();
     if (RootDir.empty())
       RootDir = ".";
+    RootIsFile = true;
     Files.push_back(Input.str());
   }
-  return loadModule("", Files, ParseOnlyRoot);
+
+  if (UseCache && CacheDir.empty()) {
+    llvm::SmallString<128> Dir(RootDir);
+    llvm::sys::path::append(Dir, ".kern");
+    CacheDir = std::string(Dir);
+  }
+  return loadModule("", Files, ParseOnlyRoot)->Decl.get();
 }
 
 const ModuleDecl *Compilation::resolveImport(const ImportDecl &Import,
@@ -85,9 +236,7 @@ const ModuleDecl *Compilation::resolveImport(const ImportDecl &Import,
   }
 
   auto Found = Modules.find(Namespace);
-  if (Found != Modules.end()) {
-    if (!Found->second.Loading)
-      return Found->second.Decl.get();
+  if (Found != Modules.end() && Found->second.Loading) {
     // Still being loaded: this import closes a cycle.
     std::string Cycle;
     bool InCycle = false;
@@ -103,42 +252,47 @@ const ModuleDecl *Compilation::resolveImport(const ImportDecl &Import,
     return nullptr;
   }
 
-  llvm::SmallString<128> Dir(RootDir);
-  for (llvm::StringRef Rest = Namespace; !Rest.empty();) {
-    auto [Part, Tail] = Rest.split("::");
-    llvm::sys::path::append(Dir, Part);
-    Rest = Tail;
+  ModuleState *State;
+  if (Found != Modules.end()) {
+    State = &Found->second;
+  } else {
+    std::string Dir = moduleDir(Namespace);
+    if (!llvm::sys::fs::is_directory(Dir)) {
+      Diags.error(Import.Range.Start,
+                  "module '" + dotted(Namespace) +
+                      "' not found: there is no directory '" + Dir + "'",
+                  Import.Range);
+      return nullptr;
+    }
+    std::vector<std::string> Files = listSources(Dir);
+    if (Files.empty()) {
+      Diags.error(Import.Range.Start,
+                  "module '" + dotted(Namespace) +
+                      "' has no source files: '" + Dir +
+                      "' contains no .kn file",
+                  Import.Range);
+      return nullptr;
+    }
+    State = loadModule(Namespace, Files, /*ParseOnly=*/false);
   }
-  if (!llvm::sys::fs::is_directory(Dir)) {
-    Diags.error(Import.Range.Start,
-                "module '" + dotted(Namespace) +
-                    "' not found: there is no directory '" + Dir + "'",
-                Import.Range);
-    return nullptr;
-  }
-  std::vector<std::string> Files = listSources(Dir);
-  if (Files.empty()) {
-    Diags.error(Import.Range.Start,
-                "module '" + dotted(Namespace) + "' has no source files: '" +
-                    Dir + "' contains no .kn file",
-                Import.Range);
-    return nullptr;
-  }
-  return loadModule(Namespace, Files, /*ParseOnly=*/false);
+
+  // An up-to-date module has not been parsed so far. Now that a module
+  // being compiled needs its declarations, it is, without the bodies.
+  if (!State->Parsed)
+    parseModule(Namespace, /*InterfaceOnly=*/true, /*ParseOnly=*/false);
+  return State->Decl.get();
 }
 
-ModuleDecl *Compilation::loadModule(llvm::StringRef Namespace,
-                                    llvm::ArrayRef<std::string> Files,
-                                    bool ParseOnly) {
+Compilation::ModuleState *
+Compilation::loadModule(llvm::StringRef Namespace,
+                        llvm::ArrayRef<std::string> Files, bool ParseOnly) {
   ModuleState &State = Modules[Namespace];
   State.Decl = std::make_unique<ModuleDecl>(Namespace.str());
-  ModuleDecl *M = State.Decl.get();
   Stack.push_back(Namespace.str());
 
-  // Step 1: read and tokenize every file. The class names of the whole
-  // module have to be known before any of its files is parsed, since a
-  // file may use a class that another file defines.
-  std::vector<std::vector<Token>> Tokens;
+  // Read every file. SourceMgr owns the text; every SMLoc is a pointer
+  // into it.
+  Hasher Source;
   for (const std::string &Path : Files) {
     auto Buffer = llvm::MemoryBuffer::getFile(Path);
     if (!Buffer) {
@@ -147,8 +301,35 @@ ModuleDecl *Compilation::loadModule(llvm::StringRef Namespace,
       Diags.countError();
       continue;
     }
-    // SourceMgr owns the text. Every SMLoc is a pointer into it.
-    unsigned ID = SM.AddNewSourceBuffer(std::move(*Buffer), llvm::SMLoc());
+    Source.add(llvm::sys::path::filename(Path));
+    Source.add((*Buffer)->getBuffer());
+    State.Buffers.push_back(
+        SM.AddNewSourceBuffer(std::move(*Buffer), llvm::SMLoc()));
+  }
+  State.SourceHash = Source.result();
+
+  State.Cached = UseCache && !(Namespace.empty() && RootIsFile);
+  State.UpToDate = State.Cached && isUpToDate(Namespace);
+  if (!State.UpToDate)
+    parseModule(Namespace, /*InterfaceOnly=*/false, ParseOnly);
+
+  State.Loading = false;
+  Stack.pop_back();
+  Order.push_back(Namespace.str());
+  return &State;
+}
+
+void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
+                              bool ParseOnly) {
+  ModuleState &State = Modules[Namespace];
+  ModuleDecl *M = State.Decl.get();
+  State.Parsed = true;
+
+  // Step 1: tokenize every file. The class names of the whole module have
+  // to be known before any of its files is parsed, since a file may use a
+  // class that another file defines.
+  std::vector<std::vector<Token>> Tokens;
+  for (unsigned ID : State.Buffers) {
     Tokens.push_back(Lexer(*SM.getMemoryBuffer(ID), Diags).lexAll());
     Parser::collectTypeNames(Tokens.back(), State.TypeNames);
   }
@@ -158,17 +339,16 @@ ModuleDecl *Compilation::loadModule(llvm::StringRef Namespace,
   std::vector<std::unique_ptr<Parser>> Parsers;
   for (const std::vector<Token> &FileTokens : Tokens) {
     Parsers.push_back(std::make_unique<Parser>(FileTokens, Ctx, Diags));
+    Parsers.back()->setSkipBodies(InterfaceOnly);
     for (ImportDecl &Import : Parsers.back()->parseImports())
       Import.Target = resolveImport(Import, Namespace);
   }
 
-  // Step 3: parse. Loading other modules may have grown the map, so the
-  // state is looked up again rather than kept across step 2.
-  ModuleState &Self = Modules[Namespace];
+  // Step 3: parse.
   for (std::unique_ptr<Parser> &P : Parsers) {
-    P->addTypeNames(Self.TypeNames);
+    P->addTypeNames(State.TypeNames);
     if (!Namespace.empty())
-      P->addModuleTypeNames(Namespace, &Self.TypeNames);
+      P->addModuleTypeNames(Namespace, &State.TypeNames);
     for (const ImportDecl &Import : P->parseImports())
       // All class names, exported or not: the parser only needs to know
       // that a name is a type. Using one that is not exported is an
@@ -183,11 +363,38 @@ ModuleDecl *Compilation::loadModule(llvm::StringRef Namespace,
   // syntax errors too: the parser drops what it could not parse, so the
   // tree is always well-formed, and the type errors in the rest are worth
   // reporting in the same run.
-  if (!ParseOnly)
-    Sema(Ctx, Diags).checkModule(*M);
+  if (ParseOnly)
+    return;
+  Sema(Ctx, Diags).checkModule(*M, InterfaceOnly);
 
-  Self.Loading = false;
-  Stack.pop_back();
-  Order.push_back(M);
-  return M;
+  // Step 5: what the module looks like from outside. An up-to-date module
+  // has this in its stamp.
+  if (InterfaceOnly || Diags.hasErrors())
+    return;
+  for (const TranslationUnit *TU : M->getFiles())
+    for (const ImportDecl &Import : TU->getImports()) {
+      if (!Import.Target)
+        continue; // "import std;"
+      std::pair<std::string, std::string> Entry(
+          Import.Namespace.str(), Modules[Import.Namespace].InterfaceHash);
+      if (std::find(State.Imports.begin(), State.Imports.end(), Entry) ==
+          State.Imports.end())
+        State.Imports.push_back(std::move(Entry));
+    }
+  llvm::SmallVector<const ModuleDecl *, 4> Uses;
+  State.InterfaceText = "module " + M->getName() + "\n";
+  std::string Declarations = getInterfaceText(*M, Uses);
+  // A class of another module in a signature or in a class of this module:
+  // whoever depends on this interface depends on that one too.
+  std::vector<std::string> UseLines;
+  for (const ModuleDecl *Used : Uses)
+    UseLines.push_back("uses " + Used->getName() + " " +
+                       Modules[Used->getNamespace()].InterfaceHash + "\n");
+  std::sort(UseLines.begin(), UseLines.end());
+  for (const std::string &Line : UseLines)
+    State.InterfaceText += Line;
+  State.InterfaceText += Declarations;
+  Hasher Interface;
+  Interface.add(State.InterfaceText);
+  State.InterfaceHash = Interface.result();
 }

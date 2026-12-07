@@ -857,7 +857,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   CompoundStmt *Body = nullptr;
   bool IsDefaulted = false;
   if (cur().is(tok::l_brace)) {
-    Body = parseCompoundStmt();
+    Body = parseFunctionBody();
     if (!Body)
       return nullptr;
   } else if (IsMember && tryConsume(tok::equal)) {
@@ -988,7 +988,7 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
       }
     }
     if (cur().is(tok::l_brace)) {
-      Body = parseCompoundStmt();
+      Body = parseFunctionBody();
       if (!Body)
         return nullptr;
     } else if (!expect(tok::semi, llvm::Twine("after ") + What +
@@ -1008,6 +1008,25 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
   if (IsDefaulted)
     F->setDefaulted();
   return F;
+}
+
+CompoundStmt *Parser::parseFunctionBody() {
+  if (!SkipBodies)
+    return parseCompoundStmt();
+  // The body was parsed and checked when the module was last compiled and
+  // has not changed since, so its braces are known to balance.
+  llvm::SMLoc Start = cur().getLocation();
+  unsigned Depth = 0;
+  do {
+    if (cur().is(tok::l_brace))
+      ++Depth;
+    else if (cur().is(tok::r_brace))
+      --Depth;
+    else if (cur().is(tok::eof))
+      break;
+    consume();
+  } while (Depth != 0);
+  return Ctx.create<CompoundStmt>(llvm::ArrayRef<Stmt *>(), rangeFrom(Start));
 }
 
 // param:

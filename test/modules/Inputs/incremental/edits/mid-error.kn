@@ -1,0 +1,10 @@
+import base;
+
+// Holds a class of another module by value: whoever uses Box depends on
+// the layout of base::Vec without importing base.
+export struct Box {
+    base::Vec v;
+    int32_t tag = 0;
+};
+
+export int32_t weight(const Box& b) { return base::dot(b.v, b.v) + b.nope; }

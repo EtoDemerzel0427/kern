@@ -1,0 +1,11 @@
+import reach;
+import init;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    auto t = reach::make();
+    init::Config c;
+    printf(c"%d %d\n", t.id, c.n);
+    return 0;
+}

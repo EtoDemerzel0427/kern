@@ -39,7 +39,9 @@ public:
   /// declaration is in (spec §2.2). The modules it imports must have been
   /// checked already. Afterwards M lists what it declares, for the modules
   /// that import it.
-  void checkModule(ModuleDecl &M);
+  /// With InterfaceOnly the function bodies are left alone: the module is
+  /// only needed for what other modules can see of it.
+  void checkModule(ModuleDecl &M, bool InterfaceOnly = false);
 
 private:
   //===--- Scopes ---------------------------------------------------------===//

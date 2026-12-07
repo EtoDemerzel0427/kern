@@ -25,10 +25,41 @@ class DiagnosticEngine;
 /// parsed and checked completely before the module importing it is parsed,
 /// because the parser has to know which names of an imported module are
 /// types (spec §3.4), and semantic analysis needs its declarations.
+///
+/// With a build cache, a module is only loaded as far as it has to be
+/// (spec §2.4). The cache keeps, for every module, its object file and a
+/// stamp: what the source and the interfaces of its imports were when the
+/// object file was made. A module whose stamp still holds is up to date.
+/// It is not parsed at all unless a module that has to be compiled imports
+/// it, and then only its declarations are read: function bodies are
+/// skipped.
 class Compilation {
 public:
   Compilation(llvm::SourceMgr &SM, DiagnosticEngine &Diags, ASTContext &Ctx)
       : SM(SM), Diags(Diags), Ctx(Ctx) {}
+
+  /// Turns the build cache on. Dir is where it lives; empty means ".kern"
+  /// under the package root. Config tells apart builds whose object files
+  /// are not interchangeable (the optimization level); each gets its own
+  /// subdirectory. CompilerID changes whenever the compiler does, which
+  /// invalidates everything.
+  void enableCache(llvm::StringRef Dir, llvm::StringRef Config,
+                   llvm::StringRef CompilerID) {
+    UseCache = true;
+    CacheDir = Dir.str();
+    CacheConfig = Config.str();
+    this->CompilerID = CompilerID.str();
+  }
+
+  /// One module as the back end sees it.
+  struct Unit {
+    ModuleDecl *Module;
+    /// The object file in the cache; empty if the module is not cached.
+    std::string Object;
+    /// Whether Object is still good. The module may then have no syntax
+    /// tree at all.
+    bool UpToDate;
+  };
 
   /// Loads the program whose root module is Input and returns that module.
   ///
@@ -43,7 +74,17 @@ public:
 
   /// Every module of the program, each one after the modules it imports.
   /// The root module is last.
-  llvm::ArrayRef<ModuleDecl *> getModules() const { return Order; }
+  std::vector<Unit> getUnits() const;
+
+  /// Creates the directory the object file of a cached module goes to.
+  /// The cache appears on disk only once there is something to put in it:
+  /// compiling a single file leaves nothing behind.
+  std::error_code createCacheDir() const;
+
+  /// Records that the object file of a module has been written, so that
+  /// the next build can use it. Returns false if the cache cannot be
+  /// written to.
+  bool markBuilt(const ModuleDecl *M);
 
 private:
   struct ModuleState {
@@ -51,14 +92,40 @@ private:
     bool Loading = true;
     /// The names of all classes the module defines.
     llvm::StringSet<> TypeNames;
+    /// The source files, as buffers of the SourceMgr.
+    std::vector<unsigned> Buffers;
+    /// Whether the module has a syntax tree yet.
+    bool Parsed = false;
+    bool Cached = false;
+    bool UpToDate = false;
+    /// Identifies the text of all source files.
+    std::string SourceHash;
+    /// Identifies the interface (ast/Interface.h). Empty if the module
+    /// has errors.
+    std::string InterfaceHash;
+    std::string InterfaceText;
+    /// The modules imported, by namespace, with their interface hashes.
+    std::vector<std::pair<std::string, std::string>> Imports;
   };
 
-  ModuleDecl *loadModule(llvm::StringRef Namespace,
-                         llvm::ArrayRef<std::string> Files, bool ParseOnly);
-  /// Finds and loads the module an import names. Returns null after
-  /// reporting an error.
+  ModuleState *loadModule(llvm::StringRef Namespace,
+                          llvm::ArrayRef<std::string> Files, bool ParseOnly);
+  /// Lexes, parses and checks a module whose source has been read. With
+  /// InterfaceOnly the function bodies are skipped.
+  void parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
+                   bool ParseOnly);
+  /// Decides whether the cached object file of a module can be used
+  /// again, loading the modules its stamp says it imports on the way.
+  bool isUpToDate(llvm::StringRef Namespace);
+  /// Finds and loads the module an import names, and makes sure it has a
+  /// syntax tree. Returns null after reporting an error.
   const ModuleDecl *resolveImport(const ImportDecl &Import,
                                   llvm::StringRef Importer);
+  /// The directory of a module and the .kn files in it.
+  std::string moduleDir(llvm::StringRef Namespace) const;
+  /// "<cache>/<config>/<module>" + Extension.
+  std::string cachePath(llvm::StringRef Namespace,
+                        llvm::StringRef Extension) const;
   /// The .kn files directly in Dir, sorted by name.
   static std::vector<std::string> listSources(llvm::StringRef Dir);
 
@@ -66,9 +133,15 @@ private:
   DiagnosticEngine &Diags;
   ASTContext &Ctx;
   std::string RootDir;
+  bool UseCache = false;
+  /// Whether the root module is a single file rather than a directory.
+  /// Such a root is not cached: a directory may hold many of them.
+  bool RootIsFile = false;
+  std::string CacheDir, CacheConfig, CompilerID;
   /// By namespace: "net::http". The root module is "".
   llvm::StringMap<ModuleState> Modules;
-  std::vector<ModuleDecl *> Order;
+  /// By namespace, each module after the modules it imports.
+  std::vector<std::string> Order;
   /// The modules being loaded, outermost first, to describe a cycle.
   std::vector<std::string> Stack;
 };

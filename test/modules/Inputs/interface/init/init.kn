@@ -1,0 +1,7 @@
+int32_t seed() { return 5; }
+
+// The initializer runs in the module that creates a Config, so that module
+// depends on seed() although it cannot name it.
+export struct Config {
+    int32_t n = seed();
+};

@@ -30,6 +30,7 @@
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/WithColor.h"
@@ -66,6 +67,19 @@ llvm::cl::opt<std::string> OutputFile("o", llvm::cl::desc("Output file"),
 llvm::cl::opt<unsigned> OptLevel("O", llvm::cl::Prefix,
                                  llvm::cl::desc("Optimization level, 0 to 3"),
                                  llvm::cl::init(0));
+
+llvm::cl::opt<bool> NoCache(
+    "no-cache",
+    llvm::cl::desc("Compile every module again; do not keep object files"));
+
+llvm::cl::opt<std::string> CacheDir(
+    "cache-dir",
+    llvm::cl::desc("Where object files are kept between builds (default: "
+                   ".kern in the package root)"),
+    llvm::cl::value_desc("dir"));
+
+llvm::cl::opt<bool>
+    Verbose("v", llvm::cl::desc("Say which modules are compiled"));
 
 void printVersion(llvm::raw_ostream &OS) {
   OS << "kernc " KERN_VERSION " (LLVM " LLVM_VERSION_STRING ")\n";
@@ -108,6 +122,20 @@ int linkExecutable(llvm::ArrayRef<std::string> Objects,
   return 0;
 }
 
+// Identifies this build of the compiler. Object files made by another
+// build are not trusted: the code it generates may differ.
+std::string getCompilerID(const char *Argv0) {
+  std::string ID = "kernc-" KERN_VERSION "-llvm-" LLVM_VERSION_STRING;
+  std::string Path =
+      llvm::sys::fs::getMainExecutable(Argv0, (void *)(intptr_t)&fail);
+  llvm::sys::fs::file_status Status;
+  if (!llvm::sys::fs::status(Path, Status))
+    ID += "-" + std::to_string(Status.getSize()) + "-" +
+          std::to_string(
+              Status.getLastModificationTime().time_since_epoch().count());
+  return ID;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -133,6 +161,15 @@ int main(int argc, char **argv) {
   // It keeps going after errors, since more errors per run is better.
   kern::ASTContext Ctx;
   kern::Compilation Program(SM, Diags, Ctx);
+  if (OptLevel > 3)
+    return fail("-O takes a level from 0 to 3");
+  // Object files are kept between builds when the result is a linked
+  // program. Every other mode needs the syntax tree of every module.
+  // --cache-dir asks for the cache even after --no-cache.
+  bool Stops = DumpAST || DumpTypedAST || EmitLLVM || CompileOnly;
+  if (!Stops && (!NoCache || !CacheDir.empty()))
+    Program.enableCache(CacheDir, "O" + std::to_string(OptLevel),
+                        getCompilerID(argv[0]));
   kern::ModuleDecl *Root =
       Program.loadProgram(InputFile, /*ParseOnlyRoot=*/DumpAST);
   if (!Root)
@@ -149,19 +186,19 @@ int main(int argc, char **argv) {
   if (DumpAST || DumpTypedAST)
     return 0;
 
-  if (OptLevel > 3)
-    return fail("-O takes a level from 0 to 3");
   std::string Error;
   std::unique_ptr<llvm::TargetMachine> TM =
       kern::createHostTargetMachine(OptLevel, Error);
   if (!TM)
     return fail(Error);
 
-  llvm::ArrayRef<kern::ModuleDecl *> Modules = Program.getModules();
-  if (CompileOnly && Modules.size() > 1)
+  std::vector<kern::Compilation::Unit> Units = Program.getUnits();
+  if (CompileOnly && Units.size() > 1)
     return fail("-c writes one object file, but this program has " +
-                llvm::Twine(Modules.size()) + " modules");
-  if (!EmitLLVM && !CompileOnly && !Root->Functions.count("main"))
+                llvm::Twine(Units.size()) + " modules");
+  // An up-to-date root module had its main when it was compiled.
+  if (!EmitLLVM && !CompileOnly && !Units.back().UpToDate &&
+      !Root->Functions.count("main"))
     return fail("no 'main' function; use -c to compile without linking");
 
   std::unique_ptr<llvm::raw_fd_ostream> IRFile;
@@ -174,15 +211,26 @@ int main(int argc, char **argv) {
   }
 
   // The back end: each module becomes one LLVM module and one object file,
-  // independent of the others. That is what will let an unchanged module
-  // keep its object file from the previous build.
+  // independent of the others. That is what lets an unchanged module keep
+  // its object file from the previous build.
   std::vector<std::string> Objects;
-  auto RemoveObjects = [&] {
-    if (!CompileOnly)
-      for (const std::string &Object : Objects)
-        llvm::sys::fs::remove(Object);
+  std::vector<std::string> Temporaries;
+  auto RemoveTemporaries = [&] {
+    for (const std::string &Object : Temporaries)
+      llvm::sys::fs::remove(Object);
   };
-  for (const kern::ModuleDecl *Mod : Modules) {
+  for (const kern::Compilation::Unit &Unit : Units) {
+    const kern::ModuleDecl *Mod = Unit.Module;
+    std::string Name = Mod->isRoot() ? "(root)" : Mod->getName();
+    if (Unit.UpToDate) {
+      if (Verbose)
+        llvm::errs() << "kernc: up to date  " << Name << "\n";
+      Objects.push_back(Unit.Object);
+      continue;
+    }
+    if (Verbose)
+      llvm::errs() << "kernc: compiling   " << Name << "\n";
+
     llvm::LLVMContext LLVMCtx;
     std::unique_ptr<llvm::Module> M = kern::generateIR(
         *Mod, LLVMCtx, Mod->isRoot() ? std::string(InputFile) : Mod->getName(),
@@ -194,6 +242,9 @@ int main(int argc, char **argv) {
       continue;
     }
 
+    // Where the object file goes: where the user said for -c, into the
+    // cache if the module is cached, and otherwise to a temporary file
+    // that is removed after linking.
     llvm::SmallString<128> Object;
     if (CompileOnly) {
       Object = OutputFile;
@@ -201,18 +252,43 @@ int main(int argc, char **argv) {
         Object = llvm::sys::path::filename(InputFile);
         llvm::sys::path::replace_extension(Object, "o");
       }
-    } else if (std::error_code EC =
-                   llvm::sys::fs::createTemporaryFile("kernc", "o", Object)) {
-      // The object files are only an intermediate step when linking, so
-      // they go to temporary files that are removed afterwards.
-      RemoveObjects();
+    } else if (!Unit.Object.empty()) {
+      // Written under another name first and moved into place, so that a
+      // build that is interrupted, or one running next to this one, never
+      // leaves half an object file under the final name.
+      if (std::error_code EC = Program.createCacheDir()) {
+        RemoveTemporaries();
+        return fail("cannot create the build cache for '" + Unit.Object +
+                    "': " + EC.message());
+      }
+      Object = Unit.Object + ".tmp" +
+               std::to_string(llvm::sys::Process::getProcessId());
+    } else if (std::error_code EC = llvm::sys::fs::createTemporaryFile(
+                   "kernc", "o", Object)) {
+      RemoveTemporaries();
       return fail("cannot create a temporary file: " + EC.message());
     }
-    Objects.push_back(std::string(Object));
+    if (!CompileOnly)
+      Temporaries.push_back(std::string(Object));
     if (!kern::emitObjectFile(*M, *TM, Object, Error)) {
-      RemoveObjects();
+      RemoveTemporaries();
       return fail(Object + ": " + Error);
     }
+    if (!Unit.Object.empty()) {
+      if (std::error_code EC = llvm::sys::fs::rename(Object, Unit.Object)) {
+        RemoveTemporaries();
+        return fail(Unit.Object + ": " + EC.message());
+      }
+      Temporaries.pop_back();
+      // The stamp comes last: it is what makes the object file count.
+      if (!Program.markBuilt(Mod)) {
+        RemoveTemporaries();
+        return fail("cannot write to the build cache next to '" +
+                    Unit.Object + "'");
+      }
+      Object = Unit.Object;
+    }
+    Objects.push_back(std::string(Object));
   }
   if (EmitLLVM || CompileOnly)
     return 0;
@@ -220,6 +296,6 @@ int main(int argc, char **argv) {
   int Result = linkExecutable(
       Objects, OutputFile.empty() ? llvm::StringRef("a.out")
                                   : llvm::StringRef(OutputFile));
-  RemoveObjects();
+  RemoveTemporaries();
   return Result;
 }

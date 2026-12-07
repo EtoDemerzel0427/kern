@@ -12,7 +12,12 @@ config.excludes = ["Inputs"]
 config.test_source_root = os.path.dirname(__file__)
 config.test_exec_root = os.path.join(config.kern_obj_root, "test")
 
-config.substitutions.append(("%kernc", os.path.join(config.kern_tools_dir, "kernc")))
+# Tests do not share a build cache: it would be written into the source
+# tree, and one test's leftovers could change what another test does. A
+# test of the cache itself passes --cache-dir, which turns it back on.
+config.substitutions.append(
+    ("%kernc", os.path.join(config.kern_tools_dir, "kernc") + " --no-cache")
+)
 
 # FileCheck, not and friends come from LLVM's bin directory.
 config.environment["PATH"] = os.pathsep.join(

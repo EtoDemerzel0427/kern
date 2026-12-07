@@ -1,0 +1,12 @@
+export struct Vec {
+    int32_t x = 0;
+    int32_t y = 0;
+};
+
+int32_t scale() { return 1; }
+
+export int32_t dot(const Vec& a, const Vec& b) {
+    return (a.x * b.x + a.y * b.y) * scale() * 2;
+}
+
+int32_t unused() { return scale(); }

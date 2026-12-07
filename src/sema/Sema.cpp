@@ -136,7 +136,7 @@ void Sema::forEachDecl(llvm::function_ref<void(Decl *)> Fn) {
   CurFile = nullptr;
 }
 
-void Sema::checkModule(ModuleDecl &M) {
+void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   ScopeRAII NamespaceScope(*this);
   CurModule = &M;
 
@@ -205,6 +205,8 @@ void Sema::checkModule(ModuleDecl &M) {
   });
 
   // Layer 5: function bodies.
+  if (InterfaceOnly)
+    return;
   forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D)) {
       for (FunctionDecl *C : R->getConstructors())

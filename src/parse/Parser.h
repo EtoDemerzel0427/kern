@@ -52,6 +52,11 @@ public:
     ModuleTypeNames[Namespace] = Names;
   }
 
+  /// Makes the parser step over function bodies instead of parsing them.
+  /// A module that is up to date is only loaded for its declarations
+  /// (spec §2.4), and the bodies are the bulk of the text.
+  void setSkipBodies(bool Skip) { SkipBodies = Skip; }
+
   /// Parses the imports at the top of the file. The caller loads the
   /// modules they name before the rest of the file is parsed, because the
   /// parser has to know which of their names are types (spec §3.4).
@@ -153,6 +158,9 @@ private:
   /// "~C()". Name is the class name token, already consumed.
   FunctionDecl *parseConstructorOrDestructor(llvm::SMLoc Start, Token Name,
                                              bool IsDestructor);
+  /// Parses the "{ ... }" of a function, or steps over it (setSkipBodies)
+  /// and returns an empty body.
+  CompoundStmt *parseFunctionBody();
   ParamDecl *parseParam();
   /// Parses a whole variable declaration including the ';'.
   VarDecl *parseVarDecl(bool InForInit = false);
@@ -195,6 +203,7 @@ private:
   llvm::StringMap<const llvm::StringSet<> *> ModuleTypeNames;
   llvm::MutableArrayRef<ImportDecl> Imports;
   bool ImportsParsed = false;
+  bool SkipBodies = false;
   size_t Index = 0;
   /// End of the most recently consumed token.
   llvm::SMLoc PrevEnd;

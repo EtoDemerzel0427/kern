@@ -1,0 +1,17 @@
+// Token is not exported, but make() hands one out: its callers have to know
+// its layout and its destructor.
+struct Token {
+    int32_t id = 0;
+    ~Token() {}
+};
+
+struct Private {
+    int32_t x = 0;
+};
+
+export Token make() {
+    Private p;
+    return Token{p.x};
+}
+
+int32_t helper() { return 1; }

@@ -1,0 +1,23 @@
+// What counts as the interface of a module (spec §2.4): the exported
+// declarations, the classes they mention, and nothing else.
+
+// RUN: rm -rf %t && mkdir %t
+// RUN: %kernc %S/Inputs/interface --cache-dir %t -o %t/a && %t/a | FileCheck %s
+// CHECK: 0 5
+
+// A class that is not exported is part of the interface once an exported
+// function returns it. 'module' marks what importers cannot name. Private
+// and helper() are only used inside function bodies and are left out.
+// RUN: FileCheck %s --check-prefix=REACH --input-file %t/O0/reach.kni
+// REACH:      module reach
+// REACH-NEXT: export Token make()
+// REACH-NEXT: module struct Token { int32_t id = 0; ~Token(); };
+// REACH-NOT:  Private
+// REACH-NOT:  helper
+
+// A default member initializer that calls a function makes every
+// declaration of the module part of the interface.
+// RUN: FileCheck %s --check-prefix=INIT --input-file %t/O0/init.kni
+// INIT:      module init
+// INIT-NEXT: export struct Config { int32_t n = seed(); };
+// INIT-NEXT: module int32_t seed()

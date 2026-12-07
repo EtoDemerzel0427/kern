@@ -35,6 +35,14 @@ build/bin/kernc myprog -o myprog     # 目录：整个包，根模块是 myprog/
 
 `import a.b;` 去 `<包根>/a/b/` 找模块。给的是文件时，包根是文件所在的目录，根模块只有这一个文件；给的是目录时，包根就是它。每个模块生成一个目标文件，最后一起链接。`-c` 只能用于单模块的程序。
 
+目标文件缓存在包根下的 `.kern/` 里。一个模块只有在自己的源码变了、或者它 import 的模块的接口变了的时候才重新编译；改函数体不算接口变化。规则见 `docs/spec.md` §2.4。
+
+```bash
+build/bin/kernc myprog -v -o myprog  # -v：打印每个模块是重新编译了还是用了缓存
+build/bin/kernc myprog --no-cache -o myprog
+build/bin/kernc myprog --cache-dir /tmp/kc -o myprog
+```
+
 查看每个阶段的输出：
 
 | 选项 | 输出 |
@@ -56,7 +64,9 @@ build/bin/kernc myprog -o myprog     # 目录：整个包，根模块是 myprog/
 
 - M3a：模块。目录 = 模块 = 命名空间，一个模块可以有多个文件，`import a.b;`、`export`、`a::b::name` 限定名，模块循环依赖检查。例子：`test/modules/Inputs/shapes/`。
 
-还没有的：模块接口文件 `.kni` 和增量编译（M3b）、`export import`、命名空间别名、`using`、`operator<=>` 和类的大小比较、`operator()`、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`sizeof`、`std::string_view` 字符串、模板。里程碑见 `docs/spec.md` §15。
+- M3b：增量编译。每个模块算一个接口哈希，目标文件按模块缓存；没改动的模块不解析，被依赖时只读声明、跳过函数体。例子：`test/modules/incremental.kn`。
+
+还没有的：`export import`、命名空间别名、`using`、`operator<=>` 和类的大小比较、`operator()`、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`sizeof`、`std::string_view` 字符串、模板。里程碑见 `docs/spec.md` §15。
 
 ## 目录
 
@@ -65,11 +75,11 @@ build/bin/kernc myprog -o myprog     # 目录：整个包，根模块是 myprog/
 | `docs/` | 语言规范、`cpp-pain-log.md` |
 | `src/basic/` | 各阶段共用的基础设施：报错（`DiagnosticEngine`）、token 种类表 |
 | `src/lex/` | 词法分析器 |
-| `src/ast/` | 语法树节点（`Decl`、`Stmt`、`Expr`、`TypeRepr`）、分配节点的 `ASTContext`、打印语法树的 `ASTDumper` |
+| `src/ast/` | 语法树节点（`Decl`、`Stmt`、`Expr`、`TypeRepr`）、分配节点的 `ASTContext`、打印语法树的 `ASTDumper`、生成模块接口文本的 `Interface` |
 | `src/parse/` | 语法分析器：手写的递归下降，把 token 数组变成语法树 |
 | `src/sema/` | 语义分析：名字查找、类型检查、插入隐式转换，在语法树上原地标注 |
 | `src/codegen/` | 把检查过的语法树翻译成 LLVM IR；优化和生成目标文件交给 LLVM |
-| `src/driver/` | `kernc` 命令行入口；`Compilation` 按 import 加载模块树 |
+| `src/driver/` | `kernc` 命令行入口；`Compilation` 按 import 加载模块树，判断哪些模块要重新编译 |
 | `test/` | lit 测试，每个测试是一个 `.kn` 文件，用 `// RUN:` 和 `// CHECK:` 写在注释里 |
 
 ## 约定
