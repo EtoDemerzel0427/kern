@@ -1,0 +1,14 @@
+import core;
+export struct Point {
+    int32_t x = 0;
+    Point operator-(const Point& o) const { return Point{x - o.x}; }
+};
+// Non-member operators: found from anywhere through their operands.
+export Point operator+(const Point& a, const Point& b) { return Point{a.x + b.x + 100}; }
+export Point operator*(int32_t k, const Point& p) { return Point{k * p.x}; }
+// For a class of another module that is made of one of this module.
+export bool operator==(const core::box<Point>& a, const core::box<Point>& b) {
+    return a.v.x == b.v.x;
+}
+Point operator/(const Point& a, const Point& b) { return Point{a.x / b.x}; }
+export int32_t half(const Point& p) { return (p / Point{2}).x; }

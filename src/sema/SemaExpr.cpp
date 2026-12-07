@@ -1851,17 +1851,48 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
       Object && Object->isRecord() ? Object->getRecordDecl() : nullptr;
   if (R)
     collectMethods(R, Name, Candidates);
-  // Also when there is none: one declared later would be a candidate.
-  if (Deps)
-    noteName(CurModule, Deps->save(Name));
-  if (auto It = CurModule->Functions.find(Name);
-      It != CurModule->Functions.end())
-    Candidates.append(It->second.begin(), It->second.end());
+  // The non-member ones are found through the operands, not through the
+  // module the expression is written in: an operator function is written
+  // in the module of a class that its parameters are made of, so those
+  // modules are where the ones for these operands can be. "a + b" then
+  // means the same wherever it is written, a template included.
+  llvm::SmallVector<const ModuleDecl *, 4> Modules;
+  for (Expr *Operand : Operands)
+    forEachClassIn(typeOf(Operand), [&](const RecordDecl *Class) {
+      if (!llvm::is_contained(Modules, Class->getNamingModule()))
+        Modules.push_back(Class->getNamingModule());
+      return false;
+    });
+  const FunctionDecl *Hidden = nullptr;
+  for (const ModuleDecl *Mod : Modules) {
+    // Also when there is none: one declared later would be a candidate.
+    if (Deps)
+      noteName(Mod, Deps->save(Name));
+    auto It = Mod->Functions.find(Name);
+    if (It == Mod->Functions.end())
+      continue;
+    for (FunctionDecl *F : It->second) {
+      if (Mod == CurModule || F->getCanonical()->isExported())
+        Candidates.push_back(F);
+      else if (!Hidden)
+        Hidden = F;
+    }
+  }
 
   if (Candidates.empty()) {
     for (Expr *Operand : Operands)
       if (!typeOf(Operand) && !checkExpr(Operand))
         return nullptr;
+    if (Hidden) {
+      error(OpLoc,
+            "'" + Name + "' is not exported from module '" +
+                Hidden->getModule()->getName() +
+                "'; only declarations marked 'export' can be used from "
+                "another module",
+            Range);
+      note(Hidden->getNameLoc(), "'" + Name + "' is declared here");
+      return nullptr;
+    }
     auto TypeOf = [&](unsigned I) {
       return "'" + toString(typeOf(Operands[I]).withoutConst()) + "'";
     };

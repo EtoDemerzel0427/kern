@@ -317,7 +317,8 @@ private:
 
   /// Finds the operator function for an operator applied to an object of
   /// class type (spec §5.6): the member functions named "operator@" of the
-  /// first operand's class and the non-member ones compete in one overload
+  /// first operand's class and the non-member ones of the modules the
+  /// operands lead to (forEachClassIn) compete in one overload
   /// resolution. Operands that are integer literals arrive unchecked and
   /// take the type of the parameter they are passed to. Extra adds
   /// candidates that are not found by name.

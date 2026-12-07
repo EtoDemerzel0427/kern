@@ -1,0 +1,21 @@
+import other;
+struct Mine { int32_t x = 0; };
+
+// An operator for classes of another module alone cannot be added here.
+other::Thing operator+(const other::Thing& a, const other::Thing& b) { return a; }
+// CHECK: main.kn:[[@LINE-1]]:14: error: 'operator+' cannot be declared here: an operator function is written in the module of a class that its parameters are made of
+bool operator==(const other::box<int32_t>& a, const other::box<int32_t>& b) { return true; }
+// CHECK: main.kn:[[@LINE-1]]:6: error: 'operator==' cannot be declared here
+// One of this module anywhere in a parameter is enough.
+other::Thing operator+(const other::Thing& a, const Mine& b) { return a; }
+bool operator==(const other::box<Mine*>& a, const other::box<Mine*>& b) { return true; }
+
+void f(other::Thing t, Mine m, other::box<Mine*> bm) {
+    t + m;
+    bm == bm;
+    t + t;
+    // CHECK: main.kn:[[@LINE-1]]:7: error: operator '+' cannot be applied to 'other::Thing' and 'other::Thing': no 'operator+' is declared for them
+    t - t;
+    // CHECK: main.kn:[[@LINE-1]]:7: error: 'operator-' is not exported from module 'other'
+    // CHECK: o.kn:3:7: note: 'operator-' is declared here
+}

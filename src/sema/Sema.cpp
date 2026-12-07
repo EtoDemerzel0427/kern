@@ -963,6 +963,19 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R) {
     if (!AnyClass)
       return Fail("an operator function needs a parameter of class type; "
                   "the operators of the built-in types cannot be changed");
+    // It is found through its operands (resolveOperator), so it has to be
+    // where they lead. That also leaves one module at most that can
+    // declare an operator for given operands: two could only if each
+    // named a class of the other.
+    bool Here = false;
+    for (const ParamDecl *P : Params)
+      Here |= forEachClassIn(P->getType(), [&](const RecordDecl *Class) {
+        return Class->getNamingModule() == CurModule;
+      });
+    if (!Here)
+      return Fail(Name + " cannot be declared here: an operator function is "
+                         "written in the module of a class that its "
+                         "parameters are made of");
   }
   if (Op == "==" && !F->getReturnType()->isBool())
     return Fail("'operator==' must return 'bool', because 'a != b' means "

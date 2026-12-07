@@ -1,0 +1,12 @@
+import geom;
+import core;
+extern "C" int32_t printf(const char* fmt, ...);
+int32_t main() {
+    geom::Point a{1};
+    geom::Point b{2};
+    core::box<geom::Point> ba{a};
+    core::box<geom::Point> bb{b};
+    printf(c"%d %d %d %d\n", (a + b).x, (a - b).x, (3 * a).x, core::sum(a, b).x);
+    printf(c"%d %d %d %d\n", int32_t(ba == ba), int32_t(ba != bb), int32_t(core::same(ba, bb)), geom::half(geom::Point{8}));
+    return 0;
+}

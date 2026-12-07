@@ -267,23 +267,18 @@ void Sema::declarePendingSpecializations(llvm::StringRef Name) {
   }
 }
 
-/// The name of a class or class template of module M that T is made of:
-/// T itself, what it points to, or one of its template arguments, at any
-/// depth. Empty if there is none.
+/// The name of a class or class template of module M that T is made of
+/// (forEachClassIn). Empty if there is none.
 static llvm::StringRef findClassOf(QualType T, const ModuleDecl *M) {
-  while (!T.isNull() && (T->isPointer() || T->isReference()))
-    T = T->getPointee();
-  if (T.isNull() || !T->isRecord())
-    return {};
-  const RecordDecl *Class = T->getRecordDecl();
-  const TemplateDecl *Template = Class->getTemplate();
-  if ((Template ? Template->getModule() : Class->getModule()) == M)
-    return Template ? Template->getName() : Class->getName();
-  for (const TemplateArg &Arg : Class->getTemplateArgs())
-    if (!Arg.IsValue)
-      if (llvm::StringRef Name = findClassOf(Arg.Ty, M); !Name.empty())
-        return Name;
-  return {};
+  llvm::StringRef Name;
+  forEachClassIn(T, [&](const RecordDecl *Class) {
+    if (Class->getNamingModule() != M)
+      return false;
+    Name = Class->getTemplate() ? Class->getTemplate()->getName()
+                                : Class->getName();
+    return true;
+  });
+  return Name;
 }
 
 void Sema::declareSpecialization(RecordDecl *R) {

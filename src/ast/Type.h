@@ -2,6 +2,7 @@
 #define KERN_AST_TYPE_H
 
 #include "ast/TypeRepr.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include <cstdint>
 #include <string>
 
@@ -187,6 +188,16 @@ struct TypeLayout {
 /// rules and checks that it arrives at the same numbers. Only 64-bit
 /// targets are supported for now.
 TypeLayout getLayout(QualType T);
+
+/// Calls Visit for every class that T is made of: T itself, what it
+/// points or refers to, and the template arguments of each such class,
+/// at any depth. Stops and returns true as soon as Visit does.
+///
+/// These are the classes whose modules have a say about T: a
+/// specialization for T is written in one of them (spec §8.3), and so is
+/// an operator function that takes a T (spec §5.6).
+bool forEachClassIn(QualType T,
+                    llvm::function_ref<bool(const RecordDecl *)> Visit);
 
 /// Prints the type the way it is written in source: "const char*".
 void printType(QualType T, llvm::raw_ostream &OS);

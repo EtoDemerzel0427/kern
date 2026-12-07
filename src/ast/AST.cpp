@@ -301,6 +301,21 @@ const kern::ModuleDecl *kern::FunctionDecl::getOwningModule() const {
   return Parent ? Parent->getNamingModule() : getModule();
 }
 
+bool kern::forEachClassIn(QualType T,
+                          llvm::function_ref<bool(const RecordDecl *)> Visit) {
+  while (!T.isNull() && (T->isPointer() || T->isReference()))
+    T = T->isPointer() ? T->getPointee() : T->getReferent();
+  if (T.isNull() || !T->isRecord())
+    return false;
+  const RecordDecl *Class = T->getRecordDecl();
+  if (Visit(Class))
+    return true;
+  for (const TemplateArg &Arg : Class->getTemplateArgs())
+    if (!Arg.IsValue && forEachClassIn(Arg.Ty, Visit))
+      return true;
+  return false;
+}
+
 const kern::ModuleDecl *kern::RecordDecl::getNamingModule() const {
   return IsSpecialization && getTemplate() ? getTemplate()->getModule()
                                            : getModule();

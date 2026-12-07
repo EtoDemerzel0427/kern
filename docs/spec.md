@@ -183,7 +183,7 @@ clang 的头文件模型是文件粒度：改一个头文件，包含它的所�
 - **名字查找**。不带限定的名字只在当前模块里找，包括根模块的名字：子模块里写 `helper()` 找不到根模块的 `helper`。其他模块的名字必须写全，`geom::area(p)`、`geom::Point p;`，而且当前文件要 `import geom;`。用全名指当前模块自己的名字不需要 import。
 - **import 是按文件算的**。同一个模块的 `a.kn` import 了 `geom`，`b.kn` 里用 `geom::` 还是要自己再写一遍。
 - **export**。类和函数前面可以加 `export`。别的模块用到没有导出的名字时，报的是 "'lib::hidden' is not exported"，而不是 "找不到"。类外定义的成员函数不能写 `export`，它跟着类走。导出一个类就导出了它的全部成员，成员的可见性由 `public`/`private` 决定。
-- **重载**。`geom::area(x)` 只在 `geom` 导出的 `area` 里做重载决议，没有 ADL（§6）。
+- **重载**。`geom::area(x)` 只在 `geom` 导出的 `area` 里做重载决议，没有 ADL（§6）。运算符是例外，它没有地方写 `geom::`，按操作数找，见 §5.6。
 - **构建缓存**（§2.4）。只在生成可执行文件时使用；`-c`、`--emit-llvm`、`--dump-*` 总是从源码处理所有模块。`--no-cache` 关掉，`--cache-dir <目录>` 换位置，`-v` 打印每个模块是重新编译了还是直接用了缓存。给的是单个文件时，根模块不进缓存（一个目录里可以有很多这样的文件），它 import 的模块照常缓存。
 - **输入方式**。`kernc dir` 把 `dir` 当包根，根模块是 `dir/*.kn`；`kernc file.kn` 把 `file.kn` 所在目录当包根，但根模块只有这一个文件（这样一个目录里可以放很多互不相干的单文件程序）。两种方式下 `import a.b;` 都去 `<包根>/a/b/` 找。
 - **模板**。模板前面可以加 `export`，别的模块写 `ds::Box<int32_t>`、`ds::twice(x)` 来用。模板在使用它的模块里实例化，但函数体里的名字按模板所在模块的含义查找，所以模板可以调用自己模块里没有导出的函数。导出的模板整个进接口：改它的函数体，import 它的模块都要重编（`test/modules/templates.kn`）。一个模块只要导出了模板，它的全部声明都算进接口，因为模板的函数体可能用到其中任何一个。
@@ -482,7 +482,12 @@ struct Vec {
 Vec operator*(int32_t k, const Vec& v);   // 2 * v
 ```
 
-- 操作数里有类对象时，`a + b` 就是对运算符函数的调用。`a` 所属类里名叫 `operator+` 的成员函数，和所有名叫 `operator+` 的非成员函数，放在一起按 §6 的规则选一个，和 C++ 一样。
+- 操作数里有类对象时，`a + b` 就是对运算符函数的调用。`a` 所属类里名叫 `operator+` 的成员函数，和按下一条找到的名叫 `operator+` 的非成员函数，放在一起按 §6 的规则选一个，和 C++ 一样。
+- **非成员运算符函数按操作数找，不按表达式写在哪个模块找。** 候选是这些模块里导出的同名函数：每个操作数的类型里出现的类所在的模块。"出现"和 §8.3 是同一个定义：类型本身、指针指向的、模板实参里的，任意深度；由模板实例化出来的类算模板所在的模块。本模块自己的运算符不需要导出。使用的地方不需要 import 那个模块：能拿到这个类型的对象，就能用它的运算符，和成员函数一样。
+- **运算符函数只能写在它的某个参数的类型里出现的类所在的模块。** `geom` 可以写 `operator+(const Point&, const Point&)`、`operator*(int32_t, const Point&)`、`operator==(const core::box<Point>&, const core::box<Point>&)`；别的模块不能给 `geom::Point` 补一个 `operator+`。
+- 这两条合起来的结果：`a + b` 在整个程序里只有一个含义，写在别的模块的模板体里也一样。两个模块要各写一份 `operator+(A::X, B::Y)`，就得各自叫得出对方的类，也就是互相 import，而模块不允许循环依赖。
+- 代价：不能给别人的类型补运算符。第三方的类没有 `operator==`，就只能写一个具名函数。
+- C++ 对应：C++ 靠 ADL 到实参类型的命名空间里找，同时也看表达式所在的作用域，所以谁都可以给别人的类型加运算符，但加在自己命名空间里的那个在别处的模板里找不到；两个翻译单元各加一份不同的是 ODR 违规。Rust 的孤儿规则和这里是同一个思路。
 - 没有类对象参与的运算不受影响：非成员运算符函数至少要有一个类类型的参数。
 - 操作数的个数由运算符决定，写错报错。`=` 和 `[]` 必须是成员函数。
 - **`!=` 不能重载**：`a != b` 永远是 `!(a == b)`，所以 `operator==` 必须返回 `bool`。C++20 也会从 `==` 生成 `!=`，但仍然允许另写一个不一致的 `operator!=`。
@@ -982,7 +987,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4c（已完成） | `if constexpr`、`static_assert`、`sizeof`/`alignof`、§8.4 的三个 trait、整数的常量求值（§10） | `vector<T>` 对可平凡拷贝的 `T` 用 `memcpy` 扩容：`test/codegen/run-relocate.kn` |
 | M4d（已完成） | §8.1 的非类型模板参数：值实参、推导、实例化深度上限 | 固定容量的 `Ring<T, N>`：`test/codegen/run-template-values.kn` |
 | M4e（已完成） | §8.3：类模板的全特化、只声明不定义的主模板 | 每个类型在自己的模块里特化 `hash`：`test/modules/specialize.kn` |
-| M4f（已完成） | 函数模板的重载（§8.6）、`operator()`（§5.6） | `test/codegen/run-template-overloads.kn`；`hash<Point>` 用 `h(p)` 调用：`test/modules/specialize.kn` |
+| M4f（已完成） | 函数模板的重载（§8.6）、`operator()`、非成员运算符按操作数查找（§5.6） | `test/codegen/run-template-overloads.kn`；`hash<Point>` 用 `h(p)` 调用：`test/modules/specialize.kn`；`test/modules/operators.kn` |
 | M4 剩下的 | §8.1 的 concepts、别名模板；§7.3；非导出函数改内部链接 | 待定 |
 | M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
