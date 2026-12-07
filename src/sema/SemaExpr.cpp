@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -121,8 +122,15 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
     return nullptr; // an error was already reported
   if (To->isReference())
     return bindReference(E, To, Site);
-  if (isImplicitlyConvertible(From, To))
+  if (isImplicitlyConvertible(From, To)) {
+    // Initializing a class object from an existing one copies it.
+    static const char *const Actions[] = {"copy", "copy", "pass a copy of",
+                                          "return a copy of"};
+    if (To->isRecord() && requiresCopy(E) &&
+        !requireCopyable(To, E, Actions[static_cast<int>(Site)]))
+      return nullptr;
     return implicitCast(E, To);
+  }
 
   std::string F = "'" + toString(From.withoutConst()) + "'";
   std::string T = "'" + toString(To.withoutConst()) + "'";
@@ -150,6 +158,68 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
            toString(To.withoutConst()) + "(...)'";
   error(E->getLoc(), Msg, E->getRange());
   return nullptr;
+}
+
+bool Sema::requiresCopy(const Expr *E) {
+  if (E->isLValue())
+    return true;
+  switch (E->getKind()) {
+  case Expr::K_Paren:
+    return requiresCopy(cast<ParenExpr>(E)->getInner());
+  case Expr::K_Cast:
+    return requiresCopy(cast<CastExpr>(E)->getOperand());
+  case Expr::K_ImplicitCast:
+    return requiresCopy(cast<ImplicitCastExpr>(E)->getOperand());
+  case Expr::K_Conditional:
+    return requiresCopy(cast<ConditionalExpr>(E)->getThen()) ||
+           requiresCopy(cast<ConditionalExpr>(E)->getElse());
+  case Expr::K_InitList: // T{...} builds the object where it is wanted
+  case Expr::K_Call:     // and so does a function returning T
+    return false;
+  default:
+    return true; // f().m and the like: part of another object
+  }
+}
+
+bool Sema::requireCopyable(QualType T, const Expr *E, const char *Action) {
+  const RecordDecl *R = T->getRecordDecl();
+  if (R->isCopyable())
+    return true;
+  // Name the member that stands in the way, if it is not the class itself.
+  std::string Why;
+  if (R->getDestructor()) {
+    Why = "'" + R->getName().str() + "' declares a destructor";
+  } else {
+    for (const FieldDecl *F : R->getFields())
+      if (F->getType() && F->getType()->isRecord() &&
+          !F->getType()->getRecordDecl()->isCopyable()) {
+        Why = "its member '" + F->getName().str() + "' cannot be copied";
+        break;
+      }
+  }
+  error(E->getLoc(),
+        llvm::Twine("cannot ") + Action + " an object of type '" +
+            toString(T.withoutConst()) + "' because " + Why +
+            "; such a class can only be copied or moved once it declares "
+            "how, and that is not implemented yet",
+        E->getRange());
+  return false;
+}
+
+int Sema::conversionRank(const Expr *E, QualType To) const {
+  QualType From = E->getType();
+  if (To->isReference()) {
+    QualType Referent = To->getReferent();
+    bool SameType = From.getType() == Referent.getType();
+    if (E->isLValue() && SameType && (Referent.isConst() || !From.isConst()))
+      return 0;
+    if (Referent.isConst() && isImplicitlyConvertible(From, Referent))
+      return SameType ? 0 : 1;
+    return -1;
+  }
+  if (!isImplicitlyConvertible(From, To))
+    return -1;
+  return From.getType() == To.getType() ? 0 : 1;
 }
 
 Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
@@ -614,6 +684,10 @@ QualType Sema::checkAssignment(BinaryExpr *E) {
     return {};
   if (!requireModifiableLValue(E->getLHS(), E->getOpLoc(), "assign to"))
     return {};
+  // Assignment replaces an object that already exists, so it is a copy
+  // even when the right side is a temporary.
+  if (L->isRecord() && !requireCopyable(L, E->getLHS(), "assign to"))
+    return {};
   // Assigning a class object assigns every member, const ones included.
   if (L->isRecord())
     if (const FieldDecl *F = findConstField(L->getRecordDecl())) {
@@ -1045,12 +1119,19 @@ QualType Sema::checkInitList(InitListExpr *E) {
     const RecordDecl *R = Ty->getRecordDecl();
     llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
 
+    // A class with constructors is only ever created through one of them.
+    if (!R->getConstructors().empty()) {
+      if (!checkConstructorCall(E, R) || !R->isValid())
+        return {};
+      E->setType(Ty);
+      return Ty;
+    }
+
     for (const FieldDecl *F : Fields)
       if (F->getAccess() != AccessSpecifier::Public) {
         error(E->getLoc(),
               "'" + R->getName() + "' cannot be initialized from a list "
-              "because its member '" + F->getName() + "' is not public; that "
-              "takes a constructor, and constructors are not implemented yet");
+              "because its member '" + F->getName() + "' is not public; give '" + R->getName() + "' a constructor");
         Valid = false;
         break;
       }
@@ -1073,6 +1154,21 @@ QualType Sema::checkInitList(InitListExpr *E) {
       else
         Valid = false;
     }
+    // The members without a value are created from their defaults.
+    for (size_t I = Args.size(); Valid && I < Fields.size(); ++I) {
+      const FieldDecl *F = Fields[I];
+      if (F->getDefaultInit() || !F->getType() || !F->getType()->isRecord())
+        continue;
+      const RecordDecl *Member = F->getType()->getRecordDecl();
+      if (!Member->getConstructors().empty() &&
+          !Member->getDefaultConstructor()) {
+        error(E->getLoc(), "no value is given for member '" + F->getName() +
+                               "', and '" + Member->getName() +
+                               "' has no default constructor");
+        note(F->getNameLoc(), "member '" + F->getName() + "' is declared here");
+        Valid = false;
+      }
+    }
     Valid &= R->isValid();
   }
 
@@ -1080,4 +1176,154 @@ QualType Sema::checkInitList(InitListExpr *E) {
     return {};
   E->setType(Ty);
   return Ty;
+}
+
+namespace {
+
+/// "Buf(int32_t, const char*)", for listing candidates.
+std::string describeConstructor(const FunctionDecl *C) {
+  std::string S = C->getName().str() + "(";
+  for (size_t I = 0; I != C->getParams().size(); ++I) {
+    if (I)
+      S += ", ";
+    S += toString(C->getParams()[I]->getType());
+  }
+  return S + ")";
+}
+
+} // namespace
+
+bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  auto CheckArgsOnly = [&] {
+    for (Expr *Arg : Args)
+      checkExpr(Arg);
+    return false;
+  };
+  auto NoteCandidates = [&] {
+    for (const FunctionDecl *C : R->getConstructors())
+      if (C->getReturnType())
+        note(C->getNameLoc(), "candidate: '" + describeConstructor(C) + "'");
+  };
+
+  // Only constructors with the right number of parameters are candidates.
+  llvm::SmallVector<FunctionDecl *, 4> Candidates;
+  bool AnyBroken = false;
+  for (FunctionDecl *C : R->getConstructors()) {
+    if (!C->getReturnType())
+      AnyBroken = true;
+    else if (C->getParams().size() == Args.size())
+      Candidates.push_back(C);
+  }
+  if (Candidates.empty()) {
+    if (!AnyBroken) { // otherwise the missing one was already reported
+      error(E->getLoc(),
+            Args.empty()
+                ? "'" + R->getName() + "' has no default constructor; it "
+                  "must be created with arguments"
+                : "'" + R->getName() + "' has no constructor taking " +
+                      llvm::Twine(Args.size()) +
+                      (Args.size() == 1 ? " argument" : " arguments"),
+            E->getRange());
+      NoteCandidates();
+    }
+    return CheckArgsOnly();
+  }
+
+  FunctionDecl *Best = nullptr;
+  if (Candidates.size() == 1) {
+    // No choice to make: check the arguments against its parameters, so
+    // that literals take the parameter types and mismatches are reported
+    // as for any call.
+    Best = Candidates[0];
+    bool Valid = true;
+    for (size_t I = 0; I != Args.size(); ++I) {
+      QualType ParamTy = Best->getParams()[I]->getType();
+      Expr *Converted = nullptr;
+      if (checkExpr(Args[I], ParamTy))
+        Converted = convertTo(Args[I], ParamTy, ConversionSite::Argument);
+      if (Converted)
+        E->setArg(I, Converted);
+      else
+        Valid = false;
+    }
+    if (!Valid)
+      return false;
+  } else {
+    // Overload resolution (spec §6). The arguments are typed on their own
+    // first; each candidate is then ranked by how well they fit.
+    bool Valid = true;
+    for (Expr *Arg : Args)
+      Valid &= !checkExpr(Arg).isNull();
+    if (!Valid)
+      return false;
+
+    llvm::SmallVector<FunctionDecl *, 4> Viable;
+    llvm::SmallVector<llvm::SmallVector<int, 4>, 4> Ranks;
+    for (FunctionDecl *C : Candidates) {
+      llvm::SmallVector<int, 4> R;
+      bool Ok = true;
+      for (size_t I = 0; I != Args.size() && Ok; ++I) {
+        R.push_back(conversionRank(Args[I], C->getParams()[I]->getType()));
+        Ok = R.back() >= 0;
+      }
+      if (Ok) {
+        Viable.push_back(C);
+        Ranks.push_back(std::move(R));
+      }
+    }
+    if (Viable.empty()) {
+      error(E->getLoc(),
+            "no constructor of '" + R->getName() +
+                "' accepts these arguments",
+            E->getRange());
+      NoteCandidates();
+      return false;
+    }
+    // The best candidate is at least as good as every other one on every
+    // argument, and better on at least one.
+    for (size_t I = 0; I != Viable.size() && !Best; ++I) {
+      bool BeatsAll = true;
+      for (size_t J = 0; J != Viable.size() && BeatsAll; ++J) {
+        if (I == J)
+          continue;
+        bool NeverWorse = true, OnceBetter = false;
+        for (size_t K = 0; K != Args.size(); ++K) {
+          NeverWorse &= Ranks[I][K] <= Ranks[J][K];
+          OnceBetter |= Ranks[I][K] < Ranks[J][K];
+        }
+        BeatsAll = NeverWorse && OnceBetter;
+      }
+      if (BeatsAll)
+        Best = Viable[I];
+    }
+    if (!Best) {
+      error(E->getLoc(),
+            "this call to a constructor of '" + R->getName() +
+                "' is ambiguous: more than one fits equally well",
+            E->getRange());
+      for (const FunctionDecl *C : Viable)
+        note(C->getNameLoc(), "candidate: '" + describeConstructor(C) + "'");
+      return false;
+    }
+    for (size_t I = 0; I != Args.size(); ++I) {
+      Expr *Converted = convertTo(Args[I], Best->getParams()[I]->getType(),
+                                  ConversionSite::Argument);
+      if (!Converted)
+        return false;
+      E->setArg(I, Converted);
+    }
+  }
+
+  if (Best->getAccess() != AccessSpecifier::Public && currentClass() != R) {
+    error(E->getLoc(),
+          llvm::Twine("this constructor of '") + R->getName() + "' is " +
+              (Best->getAccess() == AccessSpecifier::Private ? "private"
+                                                             : "protected"),
+          E->getRange());
+    note(Best->getNameLoc(), "it is declared here");
+    return false;
+  }
+  E->setConstructor(Best);
+  return true;
 }

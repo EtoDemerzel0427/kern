@@ -1,0 +1,78 @@
+// What Sema adds for constructors: every way of creating an object of a
+// class with constructors becomes T{args} marked with the chosen constructor,
+// and each member initializer becomes one expression of the member's type.
+// RUN: %kernc --dump-typed-ast %s | FileCheck %s --strict-whitespace --match-full-lines
+
+class Buf {
+public:
+    Buf() = default;
+    Buf(int32_t n) : size{n}, cap(n * 2) { }
+    Buf(int32_t n, int32_t c);
+    ~Buf();
+private:
+    int32_t size = 0;
+    int32_t cap = 0;
+};
+
+Buf::Buf(int32_t n, int32_t c) : size{n}, cap{c} { }
+Buf::~Buf() { size = 0; }
+
+void f() {
+    Buf a;
+    Buf b{1};
+    Buf c = Buf(1, 2);
+}
+
+// CHECK:TranslationUnit
+// CHECK-NEXT:  RecordDecl <6:1> class Buf
+// CHECK-NEXT:    FieldDecl <13:5> size 'int32_t' private
+// CHECK-NEXT:      IntegerLiteral <13:20> 0 : 'int32_t'
+// CHECK-NEXT:    FieldDecl <14:5> cap 'int32_t' private
+// CHECK-NEXT:      IntegerLiteral <14:19> 0 : 'int32_t'
+// CHECK-NEXT:    ConstructorDecl <8:5> Buf
+// CHECK-NEXT:      CompoundStmt <8:13>
+// CHECK-NEXT:    ConstructorDecl <9:5> Buf
+// CHECK-NEXT:      ParamDecl <9:9> n 'int32_t'
+// CHECK-NEXT:      MemberInit <9:22> size
+// CHECK-NEXT:        InitListExpr <9:22> : 'int32_t'
+// CHECK-NEXT:          DeclRefExpr <9:27> n : 'int32_t' lvalue
+// CHECK-NEXT:      MemberInit <9:31> cap
+// CHECK-NEXT:        InitListExpr <9:31> : 'int32_t'
+// CHECK-NEXT:          BinaryExpr <9:35> '*' : 'int32_t'
+// CHECK-NEXT:            DeclRefExpr <9:35> n : 'int32_t' lvalue
+// CHECK-NEXT:            IntegerLiteral <9:39> 2 : 'int32_t'
+// CHECK-NEXT:      CompoundStmt <9:42>
+// CHECK-NEXT:    ConstructorDecl <10:5> Buf
+// CHECK-NEXT:      ParamDecl <10:9> n 'int32_t'
+// CHECK-NEXT:      ParamDecl <10:20> c 'int32_t'
+// CHECK-NEXT:    DestructorDecl <11:5> ~Buf
+// CHECK-NEXT:  ConstructorDecl <17:1> Buf::Buf
+// CHECK-NEXT:    ParamDecl <17:10> n 'int32_t'
+// CHECK-NEXT:    ParamDecl <17:21> c 'int32_t'
+// CHECK-NEXT:    MemberInit <17:34> size
+// CHECK-NEXT:      InitListExpr <17:34> : 'int32_t'
+// CHECK-NEXT:        DeclRefExpr <17:39> n : 'int32_t' lvalue
+// CHECK-NEXT:    MemberInit <17:43> cap
+// CHECK-NEXT:      InitListExpr <17:43> : 'int32_t'
+// CHECK-NEXT:        DeclRefExpr <17:47> c : 'int32_t' lvalue
+// CHECK-NEXT:    CompoundStmt <17:50>
+// CHECK-NEXT:  DestructorDecl <18:1> Buf::~Buf
+// CHECK-NEXT:    CompoundStmt <18:13>
+// CHECK-NEXT:      ExprStmt <18:15>
+// CHECK-NEXT:        BinaryExpr <18:15> '=' : 'int32_t' lvalue
+// CHECK-NEXT:          DeclRefExpr <18:15> size : 'int32_t' lvalue
+// CHECK-NEXT:          IntegerLiteral <18:22> 0 : 'int32_t'
+// CHECK-NEXT:  FunctionDecl <20:1> f 'void'
+// CHECK-NEXT:    CompoundStmt <20:10>
+// CHECK-NEXT:      DeclStmt <21:5>
+// CHECK-NEXT:        VarDecl <21:5> a 'Buf' init=copy
+// CHECK-NEXT:          InitListExpr <21:5> : 'Buf' constructor
+// CHECK-NEXT:      DeclStmt <22:5>
+// CHECK-NEXT:        VarDecl <22:5> b 'Buf' init=copy
+// CHECK-NEXT:          InitListExpr <22:5> : 'Buf' constructor
+// CHECK-NEXT:            IntegerLiteral <22:11> 1 : 'int32_t'
+// CHECK-NEXT:      DeclStmt <23:5>
+// CHECK-NEXT:        VarDecl <23:5> c 'Buf' init=copy
+// CHECK-NEXT:          InitListExpr <23:13> 'Buf' : 'Buf' constructor
+// CHECK-NEXT:            IntegerLiteral <23:17> 1 : 'int32_t'
+// CHECK-NEXT:            IntegerLiteral <23:20> 2 : 'int32_t'

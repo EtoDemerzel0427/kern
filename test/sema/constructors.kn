@@ -1,0 +1,104 @@
+// Errors in constructors and destructors: declarations, member initializer
+// lists, choosing a constructor, and objects that cannot be copied. Sema
+// checks a file in layers, so the diagnostics are matched in any order.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Res {
+    int32_t fd;
+    Res(int32_t f) : fd{f} { }
+    ~Res() { }
+};
+struct Holder { Res r; int32_t n = 0; };
+class Buf {
+public:
+    Buf() = default;
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this constructor does not initialize member 'tag'
+    // CHECK-DAG: constructors.kn:[[@LINE-2]]:5: error: this constructor does not initialize member 'res'
+    Buf(int32_t n) : size{n} { }
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this constructor does not initialize member 'tag'
+    // CHECK-DAG: constructors.kn:[[@LINE-2]]:5: error: this constructor does not initialize member 'res'
+    Buf(int64_t n) : size{0} { }
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this constructor does not initialize member 'tag'
+    // CHECK-DAG: constructors.kn:[[@LINE-2]]:5: error: this constructor does not initialize member 'res'
+    Buf(int32_t a, int32_t b) : cap{b}, size{a} { }
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:41: error: member 'size' is initialized out of order
+    // CHECK-DAG: constructors.kn:[[@LINE-2]]:5: error: this constructor does not initialize member 'tag'
+    // CHECK-DAG: constructors.kn:[[@LINE-3]]:5: error: this constructor does not initialize member 'res'
+    Buf(bool b) : size{1}, size{2}, nope{3} { }
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:28: error: member 'size' is initialized more than once
+    // CHECK-DAG: constructors.kn:[[@LINE-2]]:37: error: 'Buf' has no data member 'nope'
+    // CHECK-DAG: constructors.kn:[[@LINE-3]]:5: error: this constructor does not initialize member 'tag'
+    // CHECK-DAG: constructors.kn:[[@LINE-4]]:5: error: this constructor does not initialize member 'res'
+    Buf(double d) { }
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this constructor does not initialize member 'tag'
+    // CHECK-DAG: constructors.kn:[[@LINE-2]]:5: error: this constructor does not initialize member 'res'
+    Buf(int32_t n) { }
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: 'Buf' already has a constructor with these parameters
+    Buf(const Buf& o) { }
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: copy and move constructors are not implemented yet
+    int32_t get() const { return size; }
+private:
+    Buf(char c) : size{0}, cap{0}, tag{0} { }
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this constructor does not initialize member 'res'
+    int32_t size = 0;
+    int32_t cap = 0;
+    const int32_t tag;
+    Res res;
+};
+struct Two { Two(int32_t a); Two(int64_t a, int32_t b); Two(int32_t a, int64_t b); ~Two(); ~Two(); };
+// CHECK-DAG: constructors.kn:[[@LINE-1]]:92: error: 'Two' already has a destructor
+Two::Two(int32_t a) { }
+Two::Two(double d) { }
+// CHECK-DAG: constructors.kn:[[@LINE-1]]:6: error: 'Two' has no constructor with these parameters
+Two::~Two() { }
+Res::~Res() { }
+// CHECK-DAG: constructors.kn:[[@LINE-1]]:7: error: redefinition of 'Res::~Res'
+Holder::~Holder() { }
+// CHECK-DAG: constructors.kn:[[@LINE-1]]:10: error: 'Holder' does not declare a destructor
+int32_t Buf::Buf() { }
+// CHECK-DAG: constructors.kn:[[@LINE-1]]:14: error: 'Buf' has no member function 'Buf'
+Buf::get() { }
+// CHECK-DAG: constructors.kn:[[@LINE-1]]:6: error: a member function defined outside its class needs its return type in front: 'T Buf::name(...)'
+
+Res make() { return Res{1}; }
+Res pass(Res r) { return r; }
+// CHECK-DAG: constructors.kn:[[@LINE-1]]:26: error: cannot return a copy of an object of type 'Res' because 'Res' declares a destructor
+
+void g() {
+    Res a{1};
+    Res b = a;
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:13: error: cannot copy an object of type 'Res' because 'Res' declares a destructor
+    Res c;
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: 'Res' has no default constructor
+    Res d{1, 2};
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: 'Res' has no constructor taking 2 arguments
+    Res e = make();
+    a = make();
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: cannot assign to an object of type 'Res' because 'Res' declares a destructor
+    pass(a);
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:10: error: cannot pass a copy of an object of type 'Res' because 'Res' declares a destructor
+    pass(Res{2});
+    auto f = a;
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:14: error: cannot copy an object of type 'Res' because 'Res' declares a destructor
+    Holder h{Res{1}};
+    Holder h2 = h;
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:17: error: cannot copy an object of type 'Holder' because its member 'r' cannot be copied
+    Holder h3{};
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: no value is given for member 'r', and 'Res' has no default constructor
+    Buf p{'c'};
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this constructor of 'Buf' is private
+    Two t{1, 2};
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this call to a constructor of 'Two' is ambiguous: more than one fits equally well
+    Two u{1};
+    Two v{c"x"};
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:11: error: cannot pass a value of type 'const char*' to a parameter of type 'int32_t'
+    Two w(1);
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:10: error: 'w(...)' is not a valid initializer
+    int8_t small = 1;
+    Buf q{small};
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this call to a constructor of 'Buf' is ambiguous: more than one fits equally well
+    Res r = true ? a : Res{1};
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:13: error: cannot copy an object of type 'Res' because 'Res' declares a destructor
+    Res s = make().fd;
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:13: error: cannot initialize a variable of type 'Res' with a value of type 'int32_t'
+}

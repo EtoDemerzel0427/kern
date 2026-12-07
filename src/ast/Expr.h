@@ -395,11 +395,17 @@ public:
   TypeRepr *getTypeRepr() const { return Type; }
   llvm::ArrayRef<Expr *> getArgs() const { return Args; }
   void setArg(unsigned I, Expr *E) { Args[I] = E; }
+  /// The constructor the values are passed to, or null when the class is
+  /// an aggregate and the values initialize its members directly. Set by
+  /// semantic analysis.
+  const FunctionDecl *getConstructor() const { return Ctor; }
+  void setConstructor(const FunctionDecl *F) { Ctor = F; }
   static bool classof(const Expr *E) { return E->getKind() == K_InitList; }
 
 private:
   TypeRepr *Type;
   llvm::MutableArrayRef<Expr *> Args;
+  const FunctionDecl *Ctor = nullptr;
 };
 
 /// 'this': inside a member function, a pointer to the object the function

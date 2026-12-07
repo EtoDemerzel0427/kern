@@ -1,0 +1,185 @@
+// Object lifetimes. Every constructor and destructor prints, so the output
+// shows that each object is destroyed exactly once and in the right order:
+// locals in reverse at the end of their scope and on break, continue and
+// return; temporaries at the end of the full expression; members after the
+// destructor body, in reverse.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines --strict-whitespace
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+class Tracer {
+public:
+    Tracer(int32_t id) : id{id} { printf(c"  +%d\n", id); }
+    Tracer(int32_t a, int32_t b);
+    ~Tracer();
+    int32_t get() const { return id; }
+private:
+    int32_t id;
+};
+Tracer::Tracer(int32_t a, int32_t b) : id{a * 10 + b} { printf(c"  +%d\n", id); }
+Tracer::~Tracer() { printf(c"  -%d\n", id); }
+
+struct Pair {
+    Tracer first;
+    Tracer second;
+};
+
+class Owner {
+public:
+    Owner() : a{1}, b{2} { printf(c"  +Owner\n"); }
+    ~Owner() { printf(c"  -Owner\n"); }
+private:
+    Tracer a;
+    Tracer b;
+    int32_t n = 0;
+};
+
+struct Counter {
+    Counter() = default;
+    Counter(int32_t start) : n{start} { }
+    Counter(int64_t start, int32_t step) : n{int32_t(start)}, step{step} { }
+    int32_t n = 100;
+    int32_t step = 1;
+};
+
+Tracer make(int32_t id) { return Tracer{id}; }
+int32_t use(Tracer t) { return t.get(); }
+int32_t peek(const Tracer& t) { return t.get(); }
+
+int32_t early(int32_t n) {
+    Tracer a{50};
+    if (n > 0) {
+        Tracer b{51};
+        return a.get() + b.get();
+    }
+    Tracer c{52};
+    return c.get();
+}
+
+int32_t main() {
+    printf(c"scope\n");
+    {
+        Tracer a{1};
+        Tracer b = Tracer(2);
+        Tracer c = Tracer{3};
+    }
+    printf(c"temporaries\n");
+    printf(c"  got %d\n", use(Tracer{4}) + peek(Tracer{5}));
+    make(6);
+    printf(c"  after discard\n");
+    int32_t v = make(7).get();
+    printf(c"  v %d\n", v);
+    printf(c"extended\n");
+    {
+        const Tracer& r = make(8);
+        printf(c"  bound %d\n", r.get());
+    }
+    printf(c"loop\n");
+    for (int32_t i = 0; i < 4; ++i) {
+        Tracer t{10 + i};
+        if (i == 1) { continue; }
+        if (i == 2) { break; }
+        printf(c"  body %d\n", i);
+    }
+    printf(c"early\n");
+    printf(c"  r %d\n", early(1));
+    printf(c"  r %d\n", early(0));
+    printf(c"members\n");
+    {
+        Pair p{Tracer{20}, Tracer{2, 1}};
+        Owner o;
+    }
+    printf(c"conditional\n");
+    for (int32_t i = 0; i < 2; ++i) {
+        int32_t x = i == 0 ? make(30).get() : 0;
+        bool both = i == 1 && make(31).get() == 31;
+        printf(c"  x %d both %d\n", x, int32_t(both));
+    }
+    printf(c"condition\n");
+    if (make(40).get() == 40) {
+        printf(c"  in then\n");
+    }
+    while (make(41).get() != 41) { }
+    printf(c"overloads\n");
+    Counter c0;
+    Counter c1{5};
+    Counter c2{7, 2};
+    Counter c3 = c2;
+    printf(c"  %d %d %d %d %d\n", c0.n, c1.n, c2.n, c2.step, c3.n);
+    printf(c"end of main\n");
+    Tracer last{99};
+    return 0;
+}
+
+// CHECK:scope
+// CHECK-NEXT:  +1
+// CHECK-NEXT:  +2
+// CHECK-NEXT:  +3
+// CHECK-NEXT:  -3
+// CHECK-NEXT:  -2
+// CHECK-NEXT:  -1
+// CHECK-NEXT:temporaries
+// CHECK-NEXT:  +4
+// CHECK-NEXT:  +5
+// CHECK-NEXT:  got 9
+// CHECK-NEXT:  -5
+// CHECK-NEXT:  -4
+// CHECK-NEXT:  +6
+// CHECK-NEXT:  -6
+// CHECK-NEXT:  after discard
+// CHECK-NEXT:  +7
+// CHECK-NEXT:  -7
+// CHECK-NEXT:  v 7
+// CHECK-NEXT:extended
+// CHECK-NEXT:  +8
+// CHECK-NEXT:  bound 8
+// CHECK-NEXT:  -8
+// CHECK-NEXT:loop
+// CHECK-NEXT:  +10
+// CHECK-NEXT:  body 0
+// CHECK-NEXT:  -10
+// CHECK-NEXT:  +11
+// CHECK-NEXT:  -11
+// CHECK-NEXT:  +12
+// CHECK-NEXT:  -12
+// CHECK-NEXT:early
+// CHECK-NEXT:  +50
+// CHECK-NEXT:  +51
+// CHECK-NEXT:  -51
+// CHECK-NEXT:  -50
+// CHECK-NEXT:  r 101
+// CHECK-NEXT:  +50
+// CHECK-NEXT:  +52
+// CHECK-NEXT:  -52
+// CHECK-NEXT:  -50
+// CHECK-NEXT:  r 52
+// CHECK-NEXT:members
+// CHECK-NEXT:  +20
+// CHECK-NEXT:  +21
+// CHECK-NEXT:  +1
+// CHECK-NEXT:  +2
+// CHECK-NEXT:  +Owner
+// CHECK-NEXT:  -Owner
+// CHECK-NEXT:  -2
+// CHECK-NEXT:  -1
+// CHECK-NEXT:  -21
+// CHECK-NEXT:  -20
+// CHECK-NEXT:conditional
+// CHECK-NEXT:  +30
+// CHECK-NEXT:  -30
+// CHECK-NEXT:  x 30 both 0
+// CHECK-NEXT:  +31
+// CHECK-NEXT:  -31
+// CHECK-NEXT:  x 0 both 1
+// CHECK-NEXT:condition
+// CHECK-NEXT:  +40
+// CHECK-NEXT:  -40
+// CHECK-NEXT:  in then
+// CHECK-NEXT:  +41
+// CHECK-NEXT:  -41
+// CHECK-NEXT:overloads
+// CHECK-NEXT:  100 5 7 2 7
+// CHECK-NEXT:end of main
+// CHECK-NEXT:  +99
+// CHECK-NEXT:  -99

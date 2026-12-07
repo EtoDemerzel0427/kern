@@ -88,8 +88,79 @@ private:
 
   llvm::Function *getFunction(const FunctionDecl *F);
   void emitFunctionBody(const FunctionDecl *F);
+  /// Emits S in a scope of its own: the variables it declares are
+  /// destroyed when it is left. A declaration is the exception; its
+  /// variable belongs to the scope around it.
   void emitStmt(const Stmt *S);
+  void emitStmtImpl(const Stmt *S);
+  /// For the body of an if or a loop, which is a scope even when it is a
+  /// single declaration.
+  void emitScoped(const Stmt *S) {
+    size_t Mark = Cleanups.size();
+    emitStmt(S);
+    popCleanupsTo(Mark);
+  }
   void emitLocalVar(const VarDecl *V);
+  /// The start of a constructor: gives every member its initial value, in
+  /// declaration order.
+  void emitMemberInits(const FunctionDecl *Ctor);
+
+  //===--- Destruction ----------------------------------------------------===//
+  //
+  // Kern has no exceptions, so an object can only die at points that are
+  // visible in the source: the end of its scope, a break, continue or
+  // return that leaves the scope, or the end of the full expression for a
+  // temporary. At each such point the destructor calls are simply emitted
+  // in line, newest object first.
+
+  /// An object that has to be destroyed later.
+  struct Cleanup {
+    llvm::Value *Addr;
+    QualType Ty;
+    /// For a temporary created in code that may not run ("a ? T{} : b"):
+    /// a bool that says at run time whether it was created. Null otherwise.
+    llvm::Value *Flag;
+  };
+  static bool needsDestruction(QualType T) {
+    return T->isRecord() && T->getRecordDecl()->needsDestruction();
+  }
+  /// Runs the destructor of the object at Addr, or, for a class without
+  /// one, the destructors of its members.
+  void emitDestroy(llvm::Value *Addr, QualType T);
+  void emitCleanup(const Cleanup &C);
+  /// Destroys the variables of every scope being left, down to Depth
+  /// entries on the stack, without forgetting them: used by break,
+  /// continue and return, after which the scopes are still open in the
+  /// source.
+  void emitCleanupsTo(size_t Depth) {
+    for (size_t I = Cleanups.size(); I-- > Depth;)
+      emitCleanup(Cleanups[I]);
+  }
+  /// The normal end of a scope.
+  void popCleanupsTo(size_t Depth) {
+    emitCleanupsTo(Depth);
+    Cleanups.truncate(Depth);
+  }
+  /// Registers a temporary that was just created.
+  void pushTemporary(llvm::Value *Addr, QualType T);
+  /// A full expression: a whole expression statement, initializer or
+  /// condition. Temporaries created while it is evaluated are destroyed
+  /// when it ends, as in C++.
+  struct FullExpr {
+    explicit FullExpr(CodeGen &CG) : CG(CG), Mark(CG.Temporaries.size()) {}
+    ~FullExpr() {
+      for (size_t I = CG.Temporaries.size(); I-- > Mark;)
+        CG.emitCleanup(CG.Temporaries[I]);
+      CG.Temporaries.truncate(Mark);
+    }
+    CodeGen &CG;
+    size_t Mark;
+  };
+  /// Evaluates a condition as a full expression.
+  llvm::Value *emitCondition(const Expr *E) {
+    FullExpr Scope(*this);
+    return emitRValue(E);
+  }
 
   llvm::AllocaInst *createAlloca(QualType T, llvm::StringRef Name);
   /// Whether F returns its result through a hidden pointer parameter.
@@ -147,6 +218,13 @@ private:
   /// Dest receives the result of a call that returns a class; it is null
   /// for every other call.
   llvm::Value *emitCall(const CallExpr *E, llvm::Value *Dest = nullptr);
+  /// Evaluates the arguments of a call to F, left to right, and appends
+  /// them to Out.
+  void emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
+                    llvm::SmallVectorImpl<llvm::Value *> &Out);
+  /// Runs a constructor on the raw storage at Dest.
+  void emitConstructorCall(const FunctionDecl *Ctor, llvm::Value *Dest,
+                           llvm::ArrayRef<Expr *> Args);
 
   /// The operation itself, once both operands are values.
   llvm::Value *emitBinaryOp(BinaryOp Op, llvm::Value *L, llvm::Value *R,
@@ -180,9 +258,20 @@ private:
   llvm::Value *ThisValue = nullptr;
   llvm::BasicBlock *TrapBlock = nullptr;
 
+  /// Local variables that need destruction, oldest first.
+  llvm::SmallVector<Cleanup, 16> Cleanups;
+  /// Temporaries of the full expression being evaluated.
+  llvm::SmallVector<Cleanup, 8> Temporaries;
+  /// Non-zero while emitting code that runs only on some paths through
+  /// the current full expression: a branch of ?:, the right side of && or ||.
+  unsigned ConditionalDepth = 0;
+
   struct LoopTargets {
     llvm::BasicBlock *Break;
     llvm::BasicBlock *Continue;
+    /// How many cleanups were live when the loop body was entered; break
+    /// and continue destroy everything above that.
+    size_t CleanupDepth;
   };
   llvm::SmallVector<LoopTargets, 4> Loops;
 };
@@ -271,7 +360,15 @@ std::string getSymbolName(const FunctionDecl *F) {
   std::string Name = "_K";
   if (const RecordDecl *R = F->getParent())
     Name += (llvm::Twine(R->getName().size()) + R->getName()).str();
-  Name += (llvm::Twine(F->getName().size()) + F->getName()).str();
+  // Constructors have no name of their own. They are numbered in
+  // declaration order until overloading brings parameter types into
+  // symbol names.
+  if (F->isConstructor())
+    Name += ("C" + llvm::Twine(F->getConstructorIndex())).str();
+  else if (F->isDestructor())
+    Name += "D";
+  else
+    Name += (llvm::Twine(F->getName().size()) + F->getName()).str();
   return Name;
 }
 
@@ -358,6 +455,9 @@ void CodeGen::emitFunctionBody(const FunctionDecl *F) {
   CurDecl = F;
   TrapBlock = nullptr;
   Locals.clear();
+  Cleanups.clear();
+  Temporaries.clear();
+  ConditionalDepth = 0;
 
   B.SetInsertPoint(createBlock("entry"));
 
@@ -385,11 +485,27 @@ void CodeGen::emitFunctionBody(const FunctionDecl *F) {
     Locals[P] = Slot;
   }
 
+  if (F->isConstructor())
+    emitMemberInits(F);
+  if (F->isDestructor()) {
+    // After the body, the members are destroyed in reverse order. They
+    // are registered like local variables declared before the body, so
+    // every way out of the destructor destroys them.
+    const RecordDecl *R = F->getParent();
+    for (const FieldDecl *Field : R->getFields())
+      if (needsDestruction(Field->getType()))
+        Cleanups.push_back({B.CreateStructGEP(recordType(R), ThisValue,
+                                              Field->getIndex(),
+                                              Field->getName()),
+                            Field->getType(), nullptr});
+  }
+
   emitStmt(F->getBody());
 
   // Falling off the end. Sema proved this cannot happen in a function that
   // returns a value, except for main, where it means "return 0".
   if (!B.GetInsertBlock()->hasTerminator()) {
+    emitCleanupsTo(0);
     if (F->getReturnType()->isVoid())
       B.CreateRetVoid();
     else if (F->getName() == "main")
@@ -414,8 +530,13 @@ std::unique_ptr<llvm::Module> CodeGen::run(const TranslationUnit &TU) {
   for (const Decl *D : TU.getDecls()) {
     if (const auto *F = dyn_cast<FunctionDecl>(D))
       Functions.push_back(F);
-    else if (const auto *R = dyn_cast<RecordDecl>(D))
+    else if (const auto *R = dyn_cast<RecordDecl>(D)) {
+      Functions.append(R->getConstructors().begin(),
+                       R->getConstructors().end());
+      if (R->getDestructor())
+        Functions.push_back(R->getDestructor());
       Functions.append(R->getMethods().begin(), R->getMethods().end());
+    }
   }
   for (const FunctionDecl *F : Functions)
     getFunction(F);
@@ -438,18 +559,115 @@ void CodeGen::emitLocalVar(const VarDecl *V) {
   if (T->isReference()) {
     // A reference is bound once and never changes, so it needs no storage
     // of its own: the name simply stands for the address it was bound to.
-    Locals[V] = emitReferenceBinding(V->getInitArgs()[0]);
+    const Expr *Init = V->getInitArgs()[0];
+    QualType InitTy = Init->getType();
+    if (!Init->isLValue() && isAggregate(InitTy)) {
+      // "const T& r = T{...};" The temporary lives as long as the
+      // reference does (lifetime extension), so it is created and
+      // destroyed like a local variable.
+      llvm::AllocaInst *Slot = createAlloca(InitTy, V->getName());
+      {
+        FullExpr Scope(*this);
+        emitAggregate(Init, Slot);
+      }
+      Locals[V] = Slot;
+      if (needsDestruction(InitTy))
+        Cleanups.push_back({Slot, InitTy, nullptr});
+      return;
+    }
+    FullExpr Scope(*this);
+    Locals[V] = emitReferenceBinding(Init);
     return;
   }
   llvm::AllocaInst *Slot = createAlloca(T, V->getName());
   Locals[V] = Slot;
 
-  if (!V->getInitArgs().empty())
-    emitInit(V->getInitArgs()[0], Slot, T);
-  else if (V->getInitStyle() == VarDecl::InitStyle::None)
-    emitDefaultInit(Slot, T); // "T x;", a class whose members have defaults
-  else
-    B.CreateStore(llvm::Constant::getNullValue(memoryType(T)), Slot); // T x{};
+  {
+    FullExpr Scope(*this);
+    if (!V->getInitArgs().empty())
+      emitInit(V->getInitArgs()[0], Slot, T);
+    else if (V->getInitStyle() == VarDecl::InitStyle::None)
+      emitDefaultInit(Slot, T); // "T x;", a class whose members have defaults
+    else
+      B.CreateStore(llvm::Constant::getNullValue(memoryType(T)), Slot); // T x{};
+  }
+  // Registered only now: the variable exists once its initializer is done.
+  if (needsDestruction(T))
+    Cleanups.push_back({Slot, T, nullptr});
+}
+
+void CodeGen::emitMemberInits(const FunctionDecl *Ctor) {
+  const RecordDecl *R = Ctor->getParent();
+  for (const FieldDecl *F : R->getFields()) {
+    llvm::Value *Addr = B.CreateStructGEP(recordType(R), ThisValue,
+                                          F->getIndex(), F->getName());
+    // The value comes from the member initializer list, else from the
+    // member's default, else from its type's default constructor.
+    const Expr *Init = F->getDefaultInit();
+    for (const MemberInit &MI : Ctor->getMemberInits())
+      if (MI.Field == F)
+        Init = MI.Init;
+    FullExpr Scope(*this);
+    if (Init)
+      emitInit(Init, Addr, F->getType());
+    else
+      emitDefaultInit(Addr, F->getType());
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Destruction
+//===----------------------------------------------------------------------===//
+
+void CodeGen::emitDestroy(llvm::Value *Addr, QualType T) {
+  const RecordDecl *R = T->getRecordDecl();
+  if (const FunctionDecl *D = R->getDestructor()) {
+    // The destructor function destroys the members itself after its body.
+    llvm::Function *Fn = getFunction(D);
+    B.CreateCall(Fn, {Addr})->setAttributes(Fn->getAttributes());
+    return;
+  }
+  // No destructor of its own: only the members have something to do.
+  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  for (size_t I = Fields.size(); I-- > 0;)
+    if (needsDestruction(Fields[I]->getType()))
+      emitDestroy(B.CreateStructGEP(recordType(R), Addr, I),
+                  Fields[I]->getType());
+}
+
+void CodeGen::emitCleanup(const Cleanup &C) {
+  if (!C.Flag) {
+    emitDestroy(C.Addr, C.Ty);
+    return;
+  }
+  llvm::BasicBlock *Destroy = createBlock("cleanup");
+  llvm::BasicBlock *Done = createBlock("cleanup.done");
+  B.CreateCondBr(B.CreateLoad(B.getInt1Ty(), C.Flag), Destroy, Done);
+  B.SetInsertPoint(Destroy);
+  emitDestroy(C.Addr, C.Ty);
+  // Reset for the next time this expression runs, in a loop for example.
+  B.CreateStore(B.getFalse(), C.Flag);
+  B.CreateBr(Done);
+  B.SetInsertPoint(Done);
+}
+
+void CodeGen::pushTemporary(llvm::Value *Addr, QualType T) {
+  if (!needsDestruction(T))
+    return;
+  llvm::Value *Flag = nullptr;
+  if (ConditionalDepth != 0) {
+    // The flag starts out false at function entry. The store goes right
+    // after the allocas, which keeps them together at the top.
+    llvm::BasicBlock &Entry = CurFn->getEntryBlock();
+    auto Pos = Entry.begin();
+    while (Pos != Entry.end() && isa<llvm::AllocaInst>(*Pos))
+      ++Pos;
+    llvm::IRBuilder<> EntryBuilder(&Entry, Pos);
+    Flag = EntryBuilder.CreateAlloca(B.getInt1Ty(), nullptr, "cleanup.active");
+    EntryBuilder.CreateStore(B.getFalse(), Flag);
+    B.CreateStore(B.getTrue(), Flag);
+  }
+  Temporaries.push_back({Addr, T, Flag});
 }
 
 void CodeGen::emitInit(const Expr *E, llvm::Value *Dest, QualType T) {
@@ -465,6 +683,10 @@ void CodeGen::emitDefaultInit(llvm::Value *Dest, QualType T) {
     return;
   }
   const RecordDecl *R = T->getRecordDecl();
+  if (const FunctionDecl *Ctor = R->getDefaultConstructor()) {
+    emitConstructorCall(Ctor, Dest, {});
+    return;
+  }
   for (const FieldDecl *F : R->getFields()) {
     llvm::Value *Addr = B.CreateStructGEP(recordType(R), Dest, F->getIndex());
     if (F->getDefaultInit())
@@ -479,6 +701,11 @@ void CodeGen::emitDefaultInit(llvm::Value *Dest, QualType T) {
 void CodeGen::emitInitList(const InitListExpr *E, llvm::Value *Dest) {
   const RecordDecl *R = E->getType()->getRecordDecl();
   llvm::ArrayRef<Expr *> Args = E->getArgs();
+  // A class with constructors: the values are arguments to one of them.
+  if (const FunctionDecl *Ctor = E->getConstructor()) {
+    emitConstructorCall(Ctor, Dest, Args);
+    return;
+  }
   for (const FieldDecl *F : R->getFields()) {
     llvm::Value *Addr = B.CreateStructGEP(recordType(R), Dest, F->getIndex());
     if (F->getIndex() < Args.size())
@@ -491,6 +718,16 @@ void CodeGen::emitInitList(const InitListExpr *E, llvm::Value *Dest) {
 }
 
 void CodeGen::emitStmt(const Stmt *S) {
+  if (isa<DeclStmt>(S)) {
+    emitStmtImpl(S);
+    return;
+  }
+  size_t Mark = Cleanups.size();
+  emitStmtImpl(S);
+  popCleanupsTo(Mark);
+}
+
+void CodeGen::emitStmtImpl(const Stmt *S) {
   switch (S->getKind()) {
   case Stmt::K_Compound:
     for (const Stmt *Child : cast<CompoundStmt>(S)->getBody())
@@ -503,6 +740,7 @@ void CodeGen::emitStmt(const Stmt *S) {
 
   case Stmt::K_Expr: {
     const Expr *E = cast<ExprStmt>(S)->getExpr();
+    FullExpr Scope(*this);
     // The value is thrown away, but a class value still needs somewhere to
     // be built.
     if (isAggregate(E->getType()))
@@ -525,15 +763,15 @@ void CodeGen::emitStmt(const Stmt *S) {
     llvm::BasicBlock *Then = createBlock("if.then");
     llvm::BasicBlock *End = createBlock("if.end");
     llvm::BasicBlock *Else = If->getElse() ? createBlock("if.else") : End;
-    B.CreateCondBr(emitRValue(If->getCond()), Then, Else);
+    B.CreateCondBr(emitCondition(If->getCond()), Then, Else);
 
     B.SetInsertPoint(Then);
-    emitStmt(If->getThen());
+    emitScoped(If->getThen());
     branchTo(End);
 
     if (If->getElse()) {
       B.SetInsertPoint(Else);
-      emitStmt(If->getElse());
+      emitScoped(If->getElse());
       branchTo(End);
     }
     B.SetInsertPoint(End);
@@ -551,11 +789,11 @@ void CodeGen::emitStmt(const Stmt *S) {
 
     B.CreateBr(Cond);
     B.SetInsertPoint(Cond);
-    B.CreateCondBr(emitRValue(W->getCond()), Body, End);
+    B.CreateCondBr(emitCondition(W->getCond()), Body, End);
 
     B.SetInsertPoint(Body);
-    Loops.push_back({End, Cond});
-    emitStmt(W->getBody());
+    Loops.push_back({End, Cond, Cleanups.size()});
+    emitScoped(W->getBody());
     Loops.pop_back();
     branchTo(Cond);
 
@@ -572,13 +810,13 @@ void CodeGen::emitStmt(const Stmt *S) {
 
     B.CreateBr(Body);
     B.SetInsertPoint(Body);
-    Loops.push_back({End, Cond});
-    emitStmt(D->getBody());
+    Loops.push_back({End, Cond, Cleanups.size()});
+    emitScoped(D->getBody());
     Loops.pop_back();
     branchTo(Cond);
 
     B.SetInsertPoint(Cond);
-    B.CreateCondBr(emitRValue(D->getCond()), Body, End);
+    B.CreateCondBr(emitCondition(D->getCond()), Body, End);
 
     B.SetInsertPoint(End);
     return;
@@ -601,18 +839,19 @@ void CodeGen::emitStmt(const Stmt *S) {
     B.CreateBr(Cond);
     B.SetInsertPoint(Cond);
     if (F->getCond())
-      B.CreateCondBr(emitRValue(F->getCond()), Body, End);
+      B.CreateCondBr(emitCondition(F->getCond()), Body, End);
     else
       B.CreateBr(Body); // for (;;)
 
     B.SetInsertPoint(Body);
-    Loops.push_back({End, Inc});
-    emitStmt(F->getBody());
+    Loops.push_back({End, Inc, Cleanups.size()});
+    emitScoped(F->getBody());
     Loops.pop_back();
     branchTo(Inc);
 
     B.SetInsertPoint(Inc);
     if (F->getInc()) {
+      FullExpr Scope(*this);
       if (isAggregate(F->getInc()->getType()))
         emitObjectAddress(F->getInc());
       else
@@ -626,27 +865,35 @@ void CodeGen::emitStmt(const Stmt *S) {
 
   case Stmt::K_Return: {
     const auto *R = cast<ReturnStmt>(S);
-    if (!R->getValue()) {
-      B.CreateRetVoid();
-    } else if (returnsIndirectly(CurDecl)) {
-      // Build the result directly in the caller's storage.
-      emitAggregate(R->getValue(), CurFn->getArg(0));
-      B.CreateRetVoid();
-    } else if (CurDecl->getReturnType()->isReference()) {
-      B.CreateRet(emitReferenceBinding(R->getValue()));
-    } else {
-      B.CreateRet(emitRValue(R->getValue()));
+    // The value is computed first, then its temporaries die, then every
+    // local variable of the function, and only then does control leave.
+    llvm::Value *Result = nullptr;
+    if (R->getValue()) {
+      FullExpr Scope(*this);
+      if (returnsIndirectly(CurDecl)) // built in the caller's storage
+        emitAggregate(R->getValue(), CurFn->getArg(0));
+      else if (CurDecl->getReturnType()->isReference())
+        Result = emitReferenceBinding(R->getValue());
+      else
+        Result = emitRValue(R->getValue());
     }
+    emitCleanupsTo(0);
+    if (Result)
+      B.CreateRet(Result);
+    else
+      B.CreateRetVoid();
     startDeadBlock();
     return;
   }
 
   case Stmt::K_Break:
+    emitCleanupsTo(Loops.back().CleanupDepth);
     B.CreateBr(Loops.back().Break);
     startDeadBlock();
     return;
 
   case Stmt::K_Continue:
+    emitCleanupsTo(Loops.back().CleanupDepth);
     B.CreateBr(Loops.back().Continue);
     startDeadBlock();
     return;
@@ -708,6 +955,7 @@ llvm::Value *CodeGen::emitObjectAddress(const Expr *E) {
     return emitLValue(E);
   llvm::AllocaInst *Temp = createAlloca(E->getType(), "tmp");
   emitAggregate(E, Temp);
+  pushTemporary(Temp, E->getType());
   return Temp;
 }
 
@@ -765,12 +1013,14 @@ void CodeGen::emitAggregate(const Expr *E, llvm::Value *Dest) {
     llvm::BasicBlock *Else = createBlock("cond.else");
     llvm::BasicBlock *End = createBlock("cond.end");
     B.CreateCondBr(emitRValue(C->getCond()), Then, Else);
+    ++ConditionalDepth;
     B.SetInsertPoint(Then);
     emitAggregate(C->getThen(), Dest);
     B.CreateBr(End);
     B.SetInsertPoint(Else);
     emitAggregate(C->getElse(), Dest);
     B.CreateBr(End);
+    --ConditionalDepth;
     B.SetInsertPoint(End);
     return;
   }
@@ -964,7 +1214,9 @@ llvm::Value *CodeGen::emitLogical(const BinaryExpr *E) {
     B.CreateCondBr(L, End, RHSBlock);
 
   B.SetInsertPoint(RHSBlock);
+  ++ConditionalDepth;
   llvm::Value *R = emitRValue(E->getRHS());
+  --ConditionalDepth;
   // Evaluating b may itself have created blocks; the edge into End comes
   // from wherever that evaluation finished.
   llvm::BasicBlock *RHSEnd = B.GetInsertBlock();
@@ -983,6 +1235,7 @@ llvm::Value *CodeGen::emitConditional(const ConditionalExpr *E) {
   llvm::BasicBlock *End = createBlock("cond.end");
 
   B.CreateCondBr(emitRValue(E->getCond()), Then, Else);
+  ++ConditionalDepth;
 
   B.SetInsertPoint(Then);
   llvm::Value *ThenValue = emitRValue(E->getThen());
@@ -993,6 +1246,7 @@ llvm::Value *CodeGen::emitConditional(const ConditionalExpr *E) {
   llvm::Value *ElseValue = emitRValue(E->getElse());
   llvm::BasicBlock *ElseEnd = B.GetInsertBlock();
   B.CreateBr(End);
+  --ConditionalDepth;
 
   B.SetInsertPoint(End);
   llvm::PHINode *Phi = B.CreatePHI(valueType(E->getType()), 2);
@@ -1009,10 +1263,13 @@ llvm::Value *CodeGen::emitCall(const CallExpr *E, llvm::Value *Dest) {
   llvm::Function *Callee = getFunction(Decl);
 
   llvm::SmallVector<llvm::Value *, 8> Args;
+  bool ResultIsTemporary = false;
   if (returnsIndirectly(Decl)) {
     // The result needs storage even if the caller ignores it.
-    if (!Dest)
+    if (!Dest) {
       Dest = createAlloca(Decl->getReturnType(), "tmp");
+      ResultIsTemporary = true;
+    }
     Args.push_back(Dest);
   }
   if (Decl->isMethod()) {
@@ -1023,26 +1280,46 @@ llvm::Value *CodeGen::emitCall(const CallExpr *E, llvm::Value *Dest) {
     else
       Args.push_back(ThisValue); // f(a) inside a member function
   }
-  llvm::ArrayRef<ParamDecl *> Params = Decl->getParams();
-  for (size_t I = 0; I != E->getArgs().size(); ++I) { // left to right
-    const Expr *Arg = E->getArgs()[I];
-    if (I < Params.size() && Params[I]->getType()->isReference()) {
-      Args.push_back(emitReferenceBinding(Arg));
-    } else if (isAggregate(Arg->getType())) {
-      // Pass by value: the callee gets its own copy, built in a slot of
-      // this frame. A temporary is built there directly.
-      llvm::AllocaInst *Copy = createAlloca(Arg->getType(), "arg");
-      emitAggregate(Arg, Copy);
-      Args.push_back(Copy);
-    } else {
-      Args.push_back(emitRValue(Arg));
-    }
-  }
+  emitCallArgs(Decl, E->getArgs(), Args);
 
   llvm::CallInst *Call = B.CreateCall(Callee, Args);
   // The sign/zero-extension attributes have to be repeated at the call.
   Call->setAttributes(Callee->getAttributes());
+  if (ResultIsTemporary)
+    pushTemporary(Dest, Decl->getReturnType());
   return Call;
+}
+
+void CodeGen::emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
+                           llvm::SmallVectorImpl<llvm::Value *> &Out) {
+  llvm::ArrayRef<ParamDecl *> Params = F->getParams();
+  for (size_t I = 0; I != Args.size(); ++I) { // left to right
+    const Expr *Arg = Args[I];
+    if (I < Params.size() && Params[I]->getType()->isReference()) {
+      Out.push_back(emitReferenceBinding(Arg));
+    } else if (isAggregate(Arg->getType())) {
+      // Pass by value: the callee gets its own object, built in a slot of
+      // this frame. It is a temporary of the caller, which destroys it at
+      // the end of the full expression; the callee never does.
+      llvm::AllocaInst *Copy = createAlloca(Arg->getType(), "arg");
+      emitAggregate(Arg, Copy);
+      pushTemporary(Copy, Arg->getType());
+      Out.push_back(Copy);
+    } else {
+      Out.push_back(emitRValue(Arg));
+    }
+  }
+}
+
+void CodeGen::emitConstructorCall(const FunctionDecl *Ctor, llvm::Value *Dest,
+                                  llvm::ArrayRef<Expr *> Args) {
+  // A constructor is a member function called on storage that does not
+  // hold an object yet.
+  llvm::Function *Callee = getFunction(Ctor);
+  llvm::SmallVector<llvm::Value *, 8> CallArgs;
+  CallArgs.push_back(Dest);
+  emitCallArgs(Ctor, Args, CallArgs);
+  B.CreateCall(Callee, CallArgs)->setAttributes(Callee->getAttributes());
 }
 
 //===----------------------------------------------------------------------===//

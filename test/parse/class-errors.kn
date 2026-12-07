@@ -5,10 +5,26 @@
 struct NoSemi { int32_t x; }
 // CHECK: class-errors.kn:[[@LINE-1]]:29: error: expected ';' after the class definition
 struct Members {
-    Members();
-    // CHECK: class-errors.kn:[[@LINE-1]]:5: error: constructors are not implemented yet
-    ~Members();
-    // CHECK: class-errors.kn:[[@LINE-1]]:5: error: destructors are not implemented yet
+    ~Other();
+    // CHECK: class-errors.kn:[[@LINE-1]]:6: error: expected the class name 'Members' after '~' to declare its destructor
+    Members(int32_t a) const;
+    // CHECK: class-errors.kn:[[@LINE-1]]:24: error: a constructor cannot be 'const'
+    ~Members(int32_t x);
+    // CHECK: class-errors.kn:[[@LINE-1]]:14: error: a destructor takes no parameters
+    Members() = delete;
+    // CHECK: class-errors.kn:[[@LINE-1]]:17: error: '= delete' is not implemented yet
+    Members(int32_t a) = default;
+    // CHECK: class-errors.kn:[[@LINE-1]]:26: error: only a constructor without parameters can be '= default' for now
+    Members() : Members{1};
+    // CHECK: class-errors.kn:[[@LINE-1]]:17: error: delegating constructors are not implemented yet
+    Members(char c) : ok = 1 { }
+    // CHECK: class-errors.kn:[[@LINE-1]]:26: error: expected '{' after the member name: 'ok{value}'
+    Members(bool b) : ok{1};
+    // CHECK: class-errors.kn:[[@LINE-1]]:28: error: expected the constructor body after the member initializer list
+    Members(...);
+    // CHECK: class-errors.kn:[[@LINE-1]]:13: error: a constructor cannot be variadic
+    ~Members() : ok{1};
+    // CHECK: class-errors.kn:[[@LINE-1]]:16: error: a destructor has no member initializer list
     static int32_t count;
     // CHECK: class-errors.kn:[[@LINE-1]]:5: error: static members are not implemented yet
     int32_t a, b;
@@ -29,8 +45,6 @@ struct { int32_t x; };
 void f(Members m) {
     Members n(1);
     // CHECK: class-errors.kn:[[@LINE-1]]:14: error: 'n(...)' is not a valid initializer
-    Members(1);
-    // CHECK: class-errors.kn:[[@LINE-1]]:12: error: constructors are not implemented yet
     Members;
     // CHECK: class-errors.kn:[[@LINE-1]]:12: error: expected a variable name after the type
     int32_t x = (Members)m;

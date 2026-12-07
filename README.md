@@ -48,8 +48,11 @@ build/bin/kernc -c hello.kn          # 只生成 hello.o
 - M1：函数、局部变量、`if`/`while`/`do`/`for`、表达式、指针、`extern "C"`。
 - M2a：`struct`/`class` 的数据成员、访问控制、默认成员初始值、`T{a, b}` 初始化、按值传递和返回、`.` 和 `->`。
 - M2b：成员函数（类内定义或类外 `T C::f()` 定义）、`this`、`const` 成员函数、引用（`T&`、`const T&`、`auto&`，用于参数、局部变量和返回值）。
+- M2c：构造函数（成员初始化列表、重载、`= default`、类外定义）、析构函数、对象生命周期：局部对象在作用域结束和 `break`/`continue`/`return` 时析构，临时对象在完整表达式结束时析构，成员在析构函数体之后逆序析构。
 
-还没有的：构造和析构、右值引用、重载、全局变量、`switch`、`sizeof`、`std::string_view` 字符串、模块、模板。里程碑见 `docs/spec.md` §15。
+有析构函数的类目前不能拷贝、赋值，也不能按值返回已有的对象（`return local;`），因为那需要拷贝或移动构造函数，在 M2d。`return T{...};` 和 `T x = f();` 这类直接就地构造的写法可以用。
+
+还没有的：拷贝和移动、右值引用、函数重载、运算符重载、全局变量、`switch`、`sizeof`、`std::string_view` 字符串、模块、模板。里程碑见 `docs/spec.md` §15。
 
 ## 目录
 

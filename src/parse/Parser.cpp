@@ -292,6 +292,36 @@ Decl *Parser::parseTopLevelDecl() {
 
   bool IsConstexpr = tryConsume(tok::kw_constexpr);
 
+  // "C::C(...) { }" and "C::~C() { }": a constructor or destructor defined
+  // outside its class. There is no return type in front, so the class name
+  // followed by '::' is what gives it away.
+  if (isTypeName(cur()) && peek().is(tok::coloncolon)) {
+    Token Qualifier = consume();
+    consume(); // '::'
+    bool IsDestructor = tryConsume(tok::tilde);
+    if (cur().isNot(tok::identifier) || cur().getText() != Qualifier.getText() ||
+        peek().isNot(tok::l_paren)) {
+      if (IsDestructor)
+        errorAtCur("expected '" + Qualifier.getText() + "' after '~'");
+      else
+        errorAtCur("a member function defined outside its class needs its "
+                   "return type in front: 'T " + Qualifier.getText() +
+                   "::name(...)'");
+      return nullptr;
+    }
+    if (IsExternC || IsConstexpr) {
+      error(Start, llvm::Twine("a ") +
+                       (IsDestructor ? "destructor" : "constructor") +
+                       " cannot be " +
+                       (IsExternC ? "extern \"C\"" : "constexpr yet"));
+      return nullptr;
+    }
+    FunctionDecl *F = parseConstructorOrDestructor(Start, consume(), IsDestructor);
+    if (F)
+      F->setQualifier(Qualifier.getText(), Qualifier.getLocation());
+    return F;
+  }
+
   TypeRepr *Type = parseType();
   if (!Type)
     return nullptr;
@@ -386,6 +416,8 @@ RecordDecl *Parser::parseRecordDecl() {
 
   llvm::SmallVector<FieldDecl *, 8> Fields;
   llvm::SmallVector<FunctionDecl *, 8> Methods;
+  llvm::SmallVector<FunctionDecl *, 4> Constructors;
+  FunctionDecl *Destructor = nullptr;
   while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
     if (cur().isOneOf(tok::kw_public, tok::kw_protected, tok::kw_private)) {
       tok::TokenKind Kind = consume().getKind();
@@ -402,8 +434,16 @@ RecordDecl *Parser::parseRecordDecl() {
       skipToStmtEnd(); // drop the broken member and keep going
     else if (auto *Field = llvm::dyn_cast<FieldDecl>(Member))
       Fields.push_back(Field);
-    else
-      Methods.push_back(llvm::cast<FunctionDecl>(Member));
+    else if (auto *F = llvm::cast<FunctionDecl>(Member); F->isConstructor()) {
+      F->setConstructorIndex(Constructors.size());
+      Constructors.push_back(F);
+    } else if (!F->isDestructor()) {
+      Methods.push_back(F);
+    } else if (Destructor) {
+      error(F->getLoc(), "'" + Name.getText() + "' already has a destructor");
+    } else {
+      Destructor = F;
+    }
   }
   if (!expect(tok::r_brace, "to close the definition of '" + Name.getText() +
                                 "'"))
@@ -414,9 +454,14 @@ RecordDecl *Parser::parseRecordDecl() {
   auto *R = Ctx.create<RecordDecl>(Name.getText(), Name.getLocation(), IsClass,
                                    Ctx.copyArray<FieldDecl *>(Fields),
                                    Ctx.copyArray<FunctionDecl *>(Methods),
-                                   rangeFrom(Start));
+                                   Ctx.copyArray<FunctionDecl *>(Constructors),
+                                   Destructor, rangeFrom(Start));
   for (FunctionDecl *M : Methods)
     M->setParent(R);
+  for (FunctionDecl *C : Constructors)
+    C->setParent(R);
+  if (Destructor)
+    Destructor->setParent(R);
   return R;
 }
 
@@ -429,9 +474,19 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   // Everything a class can contain besides data members comes later. Each
   // gets its own message so that the limitation is obvious.
   switch (cur().getKind()) {
-  case tok::tilde:
-    errorAtCur("destructors are not implemented yet");
-    return nullptr;
+  case tok::tilde: {
+    consume();
+    if (cur().isNot(tok::identifier) || cur().getText() != ClassName) {
+      errorAtCur("expected the class name '" + ClassName +
+                 "' after '~' to declare its destructor");
+      return nullptr;
+    }
+    FunctionDecl *F =
+        parseConstructorOrDestructor(Start, consume(), /*IsDestructor=*/true);
+    if (F)
+      F->setAccess(Access);
+    return F;
+  }
   case tok::kw_static:
     errorAtCur("static members are not implemented yet");
     return nullptr;
@@ -444,9 +499,11 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   }
   if (cur().is(tok::identifier) && cur().getText() == ClassName &&
       peek().is(tok::l_paren)) {
-    errorAtCur("constructors are not implemented yet; a class without "
-               "constructors is initialized with '" + ClassName + "{...}'");
-    return nullptr;
+    FunctionDecl *F =
+        parseConstructorOrDestructor(Start, consume(), /*IsDestructor=*/false);
+    if (F)
+      F->setAccess(Access);
+    return F;
   }
 
   TypeRepr *Type = parseType();
@@ -562,6 +619,125 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                      Ctx.copyArray<ParamDecl *>(Params), Body,
                                      IsExternC, IsVariadic, rangeFrom(Start));
   F->setConst(IsConst);
+  return F;
+}
+
+// constructor:
+//   class-name '(' params? ')' (';' | '=' 'default' ';' | member-inits? body)
+// destructor:
+//   '~' class-name '(' ')' (';' | '=' 'default' ';' | body)
+// member-inits:
+//   ':' member-init (',' member-init)*
+// member-init:
+//   name '{' args? '}' | name '(' args? ')'
+FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
+                                                   Token Name,
+                                                   bool IsDestructor) {
+  const char *What = IsDestructor ? "destructor" : "constructor";
+  consume(); // '('
+
+  llvm::SmallVector<ParamDecl *, 8> Params;
+  if (cur().isNot(tok::r_paren)) {
+    if (IsDestructor) {
+      errorAtCur("a destructor takes no parameters");
+      return nullptr;
+    }
+    do {
+      if (cur().is(tok::ellipsis)) {
+        errorAtCur("a constructor cannot be variadic");
+        return nullptr;
+      }
+      ParamDecl *P = parseParam();
+      if (!P)
+        return nullptr;
+      Params.push_back(P);
+    } while (tryConsume(tok::comma));
+  }
+  if (!expect(tok::r_paren, "to close the parameter list"))
+    return nullptr;
+  if (cur().is(tok::kw_const)) {
+    errorAtCur(llvm::Twine("a ") + What + " cannot be 'const'");
+    return nullptr;
+  }
+
+  llvm::SmallVector<MemberInit, 8> Inits;
+  CompoundStmt *Body = nullptr;
+  if (tryConsume(tok::equal)) {
+    // "= default" asks for the function the compiler would write: one with
+    // an empty body. An empty body is exactly how it is represented.
+    if (cur().is(tok::kw_delete)) {
+      errorAtCur("'= delete' is not implemented yet");
+      return nullptr;
+    }
+    llvm::SMLoc DefaultLoc = cur().getLocation();
+    if (!expect(tok::kw_default, llvm::Twine("after '=' in a ") + What +
+                                     " declaration"))
+      return nullptr;
+    if (!Params.empty()) {
+      error(DefaultLoc, "only a constructor without parameters can be "
+                        "'= default' for now");
+      return nullptr;
+    }
+    Body = Ctx.create<CompoundStmt>(llvm::ArrayRef<Stmt *>(),
+                                    rangeFrom(DefaultLoc));
+    expect(tok::semi, "after '= default'");
+  } else {
+    if (cur().is(tok::colon)) {
+      if (IsDestructor) {
+        errorAtCur("a destructor has no member initializer list");
+        return nullptr;
+      }
+      consume();
+      do {
+        if (isTypeName(cur())) {
+          errorAtCur("delegating constructors are not implemented yet");
+          return nullptr;
+        }
+        if (cur().isNot(tok::identifier)) {
+          errorAtCur("expected a member name in the member initializer list");
+          return nullptr;
+        }
+        Token Member = consume();
+        llvm::SmallVector<Expr *, 4> Args;
+        // Both spellings are C++ and mean the same here.
+        if (tryConsume(tok::l_brace)) {
+          if (!parseInitListArgs(Args))
+            return nullptr;
+        } else if (tryConsume(tok::l_paren)) {
+          if (!parseCallArgs(Args))
+            return nullptr;
+        } else {
+          errorAtCur("expected '{' after the member name: '" +
+                     Member.getText() + "{value}'");
+          return nullptr;
+        }
+        Inits.push_back(MemberInit{Member.getText(), Member.getLocation(),
+                                   Ctx.copyArray<Expr *>(Args)});
+      } while (tryConsume(tok::comma));
+      if (cur().isNot(tok::l_brace)) {
+        errorAtCur("expected the constructor body after the member "
+                   "initializer list");
+        return nullptr;
+      }
+    }
+    if (cur().is(tok::l_brace)) {
+      Body = parseCompoundStmt();
+      if (!Body)
+        return nullptr;
+    } else if (!expect(tok::semi, llvm::Twine("after ") + What +
+                                      " declaration")) {
+      return nullptr;
+    }
+  }
+
+  auto *F = Ctx.create<FunctionDecl>(/*ReturnType=*/nullptr, Name.getText(),
+                                     Name.getLocation(),
+                                     Ctx.copyArray<ParamDecl *>(Params), Body,
+                                     /*IsExternC=*/false, /*IsVariadic=*/false,
+                                     rangeFrom(Start));
+  F->setFunctionKind(IsDestructor ? FunctionDecl::FunctionKind::Destructor
+                                  : FunctionDecl::FunctionKind::Constructor);
+  F->setMemberInits(Ctx.copyArray<MemberInit>(Inits));
   return F;
 }
 

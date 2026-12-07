@@ -80,11 +80,16 @@ void Dumper::dump(const Decl *D) {
   switch (D->getKind()) {
   case Decl::K_Function: {
     const auto *F = cast<FunctionDecl>(D);
-    header("FunctionDecl", F->getLoc()) << ' ';
+    header(F->isConstructor()  ? "ConstructorDecl"
+           : F->isDestructor() ? "DestructorDecl"
+                               : "FunctionDecl",
+           F->getLoc())
+        << ' ';
     if (!F->getQualifier().empty())
       OS << F->getQualifier() << "::";
-    OS << F->getName();
-    type(F->getReturnTypeRepr());
+    OS << (F->isDestructor() ? "~" : "") << F->getName();
+    if (F->getReturnTypeRepr())
+      type(F->getReturnTypeRepr());
     if (F->isConst())
       OS << " const";
     if (F->isExternC())
@@ -95,6 +100,16 @@ void Dumper::dump(const Decl *D) {
     Indent I(*this);
     for (const ParamDecl *P : F->getParams())
       dump(P);
+    for (const MemberInit &MI : F->getMemberInits()) {
+      header("MemberInit", MI.NameLoc) << ' ' << MI.Name << '\n';
+      Indent Inner(*this);
+      // After semantic analysis the values are folded into one expression.
+      if (MI.Init)
+        dump(MI.Init);
+      else
+        for (const Expr *Arg : MI.Args)
+          dump(Arg);
+    }
     if (F->getBody())
       dump(F->getBody());
     return;
@@ -106,6 +121,10 @@ void Dumper::dump(const Decl *D) {
     Indent I(*this);
     for (const FieldDecl *F : R->getFields())
       dump(F);
+    for (const FunctionDecl *C : R->getConstructors())
+      dump(C);
+    if (R->getDestructor())
+      dump(R->getDestructor());
     for (const FunctionDecl *M : R->getMethods())
       dump(M);
     return;
@@ -358,7 +377,10 @@ void Dumper::dump(const Expr *E) {
     header("InitListExpr", E->getLoc());
     if (L->getTypeRepr())
       type(L->getTypeRepr());
-    exprType(E) << '\n';
+    exprType(E);
+    if (L->getConstructor())
+      OS << " constructor";
+    OS << '\n';
     Indent I(*this);
     for (const Expr *Arg : L->getArgs())
       dump(Arg);

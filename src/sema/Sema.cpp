@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
 
 using namespace kern;
@@ -133,9 +134,11 @@ void Sema::checkTranslationUnit(TranslationUnit &TU) {
   // definition finds the declaration it belongs to. After this every
   // function is known.
   for (Decl *D : TU.getDecls())
-    if (auto *R = dyn_cast<RecordDecl>(D))
+    if (auto *R = dyn_cast<RecordDecl>(D)) {
+      declareConstructors(R);
       for (FunctionDecl *M : R->getMethods())
         declareMethod(R, M);
+    }
   for (Decl *D : TU.getDecls()) {
     if (auto *F = dyn_cast<FunctionDecl>(D)) {
       if (F->getQualifier().empty())
@@ -156,6 +159,12 @@ void Sema::checkTranslationUnit(TranslationUnit &TU) {
   // Layer 5: function bodies.
   for (Decl *D : TU.getDecls()) {
     if (auto *R = dyn_cast<RecordDecl>(D)) {
+      for (FunctionDecl *C : R->getConstructors())
+        if (C->getBody() && C->getReturnType())
+          checkFunctionBody(C);
+      if (FunctionDecl *Dtor = R->getDestructor();
+          Dtor && Dtor->getBody() && Dtor->getReturnType())
+        checkFunctionBody(Dtor);
       for (FunctionDecl *M : R->getMethods())
         if (M->getBody() && M->getReturnType())
           checkFunctionBody(M);
@@ -244,10 +253,114 @@ const FieldDecl *Sema::findUninitializedField(const RecordDecl *R) const {
     // A member of class type is fine if that class can be created without
     // an initializer in turn.
     if (!F->getType()->isRecord() ||
-        findUninitializedField(F->getType()->getRecordDecl()))
+        !isDefaultConstructible(F->getType()->getRecordDecl()))
       return F;
   }
   return nullptr;
+}
+
+bool Sema::isDefaultConstructible(const RecordDecl *R) const {
+  if (!R->getConstructors().empty())
+    return R->getDefaultConstructor() != nullptr;
+  return findUninitializedField(R) == nullptr;
+}
+
+void Sema::declareConstructors(RecordDecl *R) {
+  llvm::ArrayRef<FunctionDecl *> Ctors = R->getConstructors();
+  for (size_t I = 0; I != Ctors.size(); ++I) {
+    FunctionDecl *C = Ctors[I];
+    if (!resolveSignature(C))
+      continue;
+
+    // A constructor taking another object of the same class is a copy (or
+    // move) constructor, which changes how objects are passed around.
+    if (C->getParams().size() == 1) {
+      QualType P = C->getParams()[0]->getType();
+      if (P->isReference())
+        P = P->getReferent();
+      if (P.getType() == R->getType().getType()) {
+        error(C->getNameLoc(), "copy and move constructors are not "
+                               "implemented yet");
+        C->setReturnType({});
+        continue;
+      }
+    }
+
+    // Constructors are told apart by their parameters, so two with the
+    // same parameter types could never be chosen between.
+    for (size_t J = 0; J != I; ++J)
+      if (Ctors[J]->getReturnType() && haveSameSignature(Ctors[J], C)) {
+        error(C->getNameLoc(), "'" + R->getName() +
+                                   "' already has a constructor with these "
+                                   "parameters");
+        note(Ctors[J]->getNameLoc(), "the other one is here");
+        C->setReturnType({});
+        break;
+      }
+  }
+  if (FunctionDecl *D = R->getDestructor())
+    resolveSignature(D);
+}
+
+void Sema::checkMemberInits(FunctionDecl *Ctor) {
+  const RecordDecl *R = Ctor->getParent();
+  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  llvm::SmallVector<bool, 16> Initialized(Fields.size(), false);
+  const FieldDecl *Last = nullptr;
+
+  for (MemberInit &MI : Ctor->getMemberInits()) {
+    const FieldDecl *Field = R->findField(MI.Name);
+    bool Valid = true;
+    if (!Field) {
+      error(MI.NameLoc,
+            "'" + R->getName() + "' has no data member '" + MI.Name + "'");
+      Valid = false;
+    } else if (Initialized[Field->getIndex()]) {
+      error(MI.NameLoc,
+            "member '" + MI.Name + "' is initialized more than once");
+      Valid = false;
+    } else {
+      Initialized[Field->getIndex()] = true;
+      // Members are always initialized in the order they are declared, so
+      // a list in another order would only mislead (spec §5.2).
+      if (Last && Field->getIndex() < Last->getIndex()) {
+        error(MI.NameLoc,
+              "member '" + MI.Name + "' is initialized out of order; members "
+              "are initialized in the order they are declared, and '" +
+                  MI.Name + "' is declared before '" + Last->getName() + "'");
+      } else {
+        Last = Field;
+      }
+      MI.Field = Field;
+    }
+
+    if (!Valid || !Field->getType()) {
+      for (Expr *Arg : MI.Args)
+        checkExpr(Arg);
+      continue;
+    }
+    // "m{a, b}" initializes the member the way "T m{a, b};" initializes a
+    // variable, and is checked as the same expression: T{a, b}.
+    auto *List = Ctx.create<InitListExpr>(nullptr, MI.Args,
+                                          llvm::SMRange(MI.NameLoc, MI.NameLoc));
+    List->setType(Field->getType().withoutConst());
+    if (checkInitList(List))
+      MI.Init = List;
+  }
+
+  // Every member must end up with a value (spec §3.2).
+  for (const FieldDecl *F : Fields) {
+    if (Initialized[F->getIndex()] || F->getDefaultInit() || !F->getType())
+      continue;
+    if (F->getType()->isRecord() &&
+        isDefaultConstructible(F->getType()->getRecordDecl()))
+      continue;
+    error(Ctor->getNameLoc(),
+          "this constructor does not initialize member '" + F->getName() +
+              "'; add '" + F->getName() + "{...}' to its member initializer "
+              "list, or give the member a default value");
+    note(F->getNameLoc(), "member '" + F->getName() + "' is declared here");
+  }
 }
 
 const FieldDecl *Sema::findConstField(const RecordDecl *R) const {
@@ -267,8 +380,9 @@ const FieldDecl *Sema::findConstField(const RecordDecl *R) const {
 bool Sema::resolveSignature(FunctionDecl *F) {
   // "auto f() -> T" arrives here with T as its return type. A lone "auto"
   // would mean return type deduction.
+  // A constructor or destructor has no return type; it behaves as void.
   const TypeRepr *RetRepr = F->getReturnTypeRepr();
-  const auto *RetBuiltin = dyn_cast<BuiltinTypeRepr>(RetRepr);
+  const auto *RetBuiltin = llvm::dyn_cast_if_present<BuiltinTypeRepr>(RetRepr);
   if (RetBuiltin && RetBuiltin->getBuiltinKind() == BuiltinTypeKind::Auto) {
     error(RetRepr->getRange().Start,
           "return type deduction is not implemented yet; write the return "
@@ -276,7 +390,7 @@ bool Sema::resolveSignature(FunctionDecl *F) {
     return false;
   }
 
-  QualType Ret = resolveType(RetRepr);
+  QualType Ret = RetRepr ? resolveType(RetRepr) : Ctx.getVoidType();
   bool Valid = !Ret.isNull();
 
   for (ParamDecl *P : F->getParams()) {
@@ -382,18 +496,51 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
   // From here on F is a member in every respect: its body sees the other
   // members and 'this'.
   F->setParent(R);
+  std::string Name =
+      (R->getName() + "::" + (F->isDestructor() ? "~" : "") + F->getName())
+          .str();
 
-  FunctionDecl *Decl = R->findMethod(F->getName());
-  if (!Decl) {
-    error(F->getNameLoc(), "'" + R->getName() + "' has no member function '" +
-                               F->getName() +
-                               "'; a member function must be declared inside "
-                               "its class");
-    note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
-    return;
+  // Find the declaration inside the class that this defines. Constructors
+  // share a name, so theirs is found by parameter types.
+  FunctionDecl *Decl = nullptr;
+  if (F->isConstructor()) {
+    if (!resolveSignature(F))
+      return;
+    for (FunctionDecl *C : R->getConstructors())
+      if (C->getReturnType() && haveSameSignature(C, F))
+        Decl = C;
+    if (!Decl) {
+      error(F->getNameLoc(), "'" + R->getName() +
+                                 "' has no constructor with these parameters; "
+                                 "a constructor must be declared inside its "
+                                 "class");
+      note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      F->setReturnType({});
+      return;
+    }
+  } else if (F->isDestructor()) {
+    Decl = R->getDestructor();
+    if (!Decl) {
+      error(F->getNameLoc(), "'" + R->getName() +
+                                 "' does not declare a destructor; a "
+                                 "destructor must be declared inside its class");
+      note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      return;
+    }
+  } else {
+    Decl = R->findMethod(F->getName());
+    if (!Decl) {
+      error(F->getNameLoc(),
+            "'" + R->getName() + "' has no member function '" + F->getName() +
+                "'; a member function must be declared inside its class");
+      note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      return;
+    }
   }
   F->setAccess(Decl->getAccess());
-  if (!resolveSignature(F))
+  F->setCanonical(Decl);
+  F->setConstructorIndex(Decl->getConstructorIndex());
+  if (!F->isConstructor() && !resolveSignature(F))
     return;
   if (!Decl->getReturnType()) {
     F->setReturnType({}); // the declaration is broken; so is this
@@ -401,9 +548,8 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
   }
 
   if (!haveSameSignature(Decl, F)) {
-    error(F->getNameLoc(),
-          "this definition of '" + R->getName() + "::" + F->getName() +
-              "' does not match its declaration in the class");
+    error(F->getNameLoc(), "this definition of '" + Name +
+                               "' does not match its declaration in the class");
     note(Decl->getNameLoc(), "the declaration is here");
     F->setReturnType({});
   } else if (!F->getBody()) {
@@ -411,8 +557,7 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
                            "outside the class it can only be defined");
     F->setReturnType({});
   } else if (Decl->getBody() || !DefinedOutOfClass.insert(Decl).second) {
-    error(F->getNameLoc(), "redefinition of '" + R->getName() + "::" +
-                               F->getName() + "'");
+    error(F->getNameLoc(), "redefinition of '" + Name + "'");
     note(Decl->getNameLoc(), "it is declared here");
     F->setReturnType({});
   }
@@ -427,6 +572,8 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   ScopeRAII FunctionScope(*this);
   for (ParamDecl *P : F->getParams())
     declare(P);
+  if (F->isConstructor())
+    checkMemberInits(F); // they can use the parameters
   checkCompound(F->getBody(), /*NewScope=*/false);
 
   // Running off the end of a function that returns a value is undefined
@@ -579,9 +726,19 @@ void Sema::checkLocalVar(VarDecl *V) {
       return;
     }
     Ty = InitTy.withoutConst();
+    // The types match by construction; this checks that a class object
+    // may be copied.
+    if (!convertTo(Args[0], Ty, ConversionSite::Initialization))
+      return;
   } else {
     Ty = Declared.withoutConst();
-    switch (V->getInitStyle()) {
+    // "T x;" for a class with constructors calls the one without
+    // parameters, exactly like "T x{};".
+    VarDecl::InitStyle Style = V->getInitStyle();
+    if (Style == VarDecl::InitStyle::None && Ty->isRecord() &&
+        !Ty->getRecordDecl()->getConstructors().empty())
+      Style = VarDecl::InitStyle::Direct;
+    switch (Style) {
     case VarDecl::InitStyle::None:
       // A scalar must be given a value. A class object may be created
       // without one if all of its members have default values (spec §3.2).

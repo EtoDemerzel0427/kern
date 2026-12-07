@@ -100,6 +100,10 @@ private:
   FunctionDecl *parseFunctionAfterName(llvm::SMLoc Start, TypeRepr *ReturnType,
                                        Token Name, bool IsExternC,
                                        bool IsMember);
+  /// Parses a constructor or destructor from its name on: "C(...)" or
+  /// "~C()". Name is the class name token, already consumed.
+  FunctionDecl *parseConstructorOrDestructor(llvm::SMLoc Start, Token Name,
+                                             bool IsDestructor);
   ParamDecl *parseParam();
   /// Parses a whole variable declaration including the ';'.
   VarDecl *parseVarDecl(bool InForInit = false);

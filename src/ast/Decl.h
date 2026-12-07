@@ -11,6 +11,7 @@ namespace kern {
 
 class CompoundStmt;
 class Expr;
+class FieldDecl;
 class RecordDecl;
 class TypeRepr;
 
@@ -101,8 +102,28 @@ private:
   bool IsConstexpr;
 };
 
+/// One entry of a constructor's member initializer list: "x{a}" in
+/// "Point(int32_t a) : x{a}, y{0} { }".
+struct MemberInit {
+  llvm::StringRef Name;
+  llvm::SMLoc NameLoc;
+  /// The values as written.
+  llvm::MutableArrayRef<Expr *> Args;
+  /// The member being initialized. Set by semantic analysis.
+  const FieldDecl *Field = nullptr;
+  /// One expression of the member's type that produces its initial value,
+  /// built from Args by semantic analysis.
+  Expr *Init = nullptr;
+};
+
 class FunctionDecl : public Decl {
 public:
+  /// A constructor or destructor is a member function with no name of its
+  /// own and no return type. Everything else about it (parameters, body,
+  /// 'this', definition outside the class) works the same way, so it is the
+  /// same kind of node.
+  enum class FunctionKind : uint8_t { Function, Constructor, Destructor };
+
   FunctionDecl(TypeRepr *ReturnType, llvm::StringRef Name, llvm::SMLoc NameLoc,
                llvm::ArrayRef<ParamDecl *> Params, CompoundStmt *Body,
                bool IsExternC, bool IsVariadic, llvm::SMRange Range)
@@ -145,6 +166,24 @@ public:
     QualifierLoc = Loc;
   }
 
+  //===--- Constructors and destructors -----------------------------------===//
+
+  FunctionKind getFunctionKind() const { return FnKind; }
+  void setFunctionKind(FunctionKind K) { FnKind = K; }
+  bool isConstructor() const { return FnKind == FunctionKind::Constructor; }
+  bool isDestructor() const { return FnKind == FunctionKind::Destructor; }
+  /// The member initializer list of a constructor definition.
+  llvm::MutableArrayRef<MemberInit> getMemberInits() const { return Inits; }
+  void setMemberInits(llvm::MutableArrayRef<MemberInit> I) { Inits = I; }
+  /// Position among the constructors of the class, in declaration order.
+  unsigned getConstructorIndex() const { return CtorIndex; }
+  void setConstructorIndex(unsigned I) { CtorIndex = I; }
+  /// The declaration inside the class. For "C::f() { }" written outside
+  /// the class this is the declaration it defines; otherwise the function
+  /// itself. Calls always refer to the canonical declaration.
+  const FunctionDecl *getCanonical() const { return Canonical ? Canonical : this; }
+  void setCanonical(const FunctionDecl *F) { Canonical = F; }
+
   static bool classof(const Decl *D) { return D->getKind() == K_Function; }
 
 private:
@@ -153,6 +192,10 @@ private:
   llvm::ArrayRef<ParamDecl *> Params;
   CompoundStmt *Body;
   const RecordDecl *Parent = nullptr;
+  const FunctionDecl *Canonical = nullptr;
+  llvm::MutableArrayRef<MemberInit> Inits;
+  unsigned CtorIndex = 0;
+  FunctionKind FnKind = FunctionKind::Function;
   llvm::StringRef Qualifier;
   llvm::SMLoc QualifierLoc;
   bool IsExternC;
@@ -198,9 +241,11 @@ class RecordDecl : public Decl {
 public:
   RecordDecl(llvm::StringRef Name, llvm::SMLoc NameLoc, bool IsClass,
              llvm::ArrayRef<FieldDecl *> Fields,
-             llvm::ArrayRef<FunctionDecl *> Methods, llvm::SMRange Range)
+             llvm::ArrayRef<FunctionDecl *> Methods,
+             llvm::ArrayRef<FunctionDecl *> Constructors,
+             FunctionDecl *Destructor, llvm::SMRange Range)
       : Decl(K_Record, Name, NameLoc, Range), Fields(Fields), Methods(Methods),
-        IsClass(IsClass) {}
+        Constructors(Constructors), Destructor(Destructor), IsClass(IsClass) {}
 
   /// Whether it was introduced with 'class' rather than 'struct'. The only
   /// difference is the default access, as in C++.
@@ -221,6 +266,27 @@ public:
     return nullptr;
   }
 
+  /// The constructors declared inside the class, in order. A class with
+  /// none is an aggregate: it is initialized member by member (spec §5.5).
+  llvm::ArrayRef<FunctionDecl *> getConstructors() const { return Constructors; }
+  /// The constructor that takes no arguments, or null.
+  FunctionDecl *getDefaultConstructor() const {
+    for (FunctionDecl *C : Constructors)
+      if (C->getParams().empty())
+        return C;
+    return nullptr;
+  }
+  /// The destructor the class declares, or null.
+  FunctionDecl *getDestructor() const { return Destructor; }
+
+  /// Whether something has to run when an object of this class dies: its
+  /// own destructor, or the destructor of a member.
+  bool needsDestruction() const;
+  /// Whether an object can be initialized or assigned from another one.
+  /// A class that declares a destructor, or has a member that cannot be
+  /// copied, cannot (spec §5.4), until it can declare copy operations.
+  bool isCopyable() const;
+
   /// The type this definition introduces. Set by semantic analysis.
   QualType getType() const { return Ty; }
   void setType(QualType T) { Ty = T; }
@@ -232,6 +298,8 @@ public:
 private:
   llvm::ArrayRef<FieldDecl *> Fields;
   llvm::ArrayRef<FunctionDecl *> Methods;
+  llvm::ArrayRef<FunctionDecl *> Constructors;
+  FunctionDecl *Destructor;
   QualType Ty;
   bool IsClass;
   bool Valid = true;

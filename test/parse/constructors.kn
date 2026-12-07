@@ -1,0 +1,71 @@
+// Constructors and destructors, declared in the class and defined outside it.
+// '= default' is represented as an empty body.
+// RUN: %kernc --dump-ast %s | FileCheck %s --strict-whitespace --match-full-lines
+
+class Buf {
+public:
+    Buf() = default;
+    Buf(int32_t n) : size{n}, cap(n * 2) { }
+    Buf(int32_t n, int32_t c);
+    ~Buf();
+private:
+    int32_t size = 0;
+    int32_t cap = 0;
+};
+
+Buf::Buf(int32_t n, int32_t c) : size{n}, cap{c} { }
+Buf::~Buf() { size = 0; }
+
+void f() {
+    Buf a;
+    Buf b{1};
+    Buf c = Buf(1, 2);
+}
+
+// CHECK:TranslationUnit
+// CHECK-NEXT:  RecordDecl <5:1> class Buf
+// CHECK-NEXT:    FieldDecl <12:5> size 'int32_t' private
+// CHECK-NEXT:      IntegerLiteral <12:20> 0
+// CHECK-NEXT:    FieldDecl <13:5> cap 'int32_t' private
+// CHECK-NEXT:      IntegerLiteral <13:19> 0
+// CHECK-NEXT:    ConstructorDecl <7:5> Buf
+// CHECK-NEXT:      CompoundStmt <7:13>
+// CHECK-NEXT:    ConstructorDecl <8:5> Buf
+// CHECK-NEXT:      ParamDecl <8:9> n 'int32_t'
+// CHECK-NEXT:      MemberInit <8:22> size
+// CHECK-NEXT:        DeclRefExpr <8:27> n
+// CHECK-NEXT:      MemberInit <8:31> cap
+// CHECK-NEXT:        BinaryExpr <8:35> '*'
+// CHECK-NEXT:          DeclRefExpr <8:35> n
+// CHECK-NEXT:          IntegerLiteral <8:39> 2
+// CHECK-NEXT:      CompoundStmt <8:42>
+// CHECK-NEXT:    ConstructorDecl <9:5> Buf
+// CHECK-NEXT:      ParamDecl <9:9> n 'int32_t'
+// CHECK-NEXT:      ParamDecl <9:20> c 'int32_t'
+// CHECK-NEXT:    DestructorDecl <10:5> ~Buf
+// CHECK-NEXT:  ConstructorDecl <16:1> Buf::Buf
+// CHECK-NEXT:    ParamDecl <16:10> n 'int32_t'
+// CHECK-NEXT:    ParamDecl <16:21> c 'int32_t'
+// CHECK-NEXT:    MemberInit <16:34> size
+// CHECK-NEXT:      DeclRefExpr <16:39> n
+// CHECK-NEXT:    MemberInit <16:43> cap
+// CHECK-NEXT:      DeclRefExpr <16:47> c
+// CHECK-NEXT:    CompoundStmt <16:50>
+// CHECK-NEXT:  DestructorDecl <17:1> Buf::~Buf
+// CHECK-NEXT:    CompoundStmt <17:13>
+// CHECK-NEXT:      ExprStmt <17:15>
+// CHECK-NEXT:        BinaryExpr <17:15> '='
+// CHECK-NEXT:          DeclRefExpr <17:15> size
+// CHECK-NEXT:          IntegerLiteral <17:22> 0
+// CHECK-NEXT:  FunctionDecl <19:1> f 'void'
+// CHECK-NEXT:    CompoundStmt <19:10>
+// CHECK-NEXT:      DeclStmt <20:5>
+// CHECK-NEXT:        VarDecl <20:5> a 'Buf' init=none
+// CHECK-NEXT:      DeclStmt <21:5>
+// CHECK-NEXT:        VarDecl <21:5> b 'Buf' init=direct
+// CHECK-NEXT:          IntegerLiteral <21:11> 1
+// CHECK-NEXT:      DeclStmt <22:5>
+// CHECK-NEXT:        VarDecl <22:5> c 'Buf' init=copy
+// CHECK-NEXT:          InitListExpr <22:13> 'Buf'
+// CHECK-NEXT:            IntegerLiteral <22:17> 1
+// CHECK-NEXT:            IntegerLiteral <22:20> 2

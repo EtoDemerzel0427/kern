@@ -1,0 +1,91 @@
+// How constructors, destructors and object lifetimes are lowered.
+// RUN: %kernc --emit-llvm %s | FileCheck %s
+
+class Res {
+public:
+    Res(int32_t fd) : fd{fd} { }
+    ~Res();
+    int32_t get() const { return fd; }
+private:
+    int32_t fd;
+    int32_t uses = 0;
+};
+Res::~Res() { fd = 0; }
+
+struct Two { Res a; Res b; };
+
+Res make();
+
+int32_t scope(bool early) {
+    Res x{1};
+    if (early) {
+        return 7;
+    }
+    Res y = Res{2};
+    return x.get();
+}
+
+int32_t temp() { return make().get(); }
+
+void members() { Two t{Res{1}, Res{2}}; }
+
+int32_t maybe(bool c) { return c ? make().get() : 0; }
+
+// A constructor is a function taking 'this'. It first gives every member
+// its value, in declaration order: from the member initializer list, or
+// from the member's default.
+// CHECK-LABEL: define void @_K3ResC0(ptr nonnull %this, i32 %fd)
+// CHECK: %fd2 = getelementptr inbounds nuw %Res, ptr %this, i32 0, i32 0
+// CHECK: store i32 %{{.*}}, ptr %fd2
+// CHECK: %uses = getelementptr inbounds nuw %Res, ptr %this, i32 0, i32 1
+// CHECK-NEXT: store i32 0, ptr %uses
+
+// CHECK-LABEL: define void @_K3ResD(ptr nonnull %this)
+
+// The object is built in the variable's own storage. Each way out of the
+// function destroys the variables that exist at that point, newest first.
+// CHECK-LABEL: define i32 @_K5scope(
+// CHECK: call void @_K3ResC0(ptr nonnull %x, i32 1)
+// CHECK: if.then:
+// CHECK-NEXT: call void @_K3ResD(ptr nonnull %x)
+// CHECK-NEXT: ret i32 7
+// CHECK: if.end:
+// CHECK-NEXT: call void @_K3ResC0(ptr nonnull %y, i32 2)
+// CHECK-NEXT: [[V:%.*]] = call i32 @_K3Res3get(ptr nonnull %x)
+// CHECK-NEXT: call void @_K3ResD(ptr nonnull %y)
+// CHECK-NEXT: call void @_K3ResD(ptr nonnull %x)
+// CHECK-NEXT: ret i32 [[V]]
+
+// A temporary is destroyed at the end of the full expression, after its
+// value has been used.
+// CHECK-LABEL: define i32 @_K4temp()
+// CHECK: call void @_K4make(ptr noalias sret(%Res) %tmp)
+// CHECK-NEXT: [[G:%.*]] = call i32 @_K3Res3get(ptr nonnull %tmp)
+// CHECK-NEXT: call void @_K3ResD(ptr nonnull %tmp)
+// CHECK-NEXT: ret i32 [[G]]
+
+// A class without a destructor of its own still destroys its members, in
+// reverse order. They were built in place, with no temporaries.
+// CHECK-LABEL: define void @_K7members()
+// CHECK-NOT: alloca %Res
+// CHECK: [[A:%.*]] = getelementptr inbounds nuw %Two, ptr %t, i32 0, i32 0
+// CHECK-NEXT: call void @_K3ResC0(ptr nonnull [[A]], i32 1)
+// CHECK: [[B:%.*]] = getelementptr inbounds nuw %Two, ptr %t, i32 0, i32 1
+// CHECK-NEXT: call void @_K3ResC0(ptr nonnull [[B]], i32 2)
+// CHECK: [[B2:%.*]] = getelementptr inbounds nuw %Two, ptr %t, i32 0, i32 1
+// CHECK-NEXT: call void @_K3ResD(ptr nonnull [[B2]])
+// CHECK: [[A2:%.*]] = getelementptr inbounds nuw %Two, ptr %t, i32 0, i32 0
+// CHECK-NEXT: call void @_K3ResD(ptr nonnull [[A2]])
+
+// A temporary created on one branch only: a flag records at run time
+// whether it exists, and the destructor call is guarded by it.
+// CHECK-LABEL: define i32 @_K5maybe(
+// CHECK: store i1 false, ptr %cleanup.active
+// CHECK: cond.then:
+// CHECK-NEXT: call void @_K4make(ptr noalias sret(%Res) %tmp)
+// CHECK-NEXT: store i1 true, ptr %cleanup.active
+// CHECK: cond.end:
+// CHECK: [[F:%.*]] = load i1, ptr %cleanup.active
+// CHECK-NEXT: br i1 [[F]], label %cleanup, label %cleanup.done
+// CHECK: cleanup:
+// CHECK-NEXT: call void @_K3ResD(ptr nonnull %tmp)

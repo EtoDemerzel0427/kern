@@ -89,6 +89,14 @@ private:
   void declareFunction(FunctionDecl *F);
   /// The same for a function declared inside class R.
   void declareMethod(RecordDecl *R, FunctionDecl *M);
+  /// Resolves the constructors and the destructor of R.
+  void declareConstructors(RecordDecl *R);
+  /// Checks the member initializer list of a constructor, and that every
+  /// member ends up with a value.
+  void checkMemberInits(FunctionDecl *Ctor);
+  /// Whether "T x;" works for class R: through its default constructor if
+  /// it has constructors, otherwise if every member has a default.
+  bool isDefaultConstructible(const RecordDecl *R) const;
   /// "T C::f() { }": matches the definition to the declaration inside C.
   void checkOutOfClassDefinition(FunctionDecl *F);
   /// Second pass.
@@ -134,6 +142,17 @@ private:
   bool checkMemberAccess(const RecordDecl *R, const Decl *Member,
                          AccessSpecifier Access, llvm::SMLoc UseLoc);
   QualType checkInitList(InitListExpr *E);
+  /// The part of checkInitList for a class with constructors: picks the
+  /// constructor the values are passed to and converts them.
+  bool checkConstructorCall(InitListExpr *E, const RecordDecl *R);
+  /// How well E fits a parameter of type To: 0 for an exact match, 1 for a
+  /// lossless widening, -1 if it cannot be passed (spec §6).
+  int conversionRank(const Expr *E, QualType To) const;
+  /// Whether using E to initialize an object copies an existing object,
+  /// as opposed to building the new object directly ("T{...}", "f()").
+  static bool requiresCopy(const Expr *E);
+  /// Reports an error if a value of class type T cannot be copied.
+  bool requireCopyable(QualType T, const Expr *E, const char *Action);
 
   /// Checks two sibling operands. An integer literal takes its type from the
   /// operand next to it, so the non-literal side is checked first.

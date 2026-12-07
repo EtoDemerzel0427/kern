@@ -1,5 +1,6 @@
 // Names of operators and built-in types, and the type printer.
 
+#include "ast/Decl.h"
 #include "ast/Expr.h"
 #include "ast/TypeRepr.h"
 #include "llvm/Support/Casting.h"
@@ -178,3 +179,23 @@ const char *getCastKindName(CastKind Kind) {
 }
 
 } // namespace kern
+
+bool kern::RecordDecl::needsDestruction() const {
+  if (Destructor)
+    return true;
+  for (const FieldDecl *F : Fields)
+    if (F->getType() && F->getType()->isRecord() &&
+        F->getType()->getRecordDecl()->needsDestruction())
+      return true;
+  return false;
+}
+
+bool kern::RecordDecl::isCopyable() const {
+  if (Destructor)
+    return false;
+  for (const FieldDecl *F : Fields)
+    if (F->getType() && F->getType()->isRecord() &&
+        !F->getType()->getRecordDecl()->isCopyable())
+      return false;
+  return true;
+}

@@ -399,10 +399,14 @@ Expr *Parser::parsePrimary() {
                                                  rangeFrom(Start));
       if (cur().is(tok::l_brace))
         return parseInitList(Type, Start);
-      if (cur().is(tok::l_paren))
-        errorAtCur("constructors are not implemented yet; write '" + TypeName +
-                   "{...}'");
-      else
+      if (tryConsume(tok::l_paren)) {
+        // T(args) creates a T, the same as T{args} (spec §4.3).
+        llvm::SmallVector<Expr *, 4> Args;
+        if (!parseCallArgs(Args))
+          return nullptr;
+        return Ctx.create<InitListExpr>(Type, Ctx.copyArray<Expr *>(Args),
+                                        rangeFrom(Start));
+      } else
         error(Start, "'" + TypeName + "' is a type, not a value; to create "
                                       "one write '" + TypeName + "{...}'");
       return nullptr;
