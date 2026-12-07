@@ -289,6 +289,10 @@ private:
   bool ImportsParsed = false;
   bool SkipBodies = false;
   size_t Index = 0;
+  /// The identifiers among the tokens [Begin, Index) are written in code
+  /// that other modules compile (TranslationUnit::getTravellingNames).
+  void noteTravellingNames(size_t Begin);
+  std::vector<llvm::StringRef> TravellingNames;
   /// End of the most recently consumed token.
   llvm::SMLoc PrevEnd;
   ASTContext &Ctx;

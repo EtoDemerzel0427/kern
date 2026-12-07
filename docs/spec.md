@@ -194,8 +194,42 @@ clang 的头文件模型是文件粒度：改一个头文件，包含它的所�
 - `import std;` 能写，但什么也不做。`std::move` 和 §11 的四个内存函数是解析器认识的内建名字，要等 `core`/`std` 包（M6）。
 - `export import`、`namespace h = net::http;`、`using`：解析器认得，报 "not implemented yet"。
 - `kern.toml`：还不需要，包根由命令行参数决定。
-- 没有导出的函数目前仍然是外部链接，符号名里带模块名所以不会冲突。改成内部链接要先回答"哪些不导出的函数会被别的模块调用"：默认成员初始值里调用的函数就是一例，模板的函数体里调用的函数是更大的一例（`test/modules/templates.kn` 里的 `bump`）。模板已经有了，这一步留在 M4 剩下的部分里做。
 - 链接结果的缓存：还没有做。
+
+### 2.7 链接（M4i）
+
+别的模块调用不到的函数是内部链接：符号留在本模块的目标文件里，优化器可以把每个调用都内联掉，然后把函数删掉。C++ 里要写 `static` 或者匿名命名空间才有这个效果（C++20 模块里不导出的函数是"模块链接"，符号仍然对外可见）；Kern 里不写 `export` 就是。
+
+别的模块调用一个函数只有两条路：按名字调用，这需要 `export`；或者编译了一段本模块写的代码，那段代码里调用了它。第二种代码只有两类：模板（在使用它的模块里实例化），和默认成员初始值（在创建对象的模块里求值）。隐式生成的构造、拷贝、析构没有函数体，是在使用的地方按成员展开的，所以"拿得到某个类的对象"也算一条路。
+
+规则由模块自己算出来，不看谁用了它。原因是增量编译：没有变化的模块不会重新处理，它的目标文件不能取决于别的模块今天有没有实例化某个模板。
+
+- **留外部链接的函数**：`main`、`extern "C"`、导出的函数；名字在本模块的某个模板或默认成员初始值里出现过的函数。
+- **够得着的类**：导出的类、特化、名字在上面那些代码里出现过的类、导出的（或名字出现过的）别名指向的类；再加上从这些出发能到的类：够得着的类的字段类型、它的成员函数的签名、留外部链接的函数的签名，指针、引用、模板实参都往里看。够得着的类的成员函数全部留外部链接。
+- 其余的都是内部链接。根模块没有人 import，所以它的模板和初始值不算，除了 `main` 和写了 `export` 的函数以外都是内部链接。
+- 由模板实例化出来的函数不变，仍然是每个用到的模块一份、链接器留一份（§8.1）。
+
+```cpp
+int32_t helper(int32_t x) { return x * 2; }            // 内部：只有 api 调用
+export int32_t api(int32_t x) { return helper(x) + 1; }
+
+int32_t bump(int32_t x) { return x + 1; }              // 外部：模板体里写了 bump
+export template<typename T> T bumped(T x) { return bump(x); }
+
+struct Part { ~Part(); };
+struct Hidden { Part part; int32_t get() const; };     // 外部：make 返回它
+Hidden make(int32_t id);                               // 外部：模板体里写了 make
+export template<typename T> int32_t run(T id) { auto h = make(id); return h.get(); }
+// Part::~Part 也是外部：实例化 run 的模块销毁 h 时直接调用它
+```
+
+"名字出现过"是按记号算的，不是按语义：模板里一个叫 `count` 的局部变量会让本模块叫 `count` 的函数留外部链接。这样做是因为模板体在定义的地方不做名字查找（查到哪个重载取决于实参），而按记号算不会漏。代价只是少数函数本可以内部却留了外部。运算符函数在用的地方没有名字（写的是 `+`），所以只要模块里有模板或默认成员初始值，没导出的非成员运算符函数就全部留外部链接，这一条比需要的粗。
+
+规则算错的后果是链接时找不到符号。驱动程序在生成每个模块的代码之前检查一遍：如果要调用别的模块的内部链接函数，直接报内部错误并说出是哪个函数、哪两个模块，不留给链接器。
+
+测量（`test/codegen/run-*.kn` 全部 27 个程序，`-O2`）：优化后留下的函数从 164 个降到 27 个，机器码从 15108 字节降到 9872 字节。这些都是单文件程序，除 `main` 外全是内部链接，属于最有利的情况；多模块的测试输入里是 48 个降到 41 个。编译时间没有测。
+
+测试：`test/modules/linkage.kn`。
 
 ---
 
@@ -1142,7 +1176,8 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4f（已完成） | 函数模板的重载（§8.6）、`operator()`、非成员运算符按操作数查找、运算符函数模板（§5.6） | `test/codegen/run-template-overloads.kn`；`hash<Point>` 用 `h(p)` 调用：`test/modules/specialize.kn`；`test/modules/operators.kn`、`test/modules/operator-templates.kn` |
 | M4g（已完成） | concepts（§8.7）：`concept`、`requires` 表达式、`requires` 子句和三种简写、成员函数的 `requires`、按约束的包含关系选候选 | `test/codegen/run-concepts.kn`；跨模块：`test/modules/concepts.kn` |
 | M4h（已完成） | 类型别名和别名模板（§4.7） | `test/codegen/run-aliases.kn`；跨模块和增量：`test/modules/aliases.kn` |
-| M4 剩下的 | §7.3；非导出函数改内部链接 | 待定 |
+| M4i（已完成） | 没有导出的函数是内部链接（§2.7） | `test/modules/linkage.kn` |
+| M4 剩下的 | §7.3 | 待定 |
 | M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |

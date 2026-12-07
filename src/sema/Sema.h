@@ -52,6 +52,9 @@ public:
   /// With InterfaceOnly the function bodies are left alone: the module is
   /// only needed for what other modules can see of it.
   void checkModule(ModuleDecl &M, bool InterfaceOnly = false);
+  /// Decides which functions of the module no other module can call
+  /// (FunctionDecl::isInternal, spec §2.7).
+  void computeLinkage(ModuleDecl &M);
 
   /// Where the names the code depends on are written down (spec §2.4).
   /// Null if nobody wants to know.

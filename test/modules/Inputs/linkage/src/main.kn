@@ -1,0 +1,15 @@
+import lib;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t local(int32_t x) { return x + 3; }
+
+int32_t main() {
+    lib::Counter c;
+    lib::Handle h;
+    printf(c"%d %d %d %d\n", lib::api(1), lib::bumped(local(1)), c.n,
+           lib::viaScratch(4));
+    printf(c"%d %d %d\n", lib::run(7), h.value(),
+           lib::sum(lib::Vec{1}, lib::Vec{2}).x);
+    return 0;
+}

@@ -1,0 +1,46 @@
+// A function that no other module can call has internal linkage (spec
+// §2.7): its symbol stays in the object file of its module.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/linkage/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -o %t/a && %t/a | FileCheck %s --check-prefix=OUT
+// RUN: %kernc -O2 %t/src --cache-dir %t/cache -o %t/b && %t/b | FileCheck %s --check-prefix=OUT
+// OUT:      3 5 40 8
+// OUT-NEXT: ~Part 7
+// OUT-NEXT: 107 5 3
+
+// In lib: what an exported function calls, what nobody calls and the
+// members of a class that never leaves the module are internal. What a
+// template or a default member initializer names is not, nor are the
+// members of the classes reached through those.
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define internal i32 @_KN3lib_6helper.i32(
+// IR-DAG: define i32 @_KN3lib_3api.i32(
+// IR-DAG: define internal i32 @_KN3lib_6unused.i32(
+// IR-DAG: define i32 @_KN3lib_4bump.i32(
+// IR-DAG: define i32 @_KN3lib_4seed(
+// IR-DAG: define void @_KN3lib_4PartD(
+// IR-DAG: define i32 @_KN3lib_6Hidden3getK(
+// IR-DAG: define void @_KN3lib_4make.i32(
+// IR-DAG: define internal i32 @_KN3lib_7Scratch7doubledK(
+// IR-DAG: define i32 @_KN3lib_4Impl5valueK(
+// IR-DAG: define void @_KN3lib_opl.rkN3lib_3Vec.rkN3lib_3Vec(
+// Nobody imports the root module: everything but main is internal.
+// IR-DAG: define internal i32 @_K5local.i32(
+// IR-DAG: define i32 @main()
+
+// With -O2 an internal function is inlined into its callers and dropped.
+// RUN: %kernc -O2 %t/src --emit-llvm | FileCheck %s --check-prefix=OPT --implicit-check-not=helper --implicit-check-not=unused --implicit-check-not=doubled --implicit-check-not=_K5local
+// OPT: define {{.*}}i32 @_KN3lib_3api.i32(
+
+// A template starts calling helper: lib is compiled again and helper is
+// external now; the template changed, so its users are compiled again
+// and find it.
+// RUN: cp %S/Inputs/linkage/edits/lib-template-calls-helper.kn %t/src/lib/lib.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=EDITED
+// RUN: %kernc -O2 %t/src --cache-dir %t/cache -o %t/b && %t/b | FileCheck %s --check-prefix=EDITED
+// AGAIN:      compiling lib
+// AGAIN-NEXT: compiling (root)
+// EDITED: 3 10 40 8
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR2
+// IR2: define i32 @_KN3lib_6helper.i32(

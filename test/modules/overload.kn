@@ -5,6 +5,6 @@
 
 // CHECK: 0 1 2
 
-// IR-DAG: define i32 @_K4size.rk3Box(
-// IR-DAG: define i32 @_K4size.rkN1a_3Box(
-// IR-DAG: define i32 @_K4size.rkN1b_3Box(
+// IR-DAG: define internal i32 @_K4size.rk3Box(
+// IR-DAG: define internal i32 @_K4size.rkN1a_3Box(
+// IR-DAG: define internal i32 @_K4size.rkN1b_3Box(

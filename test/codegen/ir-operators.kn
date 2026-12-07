@@ -45,62 +45,62 @@ Pair copyPair(const Pair& p) { return Pair{p}; }
 
 // An operator has a two-letter code in its symbol: pl is +, pL is +=, eq
 // is ==, ix is [], pp is ++, mi is -, ml is *, aS is =.
-// CHECK-LABEL: define void @_K3VecoplK.rk3Vec(ptr noalias sret(%Vec) %result, ptr nonnull %this, ptr %o)
-// CHECK-LABEL: define ptr @_K3VecopL.rk3Vec(ptr nonnull %this, ptr %o)
-// CHECK-LABEL: define zeroext i1 @_K3VecoeqK.rk3Vec(ptr nonnull %this, ptr %o)
-// CHECK-LABEL: define ptr @_K3Vecoix.uz(ptr nonnull %this, i64 %i)
-// CHECK-LABEL: define void @_K3Vecopp.i32(ptr noalias sret(%Vec) %result, ptr nonnull %this, i32 %0)
-// CHECK-LABEL: define void @_K3VecomiK(ptr noalias sret(%Vec) %result, ptr nonnull %this)
-// CHECK-LABEL: define void @_Koml.i32.rk3Vec(ptr noalias sret(%Vec) %result, i32 %k, ptr %v)
-// CHECK-LABEL: define ptr @_K3ResoaS.rk3Res(ptr nonnull %this, ptr %o)
-// CHECK-LABEL: define ptr @_K3ResoaS.x3Res(ptr nonnull %this, ptr %o)
+// CHECK-LABEL: define internal void @_K3VecoplK.rk3Vec(ptr noalias sret(%Vec) %result, ptr nonnull %this, ptr %o)
+// CHECK-LABEL: define internal ptr @_K3VecopL.rk3Vec(ptr nonnull %this, ptr %o)
+// CHECK-LABEL: define internal zeroext i1 @_K3VecoeqK.rk3Vec(ptr nonnull %this, ptr %o)
+// CHECK-LABEL: define internal ptr @_K3Vecoix.uz(ptr nonnull %this, i64 %i)
+// CHECK-LABEL: define internal void @_K3Vecopp.i32(ptr noalias sret(%Vec) %result, ptr nonnull %this, i32 %0)
+// CHECK-LABEL: define internal void @_K3VecomiK(ptr noalias sret(%Vec) %result, ptr nonnull %this)
+// CHECK-LABEL: define internal void @_Koml.i32.rk3Vec(ptr noalias sret(%Vec) %result, i32 %k, ptr %v)
+// CHECK-LABEL: define internal ptr @_K3ResoaS.rk3Res(ptr nonnull %this, ptr %o)
+// CHECK-LABEL: define internal ptr @_K3ResoaS.x3Res(ptr nonnull %this, ptr %o)
 
 // "a + b" writes its result straight into the caller's result slot.
-// CHECK-LABEL: define void @_K3add.rk3Vec.rk3Vec(
+// CHECK-LABEL: define internal void @_K3add.rk3Vec.rk3Vec(
 // CHECK-NEXT: entry:
 // CHECK-NEXT: call void @_K3VecoplK.rk3Vec(ptr noalias sret(%Vec) %result, ptr nonnull %a, ptr %b)
 // CHECK-NEXT: ret void
 
-// CHECK-LABEL: define void @_K10accumulate.r3Vec.rk3Vec(
+// CHECK-LABEL: define internal void @_K10accumulate.r3Vec.rk3Vec(
 // CHECK: call ptr @_K3VecopL.rk3Vec(ptr nonnull %a, ptr %b)
 
 // "a != b" is "!(a == b)".
-// CHECK-LABEL: define zeroext i1 @_K6differ.rk3Vec.rk3Vec(
+// CHECK-LABEL: define internal zeroext i1 @_K6differ.rk3Vec.rk3Vec(
 // CHECK: %0 = call zeroext i1 @_K3VecoeqK.rk3Vec(ptr nonnull %a, ptr %b)
 // CHECK-NEXT: %1 = xor i1 %0, true
 // CHECK-NEXT: ret i1 %1
 
 // operator[] returns a reference, which is an address to store through.
 // The literal 0 took the parameter's type, size_t.
-// CHECK-LABEL: define void @_K8setFirst.r3Vec(
+// CHECK-LABEL: define internal void @_K8setFirst.r3Vec(
 // CHECK: %0 = call ptr @_K3Vecoix.uz(ptr nonnull %a, i64 0)
 // CHECK-NEXT: store i32 5, ptr %0
 
 // A non-member operator function takes both operands as arguments.
-// CHECK-LABEL: define void @_K5scale.rk3Vec(
+// CHECK-LABEL: define internal void @_K5scale.rk3Vec(
 // CHECK: call void @_Koml.i32.rk3Vec(ptr noalias sret(%Vec) %result, i32 2, ptr %v)
 
 // "v++" passes a 0 for the parameter that marks the postfix form.
-// CHECK-LABEL: define void @_K4post.r3Vec(
+// CHECK-LABEL: define internal void @_K4post.r3Vec(
 // CHECK: call void @_K3Vecopp.i32(ptr noalias sret(%Vec) %result, ptr nonnull %v, i32 0)
 
-// CHECK-LABEL: define void @_K3neg.rk3Vec(
+// CHECK-LABEL: define internal void @_K3neg.rk3Vec(
 // CHECK: call void @_K3VecomiK(ptr noalias sret(%Vec) %result, ptr nonnull %v)
 
 // Vec declares no special member and has only numbers in it.
-// CHECK-LABEL: define void @_K5plain.r3Vec.rk3Vec(
+// CHECK-LABEL: define internal void @_K5plain.r3Vec.rk3Vec(
 // CHECK-NEXT: entry:
 // CHECK-NEXT: call void @llvm.memmove.p0.p0.i64(ptr align 4 %a, ptr align 4 %b, i64 8, i1 false)
 // CHECK-NEXT: ret void
 
-// CHECK-LABEL: define void @_K10copyAssign.r3Res.rk3Res(
+// CHECK-LABEL: define internal void @_K10copyAssign.r3Res.rk3Res(
 // CHECK: call ptr @_K3ResoaS.rk3Res(ptr nonnull %a, ptr %b)
-// CHECK-LABEL: define void @_K10moveAssign.r3Res.r3Res(
+// CHECK-LABEL: define internal void @_K10moveAssign.r3Res.r3Res(
 // CHECK: call ptr @_K3ResoaS.x3Res(ptr nonnull %a, ptr %b)
 
 // Pair's assignment operators exist only as this expansion: there is no
 // function for them.
-// CHECK-LABEL: define void @_K10memberwise.r4Pair.rk4Pair(
+// CHECK-LABEL: define internal void @_K10memberwise.r4Pair.rk4Pair(
 // CHECK: [[TO:%.*]] = getelementptr inbounds nuw %Pair, ptr %a, i32 0, i32 0
 // CHECK-NEXT: [[FROM:%.*]] = getelementptr inbounds nuw %Pair, ptr %b, i32 0, i32 0
 // CHECK-NEXT: call ptr @_K3ResoaS.rk3Res(ptr nonnull [[TO]], ptr [[FROM]])
@@ -108,12 +108,12 @@ Pair copyPair(const Pair& p) { return Pair{p}; }
 // CHECK-NEXT: store i32 [[N]], ptr %{{.*}}
 // CHECK: call ptr @_K3ResoaS.rk3Res(ptr nonnull %{{.*}}, ptr %{{.*}})
 // CHECK-NEXT: ret void
-// CHECK-LABEL: define void @_K14memberwiseMove.r4Pair.r4Pair(
+// CHECK-LABEL: define internal void @_K14memberwiseMove.r4Pair.r4Pair(
 // CHECK: call ptr @_K3ResoaS.x3Res(ptr nonnull %{{.*}}, ptr %{{.*}})
 // CHECK: call ptr @_K3ResoaS.x3Res(ptr nonnull %{{.*}}, ptr %{{.*}})
 
 // "Pair{p}" copies p member by member with Res's copy constructor.
-// CHECK-LABEL: define void @_K8copyPair.rk4Pair(
+// CHECK-LABEL: define internal void @_K8copyPair.rk4Pair(
 // CHECK: call void @_K3ResC.rk3Res(ptr nonnull %{{.*}}, ptr %{{.*}})
 // CHECK: call void @_K3ResC.rk3Res(ptr nonnull %{{.*}}, ptr %{{.*}})
 // CHECK-NOT: 4Pair{{.*}}aS

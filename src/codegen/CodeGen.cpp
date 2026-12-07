@@ -324,6 +324,11 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
 void CodeGen::emitFunction(const kir::Function &F) {
   const FunctionDecl *Decl = F.getDecl();
   CurFn = getFunction(Decl);
+  // Only here, where the function gets its body: no other module can call
+  // it (spec §2.7), so the symbol stays in this object file and the
+  // optimizer is free to inline every call and drop the function.
+  if (Decl->isInternal() && !Decl->isInstantiated())
+    CurFn->setLinkage(llvm::Function::InternalLinkage);
   TrapBlock = nullptr;
   Values.assign(F.getNumInsts(), nullptr);
   Paths.assign(F.getNumInsts(), MemberPath());

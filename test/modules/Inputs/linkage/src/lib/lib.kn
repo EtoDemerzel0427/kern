@@ -1,0 +1,66 @@
+extern "C" int32_t printf(const char* fmt, ...);
+
+// Called by an exported function only: stays in this object file.
+int32_t helper(int32_t x) { return x * 2; }
+export int32_t api(int32_t x) { return helper(x) + 1; }
+
+// Called by nobody.
+int32_t unused(int32_t x) { return x; }
+
+// Named in the body of a template, which the module using the template
+// compiles.
+int32_t bump(int32_t x) { return x + 1; }
+export template<typename T>
+T bumped(T x) { return bump(x); }
+
+// Named in a default member initializer, which is evaluated where the
+// object is created.
+int32_t seed() { return 40; }
+export struct Counter {
+    int32_t n = seed();
+};
+
+// Not exported and not named in a template, but reached: 'make' is named
+// in one, it returns a Hidden, and a Hidden holds a Part. The module that
+// instantiates 'run' calls Hidden::get and, when the object goes away,
+// Part::~Part.
+struct Part {
+    int32_t id = 0;
+    ~Part() { printf(c"~Part %d\n", id); }
+};
+struct Hidden {
+    Part part;
+    int32_t get() const { return part.id + 100; }
+};
+Hidden make(int32_t id) { return Hidden{Part{id}}; }
+export template<typename T>
+int32_t run(T id) {
+    auto h = make(id);
+    return h.get();
+}
+
+// A class that never leaves the module.
+struct Scratch {
+    int32_t v;
+    int32_t doubled() const { return v + v; }
+};
+export int32_t viaScratch(int32_t x) {
+    Scratch s{x};
+    return s.doubled();
+}
+
+// Behind an exported alias.
+struct Impl {
+    int32_t v = 5;
+    int32_t value() const { return v; }
+};
+export using Handle = Impl;
+
+// An operator function is found by its operands, and the template below
+// names it with a '+'.
+export struct Vec {
+    int32_t x;
+};
+Vec operator+(const Vec& a, const Vec& b) { return Vec{a.x + b.x}; }
+export template<typename T>
+T sum(const T& a, const T& b) { return a + b; }

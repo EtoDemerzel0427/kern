@@ -32,12 +32,12 @@
 // IR-DAG: %geom.Rect = type { %geom.Point, i32, i32 }
 // IR: define void @_KN4geom_4grow.rkN4geom_4Rect.i32(ptr noalias sret(%geom.Rect) %result, ptr %r, i32 %by)
 // IR: define i32 @_KN4geom_5Point13lengthSquaredK(ptr nonnull %this)
-// IR: define i32 @_KN4geom_5twice.i32(i32 %n)
+// IR: define internal i32 @_KN4geom_5twice.i32(i32 %n)
 // IR: define void @_KN4geom_4RectD(ptr nonnull %this)
 // IR: declare i32 @_KN4geom4math_6square.i32(i32)
 // IR: ; ModuleID = '{{.*}}shapes'
 // IR: define i32 @main()
-// IR: define void @_K8describe.rkN4geom_4Rect(ptr %r)
+// IR: define internal void @_K8describe.rkN4geom_4Rect(ptr %r)
 // IR-DAG: declare void @_KN4geom_4RectD(ptr nonnull)
 // IR-DAG: declare void @_KN4geom_10unitSquare(ptr noalias sret(%geom.Rect))
 // IR-DAG: declare i64 @_KN4geom4math_6square.i64(i64)

@@ -247,6 +247,11 @@ public:
   /// itself. Calls always refer to the canonical declaration.
   const FunctionDecl *getCanonical() const { return Canonical ? Canonical : this; }
   void setCanonical(const FunctionDecl *F) { Canonical = F; }
+  /// Whether no other module can call this function, so that its symbol
+  /// need not leave the object file of its module (spec §2.7). Set by
+  /// semantic analysis on the canonical declaration.
+  bool isInternal() const { return getCanonical()->Internal; }
+  void setInternal(bool I = true) { Internal = I; }
   /// "= default": the function does what the compiler would generate. For
   /// a copy or move operation that is "do it member by member", which is
   /// expanded where the operation is used; there is no function to call.
@@ -292,6 +297,7 @@ private:
   bool IsDefaulted = false;
   Expr *RequiresClause = nullptr;
   bool IsImplicit = false;
+  bool Internal = false;
   llvm::StringRef Qualifier;
   llvm::SMLoc QualifierLoc;
   bool IsExternC;
@@ -496,15 +502,24 @@ struct ImportDecl {
 class TranslationUnit {
 public:
   explicit TranslationUnit(llvm::ArrayRef<Decl *> Decls,
-                           llvm::MutableArrayRef<ImportDecl> Imports = {})
-      : Decls(Decls), Imports(Imports) {}
+                           llvm::MutableArrayRef<ImportDecl> Imports = {},
+                           llvm::ArrayRef<llvm::StringRef> TravellingNames = {})
+      : Decls(Decls), Imports(Imports), TravellingNames(TravellingNames) {}
   llvm::ArrayRef<Decl *> getDecls() const { return Decls; }
   /// The imports of this file. They apply to this file only (spec §2.2).
   llvm::MutableArrayRef<ImportDecl> getImports() const { return Imports; }
+  /// Every identifier written in code of this file that other modules
+  /// compile: templates, and default member initializers. Sorted, each
+  /// once. A function with one of these names can be called from another
+  /// module without being exported (spec §2.7).
+  llvm::ArrayRef<llvm::StringRef> getTravellingNames() const {
+    return TravellingNames;
+  }
 
 private:
   llvm::ArrayRef<Decl *> Decls;
   llvm::MutableArrayRef<ImportDecl> Imports;
+  llvm::ArrayRef<llvm::StringRef> TravellingNames;
 };
 
 /// A name for a type. For now only semantic analysis creates these, to

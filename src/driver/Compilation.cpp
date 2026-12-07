@@ -529,6 +529,23 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
       if (Callee->isInstantiated() && Callee->getBody() &&
           Seen.insert(Callee).second)
         Add(Callee);
+  // Semantic analysis decided which functions no other module can call
+  // (Sema::computeLinkage). If it was wrong the linker would say so, with
+  // a symbol name and nothing else.
+  for (size_t I = 0; I != Out.Functions.size(); ++I)
+    for (const FunctionDecl *Callee : Out.Functions[I]->getCallees()) {
+      if (!Callee->isInternal() || Callee->isInstantiated())
+        continue;
+      const FunctionDecl *C = Callee->getCanonical();
+      const ModuleDecl *Home =
+          C->getParent() ? C->getParent()->getModule() : C->getModule();
+      if (Home && Home != &M)
+        llvm::report_fatal_error(
+            llvm::Twine("kernc: internal error: '") + C->getName() +
+            "' of module '" + Home->getName() +
+            "' has internal linkage but is called from module '" +
+            M.getName() + "'");
+    }
   return Out;
 }
 

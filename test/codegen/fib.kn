@@ -5,7 +5,7 @@
 
 // extern "C" names are kept; Kern functions get a prefix; main is main.
 // IR-DAG: declare i32 @printf(ptr, ...)
-// IR-DAG: define i32 @_K3fib.i32(i32 %n)
+// IR-DAG: define internal i32 @_K3fib.i32(i32 %n)
 // IR-DAG: define i32 @main()
 
 extern "C" int32_t printf(const char* fmt, ...);

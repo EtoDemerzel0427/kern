@@ -593,7 +593,23 @@ TranslationUnit *Parser::parseTranslationUnit() {
     else
       skipToNextTopLevelDecl();
   }
-  return Ctx.create<TranslationUnit>(Ctx.copyArray<Decl *>(Decls), Imports);
+  std::sort(TravellingNames.begin(), TravellingNames.end());
+  TravellingNames.erase(
+      std::unique(TravellingNames.begin(), TravellingNames.end()),
+      TravellingNames.end());
+  return Ctx.create<TranslationUnit>(
+      Ctx.copyArray<Decl *>(Decls), Imports,
+      Ctx.copyArray<llvm::StringRef>(TravellingNames));
+}
+
+void Parser::noteTravellingNames(size_t Begin) {
+  // Tokens rather than the tree: nothing a later kind of expression adds
+  // can be missed this way. It takes in more than the names of functions
+  // (a local variable called 'count' counts too), which only keeps a
+  // symbol that could have been dropped.
+  for (size_t I = Begin; I < Index && I < Tokens.size(); ++I)
+    if (Tokens[I].is(tok::identifier))
+      TravellingNames.push_back(Tokens[I].getText());
 }
 
 // top-level-decl:
@@ -688,6 +704,9 @@ Decl *Parser::parseTopLevelDecl() {
 //   ('typename' | 'class') identifier
 //   integer-type identifier            a value: "size_t N", "bool Flag"
 Decl *Parser::parseTemplateDecl() {
+  // A template is compiled by the modules that use it.
+  llvm::scope_exit Travels(
+      [this, Begin = Index] { noteTravellingNames(Begin); });
   llvm::SMLoc Start = consume().getLocation(); // 'template'
   if (!expect(tok::less, "after 'template'"))
     return nullptr;
@@ -1276,6 +1295,10 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   }
 
   Expr *DefaultInit = nullptr;
+  // Evaluated where an object is created, which can be another module.
+  // (Index is the parameter here, hence this->.)
+  llvm::scope_exit Travels(
+      [this, Begin = this->Index] { noteTravellingNames(Begin); });
   if (tryConsume(tok::equal)) {
     DefaultInit = parseExpression();
     if (!DefaultInit)

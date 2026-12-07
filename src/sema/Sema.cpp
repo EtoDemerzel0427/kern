@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
@@ -331,6 +332,7 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
                          R->isSpecialization());
   }
   AwaitingConstraint.clear();
+  computeLinkage(M);
 
   // What the modules importing this one can see is complete from here
   // on; only function bodies are left, and they are private to the module.
@@ -1692,4 +1694,105 @@ void Sema::checkStmt(Stmt *S) {
   case Stmt::K_Null:
     return;
   }
+}
+
+//===----------------------------------------------------------------------===//
+// Linkage
+//===----------------------------------------------------------------------===//
+
+void Sema::computeLinkage(ModuleDecl &M) {
+  // A function is called from another module in one of two ways: by name,
+  // which takes 'export', or from code of this module that the other
+  // module compiles. That code is the templates and the default member
+  // initializers, and what it can reach is worked out here from this
+  // module alone: a module that is up to date is not looked at again, so
+  // the answer cannot depend on who uses it.
+  //
+  // Nobody imports the root module, so its code is compiled nowhere else.
+  llvm::StringSet<> Names;
+  if (!M.isRoot())
+    for (const TranslationUnit *TU : M.getFiles())
+      for (llvm::StringRef Name : TU->getTravellingNames())
+        Names.insert(Name);
+
+  // The classes whose objects another module can get hold of. It may
+  // call their member functions, and it copies and destroys them member
+  // by member, so the classes of the fields are reached as well.
+  llvm::DenseSet<const RecordDecl *> Reached;
+  llvm::SmallVector<const RecordDecl *, 16> Work;
+  std::function<void(QualType)> ReachType = [&](QualType T) {
+    while (T && (T->isPointer() || T->isReference()))
+      T = T->isPointer() ? T->getPointee() : T->getReferent();
+    if (!T || !T->isRecord())
+      return;
+    const RecordDecl *R = T->getRecordDecl();
+    for (const TemplateArg &Arg : R->getTemplateArgs())
+      if (!Arg.IsValue)
+        ReachType(Arg.Ty);
+    // A class made from a template has its code in every module that
+    // uses it, and what that code names is in Names already.
+    if (R->getModule() != &M || (R->getTemplate() && !R->isSpecialization()))
+      return;
+    if (Reached.insert(R).second)
+      Work.push_back(R);
+  };
+  auto ReachSignature = [&](const FunctionDecl *F) {
+    ReachType(F->getReturnType());
+    for (const ParamDecl *P : F->getParams())
+      ReachType(P->getType());
+  };
+  auto IsCallable = [&](const FunctionDecl *F) {
+    const FunctionDecl *C = F->getCanonical();
+    // 'export' keeps the symbol in the root module too, where no import
+    // can reach it: an object file made with -c is linked by hand.
+    if (F->isMain() || F->isExternC() || C->isExported())
+      return true;
+    // An operator has no name in the code that uses it. Rather than
+    // tell which tokens stand for which operator function, every one
+    // stays callable once the module has any such code. (Names is empty
+    // in the root module.)
+    return Names.contains(C->getName()) ||
+           (C->isOperator() && !Names.empty());
+  };
+
+  forEachDecl([&](Decl *D) {
+    if (auto *F = dyn_cast<FunctionDecl>(D)) {
+      if (F->getQualifier().empty() && IsCallable(F))
+        ReachSignature(F);
+    } else if (auto *R = dyn_cast<RecordDecl>(D)) {
+      // A specialization is written inside "template<> ...", so its
+      // own name is among Names.
+      if (R->isExported() || R->isSpecialization() ||
+          Names.contains(R->getName())) {
+        ReachType(R->getType());
+      }
+    } else if (auto *A = dyn_cast<AliasDecl>(D)) {
+      if (A->isExported() || Names.contains(A->getName()))
+        ReachType(A->getType());
+    }
+  });
+  while (!Work.empty()) {
+    const RecordDecl *R = Work.pop_back_val();
+    for (const FieldDecl *F : R->getFields())
+      ReachType(F->getType());
+    for (const FunctionDecl *C : R->getConstructors())
+      ReachSignature(C);
+    for (const FunctionDecl *Method : R->getMethods())
+      ReachSignature(Method);
+  }
+
+  forEachDecl([&](Decl *D) {
+    if (auto *F = dyn_cast<FunctionDecl>(D)) {
+      if (F->getQualifier().empty())
+        F->setInternal(!IsCallable(F));
+    } else if (auto *R = dyn_cast<RecordDecl>(D)) {
+      bool Internal = !Reached.count(R);
+      for (FunctionDecl *C : R->getConstructors())
+        C->setInternal(Internal);
+      if (FunctionDecl *Dtor = R->getDestructor())
+        Dtor->setInternal(Internal);
+      for (FunctionDecl *Method : R->getMethods())
+        Method->setInternal(Internal);
+    }
+  });
 }
