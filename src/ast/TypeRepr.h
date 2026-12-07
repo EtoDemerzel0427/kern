@@ -12,6 +12,8 @@ class raw_ostream;
 
 namespace kern {
 
+class Expr;
+
 enum class BuiltinTypeKind : uint8_t {
   Void,
   Bool,
@@ -41,7 +43,7 @@ const char *getBuiltinTypeName(BuiltinTypeKind Kind);
 /// TypeRepr to a canonical type of its own.
 class TypeRepr {
 public:
-  enum Kind : uint8_t { K_Builtin, K_Named, K_Pointer, K_Reference };
+  enum Kind : uint8_t { K_Builtin, K_Named, K_Pointer, K_Reference, K_Value };
 
   Kind getKind() const { return TheKind; }
   bool isConst() const { return IsConst; }
@@ -96,6 +98,22 @@ private:
   llvm::StringRef Qualifier;
   llvm::ArrayRef<TypeRepr *> TemplateArgs;
   bool HasTemplateArgs;
+};
+
+/// Not a type: a value between the angle brackets of a template, the 4
+/// of "buffer<int32_t, 4>". It stands where a type could stand, so the
+/// arguments of a template are one list.
+class ValueTypeRepr : public TypeRepr {
+public:
+  ValueTypeRepr(Expr *Value, llvm::SMRange Range)
+      : TypeRepr(K_Value, /*IsConst=*/false, Range), Value(Value) {}
+
+  Expr *getValue() const { return Value; }
+
+  static bool classof(const TypeRepr *T) { return T->getKind() == K_Value; }
+
+private:
+  Expr *Value;
 };
 
 /// "T*". isConst() says whether the pointer itself is const ("T* const").

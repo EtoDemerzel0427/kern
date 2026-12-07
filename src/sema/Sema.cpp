@@ -122,7 +122,7 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
               T->getRange());
         return {};
       }
-      llvm::SmallVector<QualType, 2> Args;
+      llvm::SmallVector<TemplateArg, 2> Args;
       if (!resolveTemplateArgs(Template, N->getTemplateArgs(), T->getRange(),
                                Args))
         return {};
@@ -145,6 +145,12 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
       return {};
     }
     return N->isConst() ? Result.withConst() : Result;
+  }
+
+  if (isa<ValueTypeRepr>(T)) {
+    error(T->getRange().Start, "expected a type here, not a value",
+          T->getRange());
+    return {};
   }
 
   const auto *B = cast<BuiltinTypeRepr>(T);

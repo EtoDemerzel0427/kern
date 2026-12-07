@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "ast/Decl.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -116,6 +117,17 @@ std::string kern::toString(QualType T) {
   llvm::raw_string_ostream OS(S);
   printType(T, OS);
   return S;
+}
+
+std::string kern::toString(const TemplateArg &A) {
+  if (!A.IsValue)
+    return toString(A.Ty);
+  if (A.Ty->isBool())
+    return A.Value ? "true" : "false";
+  if (!A.Ty->isSignedInteger())
+    return std::to_string(A.Value);
+  return std::to_string(
+      llvm::SignExtend64(A.Value, A.Ty->getIntegerWidth()));
 }
 
 //===----------------------------------------------------------------------===//

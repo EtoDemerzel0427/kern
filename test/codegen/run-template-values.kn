@@ -1,0 +1,81 @@
+// Template parameters that are values: a ring buffer of a fixed size.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template <typename T, size_t N>
+class Ring {
+public:
+    Ring() { data = std::allocate<T>(N); }
+    ~Ring() { std::deallocate(data, N); }
+    size_t capacity() const { return N; }
+    void put(T v) {
+        std::construct_at(data + head % N, v);
+        head += 1;
+    }
+    T at(size_t i) const { return data[i % N]; }
+
+private:
+    T* data = nullptr;
+    size_t head = 0;
+};
+
+// N is worked out from the argument.
+template <typename T, size_t N>
+size_t bytes(const Ring<T, N>& r) { return N * sizeof(T); }
+
+template <int32_t Step>
+int32_t advance(int32_t x) { return x + Step; }
+
+template <bool Loud>
+void say(int32_t x) {
+    if constexpr (Loud) {
+        printf(c"VALUE %d\n", x);
+    } else {
+        printf(c"value %d\n", x);
+    }
+}
+
+// The branch that is not taken is not checked, so the last one made is
+// factorial<1>.
+template <size_t N>
+size_t factorial() {
+    if constexpr (N <= 1) {
+        return 1;
+    } else {
+        return N * factorial<N - 1>();
+    }
+}
+
+// The value is part of the name: L, its type, the number, E.
+// IR-DAG: define linkonce_odr i64 @_K4RingIi32Luz4EE8capacityK(
+// IR-DAG: define linkonce_odr i64 @_K5bytesIi64Luz8EE.rk4RingIi64Luz8EE(
+// IR-DAG: define linkonce_odr i32 @_K7advanceILi32n5EE.i32(
+// IR-DAG: define linkonce_odr void @_K3sayILb1EE.i32(
+// IR-DAG: define linkonce_odr i64 @_K9factorialILuz1EE(
+// IR-NOT: factorialILuz0EE
+
+int32_t main() {
+    Ring<int32_t, 4> ring;
+    for (int32_t i = 0; i < 6; ++i) {
+        ring.put(i * 10);
+    }
+    // CHECK: 4: 40 50 20 30
+    printf(c"%d: %d %d %d %d\n", int32_t(ring.capacity()), ring.at(0), ring.at(1), ring.at(2), ring.at(3));
+
+    constexpr size_t two = 2;
+    Ring<int64_t, two * 4> big;
+    // CHECK: bytes 16 64
+    printf(c"bytes %d %d\n", int32_t(bytes(ring)), int32_t(bytes(big)));
+    // CHECK: 6 -4
+    printf(c"%d %d\n", advance<5>(1), advance<-5>(1));
+    // CHECK: VALUE 1
+    say<true>(1);
+    // CHECK: value 2
+    say<false>(2);
+    // CHECK: 120
+    printf(c"%d\n", int32_t(factorial<5>()));
+    return 0;
+}

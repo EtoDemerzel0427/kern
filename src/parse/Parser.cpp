@@ -83,10 +83,23 @@ bool Parser::isTemplateName(llvm::StringRef Qualifier,
 unsigned Parser::templateArgsLength(unsigned Offset) const {
   if (peek(Offset).isNot(tok::less))
     return 0;
-  // Only what can be part of a type may stand between the brackets.
+  // Only what can be part of a type, or of a value written without
+  // comparisons and shifts, may stand between the brackets. Inside
+  // parentheses a value can be any expression.
   int Depth = 0;
+  unsigned Parens = 0;
   for (unsigned I = Offset;; ++I) {
     const Token &Tok = peek(I);
+    if (Tok.isOneOf(tok::eof, tok::semi, tok::l_brace, tok::r_brace))
+      return 0;
+    if (Tok.is(tok::l_paren)) {
+      ++Parens;
+      continue;
+    }
+    if (Parens != 0) {
+      Parens -= Tok.is(tok::r_paren);
+      continue;
+    }
     if (Tok.is(tok::less))
       ++Depth;
     else if (Tok.is(tok::greater))
@@ -95,6 +108,10 @@ unsigned Parser::templateArgsLength(unsigned Offset) const {
       Depth -= 2;
     else if (!Tok.isOneOf(tok::identifier, tok::coloncolon, tok::comma,
                           tok::star, tok::amp, tok::ampamp, tok::kw_const) &&
+             !Tok.isOneOf(tok::integer_literal, tok::char_literal,
+                          tok::kw_true, tok::kw_false, tok::plus, tok::minus,
+                          tok::slash, tok::percent, tok::kw_sizeof,
+                          tok::kw_alignof) &&
              !getBuiltinTypeKind(Tok.getKind()))
       return 0;
     if (Depth <= 0)
@@ -115,7 +132,17 @@ bool Parser::consumeTemplateClose(const llvm::Twine &Context) {
 bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
   consume(); // '<'
   do {
-    TypeRepr *Arg = parseType();
+    // What does not start a type is a value. It ends at the first '>',
+    // so a comparison or a shift has to be put in parentheses.
+    TypeRepr *Arg;
+    if (typeNameLength() != 0 || cur().is(tok::kw_const)) {
+      Arg = parseType();
+    } else {
+      llvm::SMLoc Start = cur().getLocation();
+      Expr *Value = parseBinary(/*MinPrec=*/10); // '+' and tighter
+      Arg = Value ? Ctx.create<ValueTypeRepr>(Value, rangeFrom(Start))
+                  : nullptr;
+    }
     if (!Arg)
       return false;
     Args.push_back(Arg);
@@ -511,7 +538,10 @@ Decl *Parser::parseTopLevelDecl() {
 }
 
 // template-decl:
-//   'template' '<' ('typename' | 'class') identifier (',' ...)* '>' decl
+//   'template' '<' template-param (',' template-param)* '>' decl
+// template-param:
+//   ('typename' | 'class') identifier
+//   integer-type identifier            a value: "size_t N", "bool Flag"
 Decl *Parser::parseTemplateDecl() {
   llvm::SMLoc Start = consume().getLocation(); // 'template'
   if (!expect(tok::less, "after 'template'"))
@@ -524,24 +554,35 @@ Decl *Parser::parseTemplateDecl() {
     error(Start, "a template inside a template is not implemented yet");
     return nullptr;
   }
-  llvm::SmallVector<llvm::StringRef, 2> Params;
+  llvm::SmallVector<TemplateParam, 2> Params;
+  llvm::SmallVector<llvm::StringRef, 2> TypeParams;
   do {
+    std::optional<BuiltinTypeKind> ValueType;
     if (!cur().isOneOf(tok::kw_typename, tok::kw_class)) {
-      errorAtCur("expected 'typename' to start a template parameter; "
-                 "only type parameters are implemented so far");
-      return nullptr;
+      ValueType = getBuiltinTypeKind(cur().getKind());
+      if (!ValueType || *ValueType < BuiltinTypeKind::Bool ||
+          *ValueType > BuiltinTypeKind::PtrDiff) {
+        errorAtCur("expected 'typename' to start a template parameter, or "
+                   "the type of one that is a value: an integer type, "
+                   "'bool' or 'char'");
+        return nullptr;
+      }
     }
     consume();
     if (cur().isNot(tok::identifier)) {
       errorAtCur("expected the name of the template parameter");
       return nullptr;
     }
-    if (llvm::is_contained(Params, cur().getText())) {
+    if (llvm::any_of(Params, [&](const TemplateParam &P) {
+          return P.Name == cur().getText();
+        })) {
       errorAtCur("redefinition of template parameter '" + cur().getText() +
                  "'");
       return nullptr;
     }
-    Params.push_back(consume().getText());
+    if (!ValueType)
+      TypeParams.push_back(cur().getText());
+    Params.push_back({consume().getText(), ValueType});
   } while (tryConsume(tok::comma));
   if (!expect(tok::greater, "to close the template parameters"))
     return nullptr;
@@ -551,7 +592,7 @@ Decl *Parser::parseTemplateDecl() {
   // instantiation in another module is checked, and compiled, from them.
   bool SavedSkipBodies = SkipBodies;
   SkipBodies = false;
-  TemplateParams = Params;
+  TemplateParams = TypeParams;
   Decl *Pattern = parseDeclAfterExport();
   TemplateParams.clear();
   SkipBodies = SavedSkipBodies;
@@ -572,7 +613,7 @@ Decl *Parser::parseTemplateDecl() {
     return nullptr;
   }
   return Ctx.create<TemplateDecl>(Pattern->getName(), Pattern->getNameLoc(),
-                                  Ctx.copyArray<llvm::StringRef>(Params),
+                                  Ctx.copyArray<TemplateParam>(Params),
                                   Pattern, rangeFrom(Start));
 }
 

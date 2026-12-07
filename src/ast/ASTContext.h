@@ -99,7 +99,7 @@ public:
 
   /// One class or function made from a template.
   struct Instantiation {
-    llvm::SmallVector<QualType, 2> Args;
+    llvm::SmallVector<TemplateArg, 2> Args;
     Decl *D;
   };
   /// The instantiations of a template so far. The same template with the
@@ -109,10 +109,11 @@ public:
     return Instantiations[T];
   }
   /// Loc is the place in the source that first asked for it.
-  void addInstantiation(const TemplateDecl *T, llvm::ArrayRef<QualType> Args,
+  void addInstantiation(const TemplateDecl *T,
+                        llvm::ArrayRef<TemplateArg> Args,
                         Decl *D, llvm::SMLoc Loc) {
     Instantiations[T].push_back(
-        {llvm::SmallVector<QualType, 2>(Args.begin(), Args.end()), D});
+        {llvm::SmallVector<TemplateArg, 2>(Args.begin(), Args.end()), D});
     AllInstantiations.push_back(D);
     InstantiationLocs[D] = Loc;
   }

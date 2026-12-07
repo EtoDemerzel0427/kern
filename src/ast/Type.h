@@ -148,6 +148,31 @@ private:
   const RecordDecl *D;
 };
 
+/// What a template parameter stands for in one instantiation: a type for
+/// "typename T", a value for a parameter such as "size_t N".
+struct TemplateArg {
+  /// The type, or the type of the value.
+  QualType Ty;
+  /// The value, zero-extended to 64 bits.
+  uint64_t Value = 0;
+  bool IsValue = false;
+
+  TemplateArg() = default;
+  TemplateArg(QualType T) : Ty(T) {}
+  static TemplateArg value(QualType T, uint64_t V) {
+    TemplateArg A(T);
+    A.Value = V;
+    A.IsValue = true;
+    return A;
+  }
+  /// Nothing yet: not written, not worked out, or ill-formed.
+  bool isNull() const { return Ty.isNull(); }
+
+  friend bool operator==(const TemplateArg &A, const TemplateArg &B) {
+    return A.Ty == B.Ty && A.Value == B.Value && A.IsValue == B.IsValue;
+  }
+};
+
 /// How many bytes an object of a type takes, padding at the end
 /// included, and what its address must be a multiple of.
 struct TypeLayout {
@@ -166,6 +191,8 @@ TypeLayout getLayout(QualType T);
 /// Prints the type the way it is written in source: "const char*".
 void printType(QualType T, llvm::raw_ostream &OS);
 std::string toString(QualType T);
+/// A type the way it is written; a value as a number, or "true"/"false".
+std::string toString(const TemplateArg &A);
 
 } // namespace kern
 

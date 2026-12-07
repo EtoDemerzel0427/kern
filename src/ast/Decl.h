@@ -7,6 +7,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/SMLoc.h"
+#include <optional>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -34,7 +35,8 @@ public:
     K_Record,
     K_Field,
     K_Template,
-    K_TypeAlias
+    K_TypeAlias,
+    K_Constant
   };
 
   Kind getKind() const { return TheKind; }
@@ -55,11 +57,11 @@ public:
   void setModule(const ModuleDecl *M) { Module = M; }
 
   /// For a class or function made from a template (spec §8): the template
-  /// and the types its parameters stand for. Null for everything written
-  /// out in the source.
+  /// and what its parameters stand for. Null for everything written out
+  /// in the source.
   const TemplateDecl *getTemplate() const { return Template; }
-  llvm::ArrayRef<QualType> getTemplateArgs() const { return TemplateArgs; }
-  void setTemplate(const TemplateDecl *T, llvm::ArrayRef<QualType> Args) {
+  llvm::ArrayRef<TemplateArg> getTemplateArgs() const { return TemplateArgs; }
+  void setTemplate(const TemplateDecl *T, llvm::ArrayRef<TemplateArg> Args) {
     Template = T;
     TemplateArgs = Args;
   }
@@ -107,7 +109,7 @@ private:
   unsigned NumLocals = 0;
   BodyInfo *Info = nullptr;
   const TemplateDecl *Template = nullptr;
-  llvm::ArrayRef<QualType> TemplateArgs;
+  llvm::ArrayRef<TemplateArg> TemplateArgs;
   llvm::SMRange Range;
   llvm::StringRef Name;
   llvm::SMLoc NameLoc;
@@ -469,6 +471,31 @@ private:
   QualType Ty;
 };
 
+/// A name for a value that is known while compiling. Inside an
+/// instantiation, a template parameter like "size_t N" is one.
+class ConstantDecl : public Decl {
+public:
+  ConstantDecl(llvm::StringRef Name, llvm::SMLoc NameLoc, QualType Ty,
+               uint64_t Value)
+      : Decl(K_Constant, Name, NameLoc, {NameLoc, NameLoc}), Ty(Ty),
+        Value(Value) {}
+  QualType getType() const { return Ty; }
+  /// Zero-extended to 64 bits.
+  uint64_t getValue() const { return Value; }
+  static bool classof(const Decl *D) { return D->getKind() == K_Constant; }
+
+private:
+  QualType Ty;
+  uint64_t Value;
+};
+
+/// One parameter of a template: "typename T", or a value, "size_t N".
+struct TemplateParam {
+  llvm::StringRef Name;
+  /// For a value: its type, which is an integer type, bool or char.
+  std::optional<BuiltinTypeKind> ValueType;
+};
+
 /// "template<typename T> ..." in front of a class or a function (spec §8).
 ///
 /// A template is kept as the tokens of the declaration it describes. Each
@@ -484,13 +511,12 @@ private:
 class TemplateDecl : public Decl {
 public:
   TemplateDecl(llvm::StringRef Name, llvm::SMLoc NameLoc,
-               llvm::ArrayRef<llvm::StringRef> Params, Decl *Pattern,
+               llvm::ArrayRef<TemplateParam> Params, Decl *Pattern,
                llvm::SMRange Range)
       : Decl(K_Template, Name, NameLoc, Range), Params(Params),
         Pattern(Pattern) {}
 
-  /// The names of the template parameters. All of them are types.
-  llvm::ArrayRef<llvm::StringRef> getParams() const { return Params; }
+  llvm::ArrayRef<TemplateParam> getParams() const { return Params; }
   /// The class or function as it is written, with the parameters still
   /// standing for nothing. Semantic analysis never checks it; it checks
   /// the instantiations made from it (cloneSignature).
@@ -504,7 +530,7 @@ public:
   static bool classof(const Decl *D) { return D->getKind() == K_Template; }
 
 private:
-  llvm::ArrayRef<llvm::StringRef> Params;
+  llvm::ArrayRef<TemplateParam> Params;
   Decl *Pattern;
   TranslationUnit *File = nullptr;
 };

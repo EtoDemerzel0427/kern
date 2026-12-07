@@ -631,7 +631,10 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 
 已经有的：
 
-- 类模板和函数模板，参数只能是类型（`typename T` 或 `class T`）。
+- 类模板和函数模板。参数是类型（`typename T` 或 `class T`），或者是值（`size_t N`、`bool Flag`）：值的类型只能是整数类型、`bool` 或 `char`。
+- 值实参是常量表达式（§10）：`Ring<int32_t, 4>`、`Ring<int32_t, two * 4>`。和 C++ 一样，实参在第一个 `>` 处结束，比较和移位要加括号：`Ring<int32_t, (16 >> 2)>`。值相同的实参得到同一个类，不管是怎么写出来的。实参要能隐式转换成参数的类型，`Ring<int32_t, -1>` 在参数是 `size_t` 时报错。
+- 值参数也能从实参推导：`template<typename T, size_t N> size_t bytes(const Ring<T, N>& r)`。和 C++ 一样，只有直接写参数名（`N`）的位置参与推导，`N + 1` 不参与；参数的类型要和被匹配的那个值的类型相同。
+- 实例化的嵌套深度上限是 512。超过时报错，通常是模板用不断变化的实参实例化自己（C++ 编译器也有这个上限，默认 900 到 1024）。
 - 显式实参 `max<int32_t>(1, 2)`、`Box<Point>`、`vector<vector<int32_t>>`（`>>` 会被拆成两个 `>`）。
 - 函数模板的实参推导：从 `T`、`const T&`、`T&&`、`T*`、`Box<T>` 这些形状的参数类型推出 `T`。同一个 `T` 推出两个不同的类型时报错。可以只写前几个实参，剩下的推导。
 - 类模板的成员函数只在用到时才实例化，和 C++ 一样。`vector<Unique>` 的 `Unique` 不能拷贝，只要不调用需要拷贝的成员就能用。
@@ -648,7 +651,8 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 还没有的：
 
 - concepts、`requires`、简写的 `auto` 参数。`if constexpr`、`static_assert`、`sizeof` 和三个类型 trait 已经有了，见 §8.4 和 §10。
-- 非类型模板参数、默认模板实参、别名模板、变量模板、成员模板。
+- 默认模板实参、别名模板、变量模板、成员模板。
+- 值参数的类型不能是前面的类型参数（`template<typename T, T v>`），也不能是 `enum class`（还没有枚举）。
 - 全特化（§8.3）、类型 trait（§8.4）。
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。
 - 运算符函数不能是模板（类模板的成员运算符可以）。
@@ -962,7 +966,8 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M3c | `export import`、命名空间别名、`using`（等 `std` 需要它们时再做，不挡 M4） | `std` 转发 `core` |
 | M4a（已完成） | §8.1 的类模板和函数模板（只有类型参数）、实参推导、§11 的四个内存函数，细节见 §8.6 | 用 Kern 写出 `vector<T>`，用 `construct_at`/`destroy_at` 管理元素：`test/codegen/run-vector.kn` |
 | M4c（已完成） | `if constexpr`、`static_assert`、`sizeof`/`alignof`、§8.4 的三个 trait、整数的常量求值（§10） | `vector<T>` 对可平凡拷贝的 `T` 用 `memcpy` 扩容：`test/codegen/run-relocate.kn` |
-| M4 剩下的 | §8.1 的 concepts、非类型参数、别名模板；§8.3；§7.3；非导出函数改内部链接 | `hash<Point>` 特化 |
+| M4d（已完成） | §8.1 的非类型模板参数：值实参、推导、实例化深度上限 | 固定容量的 `Ring<T, N>`：`test/codegen/run-template-values.kn` |
+| M4 剩下的 | §8.1 的 concepts、别名模板；§8.3；§7.3；非导出函数改内部链接 | `hash<Point>` 特化 |
 | M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |

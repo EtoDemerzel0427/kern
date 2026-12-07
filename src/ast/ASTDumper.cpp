@@ -203,14 +203,22 @@ void Dumper::dumpDecl(const Decl *D) {
     const auto *T = cast<TemplateDecl>(D);
     header("TemplateDecl", T->getLoc())
         << (T->isExported() ? " export " : " ") << T->getName() << " <";
-    for (size_t I = 0; I != T->getParams().size(); ++I)
-      OS << (I ? ", " : "") << T->getParams()[I];
+    for (size_t I = 0; I != T->getParams().size(); ++I) {
+      const TemplateParam &P = T->getParams()[I];
+      OS << (I ? ", " : "");
+      if (P.ValueType)
+        OS << getBuiltinTypeName(*P.ValueType) << ' ';
+      OS << P.Name;
+    }
     OS << ">\n";
     // The pattern is shown as it was parsed; it is never checked.
     Indent I(*this);
     dump(T->getPattern());
     return;
   }
+  case Decl::K_Constant:
+    header("ConstantDecl", D->getLoc()) << ' ' << D->getName() << '\n';
+    return;
   case Decl::K_TypeAlias:
     header("TypeAliasDecl", D->getLoc()) << ' ' << D->getName() << '\n';
     return;

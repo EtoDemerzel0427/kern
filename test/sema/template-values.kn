@@ -1,0 +1,44 @@
+// Template parameters that are values (spec §8.1).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <typename T, size_t N> struct Ring { T* data = nullptr; };
+template <typename T, size_t N> size_t cap(const Ring<T, N>& r) { return N; }
+// The 4 of a Ring is a size_t; it is not an int32_t parameter, as in C++.
+template <int32_t N> int32_t narrow(const Ring<int32_t, N>& r) { return N; }
+template <size_t N> size_t twice(const Ring<int32_t, N>& a, const Ring<int32_t, N>& b) { return N; }
+template <size_t N> size_t forever() { return forever<N + 1>(); }
+
+void f(int32_t n) {
+    Ring<int32_t> a;
+    // CHECK: template-values.kn:[[@LINE-1]]:5: error: 'Ring' takes 2 template arguments, but 1 was given
+    Ring<int32_t, int32_t> b;
+    // CHECK: template-values.kn:[[@LINE-1]]:19: error: template parameter 'N' of 'Ring' is a value of type 'size_t', but a type was given
+    Ring<4, 4> c;
+    // CHECK: template-values.kn:[[@LINE-1]]:10: error: template parameter 'T' of 'Ring' is a type, but a value was given
+    Ring<int32_t, n> d;
+    // CHECK: template-values.kn:[[@LINE-1]]:19: error: cannot pass a value of type 'int32_t' to a parameter of type 'size_t'
+    size_t m = 4;
+    Ring<int32_t, m> e;
+    // CHECK: template-values.kn:[[@LINE-1]]:19: error: a template argument has to be a constant, and this cannot be computed while compiling
+    Ring<int32_t, -1> g;
+    // CHECK: template-values.kn:[[@LINE-1]]:20: error: literal -1 does not fit in 'size_t'
+
+    // The same value written differently is the same class.
+    constexpr size_t two = 2;
+    static_assert(std::is_same_v<Ring<int32_t, 4>, Ring<int32_t, two * 2>>);
+    static_assert(std::is_same_v<Ring<int32_t, 4>, Ring<int32_t, (16 >> 2)>>);
+    static_assert(!std::is_same_v<Ring<int32_t, 4>, Ring<int32_t, 5>>);
+
+    Ring<int32_t, 4> ok;
+    Ring<int32_t, 5> other;
+    cap(ok);
+    narrow(ok);
+    // CHECK: template-values.kn:[[@LINE-1]]:5: error: template parameter 'N' of 'narrow' cannot be worked out from the arguments; write it: 'narrow<...>(...)'
+    twice(ok, other);
+    // CHECK: template-values.kn:[[@LINE-1]]:15: error: template parameter 'N' of 'twice' would be '4' for an earlier argument and '5' for this one; say which: 'twice<...>(...)'
+    N;
+    // CHECK: template-values.kn:[[@LINE-1]]:5: error: use of undeclared name 'N'
+    forever<0>();
+    // CHECK: template-values.kn:9:47: error: instantiating 'forever' here is more than 512 instantiations deep; a template probably leads to itself with new arguments each time
+    // CHECK: template-values.kn:9:47: note: in the instantiation of 'forever<511>' requested here
+}

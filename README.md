@@ -75,7 +75,9 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 
 - M4c：编译期的部分。`sizeof`/`alignof`、`static_assert`、`if constexpr`、类型 trait（`std::is_trivially_copyable_v` 等三个）、整数常量求值。验收程序是按元素类型选择 `memcpy` 或逐个移动的 `vector<T>`：`test/codegen/run-relocate.kn`。
 
-还没有的：`export import`、命名空间别名、`using`、`operator<=>` 和类的大小比较、`operator()`、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`std::string_view` 字符串、`std::bit_cast`、concepts、模板特化、非类型模板参数。里程碑见 `docs/spec.md` §15。
+- M4d：值作为模板参数（`template<typename T, size_t N>`），可以从实参推导。例子：`test/codegen/run-template-values.kn`。
+
+还没有的：`export import`、命名空间别名、`using`、`operator<=>` 和类的大小比较、`operator()`、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`std::string_view` 字符串、`std::bit_cast`、concepts、模板特化。里程碑见 `docs/spec.md` §15。
 
 ## 目录
 

@@ -18,8 +18,10 @@ public:
   InstantiationScope(Sema &S, const Decl *Instance, const Decl *Code = nullptr)
       : S(S), Scopes(std::move(S.Scopes)), Module(S.CurModule),
         File(S.CurFile), Function(S.CurFunction), LoopDepth(S.LoopDepth),
-        Body(S.Body), Uses(S.CurUses), InInstantiation(S.InInstantiation) {
+        Body(S.Body), Uses(S.CurUses), InInstantiation(S.InInstantiation),
+        Depth(S.InstantiationDepth) {
     S.InInstantiation = true;
+    S.InstantiationDepth = S.InstantiationDepths.lookup(Instance);
     const TemplateDecl *T = Instance->getTemplate();
     if (S.Deps)
       S.CurUses = &S.Deps->of(Code ? Code : Instance);
@@ -35,8 +37,15 @@ public:
     auto Bind = [&](llvm::StringRef Name, QualType Ty) {
       S.Scopes[1][Name] = S.Ctx.create<TypeAliasDecl>(Name, T->getNameLoc(), Ty);
     };
-    for (size_t I = 0; I != T->getParams().size(); ++I)
-      Bind(T->getParams()[I], Instance->getTemplateArgs()[I]);
+    for (size_t I = 0; I != T->getParams().size(); ++I) {
+      llvm::StringRef Name = T->getParams()[I].Name;
+      const TemplateArg &Arg = Instance->getTemplateArgs()[I];
+      if (Arg.IsValue)
+        S.Scopes[1][Name] = S.Ctx.create<ConstantDecl>(Name, T->getNameLoc(),
+                                                       Arg.Ty, Arg.Value);
+      else
+        Bind(Name, Arg.Ty);
+    }
     // Inside "template<typename T> class vector", "vector" on its own is
     // the class being instantiated.
     if (const auto *R = dyn_cast<RecordDecl>(Instance))
@@ -51,6 +60,7 @@ public:
     S.Body = Body;
     S.CurUses = Uses;
     S.InInstantiation = InInstantiation;
+    S.InstantiationDepth = Depth;
   }
 
 private:
@@ -63,12 +73,26 @@ private:
   BodyInfo *Body;
   UseSet *Uses;
   bool InInstantiation;
+  unsigned Depth;
 };
+
+bool Sema::enterInstantiation(const TemplateDecl *T, const Decl *D,
+                              llvm::SMLoc Loc) {
+  if (InstantiationDepth >= MaxInstantiationDepth) {
+    error(Loc, "instantiating '" + T->getName() + "' here is more than " +
+                   llvm::Twine(MaxInstantiationDepth) +
+                   " instantiations deep; a template probably leads to "
+                   "itself with new arguments each time");
+    return false;
+  }
+  InstantiationDepths[D] = InstantiationDepth + 1;
+  return true;
+}
 
 bool Sema::resolveTemplateArgs(const TemplateDecl *T,
                                llvm::ArrayRef<TypeRepr *> Written,
                                llvm::SMRange Range,
-                               llvm::SmallVectorImpl<QualType> &Args) {
+                               llvm::SmallVectorImpl<TemplateArg> &Args) {
   size_t NumParams = T->getParams().size();
   if (Written.size() > NumParams ||
       (T->isClassTemplate() && Written.size() != NumParams)) {
@@ -82,7 +106,30 @@ bool Sema::resolveTemplateArgs(const TemplateDecl *T,
     return false;
   }
   bool Valid = true;
-  for (const TypeRepr *Repr : Written) {
+  for (size_t I = 0; I != Written.size(); ++I) {
+    const TypeRepr *Repr = Written[I];
+    const TemplateParam &Param = T->getParams()[I];
+    const auto *Value = dyn_cast<ValueTypeRepr>(Repr);
+    if (Param.ValueType || Value) {
+      // One of them is a value: then both have to be.
+      TemplateArg Arg;
+      QualType ParamTy =
+          Param.ValueType ? Ctx.getBuiltinType(*Param.ValueType) : QualType();
+      if (!Value || !Param.ValueType)
+        error(Repr->getRange().Start,
+              "template parameter '" + Param.Name + "' of '" + T->getName() +
+                  "' is a " +
+                  (Value ? llvm::Twine("type, but a value was given")
+                         : "value of type '" + toString(ParamTy) +
+                               "', but a type was given"),
+              Repr->getRange());
+      else if (std::optional<uint64_t> V =
+                   checkValueArg(Value->getValue(), ParamTy))
+        Arg = TemplateArg::value(ParamTy, *V);
+      Valid &= !Arg.isNull();
+      Args.push_back(Arg);
+      continue;
+    }
     QualType Arg = resolveType(Repr);
     // A container of T creates objects of type T and pointers to them,
     // which neither void nor a reference allows.
@@ -114,20 +161,40 @@ void Sema::noteInstantiation(const Decl *D, unsigned ErrorsBefore) {
   note(Loc, "in the instantiation of '" + Name + "' requested here");
 }
 
+std::optional<uint64_t> Sema::checkValueArg(Expr *E, QualType ParamTy) {
+  // Written in the body being checked, the expression is part of it and
+  // can name its constexpr variables. Anywhere else - the type of a
+  // parameter, of a member - it has a record of its own.
+  BodyInfo Own;
+  BodyInfo *Outer = Body;
+  if (!Body || !Body->contains(E))
+    Body = &Own;
+  std::optional<uint64_t> Result;
+  if (checkExpr(E, ParamTy))
+    if (Expr *Converted = convertTo(E, ParamTy, ConversionSite::Argument))
+      if (std::optional<llvm::APSInt> V =
+              evaluateConstant(Converted, "a template argument"))
+        Result = V->getZExtValue();
+  Body = Outer;
+  return Result;
+}
+
 QualType Sema::instantiateClass(const TemplateDecl *T,
-                                llvm::ArrayRef<QualType> Args,
+                                llvm::ArrayRef<TemplateArg> Args,
                                 llvm::SMLoc Loc) {
   RecordDecl *R = nullptr;
   for (const ASTContext::Instantiation &I : Ctx.getInstantiations(T))
-    if (llvm::ArrayRef<QualType>(I.Args) == Args)
+    if (llvm::ArrayRef<TemplateArg>(I.Args) == Args)
       R = cast<RecordDecl>(I.D);
 
   if (!R) {
     R = cast<RecordDecl>(cloneSignature(T->getPattern(), Ctx));
-    R->setTemplate(T, Ctx.copyArray<QualType>(Args));
+    R->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
     R->setModule(T->getModule());
     R->setExported(T->isExported());
     R->setType(Ctx.createRecordType(R));
+    if (!enterInstantiation(T, R, Loc))
+      return {};
     // Entered before its members are looked at: they may name the class
     // itself, as in "vector<T>* next".
     Ctx.addInstantiation(T, Args, R, Loc);
@@ -153,18 +220,20 @@ void Sema::declareInstantiatedMembers(RecordDecl *R) {
 }
 
 FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
-                                        llvm::ArrayRef<QualType> Args,
+                                        llvm::ArrayRef<TemplateArg> Args,
                                         llvm::SMLoc Loc) {
   FunctionDecl *F = nullptr;
   for (const ASTContext::Instantiation &I : Ctx.getInstantiations(T))
-    if (llvm::ArrayRef<QualType>(I.Args) == Args)
+    if (llvm::ArrayRef<TemplateArg>(I.Args) == Args)
       F = cast<FunctionDecl>(I.D);
 
   if (!F) {
     F = cast<FunctionDecl>(cloneSignature(T->getPattern(), Ctx));
-    F->setTemplate(T, Ctx.copyArray<QualType>(Args));
+    F->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
     F->setModule(T->getModule());
     F->setExported(T->isExported());
+    if (!enterInstantiation(T, F, Loc))
+      return nullptr;
     Ctx.addInstantiation(T, Args, F, Loc);
     unsigned ErrorsBefore = Diags.getNumErrors();
     {
@@ -348,8 +417,28 @@ void Sema::markDestroyUsed(QualType T) {
 
 bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
                               QualType A,
-                              llvm::MutableArrayRef<QualType> Deduced,
-                              unsigned &Conflict, QualType &Other) {
+                              llvm::MutableArrayRef<TemplateArg> Deduced,
+                              unsigned &Conflict, TemplateArg &Other) {
+  // What a parameter stands for has been found; false if something else
+  // was found for it before.
+  auto Record = [&](unsigned Index, const TemplateArg &Arg) {
+    if (Deduced[Index].isNull()) {
+      Deduced[Index] = Arg;
+      return true;
+    }
+    if (Deduced[Index] == Arg)
+      return true;
+    Conflict = Index;
+    Other = Arg;
+    return false;
+  };
+  auto FindParam = [&](llvm::StringRef Name) -> const TemplateParam * {
+    for (const TemplateParam &P : T->getParams())
+      if (P.Name == Name)
+        return &P;
+    return nullptr;
+  };
+
   if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(P))
     return deduceTemplateArgs(T, Ref->getReferent(), A, Deduced, Conflict,
                               Other);
@@ -374,29 +463,39 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
     if (!R || !R->getTemplate() || R->getTemplate()->getName() != Named->getName() ||
         R->getTemplateArgs().size() != Named->getTemplateArgs().size())
       return true;
-    for (size_t I = 0; I != R->getTemplateArgs().size(); ++I)
-      if (!deduceTemplateArgs(T, Named->getTemplateArgs()[I],
-                              R->getTemplateArgs()[I], Deduced, Conflict,
-                              Other))
+    for (size_t I = 0; I != R->getTemplateArgs().size(); ++I) {
+      const TypeRepr *Written = Named->getTemplateArgs()[I];
+      const TemplateArg &Arg = R->getTemplateArgs()[I];
+      const auto *Value = dyn_cast<ValueTypeRepr>(Written);
+      if (!Arg.IsValue) {
+        if (!Value &&
+            !deduceTemplateArgs(T, Written, Arg.Ty, Deduced, Conflict, Other))
+          return false;
+        continue;
+      }
+      // "buffer<T, N>" matched against "buffer<int32_t, 4>" gives N = 4,
+      // if N is a parameter of the same type as the 4. Any other
+      // expression, "N + 1", says nothing, as in C++.
+      const auto *Ref =
+          Value ? dyn_cast<DeclRefExpr>(Value->getValue()) : nullptr;
+      if (!Ref || !Ref->getQualifier().empty() || Ref->hasTemplateArgs())
+        continue;
+      const TemplateParam *Param = FindParam(Ref->getName());
+      if (!Param || !Param->ValueType ||
+          Ctx.getBuiltinType(*Param->ValueType) != Arg.Ty)
+        continue;
+      if (!Record(Param - T->getParams().begin(), Arg))
         return false;
+    }
     return true;
   }
 
   if (!Named->getQualifier().empty())
     return true;
-  auto Param = llvm::find(T->getParams(), Named->getName());
-  if (Param == T->getParams().end())
+  const TemplateParam *Param = FindParam(Named->getName());
+  if (!Param || Param->ValueType)
     return true;
-  unsigned Index = Param - T->getParams().begin();
-  if (!Deduced[Index]) {
-    Deduced[Index] = A;
-    return true;
-  }
-  if (Deduced[Index] == A)
-    return true;
-  Conflict = Index;
-  Other = A;
-  return false;
+  return Record(Param - T->getParams().begin(), A);
 }
 
 FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
@@ -413,7 +512,7 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
 
   // What is written, "max<int64_t>", comes first; the rest is worked out
   // from the arguments.
-  llvm::SmallVector<QualType, 2> Args;
+  llvm::SmallVector<TemplateArg, 2> Args;
   if (Callee->hasTemplateArgs() &&
       !resolveTemplateArgs(T, Callee->getTemplateArgs(), Callee->getRange(),
                            Args)) {
@@ -447,10 +546,10 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
       if (!Ref || Ref->isRValue())
         A = A.withoutConst();
       unsigned Conflict;
-      QualType Other;
+      TemplateArg Other;
       if (!deduceTemplateArgs(T, P, A, Args, Conflict, Other)) {
         error(Arg->getLoc(),
-              "template parameter '" + T->getParams()[Conflict] + "' of '" +
+              "template parameter '" + T->getParams()[Conflict].Name + "' of '" +
                   T->getName() + "' would be '" + toString(Args[Conflict]) +
                   "' for an earlier argument and '" + toString(Other) +
                   "' for this one; say which: '" + T->getName() + "<...>(...)'",
@@ -459,9 +558,9 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
       }
     }
     for (size_t I = 0; I != NumParams; ++I)
-      if (!Args[I]) {
+      if (Args[I].isNull()) {
         error(Callee->getLoc(),
-              "template parameter '" + T->getParams()[I] + "' of '" +
+              "template parameter '" + T->getParams()[I].Name + "' of '" +
                   T->getName() + "' cannot be worked out from the arguments; "
                   "write it: '" + T->getName() + "<...>(...)'",
               Callee->getRange());

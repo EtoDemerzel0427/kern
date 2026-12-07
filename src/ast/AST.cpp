@@ -76,6 +76,12 @@ void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS) {
     }
     return;
   }
+  if (llvm::isa<ValueTypeRepr>(T)) {
+    // As it is written.
+    const char *Start = T->getRange().Start.getPointer();
+    OS << llvm::StringRef(Start, T->getRange().End.getPointer() - Start);
+    return;
+  }
   if (const auto *R = llvm::dyn_cast<ReferenceTypeRepr>(T)) {
     printTypeRepr(R->getReferent(), OS);
     OS << (R->isRValue() ? "&&" : "&");

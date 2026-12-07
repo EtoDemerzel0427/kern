@@ -355,17 +355,20 @@ private:
   bool resolveTemplateArgs(const TemplateDecl *T,
                            llvm::ArrayRef<TypeRepr *> Written,
                            llvm::SMRange Range,
-                           llvm::SmallVectorImpl<QualType> &Args);
+                           llvm::SmallVectorImpl<TemplateArg> &Args);
+  /// Checks a template argument that is a value: it has to be a constant
+  /// of the parameter's type. Returns it zero-extended to 64 bits.
+  std::optional<uint64_t> checkValueArg(Expr *E, QualType ParamTy);
   /// The class a class template gives for these arguments. It is created
   /// on first use: its members get their types at once, the bodies of its
   /// member functions are checked when they are used
   /// (checkInstantiatedBody).
   QualType instantiateClass(const TemplateDecl *T,
-                            llvm::ArrayRef<QualType> Args, llvm::SMLoc Loc);
+                            llvm::ArrayRef<TemplateArg> Args, llvm::SMLoc Loc);
   /// The same for a function template. Returns null if the signature does
   /// not work out for these arguments; that has been reported.
   FunctionDecl *instantiateFunction(const TemplateDecl *T,
-                                    llvm::ArrayRef<QualType> Args,
+                                    llvm::ArrayRef<TemplateArg> Args,
                                     llvm::SMLoc Loc);
   /// Declares the constructors, member functions and special members of
   /// an instantiated class.
@@ -417,8 +420,8 @@ private:
   /// unknown. Returns false if this argument asks for a different type
   /// than an earlier one did; Conflict then says which parameter.
   bool deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P, QualType A,
-                          llvm::MutableArrayRef<QualType> Deduced,
-                          unsigned &Conflict, QualType &Other);
+                          llvm::MutableArrayRef<TemplateArg> Deduced,
+                          unsigned &Conflict, TemplateArg &Other);
   /// "f(a, b)" or "f<T>(a, b)" where f is a function template: finds the
   /// template arguments and returns the function to call. Returns null
   /// after reporting an error.
@@ -471,6 +474,16 @@ private:
   FunctionDecl *CurFunction = nullptr;
   /// Whether the code being checked is an instantiation of a template.
   bool InInstantiation = false;
+  /// How many instantiations led to the code being checked, each asked
+  /// for by the one before; and that number for every instantiation. A
+  /// template that asks for itself with ever new arguments would go on
+  /// until memory runs out, so there is a limit (C++ has one too).
+  unsigned InstantiationDepth = 0;
+  llvm::DenseMap<const Decl *, unsigned> InstantiationDepths;
+  static constexpr unsigned MaxInstantiationDepth = 512;
+  /// Counts a new instantiation; false, with an error, at the limit.
+  bool enterInstantiation(const TemplateDecl *T, const Decl *D,
+                          llvm::SMLoc Loc);
   /// The use set of the code being checked: that of the module, or of
   /// the instantiation or class the code belongs to.
   UseSet *CurUses = nullptr;

@@ -114,6 +114,10 @@ public:
     MemberInits.clear();
   }
 
+  /// Whether the expression is written in the code this is about.
+  bool contains(const Expr *E) const {
+    return E->getId() - First < Dense.size();
+  }
   ExprInfo &get(const Expr *E) {
     uint32_t Index = E->getId() - First;
     return Index < Dense.size() ? Dense[Index] : Extra[E->getId()];

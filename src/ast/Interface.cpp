@@ -180,8 +180,11 @@ private:
       Edges.push_back(instanceNode(F->getParent()));
     } else if (const TemplateDecl *T = D->getTemplate()) {
       Edges.push_back(nameNode(T->getModule(), T->getName()));
-      for (QualType Arg : D->getTemplateArgs())
-        addType(Arg, Edges);
+      // A value is part of the name of the instance and depends on
+      // nothing.
+      for (const TemplateArg &Arg : D->getTemplateArgs())
+        if (!Arg.IsValue)
+          addType(Arg.Ty, Edges);
     }
     if (R)
       addRecordEdges(R, Edges);

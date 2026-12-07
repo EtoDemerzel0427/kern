@@ -1078,6 +1078,12 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
     return B.constNull();
 
   case Expr::K_DeclRef:
+    // A template parameter that is a value.
+    if (const auto *C =
+            dyn_cast<ConstantDecl>(declOf(cast<DeclRefExpr>(E))))
+      return B.constInt(T, C->getValue());
+    return B.load(emitLValue(E), T);
+
   case Expr::K_Subscript:
     return B.load(emitLValue(E), T);
 

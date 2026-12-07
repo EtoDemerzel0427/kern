@@ -507,6 +507,12 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
   }
   setTarget(E, D);
 
+  // A template parameter that is a value: a constant, not an object.
+  if (const auto *C = dyn_cast<ConstantDecl>(D)) {
+    setType(E, C->getType());
+    return C->getType();
+  }
+
   QualType Ty;
   if (const auto *V = dyn_cast<VarDecl>(D)) {
     Ty = this->Body->typeOf(V);
@@ -517,7 +523,7 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
     // "this->member". In a const member function *this is const, and so
     // are its members.
     Ty = F->getType();
-    if (Ty && CurFunction->isConst())
+    if (Ty && CurFunction && CurFunction->isConst())
       Ty = Ty.withConst();
   } else if (!isa<FunctionDecl>(D)) {
     error(E->getLoc(),

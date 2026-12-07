@@ -28,8 +28,8 @@ void uses() {
 
 template<> struct Box<int32_t> {};
 // CHECK: templates.kn:[[@LINE-1]]:10: error: template specializations are not implemented yet
-template<int32_t N> struct Array {};
-// CHECK: templates.kn:[[@LINE-1]]:10: error: expected 'typename' to start a template parameter; only type parameters are implemented so far
+template<double N> struct Array {};
+// CHECK: templates.kn:[[@LINE-1]]:10: error: expected 'typename' to start a template parameter, or the type of one that is a value: an integer type, 'bool' or 'char'
 template<typename T, typename T> struct Twice {};
 // CHECK: templates.kn:[[@LINE-1]]:31: error: redefinition of template parameter 'T'
 template<typename T> T Box<T>::get() { return v; }

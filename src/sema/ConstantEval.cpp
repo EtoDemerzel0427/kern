@@ -61,6 +61,9 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
     return evaluate(cast<ParenExpr>(E)->getInner());
 
   case Expr::K_DeclRef: {
+    if (const auto *C = llvm::dyn_cast_or_null<ConstantDecl>(
+            Body->declOf(cast<DeclRefExpr>(E))))
+      return fromBits(C->getValue(), T);
     // A local constexpr variable: its initializer was checked, and found
     // to be a constant, before anything could name the variable.
     const auto *V = llvm::dyn_cast_or_null<VarDecl>(
