@@ -28,3 +28,8 @@ export template <typename T> requires Key<T>
 int32_t describe(const T& v) { return 1; }
 export template <typename T> requires (!Key<T>)
 int32_t describe(const T& v) { return 0; }
+
+// The shorter forms are templates like the others: their bodies are read
+// by a module that uses them even when this module is not compiled again.
+export int32_t tag_of(const Key auto& v) { return 3; }
+export template <Key T> int32_t twice_tag(const T& v) { return tag_of(v) * 2; }

@@ -671,7 +671,7 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 
 还没有的：
 
-- concepts 已经有了，见 §8.7；其中 `template<C T>`、`C auto` 参数、成员函数后面的 `requires`、按约束强弱在候选里选，还没有。
+- concepts 已经有了，见 §8.7；其中按约束强弱在候选里选还没有。
 - 默认模板实参、别名模板、变量模板、成员模板。
 - 值参数的类型不能是前面的类型参数（`template<typename T, T v>`），也不能是 `enum class`（还没有枚举）。
 - §8.3 的全特化已经有了。
@@ -716,6 +716,35 @@ int32_t describe(const T& v) { return 0; }
 - **`requires` 子句**写在模板参数表后面。里面用 `&&`、`||`、括号把 concept、`requires` 表达式和别的 `bool` 常量表达式连起来；和 C++ 一样，不加括号时只能写这几样，`requires (sizeof(T) > 4)` 要括号。
 - `&&` 和 `||` 从左到右，左边已经能决定结果时不看右边。右边可以是对这个类型根本不成立的写法。
 
+**三种简写**，和 C++ 一样，都由解析器改写成 `requires` 子句：
+
+```cpp
+template <Key K, std::convertible_to<K> U>   // requires Key<K> && std::convertible_to<U, K>
+struct Slot { ... };
+
+int32_t tag_of(const Key auto& v);            // template<typename A> requires Key<A>  int32_t tag_of(const A& v);
+int32_t count(const auto& a, const auto& b);  // 两个 auto 是两个模板参数
+
+template <typename T>
+T twice(T v) requires requires { v + v; };    // 写在参数表后面，可以用参数的名字
+```
+
+- `template <Key K>`：concept 写在 `typename` 的位置，问的是这个参数。concept 有更多参数时把后面的写出来，可以用前面的模板参数。
+- 参数类型写 `auto`（前面可以有 concept）：函数变成模板，每个 `auto` 是一个没有名字的模板参数，排在写出来的模板参数后面。调用时可以写显式实参：`count<Point, int32_t>(p, i)`。只有命名空间作用域的函数可以这样写；成员函数不行，因为还没有成员模板。
+- 参数表后面的 `requires`：对函数模板，和前面的 `requires` 子句合在一起（用 `&&`），区别只是这里能用函数参数的名字。
+- **类模板的成员函数**后面的 `requires` 要求的是类的模板实参：
+
+  ```cpp
+  template <typename T> struct Cell {
+      T v;
+      bool same(const Cell& o) const requires Equal<T> { return v == o.v; }
+      int32_t width() const requires Small<T>    { return 4; }
+      int32_t width() const requires (!Small<T>) { return 8; }
+  };
+  ```
+
+  `Cell<Opaque>` 可以用，只是不能调用 `same`：调用时这个成员不算候选，报错说明是哪个约束不成立。两个成员只有约束不同时是两个重载，哪个约束成立就调用哪个。
+
 **什么时候检查。** 只在使用的地方检查，模板定义的地方不检查（见下面"和 C++ 不同的地方"）。
 
 - 函数模板：实参推导成功之后检查约束，不成立的模板**不算候选**。所以两个模板可以名字、参数都一样，只是约束不同，上面的两个 `describe` 就是。约束的写法也一样才算重复定义。
@@ -745,10 +774,14 @@ error: the constraint of 'same' is not satisfied: 'Opaque' does not satisfy 'Key
 
 **增量编译。** 检查约束时查找过的名字记在提问的代码头上，包括没找到的：`main` 问过 `Key<geom::Tag>`，结果是否定的，因为 `geom` 里没有 `Tag` 的 `operator==`；`geom` 加上它以后 `main` 要重编。类模板实例的约束只检查一次，查找过的名字记在这个实例上，每个用到它的模块都算依赖。`test/modules/concepts.kn`。
 
+- **约束里写了不是 concept 的名字是错误**，不是"不成立"：`template <NoSuch T>`。约束不成立只会让候选少一个，名字写错如果也按不成立算，这个模板就悄悄地永远不被选中。不过因为定义处不检查，这个错误也要等到有人用这个模板时才报。
+
 **还没有的：**
 
-- `template <Key K>` 和 `void f(Key auto x)` 两种简写，成员函数后面的 `requires`。
 - 两个模板的约束都成立时，按约束的强弱选（C++ 的 subsumption）。现在是二义。
+- 构造函数、析构函数、拷贝和移动操作后面不能写 `requires`。C++20 用它来写"`T` 能拷贝时这个类才能拷贝"，这牵涉到特殊成员函数的生成规则（§5.4）和可平凡拷贝的判断，以后单独做。
+- 成员函数的 `auto` 参数（要成员模板）。
+- `requires` 子句里的名字要已经声明过：解析器要知道 `Name<` 后面是模板实参还是小于号，而它只认得本文件和导入模块里声明的模板名。
 
 ---
 

@@ -78,6 +78,33 @@ template <typename T> int32_t size_class(const T& v) {
         return 20;
 }
 
+// Three shorter ways to write a requires-clause. A concept in place of
+// 'typename' is asked about that parameter; one with more parameters
+// gets the rest written out, and can name the parameters before it.
+template <Equal T> bool equal(const T& a, const T& b) { return a == b; }
+template <Small T, SameSize<T> U> int32_t sizes(T a, U b) { return int32_t(sizeof(T) + sizeof(U)); }
+// 'auto' as a parameter type makes the function a template; each 'auto'
+// is a parameter of its own.
+int32_t count(const auto& a, const auto& b) { return 2; }
+int32_t shape(const Key auto& v) { return 1; }
+template <typename T> requires (!Key<T>) && Small<T> int32_t shape(const T& v) { return 2; }
+template <typename T> requires (!Key<T>) && (!Small<T>) int32_t shape(const T& v) { return 3; }
+int32_t mixed(Small auto a, SameSize<int64_t> auto b) { return 4; }
+// After the parameters: the same clause, where the parameters can be named.
+template <typename T> int32_t late(T a, Small auto b) requires Small<T> && requires { a.x; } { return 5; }
+
+// A member function of a class template can require something of the
+// template arguments of its class. It is still there when that does not
+// hold, but it cannot be called; two that differ only in what they
+// require are told apart by it.
+template <typename T> struct Cell {
+    T v;
+    bool same(const Cell& o) const requires Equal<T> { return v == o.v; }
+    int32_t width() const requires Small<T> { return 4; }
+    int32_t width() const requires (!Small<T>) { return 8; }
+    int32_t field() const requires requires(T a) { a.x; } { return v.x; }
+};
+
 // A class that holds one made from a constrained template: the constraint
 // is checked once the functions of the module are known.
 struct Table { Slot<Point> first; int32_t n = 0; };
@@ -103,6 +130,16 @@ int32_t main() {
     Table t{s};
     printf(c"%d %d %d\n", int32_t(s.h()), int32_t(si.h()), int32_t(first_of(t).h()));
     // CHECK: 10 99 10
+    int64_t big = 9;
+    printf(c"%d %d %d %d\n", int32_t(equal(p, p)), sizes(p, i), count(p, big), count<Point, int32_t>(p, i));
+    // CHECK: 1 8 2 2
+    printf(c"%d %d %d %d %d\n", shape(p), shape(o), shape(w), mixed(i, big), late(p, i));
+    // CHECK: 1 2 3 4 5
+    Cell<Point> cp{p};
+    Cell<Opaque> co{o};
+    Cell<int64_t> cw{big};
+    printf(c"%d %d %d %d %d\n", int32_t(cp.same(cp)), cp.width(), cw.width(), int32_t(cw.same(cw)), co.field());
+    // CHECK: 1 4 8 1 0
     bool b = requires(Point q) { q.x; } && !requires(Point q) { q.y; };
     printf(c"%d\n", int32_t(b));
     // CHECK: 1

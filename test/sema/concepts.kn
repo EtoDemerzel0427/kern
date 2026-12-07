@@ -129,3 +129,68 @@ void misuse() {
 template <bool B> struct Flag { bool b = B; };
 struct Early { Flag<Small<Point>> s; };
 // CHECK-DAG: :[[@LINE-1]]:21: error: a constraint cannot be asked about in the declaration of a class member or a function
+
+// The shorter ways to write a requires-clause report like one.
+template <Equal T> bool equal(const T& a, const T& b) { return a == b; }
+template <Equal K, Small V> struct Pair { K key; V value; };
+int32_t shape(const Equal auto& v) { return 1; }
+int32_t mixed(Small auto a, SameSize<int64_t> auto b) { return 4; }
+template <NoSuch T> void unknown(T v) {}
+template <Small T> concept Tiny = true;
+// CHECK-DAG: :[[@LINE-1]]:1: error: the parameters of a concept are written with 'typename'; what the concept requires goes after the '='
+void shorter() {
+    Opaque o;
+    int64_t w = 0;
+    equal(o, o);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'equal' is not satisfied: 'Opaque' does not satisfy 'Equal'
+    Pair<Point, int64_t> s{};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Pair<Point, int64_t>' cannot be used: the constraint of 'Pair' is not satisfied: 'int64_t' does not satisfy 'Small', because 'sizeof(T) <= 4' is false
+    shape(o);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'shape' is not satisfied: 'Opaque' does not satisfy 'Equal'
+    mixed(w, w);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'mixed' is not satisfied: 'int64_t' does not satisfy 'Small', because 'sizeof(T) <= 4' is false
+    mixed(1, 1);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'mixed' is not satisfied: 'SameSize<int32_t, int64_t>' does not hold, because 'sizeof(T) == sizeof(U)' is false
+    // A name that is not a concept is a mistake in the template, not a
+    // constraint that does not hold.
+    unknown(1);
+    // CHECK-DAG: :[[@LINE-19]]:11: error: 'NoSuch' is not a concept
+    // CHECK-DAG: :[[@LINE-2]]:5: error: the constraint of 'unknown' is not satisfied: 'NoSuch' is not a concept
+}
+
+// What a member function requires of its class.
+template <typename T> struct Cell {
+    T v;
+    bool same(const Cell& o) const requires Equal<T> { return v == o.v; }
+    int32_t width() const requires Small<T> { return 4; }
+    int32_t width() const requires Equal<T> { return 8; }
+    int32_t wide() const requires (!Small<T>) { return 1; }
+    int32_t wide() const requires (sizeof(T) > 64) { return 2; }
+    void each(auto f) {}
+    // CHECK-DAG: :[[@LINE-1]]:15: error: a member function cannot have an 'auto' parameter: member templates are not implemented yet
+};
+void members() {
+    Opaque o;
+    Point p;
+    Cell<Opaque> co{o};
+    Cell<Point> cp{p};
+    co.same(co);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'same' cannot be called: its constraint is not satisfied: 'Opaque' does not satisfy 'Equal', because 'a == b' is not valid
+    // CHECK-DAG: :[[@LINE-15]]:10: note: 'same' is declared here
+    cp.width();
+    // CHECK-DAG: :[[@LINE-1]]:5: error: this call to 'width' is ambiguous: more than one overload fits equally well
+    cp.wide();
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'wide' cannot be called: the constraint of none of its overloads is satisfied
+    // CHECK-DAG: :[[@LINE-17]]:13: note: this member function is not a candidate: its constraint is not satisfied: '(!Small<T>)' is false
+    // CHECK-DAG: :[[@LINE-17]]:13: note: this member function is not a candidate: its constraint is not satisfied: '(sizeof(T) > 64)' is false
+}
+
+// Only a template has arguments to require something of.
+struct Plain {
+    void f() requires true {}
+    // CHECK-DAG: :[[@LINE-1]]:14: error: a requires-clause is for a function template or a member function of a class template; there are no template arguments here to require anything of
+};
+void free_fn() requires true {}
+// CHECK-DAG: :[[@LINE-1]]:16: error: a requires-clause is for a function template or a member function of a class template
+extern "C" void c_fn(auto x);
+// CHECK-DAG: :[[@LINE-1]]:22: error: an extern "C" function cannot be a template, so 'auto' cannot be the type of a parameter

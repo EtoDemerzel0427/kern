@@ -1595,20 +1595,46 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
         checkExpr(Arg);
     return nullptr;
   };
+  // Member functions that require something of their class which does not
+  // hold (spec §8.7), with the reason.
+  llvm::SmallVector<std::pair<const FunctionDecl *, std::string>, 1> Refused;
   auto NoteCandidates = [&](llvm::ArrayRef<FunctionDecl *> List) {
     for (const FunctionDecl *F : List)
       note(F->getNameLoc(), "candidate: '" + describeFunction(F) + "'");
+    for (const auto &[F, Why] : Refused)
+      note(F->getNameLoc(), "this member function is not a candidate: its "
+                            "constraint is not satisfied: " + Why);
     for (const auto &[Loc, Message] : Site.Notes)
       note(Loc, Message);
   };
 
   // A candidate whose declaration is broken was reported already.
   llvm::SmallVector<FunctionDecl *, 4> Usable;
-  for (FunctionDecl *F : Candidates)
-    if (F->getReturnType())
-      Usable.push_back(F);
-  if (Usable.empty())
+  for (FunctionDecl *F : Candidates) {
+    if (!F->getReturnType())
+      continue;
+    if (std::string Why; !checkMemberConstraint(F, &Why)) {
+      Refused.push_back({F, std::move(Why)});
+      continue;
+    }
+    Usable.push_back(F);
+  }
+  if (Usable.empty()) {
+    if (Refused.size() == 1) {
+      error(Site.Loc,
+            Site.Name + " cannot be called: its constraint is not satisfied: " +
+                Refused[0].second,
+            Site.Range);
+      note(Refused[0].first->getNameLoc(), Site.Name + " is declared here");
+    } else if (!Refused.empty()) {
+      error(Site.Loc,
+            Site.Name + " cannot be called: the constraint of none of its "
+                        "overloads is satisfied",
+            Site.Range);
+      NoteCandidates({});
+    }
     return CheckArgsOnly();
+  }
 
   // For an operator, a member candidate is called on the first operand,
   // so its parameters start at the second one.

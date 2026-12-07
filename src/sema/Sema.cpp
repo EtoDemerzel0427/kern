@@ -911,8 +911,11 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
   for (FunctionDecl *Prev : R->getMethods()) {
     if (Prev == M)
       break;
+    // Two that require different things of the class are told apart by
+    // which requirement holds.
     if (Prev->getName() == M->getName() && Prev->getReturnType() &&
-        haveSameParams(Prev, M)) {
+        haveSameParams(Prev, M) && Prev->isConst() == M->isConst() &&
+        sameConstraint(Prev->getRequiresClause(), M->getRequiresClause())) {
       error(M->getNameLoc(), "'" + R->getName() + "' already has a member "
                              "function '" + M->getName() +
                                  "' with these parameters");

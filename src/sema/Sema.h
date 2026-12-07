@@ -518,6 +518,13 @@ private:
                                llvm::ArrayRef<TemplateArg> Args,
                                std::string *Why);
   bool checkRequirements(RequiresExpr *E, std::string *Why);
+  /// What a member function of a class made from a template requires of
+  /// the template arguments of its class: "void sort() requires
+  /// Ordered<T>". One whose requirement does not hold cannot be called.
+  bool checkMemberConstraint(const FunctionDecl *F, std::string *Why);
+  /// Whether two requires-clauses, either of which may be missing, are
+  /// written the same way.
+  static bool sameConstraint(const Expr *A, const Expr *B);
   /// The concept a name with template arguments refers to, null if it is
   /// something else. One of another module that is not exported is not
   /// found; that is reported if Hidden is given, and nothing else is.

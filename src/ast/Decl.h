@@ -251,6 +251,12 @@ public:
   /// expanded where the operation is used; there is no function to call.
   bool isDefaulted() const { return IsDefaulted; }
   void setDefaulted() { IsDefaulted = true; }
+  /// "void sort() requires Ordered<T>": what a member function of a class
+  /// template requires of the template arguments of its class (spec
+  /// §8.7). Null if nothing. For a function template, what is written
+  /// here is part of the requires-clause of the template instead.
+  Expr *getRequiresClause() const { return RequiresClause; }
+  void setRequiresClause(Expr *E) { RequiresClause = E; }
   /// Whether the function comes from a template, as an instantiated
   /// function or as a member of an instantiated class.
   bool isInstantiated() const;
@@ -283,6 +289,7 @@ private:
   unsigned CtorIndex = 0;
   FunctionKind FnKind = FunctionKind::Function;
   bool IsDefaulted = false;
+  Expr *RequiresClause = nullptr;
   bool IsImplicit = false;
   llvm::StringRef Qualifier;
   llvm::SMLoc QualifierLoc;
@@ -572,12 +579,17 @@ public:
   /// have to satisfy (spec §8.7). Null if nothing is required.
   Expr *getRequiresClause() const { return Requires; }
   void setRequiresClause(Expr *E) { Requires = E; }
+  /// Whether part of the clause was written after the parameters of the
+  /// function, where it can name them: "T f(T a) requires requires { a.x; }".
+  bool clauseNamesParams() const { return ClauseNamesParams; }
+  void setClauseNamesParams() { ClauseNamesParams = true; }
 
   static bool classof(const Decl *D) { return D->getKind() == K_Template; }
 
 private:
   llvm::ArrayRef<TemplateParam> Params;
   Decl *Pattern;
+  bool ClauseNamesParams = false;
   Expr *Requires = nullptr;
   TranslationUnit *File = nullptr;
 };

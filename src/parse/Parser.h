@@ -244,6 +244,39 @@ private:
   llvm::SmallVector<llvm::StringRef, 2> TemplateParams;
   /// Whether the declaration being parsed is what a template describes.
   bool InTemplate = false;
+  /// "Key auto x" or "auto x" as a function parameter stands for a
+  /// template parameter that has no name in the source (spec §8.7).
+  struct InventedParam {
+    llvm::StringRef Name;
+    /// "Key<name>", null for a plain 'auto'.
+    Expr *Constraint;
+  };
+  /// Those of the function being parsed.
+  llvm::SmallVector<InventedParam, 2> InventedParams;
+  /// Why 'auto' cannot be a parameter type where the parser is. Null
+  /// where it can: in the parameters of a function at namespace scope.
+  const char *NoAutoParams =
+      "'auto' as a parameter type makes a function a template, which only "
+      "a function at namespace scope can be";
+  /// What parseType reads the next 'auto' as: the name of an invented
+  /// template parameter. Empty for 'auto' itself.
+  llvm::StringRef AutoName;
+  bool AutoIsConst = false;
+  /// The name of a concept in front of a template parameter or of 'auto'.
+  struct ConceptName {
+    llvm::StringRef Qualifier, Name;
+    llvm::SmallVector<TypeRepr *, 2> Args;
+    llvm::SMLoc Start;
+    llvm::SMRange Range;
+  };
+  /// How many tokens at Offset name a concept: "Key", "ds::Key",
+  /// "Convertible<int32_t>". Zero if they do not look like one.
+  unsigned conceptNameLength(unsigned Offset) const;
+  bool parseConceptName(ConceptName &Out);
+  /// "Name<Param, Args...>"
+  Expr *makeConceptCheck(const ConceptName &C, llvm::StringRef Param);
+  /// A && B, either of which may be null.
+  Expr *makeConjunction(Expr *A, Expr *B);
   /// Set when the first half of a ">>" token has closed template
   /// arguments and the second half is still to be consumed.
   bool GreaterPending = false;

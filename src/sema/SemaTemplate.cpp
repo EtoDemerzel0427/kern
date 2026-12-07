@@ -1219,12 +1219,7 @@ void Sema::declareFunctionTemplate(TemplateDecl *T) {
         !isAtLeastAsSpecialized(T, Prev, /*Exact=*/true))
       continue;
     // Templates that require different things are different templates.
-    auto Clause = [](const TemplateDecl *D) {
-      return D->getRequiresClause()
-                 ? sourceText(D->getRequiresClause()->getRange())
-                 : std::string();
-    };
-    if (Clause(Prev) != Clause(T))
+    if (!sameConstraint(Prev->getRequiresClause(), T->getRequiresClause()))
       continue;
     error(T->getNameLoc(), "redefinition of '" + T->getName() +
                                "': there is already a template of this name "
@@ -1423,6 +1418,35 @@ bool Sema::checkClassConstraint(const TemplateDecl *T,
   return false;
 }
 
+bool Sema::sameConstraint(const Expr *A, const Expr *B) {
+  if (!A || !B)
+    return A == B;
+  return sourceText(A->getRange()) == sourceText(B->getRange());
+}
+
+bool Sema::checkMemberConstraint(const FunctionDecl *F, std::string *Why) {
+  if (!F->getRequiresClause())
+    return true;
+  const RecordDecl *R = F->getParent();
+  const TemplateDecl *T = R->getTemplate();
+  if (!constraintsUsable(F->getNameLoc(), {})) {
+    if (Why)
+      *Why = "it cannot be checked here";
+    return false;
+  }
+  ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
+                        R->getTemplateArgs(), F->getNameLoc());
+  // As in the class: its name alone is the class made from the template.
+  Scopes.back()[T->getName()] =
+      Ctx.create<TypeAliasDecl>(T->getName(), T->getNameLoc(), R->getType());
+  // The clause can name the parameters of the function.
+  Scopes.emplace_back();
+  for (ParamDecl *P : F->getParams())
+    if (!P->getName().empty() && P->getType())
+      Scopes.back()[P->getName()] = P;
+  return isSatisfied(F->getRequiresClause(), Why);
+}
+
 bool Sema::checkTemplateConstraint(const TemplateDecl *T,
                                    llvm::ArrayRef<TemplateArg> Args,
                                    std::string *Why) {
@@ -1435,6 +1459,25 @@ bool Sema::checkTemplateConstraint(const TemplateDecl *T,
   }
   ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
                         Args, T->getNameLoc());
+  // What is written after the parameters of a function can name them.
+  // One whose type does not exist for these arguments has no name here;
+  // the type is reported when the function is made.
+  if (T->clauseNamesParams()) {
+    Scopes.emplace_back();
+    for (const ParamDecl *Written :
+         cast<FunctionDecl>(T->getPattern())->getParams()) {
+      DiagTrap Quiet;
+      llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+      QualType Ty = resolveType(Written->getTypeRepr());
+      if (!Ty || Quiet.Errors || Written->getName().empty())
+        continue;
+      auto *P = Ctx.create<ParamDecl>(Written->getTypeRepr(),
+                                      Written->getName(), Written->getNameLoc(),
+                                      Written->getRange());
+      P->setType(Ty);
+      Scopes.back()[P->getName()] = P;
+    }
+  }
   return isSatisfied(T->getRequiresClause(), Why);
 }
 
@@ -1493,9 +1536,22 @@ bool Sema::isSatisfied(Expr *E, std::string *Why) {
   }
   if (auto *R = dyn_cast<RequiresExpr>(Inner))
     return checkRequirements(R, Why);
-  if (auto *Ref = dyn_cast<DeclRefExpr>(Inner); Ref && Ref->hasTemplateArgs())
-    if (const ConceptDecl *C =
-            findConcept(Ref->getQualifier(), Ref->getName(), Ref->getRange())) {
+  if (auto *Ref = dyn_cast<DeclRefExpr>(Inner); Ref && Ref->hasTemplateArgs()) {
+    bool Hidden = false;
+    const ConceptDecl *C = findConcept(Ref->getQualifier(), Ref->getName(),
+                                       Ref->getRange(), &Hidden);
+    // A name with template arguments can only be a concept here. One that
+    // is not is a mistake in the constraint, whatever it is asked about:
+    // calling it "not satisfied" would drop a candidate without a word.
+    if (!C) {
+      if (!Hidden)
+        error(Ref->getLoc(), "'" + Ref->getName() + "' is not a concept",
+              Ref->getRange());
+      if (Why)
+        *Why = "'" + sourceText(Ref->getRange()) + "' is not a concept";
+      return false;
+    }
+    {
       llvm::SmallVector<TemplateArg, 2> Args;
       DiagTrap Quiet;
       {
@@ -1512,6 +1568,7 @@ bool Sema::isSatisfied(Expr *E, std::string *Why) {
       }
       return isConceptSatisfied(C, Args, Why);
     }
+  }
 
   // Anything else: a bool that is known while compiling.
   DiagTrap Quiet;

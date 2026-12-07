@@ -1,0 +1,67 @@
+// Concepts in the grammar (spec §8.7): a concept, the four kinds of
+// requirement, requires-clauses, and the three shorter ways to write
+// one, which the parser turns into a requires-clause.
+// RUN: %kernc --dump-ast %s | FileCheck %s --match-full-lines --strict-whitespace
+
+template <typename T> struct hash;
+template <typename T> concept Small = sizeof(T) <= 4;
+// CHECK:  ConceptDecl <[[@LINE-1]]:1> Small <T>
+// CHECK-NEXT:    BinaryExpr <[[@LINE-2]]:39> '<='
+
+export template <typename T, typename U>
+concept Addable = requires(const T& a, U b) {
+    typename hash<T>;
+    a + b;
+    { a + b } -> std::convertible_to<T>;
+    requires sizeof(T) <= 8;
+} && std::same_as<T, U> || !Small<T>;
+// CHECK:  ConceptDecl <[[@LINE-7]]:8> export Addable <T, U>
+// CHECK-NEXT:    BinaryExpr <[[@LINE-7]]:19> '||'
+// CHECK-NEXT:      BinaryExpr <[[@LINE-8]]:19> '&&'
+// CHECK-NEXT:        RequiresExpr <[[@LINE-9]]:19>
+// CHECK-NEXT:          ParamDecl <[[@LINE-10]]:28> a 'const T&'
+// CHECK-NEXT:          ParamDecl <[[@LINE-11]]:40> b 'U'
+// CHECK-NEXT:          Requirement <[[@LINE-11]]:5> type 'hash<T>'
+// CHECK-NEXT:          Requirement <[[@LINE-11]]:5> simple
+// CHECK:          Requirement <[[@LINE-11]]:5> compound 'std::convertible_to<T>'
+// CHECK:          Requirement <[[@LINE-11]]:5> nested
+// CHECK:        TypeTraitExpr <[[@LINE-11]]:6> std::is_same_v 'T' 'U'
+// CHECK-NEXT:      UnaryExpr <[[@LINE-12]]:28> prefix '!'
+// CHECK-NEXT:        DeclRefExpr <[[@LINE-13]]:29> Small<T>
+
+// A requires-clause: after the template parameters, after the function
+// parameters, or both.
+template <typename T> requires Small<T> && (sizeof(T) > 1)
+T twice(T v) requires requires { v + v; } { return v + v; }
+// CHECK:  TemplateDecl <[[@LINE-2]]:1> twice <T>
+// CHECK-NEXT:    BinaryExpr <[[@LINE-3]]:32> '&&'
+// CHECK-NEXT:      BinaryExpr <[[@LINE-4]]:32> '&&'
+// CHECK-NEXT:        DeclRefExpr <[[@LINE-5]]:32> Small<T>
+// CHECK-NEXT:        ParenExpr <[[@LINE-6]]:44>
+// CHECK:      RequiresExpr <[[@LINE-6]]:23>
+// CHECK:    FunctionDecl <[[@LINE-7]]:1> twice 'T'
+
+// "template<Small T>" is "template<typename T> requires Small<T>". A
+// concept with more parameters gets the rest written out.
+template <Small T, Addable<T> U> struct Pair { T a; U b; };
+// CHECK:  TemplateDecl <[[@LINE-1]]:1> Pair <T, U>
+// CHECK-NEXT:    BinaryExpr <[[@LINE-2]]:11> '&&'
+// CHECK-NEXT:      DeclRefExpr <[[@LINE-3]]:11> Small<T>
+// CHECK-NEXT:      DeclRefExpr <[[@LINE-4]]:20> Addable<U, T>
+// CHECK-NEXT:    RecordDecl <[[@LINE-5]]:34> struct Pair
+
+// 'auto' as a parameter type is a template parameter without a name.
+int32_t show(const Small auto& v, auto w) { return 1; }
+// CHECK:  TemplateDecl <[[@LINE-1]]:1> show <auto:1, auto:2>
+// CHECK-NEXT:    DeclRefExpr <[[@LINE-2]]:20> Small<auto:1>
+// CHECK-NEXT:    FunctionDecl <[[@LINE-3]]:1> show 'int32_t'
+// CHECK-NEXT:      ParamDecl <[[@LINE-4]]:14> v 'const auto:1&'
+// CHECK-NEXT:      ParamDecl <[[@LINE-5]]:35> w 'auto:2'
+
+// What a member function requires of its class stays with the function.
+template <typename T> struct Box {
+    T v;
+    int32_t kind() const requires Small<T> { return 1; }
+};
+// CHECK:      FunctionDecl <[[@LINE-2]]:5> kind 'int32_t' const
+// CHECK-NEXT:        DeclRefExpr <[[@LINE-3]]:35> Small<T>

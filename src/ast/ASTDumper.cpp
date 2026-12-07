@@ -143,6 +143,8 @@ void Dumper::dumpDecl(const Decl *D) {
     Indent I(*this);
     for (const ParamDecl *P : F->getParams())
       dump(P);
+    if (F->getRequiresClause())
+      dump(F->getRequiresClause());
     llvm::ArrayRef<MemberInitInfo> Checked;
     if (Info)
       Checked = Info->getMemberInits();

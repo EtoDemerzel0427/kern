@@ -2,6 +2,8 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
 #include <algorithm>
@@ -99,11 +101,87 @@ void Parser::collectTemplateNames(llvm::ArrayRef<Token> Tokens,
       ++J;
     }
   }
+
+  // "void show(const Printable auto& v)": a function at namespace scope
+  // with 'auto' among its parameters is a template too.
+  unsigned Braces = 0;
+  for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
+    if (Tokens[I].is(tok::l_brace))
+      ++Braces;
+    else if (Tokens[I].is(tok::r_brace) && Braces != 0)
+      --Braces;
+    if (Braces != 0 || Tokens[I].isNot(tok::identifier) ||
+        Tokens[I + 1].isNot(tok::l_paren))
+      continue;
+    unsigned Parens = 0;
+    for (size_t J = I + 1; J < Tokens.size(); ++J) {
+      if (Tokens[J].is(tok::l_paren))
+        ++Parens;
+      else if (Tokens[J].is(tok::r_paren) && --Parens == 0)
+        break;
+      else if (Tokens[J].isOneOf(tok::eof, tok::semi, tok::l_brace))
+        break;
+      else if (Tokens[J].is(tok::kw_auto) && Parens == 1) {
+        Names.insert(Tokens[I].getText());
+        break;
+      }
+    }
+  }
 }
 
 void Parser::prescanTypeNames() {
   collectTypeNames(Tokens, TypeNames);
   collectTemplateNames(Tokens, TemplateNames);
+}
+
+unsigned Parser::conceptNameLength(unsigned Offset) const {
+  unsigned I = Offset;
+  if (peek(I).isNot(tok::identifier))
+    return 0;
+  while (peek(I + 1).is(tok::coloncolon) && peek(I + 2).is(tok::identifier))
+    I += 2;
+  ++I;
+  if (peek(I).is(tok::less)) {
+    unsigned Args = templateArgsLength(I);
+    if (Args == 0)
+      return 0;
+    I += Args;
+  }
+  return I - Offset;
+}
+
+bool Parser::parseConceptName(ConceptName &Out) {
+  Out.Start = cur().getLocation();
+  std::string Qualifier;
+  while (peek(1).is(tok::coloncolon) && peek(2).is(tok::identifier)) {
+    if (!Qualifier.empty())
+      Qualifier += "::";
+    Qualifier += consume().getText();
+    consume(); // '::'
+  }
+  Out.Qualifier = Ctx.copyString(Qualifier);
+  Out.Name = consume().getText();
+  if (cur().is(tok::less) && !parseTemplateArgs(Out.Args))
+    return false;
+  Out.Range = rangeFrom(Out.Start);
+  return true;
+}
+
+Expr *Parser::makeConceptCheck(const ConceptName &C, llvm::StringRef Param) {
+  llvm::SmallVector<TypeRepr *, 2> Args;
+  Args.push_back(Ctx.create<NamedTypeRepr>(Param, /*IsConst=*/false, C.Range));
+  Args.append(C.Args.begin(), C.Args.end());
+  return Ctx.create<DeclRefExpr>(C.Name, C.Range, C.Qualifier,
+                                 Ctx.copyArray<TypeRepr *>(Args),
+                                 /*HasTemplateArgs=*/true);
+}
+
+Expr *Parser::makeConjunction(Expr *A, Expr *B) {
+  if (!A || !B)
+    return A ? A : B;
+  return Ctx.create<BinaryExpr>(
+      BinaryOp::LogicalAnd, A, B, B->getRange().Start,
+      llvm::SMRange(A->getRange().Start, B->getRange().End));
 }
 
 void Parser::addTemplateNames(const llvm::StringSet<> &Names) {
@@ -408,7 +486,13 @@ TypeRepr *Parser::parseType() {
   std::optional<BuiltinTypeKind> BK = getBuiltinTypeKind(cur().getKind());
   llvm::StringRef Name, Qualifier;
   QualifiedName Q;
-  if (isTypeName(cur())) {
+  if (BK == BuiltinTypeKind::Auto && !AutoName.empty()) {
+    // The 'auto' of a function parameter: a template parameter.
+    BK.reset();
+    Name = AutoName;
+    IsConst |= AutoIsConst;
+    AutoName = {};
+  } else if (isTypeName(cur())) {
     Name = cur().getText();
   } else if (!BK && peekQualifiedName(Q)) {
     // "geom::Point": a class of another module.
@@ -605,15 +689,42 @@ Decl *Parser::parseTemplateDecl() {
   }
   llvm::SmallVector<TemplateParam, 2> Params;
   llvm::SmallVector<llvm::StringRef, 2> TypeParams;
+  // "template<Key K>" is "template<typename K> requires Key<K>".
+  Expr *ParamConstraints = nullptr;
+  // A parameter is a type name from where it is written: the concept of
+  // a later one can name it, "template<typename T, ConvertibleTo<T> U>".
+  llvm::scope_exit Forget([&] {
+    if (!InTemplate)
+      TemplateParams.clear();
+  });
   do {
     std::optional<BuiltinTypeKind> ValueType;
+    if (unsigned Length = conceptNameLength(0);
+        Length != 0 && peek(Length).is(tok::identifier)) {
+      ConceptName C;
+      if (!parseConceptName(C))
+        return nullptr;
+      if (llvm::any_of(Params, [&](const TemplateParam &P) {
+            return P.Name == cur().getText();
+          })) {
+        errorAtCur("redefinition of template parameter '" + cur().getText() +
+                   "'");
+        return nullptr;
+      }
+      ParamConstraints =
+          makeConjunction(ParamConstraints, makeConceptCheck(C, cur().getText()));
+      TypeParams.push_back(cur().getText());
+      TemplateParams.push_back(cur().getText());
+      Params.push_back({consume().getText(), std::nullopt});
+      continue;
+    }
     if (!cur().isOneOf(tok::kw_typename, tok::kw_class)) {
       ValueType = getBuiltinTypeKind(cur().getKind());
       if (!ValueType || *ValueType < BuiltinTypeKind::Bool ||
           *ValueType > BuiltinTypeKind::PtrDiff) {
-        errorAtCur("expected 'typename' to start a template parameter, or "
-                   "the type of one that is a value: an integer type, "
-                   "'bool' or 'char'");
+        errorAtCur("expected 'typename' or the name of a concept to start a "
+                   "template parameter, or the type of one that is a value: "
+                   "an integer type, 'bool' or 'char'");
         return nullptr;
       }
     }
@@ -629,8 +740,10 @@ Decl *Parser::parseTemplateDecl() {
                  "'");
       return nullptr;
     }
-    if (!ValueType)
+    if (!ValueType) {
       TypeParams.push_back(cur().getText());
+      TemplateParams.push_back(cur().getText());
+    }
     Params.push_back({consume().getText(), ValueType});
   } while (tryConsume(tok::comma));
   if (!expect(tok::greater, "to close the template parameters"))
@@ -655,14 +768,21 @@ Decl *Parser::parseTemplateDecl() {
       Ok = (Requires = parseConstraintClause()) != nullptr;
     if (Ok)
       Pattern = parseDeclAfterExport();
+    Requires = makeConjunction(ParamConstraints, Requires);
   }
   InTemplate = false;
   TemplateParams.clear();
   SkipBodies = SavedSkipBodies;
-  if (Concept)
+  if (Concept) {
+    if (ParamConstraints)
+      error(Start, "the parameters of a concept are written with 'typename'; "
+                   "what the concept requires goes after the '='");
     return Concept;
-  if (!Pattern)
+  }
+  if (!Pattern) {
+    InventedParams.clear();
     return nullptr;
+  }
   // The declaration has been parsed to its end, so after these errors the
   // parser carries on with the next one as usual.
   if (const auto *F = llvm::dyn_cast<FunctionDecl>(Pattern)) {
@@ -675,10 +795,25 @@ Decl *Parser::parseTemplateDecl() {
     error(Start, "only classes and functions can be templates");
     return nullptr;
   }
+  // In the order of C++: the template parameters, the requires-clause,
+  // the 'auto' parameters, and what follows the parameter list.
+  Expr *Trailing = nullptr;
+  if (auto *F = llvm::dyn_cast<FunctionDecl>(Pattern)) {
+    for (const InventedParam &P : InventedParams) {
+      Params.push_back({P.Name, std::nullopt});
+      Requires = makeConjunction(Requires, P.Constraint);
+    }
+    InventedParams.clear();
+    Trailing = F->getRequiresClause();
+    Requires = makeConjunction(Requires, Trailing);
+    F->setRequiresClause(nullptr);
+  }
   auto *T = Ctx.create<TemplateDecl>(Pattern->getName(), Pattern->getNameLoc(),
                                      Ctx.copyArray<TemplateParam>(Params),
                                      Pattern, rangeFrom(Start));
   T->setRequiresClause(Requires);
+  if (Trailing)
+    T->setClauseNamesParams();
   return T;
 }
 
@@ -838,7 +973,31 @@ Decl *Parser::parseDeclAfterExport() {
                                              OperatorName);
     if (F && IsQualified)
       F->setQualifier(Qualifier.getText(), Qualifier.getLocation());
-    return F;
+    // "void show(const Printable auto& v)" is a template whose parameters
+    // have no names. After "template<...>" they join the ones written
+    // there (parseTemplateDecl).
+    if (!F || InTemplate || InventedParams.empty()) {
+      if (!InTemplate)
+        InventedParams.clear();
+      return F;
+    }
+    llvm::SmallVector<TemplateParam, 2> Params;
+    Expr *Requires = nullptr;
+    for (const InventedParam &P : InventedParams) {
+      Params.push_back({P.Name, std::nullopt});
+      Requires = makeConjunction(Requires, P.Constraint);
+    }
+    InventedParams.clear();
+    Expr *Trailing = F->getRequiresClause();
+    Requires = makeConjunction(Requires, Trailing);
+    F->setRequiresClause(nullptr);
+    auto *T = Ctx.create<TemplateDecl>(F->getName(), F->getNameLoc(),
+                                       Ctx.copyArray<TemplateParam>(Params), F,
+                                       rangeFrom(Start));
+    T->setRequiresClause(Requires);
+    if (Trailing)
+      T->setClauseNamesParams();
+    return T;
   }
 
   if (!OperatorName.empty()) {
@@ -1168,6 +1327,13 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   NumLocals = 0;
   consume(); // '('
 
+  llvm::SaveAndRestore<const char *> AutoParams(
+      NoAutoParams,
+      IsExternC   ? "an extern \"C\" function cannot be a template, so "
+                    "'auto' cannot be the type of a parameter"
+      : IsMember  ? "a member function cannot have an 'auto' parameter: "
+                    "member templates are not implemented yet"
+                  : nullptr);
   llvm::SmallVector<ParamDecl *, 8> Params;
   bool IsVariadic = false;
   if (cur().isNot(tok::r_paren)) {
@@ -1213,8 +1379,27 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
       return nullptr;
   }
 
+  // "void sort() requires Ordered<T>"
+  Expr *Requires = nullptr;
+  if (cur().is(tok::kw_requires)) {
+    if (!InTemplate && InventedParams.empty()) {
+      errorAtCur("a requires-clause is for a function template or a member "
+                 "function of a class template; there are no template "
+                 "arguments here to require anything of");
+      return nullptr;
+    }
+    consume();
+    Requires = parseConstraintClause();
+    if (!Requires)
+      return nullptr;
+  }
+
   CompoundStmt *Body = nullptr;
   bool IsDefaulted = false;
+  // The body of a template is parsed even where bodies are skipped, and
+  // 'auto' parameters make this function one.
+  llvm::SaveAndRestore<bool> ParseBody(
+      SkipBodies, SkipBodies && InventedParams.empty());
   if (cur().is(tok::l_brace)) {
     Body = parseFunctionBody();
     if (!Body)
@@ -1245,6 +1430,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   F->setConst(IsConst);
   if (IsDefaulted)
     F->setDefaulted();
+  F->setRequiresClause(Requires);
   return F;
 }
 
@@ -1398,9 +1584,40 @@ CompoundStmt *Parser::parseFunctionBody() {
 //   type name?
 ParamDecl *Parser::parseParam() {
   llvm::SMLoc Start = cur().getLocation();
+  // "auto x", "const auto& x", "Key auto x", "const ds::Key auto& x": the
+  // type is a template parameter of the function, which has to satisfy
+  // the concept if there is one.
+  unsigned Const = cur().is(tok::kw_const);
+  unsigned Concept = conceptNameLength(Const);
+  if (Concept != 0 && peek(Const + Concept).isNot(tok::kw_auto))
+    Concept = 0;
+  bool IsAuto = Concept != 0 || peek(Const).is(tok::kw_auto);
+  InventedParam Invented{};
+  if (IsAuto) {
+    if (NoAutoParams) {
+      errorAtCur(NoAutoParams);
+      return nullptr;
+    }
+    Invented.Name = Ctx.copyString(
+        "auto:" + std::to_string(InventedParams.size() + 1));
+    AutoIsConst = false;
+    if (Concept != 0) {
+      if (Const)
+        consume();
+      AutoIsConst = Const;
+      ConceptName C;
+      if (!parseConceptName(C))
+        return nullptr;
+      Invented.Constraint = makeConceptCheck(C, Invented.Name);
+    }
+    AutoName = Invented.Name;
+  }
   TypeRepr *Type = parseType();
+  AutoName = {};
   if (!Type)
     return nullptr;
+  if (IsAuto)
+    InventedParams.push_back(Invented);
 
   llvm::StringRef Name;
   llvm::SMLoc NameLoc = cur().getLocation();
