@@ -93,6 +93,11 @@ llvm::cl::opt<unsigned> OptLevel("O", llvm::cl::Prefix,
                                  llvm::cl::desc("Optimization level, 0 to 3"),
                                  llvm::cl::init(0));
 
+llvm::cl::opt<bool> NoStrictAliasing(
+    "fno-strict-aliasing",
+    llvm::cl::desc("Do not optimize on the rule that an object is only "
+                   "accessed as its own type"));
+
 llvm::cl::opt<bool> NoCache(
     "no-cache",
     llvm::cl::desc("Compile every module again; do not keep object files"));
@@ -203,7 +208,9 @@ int main(int argc, char **argv) {
   // --cache-dir asks for the cache even after --no-cache.
   bool Stops = DumpAST || DumpTypedAST || DumpKIR || EmitLLVM || CompileOnly;
   if (!Stops && (!NoCache || !CacheDir.empty()))
-    Program.enableCache(CacheDir, "O" + std::to_string(OptLevel),
+    Program.enableCache(CacheDir,
+                        "O" + std::to_string(OptLevel) +
+                            (NoStrictAliasing ? "-no-strict-aliasing" : ""),
                         getCompilerID(argv[0]));
   if (DumpTypedAST)
     Program.keepBodyInfo();
@@ -342,7 +349,8 @@ int main(int argc, char **argv) {
     llvm::LLVMContext LLVMCtx;
     std::unique_ptr<llvm::Module> M = kern::generateIR(
         J.KIR, LLVMCtx,
-        Mod->isRoot() ? std::string(InputFile) : Mod->getName(), *TM);
+        Mod->isRoot() ? std::string(InputFile) : Mod->getName(), *TM,
+        /*StrictAliasing=*/OptLevel > 0 && !NoStrictAliasing);
     // The functions this module defines are in no other module's list.
     J.KIR.Functions.clear();
     {

@@ -25,9 +25,15 @@ struct Module;
 /// bool in memory, how a division that must stop the program on a zero
 /// divisor is built from one that is undefined for it, which attributes a
 /// call needs.
+///
+/// With StrictAliasing every read and write of memory says which type it
+/// accesses, so that LLVM can use the rule of spec §11: an object is only
+/// accessed as its own type. Nothing is gained from that without
+/// optimization.
 std::unique_ptr<llvm::Module>
 generateIR(const kir::Module &Mod, llvm::LLVMContext &Context,
-           llvm::StringRef ModuleName, const llvm::TargetMachine &TM);
+           llvm::StringRef ModuleName, const llvm::TargetMachine &TM,
+           bool StrictAliasing);
 
 //===--- Backend.cpp: everything after the IR exists ------------------------===//
 

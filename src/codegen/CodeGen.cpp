@@ -9,6 +9,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -22,9 +23,9 @@ namespace {
 class CodeGen {
 public:
   CodeGen(llvm::LLVMContext &Context, llvm::StringRef ModuleName,
-          const llvm::TargetMachine &TM)
+          const llvm::TargetMachine &TM, bool StrictAliasing)
       : Context(Context), M(std::make_unique<llvm::Module>(ModuleName, Context)),
-        B(Context) {
+        B(Context), StrictAliasing(StrictAliasing) {
     // The data layout tells LLVM the size and alignment of every type on
     // this target; without it pointer arithmetic could not be lowered.
     M->setDataLayout(TM.createDataLayout());
@@ -53,8 +54,30 @@ private:
   /// Returns the value the instruction computes, or null if it has none.
   llvm::Value *emitInst(const kir::Function &F, const kir::Inst &I);
 
-  llvm::Value *emitLoad(llvm::Value *Addr, QualType T);
-  void emitStore(llvm::Value *V, llvm::Value *Addr, QualType T);
+  /// AddrInst is the KIR instruction that computed the address.
+  llvm::Value *emitLoad(llvm::Value *Addr, QualType T, uint32_t AddrInst);
+  void emitStore(llvm::Value *V, llvm::Value *Addr, QualType T,
+                 uint32_t AddrInst);
+
+  //===--- Which type an access is to (spec §11) --------------------------===//
+  //
+  // LLVM is told with every load and store what is accessed: "an int32_t"
+  // or, when the address is that of a member, "the int64_t at offset 8 of
+  // a vector<int32_t>". It then knows that a store to an int32_t leaves a
+  // size_t alone, and that a store to the member len of one class leaves
+  // the member cap of another alone. The types form a tree; an access to
+  // a type may touch an object of any type above it.
+
+  /// The node of a type that is not a class. A signed integer and the
+  /// unsigned one of the same size share a node, as do all pointers and
+  /// references. char, int8_t and uint8_t are the node above all others:
+  /// bytes may be used to look at any object.
+  llvm::MDNode *scalarNode(QualType T);
+  /// The node of a class: its members with their offsets. Null for a
+  /// class without members.
+  llvm::MDNode *recordNode(const RecordDecl *R);
+  /// What to attach to a load or store of a T at an address.
+  llvm::MDNode *accessTag(QualType T, uint32_t AddrInst);
   llvm::Value *emitDivRem(bool IsDiv, llvm::Value *L, llvm::Value *R,
                           QualType T);
   llvm::Value *emitShift(bool IsLeft, llvm::Value *L, llvm::Value *R,
@@ -71,6 +94,19 @@ private:
   llvm::IRBuilder<> B;
 
   llvm::DenseMap<const RecordDecl *, llvm::StructType *> RecordTypes;
+  bool StrictAliasing;
+  llvm::MDNode *ByteNode = nullptr;
+  llvm::StringMap<llvm::MDNode *> ScalarNodes;
+  llvm::DenseMap<const RecordDecl *, llvm::MDNode *> RecordNodes;
+  /// For a KIR instruction that is the address of a member: the outermost
+  /// class the address was reached from, and the offset in it. The member
+  /// m of a member of class type has the outer class and both offsets
+  /// added up.
+  struct MemberPath {
+    const RecordDecl *Base = nullptr;
+    uint64_t Offset = 0;
+  };
+  std::vector<MemberPath> Paths;
   llvm::Function *CurFn = nullptr;
   llvm::BasicBlock *TrapBlock = nullptr;
   /// The LLVM value of each KIR instruction of the current function.
@@ -122,15 +158,89 @@ llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
   return Result;
 }
 
-llvm::Value *CodeGen::emitLoad(llvm::Value *Addr, QualType T) {
-  llvm::Value *V = B.CreateLoad(memoryType(T), Addr);
+llvm::Value *CodeGen::emitLoad(llvm::Value *Addr, QualType T,
+                               uint32_t AddrInst) {
+  llvm::LoadInst *V = B.CreateLoad(memoryType(T), Addr);
+  if (llvm::MDNode *Tag = accessTag(T, AddrInst))
+    V->setMetadata(llvm::LLVMContext::MD_tbaa, Tag);
   return T && T->isBool() ? B.CreateTrunc(V, B.getInt1Ty()) : V;
 }
 
-void CodeGen::emitStore(llvm::Value *V, llvm::Value *Addr, QualType T) {
+void CodeGen::emitStore(llvm::Value *V, llvm::Value *Addr, QualType T,
+                        uint32_t AddrInst) {
   if (T && T->isBool())
     V = B.CreateZExt(V, B.getInt8Ty());
-  B.CreateStore(V, Addr);
+  llvm::StoreInst *Store = B.CreateStore(V, Addr);
+  if (llvm::MDNode *Tag = accessTag(T, AddrInst))
+    Store->setMetadata(llvm::LLVMContext::MD_tbaa, Tag);
+}
+
+llvm::MDNode *CodeGen::scalarNode(QualType T) {
+  llvm::MDBuilder MD(Context);
+  if (!ByteNode)
+    ByteNode =
+        MD.createTBAAScalarTypeNode("byte", MD.createTBAARoot("Kern types"));
+  const char *Name;
+  if (!T || T->isPointer() || T->isReference() || T->isNullPtr())
+    Name = "pointer";
+  else if (T->isBool())
+    Name = "bool";
+  else if (T->isChar())
+    return ByteNode;
+  else if (T->isInteger())
+    switch (T->getIntegerWidth()) {
+    case 8:
+      return ByteNode;
+    case 16:
+      Name = "int16";
+      break;
+    case 32:
+      Name = "int32";
+      break;
+    default:
+      Name = "int64";
+      break;
+    }
+  else if (T->isFloating())
+    Name = valueType(T)->isFloatTy() ? "float" : "double";
+  else
+    return ByteNode; // nothing is known: may be anything
+  llvm::MDNode *&Node = ScalarNodes[Name];
+  if (!Node)
+    Node = MD.createTBAAScalarTypeNode(Name, ByteNode);
+  return Node;
+}
+
+llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
+  auto Found = RecordNodes.find(R);
+  if (Found != RecordNodes.end())
+    return Found->second;
+  const llvm::StructLayout *Layout =
+      M->getDataLayout().getStructLayout(recordType(R));
+  llvm::SmallVector<std::pair<llvm::MDNode *, uint64_t>, 8> Members;
+  for (size_t I = 0; I != R->getFields().size(); ++I) {
+    QualType T = R->getFields()[I]->getType();
+    llvm::MDNode *Member =
+        T->isRecord() ? recordNode(T->getRecordDecl()) : scalarNode(T);
+    if (Member)
+      Members.push_back({Member, Layout->getElementOffset(I)});
+  }
+  llvm::MDNode *Node =
+      Members.empty() ? nullptr
+                      : llvm::MDBuilder(Context).createTBAAStructTypeNode(
+                            R->getQualifiedName(), Members);
+  return RecordNodes[R] = Node;
+}
+
+llvm::MDNode *CodeGen::accessTag(QualType T, uint32_t AddrInst) {
+  if (!StrictAliasing || (T && T->isRecord()))
+    return nullptr;
+  llvm::MDBuilder MD(Context);
+  llvm::MDNode *Access = scalarNode(T);
+  const MemberPath &Path = Paths[AddrInst];
+  if (llvm::MDNode *Base = Path.Base ? recordNode(Path.Base) : nullptr)
+    return MD.createTBAAStructTagNode(Base, Access, Path.Offset);
+  return MD.createTBAAStructTagNode(Access, Access, 0);
 }
 
 //===----------------------------------------------------------------------===//
@@ -207,6 +317,7 @@ void CodeGen::emitFunction(const kir::Function &F) {
   CurFn = getFunction(Decl);
   TrapBlock = nullptr;
   Values.assign(F.getNumInsts(), nullptr);
+  Paths.assign(F.getNumInsts(), MemberPath());
 
   // The definition's parameter names win over the declaration's.
   unsigned FirstParam =
@@ -272,6 +383,16 @@ void CodeGen::emitFunction(const kir::Function &F) {
         break;
       default:
         Values[Id] = emitInst(F, I);
+        if (I.Opcode == Op::Field) {
+          // The member of a member continues the path of the outer one.
+          const RecordDecl *R = F.getType(I.Ty)->getRecordDecl();
+          uint64_t Offset = M->getDataLayout()
+                                .getStructLayout(recordType(R))
+                                ->getElementOffset(I.B);
+          const MemberPath &Outer = Paths[I.A];
+          Paths[Id] = Outer.Base ? MemberPath{Outer.Base, Outer.Offset + Offset}
+                                 : MemberPath{R, Offset};
+        }
         break;
       }
     }
@@ -317,9 +438,9 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return B.CreateGlobalString(F.getString(I.A), ".str");
 
   case Op::Load:
-    return emitLoad(A, T);
+    return emitLoad(A, T, I.A);
   case Op::Store:
-    emitStore(A, Bv, T);
+    emitStore(A, Bv, T, I.B);
     return nullptr;
   case Op::Zero:
     B.CreateStore(llvm::Constant::getNullValue(memoryType(T)), A);
@@ -581,6 +702,7 @@ std::unique_ptr<llvm::Module> CodeGen::run(const kir::Module &Mod) {
 
 std::unique_ptr<llvm::Module>
 kern::generateIR(const kir::Module &Mod, llvm::LLVMContext &Context,
-                 llvm::StringRef ModuleName, const llvm::TargetMachine &TM) {
-  return CodeGen(Context, ModuleName, TM).run(Mod);
+                 llvm::StringRef ModuleName, const llvm::TargetMachine &TM,
+                 bool StrictAliasing) {
+  return CodeGen(Context, ModuleName, TM, StrictAliasing).run(Mod);
 }

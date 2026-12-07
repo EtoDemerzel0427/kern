@@ -1,0 +1,51 @@
+// What strict aliasing (spec §11) still allows must keep working when the
+// optimizer uses it: bytes may access any object, signed and unsigned
+// integers of one size are one type, and so are all pointers.
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s
+// RUN: %kernc -O2 -fno-strict-aliasing %s -o %t.off && %t.off | FileCheck %s
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Pair { int32_t first = 0; int64_t second = 0; };
+
+int32_t through_bytes(int32_t* n, uint8_t* bytes) {
+    *n = 0x01020304;
+    bytes[0] = uint8_t(0xff);
+    return *n;
+}
+
+int32_t through_unsigned(int32_t* n, uint32_t* u) {
+    *n = 1;
+    *u = 7;
+    return *n;
+}
+
+int64_t through_member(Pair& p, int64_t* second) {
+    p.second = 1;
+    *second = 40;
+    return p.second;
+}
+
+int32_t through_pointers(int32_t** slot, void** any, int32_t* other) {
+    int32_t first = **slot;
+    *any = other;
+    return first + **slot;
+}
+
+int32_t main() {
+    int32_t n = 0;
+    // CHECK: bytes 010203ff
+    printf(c"bytes %08x\n", through_bytes(&n, reinterpret_cast<uint8_t*>(&n)));
+    // CHECK: unsigned 7
+    printf(c"unsigned %d\n", through_unsigned(&n, reinterpret_cast<uint32_t*>(&n)));
+    Pair p;
+    // CHECK: member 40
+    printf(c"member %lld\n", through_member(p, &p.second));
+    int32_t a = 1;
+    int32_t b = 20;
+    int32_t* slot = &a;
+    // CHECK: pointers 21
+    printf(c"pointers %d\n", through_pointers(&slot, reinterpret_cast<void**>(&slot), &b));
+    return 0;
+}

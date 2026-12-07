@@ -1,0 +1,106 @@
+// Strict aliasing (spec §11): when optimizing, each load and store says
+// what type it accesses, so that LLVM knows a store of one type leaves
+// objects of another type alone.
+// RUN: %kernc -O1 --emit-llvm %s | FileCheck %s
+// RUN: %kernc -O1 -fno-strict-aliasing --emit-llvm %s | FileCheck %s --check-prefix=OFF
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=OFF
+// OFF-NOT: !tbaa
+
+struct Inner { int32_t a = 0; int64_t b = 0; };
+struct Outer {
+    double d = 0.0;
+    Inner in;
+    int32_t* p = nullptr;
+    bool flag = false;
+    char c = 'x';
+};
+
+// An access through a plain pointer names the type alone. A member access
+// names the outermost class the address was computed from, the type of the
+// member, and where in that class it is: "in.b" is at 8 + 8.
+// CHECK-LABEL: define {{.*}} @_K6fields.r5Outer.pi32.pi16(
+// CHECK:         store i32 1, ptr %q, {{.*}}!tbaa ![[INT32:[0-9]+]]
+// CHECK:         store i64 2, ptr %{{.*}}, {{.*}}!tbaa ![[IN_B:[0-9]+]]
+// CHECK:         store i16 3, ptr %s, {{.*}}!tbaa ![[INT16:[0-9]+]]
+// CHECK:         store i8 1, ptr %{{.*}}, {{.*}}!tbaa ![[FLAG:[0-9]+]]
+// CHECK:         store i8 121, ptr %{{.*}}, {{.*}}!tbaa ![[C:[0-9]+]]
+// CHECK:         store double 1.5{{.*}}, ptr %o, {{.*}}!tbaa ![[D:[0-9]+]]
+// CHECK:         load i32, ptr %{{.*}}, {{.*}}!tbaa ![[IN_A:[0-9]+]]
+// CHECK:         load ptr, ptr %{{.*}}, {{.*}}!tbaa ![[P:[0-9]+]]
+// CHECK:         load i32, ptr %{{.*}}, {{.*}}!tbaa ![[INT32]]
+export int64_t fields(Outer& o, int32_t* q, int16_t* s) {
+    *q = 1;
+    o.in.b = 2;
+    *s = int16_t(3);
+    o.flag = true;
+    o.c = 'y';
+    o.d = 1.5;
+    return o.in.b + int64_t(o.in.a) + int64_t(*o.p);
+}
+
+// The store through "bytes" may change anything, so "*n" is read again.
+// The store through "other" cannot change an int32_t: the second read of
+// "*n" is gone.
+// CHECK-LABEL: define {{.*}} @_K6reread.pi32.pu8.pi64(
+// CHECK:         load i32, ptr %n
+// CHECK:         store i8 1, ptr %bytes, {{.*}}!tbaa ![[BYTE_TAG:[0-9]+]]
+// CHECK:         load i32, ptr %n
+// CHECK:         store i64 2, ptr %other
+// CHECK-NOT:     load i32
+// CHECK:         ret i32
+export int32_t reread(int32_t* n, uint8_t* bytes, int64_t* other) {
+    int32_t a = *n;
+    *bytes = uint8_t(1);
+    int32_t b = *n;
+    *other = 2;
+    return a + b + *n;
+}
+
+// Signed and unsigned integers of one size are the same type here, and so
+// are all pointers.
+// CHECK-LABEL: define {{.*}} @_K4same.pu32.ppi32.ppf64(
+// CHECK:         store i32 5, ptr %u, {{.*}}!tbaa ![[INT32]]
+// CHECK:         store ptr null, ptr %pi, {{.*}}!tbaa ![[PTR_TAG:[0-9]+]]
+// CHECK:         store ptr null, ptr %pd, {{.*}}!tbaa ![[PTR_TAG]]
+export void same(uint32_t* u, int32_t** pi, double** pd) {
+    *u = 5;
+    *pi = nullptr;
+    *pd = nullptr;
+}
+
+// Classes made from one template with different arguments are different
+// classes.
+template <typename T> struct Box { T v; int32_t n = 0; };
+// CHECK-LABEL: define {{.*}} @_K5boxes.
+// CHECK:         store i32 1, ptr %{{.*}}, {{.*}}!tbaa ![[BOX32_N:[0-9]+]]
+// CHECK:         store i32 2, ptr %{{.*}}, {{.*}}!tbaa ![[BOX64_N:[0-9]+]]
+export void boxes(Box<int32_t>& a, Box<int64_t>& b) {
+    a.n = 1;
+    b.n = 2;
+}
+
+// char, int8_t and uint8_t are "byte", the parent of every other type.
+// CHECK-DAG: ![[INT32]] = !{![[T_INT32:[0-9]+]], ![[T_INT32]], i64 0}
+// CHECK-DAG: ![[T_INT32]] = !{!"int32", ![[T_BYTE:[0-9]+]], i64 0}
+// CHECK-DAG: ![[T_BYTE]] = !{!"byte", ![[ROOT:[0-9]+]], i64 0}
+// CHECK-DAG: ![[ROOT]] = !{!"Kern types"}
+// CHECK-DAG: ![[BYTE_TAG]] = !{![[T_BYTE]], ![[T_BYTE]], i64 0}
+// CHECK-DAG: ![[INT16]] = !{![[T_INT16:[0-9]+]], ![[T_INT16]], i64 0}
+// CHECK-DAG: ![[T_INT16]] = !{!"int16", ![[T_BYTE]], i64 0}
+// CHECK-DAG: ![[T_INT64:[0-9]+]] = !{!"int64", ![[T_BYTE]], i64 0}
+// CHECK-DAG: ![[T_DOUBLE:[0-9]+]] = !{!"double", ![[T_BYTE]], i64 0}
+// CHECK-DAG: ![[T_BOOL:[0-9]+]] = !{!"bool", ![[T_BYTE]], i64 0}
+// CHECK-DAG: ![[T_PTR:[0-9]+]] = !{!"pointer", ![[T_BYTE]], i64 0}
+// CHECK-DAG: ![[PTR_TAG]] = !{![[T_PTR]], ![[T_PTR]], i64 0}
+// CHECK-DAG: ![[T_INNER:[0-9]+]] = !{!"Inner", ![[T_INT32]], i64 0, ![[T_INT64]], i64 8}
+// CHECK-DAG: ![[T_OUTER:[0-9]+]] = !{!"Outer", ![[T_DOUBLE]], i64 0, ![[T_INNER]], i64 8, ![[T_PTR]], i64 24, ![[T_BOOL]], i64 32, ![[T_BYTE]], i64 33}
+// CHECK-DAG: ![[IN_B]] = !{![[T_OUTER]], ![[T_INT64]], i64 16}
+// CHECK-DAG: ![[IN_A]] = !{![[T_OUTER]], ![[T_INT32]], i64 8}
+// CHECK-DAG: ![[FLAG]] = !{![[T_OUTER]], ![[T_BOOL]], i64 32}
+// CHECK-DAG: ![[C]] = !{![[T_OUTER]], ![[T_BYTE]], i64 33}
+// CHECK-DAG: ![[D]] = !{![[T_OUTER]], ![[T_DOUBLE]], i64 0}
+// CHECK-DAG: ![[P]] = !{![[T_OUTER]], ![[T_PTR]], i64 24}
+// CHECK-DAG: ![[BOX32_N]] = !{![[T_BOX32:[0-9]+]], ![[T_INT32]], i64 4}
+// CHECK-DAG: ![[T_BOX32]] = !{!"Box<int32_t>", ![[T_INT32]], i64 0, ![[T_INT32]], i64 4}
+// CHECK-DAG: ![[BOX64_N]] = !{![[T_BOX64:[0-9]+]], ![[T_INT32]], i64 8}
+// CHECK-DAG: ![[T_BOX64]] = !{!"Box<int64_t>", ![[T_INT64]], i64 0, ![[T_INT32]], i64 8}

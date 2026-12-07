@@ -43,6 +43,7 @@ build/bin/kernc myprog --no-cache -o myprog
 build/bin/kernc myprog --cache-dir /tmp/kc -o myprog
 build/bin/kernc myprog -j4 -o myprog # 同时编译 4 个模块；默认是处理器的核数
 build/bin/kernc myprog --time-report -o myprog # 打印每个阶段花了多少时间
+build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用严格别名规则（规范 §11）
 ```
 
 查看每个阶段的输出：
