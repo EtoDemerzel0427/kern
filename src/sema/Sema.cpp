@@ -267,6 +267,10 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
         declareFunction(F);
       else
         checkOutOfClassDefinition(F);
+    } else if (auto *T = dyn_cast<TemplateDecl>(D);
+               T && !T->isClassTemplate() &&
+               cast<FunctionDecl>(T->getPattern())->isOperator()) {
+      checkOperatorTemplate(T);
     } else if (isa<VarDecl>(D)) {
       error(D->getLoc(), "namespace-scope variables are not implemented yet");
     }
@@ -898,7 +902,7 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
   checkOperatorDecl(M, R);
 }
 
-bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R) {
+bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
   auto Fail = [&](const llvm::Twine &Msg) {
     error(F->getNameLoc(), Msg);
     F->setReturnType({});
@@ -933,7 +937,8 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R) {
                               "(prefix) or one 'int32_t' (postfix)"
                             : " takes one parameter (prefix) or two, the "
                               "second being 'int32_t' (postfix)"));
-    if (Operands == 2 && Params.back()->getType() != Ctx.getInt32Type())
+    if (Operands == 2 && !IsPattern &&
+        Params.back()->getType() != Ctx.getInt32Type())
       return Fail("the postfix form of " + Name + " is marked by a "
                   "parameter of type 'int32_t', not '" +
                   toString(Params.back()->getType()) + "'");
@@ -956,6 +961,8 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R) {
                    : ""));
   }
 
+  if (IsPattern)
+    return true;
   if (!R) {
     bool AnyClass = false;
     for (const ParamDecl *P : Params)

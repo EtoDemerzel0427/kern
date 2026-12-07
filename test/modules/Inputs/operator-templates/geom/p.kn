@@ -1,0 +1,5 @@
+import ds;
+export struct Point { int32_t x = 0; bool operator==(const Point& o) const { return x == o.x; } };
+export Point operator+(const Point& a, const Point& b) { return Point{a.x + b.x}; }
+// More specific than the template of ds: a function wins.
+export ds::pair2<Point> operator+(const ds::pair2<Point>& x, const ds::pair2<Point>& y) { return x; }

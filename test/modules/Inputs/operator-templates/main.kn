@@ -1,0 +1,15 @@
+import ds;
+import geom;
+extern "C" int32_t printf(const char* fmt, ...);
+int32_t main() {
+    ds::pair2<int32_t> a{1, 2};
+    ds::pair2<int32_t> b{3, 4};
+    ds::pair2<geom::Point> p{geom::Point{1}, geom::Point{2}};
+    ds::pair2<geom::Point> q{geom::Point{5}, geom::Point{6}};
+    ds::pair2<int32_t> c = a + b;
+    ds::pair2<geom::Point> r = p + q;
+    ++a;
+    a++;
+    printf(c"%d %d %d %d %d %d %d\n", c.a, c.b, int32_t(a == a), int32_t(a != b), int32_t(p == q), r.a.x, (2 * a).a);
+    return 0;
+}

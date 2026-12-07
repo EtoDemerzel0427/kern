@@ -1,0 +1,9 @@
+export template <typename T> struct pair2 { T a; T b; };
+export template <typename T>
+bool operator==(const pair2<T>& x, const pair2<T>& y) { return x.a == y.a && x.b == y.b; }
+export template <typename T>
+pair2<T> operator+(const pair2<T>& x, const pair2<T>& y) { return pair2<T>{x.a + y.a, x.b + y.b}; }
+export template <typename T>
+pair2<T> operator*(int32_t k, const pair2<T>& y) { return pair2<T>{y.a, y.b}; }
+export template <typename T> pair2<T>& operator++(pair2<T>& x) { return x; }
+export template <typename T> pair2<T> operator++(pair2<T>& x, int32_t) { return x; }

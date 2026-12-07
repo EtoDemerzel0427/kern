@@ -173,7 +173,15 @@ private:
   /// the class for a member function and null otherwise. Also records the
   /// copy and move assignment operators of R. Returns false, and marks F
   /// as unusable, after reporting an error.
-  bool checkOperatorDecl(FunctionDecl *F, RecordDecl *R);
+  /// IsPattern: F is what a template describes. Its types are not known,
+  /// so only what does not depend on them is checked; the rest is when a
+  /// function is made from it.
+  bool checkOperatorDecl(FunctionDecl *F, RecordDecl *R,
+                         bool IsPattern = false);
+  /// An operator function that is a template: checks what can be without
+  /// the template arguments, and that it is written in the module of a
+  /// class named in its parameters (spec §5.6).
+  void checkOperatorTemplate(TemplateDecl *T);
   /// Checks the member initializer list of a constructor, and that every
   /// member ends up with a value.
   void checkMemberInits(FunctionDecl *Ctor);
@@ -448,6 +456,21 @@ private:
   /// after reporting an error.
   FunctionDecl *resolveTemplateCall(const TemplateDecl *T, DeclRefExpr *Callee,
                                     CallExpr *E);
+  /// What a function template is called with: "f<int32_t>(a, b)", or the
+  /// operands of an operator.
+  struct TemplateCall {
+    /// The template arguments that are written, and the name they follow.
+    llvm::ArrayRef<TypeRepr *> Written;
+    llvm::SMLoc NameLoc;
+    llvm::SMRange NameRange;
+    llvm::ArrayRef<Expr *> Args;
+    llvm::SMLoc Loc;
+    llvm::SMRange Range;
+    /// For "a++": the parameters after those that receive an argument.
+    unsigned MarkerParams = 0;
+    TemplateCall() = default;
+    TemplateCall(const DeclRefExpr *Callee, const CallExpr *E);
+  };
   /// Why the template arguments of a call could not be found.
   struct DeductionFailure {
     llvm::SMLoc Loc;
@@ -463,8 +486,8 @@ private:
   /// checked. Returns false and says why if they cannot be found.
   /// Quiet: T is one of several the call chooses among, so written
   /// arguments that do not fit it are not an error.
-  bool findCallTemplateArgs(const TemplateDecl *T, DeclRefExpr *Callee,
-                            CallExpr *E, bool Quiet,
+  bool findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
+                            bool Quiet,
                             llvm::SmallVectorImpl<TemplateArg> &Args,
                             DeductionFailure &Failure);
   /// The functions "f(...)" chooses among, f being a name of Mod with

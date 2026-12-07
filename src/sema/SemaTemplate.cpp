@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include <functional>
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -386,7 +387,9 @@ FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
     unsigned ErrorsBefore = Diags.getNumErrors();
     {
       InstantiationScope Scope(*this, F);
-      resolveSignature(F);
+      // The rules of an operator that depend on the types.
+      if (resolveSignature(F) && F->isOperator())
+        checkOperatorDecl(F, nullptr);
     }
     noteInstantiation(F, ErrorsBefore);
   }
@@ -646,8 +649,13 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
   return Record(Param - T->getParams().begin(), A);
 }
 
-bool Sema::findCallTemplateArgs(const TemplateDecl *T, DeclRefExpr *Callee,
-                                CallExpr *E, bool Quiet,
+Sema::TemplateCall::TemplateCall(const DeclRefExpr *Callee, const CallExpr *E)
+    : Written(Callee->getTemplateArgs()), NameLoc(Callee->getLoc()),
+      NameRange(Callee->getRange()), Args(E->getArgs()), Loc(E->getLoc()),
+      Range(E->getRange()) {}
+
+bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
+                                bool Quiet,
                                 llvm::SmallVectorImpl<TemplateArg> &Args,
                                 DeductionFailure &Failure) {
   const auto *Pattern = cast<FunctionDecl>(T->getPattern());
@@ -660,11 +668,11 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, DeclRefExpr *Callee,
 
   // What is written, "max<int64_t>", comes first; the rest is worked out
   // from the arguments.
-  if (Callee->hasTemplateArgs()) {
-    llvm::ArrayRef<TypeRepr *> Written = Callee->getTemplateArgs();
+  if (!Call.Written.empty()) {
+    llvm::ArrayRef<TypeRepr *> Written = Call.Written;
     if (Quiet) {
       if (Written.size() > NumParams)
-        return Fail(Callee->getLoc(), Callee->getRange(),
+        return Fail(Call.NameLoc, Call.NameRange,
                     "it takes " + llvm::utostr(NumParams) +
                         " template argument" + (NumParams == 1 ? "" : "s"));
       for (size_t I = 0; I != Written.size(); ++I)
@@ -675,7 +683,7 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, DeclRefExpr *Callee,
                           "' is a " +
                           (T->getParams()[I].ValueType ? "value" : "type"));
     }
-    if (!resolveTemplateArgs(T, Written, Callee->getRange(), Args)) {
+    if (!resolveTemplateArgs(T, Written, Call.NameRange, Args)) {
       Failure.Reported = true;
       return false;
     }
@@ -685,19 +693,20 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, DeclRefExpr *Callee,
   llvm::ArrayRef<ParamDecl *> Params = Pattern->getParams();
   if (Complete && !Quiet)
     return true;
-  if (E->getArgs().size() != Params.size())
-    return Fail(E->getLoc(), E->getRange(),
+  size_t NumArgs = Call.Args.size();
+  if (NumArgs + Call.MarkerParams != Params.size())
+    return Fail(Call.Loc, Call.Range,
                 "'" + T->getName().str() + "' takes " +
                     llvm::utostr(Params.size()) + " argument" +
                     (Params.size() == 1 ? "" : "s") + ", but " +
-                    llvm::utostr(E->getArgs().size()) +
-                    (E->getArgs().size() == 1 ? " was" : " were") + " given",
+                    llvm::utostr(NumArgs) +
+                    (NumArgs == 1 ? " was" : " were") + " given",
                 /*NoteDecl=*/true);
   if (Complete)
     return true;
 
-  for (size_t I = 0; I != Params.size(); ++I) {
-    const Expr *Arg = E->getArgs()[I];
+  for (size_t I = 0; I != NumArgs; ++I) {
+    const Expr *Arg = Call.Args[I];
     const TypeRepr *P = Params[I]->getTypeRepr();
     // Passing by value or to "const T&" or "T&&" drops the argument's
     // own const; "T&" refers to the argument as it is.
@@ -718,7 +727,7 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, DeclRefExpr *Callee,
   }
   for (size_t I = 0; I != NumParams; ++I)
     if (Args[I].isNull())
-      return Fail(Callee->getLoc(), Callee->getRange(),
+      return Fail(Call.NameLoc, Call.NameRange,
                   "template parameter '" + T->getParams()[I].Name.str() +
                       "' of '" + T->getName().str() +
                       "' cannot be worked out from the arguments; write it: '" +
@@ -744,7 +753,7 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
     return nullptr;
   llvm::SmallVector<TemplateArg, 2> Args;
   DeductionFailure Failure;
-  if (!findCallTemplateArgs(T, Callee, E, /*Quiet=*/false, Args, Failure)) {
+  if (!findCallTemplateArgs(T, {Callee, E}, /*Quiet=*/false, Args, Failure)) {
     if (!Failure.Reported) {
       error(Failure.Loc, Failure.Message, Failure.Range);
       if (Failure.NoteDecl)
@@ -823,7 +832,7 @@ bool Sema::collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
   for (TemplateDecl *T : Templates) {
     llvm::SmallVector<TemplateArg, 2> Args;
     DeductionFailure Failure;
-    if (!findCallTemplateArgs(T, Callee, E, /*Quiet=*/true, Args, Failure)) {
+    if (!findCallTemplateArgs(T, {Callee, E}, /*Quiet=*/true, Args, Failure)) {
       if (Failure.Reported)
         return false;
       // Without the advice that only fits a name with one template.
@@ -1009,6 +1018,59 @@ int kern::compareSpecialization(const TemplateDecl *A, const TemplateDecl *B) {
     BBetter |= BC && !AC;
   }
   return ABetter == BBetter ? 0 : ABetter ? -1 : 1;
+}
+
+void Sema::checkOperatorTemplate(TemplateDecl *T) {
+  auto *F = cast<FunctionDecl>(T->getPattern());
+  auto &List = CurModule->FunctionTemplates[T->getName()];
+  if (!llvm::is_contained(List, T))
+    return; // not declared: an error was reported
+  auto Drop = [&] { llvm::erase(List, T); };
+  if (!checkOperatorDecl(F, nullptr, /*IsPattern=*/true))
+    return Drop();
+
+  // It is found through its operands, in the modules of the classes they
+  // are made of. Which classes a parameter such as "const T&" stands for
+  // is not known here, so the template has to name one of this module:
+  // "const vector<T>&". A template for every type of every module would
+  // not be found for them anyway.
+  auto IsParam = [&](llvm::StringRef Name) {
+    return llvm::any_of(T->getParams(), [&](const TemplateParam &P) {
+      return P.Name == Name;
+    });
+  };
+  std::function<bool(const TypeRepr *)> NamesClassHere =
+      [&](const TypeRepr *Repr) -> bool {
+    if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(Repr))
+      return NamesClassHere(Ref->getReferent());
+    if (const auto *Ptr = dyn_cast<PointerTypeRepr>(Repr))
+      return NamesClassHere(Ptr->getPointee());
+    const auto *Named = dyn_cast<NamedTypeRepr>(Repr);
+    if (!Named)
+      return false;
+    if (Named->getQualifier().empty() && !IsParam(Named->getName())) {
+      const Decl *D = CurModule->Names.lookup(Named->getName());
+      if (llvm::isa_and_present<RecordDecl>(D))
+        return true;
+      if (const auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
+          Template && Template->isClassTemplate())
+        return true;
+      if (const auto *Alias = llvm::dyn_cast_if_present<TypeAliasDecl>(D))
+        if (forEachClassIn(Alias->getType(), [&](const RecordDecl *Class) {
+              return Class->getNamingModule() == CurModule;
+            }))
+          return true;
+    }
+    return llvm::any_of(Named->getTemplateArgs(), NamesClassHere);
+  };
+  for (const ParamDecl *P : F->getParams())
+    if (NamesClassHere(P->getTypeRepr()))
+      return;
+  error(F->getNameLoc(),
+        "'" + F->getName() + "' cannot be declared here: an operator function "
+            "that is a template names a class of its module in a parameter, "
+            "as in 'const vector<T>&'; it is found through its operands");
+  Drop();
 }
 
 void Sema::declareFunctionTemplate(TemplateDecl *T) {

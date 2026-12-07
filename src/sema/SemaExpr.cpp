@@ -1863,20 +1863,71 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
         Modules.push_back(Class->getNamingModule());
       return false;
     });
-  const FunctionDecl *Hidden = nullptr;
+  const Decl *Hidden = nullptr;
+  std::vector<std::pair<llvm::SMLoc, std::string>> Notes;
+  // For the templates an integer literal is checked on its own; it goes
+  // back to having no type afterwards, as in a call (spec §8.6).
+  llvm::SmallVector<Expr *, 2> CheckedHere;
+  struct Forget {
+    Sema &S;
+    llvm::SmallVector<Expr *, 2> &Args;
+    ~Forget() {
+      for (Expr *Arg : Args)
+        S.forgetLiteralType(Arg);
+    }
+  };
+  {
+  // Before the candidates are compared: that is where a literal takes the
+  // type of its parameter.
+  Forget ForgetLiterals{*this, CheckedHere};
   for (const ModuleDecl *Mod : Modules) {
     // Also when there is none: one declared later would be a candidate.
     if (Deps)
       noteName(Mod, Deps->save(Name));
-    auto It = Mod->Functions.find(Name);
-    if (It == Mod->Functions.end())
+    if (auto It = Mod->Functions.find(Name); It != Mod->Functions.end())
+      for (FunctionDecl *F : It->second) {
+        if (Mod == CurModule || F->getCanonical()->isExported())
+          Candidates.push_back(F);
+        else if (!Hidden)
+          Hidden = F;
+      }
+    auto It = Mod->FunctionTemplates.find(Name);
+    if (It == Mod->FunctionTemplates.end())
       continue;
-    for (FunctionDecl *F : It->second) {
-      if (Mod == CurModule || F->getCanonical()->isExported())
-        Candidates.push_back(F);
-      else if (!Hidden)
-        Hidden = F;
+    for (TemplateDecl *T : It->second) {
+      if (Mod != CurModule && !T->isExported()) {
+        if (!Hidden)
+          Hidden = T;
+        continue;
+      }
+      for (Expr *Operand : Operands)
+        if (!typeOf(Operand)) {
+          if (!checkExpr(Operand))
+            return nullptr;
+          CheckedHere.push_back(Operand);
+        }
+      TemplateCall Call;
+      Call.NameLoc = Call.Loc = OpLoc;
+      Call.NameRange = Call.Range = Range;
+      Call.Args = Operands;
+      Call.MarkerParams = MarkerParams;
+      llvm::SmallVector<TemplateArg, 2> Args;
+      DeductionFailure Failure;
+      if (!findCallTemplateArgs(T, Call, /*Quiet=*/true, Args, Failure)) {
+        if (Failure.Reported)
+          return nullptr;
+        Notes.push_back(
+            {T->getNameLoc(),
+             "this template is not a candidate: " +
+                 llvm::StringRef(Failure.Message).split(';').first.str()});
+        continue;
+      }
+      FunctionDecl *F = instantiateFunction(T, Args, OpLoc);
+      if (!F)
+        return nullptr;
+      Candidates.push_back(F);
     }
+  }
   }
 
   if (Candidates.empty()) {
@@ -1893,6 +1944,10 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
       note(Hidden->getNameLoc(), "'" + Name + "' is declared here");
       return nullptr;
     }
+    auto NoteTemplates = [&] {
+      for (const auto &[Loc, Message] : Notes)
+        note(Loc, Message);
+    };
     auto TypeOf = [&](unsigned I) {
       return "'" + toString(typeOf(Operands[I]).withoutConst()) + "'";
     };
@@ -1912,6 +1967,7 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
                 " and " + TypeOf(1) + ": no '" + Name +
                 "' is declared for them",
             {Operands[0]->getRange(), Operands[1]->getRange()});
+    NoteTemplates();
     return nullptr;
   }
 
@@ -1927,6 +1983,7 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
   Site.OperatorCall = true;
   Site.ObjectIsConst = R && Object.isConst();
   Site.MarkerParams = MarkerParams;
+  Site.Notes = std::move(Notes);
   FunctionDecl *F = resolveOverload(Candidates, Operands, Site);
   if (!F)
     return nullptr;

@@ -28,13 +28,12 @@ void mangleModule(const ModuleDecl *Mod, std::string &Out) {
 
 void mangleType(QualType T, std::string &Out);
 
-/// Appends the name of a class or function, <length><identifier>. An
+/// The name of a class or function is <length><identifier>. An
 /// instantiation of a template has its arguments behind it, between I and
 /// E: vector<int32_t> is 6vectorIi32E. A value is L, its type, the number
 /// (n in front of a negative one) and E: buffer<int32_t, 4> is
 /// 6bufferIi32Luz4EE.
-void mangleName(const Decl *D, std::string &Out) {
-  Out += (llvm::Twine(D->getName().size()) + D->getName()).str();
+void mangleTemplateArgs(const Decl *D, std::string &Out) {
   if (!D->getTemplate())
     return;
   Out += 'I';
@@ -53,6 +52,11 @@ void mangleName(const Decl *D, std::string &Out) {
     Out += Number + 'E';
   }
   Out += 'E';
+}
+
+void mangleName(const Decl *D, std::string &Out) {
+  Out += (llvm::Twine(D->getName().size()) + D->getName()).str();
+  mangleTemplateArgs(D, Out);
 }
 
 /// Appends the encoding of a parameter type to a symbol name.
@@ -140,8 +144,12 @@ std::string kern::getSymbolName(const FunctionDecl *F) {
     Name += 'C';
   else if (F->isDestructor())
     Name += 'D';
-  else if (F->isOperator())
+  else if (F->isOperator()) {
+    // One made from a template is another function than one written out
+    // with the same parameters.
     Name += mangleOperator(F->getOperatorSpelling());
+    mangleTemplateArgs(F, Name);
+  }
   else
     mangleName(F, Name);
   if (F->isConst())

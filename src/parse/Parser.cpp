@@ -621,10 +621,8 @@ Decl *Parser::parseTemplateDecl() {
     if (!F->getQualifier().empty())
       error(Start, "the member functions of a class template have to be "
                    "defined inside the class for now");
-    else if (F->isOperator() || F->isExternC())
-      error(Start, llvm::Twine(F->isOperator() ? "an operator function"
-                                               : "an extern \"C\" function") +
-                       " cannot be a template");
+    else if (F->isExternC())
+      error(Start, "an extern \"C\" function cannot be a template");
   } else if (!llvm::isa<RecordDecl>(Pattern)) {
     error(Start, "only classes and functions can be templates");
     return nullptr;

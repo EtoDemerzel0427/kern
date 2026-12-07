@@ -1,0 +1,37 @@
+// Operator functions that are templates (spec §5.6).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <typename T> struct box { T v; };
+struct Point { int32_t x = 0; };
+template <typename T> box<T> operator*(const box<T>& a, const box<T>& b) { return a; }
+template <typename T> box<T> operator*(const box<T>& a, const box<T>& b) { return b; }
+// CHECK: :[[@LINE-1]]:30: error: redefinition of 'operator*': there is already a template of this name with the same parameters
+
+// Nothing says which module's classes it is for.
+template <typename T> T operator+(const T& a, const T& b) { return a; }
+// CHECK: :[[@LINE-1]]:25: error: 'operator+' cannot be declared here: an operator function that is a template names a class of its module in a parameter
+template <typename T> bool operator==(const box<T>& a) { return true; }
+// CHECK: :[[@LINE-1]]:28: error: 'operator==' takes two parameters
+template <typename T> int32_t operator==(const box<T>& a, const box<T>& b) { return 1; }
+template <typename T> box<T> operator-(const box<T>& a, const box<T>& b) { return a; }
+template <typename T> box<T> operator-(const box<T>& a, T b) { return a; }
+template <typename T> box<T> operator++(box<T>& a, int64_t) { return a; }
+template <typename T> void operator()(const box<T>& a) {}
+// CHECK: :[[@LINE-1]]:28: error: 'operator()' must be a member function
+
+void f(box<int32_t> a, box<int64_t> b, Point p) {
+    a - a;
+    a - 1;
+    a - b;
+    // CHECK: :[[@LINE-1]]:7: error: operator '-' cannot be applied to 'box<int32_t>' and 'box<int64_t>': no 'operator-' is declared for them
+    // CHECK: :16:30: note: this template is not a candidate: template parameter 'T' of 'operator-' would be 'int32_t' for an earlier argument and 'int64_t' for this one
+    // CHECK: :17:30: note: this template is not a candidate: template parameter 'T' of 'operator-' would be 'int32_t' for an earlier argument and 'box<int64_t>' for this one
+    // What depends on the types is checked for the function that is made.
+    a == a;
+    // CHECK: :15:31: error: 'operator==' must return 'bool'
+    // CHECK: :[[@LINE-2]]:7: note: in the instantiation of 'operator==<int32_t>' requested here
+    a++;
+    // CHECK: :18:30: error: the postfix form of 'operator++' is marked by a parameter of type 'int32_t', not 'int64_t'
+    p + p;
+    // CHECK: :[[@LINE-1]]:7: error: operator '+' cannot be applied to 'Point' and 'Point': no 'operator+' is declared for them
+}

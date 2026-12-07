@@ -1,0 +1,16 @@
+// Operator functions that are templates (spec §5.6): written with the
+// class template they are for, found through the operands like any
+// other operator function, and chosen among like any other overloads.
+
+// RUN: %kernc %S/Inputs/operator-templates --no-cache -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %S/Inputs/operator-templates --no-cache -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// The sum of two pair2<Point> is the function geom wrote, not the
+// template of ds: "r.a.x" is 1, not 6.
+// CHECK: 4 6 1 1 0 1 1
+
+// One made from a template has its template arguments in its symbol: a
+// function written out with the same parameters is another function.
+// RUN: %kernc %S/Inputs/operator-templates --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define void @_KN4geom_opl.rkN2ds_5pair2IN4geom_5PointE.rkN2ds_5pair2IN4geom_5PointE(
+// IR-DAG: define linkonce_odr void @_KN2ds_oplIi32E.rkN2ds_5pair2Ii32E.rkN2ds_5pair2Ii32E(
+// IR-DAG: define linkonce_odr void @_KN2ds_oppIi32E.rN2ds_5pair2Ii32E.i32(

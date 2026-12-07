@@ -486,6 +486,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **非成员运算符函数按操作数找，不按表达式写在哪个模块找。** 候选是这些模块里导出的同名函数：每个操作数的类型里出现的类所在的模块。"出现"和 §8.3 是同一个定义：类型本身、指针指向的、模板实参里的，任意深度；由模板实例化出来的类算模板所在的模块。本模块自己的运算符不需要导出。使用的地方不需要 import 那个模块：能拿到这个类型的对象，就能用它的运算符，和成员函数一样。
 - **运算符函数只能写在它的某个参数的类型里出现的类所在的模块。** `geom` 可以写 `operator+(const Point&, const Point&)`、`operator*(int32_t, const Point&)`、`operator==(const core::box<Point>&, const core::box<Point>&)`；别的模块不能给 `geom::Point` 补一个 `operator+`。
 - 这两条合起来的结果：`a + b` 在整个程序里只有一个含义，写在别的模块的模板体里也一样。两个模块要各写一份 `operator+(A::X, B::Y)`，就得各自叫得出对方的类，也就是互相 import，而模块不允许循环依赖。
+- **运算符函数可以是模板**：`template<typename T> bool operator==(const vector<T>& a, const vector<T>& b)`。它和别的运算符函数一样按操作数找，和同名的函数、模板一起按 §8.6 的规则选（普通函数优先，然后是更特殊的模板）。位置规则对模板是按写法检查的：某个参数里要写出本模块的一个类或类模板。`template<typename T> T operator+(const T&, const T&)` 不行，它没有说明是给哪个模块的类用的，按操作数也找不到它。运算符的其他规则里依赖类型的那些（`operator==` 返回 `bool`、后缀形式的标记参数是 `int32_t`）在实例化时检查。
 - 代价：不能给别人的类型补运算符。第三方的类没有 `operator==`，就只能写一个具名函数。
 - C++ 对应：C++ 靠 ADL 到实参类型的命名空间里找，同时也看表达式所在的作用域，所以谁都可以给别人的类型加运算符，但加在自己命名空间里的那个在别处的模板里找不到；两个翻译单元各加一份不同的是 ODR 违规。Rust 的孤儿规则和这里是同一个思路。
 - 没有类对象参与的运算不受影响：非成员运算符函数至少要有一个类类型的参数。
@@ -675,7 +676,6 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 - 值参数的类型不能是前面的类型参数（`template<typename T, T v>`），也不能是 `enum class`（还没有枚举）。
 - §8.3 的全特化已经有了。
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。
-- 运算符函数不能是模板（类模板的成员运算符可以）。
 - 类模板实参推导（CTAD）：`Box b{1};` 不行，要写 `Box<int32_t> b{1};`。
 - 依赖名字的 `typename`/`template` 消歧义符：还没有成员类型（`T::value_type`），用不上。
 - 有些报错消息里实例化出来的类只写了模板名（`'Box' has no member`）。成员函数体出错时，"in the instantiation of" 指向的是类第一次实例化的位置，不是调用这个成员函数的位置。
@@ -967,7 +967,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 
 根模块以外的模块，在 `_K` 后面加上模块名：`N`、各段的"长度 + 名字"、`_`。模块 `geom.math` 里的 `int32_t square(int32_t)` 是 `_KN4geom4math_6square.i32`。参数类型里的类名也带模块，`geom::Point` 写成 `N4geom_5Point`，因为两个模块可以各有一个同名的类，函数可以在它们之间重载（`test/modules/overload.kn`）。LLVM IR 里的结构体类型名是 `%geom.Point`。
 
-模板的实例化在名字后面加 `I`、各个实参的类型代码、`E`：`Box<int32_t>::get() const` 是 `_K3BoxIi32E3getK`，`pass<int64_t>(int64_t)` 是 `_K4passIi64E.i64`，`ds` 模块的 `twice<int32_t>(const int32_t&)` 是 `_KN2ds_5twiceIi32E.rki32`。模块名是模板所在的模块，不是实例化它的模块，这样几个模块里的同一个实例化才是同一个符号。它们的链接方式是 `linkonce_odr`。结构体类型名是 `%"Box<int32_t>"`。
+模板的实例化在名字后面加 `I`、各个实参的类型代码、`E`：`Box<int32_t>::get() const` 是 `_K3BoxIi32E3getK`，`pass<int64_t>(int64_t)` 是 `_K4passIi64E.i64`，`ds` 模块的 `twice<int32_t>(const int32_t&)` 是 `_KN2ds_5twiceIi32E.rki32`。模块名是模板所在的模块，不是实例化它的模块，这样几个模块里的同一个实例化才是同一个符号。它们的链接方式是 `linkonce_odr`。结构体类型名是 `%"Box<int32_t>"`。 由模板实例化出来的运算符函数同样带实参：`ds` 的 `operator+<int32_t>` 是 `_KN2ds_oplIi32E...`，和参数相同的普通运算符函数不是同一个符号。
 
 编译器生成的拷贝、移动、赋值没有符号：它们在使用处展开成逐成员的操作。
 
@@ -987,7 +987,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4c（已完成） | `if constexpr`、`static_assert`、`sizeof`/`alignof`、§8.4 的三个 trait、整数的常量求值（§10） | `vector<T>` 对可平凡拷贝的 `T` 用 `memcpy` 扩容：`test/codegen/run-relocate.kn` |
 | M4d（已完成） | §8.1 的非类型模板参数：值实参、推导、实例化深度上限 | 固定容量的 `Ring<T, N>`：`test/codegen/run-template-values.kn` |
 | M4e（已完成） | §8.3：类模板的全特化、只声明不定义的主模板 | 每个类型在自己的模块里特化 `hash`：`test/modules/specialize.kn` |
-| M4f（已完成） | 函数模板的重载（§8.6）、`operator()`、非成员运算符按操作数查找（§5.6） | `test/codegen/run-template-overloads.kn`；`hash<Point>` 用 `h(p)` 调用：`test/modules/specialize.kn`；`test/modules/operators.kn` |
+| M4f（已完成） | 函数模板的重载（§8.6）、`operator()`、非成员运算符按操作数查找、运算符函数模板（§5.6） | `test/codegen/run-template-overloads.kn`；`hash<Point>` 用 `h(p)` 调用：`test/modules/specialize.kn`；`test/modules/operators.kn`、`test/modules/operator-templates.kn` |
 | M4 剩下的 | §8.1 的 concepts、别名模板；§7.3；非导出函数改内部链接 | 待定 |
 | M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
