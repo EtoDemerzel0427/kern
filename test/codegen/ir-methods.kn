@@ -36,15 +36,15 @@ int64_t temp(int32_t small) { return widen(small); }
 // CHECK: %y = getelementptr inbounds nuw %Vec, ptr %this, i32 0, i32 1
 // CHECK-NEXT: load i32, ptr %y
 
-// The declaration in the class and the definition outside it are one symbol.
-// CHECK-LABEL: define void @_K3Vec4setY.i32(ptr nonnull %this, i32 %v)
-
 // The hidden result pointer comes before 'this'.
 // CHECK-LABEL: define void @_K3Vec5movedK.i32(ptr noalias sret(%Vec) %result, ptr nonnull %this, i32 %d)
 
 // Returning T& returns the object's address.
 // CHECK-LABEL: define ptr @_K3Vec4yref(ptr nonnull %this)
 // CHECK: ret ptr %y
+
+// The declaration in the class and the definition outside it are one symbol.
+// CHECK-LABEL: define void @_K3Vec4setY.i32(ptr nonnull %this, i32 %v)
 
 // A reference parameter is the address of the argument and has no stack
 // slot: reading or writing it goes straight through the pointer.

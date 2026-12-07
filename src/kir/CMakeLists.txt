@@ -1,0 +1,4 @@
+add_library(kernKIR
+  KIR.cpp)
+target_link_libraries(kernKIR PUBLIC kernAST)
+kern_link_llvm(kernKIR support)

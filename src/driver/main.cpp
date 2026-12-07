@@ -19,7 +19,9 @@
 #include "basic/Diagnostic.h"
 #include "Compilation.h"
 #include "codegen/CodeGen.h"
+#include "kir/KIR.h"
 #include "lex/Lexer.h"
+#include "lower/Lower.h"
 #include "parse/Parser.h"
 #include "sema/Sema.h"
 #include "llvm/Config/llvm-config.h"
@@ -54,6 +56,10 @@ llvm::cl::opt<bool> DumpAST("dump-ast",
 llvm::cl::opt<bool> DumpTypedAST(
     "dump-typed-ast",
     llvm::cl::desc("Print the syntax tree after semantic analysis and stop"));
+
+llvm::cl::opt<bool> DumpKIR(
+    "dump-kir",
+    llvm::cl::desc("Print Kern's intermediate representation and stop"));
 
 llvm::cl::opt<bool> EmitLLVM("emit-llvm",
                             llvm::cl::desc("Print LLVM IR and stop"));
@@ -166,7 +172,7 @@ int main(int argc, char **argv) {
   // Object files are kept between builds when the result is a linked
   // program. Every other mode needs the syntax tree of every module.
   // --cache-dir asks for the cache even after --no-cache.
-  bool Stops = DumpAST || DumpTypedAST || EmitLLVM || CompileOnly;
+  bool Stops = DumpAST || DumpTypedAST || DumpKIR || EmitLLVM || CompileOnly;
   if (!Stops && (!NoCache || !CacheDir.empty()))
     Program.enableCache(CacheDir, "O" + std::to_string(OptLevel),
                         getCompilerID(argv[0]));
@@ -197,7 +203,7 @@ int main(int argc, char **argv) {
     return fail("-c writes one object file, but this program has " +
                 llvm::Twine(Units.size()) + " modules");
   // An up-to-date root module had its main when it was compiled.
-  if (!EmitLLVM && !CompileOnly && !Units.back().UpToDate &&
+  if (!EmitLLVM && !CompileOnly && !DumpKIR && !Units.back().UpToDate &&
       !Root->Functions.count("main"))
     return fail("no 'main' function; use -c to compile without linking");
 
@@ -231,9 +237,19 @@ int main(int argc, char **argv) {
     if (Verbose)
       llvm::errs() << "kernc: compiling   " << Name << "\n";
 
+    // The checked tree becomes KIR, which spells out everything the
+    // language does implicitly; the back end translates that.
+    kern::kir::Module KIR = kern::lowerModule(*Mod, Ctx);
+    if (DumpKIR) {
+      if (Units.size() > 1)
+        llvm::outs() << "; module " << Name << "\n";
+      KIR.print(llvm::outs());
+      continue;
+    }
+
     llvm::LLVMContext LLVMCtx;
     std::unique_ptr<llvm::Module> M = kern::generateIR(
-        *Mod, LLVMCtx, Mod->isRoot() ? std::string(InputFile) : Mod->getName(),
+        KIR, LLVMCtx, Mod->isRoot() ? std::string(InputFile) : Mod->getName(),
         *TM);
     kern::optimizeModule(*M, *TM, OptLevel);
 
@@ -290,7 +306,7 @@ int main(int argc, char **argv) {
     }
     Objects.push_back(std::string(Object));
   }
-  if (EmitLLVM || CompileOnly)
+  if (EmitLLVM || CompileOnly || DumpKIR)
     return 0;
 
   int Result = linkExecutable(

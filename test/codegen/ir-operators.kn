@@ -101,17 +101,19 @@ Pair copyPair(const Pair& p) { return Pair{p}; }
 // Pair's assignment operators exist only as this expansion: there is no
 // function for them.
 // CHECK-LABEL: define void @_K10memberwise.r4Pair.rk4Pair(
-// CHECK: call ptr @_K3ResoaS.rk3Res(ptr nonnull %0, ptr %1)
-// CHECK: %5 = load i32, ptr %4
-// CHECK-NEXT: store i32 %5, ptr %3
-// CHECK: call ptr @_K3ResoaS.rk3Res(ptr nonnull %6, ptr %7)
+// CHECK: [[TO:%.*]] = getelementptr inbounds nuw %Pair, ptr %a, i32 0, i32 0
+// CHECK-NEXT: [[FROM:%.*]] = getelementptr inbounds nuw %Pair, ptr %b, i32 0, i32 0
+// CHECK-NEXT: call ptr @_K3ResoaS.rk3Res(ptr nonnull [[TO]], ptr [[FROM]])
+// CHECK: [[N:%.*]] = load i32, ptr %{{.*}}
+// CHECK-NEXT: store i32 [[N]], ptr %{{.*}}
+// CHECK: call ptr @_K3ResoaS.rk3Res(ptr nonnull %{{.*}}, ptr %{{.*}})
 // CHECK-NEXT: ret void
 // CHECK-LABEL: define void @_K14memberwiseMove.r4Pair.r4Pair(
-// CHECK: call ptr @_K3ResoaS.x3Res(ptr nonnull %0, ptr %1)
-// CHECK: call ptr @_K3ResoaS.x3Res(ptr nonnull %6, ptr %7)
+// CHECK: call ptr @_K3ResoaS.x3Res(ptr nonnull %{{.*}}, ptr %{{.*}})
+// CHECK: call ptr @_K3ResoaS.x3Res(ptr nonnull %{{.*}}, ptr %{{.*}})
 
 // "Pair{p}" copies p member by member with Res's copy constructor.
 // CHECK-LABEL: define void @_K8copyPair.rk4Pair(
-// CHECK: call void @_K3ResC.rk3Res(ptr nonnull %0, ptr %1)
-// CHECK: call void @_K3ResC.rk3Res(ptr nonnull %5, ptr %6)
+// CHECK: call void @_K3ResC.rk3Res(ptr nonnull %{{.*}}, ptr %{{.*}})
+// CHECK: call void @_K3ResC.rk3Res(ptr nonnull %{{.*}}, ptr %{{.*}})
 // CHECK-NOT: 4Pair{{.*}}aS

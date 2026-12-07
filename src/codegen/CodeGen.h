@@ -1,7 +1,6 @@
 #ifndef KERN_CODEGEN_CODEGEN_H
 #define KERN_CODEGEN_CODEGEN_H
 
-#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include <memory>
 #include <string>
@@ -14,23 +13,20 @@ class TargetMachine;
 
 namespace kern {
 
-class FunctionDecl;
-class ModuleDecl;
+namespace kir {
+struct Module;
+}
 
-/// Translates a fully checked module into LLVM IR: one Kern module becomes
-/// one LLVM module, and later one object file.
+/// Translates the KIR of a module into LLVM IR: one Kern module becomes one
+/// LLVM module, and later one object file.
 ///
-/// The tree must have passed semantic analysis without errors. Code
-/// generation does not diagnose anything: every question about the language
-/// (which conversion applies, which function a name refers to) is already
-/// answered in the tree.
-///
-/// Besides the functions of the module, the result has the functions made
-/// from templates that the module uses (spec §8.1). Semantic analysis has
-/// checked their bodies; one that it missed is a bug in the compiler and
-/// stops it.
+/// Nothing about the language is decided here. KIR says what the program
+/// does; this file says how the target does it: which LLVM type holds a
+/// bool in memory, how a division that must stop the program on a zero
+/// divisor is built from one that is undefined for it, which attributes a
+/// call needs.
 std::unique_ptr<llvm::Module>
-generateIR(const ModuleDecl &Mod, llvm::LLVMContext &Context,
+generateIR(const kir::Module &Mod, llvm::LLVMContext &Context,
            llvm::StringRef ModuleName, const llvm::TargetMachine &TM);
 
 //===--- Backend.cpp: everything after the IR exists ------------------------===//

@@ -1,0 +1,140 @@
+#include "ast/Mangle.h"
+
+#include "ast/Decl.h"
+#include "ast/Type.h"
+#include "llvm/ADT/StringSwitch.h"
+#include "llvm/ADT/Twine.h"
+#include "llvm/Support/Casting.h"
+#include <cassert>
+
+using namespace kern;
+using llvm::cast;
+
+namespace {
+
+/// Appends a module's part of a symbol name, N <part>* _ : net.http is
+/// N3net4http_. The root module has none.
+void mangleModule(const ModuleDecl *Mod, std::string &Out) {
+  if (!Mod || Mod->isRoot())
+    return;
+  Out += 'N';
+  for (llvm::StringRef Rest = Mod->getNamespace(); !Rest.empty();) {
+    auto [Part, Tail] = Rest.split("::");
+    Out += (llvm::Twine(Part.size()) + Part).str();
+    Rest = Tail;
+  }
+  Out += '_';
+}
+
+void mangleType(QualType T, std::string &Out);
+
+/// Appends the name of a class or function, <length><identifier>. An
+/// instantiation of a template has its arguments behind it, between I and
+/// E: vector<int32_t> is 6vectorIi32E.
+void mangleName(const Decl *D, std::string &Out) {
+  Out += (llvm::Twine(D->getName().size()) + D->getName()).str();
+  if (!D->getTemplate())
+    return;
+  Out += 'I';
+  for (QualType Arg : D->getTemplateArgs())
+    mangleType(Arg, Out);
+  Out += 'E';
+}
+
+/// Appends the encoding of a parameter type to a symbol name.
+void mangleType(QualType T, std::string &Out) {
+  if (T.isConst())
+    Out += 'k';
+  if (T->isReference()) {
+    Out += T->isRValueReference() ? 'x' : 'r';
+    mangleType(T->getReferent(), Out);
+  } else if (T->isPointer()) {
+    Out += 'p';
+    mangleType(T->getPointee(), Out);
+  } else if (T->isRecord()) {
+    // Two modules may each have a class of this name, and a function can
+    // be overloaded on them, so the module is part of the encoding.
+    mangleModule(T->getRecordDecl()->getModule(), Out);
+    mangleName(T->getRecordDecl(), Out);
+  } else {
+    static const char *const Codes[] = {
+        "v",   "b",   "c",   "i8",  "i16", "i32", "i64", "u8", "u16",
+        "u32", "u64", "uz",  "iz",  "f32", "f64", "a",   "n"};
+    Out += Codes[static_cast<unsigned>(
+        cast<BuiltinType>(T.getType())->getBuiltinKind())];
+  }
+}
+
+/// The name the linker sees. extern "C" functions and main keep their name.
+/// Everything else is mangled, for two reasons: a Kern function called
+/// "abs" or "exit" must not collide with the C library, and overloaded
+/// functions need different symbols.
+///
+///   _K <module>? <class>? <name> <param>*
+///   <module> is N <length><part>... _ and is left out for the root module
+///   <name> is <length><identifier>, C, D, or o<code> for an operator
+///
+///   class   length + name                      3Vec
+///   name    length + name, or C for a constructor, D for the destructor,
+///           plus K for a const member function  3dot  C  D  3getK
+///   param   '.' + type                          .i32  .rk3Vec  .pkc
+///   type    k = const, r = T&, x = T&&, p = pointer, then a built-in code
+///           or <module>? length + class name
+///
+/// So "int32_t Vec::dot(const Vec&) const" is _K3Vec3dotK.rk3Vec. The
+/// declaration in a class and a definition outside it have the same
+/// parent, name and parameters, and therefore the same symbol.
+/// An operator's spelling cannot appear in a symbol, so each operator has
+/// a two-letter code, the one the Itanium C++ ABI uses, after an 'o'. A
+/// plain name starts with its length, so the two cannot be confused.
+std::string mangleOperator(llvm::StringRef Spelling) {
+  const char *Code = llvm::StringSwitch<const char *>(Spelling)
+                         .Case("+", "pl").Case("-", "mi").Case("*", "ml")
+                         .Case("/", "dv").Case("%", "rm").Case("&", "an")
+                         .Case("|", "or").Case("^", "eo").Case("<<", "ls")
+                         .Case(">>", "rs").Case("==", "eq").Case("=", "aS")
+                         .Case("+=", "pL").Case("-=", "mI").Case("*=", "mL")
+                         .Case("/=", "dV").Case("%=", "rM").Case("&=", "aN")
+                         .Case("|=", "oR").Case("^=", "eO").Case("<<=", "lS")
+                         .Case(">>=", "rS").Case("!", "nt").Case("~", "co")
+                         .Case("[]", "ix").Case("++", "pp").Case("--", "mm")
+                         .Default(nullptr);
+  assert(Code && "the parser accepted an operator without a code");
+  return std::string("o") + Code;
+}
+
+} // namespace
+
+/// The name of a class's LLVM struct type: "Point", or "geom.Point" for a
+/// class of module geom.
+std::string kern::getStructName(const RecordDecl *R) {
+  std::string Name = R->getQualifiedName();
+  // "geom::Point" reads as "geom.Point" in LLVM IR, which needs no quotes.
+  for (size_t At; (At = Name.find("::")) != std::string::npos;)
+    Name.replace(At, 2, ".");
+  return Name;
+}
+
+std::string kern::getSymbolName(const FunctionDecl *F) {
+  if (F->isExternC() || F->isMain())
+    return F->getName().str();
+  std::string Name = "_K";
+  mangleModule(F->getOwningModule(), Name);
+  if (const RecordDecl *R = F->getParent())
+    mangleName(R, Name);
+  if (F->isConstructor())
+    Name += 'C';
+  else if (F->isDestructor())
+    Name += 'D';
+  else if (F->isOperator())
+    Name += mangleOperator(F->getOperatorSpelling());
+  else
+    mangleName(F, Name);
+  if (F->isConst())
+    Name += 'K';
+  for (const ParamDecl *P : F->getParams()) {
+    Name += '.';
+    mangleType(P->getType().withoutConst(), Name);
+  }
+  return Name;
+}

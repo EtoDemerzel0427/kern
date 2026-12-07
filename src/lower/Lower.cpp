@@ -1,0 +1,1464 @@
+#include "lower/Lower.h"
+
+#include "ast/ASTContext.h"
+#include "ast/Decl.h"
+#include "ast/Expr.h"
+#include "ast/Stmt.h"
+#include "ast/Type.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/Twine.h"
+#include "llvm/Support/Casting.h"
+#include "llvm/Support/ErrorHandling.h"
+
+using namespace kern;
+using kir::Block;
+using kir::Op;
+using kir::Value;
+using llvm::cast;
+using llvm::dyn_cast;
+using llvm::isa;
+
+namespace {
+
+/// "a += b" computes "a + b".
+BinaryOp getUnderlyingOp(BinaryOp Op) {
+  switch (Op) {
+  case BinaryOp::MulAssign:
+    return BinaryOp::Mul;
+  case BinaryOp::DivAssign:
+    return BinaryOp::Div;
+  case BinaryOp::RemAssign:
+    return BinaryOp::Rem;
+  case BinaryOp::AddAssign:
+    return BinaryOp::Add;
+  case BinaryOp::SubAssign:
+    return BinaryOp::Sub;
+  case BinaryOp::ShlAssign:
+    return BinaryOp::Shl;
+  case BinaryOp::ShrAssign:
+    return BinaryOp::Shr;
+  case BinaryOp::AndAssign:
+    return BinaryOp::BitAnd;
+  case BinaryOp::XorAssign:
+    return BinaryOp::BitXor;
+  case BinaryOp::OrAssign:
+    return BinaryOp::BitOr;
+  default:
+    llvm_unreachable("not a compound assignment");
+  }
+}
+
+/// Whether F comes from a template, as an instantiated function or as a
+/// member of an instantiated class.
+bool isInstantiated(const FunctionDecl *F) {
+  return F->getTemplate() || (F->getParent() && F->getParent()->getTemplate());
+}
+
+class Lower {
+public:
+  Lower(ASTContext &Ctx, kir::Module &Out)
+      : Ctx(Ctx), Out(Out), Bool(Ctx.getBoolType()),
+        Int32(Ctx.getInt32Type()),
+        Int64(Ctx.getBuiltinType(BuiltinTypeKind::Int64)) {}
+
+  void run(const ModuleDecl &Mod);
+
+private:
+  //===--- Types ----------------------------------------------------------===//
+
+  /// Whether values of this type live in memory rather than being passed
+  /// around as values. Scalars are computed as values (emitRValue). Class
+  /// objects are instead built directly in the storage they are meant for
+  /// (emitAggregate), which is how clang does it too.
+  static bool isAggregate(QualType T) { return T->isRecord(); }
+
+  //===--- Functions and statements ---------------------------------------===//
+
+  void emitFunction(const FunctionDecl *F);
+  /// Emits S in a scope of its own: the variables it declares are
+  /// destroyed when it is left. A declaration is the exception; its
+  /// variable belongs to the scope around it.
+  void emitStmt(const Stmt *S);
+  void emitStmtImpl(const Stmt *S);
+  /// For the body of an if or a loop, which is a scope even when it is a
+  /// single declaration.
+  void emitScoped(const Stmt *S) {
+    size_t Mark = Cleanups.size();
+    emitStmt(S);
+    popCleanupsTo(Mark);
+  }
+  void emitLocalVar(const VarDecl *V);
+  /// The start of a constructor: gives every member its initial value, in
+  /// declaration order.
+  void emitMemberInits(const FunctionDecl *Ctor);
+
+  //===--- Destruction ----------------------------------------------------===//
+  //
+  // Kern has no exceptions, so an object can only die at points that are
+  // visible in the source: the end of its scope, a break, continue or
+  // return that leaves the scope, or the end of the full expression for a
+  // temporary. At each such point the destructor calls are simply emitted
+  // in line, newest object first.
+
+  /// An object that has to be destroyed later.
+  struct Cleanup {
+    Value Addr;
+    QualType Ty;
+    /// For a temporary created in code that may not run ("a ? T{} : b"):
+    /// the address of a bool that says at run time whether it was created.
+    /// No value otherwise.
+    Value Flag;
+  };
+  static bool needsDestruction(QualType T) {
+    return T->isRecord() && T->getRecordDecl()->needsDestruction();
+  }
+  /// Runs the destructor of the object at Addr, or, for a class without
+  /// one, the destructors of its members.
+  void emitDestroy(Value Addr, QualType T);
+  void emitCleanup(const Cleanup &C);
+  /// Destroys the variables of every scope being left, down to Depth
+  /// entries on the stack, without forgetting them: used by break,
+  /// continue and return, after which the scopes are still open in the
+  /// source.
+  void emitCleanupsTo(size_t Depth) {
+    for (size_t I = Cleanups.size(); I-- > Depth;)
+      emitCleanup(Cleanups[I]);
+  }
+  /// The normal end of a scope.
+  void popCleanupsTo(size_t Depth) {
+    emitCleanupsTo(Depth);
+    Cleanups.truncate(Depth);
+  }
+  /// Registers a temporary that was just created.
+  void pushTemporary(Value Addr, QualType T);
+  /// A full expression: a whole expression statement, initializer or
+  /// condition. Temporaries created while it is evaluated are destroyed
+  /// when it ends, as in C++.
+  struct FullExpr {
+    explicit FullExpr(Lower &L) : L(L), Mark(L.Temporaries.size()) {}
+    ~FullExpr() {
+      for (size_t I = L.Temporaries.size(); I-- > Mark;)
+        L.emitCleanup(L.Temporaries[I]);
+      L.Temporaries.truncate(Mark);
+    }
+    Lower &L;
+    size_t Mark;
+  };
+  /// Evaluates a condition as a full expression.
+  Value emitCondition(const Expr *E) {
+    FullExpr Scope(*this);
+    return emitRValue(E);
+  }
+
+  /// Whether F returns its result through an address the caller passes.
+  static bool returnsIndirectly(const FunctionDecl *F) {
+    return isAggregate(F->getReturnType());
+  }
+  /// Jumps to Target unless the current block already ended in a return,
+  /// break or continue.
+  void branchTo(Block Target) {
+    if (!B.hasTerminator())
+      B.jump(Target);
+  }
+  /// Code after a return, break or continue can never run but still has to
+  /// go somewhere. It goes into a block nothing jumps to, which no reader
+  /// of the function ever gets to.
+  void startDeadBlock() { B.setInsertPoint(B.createBlock("dead")); }
+
+  //===--- Expressions ----------------------------------------------------===//
+
+  /// Evaluates E and returns its value. If E names an object, this reads it.
+  Value emitRValue(const Expr *E);
+  /// Evaluates E, which must name an object, and returns the object's
+  /// address.
+  Value emitLValue(const Expr *E);
+  /// Evaluates E, of class type, and leaves the result in the storage at
+  /// Dest.
+  void emitAggregate(const Expr *E, Value Dest);
+  /// The address of the object E denotes. If E is a temporary of class
+  /// type, it is first evaluated into a fresh stack slot.
+  Value emitObjectAddress(const Expr *E);
+  /// Initializes the storage at Dest from E, whatever kind of type T is.
+  void emitInit(const Expr *E, Value Dest, QualType T);
+  /// Gives the storage at Dest the value an object of type T has when no
+  /// initializer is written for it.
+  void emitDefaultInit(Value Dest, QualType T);
+  void emitInitList(const InitListExpr *E, Value Dest);
+  /// Initializes the raw storage at Dest as a copy of the object at Src,
+  /// or by moving from it: with the class's copy or move constructor if it
+  /// wrote one, member by member if the constructor is the compiler's, or
+  /// as plain bytes if nothing in the class needs more than that.
+  void emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMove);
+  Value emitMemberAddress(const MemberExpr *E);
+  /// The address a reference bound to E holds: the object E names, or a
+  /// temporary made to hold E's value.
+  Value emitReferenceBinding(const Expr *E);
+  /// The value an object of scalar type T has when it is zero.
+  Value emitZeroValue(QualType T);
+
+  Value emitUnary(const UnaryExpr *E);
+  Value emitIncDec(const UnaryExpr *E, bool WantAddress);
+  Value emitBinary(const BinaryExpr *E);
+  Value emitAssignment(const BinaryExpr *E, bool WantAddress);
+  Value emitLogical(const BinaryExpr *E);
+  Value emitConditional(const ConditionalExpr *E);
+  /// Dest receives the result of a call that returns a class; it has no
+  /// value for every other call.
+  Value emitCall(const CallExpr *E, Value Dest = {});
+  Value emitBuiltinCall(const BuiltinCallExpr *E);
+  /// Evaluates the arguments of a call to F, left to right, and appends
+  /// them to Out.
+  void emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
+                    llvm::SmallVectorImpl<Value> &Out);
+  /// An operator applied to an object of class type: a call to the
+  /// operator function semantic analysis chose. Dest is as for emitCall.
+  Value emitOverloadedOperator(const Expr *E, Value Dest = {});
+  /// Assigns the object at Src to the one at Dest with the copy or move
+  /// assignment operator of their class.
+  void emitAssign(Value Dest, Value Src, QualType T, bool IsMove);
+  /// Runs a constructor on the raw storage at Dest.
+  void emitConstructorCall(const FunctionDecl *Ctor, Value Dest,
+                           llvm::ArrayRef<Expr *> Args);
+  /// The call instruction itself. This is the one place a function is
+  /// referred to, so it is also where a function made from a template is
+  /// found to be needed.
+  Value emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args);
+
+  /// The operation itself, once both operands are values.
+  Value emitBinaryOp(BinaryOp Op, Value L, Value R, QualType LT, QualType RT);
+  /// Pointer plus or minus a number of elements.
+  Value emitPointerOffset(Value Ptr, QualType PtrTy, Value Index,
+                          QualType IndexTy, bool Negate);
+  Value emitConversion(Value V, QualType From, QualType To);
+
+  ASTContext &Ctx;
+  kir::Module &Out;
+  kir::Builder B;
+  QualType Bool, Int32, Int64;
+
+  /// Functions made from templates that the module refers to: those still
+  /// to be lowered, and all that were ever asked for.
+  llvm::SmallVector<const FunctionDecl *, 16> Pending;
+  llvm::DenseSet<const FunctionDecl *> Requested;
+
+  /// The address of every local variable and parameter of the current
+  /// function.
+  llvm::DenseMap<const Decl *, Value> Locals;
+  const FunctionDecl *CurDecl = nullptr;
+  /// The address the result of the current function is built at, if it
+  /// returns a class.
+  Value ResultAddr;
+  /// The 'this' pointer of the member function being emitted.
+  Value ThisValue;
+
+  /// Local variables that need destruction, oldest first.
+  llvm::SmallVector<Cleanup, 16> Cleanups;
+  /// Temporaries of the full expression being evaluated.
+  llvm::SmallVector<Cleanup, 8> Temporaries;
+  /// Non-zero while emitting code that runs only on some paths through
+  /// the current full expression: a branch of ?:, the right side of && or ||.
+  unsigned ConditionalDepth = 0;
+
+  struct LoopTargets {
+    Block Break;
+    Block Continue;
+    /// How many cleanups were live when the loop body was entered; break
+    /// and continue destroy everything above that.
+    size_t CleanupDepth;
+  };
+  llvm::SmallVector<LoopTargets, 4> Loops;
+};
+
+//===----------------------------------------------------------------------===//
+// Functions
+//===----------------------------------------------------------------------===//
+
+void Lower::run(const ModuleDecl &Mod) {
+  // A member function is either defined inside its class or by a separate
+  // top-level "T C::f() {...}"; both kinds are collected here.
+  // Only what this module defines is lowered. A function of another module
+  // is merely referred to by the calls to it.
+  for (const TranslationUnit *TU : Mod.getFiles())
+    for (const Decl *D : TU->getDecls()) {
+      if (const auto *F = dyn_cast<FunctionDecl>(D)) {
+        emitFunction(F);
+      } else if (const auto *R = dyn_cast<RecordDecl>(D)) {
+        for (const FunctionDecl *C : R->getConstructors())
+          emitFunction(C);
+        if (R->getDestructor())
+          emitFunction(R->getDestructor());
+        for (const FunctionDecl *M : R->getMethods())
+          emitFunction(M);
+      }
+    }
+  // An instantiation belongs to no module in particular: every module that
+  // uses one has it (spec §8.1). Lowering one can call for more, so the
+  // list grows while it is walked.
+  for (size_t I = 0; I != Pending.size(); ++I) {
+    const FunctionDecl *F = Pending[I];
+    // Semantic analysis checks the body of every instantiation the
+    // program uses. Lowering a tree that was never checked would go wrong
+    // in ways that are hard to trace back to here.
+    if (!F->isLateChecked())
+      llvm::report_fatal_error(
+          llvm::Twine("kernc: internal error: an instantiation of '") +
+          F->getName() +
+          "' is used but semantic analysis did not mark it as used");
+    emitFunction(F);
+  }
+}
+
+void Lower::emitFunction(const FunctionDecl *F) {
+  if (!F->getBody())
+    return;
+  Out.Functions.push_back(std::make_unique<kir::Function>(F));
+  B = kir::Builder(*Out.Functions.back());
+  CurDecl = F;
+  Locals.clear();
+  Cleanups.clear();
+  Temporaries.clear();
+  ConditionalDepth = 0;
+
+  B.setInsertPoint(B.createBlock("entry"));
+
+  // What a function is called with (see kir::Op::Param).
+  //
+  // Kern's own convention for class types, used between Kern functions:
+  //  - a class argument is passed as the address of a copy the caller made;
+  //  - a class result is written through an address the caller passes
+  //    first, which points at storage the caller provides.
+  // extern "C" functions cannot take classes by value yet, so the C
+  // convention never comes into it.
+  //
+  // A member function is an ordinary function with one more parameter in
+  // front: 'this', the address of the object it was called on.
+  unsigned Index = 0;
+  ResultAddr = returnsIndirectly(F) ? B.param(Index++, {}) : Value();
+  ThisValue = F->isMethod() ? B.param(Index++, {}) : Value();
+  for (const ParamDecl *P : F->getParams()) {
+    QualType T = P->getType();
+    if (isAggregate(T) || T->isReference()) {
+      // A class: the caller already made a copy just for this call and
+      // passed its address, so that copy is the parameter.
+      // A reference: the argument is the address of the object referred
+      // to, and a reference can never be made to refer to something else,
+      // so no slot is needed.
+      Locals[P] = B.param(Index++, {});
+      continue;
+    }
+    // Any other parameter arrives as a value. Copying it into a stack slot
+    // makes it an ordinary variable that can be assigned to and have its
+    // address taken.
+    Value Arg = B.param(Index++, T);
+    Value Slot = B.slot(T, P->getName());
+    B.store(Arg, Slot, T);
+    Locals[P] = Slot;
+  }
+
+  if (F->isConstructor())
+    emitMemberInits(F);
+  if (F->isDestructor()) {
+    // After the body, the members are destroyed in reverse order. They
+    // are registered like local variables declared before the body, so
+    // every way out of the destructor destroys them.
+    const RecordDecl *R = F->getParent();
+    for (const FieldDecl *Field : R->getFields())
+      if (needsDestruction(Field->getType()))
+        Cleanups.push_back(
+            {B.field(ThisValue, R->getType(), Field->getIndex()),
+             Field->getType(), {}});
+  }
+
+  emitStmt(F->getBody());
+
+  // Falling off the end. Sema proved this cannot happen in a function that
+  // returns a value, except for main, where it means "return 0".
+  if (!B.hasTerminator()) {
+    emitCleanupsTo(0);
+    if (F->getReturnType()->isVoid())
+      B.ret();
+    else if (F->isMain())
+      B.ret(B.constInt(Int32, 0));
+    else
+      B.unreachable();
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Copying and assigning objects
+//===----------------------------------------------------------------------===//
+
+void Lower::emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMove) {
+  const RecordDecl *R = T->getRecordDecl();
+  if (R->hasTrivialCopy()) {
+    B.copy(Dest, Src, T);
+    return;
+  }
+  // A class without a move constructor is copied instead, as in C++.
+  const FunctionDecl *Ctor = IsMove ? R->getMoveConstructor() : nullptr;
+  if (!Ctor) {
+    Ctor = R->getCopyConstructor();
+    IsMove = false;
+  }
+  if (!Ctor->isDefaulted()) {
+    emitCallTo(Ctor, {Dest, Src});
+    return;
+  }
+  // The compiler's version: each member is copied or moved in turn.
+  for (const FieldDecl *F : R->getFields()) {
+    Value To = B.field(Dest, T, F->getIndex());
+    Value From = B.field(Src, T, F->getIndex());
+    if (isAggregate(F->getType()))
+      emitCopyOrMove(To, From, F->getType(), IsMove);
+    else
+      B.store(B.load(From, F->getType()), To, F->getType());
+  }
+}
+
+void Lower::emitAssign(Value Dest, Value Src, QualType T, bool IsMove) {
+  const RecordDecl *R = T->getRecordDecl();
+  if (R->hasTrivialCopy()) {
+    B.copy(Dest, Src, T);
+    return;
+  }
+  // A class without a move assignment operator is copied instead.
+  const FunctionDecl *Op = IsMove ? R->getMoveAssignment() : nullptr;
+  if (!Op) {
+    Op = R->getCopyAssignment();
+    IsMove = false;
+  }
+  if (!Op->isDefaulted()) {
+    llvm::SmallVector<Value, 3> Args;
+    if (returnsIndirectly(Op)) {
+      // An operator= that returns an object: nobody looks at it here.
+      Value Result = B.slot(Op->getReturnType(), "tmp");
+      pushTemporary(Result, Op->getReturnType());
+      Args.push_back(Result);
+    }
+    Args.push_back(Dest);
+    Args.push_back(Src);
+    emitCallTo(Op, Args);
+    return;
+  }
+  // The compiler's version: each member is assigned in turn.
+  for (const FieldDecl *F : R->getFields()) {
+    Value To = B.field(Dest, T, F->getIndex());
+    Value From = B.field(Src, T, F->getIndex());
+    if (isAggregate(F->getType()))
+      emitAssign(To, From, F->getType(), IsMove);
+    else
+      B.store(B.load(From, F->getType()), To, F->getType());
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Statements
+//===----------------------------------------------------------------------===//
+
+void Lower::emitLocalVar(const VarDecl *V) {
+  QualType T = V->getType();
+  if (T->isReference()) {
+    // A reference is bound once and never changes, so it needs no storage
+    // of its own: the name simply stands for the address it was bound to.
+    const Expr *Init = V->getInitArgs()[0];
+    QualType InitTy = Init->getType();
+    // A member of a temporary: "const T& r = f().m;". The temporary dies
+    // at the end of this declaration, so the reference keeps its own copy
+    // of the member (moved out of the temporary).
+    bool IsTemporaryMember = Init->isXValue() && isa<MemberExpr>(Init);
+    if ((!Init->isGLValue() || IsTemporaryMember) && isAggregate(InitTy)) {
+      // "const T& r = T{...};" The temporary lives as long as the
+      // reference does (lifetime extension), so it is created and
+      // destroyed like a local variable.
+      Value Slot = B.slot(InitTy, V->getName());
+      {
+        FullExpr Scope(*this);
+        emitAggregate(Init, Slot);
+      }
+      Locals[V] = Slot;
+      if (needsDestruction(InitTy))
+        Cleanups.push_back({Slot, InitTy, {}});
+      return;
+    }
+    FullExpr Scope(*this);
+    Locals[V] = emitReferenceBinding(Init);
+    return;
+  }
+  Value Slot = B.slot(T, V->getName());
+  Locals[V] = Slot;
+
+  {
+    FullExpr Scope(*this);
+    if (!V->getInitArgs().empty())
+      emitInit(V->getInitArgs()[0], Slot, T);
+    else if (V->getInitStyle() == VarDecl::InitStyle::None)
+      emitDefaultInit(Slot, T); // "T x;", a class whose members have defaults
+    else
+      B.zero(Slot, T); // T x{};
+  }
+  // Registered only now: the variable exists once its initializer is done.
+  if (needsDestruction(T))
+    Cleanups.push_back({Slot, T, {}});
+}
+
+void Lower::emitMemberInits(const FunctionDecl *Ctor) {
+  const RecordDecl *R = Ctor->getParent();
+  for (const FieldDecl *F : R->getFields()) {
+    Value Addr = B.field(ThisValue, R->getType(), F->getIndex());
+    // The value comes from the member initializer list, else from the
+    // member's default, else from its type's default constructor.
+    const Expr *Init = F->getDefaultInit();
+    for (const MemberInit &MI : Ctor->getMemberInits())
+      if (MI.Field == F)
+        Init = MI.Init;
+    FullExpr Scope(*this);
+    if (Init)
+      emitInit(Init, Addr, F->getType());
+    else
+      emitDefaultInit(Addr, F->getType());
+  }
+}
+
+void Lower::emitStmt(const Stmt *S) {
+  if (isa<DeclStmt>(S)) {
+    emitStmtImpl(S);
+    return;
+  }
+  size_t Mark = Cleanups.size();
+  emitStmtImpl(S);
+  popCleanupsTo(Mark);
+}
+
+void Lower::emitStmtImpl(const Stmt *S) {
+  switch (S->getKind()) {
+  case Stmt::K_Compound:
+    for (const Stmt *Child : cast<CompoundStmt>(S)->getBody())
+      emitStmt(Child);
+    return;
+
+  case Stmt::K_Decl:
+    emitLocalVar(cast<DeclStmt>(S)->getVar());
+    return;
+
+  case Stmt::K_Expr: {
+    const Expr *E = cast<ExprStmt>(S)->getExpr();
+    FullExpr Scope(*this);
+    // The value is thrown away, but a class value still needs somewhere to
+    // be built.
+    if (isAggregate(E->getType()))
+      emitObjectAddress(E);
+    else
+      emitRValue(E);
+    return;
+  }
+
+  case Stmt::K_Null:
+    return;
+
+  case Stmt::K_If: {
+    //        cond ──true──> then ──┐
+    //          └───false──> else ──┴─> end
+    const auto *If = cast<IfStmt>(S);
+    if (If->getInit())
+      emitStmt(If->getInit());
+
+    Block Then = B.createBlock("if.then");
+    Block End = B.createBlock("if.end");
+    Block Else = If->getElse() ? B.createBlock("if.else") : End;
+    B.branch(emitCondition(If->getCond()), Then, Else);
+
+    B.setInsertPoint(Then);
+    emitScoped(If->getThen());
+    branchTo(End);
+
+    if (If->getElse()) {
+      B.setInsertPoint(Else);
+      emitScoped(If->getElse());
+      branchTo(End);
+    }
+    B.setInsertPoint(End);
+    return;
+  }
+
+  case Stmt::K_While: {
+    //   ┌─> cond ──true──> body ─┐
+    //   │     └──false──> end    │
+    //   └────────────────────────┘
+    const auto *W = cast<WhileStmt>(S);
+    Block Cond = B.createBlock("while.cond");
+    Block Body = B.createBlock("while.body");
+    Block End = B.createBlock("while.end");
+
+    B.jump(Cond);
+    B.setInsertPoint(Cond);
+    B.branch(emitCondition(W->getCond()), Body, End);
+
+    B.setInsertPoint(Body);
+    Loops.push_back({End, Cond, Cleanups.size()});
+    emitScoped(W->getBody());
+    Loops.pop_back();
+    branchTo(Cond);
+
+    B.setInsertPoint(End);
+    return;
+  }
+
+  case Stmt::K_Do: {
+    // The body runs before the first test; 'continue' jumps to the test.
+    const auto *D = cast<DoStmt>(S);
+    Block Body = B.createBlock("do.body");
+    Block Cond = B.createBlock("do.cond");
+    Block End = B.createBlock("do.end");
+
+    B.jump(Body);
+    B.setInsertPoint(Body);
+    Loops.push_back({End, Cond, Cleanups.size()});
+    emitScoped(D->getBody());
+    Loops.pop_back();
+    branchTo(Cond);
+
+    B.setInsertPoint(Cond);
+    B.branch(emitCondition(D->getCond()), Body, End);
+
+    B.setInsertPoint(End);
+    return;
+  }
+
+  case Stmt::K_For: {
+    //   init ─> cond ──true──> body ─> inc ─┐
+    //            ^ └──false──> end          │
+    //            └──────────────────────────┘
+    // 'continue' jumps to inc, not to cond.
+    const auto *F = cast<ForStmt>(S);
+    if (F->getInit())
+      emitStmt(F->getInit());
+
+    Block Cond = B.createBlock("for.cond");
+    Block Body = B.createBlock("for.body");
+    Block Inc = B.createBlock("for.inc");
+    Block End = B.createBlock("for.end");
+
+    B.jump(Cond);
+    B.setInsertPoint(Cond);
+    if (F->getCond())
+      B.branch(emitCondition(F->getCond()), Body, End);
+    else
+      B.jump(Body); // for (;;)
+
+    B.setInsertPoint(Body);
+    Loops.push_back({End, Inc, Cleanups.size()});
+    emitScoped(F->getBody());
+    Loops.pop_back();
+    branchTo(Inc);
+
+    B.setInsertPoint(Inc);
+    if (F->getInc()) {
+      FullExpr Scope(*this);
+      if (isAggregate(F->getInc()->getType()))
+        emitObjectAddress(F->getInc());
+      else
+        emitRValue(F->getInc());
+    }
+    B.jump(Cond);
+
+    B.setInsertPoint(End);
+    return;
+  }
+
+  case Stmt::K_Return: {
+    const auto *R = cast<ReturnStmt>(S);
+    // The value is computed first, then its temporaries die, then every
+    // local variable of the function, and only then does control leave.
+    Value Result;
+    if (R->getValue()) {
+      FullExpr Scope(*this);
+      if (returnsIndirectly(CurDecl)) // built in the caller's storage
+        emitAggregate(R->getValue(), ResultAddr);
+      else if (CurDecl->getReturnType()->isReference())
+        Result = emitReferenceBinding(R->getValue());
+      else
+        Result = emitRValue(R->getValue());
+    }
+    emitCleanupsTo(0);
+    B.ret(Result);
+    startDeadBlock();
+    return;
+  }
+
+  case Stmt::K_Break:
+    emitCleanupsTo(Loops.back().CleanupDepth);
+    B.jump(Loops.back().Break);
+    startDeadBlock();
+    return;
+
+  case Stmt::K_Continue:
+    emitCleanupsTo(Loops.back().CleanupDepth);
+    B.jump(Loops.back().Continue);
+    startDeadBlock();
+    return;
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Destruction
+//===----------------------------------------------------------------------===//
+
+void Lower::emitDestroy(Value Addr, QualType T) {
+  const RecordDecl *R = T->getRecordDecl();
+  if (const FunctionDecl *D = R->getDestructor()) {
+    // The destructor function destroys the members itself after its body.
+    emitCallTo(D, {Addr});
+    return;
+  }
+  // No destructor of its own: only the members have something to do.
+  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  for (size_t I = Fields.size(); I-- > 0;)
+    if (needsDestruction(Fields[I]->getType()))
+      emitDestroy(B.field(Addr, T, I), Fields[I]->getType());
+}
+
+void Lower::emitCleanup(const Cleanup &C) {
+  if (!C.Flag) {
+    emitDestroy(C.Addr, C.Ty);
+    return;
+  }
+  Block Destroy = B.createBlock("cleanup");
+  Block Done = B.createBlock("cleanup.done");
+  B.branch(B.load(C.Flag, Bool), Destroy, Done);
+  B.setInsertPoint(Destroy);
+  emitDestroy(C.Addr, C.Ty);
+  // Reset for the next time this expression runs, in a loop for example.
+  B.store(B.constInt(Bool, 0), C.Flag, Bool);
+  B.jump(Done);
+  B.setInsertPoint(Done);
+}
+
+void Lower::pushTemporary(Value Addr, QualType T) {
+  if (!needsDestruction(T))
+    return;
+  Value Flag;
+  if (ConditionalDepth != 0) {
+    // The flag is false when the function starts.
+    Flag = B.slot(Bool, "cleanup.active", /*ZeroOnEntry=*/true);
+    B.store(B.constInt(Bool, 1), Flag, Bool);
+  }
+  Temporaries.push_back({Addr, T, Flag});
+}
+
+//===----------------------------------------------------------------------===//
+// Initialization
+//===----------------------------------------------------------------------===//
+
+void Lower::emitInit(const Expr *E, Value Dest, QualType T) {
+  if (isAggregate(T))
+    emitAggregate(E, Dest); // built in place, no temporary and no copy
+  else
+    B.store(emitRValue(E), Dest, T);
+}
+
+void Lower::emitDefaultInit(Value Dest, QualType T) {
+  if (!isAggregate(T)) {
+    B.zero(Dest, T);
+    return;
+  }
+  const RecordDecl *R = T->getRecordDecl();
+  if (const FunctionDecl *Ctor = R->getDefaultConstructor()) {
+    emitConstructorCall(Ctor, Dest, {});
+    return;
+  }
+  for (const FieldDecl *F : R->getFields()) {
+    Value Addr = B.field(Dest, T, F->getIndex());
+    if (F->getDefaultInit())
+      emitInit(F->getDefaultInit(), Addr, F->getType());
+    else
+      emitDefaultInit(Addr, F->getType());
+  }
+}
+
+// T{a, b}: each value initializes the member in the same position; the
+// members after the last value get their default.
+void Lower::emitInitList(const InitListExpr *E, Value Dest) {
+  const RecordDecl *R = E->getType()->getRecordDecl();
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  if (E->isCopy()) { // "T{other}" for a class without constructors
+    emitAggregate(Args[0], Dest);
+    return;
+  }
+  // A class with constructors: the values are arguments to one of them.
+  if (const FunctionDecl *Ctor = E->getConstructor()) {
+    if (Ctor == R->getCopyConstructor() || Ctor == R->getMoveConstructor()) {
+      // "T{other}". If other is a temporary, the new object is built
+      // directly from it and no constructor runs (copy elision, as C++
+      // guarantees since C++17).
+      const Expr *Source = Args[0];
+      if (!Source->isGLValue()) {
+        emitAggregate(Source, Dest);
+        return;
+      }
+      if (Ctor->isDefaulted()) {
+        emitCopyOrMove(Dest, emitLValue(Source), E->getType(),
+                       Ctor == R->getMoveConstructor());
+        return;
+      }
+    }
+    emitConstructorCall(Ctor, Dest, Args);
+    return;
+  }
+  for (const FieldDecl *F : R->getFields()) {
+    Value Addr = B.field(Dest, E->getType(), F->getIndex());
+    if (F->getIndex() < Args.size())
+      emitInit(Args[F->getIndex()], Addr, F->getType());
+    else if (F->getDefaultInit())
+      emitInit(F->getDefaultInit(), Addr, F->getType());
+    else
+      emitDefaultInit(Addr, F->getType());
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Expressions
+//===----------------------------------------------------------------------===//
+
+Value Lower::emitLValue(const Expr *E) {
+  // An operator function returning "T&": "v[i]", "a = b", "++it".
+  if (getOperatorDecl(E))
+    return emitOverloadedOperator(E);
+
+  switch (E->getKind()) {
+  case Expr::K_DeclRef: {
+    const Decl *D = cast<DeclRefExpr>(E)->getDecl();
+    // A data member named inside a member function: this->m.
+    if (const auto *F = dyn_cast<FieldDecl>(D))
+      return B.field(ThisValue, CurDecl->getParent()->getType(),
+                     F->getIndex());
+    // For a reference this is the address of the object it is bound to.
+    return Locals.lookup(D);
+  }
+
+  case Expr::K_Call: // a call returning T& or T&& gives the object's address
+    return emitCall(cast<CallExpr>(E));
+
+  case Expr::K_Move: // the same object; only what may be done to it changed
+    return emitLValue(cast<MoveExpr>(E)->getOperand());
+
+  case Expr::K_Conditional: {
+    // Both branches are lvalues of one type: the address of the chosen one.
+    const auto *C = cast<ConditionalExpr>(E);
+    Block Then = B.createBlock("cond.then");
+    Block Else = B.createBlock("cond.else");
+    Block End = B.createBlock("cond.end");
+    B.branch(emitRValue(C->getCond()), Then, Else);
+    ++ConditionalDepth;
+    B.setInsertPoint(Then);
+    Value ThenAddr = emitLValue(C->getThen());
+    Block ThenEnd = B.getInsertBlock();
+    B.jump(End);
+    B.setInsertPoint(Else);
+    Value ElseAddr = emitLValue(C->getElse());
+    Block ElseEnd = B.getInsertBlock();
+    B.jump(End);
+    --ConditionalDepth;
+    B.setInsertPoint(End);
+    return B.phi({}, {{ThenAddr, ThenEnd}, {ElseAddr, ElseEnd}});
+  }
+
+  case Expr::K_Paren:
+    return emitLValue(cast<ParenExpr>(E)->getInner());
+
+  case Expr::K_Unary: {
+    const auto *U = cast<UnaryExpr>(E);
+    // The address of *p is the value of p.
+    if (U->getOp() == UnaryOp::Deref)
+      return emitRValue(U->getOperand());
+    return emitIncDec(U, /*WantAddress=*/true); // ++x and --x
+  }
+
+  case Expr::K_Subscript: {
+    // p[i] is *(p + i).
+    const auto *Sub = cast<SubscriptExpr>(E);
+    Value Base = emitRValue(Sub->getBase());
+    Value Index = emitRValue(Sub->getIndex());
+    return emitPointerOffset(Base, Sub->getBase()->getType(), Index,
+                             Sub->getIndex()->getType(), /*Negate=*/false);
+  }
+
+  case Expr::K_Binary:
+    return emitAssignment(cast<BinaryExpr>(E), /*WantAddress=*/true);
+
+  case Expr::K_Member:
+    return emitMemberAddress(cast<MemberExpr>(E));
+
+  default:
+    llvm_unreachable("not an lvalue expression");
+  }
+}
+
+Value Lower::emitObjectAddress(const Expr *E) {
+  if (E->isGLValue())
+    return emitLValue(E);
+  Value Temp = B.slot(E->getType(), "tmp");
+  emitAggregate(E, Temp);
+  pushTemporary(Temp, E->getType());
+  return Temp;
+}
+
+Value Lower::emitReferenceBinding(const Expr *E) {
+  if (E->isGLValue() || isAggregate(E->getType()))
+    return emitObjectAddress(E);
+  // "const int32_t& r = 5": the value needs an object to live in.
+  Value Temp = B.slot(E->getType(), "ref.tmp");
+  B.store(emitRValue(E), Temp, E->getType());
+  return Temp;
+}
+
+Value Lower::emitMemberAddress(const MemberExpr *E) {
+  // p->m starts from the pointer's value; o.m from o's address, which for a
+  // temporary such as f().m means giving the temporary a stack slot first.
+  const Expr *Base = E->getBase();
+  Value Object = E->isArrow() ? emitRValue(Base) : emitObjectAddress(Base);
+  QualType ObjectTy =
+      E->isArrow() ? Base->getType()->getPointee() : Base->getType();
+  return B.field(Object, ObjectTy,
+                 cast<FieldDecl>(E->getMember())->getIndex());
+}
+
+void Lower::emitAggregate(const Expr *E, Value Dest) {
+  // An expression that names an existing object: the new object is a
+  // copy of it, or, for std::move(x) and the like, takes over its value.
+  if (E->isGLValue()) {
+    bool IsMove = E->isXValue() && !E->getType().isConst();
+    emitCopyOrMove(Dest, emitLValue(E), E->getType(), IsMove);
+    return;
+  }
+  if (getOperatorDecl(E)) { // "a + b" builds its result straight in Dest
+    emitOverloadedOperator(E, Dest);
+    return;
+  }
+
+  switch (E->getKind()) {
+  case Expr::K_Paren:
+    emitAggregate(cast<ParenExpr>(E)->getInner(), Dest);
+    return;
+  case Expr::K_InitList:
+    emitInitList(cast<InitListExpr>(E), Dest);
+    return;
+  case Expr::K_Call:
+    emitCall(cast<CallExpr>(E), Dest);
+    return;
+  case Expr::K_Cast: // a cast to the operand's own type
+    emitAggregate(cast<CastExpr>(E)->getOperand(), Dest);
+    return;
+  case Expr::K_ImplicitCast: // a temporary bound to "const T&"
+    emitAggregate(cast<ImplicitCastExpr>(E)->getOperand(), Dest);
+    return;
+  case Expr::K_Move: // std::move of a temporary: nothing to move from
+    emitAggregate(cast<MoveExpr>(E)->getOperand(), Dest);
+    return;
+  case Expr::K_Member: // f().m, a member of a temporary
+    B.copy(Dest, emitMemberAddress(cast<MemberExpr>(E)), E->getType());
+    return;
+  case Expr::K_Conditional: {
+    // Only the chosen branch is evaluated, straight into Dest.
+    const auto *C = cast<ConditionalExpr>(E);
+    Block Then = B.createBlock("cond.then");
+    Block Else = B.createBlock("cond.else");
+    Block End = B.createBlock("cond.end");
+    B.branch(emitRValue(C->getCond()), Then, Else);
+    ++ConditionalDepth;
+    B.setInsertPoint(Then);
+    emitAggregate(C->getThen(), Dest);
+    B.jump(End);
+    B.setInsertPoint(Else);
+    emitAggregate(C->getElse(), Dest);
+    B.jump(End);
+    --ConditionalDepth;
+    B.setInsertPoint(End);
+    return;
+  }
+  default:
+    llvm_unreachable("not an expression of class type");
+  }
+}
+
+// The memory functions (spec §11).
+Value Lower::emitBuiltinCall(const BuiltinCallExpr *E) {
+  QualType T = E->getObjectType();
+
+  switch (E->getFn()) {
+  case BuiltinFn::Allocate:
+    return B.allocate(emitRValue(E->getArgs()[0]), T);
+  case BuiltinFn::Deallocate: {
+    Value Ptr = emitRValue(E->getArgs()[0]);
+    emitRValue(E->getArgs()[1]); // evaluated for its side effects only
+    B.deallocate(Ptr);
+    return {};
+  }
+  case BuiltinFn::ConstructAt: {
+    Value Ptr = emitRValue(E->getArgs()[0]);
+    emitInit(E->getInit(), Ptr, T);
+    return Ptr;
+  }
+  case BuiltinFn::DestroyAt: {
+    Value Ptr = emitRValue(E->getArgs()[0]);
+    if (needsDestruction(T))
+      emitDestroy(Ptr, T);
+    return {};
+  }
+  }
+  llvm_unreachable("unknown builtin");
+}
+
+Value Lower::emitZeroValue(QualType T) {
+  if (T->isPointer() || T->isNullPtr())
+    return B.constNull();
+  if (T->isFloating())
+    return B.constFloat(T, "0");
+  return B.constInt(T, 0);
+}
+
+Value Lower::emitRValue(const Expr *E) {
+  QualType T = E->getType();
+  assert(!isAggregate(T) && "class values are built with emitAggregate");
+
+  if (getOperatorDecl(E)) {
+    Value V = emitOverloadedOperator(E);
+    // An operator function returning T& yields an address.
+    return E->isGLValue() ? B.load(V, T) : V;
+  }
+
+  switch (E->getKind()) {
+  case Expr::K_IntegerLiteral:
+    return B.constInt(T, cast<IntegerLiteral>(E)->getValue());
+
+  case Expr::K_FloatLiteral: {
+    // The digits are kept as written, so that 0.1f is rounded once, to
+    // float, rather than through double.
+    llvm::SmallString<32> Digits;
+    for (char C : cast<FloatLiteral>(E)->getText())
+      if (C != '\'' && C != 'f' && C != 'F')
+        Digits.push_back(C);
+    return B.constFloat(T, Digits);
+  }
+
+  case Expr::K_BoolLiteral:
+    return B.constInt(Bool, cast<BoolLiteral>(E)->getValue());
+
+  case Expr::K_CharLiteral:
+    return B.constInt(T, cast<CharLiteral>(E)->getValue());
+
+  case Expr::K_StringLiteral:
+    // The address of the constant bytes is the value of the literal.
+    return B.string(cast<StringLiteral>(E)->getBytes());
+
+  case Expr::K_NullptrLiteral:
+    return B.constNull();
+
+  case Expr::K_DeclRef:
+  case Expr::K_Subscript:
+    return B.load(emitLValue(E), T);
+
+  case Expr::K_Member:
+    return B.load(emitMemberAddress(cast<MemberExpr>(E)), T);
+
+  case Expr::K_InitList: {
+    // A scalar: int32_t{} is zero, int32_t{x} is x.
+    const auto *L = cast<InitListExpr>(E);
+    if (L->getArgs().empty())
+      return emitZeroValue(T);
+    return emitRValue(L->getArgs()[0]);
+  }
+
+  case Expr::K_Paren:
+    return emitRValue(cast<ParenExpr>(E)->getInner());
+
+  case Expr::K_Unary:
+    return emitUnary(cast<UnaryExpr>(E));
+  case Expr::K_Binary:
+    return emitBinary(cast<BinaryExpr>(E));
+  case Expr::K_Conditional:
+    return emitConditional(cast<ConditionalExpr>(E));
+  case Expr::K_Call: {
+    Value V = emitCall(cast<CallExpr>(E));
+    // A call returning T& yields an address; the value is behind it.
+    return E->isGLValue() ? B.load(V, T) : V;
+  }
+
+  case Expr::K_Move:
+    return emitRValue(cast<MoveExpr>(E)->getOperand());
+
+  case Expr::K_BuiltinCall:
+    return emitBuiltinCall(cast<BuiltinCallExpr>(E));
+
+  case Expr::K_This:
+    return ThisValue;
+
+  case Expr::K_Cast: {
+    const Expr *Operand = cast<CastExpr>(E)->getOperand();
+    return emitConversion(emitRValue(Operand), Operand->getType(), T);
+  }
+  case Expr::K_ImplicitCast: {
+    const Expr *Operand = cast<ImplicitCastExpr>(E)->getOperand();
+    return emitConversion(emitRValue(Operand), Operand->getType(), T);
+  }
+  }
+  llvm_unreachable("unknown expression kind");
+}
+
+Value Lower::emitUnary(const UnaryExpr *E) {
+  QualType T = E->getType();
+  switch (E->getOp()) {
+  case UnaryOp::Plus:
+    return emitRValue(E->getOperand());
+  case UnaryOp::Minus:
+    return B.unary(Op::Neg, emitRValue(E->getOperand()), T);
+  case UnaryOp::LogicalNot:
+  case UnaryOp::BitNot:
+    return B.unary(Op::Not, emitRValue(E->getOperand()), T);
+  case UnaryOp::Deref:
+    return B.load(emitRValue(E->getOperand()), T);
+  case UnaryOp::AddrOf:
+    return emitLValue(E->getOperand());
+  case UnaryOp::PreInc:
+  case UnaryOp::PreDec:
+  case UnaryOp::PostInc:
+  case UnaryOp::PostDec:
+    return emitIncDec(E, /*WantAddress=*/false);
+  }
+  llvm_unreachable("unknown unary operator");
+}
+
+Value Lower::emitIncDec(const UnaryExpr *E, bool WantAddress) {
+  QualType T = E->getOperand()->getType();
+  bool IsInc = E->getOp() == UnaryOp::PreInc || E->getOp() == UnaryOp::PostInc;
+
+  Value Addr = emitLValue(E->getOperand());
+  Value Old = B.load(Addr, T);
+  Value New;
+  if (T->isPointer()) {
+    New = emitPointerOffset(Old, T, B.constInt(Int64, 1),
+                            /*IndexTy=*/QualType(), /*Negate=*/!IsInc);
+  } else {
+    Value One = T->isFloating() ? B.constFloat(T, "1") : B.constInt(T, 1);
+    New = B.binary(IsInc ? Op::Add : Op::Sub, Old, One, T);
+  }
+  B.store(New, Addr, T);
+
+  if (WantAddress)
+    return Addr;
+  return isPostfix(E->getOp()) ? Old : New;
+}
+
+Value Lower::emitBinary(const BinaryExpr *E) {
+  BinaryOp Op = E->getOp();
+  if (isAssignment(Op))
+    return emitAssignment(E, /*WantAddress=*/false);
+  if (Op == BinaryOp::LogicalAnd || Op == BinaryOp::LogicalOr)
+    return emitLogical(E);
+
+  // Left operand first, always (spec §7.1).
+  Value L = emitRValue(E->getLHS());
+  Value R = emitRValue(E->getRHS());
+  return emitBinaryOp(Op, L, R, E->getLHS()->getType(), E->getRHS()->getType());
+}
+
+Value Lower::emitAssignment(const BinaryExpr *E, bool WantAddress) {
+  QualType T = E->getLHS()->getType();
+
+  // Kern evaluates strictly left to right, so the destination is computed
+  // before the value. (C++17 does it the other way round for assignments.)
+  Value Addr = emitLValue(E->getLHS());
+  if (isAggregate(T)) {
+    // The right side is completed before the left side is overwritten, so
+    // "p = Point{p.y, p.x}" reads the old members.
+    B.copy(Addr, emitObjectAddress(E->getRHS()), T);
+    return Addr;
+  }
+  Value V;
+  if (E->getOp() == BinaryOp::Assign) {
+    V = emitRValue(E->getRHS());
+  } else {
+    Value Old = B.load(Addr, T);
+    Value R = emitRValue(E->getRHS());
+    V = emitBinaryOp(getUnderlyingOp(E->getOp()), Old, R, T,
+                     E->getRHS()->getType());
+  }
+  B.store(V, Addr, T);
+  return WantAddress ? Addr : V;
+}
+
+// a && b: b is evaluated only if a is true. The result is a phi: false when
+// arriving straight from a, the value of b when arriving from b's block.
+Value Lower::emitLogical(const BinaryExpr *E) {
+  bool IsAnd = E->getOp() == BinaryOp::LogicalAnd;
+  Block RHSBlock = B.createBlock(IsAnd ? "and.rhs" : "or.rhs");
+  Block End = B.createBlock(IsAnd ? "and.end" : "or.end");
+
+  Value L = emitRValue(E->getLHS());
+  Value Short = B.constInt(Bool, !IsAnd);
+  Block LHSEnd = B.getInsertBlock();
+  if (IsAnd)
+    B.branch(L, RHSBlock, End);
+  else
+    B.branch(L, End, RHSBlock);
+
+  B.setInsertPoint(RHSBlock);
+  ++ConditionalDepth;
+  Value R = emitRValue(E->getRHS());
+  --ConditionalDepth;
+  // Evaluating b may itself have created blocks; the edge into End comes
+  // from wherever that evaluation finished.
+  Block RHSEnd = B.getInsertBlock();
+  B.jump(End);
+
+  B.setInsertPoint(End);
+  return B.phi(Bool, {{Short, LHSEnd}, {R, RHSEnd}});
+}
+
+Value Lower::emitConditional(const ConditionalExpr *E) {
+  Block Then = B.createBlock("cond.then");
+  Block Else = B.createBlock("cond.else");
+  Block End = B.createBlock("cond.end");
+
+  B.branch(emitRValue(E->getCond()), Then, Else);
+  ++ConditionalDepth;
+
+  B.setInsertPoint(Then);
+  Value ThenValue = emitRValue(E->getThen());
+  Block ThenEnd = B.getInsertBlock();
+  B.jump(End);
+
+  B.setInsertPoint(Else);
+  Value ElseValue = emitRValue(E->getElse());
+  Block ElseEnd = B.getInsertBlock();
+  B.jump(End);
+  --ConditionalDepth;
+
+  B.setInsertPoint(End);
+  // A pointer, a null pointer and a reference are all addresses.
+  QualType T = E->getType();
+  if (T->isPointer() || T->isNullPtr())
+    T = QualType();
+  return B.phi(T, {{ThenValue, ThenEnd}, {ElseValue, ElseEnd}});
+}
+
+//===----------------------------------------------------------------------===//
+// Calls
+//===----------------------------------------------------------------------===//
+
+Value Lower::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args) {
+  if (isInstantiated(F) && F->getBody() && Requested.insert(F).second)
+    Pending.push_back(F);
+  // What the call instruction itself gives back: nothing for a class,
+  // which is built at the address passed first, and an address for a
+  // reference.
+  QualType Result = F->getReturnType();
+  if (returnsIndirectly(F))
+    Result = Ctx.getVoidType();
+  else if (Result->isReference())
+    Result = QualType();
+  return B.call(F, Args, Result);
+}
+
+Value Lower::emitCall(const CallExpr *E, Value Dest) {
+  const Expr *CalleeExpr = E->getCallee();
+  while (const auto *P = dyn_cast<ParenExpr>(CalleeExpr))
+    CalleeExpr = P->getInner();
+  const FunctionDecl *Decl = E->getCalleeDecl();
+
+  llvm::SmallVector<Value, 8> Args;
+  bool ResultIsTemporary = false;
+  if (returnsIndirectly(Decl)) {
+    // The result needs storage even if the caller ignores it.
+    if (!Dest) {
+      Dest = B.slot(Decl->getReturnType(), "tmp");
+      ResultIsTemporary = true;
+    }
+    Args.push_back(Dest);
+  }
+  if (Decl->isMethod()) {
+    // The object comes first and is evaluated first: o.f(a) is f(&o, a).
+    if (const auto *Member = dyn_cast<MemberExpr>(CalleeExpr))
+      Args.push_back(Member->isArrow() ? emitRValue(Member->getBase())
+                                       : emitObjectAddress(Member->getBase()));
+    else
+      Args.push_back(ThisValue); // f(a) inside a member function
+  }
+  emitCallArgs(Decl, E->getArgs(), Args);
+
+  Value Call = emitCallTo(Decl, Args);
+  if (ResultIsTemporary)
+    pushTemporary(Dest, Decl->getReturnType());
+  return Call;
+}
+
+void Lower::emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
+                         llvm::SmallVectorImpl<Value> &Out) {
+  llvm::ArrayRef<ParamDecl *> Params = F->getParams();
+  for (size_t I = 0; I != Args.size(); ++I) { // left to right
+    const Expr *Arg = Args[I];
+    if (I < Params.size() && Params[I]->getType()->isReference()) {
+      Out.push_back(emitReferenceBinding(Arg));
+    } else if (isAggregate(Arg->getType())) {
+      // Pass by value: the callee gets its own object, built in a slot of
+      // this frame. It is a temporary of the caller, which destroys it at
+      // the end of the full expression; the callee never does.
+      Value Copy = B.slot(Arg->getType(), "arg");
+      emitAggregate(Arg, Copy);
+      pushTemporary(Copy, Arg->getType());
+      Out.push_back(Copy);
+    } else {
+      Out.push_back(emitRValue(Arg));
+    }
+  }
+}
+
+Value Lower::emitOverloadedOperator(const Expr *E, Value Dest) {
+  const FunctionDecl *Decl = getOperatorDecl(E);
+  llvm::SmallVector<Expr *, 2> Operands;
+  bool IsPostfix = false, Negate = false;
+  if (const auto *U = dyn_cast<UnaryExpr>(E)) {
+    Operands = {U->getOperand()};
+    IsPostfix = isPostfix(U->getOp());
+  } else if (const auto *Bin = dyn_cast<BinaryExpr>(E)) {
+    Operands = {Bin->getLHS(), Bin->getRHS()};
+    Negate = Bin->getOp() == BinaryOp::NotEqual; // !(a == b)
+  } else {
+    const auto *Sub = cast<SubscriptExpr>(E);
+    Operands = {Sub->getBase(), Sub->getIndex()};
+  }
+
+  // The assignment operators the compiler provides are not functions:
+  // they are expanded here, member by member.
+  if (Decl->isDefaulted()) {
+    Value Addr = emitLValue(Operands[0]);
+    Value Source = emitReferenceBinding(Operands[1]);
+    const RecordDecl *R = Decl->getParent();
+    emitAssign(Addr, Source, R->getType(), Decl == R->getMoveAssignment());
+    return Addr;
+  }
+
+  llvm::SmallVector<Value, 4> Args;
+  bool ResultIsTemporary = false;
+  if (returnsIndirectly(Decl)) {
+    if (!Dest) {
+      Dest = B.slot(Decl->getReturnType(), "tmp");
+      ResultIsTemporary = true;
+    }
+    Args.push_back(Dest);
+  }
+  // A member function is called on the first operand; the operands are
+  // evaluated left to right either way.
+  llvm::ArrayRef<Expr *> Rest = Operands;
+  if (Decl->isMethod()) {
+    Args.push_back(emitObjectAddress(Operands[0]));
+    Rest = Rest.drop_front();
+  }
+  emitCallArgs(Decl, Rest, Args);
+  if (IsPostfix) // the parameter that only marks "a++"
+    Args.push_back(B.constInt(Int32, 0));
+
+  Value Call = emitCallTo(Decl, Args);
+  if (ResultIsTemporary)
+    pushTemporary(Dest, Decl->getReturnType());
+  return Negate ? B.unary(Op::Not, Call, Bool) : Call;
+}
+
+void Lower::emitConstructorCall(const FunctionDecl *Ctor, Value Dest,
+                                llvm::ArrayRef<Expr *> Args) {
+  // A constructor is a member function called on storage that does not
+  // hold an object yet.
+  llvm::SmallVector<Value, 8> CallArgs;
+  CallArgs.push_back(Dest);
+  emitCallArgs(Ctor, Args, CallArgs);
+  emitCallTo(Ctor, CallArgs);
+}
+
+//===----------------------------------------------------------------------===//
+// Operators
+//===----------------------------------------------------------------------===//
+
+Value Lower::emitPointerOffset(Value Ptr, QualType PtrTy, Value Index,
+                               QualType IndexTy, bool Negate) {
+  // Bring the index to 64 bits, respecting its sign.
+  if (IndexTy && IndexTy.getType() != Int64.getType())
+    Index = B.convert(Index, IndexTy, Int64);
+  if (Negate)
+    Index = B.unary(Op::Neg, Index, Int64);
+  return B.offset(Ptr, Index, PtrTy->getPointee());
+}
+
+Value Lower::emitBinaryOp(BinaryOp Operator, Value L, Value R, QualType LT,
+                          QualType RT) {
+  switch (Operator) {
+  case BinaryOp::Add:
+    if (LT->isPointer())
+      return emitPointerOffset(L, LT, R, RT, /*Negate=*/false);
+    if (RT->isPointer()) // n + p
+      return emitPointerOffset(R, RT, L, LT, /*Negate=*/false);
+    return B.binary(Op::Add, L, R, LT);
+
+  case BinaryOp::Sub:
+    if (LT->isPointer() && RT->isPointer())
+      return B.ptrDiff(L, R, LT->getPointee()); // the distance in elements
+    if (LT->isPointer())
+      return emitPointerOffset(L, LT, R, RT, /*Negate=*/true);
+    return B.binary(Op::Sub, L, R, LT);
+
+  case BinaryOp::Mul:
+    return B.binary(Op::Mul, L, R, LT);
+  case BinaryOp::Div:
+    return B.binary(Op::Div, L, R, LT);
+  case BinaryOp::Rem:
+    return B.binary(Op::Rem, L, R, LT);
+
+  case BinaryOp::Shl:
+    return B.shift(Op::Shl, L, R, LT, RT);
+  case BinaryOp::Shr:
+    return B.shift(Op::Shr, L, R, LT, RT);
+
+  case BinaryOp::BitAnd:
+    return B.binary(Op::And, L, R, LT);
+  case BinaryOp::BitXor:
+    return B.binary(Op::Xor, L, R, LT);
+  case BinaryOp::BitOr:
+    return B.binary(Op::Or, L, R, LT);
+
+  case BinaryOp::Less:
+    return B.binary(Op::Lt, L, R, LT);
+  case BinaryOp::Greater:
+    return B.binary(Op::Gt, L, R, LT);
+  case BinaryOp::LessEqual:
+    return B.binary(Op::Le, L, R, LT);
+  case BinaryOp::GreaterEqual:
+    return B.binary(Op::Ge, L, R, LT);
+  case BinaryOp::Equal:
+    return B.binary(Op::Eq, L, R, LT);
+  case BinaryOp::NotEqual:
+    return B.binary(Op::Ne, L, R, LT);
+
+  default:
+    llvm_unreachable("operator handled elsewhere or rejected by Sema");
+  }
+}
+
+// Sema decided that the conversion is allowed. Which machine operation it
+// takes is for the back end to say.
+Value Lower::emitConversion(Value V, QualType From, QualType To) {
+  if (From.getType() == To.getType())
+    return V;
+  // Pointers to different types are the same kind of value.
+  if ((From->isPointer() || From->isNullPtr()) && To->isPointer())
+    return V;
+  return B.convert(V, From, To);
+}
+
+} // namespace
+
+kir::Module kern::lowerModule(const ModuleDecl &Mod, ASTContext &Ctx) {
+  kir::Module Out;
+  Lower(Ctx, Out).run(Mod);
+  return Out;
+}

@@ -1,0 +1,21 @@
+// A function made from a template is in the KIR of every module that
+// calls it, found by following the calls.
+// RUN: %kernc --dump-kir %s | FileCheck %s
+
+template<typename T>
+T twice(T x) { return x + x; }
+
+template<typename T>
+T four(T x) { return twice(twice(x)); }
+
+template<typename T>
+T unused(T x) { return x; }
+
+int32_t main() { return four(1); }
+
+// CHECK: func main {
+// CHECK: call _K4fourIi32E.i32(
+// CHECK: func _K4fourIi32E.i32 {
+// CHECK: func _K5twiceIi32E.i32 {
+// CHECK: add int32_t
+// CHECK-NOT: unused

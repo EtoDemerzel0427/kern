@@ -80,12 +80,13 @@ int32_t maybe(bool c) { return c ? make().get() : 0; }
 // A temporary created on one branch only: a flag records at run time
 // whether it exists, and the destructor call is guarded by it.
 // CHECK-LABEL: define i32 @_K5maybe.b(
-// CHECK: store i1 false, ptr %cleanup.active
+// CHECK: store i8 0, ptr %cleanup.active
 // CHECK: cond.then:
 // CHECK-NEXT: call void @_K4make(ptr noalias sret(%Res) %tmp)
-// CHECK-NEXT: store i1 true, ptr %cleanup.active
+// CHECK-NEXT: store i8 1, ptr %cleanup.active
 // CHECK: cond.end:
-// CHECK: [[F:%.*]] = load i1, ptr %cleanup.active
+// CHECK: [[B:%.*]] = load i8, ptr %cleanup.active
+// CHECK-NEXT: [[F:%.*]] = trunc i8 [[B]] to i1
 // CHECK-NEXT: br i1 [[F]], label %cleanup, label %cleanup.done
 // CHECK: cleanup:
 // CHECK-NEXT: call void @_K3ResD(ptr nonnull %tmp)

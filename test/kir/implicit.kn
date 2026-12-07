@@ -1,0 +1,66 @@
+// KIR spells out what the language does without being asked (spec §15):
+// destructor calls on every way out of a scope, and operations that mean
+// what Kern says they mean rather than what a machine instruction does.
+// RUN: %kernc --dump-kir %s | FileCheck %s
+
+extern "C" int32_t puts(const char* s);
+
+struct Res {
+    int32_t id;
+    Res(int32_t i) : id{i} {}
+    ~Res() { puts(c"bye"); }
+};
+
+// One instruction for a division. That it stops the program for b == 0 is
+// part of what "div" means; the back end builds the check.
+int32_t quotient(int32_t a, int32_t b) { return a / b; }
+// CHECK-LABEL: func _K8quotient.i32.i32 {
+// CHECK: [[A:%.*]] = load int32_t
+// CHECK-NEXT: [[B:%.*]] = load int32_t
+// CHECK-NEXT: [[Q:%.*]] = div int32_t [[A]], [[B]]
+// CHECK-NEXT: return [[Q]]
+
+// The count is converted before it is used as an offset: the instruction
+// takes an int64_t.
+uint8_t at(const uint8_t* p, uint32_t i) { return p[i]; }
+// CHECK-LABEL: func _K2at.pku8.u32 {
+// CHECK: [[I:%.*]] = convert uint32_t %{{.*}} to int64_t
+// CHECK-NEXT: [[E:%.*]] = offset uint8_t %{{.*}}, [[I]]
+// CHECK-NEXT: load uint8_t [[E]]
+
+// 'inner' is destroyed on both ways out of the loop body, 'r' after the
+// result has been read.
+int32_t use(bool c) {
+    Res r{1};
+    for (int32_t i = 0; i < 3; ++i) {
+        Res inner{i};
+        if (c) {
+            break;
+        }
+    }
+    return r.id;
+}
+// CHECK-LABEL: func _K3use.b {
+// CHECK: [[R:%.*]] = slot Res 'r'
+// CHECK: [[INNER:%.*]] = slot Res 'inner'
+// CHECK: if.then.{{.*}}:
+// CHECK-NEXT: call _K3ResD([[INNER]])
+// CHECK-NEXT: jump for.end
+// CHECK: if.end.{{.*}}:
+// CHECK-NEXT: call _K3ResD([[INNER]])
+// CHECK-NEXT: jump for.inc
+// CHECK: for.end.{{.*}}:
+// CHECK-NEXT: [[ID:%.*]] = field Res [[R]], id
+// CHECK-NEXT: [[V:%.*]] = load int32_t [[ID]]
+// CHECK-NEXT: call _K3ResD([[R]])
+// CHECK-NEXT: return [[V]]
+
+// Code behind a return is not part of the function.
+int32_t early() {
+    return 1;
+    puts(c"never");
+}
+// CHECK-LABEL: func _K5early {
+// CHECK: return
+// CHECK-NOT: never
+// CHECK: }

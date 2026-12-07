@@ -1,0 +1,401 @@
+#include "kir/KIR.h"
+
+#include "ast/Decl.h"
+#include "ast/Mangle.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/Twine.h"
+#include "llvm/Support/raw_ostream.h"
+
+using namespace kern;
+using namespace kern::kir;
+
+const char *kir::getName(Op O) {
+  switch (O) {
+  case Op::Invalid:     return "invalid";
+  case Op::Param:       return "param";
+  case Op::ConstInt:    return "int";
+  case Op::ConstFloat:  return "float";
+  case Op::ConstNull:   return "null";
+  case Op::String:      return "string";
+  case Op::Slot:        return "slot";
+  case Op::Load:        return "load";
+  case Op::Store:       return "store";
+  case Op::Zero:        return "zero";
+  case Op::Copy:        return "copy";
+  case Op::Field:       return "field";
+  case Op::Offset:      return "offset";
+  case Op::PtrDiff:     return "ptrdiff";
+  case Op::Neg:         return "neg";
+  case Op::Not:         return "not";
+  case Op::Add:         return "add";
+  case Op::Sub:         return "sub";
+  case Op::Mul:         return "mul";
+  case Op::Div:         return "div";
+  case Op::Rem:         return "rem";
+  case Op::Shl:         return "shl";
+  case Op::Shr:         return "shr";
+  case Op::And:         return "and";
+  case Op::Xor:         return "xor";
+  case Op::Or:          return "or";
+  case Op::Lt:          return "lt";
+  case Op::Gt:          return "gt";
+  case Op::Le:          return "le";
+  case Op::Ge:          return "ge";
+  case Op::Eq:          return "eq";
+  case Op::Ne:          return "ne";
+  case Op::Convert:     return "convert";
+  case Op::Phi:         return "phi";
+  case Op::Call:        return "call";
+  case Op::Allocate:    return "allocate";
+  case Op::Deallocate:  return "deallocate";
+  case Op::Jump:        return "jump";
+  case Op::Branch:      return "branch";
+  case Op::Return:      return "return";
+  case Op::Unreachable: return "unreachable";
+  }
+  return "?";
+}
+
+//===----------------------------------------------------------------------===//
+// Function
+//===----------------------------------------------------------------------===//
+
+Function::Function(const FunctionDecl *Decl) : Decl(Decl) {
+  Insts.emplace_back();  // value 0 is "no value"
+  Types.emplace_back();  // type 0 is "an address"
+}
+
+uint32_t Function::internType(QualType T) {
+  // const does not change what an instruction does.
+  if (!T)
+    return 0;
+  auto [It, New] = TypeIndex.try_emplace(T.getType(), Types.size());
+  if (New)
+    Types.push_back(QualType(T.getType(), false));
+  return It->second;
+}
+
+uint32_t Function::internString(llvm::StringRef S) {
+  Strings.emplace_back(S);
+  return Strings.size() - 1;
+}
+
+uint32_t Function::internCallee(const FunctionDecl *Callee) {
+  auto [It, New] = CalleeIndex.try_emplace(Callee, Callees.size());
+  if (New)
+    Callees.push_back(Callee);
+  return It->second;
+}
+
+void Function::getSuccessors(Block B,
+                             llvm::SmallVectorImpl<Block> &Out) const {
+  const BlockData &Data = Blocks[B.Id];
+  if (Data.Insts.empty())
+    return;
+  const Inst &Last = Insts[Data.Insts.back()];
+  if (Last.Opcode == Op::Jump) {
+    Out.push_back({Last.A});
+  } else if (Last.Opcode == Op::Branch) {
+    Out.push_back({Last.B});
+    Out.push_back({Last.C});
+  }
+}
+
+std::vector<Block> Function::getBlockOrder() const {
+  // Reverse post-order of a depth-first walk from the entry block.
+  std::vector<Block> PostOrder;
+  if (Blocks.empty())
+    return PostOrder;
+  std::vector<bool> Seen(Blocks.size());
+  struct Frame {
+    Block B;
+    llvm::SmallVector<Block, 2> Succs;
+    unsigned Next = 0;
+  };
+  std::vector<Frame> Stack;
+  auto Push = [&](Block B) {
+    Seen[B.Id] = true;
+    Stack.push_back({B, {}, 0});
+    getSuccessors(B, Stack.back().Succs);
+    // The second successor is walked first, so that the first one, the
+    // "then" side of a branch, comes out right behind its block.
+    std::reverse(Stack.back().Succs.begin(), Stack.back().Succs.end());
+  };
+  Push({0});
+  while (!Stack.empty()) {
+    Frame &Top = Stack.back();
+    if (Top.Next == Top.Succs.size()) {
+      PostOrder.push_back(Top.B);
+      Stack.pop_back();
+      continue;
+    }
+    Block S = Top.Succs[Top.Next++];
+    if (!Seen[S.Id])
+      Push(S);
+  }
+  std::reverse(PostOrder.begin(), PostOrder.end());
+  return PostOrder;
+}
+
+//===----------------------------------------------------------------------===//
+// Builder
+//===----------------------------------------------------------------------===//
+
+Block Builder::createBlock(const char *Name) {
+  F->Blocks.push_back({Name, {}});
+  return {static_cast<uint32_t>(F->Blocks.size() - 1)};
+}
+
+bool Builder::hasTerminator() const {
+  const BlockData &Data = F->Blocks[Cur.Id];
+  return !Data.Insts.empty() &&
+         isTerminator(F->Insts[Data.Insts.back()].Opcode);
+}
+
+Value Builder::append(Inst I) {
+  assert(Cur && "no block to add the instruction to");
+  assert(!hasTerminator() && "the block has ended");
+  F->Insts.push_back(I);
+  uint32_t Id = F->Insts.size() - 1;
+  F->Blocks[Cur.Id].Insts.push_back(Id);
+  return {Id};
+}
+
+Value Builder::param(unsigned Index, QualType T) {
+  return append({Op::Param, 0, F->internType(T), Index, 0, 0});
+}
+
+Value Builder::constInt(QualType T, uint64_t V) {
+  F->Ints.push_back(V);
+  return append({Op::ConstInt, 0, F->internType(T),
+                 static_cast<uint32_t>(F->Ints.size() - 1), 0, 0});
+}
+
+Value Builder::constFloat(QualType T, llvm::StringRef Digits) {
+  return append(
+      {Op::ConstFloat, 0, F->internType(T), F->internString(Digits), 0, 0});
+}
+
+Value Builder::constNull() { return append({Op::ConstNull, 0, 0, 0, 0, 0}); }
+
+Value Builder::string(llvm::StringRef Bytes) {
+  return append({Op::String, 0, 0, F->internString(Bytes), 0, 0});
+}
+
+Value Builder::slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry) {
+  return append({Op::Slot, static_cast<uint8_t>(ZeroOnEntry),
+                 F->internType(T), F->internString(Name), 0, 0});
+}
+
+Value Builder::load(Value Addr, QualType T) {
+  return append({Op::Load, 0, F->internType(T), Addr.Id, 0, 0});
+}
+
+void Builder::store(Value V, Value Addr, QualType T) {
+  append({Op::Store, 0, F->internType(T), V.Id, Addr.Id, 0});
+}
+
+void Builder::zero(Value Addr, QualType T) {
+  append({Op::Zero, 0, F->internType(T), Addr.Id, 0, 0});
+}
+
+void Builder::copy(Value Dest, Value Src, QualType T) {
+  append({Op::Copy, 0, F->internType(T), Dest.Id, Src.Id, 0});
+}
+
+Value Builder::field(Value Object, QualType Class, unsigned Index) {
+  return append({Op::Field, 0, F->internType(Class), Object.Id, Index, 0});
+}
+
+Value Builder::offset(Value Addr, Value Count, QualType Elem) {
+  return append({Op::Offset, 0, F->internType(Elem), Addr.Id, Count.Id, 0});
+}
+
+Value Builder::ptrDiff(Value L, Value R, QualType Elem) {
+  return append({Op::PtrDiff, 0, F->internType(Elem), L.Id, R.Id, 0});
+}
+
+Value Builder::unary(Op O, Value V, QualType T) {
+  return append({O, 0, F->internType(T), V.Id, 0, 0});
+}
+
+Value Builder::binary(Op O, Value L, Value R, QualType T) {
+  return append({O, 0, F->internType(T), L.Id, R.Id, 0});
+}
+
+Value Builder::shift(Op O, Value L, Value R, QualType LT, QualType RT) {
+  return append({O, 0, F->internType(LT), L.Id, R.Id, F->internType(RT)});
+}
+
+Value Builder::convert(Value V, QualType From, QualType To) {
+  return append(
+      {Op::Convert, 0, F->internType(To), V.Id, F->internType(From), 0});
+}
+
+Value Builder::phi(QualType T,
+                   llvm::ArrayRef<std::pair<Value, Block>> Edges) {
+  uint32_t First = F->Operands.size();
+  for (auto [V, B] : Edges) {
+    F->Operands.push_back(V.Id);
+    F->Operands.push_back(B.Id);
+  }
+  return append({Op::Phi, 0, F->internType(T), First,
+                 static_cast<uint32_t>(Edges.size()), 0});
+}
+
+Value Builder::call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
+                    QualType Result) {
+  uint32_t First = F->Operands.size();
+  for (Value V : Args)
+    F->Operands.push_back(V.Id);
+  return append({Op::Call, 0, F->internType(Result), F->internCallee(Callee),
+                 First, static_cast<uint32_t>(Args.size())});
+}
+
+Value Builder::allocate(Value Count, QualType Elem) {
+  return append({Op::Allocate, 0, F->internType(Elem), Count.Id, 0, 0});
+}
+
+void Builder::deallocate(Value Addr) {
+  append({Op::Deallocate, 0, 0, Addr.Id, 0, 0});
+}
+
+void Builder::jump(Block Target) {
+  append({Op::Jump, 0, 0, Target.Id, 0, 0});
+}
+
+void Builder::branch(Value Cond, Block Then, Block Else) {
+  append({Op::Branch, 0, 0, Cond.Id, Then.Id, Else.Id});
+}
+
+void Builder::ret(Value V) {
+  append({Op::Return, static_cast<uint8_t>(V ? 1 : 0), 0, V.Id, 0, 0});
+}
+
+void Builder::unreachable() { append({Op::Unreachable, 0, 0, 0, 0, 0}); }
+
+//===----------------------------------------------------------------------===//
+// Text
+//===----------------------------------------------------------------------===//
+
+// One instruction per line:
+//
+//   %5 = add int32_t %3, %4
+//   store int32_t %5, %2
+//   branch %7, if.then, if.end
+//
+// Blocks are numbered where two have the same name: "if.then.4".
+void Function::print(llvm::raw_ostream &OS) const {
+  OS << "func " << getSymbolName(Decl) << " {\n";
+
+  auto BlockName = [&](uint32_t Id) {
+    return (llvm::Twine(Blocks[Id].Name) + "." + llvm::Twine(Id)).str();
+  };
+  auto TypeName = [&](uint32_t Index) {
+    return Index == 0 ? std::string("ptr") : toString(Types[Index]);
+  };
+
+  for (Block B : getBlockOrder()) {
+    OS << BlockName(B.Id) << ":\n";
+    for (uint32_t Id : Blocks[B.Id].Insts) {
+      const Inst &I = Insts[Id];
+      OS << "  ";
+      bool HasValue = !isTerminator(I.Opcode) && I.Opcode != Op::Store &&
+                      I.Opcode != Op::Zero && I.Opcode != Op::Copy &&
+                      I.Opcode != Op::Deallocate;
+      if (I.Opcode == Op::Call && (!Types[I.Ty] || Types[I.Ty]->isVoid() ||
+                                   Types[I.Ty]->isRecord()))
+        HasValue = false;
+      if (HasValue)
+        OS << '%' << Id << " = ";
+      OS << getName(I.Opcode);
+
+      switch (I.Opcode) {
+      case Op::Param:
+        OS << ' ' << TypeName(I.Ty) << ' ' << I.A;
+        break;
+      case Op::ConstInt:
+        OS << ' ' << TypeName(I.Ty) << ' ' << Ints[I.A];
+        break;
+      case Op::ConstFloat:
+        OS << ' ' << TypeName(I.Ty) << ' ' << Strings[I.A];
+        break;
+      case Op::ConstNull:
+      case Op::Unreachable:
+        break;
+      case Op::String:
+        OS << " \"";
+        OS.write_escaped(Strings[I.A], /*UseHexEscapes=*/true);
+        OS << '"';
+        break;
+      case Op::Slot:
+        OS << ' ' << TypeName(I.Ty);
+        if (!Strings[I.A].empty())
+          OS << " '" << Strings[I.A] << "'";
+        if (I.Flags)
+          OS << " zeroed";
+        break;
+      case Op::Load:
+      case Op::Zero:
+      case Op::Neg:
+      case Op::Not:
+      case Op::Allocate:
+        OS << ' ' << TypeName(I.Ty) << " %" << I.A;
+        break;
+      case Op::Deallocate:
+        OS << " %" << I.A;
+        break;
+      case Op::Field: {
+        const RecordDecl *R = Types[I.Ty]->getRecordDecl();
+        OS << ' ' << TypeName(I.Ty) << " %" << I.A << ", "
+           << R->getFields()[I.B]->getName();
+        break;
+      }
+      case Op::Convert:
+        OS << ' ' << TypeName(I.B) << " %" << I.A << " to " << TypeName(I.Ty);
+        break;
+      case Op::Phi: {
+        OS << ' ' << TypeName(I.Ty);
+        llvm::ArrayRef<uint32_t> Edges = getOperands(I.A, I.B * 2);
+        for (unsigned E = 0; E != I.B; ++E)
+          OS << (E ? ", " : " ") << "[%" << Edges[E * 2] << ", "
+             << BlockName(Edges[E * 2 + 1]) << ']';
+        break;
+      }
+      case Op::Call: {
+        OS << ' ' << getSymbolName(Callees[I.A]) << '(';
+        llvm::ArrayRef<uint32_t> Args = getOperands(I.B, I.C);
+        for (unsigned A = 0; A != Args.size(); ++A)
+          OS << (A ? ", " : "") << '%' << Args[A];
+        OS << ')';
+        break;
+      }
+      case Op::Jump:
+        OS << ' ' << BlockName(I.A);
+        break;
+      case Op::Branch:
+        OS << " %" << I.A << ", " << BlockName(I.B) << ", " << BlockName(I.C);
+        break;
+      case Op::Return:
+        if (I.Flags)
+          OS << " %" << I.A;
+        break;
+      default: // two operands of one type
+        OS << ' ' << TypeName(I.Ty) << " %" << I.A << ", %" << I.B;
+        break;
+      }
+      OS << '\n';
+    }
+  }
+  OS << "}\n";
+}
+
+void Module::print(llvm::raw_ostream &OS) const {
+  bool First = true;
+  for (const auto &F : Functions) {
+    if (!First)
+      OS << '\n';
+    First = false;
+    F->print(OS);
+  }
+}

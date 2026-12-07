@@ -1,0 +1,278 @@
+#ifndef KERN_KIR_KIR_H
+#define KERN_KIR_KIR_H
+
+#include "ast/Type.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace llvm {
+class raw_ostream;
+}
+
+namespace kern {
+
+class FunctionDecl;
+class RecordDecl;
+
+/// KIR is what a checked function body becomes before it is handed to a
+/// back end: a control flow graph of simple instructions.
+///
+/// It sits where the meaning of a Kern program is fully spelled out and
+/// nothing about a particular target has been decided yet:
+///
+///  - Everything the language does without being asked is an instruction.
+///    Destructor calls at the end of a scope, the copy made for an argument
+///    passed by value, the conversion of an operand: all of it is here, in
+///    the order it happens.
+///  - An instruction means what the language says the operation means.
+///    "div" stops the program for a zero divisor and wraps for INT_MIN / -1
+///    (spec §4.2); it is the back end that knows how to get that from the
+///    target's division. So anything that reads KIR - a back end, an
+///    interpreter for constant evaluation - sees the same program.
+///  - Types are Kern types. A "uint8_t" and a "char" are different here even
+///    though both are a byte to the machine.
+///
+/// A function is a few flat arrays. Instructions, blocks, types and
+/// operand lists are referred to by 32-bit index, never by pointer, so a
+/// function is small, compact in memory, and does not depend on where it
+/// was built.
+namespace kir {
+
+enum class Op : uint8_t {
+  Invalid,
+
+  //===--- Values ---------------------------------------------------------===//
+  /// The A-th value the function was called with. For a function that
+  /// returns a class the first one is the address to build the result at;
+  /// then 'this' for a member function; then the parameters, a class or a
+  /// reference as the address of the object.
+  Param,
+  /// The integer A (an index into Function::Ints), of type Ty.
+  ConstInt,
+  /// The floating-point number whose digits are the string A.
+  ConstFloat,
+  /// The null pointer.
+  ConstNull,
+  /// The address of the constant bytes of string A, with a 0 behind them.
+  String,
+
+  //===--- Memory ---------------------------------------------------------===//
+  /// The address of storage on the stack for one object of type Ty, named
+  /// string A. One slot per instruction, however often it is reached. With
+  /// Flags = 1 the storage holds zero when the function starts.
+  Slot,
+  /// The value of type Ty stored at address A.
+  Load,
+  /// Stores value A of type Ty at address B.
+  Store,
+  /// Fills the object of type Ty at address A with zero bytes.
+  Zero,
+  /// Copies the bytes of the object of type Ty at address B to address A.
+  /// The two may be the same object.
+  Copy,
+  /// The address of member B of the object at address A, whose class is Ty.
+  Field,
+  /// Address A moved forward by B elements of type Ty. B is an int64_t.
+  /// Leaving the array the address points into is undefined.
+  Offset,
+  /// The number of elements of type Ty between addresses B and A (A - B).
+  PtrDiff,
+
+  //===--- Computation ----------------------------------------------------===//
+  // Ty is the type of the operands. Integer arithmetic wraps.
+  Neg,
+  /// Flips every bit; for a bool, true and false.
+  Not,
+  Add,
+  Sub,
+  Mul,
+  /// Stops the program if B is zero (integers).
+  Div,
+  Rem,
+  /// Stops the program if the shift count B is negative or not smaller
+  /// than the width of A. C is the type of B.
+  Shl,
+  Shr,
+  And,
+  Xor,
+  Or,
+  // Comparisons give a bool.
+  Lt,
+  Gt,
+  Le,
+  Ge,
+  Eq,
+  Ne,
+  /// Value A, of type B, converted to type Ty.
+  Convert,
+  /// The value that came with the edge that was taken into this block.
+  /// The B pairs (value, block) start at operand A.
+  Phi,
+  /// Calls function A (an index into Function::Callees) with the C values
+  /// starting at operand B, in the order Param describes. Ty is what the
+  /// function returns.
+  Call,
+  /// The address of new storage for A objects of type Ty. Stops the
+  /// program if that many bytes cannot be counted.
+  Allocate,
+  /// Gives the storage at address A back.
+  Deallocate,
+
+  //===--- Ends of blocks -------------------------------------------------===//
+  /// Continues at block A.
+  Jump,
+  /// Continues at block B if A is true, at block C otherwise.
+  Branch,
+  /// Returns, with value A if Flags = 1.
+  Return,
+  /// Control never gets here.
+  Unreachable,
+};
+
+inline bool isTerminator(Op O) { return O >= Op::Jump; }
+/// The spelling of an instruction in the textual form.
+const char *getName(Op O);
+
+/// An instruction, named by the value it computes.
+struct Value {
+  uint32_t Id = 0;
+  explicit operator bool() const { return Id != 0; }
+  bool operator==(const Value &O) const = default;
+};
+
+struct Block {
+  uint32_t Id = ~0u;
+  explicit operator bool() const { return Id != ~0u; }
+  bool operator==(const Block &O) const = default;
+};
+
+struct Inst {
+  Op Opcode = Op::Invalid;
+  uint8_t Flags = 0;
+  /// An index into Function::Types; 0 is "an address".
+  uint32_t Ty = 0;
+  uint32_t A = 0, B = 0, C = 0;
+};
+
+struct BlockData {
+  const char *Name;
+  std::vector<uint32_t> Insts;
+};
+
+class Function {
+public:
+  explicit Function(const FunctionDecl *Decl);
+
+  const FunctionDecl *getDecl() const { return Decl; }
+
+  //===--- Reading --------------------------------------------------------===//
+
+  const Inst &getInst(Value V) const { return Insts[V.Id]; }
+  size_t getNumInsts() const { return Insts.size(); }
+  const BlockData &getBlock(Block B) const { return Blocks[B.Id]; }
+  size_t getNumBlocks() const { return Blocks.size(); }
+  /// Null for index 0, which stands for an address.
+  QualType getType(uint32_t Index) const { return Types[Index]; }
+  uint64_t getInt(uint32_t Index) const { return Ints[Index]; }
+  llvm::StringRef getString(uint32_t Index) const { return Strings[Index]; }
+  const FunctionDecl *getCallee(uint32_t Index) const { return Callees[Index]; }
+  llvm::ArrayRef<const FunctionDecl *> getCallees() const { return Callees; }
+  /// Count operands starting at index First: the arguments of a call, or
+  /// the value and block of each edge into a phi.
+  llvm::ArrayRef<uint32_t> getOperands(uint32_t First, uint32_t Count) const {
+    return llvm::ArrayRef<uint32_t>(Operands).slice(First, Count);
+  }
+  /// The blocks control can reach, each after the blocks that every path
+  /// to it goes through. Blocks left over from code behind a return are
+  /// not among them.
+  std::vector<Block> getBlockOrder() const;
+  /// The blocks control can continue at after block B.
+  void getSuccessors(Block B, llvm::SmallVectorImpl<Block> &Out) const;
+
+  void print(llvm::raw_ostream &OS) const;
+
+private:
+  friend class Builder;
+  uint32_t internType(QualType T);
+  uint32_t internString(llvm::StringRef S);
+  uint32_t internCallee(const FunctionDecl *F);
+
+  const FunctionDecl *Decl;
+  std::vector<Inst> Insts;
+  std::vector<BlockData> Blocks;
+  std::vector<QualType> Types;
+  std::vector<uint64_t> Ints;
+  std::vector<std::string> Strings;
+  std::vector<const FunctionDecl *> Callees;
+  std::vector<uint32_t> Operands;
+  llvm::DenseMap<const Type *, uint32_t> TypeIndex;
+  llvm::DenseMap<const FunctionDecl *, uint32_t> CalleeIndex;
+};
+
+/// The functions of one Kern module, and the functions made from templates
+/// that they use.
+struct Module {
+  std::vector<std::unique_ptr<Function>> Functions;
+  void print(llvm::raw_ostream &OS) const;
+};
+
+/// Appends instructions to the blocks of a function.
+class Builder {
+public:
+  Builder() = default;
+  explicit Builder(Function &F) : F(&F) {}
+
+  Block createBlock(const char *Name);
+  void setInsertPoint(Block B) { Cur = B; }
+  Block getInsertBlock() const { return Cur; }
+  /// Whether the current block already ends in a jump or return.
+  bool hasTerminator() const;
+
+  Value param(unsigned Index, QualType T);
+  Value constInt(QualType T, uint64_t V);
+  Value constFloat(QualType T, llvm::StringRef Digits);
+  Value constNull();
+  Value string(llvm::StringRef Bytes);
+
+  Value slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry = false);
+  Value load(Value Addr, QualType T);
+  void store(Value V, Value Addr, QualType T);
+  void zero(Value Addr, QualType T);
+  void copy(Value Dest, Value Src, QualType T);
+  Value field(Value Object, QualType Class, unsigned Index);
+  Value offset(Value Addr, Value Count, QualType Elem);
+  Value ptrDiff(Value L, Value R, QualType Elem);
+
+  Value unary(Op O, Value V, QualType T);
+  Value binary(Op O, Value L, Value R, QualType T);
+  Value shift(Op O, Value L, Value R, QualType LT, QualType RT);
+  Value convert(Value V, QualType From, QualType To);
+  Value phi(QualType T, llvm::ArrayRef<std::pair<Value, Block>> Edges);
+  Value call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
+             QualType Result);
+  Value allocate(Value Count, QualType Elem);
+  void deallocate(Value Addr);
+
+  void jump(Block Target);
+  void branch(Value Cond, Block Then, Block Else);
+  void ret(Value V = {});
+  void unreachable();
+
+private:
+  Value append(Inst I);
+
+  Function *F = nullptr;
+  Block Cur;
+};
+
+} // namespace kir
+} // namespace kern
+
+#endif
