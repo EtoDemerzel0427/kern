@@ -14,7 +14,8 @@ class Sema::InstantiationScope {
 public:
   InstantiationScope(Sema &S, const Decl *Instance)
       : S(S), Scopes(std::move(S.Scopes)), Module(S.CurModule),
-        File(S.CurFile), Function(S.CurFunction), LoopDepth(S.LoopDepth) {
+        File(S.CurFile), Function(S.CurFunction), LoopDepth(S.LoopDepth),
+        Body(S.Body) {
     const TemplateDecl *T = Instance->getTemplate();
     S.CurModule = const_cast<ModuleDecl *>(T->getModule());
     S.CurFile = T->getFile();
@@ -41,6 +42,7 @@ public:
     S.CurFile = File;
     S.CurFunction = Function;
     S.LoopDepth = LoopDepth;
+    S.Body = Body;
   }
 
 private:
@@ -50,6 +52,7 @@ private:
   TranslationUnit *File;
   FunctionDecl *Function;
   unsigned LoopDepth;
+  BodyInfo *Body;
 };
 
 bool Sema::resolveTemplateArgs(const TemplateDecl *T,
@@ -389,7 +392,7 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
   auto CheckArgs = [&] {
     bool Valid = true;
     for (Expr *Arg : E->getArgs())
-      if (!Arg->getType())
+      if (!typeOf(Arg))
         Valid &= !checkExpr(Arg).isNull();
     return Valid;
   };
@@ -427,7 +430,7 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
       const TypeRepr *P = Params[I]->getTypeRepr();
       // Passing by value or to "const T&" or "T&&" drops the argument's
       // own const; "T&" refers to the argument as it is.
-      QualType A = Arg->getType();
+      QualType A = typeOf(Arg);
       const auto *Ref = dyn_cast<ReferenceTypeRepr>(P);
       if (!Ref || Ref->isRValue())
         A = A.withoutConst();
@@ -465,7 +468,7 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
 //===----------------------------------------------------------------------===//
 
 QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
-  llvm::MutableArrayRef<Expr *> Args = E->getArgs();
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
   static const char *const Names[] = {"std::allocate", "std::deallocate",
                                       "std::construct_at", "std::destroy_at"};
   std::string Name = Names[static_cast<unsigned>(E->getFn())];
@@ -499,12 +502,8 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
   };
   auto ConvertCount = [&](unsigned I) {
     QualType SizeTy = Ctx.getBuiltinType(BuiltinTypeKind::Size);
-    Expr *Converted = nullptr;
-    if (checkExpr(Args[I], SizeTy))
-      Converted = convertTo(Args[I], SizeTy, ConversionSite::Argument);
-    if (Converted)
-      Args[I] = Converted;
-    return Converted != nullptr;
+    return checkExpr(Args[I], SizeTy) &&
+           convertTo(Args[I], SizeTy, ConversionSite::Argument);
   };
 
   QualType Result;
@@ -521,7 +520,7 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
       return {};
     Valid = ConvertCount(0) && !Ty.isNull();
     if (Valid) {
-      E->setObjectType(Ty.withoutConst());
+      setObjectType(E, Ty.withoutConst());
       Result = Ctx.getPointerType(Ty.withoutConst());
     }
     break;
@@ -531,7 +530,7 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
       return {};
     QualType Pointee = CheckPointer(/*NeedsObjectType=*/false);
     Valid = ConvertCount(1) && !Pointee.isNull();
-    E->setObjectType(Pointee);
+    setObjectType(E, Pointee);
     Result = Ctx.getVoidType();
     break;
   }
@@ -543,15 +542,15 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
     auto *Init = Ctx.create<InitListExpr>(nullptr, Args.drop_front(),
                                           E->getRange());
     if (Pointee) {
-      Init->setType(Pointee);
+      setType(Init, Pointee);
       Valid = !checkInitList(Init).isNull();
     } else {
       for (Expr *Arg : Args.drop_front())
         checkExpr(Arg);
       Valid = false;
     }
-    E->setObjectType(Pointee);
-    E->setInit(Init);
+    setObjectType(E, Pointee);
+    Body->builtin(E).Init = Init;
     if (Valid)
       Result = Ctx.getPointerType(Pointee);
     break;
@@ -561,7 +560,7 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
       return {};
     QualType Pointee = CheckPointer(/*NeedsObjectType=*/true);
     Valid = !Pointee.isNull();
-    E->setObjectType(Pointee);
+    setObjectType(E, Pointee);
     markDestroyUsed(Pointee);
     Result = Ctx.getVoidType();
     break;
@@ -569,6 +568,6 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
   }
   if (!Valid)
     return {};
-  E->setType(Result);
+  setType(E, Result);
   return Result;
 }

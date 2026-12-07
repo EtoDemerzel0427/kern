@@ -112,13 +112,15 @@ bool Sema::isImplicitlyConvertible(QualType From, QualType To) const {
 
 Expr *Sema::implicitCast(Expr *E, QualType To) {
   To = To.withoutConst();
-  if (E->getType().getType() == To.getType())
+  if (typeOf(E).getType() == To.getType())
     return E;
-  return Ctx.create<ImplicitCastExpr>(E, To);
+  // Nothing is added to the tree: the conversion is noted for E.
+  Body->get(E).Converted = To;
+  return E;
 }
 
 Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
-  QualType From = E->getType();
+  QualType From = typeOf(E);
   if (!From || !To)
     return nullptr; // an error was already reported
   if (To->isReference())
@@ -160,18 +162,16 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
 }
 
 Sema::InitSource Sema::classifyInit(const Expr *E) {
-  if (E->isLValue())
+  if (isLValue(E))
     return InitSource::Copy;
   // A const object cannot be moved from: moving modifies its source.
-  if (E->isXValue())
-    return E->getType().isConst() ? InitSource::Copy : InitSource::Move;
+  if (isXValue(E))
+    return typeOf(E).isConst() ? InitSource::Copy : InitSource::Move;
   switch (E->getKind()) {
   case Expr::K_Paren:
     return classifyInit(cast<ParenExpr>(E)->getInner());
   case Expr::K_Cast:
     return classifyInit(cast<CastExpr>(E)->getOperand());
-  case Expr::K_ImplicitCast:
-    return classifyInit(cast<ImplicitCastExpr>(E)->getOperand());
   case Expr::K_Move: // std::move of a temporary changes nothing
     return classifyInit(cast<MoveExpr>(E)->getOperand());
   case Expr::K_Conditional: {
@@ -257,14 +257,14 @@ QualType Sema::checkMove(MoveExpr *E, QualType Hint) {
     return {};
   // The type stays; only the value category changes. Moving a value that
   // is already a temporary changes nothing at all.
-  E->setType(Ty);
-  if (Operand->isGLValue())
-    E->setXValue();
+  setType(E, Ty);
+  if (isGLValue(Operand))
+    setXValue(E);
   return Ty;
 }
 
 int Sema::conversionRank(const Expr *E, QualType To) const {
-  QualType From = E->getType();
+  QualType From = typeOf(E);
   // 0 and 1 are both exact matches (spec §6, level 1); 1 is the one that
   // loses a tie: "f(T&)" is preferred over "f(const T&)" for an object
   // that is not const. 2 is a lossless widening (level 2).
@@ -275,13 +275,13 @@ int Sema::conversionRank(const Expr *E, QualType To) const {
     // "T&&" takes rvalues only, and takes them in preference to
     // "const T&": that is how a move is chosen over a copy.
     if (To->isRValueReference()) {
-      if (E->isLValue())
+      if (isLValue(E))
         return -1;
       if (SameType && ConstOk)
         return 0;
       return isImplicitlyConvertible(From, Referent) ? 2 : -1;
     }
-    if (E->isLValue() && SameType && ConstOk)
+    if (isLValue(E) && SameType && ConstOk)
       return Referent.isConst() && !From.isConst() ? 1 : 0;
     if (Referent.isConst() && isImplicitlyConvertible(From, Referent))
       return SameType ? 1 : 2;
@@ -294,7 +294,7 @@ int Sema::conversionRank(const Expr *E, QualType To) const {
 
 Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
   QualType Referent = RefTy->getReferent();
-  QualType From = E->getType();
+  QualType From = typeOf(E);
   bool SameType = From.getType() == Referent.getType();
 
   bool ConstOk = Referent.isConst() || !From.isConst();
@@ -302,7 +302,7 @@ Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
   // "T&&" binds to rvalues only: to an object given up with std::move, or
   // to a temporary, which is put in storage of its own first.
   if (RefTy->isRValueReference()) {
-    if (E->isLValue()) {
+    if (isLValue(E)) {
       error(E->getLoc(),
             "cannot bind a reference of type '" + toString(RefTy) +
                 "' to an object that is still in use; write "
@@ -320,7 +320,7 @@ Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
   // The normal case: the reference becomes another name for the object E
   // names. The reference may promise more constness than the object has,
   // never less. "const T&" can also name an object that was moved.
-  if (SameType && ConstOk && (E->isLValue() || (E->isXValue() && Referent.isConst())))
+  if (SameType && ConstOk && (isLValue(E) || (isXValue(E) && Referent.isConst())))
     return E;
 
   // "const T&" also accepts a value that is not an object yet: a temporary,
@@ -335,7 +335,7 @@ Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
   }
 
   std::string Ref = "'" + toString(RefTy) + "'";
-  if (!E->isLValue())
+  if (!isLValue(E))
     error(E->getLoc(),
           "cannot bind a reference of type " + Ref +
               " to a temporary value; it needs an object to refer to. Use '" +
@@ -358,7 +358,7 @@ Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
 
 bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
                                    const char *Action) {
-  if (!E->isLValue()) {
+  if (!isLValue(E)) {
     error(OpLoc,
           llvm::Twine("cannot ") + Action +
               " a temporary value; the operand must name an object: a "
@@ -366,7 +366,7 @@ bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
           E->getRange());
     return false;
   }
-  if (E->getType().isConst()) {
+  if (typeOf(E).isConst()) {
     error(OpLoc, llvm::Twine("cannot ") + Action + " a const object",
           E->getRange());
     return false;
@@ -382,7 +382,7 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
   QualType Ty = checkExprOfKind(E, Hint);
   // An expression that creates an object of class type: wherever the
   // object ends up, it is destroyed in the end.
-  if (Ty && Ty->isRecord() && !E->isGLValue())
+  if (Ty && Ty->isRecord() && !isGLValue(E))
     markDestroyUsed(Ty);
   return Ty;
 }
@@ -399,14 +399,14 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
   case Expr::K_FloatLiteral: {
     // 1.5 is a double and 1.5f is a float (spec §1).
     bool IsFloat = cast<FloatLiteral>(E)->getText().ends_with_insensitive("f");
-    E->setType(Ctx.getBuiltinType(IsFloat ? BuiltinTypeKind::Float
+    setType(E, Ctx.getBuiltinType(IsFloat ? BuiltinTypeKind::Float
                                           : BuiltinTypeKind::Double));
-    return E->getType();
+    return typeOf(E);
   }
 
   case Expr::K_BoolLiteral:
-    E->setType(Ctx.getBoolType());
-    return E->getType();
+    setType(E, Ctx.getBoolType());
+    return typeOf(E);
 
   case Expr::K_CharLiteral: {
     auto *C = cast<CharLiteral>(E);
@@ -416,9 +416,9 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
                            Bytes) ||
         Bytes.size() != 1)
       return {}; // the lexer reported what was wrong
-    C->setValue(static_cast<uint8_t>(Bytes[0]));
-    E->setType(Ctx.getCharType());
-    return E->getType();
+    setValue(C, static_cast<uint8_t>(Bytes[0]));
+    setType(E, Ctx.getCharType());
+    return typeOf(E);
   }
 
   case Expr::K_StringLiteral: {
@@ -435,14 +435,14 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     if (!decodeLiteralBody(Body, llvm::SMLoc::getFromPointer(Body.data()),
                            Bytes))
       return {};
-    S->setBytes(Ctx.copyString(Bytes));
-    E->setType(Ctx.getPointerType(Ctx.getCharType().withConst()));
-    return E->getType();
+    this->Body->setBytes(S, Ctx.copyString(Bytes));
+    setType(E, Ctx.getPointerType(Ctx.getCharType().withConst()));
+    return typeOf(E);
   }
 
   case Expr::K_NullptrLiteral:
-    E->setType(Ctx.getBuiltinType(BuiltinTypeKind::NullPtr));
-    return E->getType();
+    setType(E, Ctx.getBuiltinType(BuiltinTypeKind::NullPtr));
+    return typeOf(E);
 
   case Expr::K_DeclRef:
     return checkDeclRef(cast<DeclRefExpr>(E));
@@ -452,8 +452,8 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     Expr *Inner = cast<ParenExpr>(E)->getInner();
     if (!checkExpr(Inner, Hint))
       return {};
-    E->setTypeFrom(Inner);
-    return E->getType();
+    setTypeFrom(E, Inner);
+    return typeOf(E);
   }
 
   case Expr::K_Unary:
@@ -478,8 +478,6 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     return checkMove(cast<MoveExpr>(E), Hint);
   case Expr::K_BuiltinCall:
     return checkBuiltinCall(cast<BuiltinCallExpr>(E));
-  case Expr::K_ImplicitCast:
-    llvm_unreachable("implicit casts are only created by Sema");
   }
   llvm_unreachable("unknown expression kind");
 }
@@ -505,11 +503,11 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
           E->getRange());
     return {};
   }
-  E->setDecl(D);
+  setTarget(E, D);
 
   QualType Ty;
   if (const auto *V = dyn_cast<VarDecl>(D)) {
-    Ty = V->getType();
+    Ty = this->Body->typeOf(V);
   } else if (const auto *P = dyn_cast<ParamDecl>(D)) {
     Ty = P->getType();
   } else if (const auto *F = dyn_cast<FieldDecl>(D)) {
@@ -538,7 +536,7 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
     return {}; // the declaration itself was ill-formed
   // Naming a "T&" variable gives the T it refers to.
   Ty = Ty.getNonReferenceType();
-  E->setType(Ty, /*IsLValue=*/true);
+  setType(E, Ty, /*IsLValue=*/true);
   return Ty;
 }
 
@@ -551,8 +549,8 @@ QualType Sema::checkThis(ThisExpr *E) {
   QualType Object = R->getType();
   if (CurFunction->isConst())
     Object = Object.withConst();
-  E->setType(Ctx.getPointerType(Object));
-  return E->getType();
+  setType(E, Ctx.getPointerType(Object));
+  return typeOf(E);
 }
 
 QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
@@ -566,8 +564,8 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
       if (!Ty)
         return {};
       for (Expr *P = Operand; P != L; P = cast<ParenExpr>(P)->getInner())
-        P->setType(Ty);
-      E->setType(Ty);
+        setType(P, Ty);
+      setType(E, Ty);
       return Ty;
     }
   }
@@ -586,11 +584,10 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
     Expr *Operands[] = {Operand};
     const FunctionDecl *F = resolveOperator(
         Spelling, Operands,
-        [&](unsigned, Expr *Converted) { E->setOperand(Converted); },
         E->getOpLoc(), E->getRange(), /*MarkerParams=*/isPostfix(Op) ? 1 : 0);
     if (!F)
       return {};
-    E->setOperator(F);
+    setTarget(E, F);
     return setCallResult(E, F);
   }
 
@@ -607,20 +604,20 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
   case UnaryOp::Minus:
     if (!Ty->isArithmetic())
       return Invalid("a number");
-    E->setType(Ty);
+    setType(E, Ty);
     return Ty;
 
   case UnaryOp::LogicalNot:
     // No conversion to bool, so !p and !n are not allowed (spec §7.1).
     if (!Ty->isBool())
       return Invalid("a 'bool'");
-    E->setType(Ty);
+    setType(E, Ty);
     return Ty;
 
   case UnaryOp::BitNot:
     if (!Ty->isInteger())
       return Invalid("an integer");
-    E->setType(Ty);
+    setType(E, Ty);
     return Ty;
 
   case UnaryOp::Deref: {
@@ -633,19 +630,19 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
             Operand->getRange());
       return {};
     }
-    E->setType(Pointee, /*IsLValue=*/true);
+    setType(E, Pointee, /*IsLValue=*/true);
     return Pointee;
   }
 
   case UnaryOp::AddrOf: {
-    if (!Operand->isLValue()) {
+    if (!isLValue(Operand)) {
       error(E->getOpLoc(), "cannot take the address of a temporary value",
             Operand->getRange());
       return {};
     }
     // The pointee keeps the object's constness: &c is "const T*".
     QualType Result = Ctx.getPointerType(Full);
-    E->setType(Result);
+    setType(E, Result);
     return Result;
   }
 
@@ -662,7 +659,7 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
     if (!Steppable)
       return Invalid("a number or an object pointer");
     // ++x is the variable itself; x++ is a copy of its old value.
-    E->setType(Ty, /*IsLValue=*/!isPostfix(Op));
+    setType(E, Ty, /*IsLValue=*/!isPostfix(Op));
     return Ty;
   }
   }
@@ -712,18 +709,18 @@ QualType Sema::checkBinary(BinaryExpr *E, QualType Hint) {
     if (RIsLiteral)
       checkExpr(RHS, L ? L : OperandHint);
   }
-  if (!E->getLHS()->getType() || !E->getRHS()->getType())
+  if (!typeOf(E->getLHS()) || !typeOf(E->getRHS()))
     return {};
 
   QualType Result = checkBinaryOperands(Op, E);
   if (Result)
-    E->setType(Result);
+    setType(E, Result);
   return Result;
 }
 
 QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
-  QualType L = E->getLHS()->getType().withoutConst();
-  QualType R = E->getRHS()->getType().withoutConst();
+  QualType L = typeOf(E->getLHS()).withoutConst();
+  QualType R = typeOf(E->getRHS()).withoutConst();
   const char *Spelling = getSpelling(E->getOp());
 
   auto Invalid = [&]() {
@@ -806,11 +803,11 @@ QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
     if ((L->isPointer() || L->isNullPtr()) &&
         (R->isPointer() || R->isNullPtr())) {
       if (isImplicitlyConvertible(R, L)) {
-        E->setRHS(implicitCast(E->getRHS(), L));
+        implicitCast(E->getRHS(), L);
         return Ctx.getBoolType();
       }
       if (isImplicitlyConvertible(L, R)) {
-        E->setLHS(implicitCast(E->getLHS(), R));
+        implicitCast(E->getLHS(), R);
         return Ctx.getBoolType();
       }
     }
@@ -850,34 +847,28 @@ QualType Sema::checkOverloadedBinary(BinaryExpr *E) {
   Expr *Operands[] = {E->getLHS(), E->getRHS()};
   const FunctionDecl *F = resolveOperator(
       getSpelling(Op), Operands,
-      [&](unsigned I, Expr *Operand) {
-        I == 0 ? E->setLHS(Operand) : E->setRHS(Operand);
-      },
       E->getOpLoc(), E->getRange());
   if (!F)
     return {};
-  E->setOperator(F);
+  setTarget(E, F);
   return setCallResult(E, F);
 }
 
 QualType Sema::checkClassAssignment(BinaryExpr *E) {
   Expr *LHS = E->getLHS(), *RHS = E->getRHS();
-  QualType L = LHS->getType().withoutConst();
+  QualType L = typeOf(LHS).withoutConst();
   const RecordDecl *R = L->getRecordDecl();
   Expr *Operands[] = {LHS, RHS};
-  auto SetOperand = [&](unsigned I, Expr *Operand) {
-    I == 0 ? E->setLHS(Operand) : E->setRHS(Operand);
-  };
 
   // "a += b" is whatever the class defines "operator+=" to be. It is not
   // derived from "operator+".
   if (E->getOp() != BinaryOp::Assign) {
     const FunctionDecl *F =
-        resolveOperator(getSpelling(E->getOp()), Operands, SetOperand,
+        resolveOperator(getSpelling(E->getOp()), Operands,
                         E->getOpLoc(), E->getRange());
     if (!F)
       return {};
-    E->setOperator(F);
+    setTarget(E, F);
     return setCallResult(E, F);
   }
 
@@ -929,17 +920,16 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
     Expr *Value = convertTo(RHS, L, ConversionSite::Assignment);
     if (!Value)
       return {};
-    E->setRHS(Value);
-    E->setType(L, /*IsLValue=*/true);
+    setType(E, L, /*IsLValue=*/true);
     return L;
   }
 
   const FunctionDecl *F =
-      resolveOperator("=", Operands, SetOperand, E->getOpLoc(), E->getRange(),
+      resolveOperator("=", Operands, E->getOpLoc(), E->getRange(),
                       /*MarkerParams=*/0, Implicit);
   if (!F)
     return {};
-  E->setOperator(F);
+  setTarget(E, F);
   return setCallResult(E, F);
 }
 
@@ -959,7 +949,6 @@ QualType Sema::checkAssignment(BinaryExpr *E) {
     Expr *RHS = convertTo(E->getRHS(), L, ConversionSite::Assignment);
     if (!RHS)
       return {};
-    E->setRHS(RHS);
   } else {
     // "a += b" is an assignment to a, so b is first converted to a's type
     // under the rules of assignment, and then "a + b" must be valid and
@@ -971,7 +960,6 @@ QualType Sema::checkAssignment(BinaryExpr *E) {
       Expr *RHS = convertTo(E->getRHS(), L, ConversionSite::Assignment);
       if (!RHS)
         return {};
-      E->setRHS(RHS);
     }
     QualType Result = checkBinaryOperands(Op, E);
     if (!Result)
@@ -986,16 +974,16 @@ QualType Sema::checkAssignment(BinaryExpr *E) {
   }
 
   // As in C++, an assignment is an lvalue naming its left operand.
-  E->setType(L, /*IsLValue=*/true);
+  setType(E, L, /*IsLValue=*/true);
   return L;
 }
 
 QualType Sema::checkConditional(ConditionalExpr *E, QualType Hint) {
-  E->setCond(checkCondition(E->getCond()));
+  checkCondition(E->getCond());
   checkOperandPair(E->getThen(), E->getElse(), Hint);
-  QualType T = E->getThen()->getType().withoutConst();
-  QualType F = E->getElse()->getType().withoutConst();
-  if (!T || !F || !E->getCond()->getType())
+  QualType T = typeOf(E->getThen()).withoutConst();
+  QualType F = typeOf(E->getElse()).withoutConst();
+  if (!T || !F || !typeOf(E->getCond()))
     return {};
 
   // Two numbers of different types are a mismatch, exactly as for a binary
@@ -1008,10 +996,10 @@ QualType Sema::checkConditional(ConditionalExpr *E, QualType Hint) {
   } else if (!BothPointerLike) {
     // falls through to the error below
   } else if (isImplicitlyConvertible(F, T)) {
-    E->setElse(implicitCast(E->getElse(), T));
+    implicitCast(E->getElse(), T);
     Result = T;
   } else if (isImplicitlyConvertible(T, F)) {
-    E->setThen(implicitCast(E->getThen(), F));
+    implicitCast(E->getThen(), F);
     Result = F;
   }
   if (!Result) {
@@ -1029,13 +1017,13 @@ QualType Sema::checkConditional(ConditionalExpr *E, QualType Hint) {
   // is whichever object was chosen, as in C++: "return a < b ? b : a;" in
   // a function returning "const T&" refers to a or b, not to a copy.
   // Otherwise it is a temporary.
-  QualType Then = E->getThen()->getType();
-  if (E->getThen()->isLValue() && E->getElse()->isLValue() &&
-      Then == E->getElse()->getType()) {
-    E->setType(Then, /*IsLValue=*/true);
+  QualType Then = typeOf(E->getThen());
+  if (isLValue(E->getThen()) && isLValue(E->getElse()) &&
+      Then == typeOf(E->getElse())) {
+    setType(E, Then, /*IsLValue=*/true);
     return Then;
   }
-  E->setType(Result);
+  setType(E, Result);
   return Result;
 }
 
@@ -1153,8 +1141,7 @@ QualType Sema::checkCall(CallExpr *E) {
   Site.Ambiguous = "this call to " + Site.Name +
                    " is ambiguous: more than one overload fits equally well";
   FunctionDecl *F = resolveOverload(
-      Candidates, E->getArgs(),
-      [&](unsigned I, Expr *Arg) { E->setArg(I, Arg); }, Site);
+      Candidates, E->getArgs(), Site);
   if (!F)
     return {};
   // Access is checked for the function that was chosen, as in C++.
@@ -1162,9 +1149,9 @@ QualType Sema::checkCall(CallExpr *E) {
     auto *Callee = cast<MemberExpr>(CalleeExpr);
     if (!checkMemberAccess(MemberOf, F, F->getAccess(), Callee->getNameLoc()))
       return {};
-    Callee->setMember(F);
+    setTarget(Callee, F);
   } else {
-    cast<DeclRefExpr>(CalleeExpr)->setDecl(F);
+    setTarget(cast<DeclRefExpr>(CalleeExpr), F);
   }
 
   // What is left are the arguments matching the "..." of a C function.
@@ -1174,7 +1161,7 @@ QualType Sema::checkCall(CallExpr *E) {
   for (size_t I = Params.size(); I != NumArgs; ++I) {
     Expr *Arg = E->getArgs()[I];
     Expr *Converted = nullptr;
-    QualType Ty = Arg->getType() ? Arg->getType() : checkExpr(Arg);
+    QualType Ty = typeOf(Arg) ? typeOf(Arg) : checkExpr(Arg);
     if ((Ty = Ty.withoutConst())) {
       // An argument matching the "..." of a C function. The C calling
       // convention passes small integers as int and float as double; both
@@ -1196,15 +1183,13 @@ QualType Sema::checkCall(CallExpr *E) {
       }
     }
 
-    if (Converted)
-      E->setArg(I, Converted);
-    else
+    if (!Converted)
       Valid = false;
   }
   if (!Valid)
     return {};
 
-  E->setCalleeDecl(F);
+  setTarget(E, F);
   return setCallResult(E, F);
 }
 
@@ -1215,13 +1200,10 @@ QualType Sema::checkSubscript(SubscriptExpr *E) {
     Expr *Operands[] = {E->getBase(), E->getIndex()};
     const FunctionDecl *F = resolveOperator(
         "[]", Operands,
-        [&](unsigned I, Expr *Operand) {
-          I == 0 ? E->setBase(Operand) : E->setIndex(Operand);
-        },
         E->getBase()->getLoc(), E->getRange());
     if (!F)
       return {};
-    E->setOperator(F);
+    setTarget(E, F);
     return setCallResult(E, F);
   }
   QualType Base = Object.withoutConst();
@@ -1242,8 +1224,8 @@ QualType Sema::checkSubscript(SubscriptExpr *E) {
           E->getIndex()->getRange());
     return {};
   }
-  E->setType(Base->getPointee(), /*IsLValue=*/true);
-  return E->getType();
+  setType(E, Base->getPointee(), /*IsLValue=*/true);
+  return typeOf(E);
 }
 
 QualType Sema::checkCast(CastExpr *E) {
@@ -1300,7 +1282,7 @@ QualType Sema::checkCast(CastExpr *E) {
     return {};
   }
 
-  E->setType(To);
+  setType(E, To);
   return To;
 }
 
@@ -1331,7 +1313,7 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
       return nullptr;
     }
     Object = Base;
-    ObjectIsLValue = E->getBase()->isLValue();
+    ObjectIsLValue = isLValue(E->getBase());
   }
 
   if (!Object->isRecord()) {
@@ -1381,31 +1363,31 @@ QualType Sema::checkMember(MemberExpr *E) {
   }
   if (!checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
     return {};
-  E->setMember(F);
+  setTarget(E, F);
   if (!F->getType())
     return {};
 
   // A member of a const object is const, and a member of a temporary is a
   // temporary.
   QualType Ty = Object.isConst() ? F->getType().withConst() : F->getType();
-  E->setType(Ty, ObjectIsLValue);
+  setType(E, Ty, ObjectIsLValue);
   // A class-type member of a temporary is part of an object that already
   // exists, so using it as a value moves it out.
   if (!ObjectIsLValue && Ty->isRecord())
-    E->setXValue();
+    setXValue(E);
   return Ty;
 }
 
 QualType Sema::checkInitList(InitListExpr *E) {
   // A list that Sema built for "T x{...}" already carries its type.
-  QualType Ty = E->getTypeRepr() ? resolveType(E->getTypeRepr()) : E->getType();
+  QualType Ty = E->getTypeRepr() ? resolveType(E->getTypeRepr()) : typeOf(E);
   Ty = Ty.withoutConst();
   if (!Ty) {
     for (Expr *Arg : E->getArgs())
       checkExpr(Arg);
     return {};
   }
-  E->setType({}); // stays null unless everything below succeeds
+  setType(E, {}); // stays null unless everything below succeeds
 
   llvm::ArrayRef<Expr *> Args = E->getArgs();
   bool Valid = true;
@@ -1432,9 +1414,7 @@ QualType Sema::checkInitList(InitListExpr *E) {
         else
           Converted = convertTo(Args[I], Ty, ConversionSite::Initialization);
       }
-      if (Converted)
-        E->setArg(I, Converted);
-      else
+      if (!Converted)
         Valid = false;
     }
   } else {
@@ -1448,7 +1428,7 @@ QualType Sema::checkInitList(InitListExpr *E) {
     if (!R->getConstructors().empty()) {
       if (!checkConstructorCall(E, R) || !R->isValid())
         return {};
-      E->setType(Ty);
+      setType(E, Ty);
       return Ty;
     }
 
@@ -1462,8 +1442,8 @@ QualType Sema::checkInitList(InitListExpr *E) {
       if (ArgTy && ArgTy->isRecord() && ArgTy->getRecordDecl() == R) {
         if (!requireCopyOrMove(Ty, Args[0], ConversionSite::Initialization))
           return {};
-        E->setCopy();
-        E->setType(Ty);
+        Body->setCopy(E);
+        setType(E, Ty);
         return Ty;
       }
     }
@@ -1488,13 +1468,11 @@ QualType Sema::checkInitList(InitListExpr *E) {
       QualType FieldTy =
           Valid && I < Fields.size() ? Fields[I]->getType() : QualType();
       Expr *Converted = nullptr;
-      QualType ArgTy = I == 0 && FirstChecked ? Args[0]->getType()
+      QualType ArgTy = I == 0 && FirstChecked ? typeOf(Args[0])
                                               : checkExpr(Args[I], FieldTy);
       if (ArgTy && FieldTy)
         Converted = convertTo(Args[I], FieldTy, ConversionSite::Initialization);
-      if (Converted)
-        E->setArg(I, Converted);
-      else
+      if (!Converted)
         Valid = false;
     }
     // The members without a value are created from their defaults.
@@ -1519,7 +1497,7 @@ QualType Sema::checkInitList(InitListExpr *E) {
 
   if (!Valid)
     return {};
-  E->setType(Ty);
+  setType(E, Ty);
   return Ty;
 }
 
@@ -1546,11 +1524,10 @@ std::string describeFunction(const FunctionDecl *F) {
 FunctionDecl *
 Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
                       llvm::ArrayRef<Expr *> Args,
-                      llvm::function_ref<void(unsigned, Expr *)> SetArg,
                       const CallSite &Site) {
   auto CheckArgsOnly = [&]() -> FunctionDecl * {
     for (Expr *Arg : Args)
-      if (!Arg->getType())
+      if (!typeOf(Arg))
         checkExpr(Arg);
     return nullptr;
   };
@@ -1683,13 +1660,11 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       Expr *Arg = Args[First + I];
       Expr *Converted = nullptr;
       // The operands of an operator may have been checked already.
-      if (Arg->getType() || checkExpr(Arg, ParamTy))
+      if (typeOf(Arg) || checkExpr(Arg, ParamTy))
         Converted = convertTo(Arg, ParamTy, ConversionSite::Argument);
       else
         Reported.insert(Arg);
-      if (Converted)
-        SetArg(First + I, Converted);
-      else
+      if (!Converted)
         Valid = false;
     }
     if (Valid)
@@ -1697,7 +1672,7 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     // The remaining arguments still get checked, but one that has just
     // failed is not checked again: its error would be reported twice.
     for (Expr *Arg : Args)
-      if (!Arg->getType() && !Reported.contains(Arg))
+      if (!typeOf(Arg) && !Reported.contains(Arg))
         checkExpr(Arg);
     return nullptr;
   }
@@ -1706,7 +1681,7 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
   // candidate is then ranked by how well they fit its parameters.
   bool Valid = true;
   for (size_t I = 0; I != Args.size(); ++I) {
-    if (Args[I]->getType())
+    if (typeOf(Args[I]))
       continue;
     // Where all candidates agree on the parameter type, an integer
     // literal takes it: "at(size_t)" and "at(size_t) const" called as
@@ -1792,20 +1767,18 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
                   ConversionSite::Argument);
     if (!Converted)
       return nullptr;
-    SetArg(First + I, Converted);
   }
   return Best;
 }
 
 const FunctionDecl *
 Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
-                      llvm::function_ref<void(unsigned, Expr *)> SetOperand,
                       llvm::SMLoc OpLoc, llvm::SMRange Range,
                       unsigned MarkerParams,
                       llvm::ArrayRef<FunctionDecl *> Extra) {
   std::string Name = ("operator" + Spelling).str();
   llvm::SmallVector<FunctionDecl *, 4> Candidates(Extra.begin(), Extra.end());
-  QualType Object = Operands[0]->getType(); // null for an integer literal
+  QualType Object = typeOf(Operands[0]); // null for an integer literal
   const RecordDecl *R =
       Object && Object->isRecord() ? Object->getRecordDecl() : nullptr;
   if (R)
@@ -1816,10 +1789,10 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
 
   if (Candidates.empty()) {
     for (Expr *Operand : Operands)
-      if (!Operand->getType() && !checkExpr(Operand))
+      if (!typeOf(Operand) && !checkExpr(Operand))
         return nullptr;
     auto TypeOf = [&](unsigned I) {
-      return "'" + toString(Operands[I]->getType().withoutConst()) + "'";
+      return "'" + toString(typeOf(Operands[I]).withoutConst()) + "'";
     };
     if (Spelling == "[]")
       error(Operands[0]->getLoc(),
@@ -1852,7 +1825,7 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
   Site.OperatorCall = true;
   Site.ObjectIsConst = R && Object.isConst();
   Site.MarkerParams = MarkerParams;
-  FunctionDecl *F = resolveOverload(Candidates, Operands, SetOperand, Site);
+  FunctionDecl *F = resolveOverload(Candidates, Operands, Site);
   if (!F)
     return nullptr;
   if (F->isMethod() &&
@@ -1866,13 +1839,13 @@ QualType Sema::setCallResult(Expr *E, const FunctionDecl *F) {
   // A call to a function returning "T&" names the object referred to.
   QualType Ret = F->getReturnType();
   if (Ret->isReference()) {
-    E->setType(Ret->getReferent(), /*IsLValue=*/!Ret->isRValueReference());
+    setType(E, Ret->getReferent(), /*IsLValue=*/!Ret->isRValueReference());
     if (Ret->isRValueReference())
-      E->setXValue(); // an rvalue that names an existing object
+      setXValue(E); // an rvalue that names an existing object
   } else {
-    E->setType(Ret.withoutConst());
+    setType(E, Ret.withoutConst());
   }
-  return E->getType();
+  return typeOf(E);
 }
 
 bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
@@ -1923,7 +1896,7 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
   Site.Ambiguous = "this call to a constructor of '" + R->getName().str() +
                    "' is ambiguous: more than one fits equally well";
   FunctionDecl *Best = resolveOverload(
-      Candidates, Args, [&](unsigned I, Expr *Arg) { E->setArg(I, Arg); },
+      Candidates, Args,
       Site);
   if (!Best)
     return false;
@@ -1937,7 +1910,7 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
     note(Best->getNameLoc(), "it is declared here");
     return false;
   }
-  E->setConstructor(Best);
+  setTarget(E, Best);
   markUsed(Best);
   return true;
 }

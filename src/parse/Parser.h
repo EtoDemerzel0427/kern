@@ -245,6 +245,9 @@ private:
   /// arguments and the second half is still to be consumed.
   bool GreaterPending = false;
   llvm::MutableArrayRef<ImportDecl> Imports;
+  /// How many local variables the function being parsed has declared so
+  /// far.
+  unsigned NumLocals = 0;
   bool ImportsParsed = false;
   bool SkipBodies = false;
   size_t Index = 0;

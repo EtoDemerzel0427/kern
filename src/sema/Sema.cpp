@@ -382,15 +382,22 @@ void Sema::checkRecordCycles(RecordDecl *Root) {
 }
 
 void Sema::checkDefaultMemberInits(RecordDecl *R) {
+  // What is found out about the initializers is recorded with the class.
+  BodyInfo *Outer = Body;
+  Body = Ctx.createBodyInfo(R->getFirstExpr(), R->getNumExprs());
+  R->setBodyInfo(Body);
+  checkDefaultMemberInitsImpl(R);
+  Body = Outer;
+}
+
+void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
   for (FieldDecl *F : R->getFields()) {
     Expr *Init = F->getDefaultInit();
     if (!Init || !F->getType())
       continue;
     if (!checkExpr(Init, F->getType()))
       continue;
-    if (Expr *Converted =
-            convertTo(Init, F->getType(), ConversionSite::Initialization))
-      F->setDefaultInit(Converted);
+    convertTo(Init, F->getType(), ConversionSite::Initialization);
   }
 }
 
@@ -607,7 +614,7 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
   llvm::SmallVector<bool, 16> Initialized(Fields.size(), false);
   const FieldDecl *Last = nullptr;
 
-  for (MemberInit &MI : Ctor->getMemberInits()) {
+  for (const MemberInit &MI : Ctor->getMemberInits()) {
     const FieldDecl *Field = R->findField(MI.Name);
     bool Valid = true;
     if (!Field) {
@@ -630,21 +637,20 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       } else {
         Last = Field;
       }
-      MI.Field = Field;
     }
 
     if (!Valid || !Field->getType()) {
       for (Expr *Arg : MI.Args)
         checkExpr(Arg);
+      Body->addMemberInit(Valid ? Field : nullptr, nullptr);
       continue;
     }
     // "m{a, b}" initializes the member the way "T m{a, b};" initializes a
     // variable, and is checked as the same expression: T{a, b}.
     auto *List = Ctx.create<InitListExpr>(nullptr, MI.Args,
                                           llvm::SMRange(MI.NameLoc, MI.NameLoc));
-    List->setType(Field->getType().withoutConst());
-    if (checkInitList(List))
-      MI.Init = List;
+    setType(List, Field->getType().withoutConst());
+    Body->addMemberInit(Field, checkInitList(List) ? List : nullptr);
   }
 
   // Every member must end up with a value (spec §3.2).
@@ -1028,6 +1034,11 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
 void Sema::checkFunctionBody(FunctionDecl *F) {
   CurFunction = F;
   LoopDepth = 0;
+  // What is found out about the body is recorded with the function.
+  BodyInfo *Outer = Body;
+  Body = Ctx.createBodyInfo(F->getFirstExpr(), F->getNumExprs(),
+                            F->getNumLocals());
+  F->setBodyInfo(Body);
 
   // Parameters live in the same scope as the outermost block of the body,
   // so a local variable cannot reuse a parameter's name, as in C++.
@@ -1055,6 +1066,7 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
               "' without returning a value");
 
   CurFunction = nullptr;
+  Body = Outer;
 }
 
 // A deliberately simple, purely structural analysis. It never looks at the
@@ -1168,13 +1180,12 @@ void Sema::checkLocalVar(VarDecl *V) {
       return;
     // A reference bound to a member of a temporary ("const T& r = f().m;")
     // keeps a copy of that member, which has to be possible.
-    if (Init->isXValue() && isa<MemberExpr>(Init) &&
-        Init->getType()->isRecord() &&
-        !requireCopyOrMove(Init->getType(), Init,
+    if (isXValue(Init) && isa<MemberExpr>(Init) &&
+        typeOf(Init)->isRecord() &&
+        !requireCopyOrMove(typeOf(Init), Init,
                            ConversionSite::Initialization))
       return;
-    V->setInitArg(0, Init);
-    V->setType(Declared);
+    Body->var(V).Ty = Declared;
     return;
   }
 
@@ -1240,14 +1251,12 @@ void Sema::checkLocalVar(VarDecl *V) {
       break;
     case VarDecl::InitStyle::Direct:
       if (Ty->isRecord()) {
-        // Rewrite "T x{a, b};" into "T x = T{a, b};".
-        auto *List = Ctx.create<InitListExpr>(nullptr, V->getMutableInitArgs(),
-                                              V->getRange());
-        List->setType(Ty);
+        // "T x{a, b};" is checked, and later compiled, as "T x = T{a, b};".
+        auto *List = Ctx.create<InitListExpr>(nullptr, Args, V->getRange());
+        setType(List, Ty);
         if (!checkInitList(List))
           return;
-        Expr *Elems[] = {List};
-        V->setInit(VarDecl::InitStyle::Copy, Ctx.copyArray<Expr *>(Elems));
+        Body->var(V).Init = List;
         break;
       }
       if (Args.empty())
@@ -1261,10 +1270,8 @@ void Sema::checkLocalVar(VarDecl *V) {
     case VarDecl::InitStyle::Copy: {
       if (!checkExpr(Args[0], Ty))
         return;
-      Expr *Init = convertTo(Args[0], Ty, ConversionSite::Initialization);
-      if (!Init)
+      if (!convertTo(Args[0], Ty, ConversionSite::Initialization))
         return;
-      V->setInitArg(0, Init);
       break;
     }
     }
@@ -1276,12 +1283,9 @@ void Sema::checkLocalVar(VarDecl *V) {
   // constant by construction.
   if (V->isConstexpr()) {
     const Expr *Init = Args.empty() ? nullptr : V->getInitArgs()[0];
-    while (Init && (isa<ParenExpr>(Init) || isa<ImplicitCastExpr>(Init) ||
-                    isa<UnaryExpr>(Init))) {
+    while (Init && (isa<ParenExpr>(Init) || isa<UnaryExpr>(Init))) {
       if (const auto *P = dyn_cast<ParenExpr>(Init))
         Init = P->getInner();
-      else if (const auto *C = dyn_cast<ImplicitCastExpr>(Init))
-        Init = C->getOperand();
       else
         Init = cast<UnaryExpr>(Init)->getOperand();
     }
@@ -1295,7 +1299,7 @@ void Sema::checkLocalVar(VarDecl *V) {
     }
   }
 
-  V->setType(IsConst ? Ty.withConst() : Ty);
+  Body->var(V).Ty = IsConst ? Ty.withConst() : Ty;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1346,7 +1350,7 @@ void Sema::checkStmt(Stmt *S) {
     ScopeRAII IfScope(*this);
     if (If->getInit())
       checkStmt(If->getInit());
-    If->setCond(checkCondition(If->getCond()));
+    checkCondition(If->getCond());
     {
       ScopeRAII ThenScope(*this);
       checkStmt(If->getThen());
@@ -1360,7 +1364,7 @@ void Sema::checkStmt(Stmt *S) {
 
   case Stmt::K_While: {
     auto *W = cast<WhileStmt>(S);
-    W->setCond(checkCondition(W->getCond()));
+    checkCondition(W->getCond());
     ScopeRAII BodyScope(*this);
     ++LoopDepth;
     checkStmt(W->getBody());
@@ -1377,7 +1381,7 @@ void Sema::checkStmt(Stmt *S) {
       --LoopDepth;
     }
     // The condition is outside the body's scope, as in C++.
-    D->setCond(checkCondition(D->getCond()));
+    checkCondition(D->getCond());
     return;
   }
 
@@ -1387,7 +1391,7 @@ void Sema::checkStmt(Stmt *S) {
     if (F->getInit())
       checkStmt(F->getInit());
     if (F->getCond())
-      F->setCond(checkCondition(F->getCond()));
+      checkCondition(F->getCond());
     if (F->getInc())
       checkExpr(F->getInc());
     ScopeRAII BodyScope(*this);
@@ -1424,9 +1428,9 @@ void Sema::checkStmt(Stmt *S) {
         Named = P->getInner();
       if (const auto *Ref = dyn_cast<DeclRefExpr>(Named)) {
         QualType DeclTy;
-        if (const auto *V = dyn_cast<VarDecl>(Ref->getDecl()))
-          DeclTy = V->getType();
-        else if (const auto *P = dyn_cast<ParamDecl>(Ref->getDecl()))
+        if (const auto *V = dyn_cast<VarDecl>(declOf(Ref)))
+          DeclTy = Body->typeOf(V);
+        else if (const auto *P = dyn_cast<ParamDecl>(declOf(Ref)))
           DeclTy = P->getType();
         // A "T&&" variable counts too: it was bound to something its
         // owner gave up.
@@ -1434,25 +1438,20 @@ void Sema::checkStmt(Stmt *S) {
                                       DeclTy->isRValueReference());
         if (IsOwnObject && !DeclTy.getNonReferenceType().isConst() &&
             DeclTy.getNonReferenceType().getType() == RetTy.getType()) {
-          auto *Move = Ctx.create<MoveExpr>(R->getValue(), /*IsImplicit=*/true,
-                                            R->getValue()->getRange());
-          Move->setType(R->getValue()->getType());
-          Move->setXValue();
-          R->setValue(Move);
+          Body->setImplicitMove(R->getValue());
         }
       }
     }
     Expr *Value = convertTo(R->getValue(), RetTy, ConversionSite::Return);
     if (!Value)
       return;
-    R->setValue(Value);
     if (!RetTy->isReference())
       return;
     // The object a returned reference names must outlive the call. Two
     // cases are certain to fail and are rejected: a temporary, and a local
     // variable or by-value parameter of this function. (C++ accepts both
     // and hands the caller a dangling reference.)
-    if (RetTy->isRValueReference() ? !Value->isXValue() : !Value->isLValue()) {
+    if (RetTy->isRValueReference() ? !isXValue(Value) : !isLValue(Value)) {
       error(Value->getLoc(),
             "cannot return a reference to a temporary value; it is destroyed "
             "when '" + CurFunction->getName() + "' returns",
@@ -1471,10 +1470,10 @@ void Sema::checkStmt(Stmt *S) {
         break;
     }
     if (const auto *Ref = dyn_cast<DeclRefExpr>(Named)) {
-      const Decl *D = Ref->getDecl();
+      const Decl *D = declOf(Ref);
       QualType Ty;
       if (const auto *V = dyn_cast<VarDecl>(D))
-        Ty = V->getType();
+        Ty = Body->typeOf(V);
       else if (const auto *P = dyn_cast<ParamDecl>(D))
         Ty = P->getType();
       if (Ty && !Ty->isReference())

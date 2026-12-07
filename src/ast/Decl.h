@@ -13,6 +13,7 @@
 
 namespace kern {
 
+class BodyInfo;
 class CompoundStmt;
 class Expr;
 class FieldDecl;
@@ -72,6 +73,23 @@ public:
   bool isUsed() const { return Used; }
   void setUsed() { Used = true; }
 
+  /// For a function or a class: the numbers of the expressions written in
+  /// it, First to First + Count - 1 (see Expr::getId).
+  uint32_t getFirstExpr() const { return FirstExpr; }
+  uint32_t getNumExprs() const { return NumExprs; }
+  void setExprRange(uint32_t First, uint32_t Count) {
+    FirstExpr = First;
+    NumExprs = Count;
+  }
+  /// For a function: how many local variables it declares.
+  unsigned getNumLocals() const { return NumLocals; }
+  void setNumLocals(unsigned N) { NumLocals = N; }
+  /// What semantic analysis found out about the expressions: those of the
+  /// body of a function, or of the default member initializers of a class.
+  /// Null until that code has been checked.
+  BodyInfo *getBodyInfo() const { return Info; }
+  void setBodyInfo(BodyInfo *I) { Info = I; }
+
 protected:
   Decl(Kind K, llvm::StringRef Name, llvm::SMLoc NameLoc, llvm::SMRange Range)
       : TheKind(K), Range(Range), Name(Name), NameLoc(NameLoc) {}
@@ -81,6 +99,10 @@ private:
   bool Exported = false;
   bool LateChecked = false;
   bool Used = false;
+  uint32_t FirstExpr = 0;
+  uint32_t NumExprs = 0;
+  unsigned NumLocals = 0;
+  BodyInfo *Info = nullptr;
   const TemplateDecl *Template = nullptr;
   llvm::ArrayRef<QualType> TemplateArgs;
   llvm::SMRange Range;
@@ -118,36 +140,26 @@ public:
   };
 
   VarDecl(TypeRepr *Type, llvm::StringRef Name, llvm::SMLoc NameLoc,
-          InitStyle Style, llvm::MutableArrayRef<Expr *> InitArgs,
-          bool IsConstexpr,
-          llvm::SMRange Range)
+          InitStyle Style, llvm::ArrayRef<Expr *> InitArgs, bool IsConstexpr,
+          unsigned Index, llvm::SMRange Range)
       : Decl(K_Var, Name, NameLoc, Range), Type(Type), InitArgs(InitArgs),
-        Style(Style), IsConstexpr(IsConstexpr) {}
+        Index(Index), Style(Style), IsConstexpr(IsConstexpr) {}
 
   TypeRepr *getTypeRepr() const { return Type; }
-  /// The resolved type; for "auto", the deduced one. Set by semantic
-  /// analysis, and null if the declaration is ill-formed.
-  QualType getType() const { return Ty; }
-  void setType(QualType T) { Ty = T; }
   InitStyle getInitStyle() const { return Style; }
   /// One expression for Copy, any number for Direct, none for None.
   llvm::ArrayRef<Expr *> getInitArgs() const { return InitArgs; }
-  llvm::MutableArrayRef<Expr *> getMutableInitArgs() { return InitArgs; }
-  void setInitArg(unsigned I, Expr *E) { InitArgs[I] = E; }
-  /// Replaces the initializer as a whole. Semantic analysis uses this to
-  /// rewrite "T x{a, b};" for a class type into "T x = T{a, b};", so that
-  /// later stages see a single way of initializing an object from a list.
-  void setInit(InitStyle S, llvm::MutableArrayRef<Expr *> Args) {
-    Style = S;
-    InitArgs = Args;
-  }
+  /// Position among the local variables of the function, in the order they
+  /// are written. The variable's type is recorded under this number in the
+  /// BodyInfo of the function.
+  unsigned getIndex() const { return Index; }
   bool isConstexpr() const { return IsConstexpr; }
   static bool classof(const Decl *D) { return D->getKind() == K_Var; }
 
 private:
   TypeRepr *Type;
-  QualType Ty;
-  llvm::MutableArrayRef<Expr *> InitArgs;
+  llvm::ArrayRef<Expr *> InitArgs;
+  unsigned Index;
   InitStyle Style;
   bool IsConstexpr;
 };
@@ -158,12 +170,7 @@ struct MemberInit {
   llvm::StringRef Name;
   llvm::SMLoc NameLoc;
   /// The values as written.
-  llvm::MutableArrayRef<Expr *> Args;
-  /// The member being initialized. Set by semantic analysis.
-  const FieldDecl *Field = nullptr;
-  /// One expression of the member's type that produces its initial value,
-  /// built from Args by semantic analysis.
-  Expr *Init = nullptr;
+  llvm::ArrayRef<Expr *> Args;
 };
 
 class FunctionDecl : public Decl {
@@ -223,8 +230,8 @@ public:
   bool isConstructor() const { return FnKind == FunctionKind::Constructor; }
   bool isDestructor() const { return FnKind == FunctionKind::Destructor; }
   /// The member initializer list of a constructor definition.
-  llvm::MutableArrayRef<MemberInit> getMemberInits() const { return Inits; }
-  void setMemberInits(llvm::MutableArrayRef<MemberInit> I) { Inits = I; }
+  llvm::ArrayRef<MemberInit> getMemberInits() const { return Inits; }
+  void setMemberInits(llvm::ArrayRef<MemberInit> I) { Inits = I; }
   /// Position among the constructors of the class, in declaration order.
   unsigned getConstructorIndex() const { return CtorIndex; }
   void setConstructorIndex(unsigned I) { CtorIndex = I; }
@@ -263,7 +270,7 @@ private:
   CompoundStmt *Body;
   const RecordDecl *Parent = nullptr;
   const FunctionDecl *Canonical = nullptr;
-  llvm::MutableArrayRef<MemberInit> Inits;
+  llvm::ArrayRef<MemberInit> Inits;
   unsigned CtorIndex = 0;
   FunctionKind FnKind = FunctionKind::Function;
   bool IsDefaulted = false;
@@ -294,7 +301,6 @@ public:
   /// The "= value" written after the member, or null. It is used whenever
   /// an object is created without a value for this member.
   Expr *getDefaultInit() const { return DefaultInit; }
-  void setDefaultInit(Expr *E) { DefaultInit = E; }
   /// Position among the fields of the class, in declaration order. This is
   /// also the field's position in the object's layout.
   unsigned getIndex() const { return Index; }

@@ -39,10 +39,8 @@ void appendCollapsed(llvm::StringRef Text, std::string &Out) {
 /// possibly negated or converted. Anything else can name functions and
 /// classes of its module.
 bool isSelfContained(const Expr *E) {
-  if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E))
-    return isSelfContained(Cast->getOperand());
   if (const auto *Unary = dyn_cast<UnaryExpr>(E))
-    return !Unary->getOperator() && isSelfContained(Unary->getOperand());
+    return isSelfContained(Unary->getOperand());
   if (const auto *Paren = dyn_cast<ParenExpr>(E))
     return isSelfContained(Paren->getInner());
   return isa<IntegerLiteral>(E) || isa<FloatLiteral>(E) ||

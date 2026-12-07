@@ -35,7 +35,7 @@ QualType Sema::checkIntegerLiteral(IntegerLiteral *L, QualType Hint,
           L->getRange());
     return {};
   }
-  L->setValue(Value);
+  setValue(L, Value);
 
   bool Hinted = Hint && Hint->isInteger();
   QualType Ty = Hinted ? Hint.withoutConst() : Ctx.getInt32Type();
@@ -66,7 +66,7 @@ QualType Sema::checkIntegerLiteral(IntegerLiteral *L, QualType Hint,
     return {};
   }
 
-  L->setType(Ty);
+  setType(L, Ty);
   return Ty;
 }
 

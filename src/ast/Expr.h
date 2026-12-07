@@ -71,10 +71,6 @@ const char *getSpelling(BinaryOp Op);
 const char *getCastKindName(CastKind Kind);
 
 class Expr;
-/// The operator function an expression calls, if it is an operator applied
-/// to an object of class type; null otherwise.
-const FunctionDecl *getOperatorDecl(const Expr *E);
-
 inline bool isPostfix(UnaryOp Op) {
   return Op == UnaryOp::PostInc || Op == UnaryOp::PostDec;
 }
@@ -108,7 +104,6 @@ public:
     K_Call,
     K_Subscript,
     K_Cast,
-    K_ImplicitCast,
     K_Member,
     K_InitList,
     K_This,
@@ -120,62 +115,34 @@ public:
   llvm::SMRange getRange() const { return Range; }
   llvm::SMLoc getLoc() const { return Range.Start; }
 
-  /// Null until semantic analysis has run, and afterwards for an expression
-  /// that contains an error.
-  QualType getType() const { return Ty; }
-  /// Whether the expression names an object (a variable, *p, p[i]) rather
-  /// than producing a temporary value.
-  bool isLValue() const { return LValue; }
-  /// Whether the expression is an rvalue that nevertheless refers to an
-  /// existing object: std::move(x), a call returning T&&, a member of a
-  /// temporary. To the programmer it is simply an rvalue (spec §4.4); the
-  /// compiler has to know that the object is already there, so that it
-  /// moves from it instead of building a new one.
-  bool isXValue() const { return XValue; }
-  /// Whether the expression refers to an object that has an address.
-  bool isGLValue() const { return LValue || XValue; }
-  void setType(QualType T, bool IsLValue = false) {
-    Ty = T;
-    LValue = IsLValue;
-    XValue = false;
-  }
-  void setXValue() {
-    LValue = false;
-    XValue = true;
-  }
-  /// Copies type and value category from another expression.
-  void setTypeFrom(const Expr *Other) {
-    Ty = Other->Ty;
-    LValue = Other->LValue;
-    XValue = Other->XValue;
-  }
+  /// The number of the expression: expressions are numbered in the order
+  /// they are created, which for those of one function is the order they
+  /// are written in. What semantic analysis finds out about an expression
+  /// is kept under this number (see BodyInfo), not in the node.
+  uint32_t getId() const { return Id; }
+  void setId(uint32_t I) { Id = I; }
 
 protected:
   Expr(Kind K, llvm::SMRange Range) : TheKind(K), Range(Range) {}
 
 private:
   Kind TheKind;
-  bool LValue = false;
-  bool XValue = false;
+  uint32_t Id = 0;
   llvm::SMRange Range;
-  QualType Ty;
 };
 
 /// The literal keeps its spelling. Its value is computed during semantic
-/// analysis, once the context has decided the literal's type.
+/// analysis, once the context has decided the literal's type, and recorded
+/// in the BodyInfo.
 class IntegerLiteral : public Expr {
 public:
   IntegerLiteral(llvm::StringRef Text, llvm::SMRange Range)
       : Expr(K_IntegerLiteral, Range), Text(Text) {}
   llvm::StringRef getText() const { return Text; }
-  /// Set by semantic analysis.
-  uint64_t getValue() const { return Value; }
-  void setValue(uint64_t V) { Value = V; }
   static bool classof(const Expr *E) { return E->getKind() == K_IntegerLiteral; }
 
 private:
   llvm::StringRef Text;
-  uint64_t Value = 0;
 };
 
 class FloatLiteral : public Expr {
@@ -206,14 +173,10 @@ public:
   CharLiteral(llvm::StringRef Text, llvm::SMRange Range)
       : Expr(K_CharLiteral, Range), Text(Text) {}
   llvm::StringRef getText() const { return Text; }
-  /// The code unit the literal stands for. Set by semantic analysis.
-  uint8_t getValue() const { return Value; }
-  void setValue(uint8_t V) { Value = V; }
   static bool classof(const Expr *E) { return E->getKind() == K_CharLiteral; }
 
 private:
   llvm::StringRef Text;
-  uint8_t Value = 0;
 };
 
 /// Text includes the quotes and, for a C string, the c prefix.
@@ -223,15 +186,10 @@ public:
       : Expr(K_StringLiteral, Range), Text(Text), IsCString(IsCString) {}
   llvm::StringRef getText() const { return Text; }
   bool isCString() const { return IsCString; }
-  /// The bytes of the string with escapes decoded and without a terminating
-  /// NUL. Set by semantic analysis.
-  llvm::StringRef getBytes() const { return Bytes; }
-  void setBytes(llvm::StringRef B) { Bytes = B; }
   static bool classof(const Expr *E) { return E->getKind() == K_StringLiteral; }
 
 private:
   llvm::StringRef Text;
-  llvm::StringRef Bytes;
   bool IsCString;
 };
 
@@ -258,8 +216,6 @@ public:
   /// For "net::http::get": the module, "net::http". Empty for a name
   /// written on its own.
   llvm::StringRef getQualifier() const { return Qualifier; }
-  Decl *getDecl() const { return D; }
-  void setDecl(Decl *Target) { D = Target; }
   static bool classof(const Expr *E) { return E->getKind() == K_DeclRef; }
 
 private:
@@ -267,7 +223,6 @@ private:
   llvm::StringRef Qualifier;
   llvm::ArrayRef<TypeRepr *> TemplateArgs;
   bool HasTemplateArgs;
-  Decl *D = nullptr;
 };
 
 /// Parentheses are kept in the tree so that diagnostics can tell "(a = b)"
@@ -277,7 +232,6 @@ public:
   ParenExpr(Expr *Inner, llvm::SMRange Range)
       : Expr(K_Paren, Range), Inner(Inner) {}
   Expr *getInner() const { return Inner; }
-  void setInner(Expr *E) { Inner = E; }
   static bool classof(const Expr *E) { return E->getKind() == K_Paren; }
 
 private:
@@ -290,19 +244,13 @@ public:
       : Expr(K_Unary, Range), Op(Op), Operand(Operand), OpLoc(OpLoc) {}
   UnaryOp getOp() const { return Op; }
   Expr *getOperand() const { return Operand; }
-  void setOperand(Expr *E) { Operand = E; }
   llvm::SMLoc getOpLoc() const { return OpLoc; }
-  /// For an operand of class type: the operator function this calls
-  /// (spec §5.6). Null for the built-in operators.
-  const FunctionDecl *getOperator() const { return Operator; }
-  void setOperator(const FunctionDecl *F) { Operator = F; }
   static bool classof(const Expr *E) { return E->getKind() == K_Unary; }
 
 private:
   UnaryOp Op;
   Expr *Operand;
   llvm::SMLoc OpLoc;
-  const FunctionDecl *Operator = nullptr;
 };
 
 /// Covers arithmetic, comparison, logical and assignment operators.
@@ -314,14 +262,7 @@ public:
   BinaryOp getOp() const { return Op; }
   Expr *getLHS() const { return LHS; }
   Expr *getRHS() const { return RHS; }
-  void setLHS(Expr *E) { LHS = E; }
-  void setRHS(Expr *E) { RHS = E; }
   llvm::SMLoc getOpLoc() const { return OpLoc; }
-  /// For operands of class type: the operator function this calls
-  /// (spec §5.6). Null for the built-in operators. "a != b" refers to
-  /// operator== and negates its result.
-  const FunctionDecl *getOperator() const { return Operator; }
-  void setOperator(const FunctionDecl *F) { Operator = F; }
   static bool classof(const Expr *E) { return E->getKind() == K_Binary; }
 
 private:
@@ -329,7 +270,6 @@ private:
   Expr *LHS;
   Expr *RHS;
   llvm::SMLoc OpLoc;
-  const FunctionDecl *Operator = nullptr;
 };
 
 /// cond ? then : else
@@ -340,9 +280,6 @@ public:
   Expr *getCond() const { return Cond; }
   Expr *getThen() const { return Then; }
   Expr *getElse() const { return Else; }
-  void setCond(Expr *E) { Cond = E; }
-  void setThen(Expr *E) { Then = E; }
-  void setElse(Expr *E) { Else = E; }
   static bool classof(const Expr *E) { return E->getKind() == K_Conditional; }
 
 private:
@@ -353,23 +290,16 @@ private:
 
 class CallExpr : public Expr {
 public:
-  CallExpr(Expr *Callee, llvm::MutableArrayRef<Expr *> Args,
+  CallExpr(Expr *Callee, llvm::ArrayRef<Expr *> Args,
            llvm::SMRange Range)
       : Expr(K_Call, Range), Callee(Callee), Args(Args) {}
   Expr *getCallee() const { return Callee; }
   llvm::ArrayRef<Expr *> getArgs() const { return Args; }
-  void setArg(unsigned I, Expr *E) { Args[I] = E; }
-  /// The function being called. Set by semantic analysis, whichever way
-  /// the callee was written: f(x), obj.f(x), ptr->f(x), or a member
-  /// function calling another one on the same object.
-  FunctionDecl *getCalleeDecl() const { return CalleeDecl; }
-  void setCalleeDecl(FunctionDecl *F) { CalleeDecl = F; }
   static bool classof(const Expr *E) { return E->getKind() == K_Call; }
 
 private:
   Expr *Callee;
-  FunctionDecl *CalleeDecl = nullptr;
-  llvm::MutableArrayRef<Expr *> Args;
+  llvm::ArrayRef<Expr *> Args;
 };
 
 /// base[index]
@@ -379,18 +309,11 @@ public:
       : Expr(K_Subscript, Range), Base(Base), Index(Index) {}
   Expr *getBase() const { return Base; }
   Expr *getIndex() const { return Index; }
-  void setBase(Expr *E) { Base = E; }
-  void setIndex(Expr *E) { Index = E; }
-  /// For a base of class type: the operator[] this calls. Null for a
-  /// pointer.
-  const FunctionDecl *getOperator() const { return Operator; }
-  void setOperator(const FunctionDecl *F) { Operator = F; }
   static bool classof(const Expr *E) { return E->getKind() == K_Subscript; }
 
 private:
   Expr *Base;
   Expr *Index;
-  const FunctionDecl *Operator = nullptr;
 };
 
 /// An explicit conversion. Kern has no C-style casts (spec §4.3).
@@ -402,7 +325,6 @@ public:
   /// The target type as written. The resolved type is Expr::getType().
   TypeRepr *getTypeRepr() const { return Type; }
   Expr *getOperand() const { return Operand; }
-  void setOperand(Expr *E) { Operand = E; }
   static bool classof(const Expr *E) { return E->getKind() == K_Cast; }
 
 private:
@@ -422,18 +344,12 @@ public:
   bool isArrow() const { return IsArrow; }
   llvm::StringRef getName() const { return Name; }
   llvm::SMLoc getNameLoc() const { return NameLoc; }
-  /// The member the name refers to: a FieldDecl, or a FunctionDecl when
-  /// the expression is the callee of a member function call. Set by
-  /// semantic analysis.
-  const Decl *getMember() const { return Member; }
-  void setMember(const Decl *D) { Member = D; }
   static bool classof(const Expr *E) { return E->getKind() == K_Member; }
 
 private:
   Expr *Base;
   llvm::StringRef Name;
   llvm::SMLoc NameLoc;
-  const Decl *Member = nullptr;
   bool IsArrow;
 };
 
@@ -445,21 +361,11 @@ private:
 /// when rewriting "T x{a, b};".
 class InitListExpr : public Expr {
 public:
-  InitListExpr(TypeRepr *Type, llvm::MutableArrayRef<Expr *> Args,
+  InitListExpr(TypeRepr *Type, llvm::ArrayRef<Expr *> Args,
                llvm::SMRange Range)
       : Expr(K_InitList, Range), Type(Type), Args(Args) {}
   TypeRepr *getTypeRepr() const { return Type; }
   llvm::ArrayRef<Expr *> getArgs() const { return Args; }
-  void setArg(unsigned I, Expr *E) { Args[I] = E; }
-  /// The constructor the values are passed to, or null when the class is
-  /// an aggregate and the values initialize its members directly. Set by
-  /// semantic analysis.
-  const FunctionDecl *getConstructor() const { return Ctor; }
-  void setConstructor(const FunctionDecl *F) { Ctor = F; }
-  /// "T{x}" where x is itself a T and T has no constructors: the new
-  /// object is a copy of x, or x itself if x is a temporary.
-  bool isCopy() const { return IsCopy; }
-  void setCopy() { IsCopy = true; }
   /// Whether it was written with parentheses, "T(x)". For a class that
   /// is the same as "T{x}". For anything else it is a conversion the
   /// programmer asked for, like "double(x)", which matters in a template,
@@ -470,9 +376,7 @@ public:
 
 private:
   TypeRepr *Type;
-  llvm::MutableArrayRef<Expr *> Args;
-  const FunctionDecl *Ctor = nullptr;
-  bool IsCopy = false;
+  llvm::ArrayRef<Expr *> Args;
   bool IsParenthesized = false;
 };
 
@@ -490,17 +394,13 @@ public:
 /// variable is moved out of a function instead of copied.
 class MoveExpr : public Expr {
 public:
-  MoveExpr(Expr *Operand, bool IsImplicit, llvm::SMRange Range)
-      : Expr(K_Move, Range), Operand(Operand), IsImplicit(IsImplicit) {}
+  MoveExpr(Expr *Operand, llvm::SMRange Range)
+      : Expr(K_Move, Range), Operand(Operand) {}
   Expr *getOperand() const { return Operand; }
-  void setOperand(Expr *E) { Operand = E; }
-  /// Whether the compiler added it.
-  bool isImplicit() const { return IsImplicit; }
   static bool classof(const Expr *E) { return E->getKind() == K_Move; }
 
 private:
   Expr *Operand;
-  bool IsImplicit;
 };
 
 /// The memory functions of the standard library that the compiler
@@ -517,45 +417,18 @@ enum class BuiltinFn : uint8_t {
 class BuiltinCallExpr : public Expr {
 public:
   BuiltinCallExpr(BuiltinFn Fn, TypeRepr *TypeArg,
-                  llvm::MutableArrayRef<Expr *> Args, llvm::SMRange Range)
+                  llvm::ArrayRef<Expr *> Args, llvm::SMRange Range)
       : Expr(K_BuiltinCall, Range), Fn(Fn), TypeArg(TypeArg), Args(Args) {}
   BuiltinFn getFn() const { return Fn; }
   /// The T of "std::allocate<T>", or null.
   TypeRepr *getTypeArg() const { return TypeArg; }
-  llvm::MutableArrayRef<Expr *> getArgs() const { return Args; }
-  /// The type the function works on: what is allocated, constructed or
-  /// destroyed. Set by semantic analysis.
-  QualType getObjectType() const { return ObjectTy; }
-  void setObjectType(QualType T) { ObjectTy = T; }
-  /// For construct_at: the value the new object is created from, "T{...}"
-  /// built from the arguments after the pointer. Set by semantic analysis.
-  Expr *getInit() const { return Init; }
-  void setInit(Expr *E) { Init = E; }
+  llvm::ArrayRef<Expr *> getArgs() const { return Args; }
   static bool classof(const Expr *E) { return E->getKind() == K_BuiltinCall; }
 
 private:
   BuiltinFn Fn;
   TypeRepr *TypeArg;
-  llvm::MutableArrayRef<Expr *> Args;
-  QualType ObjectTy;
-  Expr *Init = nullptr;
-};
-
-/// A conversion the programmer did not write: int32_t widened to int64_t,
-/// nullptr turned into a typed pointer, and so on. Only semantic analysis
-/// creates these. The target type is the node's own type, so later stages
-/// never have to work out which conversions apply where.
-class ImplicitCastExpr : public Expr {
-public:
-  ImplicitCastExpr(Expr *Operand, QualType To)
-      : Expr(K_ImplicitCast, Operand->getRange()), Operand(Operand) {
-    setType(To);
-  }
-  Expr *getOperand() const { return Operand; }
-  static bool classof(const Expr *E) { return E->getKind() == K_ImplicitCast; }
-
-private:
-  Expr *Operand;
+  llvm::ArrayRef<Expr *> Args;
 };
 
 } // namespace kern

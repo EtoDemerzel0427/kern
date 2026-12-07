@@ -67,7 +67,6 @@ class ExprStmt : public Stmt {
 public:
   ExprStmt(Expr *E, llvm::SMRange Range) : Stmt(K_Expr, Range), E(E) {}
   Expr *getExpr() const { return E; }
-  void setExpr(Expr *X) { E = X; }
   static bool classof(const Stmt *S) { return S->getKind() == K_Expr; }
 
 private:
@@ -81,7 +80,6 @@ public:
       : Stmt(K_If, Range), Init(Init), Cond(Cond), Then(Then), Else(Else) {}
   Stmt *getInit() const { return Init; }
   Expr *getCond() const { return Cond; }
-  void setCond(Expr *E) { Cond = E; }
   Stmt *getThen() const { return Then; }
   Stmt *getElse() const { return Else; }
   static bool classof(const Stmt *S) { return S->getKind() == K_If; }
@@ -98,7 +96,6 @@ public:
   WhileStmt(Expr *Cond, Stmt *Body, llvm::SMRange Range)
       : Stmt(K_While, Range), Cond(Cond), Body(Body) {}
   Expr *getCond() const { return Cond; }
-  void setCond(Expr *E) { Cond = E; }
   Stmt *getBody() const { return Body; }
   static bool classof(const Stmt *S) { return S->getKind() == K_While; }
 
@@ -114,7 +111,6 @@ public:
       : Stmt(K_Do, Range), Body(Body), Cond(Cond) {}
   Stmt *getBody() const { return Body; }
   Expr *getCond() const { return Cond; }
-  void setCond(Expr *E) { Cond = E; }
   static bool classof(const Stmt *S) { return S->getKind() == K_Do; }
 
 private:
@@ -129,9 +125,7 @@ public:
       : Stmt(K_For, Range), Init(Init), Cond(Cond), Inc(Inc), Body(Body) {}
   Stmt *getInit() const { return Init; }
   Expr *getCond() const { return Cond; }
-  void setCond(Expr *E) { Cond = E; }
   Expr *getInc() const { return Inc; }
-  void setInc(Expr *E) { Inc = E; }
   Stmt *getBody() const { return Body; }
   static bool classof(const Stmt *S) { return S->getKind() == K_For; }
 
@@ -148,7 +142,6 @@ public:
   ReturnStmt(Expr *Value, llvm::SMRange Range)
       : Stmt(K_Return, Range), Value(Value) {}
   Expr *getValue() const { return Value; }
-  void setValue(Expr *E) { Value = E; }
   static bool classof(const Stmt *S) { return S->getKind() == K_Return; }
 
 private:

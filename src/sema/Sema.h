@@ -1,6 +1,7 @@
 #ifndef KERN_SEMA_SEMA_H
 #define KERN_SEMA_SEMA_H
 
+#include "ast/BodyInfo.h"
 #include "ast/Decl.h"
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
@@ -97,6 +98,7 @@ private:
   /// other classes: such an object would be infinitely large.
   void checkRecordCycles(RecordDecl *R);
   void checkDefaultMemberInits(RecordDecl *R);
+  void checkDefaultMemberInitsImpl(RecordDecl *R);
   /// The first member that has no value when an object is created without
   /// an initializer ("T x;"), or null if every member has one.
   const FieldDecl *findUninitializedField(const RecordDecl *R) const;
@@ -170,6 +172,34 @@ private:
   /// Hint is the type the context would like, if it has a preference. Only
   /// integer literals look at it: a literal has no type of its own and takes
   /// the hinted one (spec §1).
+  //===--- What is known about an expression ------------------------------===//
+  //
+  // Nothing is written into the syntax tree. What checking finds out goes
+  // into the record of the code being checked (see BodyInfo).
+
+  QualType typeOf(const Expr *E) const { return Body->typeOf(E); }
+  bool isLValue(const Expr *E) const { return Body->isLValue(E); }
+  bool isXValue(const Expr *E) const { return Body->isXValue(E); }
+  bool isGLValue(const Expr *E) const { return Body->isGLValue(E); }
+  void setType(const Expr *E, QualType T, bool IsLValue = false) {
+    Body->setType(E, T, IsLValue);
+  }
+  void setXValue(const Expr *E) { Body->setXValue(E); }
+  void setTypeFrom(const Expr *E, const Expr *Other) {
+    Body->setTypeFrom(E, Other);
+  }
+  Decl *declOf(const DeclRefExpr *E) const { return Body->declOf(E); }
+  const Decl *memberOf(const MemberExpr *E) const { return Body->memberOf(E); }
+  FunctionDecl *calleeOf(const CallExpr *E) const { return Body->calleeOf(E); }
+  const FunctionDecl *operatorOf(const Expr *E) const {
+    return Body->operatorOf(E);
+  }
+  void setTarget(const Expr *E, const Decl *D) { Body->setTarget(E, D); }
+  void setValue(const Expr *E, uint64_t V) { Body->setValue(E, V); }
+  void setObjectType(const BuiltinCallExpr *E, QualType T) {
+    Body->builtin(E).ObjectTy = T;
+  }
+
   QualType checkExpr(Expr *E, QualType Hint = {});
   QualType checkExprOfKind(Expr *E, QualType Hint);
 
@@ -223,12 +253,10 @@ private:
   };
   /// Picks the function a call refers to among the candidates sharing its
   /// name (spec §6), checks the arguments and converts them to the
-  /// parameter types. SetArg stores a converted argument back into the
-  /// call. Returns null after reporting an error. Arguments beyond the
+  /// parameter types. Returns null after reporting an error. Arguments beyond the
   /// parameters of a variadic function are left for the caller.
   FunctionDecl *resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
                                 llvm::ArrayRef<Expr *> Args,
-                                llvm::function_ref<void(unsigned, Expr *)> SetArg,
                                 const CallSite &Site);
 
   /// The part of checkInitList for a class with constructors: picks the
@@ -243,7 +271,7 @@ private:
     Copy,    // an lvalue: the copy constructor runs
     Move,    // std::move(x) and the like: the move constructor runs
   };
-  static InitSource classifyInit(const Expr *E);
+  InitSource classifyInit(const Expr *E);
   /// Checks that a new object of class type T can be initialized from E,
   /// that is, that the copy or move constructor it needs exists and is
   /// accessible.
@@ -258,7 +286,6 @@ private:
   /// candidates that are not found by name.
   const FunctionDecl *
   resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
-                  llvm::function_ref<void(unsigned, Expr *)> SetOperand,
                   llvm::SMLoc OpLoc, llvm::SMRange Range,
                   unsigned MarkerParams = 0,
                   llvm::ArrayRef<FunctionDecl *> Extra = {});
@@ -398,6 +425,9 @@ private:
   ModuleDecl *CurModule = nullptr;
   /// The file the declaration being checked is in.
   TranslationUnit *CurFile = nullptr;
+  /// The record of the code being checked: a function body, or the
+  /// default member initializers of a class.
+  BodyInfo *Body = nullptr;
   /// The function whose body is being checked.
   FunctionDecl *CurFunction = nullptr;
   /// Whether only declarations are being checked (see checkModule).

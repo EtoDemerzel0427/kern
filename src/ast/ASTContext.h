@@ -1,6 +1,7 @@
 #ifndef KERN_AST_ASTCONTEXT_H
 #define KERN_AST_ASTCONTEXT_H
 
+#include "ast/BodyInfo.h"
 #include "ast/Type.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -8,6 +9,7 @@
 #include "llvm/Support/Allocator.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/ADT/SmallVector.h"
+#include <deque>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -34,7 +36,20 @@ public:
   template <typename T, typename... Args> T *create(Args &&...A) {
     static_assert(std::is_trivially_destructible_v<T>,
                   "AST nodes are never destroyed");
-    return new (Allocator.Allocate<T>()) T(std::forward<Args>(A)...);
+    T *Node = new (Allocator.Allocate<T>()) T(std::forward<Args>(A)...);
+    // Expressions are numbered as they are made (see Expr::getId).
+    if constexpr (requires { Node->setId(0u); })
+      Node->setId(NextExprId++);
+    return Node;
+  }
+  /// The number the next expression gets.
+  uint32_t getNextExprId() const { return NextExprId; }
+  /// Makes a record of what checking some code finds out, for the
+  /// expressions numbered First to First + Count - 1 and for NumLocals
+  /// local variables.
+  BodyInfo *createBodyInfo(uint32_t First, uint32_t Count,
+                           unsigned NumLocals = 0) {
+    return &BodyInfos.emplace_back(First, Count, NumLocals);
   }
 
   /// Copies a temporary list (typically a SmallVector built while parsing)
@@ -134,6 +149,8 @@ private:
   llvm::DenseMap<const TemplateDecl *, std::vector<Instantiation>>
       Instantiations;
   std::vector<Decl *> AllInstantiations;
+  std::deque<BodyInfo> BodyInfos;
+  uint32_t NextExprId = 1;
   std::vector<FunctionDecl *> UsedInstantiations;
   size_t NextUsedInstantiation = 0;
   llvm::DenseMap<const Decl *, llvm::SMLoc> InstantiationLocs;

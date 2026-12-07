@@ -1,6 +1,7 @@
 #include "lower/Lower.h"
 
 #include "ast/ASTContext.h"
+#include "ast/BodyInfo.h"
 #include "ast/Decl.h"
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
@@ -172,6 +173,8 @@ private:
 
   /// Evaluates E and returns its value. If E names an object, this reads it.
   Value emitRValue(const Expr *E);
+  /// The same before any implicit conversion of E is applied.
+  Value emitOwnRValue(const Expr *E);
   /// Evaluates E, which must name an object, and returns the object's
   /// address.
   Value emitLValue(const Expr *E);
@@ -187,6 +190,10 @@ private:
   /// initializer is written for it.
   void emitDefaultInit(Value Dest, QualType T);
   void emitInitList(const InitListExpr *E, Value Dest);
+  /// Initializes member F of an object of class R, at Addr, from the
+  /// default written for it in the class.
+  void emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *F,
+                             Value Addr);
   /// Initializes the raw storage at Dest as a copy of the object at Src,
   /// or by moving from it: with the class's copy or move constructor if it
   /// wrote one, member by member if the constructor is the compiler's, or
@@ -234,8 +241,35 @@ private:
                           QualType IndexTy, bool Negate);
   Value emitConversion(Value V, QualType From, QualType To);
 
+  //===--- What semantic analysis found out -------------------------------===//
+
+  QualType typeOf(const Expr *E) const { return Info->typeOf(E); }
+  bool isLValue(const Expr *E) const { return Info->isLValue(E); }
+  bool isXValue(const Expr *E) const { return Info->isXValue(E); }
+  bool isGLValue(const Expr *E) const { return Info->isGLValue(E); }
+  const Decl *declOf(const DeclRefExpr *E) const { return Info->declOf(E); }
+  const Decl *memberOf(const MemberExpr *E) const { return Info->memberOf(E); }
+  const FunctionDecl *calleeOf(const CallExpr *E) const {
+    return Info->calleeOf(E);
+  }
+  const FunctionDecl *operatorOf(const Expr *E) const {
+    return Info->operatorOf(E);
+  }
+  const FunctionDecl *constructorOf(const InitListExpr *E) const {
+    return Info->constructorOf(E);
+  }
+  bool isCopy(const InitListExpr *E) const { return Info->isCopy(E); }
+  template <typename LiteralT> auto valueOf(const LiteralT *E) const {
+    return Info->valueOf(E);
+  }
+  llvm::StringRef bytesOf(const StringLiteral *E) const {
+    return Info->bytesOf(E);
+  }
+
   ASTContext &Ctx;
   kir::Module &Out;
+  /// The record of the code the expression being lowered belongs to.
+  const BodyInfo *Info = nullptr;
   kir::Builder B;
   QualType Bool, Int32, Int64;
 
@@ -317,6 +351,7 @@ void Lower::emitFunction(const FunctionDecl *F) {
   Out.Functions.push_back(std::make_unique<kir::Function>(F));
   B = kir::Builder(*Out.Functions.back());
   CurDecl = F;
+  Info = F->getBodyInfo();
   Locals.clear();
   Cleanups.clear();
   Temporaries.clear();
@@ -459,17 +494,18 @@ void Lower::emitAssign(Value Dest, Value Src, QualType T, bool IsMove) {
 //===----------------------------------------------------------------------===//
 
 void Lower::emitLocalVar(const VarDecl *V) {
-  QualType T = V->getType();
+  const VarInfo &Var = Info->var(V);
+  QualType T = Var.Ty;
   if (T->isReference()) {
     // A reference is bound once and never changes, so it needs no storage
     // of its own: the name simply stands for the address it was bound to.
     const Expr *Init = V->getInitArgs()[0];
-    QualType InitTy = Init->getType();
+    QualType InitTy = typeOf(Init);
     // A member of a temporary: "const T& r = f().m;". The temporary dies
     // at the end of this declaration, so the reference keeps its own copy
     // of the member (moved out of the temporary).
-    bool IsTemporaryMember = Init->isXValue() && isa<MemberExpr>(Init);
-    if ((!Init->isGLValue() || IsTemporaryMember) && isAggregate(InitTy)) {
+    bool IsTemporaryMember = isXValue(Init) && isa<MemberExpr>(Init);
+    if ((!isGLValue(Init) || IsTemporaryMember) && isAggregate(InitTy)) {
       // "const T& r = T{...};" The temporary lives as long as the
       // reference does (lifetime extension), so it is created and
       // destroyed like a local variable.
@@ -492,7 +528,9 @@ void Lower::emitLocalVar(const VarDecl *V) {
 
   {
     FullExpr Scope(*this);
-    if (!V->getInitArgs().empty())
+    if (Var.Init) // "T x{a, b};" for a class
+      emitInit(Var.Init, Slot, T);
+    else if (!V->getInitArgs().empty())
       emitInit(V->getInitArgs()[0], Slot, T);
     else if (V->getInitStyle() == VarDecl::InitStyle::None)
       emitDefaultInit(Slot, T); // "T x;", a class whose members have defaults
@@ -510,13 +548,15 @@ void Lower::emitMemberInits(const FunctionDecl *Ctor) {
     Value Addr = B.field(ThisValue, R->getType(), F->getIndex());
     // The value comes from the member initializer list, else from the
     // member's default, else from its type's default constructor.
-    const Expr *Init = F->getDefaultInit();
-    for (const MemberInit &MI : Ctor->getMemberInits())
+    const Expr *Init = nullptr;
+    for (const MemberInitInfo &MI : Info->getMemberInits())
       if (MI.Field == F)
         Init = MI.Init;
     FullExpr Scope(*this);
     if (Init)
       emitInit(Init, Addr, F->getType());
+    else if (F->getDefaultInit())
+      emitDefaultMemberInit(R, F, Addr);
     else
       emitDefaultInit(Addr, F->getType());
   }
@@ -548,7 +588,7 @@ void Lower::emitStmtImpl(const Stmt *S) {
     FullExpr Scope(*this);
     // The value is thrown away, but a class value still needs somewhere to
     // be built.
-    if (isAggregate(E->getType()))
+    if (isAggregate(typeOf(E)))
       emitObjectAddress(E);
     else
       emitRValue(E);
@@ -657,7 +697,7 @@ void Lower::emitStmtImpl(const Stmt *S) {
     B.setInsertPoint(Inc);
     if (F->getInc()) {
       FullExpr Scope(*this);
-      if (isAggregate(F->getInc()->getType()))
+      if (isAggregate(typeOf(F->getInc())))
         emitObjectAddress(F->getInc());
       else
         emitRValue(F->getInc());
@@ -772,34 +812,44 @@ void Lower::emitDefaultInit(Value Dest, QualType T) {
   for (const FieldDecl *F : R->getFields()) {
     Value Addr = B.field(Dest, T, F->getIndex());
     if (F->getDefaultInit())
-      emitInit(F->getDefaultInit(), Addr, F->getType());
+      emitDefaultMemberInit(R, F, Addr);
     else
       emitDefaultInit(Addr, F->getType());
   }
 }
 
+void Lower::emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *F,
+                                  Value Addr) {
+  // The initializer was checked with its class, not with the function
+  // that is being lowered: what is known about it is recorded there.
+  const BodyInfo *Outer = Info;
+  Info = R->getBodyInfo();
+  emitInit(F->getDefaultInit(), Addr, F->getType());
+  Info = Outer;
+}
+
 // T{a, b}: each value initializes the member in the same position; the
 // members after the last value get their default.
 void Lower::emitInitList(const InitListExpr *E, Value Dest) {
-  const RecordDecl *R = E->getType()->getRecordDecl();
+  const RecordDecl *R = typeOf(E)->getRecordDecl();
   llvm::ArrayRef<Expr *> Args = E->getArgs();
-  if (E->isCopy()) { // "T{other}" for a class without constructors
+  if (isCopy(E)) { // "T{other}" for a class without constructors
     emitAggregate(Args[0], Dest);
     return;
   }
   // A class with constructors: the values are arguments to one of them.
-  if (const FunctionDecl *Ctor = E->getConstructor()) {
+  if (const FunctionDecl *Ctor = constructorOf(E)) {
     if (Ctor == R->getCopyConstructor() || Ctor == R->getMoveConstructor()) {
       // "T{other}". If other is a temporary, the new object is built
       // directly from it and no constructor runs (copy elision, as C++
       // guarantees since C++17).
       const Expr *Source = Args[0];
-      if (!Source->isGLValue()) {
+      if (!isGLValue(Source)) {
         emitAggregate(Source, Dest);
         return;
       }
       if (Ctor->isDefaulted()) {
-        emitCopyOrMove(Dest, emitLValue(Source), E->getType(),
+        emitCopyOrMove(Dest, emitLValue(Source), typeOf(E),
                        Ctor == R->getMoveConstructor());
         return;
       }
@@ -808,11 +858,11 @@ void Lower::emitInitList(const InitListExpr *E, Value Dest) {
     return;
   }
   for (const FieldDecl *F : R->getFields()) {
-    Value Addr = B.field(Dest, E->getType(), F->getIndex());
+    Value Addr = B.field(Dest, typeOf(E), F->getIndex());
     if (F->getIndex() < Args.size())
       emitInit(Args[F->getIndex()], Addr, F->getType());
     else if (F->getDefaultInit())
-      emitInit(F->getDefaultInit(), Addr, F->getType());
+      emitDefaultMemberInit(R, F, Addr);
     else
       emitDefaultInit(Addr, F->getType());
   }
@@ -824,12 +874,12 @@ void Lower::emitInitList(const InitListExpr *E, Value Dest) {
 
 Value Lower::emitLValue(const Expr *E) {
   // An operator function returning "T&": "v[i]", "a = b", "++it".
-  if (getOperatorDecl(E))
+  if (operatorOf(E))
     return emitOverloadedOperator(E);
 
   switch (E->getKind()) {
   case Expr::K_DeclRef: {
-    const Decl *D = cast<DeclRefExpr>(E)->getDecl();
+    const Decl *D = declOf(cast<DeclRefExpr>(E));
     // A data member named inside a member function: this->m.
     if (const auto *F = dyn_cast<FieldDecl>(D))
       return B.field(ThisValue, CurDecl->getParent()->getType(),
@@ -881,8 +931,8 @@ Value Lower::emitLValue(const Expr *E) {
     const auto *Sub = cast<SubscriptExpr>(E);
     Value Base = emitRValue(Sub->getBase());
     Value Index = emitRValue(Sub->getIndex());
-    return emitPointerOffset(Base, Sub->getBase()->getType(), Index,
-                             Sub->getIndex()->getType(), /*Negate=*/false);
+    return emitPointerOffset(Base, typeOf(Sub->getBase()), Index,
+                             typeOf(Sub->getIndex()), /*Negate=*/false);
   }
 
   case Expr::K_Binary:
@@ -897,20 +947,20 @@ Value Lower::emitLValue(const Expr *E) {
 }
 
 Value Lower::emitObjectAddress(const Expr *E) {
-  if (E->isGLValue())
+  if (isGLValue(E))
     return emitLValue(E);
-  Value Temp = B.slot(E->getType(), "tmp");
+  Value Temp = B.slot(typeOf(E), "tmp");
   emitAggregate(E, Temp);
-  pushTemporary(Temp, E->getType());
+  pushTemporary(Temp, typeOf(E));
   return Temp;
 }
 
 Value Lower::emitReferenceBinding(const Expr *E) {
-  if (E->isGLValue() || isAggregate(E->getType()))
+  if (isGLValue(E) || isAggregate(typeOf(E)))
     return emitObjectAddress(E);
   // "const int32_t& r = 5": the value needs an object to live in.
-  Value Temp = B.slot(E->getType(), "ref.tmp");
-  B.store(emitRValue(E), Temp, E->getType());
+  Value Temp = B.slot(typeOf(E), "ref.tmp");
+  B.store(emitRValue(E), Temp, typeOf(E));
   return Temp;
 }
 
@@ -920,20 +970,20 @@ Value Lower::emitMemberAddress(const MemberExpr *E) {
   const Expr *Base = E->getBase();
   Value Object = E->isArrow() ? emitRValue(Base) : emitObjectAddress(Base);
   QualType ObjectTy =
-      E->isArrow() ? Base->getType()->getPointee() : Base->getType();
+      E->isArrow() ? typeOf(Base)->getPointee() : typeOf(Base);
   return B.field(Object, ObjectTy,
-                 cast<FieldDecl>(E->getMember())->getIndex());
+                 cast<FieldDecl>(memberOf(E))->getIndex());
 }
 
 void Lower::emitAggregate(const Expr *E, Value Dest) {
   // An expression that names an existing object: the new object is a
   // copy of it, or, for std::move(x) and the like, takes over its value.
-  if (E->isGLValue()) {
-    bool IsMove = E->isXValue() && !E->getType().isConst();
-    emitCopyOrMove(Dest, emitLValue(E), E->getType(), IsMove);
+  if (isGLValue(E)) {
+    bool IsMove = isXValue(E) && !typeOf(E).isConst();
+    emitCopyOrMove(Dest, emitLValue(E), typeOf(E), IsMove);
     return;
   }
-  if (getOperatorDecl(E)) { // "a + b" builds its result straight in Dest
+  if (operatorOf(E)) { // "a + b" builds its result straight in Dest
     emitOverloadedOperator(E, Dest);
     return;
   }
@@ -951,14 +1001,11 @@ void Lower::emitAggregate(const Expr *E, Value Dest) {
   case Expr::K_Cast: // a cast to the operand's own type
     emitAggregate(cast<CastExpr>(E)->getOperand(), Dest);
     return;
-  case Expr::K_ImplicitCast: // a temporary bound to "const T&"
-    emitAggregate(cast<ImplicitCastExpr>(E)->getOperand(), Dest);
-    return;
   case Expr::K_Move: // std::move of a temporary: nothing to move from
     emitAggregate(cast<MoveExpr>(E)->getOperand(), Dest);
     return;
   case Expr::K_Member: // f().m, a member of a temporary
-    B.copy(Dest, emitMemberAddress(cast<MemberExpr>(E)), E->getType());
+    B.copy(Dest, emitMemberAddress(cast<MemberExpr>(E)), typeOf(E));
     return;
   case Expr::K_Conditional: {
     // Only the chosen branch is evaluated, straight into Dest.
@@ -985,7 +1032,8 @@ void Lower::emitAggregate(const Expr *E, Value Dest) {
 
 // The memory functions (spec §11).
 Value Lower::emitBuiltinCall(const BuiltinCallExpr *E) {
-  QualType T = E->getObjectType();
+  BuiltinCallInfo Builtin = Info->builtinOf(E);
+  QualType T = Builtin.ObjectTy;
 
   switch (E->getFn()) {
   case BuiltinFn::Allocate:
@@ -998,7 +1046,7 @@ Value Lower::emitBuiltinCall(const BuiltinCallExpr *E) {
   }
   case BuiltinFn::ConstructAt: {
     Value Ptr = emitRValue(E->getArgs()[0]);
-    emitInit(E->getInit(), Ptr, T);
+    emitInit(Builtin.Init, Ptr, T);
     return Ptr;
   }
   case BuiltinFn::DestroyAt: {
@@ -1020,18 +1068,27 @@ Value Lower::emitZeroValue(QualType T) {
 }
 
 Value Lower::emitRValue(const Expr *E) {
-  QualType T = E->getType();
+  // A conversion nobody wrote: the value of E itself, then converted.
+  const ExprInfo &I = Info->get(E);
+  Value V = emitOwnRValue(E);
+  return I.Converted ? emitConversion(V, I.Ty, I.Converted) : V;
+}
+
+Value Lower::emitOwnRValue(const Expr *E) {
+  const ExprInfo &Own = Info->get(E);
+  QualType T = Own.Ty;
+  bool OwnGLValue = Own.LValue || Own.XValue;
   assert(!isAggregate(T) && "class values are built with emitAggregate");
 
-  if (getOperatorDecl(E)) {
+  if (operatorOf(E)) {
     Value V = emitOverloadedOperator(E);
     // An operator function returning T& yields an address.
-    return E->isGLValue() ? B.load(V, T) : V;
+    return OwnGLValue ? B.load(V, T) : V;
   }
 
   switch (E->getKind()) {
   case Expr::K_IntegerLiteral:
-    return B.constInt(T, cast<IntegerLiteral>(E)->getValue());
+    return B.constInt(T, valueOf(cast<IntegerLiteral>(E)));
 
   case Expr::K_FloatLiteral: {
     // The digits are kept as written, so that 0.1f is rounded once, to
@@ -1047,11 +1104,11 @@ Value Lower::emitRValue(const Expr *E) {
     return B.constInt(Bool, cast<BoolLiteral>(E)->getValue());
 
   case Expr::K_CharLiteral:
-    return B.constInt(T, cast<CharLiteral>(E)->getValue());
+    return B.constInt(T, valueOf(cast<CharLiteral>(E)));
 
   case Expr::K_StringLiteral:
     // The address of the constant bytes is the value of the literal.
-    return B.string(cast<StringLiteral>(E)->getBytes());
+    return B.string(bytesOf(cast<StringLiteral>(E)));
 
   case Expr::K_NullptrLiteral:
     return B.constNull();
@@ -1083,7 +1140,7 @@ Value Lower::emitRValue(const Expr *E) {
   case Expr::K_Call: {
     Value V = emitCall(cast<CallExpr>(E));
     // A call returning T& yields an address; the value is behind it.
-    return E->isGLValue() ? B.load(V, T) : V;
+    return OwnGLValue ? B.load(V, T) : V;
   }
 
   case Expr::K_Move:
@@ -1097,18 +1154,14 @@ Value Lower::emitRValue(const Expr *E) {
 
   case Expr::K_Cast: {
     const Expr *Operand = cast<CastExpr>(E)->getOperand();
-    return emitConversion(emitRValue(Operand), Operand->getType(), T);
-  }
-  case Expr::K_ImplicitCast: {
-    const Expr *Operand = cast<ImplicitCastExpr>(E)->getOperand();
-    return emitConversion(emitRValue(Operand), Operand->getType(), T);
+    return emitConversion(emitRValue(Operand), typeOf(Operand), T);
   }
   }
   llvm_unreachable("unknown expression kind");
 }
 
 Value Lower::emitUnary(const UnaryExpr *E) {
-  QualType T = E->getType();
+  QualType T = Info->get(E).Ty;
   switch (E->getOp()) {
   case UnaryOp::Plus:
     return emitRValue(E->getOperand());
@@ -1131,7 +1184,7 @@ Value Lower::emitUnary(const UnaryExpr *E) {
 }
 
 Value Lower::emitIncDec(const UnaryExpr *E, bool WantAddress) {
-  QualType T = E->getOperand()->getType();
+  QualType T = typeOf(E->getOperand());
   bool IsInc = E->getOp() == UnaryOp::PreInc || E->getOp() == UnaryOp::PostInc;
 
   Value Addr = emitLValue(E->getOperand());
@@ -1161,11 +1214,11 @@ Value Lower::emitBinary(const BinaryExpr *E) {
   // Left operand first, always (spec §7.1).
   Value L = emitRValue(E->getLHS());
   Value R = emitRValue(E->getRHS());
-  return emitBinaryOp(Op, L, R, E->getLHS()->getType(), E->getRHS()->getType());
+  return emitBinaryOp(Op, L, R, typeOf(E->getLHS()), typeOf(E->getRHS()));
 }
 
 Value Lower::emitAssignment(const BinaryExpr *E, bool WantAddress) {
-  QualType T = E->getLHS()->getType();
+  QualType T = typeOf(E->getLHS());
 
   // Kern evaluates strictly left to right, so the destination is computed
   // before the value. (C++17 does it the other way round for assignments.)
@@ -1183,7 +1236,7 @@ Value Lower::emitAssignment(const BinaryExpr *E, bool WantAddress) {
     Value Old = B.load(Addr, T);
     Value R = emitRValue(E->getRHS());
     V = emitBinaryOp(getUnderlyingOp(E->getOp()), Old, R, T,
-                     E->getRHS()->getType());
+                     typeOf(E->getRHS()));
   }
   B.store(V, Addr, T);
   return WantAddress ? Addr : V;
@@ -1238,7 +1291,7 @@ Value Lower::emitConditional(const ConditionalExpr *E) {
 
   B.setInsertPoint(End);
   // A pointer, a null pointer and a reference are all addresses.
-  QualType T = E->getType();
+  QualType T = Info->get(E).Ty;
   if (T->isPointer() || T->isNullPtr())
     T = QualType();
   return B.phi(T, {{ThenValue, ThenEnd}, {ElseValue, ElseEnd}});
@@ -1266,7 +1319,7 @@ Value Lower::emitCall(const CallExpr *E, Value Dest) {
   const Expr *CalleeExpr = E->getCallee();
   while (const auto *P = dyn_cast<ParenExpr>(CalleeExpr))
     CalleeExpr = P->getInner();
-  const FunctionDecl *Decl = E->getCalleeDecl();
+  const FunctionDecl *Decl = calleeOf(E);
 
   llvm::SmallVector<Value, 8> Args;
   bool ResultIsTemporary = false;
@@ -1301,13 +1354,13 @@ void Lower::emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
     const Expr *Arg = Args[I];
     if (I < Params.size() && Params[I]->getType()->isReference()) {
       Out.push_back(emitReferenceBinding(Arg));
-    } else if (isAggregate(Arg->getType())) {
+    } else if (isAggregate(typeOf(Arg))) {
       // Pass by value: the callee gets its own object, built in a slot of
       // this frame. It is a temporary of the caller, which destroys it at
       // the end of the full expression; the callee never does.
-      Value Copy = B.slot(Arg->getType(), "arg");
+      Value Copy = B.slot(typeOf(Arg), "arg");
       emitAggregate(Arg, Copy);
-      pushTemporary(Copy, Arg->getType());
+      pushTemporary(Copy, typeOf(Arg));
       Out.push_back(Copy);
     } else {
       Out.push_back(emitRValue(Arg));
@@ -1316,7 +1369,7 @@ void Lower::emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
 }
 
 Value Lower::emitOverloadedOperator(const Expr *E, Value Dest) {
-  const FunctionDecl *Decl = getOperatorDecl(E);
+  const FunctionDecl *Decl = operatorOf(E);
   llvm::SmallVector<Expr *, 2> Operands;
   bool IsPostfix = false, Negate = false;
   if (const auto *U = dyn_cast<UnaryExpr>(E)) {

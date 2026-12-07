@@ -482,7 +482,7 @@ Expr *Parser::parsePrimary() {
         return nullptr;
       if (!expect(tok::r_paren, "to close 'std::move('"))
         return nullptr;
-      return Ctx.create<MoveExpr>(Operand, /*IsImplicit=*/false,
+      return Ctx.create<MoveExpr>(Operand,
                                   rangeFrom(Start));
     }
     // "geom::area(s)" and "geom::Point{1, 2}": a name from another

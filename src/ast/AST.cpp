@@ -228,16 +228,6 @@ llvm::StringRef kern::FunctionDecl::getOperatorSpelling() const {
   return Rest;
 }
 
-const kern::FunctionDecl *kern::getOperatorDecl(const Expr *E) {
-  if (const auto *U = llvm::dyn_cast<UnaryExpr>(E))
-    return U->getOperator();
-  if (const auto *B = llvm::dyn_cast<BinaryExpr>(E))
-    return B->getOperator();
-  if (const auto *S = llvm::dyn_cast<SubscriptExpr>(E))
-    return S->getOperator();
-  return nullptr;
-}
-
 std::string kern::ModuleDecl::getName() const {
   std::string Name;
   for (llvm::StringRef Rest = Namespace; !Rest.empty();) {

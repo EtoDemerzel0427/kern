@@ -746,6 +746,7 @@ Decl *Parser::parseDeclAfterExport() {
 //   field
 //   type name function-rest
 RecordDecl *Parser::parseRecordDecl() {
+  uint32_t FirstExpr = Ctx.getNextExprId();
   llvm::SMLoc Start = cur().getLocation();
   bool IsClass = consume().is(tok::kw_class);
 
@@ -816,6 +817,7 @@ RecordDecl *Parser::parseRecordDecl() {
                                    Ctx.copyArray<FunctionDecl *>(Methods),
                                    Ctx.copyArray<FunctionDecl *>(Constructors),
                                    Destructor, rangeFrom(Start));
+  R->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   for (FunctionDecl *M : Methods)
     M->setParent(R);
   for (FunctionDecl *C : Constructors)
@@ -1009,6 +1011,8 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                              TypeRepr *ReturnType, Token Name,
                                              bool IsExternC, bool IsMember,
                                              llvm::StringRef OperatorName) {
+  uint32_t FirstExpr = Ctx.getNextExprId();
+  NumLocals = 0;
   consume(); // '('
 
   llvm::SmallVector<ParamDecl *, 8> Params;
@@ -1083,6 +1087,8 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                      Name.getLocation(),
                                      Ctx.copyArray<ParamDecl *>(Params), Body,
                                      IsExternC, IsVariadic, rangeFrom(Start));
+  F->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
+  F->setNumLocals(NumLocals);
   F->setConst(IsConst);
   if (IsDefaulted)
     F->setDefaulted();
@@ -1100,6 +1106,8 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
 FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
                                                    Token Name,
                                                    bool IsDestructor) {
+  uint32_t FirstExpr = Ctx.getNextExprId();
+  NumLocals = 0;
   const char *What = IsDestructor ? "destructor" : "constructor";
   consume(); // '('
 
@@ -1204,6 +1212,8 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
                                      Ctx.copyArray<ParamDecl *>(Params), Body,
                                      /*IsExternC=*/false, /*IsVariadic=*/false,
                                      rangeFrom(Start));
+  F->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
+  F->setNumLocals(NumLocals);
   F->setFunctionKind(IsDestructor ? FunctionDecl::FunctionKind::Destructor
                                   : FunctionDecl::FunctionKind::Constructor);
   F->setMemberInits(Ctx.copyArray<MemberInit>(Inits));
@@ -1346,5 +1356,5 @@ VarDecl *Parser::parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
 
   return Ctx.create<VarDecl>(Type, Name.getText(), Name.getLocation(), Style,
                              Ctx.copyArray<Expr *>(Args), IsConstexpr,
-                             rangeFrom(Start));
+                             NumLocals++, rangeFrom(Start));
 }

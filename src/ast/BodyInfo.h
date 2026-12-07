@@ -1,0 +1,232 @@
+#ifndef KERN_AST_BODYINFO_H
+#define KERN_AST_BODYINFO_H
+
+#include "ast/Decl.h"
+#include "ast/Expr.h"
+#include "ast/Type.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/Support/Casting.h"
+#include <vector>
+
+namespace kern {
+
+/// What semantic analysis finds out about one expression.
+struct ExprInfo {
+  /// The type of the expression itself. Null for an expression that
+  /// contains an error.
+  QualType Ty;
+  /// If not null: the value is implicitly converted to this type where it
+  /// is used ("int64_t x = i;" converts i).
+  QualType Converted;
+  /// The declaration the expression resolves to, whichever kind of
+  /// expression it is:
+  ///  - a name: what it names;
+  ///  - obj.name: the member, a FieldDecl, or a FunctionDecl when the
+  ///    expression is the callee of a member function call;
+  ///  - a call: the function being called, whichever way the callee was
+  ///    written: f(x), obj.f(x), ptr->f(x), or a member function calling
+  ///    another one on the same object;
+  ///  - an operator applied to an object of class type: the operator
+  ///    function (spec §5.6). "a != b" refers to operator== and negates its
+  ///    result. Null for the built-in operators;
+  ///  - T{a, b}: the constructor the values are passed to. Null when the
+  ///    class is an aggregate and the values initialize its members.
+  Decl *Target = nullptr;
+  /// An integer literal: its value. A character literal: the code unit it
+  /// stands for.
+  uint64_t Value = 0;
+  bool LValue = false;
+  bool XValue = false;
+  /// "T{x}" where x is itself a T and T has no constructors: the new
+  /// object is a copy of x, or x itself if x is a temporary.
+  bool IsCopy = false;
+  /// "return local;": the variable is about to be destroyed, so where it
+  /// is returned it is an rvalue, as if std::move(local) had been written.
+  bool Moved = false;
+};
+
+/// What semantic analysis finds out about a call of a memory builtin.
+struct BuiltinCallInfo {
+  /// The type the function works on: what is allocated, constructed or
+  /// destroyed.
+  QualType ObjectTy;
+  /// For construct_at: the value the new object is created from, "T{...}"
+  /// built from the arguments after the pointer.
+  Expr *Init = nullptr;
+};
+
+/// What semantic analysis finds out about a local variable.
+struct VarInfo {
+  /// The type; for "auto", the deduced one. Null if the declaration is
+  /// ill-formed.
+  QualType Ty;
+  /// For a variable of class type written "T x{a, b};" or "T x;": the
+  /// expression "T{a, b}" that builds it, so that later stages see a single
+  /// way of initializing an object from a list. Null otherwise: the
+  /// initializer is the one that was written.
+  Expr *Init = nullptr;
+};
+
+/// What semantic analysis finds out about one entry of a constructor's
+/// member initializer list.
+struct MemberInitInfo {
+  /// The member being initialized.
+  const FieldDecl *Field = nullptr;
+  /// One expression of the member's type that produces its initial value,
+  /// built from the values that were written.
+  Expr *Init = nullptr;
+};
+
+/// The result of checking one piece of code: the body of a function, or the
+/// default member initializers of a class.
+///
+/// The syntax tree is only read by semantic analysis. Everything that is
+/// found out about it - the type of each expression, which declaration a
+/// name refers to, where a value is converted - is recorded here, beside
+/// the tree. That is what lets one tree be checked more than once: a
+/// template is a single tree, and each instantiation is one more BodyInfo
+/// for it.
+///
+/// Expressions are numbered as they are parsed, so those of one function
+/// have consecutive numbers and their records are a plain array.
+class BodyInfo {
+public:
+  /// The expressions numbered First to First + Count - 1 are those written
+  /// in the code this is about. Others can be recorded too: semantic
+  /// analysis creates a few expressions of its own.
+  /// NumLocals is the number of local variables declared in it.
+  BodyInfo(uint32_t First, uint32_t Count, unsigned NumLocals = 0)
+      : First(First), Dense(Count), Vars(NumLocals) {}
+
+  ExprInfo &get(const Expr *E) {
+    uint32_t Index = E->getId() - First;
+    return Index < Dense.size() ? Dense[Index] : Extra[E->getId()];
+  }
+  const ExprInfo &get(const Expr *E) const {
+    return const_cast<BodyInfo *>(this)->get(E);
+  }
+
+  //===--- As the expression is used --------------------------------------===//
+  //
+  // An implicit conversion is part of how the surrounding code sees an
+  // expression: "i" in "int64_t x = i;" is an int64_t value there, not an
+  // int32_t object.
+
+  /// Null for an expression that contains an error.
+  QualType typeOf(const Expr *E) const {
+    const ExprInfo &I = get(E);
+    return I.Converted ? I.Converted : I.Ty;
+  }
+  /// Whether the expression names an object (a variable, *p, p[i]) rather
+  /// than producing a temporary value.
+  bool isLValue(const Expr *E) const {
+    const ExprInfo &I = get(E);
+    return I.LValue && !I.Converted && !I.Moved;
+  }
+  /// Whether the expression is an rvalue that nevertheless refers to an
+  /// existing object: std::move(x), a call returning T&&, a member of a
+  /// temporary. To the programmer it is simply an rvalue (spec §4.4); the
+  /// compiler has to know that the object is already there, so that it
+  /// moves from it instead of building a new one.
+  bool isXValue(const Expr *E) const {
+    const ExprInfo &I = get(E);
+    return (I.XValue || I.Moved) && !I.Converted;
+  }
+  /// Whether the expression refers to an object that has an address.
+  bool isGLValue(const Expr *E) const { return isLValue(E) || isXValue(E); }
+
+  //===--- Recording ------------------------------------------------------===//
+
+  void setType(const Expr *E, QualType T, bool IsLValue = false) {
+    ExprInfo &I = get(E);
+    I.Ty = T;
+    I.LValue = IsLValue;
+    I.XValue = false;
+  }
+  void setXValue(const Expr *E) {
+    ExprInfo &I = get(E);
+    I.LValue = false;
+    I.XValue = true;
+  }
+  /// Copies type and value category from another expression.
+  void setTypeFrom(const Expr *E, const Expr *Other) {
+    QualType T = typeOf(Other);
+    bool L = isLValue(Other), X = isXValue(Other);
+    ExprInfo &I = get(E);
+    I.Ty = T;
+    I.LValue = L;
+    I.XValue = X;
+  }
+
+  //===--- What an expression resolves to ---------------------------------===//
+
+  Decl *declOf(const DeclRefExpr *E) const { return get(E).Target; }
+  const Decl *memberOf(const MemberExpr *E) const { return get(E).Target; }
+  FunctionDecl *calleeOf(const CallExpr *E) const {
+    return llvm::cast_or_null<FunctionDecl>(get(E).Target);
+  }
+  /// The operator function an expression calls, if it is an operator
+  /// applied to an object of class type; null otherwise.
+  const FunctionDecl *operatorOf(const Expr *E) const {
+    if (!llvm::isa<UnaryExpr>(E) && !llvm::isa<BinaryExpr>(E) &&
+        !llvm::isa<SubscriptExpr>(E))
+      return nullptr;
+    return llvm::cast_or_null<FunctionDecl>(get(E).Target);
+  }
+  const FunctionDecl *constructorOf(const InitListExpr *E) const {
+    return llvm::cast_or_null<FunctionDecl>(get(E).Target);
+  }
+  bool isCopy(const InitListExpr *E) const { return get(E).IsCopy; }
+  uint64_t valueOf(const IntegerLiteral *E) const { return get(E).Value; }
+  uint8_t valueOf(const CharLiteral *E) const {
+    return static_cast<uint8_t>(get(E).Value);
+  }
+  /// The bytes of the string with escapes decoded and without a terminating
+  /// NUL.
+  llvm::StringRef bytesOf(const StringLiteral *E) const {
+    return Strings.lookup(E->getId());
+  }
+  BuiltinCallInfo builtinOf(const BuiltinCallExpr *E) const {
+    return Builtins.lookup(E->getId());
+  }
+
+  void setTarget(const Expr *E, const Decl *D) {
+    get(E).Target = const_cast<Decl *>(D);
+  }
+  void setValue(const Expr *E, uint64_t V) { get(E).Value = V; }
+  void setImplicitMove(const Expr *E) { get(E).Moved = true; }
+  void setCopy(const InitListExpr *E) { get(E).IsCopy = true; }
+  void setBytes(const StringLiteral *E, llvm::StringRef Bytes) {
+    Strings[E->getId()] = Bytes;
+  }
+  BuiltinCallInfo &builtin(const BuiltinCallExpr *E) {
+    return Builtins[E->getId()];
+  }
+
+  //===--- Declarations inside the code -----------------------------------===//
+
+  VarInfo &var(const VarDecl *V) { return Vars[V->getIndex()]; }
+  const VarInfo &var(const VarDecl *V) const { return Vars[V->getIndex()]; }
+  QualType typeOf(const VarDecl *V) const { return var(V).Ty; }
+
+  /// The entries of the member initializer list of a constructor, in the
+  /// order they are written.
+  llvm::ArrayRef<MemberInitInfo> getMemberInits() const { return MemberInits; }
+  void addMemberInit(const FieldDecl *Field, Expr *Init) {
+    MemberInits.push_back({Field, Init});
+  }
+
+private:
+  uint32_t First;
+  std::vector<ExprInfo> Dense;
+  llvm::DenseMap<uint32_t, ExprInfo> Extra;
+  std::vector<VarInfo> Vars;
+  std::vector<MemberInitInfo> MemberInits;
+  // Kept apart because few expressions are of these kinds.
+  llvm::DenseMap<uint32_t, llvm::StringRef> Strings;
+  llvm::DenseMap<uint32_t, BuiltinCallInfo> Builtins;
+};
+
+} // namespace kern
+
+#endif

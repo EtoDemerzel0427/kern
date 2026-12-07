@@ -1,5 +1,7 @@
 #include "ast/ASTDumper.h"
 
+#include "ast/BodyInfo.h"
+
 #include "ast/Decl.h"
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
@@ -26,9 +28,42 @@ public:
     for (const Decl *D : TU.getDecls())
       dump(D);
   }
-  void dump(const Decl *D);
+  void dump(const Decl *D) {
+    // The expressions of a function or class are described by its record.
+    const BodyInfo *Outer = Info;
+    if (D->getBodyInfo())
+      Info = D->getBodyInfo();
+    dumpDecl(D);
+    Info = Outer;
+  }
+  void dumpDecl(const Decl *D);
   void dump(const Stmt *S);
-  void dump(const Expr *E);
+  void dump(const Expr *E) {
+    // A conversion nobody wrote is shown as a node around the expression.
+    if (Info && Info->get(E).Converted) {
+      header("ImplicitCastExpr", E->getLoc()) << " : '";
+      printType(Info->get(E).Converted, OS);
+      OS << "'\n";
+      Indent I(*this);
+      dumpMoved(E);
+      return;
+    }
+    dumpMoved(E);
+  }
+  /// "return local;" moves out of the variable; shown as the std::move
+  /// nobody wrote.
+  void dumpMoved(const Expr *E) {
+    if (Info && Info->get(E).Moved) {
+      header("MoveExpr", E->getLoc()) << " : '";
+      printType(Info->get(E).Ty, OS);
+      OS << "' xvalue implicit\n";
+      Indent I(*this);
+      dumpExpr(E);
+      return;
+    }
+    dumpExpr(E);
+  }
+  void dumpExpr(const Expr *E);
 
 private:
   /// Starts a line: indentation, the node's name and its location.
@@ -57,13 +92,14 @@ private:
   /// After semantic analysis every expression has a type; print it, and mark
   /// lvalues. Straight out of the parser there is nothing to print.
   llvm::raw_ostream &exprType(const Expr *E) {
-    if (E->getType()) {
+    if (Info && Info->get(E).Ty) {
+      const ExprInfo &I = Info->get(E);
       OS << " : '";
-      printType(E->getType(), OS);
+      printType(I.Ty, OS);
       OS << '\'';
-      if (E->isLValue())
+      if (I.LValue)
         OS << " lvalue";
-      else if (E->isXValue())
+      else if (I.XValue)
         OS << " xvalue";
     }
     return OS;
@@ -78,9 +114,12 @@ private:
   const llvm::SourceMgr &SM;
   llvm::raw_ostream &OS;
   unsigned Depth = 0;
+  /// What semantic analysis recorded for the code being printed, if it
+  /// has run.
+  const BodyInfo *Info = nullptr;
 };
 
-void Dumper::dump(const Decl *D) {
+void Dumper::dumpDecl(const Decl *D) {
   switch (D->getKind()) {
   case Decl::K_Function: {
     const auto *F = cast<FunctionDecl>(D);
@@ -104,12 +143,16 @@ void Dumper::dump(const Decl *D) {
     Indent I(*this);
     for (const ParamDecl *P : F->getParams())
       dump(P);
+    llvm::ArrayRef<MemberInitInfo> Checked;
+    if (Info)
+      Checked = Info->getMemberInits();
     for (const MemberInit &MI : F->getMemberInits()) {
       header("MemberInit", MI.NameLoc) << ' ' << MI.Name << '\n';
       Indent Inner(*this);
       // After semantic analysis the values are folded into one expression.
-      if (MI.Init)
-        dump(MI.Init);
+      size_t I = &MI - F->getMemberInits().begin();
+      if (I < Checked.size() && Checked[I].Init)
+        dump(Checked[I].Init);
       else
         for (const Expr *Arg : MI.Args)
           dump(Arg);
@@ -182,7 +225,9 @@ void Dumper::dump(const Decl *D) {
     const auto *V = cast<VarDecl>(D);
     header("VarDecl", V->getLoc()) << ' ' << V->getName();
     type(V->getTypeRepr());
-    switch (V->getInitStyle()) {
+    // Once checked, "T x{a, b};" for a class is "T x = T{a, b};".
+    const Expr *Folded = Info ? Info->var(V).Init : nullptr;
+    switch (Folded ? VarDecl::InitStyle::Copy : V->getInitStyle()) {
     case VarDecl::InitStyle::None:
       OS << " init=none";
       break;
@@ -197,6 +242,10 @@ void Dumper::dump(const Decl *D) {
       OS << " constexpr";
     OS << '\n';
     Indent I(*this);
+    if (Folded) {
+      dump(Folded);
+      return;
+    }
     for (const Expr *Arg : V->getInitArgs())
       dump(Arg);
     return;
@@ -282,7 +331,7 @@ void Dumper::dump(const Stmt *S) {
   }
 }
 
-void Dumper::dump(const Expr *E) {
+void Dumper::dumpExpr(const Expr *E) {
   switch (E->getKind()) {
   case Expr::K_IntegerLiteral:
     header("IntegerLiteral", E->getLoc())
@@ -342,7 +391,7 @@ void Dumper::dump(const Expr *E) {
     header("UnaryExpr", E->getLoc())
         << (isPostfix(U->getOp()) ? " postfix '" : " prefix '")
         << getSpelling(U->getOp()) << "'";
-    if (U->getOperator())
+    if (Info && Info->operatorOf(U))
       OS << " overloaded";
     exprType(E) << '\n';
     Indent I(*this);
@@ -352,7 +401,7 @@ void Dumper::dump(const Expr *E) {
   case Expr::K_Binary: {
     const auto *B = cast<BinaryExpr>(E);
     header("BinaryExpr", E->getLoc()) << " '" << getSpelling(B->getOp()) << "'";
-    if (B->getOperator())
+    if (Info && Info->operatorOf(B))
       OS << " overloaded";
     exprType(E) << '\n';
     Indent I(*this);
@@ -384,7 +433,7 @@ void Dumper::dump(const Expr *E) {
   case Expr::K_Subscript: {
     const auto *Sub = cast<SubscriptExpr>(E);
     header("SubscriptExpr", E->getLoc());
-    if (Sub->getOperator())
+    if (Info && Info->operatorOf(Sub))
       OS << " overloaded";
     exprType(E) << '\n';
     Indent I(*this);
@@ -416,9 +465,9 @@ void Dumper::dump(const Expr *E) {
     if (L->getTypeRepr())
       type(L->getTypeRepr());
     exprType(E);
-    if (L->getConstructor())
+    if (Info && Info->constructorOf(L))
       OS << " constructor";
-    if (L->isCopy())
+    if (Info && Info->isCopy(L))
       OS << " copy";
     OS << '\n';
     Indent I(*this);
@@ -433,10 +482,7 @@ void Dumper::dump(const Expr *E) {
   case Expr::K_Move: {
     const auto *M = cast<MoveExpr>(E);
     header("MoveExpr", E->getLoc());
-    exprType(E);
-    if (M->isImplicit())
-      OS << " implicit";
-    OS << '\n';
+    exprType(E) << '\n';
     Indent I(*this);
     dump(M->getOperand());
     return;
@@ -451,20 +497,13 @@ void Dumper::dump(const Expr *E) {
     Indent I(*this);
     // Once checked, the values a new object is created from are the
     // arguments of the initializer.
-    if (B->getInit()) {
+    if (const Expr *Init = Info ? Info->builtinOf(B).Init : nullptr) {
       dump(B->getArgs()[0]);
-      dump(B->getInit());
+      dump(Init);
     } else {
       for (const Expr *Arg : B->getArgs())
         dump(Arg);
     }
-    return;
-  }
-  case Expr::K_ImplicitCast: {
-    header("ImplicitCastExpr", E->getLoc());
-    exprType(E) << '\n';
-    Indent I(*this);
-    dump(cast<ImplicitCastExpr>(E)->getOperand());
     return;
   }
   }
