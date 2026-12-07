@@ -1844,12 +1844,19 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       }
       // The arguments fit both equally well. Then a function wins over
       // one made from a template, and of two made from templates the one
-      // from the more specialized template (spec §8.6).
+      // from the more specialized template (spec §8.6). If the two take
+      // the same arguments, the one that requires more (spec §8.7).
       if (NeverWorse && !OnceBetter) {
         const TemplateDecl *TI = Viable[I]->getTemplate();
         const TemplateDecl *TJ = Viable[J]->getTemplate();
-        if (TI && TJ)
-          OnceBetter = TI != TJ && compareSpecialization(TI, TJ) < 0;
+        if (TI && TJ && TI != TJ)
+          OnceBetter = compareSpecialization(TI, TJ) < 0 ||
+                       (haveSameSignature(TI, TJ) &&
+                        compareConstraints(TI, TJ) < 0);
+        else if (!TI && !TJ)
+          OnceBetter = haveSameParams(Viable[I], Viable[J]) &&
+                       Viable[I]->isConst() == Viable[J]->isConst() &&
+                       compareConstraints(Viable[I], Viable[J]) < 0;
         else
           OnceBetter = TJ && !TI;
       }

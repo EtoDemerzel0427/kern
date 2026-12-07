@@ -1201,6 +1201,17 @@ void Sema::checkOperatorTemplate(TemplateDecl *T) {
   Drop();
 }
 
+bool Sema::haveSameSignature(const TemplateDecl *A, const TemplateDecl *B) {
+  llvm::ArrayRef<TemplateParam> AP = A->getParams(), BP = B->getParams();
+  if (AP.size() != BP.size())
+    return false;
+  for (size_t I = 0; I != AP.size(); ++I)
+    if (AP[I].ValueType != BP[I].ValueType)
+      return false;
+  return isAtLeastAsSpecialized(A, B, /*Exact=*/true) &&
+         isAtLeastAsSpecialized(B, A, /*Exact=*/true);
+}
+
 void Sema::declareFunctionTemplate(TemplateDecl *T) {
   auto &List = CurModule->FunctionTemplates[T->getName()];
   if (List.empty()) {
@@ -1211,12 +1222,7 @@ void Sema::declareFunctionTemplate(TemplateDecl *T) {
   // Another template that takes exactly the same arguments, whatever its
   // parameters are called, is the same template written twice.
   for (const TemplateDecl *Prev : List) {
-    llvm::ArrayRef<TemplateParam> A = Prev->getParams(), B = T->getParams();
-    bool SameParams = A.size() == B.size();
-    for (size_t I = 0; SameParams && I != A.size(); ++I)
-      SameParams = A[I].ValueType == B[I].ValueType;
-    if (!SameParams || !isAtLeastAsSpecialized(Prev, T, /*Exact=*/true) ||
-        !isAtLeastAsSpecialized(T, Prev, /*Exact=*/true))
+    if (!haveSameSignature(Prev, T))
       continue;
     // Templates that require different things are different templates.
     if (!sameConstraint(Prev->getRequiresClause(), T->getRequiresClause()))
@@ -1744,4 +1750,232 @@ QualType Sema::checkConceptId(DeclRefExpr *E, const ConceptDecl *C) {
   setType(E, Ctx.getBoolType());
   setValue(E, Holds);
   return Ctx.getBoolType();
+}
+
+//===----------------------------------------------------------------------===//
+// Which constraint requires more (spec §8.7)
+//===----------------------------------------------------------------------===//
+
+/// Decides whether one constraint requires everything another one does,
+/// the way C++ does it ("subsumption"), without looking at any type.
+///
+/// A constraint is taken apart into the conditions it is made of: '&&'
+/// and '||' are followed, a concept is replaced by its definition, and
+/// what is left - a requires-expression, a comparison, a negation - is a
+/// condition. Two conditions are the same only if they are the same piece
+/// of source text asked about the same template parameters; "sizeof(T) <=
+/// 4" written out twice is two conditions. That is why conditions that
+/// are meant to be compared have to be given a name, as a concept.
+///
+/// P requires everything Q does if, whichever way P can hold, each thing
+/// Q asks for is among what holds then.
+class Sema::ConstraintOrder {
+public:
+  explicit ConstraintOrder(Sema &S) : S(S) {}
+
+  /// What a template parameter name stands for: "$0" for the first
+  /// parameter of the template the constraint belongs to, or what a
+  /// concept was asked about, written in those terms.
+  using Env = llvm::StringMap<std::string>;
+
+  static Env paramsOf(const TemplateDecl *T) {
+    Env Out;
+    for (size_t I = 0; I != T->getParams().size(); ++I)
+      Out[T->getParams()[I].Name] = "$" + std::to_string(I);
+    return Out;
+  }
+
+  /// Whether P, written in module M, requires everything Q does.
+  bool subsumes(Expr *P, const Env &PEnv, Expr *Q, const Env &QEnv,
+                const TemplateDecl *Where) {
+    Clauses PWays, QNeeds;
+    bool Ok = true;
+    // Nothing required: holds in one way, in which nothing is known.
+    if (P)
+      PWays = normalForm(P, PEnv, Where->getModule(), Where->getFile(),
+                         /*Disjunctive=*/true, 0, Ok);
+    else
+      PWays.emplace_back();
+    if (Q)
+      QNeeds = normalForm(Q, QEnv, Where->getModule(), Where->getFile(),
+                          /*Disjunctive=*/false, 0, Ok);
+    if (!Ok)
+      return false;
+    for (const Clause &Way : PWays)
+      for (const Clause &Need : QNeeds)
+        if (llvm::none_of(Way, [&](unsigned A) {
+              return llvm::is_contained(Need, A);
+            }))
+          return false;
+    return true;
+  }
+
+private:
+  /// The conditions of one clause, by number.
+  using Clause = llvm::SmallVector<unsigned, 4>;
+  using Clauses = std::vector<Clause>;
+  /// More clauses than this and the constraints are not compared.
+  static constexpr size_t MaxClauses = 4096;
+
+  unsigned atom(const Expr *E, const Env &Params) {
+    // Only the parameters the condition names make it what it is:
+    // "Small<T>" in "concept Both<T, U>" is the same condition whatever U
+    // is.
+    std::string Text = sourceText(E->getRange());
+    std::vector<std::string> Used;
+    for (size_t I = 0; I != Text.size();) {
+      if (!isalpha(static_cast<unsigned char>(Text[I])) && Text[I] != '_') {
+        ++I;
+        continue;
+      }
+      size_t End = I;
+      while (End != Text.size() &&
+             (isalnum(static_cast<unsigned char>(Text[End])) ||
+              Text[End] == '_'))
+        ++End;
+      // "auto:1": the name of a parameter written as 'auto'.
+      if (auto It = Params.find(Text.substr(I, End - I)); It != Params.end())
+        Used.push_back(It->getKey().str() + "=" + It->second);
+      I = End;
+    }
+    // The condition a shorthand stands for has no text of its own that
+    // names the parameter: "Key auto x".
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
+      for (const TypeRepr *Arg : Ref->getTemplateArgs())
+        Used.push_back("<" + canonical(Arg, Params));
+    llvm::sort(Used);
+    Used.erase(std::unique(Used.begin(), Used.end()), Used.end());
+    std::string Key = llvm::join(Used, ";");
+    for (size_t I = 0; I != Atoms.size(); ++I)
+      if (Atoms[I].first == E && Atoms[I].second == Key)
+        return I;
+    Atoms.push_back({E, std::move(Key)});
+    return Atoms.size() - 1;
+  }
+
+  /// A type as it is written, with the template parameters replaced by
+  /// what they stand for.
+  std::string canonical(const TypeRepr *T, const Env &Params) {
+    std::string Const = T->isConst() ? "const " : "";
+    if (const auto *N = dyn_cast<NamedTypeRepr>(T)) {
+      if (N->getQualifier().empty() && !N->hasTemplateArgs())
+        if (auto It = Params.find(N->getName()); It != Params.end())
+          return Const + It->second;
+      std::string Out = Const;
+      if (!N->getQualifier().empty())
+        Out += N->getQualifier().str() + "::";
+      Out += N->getName();
+      if (N->hasTemplateArgs()) {
+        Out += "<";
+        for (const TypeRepr *Arg : N->getTemplateArgs())
+          Out += canonical(Arg, Params) + ",";
+        Out += ">";
+      }
+      return Out;
+    }
+    if (const auto *P = dyn_cast<PointerTypeRepr>(T))
+      return canonical(P->getPointee(), Params) + (T->isConst() ? "*const" : "*");
+    if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(T))
+      return canonical(Ref->getReferent(), Params) + (Ref->isRValue() ? "&&" : "&");
+    if (const auto *B = dyn_cast<BuiltinTypeRepr>(T))
+      return Const + getBuiltinTypeName(B->getBuiltinKind());
+    // A value. A template parameter on its own is what it stands for; any
+    // other expression is only ever the same as itself.
+    const Expr *Value = withoutParens(cast<ValueTypeRepr>(T)->getValue());
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(Value);
+        Ref && Ref->getQualifier().empty() && !Ref->hasTemplateArgs())
+      if (auto It = Params.find(Ref->getName()); It != Params.end())
+        return It->second;
+    return "(" + sourceText(Value->getRange()) + "@" +
+           std::to_string(reinterpret_cast<uintptr_t>(Value)) + ")";
+  }
+
+  /// The constraint as a list of clauses. Disjunctive: the ways it can
+  /// hold, each a list of conditions that hold together. Otherwise: what
+  /// it asks for, each a list of conditions one of which has to hold.
+  Clauses normalForm(Expr *E, const Env &Params, const ModuleDecl *Mod,
+                     TranslationUnit *File, bool Disjunctive, unsigned Depth,
+                     bool &Ok) {
+    Expr *Inner = const_cast<Expr *>(withoutParens(E));
+    if (auto *B = dyn_cast<BinaryExpr>(Inner);
+        B && (B->getOp() == BinaryOp::LogicalAnd ||
+              B->getOp() == BinaryOp::LogicalOr)) {
+      Clauses L = normalForm(B->getLHS(), Params, Mod, File, Disjunctive,
+                             Depth, Ok);
+      Clauses Rs = normalForm(B->getRHS(), Params, Mod, File, Disjunctive,
+                              Depth, Ok);
+      if (!Ok)
+        return {};
+      // '||' adds ways to hold and '&&' adds things asked for; the other
+      // way round, every clause of one side meets every clause of the
+      // other.
+      if ((B->getOp() == BinaryOp::LogicalOr) == Disjunctive) {
+        L.insert(L.end(), Rs.begin(), Rs.end());
+        Ok = L.size() <= MaxClauses;
+        return L;
+      }
+      if (L.size() * Rs.size() > MaxClauses) {
+        Ok = false;
+        return {};
+      }
+      Clauses Out;
+      for (const Clause &A : L)
+        for (const Clause &C : Rs) {
+          Out.push_back(A);
+          Out.back().append(C.begin(), C.end());
+        }
+      return Out;
+    }
+    if (auto *Ref = dyn_cast<DeclRefExpr>(Inner);
+        Ref && Ref->hasTemplateArgs() && Depth < MaxInstantiationDepth) {
+      // Looked up where the constraint is written.
+      const ConceptDecl *C;
+      {
+        ConstraintScope Scope(S, Mod, File, {}, {}, Ref->getLoc());
+        C = S.findConcept(Ref->getQualifier(), Ref->getName(), Ref->getRange());
+      }
+      if (C && C->getParams().size() == Ref->getTemplateArgs().size()) {
+        Env Inside;
+        for (size_t I = 0; I != C->getParams().size(); ++I)
+          Inside[C->getParams()[I].Name] =
+              canonical(Ref->getTemplateArgs()[I], Params);
+        return normalForm(C->getConstraint(), Inside, C->getModule(),
+                          C->getFile(), Disjunctive, Depth + 1, Ok);
+      }
+    }
+    return {Clause{atom(Inner, Params)}};
+  }
+
+  Sema &S;
+  std::vector<std::pair<const Expr *, std::string>> Atoms;
+};
+
+int Sema::compareConstraints(const TemplateDecl *A, const TemplateDecl *B) {
+  // The names in the arguments of a concept mean what they mean in the
+  // module they are written in.
+  if (A->getModule() != B->getModule() ||
+      (!A->getRequiresClause() && !B->getRequiresClause()))
+    return 0;
+  ConstraintOrder Order(*this);
+  ConstraintOrder::Env AEnv = ConstraintOrder::paramsOf(A);
+  ConstraintOrder::Env BEnv = ConstraintOrder::paramsOf(B);
+  bool AB = Order.subsumes(A->getRequiresClause(), AEnv,
+                           B->getRequiresClause(), BEnv, A);
+  bool BA = Order.subsumes(B->getRequiresClause(), BEnv,
+                           A->getRequiresClause(), AEnv, A);
+  return AB == BA ? 0 : AB ? -1 : 1;
+}
+
+int Sema::compareConstraints(const FunctionDecl *A, const FunctionDecl *B) {
+  if (A->getParent() != B->getParent() ||
+      (!A->getRequiresClause() && !B->getRequiresClause()))
+    return 0;
+  const TemplateDecl *T = A->getParent()->getTemplate();
+  ConstraintOrder Order(*this);
+  ConstraintOrder::Env Params = ConstraintOrder::paramsOf(T);
+  bool AB = Order.subsumes(A->getRequiresClause(), Params,
+                           B->getRequiresClause(), Params, T);
+  bool BA = Order.subsumes(B->getRequiresClause(), Params,
+                           A->getRequiresClause(), Params, T);
+  return AB == BA ? 0 : AB ? -1 : 1;
 }

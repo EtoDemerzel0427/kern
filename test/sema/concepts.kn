@@ -194,3 +194,27 @@ void free_fn() requires true {}
 // CHECK-DAG: :[[@LINE-1]]:16: error: a requires-clause is for a function template or a member function of a class template
 extern "C" void c_fn(auto x);
 // CHECK-DAG: :[[@LINE-1]]:22: error: an extern "C" function cannot be a template, so 'auto' cannot be the type of a parameter
+
+// Which of two constraints requires more. A condition is the same as
+// another only if it is the same piece of source text: written out twice
+// it is two conditions, and neither template requires more.
+template <typename T> requires (sizeof(T) <= 4) int32_t spelled(T v) { return 1; }
+template <typename T> requires (sizeof(T) <= 4) && Equal<T> int32_t spelled(T v) { return 2; }
+// Neither includes the other.
+template <typename T> requires Small<T> int32_t apart(T v) { return 1; }
+template <typename T> requires Equal<T> && Either<T> int32_t apart(T v) { return 2; }
+// The same concept asked about different parameters.
+template <typename A, typename B> requires Small<A> int32_t sides(A a, B b) { return 1; }
+template <typename A, typename B> requires Small<A> && Small<B> int32_t sides(A a, B b) { return 2; }
+template <typename A, typename B> requires Small<B> int32_t sides(A a, B b) { return 3; }
+void ordering() {
+    Point p;
+    Wide w;
+    spelled(p);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: this call to 'spelled' is ambiguous: more than one overload fits equally well
+    apart(p);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: this call to 'apart' is ambiguous
+    sides(p, p);
+    sides(p, w);
+    sides(w, p);
+}

@@ -525,6 +525,16 @@ private:
   /// Whether two requires-clauses, either of which may be missing, are
   /// written the same way.
   static bool sameConstraint(const Expr *A, const Expr *B);
+  /// Which of two function templates that take the same arguments
+  /// requires more (spec §8.7): negative if A does, positive if B does,
+  /// zero if neither requires everything the other one does and more.
+  int compareConstraints(const TemplateDecl *A, const TemplateDecl *B);
+  /// The same for two member functions of a class made from a template.
+  int compareConstraints(const FunctionDecl *A, const FunctionDecl *B);
+  /// Whether two function templates have the same template parameters
+  /// and the same function parameters, whatever they are called.
+  static bool haveSameSignature(const TemplateDecl *A, const TemplateDecl *B);
+  class ConstraintOrder;
   /// The concept a name with template arguments refers to, null if it is
   /// something else. One of another module that is not exported is not
   /// found; that is reported if Hidden is given, and nothing else is.

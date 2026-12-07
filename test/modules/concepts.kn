@@ -12,7 +12,7 @@
 // COLD-NEXT: compiling (root)
 // Tag has no '==' and no hash: it is not a Key, and the other 'describe'
 // is the one that is called.
-// FIRST:      3 1 5 3 6
+// FIRST:      3 1 5 3 6 2
 // FIRST-NEXT: 1 0 1
 // FIRST-NEXT: 0 0 1
 
@@ -25,7 +25,7 @@
 // GEOM-NEXT: compiling geom
 // GEOM-NEXT: up to date other
 // GEOM-NEXT: compiling (root)
-// EQUAL:      3 1 5 3 6
+// EQUAL:      3 1 5 3 6 2
 // EQUAL-NEXT: 1 0 1
 // EQUAL-NEXT: 0 1 1
 
@@ -33,7 +33,7 @@
 // RUN: cp %S/Inputs/concepts/edits/geom-hash.kn %t/src/geom/geom.kn
 // RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=GEOM
 // RUN: %t/a | FileCheck %s --check-prefix=HASH --match-full-lines
-// HASH:      3 1 5 3 6
+// HASH:      3 1 5 3 6 2
 // HASH-NEXT: 1 1 1
 // HASH-NEXT: 1 1 1
 
@@ -46,7 +46,7 @@
 // KEY-NEXT: up to date geom
 // KEY-NEXT: up to date other
 // KEY-NEXT: compiling (root)
-// LARGE:      3 1 5 3 6
+// LARGE:      3 1 5 3 6 2
 // LARGE-NEXT: 1 0 0
 // LARGE-NEXT: 0 1 1
 

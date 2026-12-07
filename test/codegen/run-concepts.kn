@@ -105,6 +105,44 @@ template <typename T> struct Cell {
     int32_t field() const requires requires(T a) { a.x; } { return v.x; }
 };
 
+// When the constraints of two templates that take the same arguments
+// both hold, the one that requires more is called: one whose constraint
+// includes everything the other one asks for. Concepts are followed to
+// their definitions for this.
+template <typename T> concept SmallKey = Small<T> && Key<T>;
+template <typename T> concept SmallOrKey = Small<T> || Key<T>;
+template <typename T, typename U> concept BothSmall = Small<T> && Small<U>;
+template <typename T> int32_t rank(const T& v) { return 0; }
+template <typename T> requires Small<T> int32_t rank(const T& v) { return 1; }
+template <typename U> requires SmallKey<U> int32_t rank(const U& v) { return 2; }
+int32_t grade(const auto& v) { return 0; }
+int32_t grade(const Equal auto& v) { return 1; }
+template <Equal T> requires Small<T> int32_t grade(const T& v) { return 2; }
+// "Small" alone asks for more than "Small or Key".
+template <typename T> requires SmallOrKey<T> int32_t either(const T& v) { return 1; }
+template <typename T> requires Small<T> int32_t either(const T& v) { return 2; }
+template <typename T> requires Hashable<T> && SmallOrKey<T> int32_t either(const T& v) { return 3; }
+// Which parameter a concept is asked about is part of what is compared.
+template <typename A, typename B> requires Small<A> int32_t two(const A& a, const B& b) { return 1; }
+template <typename A, typename B> requires BothSmall<A, B> int32_t two(const A& a, const B& b) { return 2; }
+// Only templates that take the same arguments are compared this way.
+// Otherwise the more specialized one is called, whatever it requires.
+template <typename T> requires Small<T> int32_t shapes(T a, T b) { return 1; }
+template <typename T, typename U> requires Small<T> && Equal<T> int32_t shapes(T a, U b) { return 2; }
+struct Large {
+    int64_t a = 0;
+    bool operator==(const Large& o) const { return a == o.a; }
+};
+template <> struct hash<Large> {
+    uint64_t operator()(const Large& v) const { return uint64_t(v.a); }
+};
+template <typename T> struct Graded {
+    T v;
+    int32_t grade() const { return 0; }
+    int32_t grade() const requires Small<T> { return 1; }
+    int32_t grade() const requires Small<T> && Equal<T> { return 2; }
+};
+
 // A class that holds one made from a constrained template: the constraint
 // is checked once the functions of the module are known.
 struct Table { Slot<Point> first; int32_t n = 0; };
@@ -140,6 +178,16 @@ int32_t main() {
     Cell<int64_t> cw{big};
     printf(c"%d %d %d %d %d\n", int32_t(cp.same(cp)), cp.width(), cw.width(), int32_t(cw.same(cw)), co.field());
     // CHECK: 1 4 8 1 0
+    printf(c"%d %d %d %d %d %d\n", rank(w), rank(o), rank(p), grade(o), grade(big), grade(p));
+    // CHECK: 0 1 2 0 1 2
+    Large large;
+    printf(c"%d %d %d %d %d\n", either(o), either(large), two(p, w), two(p, o), shapes(p, p));
+    // CHECK: 2 3 1 2 1
+    Graded<Wide> gw{w};
+    Graded<Opaque> go{o};
+    Graded<Point> gp{p};
+    printf(c"%d %d %d\n", gw.grade(), go.grade(), gp.grade());
+    // CHECK: 0 1 2
     bool b = requires(Point q) { q.x; } && !requires(Point q) { q.y; };
     printf(c"%d\n", int32_t(b));
     // CHECK: 1
