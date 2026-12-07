@@ -13,15 +13,16 @@ class TargetMachine;
 
 namespace kern {
 
-class TranslationUnit;
+class ModuleDecl;
 
-/// Translates a fully checked syntax tree into LLVM IR.
+/// Translates a fully checked module into LLVM IR: one Kern module becomes
+/// one LLVM module, and later one object file.
 ///
 /// The tree must have passed semantic analysis without errors. Code
 /// generation does not diagnose anything: every question about the language
 /// (which conversion applies, which function a name refers to) is already
 /// answered in the tree.
-std::unique_ptr<llvm::Module> generateIR(const TranslationUnit &TU,
+std::unique_ptr<llvm::Module> generateIR(const ModuleDecl &Mod,
                                          llvm::LLVMContext &Context,
                                          llvm::StringRef ModuleName,
                                          const llvm::TargetMachine &TM);

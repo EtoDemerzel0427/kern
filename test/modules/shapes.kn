@@ -1,0 +1,44 @@
+// A program of three modules: the root module (two files), geom (three
+// files) and geom.math. A directory is a module, and a module is a
+// namespace: geom/math/ is geom::math. The compiler follows the imports,
+// compiles each module to its own object file and links them.
+// RUN: %kernc %S/Inputs/shapes -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
+// RUN: %kernc -O2 %S/Inputs/shapes -o %t.opt && %t.opt | FileCheck %s --match-full-lines --strict-whitespace
+// RUN: %kernc --emit-llvm %S/Inputs/shapes | FileCheck %s --check-prefix=IR
+
+// CHECK:p 3 4, q 4 5, equal 0
+// CHECK-NEXT:length^2 25
+// CHECK-NEXT:squares 49 10000000000
+// CHECK-NEXT:clamp 10
+// CHECK-NEXT:Rect at (3, 4), 2 x 5
+// CHECK-NEXT:area 10 perimeter 14
+// CHECK-NEXT:opposite corner (5, 9)
+// CHECK-NEXT:  (Rect copied)
+// CHECK-NEXT:Rect at (0, 0), 6 x 10
+// CHECK-NEXT:  (Rect 6 x 10 destroyed)
+// CHECK-NEXT:  (Rect 1 x 1 destroyed)
+// CHECK-NEXT:  (Rect 1 x 1 destroyed)
+// CHECK-NEXT:  (Rect 2 x 5 destroyed)
+
+// One LLVM module per Kern module, each after the modules it imports. A
+// symbol starts with its module, so the same name in two modules does not
+// clash. A module defines its own functions and only declares the ones it
+// calls in other modules.
+// IR: ; ModuleID = 'geom.math'
+// IR: define i32 @_KN4geom4math_6square.i32(i32 %x)
+// IR: define i64 @_KN4geom4math_6square.i64(i64 %x)
+// IR: ; ModuleID = 'geom'
+// IR-DAG: %geom.Point = type { i32, i32 }
+// IR-DAG: %geom.Rect = type { %geom.Point, i32, i32 }
+// IR: define void @_KN4geom_4grow.rkN4geom_4Rect.i32(ptr noalias sret(%geom.Rect) %result, ptr %r, i32 %by)
+// IR: define i32 @_KN4geom_5Point13lengthSquaredK(ptr nonnull %this)
+// IR: define i32 @_KN4geom_5twice.i32(i32 %n)
+// IR: define void @_KN4geom_4RectD(ptr nonnull %this)
+// IR: declare i32 @_KN4geom4math_6square.i32(i32)
+// IR: ; ModuleID = '{{.*}}shapes'
+// IR: define i32 @main()
+// IR: define void @_K8describe.rkN4geom_4Rect(ptr %r)
+// IR-DAG: declare void @_KN4geom_4RectD(ptr nonnull)
+// IR-DAG: declare void @_KN4geom_10unitSquare(ptr noalias sret(%geom.Rect))
+// IR-DAG: declare i64 @_KN4geom4math_6square.i64(i64)
+// IR-NOT: define {{.*}}4geom

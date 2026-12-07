@@ -1,0 +1,27 @@
+import geom;
+import geom.math;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    geom::Point p{3, 4};
+    geom::Point q = p + geom::Point{1, 1};
+    printf(c"p %d %d, q %d %d, equal %d\n", p.x, p.y, q.x, q.y, int32_t(p == q));
+    printf(c"length^2 %d\n", p.lengthSquared());
+
+    int64_t big = 100000;
+    printf(c"squares %d %lld\n", geom::math::square(7), geom::math::square(big));
+    printf(c"clamp %d\n", geom::math::clamp(42, 0, 10));
+
+    geom::Rect r{p, 2, 5};
+    r.print();
+    printf(c"area %d perimeter %d\n", r.area(), r.perimeter());
+    describe(r);
+    {
+        geom::Rect unit = geom::unitSquare();
+        geom::Rect copy = unit;
+        geom::Rect bigger = geom::grow(r, 1);
+        bigger.print();
+    }
+    return helper(1);
+}

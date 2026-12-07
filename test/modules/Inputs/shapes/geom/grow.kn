@@ -1,0 +1,6 @@
+// Module geom, third file: the definition of a function that shape.kn
+// declares and exports.
+Rect grow(const Rect& r, int32_t by) {
+    Point far = r.opposite();
+    return Rect{Point{0, 0}, far.x + by, far.y + by};
+}

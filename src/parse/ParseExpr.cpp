@@ -360,6 +360,23 @@ Expr *Parser::parseNamedCast(CastKind Kind) {
   return Ctx.create<CastExpr>(Kind, Type, Operand, rangeFrom(Start));
 }
 
+Expr *Parser::parseValueOfType(TypeRepr *Type, llvm::SMLoc Start,
+                               const llvm::Twine &TypeName) {
+  if (cur().is(tok::l_brace))
+    return parseInitList(Type, Start);
+  if (tryConsume(tok::l_paren)) {
+    // T(args) creates a T, the same as T{args} (spec §4.3).
+    llvm::SmallVector<Expr *, 4> Args;
+    if (!parseCallArgs(Args))
+      return nullptr;
+    return Ctx.create<InitListExpr>(Type, Ctx.copyArray<Expr *>(Args),
+                                    rangeFrom(Start));
+  }
+  error(Start, "'" + TypeName + "' is a type, not a value; to create one "
+               "write '" + TypeName + "{...}'");
+  return nullptr;
+}
+
 Expr *Parser::parsePrimary() {
   llvm::SMLoc Start = cur().getLocation();
 
@@ -397,19 +414,7 @@ Expr *Parser::parsePrimary() {
       llvm::StringRef TypeName = consume().getText();
       TypeRepr *Type = Ctx.create<NamedTypeRepr>(TypeName, /*IsConst=*/false,
                                                  rangeFrom(Start));
-      if (cur().is(tok::l_brace))
-        return parseInitList(Type, Start);
-      if (tryConsume(tok::l_paren)) {
-        // T(args) creates a T, the same as T{args} (spec §4.3).
-        llvm::SmallVector<Expr *, 4> Args;
-        if (!parseCallArgs(Args))
-          return nullptr;
-        return Ctx.create<InitListExpr>(Type, Ctx.copyArray<Expr *>(Args),
-                                        rangeFrom(Start));
-      } else
-        error(Start, "'" + TypeName + "' is a type, not a value; to create "
-                                      "one write '" + TypeName + "{...}'");
-      return nullptr;
+      return parseValueOfType(Type, Start, TypeName);
     }
     // std::move is the one piece of the standard library the language
     // itself depends on. Until modules and templates exist to write it in
@@ -432,6 +437,20 @@ Expr *Parser::parsePrimary() {
         return nullptr;
       return Ctx.create<MoveExpr>(Operand, /*IsImplicit=*/false,
                                   rangeFrom(Start));
+    }
+    // "geom::area(s)" and "geom::Point{1, 2}": a name from another
+    // module.
+    if (QualifiedName Q; peekQualifiedName(Q)) {
+      for (unsigned I = 0; I != Q.NumTokens; ++I)
+        consume();
+      llvm::StringRef Qualifier = Ctx.copyString(Q.Qualifier);
+      if (!Q.IsType)
+        return Ctx.create<DeclRefExpr>(Q.Name.getText(), rangeFrom(Start),
+                                       Qualifier);
+      TypeRepr *Type = Ctx.create<NamedTypeRepr>(
+          Q.Name.getText(), /*IsConst=*/false, rangeFrom(Start), Qualifier);
+      return parseValueOfType(Type, Start,
+                              Q.Qualifier + "::" + Q.Name.getText());
     }
     llvm::StringRef Name = consume().getText();
     return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start));

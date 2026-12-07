@@ -8,6 +8,7 @@
 #include "lex/Token.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
 #include <optional>
@@ -37,6 +38,24 @@ public:
   /// Tokens must end with an eof token, as Lexer::lexAll guarantees.
   Parser(llvm::ArrayRef<Token> Tokens, ASTContext &Ctx,
          DiagnosticEngine &Diags);
+
+  /// The names of the classes a token array defines. The parser collects
+  /// those of its own file itself; a module made of several files passes
+  /// the names from the other files in with addTypeNames.
+  static void collectTypeNames(llvm::ArrayRef<Token> Tokens,
+                               llvm::StringSet<> &Names);
+  void addTypeNames(const llvm::StringSet<> &Names);
+  /// Tells the parser which classes "Namespace::Name" can refer to. Names
+  /// has to stay alive while the parser runs.
+  void addModuleTypeNames(llvm::StringRef Namespace,
+                          const llvm::StringSet<> *Names) {
+    ModuleTypeNames[Namespace] = Names;
+  }
+
+  /// Parses the imports at the top of the file. The caller loads the
+  /// modules they name before the rest of the file is parsed, because the
+  /// parser has to know which of their names are types (spec §3.4).
+  llvm::MutableArrayRef<ImportDecl> parseImports();
 
   /// Parses the whole file. Never returns null: declarations that failed to
   /// parse are simply missing from the result.
@@ -86,6 +105,27 @@ private:
   bool isTypeName(const Token &Tok) const {
     return Tok.is(tok::identifier) && TypeNames.contains(Tok.getText());
   }
+
+  /// "net::http::get": a name with the module it comes from in front.
+  struct QualifiedName {
+    std::string Qualifier; // "net::http"
+    Token Name;
+    unsigned NumTokens = 0;
+    /// Whether the name is a class of that module.
+    bool IsType = false;
+    /// Whether this file can name the module at all.
+    bool ModuleKnown = false;
+  };
+  /// Looks at the tokens from Offset on. Returns false if they are not of
+  /// the form "a::b::name".
+  bool peekQualifiedName(QualifiedName &Out, unsigned Offset = 0) const;
+  /// The number of tokens of the type name at the cursor, "int32_t",
+  /// "Point" or "geom::Point"; 0 if there is none.
+  unsigned typeNameLength() const;
+  /// Parses a value written as a type followed by its arguments, "T{...}"
+  /// or "T(...)", once the type name has been consumed.
+  Expr *parseValueOfType(TypeRepr *Type, llvm::SMLoc Start,
+                         const llvm::Twine &TypeName);
   /// Whether Tok can begin a type: a built-in type keyword or a class name.
   bool isTypeStart(const Token &Tok) const;
 
@@ -96,6 +136,8 @@ private:
                     llvm::StringRef ClassName);
 
   Decl *parseTopLevelDecl();
+  /// A top-level declaration after its optional 'export'.
+  Decl *parseDeclAfterExport();
   /// IsMember allows the 'const' qualifier after the parameter list. For an
   /// operator function Name is the 'operator' keyword, which gives the
   /// location, and OperatorName is the name of the function.
@@ -149,6 +191,10 @@ private:
 
   llvm::ArrayRef<Token> Tokens;
   llvm::StringSet<> TypeNames;
+  /// The classes of the modules this file can name, by namespace.
+  llvm::StringMap<const llvm::StringSet<> *> ModuleTypeNames;
+  llvm::MutableArrayRef<ImportDecl> Imports;
+  bool ImportsParsed = false;
   size_t Index = 0;
   /// End of the most recently consumed token.
   llvm::SMLoc PrevEnd;

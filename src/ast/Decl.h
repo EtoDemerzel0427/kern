@@ -3,15 +3,20 @@
 
 #include "ast/Type.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/SMLoc.h"
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace kern {
 
 class CompoundStmt;
 class Expr;
 class FieldDecl;
+class ModuleDecl;
 class RecordDecl;
 class TypeRepr;
 
@@ -28,15 +33,26 @@ public:
   llvm::StringRef getName() const { return Name; }
   llvm::SMLoc getNameLoc() const { return NameLoc; }
 
+  /// For a declaration at namespace scope: whether it was written with
+  /// 'export' and can be named from other modules (spec §2.2).
+  bool isExported() const { return Exported; }
+  void setExported(bool E = true) { Exported = E; }
+  /// The module a class or a function at namespace scope belongs to. Set
+  /// by semantic analysis; null for everything else.
+  const ModuleDecl *getModule() const { return Module; }
+  void setModule(const ModuleDecl *M) { Module = M; }
+
 protected:
   Decl(Kind K, llvm::StringRef Name, llvm::SMLoc NameLoc, llvm::SMRange Range)
       : TheKind(K), Range(Range), Name(Name), NameLoc(NameLoc) {}
 
 private:
   Kind TheKind;
+  bool Exported = false;
   llvm::SMRange Range;
   llvm::StringRef Name;
   llvm::SMLoc NameLoc;
+  const ModuleDecl *Module = nullptr;
 };
 
 enum class AccessSpecifier : uint8_t { Public, Protected, Private };
@@ -188,6 +204,12 @@ public:
   /// expanded where the operation is used; there is no function to call.
   bool isDefaulted() const { return IsDefaulted; }
   void setDefaulted() { IsDefaulted = true; }
+  /// Whether this is the function the program starts in: "main" in the
+  /// root module.
+  bool isMain() const;
+  /// The module whose object file holds this function: its own, or for a
+  /// member function that of its class.
+  const ModuleDecl *getOwningModule() const;
   /// For an operator function, the operator's spelling: "+" for
   /// "operator+", "[]" for "operator[]". Empty for every other function.
   /// An operator function is an ordinary function with a special name.
@@ -297,6 +319,9 @@ public:
 
   /// Whether something has to run when an object of this class dies: its
   /// own destructor, or the destructor of a member.
+  /// The name other modules use: "net::http::Response". Just the name for
+  /// a class of the root module.
+  std::string getQualifiedName() const;
   bool needsDestruction() const;
 
   //===--- Copy and move --------------------------------------------------===//
@@ -347,14 +372,59 @@ private:
   bool Valid = true;
 };
 
+/// "import net.http;" at the top of a file.
+struct ImportDecl {
+  /// The module's name as a namespace: "net::http".
+  llvm::StringRef Namespace;
+  llvm::SMLoc Loc;
+  llvm::SMRange Range;
+  /// The module the name refers to. Set when the module has been loaded;
+  /// null if it could not be.
+  const ModuleDecl *Target = nullptr;
+};
+
 /// The root of the tree: everything declared in one source file.
 class TranslationUnit {
 public:
-  explicit TranslationUnit(llvm::ArrayRef<Decl *> Decls) : Decls(Decls) {}
+  explicit TranslationUnit(llvm::ArrayRef<Decl *> Decls,
+                           llvm::MutableArrayRef<ImportDecl> Imports = {})
+      : Decls(Decls), Imports(Imports) {}
   llvm::ArrayRef<Decl *> getDecls() const { return Decls; }
+  /// The imports of this file. They apply to this file only (spec §2.2).
+  llvm::MutableArrayRef<ImportDecl> getImports() const { return Imports; }
 
 private:
   llvm::ArrayRef<Decl *> Decls;
+  llvm::MutableArrayRef<ImportDecl> Imports;
+};
+
+/// A module: all source files in one directory (spec §2.1). It is the unit
+/// of compilation, and its name is also the namespace its declarations
+/// live in.
+class ModuleDecl {
+public:
+  /// Namespace is "net::http" for the module in <root>/net/http, and empty
+  /// for the root module, which is the global namespace.
+  explicit ModuleDecl(std::string Namespace) : Namespace(std::move(Namespace)) {}
+
+  llvm::StringRef getNamespace() const { return Namespace; }
+  bool isRoot() const { return Namespace.empty(); }
+  /// The name as written after 'import': "net.http".
+  std::string getName() const;
+
+  llvm::ArrayRef<TranslationUnit *> getFiles() const { return Files; }
+  void addFile(TranslationUnit *TU) { Files.push_back(TU); }
+
+  /// What the module declares at namespace scope, filled in by semantic
+  /// analysis: the classes by name, and the functions by name, where
+  /// functions sharing a name are overloads. Other modules look names up
+  /// here and may use the exported ones.
+  llvm::StringMap<RecordDecl *> Classes;
+  llvm::StringMap<llvm::SmallVector<FunctionDecl *, 2>> Functions;
+
+private:
+  std::string Namespace;
+  std::vector<TranslationUnit *> Files;
 };
 
 } // namespace kern

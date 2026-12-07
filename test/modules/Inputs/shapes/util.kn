@@ -1,0 +1,11 @@
+// The root module's second file. It has its own imports.
+import geom;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+void describe(const geom::Rect& r) {
+    geom::Point far = r.opposite();
+    printf(c"opposite corner (%d, %d)\n", far.x, far.y);
+}
+
+int32_t helper(int32_t x) { return x - 1; }

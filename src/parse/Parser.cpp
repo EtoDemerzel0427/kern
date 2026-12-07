@@ -20,15 +20,53 @@ Parser::Parser(llvm::ArrayRef<Token> Tokens, ASTContext &Ctx,
 // "struct Name" and "class Name" are the only ways to introduce a type so
 // far, and both announce themselves with a keyword, so one linear pass over
 // the tokens finds them all without parsing anything.
-void Parser::prescanTypeNames() {
+void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
+                              llvm::StringSet<> &Names) {
   for (size_t I = 0; I + 1 < Tokens.size(); ++I)
     if (Tokens[I].isOneOf(tok::kw_struct, tok::kw_class) &&
         Tokens[I + 1].is(tok::identifier))
-      TypeNames.insert(Tokens[I + 1].getText());
+      Names.insert(Tokens[I + 1].getText());
+}
+
+void Parser::prescanTypeNames() { collectTypeNames(Tokens, TypeNames); }
+
+void Parser::addTypeNames(const llvm::StringSet<> &Names) {
+  for (const auto &Entry : Names)
+    TypeNames.insert(Entry.getKey());
 }
 
 bool Parser::isTypeStart(const Token &Tok) const {
   return getBuiltinTypeKind(Tok.getKind()).has_value() || isTypeName(Tok);
+}
+
+bool Parser::peekQualifiedName(QualifiedName &Out, unsigned Offset) const {
+  if (peek(Offset).isNot(tok::identifier) ||
+      peek(Offset + 1).isNot(tok::coloncolon) ||
+      peek(Offset + 2).isNot(tok::identifier))
+    return false;
+  // Everything up to the last "::" names the module.
+  unsigned I = Offset;
+  Out.Qualifier.clear();
+  while (peek(I + 1).is(tok::coloncolon) && peek(I + 2).is(tok::identifier)) {
+    if (!Out.Qualifier.empty())
+      Out.Qualifier += "::";
+    Out.Qualifier += peek(I).getText();
+    I += 2;
+  }
+  Out.Name = peek(I);
+  Out.NumTokens = I + 1 - Offset;
+  auto Module = ModuleTypeNames.find(Out.Qualifier);
+  Out.ModuleKnown = Module != ModuleTypeNames.end();
+  Out.IsType = Out.ModuleKnown && Module->second &&
+               Module->second->contains(Out.Name.getText());
+  return true;
+}
+
+unsigned Parser::typeNameLength() const {
+  if (isTypeStart(cur()))
+    return 1;
+  QualifiedName Q;
+  return peekQualifiedName(Q) && Q.IsType ? Q.NumTokens : 0;
 }
 
 //===----------------------------------------------------------------------===//
@@ -176,13 +214,15 @@ bool Parser::isStartOfDeclaration() const {
   case tok::kw_static:
   case tok::kw_auto:
     return true;
-  default:
-    if (!isTypeStart(cur()))
+  default: {
+    unsigned Length = typeNameLength();
+    if (Length == 0)
       return false;
     // "int32_t(x)" is a cast and "Point{1, 2}" is a value. A declarator
     // cannot be parenthesized (spec §3.1), so a type followed by '(' or '{'
     // is never a declaration.
-    return peek().isNot(tok::l_paren) && peek().isNot(tok::l_brace);
+    return peek(Length).isNot(tok::l_paren) && peek(Length).isNot(tok::l_brace);
+  }
   }
 }
 
@@ -194,9 +234,25 @@ TypeRepr *Parser::parseType() {
   bool IsConst = tryConsume(tok::kw_const);
 
   std::optional<BuiltinTypeKind> BK = getBuiltinTypeKind(cur().getKind());
-  llvm::StringRef Name;
+  llvm::StringRef Name, Qualifier;
+  QualifiedName Q;
   if (isTypeName(cur())) {
     Name = cur().getText();
+  } else if (!BK && peekQualifiedName(Q)) {
+    // "geom::Point": a class of another module.
+    if (!Q.IsType) {
+      if (Q.ModuleKnown)
+        error(Q.Name.getLocation(), "'" + Q.Name.getText() +
+                                        "' is not a type in '" + Q.Qualifier +
+                                        "'");
+      else
+        errorAtCur("'" + Q.Qualifier + "' is not a module this file imports");
+      return nullptr;
+    }
+    Name = Q.Name.getText();
+    Qualifier = Ctx.copyString(Q.Qualifier);
+    for (unsigned I = 1; I != Q.NumTokens; ++I)
+      consume(); // the last token is consumed below
   } else if (!BK) {
     if (cur().is(tok::identifier))
       errorAtCur("unknown type name '" + cur().getText() + "'");
@@ -218,7 +274,7 @@ TypeRepr *Parser::parseType() {
   if (BK)
     T = Ctx.create<BuiltinTypeRepr>(*BK, IsConst, rangeFrom(Start));
   else
-    T = Ctx.create<NamedTypeRepr>(Name, IsConst, rangeFrom(Start));
+    T = Ctx.create<NamedTypeRepr>(Name, IsConst, rangeFrom(Start), Qualifier);
   while (tryConsume(tok::star)) {
     bool IsPointerConst = tryConsume(tok::kw_const);
     T = Ctx.create<PointerTypeRepr>(T, IsPointerConst, rangeFrom(Start));
@@ -244,6 +300,7 @@ TypeRepr *Parser::parseType() {
 //===----------------------------------------------------------------------===//
 
 TranslationUnit *Parser::parseTranslationUnit() {
+  (void)parseImports();
   llvm::SmallVector<Decl *, 16> Decls;
   while (cur().isNot(tok::eof)) {
     // A stray ';' at file scope is harmless, as in C++.
@@ -254,7 +311,7 @@ TranslationUnit *Parser::parseTranslationUnit() {
     else
       skipToNextTopLevelDecl();
   }
-  return Ctx.create<TranslationUnit>(Ctx.copyArray<Decl *>(Decls));
+  return Ctx.create<TranslationUnit>(Ctx.copyArray<Decl *>(Decls), Imports);
 }
 
 // top-level-decl:
@@ -262,7 +319,85 @@ TranslationUnit *Parser::parseTranslationUnit() {
 //   'extern' "C" type name function-rest
 //   type name function-rest
 //   'constexpr'? type name initializer ';'
+// import-decl:
+//   'import' identifier ('.' identifier)* ';'
+llvm::MutableArrayRef<ImportDecl> Parser::parseImports() {
+  if (ImportsParsed)
+    return Imports;
+  ImportsParsed = true;
+  llvm::SmallVector<ImportDecl, 4> Found;
+  while (cur().is(tok::kw_import) ||
+         (cur().is(tok::kw_export) && peek().is(tok::kw_import))) {
+    llvm::SMLoc Start = cur().getLocation();
+    if (cur().is(tok::kw_export)) {
+      errorAtCur("'export import' is not implemented yet");
+      skipToStmtEnd();
+      continue;
+    }
+    consume();
+    std::string Namespace;
+    llvm::SMLoc NameLoc = cur().getLocation();
+    bool Valid = true;
+    do {
+      if (cur().isNot(tok::identifier)) {
+        errorAtCur("expected a module name after 'import': 'import net.http;'");
+        Valid = false;
+        break;
+      }
+      Namespace += (Namespace.empty() ? "" : "::") + consume().getText().str();
+    } while (tryConsume(tok::period));
+    if (!Valid) {
+      skipToStmtEnd();
+      continue;
+    }
+    llvm::SMRange Range = {NameLoc, PrevEnd};
+    expect(tok::semi, "after the import");
+    Found.push_back(ImportDecl{Ctx.copyString(Namespace), Start, Range});
+  }
+  Imports = Ctx.copyArray<ImportDecl>(Found);
+  return Imports;
+}
+
 Decl *Parser::parseTopLevelDecl() {
+  switch (cur().getKind()) {
+  case tok::kw_import:
+    errorAtCur("an import must come before every declaration in the file");
+    return nullptr;
+  case tok::kw_namespace:
+    if (peek().is(tok::identifier) && peek(2).is(tok::equal))
+      errorAtCur("namespace aliases are not implemented yet");
+    else
+      errorAtCur("there is no 'namespace' declaration in Kern: the "
+                 "directory a file is in is its namespace");
+    return nullptr;
+  case tok::kw_using:
+    errorAtCur("'using' is not implemented yet");
+    return nullptr;
+  default:
+    break;
+  }
+  if (cur().isNot(tok::kw_export))
+    return parseDeclAfterExport();
+
+  llvm::SMLoc ExportLoc = consume().getLocation();
+  if (cur().is(tok::kw_import)) {
+    error(ExportLoc, "'export import' is not implemented yet");
+    return nullptr;
+  }
+  Decl *D = parseDeclAfterExport();
+  if (!D)
+    return nullptr;
+  if (const auto *F = llvm::dyn_cast<FunctionDecl>(D);
+      F && !F->getQualifier().empty()) {
+    error(ExportLoc, "a member function is exported together with its "
+                     "class; 'export' goes on the class");
+    return D;
+  }
+  D->setExported();
+  return D;
+}
+
+Decl *Parser::parseDeclAfterExport() {
   llvm::SMLoc Start = cur().getLocation();
 
   if (cur().isOneOf(tok::kw_struct, tok::kw_class))

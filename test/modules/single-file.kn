@@ -1,0 +1,13 @@
+// Given a file instead of a directory, the root module is that one file:
+// the other files next to it are not part of the program. Its imports are
+// still found relative to the directory the file is in.
+// RUN: not %kernc %S/Inputs/shapes/main.kn 2>&1 | FileCheck %s --implicit-check-not=error:
+// RUN: not %kernc -c %S/Inputs/shapes -o %t.o 2>&1 | FileCheck %s --check-prefix=OBJECT
+// RUN: not %kernc %S/Inputs/errors/empty 2>&1 | FileCheck %s --check-prefix=EMPTY
+
+// describe and helper are defined in util.kn.
+// CHECK: main.kn:19:5: error: use of undeclared name 'describe'
+// CHECK: main.kn:26:12: error: use of undeclared name 'helper'
+
+// OBJECT: kernc: error: -c writes one object file, but this program has 3 modules
+// EMPTY: kernc: error: {{.*}}empty: the directory has no .kn files

@@ -6,6 +6,10 @@
 //   tree --CodeGen--> LLVM IR --LLVM--> object file --system linker-->
 //   executable
 //
+// A program is made of modules, one per directory. The front end runs on a
+// module after the modules it imports; the back end runs on each module
+// separately, and the linker joins the object files.
+//
 // A --dump-* or --emit-* option stops the pipeline early and prints what
 // that stage produced.
 
@@ -13,6 +17,7 @@
 #include "ast/ASTDumper.h"
 #include "ast/Decl.h"
 #include "basic/Diagnostic.h"
+#include "Compilation.h"
 #include "codegen/CodeGen.h"
 #include "lex/Lexer.h"
 #include "parse/Parser.h"
@@ -35,7 +40,7 @@
 namespace {
 
 llvm::cl::opt<std::string> InputFile(llvm::cl::Positional,
-                                     llvm::cl::desc("<input.kn>"),
+                                     llvm::cl::desc("<input.kn or package directory>"),
                                      llvm::cl::Required);
 
 llvm::cl::opt<bool>
@@ -85,12 +90,16 @@ int fail(const llvm::Twine &Msg) {
 // Linking is left to the system C compiler driver. It knows where the C
 // library and the startup code live on this machine, which is exactly the
 // knowledge kernc would otherwise have to duplicate per platform.
-int linkExecutable(llvm::StringRef Object, llvm::StringRef Output) {
+int linkExecutable(llvm::ArrayRef<std::string> Objects,
+                   llvm::StringRef Output) {
   llvm::ErrorOr<std::string> CC = llvm::sys::findProgramByName("cc");
   if (!CC)
     return fail("cannot find 'cc' to link the program; use -c to stop at "
                 "the object file");
-  llvm::StringRef Args[] = {*CC, Object, "-o", Output};
+  llvm::SmallVector<llvm::StringRef, 8> Args = {*CC};
+  Args.append(Objects.begin(), Objects.end());
+  Args.push_back("-o");
+  Args.push_back(Output);
   std::string Error;
   int Status = llvm::sys::ExecuteAndWait(*CC, Args, std::nullopt, {}, 0, 0,
                                          &Error);
@@ -106,53 +115,38 @@ int main(int argc, char **argv) {
   llvm::cl::SetVersionPrinter(printVersion);
   llvm::cl::ParseCommandLineOptions(argc, argv, "Kern compiler\n");
 
-  auto BufferOrErr = llvm::MemoryBuffer::getFile(InputFile);
-  if (!BufferOrErr) {
-    llvm::WithColor::error(llvm::errs(), "kernc")
-        << InputFile << ": " << BufferOrErr.getError().message() << "\n";
-    return 1;
-  }
-
-  // SourceMgr owns the source buffer. Every SMLoc from here on is a pointer
-  // into that memory.
   llvm::SourceMgr SM;
-  unsigned BufferID =
-      SM.AddNewSourceBuffer(std::move(*BufferOrErr), llvm::SMLoc());
   kern::DiagnosticEngine Diags(SM, llvm::errs());
 
-  kern::Lexer Lex(*SM.getMemoryBuffer(BufferID), Diags);
-  std::vector<kern::Token> Tokens = Lex.lexAll();
-
   if (DumpTokens) {
-    dumpTokens(Tokens, SM, BufferID);
+    auto BufferOrErr = llvm::MemoryBuffer::getFile(InputFile);
+    if (!BufferOrErr)
+      return fail(InputFile + ": " + BufferOrErr.getError().message());
+    unsigned BufferID =
+        SM.AddNewSourceBuffer(std::move(*BufferOrErr), llvm::SMLoc());
+    kern::Lexer Lex(*SM.getMemoryBuffer(BufferID), Diags);
+    dumpTokens(Lex.lexAll(), SM, BufferID);
     return Diags.hasErrors() ? 1 : 0;
   }
 
-  // The parser runs even after lexical errors: the lexer still produced a
-  // usable token array, and more errors per run is better.
+  // The front end: find the modules of the program, parse and check them.
+  // It keeps going after errors, since more errors per run is better.
   kern::ASTContext Ctx;
-  kern::Parser P(Tokens, Ctx, Diags);
-  kern::TranslationUnit *TU = P.parseTranslationUnit();
+  kern::Compilation Program(SM, Diags, Ctx);
+  kern::ModuleDecl *Root =
+      Program.loadProgram(InputFile, /*ParseOnlyRoot=*/DumpAST);
+  if (!Root)
+    return 1;
 
-  if (DumpAST) {
-    kern::dumpAST(*TU, SM, llvm::outs());
-    return Diags.hasErrors() ? 1 : 0;
-  }
-
-  // Sema runs after syntax errors too. The parser drops what it could not
-  // parse, so the tree is always well-formed, and the type errors in the
-  // rest of the file are worth reporting in the same run.
-  kern::Sema S(Ctx, Diags);
-  S.checkTranslationUnit(*TU);
-
-  if (DumpTypedAST)
-    kern::dumpAST(*TU, SM, llvm::outs());
+  if (DumpAST || DumpTypedAST)
+    for (const kern::TranslationUnit *TU : Root->getFiles())
+      kern::dumpAST(*TU, SM, llvm::outs());
 
   // Code generation assumes a correct program. This is the line no error
   // may cross.
   if (Diags.hasErrors())
     return 1;
-  if (DumpTypedAST)
+  if (DumpAST || DumpTypedAST)
     return 0;
 
   if (OptLevel > 3)
@@ -163,53 +157,69 @@ int main(int argc, char **argv) {
   if (!TM)
     return fail(Error);
 
-  llvm::LLVMContext LLVMCtx;
-  std::unique_ptr<llvm::Module> M =
-      kern::generateIR(*TU, LLVMCtx, InputFile, *TM);
-  kern::optimizeModule(*M, *TM, OptLevel);
-
-  if (EmitLLVM) {
-    if (OutputFile.empty()) {
-      M->print(llvm::outs(), nullptr);
-      return 0;
-    }
-    std::error_code EC;
-    llvm::raw_fd_ostream Out(OutputFile, EC, llvm::sys::fs::OF_Text);
-    if (EC)
-      return fail(OutputFile + ": " + EC.message());
-    M->print(Out, nullptr);
-    return 0;
-  }
-
-  if (CompileOnly) {
-    llvm::SmallString<128> Object(OutputFile);
-    if (Object.empty()) {
-      Object = llvm::sys::path::filename(InputFile);
-      llvm::sys::path::replace_extension(Object, "o");
-    }
-    if (!kern::emitObjectFile(*M, *TM, Object, Error))
-      return fail(Object + ": " + Error);
-    return 0;
-  }
-
-  bool HasMain = false;
-  for (const kern::Decl *D : TU->getDecls())
-    HasMain |= D->getName() == "main";
-  if (!HasMain)
+  llvm::ArrayRef<kern::ModuleDecl *> Modules = Program.getModules();
+  if (CompileOnly && Modules.size() > 1)
+    return fail("-c writes one object file, but this program has " +
+                llvm::Twine(Modules.size()) + " modules");
+  if (!EmitLLVM && !CompileOnly && !Root->Functions.count("main"))
     return fail("no 'main' function; use -c to compile without linking");
 
-  // The object file is only an intermediate step here, so it goes to a
-  // temporary file that is removed afterwards.
-  llvm::SmallString<128> Object;
-  if (std::error_code EC =
-          llvm::sys::fs::createTemporaryFile("kernc", "o", Object))
-    return fail("cannot create a temporary file: " + EC.message());
-  int Result = 1;
-  if (!kern::emitObjectFile(*M, *TM, Object, Error))
-    fail(Object + ": " + Error);
-  else
-    Result = linkExecutable(Object, OutputFile.empty() ? llvm::StringRef("a.out")
-                                                       : llvm::StringRef(OutputFile));
-  llvm::sys::fs::remove(Object);
+  std::unique_ptr<llvm::raw_fd_ostream> IRFile;
+  if (EmitLLVM && !OutputFile.empty()) {
+    std::error_code EC;
+    IRFile = std::make_unique<llvm::raw_fd_ostream>(OutputFile, EC,
+                                                    llvm::sys::fs::OF_Text);
+    if (EC)
+      return fail(OutputFile + ": " + EC.message());
+  }
+
+  // The back end: each module becomes one LLVM module and one object file,
+  // independent of the others. That is what will let an unchanged module
+  // keep its object file from the previous build.
+  std::vector<std::string> Objects;
+  auto RemoveObjects = [&] {
+    if (!CompileOnly)
+      for (const std::string &Object : Objects)
+        llvm::sys::fs::remove(Object);
+  };
+  for (const kern::ModuleDecl *Mod : Modules) {
+    llvm::LLVMContext LLVMCtx;
+    std::unique_ptr<llvm::Module> M = kern::generateIR(
+        *Mod, LLVMCtx, Mod->isRoot() ? std::string(InputFile) : Mod->getName(),
+        *TM);
+    kern::optimizeModule(*M, *TM, OptLevel);
+
+    if (EmitLLVM) {
+      M->print(IRFile ? *IRFile : llvm::outs(), nullptr);
+      continue;
+    }
+
+    llvm::SmallString<128> Object;
+    if (CompileOnly) {
+      Object = OutputFile;
+      if (Object.empty()) {
+        Object = llvm::sys::path::filename(InputFile);
+        llvm::sys::path::replace_extension(Object, "o");
+      }
+    } else if (std::error_code EC =
+                   llvm::sys::fs::createTemporaryFile("kernc", "o", Object)) {
+      // The object files are only an intermediate step when linking, so
+      // they go to temporary files that are removed afterwards.
+      RemoveObjects();
+      return fail("cannot create a temporary file: " + EC.message());
+    }
+    Objects.push_back(std::string(Object));
+    if (!kern::emitObjectFile(*M, *TM, Object, Error)) {
+      RemoveObjects();
+      return fail(Object + ": " + Error);
+    }
+  }
+  if (EmitLLVM || CompileOnly)
+    return 0;
+
+  int Result = linkExecutable(
+      Objects, OutputFile.empty() ? llvm::StringRef("a.out")
+                                  : llvm::StringRef(OutputFile));
+  RemoveObjects();
   return Result;
 }

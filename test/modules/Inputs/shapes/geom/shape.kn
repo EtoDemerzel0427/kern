@@ -1,0 +1,29 @@
+// Module geom, second file.
+extern "C" int32_t printf(const char* fmt, ...);
+
+export class Rect {
+public:
+    Rect(Point corner, int32_t w, int32_t h) : corner{corner}, w{w}, h{h} { }
+    Rect(const Rect& o) : corner{o.corner}, w{o.w}, h{o.h} {
+        printf(c"  (Rect copied)\n");
+    }
+    ~Rect() { printf(c"  (Rect %d x %d destroyed)\n", w, h); }
+
+    int32_t area() const { return w * h; }
+    int32_t perimeter() const { return twice(w + h); }
+    Point opposite() const { return corner + Point{w, h}; }
+    void print() const;
+
+private:
+    Point corner;
+    int32_t w;
+    int32_t h;
+};
+
+void Rect::print() const {
+    printf(c"Rect at (%d, %d), %d x %d\n", corner.x, corner.y, w, h);
+}
+
+export Rect unitSquare() { return Rect{Point{0, 0}, 1, 1}; }
+// Declared here, defined in grow.kn.
+export Rect grow(const Rect& r, int32_t by);

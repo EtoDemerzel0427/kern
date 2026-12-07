@@ -1,0 +1,18 @@
+// Module geom, first file. Point is used by shape.kn, which is part of the
+// same module and so needs no import and no qualification.
+import geom.math;
+
+export struct Point {
+    int32_t x = 0;
+    int32_t y = 0;
+    Point operator+(const Point& o) const { return Point{x + o.x, y + o.y}; }
+    bool operator==(const Point& o) const { return x == o.x && y == o.y; }
+    int32_t lengthSquared() const;
+};
+
+int32_t Point::lengthSquared() const {
+    return geom::math::square(x) + geom::math::square(y);
+}
+
+// Not exported: other modules cannot name it, this module can.
+int32_t twice(int32_t n) { return n * 2; }

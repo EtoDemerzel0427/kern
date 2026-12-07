@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -472,6 +473,20 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
 }
 
 QualType Sema::checkDeclRef(DeclRefExpr *E) {
+  // "geom::area" outside a call. Functions are all a module has at
+  // namespace scope besides classes, and a function can only be called.
+  if (!E->getQualifier().empty()) {
+    const ModuleDecl *Mod;
+    llvm::SmallVector<FunctionDecl *, 2> Found;
+    if (findModule(E->getQualifier(), E->getRange(), Mod) &&
+        lookupModuleFunctions(Mod, E->getName(), E->getRange(), Found))
+      error(E->getLoc(),
+            "'" + E->getName() +
+                "' is a function; function pointers are not implemented yet, "
+                "so a function can only be called",
+            E->getRange());
+    return {};
+  }
   Decl *D = lookup(E->getName());
   if (!D) {
     error(E->getLoc(), "use of undeclared name '" + E->getName() + "'",
@@ -1009,7 +1024,19 @@ QualType Sema::checkCall(CallExpr *E) {
   Site.Loc = E->getLoc();
   Site.Range = E->getRange();
 
-  if (auto *Callee = dyn_cast<DeclRefExpr>(CalleeExpr)) {
+  auto *Qualified = dyn_cast<DeclRefExpr>(CalleeExpr);
+  if (Qualified && !Qualified->getQualifier().empty()) {
+    // "geom::area(s)": a function of another module.
+    Site.Name = ("'" + Qualified->getQualifier() + "::" +
+                 Qualified->getName() + "'")
+                    .str();
+    Site.NameLoc = Qualified->getLoc();
+    Site.ObjectRange = Qualified->getRange();
+    const ModuleDecl *Mod;
+    Found = findModule(Qualified->getQualifier(), Qualified->getRange(), Mod) &&
+            lookupModuleFunctions(Mod, Qualified->getName(),
+                                  Qualified->getRange(), Candidates);
+  } else if (auto *Callee = dyn_cast<DeclRefExpr>(CalleeExpr)) {
     Site.Name = "'" + Callee->getName().str() + "'";
     Site.NameLoc = Callee->getLoc();
     Site.ObjectRange = Callee->getRange();
@@ -1587,6 +1614,7 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     // precisely.
     Best = Fitting[0];
     bool Valid = true;
+    llvm::SmallPtrSet<Expr *, 4> Reported;
     size_t First = ObjectArgs(Best);
     for (size_t I = 0; I != ArgParams(Best); ++I) {
       QualType ParamTy = Best->getParams()[I]->getType();
@@ -1595,12 +1623,21 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       // The operands of an operator may have been checked already.
       if (Arg->getType() || checkExpr(Arg, ParamTy))
         Converted = convertTo(Arg, ParamTy, ConversionSite::Argument);
+      else
+        Reported.insert(Arg);
       if (Converted)
         SetArg(First + I, Converted);
       else
         Valid = false;
     }
-    return Valid ? Best : CheckArgsOnly();
+    if (Valid)
+      return Best;
+    // The remaining arguments still get checked, but one that has just
+    // failed is not checked again: its error would be reported twice.
+    for (Expr *Arg : Args)
+      if (!Arg->getType() && !Reported.contains(Arg))
+        checkExpr(Arg);
+    return nullptr;
   }
 
   // Step 4: several candidates. The arguments are typed on their own; each

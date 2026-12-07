@@ -21,6 +21,8 @@ public:
   void dump(const TranslationUnit &TU) {
     OS << "TranslationUnit\n";
     Indent I(*this);
+    for (const ImportDecl &Import : TU.getImports())
+      header("ImportDecl", Import.Loc) << ' ' << Import.Namespace << '\n';
     for (const Decl *D : TU.getDecls())
       dump(D);
   }
@@ -86,7 +88,7 @@ void Dumper::dump(const Decl *D) {
            : F->isDestructor() ? "DestructorDecl"
                                : "FunctionDecl",
            F->getLoc())
-        << ' ';
+        << (F->isExported() ? " export " : " ");
     if (!F->getQualifier().empty())
       OS << F->getQualifier() << "::";
     OS << (F->isDestructor() ? "~" : "") << F->getName();
@@ -119,7 +121,8 @@ void Dumper::dump(const Decl *D) {
   case Decl::K_Record: {
     const auto *R = cast<RecordDecl>(D);
     header("RecordDecl", R->getLoc())
-        << ' ' << (R->isClass() ? "class " : "struct ") << R->getName() << '\n';
+        << (R->isExported() ? " export " : " ")
+        << (R->isClass() ? "class " : "struct ") << R->getName() << '\n';
     Indent I(*this);
     for (const FieldDecl *F : R->getFields())
       dump(F);
@@ -296,8 +299,10 @@ void Dumper::dump(const Expr *E) {
     exprType(E) << '\n';
     return;
   case Expr::K_DeclRef:
-    header("DeclRefExpr", E->getLoc())
-        << ' ' << cast<DeclRefExpr>(E)->getName();
+    header("DeclRefExpr", E->getLoc()) << ' ';
+    if (!cast<DeclRefExpr>(E)->getQualifier().empty())
+      OS << cast<DeclRefExpr>(E)->getQualifier() << "::";
+    OS << cast<DeclRefExpr>(E)->getName();
     exprType(E) << '\n';
     return;
   case Expr::K_Paren: {

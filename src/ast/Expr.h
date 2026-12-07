@@ -244,15 +244,20 @@ public:
 /// and records the declaration.
 class DeclRefExpr : public Expr {
 public:
-  DeclRefExpr(llvm::StringRef Name, llvm::SMRange Range)
-      : Expr(K_DeclRef, Range), Name(Name) {}
+  DeclRefExpr(llvm::StringRef Name, llvm::SMRange Range,
+              llvm::StringRef Qualifier = {})
+      : Expr(K_DeclRef, Range), Name(Name), Qualifier(Qualifier) {}
   llvm::StringRef getName() const { return Name; }
+  /// For "net::http::get": the module, "net::http". Empty for a name
+  /// written on its own.
+  llvm::StringRef getQualifier() const { return Qualifier; }
   Decl *getDecl() const { return D; }
   void setDecl(Decl *Target) { D = Target; }
   static bool classof(const Expr *E) { return E->getKind() == K_DeclRef; }
 
 private:
   llvm::StringRef Name;
+  llvm::StringRef Qualifier;
   Decl *D = nullptr;
 };
 

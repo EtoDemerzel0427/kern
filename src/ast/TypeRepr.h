@@ -73,15 +73,20 @@ private:
 /// means is found by semantic analysis.
 class NamedTypeRepr : public TypeRepr {
 public:
-  NamedTypeRepr(llvm::StringRef Name, bool IsConst, llvm::SMRange Range)
-      : TypeRepr(K_Named, IsConst, Range), Name(Name) {}
+  NamedTypeRepr(llvm::StringRef Name, bool IsConst, llvm::SMRange Range,
+                llvm::StringRef Qualifier = {})
+      : TypeRepr(K_Named, IsConst, Range), Name(Name), Qualifier(Qualifier) {}
 
   llvm::StringRef getName() const { return Name; }
+  /// For "net::http::Response": the module, "net::http". Empty for a name
+  /// written on its own.
+  llvm::StringRef getQualifier() const { return Qualifier; }
 
   static bool classof(const TypeRepr *T) { return T->getKind() == K_Named; }
 
 private:
   llvm::StringRef Name;
+  llvm::StringRef Qualifier;
 };
 
 /// "T*". isConst() says whether the pointer itself is const ("T* const").

@@ -1,0 +1,4 @@
+export struct Box {
+    int32_t v;
+    int32_t w;
+};

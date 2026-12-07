@@ -63,6 +63,13 @@ Stmt *Parser::parseStatement() {
     return nullptr;
   }
 
+  // The same for "geom::Foo x": parseType says what is wrong with the name.
+  if (QualifiedName Q; peekQualifiedName(Q) && !Q.IsType &&
+                       peek(Q.NumTokens).is(tok::identifier)) {
+    parseType();
+    return nullptr;
+  }
+
   Expr *E = parseExpression();
   if (!E)
     return nullptr;

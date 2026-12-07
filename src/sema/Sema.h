@@ -34,7 +34,12 @@ class Sema {
 public:
   Sema(ASTContext &Ctx, DiagnosticEngine &Diags);
 
-  void checkTranslationUnit(TranslationUnit &TU);
+  /// Checks one module: all of its files together, since nothing at
+  /// namespace scope depends on declaration order or on which file a
+  /// declaration is in (spec §2.2). The modules it imports must have been
+  /// checked already. Afterwards M lists what it declares, for the modules
+  /// that import it.
+  void checkModule(ModuleDecl &M);
 
 private:
   //===--- Scopes ---------------------------------------------------------===//
@@ -60,6 +65,21 @@ private:
   const RecordDecl *currentClass() const {
     return CurFunction ? CurFunction->getParent() : nullptr;
   }
+
+  /// Calls Fn for every top-level declaration of the module, file by
+  /// file, with CurFile set: which modules a name may come from depends
+  /// on the imports of the file it is written in.
+  void forEachDecl(llvm::function_ref<void(Decl *)> Fn);
+  /// Finds the module a qualified name such as "net::http::get" refers
+  /// to: one the current file imports, or the current module itself.
+  /// Returns false if there is none; the error has been reported.
+  bool findModule(llvm::StringRef Namespace, llvm::SMRange Range,
+                  const ModuleDecl *&Result);
+  /// The functions named Name that the current file can use from Mod.
+  /// Returns false after reporting that there are none.
+  bool lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
+                             llvm::SMRange Range,
+                             llvm::SmallVectorImpl<FunctionDecl *> &Out);
 
   //===--- Declarations and statements (Sema.cpp) -------------------------===//
 
@@ -281,6 +301,9 @@ private:
 
   ASTContext &Ctx;
   DiagnosticEngine &Diags;
+  ModuleDecl *CurModule = nullptr;
+  /// The file the declaration being checked is in.
+  TranslationUnit *CurFile = nullptr;
   /// The function whose body is being checked.
   FunctionDecl *CurFunction = nullptr;
   /// The functions at namespace scope, by name. Functions that share a

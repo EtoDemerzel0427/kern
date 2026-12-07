@@ -105,7 +105,7 @@ void kern::printType(QualType T, llvm::raw_ostream &OS) {
   if (T.isConst())
     OS << "const ";
   if (const auto *R = dyn_cast<RecordType>(T.getType())) {
-    OS << R->getDecl()->getName();
+    OS << R->getDecl()->getQualifiedName();
     return;
   }
   OS << getBuiltinTypeName(cast<BuiltinType>(T.getType())->getBuiltinKind());

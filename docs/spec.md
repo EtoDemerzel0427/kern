@@ -125,6 +125,25 @@ export int32_t fetch_status(std::string_view url) {
 | `assert` 宏 | 内建的 `assert(cond)`，自动带上源码位置 |
 | X-macro | 等以后有了反射再说 |
 
+### 2.6 目前实现到哪里（M3a）
+
+M3a 做完的是语言这一侧，规则以这里为准：
+
+- **名字查找**。不带限定的名字只在当前模块里找，包括根模块的名字：子模块里写 `helper()` 找不到根模块的 `helper`。其他模块的名字必须写全，`geom::area(p)`、`geom::Point p;`，而且当前文件要 `import geom;`。用全名指当前模块自己的名字不需要 import。
+- **import 是按文件算的**。同一个模块的 `a.kn` import 了 `geom`，`b.kn` 里用 `geom::` 还是要自己再写一遍。
+- **export**。类和函数前面可以加 `export`。别的模块用到没有导出的名字时，报的是 "'lib::hidden' is not exported"，而不是 "找不到"。类外定义的成员函数不能写 `export`，它跟着类走。导出一个类就导出了它的全部成员，成员的可见性由 `public`/`private` 决定。
+- **重载**。`geom::area(x)` 只在 `geom` 导出的 `area` 里做重载决议，没有 ADL（§6）。
+- **输入方式**。`kernc dir` 把 `dir` 当包根，根模块是 `dir/*.kn`；`kernc file.kn` 把 `file.kn` 所在目录当包根，但根模块只有这一个文件（这样一个目录里可以放很多互不相干的单文件程序）。两种方式下 `import a.b;` 都去 `<包根>/a/b/` 找。
+- **诊断**。import 的目录不存在、目录里没有 `.kn` 文件、模块循环依赖（报出完整的环：`a -> b -> c -> a`）、import 自己、import 不在文件开头，都有专门的报错。
+
+还没有做的：
+
+- `import std;` 能写，但什么也不做。`std::move` 仍然是解析器认识的内建名字，要等模板（M4）和 `core`/`std` 包（M6）。
+- `export import`、`namespace h = net::http;`、`using`：解析器认得，报 "not implemented yet"。
+- `kern.toml`：还不需要，包根由命令行参数决定。
+- `.kni` 和增量编译（M3b）：现在每次构建都把用到的所有模块从源码重新解析、检查一遍，只是每个模块各自生成一个目标文件。
+- 没有导出的函数目前仍然是外部链接，符号名里带模块名所以不会冲突；改成内部链接放到 M3b 和 `.kni` 一起做。
+
 ---
 
 ## 3. 声明
@@ -671,13 +690,19 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 - **流水线**：
 
 ```
-源文件 → 词法分析
-      → 预扫描顶层声明（收集类型名和模板名，读取 import 的 .kni）
-      → 解析 + 语义分析（解析器调用 Sema 查名字，和 clang 的 Parser/Sema 分工一样）→ 带类型的 AST
-      → LLVM IR → 目标文件 → 链接
+对每个模块（先依赖，后自己；根模块最后）：
+  模块的所有文件 → 词法分析
+               → 预扫描顶层声明（收集本模块的类型名）
+               → 解析文件开头的 import，递归加载它们指向的模块
+               → 解析（知道本模块和 import 进来的模块里哪些名字是类型）
+               → 语义分析（整个模块一起，分层：类名 → 类的成员 → 函数签名 → 函数体）→ 带类型的 AST
+               → LLVM IR（一个 Kern 模块对应一个 LLVM 模块）→ 目标文件
+全部目标文件 → 链接
 ```
 
-**KIR 推迟了。** 原计划在 AST 和 LLVM IR 之间加一层 Kern 自己的中间 IR，用来插入析构、管理临时对象的生命周期、做编译期求值、存进 `.kni`。实现 M2c 时发现前两件事不需要它：Kern 没有异常，对象只会在源码里看得见的位置销毁（作用域结束、`break`/`continue`/`return`、完整表达式结束），代码生成器维护一个待析构对象的栈，在这些位置直接生成析构调用就够了，clang 也是在 AST 到 LLVM IR 这一步做的。KIR 留到真正有第二个使用者的时候再引入：M3 要把函数体存进 `.kni`，M6 之后要做编译期解释执行。
+**KIR 推迟了。** 原计划在 AST 和 LLVM IR 之间加一层 Kern 自己的中间 IR，用来插入析构、管理临时对象的生命周期、做编译期求值、存进 `.kni`。实现 M2c 时发现前两件事不需要它：Kern 没有异常，对象只会在源码里看得见的位置销毁（作用域结束、`break`/`continue`/`return`、完整表达式结束），代码生成器维护一个待析构对象的栈，在这些位置直接生成析构调用就够了，clang 也是在 AST 到 LLVM IR 这一步做的。KIR 留到真正有第二个使用者的时候再引入。原来以为 M3 就需要它（把函数体存进 `.kni`），做 M3a 时发现也不需要：没有模板的时候，跨模块只需要声明，函数体留在各自的目标文件里。真正需要把函数体带出模块的是模板实例化（M4）和跨模块内联，之后是编译期解释执行（M6 之后）。
+
+**模块在驱动器里的组织。** `Compilation`（`src/driver/`）负责加载模块树：按 import 递归加载，用一个栈检测循环依赖，结果是一个依赖在前的模块列表。所有模块的 AST 放在同一个 `ASTContext` 里，所以跨模块引用就是普通的指针：`geom::area` 解析出来的 `FunctionDecl` 和 `geom` 模块自己用的是同一个对象。代码生成时每个模块用一个新的 `LLVMContext`，引用到别的模块的函数就生成一个 `declare`，由链接器接上。这也是以后并行编译各模块的前提：模块之间在 LLVM 这一层没有共享状态。
 
 ### 类类型的调用约定
 
@@ -694,9 +719,11 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | 函数名 | 长度 + 名字；构造函数是 `C`，析构函数是 `D`；运算符是 `o` 加两个字母（沿用 Itanium C++ ABI 的代码，`pl` 是 `+`，`aS` 是 `=`，`ix` 是 `[]`） | `3dot`、`C`、`opl` |
 | `const` 成员函数 | 函数名后面加 `K` | `3dotK` |
 | 每个参数 | `.` 加类型 | `.i32` |
-| 类型 | `k` 是 `const`，`r` 是 `T&`，`x` 是 `T&&`，`p` 是指针，后面跟内建类型的代码或"长度 + 类名" | `rk3Vec` 是 `const Vec&` |
+| 类型 | `k` 是 `const`，`r` 是 `T&`，`x` 是 `T&&`，`p` 是指针，后面跟内建类型的代码或"长度 + 类名"（其他模块的类前面带模块名，见下） | `rk3Vec` 是 `const Vec&` |
 
-所以 `int32_t fib(int32_t)` 是 `_K3fib.i32`，`int32_t Vec::dot(const Vec&) const` 是 `_K3Vec3dotK.rk3Vec`，`Vec::operator+=(const Vec&)` 是 `_K3VecopL.rk3Vec`，`Res` 的移动构造函数是 `_K3ResC.x3Res`。返回类型不参与，因为重载不能只靠返回类型区分。`extern "C"` 函数和 `main` 用原名。模块做完以后还要加上模块名。
+所以 `int32_t fib(int32_t)` 是 `_K3fib.i32`，`int32_t Vec::dot(const Vec&) const` 是 `_K3Vec3dotK.rk3Vec`，`Vec::operator+=(const Vec&)` 是 `_K3VecopL.rk3Vec`，`Res` 的移动构造函数是 `_K3ResC.x3Res`。返回类型不参与，因为重载不能只靠返回类型区分。`extern "C"` 函数和 `main` 用原名。
+
+根模块以外的模块，在 `_K` 后面加上模块名：`N`、各段的"长度 + 名字"、`_`。模块 `geom.math` 里的 `int32_t square(int32_t)` 是 `_KN4geom4math_6square.i32`。参数类型里的类名也带模块，`geom::Point` 写成 `N4geom_5Point`，因为两个模块可以各有一个同名的类，函数可以在它们之间重载（`test/modules/overload.kn`）。LLVM IR 里的结构体类型名是 `%geom.Point`。
 
 编译器生成的拷贝、移动、赋值没有符号：它们在使用处展开成逐成员的操作。
 
@@ -709,8 +736,9 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M2b（已完成） | §5.1 的成员函数、`this`、§4.4 引用 | 给 `Point` 写成员函数，按 `const T&` 传参 |
 | M2c（已完成） | §5.2–5.3 构造和析构 | 局部对象离开作用域时析构，次数对得上 |
 | M2d（已完成） | §5.4 拷贝和移动、§5.6、§6 的重载（委托构造、`= delete`、`implicit`、默认参数、`operator<=>`、`operator()`、`operator->` 留到用得上它们的阶段） | 自己写一个 RAII 的 `Buffer`，拷贝和移动语义正确：`test/codegen/run-buffer.kn` |
-| M3 | §2；引入 KIR | 多模块程序，增量编译 |
-| M4 | §8.1–8.4、§11、§7.3 | 用 Kern 写出 `vector<T>`，用 `construct_at`/`destroy_at` 管理元素 |
+| M3a（已完成） | §2.1–2.2 的语言部分，细节见 §2.6 | 多模块、多文件的程序：`test/modules/Inputs/shapes/` |
+| M3b | §2.4：`.kni`、增量编译、非导出函数改内部链接、`export import`、命名空间别名、`using` | 改一个模块的函数体，依赖它的模块不重编 |
+| M4 | §8.1–8.4、§11、§7.3；引入 KIR（模板的函数体要跨模块） | 用 Kern 写出 `vector<T>`，用 `construct_at`/`destroy_at` 管理元素 |
 | M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |

@@ -1,0 +1,8 @@
+export struct Open { int32_t v = 0; };
+struct Hidden { int32_t v = 0; };
+export int32_t shown(int32_t x) { return x; }
+int32_t hidden(int32_t x) { return x; }
+export Hidden makeHidden() { return Hidden{1}; }
+int32_t mixed(int32_t x) { return x; }
+export int32_t mixed(int64_t x) { return 2; }
+export int32_t main() { return 7; }

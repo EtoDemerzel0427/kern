@@ -85,7 +85,27 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
     // The parser only produces a NamedTypeRepr for a name its pre-scan
     // found, so the lookup can only fail for a class that was itself
     // dropped because of a syntax error.
-    auto *R = llvm::dyn_cast_if_present<RecordDecl>(lookup(N->getName()));
+    RecordDecl *R = nullptr;
+    if (N->getQualifier().empty()) {
+      R = llvm::dyn_cast_if_present<RecordDecl>(lookup(N->getName()));
+    } else {
+      // "geom::Point": a class another module exports.
+      const ModuleDecl *Mod;
+      if (!findModule(N->getQualifier(), T->getRange(), Mod))
+        return {};
+      R = Mod == CurModule ? llvm::dyn_cast_if_present<RecordDecl>(
+                                 Scopes[0].lookup(N->getName()))
+                           : Mod->Classes.lookup(N->getName());
+      if (R && Mod != CurModule && !R->isExported()) {
+        error(T->getRange().Start,
+              "'" + N->getName() + "' is not exported from module '" +
+                  Mod->getName() + "'; only declarations marked 'export' can "
+                  "be used from another module",
+              T->getRange());
+        note(R->getNameLoc(), "'" + N->getName() + "' is declared here");
+        return {};
+      }
+    }
     if (!R) {
       error(T->getRange().Start, "'" + N->getName() + "' is not a usable type",
             T->getRange());
@@ -107,42 +127,58 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
 // Declarations
 //===----------------------------------------------------------------------===//
 
-void Sema::checkTranslationUnit(TranslationUnit &TU) {
+void Sema::forEachDecl(llvm::function_ref<void(Decl *)> Fn) {
+  for (TranslationUnit *TU : CurModule->getFiles()) {
+    CurFile = TU;
+    for (Decl *D : TU->getDecls())
+      Fn(D);
+  }
+  CurFile = nullptr;
+}
+
+void Sema::checkModule(ModuleDecl &M) {
   ScopeRAII NamespaceScope(*this);
+  CurModule = &M;
 
   // Nothing at namespace scope depends on declaration order (spec §2), so
-  // the file is checked in layers, each one using only what the layers
+  // the module is checked in layers, each one using only what the layers
   // before it established.
 
   // Layer 1: class names. A class becomes a type before its members are
   // looked at, so that classes can refer to each other.
-  for (Decl *D : TU.getDecls())
+  forEachDecl([&](Decl *D) {
+    D->setModule(&M);
     if (auto *R = dyn_cast<RecordDecl>(D)) {
       R->setType(Ctx.createRecordType(R));
       declare(R);
     }
+  });
 
   // Layer 2: class members, which may use any class.
-  for (Decl *D : TU.getDecls())
+  forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D))
       checkRecordFields(R);
-  for (Decl *D : TU.getDecls())
+  });
+  forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D))
       checkRecordCycles(R);
+  });
 
   // Layer 3: function signatures, members first so that an out-of-class
   // definition finds the declaration it belongs to. After this every
   // function is known.
-  for (Decl *D : TU.getDecls())
+  forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D)) {
       declareConstructors(R);
-      for (FunctionDecl *M : R->getMethods())
-        declareMethod(R, M);
+      for (FunctionDecl *Method : R->getMethods())
+        declareMethod(R, Method);
     }
-  for (Decl *D : TU.getDecls())
+  });
+  forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D))
       declareSpecialMembers(R);
-  for (Decl *D : TU.getDecls()) {
+  });
+  forEachDecl([&](Decl *D) {
     if (auto *F = dyn_cast<FunctionDecl>(D)) {
       if (F->getQualifier().empty())
         declareFunction(F);
@@ -151,16 +187,25 @@ void Sema::checkTranslationUnit(TranslationUnit &TU) {
     } else if (isa<VarDecl>(D)) {
       error(D->getLoc(), "namespace-scope variables are not implemented yet");
     }
-  }
+  });
+
+  // What the modules importing this one can see. It is complete from here
+  // on; only function bodies are left, and they are private to the module.
+  for (const auto &Entry : Scopes[0])
+    if (auto *R = dyn_cast<RecordDecl>(Entry.second))
+      M.Classes[Entry.first()] = R;
+  for (const auto &Entry : Functions)
+    M.Functions[Entry.first()] = Entry.second;
 
   // Layer 4: default member initializers. They are expressions, so they
   // need the complete layout of every class and may call any function.
-  for (Decl *D : TU.getDecls())
+  forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D))
       checkDefaultMemberInits(R);
+  });
 
   // Layer 5: function bodies.
-  for (Decl *D : TU.getDecls()) {
+  forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D)) {
       for (FunctionDecl *C : R->getConstructors())
         if (C->getBody() && C->getReturnType())
@@ -168,14 +213,71 @@ void Sema::checkTranslationUnit(TranslationUnit &TU) {
       if (FunctionDecl *Dtor = R->getDestructor();
           Dtor && Dtor->getBody() && Dtor->getReturnType())
         checkFunctionBody(Dtor);
-      for (FunctionDecl *M : R->getMethods())
-        if (M->getBody() && M->getReturnType())
-          checkFunctionBody(M);
+      for (FunctionDecl *Method : R->getMethods())
+        if (Method->getBody() && Method->getReturnType())
+          checkFunctionBody(Method);
     } else if (auto *F = dyn_cast<FunctionDecl>(D)) {
       if (F->getBody() && F->getReturnType())
         checkFunctionBody(F);
     }
+  });
+}
+
+bool Sema::findModule(llvm::StringRef Namespace, llvm::SMRange Range,
+                      const ModuleDecl *&Result) {
+  if (Namespace == CurModule->getNamespace()) {
+    Result = CurModule;
+    return true;
   }
+  for (const ImportDecl &Import : CurFile->getImports())
+    if (Import.Namespace == Namespace) {
+      Result = Import.Target;
+      return Result != nullptr; // a module that failed to load was reported
+    }
+  std::string Dotted;
+  for (llvm::StringRef Rest = Namespace; !Rest.empty();) {
+    auto [Part, Tail] = Rest.split("::");
+    Dotted += (Dotted.empty() ? "" : ".") + Part.str();
+    Rest = Tail;
+  }
+  error(Range.Start,
+        "'" + Namespace + "' is not a module this file imports; add 'import " +
+            Dotted + ";' at the top of the file",
+        Range);
+  return false;
+}
+
+bool Sema::lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
+                                 llvm::SMRange Range,
+                                 llvm::SmallVectorImpl<FunctionDecl *> &Out) {
+  // The current module's own table is still being built in this object.
+  llvm::SmallVector<FunctionDecl *, 2> All =
+      Mod == CurModule ? Functions.lookup(Name) : Mod->Functions.lookup(Name);
+  std::string Shown = Mod->isRoot() ? "the root module"
+                                    : "module '" + Mod->getName() + "'";
+  if (All.empty()) {
+    bool IsClass = Mod == CurModule
+                       ? llvm::isa_and_present<RecordDecl>(Scopes[0].lookup(Name))
+                       : Mod->Classes.count(Name) != 0;
+    error(Range.Start,
+          IsClass ? "'" + Name + "' is a class, not a function"
+                  : Shown + " has no function named '" + Name + "'",
+          Range);
+    return false;
+  }
+  for (FunctionDecl *F : All)
+    if (Mod == CurModule || F->isExported())
+      Out.push_back(F);
+  if (Out.empty()) {
+    error(Range.Start,
+          "'" + Name + "' is not exported from " + Shown +
+              "; only declarations marked 'export' can be used from another "
+              "module",
+          Range);
+    note(All[0]->getNameLoc(), "'" + Name + "' is declared here");
+    return false;
+  }
+  return true;
 }
 
 void Sema::checkRecordFields(RecordDecl *R) {
@@ -605,7 +707,7 @@ void Sema::declareFunction(FunctionDecl *F) {
   if (!resolveSignature(F))
     return;
 
-  if (F->getName() == "main" && F->getReturnType() != Ctx.getInt32Type()) {
+  if (F->isMain() && F->getReturnType() != Ctx.getInt32Type()) {
     error(F->getLoc(), "'main' must return 'int32_t'");
     F->setReturnType({});
     return;
@@ -634,6 +736,9 @@ void Sema::declareFunction(FunctionDecl *F) {
       F->setReturnType({});
     } else {
       F->setCanonical(Prev);
+      // 'export' on any declaration of a function exports the function.
+      if (F->isExported())
+        Prev->setExported();
     }
     return;
   }
@@ -890,7 +995,7 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   // Running off the end of a function that returns a value is undefined
   // behavior in C++. Kern rejects it at compile time (spec §6). 'main' keeps
   // its C++ special case: reaching the end means "return 0".
-  if (!F->getReturnType()->isVoid() && F->getName() != "main" &&
+  if (!F->getReturnType()->isVoid() && !F->isMain() &&
       !neverFallsThrough(F->getBody()))
     error(F->getBody()->getRange().End,
           "control can reach the end of '" + F->getName() +

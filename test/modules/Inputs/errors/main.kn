@@ -1,0 +1,29 @@
+import lib;
+import missing.module;
+import empty;
+import std;
+import lib
+
+struct Local { int32_t v = 0; };
+
+int32_t first(int32_t x) { return x; }
+int32_t first(int32_t x) { return x; }
+
+int32_t main() {
+    lib::Open a;
+    lib::Hidden b;
+    lib::Nope c;
+    other::Thing d;
+    int32_t n = lib::shown(1);
+    n = lib::hidden(2) + lib::nope(3);
+    n = other::f(1);
+    n = lib::Open(1);
+    n = lib::shown;
+    n = lib::shown(c"text");
+    n = lib::mixed(1);
+    n = lib::main();
+    auto h = lib::makeHidden();
+    n = h.v + second(1) + missing::module::f();
+    Local l = lib::Open{1};
+    return n;
+}

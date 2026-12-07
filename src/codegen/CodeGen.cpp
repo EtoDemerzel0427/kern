@@ -65,7 +65,7 @@ public:
     M->setTargetTriple(TM.getTargetTriple());
   }
 
-  std::unique_ptr<llvm::Module> run(const TranslationUnit &TU);
+  std::unique_ptr<llvm::Module> run(const ModuleDecl &Mod);
 
 private:
   //===--- Types ----------------------------------------------------------===//
@@ -322,6 +322,8 @@ llvm::Type *CodeGen::memoryType(QualType T) {
 // A class becomes an LLVM struct with one element per member, in declaration
 // order. LLVM computes offsets and padding from the target's data layout,
 // using the same rules as C, so the layout matches the equivalent C struct.
+std::string getStructName(const RecordDecl *R);
+
 llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
   llvm::StructType *&Ty = RecordTypes[R];
   if (Ty)
@@ -331,7 +333,7 @@ llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
   for (const FieldDecl *F : R->getFields())
     Elements.push_back(memoryType(F->getType()));
   llvm::StructType *Result =
-      llvm::StructType::create(Context, Elements, R->getName());
+      llvm::StructType::create(Context, Elements, getStructName(R));
   // Look the slot up again: the recursion above may have grown the map.
   RecordTypes[R] = Result;
   return Result;
@@ -427,6 +429,20 @@ void CodeGen::emitStore(llvm::Value *V, llvm::Value *Addr, QualType T) {
 // Functions
 //===----------------------------------------------------------------------===//
 
+/// Appends a module's part of a symbol name, N <part>* _ : net.http is
+/// N3net4http_. The root module has none.
+void mangleModule(const ModuleDecl *Mod, std::string &Out) {
+  if (!Mod || Mod->isRoot())
+    return;
+  Out += 'N';
+  for (llvm::StringRef Rest = Mod->getNamespace(); !Rest.empty();) {
+    auto [Part, Tail] = Rest.split("::");
+    Out += (llvm::Twine(Part.size()) + Part).str();
+    Rest = Tail;
+  }
+  Out += '_';
+}
+
 /// Appends the encoding of a parameter type to a symbol name.
 void mangleType(QualType T, std::string &Out) {
   if (T.isConst())
@@ -438,6 +454,9 @@ void mangleType(QualType T, std::string &Out) {
     Out += 'p';
     mangleType(T->getPointee(), Out);
   } else if (T->isRecord()) {
+    // Two modules may each have a class of this name, and a function can
+    // be overloaded on them, so the module is part of the encoding.
+    mangleModule(T->getRecordDecl()->getModule(), Out);
     llvm::StringRef Name = T->getRecordDecl()->getName();
     Out += (llvm::Twine(Name.size()) + Name).str();
   } else {
@@ -454,7 +473,8 @@ void mangleType(QualType T, std::string &Out) {
 /// "abs" or "exit" must not collide with the C library, and overloaded
 /// functions need different symbols.
 ///
-///   _K <class>? <name> <param>*
+///   _K <module>? <class>? <name> <param>*
+///   <module> is N <length><part>... _ and is left out for the root module
 ///   <name> is <length><identifier>, C, D, or o<code> for an operator
 ///
 ///   class   length + name                      3Vec
@@ -462,12 +482,11 @@ void mangleType(QualType T, std::string &Out) {
 ///           plus K for a const member function  3dot  C  D  3getK
 ///   param   '.' + type                          .i32  .rk3Vec  .pkc
 ///   type    k = const, r = T&, x = T&&, p = pointer, then a built-in code
-///           or length + class name
+///           or <module>? length + class name
 ///
 /// So "int32_t Vec::dot(const Vec&) const" is _K3Vec3dotK.rk3Vec. The
 /// declaration in a class and a definition outside it have the same
-/// parent, name and parameters, and therefore the same symbol. The scheme
-/// is a placeholder until modules add their part.
+/// parent, name and parameters, and therefore the same symbol.
 /// An operator's spelling cannot appear in a symbol, so each operator has
 /// a two-letter code, the one the Itanium C++ ABI uses, after an 'o'. A
 /// plain name starts with its length, so the two cannot be confused.
@@ -487,10 +506,20 @@ std::string mangleOperator(llvm::StringRef Spelling) {
   return std::string("o") + Code;
 }
 
+/// The name of a class's LLVM struct type: "Point", or "geom.Point" for a
+/// class of module geom.
+std::string getStructName(const RecordDecl *R) {
+  const ModuleDecl *Mod = R->getModule();
+  if (!Mod || Mod->isRoot())
+    return R->getName().str();
+  return Mod->getName() + "." + R->getName().str();
+}
+
 std::string getSymbolName(const FunctionDecl *F) {
-  if (F->isExternC() || F->getName() == "main")
+  if (F->isExternC() || F->isMain())
     return F->getName().str();
   std::string Name = "_K";
+  mangleModule(F->getOwningModule(), Name);
   if (const RecordDecl *R = F->getParent())
     Name += (llvm::Twine(R->getName().size()) + R->getName()).str();
   if (F->isConstructor())
@@ -646,7 +675,7 @@ void CodeGen::emitFunctionBody(const FunctionDecl *F) {
     emitCleanupsTo(0);
     if (F->getReturnType()->isVoid())
       B.CreateRetVoid();
-    else if (F->getName() == "main")
+    else if (F->isMain())
       B.CreateRet(B.getInt32(0));
     else
       B.CreateUnreachable();
@@ -659,23 +688,27 @@ void CodeGen::emitFunctionBody(const FunctionDecl *F) {
   llvm::EliminateUnreachableBlocks(*CurFn);
 }
 
-std::unique_ptr<llvm::Module> CodeGen::run(const TranslationUnit &TU) {
+std::unique_ptr<llvm::Module> CodeGen::run(const ModuleDecl &Mod) {
   // Declare everything first so that the order of definitions is free.
   // Classes need nothing up front: their LLVM types are made on first use.
   // A member function is either defined inside its class or by a separate
   // top-level "T C::f() {...}"; both kinds are collected here.
+  // Only what this module defines is collected. A function of another
+  // module is declared when a call first refers to it, and the linker
+  // finds its definition in that module's object file.
   llvm::SmallVector<const FunctionDecl *, 32> Functions;
-  for (const Decl *D : TU.getDecls()) {
-    if (const auto *F = dyn_cast<FunctionDecl>(D))
-      Functions.push_back(F);
-    else if (const auto *R = dyn_cast<RecordDecl>(D)) {
-      Functions.append(R->getConstructors().begin(),
-                       R->getConstructors().end());
-      if (R->getDestructor())
-        Functions.push_back(R->getDestructor());
-      Functions.append(R->getMethods().begin(), R->getMethods().end());
+  for (const TranslationUnit *TU : Mod.getFiles())
+    for (const Decl *D : TU->getDecls()) {
+      if (const auto *F = dyn_cast<FunctionDecl>(D))
+        Functions.push_back(F);
+      else if (const auto *R = dyn_cast<RecordDecl>(D)) {
+        Functions.append(R->getConstructors().begin(),
+                         R->getConstructors().end());
+        if (R->getDestructor())
+          Functions.push_back(R->getDestructor());
+        Functions.append(R->getMethods().begin(), R->getMethods().end());
+      }
     }
-  }
   for (const FunctionDecl *F : Functions)
     getFunction(F);
   for (const FunctionDecl *F : Functions)
@@ -1758,7 +1791,7 @@ llvm::Value *CodeGen::emitConversion(llvm::Value *V, QualType From,
 } // namespace
 
 std::unique_ptr<llvm::Module>
-kern::generateIR(const TranslationUnit &TU, llvm::LLVMContext &Context,
+kern::generateIR(const ModuleDecl &Mod, llvm::LLVMContext &Context,
                  llvm::StringRef ModuleName, const llvm::TargetMachine &TM) {
-  return CodeGen(Context, ModuleName, TM).run(TU);
+  return CodeGen(Context, ModuleName, TM).run(Mod);
 }

@@ -1,0 +1,3 @@
+import a;
+import c;
+export int32_t h() { return a::f(); }

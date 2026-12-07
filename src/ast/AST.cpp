@@ -60,6 +60,8 @@ void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS) {
   if (const auto *N = llvm::dyn_cast<NamedTypeRepr>(T)) {
     if (N->isConst())
       OS << "const ";
+    if (!N->getQualifier().empty())
+      OS << N->getQualifier() << "::";
     OS << N->getName();
     return;
   }
@@ -225,4 +227,29 @@ const kern::FunctionDecl *kern::getOperatorDecl(const Expr *E) {
   if (const auto *S = llvm::dyn_cast<SubscriptExpr>(E))
     return S->getOperator();
   return nullptr;
+}
+
+std::string kern::ModuleDecl::getName() const {
+  std::string Name;
+  for (llvm::StringRef Rest = Namespace; !Rest.empty();) {
+    auto [Part, Tail] = Rest.split("::");
+    Name += (Name.empty() ? "" : ".") + Part.str();
+    Rest = Tail;
+  }
+  return Name;
+}
+
+const kern::ModuleDecl *kern::FunctionDecl::getOwningModule() const {
+  return Parent ? Parent->getModule() : getModule();
+}
+
+bool kern::FunctionDecl::isMain() const {
+  return !Parent && getName() == "main" &&
+         (!getModule() || getModule()->isRoot());
+}
+
+std::string kern::RecordDecl::getQualifiedName() const {
+  if (!getModule() || getModule()->isRoot())
+    return getName().str();
+  return (getModule()->getNamespace() + "::" + getName()).str();
 }

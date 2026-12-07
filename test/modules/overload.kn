@@ -1,0 +1,10 @@
+// Classes of the same name in different modules are different types, and a
+// function can be overloaded on them: the module is part of the symbol.
+// RUN: %kernc %S/Inputs/overload -o %t && %t | FileCheck %s
+// RUN: %kernc %S/Inputs/overload --emit-llvm | FileCheck %s --check-prefix=IR
+
+// CHECK: 0 1 2
+
+// IR-DAG: define i32 @_K4size.rk3Box(
+// IR-DAG: define i32 @_K4size.rkN1a_3Box(
+// IR-DAG: define i32 @_K4size.rkN1b_3Box(

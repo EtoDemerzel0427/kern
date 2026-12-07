@@ -30,6 +30,9 @@ public:
             llvm::ArrayRef<llvm::SMRange> Ranges = {});
 
   unsigned getNumErrors() const { return NumErrors; }
+  /// Records an error that was reported some other way, such as a file
+  /// that cannot be read and so has no location to point at.
+  void countError() { ++NumErrors; }
   bool hasErrors() const { return NumErrors != 0; }
 
   const llvm::SourceMgr &getSourceMgr() const { return SM; }

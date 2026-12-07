@@ -1,0 +1,25 @@
+// Errors across modules: modules that cannot be found, names that are not
+// exported or do not exist, modules that are not imported. Imports apply
+// to the file they are written in, and the files of one module share their
+// declarations.
+// RUN: not %kernc %S/Inputs/errors 2>&1 | FileCheck %s --implicit-check-not=error:
+
+// CHECK-DAG: main.kn:5:11: error: expected ';' after the import
+// CHECK-DAG: main.kn:2:8: error: module 'missing.module' not found: there is no directory '{{.*}}missing{{.}}module'
+// CHECK-DAG: main.kn:3:8: error: module 'empty' has no source files: '{{.*}}empty' contains no .kn file
+// CHECK-DAG: main.kn:15:10: error: 'Nope' is not a type in 'lib'
+// CHECK-DAG: main.kn:16:5: error: 'other' is not a module this file imports
+// CHECK-DAG: other.kn:4:8: error: redefinition of 'Local'
+// CHECK-DAG: main.kn:7:8: note: previous definition is here
+// CHECK-DAG: main.kn:10:9: error: redefinition of 'first'
+// CHECK-DAG: main.kn:14:5: error: 'Hidden' is not exported from module 'lib'; only declarations marked 'export' can be used from another module
+// CHECK-DAG: lib.kn:2:8: note: 'Hidden' is declared here
+// CHECK-DAG: main.kn:18:9: error: 'hidden' is not exported from module 'lib'; only declarations marked 'export' can be used from another module
+// CHECK-DAG: lib.kn:4:9: note: 'hidden' is declared here
+// CHECK-DAG: main.kn:18:26: error: module 'lib' has no function named 'nope'
+// CHECK-DAG: main.kn:19:9: error: 'other' is not a module this file imports; add 'import other;' at the top of the file
+// CHECK-DAG: main.kn:20:9: error: cannot assign a value of type 'lib::Open' to an object of type 'int32_t'
+// CHECK-DAG: main.kn:21:9: error: 'shown' is a function; function pointers are not implemented yet, so a function can only be called
+// CHECK-DAG: main.kn:22:20: error: cannot pass a value of type 'const char*' to a parameter of type 'int32_t'
+// CHECK-DAG: main.kn:27:15: error: cannot initialize a variable of type 'Local' with a value of type 'lib::Open'
+// CHECK-DAG: other.kn:3:36: error: 'lib' is not a module this file imports; add 'import lib;' at the top of the file

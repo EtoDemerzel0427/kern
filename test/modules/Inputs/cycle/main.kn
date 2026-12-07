@@ -1,0 +1,2 @@
+import a;
+int32_t main() { return a::f(); }

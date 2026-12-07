@@ -30,7 +30,10 @@ LLVM 不在 Homebrew 默认路径时，配置时加上 `-DLLVM_DIR=<prefix>/lib/
 build/bin/kernc hello.kn -o hello    # 编译并链接（链接调用系统的 cc）
 build/bin/kernc -O2 hello.kn -o hello
 build/bin/kernc -c hello.kn          # 只生成 hello.o
+build/bin/kernc myprog -o myprog     # 目录：整个包，根模块是 myprog/*.kn
 ```
+
+`import a.b;` 去 `<包根>/a/b/` 找模块。给的是文件时，包根是文件所在的目录，根模块只有这一个文件；给的是目录时，包根就是它。每个模块生成一个目标文件，最后一起链接。`-c` 只能用于单模块的程序。
 
 查看每个阶段的输出：
 
@@ -51,7 +54,9 @@ build/bin/kernc -c hello.kn          # 只生成 hello.o
 - M2c：构造函数（成员初始化列表、重载、`= default`、类外定义）、析构函数、对象生命周期：局部对象在作用域结束和 `break`/`continue`/`return` 时析构，临时对象在完整表达式结束时析构，成员在析构函数体之后逆序析构。
 - M2d：函数和成员函数重载、右值引用和 `std::move`、拷贝/移动构造函数、拷贝/移动赋值、运算符重载（算术、复合赋值、`==`、`[]`、`++`/`--`、一元运算符，成员或非成员）。声明了任何一个特殊成员的类只拥有自己声明的那些，其余的类按成员自动生成。验收程序是一个手写五个特殊成员的 RAII `Buffer`：`test/codegen/run-buffer.kn`。
 
-还没有的：`operator<=>` 和类的大小比较、`operator()`、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`sizeof`、`std::string_view` 字符串、模块、模板。里程碑见 `docs/spec.md` §15。
+- M3a：模块。目录 = 模块 = 命名空间，一个模块可以有多个文件，`import a.b;`、`export`、`a::b::name` 限定名，模块循环依赖检查。例子：`test/modules/Inputs/shapes/`。
+
+还没有的：模块接口文件 `.kni` 和增量编译（M3b）、`export import`、命名空间别名、`using`、`operator<=>` 和类的大小比较、`operator()`、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`sizeof`、`std::string_view` 字符串、模板。里程碑见 `docs/spec.md` §15。
 
 ## 目录
 
@@ -64,7 +69,7 @@ build/bin/kernc -c hello.kn          # 只生成 hello.o
 | `src/parse/` | 语法分析器：手写的递归下降，把 token 数组变成语法树 |
 | `src/sema/` | 语义分析：名字查找、类型检查、插入隐式转换，在语法树上原地标注 |
 | `src/codegen/` | 把检查过的语法树翻译成 LLVM IR；优化和生成目标文件交给 LLVM |
-| `src/driver/` | `kernc` 命令行入口 |
+| `src/driver/` | `kernc` 命令行入口；`Compilation` 按 import 加载模块树 |
 | `test/` | lit 测试，每个测试是一个 `.kn` 文件，用 `// RUN:` 和 `// CHECK:` 写在注释里 |
 
 ## 约定

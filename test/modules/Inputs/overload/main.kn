@@ -1,0 +1,20 @@
+import a;
+import b;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Box {
+    int32_t v;
+};
+
+int32_t size(const Box& x) { return 0; }
+int32_t size(const a::Box& x) { return 1; }
+int32_t size(const b::Box& x) { return 2; }
+
+int32_t main() {
+    Box r{1};
+    a::Box x{1};
+    b::Box y{1, 2};
+    printf(c"%d %d %d\n", size(r), size(x), size(y));
+    return 0;
+}

@@ -1,0 +1,4 @@
+// A second file of the root module. The imports of main.kn do not apply
+// here.
+int32_t second(int32_t x) { return lib::shown(x); }
+struct Local { int32_t w = 0; };

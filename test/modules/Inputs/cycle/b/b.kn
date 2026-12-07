@@ -1,0 +1,2 @@
+import c;
+export int32_t g() { return c::h(); }
