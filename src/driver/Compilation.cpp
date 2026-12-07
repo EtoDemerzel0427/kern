@@ -17,11 +17,24 @@
 #include "llvm/Support/WithColor.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
+#include <optional>
 #include <tuple>
 
 using namespace kern;
 
 namespace {
+
+/// Adds the time from its creation to its destruction to a total.
+class Timed {
+public:
+  explicit Timed(Compilation::Times::Duration &Total)
+      : Total(Total), Start(std::chrono::steady_clock::now()) {}
+  ~Timed() { Total += std::chrono::steady_clock::now() - Start; }
+
+private:
+  Compilation::Times::Duration &Total;
+  std::chrono::steady_clock::time_point Start;
+};
 
 /// "net::http" as it is written in an import: "net.http".
 std::string dotted(llvm::StringRef Namespace) {
@@ -337,6 +350,7 @@ Compilation::loadModule(llvm::StringRef Namespace,
   // Read every file. SourceMgr owns the text; every SMLoc is a pointer
   // into it.
   Hasher Source;
+  std::optional<Timed> Reading(std::in_place, Timings.Read);
   for (const std::string &Path : Files) {
     auto Buffer = llvm::MemoryBuffer::getFile(Path);
     if (!Buffer) {
@@ -351,6 +365,7 @@ Compilation::loadModule(llvm::StringRef Namespace,
         SM.AddNewSourceBuffer(std::move(*Buffer), llvm::SMLoc()));
   }
   State.SourceHash = Source.result();
+  Reading.reset();
 
   State.Cached = UseCache && !(Namespace.empty() && RootIsFile);
   State.UpToDate = State.Cached && isUpToDate(Namespace);
@@ -374,6 +389,7 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   // class that another file defines.
   std::vector<std::vector<Token>> Tokens;
   for (unsigned ID : State.Buffers) {
+    Timed T(Timings.Lex);
     Tokens.push_back(Lexer(*SM.getMemoryBuffer(ID), Diags).lexAll());
     Parser::collectTypeNames(Tokens.back(), State.TypeNames);
     Parser::collectTemplateNames(Tokens.back(), State.TemplateNames);
@@ -408,6 +424,7 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
       P->addModuleTemplateNames(Import.Namespace,
                                 Imported ? &Imported->TemplateNames : nullptr);
     }
+    Timed T(Timings.Parse);
     M->addFile(P->parseTranslationUnit());
   }
 
@@ -422,9 +439,16 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   S.Deps = &Deps;
   // Each body becomes KIR as soon as it has been checked.
   S.OnBodyChecked = [this](const FunctionDecl *F, const BodyInfo &Info) {
+    Timed T(Timings.Lower);
     KIR[F] = Lower.lower(F, Info);
   };
-  S.checkModule(*M, InterfaceOnly);
+  {
+    // Lowering runs inside checking; its share is taken out again.
+    Times::Duration LowerBefore = Timings.Lower;
+    Timed T(Timings.Check);
+    S.checkModule(*M, InterfaceOnly);
+    Timings.Check -= Timings.Lower - LowerBefore;
+  }
 
   // Step 5: what the module looks like from outside. An up-to-date module
   // has this in its stamp.
@@ -437,6 +461,7 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
                     Import.Namespace) == State.Imports.end())
         State.Imports.push_back(Import.Namespace.str());
 
+  Timed InterfaceTime(Timings.Interface);
   Interface I = getInterface(
       *M, Deps, [&](const ModuleDecl &Other, llvm::StringRef Name) {
         return hashOf(Other.getNamespace(), Name);

@@ -30,6 +30,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Format.h"
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
@@ -42,6 +43,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/TargetParser/Host.h"
+#include <chrono>
 #include <mutex>
 
 namespace {
@@ -103,6 +105,10 @@ llvm::cl::opt<std::string> CacheDir(
 
 llvm::cl::opt<bool>
     Verbose("v", llvm::cl::desc("Say which modules are compiled"));
+
+llvm::cl::opt<bool> TimeReport(
+    "time-report",
+    llvm::cl::desc("Print how long each stage of the compiler took"));
 
 llvm::cl::opt<unsigned> NumJobs(
     "j", llvm::cl::Prefix,
@@ -258,6 +264,8 @@ int main(int argc, char **argv) {
     /// What --dump-kir or --emit-llvm print for the module.
     std::string Text;
     std::string Error;
+    /// For --time-report.
+    std::chrono::steady_clock::duration IRTime{}, OptTime{}, EmitTime{};
   };
   std::vector<Job> Jobs;
   Jobs.reserve(Units.size());
@@ -325,6 +333,8 @@ int main(int argc, char **argv) {
       return;
     }
 
+    auto Now = [] { return std::chrono::steady_clock::now(); };
+    auto Start = Now();
     std::unique_ptr<llvm::TargetMachine> TM =
         kern::createHostTargetMachine(OptLevel, J.Error);
     if (!TM)
@@ -339,7 +349,11 @@ int main(int argc, char **argv) {
       std::lock_guard<std::mutex> Lock(ProgramLock);
       Program.discardKIR(*Mod);
     }
+    J.IRTime = Now() - Start;
+    Start = Now();
     kern::optimizeModule(*M, *TM, OptLevel);
+    J.OptTime = Now() - Start;
+    Start = Now();
 
     if (EmitLLVM) {
       llvm::raw_string_ostream OS(J.Text);
@@ -349,7 +363,9 @@ int main(int argc, char **argv) {
     std::string Error;
     if (!kern::emitObjectFile(*M, *TM, J.Object, Error))
       J.Error = J.Object + ": " + Error;
+    J.EmitTime = Now() - Start;
   };
+  auto BackEndStart = std::chrono::steady_clock::now();
   {
     llvm::DefaultThreadPool Pool(llvm::hardware_concurrency(NumJobs));
     for (Job &J : Jobs)
@@ -357,6 +373,40 @@ int main(int argc, char **argv) {
     Pool.wait();
   }
 
+  auto BackEndTime = std::chrono::steady_clock::now() - BackEndStart;
+  auto LinkStart = std::chrono::steady_clock::now();
+  // The stages of the back end run on several threads at once: their
+  // times are added up over the modules, and the line after them is how
+  // long the whole back end took on the clock.
+  auto Report = [&](bool Linked) {
+    if (!TimeReport)
+      return;
+    auto Line = [](const char *Name, std::chrono::steady_clock::duration D) {
+      llvm::errs() << llvm::format(
+          "  %-28s %8.1f ms\n", Name,
+          std::chrono::duration<double, std::milli>(D).count());
+    };
+    std::chrono::steady_clock::duration IR{}, Opt{}, Emit{};
+    for (const Job &J : Jobs) {
+      IR += J.IRTime;
+      Opt += J.OptTime;
+      Emit += J.EmitTime;
+    }
+    const kern::Compilation::Times &T = Program.getTimes();
+    llvm::errs() << "kernc: time report\n";
+    Line("read and hash source", T.Read);
+    Line("lex", T.Lex);
+    Line("parse", T.Parse);
+    Line("check", T.Check);
+    Line("lower to KIR", T.Lower);
+    Line("interface hashes", T.Interface);
+    Line("KIR to LLVM IR (all jobs)", IR);
+    Line("optimize (all jobs)", Opt);
+    Line("emit object (all jobs)", Emit);
+    Line("back end, on the clock", BackEndTime);
+    if (Linked)
+      Line("link", std::chrono::steady_clock::now() - LinkStart);
+  };
   // What the jobs made is put together in the order of the modules, so the
   // output does not depend on which job finished first.
   for (const Job &J : Jobs)
@@ -367,10 +417,13 @@ int main(int argc, char **argv) {
   if (DumpKIR || EmitLLVM) {
     for (const Job &J : Jobs)
       (IRFile ? *IRFile : llvm::outs()) << J.Text;
+    Report(false);
     return 0;
   }
-  if (CompileOnly)
+  if (CompileOnly) {
+    Report(false);
     return 0;
+  }
 
   std::vector<std::string> Objects;
   size_t NextJob = 0;
@@ -401,5 +454,6 @@ int main(int argc, char **argv) {
       Objects, OutputFile.empty() ? llvm::StringRef("a.out")
                                   : llvm::StringRef(OutputFile));
   RemoveTemporaries();
+  Report(true);
   return Result;
 }

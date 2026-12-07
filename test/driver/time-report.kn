@@ -1,0 +1,16 @@
+// --time-report says where the time went, stage by stage.
+// RUN: %kernc %s --time-report -o %t 2>&1 | FileCheck %s
+// CHECK:      kernc: time report
+// CHECK-NEXT: read and hash source {{.*}} ms
+// CHECK-NEXT: lex
+// CHECK-NEXT: parse
+// CHECK-NEXT: check
+// CHECK-NEXT: lower to KIR
+// CHECK-NEXT: interface hashes
+// CHECK-NEXT: KIR to LLVM IR (all jobs)
+// CHECK-NEXT: optimize (all jobs)
+// CHECK-NEXT: emit object (all jobs)
+// CHECK-NEXT: back end, on the clock
+// CHECK-NEXT: link
+
+int32_t main() { return 0; }

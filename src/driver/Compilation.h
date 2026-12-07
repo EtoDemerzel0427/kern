@@ -9,6 +9,7 @@
 #include "lex/Token.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
@@ -98,6 +99,14 @@ public:
   /// use them too.
   void discardKIR(const ModuleDecl &M);
 
+  /// How long the stages of the front end took, added up over all
+  /// modules, for --time-report.
+  struct Times {
+    using Duration = std::chrono::steady_clock::duration;
+    Duration Read{}, Lex{}, Parse{}, Check{}, Lower{}, Interface{};
+  };
+  const Times &getTimes() const { return Timings; }
+
   /// Creates the directory the object file of a cached module goes to.
   /// The cache appears on disk only once there is something to put in it:
   /// compiling a single file leaves nothing behind.
@@ -167,6 +176,7 @@ private:
   /// The KIR of every function body checked so far.
   llvm::DenseMap<const FunctionDecl *, std::unique_ptr<kir::Function>> KIR;
   Lowerer Lower;
+  Times Timings;
   /// Which names each module, and each instantiation, looked up.
   Dependencies Deps;
   bool KeepBodyInfo = false;
