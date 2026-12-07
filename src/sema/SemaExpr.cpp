@@ -1138,7 +1138,7 @@ QualType Sema::checkCall(CallExpr *E) {
     Decl *D = lookup(Callee->getName());
     auto *F = llvm::dyn_cast_if_present<FunctionDecl>(D);
     if (auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
-        Template && !Template->isClassTemplate()) {
+        Template && isa<FunctionDecl>(Template->getPattern())) {
       // The functions and the function templates of the name together.
       if (!collectCallCandidates(CurModule, Callee, E, Candidates, Site))
         return {};

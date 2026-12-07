@@ -391,7 +391,8 @@ Expr *Parser::parseTypeTrait(llvm::SMLoc Start) {
   if (Name.is(tok::kw_sizeof) || Name.is(tok::kw_alignof)) {
     if (!expect(tok::l_paren, "after '" + Name.getText() + "'"))
       return nullptr;
-    if (!isTypeStart(cur()) && cur().isNot(tok::kw_const)) {
+    // Also "geom::Point", a type of another module.
+    if (typeNameLength() == 0 && cur().isNot(tok::kw_const)) {
       errorAtCur("'" + Name.getText() + "' of an expression is not "
                  "implemented yet; write the type, as in '" +
                  Name.getText() + "(int32_t)'");

@@ -43,6 +43,10 @@ Stmt *Parser::parseStatement() {
     return Ctx.create<ContinueStmt>(rangeFrom(Start));
   case tok::kw_static_assert:
     return parseStaticAssert();
+  case tok::kw_using:
+    errorAtCur("a type alias is declared at namespace scope; inside a "
+               "function or a class it is not implemented yet");
+    return nullptr;
   case tok::kw_switch:
   case tok::kw_case:
   case tok::kw_default:

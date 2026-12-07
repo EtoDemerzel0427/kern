@@ -1,0 +1,16 @@
+import ds;
+import other;
+extern "C" int32_t printf(const char* fmt, ...);
+// The parameter of a template can be deduced through an alias template,
+// also one of another module that names another alias template.
+template <typename T> T inner(const ds::BoxedTwin<T>& b) { return b.v.first; }
+using Twins = ds::Twin<int32_t>;
+int32_t main() {
+    ds::Id id = 41;
+    ds::Item item;
+    Twins t{1, 2};
+    ds::BoxedTwin<int32_t> bt{t};
+    printf(c"%d %d %d %d\n", int32_t(sizeof(ds::Id)), int32_t(sizeof(ds::Item)), int32_t(sizeof(Twins)), int32_t(sizeof(ds::Boxed<int32_t>)));
+    printf(c"%d %d %d %d %d\n", int32_t(ds::next(id)), item.weight, int32_t(ds::second(t)), int32_t(inner(bt)), other::boxed());
+    return 0;
+}

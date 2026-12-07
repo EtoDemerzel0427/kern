@@ -254,6 +254,14 @@ void Dumper::dumpDecl(const Decl *D) {
   case Decl::K_TypeAlias:
     header("TypeAliasDecl", D->getLoc()) << ' ' << D->getName() << '\n';
     return;
+  case Decl::K_Alias: {
+    const auto *A = cast<AliasDecl>(D);
+    header("AliasDecl", D->getLoc())
+        << (A->isExported() ? " export " : " ") << D->getName() << " '";
+    printTypeRepr(A->getTarget(), OS);
+    OS << "'\n";
+    return;
+  }
   case Decl::K_Param: {
     const auto *P = cast<ParamDecl>(D);
     header("ParamDecl", P->getLoc())

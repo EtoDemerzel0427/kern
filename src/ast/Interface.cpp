@@ -146,8 +146,16 @@ private:
       Text += '\n';
     };
     if (const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
-        T && T->isClassTemplate()) {
+        T && (T->isClassTemplate() || T->isAliasTemplate())) {
       AppendTemplate(T);
+    } else if (const auto *A = llvm::dyn_cast_if_present<AliasDecl>(D)) {
+      // The name stands for the type: whoever uses it depends on what the
+      // type is, and on what naming it looked up.
+      Text += A->isExported() ? "export " : "module ";
+      appendCollapsed(textOf(A->getRange().Start, A->getRange().End), Text);
+      Text += '\n';
+      addType(A->getType(), Edges);
+      addUses(A, Edges);
     } else if (const auto *C = llvm::dyn_cast_if_present<ConceptDecl>(D)) {
       // All of it, like a template: whoever asks whether it holds depends
       // on how it is defined. What checking it looks up is a dependency

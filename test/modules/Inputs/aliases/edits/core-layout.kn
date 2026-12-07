@@ -1,0 +1,1 @@
+export struct Thing { int64_t tag = 0; int32_t weight = 3; };

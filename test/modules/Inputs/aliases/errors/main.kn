@@ -1,0 +1,6 @@
+import lib;
+void f() {
+    lib::Hidden h = 1;
+    lib::HiddenBox<int32_t> b{1};
+    lib::Bad<int32_t> c{};
+}

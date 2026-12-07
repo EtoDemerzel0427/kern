@@ -121,6 +121,24 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
 
     QualType Result;
     auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
+    if (Template && Template->isAliasTemplate()) {
+      if (!N->hasTemplateArgs()) {
+        error(T->getRange().Start,
+              "'" + N->getName() + "' is an alias template; say which type: '" +
+                  N->getName() + "<...>'",
+              T->getRange());
+        return {};
+      }
+      llvm::SmallVector<TemplateArg, 2> Args;
+      if (!resolveTemplateArgs(Template, N->getTemplateArgs(), T->getRange(),
+                               Args))
+        return {};
+      Result = resolveAliasTemplate(Template, Args, T->getRange().Start);
+      if (!Result)
+        return {};
+      // "const Ptr<T>" where Ptr<T> is "T*" is a const pointer.
+      return N->isConst() ? Result.withConst() : Result;
+    }
     if (Template && Template->isClassTemplate()) {
       // Inside a specialization the name of the template is the class
       // itself, as in C++.
@@ -146,6 +164,10 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
       error(T->getRange().Start, "'" + N->getName() + "' is not a template",
             T->getRange());
       return {};
+    } else if (auto *Written = llvm::dyn_cast_if_present<AliasDecl>(D)) {
+      Result = resolveAlias(Written, T->getRange().Start);
+      if (!Result)
+        return {};
     } else if (const auto *Alias = llvm::dyn_cast_if_present<TypeAliasDecl>(D)) {
       Result = Alias->getType();
     } else if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
@@ -212,13 +234,16 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       // A template is only a name until it is used (spec §8). What it
       // describes is checked once per set of template arguments.
       T->setFile(CurFile);
-      if (T->isClassTemplate())
+      if (T->isClassTemplate() || T->isAliasTemplate())
         declare(T);
       else
         declareFunctionTemplate(T);
     } else if (auto *C = dyn_cast<ConceptDecl>(D)) {
       C->setFile(CurFile);
       declare(C);
+    } else if (auto *A = dyn_cast<AliasDecl>(D)) {
+      A->setFile(CurFile);
+      declare(A);
     }
   });
 
@@ -238,6 +263,15 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
     declareSpecialization(R);
   }
   CurFile = nullptr;
+
+  // Aliases: every one that is not a template is given its type, also
+  // those nobody in the module uses, so that a mistake in one is reported.
+  // An alias may name another one written further down; that one is
+  // resolved on the way.
+  forEachDecl([&](Decl *D) {
+    if (auto *A = dyn_cast<AliasDecl>(D))
+      resolveAlias(A, A->getNameLoc());
+  });
 
   // Layer 2: class members, which may use any class.
   forEachDecl([&](Decl *D) {
@@ -277,7 +311,7 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       else
         checkOutOfClassDefinition(F);
     } else if (auto *T = dyn_cast<TemplateDecl>(D);
-               T && !T->isClassTemplate() &&
+               T && isa<FunctionDecl>(T->getPattern()) &&
                cast<FunctionDecl>(T->getPattern())->isOperator()) {
       checkOperatorTemplate(T);
     } else if (isa<VarDecl>(D)) {

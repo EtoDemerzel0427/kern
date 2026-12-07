@@ -37,7 +37,8 @@ public:
     K_Template,
     K_TypeAlias,
     K_Constant,
-    K_Concept
+    K_Concept,
+    K_Alias
   };
 
   Kind getKind() const { return TheKind; }
@@ -570,6 +571,8 @@ public:
   /// the instantiations made from it (cloneSignature).
   Decl *getPattern() const { return Pattern; }
   bool isClassTemplate() const;
+  /// "template<typename T> using Vec = vector<T>;"
+  bool isAliasTemplate() const;
   /// The file the template is written in, set by semantic analysis. Names
   /// in the template mean what they mean there.
   TranslationUnit *getFile() const { return File; }
@@ -615,6 +618,40 @@ private:
   llvm::ArrayRef<TemplateParam> Params;
   Expr *Constraint;
   TranslationUnit *File = nullptr;
+};
+
+/// "using Id = uint64_t;": another name for a type (spec §4.7). After
+/// "template<typename T>" it is what an alias template describes, and the
+/// type depends on the template arguments; nothing is ever made from it,
+/// the name with arguments simply stands for the type.
+class AliasDecl : public Decl {
+public:
+  AliasDecl(llvm::StringRef Name, llvm::SMLoc NameLoc, TypeRepr *Target,
+            llvm::SMRange Range)
+      : Decl(K_Alias, Name, NameLoc, Range), Target(Target) {}
+  TypeRepr *getTarget() const { return Target; }
+  /// The file it is written in: names in it mean what they mean there.
+  TranslationUnit *getFile() const { return File; }
+  void setFile(TranslationUnit *TU) { File = TU; }
+
+  /// The type, for an alias that is not a template. Null until it has
+  /// been resolved, and if it could not be.
+  QualType getType() const { return Ty; }
+  void setType(QualType T) {
+    Ty = T;
+    TheState = Resolved;
+  }
+  enum State { Unresolved, Resolving, Resolved };
+  State getState() const { return TheState; }
+  void setResolving() { TheState = Resolving; }
+
+  static bool classof(const Decl *D) { return D->getKind() == K_Alias; }
+
+private:
+  TypeRepr *Target;
+  TranslationUnit *File = nullptr;
+  QualType Ty;
+  State TheState = Unresolved;
 };
 
 /// Makes the declaration that an instantiation of a template is, from the

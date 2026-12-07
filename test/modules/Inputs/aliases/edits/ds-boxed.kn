@@ -1,0 +1,16 @@
+import core;
+export template <typename A, typename B> struct pair { A first; B second; };
+export template <typename T> struct box { T v; };
+export template <typename T> struct crate { T v; int64_t tag = 0; };
+
+// Names for types: of this module, of another one, and built in.
+export using Id = uint32_t;
+export using Item = core::Thing;
+export template <typename T> using Twin = pair<T, T>;
+export template <typename T> using Boxed = crate<T>;
+// An alias template can name another one.
+export template <typename T> using BoxedTwin = Boxed<Twin<T>>;
+using Hidden = int32_t;
+
+export template <typename T> T second(const Twin<T>& p) { return p.second; }
+export Id next(Id v) { return v + 1; }

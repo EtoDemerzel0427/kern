@@ -1,0 +1,3 @@
+import ds;
+// Uses ds, but neither Id nor Item.
+export int32_t boxed() { ds::Boxed<int32_t> b{5}; return b.v; }

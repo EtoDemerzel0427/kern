@@ -1,0 +1,73 @@
+// Type aliases and alias templates (spec §4.7): the ways one cannot be
+// written or used.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Point { int32_t x = 0; };
+template <typename T> struct box { T v; };
+template <typename T> concept Small = sizeof(T) <= 4;
+
+using A = B;
+using B = A;
+// CHECK-DAG: :[[@LINE-1]]:11: error: the alias 'A' stands for itself
+// CHECK-DAG: :[[@LINE-3]]:7: note: 'A' is declared here
+using Bad = Nothing;
+// CHECK-DAG: :[[@LINE-1]]:13: error: unknown type name 'Nothing'
+using Id = uint64_t;
+using Id = uint32_t;
+// CHECK-DAG: :[[@LINE-1]]:7: error: redefinition of 'Id'
+// CHECK-DAG: :[[@LINE-3]]:7: note: previous definition is here
+using Point = int32_t;
+// CHECK-DAG: :[[@LINE-1]]:7: error: redefinition of 'Point'
+// An alias that nobody uses is checked too.
+using Unused = box<int32_t, int32_t>;
+// CHECK-DAG: :[[@LINE-1]]:16: error: 'box' takes 1 template argument, but 2 were given
+using Void = void;
+using Ref = Point&;
+
+template <typename T> using Boxed = box<T>;
+template <typename T> using Loop = Loop<T*>;
+// CHECK-DAG: :[[@LINE-1]]:29: error: the alias template 'Loop' is more than 512 aliases deep; it probably leads to itself
+template <Small T> using SmallBox = box<T>;
+template <> using Spec = int32_t;
+// CHECK-DAG: :[[@LINE-1]]:13: error: only a class template can be specialized (spec §8.3); for a function, write an overload
+template <> struct Boxed<int32_t> { };
+// CHECK-DAG: :[[@LINE-1]]:20: error: 'Boxed' is not a class template, so there is nothing to specialize
+
+using F = void(*)(int32_t);
+// CHECK-DAG: :[[@LINE-1]]:15: error: function types are not implemented yet
+using a::b;
+// CHECK-DAG: :[[@LINE-1]]:1: error: 'using' is only implemented for type aliases: 'using Name = type;'
+struct S {
+    using value = int32_t;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: a type alias is declared at namespace scope; inside a function or a class it is not implemented yet
+    int32_t v = 0;
+};
+
+void f() {
+    using Local = int32_t;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: a type alias is declared at namespace scope; inside a function or a class it is not implemented yet
+    Boxed b{};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Boxed' is an alias template; say which type: 'Boxed<...>'
+    Boxed<int32_t, int32_t> c{};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Boxed' takes 1 template argument, but 2 were given
+    Loop<int32_t> l{};
+    // CHECK-DAG: :[[@LINE-1]]:5: note: in 'Loop<int32_t>', named here
+    SmallBox<int64_t> s{};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'SmallBox<int64_t>' cannot be used: the constraint of 'SmallBox' is not satisfied: 'int64_t' does not satisfy 'Small', because 'sizeof(T) <= 4' is false
+    Ref r;
+    // CHECK-DAG: :[[@LINE-1]]:9: error: reference 'r' must be bound to an object where it is declared
+    Void v;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: a variable cannot have type 'void'
+    int32_t x = Id;
+    // CHECK-DAG: :[[@LINE-1]]:17: error: 'Id' is a type, not a value; to create one write 'Id{...}'
+    // An alias is the type it stands for: there is nothing to convert.
+    Id wide = 1;
+    uint32_t narrow = wide;
+    // CHECK-DAG: :[[@LINE-1]]:23: error: cannot initialize a variable of type 'uint32_t' with a value of type 'uint64_t'
+}
+
+// Two functions whose parameters are the same type under two names are
+// one function declared twice.
+void twice(Boxed<int32_t> b) {}
+void twice(box<int32_t> b) {}
+// CHECK-DAG: :[[@LINE-1]]:6: error: redefinition of 'twice'

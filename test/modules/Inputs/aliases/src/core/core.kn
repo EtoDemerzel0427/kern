@@ -1,0 +1,1 @@
+export struct Thing { int32_t weight = 3; };

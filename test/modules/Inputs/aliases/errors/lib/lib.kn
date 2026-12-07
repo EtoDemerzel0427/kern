@@ -1,0 +1,4 @@
+export template <typename T> struct box { T v; };
+using Hidden = int32_t;
+template <typename T> using HiddenBox = box<T>;
+export template <typename T> using Bad = box<T, T>;

@@ -1,0 +1,76 @@
+// Type aliases and alias templates (spec §4.7): "using Name = type;" gives
+// a type another name. The two names are the same type everywhere: in
+// overload resolution, in template argument deduction, in the symbols.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// RUN: %kernc --dump-ast %s | FileCheck %s --check-prefix=AST
+
+extern "C" int32_t printf(const char* fmt, ...);
+struct Point { int32_t x = 0; int32_t y = 0; };
+template <typename T> struct box { T v; };
+template <typename A, typename B> struct pair { A first; B second; };
+template <typename T, size_t N> struct ring { T items = T{}; size_t n = N; };
+
+using Id = uint64_t;
+// AST: AliasDecl <[[@LINE-1]]:1> Id 'uint64_t'
+// The order of declarations does not matter, as everywhere at namespace
+// scope.
+using Later = Earlier;
+using Earlier = Point;
+using PointBox = box<Point>;
+using PointPtr = const Point*;
+
+template <typename T> using Ptr = T*;
+template <typename T> using Boxed = box<T>;
+// AST:      TemplateDecl <[[@LINE-1]]:1> Boxed <T>
+// AST-NEXT:   AliasDecl <[[@LINE-2]]:23> Boxed 'box<T>'
+template <typename T> using Twin = pair<T, T>;
+// One alias template can name another, and fix some of the arguments.
+template <typename T> using BoxedTwin = Boxed<Twin<T>>;
+template <typename T> using Ring4 = ring<T, 4>;
+template <typename T> concept Small = sizeof(T) <= 4;
+template <Small T> using SmallBox = box<T>;
+
+// A template parameter is deduced through an alias template: the
+// parameter type is what the alias stands for.
+template <typename T> T unbox(const Boxed<T>& b) { return b.v; }
+template <typename T> T first(const Twin<T>& p) { return p.first; }
+template <typename T> T deep(const BoxedTwin<T>& b) { return b.v.second; }
+template <typename T> T deref(Ptr<T> p) { return *p; }
+template <typename T> size_t slots(const Ring4<T>& r) { return r.n; }
+int32_t xof(PointPtr p) { return p->x; }
+Id next(Id v) { return v + 1; }
+// IR: define {{.*}} @_K4next.u64(
+// An operator function template names a class of its module through
+// the alias (spec §5.6).
+template <typename T> Boxed<T> operator+(const Boxed<T>& a, const Boxed<T>& b) {
+    return Boxed<T>{a.v + b.v};
+}
+// The same function under two names is one function.
+int32_t same(Later p) { return p.x; }
+int32_t same(const PointBox& b) { return b.v.y; }
+
+int32_t main() {
+    Later p{1, 2};
+    PointBox pb{p};
+    Boxed<int32_t> bi{7};
+    Twin<int32_t> t{3, 4};
+    BoxedTwin<int32_t> bt{t};
+    Ring4<int32_t> r{};
+    SmallBox<int32_t> sb{9};
+    Ptr<Point> pp = &p;
+    Id id = 41;
+    printf(c"%d %d %d %d\n", unbox(pb).y, unbox(bi), first(t), deep(bt));
+    // CHECK: 2 7 3 4
+    printf(c"%d %d %d %d\n", deref(pp).x, xof(&p), int32_t(next(id)), int32_t(slots(r)));
+    // CHECK: 1 1 42 4
+    printf(c"%d %d %d %d\n", (bi + sb).v, same(p), same(pb), int32_t(sizeof(Id)));
+    // CHECK: 16 1 2 8
+    static_assert(std::is_same_v<Boxed<Point>, box<Point>> && std::is_same_v<Later, Point>);
+    static_assert(std::is_same_v<BoxedTwin<Id>, box<pair<uint64_t, uint64_t>>>);
+    // "const" in front of an alias applies to what it stands for as a whole.
+    static_assert(std::is_same_v<const Ptr<Point>, Point* const>);
+    static_assert(std::is_same_v<const PointPtr, const Point* const>);
+    return 0;
+}

@@ -269,6 +269,8 @@ private:
     llvm::SMLoc Start;
     llvm::SMRange Range;
   };
+  /// "using Name = type;", at 'using'.
+  Decl *parseAlias();
   /// How many tokens at Offset name a concept: "Key", "ds::Key",
   /// "Convertible<int32_t>". Zero if they do not look like one.
   unsigned conceptNameLength(unsigned Offset) const;

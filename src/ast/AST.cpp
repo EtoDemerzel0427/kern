@@ -350,6 +350,10 @@ bool kern::TemplateDecl::isClassTemplate() const {
   return llvm::isa<RecordDecl>(Pattern);
 }
 
+bool kern::TemplateDecl::isAliasTemplate() const {
+  return llvm::isa<AliasDecl>(Pattern);
+}
+
 //===----------------------------------------------------------------------===//
 // Instantiating a template
 //===----------------------------------------------------------------------===//

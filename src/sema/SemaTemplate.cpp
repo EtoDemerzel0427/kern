@@ -162,7 +162,8 @@ bool Sema::resolveTemplateArgs(const TemplateDecl *T,
                                llvm::SMRange Range,
                                llvm::SmallVectorImpl<TemplateArg> &Args) {
   return resolveArgsFor(
-      {T->getName(), T->getNameLoc(), T->getParams(), T->isClassTemplate()},
+      {T->getName(), T->getNameLoc(), T->getParams(),
+       T->isClassTemplate() || T->isAliasTemplate()},
       Written, Range, Args);
 }
 
@@ -708,6 +709,9 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
     A = A.withoutConst();
 
   if (Named->hasTemplateArgs()) {
+    // "Vec<T>" where Vec is an alias template: what it stands for.
+    if (const TypeRepr *Expanded = expandAliasRepr(Named, T))
+      return deduceTemplateArgs(T, Expanded, A, Deduced, Conflict, Other);
     // "vector<T>" matched against "vector<int32_t>".
     const RecordDecl *R = A->isRecord() ? A->getRecordDecl() : nullptr;
     if (!R || !R->getTemplate() || R->getTemplate()->getName() != Named->getName() ||
@@ -1188,6 +1192,17 @@ void Sema::checkOperatorTemplate(TemplateDecl *T) {
               return Class->getNamingModule() == CurModule;
             }))
           return true;
+      // An alias names what it stands for.
+      if (const auto *Alias = llvm::dyn_cast_if_present<AliasDecl>(D))
+        if (Alias->getType() &&
+            forEachClassIn(Alias->getType(), [&](const RecordDecl *Class) {
+              return Class->getNamingModule() == CurModule;
+            }))
+          return true;
+      if (const auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
+          Template && Template->isAliasTemplate() &&
+          NamesClassHere(cast<AliasDecl>(Template->getPattern())->getTarget()))
+        return true;
     }
     return llvm::any_of(Named->getTemplateArgs(), NamesClassHere);
   };
@@ -1978,4 +1993,230 @@ int Sema::compareConstraints(const FunctionDecl *A, const FunctionDecl *B) {
   bool BA = Order.subsumes(B->getRequiresClause(), Params,
                            A->getRequiresClause(), Params, T);
   return AB == BA ? 0 : AB ? -1 : 1;
+}
+
+//===----------------------------------------------------------------------===//
+// Type aliases (spec §4.7)
+//===----------------------------------------------------------------------===//
+
+QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
+  if (A->getState() == AliasDecl::Resolved)
+    return A->getType();
+  if (A->getState() == AliasDecl::Resolving) {
+    error(Loc, "the alias '" + A->getName() + "' stands for itself");
+    note(A->getNameLoc(), "'" + A->getName() + "' is declared here");
+    return {};
+  }
+  A->setResolving();
+  QualType Ty;
+  {
+    // In the module and the file the alias is written in, whoever asks.
+    // What naming the type looks up belongs to the alias: every module
+    // that uses the name depends on it.
+    ConstraintScope Scope(*this, A->getModule(), A->getFile(), {}, {},
+                          A->getNameLoc());
+    llvm::SaveAndRestore<UseSet *> Uses(CurUses,
+                                        Deps ? &Deps->of(A) : nullptr);
+    // A mistake in it is a mistake, also when the first to ask is a
+    // requires-expression.
+    llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
+    llvm::SaveAndRestore InInst(InInstantiation, false);
+    Ty = resolveType(A->getTarget());
+  }
+  // The module of the alias depends on the same things: what it tells
+  // the modules that use the name changes with them.
+  if (Deps) {
+    const UseSet &Own = Deps->of(A);
+    UseSet &Module = Deps->of(A->getModule());
+    for (const UseSet::Name &N : Own.Names)
+      Module.addName(N.first, N.second);
+    for (const Decl *D : Own.Instances)
+      Module.addInstance(D);
+  }
+  A->setType(Ty);
+  return Ty;
+}
+
+QualType Sema::resolveAliasTemplate(const TemplateDecl *T,
+                                    llvm::ArrayRef<TemplateArg> Args,
+                                    llvm::SMLoc Loc) {
+  auto Name = [&] {
+    std::string Out = T->getName().str() + "<";
+    for (size_t I = 0; I != Args.size(); ++I)
+      Out += (I ? ", " : "") + toString(Args[I]);
+    return Out + ">";
+  };
+  // "template<Key K> using ..."
+  if (T->getRequiresClause()) {
+    std::string Why;
+    if (!checkTemplateConstraint(T, Args, &Why)) {
+      error(Loc, "'" + Name() + "' cannot be used: the constraint of '" +
+                     T->getName() + "' is not satisfied: " + Why);
+      note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+      return {};
+    }
+  }
+  // An alias that names itself with other arguments, without end.
+  if (AliasDepth >= MaxInstantiationDepth) {
+    error(T->getNameLoc(), "the alias template '" + T->getName() +
+                               "' is more than " +
+                               llvm::Twine(MaxInstantiationDepth) +
+                               " aliases deep; it probably leads to itself");
+    return {};
+  }
+  // The name with arguments stands for the type, so the type is named
+  // again for each use: nothing is kept, and what naming it looks up is
+  // looked up by the code that uses the alias.
+  unsigned Before = Diags.getNumErrors();
+  QualType Ty;
+  {
+    ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
+                          Args, T->getNameLoc());
+    llvm::SaveAndRestore Deeper(AliasDepth, AliasDepth + 1);
+    Ty = resolveType(cast<AliasDecl>(T->getPattern())->getTarget());
+  }
+  // The mistake is in what the alias stands for; this is who named it.
+  if (!Ty && Diags.getNumErrors() != Before && AliasDepth == 0)
+    note(Loc, "in '" + Name() + "', named here");
+  return Ty;
+}
+
+/// Writes out what an alias template stands for.
+class Sema::AliasExpander {
+public:
+  explicit AliasExpander(Sema &S) : S(S) {}
+
+  /// What Written stands for if it names an alias template where it is
+  /// written, in module Mod and file File. Null if it does not, or if
+  /// what it stands for cannot be written out.
+  const TypeRepr *expand(const NamedTypeRepr *Written, const ModuleDecl *Mod,
+                         TranslationUnit *File) {
+    if (auto It = S.ExpandedAliases.find(Written);
+        It != S.ExpandedAliases.end())
+      return It->second;
+    const Decl *D = nullptr;
+    {
+      ConstraintScope Scope(S, Mod, File, {}, {}, Written->getRange().Start);
+      DiagTrap Quiet;
+      llvm::SaveAndRestore<DiagTrap *> Trapped(S.Trap, &Quiet);
+      if (Written->getQualifier().empty()) {
+        D = S.lookup(Written->getName());
+      } else if (const ModuleDecl *Other;
+                 S.findModule(Written->getQualifier(), Written->getRange(),
+                              Other)) {
+        S.noteName(Other, Written->getName());
+        D = Other->Names.lookup(Written->getName());
+      }
+    }
+    const TypeRepr *Expanded = nullptr;
+    const auto *Alias = llvm::dyn_cast_if_present<TemplateDecl>(D);
+    if (Alias && Alias->isAliasTemplate() &&
+        Alias->getParams().size() == Written->getTemplateArgs().size() &&
+        Depth < MaxInstantiationDepth) {
+      ++Depth;
+      Expanded = substitute(cast<AliasDecl>(Alias->getPattern())->getTarget(),
+                            Alias, Written->getTemplateArgs());
+      --Depth;
+    }
+    S.ExpandedAliases[Written] = Expanded;
+    return Expanded;
+  }
+
+private:
+  /// Target, written in the alias template Alias, with the parameters of
+  /// the alias replaced by what they were given. Null if a parameter is
+  /// used in a way that cannot be written out: inside a value expression.
+  const TypeRepr *substitute(const TypeRepr *Target, const TemplateDecl *Alias,
+                             llvm::ArrayRef<TypeRepr *> Args) {
+    llvm::ArrayRef<TemplateParam> Params = Alias->getParams();
+    auto Find = [&](llvm::StringRef Name) -> const TypeRepr * {
+      for (size_t I = 0; I != Params.size(); ++I)
+        if (Params[I].Name == Name)
+          return Args[I];
+      return nullptr;
+    };
+    ASTContext &Ctx = S.Ctx;
+    if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(Target)) {
+      const TypeRepr *Inner = substitute(Ref->getReferent(), Alias, Args);
+      return Inner ? Ctx.create<ReferenceTypeRepr>(
+                         const_cast<TypeRepr *>(Inner), Ref->isRValue(),
+                         Target->getRange())
+                   : nullptr;
+    }
+    if (const auto *Ptr = dyn_cast<PointerTypeRepr>(Target)) {
+      const TypeRepr *Inner = substitute(Ptr->getPointee(), Alias, Args);
+      return Inner ? Ctx.create<PointerTypeRepr>(const_cast<TypeRepr *>(Inner),
+                                                 Target->isConst(),
+                                                 Target->getRange())
+                   : nullptr;
+    }
+    if (const auto *Value = dyn_cast<ValueTypeRepr>(Target)) {
+      const auto *Ref = dyn_cast<DeclRefExpr>(Value->getValue());
+      if (Ref && Ref->getQualifier().empty() && !Ref->hasTemplateArgs())
+        if (const TypeRepr *Arg = Find(Ref->getName()))
+          return Arg;
+      // Any other expression is kept as it is; one that names a parameter
+      // of the alias cannot be.
+      std::string Text(Target->getRange().Start.getPointer(),
+                       Target->getRange().End.getPointer());
+      for (const TemplateParam &P : Params)
+        if (Text.find(P.Name.str()) != std::string::npos)
+          return nullptr;
+      return Target;
+    }
+    const auto *Named = dyn_cast<NamedTypeRepr>(Target);
+    if (!Named)
+      return Target; // a built-in type
+    if (Named->getQualifier().empty() && !Named->hasTemplateArgs())
+      if (const TypeRepr *Arg = Find(Named->getName())) {
+        if (!Named->isConst() || Arg->isConst())
+          return Arg;
+        // "const T" with T = "Point*" is a const pointer; with T a name
+        // it is that name, const.
+        if (const auto *N = dyn_cast<NamedTypeRepr>(Arg))
+          return made(Ctx.create<NamedTypeRepr>(
+              N->getName(), true, N->getRange(), N->getQualifier(),
+              N->getTemplateArgs(), N->hasTemplateArgs()));
+        if (const auto *P = dyn_cast<PointerTypeRepr>(Arg))
+          return Ctx.create<PointerTypeRepr>(P->getPointee(), true,
+                                             P->getRange());
+        if (const auto *B = dyn_cast<BuiltinTypeRepr>(Arg))
+          return Ctx.create<BuiltinTypeRepr>(B->getBuiltinKind(), true,
+                                             B->getRange());
+        return nullptr;
+      }
+    if (!Named->hasTemplateArgs())
+      return Target;
+    // An alias template named by an alias template: written out where the
+    // outer one is written, then in terms of the outer one's arguments.
+    if (const TypeRepr *Inner =
+            expand(Named, Alias->getModule(), Alias->getFile()))
+      return substitute(Inner, Alias, Args);
+    llvm::SmallVector<TypeRepr *, 2> NewArgs;
+    for (const TypeRepr *Arg : Named->getTemplateArgs()) {
+      const TypeRepr *New = substitute(Arg, Alias, Args);
+      if (!New)
+        return nullptr;
+      NewArgs.push_back(const_cast<TypeRepr *>(New));
+    }
+    return made(Ctx.create<NamedTypeRepr>(
+        Named->getName(), Named->isConst(), Named->getRange(),
+        Named->getQualifier(), Ctx.copyArray<TypeRepr *>(NewArgs), true));
+  }
+
+  /// What is made here is not looked up again: its name was looked up
+  /// where it is written, and is not an alias template.
+  const NamedTypeRepr *made(const NamedTypeRepr *N) {
+    S.ExpandedAliases[N] = nullptr;
+    return N;
+  }
+
+  Sema &S;
+  unsigned Depth = 0;
+};
+
+const TypeRepr *Sema::expandAliasRepr(const NamedTypeRepr *Written,
+                                      const TemplateDecl *Where) {
+  return AliasExpander(*this).expand(Written, Where->getModule(),
+                                     Where->getFile());
 }

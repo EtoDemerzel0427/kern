@@ -26,7 +26,7 @@ namespace n { }
 namespace alias = a::b;
 // CHECK: modules.kn:[[@LINE-1]]:1: error: namespace aliases are not implemented yet
 using a::b;
-// CHECK: modules.kn:[[@LINE-1]]:1: error: 'using' is not implemented yet
+// CHECK: modules.kn:[[@LINE-1]]:1: error: 'using' is only implemented for type aliases: 'using Name = type;'
 export export int32_t twice();
 // CHECK: modules.kn:[[@LINE-1]]:8: error: expected a type
 export;

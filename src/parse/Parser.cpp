@@ -37,6 +37,10 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
         Tokens[I + 1].is(tok::identifier) &&
         !(I + 2 < Tokens.size() && Tokens[I + 2].is(tok::coloncolon)))
       Names.insert(Tokens[I + 1].getText());
+    // "using Id = uint64_t;", also after "template<...>".
+    if (Tokens[I].is(tok::kw_using) && Tokens[I + 1].is(tok::identifier) &&
+        I + 2 < Tokens.size() && Tokens[I + 2].is(tok::equal))
+      Names.insert(Tokens[I + 1].getText());
   }
 }
 
@@ -60,6 +64,20 @@ void Parser::collectTemplateNames(llvm::ArrayRef<Token> Tokens,
         Names.insert(Tokens[J + 1].getText());
       continue;
     }
+    // "using Name = ...;" with or without a requires-clause in front.
+    bool IsAlias = false;
+    for (size_t K = J; K + 1 < Tokens.size() &&
+                       !Tokens[K].isOneOf(tok::semi, tok::l_brace, tok::eof,
+                                          tok::kw_struct, tok::kw_class);
+         ++K)
+      if (Tokens[K].is(tok::kw_using)) {
+        if (Tokens[K + 1].is(tok::identifier))
+          Names.insert(Tokens[K + 1].getText());
+        IsAlias = true;
+        break;
+      }
+    if (IsAlias)
+      continue;
     auto SkipBalanced = [&](tok::TokenKind Open, tok::TokenKind Close) {
       unsigned Depth = 0;
       for (; J < Tokens.size() && Tokens[J].isNot(tok::eof); ++J) {
@@ -635,7 +653,10 @@ Decl *Parser::parseTopLevelDecl() {
                  "directory a file is in is its namespace");
     return nullptr;
   case tok::kw_using:
-    errorAtCur("'using' is not implemented yet");
+    if (peek().is(tok::identifier) && peek(2).is(tok::equal))
+      break;
+    errorAtCur("'using' is only implemented for type aliases: 'using Name = "
+               "type;'");
     return nullptr;
   default:
     break;
@@ -791,8 +812,9 @@ Decl *Parser::parseTemplateDecl() {
                    "defined inside the class for now");
     else if (F->isExternC())
       error(Start, "an extern \"C\" function cannot be a template");
-  } else if (!llvm::isa<RecordDecl>(Pattern)) {
-    error(Start, "only classes and functions can be templates");
+  } else if (!llvm::isa<RecordDecl>(Pattern) &&
+             !llvm::isa<AliasDecl>(Pattern)) {
+    error(Start, "only classes, functions and type aliases can be templates");
     return nullptr;
   }
   // In the order of C++: the template parameters, the requires-clause,
@@ -815,6 +837,34 @@ Decl *Parser::parseTemplateDecl() {
   if (Trailing)
     T->setClauseNamesParams();
   return T;
+}
+
+// alias-decl:
+//   'using' identifier '=' type ';'
+Decl *Parser::parseAlias() {
+  llvm::SMLoc Start = consume().getLocation(); // 'using'
+  if (cur().isNot(tok::identifier) || peek().isNot(tok::equal)) {
+    error(Start, "'using' is only implemented for type aliases: 'using Name "
+                 "= type;'");
+    return nullptr;
+  }
+  Token Name = consume();
+  consume(); // '='
+  if (cur().is(tok::kw_typename)) {
+    errorAtCur("'typename' is not needed here: what follows '=' is a type");
+    return nullptr;
+  }
+  TypeRepr *Target = parseType();
+  if (!Target)
+    return nullptr;
+  if (cur().is(tok::l_paren)) {
+    errorAtCur("function types are not implemented yet");
+    return nullptr;
+  }
+  if (!expect(tok::semi, "after the type of an alias"))
+    return nullptr;
+  return Ctx.create<AliasDecl>(Name.getText(), Name.getLocation(), Target,
+                               rangeFrom(Start));
 }
 
 // concept-decl:
@@ -846,6 +896,8 @@ Decl *Parser::parseDeclAfterExport() {
 
   if (cur().isOneOf(tok::kw_struct, tok::kw_class))
     return parseRecordDecl();
+  if (cur().is(tok::kw_using))
+    return parseAlias();
 
   bool IsExternC = false;
   if (tryConsume(tok::kw_extern)) {
@@ -1094,6 +1146,12 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     }
     if (tryConsume(tok::semi))
       continue;
+    if (cur().is(tok::kw_using)) {
+      errorAtCur("a type alias is declared at namespace scope; inside a "
+                 "function or a class it is not implemented yet");
+      skipToStmtEnd();
+      continue;
+    }
     Decl *Member = parseMember(Access, Fields.size(), Name.getText());
     if (!Member)
       skipToStmtEnd(); // drop the broken member and keep going

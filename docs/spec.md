@@ -351,9 +351,34 @@ enum class Color : uint8_t { Red, Green, Blue };
 
 ### 4.7 其他
 
-- 类型别名只能用 `using`，没有 `typedef`。
+- 类型别名只能用 `using`，没有 `typedef`。细节见下面"类型别名"。
 - 可以用 `auto` 推导类型；v0 没有 `decltype`（§14）。
 - 字符串：`std::string_view` 和 `std::string`，和 C++ 一样。
+
+**类型别名。**
+
+```cpp
+using Id = uint64_t;
+using PointPtr = const Point*;
+export using Item = core::Thing;
+
+template <typename T> using Twin = pair<T, T>;
+template <typename T> using BoxedTwin = box<Twin<T>>;   // 别名模板可以用别的别名模板
+template <Small T>    using SmallBox = box<T>;          // 可以有约束（§8.7）
+```
+
+- 别名是类型的另一个名字，不是新类型：`Id` 和 `uint64_t` 在重载、转换、模板实参推导、符号名里都是同一个类型。参数类型分别写 `Twin<int32_t>` 和 `pair<int32_t, int32_t>` 的两个函数是重复定义。
+- 和命名空间作用域的其他声明一样，不分先后：`using Later = Earlier;` 可以写在 `Earlier` 前面。别名绕回自己是错误。
+- 可以 `export`。不导出的别名在别的模块里不能用。
+- 别名前面的 `const` 作用在整个类型上：`Ptr<T>` 是 `T*` 时，`const Ptr<Point>` 是 `Point* const`，不是 `const Point*`。和 C++ 一样。
+- **别名模板**带上实参就代表那个类型，不产生任何东西。函数模板的参数类型写成别名模板时，模板实参能穿过它推导出来：`template<typename T> T first(const Twin<T>& p)` 用 `pair<int32_t, int32_t>` 调用，推出 `T = int32_t`。别名模板不能特化，和 C++ 一样。
+- 没有被使用的别名也会检查它代表的类型；别名模板和其他模板一样，用到才检查。
+
+实现上两种别名不一样。不是模板的别名只解析一次，结果记在声明上；解析时查找过的名字既算这个别名的依赖，也算它所在模块的依赖，所以 `core::Thing` 变了以后，写了 `using Item = core::Thing;` 的模块和用到 `Item` 的模块都会重编，后者不需要导入 `core`（§2.4）。别名模板每用一次就把它代表的类型重新解析一次，不留记录，查找算在使用者头上。类模板的实例本身是有缓存的，所以重复的只有名字查找。
+
+**还没有的：** 类里面和函数里面的 `using`（成员类型要等 `T::value_type` 这样的写法一起做）；函数类型和函数指针类型（§3.1）；`using a::b;` 和 `using namespace`。
+
+和 §8.6 "更特殊"的规则有一处交互：那条规则比的是写法，`f(Twin<T>)` 和 `f(pair<T, T>)` 在它看来是两个不同的模板，调用时报二义，不会被认成重复定义。
 
 ---
 
@@ -672,7 +697,7 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 还没有的：
 
 - concepts 已经有了，见 §8.7。
-- 默认模板实参、别名模板、变量模板、成员模板。
+- 默认模板实参、变量模板、成员模板。别名模板见 §4.7。
 - 值参数的类型不能是前面的类型参数（`template<typename T, T v>`），也不能是 `enum class`（还没有枚举）。
 - §8.3 的全特化已经有了。
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。
@@ -1116,7 +1141,8 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4e（已完成） | §8.3：类模板的全特化、只声明不定义的主模板 | 每个类型在自己的模块里特化 `hash`：`test/modules/specialize.kn` |
 | M4f（已完成） | 函数模板的重载（§8.6）、`operator()`、非成员运算符按操作数查找、运算符函数模板（§5.6） | `test/codegen/run-template-overloads.kn`；`hash<Point>` 用 `h(p)` 调用：`test/modules/specialize.kn`；`test/modules/operators.kn`、`test/modules/operator-templates.kn` |
 | M4g（已完成） | concepts（§8.7）：`concept`、`requires` 表达式、`requires` 子句和三种简写、成员函数的 `requires`、按约束的包含关系选候选 | `test/codegen/run-concepts.kn`；跨模块：`test/modules/concepts.kn` |
-| M4 剩下的 | 别名模板；§7.3；非导出函数改内部链接 | 待定 |
+| M4h（已完成） | 类型别名和别名模板（§4.7） | `test/codegen/run-aliases.kn`；跨模块和增量：`test/modules/aliases.kn` |
+| M4 剩下的 | §7.3；非导出函数改内部链接 | 待定 |
 | M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |

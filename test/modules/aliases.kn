@@ -1,0 +1,62 @@
+// Type aliases and alias templates across modules (spec §4.7). An alias
+// is another name for a type: whoever uses the name depends on what the
+// type is, also when the type belongs to a module it does not import.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/aliases/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling core
+// COLD-NEXT: compiling ds
+// COLD-NEXT: compiling other
+// COLD-NEXT: compiling (root)
+// FIRST:      4 4 8 4
+// FIRST-NEXT: 42 3 2 1 5
+
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// WARM:      up to date core
+// WARM-NEXT: up to date ds
+// WARM-NEXT: up to date other
+// WARM-NEXT: up to date (root)
+
+// ds::Id becomes another type. The root module uses the name; other
+// uses ds, but not that name.
+// RUN: cp %S/Inputs/aliases/edits/ds-id.kn %t/src/ds/ds.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=ID
+// RUN: %t/a | FileCheck %s --check-prefix=WIDE --match-full-lines
+// ID:      up to date core
+// ID-NEXT: compiling ds
+// ID-NEXT: up to date other
+// ID-NEXT: compiling (root)
+// WIDE:      8 4 8 4
+// WIDE-NEXT: 42 3 2 1 5
+
+// core::Thing gets a member. The root module does not import core, but
+// ds::Item is a name for Thing.
+// RUN: cp %S/Inputs/aliases/edits/core-layout.kn %t/src/core/core.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=CORE
+// RUN: %t/a | FileCheck %s --check-prefix=LAYOUT --match-full-lines
+// CORE:      compiling core
+// CORE-NEXT: compiling ds
+// CORE-NEXT: up to date other
+// CORE-NEXT: compiling (root)
+// LAYOUT:      8 16 8 4
+// LAYOUT-NEXT: 42 3 2 1 5
+
+// An alias template stands for another class template. other uses it.
+// RUN: cp %S/Inputs/aliases/edits/ds-boxed.kn %t/src/ds/ds.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOXED
+// RUN: %t/a | FileCheck %s --check-prefix=CRATE --match-full-lines
+// BOXED:      up to date core
+// BOXED-NEXT: compiling ds
+// BOXED-NEXT: compiling other
+// BOXED-NEXT: compiling (root)
+// CRATE:      4 16 8 16
+// CRATE-NEXT: 42 3 2 1 5
+
+// An alias is exported like any other name. A mistake in an alias
+// template is reported where it is written, with who named it.
+// RUN: not %kernc %S/Inputs/aliases/errors --no-cache 2>&1 | FileCheck %s --check-prefix=ERR --implicit-check-not=error:
+// ERR-DAG: lib.kn:4:42: error: 'box' takes 1 template argument, but 2 were given
+// ERR-DAG: main.kn:5:5: note: in 'Bad<int32_t>', named here
+// ERR-DAG: main.kn:3:5: error: 'Hidden' is not exported from module 'lib'
+// ERR-DAG: main.kn:4:5: error: 'HiddenBox' is not exported from module 'lib'

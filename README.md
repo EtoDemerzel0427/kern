@@ -83,7 +83,9 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 
 - M4g：concepts。`concept`、`requires` 表达式、`requires` 子句；约束不成立的函数模板不算候选，类模板报错并说明原因；三种简写（`template<Key K>`、`Key auto x`、参数表后面的 `requires`）和类模板成员函数的 `requires`；几个约束都成立时选要求更多的那个（`test/codegen/run-concepts.kn`）。
 
-还没有的：`export import`、命名空间别名、`using`、`operator<=>` 和类的大小比较、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`std::string_view` 字符串、`std::bit_cast`。里程碑见 `docs/spec.md` §15。
+- M4h：类型别名 `using Id = uint64_t;` 和别名模板 `template<typename T> using Twin = pair<T, T>;`，模板实参可以穿过别名模板推导（`test/codegen/run-aliases.kn`）。
+
+还没有的：`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`operator<=>` 和类的大小比较、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`std::string_view` 字符串、`std::bit_cast`。里程碑见 `docs/spec.md` §15。
 
 ## 目录
 

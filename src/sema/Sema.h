@@ -518,6 +518,28 @@ private:
                                llvm::ArrayRef<TemplateArg> Args,
                                std::string *Why);
   bool checkRequirements(RequiresExpr *E, std::string *Why);
+
+  //===--- Type aliases (spec §4.7) ---------------------------------------===//
+
+  /// The type an alias that is not a template stands for. It is found
+  /// out once, in the module the alias is written in, the first time
+  /// somebody asks. Null if it could not be, which has been reported.
+  QualType resolveAlias(AliasDecl *A, llvm::SMLoc Loc);
+  /// The type an alias template stands for with these arguments.
+  QualType resolveAliasTemplate(const TemplateDecl *T,
+                                llvm::ArrayRef<TemplateArg> Args,
+                                llvm::SMLoc Loc);
+  /// "Vec<T>" as a parameter type, where Vec is an alias template: what
+  /// it stands for, written out with the arguments in place of the
+  /// parameters of the alias, so that T can be deduced through it. Null
+  /// if Written does not name an alias template. Where is the template
+  /// whose parameter it is.
+  const TypeRepr *expandAliasRepr(const NamedTypeRepr *Written,
+                                  const TemplateDecl *Where);
+  llvm::DenseMap<const NamedTypeRepr *, const TypeRepr *> ExpandedAliases;
+  class AliasExpander;
+  /// How many alias templates are being written out inside one another.
+  unsigned AliasDepth = 0;
   /// What a member function of a class made from a template requires of
   /// the template arguments of its class: "void sort() requires
   /// Ordered<T>". One whose requirement does not hold cannot be called.
