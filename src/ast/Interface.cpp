@@ -156,6 +156,12 @@ private:
         addSignatureEdges(F, Edges);
       }
     }
+    // The specializations that are found through this name.
+    for (const RecordDecl *S : M.Specializations)
+      if (S->getSpecOwner() == Name) {
+        appendRecord(S, Text);
+        addRecordEdges(S, Edges);
+      }
     // Nothing of that name: declaring one later is a change.
     if (Text.empty())
       Text = "(none)\n";
@@ -169,6 +175,9 @@ private:
   unsigned instanceNode(const Decl *D) {
     const auto *R = dyn_cast<RecordDecl>(D);
     const auto *F = dyn_cast<FunctionDecl>(D);
+    // A specialization is a class of the module it is written in.
+    if (R && R->isSpecialization())
+      return nameNode(R->getModule(), R->getSpecOwner());
     std::string Name = R ? R->getQualifiedName() : getSymbolName(F);
     auto [N, New] = getNode("inst " + Name, Name);
     if (!New)

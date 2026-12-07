@@ -1,0 +1,9 @@
+import core;
+import geom;
+extern "C" int32_t printf(const char* fmt, ...);
+int32_t main() {
+    geom::Point p{1, 2};
+    core::hash<geom::Point> h;
+    printf(c"%d %d %d\n", int32_t(h.of(p)), int32_t(core::bucket(p, uint64_t(10))), int32_t(core::bucket(5, uint64_t(100))));
+    return 0;
+}

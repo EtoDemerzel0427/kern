@@ -68,7 +68,7 @@ void mangleType(QualType T, std::string &Out) {
   } else if (T->isRecord()) {
     // Two modules may each have a class of this name, and a function can
     // be overloaded on them, so the module is part of the encoding.
-    mangleModule(T->getRecordDecl()->getModule(), Out);
+    mangleModule(T->getRecordDecl()->getNamingModule(), Out);
     mangleName(T->getRecordDecl(), Out);
   } else {
     static const char *const Codes[] = {

@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
 
@@ -115,6 +116,12 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
     QualType Result;
     auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
     if (Template && Template->isClassTemplate()) {
+      // Inside a specialization the name of the template is the class
+      // itself, as in C++.
+      const RecordDecl *Self = currentClass() ? currentClass() : CurRecord;
+      if (!N->hasTemplateArgs() && Self && Self->isSpecialization() &&
+          Self->getTemplate() == Template)
+        return N->isConst() ? Self->getType().withConst() : Self->getType();
       if (!N->hasTemplateArgs()) {
         error(T->getRange().Start,
               "'" + N->getName() + "' is a class template; say which one: '" +
@@ -191,7 +198,10 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
     D->setModule(&M);
     if (auto *R = dyn_cast<RecordDecl>(D)) {
       R->setType(Ctx.createRecordType(R));
-      declare(R);
+      // A specialization is found through its template, not by a name
+      // of its own.
+      if (!R->isSpecialization())
+        declare(R);
     } else if (auto *T = dyn_cast<TemplateDecl>(D)) {
       // A template is only a name until it is used (spec §8). What it
       // describes is checked once per set of template arguments.
@@ -199,6 +209,23 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       declare(T);
     }
   });
+
+  // Specializations: in place before anything names a class made from
+  // a template, so that nobody gets the instantiation instead.
+  // The arguments of one may name a class that another one specializes
+  // ("hash<box<Point>>" next to "box<Point>"); that one is then declared
+  // first, where the class is asked for (instantiateClass).
+  forEachDecl([&](Decl *D) {
+    if (auto *R = dyn_cast<RecordDecl>(D); R && R->isSpecialization())
+      PendingSpecializations.push_back({R, CurFile});
+  });
+  while (!PendingSpecializations.empty()) {
+    auto [R, File] = PendingSpecializations.front();
+    PendingSpecializations.erase(PendingSpecializations.begin());
+    CurFile = File;
+    declareSpecialization(R);
+  }
+  CurFile = nullptr;
 
   // Layer 2: class members, which may use any class.
   forEachDecl([&](Decl *D) {
@@ -336,6 +363,7 @@ bool Sema::lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
 }
 
 void Sema::checkRecordFields(RecordDecl *R) {
+  llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
   llvm::StringMap<const FieldDecl *> Seen;
   for (FieldDecl *F : R->getFields()) {
     QualType Ty = resolveType(F->getTypeRepr());
@@ -439,6 +467,7 @@ bool Sema::isDefaultConstructible(const RecordDecl *R) const {
 }
 
 void Sema::declareConstructors(RecordDecl *R) {
+  llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
   llvm::ArrayRef<FunctionDecl *> Ctors = R->getConstructors();
   for (size_t I = 0; I != Ctors.size(); ++I) {
     FunctionDecl *C = Ctors[I];
@@ -835,6 +864,7 @@ void Sema::declareFunction(FunctionDecl *F) {
 }
 
 void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
+  llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
   if (!resolveSignature(M))
     return;
 

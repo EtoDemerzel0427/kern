@@ -298,11 +298,18 @@ std::string kern::ModuleDecl::getName() const {
 }
 
 const kern::ModuleDecl *kern::FunctionDecl::getOwningModule() const {
-  return Parent ? Parent->getModule() : getModule();
+  return Parent ? Parent->getNamingModule() : getModule();
+}
+
+const kern::ModuleDecl *kern::RecordDecl::getNamingModule() const {
+  return IsSpecialization && getTemplate() ? getTemplate()->getModule()
+                                           : getModule();
 }
 
 bool kern::FunctionDecl::isInstantiated() const {
-  return getTemplate() || (Parent && Parent->getTemplate());
+  // The members of a specialization are written out like the class.
+  return getTemplate() || (Parent && Parent->getTemplate() &&
+                           !Parent->isSpecialization());
 }
 
 bool kern::FunctionDecl::isMain() const {
@@ -312,8 +319,8 @@ bool kern::FunctionDecl::isMain() const {
 
 std::string kern::RecordDecl::getQualifiedName() const {
   std::string Name = getName().str();
-  if (getModule() && !getModule()->isRoot())
-    Name = (getModule()->getNamespace() + "::" + Name).str();
+  if (const ModuleDecl *M = getNamingModule(); M && !M->isRoot())
+    Name = (M->getNamespace() + "::" + Name).str();
   // "vector<int32_t>": an instantiation is named with its arguments.
   if (getTemplate()) {
     Name += '<';

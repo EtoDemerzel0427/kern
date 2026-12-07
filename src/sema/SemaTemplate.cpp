@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Casting.h"
 
@@ -183,10 +184,30 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
                                 llvm::ArrayRef<TemplateArg> Args,
                                 llvm::SMLoc Loc) {
   RecordDecl *R = nullptr;
-  for (const ASTContext::Instantiation &I : Ctx.getInstantiations(T))
-    if (llvm::ArrayRef<TemplateArg>(I.Args) == Args)
-      R = cast<RecordDecl>(I.D);
+  auto Find = [&] {
+    for (const ASTContext::Instantiation &I : Ctx.getInstantiations(T))
+      if (llvm::ArrayRef<TemplateArg>(I.Args) == Args)
+        R = cast<RecordDecl>(I.D);
+  };
+  Find();
+  if (!R && !PendingSpecializations.empty()) {
+    declarePendingSpecializations(T->getName());
+    Find();
+  }
 
+  if (!R && !cast<RecordDecl>(T->getPattern())->isDefined()) {
+    std::string Name = T->getName().str() + "<";
+    for (size_t I = 0; I != Args.size(); ++I)
+      Name += (I ? ", " : "") + toString(Args[I]);
+    error(Loc, "'" + Name + ">' cannot be used: '" + T->getName() +
+                   "' is declared without a definition, and there is no "
+                   "specialization for these arguments");
+    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+    return {};
+  }
+  // Whoever uses a specialization depends on the module it is written in.
+  if (R && R->isSpecialization())
+    noteName(R->getModule(), R->getSpecOwner());
   if (!R) {
     R = cast<RecordDecl>(cloneSignature(T->getPattern(), Ctx));
     R->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
@@ -209,6 +230,136 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
   }
   noteInstance(R);
   return R->getType();
+}
+
+void Sema::declarePendingSpecializations(llvm::StringRef Name) {
+  std::vector<std::pair<RecordDecl *, TranslationUnit *>> Now;
+  llvm::erase_if(PendingSpecializations, [&](const auto &P) {
+    if (P.first->getName() != Name)
+      return false;
+    Now.push_back(P);
+    return true;
+  });
+  if (Now.empty())
+    return;
+  // The class may be asked for in the middle of an instantiation; the
+  // specializations are declared the way they are at the top of their
+  // module.
+  const ModuleDecl *Mod = Now.front().first->getModule();
+  llvm::SaveAndRestore SavedScopes(Scopes);
+  llvm::SaveAndRestore SavedModule(CurModule, const_cast<ModuleDecl *>(Mod));
+  llvm::SaveAndRestore SavedFile(CurFile);
+  llvm::SaveAndRestore<FunctionDecl *> SavedFunction(CurFunction, nullptr);
+  llvm::SaveAndRestore<const RecordDecl *> SavedRecord(CurRecord, nullptr);
+  llvm::SaveAndRestore<BodyInfo *> SavedBody(Body, nullptr);
+  llvm::SaveAndRestore SavedLoops(LoopDepth, 0u);
+  llvm::SaveAndRestore SavedIn(InInstantiation, false);
+  llvm::SaveAndRestore SavedDepth(InstantiationDepth, 0u);
+  llvm::SaveAndRestore<UseSet *> SavedUses(CurUses,
+                                           Deps ? &Deps->of(Mod) : nullptr);
+  Scopes.clear();
+  Scopes.resize(1);
+  for (auto [R, File] : Now) {
+    CurFile = File;
+    declareSpecialization(R);
+  }
+}
+
+/// The name of a class or class template of module M that T is made of:
+/// T itself, what it points to, or one of its template arguments, at any
+/// depth. Empty if there is none.
+static llvm::StringRef findClassOf(QualType T, const ModuleDecl *M) {
+  while (!T.isNull() && (T->isPointer() || T->isReference()))
+    T = T->getPointee();
+  if (T.isNull() || !T->isRecord())
+    return {};
+  const RecordDecl *Class = T->getRecordDecl();
+  const TemplateDecl *Template = Class->getTemplate();
+  if ((Template ? Template->getModule() : Class->getModule()) == M)
+    return Template ? Template->getName() : Class->getName();
+  for (const TemplateArg &Arg : Class->getTemplateArgs())
+    if (!Arg.IsValue)
+      if (llvm::StringRef Name = findClassOf(Arg.Ty, M); !Name.empty())
+        return Name;
+  return {};
+}
+
+void Sema::declareSpecialization(RecordDecl *R) {
+  llvm::SMRange NameRange(R->getNameLoc(), R->getNameLoc());
+  const ModuleDecl *Mod = CurModule;
+  if (!R->getSpecQualifier().empty()) {
+    if (!findModule(R->getSpecQualifier(), NameRange, Mod))
+      return;
+    noteName(Mod, R->getName());
+  }
+  Decl *D = Mod->Names.lookup(R->getName());
+  auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
+  if (!T || !T->isClassTemplate()) {
+    error(R->getNameLoc(), "'" + R->getName() +
+                               "' is not a class template, so there is "
+                               "nothing to specialize");
+    return;
+  }
+  if (Mod != CurModule && !T->isExported()) {
+    error(R->getNameLoc(),
+          "'" + R->getName() + "' is not exported from module '" +
+              Mod->getName() + "'; only declarations marked 'export' can be "
+              "used from another module");
+    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+    return;
+  }
+  llvm::SmallVector<TemplateArg, 2> Args;
+  if (!resolveTemplateArgs(T, R->getSpecArgs(), NameRange, Args))
+    return;
+  std::string Name = T->getName().str() + "<";
+  for (size_t I = 0; I != Args.size(); ++I)
+    Name += (I ? ", " : "") + toString(Args[I]);
+  Name += ">";
+
+  // Where it may be written: with the template, or with a class or class
+  // template that the arguments are made of ("hash<Point*>" and
+  // "hash<pair<Point, Point>>" with Point). Whoever can write the
+  // specialized type down has named that class, so it has read this
+  // module and cannot miss the specialization. And two modules can each
+  // write one only if each can name a class of the other, which takes
+  // imports in a circle.
+  //
+  // The name found is also the one the specialization is filed under for
+  // incremental builds: code that uses the type depends on that name.
+  llvm::StringRef Owner;
+  if (T->getModule() == CurModule)
+    Owner = T->getName();
+  for (const TemplateArg &Arg : Args)
+    if (Owner.empty() && !Arg.IsValue)
+      Owner = findClassOf(Arg.Ty, CurModule);
+  if (Owner.empty()) {
+    error(R->getNameLoc(),
+          "'" + Name + "' cannot be specialized here: a specialization is "
+              "written in the module of the template or in the module of a "
+              "class that its arguments are made of");
+    return;
+  }
+
+  for (const ASTContext::Instantiation &I : Ctx.getInstantiations(T)) {
+    if (llvm::ArrayRef<TemplateArg>(I.Args) != llvm::ArrayRef<TemplateArg>(Args))
+      continue;
+    const auto *Earlier = cast<RecordDecl>(I.D);
+    if (Earlier->isSpecialization()) {
+      error(R->getNameLoc(), "'" + Name + "' is specialized twice");
+      note(Earlier->getNameLoc(), "the other specialization is here");
+    } else {
+      error(R->getNameLoc(), "'" + Name + "' is specialized after it has "
+                                 "been used");
+      note(Ctx.getInstantiationLoc(Earlier), "it is used here");
+    }
+    return;
+  }
+
+  R->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
+  R->setExported(T->isExported());
+  R->setSpecOwner(Owner);
+  Ctx.addSpecialization(T, Args, R);
+  CurModule->Specializations.push_back(R);
 }
 
 void Sema::declareInstantiatedMembers(RecordDecl *R) {
@@ -330,7 +481,7 @@ void Sema::markUsed(const FunctionDecl *F) {
     }
     return;
   }
-  bool FromTemplate = F->getTemplate() || (R && R->getTemplate());
+  bool FromTemplate = F->isInstantiated();
   if (!FromTemplate || !F->getBody())
     return;
   // Whoever uses the function depends on what its body looks up.

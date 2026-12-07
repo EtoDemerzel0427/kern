@@ -110,6 +110,18 @@ private:
   QualType resolveType(const TypeRepr *T, bool AllowAuto = false);
 
   /// Resolves the member types of a class and checks them.
+  /// Finds the template and the arguments of a specialization and puts
+  /// it in place of the instantiation (spec §8.3).
+  void declareSpecialization(RecordDecl *R);
+  /// The specializations of the module being checked that are not
+  /// declared yet, each with the file it is written in.
+  std::vector<std::pair<RecordDecl *, TranslationUnit *>>
+      PendingSpecializations;
+  /// Declares the pending ones that are written for a template called
+  /// Name. A class is about to be made from that template, and it must
+  /// not be made if one of them is for the same arguments, whichever of
+  /// the two comes first in the source.
+  void declarePendingSpecializations(llvm::StringRef Name);
   void checkRecordFields(RecordDecl *R);
   /// Reports a class that contains itself by value, directly or through
   /// other classes: such an object would be infinitely large.
@@ -472,6 +484,9 @@ private:
   BodyInfo ScratchBody;
   /// The function whose body is being checked.
   FunctionDecl *CurFunction = nullptr;
+  /// The class whose member types and member function signatures are
+  /// being resolved, outside of any function body.
+  const RecordDecl *CurRecord = nullptr;
   /// Whether the code being checked is an instantiation of a template.
   bool InInstantiation = false;
   /// How many instantiations led to the code being checked, each asked

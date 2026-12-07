@@ -1,0 +1,5 @@
+export template <typename T> struct hash;
+export template <typename T> struct box { T v; };
+template <typename T> struct hidden { T v; };
+export struct Thing { int32_t x = 0; };
+template <> struct hash<Thing> { int32_t of() const { return 1; } };

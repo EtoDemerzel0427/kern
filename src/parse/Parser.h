@@ -166,7 +166,7 @@ private:
   /// Whether Tok can begin a type: a built-in type keyword or a class name.
   bool isTypeStart(const Token &Tok) const;
 
-  RecordDecl *parseRecordDecl();
+  RecordDecl *parseRecordDecl(bool IsSpecialization = false);
   /// Parses one data member or member function. Index is the position a
   /// data member would get among the fields.
   Decl *parseMember(AccessSpecifier Access, unsigned Index,
@@ -238,6 +238,8 @@ private:
   llvm::StringMap<const llvm::StringSet<> *> ModuleTemplateNames;
   /// The parameters of the template being parsed. They are type names.
   llvm::SmallVector<llvm::StringRef, 2> TemplateParams;
+  /// Whether the declaration being parsed is what a template describes.
+  bool InTemplate = false;
   /// Set when the first half of a ">>" token has closed template
   /// arguments and the second half is still to be consumed.
   bool GreaterPending = false;

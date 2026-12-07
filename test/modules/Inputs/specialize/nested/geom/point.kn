@@ -1,0 +1,27 @@
+import core;
+export struct Point { int32_t x = 0; int32_t y = 0; };
+export template <typename T> struct Line { T from; T to; };
+
+// The arguments only have to be made of a class of this module: through
+// a pointer, through the arguments of a template of another module, or
+// as a class made from a template of this one.
+template <> struct core::hash<Point*> {
+    uint64_t of(Point* const& p) const { return uint64_t(uint32_t(p->x)) + 100; }
+};
+// Uses box<Point>, which is specialized further down: the order in which
+// the two are written does not matter.
+template <> struct core::hash<core::pair<Point, core::box<Point>>> {
+    uint64_t of(const core::pair<Point, core::box<Point>>& p) const {
+        return uint64_t(uint32_t(p.first.x + p.second.kind()));
+    }
+};
+template <> struct core::hash<Line<int32_t>> {
+    uint64_t of(const Line<int32_t>& l) const {
+        core::hash<int32_t> h;
+        return h.of(l.from) * 10 + h.of(l.to);
+    }
+};
+template <> struct core::box<Point> {
+    Point v;
+    int32_t kind() const { return 40; }
+};

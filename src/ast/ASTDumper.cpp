@@ -165,7 +165,19 @@ void Dumper::dumpDecl(const Decl *D) {
     const auto *R = cast<RecordDecl>(D);
     header("RecordDecl", R->getLoc())
         << (R->isExported() ? " export " : " ")
-        << (R->isClass() ? "class " : "struct ") << R->getName() << '\n';
+        << (R->isClass() ? "class " : "struct ");
+    if (!R->getSpecQualifier().empty())
+      OS << R->getSpecQualifier() << "::";
+    OS << R->getName();
+    if (R->isSpecialization()) {
+      OS << " specialization <";
+      for (size_t I = 0; I != R->getSpecArgs().size(); ++I) {
+        OS << (I ? ", " : "");
+        printTypeRepr(R->getSpecArgs()[I], OS);
+      }
+      OS << '>';
+    }
+    OS << (R->isDefined() ? "\n" : " declaration\n");
     Indent I(*this);
     for (const FieldDecl *F : R->getFields())
       dump(F);

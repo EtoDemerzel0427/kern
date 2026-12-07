@@ -77,7 +77,9 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 
 - M4d：值作为模板参数（`template<typename T, size_t N>`），可以从实参推导。例子：`test/codegen/run-template-values.kn`。
 
-还没有的：`export import`、命名空间别名、`using`、`operator<=>` 和类的大小比较、`operator()`、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`std::string_view` 字符串、`std::bit_cast`、concepts、模板特化。里程碑见 `docs/spec.md` §15。
+- M4e：类模板的全特化（`template<> struct core::hash<Point> { ... };`），主模板可以只声明不定义。例子：`test/modules/specialize.kn`。
+
+还没有的：`export import`、命名空间别名、`using`、`operator<=>` 和类的大小比较、`operator()`、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`std::string_view` 字符串、`std::bit_cast`、concepts。里程碑见 `docs/spec.md` §15。
 
 ## 目录
 

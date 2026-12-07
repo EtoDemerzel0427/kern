@@ -256,8 +256,8 @@ public:
   /// Whether this is the function the program starts in: "main" in the
   /// root module.
   bool isMain() const;
-  /// The module whose object file holds this function: its own, or for a
-  /// member function that of its class.
+  /// The module the symbol of this function is named after: its own, or
+  /// for a member function the one its class is named after.
   const ModuleDecl *getOwningModule() const;
   /// For an operator function, the operator's spelling: "+" for
   /// "operator+", "[]" for "operator[]". Empty for every other function.
@@ -407,6 +407,41 @@ public:
   /// The type this definition introduces. Set by semantic analysis.
   QualType getType() const { return Ty; }
   void setType(QualType T) { Ty = T; }
+
+  /// False for "template<typename T> struct hash;": a class template
+  /// that only its specializations give a meaning to.
+  bool isDefined() const { return IsDefined; }
+  void setDeclarationOnly() { IsDefined = false; }
+
+  //===--- Specializations (spec §8.3) ------------------------------------===//
+  //
+  // "template<> struct hash<Point> { ... };" is the class hash<Point>,
+  // written out instead of made from the template. It is an ordinary
+  // class of the module it is written in. Semantic analysis finds the
+  // template and the arguments (getTemplate, getTemplateArgs) and from
+  // then on everybody who asks for hash<Point> gets this class.
+
+  bool isSpecialization() const { return IsSpecialization; }
+  /// For "struct std::hash<Point>": "std". Empty for a template of the
+  /// same module.
+  llvm::StringRef getSpecQualifier() const { return SpecQualifier; }
+  /// The arguments as they are written.
+  llvm::ArrayRef<TypeRepr *> getSpecArgs() const { return SpecArgs; }
+  void setSpecialization(llvm::StringRef Qualifier,
+                         llvm::ArrayRef<TypeRepr *> Args) {
+    IsSpecialization = true;
+    SpecQualifier = Qualifier;
+    SpecArgs = Args;
+  }
+  /// The name of its module whose users depend on this specialization:
+  /// the template, or the class among the arguments that lets the
+  /// specialization be written in this module. Set by semantic analysis.
+  llvm::StringRef getSpecOwner() const { return SpecOwner; }
+  /// The module the class is named after. A specialization of
+  /// core::hash written in module geom is "core::hash<geom::Point>": it
+  /// belongs to geom, and is named like every other hash<...>.
+  const ModuleDecl *getNamingModule() const;
+  void setSpecOwner(llvm::StringRef Name) { SpecOwner = Name; }
   /// False if a field could not be resolved; such a class is not laid out.
   bool isValid() const { return Valid; }
   /// Whether semantic analysis has settled which copy and move
@@ -428,6 +463,11 @@ private:
   FunctionDecl *MoveAssign = nullptr;
   QualType Ty;
   bool IsClass;
+  bool IsDefined = true;
+  bool IsSpecialization = false;
+  llvm::StringRef SpecQualifier;
+  llvm::ArrayRef<TypeRepr *> SpecArgs;
+  llvm::StringRef SpecOwner;
   bool Valid = true;
   bool SpecialMembersDeclared = false;
 };
@@ -576,6 +616,8 @@ public:
   /// scope of name lookup while the module is checked, and again whenever
   /// one of its templates is instantiated from another module.
   llvm::StringMap<Decl *> Names;
+  /// The specializations written in this module that are in effect.
+  std::vector<RecordDecl *> Specializations;
 
 private:
   std::string Namespace;

@@ -1,0 +1,50 @@
+// Specializations of a class template (spec §8.3): "hash" is declared in
+// one module without a definition, and each type says how it is hashed in
+// the module it is defined in.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/specialize/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD:      compiling core
+// COLD-NEXT: compiling geom
+// COLD-NEXT: compiling (root)
+// FIRST: 162 2 55
+
+// A specialization is a class of the module it is written in: its member
+// functions are compiled there, once, and other modules call them.
+// RUN: %kernc %t/src --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
+// IR:     define i64 @_KN4core_4hashIN4geom_5PointE2ofK.rkN4geom_5Point(
+// IR-NOT: define {{.*}}4hashIN4geom_5PointE2ofK
+// IR:     declare i64 @_KN4core_4hashIN4geom_5PointE2ofK.rkN4geom_5Point(
+
+// So changing the body of one compiles that module and nothing else.
+// RUN: cp %S/Inputs/specialize/edits/point-body.kn %t/src/geom/point.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// BODY:      up to date core
+// BODY-NEXT: compiling geom
+// BODY-NEXT: up to date (root)
+// SECOND: 193 3 55
+
+// Its members are part of the interface of the class it is written
+// with: the root module creates a hash<Point>, and is compiled again when
+// the default value of a member changes.
+// RUN: cp %S/Inputs/specialize/edits/point-member.kn %t/src/geom/point.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=MEMBER
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// MEMBER:      up to date core
+// MEMBER-NEXT: compiling geom
+// MEMBER-NEXT: compiling (root)
+// THIRD: 163 3 55
+
+// RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O0/geom.kni
+// KNI:      [Point]
+// KNI-NEXT: export struct Point { int32_t x = 0; int32_t y = 0; };
+// KNI-NEXT: export struct core::hash<Point> { uint64_t seed = 8; hash(); uint64_t of(const Point& p) const; };
+
+// The arguments may be made of the class in any way, and the order of the
+// specializations in a module does not matter.
+// RUN: %kernc %S/Inputs/specialize/nested --no-cache -o %t/n && %t/n | FileCheck %s --check-prefix=NESTED
+// NESTED: 101 41 34
+
+// RUN: not %kernc %S/Inputs/specialize/errors --no-cache 2>&1 | FileCheck %S/Inputs/specialize/errors/main.kn --implicit-check-not=error:

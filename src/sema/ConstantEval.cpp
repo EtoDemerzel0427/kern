@@ -24,6 +24,22 @@ llvm::APSInt toType(const llvm::APSInt &V, QualType T) {
   return Result;
 }
 
+/// Whether the layout of a type can be computed: no member, at any
+/// depth, failed to get a type.
+bool hasLayout(QualType T) {
+  if (!T)
+    return false;
+  if (!T->isRecord())
+    return true;
+  const RecordDecl *R = T->getRecordDecl();
+  if (!R->isValid())
+    return false;
+  for (const FieldDecl *F : R->getFields())
+    if (!hasLayout(F->getType()))
+      return false;
+  return true;
+}
+
 llvm::APSInt fromBits(uint64_t Bits, QualType T) {
   return toType(llvm::APSInt(llvm::APInt(64, Bits), /*isUnsigned=*/true), T);
 }
@@ -254,6 +270,9 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
             E->getRange());
       return {};
     }
+    // A class with an ill-formed member has been reported.
+    if (!hasLayout(T))
+      return {};
     TypeLayout L = getLayout(T);
     Value = E->getTrait() == TypeTrait::SizeOf ? L.Size : L.Align;
     Result = BuiltinTypeKind::Size;

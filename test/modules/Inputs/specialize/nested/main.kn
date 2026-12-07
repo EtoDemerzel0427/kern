@@ -1,0 +1,13 @@
+import core;
+import geom;
+extern "C" int32_t printf(const char* fmt, ...);
+int32_t main() {
+    geom::Point p{1, 2};
+    core::hash<geom::Point*> hp;
+    core::pair<geom::Point, core::box<geom::Point>> pr{p, core::box<geom::Point>{p}};
+    core::hash<core::pair<geom::Point, core::box<geom::Point>>> hpr;
+    geom::Line<int32_t> l{3, 4};
+    core::hash<geom::Line<int32_t>> hl;
+    printf(c"%d %d %d\n", int32_t(hp.of(&p)), int32_t(hpr.of(pr)), int32_t(hl.of(l)));
+    return 0;
+}

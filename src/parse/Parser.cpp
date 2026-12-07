@@ -29,8 +29,11 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
         ++I;
       continue;
     }
+    // "struct std::hash<Point>" specializes a template of another
+    // module; it defines no name here.
     if (Tokens[I].isOneOf(tok::kw_struct, tok::kw_class) &&
-        Tokens[I + 1].is(tok::identifier))
+        Tokens[I + 1].is(tok::identifier) &&
+        !(I + 2 < Tokens.size() && Tokens[I + 2].is(tok::coloncolon)))
       Names.insert(Tokens[I + 1].getText());
   }
 }
@@ -42,6 +45,9 @@ void Parser::collectTemplateNames(llvm::ArrayRef<Token> Tokens,
                                   llvm::StringSet<> &Names) {
   for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
     if (Tokens[I].isNot(tok::kw_template) || Tokens[I + 1].isNot(tok::less))
+      continue;
+    // "template<>": a specialization of a template declared elsewhere.
+    if (I + 2 < Tokens.size() && Tokens[I + 2].is(tok::greater))
       continue;
     while (I + 1 < Tokens.size() && Tokens[I].isNot(tok::greater))
       ++I;
@@ -546,9 +552,18 @@ Decl *Parser::parseTemplateDecl() {
   llvm::SMLoc Start = consume().getLocation(); // 'template'
   if (!expect(tok::less, "after 'template'"))
     return nullptr;
-  if (cur().is(tok::greater)) {
-    errorAtCur("template specializations are not implemented yet");
+  if (InTemplate) {
+    error(Start, "a template inside a template is not implemented yet");
     return nullptr;
+  }
+  // "template<> struct hash<Point> { ... };"
+  if (tryConsume(tok::greater)) {
+    if (!cur().isOneOf(tok::kw_struct, tok::kw_class)) {
+      errorAtCur("only a class template can be specialized (spec §8.3); "
+                 "for a function, write an overload");
+      return nullptr;
+    }
+    return parseRecordDecl(/*IsSpecialization=*/true);
   }
   if (!TemplateParams.empty()) {
     error(Start, "a template inside a template is not implemented yet");
@@ -593,7 +608,9 @@ Decl *Parser::parseTemplateDecl() {
   bool SavedSkipBodies = SkipBodies;
   SkipBodies = false;
   TemplateParams = TypeParams;
+  InTemplate = true;
   Decl *Pattern = parseDeclAfterExport();
+  InTemplate = false;
   TemplateParams.clear();
   SkipBodies = SavedSkipBodies;
   if (!Pattern)
@@ -773,10 +790,19 @@ Decl *Parser::parseDeclAfterExport() {
 //   ('public' | 'protected' | 'private') ':'
 //   field
 //   type name function-rest
-RecordDecl *Parser::parseRecordDecl() {
+RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   uint32_t FirstExpr = Ctx.getNextExprId();
   llvm::SMLoc Start = cur().getLocation();
   bool IsClass = consume().is(tok::kw_class);
+
+  // "struct std::hash<Point>": the template may be another module's.
+  llvm::StringRef Qualifier;
+  QualifiedName Q;
+  if (IsSpecialization && peekQualifiedName(Q)) {
+    Qualifier = Ctx.copyString(Q.Qualifier);
+    for (unsigned I = 1; I != Q.NumTokens; ++I)
+      consume();
+  }
 
   if (cur().isNot(tok::identifier)) {
     errorAtCur(llvm::Twine("expected a name after '") +
@@ -785,6 +811,28 @@ RecordDecl *Parser::parseRecordDecl() {
   }
   Token Name = consume();
 
+  llvm::SmallVector<TypeRepr *, 2> SpecArgs;
+  if (IsSpecialization) {
+    if (cur().isNot(tok::less)) {
+      errorAtCur("expected '<' after '" + Name.getText() +
+                 "': the template arguments this specialization is for");
+      return nullptr;
+    }
+    if (!parseTemplateArgs(SpecArgs))
+      return nullptr;
+  }
+
+  // "template<typename T> struct hash;": a template without a definition.
+  // Each use needs a specialization.
+  if (InTemplate && cur().is(tok::semi)) {
+    consume();
+    auto *R = Ctx.create<RecordDecl>(
+        Name.getText(), Name.getLocation(), IsClass,
+        llvm::ArrayRef<FieldDecl *>(), llvm::ArrayRef<FunctionDecl *>(),
+        llvm::ArrayRef<FunctionDecl *>(), nullptr, rangeFrom(Start));
+    R->setDeclarationOnly();
+    return R;
+  }
   if (cur().is(tok::semi)) {
     errorAtCur("'" + Name.getText() +
                "' does not need a forward declaration; a type can be used "
@@ -846,6 +894,8 @@ RecordDecl *Parser::parseRecordDecl() {
                                    Ctx.copyArray<FunctionDecl *>(Constructors),
                                    Destructor, rangeFrom(Start));
   R->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
+  if (IsSpecialization)
+    R->setSpecialization(Qualifier, Ctx.copyArray<TypeRepr *>(SpecArgs));
   for (FunctionDecl *M : Methods)
     M->setParent(R);
   for (FunctionDecl *C : Constructors)

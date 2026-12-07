@@ -117,6 +117,14 @@ public:
     AllInstantiations.push_back(D);
     InstantiationLocs[D] = Loc;
   }
+  /// Enters a class that is written out for these arguments (spec §8.3).
+  /// Whoever asks for the template with them finds it like an
+  /// instantiation made earlier.
+  void addSpecialization(const TemplateDecl *T,
+                         llvm::ArrayRef<TemplateArg> Args, Decl *D) {
+    Instantiations[T].push_back(
+        {llvm::SmallVector<TemplateArg, 2>(Args.begin(), Args.end()), D});
+  }
   llvm::SMLoc getInstantiationLoc(const Decl *D) const {
     return InstantiationLocs.lookup(D);
   }

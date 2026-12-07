@@ -1,0 +1,41 @@
+import other;
+struct Mine { int32_t x = 0; };
+template <typename T> struct local { T v; int32_t which() const { return 0; } };
+
+template <> struct other::hash<int32_t> { };
+// CHECK: main.kn:[[@LINE-1]]:27: error: 'hash<int32_t>' cannot be specialized here: a specialization is written in the module of the template or in the module of a class that its arguments are made of
+template <> struct other::hash<other::Thing> { };
+// CHECK: main.kn:[[@LINE-1]]:27: error: 'hash<other::Thing>' cannot be specialized here
+template <> struct other::hash<other::box<other::Thing*>> { };
+// CHECK: main.kn:[[@LINE-1]]:27: error: 'hash<other::box<other::Thing*>>' cannot be specialized here
+// A class of this module anywhere in the arguments is enough.
+template <> struct other::hash<Mine*> { };
+template <> struct other::hash<other::box<const Mine*>> { };
+template <> struct other::hash<Mine> { int32_t of() const { return 2; } };
+template <> struct other::hash<Mine> { };
+// CHECK: main.kn:[[@LINE-1]]:27: error: 'hash<Mine>' is specialized twice
+// CHECK: main.kn:[[@LINE-3]]:27: note: the other specialization is here
+template <> struct other::hidden<Mine> { };
+// CHECK: main.kn:[[@LINE-1]]:27: error: 'hidden' is not exported from module 'other'
+// CHECK: o.kn:3:30: note: 'hidden' is declared here
+template <> struct Mine<int32_t> { };
+// CHECK: main.kn:[[@LINE-1]]:20: error: 'Mine' is not a class template, so there is nothing to specialize
+template <> struct local<int32_t, int32_t> { };
+// CHECK: main.kn:[[@LINE-1]]:20: error: 'local' takes 1 template argument, but 2 were given
+// CHECK: main.kn:3:30: note: 'local' is declared here
+
+// Inside a specialization the name of the template is the class itself.
+template <> struct local<int32_t> {
+    local<int32_t>* self = nullptr;
+    local* again = nullptr;
+    int32_t which() const { return 1; }
+};
+template <> struct other::hash<local<int64_t>> { };
+
+void f() {
+    other::hash<int64_t> h;
+    // CHECK: main.kn:[[@LINE-1]]:5: error: 'hash<int64_t>' cannot be used: 'hash' is declared without a definition, and there is no specialization for these arguments
+    // CHECK: o.kn:1:37: note: 'hash' is declared here
+    // The specialization is another class than the template describes.
+    static_assert(sizeof(local<int32_t>) == 16 && sizeof(local<int64_t>) == 8);
+}
