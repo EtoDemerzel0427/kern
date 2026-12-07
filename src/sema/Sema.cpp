@@ -28,7 +28,10 @@ void Sema::note(llvm::SMLoc Loc, const llvm::Twine &Msg) {
 void Sema::declare(Decl *D) {
   if (D->getName().empty())
     return; // an unnamed parameter
-  auto [It, Inserted] = Scopes.back().try_emplace(D->getName(), D);
+  // Namespace scope belongs to the module: it outlives this object, for
+  // the modules that import this one.
+  auto &Scope = Scopes.size() == 1 ? CurModule->Names : Scopes.back();
+  auto [It, Inserted] = Scope.try_emplace(D->getName(), D);
   if (Inserted)
     return;
   error(D->getNameLoc(), "redefinition of '" + D->getName() + "'");
@@ -51,8 +54,7 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
     if (FunctionDecl *M = R->findMethod(Name))
       return M;
   }
-  auto Found = Scopes[0].find(Name);
-  return Found != Scopes[0].end() ? Found->second : nullptr;
+  return CurModule->Names.lookup(Name);
 }
 
 //===----------------------------------------------------------------------===//
@@ -82,36 +84,63 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
   }
 
   if (const auto *N = dyn_cast<NamedTypeRepr>(T)) {
-    // The parser only produces a NamedTypeRepr for a name its pre-scan
-    // found, so the lookup can only fail for a class that was itself
-    // dropped because of a syntax error.
-    RecordDecl *R = nullptr;
+    Decl *D = nullptr;
     if (N->getQualifier().empty()) {
-      R = llvm::dyn_cast_if_present<RecordDecl>(lookup(N->getName()));
+      D = lookup(N->getName());
+      // Inside a class template its name stands for the class being
+      // instantiated. With arguments, "vector<U>", it is the template.
+      if (N->hasTemplateArgs() && llvm::isa_and_present<TypeAliasDecl>(D))
+        D = CurModule->Names.lookup(N->getName());
     } else {
       // "geom::Point": a class another module exports.
       const ModuleDecl *Mod;
       if (!findModule(N->getQualifier(), T->getRange(), Mod))
         return {};
-      R = Mod == CurModule ? llvm::dyn_cast_if_present<RecordDecl>(
-                                 Scopes[0].lookup(N->getName()))
-                           : Mod->Classes.lookup(N->getName());
-      if (R && Mod != CurModule && !R->isExported()) {
+      D = Mod->Names.lookup(N->getName());
+      if (D && Mod != CurModule && !D->isExported()) {
         error(T->getRange().Start,
               "'" + N->getName() + "' is not exported from module '" +
                   Mod->getName() + "'; only declarations marked 'export' can "
                   "be used from another module",
               T->getRange());
-        note(R->getNameLoc(), "'" + N->getName() + "' is declared here");
+        note(D->getNameLoc(), "'" + N->getName() + "' is declared here");
         return {};
       }
     }
-    if (!R) {
+
+    QualType Result;
+    auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
+    if (Template && Template->isClassTemplate()) {
+      if (!N->hasTemplateArgs()) {
+        error(T->getRange().Start,
+              "'" + N->getName() + "' is a class template; say which one: '" +
+                  N->getName() + "<...>'",
+              T->getRange());
+        return {};
+      }
+      llvm::SmallVector<QualType, 2> Args;
+      if (!resolveTemplateArgs(Template, N->getTemplateArgs(), T->getRange(),
+                               Args))
+        return {};
+      Result = instantiateClass(Template, Args, T->getRange().Start);
+      if (!Result)
+        return {};
+    } else if (N->hasTemplateArgs()) {
+      error(T->getRange().Start, "'" + N->getName() + "' is not a template",
+            T->getRange());
+      return {};
+    } else if (const auto *Alias = llvm::dyn_cast_if_present<TypeAliasDecl>(D)) {
+      Result = Alias->getType();
+    } else if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
+      Result = R->getType();
+    } else {
+      // The parser only produces a NamedTypeRepr for a name its pre-scan
+      // found, so this is a class that was dropped for a syntax error.
       error(T->getRange().Start, "'" + N->getName() + "' is not a usable type",
             T->getRange());
       return {};
     }
-    return N->isConst() ? R->getType().withConst() : R->getType();
+    return N->isConst() ? Result.withConst() : Result;
   }
 
   const auto *B = cast<BuiltinTypeRepr>(T);
@@ -139,6 +168,7 @@ void Sema::forEachDecl(llvm::function_ref<void(Decl *)> Fn) {
 void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   ScopeRAII NamespaceScope(*this);
   CurModule = &M;
+  this->InterfaceOnly = InterfaceOnly;
 
   // Nothing at namespace scope depends on declaration order (spec §2), so
   // the module is checked in layers, each one using only what the layers
@@ -151,6 +181,11 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
     if (auto *R = dyn_cast<RecordDecl>(D)) {
       R->setType(Ctx.createRecordType(R));
       declare(R);
+    } else if (auto *T = dyn_cast<TemplateDecl>(D)) {
+      // A template is only a name until it is used (spec §8). What it
+      // describes is checked once per set of template arguments.
+      T->setFile(CurFile);
+      declare(T);
     }
   });
 
@@ -174,6 +209,13 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
         declareMethod(R, Method);
     }
   });
+  // Classes made from templates so far have waited for this point: which
+  // special members a class gets depends on the constructors of the
+  // classes it holds, and those are known now.
+  MembersDeclared = true;
+  for (size_t I = 0; I != AwaitingMembers.size(); ++I)
+    declareInstantiatedMembers(AwaitingMembers[I]);
+  AwaitingMembers.clear();
   forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D))
       declareSpecialMembers(R);
@@ -189,13 +231,11 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
     }
   });
 
-  // What the modules importing this one can see. It is complete from here
+  // What the modules importing this one can see is complete from here
   // on; only function bodies are left, and they are private to the module.
-  for (const auto &Entry : Scopes[0])
+  for (const auto &Entry : M.Names)
     if (auto *R = dyn_cast<RecordDecl>(Entry.second))
       M.Classes[Entry.first()] = R;
-  for (const auto &Entry : Functions)
-    M.Functions[Entry.first()] = Entry.second;
 
   // Layer 4: default member initializers. They are expressions, so they
   // need the complete layout of every class and may call any function.
@@ -223,6 +263,11 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
         checkFunctionBody(F);
     }
   });
+
+  // Layer 6: what comes from templates. The default member initializers
+  // of instantiated classes, and the bodies of the instantiated functions
+  // that the layers above found to be used.
+  checkUsedInstantiations();
 }
 
 bool Sema::findModule(llvm::StringRef Namespace, llvm::SMRange Range,
@@ -252,15 +297,11 @@ bool Sema::findModule(llvm::StringRef Namespace, llvm::SMRange Range,
 bool Sema::lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
                                  llvm::SMRange Range,
                                  llvm::SmallVectorImpl<FunctionDecl *> &Out) {
-  // The current module's own table is still being built in this object.
-  llvm::SmallVector<FunctionDecl *, 2> All =
-      Mod == CurModule ? Functions.lookup(Name) : Mod->Functions.lookup(Name);
+  llvm::SmallVector<FunctionDecl *, 2> All = Mod->Functions.lookup(Name);
   std::string Shown = Mod->isRoot() ? "the root module"
                                     : "module '" + Mod->getName() + "'";
   if (All.empty()) {
-    bool IsClass = Mod == CurModule
-                       ? llvm::isa_and_present<RecordDecl>(Scopes[0].lookup(Name))
-                       : Mod->Classes.count(Name) != 0;
+    bool IsClass = llvm::isa_and_present<RecordDecl>(Mod->Names.lookup(Name));
     error(Range.Start,
           IsClass ? "'" + Name + "' is a class, not a function"
                   : Shown + " has no function named '" + Name + "'",
@@ -449,8 +490,9 @@ FunctionDecl *Sema::createImplicitMember(RecordDecl *R,
 }
 
 void Sema::declareSpecialMembers(RecordDecl *R) {
-  if (!SpecialMembersDeclared.insert(R).second)
+  if (R->areSpecialMembersDeclared())
     return;
+  R->setSpecialMembersDeclared();
   // What a class can do depends on what its members can do, so they go
   // first. A class cannot contain itself, so this ends.
   llvm::SmallVector<std::pair<const FieldDecl *, RecordDecl *>, 8> Members;
@@ -610,8 +652,10 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     if (Initialized[F->getIndex()] || F->getDefaultInit() || !F->getType())
       continue;
     if (F->getType()->isRecord() &&
-        isDefaultConstructible(F->getType()->getRecordDecl()))
+        isDefaultConstructible(F->getType()->getRecordDecl())) {
+      markDefaultInitUsed(F->getType()->getRecordDecl());
       continue;
+    }
     error(Ctor->getNameLoc(),
           "this constructor does not initialize member '" + F->getName() +
               "'; add '" + F->getName() + "{...}' to its member initializer "
@@ -717,7 +761,7 @@ void Sema::declareFunction(FunctionDecl *F) {
   if (!checkOperatorDecl(F, nullptr))
     return;
 
-  auto &Overloads = Functions[F->getName()];
+  auto &Overloads = CurModule->Functions[F->getName()];
   for (FunctionDecl *Prev : Overloads) {
     if (!haveSameParams(Prev, F))
       continue;
@@ -756,7 +800,7 @@ void Sema::declareFunction(FunctionDecl *F) {
     return;
   }
   if (Overloads.empty()) {
-    if (Scopes[0].count(F->getName())) {
+    if (CurModule->Names.count(F->getName())) {
       declare(F); // reports the clash with a class of the same name
       F->setReturnType({});
       return;
@@ -988,8 +1032,15 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   // Parameters live in the same scope as the outermost block of the body,
   // so a local variable cannot reuse a parameter's name, as in C++.
   ScopeRAII FunctionScope(*this);
-  for (ParamDecl *P : F->getParams())
+  for (ParamDecl *P : F->getParams()) {
     declare(P);
+    markDestroyUsed(P->getType()); // a parameter passed by value
+  }
+  // A constructor or destructor deals with every member of its class.
+  if (const RecordDecl *R = F->getParent();
+      R && (F->isConstructor() || F->isDestructor()))
+    for (const FieldDecl *Field : R->getFields())
+      markDestroyUsed(Field->getType());
   if (F->isConstructor())
     checkMemberInits(F); // they can use the parameters
   checkCompound(F->getBody(), /*NewScope=*/false);
@@ -1185,6 +1236,7 @@ void Sema::checkLocalVar(VarDecl *V) {
         note(F->getNameLoc(), "member '" + F->getName() + "' is declared here");
         return;
       }
+      markDefaultInitUsed(Ty->getRecordDecl());
       break;
     case VarDecl::InitStyle::Direct:
       if (Ty->isRecord()) {
@@ -1217,6 +1269,8 @@ void Sema::checkLocalVar(VarDecl *V) {
     }
     }
   }
+
+  markDestroyUsed(Ty);
 
   // There is no constant evaluator yet, so constexpr is limited to what is
   // constant by construction.

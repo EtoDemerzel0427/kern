@@ -1,0 +1,50 @@
+// The body of a function that comes from a template is checked only if
+// the program uses the function, as in C++ (spec §8.1). Semantic analysis
+// keeps track of what is used, so these errors are reported in the same
+// run as every other error, and without generating any code.
+// RUN: not %kernc %s -o %t 2>&1 | FileCheck %s
+// RUN: not %kernc %s --dump-typed-ast 2>&1 >/dev/null | FileCheck %s
+
+template<typename T>
+struct Box {
+    T value;
+
+    // Fine for every T, since it is never called.
+    void unused() { value.nope(); }
+
+    T doubled() const { return value + value; }
+    void reset() { value = nullptr; }
+};
+
+template<typename T>
+T twice(T x) { return x * 2; }
+
+template<typename T>
+T never(T x) { return x.missing; }
+
+struct S {
+    int32_t n = 0;
+};
+
+int32_t main() {
+    Box<int32_t> a{1};
+    a.doubled();
+    a.reset();
+    // CHECK: template-bodies.kn:16:28: error: cannot assign a value of type 'nullptr_t' to an object of type 'int32_t'
+    // CHECK: template-bodies.kn:[[@LINE-4]]:5: note: in the instantiation of 'Box<int32_t>' requested here
+
+    Box<S> b;
+    b.doubled();
+    // CHECK: template-bodies.kn:15:38: error: operator '+' cannot be applied to 'S' and 'S': no 'operator+' is declared for them
+    // CHECK: template-bodies.kn:[[@LINE-3]]:5: note: in the instantiation of 'Box<S>' requested here
+
+    twice(3);
+    S s;
+    twice(s);
+    // CHECK: template-bodies.kn:20:25: error: operator '*' cannot be applied to 'S' and 'int32_t': no 'operator*' is declared for them
+    // CHECK: template-bodies.kn:[[@LINE-2]]:5: note: in the instantiation of 'twice<S>' requested here
+    return 0;
+}
+
+// CHECK-NOT: nope
+// CHECK-NOT: missing

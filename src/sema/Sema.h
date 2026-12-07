@@ -43,6 +43,7 @@ public:
   /// only needed for what other modules can see of it.
   void checkModule(ModuleDecl &M, bool InterfaceOnly = false);
 
+
 private:
   //===--- Scopes ---------------------------------------------------------===//
 
@@ -170,6 +171,7 @@ private:
   /// integer literals look at it: a literal has no type of its own and takes
   /// the hinted one (spec §1).
   QualType checkExpr(Expr *E, QualType Hint = {});
+  QualType checkExprOfKind(Expr *E, QualType Hint);
 
   QualType checkIntegerLiteral(IntegerLiteral *L, QualType Hint, bool Negated);
   QualType checkDeclRef(DeclRefExpr *E);
@@ -290,6 +292,96 @@ private:
   bool requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
                                const char *Action);
 
+  //===--- Templates (SemaTemplate.cpp) -----------------------------------===//
+  //
+  // A template is instantiated by parsing its declaration again and
+  // checking the new tree with the template parameters bound to types
+  // (spec §8). The result is an ordinary class or function. It belongs to
+  // the template's module, and names in it are looked up there: a template
+  // means the same thing wherever it is used.
+
+  /// Switches name lookup to the place a template was written, with its
+  /// parameters standing for the arguments of one instantiation, for as
+  /// long as it lives. What was being checked is put aside and comes back
+  /// untouched.
+  class InstantiationScope;
+
+  /// Resolves the types written between '<' and '>' and checks their
+  /// number against the template's parameters.
+  bool resolveTemplateArgs(const TemplateDecl *T,
+                           llvm::ArrayRef<TypeRepr *> Written,
+                           llvm::SMRange Range,
+                           llvm::SmallVectorImpl<QualType> &Args);
+  /// The class a class template gives for these arguments. It is created
+  /// on first use: its members get their types at once, the bodies of its
+  /// member functions are checked when they are used
+  /// (checkInstantiatedBody).
+  QualType instantiateClass(const TemplateDecl *T,
+                            llvm::ArrayRef<QualType> Args, llvm::SMLoc Loc);
+  /// The same for a function template. Returns null if the signature does
+  /// not work out for these arguments; that has been reported.
+  FunctionDecl *instantiateFunction(const TemplateDecl *T,
+                                    llvm::ArrayRef<QualType> Args,
+                                    llvm::SMLoc Loc);
+  /// Declares the constructors, member functions and special members of
+  /// an instantiated class.
+  void declareInstantiatedMembers(RecordDecl *R);
+  /// Checks the default member initializers of the classes instantiated
+  /// so far. They wait until every function of the module is declared.
+  void checkInstantiatedMemberInits();
+  /// Checks the body of a function that comes from a template: a function
+  /// template's instantiation, or a member function of an instantiated
+  /// class. Any module's Sema can do this: an instantiation is checked in
+  /// the context of its template.
+  void checkInstantiatedBody(FunctionDecl *F);
+  /// Checks the bodies of the instantiated functions the program uses,
+  /// and those that they use in turn, until none is left.
+  void checkUsedInstantiations();
+
+  //===--- Which functions are used (SemaTemplate.cpp) --------------------===//
+  //
+  // As in C++, the body of a function made from a template is checked only
+  // if the program uses the function: "vector<T>::push_back(const T&)" may
+  // be wrong for a T that cannot be copied as long as nobody calls it. So
+  // every place that settles on a function says so here. Most of them are
+  // calls. The rest are the functions the language calls without a name
+  // in the source: constructors that copy, move or create an object from
+  // nothing, assignment operators, and destructors.
+  //
+  // The code generator relies on this: it refuses to generate a function
+  // made from a template whose body was not checked.
+
+  /// A function that is called or otherwise named. For a special member
+  /// the compiler provides, which has no body of its own, the functions
+  /// it calls for the members of the class are used instead.
+  void markUsed(const FunctionDecl *F);
+  /// An object of class R is copied, or moved if IsMove.
+  void markCopyOrMoveUsed(const RecordDecl *R, bool IsMove);
+  /// The same for assignment.
+  void markAssignUsed(const RecordDecl *R, bool IsMove);
+  /// An object of class R is created without an initializer.
+  void markDefaultInitUsed(const RecordDecl *R);
+  /// An object of type T, if that is a class, comes into existence and so
+  /// will be destroyed.
+  void markDestroyUsed(QualType T);
+  /// Adds "in the instantiation of ... requested here" if checking an
+  /// instantiation has reported errors.
+  void noteInstantiation(const Decl *D, unsigned ErrorsBefore);
+  /// Works out template arguments from one function argument: P is the
+  /// parameter type as written in the template, A the type of the
+  /// argument. Deduced has one entry per template parameter, null while
+  /// unknown. Returns false if this argument asks for a different type
+  /// than an earlier one did; Conflict then says which parameter.
+  bool deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P, QualType A,
+                          llvm::MutableArrayRef<QualType> Deduced,
+                          unsigned &Conflict, QualType &Other);
+  /// "f(a, b)" or "f<T>(a, b)" where f is a function template: finds the
+  /// template arguments and returns the function to call. Returns null
+  /// after reporting an error.
+  FunctionDecl *resolveTemplateCall(const TemplateDecl *T, DeclRefExpr *Callee,
+                                    CallExpr *E);
+  QualType checkBuiltinCall(BuiltinCallExpr *E);
+
   //===--- Literals (Literals.cpp) ----------------------------------------===//
 
   /// Decodes the body of a character or string literal (the text between
@@ -308,11 +400,14 @@ private:
   TranslationUnit *CurFile = nullptr;
   /// The function whose body is being checked.
   FunctionDecl *CurFunction = nullptr;
-  /// The functions at namespace scope, by name. Functions that share a
-  /// name are overloads of each other.
-  llvm::StringMap<llvm::SmallVector<FunctionDecl *, 2>> Functions;
-  /// The classes declareSpecialMembers has finished.
-  llvm::DenseSet<const RecordDecl *> SpecialMembersDeclared;
+  /// Whether only declarations are being checked (see checkModule).
+  bool InterfaceOnly = false;
+  /// Whether the member functions of the module's classes have been
+  /// declared, so that those of a new instantiation can be as well.
+  bool MembersDeclared = false;
+  std::vector<RecordDecl *> AwaitingMembers;
+  /// The classes markDestroyUsed has dealt with.
+  llvm::DenseSet<const RecordDecl *> DestroyMarked;
   /// In-class declarations that already have an out-of-class definition.
   llvm::DenseSet<const FunctionDecl *> DefinedOutOfClass;
   /// How many loops enclose the current statement.

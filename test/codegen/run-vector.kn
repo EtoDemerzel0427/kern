@@ -1,0 +1,175 @@
+// The acceptance program of M4a: vector<T> written in Kern, on top of the
+// memory functions of spec §11. Elements live in raw memory and are created
+// and destroyed one by one.
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+// RUN: %kernc -O2 %s -o %t.O2 && %t.O2 | FileCheck %s
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template<typename T>
+class vector {
+public:
+    vector() {}
+    vector(const vector& o) {
+        reserve(o.len);
+        for (size_t i = 0; i < o.len; ++i) {
+            push_back(o.data[i]);
+        }
+    }
+    ~vector() {
+        clear();
+        std::deallocate(data, cap);
+    }
+
+    size_t size() const { return len; }
+    T& operator[](size_t i) { return data[i]; }
+    const T& operator[](size_t i) const { return data[i]; }
+
+    void push_back(const T& x) {
+        grow();
+        std::construct_at(data + len, x);
+        ++len;
+    }
+    void push_back(T&& x) {
+        grow();
+        std::construct_at(data + len, std::move(x));
+        ++len;
+    }
+    void pop_back() {
+        --len;
+        std::destroy_at(data + len);
+    }
+    void clear() {
+        while (len > 0) {
+            pop_back();
+        }
+    }
+    void reserve(size_t n) {
+        if (n <= cap) {
+            return;
+        }
+        T* fresh = std::allocate<T>(n);
+        for (size_t i = 0; i < len; ++i) {
+            std::construct_at(fresh + i, std::move(data[i]));
+            std::destroy_at(data + i);
+        }
+        std::deallocate(data, cap);
+        data = fresh;
+        cap = n;
+    }
+
+private:
+    void grow() {
+        if (len == cap) {
+            reserve(cap == 0 ? 2 : cap * 2);
+        }
+    }
+
+    T* data = nullptr;
+    size_t len = 0;
+    size_t cap = 0;
+};
+
+
+template<typename T>
+T sum(const vector<T>& v) {
+    T total = T{};
+    for (size_t i = 0; i < v.size(); ++i) {
+        total = total + v[i];
+    }
+    return total;
+}
+
+struct Tracked {
+    int32_t id = 0;
+    Tracked(int32_t id) : id{id} { printf(c"  make %d\n", id); }
+    Tracked(const Tracked& o) : id{o.id} { printf(c"  copy %d\n", id); }
+    Tracked(Tracked&& o) : id{o.id} { o.id = -1; printf(c"  move %d\n", id); }
+    ~Tracked() { printf(c"  drop %d\n", id); }
+};
+
+// Can be moved but not copied. vector<Unique> works as long as nothing
+// that copies an element is used: push_back(const T&) and the copy
+// constructor of vector are never checked for it.
+struct Unique {
+    int32_t* p = nullptr;
+    Unique(int32_t v) {
+        p = std::allocate<int32_t>(1);
+        *p = v;
+    }
+    Unique(Unique&& o) : p{o.p} { o.p = nullptr; }
+    ~Unique() { std::deallocate(p, 1); }
+};
+
+int32_t main() {
+    vector<int32_t> v;
+    for (int32_t i = 0; i < 10; ++i) {
+        v.push_back(i * i);
+    }
+    printf(c"size %zu sum %d\n", v.size(), sum(v));
+    // CHECK: size 10 sum 285
+    v[3] = 100;
+    v.pop_back();
+    printf(c"size %zu sum %d\n", v.size(), sum(v));
+    // CHECK: size 9 sum 295
+
+    // A vector of vectors: the copy constructor and the move into place.
+    vector<vector<int32_t>> vv;
+    vv.push_back(v);
+    vv.push_back(std::move(v));
+    vv[0][0] = 5;
+    printf(c"nested %zu: %d %d\n", vv.size(), sum(vv[0]), sum(vv[1]));
+    // CHECK: nested 2: 300 295
+
+    vector<double> d;
+    d.push_back(1.5);
+    d.push_back(2.25);
+    printf(c"%g\n", sum(d));
+    // CHECK: 3.75
+
+    // Growing moves the elements into the new memory and destroys what is
+    // left of the old ones.
+    printf(c"tracked\n");
+    {
+        vector<Tracked> t;
+        t.push_back(Tracked{1});
+        t.push_back(Tracked{2});
+        t.push_back(Tracked{3});
+        printf(c"copying\n");
+        vector<Tracked> u = t;
+        printf(c"end\n");
+    }
+    // CHECK:      tracked
+    // CHECK-NEXT:   make 1
+    // CHECK-NEXT:   move 1
+    // CHECK-NEXT:   drop -1
+    // CHECK-NEXT:   make 2
+    // CHECK-NEXT:   move 2
+    // CHECK-NEXT:   drop -1
+    // CHECK-NEXT:   make 3
+    // CHECK-NEXT:   move 1
+    // CHECK-NEXT:   drop -1
+    // CHECK-NEXT:   move 2
+    // CHECK-NEXT:   drop -1
+    // CHECK-NEXT:   move 3
+    // CHECK-NEXT:   drop -1
+    // CHECK-NEXT: copying
+    // CHECK-NEXT:   copy 1
+    // CHECK-NEXT:   copy 2
+    // CHECK-NEXT:   copy 3
+    // CHECK-NEXT: end
+    // CHECK-NEXT:   drop 3
+    // CHECK-NEXT:   drop 2
+    // CHECK-NEXT:   drop 1
+    // CHECK-NEXT:   drop 3
+    // CHECK-NEXT:   drop 2
+    // CHECK-NEXT:   drop 1
+
+    vector<Unique> owners;
+    owners.push_back(Unique{7});
+    owners.push_back(Unique{8});
+    owners.push_back(Unique{9});
+    printf(c"%d %d %d\n", *owners[0].p, *owners[1].p, *owners[2].p);
+    // CHECK: 7 8 9
+    return 0;
+}

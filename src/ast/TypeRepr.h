@@ -1,6 +1,7 @@
 #ifndef KERN_AST_TYPEREPR_H
 #define KERN_AST_TYPEREPR_H
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/SMLoc.h"
 #include <cstdint>
@@ -74,19 +75,27 @@ private:
 class NamedTypeRepr : public TypeRepr {
 public:
   NamedTypeRepr(llvm::StringRef Name, bool IsConst, llvm::SMRange Range,
-                llvm::StringRef Qualifier = {})
-      : TypeRepr(K_Named, IsConst, Range), Name(Name), Qualifier(Qualifier) {}
+                llvm::StringRef Qualifier = {},
+                llvm::ArrayRef<TypeRepr *> TemplateArgs = {},
+                bool HasTemplateArgs = false)
+      : TypeRepr(K_Named, IsConst, Range), Name(Name), Qualifier(Qualifier),
+        TemplateArgs(TemplateArgs), HasTemplateArgs(HasTemplateArgs) {}
 
   llvm::StringRef getName() const { return Name; }
   /// For "net::http::Response": the module, "net::http". Empty for a name
   /// written on its own.
   llvm::StringRef getQualifier() const { return Qualifier; }
+  /// For "vector<int32_t>": the types between the angle brackets.
+  bool hasTemplateArgs() const { return HasTemplateArgs; }
+  llvm::ArrayRef<TypeRepr *> getTemplateArgs() const { return TemplateArgs; }
 
   static bool classof(const TypeRepr *T) { return T->getKind() == K_Named; }
 
 private:
   llvm::StringRef Name;
   llvm::StringRef Qualifier;
+  llvm::ArrayRef<TypeRepr *> TemplateArgs;
+  bool HasTemplateArgs;
 };
 
 /// "T*". isConst() says whether the pointer itself is const ("T* const").

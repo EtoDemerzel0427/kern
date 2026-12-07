@@ -69,6 +69,16 @@ bool writeFileAtomically(llvm::StringRef Path, llvm::StringRef Content) {
 
 } // namespace
 
+Compilation::Compilation(llvm::SourceMgr &SM, DiagnosticEngine &Diags,
+                         ASTContext &Ctx)
+    : SM(SM), Diags(Diags), Ctx(Ctx) {
+  Ctx.ReparseTemplate = [](const TemplateDecl *T) {
+    return static_cast<Parser *>(T->getParser())->reparseTemplate(T);
+  };
+}
+
+Compilation::~Compilation() { Ctx.ReparseTemplate = nullptr; }
+
 std::string Compilation::moduleDir(llvm::StringRef Namespace) const {
   llvm::SmallString<128> Dir(RootDir);
   for (llvm::StringRef Rest = Namespace; !Rest.empty();) {
@@ -328,15 +338,16 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   // Step 1: tokenize every file. The class names of the whole module have
   // to be known before any of its files is parsed, since a file may use a
   // class that another file defines.
-  std::vector<std::vector<Token>> Tokens;
+  std::vector<std::vector<Token>> &Tokens = State.Tokens;
   for (unsigned ID : State.Buffers) {
     Tokens.push_back(Lexer(*SM.getMemoryBuffer(ID), Diags).lexAll());
     Parser::collectTypeNames(Tokens.back(), State.TypeNames);
+    Parser::collectTemplateNames(Tokens.back(), State.TemplateNames);
   }
 
   // Step 2: the imports of every file, and the modules they name. Those
   // are loaded to the end before this module goes on.
-  std::vector<std::unique_ptr<Parser>> Parsers;
+  std::vector<std::unique_ptr<Parser>> &Parsers = State.Parsers;
   for (const std::vector<Token> &FileTokens : Tokens) {
     Parsers.push_back(std::make_unique<Parser>(FileTokens, Ctx, Diags));
     Parsers.back()->setSkipBodies(InterfaceOnly);
@@ -347,15 +358,22 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   // Step 3: parse.
   for (std::unique_ptr<Parser> &P : Parsers) {
     P->addTypeNames(State.TypeNames);
-    if (!Namespace.empty())
+    P->addTemplateNames(State.TemplateNames);
+    if (!Namespace.empty()) {
       P->addModuleTypeNames(Namespace, &State.TypeNames);
-    for (const ImportDecl &Import : P->parseImports())
+      P->addModuleTemplateNames(Namespace, &State.TemplateNames);
+    }
+    for (const ImportDecl &Import : P->parseImports()) {
       // All class names, exported or not: the parser only needs to know
       // that a name is a type. Using one that is not exported is an
       // error semantic analysis reports with a better message.
+      ModuleState *Imported =
+          Import.Target ? &Modules[Import.Namespace] : nullptr;
       P->addModuleTypeNames(Import.Namespace,
-                            Import.Target ? &Modules[Import.Namespace].TypeNames
-                                          : nullptr);
+                            Imported ? &Imported->TypeNames : nullptr);
+      P->addModuleTemplateNames(Import.Namespace,
+                                Imported ? &Imported->TemplateNames : nullptr);
+    }
     M->addFile(P->parseTranslationUnit());
   }
 

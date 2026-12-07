@@ -113,6 +113,7 @@ public:
     K_InitList,
     K_This,
     K_Move,
+    K_BuiltinCall,
   };
 
   Kind getKind() const { return TheKind; }
@@ -245,8 +246,14 @@ public:
 class DeclRefExpr : public Expr {
 public:
   DeclRefExpr(llvm::StringRef Name, llvm::SMRange Range,
-              llvm::StringRef Qualifier = {})
-      : Expr(K_DeclRef, Range), Name(Name), Qualifier(Qualifier) {}
+              llvm::StringRef Qualifier = {},
+              llvm::ArrayRef<TypeRepr *> TemplateArgs = {},
+              bool HasTemplateArgs = false)
+      : Expr(K_DeclRef, Range), Name(Name), Qualifier(Qualifier),
+        TemplateArgs(TemplateArgs), HasTemplateArgs(HasTemplateArgs) {}
+  /// For "max<int32_t>": the types between the angle brackets.
+  bool hasTemplateArgs() const { return HasTemplateArgs; }
+  llvm::ArrayRef<TypeRepr *> getTemplateArgs() const { return TemplateArgs; }
   llvm::StringRef getName() const { return Name; }
   /// For "net::http::get": the module, "net::http". Empty for a name
   /// written on its own.
@@ -258,6 +265,8 @@ public:
 private:
   llvm::StringRef Name;
   llvm::StringRef Qualifier;
+  llvm::ArrayRef<TypeRepr *> TemplateArgs;
+  bool HasTemplateArgs;
   Decl *D = nullptr;
 };
 
@@ -451,6 +460,12 @@ public:
   /// object is a copy of x, or x itself if x is a temporary.
   bool isCopy() const { return IsCopy; }
   void setCopy() { IsCopy = true; }
+  /// Whether it was written with parentheses, "T(x)". For a class that
+  /// is the same as "T{x}". For anything else it is a conversion the
+  /// programmer asked for, like "double(x)", which matters in a template,
+  /// where "T(1)" has to work for every T.
+  bool isParenthesized() const { return IsParenthesized; }
+  void setParenthesized() { IsParenthesized = true; }
   static bool classof(const Expr *E) { return E->getKind() == K_InitList; }
 
 private:
@@ -458,6 +473,7 @@ private:
   llvm::MutableArrayRef<Expr *> Args;
   const FunctionDecl *Ctor = nullptr;
   bool IsCopy = false;
+  bool IsParenthesized = false;
 };
 
 /// 'this': inside a member function, a pointer to the object the function
@@ -485,6 +501,44 @@ public:
 private:
   Expr *Operand;
   bool IsImplicit;
+};
+
+/// The memory functions of the standard library that the compiler
+/// implements itself (spec §11). They are what a container is written
+/// with: memory without objects in it, and objects created and destroyed
+/// in that memory by hand.
+enum class BuiltinFn : uint8_t {
+  Allocate,    // std::allocate<T>(n): memory for n objects of type T
+  Deallocate,  // std::deallocate(p, n): gives that memory back
+  ConstructAt, // std::construct_at(p, args...): creates a T(args...) at p
+  DestroyAt,   // std::destroy_at(p): runs the destructor of *p
+};
+
+class BuiltinCallExpr : public Expr {
+public:
+  BuiltinCallExpr(BuiltinFn Fn, TypeRepr *TypeArg,
+                  llvm::MutableArrayRef<Expr *> Args, llvm::SMRange Range)
+      : Expr(K_BuiltinCall, Range), Fn(Fn), TypeArg(TypeArg), Args(Args) {}
+  BuiltinFn getFn() const { return Fn; }
+  /// The T of "std::allocate<T>", or null.
+  TypeRepr *getTypeArg() const { return TypeArg; }
+  llvm::MutableArrayRef<Expr *> getArgs() const { return Args; }
+  /// The type the function works on: what is allocated, constructed or
+  /// destroyed. Set by semantic analysis.
+  QualType getObjectType() const { return ObjectTy; }
+  void setObjectType(QualType T) { ObjectTy = T; }
+  /// For construct_at: the value the new object is created from, "T{...}"
+  /// built from the arguments after the pointer. Set by semantic analysis.
+  Expr *getInit() const { return Init; }
+  void setInit(Expr *E) { Init = E; }
+  static bool classof(const Expr *E) { return E->getKind() == K_BuiltinCall; }
+
+private:
+  BuiltinFn Fn;
+  TypeRepr *TypeArg;
+  llvm::MutableArrayRef<Expr *> Args;
+  QualType ObjectTy;
+  Expr *Init = nullptr;
 };
 
 /// A conversion the programmer did not write: int32_t widened to int64_t,

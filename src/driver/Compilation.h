@@ -2,6 +2,7 @@
 #define KERN_DRIVER_COMPILATION_H
 
 #include "ast/Decl.h"
+#include "lex/Token.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include <memory>
@@ -16,6 +17,8 @@ namespace kern {
 
 class ASTContext;
 class DiagnosticEngine;
+class Parser;
+class Sema;
 
 /// Finds the modules of a program on disk and runs the front end on them.
 ///
@@ -35,8 +38,8 @@ class DiagnosticEngine;
 /// skipped.
 class Compilation {
 public:
-  Compilation(llvm::SourceMgr &SM, DiagnosticEngine &Diags, ASTContext &Ctx)
-      : SM(SM), Diags(Diags), Ctx(Ctx) {}
+  Compilation(llvm::SourceMgr &SM, DiagnosticEngine &Diags, ASTContext &Ctx);
+  ~Compilation();
 
   /// Turns the build cache on. Dir is where it lives; empty means ".kern"
   /// under the package root. Config tells apart builds whose object files
@@ -90,8 +93,14 @@ private:
   struct ModuleState {
     std::unique_ptr<ModuleDecl> Decl;
     bool Loading = true;
-    /// The names of all classes the module defines.
+    /// The names of all classes the module defines, and of its templates.
     llvm::StringSet<> TypeNames;
+    llvm::StringSet<> TemplateNames;
+    /// The tokens and the parser of each file. They stay for as long as
+    /// the program is being compiled: a template is instantiated by
+    /// parsing its tokens again (spec §8), whenever a use of it turns up.
+    std::vector<std::vector<Token>> Tokens;
+    std::vector<std::unique_ptr<Parser>> Parsers;
     /// The source files, as buffers of the SourceMgr.
     std::vector<unsigned> Buffers;
     /// Whether the module has a syntax tree yet.

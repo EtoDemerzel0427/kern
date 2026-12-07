@@ -59,7 +59,13 @@ public:
   std::string run() {
     for (const TranslationUnit *TU : M.getFiles())
       for (const Decl *D : TU->getDecls()) {
-        if (const auto *R = dyn_cast<RecordDecl>(D)) {
+        if (const auto *T = dyn_cast<TemplateDecl>(D)) {
+          // A template is instantiated, and its code generated, in the
+          // modules that use it. So its whole text is interface, bodies
+          // included, and so is everything those bodies may name.
+          if (T->isExported())
+            Everything = true;
+        } else if (const auto *R = dyn_cast<RecordDecl>(D)) {
           if (R->isExported())
             addRecord(R);
         } else if (const auto *F = dyn_cast<FunctionDecl>(D)) {
@@ -70,17 +76,24 @@ public:
 
     // A default member initializer that is not a literal is evaluated in
     // the importing module, where it may call any function of this one and
-    // create objects of any of its classes. Working out which would mean
-    // walking the expression; until that is worth it, every declaration of
-    // the module counts as part of the interface.
+    // create objects of any of its classes. The same goes for the body of
+    // an exported template. Working out which names they use would mean
+    // walking the code; until that is worth it, every declaration of the
+    // module counts as part of the interface.
     if (Everything)
       for (const TranslationUnit *TU : M.getFiles())
         for (const Decl *D : TU->getDecls()) {
-          if (const auto *R = dyn_cast<RecordDecl>(D))
+          if (const auto *R = dyn_cast<RecordDecl>(D)) {
             addRecord(R);
-          else if (const auto *F = dyn_cast<FunctionDecl>(D))
+          } else if (const auto *F = dyn_cast<FunctionDecl>(D)) {
             if (F->getQualifier().empty())
               addFunction(F);
+          } else if (const auto *T = dyn_cast<TemplateDecl>(D)) {
+            Text += T->isExported() ? "export " : "module ";
+            appendCollapsed(textOf(T->getRange().Start, T->getRange().End),
+                            Text);
+            Text += '\n';
+          }
         }
     return std::move(Text);
   }
@@ -127,10 +140,19 @@ private:
   void addRecord(const RecordDecl *R) {
     if (!Seen.insert(R).second)
       return;
+    // "vector<Point>": the layout depends on Point as well as on vector.
+    for (QualType Arg : R->getTemplateArgs())
+      addType(Arg);
     if (R->getModule() != &M) {
       if (R->getModule() &&
           std::find(Uses.begin(), Uses.end(), R->getModule()) == Uses.end())
         Uses.push_back(R->getModule());
+      return;
+    }
+    // An instantiation is described by its template, which is listed
+    // whole, and by its arguments.
+    if (R->getTemplate()) {
+      Everything = true;
       return;
     }
 

@@ -156,6 +156,21 @@ void Dumper::dump(const Decl *D) {
     }
     return;
   }
+  case Decl::K_Template: {
+    const auto *T = cast<TemplateDecl>(D);
+    header("TemplateDecl", T->getLoc())
+        << (T->isExported() ? " export " : " ") << T->getName() << " <";
+    for (size_t I = 0; I != T->getParams().size(); ++I)
+      OS << (I ? ", " : "") << T->getParams()[I];
+    OS << ">\n";
+    // The pattern is shown as it was parsed; it is never checked.
+    Indent I(*this);
+    dump(T->getPattern());
+    return;
+  }
+  case Decl::K_TypeAlias:
+    header("TypeAliasDecl", D->getLoc()) << ' ' << D->getName() << '\n';
+    return;
   case Decl::K_Param: {
     const auto *P = cast<ParamDecl>(D);
     header("ParamDecl", P->getLoc())
@@ -303,6 +318,16 @@ void Dumper::dump(const Expr *E) {
     if (!cast<DeclRefExpr>(E)->getQualifier().empty())
       OS << cast<DeclRefExpr>(E)->getQualifier() << "::";
     OS << cast<DeclRefExpr>(E)->getName();
+    if (cast<DeclRefExpr>(E)->hasTemplateArgs()) {
+      OS << '<';
+      for (size_t I = 0; I != cast<DeclRefExpr>(E)->getTemplateArgs().size();
+           ++I) {
+        if (I)
+          OS << ", ";
+        printTypeRepr(cast<DeclRefExpr>(E)->getTemplateArgs()[I], OS);
+      }
+      OS << '>';
+    }
     exprType(E) << '\n';
     return;
   case Expr::K_Paren: {
@@ -414,6 +439,25 @@ void Dumper::dump(const Expr *E) {
     OS << '\n';
     Indent I(*this);
     dump(M->getOperand());
+    return;
+  }
+  case Expr::K_BuiltinCall: {
+    const auto *B = cast<BuiltinCallExpr>(E);
+    static const char *const Names[] = {"allocate", "deallocate",
+                                        "construct_at", "destroy_at"};
+    header("BuiltinCallExpr", E->getLoc())
+        << " std::" << Names[static_cast<unsigned>(B->getFn())];
+    exprType(E) << '\n';
+    Indent I(*this);
+    // Once checked, the values a new object is created from are the
+    // arguments of the initializer.
+    if (B->getInit()) {
+      dump(B->getArgs()[0]);
+      dump(B->getInit());
+    } else {
+      for (const Expr *Arg : B->getArgs())
+        dump(Arg);
+    }
     return;
   }
   case Expr::K_ImplicitCast: {

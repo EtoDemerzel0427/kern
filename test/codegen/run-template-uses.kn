@@ -1,0 +1,65 @@
+// The special members of an instantiated class are used by the language
+// without being named: copies, moves, assignments, default construction
+// and destruction, also through the members of other classes. Semantic
+// analysis has to find every such use, because that is what gets the body
+// of the function checked (spec §8.6); the code generator stops with an
+// internal error at one that was missed.
+// RUN: %kernc %s -o %t && %t | sort | uniq -c | FileCheck %s
+// RUN: %kernc -O2 %s -o %t && %t | sort | uniq -c | FileCheck %s
+// CHECK:      2 assign 0
+// CHECK-NEXT: 4 copy 0
+// CHECK-NEXT: 3 default
+// CHECK-NEXT: 9 destroy 0
+// CHECK-NEXT: 1 destroy 2
+// CHECK-NEXT: 1 destroy 9
+// CHECK-NEXT: 1 make 2
+// CHECK-NEXT: 1 make 9
+// CHECK-NEXT: 2 move 0
+// CHECK-NEXT: 2 move-assign 0
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template<typename T>
+struct Cell {
+    T v;
+    Cell() : v{T(0)} { printf(c"default\n"); }
+    Cell(T x) : v{x} { printf(c"make %d\n", int32_t(v)); }
+    Cell(const Cell<T>& o) : v{o.v} { printf(c"copy %d\n", int32_t(v)); }
+    Cell(Cell<T>&& o) : v{o.v} { printf(c"move %d\n", int32_t(v)); }
+    Cell<T>& operator=(const Cell<T>& o) { v = o.v; printf(c"assign %d\n", int32_t(v)); return *this; }
+    Cell<T>& operator=(Cell<T>&& o) { v = o.v; printf(c"move-assign %d\n", int32_t(v)); return *this; }
+    ~Cell() { printf(c"destroy %d\n", int32_t(v)); }
+};
+
+// Every special member of Cell is used here without being named.
+struct Outer {
+    Cell<int32_t> a;
+    Cell<int64_t> b;
+};
+
+struct WithCtor {
+    Cell<int16_t> c;
+    int32_t n;
+    WithCtor() : n{1} {}
+};
+
+template<typename T>
+Cell<T> make(T x) { return Cell<T>{x}; }
+
+void byValue(Outer o) {}
+
+int32_t main() {
+    Outer o;
+    Outer p = o;
+    Outer q = std::move(o);
+    p = q;
+    p = std::move(q);
+    byValue(p);
+    WithCtor w;
+    make<uint8_t>(uint8_t(9));
+    Cell<double>* raw = std::allocate<Cell<double>>(1);
+    std::construct_at(raw, 2.0);
+    std::destroy_at(raw);
+    std::deallocate(raw, 1);
+    return 0;
+}

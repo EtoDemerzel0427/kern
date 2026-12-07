@@ -1,0 +1,12 @@
+// A module that is up to date is read only for its declarations, and its
+// default member initializers are among them. The instantiations they use
+// are checked and generated for the module that creates the object.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/template-inits %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -o %t/a && %t/a | FileCheck %s
+// RUN: echo "// edit" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a | FileCheck %s
+// CHECK: 15 6
+// WARM:      up to date lib
+// WARM-NEXT: compiling (root)

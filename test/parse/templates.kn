@@ -1,0 +1,68 @@
+// RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s
+
+template<typename T>
+T twice(T x) { return x + x; }
+
+export template<typename K, class V>
+struct Entry {
+    K key;
+    V value;
+    Entry<V, K> swapped() const { return Entry<V, K>{value, key}; }
+};
+
+template<typename T> struct Box { T v; };
+
+void uses() {
+    Box<int32_t> a;
+    Box<Box<int32_t>> b;
+    Entry<int32_t, Box<double>>* p = nullptr;
+    auto c = Box<int32_t>{1};
+    auto d = twice<int64_t>(2);
+    bool less = twice(1) < 2;
+    auto e = static_cast<Box<int32_t>*>(nullptr);
+    int32_t* m = std::allocate<int32_t>(4);
+    std::construct_at(m, 1);
+    std::destroy_at(m);
+    std::deallocate(m, 4);
+}
+
+template<> struct Box<int32_t> {};
+// CHECK: templates.kn:[[@LINE-1]]:10: error: template specializations are not implemented yet
+template<int32_t N> struct Array {};
+// CHECK: templates.kn:[[@LINE-1]]:10: error: expected 'typename' to start a template parameter; only type parameters are implemented so far
+template<typename T, typename T> struct Twice {};
+// CHECK: templates.kn:[[@LINE-1]]:31: error: redefinition of template parameter 'T'
+template<typename T> T Box<T>::get() { return v; }
+// CHECK: templates.kn:[[@LINE-1]]:22: error: the member functions of a class template have to be defined inside the class for now
+template<typename T> extern "C" T cfn(T x);
+// CHECK: templates.kn:[[@LINE-1]]:1: error: an extern "C" function cannot be a template
+template<typename T> T broken(T a) { return a +; }
+// CHECK: templates.kn:[[@LINE-1]]:48: error: expected an expression
+void more() {
+    auto x = std::allocate(3);
+    // CHECK: templates.kn:[[@LINE-1]]:27: error: expected '<' after 'std::allocate': the type to allocate memory for, as in 'std::allocate<T>(n)'
+    std::destroy_at<int32_t>(nullptr);
+    // CHECK: templates.kn:[[@LINE-1]]:20: error: 'std::destroy_at' takes no template arguments; the type is that of the pointer it is given
+    std::sort(x);
+    // CHECK: templates.kn:[[@LINE-1]]:10: error: the standard library is not implemented yet; only 'std::move' and the memory functions 'std::allocate', 'std::deallocate', 'std::construct_at' and 'std::destroy_at' are available
+}
+
+// CHECK: TranslationUnit
+// CHECK-NEXT: TemplateDecl <3:1> twice <T>
+// CHECK-NEXT:   FunctionDecl <4:1> twice 'T'
+// CHECK-NEXT:     ParamDecl <4:9> x 'T'
+// CHECK: TemplateDecl <6:8> export Entry <K, V>
+// CHECK-NEXT:   RecordDecl <7:1> struct Entry
+// CHECK: FunctionDecl {{.*}} swapped 'Entry<V, K>' const
+// CHECK: TemplateDecl {{.*}} Box <T>
+// CHECK: VarDecl {{.*}} a 'Box<int32_t>'
+// CHECK: VarDecl {{.*}} b 'Box<Box<int32_t>>'
+// CHECK: VarDecl {{.*}} p 'Entry<int32_t, Box<double>>*'
+// CHECK: InitListExpr {{.*}} 'Box<int32_t>'
+// CHECK: DeclRefExpr {{.*}} twice<int64_t>
+// CHECK: BinaryExpr {{.*}} '<'
+// CHECK: CastExpr {{.*}} static_cast 'Box<int32_t>*'
+// CHECK: BuiltinCallExpr {{.*}} std::allocate
+// CHECK: BuiltinCallExpr {{.*}} std::construct_at
+// CHECK: BuiltinCallExpr {{.*}} std::destroy_at
+// CHECK: BuiltinCallExpr {{.*}} std::deallocate

@@ -246,6 +246,7 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
     note(Ctor->getNameLoc(), "it is declared here");
     return false;
   }
+  markCopyOrMoveUsed(R, Source == InitSource::Move);
   return true;
 }
 
@@ -378,6 +379,15 @@ bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
 //===----------------------------------------------------------------------===//
 
 QualType Sema::checkExpr(Expr *E, QualType Hint) {
+  QualType Ty = checkExprOfKind(E, Hint);
+  // An expression that creates an object of class type: wherever the
+  // object ends up, it is destroyed in the end.
+  if (Ty && Ty->isRecord() && !E->isGLValue())
+    markDestroyUsed(Ty);
+  return Ty;
+}
+
+QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
   // A destination of type "T&" asks for a T.
   Hint = Hint.getNonReferenceType();
 
@@ -466,6 +476,8 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
     return checkThis(cast<ThisExpr>(E));
   case Expr::K_Move:
     return checkMove(cast<MoveExpr>(E), Hint);
+  case Expr::K_BuiltinCall:
+    return checkBuiltinCall(cast<BuiltinCallExpr>(E));
   case Expr::K_ImplicitCast:
     llvm_unreachable("implicit casts are only created by Sema");
   }
@@ -507,6 +519,12 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
     Ty = F->getType();
     if (Ty && CurFunction->isConst())
       Ty = Ty.withConst();
+  } else if (!isa<FunctionDecl>(D)) {
+    error(E->getLoc(),
+          "'" + E->getName() + "' is a " +
+              (isa<TemplateDecl>(D) ? "template" : "type") + ", not a value",
+          E->getRange());
+    return {};
   } else {
     // checkCall handles a function name in callee position itself.
     error(E->getLoc(),
@@ -1007,8 +1025,16 @@ QualType Sema::checkConditional(ConditionalExpr *E, QualType Hint) {
     error(E->getLoc(), "the branches of '?:' must produce a value");
     return {};
   }
-  // Always a temporary. C++ makes it an lvalue when both branches are
-  // lvalues of the same type; Kern does not need "(c ? a : b) = 1".
+  // When both branches are lvalues of exactly the same type, the result
+  // is whichever object was chosen, as in C++: "return a < b ? b : a;" in
+  // a function returning "const T&" refers to a or b, not to a copy.
+  // Otherwise it is a temporary.
+  QualType Then = E->getThen()->getType();
+  if (E->getThen()->isLValue() && E->getElse()->isLValue() &&
+      Then == E->getElse()->getType()) {
+    E->setType(Then, /*IsLValue=*/true);
+    return Then;
+  }
   E->setType(Result);
   return Result;
 }
@@ -1033,16 +1059,42 @@ QualType Sema::checkCall(CallExpr *E) {
     Site.NameLoc = Qualified->getLoc();
     Site.ObjectRange = Qualified->getRange();
     const ModuleDecl *Mod;
-    Found = findModule(Qualified->getQualifier(), Qualified->getRange(), Mod) &&
-            lookupModuleFunctions(Mod, Qualified->getName(),
-                                  Qualified->getRange(), Candidates);
+    if (findModule(Qualified->getQualifier(), Qualified->getRange(), Mod)) {
+      auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(
+          Mod->Names.lookup(Qualified->getName()));
+      if (!Template || Template->isClassTemplate()) {
+        Found = lookupModuleFunctions(Mod, Qualified->getName(),
+                                      Qualified->getRange(), Candidates);
+      } else if (Mod != CurModule && !Template->isExported()) {
+        error(Qualified->getLoc(),
+              "'" + Qualified->getName() + "' is not exported from module '" +
+                  Mod->getName() + "'; only declarations marked 'export' can "
+                  "be used from another module",
+              Qualified->getRange());
+        note(Template->getNameLoc(),
+             "'" + Qualified->getName() + "' is declared here");
+      } else {
+        FunctionDecl *F = resolveTemplateCall(Template, Qualified, E);
+        if (!F)
+          return {};
+        Candidates.push_back(F);
+        Found = true;
+      }
+    }
   } else if (auto *Callee = dyn_cast<DeclRefExpr>(CalleeExpr)) {
     Site.Name = "'" + Callee->getName().str() + "'";
     Site.NameLoc = Callee->getLoc();
     Site.ObjectRange = Callee->getRange();
     Decl *D = lookup(Callee->getName());
     auto *F = llvm::dyn_cast_if_present<FunctionDecl>(D);
-    if (!D) {
+    if (auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
+        Template && !Template->isClassTemplate()) {
+      F = resolveTemplateCall(Template, Callee, E);
+      if (!F)
+        return {};
+      Candidates.push_back(F);
+      Found = true;
+    } else if (!D) {
       error(Callee->getLoc(),
             "use of undeclared name '" + Callee->getName() + "'",
             Callee->getRange());
@@ -1057,7 +1109,7 @@ QualType Sema::checkCall(CallExpr *E) {
       Site.ObjectIsConst = CurFunction->isConst();
       Found = true;
     } else {
-      Candidates = Functions.lookup(Callee->getName());
+      Candidates = CurModule->Functions.lookup(Callee->getName());
       Found = true;
     }
   } else if (auto *Callee = dyn_cast<MemberExpr>(CalleeExpr)) {
@@ -1370,8 +1422,16 @@ QualType Sema::checkInitList(InitListExpr *E) {
     }
     for (unsigned I = 0; I != Args.size(); ++I) {
       Expr *Converted = nullptr;
-      if (checkExpr(Args[I], Ty) && Valid)
-        Converted = convertTo(Args[I], Ty, ConversionSite::Initialization);
+      QualType From = checkExpr(Args[I], Ty).withoutConst();
+      if (From && Valid) {
+        // "T(x)" where T turned out not to be a class is a function-style
+        // cast: it also converts between any two kinds of number.
+        if (E->isParenthesized() && !isImplicitlyConvertible(From, Ty) &&
+            isNumericLike(From) && isNumericLike(Ty))
+          Converted = implicitCast(Args[I], Ty);
+        else
+          Converted = convertTo(Args[I], Ty, ConversionSite::Initialization);
+      }
       if (Converted)
         E->setArg(I, Converted);
       else
@@ -1450,6 +1510,8 @@ QualType Sema::checkInitList(InitListExpr *E) {
                                "' has no default constructor");
         note(F->getNameLoc(), "member '" + F->getName() + "' is declared here");
         Valid = false;
+      } else {
+        markDefaultInitUsed(Member);
       }
     }
     Valid &= R->isValid();
@@ -1748,7 +1810,8 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
       Object && Object->isRecord() ? Object->getRecordDecl() : nullptr;
   if (R)
     collectMethods(R, Name, Candidates);
-  if (auto It = Functions.find(Name); It != Functions.end())
+  if (auto It = CurModule->Functions.find(Name);
+      It != CurModule->Functions.end())
     Candidates.append(It->second.begin(), It->second.end());
 
   if (Candidates.empty()) {
@@ -1799,6 +1862,7 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
 }
 
 QualType Sema::setCallResult(Expr *E, const FunctionDecl *F) {
+  markUsed(F);
   // A call to a function returning "T&" names the object referred to.
   QualType Ret = F->getReturnType();
   if (Ret->isReference()) {
@@ -1874,5 +1938,6 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
     return false;
   }
   E->setConstructor(Best);
+  markUsed(Best);
   return true;
 }

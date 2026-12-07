@@ -1,0 +1,22 @@
+// Not exported, but the exported templates below use it: it is called from
+// whichever module instantiates them.
+int32_t bump(int32_t x) { return x + 1; }
+
+int32_t internal() { return 50 + 50; }
+
+export template<typename T>
+struct Box {
+    T value;
+    T get() const { return value; }
+};
+
+export template<typename T>
+T twice(const T& x) { return x + x + x; }
+
+export template<typename T>
+int32_t tag(const T& x) { return bump(0); }
+
+export Box<int32_t> makeBox() { return Box<int32_t>{7 + internal() - 100}; }
+
+template<typename T>
+T hidden(T x) { return x; }

@@ -1,0 +1,104 @@
+// Function and class templates (spec §8): each set of template arguments
+// gives its own function or class.
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+// RUN: %kernc -O2 %s -o %t.O2 && %t.O2 | FileCheck %s
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template<typename T>
+const T& max(const T& a, const T& b) { return a < b ? b : a; }
+
+template<typename T>
+void swap(T& a, T& b) {
+    T tmp = std::move(a);
+    a = std::move(b);
+    b = std::move(tmp);
+}
+
+template<typename T, typename U>
+struct Pair {
+    T first;
+    U second;
+
+    Pair<U, T> flipped() const { return Pair<U, T>{second, first}; }
+};
+
+template<typename T>
+T first(const Pair<T, T>& p) { return p.first; }
+
+// A template can call itself and other templates.
+template<typename T>
+T power(T base, int32_t n) {
+    if (n == 0) {
+        return T(1);
+    }
+    return base * power(base, n - 1);
+}
+
+template<typename T>
+T* pick(T* a, T* b, bool second) { return second ? b : a; }
+
+template<class T>
+class Counter {
+public:
+    Counter(T start) : value{start} {}
+    T next() {
+        value = value + T(1);
+        return value;
+    }
+    // The class's own name stands for Counter<T>.
+    Counter fork() const { return Counter{value}; }
+
+private:
+    T value;
+};
+
+template<typename T>
+T zero() { return T{}; }
+
+int32_t main() {
+    printf(c"%d %lld %g\n", max(3, 7), max<int64_t>(3, 9), max(1.5, 0.5));
+    // CHECK: 7 9 1.5
+
+    int32_t a = 1;
+    int32_t b = 2;
+    swap(a, b);
+    printf(c"%d %d\n", a, b);
+    // CHECK: 2 1
+
+    // The result of max refers to one of its arguments.
+    const int32_t& bigger = max(a, b);
+    a = 10;
+    printf(c"%d\n", bigger);
+    // CHECK: 10
+
+    Pair<int32_t, double> p{1, 2.5};
+    Pair<double, int32_t> q = p.flipped();
+    printf(c"%d %g %g %d\n", p.first, p.second, q.first, q.second);
+    // CHECK: 1 2.5 2.5 1
+
+    Pair<int64_t, int64_t> same{5, 6};
+    printf(c"%lld\n", first(same));
+    // CHECK: 5
+
+    printf(c"%d %g\n", power(2, 10), power(1.5, 2));
+    // CHECK: 1024 2.25
+
+    int32_t* chosen = pick(&a, &b, true);
+    printf(c"%d\n", *chosen);
+    // CHECK: 1
+
+    Counter<int32_t> c{5};
+    c.next();
+    Counter<int32_t> d = c.fork();
+    printf(c"%d %d\n", c.next(), d.next());
+    // CHECK: 7 7
+    Counter<double> e{0.5};
+    printf(c"%g\n", e.next());
+    // CHECK: 1.5
+
+    // Nothing to work the argument out from: it has to be written.
+    printf(c"%d %g\n", zero<int32_t>(), zero<double>());
+    // CHECK: 0 0
+    return 0;
+}

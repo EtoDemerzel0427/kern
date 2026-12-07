@@ -1,0 +1,7 @@
+template<typename T>
+T secret(T x) { return x; }
+
+export template<typename T>
+struct Open {
+    T v;
+};

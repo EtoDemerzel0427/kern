@@ -1,0 +1,7 @@
+import lib;
+extern "C" int32_t printf(const char* fmt, ...);
+int32_t main() {
+    lib::Config c;
+    printf(c"%d %d\n", c.size, int32_t(c.h.v));
+    return 0;
+}

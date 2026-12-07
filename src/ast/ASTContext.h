@@ -6,11 +6,19 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Allocator.h"
+#include "llvm/Support/SMLoc.h"
+#include "llvm/ADT/SmallVector.h"
+#include <functional>
 #include <memory>
+#include <vector>
 #include <type_traits>
 #include <utility>
 
 namespace kern {
+
+class Decl;
+class FunctionDecl;
+class TemplateDecl;
 
 /// Owns the memory of every AST node and every type.
 ///
@@ -72,7 +80,63 @@ public:
     return getBuiltinType(BuiltinTypeKind::Double);
   }
 
+  //===--- Templates ------------------------------------------------------===//
+
+  /// One class or function made from a template.
+  struct Instantiation {
+    llvm::SmallVector<QualType, 2> Args;
+    Decl *D;
+  };
+  /// The instantiations of a template so far. The same template with the
+  /// same arguments is one class or function for the whole program, no
+  /// matter how many modules ask for it.
+  llvm::ArrayRef<Instantiation> getInstantiations(const TemplateDecl *T) {
+    return Instantiations[T];
+  }
+  /// Loc is the place in the source that first asked for it.
+  void addInstantiation(const TemplateDecl *T, llvm::ArrayRef<QualType> Args,
+                        Decl *D, llvm::SMLoc Loc) {
+    Instantiations[T].push_back(
+        {llvm::SmallVector<QualType, 2>(Args.begin(), Args.end()), D});
+    AllInstantiations.push_back(D);
+    InstantiationLocs[D] = Loc;
+  }
+  llvm::SMLoc getInstantiationLoc(const Decl *D) const {
+    return InstantiationLocs.lookup(D);
+  }
+  /// Every instantiation, in the order they were made.
+  const std::vector<Decl *> &getAllInstantiations() const {
+    return AllInstantiations;
+  }
+
+  /// The functions made from templates that the program was found to use
+  /// and whose bodies are still to be checked. Semantic analysis of a
+  /// module adds to the list and empties it before it is done. The list
+  /// belongs to the program and not to one module because a module that
+  /// is only read for its declarations can add to it as well, through
+  /// its default member initializers.
+  void addUsedInstantiation(FunctionDecl *F) {
+    UsedInstantiations.push_back(F);
+  }
+  /// The next one in the order they were added, or null.
+  FunctionDecl *takeUsedInstantiation() {
+    if (NextUsedInstantiation == UsedInstantiations.size())
+      return nullptr;
+    return UsedInstantiations[NextUsedInstantiation++];
+  }
+
+  /// Parses the declaration of a template again, giving a fresh tree for a
+  /// new instantiation. The driver sets this up: it owns the parsers, and
+  /// semantic analysis does not otherwise depend on the parser.
+  std::function<Decl *(const TemplateDecl *)> ReparseTemplate;
+
 private:
+  llvm::DenseMap<const TemplateDecl *, std::vector<Instantiation>>
+      Instantiations;
+  std::vector<Decl *> AllInstantiations;
+  std::vector<FunctionDecl *> UsedInstantiations;
+  size_t NextUsedInstantiation = 0;
+  llvm::DenseMap<const Decl *, llvm::SMLoc> InstantiationLocs;
   static constexpr unsigned NumBuiltinTypes =
       static_cast<unsigned>(BuiltinTypeKind::NullPtr) + 1;
 

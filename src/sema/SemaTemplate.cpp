@@ -1,0 +1,574 @@
+#include "sema/Sema.h"
+
+#include "ast/ASTContext.h"
+#include "basic/Diagnostic.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/Casting.h"
+
+using namespace kern;
+using llvm::cast;
+using llvm::dyn_cast;
+using llvm::isa;
+
+class Sema::InstantiationScope {
+public:
+  InstantiationScope(Sema &S, const Decl *Instance)
+      : S(S), Scopes(std::move(S.Scopes)), Module(S.CurModule),
+        File(S.CurFile), Function(S.CurFunction), LoopDepth(S.LoopDepth) {
+    const TemplateDecl *T = Instance->getTemplate();
+    S.CurModule = const_cast<ModuleDecl *>(T->getModule());
+    S.CurFile = T->getFile();
+    S.CurFunction = nullptr;
+    S.LoopDepth = 0;
+
+    // Scope 0 is namespace scope, which lives in the module. Scope 1 holds
+    // what the template parameters stand for. Local scopes come on top.
+    S.Scopes.clear();
+    S.Scopes.resize(2);
+    auto Bind = [&](llvm::StringRef Name, QualType Ty) {
+      S.Scopes[1][Name] = S.Ctx.create<TypeAliasDecl>(Name, T->getNameLoc(), Ty);
+    };
+    for (size_t I = 0; I != T->getParams().size(); ++I)
+      Bind(T->getParams()[I], Instance->getTemplateArgs()[I]);
+    // Inside "template<typename T> class vector", "vector" on its own is
+    // the class being instantiated.
+    if (const auto *R = dyn_cast<RecordDecl>(Instance))
+      Bind(T->getName(), R->getType());
+  }
+  ~InstantiationScope() {
+    S.Scopes = std::move(Scopes);
+    S.CurModule = Module;
+    S.CurFile = File;
+    S.CurFunction = Function;
+    S.LoopDepth = LoopDepth;
+  }
+
+private:
+  Sema &S;
+  std::vector<llvm::StringMap<Decl *>> Scopes;
+  ModuleDecl *Module;
+  TranslationUnit *File;
+  FunctionDecl *Function;
+  unsigned LoopDepth;
+};
+
+bool Sema::resolveTemplateArgs(const TemplateDecl *T,
+                               llvm::ArrayRef<TypeRepr *> Written,
+                               llvm::SMRange Range,
+                               llvm::SmallVectorImpl<QualType> &Args) {
+  size_t NumParams = T->getParams().size();
+  if (Written.size() > NumParams ||
+      (T->isClassTemplate() && Written.size() != NumParams)) {
+    error(Range.Start,
+          "'" + T->getName() + "' takes " + llvm::Twine(NumParams) +
+              " template argument" + (NumParams == 1 ? "" : "s") + ", but " +
+              llvm::Twine(Written.size()) +
+              (Written.size() == 1 ? " was" : " were") + " given",
+          Range);
+    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+    return false;
+  }
+  bool Valid = true;
+  for (const TypeRepr *Repr : Written) {
+    QualType Arg = resolveType(Repr);
+    // A container of T creates objects of type T and pointers to them,
+    // which neither void nor a reference allows.
+    if (Arg && (Arg->isVoid() || Arg->isReference())) {
+      error(Repr->getRange().Start,
+            "'" + toString(Arg) + "' cannot be a template argument",
+            Repr->getRange());
+      Arg = {};
+    }
+    Valid &= !Arg.isNull();
+    Args.push_back(Arg);
+  }
+  return Valid;
+}
+
+void Sema::noteInstantiation(const Decl *D, unsigned ErrorsBefore) {
+  llvm::SMLoc Loc = Ctx.getInstantiationLoc(D);
+  if (Diags.getNumErrors() == ErrorsBefore || !Loc.isValid())
+    return;
+  std::string Name;
+  if (const auto *R = dyn_cast<RecordDecl>(D)) {
+    Name = R->getQualifiedName();
+  } else {
+    Name = D->getName().str() + "<";
+    for (size_t I = 0; I != D->getTemplateArgs().size(); ++I)
+      Name += (I ? ", " : "") + toString(D->getTemplateArgs()[I]);
+    Name += ">";
+  }
+  note(Loc, "in the instantiation of '" + Name + "' requested here");
+}
+
+QualType Sema::instantiateClass(const TemplateDecl *T,
+                                llvm::ArrayRef<QualType> Args,
+                                llvm::SMLoc Loc) {
+  RecordDecl *R = nullptr;
+  for (const ASTContext::Instantiation &I : Ctx.getInstantiations(T))
+    if (llvm::ArrayRef<QualType>(I.Args) == Args)
+      R = cast<RecordDecl>(I.D);
+
+  if (!R) {
+    R = llvm::cast_or_null<RecordDecl>(Ctx.ReparseTemplate(T));
+    if (!R)
+      return {};
+    R->setTemplate(T, Ctx.copyArray<QualType>(Args));
+    R->setModule(T->getModule());
+    R->setExported(T->isExported());
+    R->setType(Ctx.createRecordType(R));
+    // Entered before its members are looked at: they may name the class
+    // itself, as in "vector<T>* next".
+    Ctx.addInstantiation(T, Args, R, Loc);
+    {
+      InstantiationScope Scope(*this, R);
+      checkRecordFields(R);
+    }
+    if (MembersDeclared)
+      declareInstantiatedMembers(R);
+    else
+      AwaitingMembers.push_back(R);
+  }
+  return R->getType();
+}
+
+void Sema::declareInstantiatedMembers(RecordDecl *R) {
+  InstantiationScope Scope(*this, R);
+  declareConstructors(R);
+  for (FunctionDecl *Method : R->getMethods())
+    declareMethod(R, Method);
+  declareSpecialMembers(R);
+}
+
+FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
+                                        llvm::ArrayRef<QualType> Args,
+                                        llvm::SMLoc Loc) {
+  FunctionDecl *F = nullptr;
+  for (const ASTContext::Instantiation &I : Ctx.getInstantiations(T))
+    if (llvm::ArrayRef<QualType>(I.Args) == Args)
+      F = cast<FunctionDecl>(I.D);
+
+  if (!F) {
+    F = llvm::cast_or_null<FunctionDecl>(Ctx.ReparseTemplate(T));
+    if (!F)
+      return nullptr;
+    F->setTemplate(T, Ctx.copyArray<QualType>(Args));
+    F->setModule(T->getModule());
+    F->setExported(T->isExported());
+    Ctx.addInstantiation(T, Args, F, Loc);
+    unsigned ErrorsBefore = Diags.getNumErrors();
+    {
+      InstantiationScope Scope(*this, F);
+      resolveSignature(F);
+    }
+    noteInstantiation(F, ErrorsBefore);
+  }
+  // A signature that failed leaves the return type null.
+  return F->getReturnType() ? F : nullptr;
+}
+
+void Sema::checkInstantiatedMemberInits() {
+  if (InterfaceOnly)
+    return;
+  // Every instantiated class, not only those of this module: one may have
+  // been created by a module that was only read for its declarations.
+  // Checking an initializer can instantiate more classes, so the list is
+  // walked by index.
+  for (size_t I = 0; I != Ctx.getAllInstantiations().size(); ++I) {
+    auto *R = dyn_cast<RecordDecl>(Ctx.getAllInstantiations()[I]);
+    if (!R || R->isLateChecked())
+      continue;
+    R->setLateChecked();
+    unsigned ErrorsBefore = Diags.getNumErrors();
+    {
+      InstantiationScope Scope(*this, R);
+      checkDefaultMemberInits(R);
+    }
+    noteInstantiation(R, ErrorsBefore);
+  }
+}
+
+void Sema::checkInstantiatedBody(FunctionDecl *F) {
+  if (F->isLateChecked())
+    return;
+  F->setLateChecked();
+  // A member function is checked with the template arguments of its class.
+  const Decl *Instance = F->getTemplate() ? static_cast<const Decl *>(F)
+                                          : F->getParent();
+  unsigned ErrorsBefore = Diags.getNumErrors();
+  {
+    InstantiationScope Scope(*this, Instance);
+    if (F->getBody() && F->getReturnType())
+      checkFunctionBody(F);
+  }
+  // The initializers of classes that the body was the first to name.
+  checkInstantiatedMemberInits();
+  noteInstantiation(Instance, ErrorsBefore);
+}
+
+void Sema::checkUsedInstantiations() {
+  checkInstantiatedMemberInits();
+  // In the order they were first used, which is the order their errors
+  // are best reported in. Checking one body adds the functions it uses.
+  while (FunctionDecl *F = Ctx.takeUsedInstantiation())
+    checkInstantiatedBody(F);
+}
+
+//===----------------------------------------------------------------------===//
+// Which functions are used
+//===----------------------------------------------------------------------===//
+
+/// The class of a member of class type, null for any other member.
+static const RecordDecl *getMemberClass(const FieldDecl *F) {
+  return F->getType() && F->getType()->isRecord()
+             ? F->getType()->getRecordDecl()
+             : nullptr;
+}
+
+void Sema::markUsed(const FunctionDecl *F) {
+  if (!F)
+    return;
+  const RecordDecl *R = F->getParent();
+  if (R && F->isDefaulted()) {
+    // Copying a class the compiler's way copies each member its own way,
+    // and so on for the other special members.
+    bool IsCopy = F == R->getCopyConstructor();
+    bool IsMove = F == R->getMoveConstructor();
+    for (const FieldDecl *Field : R->getFields()) {
+      const RecordDecl *M = getMemberClass(Field);
+      if (!M)
+        continue;
+      if (IsCopy || IsMove)
+        markCopyOrMoveUsed(M, IsMove);
+      else if (F->isConstructor()) {
+        if (!Field->getDefaultInit())
+          markDefaultInitUsed(M);
+      } else if (F->isDestructor())
+        markDestroyUsed(Field->getType());
+      else
+        markAssignUsed(M, F == R->getMoveAssignment());
+    }
+    return;
+  }
+  bool FromTemplate = F->getTemplate() || (R && R->getTemplate());
+  if (!FromTemplate || !F->getBody() || F->isUsed())
+    return;
+  auto *Fn = const_cast<FunctionDecl *>(F);
+  Fn->setUsed();
+  Ctx.addUsedInstantiation(Fn);
+}
+
+void Sema::markCopyOrMoveUsed(const RecordDecl *R, bool IsMove) {
+  markDestroyUsed(R->getType());
+  if (R->hasTrivialCopy())
+    return;
+  // A class without a move constructor is copied instead.
+  const FunctionDecl *Ctor = IsMove ? R->getMoveConstructor() : nullptr;
+  if (!Ctor) {
+    Ctor = R->getCopyConstructor();
+    IsMove = false;
+  }
+  if (!Ctor) // not possible at all, which is reported where it is asked for
+    return;
+  if (!Ctor->isDefaulted()) {
+    markUsed(Ctor);
+    return;
+  }
+  for (const FieldDecl *F : R->getFields())
+    if (const RecordDecl *M = getMemberClass(F))
+      markCopyOrMoveUsed(M, IsMove);
+}
+
+void Sema::markAssignUsed(const RecordDecl *R, bool IsMove) {
+  if (R->hasTrivialCopy())
+    return;
+  const FunctionDecl *Op = IsMove ? R->getMoveAssignment() : nullptr;
+  if (!Op) {
+    Op = R->getCopyAssignment();
+    IsMove = false;
+  }
+  if (!Op)
+    return;
+  if (!Op->isDefaulted()) {
+    markUsed(Op);
+    // An operator= that returns an object leaves a temporary behind.
+    if (Op->getReturnType())
+      markDestroyUsed(Op->getReturnType());
+    return;
+  }
+  for (const FieldDecl *F : R->getFields())
+    if (const RecordDecl *M = getMemberClass(F))
+      markAssignUsed(M, IsMove);
+}
+
+void Sema::markDefaultInitUsed(const RecordDecl *R) {
+  markDestroyUsed(R->getType());
+  if (const FunctionDecl *Ctor = R->getDefaultConstructor()) {
+    markUsed(Ctor);
+    return;
+  }
+  // No constructor: the members are created from their defaults, whose
+  // expressions were checked with the class.
+  for (const FieldDecl *F : R->getFields())
+    if (const RecordDecl *M = getMemberClass(F); M && !F->getDefaultInit())
+      markDefaultInitUsed(M);
+}
+
+void Sema::markDestroyUsed(QualType T) {
+  if (!T || !T->isRecord())
+    return;
+  const RecordDecl *R = T->getRecordDecl();
+  if (!DestroyMarked.insert(R).second)
+    return;
+  if (const FunctionDecl *D = R->getDestructor(); D && !D->isDefaulted())
+    markUsed(D);
+  // With or without a destructor of its own, the members go as well.
+  for (const FieldDecl *F : R->getFields())
+    markDestroyUsed(F->getType());
+}
+
+//===----------------------------------------------------------------------===//
+// Calls of function templates
+//===----------------------------------------------------------------------===//
+
+bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
+                              QualType A,
+                              llvm::MutableArrayRef<QualType> Deduced,
+                              unsigned &Conflict, QualType &Other) {
+  if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(P))
+    return deduceTemplateArgs(T, Ref->getReferent(), A, Deduced, Conflict,
+                              Other);
+  if (const auto *Ptr = dyn_cast<PointerTypeRepr>(P)) {
+    // An argument that is not a pointer says nothing here; converting it
+    // to the parameter type reports the mismatch.
+    if (!A->isPointer())
+      return true;
+    return deduceTemplateArgs(T, Ptr->getPointee(), A->getPointee(), Deduced,
+                              Conflict, Other);
+  }
+  const auto *Named = dyn_cast<NamedTypeRepr>(P);
+  if (!Named)
+    return true;
+  // "const T" matched against "const int32_t" gives T = int32_t.
+  if (Named->isConst())
+    A = A.withoutConst();
+
+  if (Named->hasTemplateArgs()) {
+    // "vector<T>" matched against "vector<int32_t>".
+    const RecordDecl *R = A->isRecord() ? A->getRecordDecl() : nullptr;
+    if (!R || !R->getTemplate() || R->getTemplate()->getName() != Named->getName() ||
+        R->getTemplateArgs().size() != Named->getTemplateArgs().size())
+      return true;
+    for (size_t I = 0; I != R->getTemplateArgs().size(); ++I)
+      if (!deduceTemplateArgs(T, Named->getTemplateArgs()[I],
+                              R->getTemplateArgs()[I], Deduced, Conflict,
+                              Other))
+        return false;
+    return true;
+  }
+
+  if (!Named->getQualifier().empty())
+    return true;
+  auto Param = llvm::find(T->getParams(), Named->getName());
+  if (Param == T->getParams().end())
+    return true;
+  unsigned Index = Param - T->getParams().begin();
+  if (!Deduced[Index]) {
+    Deduced[Index] = A;
+    return true;
+  }
+  if (Deduced[Index] == A)
+    return true;
+  Conflict = Index;
+  Other = A;
+  return false;
+}
+
+FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
+                                        DeclRefExpr *Callee, CallExpr *E) {
+  auto CheckArgs = [&] {
+    bool Valid = true;
+    for (Expr *Arg : E->getArgs())
+      if (!Arg->getType())
+        Valid &= !checkExpr(Arg).isNull();
+    return Valid;
+  };
+  const auto *Pattern = cast<FunctionDecl>(T->getPattern());
+  size_t NumParams = T->getParams().size();
+
+  // What is written, "max<int64_t>", comes first; the rest is worked out
+  // from the arguments.
+  llvm::SmallVector<QualType, 2> Args;
+  if (Callee->hasTemplateArgs() &&
+      !resolveTemplateArgs(T, Callee->getTemplateArgs(), Callee->getRange(),
+                           Args)) {
+    CheckArgs();
+    return nullptr;
+  }
+  bool Complete = Args.size() == NumParams;
+  Args.resize(NumParams);
+
+  if (!Complete) {
+    if (!CheckArgs())
+      return nullptr;
+    llvm::ArrayRef<ParamDecl *> Params = Pattern->getParams();
+    if (E->getArgs().size() != Params.size()) {
+      error(E->getLoc(),
+            "'" + T->getName() + "' takes " + llvm::Twine(Params.size()) +
+                " argument" + (Params.size() == 1 ? "" : "s") + ", but " +
+                llvm::Twine(E->getArgs().size()) +
+                (E->getArgs().size() == 1 ? " was" : " were") + " given",
+            E->getRange());
+      note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+      return nullptr;
+    }
+    for (size_t I = 0; I != Params.size(); ++I) {
+      const Expr *Arg = E->getArgs()[I];
+      const TypeRepr *P = Params[I]->getTypeRepr();
+      // Passing by value or to "const T&" or "T&&" drops the argument's
+      // own const; "T&" refers to the argument as it is.
+      QualType A = Arg->getType();
+      const auto *Ref = dyn_cast<ReferenceTypeRepr>(P);
+      if (!Ref || Ref->isRValue())
+        A = A.withoutConst();
+      unsigned Conflict;
+      QualType Other;
+      if (!deduceTemplateArgs(T, P, A, Args, Conflict, Other)) {
+        error(Arg->getLoc(),
+              "template parameter '" + T->getParams()[Conflict] + "' of '" +
+                  T->getName() + "' would be '" + toString(Args[Conflict]) +
+                  "' for an earlier argument and '" + toString(Other) +
+                  "' for this one; say which: '" + T->getName() + "<...>(...)'",
+              Arg->getRange());
+        return nullptr;
+      }
+    }
+    for (size_t I = 0; I != NumParams; ++I)
+      if (!Args[I]) {
+        error(Callee->getLoc(),
+              "template parameter '" + T->getParams()[I] + "' of '" +
+                  T->getName() + "' cannot be worked out from the arguments; "
+                  "write it: '" + T->getName() + "<...>(...)'",
+              Callee->getRange());
+        return nullptr;
+      }
+  }
+
+  FunctionDecl *F = instantiateFunction(T, Args, Callee->getLoc());
+  if (!F)
+    CheckArgs();
+  return F;
+}
+
+//===----------------------------------------------------------------------===//
+// The memory functions (spec §11)
+//===----------------------------------------------------------------------===//
+
+QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
+  llvm::MutableArrayRef<Expr *> Args = E->getArgs();
+  static const char *const Names[] = {"std::allocate", "std::deallocate",
+                                      "std::construct_at", "std::destroy_at"};
+  std::string Name = Names[static_cast<unsigned>(E->getFn())];
+  bool Valid = true;
+
+  auto RequireArgs = [&](size_t Min, size_t Max, const char *Usage) {
+    if (Args.size() >= Min && Args.size() <= Max)
+      return true;
+    error(E->getLoc(), "'" + Name + "' is called as '" + Usage + "'",
+          E->getRange());
+    for (Expr *Arg : Args)
+      checkExpr(Arg);
+    return false;
+  };
+  // The pointer argument: what it points to is the type the call works on.
+  auto CheckPointer = [&](bool NeedsObjectType) {
+    QualType Ty = checkExpr(Args[0]).withoutConst();
+    if (!Ty)
+      return QualType();
+    QualType Pointee = Ty->isPointer() ? Ty->getPointee() : QualType();
+    if (!Pointee || (NeedsObjectType && (Pointee->isVoid() || Pointee.isConst()))) {
+      error(Args[0]->getLoc(),
+            "the first argument of '" + Name + "' has to be a pointer to " +
+                (NeedsObjectType ? "an object that is not const"
+                                 : "the memory") +
+                ", not a '" + toString(Ty) + "'",
+            Args[0]->getRange());
+      return QualType();
+    }
+    return Pointee;
+  };
+  auto ConvertCount = [&](unsigned I) {
+    QualType SizeTy = Ctx.getBuiltinType(BuiltinTypeKind::Size);
+    Expr *Converted = nullptr;
+    if (checkExpr(Args[I], SizeTy))
+      Converted = convertTo(Args[I], SizeTy, ConversionSite::Argument);
+    if (Converted)
+      Args[I] = Converted;
+    return Converted != nullptr;
+  };
+
+  QualType Result;
+  switch (E->getFn()) {
+  case BuiltinFn::Allocate: {
+    QualType Ty = resolveType(E->getTypeArg());
+    if (Ty && (Ty->isVoid() || Ty->isReference())) {
+      error(E->getTypeArg()->getRange().Start,
+            "cannot allocate memory for objects of type '" + toString(Ty) + "'",
+            E->getTypeArg()->getRange());
+      Ty = {};
+    }
+    if (!RequireArgs(1, 1, "std::allocate<T>(count)"))
+      return {};
+    Valid = ConvertCount(0) && !Ty.isNull();
+    if (Valid) {
+      E->setObjectType(Ty.withoutConst());
+      Result = Ctx.getPointerType(Ty.withoutConst());
+    }
+    break;
+  }
+  case BuiltinFn::Deallocate: {
+    if (!RequireArgs(2, 2, "std::deallocate(pointer, count)"))
+      return {};
+    QualType Pointee = CheckPointer(/*NeedsObjectType=*/false);
+    Valid = ConvertCount(1) && !Pointee.isNull();
+    E->setObjectType(Pointee);
+    Result = Ctx.getVoidType();
+    break;
+  }
+  case BuiltinFn::ConstructAt: {
+    if (!RequireArgs(1, ~size_t(0), "std::construct_at(pointer, values...)"))
+      return {};
+    QualType Pointee = CheckPointer(/*NeedsObjectType=*/true);
+    // The new object is created exactly as "T{values...}" would be.
+    auto *Init = Ctx.create<InitListExpr>(nullptr, Args.drop_front(),
+                                          E->getRange());
+    if (Pointee) {
+      Init->setType(Pointee);
+      Valid = !checkInitList(Init).isNull();
+    } else {
+      for (Expr *Arg : Args.drop_front())
+        checkExpr(Arg);
+      Valid = false;
+    }
+    E->setObjectType(Pointee);
+    E->setInit(Init);
+    if (Valid)
+      Result = Ctx.getPointerType(Pointee);
+    break;
+  }
+  case BuiltinFn::DestroyAt: {
+    if (!RequireArgs(1, 1, "std::destroy_at(pointer)"))
+      return {};
+    QualType Pointee = CheckPointer(/*NeedsObjectType=*/true);
+    Valid = !Pointee.isNull();
+    E->setObjectType(Pointee);
+    markDestroyUsed(Pointee);
+    Result = Ctx.getVoidType();
+    break;
+  }
+  }
+  if (!Valid)
+    return {};
+  E->setType(Result);
+  return Result;
+}

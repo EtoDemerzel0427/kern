@@ -1,0 +1,42 @@
+// Templates across modules (spec §8.1): a template is instantiated in the
+// module that uses it, with names in its body meaning what they mean in
+// the module that wrote it.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/templates/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD:      compiling ds
+// COLD-NEXT: compiling user
+// COLD-NEXT: compiling (root)
+// FIRST: 7 8 3 41
+
+// The body of a template is compiled into the modules that use it, so it
+// is part of the interface of its module: changing it compiles them again.
+// RUN: cp %S/Inputs/templates/edits/ds-template-body.kn %t/src/ds/ds.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// SECOND: 7 12 4.5 61
+
+// The body of an ordinary function still is not.
+// RUN: cp %S/Inputs/templates/edits/ds-function-body.kn %t/src/ds/ds.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// BODY:      compiling ds
+// BODY-NEXT: up to date user
+// BODY-NEXT: up to date (root)
+
+// user is up to date and was not parsed, yet its object file is linked
+// with its own copies of the instantiations.
+// RUN: %kernc -O2 %t/src --cache-dir %t/cache -o %t/b && %t/b | FileCheck %s --check-prefix=SECOND
+
+// The symbols carry the module of the template, not of the user.
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define linkonce_odr i32 @_KN2ds_3BoxIi32E3getK(ptr nonnull %this)
+// IR-DAG: define linkonce_odr i32 @_KN2ds_5twiceIi32E.rki32(ptr %x)
+// IR-DAG: define linkonce_odr i32 @_KN2ds_3tagIN2ds_3BoxIi32EE.rkN2ds_3BoxIi32E(ptr %x)
+// IR-DAG: declare i32 @_KN2ds_4bump.i32(i32)
+
+// A template has to be exported to be used from another module.
+// RUN: not %kernc %S/Inputs/templates/errors -o %t/c 2>&1 | FileCheck %s --check-prefix=ERR
+// ERR: main.kn:5:12: error: 'secret' is not exported from module 'lib'; only declarations marked 'export' can be used from another module
+// ERR: lib.kn:2:3: note: 'secret' is declared here

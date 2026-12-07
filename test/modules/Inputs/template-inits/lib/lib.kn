@@ -1,0 +1,13 @@
+export template<typename T>
+T triple(T x) { return x + x + x; }
+
+export template<typename T>
+struct Holder {
+    T v = triple(T(2));
+    ~Holder() { v = T(0); }
+};
+
+export struct Config {
+    int32_t size = triple(5);
+    Holder<int64_t> h;
+};

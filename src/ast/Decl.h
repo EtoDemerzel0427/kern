@@ -18,12 +18,22 @@ class Expr;
 class FieldDecl;
 class ModuleDecl;
 class RecordDecl;
+class TemplateDecl;
+class TranslationUnit;
 class TypeRepr;
 
 /// Base class of everything that introduces a name.
 class Decl {
 public:
-  enum Kind : uint8_t { K_Function, K_Param, K_Var, K_Record, K_Field };
+  enum Kind : uint8_t {
+    K_Function,
+    K_Param,
+    K_Var,
+    K_Record,
+    K_Field,
+    K_Template,
+    K_TypeAlias
+  };
 
   Kind getKind() const { return TheKind; }
   llvm::SMRange getRange() const { return Range; }
@@ -42,6 +52,26 @@ public:
   const ModuleDecl *getModule() const { return Module; }
   void setModule(const ModuleDecl *M) { Module = M; }
 
+  /// For a class or function made from a template (spec §8): the template
+  /// and the types its parameters stand for. Null for everything written
+  /// out in the source.
+  const TemplateDecl *getTemplate() const { return Template; }
+  llvm::ArrayRef<QualType> getTemplateArgs() const { return TemplateArgs; }
+  void setTemplate(const TemplateDecl *T, llvm::ArrayRef<QualType> Args) {
+    Template = T;
+    TemplateArgs = Args;
+  }
+  /// For an instantiation: whether the part that is checked late has
+  /// been. For a function that is its body, which is checked when the
+  /// program uses the function; for a class, its default member
+  /// initializers.
+  bool isLateChecked() const { return LateChecked; }
+  void setLateChecked() { LateChecked = true; }
+  /// For a function made from a template: whether the program uses it,
+  /// which is what gets its body checked and its code generated.
+  bool isUsed() const { return Used; }
+  void setUsed() { Used = true; }
+
 protected:
   Decl(Kind K, llvm::StringRef Name, llvm::SMLoc NameLoc, llvm::SMRange Range)
       : TheKind(K), Range(Range), Name(Name), NameLoc(NameLoc) {}
@@ -49,6 +79,10 @@ protected:
 private:
   Kind TheKind;
   bool Exported = false;
+  bool LateChecked = false;
+  bool Used = false;
+  const TemplateDecl *Template = nullptr;
+  llvm::ArrayRef<QualType> TemplateArgs;
   llvm::SMRange Range;
   llvm::StringRef Name;
   llvm::SMLoc NameLoc;
@@ -355,6 +389,11 @@ public:
   void setType(QualType T) { Ty = T; }
   /// False if a field could not be resolved; such a class is not laid out.
   bool isValid() const { return Valid; }
+  /// Whether semantic analysis has settled which copy and move
+  /// operations the class has. A class is used by many modules, and this
+  /// is done once.
+  bool areSpecialMembersDeclared() const { return SpecialMembersDeclared; }
+  void setSpecialMembersDeclared() { SpecialMembersDeclared = true; }
   void setInvalid() { Valid = false; }
   static bool classof(const Decl *D) { return D->getKind() == K_Record; }
 
@@ -370,6 +409,7 @@ private:
   QualType Ty;
   bool IsClass;
   bool Valid = true;
+  bool SpecialMembersDeclared = false;
 };
 
 /// "import net.http;" at the top of a file.
@@ -398,6 +438,62 @@ private:
   llvm::MutableArrayRef<ImportDecl> Imports;
 };
 
+/// A name for a type. For now only semantic analysis creates these, to
+/// say what a template parameter stands for inside an instantiation.
+class TypeAliasDecl : public Decl {
+public:
+  TypeAliasDecl(llvm::StringRef Name, llvm::SMLoc NameLoc, QualType Ty)
+      : Decl(K_TypeAlias, Name, NameLoc, {NameLoc, NameLoc}), Ty(Ty) {}
+  QualType getType() const { return Ty; }
+  static bool classof(const Decl *D) { return D->getKind() == K_TypeAlias; }
+
+private:
+  QualType Ty;
+};
+
+/// "template<typename T> ..." in front of a class or a function (spec §8).
+///
+/// A template is kept as the tokens of the declaration it describes. Each
+/// set of template arguments gets its own syntax tree, parsed from those
+/// tokens again and then checked like code written by hand, with the
+/// parameter names standing for the argument types. So semantic analysis
+/// and code generation never see a type that is not known yet.
+///
+/// The pattern is the tree from parsing the declaration once where it is
+/// written. It reports syntax errors and tells what the template looks
+/// like: whether it is a class, and for a function, the parameter types
+/// that template arguments are deduced from. It is never checked.
+class TemplateDecl : public Decl {
+public:
+  TemplateDecl(llvm::StringRef Name, llvm::SMLoc NameLoc,
+               llvm::ArrayRef<llvm::StringRef> Params, Decl *Pattern,
+               void *Parser, size_t TokenBegin, llvm::SMRange Range)
+      : Decl(K_Template, Name, NameLoc, Range), Params(Params),
+        Pattern(Pattern), Parser(Parser), TokenBegin(TokenBegin) {}
+
+  /// The names of the template parameters. All of them are types.
+  llvm::ArrayRef<llvm::StringRef> getParams() const { return Params; }
+  Decl *getPattern() const { return Pattern; }
+  bool isClassTemplate() const;
+  /// Where to parse an instantiation from: the parser of the file, which
+  /// knows the names of its types, and the first token of the declaration.
+  void *getParser() const { return Parser; }
+  size_t getTokenBegin() const { return TokenBegin; }
+  /// The file the template is written in, set by semantic analysis. Names
+  /// in the template mean what they mean there.
+  TranslationUnit *getFile() const { return File; }
+  void setFile(TranslationUnit *TU) { File = TU; }
+
+  static bool classof(const Decl *D) { return D->getKind() == K_Template; }
+
+private:
+  llvm::ArrayRef<llvm::StringRef> Params;
+  Decl *Pattern;
+  void *Parser;
+  size_t TokenBegin;
+  TranslationUnit *File = nullptr;
+};
+
 /// A module: all source files in one directory (spec §2.1). It is the unit
 /// of compilation, and its name is also the namespace its declarations
 /// live in.
@@ -421,6 +517,11 @@ public:
   /// here and may use the exported ones.
   llvm::StringMap<RecordDecl *> Classes;
   llvm::StringMap<llvm::SmallVector<FunctionDecl *, 2>> Functions;
+  /// Everything a plain name can mean at namespace scope: classes,
+  /// templates, and the first function of each name. This is the outermost
+  /// scope of name lookup while the module is checked, and again whenever
+  /// one of its templates is instantiated from another module.
+  llvm::StringMap<Decl *> Names;
 
 private:
   std::string Namespace;

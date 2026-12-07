@@ -22,13 +22,106 @@ Parser::Parser(llvm::ArrayRef<Token> Tokens, ASTContext &Ctx,
 // the tokens finds them all without parsing anything.
 void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
                               llvm::StringSet<> &Names) {
-  for (size_t I = 0; I + 1 < Tokens.size(); ++I)
+  for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
+    // "template<class T>" does not define a class named T.
+    if (Tokens[I].is(tok::kw_template) && Tokens[I + 1].is(tok::less)) {
+      while (I + 1 < Tokens.size() && Tokens[I].isNot(tok::greater))
+        ++I;
+      continue;
+    }
     if (Tokens[I].isOneOf(tok::kw_struct, tok::kw_class) &&
         Tokens[I + 1].is(tok::identifier))
       Names.insert(Tokens[I + 1].getText());
+  }
 }
 
-void Parser::prescanTypeNames() { collectTypeNames(Tokens, TypeNames); }
+// A template announces itself with a keyword too. The name is what follows
+// "struct" or "class" after the parameter list, or, for a function, the
+// identifier in front of the first '('.
+void Parser::collectTemplateNames(llvm::ArrayRef<Token> Tokens,
+                                  llvm::StringSet<> &Names) {
+  for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
+    if (Tokens[I].isNot(tok::kw_template) || Tokens[I + 1].isNot(tok::less))
+      continue;
+    while (I + 1 < Tokens.size() && Tokens[I].isNot(tok::greater))
+      ++I;
+    size_t J = I + 1;
+    if (J + 1 < Tokens.size() &&
+        Tokens[J].isOneOf(tok::kw_struct, tok::kw_class)) {
+      if (Tokens[J + 1].is(tok::identifier))
+        Names.insert(Tokens[J + 1].getText());
+      continue;
+    }
+    while (J < Tokens.size() &&
+           !Tokens[J].isOneOf(tok::l_paren, tok::semi, tok::l_brace, tok::eof))
+      ++J;
+    if (J < Tokens.size() && Tokens[J].is(tok::l_paren) &&
+        Tokens[J - 1].is(tok::identifier))
+      Names.insert(Tokens[J - 1].getText());
+  }
+}
+
+void Parser::prescanTypeNames() {
+  collectTypeNames(Tokens, TypeNames);
+  collectTemplateNames(Tokens, TemplateNames);
+}
+
+void Parser::addTemplateNames(const llvm::StringSet<> &Names) {
+  for (const auto &Entry : Names)
+    TemplateNames.insert(Entry.getKey());
+}
+
+bool Parser::isTemplateName(llvm::StringRef Qualifier,
+                            llvm::StringRef Name) const {
+  if (Qualifier.empty())
+    return TemplateNames.contains(Name);
+  auto Module = ModuleTemplateNames.find(Qualifier);
+  return Module != ModuleTemplateNames.end() && Module->second &&
+         Module->second->contains(Name);
+}
+
+unsigned Parser::templateArgsLength(unsigned Offset) const {
+  if (peek(Offset).isNot(tok::less))
+    return 0;
+  // Only what can be part of a type may stand between the brackets.
+  int Depth = 0;
+  for (unsigned I = Offset;; ++I) {
+    const Token &Tok = peek(I);
+    if (Tok.is(tok::less))
+      ++Depth;
+    else if (Tok.is(tok::greater))
+      --Depth;
+    else if (Tok.is(tok::greatergreater))
+      Depth -= 2;
+    else if (!Tok.isOneOf(tok::identifier, tok::coloncolon, tok::comma,
+                          tok::star, tok::amp, tok::ampamp, tok::kw_const) &&
+             !getBuiltinTypeKind(Tok.getKind()))
+      return 0;
+    if (Depth <= 0)
+      return Depth == 0 ? I + 1 - Offset : 0;
+  }
+}
+
+bool Parser::consumeTemplateClose(const llvm::Twine &Context) {
+  if (cur().is(tok::greatergreater)) {
+    if (GreaterPending)
+      consume();
+    GreaterPending = !GreaterPending;
+    return true;
+  }
+  return expect(tok::greater, Context);
+}
+
+bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
+  consume(); // '<'
+  do {
+    TypeRepr *Arg = parseType();
+    if (!Arg)
+      return false;
+    Args.push_back(Arg);
+  } while (tryConsume(tok::comma));
+  return consumeTemplateClose("to close the template arguments");
+}
 
 void Parser::addTypeNames(const llvm::StringSet<> &Names) {
   for (const auto &Entry : Names)
@@ -63,10 +156,22 @@ bool Parser::peekQualifiedName(QualifiedName &Out, unsigned Offset) const {
 }
 
 unsigned Parser::typeNameLength() const {
-  if (isTypeStart(cur()))
-    return 1;
+  unsigned Length = 0;
+  llvm::StringRef Qualifier, Name;
   QualifiedName Q;
-  return peekQualifiedName(Q) && Q.IsType ? Q.NumTokens : 0;
+  if (isTypeStart(cur())) {
+    Length = 1;
+    Name = cur().getText();
+  } else if (peekQualifiedName(Q) && Q.IsType) {
+    Length = Q.NumTokens;
+    Qualifier = Q.Qualifier;
+    Name = Q.Name.getText();
+  }
+  // "vector<int32_t>": the arguments belong to the name.
+  if (Length != 0 && peek(Length).is(tok::less) &&
+      isTemplateName(Qualifier, Name))
+    Length += templateArgsLength(Length);
+  return Length;
 }
 
 //===----------------------------------------------------------------------===//
@@ -262,6 +367,12 @@ TypeRepr *Parser::parseType() {
   }
   consume();
 
+  llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
+  bool HasTemplateArgs =
+      !BK && cur().is(tok::less) && isTemplateName(Qualifier, Name);
+  if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
+    return nullptr;
+
   // "T const" means the same as "const T".
   if (cur().is(tok::kw_const)) {
     if (IsConst)
@@ -274,7 +385,9 @@ TypeRepr *Parser::parseType() {
   if (BK)
     T = Ctx.create<BuiltinTypeRepr>(*BK, IsConst, rangeFrom(Start));
   else
-    T = Ctx.create<NamedTypeRepr>(Name, IsConst, rangeFrom(Start), Qualifier);
+    T = Ctx.create<NamedTypeRepr>(Name, IsConst, rangeFrom(Start), Qualifier,
+                                  Ctx.copyArray<TypeRepr *>(TemplateArgs),
+                                  HasTemplateArgs);
   while (tryConsume(tok::star)) {
     bool IsPointerConst = tryConsume(tok::kw_const);
     T = Ctx.create<PointerTypeRepr>(T, IsPointerConst, rangeFrom(Start));
@@ -397,7 +510,89 @@ Decl *Parser::parseTopLevelDecl() {
   return D;
 }
 
+// template-decl:
+//   'template' '<' ('typename' | 'class') identifier (',' ...)* '>' decl
+Decl *Parser::parseTemplateDecl() {
+  llvm::SMLoc Start = consume().getLocation(); // 'template'
+  if (!expect(tok::less, "after 'template'"))
+    return nullptr;
+  if (cur().is(tok::greater)) {
+    errorAtCur("template specializations are not implemented yet");
+    return nullptr;
+  }
+  if (!TemplateParams.empty()) {
+    error(Start, "a template inside a template is not implemented yet");
+    return nullptr;
+  }
+  llvm::SmallVector<llvm::StringRef, 2> Params;
+  do {
+    if (!cur().isOneOf(tok::kw_typename, tok::kw_class)) {
+      errorAtCur("expected 'typename' to start a template parameter; "
+                 "only type parameters are implemented so far");
+      return nullptr;
+    }
+    consume();
+    if (cur().isNot(tok::identifier)) {
+      errorAtCur("expected the name of the template parameter");
+      return nullptr;
+    }
+    if (llvm::is_contained(Params, cur().getText())) {
+      errorAtCur("redefinition of template parameter '" + cur().getText() +
+                 "'");
+      return nullptr;
+    }
+    Params.push_back(consume().getText());
+  } while (tryConsume(tok::comma));
+  if (!expect(tok::greater, "to close the template parameters"))
+    return nullptr;
+
+  // Inside the declaration the parameters are type names.
+  size_t TokenBegin = Index;
+  TemplateParams = Params;
+  Decl *Pattern = parseDeclAfterExport();
+  TemplateParams.clear();
+  if (!Pattern)
+    return nullptr;
+  // The declaration has been parsed to its end, so after these errors the
+  // parser carries on with the next one as usual.
+  if (const auto *F = llvm::dyn_cast<FunctionDecl>(Pattern)) {
+    if (!F->getQualifier().empty())
+      error(Start, "the member functions of a class template have to be "
+                   "defined inside the class for now");
+    else if (F->isOperator() || F->isExternC())
+      error(Start, llvm::Twine(F->isOperator() ? "an operator function"
+                                               : "an extern \"C\" function") +
+                       " cannot be a template");
+  } else if (!llvm::isa<RecordDecl>(Pattern)) {
+    error(Start, "only classes and functions can be templates");
+    return nullptr;
+  }
+  return Ctx.create<TemplateDecl>(Pattern->getName(), Pattern->getNameLoc(),
+                                  Ctx.copyArray<llvm::StringRef>(Params),
+                                  Pattern, this, TokenBegin, rangeFrom(Start));
+}
+
+Decl *Parser::reparseTemplate(const TemplateDecl *T) {
+  // The parser is between declarations, or done with the file, when
+  // semantic analysis asks for this; only the cursor has to be put back.
+  size_t SavedIndex = Index;
+  llvm::SMLoc SavedPrevEnd = PrevEnd;
+  bool SavedSkipBodies = SkipBodies;
+  Index = T->getTokenBegin();
+  SkipBodies = false;
+  TemplateParams.assign(T->getParams().begin(), T->getParams().end());
+  Decl *D = parseDeclAfterExport();
+  TemplateParams.clear();
+  Index = SavedIndex;
+  PrevEnd = SavedPrevEnd;
+  SkipBodies = SavedSkipBodies;
+  return D;
+}
+
 Decl *Parser::parseDeclAfterExport() {
+  if (cur().is(tok::kw_template))
+    return parseTemplateDecl();
+
   llvm::SMLoc Start = cur().getLocation();
 
   if (cur().isOneOf(tok::kw_struct, tok::kw_class))
@@ -478,6 +673,13 @@ Decl *Parser::parseDeclAfterExport() {
     return nullptr;
   } else {
     consume();
+  }
+  // "template<typename T> T Box<T>::get() { }"
+  if (cur().is(tok::less) && isTemplateName("", Name.getText()) &&
+      isTypeName(Name)) {
+    error(Start, "the member functions of a class template have to be "
+                 "defined inside the class for now");
+    return nullptr;
   }
 
   // "T C::f(...) { }" defines, outside the class, a member function that

@@ -1,6 +1,7 @@
 #ifndef KERN_CODEGEN_CODEGEN_H
 #define KERN_CODEGEN_CODEGEN_H
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include <memory>
 #include <string>
@@ -13,6 +14,7 @@ class TargetMachine;
 
 namespace kern {
 
+class FunctionDecl;
 class ModuleDecl;
 
 /// Translates a fully checked module into LLVM IR: one Kern module becomes
@@ -22,10 +24,14 @@ class ModuleDecl;
 /// generation does not diagnose anything: every question about the language
 /// (which conversion applies, which function a name refers to) is already
 /// answered in the tree.
-std::unique_ptr<llvm::Module> generateIR(const ModuleDecl &Mod,
-                                         llvm::LLVMContext &Context,
-                                         llvm::StringRef ModuleName,
-                                         const llvm::TargetMachine &TM);
+///
+/// Besides the functions of the module, the result has the functions made
+/// from templates that the module uses (spec §8.1). Semantic analysis has
+/// checked their bodies; one that it missed is a bug in the compiler and
+/// stops it.
+std::unique_ptr<llvm::Module>
+generateIR(const ModuleDecl &Mod, llvm::LLVMContext &Context,
+           llvm::StringRef ModuleName, const llvm::TargetMachine &TM);
 
 //===--- Backend.cpp: everything after the IR exists ------------------------===//
 

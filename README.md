@@ -66,7 +66,9 @@ build/bin/kernc myprog --cache-dir /tmp/kc -o myprog
 
 - M3b：增量编译。每个模块算一个接口哈希，目标文件按模块缓存；没改动的模块不解析，被依赖时只读声明、跳过函数体。例子：`test/modules/incremental.kn`。
 
-还没有的：`export import`、命名空间别名、`using`、`operator<=>` 和类的大小比较、`operator()`、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`sizeof`、`std::string_view` 字符串、模板。里程碑见 `docs/spec.md` §15。
+- M4a：模板。类模板和函数模板（类型参数）、实参推导、跨模块实例化，以及 `std::allocate`/`deallocate`/`construct_at`/`destroy_at`。验收程序是一个手写的 `vector<T>`：`test/codegen/run-vector.kn`。
+
+还没有的：`export import`、命名空间别名、`using`、`operator<=>` 和类的大小比较、`operator()`、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`sizeof`、`std::string_view` 字符串、concepts、`if constexpr`、模板特化、非类型模板参数。里程碑见 `docs/spec.md` §15。
 
 ## 目录
 

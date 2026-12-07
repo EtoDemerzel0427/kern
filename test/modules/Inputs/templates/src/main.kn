@@ -1,0 +1,12 @@
+import ds;
+import user;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    auto b = ds::makeBox();
+    ds::Box<double> d{1.5};
+    printf(c"%d %d %g %d\n", b.get(), ds::twice<int32_t>(4), ds::twice(d.get()),
+           user::viaUser());
+    return 0;
+}

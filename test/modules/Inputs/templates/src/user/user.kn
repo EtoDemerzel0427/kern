@@ -1,0 +1,8 @@
+import ds;
+
+// Uses Box<int32_t> and twice<int32_t>, which the root module uses too:
+// both object files have a copy and the linker keeps one.
+export int32_t viaUser() {
+    ds::Box<int32_t> b{20};
+    return ds::twice(b.get()) + ds::tag(b);
+}

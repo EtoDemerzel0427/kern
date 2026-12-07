@@ -7,6 +7,7 @@
 #include "ast/TypeRepr.h"
 #include "lex/Token.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
@@ -45,6 +46,23 @@ public:
   static void collectTypeNames(llvm::ArrayRef<Token> Tokens,
                                llvm::StringSet<> &Names);
   void addTypeNames(const llvm::StringSet<> &Names);
+  /// The same for templates: the names declared with "template<...>" in
+  /// front. The parser has to know them to read the '<' after one as the
+  /// start of template arguments rather than as "less than" (spec §3.4).
+  /// A class template is among the type names as well.
+  static void collectTemplateNames(llvm::ArrayRef<Token> Tokens,
+                                   llvm::StringSet<> &Names);
+  void addTemplateNames(const llvm::StringSet<> &Names);
+  void addModuleTemplateNames(llvm::StringRef Namespace,
+                              const llvm::StringSet<> *Names) {
+    ModuleTemplateNames[Namespace] = Names;
+  }
+
+  /// Parses the declaration of a template again, from its first token,
+  /// and returns the new tree: the class or function for one more set of
+  /// template arguments. The syntax was checked when the template was
+  /// first parsed, so this does not fail.
+  Decl *reparseTemplate(const TemplateDecl *T);
   /// Tells the parser which classes "Namespace::Name" can refer to. Names
   /// has to stay alive while the parser runs.
   void addModuleTypeNames(llvm::StringRef Namespace,
@@ -108,8 +126,26 @@ private:
   /// its definition, and the parser has to know it is a type by then.
   void prescanTypeNames();
   bool isTypeName(const Token &Tok) const {
-    return Tok.is(tok::identifier) && TypeNames.contains(Tok.getText());
+    return Tok.is(tok::identifier) &&
+           (TypeNames.contains(Tok.getText()) ||
+            llvm::is_contained(TemplateParams, Tok.getText()));
   }
+  /// Whether Name, of the module Qualifier or of this one if that is
+  /// empty, is a template.
+  bool isTemplateName(llvm::StringRef Qualifier, llvm::StringRef Name) const;
+  /// The number of tokens of the template arguments "<...>" that start
+  /// Offset tokens ahead; 0 if what is there does not look like any.
+  unsigned templateArgsLength(unsigned Offset) const;
+  /// Parses "<T, U>" from the '<' on.
+  bool parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args);
+  /// Consumes the '>' that closes template arguments. The lexer has made
+  /// one token of the ">>" in "vector<vector<T>>"; this takes it as two.
+  bool consumeTemplateClose(const llvm::Twine &Context);
+  /// Parses "template<typename T> ..." with the declaration behind it.
+  Decl *parseTemplateDecl();
+  /// A call of one of the memory functions the compiler provides, from
+  /// the name on: "allocate<T>(n)" after "std::".
+  Expr *parseBuiltinCall(llvm::SMLoc Start);
 
   /// "net::http::get": a name with the module it comes from in front.
   struct QualifiedName {
@@ -201,6 +237,13 @@ private:
   llvm::StringSet<> TypeNames;
   /// The classes of the modules this file can name, by namespace.
   llvm::StringMap<const llvm::StringSet<> *> ModuleTypeNames;
+  llvm::StringSet<> TemplateNames;
+  llvm::StringMap<const llvm::StringSet<> *> ModuleTemplateNames;
+  /// The parameters of the template being parsed. They are type names.
+  llvm::SmallVector<llvm::StringRef, 2> TemplateParams;
+  /// Set when the first half of a ">>" token has closed template
+  /// arguments and the second half is still to be consumed.
+  bool GreaterPending = false;
   llvm::MutableArrayRef<ImportDecl> Imports;
   bool ImportsParsed = false;
   bool SkipBodies = false;

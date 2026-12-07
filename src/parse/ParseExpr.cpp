@@ -348,7 +348,7 @@ Expr *Parser::parseNamedCast(CastKind Kind) {
   TypeRepr *Type = parseType();
   if (!Type)
     return nullptr;
-  if (!expect(tok::greater, "after the target type"))
+  if (!consumeTemplateClose("after the target type"))
     return nullptr;
   if (!expect(tok::l_paren, "after '" + Keyword + "<...>'"))
     return nullptr;
@@ -369,12 +369,45 @@ Expr *Parser::parseValueOfType(TypeRepr *Type, llvm::SMLoc Start,
     llvm::SmallVector<Expr *, 4> Args;
     if (!parseCallArgs(Args))
       return nullptr;
-    return Ctx.create<InitListExpr>(Type, Ctx.copyArray<Expr *>(Args),
-                                    rangeFrom(Start));
+    auto *List = Ctx.create<InitListExpr>(Type, Ctx.copyArray<Expr *>(Args),
+                                          rangeFrom(Start));
+    List->setParenthesized();
+    return List;
   }
   error(Start, "'" + TypeName + "' is a type, not a value; to create one "
                "write '" + TypeName + "{...}'");
   return nullptr;
+}
+
+// builtin-call:
+//   'std' '::' name ('<' type '>')? '(' args ')'
+Expr *Parser::parseBuiltinCall(llvm::SMLoc Start) {
+  llvm::StringRef Name = consume().getText();
+  BuiltinFn Fn = Name == "allocate"       ? BuiltinFn::Allocate
+                 : Name == "deallocate"   ? BuiltinFn::Deallocate
+                 : Name == "construct_at" ? BuiltinFn::ConstructAt
+                                          : BuiltinFn::DestroyAt;
+  TypeRepr *TypeArg = nullptr;
+  if (Fn == BuiltinFn::Allocate) {
+    // What is allocated cannot be told from the arguments.
+    if (!expect(tok::less, "after 'std::allocate': the type to allocate "
+                           "memory for, as in 'std::allocate<T>(n)'"))
+      return nullptr;
+    TypeArg = parseType();
+    if (!TypeArg || !consumeTemplateClose("after the type"))
+      return nullptr;
+  } else if (cur().is(tok::less)) {
+    errorAtCur("'std::" + Name + "' takes no template arguments; the type "
+               "is that of the pointer it is given");
+    return nullptr;
+  }
+  if (!expect(tok::l_paren, "after 'std::" + Name + "'"))
+    return nullptr;
+  llvm::SmallVector<Expr *, 4> Args;
+  if (!parseCallArgs(Args))
+    return nullptr;
+  return Ctx.create<BuiltinCallExpr>(Fn, TypeArg, Ctx.copyArray<Expr *>(Args),
+                                     rangeFrom(Start));
 }
 
 Expr *Parser::parsePrimary() {
@@ -412,8 +445,15 @@ Expr *Parser::parsePrimary() {
     if (isTypeName(cur())) {
       // A class name in an expression starts a value of that class.
       llvm::StringRef TypeName = consume().getText();
-      TypeRepr *Type = Ctx.create<NamedTypeRepr>(TypeName, /*IsConst=*/false,
-                                                 rangeFrom(Start));
+      // "vector<int32_t>{}"
+      llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
+      bool HasTemplateArgs =
+          cur().is(tok::less) && isTemplateName("", TypeName);
+      if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
+        return nullptr;
+      TypeRepr *Type = Ctx.create<NamedTypeRepr>(
+          TypeName, /*IsConst=*/false, rangeFrom(Start), llvm::StringRef(),
+          Ctx.copyArray<TypeRepr *>(TemplateArgs), HasTemplateArgs);
       return parseValueOfType(Type, Start, TypeName);
     }
     // std::move is the one piece of the standard library the language
@@ -422,9 +462,16 @@ Expr *Parser::parsePrimary() {
     if (cur().getText() == "std" && peek().is(tok::coloncolon)) {
       consume();
       consume();
+      if (cur().is(tok::identifier) &&
+          (cur().getText() == "allocate" || cur().getText() == "deallocate" ||
+           cur().getText() == "construct_at" ||
+           cur().getText() == "destroy_at"))
+        return parseBuiltinCall(Start);
       if (cur().isNot(tok::identifier) || cur().getText() != "move") {
         errorAtCur("the standard library is not implemented yet; only "
-                   "'std::move' is available");
+                   "'std::move' and the memory functions 'std::allocate', "
+                   "'std::deallocate', 'std::construct_at' and "
+                   "'std::destroy_at' are available");
         return nullptr;
       }
       consume();
@@ -444,16 +491,33 @@ Expr *Parser::parsePrimary() {
       for (unsigned I = 0; I != Q.NumTokens; ++I)
         consume();
       llvm::StringRef Qualifier = Ctx.copyString(Q.Qualifier);
+      // "geom::max<int32_t>(a, b)" and "geom::Pair<int32_t>{1, 2}"
+      llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
+      bool HasTemplateArgs =
+          cur().is(tok::less) && isTemplateName(Qualifier, Q.Name.getText());
+      if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
+        return nullptr;
       if (!Q.IsType)
         return Ctx.create<DeclRefExpr>(Q.Name.getText(), rangeFrom(Start),
-                                       Qualifier);
+                                       Qualifier,
+                                       Ctx.copyArray<TypeRepr *>(TemplateArgs),
+                                       HasTemplateArgs);
       TypeRepr *Type = Ctx.create<NamedTypeRepr>(
-          Q.Name.getText(), /*IsConst=*/false, rangeFrom(Start), Qualifier);
+          Q.Name.getText(), /*IsConst=*/false, rangeFrom(Start), Qualifier,
+          Ctx.copyArray<TypeRepr *>(TemplateArgs), HasTemplateArgs);
       return parseValueOfType(Type, Start,
                               Q.Qualifier + "::" + Q.Name.getText());
     }
     llvm::StringRef Name = consume().getText();
-    return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start));
+    // "max<int32_t>(a, b)": the name of a function template followed by
+    // '<' always starts template arguments.
+    llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
+    bool HasTemplateArgs = cur().is(tok::less) && isTemplateName("", Name);
+    if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
+      return nullptr;
+    return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start), llvm::StringRef(),
+                                   Ctx.copyArray<TypeRepr *>(TemplateArgs),
+                                   HasTemplateArgs);
   }
   case tok::kw_static_cast:
     return parseNamedCast(CastKind::Static);

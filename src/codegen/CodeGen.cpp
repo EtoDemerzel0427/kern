@@ -226,6 +226,10 @@ private:
   /// Dest receives the result of a call that returns a class; it is null
   /// for every other call.
   llvm::Value *emitCall(const CallExpr *E, llvm::Value *Dest = nullptr);
+  llvm::Value *emitBuiltinCall(const BuiltinCallExpr *E);
+  /// Template instantiations this module refers to and has not generated
+  /// yet.
+  llvm::SmallVector<const FunctionDecl *, 16> PendingInstantiations;
   /// Evaluates the arguments of a call to F, left to right, and appends
   /// them to Out.
   void emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
@@ -443,6 +447,21 @@ void mangleModule(const ModuleDecl *Mod, std::string &Out) {
   Out += '_';
 }
 
+void mangleType(QualType T, std::string &Out);
+
+/// Appends the name of a class or function, <length><identifier>. An
+/// instantiation of a template has its arguments behind it, between I and
+/// E: vector<int32_t> is 6vectorIi32E.
+void mangleName(const Decl *D, std::string &Out) {
+  Out += (llvm::Twine(D->getName().size()) + D->getName()).str();
+  if (!D->getTemplate())
+    return;
+  Out += 'I';
+  for (QualType Arg : D->getTemplateArgs())
+    mangleType(Arg, Out);
+  Out += 'E';
+}
+
 /// Appends the encoding of a parameter type to a symbol name.
 void mangleType(QualType T, std::string &Out) {
   if (T.isConst())
@@ -457,8 +476,7 @@ void mangleType(QualType T, std::string &Out) {
     // Two modules may each have a class of this name, and a function can
     // be overloaded on them, so the module is part of the encoding.
     mangleModule(T->getRecordDecl()->getModule(), Out);
-    llvm::StringRef Name = T->getRecordDecl()->getName();
-    Out += (llvm::Twine(Name.size()) + Name).str();
+    mangleName(T->getRecordDecl(), Out);
   } else {
     static const char *const Codes[] = {
         "v",   "b",   "c",   "i8",  "i16", "i32", "i64", "u8", "u16",
@@ -509,10 +527,17 @@ std::string mangleOperator(llvm::StringRef Spelling) {
 /// The name of a class's LLVM struct type: "Point", or "geom.Point" for a
 /// class of module geom.
 std::string getStructName(const RecordDecl *R) {
-  const ModuleDecl *Mod = R->getModule();
-  if (!Mod || Mod->isRoot())
-    return R->getName().str();
-  return Mod->getName() + "." + R->getName().str();
+  std::string Name = R->getQualifiedName();
+  // "geom::Point" reads as "geom.Point" in LLVM IR, which needs no quotes.
+  for (size_t At; (At = Name.find("::")) != std::string::npos;)
+    Name.replace(At, 2, ".");
+  return Name;
+}
+
+/// Whether F comes from a template, as an instantiated function or as a
+/// member of an instantiated class.
+bool isInstantiated(const FunctionDecl *F) {
+  return F->getTemplate() || (F->getParent() && F->getParent()->getTemplate());
 }
 
 std::string getSymbolName(const FunctionDecl *F) {
@@ -521,7 +546,7 @@ std::string getSymbolName(const FunctionDecl *F) {
   std::string Name = "_K";
   mangleModule(F->getOwningModule(), Name);
   if (const RecordDecl *R = F->getParent())
-    Name += (llvm::Twine(R->getName().size()) + R->getName()).str();
+    mangleName(R, Name);
   if (F->isConstructor())
     Name += 'C';
   else if (F->isDestructor())
@@ -529,7 +554,7 @@ std::string getSymbolName(const FunctionDecl *F) {
   else if (F->isOperator())
     Name += mangleOperator(F->getOperatorSpelling());
   else
-    Name += (llvm::Twine(F->getName().size()) + F->getName()).str();
+    mangleName(F, Name);
   if (F->isConst())
     Name += 'K';
   for (const ParamDecl *P : F->getParams()) {
@@ -567,6 +592,13 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
   auto *FnTy = llvm::FunctionType::get(RetTy, ParamTypes, F->isVariadic());
   auto *Fn = llvm::Function::Create(FnTy, llvm::Function::ExternalLinkage,
                                     Name, M.get());
+  // An instantiation belongs to no module in particular: every module
+  // that uses one generates it, and the linker keeps one copy (spec §8.1).
+  // It is generated once the function being worked on is finished.
+  if (isInstantiated(F) && F->getBody()) {
+    Fn->setLinkage(llvm::Function::LinkOnceODRLinkage);
+    PendingInstantiations.push_back(F);
+  }
   if (Indirect) {
     Fn->addParamAttr(0, llvm::Attribute::getWithStructRetType(
                             Context, memoryType(F->getReturnType())));
@@ -714,6 +746,19 @@ std::unique_ptr<llvm::Module> CodeGen::run(const ModuleDecl &Mod) {
   for (const FunctionDecl *F : Functions)
     if (F->getBody())
       emitFunctionBody(F);
+  // Generating one instantiation can call for more: the list grows while
+  // it is walked.
+  for (size_t I = 0; I != PendingInstantiations.size(); ++I) {
+    const FunctionDecl *F = PendingInstantiations[I];
+    // Semantic analysis checks the body of every instantiation the
+    // program uses. Generating code from a tree that was never checked
+    // would go wrong in ways that are hard to trace back to here.
+    if (!F->isLateChecked())
+      llvm::report_fatal_error(
+          llvm::Twine("kernc: internal error: '") + getSymbolName(F) +
+          "' is used but semantic analysis did not mark it as used");
+    emitFunctionBody(F);
+  }
 
   // A failure here is a bug in this file, never in the user's program.
   if (llvm::verifyModule(*M, &llvm::errs()))
@@ -1120,6 +1165,30 @@ llvm::Value *CodeGen::emitLValue(const Expr *E) {
   case Expr::K_Move: // the same object; only what may be done to it changed
     return emitLValue(cast<MoveExpr>(E)->getOperand());
 
+  case Expr::K_Conditional: {
+    // Both branches are lvalues of one type: the address of the chosen one.
+    const auto *C = cast<ConditionalExpr>(E);
+    llvm::BasicBlock *Then = createBlock("cond.then");
+    llvm::BasicBlock *Else = createBlock("cond.else");
+    llvm::BasicBlock *End = createBlock("cond.end");
+    B.CreateCondBr(emitRValue(C->getCond()), Then, Else);
+    ++ConditionalDepth;
+    B.SetInsertPoint(Then);
+    llvm::Value *ThenAddr = emitLValue(C->getThen());
+    llvm::BasicBlock *ThenEnd = B.GetInsertBlock();
+    B.CreateBr(End);
+    B.SetInsertPoint(Else);
+    llvm::Value *ElseAddr = emitLValue(C->getElse());
+    llvm::BasicBlock *ElseEnd = B.GetInsertBlock();
+    B.CreateBr(End);
+    --ConditionalDepth;
+    B.SetInsertPoint(End);
+    llvm::PHINode *Phi = B.CreatePHI(ThenAddr->getType(), 2);
+    Phi->addIncoming(ThenAddr, ThenEnd);
+    Phi->addIncoming(ElseAddr, ElseEnd);
+    return Phi;
+  }
+
   case Expr::K_Paren:
     return emitLValue(cast<ParenExpr>(E)->getInner());
 
@@ -1239,6 +1308,49 @@ void CodeGen::emitAggregate(const Expr *E, llvm::Value *Dest) {
   }
 }
 
+// The memory functions (spec §11). Memory comes from the C library.
+llvm::Value *CodeGen::emitBuiltinCall(const BuiltinCallExpr *E) {
+  llvm::Type *PtrTy = llvm::PointerType::getUnqual(Context);
+  llvm::IntegerType *SizeTy = M->getDataLayout().getIntPtrType(Context);
+  QualType T = E->getObjectType();
+
+  switch (E->getFn()) {
+  case BuiltinFn::Allocate: {
+    // count * sizeof(T) must not wrap around: the caller would get less
+    // memory than it asked for and write past the end of it.
+    llvm::Value *Count = emitRValue(E->getArgs()[0]);
+    llvm::Value *Size = llvm::ConstantInt::get(
+        SizeTy, M->getDataLayout().getTypeAllocSize(memoryType(T)));
+    llvm::Value *Product = B.CreateBinaryIntrinsic(
+        llvm::Intrinsic::umul_with_overflow, Count, Size);
+    emitTrapIf(B.CreateExtractValue(Product, 1));
+    llvm::FunctionCallee Malloc = M->getOrInsertFunction(
+        "malloc", llvm::FunctionType::get(PtrTy, {SizeTy}, false));
+    return B.CreateCall(Malloc, {B.CreateExtractValue(Product, 0)});
+  }
+  case BuiltinFn::Deallocate: {
+    llvm::Value *Ptr = emitRValue(E->getArgs()[0]);
+    emitRValue(E->getArgs()[1]); // evaluated for its side effects only
+    llvm::FunctionCallee Free = M->getOrInsertFunction(
+        "free", llvm::FunctionType::get(B.getVoidTy(), {PtrTy}, false));
+    B.CreateCall(Free, {Ptr});
+    return nullptr;
+  }
+  case BuiltinFn::ConstructAt: {
+    llvm::Value *Ptr = emitRValue(E->getArgs()[0]);
+    emitInit(E->getInit(), Ptr, T);
+    return Ptr;
+  }
+  case BuiltinFn::DestroyAt: {
+    llvm::Value *Ptr = emitRValue(E->getArgs()[0]);
+    if (needsDestruction(T))
+      emitDestroy(Ptr, T);
+    return nullptr;
+  }
+  }
+  llvm_unreachable("unknown builtin");
+}
+
 llvm::Value *CodeGen::emitRValue(const Expr *E) {
   QualType T = E->getType();
   assert(!isAggregate(T) && "class values are built with emitAggregate");
@@ -1314,6 +1426,9 @@ llvm::Value *CodeGen::emitRValue(const Expr *E) {
 
   case Expr::K_Move:
     return emitRValue(cast<MoveExpr>(E)->getOperand());
+
+  case Expr::K_BuiltinCall:
+    return emitBuiltinCall(cast<BuiltinCallExpr>(E));
 
   case Expr::K_This:
     return ThisValue;

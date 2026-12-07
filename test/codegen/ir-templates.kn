@@ -1,0 +1,53 @@
+// How template instantiations look in LLVM IR.
+// RUN: %kernc --emit-llvm %s | FileCheck %s
+
+template<typename T>
+struct Box {
+    T value;
+    T get() const { return value; }
+    void set(T v) { value = v; }
+};
+
+template<typename T>
+T pass(T x) { return x; }
+
+struct Point {
+    int32_t x;
+    int32_t y;
+};
+
+int32_t main() {
+    Box<int32_t> a{1};
+    Box<Point> b{Point{1, 2}};
+    Box<Box<int32_t>> c{a};
+    int32_t* p = std::allocate<int32_t>(4);
+    std::construct_at(p, 7);
+    std::destroy_at(p);
+    std::deallocate(p, 4);
+    return a.get() + pass(2) + int32_t(pass<int64_t>(3)) + b.get().x +
+           c.get().get();
+}
+
+// A struct type per instantiation, named with its arguments.
+// CHECK-DAG: %"Box<int32_t>" = type { i32 }
+// CHECK-DAG: %"Box<Point>" = type { %Point }
+// CHECK-DAG: %"Box<Box<int32_t>>" = type { %"Box<int32_t>" }
+
+// std::allocate is malloc with the size checked for overflow; the other
+// memory functions leave nothing behind for a type with no destructor.
+// CHECK-LABEL: define i32 @main()
+// CHECK: call { i64, i1 } @llvm.umul.with.overflow.i64(i64 4, i64 4)
+// CHECK: call ptr @malloc(i64
+// CHECK: store i32 7, ptr
+// CHECK: call void @free(ptr
+
+// The template arguments are part of the symbol, between I and E. An
+// instantiation is linkonce_odr: every module that uses it has a copy and
+// the linker keeps one. Only the functions that are used exist: no
+// module calls Box<T>::set.
+// CHECK-DAG: define linkonce_odr i32 @_K3BoxIi32E3getK(ptr nonnull %this)
+// CHECK-DAG: define linkonce_odr void @_K3BoxI5PointE3getK(ptr noalias sret(%Point) %result, ptr nonnull %this)
+// CHECK-DAG: define linkonce_odr void @_K3BoxI3BoxIi32EE3getK(
+// CHECK-DAG: define linkonce_odr i32 @_K4passIi32E.i32(i32 %x)
+// CHECK-DAG: define linkonce_odr i64 @_K4passIi64E.i64(i64 %x)
+// CHECK-NOT: 3set

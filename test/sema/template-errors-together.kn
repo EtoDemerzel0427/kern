@@ -1,0 +1,25 @@
+// Errors in the bodies of instantiated functions are reported in the same
+// run as the errors of ordinary code, after them.
+// RUN: not %kernc %s -o %t 2>&1 | FileCheck %s
+
+template<typename T>
+struct Box {
+    T value;
+    T get() const { return value.nothing(); }
+    T unused() const { return value.alsoNothing(); }
+};
+
+template<typename T>
+T twice(T x) { return x.twice(); }
+
+int32_t main() {
+    Box<int32_t> b{1};
+    twice(3);
+    return b.get() + undefinedName;
+}
+
+// CHECK: [[@LINE-3]]:22: error: use of undeclared name 'undefinedName'
+// CHECK: [[@LINE-9]]:25: error: type 'int32_t' has no members
+// CHECK: [[@LINE-6]]:5: note: in the instantiation of 'twice<int32_t>' requested here
+// CHECK: [[@LINE-16]]:34: error: type 'int32_t' has no members
+// CHECK-NOT: alsoNothing

@@ -1,0 +1,6 @@
+import lib;
+
+int32_t main() {
+    lib::Open<int32_t> o{1};
+    return lib::secret(o.v);
+}

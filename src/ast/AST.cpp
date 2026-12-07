@@ -63,6 +63,15 @@ void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS) {
     if (!N->getQualifier().empty())
       OS << N->getQualifier() << "::";
     OS << N->getName();
+    if (N->hasTemplateArgs()) {
+      OS << '<';
+      for (size_t I = 0; I != N->getTemplateArgs().size(); ++I) {
+        if (I)
+          OS << ", ";
+        printTypeRepr(N->getTemplateArgs()[I], OS);
+      }
+      OS << '>';
+    }
     return;
   }
   if (const auto *R = llvm::dyn_cast<ReferenceTypeRepr>(T)) {
@@ -249,7 +258,19 @@ bool kern::FunctionDecl::isMain() const {
 }
 
 std::string kern::RecordDecl::getQualifiedName() const {
-  if (!getModule() || getModule()->isRoot())
-    return getName().str();
-  return (getModule()->getNamespace() + "::" + getName()).str();
+  std::string Name = getName().str();
+  if (getModule() && !getModule()->isRoot())
+    Name = (getModule()->getNamespace() + "::" + Name).str();
+  // "vector<int32_t>": an instantiation is named with its arguments.
+  if (getTemplate()) {
+    Name += '<';
+    for (size_t I = 0; I != getTemplateArgs().size(); ++I)
+      Name += (I ? ", " : "") + toString(getTemplateArgs()[I]);
+    Name += '>';
+  }
+  return Name;
+}
+
+bool kern::TemplateDecl::isClassTemplate() const {
+  return llvm::isa<RecordDecl>(Pattern);
 }
