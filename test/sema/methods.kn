@@ -71,5 +71,5 @@ void g(const P& c, P m) {
     pp.get();
     // CHECK-DAG: methods.kn:[[@LINE-1]]:8: error: the operand is a pointer of type 'P*'
     m->get();
-    // CHECK-DAG: methods.kn:[[@LINE-1]]:8: error: '->' needs a pointer, but the operand has type 'P'
+    // CHECK-DAG: methods.kn:[[@LINE-1]]:8: error: '->' needs a pointer or an object with 'operator->', but the operand has type 'P'
 }

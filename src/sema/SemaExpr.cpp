@@ -142,6 +142,19 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
       return nullptr;
     return implicitCast(E, To);
   }
+  // A constructor or conversion operator marked 'implicit' (spec §5.2).
+  bool Ambiguous = false;
+  if (const FunctionDecl *Fn = findUserConversion(E, To, Ambiguous))
+    return applyUserConversion(E, Fn, To, Site) ? E : nullptr;
+  if (Ambiguous) {
+    error(E->getLoc(),
+          "converting '" + toString(From.withoutConst()) + "' to '" +
+              toString(To.withoutConst()) + "' is ambiguous: more than one "
+              "'implicit' constructor or conversion operator does it "
+              "equally well; write the conversion out",
+          E->getRange());
+    return nullptr;
+  }
 
   std::string F = "'" + toString(From.withoutConst()) + "'";
   std::string T = "'" + toString(To.withoutConst()) + "'";
@@ -163,6 +176,23 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
     break;
   }
   // Say how to ask for the conversion when asking is all that is missing.
+  if (To->isRecord())
+    for (const FunctionDecl *Ctor : To->getRecordDecl()->getConstructors())
+      if (!Ctor->isConverting() && Ctor->getParams().size() == 1 &&
+          Ctor->getReturnType() &&
+          standardRank(E, Ctor->getParams()[0]->getType()) >= 0) {
+        Msg += "; '" + toString(To.withoutConst()) + "' has a constructor "
+               "that takes this value, but it is not marked 'implicit', so "
+               "write '" + toString(To.withoutConst()) + "{...}'";
+        break;
+      }
+  if (From->isRecord() && !To->isRecord()) {
+    bool Ambiguous = false;
+    if (findUserConversion(E, To, Ambiguous, /*AllowExplicit=*/true))
+      Msg += "; '" + toString(From.withoutConst()) + "' has a conversion "
+             "operator for this, but it is not marked 'implicit', so write "
+             "'" + toString(To.withoutConst()) + "(...)'";
+  }
   if (isNumericLike(From) && isNumericLike(To))
     Msg += "; only conversions that keep every value happen implicitly, so "
            "write this one out: '" +
@@ -174,6 +204,9 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
 Sema::InitSource Sema::classifyInit(const Expr *E) {
   if (isLValue(E))
     return InitSource::Copy;
+  // What a conversion function gives is a new object.
+  if (Body->userConversionOf(E))
+    return InitSource::InPlace;
   // A const object cannot be moved from: moving modifies its source.
   if (isXValue(E))
     return typeOf(E).isConst() ? InitSource::Copy : InitSource::Move;
@@ -327,7 +360,137 @@ QualType Sema::checkMove(MoveExpr *E, QualType Hint) {
   return Ty;
 }
 
+bool Sema::convertToBool(Expr *E) {
+  QualType Ty = typeOf(E);
+  if (!Ty || !Ty->isRecord())
+    return Ty && Ty->isBool();
+  bool Ambiguous = false;
+  const FunctionDecl *Fn = findUserConversion(E, Ctx.getBoolType(), Ambiguous,
+                                              /*AllowExplicit=*/true);
+  // Only "operator bool" itself: a class that converts to a number is
+  // not thereby a condition (spec §7.1).
+  if (!Fn || !Fn->getReturnType().getNonReferenceType()->isBool())
+    return false;
+  return applyUserConversion(E, Fn, Ctx.getBoolType(),
+                             ConversionSite::Initialization);
+}
+
+QualType Sema::literalHint(QualType Hint) const {
+  if (!Hint || !Hint->isRecord())
+    return Hint;
+  QualType Found;
+  for (const FunctionDecl *Ctor : Hint->getRecordDecl()->getConstructors()) {
+    if (!Ctor->isConverting() || !Ctor->getReturnType())
+      continue;
+    QualType P =
+        Ctor->getParams()[0]->getType().getNonReferenceType().withoutConst();
+    if (!P || !P->isInteger())
+      continue;
+    if (Found && Found != P)
+      return Hint; // no single answer
+    Found = P;
+  }
+  return Found ? Found : Hint;
+}
+
+const FunctionDecl *Sema::findUserConversion(const Expr *E, QualType To,
+                                             bool &Ambiguous,
+                                             bool AllowExplicit) const {
+  Ambiguous = false;
+  QualType From = typeOf(E);
+  if (!From || !To || To->isReference() || From.getType() == To.getType())
+    return nullptr;
+  const FunctionDecl *Best = nullptr;
+  int BestRank = -1;
+  auto Consider = [&](const FunctionDecl *F, int Rank) {
+    if (Rank < 0 || !F->getReturnType() ||
+        !const_cast<Sema *>(this)->checkMemberConstraint(F, nullptr))
+      return;
+    if (!Best || Rank < BestRank) {
+      Best = F;
+      BestRank = Rank;
+      Ambiguous = false;
+    } else if (Rank == BestRank) {
+      Ambiguous = true;
+    }
+  };
+  // Only one conversion of this kind happens at a time (spec §5.2), so
+  // the argument has to fit the parameter without another one.
+  if (To->isRecord())
+    for (const FunctionDecl *Ctor : To->getRecordDecl()->getConstructors())
+      if (Ctor->isConverting())
+        Consider(Ctor, standardRank(E, Ctor->getParams()[0]->getType()));
+  if (From->isRecord())
+    for (const FunctionDecl *M : From->getRecordDecl()->getMethods()) {
+      if (!M->isConversion() || !(M->isConverting() || AllowExplicit))
+        continue;
+      if (From.isConst() && !M->isConst())
+        continue;
+      QualType Result = M->getReturnType();
+      if (!Result)
+        continue;
+      // What it gives is what is wanted, or converts to it as a number
+      // or pointer does.
+      QualType Value = Result.getNonReferenceType();
+      if (Value.getType() == To.getType())
+        Consider(M, 0);
+      else if (!To->isRecord() && isImplicitlyConvertible(Value, To))
+        Consider(M, 2);
+    }
+  if (Ambiguous)
+    return nullptr;
+  return Best;
+}
+
+bool Sema::applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
+                               ConversionSite Site) {
+  const RecordDecl *R = Fn->getParent();
+  if (!checkMemberAccess(R, Fn, Fn->getAccess(), E->getLoc()))
+    return false;
+  UserConversion Conv;
+  Conv.Fn = Fn;
+  if (Fn->isConstructor()) {
+    // The argument is converted to what the constructor takes; that is
+    // recorded for E itself.
+    if (!convertTo(E, Fn->getParams()[0]->getType(), ConversionSite::Argument))
+      return false;
+    if (!R->isValid())
+      return false;
+    Conv.Ty = To.withoutConst();
+  } else {
+    QualType Result = Fn->getReturnType();
+    Conv.LValue = Result->isReference() && !Result->isRValueReference();
+    Conv.Ty = Result.getNonReferenceType();
+    // What the operator gives may still need converting, as a number or
+    // pointer does.
+    if (Conv.Ty.getType() != To.getType()) {
+      Conv.Converted = To.withoutConst();
+      Conv.LValue = false;
+    }
+  }
+  markUsed(Fn);
+  markDestroyUsed(Conv.Ty);
+  Body->setUserConversion(E, Conv);
+  return true;
+}
+
 int Sema::conversionRank(const Expr *E, QualType To) const {
+  int Rank = standardRank(E, To);
+  if (Rank >= 0)
+    return Rank;
+  // A conversion through a function loses to every other (level 3). A
+  // reference that can refer to a temporary takes its result.
+  QualType Target = To;
+  if (To->isReference()) {
+    if (!To->isRValueReference() && !To->getReferent().isConst())
+      return -1;
+    Target = To->getReferent().withoutConst();
+  }
+  bool Ambiguous = false;
+  return findUserConversion(E, Target, Ambiguous) || Ambiguous ? 3 : -1;
+}
+
+int Sema::standardRank(const Expr *E, QualType To) const {
   QualType From = typeOf(E);
   // 0 and 1 are both exact matches (spec §6, level 1); 1 is the one that
   // loses a tie: "f(T&)" is preferred over "f(const T&)" for an object
@@ -691,6 +854,13 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
   // On an object of class type the operator calls an operator function,
   // and on a value of an enum, which has no operators of its own. '&' is
   // the exception: it always takes the address.
+  // "!o" asks for a bool, like a condition, unless the class says what
+  // '!' means for it.
+  if (Op == UnaryOp::LogicalNot && Ty->isRecord() &&
+      !Ty->getRecordDecl()->findMethod("operator!") && convertToBool(Operand)) {
+    setType(E, Ctx.getBoolType());
+    return Ctx.getBoolType();
+  }
   if ((Ty->isRecord() || Ty->isEnum()) && Op != UnaryOp::AddrOf) {
     Expr *Operands[] = {Operand};
     const FunctionDecl *F = resolveOperator(
@@ -817,6 +987,10 @@ QualType Sema::checkBinary(BinaryExpr *E, QualType Hint) {
       checkExpr(LHS, R ? R : OperandHint);
     if (RIsLiteral)
       checkExpr(RHS, L ? L : OperandHint);
+  }
+  if (Op == BinaryOp::LogicalAnd || Op == BinaryOp::LogicalOr) {
+    convertToBool(LHS);
+    convertToBool(RHS);
   }
   if (!typeOf(E->getLHS()) || !typeOf(E->getRHS()))
     return {};
@@ -1468,6 +1642,15 @@ QualType Sema::checkCast(CastExpr *E) {
     // back to an object pointer.
     Ok = isImplicitlyConvertible(From, To) || isCastable(From, To) ||
          (BothPointers && From->getPointee()->isVoid() && !DropsConst);
+    // A conversion operator of the operand's class: asked for here, so
+    // it need not be 'implicit'.
+    if (!Ok && From->isRecord()) {
+      bool Ambiguous = false;
+      if (const FunctionDecl *Fn = findUserConversion(
+              E->getOperand(), To, Ambiguous, /*AllowExplicit=*/true))
+        Ok = applyUserConversion(E->getOperand(), Fn, To,
+                                 ConversionSite::Initialization);
+    }
     break;
   case CastKind::Reinterpret: {
     auto IsAddressSized = [](QualType T) {
@@ -1510,11 +1693,45 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
   // The object whose member is named: the operand itself for '.', what the
   // operand points to for '->'.
   if (E->isArrow()) {
+    // "p->m" for an object with "operator->": the operator gives the
+    // pointer. It is recorded as a conversion of p.
+    if (Base->isRecord()) {
+      const FunctionDecl *Arrow = nullptr;
+      for (FunctionDecl *M : Base->getRecordDecl()->getMethods()) {
+        if (M->getOperatorSpelling() != "->" || !M->getReturnType() ||
+            (Base.isConst() && !M->isConst()))
+          continue;
+        // An object that is not const prefers the one that is not.
+        if (!Arrow || (!Base.isConst() && Arrow->isConst()))
+          Arrow = M;
+      }
+      if (Arrow) {
+        if (!checkMemberAccess(Base->getRecordDecl(), Arrow,
+                               Arrow->getAccess(), E->getNameLoc()))
+          return nullptr;
+        markUsed(Arrow);
+        Body->setUserConversion(E->getBase(),
+                                {Arrow, Arrow->getReturnType(), {}, false});
+        Base = Arrow->getReturnType();
+      }
+    }
     if (!Base->isPointer()) {
-      error(E->getNameLoc(),
-            "'->' needs a pointer, but the operand has type '" +
-                toString(Base.withoutConst()) + "'; use '.'",
-            E->getBase()->getRange());
+      bool HasArrow = false;
+      if (Base->isRecord())
+        for (const FunctionDecl *M : Base->getRecordDecl()->getMethods())
+          HasArrow |= M->getOperatorSpelling() == "->";
+      if (HasArrow)
+        error(E->getNameLoc(),
+              "cannot use '->' on a const object of type '" +
+                  toString(Base.withoutConst()) +
+                  "' because its 'operator->' is not a const member function",
+              E->getBase()->getRange());
+      else
+        error(E->getNameLoc(),
+              "'->' needs a pointer or an object with 'operator->', but the "
+              "operand has type '" + toString(Base.withoutConst()) +
+                  "'; use '.'",
+              E->getBase()->getRange());
       return nullptr;
     }
     Object = Base->getPointee();
@@ -1643,9 +1860,19 @@ QualType Sema::checkInitList(InitListExpr *E) {
       if (From && Valid) {
         // "T(x)" where T turned out not to be a class is a function-style
         // cast: it also converts between any two kinds of number.
+        bool Ambiguous = false;
+        const FunctionDecl *Fn = nullptr;
         if (E->isParenthesized() && !isImplicitlyConvertible(From, Ty) &&
             isCastable(From, Ty))
           Converted = implicitCast(Args[I], Ty);
+        else if (From->isRecord() &&
+                 (Fn = findUserConversion(Args[I], Ty, Ambiguous,
+                                          /*AllowExplicit=*/true)))
+          // "bool(o)", "int32_t{o}": a conversion operator, asked for.
+          Converted = applyUserConversion(Args[I], Fn, Ty,
+                                          ConversionSite::Initialization)
+                          ? Args[I]
+                          : nullptr;
         else
           Converted = convertTo(Args[I], Ty, ConversionSite::Initialization);
       }
@@ -1913,7 +2140,9 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
             return true; // "T&" needs an object
           P = P->getReferent();
         }
-        return P->isRecord() || P->isPointer();
+        if (P->isRecord())
+          return !literalHint(P)->isInteger(); // unless it converts one
+        return P->isPointer();
       });
     }
     if (Fitting.empty())

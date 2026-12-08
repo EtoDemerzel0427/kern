@@ -1,0 +1,65 @@
+// Conversion operators and 'operator->' (spec §5.2, §5.6): what can go wrong.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Point { int32_t x; int32_t y; };
+
+struct Bad {
+    operator void() const {}
+    // CHECK-DAG: :[[@LINE-1]]:5: error: a conversion operator cannot convert to 'void'
+    operator int32_t(int32_t scale) const { return scale; }
+    // CHECK-DAG: :[[@LINE-1]]:5: error: a conversion operator takes no parameters: it converts the object it is called on
+    int32_t operator->() { return 0; }
+    // CHECK-DAG: :[[@LINE-1]]:13: error: 'operator->' returns a pointer to the object whose members 'p->m' names, not 'int32_t'
+    Point* operator->(int32_t i) { return nullptr; }
+    // CHECK-DAG: :[[@LINE-1]]:12: error: 'operator->' is a member function without parameters
+};
+
+struct Count {
+    int32_t n;
+    operator int32_t() const { return n; }
+    implicit operator int64_t() { return n; }
+};
+
+struct Flag {
+    bool on;
+    operator bool() const { return on; }
+};
+
+struct Holder {
+    Point* p;
+    Point* operator->() { return p; }
+};
+
+int32_t take(int32_t v) { return v; }
+int64_t wide(int64_t v) { return v; }
+bool truth(bool b) { return b; }
+
+int32_t main() {
+    Count c{1};
+    take(c);
+    // CHECK-DAG: :[[@LINE-1]]:10: error: cannot pass a value of type 'Count' to a parameter of type 'int32_t'; 'Count' has a conversion operator for this, but it is not marked 'implicit', so write 'int32_t(...)'
+    wide(c);
+    const Count k{2};
+    wide(k);
+    // CHECK-DAG: :[[@LINE-1]]:10: error: cannot pass a value of type 'Count' to a parameter of type 'int64_t'; 'Count' has a conversion operator for this, but it is not marked 'implicit', so write 'int64_t(...)'
+    if (c) {}
+    // CHECK-DAG: :[[@LINE-1]]:9: error: a condition must have type 'bool', not 'Count'
+    Flag f{true};
+    bool b = f;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: cannot initialize a variable of type 'bool' with a value of type 'Flag'; 'Flag' has a conversion operator for this, but it is not marked 'implicit', so write 'bool(...)'
+    truth(f);
+    // CHECK-DAG: :[[@LINE-1]]:11: error: cannot pass a value of type 'Flag' to a parameter of type 'bool'; 'Flag' has a conversion operator for this, but it is not marked 'implicit', so write 'bool(...)'
+    bool ok = bool(f) && f;
+    int32_t n = f ? 1 : 0;
+    const Holder h{nullptr};
+    h->x = 1;
+    // CHECK-DAG: :[[@LINE-1]]:8: error: cannot use '->' on a const object of type 'Holder' because its 'operator->' is not a const member function
+    Point pt{1, 2};
+    pt->x = 2;
+    // CHECK-DAG: :[[@LINE-1]]:9: error: '->' needs a pointer or an object with 'operator->', but the operand has type 'Point'; use '.'
+    f->on = false;
+    // CHECK-DAG: :[[@LINE-1]]:8: error: '->' needs a pointer or an object with 'operator->', but the operand has type 'Flag'; use '.'
+    return n;
+}
+Point* operator->(Holder& h) { return h.p; }
+// CHECK-DAG: :[[@LINE-1]]:8: error: 'operator->' is a member function without parameters

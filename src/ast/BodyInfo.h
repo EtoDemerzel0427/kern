@@ -48,6 +48,25 @@ struct ExprInfo {
   bool Moved = false;
 };
 
+/// A conversion through a function of a class that nobody wrote out
+/// (spec §5.2): "return x;" in a function returning expected<T, E> calls
+/// the constructor of expected marked 'implicit'; "if (o)" calls
+/// "operator bool". The expression is first converted as its own record
+/// says, to what the function takes, and then handed to the function.
+struct UserConversion {
+  /// A constructor, called with the expression as its argument, or a
+  /// conversion operator, called on it.
+  const FunctionDecl *Fn = nullptr;
+  /// What comes out.
+  QualType Ty;
+  /// If not null: what a conversion operator gives is then converted to
+  /// this type, as a number or pointer is ("operator int32_t" where an
+  /// int64_t is wanted).
+  QualType Converted;
+  /// The conversion operator returns a reference.
+  bool LValue = false;
+};
+
 /// What semantic analysis finds out about a call of a memory builtin.
 struct BuiltinCallInfo {
   /// The type the function works on: what is allocated, constructed or
@@ -117,6 +136,7 @@ public:
     Builtins.clear();
     MemberInits.clear();
     Expansions.clear();
+    UserConvs.clear();
   }
 
   /// Whether the expression is written in the code this is about.
@@ -139,12 +159,16 @@ public:
 
   /// Null for an expression that contains an error.
   QualType typeOf(const Expr *E) const {
+    if (const UserConversion *C = userConversionOf(E))
+      return C->Converted ? C->Converted : C->Ty;
     const ExprInfo &I = get(E);
     return I.Converted ? I.Converted : I.Ty;
   }
   /// Whether the expression names an object (a variable, *p, p[i]) rather
   /// than producing a temporary value.
   bool isLValue(const Expr *E) const {
+    if (const UserConversion *C = userConversionOf(E))
+      return C->LValue;
     const ExprInfo &I = get(E);
     return I.LValue && !I.Converted && !I.Moved;
   }
@@ -154,11 +178,41 @@ public:
   /// compiler has to know that the object is already there, so that it
   /// moves from it instead of building a new one.
   bool isXValue(const Expr *E) const {
+    if (userConversionOf(E))
+      return false;
     const ExprInfo &I = get(E);
     return (I.XValue || I.Moved) && !I.Converted;
   }
   /// Whether the expression refers to an object that has an address.
   bool isGLValue(const Expr *E) const { return isLValue(E) || isXValue(E); }
+
+  //===--- Conversions through a function ---------------------------------===//
+
+  /// The function E is handed to where it is used, or null.
+  const UserConversion *userConversionOf(const Expr *E) const {
+    if (UserConvs.empty() || E == Unconverted)
+      return nullptr;
+    auto It = UserConvs.find(E->getId());
+    return It == UserConvs.end() ? nullptr : &It->second;
+  }
+  void setUserConversion(const Expr *E, UserConversion C) {
+    UserConvs[E->getId()] = C;
+  }
+  /// For as long as it lives, E is seen as it is before it is handed to
+  /// its conversion function: that is how the argument of that function
+  /// is looked at.
+  class BeforeConversion {
+  public:
+    BeforeConversion(const BodyInfo &Info, const Expr *E)
+        : Info(Info), Outer(Info.Unconverted) {
+      Info.Unconverted = E;
+    }
+    ~BeforeConversion() { Info.Unconverted = Outer; }
+
+  private:
+    const BodyInfo &Info;
+    const Expr *Outer;
+  };
 
   //===--- Recording ------------------------------------------------------===//
 
@@ -290,6 +344,8 @@ private:
   llvm::DenseMap<const Expr *, uint64_t> CaseValues;
   llvm::DenseSet<const Stmt *> Exhaustive;
   llvm::DenseMap<const Expr *, llvm::ArrayRef<Expr *>> Expansions;
+  llvm::DenseMap<uint32_t, UserConversion> UserConvs;
+  mutable const Expr *Unconverted = nullptr;
 };
 
 } // namespace kern

@@ -318,6 +318,14 @@ public:
   /// An operator function is an ordinary function with a special name.
   llvm::StringRef getOperatorSpelling() const;
   bool isOperator() const { return !getOperatorSpelling().empty(); }
+  /// Marked 'implicit' (spec §5.2): a constructor with one parameter, or
+  /// a conversion operator, that converts without being asked.
+  bool isConverting() const { return IsConverting; }
+  void setConverting() { IsConverting = true; }
+  /// "operator T()": a member function that turns the object into a T.
+  /// Its name is "operator T" as written, which nothing looks up.
+  bool isConversion() const { return IsConversion; }
+  void setConversion() { IsConversion = true; }
   /// Whether the compiler declared it: the copy and move operations of a
   /// class that declares none of its own (spec §5.4).
   bool isImplicit() const { return IsImplicit; }
@@ -338,6 +346,8 @@ private:
   bool IsDefaulted = false;
   Expr *RequiresClause = nullptr;
   bool IsImplicit = false;
+  bool IsConverting = false;
+  bool IsConversion = false;
   bool Internal = false;
   llvm::StringRef Qualifier;
   llvm::SMLoc QualifierLoc;

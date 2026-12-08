@@ -306,7 +306,8 @@ llvm::StringRef kern::FunctionDecl::getOperatorSpelling() const {
   // "operator" is a keyword, so no ordinary function has a name that
   // continues with punctuation after it.
   llvm::StringRef Rest = getName();
-  if (FnKind != FunctionKind::Function || !Rest.consume_front("operator") ||
+  if (FnKind != FunctionKind::Function || IsConversion ||
+      !Rest.consume_front("operator") ||
       Rest.empty() || llvm::isAlnum(Rest[0]) || Rest[0] == '_')
     return {};
   return Rest;
@@ -455,6 +456,10 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
     New->setDefaulted();
   New->setRequiresClause(F->getRequiresClause());
   New->setPackPattern(F->getParamPack());
+  if (F->isConverting())
+    New->setConverting();
+  if (F->isConversion())
+    New->setConversion();
   return New;
 }
 

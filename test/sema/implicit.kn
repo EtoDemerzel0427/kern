@@ -1,0 +1,53 @@
+// 'implicit' constructors (spec §5.2): what can go wrong.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Meters {
+    int64_t n;
+    implicit Meters(int64_t n) : n{n} {}
+    implicit Meters(int64_t a, int64_t b) : n{a + b} {}
+    // CHECK-DAG: :[[@LINE-1]]:5: error: an 'implicit' constructor takes exactly one parameter: the value it converts
+    implicit int32_t twice() const { return 2; }
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'implicit' goes in front of a constructor with one parameter, or of a conversion operator, 'operator T()'
+    implicit int32_t x = 0;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'implicit' goes in front of a constructor with one parameter, or of a conversion operator, 'operator T()'
+};
+struct Feet {
+    int64_t n;
+    Feet(int64_t n) : n{n} {}
+};
+struct Yards {
+    int64_t n;
+    implicit Yards(Meters m) : n{m.n} {}
+private:
+    implicit Yards(bool b) : n{0} {}
+};
+struct Either {
+    int64_t n;
+    implicit Either(int32_t a) : n{a} {}
+    implicit Either(int16_t a) : n{a} {}
+};
+int64_t feet(Feet f) { return f.n; }
+int64_t yards(Yards y) { return y.n; }
+int64_t either(Either e) { return e.n; }
+int64_t ref(Meters& m) { return m.n; }
+int32_t main() {
+    Feet f = 5;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: cannot initialize a variable of type 'Feet' with a value of type 'int32_t'; 'Feet' has a constructor that takes this value, but it is not marked 'implicit', so write 'Feet{...}'
+    feet(5);
+    // CHECK-DAG: :[[@LINE-1]]:10: error: cannot pass a value of type 'int32_t' to a parameter of type 'Feet'; 'Feet' has a constructor that takes this value, but it is not marked 'implicit', so write 'Feet{...}'
+    yards(5);
+    // CHECK-DAG: :[[@LINE-1]]:11: error: cannot pass a value of type 'int32_t' to a parameter of type 'Yards'
+    yards(true);
+    // CHECK-DAG: :[[@LINE-1]]:11: error: 'Yards' is a private member of 'Yards'
+    int8_t small = 1;
+    either(small);
+    // CHECK-DAG: :[[@LINE-1]]:12: error: converting 'int8_t' to 'Either' is ambiguous: more than one 'implicit' constructor or conversion operator does it equally well; write the conversion out
+    int64_t wide = 1;
+    ref(wide);
+    // CHECK-DAG: :[[@LINE-1]]:9: error: cannot bind a reference of type 'Meters&' to an object of type 'int64_t'; the types must be the same
+    Meters m = 2.5;
+    // CHECK-DAG: :[[@LINE-1]]:16: error: cannot initialize a variable of type 'Meters' with a value of type 'double'
+    Meters ok = 3;
+    Yards y = ok;
+    return 0;
+}

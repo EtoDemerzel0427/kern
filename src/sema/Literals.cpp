@@ -37,6 +37,7 @@ QualType Sema::checkIntegerLiteral(IntegerLiteral *L, QualType Hint,
   }
   setValue(L, Value);
 
+  Hint = literalHint(Hint);
   bool Hinted = Hint && Hint->isInteger();
   QualType Ty = Hinted ? Hint.withoutConst() : Ctx.getInt32Type();
 

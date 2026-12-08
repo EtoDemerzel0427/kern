@@ -57,7 +57,7 @@ void bad(Point p, Point* pp, const Point* cp, int32_t n) {
     p.z = 1;
     // CHECK: classes.kn:[[@LINE-1]]:7: error: 'Point' has no member named 'z'
     p->x = 1;
-    // CHECK: classes.kn:[[@LINE-1]]:8: error: '->' needs a pointer, but the operand has type 'Point'
+    // CHECK: classes.kn:[[@LINE-1]]:8: error: '->' needs a pointer or an object with 'operator->', but the operand has type 'Point'
     pp.x = 1;
     // CHECK: classes.kn:[[@LINE-1]]:8: error: the operand is a pointer of type 'Point*'
     n.x = 1;

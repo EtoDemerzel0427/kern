@@ -318,6 +318,32 @@ private:
   /// How well E fits a parameter of type To; lower is better, and -1
   /// means it cannot be passed (spec §6).
   int conversionRank(const Expr *E, QualType To) const;
+  /// The same without the conversions through an 'implicit' constructor
+  /// or conversion operator.
+  int standardRank(const Expr *E, QualType To) const;
+  /// The function that converts E to the class or from the class it is
+  /// not: an 'implicit' constructor of To taking what E is, or an
+  /// 'implicit' conversion operator of E's class giving a To. With
+  /// AllowExplicit the conversion operators need not be marked: the
+  /// conversion was asked for, as in "bool(x)" or "if (x)". Null if there
+  /// is none; Ambiguous if two are equally good.
+  const FunctionDecl *findUserConversion(const Expr *E, QualType To,
+                                         bool &Ambiguous,
+                                         bool AllowExplicit = false) const;
+  /// Hands E to Fn where it is used (see UserConversion). False after an
+  /// error.
+  bool applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
+                           ConversionSite Site);
+  /// Where a bool is asked for by the language itself - a condition, the
+  /// operands of '!', '&&' and '||' - an object of a class with "operator
+  /// bool" is converted by it, marked 'implicit' or not: asking is what
+  /// the place does. True if E is a bool afterwards.
+  bool convertToBool(Expr *E);
+  /// An integer literal that is passed to a class: the type its one
+  /// 'implicit' constructor from an integer takes, so that "return 5;"
+  /// works for a function returning optional<uint8_t>. Hint itself
+  /// otherwise.
+  QualType literalHint(QualType Hint) const;
   /// How an expression of class type initializes a new object.
   enum class InitSource {
     InPlace, // T{...} or f(): the new object is built directly

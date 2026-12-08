@@ -1357,7 +1357,23 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
     F->setReturnType({});
     return false;
   };
+  if (F->isConversion()) {
+    if (!IsPattern && F->getReturnType()->isVoid())
+      return Fail("a conversion operator cannot convert to 'void'");
+    return true;
+  }
   llvm::StringRef Op = F->getOperatorSpelling();
+  if (Op == "->") {
+    // "p->m" is "(p.operator->())->m": the operator says where the
+    // object is.
+    if (!R || !F->getParams().empty() || F->isVariadic())
+      return Fail("'operator->' is a member function without parameters");
+    if (!IsPattern && !F->getReturnType()->isPointer())
+      return Fail("'operator->' returns a pointer to the object whose "
+                  "members 'p->m' names, not '" +
+                  toString(F->getReturnType()) + "'");
+    return true;
+  }
   if (Op.empty()) {
     if (F->isDefaulted())
       return Fail("only a constructor, a destructor or an assignment "
@@ -2174,7 +2190,7 @@ void Sema::checkCompound(CompoundStmt *S, bool NewScope) {
 
 Expr *Sema::checkCondition(Expr *Cond) {
   QualType Ty = checkExpr(Cond);
-  if (!Ty || Ty->isBool())
+  if (!Ty || Ty->isBool() || convertToBool(Cond))
     return Cond;
   // No implicit conversion to bool (spec §7.1).
   const char *Fix = Ty->isPointer()   ? "; compare it with nullptr"
@@ -2323,8 +2339,10 @@ void Sema::checkStmt(Stmt *S) {
         // owner gave up.
         bool IsOwnObject = DeclTy && (!DeclTy->isReference() ||
                                       DeclTy->isRValueReference());
+        // The object need not be of the type returned: handed to an
+        // 'implicit' constructor of that type it is given up as well.
         if (IsOwnObject && !DeclTy.getNonReferenceType().isConst() &&
-            DeclTy.getNonReferenceType().getType() == RetTy.getType()) {
+            DeclTy.getNonReferenceType()->isRecord()) {
           Body->setImplicitMove(R->getValue());
         }
       }

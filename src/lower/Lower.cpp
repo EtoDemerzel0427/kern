@@ -223,6 +223,11 @@ private:
   /// Assigns the object at Src to the one at Dest with the copy or move
   /// assignment operator of their class.
   void emitAssign(Value Dest, Value Src, QualType T, bool IsMove);
+  /// E where it is handed to an 'implicit' constructor or to a conversion
+  /// operator (spec §5.2). Dest is as for emitCall. Returns what the call
+  /// instruction gives: an address if the function returns a reference.
+  Value emitUserConversion(const Expr *E, const UserConversion &C,
+                           Value Dest = {});
   /// Runs a constructor on the raw storage at Dest.
   void emitConstructorCall(const FunctionDecl *Ctor, Value Dest,
                            llvm::ArrayRef<Expr *> Args);
@@ -946,7 +951,36 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
 // Expressions
 //===----------------------------------------------------------------------===//
 
+Value Lowerer::Impl::emitUserConversion(const Expr *E, const UserConversion &C,
+                                        Value Dest) {
+  // From here on E is what it is before the conversion: the argument.
+  BodyInfo::BeforeConversion Raw(*Info, E);
+  const FunctionDecl *Fn = C.Fn;
+  QualType Result = Fn->isConstructor() ? C.Ty : Fn->getReturnType();
+  bool ResultIsTemporary = false;
+  if (isAggregate(Result) && !Dest) {
+    Dest = B.slot(Result, "tmp");
+    ResultIsTemporary = true;
+  }
+  Value Call;
+  if (Fn->isConstructor()) {
+    emitConstructorCall(Fn, Dest, {const_cast<Expr *>(E)});
+    Call = Dest;
+  } else {
+    llvm::SmallVector<Value, 2> Args;
+    if (returnsIndirectly(Fn))
+      Args.push_back(Dest);
+    Args.push_back(emitObjectAddress(E));
+    Call = emitCallTo(Fn, Args);
+  }
+  if (ResultIsTemporary)
+    pushTemporary(Dest, Result);
+  return Call;
+}
+
 Value Lowerer::Impl::emitLValue(const Expr *E) {
+  if (const UserConversion *C = Info->userConversionOf(E))
+    return emitUserConversion(E, *C); // "operator T&()"
   // An operator function returning "T&": "v[i]", "a = b", "++it".
   if (operatorOf(E))
     return emitOverloadedOperator(E);
@@ -1061,6 +1095,12 @@ Value Lowerer::Impl::emitMemberAddress(const MemberExpr *E) {
 }
 
 void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
+  // A conversion through a constructor, or through a conversion operator
+  // that returns an object, builds its result straight in Dest.
+  if (const UserConversion *C = Info->userConversionOf(E); C && !C->LValue) {
+    emitUserConversion(E, *C, Dest);
+    return;
+  }
   // An expression that names an existing object: the new object is a
   // copy of it, or, for std::move(x) and the like, takes over its value.
   if (isGLValue(E)) {
@@ -1165,6 +1205,12 @@ Value Lowerer::Impl::emitZeroValue(QualType T) {
 }
 
 Value Lowerer::Impl::emitRValue(const Expr *E) {
+  if (const UserConversion *C = Info->userConversionOf(E)) {
+    Value V = emitUserConversion(E, *C);
+    if (C->Fn->getReturnType()->isReference())
+      V = B.load(V, C->Ty);
+    return C->Converted ? emitConversion(V, C->Ty, C->Converted) : V;
+  }
   // A conversion nobody wrote: the value of E itself, then converted.
   const ExprInfo &I = Info->get(E);
   Value V = emitOwnRValue(E);

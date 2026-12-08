@@ -150,6 +150,7 @@ std::string mangleOperator(llvm::StringRef Spelling) {
                          .Case("|=", "oR").Case("^=", "eO").Case("<<=", "lS")
                          .Case(">>=", "rS").Case("!", "nt").Case("~", "co")
                          .Case("[]", "ix").Case("()", "cl").Case("++", "pp").Case("--", "mm")
+                         .Case("->", "pt")
                          .Default(nullptr);
   assert(Code && "the parser accepted an operator without a code");
   return std::string("o") + Code;
@@ -185,7 +186,11 @@ std::string kern::getSymbolName(const FunctionDecl *F) {
     Name += 'C';
   else if (F->isDestructor())
     Name += 'D';
-  else if (F->isOperator()) {
+  else if (F->isConversion()) {
+    // "operator T()": cv and the type, as in the Itanium C++ ABI.
+    Name += "ocv";
+    mangleType(F->getReturnType(), Name);
+  } else if (F->isOperator()) {
     // One made from a template is another function than one written out
     // with the same parameters.
     Name += mangleOperator(F->getOperatorSpelling());

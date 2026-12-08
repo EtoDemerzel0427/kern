@@ -1,0 +1,93 @@
+// Conversion operators and 'operator->' (spec §5.2, §5.6). 'operator bool'
+// is used where the language asks for a bool - conditions, '!', '&&',
+// '||' - and where it is written out; only one marked 'implicit'
+// converts anywhere else.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      set
+// CHECK-NEXT: null
+// CHECK-NEXT: 2
+// CHECK-NEXT: -> -> -> 7 7
+// CHECK-NEXT: ->c 2
+// CHECK-NEXT: 11 1
+// CHECK-NEXT: 21.5 10.75 21 21
+// CHECK-NEXT: not on
+// CHECK-NEXT: 30 30
+// CHECK-NEXT: 8
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Point { int32_t x; int32_t y; };
+
+class Ptr {
+public:
+    Ptr(Point* p) : p{p} {}
+    operator bool() const { return p != nullptr; }
+    Point* operator->() { printf(c"-> "); return p; }
+    const Point* operator->() const { printf(c"->c "); return p; }
+    Point& operator*() { return *p; }
+    int32_t sum() const { return p->x + p->y; }
+private:
+    Point* p;
+};
+
+struct Celsius {
+    double deg;
+    implicit operator double() const { return deg; }
+    operator int32_t() const { return int32_t(deg); }
+};
+
+struct Flag {
+    bool on;
+    operator bool() const { return on; }
+    bool operator!() const { printf(c"not "); return !on; }
+};
+
+struct Wrapper {
+    Point p;
+    operator Point&() { return p; }
+    implicit operator Point() const { return Point{p.x * 10, p.y * 10}; }
+};
+
+template <typename T>
+struct Opt {
+    T v;
+    bool has;
+    operator bool() const { return has; }
+    T* operator->() { return &v; }
+};
+
+double half(double d) { return d / 2.0; }
+int32_t width(Point p) { return p.x; }
+
+int32_t main() {
+    Point pt{1, 2};
+    Ptr p{&pt};
+    Ptr null{nullptr};
+    if (p) { printf(c"set\n"); }
+    if (!null) { printf(c"null\n"); }
+    printf(c"%d\n", int32_t(p && !null) + int32_t(null || p));
+    p->x = 5;
+    printf(c"%d %d\n", p->x + p->y, p.sum());
+    const Ptr cp{&pt};
+    printf(c"%d\n", cp->y);
+    int32_t n = p ? 1 : 2;
+    while (null) {}
+    for (int32_t i = 0; p && i < 1; ++i) { n += 10; }
+    printf(c"%d %d\n", n, int32_t(bool(p)));
+
+    Celsius c{21.5};
+    double d = c;
+    printf(c"%g %g %d %d\n", d, half(c), int32_t(c), static_cast<int32_t>(c));
+
+    Flag f{true};
+    if (!f) { printf(c"off\n"); } else { printf(c"on\n"); }
+
+    Wrapper w{Point{3, 4}};
+    Point copy = w;
+    printf(c"%d %d\n", copy.x, width(w));
+
+    Opt<Point> o{Point{7, 8}, true};
+    if (o) { printf(c"%d\n", o->y); }
+    return 0;
+}

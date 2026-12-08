@@ -1,0 +1,89 @@
+// Constructors marked 'implicit' (spec §5.2): a value is converted to the
+// class where one is wanted - an argument, a return value, an initializer,
+// the right side of an assignment. One conversion of this kind at a time.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      7 3 9 3
+// CHECK-NEXT: 2 1 1
+// CHECK-NEXT: 11 200 4
+// CHECK-NEXT: make 1
+// CHECK-NEXT: move 1
+// CHECK-NEXT: move 1001
+// CHECK-NEXT: drop 1001
+// CHECK-NEXT: drop 1
+// CHECK-NEXT: held 2001
+// CHECK-NEXT: drop 2001
+// CHECK-NEXT: make 2
+// CHECK-NEXT: move 2
+// CHECK-NEXT: drop 2
+// CHECK-NEXT: make 7
+// CHECK-NEXT: held 1002 7
+// CHECK-NEXT: drop 7
+// CHECK-NEXT: drop 1002
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Res {
+    int32_t id;
+    Res(int32_t id) : id{id} { printf(c"make %d\n", id); }
+    Res(const Res& o) : id{o.id + 100} { printf(c"copy %d\n", o.id); }
+    Res(Res&& o) : id{o.id + 1000} { printf(c"move %d\n", o.id); }
+    ~Res() { printf(c"drop %d\n", id); }
+};
+
+struct Meters {
+    int64_t n;
+    implicit Meters(int64_t n) : n{n} {}
+};
+
+struct Holder {
+    Res r;
+    implicit Holder(Res r) : r{std::move(r)} {}
+    implicit Holder(const Meters& m) : r{int32_t(m.n)} {}
+};
+
+struct Small {
+    uint8_t v;
+    implicit Small(uint8_t v) : v{v} {}
+};
+
+template <typename T>
+struct Box {
+    T v;
+    implicit Box(const T& v) : v{v} {}
+};
+
+int64_t len(Meters m) { return m.n; }
+int64_t len_ref(const Meters& m) { return m.n; }
+int64_t over(Meters m) { return 1; }
+int64_t over(int64_t m) { return 2; }
+int64_t over2(Meters m) { return 1; }
+int64_t over2(const char* s) { return 2; }
+Meters make(int32_t n) { return n; }
+Holder hold(int32_t id) {
+    Res r{id};
+    return r;
+}
+Small small() { return 200; }
+Box<int32_t> box(int32_t v) { return v; }
+int32_t unbox(Box<int32_t> b) { return b.v; }
+
+int32_t main() {
+    int32_t i = 3;
+    Meters m = 5;
+    Meters n = i;
+    m = 7;
+    printf(c"%lld %lld %lld %lld\n", m.n, n.n, len(9), len_ref(i));
+    printf(c"%lld %lld %lld\n", over(i), over(m), over2(4));
+    printf(c"%lld %d %d\n", make(11).n, int32_t(small().v), unbox(i) + box(1).v);
+    {
+        Holder h = hold(1);
+        printf(c"held %d\n", h.r.id);
+    }
+    {
+        Holder h = Res{2};
+        Holder g = m;
+        printf(c"held %d %d\n", h.r.id, g.r.id);
+    }
+    return 0;
+}

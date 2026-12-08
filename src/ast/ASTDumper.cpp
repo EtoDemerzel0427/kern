@@ -40,6 +40,16 @@ public:
   void dump(const Stmt *S);
   void dump(const Expr *E) {
     // A conversion nobody wrote is shown as a node around the expression.
+    if (const UserConversion *C = Info ? Info->userConversionOf(E) : nullptr) {
+      header("UserConversionExpr", E->getLoc()) << " : '";
+      printType(C->Converted ? C->Converted : C->Ty, OS);
+      OS << "' " << (C->Fn->isConstructor() ? "constructor" : "operator")
+         << '\n';
+      Indent I(*this);
+      BodyInfo::BeforeConversion Raw(*Info, E);
+      dump(E);
+      return;
+    }
     if (Info && Info->get(E).Converted) {
       header("ImplicitCastExpr", E->getLoc()) << " : '";
       printType(Info->get(E).Converted, OS);

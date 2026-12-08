@@ -6,6 +6,7 @@
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 
 using namespace kern;
@@ -1564,6 +1565,21 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
                           llvm::StringRef ClassName) {
   llvm::SMLoc Start = cur().getLocation();
 
+  // "implicit" in front of a constructor or a conversion operator: it
+  // converts without being asked (spec §5.2).
+  llvm::SMLoc ImplicitLoc;
+  if (cur().is(tok::kw_implicit)) {
+    ImplicitLoc = consume().getLocation();
+    bool IsCtor = cur().is(tok::identifier) && cur().getText() == ClassName &&
+                  peek().is(tok::l_paren);
+    if (!IsCtor && cur().isNot(tok::kw_operator)) {
+      error(ImplicitLoc,
+            "'implicit' goes in front of a constructor with one parameter, "
+            "or of a conversion operator, 'operator T()'");
+      return nullptr;
+    }
+  }
+
   // Everything a class can contain besides data members comes later. Each
   // gets its own message so that the limitation is obvious.
   switch (cur().getKind()) {
@@ -1594,11 +1610,48 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   case tok::kw_union:
     errorAtCur("nested types are not implemented yet");
     return nullptr;
-  case tok::kw_operator:
-    // No return type in front: "operator T()".
-    errorAtCur("conversion operators are not implemented yet; an operator "
-               "function needs its return type in front");
-    return nullptr;
+  case tok::kw_operator: {
+    // No return type in front: "operator T()", which turns the object
+    // into a T.
+    Token Op = consume();
+    if (!isTypeStart(cur())) {
+      error(Op.getLocation(),
+            "an operator function needs its return type in front, as in "
+            "'bool operator==(...)'; only a conversion operator, 'operator "
+            "T()', starts with 'operator'");
+      return nullptr;
+    }
+    TypeRepr *To = parseType();
+    if (!To)
+      return nullptr;
+    if (cur().isNot(tok::l_paren)) {
+      errorAtCur("expected '()' after the type a conversion operator "
+                 "converts to");
+      return nullptr;
+    }
+    std::string Name = "operator ";
+    {
+      llvm::raw_string_ostream OS(Name);
+      printTypeRepr(To, OS);
+    }
+    FunctionDecl *F = parseFunctionAfterName(
+        Start, To, Op, /*IsExternC=*/false, /*IsMember=*/true,
+        Ctx.copyString(Name));
+    if (!F)
+      return nullptr;
+    F->setAccess(Access);
+    // The declaration has been read to its end, so it is kept after this
+    // error: nothing has to be skipped.
+    if (!F->getParams().empty() || F->isVariadic()) {
+      error(Op.getLocation(), "a conversion operator takes no parameters: "
+                              "it converts the object it is called on");
+      return F;
+    }
+    F->setConversion();
+    if (ImplicitLoc.isValid())
+      F->setConverting();
+    return F;
+  }
   default:
     break;
   }
@@ -1606,8 +1659,18 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       peek().is(tok::l_paren)) {
     FunctionDecl *F =
         parseConstructorOrDestructor(Start, consume(), /*IsDestructor=*/false);
-    if (F)
-      F->setAccess(Access);
+    if (!F)
+      return nullptr;
+    F->setAccess(Access);
+    if (ImplicitLoc.isValid()) {
+      if (F->getParams().size() != 1 || F->getParams()[0]->isPack()) {
+        error(ImplicitLoc,
+              "an 'implicit' constructor takes exactly one parameter: the "
+              "value it converts");
+        return F;
+      }
+      F->setConverting();
+    }
     return F;
   }
 
@@ -1769,11 +1832,12 @@ llvm::StringRef Parser::parseOperatorName() {
     consume();
     return "operator()";
   case tok::arrow:
-    errorAtCur("'operator->' is not implemented yet");
-    return {};
+    consume();
+    return "operator->";
   default:
     if (isTypeStart(Op))
-      errorAtCur("conversion operators are not implemented yet");
+      errorAtCur("a conversion operator is written without a return type in "
+                 "front and inside its class: 'operator T() const { ... }'");
     else
       errorAtCur("expected an operator after 'operator'");
     return {};
