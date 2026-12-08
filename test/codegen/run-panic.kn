@@ -1,0 +1,48 @@
+// std::panic and [[noreturn]]: a call that never comes back can end a
+// function that returns a value. The message goes to standard error and
+// the program is aborted.
+// RUN: %kernc %s -o %t
+// RUN: not %t > %t.out 2> %t.err
+// RUN: FileCheck %s --check-prefix=OUT < %t.out
+// OUT:      1 100 5
+// OUT-NEXT: stopping
+// OUT-NOT:  not reached
+// RUN: not --crash %t please 2>&1 | FileCheck %s --check-prefix=PANIC
+// PANIC: panic: asked to
+
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+[[noreturn]] extern "C" void exit(int32_t code);
+
+enum class Kind { Small, Large };
+
+[[noreturn]] void stop(int32_t code) {
+    printf(c"stopping\n");
+    exit(code);
+}
+
+// No return after the call: control does not get there.
+int32_t size(Kind k) {
+    if (k == Kind::Small) { return 1; }
+    if (k == Kind::Large) { return 100; }
+    std::panic(c"not a kind");
+}
+
+int32_t checked(int32_t x) {
+    if (x >= 0) {
+        return x;
+    } else {
+        stop(3);
+    }
+}
+
+int32_t main(int32_t argc, char** argv) {
+    printf(c"%d %d %d\n", size(Kind::Small), size(Kind::Large), checked(5));
+    if (argc > 1) {
+        std::panic(c"asked to");
+    }
+    checked(-1);
+    printf(c"not reached\n");
+    return 0;
+}

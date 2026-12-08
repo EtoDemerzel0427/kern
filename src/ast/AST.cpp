@@ -474,6 +474,7 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
   New->setMemberInits(F->getMemberInits());
   New->setConstructorIndex(F->getConstructorIndex());
   New->setNodiscard(F->isNodiscard());
+  New->setNoreturn(F->isNoreturn());
   if (F->isDefaulted())
     New->setDefaulted();
   New->setRequiresClause(F->getRequiresClause());

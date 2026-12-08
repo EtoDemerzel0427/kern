@@ -24,6 +24,21 @@ Expr *ignoreParens(Expr *E) {
 
 /// Whether E is an integer literal, possibly signed and parenthesized:
 /// 1, -1, (1), -(1). Such an expression takes its type from context.
+/// Whether the type of E can depend on what it is used for: a literal
+/// takes the type of the place it goes to. Anything else can be checked
+/// on its own without changing what it means.
+bool dependsOnHint(const Expr *E) {
+  while (const auto *P = dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  if (isa<IntegerLiteral>(E) || isa<BinaryExpr>(E))
+    return true;
+  if (const auto *U = dyn_cast<UnaryExpr>(E))
+    return dependsOnHint(U->getOperand());
+  if (const auto *C = dyn_cast<ConditionalExpr>(E))
+    return dependsOnHint(C->getThen()) || dependsOnHint(C->getElse());
+  return false;
+}
+
 bool isIntegerLiteralForm(Expr *E) {
   while (true) {
     E = ignoreParens(E);
@@ -2090,6 +2105,42 @@ QualType Sema::checkInitList(InitListExpr *E) {
     // initializer, or zero if they have none, as in C++.
     const RecordDecl *R = Ty->getRecordDecl();
     llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+
+    // "Meters(f)" where the class of f has a conversion operator to
+    // Meters: the type is written out, so the operator need not be
+    // 'implicit', as for a conversion to a type that is not a class. A
+    // way of creating a Meters from f directly comes first, as in C++.
+    if (Args.size() == 1 && !dependsOnHint(Args[0])) {
+      QualType ArgTy = typeOf(Args[0]) ? typeOf(Args[0]) : checkExpr(Args[0]);
+      if (!ArgTy)
+        return {};
+      ArgTy = ArgTy.withoutConst();
+      auto Direct = [&] {
+        if (R->getConstructors().empty())
+          return !Fields.empty() && Fields[0]->getType() &&
+                 isImplicitlyConvertible(
+                     ArgTy, Fields[0]->getType().withoutConst());
+        for (const FunctionDecl *C : R->getConstructors())
+          if (C->getParams().size() == 1 && C->getParams()[0]->getType() &&
+              isImplicitlyConvertible(ArgTy, C->getParams()[0]
+                                                 ->getType()
+                                                 .getNonReferenceType()
+                                                 .withoutConst()))
+            return true;
+        return false;
+      };
+      bool Ambiguous = false;
+      if (ArgTy->isRecord() && ArgTy->getRecordDecl() != R && !Direct())
+        if (const FunctionDecl *Fn = findUserConversion(
+                Args[0], Ty, Ambiguous, /*AllowExplicit=*/true)) {
+          if (!applyUserConversion(Args[0], Fn, Ty,
+                                   ConversionSite::Initialization))
+            return {};
+          Body->setCopy(E);
+          setType(E, Ty);
+          return Ty;
+        }
+    }
 
     // A class with constructors is only ever created through one of them.
     if (!R->getConstructors().empty()) {

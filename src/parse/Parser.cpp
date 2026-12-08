@@ -93,7 +93,7 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
   }
 }
 
-bool Parser::parseAttributes(bool &Nodiscard) {
+bool Parser::parseAttributes(bool &Nodiscard, bool *Noreturn) {
   while (cur().is(tok::l_square) && peek().is(tok::l_square)) {
     consume();
     consume();
@@ -104,6 +104,12 @@ bool Parser::parseAttributes(bool &Nodiscard) {
     }
     if (Name == "nodiscard") {
       Nodiscard = true;
+    } else if (Name == "noreturn") {
+      if (!Noreturn) {
+        errorAtCur("'[[noreturn]]' goes in front of a function");
+        return false;
+      }
+      *Noreturn = true;
     } else if (Name == "maybe_unused" || Name == "deprecated") {
       errorAtCur("'[[" + Name + "]]' is not implemented yet");
       return false;
@@ -113,13 +119,13 @@ bool Parser::parseAttributes(bool &Nodiscard) {
       return false;
     } else {
       errorAtCur("unknown attribute '" + Name +
-                 "'; the attributes are '[[nodiscard]]' and "
-                 "'[[fallthrough]]'");
+                 "'; the attributes are '[[nodiscard]]', '[[noreturn]]' "
+                 "and '[[fallthrough]]'");
       return false;
     }
     consume();
     if (cur().is(tok::l_paren)) {
-      errorAtCur("'[[nodiscard]]' with a reason is not implemented yet");
+      errorAtCur("an attribute with arguments is not implemented yet");
       return false;
     }
     if (!expect(tok::r_square, "to close the attribute") ||
@@ -133,8 +139,8 @@ bool Parser::parseDeclAttributes() {
   if (cur().isNot(tok::l_square) || peek().isNot(tok::l_square))
     return true;
   llvm::SMLoc Loc = cur().getLocation();
-  bool Nodiscard = false;
-  if (!parseAttributes(Nodiscard))
+  bool Nodiscard = false, Noreturn = false;
+  if (!parseAttributes(Nodiscard, &Noreturn))
     return false;
   if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
     error(Loc, "for a class the attribute goes behind '" + cur().getText() +
@@ -154,11 +160,14 @@ bool Parser::parseDeclAttributes() {
       break;
     }
   if (!IsFunction) {
-    error(Loc, "'[[nodiscard]]' goes in front of a function that returns a "
-               "value, or behind 'struct' for a class");
+    error(Loc, Noreturn
+                   ? "'[[noreturn]]' goes in front of a function"
+                   : "'[[nodiscard]]' goes in front of a function that "
+                     "returns a value, or behind 'struct' for a class");
     return false;
   }
-  PendingNodiscard = true;
+  PendingNodiscard = Nodiscard;
+  PendingNoreturn = Noreturn;
   return true;
 }
 
@@ -1954,6 +1963,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   uint32_t FirstExpr = Ctx.getNextExprId();
   NumLocals = 0;
   bool Nodiscard = std::exchange(PendingNodiscard, false);
+  bool Noreturn = std::exchange(PendingNoreturn, false);
   consume(); // '('
 
   llvm::SaveAndRestore<const char *> AutoParams(
@@ -2055,6 +2065,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                      Ctx.copyArray<ParamDecl *>(Params), Body,
                                      IsExternC, IsVariadic, rangeFrom(Start));
   F->setNodiscard(Nodiscard);
+  F->setNoreturn(Noreturn);
   F->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   F->setNumLocals(NumLocals);
   F->setConst(IsConst);

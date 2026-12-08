@@ -1,0 +1,21 @@
+// A conversion operator that is not 'implicit' takes the type written
+// out; it does not make an argument fit a constructor.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Meters { double v; };
+struct Feet { double v; operator Meters() const { return Meters{v}; } };
+struct Named { Meters m; Named(Meters x) : m{x} {} };
+struct Other { int32_t v; };
+void take(Meters m) {}
+int32_t main() {
+    Feet f{1.0};
+    Meters a = f;
+    // CHECK-DAG: :[[@LINE-1]]:16: error: cannot initialize a variable of type 'Meters' with a value of type 'Feet'
+    take(f);
+    // CHECK-DAG: :[[@LINE-1]]:10: error: cannot pass a value of type 'Feet' to a parameter of type 'Meters'
+    Named n = Named(f);
+    // CHECK-DAG: :[[@LINE-1]]:15: error: no constructor of 'Named' accepts these arguments
+    Meters b = Meters(Other{1});
+    // CHECK-DAG: :[[@LINE-1]]:23: error: cannot initialize a variable of type 'double' with a value of type 'Other'
+    return 0;
+}

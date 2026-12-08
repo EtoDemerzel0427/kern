@@ -1272,6 +1272,11 @@ bool Sema::resolveSignature(FunctionDecl *F) {
   }
   if (!Valid)
     return false;
+  if (F->isNoreturn() && !Ret->isVoid()) {
+    error(F->getNameLoc(), "'" + F->getName() + "' is marked '[[noreturn]]', "
+                           "so it returns nothing: its type is 'void'");
+    return false;
+  }
   if (F->isNodiscard() && Ret->isVoid()) {
     error(F->getNameLoc(), "'" + F->getName() + "' is marked "
                            "'[[nodiscard]]' and returns nothing");
@@ -1691,6 +1696,13 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
     error(F->getBody()->getRange().End,
           "control can reach the end of '" + F->getName() +
               "' without returning a value");
+  // What callers are told has to be true: they have no code for the
+  // function coming back.
+  if (F->isNoreturn() && !neverFallsThrough(F->getBody()))
+    error(F->getBody()->getRange().End,
+          "'" + F->getName() + "' is marked '[[noreturn]]', and control "
+          "can reach its end; it has to end in a call of a function that "
+          "does not return, or loop forever");
 
   CurFunction = nullptr;
   const BodyInfo &Info = *Body;
@@ -1740,6 +1752,15 @@ bool Sema::neverFallsThrough(const Stmt *S) const {
   switch (S->getKind()) {
   case Stmt::K_Return:
     return true;
+  case Stmt::K_Expr: {
+    // "std::panic(...);": a call of a function that does not come back.
+    const Expr *E = cast<ExprStmt>(S)->getExpr();
+    while (const auto *P = dyn_cast<ParenExpr>(E))
+      E = P->getInner();
+    const auto *Call = dyn_cast<CallExpr>(E);
+    const FunctionDecl *Callee = Call ? Body->calleeOf(Call) : nullptr;
+    return Callee && Callee->isNoreturn();
+  }
   case Stmt::K_Compound:
     for (const Stmt *Child : cast<CompoundStmt>(S)->getBody())
       if (neverFallsThrough(Child))
@@ -2555,6 +2576,9 @@ void Sema::checkStmt(Stmt *S) {
   case Stmt::K_Return: {
     auto *R = cast<ReturnStmt>(S);
     QualType RetTy = CurFunction->getReturnType();
+    if (CurFunction->isNoreturn())
+      error(R->getLoc(), "'" + CurFunction->getName() +
+                             "' is marked '[[noreturn]]' and returns here");
     if (!R->getValue()) {
       if (!RetTy->isVoid())
         error(R->getLoc(), "'" + CurFunction->getName() +

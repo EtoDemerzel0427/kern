@@ -1,4 +1,5 @@
-// Attributes: where [[nodiscard]] can go, and the ones that do not exist.
+// Attributes: where [[nodiscard]] and [[noreturn]] can go, what a
+// [[noreturn]] function has to keep to, and the ones that do not exist.
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 [[nodiscard]] void nothing() {}
@@ -10,9 +11,9 @@
 [[maybe_unused]] int32_t a() { return 1; }
 // CHECK-DAG: :[[@LINE-1]]:3: error: '{{\[\[}}maybe_unused]]' is not implemented yet
 [[sparkly]] int32_t b() { return 1; }
-// CHECK-DAG: :[[@LINE-1]]:3: error: unknown attribute 'sparkly'; the attributes are '{{\[\[}}nodiscard]]' and '{{\[\[}}fallthrough]]'
+// CHECK-DAG: :[[@LINE-1]]:3: error: unknown attribute 'sparkly'; the attributes are '{{\[\[}}nodiscard]]', '{{\[\[}}noreturn]]' and '{{\[\[}}fallthrough]]'
 [[nodiscard("why")]] int32_t c() { return 1; }
-// CHECK-DAG: :[[@LINE-1]]:12: error: '{{\[\[}}nodiscard]]' with a reason is not implemented yet
+// CHECK-DAG: :[[@LINE-1]]:12: error: an attribute with arguments is not implemented yet
 struct S {
     [[nodiscard]] S() {}
     // CHECK-DAG: :[[@LINE-1]]:5: error: '{{\[\[}}nodiscard]]' goes in front of a function that returns a value, or behind 'struct' for a class
@@ -20,4 +21,19 @@ struct S {
     // CHECK-DAG: :[[@LINE-1]]:5: error: '{{\[\[}}nodiscard]]' goes in front of a function that returns a value, or behind 'struct' for a class
     [[nodiscard]] int32_t get() const { return 1; }
 };
+[[noreturn]] int32_t value() { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:22: error: 'value' is marked '{{\[\[}}noreturn]]', so it returns nothing: its type is 'void'
+[[noreturn]] void comes_back(bool b) {
+    if (b) { return; }
+    // CHECK-DAG: :[[@LINE-1]]:14: error: 'comes_back' is marked '{{\[\[}}noreturn]]' and returns here
+}
+// CHECK-DAG: :[[@LINE-1]]:2: error: 'comes_back' is marked '{{\[\[}}noreturn]]', and control can reach its end; it has to end in a call of a function that does not return, or loop forever
+[[noreturn]] void falls() {}
+// CHECK-DAG: :[[@LINE-1]]:29: error: 'falls' is marked '{{\[\[}}noreturn]]', and control can reach its end; it has to end in a call of a function that does not return, or loop forever
+[[noreturn]] void loops() { while (true) {} }
+struct [[noreturn]] S { int32_t v; };
+// CHECK-DAG: :[[@LINE-1]]:10: error: '{{\[\[}}noreturn]]' goes in front of a function
+int32_t after() {
+    loops();
+}
 int32_t main() { return 0; }

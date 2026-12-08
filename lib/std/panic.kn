@@ -1,11 +1,26 @@
-// What the library does when a program asks for something that is not
-// there: "o.value()" of an empty optional. The message goes to standard
-// error and the program stops; nothing is unwound (spec §9).
+// Stopping a program that cannot go on. The message goes to standard
+// error and the program ends there: nothing is unwound, no destructor
+// runs (spec §9).
 
-extern "C" void abort();
+[[noreturn]] extern "C" void abort();
 extern "C" int64_t write(int32_t fd, const char* buf, size_t count);
 
-void fail(const char* msg, size_t length) {
+// What the library itself stops with: "o.value()" of an empty optional.
+[[noreturn]] void fail(const char* msg, size_t length) {
     write(2, msg, length);
+    abort();
+}
+
+/// Stops the program with a message: "std::panic(c"the queue is full");"
+/// prints "panic: the queue is full". A call never comes back, so a
+/// function may end in one where it would have to return a value.
+export [[noreturn]] void panic(const char* msg) {
+    size_t length = 0;
+    while (msg[length] != '\0') {
+        length += 1;
+    }
+    write(2, c"panic: ", 7);
+    write(2, msg, length);
+    write(2, c"\n", 1);
     abort();
 }

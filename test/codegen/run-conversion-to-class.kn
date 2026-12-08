@@ -1,0 +1,53 @@
+// "Meters(f)" and "Meters{f}" through a conversion operator of the class
+// of f, which need not be 'implicit' since the type is written out. A way
+// of making the object from the value directly comes first.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      5 5 5 5 2 2 5 10
+// CHECK-NEXT: 101 101 10 -1
+// CHECK-NEXT: ~Tag 101
+// CHECK-NEXT: ~Tag 101
+
+extern "C" int32_t printf(const char* fmt, ...);
+struct Meters { double v; };
+struct Feet {
+    double v;
+    operator Meters() const { return Meters{v * 0.5}; }
+    operator int32_t() const { return int32_t(v); }
+};
+struct Loose { double v; implicit operator Meters() const { return Meters{v}; } };
+// A class with constructors, reached through an operator of another class.
+struct Tag {
+    int32_t id;
+    Tag(int32_t i) : id{i} {}
+    ~Tag() { printf(c"~Tag %d\n", id); }
+};
+struct Source {
+    int32_t n;
+    operator Tag() const { return Tag{n + 100}; }
+};
+// A member that can be made from the value directly comes first.
+struct Wrap { Feet inner; };
+struct Sneaky { double v; operator Wrap() const { return Wrap{Feet{-1.0}}; } };
+Feet make() { return Feet{4.0}; }
+
+int32_t main() {
+    Feet f{10.0};
+    Meters a = Meters(f);
+    Meters b = Meters{f};
+    Meters c{f};
+    Meters d = static_cast<Meters>(f);
+    Loose l{2.0};
+    Meters e = l;
+    Meters g = Meters(make());
+    bool yes = true;
+    Meters h = Meters(yes ? f : make());
+    printf(c"%g %g %g %g %g %g %g %d\n", a.v, b.v, c.v, d.v, e.v, g.v, h.v, int32_t(f));
+    Source s{1};
+    Tag t = Tag(s);
+    Tag u{s};
+    Wrap w = Wrap{f};
+    Wrap x = Wrap(Sneaky{3.0});
+    printf(c"%d %d %g %g\n", t.id, u.id, w.inner.v, x.inner.v);
+    return 0;
+}

@@ -375,6 +375,9 @@ public:
   /// "[[nodiscard]]": what the function returns should not be thrown away.
   bool isNodiscard() const { return Nodiscard; }
   void setNodiscard(bool N = true) { Nodiscard = N; }
+  /// "[[noreturn]]": a call of the function never comes back.
+  bool isNoreturn() const { return Noreturn; }
+  void setNoreturn(bool N = true) { Noreturn = N; }
   void setConverting() { IsConverting = true; }
   /// "operator T()": a member function that turns the object into a T.
   /// Its name is "operator T" as written, which nothing looks up.
@@ -404,6 +407,7 @@ private:
   bool IsConversion = false;
   bool Internal = false;
   bool Nodiscard = false;
+  bool Noreturn = false;
   llvm::StringRef Qualifier;
   llvm::SMLoc QualifierLoc;
   const ParamDecl *PackPattern = nullptr;

@@ -326,8 +326,9 @@ private:
   /// "[[nodiscard]]" was written in front of the declaration being
   /// parsed, and nothing has taken it yet.
   bool PendingNodiscard = false;
+  bool PendingNoreturn = false;
   /// Parses "[[name]] [[name]]...". False after an error.
-  bool parseAttributes(bool &Nodiscard);
+  bool parseAttributes(bool &Nodiscard, bool *Noreturn = nullptr);
   /// The attributes in front of a declaration at namespace scope or in a
   /// class, which only a function can have. False after an error.
   bool parseDeclAttributes();
