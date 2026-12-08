@@ -525,15 +525,22 @@ public:
 /// moved from. It generates no code of its own. Semantic analysis also
 /// wraps the operand of "return local;" in one, which is how a local
 /// variable is moved out of a function instead of copied.
+///
+/// std::forward<T>(x) is the same node with T written: x is handed on as
+/// what T says its caller passed, an object still in use ("T" is "X&") or
+/// a value that was given up.
 class MoveExpr : public Expr {
 public:
-  MoveExpr(Expr *Operand, llvm::SMRange Range)
-      : Expr(K_Move, Range), Operand(Operand) {}
+  MoveExpr(Expr *Operand, llvm::SMRange Range, TypeRepr *ForwardType = nullptr)
+      : Expr(K_Move, Range), Operand(Operand), ForwardType(ForwardType) {}
   Expr *getOperand() const { return Operand; }
+  /// The T of std::forward<T>; null for std::move.
+  TypeRepr *getForwardType() const { return ForwardType; }
   static bool classof(const Expr *E) { return E->getKind() == K_Move; }
 
 private:
   Expr *Operand;
+  TypeRepr *ForwardType;
 };
 
 /// The memory functions of the standard library that the compiler

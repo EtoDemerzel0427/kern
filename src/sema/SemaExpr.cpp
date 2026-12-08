@@ -271,6 +271,39 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
 
 QualType Sema::checkMove(MoveExpr *E, QualType Hint) {
   Expr *Operand = E->getOperand();
+  if (const TypeRepr *Repr = E->getForwardType()) {
+    // std::forward<T>(x): x as "T&&". With T = "X&" that is "X&", the
+    // object still in use; otherwise a value that was given up.
+    QualType As = resolveType(Repr);
+    if (!As)
+      return {};
+    QualType Target = As->isReference() ? As->getReferent() : As;
+    bool AsLValue = As->isReference() && !As->isRValueReference();
+    QualType Ty = checkExpr(Operand, Target);
+    if (!Ty)
+      return {};
+    if (Ty.getType() != Target.getType() ||
+        (Ty.isConst() && !Target.isConst())) {
+      error(E->getLoc(),
+            "'std::forward<" + toString(As) + ">' hands on an object of type '" +
+                toString(Target) + "', but this one is of type '" +
+                toString(Ty) + "'",
+            Operand->getRange());
+      return {};
+    }
+    if (AsLValue && !isLValue(Operand)) {
+      error(E->getLoc(),
+            "'std::forward<" + toString(As) + ">' hands on an object that is "
+            "still in use, but this is a value that was given up or a "
+            "temporary",
+            Operand->getRange());
+      return {};
+    }
+    setType(E, Target, AsLValue);
+    if (!AsLValue && isGLValue(Operand))
+      setXValue(E);
+    return Target;
+  }
   QualType Ty = checkExpr(Operand, Hint);
   if (!Ty)
     return {};

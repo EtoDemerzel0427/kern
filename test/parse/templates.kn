@@ -46,7 +46,7 @@ void more() {
     std::destroy_at<int32_t>(nullptr);
     // CHECK: templates.kn:[[@LINE-1]]:20: error: 'std::destroy_at' takes no template arguments; the type is that of the pointer it is given
     std::sort(x);
-    // CHECK: templates.kn:[[@LINE-1]]:10: error: the standard library is not implemented yet; only 'std::move', the memory functions 'std::allocate', 'std::deallocate', 'std::construct_at' and 'std::destroy_at', and the type traits 'std::is_trivially_copyable_v', 'std::is_trivially_destructible_v' and 'std::is_same_v' are available
+    // CHECK: templates.kn:[[@LINE-1]]:10: error: the standard library is not implemented yet; only 'std::move', 'std::forward', the memory functions 'std::allocate', 'std::deallocate', 'std::construct_at' and 'std::destroy_at', and the type traits 'std::is_trivially_copyable_v', 'std::is_trivially_destructible_v' and 'std::is_same_v' are available
 }
 
 // CHECK: TranslationUnit

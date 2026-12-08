@@ -1,0 +1,62 @@
+// Forwarding references and std::forward (spec §8.5): what can go wrong.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Res { int32_t id = 0; };
+template<typename T> struct Box { T v; };
+int32_t kind(Res& r) { return 1; }
+int32_t plain(int32_t&& x) { return 1; }
+
+template<typename T> int32_t both(T&& a, T&& b) { return 0; }
+template<typename T> int32_t ptr(T&& x) { T* p = nullptr; return 0; }
+// CHECK-DAG: :[[@LINE-1]]:43: error: there are no pointers to references: 'Res&' is not an object that has an address of its own
+template<typename T> int32_t box(T&& x) { Box<T> b{x}; return 0; }
+// CHECK-DAG: :[[@LINE-1]]:47: error: 'Res&' cannot be a template argument of a class template: a class has no members that are references
+template<typename T> int32_t alloc(T&& x) { T* p = std::allocate<T>(1); return 0; }
+// CHECK-DAG: :[[@LINE-1]]:45: error: there are no pointers to references: 'Res&' is not an object that has an address of its own
+template<typename T> int32_t wrong(T&& x) { return kind(std::forward<int32_t>(x)); }
+// CHECK-DAG: :[[@LINE-1]]:57: error: 'std::forward<int32_t>' hands on an object of type 'int32_t', but this one is of type 'Res'
+template<typename T> int32_t temp(T&& x) { return kind(std::forward<T&>(Res{})); }
+// CHECK-DAG: :[[@LINE-1]]:56: error: 'std::forward<Res&>' hands on an object that is still in use, but this is a value that was given up or a temporary
+template<typename T> int32_t lost(T&& x) { return kind(std::forward<T>(x)); }
+// CHECK-DAG: :[[@LINE-1]]:56: error: cannot bind a reference of type 'Res&' to a const object; that would allow modifying it
+// CHECK-DAG: :[[@LINE-2]]:56: error: cannot bind a reference of type 'Res&' to a temporary value; it needs an object to refer to. Use 'const Res&' to accept temporaries
+// Not a forwarding reference: T belongs to the class, and "const T&&"
+// and "Box<T>&&" only take values that were given up.
+template<typename T> struct Holder { int32_t take(T&& x) { return 1; } };
+template<typename T> int32_t constant(const T&& x) { return 0; }
+template<typename T> int32_t boxed(Box<T>&& x) { return 0; }
+
+int32_t main() {
+  Res r;
+  const Res c;
+  Box<Res> b;
+  both(r, Res{});
+  // CHECK-DAG: :[[@LINE-1]]:11: error: template parameter 'T' of 'both' would be 'Res&' for an earlier argument and 'Res' for this one; say which: 'both<...>(...)'
+  ptr(r);
+  box(r);
+  alloc(r);
+  wrong(r);
+  temp(r);
+  lost(c);
+  lost(Res{});
+  Holder<Res> h;
+  h.take(r);
+  // CHECK-DAG: :[[@LINE-1]]:10: error: cannot bind a reference of type 'Res&&' to an object that is still in use; write 'std::move(...)' to give its value up
+  constant(r);
+  // CHECK-DAG: :[[@LINE-1]]:12: error: cannot bind a reference of type 'const Res&&' to an object that is still in use; write 'std::move(...)' to give its value up
+  boxed(b);
+  // CHECK-DAG: :[[@LINE-1]]:9: error: cannot bind a reference of type 'Box<Res>&&' to an object that is still in use; write 'std::move(...)' to give its value up
+  Box<Res&> br;
+  // CHECK-DAG: :[[@LINE-1]]:7: error: 'Res&' cannot be a template argument of a class template: a class has no members that are references
+  int32_t n = 1;
+  plain(std::forward<int32_t&>(n));
+  // CHECK-DAG: :[[@LINE-1]]:9: error: cannot bind a reference of type 'int32_t&&' to an object that is still in use; write 'std::move(...)' to give its value up
+  plain(std::forward<int32_t>(n));
+  int32_t m = std::forward(n);
+  // CHECK-DAG: :[[@LINE-1]]:27: error: expected '<' after 'std::forward': the template parameter the argument was declared with, as in 'std::forward<T>(x)'
+  kind(std::forward<const Res>(r));
+  // CHECK-DAG: :[[@LINE-1]]:8: error: cannot bind a reference of type 'Res&' to a temporary value; it needs an object to refer to. Use 'const Res&' to accept temporaries
+  kind(std::forward<Res>(c));
+  // CHECK-DAG: :[[@LINE-1]]:8: error: 'std::forward<Res>' hands on an object of type 'Res', but this one is of type 'const Res'
+  return 0;
+}

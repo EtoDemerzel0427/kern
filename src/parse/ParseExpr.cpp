@@ -757,9 +757,25 @@ Expr *Parser::parsePrimary() {
            cur().getText() == "is_same_v" || cur().getText() == "same_as" ||
            cur().getText() == "convertible_to"))
         return parseTypeTrait(Start);
+      if (cur().is(tok::identifier) && cur().getText() == "forward") {
+        consume();
+        if (!expect(tok::less, "after 'std::forward': the template parameter "
+                               "the argument was declared with, as in "
+                               "'std::forward<T>(x)'"))
+          return nullptr;
+        TypeRepr *Type = parseType();
+        if (!Type || !consumeTemplateClose("after the type") ||
+            !expect(tok::l_paren, "after 'std::forward<...>'"))
+          return nullptr;
+        Expr *Operand = parseExpression();
+        if (!Operand || !expect(tok::r_paren, "to close 'std::forward<...>('"))
+          return nullptr;
+        return Ctx.create<MoveExpr>(Operand, rangeFrom(Start), Type);
+      }
       if (cur().isNot(tok::identifier) || cur().getText() != "move") {
         errorAtCur("the standard library is not implemented yet; only "
-                   "'std::move', the memory functions 'std::allocate', "
+                   "'std::move', 'std::forward', the memory functions "
+                   "'std::allocate', "
                    "'std::deallocate', 'std::construct_at' and "
                    "'std::destroy_at', and the type traits "
                    "'std::is_trivially_copyable_v', "

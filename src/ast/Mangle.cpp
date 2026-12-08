@@ -197,6 +197,14 @@ std::string kern::getSymbolName(const FunctionDecl *F) {
     Name += 'K';
   for (const ParamDecl *P : F->getParams()) {
     Name += '.';
+    // "T&&" that became "X&" because T stands for "X&" (reference
+    // collapsing) is marked: "f(T&&)" and "f(const T&)" are two templates
+    // that would otherwise both have an instance "f<X&>(X&)".
+    const auto *Written =
+        llvm::dyn_cast_if_present<ReferenceTypeRepr>(P->getTypeRepr());
+    if (Written && Written->isRValue() && P->getType()->isReference() &&
+        !P->getType()->isRValueReference())
+      Name += 'x';
     mangleType(P->getType().withoutConst(), Name);
   }
   return Name;

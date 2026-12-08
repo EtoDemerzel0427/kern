@@ -607,6 +607,11 @@ void Dumper::dumpExpr(const Expr *E) {
   case Expr::K_Move: {
     const auto *M = cast<MoveExpr>(E);
     header("MoveExpr", E->getLoc());
+    if (const TypeRepr *T = M->getForwardType()) {
+      OS << " forward<";
+      printTypeRepr(T, OS);
+      OS << '>';
+    }
     exprType(E) << '\n';
     Indent I(*this);
     dump(M->getOperand());

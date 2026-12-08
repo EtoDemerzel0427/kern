@@ -464,10 +464,19 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
     }
     QualType Arg = resolveType(Repr);
     // A container of T creates objects of type T and pointers to them,
-    // which neither void nor a reference allows.
-    if (Arg && (Arg->isVoid() || Arg->isReference())) {
+    // which neither void nor a reference allows. A function template can
+    // have a reference for T: that is what "T&&" works out for an
+    // argument that is still in use.
+    const auto *Template = dyn_cast<TemplateDecl>(Head.Owner);
+    bool ForClass = Template && (Template->isClassTemplate() ||
+                                 Template->isAliasTemplate());
+    if (Arg && (Arg->isVoid() || (Arg->isReference() && ForClass))) {
       error(Repr->getRange().Start,
-            "'" + toString(Arg) + "' cannot be a template argument",
+            "'" + toString(Arg) + "' cannot be a template argument" +
+                (Arg->isReference()
+                     ? " of a class template: a class has no members that "
+                       "are references"
+                     : ""),
             Repr->getRange());
       Arg = {};
     }
@@ -1020,6 +1029,20 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
   return Record(Param - T->getParams().begin(), A);
 }
 
+bool Sema::isForwardingReference(const TemplateDecl *T, const TypeRepr *P) {
+  const auto *Ref = dyn_cast<ReferenceTypeRepr>(P);
+  if (!Ref || !Ref->isRValue())
+    return false;
+  const auto *Named = dyn_cast<NamedTypeRepr>(Ref->getReferent());
+  if (!Named || Named->isConst() || Named->getOuter() ||
+      Named->hasTemplateArgs() || !Named->getQualifier().empty())
+    return false;
+  for (const TemplateParam &Param : T->getParams())
+    if (Param.Name == Named->getName())
+      return !Param.ValueType;
+  return false;
+}
+
 Sema::TemplateCall::TemplateCall(const DeclRefExpr *Callee, const CallExpr *E,
                                  llvm::ArrayRef<Expr *> Args)
     : Written(Callee->getTemplateArgs()), NameLoc(Callee->getLoc()),
@@ -1128,12 +1151,23 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
         InPack ? ParamPack->getTypeRepr() : Params[I]->getTypeRepr();
     if (InPack)
       Args[Fixed] = {};
-    // Passing by value or to "const T&" or "T&&" drops the argument's
+    // Passing by value or to "const T&" or "X<T>&&" drops the argument's
     // own const; "T&" refers to the argument as it is.
     QualType A = typeOf(Arg);
     const auto *Ref = dyn_cast<ReferenceTypeRepr>(P);
-    if (!Ref || Ref->isRValue())
+    if (isForwardingReference(T, P)) {
+      // "T&&" with T a parameter of this template takes anything, as in
+      // C++: for an object that is still in use T is "X&", and "T&&"
+      // then is "X&" as well; for anything else T is "X".
+      if (isLValue(Arg)) {
+        P = Ref->getReferent();
+        A = Ctx.getReferenceType(A);
+      } else if (!isXValue(Arg)) {
+        A = A.withoutConst();
+      }
+    } else if (!Ref || Ref->isRValue()) {
       A = A.withoutConst();
+    }
     unsigned Conflict;
     TemplateArg Other;
     if (!deduceTemplateArgs(T, P, A, Args, Conflict, Other))
@@ -1464,15 +1498,21 @@ int kern::compareSpecialization(const TemplateDecl *A, const TemplateDecl *B) {
   if (!AB)
     return 0;
   // The same without references and const. Then "const T&" is more
-  // specialized than "T&": the latter also takes what is not const.
+  // specialized than "T&": the latter also takes what is not const. And
+  // "T&" or "const T&" is more specialized than "T&&", which as a
+  // forwarding reference takes everything (C++ [temp.deduct.partial]/9).
   llvm::ArrayRef<ParamDecl *> AP = cast<FunctionDecl>(A->getPattern())->getParams();
   llvm::ArrayRef<ParamDecl *> BP = cast<FunctionDecl>(B->getPattern())->getParams();
   bool ABetter = false, BBetter = false;
   for (size_t I = 0; I != std::min(AP.size(), BP.size()); ++I) {
     const auto *AR = dyn_cast<ReferenceTypeRepr>(AP[I]->getTypeRepr());
     const auto *BR = dyn_cast<ReferenceTypeRepr>(BP[I]->getTypeRepr());
-    if (!AR || !BR || AR->isRValue() || BR->isRValue())
+    if (!AR || !BR)
       continue;
+    if (AR->isRValue() != BR->isRValue()) {
+      (AR->isRValue() ? BBetter : ABetter) = true;
+      continue;
+    }
     bool AC = AR->getReferent()->isConst(), BC = BR->getReferent()->isConst();
     ABetter |= AC && !BC;
     BBetter |= BC && !AC;

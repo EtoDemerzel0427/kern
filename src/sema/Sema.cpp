@@ -103,6 +103,12 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
             T->getRange());
       return {};
     }
+    // Reference collapsing, as in C++: when a template parameter stands
+    // for "X&", "T&" and "T&&" are both "X&"; "T&&" stays an rvalue
+    // reference only when T is one.
+    if (Referent->isReference())
+      return R->isRValue() ? Referent
+                           : Ctx.getReferenceType(Referent->getReferent());
     return Ctx.getReferenceType(Referent, R->isRValue());
   }
 
@@ -110,6 +116,13 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
     QualType Pointee = resolveType(P->getPointee());
     if (!Pointee)
       return {};
+    if (Pointee->isReference()) {
+      error(T->getRange().Start,
+            "there are no pointers to references: '" + toString(Pointee) +
+                "' is not an object that has an address of its own",
+            T->getRange());
+      return {};
+    }
     QualType Result = Ctx.getPointerType(Pointee);
     return P->isConst() ? Result.withConst() : Result;
   }
@@ -237,7 +250,9 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
             T->getRange());
       return {};
     }
-    return N->isConst() ? Result.withConst() : Result;
+    // "const T" where T stands for "X&" is "X&": a reference cannot be
+    // made to name something else in any case.
+    return N->isConst() && !Result->isReference() ? Result.withConst() : Result;
   }
 
   if (isa<ValueTypeRepr>(T)) {

@@ -476,6 +476,9 @@ private:
   /// argument. Deduced has one entry per template parameter, null while
   /// unknown. Returns false if this argument asks for a different type
   /// than an earlier one did; Conflict then says which parameter.
+  /// Whether P is "T&&" with T a type parameter of T itself: a parameter
+  /// that takes objects still in use as well as values given up.
+  static bool isForwardingReference(const TemplateDecl *T, const TypeRepr *P);
   bool deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P, QualType A,
                           llvm::MutableArrayRef<TemplateArg> Deduced,
                           unsigned &Conflict, TemplateArg &Other);

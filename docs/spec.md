@@ -345,7 +345,7 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
 - `std::move` 目前是编译器内建的（标准库在 M6），用法和 C++ 相同。对 `const` 对象 `std::move` 得到的仍然是 `const`，所以之后发生的是拷贝，和 C++ 一样。
 - `auto&&` 留到模板（M4）一起做。
 - **类的成员不能是引用类型**。C++ 的引用成员会让拷贝赋值失效，Kern 直接禁止，需要时用指针。
-- 转发引用（模板里的 `T&&`）和引用折叠暂时照搬 C++ 规则，见 §16 第 3 条。
+- 转发引用（函数模板里的 `T&&`）和引用折叠照搬 C++ 规则，见 §8.5；`std::forward` 和 `std::move` 一样是内建的。
 
 ### 4.5 数组
 
@@ -833,7 +833,30 @@ int64_t sum(Ts... xs) { return (int64_t(xs) + ... + 0); }
 - 模板的函数体只有一份语法树，各个实例共用，每个实例的分析结果记在各自的表里（§8.6）。展开让同一个式子在同一个实例里也有了几份结果：`show(args)` 对 `int32_t` 和对 `const char*` 选的是不同的重载。所以每个元素有自己的一张小表，展开在这个实例里记成"N 个（式子，第几个元素，表）"，后面的重载决议、常量求值和生成代码都按这 N 个来，语法树不复制。带运算符的 fold 用这些元素拼成一串二元运算，再走普通的二元运算检查，所以重载的运算符和类型转换的规则对 fold 自动成立。
 - 每个元素的小表从语法树的内存池里分配，和它所在的实例一样不释放。实例很多、包很长时这是一笔内存开销，目前没有量过。
 
-还没做（第二步）：转发引用和 `std::forward`（`make_unique` 需要），成员包和包下标（`tuple` 需要）。
+#### 转发引用和 `std::forward`
+
+```cpp
+template<typename T, typename... Args>
+unique_ptr<T> make_unique(Args&&... args) {
+    T* p = std::allocate<T>(1);
+    std::construct_at(p, std::forward<Args>(args)...);
+    return unique_ptr<T>{p};
+}
+```
+
+规则和 C++ 完全一样（§16 第 3 条考虑过给它一个单独的写法，最后没有这么做，理由见那里）：
+
+- 函数模板的参数类型正好是 `T&&`，而 `T` 是**这个函数模板自己的**类型参数时，它是转发引用，什么实参都收。实参是还在用的对象（左值）、类型是 `X` 时，推导出 `T = X&`（`const` 对象是 `const X&`）；实参是右值时 `T = X`。
+- **引用折叠**：`T` 代表 `X&` 时，`T&` 和 `T&&` 都是 `X&`；`T` 代表 `X&&` 时 `T&` 是 `X&`、`T&&` 是 `X&&`。`const T` 在 `T` 是引用时就是 `T`。所以上面的参数在 `T = X&` 时类型是 `X&`，在 `T = X` 时是 `X&&`。
+- `const T&&`、`Box<T>&&`、类模板的成员函数里写的 `T&&`（`T` 是类的参数）都不是转发引用，只收右值，和 C++ 一样。
+- 有名字的参数是左值，直接往下传就成了左值（§4.4）。`std::forward<T>(x)` 把 `x` 按 `T&&` 传下去：`T` 是 `X&` 时是左值，否则是右值。它不生成代码。检查两件事：`x` 的类型就是 `T` 去掉引用之后的类型（不能去掉 `const`）；`T` 是 `X&` 时 `x` 必须是左值。
+- 选候选：`const T&` 比 `T&&` 更特化，和 C++ 一样（[temp.deduct.partial]/9）。不过更常见的情况轮不到这条：实参是没有 `const` 的左值时，`T&&` 推导成 `X&` 是完全匹配，`const T&` 要加 `const`，前者直接赢。这是 C++ 里"转发引用的重载太贪心"的来源，Kern 一样有。
+- **引用可以做函数模板的实参**（`T = X&` 就是），可以显式写 `relay<Res&>(r)`。类模板和别名模板的实参仍然不能是引用，因为类的成员不能是引用（§4.4）；`Box<T>` 在 `T = X&` 的函数模板里报错。函数体里 `T v = x;` 是引用，`sizeof(T)` 是 `X` 的大小，`T*` 和 `std::allocate<T>` 报错（没有指向引用的指针）。
+- 符号名：`T&&` 折叠成 `X&` 的参数前面多写一个 `x`（`4overIr3ResE.xr3Res`）。不这样的话，`over(T&&)` 在 `T = Res&` 时的实例和 `over(const T&)` 被显式写成 `over<Res&>` 时的实例，实参和参数类型都一样，符号名会相同，链接时被当成同一个函数合并。C++ 的符号名里写的是模板声明的签名，没有这个问题。
+
+没有做的：`auto&&` 变量（§4.4）。`unique_ptr` 需要的 `operator->` 也还没有，测试里用 `get()`。
+
+还没做：成员包和包下标（`tuple` 需要）。
 
 ### 8.6 目前实现到哪里（M4a）
 
@@ -1317,7 +1340,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4j（已完成） | 整数和 `char` 的 `switch`（§7.3） | `test/codegen/run-switch.kn`、`test/sema/switch.kn` |
 | M4k（已完成） | `enum class`（§4.6），对枚举的 `switch` 和穷尽检查（§7.3） | `test/codegen/run-enums.kn`、`test/sema/enums.kn`；跨模块和增量：`test/modules/enums.kn` |
 | M4l（已完成） | 枚举的其余部分（§4.6）：运算符函数、做模板的值参数、函数里和类里的枚举、`using enum` | `test/codegen/run-enum-operators.kn`、`run-enum-template-values.kn`、`run-local-enums.kn`、`run-member-enums.kn`，以及 `test/sema`、`test/modules` 下同名的测试 |
-| M4b（进行中） | §8.5。第一步已完成：类型包和值包、函数参数包、展开、`sizeof...`、fold、推导。还剩转发引用、成员包和包下标 | 变参 `print`：`test/codegen/run-variadic.kn`、`run-variadic-templates.kn`、`run-variadic-objects.kn`，`test/sema/variadic.kn`，跨模块：`test/modules/variadic.kn`。还剩 `tuple`、`make_unique` |
+| M4b（进行中） | §8.5。已完成：类型包和值包、函数参数包、展开、`sizeof...`、fold、推导；转发引用、引用折叠、`std::forward`。还剩成员包和包下标 | 变参 `print`：`test/codegen/run-variadic.kn`、`run-variadic-templates.kn`、`run-variadic-objects.kn`，`test/sema/variadic.kn`，跨模块：`test/modules/variadic.kn`。`make_unique`：`test/codegen/run-forwarding.kn`、`test/sema/forwarding.kn`。还剩 `tuple` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |
 | M7 | lambda | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })` |
@@ -1329,7 +1352,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 
 1. **整数溢出**：回绕（当前），还是 debug 构建 trap、release 构建回绕？
 2. **`try` 的错误类型转换**：能不能把 `expected<T, E1>` 的错误自动转成 `E2`？如果允许，就需要一个 `implicit` 转换，否则就要求类型完全一致（当前）。
-3. **转发引用**：C++ 里模板参数的 `T&&` 一会儿是右值引用、一会儿是转发引用，要看上下文。要不要给转发引用一个单独的写法？
+3. ~~转发引用要不要一个单独的写法~~：已定，照搬 C++（§8.5）。单独的写法能消除"`T&&` 一会儿是右值引用、一会儿是转发引用"的混乱，但 `Args&&...` 加 `std::forward<Args>(args)...` 是每个 C++ 程序员都认识的写法，Kern 的目标是 C++ 的子集而不是另一门语言，换写法的代价比混乱本身大。
 4. **偏特化**：`if constexpr` + concepts 能不能覆盖实际需要？等写到 `std` 再决定。
 5. **从期望类型推导模板参数**：比如 `std::vector<int32_t> v = std::vector();`。目前只支持 C++17 的类模板参数推导（CTAD）的子集，还是什么都不支持？
 6. ~~全特化的冲突检测时机~~：已定。前端在一个进程里按依赖顺序检查所有模块（不用重编的模块也会读它的声明），所以重复的特化在语义分析时就能发现，不用等到链接。
