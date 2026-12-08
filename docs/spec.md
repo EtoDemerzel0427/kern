@@ -191,7 +191,7 @@ clang 的头文件模型是文件粒度：改一个头文件，包含它的所�
 
 还没有做的：
 
-- `import std;` 能写，但什么也不做。`std::move` 和 §11 的四个内存函数是解析器认识的内建名字，要等 `core`/`std` 包（M6）。
+- 标准库目前只有 `optional` 和 `expected`（§9）。`std::move`、`std::forward`、§11 的四个内存函数和几个类型 trait 仍然是解析器认识的内建名字，不写 `import std;` 也能用；别的 `std::` 名字都要先 `import std;`。
 - `export import`、`namespace h = net::http;`、`using`：解析器认得，报 "not implemented yet"。
 - `kern.toml`：还不需要，包根由命令行参数决定。
 - 链接结果的缓存：还没有做。
@@ -580,6 +580,22 @@ public:
 - 转换运算符 `operator T()` 也默认是 explicit 的，要隐式转换就标 `implicit`。
 - 每次隐式转换**最多经过一次**用户定义的转换。
 
+**目前实现到哪里（M5）**。两种都已经实现：
+
+- `implicit` 只能写在恰好一个参数的构造函数前面，或者转换运算符前面。
+- 隐式转换发生在需要某个类型的值的地方：初始化、传参、`return`、赋值的右边。先试内建的转换（§4.2）；不行时才找 `implicit` 的构造函数（目标是类）和 `implicit` 的转换运算符（源是类）。实参到构造函数的参数只能再经过内建转换，所以两个 `implicit` 不会连起来用。
+- 候选不止一个时选实参匹配得最好的，一样好就报歧义，让程序把转换写出来。
+- 传给 `const T&` 和 `T&&` 参数也可以转换，引用绑到转换出来的临时对象上；`T&` 不行。
+- 整数字面量：`optional<uint8_t> f() { return 200; }` 里 200 按构造函数的参数类型 `uint8_t` 检查。类有多个接受整数的 `implicit` 构造函数、参数类型又不同时，字面量按 `int32_t` 算。
+- `return local;` 里 `local` 即使不是返回类型，交给 `implicit` 构造函数时也按右值算（C++ 同）。
+- **转换运算符**写成 `operator T() const { ... }`，只能在类里面，没有参数，前面不写返回类型，`T` 不能是 `void`。
+- **语言自己要 `bool` 的地方**（`if`、`while`、`for`、`?:` 的条件，`!`、`&&`、`||` 的操作数），有 `operator bool` 的类对象直接能用，不需要标 `implicit`。C++ 把这叫 contextual conversion，规则相同。只认 `operator bool` 本身：能转成整数的类不能当条件用。
+- 写出来的转换 `bool(x)`、`int32_t{x}`、`static_cast<T>(x)` 可以用没标 `implicit` 的转换运算符。
+- 类型不对的时候，如果目标类有一个没标 `implicit` 的构造函数、或者源类有一个没标 `implicit` 的转换运算符刚好能用，报错里会说出来。
+- 编译器里，转换不是语法树上的新节点，而是记在表达式旁边的一条记录（"这个表达式用在哪里时要先交给哪个函数"），`--dump-typed-ast` 显示成 `UserConversionExpr`。
+
+还没有的：用没标 `implicit` 的转换运算符显式转成**类**类型（`T(x)` 目前只找 `T` 的构造函数）；类外定义转换运算符。
+
 ### 5.3 析构函数
 
 - `~T()`，和 C++ 一样。因为没有异常，所有函数天然都不会抛出，也就没有 `noexcept` 这个关键字。
@@ -663,7 +679,9 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - 赋值只能对左值做：`T{1} = a;` 报错。C++ 允许对临时的类对象赋值。
 - 运算符函数的求值顺序也是从左到右（§7.1）。C++17 规定赋值类运算符先算右边。
 - **`operator()`**：只能是成员函数，参数个数不限，可以重载。`o(x)` 里的 `o` 可以是任何表达式（变量、数据成员 `h.add(1)`、函数的返回值 `make()(1)`、临时对象 `Add{3}(4)`），先求值 `o`，再求值实参。同一个类里成员函数和数据成员不能同名，所以 `o.f(x)` 不会有两种读法。
-- 暂时没有的：`operator<=>`（以及由它生成的 `<`、`<=`、`>`、`>=`，要等标准库里的 `std::strong_ordering`）、`operator->`、转换运算符。
+- **`operator->`**（M5）：只能是没有参数的成员函数，返回一个指针。`p->m` 是 `(p.operator->())->m`。可以有 `const` 和非 `const` 两个版本，按对象选。C++ 允许 `operator->` 返回另一个有 `operator->` 的对象然后接着调，Kern 只接受指针。
+- 转换运算符见 §5.2。
+- 暂时没有的：`operator<=>`（以及由它生成的 `<`、`<=`、`>`、`>=`，要等标准库里的 `std::strong_ordering`）。
 
 ### 5.7 继承（M8 实现）
 
@@ -887,7 +905,7 @@ unique_ptr<T> make_unique(Args&&... args) {
 - **引用可以做函数模板的实参**（`T = X&` 就是），可以显式写 `relay<Res&>(r)`。类模板和别名模板的实参仍然不能是引用，因为类的成员不能是引用（§4.4）；`Box<T>` 在 `T = X&` 的函数模板里报错。函数体里 `T v = x;` 是引用，`sizeof(T)` 是 `X` 的大小，`T*` 和 `std::allocate<T>` 报错（没有指向引用的指针）。
 - 符号名：`T&&` 折叠成 `X&` 的参数前面多写一个 `x`（`4overIr3ResE.xr3Res`）。不这样的话，`over(T&&)` 在 `T = Res&` 时的实例和 `over(const T&)` 被显式写成 `over<Res&>` 时的实例，实参和参数类型都一样，符号名会相同，链接时被当成同一个函数合并。C++ 的符号名里写的是模板声明的签名，没有这个问题。
 
-没有做的：`auto&&` 变量（§4.4）。`unique_ptr` 需要的 `operator->` 也还没有，测试里用 `get()`。
+没有做的：`auto&&` 变量（§4.4）。`operator->` 是 M5 才有的，那个测试里的 `unique_ptr` 还在用 `get()`。
 
 #### 成员包和包下标：`tuple`
 
@@ -1128,6 +1146,39 @@ private:
 - **不可恢复的错误调用 `std::panic(msg)`**：打印消息后 `abort()`，不展开栈，也不运行析构函数。越界访问、除以零、内存分配失败、`assert` 失败都走这条路。
 
 代码生成：所有函数都标 LLVM 的 `nounwind`，没有 landing pad，也没有 unwind 表。
+
+**目前实现到哪里（M5）**。`try`、`std::optional`、`std::expected`、`std::unexpected` 都已经实现。
+
+`try`：
+
+- 是前缀运算符，优先级和别的一元运算符一样：`try f() + 1` 是 `(try f()) + 1`。
+- 操作数是 `expected<T, E>` 时，当前函数必须返回 `expected<U, E>`，`E` 完全相同，`U` 随意。操作数是 `optional<T>` 时，当前函数必须返回某个 `optional<U>`。两种不能混：`optional` 没有错误可以交给 `expected`，`expected` 的错误也不会被悄悄丢掉变成空的 `optional`。构造函数、析构函数和成员的默认值里不能用。
+- 结果是操作数里面的那个值本身，不是拷贝。操作数是临时对象时（最常见的 `try f()`），结果是右值，`T x = try f();` 发生一次移动；操作数是有名字的对象时，结果是左值，取值是拷贝，错误也是拷贝出去的，对象本身不变。想从有名字的对象里拿走就写 `try std::move(e)`。
+- 没有值时，先构造返回值（`expected` 的情况是 `std::unexpected<E>(e.error())` 再转成返回类型，错误在临时对象里时用移动），然后按建立的相反顺序析构：这条表达式里已经建好的临时对象、已经求值的按值实参、还没建完的聚合对象里已经建好的成员（`Pair{try a(), try b()}` 里 `b()` 失败时的第一个成员），最后是局部变量。
+- 值的类型是引用到操作数里面的，所以 `const T& r = try f();` 和 C++ 的 `const T& r = *f();` 一样是悬垂引用。写 `T r = try f();`。
+
+标准库是用 Kern 写的普通模块，源码在编译器仓库的 `lib/std/`。编译器在自己所在目录旁边的 `lib/kern/std` 找它，`--std-dir` 可以指到别处。它和程序的其他模块一样编译、一样缓存（`std.o`）。
+
+编译器按名字认识 `std` 模块里的 `optional`、`expected`、`unexpected` 三个类模板，`try` 用到它们的这些成员（clang 对 `std::initializer_list` 和协程的 promise 类型也是这样约定的）：
+
+| 成员 | 用途 |
+|---|---|
+| `bool has_value() const` | 有没有值 |
+| `T& operator*()`、`const T& operator*() const` | 值 |
+| `E& error()`、`const E& error() const` | 错误（`expected`） |
+| `unexpected(E&&)`、`unexpected(const E&)` | 把错误包起来 |
+| `expected(unexpected<E>&&)` | 失败时的返回值 |
+| `optional()` | 失败时的返回值（空） |
+
+`optional<T>` 现在有：默认构造（空）、从 `nullopt_t` 和从 `T` 的 `implicit` 构造、拷贝和移动、赋值、`has_value`、`operator bool`、`*`、`->`、`value()`、`value_or`、`reset`、`==`。`expected<T, E>` 有：从 `T` 和从 `unexpected<E>` 的 `implicit` 构造、拷贝和移动、赋值、`has_value`、`operator bool`、`*`、`->`、`value()`、`error()`、`value_or`、`==`。`value()` 在没有值时往标准错误写一行然后 `abort()`。
+
+和 C++23 的差别，都是因为语言还缺东西：
+
+- **没有 `std::nullopt`**：Kern 还没有模块级的变量和常量。空的 `optional` 写 `std::nullopt_t{}` 或 `std::optional<T>{}`。
+- **`std::unexpected` 要写出类型**：`return std::unexpected<ParseError>{e};`。没有类模板参数推导（§16 第 5 条）。
+- **`optional<int32_t>` 不是可平凡拷贝的**：C++ 里 `T` 平凡时 `optional<T>` 也平凡，靠的是带 `requires` 的特殊成员函数。Kern 的 `optional` 总是有自己的拷贝构造函数和析构函数，拷贝是一次函数调用（`-O1` 以上会内联掉），放进 `vector` 时不能走 `memcpy` 那条路。
+- **没有 `[[nodiscard]]`**：属性还没有实现，编译器也还没有警告，所以丢掉一个 `expected` 不会被提醒。
+- 没有 `emplace`、`and_then`、`transform`、`or_else`（需要成员函数模板和 lambda）、`expected<void, E>`（需要偏特化）、和 `T` 或 `nullopt` 直接比较的 `==`、`swap`、`std::panic`。
 
 ---
 
@@ -1411,7 +1462,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4k（已完成） | `enum class`（§4.6），对枚举的 `switch` 和穷尽检查（§7.3） | `test/codegen/run-enums.kn`、`test/sema/enums.kn`；跨模块和增量：`test/modules/enums.kn` |
 | M4l（已完成） | 枚举的其余部分（§4.6）：运算符函数、做模板的值参数、函数里和类里的枚举、`using enum` | `test/codegen/run-enum-operators.kn`、`run-enum-template-values.kn`、`run-local-enums.kn`、`run-member-enums.kn`，以及 `test/sema`、`test/modules` 下同名的测试 |
 | M4b（已完成） | §8.5：类型包和值包、函数参数包、展开、`sizeof...`、fold、推导；转发引用、引用折叠、`std::forward`；成员包和包下标 | 变参 `print`：`test/codegen/run-variadic.kn`、`run-variadic-templates.kn`、`run-variadic-objects.kn`，`test/sema/variadic.kn`，跨模块：`test/modules/variadic.kn`。`make_unique`：`test/codegen/run-forwarding.kn`、`test/sema/forwarding.kn`。`tuple`：`test/codegen/run-tuple.kn`、`run-member-packs.kn`、`test/sema/member-packs.kn`，跨模块：`test/modules/tuple.kn` |
-| M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
+| M5（已完成） | §4.6 的 union、§9；为此补上的 §5.2 `implicit` 构造函数和转换运算符、§5.6 `operator->`、可以 import 的 `std` 模块 | `optional`、`expected` 用 Kern 写在 `lib/std/`：`test/codegen/run-optional-expected.kn`。`try`：`test/codegen/run-try.kn`、`run-try-cleanup.kn`、`test/sema/try.kn`，跨模块和增量：`test/modules/try.kn`。union：`test/codegen/run-unions.kn`。转换：`test/codegen/run-implicit.kn`、`run-conversion-operators.kn` |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |
 | M7 | lambda | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })` |
 | M8 | §5.7 | 虚函数和 vtable |

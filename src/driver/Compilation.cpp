@@ -90,7 +90,12 @@ Compilation::Compilation(llvm::SourceMgr &SM, DiagnosticEngine &Diags,
     : SM(SM), Diags(Diags), Ctx(Ctx), Lower(Ctx) {}
 
 std::string Compilation::moduleDir(llvm::StringRef Namespace) const {
-  llvm::SmallString<128> Dir(RootDir);
+  // The standard library comes with the compiler; every other module is
+  // a directory of the program.
+  bool IsStd = Namespace == "std" || Namespace.starts_with("std::");
+  llvm::SmallString<128> Dir(IsStd ? StdDir : RootDir);
+  if (IsStd)
+    Namespace = Namespace.substr(Namespace.size() > 3 ? 5 : 3);
   for (llvm::StringRef Rest = Namespace; !Rest.empty();) {
     auto [Part, Tail] = Rest.split("::");
     llvm::sys::path::append(Dir, Part);
@@ -281,11 +286,6 @@ ModuleDecl *Compilation::loadProgram(llvm::StringRef Input,
 const ModuleDecl *Compilation::resolveImport(const ImportDecl &Import,
                                              llvm::StringRef Importer) {
   llvm::StringRef Namespace = Import.Namespace;
-  // The standard library does not exist yet. Importing it is accepted so
-  // that programs can be written the way they will look; the one name it
-  // provides, std::move, is built into the compiler.
-  if (Namespace == "std")
-    return nullptr;
   if (Namespace == Importer) {
     Diags.error(Import.Range.Start, "a module cannot import itself",
                 Import.Range);

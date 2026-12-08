@@ -14,7 +14,10 @@ export import std;
 export struct Point { int32_t x; };
 export int32_t f(Point p) { return p.x; }
 export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
-int32_t g() { return other::h(1) + a::b::c(); }
+int32_t g() { return other::h(1); }
+// CHECK: modules.kn:[[@LINE-1]]:22: error: 'other' is not a module this file imports; add 'import other;' at the top of the file
+int32_t g2() { return a::b::c(); }
+// CHECK: modules.kn:[[@LINE-1]]:23: error: 'a::b' is not a module this file imports; add 'import a.b;' at the top of the file
 struct S { int32_t m(); };
 export int32_t S::m() { return 0; }
 // CHECK: modules.kn:[[@LINE-1]]:1: error: a member function is exported together with its class
@@ -35,7 +38,7 @@ export;
 void locals() {
     other::Thing t;
     // CHECK: modules.kn:[[@LINE-1]]:5: error: 'other' is not a module this file imports
-    Point p = other::make();
+    Point p = std::make();
 }
 
 
@@ -47,7 +50,5 @@ void locals() {
 // CHECK-NEXT: FunctionDecl {{.*}} export f 'int32_t'
 // CHECK: FunctionDecl {{.*}} export kern_add 'int32_t' extern_c
 // CHECK: FunctionDecl {{.*}} g 'int32_t'
-// CHECK: DeclRefExpr {{.*}} other::h
-// CHECK: DeclRefExpr {{.*}} a::b::c
 // CHECK: FunctionDecl {{.*}} S::m 'int32_t'
-// CHECK: DeclRefExpr {{.*}} other::make
+// CHECK: DeclRefExpr {{.*}} std::make

@@ -529,6 +529,13 @@ void Dumper::dumpExpr(const Expr *E) {
     dump(cast<ParenExpr>(E)->getInner());
     return;
   }
+  case Expr::K_Try: {
+    header("TryExpr", E->getLoc());
+    exprType(E) << '\n';
+    Indent I(*this);
+    dump(cast<TryExpr>(E)->getOperand());
+    return;
+  }
   case Expr::K_Unary: {
     const auto *U = cast<UnaryExpr>(E);
     header("UnaryExpr", E->getLoc())

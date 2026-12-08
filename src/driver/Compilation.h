@@ -111,6 +111,8 @@ public:
   /// The cache appears on disk only once there is something to put in it:
   /// compiling a single file leaves nothing behind.
   std::error_code createCacheDir() const;
+  /// The directory of the standard library, the module std.
+  void setStdDir(llvm::StringRef Dir) { StdDir = Dir.str(); }
 
   /// Records that the object file of a module has been written, so that
   /// the next build can use it. Returns false if the cache cannot be
@@ -181,6 +183,8 @@ private:
   Dependencies Deps;
   bool KeepBodyInfo = false;
   std::string RootDir;
+  /// Where the module std and the modules below it are.
+  std::string StdDir;
   bool UseCache = false;
   /// Whether the root module is a single file rather than a directory.
   /// Such a root is not cached: a directory may hold many of them.

@@ -108,6 +108,11 @@ private:
     /// the address of a bool that says at run time whether it was created.
     /// No value otherwise.
     Value Flag;
+    /// Not zero for a member of an object that is still being built,
+    /// "T{a, b}" after a and before b: it is destroyed only if the
+    /// function returns before the object is complete, which "try" in b
+    /// can do. The number says which object.
+    unsigned Partial = 0;
   };
   static bool needsDestruction(QualType T) {
     return T->isRecord() && T->getRecordDecl()->needsDestruction();
@@ -228,6 +233,9 @@ private:
   /// instruction gives: an address if the function returns a reference.
   Value emitUserConversion(const Expr *E, const UserConversion &C,
                            Value Dest = {});
+  /// "try e": returns the address of the value, after the code that
+  /// returns from the function if there is none.
+  Value emitTry(const TryExpr *E);
   /// Runs a constructor on the raw storage at Dest.
   void emitConstructorCall(const FunctionDecl *Ctor, Value Dest,
                            llvm::ArrayRef<Expr *> Args);
@@ -292,8 +300,10 @@ private:
 
   /// Local variables that need destruction, oldest first.
   llvm::SmallVector<Cleanup, 16> Cleanups;
-  /// Temporaries of the full expression being evaluated.
+  /// Temporaries of the full expression being evaluated, and the finished
+  /// parts of the objects it is building (Cleanup::Partial).
   llvm::SmallVector<Cleanup, 8> Temporaries;
+  unsigned NumPartialObjects = 0;
   /// Non-zero while emitting code that runs only on some paths through
   /// the current full expression: a branch of ?:, the right side of && or ||.
   unsigned ConditionalDepth = 0;
@@ -936,6 +946,8 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
     emitUnionInit(R, Args.empty() ? nullptr : Args[0], Dest);
     return;
   }
+  unsigned Object = ++NumPartialObjects;
+  bool AnyPartial = false;
   for (const FieldDecl *F : R->getFields()) {
     Value Addr = B.field(Dest, typeOf(E), F->getIndex());
     if (F->getIndex() < Args.size())
@@ -944,7 +956,47 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
       emitDefaultMemberInit(R, F, Addr);
     else
       emitDefaultInit(Addr, F->getType());
+    // Until the last value is in, the members built so far are all there
+    // is of the object.
+    if (F->getIndex() + 1 < Args.size() && needsDestruction(F->getType())) {
+      Temporaries.push_back({Addr, F->getType(), {}, Object});
+      AnyPartial = true;
+    }
   }
+  if (AnyPartial)
+    llvm::erase_if(Temporaries,
+                   [&](const Cleanup &C) { return C.Partial == Object; });
+}
+
+Value Lowerer::Impl::emitTry(const TryExpr *E) {
+  const TryInfo &T = Info->tryOf(E);
+  Value Object = emitObjectAddress(E->getOperand());
+  Block Fail = B.createBlock("try.fail");
+  Block HasValue = B.createBlock("try.value");
+  B.branch(emitCallTo(T.HasValue, {Object}), HasValue, Fail);
+
+  // No value: the function returns what there is instead. First its
+  // result is built, out of the operand; then everything that is alive
+  // goes, as for a return statement.
+  B.setInsertPoint(Fail);
+  if (T.Error) {
+    // return std::unexpected<E>(e.error());
+    Value Error = emitCallTo(T.Error, {Object});
+    Value Unexpected = B.slot(T.UnexpectedTy, "try.error");
+    emitCallTo(T.MakeUnexpected, {Unexpected, Error});
+    emitCallTo(T.FromUnexpected, {ResultAddr, Unexpected});
+    if (needsDestruction(T.UnexpectedTy))
+      emitDestroy(Unexpected, T.UnexpectedTy);
+  } else {
+    emitDefaultInit(ResultAddr, T.ResultTy); // an empty optional
+  }
+  for (size_t I = Temporaries.size(); I-- > 0;)
+    emitCleanup(Temporaries[I]);
+  emitCleanupsTo(0);
+  B.ret({});
+
+  B.setInsertPoint(HasValue);
+  return emitCallTo(T.Deref, {Object});
 }
 
 //===----------------------------------------------------------------------===//
@@ -1036,6 +1088,9 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
   }
   case Expr::K_Fold:
     return emitLValue(foldOf(E));
+
+  case Expr::K_Try:
+    return emitTry(cast<TryExpr>(E));
 
   case Expr::K_Unary: {
     const auto *U = cast<UnaryExpr>(E);
@@ -1311,6 +1366,8 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
   case Expr::K_PackExpansion:
     llvm_unreachable("an expansion is replaced by its elements");
 
+  case Expr::K_Try:
+    return B.load(emitLValue(E), T);
   case Expr::K_Unary:
     return emitUnary(cast<UnaryExpr>(E));
   case Expr::K_Binary:

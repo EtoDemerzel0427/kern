@@ -121,6 +121,7 @@ public:
     K_SizeofPack,
     K_PackIndex,
     K_Fold,
+    K_Try,
   };
 
   Kind getKind() const { return TheKind; }
@@ -440,6 +441,21 @@ private:
   llvm::ArrayRef<const PackDecl *> Packs;
   unsigned Index;
   BodyInfo *Info;
+};
+
+/// "try e" (spec §9): the value in a std::expected or std::optional; if
+/// there is none, the function returns the error at this point.
+class TryExpr : public Expr {
+public:
+  TryExpr(Expr *Operand, llvm::SMLoc TryLoc, llvm::SMRange Range)
+      : Expr(K_Try, Range), Operand(Operand), TryLoc(TryLoc) {}
+  Expr *getOperand() const { return Operand; }
+  llvm::SMLoc getTryLoc() const { return TryLoc; }
+  static bool classof(const Expr *E) { return E->getKind() == K_Try; }
+
+private:
+  Expr *Operand;
+  llvm::SMLoc TryLoc;
 };
 
 /// "sizeof...(Ts)": how many elements a parameter pack has.

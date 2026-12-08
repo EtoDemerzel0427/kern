@@ -217,9 +217,14 @@ Expr *Parser::parseUnary() {
     return parseTypeTrait(Start);
   case tok::kw_requires:
     return parseRequiresExpr();
-  case tok::kw_try:
-    errorAtCur("'try' expressions are not implemented yet");
-    return nullptr;
+  case tok::kw_try: {
+    // A prefix operator: "try f() + 1" is "(try f()) + 1".
+    llvm::SMLoc TryLoc = consume().getLocation();
+    Expr *Operand = parseUnary();
+    if (!Operand)
+      return nullptr;
+    return Ctx.create<TryExpr>(Operand, TryLoc, rangeFrom(Start));
+  }
   default:
     break;
   }
@@ -772,7 +777,8 @@ Expr *Parser::parsePrimary() {
     // std::move is the one piece of the standard library the language
     // itself depends on. Until modules and templates exist to write it in
     // Kern, the compiler provides it.
-    if (cur().getText() == "std" && peek().is(tok::coloncolon)) {
+    if (cur().getText() == "std" && peek().is(tok::coloncolon) &&
+        isBuiltinStdName(peek(2))) {
       consume();
       consume();
       if (cur().is(tok::identifier) &&
@@ -801,18 +807,11 @@ Expr *Parser::parsePrimary() {
           return nullptr;
         return Ctx.create<MoveExpr>(Operand, rangeFrom(Start), Type);
       }
-      if (cur().isNot(tok::identifier) || cur().getText() != "move") {
-        errorAtCur("the standard library is not implemented yet; only "
-                   "'std::move', 'std::forward', the memory functions "
-                   "'std::allocate', "
-                   "'std::deallocate', 'std::construct_at' and "
-                   "'std::destroy_at', and the type traits "
-                   "'std::is_trivially_copyable_v', "
-                   "'std::is_trivially_destructible_v' and 'std::is_same_v' "
-                   "are available");
+      if (cur().isNot(tok::identifier)) {
+        errorAtCur("expected a name after 'std::'");
         return nullptr;
       }
-      consume();
+      consume(); // move
       if (!expect(tok::l_paren, "after 'std::move'"))
         return nullptr;
       Expr *Operand = parseExpression();
@@ -826,6 +825,17 @@ Expr *Parser::parsePrimary() {
     // "geom::area(s)" and "geom::Point{1, 2}": a name from another
     // module.
     if (QualifiedName Q; peekQualifiedName(Q)) {
+      // Without the module nothing says whether the name is a type or a
+      // template, and so what the tokens after it mean.
+      if (!Q.ModuleKnown) {
+        std::string Dotted = Q.Qualifier;
+        for (size_t At; (At = Dotted.find("::")) != std::string::npos;)
+          Dotted.replace(At, 2, ".");
+        errorAtCur("'" + Q.Qualifier + "' is not a module this file "
+                   "imports; add 'import " + Dotted + ";' at the top of "
+                   "the file");
+        return nullptr;
+      }
       for (unsigned I = 0; I != Q.NumTokens; ++I)
         consume();
       llvm::StringRef Qualifier = Ctx.copyString(Q.Qualifier);

@@ -360,6 +360,179 @@ QualType Sema::checkMove(MoveExpr *E, QualType Hint) {
   return Ty;
 }
 
+llvm::StringRef Sema::stdTemplateName(QualType T) const {
+  if (!T || !T->isRecord())
+    return {};
+  const TemplateDecl *Template = T->getRecordDecl()->getTemplate();
+  if (!Template || !Template->getModule() ||
+      Template->getModule()->getNamespace() != "std")
+    return {};
+  return Template->getName();
+}
+
+QualType Sema::checkTry(TryExpr *E) {
+  Expr *Operand = E->getOperand();
+  QualType Ty = checkExpr(Operand);
+  if (!Ty)
+    return {};
+  llvm::StringRef Kind = stdTemplateName(Ty);
+  bool IsExpected = Kind == "expected";
+  if (!IsExpected && Kind != "optional") {
+    error(E->getTryLoc(),
+          "'try' takes a 'std::expected' or a 'std::optional', not a value "
+          "of type '" + toString(Ty.withoutConst()) + "'",
+          Operand->getRange());
+    return {};
+  }
+  const RecordDecl *R = Ty->getRecordDecl();
+  if (!R->isValid())
+    return {};
+
+  // The members of the library classes that 'try' is made of (see
+  // TryInfo). Not finding one means the library is not the one this
+  // compiler came with.
+  bool Broken = false;
+  auto Use = [&](const RecordDecl *Class, const FunctionDecl *F,
+                 const char *What) -> const FunctionDecl * {
+    if (!F || !F->getReturnType() || !checkMemberConstraint(F, nullptr)) {
+      if (!Broken)
+        error(E->getTryLoc(),
+              llvm::Twine("'try' needs ") + What + " of '" +
+                  toString(Class->getType()) + "', which this class does "
+                  "not have");
+      Broken = true;
+      return nullptr;
+    }
+    if (!checkMemberAccess(Class, F, F->getAccess(), E->getTryLoc()))
+      Broken = true;
+    markUsed(F);
+    return F;
+  };
+  auto Method = [&](llvm::StringRef Name, bool OnConst) {
+    const FunctionDecl *Found = nullptr;
+    for (const FunctionDecl *M : R->getMethods()) {
+      if (M->getName() != Name || !M->getParams().empty() ||
+          (OnConst && !M->isConst()))
+        continue;
+      if (!Found || (!OnConst && Found->isConst()))
+        Found = M;
+    }
+    return Found;
+  };
+  // The one constructor of Class that takes a "Param&&", or else a
+  // "const Param&".
+  auto Constructor = [&](const RecordDecl *Class, QualType Param, bool Move) {
+    const FunctionDecl *Found = nullptr;
+    for (const FunctionDecl *Ctor : Class->getConstructors()) {
+      if (Ctor->getParams().size() != 1 || !Ctor->getReturnType())
+        continue;
+      QualType P = Ctor->getParams()[0]->getType();
+      if (!P || !P->isReference() ||
+          P->getReferent().getType() != Param.getType())
+        continue;
+      bool TakesRValue = P->isRValueReference();
+      if (TakesRValue ? !Move : !P->getReferent().isConst())
+        continue;
+      if (!Found || TakesRValue)
+        Found = Ctor;
+    }
+    return Found;
+  };
+
+  TryInfo Info;
+  bool OnConst = Ty.isConst();
+  // What is in a temporary is taken out of it; what is in an object with
+  // a name is copied, unless the operand is "std::move(x)".
+  bool Move = !isLValue(Operand) && !OnConst;
+  Info.HasValue = Use(R, Method("has_value", /*OnConst=*/true), "'has_value()'");
+  Info.Deref = Use(R, Method("operator*", OnConst), "'operator*()'");
+  if (IsExpected)
+    Info.Error = Use(R, Method("error", OnConst), "'error()'");
+  if (Broken)
+    return {};
+  QualType ValueRef = Info.Deref->getReturnType();
+  if (!ValueRef->isReference() ||
+      (IsExpected && !Info.Error->getReturnType()->isReference())) {
+    error(E->getTryLoc(), "'try' needs 'operator*()' and 'error()' of '" +
+                              toString(Ty.withoutConst()) +
+                              "' to return references");
+    return {};
+  }
+
+  // The function gives up here if there is no value, so it has to be
+  // able to return what is there instead.
+  QualType Result = CurFunction ? CurFunction->getReturnType() : QualType();
+  llvm::StringRef ResultKind = stdTemplateName(Result);
+  auto WrongFunction = [&](const std::string &Needed) {
+    std::string Msg = "'try' returns from the function when '" +
+                      toString(Ty.withoutConst()) + "' has no value, so ";
+    if (!CurFunction)
+      Msg += "it can only be used in a function that returns " + Needed;
+    else if (CurFunction->isConstructor() || CurFunction->isDestructor())
+      Msg += "it cannot be used in a constructor or destructor, which "
+             "returns nothing";
+    else
+      Msg += "the function has to return " + Needed + "; '" +
+             CurFunction->getName().str() + "' returns '" +
+             (Result ? toString(Result) : std::string("void")) + "'";
+    error(E->getTryLoc(), Msg, Operand->getRange());
+    return QualType();
+  };
+  if (!IsExpected) {
+    if (ResultKind != "optional")
+      return WrongFunction("a 'std::optional'");
+    const RecordDecl *RR = Result->getRecordDecl();
+    Info.FromUnexpected =
+        Use(RR, RR->getDefaultConstructor(), "the constructor without "
+                                             "arguments");
+    markDefaultInitUsed(RR);
+  } else {
+    QualType Error = Info.Error->getReturnType()->getReferent().withoutConst();
+    std::string Needed =
+        "a 'std::expected' with the error type '" + toString(Error) + "'";
+    if (ResultKind != "expected")
+      return WrongFunction(Needed);
+    const RecordDecl *RR = Result->getRecordDecl();
+    // Spec §9: the error types are the same; nothing converts one error
+    // into another.
+    llvm::ArrayRef<TemplateArg> Args = RR->getTemplateArgs();
+    if (Args.size() != 2 || Args[1].Ty.getType() != Error.getType())
+      return WrongFunction(Needed);
+    // expected(unexpected<E>&&) names the class std::unexpected<E>.
+    const RecordDecl *Unexpected = nullptr;
+    for (const FunctionDecl *Ctor : RR->getConstructors()) {
+      if (Ctor->getParams().size() != 1 || !Ctor->getReturnType())
+        continue;
+      QualType P = Ctor->getParams()[0]->getType();
+      if (P && P->isRValueReference() &&
+          stdTemplateName(P->getReferent()) == "unexpected") {
+        Unexpected = P->getReferent()->getRecordDecl();
+        Info.FromUnexpected = Ctor;
+      }
+    }
+    Use(RR, Info.FromUnexpected, "a constructor from 'std::unexpected&&'");
+    if (Broken)
+      return {};
+    Info.UnexpectedTy = Unexpected->getType();
+    Info.MakeUnexpected =
+        Use(Unexpected, Constructor(Unexpected, Error, Move),
+            "a constructor from the error");
+    markDestroyUsed(Info.UnexpectedTy);
+  }
+  if (Broken)
+    return {};
+  Info.ResultTy = Result;
+  markDestroyUsed(Ty);
+  Body->setTry(E, Info);
+
+  // "*o": the value where it is, inside the operand.
+  QualType Value = ValueRef->getReferent();
+  setType(E, Value, /*IsLValue=*/true);
+  if (Move)
+    setXValue(E);
+  return Value;
+}
+
 bool Sema::convertToBool(Expr *E) {
   QualType Ty = typeOf(E);
   if (!Ty || !Ty->isRecord())
@@ -683,6 +856,8 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     return typeOf(E);
   }
 
+  case Expr::K_Try:
+    return checkTry(cast<TryExpr>(E));
   case Expr::K_Unary:
     return checkUnary(cast<UnaryExpr>(E), Hint);
   case Expr::K_Binary:

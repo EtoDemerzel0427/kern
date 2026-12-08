@@ -1,0 +1,12 @@
+// The names of the standard library need 'import std;'. Only what the
+// compiler itself provides - std::move and the like - is there without.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+int32_t main() {
+    int32_t a = std::max(1, 2);
+    // CHECK-DAG: :[[@LINE-1]]:17: error: 'std' is not a module this file imports; add 'import std;' at the top of the file
+    std::optional<int32_t> o;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'std' is not a module this file imports; add 'import std;' at the top of the file
+    return a;
+    // CHECK-DAG: :[[@LINE-1]]:12: error: use of undeclared name 'a'
+}

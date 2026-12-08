@@ -1,0 +1,25 @@
+import std;
+import parse;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+std::expected<int32_t, parse::Error> sum(const char* a, const char* b) {
+    return try parse::digit(a) + try parse::digit(b);
+}
+
+template <typename T>
+std::optional<T> twice_first(const T* values, int32_t count) {
+    T v = try parse::first<T>(values, count);
+    return v + v;
+}
+
+int32_t main() {
+    std::expected<int32_t, parse::Error> ok = sum(c"3", c"4");
+    std::expected<int32_t, parse::Error> bad = sum(c"3", c"x");
+    int64_t value = 21;
+    std::optional<int64_t> t = twice_first<int64_t>(&value, 1);
+    std::optional<int64_t> none = twice_first<int64_t>(&value, 0);
+    printf(c"%d %d %lld %d\n", ok.value(), int32_t(bad.error()), *t,
+           int32_t(none.has_value()));
+    return 0;
+}

@@ -89,8 +89,9 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 - M4k：`enum class`：独立的类型，和整数之间只有显式转换；没有 `default` 的 `switch` 必须覆盖所有名字（`test/codegen/run-enums.kn`）。
 - M4l：枚举的其余部分：运算符函数（`operator|` 等）、做模板的值参数（`Tagged<Color::Red>`）、函数里和类里的枚举（`Token::Kind`）、`using enum`（`test/codegen/run-member-enums.kn`）。
 - M4b：变参模板：类型包和值包、函数参数包、展开、`sizeof...`、fold 表达式（`test/codegen/run-variadic.kn`）；转发引用、`std::forward`、`make_unique`（`test/codegen/run-forwarding.kn`）；成员包 `Ts... elems;` 和包下标 `...[I]`，`tuple`（`test/codegen/run-tuple.kn`）。
+- M5：`union`（`test/codegen/run-unions.kn`）；`implicit` 构造函数、转换运算符、`operator->`（`test/codegen/run-implicit.kn`、`run-conversion-operators.kn`）；标准库成为真正的模块，源码在 `lib/std/`，里面是用 Kern 写的 `optional` 和 `expected`（`test/codegen/run-optional-expected.kn`）；`try`（`test/codegen/run-try.kn`、`run-try-cleanup.kn`）。
 
-还没有的：`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`operator<=>` 和类的大小比较、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、类里嵌套的类、`std::string_view` 字符串、`std::bit_cast`。里程碑见 `docs/spec.md` §15。
+还没有的：`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`operator<=>` 和类的大小比较、`= delete`、委托构造、默认参数、全局变量（所以没有 `std::nullopt`）、类里嵌套的类、成员函数模板、偏特化、属性和警告（所以没有 `[[nodiscard]]`）、`std::string_view` 字符串、`std::bit_cast`。里程碑见 `docs/spec.md` §15。
 
 ## 目录
 
@@ -105,6 +106,7 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 | `src/kir/` | KIR：Kern 自己的中间表示，每个函数一个控制流图，语言自动做的事（析构、拷贝、转换）都是显式的指令。`kernc --dump-kir` 打印它 |
 | `src/lower/` | 把检查过的函数体翻译成 KIR，一次一个函数，语义分析每检查完一个就调用它 |
 | `src/codegen/` | 把 KIR 直译成 LLVM IR；优化和生成目标文件交给 LLVM |
+| `lib/std/` | 标准库，用 Kern 写的普通模块（`import std;`）。编译器在自己旁边的 `lib/kern/std` 找它，构建目录里那是指向这里的链接；`--std-dir` 可以指到别处 |
 | `src/driver/` | `kernc` 命令行入口；`Compilation` 按 import 加载模块树，判断哪些模块要重新编译 |
 | `test/` | lit 测试，每个测试是一个 `.kn` 文件，用 `// RUN:` 和 `// CHECK:` 写在注释里 |
 

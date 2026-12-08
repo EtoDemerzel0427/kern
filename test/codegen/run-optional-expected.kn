@@ -1,0 +1,135 @@
+// std::optional and std::expected, written in Kern (lib/std): what they
+// hold, how they copy, move, assign and compare, and that value() of an
+// empty one stops the program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      0 1 5 -1
+// CHECK-NEXT: 6 0 1
+// CHECK-NEXT: 0 1
+// CHECK-NEXT: empty
+// CHECK-NEXT: 3 4
+// CHECK-NEXT: 9 4 200
+// CHECK-NEXT: 0
+// CHECK-NEXT: optional<Res>
+// CHECK-NEXT:   make 1
+// CHECK-NEXT:   move 1
+// CHECK-NEXT:   drop 0
+// CHECK-NEXT:   copy 1001
+// CHECK-NEXT:   move 1001
+// CHECK-NEXT:   assign 1101 = 2001
+// CHECK-NEXT:   drop 2001
+// CHECK-NEXT:   drop 2001
+// CHECK-NEXT:  end 1 0 0
+// CHECK-NEXT:   drop 0
+// CHECK-NEXT: expected<Res, Why>
+// CHECK-NEXT:   make 1
+// CHECK-NEXT:   move 1
+// CHECK-NEXT:   drop 0
+// CHECK-NEXT:  1001 0 1 0
+// CHECK-NEXT:   copy 1001
+// CHECK-NEXT:  0
+// CHECK-NEXT:   drop 1101
+// CHECK-NEXT:   move 1001
+// CHECK-NEXT:  0 2001 0
+// CHECK-NEXT:  7 -1 1
+// CHECK-NEXT:  sizes 8 2 16
+// CHECK-NEXT:   drop 2001
+// CHECK-NEXT:   drop 0
+// RUN: not --crash %t x 2>&1 | FileCheck %s --check-prefix=PANIC
+// PANIC: std::optional: value() of an optional that is empty
+
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Res {
+    int32_t id;
+    Res(int32_t id) : id{id} { printf(c"  make %d\n", id); }
+    Res(const Res& o) : id{o.id + 100} { printf(c"  copy %d\n", o.id); }
+    Res(Res&& o) : id{o.id + 1000} { printf(c"  move %d\n", o.id); o.id = 0; }
+    ~Res() { printf(c"  drop %d\n", id); }
+    Res& operator=(const Res& o) { printf(c"  assign %d = %d\n", id, o.id); id = o.id; return *this; }
+    Res& operator=(Res&& o) { printf(c"  move-assign %d = %d\n", id, o.id); id = o.id; o.id = 0; return *this; }
+    bool operator==(const Res& o) const { return id == o.id; }
+};
+
+struct Point { int32_t x; int32_t y; };
+
+std::optional<Point> origin(bool yes) {
+    if (yes) {
+        return Point{3, 4};
+    }
+    return std::nullopt_t{};
+}
+
+std::optional<uint8_t> small() { return 200; }
+
+void optionals() {
+    std::optional<int32_t> none;
+    std::optional<int32_t> five = 5;
+    printf(c"%d %d %d %d\n", int32_t(none.has_value()), int32_t(bool(five)),
+           *five, none.value_or(-1));
+    none = five;
+    *none += 1;
+    printf(c"%d %d %d\n", none.value(), int32_t(none == five),
+           int32_t(none == std::optional<int32_t>{6}));
+    none.reset();
+    printf(c"%d %d\n", int32_t(none == five), int32_t(none == std::optional<int32_t>{}));
+    if (!none) { printf(c"empty\n"); }
+
+    std::optional<Point> p = origin(true);
+    if (p) { printf(c"%d %d\n", p->x, (*p).y); }
+    p->x = 9;
+    const std::optional<Point> cp = p;
+    printf(c"%d %d %d\n", cp->x, cp.value().y, int32_t(small().value()));
+    printf(c"%d\n", int32_t(origin(false).has_value()));
+
+    printf(c"optional<Res>\n");
+    std::optional<Res> a = Res{1};
+    std::optional<Res> b;
+    b = a;
+    std::optional<Res> c = std::move(a);
+    b = c;
+    c = std::optional<Res>{};
+    b = std::move(c);
+    printf(c" end %d %d %d\n", int32_t(a.has_value()), int32_t(b.has_value()),
+           int32_t(c.has_value()));
+}
+
+enum class Why { Empty, Bad };
+
+std::expected<Res, Why> make(int32_t id) {
+    if (id == 0) {
+        return std::unexpected<Why>{Why::Empty};
+    }
+    return Res{id};
+}
+
+void expecteds() {
+    printf(c"expected<Res, Why>\n");
+    std::expected<Res, Why> a = make(1);
+    std::expected<Res, Why> bad = make(0);
+    printf(c" %d %d %d %d\n", a->id, int32_t(bad.has_value()),
+           int32_t(bad.error() == Why::Empty), int32_t(a == bad));
+    std::expected<Res, Why> b = a;
+    printf(c" %d\n", int32_t(a == b));
+    b = bad;
+    bad = std::move(a);
+    printf(c" %d %d %d\n", int32_t(bool(b)), bad.value().id, int32_t(b == bad));
+    std::expected<int32_t, Why> n = 7;
+    std::expected<int32_t, Why> e = std::unexpected<Why>{Why::Bad};
+    printf(c" %d %d %d\n", n.value_or(0), e.value_or(-1), int32_t(e.error()));
+    printf(c" sizes %d %d %d\n", int32_t(sizeof(std::optional<int32_t>)),
+           int32_t(sizeof(std::optional<char>)),
+           int32_t(sizeof(std::expected<int64_t, char>)));
+}
+
+int32_t main(int32_t argc, char** argv) {
+    optionals();
+    expecteds();
+    if (argc > 1) {
+        std::optional<int32_t> none;
+        return none.value();
+    }
+    return 0;
+}

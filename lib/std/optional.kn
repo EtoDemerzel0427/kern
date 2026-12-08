@@ -1,0 +1,114 @@
+// std::optional<T>: a T, or nothing. The interface of C++23 as far as
+// Kern has the language for it.
+
+/// What "no value" is called where a type is needed: "return
+/// std::nullopt_t{};".
+export struct nullopt_t {};
+
+// Room for a T that may not be there. A union never creates or destroys
+// its members itself (spec §4.6): optional does, and has_ says whether
+// 'value' holds an object.
+template <typename T>
+union optional_storage {
+    char none;
+    T value;
+    optional_storage() : none{'\0'} {}
+    ~optional_storage() {}
+};
+
+export template <typename T>
+class optional {
+public:
+    optional() : has_{false} {}
+    implicit optional(nullopt_t none) : has_{false} {}
+    implicit optional(const T& value) : has_{true} {
+        std::construct_at(&data_.value, value);
+    }
+    implicit optional(T&& value) : has_{true} {
+        std::construct_at(&data_.value, std::move(value));
+    }
+    optional(const optional& other) : has_{other.has_} {
+        if (has_) {
+            std::construct_at(&data_.value, other.data_.value);
+        }
+    }
+    // As in C++, the one moved from still has a value: the T that was
+    // moved from.
+    optional(optional&& other) : has_{other.has_} {
+        if (has_) {
+            std::construct_at(&data_.value, std::move(other.data_.value));
+        }
+    }
+    ~optional() { reset(); }
+
+    optional& operator=(const optional& other) {
+        if (has_ && other.has_) {
+            data_.value = other.data_.value;
+        } else if (other.has_) {
+            std::construct_at(&data_.value, other.data_.value);
+            has_ = true;
+        } else {
+            reset();
+        }
+        return *this;
+    }
+    optional& operator=(optional&& other) {
+        if (has_ && other.has_) {
+            data_.value = std::move(other.data_.value);
+        } else if (other.has_) {
+            std::construct_at(&data_.value, std::move(other.data_.value));
+            has_ = true;
+        } else {
+            reset();
+        }
+        return *this;
+    }
+
+    bool has_value() const { return has_; }
+    operator bool() const { return has_; }
+
+    // Like '*' on a pointer, these do not check: asking an empty optional
+    // for its value this way is the caller's mistake.
+    T& operator*() { return data_.value; }
+    const T& operator*() const { return data_.value; }
+    T* operator->() { return &data_.value; }
+    const T* operator->() const { return &data_.value; }
+
+    // These check, and stop the program if there is no value.
+    T& value() {
+        if (!has_) {
+            fail(c"std::optional: value() of an optional that is empty\n", 52);
+        }
+        return data_.value;
+    }
+    const T& value() const {
+        if (!has_) {
+            fail(c"std::optional: value() of an optional that is empty\n", 52);
+        }
+        return data_.value;
+    }
+    T value_or(const T& fallback) const {
+        if (has_) {
+            return data_.value;
+        }
+        return fallback;
+    }
+
+    void reset() {
+        if (has_) {
+            std::destroy_at(&data_.value);
+            has_ = false;
+        }
+    }
+
+    bool operator==(const optional& other) const {
+        if (has_ != other.has_) {
+            return false;
+        }
+        return !has_ || data_.value == other.data_.value;
+    }
+
+private:
+    optional_storage<T> data_;
+    bool has_;
+};

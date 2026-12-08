@@ -1,0 +1,11 @@
+// What the library does when a program asks for something that is not
+// there: "o.value()" of an empty optional. The message goes to standard
+// error and the program stops; nothing is unwound (spec §9).
+
+extern "C" void abort();
+extern "C" int64_t write(int32_t fd, const char* buf, size_t count);
+
+void fail(const char* msg, size_t length) {
+    write(2, msg, length);
+    abort();
+}

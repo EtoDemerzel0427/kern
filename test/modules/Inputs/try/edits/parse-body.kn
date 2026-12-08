@@ -1,0 +1,22 @@
+import std;
+
+export enum class Error { Empty, NotADigit };
+
+export std::expected<int32_t, Error> digit(const char* s) {
+    if (*s == '\0') {
+        return std::unexpected<Error>{Error::Empty};
+    }
+    if (*s < '0' || *s > '9') {
+        return std::unexpected<Error>{Error::NotADigit};
+    }
+    return (int32_t(*s) - 48) * 10;
+}
+
+// 'try' in a function template: checked where the template is used.
+export template <typename T>
+std::optional<T> first(const T* values, int32_t count) {
+    if (count == 0) {
+        return std::nullopt_t{};
+    }
+    return values[0];
+}

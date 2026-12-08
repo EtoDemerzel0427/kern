@@ -5,6 +5,4 @@
 void f(int32_t x) {
     x = sizeof(x);
     // CHECK: not-yet.kn:[[@LINE-1]]:16: error: 'sizeof' of an expression is not implemented yet; write the type, as in 'sizeof(int32_t)'
-    int32_t y = std::max(x, 1);
-    // CHECK: not-yet.kn:[[@LINE-1]]:22: error: the standard library is not implemented yet
 }

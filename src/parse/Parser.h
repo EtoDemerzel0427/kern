@@ -120,6 +120,18 @@ private:
   /// Declaration order does not matter in Kern, so a type may be used above
   /// its definition, and the parser has to know it is a type by then.
   void prescanTypeNames();
+  /// The names after "std::" that the compiler itself provides, with or
+  /// without "import std;". Every other one is a name of the module std.
+  static bool isBuiltinStdName(const Token &Tok) {
+    if (Tok.isNot(tok::identifier))
+      return true; // reported where the name is read
+    static const char *const Names[] = {
+        "move",       "forward",    "allocate",  "deallocate",
+        "construct_at", "destroy_at", "is_trivially_copyable_v",
+        "is_trivially_destructible_v", "is_same_v", "same_as",
+        "convertible_to"};
+    return llvm::is_contained(Names, Tok.getText());
+  }
   bool isTypeName(const Token &Tok) const {
     return Tok.is(tok::identifier) &&
            (TypeNames.contains(Tok.getText()) ||

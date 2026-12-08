@@ -98,6 +98,12 @@ llvm::cl::opt<bool> NoStrictAliasing(
     llvm::cl::desc("Do not optimize on the rule that an object is only "
                    "accessed as its own type"));
 
+llvm::cl::opt<std::string> StdDir(
+    "std-dir",
+    llvm::cl::desc("Where the standard library is (default: lib/kern/std "
+                   "next to the directory of the compiler)"),
+    llvm::cl::value_desc("dir"));
+
 llvm::cl::opt<bool> NoCache(
     "no-cache",
     llvm::cl::desc("Compile every module again; do not keep object files"));
@@ -212,6 +218,15 @@ int main(int argc, char **argv) {
                         "O" + std::to_string(OptLevel) +
                             (NoStrictAliasing ? "-no-strict-aliasing" : ""),
                         getCompilerID(argv[0]));
+  if (StdDir.empty()) {
+    llvm::SmallString<128> Dir(
+        llvm::sys::fs::getMainExecutable(argv[0], (void *)(intptr_t)&fail));
+    llvm::sys::path::remove_filename(Dir);
+    llvm::sys::path::append(Dir, "..", "lib", "kern", "std");
+    llvm::sys::path::remove_dots(Dir, /*remove_dot_dot=*/true);
+    StdDir = std::string(Dir);
+  }
+  Program.setStdDir(StdDir);
   if (DumpTypedAST)
     Program.keepBodyInfo();
   kern::ModuleDecl *Root =

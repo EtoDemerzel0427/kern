@@ -1,0 +1,261 @@
+// What 'try' destroys when it returns (spec §9): the local variables, as
+// a return statement does, and before them what the expression it is in
+// had built so far - temporaries, arguments, and the members of an object
+// that was not complete yet. A value or error in a temporary is moved
+// out; one in an object with a name is copied.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:        make 50
+// CHECK-NEXT:   make 1
+// CHECK-NEXT:   move 1
+// CHECK-NEXT:   drop -1
+// CHECK-NEXT:   move 1001
+// CHECK-NEXT:   drop -1001
+// CHECK-NEXT:   drop 2001
+// CHECK-NEXT:   drop 50
+// CHECK-NEXT: use(1) -> 2001
+// CHECK-NEXT:   make 50
+// CHECK-NEXT:   err 2
+// CHECK-NEXT:   err move 2
+// CHECK-NEXT:   err move 1002
+// CHECK-NEXT:   err drop -1002
+// CHECK-NEXT:   err drop -2
+// CHECK-NEXT:   err move 2002
+// CHECK-NEXT:   err move 3002
+// CHECK-NEXT:   err drop -3002
+// CHECK-NEXT:   err drop -2002
+// CHECK-NEXT:   drop 50
+// CHECK-NEXT: use(-2) -> error 4002
+// CHECK-NEXT:   err drop 4002
+// CHECK-NEXT:   make 1
+// CHECK-NEXT:   move 1
+// CHECK-NEXT:   drop -1
+// CHECK-NEXT:   move 1001
+// CHECK-NEXT:   make 2
+// CHECK-NEXT:   move 2
+// CHECK-NEXT:   drop -2
+// CHECK-NEXT:   move 1002
+// CHECK-NEXT:   move 2001
+// CHECK-NEXT:   move 2002
+// CHECK-NEXT:   drop -2002
+// CHECK-NEXT:   drop -2001
+// CHECK-NEXT:   drop -1002
+// CHECK-NEXT:   drop -1001
+// CHECK-NEXT: both(1, 2) -> 3001 3002
+// CHECK-NEXT:   drop 3002
+// CHECK-NEXT:   drop 3001
+// CHECK-NEXT:   make 1
+// CHECK-NEXT:   move 1
+// CHECK-NEXT:   drop -1
+// CHECK-NEXT:   move 1001
+// CHECK-NEXT:   err 3
+// CHECK-NEXT:   err move 3
+// CHECK-NEXT:   err move 1003
+// CHECK-NEXT:   err drop -1003
+// CHECK-NEXT:   err drop -3
+// CHECK-NEXT:   err move 2003
+// CHECK-NEXT:   err move 3003
+// CHECK-NEXT:   err drop -3003
+// CHECK-NEXT:   err drop -2003
+// CHECK-NEXT:   drop 2001
+// CHECK-NEXT:   drop -1001
+// CHECK-NEXT: both(1, -3) -> error 4003
+// CHECK-NEXT:   err drop 4003
+// CHECK-NEXT:   make 7
+// CHECK-NEXT:   make 2
+// CHECK-NEXT:   move 2
+// CHECK-NEXT:   drop -2
+// CHECK-NEXT:   move 1002
+// CHECK-NEXT:   make 1
+// CHECK-NEXT:   move 1
+// CHECK-NEXT:   drop -1
+// CHECK-NEXT:   move 1001
+// CHECK-NEXT:   make 8
+// CHECK-NEXT:   drop 8
+// CHECK-NEXT:   drop 2001
+// CHECK-NEXT:   drop -1001
+// CHECK-NEXT:   drop 2002
+// CHECK-NEXT:   drop -1002
+// CHECK-NEXT:   drop 7
+// CHECK-NEXT: args(1, 2) -> 4018
+// CHECK-NEXT:   make 7
+// CHECK-NEXT:   err 4
+// CHECK-NEXT:   err move 4
+// CHECK-NEXT:   err move 1004
+// CHECK-NEXT:   err drop -1004
+// CHECK-NEXT:   err drop -4
+// CHECK-NEXT:   err move 2004
+// CHECK-NEXT:   err move 3004
+// CHECK-NEXT:   err drop -3004
+// CHECK-NEXT:   err drop -2004
+// CHECK-NEXT:   drop 7
+// CHECK-NEXT: args(1, -4) -> error 4004
+// CHECK-NEXT:   err drop 4004
+// CHECK-NEXT:   make 7
+// CHECK-NEXT:   make 2
+// CHECK-NEXT:   move 2
+// CHECK-NEXT:   drop -2
+// CHECK-NEXT:   move 1002
+// CHECK-NEXT:   drop 2002
+// CHECK-NEXT:   drop -1002
+// CHECK-NEXT:   drop 7
+// CHECK-NEXT: args(-5, 2) -> 2009
+// CHECK-NEXT:   make 3
+// CHECK-NEXT:   move 3
+// CHECK-NEXT:   drop -3
+// CHECK-NEXT:  named:
+// CHECK-NEXT:   copy 1003
+// CHECK-NEXT:   drop 1103
+// CHECK-NEXT:   drop 1003
+// CHECK-NEXT: named(3) -> 1103
+// CHECK-NEXT:   err 6
+// CHECK-NEXT:   err move 6
+// CHECK-NEXT:   err move 1006
+// CHECK-NEXT:   err drop -1006
+// CHECK-NEXT:   err drop -6
+// CHECK-NEXT:  named:
+// CHECK-NEXT:   err copy 2006
+// CHECK-NEXT:   err move 2106
+// CHECK-NEXT:   err drop -2106
+// CHECK-NEXT:   err drop 2006
+// CHECK-NEXT: named(-6) -> error 3106
+// CHECK-NEXT:   err drop 3106
+// CHECK-NEXT:   err 7
+// CHECK-NEXT:   err move 7
+// CHECK-NEXT:   err move 1007
+// CHECK-NEXT:   err drop -1007
+// CHECK-NEXT:   err drop -7
+// CHECK-NEXT:  moved:
+// CHECK-NEXT:   err move 2007
+// CHECK-NEXT:   err move 3007
+// CHECK-NEXT:   err drop -3007
+// CHECK-NEXT:   err drop -2007
+// CHECK-NEXT: moved(-7) -> error 4007
+// CHECK-NEXT:   err drop 4007
+// CHECK-NEXT:   make 91
+// CHECK-NEXT:   make 1
+// CHECK-NEXT:   move 1
+// CHECK-NEXT:   drop -1
+// CHECK-NEXT:   drop 1001
+// CHECK-NEXT:   drop 91
+// CHECK-NEXT:   make 90
+// CHECK-NEXT:   make 0
+// CHECK-NEXT:   move 0
+// CHECK-NEXT:   drop 0
+// CHECK-NEXT:   drop 1000
+// CHECK-NEXT:   drop 90
+// CHECK-NEXT:   make 89
+// CHECK-NEXT:   drop 89
+// CHECK-NEXT: loop -> 0
+
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Res {
+    int32_t id;
+    Res(int32_t id) : id{id} { printf(c"  make %d\n", id); }
+    Res(const Res& o) : id{o.id + 100} { printf(c"  copy %d\n", o.id); }
+    Res(Res&& o) : id{o.id + 1000} { printf(c"  move %d\n", o.id); o.id = -o.id; }
+    ~Res() { printf(c"  drop %d\n", id); }
+};
+
+struct Err {
+    int32_t code;
+    Err(int32_t code) : code{code} { printf(c"  err %d\n", code); }
+    Err(const Err& o) : code{o.code + 100} { printf(c"  err copy %d\n", o.code); }
+    Err(Err&& o) : code{o.code + 1000} { printf(c"  err move %d\n", o.code); o.code = -o.code; }
+    ~Err() { printf(c"  err drop %d\n", code); }
+};
+
+struct Pair {
+    Res a;
+    Res b;
+};
+
+std::expected<Res, Err> open(int32_t id) {
+    if (id < 0) {
+        return std::unexpected<Err>{Err{-id}};
+    }
+    return Res{id};
+}
+
+// The value is moved out of the temporary; on failure the error is.
+std::expected<int32_t, Err> use(int32_t id) {
+    Res local{50};
+    Res r = try open(id);
+    return r.id;
+}
+
+// A member built before the 'try' that fails is destroyed again.
+std::expected<Pair, Err> both(int32_t a, int32_t b) {
+    return Pair{try open(a), try open(b)};
+}
+
+int32_t take(Res a, Res b) { return a.id + b.id; }
+
+// So is an argument that was ready.
+std::expected<int32_t, Err> args(int32_t a, int32_t b) {
+    return take(Res{7}, try open(b)) + (a > 0 ? take(try open(a), Res{8}) : 0);
+}
+
+// An operand with a name is not given up: value and error are copied.
+std::expected<int32_t, Err> named(int32_t id) {
+    std::expected<Res, Err> e = open(id);
+    printf(c" named:\n");
+    Res r = try e;
+    return r.id;
+}
+
+std::expected<int32_t, Err> moved(int32_t id) {
+    std::expected<Res, Err> e = open(id);
+    printf(c" moved:\n");
+    Res r = try std::move(e);
+    return r.id;
+}
+
+std::optional<Res> maybe(int32_t id) {
+    if (id < 0) {
+        return std::nullopt_t{};
+    }
+    return Res{id};
+}
+
+std::optional<int32_t> loop(int32_t n) {
+    int32_t total = 0;
+    for (int32_t i = n; i >= -1; --i) {
+        Res each{90 + i};
+        total += (try maybe(i)).id;
+    }
+    return total;
+}
+
+void report(const char* what, const std::expected<int32_t, Err>& r) {
+    if (r) {
+        printf(c"%s -> %d\n", what, *r);
+    } else {
+        printf(c"%s -> error %d\n", what, r.error().code);
+    }
+}
+
+int32_t main() {
+    report(c"use(1)", use(1));
+    report(c"use(-2)", use(-2));
+    {
+        std::expected<Pair, Err> p = both(1, 2);
+        printf(c"both(1, 2) -> %d %d\n", p->a.id, p->b.id);
+    }
+    {
+        std::expected<Pair, Err> p = both(1, -3);
+        printf(c"both(1, -3) -> error %d\n", p.error().code);
+    }
+    report(c"args(1, 2)", args(1, 2));
+    report(c"args(1, -4)", args(1, -4));
+    report(c"args(-5, 2)", args(-5, 2));
+    report(c"named(3)", named(3));
+    report(c"named(-6)", named(-6));
+    report(c"moved(-7)", moved(-7));
+    std::optional<int32_t> l = loop(1);
+    printf(c"loop -> %d\n", int32_t(l.has_value()));
+    return 0;
+}

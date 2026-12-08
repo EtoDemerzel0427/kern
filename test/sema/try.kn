@@ -1,0 +1,61 @@
+// 'try' (spec §9): what it takes, and what the function it is in has to
+// return.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+import std;
+
+enum class A { X };
+enum class B { Y };
+
+std::expected<int32_t, A> ea();
+std::expected<int32_t, B> eb();
+std::optional<int32_t> opt();
+
+struct Holder {
+    int32_t v;
+    Holder() : v{try ea()} {}
+    // CHECK-DAG: :[[@LINE-1]]:18: error: 'try' returns from the function when 'std::expected<int32_t, A>' has no value, so it cannot be used in a constructor or destructor, which returns nothing
+    ~Holder() { try opt(); }
+    // CHECK-DAG: :[[@LINE-1]]:17: error: 'try' returns from the function when 'std::optional<int32_t>' has no value, so it cannot be used in a constructor or destructor, which returns nothing
+    int32_t field = try opt();
+    // CHECK-DAG: :[[@LINE-1]]:21: error: 'try' returns from the function when 'std::optional<int32_t>' has no value, so it can only be used in a function that returns a 'std::optional'
+};
+
+int32_t plain() {
+    return try ea();
+    // CHECK-DAG: :[[@LINE-1]]:12: error: 'try' returns from the function when 'std::expected<int32_t, A>' has no value, so the function has to return a 'std::expected' with the error type 'A'; 'plain' returns 'int32_t'
+}
+void nothing() {
+    try opt();
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'try' returns from the function when 'std::optional<int32_t>' has no value, so the function has to return a 'std::optional'; 'nothing' returns 'void'
+}
+std::expected<int32_t, B> other_error() {
+    return try ea();
+    // CHECK-DAG: :[[@LINE-1]]:12: error: 'try' returns from the function when 'std::expected<int32_t, A>' has no value, so the function has to return a 'std::expected' with the error type 'A'; 'other_error' returns 'std::expected<int32_t, B>'
+}
+std::optional<int32_t> error_lost() {
+    return try ea();
+    // CHECK-DAG: :[[@LINE-1]]:12: error: 'try' returns from the function when 'std::expected<int32_t, A>' has no value, so the function has to return a 'std::expected' with the error type 'A'; 'error_lost' returns 'std::optional<int32_t>'
+}
+std::expected<int32_t, A> no_error() {
+    return try opt();
+    // CHECK-DAG: :[[@LINE-1]]:12: error: 'try' returns from the function when 'std::optional<int32_t>' has no value, so the function has to return a 'std::optional'; 'no_error' returns 'std::expected<int32_t, A>'
+}
+std::expected<int32_t, A> not_one(int32_t n, int32_t* p) {
+    int32_t a = try n;
+    // CHECK-DAG: :[[@LINE-1]]:17: error: 'try' takes a 'std::expected' or a 'std::optional', not a value of type 'int32_t'
+    int32_t b = try p;
+    // CHECK-DAG: :[[@LINE-1]]:17: error: 'try' takes a 'std::expected' or a 'std::optional', not a value of type 'int32_t*'
+    return a + b;
+}
+std::expected<int64_t, A> fine() {
+    int64_t v = try ea();
+    const std::expected<int32_t, A> c = ea();
+    int32_t w = try c;
+    (try ea()) = 3;
+    // CHECK-DAG: :[[@LINE-1]]:16: error: cannot assign to a temporary value; the operand must name an object: a variable, '*p', 'p[i]' or a member of one
+    try c = 4;
+    // CHECK-DAG: :[[@LINE-1]]:11: error: cannot assign to a const object
+    return v + int64_t(w);
+}
+int32_t main() { return 0; }

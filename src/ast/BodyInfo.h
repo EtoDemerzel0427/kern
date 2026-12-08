@@ -53,6 +53,31 @@ struct ExprInfo {
 /// the constructor of expected marked 'implicit'; "if (o)" calls
 /// "operator bool". The expression is first converted as its own record
 /// says, to what the function takes, and then handed to the function.
+struct UserConversion;
+
+/// What "try e" calls (spec §9). The compiler knows std::optional,
+/// std::expected and std::unexpected by name and uses these members of
+/// them:
+///
+///   bool has_value() const;
+///   T& operator*();                      the value
+///   E& error();                          expected only
+///   unexpected(E&&), unexpected(const E&)
+///   expected(unexpected<E>&&)            the function's result on failure
+///   optional()                           the same for an optional: empty
+struct TryInfo {
+  const FunctionDecl *HasValue = nullptr;
+  const FunctionDecl *Deref = nullptr;
+  /// Null for an optional, like the next two.
+  const FunctionDecl *Error = nullptr;
+  const FunctionDecl *MakeUnexpected = nullptr;
+  const FunctionDecl *FromUnexpected = nullptr;
+  /// std::unexpected<E>.
+  QualType UnexpectedTy;
+  /// What the function returns.
+  QualType ResultTy;
+};
+
 struct UserConversion {
   /// A constructor, called with the expression as its argument, or a
   /// conversion operator, called on it.
@@ -137,6 +162,7 @@ public:
     MemberInits.clear();
     Expansions.clear();
     UserConvs.clear();
+    Tries.clear();
   }
 
   /// Whether the expression is written in the code this is about.
@@ -198,6 +224,10 @@ public:
   void setUserConversion(const Expr *E, UserConversion C) {
     UserConvs[E->getId()] = C;
   }
+  const TryInfo &tryOf(const Expr *E) const {
+    return Tries.find(E->getId())->second;
+  }
+  void setTry(const Expr *E, const TryInfo &T) { Tries[E->getId()] = T; }
   /// For as long as it lives, E is seen as it is before it is handed to
   /// its conversion function: that is how the argument of that function
   /// is looked at.
@@ -345,6 +375,7 @@ private:
   llvm::DenseSet<const Stmt *> Exhaustive;
   llvm::DenseMap<const Expr *, llvm::ArrayRef<Expr *>> Expansions;
   llvm::DenseMap<uint32_t, UserConversion> UserConvs;
+  llvm::DenseMap<uint32_t, TryInfo> Tries;
   mutable const Expr *Unconverted = nullptr;
 };
 

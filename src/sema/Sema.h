@@ -777,6 +777,10 @@ private:
   }
   QualType checkPackElement(PackElementExpr *E, QualType Expected);
   QualType checkSizeofPack(SizeofPackExpr *E);
+  QualType checkTry(TryExpr *E);
+  /// "optional", "expected", "unexpected": the name of the class template
+  /// of the module std that T was made from. Empty for every other type.
+  llvm::StringRef stdTemplateName(QualType T) const;
   QualType checkFold(FoldExpr *E);
 
   /// The enum whose values are being worked out: between its braces its

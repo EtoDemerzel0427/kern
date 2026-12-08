@@ -45,5 +45,13 @@ endfunction()
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
 
+# The standard library is Kern source. The compiler looks for it next to
+# itself; in the build tree that is a link to the source, so that an edit
+# needs no build step.
+file(MAKE_DIRECTORY ${PROJECT_BINARY_DIR}/lib/kern)
+file(CREATE_LINK ${PROJECT_SOURCE_DIR}/lib/std ${PROJECT_BINARY_DIR}/lib/kern/std
+     SYMBOLIC)
+install(DIRECTORY lib/std DESTINATION lib/kern)
+
 add_subdirectory(src)
 add_subdirectory(test)

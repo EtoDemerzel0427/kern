@@ -53,8 +53,6 @@ void g(V&& r) {
     // CHECK: operators.kn:[[@LINE-1]]:16: error: expected ')' to close 'std::move('
     std::move();
     // CHECK: operators.kn:[[@LINE-1]]:15: error: expected an expression
-    std::swap(a, a);
-    // CHECK: operators.kn:[[@LINE-1]]:10: error: the standard library is not implemented yet
     V&& & rr = a;
     // CHECK: operators.kn:[[@LINE-1]]:9: error: '&' cannot follow '&&' in a type
 }
