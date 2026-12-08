@@ -62,6 +62,10 @@ void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS) {
   if (const auto *N = llvm::dyn_cast<NamedTypeRepr>(T)) {
     if (N->isConst())
       OS << "const ";
+    if (N->getOuter()) {
+      printTypeRepr(N->getOuter(), OS);
+      OS << "::";
+    }
     if (!N->getQualifier().empty())
       OS << N->getQualifier() << "::";
     OS << N->getName();
@@ -310,8 +314,12 @@ bool kern::forEachUserTypeIn(
     T = T->isPointer() ? T->getPointee() : T->getReferent();
   if (T.isNull())
     return false;
-  if (T->isEnum())
+  if (T->isEnum()) {
+    // One declared inside a class is named through the class.
+    if (const RecordDecl *Parent = T->getEnumDecl()->getParentClass())
+      return forEachUserTypeIn(Parent->getType(), Visit);
     return Visit(T->getEnumDecl()->getModule(), T->getEnumDecl()->getName());
+  }
   if (!T->isRecord())
     return false;
   const RecordDecl *Class = T->getRecordDecl();
@@ -341,7 +349,16 @@ bool kern::FunctionDecl::isMain() const {
          (!getModule() || getModule()->isRoot());
 }
 
+kern::EnumDecl *kern::RecordDecl::findEnum(llvm::StringRef Name) const {
+  for (EnumDecl *E : Enums)
+    if (E->getName() == Name)
+      return E;
+  return nullptr;
+}
+
 std::string kern::EnumDecl::getQualifiedName() const {
+  if (ParentClass)
+    return ParentClass->getQualifiedName() + "::" + getName().str();
   if (const ModuleDecl *M = getModule(); M && !M->isRoot())
     return (M->getNamespace() + "::" + getName()).str();
   return getName().str();
@@ -417,6 +434,7 @@ kern::EnumDecl *kern::cloneEnum(const EnumDecl *Pattern, ASTContext &Ctx) {
   auto *New = Ctx.create<EnumDecl>(
       Pattern->getName(), Pattern->getNameLoc(), Pattern->getUnderlyingRepr(),
       Ctx.copyArray<EnumeratorDecl *>(Names), Pattern->getRange());
+  New->setAccess(Pattern->getAccess());
   for (EnumeratorDecl *N : Names)
     N->setParent(New);
   return New;
@@ -448,6 +466,15 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx) {
       Ctx.copyArray<FunctionDecl *>(Methods),
       Ctx.copyArray<FunctionDecl *>(Constructors), Destructor, R->getRange());
   copyParsedParts(New, R);
+  // Each class made from a template has enums of its own: Box<int32_t>::Kind
+  // and Box<bool>::Kind are two types, and their values can depend on
+  // the template arguments.
+  llvm::SmallVector<EnumDecl *, 2> Enums;
+  for (const EnumDecl *E : R->getEnums()) {
+    Enums.push_back(cloneEnum(E, Ctx));
+    Enums.back()->setParentClass(New);
+  }
+  New->setEnums(Ctx.copyArray<EnumDecl *>(Enums));
   for (FunctionDecl *M : Methods)
     M->setParent(New);
   for (FunctionDecl *C : Constructors)

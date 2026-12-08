@@ -1,0 +1,62 @@
+// Enums declared inside a class (spec §4.6): what can go wrong.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Token {
+  enum class Kind { A, B };
+  enum class Kind { C };
+  // CHECK-DAG: :[[@LINE-1]]:14: error: duplicate member 'Kind'
+  enum class Token { X };
+  // CHECK-DAG: :[[@LINE-1]]:14: error: a member type cannot have the name of its class, 'Token'
+  enum class size { S };
+  enum class get { G };
+  int32_t size = 0;
+  // CHECK-DAG: :[[@LINE-1]]:11: error: 'size' is already a member type of 'Token'
+  int32_t get() { return 1; }
+  // CHECK-DAG: :[[@LINE-1]]:11: error: 'get' is already a member type of 'Token'
+  enum class Bad : float { F };
+  // CHECK-DAG: :[[@LINE-1]]:20: error: an enum is stored as an integer, not as 'float'
+private:
+  enum class Hidden { H };
+  Hidden h = Hidden::H;
+public:
+  Token() {}
+  // Naming a private type is what is checked, as in C++: the value can
+  // be received with 'auto'.
+  Hidden hidden() const { return h; }
+  Hidden other() const;
+};
+// A private type can be named in the declaration of a member.
+Token::Hidden Token::other() const { return Hidden::H; }
+
+enum class Plain { P };
+// Between the braces of another enum a name is a value of its enum.
+enum class Uses { U = Token::Kind::B };
+// CHECK-DAG: :[[@LINE-1]]:23: error: the value of a name of an enum is an integer, not a 'Token::Kind'; convert it, as in 'int32_t(...)'
+
+template<typename T> struct Lazy {
+  enum class E { A = T::nope };
+  // CHECK-DAG: :[[@LINE-1]]:25: error: 'int32_t' is not an enum; '::' after the name of a type is only for the names of an enum
+  T v{};
+};
+template<typename C> int32_t first(typename C::Kind k) { return int32_t(k); }
+// CHECK-DAG: :[[@LINE-1]]:36: error: 'int32_t' is not a class, so it has no member 'Kind'
+// CHECK-DAG: :[[@LINE-2]]:36: error: 'Plain' is not a class, so it has no member 'Kind'
+// CHECK-DAG: :[[@LINE-3]]:36: error: 'Lazy<int32_t>' has no member type 'Kind'
+
+void f() {
+  Token::Hidden a;
+  // CHECK-DAG: :[[@LINE-1]]:3: error: 'Hidden' is a private member of 'Token'
+  auto b = Token::Missing::X;
+  // CHECK-DAG: :[[@LINE-1]]:12: error: 'Token' has no member type 'Missing'
+  Token t;
+  auto c = t.hidden();
+  // The class is usable although E has no values for int32_t.
+  Lazy<int32_t> ok;
+  auto d = Lazy<int32_t>::E::A;
+  first<int32_t>(3);
+  first<Plain>(3);
+  first<Lazy<int32_t>>(3);
+  Token::Kind e = Token::Kind::A;
+  int32_t n = e;
+  // CHECK-DAG: :[[@LINE-1]]:15: error: cannot initialize a variable of type 'int32_t' with a value of type 'Token::Kind'
+}

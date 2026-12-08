@@ -1,0 +1,13 @@
+import lex;
+
+export int32_t weight(lex::Token::Kind k) {
+    switch (k) {
+        using enum lex::Token::Kind;
+        case Ident: return 1;
+        case Number: return 2;
+        case Plus: return 3;
+    }
+}
+
+export template<typename C>
+int32_t code(typename C::Kind k) { return int32_t(k) * 10; }

@@ -181,6 +181,8 @@ void Dumper::dumpDecl(const Decl *D) {
     }
     OS << (R->isDefined() ? "\n" : " declaration\n");
     Indent I(*this);
+    for (const EnumDecl *E : R->getEnums())
+      dump(E);
     for (const FieldDecl *F : R->getFields())
       dump(F);
     for (const FunctionDecl *C : R->getConstructors())

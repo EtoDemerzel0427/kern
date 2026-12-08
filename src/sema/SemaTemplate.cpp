@@ -21,7 +21,8 @@ public:
   /// of the class Instance whose body is being checked.
   InstantiationScope(Sema &S, const Decl *Instance, const Decl *Code = nullptr)
       : S(S), Scopes(std::move(S.Scopes)), Module(S.CurModule),
-        File(S.CurFile), Function(S.CurFunction), LoopDepth(S.LoopDepth),
+        File(S.CurFile), Function(S.CurFunction), Record(S.CurRecord),
+        LoopDepth(S.LoopDepth),
         Body(S.Body), Uses(S.CurUses), InInstantiation(S.InInstantiation),
         Depth(S.InstantiationDepth), Trap(S.Trap),
         Unevaluated(S.Unevaluated) {
@@ -38,6 +39,7 @@ public:
     S.CurModule = const_cast<ModuleDecl *>(T->getModule());
     S.CurFile = T->getFile();
     S.CurFunction = nullptr;
+    S.CurRecord = nullptr;
     S.LoopDepth = 0;
 
     // Scope 0 is namespace scope, which lives in the module. Scope 1 holds
@@ -57,6 +59,7 @@ public:
     S.CurModule = Module;
     S.CurFile = File;
     S.CurFunction = Function;
+    S.CurRecord = Record;
     S.LoopDepth = LoopDepth;
     S.Body = Body;
     S.CurUses = Uses;
@@ -72,6 +75,7 @@ private:
   ModuleDecl *Module;
   TranslationUnit *File;
   FunctionDecl *Function;
+  const RecordDecl *Record;
   unsigned LoopDepth;
   BodyInfo *Body;
   UseSet *Uses;
@@ -194,6 +198,9 @@ QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner) {
           P.ValueType->getRange());
     Ty = {};
   }
+  // The values are needed to tell the arguments apart and to print them.
+  if (Ty && Ty->isEnum())
+    completeEnum(const_cast<EnumDecl *>(Ty->getEnumDecl()));
   ValueParamTypes[&P] = Ty;
   return Ty;
 }
@@ -336,6 +343,7 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     R->setModule(T->getModule());
     R->setExported(T->isExported());
     R->setType(Ctx.createRecordType(R));
+    declareMemberEnums(R, T->getFile());
     if (!enterInstantiation(T, R, Loc))
       return {};
     // Entered before its members are looked at: they may name the class
@@ -352,6 +360,7 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     }
     {
       InstantiationScope Scope(*this, R);
+      resolveMemberEnumTypes(R);
       checkRecordFields(R);
     }
     if (MembersDeclared)
@@ -735,7 +744,9 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
                               Conflict, Other);
   }
   const auto *Named = dyn_cast<NamedTypeRepr>(P);
-  if (!Named)
+  // "typename T::Kind" says nothing about T: any number of classes can
+  // have a member type that is the argument's type.
+  if (!Named || Named->getOuter())
     return true;
   // "const T" matched against "const int32_t" gives T = int32_t.
   if (Named->isConst())
@@ -1075,6 +1086,12 @@ public:
         }
       }
       const auto *Other = dyn_cast<NamedTypeRepr>(Ar);
+      // "T::Kind" against "U::Kind": the same member of what T and U
+      // match as.
+      if (Other && (Named->getOuter() || Other->getOuter()))
+        return Named->getOuter() && Other->getOuter() && PConst == AConst &&
+               Named->getName() == Other->getName() &&
+               match(Named->getOuter(), Other->getOuter(), false);
       if (!Other || PConst != AConst || Named->getName() != Other->getName() ||
           Named->getQualifier() != Other->getQualifier() ||
           Named->getTemplateArgs().size() != Other->getTemplateArgs().size())
@@ -1212,6 +1229,8 @@ void Sema::checkOperatorTemplate(TemplateDecl *T) {
     const auto *Named = dyn_cast<NamedTypeRepr>(Repr);
     if (!Named)
       return false;
+    if (Named->getOuter())
+      return NamesClassHere(Named->getOuter());
     if (Named->getQualifier().empty() && !IsParam(Named->getName())) {
       const Decl *D = CurModule->Names.lookup(Named->getName());
       if (D && (isa<RecordDecl>(D) || isa<EnumDecl>(D)))
@@ -1904,6 +1923,9 @@ private:
   std::string canonical(const TypeRepr *T, const Env &Params) {
     std::string Const = T->isConst() ? "const " : "";
     if (const auto *N = dyn_cast<NamedTypeRepr>(T)) {
+      if (N->getOuter())
+        return Const + canonical(N->getOuter(), Params) +
+               "::" + N->getName().str();
       if (N->getQualifier().empty() && !N->hasTemplateArgs())
         if (auto It = Params.find(N->getName()); It != Params.end())
           return Const + It->second;
@@ -2198,6 +2220,15 @@ private:
     const auto *Named = dyn_cast<NamedTypeRepr>(Target);
     if (!Named)
       return Target; // a built-in type
+    if (Named->getOuter()) {
+      // "typename T::Kind": the member of what T stands for.
+      const TypeRepr *Outer = substitute(Named->getOuter(), Alias, Args);
+      return Outer ? made(Ctx.create<NamedTypeRepr>(
+                         Named->getName(), Named->isConst(), Named->getRange(),
+                         llvm::StringRef(), llvm::ArrayRef<TypeRepr *>(),
+                         false, Outer))
+                   : nullptr;
+    }
     if (Named->getQualifier().empty() && !Named->hasTemplateArgs())
       if (const TypeRepr *Arg = Find(Named->getName())) {
         if (!Named->isConst() || Arg->isConst())
@@ -2207,7 +2238,7 @@ private:
         if (const auto *N = dyn_cast<NamedTypeRepr>(Arg))
           return made(Ctx.create<NamedTypeRepr>(
               N->getName(), true, N->getRange(), N->getQualifier(),
-              N->getTemplateArgs(), N->hasTemplateArgs()));
+              N->getTemplateArgs(), N->hasTemplateArgs(), N->getOuter()));
         if (const auto *P = dyn_cast<PointerTypeRepr>(Arg))
           return Ctx.create<PointerTypeRepr>(P->getPointee(), true,
                                              P->getRange());
@@ -2260,22 +2291,40 @@ void Sema::completeEnum(EnumDecl *E) {
   if (E->getState() != EnumDecl::Incomplete)
     return;
   E->setState(EnumDecl::Completing);
+  // One declared inside a class is part of the class: the other types
+  // declared there can be named in its values, and what the values look
+  // up belongs to the class.
+  const RecordDecl *Class = E->getParentClass();
+  const Decl *Owner = Class ? static_cast<const Decl *>(Class) : E;
+  if (Class && Class->getTemplate() && !Class->isSpecialization()) {
+    // In a class made from a template the values can depend on the
+    // template arguments. They are worked out when something asks for
+    // them, so that a class whose enum cannot be given values for some
+    // arguments is still usable for the rest, as in C++.
+    InstantiationScope Scope(*this, Class);
+    BodyInfo Own;
+    llvm::SaveAndRestore<BodyInfo *> Exprs(Body, &Own);
+    llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, Class);
+    computeEnumValues(E);
+    return;
+  }
   {
     // In the module and the file the enum is written in, whoever asks.
     // What the values look up belongs to the enum.
     ConstraintScope Scope(*this, E->getModule(), E->getFile(), {}, {},
                           E->getNameLoc());
     llvm::SaveAndRestore<UseSet *> Uses(CurUses,
-                                        Deps ? &Deps->of(E) : nullptr);
+                                        Deps ? &Deps->of(Owner) : nullptr);
     llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
     llvm::SaveAndRestore InInst(InInstantiation, false);
+    llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, Class);
     computeEnumValues(E);
   }
 
   // The module of the enum depends on what its values looked up: what it
   // tells the modules that use the enum changes with them.
   if (Deps) {
-    const UseSet &Own = Deps->of(E);
+    const UseSet &Own = Deps->of(Owner);
     UseSet &Module = Deps->of(E->getModule());
     for (const UseSet::Name &N : Own.Names)
       Module.addName(N.first, N.second);
@@ -2285,6 +2334,7 @@ void Sema::completeEnum(EnumDecl *E) {
 }
 
 void Sema::computeEnumValues(EnumDecl *E) {
+  llvm::SaveAndRestore<const EnumDecl *> Valued(EnumBeingValued, E);
   QualType U = E->getUnderlyingType();
   unsigned Width = U->getIntegerWidth();
   bool Signed = U->isSignedInteger();
@@ -2391,6 +2441,10 @@ QualType Sema::checkEnumerator(EnumeratorExpr *E) {
     return {};
   }
   setTarget(E, Name);
+  // Between the braces of its enum a name has the type the enum is
+  // stored as, as in C++: "All = Flags::Read | Flags::Write".
+  if (D == EnumBeingValued)
+    T = D->getUnderlyingType();
   setType(E, T);
   return T;
 }

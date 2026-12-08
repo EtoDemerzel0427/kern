@@ -124,8 +124,26 @@ private:
     return Tok.is(tok::identifier) &&
            (TypeNames.contains(Tok.getText()) ||
             llvm::is_contained(TemplateParams, Tok.getText()) ||
-            llvm::is_contained(LocalTypeNames, Tok.getText()));
+            llvm::is_contained(LocalTypeNames, Tok.getText()) ||
+            llvm::is_contained(ClassTypeNames, Tok.getText()));
   }
+  /// Whether "Class::Member" is a type: an enum declared inside the
+  /// class Class of the module Qualifier, or of this one if that is empty.
+  bool isMemberTypeName(llvm::StringRef Qualifier, llvm::StringRef Class,
+                        llvm::StringRef Member) const;
+  /// In an expression, after a type: "::Kind" for each type declared
+  /// inside the one before it. Name and Qualifier say what Type is.
+  TypeRepr *parseMemberTypes(TypeRepr *Type, llvm::StringRef Qualifier,
+                             llvm::StringRef Name, llvm::SMLoc Start);
+  /// For as long as it lives, the types declared inside the class Name
+  /// can be written on their own: the parser is inside the class, or
+  /// inside a member function defined outside it.
+  struct ClassScope {
+    ClassScope(Parser &P, llvm::StringRef Name);
+    ~ClassScope() { P.ClassTypeNames = std::move(Saved); }
+    Parser &P;
+    llvm::SmallVector<llvm::StringRef, 2> Saved;
+  };
   /// Whether Name, of the module Qualifier or of this one if that is
   /// empty, is a template.
   bool isTemplateName(llvm::StringRef Qualifier, llvm::StringRef Name) const;
@@ -204,7 +222,10 @@ private:
   /// The rest of a variable declaration once its name has been consumed.
   VarDecl *parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
                                  TypeRepr *Type, Token Name, bool InForInit);
-  TypeRepr *parseType();
+  /// AfterTypename: the 'typename' in front has been consumed already.
+  TypeRepr *parseType(bool AfterTypename = false);
+  /// Set by 'typename' in an expression until the type behind it is read.
+  bool ExprTypename = false;
 
   //===--- Statements (ParseStmt.cpp) -------------------------------------===//
 
@@ -248,6 +269,8 @@ private:
   /// The enums declared in the blocks being parsed, innermost last. A
   /// block forgets its own when it ends.
   llvm::SmallVector<llvm::StringRef, 2> LocalTypeNames;
+  /// The enums declared inside the class being parsed (ClassScope).
+  llvm::SmallVector<llvm::StringRef, 2> ClassTypeNames;
   /// Whether the declaration being parsed is what a template describes.
   bool InTemplate = false;
   /// "Key auto x" or "auto x" as a function parameter stands for a

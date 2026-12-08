@@ -383,7 +383,7 @@ enum class Color : uint8_t { Red, Green, Blue };
 - 保留 `union`，按 C++11 的 unrestricted union 处理，主要给库作者用（`std::optional`、`std::expected`、`std::variant` 都靠它实现）。读取非活跃成员是 UB；类型双关请用 `std::bit_cast`。
 - 没有位域。
 
-**目前实现到哪里（M4k）**。`enum class` 已经实现，`union` 还没有。
+**目前实现到哪里（M4k、M4l）**。`enum class` 已经实现，`union` 还没有。
 
 ```cpp
 export enum class Color : uint8_t { Red, Green = 5, Blue, };   // 6
@@ -394,8 +394,8 @@ int32_t n = int32_t(c);            // 转成整数要写出来
 Color d = Color(n);                // 反过来也是
 ```
 
-- **写法**。`enum class 名字 : 整数类型 { ... };`，`: 类型` 可以不写，默认是 `int32_t`。最后一个名字后面可以有逗号。可以写在命名空间作用域（可以 `export`）和函数里面；类里面还不行。没有前置声明：命名空间作用域里本来就不讲声明顺序。
-- **值**。不写就是前一个加一，第一个是 0。写出来的值是整数常量表达式。花括号里面，前面的名字可以直接写，在那里它们是底层类型的整数，和 C++ 一样：`All = Read | Write | Exec`、`Next = All + 1`。也可以用别的枚举、别的模块的枚举（要转成整数：`High = int8_t(Color::Blue) + 1`）。值必须是底层类型能表示的；"前一个加一"超出范围也报错，不回绕。两个名字可以是同一个值，名字不能重复。
+- **写法**。`enum class 名字 : 整数类型 { ... };`，`: 类型` 可以不写，默认是 `int32_t`。最后一个名字后面可以有逗号。可以写在命名空间作用域（可以 `export`）、类里面和函数里面。没有前置声明：命名空间作用域里本来就不讲声明顺序。
+- **值**。不写就是前一个加一，第一个是 0。写出来的值是整数常量表达式。花括号里面，前面的名字可以直接写，在那里它们是底层类型的整数，和 C++ 一样：`All = Read | Write | Exec`、`Next = All + 1`；写成 `Perm::Read` 也一样是整数。也可以用别的枚举、别的模块的枚举（要转成整数：`High = int8_t(Color::Blue) + 1`）。值必须是底层类型能表示的；"前一个加一"超出范围也报错，不回绕。两个名字可以是同一个值，名字不能重复。
 - **名字写在类型后面**：`Color::Red`，别的模块写 `gfx::Color::Red`。类型可以是别名，也可以是模板参数（`T::A`，实例化时 `T` 必须是枚举）。
 - **是一个独立的类型**。`f(Color)` 和 `f(uint8_t)` 是两个重载，符号名里是枚举的名字。`sizeof`、对齐、传参方式和底层类型一样。
 - **不和别的类型互相隐式转换**，包括它自己的底层类型。显式转换只有和整数之间的：`int32_t(c)`、`Color(n)`、`static_cast`。转成 `bool`、`char`、浮点要先转成整数。`Color{2}` 不行，花括号是初始化，不是转换。
@@ -428,11 +428,34 @@ Color d = Color(n);                // 反过来也是
   ```
 
   带进来的名字和局部变量遵守同样的规则：内层块可以遮住外层的，同一个块里和已有的名字重复报错（同一个枚举 `using` 两次不算）。它们是常量，不能赋值、不能取地址。只能写在函数里：写在命名空间作用域等于把名字给了整个模块，写在类里是让它们成为类的成员，这两种都没有做。
-- **还没有的**：类里的枚举。
+- **类里的枚举**。
+
+  ```cpp
+  struct Token {
+      enum class Kind : uint8_t { Ident, Number, Plus, End };
+      Kind kind = Kind::End;            // 类里面直接写 Kind
+      Kind next() const;
+  };
+  Token::Kind Token::next() const {     // 返回类型写在 "Token::" 前面，要写全
+      return kind == Kind::End ? Kind::Ident : Kind::End;   // 函数体里又是直接写
+  }
+  Token::Kind k = Token::Kind::Plus;    // 类外面：Token::Kind
+  ```
+
+  - 类里面（成员的类型、默认值、成员函数的签名和函数体）直接写 `Kind`，并且不讲先后，和别的成员一样。类外面写 `Token::Kind`，别的模块写 `lex::Token::Kind`。
+  - 它是类的成员：受 `public`/`private` 管，检查的是"能不能写出这个名字"。私有枚举类型的值可以从公有成员函数返回，外面用 `auto` 接，和 C++ 一样。不能和别的成员、和类本身重名。
+  - 类外定义成员函数时，写在 `Token::` 前面的返回类型不在类的作用域里，`Kind Token::next()` 里的 `Kind` 是命名空间作用域的那个（没有就报错）；参数、函数体、写在后面的返回类型（`auto Token::next() const -> Kind`）都在类里面。这是 C++ 的规则。
+  - **类模板里的枚举**，每个实例化出来的类各有一个：`Box<int32_t>::Kind` 和 `Box<int64_t>::Kind` 是两个类型，可以重载。值可以用模板参数（`enum class Size { Bytes = sizeof(T) }`）。值是用到的时候才算的：某组实参下算不出值的枚举，只要没人用它的名字，不妨碍这个类的其他部分，和 C++ 一样。底层类型在类实例化时就确定。
+  - 特化里可以有自己的枚举，和主模板的无关。
+  - **`typename`**。解析器读类型的时候不做名字查找，它只知道本模块和导入模块里写出来的类各有哪些成员类型。所以 `T::Kind`（`T` 是模板参数）和 `Alias::Kind`（`Alias` 是别名）作为类型出现时要写 `typename T::Kind`，否则报错并提示这样写。两种情况不用写：后面跟着 `::` 的（`T::Kind::Plus`，只能是类型）；别名的右边（`using KindOf = T::Kind;`，那里只能是类型，这是 C++20 的规则）。C++ 对 `Alias::Kind` 不要求 `typename`，Kern 多要求了这一处。
+  - 函数模板的参数写成 `typename C::Kind` 时不参与推导（很多类都可以有一个叫 `Kind` 的成员），`C` 要显式给：`code<Token>(k)`。
+  - 符号名里是 `M`、类、枚举名：`over(Token::Kind)` 是 `_K4over.M5Token4Kind`，和 `over(Token, Kind)` 的 `_K4over.5Token.4Kind` 分得开。
+  - 模块：枚举是类的一部分。用到 `lex::Token::Kind` 就依赖 `Token`；改一个值，用到这个类的模块都重编；只改成员函数体，只重编自己。
+- **还没有的**：类里和命名空间作用域的 `using enum`；类里嵌套的类。
 
 实现上枚举只存在到语义分析为止：KIR 和后端看到的是底层整数类型。别名分析（TBAA）也按底层类型算，所以通过 `reinterpret_cast` 得到的 `uint8_t*` 读一个 `Color` 是有定义的。
 
-测试：`test/codegen/run-enums.kn`、`test/sema/enums.kn`、`test/parse/enums.kn`、`test/parse/enums-not-yet.kn`、`test/modules/enums.kn`；运算符函数：`test/codegen/run-enum-operators.kn`、`test/sema/enum-operators.kn`、`test/modules/enum-operators.kn`；模板值参数：`test/codegen/run-enum-template-values.kn`、`test/sema/enum-template-values.kn`、`test/modules/enum-template-values.kn`；函数里的枚举和 `using enum`：`test/codegen/run-local-enums.kn`、`test/sema/local-enums.kn`。
+测试：`test/codegen/run-enums.kn`、`test/sema/enums.kn`、`test/parse/enums.kn`、`test/parse/enums-not-yet.kn`、`test/modules/enums.kn`；运算符函数：`test/codegen/run-enum-operators.kn`、`test/sema/enum-operators.kn`、`test/modules/enum-operators.kn`；模板值参数：`test/codegen/run-enum-template-values.kn`、`test/sema/enum-template-values.kn`、`test/modules/enum-template-values.kn`；函数里的枚举和 `using enum`：`test/codegen/run-local-enums.kn`、`test/sema/local-enums.kn`；类里的枚举：`test/codegen/run-member-enums.kn`、`test/sema/member-enums.kn`、`test/modules/member-enums.kn`。
 
 ### 4.7 其他
 
@@ -803,7 +826,7 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 - §8.3 的全特化已经有了。
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。
 - 类模板实参推导（CTAD）：`Box b{1};` 不行，要写 `Box<int32_t> b{1};`。
-- 依赖名字的 `typename`/`template` 消歧义符：还没有成员类型（`T::value_type`），用不上。
+- 依赖名字的 `typename`：成员类型目前只有类里的枚举，写法见 §4.6（`typename T::Kind`）。`template` 消歧义符还用不上。
 - 有些报错消息里实例化出来的类只写了模板名（`'Box' has no member`）。成员函数体出错时，"in the instantiation of" 指向的是类第一次实例化的位置，不是调用这个成员函数的位置。
 - `--dump-typed-ast` 只打印模块自己的声明，不打印实例化出来的类和函数。
 
@@ -1246,6 +1269,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4i（已完成） | 没有导出的函数是内部链接（§2.7） | `test/modules/linkage.kn` |
 | M4j（已完成） | 整数和 `char` 的 `switch`（§7.3） | `test/codegen/run-switch.kn`、`test/sema/switch.kn` |
 | M4k（已完成） | `enum class`（§4.6），对枚举的 `switch` 和穷尽检查（§7.3） | `test/codegen/run-enums.kn`、`test/sema/enums.kn`；跨模块和增量：`test/modules/enums.kn` |
+| M4l（已完成） | 枚举的其余部分（§4.6）：运算符函数、做模板的值参数、函数里和类里的枚举、`using enum` | `test/codegen/run-enum-operators.kn`、`run-enum-template-values.kn`、`run-local-enums.kn`、`run-member-enums.kn`，以及 `test/sema`、`test/modules` 下同名的测试 |
 | M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |

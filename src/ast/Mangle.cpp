@@ -89,6 +89,11 @@ void mangleType(QualType T, std::string &Out) {
       Out += ("Z" + llvm::Twine(Symbol.size()) + Symbol + "E" +
               llvm::Twine(E->getLocalIndex()) + "_")
                  .str();
+    } else if (const RecordDecl *Parent = E->getParentClass()) {
+      // One declared inside a class: M and the class. Without the M,
+      // f(Token::Kind) and f(Token, Kind) would be one symbol.
+      Out += 'M';
+      mangleType(Parent->getType(), Out);
     } else {
       mangleModule(E->getModule(), Out);
     }

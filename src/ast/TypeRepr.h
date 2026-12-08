@@ -79,9 +79,15 @@ public:
   NamedTypeRepr(llvm::StringRef Name, bool IsConst, llvm::SMRange Range,
                 llvm::StringRef Qualifier = {},
                 llvm::ArrayRef<TypeRepr *> TemplateArgs = {},
-                bool HasTemplateArgs = false)
+                bool HasTemplateArgs = false, const TypeRepr *Outer = nullptr)
       : TypeRepr(K_Named, IsConst, Range), Name(Name), Qualifier(Qualifier),
-        TemplateArgs(TemplateArgs), HasTemplateArgs(HasTemplateArgs) {}
+        TemplateArgs(TemplateArgs), Outer(Outer),
+        HasTemplateArgs(HasTemplateArgs) {}
+
+  /// For "Token::Kind", a type declared inside a class: the class,
+  /// "Token". The name is then looked up among its members. Null for a
+  /// name that stands on its own.
+  const TypeRepr *getOuter() const { return Outer; }
 
   llvm::StringRef getName() const { return Name; }
   /// For "net::http::Response": the module, "net::http". Empty for a name
@@ -97,6 +103,7 @@ private:
   llvm::StringRef Name;
   llvm::StringRef Qualifier;
   llvm::ArrayRef<TypeRepr *> TemplateArgs;
+  const TypeRepr *Outer;
   bool HasTemplateArgs;
 };
 

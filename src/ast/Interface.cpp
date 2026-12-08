@@ -247,6 +247,9 @@ private:
     }
     if (T && T->isEnum()) {
       const EnumDecl *E = T->getEnumDecl();
+      // One declared inside a class is part of the class.
+      if (const RecordDecl *Parent = E->getParentClass())
+        return addType(Parent->getType(), Edges);
       // One declared inside a function is part of that function.
       if (E->getModule() && !E->getLocalFunction())
         Edges.push_back(nameNode(E->getModule(), E->getName()));

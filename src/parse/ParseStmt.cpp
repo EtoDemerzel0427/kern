@@ -100,6 +100,16 @@ Stmt *Parser::parseStatement() {
     return nullptr;
   }
 
+  // And so can "Token::Missing x": parseType says that Missing is not
+  // known to be a type.
+  if (unsigned Length = typeNameLength();
+      Length != 0 && peek(Length).is(tok::coloncolon) &&
+      peek(Length + 1).is(tok::identifier) &&
+      peek(Length + 2).is(tok::identifier)) {
+    parseType();
+    return nullptr;
+  }
+
   // The same for "geom::Foo x": parseType says what is wrong with the name.
   if (QualifiedName Q; peekQualifiedName(Q) && !Q.IsType &&
                        peek(Q.NumTokens).is(tok::identifier)) {

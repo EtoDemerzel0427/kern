@@ -57,12 +57,20 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
   // The members of the current class. They are found in the class itself
   // rather than in a scope map, which is why a member function can use a
   // member declared further down.
-  if (const RecordDecl *R = currentClass()) {
-    if (const FieldDecl *F = R->findField(Name))
+  const RecordDecl *Class = currentClass();
+  if (Class) {
+    if (const FieldDecl *F = Class->findField(Name))
       return const_cast<FieldDecl *>(F);
-    if (FunctionDecl *M = R->findMethod(Name))
+    if (FunctionDecl *M = Class->findMethod(Name))
       return M;
   }
+  // The types declared in the class are also found where its members
+  // are declared, outside of any function.
+  if (!Class && !BeforeClassName)
+    Class = CurRecord;
+  if (Class)
+    if (EnumDecl *E = Class->findEnum(Name))
+      return E;
   noteName(CurModule, Name);
   return CurModule->Names.lookup(Name);
 }
@@ -91,6 +99,33 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
       return {};
     QualType Result = Ctx.getPointerType(Pointee);
     return P->isConst() ? Result.withConst() : Result;
+  }
+
+  if (const auto *N = dyn_cast<NamedTypeRepr>(T); N && N->getOuter()) {
+    // "Token::Kind": a type declared inside a class.
+    QualType Outer = resolveType(N->getOuter());
+    if (!Outer)
+      return {};
+    if (!Outer->isRecord()) {
+      error(T->getRange().Start,
+            "'" + toString(Outer.withoutConst()) +
+                "' is not a class, so it has no member '" + N->getName() + "'",
+            T->getRange());
+      return {};
+    }
+    const RecordDecl *R = Outer->getRecordDecl();
+    const EnumDecl *E = R->findEnum(N->getName());
+    if (!E) {
+      error(T->getRange().Start,
+            "'" + R->getQualifiedName() + "' has no member type '" +
+                N->getName() + "'",
+            T->getRange());
+      note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      return {};
+    }
+    if (!checkMemberAccess(R, E, E->getAccess(), T->getRange().Start))
+      return {};
+    return N->isConst() ? E->getType().withConst() : E->getType();
   }
 
   if (const auto *N = dyn_cast<NamedTypeRepr>(T)) {
@@ -234,6 +269,7 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       // of its own.
       if (!R->isSpecialization())
         declare(R);
+      declareMemberEnums(R, CurFile);
     } else if (auto *T = dyn_cast<TemplateDecl>(D)) {
       // A template is only a name until it is used (spec §8). What it
       // describes is checked once per set of template arguments.
@@ -264,6 +300,8 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   forEachDecl([&](Decl *D) {
     if (auto *E = dyn_cast<EnumDecl>(D))
       resolveUnderlyingType(E);
+    else if (auto *R = dyn_cast<RecordDecl>(D))
+      resolveMemberEnumTypes(R);
   });
 
   // The types of template parameters that are values, also of templates
@@ -308,6 +346,9 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   forEachDecl([&](Decl *D) {
     if (auto *E = dyn_cast<EnumDecl>(D))
       completeEnum(E);
+    else if (auto *R = dyn_cast<RecordDecl>(D))
+      for (EnumDecl *E : R->getEnums())
+        completeEnum(E);
   });
 
   // Layer 2: class members, which may use any class.
@@ -465,6 +506,19 @@ bool Sema::lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
 
 void Sema::checkRecordFields(RecordDecl *R) {
   llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
+  llvm::StringMap<const EnumDecl *> Enums;
+  for (const EnumDecl *E : R->getEnums()) {
+    auto [It, Inserted] = Enums.try_emplace(E->getName(), E);
+    if (!Inserted) {
+      error(E->getNameLoc(), "duplicate member '" + E->getName() + "'");
+      note(It->second->getNameLoc(), "previous declaration is here");
+    } else if (E->getName() == R->getName()) {
+      // "Token::Token" is the constructor.
+      error(E->getNameLoc(),
+            "a member type cannot have the name of its class, '" +
+                R->getName() + "'");
+    }
+  }
   llvm::StringMap<const FieldDecl *> Seen;
   for (FieldDecl *F : R->getFields()) {
     QualType Ty = resolveType(F->getTypeRepr());
@@ -486,6 +540,10 @@ void Sema::checkRecordFields(RecordDecl *R) {
     if (!Inserted) {
       error(F->getNameLoc(), "duplicate member '" + F->getName() + "'");
       note(It->second->getNameLoc(), "previous declaration is here");
+    } else if (auto Enum = Enums.find(F->getName()); Enum != Enums.end()) {
+      error(F->getNameLoc(), "'" + F->getName() + "' is already a member "
+                             "type of '" + R->getName() + "'");
+      note(Enum->second->getNameLoc(), "previous declaration is here");
     }
   }
 }
@@ -532,6 +590,7 @@ void Sema::checkDefaultMemberInits(RecordDecl *R) {
   R->setBodyInfo(Body);
   if (Deps)
     CurUses = &Deps->of(R);
+  llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
   checkDefaultMemberInitsImpl(R);
   Body = Outer;
   CurUses = OuterUses;
@@ -845,7 +904,18 @@ bool Sema::resolveSignature(FunctionDecl *F) {
     return false;
   }
 
-  QualType Ret = RetRepr ? resolveType(RetRepr) : Ctx.getVoidType();
+  QualType Ret = Ctx.getVoidType();
+  if (RetRepr) {
+    // "Kind Token::next()": the return type is read before the class is
+    // named, so Kind is not Token::Kind there, as in C++. A return type
+    // written behind the parameters is inside the class.
+    llvm::SaveAndRestore Before(
+        BeforeClassName,
+        !F->getQualifier().empty() &&
+            RetRepr->getRange().Start.getPointer() <
+                F->getNameLoc().getPointer());
+    Ret = resolveType(RetRepr);
+  }
   bool Valid = !Ret.isNull();
 
   for (ParamDecl *P : F->getParams()) {
@@ -973,6 +1043,14 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
 
   if (const FieldDecl *Clash = R->findField(M->getName())) {
     error(M->getNameLoc(), "'" + M->getName() + "' is already a data member "
+                           "of '" + R->getName() + "'");
+    note(Clash->getNameLoc(), "previous declaration is here");
+    M->setReturnType({});
+    return;
+  }
+  if (const EnumDecl *Clash = R->findEnum(M->getName());
+      Clash && !M->isOperator()) {
+    error(M->getNameLoc(), "'" + M->getName() + "' is already a member type "
                            "of '" + R->getName() + "'");
     note(Clash->getNameLoc(), "previous declaration is here");
     M->setReturnType({});
@@ -1134,6 +1212,7 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
   // From here on F is a member in every respect: its body sees the other
   // members and 'this'.
   F->setParent(R);
+  llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
   std::string Name =
       (R->getName() + "::" + (F->isDestructor() ? "~" : "") + F->getName())
           .str();
@@ -1539,6 +1618,24 @@ void Sema::resolveUnderlyingType(EnumDecl *E) {
           E->getUnderlyingRepr()->getRange());
   else if (U)
     E->setUnderlyingType(U);
+}
+
+void Sema::declareMemberEnums(RecordDecl *R, TranslationUnit *File) {
+  for (EnumDecl *E : R->getEnums()) {
+    E->setModule(R->getModule());
+    E->setFile(File);
+    E->setType(Ctx.createEnumType(E));
+    // Until the type after ':' has been looked at, and if it is wrong.
+    E->setUnderlyingType(Ctx.getInt32Type());
+    for (EnumeratorDecl *Name : E->getEnumerators())
+      Name->setParent(E);
+  }
+}
+
+void Sema::resolveMemberEnumTypes(RecordDecl *R) {
+  llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
+  for (EnumDecl *E : R->getEnums())
+    resolveUnderlyingType(E);
 }
 
 void Sema::checkLocalEnum(EnumDeclStmt *S) {

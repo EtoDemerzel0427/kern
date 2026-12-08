@@ -1,0 +1,32 @@
+export struct Token {
+    enum class Kind : uint8_t { Ident, Number = 5, Plus };
+    Kind kind = Kind::Ident;
+    Kind next() const;
+};
+
+// The return type is written before "Token::", so the class is named.
+Token::Kind Token::next() const {
+    if (kind == Kind::Plus) { return Kind::Ident; }
+    return Kind::Plus;
+}
+
+// Each class made from the template has a Size of its own.
+export template<typename T>
+struct Box {
+    enum class Size : uint32_t { Bytes = sizeof(T), Bits = Bytes * 8 };
+    Size bits() const { return Size::Bits; }
+};
+
+export class Lexer {
+    enum class State { Start, Word };
+    State state = State::Start;
+public:
+    int32_t step() {
+        if (state == State::Start) { state = State::Word; return 1; }
+        return 2;
+    }
+};
+
+struct Internal {
+    enum class Level { Low };
+};

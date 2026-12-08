@@ -6,8 +6,12 @@ template<typename T, T V> struct A { };
 // CHECK: :[[@LINE-1]]:22: error: a template parameter whose type is another template parameter is not implemented yet
 template<Color* P> struct B { };
 // CHECK: :[[@LINE-1]]:10: error: expected 'typename' or the name of a concept to start a template parameter, or the type of one that is a value: an integer type, 'bool', 'char' or an enum
-struct S { enum class In { X }; };
-// CHECK: :[[@LINE-1]]:12: error: an enum is declared at namespace scope; inside a class it is not implemented yet
+struct S { enum class In { X }; using enum In; };
+// CHECK: :[[@LINE-1]]:33: error: 'using enum' is written inside a function; inside a class it would make the names of the enum members of the class, which is not implemented
+S::Out bad();
+// CHECK: :[[@LINE-1]]:4: error: 'S::Out' is not known to be a type here; if 'Out' is a type declared inside what 'S' stands for, write 'typename S::Out'
+typename int32_t worse();
+// CHECK: :[[@LINE-1]]:10: error: 'typename' goes in front of a type declared inside another one, as in 'typename T::Kind'
 using enum Color;
 // CHECK: :[[@LINE-1]]:1: error: 'using enum' is written inside a function; at namespace scope it would give the names of the enum to the whole module
 void g() {
@@ -21,3 +25,9 @@ void g() {
 }
 void h() { Loc c; }
 // CHECK: :[[@LINE-1]]:12: error: unknown type name 'Loc'
+void i() {
+    S::Out x;
+    // CHECK: :[[@LINE-1]]:8: error: 'S::Out' is not known to be a type here; if 'Out' is a type declared inside what 'S' stands for, write 'typename S::Out'
+    auto y = typename 5;
+    // CHECK: :[[@LINE-1]]:14: error: 'typename' goes in front of a type declared inside another one, as in 'typename T::Kind'
+}

@@ -1,0 +1,17 @@
+import lex;
+import parse;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t width(lex::Box<int16_t>::Size s) { return int32_t(s); }
+
+int32_t main() {
+    lex::Token t;
+    lex::Token::Kind k = t.next();
+    printf(c"%d %d %d\n", int32_t(lex::Token::Kind::Number), parse::weight(k),
+           parse::code<lex::Token>(lex::Token::Kind::Number));
+    lex::Box<int16_t> b;
+    lex::Lexer l;
+    printf(c"%d %d %d\n", width(b.bits()), int32_t(lex::Box<int64_t>::Size::Bytes), l.step() + l.step());
+    return 0;
+}

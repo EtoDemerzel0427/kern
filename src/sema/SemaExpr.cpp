@@ -1454,7 +1454,9 @@ bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
   // Private and protected members are for the class's own member
   // functions. (Protected will also admit derived classes once inheritance
   // exists.)
-  if (Access == AccessSpecifier::Public || currentClass() == R)
+  // CurRecord: where the members of R are declared, outside of a body.
+  if (Access == AccessSpecifier::Public || currentClass() == R ||
+      CurRecord == R)
     return true;
   error(UseLoc, "'" + Member->getName() + "' is a " +
                     (Access == AccessSpecifier::Private ? "private"

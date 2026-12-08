@@ -17,6 +17,7 @@ namespace kern {
 class ASTContext;
 class BodyInfo;
 class CompoundStmt;
+class EnumDecl;
 class Expr;
 class FieldDecl;
 class ModuleDecl;
@@ -381,6 +382,10 @@ public:
   }
   /// The destructor the class declares, or null.
   FunctionDecl *getDestructor() const { return Destructor; }
+  /// The enums declared inside the class, in order.
+  llvm::ArrayRef<EnumDecl *> getEnums() const { return Enums; }
+  void setEnums(llvm::ArrayRef<EnumDecl *> E) { Enums = E; }
+  EnumDecl *findEnum(llvm::StringRef Name) const;
 
   /// The name other modules use: "net::http::Response". Just the name for
   /// a class of the root module.
@@ -473,6 +478,7 @@ private:
   llvm::ArrayRef<FieldDecl *> Fields;
   llvm::ArrayRef<FunctionDecl *> Methods;
   llvm::ArrayRef<FunctionDecl *> Constructors;
+  llvm::ArrayRef<EnumDecl *> Enums;
   FunctionDecl *Destructor;
   FunctionDecl *CopyCtor = nullptr;
   FunctionDecl *MoveCtor = nullptr;
@@ -747,6 +753,12 @@ public:
     LocalFunction = F;
     LocalIndex = Index;
   }
+  /// For an enum declared inside a class: the class, and who may name
+  /// the enum.
+  const RecordDecl *getParentClass() const { return ParentClass; }
+  void setParentClass(const RecordDecl *R) { ParentClass = R; }
+  AccessSpecifier getAccess() const { return Access; }
+  void setAccess(AccessSpecifier A) { Access = A; }
 
   static bool classof(const Decl *D) { return D->getKind() == K_Enum; }
 
@@ -759,6 +771,8 @@ private:
   State TheState = Incomplete;
   const FunctionDecl *LocalFunction = nullptr;
   unsigned LocalIndex = 0;
+  const RecordDecl *ParentClass = nullptr;
+  AccessSpecifier Access = AccessSpecifier::Public;
 };
 
 /// A new enum with the names of Pattern, without a type or values yet.

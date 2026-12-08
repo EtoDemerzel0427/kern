@@ -24,16 +24,31 @@ Parser::Parser(llvm::ArrayRef<Token> Tokens, ASTContext &Ctx,
 // the tokens finds them all without parsing anything.
 void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
                               llvm::StringSet<> &Names) {
-  unsigned Braces = 0;
+  // What each open brace belongs to: the name of the class for the body
+  // of a class, nothing for every other brace.
+  llvm::SmallVector<llvm::StringRef, 8> Braces;
+  // The class whose "struct Name" has been seen and whose '{' has not.
+  llvm::StringRef Opening;
   for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
-    if (Tokens[I].is(tok::l_brace))
-      ++Braces;
-    else if (Tokens[I].is(tok::r_brace) && Braces != 0)
-      --Braces;
-    // "enum class E" inside a function is a name of the block it is in;
-    // the parser learns it when it gets there.
-    if (Braces != 0 && Tokens[I].is(tok::kw_enum) &&
-        Tokens[I + 1].is(tok::kw_class)) {
+    if (Tokens[I].is(tok::l_brace)) {
+      Braces.push_back(Opening);
+      Opening = {};
+    } else if (Tokens[I].is(tok::r_brace) && !Braces.empty()) {
+      Braces.pop_back();
+    } else if (Tokens[I].is(tok::semi)) {
+      Opening = {};
+    }
+    if (Tokens[I].is(tok::kw_enum) && Tokens[I + 1].is(tok::kw_class)) {
+      // At namespace scope a name of the module; directly inside a class
+      // "Class::Name". Inside a function it is a name of the block it is
+      // in, which the parser learns when it gets there.
+      if (I + 2 < Tokens.size() && Tokens[I + 2].is(tok::identifier)) {
+        if (Braces.empty())
+          Names.insert(Tokens[I + 2].getText());
+        else if (Braces.size() == 1 && !Braces.back().empty())
+          Names.insert(
+              (Braces.back() + "::" + Tokens[I + 2].getText()).str());
+      }
       ++I;
       continue;
     }
@@ -43,12 +58,19 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
         ++I;
       continue;
     }
-    // "struct std::hash<Point>" specializes a template of another
-    // module; it defines no name here.
     if (Tokens[I].isOneOf(tok::kw_struct, tok::kw_class) &&
-        Tokens[I + 1].is(tok::identifier) &&
-        !(I + 2 < Tokens.size() && Tokens[I + 2].is(tok::coloncolon)))
-      Names.insert(Tokens[I + 1].getText());
+        Tokens[I + 1].is(tok::identifier)) {
+      // "struct std::hash<Point>" specializes a template of another
+      // module; it defines no name here. What is declared inside it is
+      // still filed under the name of the template.
+      size_t Last = I + 1;
+      while (Last + 2 < Tokens.size() && Tokens[Last + 1].is(tok::coloncolon) &&
+             Tokens[Last + 2].is(tok::identifier))
+        Last += 2;
+      if (Last == I + 1)
+        Names.insert(Tokens[I + 1].getText());
+      Opening = Tokens[Last].getText();
+    }
     // "using Id = uint64_t;", also after "template<...>".
     if (Tokens[I].is(tok::kw_using) && Tokens[I + 1].is(tok::identifier) &&
         I + 2 < Tokens.size() && Tokens[I + 2].is(tok::equal))
@@ -255,7 +277,8 @@ unsigned Parser::templateArgsLength(unsigned Offset) const {
     else if (Tok.is(tok::greatergreater))
       Depth -= 2;
     else if (!Tok.isOneOf(tok::identifier, tok::coloncolon, tok::comma,
-                          tok::star, tok::amp, tok::ampamp, tok::kw_const) &&
+                          tok::star, tok::amp, tok::ampamp, tok::kw_const,
+                          tok::kw_typename) &&
              !Tok.isOneOf(tok::integer_literal, tok::char_literal,
                           tok::kw_true, tok::kw_false, tok::plus, tok::minus,
                           tok::slash, tok::percent, tok::kw_sizeof,
@@ -341,22 +364,59 @@ bool Parser::peekQualifiedName(QualifiedName &Out, unsigned Offset) const {
   return true;
 }
 
+bool Parser::isMemberTypeName(llvm::StringRef Qualifier, llvm::StringRef Class,
+                              llvm::StringRef Member) const {
+  const llvm::StringSet<> *Names = &TypeNames;
+  if (!Qualifier.empty()) {
+    auto Module = ModuleTypeNames.find(Qualifier);
+    if (Module == ModuleTypeNames.end() || !Module->second)
+      return false;
+    Names = Module->second;
+  }
+  return Names->contains((Class + "::" + Member).str());
+}
+
+Parser::ClassScope::ClassScope(Parser &P, llvm::StringRef Name)
+    : P(P), Saved(std::move(P.ClassTypeNames)) {
+  P.ClassTypeNames.clear();
+  std::string Prefix = (Name + "::").str();
+  for (const auto &Entry : P.TypeNames)
+    if (Entry.getKey().starts_with(Prefix))
+      P.ClassTypeNames.push_back(Entry.getKey().substr(Prefix.size()));
+}
+
 unsigned Parser::typeNameLength() const {
+  // "typename T::Kind": the word says that what follows is a type, where
+  // the parser cannot know: T is a template parameter, or an alias.
+  unsigned First = cur().is(tok::kw_typename) ? 1 : 0;
   unsigned Length = 0;
   llvm::StringRef Qualifier, Name;
   QualifiedName Q;
-  if (isTypeStart(cur())) {
+  if (isTypeStart(peek(First))) {
     Length = 1;
-    Name = cur().getText();
-  } else if (peekQualifiedName(Q) && Q.IsType) {
+    Name = peek(First).getText();
+  } else if (peekQualifiedName(Q, First) && Q.IsType) {
     Length = Q.NumTokens;
     Qualifier = Q.Qualifier;
     Name = Q.Name.getText();
   }
+  if (Length == 0)
+    return 0;
+  Length += First;
   // "vector<int32_t>": the arguments belong to the name.
-  if (Length != 0 && peek(Length).is(tok::less) &&
-      isTemplateName(Qualifier, Name))
+  if (peek(Length).is(tok::less) && isTemplateName(Qualifier, Name))
     Length += templateArgsLength(Length);
+  // "Token::Kind": an enum declared inside the class.
+  while (peek(Length).is(tok::coloncolon) &&
+         peek(Length + 1).is(tok::identifier) &&
+         (First != 0 ||
+          isMemberTypeName(Qualifier, Name, peek(Length + 1).getText()))) {
+    Name = peek(Length + 1).getText();
+    Qualifier = {};
+    Length += 2;
+    if (First == 0)
+      break; // nothing is declared inside an enum
+  }
   return Length;
 }
 
@@ -520,10 +580,16 @@ bool Parser::isStartOfDeclaration() const {
 
 // type:
 //   'const'? (builtin-type | class-name) 'const'? ('*' 'const'?)* '&'?
-TypeRepr *Parser::parseType() {
+TypeRepr *Parser::parseType(bool AfterTypename) {
   llvm::SMLoc Start = cur().getLocation();
 
   bool IsConst = tryConsume(tok::kw_const);
+  // "typename T::Kind": what follows the "::" is a type as well.
+  bool Typename = tryConsume(tok::kw_typename);
+  // "requires { typename T::Kind; }" and "requires { typename vector<T>; }"
+  // both start with the word; only the first has a member behind it.
+  bool MemberNeeded = Typename;
+  Typename |= AfterTypename;
 
   std::optional<BuiltinTypeKind> BK = getBuiltinTypeKind(cur().getKind());
   llvm::StringRef Name, Qualifier;
@@ -534,6 +600,10 @@ TypeRepr *Parser::parseType() {
     Name = AutoName;
     IsConst |= AutoIsConst;
     AutoName = {};
+  } else if (BK && MemberNeeded) {
+    errorAtCur("'typename' goes in front of a type declared inside another "
+               "one, as in 'typename T::Kind'");
+    return nullptr;
   } else if (isTypeName(cur())) {
     Name = cur().getText();
   } else if (!BK && peekQualifiedName(Q)) {
@@ -566,6 +636,40 @@ TypeRepr *Parser::parseType() {
   if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
     return nullptr;
 
+  // "Token::Kind": an enum declared inside the class.
+  const TypeRepr *Outer = nullptr;
+  while (!BK && cur().is(tok::coloncolon) && peek().is(tok::identifier) &&
+         (Typename || isMemberTypeName(Qualifier, Name, peek().getText()))) {
+    Outer = Ctx.create<NamedTypeRepr>(Name, /*IsConst=*/false,
+                                      rangeFrom(Start), Qualifier,
+                                      Ctx.copyArray<TypeRepr *>(TemplateArgs),
+                                      HasTemplateArgs, Outer);
+    consume(); // '::'
+    Name = consume().getText();
+    Qualifier = {};
+    TemplateArgs.clear();
+    HasTemplateArgs = false;
+    if (!Typename)
+      break;
+  }
+  if (MemberNeeded && !Outer) {
+    error(Start, "'typename' goes in front of a type declared inside another "
+                 "one, as in 'typename T::Kind'");
+    return nullptr;
+  }
+  // "Token::Missing x", "T::Kind x": the parser reads types without
+  // knowing what a class contains, except for the classes whose members
+  // it has seen written out.
+  if (!BK && !Typename && cur().is(tok::coloncolon) &&
+      peek().is(tok::identifier)) {
+    std::string Whole = (Name + "::" + peek().getText()).str();
+    error(peek().getLocation(),
+          "'" + Whole + "' is not known to be a type here; if '" +
+              peek().getText() + "' is a type declared inside what '" + Name +
+              "' stands for, write 'typename " + Whole + "'");
+    return nullptr;
+  }
+
   // "T const" means the same as "const T".
   if (cur().is(tok::kw_const)) {
     if (IsConst)
@@ -580,7 +684,7 @@ TypeRepr *Parser::parseType() {
   else
     T = Ctx.create<NamedTypeRepr>(Name, IsConst, rangeFrom(Start), Qualifier,
                                   Ctx.copyArray<TypeRepr *>(TemplateArgs),
-                                  HasTemplateArgs);
+                                  HasTemplateArgs, Outer);
   while (tryConsume(tok::star)) {
     bool IsPointerConst = tryConsume(tok::kw_const);
     T = Ctx.create<PointerTypeRepr>(T, IsPointerConst, rangeFrom(Start));
@@ -926,11 +1030,10 @@ Decl *Parser::parseAlias() {
   }
   Token Name = consume();
   consume(); // '='
-  if (cur().is(tok::kw_typename)) {
-    errorAtCur("'typename' is not needed here: what follows '=' is a type");
-    return nullptr;
-  }
-  TypeRepr *Target = parseType();
+  // What follows '=' can only be a type, so "T::Kind" needs no 'typename'
+  // here, as in C++20. Writing it is allowed.
+  tryConsume(tok::kw_typename);
+  TypeRepr *Target = parseType(/*AfterTypename=*/true);
   if (!Target)
     return nullptr;
   if (cur().is(tok::l_paren)) {
@@ -1068,14 +1171,24 @@ Decl *Parser::parseDeclAfterExport() {
   // "C::C(...) { }" and "C::~C() { }": a constructor or destructor defined
   // outside its class. There is no return type in front, so the class name
   // followed by '::' is what gives it away.
-  if (isTypeName(cur()) && peek().is(tok::coloncolon)) {
+  if (isTypeName(cur()) && peek().is(tok::coloncolon) &&
+      !(peek(2).is(tok::identifier) &&
+        isMemberTypeName("", cur().getText(), peek(2).getText()))) {
     Token Qualifier = consume();
     consume(); // '::'
+    ClassScope InClass(*this, Qualifier.getText());
     bool IsDestructor = tryConsume(tok::tilde);
     if (cur().isNot(tok::identifier) || cur().getText() != Qualifier.getText() ||
         peek().isNot(tok::l_paren)) {
       if (IsDestructor)
         errorAtCur("expected '" + Qualifier.getText() + "' after '~'");
+      else if (cur().is(tok::identifier) && peek().is(tok::identifier))
+        // "Token::Missing f()": meant as a return type.
+        errorAtCur("'" + Qualifier.getText() + "::" + cur().getText() +
+                   "' is not known to be a type here; if '" + cur().getText() +
+                   "' is a type declared inside what '" + Qualifier.getText() +
+                   "' stands for, write 'typename " + Qualifier.getText() +
+                   "::" + cur().getText() + "'");
       else
         errorAtCur("a member function defined outside its class needs its "
                    "return type in front: 'T " + Qualifier.getText() +
@@ -1163,9 +1276,15 @@ Decl *Parser::parseDeclAfterExport() {
       error(Start, "an operator function cannot be extern \"C\"");
       return nullptr;
     }
+    // In a member function defined outside its class, the parameters
+    // and the body can name what is declared inside the class.
+    std::optional<ClassScope> InClass;
+    if (IsQualified)
+      InClass.emplace(*this, Qualifier.getText());
     FunctionDecl *F = parseFunctionAfterName(Start, Type, Name, IsExternC,
                                              /*IsMember=*/IsQualified,
                                              OperatorName);
+    InClass.reset();
     if (F && IsQualified)
       F->setQualifier(Qualifier.getText(), Qualifier.getLocation());
     // "void show(const Printable auto& v)" is a template whose parameters
@@ -1273,7 +1392,9 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   // The one difference between the two keywords, as in C++.
   AccessSpecifier Access =
       IsClass ? AccessSpecifier::Private : AccessSpecifier::Public;
+  ClassScope InClass(*this, Name.getText());
 
+  llvm::SmallVector<EnumDecl *, 2> Enums;
   llvm::SmallVector<FieldDecl *, 8> Fields;
   llvm::SmallVector<FunctionDecl *, 8> Methods;
   llvm::SmallVector<FunctionDecl *, 4> Constructors;
@@ -1290,14 +1411,21 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     if (tryConsume(tok::semi))
       continue;
     if (cur().is(tok::kw_using)) {
-      errorAtCur("a type alias is declared at namespace scope; inside a "
-                 "function or a class it is not implemented yet");
+      if (peek().is(tok::kw_enum))
+        errorAtCur("'using enum' is written inside a function; inside a "
+                   "class it would make the names of the enum members of "
+                   "the class, which is not implemented");
+      else
+        errorAtCur("a type alias is declared at namespace scope; inside a "
+                   "function or a class it is not implemented yet");
       skipToStmtEnd();
       continue;
     }
     Decl *Member = parseMember(Access, Fields.size(), Name.getText());
     if (!Member)
       skipToStmtEnd(); // drop the broken member and keep going
+    else if (auto *Enum = llvm::dyn_cast<EnumDecl>(Member))
+      Enums.push_back(Enum);
     else if (auto *Field = llvm::dyn_cast<FieldDecl>(Member))
       Fields.push_back(Field);
     else if (auto *F = llvm::cast<FunctionDecl>(Member); F->isConstructor()) {
@@ -1323,6 +1451,9 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
                                    Ctx.copyArray<FunctionDecl *>(Constructors),
                                    Destructor, rangeFrom(Start));
   R->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
+  R->setEnums(Ctx.copyArray<EnumDecl *>(Enums));
+  for (EnumDecl *E : Enums)
+    E->setParentClass(R);
   if (IsSpecialization)
     R->setSpecialization(Qualifier, Ctx.copyArray<TypeRepr *>(SpecArgs));
   for (FunctionDecl *M : Methods)
@@ -1343,10 +1474,12 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   // Everything a class can contain besides data members comes later. Each
   // gets its own message so that the limitation is obvious.
   switch (cur().getKind()) {
-  case tok::kw_enum:
-    errorAtCur("an enum is declared at namespace scope; inside a class it "
-               "is not implemented yet");
-    return nullptr;
+  case tok::kw_enum: {
+    auto *E = llvm::cast_or_null<EnumDecl>(parseEnum());
+    if (E)
+      E->setAccess(Access);
+    return E;
+  }
   case tok::tilde: {
     consume();
     if (cur().isNot(tok::identifier) || cur().getText() != ClassName) {

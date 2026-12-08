@@ -380,6 +380,28 @@ Expr *Parser::parseValueOfType(TypeRepr *Type, llvm::SMLoc Start,
   return nullptr;
 }
 
+TypeRepr *Parser::parseMemberTypes(TypeRepr *Type, llvm::StringRef Qualifier,
+                                   llvm::StringRef Name, llvm::SMLoc Start) {
+  // "Token::Kind::Ident", "Token::Kind{}": Kind is a type declared inside
+  // Token. With another "::" behind it it cannot be anything else, which
+  // is how "T::Kind::Ident" is read for a template parameter T.
+  // After 'typename' so is one that a value is made of: "T::Kind{}".
+  bool Typename = std::exchange(ExprTypename, false);
+  while (cur().is(tok::coloncolon) && peek().is(tok::identifier) &&
+         (peek(2).is(tok::coloncolon) ||
+          (Typename && peek(2).isOneOf(tok::l_brace, tok::l_paren)) ||
+          isMemberTypeName(Qualifier, Name, peek().getText()))) {
+    consume(); // '::'
+    Name = consume().getText();
+    Qualifier = {};
+    Type = Ctx.create<NamedTypeRepr>(Name, /*IsConst=*/false,
+                                     rangeFrom(Start), llvm::StringRef(),
+                                     llvm::ArrayRef<TypeRepr *>(),
+                                     /*HasTemplateArgs=*/false, Type);
+  }
+  return Type;
+}
+
 Expr *Parser::parseEnumerator(TypeRepr *Type, llvm::SMLoc Start) {
   consume(); // '::'
   if (cur().isNot(tok::identifier)) {
@@ -488,7 +510,7 @@ Expr *Parser::parseRequiresExpr() {
       Req.E = parseBinary(1);
     } else if (tryConsume(tok::kw_typename)) {
       Req.TheKind = Requirement::Type;
-      Req.Repr = parseType();
+      Req.Repr = parseType(/*AfterTypename=*/true);
       if (!Req.Repr)
         return nullptr;
     } else if (tryConsume(tok::l_brace)) {
@@ -656,6 +678,21 @@ Expr *Parser::parsePrimary() {
   case tok::kw_nullptr:
     consume();
     return Ctx.create<NullptrLiteral>(rangeFrom(Start));
+  case tok::kw_typename: {
+    // "typename T::Kind{}": Kind is a type, which the parser cannot see
+    // for a template parameter or an alias.
+    consume();
+    QualifiedName Q;
+    if (!isTypeName(cur()) && !(peekQualifiedName(Q) && Q.IsType)) {
+      error(Start, "'typename' goes in front of a type declared inside "
+                   "another one, as in 'typename T::Kind'");
+      return nullptr;
+    }
+    ExprTypename = true;
+    Expr *E = parsePrimary();
+    ExprTypename = false;
+    return E;
+  }
   case tok::identifier: {
     if (isTypeName(cur())) {
       // A class name in an expression starts a value of that class.
@@ -669,6 +706,7 @@ Expr *Parser::parsePrimary() {
       TypeRepr *Type = Ctx.create<NamedTypeRepr>(
           TypeName, /*IsConst=*/false, rangeFrom(Start), llvm::StringRef(),
           Ctx.copyArray<TypeRepr *>(TemplateArgs), HasTemplateArgs);
+      Type = parseMemberTypes(Type, "", TypeName, Start);
       if (cur().is(tok::coloncolon))
         return parseEnumerator(Type, Start);
       return parseValueOfType(Type, Start, TypeName);
@@ -731,6 +769,7 @@ Expr *Parser::parsePrimary() {
       TypeRepr *Type = Ctx.create<NamedTypeRepr>(
           Q.Name.getText(), /*IsConst=*/false, rangeFrom(Start), Qualifier,
           Ctx.copyArray<TypeRepr *>(TemplateArgs), HasTemplateArgs);
+      Type = parseMemberTypes(Type, Qualifier, Q.Name.getText(), Start);
       if (cur().is(tok::coloncolon))
         return parseEnumerator(Type, Start);
       return parseValueOfType(Type, Start,

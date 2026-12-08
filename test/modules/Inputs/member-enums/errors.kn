@@ -1,0 +1,14 @@
+import lex;
+import parse;
+
+int32_t main() {
+    lex::Lexer::State s;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'State' is a private member of 'Lexer'
+    lex::Internal::Level v;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Internal' is not exported from module 'lex'; only declarations marked 'export' can be used from another module
+    auto e = lex::Token::Kind::Minus;
+    // CHECK-DAG: :[[@LINE-1]]:32: error: 'Kind' has no name 'Minus'
+    auto m = lex::Token::Missing::X;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: 'lex::Token' has no member type 'Missing'
+    return 0;
+}

@@ -547,6 +547,11 @@ private:
   void computeEnumValues(EnumDecl *E);
   /// Looks at the type written after ':' of an enum.
   void resolveUnderlyingType(EnumDecl *E);
+  /// Makes types of the enums declared inside R, which is written in
+  /// File. What they are stored as and their values come later.
+  void declareMemberEnums(RecordDecl *R, TranslationUnit *File);
+  /// What the enums declared inside R are stored as.
+  void resolveMemberEnumTypes(RecordDecl *R);
   QualType checkEnumerator(EnumeratorExpr *E);
   /// "enum class E { ... };" inside a function body.
   void checkLocalEnum(EnumDeclStmt *S);
@@ -681,6 +686,13 @@ private:
   /// The class whose member types and member function signatures are
   /// being resolved, outside of any function body.
   const RecordDecl *CurRecord = nullptr;
+  /// The enum whose values are being worked out: between its braces its
+  /// names are integers, also when written "Flags::A".
+  const EnumDecl *EnumBeingValued = nullptr;
+  /// Set while the return type of a member function defined outside its
+  /// class is resolved: it is written before "Token::", so a plain name
+  /// in it is not looked up among the members.
+  bool BeforeClassName = false;
   /// Whether the code being checked is an instantiation of a template.
   bool InInstantiation = false;
   /// How many instantiations led to the code being checked, each asked

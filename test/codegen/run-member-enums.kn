@@ -1,0 +1,159 @@
+// Enums declared inside a class (spec §4.6): "Token::Kind". Inside the
+// class and its member functions the name stands on its own. Each class
+// made from a template has enums of its own, and their values are worked
+// out when something asks for them. 'typename' says that a member of a
+// template parameter or of an alias is a type.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      7 5 6
+// CHECK-NEXT: end number 0
+// CHECK-NEXT: 3 77
+// CHECK-NEXT: 1 2 1
+// CHECK-NEXT: 8 64 0 1
+// CHECK-NEXT: 16 6
+// CHECK-NEXT: 1 2 3 4
+// CHECK-NEXT: 6 0 1
+// CHECK-NEXT: 6 41 40 41
+// CHECK-NEXT: 5 4 540
+// CHECK-NEXT: 10 1 9
+// CHECK-NEXT: 1 0
+// CHECK-NEXT: 3
+//
+// In a symbol an enum of a class is M, the class, the name: without the
+// M, over(Token::Kind) and over(Token, Kind) would be one symbol.
+// RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define internal i32 @_K4over.M5Token4Kind(i8 zeroext %k)
+// IR-DAG: define internal i32 @_K4over.5Token.4Kind(ptr %t, i32 %k)
+// IR-DAG: define internal i32 @_K4over.M3BoxIi32E4Kind(i32 %k)
+// IR-DAG: define internal i32 @_K4over.M3BoxIi64E4Kind(i32 %k)
+// IR-DAG: define linkonce_odr i32 @_K5firstI5TokenE.M5Token4Kind(i8 zeroext %k)
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+enum class Kind { Global = 77 };
+
+struct Token {
+  enum class Kind : uint8_t { Ident, Number = 5, Plus, End };
+  enum class Flags { None, Keyword = 1, Spaced = 2, Both = Keyword | Flags::Spaced };
+
+  Kind kind = Kind::End;
+  Flags flags = Flags::None;
+
+  Token() {}
+  Token(Kind k) : kind(k) {}
+  Kind next() const;
+  auto prev() const -> Kind;
+  bool is(Kind k) const { return kind == k; }
+  const char* name() const {
+    switch (kind) {
+      using enum Kind;
+      case Ident: return c"ident";
+      case Number: return c"number";
+      case Plus: return c"plus";
+      case End: return c"end";
+    }
+  }
+};
+
+Token::Kind Token::next() const {
+  if (kind == Kind::End) return Kind::Ident;
+  return Kind(uint8_t(kind) + 1);
+}
+auto Token::prev() const -> Kind { return Kind::Ident; }
+
+// Before "Token::" the name is the one at namespace scope.
+Kind globalKind() { return Kind::Global; }
+
+class Lexer {
+  enum class State { Start, InWord };
+  State state = State::Start;
+public:
+  enum class Mode { Strict, Loose };
+  Mode mode = Mode::Loose;
+  int32_t step() {
+    if (state == State::Start) { state = State::InWord; return 1; }
+    return 2;
+  }
+};
+
+template<typename T>
+struct Box {
+  enum class Size : uint32_t { Bytes = sizeof(T), Bits = Bytes * 8 };
+  enum class Kind { Small, Large };
+  Kind kind = sizeof(T) > 4 ? Kind::Large : Kind::Small;
+  Size size() const { return Size::Bits; }
+};
+
+template<typename T>
+int32_t bits(typename Box<T>::Size s) { return int32_t(s); }
+
+template<typename C>
+int32_t first(typename C::Kind k) { return int32_t(k); }
+
+int32_t over(Token::Kind k) { return 1; }
+int32_t over(Token t, Kind k) { return 2; }
+int32_t over(Box<int32_t>::Kind k) { return 3; }
+int32_t over(Box<int64_t>::Kind k) { return 4; }
+
+template<Token::Kind K> struct Tagged { int32_t v = int32_t(K); };
+
+// The values of an enum in a class and of one outside can use each
+// other, whichever is written first.
+struct Node {
+  enum class Kind : uint8_t { A, B = 4, C };
+  enum class Next { N = int32_t(Kind::C) + 1, M = int32_t(Outer::Z) };
+};
+enum class Outer { Y = int32_t(Node::Kind::B) * 10, Z };
+using Tok = Node;
+using TK = Node::Kind;
+
+template<typename T> struct Holder { T v; };
+template<typename T> struct Traits { enum class Rank { Low = 1 }; };
+template<> struct Traits<Node> { enum class Rank { High = 9, Top = High + 1 }; Rank r = Rank::Top; };
+
+template<typename C> int32_t made() {
+  Holder<typename C::Kind> h{typename C::Kind(5)};
+  typename C::Kind z = typename C::Kind{};
+  return int32_t(h.v) * 100 + int32_t(C::Kind::B) * 10 + int32_t(z);
+}
+template<typename C> concept HasKind = requires { typename C::Kind; };
+template<typename C> int32_t has() { return 0; }
+template<HasKind C> int32_t has() { return 1; }
+
+// What follows '=' can only be a type: no 'typename' needed.
+template<typename T> using KindOf = T::Kind;
+
+// E has no values for int32_t; nothing asks for them.
+template<typename T> struct Only {
+  enum class E { A = T::nope };
+  enum class F { B = 3 };
+};
+
+int32_t main() {
+  Token t;
+  Token u{Token::Kind::Number};
+  printf(c"%d %d %d\n", int32_t(t.kind), int32_t(u.kind), int32_t(u.next()));
+  printf(c"%s %s %d\n", t.name(), u.name(), int32_t(t.next()));
+  printf(c"%d %d\n", int32_t(Token::Flags::Both), int32_t(globalKind()));
+  Lexer l;
+  printf(c"%d %d %d\n", l.step(), l.step(), int32_t(l.mode == Lexer::Mode::Loose));
+  Box<uint8_t> a;
+  Box<int64_t> b;
+  printf(c"%d %d %d %d\n", int32_t(a.size()), int32_t(b.size()), int32_t(a.kind), int32_t(b.kind));
+  printf(c"%d %d\n", bits<int16_t>(Box<int16_t>::Size::Bits), first<Token>(Token::Kind::Plus));
+  printf(c"%d %d %d %d\n", over(Token::Kind::Ident), over(t, Kind::Global), over(Box<int32_t>::Kind::Small), over(Box<int64_t>::Kind::Large));
+  Tagged<Token::Kind::Plus> g;
+  Token::Kind k{};
+  typename Token::Kind k2 = Token::Kind(6);
+  printf(c"%d %d %d\n", g.v, int32_t(k), int32_t(k2 == Token::Kind::Plus));
+
+  printf(c"%d %d %d %d\n", int32_t(Node::Next::N), int32_t(Node::Next::M), int32_t(Outer::Y), int32_t(Outer::Z));
+  typename Tok::Kind viaAlias = TK::C;
+  KindOf<Node> viaTemplate = Node::Kind::B;
+  printf(c"%d %d %d\n", int32_t(viaAlias), int32_t(viaTemplate), made<Node>());
+  Traits<Node> traits;
+  printf(c"%d %d %d\n", int32_t(traits.r), int32_t(Traits<int32_t>::Rank::Low), int32_t(Traits<Node>::Rank::High));
+  printf(c"%d %d\n", has<Node>(), has<Outer>());
+  printf(c"%d\n", int32_t(Only<int32_t>::F::B));
+  return 0;
+}

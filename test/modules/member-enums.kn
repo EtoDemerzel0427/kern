@@ -1,0 +1,36 @@
+// Enums declared inside a class, across modules (spec §4.6). The enum is
+// part of its class: whoever names "lex::Token::Kind" depends on Token,
+// so a value changing compiles every module that uses the class again,
+// and the body of a member function changing only its own module.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/member-enums/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling lex
+// COLD-NEXT: compiling parse
+// COLD-NEXT: compiling (root)
+// FIRST:      5 3 50
+// FIRST-NEXT: 16 8 3
+
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define i32 @_KN5parse_6weight.MN3lex_5Token4Kind(i8 zeroext %k)
+// IR-DAG: define internal i32 @_K5width.MN3lex_3BoxIi16E4Size(i32 %s)
+// IR-DAG: define linkonce_odr i32 @_KN5parse_4codeIN3lex_5TokenE.MN3lex_5Token4Kind(i8 zeroext %k)
+
+// RUN: cp %S/Inputs/member-enums/edit-value.kn %t/src/lex/l.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// SECOND:      7 3 70
+// SECOND-NEXT: 16 8 3
+
+// RUN: cp %S/Inputs/member-enums/edit-body.kn %t/src/lex/l.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD --match-full-lines
+// BODY:      compiling lex
+// BODY-NEXT: up to date parse
+// BODY-NEXT: up to date (root)
+// THIRD:      7 2 70
+// THIRD-NEXT: 16 8 3
+
+// RUN: cp %S/Inputs/member-enums/errors.kn %t/src/main.kn
+// RUN: not %kernc %t/src --no-cache 2>&1 | FileCheck %S/Inputs/member-enums/errors.kn --implicit-check-not=error:
