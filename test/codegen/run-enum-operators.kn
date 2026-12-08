@@ -1,0 +1,47 @@
+// Operator functions for an enum (spec §4.6, §5.6): an enum has no
+// arithmetic of its own, so flags get their '|' and '&' from functions
+// written in the enum's module. Comparing two values of one enum stays
+// built in.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      7 2 6
+// CHECK-NEXT: 0 1 1
+// CHECK-NEXT: 0 1
+// CHECK-NEXT: 0 1 1 2 12
+// CHECK-NEXT: 5
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+enum class Perm : uint8_t { None = 0, Read = 1, Write = 2, Exec = 4 };
+enum class Day { Mon, Tue, Wed };
+
+Perm operator|(Perm a, Perm b) { return Perm(uint8_t(a) | uint8_t(b)); }
+Perm operator&(Perm a, Perm b) { return Perm(uint8_t(a) & uint8_t(b)); }
+Perm operator~(Perm a) { return Perm(~uint8_t(a) & uint8_t(7)); }
+Perm& operator|=(Perm& a, Perm b) { a = a | b; return a; }
+bool operator!(Perm a) { return a == Perm::None; }
+bool operator==(Perm a, uint8_t b) { return uint8_t(a) == b; }
+Day& operator++(Day& d) { d = Day((int32_t(d) + 1) % 3); return d; }
+Day operator++(Day& d, int32_t) { Day old = d; ++d; return old; }
+Day operator+(Day d, int32_t n) { return Day((int32_t(d) + n) % 3); }
+int32_t operator-(Day a, Day b) { return int32_t(a) - int32_t(b); }
+int32_t& operator+=(int32_t& n, Day d) { n += int32_t(d); return n; }
+
+template<typename T>
+T both(T a, T b) { return a | b; }
+
+int32_t main() {
+    Perm p = Perm::Read | Perm::Write;
+    p |= Perm::Exec;
+    printf(c"%d %d %d\n", int32_t(uint8_t(p)), int32_t(uint8_t(p & Perm::Write)), int32_t(uint8_t(~Perm::Read)));
+    printf(c"%d %d %d\n", int32_t(!p), int32_t(!Perm::None), int32_t(p == 7));
+    printf(c"%d %d\n", int32_t(p != 7), int32_t(p != Perm::Read));
+    Day d = Day::Tue;
+    Day e = d++;
+    ++d;
+    int32_t n = 10;
+    n += Day::Wed;
+    printf(c"%d %d %d %d %d\n", int32_t(d), int32_t(e), int32_t(d + 4), Day::Wed - Day::Mon, n);
+    printf(c"%d\n", int32_t(uint8_t(both(Perm::Read, Perm::Exec))));
+    return 0;
+}

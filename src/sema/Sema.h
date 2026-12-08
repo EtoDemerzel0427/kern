@@ -328,10 +328,10 @@ private:
   QualType checkMove(MoveExpr *E, QualType Hint);
 
   /// Finds the operator function for an operator applied to an object of
-  /// class type (spec §5.6): the member functions named "operator@" of the
-  /// first operand's class and the non-member ones of the modules the
-  /// operands lead to (forEachClassIn) compete in one overload
-  /// resolution. Operands that are integer literals arrive unchecked and
+  /// class type or a value of an enum (spec §5.6): the member functions
+  /// named "operator@" of the first operand's class and the non-member
+  /// ones of the modules the operands lead to (forEachUserTypeIn) compete
+  /// in one overload resolution. Operands that are integer literals arrive unchecked and
   /// take the type of the parameter they are passed to. Extra adds
   /// candidates that are not found by name.
   const FunctionDecl *
@@ -340,6 +340,9 @@ private:
                   unsigned MarkerParams = 0,
                   llvm::ArrayRef<FunctionDecl *> Extra = {});
   QualType checkOverloadedBinary(BinaryExpr *E);
+  /// Whether "L Op R" is a call to an operator function, by the types of
+  /// the operands; either is null for an integer literal.
+  static bool usesOperatorFunction(BinaryOp Op, QualType L, QualType R);
   /// "a = b" and "a += b" where a is an object of class type.
   QualType checkClassAssignment(BinaryExpr *E);
   /// Sets the type and value category of an expression that calls F.

@@ -1,0 +1,13 @@
+import core;
+
+export enum class Perm : uint8_t { None = 0, Read = 1, Write = 2, Exec = 4 };
+
+export Perm operator|(Perm a, Perm b) { return Perm(uint8_t(a) | uint8_t(b)); }
+export Perm& operator|=(Perm& a, Perm b) { a = a | b; return a; }
+export bool operator!(Perm a) { return a == Perm::None; }
+
+// A specialization for an enum is written in the enum's module.
+export template<>
+struct core::hash<Perm> {
+    uint64_t operator()(Perm p) const { return uint64_t(uint8_t(p)) * 31; }
+};

@@ -1,0 +1,15 @@
+import core;
+import perm;
+
+// Only the module of the enum can give it operators and specializations.
+perm::Perm operator|(perm::Perm a, perm::Perm b) { return a; }
+// CHECK-DAG: main.kn:[[@LINE-1]]:12: error: 'operator|' cannot be declared here: an operator function is written in the module of a class or enum that its parameters are made of
+template<>
+struct core::hash<perm::Perm> { };
+// CHECK-DAG: main.kn:[[@LINE-1]]:14: error: 'hash<perm::Perm>' cannot be specialized here: a specialization is written in the module of the template or in the module of a class or enum that its arguments are made of
+
+int32_t main() {
+    perm::Perm p = perm::Perm::Read & perm::Perm::Write;
+    // CHECK-DAG: main.kn:[[@LINE-1]]:37: error: 'operator&' is not exported from module 'perm'
+    return 0;
+}

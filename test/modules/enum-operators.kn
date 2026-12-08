@@ -1,0 +1,22 @@
+// Operator functions and specializations for an enum (spec §4.6, §5.6,
+// §8.3) belong to the enum's module, as they do for a class: they are
+// found through the operands, also from a template of a third module.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/enum-operators/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling core
+// COLD-NEXT: compiling perm
+// COLD-NEXT: compiling (root)
+// FIRST: 7 5 0 155
+
+// The body of an operator: its module and nothing else.
+// RUN: cp %S/Inputs/enum-operators/edits-body.kn %t/src/perm/p.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// BODY:      up to date core
+// BODY-NEXT: compiling perm
+// BODY-NEXT: up to date (root)
+// SECOND: 7 7 0 217
+
+// RUN: not %kernc %S/Inputs/enum-operators/errors --no-cache 2>&1 | FileCheck %S/Inputs/enum-operators/errors/main.kn --implicit-check-not=error:

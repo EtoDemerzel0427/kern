@@ -3,7 +3,7 @@ struct Mine { int32_t x = 0; };
 
 // An operator for classes of another module alone cannot be added here.
 other::Thing operator+(const other::Thing& a, const other::Thing& b) { return a; }
-// CHECK: main.kn:[[@LINE-1]]:14: error: 'operator+' cannot be declared here: an operator function is written in the module of a class that its parameters are made of
+// CHECK: main.kn:[[@LINE-1]]:14: error: 'operator+' cannot be declared here: an operator function is written in the module of a class or enum that its parameters are made of
 bool operator==(const other::box<int32_t>& a, const other::box<int32_t>& b) { return true; }
 // CHECK: main.kn:[[@LINE-1]]:6: error: 'operator==' cannot be declared here
 // One of this module anywhere in a parameter is enough.

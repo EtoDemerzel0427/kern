@@ -1,0 +1,52 @@
+// Operator functions for an enum (spec §4.6, §5.6): what cannot be
+// declared, and what an enum still cannot do without one.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+enum class Perm : uint8_t { None, Read, Write };
+enum class Day { Mon, Tue };
+
+Perm operator|(Perm a, Perm b) { return Perm(uint8_t(a) | uint8_t(b)); }
+Perm& operator|=(Perm& a, Perm b) { a = a | b; return a; }
+bool operator==(Perm a, uint8_t b) { return uint8_t(a) == b; }
+
+bool operator==(Perm a, Perm b) { return true; }
+// CHECK: :[[@LINE-1]]:6: error: '==' between two values of 'Perm' compares their values and cannot be redefined
+bool operator==(const Day& a, Day b) { return true; }
+// CHECK: :[[@LINE-1]]:6: error: '==' between two values of 'Day' compares their values and cannot be redefined
+int32_t operator+(int32_t a, uint8_t b) { return a; }
+// CHECK: :[[@LINE-1]]:9: error: an operator function needs a parameter of class or enum type; the operators of the built-in types cannot be changed
+Perm& operator=(Perm& a, int32_t b) { return a; }
+// CHECK: :[[@LINE-1]]:7: error: 'operator=' must be a member function
+template<typename T>
+T operator&(T a, T b) { return a; }
+// CHECK: :[[@LINE-1]]:3: error: 'operator&' cannot be declared here: an operator function that is a template names a class or enum of its module in a parameter
+
+void f(Perm p, Day d, uint8_t n) {
+    Perm a = p | Perm::Read;
+    bool b = p == n;
+    bool c = p == Perm::Read;
+    bool e = p == 1;
+    p |= Perm::Write;
+
+    Perm g = p | 1;
+    // CHECK: :[[@LINE-1]]:18: error: cannot pass a value of type 'int32_t' to a parameter of type 'Perm'
+    Perm h = p & p;
+    // CHECK: :[[@LINE-1]]:16: error: operator '&' cannot be applied to 'Perm' and 'Perm': no 'operator&' is declared for them
+    bool i = p < n;
+    // CHECK: :[[@LINE-1]]:16: error: operator '<' cannot be applied to 'Perm' and 'uint8_t'
+    bool j = p == d;
+    // CHECK: :[[@LINE-1]]:19: error: cannot pass a value of type 'Day' to a parameter of type 'uint8_t'
+    Perm::Read |= p;
+    // CHECK: :[[@LINE-1]]:5: error: cannot bind a reference of type 'Perm&' to a temporary value
+    p |= 1;
+    // CHECK: :[[@LINE-1]]:10: error: cannot pass a value of type 'int32_t' to a parameter of type 'Perm'
+    p += p;
+    // CHECK: :[[@LINE-1]]:7: error: operator '+=' cannot be applied to 'Perm' and 'Perm': no 'operator+=' is declared for them
+    d = d | d;
+    // CHECK: :[[@LINE-1]]:9: error: cannot pass a value of type 'Day' to a parameter of type 'Perm'
+    // CHECK: :[[@LINE-2]]:13: error: cannot pass a value of type 'Day' to a parameter of type 'Perm'
+    Day k = -d;
+    // CHECK: :[[@LINE-1]]:13: error: operator '-' cannot be applied to 'Day': no 'operator-' is declared for it
+    bool l = d && d;
+    // CHECK: :[[@LINE-1]]:16: error: operator '&&' cannot be applied to 'Day' and 'Day'
+}

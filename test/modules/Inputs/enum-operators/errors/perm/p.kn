@@ -1,0 +1,2 @@
+export enum class Perm : uint8_t { None, Read, Write };
+Perm operator&(Perm a, Perm b) { return a; }

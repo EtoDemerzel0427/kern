@@ -1056,24 +1056,34 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
   if (IsPattern)
     return true;
   if (!R) {
-    bool AnyClass = false;
-    for (const ParamDecl *P : Params)
-      AnyClass |= P->getType().getNonReferenceType()->isRecord();
+    bool AnyClass = false, AllSameEnum = true;
+    QualType First = Params[0]->getType().getNonReferenceType().withoutConst();
+    for (const ParamDecl *P : Params) {
+      QualType T = P->getType().getNonReferenceType().withoutConst();
+      AnyClass |= T->isRecord() || T->isEnum();
+      AllSameEnum &= T->isEnum() && T == First;
+    }
     if (!AnyClass)
-      return Fail("an operator function needs a parameter of class type; "
-                  "the operators of the built-in types cannot be changed");
+      return Fail("an operator function needs a parameter of class or enum "
+                  "type; the operators of the built-in types cannot be "
+                  "changed");
+    // Comparing two values of an enum is part of the language.
+    if (Op == "==" && Params.size() == 2 && AllSameEnum)
+      return Fail("'==' between two values of '" + toString(First) +
+                  "' compares their values and cannot be redefined");
     // It is found through its operands (resolveOperator), so it has to be
     // where they lead. That also leaves one module at most that can
     // declare an operator for given operands: two could only if each
-    // named a class of the other.
+    // named a type of the other.
     bool Here = false;
     for (const ParamDecl *P : Params)
-      Here |= forEachClassIn(P->getType(), [&](const RecordDecl *Class) {
-        return Class->getNamingModule() == CurModule;
-      });
+      Here |= forEachUserTypeIn(
+          P->getType(), [&](const ModuleDecl *Home, llvm::StringRef) {
+            return Home == CurModule;
+          });
     if (!Here)
       return Fail(Name + " cannot be declared here: an operator function is "
-                         "written in the module of a class that its "
+                         "written in the module of a class or enum that its "
                          "parameters are made of");
   }
   if (Op == "==" && !F->getReturnType()->isBool())

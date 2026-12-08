@@ -1,0 +1,14 @@
+import core;
+import perm;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    perm::Perm p = perm::Perm::Read | perm::Perm::Write;
+    p |= perm::Perm::Exec;
+    perm::Perm q = core::join(perm::Perm::Read, perm::Perm::Exec);
+    core::hash<perm::Perm> h;
+    printf(c"%d %d %d %d\n", int32_t(uint8_t(p)), int32_t(uint8_t(q)),
+           int32_t(!q), int32_t(h(q)));
+    return 0;
+}

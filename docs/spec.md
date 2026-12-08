@@ -399,16 +399,26 @@ Color d = Color(n);                // 反过来也是
 - **名字写在类型后面**：`Color::Red`，别的模块写 `gfx::Color::Red`。类型可以是别名，也可以是模板参数（`T::A`，实例化时 `T` 必须是枚举）。
 - **是一个独立的类型**。`f(Color)` 和 `f(uint8_t)` 是两个重载，符号名里是枚举的名字。`sizeof`、对齐、传参方式和底层类型一样。
 - **不和别的类型互相隐式转换**，包括它自己的底层类型。显式转换只有和整数之间的：`int32_t(c)`、`Color(n)`、`static_cast`。转成 `bool`、`char`、浮点要先转成整数。`Color{2}` 不行，花括号是初始化，不是转换。
-- **能做的运算**：同一个枚举之间的六种比较（按值比），赋值、拷贝、`?:`。没有算术和位运算；给枚举写运算符函数还没有实现（§5.6 的位置规则目前只认类）。
+- **能做的运算**：同一个枚举之间的六种比较（按值比），赋值、拷贝、`?:`。没有内置的算术和位运算。
+- **其余的运算靠运算符函数**（§5.6）。枚举没有成员，所以都是非成员函数，写在枚举所在的模块：
+
+  ```cpp
+  export enum class Perm : uint8_t { None = 0, Read = 1, Write = 2, Exec = 4 };
+  export Perm operator|(Perm a, Perm b) { return Perm(uint8_t(a) | uint8_t(b)); }
+  export Perm& operator|=(Perm& a, Perm b) { a = a | b; return a; }
+  export bool operator!(Perm a) { return a == Perm::None; }
+  ```
+
+  一元的、二元的、复合赋值（`|=`、`+=`）、`++`/`--` 都可以写；`=` 必须是成员函数，所以枚举的赋值改不了。两个同类型枚举之间的 `==` 是语言自带的，不能再写一个；`operator==(Perm, uint8_t)` 这种和别的类型比的可以写。`<` 这四个等 `operator<=>`。操作数里有枚举、又不是自带的比较时，表达式就是对运算符函数的调用，按操作数所在的模块找，找不到报错。C++ 里位标志枚举要写同样的一组函数，区别只在 Kern 规定了它们写在哪个模块。
 - **不能直接传给 C 的可变参数函数**（`printf`）：那边没有类型说明该按什么读，要先转成整数。
 - **`switch`**（§7.3）。`case` 的值必须是同一个枚举的。没有 `default` 时每个名字都要有 `case`，缺了报错并列出缺的名字；这样以后给枚举加名字，所有没写 `default` 的 `switch` 都会报错，而不是悄悄什么也不做。
 - **一个值不是任何名字时**（`Color(77)`，转换不检查）：有 `default` 的走 `default`；没有 `default` 的 `switch` 在那里停止程序（trap）。所以写全了的 `switch` 后面不需要再写 `return`，编译器知道走不到那里。C++ 里这种情况是从 `switch` 后面继续执行，函数没有返回值就是未定义行为，GCC 因此对写全了的 `switch` 也报"可能走到函数末尾"的警告。
 - **模块**。整个枚举都算进模块的接口：名字、写出来的值、底层类型，以及算值的时候用到的别的模块的名字。改一个值，用到它的模块都重编。
-- **还没有的**：枚举类型的模板值参数（`template<Color C>`）、类里和函数里的枚举、枚举的运算符函数、`using enum`。
+- **还没有的**：枚举类型的模板值参数（`template<Color C>`）、类里和函数里的枚举、`using enum`。
 
 实现上枚举只存在到语义分析为止：KIR 和后端看到的是底层整数类型。别名分析（TBAA）也按底层类型算，所以通过 `reinterpret_cast` 得到的 `uint8_t*` 读一个 `Color` 是有定义的。
 
-测试：`test/codegen/run-enums.kn`、`test/sema/enums.kn`、`test/parse/enums.kn`、`test/parse/enums-not-yet.kn`、`test/modules/enums.kn`。
+测试：`test/codegen/run-enums.kn`、`test/sema/enums.kn`、`test/parse/enums.kn`、`test/parse/enums-not-yet.kn`、`test/modules/enums.kn`；运算符函数：`test/codegen/run-enum-operators.kn`、`test/sema/enum-operators.kn`、`test/modules/enum-operators.kn`。
 
 ### 4.7 其他
 
@@ -568,14 +578,14 @@ struct Vec {
 Vec operator*(int32_t k, const Vec& v);   // 2 * v
 ```
 
-- 操作数里有类对象时，`a + b` 就是对运算符函数的调用。`a` 所属类里名叫 `operator+` 的成员函数，和按下一条找到的名叫 `operator+` 的非成员函数，放在一起按 §6 的规则选一个，和 C++ 一样。
-- **非成员运算符函数按操作数找，不按表达式写在哪个模块找。** 候选是这些模块里导出的同名函数：每个操作数的类型里出现的类所在的模块。"出现"和 §8.3 是同一个定义：类型本身、指针指向的、模板实参里的，任意深度；由模板实例化出来的类算模板所在的模块。本模块自己的运算符不需要导出。使用的地方不需要 import 那个模块：能拿到这个类型的对象，就能用它的运算符，和成员函数一样。
-- **运算符函数只能写在它的某个参数的类型里出现的类所在的模块。** `geom` 可以写 `operator+(const Point&, const Point&)`、`operator*(int32_t, const Point&)`、`operator==(const core::box<Point>&, const core::box<Point>&)`；别的模块不能给 `geom::Point` 补一个 `operator+`。
+- 操作数里有类对象或枚举值时，`a + b` 就是对运算符函数的调用（枚举自带的只有同类型之间的比较，见 §4.6）。`a` 所属类里名叫 `operator+` 的成员函数，和按下一条找到的名叫 `operator+` 的非成员函数，放在一起按 §6 的规则选一个，和 C++ 一样。
+- **非成员运算符函数按操作数找，不按表达式写在哪个模块找。** 候选是这些模块里导出的同名函数：每个操作数的类型里出现的类和枚举所在的模块。"出现"和 §8.3 是同一个定义：类型本身、指针指向的、模板实参里的，任意深度；由模板实例化出来的类算模板所在的模块。本模块自己的运算符不需要导出。使用的地方不需要 import 那个模块：能拿到这个类型的对象，就能用它的运算符，和成员函数一样。
+- **运算符函数只能写在它的某个参数的类型里出现的类或枚举所在的模块。** `geom` 可以写 `operator+(const Point&, const Point&)`、`operator*(int32_t, const Point&)`、`operator==(const core::box<Point>&, const core::box<Point>&)`；别的模块不能给 `geom::Point` 补一个 `operator+`。
 - 这两条合起来的结果：`a + b` 在整个程序里只有一个含义，写在别的模块的模板体里也一样。两个模块要各写一份 `operator+(A::X, B::Y)`，就得各自叫得出对方的类，也就是互相 import，而模块不允许循环依赖。
 - **运算符函数可以是模板**：`template<typename T> bool operator==(const vector<T>& a, const vector<T>& b)`。它和别的运算符函数一样按操作数找，和同名的函数、模板一起按 §8.6 的规则选（普通函数优先，然后是更特殊的模板）。位置规则对模板是按写法检查的：某个参数里要写出本模块的一个类或类模板。`template<typename T> T operator+(const T&, const T&)` 不行，它没有说明是给哪个模块的类用的，按操作数也找不到它。运算符的其他规则里依赖类型的那些（`operator==` 返回 `bool`、后缀形式的标记参数是 `int32_t`）在实例化时检查。
 - 代价：不能给别人的类型补运算符。第三方的类没有 `operator==`，就只能写一个具名函数。
 - C++ 对应：C++ 靠 ADL 到实参类型的命名空间里找，同时也看表达式所在的作用域，所以谁都可以给别人的类型加运算符，但加在自己命名空间里的那个在别处的模板里找不到；两个翻译单元各加一份不同的是 ODR 违规。Rust 的孤儿规则和这里是同一个思路。
-- 没有类对象参与的运算不受影响：非成员运算符函数至少要有一个类类型的参数。
+- 内置类型之间的运算不受影响：非成员运算符函数至少要有一个类类型或枚举类型的参数。
 - 操作数的个数由运算符决定，写错报错。`=` 和 `[]` 必须是成员函数。
 - **`!=` 不能重载**：`a != b` 永远是 `!(a == b)`，所以 `operator==` 必须返回 `bool`。C++20 也会从 `==` 生成 `!=`，但仍然允许另写一个不一致的 `operator!=`。
 - `a += b` 调用 `operator+=`，不会从 `operator+` 生成，和 C++ 一样。
@@ -720,7 +730,7 @@ template<> struct std::hash<Point> {
 
 - 只允许**类模板的全特化**，写法和 C++ 一样。函数模板不能特化，需要时写重载。
 - 主模板可以只声明不定义（`template<typename T> struct hash;`）。这时每个用到的 `hash<X>` 都要有特化，否则报错。
-- **特化只能写在两个地方**：主模板所在的模块，或者实参里出现的某个类所在的模块。"出现"不限于直接作为实参：穿过指针、穿过别的模板的实参都算，本模块的类模板实例化出来的类也算。`geom` 里可以写 `hash<Point>`、`hash<Point*>`、`hash<core::pair<Point, Point>>`、`hash<Line<int32_t>>`（`Line` 是 `geom` 的模板）；不能写 `hash<int32_t>`，也不能写 `hash<core::pair<int32_t, int32_t>>`。
+- **特化只能写在两个地方**：主模板所在的模块，或者实参里出现的某个类或枚举所在的模块（`gfx` 里可以写 `hash<Color>`）。"出现"不限于直接作为实参：穿过指针、穿过别的模板的实参都算，本模块的类模板实例化出来的类也算。`geom` 里可以写 `hash<Point>`、`hash<Point*>`、`hash<core::pair<Point, Point>>`、`hash<Line<int32_t>>`（`Line` 是 `geom` 的模板）；不能写 `hash<int32_t>`，也不能写 `hash<core::pair<int32_t, int32_t>>`。
 - 这条规则保证两件事。凡是能写出 `hash<pair<Point, Point>>` 的地方，一定叫得出 `Point`，也就读过 `Point` 所在的模块，所以一定能看到这个特化。两个模块要各写一份同样的特化，就得各自叫得出对方的一个类，也就是互相 import，而模块之间不允许循环依赖。同一个特化写了两次，或者写在它已经被用过之后，都在语义分析时报错。
 - Kern 没有偏特化，所以 `std` 没法为所有的 `pair<A, B>` 统一提供 `hash`。需要 `hash<pair<Point, Point>>` 的人自己写这个特化，上面的规则就是为了让这件事做得到。
 - 同一个模块里特化的先后顺序没有影响：一个特化的实参用到了另一个特化的类（`hash<box<Point>>` 和 `box<Point>`），后者写在后面也可以。

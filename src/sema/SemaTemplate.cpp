@@ -364,18 +364,17 @@ void Sema::declarePendingSpecializations(llvm::StringRef Name) {
   }
 }
 
-/// The name of a class or class template of module M that T is made of
-/// (forEachClassIn). Empty if there is none.
-static llvm::StringRef findClassOf(QualType T, const ModuleDecl *M) {
-  llvm::StringRef Name;
-  forEachClassIn(T, [&](const RecordDecl *Class) {
-    if (Class->getNamingModule() != M)
+/// The name of a class, class template or enum of module M that T is
+/// made of (forEachUserTypeIn). Empty if there is none.
+static llvm::StringRef findUserTypeOf(QualType T, const ModuleDecl *M) {
+  llvm::StringRef Found;
+  forEachUserTypeIn(T, [&](const ModuleDecl *Home, llvm::StringRef Name) {
+    if (Home != M)
       return false;
-    Name = Class->getTemplate() ? Class->getTemplate()->getName()
-                                : Class->getName();
+    Found = Name;
     return true;
   });
-  return Name;
+  return Found;
 }
 
 void Sema::declareSpecialization(RecordDecl *R) {
@@ -425,12 +424,12 @@ void Sema::declareSpecialization(RecordDecl *R) {
     Owner = T->getName();
   for (const TemplateArg &Arg : Args)
     if (Owner.empty() && !Arg.IsValue)
-      Owner = findClassOf(Arg.Ty, CurModule);
+      Owner = findUserTypeOf(Arg.Ty, CurModule);
   if (Owner.empty()) {
     error(R->getNameLoc(),
           "'" + Name + "' cannot be specialized here: a specialization is "
               "written in the module of the template or in the module of a "
-              "class that its arguments are made of");
+              "class or enum that its arguments are made of");
     return;
   }
 
@@ -1161,11 +1160,11 @@ void Sema::checkOperatorTemplate(TemplateDecl *T) {
   if (!checkOperatorDecl(F, nullptr, /*IsPattern=*/true))
     return Drop();
 
-  // It is found through its operands, in the modules of the classes they
-  // are made of. Which classes a parameter such as "const T&" stands for
-  // is not known here, so the template has to name one of this module:
-  // "const vector<T>&". A template for every type of every module would
-  // not be found for them anyway.
+  // It is found through its operands, in the modules of the classes and
+  // enums they are made of. Which ones a parameter such as "const T&"
+  // stands for is not known here, so the template has to name one of this
+  // module: "const vector<T>&". A template for every type of every module
+  // would not be found for them anyway.
   auto IsParam = [&](llvm::StringRef Name) {
     return llvm::any_of(T->getParams(), [&](const TemplateParam &P) {
       return P.Name == Name;
@@ -1182,22 +1181,18 @@ void Sema::checkOperatorTemplate(TemplateDecl *T) {
       return false;
     if (Named->getQualifier().empty() && !IsParam(Named->getName())) {
       const Decl *D = CurModule->Names.lookup(Named->getName());
-      if (llvm::isa_and_present<RecordDecl>(D))
+      if (D && (isa<RecordDecl>(D) || isa<EnumDecl>(D)))
         return true;
       if (const auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
           Template && Template->isClassTemplate())
         return true;
       if (const auto *Alias = llvm::dyn_cast_if_present<TypeAliasDecl>(D))
-        if (forEachClassIn(Alias->getType(), [&](const RecordDecl *Class) {
-              return Class->getNamingModule() == CurModule;
-            }))
+        if (!findUserTypeOf(Alias->getType(), CurModule).empty())
           return true;
       // An alias names what it stands for.
       if (const auto *Alias = llvm::dyn_cast_if_present<AliasDecl>(D))
         if (Alias->getType() &&
-            forEachClassIn(Alias->getType(), [&](const RecordDecl *Class) {
-              return Class->getNamingModule() == CurModule;
-            }))
+            !findUserTypeOf(Alias->getType(), CurModule).empty())
           return true;
       if (const auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
           Template && Template->isAliasTemplate() &&
@@ -1211,8 +1206,9 @@ void Sema::checkOperatorTemplate(TemplateDecl *T) {
       return;
   error(F->getNameLoc(),
         "'" + F->getName() + "' cannot be declared here: an operator function "
-            "that is a template names a class of its module in a parameter, "
-            "as in 'const vector<T>&'; it is found through its operands");
+            "that is a template names a class or enum of its module in a "
+            "parameter, as in 'const vector<T>&'; it is found through its "
+            "operands");
   Drop();
 }
 

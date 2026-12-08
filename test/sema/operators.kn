@@ -33,7 +33,7 @@ V operator=(V& a, const V& b);
 V operator[](V& a, int32_t i);
 // CHECK-DAG: operators.kn:[[@LINE-1]]:3: error: 'operator[]' must be a member function
 int32_t operator+(int32_t a, int32_t b);
-// CHECK-DAG: operators.kn:[[@LINE-1]]:9: error: an operator function needs a parameter of class type
+// CHECK-DAG: operators.kn:[[@LINE-1]]:9: error: an operator function needs a parameter of class or enum type
 V operator-(const V& a, const V& b) { return V{0}; }
 V operator^(const V& a, const V& b, const V& c);
 // CHECK-DAG: operators.kn:[[@LINE-1]]:3: error: 'operator^' takes two parameters

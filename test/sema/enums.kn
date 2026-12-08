@@ -71,9 +71,9 @@ enum class Fwd;
 // CHECK-DAG: {{.*}}:18:15: error: cannot initialize a variable of type 'Color' with a value of type 'int32_t'
 // CHECK-DAG: {{.*}}:19:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'Color'
 // CHECK-DAG: {{.*}}:20:15: error: cannot initialize a variable of type 'Color' with a value of type 'Size'
-// CHECK-DAG: {{.*}}:21:16: error: operator '==' cannot be applied to 'Color' and 'Size'
-// CHECK-DAG: {{.*}}:22:16: error: operator '==' cannot be applied to 'Color' and 'int32_t'
-// CHECK-DAG: {{.*}}:23:17: error: operator '+' cannot be applied to 'Color' and 'Color'
+// CHECK-DAG: {{.*}}:21:16: error: operator '==' cannot be applied to 'Color' and 'Size': no 'operator==' is declared for them
+// CHECK-DAG: {{.*}}:22:16: error: operator '==' cannot be applied to 'Color' and 'int32_t': no 'operator==' is declared for them
+// CHECK-DAG: {{.*}}:23:17: error: operator '+' cannot be applied to 'Color' and 'Color': no 'operator+' is declared for them
 // CHECK-DAG: {{.*}}:24:22: error: 'Color' has no name 'Purple'
 // CHECK-DAG: {{.*}}:4:12: note: 'Color' is declared here
 // CHECK-DAG: {{.*}}:25:24: error: 'Point' is not an enum; '::' after the name of a type is only for the names of an enum
@@ -83,7 +83,7 @@ enum class Fwd;
 // CHECK-DAG: {{.*}}:29:14: error: cannot convert 'Color' to 'bool' with a function-style cast
 // CHECK-DAG: {{.*}}:30:9: error: a condition must have type 'bool', not 'Color'
 // CHECK-DAG: {{.*}}:31:21: error: cannot initialize a variable of type 'Color' with a value of type 'uint8_t'
-// CHECK-DAG: {{.*}}:32:5: error: operator '++' needs a number or an object pointer, but the operand has type 'Color'
+// CHECK-DAG: {{.*}}:32:5: error: operator '++' cannot be applied to 'Color': no 'operator++' is declared for it
 // CHECK-DAG: {{.*}}:33:5: error: this switch on 'Color' has no case for 'Blue'; add the cases, or a 'default'
 // CHECK-DAG: {{.*}}:39:14: error: the value of a case has type 'Size', but the switch is on a value of type 'Color'
 // CHECK-DAG: {{.*}}:40:14: error: the value of a case has type 'int32_t', but the switch is on a value of type 'Color'

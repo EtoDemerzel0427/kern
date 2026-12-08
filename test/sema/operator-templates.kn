@@ -9,7 +9,7 @@ template <typename T> box<T> operator*(const box<T>& a, const box<T>& b) { retur
 
 // Nothing says which module's classes it is for.
 template <typename T> T operator+(const T& a, const T& b) { return a; }
-// CHECK: :[[@LINE-1]]:25: error: 'operator+' cannot be declared here: an operator function that is a template names a class of its module in a parameter
+// CHECK: :[[@LINE-1]]:25: error: 'operator+' cannot be declared here: an operator function that is a template names a class or enum of its module in a parameter
 template <typename T> bool operator==(const box<T>& a) { return true; }
 // CHECK: :[[@LINE-1]]:28: error: 'operator==' takes two parameters
 template <typename T> int32_t operator==(const box<T>& a, const box<T>& b) { return 1; }

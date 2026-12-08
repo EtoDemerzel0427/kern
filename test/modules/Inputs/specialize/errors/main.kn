@@ -3,7 +3,7 @@ struct Mine { int32_t x = 0; };
 template <typename T> struct local { T v; int32_t which() const { return 0; } };
 
 template <> struct other::hash<int32_t> { };
-// CHECK: main.kn:[[@LINE-1]]:27: error: 'hash<int32_t>' cannot be specialized here: a specialization is written in the module of the template or in the module of a class that its arguments are made of
+// CHECK: main.kn:[[@LINE-1]]:27: error: 'hash<int32_t>' cannot be specialized here: a specialization is written in the module of the template or in the module of a class or enum that its arguments are made of
 template <> struct other::hash<other::Thing> { };
 // CHECK: main.kn:[[@LINE-1]]:27: error: 'hash<other::Thing>' cannot be specialized here
 template <> struct other::hash<other::box<other::Thing*>> { };

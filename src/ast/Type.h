@@ -13,6 +13,7 @@ class raw_ostream;
 namespace kern {
 
 class EnumDecl;
+class ModuleDecl;
 class RecordDecl;
 class Type;
 
@@ -213,15 +214,19 @@ struct TypeLayout {
 /// targets are supported for now.
 TypeLayout getLayout(QualType T);
 
-/// Calls Visit for every class that T is made of: T itself, what it
-/// points or refers to, and the template arguments of each such class,
-/// at any depth. Stops and returns true as soon as Visit does.
+/// Calls Visit for every class and enum that T is made of: T itself,
+/// what it points or refers to, and the template arguments of each such
+/// class, at any depth. Visit gets the module the type is named after and
+/// its name, which for a class made from a template is the template's.
+/// Stops and returns true as soon as Visit does.
 ///
-/// These are the classes whose modules have a say about T: a
+/// These are the types whose modules have a say about T: a
 /// specialization for T is written in one of them (spec §8.3), and so is
 /// an operator function that takes a T (spec §5.6).
-bool forEachClassIn(QualType T,
-                    llvm::function_ref<bool(const RecordDecl *)> Visit);
+bool forEachUserTypeIn(
+    QualType T,
+    llvm::function_ref<bool(const ModuleDecl *Home, llvm::StringRef Name)>
+        Visit);
 
 /// Prints the type the way it is written in source: "const char*".
 void printType(QualType T, llvm::raw_ostream &OS);

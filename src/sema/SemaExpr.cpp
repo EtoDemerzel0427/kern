@@ -606,9 +606,10 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
   QualType Ty = Full.withoutConst();
   const char *Spelling = getSpelling(Op);
 
-  // On an object of class type the operator calls an operator function.
-  // '&' is the exception: it always takes the address.
-  if (Ty->isRecord() && Op != UnaryOp::AddrOf) {
+  // On an object of class type the operator calls an operator function,
+  // and on a value of an enum, which has no operators of its own. '&' is
+  // the exception: it always takes the address.
+  if ((Ty->isRecord() || Ty->isEnum()) && Op != UnaryOp::AddrOf) {
     Expr *Operands[] = {Operand};
     const FunctionDecl *F = resolveOperator(
         Spelling, Operands,
@@ -728,9 +729,7 @@ QualType Sema::checkBinary(BinaryExpr *E, QualType Hint) {
     QualType L = LIsLiteral ? QualType() : checkExpr(LHS, OperandHint);
     QualType R = RIsLiteral ? QualType() : checkExpr(RHS, OperandHint);
     bool Broken = (!LIsLiteral && !L) || (!RIsLiteral && !R);
-    bool IsLogical = Op == BinaryOp::LogicalAnd || Op == BinaryOp::LogicalOr;
-    if (!Broken && !IsLogical &&
-        ((L && L->isRecord()) || (R && R->isRecord())))
+    if (!Broken && usesOperatorFunction(Op, L, R))
       return checkOverloadedBinary(E);
     if (LIsLiteral)
       checkExpr(LHS, R ? R : OperandHint);
@@ -857,6 +856,24 @@ QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
   }
 }
 
+bool Sema::usesOperatorFunction(BinaryOp Op, QualType L, QualType R) {
+  if (Op == BinaryOp::LogicalAnd || Op == BinaryOp::LogicalOr)
+    return false;
+  if ((L && L->isRecord()) || (R && R->isRecord()))
+    return true;
+  if (!(L && L->isEnum()) && !(R && R->isEnum()))
+    return false;
+  // An enum has the comparisons with itself and nothing else. The
+  // relational ones cannot be written as functions ('<=>' generates
+  // them), so those are left to report what is wrong with the operands.
+  if (Op >= BinaryOp::Spaceship && Op <= BinaryOp::GreaterEqual)
+    return false;
+  if ((Op == BinaryOp::Equal || Op == BinaryOp::NotEqual) && L && R &&
+      L.withoutConst() == R.withoutConst())
+    return false;
+  return true;
+}
+
 QualType Sema::checkOverloadedBinary(BinaryExpr *E) {
   // "a < b" will be derived from operator<=>, which needs the ordering
   // types of the standard library.
@@ -891,6 +908,9 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
   // "a += b" is whatever the class defines "operator+=" to be. It is not
   // derived from "operator+".
   if (E->getOp() != BinaryOp::Assign) {
+    // The type of b says where non-member candidates are.
+    if (!isIntegerLiteralForm(RHS) && !checkExpr(RHS))
+      return {};
     const FunctionDecl *F =
         resolveOperator(getSpelling(E->getOp()), Operands,
                         E->getOpLoc(), E->getRange());
@@ -968,9 +988,26 @@ QualType Sema::checkAssignment(BinaryExpr *E) {
   // The right side is checked even if the left side is broken, to report
   // its errors too.
   QualType L = Full.withoutConst();
-  QualType R = checkExpr(E->getRHS(), L);
+  // "flags |= f": an enum has no operators of its own, so this calls an
+  // operator function. An integer literal on the right takes the type of
+  // the parameter it is passed to.
+  bool IsCompound = E->getOp() != BinaryOp::Assign;
+  bool ToEnum = IsCompound && Full && Full->isEnum();
+  QualType R = ToEnum && isIntegerLiteralForm(E->getRHS())
+                   ? L
+                   : checkExpr(E->getRHS(), ToEnum ? QualType() : L);
   if (!Full || !R)
     return {};
+  if (ToEnum || (IsCompound && (R->isRecord() || R->isEnum()))) {
+    Expr *Operands[] = {E->getLHS(), E->getRHS()};
+    const FunctionDecl *F =
+        resolveOperator(getSpelling(E->getOp()), Operands, E->getOpLoc(),
+                        E->getRange());
+    if (!F)
+      return {};
+    setTarget(E, F);
+    return setCallResult(E, F);
+  }
   if (!requireModifiableLValue(E->getLHS(), E->getOpLoc(), "assign to"))
     return {};
   if (E->getOp() == BinaryOp::Assign) {
@@ -1918,11 +1955,12 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
   // means the same wherever it is written, a template included.
   llvm::SmallVector<const ModuleDecl *, 4> Modules;
   for (Expr *Operand : Operands)
-    forEachClassIn(typeOf(Operand), [&](const RecordDecl *Class) {
-      if (!llvm::is_contained(Modules, Class->getNamingModule()))
-        Modules.push_back(Class->getNamingModule());
-      return false;
-    });
+    forEachUserTypeIn(typeOf(Operand),
+                      [&](const ModuleDecl *Home, llvm::StringRef) {
+                        if (!llvm::is_contained(Modules, Home))
+                          Modules.push_back(Home);
+                        return false;
+                      });
   const Decl *Hidden = nullptr;
   std::vector<std::pair<llvm::SMLoc, std::string>> Notes;
   // For the templates an integer literal is checked on its own; it goes
