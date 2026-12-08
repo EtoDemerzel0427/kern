@@ -320,9 +320,13 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
   case TypeTrait::IsTriviallyCopyable:
     // Copying the bytes copies the object, and nothing has to be done
     // when it goes away.
+    if (R && !settleSpecialMembers(R, E))
+      return {};
     Value = IsObject && (!R || R->isTriviallyCopyable());
     break;
   case TypeTrait::IsTriviallyDestructible:
+    if (R && !settleSpecialMembers(R, E))
+      return {};
     Value = !T->isVoid() && (!R || !R->needsDestruction());
     break;
   case TypeTrait::IsSame:

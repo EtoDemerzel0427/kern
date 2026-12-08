@@ -622,7 +622,19 @@ private:
   /// What a member function of a class made from a template requires of
   /// the template arguments of its class: "void sort() requires
   /// Ordered<T>". One whose requirement does not hold cannot be called.
-  bool checkMemberConstraint(const FunctionDecl *F, std::string *Why);
+  bool checkMemberConstraint(const FunctionDecl *F, std::string *Why,
+                             bool BeforeFunctions = false);
+  /// Takes out of R, a class made from a template, the special members
+  /// whose requires clause does not hold: R is then a class that does
+  /// not declare them, and gets the compiler's if it declares none.
+  void dropUnsatisfiedSpecialMembers(RecordDecl *R);
+  llvm::DenseSet<const Expr *> ReportedClauses;
+  /// Set by settleSpecialMembers when it has to refuse.
+  const RecordDecl *AskedWhileSettling = nullptr;
+  /// Before a type trait says how objects of R are copied or destroyed:
+  /// makes sure that is settled. False, after an error, if it is being
+  /// settled right now, so that the answer would depend on itself.
+  bool settleSpecialMembers(const RecordDecl *R, const Expr *E);
   /// Whether two requires-clauses, either of which may be missing, are
   /// written the same way.
   static bool sameConstraint(const Expr *A, const Expr *B);

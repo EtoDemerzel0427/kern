@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -814,6 +815,8 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
   if (R->areSpecialMembersDeclared())
     return;
   R->setSpecialMembersDeclared();
+  R->setDeclaringSpecialMembers(true);
+  llvm::scope_exit Done([R] { R->setDeclaringSpecialMembers(false); });
   // What a class can do depends on what its members can do, so they go
   // first. A class cannot contain itself, so this ends.
   llvm::SmallVector<std::pair<const FieldDecl *, RecordDecl *>, 8> Members;
@@ -837,6 +840,7 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
     if (F->getType() && F->getType().isConst() && !ConstField)
       ConstField = F;
 
+  dropUnsatisfiedSpecialMembers(R);
   if (R->isUnion()) {
     declareUnionSpecialMembers(R);
     return;

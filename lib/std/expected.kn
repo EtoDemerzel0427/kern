@@ -22,7 +22,8 @@ union expected_storage {
     T value;
     E error;
     expected_storage() : none{'\0'} {}
-    ~expected_storage() {}
+    ~expected_storage()
+        requires (!std::is_trivially_destructible_v<T> || !std::is_trivially_destructible_v<E>) {}
 };
 
 export template <typename T, typename E>
@@ -40,25 +41,36 @@ public:
     implicit expected(unexpected<E>&& failure) : has_{false} {
         std::construct_at(&data_.error, std::move(failure.error()));
     }
-    expected(const expected& other) : has_{other.has_} {
+    expected(const expected& other)
+        requires (!std::is_trivially_copyable_v<T> || !std::is_trivially_copyable_v<E>)
+        : has_{other.has_} {
         if (has_) {
             std::construct_at(&data_.value, other.data_.value);
         } else {
             std::construct_at(&data_.error, other.data_.error);
         }
     }
-    expected(expected&& other) : has_{other.has_} {
+    expected(expected&& other)
+        requires (!std::is_trivially_copyable_v<T> || !std::is_trivially_copyable_v<E>)
+        : has_{other.has_} {
         if (has_) {
             std::construct_at(&data_.value, std::move(other.data_.value));
         } else {
             std::construct_at(&data_.error, std::move(other.data_.error));
         }
     }
-    ~expected() { destroy(); }
+    ~expected()
+        requires (!std::is_trivially_copyable_v<T> || !std::is_trivially_copyable_v<E>) {
+        destroy();
+    }
 
+    // As in optional: copying, moving and destroying are the compiler's
+    // when T and E are both plain bytes.
+    //
     // Kern has no exceptions, so nothing can go wrong between giving up
     // the old content and making the new one.
-    expected& operator=(const expected& other) {
+    expected& operator=(const expected& other)
+        requires (!std::is_trivially_copyable_v<T> || !std::is_trivially_copyable_v<E>) {
         if (this != &other) {
             destroy();
             has_ = other.has_;
@@ -70,7 +82,8 @@ public:
         }
         return *this;
     }
-    expected& operator=(expected&& other) {
+    expected& operator=(expected&& other)
+        requires (!std::is_trivially_copyable_v<T> || !std::is_trivially_copyable_v<E>) {
         if (this != &other) {
             destroy();
             has_ = other.has_;

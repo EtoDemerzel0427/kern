@@ -265,6 +265,27 @@ kern::TypeLayout kern::getLayout(QualType T) {
   }
 }
 
+void kern::RecordDecl::dropSpecialMember(FunctionDecl *F) {
+  // The lists are the class's own; the one that holds F gets shorter.
+  auto Remove = [F](llvm::ArrayRef<FunctionDecl *> &List) {
+    auto *Begin = const_cast<FunctionDecl **>(List.begin());
+    auto *End = std::remove(Begin, Begin + List.size(), F);
+    List = llvm::ArrayRef<FunctionDecl *>(Begin, End);
+  };
+  Remove(Methods);
+  Remove(Constructors);
+  if (Destructor == F)
+    Destructor = nullptr;
+  if (CopyCtor == F)
+    CopyCtor = nullptr;
+  if (MoveCtor == F)
+    MoveCtor = nullptr;
+  if (CopyAssign == F)
+    CopyAssign = nullptr;
+  if (MoveAssign == F)
+    MoveAssign = nullptr;
+}
+
 bool kern::RecordDecl::hasUserSpecialMember() const {
   auto IsUser = [](const FunctionDecl *F) { return F && !F->isImplicit(); };
   return Destructor || IsUser(CopyCtor) || IsUser(MoveCtor) ||

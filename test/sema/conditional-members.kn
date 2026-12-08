@@ -1,0 +1,46 @@
+// Requires clauses on special members (spec §8.7): what they may be made
+// of, and that they cannot ask about the class they are deciding.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <typename T>
+concept Small = sizeof(T) <= 4;
+
+template <typename T>
+struct ByConcept {
+    T v;
+    ~ByConcept() requires Small<T> {}
+    // CHECK-DAG: :[[@LINE-1]]:27: error: the requires clause of a destructor, a copy or move constructor or an assignment operator can only be made of type traits such as 'std::is_trivially_copyable_v<T>' and 'sizeof(T)', literals and operators: it decides how objects of the class are copied and destroyed, and that is settled before the concepts and functions of the program are known
+};
+
+template <typename T>
+struct Self {
+    T v;
+    Self(const Self& o) requires (!std::is_trivially_copyable_v<Self<T>>) : v{o.v} {}
+    // CHECK-DAG: :[[@LINE-1]]:34: error: this requires clause asks how objects of 'Self<int32_t>' are copied or destroyed, which is what it is deciding: 'Self<int32_t>' holds one, or is one
+};
+
+struct Plain {
+    int32_t v;
+    ~Plain() requires true {}
+    // CHECK-DAG: :[[@LINE-1]]:14: error: a requires-clause is for a function template or a member function of a class template; there are no template arguments here to require anything of
+};
+
+template <typename T>
+struct Gone {
+    T v;
+    Gone(const T& v) : v{v} {}
+    Gone(const Gone& o) requires (sizeof(T) > 4) : v{o.v} {}
+    Gone& operator=(const Gone& o) requires (sizeof(T) > 4) { v = o.v; return *this; }
+    void set(const T& n) requires (sizeof(T) > 4) { v = n; }
+};
+
+int32_t main() {
+    ByConcept<int32_t> a{1};
+    Self<int32_t>* s = nullptr;
+    Gone<int32_t> g{1};
+    Gone<int32_t> h = g;
+    h = g;
+    g.set(2);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'set' cannot be called: its constraint is not satisfied: '(sizeof(T) > 4)' is false
+    return a.v + s->v + h.v;
+}

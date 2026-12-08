@@ -8,17 +8,26 @@ export struct nullopt_t {};
 // Room for a T that may not be there. A union never creates or destroys
 // its members itself (spec §4.6): optional does, and has_ says whether
 // 'value' holds an object.
+//
+// The destructor is only there to say that optional takes care of a T
+// that needs destroying. Without it, for an int32_t say, the union is
+// plain bytes and the compiler copies it itself.
 template <typename T>
 union optional_storage {
     char none;
     T value;
     optional_storage() : none{'\0'} {}
-    ~optional_storage() {}
+    ~optional_storage() requires (!std::is_trivially_destructible_v<T>) {}
 };
 
 export template <typename T>
 class optional {
 public:
+    // The five members below that copy, move and destroy are for a T that
+    // needs them. For one that is plain bytes they are not part of the
+    // class (spec §8.7), the compiler provides its own, and optional<T>
+    // is plain bytes as well: std::is_trivially_copyable_v says so, and a
+    // vector moves its elements with memcpy.
     optional() : has_{false} {}
     implicit optional(nullopt_t none) : has_{false} {}
     implicit optional(const T& value) : has_{true} {
@@ -27,21 +36,23 @@ public:
     implicit optional(T&& value) : has_{true} {
         std::construct_at(&data_.value, std::move(value));
     }
-    optional(const optional& other) : has_{other.has_} {
+    optional(const optional& other) requires (!std::is_trivially_copyable_v<T>)
+        : has_{other.has_} {
         if (has_) {
             std::construct_at(&data_.value, other.data_.value);
         }
     }
     // As in C++, the one moved from still has a value: the T that was
     // moved from.
-    optional(optional&& other) : has_{other.has_} {
+    optional(optional&& other) requires (!std::is_trivially_copyable_v<T>)
+        : has_{other.has_} {
         if (has_) {
             std::construct_at(&data_.value, std::move(other.data_.value));
         }
     }
-    ~optional() { reset(); }
+    ~optional() requires (!std::is_trivially_copyable_v<T>) { reset(); }
 
-    optional& operator=(const optional& other) {
+    optional& operator=(const optional& other) requires (!std::is_trivially_copyable_v<T>) {
         if (has_ && other.has_) {
             data_.value = other.data_.value;
         } else if (other.has_) {
@@ -52,7 +63,7 @@ public:
         }
         return *this;
     }
-    optional& operator=(optional&& other) {
+    optional& operator=(optional&& other) requires (!std::is_trivially_copyable_v<T>) {
         if (has_ && other.has_) {
             data_.value = std::move(other.data_.value);
         } else if (other.has_) {

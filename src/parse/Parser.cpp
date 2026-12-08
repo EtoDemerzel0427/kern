@@ -1998,6 +1998,20 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
     errorAtCur(llvm::Twine("a ") + What + " cannot be 'const'");
     return nullptr;
   }
+  // "~optional() requires (!std::is_trivially_destructible_v<T>)"
+  Expr *Requires = nullptr;
+  if (cur().is(tok::kw_requires)) {
+    if (!InTemplate) {
+      errorAtCur("a requires-clause is for a function template or a member "
+                 "function of a class template; there are no template "
+                 "arguments here to require anything of");
+      return nullptr;
+    }
+    consume();
+    Requires = parseConstraintClause();
+    if (!Requires)
+      return nullptr;
+  }
 
   llvm::SmallVector<MemberInit, 8> Inits;
   CompoundStmt *Body = nullptr;
@@ -2092,6 +2106,7 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
   F->setFunctionKind(IsDestructor ? FunctionDecl::FunctionKind::Destructor
                                   : FunctionDecl::FunctionKind::Constructor);
   F->setMemberInits(Ctx.copyArray<MemberInit>(Inits));
+  F->setRequiresClause(Requires);
   if (IsDefaulted)
     F->setDefaulted();
   return F;

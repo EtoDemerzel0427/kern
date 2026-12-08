@@ -1,0 +1,63 @@
+// A destructor, copy or move constructor or assignment operator whose
+// requires clause does not hold is not a member of the class made from
+// the template (spec §8.7). If none is left the class gets the
+// compiler's, and std::optional<int32_t> is plain bytes like int32_t.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      1 1 0 0
+// CHECK-NEXT: 1 0 0
+// CHECK-NEXT: 1 0 0
+// CHECK-NEXT: drop 1
+// CHECK-NEXT: big copy
+// CHECK-NEXT: 4 201 3
+// CHECK-NEXT: drop holder
+// CHECK-NEXT: drop holder
+// CHECK-NEXT: drop 201
+// CHECK-NEXT: drop 101
+
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Res {
+    int32_t id;
+    Res(int32_t id) : id{id} {}
+    Res(const Res& o) : id{o.id + 100} {}
+    ~Res() { printf(c"drop %d\n", id); }
+};
+struct Plain { int32_t a; double b; };
+enum class E { X };
+
+template <typename T>
+struct Holder {
+    T v;
+    Holder(const T& v) : v{v} {}
+    Holder(const Holder& o) requires (sizeof(T) > 4) : v{o.v} { printf(c"big copy\n"); }
+    ~Holder() requires std::is_same_v<T, int64_t> { printf(c"drop holder\n"); }
+};
+
+int32_t main() {
+    printf(c"%d %d %d %d\n",
+           int32_t(std::is_trivially_copyable_v<std::optional<int32_t>>),
+           int32_t(std::is_trivially_copyable_v<std::optional<Plain>>),
+           int32_t(std::is_trivially_copyable_v<std::optional<Res>>),
+           int32_t(std::is_trivially_destructible_v<std::optional<Res>>));
+    printf(c"%d %d %d\n",
+           int32_t(std::is_trivially_copyable_v<std::expected<int32_t, E>>),
+           int32_t(std::is_trivially_copyable_v<std::expected<Res, E>>),
+           int32_t(std::is_trivially_copyable_v<std::expected<int32_t, Res>>));
+    printf(c"%d %d %d\n", int32_t(std::is_trivially_copyable_v<Holder<int32_t>>),
+           int32_t(std::is_trivially_copyable_v<Holder<int64_t>>),
+           int32_t(std::is_trivially_copyable_v<Holder<double>>));
+    std::optional<int32_t> a = 4;
+    std::optional<int32_t> b = a;
+    b = a;
+    std::optional<Res> r = Res{1};
+    std::optional<Res> q = r;
+    Holder<int32_t> h{1};
+    Holder<int32_t> h2 = h;
+    Holder<int64_t> w{2};
+    Holder<int64_t> w2 = w;
+    printf(c"%d %d %d\n", *b, q->id, int32_t(w2.v) + h2.v);
+    return 0;
+}

@@ -562,6 +562,14 @@ public:
   /// is done once.
   bool areSpecialMembersDeclared() const { return SpecialMembersDeclared; }
   void setSpecialMembersDeclared() { SpecialMembersDeclared = true; }
+  /// True while that is being settled: nothing can be said yet about how
+  /// objects of the class are copied or destroyed.
+  bool areSpecialMembersBeingDeclared() const { return DeclaringSpecialMembers; }
+  void setDeclaringSpecialMembers(bool V) { DeclaringSpecialMembers = V; }
+  /// Takes a constructor, destructor or assignment operator out of the
+  /// class: one whose requires clause does not hold for this class made
+  /// from a template is not a member of it (spec §8.7).
+  void dropSpecialMember(FunctionDecl *F);
   void setInvalid() { Valid = false; }
   static bool classof(const Decl *D) { return D->getKind() == K_Record; }
 
@@ -585,6 +593,7 @@ private:
   llvm::StringRef SpecOwner;
   bool Valid = true;
   bool SpecialMembersDeclared = false;
+  bool DeclaringSpecialMembers = false;
 };
 
 /// "import net.http;" at the top of a file.
