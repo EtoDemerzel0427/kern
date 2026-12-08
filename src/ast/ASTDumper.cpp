@@ -149,13 +149,19 @@ void Dumper::dumpDecl(const Decl *D) {
     if (Info)
       Checked = Info->getMemberInits();
     for (const MemberInit &MI : F->getMemberInits()) {
-      header("MemberInit", MI.NameLoc) << ' ' << MI.Name << '\n';
+      header("MemberInit", MI.NameLoc)
+          << ' ' << MI.Name << (MI.IsExpansion ? " ..." : "") << '\n';
       Indent Inner(*this);
-      // After semantic analysis the values are folded into one expression.
+      // After semantic analysis the values are folded into one
+      // expression, or into one for each element of a member pack.
       size_t I = &MI - F->getMemberInits().begin();
-      if (I < Checked.size() && Checked[I].Init)
-        dump(Checked[I].Init);
-      else
+      bool Any = false;
+      for (const MemberInitInfo &C : Checked)
+        if (C.Written == I && C.Init) {
+          dump(C.Init);
+          Any = true;
+        }
+      if (!Any)
         for (const Expr *Arg : MI.Args)
           dump(Arg);
     }
@@ -197,6 +203,8 @@ void Dumper::dumpDecl(const Decl *D) {
     const auto *F = cast<FieldDecl>(D);
     header("FieldDecl", F->getLoc()) << ' ' << F->getName();
     type(F->getTypeRepr());
+    if (F->isPack())
+      OS << " pack";
     switch (F->getAccess()) {
     case AccessSpecifier::Public:
       OS << " public";
@@ -656,6 +664,15 @@ void Dumper::dumpExpr(const Expr *E) {
     Info = P->getInfo();
     dump(P->getPattern());
     Info = Outer;
+    return;
+  }
+  case Expr::K_PackIndex: {
+    const auto *X = cast<PackIndexExpr>(E);
+    header("PackIndexExpr", E->getLoc());
+    exprType(E) << '\n';
+    Indent I(*this);
+    dump(X->getPack());
+    dump(X->getIndex());
     return;
   }
   case Expr::K_SizeofPack:

@@ -1,0 +1,71 @@
+// Member packs and pack indexing (spec §8.5): what the parser makes of
+// "Ts... elems;", "elems{vs}...", "t.elems...[I]" and "Ts...[I]". Whether a
+// name or a member access is a member pack is found out later, so a fold
+// over one looks like any other.
+// RUN: %kernc --dump-ast %s | FileCheck %s --match-full-lines --strict-whitespace
+
+template<typename... Ts>
+struct tuple {
+  Ts... elems;
+  int32_t tag;
+  tuple(const Ts&... vs) : elems{vs}..., tag{0} {}
+  size_t size() const { return sizeof...(elems); }
+  int64_t sum() const { return (int64_t(elems) + ... + int64_t(tag)); }
+};
+
+template<size_t I, typename... Ts>
+const Ts...[I]& get(const tuple<Ts...>& t) { return t.elems...[I]; }
+
+int32_t use() {
+  tuple<int32_t, bool> t{1, true};
+  return get<0>(t) + int32_t(t.sum());
+}
+
+// CHECK:TranslationUnit
+// CHECK-NEXT:  TemplateDecl <7:1> tuple <...Ts>
+// CHECK-NEXT:    RecordDecl <8:1> struct tuple
+// CHECK-NEXT:      FieldDecl <9:3> elems 'Ts' pack public
+// CHECK-NEXT:      FieldDecl <10:3> tag 'int32_t' public
+// CHECK-NEXT:      ConstructorDecl <11:3> tuple
+// CHECK-NEXT:        ParamDecl <11:9> vs 'const Ts&' pack
+// CHECK-NEXT:        MemberInit <11:28> elems ...
+// CHECK-NEXT:          DeclRefExpr <11:34> vs
+// CHECK-NEXT:        MemberInit <11:42> tag
+// CHECK-NEXT:          IntegerLiteral <11:46> 0
+// CHECK-NEXT:        CompoundStmt <11:49>
+// CHECK-NEXT:      FunctionDecl <12:3> size 'size_t' const
+// CHECK-NEXT:        CompoundStmt <12:23>
+// CHECK-NEXT:          ReturnStmt <12:25>
+// CHECK-NEXT:            SizeofPackExpr <12:32> elems
+// CHECK-NEXT:      FunctionDecl <13:3> sum 'int64_t' const
+// CHECK-NEXT:        CompoundStmt <13:23>
+// CHECK-NEXT:          ReturnStmt <13:25>
+// CHECK-NEXT:            FoldExpr <13:32> '+' pack-left
+// CHECK-NEXT:              CastExpr <13:33> functional 'int64_t'
+// CHECK-NEXT:                DeclRefExpr <13:41> elems
+// CHECK-NEXT:              CastExpr <13:56> functional 'int64_t'
+// CHECK-NEXT:                DeclRefExpr <13:64> tag
+// CHECK-NEXT:  TemplateDecl <16:1> get <size_t I, ...Ts>
+// CHECK-NEXT:    FunctionDecl <17:1> get 'const Ts...[I]&'
+// CHECK-NEXT:      ParamDecl <17:21> t 'const tuple<Ts...>&'
+// CHECK-NEXT:      CompoundStmt <17:44>
+// CHECK-NEXT:        ReturnStmt <17:46>
+// CHECK-NEXT:          PackIndexExpr <17:53>
+// CHECK-NEXT:            MemberExpr <17:53> .elems
+// CHECK-NEXT:              DeclRefExpr <17:53> t
+// CHECK-NEXT:            DeclRefExpr <17:64> I
+// CHECK-NEXT:  FunctionDecl <19:1> use 'int32_t'
+// CHECK-NEXT:    CompoundStmt <19:15>
+// CHECK-NEXT:      DeclStmt <20:3>
+// CHECK-NEXT:        VarDecl <20:3> t 'tuple<int32_t, bool>' init=direct
+// CHECK-NEXT:          IntegerLiteral <20:26> 1
+// CHECK-NEXT:          BoolLiteral <20:29> true
+// CHECK-NEXT:      ReturnStmt <21:3>
+// CHECK-NEXT:        BinaryExpr <21:10> '+'
+// CHECK-NEXT:          CallExpr <21:10>
+// CHECK-NEXT:            DeclRefExpr <21:10> get<0>
+// CHECK-NEXT:            DeclRefExpr <21:17> t
+// CHECK-NEXT:          CastExpr <21:22> functional 'int32_t'
+// CHECK-NEXT:            CallExpr <21:30>
+// CHECK-NEXT:              MemberExpr <21:30> .sum
+// CHECK-NEXT:                DeclRefExpr <21:30> t

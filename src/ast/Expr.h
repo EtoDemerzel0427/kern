@@ -119,6 +119,7 @@ public:
     K_PackExpansion,
     K_PackElement,
     K_SizeofPack,
+    K_PackIndex,
     K_Fold,
   };
 
@@ -370,19 +371,44 @@ private:
 class PackExpansionExpr : public Expr {
 public:
   PackExpansionExpr(Expr *Pattern, llvm::ArrayRef<llvm::StringRef> Packs,
-                    llvm::SMLoc EllipsisLoc, llvm::SMRange Range)
+                    llvm::ArrayRef<Expr *> Candidates, llvm::SMLoc EllipsisLoc,
+                    llvm::SMRange Range)
       : Expr(K_PackExpansion, Range), Pattern(Pattern), Packs(Packs),
-        EllipsisLoc(EllipsisLoc) {}
+        Candidates(Candidates), EllipsisLoc(EllipsisLoc) {}
   Expr *getPattern() const { return Pattern; }
   /// The names in the pattern that were parameter packs where it was
   /// parsed, those inside an expansion of its own left out.
   llvm::ArrayRef<llvm::StringRef> getPacks() const { return Packs; }
+  /// The other names and the member accesses in the pattern. One of them
+  /// can be a pack that is a member of a class ("t.elems"), which only
+  /// semantic analysis can tell.
+  llvm::ArrayRef<Expr *> getCandidates() const { return Candidates; }
   llvm::SMLoc getEllipsisLoc() const { return EllipsisLoc; }
   static bool classof(const Expr *E) { return E->getKind() == K_PackExpansion; }
 
 private:
   Expr *Pattern;
   llvm::ArrayRef<llvm::StringRef> Packs;
+  llvm::ArrayRef<Expr *> Candidates;
+  llvm::SMLoc EllipsisLoc;
+};
+
+/// "args...[I]", "t.elems...[I]": element number I of a pack. The pack is
+/// a name or a member access; I is a constant expression.
+class PackIndexExpr : public Expr {
+public:
+  PackIndexExpr(Expr *Pack, Expr *Index, llvm::SMLoc EllipsisLoc,
+                llvm::SMRange Range)
+      : Expr(K_PackIndex, Range), Pack(Pack), Index(Index),
+        EllipsisLoc(EllipsisLoc) {}
+  Expr *getPack() const { return Pack; }
+  Expr *getIndex() const { return Index; }
+  llvm::SMLoc getEllipsisLoc() const { return EllipsisLoc; }
+  static bool classof(const Expr *E) { return E->getKind() == K_PackIndex; }
+
+private:
+  Expr *Pack;
+  Expr *Index;
   llvm::SMLoc EllipsisLoc;
 };
 
@@ -444,9 +470,23 @@ class FoldExpr : public Expr {
 public:
   FoldExpr(std::optional<BinaryOp> Op, Expr *Pattern, Expr *Init,
            bool PackOnLeft, llvm::ArrayRef<llvm::StringRef> Packs,
-           llvm::SMLoc OpLoc, llvm::SMRange Range)
+           llvm::ArrayRef<Expr *> Candidates, llvm::SMLoc OpLoc,
+           llvm::SMRange Range)
       : Expr(K_Fold, Range), Op(Op), Pattern(Pattern), Init(Init),
-        Packs(Packs), OpLoc(OpLoc), PackOnLeft(PackOnLeft) {}
+        Packs(Packs), Candidates(Candidates), OpLoc(OpLoc),
+        PackOnLeft(PackOnLeft) {}
+  /// As in PackExpansionExpr.
+  llvm::ArrayRef<Expr *> getCandidates() const { return Candidates; }
+  /// "(a + ... + b)" where neither side names a pack of the template.
+  /// One of them has a member pack in it, which only semantic analysis
+  /// can find: then the pattern is the left side and the other operand
+  /// the right one, until it is known better.
+  bool isSideOpen() const { return SideOpen; }
+  llvm::ArrayRef<Expr *> getInitCandidates() const { return InitCandidates; }
+  void setSideOpen(llvm::ArrayRef<Expr *> C) {
+    SideOpen = true;
+    InitCandidates = C;
+  }
   /// Empty for the comma.
   std::optional<BinaryOp> getOp() const { return Op; }
   Expr *getPattern() const { return Pattern; }
@@ -462,8 +502,11 @@ private:
   Expr *Pattern;
   Expr *Init;
   llvm::ArrayRef<llvm::StringRef> Packs;
+  llvm::ArrayRef<Expr *> Candidates;
+  llvm::ArrayRef<Expr *> InitCandidates;
   llvm::SMLoc OpLoc;
   bool PackOnLeft;
+  bool SideOpen = false;
 };
 
 /// base.name or base->name

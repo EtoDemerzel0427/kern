@@ -330,7 +330,7 @@ bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
     if (cur().is(tok::ellipsis)) {
       llvm::SMLoc Ellipsis = consume().getLocation();
       llvm::ArrayRef<llvm::StringRef> Packs = takePackUses(Mark);
-      if (!checkNamesPack(Packs, Ellipsis))
+      if (!checkNamesPack(Packs, Ellipsis, /*MembersToo=*/false))
         return false;
       Arg = Ctx.create<PackExpansionTypeRepr>(Arg, Packs, rangeFrom(ArgStart));
     }
@@ -442,8 +442,8 @@ const Token &Parser::peek(unsigned N) const {
 }
 
 bool Parser::checkNamesPack(llvm::ArrayRef<llvm::StringRef> Packs,
-                            llvm::SMLoc Ellipsis) {
-  if (!Packs.empty())
+                            llvm::SMLoc Ellipsis, bool MembersToo) {
+  if (!Packs.empty() || (MembersToo && !TakenCandidates.empty()))
     return true;
   error(Ellipsis, "'...' follows something that names no parameter pack");
   return false;
@@ -451,10 +451,15 @@ bool Parser::checkNamesPack(llvm::ArrayRef<llvm::StringRef> Packs,
 
 llvm::ArrayRef<llvm::StringRef> Parser::takePackUses(size_t Mark) {
   llvm::SmallVector<llvm::StringRef, 2> Names;
-  for (size_t I = Mark; I < PackUses.size(); ++I)
-    if (!llvm::is_contained(Names, PackUses[I]))
-      Names.push_back(PackUses[I]);
+  llvm::SmallVector<Expr *, 4> Candidates;
+  for (size_t I = Mark; I < PackUses.size(); ++I) {
+    if (PackUses[I].Candidate)
+      Candidates.push_back(PackUses[I].Candidate);
+    else if (!llvm::is_contained(Names, PackUses[I].Name))
+      Names.push_back(PackUses[I].Name);
+  }
   PackUses.resize(std::min(Mark, PackUses.size()));
+  TakenCandidates = Ctx.copyArray<Expr *>(Candidates);
   return Ctx.copyArray<llvm::StringRef>(Names);
 }
 
@@ -463,7 +468,7 @@ Token Parser::consume() {
   PrevEnd = T.getEndLocation();
   if (!PackNames.empty() && T.is(tok::identifier) &&
       llvm::is_contained(PackNames, T.getText()))
-    PackUses.push_back(T.getText());
+    PackUses.push_back({T.getText()});
   if (T.isNot(tok::eof))
     ++Index;
   return T;
@@ -703,6 +708,22 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
     return nullptr;
   }
 
+  // "Ts...[I]": one element of a pack of types.
+  Expr *PackIndex = nullptr;
+  if (!BK && !Outer && !HasTemplateArgs && Qualifier.empty() &&
+      cur().is(tok::ellipsis) && peek().is(tok::l_square) &&
+      llvm::is_contained(PackNames, Name)) {
+    // Not a use that a "..." further out expands.
+    if (!PackUses.empty() && !PackUses.back().Candidate &&
+        PackUses.back().Name == Name)
+      PackUses.pop_back();
+    consume();
+    consume();
+    PackIndex = parseExpression();
+    if (!PackIndex || !expect(tok::r_square, "to close the index of the pack"))
+      return nullptr;
+  }
+
   // "T const" means the same as "const T".
   if (cur().is(tok::kw_const)) {
     if (IsConst)
@@ -714,6 +735,9 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
   TypeRepr *T;
   if (BK)
     T = Ctx.create<BuiltinTypeRepr>(*BK, IsConst, rangeFrom(Start));
+  else if (PackIndex)
+    T = Ctx.create<PackIndexTypeRepr>(Name, IsConst, PackIndex,
+                                      rangeFrom(Start));
   else
     T = Ctx.create<NamedTypeRepr>(Name, IsConst, rangeFrom(Start), Qualifier,
                                   Ctx.copyArray<TypeRepr *>(TemplateArgs),
@@ -1572,7 +1596,20 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     return F;
   }
 
+  size_t PackMark = PackUses.size();
   TypeRepr *Type = parseType();
+  // "Ts... elems;": a member for each element of the pack.
+  llvm::ArrayRef<llvm::StringRef> FieldPacks;
+  if (Type && cur().is(tok::ellipsis)) {
+    llvm::SMLoc Ellipsis = consume().getLocation();
+    FieldPacks = takePackUses(PackMark);
+    if (FieldPacks.empty()) {
+      error(Ellipsis, "a member pack has a type that names a template "
+                      "parameter pack, as in 'template<typename... Ts>' and "
+                      "'Ts... elems;'");
+      return nullptr;
+    }
+  }
   if (!Type)
     return nullptr;
   Token Name = cur();
@@ -1592,6 +1629,10 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     consume();
   }
 
+  if (cur().is(tok::l_paren) && !FieldPacks.empty()) {
+    error(Name.getLocation(), "a function returns one value, not a pack");
+    return nullptr;
+  }
   if (cur().is(tok::l_paren)) {
     FunctionDecl *F = parseFunctionAfterName(Start, Type, Name,
                                              /*IsExternC=*/false,
@@ -1610,6 +1651,11 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     return nullptr;
   }
 
+  if (!FieldPacks.empty() && cur().isOneOf(tok::equal, tok::l_brace)) {
+    errorAtCur("a member pack cannot have a default value yet; give the "
+               "values in a constructor: '" + Name.getText() + "{...}...'");
+    return nullptr;
+  }
   Expr *DefaultInit = nullptr;
   // Evaluated where an object is created, which can be another module.
   // (Index is the parameter here, hence this->.)
@@ -1627,8 +1673,11 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   }
   expect(tok::semi, "after the member declaration");
 
-  return Ctx.create<FieldDecl>(Type, Name.getText(), Name.getLocation(), Access,
-                               DefaultInit, Index, rangeFrom(Start));
+  auto *Field =
+      Ctx.create<FieldDecl>(Type, Name.getText(), Name.getLocation(), Access,
+                            DefaultInit, Index, rangeFrom(Start));
+  Field->setPack(FieldPacks);
+  return Field;
 }
 
 // function-rest:
@@ -1910,6 +1959,7 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
           errorAtCur("expected a member name in the member initializer list");
           return nullptr;
         }
+        size_t Mark = PackUses.size();
         Token Member = consume();
         llvm::SmallVector<Expr *, 4> Args;
         // Both spellings are C++ and mean the same here.
@@ -1924,8 +1974,18 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
                      Member.getText() + "{value}'");
           return nullptr;
         }
-        Inits.push_back(MemberInit{Member.getText(), Member.getLocation(),
-                                   Ctx.copyArray<Expr *>(Args)});
+        MemberInit Init;
+        Init.Name = Member.getText();
+        Init.NameLoc = Member.getLocation();
+        Init.Args = Ctx.copyArray<Expr *>(Args);
+        Inits.push_back(Init);
+        if (cur().is(tok::ellipsis)) {
+          // "elems{vs}...": for each element of the member pack.
+          Inits.back().IsExpansion = true;
+          Inits.back().EllipsisLoc = consume().getLocation();
+          Inits.back().Packs = takePackUses(Mark);
+          Inits.back().Candidates = TakenCandidates;
+        }
       } while (tryConsume(tok::comma));
       if (cur().isNot(tok::l_brace)) {
         errorAtCur("expected the constructor body after the member "

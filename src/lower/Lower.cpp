@@ -939,6 +939,8 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
 
   case Expr::K_Paren:
     return emitLValue(cast<ParenExpr>(E)->getInner());
+  case Expr::K_PackIndex: // the element it was found to be
+    return emitLValue(cast<PackIndexExpr>(E)->getPack());
 
   case Expr::K_PackElement: {
     // The pattern, with the results recorded for this element.
@@ -1022,6 +1024,9 @@ void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
   switch (E->getKind()) {
   case Expr::K_Paren:
     emitAggregate(cast<ParenExpr>(E)->getInner(), Dest);
+    return;
+  case Expr::K_PackIndex:
+    emitAggregate(cast<PackIndexExpr>(E)->getPack(), Dest);
     return;
   case Expr::K_PackElement: {
     llvm::SaveAndRestore<const BodyInfo *> In(
@@ -1183,6 +1188,8 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
 
   case Expr::K_Paren:
     return emitRValue(cast<ParenExpr>(E)->getInner());
+  case Expr::K_PackIndex:
+    return emitRValue(cast<PackIndexExpr>(E)->getPack());
 
   case Expr::K_PackElement: {
     llvm::SaveAndRestore<const BodyInfo *> In(

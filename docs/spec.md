@@ -818,11 +818,11 @@ int64_t sum(Ts... xs) { return (int64_t(xs) + ... + 0); }
 - 一个模板只能有一个包，并且必须是最后一个模板参数；函数参数包必须是最后一个函数参数。C++ 允许函数模板的包后面还有能推导出来的参数，以及函数参数包不在最后（这时它不参与推导），这两种都很少用，Kern 不支持。
 - `auto... args` 还没有，要写成 `template<typename... Ts>` 加 `Ts... args`。
 - 带约束的包（`template<Small... Ts>`）还没有，约束写成 `requires (Small<Ts> && ...)`。
-- 展开只能出现在上面三个地方。基类列表、成员初始化列表、`using` 声明里的展开没有。lambda 捕获里的展开等 lambda（M7）再说。
+- 展开只能出现在上面三个地方，外加成员包的初始化（`elems{vs}...`，见下面）。基类列表、`using` 声明里的展开没有。lambda 捕获里的展开等 lambda（M7）再说。
 
 **和 C++ 不同的地方：**
 
-- 没写 `...` 就用了包（`return xs;`）在实例化时才报错，C++ 在模板定义处就报。`...` 前面的式子里没有任何包的名字，则和 C++ 一样在解析时报错。
+- 没写 `...` 就用了包（`return xs;`）在实例化时才报错，C++ 在模板定义处就报。`...` 前面的式子里既没有包的名字、也没有别的名字或成员访问（`take(1...)`）时在解析时报错；有别的名字时（`take(n...)`）要到实例化才报，原因见下面"成员包"。
 - 值包的实参同样没有隐式的窄化转换，`total<1, true>()` 在参数是 `int32_t...` 时报错。
 - 逗号 fold 不会碰到重载的 `operator,`：Kern 不能重载逗号。
 
@@ -856,7 +856,44 @@ unique_ptr<T> make_unique(Args&&... args) {
 
 没有做的：`auto&&` 变量（§4.4）。`unique_ptr` 需要的 `operator->` 也还没有，测试里用 `get()`。
 
-还没做：成员包和包下标（`tuple` 需要）。
+#### 成员包和包下标：`tuple`
+
+```cpp
+template<typename... Ts>
+struct tuple {
+    Ts... elems;                                  // 成员包
+    tuple(const Ts&... vs) : elems{vs}... {}      // 逐个初始化
+    bool operator==(const tuple& o) const { return ((elems == o.elems) && ...); }
+};
+
+template<size_t I, typename... Ts>
+Ts...[I]& get(tuple<Ts...>& t) { return t.elems...[I]; }   // 包下标
+
+template<typename F, typename... Ts>
+int64_t apply(F f, const tuple<Ts...>& t) { return f(t.elems...); }
+```
+
+C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继承 `tuple<Ts...>`），`get<I>` 靠递归模板一层层剥。Kern 没有偏特化（§8.2），也没有继承，所以用两个更直接的东西：
+
+- **包下标** `pack...[I]`：取包的第 `I` 个元素，`I` 是常量表达式（任何整数类型，不能是负数），越界报错。类型包、函数参数包、值包、成员包都能用：`Ts...[0]`、`args...[1]`、`Ns...[sizeof...(Ns) - 1]`、`t.elems...[I]`。这是 C++26 的写法（P2662），含义相同。`Ts...[I]` 是类型，可以出现在任何写类型的地方。
+- **成员包** `Ts... elems;`：类模板里的一个声明，实例化时变成和包一样多的成员，依次排列，`tuple<int32_t, double, const char*>` 的布局就是 `{ i32, double, ptr }`。**这不是标准 C++**：C++26 没有成员包，只有提案（P3115）。这是 Kern 唯一超出 C++ 的地方，理由是不这样就得为了 `tuple` 把偏特化加回来。
+
+成员包的规则：
+
+- 类型里要有模板的包（`Ts... elems;`、`Box<Ts>... boxes;`）。一个类可以有几个成员包。不能有默认值（还没做），所以有成员包的类要么是聚合（`tuple<int32_t, bool>{1, true}` 按顺序给每个成员），要么在构造函数里初始化。
+- 构造函数的初始化列表里写 `elems{vs}...`：成员包的每个元素用花括号里的东西初始化，里面的包（`vs`）取同一个位置的元素。长度不一样报错。只写 `elems{vs}` 不带 `...` 报错。
+- 在类里面 `elems` 就是一个包，用法和函数参数包一样：`f(elems...)`、`(elems + ...)`、`sizeof...(elems)`、`elems...[I]`。
+- 在类外面通过对象用：`t.elems...`、`p->elems...`、`(show(t.elems), ...)`、`t.elems...[I]`。两个对象的成员包可以一起展开（`a.elems * b.elems`），长度要相同。不展开也不取下标就用（`return t.elems;`）报错。
+- 拷贝、移动、析构、`==` 之外的其他操作都不用特别处理：实例化之后它们就是普通成员，编译器生成的拷贝和析构照常逐个成员进行。
+
+推导：`tuple<Ts...>` 这样的参数类型从实参 `tuple<int32_t, bool>` 一次推导出整个包（`Box<Ts>...` 包在别的模板里也可以：`tuple<Box<Ts>...>`）。两个实参推导出的包不一样时报错。
+
+**实现上和别的包不一样的一点**：`Ts`、`args` 是不是包，解析器读到模板头和参数表时就知道了。`t.elems` 是不是包取决于 `t` 的类型，解析器不知道，另一个模块里的类更不知道。所以解析器把 `...` 前面式子里出现的每个名字和每个成员访问都记下来交给语义分析，语义分析对每个成员访问先看对象的类型，再看那个成员是不是成员包。代价有两个：
+
+- `take(n...)` 这样 `...` 前面根本没有包的写法，以前在解析时就报错，现在只有前面连名字和成员访问都没有时（`take(1...)`）才在解析时报，其余的要到实例化时才报。
+- 一个成员访问的对象部分会被多看一遍（静默地，只为了知道类型）。对象部分本身用到了正在展开的包时（`ts.elems`，`ts` 是包），这一遍看不出类型，于是不当作成员包；所以"一组 tuple 各自的成员包"不能一次展开两层，要写成对每个 `ts` 取下标（`(ts.elems...[0] + ...)`）或者分两个函数。
+
+没有做的：成员包的默认值；成员函数模板（所以 `t.get<I>()` 写不了，只能写非成员的 `get<I>(t)`，成员包要么是 `public`，要么 `get` 写不出来——Kern 目前也没有 `friend`）；结构化绑定。
 
 ### 8.6 目前实现到哪里（M4a）
 
@@ -1340,7 +1377,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4j（已完成） | 整数和 `char` 的 `switch`（§7.3） | `test/codegen/run-switch.kn`、`test/sema/switch.kn` |
 | M4k（已完成） | `enum class`（§4.6），对枚举的 `switch` 和穷尽检查（§7.3） | `test/codegen/run-enums.kn`、`test/sema/enums.kn`；跨模块和增量：`test/modules/enums.kn` |
 | M4l（已完成） | 枚举的其余部分（§4.6）：运算符函数、做模板的值参数、函数里和类里的枚举、`using enum` | `test/codegen/run-enum-operators.kn`、`run-enum-template-values.kn`、`run-local-enums.kn`、`run-member-enums.kn`，以及 `test/sema`、`test/modules` 下同名的测试 |
-| M4b（进行中） | §8.5。已完成：类型包和值包、函数参数包、展开、`sizeof...`、fold、推导；转发引用、引用折叠、`std::forward`。还剩成员包和包下标 | 变参 `print`：`test/codegen/run-variadic.kn`、`run-variadic-templates.kn`、`run-variadic-objects.kn`，`test/sema/variadic.kn`，跨模块：`test/modules/variadic.kn`。`make_unique`：`test/codegen/run-forwarding.kn`、`test/sema/forwarding.kn`。还剩 `tuple` |
+| M4b（已完成） | §8.5：类型包和值包、函数参数包、展开、`sizeof...`、fold、推导；转发引用、引用折叠、`std::forward`；成员包和包下标 | 变参 `print`：`test/codegen/run-variadic.kn`、`run-variadic-templates.kn`、`run-variadic-objects.kn`，`test/sema/variadic.kn`，跨模块：`test/modules/variadic.kn`。`make_unique`：`test/codegen/run-forwarding.kn`、`test/sema/forwarding.kn`。`tuple`：`test/codegen/run-tuple.kn`、`run-member-packs.kn`、`test/sema/member-packs.kn`，跨模块：`test/modules/tuple.kn` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |
 | M7 | lambda | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })` |
@@ -1353,7 +1390,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 1. **整数溢出**：回绕（当前），还是 debug 构建 trap、release 构建回绕？
 2. **`try` 的错误类型转换**：能不能把 `expected<T, E1>` 的错误自动转成 `E2`？如果允许，就需要一个 `implicit` 转换，否则就要求类型完全一致（当前）。
 3. ~~转发引用要不要一个单独的写法~~：已定，照搬 C++（§8.5）。单独的写法能消除"`T&&` 一会儿是右值引用、一会儿是转发引用"的混乱，但 `Args&&...` 加 `std::forward<Args>(args)...` 是每个 C++ 程序员都认识的写法，Kern 的目标是 C++ 的子集而不是另一门语言，换写法的代价比混乱本身大。
-4. **偏特化**：`if constexpr` + concepts 能不能覆盖实际需要？等写到 `std` 再决定。
+4. **偏特化**：`if constexpr` + concepts 能不能覆盖实际需要？等写到 `std` 再决定。`tuple` 是偏特化最典型的用途，已经用成员包和包下标绕开了（§8.5），代价是成员包不是标准 C++。
 5. **从期望类型推导模板参数**：比如 `std::vector<int32_t> v = std::vector();`。目前只支持 C++17 的类模板参数推导（CTAD）的子集，还是什么都不支持？
 6. ~~全特化的冲突检测时机~~：已定。前端在一个进程里按依赖顺序检查所有模块（不用重编的模块也会读它的声明），所以重复的特化在语义分析时就能发现，不用等到链接。
 7. **panic 时要不要运行析构函数**：现在是直接 abort，代价是文件缓冲区不会被刷新。

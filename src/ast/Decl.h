@@ -202,6 +202,13 @@ struct MemberInit {
   llvm::SMLoc NameLoc;
   /// The values as written.
   llvm::ArrayRef<Expr *> Args;
+  /// "elems{vs}...": one entry for each element of the member pack
+  /// 'elems', with the packs named in the values standing for the same
+  /// element. Packs and Candidates are as in PackExpansionExpr.
+  bool IsExpansion = false;
+  llvm::SMLoc EllipsisLoc;
+  llvm::ArrayRef<llvm::StringRef> Packs;
+  llvm::ArrayRef<Expr *> Candidates;
 };
 
 class FunctionDecl : public Decl {
@@ -362,6 +369,18 @@ public:
   /// Position among the fields of the class, in declaration order. This is
   /// also the field's position in the object's layout.
   unsigned getIndex() const { return Index; }
+
+  /// "Ts... elems;": a member for each element of the template's pack.
+  /// In the template it is this one declaration; a class made from the
+  /// template has one FieldDecl for each element, all with this name.
+  bool isPack() const { return !Packs.empty(); }
+  /// The packs the type names.
+  llvm::ArrayRef<llvm::StringRef> getPacks() const { return Packs; }
+  void setPack(llvm::ArrayRef<llvm::StringRef> Names) { Packs = Names; }
+  /// Which element this is, in a class made from a template; -1 in the
+  /// template itself and for an ordinary member.
+  int getPackIndex() const { return PackIndex; }
+  void setPackIndex(unsigned I) { PackIndex = I; }
   static bool classof(const Decl *D) { return D->getKind() == K_Field; }
 
 private:
@@ -370,7 +389,11 @@ private:
   Expr *DefaultInit;
   unsigned Index;
   AccessSpecifier Access;
+  llvm::ArrayRef<llvm::StringRef> Packs;
+  int PackIndex = -1;
 };
+
+class PackDecl;
 
 /// A class or struct definition.
 class RecordDecl : public Decl {
@@ -387,12 +410,18 @@ public:
   /// difference is the default access, as in C++.
   bool isClass() const { return IsClass; }
   llvm::ArrayRef<FieldDecl *> getFields() const { return Fields; }
+  /// A member that is not a pack.
   const FieldDecl *findField(llvm::StringRef Name) const {
     for (const FieldDecl *F : Fields)
-      if (F->getName() == Name)
+      if (F->getName() == Name && !F->isPack())
         return F;
     return nullptr;
   }
+  /// The member packs of a class made from a template: for "Ts... elems;"
+  /// the pack 'elems', whose elements are the FieldDecls it became.
+  llvm::ArrayRef<PackDecl *> getFieldPacks() const { return FieldPacks; }
+  void setFieldPacks(llvm::ArrayRef<PackDecl *> P) { FieldPacks = P; }
+  const PackDecl *findFieldPack(llvm::StringRef Name) const;
   /// The member functions declared inside the class, in order.
   llvm::ArrayRef<FunctionDecl *> getMethods() const { return Methods; }
   FunctionDecl *findMethod(llvm::StringRef Name) const {
@@ -507,6 +536,7 @@ public:
   static bool classof(const Decl *D) { return D->getKind() == K_Record; }
 
 private:
+  llvm::ArrayRef<PackDecl *> FieldPacks;
   llvm::ArrayRef<FieldDecl *> Fields;
   llvm::ArrayRef<FunctionDecl *> Methods;
   llvm::ArrayRef<FunctionDecl *> Constructors;

@@ -280,11 +280,23 @@ private:
   /// claimed yet. An expansion takes the ones read since its pattern
   /// began (takePackUses), so that it knows which packs it expands and
   /// an expansion around it does not see them.
-  llvm::SmallVector<llvm::StringRef, 4> PackUses;
+  ///
+  /// A pack can also be a member of a class, "Ts... elems;", used as
+  /// "elems" inside the class and as "t.elems" anywhere. The parser
+  /// cannot tell which names those are, so every other name and every
+  /// member access is kept as a candidate for semantic analysis.
+  struct PackUse {
+    llvm::StringRef Name;
+    Expr *Candidate = nullptr;
+  };
+  llvm::SmallVector<PackUse, 8> PackUses;
+  /// The names since Mark; the candidates go to TakenCandidates.
   llvm::ArrayRef<llvm::StringRef> takePackUses(size_t Mark);
-  /// Reports a '...' whose pattern names no pack.
+  llvm::ArrayRef<Expr *> TakenCandidates;
+  /// Reports a '...' whose pattern names no pack, and has nothing in it
+  /// that could be a member pack either.
   bool checkNamesPack(llvm::ArrayRef<llvm::StringRef> Packs,
-                      llvm::SMLoc Ellipsis);
+                      llvm::SMLoc Ellipsis, bool MembersToo = true);
   /// One of a list of values: an expression, with "..." behind it if it
   /// is expanded.
   Expr *parseArgument();

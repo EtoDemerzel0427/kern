@@ -3,6 +3,7 @@
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
 #include <functional>
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -130,34 +131,158 @@ const PackDecl *Sema::findPack(llvm::StringRef Name) const {
   for (size_t I = Scopes.size(); I-- > 1;)
     if (auto It = Scopes[I].find(Name); It != Scopes[I].end())
       return dyn_cast<PackDecl>(It->second);
+  // "Ts... elems;" of the class this code is in.
+  if (const RecordDecl *Class = currentClass())
+    return Class->findFieldPack(Name);
   return nullptr;
 }
 
-bool Sema::findPacks(llvm::ArrayRef<llvm::StringRef> Names, llvm::SMLoc Loc,
-                     llvm::SmallVectorImpl<const PackDecl *> &Packs,
-                     unsigned &Size) {
-  for (llvm::StringRef Name : Names) {
-    // The names are those written in this expansion's own pattern. One
-    // of them may also be used by an expansion around this one, which
-    // then stands for one element out there and for all of them here:
-    // "f(args, g(args...))...".
-    const PackDecl *Pack = findPack(Name);
-    if (!Pack)
-      continue;
+Decl *Sema::currentElement(const PackDecl *Pack) const {
+  for (size_t J = PackIndices.size(); J-- > 0;)
+    if (PackIndices[J].first == Pack)
+      return Pack->getElements()[PackIndices[J].second];
+  return nullptr;
+}
+
+const PackDecl *Sema::memberPackOf(Expr *Candidate) {
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(Candidate))
+    return Ref->getQualifier().empty() ? findPack(Ref->getName()) : nullptr;
+  // "t.elems": what t is decides. It is looked at on its own here, and
+  // without complaint: if it is not an object of a class by itself, for
+  // one because it names a pack this very expansion goes through, then
+  // this is no member pack, and checking the elements says what is wrong.
+  auto *Member = cast<MemberExpr>(Candidate);
+  DiagTrap Quiet;
+  llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+  QualType Object;
+  bool ObjectIsLValue;
+  const RecordDecl *R = checkMemberObject(Member, Object, ObjectIsLValue);
+  return R ? R->findFieldPack(Member->getName()) : nullptr;
+}
+
+bool Sema::collectPacks(llvm::ArrayRef<llvm::StringRef> Names,
+                        llvm::ArrayRef<Expr *> Candidates, llvm::SMLoc Loc,
+                        llvm::SmallVectorImpl<const PackDecl *> &Packs,
+                        unsigned &Size) {
+  auto Add = [&](const PackDecl *Pack) {
+    if (!Pack || llvm::is_contained(Packs, Pack))
+      return true;
     if (!Packs.empty() && Pack->getElements().size() != Size) {
-      error(Loc, "the parameter packs '" + Packs[0]->getName() + "' and '" +
-                     Name + "' are expanded together but have " +
+      error(Loc, "the packs '" + Packs[0]->getName() + "' and '" +
+                     Pack->getName() + "' are expanded together but have " +
                      llvm::Twine(Size) + " and " +
                      llvm::Twine(Pack->getElements().size()) + " elements");
       return false;
     }
     Size = Pack->getElements().size();
     Packs.push_back(Pack);
-  }
+    return true;
+  };
+  // The names are those written in this expansion's own pattern. One of
+  // them may also be used by an expansion around this one, which then
+  // stands for one element out there and for all of them here:
+  // "f(args, g(args...))...".
+  for (llvm::StringRef Name : Names)
+    if (!Add(findPack(Name)))
+      return false;
+  for (Expr *Candidate : Candidates)
+    if (!Add(memberPackOf(Candidate)))
+      return false;
+  return true;
+}
+
+bool Sema::findPacks(llvm::ArrayRef<llvm::StringRef> Names,
+                     llvm::ArrayRef<Expr *> Candidates, llvm::SMLoc Loc,
+                     llvm::SmallVectorImpl<const PackDecl *> &Packs,
+                     unsigned &Size) {
+  if (!collectPacks(Names, Candidates, Loc, Packs, Size))
+    return false;
   if (!Packs.empty())
     return true;
   error(Loc, "'...' follows something that names no parameter pack");
   return false;
+}
+
+std::optional<unsigned> Sema::checkPackIndexValue(Expr *Index,
+                                                  const PackDecl *Pack,
+                                                  llvm::SMLoc Loc) {
+  // Like a template argument (checkValueArg): in the record of the body
+  // it is written in, or in one of its own. Any integer will do.
+  std::optional<uint64_t> I;
+  {
+    BodyInfo Own;
+    llvm::SaveAndRestore<BodyInfo *> In(
+        Body, Body && Body->contains(Index) ? Body : &Own);
+    QualType Ty =
+        checkExpr(Index, Ctx.getBuiltinType(BuiltinTypeKind::Size));
+    if (!Ty)
+      return std::nullopt;
+    if (!Ty->isInteger()) {
+      error(Index->getLoc(),
+            "the index of a pack is an integer, not a value of type '" +
+                toString(Ty.withoutConst()) + "'",
+            Index->getRange());
+      return std::nullopt;
+    }
+    std::optional<llvm::APSInt> V =
+        evaluateConstant(Index, "the index of a pack");
+    if (!V)
+      return std::nullopt;
+    if (V->isNegative()) {
+      error(Index->getLoc(), "the index of a pack cannot be negative",
+            Index->getRange());
+      return std::nullopt;
+    }
+    I = V->getZExtValue();
+  }
+  size_t Size = Pack->getElements().size();
+  if (*I >= Size) {
+    error(Index->getLoc(),
+          "the pack '" + Pack->getName() + "' has " + llvm::Twine(Size) +
+              " element" + (Size == 1 ? "" : "s") + " here, so there is no "
+              "element number " + llvm::Twine(*I) +
+              (Size == 0 ? "" : "; the first one is number 0"),
+          Index->getRange());
+    return std::nullopt;
+  }
+  return unsigned(*I);
+}
+
+QualType Sema::checkPackIndex(PackIndexExpr *E) {
+  // "args...[I]", "elems...[I]" or "t.elems...[I]".
+  const PackDecl *Pack = nullptr;
+  llvm::StringRef Name;
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E->getPack())) {
+    Name = Ref->getName();
+    Pack = findPack(Name);
+  } else {
+    auto *Member = cast<MemberExpr>(E->getPack());
+    Name = Member->getName();
+    QualType Object;
+    bool ObjectIsLValue;
+    const RecordDecl *R = checkMemberObject(Member, Object, ObjectIsLValue);
+    if (!R)
+      return {};
+    Pack = R->findFieldPack(Name);
+  }
+  if (!Pack || (!Pack->getElements().empty() &&
+                isa<TypeAliasDecl>(Pack->getElements()[0]))) {
+    error(E->getEllipsisLoc(),
+          "'...[' takes one element of a pack of values, and '" + Name +
+              "' is " + (Pack ? "a pack of types" : "not a pack"),
+          E->getPack()->getRange());
+    return {};
+  }
+  std::optional<unsigned> I =
+      checkPackIndexValue(E->getIndex(), Pack, E->getEllipsisLoc());
+  if (!I)
+    return {};
+  // The name, with the pack standing for that element.
+  PackElementScope Element(*this, Pack, *I);
+  if (!checkExpr(E->getPack()))
+    return {};
+  Body->setTypeFrom(E, E->getPack());
+  return typeOf(E);
 }
 
 bool Sema::expandArgs(const Expr *Owner, llvm::ArrayRef<Expr *> Written) {
@@ -178,7 +303,8 @@ bool Sema::expandArgs(const Expr *Owner, llvm::ArrayRef<Expr *> Written) {
     unsigned Size = 0;
     // After an error the expansion is left out, so that the other
     // arguments can still be checked.
-    if (!findPacks(X->getPacks(), X->getEllipsisLoc(), Packs, Size)) {
+    if (!findPacks(X->getPacks(), X->getCandidates(), X->getEllipsisLoc(),
+                   Packs, Size)) {
       Valid = false;
       continue;
     }
@@ -229,12 +355,27 @@ QualType Sema::checkSizeofPack(SizeofPackExpr *E) {
 QualType Sema::checkFold(FoldExpr *E) {
   llvm::SmallVector<const PackDecl *, 2> Packs;
   unsigned Size = 0;
-  if (!findPacks(E->getPacks(), E->getOpLoc(), Packs, Size))
+  Expr *Pattern = E->getPattern(), *Init = E->getInit();
+  bool PackOnLeft = E->isPackOnLeft();
+  if (E->isSideOpen()) {
+    // "(a + ... + b)" where neither side names a pack of the template:
+    // the side with a member pack in it is the one that is expanded.
+    if (!collectPacks({}, E->getCandidates(), E->getOpLoc(), Packs, Size))
+      return {};
+    if (Packs.empty()) {
+      std::swap(Pattern, Init);
+      PackOnLeft = false;
+      if (!findPacks({}, E->getInitCandidates(), E->getOpLoc(), Packs, Size))
+        return {};
+    }
+  } else if (!findPacks(E->getPacks(), E->getCandidates(), E->getOpLoc(),
+                        Packs, Size)) {
     return {};
+  }
   llvm::ArrayRef<const PackDecl *> Kept = Ctx.copyArray<const PackDecl *>(Packs);
   llvm::SmallVector<Expr *, 8> Elements;
   for (unsigned K = 0; K != Size; ++K)
-    Elements.push_back(Ctx.create<PackElementExpr>(E->getPattern(), Kept, K,
+    Elements.push_back(Ctx.create<PackElementExpr>(Pattern, Kept, K,
                                                    Ctx.createBodyInfo(0, 0)));
 
   if (!E->getOp()) {
@@ -252,7 +393,7 @@ QualType Sema::checkFold(FoldExpr *E) {
   // Written out as the expression it stands for, which is then checked
   // like one written by hand.
   BinaryOp Op = *E->getOp();
-  Expr *Whole = E->getInit();
+  Expr *Whole = Init;
   if (Elements.empty() && !Whole) {
     // Nothing to combine: only "and" and "or" have an answer for that.
     if (Op != BinaryOp::LogicalAnd && Op != BinaryOp::LogicalOr) {
@@ -268,7 +409,7 @@ QualType Sema::checkFold(FoldExpr *E) {
   auto Combine = [&](Expr *L, Expr *R) -> Expr * {
     return Ctx.create<BinaryExpr>(Op, L, R, E->getOpLoc(), E->getRange());
   };
-  if (E->isPackOnLeft()) {
+  if (PackOnLeft) {
     // a0 + (a1 + (a2 + init))
     for (size_t K = Elements.size(); K-- > 0;)
       Whole = Whole ? Combine(Elements[K], Whole) : Elements[K];
@@ -416,7 +557,7 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
   size_t Given = 0;
   for (size_t I = 0; I != Written.size(); ++I) {
     if (const auto *X = dyn_cast<PackExpansionTypeRepr>(Written[I]))
-      if (!findPacks(X->getPacks(), X->getRange().Start, Expansions[I].Packs,
+      if (!findPacks(X->getPacks(), {}, X->getRange().Start, Expansions[I].Packs,
                      Expansions[I].Size))
         return false;
     Given += Expansions[I].Size;
@@ -945,7 +1086,8 @@ void Sema::markDestroyUsed(QualType T) {
 bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
                               QualType A,
                               llvm::MutableArrayRef<TemplateArg> Deduced,
-                              unsigned &Conflict, TemplateArg &Other) {
+                              unsigned &Conflict, TemplateArg &Other,
+                              PackDeduction *Whole) {
   // What a parameter stands for has been found; false if something else
   // was found for it before.
   auto Record = [&](unsigned Index, const TemplateArg &Arg) {
@@ -968,14 +1110,14 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
 
   if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(P))
     return deduceTemplateArgs(T, Ref->getReferent(), A, Deduced, Conflict,
-                              Other);
+                              Other, Whole);
   if (const auto *Ptr = dyn_cast<PointerTypeRepr>(P)) {
     // An argument that is not a pointer says nothing here; converting it
     // to the parameter type reports the mismatch.
     if (!A->isPointer())
       return true;
     return deduceTemplateArgs(T, Ptr->getPointee(), A->getPointee(), Deduced,
-                              Conflict, Other);
+                              Conflict, Other, Whole);
   }
   const auto *Named = dyn_cast<NamedTypeRepr>(P);
   // "typename T::Kind" says nothing about T: any number of classes can
@@ -989,14 +1131,45 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
   if (Named->hasTemplateArgs()) {
     // "Vec<T>" where Vec is an alias template: what it stands for.
     if (const TypeRepr *Expanded = expandAliasRepr(Named, T))
-      return deduceTemplateArgs(T, Expanded, A, Deduced, Conflict, Other);
+      return deduceTemplateArgs(T, Expanded, A, Deduced, Conflict, Other,
+                                Whole);
     // "vector<T>" matched against "vector<int32_t>".
     const RecordDecl *R = A->isRecord() ? A->getRecordDecl() : nullptr;
+    // "tuple<Ts...>" matched against "tuple<int32_t, bool>": the pattern
+    // before the "..." against each of the remaining arguments, which
+    // gives the elements of the pack one at a time.
+    llvm::ArrayRef<TypeRepr *> WrittenArgs = Named->getTemplateArgs();
+    const auto *Tail =
+        WrittenArgs.empty()
+            ? nullptr
+            : dyn_cast<PackExpansionTypeRepr>(WrittenArgs.back());
+    size_t Head = WrittenArgs.size() - (Tail ? 1 : 0);
+    bool HasPack = !T->getParams().empty() && T->getParams().back().IsPack;
     if (!R || !R->getTemplate() || R->getTemplate()->getName() != Named->getName() ||
-        R->getTemplateArgs().size() != Named->getTemplateArgs().size())
+        (Tail ? !HasPack || !Whole || R->getTemplateArgs().size() < Head
+              : R->getTemplateArgs().size() != WrittenArgs.size()))
       return true;
+    // The place of the pack among the arguments is where one element at a
+    // time is worked out; what it held is put back afterwards.
+    size_t Slot = T->getParams().size() - 1;
+    TemplateArg Kept = Tail ? Deduced[Slot] : TemplateArg();
+    llvm::SmallVector<TemplateArg, 4> Elements;
+    bool AllFound = true;
+    llvm::scope_exit PutBack([&] {
+      if (Tail)
+        Deduced[Slot] = Kept;
+    });
     for (size_t I = 0; I != R->getTemplateArgs().size(); ++I) {
-      const TypeRepr *Written = Named->getTemplateArgs()[I];
+      const TypeRepr *Written =
+          I < Head ? WrittenArgs[I] : Tail->getPattern();
+      if (I >= Head)
+        Deduced[Slot] = {};
+      llvm::scope_exit Collect([&] {
+        if (I < Head)
+          return;
+        AllFound &= !Deduced[Slot].isNull();
+        Elements.push_back(Deduced[Slot]);
+      });
       const TemplateArg &Arg = R->getTemplateArgs()[I];
       const auto *Value = dyn_cast<ValueTypeRepr>(Written);
       if (!Arg.IsValue) {
@@ -1017,6 +1190,16 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
         continue;
       if (!Record(Param - T->getParams().begin(), Arg))
         return false;
+    }
+    if (Tail && AllFound) {
+      if (!Whole->Found) {
+        Whole->Found = true;
+        Whole->Elements = Elements;
+      } else if (Whole->Elements != Elements) {
+        Whole->Conflict = true;
+        Whole->Other = Elements;
+        return false;
+      }
     }
     return true;
   }
@@ -1140,6 +1323,8 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   if (Complete)
     return Constrained();
 
+  PackDeduction Whole;
+  bool WholeUsed = false;
   for (size_t I = 0; I != NumArgs; ++I) {
     const Expr *Arg = Call.Args[I];
     bool InPack = I >= Params.size();
@@ -1170,7 +1355,33 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
     }
     unsigned Conflict;
     TemplateArg Other;
-    if (!deduceTemplateArgs(T, P, A, Args, Conflict, Other))
+    bool Deduced = deduceTemplateArgs(T, P, A, Args, Conflict, Other, &Whole);
+    // "tuple<Ts...>" gave the whole pack. It has to agree with what was
+    // written or found before.
+    if (Whole.Found && !Whole.Conflict && !WholeUsed) {
+      WholeUsed = true;
+      if (PackArgs.empty()) {
+        PackArgs = Whole.Elements;
+      } else if (PackArgs != Whole.Elements) {
+        Whole.Conflict = true;
+        Whole.Other = Whole.Elements;
+        Whole.Elements = PackArgs;
+      }
+    }
+    if (Whole.Conflict) {
+      auto List = [&](llvm::ArrayRef<TemplateArg> Elements) {
+        std::string Out = "<";
+        for (const TemplateArg &Element : Elements)
+          Out += (Out.size() > 1 ? ", " : "") + toString(Element);
+        return Out + ">";
+      };
+      return Fail(Arg->getLoc(), Arg->getRange(),
+                  "the parameter pack '" + T->getParams()[Fixed].Name.str() +
+                      "' of '" + T->getName().str() + "' would be " +
+                      List(Whole.Elements) + " for an earlier argument and " +
+                      List(Whole.Other) + " for this one");
+    }
+    if (!Deduced)
       return Fail(Arg->getLoc(), Arg->getRange(),
                   "template parameter '" + T->getParams()[Conflict].Name.str() +
                       "' of '" + T->getName().str() + "' would be '" +

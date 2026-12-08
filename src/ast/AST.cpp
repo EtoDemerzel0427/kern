@@ -85,6 +85,15 @@ void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS) {
     OS << "...";
     return;
   }
+  if (const auto *X = llvm::dyn_cast<PackIndexTypeRepr>(T)) {
+    // The index as it is written.
+    llvm::SMRange R = X->getIndex()->getRange();
+    OS << (T->isConst() ? "const " : "") << X->getName() << "...["
+       << llvm::StringRef(R.Start.getPointer(),
+                          R.End.getPointer() - R.Start.getPointer())
+       << ']';
+    return;
+  }
   if (llvm::isa<ValueTypeRepr>(T)) {
     // As it is written.
     const char *Start = T->getRange().Start.getPointer();
@@ -354,6 +363,14 @@ bool kern::FunctionDecl::isMain() const {
          (!getModule() || getModule()->isRoot());
 }
 
+const kern::PackDecl *
+kern::RecordDecl::findFieldPack(llvm::StringRef Name) const {
+  for (const PackDecl *P : FieldPacks)
+    if (P->getName() == Name)
+      return P;
+  return nullptr;
+}
+
 kern::EnumDecl *kern::RecordDecl::findEnum(llvm::StringRef Name) const {
   for (EnumDecl *E : Enums)
     if (E->getName() == Name)
@@ -459,10 +476,27 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
 
   const auto *R = llvm::cast<RecordDecl>(Pattern);
   llvm::SmallVector<FieldDecl *, 8> Fields;
-  for (const FieldDecl *F : R->getFields())
-    Fields.push_back(Ctx.create<FieldDecl>(
-        F->getTypeRepr(), F->getName(), F->getNameLoc(), F->getAccess(),
-        F->getDefaultInit(), F->getIndex(), F->getRange()));
+  llvm::SmallVector<PackDecl *, 1> FieldPacks;
+  for (const FieldDecl *F : R->getFields()) {
+    // "Ts... elems;" becomes a member for each element of the pack.
+    unsigned Count = F->isPack() ? PackSize : 1;
+    size_t First = Fields.size();
+    for (unsigned K = 0; K != Count; ++K) {
+      Fields.push_back(Ctx.create<FieldDecl>(
+          F->getTypeRepr(), F->getName(), F->getNameLoc(), F->getAccess(),
+          F->getDefaultInit(), Fields.size(), F->getRange()));
+      if (F->isPack()) {
+        Fields.back()->setPack(F->getPacks());
+        Fields.back()->setPackIndex(K);
+      }
+    }
+    if (F->isPack()) {
+      llvm::SmallVector<Decl *, 4> Elements(Fields.begin() + First,
+                                            Fields.end());
+      FieldPacks.push_back(Ctx.create<PackDecl>(
+          F->getName(), F->getNameLoc(), Ctx.copyArray<Decl *>(Elements)));
+    }
+  }
   // The member functions are created with a null class and given the new
   // one below, because the class is made from the lists of its members.
   llvm::SmallVector<FunctionDecl *, 8> Methods, Constructors;
@@ -479,6 +513,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
       Ctx.copyArray<FunctionDecl *>(Methods),
       Ctx.copyArray<FunctionDecl *>(Constructors), Destructor, R->getRange());
   copyParsedParts(New, R);
+  New->setFieldPacks(Ctx.copyArray<PackDecl *>(FieldPacks));
   // Each class made from a template has enums of its own: Box<int32_t>::Kind
   // and Box<bool>::Kind are two types, and their values can depend on
   // the template arguments.

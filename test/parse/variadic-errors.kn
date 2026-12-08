@@ -16,8 +16,8 @@ template<typename... Ts> int32_t f(Ts... xs) { return (xs + ... - 1); }
 template<typename... Ts, typename... Us> void g() {}
 // CHECK-DAG: :[[@LINE-1]]:1: error: the parameter pack 'Ts' must be the last template parameter
 void take(int32_t a, int32_t b) {}
-template<typename... Ts> void h(Ts... xs) { int32_t n = 1; take(n...); }
-// CHECK-DAG: :[[@LINE-1]]:66: error: '...' follows something that names no parameter pack
+template<typename... Ts> void h(Ts... xs) { take(1...); }
+// CHECK-DAG: :[[@LINE-1]]:51: error: '...' follows something that names no parameter pack
 template<typename... Ts> int32_t i(Ts... xs) { return (1 + ... + 2); }
 // CHECK-DAG: :[[@LINE-1]]:60: error: '...' follows something that names no parameter pack
 template<typename... Ts> int32_t j(Ts... xs) { return (xs + ... + xs); }
@@ -33,3 +33,15 @@ template<typename... Ts> int32_t n(Ts... xs) { return (1, ...); }
 // CHECK-DAG: :[[@LINE-1]]:59: error: '...' follows something that names no parameter pack
 template<typename... Ts> int32_t o() { return int32_t(sizeof...); }
 // CHECK-DAG: :[[@LINE-1]]:64: error: expected '(' after 'sizeof...'
+struct Plain { int32_t... xs; };
+// CHECK-DAG: :[[@LINE-1]]:23: error: a member pack has a type that names a template parameter pack, as in 'template<typename... Ts>' and 'Ts... elems;'
+template<typename... Ts> struct Default { Ts... elems{}; };
+// CHECK-DAG: :[[@LINE-1]]:54: error: a member pack cannot have a default value yet; give the values in a constructor: 'elems{...}...'
+template<typename... Ts> struct Fn { Ts... f(); };
+// CHECK-DAG: :[[@LINE-1]]:44: error: a function returns one value, not a pack
+template<typename... Ts> int32_t p(Ts... xs) { return (xs + 1)...[0]; }
+// CHECK-DAG: :[[@LINE-1]]:63: error: '...[' takes one element of a parameter pack; the pack is a name or a member, as in 'args...[0]' and 't.elems...[0]'
+template<typename... Ts> int32_t q(Ts... xs) { return xs...[0; }
+// CHECK-DAG: :[[@LINE-1]]:62: error: expected ']' to close the index of the pack
+template<int32_t... Ns> Ns...[0] r() { return 0; }
+// CHECK-DAG: :[[@LINE-1]]:25: error: unknown type name 'Ns'

@@ -180,6 +180,8 @@ Sema::InitSource Sema::classifyInit(const Expr *E) {
   switch (E->getKind()) {
   case Expr::K_Paren:
     return classifyInit(cast<ParenExpr>(E)->getInner());
+  case Expr::K_PackIndex:
+    return classifyInit(cast<PackIndexExpr>(E)->getPack());
   case Expr::K_PackElement: {
     llvm::SaveAndRestore<BodyInfo *> In(Body,
                                         cast<PackElementExpr>(E)->getInfo());
@@ -543,6 +545,8 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     return {};
   case Expr::K_PackElement:
     return checkPackElement(cast<PackElementExpr>(E), Hint);
+  case Expr::K_PackIndex:
+    return checkPackIndex(cast<PackIndexExpr>(E));
   case Expr::K_SizeofPack:
     return checkSizeofPack(cast<SizeofPackExpr>(E));
   case Expr::K_Fold:
@@ -1541,6 +1545,18 @@ QualType Sema::checkMember(MemberExpr *E) {
     return {};
 
   const FieldDecl *F = R->findField(E->getName());
+  if (const PackDecl *Pack = F ? nullptr : R->findFieldPack(E->getName())) {
+    // "t.elems": inside an expansion, the member that is its element.
+    F = llvm::cast_if_present<FieldDecl>(currentElement(Pack));
+    if (!F) {
+      error(E->getNameLoc(),
+            "'" + E->getName() + "' is a member pack; it stands for several "
+            "members and has to be expanded with '...', or one of them taken "
+            "with '...[I]'",
+            E->getRange());
+      return {};
+    }
+  }
   if (!F) {
     // checkCall handles "o.f(x)" itself, so a member function that gets
     // here is being used as a value.

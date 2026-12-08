@@ -55,9 +55,8 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
       continue;
     // Inside an expansion the name of a pack is one of its elements.
     if (const auto *Pack = dyn_cast<PackDecl>(Found->second))
-      for (size_t J = PackIndices.size(); J-- > 0;)
-        if (PackIndices[J].first == Pack)
-          return Pack->getElements()[PackIndices[J].second];
+      if (Decl *Element = currentElement(Pack))
+        return Element;
     return Found->second;
   }
   // The members of the current class. They are found in the class itself
@@ -65,6 +64,11 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
   // member declared further down.
   const RecordDecl *Class = currentClass();
   if (Class) {
+    // "Ts... elems;": one of the members it became, or all of them.
+    if (const PackDecl *Pack = Class->findFieldPack(Name)) {
+      Decl *Element = currentElement(Pack);
+      return Element ? Element : const_cast<PackDecl *>(Pack);
+    }
     if (const FieldDecl *F = Class->findField(Name))
       return const_cast<FieldDecl *>(F);
     if (FunctionDecl *M = Class->findMethod(Name))
@@ -86,6 +90,24 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
 //===----------------------------------------------------------------------===//
 
 QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
+  if (const auto *X = dyn_cast<PackIndexTypeRepr>(T)) {
+    // "Ts...[I]"
+    const PackDecl *Pack = findPack(X->getName());
+    if (!Pack || (!Pack->getElements().empty() &&
+                  !isa<TypeAliasDecl>(Pack->getElements()[0]))) {
+      error(T->getRange().Start,
+            "'" + X->getName() + "' is not a pack of types; '" + X->getName() +
+                "...[I]' is one of the types of such a pack",
+            T->getRange());
+      return {};
+    }
+    std::optional<unsigned> I =
+        checkPackIndexValue(X->getIndex(), Pack, T->getRange().Start);
+    if (!I)
+      return {};
+    QualType Result = cast<TypeAliasDecl>(Pack->getElements()[*I])->getType();
+    return T->isConst() && !Result->isReference() ? Result.withConst() : Result;
+  }
   if (isa<PackExpansionTypeRepr>(T)) {
     error(T->getRange().Start,
           "'...' expands a parameter pack into a list of template arguments; "
@@ -555,7 +577,18 @@ void Sema::checkRecordFields(RecordDecl *R) {
   }
   llvm::StringMap<const FieldDecl *> Seen;
   for (FieldDecl *F : R->getFields()) {
+    // An element of "Ts... elems;": the packs in its type stand for
+    // their element of that number.
+    llvm::SmallVector<const PackDecl *, 2> Packs;
+    if (F->getPackIndex() >= 0)
+      for (llvm::StringRef Name : F->getPacks())
+        if (const PackDecl *Pack = findPack(Name))
+          Packs.push_back(Pack);
+    size_t OuterPacks = PackIndices.size();
+    for (const PackDecl *Pack : Packs)
+      PackIndices.push_back({Pack, unsigned(F->getPackIndex())});
     QualType Ty = resolveType(F->getTypeRepr());
+    PackIndices.resize(OuterPacks);
     if (Ty && Ty->isVoid()) {
       error(F->getLoc(), "a member cannot have type 'void'");
       Ty = {};
@@ -570,6 +603,8 @@ void Sema::checkRecordFields(RecordDecl *R) {
     if (!Ty)
       R->setInvalid();
 
+    if (F->getPackIndex() > 0)
+      continue; // one name for all the elements
     auto [It, Inserted] = Seen.try_emplace(F->getName(), F);
     if (!Inserted) {
       error(F->getNameLoc(), "duplicate member '" + F->getName() + "'");
@@ -855,8 +890,9 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
   llvm::SmallVector<bool, 16> Initialized(Fields.size(), false);
   const FieldDecl *Last = nullptr;
 
-  for (const MemberInit &MI : Ctor->getMemberInits()) {
-    const FieldDecl *Field = R->findField(MI.Name);
+  // One member gets its value from the values written for it.
+  auto InitOne = [&](const MemberInit &MI, const FieldDecl *Field,
+                     llvm::ArrayRef<Expr *> Args) {
     bool Valid = true;
     if (!Field) {
       error(MI.NameLoc,
@@ -880,18 +916,62 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       }
     }
 
+    unsigned Written = &MI - Ctor->getMemberInits().begin();
     if (!Valid || !Field->getType()) {
-      for (Expr *Arg : MI.Args)
+      for (Expr *Arg : Args)
         checkExpr(Arg);
-      Body->addMemberInit(Valid ? Field : nullptr, nullptr);
-      continue;
+      Body->addMemberInit(Valid ? Field : nullptr, nullptr, Written);
+      return;
     }
     // "m{a, b}" initializes the member the way "T m{a, b};" initializes a
     // variable, and is checked as the same expression: T{a, b}.
-    auto *List = Ctx.create<InitListExpr>(nullptr, MI.Args,
-                                          llvm::SMRange(MI.NameLoc, MI.NameLoc));
+    auto *List = Ctx.create<InitListExpr>(
+        nullptr, Args, llvm::SMRange(MI.NameLoc, MI.NameLoc));
     setType(List, Field->getType().withoutConst());
-    Body->addMemberInit(Field, checkInitList(List) ? List : nullptr);
+    Body->addMemberInit(Field, checkInitList(List) ? List : nullptr, Written);
+  };
+
+  for (const MemberInit &MI : Ctor->getMemberInits()) {
+    const PackDecl *Pack = R->findFieldPack(MI.Name);
+    if (!Pack && !MI.IsExpansion) {
+      InitOne(MI, R->findField(MI.Name), MI.Args);
+      continue;
+    }
+    // "elems{vs}...": each member the pack 'elems' became gets its value
+    // from the values with every pack in them standing for the same
+    // element.
+    // After an error the members count as given a value, so that the
+    // constructor is not also said to leave them without one.
+    if (!Pack) {
+      error(MI.EllipsisLoc,
+            "'...' follows the initializer of '" + MI.Name +
+                "', which is not a member pack");
+      if (const FieldDecl *Field = R->findField(MI.Name))
+        Initialized[Field->getIndex()] = true;
+      continue;
+    }
+    if (!MI.IsExpansion) {
+      error(MI.NameLoc,
+            "'" + MI.Name + "' is a member pack; its elements are initialized "
+            "together, with '" + MI.Name + "{...}...'");
+      for (const Decl *Element : Pack->getElements())
+        Initialized[cast<FieldDecl>(Element)->getIndex()] = true;
+      continue;
+    }
+    llvm::SmallVector<const PackDecl *, 2> Packs = {Pack};
+    unsigned Size = Pack->getElements().size();
+    if (!collectPacks(MI.Packs, MI.Candidates, MI.EllipsisLoc, Packs, Size))
+      continue;
+    llvm::ArrayRef<const PackDecl *> Kept =
+        Ctx.copyArray<const PackDecl *>(Packs);
+    for (unsigned K = 0; K != Size; ++K) {
+      llvm::SmallVector<Expr *, 2> Args;
+      for (Expr *Arg : MI.Args)
+        Args.push_back(Ctx.create<PackElementExpr>(Arg, Kept, K,
+                                                   Ctx.createBodyInfo(0, 0)));
+      InitOne(MI, cast<FieldDecl>(Pack->getElements()[K]),
+              Ctx.copyArray<Expr *>(Args));
+    }
   }
 
   // Every member must end up with a value (spec §3.2).
@@ -905,8 +985,10 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     }
     error(Ctor->getNameLoc(),
           "this constructor does not initialize member '" + F->getName() +
-              "'; add '" + F->getName() + "{...}' to its member initializer "
-              "list, or give the member a default value");
+              "'; add '" + F->getName() +
+              (F->isPack() ? "{...}...' to its member initializer list"
+                           : "{...}' to its member initializer list, or give "
+                             "the member a default value"));
     note(F->getNameLoc(), "member '" + F->getName() + "' is declared here");
   }
 }

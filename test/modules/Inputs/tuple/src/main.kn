@@ -1,0 +1,17 @@
+import tup;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t add3(int32_t a, int32_t b, int32_t c) { return a + b + c; }
+
+// A member pack of a class of another module, expanded here.
+template<typename... Ts>
+int32_t spread(const tup::tuple<Ts...>& t) { return add3(t.elems...); }
+
+int32_t main() {
+    auto t = tup::make(1, 2, 3);
+    tup::tuple<int32_t, int64_t> o = tup::origin();
+    printf(c"%d %lld %d %d\n", tup::get<2>(t), tup::total(t), spread(t), int32_t(o.size()));
+    printf(c"%d %lld\n", t.elems...[0], tup::get<1>(o));
+    return 0;
+}

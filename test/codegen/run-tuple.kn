@@ -1,0 +1,66 @@
+// tuple (spec §8.5): "Ts... elems;" is a member for each element of the
+// pack, "elems{vs}..." gives each its value, and "t.elems...[I]" is one
+// of them. Outside the class "t.elems" is expanded like any pack.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      i:1 d:2.5 s:three
+// CHECK-NEXT: i:7 d:5.0 s:three
+// CHECK-NEXT: 3 24
+// CHECK-NEXT: 6 6 3
+// CHECK-EMPTY:
+// CHECK-NEXT: 0 0
+
+// A class made from the template has plain members, one after the other.
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// IR-DAG: %"tuple<int32_t, double, const char*>" = type { i32, double, ptr }
+// IR-DAG: %"tuple<>" = type { i8 }
+// IR-DAG: define linkonce_odr ptr @_K3getILuz0EJi32f64pkcEE.r5tupleIJi32f64pkcEE(ptr %t)
+// IR-DAG: define linkonce_odr void @_K10make_tupleIJi32i32i32EE.i32.i32.i32(
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template<typename... Ts>
+struct tuple {
+  Ts... elems;
+  tuple(const Ts&... vs) : elems{vs}... {}
+  size_t size() const { return sizeof...(elems); }
+};
+
+template<size_t I, typename... Ts>
+Ts...[I]& get(tuple<Ts...>& t) { return t.elems...[I]; }
+template<size_t I, typename... Ts>
+const Ts...[I]& get(const tuple<Ts...>& t) { return t.elems...[I]; }
+
+template<typename... Ts>
+tuple<Ts...> make_tuple(Ts... vs) { return tuple<Ts...>{vs...}; }
+
+void show(int32_t v) { printf(c"i:%d ", v); }
+void show(double v) { printf(c"d:%.1f ", v); }
+void show(const char* v) { printf(c"s:%s ", v); }
+
+template<typename... Ts>
+void print(const tuple<Ts...>& t) {
+  (show(t.elems), ...);
+  printf(c"\n");
+}
+template<typename... Ts>
+int64_t total(const tuple<Ts...>& t) { return (int64_t(t.elems) + ... + 0); }
+
+int32_t add3(int32_t a, int32_t b, int32_t c) { return a + b + c; }
+template<typename... Ts>
+int32_t apply3(const tuple<Ts...>& t) { return add3(t.elems...); }
+
+int32_t main() {
+  tuple<int32_t, double, const char*> t{1, 2.5, c"three"};
+  print(t);
+  get<0>(t) = 7;
+  get<1>(t) = get<1>(t) * 2.0;
+  print(t);
+  printf(c"%d %d\n", int32_t(t.size()), int32_t(sizeof(tuple<int32_t, double, const char*>)));
+  auto u = make_tuple(1, 2, 3);
+  printf(c"%lld %d %d\n", total(u), apply3(u), get<2>(u));
+  tuple<> e{};
+  print(e);
+  printf(c"%d %lld\n", int32_t(e.size()), total(e));
+  return 0;
+}

@@ -1,0 +1,25 @@
+// Member packs (spec §8.5): two of them in one class, and a pack worked
+// out through another template, "tuple<Box<Ts>...>".
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      6 32
+
+extern "C" int32_t printf(const char* fmt, ...);
+template<typename T> struct Box { T v; };
+template<typename... Ts> struct tuple { Ts... elems; };
+// Two member packs in one class.
+template<typename... Ts>
+struct Both {
+  Ts... vals;
+  Box<Ts>... boxes;
+  Both(Ts... vs) : vals{vs}..., boxes{vs}... {}
+  int64_t sum() const { return ((int64_t(vals) + int64_t(boxes.v)) + ... + 0); }
+};
+// The pack worked out through another template.
+template<typename... Ts> int32_t unbox(const tuple<Box<Ts>...>& t) { return int32_t(sizeof...(Ts)) + (int32_t(t.elems.v) + ...); }
+int32_t main() {
+  Both<int32_t, int64_t> b{1, 2};
+  tuple<Box<int32_t>, Box<int16_t>> t{Box<int32_t>{10}, Box<int16_t>{20}};
+  printf(c"%lld %d\n", b.sum(), unbox(t));
+  return 0;
+}

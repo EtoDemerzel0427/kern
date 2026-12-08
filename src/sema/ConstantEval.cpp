@@ -87,6 +87,8 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
                                         cast<PackElementExpr>(E)->getInfo());
     return evaluate(cast<PackElementExpr>(E)->getPattern());
   }
+  case Expr::K_PackIndex:
+    return evaluate(cast<PackIndexExpr>(E)->getPack());
   case Expr::K_SizeofPack:
     return fromBits(Body->get(E).Value, T);
   case Expr::K_Fold:

@@ -49,7 +49,8 @@ public:
     K_Pointer,
     K_Reference,
     K_Value,
-    K_PackExpansion
+    K_PackExpansion,
+    K_PackIndex
   };
 
   Kind getKind() const { return TheKind; }
@@ -152,6 +153,24 @@ public:
 private:
   TypeRepr *Pattern;
   llvm::ArrayRef<llvm::StringRef> Packs;
+};
+
+/// "Ts...[I]": element number I of a pack of types.
+class PackIndexTypeRepr : public TypeRepr {
+public:
+  PackIndexTypeRepr(llvm::StringRef Name, bool IsConst, Expr *Index,
+                    llvm::SMRange Range)
+      : TypeRepr(K_PackIndex, IsConst, Range), Name(Name), Index(Index) {}
+
+  llvm::StringRef getName() const { return Name; }
+  /// A constant expression.
+  Expr *getIndex() const { return Index; }
+
+  static bool classof(const TypeRepr *T) { return T->getKind() == K_PackIndex; }
+
+private:
+  llvm::StringRef Name;
+  Expr *Index;
 };
 
 /// "T*". isConst() says whether the pointer itself is const ("T* const").

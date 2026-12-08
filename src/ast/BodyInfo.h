@@ -78,6 +78,9 @@ struct MemberInitInfo {
   /// One expression of the member's type that produces its initial value,
   /// built from the values that were written.
   Expr *Init = nullptr;
+  /// Which entry of the list as written this is. "elems{vs}..." is one
+  /// entry that gives several of these.
+  unsigned Written = 0;
 };
 
 /// The result of checking one piece of code: the body of a function, or the
@@ -271,8 +274,8 @@ public:
   /// The entries of the member initializer list of a constructor, in the
   /// order they are written.
   llvm::ArrayRef<MemberInitInfo> getMemberInits() const { return MemberInits; }
-  void addMemberInit(const FieldDecl *Field, Expr *Init) {
-    MemberInits.push_back({Field, Init});
+  void addMemberInit(const FieldDecl *Field, Expr *Init, unsigned Written) {
+    MemberInits.push_back({Field, Init, Written});
   }
 
 private:

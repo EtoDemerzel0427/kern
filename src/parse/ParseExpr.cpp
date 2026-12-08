@@ -273,6 +273,35 @@ Expr *Parser::parsePostfix(Expr *Base) {
       Token Name = consume();
       Base = Ctx.create<MemberExpr>(Base, IsArrow, Name.getText(),
                                     Name.getLocation(), rangeFrom(Start));
+      // "t.elems" can be a member pack.
+      PackUses.push_back({llvm::StringRef(), Base});
+      break;
+    }
+    case tok::ellipsis: {
+      // "args...[I]": one element of a pack. Any other "..." belongs to
+      // what is around this expression.
+      if (peek().isNot(tok::l_square))
+        return Base;
+      const auto *Ref = llvm::dyn_cast<DeclRefExpr>(Base);
+      if (!llvm::isa<MemberExpr>(Base) &&
+          !(Ref && Ref->getQualifier().empty() && !Ref->hasTemplateArgs())) {
+        errorAtCur("'...[' takes one element of a parameter pack; the pack "
+                   "is a name or a member, as in 'args...[0]' and "
+                   "'t.elems...[0]'");
+        return nullptr;
+      }
+      // The pack is not expanded by a "..." further out.
+      if (!PackUses.empty() &&
+          (PackUses.back().Candidate == Base ||
+           (Ref && !PackUses.back().Candidate &&
+            PackUses.back().Name == Ref->getName())))
+        PackUses.pop_back();
+      llvm::SMLoc Ellipsis = consume().getLocation();
+      consume();
+      Expr *Index = parseExpression();
+      if (!Index || !expect(tok::r_square, "to close the index of the pack"))
+        return nullptr;
+      Base = Ctx.create<PackIndexExpr>(Base, Index, Ellipsis, rangeFrom(Start));
       break;
     }
     default:
@@ -292,7 +321,7 @@ Expr *Parser::parseArgument() {
   llvm::ArrayRef<llvm::StringRef> Packs = takePackUses(Mark);
   if (!checkNamesPack(Packs, Ellipsis))
     return nullptr;
-  return Ctx.create<PackExpansionExpr>(Arg, Packs, Ellipsis,
+  return Ctx.create<PackExpansionExpr>(Arg, Packs, TakenCandidates, Ellipsis,
                                        rangeFrom(Start));
 }
 
@@ -827,9 +856,15 @@ Expr *Parser::parsePrimary() {
     bool HasTemplateArgs = cur().is(tok::less) && isTemplateName("", Name);
     if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
       return nullptr;
-    return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start), llvm::StringRef(),
-                                   Ctx.copyArray<TypeRepr *>(TemplateArgs),
-                                   HasTemplateArgs);
+    auto *Ref =
+        Ctx.create<DeclRefExpr>(Name, rangeFrom(Start), llvm::StringRef(),
+                                Ctx.copyArray<TypeRepr *>(TemplateArgs),
+                                HasTemplateArgs);
+    // A name that is not a pack of the template can be a member pack of
+    // the class.
+    if (!HasTemplateArgs && !llvm::is_contained(PackNames, Name))
+      PackUses.push_back({llvm::StringRef(), Ref});
+    return Ref;
   }
   case tok::kw_static_cast:
     return parseNamedCast(CastKind::Static);
@@ -882,8 +917,8 @@ Expr *Parser::parsePrimary() {
       if (!checkNamesPack(Packs, Start))
         return nullptr;
       return Ctx.create<FoldExpr>(Info->Op, Pattern, nullptr,
-                                  /*PackOnLeft=*/false, Packs, OpLoc,
-                                  rangeFrom(Start));
+                                  /*PackOnLeft=*/false, Packs, TakenCandidates,
+                                  OpLoc, rangeFrom(Start));
     }
     Expr *Inner = parseExpression();
     if (!Inner)
@@ -899,13 +934,14 @@ Expr *Parser::parsePrimary() {
       if (!checkNamesPack(Packs, Ellipsis))
         return nullptr;
       return Ctx.create<FoldExpr>(std::nullopt, Inner, nullptr,
-                                  /*PackOnLeft=*/true, Packs, OpLoc,
-                                  rangeFrom(Start));
+                                  /*PackOnLeft=*/true, Packs, TakenCandidates,
+                                  OpLoc, rangeFrom(Start));
     }
     if (std::optional<BinaryOpInfo> Info = getBinaryOpInfo(cur().getKind());
         Info && peek().is(tok::ellipsis)) {
       // "(args + ...)", "(args + ... + x)", "(x + ... + args)"
       llvm::ArrayRef<llvm::StringRef> Left = takePackUses(Mark);
+      llvm::ArrayRef<Expr *> LeftCandidates = TakenCandidates, RightCandidates;
       llvm::SMLoc OpLoc = consume().getLocation();
       llvm::SMLoc Ellipsis = consume().getLocation();
       Expr *Other = nullptr;
@@ -922,6 +958,7 @@ Expr *Parser::parsePrimary() {
         if (!Other)
           return nullptr;
         Right = takePackUses(Mark);
+        RightCandidates = TakenCandidates;
       }
       if (!expect(tok::r_paren, "to close the fold"))
         return nullptr;
@@ -932,12 +969,24 @@ Expr *Parser::parsePrimary() {
                      "pack");
         return nullptr;
       }
+      // Neither side names a pack of the template: one of them can have
+      // a member pack in it, which semantic analysis finds.
+      bool SideOpen = Other && Left.empty() && Right.empty();
+      if (SideOpen)
+        PackOnLeft = true;
+      TakenCandidates = SideOpen || PackOnLeft ? LeftCandidates : RightCandidates;
+      if (SideOpen && LeftCandidates.empty())
+        TakenCandidates = RightCandidates; // only for the check below
       if (!checkNamesPack(PackOnLeft ? Left : Right, Ellipsis))
         return nullptr;
-      return Ctx.create<FoldExpr>(Info->Op, PackOnLeft ? Inner : Other,
-                                  PackOnLeft ? Other : Inner, PackOnLeft,
-                                  PackOnLeft ? Left : Right, OpLoc,
-                                  rangeFrom(Start));
+      auto *Fold = Ctx.create<FoldExpr>(
+          Info->Op, PackOnLeft ? Inner : Other, PackOnLeft ? Other : Inner,
+          PackOnLeft, PackOnLeft ? Left : Right,
+          PackOnLeft ? LeftCandidates : RightCandidates, OpLoc,
+          rangeFrom(Start));
+      if (SideOpen)
+        Fold->setSideOpen(RightCandidates);
+      return Fold;
     }
     if (!expect(tok::r_paren, "to close the parenthesized expression"))
       return nullptr;

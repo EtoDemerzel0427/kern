@@ -476,12 +476,21 @@ private:
   /// argument. Deduced has one entry per template parameter, null while
   /// unknown. Returns false if this argument asks for a different type
   /// than an earlier one did; Conflict then says which parameter.
+  /// What "tuple<Ts...>" matched against "tuple<int32_t, bool>" says: all
+  /// the elements of the pack at once.
+  struct PackDeduction {
+    bool Found = false;
+    /// Two arguments gave two different lists.
+    bool Conflict = false;
+    llvm::SmallVector<TemplateArg, 4> Elements, Other;
+  };
   /// Whether P is "T&&" with T a type parameter of T itself: a parameter
   /// that takes objects still in use as well as values given up.
   static bool isForwardingReference(const TemplateDecl *T, const TypeRepr *P);
   bool deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P, QualType A,
                           llvm::MutableArrayRef<TemplateArg> Deduced,
-                          unsigned &Conflict, TemplateArg &Other);
+                          unsigned &Conflict, TemplateArg &Other,
+                          PackDeduction *Whole = nullptr);
   /// "f(a, b)" or "f<T>(a, b)" where f is a function template: finds the
   /// template arguments and returns the function to call. Returns null
   /// after reporting an error.
@@ -703,9 +712,27 @@ private:
   /// The packs among Names that are not being expanded already, and how
   /// many elements they have. An error if there is none, or if two of
   /// them differ in length.
-  bool findPacks(llvm::ArrayRef<llvm::StringRef> Names, llvm::SMLoc Loc,
+  bool findPacks(llvm::ArrayRef<llvm::StringRef> Names,
+                 llvm::ArrayRef<Expr *> Candidates, llvm::SMLoc Loc,
                  llvm::SmallVectorImpl<const PackDecl *> &Packs,
                  unsigned &Size);
+  /// The same without the error for finding none. Packs can hold some
+  /// already, with Size their length.
+  bool collectPacks(llvm::ArrayRef<llvm::StringRef> Names,
+                    llvm::ArrayRef<Expr *> Candidates, llvm::SMLoc Loc,
+                    llvm::SmallVectorImpl<const PackDecl *> &Packs,
+                    unsigned &Size);
+  /// The member pack a name or a member access in a pattern stands for:
+  /// "elems" inside the class, "t.elems" anywhere. Null if it is
+  /// something else.
+  const PackDecl *memberPackOf(Expr *Candidate);
+  /// The element of Pack that an expansion around the code being checked
+  /// makes its name stand for, or null.
+  Decl *currentElement(const PackDecl *Pack) const;
+  /// The index of "pack...[I]", checked against the length of the pack.
+  std::optional<unsigned> checkPackIndexValue(Expr *Index, const PackDecl *Pack,
+                                              llvm::SMLoc Loc);
+  QualType checkPackIndex(PackIndexExpr *E);
   /// How many arguments the parameter pack of T has among Args; 0 if T
   /// has no pack.
   static unsigned packSize(const TemplateDecl *T,

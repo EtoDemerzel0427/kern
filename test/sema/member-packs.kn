@@ -1,0 +1,61 @@
+// Member packs and pack indexing (spec §8.5): what can go wrong.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+void take(int32_t a, int32_t b) {}
+template<typename... Ts>
+struct tuple {
+  Ts... elems;
+  int32_t tag = 0;
+  tuple(const Ts&... vs) : elems{vs}... {}
+  int32_t whole() const { return elems; }
+  // CHECK-DAG: :[[@LINE-1]]:34: error: 'elems' is a parameter pack; it stands for several values and has to be expanded with '...', as in 'f(elems...)'
+};
+template<typename... Ts> struct NoDots { Ts... elems; NoDots(Ts... vs) : elems{vs} {} };
+// CHECK-DAG: :[[@LINE-1]]:74: error: 'elems' is a member pack; its elements are initialized together, with 'elems{...}...'
+template<typename... Ts> struct NotPack { int32_t x; NotPack(Ts... vs) : x{vs}... {} };
+// CHECK-DAG: :[[@LINE-1]]:79: error: '...' follows the initializer of 'x', which is not a member pack
+template<typename... Ts> struct Lengths { Ts... elems; Lengths(int32_t a) : elems{a}... {} };
+template<typename... Ts> struct Unset { Ts... elems; Unset() {} };
+// CHECK-DAG: :[[@LINE-1]]:54: error: this constructor does not initialize member 'elems'; add 'elems{...}...' to its member initializer list
+
+template<size_t I, typename... Ts> Ts...[I] past(const tuple<Ts...>& t) { return t.elems...[I]; }
+// CHECK-DAG: :[[@LINE-1]]:42: error: the pack 'Ts' has 2 elements here, so there is no element number 2; the first one is number 0
+template<typename... Ts> int32_t outside(const tuple<Ts...>& t) { return t.elems; }
+// CHECK-DAG: :[[@LINE-1]]:76: error: 'elems' is a member pack; it stands for several members and has to be expanded with '...', or one of them taken with '...[I]'
+template<typename... Ts> int32_t index(Ts... xs) { int32_t i = 0; return xs...[i]; }
+// CHECK-DAG: :[[@LINE-1]]:80: error: the index of a pack has to be a constant, and this cannot be computed while compiling
+template<typename... Ts> int32_t beyond(Ts... xs) { return xs...[5]; }
+// CHECK-DAG: :[[@LINE-1]]:66: error: the pack 'xs' has 2 elements here, so there is no element number 5; the first one is number 0
+template<typename... Ts> int32_t minus(Ts... xs) { return xs...[-1]; }
+// CHECK-DAG: :[[@LINE-1]]:66: error: literal -1 does not fit in 'size_t'
+template<typename... Ts> int32_t real(Ts... xs) { return xs...[1.5]; }
+// CHECK-DAG: :[[@LINE-1]]:64: error: the index of a pack is an integer, not a value of type 'double'
+template<typename... Ts> int32_t nopack(Ts... xs) { int32_t n = 1; take(n...); return n...[0]; }
+// CHECK-DAG: :[[@LINE-1]]:74: error: '...' follows something that names no parameter pack
+// CHECK-DAG: :[[@LINE-2]]:88: error: '...[' takes one element of a pack of values, and 'n' is not a pack
+template<typename... Ts> void mismatch(const tuple<Ts...>& a, const tuple<Ts...>& b) {}
+template<typename... Ts> void together(const tuple<Ts...>& a, const tuple<int32_t>& b) { take(a.elems + b.elems...); }
+// CHECK-DAG: :[[@LINE-1]]:112: error: the packs 'elems' and 'elems' are expanded together but have 2 and 1 elements
+
+int32_t main() {
+  tuple<int32_t, bool> t{1, true};
+  tuple<int32_t> one{1};
+  t.whole();
+  NoDots<int32_t> a{1};
+  NotPack<int32_t> b{1};
+  Lengths<int32_t, int32_t> c{1};
+  past<2>(t);
+  outside(t);
+  index(1, 2);
+  beyond(1, 2);
+  minus(1);
+  real(1);
+  Unset<int32_t> u;
+  nopack(1);
+  mismatch(t, one);
+  // CHECK-DAG: :[[@LINE-1]]:15: error: the parameter pack 'Ts' of 'mismatch' would be <int32_t, bool> for an earlier argument and <int32_t> for this one
+  together(t, one);
+  int32_t x = t.elems...[0] + t.tag...[0];
+  // CHECK-DAG: :[[@LINE-1]]:36: error: '...[' takes one element of a pack of values, and 'tag' is not a pack
+  return 0;
+}

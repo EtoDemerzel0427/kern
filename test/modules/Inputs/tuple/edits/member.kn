@@ -1,0 +1,18 @@
+export template<typename... Ts>
+struct tuple {
+    int32_t tag = 7;
+    Ts... elems;
+    tuple(const Ts&... vs) : elems{vs}... {}
+    size_t size() const { return sizeof...(elems); }
+};
+
+export template<size_t I, typename... Ts>
+const Ts...[I]& get(const tuple<Ts...>& t) { return t.elems...[I]; }
+
+export template<typename... Ts>
+tuple<Ts...> make(Ts... vs) { return tuple<Ts...>{vs...}; }
+
+export template<typename... Ts>
+int64_t total(const tuple<Ts...>& t) { return (int64_t(t.elems) + ... + 100); }
+
+export tuple<int32_t, int64_t> origin() { return make(5, int64_t(6)); }

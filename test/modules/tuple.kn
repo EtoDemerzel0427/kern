@@ -1,0 +1,41 @@
+// tuple across modules (spec §8.5). The member pack of a class of another
+// module is expanded and indexed here: whether "t.elems" is a pack is
+// found from the type of t, not from anything the parser of this file
+// knows.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/tuple/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling tup
+// COLD-NEXT: compiling (root)
+// FIRST:      3 6 6 2
+// FIRST-NEXT: 1 0
+
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: %"tup.tuple<int32_t, int32_t, int32_t>" = type { i32, i32, i32 }
+// IR-DAG: define linkonce_odr ptr @_KN3tup_3getILuz2EJi32i32i32EE.rkN3tup_5tupleIJi32i32i32EE(ptr %t)
+// IR-DAG: define linkonce_odr i32 @_K6spreadIJi32i32i32EE.rkN3tup_5tupleIJi32i32i32EE(ptr %t)
+// IR-DAG: define linkonce_odr void @_KN3tup_5tupleIJi32i32i32EEC.rki32.rki32.rki32(ptr nonnull %this, ptr %vs, ptr %vs3, ptr %vs4)
+
+// The body of an ordinary function.
+// RUN: cp %S/Inputs/tuple/edits/function-body.kn %t/src/tup/tup.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// BODY:      compiling tup
+// BODY-NEXT: up to date (root)
+// SECOND:      3 6 6 2
+// SECOND-NEXT: 1 6
+
+// The body of a template that folds over the member pack.
+// RUN: cp %S/Inputs/tuple/edits/template-body.kn %t/src/tup/tup.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD --match-full-lines
+// THIRD:      3 106 6 2
+// THIRD-NEXT: 1 6
+
+// A member in front of the pack: every element moves by one.
+// RUN: cp %S/Inputs/tuple/edits/member.kn %t/src/tup/tup.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD --match-full-lines
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=MOVED
+// MOVED-DAG: %"tup.tuple<int32_t, int64_t>" = type { i32, i32, i64 }

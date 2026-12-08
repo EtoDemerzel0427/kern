@@ -1,0 +1,81 @@
+// Member packs and pack indexing (spec §8.5): a member pack used inside
+// its class, in folds with the pack on either side, two objects side by
+// side, elements that have constructors and destructors, and "...[I]"
+// on packs of types, of function parameters and of values.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      1 0 6
+// CHECK-NEXT: 17 93 1 14
+// CHECK-NEXT: 2 1 6 18
+// CHECK-NEXT: 21 7
+// CHECK-NEXT: ~-1 ~-1 1101 1002 1
+// CHECK-NEXT: ~-1 ~-1 1201 3002 9
+// CHECK-NEXT: ~3002 ~3101 ~1102 ~1201 ~-1 ~-1 ~1
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Res {
+  int32_t id;
+  Res(int32_t i) : id{i} {}
+  Res(const Res& o) : id{o.id + 100} {}
+  Res(Res&& o) : id{o.id + 1000} { o.id = -1; }
+  ~Res() { printf(c"~%d ", id); }
+};
+
+int64_t add3(int64_t a, int64_t b, int64_t c) { return a + b + c; }
+
+template<typename... Ts>
+class tuple {
+public:
+  tuple(Ts... vs) : elems{std::move(vs)}... {}
+  bool operator==(const tuple& o) const { return ((elems == o.elems) && ...); }
+  int32_t count() const { return int32_t(sizeof...(elems)) + int32_t(sizeof...(Ts)); }
+  // A fold over the members, the pack on either side.
+  int64_t sum(int64_t start) const { return (int64_t(elems) + ... + start); }
+  int64_t minus(int64_t start) const { return (start - ... - int64_t(elems)); }
+  int64_t first() const { return int64_t(elems...[0]); }
+  // The members handed on as arguments.
+  int64_t add() const { return add3(elems...); }
+  Ts... elems;
+};
+
+struct Add { int64_t operator()(int32_t a, int64_t b, int16_t c) const { return int64_t(a) + b + int64_t(c); } };
+template<typename F, typename... Ts>
+int64_t apply(F f, const tuple<Ts...>& t) { return f(t.elems...); }
+template<size_t I, typename... Ts>
+Ts...[I]& at(tuple<Ts...>& t) { return t.elems...[I]; }
+
+template<size_t I, typename... Ts>
+const Ts...[I]& get(const tuple<Ts...>& t) { return t.elems...[I]; }
+
+// A pack of function parameters and a pack of values, by number.
+template<typename... Ts> Ts...[1] second(Ts... xs) { return xs...[1]; }
+template<int32_t... Ns> int32_t last() { return Ns...[sizeof...(Ns) - 1]; }
+template<typename... Ts> int32_t sizes() { return int32_t(sizeof(Ts...[0])) * 10 + int32_t(sizeof(Ts...[sizeof...(Ts) - 1])); }
+
+// Two objects with a member pack each, side by side.
+template<typename... Ts>
+int64_t dot(const tuple<Ts...>& a, const tuple<Ts...>& b) { return ((int64_t(a.elems) * int64_t(b.elems)) + ... + 0); }
+// Through a pointer.
+template<typename... Ts>
+int64_t through(const tuple<Ts...>* p) { return (int64_t(p->elems) + ...); }
+
+int32_t main() {
+  tuple<int32_t, int64_t, int16_t> a{1, 2, 3};
+  tuple<int32_t, int64_t, int16_t> b{1, 2, 4};
+  at<2>(a) = 4;
+  printf(c"%d %d %d\n", int32_t(a == b), int32_t(a == tuple<int32_t, int64_t, int16_t>{1, 2, 3}), a.count());
+  printf(c"%lld %lld %lld %lld\n", a.sum(10), a.minus(100), a.first(), apply(Add{}, a) + a.add());
+  printf(c"%lld %d %d %d\n", get<1>(a), int32_t(second(1, true, 3.5)), last<4, 5, 6>(), sizes<int8_t, int32_t, int64_t>());
+  printf(c"%lld %lld\n", dot(a, b), through(&a));
+  {
+    Res r{1};
+    tuple<Res, Res> t{r, Res{2}};
+    printf(c"%d %d %d\n", get<0>(t).id, get<1>(t).id, r.id);
+    tuple<Res, Res> copy = t;
+    tuple<tuple<Res, Res>, int32_t> nested{std::move(t), 9};
+    printf(c"%d %d %d\n", get<0>(copy).id, get<1>(get<0>(nested)).id, get<1>(nested));
+  }
+  printf(c"\n");
+  return 0;
+}
