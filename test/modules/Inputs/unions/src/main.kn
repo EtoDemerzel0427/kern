@@ -1,0 +1,15 @@
+import mem;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    mem::Word w;
+    mem::Word copy = w;
+    copy.half = 7;
+    mem::Storage<mem::Res> s;
+    std::construct_at(&s.value, mem::Res{5});
+    printf(c"%x %d %d %d %d\n", w.whole, int32_t(copy.half), s.value.id,
+           s.tag(), int32_t(sizeof(mem::Word)));
+    std::destroy_at(&s.value);
+    return 0;
+}

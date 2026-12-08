@@ -1,0 +1,47 @@
+// What a union is to LLVM (spec §4.6, §11): a block of bytes of the right
+// size and alignment, every member at its start. A read or write through
+// a member of a union may overlap with any other access, so it is tagged
+// as a byte access; the members of the struct around it keep their types.
+// RUN: %kernc -O1 --emit-llvm %s | FileCheck %s
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=TYPES
+
+template <typename T>
+union Cell {
+    T value;
+    uint8_t bytes;
+};
+// TYPES-DAG: %"Cell<int64_t>" = type { [1 x i64] }
+export struct Outer {
+    int32_t tag;
+    Cell<int64_t> cell;
+    int32_t after;
+};
+// TYPES-DAG: %Outer = type { i32, %"Cell<int64_t>", i32 }
+
+// The store through p may be to o->cell.value, so the value is read again.
+export int64_t mix(Outer* o, int64_t* p) {
+    o->cell.value = 1;
+    *p = 2;
+    return o->cell.value;
+}
+// CHECK-LABEL: define i64 @_K3mix.p5Outer.pi64(
+// CHECK:      %cell = getelementptr inbounds nuw i8, ptr %o, i64 8
+// CHECK-NEXT: store i64 1, ptr %cell, align 8, !tbaa [[BYTE:![0-9]+]]
+// CHECK-NEXT: store i64 2, ptr %p, align 8, !tbaa [[I64:![0-9]+]]
+// CHECK-NEXT: [[V:%.*]] = load i64, ptr %cell, align 8, !tbaa [[BYTE]]
+// CHECK-NEXT: ret i64 [[V]]
+
+// It cannot be to o->after, an int32_t.
+export int32_t keep(Outer* o, int64_t* p) {
+    o->after = 5;
+    *p = 6;
+    return o->after;
+}
+// CHECK-LABEL: define noundef i32 @_K4keep.p5Outer.pi64(
+// CHECK: ret i32 5
+
+int32_t main() { return 0; }
+
+// CHECK-DAG: [[BYTE]] = !{[[B:![0-9]+]], [[B]], i64 0}
+// CHECK-DAG: [[B]] = !{!"byte", {{.*}}}
+// CHECK-DAG: !{!"Outer", [[I32:![0-9]+]], i64 0, [[B]], i64 8, [[I32]], i64 16}

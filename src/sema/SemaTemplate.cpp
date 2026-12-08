@@ -1059,6 +1059,14 @@ void Sema::markDefaultInitUsed(const RecordDecl *R) {
     markUsed(Ctor);
     return;
   }
+  // A union holds one member: the one with a default value, or else the
+  // first.
+  if (R->isUnion()) {
+    if (!R->getDefaultUnionMember() && !R->getFields().empty())
+      if (const RecordDecl *M = getMemberClass(R->getFields()[0]))
+        markDefaultInitUsed(M);
+    return;
+  }
   // No constructor: the members are created from their defaults, whose
   // expressions were checked with the class.
   for (const FieldDecl *F : R->getFields())
@@ -1075,6 +1083,9 @@ void Sema::markDestroyUsed(QualType T) {
   if (const FunctionDecl *D = R->getDestructor(); D && !D->isDefaulted())
     markUsed(D);
   // With or without a destructor of its own, the members go as well.
+  // Those of a union only where its destructor says so.
+  if (R->isUnion())
+    return;
   for (const FieldDecl *F : R->getFields())
     markDestroyUsed(F->getType());
 }

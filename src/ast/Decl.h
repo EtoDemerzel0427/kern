@@ -395,20 +395,39 @@ private:
 
 class PackDecl;
 
-/// A class or struct definition.
+/// The keyword a class is introduced with. 'struct' and 'class' differ
+/// only in the default access of the members, as in C++. In a 'union' all
+/// the members share one piece of storage, and only the program knows
+/// which of them is there (spec §4.6).
+enum class TagKind : uint8_t { Struct, Class, Union };
+
+/// A class, struct or union definition.
 class RecordDecl : public Decl {
 public:
-  RecordDecl(llvm::StringRef Name, llvm::SMLoc NameLoc, bool IsClass,
+  RecordDecl(llvm::StringRef Name, llvm::SMLoc NameLoc, TagKind Tag,
              llvm::ArrayRef<FieldDecl *> Fields,
              llvm::ArrayRef<FunctionDecl *> Methods,
              llvm::ArrayRef<FunctionDecl *> Constructors,
              FunctionDecl *Destructor, llvm::SMRange Range)
       : Decl(K_Record, Name, NameLoc, Range), Fields(Fields), Methods(Methods),
-        Constructors(Constructors), Destructor(Destructor), IsClass(IsClass) {}
+        Constructors(Constructors), Destructor(Destructor), Tag(Tag) {}
 
-  /// Whether it was introduced with 'class' rather than 'struct'. The only
-  /// difference is the default access, as in C++.
-  bool isClass() const { return IsClass; }
+  TagKind getTagKind() const { return Tag; }
+  bool isUnion() const { return Tag == TagKind::Union; }
+  /// "struct", "class" or "union".
+  const char *getTagName() const {
+    return Tag == TagKind::Union ? "union"
+                                 : Tag == TagKind::Class ? "class" : "struct";
+  }
+  /// For a union: the member an object holds when it is created without
+  /// saying which, the one that has a default value. Null if there is
+  /// none.
+  const FieldDecl *getDefaultUnionMember() const {
+    for (const FieldDecl *F : Fields)
+      if (F->getDefaultInit())
+        return F;
+    return nullptr;
+  }
   llvm::ArrayRef<FieldDecl *> getFields() const { return Fields; }
   /// A member that is not a pack.
   const FieldDecl *findField(llvm::StringRef Name) const {
@@ -452,7 +471,8 @@ public:
   /// a class of the root module.
   std::string getQualifiedName() const;
   /// Whether something has to run when an object of this class dies: a
-  /// destructor with a body, its own or that of a member.
+  /// destructor with a body, its own or that of a member. A union never
+  /// destroys its members by itself: it does not know which one it holds.
   bool needsDestruction() const;
 
   //===--- Copy and move --------------------------------------------------===//
@@ -547,7 +567,7 @@ private:
   FunctionDecl *CopyAssign = nullptr;
   FunctionDecl *MoveAssign = nullptr;
   QualType Ty;
-  bool IsClass;
+  TagKind Tag;
   bool IsDefined = true;
   bool IsSpecialization = false;
   llvm::StringRef SpecQualifier;

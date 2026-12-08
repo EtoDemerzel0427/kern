@@ -1,0 +1,60 @@
+// Union templates (spec §4.6): specializations, a member pack whose
+// elements all share the storage, and a union inside a struct. The last
+// line is a store through a pointer to a member of a union followed by a
+// read through the union: with optimization it still sees the store.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      2.5 8
+// CHECK-NEXT: 1
+// CHECK-NEXT: 77 9 9
+// CHECK-NEXT: 2 5
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template <typename... Ts>
+union OneOf {
+    Ts... alts;
+    char none = '\0';
+};
+
+template <typename T>
+union Cell {
+    T value;
+    uint8_t bytes;
+};
+template <>
+union Cell<bool> {
+    bool value;
+    int32_t wide = 77;
+};
+
+struct Outer {
+    int32_t tag;
+    Cell<int64_t> cell;
+    int32_t after;
+};
+
+int64_t mix(Outer* o, int64_t* p) {
+    o->cell.value = 1;
+    *p = 2;
+    return o->cell.value;
+}
+int32_t keep(Outer* o, int64_t* p) {
+    o->after = 5;
+    *p = 6;
+    return o->after;
+}
+
+int32_t main() {
+    OneOf<int32_t, double, int64_t> o;
+    o.alts...[1] = 2.5;
+    printf(c"%g %d\n", o.alts...[1], int32_t(sizeof(OneOf<int32_t, double, int64_t>)));
+    OneOf<> e{};
+    printf(c"%d\n", int32_t(sizeof(OneOf<>)));
+    Cell<bool> b;
+    Cell<int32_t> c{9};
+    printf(c"%d %d %d\n", b.wide, c.value, int32_t(c.bytes));
+    Outer out{1, Cell<int64_t>{3}, 4};
+    printf(c"%lld %d\n", mix(&out, &out.cell.value), keep(&out, &out.cell.value));
+    return 0;
+}

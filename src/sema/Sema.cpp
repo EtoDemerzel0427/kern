@@ -416,6 +416,9 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
     if (auto *R = dyn_cast<RecordDecl>(D))
       checkRecordCycles(R);
   });
+  for (FieldDecl *F : CircularFields)
+    F->setType({});
+  CircularFields.clear();
 
   // Layer 3: function signatures, members first so that an out-of-class
   // definition finds the declaration it belongs to. After this every
@@ -615,6 +618,30 @@ void Sema::checkRecordFields(RecordDecl *R) {
       note(Enum->second->getNameLoc(), "previous declaration is here");
     }
   }
+  // A default value says which member a new union holds, so only one
+  // member can have one.
+  if (R->isUnion()) {
+    const FieldDecl *First = nullptr;
+    for (const FieldDecl *F : R->getFields()) {
+      if (!F->getDefaultInit() || F->getPackIndex() > 0)
+        continue;
+      if (First) {
+        error(F->getNameLoc(),
+              "only one member of a union can have a default value: it is "
+              "the member a new '" + R->getName() + "' holds");
+        note(First->getNameLoc(),
+             "member '" + First->getName() + "' has one already");
+        R->setInvalid();
+        break;
+      }
+      First = F;
+      if (F->isPack()) {
+        error(F->getNameLoc(), "a member pack of a union cannot have a "
+                               "default value: a union holds one member");
+        R->setInvalid();
+      }
+    }
+  }
 }
 
 void Sema::checkRecordCycles(RecordDecl *Root) {
@@ -638,6 +665,11 @@ void Sema::checkRecordCycles(RecordDecl *Root) {
                   "' contain itself, so it would have infinite size; use a "
                   "pointer");
         Reported = true;
+        // Once every class has been looked at the member loses its
+        // type, which breaks the circle for everything that walks the
+        // members of a class.
+        CircularFields.push_back(const_cast<FieldDecl *>(F));
+        const_cast<RecordDecl *>(R)->setInvalid();
       } else if (!llvm::is_contained(Path, Member)) {
         Self(Self, Member);
       }
@@ -677,6 +709,12 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
 }
 
 const FieldDecl *Sema::findUninitializedField(const RecordDecl *R) const {
+  // A union holds the member that has a default value. Without one
+  // nothing says which member a new object holds.
+  if (R->isUnion())
+    return R->getDefaultUnionMember() || R->getFields().empty()
+               ? nullptr
+               : R->getFields()[0];
   for (const FieldDecl *F : R->getFields()) {
     if (F->getDefaultInit() || !F->getType())
       continue;
@@ -799,6 +837,11 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
     if (F->getType() && F->getType().isConst() && !ConstField)
       ConstField = F;
 
+  if (R->isUnion()) {
+    declareUnionSpecialMembers(R);
+    return;
+  }
+
   if (R->hasUserSpecialMember()) {
     // The class manages itself: it gets nothing it did not declare. What
     // it declared "= default" works member by member, so the members have
@@ -884,6 +927,92 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
         Ctx.getReferenceType(Self, /*IsRValue=*/true), SelfRef));
 }
 
+// A union does not know which member it holds, so the compiler can do
+// one thing with it: copy its bytes. That is right as long as every
+// member can be copied that way and needs nothing done when it dies.
+// With any other member the union has to say itself what copying and
+// destroying mean, and has only the operations it declares.
+void Sema::declareUnionSpecialMembers(RecordDecl *R) {
+  const FieldDecl *NeedsCare = nullptr, *NeedsDestruction = nullptr;
+  for (const FieldDecl *F : R->getFields()) {
+    if (!F->getType() || !F->getType()->isRecord())
+      continue;
+    const RecordDecl *M = F->getType()->getRecordDecl();
+    if (!NeedsCare && !M->hasTrivialCopy())
+      NeedsCare = F;
+    if (!NeedsDestruction && M->needsDestruction())
+      NeedsDestruction = F;
+  }
+  const FieldDecl *ConstField = nullptr;
+  for (const FieldDecl *F : R->getFields())
+    if (F->getType() && F->getType().isConst() && !ConstField)
+      ConstField = F;
+
+  // Nobody else destroys the members, so a union with a member that
+  // needs it has to have a destructor that sees to it.
+  const FunctionDecl *Dtor = R->getDestructor();
+  if (NeedsDestruction && (!Dtor || Dtor->isDefaulted())) {
+    error(Dtor ? Dtor->getNameLoc() : R->getNameLoc(),
+          "union '" + R->getName() + "' needs a destructor with a body: its "
+          "member '" + NeedsDestruction->getName() + "' has to be destroyed "
+          "when it is the one the union holds, and only the union's own "
+          "code knows whether it is");
+    note(NeedsDestruction->getNameLoc(),
+         "member '" + NeedsDestruction->getName() + "' is declared here");
+  }
+
+  auto Refuse = [&](FunctionDecl *F, const char *What) {
+    if (!F || !F->isDefaulted() || F->isImplicit())
+      return false;
+    const FieldDecl *Culprit = NeedsCare;
+    bool IsAssign = !F->isConstructor();
+    if (IsAssign && ConstField)
+      Culprit = ConstField;
+    if (!Culprit)
+      return false;
+    error(F->getNameLoc(),
+          llvm::Twine("the ") + What + " of union '" + R->getName() +
+              "' cannot be '= default' because its member '" +
+              Culprit->getName() +
+              (Culprit == ConstField && IsAssign
+                   ? "' is const"
+                   : "' cannot be copied as bytes; write what the operation "
+                     "does for the member the union holds"));
+    if (IsAssign)
+      F->setReturnType({});
+    return true;
+  };
+  if (R->hasUserSpecialMember()) {
+    if (Refuse(R->getCopyConstructor(), "copy constructor"))
+      R->setCopyConstructor(nullptr);
+    if (Refuse(R->getMoveConstructor(), "move constructor"))
+      R->setMoveConstructor(nullptr);
+    if (Refuse(R->getCopyAssignment(), "copy assignment operator"))
+      R->setCopyAssignment(nullptr);
+    if (Refuse(R->getMoveAssignment(), "move assignment operator"))
+      R->setMoveAssignment(nullptr);
+    return;
+  }
+  if (NeedsCare)
+    return;
+  QualType Self = R->getType();
+  R->setCopyConstructor(createImplicitMember(
+      R, FunctionDecl::FunctionKind::Constructor, R->getName(),
+      Ctx.getReferenceType(Self.withConst()), Ctx.getVoidType()));
+  R->setMoveConstructor(createImplicitMember(
+      R, FunctionDecl::FunctionKind::Constructor, R->getName(),
+      Ctx.getReferenceType(Self, /*IsRValue=*/true), Ctx.getVoidType()));
+  if (ConstField)
+    return;
+  QualType SelfRef = Ctx.getReferenceType(Self);
+  R->setCopyAssignment(createImplicitMember(
+      R, FunctionDecl::FunctionKind::Function, "operator=",
+      Ctx.getReferenceType(Self.withConst()), SelfRef));
+  R->setMoveAssignment(createImplicitMember(
+      R, FunctionDecl::FunctionKind::Function, "operator=",
+      Ctx.getReferenceType(Self, /*IsRValue=*/true), SelfRef));
+}
+
 void Sema::checkMemberInits(FunctionDecl *Ctor) {
   const RecordDecl *R = Ctor->getParent();
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
@@ -901,6 +1030,12 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     } else if (Initialized[Field->getIndex()]) {
       error(MI.NameLoc,
             "member '" + MI.Name + "' is initialized more than once");
+      Valid = false;
+    } else if (R->isUnion() && Last) {
+      error(MI.NameLoc,
+            "a union holds one member at a time: '" + MI.Name +
+                "' cannot be initialized as well as '" + Last->getName() +
+                "'");
       Valid = false;
     } else {
       Initialized[Field->getIndex()] = true;
@@ -972,6 +1107,18 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       InitOne(MI, cast<FieldDecl>(Pack->getElements()[K]),
               Ctx.copyArray<Expr *>(Args));
     }
+  }
+
+  // A union: the constructor says which member the new object holds, or
+  // a default value does.
+  if (R->isUnion()) {
+    if (!Last && !R->getDefaultUnionMember() && !Fields.empty() &&
+        Ctor->getMemberInits().empty())
+      error(Ctor->getNameLoc(),
+            "this constructor does not say which member the union holds; "
+            "initialize one in its member initializer list, or give one "
+            "member a default value");
+    return;
   }
 
   // Every member must end up with a value (spec §3.2).
@@ -1930,6 +2077,17 @@ void Sema::checkLocalVar(VarDecl *V) {
         error(V->getNameLoc(), "variable '" + V->getName() +
                                    "' must be initialized; write '" +
                                    V->getName() + "{}' for a zero value");
+        return;
+      }
+      if (Ty->getRecordDecl()->isUnion() &&
+          Ty->getRecordDecl()->getConstructors().empty() &&
+          findUninitializedField(Ty->getRecordDecl())) {
+        error(V->getNameLoc(),
+              "variable '" + V->getName() + "' must be initialized: nothing "
+              "says which member of union '" + Ty->getRecordDecl()->getName() +
+                  "' it holds; write '" + V->getName() +
+                  "{value}' to give its first member a value, or '" +
+                  V->getName() + "{}' for zero");
         return;
       }
       if (const FieldDecl *F = findUninitializedField(Ty->getRecordDecl())) {

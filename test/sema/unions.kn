@@ -1,0 +1,102 @@
+// Unions (spec §4.6): what can go wrong.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Res {
+    int32_t id = 0;
+    Res() {}
+    Res(const Res& o) : id{o.id} {}
+    ~Res() {}
+};
+
+union Two {
+    int32_t a = 1;
+    int32_t b = 2;
+    // CHECK-DAG: :[[@LINE-1]]:13: error: only one member of a union can have a default value: it is the member a new 'Two' holds
+};
+
+union NoDtor {
+// CHECK-DAG: :[[@LINE-1]]:7: error: union 'NoDtor' needs a destructor with a body: its member 'value' has to be destroyed when it is the one the union holds, and only the union's own code knows whether it is
+    char none;
+    Res value;
+};
+
+union DefaultedDtor {
+    char none;
+    Res value;
+    ~DefaultedDtor() = default;
+    // CHECK-DAG: :[[@LINE-1]]:6: error: union 'DefaultedDtor' needs a destructor with a body: its member 'value' has to be destroyed when it is the one the union holds, and only the union's own code knows whether it is
+};
+
+union Careful {
+    char none;
+    Res value;
+    Careful() : none{'\0'} {}
+    Careful(const Careful& o) = default;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the copy constructor of union 'Careful' cannot be '= default' because its member 'value' cannot be copied as bytes; write what the operation does for the member the union holds
+    Careful& operator=(const Careful& o) = default;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: the copy assignment operator of union 'Careful' cannot be '= default' because its member 'value' cannot be copied as bytes; write what the operation does for the member the union holds
+    ~Careful() {}
+};
+
+union Ctor {
+    int32_t i;
+    float f;
+    Ctor() {}
+    // CHECK-DAG: :[[@LINE-1]]:5: error: this constructor does not say which member the union holds; initialize one in its member initializer list, or give one member a default value
+    Ctor(int32_t i, float f) : i{i}, f{f} {}
+    // CHECK-DAG: :[[@LINE-1]]:38: error: a union holds one member at a time: 'f' cannot be initialized as well as 'i'
+    Ctor(float f) : f{f} {}
+};
+
+union Plain {
+    int32_t i;
+    float f;
+};
+
+union Managed {
+    char none;
+    Res value;
+    Managed() : none{'\0'} {}
+    ~Managed() {}
+};
+
+struct Holder {
+    Managed m;
+};
+
+union Self {
+    int32_t i;
+    Self again;
+    // CHECK-DAG: :[[@LINE-1]]:10: error: member 'again' makes 'Self' contain itself, so it would have infinite size; use a pointer
+};
+
+template <typename T>
+union Storage {
+// CHECK-DAG: :[[@LINE-1]]:7: error: union 'Storage' needs a destructor with a body: its member 'value' has to be destroyed when it is the one the union holds, and only the union's own code knows whether it is
+    char none;
+    T value;
+};
+
+int32_t main() {
+    Plain p;
+    // CHECK-DAG: :[[@LINE-1]]:11: error: variable 'p' must be initialized: nothing says which member of union 'Plain' it holds; write 'p{value}' to give its first member a value, or 'p{}' for zero
+    Plain q{1, 2.0};
+    // CHECK-DAG: :[[@LINE-1]]:16: error: a union holds one member at a time: 'Plain{value}' gives its first member, 'i', a value
+    Plain ok{3};
+    Plain wrong{2.5};
+    // CHECK-DAG: :[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'double'; only conversions that keep every value happen implicitly, so write this one out: 'int32_t(...)'
+    Managed m;
+    Managed n = m;
+    // CHECK-DAG: :[[@LINE-1]]:17: error: cannot copy an object of type 'Managed' because 'Managed' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4); it declares no copy constructor
+    m = n;
+    // CHECK-DAG: :[[@LINE-1]]:7: error: cannot assign to an object of type 'Managed' because 'Managed' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4); it declares no assignment operator
+    Holder h;
+    Holder h2 = h;
+    // CHECK-DAG: :[[@LINE-1]]:17: error: cannot copy an object of type 'Holder' because its member 'm' cannot be copied
+    Storage<int32_t> fine{};
+    Storage<Res> bad{};
+    return ok.g;
+    // CHECK-DAG: :[[@LINE-1]]:15: error: 'Plain' has no member named 'g'
+}

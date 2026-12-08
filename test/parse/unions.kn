@@ -1,0 +1,22 @@
+// Unions (spec §4.6): what the parser turns down.
+// RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+union Plain {
+    int32_t i;
+    float f;
+};
+
+union Base : Plain {
+// CHECK-DAG: :[[@LINE-1]]:12: error: a union cannot have a base class
+    int32_t i;
+};
+
+union {
+// CHECK-DAG: :[[@LINE-1]]:7: error: a union needs a name; a union without one, whose members become names of the scope around it, is not implemented
+    int32_t x;
+};
+
+struct Outer {
+    union Inner { int32_t i; };
+    // CHECK-DAG: :[[@LINE-1]]:5: error: nested types are not implemented yet
+};

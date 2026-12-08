@@ -173,7 +173,7 @@ void Dumper::dumpDecl(const Decl *D) {
     const auto *R = cast<RecordDecl>(D);
     header("RecordDecl", R->getLoc())
         << (R->isExported() ? " export " : " ")
-        << (R->isClass() ? "class " : "struct ");
+        << R->getTagName() << ' ';
     if (!R->getSpecQualifier().empty())
       OS << R->getSpecQualifier() << "::";
     OS << R->getName();

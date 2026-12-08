@@ -222,6 +222,8 @@ bool kern::RecordDecl::needsDestruction() const {
   // "~T() = default;" does what no destructor at all does.
   if (Destructor && !Destructor->isDefaulted())
     return true;
+  if (isUnion())
+    return false;
   for (const FieldDecl *F : Fields)
     if (F->getType() && F->getType()->isRecord() &&
         F->getType()->getRecordDecl()->needsDestruction())
@@ -236,9 +238,12 @@ kern::TypeLayout kern::getLayout(QualType T) {
     return getLayout(getRepresentation(T));
   if (T->isRecord()) {
     TypeLayout L;
+    bool IsUnion = T->getRecordDecl()->isUnion();
     for (const FieldDecl *F : T->getRecordDecl()->getFields()) {
       TypeLayout Member = getLayout(F->getType());
-      L.Size = llvm::alignTo(L.Size, Member.Align) + Member.Size;
+      // The members of a union all start at the beginning.
+      L.Size = IsUnion ? std::max(L.Size, Member.Size)
+                       : llvm::alignTo(L.Size, Member.Align) + Member.Size;
       L.Align = std::max(L.Align, Member.Align);
     }
     L.Size = L.Size ? llvm::alignTo(L.Size, L.Align) : 1;
@@ -508,7 +513,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
       R->getDestructor() ? cloneFunction(R->getDestructor(), nullptr, Ctx, 0)
                          : nullptr;
   auto *New = Ctx.create<RecordDecl>(
-      R->getName(), R->getNameLoc(), R->isClass(),
+      R->getName(), R->getNameLoc(), R->getTagKind(),
       Ctx.copyArray<FieldDecl *>(Fields),
       Ctx.copyArray<FunctionDecl *>(Methods),
       Ctx.copyArray<FunctionDecl *>(Constructors), Destructor, R->getRange());

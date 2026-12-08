@@ -73,6 +73,8 @@ private:
   /// references. char, int8_t and uint8_t are the node above all others:
   /// bytes may be used to look at any object.
   llvm::MDNode *scalarNode(QualType T);
+  /// What may be read or written as any type.
+  llvm::MDNode *byteNode();
   /// The node of a class: its members with their offsets. Null for a
   /// class without members.
   llvm::MDNode *recordNode(const RecordDecl *R);
@@ -106,6 +108,9 @@ private:
   struct MemberPath {
     const RecordDecl *Base = nullptr;
     uint64_t Offset = 0;
+    /// The address is that of a member of a union, or of something
+    /// inside one.
+    bool InUnion = false;
   };
   std::vector<MemberPath> Paths;
   llvm::Function *CurFn = nullptr;
@@ -151,8 +156,17 @@ llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
     return Ty;
   // Sema rejected classes that contain themselves, so this recursion ends.
   llvm::SmallVector<llvm::Type *, 8> Elements;
-  for (const FieldDecl *F : R->getFields())
-    Elements.push_back(memoryType(F->getType()));
+  if (R->isUnion()) {
+    // The members share the storage, so there is nothing to list: the
+    // type only has to have the size and the alignment. Each access
+    // says what it reads or writes.
+    TypeLayout L = getLayout(R->getType());
+    Elements.push_back(llvm::ArrayType::get(B.getIntNTy(L.Align * 8),
+                                            L.Size / L.Align));
+  } else {
+    for (const FieldDecl *F : R->getFields())
+      Elements.push_back(memoryType(F->getType()));
+  }
   // An object takes at least one byte (spec §5.1).
   if (Elements.empty())
     Elements.push_back(B.getInt8Ty());
@@ -186,14 +200,20 @@ void CodeGen::emitStore(llvm::Value *V, llvm::Value *Addr, QualType T,
     Store->setMetadata(llvm::LLVMContext::MD_tbaa, Tag);
 }
 
+llvm::MDNode *CodeGen::byteNode() {
+  llvm::MDBuilder MD(Context);
+  if (!ByteNode)
+    ByteNode =
+        MD.createTBAAScalarTypeNode("byte", MD.createTBAARoot("Kern types"));
+  return ByteNode;
+}
+
 llvm::MDNode *CodeGen::scalarNode(QualType T) {
   // An enum and the integers it is stored as may be read through each
   // other's pointers after a reinterpret_cast.
   T = getRepresentation(T);
   llvm::MDBuilder MD(Context);
-  if (!ByteNode)
-    ByteNode =
-        MD.createTBAAScalarTypeNode("byte", MD.createTBAARoot("Kern types"));
+  byteNode();
   const char *Name;
   if (!T || T->isPointer() || T->isReference() || T->isNullPtr())
     Name = "pointer";
@@ -234,8 +254,12 @@ llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
   llvm::SmallVector<std::pair<llvm::MDNode *, uint64_t>, 8> Members;
   for (size_t I = 0; I != R->getFields().size(); ++I) {
     QualType T = R->getFields()[I]->getType();
-    llvm::MDNode *Member =
-        T->isRecord() ? recordNode(T->getRecordDecl()) : scalarNode(T);
+    // What is in a union is not known: it may be anything.
+    llvm::MDNode *Member = !T->isRecord()
+                               ? scalarNode(T)
+                               : T->getRecordDecl()->isUnion()
+                                     ? byteNode()
+                                     : recordNode(T->getRecordDecl());
     if (Member)
       Members.push_back({Member, Layout->getElementOffset(I)});
   }
@@ -252,6 +276,10 @@ llvm::MDNode *CodeGen::accessTag(QualType T, uint32_t AddrInst) {
   llvm::MDBuilder MD(Context);
   llvm::MDNode *Access = scalarNode(T);
   const MemberPath &Path = Paths[AddrInst];
+  // Storage that is shared with members of other types (clang does the
+  // same for a member of a union).
+  if (Path.InUnion)
+    return MD.createTBAAStructTagNode(byteNode(), byteNode(), 0);
   if (llvm::MDNode *Base = Path.Base ? recordNode(Path.Base) : nullptr)
     return MD.createTBAAStructTagNode(Base, Access, Path.Offset);
   return MD.createTBAAStructTagNode(Access, Access, 0);
@@ -415,12 +443,17 @@ void CodeGen::emitFunction(const kir::Function &F) {
         if (I.Opcode == Op::Field) {
           // The member of a member continues the path of the outer one.
           const RecordDecl *R = F.getType(I.Ty)->getRecordDecl();
-          uint64_t Offset = M->getDataLayout()
-                                .getStructLayout(recordType(R))
-                                ->getElementOffset(I.B);
           const MemberPath &Outer = Paths[I.A];
-          Paths[Id] = Outer.Base ? MemberPath{Outer.Base, Outer.Offset + Offset}
-                                 : MemberPath{R, Offset};
+          if (R->isUnion() || Outer.InUnion) {
+            Paths[Id].InUnion = true;
+          } else {
+            uint64_t Offset = M->getDataLayout()
+                                  .getStructLayout(recordType(R))
+                                  ->getElementOffset(I.B);
+            Paths[Id] = Outer.Base
+                            ? MemberPath{Outer.Base, Outer.Offset + Offset}
+                            : MemberPath{R, Offset};
+          }
         }
         break;
       }
@@ -484,6 +517,8 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   }
   case Op::Field: {
     const RecordDecl *R = T->getRecordDecl();
+    if (R->isUnion()) // every member is at the start
+      return A;
     return B.CreateStructGEP(recordType(R), A, I.B,
                              R->getFields()[I.B]->getName());
   }

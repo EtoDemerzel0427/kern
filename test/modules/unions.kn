@@ -1,0 +1,26 @@
+// Unions across modules (spec §4.6). The members of a union are its
+// layout, so they are part of the interface of its module like those of
+// any class.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/unions/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD:      compiling mem
+// COLD-NEXT: compiling (root)
+// FIRST: 11223344 7 5 1 4
+
+// RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O0/mem.kni
+// KNI: export union Word { uint32_t whole = 0x11223344; uint16_t half; };
+
+// The body of a member function of the template changes: the root
+// module made a Storage<Res> from it and is compiled again.
+// RUN: cp %S/Inputs/unions/edits/mem-body.kn %t/src/mem/mem.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// SECOND: 11223344 7 5 2 4
+
+// A member is added: the union is larger now.
+// RUN: cp %S/Inputs/unions/edits/mem-member.kn %t/src/mem/mem.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// THIRD: 11223344 7 5 1 8

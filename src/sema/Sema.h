@@ -135,6 +135,8 @@ private:
   /// Reports a class that contains itself by value, directly or through
   /// other classes: such an object would be infinitely large.
   void checkRecordCycles(RecordDecl *R);
+  /// The members it reported.
+  std::vector<FieldDecl *> CircularFields;
   void checkDefaultMemberInits(RecordDecl *R);
   void checkDefaultMemberInitsImpl(RecordDecl *R);
   /// The first member that has no value when an object is created without
@@ -168,6 +170,8 @@ private:
   /// class that declares no special member of its own (spec §5.4), and
   /// checks the ones written "= default".
   void declareSpecialMembers(RecordDecl *R);
+  /// The part of it for a union.
+  void declareUnionSpecialMembers(RecordDecl *R);
   FunctionDecl *createImplicitMember(RecordDecl *R,
                                      FunctionDecl::FunctionKind Kind,
                                      llvm::StringRef Name, QualType ParamTy,

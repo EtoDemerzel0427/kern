@@ -186,6 +186,7 @@ private:
   /// initializer is written for it.
   void emitDefaultInit(Value Dest, QualType T);
   void emitInitList(const InitListExpr *E, Value Dest);
+  void emitUnionInit(const RecordDecl *R, const Expr *Value0, Value Dest);
   /// Initializes member F of an object of class R, at Addr, from the
   /// default written for it in the class.
   void emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *F,
@@ -363,9 +364,10 @@ Lowerer::Impl::lower(const FunctionDecl *F, const BodyInfo &FunctionInfo) {
     // After the body, the members are destroyed in reverse order. They
     // are registered like local variables declared before the body, so
     // every way out of the destructor destroys them.
+    // Not those of a union: what its destructor does is all that happens.
     const RecordDecl *R = F->getParent();
     for (const FieldDecl *Field : R->getFields())
-      if (needsDestruction(Field->getType()))
+      if (!R->isUnion() && needsDestruction(Field->getType()))
         Cleanups.push_back(
             {B.field(ThisValue, R->getType(), Field->getIndex()),
              Field->getType(), {}});
@@ -407,6 +409,10 @@ void Lowerer::Impl::emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMov
     emitCallTo(Ctor, {Dest, Src});
     return;
   }
+  if (R->isUnion()) { // "= default" in a union: the bytes
+    B.copy(Dest, Src, T);
+    return;
+  }
   // The compiler's version: each member is copied or moved in turn.
   for (const FieldDecl *F : R->getFields()) {
     Value To = B.field(Dest, T, F->getIndex());
@@ -441,6 +447,10 @@ void Lowerer::Impl::emitAssign(Value Dest, Value Src, QualType T, bool IsMove) {
     Args.push_back(Dest);
     Args.push_back(Src);
     emitCallTo(Op, Args);
+    return;
+  }
+  if (R->isUnion()) {
+    B.copy(Dest, Src, T);
     return;
   }
   // The compiler's version: each member is assigned in turn.
@@ -509,7 +519,19 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
 
 void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
   const RecordDecl *R = Ctor->getParent();
+  // A union holds one member: the one the constructor names, or else the
+  // one with a default value.
+  const FieldDecl *Held = nullptr;
+  if (R->isUnion()) {
+    for (const MemberInitInfo &MI : Info->getMemberInits())
+      if (MI.Field)
+        Held = MI.Field;
+    if (!Held)
+      Held = R->getDefaultUnionMember();
+  }
   for (const FieldDecl *F : R->getFields()) {
+    if (R->isUnion() && F != Held)
+      continue;
     Value Addr = B.field(ThisValue, R->getType(), F->getIndex());
     // The value comes from the member initializer list, else from the
     // member's default, else from its type's default constructor.
@@ -776,6 +798,9 @@ void Lowerer::Impl::emitDestroy(Value Addr, QualType T) {
     return;
   }
   // No destructor of its own: only the members have something to do.
+  // Those of a union are not destroyed by anybody but its destructor.
+  if (R->isUnion())
+    return;
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
   for (size_t I = Fields.size(); I-- > 0;)
     if (needsDestruction(Fields[I]->getType()))
@@ -831,6 +856,10 @@ void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T) {
     emitConstructorCall(Ctor, Dest, {});
     return;
   }
+  if (R->isUnion()) {
+    emitUnionInit(R, nullptr, Dest);
+    return;
+  }
   for (const FieldDecl *F : R->getFields()) {
     Value Addr = B.field(Dest, T, F->getIndex());
     if (F->getDefaultInit())
@@ -838,6 +867,25 @@ void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T) {
     else
       emitDefaultInit(Addr, F->getType());
   }
+}
+
+// A union created without a constructor. With a value: its first member
+// gets it. Without: every byte is zero, and then the member that has a
+// default value is given it, or else the first member is created the way
+// its type is without a value.
+void Lowerer::Impl::emitUnionInit(const RecordDecl *R, const Expr *Value0,
+                                  Value Dest) {
+  QualType T = R->getType();
+  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  if (Value0) {
+    emitInit(Value0, B.field(Dest, T, 0), Fields[0]->getType());
+    return;
+  }
+  B.zero(Dest, T);
+  if (const FieldDecl *F = R->getDefaultUnionMember())
+    emitDefaultMemberInit(R, F, B.field(Dest, T, F->getIndex()));
+  else if (!Fields.empty() && isAggregate(Fields[0]->getType()))
+    emitDefaultInit(B.field(Dest, T, 0), Fields[0]->getType());
 }
 
 void Lowerer::Impl::emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *F,
@@ -877,6 +925,10 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
       }
     }
     emitConstructorCall(Ctor, Dest, Args);
+    return;
+  }
+  if (R->isUnion()) {
+    emitUnionInit(R, Args.empty() ? nullptr : Args[0], Dest);
     return;
   }
   for (const FieldDecl *F : R->getFields()) {

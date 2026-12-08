@@ -1,0 +1,23 @@
+// Plain data: copied as bytes wherever it is used.
+export union Word {
+    uint32_t whole = 0x11223344;
+    uint16_t half;
+};
+
+export struct Res {
+    int32_t id;
+    Res(int32_t id) : id{id} {}
+    Res(const Res& o) : id{o.id + 100} {}
+    ~Res() {}
+};
+
+// A union template with a member that may need care: it has what it
+// declares, and its user says which member is there.
+export template <typename T>
+union Storage {
+    char none;
+    T value;
+    Storage() : none{'\0'} {}
+    ~Storage() {}
+    int32_t tag() const { return 2; }
+};

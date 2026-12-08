@@ -383,7 +383,7 @@ enum class Color : uint8_t { Red, Green, Blue };
 - 保留 `union`，按 C++11 的 unrestricted union 处理，主要给库作者用（`std::optional`、`std::expected`、`std::variant` 都靠它实现）。读取非活跃成员是 UB；类型双关请用 `std::bit_cast`。
 - 没有位域。
 
-**目前实现到哪里（M4k、M4l）**。`enum class` 已经实现，`union` 还没有。
+**目前实现到哪里（M4k、M4l、M5）**。`enum class` 和 `union` 都已经实现，`union` 的细节在本节最后。
 
 ```cpp
 export enum class Color : uint8_t { Red, Green = 5, Blue, };   // 6
@@ -456,6 +456,39 @@ Color d = Color(n);                // 反过来也是
 实现上枚举只存在到语义分析为止：KIR 和后端看到的是底层整数类型。别名分析（TBAA）也按底层类型算，所以通过 `reinterpret_cast` 得到的 `uint8_t*` 读一个 `Color` 是有定义的。
 
 测试：`test/codegen/run-enums.kn`、`test/sema/enums.kn`、`test/parse/enums.kn`、`test/parse/enums-not-yet.kn`、`test/modules/enums.kn`；运算符函数：`test/codegen/run-enum-operators.kn`、`test/sema/enum-operators.kn`、`test/modules/enum-operators.kn`；模板值参数：`test/codegen/run-enum-template-values.kn`、`test/sema/enum-template-values.kn`、`test/modules/enum-template-values.kn`；函数里的枚举和 `using enum`：`test/codegen/run-local-enums.kn`、`test/sema/local-enums.kn`；类里的枚举：`test/codegen/run-member-enums.kn`、`test/sema/member-enums.kn`、`test/modules/member-enums.kn`。
+
+#### union（M5）
+
+```cpp
+union Number { int64_t i; double d; };          // 都是数值：按字节拷贝
+
+template <typename T>
+union Storage {                                  // optional<T> 的存储
+    char none;
+    T value;
+    Storage() : none{'\0'} {}
+    ~Storage() {}                                // 什么都不做：外面的类知道里面有没有 T
+};
+```
+
+- **所有成员从同一个地址开始**，大小是最大的成员（向上取到对齐的倍数），对齐是成员里最严的。默认访问权限是 `public`。可以有构造函数、析构函数、成员函数；可以是模板，可以特化；成员可以是成员包（`Ts... alts;`，每个元素都从头开始，这就是 `variant` 的存储）。
+- **编译器不记录现在放的是哪个成员。** 读一个不是最后写入的成员是 UB，编译器不检查。换成员用 `std::construct_at(&u.value, ...)` 和 `std::destroy_at(&u.value)`（§11）。
+- **创建时放的是哪个成员**：
+  - 没有构造函数的 union：`U{x}` 把 `x` 给第一个成员；`U{}` 先把所有字节清零，然后如果有成员写了默认值就用那个默认值，否则第一个成员按它的类型默认创建。`U{a, b}` 是错误。
+  - 最多一个成员可以有默认值，有默认值的那个就是新对象里放的成员。
+  - `U u;`（不写初始值）要求有一个成员有默认值，或者有无参构造函数，否则报错。C++ 里这样的 `u` 是未初始化的。
+  - 构造函数的初始化列表只能初始化一个成员；一个都不写，又没有成员有默认值，报错。所以"空"的状态要有一个占位成员，像上面的 `none`。
+- **编译器只会对 union 做一件事：拷贝它的字节。** 所以：
+  - 所有成员都能按字节拷贝（没有自己的特殊成员函数）的 union，拷贝、移动、赋值都是复制字节，不需要析构。
+  - 只要有一个成员不能按字节拷贝，这个 union 就只有它自己声明的那些操作：不写拷贝构造函数就不能拷贝，`= default` 是错误。
+  - 只要有一个成员需要析构，这个 union 就必须写一个带函数体的析构函数，否则在定义处（模板是实例化处）报错。union 的析构函数执行完以后不会去析构任何成员，要析构哪个成员由函数体自己决定，通常是什么都不做，交给包着它的类。
+  - C++ 的规则是同一个意思，区别在报错时机：C++ 把这些操作定为 deleted，用到才报错；Kern 对析构函数在定义时就报，因为一个不能销毁的 union 没有用处。
+- **union 作为成员**：包着它的类按普通规则办，union 不能拷贝时这个类也不能自动拷贝，要自己写。
+- **别名规则（§11）**：通过 union 的成员读写，按"可能和任何读写重叠"处理，不参与按类型的别名优化。先 `u.value = 1`，再通过一个 `int64_t*` 写，再读 `u.value`，读到的是后写的值。clang 也是这样做的。
+- **还没有的**：没有名字的 union（成员直接成为外层类的名字）；写在类里面的 union（嵌套类型都还没有）；指定成员的初始化 `U{.d = 1.0}`，所以没有构造函数的 union 只能从第一个成员开始，要从别的成员开始得写构造函数。
+- 实现：`RecordDecl` 多了一个种类（`struct`/`class`/`union`）。KIR 里取 union 的成员还是 `field` 指令；LLVM IR 里 union 是一个大小和对齐正确的整数数组，`field` 就是原地址。
+
+测试：`test/codegen/run-unions.kn`、`run-union-templates.kn`、`ir-unions.kn`，`test/sema/unions.kn`、`test/parse/unions.kn`，跨模块：`test/modules/unions.kn`。
 
 ### 4.7 其他
 
@@ -1133,7 +1166,7 @@ private:
   类的成员按它自己的类型算：通过 `int32_t*` 读写某个对象的 `int32_t` 成员是允许的。
 - 有这条规则，是为了让优化器知道哪些读写互不相干。例如 `vector<int32_t>` 往元素里写一个 `int32_t` 之后，它的三个指针成员不可能被改掉，不用从内存里重新读。没有这条规则，循环里每写一个元素都要重读一遍。代价是 `*reinterpret_cast<float*>(&i)` 这种写法成了 UB，而且编译器不报错：它查不出一个指针实际指向什么。Rust、Swift、Zig 没有这条规则，它们靠别的信息（Rust 的 `&mut` 独占）得到同样的优化；Kern 的指针和引用同 C++，没有那些信息。
 - `-O1` 及以上，编译器按这条规则给每次读写标上类型（LLVM 的 TBAA）。`-fno-strict-aliasing` 关掉它：这时按别的类型读写不会被优化掉，但语言上仍然是 UB。`-O0` 不做这项优化。
-- `union`（§4.6）还没有实现。实现时，通过 `union` 成员的读写要按"可能和它的任何成员重叠"处理。
+- 通过 `union`（§4.6）的成员读写，按"可能和任何读写重叠"处理，不标类型。
 
 ---
 

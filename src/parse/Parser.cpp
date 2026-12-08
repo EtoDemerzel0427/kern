@@ -58,7 +58,7 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
         ++I;
       continue;
     }
-    if (Tokens[I].isOneOf(tok::kw_struct, tok::kw_class) &&
+    if (Tokens[I].isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union) &&
         Tokens[I + 1].is(tok::identifier)) {
       // "struct std::hash<Point>" specializes a template of another
       // module; it defines no name here. What is declared inside it is
@@ -102,7 +102,8 @@ void Parser::collectTemplateNames(llvm::ArrayRef<Token> Tokens,
     bool IsAlias = false;
     for (size_t K = J; K + 1 < Tokens.size() &&
                        !Tokens[K].isOneOf(tok::semi, tok::l_brace, tok::eof,
-                                          tok::kw_struct, tok::kw_class);
+                                          tok::kw_struct, tok::kw_class,
+                                          tok::kw_union);
          ++K)
       if (Tokens[K].is(tok::kw_using)) {
         if (Tokens[K + 1].is(tok::identifier))
@@ -136,7 +137,7 @@ void Parser::collectTemplateNames(llvm::ArrayRef<Token> Tokens,
           SkipBalanced(tok::l_brace, tok::r_brace);
         continue;
       }
-      if (Tokens[J].isOneOf(tok::kw_struct, tok::kw_class)) {
+      if (Tokens[J].isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
         if (J + 1 < Tokens.size() && Tokens[J + 1].is(tok::identifier))
           Names.insert(Tokens[J + 1].getText());
         break;
@@ -902,7 +903,7 @@ Decl *Parser::parseTemplateDecl() {
   }
   // "template<> struct hash<Point> { ... };"
   if (tryConsume(tok::greater)) {
-    if (!cur().isOneOf(tok::kw_struct, tok::kw_class)) {
+    if (!cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
       errorAtCur("only a class template can be specialized (spec §8.3); "
                  "for a function, write an overload");
       return nullptr;
@@ -1217,7 +1218,7 @@ Decl *Parser::parseDeclAfterExport() {
 
   llvm::SMLoc Start = cur().getLocation();
 
-  if (cur().isOneOf(tok::kw_struct, tok::kw_class))
+  if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union))
     return parseRecordDecl();
   if (cur().is(tok::kw_using))
     return parseAlias();
@@ -1406,7 +1407,7 @@ Decl *Parser::parseDeclAfterExport() {
 }
 
 // record-decl:
-//   ('struct' | 'class') name '{' member* '}' ';'
+//   ('struct' | 'class' | 'union') name '{' member* '}' ';'
 // member:
 //   ('public' | 'protected' | 'private') ':'
 //   field
@@ -1414,7 +1415,13 @@ Decl *Parser::parseDeclAfterExport() {
 RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   uint32_t FirstExpr = Ctx.getNextExprId();
   llvm::SMLoc Start = cur().getLocation();
-  bool IsClass = consume().is(tok::kw_class);
+  tok::TokenKind Keyword = consume().getKind();
+  TagKind Tag = Keyword == tok::kw_class   ? TagKind::Class
+                : Keyword == tok::kw_union ? TagKind::Union
+                                           : TagKind::Struct;
+  const char *TagName = Tag == TagKind::Class   ? "class"
+                        : Tag == TagKind::Union ? "union"
+                                                : "struct";
 
   // "struct std::hash<Point>": the template may be another module's.
   llvm::StringRef Qualifier;
@@ -1425,9 +1432,13 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       consume();
   }
 
+  if (Tag == TagKind::Union && cur().is(tok::l_brace)) {
+    errorAtCur("a union needs a name; a union without one, whose members "
+               "become names of the scope around it, is not implemented");
+    return nullptr;
+  }
   if (cur().isNot(tok::identifier)) {
-    errorAtCur(llvm::Twine("expected a name after '") +
-               (IsClass ? "class" : "struct") + "'");
+    errorAtCur(llvm::Twine("expected a name after '") + TagName + "'");
     return nullptr;
   }
   Token Name = consume();
@@ -1448,7 +1459,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   if (InTemplate && cur().is(tok::semi)) {
     consume();
     auto *R = Ctx.create<RecordDecl>(
-        Name.getText(), Name.getLocation(), IsClass,
+        Name.getText(), Name.getLocation(), Tag,
         llvm::ArrayRef<FieldDecl *>(), llvm::ArrayRef<FunctionDecl *>(),
         llvm::ArrayRef<FunctionDecl *>(), nullptr, rangeFrom(Start));
     R->setDeclarationOnly();
@@ -1461,16 +1472,19 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     return nullptr;
   }
   if (cur().is(tok::colon)) {
-    errorAtCur("inheritance is not implemented yet");
+    errorAtCur(Tag == TagKind::Union
+                   ? "a union cannot have a base class"
+                   : "inheritance is not implemented yet");
     return nullptr;
   }
   if (!expect(tok::l_brace, "to begin the definition of '" + Name.getText() +
                                 "'"))
     return nullptr;
 
-  // The one difference between the two keywords, as in C++.
-  AccessSpecifier Access =
-      IsClass ? AccessSpecifier::Private : AccessSpecifier::Public;
+  // The one difference between 'struct' and 'class', as in C++. A union
+  // starts out public like a struct.
+  AccessSpecifier Access = Tag == TagKind::Class ? AccessSpecifier::Private
+                                                 : AccessSpecifier::Public;
   ClassScope InClass(*this, Name.getText());
 
   llvm::SmallVector<EnumDecl *, 2> Enums;
@@ -1524,7 +1538,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   // Easy to forget, and what follows is unaffected, so the class is kept.
   expect(tok::semi, "after the class definition");
 
-  auto *R = Ctx.create<RecordDecl>(Name.getText(), Name.getLocation(), IsClass,
+  auto *R = Ctx.create<RecordDecl>(Name.getText(), Name.getLocation(), Tag,
                                    Ctx.copyArray<FieldDecl *>(Fields),
                                    Ctx.copyArray<FunctionDecl *>(Methods),
                                    Ctx.copyArray<FunctionDecl *>(Constructors),
@@ -1577,6 +1591,7 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     return nullptr;
   case tok::kw_struct:
   case tok::kw_class:
+  case tok::kw_union:
     errorAtCur("nested types are not implemented yet");
     return nullptr;
   case tok::kw_operator:

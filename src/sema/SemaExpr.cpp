@@ -236,6 +236,16 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
             "gets only the ones it declares (spec §5.4); it declares no " +
             (Source == InitSource::Move ? "move or copy" : "copy") +
             " constructor";
+    } else if (R->isUnion()) {
+      for (const FieldDecl *F : R->getFields())
+        if (F->getType() && F->getType()->isRecord() &&
+            !F->getType()->getRecordDecl()->hasTrivialCopy()) {
+          Why = "'" + R->getName().str() + "' is a union and its member '" +
+                F->getName().str() + "' cannot be " + Operation +
+                " as bytes; a union with such a member has only the "
+                "operations it declares";
+          break;
+        }
     } else {
       for (const FieldDecl *F : R->getFields()) {
         if (!F->getType() || !F->getType()->isRecord())
@@ -1015,6 +1025,16 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
             "' declares a destructor or a copy or move operation, and then "
             "gets only the ones it declares (spec §5.4); it declares no "
             "assignment operator";
+    } else if (R->isUnion()) {
+      for (const FieldDecl *F : R->getFields())
+        if (F->getType() && F->getType()->isRecord() &&
+            !F->getType()->getRecordDecl()->hasTrivialCopy()) {
+          Why = "'" + R->getName().str() + "' is a union and its member '" +
+                F->getName().str() + "' cannot be assigned as bytes; a "
+                "union with such a member has only the operations it "
+                "declares";
+          break;
+        }
     } else {
       for (const FieldDecl *F : R->getFields())
         if (F->getType() && F->getType()->isRecord() &&
@@ -1671,7 +1691,14 @@ QualType Sema::checkInitList(InitListExpr *E) {
         Valid = false;
         break;
       }
-    if (Valid && Args.size() > Fields.size()) {
+    if (Valid && R->isUnion() && Args.size() > 1) {
+      error(Args[1]->getLoc(),
+            "a union holds one member at a time: '" + R->getName() +
+                "{value}' gives its first member, '" + Fields[0]->getName() +
+                "', a value");
+      note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      Valid = false;
+    } else if (Valid && Args.size() > Fields.size()) {
       error(Args[Fields.size()]->getLoc(),
             "too many values for '" + R->getName() + "', which has " +
                 llvm::Twine(Fields.size()) +
@@ -1690,9 +1717,13 @@ QualType Sema::checkInitList(InitListExpr *E) {
       if (!Converted)
         Valid = false;
     }
-    // The members without a value are created from their defaults.
+    // The members without a value are created from their defaults. In a
+    // union that is one member: the one with a default value, or else
+    // the first.
     for (size_t I = Args.size(); Valid && I < Fields.size(); ++I) {
       const FieldDecl *F = Fields[I];
+      if (R->isUnion() && (I != 0 || R->getDefaultUnionMember()))
+        break;
       if (F->getDefaultInit() || !F->getType() || !F->getType()->isRecord())
         continue;
       const RecordDecl *Member = F->getType()->getRecordDecl();

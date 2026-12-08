@@ -1,0 +1,132 @@
+// Unions (spec §4.6): the members share one piece of storage. One made of
+// plain data is copied as bytes. One with a member that needs care has
+// the operations it declares, and never destroys a member by itself.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      40 80
+// CHECK-NEXT: 1.5 8 8
+// CHECK-NEXT: 0
+// CHECK-NEXT: 7 9 16
+// CHECK-NEXT: 1020304 1020304 4
+// CHECK-NEXT: make 3
+// CHECK-NEXT: slot 3
+// CHECK-NEXT: drop 3
+// CHECK-NEXT: size 4
+// CHECK-NEXT: make 1
+// CHECK-NEXT: copy 1
+// CHECK-NEXT: 1 101 5 0
+// CHECK-NEXT: drop 101
+// CHECK-NEXT: drop 1
+// CHECK-NEXT: 1 1 0 0
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+// Plain data: the compiler copies the bytes.
+union Number {
+    int64_t i;
+    double d;
+    uint8_t first;
+};
+
+struct Tagged {
+    bool is_int = true;
+    Number n = Number{7};
+};
+
+// One member has a default value: that is what a new object holds.
+union Reg {
+    uint32_t word = 0x01020304;
+    uint16_t half;
+};
+
+struct Res {
+    int32_t id;
+    Res(int32_t id) : id{id} { printf(c"make %d\n", id); }
+    Res(const Res& o) : id{o.id + 100} { printf(c"copy %d\n", o.id); }
+    ~Res() { printf(c"drop %d\n", id); }
+};
+
+// A member that needs care: the union says what happens, and is told
+// from outside which member it holds.
+union Slot {
+    char none;
+    Res value;
+    Slot() : none{'\0'} {}
+    Slot(int32_t id) : value{id} {}
+    ~Slot() {}
+    int32_t id() const { return value.id; }
+};
+
+// A union template: the storage of an "optional".
+template <typename T>
+union Storage {
+    char none;
+    T value;
+    Storage() : none{'\0'} {}
+    ~Storage() {}
+};
+
+template <typename T>
+class Maybe {
+public:
+    Maybe() {}
+    Maybe(const T& v) : has{true} { std::construct_at(&s.value, v); }
+    ~Maybe() {
+        if (has) {
+            std::destroy_at(&s.value);
+        }
+    }
+    bool has_value() const { return has; }
+    T& get() { return s.value; }
+private:
+    Storage<T> s;
+    bool has = false;
+};
+
+Number twice(Number n) {
+    n.i = n.i * 2;
+    return n;
+}
+
+int32_t main() {
+    Number a{40};
+    Number b = twice(a);
+    printf(c"%lld %lld\n", a.i, b.i);
+    b.d = 1.5;
+    Number c = b;
+    c = b;
+    printf(c"%g %d %d\n", c.d, int32_t(sizeof(Number)), int32_t(alignof(Number)));
+
+    Number z{};
+    printf(c"%lld\n", z.i);
+
+    Tagged t;
+    Tagged u = t;
+    u.n.i = 9;
+    printf(c"%lld %lld %d\n", t.n.i, u.n.i, int32_t(sizeof(Tagged)));
+
+    Reg r;
+    Reg r2{};
+    printf(c"%x %x %d\n", r.word, r2.word, int32_t(sizeof(Reg)));
+
+    {
+        Slot s{3};
+        printf(c"slot %d\n", s.id());
+        std::destroy_at(&s.value);
+        Slot empty;
+        printf(c"size %d\n", int32_t(sizeof(Slot)));
+    }
+    {
+        Res one{1};
+        Maybe<Res> m{one};
+        Maybe<Res> none;
+        Maybe<int64_t> n{int64_t(5)};
+        printf(c"%d %d %lld %d\n", int32_t(m.has_value()), m.get().id, n.get(),
+               int32_t(none.has_value()));
+    }
+    printf(c"%d %d %d %d\n", int32_t(std::is_trivially_copyable_v<Number>),
+           int32_t(std::is_trivially_destructible_v<Number>),
+           int32_t(std::is_trivially_copyable_v<Slot>),
+           int32_t(std::is_trivially_destructible_v<Slot>));
+    return 0;
+}
