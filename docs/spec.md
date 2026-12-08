@@ -383,6 +383,33 @@ enum class Color : uint8_t { Red, Green, Blue };
 - 保留 `union`，按 C++11 的 unrestricted union 处理，主要给库作者用（`std::optional`、`std::expected`、`std::variant` 都靠它实现）。读取非活跃成员是 UB；类型双关请用 `std::bit_cast`。
 - 没有位域。
 
+**目前实现到哪里（M4k）**。`enum class` 已经实现，`union` 还没有。
+
+```cpp
+export enum class Color : uint8_t { Red, Green = 5, Blue, };   // 6
+enum class Level : int8_t { Low = -1, Mid, High = int8_t(Color::Blue) + 1 };
+
+Color c = Color::Blue;
+int32_t n = int32_t(c);            // 转成整数要写出来
+Color d = Color(n);                // 反过来也是
+```
+
+- **写法**。`enum class 名字 : 整数类型 { ... };`，`: 类型` 可以不写，默认是 `int32_t`。最后一个名字后面可以有逗号。只能写在命名空间作用域，可以 `export`；类里面和函数里面还不行。没有前置声明：命名空间作用域里本来就不讲声明顺序。
+- **值**。不写就是前一个加一，第一个是 0。写出来的值是整数常量表达式，可以用前面的名字（`B = int32_t(E::A) + 1`）和别的枚举、别的模块的枚举。值必须是底层类型能表示的；"前一个加一"超出范围也报错，不回绕。两个名字可以是同一个值，名字不能重复。
+- **名字写在类型后面**：`Color::Red`，别的模块写 `gfx::Color::Red`。类型可以是别名，也可以是模板参数（`T::A`，实例化时 `T` 必须是枚举）。
+- **是一个独立的类型**。`f(Color)` 和 `f(uint8_t)` 是两个重载，符号名里是枚举的名字。`sizeof`、对齐、传参方式和底层类型一样。
+- **不和别的类型互相隐式转换**，包括它自己的底层类型。显式转换只有和整数之间的：`int32_t(c)`、`Color(n)`、`static_cast`。转成 `bool`、`char`、浮点要先转成整数。`Color{2}` 不行，花括号是初始化，不是转换。
+- **能做的运算**：同一个枚举之间的六种比较（按值比），赋值、拷贝、`?:`。没有算术和位运算；给枚举写运算符函数还没有实现（§5.6 的位置规则目前只认类）。
+- **不能直接传给 C 的可变参数函数**（`printf`）：那边没有类型说明该按什么读，要先转成整数。
+- **`switch`**（§7.3）。`case` 的值必须是同一个枚举的。没有 `default` 时每个名字都要有 `case`，缺了报错并列出缺的名字；这样以后给枚举加名字，所有没写 `default` 的 `switch` 都会报错，而不是悄悄什么也不做。
+- **一个值不是任何名字时**（`Color(77)`，转换不检查）：有 `default` 的走 `default`；没有 `default` 的 `switch` 在那里停止程序（trap）。所以写全了的 `switch` 后面不需要再写 `return`，编译器知道走不到那里。C++ 里这种情况是从 `switch` 后面继续执行，函数没有返回值就是未定义行为，GCC 因此对写全了的 `switch` 也报"可能走到函数末尾"的警告。
+- **模块**。整个枚举都算进模块的接口：名字、写出来的值、底层类型，以及算值的时候用到的别的模块的名字。改一个值，用到它的模块都重编。
+- **还没有的**：枚举类型的模板值参数（`template<Color C>`）、类里和函数里的枚举、枚举的运算符函数、`using enum`。
+
+实现上枚举只存在到语义分析为止：KIR 和后端看到的是底层整数类型。别名分析（TBAA）也按底层类型算，所以通过 `reinterpret_cast` 得到的 `uint8_t*` 读一个 `Color` 是有定义的。
+
+测试：`test/codegen/run-enums.kn`、`test/sema/enums.kn`、`test/parse/enums.kn`、`test/parse/enums-not-yet.kn`、`test/modules/enums.kn`。
+
 ### 4.7 其他
 
 - 类型别名只能用 `using`，没有 `typedef`。细节见下面"类型别名"。
@@ -624,7 +651,7 @@ switch (c) {
 - 对 `enum class` 做 `switch` 时，如果没有 `default`，就必须覆盖所有枚举值，否则报错。
 - 只能对整数、`char` 和 `enum class` 做 `switch`。
 
-**目前实现到哪里（M4j）**。整数和 `char` 的 `switch` 已经实现；`enum class` 还没有（语言里还没有枚举，§4.6），所以上面第二条和 panic 结尾也还没有。细节：
+**目前实现到哪里（M4j、M4k）**。三种 `switch` 都已经实现；以 panic 结尾还没有（要等标准库）。枚举的部分见 §4.6，其余细节：
 
 - **连着写的标签共用后面的语句**：`case 1: case 2: f(); break;`。标签后面什么都没有、直接是下一个标签，不算"非空的 case"，不需要 `[[fallthrough]]`。
 - **"结束"是按结构判断的**，和"函数是否一定返回"用同一套分析：最后是 `break`/`return`/`continue`，或者 `if`/`else` 两边都结束，或者不会结束的循环。不看条件的值。
@@ -747,7 +774,7 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 
 - concepts 已经有了，见 §8.7。
 - 默认模板实参、变量模板、成员模板。别名模板见 §4.7。
-- 值参数的类型不能是前面的类型参数（`template<typename T, T v>`），也不能是 `enum class`（还没有枚举）。
+- 值参数的类型不能是前面的类型参数（`template<typename T, T v>`），也不能是 `enum class`（还没有实现）。
 - §8.3 的全特化已经有了。
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。
 - 类模板实参推导（CTAD）：`Box b{1};` 不行，要写 `Box<int32_t> b{1};`。
@@ -1192,7 +1219,8 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4g（已完成） | concepts（§8.7）：`concept`、`requires` 表达式、`requires` 子句和三种简写、成员函数的 `requires`、按约束的包含关系选候选 | `test/codegen/run-concepts.kn`；跨模块：`test/modules/concepts.kn` |
 | M4h（已完成） | 类型别名和别名模板（§4.7） | `test/codegen/run-aliases.kn`；跨模块和增量：`test/modules/aliases.kn` |
 | M4i（已完成） | 没有导出的函数是内部链接（§2.7） | `test/modules/linkage.kn` |
-| M4j（已完成） | 整数和 `char` 的 `switch`（§7.3）；`enum class` 的部分等枚举 | `test/codegen/run-switch.kn`、`test/sema/switch.kn` |
+| M4j（已完成） | 整数和 `char` 的 `switch`（§7.3） | `test/codegen/run-switch.kn`、`test/sema/switch.kn` |
+| M4k（已完成） | `enum class`（§4.6），对枚举的 `switch` 和穷尽检查（§7.3） | `test/codegen/run-enums.kn`、`test/sema/enums.kn`；跨模块和增量：`test/modules/enums.kn` |
 | M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |

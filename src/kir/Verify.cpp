@@ -338,6 +338,7 @@ void Verifier::checkCall(uint32_t Id, Block B, uint32_t Pos) {
     return;
   }
   auto Check = [&](size_t Index, QualType T, const char *What) {
+    T = getRepresentation(T);
     uint32_t Arg = Args[Index];
     if (Arg == 0 || Arg >= F.getNumInsts())
       return;
@@ -363,7 +364,7 @@ void Verifier::checkCall(uint32_t Id, Block B, uint32_t Pos) {
       fail(Id) << "passes %" << Arg << " where '" << getSymbolName(Callee)
                << "' takes the address of an object\n";
 
-  QualType Ret = Callee->getReturnType();
+  QualType Ret = getRepresentation(Callee->getReturnType());
   QualType Stated = F.getType(I.Ty);
   bool Same;
   if (Ret->isRecord()) // built at the address passed first
@@ -517,6 +518,7 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     return;
   case Op::Jump:
   case Op::Unreachable:
+  case Op::Trap:
     return;
   case Op::Branch:
     Use(I.A, ValueKind::Bool);
@@ -529,7 +531,7 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     return;
   }
   case Op::Return: {
-    QualType Ret = F.getDecl()->getReturnType();
+    QualType Ret = getRepresentation(F.getDecl()->getReturnType());
     bool HasValue = !Ret->isVoid() && !Ret->isRecord();
     if (HasValue != (I.Flags == 1)) {
       fail(Id) << (HasValue ? "returns nothing from" : "returns a value from")

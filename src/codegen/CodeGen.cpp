@@ -88,6 +88,7 @@ private:
   llvm::Value *emitAllocate(llvm::Value *Count, QualType Elem);
   /// Aborts the program if Cond is true.
   void emitTrapIf(llvm::Value *Cond);
+  llvm::BasicBlock *getTrapBlock();
 
   llvm::LLVMContext &Context;
   std::unique_ptr<llvm::Module> M;
@@ -118,6 +119,7 @@ private:
 //===----------------------------------------------------------------------===//
 
 llvm::Type *CodeGen::valueType(QualType T) {
+  T = getRepresentation(T); // an enum is the integers it is stored as
   // LLVM pointers carry no pointee type; every pointer is just "ptr".
   // A reference is an address too: the address of the object it names.
   if (!T || T->isPointer() || T->isNullPtr() || T->isReference())
@@ -185,6 +187,9 @@ void CodeGen::emitStore(llvm::Value *V, llvm::Value *Addr, QualType T,
 }
 
 llvm::MDNode *CodeGen::scalarNode(QualType T) {
+  // An enum and the integers it is stored as may be read through each
+  // other's pointers after a reinterpret_cast.
+  T = getRepresentation(T);
   llvm::MDBuilder MD(Context);
   if (!ByteNode)
     ByteNode =
@@ -301,6 +306,7 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
   // Integers narrower than a register must say how they are extended; some
   // C ABIs (arm64 on macOS, for one) let the callee rely on it.
   auto ExtAttr = [](QualType T) {
+    T = getRepresentation(T);
     if (T->isReference())
       return llvm::Attribute::None;
     if (T->isBool() || T->isChar() ||
@@ -557,6 +563,9 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   case Op::Unreachable:
     B.CreateUnreachable();
     return nullptr;
+  case Op::Trap:
+    B.CreateBr(getTrapBlock());
+    return nullptr;
 
   case Op::Invalid:
   case Op::Slot:
@@ -573,7 +582,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
 // Operations that need more than one instruction
 //===----------------------------------------------------------------------===//
 
-void CodeGen::emitTrapIf(llvm::Value *Cond) {
+llvm::BasicBlock *CodeGen::getTrapBlock() {
   // One trap block per function, shared by all checks in it.
   if (!TrapBlock) {
     llvm::IRBuilderBase::InsertPointGuard Guard(B);
@@ -583,8 +592,13 @@ void CodeGen::emitTrapIf(llvm::Value *Cond) {
         llvm::Intrinsic::getOrInsertDeclaration(M.get(), llvm::Intrinsic::trap));
     B.CreateUnreachable();
   }
+  return TrapBlock;
+}
+
+void CodeGen::emitTrapIf(llvm::Value *Cond) {
+  llvm::BasicBlock *Trap = getTrapBlock();
   llvm::BasicBlock *Continue = llvm::BasicBlock::Create(Context, "cont", CurFn);
-  B.CreateCondBr(Cond, TrapBlock, Continue);
+  B.CreateCondBr(Cond, Trap, Continue);
   B.SetInsertPoint(Continue);
 }
 

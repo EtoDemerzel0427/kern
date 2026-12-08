@@ -1,0 +1,68 @@
+// enum class (spec §4.6): a type of its own, stored as an integer. Its
+// names are written after the type, nothing converts to or from it
+// without a cast, and a switch without 'default' has a case for each name.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// RUN: not --crash %t invalid
+// RUN: not --crash %t.opt invalid
+// CHECK:      6 5 -1 7
+// CHECK-NEXT: red green blue
+// CHECK-NEXT: 1 2 1
+// CHECK-NEXT: 1 1 1
+// CHECK-NEXT: red 1 2
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+enum class Color : uint8_t { Red, Green = 5, Blue, };
+enum class Level : int8_t { Low = -1, Mid, High = int8_t(Color::Blue) + 1 };
+enum class Plain { A, B };
+using Shade = Color;
+
+struct Pixel {
+    Color c = Color::Green;
+    Level l = Level::Low;
+};
+
+const char* name(Color c) {
+    switch (c) {
+        case Color::Red:   return c"red";
+        case Color::Green: return c"green";
+        case Shade::Blue:  return c"blue";
+    }
+}
+
+int32_t rank(Level l) {
+    switch (l) {
+        case Level::Low: return 1;
+        default: return 2;
+    }
+}
+
+template<typename T>
+int32_t first(T v) { return int32_t(v) - int32_t(T::A); }
+
+bool same(Color a, Color b) { return a == b; }
+int32_t over(Color c) { return 1; }
+int32_t over(uint8_t c) { return 2; }
+
+int32_t main(int32_t argc, char** argv) {
+    Color c = Color::Blue;
+    Pixel p;
+    constexpr Color k = Color::Green;
+    static_assert(int32_t(k) == 5);
+    static_assert(sizeof(Color) == 1 && sizeof(Plain) == 4);
+    static_assert(Level::Low < Level::Mid);
+    printf(c"%d %d %d %d\n", int32_t(c), int32_t(p.c), int32_t(p.l), int32_t(Level::High));
+    printf(c"%s %s %s\n", name(Color::Red), name(p.c), name(c));
+    printf(c"%d %d %d\n", rank(Level::Low), rank(Level::High), first(Plain::B));
+    printf(c"%d %d %d\n", int32_t(same(c, Color(6))), int32_t(c != Color::Red), int32_t(Level::Low < Level::Mid));
+    Color* q = &c;
+    *q = static_cast<Color>(uint8_t(0));
+    printf(c"%s %d %d\n", name(c), over(c), over(uint8_t(c)));
+    // A value that is none of the names, made by a cast: the switch in
+    // name() has a case for every name and no default, so it stops the
+    // program there.
+    if (argc > 1)
+        printf(c"%s\n", name(Color(70 + argc)));
+    return 0;
+}

@@ -214,6 +214,8 @@ bool kern::RecordDecl::needsDestruction() const {
 kern::TypeLayout kern::getLayout(QualType T) {
   if (T->isPointer() || T->isReference())
     return {8, 8};
+  if (T->isEnum())
+    return getLayout(getRepresentation(T));
   if (T->isRecord()) {
     TypeLayout L;
     for (const FieldDecl *F : T->getRecordDecl()->getFields()) {
@@ -330,6 +332,12 @@ bool kern::FunctionDecl::isInstantiated() const {
 bool kern::FunctionDecl::isMain() const {
   return !Parent && getName() == "main" &&
          (!getModule() || getModule()->isRoot());
+}
+
+std::string kern::EnumDecl::getQualifiedName() const {
+  if (const ModuleDecl *M = getModule(); M && !M->isRoot())
+    return (M->getNamespace() + "::" + getName()).str();
+  return getName().str();
 }
 
 std::string kern::RecordDecl::getQualifiedName() const {

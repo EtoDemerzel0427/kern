@@ -1,0 +1,15 @@
+import gfx;
+
+// A value computed from a name of another module.
+export enum class Theme : int32_t {
+    Light = int32_t(gfx::Color::Blue) * 10,
+    Dark,
+};
+
+export int32_t code(gfx::Color c) {
+    switch (c) {
+        case gfx::Color::Red:   return 1;
+        case gfx::Color::Green: return 2;
+        case gfx::Color::Blue:  return 3;
+    }
+}

@@ -68,6 +68,15 @@ bool isNumericLike(QualType T) {
   return T->isArithmetic() || T->isBool() || T->isChar();
 }
 
+/// Whether a cast, "T(x)" or static_cast, turns a From into a To when
+/// nothing does it unasked. An enum goes to and from the integers only:
+/// that is what it is stored as.
+bool isCastable(QualType From, QualType To) {
+  return (isNumericLike(From) && isNumericLike(To)) ||
+         (From->isEnum() && To->isInteger()) ||
+         (From->isInteger() && To->isEnum());
+}
+
 } // namespace
 
 //===----------------------------------------------------------------------===//
@@ -482,6 +491,8 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     return checkTypeTrait(cast<TypeTraitExpr>(E));
   case Expr::K_Requires:
     return checkRequiresExpr(cast<RequiresExpr>(E));
+  case Expr::K_Enumerator:
+    return checkEnumerator(cast<EnumeratorExpr>(E));
   }
   llvm_unreachable("unknown expression kind");
 }
@@ -812,7 +823,7 @@ QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
         return Mismatch();
       return Ctx.getBoolType();
     }
-    if (L == R && (L->isChar() || L->isPointer() ||
+    if (L == R && (L->isChar() || L->isPointer() || L->isEnum() ||
                    (IsEquality && (L->isBool() || L->isNullPtr()))))
       return Ctx.getBoolType();
     // p == nullptr, and "T*" against "const T*": bring one side to the
@@ -1237,6 +1248,12 @@ QualType Sema::checkCall(CallExpr *E) {
         error(Arg->getLoc(),
               "a class object cannot be passed to a C variadic function",
               Arg->getRange());
+      } else if (Ty->isEnum()) {
+        // No type on the other side says what it is to be read as.
+        error(Arg->getLoc(),
+              "a value of the enum '" + toString(Ty) + "' cannot be passed "
+              "to a C variadic function; convert it, as in 'int32_t(...)'",
+              Arg->getRange());
       } else if (Ty->isBuiltin(BuiltinTypeKind::Float)) {
         Converted = implicitCast(Arg, Ctx.getDoubleType());
       } else if (Ty->isBool() || Ty->isChar() ||
@@ -1300,7 +1317,8 @@ QualType Sema::checkCast(CastExpr *E) {
   }
   // A literal operand takes the target type directly, so uint8_t(300) is
   // reported as a literal that does not fit.
-  QualType From = checkExpr(E->getOperand(), To).withoutConst();
+  QualType From =
+      checkExpr(E->getOperand(), getRepresentation(To)).withoutConst();
   if (!To || !From)
     return {};
 
@@ -1314,8 +1332,7 @@ QualType Sema::checkCast(CastExpr *E) {
   case CastKind::Static:
     // Everything implicit, every conversion between numbers, and void*
     // back to an object pointer.
-    Ok = isImplicitlyConvertible(From, To) ||
-         (isNumericLike(From) && isNumericLike(To)) ||
+    Ok = isImplicitlyConvertible(From, To) || isCastable(From, To) ||
          (BothPointers && From->getPointee()->isVoid() && !DropsConst);
     break;
   case CastKind::Reinterpret: {
@@ -1468,12 +1485,13 @@ QualType Sema::checkInitList(InitListExpr *E) {
     }
     for (unsigned I = 0; I != Args.size(); ++I) {
       Expr *Converted = nullptr;
-      QualType From = checkExpr(Args[I], Ty).withoutConst();
+      QualType From =
+          checkExpr(Args[I], getRepresentation(Ty)).withoutConst();
       if (From && Valid) {
         // "T(x)" where T turned out not to be a class is a function-style
         // cast: it also converts between any two kinds of number.
         if (E->isParenthesized() && !isImplicitlyConvertible(From, Ty) &&
-            isNumericLike(From) && isNumericLike(Ty))
+            isCastable(From, Ty))
           Converted = implicitCast(Args[I], Ty);
         else
           Converted = convertTo(Args[I], Ty, ConversionSite::Initialization);

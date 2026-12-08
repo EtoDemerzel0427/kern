@@ -254,6 +254,33 @@ void Dumper::dumpDecl(const Decl *D) {
   case Decl::K_TypeAlias:
     header("TypeAliasDecl", D->getLoc()) << ' ' << D->getName() << '\n';
     return;
+  case Decl::K_Enum: {
+    const auto *E = cast<EnumDecl>(D);
+    header("EnumDecl", D->getLoc())
+        << (E->isExported() ? " export " : " ") << D->getName();
+    if (E->getUnderlyingRepr()) {
+      OS << " : '";
+      printTypeRepr(E->getUnderlyingRepr(), OS);
+      OS << '\'';
+    }
+    OS << '\n';
+    Indent I(*this);
+    for (const EnumeratorDecl *Name : E->getEnumerators())
+      dump(Name);
+    return;
+  }
+  case Decl::K_Enumerator: {
+    const auto *E = cast<EnumeratorDecl>(D);
+    header("EnumeratorDecl", D->getLoc()) << ' ' << D->getName();
+    if (E->isValued())
+      OS << " = " << E->getValue();
+    OS << '\n';
+    if (E->getInit()) {
+      Indent I(*this);
+      dump(E->getInit());
+    }
+    return;
+  }
   case Decl::K_Alias: {
     const auto *A = cast<AliasDecl>(D);
     header("AliasDecl", D->getLoc())
@@ -587,6 +614,14 @@ void Dumper::dumpExpr(const Expr *E) {
         dump(Req.E);
       }
     }
+    return;
+  }
+  case Expr::K_Enumerator: {
+    const auto *N = cast<EnumeratorExpr>(E);
+    header("EnumeratorExpr", E->getLoc()) << ' ';
+    printTypeRepr(N->getTypeRepr(), OS);
+    OS << "::" << N->getName();
+    exprType(E) << '\n';
     return;
   }
   case Expr::K_TypeTrait: {

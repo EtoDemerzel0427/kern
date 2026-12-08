@@ -567,6 +567,15 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
     Value V = emitCondition(Sw->getCond());
     Block End = B.createBlock("switch.end");
     Block Default = End;
+    // Every name of the enum has a case: a value that is none of them
+    // was made by a cast, and nothing after the switch expects it.
+    if (Info->isExhaustive(Sw)) {
+      Default = B.createBlock("switch.invalid");
+      Block Here = B.getInsertBlock();
+      B.setInsertPoint(Default);
+      B.trap();
+      B.setInsertPoint(Here);
+    }
     llvm::SmallVector<Block, 8> Blocks;
     llvm::SmallVector<std::pair<uint64_t, Block>, 8> Cases;
     for (const SwitchSection &Section : Sections) {
@@ -1169,6 +1178,10 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
     // Nothing between its braces is ever run.
     return B.constInt(T, Info->isSatisfied(E));
 
+  case Expr::K_Enumerator:
+    return B.constInt(
+        T, cast<EnumeratorDecl>(Info->get(E).Target)->getValue());
+
   case Expr::K_This:
     return ThisValue;
 
@@ -1521,6 +1534,9 @@ Value Lowerer::Impl::emitBinaryOp(BinaryOp Operator, Value L, Value R, QualType 
 // Sema decided that the conversion is allowed. Which machine operation it
 // takes is for the back end to say.
 Value Lowerer::Impl::emitConversion(Value V, QualType From, QualType To) {
+  // To and from an enum nothing happens to the value.
+  From = getRepresentation(From);
+  To = getRepresentation(To);
   if (From.getType() == To.getType())
     return V;
   // Pointers to different types are the same kind of value.

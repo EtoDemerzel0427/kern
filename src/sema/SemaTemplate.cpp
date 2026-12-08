@@ -2220,3 +2220,132 @@ const TypeRepr *Sema::expandAliasRepr(const NamedTypeRepr *Written,
   return AliasExpander(*this).expand(Written, Where->getModule(),
                                      Where->getFile());
 }
+
+//===----------------------------------------------------------------------===//
+// Enums: here for ConstraintScope, like the aliases
+//===----------------------------------------------------------------------===//
+
+void Sema::completeEnum(EnumDecl *E) {
+  if (E->getState() != EnumDecl::Incomplete)
+    return;
+  E->setState(EnumDecl::Completing);
+  QualType U = E->getUnderlyingType();
+  unsigned Width = U->getIntegerWidth();
+  bool Signed = U->isSignedInteger();
+
+  // In the module and the file the enum is written in, whoever asks.
+  // What the values look up belongs to the enum.
+  ConstraintScope Scope(*this, E->getModule(), E->getFile(), {}, {},
+                        E->getNameLoc());
+  llvm::SaveAndRestore<UseSet *> Uses(CurUses, Deps ? &Deps->of(E) : nullptr);
+  llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
+  llvm::SaveAndRestore InInst(InInstantiation, false);
+
+  llvm::StringMap<const EnumeratorDecl *> Seen;
+  // The value the next name gets if none is written; empty after the
+  // largest value of the type.
+  std::optional<llvm::APSInt> Next = llvm::APSInt(llvm::APInt(Width, 0), !Signed);
+  for (EnumeratorDecl *Name : E->getEnumerators()) {
+    auto [It, New] = Seen.insert({Name->getName(), Name});
+    if (!New) {
+      error(Name->getNameLoc(), "'" + E->getName() + "' has a name '" +
+                                    Name->getName() + "' already");
+      note(It->second->getNameLoc(), "it is here");
+    }
+    std::optional<llvm::APSInt> V;
+    if (Expr *Init = Name->getInit()) {
+      QualType Ty = checkExpr(Init, U).withoutConst();
+      if (Ty && !Ty->isInteger()) {
+        error(Init->getLoc(),
+              "the value of a name of an enum is an integer, not a '" +
+                  toString(Ty) + "'" +
+                  (Ty->isEnum() ? "; convert it, as in 'int32_t(...)'" : ""),
+              Init->getRange());
+      } else if (Ty) {
+        V = evaluateConstant(Init, "the value of a name of an enum");
+        bool Fits = !V || (Signed ? (V->isSigned()
+                                         ? V->getSignificantBits() <= Width
+                                         : V->getActiveBits() < Width)
+                                  : (!V->isNegative() &&
+                                     V->getActiveBits() <= Width));
+        if (!Fits) {
+          error(Init->getLoc(),
+                "the value " + llvm::toString(*V, 10, V->isSigned()) +
+                    " is not a value of type '" + toString(U) +
+                    "', which '" + E->getName() + "' is stored as",
+                Init->getRange());
+          V.reset();
+        }
+      }
+      if (V) {
+        V = V->extOrTrunc(Width);
+        V->setIsUnsigned(!Signed);
+      }
+    } else if (Next) {
+      V = Next;
+    } else {
+      error(Name->getNameLoc(),
+            "'" + Name->getName() + "' would be one more than the largest "
+            "value of type '" + toString(U) + "'; give it a value or store '" +
+                E->getName() + "' as a wider type");
+    }
+    // After an error the names go on from zero: one error, not one per
+    // name that follows.
+    if (!V)
+      V = llvm::APSInt(llvm::APInt(Width, 0), !Signed);
+    Name->setValue(V->getZExtValue());
+    Name->setValued();
+    if (*V == llvm::APSInt::getMaxValue(Width, !Signed))
+      Next.reset();
+    else
+      Next = llvm::APSInt(*V + llvm::APSInt(llvm::APInt(Width, 1), !Signed),
+                          !Signed);
+  }
+  E->setState(EnumDecl::Complete);
+
+  // The module of the enum depends on what its values looked up: what it
+  // tells the modules that use the enum changes with them.
+  if (Deps) {
+    const UseSet &Own = Deps->of(E);
+    UseSet &Module = Deps->of(E->getModule());
+    for (const UseSet::Name &N : Own.Names)
+      Module.addName(N.first, N.second);
+    for (const Decl *D : Own.Instances)
+      Module.addInstance(D);
+  }
+}
+
+QualType Sema::checkEnumerator(EnumeratorExpr *E) {
+  QualType T = resolveType(E->getTypeRepr()).withoutConst();
+  if (!T)
+    return {};
+  if (!T->isEnum()) {
+    error(E->getNameLoc(),
+          "'" + toString(T) + "' is not an enum; '::' after the name of a "
+          "type is only for the names of an enum",
+          E->getRange());
+    return {};
+  }
+  auto *D = const_cast<EnumDecl *>(T->getEnumDecl());
+  completeEnum(D);
+  const EnumeratorDecl *Name = D->findEnumerator(E->getName());
+  if (!Name) {
+    error(E->getNameLoc(),
+          "'" + D->getName() + "' has no name '" + E->getName() + "'",
+          E->getRange());
+    note(D->getNameLoc(), "'" + D->getName() + "' is declared here");
+    return {};
+  }
+  if (!Name->isValued()) {
+    // Only while the enum is being completed: a name used for its own
+    // value, or for that of a name before it.
+    error(E->getNameLoc(),
+          "the value of '" + E->getName() + "' is not known yet here; a name "
+          "of an enum can use the names before it",
+          E->getRange());
+    return {};
+  }
+  setTarget(E, Name);
+  setType(E, T);
+  return T;
+}

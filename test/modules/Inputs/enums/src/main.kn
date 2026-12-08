@@ -1,0 +1,15 @@
+import gfx;
+import ui;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+using Paint = gfx::Color;
+
+int32_t main() {
+    gfx::Pen pen;
+    Paint c = gfx::next(pen.color);
+    printf(c"%d %d %d %d\n", int32_t(pen.color), int32_t(c), ui::code(c),
+           gfx::cost(2) + gfx::cost(9));
+    printf(c"%d %d\n", int32_t(ui::Theme::Light), int32_t(ui::Theme::Dark));
+    return 0;
+}

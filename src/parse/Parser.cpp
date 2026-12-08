@@ -304,6 +304,12 @@ bool Parser::peekQualifiedName(QualifiedName &Out, unsigned Offset) const {
   unsigned I = Offset;
   Out.Qualifier.clear();
   while (peek(I + 1).is(tok::coloncolon) && peek(I + 2).is(tok::identifier)) {
+    // "gfx::Color::Red": the name ends at the type, and what follows is a
+    // name of that enum.
+    if (auto Module = ModuleTypeNames.find(Out.Qualifier);
+        !Out.Qualifier.empty() && Module != ModuleTypeNames.end() &&
+        Module->second && Module->second->contains(peek(I).getText()))
+      break;
     if (!Out.Qualifier.empty())
       Out.Qualifier += "::";
     Out.Qualifier += peek(I).getText();
@@ -489,7 +495,8 @@ bool Parser::isStartOfDeclaration() const {
     // "int32_t(x)" is a cast and "Point{1, 2}" is a value. A declarator
     // cannot be parenthesized (spec §3.1), so a type followed by '(' or '{'
     // is never a declaration.
-    return peek(Length).isNot(tok::l_paren) && peek(Length).isNot(tok::l_brace);
+    // "Color::Red" is a value as well.
+    return !peek(Length).isOneOf(tok::l_paren, tok::l_brace, tok::coloncolon);
   }
   }
 }
@@ -739,6 +746,14 @@ Decl *Parser::parseTemplateDecl() {
   });
   do {
     std::optional<BuiltinTypeKind> ValueType;
+    // "template<Color C>": a value, of a type that is not built in.
+    if (cur().is(tok::identifier) && isTypeName(cur()) &&
+        peek().is(tok::identifier)) {
+      errorAtCur("a template parameter that is a value has an integer type, "
+                 "'bool' or 'char'; one of an enum or a class type is not "
+                 "implemented yet");
+      return nullptr;
+    }
     if (unsigned Length = conceptNameLength(0);
         Length != 0 && peek(Length).is(tok::identifier)) {
       ConceptName C;
@@ -886,6 +901,71 @@ Decl *Parser::parseAlias() {
                                rangeFrom(Start));
 }
 
+// enum-decl:
+//   'enum' 'class' identifier (':' type)? '{' enumerators? '}' ';'
+// enumerators:
+//   enumerator (',' enumerator)* ','?
+// enumerator:
+//   identifier ('=' expression)?
+Decl *Parser::parseEnum() {
+  llvm::SMLoc Start = consume().getLocation(); // 'enum'
+  if (cur().is(tok::kw_struct)) {
+    errorAtCur("write 'enum class'; 'enum struct' means the same in C++ and "
+               "Kern keeps one spelling");
+    return nullptr;
+  }
+  if (!tryConsume(tok::kw_class)) {
+    // The names of a plain enum land in the scope around it and its
+    // values turn into integers unasked (spec §4.6).
+    errorAtCur("Kern only has 'enum class'");
+    return nullptr;
+  }
+  if (cur().isNot(tok::identifier)) {
+    errorAtCur("expected the name of the enum");
+    return nullptr;
+  }
+  Token Name = consume();
+  TypeRepr *Underlying = nullptr;
+  if (tryConsume(tok::colon)) {
+    Underlying = parseType();
+    if (!Underlying)
+      return nullptr;
+  }
+  if (cur().is(tok::semi)) {
+    errorAtCur("an enum is declared together with its names; nothing at "
+               "namespace scope has to be declared before it is used");
+    return nullptr;
+  }
+  if (!expect(tok::l_brace, "to open the list of names"))
+    return nullptr;
+
+  llvm::SmallVector<EnumeratorDecl *, 8> Enumerators;
+  while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
+    if (cur().isNot(tok::identifier)) {
+      errorAtCur("expected a name of the enum");
+      return nullptr;
+    }
+    Token E = consume();
+    Expr *Init = nullptr;
+    if (tryConsume(tok::equal)) {
+      Init = parseExpression();
+      if (!Init)
+        return nullptr;
+    }
+    Enumerators.push_back(Ctx.create<EnumeratorDecl>(
+        E.getText(), E.getLocation(), Init,
+        llvm::SMRange(E.getLocation(), PrevEnd)));
+    if (!tryConsume(tok::comma))
+      break;
+  }
+  if (!expect(tok::r_brace, "to close the enum"))
+    return nullptr;
+  expect(tok::semi, "after an enum");
+  return Ctx.create<EnumDecl>(Name.getText(), Name.getLocation(), Underlying,
+                              Ctx.copyArray<EnumeratorDecl *>(Enumerators),
+                              rangeFrom(Start));
+}
+
 // concept-decl:
 //   'concept' identifier '=' constraint ';'      (after the parameters)
 Decl *Parser::parseConcept(llvm::SMLoc Start,
@@ -917,6 +997,8 @@ Decl *Parser::parseDeclAfterExport() {
     return parseRecordDecl();
   if (cur().is(tok::kw_using))
     return parseAlias();
+  if (cur().is(tok::kw_enum))
+    return parseEnum();
 
   bool IsExternC = false;
   if (tryConsume(tok::kw_extern)) {
@@ -1219,6 +1301,10 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   // Everything a class can contain besides data members comes later. Each
   // gets its own message so that the limitation is obvious.
   switch (cur().getKind()) {
+  case tok::kw_enum:
+    errorAtCur("an enum is declared at namespace scope; inside a class it "
+               "is not implemented yet");
+    return nullptr;
   case tok::tilde: {
     consume();
     if (cur().isNot(tok::identifier) || cur().getText() != ClassName) {

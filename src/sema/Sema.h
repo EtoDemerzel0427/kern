@@ -529,6 +529,11 @@ private:
   /// out once, in the module the alias is written in, the first time
   /// somebody asks. Null if it could not be, which has been reported.
   QualType resolveAlias(AliasDecl *A, llvm::SMLoc Loc);
+  /// Works out the values of the names of an enum, once, the first time
+  /// one is needed. A name may be given a value that uses the names
+  /// before it, or another enum.
+  void completeEnum(EnumDecl *E);
+  QualType checkEnumerator(EnumeratorExpr *E);
   /// The type an alias template stands for with these arguments.
   QualType resolveAliasTemplate(const TemplateDecl *T,
                                 llvm::ArrayRef<TemplateArg> Args,

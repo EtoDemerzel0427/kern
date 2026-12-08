@@ -166,6 +166,13 @@ private:
     } else if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
       appendRecord(R, Text);
       addRecordEdges(R, Edges);
+    } else if (const auto *E = llvm::dyn_cast_if_present<EnumDecl>(D)) {
+      // All of it: the names, the values as written and what it is
+      // stored as. A value may be computed from names of other modules.
+      Text += E->isExported() ? "export " : "module ";
+      appendCollapsed(textOf(E->getRange().Start, E->getRange().End), Text);
+      Text += '\n';
+      addUses(E, Edges);
     } else {
       // Every function and function template of the name: a call chooses
       // among all of them.
@@ -233,6 +240,12 @@ private:
         T = T->getPointee();
       else
         break;
+    }
+    if (T && T->isEnum()) {
+      const EnumDecl *E = T->getEnumDecl();
+      if (E->getModule())
+        Edges.push_back(nameNode(E->getModule(), E->getName()));
+      return;
     }
     if (!T || !T->isRecord())
       return;

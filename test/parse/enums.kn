@@ -1,0 +1,17 @@
+// enum class in the grammar (spec §4.6), and "Type::Name" in an
+// expression, where the type may come from another module.
+// RUN: %kernc --dump-ast %s | FileCheck %s
+
+export enum class Color : uint8_t { Red, Green = 5, Blue, };
+enum class Plain { A };
+
+Color f() { return Color::Green; }
+
+// CHECK:      EnumDecl <5:8> export Color : 'uint8_t'
+// CHECK-NEXT:   EnumeratorDecl <5:37> Red
+// CHECK-NEXT:   EnumeratorDecl <5:42> Green
+// CHECK-NEXT:     IntegerLiteral <5:50> 5
+// CHECK-NEXT:   EnumeratorDecl <5:53> Blue
+// CHECK-NEXT: EnumDecl <6:1> Plain
+// CHECK-NEXT:   EnumeratorDecl <6:20> A
+// CHECK:      EnumeratorExpr <8:20> Color::Green

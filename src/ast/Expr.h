@@ -112,6 +112,7 @@ public:
     K_BuiltinCall,
     K_TypeTrait,
     K_Requires,
+    K_Enumerator,
   };
 
   Kind getKind() const { return TheKind; }
@@ -334,6 +335,25 @@ private:
   CastKind CK;
   TypeRepr *Type;
   Expr *Operand;
+};
+
+/// "Color::Red": a name of an enum, after the name of its type. The type
+/// is written like any other, so it may be an alias, or a template
+/// parameter that stands for an enum.
+class EnumeratorExpr : public Expr {
+public:
+  EnumeratorExpr(TypeRepr *Type, llvm::StringRef Name, llvm::SMLoc NameLoc,
+                 llvm::SMRange Range)
+      : Expr(K_Enumerator, Range), Type(Type), Name(Name), NameLoc(NameLoc) {}
+  TypeRepr *getTypeRepr() const { return Type; }
+  llvm::StringRef getName() const { return Name; }
+  llvm::SMLoc getNameLoc() const { return NameLoc; }
+  static bool classof(const Expr *E) { return E->getKind() == K_Enumerator; }
+
+private:
+  TypeRepr *Type;
+  llvm::StringRef Name;
+  llvm::SMLoc NameLoc;
 };
 
 /// base.name or base->name

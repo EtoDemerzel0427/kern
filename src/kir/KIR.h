@@ -140,6 +140,9 @@ enum class Op : uint8_t {
   Return,
   /// Control never gets here.
   Unreachable,
+  /// Stops the program: control got somewhere the language rules out, and
+  /// going on would mean working with a value that makes no sense.
+  Trap,
 };
 
 inline bool isTerminator(Op O) { return O >= Op::Jump; }
@@ -284,6 +287,7 @@ public:
                 llvm::ArrayRef<std::pair<uint64_t, Block>> Cases);
   void ret(Value V = {});
   void unreachable();
+  void trap();
 
 private:
   Value append(Inst I);

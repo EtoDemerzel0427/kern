@@ -1,0 +1,46 @@
+// Enums across modules (spec §4.6): an exported enum is named
+// "gfx::Color" and its names "gfx::Color::Red". All of an enum is part
+// of the interface of its module: the names, their values, what it is
+// stored as.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/enums/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD:      compiling gfx
+// COLD-NEXT: compiling ui
+// COLD-NEXT: compiling (root)
+// FIRST:      1 2 3 11
+// FIRST-NEXT: 20 21
+
+// The symbol of a function says which enum it takes, not what the enum
+// is stored as.
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// IR: define i32 @_KN2ui_4code.N3gfx_5Color(i8 zeroext %c)
+
+// A value changes. ui has a switch on the enum and computes a value of
+// its own enum from it; the root module uses that one.
+// RUN: cp %S/Inputs/enums/edits/gfx-value.kn %t/src/gfx/gfx.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// SECOND:      1 7 3 11
+// SECOND-NEXT: 70 71
+
+// An enum that is not exported is nobody else's business.
+// RUN: cp %S/Inputs/enums/edits/gfx-private.kn %t/src/gfx/gfx.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=PRIVATE
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// PRIVATE:      compiling gfx
+// PRIVATE-NEXT: up to date ui
+// PRIVATE-NEXT: up to date (root)
+
+// A name is added: the switch in ui, which has no default, is an error
+// now.
+// RUN: cp %S/Inputs/enums/edits/gfx-name.kn %t/src/gfx/gfx.kn
+// RUN: not %kernc %t/src --cache-dir %t/cache -o %t/a 2>&1 | FileCheck %s --check-prefix=NAME --implicit-check-not=error:
+// NAME: ui.kn:10:5: error: this switch on 'gfx::Color' has no case for 'Alpha'; add the cases, or a 'default'
+
+// It cannot be named from outside unless it is exported.
+// RUN: cp %S/Inputs/enums/src/gfx/gfx.kn %t/src/gfx/gfx.kn
+// RUN: cp %S/Inputs/enums/edits/main-hidden.kn %t/src/main.kn
+// RUN: not %kernc %t/src --no-cache -o %t/a 2>&1 | FileCheck %s --check-prefix=HIDDEN
+// HIDDEN: error: 'Mode' is not exported from module 'gfx'

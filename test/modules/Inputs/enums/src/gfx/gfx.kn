@@ -1,0 +1,25 @@
+export enum class Color : uint8_t { Red, Green, Blue };
+
+// Not exported: other modules cannot name it.
+enum class Mode { Fast, Slow };
+
+export struct Pen {
+    Color color = Color::Green;
+    int32_t width = 1;
+};
+
+export Color next(Color c) {
+    switch (c) {
+        case Color::Red:   return Color::Green;
+        case Color::Green: return Color::Blue;
+        case Color::Blue:  return Color::Red;
+    }
+}
+
+Mode pick(int32_t n) { return n > 3 ? Mode::Slow : Mode::Fast; }
+export int32_t cost(int32_t n) {
+    switch (pick(n)) {
+        case Mode::Fast: return 1;
+        case Mode::Slow: return 10;
+    }
+}

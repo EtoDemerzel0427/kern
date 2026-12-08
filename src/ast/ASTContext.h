@@ -86,6 +86,8 @@ public:
   /// Called once per class definition; the result is stored in the
   /// RecordDecl, which is what keeps record types unique.
   QualType createRecordType(const RecordDecl *D);
+  /// The same for an "enum class".
+  QualType createEnumType(const EnumDecl *D);
 
   QualType getVoidType() const { return getBuiltinType(BuiltinTypeKind::Void); }
   QualType getBoolType() const { return getBuiltinType(BuiltinTypeKind::Bool); }

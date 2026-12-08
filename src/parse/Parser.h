@@ -272,6 +272,9 @@ private:
   };
   /// "using Name = type;", at 'using'.
   Decl *parseAlias();
+  Decl *parseEnum();
+  /// After a type in an expression: "::Name" makes it a name of an enum.
+  Expr *parseEnumerator(TypeRepr *Type, llvm::SMLoc Start);
   /// How many tokens at Offset name a concept: "Key", "ds::Key",
   /// "Convertible<int32_t>". Zero if they do not look like one.
   unsigned conceptNameLength(unsigned Offset) const;

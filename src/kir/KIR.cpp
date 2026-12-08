@@ -54,6 +54,7 @@ const char *kir::getName(Op O) {
   case Op::Switch:      return "switch";
   case Op::Return:      return "return";
   case Op::Unreachable: return "unreachable";
+  case Op::Trap:        return "trap";
   }
   return "?";
 }
@@ -137,6 +138,8 @@ uint32_t Builder::internType(QualType T) {
   // const does not change what an instruction does.
   if (!T)
     return 0;
+  // An enum is the integers it is stored as from here on.
+  T = getRepresentation(T);
   auto [It, New] = TypeIndex.try_emplace(T.getType(), F->Types.size());
   if (New)
     F->Types.push_back(QualType(T.getType(), false));
@@ -300,6 +303,7 @@ void Builder::ret(Value V) {
 }
 
 void Builder::unreachable() { append({Op::Unreachable, 0, 0, 0, 0, 0}); }
+void Builder::trap() { append({Op::Trap, 0, 0, 0, 0, 0}); }
 
 //===----------------------------------------------------------------------===//
 // Text
@@ -349,6 +353,7 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       case Op::ConstNull:
       case Op::Unreachable:
+      case Op::Trap:
         break;
       case Op::String:
         OS << " \"";

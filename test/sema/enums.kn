@@ -1,0 +1,93 @@
+// enum class (spec §4.6): the ways one cannot be written or used.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+enum class Color : uint8_t { Red, Green, Blue };
+enum class Size { Small, Large };
+enum class Dup { A, B, A };
+enum class Wide : uint8_t { X = 255, Y };
+enum class Big : uint8_t { X = 256 };
+enum class Neg : uint32_t { X = -1 };
+enum class Float : double { X };
+enum class Self { A = int32_t(Self::B), B };
+enum class Ok { A = 1, B = int32_t(Ok::A) + 1 };
+enum class NotConst { A = Color::Red };
+enum class Bad { A = 1.5 };
+struct Point { int32_t x; };
+
+int32_t f(Color c, Size s, int32_t n) {
+    Color a = 1;
+    int32_t b = c;
+    Color d = Size::Small;
+    bool e = c == s;
+    bool g = c == 1;
+    Color h = c + c;
+    Color i = Color::Purple;
+    int32_t j = Point::x;
+    Color k = Color(300);
+    double l = double(c);
+    Color m = Color(1.5);
+    bool o = bool(c);
+    if (c) { }
+    Color p = Color{2};
+    ++c;
+    switch (c) {
+        case Color::Red: break;
+        case Color::Green: break;
+    }
+    switch (c) {
+        case Color::Red: break;
+        case Size::Small: break;
+        case 2: break;
+        default: break;
+    }
+    switch (c) {
+        case Color::Red: break;
+        case Color::Red: break;
+        default: break;
+    }
+    switch (n) {
+        case Color::Red: break;
+    }
+    return 0;
+}
+extern "C" int32_t printf(const char* fmt, ...);
+void v(Color c) { printf(c"%d", c); }
+enum Plain { A };
+enum struct S2 { A };
+enum class Fwd;
+
+// CHECK-DAG: {{.*}}:55:6: error: Kern only has 'enum class'
+// CHECK-DAG: {{.*}}:56:6: error: write 'enum class'; 'enum struct' means the same in C++ and Kern keeps one spelling
+// CHECK-DAG: {{.*}}:57:15: error: an enum is declared together with its names; nothing at namespace scope has to be declared before it is used
+// CHECK-DAG: {{.*}}:10:20: error: an enum is stored as an integer, not as 'double'
+// CHECK-DAG: {{.*}}:6:24: error: 'Dup' has a name 'A' already
+// CHECK-DAG: {{.*}}:6:18: note: it is here
+// CHECK-DAG: {{.*}}:7:38: error: 'Y' would be one more than the largest value of type 'uint8_t'; give it a value or store 'Wide' as a wider type
+// CHECK-DAG: {{.*}}:8:32: error: literal 256 does not fit in 'uint8_t'
+// CHECK-DAG: {{.*}}:9:34: error: literal -1 does not fit in 'uint32_t'
+// CHECK-DAG: {{.*}}:11:37: error: the value of 'B' is not known yet here; a name of an enum can use the names before it
+// CHECK-DAG: {{.*}}:13:27: error: the value of a name of an enum is an integer, not a 'Color'; convert it, as in 'int32_t(...)'
+// CHECK-DAG: {{.*}}:14:22: error: the value of a name of an enum is an integer, not a 'double'
+// CHECK-DAG: {{.*}}:18:15: error: cannot initialize a variable of type 'Color' with a value of type 'int32_t'
+// CHECK-DAG: {{.*}}:19:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'Color'
+// CHECK-DAG: {{.*}}:20:15: error: cannot initialize a variable of type 'Color' with a value of type 'Size'
+// CHECK-DAG: {{.*}}:21:16: error: operator '==' cannot be applied to 'Color' and 'Size'
+// CHECK-DAG: {{.*}}:22:16: error: operator '==' cannot be applied to 'Color' and 'int32_t'
+// CHECK-DAG: {{.*}}:23:17: error: operator '+' cannot be applied to 'Color' and 'Color'
+// CHECK-DAG: {{.*}}:24:22: error: 'Color' has no name 'Purple'
+// CHECK-DAG: {{.*}}:4:12: note: 'Color' is declared here
+// CHECK-DAG: {{.*}}:25:24: error: 'Point' is not an enum; '::' after the name of a type is only for the names of an enum
+// CHECK-DAG: {{.*}}:26:21: error: literal 300 does not fit in 'uint8_t'
+// CHECK-DAG: {{.*}}:27:16: error: cannot convert 'Color' to 'double' with a function-style cast
+// CHECK-DAG: {{.*}}:28:21: error: cannot initialize a variable of type 'Color' with a value of type 'double'
+// CHECK-DAG: {{.*}}:29:14: error: cannot convert 'Color' to 'bool' with a function-style cast
+// CHECK-DAG: {{.*}}:30:9: error: a condition must have type 'bool', not 'Color'
+// CHECK-DAG: {{.*}}:31:21: error: cannot initialize a variable of type 'Color' with a value of type 'uint8_t'
+// CHECK-DAG: {{.*}}:32:5: error: operator '++' needs a number or an object pointer, but the operand has type 'Color'
+// CHECK-DAG: {{.*}}:33:5: error: this switch on 'Color' has no case for 'Blue'; add the cases, or a 'default'
+// CHECK-DAG: {{.*}}:39:14: error: the value of a case has type 'Size', but the switch is on a value of type 'Color'
+// CHECK-DAG: {{.*}}:40:14: error: the value of a case has type 'int32_t', but the switch is on a value of type 'Color'
+// CHECK-DAG: {{.*}}:45:9: error: there is a case for this value already
+// CHECK-DAG: {{.*}}:44:9: note: it is here
+// CHECK-DAG: {{.*}}:49:14: error: the value of a case has type 'Color', but the switch is on a value of type 'int32_t'
+// CHECK-DAG: {{.*}}:54:33: error: a value of the enum 'Color' cannot be passed to a C variadic function; convert it, as in 'int32_t(...)'

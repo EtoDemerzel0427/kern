@@ -38,7 +38,9 @@ public:
     K_TypeAlias,
     K_Constant,
     K_Concept,
-    K_Alias
+    K_Alias,
+    K_Enum,
+    K_Enumerator
   };
 
   Kind getKind() const { return TheKind; }
@@ -667,6 +669,81 @@ private:
   TranslationUnit *File = nullptr;
   QualType Ty;
   State TheState = Unresolved;
+};
+
+class EnumDecl;
+
+/// One name of an enum: "Red", or "Red = 4".
+class EnumeratorDecl : public Decl {
+public:
+  EnumeratorDecl(llvm::StringRef Name, llvm::SMLoc NameLoc, Expr *Init,
+                 llvm::SMRange Range)
+      : Decl(K_Enumerator, Name, NameLoc, Range), Init(Init) {}
+  /// The value as written, or null: one more than the name before it.
+  Expr *getInit() const { return Init; }
+  const EnumDecl *getParent() const { return Parent; }
+  void setParent(const EnumDecl *E) { Parent = E; }
+  /// The value as the underlying type holds it: its low bits, the rest
+  /// zero. Set when the enum is completed.
+  uint64_t getValue() const { return Value; }
+  void setValue(uint64_t V) { Value = V; }
+  /// Whether the value has been worked out.
+  bool isValued() const { return Valued; }
+  void setValued() { Valued = true; }
+  static bool classof(const Decl *D) { return D->getKind() == K_Enumerator; }
+
+private:
+  Expr *Init;
+  const EnumDecl *Parent = nullptr;
+  uint64_t Value = 0;
+  bool Valued = false;
+};
+
+/// "enum class Color : uint8_t { Red, Green, Blue };" (spec §4.6).
+class EnumDecl : public Decl {
+public:
+  EnumDecl(llvm::StringRef Name, llvm::SMLoc NameLoc, TypeRepr *Underlying,
+           llvm::ArrayRef<EnumeratorDecl *> Enumerators, llvm::SMRange Range)
+      : Decl(K_Enum, Name, NameLoc, Range), UnderlyingRepr(Underlying),
+        Enumerators(Enumerators) {}
+  /// The type after ':' as written, or null for the default, int32_t.
+  TypeRepr *getUnderlyingRepr() const { return UnderlyingRepr; }
+  llvm::ArrayRef<EnumeratorDecl *> getEnumerators() const { return Enumerators; }
+  const EnumeratorDecl *findEnumerator(llvm::StringRef Name) const {
+    for (const EnumeratorDecl *E : Enumerators)
+      if (E->getName() == Name)
+        return E;
+    return nullptr;
+  }
+  /// The file it is written in: names in it mean what they mean there.
+  TranslationUnit *getFile() const { return File; }
+  void setFile(TranslationUnit *TU) { File = TU; }
+
+  QualType getType() const { return Ty; }
+  void setType(QualType T) { Ty = T; }
+  /// The integer type the values are stored as. int32_t until the enum
+  /// is completed, and if what is written is not usable.
+  QualType getUnderlyingType() const { return Underlying; }
+  void setUnderlyingType(QualType T) { Underlying = T; }
+
+  /// The underlying type and the values of the names are worked out the
+  /// first time something needs them (Sema::completeEnum).
+  enum State { Incomplete, Completing, Complete };
+  State getState() const { return TheState; }
+  void setState(State S) { TheState = S; }
+
+  /// "geom::Color"; just the name in the root module.
+  std::string getQualifiedName() const;
+
+  static bool classof(const Decl *D) { return D->getKind() == K_Enum; }
+
+private:
+  TypeRepr *UnderlyingRepr;
+  llvm::ArrayRef<EnumeratorDecl *> Enumerators;
+  TranslationUnit *File = nullptr;
+  QualType Ty;
+  QualType Underlying;
+  State TheState = Incomplete;
 };
 
 /// Makes the declaration that an instantiation of a template is, from the

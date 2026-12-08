@@ -47,6 +47,10 @@ Stmt *Parser::parseStatement() {
     errorAtCur("a type alias is declared at namespace scope; inside a "
                "function or a class it is not implemented yet");
     return nullptr;
+  case tok::kw_enum:
+    errorAtCur("an enum is declared at namespace scope; inside a function "
+               "it is not implemented yet");
+    return nullptr;
   case tok::kw_switch:
     return parseSwitchStmt();
   case tok::kw_case:

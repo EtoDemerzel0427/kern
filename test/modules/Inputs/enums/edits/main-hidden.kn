@@ -1,0 +1,6 @@
+import gfx;
+
+int32_t main() {
+    gfx::Mode m = gfx::Mode::Fast;
+    return 0;
+}

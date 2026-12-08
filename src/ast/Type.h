@@ -12,6 +12,7 @@ class raw_ostream;
 
 namespace kern {
 
+class EnumDecl;
 class RecordDecl;
 class Type;
 
@@ -59,7 +60,7 @@ private:
 /// pointers.
 class Type {
 public:
-  enum Kind : uint8_t { K_Builtin, K_Pointer, K_Reference, K_Record };
+  enum Kind : uint8_t { K_Builtin, K_Pointer, K_Reference, K_Record, K_Enum };
 
   Kind getKind() const { return TheKind; }
 
@@ -79,7 +80,12 @@ public:
   /// type does not fit in a register and is always handled through memory.
   bool isRecord() const { return TheKind == K_Record; }
 
-  /// Width in bits of an integer, bool or char type.
+  /// An "enum class". Its values are stored as integers, but it is not an
+  /// integer type: nothing converts to or from it without a cast.
+  bool isEnum() const { return TheKind == K_Enum; }
+
+  /// Width in bits of an integer, bool or char type, or of the integers
+  /// an enum is stored as.
   unsigned getIntegerWidth() const;
 
   /// "T&". Only declarations have reference type: a variable, a parameter,
@@ -94,6 +100,8 @@ public:
   QualType getReferent() const;
   /// For a record type, the class definition.
   const RecordDecl *getRecordDecl() const;
+  /// For an enum type, its definition.
+  const EnumDecl *getEnumDecl() const;
 
 protected:
   explicit Type(Kind K) : TheKind(K) {}
@@ -148,6 +156,22 @@ public:
 private:
   const RecordDecl *D;
 };
+
+/// The type of an "enum class". One per definition, like a class.
+class EnumType : public Type {
+public:
+  explicit EnumType(const EnumDecl *D) : Type(K_Enum), D(D) {}
+  const EnumDecl *getDecl() const { return D; }
+  static bool classof(const Type *T) { return T->getKind() == K_Enum; }
+
+private:
+  const EnumDecl *D;
+};
+
+/// The type whose values are what a value of T is made of: the
+/// underlying integer type for an enum, T itself for everything else.
+/// The stages after semantic analysis only ever see this one.
+QualType getRepresentation(QualType T);
 
 /// What a template parameter stands for in one instantiation: a type for
 /// "typename T", a value for a parameter such as "size_t N".

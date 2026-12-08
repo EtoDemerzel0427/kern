@@ -11,7 +11,7 @@ namespace {
 
 /// Whether values of the type can be computed here.
 bool isIntegral(QualType T) {
-  return T && (T->isInteger() || T->isBool() || T->isChar());
+  return T && (T->isInteger() || T->isBool() || T->isChar() || T->isEnum());
 }
 
 /// Gives a value the width and signedness of a type. A bool is one bit;
@@ -20,7 +20,7 @@ llvm::APSInt toType(const llvm::APSInt &V, QualType T) {
   if (T->isBool())
     return llvm::APSInt(llvm::APInt(1, V.getBoolValue()), /*isUnsigned=*/true);
   llvm::APSInt Result = V.extOrTrunc(T->getIntegerWidth());
-  Result.setIsUnsigned(!T->isSignedInteger());
+  Result.setIsUnsigned(!getRepresentation(T)->isSignedInteger());
   return Result;
 }
 
@@ -75,6 +75,9 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
     return fromBits(Body->valueOf(cast<TypeTraitExpr>(E)), T);
   case Expr::K_Requires:
     return fromBits(Body->isSatisfied(E), T);
+  case Expr::K_Enumerator:
+    return fromBits(
+        cast<EnumeratorDecl>(Body->get(E).Target)->getValue(), T);
   case Expr::K_Paren:
     return evaluate(cast<ParenExpr>(E)->getInner());
 

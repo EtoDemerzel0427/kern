@@ -6,6 +6,7 @@
 #include "ast/Stmt.h"
 #include "ast/Type.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/Casting.h"
 #include <vector>
 
@@ -227,6 +228,10 @@ public:
   /// that is a literal already uses for the value in its own type.
   void setCaseValue(const Expr *E, uint64_t V) { CaseValues[E] = V; }
   uint64_t caseValueOf(const Expr *E) const { return CaseValues.lookup(E); }
+  /// A switch on an enum, without 'default', that has a case for every
+  /// name. A value that is none of the names stops the program there.
+  void setExhaustive(const Stmt *S) { Exhaustive.insert(S); }
+  bool isExhaustive(const Stmt *S) const { return Exhaustive.count(S); }
   void setImplicitMove(const Expr *E) { get(E).Moved = true; }
   void setCopy(const InitListExpr *E) { get(E).IsCopy = true; }
   void setBytes(const StringLiteral *E, llvm::StringRef Bytes) {
@@ -259,6 +264,7 @@ private:
   llvm::DenseMap<uint32_t, llvm::StringRef> Strings;
   llvm::DenseMap<uint32_t, BuiltinCallInfo> Builtins;
   llvm::DenseMap<const Expr *, uint64_t> CaseValues;
+  llvm::DenseSet<const Stmt *> Exhaustive;
 };
 
 } // namespace kern

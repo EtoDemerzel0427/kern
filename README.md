@@ -86,6 +86,7 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 - M4h：类型别名 `using Id = uint64_t;` 和别名模板 `template<typename T> using Twin = pair<T, T>;`，模板实参可以穿过别名模板推导（`test/codegen/run-aliases.kn`）。
 - M4i：别的模块调用不到的函数是内部链接，不用写 `static`；哪些调用得到由模块自己算出来（`test/modules/linkage.kn`）。
 - M4j：`switch`（整数和 `char`）：不写 `break` 也没写 `[[fallthrough]]` 就报错，每个 case 是一个作用域（`test/codegen/run-switch.kn`）。
+- M4k：`enum class`：独立的类型，和整数之间只有显式转换；没有 `default` 的 `switch` 必须覆盖所有名字（`test/codegen/run-enums.kn`）。
 
 还没有的：`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`operator<=>` 和类的大小比较、`operator->`、转换运算符、`= delete`、委托构造、默认参数、全局变量、`switch`、`std::string_view` 字符串、`std::bit_cast`。里程碑见 `docs/spec.md` §15。
 

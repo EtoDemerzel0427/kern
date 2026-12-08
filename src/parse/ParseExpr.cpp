@@ -380,6 +380,17 @@ Expr *Parser::parseValueOfType(TypeRepr *Type, llvm::SMLoc Start,
   return nullptr;
 }
 
+Expr *Parser::parseEnumerator(TypeRepr *Type, llvm::SMLoc Start) {
+  consume(); // '::'
+  if (cur().isNot(tok::identifier)) {
+    errorAtCur("expected a name after '::'");
+    return nullptr;
+  }
+  Token Name = consume();
+  return Ctx.create<EnumeratorExpr>(Type, Name.getText(), Name.getLocation(),
+                                    rangeFrom(Start));
+}
+
 // type-trait:
 //   ('sizeof' | 'alignof') '(' type ')'
 //   'is_trivially_copyable_v' '<' type '>'       (after 'std' '::')
@@ -658,6 +669,8 @@ Expr *Parser::parsePrimary() {
       TypeRepr *Type = Ctx.create<NamedTypeRepr>(
           TypeName, /*IsConst=*/false, rangeFrom(Start), llvm::StringRef(),
           Ctx.copyArray<TypeRepr *>(TemplateArgs), HasTemplateArgs);
+      if (cur().is(tok::coloncolon))
+        return parseEnumerator(Type, Start);
       return parseValueOfType(Type, Start, TypeName);
     }
     // std::move is the one piece of the standard library the language
@@ -718,6 +731,8 @@ Expr *Parser::parsePrimary() {
       TypeRepr *Type = Ctx.create<NamedTypeRepr>(
           Q.Name.getText(), /*IsConst=*/false, rangeFrom(Start), Qualifier,
           Ctx.copyArray<TypeRepr *>(TemplateArgs), HasTemplateArgs);
+      if (cur().is(tok::coloncolon))
+        return parseEnumerator(Type, Start);
       return parseValueOfType(Type, Start,
                               Q.Qualifier + "::" + Q.Name.getText());
     }

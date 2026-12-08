@@ -1,0 +1,10 @@
+// Where an enum cannot be written yet.
+// RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s
+
+enum class Color { Red };
+template<Color C> struct A { };
+// CHECK: :[[@LINE-1]]:10: error: a template parameter that is a value has an integer type, 'bool' or 'char'; one of an enum or a class type is not implemented yet
+struct S { enum class In { X }; };
+// CHECK: :[[@LINE-1]]:12: error: an enum is declared at namespace scope; inside a class it is not implemented yet
+void g() { enum class Loc { Y }; }
+// CHECK: :[[@LINE-1]]:12: error: an enum is declared at namespace scope; inside a function it is not implemented yet

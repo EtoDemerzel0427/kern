@@ -44,6 +44,8 @@ bool Type::isFloating() const {
 }
 
 unsigned Type::getIntegerWidth() const {
+  if (const auto *E = dyn_cast<EnumType>(this))
+    return E->getDecl()->getUnderlyingType()->getIntegerWidth();
   switch (cast<BuiltinType>(this)->getBuiltinKind()) {
   case BuiltinTypeKind::Bool:
   case BuiltinTypeKind::Char:
@@ -86,6 +88,17 @@ const RecordDecl *Type::getRecordDecl() const {
   return cast<RecordType>(this)->getDecl();
 }
 
+const EnumDecl *Type::getEnumDecl() const {
+  return cast<EnumType>(this)->getDecl();
+}
+
+QualType kern::getRepresentation(QualType T) {
+  if (T.isNull() || !T->isEnum())
+    return T;
+  QualType U = T->getEnumDecl()->getUnderlyingType();
+  return T.isConst() ? U.withConst() : U;
+}
+
 void kern::printType(QualType T, llvm::raw_ostream &OS) {
   if (T.isNull()) {
     OS << "<error>";
@@ -107,6 +120,10 @@ void kern::printType(QualType T, llvm::raw_ostream &OS) {
     OS << "const ";
   if (const auto *R = dyn_cast<RecordType>(T.getType())) {
     OS << R->getDecl()->getQualifiedName();
+    return;
+  }
+  if (const auto *E = dyn_cast<EnumType>(T.getType())) {
+    OS << E->getDecl()->getQualifiedName();
     return;
   }
   OS << getBuiltinTypeName(cast<BuiltinType>(T.getType())->getBuiltinKind());
@@ -156,6 +173,10 @@ QualType ASTContext::getReferenceType(QualType Referent, bool IsRValue) {
 
 QualType ASTContext::createRecordType(const RecordDecl *D) {
   return QualType(new (Allocator.Allocate<RecordType>()) RecordType(D));
+}
+
+QualType ASTContext::createEnumType(const EnumDecl *D) {
+  return QualType(new (Allocator.Allocate<EnumType>()) EnumType(D));
 }
 
 QualType ASTContext::getPointerType(QualType Pointee) {

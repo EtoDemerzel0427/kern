@@ -74,6 +74,11 @@ void mangleType(QualType T, std::string &Out) {
     // be overloaded on them, so the module is part of the encoding.
     mangleModule(T->getRecordDecl()->getNamingModule(), Out);
     mangleName(T->getRecordDecl(), Out);
+  } else if (T->isEnum()) {
+    // The enum, not the integers it is stored as: f(Color) and
+    // f(uint8_t) are two functions.
+    mangleModule(T->getEnumDecl()->getModule(), Out);
+    mangleName(T->getEnumDecl(), Out);
   } else {
     static const char *const Codes[] = {
         "v",   "b",   "c",   "i8",  "i16", "i32", "i64", "u8", "u16",

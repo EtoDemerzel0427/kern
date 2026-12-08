@@ -174,6 +174,8 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
       Result = Alias->getType();
     } else if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
       Result = R->getType();
+    } else if (const auto *E = llvm::dyn_cast_if_present<EnumDecl>(D)) {
+      Result = E->getType();
     } else {
       // The parser only produces a NamedTypeRepr for a name its pre-scan
       // found, so this is a class that was dropped for a syntax error.
@@ -246,7 +248,30 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
     } else if (auto *A = dyn_cast<AliasDecl>(D)) {
       A->setFile(CurFile);
       declare(A);
+    } else if (auto *E = dyn_cast<EnumDecl>(D)) {
+      E->setFile(CurFile);
+      E->setType(Ctx.createEnumType(E));
+      // Until the type after ':' has been looked at, and if it is wrong.
+      E->setUnderlyingType(Ctx.getInt32Type());
+      for (EnumeratorDecl *Name : E->getEnumerators())
+        Name->setParent(E);
+      declare(E);
     }
+  });
+
+  // What an enum is stored as: known before anything asks for the size
+  // of a type. The type after ':' can be an alias written further down.
+  forEachDecl([&](Decl *D) {
+    auto *E = dyn_cast<EnumDecl>(D);
+    if (!E || !E->getUnderlyingRepr())
+      return;
+    QualType U = resolveType(E->getUnderlyingRepr()).withoutConst();
+    if (U && !U->isInteger())
+      error(E->getUnderlyingRepr()->getRange().Start,
+            "an enum is stored as an integer, not as '" + toString(U) + "'",
+            E->getUnderlyingRepr()->getRange());
+    else if (U)
+      E->setUnderlyingType(U);
   });
 
   // Specializations: in place before anything names a class made from
@@ -273,6 +298,11 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   forEachDecl([&](Decl *D) {
     if (auto *A = dyn_cast<AliasDecl>(D))
       resolveAlias(A, A->getNameLoc());
+  });
+  // The same for the values of the names of every enum.
+  forEachDecl([&](Decl *D) {
+    if (auto *E = dyn_cast<EnumDecl>(D))
+      completeEnum(E);
   });
 
   // Layer 2: class members, which may use any class.
@@ -1287,8 +1317,10 @@ bool Sema::neverFallsThrough(const Stmt *S) const {
     // switch only if no case matches or one leaves with 'break'. A
     // 'continue' does not get past it either, but goes on in the loop
     // around it, which is not "never" for that loop.
+    // A switch that has a case for every name of an enum stops the
+    // program for any other value, so it counts as having a default.
     const auto *Sw = cast<SwitchStmt>(S);
-    if (!Sw->hasDefault())
+    if (!Sw->hasDefault() && !Body->isExhaustive(Sw))
       return false;
     struct Finder {
       const BodyInfo &Info;
@@ -1361,10 +1393,10 @@ bool Sema::leavesCase(const Stmt *S) const {
 
 void Sema::checkSwitch(SwitchStmt *S) {
   QualType Ty = checkExpr(S->getCond()).withoutConst();
-  if (Ty && !Ty->isInteger() && !Ty->isChar()) {
+  if (Ty && !Ty->isInteger() && !Ty->isChar() && !Ty->isEnum()) {
     error(S->getCond()->getLoc(),
           "cannot switch on a value of type '" + toString(Ty) +
-              "'; only on an integer or a char (spec §7.3)" +
+              "'; only on an integer, a char or an enum (spec §7.3)" +
               (Ty->isBool() ? "; use 'if'" : ""),
           S->getCond()->getRange());
     Ty = {};
@@ -1390,8 +1422,10 @@ void Sema::checkSwitch(SwitchStmt *S) {
         continue;
       // The kind has to be the same; the width does not, since the value
       // is known here and is checked instead.
-      if (Ty->isChar() != LabelTy->isChar() ||
-          (!LabelTy->isChar() && !LabelTy->isInteger())) {
+      if (Ty->isEnum() || LabelTy->isEnum()
+              ? Ty != LabelTy
+              : Ty->isChar() != LabelTy->isChar() ||
+                    (!LabelTy->isChar() && !LabelTy->isInteger())) {
         error(L.Value->getLoc(),
               "the value of a case has type '" + toString(LabelTy) +
                   "', but the switch is on a value of type '" + toString(Ty) +
@@ -1404,7 +1438,7 @@ void Sema::checkSwitch(SwitchStmt *S) {
       if (!V)
         continue;
       unsigned Width = Ty->getIntegerWidth();
-      bool Signed = Ty->isSignedInteger();
+      bool Signed = getRepresentation(Ty)->isSignedInteger();
       bool Fits = Signed ? (V->isSigned() ? V->getSignificantBits() <= Width
                                           : V->getActiveBits() < Width)
                          : (!V->isNegative() && V->getActiveBits() <= Width);
@@ -1418,8 +1452,12 @@ void Sema::checkSwitch(SwitchStmt *S) {
       uint64_t Bits = V->extOrTrunc(Width).getZExtValue();
       auto [It, New] = Seen.insert({Bits, L.Loc});
       if (!New) {
-        error(L.Loc, "there is a case for the value " + llvm::toString(*V, 10, V->isSigned()) +
-                         " already");
+        error(L.Loc,
+              "there is a case for " +
+                  (Ty->isEnum()
+                       ? "this value"
+                       : "the value " + llvm::toString(*V, 10, V->isSigned())) +
+                  " already");
         note(It->second, "it is here");
       }
       Body->setCaseValue(L.Value, Bits);
@@ -1449,6 +1487,26 @@ void Sema::checkSwitch(SwitchStmt *S) {
                    "that is meant");
   }
   --SwitchDepth;
+
+  // Without 'default', a switch on an enum has a case for every name
+  // (spec §7.3): a name added later is then an error here, not a value
+  // that quietly does nothing.
+  if (Ty && Ty->isEnum() && !Default.isValid()) {
+    std::string Missing;
+    unsigned Count = 0;
+    for (const EnumeratorDecl *Name : Ty->getEnumDecl()->getEnumerators())
+      if (!Seen.count(Name->getValue()) && ++Count <= 4)
+        Missing += (Missing.empty() ? "'" : ", '") + Name->getName().str() + "'";
+    if (Count > 4)
+      Missing += " and " + std::to_string(Count - 4) + " more";
+    if (Count)
+      error(S->getLoc(), "this switch on '" + toString(Ty) +
+                             "' has no case for " + Missing +
+                             "; add the cases, or a 'default'");
+    // Also after the error: "can reach the end of the function" on top
+    // of it would say the same thing twice.
+    Body->setExhaustive(S);
+  }
 }
 
 void Sema::checkLocalVar(VarDecl *V) {
@@ -1609,7 +1667,7 @@ void Sema::checkLocalVar(VarDecl *V) {
   // (ConstantEval.cpp). For the other types constexpr is still limited to
   // what is constant by construction.
   if (V->isConstexpr() && !Args.empty() &&
-      (Ty->isInteger() || Ty->isBool() || Ty->isChar())) {
+      (Ty->isInteger() || Ty->isBool() || Ty->isChar() || Ty->isEnum())) {
     if (!evaluateConstant(Args[0], "the initializer of a constexpr variable"))
       return;
   } else if (V->isConstexpr()) {
