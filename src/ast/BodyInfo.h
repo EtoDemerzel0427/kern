@@ -353,7 +353,11 @@ public:
 
   VarInfo &var(const VarDecl *V) { return Vars[V->getIndex()]; }
   const VarInfo &var(const VarDecl *V) const { return Vars[V->getIndex()]; }
-  QualType typeOf(const VarDecl *V) const { return var(V).Ty; }
+  /// A constant at namespace scope is not a variable of this code: its
+  /// type is kept with it.
+  QualType typeOf(const VarDecl *V) const {
+    return V->isGlobal() ? V->getType() : var(V).Ty;
+  }
 
   /// The entries of the member initializer list of a constructor, in the
   /// order they are written.

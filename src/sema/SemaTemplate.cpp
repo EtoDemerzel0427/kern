@@ -923,17 +923,21 @@ void Sema::checkInstantiatedMemberInits() {
   // Checking an initializer can instantiate more classes, so the list is
   // walked by index.
   for (size_t I = 0; I != Ctx.getAllInstantiations().size(); ++I) {
-    auto *R = dyn_cast<RecordDecl>(Ctx.getAllInstantiations()[I]);
-    if (!R || R->isLateChecked())
-      continue;
-    R->setLateChecked();
-    unsigned ErrorsBefore = Diags.getNumErrors();
-    {
-      InstantiationScope Scope(*this, R);
-      checkDefaultMemberInits(R);
-    }
-    noteInstantiation(R, ErrorsBefore);
+    if (auto *R = dyn_cast<RecordDecl>(Ctx.getAllInstantiations()[I]))
+      checkInstantiatedMemberInits(R);
   }
+}
+
+void Sema::checkInstantiatedMemberInits(RecordDecl *R) {
+  if (R->isLateChecked())
+    return;
+  R->setLateChecked();
+  unsigned ErrorsBefore = Diags.getNumErrors();
+  {
+    InstantiationScope Scope(*this, R);
+    checkDefaultMemberInits(R);
+  }
+  noteInstantiation(R, ErrorsBefore);
 }
 
 void Sema::checkInstantiatedBody(FunctionDecl *F) {

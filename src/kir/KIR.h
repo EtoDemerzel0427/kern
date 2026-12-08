@@ -20,6 +20,7 @@ namespace kern {
 
 class FunctionDecl;
 class RecordDecl;
+class VarDecl;
 
 /// KIR is what a checked function body becomes before it is handed to a
 /// back end: a control flow graph of simple instructions.
@@ -62,6 +63,8 @@ enum class Op : uint8_t {
   ConstNull,
   /// The address of the constant bytes of string A, with a 0 behind them.
   String,
+  /// The address of constant A (an index into Function::Globals).
+  Global,
 
   //===--- Memory ---------------------------------------------------------===//
   /// The address of storage on the stack for one object of type Ty, named
@@ -192,6 +195,7 @@ public:
   uint64_t getInt(uint32_t Index) const { return Ints[Index]; }
   llvm::StringRef getString(uint32_t Index) const { return Strings[Index]; }
   const FunctionDecl *getCallee(uint32_t Index) const { return Callees[Index]; }
+  const VarDecl *getGlobal(uint32_t Index) const { return Globals[Index]; }
   llvm::ArrayRef<const FunctionDecl *> getCallees() const { return Callees; }
   /// Count operands starting at index First: the arguments of a call, or
   /// the value and block of each edge into a phi.
@@ -217,6 +221,7 @@ private:
   std::vector<uint64_t> Ints;
   std::vector<std::string> Strings;
   std::vector<const FunctionDecl *> Callees;
+  std::vector<const VarDecl *> Globals;
   std::vector<uint32_t> Operands;
 };
 
@@ -261,6 +266,7 @@ public:
   Value constFloat(QualType T, llvm::StringRef Digits);
   Value constNull();
   Value string(llvm::StringRef Bytes);
+  Value global(const VarDecl *V);
 
   Value slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry = false);
   Value load(Value Addr, QualType T);

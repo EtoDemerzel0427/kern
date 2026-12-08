@@ -1,0 +1,12 @@
+export struct Size { int32_t w; int32_t h = 2; };
+
+export constexpr size_t Count = 6;
+export constexpr Size Default{3};
+export constexpr const char* Name = c"kern";
+constexpr int32_t Hidden = 9;
+
+export int32_t hidden() { return Hidden; }
+
+// A template of this module uses its constant where the template is used.
+export template <typename T>
+T scaled(T v) { return v * T(Hidden); }

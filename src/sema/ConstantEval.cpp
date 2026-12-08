@@ -110,6 +110,14 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
     // to be a constant, before anything could name the variable.
     const auto *V = llvm::dyn_cast_or_null<VarDecl>(
         Body->declOf(cast<DeclRefExpr>(E)));
+    // A constant at namespace scope: its value was worked out where it
+    // is declared, in a module of its own perhaps.
+    if (V && V->isGlobal()) {
+      const ConstValue *Value = V->getValue();
+      if (!Value || !isIntegral(T))
+        return std::nullopt;
+      return fromBits(Value->TheKind == ConstValue::Int ? Value->Int64 : 0, T);
+    }
     if (!V || !V->isConstexpr() || V->getInitArgs().size() != 1)
       return std::nullopt;
     std::optional<llvm::APSInt> Init = evaluate(V->getInitArgs()[0]);

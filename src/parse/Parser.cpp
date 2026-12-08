@@ -1247,6 +1247,12 @@ Decl *Parser::parseDeclAfterExport() {
     return nullptr;
   }
 
+  uint32_t FirstGlobalExpr = Ctx.getNextExprId();
+  if (cur().is(tok::kw_constinit)) {
+    errorAtCur("'constinit' variables are not implemented yet; a variable "
+               "at namespace scope has to be 'constexpr', a constant");
+    return nullptr;
+  }
   bool IsConstexpr = tryConsume(tok::kw_constexpr);
 
   // "C::C(...) { }" and "C::~C() { }": a constructor or destructor defined
@@ -1403,8 +1409,13 @@ Decl *Parser::parseDeclAfterExport() {
     error(Start, "extern \"C\" can only be applied to a function");
     return nullptr;
   }
-  return parseVarDeclAfterName(Start, IsConstexpr, Type, Name,
-                               /*InForInit=*/false);
+  VarDecl *V = parseVarDeclAfterName(Start, IsConstexpr, Type, Name,
+                                     /*InForInit=*/false);
+  if (V) {
+    V->setGlobal();
+    V->setExprRange(FirstGlobalExpr, Ctx.getNextExprId() - FirstGlobalExpr);
+  }
+  return V;
 }
 
 // record-decl:

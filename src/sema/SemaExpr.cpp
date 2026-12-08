@@ -916,8 +916,27 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
   if (!E->getQualifier().empty()) {
     const ModuleDecl *Mod;
     llvm::SmallVector<FunctionDecl *, 2> Found;
-    if (findModule(E->getQualifier(), E->getRange(), Mod) &&
-        lookupModuleFunctions(Mod, E->getName(), E->getRange(), Found))
+    if (!findModule(E->getQualifier(), E->getRange(), Mod))
+      return {};
+    // "std::nullopt": a constant of the module.
+    if (auto *V = llvm::dyn_cast_or_null<VarDecl>(Mod->Names.lookup(E->getName()))) {
+      noteName(Mod, E->getName());
+      if (Mod != CurModule && !V->isExported()) {
+        error(E->getLoc(),
+              "'" + E->getName() + "' is not exported from module '" +
+                  Mod->getName() + "'; only declarations marked 'export' "
+                  "can be used from another module",
+              E->getRange());
+        note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
+        return {};
+      }
+      if (!checkGlobal(V, E->getLoc()))
+        return {};
+      setTarget(E, V);
+      setType(E, V->getType(), /*IsLValue=*/true);
+      return V->getType();
+    }
+    if (lookupModuleFunctions(Mod, E->getName(), E->getRange(), Found))
       error(E->getLoc(),
             "'" + E->getName() +
                 "' is a function; function pointers are not implemented yet, "
@@ -954,7 +973,11 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
   }
 
   QualType Ty;
-  if (const auto *V = dyn_cast<VarDecl>(D)) {
+  if (auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal()) {
+    if (!checkGlobal(V, E->getLoc()))
+      return {};
+    Ty = V->getType();
+  } else if (const auto *V = dyn_cast<VarDecl>(D)) {
     Ty = this->Body->typeOf(V);
   } else if (const auto *P = dyn_cast<ParamDecl>(D)) {
     Ty = P->getType();

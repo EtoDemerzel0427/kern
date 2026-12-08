@@ -50,6 +50,10 @@ private:
   //===--- Functions ------------------------------------------------------===//
 
   llvm::Function *getFunction(const FunctionDecl *F);
+  /// The constant a constexpr variable at namespace scope is. Every
+  /// module that names it has a copy, and the linker keeps one.
+  llvm::GlobalVariable *getGlobal(const VarDecl *V);
+  llvm::Constant *constantOf(const ConstValue *V, QualType T);
   void emitFunction(const kir::Function &F);
   /// Returns the value the instruction computes, or null if it has none.
   llvm::Value *emitInst(const kir::Function &F, const kir::Inst &I);
@@ -289,6 +293,51 @@ llvm::MDNode *CodeGen::accessTag(QualType T, uint32_t AddrInst) {
 // Functions
 //===----------------------------------------------------------------------===//
 
+llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
+  llvm::Type *Ty = memoryType(T);
+  switch (V->TheKind) {
+  case ConstValue::Zero:
+    break;
+  case ConstValue::Int:
+    return llvm::ConstantInt::get(Ty, V->Int64);
+  case ConstValue::Float:
+    return llvm::ConstantFP::get(Ty, V->Digits);
+  case ConstValue::String: {
+    llvm::Constant *Bytes =
+        llvm::ConstantDataArray::getString(Context, V->Digits, /*AddNull=*/true);
+    auto *G = new llvm::GlobalVariable(*M, Bytes->getType(),
+                                       /*isConstant=*/true,
+                                       llvm::GlobalValue::PrivateLinkage,
+                                       Bytes, ".str");
+    G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    G->setAlignment(llvm::Align(1));
+    return G;
+  }
+  case ConstValue::Aggregate: {
+    llvm::SmallVector<llvm::Constant *, 8> Members;
+    llvm::ArrayRef<FieldDecl *> Fields = T->getRecordDecl()->getFields();
+    for (size_t I = 0; I != Fields.size(); ++I)
+      Members.push_back(constantOf(V->Members[I], Fields[I]->getType()));
+    return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(Ty),
+                                     Members);
+  }
+  }
+  return llvm::Constant::getNullValue(Ty);
+}
+
+llvm::GlobalVariable *CodeGen::getGlobal(const VarDecl *V) {
+  std::string Name = getSymbolName(V);
+  if (llvm::GlobalVariable *Existing = M->getNamedGlobal(Name))
+    return Existing;
+  QualType T = V->getType();
+  auto *G = new llvm::GlobalVariable(
+      *M, memoryType(T), /*isConstant=*/true,
+      llvm::GlobalValue::LinkOnceODRLinkage, constantOf(V->getValue(), T),
+      Name);
+  G->setAlignment(llvm::Align(getLayout(T).Align));
+  return G;
+}
+
 llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
   std::string Name = getSymbolName(F);
   if (llvm::Function *Existing = M->getFunction(Name))
@@ -498,6 +547,8 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   case Op::String:
     // A private constant array with a terminating NUL.
     return B.CreateGlobalString(F.getString(I.A), ".str");
+  case Op::Global:
+    return getGlobal(F.getGlobal(I.A));
 
   case Op::Load:
     return emitLoad(A, T, I.A);

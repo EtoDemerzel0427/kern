@@ -59,7 +59,7 @@ std::optional<Point> origin(bool yes) {
     if (yes) {
         return Point{3, 4};
     }
-    return std::nullopt_t{};
+    return std::nullopt;
 }
 
 std::optional<uint8_t> small() { return 200; }

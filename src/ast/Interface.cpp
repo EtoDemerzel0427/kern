@@ -156,6 +156,15 @@ private:
       Text += '\n';
       addType(A->getType(), Edges);
       addUses(A, Edges);
+    } else if (const auto *V = llvm::dyn_cast_if_present<VarDecl>(D)) {
+      // A constant: its value is used where it is named, so all of the
+      // declaration counts, and so does what working it out looked up.
+      Text += V->isExported() ? "export " : "module ";
+      appendCollapsed(textOf(V->getRange().Start, V->getRange().End), Text);
+      Text += '\n';
+      if (V->getType())
+        addType(V->getType(), Edges);
+      addUses(V, Edges);
     } else if (const auto *C = llvm::dyn_cast_if_present<ConceptDecl>(D)) {
       // All of it, like a template: whoever asks whether it holds depends
       // on how it is defined. What checking it looks up is a dependency

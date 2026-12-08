@@ -463,6 +463,7 @@ private:
   /// Checks the default member initializers of the classes instantiated
   /// so far. They wait until every function of the module is declared.
   void checkInstantiatedMemberInits();
+  void checkInstantiatedMemberInits(RecordDecl *R);
   /// Checks the body of a function that comes from a template: a function
   /// template's instantiation, or a member function of an instantiated
   /// class. Any module's Sema can do this: an instantiation is checked in
@@ -790,6 +791,15 @@ private:
   QualType checkPackElement(PackElementExpr *E, QualType Expected);
   QualType checkSizeofPack(SizeofPackExpr *E);
   QualType checkTry(TryExpr *E);
+  /// Checks a constant at namespace scope (spec §3.3) the first time
+  /// something names it, or when its turn comes. False if it is
+  /// ill-formed, or if its value is being worked out right now and so
+  /// depends on itself; Loc is where it was asked for.
+  bool checkGlobal(VarDecl *V, llvm::SMLoc Loc);
+  /// The value of an expression, or of a variable written without one,
+  /// for a constant of type T. Null if it is not something the compiler
+  /// can work out.
+  const ConstValue *constantValue(const Expr *E, QualType T);
   /// "optional", "expected", "unexpected": the name of the class template
   /// of the module std that T was made from. Empty for every other type.
   llvm::StringRef stdTemplateName(QualType T) const;

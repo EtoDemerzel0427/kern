@@ -341,6 +341,9 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
     } else if (auto *A = dyn_cast<AliasDecl>(D)) {
       A->setFile(CurFile);
       declare(A);
+    } else if (auto *V = dyn_cast<VarDecl>(D)) {
+      V->setFile(CurFile);
+      declare(V);
     } else if (auto *E = dyn_cast<EnumDecl>(D)) {
       E->setFile(CurFile);
       E->setType(Ctx.createEnumType(E));
@@ -452,10 +455,9 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
                T && isa<FunctionDecl>(T->getPattern()) &&
                cast<FunctionDecl>(T->getPattern())->isOperator()) {
       checkOperatorTemplate(T);
-    } else if (isa<VarDecl>(D)) {
-      error(D->getLoc(), "namespace-scope variables are not implemented yet");
     }
   });
+
   // Every function is known: what the constrained class templates used
   // so far require can be checked.
   FunctionsDeclared = true;
@@ -482,6 +484,12 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D))
       checkDefaultMemberInits(R);
+  });
+  // The constants nobody has named so far. The value of one may be made
+  // of the default values of the members of a class.
+  forEachDecl([&](Decl *D) {
+    if (auto *V = dyn_cast<VarDecl>(D))
+      checkGlobal(V, V->getNameLoc());
   });
 
   // Layer 5: function bodies.
@@ -1985,6 +1993,191 @@ void Sema::checkUsingEnum(UsingEnumStmt *S) {
   }
 }
 
+const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
+  auto Make = [&](ConstValue::Kind K) {
+    auto *V = Ctx.create<ConstValue>();
+    V->TheKind = K;
+    return V;
+  };
+  while (const auto *P = llvm::dyn_cast_or_null<ParenExpr>(E))
+    E = P->getInner();
+  if (T->isInteger() || T->isBool() || T->isChar() || T->isEnum()) {
+    if (!E)
+      return Make(ConstValue::Zero);
+    std::optional<llvm::APSInt> Value = evaluate(E);
+    if (!Value)
+      return nullptr;
+    ConstValue *V = Make(ConstValue::Int);
+    V->Int64 = Value->getZExtValue();
+    return V;
+  }
+  if (T->isPointer()) {
+    if (!E || isa<NullptrLiteral>(E))
+      return Make(ConstValue::Zero);
+    // c"text": where the characters are.
+    const auto *Text = dyn_cast<StringLiteral>(E);
+    if (!Text)
+      return nullptr;
+    ConstValue *V = Make(ConstValue::String);
+    V->Digits = Body->bytesOf(Text);
+    return V;
+  }
+  if (T->isFloating()) {
+    if (!E)
+      return Make(ConstValue::Zero);
+    // A literal, with a sign perhaps.
+    bool Negative = false;
+    while (true) {
+      if (const auto *P = dyn_cast<ParenExpr>(E))
+        E = P->getInner();
+      else if (const auto *U = dyn_cast<UnaryExpr>(E);
+               U && (U->getOp() == UnaryOp::Minus ||
+                     U->getOp() == UnaryOp::Plus)) {
+        Negative ^= U->getOp() == UnaryOp::Minus;
+        E = U->getOperand();
+      } else
+        break;
+    }
+    const auto *Literal = dyn_cast<FloatLiteral>(E);
+    if (!Literal)
+      return nullptr;
+    std::string Digits = Negative ? "-" : "";
+    for (char C : Literal->getText())
+      if (C != '\'' && C != 'f' && C != 'F')
+        Digits += C;
+    ConstValue *V = Make(ConstValue::Float);
+    V->Digits = Ctx.copyString(Digits);
+    return V;
+  }
+  if (!T->isRecord())
+    return nullptr;
+  // A class without constructors: its members, each a constant. One
+  // with constructors would take running them here.
+  const RecordDecl *R = T->getRecordDecl();
+  // Another constant: the same value.
+  if (const auto *Ref = llvm::dyn_cast_or_null<DeclRefExpr>(E)) {
+    const auto *Other = llvm::dyn_cast_or_null<VarDecl>(Body->declOf(Ref));
+    return Other && Other->isGlobal() ? Other->getValue() : nullptr;
+  }
+  if (!R->isValid() || R->isUnion() || !R->getConstructors().empty() ||
+      R->needsDestruction())
+    return nullptr;
+  // The default values of the members of a class made from a template
+  // are checked when the class is first used for an object.
+  if (R->getTemplate() && !R->isSpecialization())
+    checkInstantiatedMemberInits(const_cast<RecordDecl *>(R));
+  llvm::ArrayRef<Expr *> Args;
+  if (const auto *List = llvm::dyn_cast_or_null<InitListExpr>(E)) {
+    if (Body->isCopy(List) || Body->constructorOf(List))
+      return nullptr;
+    Args = Body->argsOf(List, List->getArgs());
+  } else if (E) {
+    return nullptr;
+  }
+  llvm::SmallVector<const ConstValue *, 8> Members;
+  for (const FieldDecl *F : R->getFields()) {
+    const ConstValue *Member;
+    if (F->getIndex() < Args.size()) {
+      Member = constantValue(Args[F->getIndex()], F->getType());
+    } else if (F->getDefaultInit()) {
+      // Checked with the class, which keeps what was found out.
+      if (!R->getBodyInfo())
+        return nullptr;
+      llvm::SaveAndRestore<BodyInfo *> In(Body, R->getBodyInfo());
+      Member = constantValue(F->getDefaultInit(), F->getType());
+    } else {
+      Member = constantValue(nullptr, F->getType());
+    }
+    if (!Member)
+      return nullptr;
+    Members.push_back(Member);
+  }
+  ConstValue *V = Make(ConstValue::Aggregate);
+  V->Members = Ctx.copyArray<const ConstValue *>(Members);
+  return V;
+}
+
+bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
+  if (V->getState() == VarDecl::Checked)
+    return !V->getType().isNull();
+  if (V->getState() == VarDecl::Checking) {
+    error(Loc, "the value of '" + V->getName() + "' depends on itself");
+    note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
+    return false;
+  }
+  V->setState(VarDecl::Checking);
+  {
+    // In the module and the file it is written in, whoever asks first,
+    // and as code of its own: not part of the function that names it.
+    llvm::SaveAndRestore SavedScopes(Scopes);
+    llvm::SaveAndRestore SavedModule(
+        CurModule, const_cast<ModuleDecl *>(V->getModule()));
+    llvm::SaveAndRestore SavedFile(CurFile, V->getFile());
+    llvm::SaveAndRestore<FunctionDecl *> SavedFunction(CurFunction, nullptr);
+    llvm::SaveAndRestore<const RecordDecl *> SavedRecord(CurRecord, nullptr);
+    llvm::SaveAndRestore<BodyInfo *> SavedBody(
+        Body, Ctx.createBodyInfo(V->getFirstExpr(), V->getNumExprs(), 1));
+    llvm::SaveAndRestore SavedLoops(LoopDepth, 0u);
+    llvm::SaveAndRestore SavedIn(InInstantiation, false);
+    llvm::SaveAndRestore<UseSet *> SavedUses(CurUses,
+                                             Deps ? &Deps->of(V) : nullptr);
+    llvm::SaveAndRestore<DiagTrap *> SavedTrap(Trap, nullptr);
+    llvm::SaveAndRestore SavedUnevaluated(Unevaluated, false);
+    V->setBodyInfo(Body);
+    // The scope the variable is declared in while it is checked; at
+    // namespace scope it has been declared.
+    Scopes.clear();
+    Scopes.resize(2);
+
+    unsigned Before = Diags.getNumErrors();
+    if (!V->isConstexpr()) {
+      // Spec §3.3: no code runs before main, so that the order in which
+      // modules are initialized can never matter.
+      error(V->getNameLoc(),
+            "a variable at namespace scope has to be 'constexpr': a "
+            "constant whose value is known when the program is compiled. "
+            "Variables that can change ('constinit') are not implemented "
+            "yet");
+    } else {
+      checkLocalVar(V);
+      QualType Ty = Body->var(V).Ty;
+      if (Ty && Diags.getNumErrors() == Before) {
+        // "T x{a, b};" and "T x;" of a class were turned into "T{a, b}".
+        llvm::ArrayRef<Expr *> Args = V->getInitArgs();
+        const Expr *Init = Body->var(V).Init;
+        if (!Init && Args.size() == 1)
+          Init = Args[0];
+        const ConstValue *Value =
+            Init || Args.empty() ? constantValue(Init, Ty) : nullptr;
+        if (!Value)
+          error(V->getNameLoc(),
+                "the compiler cannot work out the value of '" + V->getName() +
+                    "': a constant at namespace scope is an integer, a "
+                    "'bool', a 'char' or an enum computed from constants, a "
+                    "floating-point literal, a string literal, 'nullptr', or "
+                    "a class without constructors whose members are such "
+                    "values; calling "
+                    "functions while compiling is not implemented yet");
+        else {
+          V->setType(Ty.withConst());
+          V->setValue(Value);
+        }
+      }
+    }
+  }
+  // The module of the constant depends on what working it out looked up.
+  if (Deps) {
+    const UseSet &Own = Deps->of(V);
+    UseSet &Module = Deps->of(V->getModule());
+    for (const UseSet::Name &N : Own.Names)
+      Module.addName(N.first, N.second);
+    for (const Decl *D : Own.Instances)
+      Module.addInstance(D);
+  }
+  V->setState(VarDecl::Checked);
+  return !V->getType().isNull();
+}
+
 void Sema::checkLocalVar(VarDecl *V) {
   // Whatever goes wrong, the name is declared at the end, so that later uses
   // do not each report "undeclared name" on top of the real error. A null
@@ -2157,7 +2350,8 @@ void Sema::checkLocalVar(VarDecl *V) {
       (Ty->isInteger() || Ty->isBool() || Ty->isChar() || Ty->isEnum())) {
     if (!evaluateConstant(Args[0], "the initializer of a constexpr variable"))
       return;
-  } else if (V->isConstexpr()) {
+  } else if (V->isConstexpr() && !V->isGlobal()) {
+    // (What a constant at namespace scope can be is up to checkGlobal.)
     const Expr *Init = Args.empty() ? nullptr : V->getInitArgs()[0];
     while (Init && (isa<ParenExpr>(Init) || isa<UnaryExpr>(Init))) {
       if (const auto *P = dyn_cast<ParenExpr>(Init))

@@ -1,0 +1,31 @@
+// Constants at namespace scope across modules (spec §3.3). A module that
+// names a constant has its value compiled in, so it is compiled again
+// when the value changes; a module that does not is left alone.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/constants/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD:      compiling cfg
+// COLD-NEXT: compiling other
+// COLD-NEXT: compiling (root)
+// FIRST: 4 6 kern 9 18
+
+// An exported constant changes: only the module that names it follows.
+// RUN: cp %S/Inputs/constants/edits/cfg-count.kn %t/src/cfg/cfg.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COUNT
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// COUNT:      compiling cfg
+// COUNT-NEXT: up to date other
+// COUNT-NEXT: compiling (root)
+// SECOND: 6 6 kern 9 18
+
+// A constant that is not exported changes. The function that returns it
+// is compiled in its own module; the template that uses it is compiled
+// where it is used.
+// RUN: cp %S/Inputs/constants/edits/cfg-hidden.kn %t/src/cfg/cfg.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COUNT
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// THIRD: 4 6 kern 10 20
+
+// RUN: not %kernc %S/Inputs/constants/bad -o %t/b 2>&1 | FileCheck %s --check-prefix=BAD
+// BAD: error: 'Hidden' is not exported from module 'cfg'; only declarations marked 'export' can be used from another module

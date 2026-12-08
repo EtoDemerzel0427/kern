@@ -16,7 +16,7 @@ export std::expected<int32_t, Error> digit(const char* s) {
 export template <typename T>
 std::optional<T> first(const T* values, int32_t count) {
     if (count == 0) {
-        return std::nullopt_t{};
+        return std::nullopt;
     }
     return values[0];
 }

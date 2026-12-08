@@ -216,7 +216,7 @@ std::expected<int32_t, Err> moved(int32_t id) {
 
 std::optional<Res> maybe(int32_t id) {
     if (id < 0) {
-        return std::nullopt_t{};
+        return std::nullopt;
     }
     return Res{id};
 }

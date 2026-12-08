@@ -18,6 +18,7 @@ const char *kir::getName(Op O) {
   case Op::ConstFloat:  return "float";
   case Op::ConstNull:   return "null";
   case Op::String:      return "string";
+  case Op::Global:      return "global";
   case Op::Slot:        return "slot";
   case Op::Load:        return "load";
   case Op::Store:       return "store";
@@ -199,6 +200,14 @@ Value Builder::string(llvm::StringRef Bytes) {
   return append({Op::String, 0, 0, internString(Bytes), 0, 0});
 }
 
+Value Builder::global(const VarDecl *V) {
+  auto It = std::find(F->Globals.begin(), F->Globals.end(), V);
+  uint32_t Index = It - F->Globals.begin();
+  if (It == F->Globals.end())
+    F->Globals.push_back(V);
+  return append({Op::Global, 0, 0, Index, 0, 0});
+}
+
 Value Builder::slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry) {
   return append({Op::Slot, static_cast<uint8_t>(ZeroOnEntry),
                  internType(T), internString(Name), 0, 0});
@@ -347,6 +356,9 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       case Op::ConstInt:
         OS << ' ' << TypeName(I.Ty) << ' ' << Ints[I.A];
+        break;
+      case Op::Global:
+        OS << ' ' << getSymbolName(Globals[I.A]);
         break;
       case Op::ConstFloat:
         OS << ' ' << TypeName(I.Ty) << ' ' << Strings[I.A];

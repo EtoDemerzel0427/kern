@@ -1,0 +1,14 @@
+import cfg;
+import other;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template <typename T, size_t N>
+struct Slots { T first; size_t size() const { return N; } };
+
+int32_t main() {
+    Slots<int32_t, cfg::Count> s{1};
+    printf(c"%d %d %s %d %d\n", int32_t(s.size()), other::area(cfg::Default),
+           cfg::Name, cfg::hidden(), cfg::scaled<int32_t>(2));
+    return 0;
+}

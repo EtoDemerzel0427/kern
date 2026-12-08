@@ -39,7 +39,7 @@ std::expected<int32_t, ParseError> sum(const char* a, const char* b) {
 
 std::optional<int32_t> find(int32_t key) {
     if (key < 0) {
-        return std::nullopt_t{};
+        return std::nullopt;
     }
     return key * 2;
 }

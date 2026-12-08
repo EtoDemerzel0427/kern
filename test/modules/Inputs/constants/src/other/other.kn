@@ -1,0 +1,4 @@
+import cfg;
+
+// Uses the type of the constants' module, but none of the constants.
+export int32_t area(cfg::Size s) { return s.w * s.h; }

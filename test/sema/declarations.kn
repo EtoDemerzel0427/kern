@@ -16,7 +16,7 @@ auto deduced() { return 1; }
 void params(void v) { }
 // CHECK: declarations.kn:[[@LINE-1]]:13: error: a parameter cannot have type 'void'
 int32_t global = 1;
-// CHECK: declarations.kn:[[@LINE-1]]:1: error: namespace-scope variables are not implemented yet
+// CHECK: declarations.kn:[[@LINE-1]]:9: error: a variable at namespace scope has to be 'constexpr'
 
 void same_name(int32_t a, int32_t a) { }
 // CHECK: declarations.kn:[[@LINE-1]]:35: error: redefinition of 'a'

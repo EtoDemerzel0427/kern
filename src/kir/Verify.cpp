@@ -116,6 +116,7 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
     return kindOfType(I.Ty);
   case Op::ConstNull:
   case Op::String:
+  case Op::Global:
   case Op::Slot:
   case Op::Field:
   case Op::Offset:
@@ -433,6 +434,7 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   case Op::ConstFloat:
   case Op::ConstNull:
   case Op::String:
+  case Op::Global:
     return;
   case Op::Slot:
     NeedsObjectType();

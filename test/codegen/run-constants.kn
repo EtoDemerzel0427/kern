@@ -1,0 +1,63 @@
+// Constants at namespace scope (spec §3.3): constexpr variables whose
+// value the compiler works out. They can be declared in any order, are
+// usable where a constant is needed, and are objects in the read-only
+// data of the program, so they have an address.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      16 35 3 1 k 5
+// CHECK-NEXT: 3.25 -1.5 1 0
+// CHECK-NEXT: 0 7 3 7 100 101
+// CHECK-NEXT: 1 2 3 7 1 0.5
+// CHECK-NEXT: 16 17 10 20000 7
+// CHECK-NEXT: three
+// RUN: %kernc --emit-llvm %s -o - | FileCheck %s --check-prefix=IR
+// IR-DAG: @_K4Edge.const = linkonce_odr constant %Line { %Point { i32 1, i32 2 }, %Point { i32 3, i32 7 }, i8 1, double 5.000000e-01 }, align 8
+// IR-DAG: @_K5Twice.const = linkonce_odr constant i32 35, align 4
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+enum class Color : uint8_t { Red, Green = 5 };
+struct Point { int32_t x; int32_t y = 7; };
+struct Line { Point from; Point to; bool closed; double width; };
+struct Empty {};
+
+constexpr size_t N = 16;
+constexpr int32_t Twice = int32_t(N) * 2 + Later;
+constexpr int32_t Later = 3;
+constexpr bool Flag = N > 8 && !false;
+constexpr char Letter = 'k';
+constexpr Color Shade = Color::Green;
+constexpr double Pi = 3.25;
+constexpr float Neg = -(1.5f);
+constexpr const char* Nothing = nullptr;
+constexpr Point Origin{};
+constexpr Point Corner{3};
+constexpr Point Far = Point{100, 200};
+constexpr Line Edge{Point{1, 2}, Point{Later}, true, 0.5};
+constexpr Empty Tag{};
+constexpr int64_t Zero{};
+
+template <typename T, size_t Count>
+struct Buffer { T first; size_t size() const { return Count; } };
+
+int32_t sum(const Point& p) { return p.x + p.y; }
+int32_t take(Point p) { return p.x * p.y; }
+
+int32_t main() {
+    Buffer<int32_t, N> b{1};
+    Buffer<char, N + 1> c{'a'};
+    static_assert(Twice == 35);
+    const Point* where = &Origin;
+    Point copy = Far;
+    copy.x += 1;
+    printf(c"%d %d %d %d %c %d\n", int32_t(N), Twice, Later, int32_t(Flag), Letter, int32_t(Shade));
+    printf(c"%g %g %d %lld\n", Pi, double(Neg), int32_t(Nothing == nullptr), Zero);
+    printf(c"%d %d %d %d %d %d\n", Origin.x, Origin.y, Corner.x, Corner.y, Far.x, copy.x);
+    printf(c"%d %d %d %d %d %g\n", Edge.from.x, Edge.from.y, Edge.to.x, Edge.to.y, int32_t(Edge.closed), Edge.width);
+    printf(c"%d %d %d %d %d\n", int32_t(b.size()), int32_t(c.size()), sum(Corner), take(Far), where->y);
+    switch (Later) {
+    case Later: printf(c"three\n"); break;
+    default: break;
+    }
+    return 0;
+}

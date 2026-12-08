@@ -161,6 +161,23 @@ private:
 };
 
 /// A variable, local or at namespace scope.
+/// The value of a constant that lives in the program's data (a constexpr
+/// variable at namespace scope), found at compile time.
+struct ConstValue {
+  enum Kind : uint8_t {
+    Zero,      // every byte zero: 0, false, nullptr, a class without values
+    Int,       // an integer, bool, char or enum
+    Float,     // the digits as written
+    String,    // the address of these bytes, with a 0 behind them
+    Aggregate, // a class: its members in order
+  };
+  Kind TheKind = Zero;
+  uint64_t Int64 = 0;
+  /// The digits of a Float, the bytes of a String.
+  llvm::StringRef Digits;
+  llvm::ArrayRef<const ConstValue *> Members;
+};
+
 class VarDecl : public Decl {
 public:
   /// The three ways to write an initializer (spec §3.2).
@@ -185,6 +202,30 @@ public:
   /// BodyInfo of the function.
   unsigned getIndex() const { return Index; }
   bool isConstexpr() const { return IsConstexpr; }
+
+  //===--- At namespace scope (spec §3.3) ---------------------------------===//
+  //
+  // A constant: an object in the read-only data of the program whose
+  // value the compiler works out. It is checked the first time anything
+  // names it, which may be before the code of its own module is.
+
+  bool isGlobal() const { return IsGlobal; }
+  void setGlobal() {
+    IsGlobal = true;
+    Index = 0; // the one variable of its own BodyInfo
+  }
+  TranslationUnit *getFile() const { return File; }
+  void setFile(TranslationUnit *TU) { File = TU; }
+  enum State : uint8_t { Unchecked, Checking, Checked };
+  State getState() const { return TheState; }
+  void setState(State S) { TheState = S; }
+  /// Null if the declaration is ill-formed.
+  QualType getType() const { return Ty; }
+  void setType(QualType T) { Ty = T; }
+  /// Null if it has no value the compiler could work out.
+  const ConstValue *getValue() const { return Value; }
+  void setValue(const ConstValue *V) { Value = V; }
+
   static bool classof(const Decl *D) { return D->getKind() == K_Var; }
 
 private:
@@ -193,6 +234,11 @@ private:
   unsigned Index;
   InitStyle Style;
   bool IsConstexpr;
+  bool IsGlobal = false;
+  State TheState = Unchecked;
+  TranslationUnit *File = nullptr;
+  QualType Ty;
+  const ConstValue *Value = nullptr;
 };
 
 /// One entry of a constructor's member initializer list: "x{a}" in

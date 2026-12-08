@@ -1044,6 +1044,9 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     if (const auto *F = dyn_cast<FieldDecl>(D))
       return B.field(ThisValue, CurDecl->getParent()->getType(),
                      F->getIndex());
+    // A constant at namespace scope is an object in the program's data.
+    if (const auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal())
+      return B.global(V);
     // For a reference this is the address of the object it is bound to.
     return Locals.lookup(D);
   }

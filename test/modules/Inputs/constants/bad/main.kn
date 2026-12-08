@@ -1,0 +1,2 @@
+import cfg;
+int32_t main() { return cfg::Hidden; }
