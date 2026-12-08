@@ -51,8 +51,14 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
   // Local scopes, innermost first.
   for (size_t I = Scopes.size(); I-- > 1;) {
     auto Found = Scopes[I].find(Name);
-    if (Found != Scopes[I].end())
-      return Found->second;
+    if (Found == Scopes[I].end())
+      continue;
+    // Inside an expansion the name of a pack is one of its elements.
+    if (const auto *Pack = dyn_cast<PackDecl>(Found->second))
+      for (size_t J = PackIndices.size(); J-- > 0;)
+        if (PackIndices[J].first == Pack)
+          return Pack->getElements()[PackIndices[J].second];
+    return Found->second;
   }
   // The members of the current class. They are found in the class itself
   // rather than in a scope map, which is why a member function can use a
@@ -80,6 +86,13 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
 //===----------------------------------------------------------------------===//
 
 QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
+  if (isa<PackExpansionTypeRepr>(T)) {
+    error(T->getRange().Start,
+          "'...' expands a parameter pack into a list of template arguments; "
+          "one type is expected here",
+          T->getRange());
+    return {};
+  }
   if (const auto *R = dyn_cast<ReferenceTypeRepr>(T)) {
     // "auto&" passes through as a reference to the Auto placeholder.
     QualType Referent = resolveType(R->getReferent(), AllowAuto);
@@ -211,6 +224,12 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
       Result = R->getType();
     } else if (const auto *E = llvm::dyn_cast_if_present<EnumDecl>(D)) {
       Result = E->getType();
+    } else if (llvm::isa_and_present<PackDecl>(D)) {
+      error(T->getRange().Start,
+            "'" + N->getName() + "' is a parameter pack; it stands for "
+            "several types and has to be expanded with '...'",
+            T->getRange());
+      return {};
     } else {
       // The parser only produces a NamedTypeRepr for a name its pre-scan
       // found, so this is a class that was dropped for a syntax error.
@@ -919,7 +938,18 @@ bool Sema::resolveSignature(FunctionDecl *F) {
   bool Valid = !Ret.isNull();
 
   for (ParamDecl *P : F->getParams()) {
+    // One of the parameters "Ts... args" stands for: the packs in its
+    // type mean their element of that number.
+    llvm::SmallVector<const PackDecl *, 2> Packs;
+    if (P->getPackIndex() >= 0)
+      for (llvm::StringRef Name : P->getPacks())
+        if (const PackDecl *Pack = findPack(Name))
+          Packs.push_back(Pack);
+    size_t Outer = PackIndices.size();
+    for (const PackDecl *Pack : Packs)
+      PackIndices.push_back({Pack, unsigned(P->getPackIndex())});
     QualType PT = resolveType(P->getTypeRepr());
+    PackIndices.resize(Outer);
     if (PT && PT->isVoid()) {
       error(P->getLoc(), "a parameter cannot have type 'void'");
       PT = {};
@@ -1311,10 +1341,19 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   // Parameters live in the same scope as the outermost block of the body,
   // so a local variable cannot reuse a parameter's name, as in C++.
   ScopeRAII FunctionScope(*this);
+  llvm::SmallVector<Decl *, 4> PackElements;
   for (ParamDecl *P : F->getParams()) {
-    declare(P);
+    if (P->getPackIndex() >= 0)
+      PackElements.push_back(P);
+    else
+      declare(P);
     markDestroyUsed(P->getType()); // a parameter passed by value
   }
+  // "Ts... args": the name stands for all of them, also when there are
+  // none.
+  if (const ParamDecl *Pack = F->getPackPattern())
+    declare(Ctx.create<PackDecl>(Pack->getName(), Pack->getNameLoc(),
+                                 Ctx.copyArray<Decl *>(PackElements)));
   // A constructor or destructor deals with every member of its class.
   if (const RecordDecl *R = F->getParent();
       R && (F->isConstructor() || F->isDestructor()))

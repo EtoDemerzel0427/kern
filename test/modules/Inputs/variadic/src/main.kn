@@ -1,0 +1,13 @@
+import fmt;
+import user;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    fmt::print(1, 2.5, c"three");
+    int32_t n = user::twice(7, c"x");
+    printf(c"%d %lld %d\n", n, user::six(), fmt::version());
+    fmt::Sum<> none;
+    printf(c"%lld\n", none.of());
+    return 0;
+}

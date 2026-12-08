@@ -278,7 +278,7 @@ unsigned Parser::templateArgsLength(unsigned Offset) const {
       Depth -= 2;
     else if (!Tok.isOneOf(tok::identifier, tok::coloncolon, tok::comma,
                           tok::star, tok::amp, tok::ampamp, tok::kw_const,
-                          tok::kw_typename) &&
+                          tok::kw_typename, tok::ellipsis) &&
              !Tok.isOneOf(tok::integer_literal, tok::char_literal,
                           tok::kw_true, tok::kw_false, tok::plus, tok::minus,
                           tok::slash, tok::percent, tok::kw_sizeof,
@@ -302,12 +302,17 @@ bool Parser::consumeTemplateClose(const llvm::Twine &Context) {
 
 bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
   consume(); // '<'
+  // "tuple<>": a parameter pack can be given nothing.
+  if (cur().is(tok::greater))
+    return consumeTemplateClose("to close the template arguments");
   do {
     // What does not start a type is a value. It ends at the first '>',
     // so a comparison or a shift has to be put in parentheses. A type
     // followed by "::" or "(" is a value too: "Color::Red", a name of an
     // enum, and "Color(2)", a conversion.
     TypeRepr *Arg;
+    size_t Mark = PackUses.size();
+    llvm::SMLoc ArgStart = cur().getLocation();
     unsigned TypeLength = typeNameLength();
     if ((TypeLength != 0 &&
          !peek(TypeLength).isOneOf(tok::coloncolon, tok::l_paren)) ||
@@ -321,6 +326,14 @@ bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
     }
     if (!Arg)
       return false;
+    // "tuple<Ts...>": an argument for each element of the pack.
+    if (cur().is(tok::ellipsis)) {
+      llvm::SMLoc Ellipsis = consume().getLocation();
+      llvm::ArrayRef<llvm::StringRef> Packs = takePackUses(Mark);
+      if (!checkNamesPack(Packs, Ellipsis))
+        return false;
+      Arg = Ctx.create<PackExpansionTypeRepr>(Arg, Packs, rangeFrom(ArgStart));
+    }
     Args.push_back(Arg);
   } while (tryConsume(tok::comma));
   return consumeTemplateClose("to close the template arguments");
@@ -428,9 +441,29 @@ const Token &Parser::peek(unsigned N) const {
   return Tokens[std::min(Index + N, Tokens.size() - 1)];
 }
 
+bool Parser::checkNamesPack(llvm::ArrayRef<llvm::StringRef> Packs,
+                            llvm::SMLoc Ellipsis) {
+  if (!Packs.empty())
+    return true;
+  error(Ellipsis, "'...' follows something that names no parameter pack");
+  return false;
+}
+
+llvm::ArrayRef<llvm::StringRef> Parser::takePackUses(size_t Mark) {
+  llvm::SmallVector<llvm::StringRef, 2> Names;
+  for (size_t I = Mark; I < PackUses.size(); ++I)
+    if (!llvm::is_contained(Names, PackUses[I]))
+      Names.push_back(PackUses[I]);
+  PackUses.resize(std::min(Mark, PackUses.size()));
+  return Ctx.copyArray<llvm::StringRef>(Names);
+}
+
 Token Parser::consume() {
   Token T = cur();
   PrevEnd = T.getEndLocation();
+  if (!PackNames.empty() && T.is(tok::identifier) &&
+      llvm::is_contained(PackNames, T.getText()))
+    PackUses.push_back(T.getText());
   if (T.isNot(tok::eof))
     ++Index;
   return T;
@@ -881,6 +914,11 @@ Decl *Parser::parseTemplateDecl() {
       ValueType = parseType();
       if (!ValueType)
         return nullptr;
+      bool IsPack = tryConsume(tok::ellipsis);
+      if (cur().isNot(tok::identifier)) {
+        errorAtCur("expected the name of the template parameter");
+        return nullptr;
+      }
       if (llvm::any_of(Params, [&](const TemplateParam &P) {
             return P.Name == cur().getText();
           })) {
@@ -888,7 +926,9 @@ Decl *Parser::parseTemplateDecl() {
                    "'");
         return nullptr;
       }
-      Params.push_back({consume().getText(), ValueType});
+      if (IsPack)
+        PackNames.push_back(cur().getText());
+      Params.push_back({consume().getText(), ValueType, IsPack});
       continue;
     }
     if (unsigned Length = conceptNameLength(0);
@@ -924,6 +964,8 @@ Decl *Parser::parseTemplateDecl() {
           cur().getRange());
     }
     consume();
+    // "typename... Ts": a parameter pack.
+    bool IsPack = tryConsume(tok::ellipsis);
     if (cur().isNot(tok::identifier)) {
       errorAtCur("expected the name of the template parameter");
       return nullptr;
@@ -939,10 +981,23 @@ Decl *Parser::parseTemplateDecl() {
       TypeParams.push_back(cur().getText());
       TemplateParams.push_back(cur().getText());
     }
-    Params.push_back({consume().getText(), ValueType});
+    if (IsPack)
+      PackNames.push_back(cur().getText());
+    Params.push_back({consume().getText(), ValueType, IsPack});
   } while (tryConsume(tok::comma));
   if (!expect(tok::greater, "to close the template parameters"))
     return nullptr;
+  for (size_t I = 0; I + 1 < Params.size(); ++I)
+    if (Params[I].IsPack) {
+      error(Start, "the parameter pack '" + Params[I].Name +
+                       "' must be the last template parameter");
+      PackNames.clear();
+      return nullptr;
+    }
+  llvm::scope_exit ForgetPacks([this] {
+    PackNames.clear();
+    PackUses.clear();
+  });
 
   // Inside the declaration the parameters are type names. The bodies are
   // parsed even in a module that is only read for its declarations: an
@@ -1926,6 +1981,7 @@ CompoundStmt *Parser::parseFunctionBody() {
 //   type name?
 ParamDecl *Parser::parseParam() {
   llvm::SMLoc Start = cur().getLocation();
+  size_t Mark = PackUses.size();
   // "auto x", "const auto& x", "Key auto x", "const ds::Key auto& x": the
   // type is a template parameter of the function, which has to satisfy
   // the concept if there is one.
@@ -1961,10 +2017,34 @@ ParamDecl *Parser::parseParam() {
   if (IsAuto)
     InventedParams.push_back(Invented);
 
+  // "Ts... args": a parameter for each element of the pack Ts.
+  bool IsPack = cur().is(tok::ellipsis);
+  llvm::ArrayRef<llvm::StringRef> Packs;
+  if (IsPack) {
+    if (IsAuto) {
+      errorAtCur("'auto...' is not implemented yet; name the pack: "
+                 "'template<typename... Ts>' and 'Ts... args'");
+      return nullptr;
+    }
+    Packs = takePackUses(Mark);
+    if (Packs.empty()) {
+      errorAtCur("a parameter pack has a type that names a template "
+                 "parameter pack, as in 'template<typename... Ts>' and "
+                 "'Ts... args'");
+      return nullptr;
+    }
+    consume();
+  }
+
   llvm::StringRef Name;
   llvm::SMLoc NameLoc = cur().getLocation();
   if (cur().is(tok::identifier))
     Name = consume().getText();
+  PackUses.resize(std::min(Mark, PackUses.size()));
+  if (IsPack && cur().is(tok::comma)) {
+    error(NameLoc, "a parameter pack must be the last parameter");
+    return nullptr;
+  }
 
   if (cur().is(tok::l_square)) {
     errorAtCur("C array parameters are not part of Kern; pass a pointer or a "
@@ -1980,7 +2060,13 @@ ParamDecl *Parser::parseParam() {
     errorAtCur("default arguments are not implemented yet");
     return nullptr;
   }
-  return Ctx.create<ParamDecl>(Type, Name, NameLoc, rangeFrom(Start));
+  auto *P = Ctx.create<ParamDecl>(Type, Name, NameLoc, rangeFrom(Start));
+  if (IsPack) {
+    P->setPack(Packs);
+    if (!Name.empty())
+      PackNames.push_back(Name);
+  }
+  return P;
 }
 
 // var-decl:

@@ -88,15 +88,209 @@ private:
 void Sema::bindTemplateParams(llvm::ArrayRef<TemplateParam> Params,
                               llvm::ArrayRef<TemplateArg> Args,
                               llvm::SMLoc Loc) {
+  auto Make = [&](llvm::StringRef Name, const TemplateArg &Arg) -> Decl * {
+    if (Arg.IsValue)
+      return Ctx.create<ConstantDecl>(Name, Loc, Arg.Ty, Arg.Value);
+    return Ctx.create<TypeAliasDecl>(Name, Loc, Arg.Ty);
+  };
   for (size_t I = 0; I != Params.size(); ++I) {
     llvm::StringRef Name = Params[I].Name;
-    const TemplateArg &Arg = Args[I];
-    if (Arg.IsValue)
-      Scopes.back()[Name] =
-          Ctx.create<ConstantDecl>(Name, Loc, Arg.Ty, Arg.Value);
-    else
-      Scopes.back()[Name] = Ctx.create<TypeAliasDecl>(Name, Loc, Arg.Ty);
+    if (!Params[I].IsPack) {
+      Scopes.back()[Name] = Make(Name, Args[I]);
+      continue;
+    }
+    // A pack is the last parameter: the arguments from here on are its
+    // elements.
+    llvm::SmallVector<Decl *, 4> Elements;
+    for (size_t J = I; J < Args.size(); ++J)
+      Elements.push_back(Make(Name, Args[J]));
+    Scopes.back()[Name] =
+        Ctx.create<PackDecl>(Name, Loc, Ctx.copyArray<Decl *>(Elements));
   }
+}
+
+/// While one element of an expansion is checked: the packs being
+/// expanded stand for their element number Index.
+class Sema::PackElementScope {
+public:
+  PackElementScope(Sema &S, llvm::ArrayRef<const PackDecl *> Packs,
+                   unsigned Index)
+      : S(S), Outer(S.PackIndices.size()) {
+    for (const PackDecl *Pack : Packs)
+      S.PackIndices.push_back({Pack, Index});
+  }
+  ~PackElementScope() { S.PackIndices.resize(Outer); }
+
+private:
+  Sema &S;
+  size_t Outer;
+};
+
+const PackDecl *Sema::findPack(llvm::StringRef Name) const {
+  for (size_t I = Scopes.size(); I-- > 1;)
+    if (auto It = Scopes[I].find(Name); It != Scopes[I].end())
+      return dyn_cast<PackDecl>(It->second);
+  return nullptr;
+}
+
+bool Sema::findPacks(llvm::ArrayRef<llvm::StringRef> Names, llvm::SMLoc Loc,
+                     llvm::SmallVectorImpl<const PackDecl *> &Packs,
+                     unsigned &Size) {
+  for (llvm::StringRef Name : Names) {
+    // The names are those written in this expansion's own pattern. One
+    // of them may also be used by an expansion around this one, which
+    // then stands for one element out there and for all of them here:
+    // "f(args, g(args...))...".
+    const PackDecl *Pack = findPack(Name);
+    if (!Pack)
+      continue;
+    if (!Packs.empty() && Pack->getElements().size() != Size) {
+      error(Loc, "the parameter packs '" + Packs[0]->getName() + "' and '" +
+                     Name + "' are expanded together but have " +
+                     llvm::Twine(Size) + " and " +
+                     llvm::Twine(Pack->getElements().size()) + " elements");
+      return false;
+    }
+    Size = Pack->getElements().size();
+    Packs.push_back(Pack);
+  }
+  if (!Packs.empty())
+    return true;
+  error(Loc, "'...' follows something that names no parameter pack");
+  return false;
+}
+
+bool Sema::expandArgs(const Expr *Owner, llvm::ArrayRef<Expr *> Written) {
+  if (llvm::none_of(Written,
+                    [](const Expr *E) { return isa<PackExpansionExpr>(E); }))
+    return true;
+  if (Body->hasExpansion(Owner))
+    return true;
+  bool Valid = true;
+  llvm::SmallVector<Expr *, 8> Out;
+  for (Expr *Arg : Written) {
+    const auto *X = dyn_cast<PackExpansionExpr>(Arg);
+    if (!X) {
+      Out.push_back(Arg);
+      continue;
+    }
+    llvm::SmallVector<const PackDecl *, 2> Packs;
+    unsigned Size = 0;
+    // After an error the expansion is left out, so that the other
+    // arguments can still be checked.
+    if (!findPacks(X->getPacks(), X->getEllipsisLoc(), Packs, Size)) {
+      Valid = false;
+      continue;
+    }
+    llvm::ArrayRef<const PackDecl *> Kept =
+        Ctx.copyArray<const PackDecl *>(Packs);
+    for (unsigned K = 0; K != Size; ++K)
+      Out.push_back(Ctx.create<PackElementExpr>(X->getPattern(), Kept, K,
+                                                Ctx.createBodyInfo(0, 0)));
+  }
+  Body->setExpansion(Owner, Ctx.copyArray<Expr *>(Out));
+  return Valid;
+}
+
+QualType Sema::checkPackElement(PackElementExpr *E, QualType Expected) {
+  QualType Ty;
+  bool IsLValue, IsXValue;
+  {
+    // The pattern is shared by all elements: what is found out about it
+    // for this one goes into the element's own record.
+    llvm::SaveAndRestore<BodyInfo *> In(Body, E->getInfo());
+    PackElementScope Element(*this, E->getPacks(), E->getIndex());
+    if (!checkExpr(E->getPattern(), Expected))
+      return {};
+    Ty = typeOf(E->getPattern());
+    IsLValue = isLValue(E->getPattern());
+    IsXValue = isXValue(E->getPattern());
+  }
+  setType(E, Ty, IsLValue);
+  if (IsXValue)
+    Body->setXValue(E);
+  return typeOf(E);
+}
+
+QualType Sema::checkSizeofPack(SizeofPackExpr *E) {
+  // Not lookup(): inside an expansion of the pack its name is an element.
+  const PackDecl *Pack = findPack(E->getName());
+  if (!Pack) {
+    error(E->getNameLoc(),
+          "'" + E->getName() + "' is not a parameter pack; 'sizeof...' says "
+          "how many elements a pack has");
+    return {};
+  }
+  setValue(E, Pack->getElements().size());
+  setType(E, Ctx.getBuiltinType(BuiltinTypeKind::Size));
+  return typeOf(E);
+}
+
+QualType Sema::checkFold(FoldExpr *E) {
+  llvm::SmallVector<const PackDecl *, 2> Packs;
+  unsigned Size = 0;
+  if (!findPacks(E->getPacks(), E->getOpLoc(), Packs, Size))
+    return {};
+  llvm::ArrayRef<const PackDecl *> Kept = Ctx.copyArray<const PackDecl *>(Packs);
+  llvm::SmallVector<Expr *, 8> Elements;
+  for (unsigned K = 0; K != Size; ++K)
+    Elements.push_back(Ctx.create<PackElementExpr>(E->getPattern(), Kept, K,
+                                                   Ctx.createBodyInfo(0, 0)));
+
+  if (!E->getOp()) {
+    // "(f(args), ...)": each element in turn, for what it does.
+    bool Valid = true;
+    for (Expr *Element : Elements)
+      Valid &= !checkExpr(Element).isNull();
+    if (!Valid)
+      return {};
+    Body->setExpansion(E, Ctx.copyArray<Expr *>(Elements));
+    setType(E, Ctx.getVoidType());
+    return typeOf(E);
+  }
+
+  // Written out as the expression it stands for, which is then checked
+  // like one written by hand.
+  BinaryOp Op = *E->getOp();
+  Expr *Whole = E->getInit();
+  if (Elements.empty() && !Whole) {
+    // Nothing to combine: only "and" and "or" have an answer for that.
+    if (Op != BinaryOp::LogicalAnd && Op != BinaryOp::LogicalOr) {
+      error(E->getOpLoc(),
+            "this fold has no elements: the parameter pack is empty here, "
+            "and only '&&' and '||' have a value for that; give a starting "
+            "value, as in '(args + ... + 0)'",
+            E->getRange());
+      return {};
+    }
+    Whole = Ctx.create<BoolLiteral>(Op == BinaryOp::LogicalAnd, E->getRange());
+  }
+  auto Combine = [&](Expr *L, Expr *R) -> Expr * {
+    return Ctx.create<BinaryExpr>(Op, L, R, E->getOpLoc(), E->getRange());
+  };
+  if (E->isPackOnLeft()) {
+    // a0 + (a1 + (a2 + init))
+    for (size_t K = Elements.size(); K-- > 0;)
+      Whole = Whole ? Combine(Elements[K], Whole) : Elements[K];
+  } else {
+    // ((init + a0) + a1) + a2
+    for (Expr *Element : Elements)
+      Whole = Whole ? Combine(Whole, Element) : Element;
+  }
+  if (!checkExpr(Whole))
+    return {};
+  Expr *One[] = {Whole};
+  Body->setExpansion(E, Ctx.copyArray<Expr *>(One));
+  Body->setTypeFrom(E, Whole);
+  return typeOf(E);
+}
+
+unsigned Sema::packSize(const TemplateDecl *T,
+                        llvm::ArrayRef<TemplateArg> Args) {
+  llvm::ArrayRef<TemplateParam> Params = T->getParams();
+  if (Params.empty() || !Params.back().IsPack)
+    return 0;
+  return Args.size() - (Params.size() - 1);
 }
 
 /// Where a constraint is checked: in the module and file it is written
@@ -211,21 +405,39 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
                           llvm::SmallVectorImpl<TemplateArg> &Args) {
   size_t First = Args.size();
   size_t NumParams = Head.Params.size() - First;
-  if (Written.size() > NumParams ||
-      (Head.Exact && Written.size() != NumParams)) {
+  bool HasPack = !Head.Params.empty() && Head.Params.back().IsPack;
+
+  // "Ts..." among the arguments stands for as many as the pack has.
+  struct Expansion {
+    llvm::SmallVector<const PackDecl *, 2> Packs;
+    unsigned Size = 1;
+  };
+  llvm::SmallVector<Expansion, 4> Expansions(Written.size());
+  size_t Given = 0;
+  for (size_t I = 0; I != Written.size(); ++I) {
+    if (const auto *X = dyn_cast<PackExpansionTypeRepr>(Written[I]))
+      if (!findPacks(X->getPacks(), X->getRange().Start, Expansions[I].Packs,
+                     Expansions[I].Size))
+        return false;
+    Given += Expansions[I].Size;
+  }
+
+  size_t Fixed = NumParams - (HasPack ? 1 : 0);
+  if ((!HasPack && Given > NumParams) ||
+      (Head.Exact && (HasPack ? Given < Fixed : Given != NumParams))) {
     error(Range.Start,
-          "'" + Head.Name + "' takes " + llvm::Twine(NumParams) +
-              " template argument" + (NumParams == 1 ? "" : "s") + ", but " +
-              llvm::Twine(Written.size()) +
-              (Written.size() == 1 ? " was" : " were") + " given",
+          "'" + Head.Name + "' takes " + (HasPack ? "at least " : "") +
+              llvm::Twine(Fixed) + " template argument" +
+              (Fixed == 1 ? "" : "s") + ", but " + llvm::Twine(Given) +
+              (Given == 1 ? " was" : " were") + " given",
           Range);
     note(Head.NameLoc, "'" + Head.Name + "' is declared here");
     return false;
   }
   bool Valid = true;
-  for (size_t I = 0; I != Written.size(); ++I) {
-    const TypeRepr *Repr = Written[I];
-    const TemplateParam &Param = Head.Params[First + I];
+  auto Add = [&](const TypeRepr *Repr) {
+    const TemplateParam &Param =
+        Head.Params[std::min(Args.size(), Head.Params.size() - 1)];
     const auto *Value = dyn_cast<ValueTypeRepr>(Repr);
     if (Param.ValueType || Value) {
       // One of them is a value: then both have to be.
@@ -248,7 +460,7 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
         Arg = TemplateArg::value(ParamTy, *V);
       Valid &= !Arg.isNull();
       Args.push_back(Arg);
-      continue;
+      return;
     }
     QualType Arg = resolveType(Repr);
     // A container of T creates objects of type T and pointers to them,
@@ -261,6 +473,17 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
     }
     Valid &= !Arg.isNull();
     Args.push_back(Arg);
+  };
+  for (size_t I = 0; I != Written.size(); ++I) {
+    const auto *X = dyn_cast<PackExpansionTypeRepr>(Written[I]);
+    if (!X) {
+      Add(Written[I]);
+      continue;
+    }
+    for (unsigned K = 0; K != Expansions[I].Size; ++K) {
+      PackElementScope Element(*this, Expansions[I].Packs, K);
+      Add(X->getPattern());
+    }
   }
   return Valid;
 }
@@ -338,7 +561,8 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
   if (R && R->isSpecialization())
     noteName(R->getModule(), R->getSpecOwner());
   if (!R) {
-    R = cast<RecordDecl>(cloneSignature(T->getPattern(), Ctx));
+    R = cast<RecordDecl>(
+        cloneSignature(T->getPattern(), Ctx, packSize(T, Args)));
     R->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
     R->setModule(T->getModule());
     R->setExported(T->isExported());
@@ -519,7 +743,8 @@ FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
       F = cast<FunctionDecl>(I.D);
 
   if (!F) {
-    F = cast<FunctionDecl>(cloneSignature(T->getPattern(), Ctx));
+    F = cast<FunctionDecl>(
+        cloneSignature(T->getPattern(), Ctx, packSize(T, Args)));
     F->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
     F->setModule(T->getModule());
     F->setExported(T->isExported());
@@ -795,9 +1020,10 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
   return Record(Param - T->getParams().begin(), A);
 }
 
-Sema::TemplateCall::TemplateCall(const DeclRefExpr *Callee, const CallExpr *E)
+Sema::TemplateCall::TemplateCall(const DeclRefExpr *Callee, const CallExpr *E,
+                                 llvm::ArrayRef<Expr *> Args)
     : Written(Callee->getTemplateArgs()), NameLoc(Callee->getLoc()),
-      NameRange(Callee->getRange()), Args(E->getArgs()), Loc(E->getLoc()),
+      NameRange(Callee->getRange()), Args(Args), Loc(E->getLoc()),
       Range(E->getRange()) {}
 
 bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
@@ -806,6 +1032,12 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                                 DeductionFailure &Failure) {
   const auto *Pattern = cast<FunctionDecl>(T->getPattern());
   size_t NumParams = T->getParams().size();
+  // "typename... Ts": the arguments for it are collected apart and put
+  // behind the others at the end. Its place in Args is where one element
+  // at a time is worked out.
+  bool HasPack = NumParams != 0 && T->getParams().back().IsPack;
+  size_t Fixed = NumParams - (HasPack ? 1 : 0);
+  llvm::SmallVector<TemplateArg, 4> PackArgs;
   auto Fail = [&](llvm::SMLoc Loc, llvm::SMRange Range, std::string Message,
                   bool NoteDecl = false) {
     Failure = {Loc, Range, std::move(Message), NoteDecl, false};
@@ -817,28 +1049,50 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   if (!Call.Written.empty()) {
     llvm::ArrayRef<TypeRepr *> Written = Call.Written;
     if (Quiet) {
-      if (Written.size() > NumParams)
+      if (Written.size() > NumParams && !HasPack)
         return Fail(Call.NameLoc, Call.NameRange,
                     "it takes " + llvm::utostr(NumParams) +
                         " template argument" + (NumParams == 1 ? "" : "s"));
-      for (size_t I = 0; I != Written.size(); ++I)
-        if (isa<ValueTypeRepr>(Written[I]) !=
-            (T->getParams()[I].ValueType != nullptr))
+      for (size_t I = 0; I != Written.size(); ++I) {
+        // An expansion is looked at when it is resolved.
+        if (isa<PackExpansionTypeRepr>(Written[I]))
+          break;
+        const TemplateParam &Param =
+            T->getParams()[std::min(I, NumParams - 1)];
+        if (isa<ValueTypeRepr>(Written[I]) != (Param.ValueType != nullptr))
           return Fail(Written[I]->getRange().Start, Written[I]->getRange(),
-                      "its template parameter '" + T->getParams()[I].Name.str() +
-                          "' is a " +
-                          (T->getParams()[I].ValueType ? "value" : "type"));
+                      "its template parameter '" + Param.Name.str() +
+                          "' is a " + (Param.ValueType ? "value" : "type"));
+      }
     }
     if (!resolveTemplateArgs(T, Written, Call.NameRange, Args)) {
       Failure.Reported = true;
       return false;
     }
   }
-  bool Complete = Args.size() == NumParams;
+  if (Args.size() > Fixed) {
+    PackArgs.append(Args.begin() + Fixed, Args.end());
+    Args.resize(Fixed);
+  }
+  // With a pack the arguments of the call can add elements to what is
+  // written.
+  bool Complete = Args.size() == NumParams && !HasPack;
   Args.resize(NumParams);
   llvm::ArrayRef<ParamDecl *> Params = Pattern->getParams();
+  const ParamDecl *ParamPack = Pattern->getParamPack();
+  if (ParamPack)
+    Params = Params.drop_back();
+  // What was worked out goes into Args in its final form: the elements
+  // of the pack behind the other arguments.
+  auto Finish = [&] {
+    if (HasPack) {
+      Args.resize(Fixed);
+      Args.append(PackArgs.begin(), PackArgs.end());
+    }
+  };
   // With the arguments known: what the template requires of them.
   auto Constrained = [&] {
+    Finish();
     std::string Why;
     if (checkTemplateConstraint(T, Args, &Why))
       return true;
@@ -850,9 +1104,11 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   if (Complete && !Quiet)
     return Constrained();
   size_t NumArgs = Call.Args.size();
-  if (NumArgs + Call.MarkerParams != Params.size())
+  if (ParamPack ? NumArgs < Params.size()
+                : NumArgs + Call.MarkerParams != Params.size())
     return Fail(Call.Loc, Call.Range,
                 "'" + T->getName().str() + "' takes " +
+                    (ParamPack ? "at least " : "") +
                     llvm::utostr(Params.size()) + " argument" +
                     (Params.size() == 1 ? "" : "s") + ", but " +
                     llvm::utostr(NumArgs) +
@@ -863,7 +1119,15 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
 
   for (size_t I = 0; I != NumArgs; ++I) {
     const Expr *Arg = Call.Args[I];
-    const TypeRepr *P = Params[I]->getTypeRepr();
+    bool InPack = I >= Params.size();
+    // An element that was written, "f<int32_t, bool>(a, b)", is not
+    // worked out again.
+    if (InPack && I - Params.size() < PackArgs.size())
+      continue;
+    const TypeRepr *P =
+        InPack ? ParamPack->getTypeRepr() : Params[I]->getTypeRepr();
+    if (InPack)
+      Args[Fixed] = {};
     // Passing by value or to "const T&" or "T&&" drops the argument's
     // own const; "T&" refers to the argument as it is.
     QualType A = typeOf(Arg);
@@ -880,8 +1144,18 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                       "' for an earlier argument and '" + toString(Other) +
                       "' for this one; say which: '" + T->getName().str() +
                       "<...>(...)'");
+    if (!InPack)
+      continue;
+    if (HasPack && Args[Fixed].isNull())
+      return Fail(Arg->getLoc(), Arg->getRange(),
+                  "an element of the parameter pack '" +
+                      T->getParams()[Fixed].Name.str() + "' of '" +
+                      T->getName().str() +
+                      "' cannot be worked out from this argument");
+    if (HasPack)
+      PackArgs.push_back(Args[Fixed]);
   }
-  for (size_t I = 0; I != NumParams; ++I)
+  for (size_t I = 0; I != Fixed; ++I)
     if (Args[I].isNull())
       return Fail(Call.NameLoc, Call.NameRange,
                   "template parameter '" + T->getParams()[I].Name.str() +
@@ -895,7 +1169,7 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
                                         DeclRefExpr *Callee, CallExpr *E) {
   auto CheckArgs = [&] {
     bool Valid = true;
-    for (Expr *Arg : E->getArgs())
+    for (Expr *Arg : argsOf(E))
       if (!typeOf(Arg))
         Valid &= !checkExpr(Arg).isNull();
     return Valid;
@@ -904,12 +1178,14 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
   // arguments are checked against the parameter types afterwards, so a
   // literal takes the type of its parameter.
   bool AllWritten = Callee->hasTemplateArgs() &&
-                    Callee->getTemplateArgs().size() == T->getParams().size();
+                    Callee->getTemplateArgs().size() == T->getParams().size() &&
+                    !T->getParams().back().IsPack;
   if (!AllWritten && !CheckArgs())
     return nullptr;
   llvm::SmallVector<TemplateArg, 2> Args;
   DeductionFailure Failure;
-  if (!findCallTemplateArgs(T, {Callee, E}, /*Quiet=*/false, Args, Failure)) {
+  if (!findCallTemplateArgs(T, {Callee, E, argsOf(E)}, /*Quiet=*/false, Args,
+                            Failure)) {
     if (!Failure.Reported) {
       error(Failure.Loc, Failure.Message, Failure.Range);
       if (Failure.NoteDecl)
@@ -969,7 +1245,7 @@ bool Sema::collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
   // size_t (spec §6).
   bool Valid = true;
   llvm::SmallVector<Expr *, 4> CheckedHere;
-  for (Expr *Arg : E->getArgs())
+  for (Expr *Arg : argsOf(E))
     if (!typeOf(Arg)) {
       Valid &= !checkExpr(Arg).isNull();
       CheckedHere.push_back(Arg);
@@ -988,7 +1264,8 @@ bool Sema::collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
   for (TemplateDecl *T : Templates) {
     llvm::SmallVector<TemplateArg, 2> Args;
     DeductionFailure Failure;
-    if (!findCallTemplateArgs(T, {Callee, E}, /*Quiet=*/true, Args, Failure)) {
+    if (!findCallTemplateArgs(T, {Callee, E, argsOf(E)}, /*Quiet=*/true, Args,
+                              Failure)) {
       if (Failure.Reported)
         return false;
       // Without the advice that only fits a name with one template.
@@ -1117,6 +1394,12 @@ private:
         return int(I);
     return -1;
   }
+public:
+  /// Forgets what parameter I was found to stand for: a pack stands for
+  /// something else in each position.
+  void unbind(unsigned I) { Bound[I].clear(); }
+
+private:
   bool bind(unsigned I, std::string Text) {
     if (Bound[I].empty()) {
       Bound[I] = std::move(Text);
@@ -1139,13 +1422,28 @@ const TypeRepr *withoutReference(const TypeRepr *T) {
 /// left out of the comparison, as they are when a call is matched.
 bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
                             bool Exact) {
-  llvm::ArrayRef<ParamDecl *> AP = cast<FunctionDecl>(A->getPattern())->getParams();
-  llvm::ArrayRef<ParamDecl *> BP = cast<FunctionDecl>(B->getPattern())->getParams();
-  if (AP.size() != BP.size())
+  const auto *AF = cast<FunctionDecl>(A->getPattern());
+  const auto *BF = cast<FunctionDecl>(B->getPattern());
+  llvm::ArrayRef<ParamDecl *> AP = AF->getParams(), BP = BF->getParams();
+  // A parameter pack takes any number of arguments. A's lists are then
+  // of every length from its other parameters up, which B only accepts
+  // with a pack of its own that starts no later. Without a pack A's
+  // lists have one length, which B accepts with as many parameters, or
+  // with a pack for those it has not got.
+  bool APack = AF->getParamPack(), BPack = BF->getParamPack();
+  size_t AFixed = AP.size() - APack, BFixed = BP.size() - BPack;
+  if (APack ? !BPack || AFixed < BFixed
+            : BPack ? AFixed < BFixed : AFixed != BFixed)
     return false;
   ReprMatcher Matcher(B, A);
   for (size_t I = 0; I != AP.size(); ++I) {
-    const TypeRepr *Pr = BP[I]->getTypeRepr(), *Ar = AP[I]->getTypeRepr();
+    // Position I of B: its own parameter, or one more element of its
+    // pack, which stands for a type of its own each time.
+    bool InBPack = I >= BFixed;
+    if (InBPack && B->getParams().back().IsPack)
+      Matcher.unbind(B->getParams().size() - 1);
+    const TypeRepr *Pr = BP[InBPack ? BFixed : I]->getTypeRepr(),
+                   *Ar = AP[I]->getTypeRepr();
     if (!Exact) {
       Pr = withoutReference(Pr);
       Ar = withoutReference(Ar);
@@ -1170,7 +1468,7 @@ int kern::compareSpecialization(const TemplateDecl *A, const TemplateDecl *B) {
   llvm::ArrayRef<ParamDecl *> AP = cast<FunctionDecl>(A->getPattern())->getParams();
   llvm::ArrayRef<ParamDecl *> BP = cast<FunctionDecl>(B->getPattern())->getParams();
   bool ABetter = false, BBetter = false;
-  for (size_t I = 0; I != AP.size(); ++I) {
+  for (size_t I = 0; I != std::min(AP.size(), BP.size()); ++I) {
     const auto *AR = dyn_cast<ReferenceTypeRepr>(AP[I]->getTypeRepr());
     const auto *BR = dyn_cast<ReferenceTypeRepr>(BP[I]->getTypeRepr());
     if (!AR || !BR || AR->isRValue() || BR->isRValue())
@@ -1306,7 +1604,12 @@ void Sema::declareFunctionTemplate(TemplateDecl *T) {
 //===----------------------------------------------------------------------===//
 
 QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
-  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  if (!expandArgs(E, E->getArgs())) {
+    for (Expr *Arg : argsOf(E))
+      checkExpr(Arg);
+    return {};
+  }
+  llvm::ArrayRef<Expr *> Args = argsOf(E);
   static const char *const Names[] = {"std::allocate", "std::deallocate",
                                       "std::construct_at", "std::destroy_at"};
   std::string Name = Names[static_cast<unsigned>(E->getFn())];

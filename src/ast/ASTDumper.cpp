@@ -226,7 +226,7 @@ void Dumper::dumpDecl(const Decl *D) {
         printTypeRepr(P.ValueType, OS);
         OS << ' ';
       }
-      OS << P.Name;
+      OS << (P.IsPack ? "..." : "") << P.Name;
     }
     OS << ">\n";
     // The pattern is shown as it was parsed; it is never checked.
@@ -247,7 +247,7 @@ void Dumper::dumpDecl(const Decl *D) {
         printTypeRepr(P.ValueType, OS);
         OS << ' ';
       }
-      OS << P.Name;
+      OS << (P.IsPack ? "..." : "") << P.Name;
     }
     OS << ">\n";
     Indent I(*this);
@@ -295,11 +295,14 @@ void Dumper::dumpDecl(const Decl *D) {
     OS << "'\n";
     return;
   }
+  case Decl::K_Pack:
+    header("PackDecl", D->getLoc()) << ' ' << D->getName() << '\n';
+    return;
   case Decl::K_Param: {
     const auto *P = cast<ParamDecl>(D);
     header("ParamDecl", P->getLoc())
         << ' ' << (P->getName().empty() ? "<unnamed>" : P->getName());
-    type(P->getTypeRepr()) << '\n';
+    type(P->getTypeRepr()) << (P->isPack() ? " pack\n" : "\n");
     return;
   }
   case Decl::K_Var: {
@@ -548,7 +551,7 @@ void Dumper::dumpExpr(const Expr *E) {
     exprType(E) << '\n';
     Indent I(*this);
     dump(C->getCallee());
-    for (const Expr *Arg : C->getArgs())
+    for (const Expr *Arg : Info ? Info->argsOf(C, C->getArgs()) : C->getArgs())
       dump(Arg);
     return;
   }
@@ -593,7 +596,7 @@ void Dumper::dumpExpr(const Expr *E) {
       OS << " copy";
     OS << '\n';
     Indent I(*this);
-    for (const Expr *Arg : L->getArgs())
+    for (const Expr *Arg : Info ? Info->argsOf(L, L->getArgs()) : L->getArgs())
       dump(Arg);
     return;
   }
@@ -630,6 +633,47 @@ void Dumper::dumpExpr(const Expr *E) {
         dump(Req.E);
       }
     }
+    return;
+  }
+  case Expr::K_PackExpansion: {
+    header("PackExpansionExpr", E->getLoc()) << '\n';
+    Indent I(*this);
+    dump(cast<PackExpansionExpr>(E)->getPattern());
+    return;
+  }
+  case Expr::K_PackElement: {
+    const auto *P = cast<PackElementExpr>(E);
+    header("PackElementExpr", E->getLoc()) << ' ' << P->getIndex();
+    exprType(E) << '\n';
+    Indent I(*this);
+    // The pattern as it is for this element.
+    const BodyInfo *Outer = Info;
+    Info = P->getInfo();
+    dump(P->getPattern());
+    Info = Outer;
+    return;
+  }
+  case Expr::K_SizeofPack:
+    header("SizeofPackExpr", E->getLoc())
+        << ' ' << cast<SizeofPackExpr>(E)->getName();
+    exprType(E) << '\n';
+    return;
+  case Expr::K_Fold: {
+    const auto *F = cast<FoldExpr>(E);
+    header("FoldExpr", E->getLoc())
+        << " '" << (F->getOp() ? getSpelling(*F->getOp()) : ",") << "' "
+        << (F->isPackOnLeft() ? "pack-left" : "pack-right");
+    exprType(E) << '\n';
+    Indent I(*this);
+    // Checked: what it was written out as.
+    if (Info && Info->hasExpansion(E)) {
+      for (const Expr *Element : Info->expansionOf(E))
+        dump(Element);
+      return;
+    }
+    dump(F->getPattern());
+    if (F->getInit())
+      dump(F->getInit());
     return;
   }
   case Expr::K_Enumerator: {

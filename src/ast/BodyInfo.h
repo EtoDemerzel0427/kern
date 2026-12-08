@@ -113,6 +113,7 @@ public:
     Strings.clear();
     Builtins.clear();
     MemberInits.clear();
+    Expansions.clear();
   }
 
   /// Whether the expression is written in the code this is about.
@@ -241,6 +242,26 @@ public:
     return Builtins[E->getId()];
   }
 
+  //===--- Parameter packs ------------------------------------------------===//
+
+  /// The arguments of a call or of T{...}: Written, unless one of them is
+  /// an expansion, "f(args...)"; then the list with the elements in its
+  /// place.
+  llvm::ArrayRef<Expr *> argsOf(const Expr *E,
+                                llvm::ArrayRef<Expr *> Written) const {
+    auto It = Expansions.find(E);
+    return It == Expansions.end() ? Written : It->second;
+  }
+  /// What a fold stands for. With an operator: the one expression it was
+  /// written out as. With a comma: its elements, in order.
+  llvm::ArrayRef<Expr *> expansionOf(const Expr *E) const {
+    return Expansions.lookup(E);
+  }
+  bool hasExpansion(const Expr *E) const { return Expansions.count(E); }
+  void setExpansion(const Expr *E, llvm::ArrayRef<Expr *> Elements) {
+    Expansions[E] = Elements;
+  }
+
   //===--- Declarations inside the code -----------------------------------===//
 
   VarInfo &var(const VarDecl *V) { return Vars[V->getIndex()]; }
@@ -265,6 +286,7 @@ private:
   llvm::DenseMap<uint32_t, BuiltinCallInfo> Builtins;
   llvm::DenseMap<const Expr *, uint64_t> CaseValues;
   llvm::DenseSet<const Stmt *> Exhaustive;
+  llvm::DenseMap<const Expr *, llvm::ArrayRef<Expr *>> Expansions;
 };
 
 } // namespace kern

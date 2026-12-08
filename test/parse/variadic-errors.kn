@@ -1,0 +1,35 @@
+// Variadic templates (spec §8.5): what the parser turns down.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template<typename... Ts, typename U> void a(U u) {}
+// CHECK-DAG: :[[@LINE-1]]:1: error: the parameter pack 'Ts' must be the last template parameter
+template<typename... Ts> void b(Ts... xs, int32_t n) {}
+// CHECK-DAG: :[[@LINE-1]]:39: error: a parameter pack must be the last parameter
+void c(int32_t... xs) {}
+// CHECK-DAG: :[[@LINE-1]]:15: error: a parameter pack has a type that names a template parameter pack, as in 'template<typename... Ts>' and 'Ts... args'
+template<typename T> void d(T... xs) {}
+// CHECK-DAG: :[[@LINE-1]]:30: error: a parameter pack has a type that names a template parameter pack, as in 'template<typename... Ts>' and 'Ts... args'
+template<typename... Ts> void e(auto... xs) {}
+// CHECK-DAG: :[[@LINE-1]]:37: error: 'auto...' is not implemented yet; name the pack: 'template<typename... Ts>' and 'Ts... args'
+template<typename... Ts> int32_t f(Ts... xs) { return (xs + ... - 1); }
+// CHECK-DAG: :[[@LINE-1]]:65: error: the operator on both sides of '...' in a fold must be the same
+template<typename... Ts, typename... Us> void g() {}
+// CHECK-DAG: :[[@LINE-1]]:1: error: the parameter pack 'Ts' must be the last template parameter
+void take(int32_t a, int32_t b) {}
+template<typename... Ts> void h(Ts... xs) { int32_t n = 1; take(n...); }
+// CHECK-DAG: :[[@LINE-1]]:66: error: '...' follows something that names no parameter pack
+template<typename... Ts> int32_t i(Ts... xs) { return (1 + ... + 2); }
+// CHECK-DAG: :[[@LINE-1]]:60: error: '...' follows something that names no parameter pack
+template<typename... Ts> int32_t j(Ts... xs) { return (xs + ... + xs); }
+// CHECK-DAG: :[[@LINE-1]]:59: error: only one side of '...' in a fold can name a parameter pack
+template<typename... Ts> int32_t k(Ts... xs) { return (... xs); }
+// CHECK-DAG: :[[@LINE-1]]:60: error: expected a binary operator after '...' in a fold, as in '(... + args)'
+template<typename... Ts> void l(Ts... xs) { (take(1, 2), ..., 3); }
+// CHECK-DAG: :[[@LINE-1]]:61: error: expected ')' to close the fold; with a comma only '(expression, ...)' can be written
+template<typename T> struct Box { T v; };
+template<typename T> void m(Box<T...> b) {}
+// CHECK-DAG: :[[@LINE-1]]:34: error: '...' follows something that names no parameter pack
+template<typename... Ts> int32_t n(Ts... xs) { return (1, ...); }
+// CHECK-DAG: :[[@LINE-1]]:59: error: '...' follows something that names no parameter pack
+template<typename... Ts> int32_t o() { return int32_t(sizeof...); }
+// CHECK-DAG: :[[@LINE-1]]:64: error: expected '(' after 'sizeof...'

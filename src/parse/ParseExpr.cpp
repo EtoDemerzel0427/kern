@@ -188,6 +188,9 @@ Expr *Parser::parseBinary(unsigned MinPrec) {
     std::optional<BinaryOpInfo> Info = getBinaryOpInfo(cur().getKind());
     if (!Info || Info->Prec < MinPrec)
       return LHS;
+    // "(args + ...)": the operator belongs to the fold.
+    if (peek().is(tok::ellipsis))
+      return LHS;
 
     llvm::SMLoc OpLoc = consume().getLocation();
     Expr *RHS = parseBinary(Info->Prec + 1);
@@ -278,11 +281,26 @@ Expr *Parser::parsePostfix(Expr *Base) {
   }
 }
 
+Expr *Parser::parseArgument() {
+  size_t Mark = PackUses.size();
+  llvm::SMLoc Start = cur().getLocation();
+  Expr *Arg = parseExpression();
+  if (!Arg || cur().isNot(tok::ellipsis))
+    return Arg;
+  // "f(args)...": the expression once for each element of the packs.
+  llvm::SMLoc Ellipsis = consume().getLocation();
+  llvm::ArrayRef<llvm::StringRef> Packs = takePackUses(Mark);
+  if (!checkNamesPack(Packs, Ellipsis))
+    return nullptr;
+  return Ctx.create<PackExpansionExpr>(Arg, Packs, Ellipsis,
+                                       rangeFrom(Start));
+}
+
 bool Parser::parseCallArgs(llvm::SmallVectorImpl<Expr *> &Args) {
   if (tryConsume(tok::r_paren))
     return true;
   do {
-    Expr *Arg = parseExpression();
+    Expr *Arg = parseArgument();
     if (!Arg)
       return false;
     Args.push_back(Arg);
@@ -318,7 +336,7 @@ bool Parser::parseInitListArgs(llvm::SmallVectorImpl<Expr *> &Args) {
                    "the values in member order");
         return Fail();
       }
-      Expr *Arg = parseExpression();
+      Expr *Arg = parseArgument();
       if (!Arg)
         return Fail();
       Args.push_back(Arg);
@@ -421,6 +439,23 @@ Expr *Parser::parseEnumerator(TypeRepr *Type, llvm::SMLoc Start) {
 Expr *Parser::parseTypeTrait(llvm::SMLoc Start) {
   Token Name = consume();
   llvm::SmallVector<TypeRepr *, 2> Types;
+  if (Name.is(tok::kw_sizeof) && cur().is(tok::ellipsis)) {
+    // "sizeof...(Ts)": how many elements the pack has.
+    consume();
+    if (!expect(tok::l_paren, "after 'sizeof...'"))
+      return nullptr;
+    if (cur().isNot(tok::identifier)) {
+      errorAtCur("expected the name of a parameter pack");
+      return nullptr;
+    }
+    size_t Mark = PackUses.size();
+    Token Pack = consume();
+    PackUses.resize(std::min(Mark, PackUses.size()));
+    if (!expect(tok::r_paren, "to close 'sizeof...('"))
+      return nullptr;
+    return Ctx.create<SizeofPackExpr>(Pack.getText(), Pack.getLocation(),
+                                      rangeFrom(Start));
+  }
   if (Name.is(tok::kw_sizeof) || Name.is(tok::kw_alignof)) {
     if (!expect(tok::l_paren, "after '" + Name.getText() + "'"))
       return nullptr;
@@ -580,13 +615,7 @@ Expr *Parser::parseRequiresExpr() {
 // clause is a declaration, and "requires C<T> * p" must not read on.
 Expr *Parser::parseConstraintClause() {
   auto Primary = [&]() -> Expr * {
-    if (cur().is(tok::l_paren)) {
-      llvm::SMLoc Start = consume().getLocation();
-      Expr *Inner = parseExpression();
-      if (!Inner || !expect(tok::r_paren, "to close the constraint"))
-        return nullptr;
-      return Ctx.create<ParenExpr>(Inner, rangeFrom(Start));
-    }
+    // "(sizeof(T) <= 8)", and the folds: "(Small<Ts> && ...)".
     // "requires requires(T v) { v.f(); }"
     if (cur().is(tok::kw_requires))
       return parseRequiresExpr();
@@ -819,9 +848,81 @@ Expr *Parser::parsePrimary() {
     }
 
     consume();
+    size_t Mark = PackUses.size();
+    if (cur().is(tok::ellipsis)) {
+      // "(... + args)"
+      consume();
+      std::optional<BinaryOpInfo> Info = getBinaryOpInfo(cur().getKind());
+      if (!Info) {
+        errorAtCur("expected a binary operator after '...' in a fold, as in "
+                   "'(... + args)'");
+        return nullptr;
+      }
+      llvm::SMLoc OpLoc = consume().getLocation();
+      Expr *Pattern = parseBinary(Info->Prec + 1);
+      if (!Pattern || !expect(tok::r_paren, "to close the fold"))
+        return nullptr;
+      llvm::ArrayRef<llvm::StringRef> Packs = takePackUses(Mark);
+      if (!checkNamesPack(Packs, Start))
+        return nullptr;
+      return Ctx.create<FoldExpr>(Info->Op, Pattern, nullptr,
+                                  /*PackOnLeft=*/false, Packs, OpLoc,
+                                  rangeFrom(Start));
+    }
     Expr *Inner = parseExpression();
     if (!Inner)
       return nullptr;
+    if (cur().is(tok::comma) && peek().is(tok::ellipsis)) {
+      // "(f(args), ...)": one after the other.
+      llvm::SMLoc OpLoc = consume().getLocation();
+      llvm::SMLoc Ellipsis = consume().getLocation();
+      if (!expect(tok::r_paren, "to close the fold; with a comma only "
+                                "'(expression, ...)' can be written"))
+        return nullptr;
+      llvm::ArrayRef<llvm::StringRef> Packs = takePackUses(Mark);
+      if (!checkNamesPack(Packs, Ellipsis))
+        return nullptr;
+      return Ctx.create<FoldExpr>(std::nullopt, Inner, nullptr,
+                                  /*PackOnLeft=*/true, Packs, OpLoc,
+                                  rangeFrom(Start));
+    }
+    if (std::optional<BinaryOpInfo> Info = getBinaryOpInfo(cur().getKind());
+        Info && peek().is(tok::ellipsis)) {
+      // "(args + ...)", "(args + ... + x)", "(x + ... + args)"
+      llvm::ArrayRef<llvm::StringRef> Left = takePackUses(Mark);
+      llvm::SMLoc OpLoc = consume().getLocation();
+      llvm::SMLoc Ellipsis = consume().getLocation();
+      Expr *Other = nullptr;
+      llvm::ArrayRef<llvm::StringRef> Right;
+      if (cur().isNot(tok::r_paren)) {
+        std::optional<BinaryOpInfo> Second = getBinaryOpInfo(cur().getKind());
+        if (!Second || Second->Op != Info->Op) {
+          errorAtCur("the operator on both sides of '...' in a fold must be "
+                     "the same");
+          return nullptr;
+        }
+        consume();
+        Other = parseBinary(Info->Prec + 1);
+        if (!Other)
+          return nullptr;
+        Right = takePackUses(Mark);
+      }
+      if (!expect(tok::r_paren, "to close the fold"))
+        return nullptr;
+      // The side that names a pack is the one that is expanded.
+      bool PackOnLeft = !Left.empty() || !Other;
+      if (Other && !Left.empty() && !Right.empty()) {
+        error(OpLoc, "only one side of '...' in a fold can name a parameter "
+                     "pack");
+        return nullptr;
+      }
+      if (!checkNamesPack(PackOnLeft ? Left : Right, Ellipsis))
+        return nullptr;
+      return Ctx.create<FoldExpr>(Info->Op, PackOnLeft ? Inner : Other,
+                                  PackOnLeft ? Other : Inner, PackOnLeft,
+                                  PackOnLeft ? Left : Right, OpLoc,
+                                  rangeFrom(Start));
+    }
     if (!expect(tok::r_paren, "to close the parenthesized expression"))
       return nullptr;
     return Ctx.create<ParenExpr>(Inner, rangeFrom(Start));

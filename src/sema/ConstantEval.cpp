@@ -2,6 +2,7 @@
 // about types whose answers are such values (spec §8.4, §10).
 #include "sema/Sema.h"
 #include "ast/ASTContext.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 using namespace kern;
 using llvm::cast;
@@ -80,6 +81,19 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
         cast<EnumeratorDecl>(Body->get(E).Target)->getValue(), T);
   case Expr::K_Paren:
     return evaluate(cast<ParenExpr>(E)->getInner());
+  case Expr::K_PackElement: {
+    // The pattern has a record of its own for this element.
+    llvm::SaveAndRestore<BodyInfo *> In(Body,
+                                        cast<PackElementExpr>(E)->getInfo());
+    return evaluate(cast<PackElementExpr>(E)->getPattern());
+  }
+  case Expr::K_SizeofPack:
+    return fromBits(Body->get(E).Value, T);
+  case Expr::K_Fold:
+    // Written out as one expression, unless it is the comma.
+    if (cast<FoldExpr>(E)->getOp() && Body->expansionOf(E).size() == 1)
+      return evaluate(Body->expansionOf(E)[0]);
+    return std::nullopt;
 
   case Expr::K_DeclRef: {
     if (const auto *C = llvm::dyn_cast_or_null<ConstantDecl>(
@@ -235,7 +249,8 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
   case Expr::K_InitList: {
     // "Id{5}", and "Color(2)" where the name is not a built-in type: the
     // value, converted; "Id{}" is zero.
-    llvm::ArrayRef<Expr *> Args = cast<InitListExpr>(E)->getArgs();
+    llvm::ArrayRef<Expr *> Args =
+        Body->argsOf(E, cast<InitListExpr>(E)->getArgs());
     if (Args.empty())
       return fromBits(0, T);
     std::optional<llvm::APSInt> V = evaluate(Args[0]);

@@ -43,7 +43,14 @@ const char *getBuiltinTypeName(BuiltinTypeKind Kind);
 /// TypeRepr to a canonical type of its own.
 class TypeRepr {
 public:
-  enum Kind : uint8_t { K_Builtin, K_Named, K_Pointer, K_Reference, K_Value };
+  enum Kind : uint8_t {
+    K_Builtin,
+    K_Named,
+    K_Pointer,
+    K_Reference,
+    K_Value,
+    K_PackExpansion
+  };
 
   Kind getKind() const { return TheKind; }
   bool isConst() const { return IsConst; }
@@ -121,6 +128,30 @@ public:
 
 private:
   Expr *Value;
+};
+
+/// "Ts..." between the angle brackets of a template: one argument for
+/// each element of the parameter packs the pattern names (spec §8.5).
+class PackExpansionTypeRepr : public TypeRepr {
+public:
+  PackExpansionTypeRepr(TypeRepr *Pattern, llvm::ArrayRef<llvm::StringRef> Packs,
+                        llvm::SMRange Range)
+      : TypeRepr(K_PackExpansion, /*IsConst=*/false, Range), Pattern(Pattern),
+        Packs(Packs) {}
+
+  /// A type, or a value (ValueTypeRepr) for a pack of values.
+  TypeRepr *getPattern() const { return Pattern; }
+  /// The names in the pattern that were parameter packs where it was
+  /// parsed, those inside an expansion of its own left out.
+  llvm::ArrayRef<llvm::StringRef> getPacks() const { return Packs; }
+
+  static bool classof(const TypeRepr *T) {
+    return T->getKind() == K_PackExpansion;
+  }
+
+private:
+  TypeRepr *Pattern;
+  llvm::ArrayRef<llvm::StringRef> Packs;
 };
 
 /// "T*". isConst() says whether the pointer itself is const ("T* const").

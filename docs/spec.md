@@ -785,8 +785,55 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 
 ### 8.5 变参模板（M4b）
 
-- `template<typename... Ts>`、`Ts... args`、`args...` 展开、`sizeof...(Ts)`，和 C++ 一样。
-- fold 表达式以后再做。
+```cpp
+void print() { printf(c"\n"); }
+template<typename T, typename... Ts>
+void print(T first, Ts... rest) {     // 递归：每次拿掉第一个
+    show(first);
+    print(rest...);
+}
+
+template<typename... Ts>
+void line(const Ts&... args) {
+    (show(args), ...);                // fold：对每个元素做一遍
+}
+
+template<typename... Ts>
+int64_t sum(Ts... xs) { return (int64_t(xs) + ... + 0); }
+```
+
+写法和含义都和 C++ 一样。已经有的（第一步）：
+
+- **类型包** `template<typename... Ts>` 和**值包** `template<int32_t... Ns>`，函数模板、类模板、别名模板都能用。包可以是空的：`print()` 之外，`Maker<>`、`types<>()` 也可以写。
+- **函数参数包** `Ts... args`。类型里可以带修饰：`const Ts&... args`、`Ts*... ps`、`Box<Ts>... bs`。
+- **展开** `pattern...`，出现在三个地方：函数调用和构造的实参（`f(args...)`、`Point{args...}`、`std::construct_at(p, args...)`）、模板实参（`tuple<Ts...>`、`types<Box<Ts>..., bool>`）、函数参数的类型。`...` 前面是一整个式子，里面每出现一次包的名字，就换成当前这个元素：`f(g(args) * 2 ...)` 对每个元素调一次 `g`。一个式子里有两个包（`Ts` 和 `args`）时一起往前走。展开可以嵌套，里面的 `...` 在外面每个元素里完整地展开一遍。
+- **`sizeof...(Ts)`**、`sizeof...(args)`：包里有几个元素，类型是 `size_t`，是常量表达式。
+- **fold 表达式**，四种写法和 C++ 一样，括号不能省：`(args + ...)`、`(... + args)`、`(args + ... + init)`、`(init + ... + args)`。哪一边写了包的名字，哪一边就是被展开的。`(f(args), ...)` 是逗号 fold，按顺序对每个元素求值，整个式子的类型是 `void`；Kern 没有逗号运算符，逗号只能这样用。空包时只有 `&&`（得到 `true`）和 `||`（得到 `false`）有值，其余要写初值，否则在实例化时报错。fold 也可以写在 `requires` 子句里：`requires (Small<Ts> && ...)`。
+- **推导**：函数参数包从它对应的那些实参推导，一个实参一个元素；包前面的参数照常推导。显式实参可以只给包的前几个，剩下的推导：`conv<int64_t, int32_t>(7, 8)`。`Box<Ts>... bs` 这样的写法逐个实参匹配。
+- **选候选**：两个函数模板都能用时，没有包的那个更特化，和 C++ 一样。`pick(T)` 和 `pick(T, Ts...)` 对 `pick(1)` 选前者。
+- 类模板带包时可以全特化（`template<> struct Count<bool>`），规则同 §8.3。
+
+**限制**（都在解析时报错）：
+
+- 一个模板只能有一个包，并且必须是最后一个模板参数；函数参数包必须是最后一个函数参数。C++ 允许函数模板的包后面还有能推导出来的参数，以及函数参数包不在最后（这时它不参与推导），这两种都很少用，Kern 不支持。
+- `auto... args` 还没有，要写成 `template<typename... Ts>` 加 `Ts... args`。
+- 带约束的包（`template<Small... Ts>`）还没有，约束写成 `requires (Small<Ts> && ...)`。
+- 展开只能出现在上面三个地方。基类列表、成员初始化列表、`using` 声明里的展开没有。lambda 捕获里的展开等 lambda（M7）再说。
+
+**和 C++ 不同的地方：**
+
+- 没写 `...` 就用了包（`return xs;`）在实例化时才报错，C++ 在模板定义处就报。`...` 前面的式子里没有任何包的名字，则和 C++ 一样在解析时报错。
+- 值包的实参同样没有隐式的窄化转换，`total<1, true>()` 在参数是 `int32_t...` 时报错。
+- 逗号 fold 不会碰到重载的 `operator,`：Kern 不能重载逗号。
+
+**实现：**
+
+- 包的实参和其他模板实参存在同一个列表里，包的元素排在最后。模板的实例按这个列表区分，所以 `print<int32_t, bool>` 不管是 `(T, U)` 来的还是 `(T, Ts...)` 来的都各是各的。符号名里包的元素写在 `J` 和 `E` 之间：`5printIi32Jf64pkcbEE`，空包是 `JE`。
+- 函数模板实例化时，参数包按元素个数变成那么多个普通参数，每个有自己的类型。
+- 模板的函数体只有一份语法树，各个实例共用，每个实例的分析结果记在各自的表里（§8.6）。展开让同一个式子在同一个实例里也有了几份结果：`show(args)` 对 `int32_t` 和对 `const char*` 选的是不同的重载。所以每个元素有自己的一张小表，展开在这个实例里记成"N 个（式子，第几个元素，表）"，后面的重载决议、常量求值和生成代码都按这 N 个来，语法树不复制。带运算符的 fold 用这些元素拼成一串二元运算，再走普通的二元运算检查，所以重载的运算符和类型转换的规则对 fold 自动成立。
+- 每个元素的小表从语法树的内存池里分配，和它所在的实例一样不释放。实例很多、包很长时这是一笔内存开销，目前没有量过。
+
+还没做（第二步）：转发引用和 `std::forward`（`make_unique` 需要），成员包和包下标（`tuple` 需要）。
 
 ### 8.6 目前实现到哪里（M4a）
 
@@ -1077,7 +1124,7 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 
 - **M7**：lambda
 - **M8**：单继承和虚函数
-- **以后**：fold 表达式、`decltype`、反射、偏特化（§16 第 4 条）、线程与原子操作、`shared_ptr`、协程（暂不打算做）、调试信息（DWARF）、LSP
+- **以后**：`decltype`、反射、偏特化（§16 第 4 条）、线程与原子操作、`shared_ptr`、协程（暂不打算做）、调试信息（DWARF）、LSP
 
 ---
 
@@ -1270,7 +1317,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4j（已完成） | 整数和 `char` 的 `switch`（§7.3） | `test/codegen/run-switch.kn`、`test/sema/switch.kn` |
 | M4k（已完成） | `enum class`（§4.6），对枚举的 `switch` 和穷尽检查（§7.3） | `test/codegen/run-enums.kn`、`test/sema/enums.kn`；跨模块和增量：`test/modules/enums.kn` |
 | M4l（已完成） | 枚举的其余部分（§4.6）：运算符函数、做模板的值参数、函数里和类里的枚举、`using enum` | `test/codegen/run-enum-operators.kn`、`run-enum-template-values.kn`、`run-local-enums.kn`、`run-member-enums.kn`，以及 `test/sema`、`test/modules` 下同名的测试 |
-| M4b | §8.5 | `tuple`、变参 `print`、`make_unique` |
+| M4b（进行中） | §8.5。第一步已完成：类型包和值包、函数参数包、展开、`sizeof...`、fold、推导。还剩转发引用、成员包和包下标 | 变参 `print`：`test/codegen/run-variadic.kn`、`run-variadic-templates.kn`、`run-variadic-objects.kn`，`test/sema/variadic.kn`，跨模块：`test/modules/variadic.kn`。还剩 `tuple`、`make_unique` |
 | M5 | §4.6 的 union、§9 | 用 Kern 写出 `optional`、`expected`，`try` 可用 |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |
 | M7 | lambda | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })` |

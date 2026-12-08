@@ -1,0 +1,63 @@
+// Variadic templates (spec §8.5): a pack of types, a pack of function
+// parameters, expanding one with "...", sizeof..., and the folds. print
+// goes through its arguments by recursion, line with a comma fold.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      i:1 d:2.5 s:three b:1
+// CHECK-EMPTY:
+// CHECK-NEXT: i:7 s:x d:1.5 | 3
+// CHECK-NEXT: | 0
+// CHECK-NEXT: 6 0 1 1 4 0
+// CHECK-NEXT: 12 4
+
+// The elements of a pack are part of the symbol, between J and E, so
+// that print<int32_t, bool> with and without a pack are two symbols.
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// IR-DAG: define internal void @_K5print()
+// IR-DAG: define linkonce_odr void @_K5printIi32Jf64pkcbEE.i32.f64.pkc.b(i32 %first, double %rest, ptr %rest3, i1 zeroext %rest4)
+// IR-DAG: define linkonce_odr void @_K5printIbJEE.b(i1 zeroext %first)
+// IR-DAG: define linkonce_odr void @_K4lineIJi32pkcf64EE.rki32.rkpkc.rkf64(ptr %args, ptr %args3, ptr %args4)
+// IR-DAG: define linkonce_odr i64 @_K3sumIJEE()
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+void show(int32_t v) { printf(c"i:%d ", v); }
+void show(double v) { printf(c"d:%.1f ", v); }
+void show(const char* v) { printf(c"s:%s ", v); }
+void show(bool v) { printf(c"b:%d ", int32_t(v)); }
+
+// By recursion.
+void print() { printf(c"\n"); }
+template<typename T, typename... Ts>
+void print(T first, Ts... rest) {
+  show(first);
+  print(rest...);
+}
+
+// With a fold.
+template<typename... Ts>
+void line(const Ts&... args) {
+  (show(args), ...);
+  printf(c"| %d\n", int32_t(sizeof...(Ts)));
+}
+
+template<typename... Ts>
+int64_t sum(Ts... xs) { return (int64_t(xs) + ... + 0); }
+template<typename... Ts>
+bool all(Ts... xs) { return (xs && ...); }
+template<typename... Ts>
+int32_t count(Ts... xs) { return int32_t(sizeof...(xs)); }
+template<typename... Ts>
+int64_t twice(Ts... xs) { return sum((xs * 2)...); }
+template<typename T, typename... Ts>
+T leftsub(T a, Ts... xs) { return (a - ... - xs); }
+
+int32_t main() {
+  print(1, 2.5, c"three", true);
+  print();
+  line(7, c"x", 1.5);
+  line();
+  printf(c"%lld %lld %d %d %d %d\n", sum(1, 2, 3), sum(), int32_t(all(true, true)), int32_t(all()), count(1, 2, 3, 4), count());
+  printf(c"%lld %d\n", twice(1, 2, 3), leftsub(10, 1, 2, 3));
+  return 0;
+}

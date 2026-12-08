@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "ast/BodyInfo.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "ast/Decl.h"
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
@@ -254,6 +255,12 @@ private:
     return Info->constructorOf(E);
   }
   bool isCopy(const InitListExpr *E) const { return Info->isCopy(E); }
+  /// The arguments with every "pattern..." written out (spec §8.5).
+  template <typename ExprT> llvm::ArrayRef<Expr *> argsOf(const ExprT *E) const {
+    return Info->argsOf(E, E->getArgs());
+  }
+  /// What a fold with an operator was written out as.
+  const Expr *foldOf(const Expr *E) const { return Info->expansionOf(E)[0]; }
   template <typename LiteralT> auto valueOf(const LiteralT *E) const {
     return Info->valueOf(E);
   }
@@ -847,7 +854,7 @@ void Lowerer::Impl::emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *
 // members after the last value get their default.
 void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
   const RecordDecl *R = typeOf(E)->getRecordDecl();
-  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  llvm::ArrayRef<Expr *> Args = argsOf(E);
   if (isCopy(E)) { // "T{other}" for a class without constructors
     emitAggregate(Args[0], Dest);
     return;
@@ -933,6 +940,15 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
   case Expr::K_Paren:
     return emitLValue(cast<ParenExpr>(E)->getInner());
 
+  case Expr::K_PackElement: {
+    // The pattern, with the results recorded for this element.
+    llvm::SaveAndRestore<const BodyInfo *> In(
+        Info, cast<PackElementExpr>(E)->getInfo());
+    return emitLValue(cast<PackElementExpr>(E)->getPattern());
+  }
+  case Expr::K_Fold:
+    return emitLValue(foldOf(E));
+
   case Expr::K_Unary: {
     const auto *U = cast<UnaryExpr>(E);
     // The address of *p is the value of p.
@@ -1007,6 +1023,15 @@ void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
   case Expr::K_Paren:
     emitAggregate(cast<ParenExpr>(E)->getInner(), Dest);
     return;
+  case Expr::K_PackElement: {
+    llvm::SaveAndRestore<const BodyInfo *> In(
+        Info, cast<PackElementExpr>(E)->getInfo());
+    emitAggregate(cast<PackElementExpr>(E)->getPattern(), Dest);
+    return;
+  }
+  case Expr::K_Fold:
+    emitAggregate(foldOf(E), Dest);
+    return;
   case Expr::K_InitList:
     emitInitList(cast<InitListExpr>(E), Dest);
     return;
@@ -1052,20 +1077,20 @@ Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
 
   switch (E->getFn()) {
   case BuiltinFn::Allocate:
-    return B.allocate(emitRValue(E->getArgs()[0]), T);
+    return B.allocate(emitRValue(argsOf(E)[0]), T);
   case BuiltinFn::Deallocate: {
-    Value Ptr = emitRValue(E->getArgs()[0]);
-    emitRValue(E->getArgs()[1]); // evaluated for its side effects only
+    Value Ptr = emitRValue(argsOf(E)[0]);
+    emitRValue(argsOf(E)[1]); // evaluated for its side effects only
     B.deallocate(Ptr);
     return {};
   }
   case BuiltinFn::ConstructAt: {
-    Value Ptr = emitRValue(E->getArgs()[0]);
+    Value Ptr = emitRValue(argsOf(E)[0]);
     emitInit(Builtin.Init, Ptr, T);
     return Ptr;
   }
   case BuiltinFn::DestroyAt: {
-    Value Ptr = emitRValue(E->getArgs()[0]);
+    Value Ptr = emitRValue(argsOf(E)[0]);
     if (needsDestruction(T))
       emitDestroy(Ptr, T);
     return {};
@@ -1151,13 +1176,35 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
   case Expr::K_InitList: {
     // A scalar: int32_t{} is zero, int32_t{x} is x.
     const auto *L = cast<InitListExpr>(E);
-    if (L->getArgs().empty())
+    if (argsOf(L).empty())
       return emitZeroValue(T);
-    return emitRValue(L->getArgs()[0]);
+    return emitRValue(argsOf(L)[0]);
   }
 
   case Expr::K_Paren:
     return emitRValue(cast<ParenExpr>(E)->getInner());
+
+  case Expr::K_PackElement: {
+    llvm::SaveAndRestore<const BodyInfo *> In(
+        Info, cast<PackElementExpr>(E)->getInfo());
+    return emitRValue(cast<PackElementExpr>(E)->getPattern());
+  }
+  case Expr::K_SizeofPack:
+    return B.constInt(T, Own.Value);
+  case Expr::K_Fold: {
+    if (cast<FoldExpr>(E)->getOp())
+      return emitRValue(foldOf(E));
+    // "(f(args), ...)": one after the other, the values thrown away.
+    for (const Expr *Element : Info->expansionOf(E)) {
+      if (isAggregate(typeOf(Element)))
+        emitObjectAddress(Element);
+      else
+        emitRValue(Element);
+    }
+    return Value();
+  }
+  case Expr::K_PackExpansion:
+    llvm_unreachable("an expansion is replaced by its elements");
 
   case Expr::K_Unary:
     return emitUnary(cast<UnaryExpr>(E));
@@ -1379,7 +1426,7 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
     else
       Args.push_back(ThisValue); // f(a) inside a member function
   }
-  emitCallArgs(Decl, E->getArgs(), Args);
+  emitCallArgs(Decl, argsOf(E), Args);
 
   Value Call = emitCallTo(Decl, Args);
   if (ResultIsTemporary)

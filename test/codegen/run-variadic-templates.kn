@@ -1,0 +1,57 @@
+// Variadic templates (spec §8.5): which overload is picked, explicit
+// arguments for a pack, packs of values, class templates with a pack,
+// and one pack handed on to another template.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      1 2 3 4
+// CHECK-NEXT: 0 3 3 15
+// CHECK-NEXT: 6 0 3 24
+// CHECK-NEXT: 2 0 7 0 11
+// CHECK-NEXT: 23 14 12 17
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+// The one without a pack is more specialized.
+template<typename T> int32_t pick(T a) { return 1; }
+template<typename T, typename... Ts> int32_t pick(T a, Ts... rest) { return 2; }
+template<typename T, typename U> int32_t pair(T a, U b) { return 3; }
+template<typename T, typename... Ts> int32_t pair(T a, Ts... rest) { return 4; }
+
+// Explicit arguments, also for part of a pack.
+template<typename... Ts> int32_t types() { return int32_t(sizeof...(Ts)); }
+template<typename R, typename... Ts> R conv(Ts... xs) { return (R(xs) + ...); }
+
+// A pack of values.
+template<int32_t... Ns> int32_t total() { return (Ns + ... + 0); }
+template<size_t... Ns> struct Dims { size_t count() const { return sizeof...(Ns); } size_t product() const { return (Ns * ... * 1); } };
+
+// A class template with a pack: the pack in member function signatures.
+struct Point { int32_t x = 0; int32_t y = 0; };
+template<typename... Ts>
+struct Maker {
+  int32_t arity() const { return int32_t(sizeof...(Ts)); }
+  Point make(Ts... vs) const { return Point{vs...}; }
+};
+template<typename T> struct Box { T v; };
+template<typename... Ts> int32_t boxes(Box<Ts>... bs) { return (int32_t(bs.v) + ...); }
+
+// Forwarding one pack to another template, and two packs expanded together.
+template<typename... Ts> int32_t fwd(Ts... xs) { return types<Ts...>() * 10 + types<Box<Ts>..., bool>(); }
+template<typename... Ts> int32_t dot(Ts... xs) { return ((xs * xs) + ...); }
+int32_t add3(int32_t a, int32_t b, int32_t c) { return a + b + c; }
+template<typename... Ts> int32_t call(Ts... xs) { return add3(xs..., 1) + add3(1, xs...); }
+// Nested: the inner expansion is whole inside each element of the outer one.
+template<typename... Ts> int32_t nest(Ts... xs) { return (add3(xs, int32_t(sizeof...(Ts)), dot(xs...)) + ...); }
+
+int32_t main() {
+  printf(c"%d %d %d %d\n", pick(1), pick(1, 2), pair(1, 2), pair(1, 2, 3));
+  printf(c"%d %d %d %lld\n", types<>(), types<int32_t, bool, Point>(), conv<int32_t>(1.5, 2.5), conv<int64_t, int32_t>(7, 8));
+  printf(c"%d %d %d %d\n", total<1, 2, 3>(), total<>(), int32_t(Dims<2, 3, 4>{}.count()), int32_t(Dims<2, 3, 4>{}.product()));
+  Maker<int32_t, int32_t> m;
+  Maker<> none;
+  Point p = m.make(3, 4);
+  Point z = none.make();
+  printf(c"%d %d %d %d %d\n", m.arity(), none.arity(), p.x + p.y, z.x, boxes(Box<int32_t>{5}, Box<int64_t>{6}));
+  printf(c"%d %d %d %d\n", fwd(1, 2.0), dot(1, 2, 3), call(2, 3), nest(1, 2));
+  return 0;
+}

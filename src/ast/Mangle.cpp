@@ -33,12 +33,20 @@ void mangleType(QualType T, std::string &Out);
 /// E: vector<int32_t> is 6vectorIi32E. A value is L, its type, the number
 /// (n in front of a negative one) and E: buffer<int32_t, 4> is
 /// 6bufferIi32Luz4EE. A value of an enum is the number it is stored as,
-/// after the enum's name.
+/// after the enum's name. The arguments of a parameter pack stand
+/// between J and E: print<int32_t, bool> of "template<typename T,
+/// typename... Ts>" is 5printIi32JbEE, which keeps it apart from the
+/// same arguments given to "template<typename T, typename U>".
 void mangleTemplateArgs(const Decl *D, std::string &Out) {
   if (!D->getTemplate())
     return;
   Out += 'I';
+  llvm::ArrayRef<TemplateParam> Params = D->getTemplate()->getParams();
+  bool HasPack = !Params.empty() && Params.back().IsPack;
+  size_t Index = 0;
   for (const TemplateArg &Arg : D->getTemplateArgs()) {
+    if (HasPack && Index++ == Params.size() - 1)
+      Out += 'J';
     if (!Arg.IsValue) {
       mangleType(Arg.Ty, Out);
       continue;
@@ -55,6 +63,8 @@ void mangleTemplateArgs(const Decl *D, std::string &Out) {
       Number[0] = 'n';
     Out += Number + 'E';
   }
+  if (HasPack)
+    Out += D->getTemplateArgs().size() < Params.size() ? "JE" : "E";
   Out += 'E';
 }
 

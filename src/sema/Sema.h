@@ -497,7 +497,9 @@ private:
     /// For "a++": the parameters after those that receive an argument.
     unsigned MarkerParams = 0;
     TemplateCall() = default;
-    TemplateCall(const DeclRefExpr *Callee, const CallExpr *E);
+    /// Args: the arguments with the expansions written out.
+    TemplateCall(const DeclRefExpr *Callee, const CallExpr *E,
+                 llvm::ArrayRef<Expr *> Args);
   };
   //===--- Constraints (spec §8.7) ----------------------------------------===//
 
@@ -686,6 +688,37 @@ private:
   /// The class whose member types and member function signatures are
   /// being resolved, outside of any function body.
   const RecordDecl *CurRecord = nullptr;
+  //===--- Parameter packs (spec §8.5) ------------------------------------===//
+
+  /// Inside an expansion: which element each pack being expanded stands
+  /// for. A name of one of these packs then means that element (lookup).
+  llvm::SmallVector<std::pair<const PackDecl *, unsigned>, 4> PackIndices;
+  class PackElementScope;
+  /// The parameter pack of that name, also where an expansion around the
+  /// code being checked makes the name stand for one element.
+  const PackDecl *findPack(llvm::StringRef Name) const;
+  /// The packs among Names that are not being expanded already, and how
+  /// many elements they have. An error if there is none, or if two of
+  /// them differ in length.
+  bool findPacks(llvm::ArrayRef<llvm::StringRef> Names, llvm::SMLoc Loc,
+                 llvm::SmallVectorImpl<const PackDecl *> &Packs,
+                 unsigned &Size);
+  /// How many arguments the parameter pack of T has among Args; 0 if T
+  /// has no pack.
+  static unsigned packSize(const TemplateDecl *T,
+                           llvm::ArrayRef<TemplateArg> Args);
+  /// The arguments of a call or of T{...} with every "pattern..."
+  /// replaced by its elements. The list is kept with the results of
+  /// checking (BodyInfo::argsOf); without an expansion it is Written.
+  /// False if an expansion is wrong, which has been reported.
+  bool expandArgs(const Expr *Owner, llvm::ArrayRef<Expr *> Written);
+  template <typename ExprT> llvm::ArrayRef<Expr *> argsOf(const ExprT *E) const {
+    return Body->argsOf(E, E->getArgs());
+  }
+  QualType checkPackElement(PackElementExpr *E, QualType Expected);
+  QualType checkSizeofPack(SizeofPackExpr *E);
+  QualType checkFold(FoldExpr *E);
+
   /// The enum whose values are being worked out: between its braces its
   /// names are integers, also when written "Flags::A".
   const EnumDecl *EnumBeingValued = nullptr;

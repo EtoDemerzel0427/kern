@@ -1,0 +1,73 @@
+// Variadic templates (spec §8.5): what the parser makes of a pack, of an
+// expansion and of the four folds.
+// RUN: %kernc --dump-ast %s | FileCheck %s --match-full-lines --strict-whitespace
+
+template<typename T, typename... Ts>
+int32_t first(const T& a, Ts... rest) {
+  return int32_t(sizeof...(Ts)) + int32_t(sizeof...(rest));
+}
+
+template<int32_t... Ns>
+struct Dims {
+  int32_t total() const { return (Ns + ... + 0); }
+};
+
+template<typename... Ts>
+void each(Ts&... xs) {
+  (first(xs), ...);
+  first(xs...);
+  first<Ts...>(xs...);
+  Dims<> none;
+  bool any = (... || (first(xs) > 0));
+}
+
+// CHECK:TranslationUnit
+// CHECK-NEXT:  TemplateDecl <5:1> first <T, ...Ts>
+// CHECK-NEXT:    FunctionDecl <6:1> first 'int32_t'
+// CHECK-NEXT:      ParamDecl <6:15> a 'const T&'
+// CHECK-NEXT:      ParamDecl <6:27> rest 'Ts' pack
+// CHECK-NEXT:      CompoundStmt <6:39>
+// CHECK-NEXT:        ReturnStmt <7:3>
+// CHECK-NEXT:          BinaryExpr <7:10> '+'
+// CHECK-NEXT:            CastExpr <7:10> functional 'int32_t'
+// CHECK-NEXT:              SizeofPackExpr <7:18> Ts
+// CHECK-NEXT:            CastExpr <7:35> functional 'int32_t'
+// CHECK-NEXT:              SizeofPackExpr <7:43> rest
+// CHECK-NEXT:  TemplateDecl <10:1> Dims <int32_t ...Ns>
+// CHECK-NEXT:    RecordDecl <11:1> struct Dims
+// CHECK-NEXT:      FunctionDecl <12:3> total 'int32_t' const
+// CHECK-NEXT:        CompoundStmt <12:25>
+// CHECK-NEXT:          ReturnStmt <12:27>
+// CHECK-NEXT:            FoldExpr <12:34> '+' pack-left
+// CHECK-NEXT:              DeclRefExpr <12:35> Ns
+// CHECK-NEXT:              IntegerLiteral <12:46> 0
+// CHECK-NEXT:  TemplateDecl <15:1> each <...Ts>
+// CHECK-NEXT:    FunctionDecl <16:1> each 'void'
+// CHECK-NEXT:      ParamDecl <16:11> xs 'Ts&' pack
+// CHECK-NEXT:      CompoundStmt <16:22>
+// CHECK-NEXT:        ExprStmt <17:3>
+// CHECK-NEXT:          FoldExpr <17:3> ',' pack-left
+// CHECK-NEXT:            CallExpr <17:4>
+// CHECK-NEXT:              DeclRefExpr <17:4> first
+// CHECK-NEXT:              DeclRefExpr <17:10> xs
+// CHECK-NEXT:        ExprStmt <18:3>
+// CHECK-NEXT:          CallExpr <18:3>
+// CHECK-NEXT:            DeclRefExpr <18:3> first
+// CHECK-NEXT:            PackExpansionExpr <18:9>
+// CHECK-NEXT:              DeclRefExpr <18:9> xs
+// CHECK-NEXT:        ExprStmt <19:3>
+// CHECK-NEXT:          CallExpr <19:3>
+// CHECK-NEXT:            DeclRefExpr <19:3> first<Ts...>
+// CHECK-NEXT:            PackExpansionExpr <19:16>
+// CHECK-NEXT:              DeclRefExpr <19:16> xs
+// CHECK-NEXT:        DeclStmt <20:3>
+// CHECK-NEXT:          VarDecl <20:3> none 'Dims<>' init=none
+// CHECK-NEXT:        DeclStmt <21:3>
+// CHECK-NEXT:          VarDecl <21:3> any 'bool' init=copy
+// CHECK-NEXT:            FoldExpr <21:14> '||' pack-right
+// CHECK-NEXT:              ParenExpr <21:22>
+// CHECK-NEXT:                BinaryExpr <21:23> '>'
+// CHECK-NEXT:                  CallExpr <21:23>
+// CHECK-NEXT:                    DeclRefExpr <21:23> first
+// CHECK-NEXT:                    DeclRefExpr <21:29> xs
+// CHECK-NEXT:                  IntegerLiteral <21:35> 0

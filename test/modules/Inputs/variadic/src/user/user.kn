@@ -1,0 +1,12 @@
+import fmt;
+
+export template<typename... Ts>
+int32_t twice(Ts... xs) {
+    fmt::print(xs..., xs...);
+    return fmt::line(xs...);
+}
+
+export int64_t six() {
+    fmt::Sum<int32_t, int64_t, int16_t> s;
+    return s.of(1, 2, 3);
+}

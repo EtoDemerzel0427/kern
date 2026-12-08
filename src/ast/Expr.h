@@ -6,10 +6,13 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/SMLoc.h"
 #include <cstdint>
+#include <optional>
 
 namespace kern {
 
+class BodyInfo;
 class Decl;
+class PackDecl;
 class ParamDecl;
 class FunctionDecl;
 class TypeRepr;
@@ -113,6 +116,10 @@ public:
     K_TypeTrait,
     K_Requires,
     K_Enumerator,
+    K_PackExpansion,
+    K_PackElement,
+    K_SizeofPack,
+    K_Fold,
   };
 
   Kind getKind() const { return TheKind; }
@@ -354,6 +361,109 @@ private:
   TypeRepr *Type;
   llvm::StringRef Name;
   llvm::SMLoc NameLoc;
+};
+
+/// "f(args)..." in a list of arguments: the pattern once for each element
+/// of the parameter packs it names (spec §8.5). It is what is written;
+/// what it expands to in one instantiation is a list of PackElementExpr
+/// kept with the results of checking (BodyInfo::argsOf).
+class PackExpansionExpr : public Expr {
+public:
+  PackExpansionExpr(Expr *Pattern, llvm::ArrayRef<llvm::StringRef> Packs,
+                    llvm::SMLoc EllipsisLoc, llvm::SMRange Range)
+      : Expr(K_PackExpansion, Range), Pattern(Pattern), Packs(Packs),
+        EllipsisLoc(EllipsisLoc) {}
+  Expr *getPattern() const { return Pattern; }
+  /// The names in the pattern that were parameter packs where it was
+  /// parsed, those inside an expansion of its own left out.
+  llvm::ArrayRef<llvm::StringRef> getPacks() const { return Packs; }
+  llvm::SMLoc getEllipsisLoc() const { return EllipsisLoc; }
+  static bool classof(const Expr *E) { return E->getKind() == K_PackExpansion; }
+
+private:
+  Expr *Pattern;
+  llvm::ArrayRef<llvm::StringRef> Packs;
+  llvm::SMLoc EllipsisLoc;
+};
+
+/// One element of an expansion: the pattern with every pack standing for
+/// its element number Index. Made by semantic analysis, once for each
+/// instantiation.
+///
+/// The pattern is the tree of the template, shared by all elements, so
+/// what is found out about it for this element cannot be kept where the
+/// rest of the function's results are: it has a record of its own. This
+/// node's entry in the enclosing record says what the element is as a
+/// whole: its type, and how it is converted where it is used.
+class PackElementExpr : public Expr {
+public:
+  PackElementExpr(Expr *Pattern, llvm::ArrayRef<const PackDecl *> Packs,
+                  unsigned Index, BodyInfo *Info)
+      : Expr(K_PackElement, Pattern->getRange()), Pattern(Pattern),
+        Packs(Packs), Index(Index), Info(Info) {}
+  Expr *getPattern() const { return Pattern; }
+  /// The packs that stand for their element number Index in the pattern.
+  llvm::ArrayRef<const PackDecl *> getPacks() const { return Packs; }
+  unsigned getIndex() const { return Index; }
+  /// The results of checking the pattern for this element.
+  BodyInfo *getInfo() const { return Info; }
+  static bool classof(const Expr *E) { return E->getKind() == K_PackElement; }
+
+private:
+  Expr *Pattern;
+  llvm::ArrayRef<const PackDecl *> Packs;
+  unsigned Index;
+  BodyInfo *Info;
+};
+
+/// "sizeof...(Ts)": how many elements a parameter pack has.
+class SizeofPackExpr : public Expr {
+public:
+  SizeofPackExpr(llvm::StringRef Name, llvm::SMLoc NameLoc, llvm::SMRange Range)
+      : Expr(K_SizeofPack, Range), Name(Name), NameLoc(NameLoc) {}
+  llvm::StringRef getName() const { return Name; }
+  llvm::SMLoc getNameLoc() const { return NameLoc; }
+  static bool classof(const Expr *E) { return E->getKind() == K_SizeofPack; }
+
+private:
+  llvm::StringRef Name;
+  llvm::SMLoc NameLoc;
+};
+
+/// A fold: an operator put between the elements of a pack.
+///
+///   (args + ...)        a0 + (a1 + a2)           pack on the left
+///   (... + args)        (a0 + a1) + a2           pack on the right
+///   (args + ... + x)    a0 + (a1 + (a2 + x))
+///   (x + ... + args)    ((x + a0) + a1) + a2
+///   (f(args), ...)      f(a0), then f(a1), then f(a2); no value
+///
+/// The last one is the only place a comma separates expressions that are
+/// evaluated one after the other: Kern has no comma operator.
+class FoldExpr : public Expr {
+public:
+  FoldExpr(std::optional<BinaryOp> Op, Expr *Pattern, Expr *Init,
+           bool PackOnLeft, llvm::ArrayRef<llvm::StringRef> Packs,
+           llvm::SMLoc OpLoc, llvm::SMRange Range)
+      : Expr(K_Fold, Range), Op(Op), Pattern(Pattern), Init(Init),
+        Packs(Packs), OpLoc(OpLoc), PackOnLeft(PackOnLeft) {}
+  /// Empty for the comma.
+  std::optional<BinaryOp> getOp() const { return Op; }
+  Expr *getPattern() const { return Pattern; }
+  /// The operand that is not a pack, or null.
+  Expr *getInit() const { return Init; }
+  bool isPackOnLeft() const { return PackOnLeft; }
+  llvm::ArrayRef<llvm::StringRef> getPacks() const { return Packs; }
+  llvm::SMLoc getOpLoc() const { return OpLoc; }
+  static bool classof(const Expr *E) { return E->getKind() == K_Fold; }
+
+private:
+  std::optional<BinaryOp> Op;
+  Expr *Pattern;
+  Expr *Init;
+  llvm::ArrayRef<llvm::StringRef> Packs;
+  llvm::SMLoc OpLoc;
+  bool PackOnLeft;
 };
 
 /// base.name or base->name

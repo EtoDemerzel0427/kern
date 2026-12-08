@@ -6,6 +6,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 using namespace kern;
 using llvm::cast;
@@ -179,6 +180,15 @@ Sema::InitSource Sema::classifyInit(const Expr *E) {
   switch (E->getKind()) {
   case Expr::K_Paren:
     return classifyInit(cast<ParenExpr>(E)->getInner());
+  case Expr::K_PackElement: {
+    llvm::SaveAndRestore<BodyInfo *> In(Body,
+                                        cast<PackElementExpr>(E)->getInfo());
+    return classifyInit(cast<PackElementExpr>(E)->getPattern());
+  }
+  case Expr::K_Fold:
+    if (Body->expansionOf(E).size() == 1 && cast<FoldExpr>(E)->getOp())
+      return classifyInit(Body->expansionOf(E)[0]);
+    return InitSource::InPlace;
   case Expr::K_Cast:
     return classifyInit(cast<CastExpr>(E)->getOperand());
   case Expr::K_Move: // std::move of a temporary changes nothing
@@ -493,6 +503,17 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     return checkRequiresExpr(cast<RequiresExpr>(E));
   case Expr::K_Enumerator:
     return checkEnumerator(cast<EnumeratorExpr>(E));
+  case Expr::K_PackExpansion:
+    error(cast<PackExpansionExpr>(E)->getEllipsisLoc(),
+          "'...' expands a parameter pack into a list of arguments: of a "
+          "call, of 'T{...}', or of a template; one value is expected here");
+    return {};
+  case Expr::K_PackElement:
+    return checkPackElement(cast<PackElementExpr>(E), Hint);
+  case Expr::K_SizeofPack:
+    return checkSizeofPack(cast<SizeofPackExpr>(E));
+  case Expr::K_Fold:
+    return checkFold(cast<FoldExpr>(E));
   }
   llvm_unreachable("unknown expression kind");
 }
@@ -522,6 +543,14 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
   Decl *D = lookup(E->getName());
   if (!D) {
     error(E->getLoc(), "use of undeclared name '" + E->getName() + "'",
+          E->getRange());
+    return {};
+  }
+  if (isa<PackDecl>(D)) {
+    error(E->getLoc(),
+          "'" + E->getName() + "' is a parameter pack; it stands for several "
+          "values and has to be expanded with '...', as in 'f(" +
+              E->getName() + "...)'",
           E->getRange());
     return {};
   }
@@ -1113,6 +1142,11 @@ void Sema::forgetLiteralType(Expr *E) {
 }
 
 QualType Sema::checkCall(CallExpr *E) {
+  if (!expandArgs(E, E->getArgs())) {
+    for (Expr *Arg : argsOf(E))
+      checkExpr(Arg);
+    return {};
+  }
   // The callee is a name, "f(x)", or a member access, "o.f(x)" / "p->f(x)".
   // Either way the name may stand for several overloaded functions.
   Expr *CalleeExpr = ignoreParens(E->getCallee());
@@ -1248,7 +1282,7 @@ QualType Sema::checkCall(CallExpr *E) {
 
   // Without a usable callee the arguments are still checked on their own.
   if (!Found) {
-    for (Expr *Arg : E->getArgs())
+    for (Expr *Arg : argsOf(E))
       checkExpr(Arg);
     return {};
   }
@@ -1256,7 +1290,7 @@ QualType Sema::checkCall(CallExpr *E) {
   Site.Ambiguous = "this call to " + Site.Name +
                    " is ambiguous: more than one overload fits equally well";
   FunctionDecl *F = resolveOverload(
-      Candidates, E->getArgs(), Site);
+      Candidates, argsOf(E), Site);
   if (!F)
     return {};
   // Access is checked for the function that was chosen, as in C++.
@@ -1274,10 +1308,10 @@ QualType Sema::checkCall(CallExpr *E) {
 
   // What is left are the arguments matching the "..." of a C function.
   llvm::ArrayRef<ParamDecl *> Params = F->getParams();
-  size_t NumArgs = E->getArgs().size();
+  size_t NumArgs = argsOf(E).size();
   bool Valid = true;
   for (size_t I = Params.size(); I != NumArgs; ++I) {
-    Expr *Arg = E->getArgs()[I];
+    Expr *Arg = argsOf(E)[I];
     Expr *Converted = nullptr;
     QualType Ty = typeOf(Arg) ? typeOf(Arg) : checkExpr(Arg);
     if ((Ty = Ty.withoutConst())) {
@@ -1505,17 +1539,22 @@ QualType Sema::checkMember(MemberExpr *E) {
 }
 
 QualType Sema::checkInitList(InitListExpr *E) {
+  if (!expandArgs(E, E->getArgs())) {
+    for (Expr *Arg : argsOf(E))
+      checkExpr(Arg);
+    return {};
+  }
   // A list that Sema built for "T x{...}" already carries its type.
   QualType Ty = E->getTypeRepr() ? resolveType(E->getTypeRepr()) : typeOf(E);
   Ty = Ty.withoutConst();
   if (!Ty) {
-    for (Expr *Arg : E->getArgs())
+    for (Expr *Arg : argsOf(E))
       checkExpr(Arg);
     return {};
   }
   setType(E, {}); // stays null unless everything below succeeds
 
-  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  llvm::ArrayRef<Expr *> Args = argsOf(E);
   bool Valid = true;
 
   if (!Ty->isRecord()) {
@@ -2114,7 +2153,7 @@ QualType Sema::setCallResult(Expr *E, const FunctionDecl *F) {
 }
 
 bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
-  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  llvm::ArrayRef<Expr *> Args = argsOf(E);
   llvm::ArrayRef<FunctionDecl *> Ctors = R->getConstructors();
 
   // Constructors with the wrong number of parameters are set aside here,

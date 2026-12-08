@@ -1,0 +1,60 @@
+// Variadic templates across modules (spec §8.5). A template with a pack
+// is instantiated in the module that uses it, like any other, and what
+// its body looks up is what that module depends on. user only writes a
+// template that calls fmt::print; the root module is the one that
+// instantiates it, so the root module is the one that depends on print
+// and on the helpers print calls.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/variadic/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling fmt
+// COLD-NEXT: compiling user
+// COLD-NEXT: compiling (root)
+// FIRST:      i:1 d:2.5 s:three
+// FIRST-NEXT: i:7 s:x i:7 s:x
+// FIRST-NEXT: i:7 s:x | 2
+// FIRST-NEXT: 2 6 1
+// FIRST-NEXT: 0
+
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define linkonce_odr void @_KN3fmt_5printIi32Jf64pkcEE.i32.f64.pkc(i32 %first, double %rest, ptr %rest2)
+// IR-DAG: define linkonce_odr void @_KN3fmt_5printIpkcJEE.pkc(ptr %first)
+// IR-DAG: define linkonce_odr i32 @_KN4user_5twiceIJi32pkcEE.i32.pkc(i32 %xs, ptr %xs2)
+// IR-DAG: define linkonce_odr i32 @_KN3fmt_4lineIJi32pkcEE.rki32.rkpkc(ptr %args, ptr %args2)
+// IR-DAG: define linkonce_odr i64 @_KN3fmt_3SumIJi32i64i16EE2ofK.i32.i64.i16(ptr nonnull %this, i32 %xs, i64 %xs3, i16 signext %xs4)
+// IR-DAG: define linkonce_odr i64 @_KN3fmt_3SumIJEE2ofK(ptr nonnull %this)
+
+// RUN: FileCheck %s --check-prefix=ROOT --input-file %t/cache/O0/_root.stamp
+// RUN: FileCheck %s --check-prefix=USER --input-file %t/cache/O0/user.stamp --implicit-check-not=show --implicit-check-not=print
+// ROOT-DAG: use {{[0-9a-f]+}} fmt print
+// ROOT-DAG: use {{[0-9a-f]+}} fmt line
+// ROOT-DAG: use {{[0-9a-f]+}} fmt show
+// ROOT-DAG: use {{[0-9a-f]+}} user twice
+// USER: use {{[0-9a-f]+}} fmt Sum
+
+// The body of an ordinary function.
+// RUN: cp %S/Inputs/variadic/edits/function-body.kn %t/src/fmt/fmt.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// BODY:      compiling fmt
+// BODY-NEXT: up to date user
+// BODY-NEXT: up to date (root)
+
+// show gets an overload. The elements of a pack are looked up one by one
+// when print is instantiated, so this reaches the module that did that.
+// RUN: cp %S/Inputs/variadic/edits/show-overload.kn %t/src/fmt/fmt.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=INST
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// INST:      compiling fmt
+// INST-NEXT: up to date user
+// INST-NEXT: compiling (root)
+// SECOND:      i:1 d:2.5 s:three
+// SECOND:      i:7 s:x | 2
+// SECOND-NEXT: 2 6 2
+
+// The body of a template with a pack.
+// RUN: cp %S/Inputs/variadic/edits/template-body.kn %t/src/fmt/fmt.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=INST
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD --match-full-lines
+// THIRD:      i:7 s:x (2)
+// THIRD-NEXT: 2 6 2

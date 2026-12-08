@@ -273,6 +273,21 @@ private:
   llvm::SmallVector<llvm::StringRef, 2> ClassTypeNames;
   /// Whether the declaration being parsed is what a template describes.
   bool InTemplate = false;
+  /// The parameter packs of the template being parsed: "typename... Ts"
+  /// and the function parameters "Ts... args".
+  llvm::SmallVector<llvm::StringRef, 2> PackNames;
+  /// Every use of one of those names read so far that no "..." has
+  /// claimed yet. An expansion takes the ones read since its pattern
+  /// began (takePackUses), so that it knows which packs it expands and
+  /// an expansion around it does not see them.
+  llvm::SmallVector<llvm::StringRef, 4> PackUses;
+  llvm::ArrayRef<llvm::StringRef> takePackUses(size_t Mark);
+  /// Reports a '...' whose pattern names no pack.
+  bool checkNamesPack(llvm::ArrayRef<llvm::StringRef> Packs,
+                      llvm::SMLoc Ellipsis);
+  /// One of a list of values: an expression, with "..." behind it if it
+  /// is expanded.
+  Expr *parseArgument();
   /// "Key auto x" or "auto x" as a function parameter stands for a
   /// template parameter that has no name in the source (spec §8.7).
   struct InventedParam {

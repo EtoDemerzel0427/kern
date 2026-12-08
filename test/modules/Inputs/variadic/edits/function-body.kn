@@ -1,0 +1,28 @@
+extern "C" int32_t printf(const char* fmt, ...);
+
+// Not exported: the bodies of print and line call them, and those bodies
+// are compiled by whoever instantiates print and line.
+void show(int32_t v) { printf(c"i:%d ", v); }
+void show(double v) { printf(c"d:%.1f ", v); }
+void show(const char* v) { printf(c"s:%s ", v); }
+
+export void print() { printf(c"\n"); }
+export template<typename T, typename... Ts>
+void print(T first, Ts... rest) {
+    show(first);
+    print(rest...);
+}
+
+export template<typename... Ts>
+int32_t line(const Ts&... args) {
+    (show(args), ...);
+    printf(c"| %d\n", int32_t(sizeof...(Ts)));
+    return int32_t(sizeof...(args));
+}
+
+export template<typename... Ts>
+struct Sum {
+    int64_t of(Ts... xs) const { return (int64_t(xs) + ... + 0); }
+};
+
+export int32_t version() { return 2; }

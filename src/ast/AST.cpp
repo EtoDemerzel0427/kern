@@ -80,6 +80,11 @@ void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS) {
     }
     return;
   }
+  if (const auto *X = llvm::dyn_cast<PackExpansionTypeRepr>(T)) {
+    printTypeRepr(X->getPattern(), OS);
+    OS << "...";
+    return;
+  }
   if (llvm::isa<ValueTypeRepr>(T)) {
     // As it is written.
     const char *Start = T->getRange().Start.getPointer();
@@ -402,11 +407,17 @@ void copyParsedParts(Decl *To, const Decl *From) {
 }
 
 FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
-                            ASTContext &Ctx) {
+                            ASTContext &Ctx, unsigned PackSize) {
   llvm::SmallVector<ParamDecl *, 8> Params;
-  for (const ParamDecl *P : F->getParams())
-    Params.push_back(Ctx.create<ParamDecl>(P->getTypeRepr(), P->getName(),
-                                           P->getNameLoc(), P->getRange()));
+  for (const ParamDecl *P : F->getParams()) {
+    // "Ts... args": one parameter for each element, all called args.
+    for (unsigned I = 0, N = P->isPack() ? PackSize : 1; I != N; ++I) {
+      Params.push_back(Ctx.create<ParamDecl>(P->getTypeRepr(), P->getName(),
+                                             P->getNameLoc(), P->getRange()));
+      if (P->isPack())
+        Params.back()->setPackIndex(I, P->getPacks());
+    }
+  }
   auto *New = Ctx.create<FunctionDecl>(
       F->getReturnTypeRepr(), F->getName(), F->getNameLoc(),
       Ctx.copyArray<ParamDecl *>(Params), F->getBody(), F->isExternC(),
@@ -421,6 +432,7 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
   if (F->isDefaulted())
     New->setDefaulted();
   New->setRequiresClause(F->getRequiresClause());
+  New->setPackPattern(F->getParamPack());
   return New;
 }
 
@@ -440,9 +452,10 @@ kern::EnumDecl *kern::cloneEnum(const EnumDecl *Pattern, ASTContext &Ctx) {
   return New;
 }
 
-kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx) {
+kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
+                                 unsigned PackSize) {
   if (const auto *F = llvm::dyn_cast<FunctionDecl>(Pattern))
-    return cloneFunction(F, nullptr, Ctx);
+    return cloneFunction(F, nullptr, Ctx, PackSize);
 
   const auto *R = llvm::cast<RecordDecl>(Pattern);
   llvm::SmallVector<FieldDecl *, 8> Fields;
@@ -454,11 +467,11 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx) {
   // one below, because the class is made from the lists of its members.
   llvm::SmallVector<FunctionDecl *, 8> Methods, Constructors;
   for (const FunctionDecl *M : R->getMethods())
-    Methods.push_back(cloneFunction(M, nullptr, Ctx));
+    Methods.push_back(cloneFunction(M, nullptr, Ctx, PackSize));
   for (const FunctionDecl *C : R->getConstructors())
-    Constructors.push_back(cloneFunction(C, nullptr, Ctx));
+    Constructors.push_back(cloneFunction(C, nullptr, Ctx, PackSize));
   FunctionDecl *Destructor =
-      R->getDestructor() ? cloneFunction(R->getDestructor(), nullptr, Ctx)
+      R->getDestructor() ? cloneFunction(R->getDestructor(), nullptr, Ctx, 0)
                          : nullptr;
   auto *New = Ctx.create<RecordDecl>(
       R->getName(), R->getNameLoc(), R->isClass(),

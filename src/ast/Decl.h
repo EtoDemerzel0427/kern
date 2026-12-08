@@ -41,7 +41,8 @@ public:
     K_Concept,
     K_Alias,
     K_Enum,
-    K_Enumerator
+    K_Enumerator,
+    K_Pack
   };
 
   Kind getKind() const { return TheKind; }
@@ -132,11 +133,31 @@ public:
   /// The resolved type. Set by semantic analysis.
   QualType getType() const { return Ty; }
   void setType(QualType T) { Ty = T; }
+
+  /// "Ts... args" in a template: a parameter pack (spec §8.5). It stands
+  /// for one parameter for each element of the packs its type names. A
+  /// function made from the template has those parameters instead, each
+  /// with the type as written and its number in the pack.
+  bool isPack() const { return IsPack; }
+  llvm::ArrayRef<llvm::StringRef> getPacks() const { return Packs; }
+  void setPack(llvm::ArrayRef<llvm::StringRef> Names) {
+    IsPack = true;
+    Packs = Names;
+  }
+  /// For a parameter made from a pack: which element it is; -1 otherwise.
+  int getPackIndex() const { return PackIndex; }
+  void setPackIndex(unsigned I, llvm::ArrayRef<llvm::StringRef> Names) {
+    PackIndex = I;
+    Packs = Names;
+  }
   static bool classof(const Decl *D) { return D->getKind() == K_Param; }
 
 private:
   TypeRepr *Type;
   QualType Ty;
+  llvm::ArrayRef<llvm::StringRef> Packs;
+  int PackIndex = -1;
+  bool IsPack = false;
 };
 
 /// A variable, local or at namespace scope.
@@ -208,6 +229,16 @@ public:
   bool isExternC() const { return IsExternC; }
   /// Whether the parameter list ends in "...".
   bool isVariadic() const { return IsVariadic; }
+  /// In a template: the parameter that is a pack, or null. A pack is the
+  /// last parameter.
+  const ParamDecl *getParamPack() const {
+    return !Params.empty() && Params.back()->isPack() ? Params.back() : nullptr;
+  }
+  /// For a function made from a template with a parameter pack: the pack
+  /// as written. The function's own parameters do not show it when the
+  /// pack is empty.
+  const ParamDecl *getPackPattern() const { return PackPattern; }
+  void setPackPattern(const ParamDecl *P) { PackPattern = P; }
 
   //===--- Member functions -----------------------------------------------===//
 
@@ -303,6 +334,7 @@ private:
   bool Internal = false;
   llvm::StringRef Qualifier;
   llvm::SMLoc QualifierLoc;
+  const ParamDecl *PackPattern = nullptr;
   bool IsExternC;
   bool IsVariadic;
   bool IsConst = false;
@@ -543,6 +575,22 @@ private:
   QualType Ty;
 };
 
+/// What the name of a parameter pack stands for inside an instantiation:
+/// one declaration for each element. For "typename... Ts" they are
+/// TypeAliasDecls, for "size_t... Ns" ConstantDecls, for the function
+/// parameters "Ts... args" the ParamDecls of the function.
+class PackDecl : public Decl {
+public:
+  PackDecl(llvm::StringRef Name, llvm::SMLoc NameLoc,
+           llvm::ArrayRef<Decl *> Elements)
+      : Decl(K_Pack, Name, NameLoc, {NameLoc, NameLoc}), Elements(Elements) {}
+  llvm::ArrayRef<Decl *> getElements() const { return Elements; }
+  static bool classof(const Decl *D) { return D->getKind() == K_Pack; }
+
+private:
+  llvm::ArrayRef<Decl *> Elements;
+};
+
 /// A name for a value that is known while compiling. Inside an
 /// instantiation, a template parameter like "size_t N" is one.
 class ConstantDecl : public Decl {
@@ -568,6 +616,9 @@ struct TemplateParam {
   /// char or an enum; which one, semantic analysis finds out in the
   /// module of the template (Sema::valueParamType).
   TypeRepr *ValueType = nullptr;
+  /// "typename... Ts": any number of arguments, also none. Only the last
+  /// parameter can be one.
+  bool IsPack = false;
 };
 
 /// "template<typename T> ..." in front of a class or a function (spec §8).
@@ -790,7 +841,10 @@ EnumDecl *cloneEnum(const EnumDecl *Pattern, ASTContext &Ctx);
 /// instantiation: the type expressions as written, the function bodies and
 /// the default member initializers. What those mean for one instantiation
 /// is recorded in its BodyInfo.
-Decl *cloneSignature(const Decl *Pattern, ASTContext &Ctx);
+/// PackSize: how many elements the parameter packs of the template have
+/// for this instantiation; a parameter that is a pack becomes that many.
+Decl *cloneSignature(const Decl *Pattern, ASTContext &Ctx,
+                     unsigned PackSize = 0);
 
 /// A module: all source files in one directory (spec §2.1). It is the unit
 /// of compilation, and its name is also the namespace its declarations
