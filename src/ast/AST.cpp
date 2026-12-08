@@ -473,6 +473,7 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
   New->setFunctionKind(F->getFunctionKind());
   New->setMemberInits(F->getMemberInits());
   New->setConstructorIndex(F->getConstructorIndex());
+  New->setNodiscard(F->isNodiscard());
   if (F->isDefaulted())
     New->setDefaulted();
   New->setRequiresClause(F->getRequiresClause());
@@ -544,6 +545,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
       Ctx.copyArray<FunctionDecl *>(Methods),
       Ctx.copyArray<FunctionDecl *>(Constructors), Destructor, R->getRange());
   copyParsedParts(New, R);
+  New->setNodiscard(R->isNodiscard());
   New->setFieldPacks(Ctx.copyArray<PackDecl *>(FieldPacks));
   // Each class made from a template has enums of its own: Box<int32_t>::Kind
   // and Box<bool>::Kind are two types, and their values can depend on

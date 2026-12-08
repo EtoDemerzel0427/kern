@@ -21,7 +21,7 @@ union optional_storage {
 };
 
 export template <typename T>
-class optional {
+class [[nodiscard]] optional {
 public:
     // The five members below that copy, move and destroy are for a T that
     // needs them. For one that is plain bytes they are not part of the

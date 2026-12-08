@@ -1,0 +1,79 @@
+// [[nodiscard]] on a function or a class: throwing the value away gets a
+// warning, 'void(...)' says it is meant, and the program still compiles.
+// std::optional and std::expected are marked.
+// RUN: %kernc %s -o %t 2>&1 | FileCheck %s --implicit-check-not=warning: --implicit-check-not=error:
+// RUN: %t | FileCheck %s --check-prefix=OUT
+// OUT: 4 0 1
+
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+enum class Err { Bad };
+struct [[nodiscard]] Status { int32_t code; };
+struct Plain { int32_t v; };
+
+[[nodiscard]] int32_t count() { return 3; }
+int32_t loose() { return 4; }
+Status check() { return Status{0}; }
+std::expected<int32_t, Err> parse(int32_t x) {
+    if (x < 0) { return std::unexpected<Err>{Err::Bad}; }
+    return x;
+}
+std::optional<int32_t> find(int32_t x) { if (x > 0) { return x; } return std::nullopt; }
+
+template <typename T>
+[[nodiscard]] T twice(T v) { return v + v; }
+
+template <typename T>
+struct Box {
+    T v;
+    [[nodiscard]] T get() const { return v; }
+    [[nodiscard]] bool operator==(const Box& o) const { return v == o.v; }
+    Status flush() { return Status{1}; }
+};
+
+std::expected<int32_t, Err> chain(int32_t x) {
+    try parse(x);
+    int32_t y = try parse(x);
+    return y;
+}
+
+int32_t main() {
+    count();
+    // CHECK-DAG: :[[@LINE-1]]:5: warning: the value 'count' returns is thrown away, and the function is marked '{{\[\[}}nodiscard]]'; if that is meant, say so with 'void(...)' around it
+    loose();
+    check();
+    // CHECK-DAG: :[[@LINE-1]]:5: warning: this value of type 'Status' is thrown away, and the type is marked '{{\[\[}}nodiscard]]': it says whether something worked; if that is meant, say so with 'void(...)' around it
+    parse(1);
+    // CHECK-DAG: :[[@LINE-1]]:5: warning: this value of type 'std::expected<int32_t, Err>' is thrown away, and the type is marked '{{\[\[}}nodiscard]]': it says whether something worked; if that is meant, say so with 'void(...)' around it
+    find(1);
+    // CHECK-DAG: :[[@LINE-1]]:5: warning: this value of type 'std::optional<int32_t>' is thrown away, and the type is marked '{{\[\[}}nodiscard]]': it says whether something worked; if that is meant, say so with 'void(...)' around it
+    twice(2);
+    // CHECK-DAG: :[[@LINE-1]]:5: warning: the value 'twice' returns is thrown away, and the function is marked '{{\[\[}}nodiscard]]'; if that is meant, say so with 'void(...)' around it
+    twice<int64_t>(2);
+    // CHECK-DAG: :[[@LINE-1]]:5: warning: the value 'twice' returns is thrown away, and the function is marked '{{\[\[}}nodiscard]]'; if that is meant, say so with 'void(...)' around it
+    Box<int32_t> b{1};
+    b.get();
+    // CHECK-DAG: :[[@LINE-1]]:5: warning: the value 'get' returns is thrown away, and the function is marked '{{\[\[}}nodiscard]]'; if that is meant, say so with 'void(...)' around it
+    b == b;
+    // CHECK-DAG: :[[@LINE-1]]:5: warning: the value 'operator==' returns is thrown away, and the function is marked '{{\[\[}}nodiscard]]'; if that is meant, say so with 'void(...)' around it
+    b.flush();
+    // CHECK-DAG: :[[@LINE-1]]:5: warning: this value of type 'Status' is thrown away, and the type is marked '{{\[\[}}nodiscard]]': it says whether something worked; if that is meant, say so with 'void(...)' around it
+    (count());
+    // CHECK-DAG: :[[@LINE-1]]:6: warning: the value 'count' returns is thrown away, and the function is marked '{{\[\[}}nodiscard]]'; if that is meant, say so with 'void(...)' around it
+    for (int32_t i = 0; i < 1; count()) { i += 1; }
+    // CHECK-DAG: :[[@LINE-1]]:32: warning: the value 'count' returns is thrown away, and the function is marked '{{\[\[}}nodiscard]]'; if that is meant, say so with 'void(...)' around it
+
+    void(count());
+    void(check());
+    void(parse(1));
+    Status s = check();
+    s;
+    Status{2};
+    std::optional<int32_t> o = find(2);
+    o = find(3);
+    int32_t n = count() + b.get();
+    printf(c"%d %d %d\n", n, s.code, int32_t(chain(5).has_value()));
+    return 0;
+}

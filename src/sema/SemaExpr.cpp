@@ -1838,6 +1838,11 @@ QualType Sema::checkCast(CastExpr *E) {
   case CastKind::Static:
     // Everything implicit, every conversion between numbers, and void*
     // back to an object pointer.
+    // "void(f())" throws a value away on purpose.
+    if (To->isVoid()) {
+      setType(E, To);
+      return To;
+    }
     Ok = isImplicitlyConvertible(From, To) || isCastable(From, To) ||
          (BothPointers && From->getPointee()->isVoid() && !DropsConst);
     // A conversion operator of the operand's class: asked for here, so

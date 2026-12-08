@@ -726,6 +726,14 @@ private:
   void error(llvm::SMLoc Loc, const llvm::Twine &Msg,
              llvm::ArrayRef<llvm::SMRange> Ranges = {});
   void note(llvm::SMLoc Loc, const llvm::Twine &Msg);
+  /// Something that is allowed and probably a mistake. Said once for a
+  /// place in the source, however many times a template is checked.
+  void warning(llvm::SMLoc Loc, const llvm::Twine &Msg,
+               llvm::ArrayRef<llvm::SMRange> Ranges = {});
+  llvm::DenseSet<const char *> Warned;
+  /// E is evaluated and its value thrown away: warns if the value is
+  /// one that is marked [[nodiscard]].
+  void checkDiscarded(const Expr *E);
 
   ASTContext &Ctx;
   DiagnosticEngine &Diags;

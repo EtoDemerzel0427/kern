@@ -26,6 +26,45 @@ void Sema::error(llvm::SMLoc Loc, const llvm::Twine &Msg,
   Diags.error(Loc, Msg, Ranges);
 }
 
+void Sema::warning(llvm::SMLoc Loc, const llvm::Twine &Msg,
+                   llvm::ArrayRef<llvm::SMRange> Ranges) {
+  // Not while only asking whether something would compile.
+  if (Trap || !Warned.insert(Loc.getPointer()).second)
+    return;
+  Diags.warning(Loc, Msg, Ranges);
+}
+
+void Sema::checkDiscarded(const Expr *E) {
+  while (const auto *P = dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  QualType T = Body->get(E).Ty;
+  if (!T || T->isVoid())
+    return;
+  const char *Fix = "; if that is meant, say so with 'void(...)' around it";
+  const FunctionDecl *Callee = nullptr;
+  if (const auto *Call = dyn_cast<CallExpr>(E))
+    Callee = Body->calleeOf(Call);
+  else
+    Callee = Body->operatorOf(E);
+  if (Callee && Callee->isNodiscard()) {
+    warning(E->getLoc(),
+            "the value '" + Callee->getName() +
+                "' returns is thrown away, and the function is marked "
+                "'[[nodiscard]]'" + Fix,
+            E->getRange());
+    return;
+  }
+  // A value of a class marked [[nodiscard]] that was computed here: a
+  // call returned it. Naming an object or building one is not that.
+  if (T->isRecord() && T->getRecordDecl()->isNodiscard() &&
+      !Body->isGLValue(E) && !isa<InitListExpr>(E))
+    warning(E->getLoc(),
+            "this value of type '" + toString(T.withoutConst()) +
+                "' is thrown away, and the type is marked '[[nodiscard]]': "
+                "it says whether something worked" + Fix,
+            E->getRange());
+}
+
 void Sema::note(llvm::SMLoc Loc, const llvm::Twine &Msg) {
   if (!Trap)
     Diags.note(Loc, Msg);
@@ -1229,6 +1268,11 @@ bool Sema::resolveSignature(FunctionDecl *F) {
   }
   if (!Valid)
     return false;
+  if (F->isNodiscard() && Ret->isVoid()) {
+    error(F->getNameLoc(), "'" + F->getName() + "' is marked "
+                           "'[[nodiscard]]' and returns nothing");
+    return false;
+  }
 
   F->setReturnType(Ret);
   return true;
@@ -2411,7 +2455,8 @@ void Sema::checkStmt(Stmt *S) {
     return;
 
   case Stmt::K_Expr:
-    checkExpr(cast<ExprStmt>(S)->getExpr());
+    if (checkExpr(cast<ExprStmt>(S)->getExpr()))
+      checkDiscarded(cast<ExprStmt>(S)->getExpr());
     return;
 
   case Stmt::K_If: {
@@ -2493,8 +2538,8 @@ void Sema::checkStmt(Stmt *S) {
       checkStmt(F->getInit());
     if (F->getCond())
       checkCondition(F->getCond());
-    if (F->getInc())
-      checkExpr(F->getInc());
+    if (F->getInc() && checkExpr(F->getInc()))
+      checkDiscarded(F->getInc());
     ScopeRAII BodyScope(*this);
     ++LoopDepth;
     checkStmt(F->getBody());

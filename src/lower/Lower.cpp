@@ -1405,6 +1405,14 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
 
   case Expr::K_Cast: {
     const Expr *Operand = cast<CastExpr>(E)->getOperand();
+    // "void(f())": for what evaluating it does.
+    if (T->isVoid()) {
+      if (isAggregate(typeOf(Operand)))
+        emitObjectAddress(Operand);
+      else
+        emitRValue(Operand);
+      return {};
+    }
     return emitConversion(emitRValue(Operand), typeOf(Operand), T);
   }
   }

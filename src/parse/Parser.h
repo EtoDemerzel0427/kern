@@ -323,6 +323,14 @@ private:
   llvm::SmallVector<InventedParam, 2> InventedParams;
   /// Why 'auto' cannot be a parameter type where the parser is. Null
   /// where it can: in the parameters of a function at namespace scope.
+  /// "[[nodiscard]]" was written in front of the declaration being
+  /// parsed, and nothing has taken it yet.
+  bool PendingNodiscard = false;
+  /// Parses "[[name]] [[name]]...". False after an error.
+  bool parseAttributes(bool &Nodiscard);
+  /// The attributes in front of a declaration at namespace scope or in a
+  /// class, which only a function can have. False after an error.
+  bool parseDeclAttributes();
   const char *NoAutoParams =
       "'auto' as a parameter type makes a function a template, which only "
       "a function at namespace scope can be";

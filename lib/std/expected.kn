@@ -27,7 +27,7 @@ union expected_storage {
 };
 
 export template <typename T, typename E>
-class expected {
+class [[nodiscard]] expected {
 public:
     implicit expected(const T& value) : has_{true} {
         std::construct_at(&data_.value, value);

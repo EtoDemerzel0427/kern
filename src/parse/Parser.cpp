@@ -20,6 +20,19 @@ Parser::Parser(llvm::ArrayRef<Token> Tokens, ASTContext &Ctx,
   prescanTypeNames();
 }
 
+// "struct [[nodiscard]] Name": where the name is.
+static size_t afterAttributes(llvm::ArrayRef<Token> Tokens, size_t I) {
+  while (I + 1 < Tokens.size() && Tokens[I].is(tok::l_square) &&
+         Tokens[I + 1].is(tok::l_square)) {
+    while (I < Tokens.size() &&
+           !Tokens[I].isOneOf(tok::r_square, tok::eof, tok::semi))
+      ++I;
+    while (I < Tokens.size() && Tokens[I].is(tok::r_square))
+      ++I;
+  }
+  return I;
+}
+
 // "struct Name" and "class Name" are the only ways to introduce a type so
 // far, and both announce themselves with a keyword, so one linear pass over
 // the tokens finds them all without parsing anything.
@@ -59,17 +72,18 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
         ++I;
       continue;
     }
-    if (Tokens[I].isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union) &&
-        Tokens[I + 1].is(tok::identifier)) {
+    if (size_t Name = afterAttributes(Tokens, I + 1);
+        Tokens[I].isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union) &&
+        Name < Tokens.size() && Tokens[Name].is(tok::identifier)) {
       // "struct std::hash<Point>" specializes a template of another
       // module; it defines no name here. What is declared inside it is
       // still filed under the name of the template.
-      size_t Last = I + 1;
+      size_t Last = Name;
       while (Last + 2 < Tokens.size() && Tokens[Last + 1].is(tok::coloncolon) &&
              Tokens[Last + 2].is(tok::identifier))
         Last += 2;
-      if (Last == I + 1)
-        Names.insert(Tokens[I + 1].getText());
+      if (Last == Name)
+        Names.insert(Tokens[Name].getText());
       Opening = Tokens[Last].getText();
     }
     // "using Id = uint64_t;", also after "template<...>".
@@ -77,6 +91,75 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
         I + 2 < Tokens.size() && Tokens[I + 2].is(tok::equal))
       Names.insert(Tokens[I + 1].getText());
   }
+}
+
+bool Parser::parseAttributes(bool &Nodiscard) {
+  while (cur().is(tok::l_square) && peek().is(tok::l_square)) {
+    consume();
+    consume();
+    llvm::StringRef Name = cur().getText();
+    if (cur().isNot(tok::identifier)) {
+      errorAtCur("expected the name of an attribute after '[['");
+      return false;
+    }
+    if (Name == "nodiscard") {
+      Nodiscard = true;
+    } else if (Name == "maybe_unused" || Name == "deprecated") {
+      errorAtCur("'[[" + Name + "]]' is not implemented yet");
+      return false;
+    } else if (Name == "fallthrough") {
+      errorAtCur("'[[fallthrough]];' is a statement at the end of a case "
+                 "of a switch");
+      return false;
+    } else {
+      errorAtCur("unknown attribute '" + Name +
+                 "'; the attributes are '[[nodiscard]]' and "
+                 "'[[fallthrough]]'");
+      return false;
+    }
+    consume();
+    if (cur().is(tok::l_paren)) {
+      errorAtCur("'[[nodiscard]]' with a reason is not implemented yet");
+      return false;
+    }
+    if (!expect(tok::r_square, "to close the attribute") ||
+        !expect(tok::r_square, "to close the attribute"))
+      return false;
+  }
+  return true;
+}
+
+bool Parser::parseDeclAttributes() {
+  if (cur().isNot(tok::l_square) || peek().isNot(tok::l_square))
+    return true;
+  llvm::SMLoc Loc = cur().getLocation();
+  bool Nodiscard = false;
+  if (!parseAttributes(Nodiscard))
+    return false;
+  if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
+    error(Loc, "for a class the attribute goes behind '" + cur().getText() +
+                   "': '" + cur().getText() + " [[nodiscard]] Name'");
+    return false;
+  }
+  // A function: the type it returns and its name follow.
+  bool IsFunction = false;
+  for (unsigned I = 0; !peek(I).isOneOf(tok::eof, tok::semi, tok::l_brace,
+                                         tok::equal, tok::r_brace);
+       ++I)
+    if (peek(I).is(tok::l_paren)) {
+      // Not a constructor, a destructor or a conversion operator.
+      IsFunction = I != 0 && cur().isNot(tok::kw_operator) &&
+                   cur().isNot(tok::kw_implicit) && cur().isNot(tok::tilde) &&
+                   !(I == 1 && cur().is(tok::identifier));
+      break;
+    }
+  if (!IsFunction) {
+    error(Loc, "'[[nodiscard]]' goes in front of a function that returns a "
+               "value, or behind 'struct' for a class");
+    return false;
+  }
+  PendingNodiscard = true;
+  return true;
 }
 
 // A template announces itself with a keyword too. The name is what follows
@@ -139,8 +222,9 @@ void Parser::collectTemplateNames(llvm::ArrayRef<Token> Tokens,
         continue;
       }
       if (Tokens[J].isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
-        if (J + 1 < Tokens.size() && Tokens[J + 1].is(tok::identifier))
-          Names.insert(Tokens[J + 1].getText());
+        size_t Name = afterAttributes(Tokens, J + 1);
+        if (Name < Tokens.size() && Tokens[Name].is(tok::identifier))
+          Names.insert(Tokens[Name].getText());
         break;
       }
       if (Tokens[J].is(tok::l_paren)) {
@@ -1218,6 +1302,8 @@ Decl *Parser::parseDeclAfterExport() {
     return parseTemplateDecl();
 
   llvm::SMLoc Start = cur().getLocation();
+  if (!parseDeclAttributes())
+    return nullptr;
 
   if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union))
     return parseRecordDecl();
@@ -1434,6 +1520,9 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   const char *TagName = Tag == TagKind::Class   ? "class"
                         : Tag == TagKind::Union ? "union"
                                                 : "struct";
+  bool Nodiscard = false;
+  if (!parseAttributes(Nodiscard))
+    return nullptr;
 
   // "struct std::hash<Point>": the template may be another module's.
   llvm::StringRef Qualifier;
@@ -1555,6 +1644,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
                                    Ctx.copyArray<FunctionDecl *>(Methods),
                                    Ctx.copyArray<FunctionDecl *>(Constructors),
                                    Destructor, rangeFrom(Start));
+  R->setNodiscard(Nodiscard);
   R->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   R->setEnums(Ctx.copyArray<EnumDecl *>(Enums));
   for (EnumDecl *E : Enums)
@@ -1575,6 +1665,8 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
 Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
                           llvm::StringRef ClassName) {
   llvm::SMLoc Start = cur().getLocation();
+  if (!parseDeclAttributes())
+    return nullptr;
 
   // "implicit" in front of a constructor or a conversion operator: it
   // converts without being asked (spec §5.2).
@@ -1861,6 +1953,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                              llvm::StringRef OperatorName) {
   uint32_t FirstExpr = Ctx.getNextExprId();
   NumLocals = 0;
+  bool Nodiscard = std::exchange(PendingNodiscard, false);
   consume(); // '('
 
   llvm::SaveAndRestore<const char *> AutoParams(
@@ -1961,6 +2054,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                      Name.getLocation(),
                                      Ctx.copyArray<ParamDecl *>(Params), Body,
                                      IsExternC, IsVariadic, rangeFrom(Start));
+  F->setNodiscard(Nodiscard);
   F->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   F->setNumLocals(NumLocals);
   F->setConst(IsConst);

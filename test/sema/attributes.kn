@@ -1,0 +1,23 @@
+// Attributes: where [[nodiscard]] can go, and the ones that do not exist.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+[[nodiscard]] void nothing() {}
+// CHECK-DAG: :[[@LINE-1]]:20: error: 'nothing' is marked '{{\[\[}}nodiscard]]' and returns nothing
+[[nodiscard]] struct Early { int32_t v; };
+// CHECK-DAG: :[[@LINE-1]]:1: error: for a class the attribute goes behind 'struct': 'struct {{\[\[}}nodiscard]] Name'
+[[nodiscard]] constexpr int32_t Value = 3;
+// CHECK-DAG: :[[@LINE-1]]:1: error: '{{\[\[}}nodiscard]]' goes in front of a function that returns a value, or behind 'struct' for a class
+[[maybe_unused]] int32_t a() { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:3: error: '{{\[\[}}maybe_unused]]' is not implemented yet
+[[sparkly]] int32_t b() { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:3: error: unknown attribute 'sparkly'; the attributes are '{{\[\[}}nodiscard]]' and '{{\[\[}}fallthrough]]'
+[[nodiscard("why")]] int32_t c() { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:12: error: '{{\[\[}}nodiscard]]' with a reason is not implemented yet
+struct S {
+    [[nodiscard]] S() {}
+    // CHECK-DAG: :[[@LINE-1]]:5: error: '{{\[\[}}nodiscard]]' goes in front of a function that returns a value, or behind 'struct' for a class
+    [[nodiscard]] int32_t v;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: '{{\[\[}}nodiscard]]' goes in front of a function that returns a value, or behind 'struct' for a class
+    [[nodiscard]] int32_t get() const { return 1; }
+};
+int32_t main() { return 0; }

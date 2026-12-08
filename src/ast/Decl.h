@@ -76,6 +76,10 @@ public:
   /// program uses the function; for a class, its default member
   /// initializers.
   bool isLateChecked() const { return LateChecked; }
+  /// "struct [[nodiscard]] Name": a value of the class that a call
+  /// returns should not be thrown away.
+  bool isNodiscard() const { return Nodiscard; }
+  void setNodiscard(bool N = true) { Nodiscard = N; }
   void setLateChecked() { LateChecked = true; }
   /// For a function made from a template: whether the program uses it,
   /// which is what gets its body checked and its code generated.
@@ -109,6 +113,7 @@ private:
   Kind TheKind;
   bool Exported = false;
   bool LateChecked = false;
+  bool Nodiscard = false;
   bool Used = false;
   uint32_t FirstExpr = 0;
   uint32_t NumExprs = 0;
@@ -367,6 +372,9 @@ public:
   /// Marked 'implicit' (spec §5.2): a constructor with one parameter, or
   /// a conversion operator, that converts without being asked.
   bool isConverting() const { return IsConverting; }
+  /// "[[nodiscard]]": what the function returns should not be thrown away.
+  bool isNodiscard() const { return Nodiscard; }
+  void setNodiscard(bool N = true) { Nodiscard = N; }
   void setConverting() { IsConverting = true; }
   /// "operator T()": a member function that turns the object into a T.
   /// Its name is "operator T" as written, which nothing looks up.
@@ -395,6 +403,7 @@ private:
   bool IsConverting = false;
   bool IsConversion = false;
   bool Internal = false;
+  bool Nodiscard = false;
   llvm::StringRef Qualifier;
   llvm::SMLoc QualifierLoc;
   const ParamDecl *PackPattern = nullptr;
