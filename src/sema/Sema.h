@@ -518,6 +518,21 @@ private:
   /// Whether P is "T&&" with T a type parameter of T itself: a parameter
   /// that takes objects still in use as well as values given up.
   static bool isForwardingReference(const TemplateDecl *T, const TypeRepr *P);
+  /// The type "Box{3}" or "Box b{3};" names when Box is a class template
+  /// and no arguments are written: they are worked out from the values,
+  /// as for a call of a function template. Written is the type as it is
+  /// written, anything; for a type that is not a bare class template
+  /// this is resolveType. Null after an error.
+  QualType resolveOrDeduceType(const TypeRepr *Written,
+                               llvm::ArrayRef<Expr *> Args,
+                               bool AllowAuto = false);
+  QualType deduceClassTemplate(const TemplateDecl *T,
+                               llvm::ArrayRef<Expr *> Args,
+                               const TypeRepr *Written);
+  /// Set while resolveOrDeduceType resolves BareFor: a class template
+  /// named without arguments there is handed back, not reported.
+  const TypeRepr *BareFor = nullptr;
+  const TemplateDecl *BareTemplate = nullptr;
   bool deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P, QualType A,
                           llvm::MutableArrayRef<TemplateArg> Deduced,
                           unsigned &Conflict, TemplateArg &Other,

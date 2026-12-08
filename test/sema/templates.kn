@@ -60,7 +60,7 @@ void deduction() {
 
 void types() {
     Box bb;
-    // CHECK: templates.kn:[[@LINE-1]]:5: error: 'Box' is a class template; say which one: 'Box<...>'
+    // CHECK: templates.kn:[[@LINE-1]]:5: error: 'Box' is a class template, and there are no values here to work out which one from; write its template arguments: 'Box<...>'
     Pair<int32_t> p;
     // CHECK: templates.kn:[[@LINE-1]]:5: error: 'Pair' takes 2 template arguments, but 1 was given
     // CHECK: templates.kn:15:8: note: 'Pair' is declared here

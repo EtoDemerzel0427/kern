@@ -1098,6 +1098,132 @@ void Sema::markDestroyUsed(QualType T) {
 // Calls of function templates
 //===----------------------------------------------------------------------===//
 
+QualType Sema::resolveOrDeduceType(const TypeRepr *Written,
+                                   llvm::ArrayRef<Expr *> Args,
+                                   bool AllowAuto) {
+  QualType Ty;
+  const TemplateDecl *Template;
+  {
+    llvm::SaveAndRestore For(BareFor, Written);
+    llvm::SaveAndRestore<const TemplateDecl *> Found(BareTemplate, nullptr);
+    Ty = resolveType(Written, AllowAuto);
+    Template = BareTemplate;
+  }
+  if (!Template)
+    return Ty;
+  Ty = deduceClassTemplate(Template, Args, Written);
+  const auto *Named = dyn_cast<NamedTypeRepr>(Written);
+  return Ty && Named && Named->isConst() ? Ty.withConst() : Ty;
+}
+
+QualType Sema::deduceClassTemplate(const TemplateDecl *T,
+                                   llvm::ArrayRef<Expr *> Args,
+                                   const TypeRepr *Written) {
+  // The values first: their types are what there is to go by. A literal
+  // has the type it has on its own.
+  bool Valid = true;
+  for (Expr *Arg : Args) {
+    if (isa<PackExpansionExpr>(Arg)) {
+      error(Arg->getLoc(),
+            "the template arguments of '" + T->getName() +
+                "' cannot be worked out from a pack; write them: '" +
+                T->getName() + "<...>'",
+            Arg->getRange());
+      Valid = false;
+    } else if (!typeOf(Arg)) {
+      Valid &= !checkExpr(Arg).isNull();
+    }
+  }
+  if (!Valid)
+    return {};
+  llvm::SMLoc Loc = Written->getRange().Start;
+  // "Box{b}" with b a Box<int32_t> is a copy of b, as in C++.
+  if (Args.size() == 1 && typeOf(Args[0])->isRecord()) {
+    const RecordDecl *R = typeOf(Args[0])->getRecordDecl();
+    if (R->getTemplate() == T)
+      return R->getType();
+  }
+
+  const auto *Pattern = cast<RecordDecl>(T->getPattern());
+  size_t NumParams = T->getParams().size();
+  bool HasPack = NumParams != 0 && T->getParams().back().IsPack;
+  // What one way of creating an object says the arguments are: the
+  // parameters of a constructor, or the members of a class without
+  // constructors, against the values.
+  llvm::SmallVector<llvm::SmallVector<TemplateArg, 2>, 2> Found;
+  auto Try = [&](llvm::ArrayRef<const TypeRepr *> Params) {
+    if (Params.size() != Args.size() || HasPack)
+      return;
+    llvm::SmallVector<TemplateArg, 2> Deduced(NumParams);
+    for (size_t I = 0; I != Args.size(); ++I) {
+      // Passing by value or to "const T&" drops the const of the value.
+      QualType A = typeOf(Args[I]);
+      const auto *Ref = dyn_cast<ReferenceTypeRepr>(Params[I]);
+      if (!Ref || Ref->isRValue())
+        A = A.withoutConst();
+      unsigned Conflict;
+      TemplateArg Other;
+      if (!deduceTemplateArgs(T, Params[I], A, Deduced, Conflict, Other))
+        return;
+    }
+    for (const TemplateArg &Arg : Deduced)
+      if (Arg.isNull())
+        return;
+    if (!llvm::is_contained(Found, Deduced))
+      Found.push_back(std::move(Deduced));
+  };
+  llvm::SmallVector<const TypeRepr *, 4> Params;
+  for (const FunctionDecl *Ctor : Pattern->getConstructors()) {
+    if (Ctor->getParamPack())
+      continue;
+    Params.clear();
+    for (const ParamDecl *P : Ctor->getParams())
+      Params.push_back(P->getTypeRepr());
+    Try(Params);
+  }
+  if (Pattern->getConstructors().empty() && !Pattern->isUnion()) {
+    // The first members, one for each value.
+    Params.clear();
+    for (const FieldDecl *F : Pattern->getFields())
+      if (Params.size() != Args.size())
+        Params.push_back(F->getTypeRepr());
+    Try(Params);
+  }
+
+  auto Name = [&](llvm::ArrayRef<TemplateArg> List) {
+    std::string Out = T->getName().str() + "<";
+    for (const TemplateArg &Arg : List)
+      Out += (Out.back() == '<' ? "" : ", ") + toString(Arg);
+    return Out + ">";
+  };
+  if (Found.empty()) {
+    if (Args.empty())
+      error(Loc,
+            "'" + T->getName() + "' is a class template, and there are no "
+            "values here to work out which one from; write its template "
+            "arguments: '" + T->getName() + "<...>'",
+            Written->getRange());
+    else
+      error(Loc,
+            "the template arguments of '" + T->getName() +
+                "' cannot be worked out from " +
+                (Args.size() == 1 ? "this value" : "these values") +
+                "; write them: '" + T->getName() + "<...>'",
+            Written->getRange());
+    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+    return {};
+  }
+  if (Found.size() > 1) {
+    error(Loc,
+          "'" + T->getName() + "' could be '" + Name(Found[0]) + "' or '" +
+              Name(Found[1]) + "' here; write the template arguments",
+          Written->getRange());
+    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+    return {};
+  }
+  return instantiateClass(T, Found[0], Loc);
+}
+
 bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
                               QualType A,
                               llvm::MutableArrayRef<TemplateArg> Deduced,

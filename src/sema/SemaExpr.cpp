@@ -2034,7 +2034,9 @@ QualType Sema::checkInitList(InitListExpr *E) {
     return {};
   }
   // A list that Sema built for "T x{...}" already carries its type.
-  QualType Ty = E->getTypeRepr() ? resolveType(E->getTypeRepr()) : typeOf(E);
+  QualType Ty = E->getTypeRepr()
+                    ? resolveOrDeduceType(E->getTypeRepr(), argsOf(E))
+                    : typeOf(E);
   Ty = Ty.withoutConst();
   if (!Ty) {
     for (Expr *Arg : argsOf(E))
@@ -2101,8 +2103,11 @@ QualType Sema::checkInitList(InitListExpr *E) {
     // of initializing the first member with it.
     bool FirstChecked = false;
     if (Args.size() == 1 && !isIntegerLiteralForm(Args[0])) {
-      QualType ArgTy = checkExpr(
-          Args[0], Fields.empty() ? QualType() : Fields[0]->getType());
+      QualType ArgTy =
+          typeOf(Args[0])
+              ? typeOf(Args[0])
+              : checkExpr(Args[0],
+                          Fields.empty() ? QualType() : Fields[0]->getType());
       FirstChecked = true;
       if (ArgTy && ArgTy->isRecord() && ArgTy->getRecordDecl() == R) {
         if (!requireCopyOrMove(Ty, Args[0], ConversionSite::Initialization))
@@ -2140,8 +2145,14 @@ QualType Sema::checkInitList(InitListExpr *E) {
       QualType FieldTy =
           Valid && I < Fields.size() ? Fields[I]->getType() : QualType();
       Expr *Converted = nullptr;
-      QualType ArgTy = I == 0 && FirstChecked ? typeOf(Args[0])
-                                              : checkExpr(Args[I], FieldTy);
+      // (Checked already as well: the values a template's arguments
+      // were worked out from.)
+      // A literal takes the type of its member even so.
+      QualType ArgTy = (I == 0 && FirstChecked) ||
+                               (typeOf(Args[I]) &&
+                                !isIntegerLiteralForm(Args[I]))
+                           ? typeOf(Args[I])
+                           : checkExpr(Args[I], FieldTy);
       if (ArgTy && FieldTy)
         Converted = convertTo(Args[I], FieldTy, ConversionSite::Initialization);
       if (!Converted)
@@ -2365,8 +2376,12 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       QualType ParamTy = Best->getParams()[I]->getType();
       Expr *Arg = Args[First + I];
       Expr *Converted = nullptr;
-      // The operands of an operator may have been checked already.
-      if (typeOf(Arg) || checkExpr(Arg, ParamTy))
+      // The operands of an operator may have been checked already, and
+      // so may the values template arguments were worked out from. An
+      // integer literal among them still takes the type of its parameter:
+      // "f(x, 6)" for "f(T, uint8_t)".
+      if ((typeOf(Arg) && !isIntegerLiteralForm(Arg)) ||
+          checkExpr(Arg, ParamTy))
         Converted = convertTo(Arg, ParamTy, ConversionSite::Argument);
       else
         Reported.insert(Arg);
@@ -2387,7 +2402,7 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
   // candidate is then ranked by how well they fit its parameters.
   bool Valid = true;
   for (size_t I = 0; I != Args.size(); ++I) {
-    if (typeOf(Args[I]))
+    if (typeOf(Args[I]) && !isIntegerLiteralForm(Args[I]))
       continue;
     // Where all candidates agree on the parameter type, an integer
     // literal takes it: "at(size_t)" and "at(size_t) const" called as

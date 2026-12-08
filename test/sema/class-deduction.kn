@@ -1,0 +1,45 @@
+// Class template arguments worked out from values: where they cannot be.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+import std;
+
+enum class Err { Bad };
+template <typename T> struct Box { T v; Box(const T& x) : v{x} {} };
+template <typename A, typename B> struct Pair { A a; B b; };
+template <typename T> struct Same { T a; T b; };
+template <typename T, size_t N> struct Sized { T v; };
+template <typename T> struct Either {
+    int64_t v;
+    Either(const T& a) : v{0} {}
+    Either(const Box<T>& a) : v{1} {}
+};
+template <typename... Ts> struct Many { int32_t n; };
+
+Box global() { return Box<int32_t>{1}; }
+// CHECK-DAG: :[[@LINE-1]]:1: error: 'Box' is a class template; say which one: 'Box<...>'
+void take(Pair p) {}
+// CHECK-DAG: :[[@LINE-1]]:11: error: 'Pair' is a class template; say which one: 'Pair<...>'
+
+int32_t main() {
+    Box none;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Box' is a class template, and there are no values here to work out which one from; write its template arguments: 'Box<...>'
+    Pair one{1};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'Pair' cannot be worked out from this value; write them: 'Pair<...>'
+    Same mixed{1, true};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'Same' cannot be worked out from these values; write them: 'Same<...>'
+    Sized s{3};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'Sized' cannot be worked out from this value; write them: 'Sized<...>'
+    Either e{Box<int32_t>{2}};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Either' could be 'Either<Box<int32_t>>' or 'Either<int32_t>' here; write the template arguments
+    Many m{1};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'Many' cannot be worked out from this value; write them: 'Many<...>'
+    std::expected x{5};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'expected' cannot be worked out from this value; write them: 'expected<...>'
+    std::optional o{std::nullopt};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: this call to a constructor of 'optional' is ambiguous: more than one fits equally well
+    Box<Box> inner{Box{1}};
+    // CHECK-DAG: :[[@LINE-1]]:9: error: 'Box' is a class template; say which one: 'Box<...>'
+    Box* p = nullptr;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Box' is a class template; say which one: 'Box<...>'
+    return 0;
+}

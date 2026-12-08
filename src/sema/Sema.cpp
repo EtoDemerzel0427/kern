@@ -271,6 +271,10 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
       if (!N->hasTemplateArgs() && Self && Self->isSpecialization() &&
           Self->getTemplate() == Template)
         return N->isConst() ? Self->getType().withConst() : Self->getType();
+      if (!N->hasTemplateArgs() && BareFor == T) {
+        BareTemplate = Template;
+        return {};
+      }
       if (!N->hasTemplateArgs()) {
         error(T->getRange().Start,
               "'" + N->getName() + "' is a class template; say which one: '" +
@@ -2232,7 +2236,8 @@ void Sema::checkLocalVar(VarDecl *V) {
     ~DeclareOnExit() { S.declare(V); }
   } DeclareLast{*this, V};
 
-  QualType Declared = resolveType(V->getTypeRepr(), /*AllowAuto=*/true);
+  QualType Declared = resolveOrDeduceType(V->getTypeRepr(), V->getInitArgs(),
+                                          /*AllowAuto=*/true);
   if (!Declared)
     return;
   llvm::ArrayRef<Expr *> Args = V->getInitArgs();
