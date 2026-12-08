@@ -91,7 +91,9 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 - M4b：变参模板：类型包和值包、函数参数包、展开、`sizeof...`、fold 表达式（`test/codegen/run-variadic.kn`）；转发引用、`std::forward`、`make_unique`（`test/codegen/run-forwarding.kn`）；成员包 `Ts... elems;` 和包下标 `...[I]`，`tuple`（`test/codegen/run-tuple.kn`）。
 - M5：`union`（`test/codegen/run-unions.kn`）；`implicit` 构造函数、转换运算符、`operator->`（`test/codegen/run-implicit.kn`、`run-conversion-operators.kn`）；标准库成为真正的模块，源码在 `lib/std/`，里面是用 Kern 写的 `optional` 和 `expected`（`test/codegen/run-optional-expected.kn`）；`try`（`test/codegen/run-try.kn`、`run-try-cleanup.kn`）。
 
-还没有的：`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`operator<=>` 和类的大小比较、`= delete`、委托构造、默认参数、全局变量（所以没有 `std::nullopt`）、类里嵌套的类、成员函数模板、偏特化、属性和警告（所以没有 `[[nodiscard]]`）、`std::string_view` 字符串、`std::bit_cast`。里程碑见 `docs/spec.md` §15。
+- M5 补缺：命名空间作用域的 `constexpr` 常量（`test/codegen/run-constants.kn`，所以有了 `std::nullopt`）；`[[nodiscard]]`、`[[noreturn]]` 和编译器的第一种警告（`test/sema/nodiscard.kn`）；特殊成员函数上的 `requires`，`optional<int32_t>` 因此可平凡拷贝（`test/codegen/run-conditional-members.kn`）；类模板实参推导，`return std::unexpected{e};`（`test/codegen/run-class-deduction.kn`）；`std::panic`（`test/codegen/run-panic.kn`）。
+
+还没有的：`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`operator<=>` 和类的大小比较、`= delete`、委托构造、默认参数、`constinit` 全局变量、`constexpr` 函数（所以有构造函数的类不能做常量）、类里嵌套的类、成员函数模板、偏特化、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`、`std::string_view` 字符串、`std::bit_cast`。里程碑见 `docs/spec.md` §15。
 
 ## 目录
 

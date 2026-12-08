@@ -279,6 +279,14 @@ C++ 对应：C++26 把读取未初始化变量改成了"错误行为"（erroneou
 
 C++ 对应：这样一来，不同翻译单元之间全局变量初始化顺序不确定的问题（static initialization order fiasco）就不存在了。
 
+**目前实现到哪里。** 只有 `constexpr` 的常量，`constinit` 的可变全局变量还没有。
+
+- 常量是只读数据段里的一个对象：有地址（`&Origin` 是 `const Point*`），可以绑到 `const T&` 上，不能修改。
+- 值必须是编译器现在算得出来的：整数、`bool`、`char`、枚举（任何常量表达式，§10），浮点字面量（可以带负号），字符串字面量 `c"..."`，`nullptr`，以及**没有构造函数、不需要析构的类**，它的每个成员又是上面这些值，没写的成员取默认值或者零。有构造函数的类不行，因为那需要在编译期执行函数，`constexpr` 函数还没有做。所以 `constexpr std::optional<int32_t> none;` 现在写不出来。
+- 常量之间可以互相引用，**和声明的先后无关**，也可以跨模块（`cfg::Count`，要 `export`）。编译器在第一次用到一个常量时才去算它；算的过程中又要用到自己，就报"依赖自身"。
+- 整数类的常量可以用在一切需要常量的地方：模板实参、`static_assert`、`case`、别的常量的初始值。
+- 实现：每个用到常量的模块都在自己的目标文件里放一份（LLVM 的 `linkonce_odr constant`），链接器留一份。用到常量的模块依赖它的声明：改了值，这些模块重编，没用到的不动（`test/modules/constants.kn`）。
+
 ### 3.4 解析方式
 
 C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点，和 clang 一样，**解析器边解析边查符号表**：
@@ -594,7 +602,10 @@ public:
 - 类型不对的时候，如果目标类有一个没标 `implicit` 的构造函数、或者源类有一个没标 `implicit` 的转换运算符刚好能用，报错里会说出来。
 - 编译器里，转换不是语法树上的新节点，而是记在表达式旁边的一条记录（"这个表达式用在哪里时要先交给哪个函数"），`--dump-typed-ast` 显示成 `UserConversionExpr`。
 
-还没有的：用没标 `implicit` 的转换运算符显式转成**类**类型（`T(x)` 目前只找 `T` 的构造函数）；类外定义转换运算符。
+- 显式转成**类**类型也一样：`Meters(f)`、`Meters{f}`、`Meters m{f};` 在 `Feet` 有 `operator Meters()` 时调用它，不需要标 `implicit`。规则是先看有没有办法直接从 `f` 造出一个 `Meters`（`Meters` 的某个单参数构造函数接受 `f`，或者 `Meters` 没有构造函数而第一个成员能用 `f` 初始化），有就用它，没有才用转换运算符。C++ 里 `Meters(f)` 可以、`Meters{f}` 对聚合类型不行；Kern 的圆括号和花括号在这里本来就是一个意思（§3.2），所以两种都可以。
+- 不变的是：没标 `implicit` 的转换运算符不会帮实参去凑构造函数的参数。`Named(f)` 里 `Named` 只有 `Named(Meters)` 时仍然是错误，和 C++ 一样。
+
+还没有的：类外定义转换运算符。
 
 ### 5.3 析构函数
 
@@ -707,12 +718,19 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - 同为精确匹配时，有三条决胜规则，都和 C++ 一样：对象不是 `const` 时，`T&` 参数优先于 `const T&`；实参是右值时，`T&&` 优先于 `const T&`（移动就是这样胜过拷贝的）；在非 `const` 对象上调用成员函数时，非 `const` 的版本优先。`const` 对象只能调用 `const` 成员函数。
 - 整数字面量本身没有类型（§1），在重载里它只可能传给数值类型的参数。这样筛完只剩一个候选，或者所有候选在这个位置的参数类型相同时，字面量取这个类型；否则按 `int32_t` 参加比较。
 - 同名函数的参数表必须不同（成员函数还可以只差一个 `const`）。只有返回类型不同是错误。`extern "C"` 函数不能重载。
+- 模板实参推导完以后，传给"不是模板参数"的那些参数的整数字面量照样取参数的类型：`template<typename T> T f(T a, uint8_t b)` 可以写 `f(x, 6)`。
 - 默认参数还没实现。
 - 没有 C 风格变参，`extern "C"` 声明除外。传给 `...` 的实参按 C 的调用约定提升：比 32 位窄的整数、`bool`、`char` 提升为 `int32_t`，`float` 提升为 `double`。
-- **有返回值的函数，每条执行路径都必须以 `return` 结束**，否则是编译错误。在 C++ 里走到函数末尾是 UB。检查只看语句结构，不看条件的值，唯一的例外是 `while (true)` 和 `for (;;)`：里面没有 `break` 就认为不会结束。`main` 保留 C++ 的特例，走到末尾等于 `return 0`。
+- **有返回值的函数，每条执行路径都必须以 `return` 结束**，否则是编译错误。在 C++ 里走到函数末尾是 UB。检查只看语句结构，不看条件的值，例外有两个：`while (true)` 和 `for (;;)` 里面没有 `break` 就认为不会结束；调用 `[[noreturn]]` 函数的语句（`std::panic(...);`）之后也不会继续。`main` 保留 C++ 的特例，走到末尾等于 `return 0`。
 - 没有 `inline` 关键字。模块内没有 ODR 问题，跨模块的内联由编译器决定（还没有做：现在函数体不出模块，见 §2.4）。
 - 命名空间作用域的 `static`（内部链接）去掉了，因为不 `export` 就已经是模块私有的。
-- 保留属性 `[[nodiscard]]`、`[[maybe_unused]]`、`[[fallthrough]]`、`[[deprecated]]`。
+- 保留属性 `[[nodiscard]]`、`[[noreturn]]`、`[[maybe_unused]]`、`[[fallthrough]]`、`[[deprecated]]`。已经实现的是前两个和 `[[fallthrough]]`（§7.3）：
+  - **`[[nodiscard]]`** 写在函数前面（`export`、`template<...>` 之后，返回类型之前），或者写在类的 `struct`/`class` 关键字后面：`struct [[nodiscard]] Status { ... };`。位置和 C++ 一样。函数必须有返回值。
+  - 一条表达式语句（以及 `for` 的第三部分）把这样的值丢掉时，编译器给**警告**，程序照样编译。对函数：调用的结果被丢掉。对类：一个刚算出来的这种类型的值被丢掉，也就是某个函数或运算符按值返回的；写一个变量的名字、或者 `Status{2};` 这样自己造一个不算。括号不改变结果，`?:` 的两个分支也算。
+  - **确实不要这个值就写 `void(f());`**。`void(e)` 和 `static_cast<void>(e)` 对 `e` 求值然后丢掉，这是它们唯一的用途。
+  - 警告是编译器的第一种警告。它在检查函数体时给出，所以没有重编的模块（§2.4 的缓存）不会再报一遍，和 make 下的 C++ 一样。模板里的同一处只报一次，不管实例化了多少个。还没有 `-Werror`。
+  - **`[[noreturn]]`** 写在函数前面，包括 `extern "C"` 声明：`[[noreturn]] extern "C" void abort();`。函数的返回类型必须是 `void`。和 C++ 不同的是 Kern **检查它说的是不是真的**：函数体里不能有 `return`，也不能走到末尾（判断方法和"有返回值的函数必须 return"是同一个），否则是错误。C++ 里 `[[noreturn]]` 函数返回了是 UB。`extern "C"` 的声明没有函数体，只能相信。
+  - 构造函数、析构函数、转换运算符前面不能写属性；属性不能带参数（`[[nodiscard("原因")]]`）。
 - lambda 在 M7 实现，语法和 C++ 一样。
 
 ---
@@ -1111,9 +1129,38 @@ rank(point);   // Point 又小又是 Key：三个都成立，调用 (2)
 
 **还没有的：**
 
-- 构造函数、析构函数、拷贝和移动操作后面不能写 `requires`。C++20 用它来写"`T` 能拷贝时这个类才能拷贝"，这牵涉到特殊成员函数的生成规则（§5.4）和可平凡拷贝的判断，以后单独做。
+- 普通构造函数后面的 `requires`（"`T` 满足某个条件时才有这个构造函数"）。析构函数、拷贝和移动操作后面的已经有了，见下面。
 - 成员函数的 `auto` 参数（要成员模板）。
 - `requires` 子句里的名字要已经声明过：解析器要知道 `Name<` 后面是模板实参还是小于号，而它只认得本文件和导入模块里声明的模板名。
+
+**特殊成员函数上的 `requires`。** 类模板的析构函数、拷贝构造、移动构造、拷贝赋值、移动赋值后面可以写 `requires`。条件不成立时，这个函数**不是这个实例的成员**；如果五个都因此不在了，这个类就和什么都没写一样，由编译器生成（§5.4）。`std::optional` 就是这样写的：
+
+```cpp
+optional(const optional& other) requires (!std::is_trivially_copyable_v<T>) { ... }
+~optional() requires (!std::is_trivially_destructible_v<T>) { ... }
+```
+
+于是 `optional<int32_t>` 没有自己的拷贝构造函数和析构函数，是可平凡拷贝的，拷贝就是拷贝字节，放进 `vector` 可以走 `memcpy`；`optional<string>` 有。C++20 达到同样的效果靠的是"同一个特殊成员函数声明多个、带不同约束、选最受约束的那个"，Kern 一个类里每种特殊成员函数只能有一个，所以规则是"不成立就没有"。
+
+限制：这里的条件**只能由类型 trait、`sizeof`、字面量和运算符组成**，不能出现 concept、函数调用或别的名字。原因是 Kern 在声明任何函数之前就要定下每个类怎么拷贝、要不要析构（类的布局和调用约定都取决于它），那时候还不能做重载决议，而 concept 里的 `requires` 表达式需要。C++ 没有这个限制。另外条件不能问这个类自己能不能拷贝（那正是它在决定的事），这样写会报错。
+
+### 8.8 类模板实参推导
+
+创建对象时类模板可以不写实参，由初始值推出来（C++17 的 CTAD 的子集，§16 第 5 条）：
+
+```cpp
+Box b{3};                        // Box<int32_t>
+Pair p{1, true};                 // Pair<int32_t, bool>
+auto q = Box{4};
+return std::unexpected{err};     // std::unexpected<ParseError>
+```
+
+- 能这样写的地方：变量声明 `Name x{...};`、`Name x = ...;`，和表达式 `Name{...}`、`Name(...)`。别的地方（参数类型、返回类型、成员类型、`Box<Box>`、`Box*`）必须写全。
+- 推导的依据：类模板有构造函数时，拿每个参数个数相符的构造函数的参数类型去对初始值的类型，方法和函数模板的实参推导完全一样（§8.6）；没有构造函数时，拿前几个成员的类型去对。所有模板参数都推出来了的才算数。
+- 只有一个初始值、而它本身就是这个模板的某个实例时，结果就是它的类型：`Box copy{q};` 是拷贝，不是 `Box<Box<int32_t>>`。和 C++ 一样。
+- 推出来的结果不止一种就报错，要程序写出实参。**这比 C++ 保守**：C++ 会在几个构造函数之间做重载决议（比如 `Either(const T&)` 和 `Either(const Box<T>&)` 之间选后者），Kern 不选。
+- 没有推导指引（deduction guide）；有参数包的类模板不能推导；显式特化里的构造函数不参与。
+- 整数字面量先按自己的类型（`int32_t`）参加推导；推导完以后，成员或参数的类型不是模板参数的，字面量再取那个类型（`Tagged t{x, 200};` 里第二个成员是 `uint8_t` 时没问题）。
 
 ---
 
@@ -1147,7 +1194,9 @@ private:
 
 代码生成：所有函数都标 LLVM 的 `nounwind`，没有 landing pad，也没有 unwind 表。
 
-**目前实现到哪里（M5）**。`try`、`std::optional`、`std::expected`、`std::unexpected` 都已经实现。
+**目前实现到哪里（M5）**。`try`、`std::optional`、`std::expected`、`std::unexpected`、`std::nullopt`、`std::panic` 都已经实现。`optional` 和 `expected` 标了 `[[nodiscard]]`（§6）：调用一个返回 `expected` 的函数而不看结果会有警告，`void(f());` 表示有意不看。
+
+`std::panic(c"消息")` 往标准错误写 `panic: 消息` 然后 `abort()`。它是 `[[noreturn]]` 的，所以可以放在有返回值的函数的最后（§6）。越界访问、除以零这些现在还是各走各的（trap），没有统一到 `panic`。
 
 `try`：
 
@@ -1174,18 +1223,16 @@ private:
 
 和 C++23 的差别，都是因为语言还缺东西：
 
-- **没有 `std::nullopt`**：Kern 还没有模块级的变量和常量。空的 `optional` 写 `std::nullopt_t{}` 或 `std::optional<T>{}`。
-- **`std::unexpected` 要写出类型**：`return std::unexpected<ParseError>{e};`。没有类模板参数推导（§16 第 5 条）。
-- **`optional<int32_t>` 不是可平凡拷贝的**：C++ 里 `T` 平凡时 `optional<T>` 也平凡，靠的是带 `requires` 的特殊成员函数。Kern 的 `optional` 总是有自己的拷贝构造函数和析构函数，拷贝是一次函数调用（`-O1` 以上会内联掉），放进 `vector` 时不能走 `memcpy` 那条路。
-- **没有 `[[nodiscard]]`**：属性还没有实现，编译器也还没有警告，所以丢掉一个 `expected` 不会被提醒。
-- 没有 `emplace`、`and_then`、`transform`、`or_else`（需要成员函数模板和 lambda）、`expected<void, E>`（需要偏特化）、和 `T` 或 `nullopt` 直接比较的 `==`、`swap`、`std::panic`。
+- 没有 `emplace`、`and_then`、`transform`、`or_else`（需要成员函数模板和 lambda）、`expected<void, E>`（需要偏特化）、和 `T` 或 `nullopt` 直接比较的 `==`、`swap`。
+- `constexpr std::optional<int32_t> x;` 这样的常量写不出来（§3.3：有构造函数的类不能做常量）。
+- `T` 可平凡拷贝时 `optional<T>` 也可平凡拷贝，这一点和 C++ 一样（§8.7 末尾）；但 C++ 还分别看拷贝构造、移动构造、赋值各自是否平凡，Kern 的库只用了"整体可平凡拷贝"和"可平凡析构"两个条件。
 
 ---
 
 ## 10. 编译期计算
 
-- `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。
-- 目前能在编译期算的：整数、`bool`、`char` 类型的表达式，由字面量、`sizeof`、`alignof`、类型 trait、局部的 `constexpr` 变量，经过内建运算符和这几种类型之间的转换组成。运行时会终止程序的运算（除以零、移位超出位宽）在编译期没有值，用在需要常量的地方会报错。溢出按回绕算，和运行时一样。
+- `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。命名空间作用域的 `constexpr` 常量见 §3.3；`constexpr` 函数和 `constinit` 还没有实现。
+- 目前能在编译期算的：整数、`bool`、`char` 类型的表达式，由字面量、`sizeof`、`alignof`、类型 trait、局部的和命名空间作用域的 `constexpr` 变量，经过内建运算符和这几种类型之间的转换组成。运行时会终止程序的运算（除以零、移位超出位宽）在编译期没有值，用在需要常量的地方会报错。溢出按回绕算，和运行时一样。
 - `static_assert(条件);` 和 `static_assert(条件, "说明");` 目前只能写在函数体里，命名空间作用域和类里的还没有实现。
 - `if constexpr (条件)`：条件必须是常量，只有被选中的分支生成代码。在模板的实例化里，没被选中的分支不做语义检查，所以可以写对这组模板实参不成立的代码；在模板之外，两个分支都要检查。和 C++ 的差别：C++ 在模板里只对"依赖模板参数的条件"跳过检查，Kern 的模板在实例化之前本来就不检查（§8.6），所以实例化里一律跳过。判断"函数会不会不返回值就结束"（§6）时只看被选中的分支。
 - 编译期函数调用要等 KIR 解释器做出来（M6 之后）。目标是：只要不做 I/O、不 `reinterpret_cast`，任何函数都能在编译期执行。不需要像 C++ 那样，每个标准版本放宽一点限制。
@@ -1462,6 +1509,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4k（已完成） | `enum class`（§4.6），对枚举的 `switch` 和穷尽检查（§7.3） | `test/codegen/run-enums.kn`、`test/sema/enums.kn`；跨模块和增量：`test/modules/enums.kn` |
 | M4l（已完成） | 枚举的其余部分（§4.6）：运算符函数、做模板的值参数、函数里和类里的枚举、`using enum` | `test/codegen/run-enum-operators.kn`、`run-enum-template-values.kn`、`run-local-enums.kn`、`run-member-enums.kn`，以及 `test/sema`、`test/modules` 下同名的测试 |
 | M4b（已完成） | §8.5：类型包和值包、函数参数包、展开、`sizeof...`、fold、推导；转发引用、引用折叠、`std::forward`；成员包和包下标 | 变参 `print`：`test/codegen/run-variadic.kn`、`run-variadic-templates.kn`、`run-variadic-objects.kn`，`test/sema/variadic.kn`，跨模块：`test/modules/variadic.kn`。`make_unique`：`test/codegen/run-forwarding.kn`、`test/sema/forwarding.kn`。`tuple`：`test/codegen/run-tuple.kn`、`run-member-packs.kn`、`test/sema/member-packs.kn`，跨模块：`test/modules/tuple.kn` |
+| M5 补缺（已完成） | §3.3 的 `constexpr` 常量、§6 的 `[[nodiscard]]`/`[[noreturn]]` 和警告、§8.7 特殊成员函数上的 `requires`、§8.8、§5.2 显式转成类类型、`std::nullopt`、`std::panic` | `test/codegen/run-constants.kn`、`run-conditional-members.kn`、`run-class-deduction.kn`、`run-conversion-to-class.kn`、`run-panic.kn`；`test/sema/constants.kn`、`nodiscard.kn`、`attributes.kn`、`conditional-members.kn`、`class-deduction.kn`；跨模块：`test/modules/constants.kn` |
 | M5（已完成） | §4.6 的 union、§9；为此补上的 §5.2 `implicit` 构造函数和转换运算符、§5.6 `operator->`、可以 import 的 `std` 模块 | `optional`、`expected` 用 Kern 写在 `lib/std/`：`test/codegen/run-optional-expected.kn`。`try`：`test/codegen/run-try.kn`、`run-try-cleanup.kn`、`test/sema/try.kn`，跨模块和增量：`test/modules/try.kn`。union：`test/codegen/run-unions.kn`。转换：`test/codegen/run-implicit.kn`、`run-conversion-operators.kn` |
 | M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |
 | M7 | lambda | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })` |
@@ -1475,7 +1523,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 2. **`try` 的错误类型转换**：能不能把 `expected<T, E1>` 的错误自动转成 `E2`？如果允许，就需要一个 `implicit` 转换，否则就要求类型完全一致（当前）。
 3. ~~转发引用要不要一个单独的写法~~：已定，照搬 C++（§8.5）。单独的写法能消除"`T&&` 一会儿是右值引用、一会儿是转发引用"的混乱，但 `Args&&...` 加 `std::forward<Args>(args)...` 是每个 C++ 程序员都认识的写法，Kern 的目标是 C++ 的子集而不是另一门语言，换写法的代价比混乱本身大。
 4. **偏特化**：`if constexpr` + concepts 能不能覆盖实际需要？等写到 `std` 再决定。`tuple` 是偏特化最典型的用途，已经用成员包和包下标绕开了（§8.5），代价是成员包不是标准 C++。
-5. **从期望类型推导模板参数**：比如 `std::vector<int32_t> v = std::vector();`。目前只支持 C++17 的类模板参数推导（CTAD）的子集，还是什么都不支持？
+5. ~~从期望类型推导模板参数~~：已定，做 C++17 的类模板实参推导的子集，从初始值推（§8.8）。从期望类型推（`std::vector<int32_t> v = std::vector();`）不做，C++ 也没有。
 6. ~~全特化的冲突检测时机~~：已定。前端在一个进程里按依赖顺序检查所有模块（不用重编的模块也会读它的声明），所以重复的特化在语义分析时就能发现，不用等到链接。
 7. **panic 时要不要运行析构函数**：现在是直接 abort，代价是文件缓冲区不会被刷新。
 8. **`char` 传给 C 函数时的扩展方式**：Kern 的 `char` 没有符号，按零扩展传递；而 C 的 `char` 在 x86-64 和 Apple arm64 上有符号。传 ≥ 0x80 的值给按值接收 `char` 的 C 函数时，对方看到的高位可能不对。
