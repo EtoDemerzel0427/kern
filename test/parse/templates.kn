@@ -31,7 +31,7 @@ template<> int32_t twice<int32_t>(int32_t x) { return x; }
 template<> struct Box {};
 // CHECK: templates.kn:[[@LINE-1]]:23: error: expected '<' after 'Box': the template arguments this specialization is for
 template<double N> struct Array {};
-// CHECK: templates.kn:[[@LINE-1]]:10: error: expected 'typename' or the name of a concept to start a template parameter, or the type of one that is a value: an integer type, 'bool' or 'char'
+// CHECK: templates.kn:[[@LINE-1]]:10: error: expected 'typename' or the name of a concept to start a template parameter, or the type of one that is a value: an integer type, 'bool', 'char' or an enum
 template<typename T, typename T> struct Twice {};
 // CHECK: templates.kn:[[@LINE-1]]:31: error: redefinition of template parameter 'T'
 template<typename T> T Box<T>::get() { return v; }

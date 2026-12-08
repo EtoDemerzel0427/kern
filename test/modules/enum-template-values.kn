@@ -1,0 +1,24 @@
+// Template parameters that are values of an enum, across modules (spec
+// §8.1). The type of the parameter means what it means in the module of
+// the template. A value of the enum changing changes which classes and
+// functions the names stand for, so everything that uses them is
+// compiled again.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/enum-template-values/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling gfx
+// COLD-NEXT: compiling ui
+// COLD-NEXT: compiling (root)
+// FIRST:      60 50 100 1
+// FIRST-NEXT: 105
+
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: @_KN3gfx_3TagILN3gfx_5Color6EE4codeK(
+// IR-DAG: @_KN2ui_6weightILN3gfx_5Color5Ei32E.i32(
+
+// RUN: cp %S/Inputs/enum-template-values/edit-value.kn %t/src/gfx/g.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// SECOND:      80 70 100 1
+// SECOND-NEXT: 107

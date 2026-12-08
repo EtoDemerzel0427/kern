@@ -414,11 +414,12 @@ Color d = Color(n);                // 反过来也是
 - **`switch`**（§7.3）。`case` 的值必须是同一个枚举的。没有 `default` 时每个名字都要有 `case`，缺了报错并列出缺的名字；这样以后给枚举加名字，所有没写 `default` 的 `switch` 都会报错，而不是悄悄什么也不做。
 - **一个值不是任何名字时**（`Color(77)`，转换不检查）：有 `default` 的走 `default`；没有 `default` 的 `switch` 在那里停止程序（trap）。所以写全了的 `switch` 后面不需要再写 `return`，编译器知道走不到那里。C++ 里这种情况是从 `switch` 后面继续执行，函数没有返回值就是未定义行为，GCC 因此对写全了的 `switch` 也报"可能走到函数末尾"的警告。
 - **模块**。整个枚举都算进模块的接口：名字、写出来的值、底层类型，以及算值的时候用到的别的模块的名字。改一个值，用到它的模块都重编。
-- **还没有的**：枚举类型的模板值参数（`template<Color C>`）、类里和函数里的枚举、`using enum`。
+- **可以做模板的值参数**：`template<Color C> struct Tagged`，用的时候写 `Tagged<Color::Red>`，细节见 §8.6。
+- **还没有的**：类里和函数里的枚举、`using enum`。
 
 实现上枚举只存在到语义分析为止：KIR 和后端看到的是底层整数类型。别名分析（TBAA）也按底层类型算，所以通过 `reinterpret_cast` 得到的 `uint8_t*` 读一个 `Color` 是有定义的。
 
-测试：`test/codegen/run-enums.kn`、`test/sema/enums.kn`、`test/parse/enums.kn`、`test/parse/enums-not-yet.kn`、`test/modules/enums.kn`；运算符函数：`test/codegen/run-enum-operators.kn`、`test/sema/enum-operators.kn`、`test/modules/enum-operators.kn`。
+测试：`test/codegen/run-enums.kn`、`test/sema/enums.kn`、`test/parse/enums.kn`、`test/parse/enums-not-yet.kn`、`test/modules/enums.kn`；运算符函数：`test/codegen/run-enum-operators.kn`、`test/sema/enum-operators.kn`、`test/modules/enum-operators.kn`；模板值参数：`test/codegen/run-enum-template-values.kn`、`test/sema/enum-template-values.kn`、`test/modules/enum-template-values.kn`。
 
 ### 4.7 其他
 
@@ -757,6 +758,7 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 
 - 类模板和函数模板。参数是类型（`typename T` 或 `class T`），或者是值（`size_t N`、`bool Flag`）：值的类型只能是整数类型、`bool` 或 `char`。
 - 值实参是常量表达式（§10）：`Ring<int32_t, 4>`、`Ring<int32_t, two * 4>`。和 C++ 一样，实参在第一个 `>` 处结束，比较和移位要加括号：`Ring<int32_t, (16 >> 2)>`。值相同的实参得到同一个类，不管是怎么写出来的。实参要能隐式转换成参数的类型，`Ring<int32_t, -1>` 在参数是 `size_t` 时报错。
+- **值参数的类型可以是 `enum class`**：`template<Color C> struct Tagged`、`template<gfx::Color C> ...`，也可以写成别名。实参是这个枚举的常量表达式：一个名字（`Tagged<Color::Red>`），或者转换过来的整数（`Tagged<Color(6)>`，值不要求是某个名字）。和别处一样没有隐式转换，`Tagged<1>` 报错。值相同就是同一个类，`Tagged<Color(5)>` 和 `Tagged<Color::Green>` 在 `Green` 是 5 时是同一个。模板里 `C` 是这个枚举的常量，可以用在 `switch`、`if constexpr` 和 `case` 里。符号名里是枚举的名字加上存储的数：`6TaggedIL5Color5EE`。报错信息里写名字（`Tagged<Color::Green>`），没有对应名字的值写成 `Tagged<Color(7)>`。参数的类型按模板所在的模块解释，使用它的模块不需要 import 那个枚举所在的模块。类类型的值参数没有。
 - 值参数也能从实参推导：`template<typename T, size_t N> size_t bytes(const Ring<T, N>& r)`。和 C++ 一样，只有直接写参数名（`N`）的位置参与推导，`N + 1` 不参与；参数的类型要和被匹配的那个值的类型相同。
 - 实例化的嵌套深度上限是 512。超过时报错，通常是模板用不断变化的实参实例化自己（C++ 编译器也有这个上限，默认 900 到 1024）。
 - 显式实参 `max<int32_t>(1, 2)`、`Box<Point>`、`vector<vector<int32_t>>`（`>>` 会被拆成两个 `>`）。
@@ -784,7 +786,7 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 
 - concepts 已经有了，见 §8.7。
 - 默认模板实参、变量模板、成员模板。别名模板见 §4.7。
-- 值参数的类型不能是前面的类型参数（`template<typename T, T v>`），也不能是 `enum class`（还没有实现）。
+- 值参数的类型不能是前面的类型参数（`template<typename T, T v>`，还没有实现）。
 - §8.3 的全特化已经有了。
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。
 - 类模板实参推导（CTAD）：`Box b{1};` 不行，要写 `Box<int32_t> b{1};`。

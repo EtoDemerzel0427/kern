@@ -229,6 +229,18 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
     return toType(*V, T);
   }
 
+  case Expr::K_InitList: {
+    // "Id{5}", and "Color(2)" where the name is not a built-in type: the
+    // value, converted; "Id{}" is zero.
+    llvm::ArrayRef<Expr *> Args = cast<InitListExpr>(E)->getArgs();
+    if (Args.empty())
+      return fromBits(0, T);
+    std::optional<llvm::APSInt> V = evaluate(Args[0]);
+    if (!V)
+      return std::nullopt;
+    return toType(*V, T);
+  }
+
   default:
     return std::nullopt;
   }

@@ -1,0 +1,11 @@
+import gfx;
+
+using Paint = gfx::Color;
+
+export template<Paint P, typename T>
+T weight(T base) {
+    if constexpr (P == gfx::Color::Red) { return base; }
+    return base + T(uint8_t(P));
+}
+
+export int32_t green() { gfx::Tag<Paint::Green> t; return t.code(); }

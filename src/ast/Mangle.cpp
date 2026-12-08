@@ -32,7 +32,8 @@ void mangleType(QualType T, std::string &Out);
 /// instantiation of a template has its arguments behind it, between I and
 /// E: vector<int32_t> is 6vectorIi32E. A value is L, its type, the number
 /// (n in front of a negative one) and E: buffer<int32_t, 4> is
-/// 6bufferIi32Luz4EE.
+/// 6bufferIi32Luz4EE. A value of an enum is the number it is stored as,
+/// after the enum's name.
 void mangleTemplateArgs(const Decl *D, std::string &Out) {
   if (!D->getTemplate())
     return;
@@ -44,10 +45,13 @@ void mangleTemplateArgs(const Decl *D, std::string &Out) {
     }
     Out += 'L';
     mangleType(Arg.Ty, Out);
-    std::string Number = toString(Arg);
-    if (Arg.Ty->isBool())
-      Number = Arg.Value ? "1" : "0";
-    else if (Number[0] == '-')
+    QualType Stored = getRepresentation(Arg.Ty);
+    std::string Number =
+        Stored->isSignedInteger()
+            ? std::to_string(
+                  llvm::SignExtend64(Arg.Value, Stored->getIntegerWidth()))
+            : std::to_string(Arg.Value);
+    if (Number[0] == '-')
       Number[0] = 'n';
     Out += Number + 'E';
   }

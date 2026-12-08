@@ -1,0 +1,8 @@
+export enum class Color : uint8_t { Red, Green = 7, Blue };
+
+// The type of the parameter is named here, in this module, whoever
+// uses the template.
+export template<Color C>
+struct Tag {
+    int32_t code() const { return int32_t(C) * 10; }
+};

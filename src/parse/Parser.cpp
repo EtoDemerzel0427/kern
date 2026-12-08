@@ -269,9 +269,14 @@ bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
   consume(); // '<'
   do {
     // What does not start a type is a value. It ends at the first '>',
-    // so a comparison or a shift has to be put in parentheses.
+    // so a comparison or a shift has to be put in parentheses. A type
+    // followed by "::" or "(" is a value too: "Color::Red", a name of an
+    // enum, and "Color(2)", a conversion.
     TypeRepr *Arg;
-    if (typeNameLength() != 0 || cur().is(tok::kw_const)) {
+    unsigned TypeLength = typeNameLength();
+    if ((TypeLength != 0 &&
+         !peek(TypeLength).isOneOf(tok::coloncolon, tok::l_paren)) ||
+        cur().is(tok::kw_const)) {
       Arg = parseType();
     } else {
       llvm::SMLoc Start = cur().getLocation();
@@ -745,14 +750,29 @@ Decl *Parser::parseTemplateDecl() {
       TemplateParams.clear();
   });
   do {
-    std::optional<BuiltinTypeKind> ValueType;
-    // "template<Color C>": a value, of a type that is not built in.
-    if (cur().is(tok::identifier) && isTypeName(cur()) &&
-        peek().is(tok::identifier)) {
-      errorAtCur("a template parameter that is a value has an integer type, "
-                 "'bool' or 'char'; one of an enum or a class type is not "
-                 "implemented yet");
-      return nullptr;
+    TypeRepr *ValueType = nullptr;
+    // "template<Color C>", "template<gfx::Color C>": a value, of a type
+    // that is not built in. Semantic analysis finds out which type.
+    if (unsigned Length = typeNameLength();
+        Length != 0 && !getBuiltinTypeKind(cur().getKind()) &&
+        peek(Length).is(tok::identifier)) {
+      if (llvm::is_contained(TypeParams, cur().getText())) {
+        errorAtCur("a template parameter whose type is another template "
+                   "parameter is not implemented yet");
+        return nullptr;
+      }
+      ValueType = parseType();
+      if (!ValueType)
+        return nullptr;
+      if (llvm::any_of(Params, [&](const TemplateParam &P) {
+            return P.Name == cur().getText();
+          })) {
+        errorAtCur("redefinition of template parameter '" + cur().getText() +
+                   "'");
+        return nullptr;
+      }
+      Params.push_back({consume().getText(), ValueType});
+      continue;
     }
     if (unsigned Length = conceptNameLength(0);
         Length != 0 && peek(Length).is(tok::identifier)) {
@@ -770,18 +790,21 @@ Decl *Parser::parseTemplateDecl() {
           makeConjunction(ParamConstraints, makeConceptCheck(C, cur().getText()));
       TypeParams.push_back(cur().getText());
       TemplateParams.push_back(cur().getText());
-      Params.push_back({consume().getText(), std::nullopt});
+      Params.push_back({consume().getText(), nullptr});
       continue;
     }
     if (!cur().isOneOf(tok::kw_typename, tok::kw_class)) {
-      ValueType = getBuiltinTypeKind(cur().getKind());
-      if (!ValueType || *ValueType < BuiltinTypeKind::Bool ||
-          *ValueType > BuiltinTypeKind::PtrDiff) {
+      std::optional<BuiltinTypeKind> Kind = getBuiltinTypeKind(cur().getKind());
+      if (!Kind || *Kind < BuiltinTypeKind::Bool ||
+          *Kind > BuiltinTypeKind::PtrDiff) {
         errorAtCur("expected 'typename' or the name of a concept to start a "
                    "template parameter, or the type of one that is a value: "
-                   "an integer type, 'bool' or 'char'");
+                   "an integer type, 'bool', 'char' or an enum");
         return nullptr;
       }
+      ValueType = Ctx.create<BuiltinTypeRepr>(
+          *Kind, /*IsConst=*/false,
+          cur().getRange());
     }
     consume();
     if (cur().isNot(tok::identifier)) {
@@ -856,7 +879,7 @@ Decl *Parser::parseTemplateDecl() {
   Expr *Trailing = nullptr;
   if (auto *F = llvm::dyn_cast<FunctionDecl>(Pattern)) {
     for (const InventedParam &P : InventedParams) {
-      Params.push_back({P.Name, std::nullopt});
+      Params.push_back({P.Name, nullptr});
       Requires = makeConjunction(Requires, P.Constraint);
     }
     InventedParams.clear();
@@ -1137,7 +1160,7 @@ Decl *Parser::parseDeclAfterExport() {
     llvm::SmallVector<TemplateParam, 2> Params;
     Expr *Requires = nullptr;
     for (const InventedParam &P : InventedParams) {
-      Params.push_back({P.Name, std::nullopt});
+      Params.push_back({P.Name, nullptr});
       Requires = makeConjunction(Requires, P.Constraint);
     }
     InventedParams.clear();

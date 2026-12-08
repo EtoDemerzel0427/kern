@@ -219,9 +219,9 @@ private:
     } else if (const TemplateDecl *T = D->getTemplate()) {
       Edges.push_back(nameNode(T->getModule(), T->getName()));
       // A value is part of the name of the instance and depends on
-      // nothing.
+      // nothing, unless it is a value of an enum.
       for (const TemplateArg &Arg : D->getTemplateArgs())
-        if (!Arg.IsValue)
+        if (!Arg.IsValue || Arg.Ty->isEnum())
           addType(Arg.Ty, Edges);
     }
     if (R)

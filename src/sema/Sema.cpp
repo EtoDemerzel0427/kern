@@ -274,6 +274,19 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       E->setUnderlyingType(U);
   });
 
+  // The types of template parameters that are values, also of templates
+  // nobody uses, so that a mistake in one is reported.
+  forEachDecl([&](Decl *D) {
+    llvm::ArrayRef<TemplateParam> Params;
+    if (const auto *T = dyn_cast<TemplateDecl>(D))
+      Params = T->getParams();
+    else if (const auto *C = dyn_cast<ConceptDecl>(D))
+      Params = C->getParams();
+    for (const TemplateParam &P : Params)
+      if (P.ValueType)
+        valueParamType(P, D);
+  });
+
   // Specializations: in place before anything names a class made from
   // a template, so that nobody gets the instantiation instead.
   // The arguments of one may name a class that another one specializes

@@ -141,10 +141,20 @@ std::string kern::toString(const TemplateArg &A) {
     return toString(A.Ty);
   if (A.Ty->isBool())
     return A.Value ? "true" : "false";
-  if (!A.Ty->isSignedInteger())
-    return std::to_string(A.Value);
-  return std::to_string(
-      llvm::SignExtend64(A.Value, A.Ty->getIntegerWidth()));
+  QualType Stored = getRepresentation(A.Ty);
+  std::string Number =
+      Stored->isSignedInteger()
+          ? std::to_string(
+                llvm::SignExtend64(A.Value, Stored->getIntegerWidth()))
+          : std::to_string(A.Value);
+  if (!A.Ty->isEnum())
+    return Number;
+  // The name that has this value, or the value converted: "Color(7)".
+  const EnumDecl *E = A.Ty->getEnumDecl();
+  for (const EnumeratorDecl *Name : E->getEnumerators())
+    if (Name->getValue() == A.Value)
+      return E->getQualifiedName() + "::" + Name->getName().str();
+  return E->getQualifiedName() + "(" + Number + ")";
 }
 
 //===----------------------------------------------------------------------===//

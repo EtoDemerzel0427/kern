@@ -1,0 +1,12 @@
+import gfx;
+import ui;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    gfx::Tag<gfx::Color::Blue> blue;
+    printf(c"%d %d %d %d\n", blue.code(), ui::green(),
+           ui::weight<gfx::Color::Red>(100), ui::weight<gfx::Color::Green, int64_t>(100) > 100 ? 1 : 0);
+    printf(c"%d\n", ui::weight<gfx::Color::Green>(100));
+    return 0;
+}

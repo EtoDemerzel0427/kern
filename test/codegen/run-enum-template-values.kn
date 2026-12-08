@@ -1,0 +1,65 @@
+// Template parameters that are values of an enum (spec §8.1): the
+// argument is a name of the enum, or an integer converted to it. Each
+// value gives a class or function of its own.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      5 50 6 6
+// CHECK-NEXT: red green blue
+// CHECK-NEXT: -4 4
+// CHECK-NEXT: 507 609 1
+// CHECK-NEXT: 1 2
+//
+// The symbol has the enum's name and the number the value is stored as.
+// RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define internal i32 @_K4over.6TaggedIL5Color0EE(ptr %t)
+// IR-DAG: define linkonce_odr i32 @_K5scaleIL5Leveln1Ei32E.i32(i32 %v)
+// IR-DAG: define linkonce_odr ptr @_K4nameIL5Color5EE()
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+enum class Color : uint8_t { Red, Green = 5, Blue };
+enum class Level : int8_t { Low = -1, High = 1 };
+using Paint = Color;
+
+template<Color C>
+struct Tagged {
+    int32_t value;
+    Color tag() const { return C; }
+    int32_t code() const {
+        if constexpr (C == Color::Green) { return 50; }
+        return int32_t(C);
+    }
+};
+
+template<Paint C>
+const char* name() {
+    switch (C) {
+        case Color::Red: return c"red";
+        case Color::Green: return c"green";
+        case Color::Blue: return c"blue";
+    }
+}
+
+template<Level L, typename T>
+T scale(T v) { return v * T(int8_t(L)); }
+
+template<Color C>
+int32_t read(const Tagged<C>& t) { return t.value + int32_t(C) * 100; }
+
+template<typename T, Color C>
+int32_t same(const Tagged<C>& a, const Tagged<C>& b) { return 1; }
+
+int32_t over(Tagged<Color::Red> t) { return 1; }
+int32_t over(Tagged<Color::Blue> t) { return 2; }
+
+int32_t main() {
+    Tagged<Color::Green> g{7};
+    Tagged<Color(6)> b{9};
+    Tagged<Paint::Red> r{1};
+    printf(c"%d %d %d %d\n", int32_t(g.tag()), g.code(), int32_t(b.tag()), b.code());
+    printf(c"%s %s %s\n", name<Color::Red>(), name<Color::Green>(), name<Color::Blue>());
+    printf(c"%d %d\n", scale<Level::Low, int32_t>(4), scale<Level::High>(4));
+    printf(c"%d %d %d\n", read(g), read(b), read(r));
+    printf(c"%d %d\n", over(r), over(b));
+    return 0;
+}

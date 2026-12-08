@@ -396,7 +396,14 @@ private:
     /// Every parameter needs an argument: there is nothing to deduce the
     /// rest from.
     bool Exact;
+    /// The template or the concept itself.
+    const Decl *Owner;
   };
+  /// The type of a template parameter that is a value: an integer type,
+  /// bool, char or an enum. What is written names it in the module of
+  /// the template or concept, Owner. Null after an error.
+  QualType valueParamType(const TemplateParam &P, const Decl *Owner);
+  llvm::DenseMap<const TemplateParam *, QualType> ValueParamTypes;
   /// Written are the arguments for the parameters after those that have
   /// one in Args already.
   bool resolveArgsFor(const TemplateHead &Head,

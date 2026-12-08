@@ -1,0 +1,44 @@
+// Template parameters that are values of an enum (spec §8.1): what the
+// type of the parameter can be, and what can be given for it.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+enum class Color : uint8_t { Red, Green = 5, Blue };
+enum class Size { Small, Large };
+struct Point { int32_t x; };
+using Real = double;
+using Count = uint16_t;
+
+template<Color C> struct Tagged { int32_t value; };
+template<Count N> struct Counted { };
+template<Point P> struct A { };
+// CHECK-DAG: :[[@LINE-1]]:10: error: a template parameter that is a value has an integer type, 'bool', 'char' or an enum, not 'Point'
+template<Real R> struct B { };
+// CHECK-DAG: :[[@LINE-1]]:10: error: a template parameter that is a value has an integer type, 'bool', 'char' or an enum, not 'double'
+template<Color C> int32_t get() { return int32_t(C); }
+template<Color C> int32_t read(const Tagged<C>& t) { return 1; }
+
+int32_t f(Color c) {
+    Counted<3> three;
+    Tagged<Color::Red> ok{1};
+    Tagged<Color(7)> odd{1};
+    Tagged<1> a{1};
+    // CHECK-DAG: :[[@LINE-1]]:12: error: cannot pass a value of type 'int32_t' to a parameter of type 'Color'
+    Tagged<Size::Small> b{1};
+    // CHECK-DAG: :[[@LINE-1]]:12: error: cannot pass a value of type 'Size' to a parameter of type 'Color'
+    Tagged<Color> d{1};
+    // CHECK-DAG: :[[@LINE-1]]:12: error: template parameter 'C' of 'Tagged' is a value of type 'Color', but a type was given
+    Tagged<c> e{1};
+    // CHECK-DAG: :[[@LINE-1]]:12: error: a template argument has to be a constant, and this cannot be computed while compiling
+    Tagged<Color::Purple> g{1};
+    // CHECK-DAG: :[[@LINE-1]]:19: error: 'Color' has no name 'Purple'
+    Tagged<Color::Blue> other = ok;
+    // CHECK-DAG: :[[@LINE-1]]:33: error: cannot initialize a variable of type 'Tagged<Color::Blue>' with a value of type 'Tagged<Color::Red>'
+    Tagged<Color(6)> same = other;
+    Tagged<Color::Red> named = odd;
+    // CHECK-DAG: :[[@LINE-1]]:32: error: cannot initialize a variable of type 'Tagged<Color::Red>' with a value of type 'Tagged<Color(7)>'
+    Tagged<Color(300)> big{1};
+    // CHECK-DAG: :[[@LINE-1]]:18: error: literal 300 does not fit in 'uint8_t'
+    return get<5>() + get<Size::Large>() + get<Color::Red>() + read(ok);
+    // CHECK-DAG: :[[@LINE-1]]:16: error: cannot pass a value of type 'int32_t' to a parameter of type 'Color'
+    // CHECK-DAG: :[[@LINE-2]]:27: error: cannot pass a value of type 'Size' to a parameter of type 'Color'
+}

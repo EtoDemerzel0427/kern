@@ -220,8 +220,10 @@ void Dumper::dumpDecl(const Decl *D) {
     for (size_t I = 0; I != T->getParams().size(); ++I) {
       const TemplateParam &P = T->getParams()[I];
       OS << (I ? ", " : "");
-      if (P.ValueType)
-        OS << getBuiltinTypeName(*P.ValueType) << ' ';
+      if (P.ValueType) {
+        printTypeRepr(P.ValueType, OS);
+        OS << ' ';
+      }
       OS << P.Name;
     }
     OS << ">\n";
@@ -239,8 +241,10 @@ void Dumper::dumpDecl(const Decl *D) {
     for (size_t I = 0; I != C->getParams().size(); ++I) {
       const TemplateParam &P = C->getParams()[I];
       OS << (I ? ", " : "");
-      if (P.ValueType)
-        OS << getBuiltinTypeName(*P.ValueType) << ' ';
+      if (P.ValueType) {
+        printTypeRepr(P.ValueType, OS);
+        OS << ' ';
+      }
       OS << P.Name;
     }
     OS << ">\n";

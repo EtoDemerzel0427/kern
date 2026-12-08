@@ -558,8 +558,10 @@ private:
 /// One parameter of a template: "typename T", or a value, "size_t N".
 struct TemplateParam {
   llvm::StringRef Name;
-  /// For a value: its type, which is an integer type, bool or char.
-  std::optional<BuiltinTypeKind> ValueType;
+  /// For a value: its type as written. It names an integer type, bool,
+  /// char or an enum; which one, semantic analysis finds out in the
+  /// module of the template (Sema::valueParamType).
+  TypeRepr *ValueType = nullptr;
 };
 
 /// "template<typename T> ..." in front of a class or a function (spec §8).

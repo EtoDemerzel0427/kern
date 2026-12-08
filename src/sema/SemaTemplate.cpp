@@ -163,8 +163,39 @@ bool Sema::resolveTemplateArgs(const TemplateDecl *T,
                                llvm::SmallVectorImpl<TemplateArg> &Args) {
   return resolveArgsFor(
       {T->getName(), T->getNameLoc(), T->getParams(),
-       T->isClassTemplate() || T->isAliasTemplate()},
+       T->isClassTemplate() || T->isAliasTemplate(), T},
       Written, Range, Args);
+}
+
+QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner) {
+  if (const auto *Builtin = dyn_cast<BuiltinTypeRepr>(P.ValueType))
+    return Ctx.getBuiltinType(Builtin->getBuiltinKind());
+  if (auto It = ValueParamTypes.find(&P); It != ValueParamTypes.end())
+    return It->second;
+  // In case it leads back here: "template<Tag<A> V>" with A = V's type.
+  ValueParamTypes[&P] = {};
+  QualType Ty;
+  {
+    // In the module and the file the template is written in, whoever
+    // asks.
+    const auto *T = dyn_cast<TemplateDecl>(Owner);
+    ConstraintScope Scope(*this, Owner->getModule(),
+                          T ? T->getFile() : cast<ConceptDecl>(Owner)->getFile(),
+                          {}, {}, Owner->getNameLoc());
+    llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
+    llvm::SaveAndRestore InInst(InInstantiation, false);
+    Ty = resolveType(P.ValueType).withoutConst();
+  }
+  if (Ty && !Ty->isInteger() && !Ty->isBool() && !Ty->isChar() &&
+      !Ty->isEnum()) {
+    error(P.ValueType->getRange().Start,
+          "a template parameter that is a value has an integer type, 'bool', "
+          "'char' or an enum, not '" + toString(Ty) + "'",
+          P.ValueType->getRange());
+    Ty = {};
+  }
+  ValueParamTypes[&P] = Ty;
+  return Ty;
 }
 
 bool Sema::resolveArgsFor(const TemplateHead &Head,
@@ -192,9 +223,12 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
     if (Param.ValueType || Value) {
       // One of them is a value: then both have to be.
       TemplateArg Arg;
-      QualType ParamTy =
-          Param.ValueType ? Ctx.getBuiltinType(*Param.ValueType) : QualType();
-      if (!Value || !Param.ValueType)
+      QualType ParamTy = Param.ValueType
+                             ? valueParamType(Param, Head.Owner)
+                             : QualType();
+      if (Param.ValueType && !ParamTy)
+        ; // the template is wrong, which has been reported
+      else if (!Value || !Param.ValueType)
         error(Repr->getRange().Start,
               "template parameter '" + Param.Name + "' of '" + Head.Name +
                   "' is a " +
@@ -734,8 +768,7 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
       if (!Ref || !Ref->getQualifier().empty() || Ref->hasTemplateArgs())
         continue;
       const TemplateParam *Param = FindParam(Ref->getName());
-      if (!Param || !Param->ValueType ||
-          Ctx.getBuiltinType(*Param->ValueType) != Arg.Ty)
+      if (!Param || !Param->ValueType || valueParamType(*Param, T) != Arg.Ty)
         continue;
       if (!Record(Param - T->getParams().begin(), Arg))
         return false;
@@ -779,7 +812,7 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                         " template argument" + (NumParams == 1 ? "" : "s"));
       for (size_t I = 0; I != Written.size(); ++I)
         if (isa<ValueTypeRepr>(Written[I]) !=
-            T->getParams()[I].ValueType.has_value())
+            (T->getParams()[I].ValueType != nullptr))
           return Fail(Written[I]->getRange().Start, Written[I]->getRange(),
                       "its template parameter '" + T->getParams()[I].Name.str() +
                           "' is a " +
@@ -1217,7 +1250,9 @@ bool Sema::haveSameSignature(const TemplateDecl *A, const TemplateDecl *B) {
   if (AP.size() != BP.size())
     return false;
   for (size_t I = 0; I != AP.size(); ++I)
-    if (AP[I].ValueType != BP[I].ValueType)
+    if ((AP[I].ValueType != nullptr) != (BP[I].ValueType != nullptr) ||
+        (AP[I].ValueType &&
+         textOf(AP[I].ValueType, true) != textOf(BP[I].ValueType, true)))
       return false;
   return isAtLeastAsSpecialized(A, B, /*Exact=*/true) &&
          isAtLeastAsSpecialized(B, A, /*Exact=*/true);
@@ -1403,8 +1438,8 @@ bool Sema::resolveConceptArgs(const ConceptDecl *C,
                               llvm::SMRange Range,
                               llvm::SmallVectorImpl<TemplateArg> &Args) {
   return resolveArgsFor(
-      {C->getName(), C->getNameLoc(), C->getParams(), /*Exact=*/true}, Written,
-      Range, Args);
+      {C->getName(), C->getNameLoc(), C->getParams(), /*Exact=*/true, C},
+      Written, Range, Args);
 }
 
 bool Sema::constraintsUsable(llvm::SMLoc Loc, llvm::SMRange Range) {
