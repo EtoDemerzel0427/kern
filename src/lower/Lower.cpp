@@ -555,6 +555,8 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
 
   case Stmt::K_Null:
   case Stmt::K_StaticAssert:
+  case Stmt::K_EnumDecl:
+  case Stmt::K_UsingEnum:
   case Stmt::K_Fallthrough: // the switch below sees it
     return;
 
@@ -1131,6 +1133,10 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
     if (const auto *C =
             dyn_cast<ConstantDecl>(declOf(cast<DeclRefExpr>(E))))
       return B.constInt(T, C->getValue());
+    // A name of an enum, after "using enum".
+    if (const auto *N =
+            dyn_cast<EnumeratorDecl>(declOf(cast<DeclRefExpr>(E))))
+      return B.constInt(T, N->getValue());
     // "Hashable<T>": whether it holds was found out when it was checked.
     if (isa<ConceptDecl>(declOf(cast<DeclRefExpr>(E))))
       return B.constInt(T, Info->isSatisfied(E));

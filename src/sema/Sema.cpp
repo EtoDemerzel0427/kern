@@ -262,16 +262,8 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   // What an enum is stored as: known before anything asks for the size
   // of a type. The type after ':' can be an alias written further down.
   forEachDecl([&](Decl *D) {
-    auto *E = dyn_cast<EnumDecl>(D);
-    if (!E || !E->getUnderlyingRepr())
-      return;
-    QualType U = resolveType(E->getUnderlyingRepr()).withoutConst();
-    if (U && !U->isInteger())
-      error(E->getUnderlyingRepr()->getRange().Start,
-            "an enum is stored as an integer, not as '" + toString(U) + "'",
-            E->getUnderlyingRepr()->getRange());
-    else if (U)
-      E->setUnderlyingType(U);
+    if (auto *E = dyn_cast<EnumDecl>(D))
+      resolveUnderlyingType(E);
   });
 
   // The types of template parameters that are values, also of templates
@@ -1425,6 +1417,11 @@ void Sema::checkSwitch(SwitchStmt *S) {
     Ty = {};
   }
 
+  // "using enum" in front of the first case: a scope around all of them.
+  ScopeRAII UsingScope(*this);
+  for (UsingEnumStmt *U : S->getUsings())
+    checkUsingEnum(U);
+
   ++SwitchDepth;
   llvm::DenseMap<uint64_t, llvm::SMLoc> Seen;
   llvm::SMLoc Default;
@@ -1529,6 +1526,62 @@ void Sema::checkSwitch(SwitchStmt *S) {
     // Also after the error: "can reach the end of the function" on top
     // of it would say the same thing twice.
     Body->setExhaustive(S);
+  }
+}
+
+void Sema::resolveUnderlyingType(EnumDecl *E) {
+  if (!E->getUnderlyingRepr())
+    return;
+  QualType U = resolveType(E->getUnderlyingRepr()).withoutConst();
+  if (U && !U->isInteger())
+    error(E->getUnderlyingRepr()->getRange().Start,
+          "an enum is stored as an integer, not as '" + toString(U) + "'",
+          E->getUnderlyingRepr()->getRange());
+  else if (U)
+    E->setUnderlyingType(U);
+}
+
+void Sema::checkLocalEnum(EnumDeclStmt *S) {
+  // What is written is shared by every function made from a template,
+  // and each of them has an enum of its own: its values can depend on
+  // the template arguments, and it is a different type in each.
+  EnumDecl *E = cloneEnum(S->getDecl(), Ctx);
+  E->setModule(CurModule);
+  E->setFile(CurFile);
+  E->setType(Ctx.createEnumType(E));
+  E->setLocal(CurFunction, LocalEnumCounts[CurFunction]++);
+  E->setUnderlyingType(Ctx.getInt32Type());
+  resolveUnderlyingType(E);
+  declare(E);
+  // The values can use what the function has declared so far.
+  E->setState(EnumDecl::Completing);
+  computeEnumValues(E);
+}
+
+void Sema::checkUsingEnum(UsingEnumStmt *S) {
+  const TypeRepr *Repr = S->getTypeRepr();
+  QualType T = resolveType(Repr).withoutConst();
+  if (!T)
+    return;
+  if (!T->isEnum()) {
+    error(Repr->getRange().Start,
+          "'using enum' takes the name of an enum, and '" + toString(T) +
+              "' is not one",
+          Repr->getRange());
+    return;
+  }
+  auto *E = const_cast<EnumDecl *>(T->getEnumDecl());
+  completeEnum(E);
+  for (EnumeratorDecl *Name : E->getEnumerators()) {
+    auto [It, New] = Scopes.back().try_emplace(Name->getName(), Name);
+    if (New || It->second == Name)
+      continue;
+    error(S->getLoc(),
+          "'using enum' brings in the name '" + Name->getName() + "' of '" +
+              E->getName() + "', but this block has declared '" +
+              Name->getName() + "' already",
+          Repr->getRange());
+    note(It->second->getNameLoc(), "it is declared here");
   }
 }
 
@@ -1949,6 +2002,14 @@ void Sema::checkStmt(Stmt *S) {
             SwitchDepth ? "'[[fallthrough]]' has to be the last statement of "
                           "a case, with another case after it"
                         : "'[[fallthrough]]' is only allowed inside a switch");
+    return;
+
+  case Stmt::K_EnumDecl:
+    checkLocalEnum(cast<EnumDeclStmt>(S));
+    return;
+
+  case Stmt::K_UsingEnum:
+    checkUsingEnum(cast<UsingEnumStmt>(S));
     return;
 
   case Stmt::K_Null:

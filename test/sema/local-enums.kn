@@ -1,0 +1,57 @@
+// Enums inside a function and 'using enum' (spec §4.6): scopes, and what
+// the names brought in are.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+enum class Color : uint8_t { Red, Green, Blue };
+enum class Size { Small, Red };
+enum class Flags : uint8_t { A = 1, B = 2, AB = A | B, C = AB + 1, D = Flags::A };
+// CHECK-DAG: :[[@LINE-1]]:72: error: the value of a name of an enum is an integer, not a 'Flags'; convert it, as in 'int32_t(...)'
+enum class Later { A = B, B };
+// CHECK-DAG: :[[@LINE-1]]:24: error: use of undeclared name 'B'
+struct Point { int32_t x; };
+
+int32_t f(Color c, int32_t n) {
+    enum class Kind { A, B };
+    enum class Kind { C };
+// CHECK-DAG: :[[@LINE-1]]:16: error: redefinition of 'Kind'
+    enum class Bad : double { X };
+// CHECK-DAG: :[[@LINE-1]]:22: error: an enum is stored as an integer, not as 'double'
+    enum class Dup { X, X };
+// CHECK-DAG: :[[@LINE-1]]:25: error: 'Dup' has a name 'X' already
+    enum class Own { P = n };
+// CHECK-DAG: :[[@LINE-1]]:26: error: the value of a name of an enum has to be a constant, and this cannot be computed while compiling
+    Kind k = Kind::A;
+    int32_t m = k;
+// CHECK-DAG: :[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'Kind'
+    switch (k) {
+// CHECK-DAG: :[[@LINE-1]]:5: error: this switch on 'Kind' has no case for 'B'; add the cases, or a 'default'
+        case Kind::A: break;
+    }
+    using enum Point;
+// CHECK-DAG: :[[@LINE-1]]:16: error: 'using enum' takes the name of an enum, and 'Point' is not one
+    using enum Color;
+    using enum Size;
+// CHECK-DAG: :[[@LINE-1]]:5: error: 'using enum' brings in the name 'Red' of 'Size', but this block has declared 'Red' already
+    int32_t Green = 1;
+// CHECK-DAG: :[[@LINE-1]]:13: error: redefinition of 'Green'
+    Color d = Blue;
+    Blue = Color::Red;
+// CHECK-DAG: :[[@LINE-1]]:10: error: cannot assign to a temporary value; the operand must name an object: a variable, '*p', 'p[i]' or a member of one
+    Color* p = &Blue;
+// CHECK-DAG: :[[@LINE-1]]:16: error: cannot take the address of a temporary value
+    int32_t x = Red;
+// CHECK-DAG: :[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'Color'
+    {
+        using enum Size;
+        Size s = Red;
+        Size t = Small;
+    }
+    using enum Color;
+    return Small;
+// CHECK-DAG: :[[@LINE-1]]:12: error: cannot return a value of type 'Size' from a function returning 'int32_t'
+}
+
+int32_t g() {
+    return int32_t(Blue);
+// CHECK-DAG: :[[@LINE-1]]:20: error: use of undeclared name 'Blue'
+}

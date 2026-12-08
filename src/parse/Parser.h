@@ -123,7 +123,8 @@ private:
   bool isTypeName(const Token &Tok) const {
     return Tok.is(tok::identifier) &&
            (TypeNames.contains(Tok.getText()) ||
-            llvm::is_contained(TemplateParams, Tok.getText()));
+            llvm::is_contained(TemplateParams, Tok.getText()) ||
+            llvm::is_contained(LocalTypeNames, Tok.getText()));
   }
   /// Whether Name, of the module Qualifier or of this one if that is
   /// empty, is a template.
@@ -213,6 +214,7 @@ private:
   Stmt *parseStaticAssert();
   Stmt *parseWhileStmt();
   Stmt *parseSwitchStmt();
+  Stmt *parseUsingEnum();
   Stmt *parseDoStmt();
   Stmt *parseForStmt();
   Stmt *parseReturnStmt();
@@ -243,6 +245,9 @@ private:
   llvm::StringMap<const llvm::StringSet<> *> ModuleTemplateNames;
   /// The parameters of the template being parsed. They are type names.
   llvm::SmallVector<llvm::StringRef, 2> TemplateParams;
+  /// The enums declared in the blocks being parsed, innermost last. A
+  /// block forgets its own when it ends.
+  llvm::SmallVector<llvm::StringRef, 2> LocalTypeNames;
   /// Whether the declaration being parsed is what a template describes.
   bool InTemplate = false;
   /// "Key auto x" or "auto x" as a function parameter stands for a

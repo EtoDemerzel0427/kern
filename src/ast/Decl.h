@@ -737,6 +737,17 @@ public:
   /// "geom::Color"; just the name in the root module.
   std::string getQualifiedName() const;
 
+  /// For an enum declared inside a function: the function, and the
+  /// position of the enum among those of that function. Two functions
+  /// can each have an enum of the same name, and so can two blocks of one
+  /// function; this is what tells them apart in symbol names.
+  const FunctionDecl *getLocalFunction() const { return LocalFunction; }
+  unsigned getLocalIndex() const { return LocalIndex; }
+  void setLocal(const FunctionDecl *F, unsigned Index) {
+    LocalFunction = F;
+    LocalIndex = Index;
+  }
+
   static bool classof(const Decl *D) { return D->getKind() == K_Enum; }
 
 private:
@@ -746,7 +757,13 @@ private:
   QualType Ty;
   QualType Underlying;
   State TheState = Incomplete;
+  const FunctionDecl *LocalFunction = nullptr;
+  unsigned LocalIndex = 0;
 };
+
+/// A new enum with the names of Pattern, without a type or values yet.
+/// The expressions that give the values are shared.
+EnumDecl *cloneEnum(const EnumDecl *Pattern, ASTContext &Ctx);
 
 /// Makes the declaration that an instantiation of a template is, from the
 /// template's pattern.

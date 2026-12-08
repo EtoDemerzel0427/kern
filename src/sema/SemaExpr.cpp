@@ -532,6 +532,12 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
     setType(E, C->getType());
     return C->getType();
   }
+  // A name of an enum that "using enum" brought in.
+  if (const auto *N = dyn_cast<EnumeratorDecl>(D)) {
+    QualType T = N->getParent()->getType();
+    setType(E, T);
+    return T;
+  }
 
   QualType Ty;
   if (const auto *V = dyn_cast<VarDecl>(D)) {

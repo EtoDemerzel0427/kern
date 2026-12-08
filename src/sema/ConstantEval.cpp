@@ -85,6 +85,9 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
     if (const auto *C = llvm::dyn_cast_or_null<ConstantDecl>(
             Body->declOf(cast<DeclRefExpr>(E))))
       return fromBits(C->getValue(), T);
+    if (const auto *N = llvm::dyn_cast_or_null<EnumeratorDecl>(
+            Body->declOf(cast<DeclRefExpr>(E))))
+      return fromBits(N->getValue(), T);
     if (llvm::isa_and_present<ConceptDecl>(Body->declOf(cast<DeclRefExpr>(E))))
       return fromBits(Body->isSatisfied(E), T);
     // A local constexpr variable: its initializer was checked, and found

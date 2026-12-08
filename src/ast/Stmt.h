@@ -7,7 +7,9 @@
 
 namespace kern {
 
+class EnumDecl;
 class Expr;
+class TypeRepr;
 class VarDecl;
 
 /// Base class of every statement. Uses the same Kind/classof scheme as Expr.
@@ -28,6 +30,8 @@ public:
     K_StaticAssert,
     K_Switch,
     K_Fallthrough,
+    K_EnumDecl,
+    K_UsingEnum,
   };
 
   Kind getKind() const { return TheKind; }
@@ -63,6 +67,34 @@ public:
 
 private:
   VarDecl *Var;
+};
+
+/// "enum class E { ... };" inside a function. The declaration is what is
+/// written; each function body that is checked gets an enum of its own
+/// made from it, since the functions made from one template share the
+/// statement (Sema::checkLocalEnum).
+class EnumDeclStmt : public Stmt {
+public:
+  EnumDeclStmt(EnumDecl *D, llvm::SMRange Range)
+      : Stmt(K_EnumDecl, Range), D(D) {}
+  EnumDecl *getDecl() const { return D; }
+  static bool classof(const Stmt *S) { return S->getKind() == K_EnumDecl; }
+
+private:
+  EnumDecl *D;
+};
+
+/// "using enum Color;": the names of the enum can be written on their
+/// own, "Red", until the end of the block.
+class UsingEnumStmt : public Stmt {
+public:
+  UsingEnumStmt(TypeRepr *Type, llvm::SMRange Range)
+      : Stmt(K_UsingEnum, Range), Type(Type) {}
+  TypeRepr *getTypeRepr() const { return Type; }
+  static bool classof(const Stmt *S) { return S->getKind() == K_UsingEnum; }
+
+private:
+  TypeRepr *Type;
 };
 
 /// An expression followed by a semicolon.
@@ -212,10 +244,13 @@ struct SwitchSection {
 /// switch (cond) { case a: ... default: ... }
 class SwitchStmt : public Stmt {
 public:
-  SwitchStmt(Expr *Cond, llvm::ArrayRef<SwitchSection> Sections,
-             llvm::SMRange Range)
-      : Stmt(K_Switch, Range), Cond(Cond), Sections(Sections) {}
+  SwitchStmt(Expr *Cond, llvm::ArrayRef<UsingEnumStmt *> Usings,
+             llvm::ArrayRef<SwitchSection> Sections, llvm::SMRange Range)
+      : Stmt(K_Switch, Range), Cond(Cond), Usings(Usings), Sections(Sections) {}
   Expr *getCond() const { return Cond; }
+  /// "switch (c) { using enum Color; case Red: ...": what is written
+  /// before the first case. It holds for every case.
+  llvm::ArrayRef<UsingEnumStmt *> getUsings() const { return Usings; }
   llvm::ArrayRef<SwitchSection> getSections() const { return Sections; }
   bool hasDefault() const {
     for (const SwitchSection &S : Sections)
@@ -228,6 +263,7 @@ public:
 
 private:
   Expr *Cond;
+  llvm::ArrayRef<UsingEnumStmt *> Usings;
   llvm::ArrayRef<SwitchSection> Sections;
 };
 

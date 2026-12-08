@@ -1,0 +1,108 @@
+// Enums declared inside a function, and 'using enum' (spec §4.6). A
+// local enum is a type of the block it is in; in a template each function
+// made from it has its own, with its own values. 'using enum' lets the
+// names be written on their own until the end of the block, or in every
+// case of a switch.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      1 2 110
+// CHECK-NEXT: 107 141
+// CHECK-NEXT: 109 172
+// CHECK-NEXT: red green blue
+// CHECK-NEXT: 1 9 3
+// CHECK-NEXT: 7 8
+// CHECK-NEXT: 21 40
+//
+// Two enums of the same name are told apart by the function they are in
+// and their position in it.
+// RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define linkonce_odr i32 @_K3tagIZ12_K5other.i32E1_4KindE.Z12_K5other.i32E1_4Kind(i32 %v)
+// IR-DAG: define linkonce_odr i32 @_K3tagIZ12_K5other.i32E0_4KindE.Z12_K5other.i32E0_4Kind(i16 signext %v)
+// IR-DAG: define linkonce_odr i32 @_K3tagIZ15_K5sizedIu8E.u8E0_5WidthE.Z15_K5sizedIu8E.u8E0_5Width(i32 %v)
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+enum class Color : uint8_t { Red, Green = 5, Blue };
+// Between the braces the earlier names are integers.
+enum class Perm : uint8_t { Read = 1, Write = 2, Exec = 4, All = Read | Write | Exec, Next = All + 1 };
+
+template<typename T>
+int32_t tag(T v) { return int32_t(v) + 100; }
+
+int32_t classify(int32_t n) {
+    enum class Kind { Small, Medium, Large = 10 };
+    Kind k = n < 10 ? Kind::Small : n < 100 ? Kind::Medium : Kind::Large;
+    switch (k) {
+        case Kind::Small: return 1;
+        case Kind::Medium: return 2;
+        case Kind::Large: return tag(k);
+    }
+}
+
+int32_t other(int32_t n) {
+    constexpr int32_t base = 40;
+    enum class Kind : int16_t { A = base, B };
+    if (n > 0) {
+        enum class Kind { Z = 7 };
+        return tag(Kind::Z);
+    }
+    return tag(Kind::B);
+}
+
+template<typename T>
+int32_t sized(T v) {
+    enum class Width { Bytes = int32_t(sizeof(T)), Bits = Bytes * 8 };
+    using enum Width;
+    return int32_t(Bits) + tag(Bytes);
+}
+
+// Two classes made from one template, for two enums that are both
+// called Kind.
+template<typename T>
+struct Box {
+    T v;
+    int32_t n;
+    int32_t get() const { return int32_t(v) + n; }
+};
+int32_t narrow() {
+    enum class Kind : uint8_t { X = 3 };
+    Box<Kind> b{Kind::X, 10};
+    return b.get() + int32_t(sizeof(Box<Kind>));
+}
+int32_t wide() {
+    enum class Kind : int64_t { X = 4 };
+    Box<Kind> b{Kind::X, 20};
+    return b.get() + int32_t(sizeof(Box<Kind>));
+}
+
+const char* name(Color c) {
+    switch (c) {
+        using enum Color;
+        case Red: return c"red";
+        case Green: return c"green";
+        case Blue: return c"blue";
+    }
+}
+
+int32_t pick(Color c) {
+    using enum Color;
+    constexpr Color favourite = Green;
+    static_assert(int32_t(Blue) == 6);
+    if (c == favourite) { return 1; }
+    {
+        int32_t Red = 9;
+        if (c == Color::Red) { return Red; }
+    }
+    return c == Blue ? 3 : int32_t(Red);
+}
+
+int32_t main() {
+    printf(c"%d %d %d\n", classify(5), classify(50), classify(500));
+    printf(c"%d %d\n", other(1), other(0));
+    printf(c"%d %d\n", sized(uint8_t(1)), sized(int64_t(1)));
+    printf(c"%s %s %s\n", name(Color::Red), name(Color::Green), name(Color::Blue));
+    printf(c"%d %d %d\n", pick(Color::Green), pick(Color::Red), pick(Color::Blue));
+    printf(c"%d %d\n", int32_t(uint8_t(Perm::All)), int32_t(uint8_t(Perm::Next)));
+    printf(c"%d %d\n", narrow(), wide());
+    return 0;
+}

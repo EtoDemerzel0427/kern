@@ -2260,17 +2260,39 @@ void Sema::completeEnum(EnumDecl *E) {
   if (E->getState() != EnumDecl::Incomplete)
     return;
   E->setState(EnumDecl::Completing);
+  {
+    // In the module and the file the enum is written in, whoever asks.
+    // What the values look up belongs to the enum.
+    ConstraintScope Scope(*this, E->getModule(), E->getFile(), {}, {},
+                          E->getNameLoc());
+    llvm::SaveAndRestore<UseSet *> Uses(CurUses,
+                                        Deps ? &Deps->of(E) : nullptr);
+    llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
+    llvm::SaveAndRestore InInst(InInstantiation, false);
+    computeEnumValues(E);
+  }
+
+  // The module of the enum depends on what its values looked up: what it
+  // tells the modules that use the enum changes with them.
+  if (Deps) {
+    const UseSet &Own = Deps->of(E);
+    UseSet &Module = Deps->of(E->getModule());
+    for (const UseSet::Name &N : Own.Names)
+      Module.addName(N.first, N.second);
+    for (const Decl *D : Own.Instances)
+      Module.addInstance(D);
+  }
+}
+
+void Sema::computeEnumValues(EnumDecl *E) {
   QualType U = E->getUnderlyingType();
   unsigned Width = U->getIntegerWidth();
   bool Signed = U->isSignedInteger();
 
-  // In the module and the file the enum is written in, whoever asks.
-  // What the values look up belongs to the enum.
-  ConstraintScope Scope(*this, E->getModule(), E->getFile(), {}, {},
-                        E->getNameLoc());
-  llvm::SaveAndRestore<UseSet *> Uses(CurUses, Deps ? &Deps->of(E) : nullptr);
-  llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
-  llvm::SaveAndRestore InInst(InInstantiation, false);
+  // Between the braces the names before the one being given a value can
+  // be written on their own, and are integers there, as in C++:
+  // "All = Read | Write".
+  ScopeRAII Names(*this);
 
   llvm::StringMap<const EnumeratorDecl *> Seen;
   // The value the next name gets if none is written; empty after the
@@ -2326,6 +2348,9 @@ void Sema::completeEnum(EnumDecl *E) {
       V = llvm::APSInt(llvm::APInt(Width, 0), !Signed);
     Name->setValue(V->getZExtValue());
     Name->setValued();
+    if (New)
+      Scopes.back()[Name->getName()] = Ctx.create<ConstantDecl>(
+          Name->getName(), Name->getNameLoc(), U, Name->getValue());
     if (*V == llvm::APSInt::getMaxValue(Width, !Signed))
       Next.reset();
     else
@@ -2333,17 +2358,6 @@ void Sema::completeEnum(EnumDecl *E) {
                           !Signed);
   }
   E->setState(EnumDecl::Complete);
-
-  // The module of the enum depends on what its values looked up: what it
-  // tells the modules that use the enum changes with them.
-  if (Deps) {
-    const UseSet &Own = Deps->of(E);
-    UseSet &Module = Deps->of(E->getModule());
-    for (const UseSet::Name &N : Own.Names)
-      Module.addName(N.first, N.second);
-    for (const Decl *D : Own.Instances)
-      Module.addInstance(D);
-  }
 }
 
 QualType Sema::checkEnumerator(EnumeratorExpr *E) {

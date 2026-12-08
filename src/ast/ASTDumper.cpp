@@ -347,6 +347,14 @@ void Dumper::dump(const Stmt *S) {
     dump(cast<DeclStmt>(S)->getVar());
     return;
   }
+  case Stmt::K_EnumDecl:
+    dump(cast<EnumDeclStmt>(S)->getDecl());
+    return;
+  case Stmt::K_UsingEnum:
+    header("UsingEnumStmt", S->getLoc()) << " '";
+    printTypeRepr(cast<UsingEnumStmt>(S)->getTypeRepr(), OS);
+    OS << "'\n";
+    return;
   case Stmt::K_Expr: {
     header("ExprStmt", S->getLoc()) << '\n';
     Indent I(*this);
@@ -404,6 +412,8 @@ void Dumper::dump(const Stmt *S) {
     header("SwitchStmt", S->getLoc()) << '\n';
     Indent I(*this);
     dump(Sw->getCond());
+    for (const UsingEnumStmt *U : Sw->getUsings())
+      dump(U);
     for (const SwitchSection &Section : Sw->getSections()) {
       for (const CaseLabel &L : Section.Labels) {
         header(L.Value ? "Case" : "Default", L.Loc) << '\n';

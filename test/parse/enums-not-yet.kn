@@ -8,5 +8,16 @@ template<Color* P> struct B { };
 // CHECK: :[[@LINE-1]]:10: error: expected 'typename' or the name of a concept to start a template parameter, or the type of one that is a value: an integer type, 'bool', 'char' or an enum
 struct S { enum class In { X }; };
 // CHECK: :[[@LINE-1]]:12: error: an enum is declared at namespace scope; inside a class it is not implemented yet
-void g() { enum class Loc { Y }; }
-// CHECK: :[[@LINE-1]]:12: error: an enum is declared at namespace scope; inside a function it is not implemented yet
+using enum Color;
+// CHECK: :[[@LINE-1]]:1: error: 'using enum' is written inside a function; at namespace scope it would give the names of the enum to the whole module
+void g() {
+    { enum class Loc { Y }; Loc a = Loc::Y; }
+    Loc b;
+    // CHECK: :[[@LINE-1]]:5: error: unknown type name 'Loc'
+    using enum Missing;
+    // CHECK: :[[@LINE-1]]:16: error: unknown type name 'Missing'
+    using enum 5;
+    // CHECK: :[[@LINE-1]]:16: error: expected the name of an enum after 'using enum'
+}
+void h() { Loc c; }
+// CHECK: :[[@LINE-1]]:12: error: unknown type name 'Loc'

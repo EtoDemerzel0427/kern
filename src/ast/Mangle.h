@@ -11,6 +11,10 @@ class RecordDecl;
 /// The name the linker sees for a function (spec §15).
 std::string getSymbolName(const FunctionDecl *F);
 
+/// A class the way it is written in symbol names: unlike the name shown
+/// to people, different for any two classes.
+std::string getClassSymbol(const RecordDecl *R);
+
 /// The name of a class in generated code: "Point", or "geom.Point" for a
 /// class of module geom.
 std::string getStructName(const RecordDecl *R);

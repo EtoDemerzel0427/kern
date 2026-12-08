@@ -409,6 +409,19 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
 
 } // namespace
 
+kern::EnumDecl *kern::cloneEnum(const EnumDecl *Pattern, ASTContext &Ctx) {
+  llvm::SmallVector<EnumeratorDecl *, 8> Names;
+  for (const EnumeratorDecl *N : Pattern->getEnumerators())
+    Names.push_back(Ctx.create<EnumeratorDecl>(N->getName(), N->getNameLoc(),
+                                               N->getInit(), N->getRange()));
+  auto *New = Ctx.create<EnumDecl>(
+      Pattern->getName(), Pattern->getNameLoc(), Pattern->getUnderlyingRepr(),
+      Ctx.copyArray<EnumeratorDecl *>(Names), Pattern->getRange());
+  for (EnumeratorDecl *N : Names)
+    N->setParent(New);
+  return New;
+}
+
 kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx) {
   if (const auto *F = llvm::dyn_cast<FunctionDecl>(Pattern))
     return cloneFunction(F, nullptr, Ctx);

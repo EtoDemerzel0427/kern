@@ -207,8 +207,12 @@ private:
     // A specialization is a class of the module it is written in.
     if (R && R->isSpecialization())
       return nameNode(R->getModule(), R->getSpecOwner());
+    // Two enums declared in different functions can have the same name,
+    // and so can the classes made from a template for them; the symbol
+    // tells them apart.
     std::string Name = R ? R->getQualifiedName() : getSymbolName(F);
-    auto [N, New] = getNode("inst " + Name, Name);
+    auto [N, New] =
+        getNode("inst " + (R ? getClassSymbol(R) : Name), Name);
     if (!New)
       return N;
     std::vector<unsigned> Edges;
@@ -243,7 +247,8 @@ private:
     }
     if (T && T->isEnum()) {
       const EnumDecl *E = T->getEnumDecl();
-      if (E->getModule())
+      // One declared inside a function is part of that function.
+      if (E->getModule() && !E->getLocalFunction())
         Edges.push_back(nameNode(E->getModule(), E->getName()));
       return;
     }

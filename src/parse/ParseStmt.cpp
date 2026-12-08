@@ -1,5 +1,6 @@
 #include "ast/ASTContext.h"
 #include "parse/Parser.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
 
@@ -44,13 +45,19 @@ Stmt *Parser::parseStatement() {
   case tok::kw_static_assert:
     return parseStaticAssert();
   case tok::kw_using:
+    if (peek().is(tok::kw_enum))
+      return parseUsingEnum();
     errorAtCur("a type alias is declared at namespace scope; inside a "
                "function or a class it is not implemented yet");
     return nullptr;
-  case tok::kw_enum:
-    errorAtCur("an enum is declared at namespace scope; inside a function "
-               "it is not implemented yet");
-    return nullptr;
+  case tok::kw_enum: {
+    auto *E = llvm::cast_or_null<EnumDecl>(parseEnum());
+    if (!E)
+      return nullptr;
+    // A type from here to the end of the block.
+    LocalTypeNames.push_back(E->getName());
+    return Ctx.create<EnumDeclStmt>(E, rangeFrom(Start));
+  }
   case tok::kw_switch:
     return parseSwitchStmt();
   case tok::kw_case:
@@ -112,6 +119,8 @@ Stmt *Parser::parseStatement() {
 CompoundStmt *Parser::parseCompoundStmt() {
   llvm::SMLoc Start = cur().getLocation();
   consume(); // '{'
+  llvm::scope_exit Forget(
+      [&, Size = LocalTypeNames.size()] { LocalTypeNames.resize(Size); });
 
   llvm::SmallVector<Stmt *, 16> Body;
   while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
@@ -251,6 +260,15 @@ Stmt *Parser::parseSwitchStmt() {
   if (!expect(tok::l_brace, "to open the body of the switch"))
     return nullptr;
 
+  // "using enum Color;" in front of the first case, for all of them.
+  llvm::SmallVector<UsingEnumStmt *, 1> Usings;
+  while (cur().is(tok::kw_using) && peek().is(tok::kw_enum)) {
+    if (auto *U = llvm::cast_or_null<UsingEnumStmt>(parseUsingEnum()))
+      Usings.push_back(U);
+    else
+      skipToStmtEnd();
+  }
+
   llvm::SmallVector<SwitchSection, 8> Sections;
   bool Broken = false;
   while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
@@ -297,8 +315,28 @@ Stmt *Parser::parseSwitchStmt() {
   }
   if (!expect(tok::r_brace, "to close the switch"))
     return nullptr;
-  return Ctx.create<SwitchStmt>(Cond, Ctx.copyArray<SwitchSection>(Sections),
+  return Ctx.create<SwitchStmt>(Cond, Ctx.copyArray<UsingEnumStmt *>(Usings),
+                                Ctx.copyArray<SwitchSection>(Sections),
                                 rangeFrom(Start));
+}
+
+// using-enum:
+//   'using' 'enum' type ';'
+Stmt *Parser::parseUsingEnum() {
+  llvm::SMLoc Start = consume().getLocation(); // 'using'
+  consume();                                   // 'enum'
+  if (typeNameLength() == 0) {
+    if (cur().is(tok::identifier))
+      errorAtCur("unknown type name '" + cur().getText() + "'");
+    else
+      errorAtCur("expected the name of an enum after 'using enum'");
+    return nullptr;
+  }
+  TypeRepr *Type = parseType();
+  if (!Type)
+    return nullptr;
+  expect(tok::semi, "after 'using enum'");
+  return Ctx.create<UsingEnumStmt>(Type, rangeFrom(Start));
 }
 
 // do-stmt:

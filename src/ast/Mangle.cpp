@@ -81,8 +81,18 @@ void mangleType(QualType T, std::string &Out) {
   } else if (T->isEnum()) {
     // The enum, not the integers it is stored as: f(Color) and
     // f(uint8_t) are two functions.
-    mangleModule(T->getEnumDecl()->getModule(), Out);
-    mangleName(T->getEnumDecl(), Out);
+    const EnumDecl *E = T->getEnumDecl();
+    if (const FunctionDecl *F = E->getLocalFunction()) {
+      // One declared inside a function: Z, the function's symbol with
+      // its length in front, E, the enum's number in the function, '_'.
+      std::string Symbol = getSymbolName(F);
+      Out += ("Z" + llvm::Twine(Symbol.size()) + Symbol + "E" +
+              llvm::Twine(E->getLocalIndex()) + "_")
+                 .str();
+    } else {
+      mangleModule(E->getModule(), Out);
+    }
+    mangleName(E, Out);
   } else {
     static const char *const Codes[] = {
         "v",   "b",   "c",   "i8",  "i16", "i32", "i64", "u8", "u16",
@@ -139,6 +149,13 @@ std::string kern::getStructName(const RecordDecl *R) {
   // "geom::Point" reads as "geom.Point" in LLVM IR, which needs no quotes.
   for (size_t At; (At = Name.find("::")) != std::string::npos;)
     Name.replace(At, 2, ".");
+  return Name;
+}
+
+std::string kern::getClassSymbol(const RecordDecl *R) {
+  std::string Name;
+  mangleModule(R->getNamingModule(), Name);
+  mangleName(R, Name);
   return Name;
 }
 

@@ -394,8 +394,8 @@ int32_t n = int32_t(c);            // 转成整数要写出来
 Color d = Color(n);                // 反过来也是
 ```
 
-- **写法**。`enum class 名字 : 整数类型 { ... };`，`: 类型` 可以不写，默认是 `int32_t`。最后一个名字后面可以有逗号。只能写在命名空间作用域，可以 `export`；类里面和函数里面还不行。没有前置声明：命名空间作用域里本来就不讲声明顺序。
-- **值**。不写就是前一个加一，第一个是 0。写出来的值是整数常量表达式，可以用前面的名字（`B = int32_t(E::A) + 1`）和别的枚举、别的模块的枚举。值必须是底层类型能表示的；"前一个加一"超出范围也报错，不回绕。两个名字可以是同一个值，名字不能重复。
+- **写法**。`enum class 名字 : 整数类型 { ... };`，`: 类型` 可以不写，默认是 `int32_t`。最后一个名字后面可以有逗号。可以写在命名空间作用域（可以 `export`）和函数里面；类里面还不行。没有前置声明：命名空间作用域里本来就不讲声明顺序。
+- **值**。不写就是前一个加一，第一个是 0。写出来的值是整数常量表达式。花括号里面，前面的名字可以直接写，在那里它们是底层类型的整数，和 C++ 一样：`All = Read | Write | Exec`、`Next = All + 1`。也可以用别的枚举、别的模块的枚举（要转成整数：`High = int8_t(Color::Blue) + 1`）。值必须是底层类型能表示的；"前一个加一"超出范围也报错，不回绕。两个名字可以是同一个值，名字不能重复。
 - **名字写在类型后面**：`Color::Red`，别的模块写 `gfx::Color::Red`。类型可以是别名，也可以是模板参数（`T::A`，实例化时 `T` 必须是枚举）。
 - **是一个独立的类型**。`f(Color)` 和 `f(uint8_t)` 是两个重载，符号名里是枚举的名字。`sizeof`、对齐、传参方式和底层类型一样。
 - **不和别的类型互相隐式转换**，包括它自己的底层类型。显式转换只有和整数之间的：`int32_t(c)`、`Color(n)`、`static_cast`。转成 `bool`、`char`、浮点要先转成整数。`Color{2}` 不行，花括号是初始化，不是转换。
@@ -415,11 +415,24 @@ Color d = Color(n);                // 反过来也是
 - **一个值不是任何名字时**（`Color(77)`，转换不检查）：有 `default` 的走 `default`；没有 `default` 的 `switch` 在那里停止程序（trap）。所以写全了的 `switch` 后面不需要再写 `return`，编译器知道走不到那里。C++ 里这种情况是从 `switch` 后面继续执行，函数没有返回值就是未定义行为，GCC 因此对写全了的 `switch` 也报"可能走到函数末尾"的警告。
 - **模块**。整个枚举都算进模块的接口：名字、写出来的值、底层类型，以及算值的时候用到的别的模块的名字。改一个值，用到它的模块都重编。
 - **可以做模板的值参数**：`template<Color C> struct Tagged`，用的时候写 `Tagged<Color::Red>`，细节见 §8.6。
-- **还没有的**：类里和函数里的枚举、`using enum`。
+- **函数里的枚举**。写在函数体的任何一个块里，从声明处到块结束是一个类型，和局部变量一样先声明后使用；内层块可以再声明一个同名的。它的值可以用函数里前面的 `constexpr` 变量和模板参数（`enum class Width { Bytes = int32_t(sizeof(T)) }`）。函数模板里的枚举，每个实例化出来的函数各有一个，是不同的类型，值也可以不同。两个函数里同名的枚举也是不同的类型，作为模板实参时符号名里带着所在函数的符号和它在函数里的序号：`tag<Kind>` 是 `_K3tagIZ12_K5other.i32E0_4KindE...`。
+- **`using enum Color;`** 写在函数里：从这里到块结束，`Color` 的名字可以直接写（`Red`）。写在 `switch` 的花括号里、第一个 `case` 前面时，对所有 `case` 有效：
+
+  ```cpp
+  switch (c) {
+      using enum Color;
+      case Red:   return c"red";
+      case Green: return c"green";
+      case Blue:  return c"blue";
+  }
+  ```
+
+  带进来的名字和局部变量遵守同样的规则：内层块可以遮住外层的，同一个块里和已有的名字重复报错（同一个枚举 `using` 两次不算）。它们是常量，不能赋值、不能取地址。只能写在函数里：写在命名空间作用域等于把名字给了整个模块，写在类里是让它们成为类的成员，这两种都没有做。
+- **还没有的**：类里的枚举。
 
 实现上枚举只存在到语义分析为止：KIR 和后端看到的是底层整数类型。别名分析（TBAA）也按底层类型算，所以通过 `reinterpret_cast` 得到的 `uint8_t*` 读一个 `Color` 是有定义的。
 
-测试：`test/codegen/run-enums.kn`、`test/sema/enums.kn`、`test/parse/enums.kn`、`test/parse/enums-not-yet.kn`、`test/modules/enums.kn`；运算符函数：`test/codegen/run-enum-operators.kn`、`test/sema/enum-operators.kn`、`test/modules/enum-operators.kn`；模板值参数：`test/codegen/run-enum-template-values.kn`、`test/sema/enum-template-values.kn`、`test/modules/enum-template-values.kn`。
+测试：`test/codegen/run-enums.kn`、`test/sema/enums.kn`、`test/parse/enums.kn`、`test/parse/enums-not-yet.kn`、`test/modules/enums.kn`；运算符函数：`test/codegen/run-enum-operators.kn`、`test/sema/enum-operators.kn`、`test/modules/enum-operators.kn`；模板值参数：`test/codegen/run-enum-template-values.kn`、`test/sema/enum-template-values.kn`、`test/modules/enum-template-values.kn`；函数里的枚举和 `using enum`：`test/codegen/run-local-enums.kn`、`test/sema/local-enums.kn`。
 
 ### 4.7 其他
 
@@ -756,7 +769,7 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 
 已经有的：
 
-- 类模板和函数模板。参数是类型（`typename T` 或 `class T`），或者是值（`size_t N`、`bool Flag`）：值的类型只能是整数类型、`bool` 或 `char`。
+- 类模板和函数模板。参数是类型（`typename T` 或 `class T`），或者是值（`size_t N`、`bool Flag`）：值的类型只能是整数类型、`bool`、`char` 或 `enum class`。
 - 值实参是常量表达式（§10）：`Ring<int32_t, 4>`、`Ring<int32_t, two * 4>`。和 C++ 一样，实参在第一个 `>` 处结束，比较和移位要加括号：`Ring<int32_t, (16 >> 2)>`。值相同的实参得到同一个类，不管是怎么写出来的。实参要能隐式转换成参数的类型，`Ring<int32_t, -1>` 在参数是 `size_t` 时报错。
 - **值参数的类型可以是 `enum class`**：`template<Color C> struct Tagged`、`template<gfx::Color C> ...`，也可以写成别名。实参是这个枚举的常量表达式：一个名字（`Tagged<Color::Red>`），或者转换过来的整数（`Tagged<Color(6)>`，值不要求是某个名字）。和别处一样没有隐式转换，`Tagged<1>` 报错。值相同就是同一个类，`Tagged<Color(5)>` 和 `Tagged<Color::Green>` 在 `Green` 是 5 时是同一个。模板里 `C` 是这个枚举的常量，可以用在 `switch`、`if constexpr` 和 `case` 里。符号名里是枚举的名字加上存储的数：`6TaggedIL5Color5EE`。报错信息里写名字（`Tagged<Color::Green>`），没有对应名字的值写成 `Tagged<Color(7)>`。参数的类型按模板所在的模块解释，使用它的模块不需要 import 那个枚举所在的模块。类类型的值参数没有。
 - 值参数也能从实参推导：`template<typename T, size_t N> size_t bytes(const Ring<T, N>& r)`。和 C++ 一样，只有直接写参数名（`N`）的位置参与推导，`N + 1` 不参与；参数的类型要和被匹配的那个值的类型相同。

@@ -543,7 +543,18 @@ private:
   /// one is needed. A name may be given a value that uses the names
   /// before it, or another enum.
   void completeEnum(EnumDecl *E);
+  /// The part of it that does the work, in the scope it is called in.
+  void computeEnumValues(EnumDecl *E);
+  /// Looks at the type written after ':' of an enum.
+  void resolveUnderlyingType(EnumDecl *E);
   QualType checkEnumerator(EnumeratorExpr *E);
+  /// "enum class E { ... };" inside a function body.
+  void checkLocalEnum(EnumDeclStmt *S);
+  /// How many enums each function has declared so far.
+  llvm::DenseMap<const FunctionDecl *, unsigned> LocalEnumCounts;
+  /// "using enum Color;": declares the names of the enum in the innermost
+  /// scope.
+  void checkUsingEnum(UsingEnumStmt *S);
   /// The type an alias template stands for with these arguments.
   QualType resolveAliasTemplate(const TemplateDecl *T,
                                 llvm::ArrayRef<TemplateArg> Args,

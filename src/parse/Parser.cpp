@@ -24,7 +24,19 @@ Parser::Parser(llvm::ArrayRef<Token> Tokens, ASTContext &Ctx,
 // the tokens finds them all without parsing anything.
 void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
                               llvm::StringSet<> &Names) {
+  unsigned Braces = 0;
   for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
+    if (Tokens[I].is(tok::l_brace))
+      ++Braces;
+    else if (Tokens[I].is(tok::r_brace) && Braces != 0)
+      --Braces;
+    // "enum class E" inside a function is a name of the block it is in;
+    // the parser learns it when it gets there.
+    if (Braces != 0 && Tokens[I].is(tok::kw_enum) &&
+        Tokens[I + 1].is(tok::kw_class)) {
+      ++I;
+      continue;
+    }
     // "template<class T>" does not define a class named T.
     if (Tokens[I].is(tok::kw_template) && Tokens[I + 1].is(tok::less)) {
       while (I + 1 < Tokens.size() && Tokens[I].isNot(tok::greater))
@@ -681,7 +693,8 @@ Decl *Parser::parseTopLevelDecl() {
                  "directory a file is in is its namespace");
     return nullptr;
   case tok::kw_using:
-    if (peek().is(tok::identifier) && peek(2).is(tok::equal))
+    if ((peek().is(tok::identifier) && peek(2).is(tok::equal)) ||
+        peek().is(tok::kw_enum))
       break;
     errorAtCur("'using' is only implemented for type aliases: 'using Name = "
                "type;'");
@@ -899,6 +912,12 @@ Decl *Parser::parseTemplateDecl() {
 // alias-decl:
 //   'using' identifier '=' type ';'
 Decl *Parser::parseAlias() {
+  if (peek().is(tok::kw_enum)) {
+    errorAtCur("'using enum' is written inside a function; at namespace "
+               "scope it would give the names of the enum to the whole "
+               "module");
+    return nullptr;
+  }
   llvm::SMLoc Start = consume().getLocation(); // 'using'
   if (cur().isNot(tok::identifier) || peek().isNot(tok::equal)) {
     error(Start, "'using' is only implemented for type aliases: 'using Name "
