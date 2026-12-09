@@ -174,7 +174,10 @@ llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
                                             L.Size / L.Align));
   } else {
     for (const FieldDecl *F : R->getFields())
-      if (!F->takesNoRoom())
+      if (F->isArray() && !F->takesNoRoom()) // std::array's elements
+        Elements.push_back(
+            llvm::ArrayType::get(memoryType(F->getType()), F->getCount()));
+      else if (!F->takesNoRoom())
         Elements.push_back(memoryType(F->getType()));
   }
   // An object takes at least one byte (spec §5.1).
@@ -343,9 +346,27 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
   case ConstValue::Aggregate: {
     llvm::SmallVector<llvm::Constant *, 8> Members;
     llvm::ArrayRef<FieldDecl *> Fields = T->getRecordDecl()->getFields();
-    for (size_t I = 0; I != Fields.size(); ++I)
-      if (!Fields[I]->takesNoRoom())
-        Members.push_back(constantOf(V->Members[I], Fields[I]->getType()));
+    for (size_t I = 0; I != Fields.size(); ++I) {
+      if (Fields[I]->takesNoRoom())
+        continue;
+      QualType FT = Fields[I]->getType();
+      if (!Fields[I]->isArray()) {
+        Members.push_back(constantOf(V->Members[I], FT));
+        continue;
+      }
+      // std::array's elements.
+      auto *Array =
+          llvm::ArrayType::get(memoryType(FT), Fields[I]->getCount());
+      const ConstValue *All = V->Members[I];
+      if (All->TheKind == ConstValue::Zero) {
+        Members.push_back(llvm::Constant::getNullValue(Array));
+        continue;
+      }
+      llvm::SmallVector<llvm::Constant *, 16> Elements;
+      for (const ConstValue *Element : All->Members)
+        Elements.push_back(constantOf(Element, FT));
+      Members.push_back(llvm::ConstantArray::get(Array, Elements));
+    }
     return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(Ty),
                                      Members);
   }

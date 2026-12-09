@@ -1,0 +1,21 @@
+// std::span<T> that cannot be made: from a const array, from a
+// temporary when the elements can be changed, from other elements.
+// "sum(make())" with span<const T> is fine, as in C++.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+std::vector<int32_t> make() { return std::vector<int32_t>{3}; }
+int64_t sum(std::span<const int32_t> xs) { return int64_t(xs.size()); }
+void twice(std::span<int32_t> xs) {}
+int32_t main() {
+    const std::array<int32_t, 2> c = {5, 6};
+    twice(c);
+    // CHECK-DAG: :[[@LINE-1]]:11: error: cannot pass a value of type 'std::array<int32_t, 2>' to a parameter of type 'std::span<int32_t>'
+    twice(make());
+    // CHECK-DAG: :[[@LINE-1]]:11: error: cannot pass a value of type 'std::vector<int32_t>' to a parameter of type 'std::span<int32_t>'; 'std::span<int32_t>' is made from a 'std::vector<int32_t>' only if it has a name, and this one is a temporary; store it in a variable first
+    std::span<int32_t> s = make();
+    // CHECK-DAG: :[[@LINE-1]]:28: error: cannot initialize a variable of type 'std::span<int32_t>' with a value of type 'std::vector<int32_t>'; 'std::span<int32_t>' is made from a 'std::vector<int32_t>' only if it has a name, and this one is a temporary; store it in a variable first
+    std::vector<double> d;
+    sum(d);
+    // CHECK-DAG: :[[@LINE-1]]:9: error: cannot pass a value of type 'std::vector<double>' to a parameter of type 'std::span<const int32_t>'
+    return int32_t(sum(make()));
+}

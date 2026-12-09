@@ -1261,14 +1261,19 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
   llvm::SmallVector<llvm::SmallVector<TemplateArg, 2>, 2> Found;
   // Guide: for a constructor template, the parameters of the class and
   // then its own, which are worked out as well and then dropped.
+  // Known: a parameter that is not worked out from a value, as its index
+  // and what it stands for.
   auto Try = [&](llvm::ArrayRef<const TypeRepr *> Params,
                  const TemplateDecl *Guide = nullptr,
-                 const TemplateDecl *CtorTemplate = nullptr) {
+                 const TemplateDecl *CtorTemplate = nullptr,
+                 std::optional<std::pair<unsigned, TemplateArg>> Known = {}) {
     if (Params.size() != Args.size() || HasPack)
       return;
     if (!Guide)
       Guide = T;
     llvm::SmallVector<TemplateArg, 2> Deduced(Guide->getParams().size());
+    if (Known)
+      Deduced[Known->first] = Known->second;
     for (size_t I = 0; I != Args.size(); ++I) {
       // Passing by value or to "const T&" drops the const of the value.
       QualType A = typeOf(Args[I]);
@@ -1355,7 +1360,26 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
       Params.push_back(P->getTypeRepr());
     Try(Params, Guide, CT);
   }
-  if (!List && !Pattern->hasConstructors() && !Pattern->isUnion()) {
+  // "std::array a{1, 2, 3}", "std::array a = {1, 2, 3}": each value
+  // against the type of the elements, and N is how many there are, as
+  // C++'s deduction guide for std::array says.
+  const FieldDecl *Elements =
+      Pattern->getFields().size() == 1 && Pattern->getFields()[0]->isArray()
+          ? Pattern->getFields()[0]
+          : nullptr;
+  if (Elements && !Pattern->hasConstructors()) {
+    const auto *Bound = dyn_cast<DeclRefExpr>(Elements->getBound());
+    for (unsigned I = 0; Bound && I != NumParams; ++I) {
+      const TemplateParam &P = T->getParams()[I];
+      if (P.Name != Bound->getName() || !P.ValueType)
+        continue;
+      if (QualType CountTy = valueParamType(P, T); CountTy && !Args.empty()) {
+        Params.assign(Args.size(), Elements->getTypeRepr());
+        Try(Params, nullptr, nullptr,
+            std::pair{I, TemplateArg::value(CountTy, Args.size())});
+      }
+    }
+  } else if (!List && !Pattern->hasConstructors() && !Pattern->isUnion()) {
     // The first members, one for each value.
     Params.clear();
     for (const FieldDecl *F : Pattern->getFields())

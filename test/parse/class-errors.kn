@@ -29,8 +29,6 @@ struct Members {
     // CHECK: class-errors.kn:[[@LINE-1]]:5: error: static members are not implemented yet
     int32_t a, b;
     // CHECK: class-errors.kn:[[@LINE-1]]:14: error: a declaration introduces exactly one name
-    int32_t arr[4];
-    // CHECK: class-errors.kn:[[@LINE-1]]:16: error: C arrays are not part of Kern
     struct Inner { };
     // CHECK: class-errors.kn:[[@LINE-1]]:5: error: nested types are not implemented yet
     int32_t ok;

@@ -1,0 +1,17 @@
+// std::array and std::span across modules: a member of an exported class,
+// a constant, a result, a parameter. The number of elements is part of
+// the layout, so changing it compiles the users again.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/std-array %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling geo
+// COLD-DAG:  compiling (root)
+// FIRST:      4 7 642
+
+// RUN: cp %S/Inputs/std-array-edits/geo-five-cells.kn %t/src/geo/geo.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN-DAG:  compiling geo
+// AGAIN-DAG:  compiling (root)
+// SECOND:     5 7 642

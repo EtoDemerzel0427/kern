@@ -1,0 +1,88 @@
+// std::array<T, N> (spec §4.5): a value with its elements inside it.
+// Initialized from a list, copied, compared, returned, looped over,
+// deduced from its elements, a constant, nested, empty; N worked out by
+// a function template; elements of a class copied and destroyed one at
+// a time, last first.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      1 3 3 0 0
+// CHECK-NEXT: 1 100 0
+// CHECK-NEXT: 1
+// CHECK-NEXT: 18 3
+// CHECK-NEXT: 2.5 2
+// CHECK-NEXT: 40 24
+// CHECK-NEXT: ab cd
+// CHECK-NEXT: 3
+// CHECK-NEXT: 1 1
+// CHECK-NEXT: 9
+// CHECK-NEXT: 2
+// CHECK-NEXT: make 1
+// CHECK-NEXT: make 2
+// CHECK-NEXT: default
+// CHECK-NEXT: copy 1
+// CHECK-NEXT: copy 2
+// CHECK-NEXT: copy 0
+// CHECK-NEXT: copied
+// CHECK-NEXT: gone 0
+// CHECK-NEXT: gone 2
+// CHECK-NEXT: gone 1
+// CHECK-NEXT: gone 0
+// CHECK-NEXT: gone 2
+// CHECK-NEXT: gone 1
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Loud {
+    int32_t v = 0;
+    Loud() { printf(c"default\n"); }
+    Loud(int32_t x) : v{x} { printf(c"make %d\n", x); }
+    Loud(const Loud& o) : v{o.v} { printf(c"copy %d\n", v); }
+    ~Loud() { printf(c"gone %d\n", v); }
+};
+
+std::array<int32_t, 3> make(int32_t base) {
+    return std::array<int32_t, 3>{base, base + 1, base + 2};
+}
+
+template <typename T, size_t N>
+size_t count(const std::array<T, N>& a) {
+    return N;
+}
+
+constexpr std::array<int32_t, 4> table = {10, 20, 30, 40};
+
+int32_t main() {
+    std::array<int32_t, 3> a = {1, 2, 3};
+    std::array<int32_t, 5> z{};
+    std::array<int32_t, 4> part{7, 8};
+    printf(c"%d %d %d %d %d\n", a[0], a[2], int32_t(a.size()), z[4], part[3]);
+    std::array<int32_t, 3> b = a;
+    b[0] = 100;
+    printf(c"%d %d %d\n", a[0], b[0], int32_t(a == b));
+    b = a;
+    printf(c"%d\n", int32_t(a == b));
+    int32_t sum = 0;
+    for (int32_t x : make(5))
+        sum += x;
+    printf(c"%d %d\n", sum, int32_t(count(a)));
+    std::array c = {1.5, 2.5};
+    printf(c"%g %d\n", c[1], int32_t(c.size()));
+    printf(c"%d %d\n", table[3], int32_t(sizeof(std::array<int64_t, 3>)));
+    std::array<std::string, 2> names = {"ab", "cd"};
+    printf(c"%s %s\n", names[0].c_str(), names.back().c_str());
+    std::array<std::array<int32_t, 2>, 2> grid = {{1, 2}, {3, 4}};
+    printf(c"%d\n", grid[1][0]);
+    std::array<int32_t, 0> none{};
+    printf(c"%d %d\n", int32_t(none.empty()), int32_t(sizeof(std::array<int32_t, 0>)));
+    a.fill(9);
+    printf(c"%d\n", a[1]);
+    std::vector<std::array<int32_t, 2>> pts;
+    pts.push_back(std::array<int32_t, 2>{1, 2}); printf(c"%d\n", pts[0][1]);
+    {
+        std::array<Loud, 3> l{Loud{1}, Loud{2}};
+        std::array<Loud, 3> m = l;
+        printf(c"copied\n");
+    }
+    return 0;
+}

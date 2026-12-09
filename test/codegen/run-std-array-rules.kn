@@ -1,0 +1,66 @@
+// std::array of a class: leaving in the middle of the list, moving a
+// whole array, assigning one.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      make 1
+// CHECK-NEXT: make 2
+// CHECK-NEXT: gone 2
+// CHECK-NEXT: gone 1
+// CHECK-NEXT: 0
+// CHECK-NEXT: -- move
+// CHECK-NEXT: make 10
+// CHECK-NEXT: make 11
+// CHECK-NEXT: move 10
+// CHECK-NEXT: move 11
+// CHECK-NEXT: -1 11
+// CHECK-NEXT: -- assign
+// CHECK-NEXT: assign 10
+// CHECK-NEXT: assign 11
+// CHECK-NEXT: gone 11
+// CHECK-NEXT: gone 10
+// CHECK-NEXT: gone 11
+// CHECK-NEXT: gone 10
+// CHECK-NEXT: -- end
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Loud {
+    int32_t v;
+    Loud(int32_t x) : v{x} { printf(c"make %d\n", x); }
+    Loud(const Loud& o) : v{o.v} { printf(c"copy %d\n", v); }
+    Loud(Loud&& o) : v{o.v} { printf(c"move %d\n", v); o.v = -1; }
+    Loud& operator=(const Loud& o) { v = o.v; printf(c"assign %d\n", v); return *this; }
+    ~Loud() { printf(c"gone %d\n", v); }
+};
+
+std::optional<int32_t> get(bool ok) {
+    if (!ok)
+        return std::nullopt;
+    return 3;
+}
+
+// Leaving in the middle destroys the elements made so far, last first.
+std::optional<int32_t> build(bool ok) {
+    std::array<Loud, 3> a = {{1}, {2}, {try get(ok)}};
+    return a[2].v;
+}
+
+// Returned by value, moved, assigned: one element at a time.
+std::array<Loud, 2> pair_of(int32_t x) {
+    return std::array<Loud, 2>{Loud{x}, Loud{x + 1}};
+}
+
+int32_t main() {
+    printf(c"%d\n", int32_t(build(false).has_value()));
+    printf(c"-- move\n");
+    {
+        std::array<Loud, 2> p = pair_of(10);
+        std::array<Loud, 2> q = std::move(p);
+        printf(c"%d %d\n", p[0].v, q[1].v);
+        printf(c"-- assign\n");
+        p = q;
+    }
+    printf(c"-- end\n");
+    return 0;
+}

@@ -29,7 +29,7 @@
 | 基本类型 | `int`/`long` 等宽度依赖平台，`int64_t` 在不同平台上是不同类型的 typedef | 只保留 `int32_t`、`uint8_t`、`size_t` 这类固定宽度的名字，并且都是内建类型；删掉 `int`/`long`/`short`/`unsigned` | §4.1 |
 | 算术 | 整数提升、有符号/无符号混用、隐式窄化 | 没有提升；混合类型运算报错；只允许无损的隐式拓宽 | §4.2 |
 | 有符号溢出 | UB | 补码回绕 | §4.2 |
-| 数组 | C 数组，会退化成指针 | 只有 `array<T, N>`；标准容器的 `[]` 一律做边界检查，不检查要显式写 `unchecked(i)`，没有全局开关 | §4.5 |
+| 数组 | C 数组，会退化成指针 | 只有 `std::array<T, N>`；标准容器的 `[]` 一律做边界检查，不检查要显式写 `unchecked(i)`，没有全局开关 | §4.5 |
 | 转换 | C 风格转换，单参数构造函数默认可隐式转换 | 没有 C 风格转换；构造函数默认 explicit，要隐式转换须标 `implicit` | §4.3、§5.2 |
 | 初始化 | `()`、`{}`、`=`，加上 `initializer_list` 的优先级规则 | `T x = e;`、`T x{args};`、`T x = {list};` 各管一件事 | §3.2 |
 | 未初始化变量 | 允许 | 标量必须初始化 | §3.2 |
@@ -254,7 +254,7 @@ constexpr size_t N = 16;
 - **一条声明只声明一个名字**。`int32_t a = 1, b = 2;` 和 `int32_t a, *b;` 都不允许，所以 `*` 和 `&` 总是属于类型。
 - **不能把声明符括起来**，比如 `int32_t (x) = 1;` 和 `T(x);`。所以 `T(x);` 总是表达式。
 - **函数指针类型只能用 `using` 起别名**：`using Callback = void(*)(int32_t);`。不能直接写在变量或参数声明里。
-- C 风格的数组声明符 `int32_t a[10];` 不存在，用 `array<int32_t, 10>`（§4.5）。
+- C 风格的数组声明符 `int32_t a[10];` 不存在，用 `std::array<int32_t, 10>`（§4.5）。
 
 ### 3.2 初始化：三种写法，各管一件事
 
@@ -267,7 +267,7 @@ Point p{.x = 1.0, .y = 2.0};        // ② 聚合类型用指定初始化
 
 - ① `T x = expr;`：拷贝或移动初始化。如果 `expr` 的类型不是 `T`，只允许无损拓宽（§4.2）和 `implicit` 构造函数（§5.2）这两种转换。
 - ② `T x{args...};`：直接调用构造函数。**不会**优先匹配 `initializer_list`，所以 `std::vector<int32_t> v{10};` 就是"10 个元素"。没有用户构造函数的聚合类型可以按位置初始化，也可以用 C++20 的指定初始化。
-- ③ `T x = {elems...};`：只会匹配接受 `std::initializer_list<E>` 的构造函数，以及 `array<T, N>`。
+- ③ `T x = {elems...};`：只会匹配接受 `std::initializer_list<E>` 的构造函数，以及 `std::array<T, N>`（给它的元素赋初值，见 §4.5）。
 - **`T x(args);` 这种写法不存在**，所以没有 most vexing parse。
 - `auto x = {1, 2};` 和 `auto x{1};` 不允许，避免 C++ 里推导出 `initializer_list` 的意外。
 
@@ -378,8 +378,46 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
 
 ### 4.5 数组
 
-- **没有 C 数组。** `array<T, N>` 是语言内建的值类型，可以拷贝、可以按值返回，**不会退化成指针**，写法和 `std::array` 一样。
-- `std::span<T>` 和 C++20 的 `std::span` 一样。
+- **没有 C 数组。** 定长数组是 `std::array<T, N>`：一个值，可以拷贝、赋值、按值传递和返回，**不会退化成指针**，写法和 C++ 的 `std::array` 一样。
+- 看一段连续元素用 `std::span<T>`（只读是 `std::span<const T>`），和 C++20 的 `std::span` 一样，没有静态长度（见下）。
+
+#### `std::array<T, N>`（M6b）
+
+```cpp
+std::array<int32_t, 3> a = {1, 2, 3};
+std::array<int32_t, 5> zeros{};
+std::array b = {1.5, 2.5};                       // array<double, 2>
+constexpr std::array<int64_t, 3> weights = {1, 10, 100};
+std::array<std::array<int32_t, 2>, 2> grid = {{1, 2}, {3, 4}};
+
+template <typename T, size_t N>
+size_t count(const std::array<T, N>& a) { return N; }
+```
+
+- 源码在 `lib/std/array.kn`，是标准库里的类模板，需要 `import std;`，和 C++ 要 `#include <array>` 一样。成员函数都用普通的 Kern 写：`size`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`（迭代器是指针）、`fill`、`swap`、`==`（要求 `std::equality_comparable<T>`）。`[]`、`front`、`back` 检查（`std::array: index 3 is out of range, the size is 3`）。
+- **元素的存储是编译器提供的**：类里唯一的成员写成 `T elems_[N];`，这种写法只有标准库能用，别处写会报 "C arrays are not part of Kern"。编译器把它当作 N 个依次排列的 `T`：逐个创建、拷贝、移动、赋值，析构时最后一个先析构；元素可平凡拷贝时整个 `array` 也可平凡拷贝（拷贝是一次 `memcpy`）。在标准库外面写 `a.elems_` 报错，提示用 `data()`、`[]` 或 range-for。
+- 设计上考虑过把 `array` 做成新的一种内建类型（规范原来就是这么写的，不需要 `std::`）。没有采用：那样成员函数、模板实参推导、符号名、模块接口都要在编译器里各写一遍；现在只有存储是特殊的，其余都是现成的类模板机制，比如 `const std::array<T, N>&` 推导 `N` 不需要任何新代码。
+- **初始化**：`std::array` 没有构造函数，是聚合。`a{1, 2, 3}` 和 `a = {1, 2, 3}` 都按顺序给元素赋值，值少于 N 时其余元素按没有值的方式创建（数字为零，类用默认构造函数，没有就报错），多于 N 在编译时报错。`= {...}` 里写成 `{...}` 的元素是 `E{...}`，和列表一样。`std::array<int32_t, 3> a;` 报错，提示写 `a{}`：Kern 的变量都要有值（§3.2），C++ 在这里留下的是不确定的值。
+- **类模板实参推导**：`std::array a{1, 2, 3}` 和 `std::array a = {1, 2, 3}` 是 `array<int32_t, 3>`，和 C++ 的推导指引一样，元素类型必须一致。
+- 可以做命名空间作用域的 `constexpr` 常量（查表用），放在只读数据段里。还不能在常量表达式里读元素，因为还没有 `constexpr` 函数。
+- `array<T, 0>` 占一个字节，`front()`、`back()` 报错。
+- 和 C++ 的差别：没有 `at`（§4.5 开头说过）、`rbegin`/`rend`、`<=>`、`std::get<I>`、`to_array`；没有结构化绑定。
+
+#### `std::span<T>`（M6b）
+
+```cpp
+int64_t sum(std::span<const int32_t> xs);
+std::vector<int32_t> v = {1, 2, 3};
+std::array<int32_t, 2> a = {4, 5};
+sum(v); sum(a); sum(make_vector());           // 都可以
+std::span<int32_t> s = v;
+sum(s.subspan(1, 2));
+```
+
+- 源码在 `lib/std/span.kn`：一个指针和一个元素个数。可以从指针加个数构造，也可以从任何 `data()` 给出 `T*`、`size()` 给出 `size_t` 的对象隐式构造（`std::vector`、`std::array`、另一个 `span`），这个构造函数是构造函数模板，条件写在 `requires` 上。
+- 和 C++ 一样，能改元素的 `span<T>` 只能从有名字的对象（或另一个 `span`）构造；`span<const T>` 也接受临时对象，所以 `sum(make_vector())` 可以写。从临时对象造 `span<T>` 时报错会说明原因。`std::span<const int32_t> s = make_vector();` 得到的是悬空的视图，和 C++、和 `string_view` 一样，Kern 现在不查。
+- 成员：`size`、`size_bytes`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`、`first(n)`、`last(n)`、`subspan(offset)`、`subspan(offset, count)`。`[]`、`front`、`back`、`first`、`last`、`subspan` 都检查，C++ 里后三个越界是 UB。
+- 和 C++ 的差别：**没有静态长度** `span<T, N>`。C++ 靠偏特化让静态长度的 `span` 只存一个指针，Kern 没有偏特化（§8.2），做出来也要多存一个长度；要编译期长度就传 `std::array<T, N>&`。没有类模板实参推导（`std::span s = v;` 要写成 `std::span<int32_t> s = v;`），C++ 靠推导指引，Kern 没有。没有 `as_bytes`。
 #### 边界检查
 
 ```cpp
@@ -1460,7 +1498,7 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 | `T(x);` 当声明 | 和函数式转换有歧义 | 本来就是声明的话，写 `T x;` |
 | `int32_t a, *b;` | 声明符语法 | 一条声明只写一个名字 |
 | `void (*f)(int32_t);` | 声明符语法 | `using F = void(*)(int32_t); F f = ...;` |
-| `int32_t a[10];` | C 数组会退化 | `array<int32_t, 10> a{};` |
+| `int32_t a[10];` | C 数组会退化 | `std::array<int32_t, 10> a{};` |
 | `(T)x` | C 风格转换 | `static_cast<T>(x)` 或 `T(x)` |
 | `enum E { A };` | 无作用域，可隐式转整数 | `enum class E { A };` |
 | `typedef` | 被 `using` 取代 | `using` |
@@ -1677,7 +1715,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M5 补缺（已完成） | §3.3 的 `constexpr` 常量、§6 的 `[[nodiscard]]`/`[[noreturn]]` 和警告、§8.7 特殊成员函数上的 `requires`、§8.8、§5.2 显式转成类类型、`std::nullopt`、`std::panic` | `test/codegen/run-constants.kn`、`run-conditional-members.kn`、`run-class-deduction.kn`、`run-conversion-to-class.kn`、`run-panic.kn`；`test/sema/constants.kn`、`nodiscard.kn`、`attributes.kn`、`conditional-members.kn`、`class-deduction.kn`；跨模块：`test/modules/constants.kn` |
 | M5（已完成） | §4.6 的 union、§9；为此补上的 §5.2 `implicit` 构造函数和转换运算符、§5.6 `operator->`、可以 import 的 `std` 模块 | `optional`、`expected` 用 Kern 写在 `lib/std/`：`test/codegen/run-optional-expected.kn`。`try`：`test/codegen/run-try.kn`、`run-try-cleanup.kn`、`test/sema/try.kn`，跨模块和增量：`test/modules/try.kn`。union：`test/codegen/run-unions.kn`。转换：`test/codegen/run-implicit.kn`、`run-conversion-operators.kn` |
 | M6（已完成） | `std`：`string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写（§4.5、§11）；为此补上的模板参数默认值、`[[no_unique_address]]`、range-for（§7.2）、字符串字面量（§1）、`operator<=>`（§5.6） | `lib/std/` 下的 `memory.kn`、`vector.kn`、`string_view.kn`、`string.kn`、`hash.kn`、`unordered_map.kn`、`compare.kn`；`test/codegen/run-unique-ptr.kn`、`run-std-vector.kn`、`run-std-string.kn`、`run-unordered-map.kn`、`run-range-for.kn`、`run-compare.kn`；边界检查的代价：`bench/bounds-checks/` |
-| M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③，**已完成**：`vector`、`string`、`unordered_map` 的列表构造函数）；内建的 `array<T, N>` 和 `std::span`（§4.5） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn`。列表：`test/codegen/run-initializer-list.kn`、`run-initializer-list-rules.kn`、`test/sema/initializer-list.kn` |
+| M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③，**已完成**：`vector`、`string`、`unordered_map` 的列表构造函数）；`std::array<T, N>` 和 `std::span`（§4.5，**已完成**） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn`。列表：`test/codegen/run-initializer-list.kn`、`run-initializer-list-rules.kn`、`test/sema/initializer-list.kn`。`array` 和 `span`：`test/codegen/run-std-array.kn`、`run-std-array-rules.kn`、`run-std-array-checks.kn`、`run-std-span.kn`、`test/sema/std-array.kn`、`std-span.kn`、`test/modules/std-array.kn` |
 | M7 | lambda | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })` |
 | M8 | §5.7 | 虚函数和 vtable |
 

@@ -1,0 +1,27 @@
+// What std::array<T, N> does not allow (spec §4.5).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+struct Raw {
+    int32_t xs[4];
+    // CHECK-DAG: :[[@LINE-1]]:13: error: C arrays are not part of Kern; use 'std::array<T, N>'
+};
+struct NoDefault {
+    NoDefault(int32_t v) {}
+};
+void use() {
+    int32_t local[3];
+    // CHECK-DAG: :[[@LINE-1]]:18: error: C arrays are not part of Kern; use 'std::array<T, N>'
+    std::array<int32_t, 3> a = {1, 2, 3};
+    int32_t* p = a.elems_;
+    // CHECK-DAG: :[[@LINE-1]]:20: error: 'elems_' is the storage of 'std::array<int32_t, 3>'; use 'data()', '[]' or a range-for
+    std::array<int32_t, 2> b = {1, 2, 3};
+    // CHECK-DAG: :[[@LINE-1]]:39: error: too many values for 'std::array<int32_t, 2>', which has 2 elements
+    std::array<int32_t, 2> c;
+    // CHECK-DAG: :[[@LINE-1]]:28: error: variable 'c' must be initialized: the elements of 'std::array<int32_t, 2>' have no default value; write 'c{}' to make them zero, or give them values: 'c{a, b, ...}'
+    std::array d = {1, 2.5};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'array' cannot be worked out from these values; write them: 'array<...>'
+    std::array<NoDefault, 2> e{NoDefault{1}};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'std::array<NoDefault, 2>' has 2 elements and 1 value is given; the others would be made with the default constructor of 'NoDefault', which it does not have
+    std::array f{};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'array' is a class template, and there are no values here to work out which one from; write its template arguments: 'array<...>'
+}

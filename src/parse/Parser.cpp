@@ -2092,9 +2092,13 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     llvm::SmallVector<TemplateParam, 2> Params;
     return wrapInventedParams(F, Params, nullptr, FirstInvented, Start);
   }
-  if (cur().is(tok::l_square)) {
-    errorAtCur("C arrays are not part of Kern; use 'array<T, N>'");
-    return nullptr;
+  // "T elems_[N];": only the standard library may write it, which is
+  // checked once the module is known (Sema::checkRecordFields).
+  Expr *Bound = nullptr;
+  if (tryConsume(tok::l_square)) {
+    Bound = parseExpression();
+    if (!Bound || !expect(tok::r_square, "after the number of elements"))
+      return nullptr;
   }
   if (cur().is(tok::comma)) {
     errorAtCur("a declaration introduces exactly one name; write a separate "
@@ -2129,6 +2133,7 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       Ctx.create<FieldDecl>(Type, Name.getText(), Name.getLocation(), Access,
                             DefaultInit, Index, rangeFrom(Start));
   Field->setPack(FieldPacks);
+  Field->setBound(Bound);
   Field->setNoUniqueAddress(std::exchange(PendingNoUniqueAddress, false));
   return Field;
 }
@@ -2673,7 +2678,7 @@ VarDecl *Parser::parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
                " = ...'");
     return nullptr;
   } else if (cur().is(tok::l_square)) {
-    errorAtCur("C arrays are not part of Kern; use 'array<T, N>'");
+    errorAtCur("C arrays are not part of Kern; use 'std::array<T, N>'");
     return nullptr;
   } else if (InForInit && cur().is(tok::colon)) {
     // "for (T x : range)": each time round x is "*<begin>" (RangeForStmt).

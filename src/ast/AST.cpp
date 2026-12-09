@@ -243,6 +243,8 @@ kern::TypeLayout kern::getLayout(QualType T) {
       if (!IsUnion && F->takesNoRoom())
         continue;
       TypeLayout Member = getLayout(F->getType());
+      if (F->isArray())
+        Member.Size *= F->getCount();
       // The members of a union all start at the beginning.
       L.Size = IsUnion ? std::max(L.Size, Member.Size)
                        : llvm::alignTo(L.Size, Member.Align) + Member.Size;
@@ -275,6 +277,9 @@ bool kern::isEmptyClass(QualType T) {
 }
 
 bool kern::FieldDecl::takesNoRoom() const {
+  // "T elems_[0]": std::array<T, 0>.
+  if (Bound && Count == 0)
+    return true;
   return NoUniqueAddress && isEmptyClass(Ty);
 }
 
@@ -540,6 +545,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
           F->getTypeRepr(), F->getName(), F->getNameLoc(), F->getAccess(),
           F->getDefaultInit(), Fields.size(), F->getRange()));
       Fields.back()->setNoUniqueAddress(F->isNoUniqueAddress());
+      Fields.back()->setBound(F->getBound());
       if (F->isPack()) {
         Fields.back()->setPack(F->getPacks());
         Fields.back()->setPackIndex(K);

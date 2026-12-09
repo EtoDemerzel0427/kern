@@ -456,6 +456,17 @@ public:
   int getPackIndex() const { return PackIndex; }
   void setPackIndex(unsigned I) { PackIndex = I; }
 
+  /// "T elems_[N];", which only the standard library may write: N objects
+  /// of type T one after the other, the storage of std::array (spec
+  /// §4.5). Naming the member gives the first of them. The compiler
+  /// creates, copies and destroys them one at a time, as it does members.
+  bool isArray() const { return Bound; }
+  Expr *getBound() const { return Bound; }
+  void setBound(Expr *E) { Bound = E; }
+  /// N, known once the type is resolved.
+  uint64_t getCount() const { return Count; }
+  void setCount(uint64_t N) { Count = N; }
+
   /// "[[no_unique_address]] D deleter;"
   bool isNoUniqueAddress() const { return NoUniqueAddress; }
   void setNoUniqueAddress(bool V = true) { NoUniqueAddress = V; }
@@ -473,6 +484,8 @@ private:
   AccessSpecifier Access;
   llvm::ArrayRef<llvm::StringRef> Packs;
   int PackIndex = -1;
+  Expr *Bound = nullptr;
+  uint64_t Count = 0;
   bool NoUniqueAddress = false;
 };
 

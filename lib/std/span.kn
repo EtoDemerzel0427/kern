@@ -1,0 +1,98 @@
+// std::span<T>: elements that somebody else owns, one after the other -
+// where the first one is and how many there are. "std::span<const T>"
+// only reads them. As with string_view, a span is no good once what it
+// looks at is gone or has moved.
+//
+// A span is made from anything with data() and size() that give T*
+// (std::array, std::vector, another span), or from a pointer and a
+// count. As in C++, "span<T>", which can change the elements, is made
+// only from an object that has a name or from another span, while
+// "span<const T>" also takes a temporary, so that "sum(make_vector())"
+// works; "std::span<const int32_t> s = make_vector();" leaves s viewing
+// elements that are gone, as with string_view.
+//
+// What differs from C++ (spec §4.5): operator[], front, back, first, last
+// and subspan check, and "s.unchecked(i)" does not. There is no static
+// extent, "span<T, N>": without partial specialization (spec §8.2) it
+// would store the size all the same; a fixed number of elements is
+// "std::array<T, N>&".
+
+export template <typename T>
+class span {
+public:
+    span() : data_{nullptr}, size_{0} {}
+    span(T* data, size_t size) : data_{data}, size_{size} {}
+
+    /// "std::span<const int32_t> s = v;": a std::vector, a std::array,
+    /// another span.
+    /// R is "X&" for an object with a name (spec §8.5), so the first
+    /// condition says: T is const, or the object has a name.
+    template <typename R>
+        requires (std::is_same_v<const T, T> || std::is_same_v<R&, R>) &&
+                 requires(R& r) {
+                     { r.data() } -> std::convertible_to<T*>;
+                     { r.size() } -> std::same_as<size_t>;
+                 }
+    implicit span(R&& range) : data_{range.data()}, size_{range.size()} {}
+
+    size_t size() const { return size_; }
+    size_t size_bytes() const { return size_ * sizeof(T); }
+    bool empty() const { return size_ == 0; }
+    T* data() const { return data_; }
+
+    T& operator[](size_t i) const {
+        if (i >= size_) {
+            fail_index(c"std::span", i, size_);
+        }
+        return data_[i];
+    }
+    T& unchecked(size_t i) const { return data_[i]; }
+    T& front() const {
+        if (size_ == 0) {
+            fail_empty(c"std::span", c"front");
+        }
+        return data_[0];
+    }
+    T& back() const {
+        if (size_ == 0) {
+            fail_empty(c"std::span", c"back");
+        }
+        return data_[size_ - 1];
+    }
+    T* begin() const { return data_; }
+    T* end() const { return data_ + size_; }
+
+    /// The first count elements.
+    span first(size_t count) const {
+        if (count > size_) {
+            fail_index(c"std::span::first", count, size_);
+        }
+        return span{data_, count};
+    }
+    /// The last count elements.
+    span last(size_t count) const {
+        if (count > size_) {
+            fail_index(c"std::span::last", count, size_);
+        }
+        return span{data_ + (size_ - count), count};
+    }
+    /// From offset to the end.
+    span subspan(size_t offset) const {
+        if (offset > size_) {
+            fail_index(c"std::span::subspan", offset, size_);
+        }
+        return span{data_ + offset, size_ - offset};
+    }
+    /// count elements from offset.
+    span subspan(size_t offset, size_t count) const {
+        if (offset > size_ || count > size_ - offset) {
+            fail_index(c"std::span::subspan", offset > size_ ? offset : offset + count,
+                       size_);
+        }
+        return span{data_ + offset, count};
+    }
+
+private:
+    T* data_;
+    size_t size_;
+};

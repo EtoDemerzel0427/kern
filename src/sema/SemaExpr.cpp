@@ -206,6 +206,30 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
       Msg += "; '" + toString(To.withoutConst()) + "' has a constructor "
              "that takes this value, but it is not marked 'implicit', so "
              "write '" + toString(To.withoutConst()) + "{...}'";
+    // "std::span<int32_t> s = make_vector();": "span(R&& range)" requires
+    // that R be "X&", an object with a name, and this is a temporary.
+    for (const TemplateDecl *CT : R->getConstructorTemplates()) {
+      const auto *Ctor = cast<FunctionDecl>(CT->getPattern());
+      if (Found || isLValue(E) || !From->isRecord() || !Ctor->isConverting() ||
+          CT->getParams().size() != 1 || Ctor->getParams().size() != 1)
+        continue;
+      const auto *Ref = llvm::dyn_cast_or_null<ReferenceTypeRepr>(
+          Ctor->getParams()[0]->getTypeRepr());
+      const auto *Named = Ref && Ref->isRValue()
+                              ? dyn_cast<NamedTypeRepr>(Ref->getReferent())
+                              : nullptr;
+      if (!Named || Named->isConst() || Named->hasTemplateArgs() ||
+          Named->getName() != CT->getParams()[0].Name)
+        continue;
+      if (checkTemplateConstraint(CT, {TemplateArg(From)}, nullptr) ||
+          !checkTemplateConstraint(
+              CT, {TemplateArg(Ctx.getReferenceType(From, false))}, nullptr))
+        continue;
+      Found = true;
+      Msg += "; '" + toString(To.withoutConst()) + "' is made from a '" +
+             toString(From.withoutConst()) + "' only if it has a name, and "
+             "this one is a temporary; store it in a variable first";
+    }
   }
   if (From->isRecord() && !To->isRecord()) {
     bool Ambiguous = false;
@@ -2173,6 +2197,15 @@ QualType Sema::checkMember(MemberExpr *E) {
   }
   if (!checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
     return {};
+  // The storage of std::array: naming it gives only the first element,
+  // which is how the library itself gets at the elements.
+  if (F->isArray() && (!CurModule || CurModule->getNamespace() != "std")) {
+    error(E->getNameLoc(),
+          "'" + E->getName() + "' is the storage of '" + toString(R->getType()) +
+              "'; use 'data()', '[]' or a range-for",
+          E->getRange());
+    return {};
+  }
   setTarget(E, F);
   if (!F->getType())
     return {};
@@ -2251,6 +2284,12 @@ QualType Sema::checkInitList(InitListExpr *E) {
     // initializer, or zero if they have none, as in C++.
     const RecordDecl *R = Ty->getRecordDecl();
     llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+    // std::array: the values are its elements, each of which is like a
+    // member here.
+    const FieldDecl *Elements =
+        Fields.size() == 1 && Fields[0]->isArray() ? Fields[0] : nullptr;
+    size_t Slots = Elements ? Elements->getCount() : Fields.size();
+    auto SlotField = [&](size_t I) { return Elements ? Elements : Fields[I]; };
 
     // "Meters(f)" where the class of f has a conversion operator to
     // Meters: the type is written out, so the operator need not be
@@ -2335,17 +2374,19 @@ QualType Sema::checkInitList(InitListExpr *E) {
                 "', a value");
       note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
       Valid = false;
-    } else if (Valid && Args.size() > Fields.size()) {
-      error(Args[Fields.size()]->getLoc(),
-            "too many values for '" + R->getName() + "', which has " +
-                llvm::Twine(Fields.size()) +
-                (Fields.size() == 1 ? " member" : " members"));
+    } else if (Valid && Args.size() > Slots) {
+      error(Args[Slots]->getLoc(),
+            "too many values for '" +
+                (Elements ? toString(Ty) : R->getName().str()) +
+                "', which has " + llvm::Twine(Slots) +
+                (Elements ? (Slots == 1 ? " element" : " elements")
+                          : (Slots == 1 ? " member" : " members")));
       note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
       Valid = false;
     }
     for (unsigned I = 0; I != Args.size(); ++I) {
       QualType FieldTy =
-          Valid && I < Fields.size() ? Fields[I]->getType() : QualType();
+          Valid && I < Slots ? SlotField(I)->getType() : QualType();
       Expr *Converted = nullptr;
       // (Checked already as well: the values a template's arguments
       // were worked out from.)
@@ -2363,14 +2404,26 @@ QualType Sema::checkInitList(InitListExpr *E) {
     // The members without a value are created from their defaults. In a
     // union that is one member: the one with a default value, or else
     // the first.
-    for (size_t I = Args.size(); Valid && I < Fields.size(); ++I) {
-      const FieldDecl *F = Fields[I];
+    for (size_t I = Args.size(); Valid && I < Slots; ++I) {
+      const FieldDecl *F = SlotField(I);
+      if (Elements && I != Args.size())
+        break; // the same for each element
       if (R->isUnion() && (I != 0 || R->getDefaultUnionMember()))
         break;
       if (F->getDefaultInit() || !F->getType() || !F->getType()->isRecord())
         continue;
       const RecordDecl *Member = F->getType()->getRecordDecl();
-      if (Member->hasConstructors() && !findDefaultConstructor(Member)) {
+      if (Member->hasConstructors() && !findDefaultConstructor(Member) &&
+          Elements) {
+        error(E->getLoc(),
+              "'" + toString(Ty) + "' has " + llvm::Twine(Slots) +
+                  " elements and " + llvm::Twine(Args.size()) +
+                  (Args.size() == 1 ? " value is" : " values are") +
+                  " given; the others would be made with the default "
+                  "constructor of '" + Member->getName() + "', which it "
+                  "does not have");
+        Valid = false;
+      } else if (Member->hasConstructors() && !findDefaultConstructor(Member)) {
         error(E->getLoc(), "no value is given for member '" + F->getName() +
                                "', and '" + Member->getName() +
                                "' has no default constructor");
@@ -2954,6 +3007,25 @@ QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
           "in a declaration whose type is given: 'T x = {...};'",
           E->getRange());
     return Fail();
+  }
+
+  // "std::array<int32_t, 3> a = {1, 2, 3};" gives the elements their
+  // values, as "a{1, 2, 3}" does (spec §3.2 ③). An element written
+  // "{...}" is "E{...}", as in a list.
+  if (const RecordDecl *R = Ty->isRecord() ? Ty->getRecordDecl() : nullptr;
+      R && !R->hasConstructors() && R->getFields().size() == 1 &&
+      R->getFields()[0]->isArray()) {
+    QualType Elem = R->getFields()[0]->getType();
+    for (Expr *Arg : Elems)
+      if (auto *Inner = dyn_cast<InitListExpr>(Arg);
+          Inner && Inner->isBracedList()) {
+        setType(Inner, Elem);
+        Valid &= !checkInitList(Inner).isNull();
+      }
+    if (!Valid)
+      return {};
+    setType(E, Ty);
+    return checkInitList(E);
   }
 
   ListInit Info;

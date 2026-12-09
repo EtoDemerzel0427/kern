@@ -1,0 +1,18 @@
+import std;
+
+export struct Grid {
+    std::array<int32_t, 5> cells;
+};
+
+export constexpr std::array<int64_t, 3> weights = {1, 10, 100};
+
+export std::array<int64_t, 3> triple(int64_t v) {
+    return std::array<int64_t, 3>{v, 2 * v, 3 * v};
+}
+
+export int64_t total(std::span<const int64_t> xs) {
+    int64_t s = 0;
+    for (size_t i = 0; i < xs.size(); ++i)
+        s += xs[i] * weights[i % 3];
+    return s;
+}

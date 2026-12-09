@@ -1,0 +1,25 @@
+// The checked accesses of std::array stop the program with a message
+// (spec §4.5).
+// RUN: %kernc %s -o %t
+// RUN: not --crash %t 2>&1 | FileCheck %s --check-prefix=INDEX
+// INDEX: std::array: index 3 is out of range, the size is 3
+// RUN: not --crash %t 2 2>&1 | FileCheck %s --check-prefix=FRONT
+// FRONT: std::array: front() of an empty container
+// RUN: %t 2 3 | FileCheck %s --check-prefix=UNCHECKED
+// UNCHECKED: 7
+
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main(int32_t argc, char** argv) {
+    std::array<int32_t, 3> a{3, 5, 7};
+    std::array<int32_t, 0> none{};
+    switch (argc) {
+    case 1: return a[size_t(argc) + 2];
+    case 2: return none.front();
+    default: break;
+    }
+    printf(c"%d\n", a.unchecked(2));
+    return 0;
+}

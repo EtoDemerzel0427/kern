@@ -113,6 +113,9 @@ private:
     /// function returns before the object is complete, which "try" in b
     /// can do. The number says which object.
     unsigned Partial = 0;
+    /// The elements of std::array (FieldDecl::isArray): Count objects of
+    /// type Ty from Addr on, destroyed last first.
+    uint64_t Count = 1;
   };
   static bool needsDestruction(QualType T) {
     return T->isRecord() && T->getRecordDecl()->needsDestruction();
@@ -121,6 +124,20 @@ private:
   /// one, the destructors of its members.
   void emitDestroy(Value Addr, QualType T);
   void emitCleanup(const Cleanup &C);
+  /// Calls Each with the address of each of Count objects of type Elem
+  /// that follow one another from First, the last first if Reverse. Many
+  /// of them make a loop.
+  void forEachElement(Value First, QualType Elem, uint64_t Count,
+                      bool Reverse, llvm::function_ref<void(Value)> Each);
+  /// Each for the member at Addr, or for each of its elements if it is
+  /// the storage of std::array.
+  void forEachObjectOf(const FieldDecl *F, Value Addr, bool Reverse,
+                       llvm::function_ref<void(Value)> Each) {
+    if (F->isArray())
+      forEachElement(Addr, F->getType(), F->getCount(), Reverse, Each);
+    else
+      Each(Addr);
+  }
   /// Destroys the variables of every scope being left, down to Depth
   /// entries on the stack, without forgetting them: used by break,
   /// continue and return, after which the scopes are still open in the
@@ -212,6 +229,14 @@ private:
   /// wrote one, member by member if the constructor is the compiler's, or
   /// as plain bytes if nothing in the class needs more than that.
   void emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMove);
+  /// One member or element: a class with emitCopyOrMove, anything else
+  /// by loading and storing it.
+  void copyOrMoveOne(Value To, Value From, QualType T, bool IsMove) {
+    if (isAggregate(T))
+      emitCopyOrMove(To, From, T, IsMove);
+    else
+      B.store(B.load(From, T), To, T);
+  }
   Value emitMemberAddress(const MemberExpr *E);
   /// The address a reference bound to E holds: the object E names, or a
   /// temporary made to hold E's value.
@@ -393,10 +418,12 @@ Lowerer::Impl::lower(const FunctionDecl *F, const BodyInfo &FunctionInfo) {
     // Not those of a union: what its destructor does is all that happens.
     const RecordDecl *R = F->getParent();
     for (const FieldDecl *Field : R->getFields())
-      if (!R->isUnion() && needsDestruction(Field->getType()))
+      if (!R->isUnion() && needsDestruction(Field->getType()) &&
+          !(Field->isArray() && Field->getCount() == 0))
         Cleanups.push_back(
             {B.field(ThisValue, R->getType(), Field->getIndex()),
-             Field->getType(), {}});
+             Field->getType(), {}, 0,
+             Field->isArray() ? Field->getCount() : 1});
   }
 
   emitStmt(F->getBody());
@@ -443,10 +470,16 @@ void Lowerer::Impl::emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMov
   for (const FieldDecl *F : R->getFields()) {
     Value To = B.field(Dest, T, F->getIndex());
     Value From = B.field(Src, T, F->getIndex());
-    if (isAggregate(F->getType()))
-      emitCopyOrMove(To, From, F->getType(), IsMove);
-    else
-      B.store(B.load(From, F->getType()), To, F->getType());
+    QualType FT = F->getType();
+    if (!F->isArray()) {
+      copyOrMoveOne(To, From, FT, IsMove);
+      continue;
+    }
+    // std::array: the elements in the same places in both objects.
+    forEachElement(To, FT, F->getCount(), false, [&](Value Elem) {
+      Value Distance = B.ptrDiff(Elem, To, FT);
+      copyOrMoveOne(Elem, B.offset(From, Distance, FT), FT, IsMove);
+    });
   }
 }
 
@@ -483,10 +516,20 @@ void Lowerer::Impl::emitAssign(Value Dest, Value Src, QualType T, bool IsMove) {
   for (const FieldDecl *F : R->getFields()) {
     Value To = B.field(Dest, T, F->getIndex());
     Value From = B.field(Src, T, F->getIndex());
-    if (isAggregate(F->getType()))
-      emitAssign(To, From, F->getType(), IsMove);
-    else
-      B.store(B.load(From, F->getType()), To, F->getType());
+    QualType FT = F->getType();
+    auto AssignOne = [&](Value ToElem, Value FromElem) {
+      if (isAggregate(FT))
+        emitAssign(ToElem, FromElem, FT, IsMove);
+      else
+        B.store(B.load(FromElem, FT), ToElem, FT);
+    };
+    if (!F->isArray()) {
+      AssignOne(To, From);
+      continue;
+    }
+    forEachElement(To, FT, F->getCount(), false, [&](Value Elem) {
+      AssignOne(Elem, B.offset(From, B.ptrDiff(Elem, To, FT), FT));
+    });
   }
 }
 
@@ -575,7 +618,8 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
     else if (F->getDefaultInit())
       emitDefaultMemberInit(R, F, Addr);
     else
-      emitDefaultInit(Addr, F->getType());
+      forEachObjectOf(F, Addr, false,
+                      [&](Value A) { emitDefaultInit(A, F->getType()); });
   }
 }
 
@@ -845,19 +889,57 @@ void Lowerer::Impl::emitDestroy(Value Addr, QualType T) {
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
   for (size_t I = Fields.size(); I-- > 0;)
     if (needsDestruction(Fields[I]->getType()))
-      emitDestroy(B.field(Addr, T, I), Fields[I]->getType());
+      forEachObjectOf(Fields[I], B.field(Addr, T, I), /*Reverse=*/true,
+                      [&](Value A) { emitDestroy(A, Fields[I]->getType()); });
+}
+
+void Lowerer::Impl::forEachElement(Value First, QualType Elem, uint64_t Count,
+                                   bool Reverse,
+                                   llvm::function_ref<void(Value)> Each) {
+  if (Count == 0)
+    return;
+  if (Count == 1) {
+    Each(First);
+    return;
+  }
+  // for (i = 0; i != Count; ++i), or for (i = Count; i != 0; --i) with
+  // the element before i. The optimizer unrolls what is worth it.
+  Value Index = B.slot(Int64, "elem.i");
+  B.store(B.constInt(Int64, Reverse ? Count : 0), Index, Int64);
+  Block Cond = B.createBlock("elems.cond");
+  Block Body = B.createBlock("elems.body");
+  Block Done = B.createBlock("elems.done");
+  B.jump(Cond);
+  B.setInsertPoint(Cond);
+  Value I = B.load(Index, Int64);
+  B.branch(B.binary(Op::Ne, I, B.constInt(Int64, Reverse ? 0 : Count), Int64),
+           Body, Done);
+  B.setInsertPoint(Body);
+  Value At = Reverse ? B.binary(Op::Sub, I, B.constInt(Int64, 1), Int64) : I;
+  Each(B.offset(First, At, Elem));
+  B.store(Reverse ? At : B.binary(Op::Add, At, B.constInt(Int64, 1), Int64),
+          Index, Int64);
+  B.jump(Cond);
+  B.setInsertPoint(Done);
 }
 
 void Lowerer::Impl::emitCleanup(const Cleanup &C) {
+  auto Destroy = [&] {
+    if (C.Count == 1)
+      emitDestroy(C.Addr, C.Ty);
+    else
+      forEachElement(C.Addr, C.Ty, C.Count, /*Reverse=*/true,
+                     [&](Value A) { emitDestroy(A, C.Ty); });
+  };
   if (!C.Flag) {
-    emitDestroy(C.Addr, C.Ty);
+    Destroy();
     return;
   }
-  Block Destroy = B.createBlock("cleanup");
+  Block DestroyBlock = B.createBlock("cleanup");
   Block Done = B.createBlock("cleanup.done");
-  B.branch(B.load(C.Flag, Bool), Destroy, Done);
-  B.setInsertPoint(Destroy);
-  emitDestroy(C.Addr, C.Ty);
+  B.branch(B.load(C.Flag, Bool), DestroyBlock, Done);
+  B.setInsertPoint(DestroyBlock);
+  Destroy();
   // Reset for the next time this expression runs, in a loop for example.
   B.store(B.constInt(Bool, 0), C.Flag, Bool);
   B.jump(Done);
@@ -906,7 +988,8 @@ void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T) {
     if (F->getDefaultInit())
       emitDefaultMemberInit(R, F, Addr);
     else
-      emitDefaultInit(Addr, F->getType());
+      forEachObjectOf(F, Addr, false,
+                      [&](Value A) { emitDefaultInit(A, F->getType()); });
   }
 }
 
@@ -1006,6 +1089,34 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
   }
   unsigned Object = ++NumPartialObjects;
   bool AnyPartial = false;
+  if (R->getFields().size() == 1 && R->getFields()[0]->isArray()) {
+    // std::array: the values go to the first elements, and the rest are
+    // created as they are without one.
+    const FieldDecl *F = R->getFields()[0];
+    QualType Elem = F->getType();
+    Value First = B.field(Dest, typeOf(E), 0);
+    for (size_t I = 0; I != Args.size(); ++I) {
+      Value Addr = I == 0 ? First : B.offset(First, B.constInt(Int64, I), Elem);
+      emitInit(Args[I], Addr, Elem);
+      if (I + 1 < Args.size() && needsDestruction(Elem)) {
+        Temporaries.push_back({Addr, Elem, {}, Object});
+        AnyPartial = true;
+      }
+    }
+    if (Args.size() < F->getCount()) {
+      // Creating an element without a value cannot leave the function
+      // early, so nothing has to be undone after this point.
+      Value Rest = Args.empty()
+                       ? First
+                       : B.offset(First, B.constInt(Int64, Args.size()), Elem);
+      forEachElement(Rest, Elem, F->getCount() - Args.size(), false,
+                     [&](Value A) { emitDefaultInit(A, Elem); });
+    }
+    if (AnyPartial)
+      llvm::erase_if(Temporaries,
+                     [&](const Cleanup &C) { return C.Partial == Object; });
+    return;
+  }
   for (const FieldDecl *F : R->getFields()) {
     Value Addr = B.field(Dest, typeOf(E), F->getIndex());
     if (F->getIndex() < Args.size())

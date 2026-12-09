@@ -1,0 +1,94 @@
+// std::array<T, N>: N objects of type T inside the object itself. It is
+// a value like any class: copied, moved, assigned and returned whole,
+// and it never turns into a pointer (spec §4.5).
+//
+// The elements are its one member, "T elems_[N]", which only the
+// standard library can write. The compiler creates, copies, assigns and
+// destroys them one at a time, as it does members, so an array of
+// trivially copyable elements is trivially copyable. The class has no
+// constructors: "array<int32_t, 3> a{1, 2, 3}" and "= {1, 2, 3}" give the
+// first elements their values and the rest are zero, as in C++, and
+// "std::array a = {1, 2, 3}" works out T and N.
+//
+// What differs from C++: operator[], front and back check (spec §4.5), and
+// "a.unchecked(i)" is the access that does not.
+
+export template <typename T, size_t N>
+class array {
+public:
+    // Naming the member gives the first element (FieldDecl::isArray).
+    T elems_[N];
+
+    size_t size() const { return N; }
+    bool empty() const { return N == 0; }
+
+    T* data() { return &elems_; }
+    const T* data() const { return &elems_; }
+
+    T& operator[](size_t i) {
+        if (i >= N) {
+            fail_index(c"std::array", i, N);
+        }
+        return data()[i];
+    }
+    const T& operator[](size_t i) const {
+        if (i >= N) {
+            fail_index(c"std::array", i, N);
+        }
+        return data()[i];
+    }
+    T& unchecked(size_t i) { return data()[i]; }
+    const T& unchecked(size_t i) const { return data()[i]; }
+
+    T& front() {
+        if (N == 0) {
+            fail_empty(c"std::array", c"front");
+        }
+        return data()[0];
+    }
+    const T& front() const {
+        if (N == 0) {
+            fail_empty(c"std::array", c"front");
+        }
+        return data()[0];
+    }
+    T& back() {
+        if (N == 0) {
+            fail_empty(c"std::array", c"back");
+        }
+        return data()[N - 1];
+    }
+    const T& back() const {
+        if (N == 0) {
+            fail_empty(c"std::array", c"back");
+        }
+        return data()[N - 1];
+    }
+
+    T* begin() { return data(); }
+    T* end() { return data() + N; }
+    const T* begin() const { return data(); }
+    const T* end() const { return data() + N; }
+
+    /// Every element becomes a copy of value.
+    void fill(const T& value) {
+        for (size_t i = 0; i < N; ++i) {
+            data()[i] = value;
+        }
+    }
+
+    void swap(array& other) {
+        for (size_t i = 0; i < N; ++i) {
+            std::swap(data()[i], other.data()[i]);
+        }
+    }
+
+    bool operator==(const array& other) const requires equality_comparable<T> {
+        for (size_t i = 0; i < N; ++i) {
+            if (!(data()[i] == other.data()[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+};

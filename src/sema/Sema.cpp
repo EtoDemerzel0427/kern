@@ -660,6 +660,28 @@ void Sema::checkRecordFields(RecordDecl *R) {
     F->setType(Ty);
     if (!Ty)
       R->setInvalid();
+    if (F->isArray()) {
+      const ModuleDecl *M = R->getModule();
+      if (!M || M->getNamespace() != "std") {
+        error(F->getNameLoc(),
+              "C arrays are not part of Kern; use 'std::array<T, N>'");
+        R->setInvalid();
+      } else if (R->isUnion() || R->getFields().size() != 1 ||
+                 F->isPack() || F->getDefaultInit()) {
+        // What std::array needs, and all the compiler handles.
+        error(F->getNameLoc(), "a member with a number of elements is the "
+                               "only member of a class that is not a union, "
+                               "and has no default value");
+        R->setInvalid();
+      } else if (Ty) {
+        std::optional<uint64_t> N = checkValueArg(
+            F->getBound(), Ctx.getBuiltinType(BuiltinTypeKind::Size));
+        if (N)
+          F->setCount(*N);
+        else
+          R->setInvalid();
+      }
+    }
 
     if (F->getPackIndex() > 0)
       continue; // one name for all the elements
@@ -2210,6 +2232,32 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
   llvm::SmallVector<const ConstValue *, 8> Members;
   for (const FieldDecl *F : R->getFields()) {
     const ConstValue *Member;
+    if (F->isArray()) {
+      // std::array: an Aggregate of its elements, the values and then
+      // what an element is without one; all zero is Zero.
+      const ConstValue *Rest = nullptr;
+      if (Args.size() < F->getCount() &&
+          !(Rest = constantValue(nullptr, F->getType())))
+        return nullptr;
+      llvm::SmallVector<const ConstValue *, 16> Elements;
+      bool AllZero = !Rest || Rest->TheKind == ConstValue::Zero;
+      for (Expr *Arg : Args) {
+        const ConstValue *Element = constantValue(Arg, F->getType());
+        if (!Element)
+          return nullptr;
+        AllZero &= Element->TheKind == ConstValue::Zero;
+        Elements.push_back(Element);
+      }
+      if (AllZero) {
+        Members.push_back(Make(ConstValue::Zero));
+        continue;
+      }
+      Elements.resize(F->getCount(), Rest);
+      ConstValue *All = Make(ConstValue::Aggregate);
+      All->Members = Ctx.copyArray<const ConstValue *>(Elements);
+      Members.push_back(All);
+      continue;
+    }
     if (F->getIndex() < Args.size()) {
       Member = constantValue(Args[F->getIndex()], F->getType());
     } else if (F->getDefaultInit()) {
@@ -2457,7 +2505,16 @@ void Sema::checkLocalVar(VarDecl *V) {
                   V->getName() + "{}' for zero");
         return;
       }
-      if (const FieldDecl *F = findUninitializedField(Ty->getRecordDecl())) {
+      if (const FieldDecl *F = findUninitializedField(Ty->getRecordDecl());
+          F && F->isArray()) {
+        // "std::array<int32_t, 3> a;", which C++ leaves unknown.
+        error(V->getNameLoc(),
+              "variable '" + V->getName() + "' must be initialized: the "
+              "elements of '" + toString(Ty) + "' have no default value; "
+              "write '" + V->getName() + "{}' to make them zero, or give "
+              "them values: '" + V->getName() + "{a, b, ...}'");
+        return;
+      } else if (F) {
         error(V->getNameLoc(),
               "variable '" + V->getName() + "' must be initialized: member '" +
                   F->getName() + "' has no default value; write '" +
