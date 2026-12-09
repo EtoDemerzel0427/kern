@@ -198,6 +198,10 @@ private:
   /// initializer is written for it.
   void emitDefaultInit(Value Dest, QualType T);
   void emitInitList(const InitListExpr *E, Value Dest);
+  /// "T x = {1, 2, 3};" (spec §3.2 ③): the elements in an array on the
+  /// stack, which dies with the full expression, a std::initializer_list
+  /// that views them, and the constructor called with it.
+  void emitBracedList(const InitListExpr *E, const ListInit &L, Value Dest);
   void emitUnionInit(const RecordDecl *R, const Expr *Value0, Value Dest);
   /// Initializes member F of an object of class R, at Addr, from the
   /// default written for it in the class.
@@ -527,7 +531,8 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
   Locals[V] = Slot;
 
   {
-    FullExpr Scope(*this);
+    // "std::initializer_list<T> l = {...};" keeps its elements.
+    FullExpr Scope(*this, Keep);
     if (Var.Init) // "T x{a, b};" for a class
       emitInit(Var.Init, Slot, T);
     else if (!V->getInitArgs().empty())
@@ -934,9 +939,41 @@ void Lowerer::Impl::emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *
   Info = Outer;
 }
 
+void Lowerer::Impl::emitBracedList(const InitListExpr *E, const ListInit &L,
+                                   Value Dest) {
+  llvm::ArrayRef<Expr *> Elems = argsOf(E);
+  Value First;
+  if (Elems.empty()) {
+    First = B.constNull();
+  } else {
+    First = B.slot(L.ElemTy, "list", /*ZeroOnEntry=*/false, Elems.size());
+    for (size_t I = 0; I != Elems.size(); ++I) {
+      Value Addr = I == 0 ? First
+                          : B.offset(First, B.constInt(Int64, I), L.ElemTy);
+      emitInit(Elems[I], Addr, L.ElemTy);
+      // Destroyed with the other temporaries, last element first; an
+      // early return out of a later element destroys those made so far.
+      pushTemporary(Addr, L.ElemTy);
+    }
+  }
+  const RecordDecl *List = L.ListTy->getRecordDecl();
+  Value View = L.Ctor ? B.slot(L.ListTy, "list.view") : Dest;
+  QualType PtrTy = List->getFields()[0]->getType();
+  QualType SizeTy = List->getFields()[1]->getType();
+  B.store(First, B.field(View, L.ListTy, 0), PtrTy);
+  B.store(B.constInt(SizeTy, Elems.size()), B.field(View, L.ListTy, 1),
+          SizeTy);
+  if (L.Ctor)
+    emitCallTo(L.Ctor, {Dest, View});
+}
+
 // T{a, b}: each value initializes the member in the same position; the
 // members after the last value get their default.
 void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
+  if (const ListInit *L = Info->listInitOf(E)) {
+    emitBracedList(E, *L, Dest);
+    return;
+  }
   const RecordDecl *R = typeOf(E)->getRecordDecl();
   llvm::ArrayRef<Expr *> Args = argsOf(E);
   if (isCopy(E)) { // "T{other}" for a class without constructors

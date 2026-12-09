@@ -577,12 +577,19 @@ public:
   /// where "T(1)" has to work for every T.
   bool isParenthesized() const { return IsParenthesized; }
   void setParenthesized() { IsParenthesized = true; }
+  /// "T x = {1, 2, 3};": a list of elements, with no type written, for a
+  /// constructor that takes a std::initializer_list (spec §3.2 ③). Inside
+  /// one, an element written "{a, b}" is also one of these; it means
+  /// "E{a, b}" for the element type E.
+  bool isBracedList() const { return IsBracedList; }
+  void setBracedList() { IsBracedList = true; }
   static bool classof(const Expr *E) { return E->getKind() == K_InitList; }
 
 private:
   TypeRepr *Type;
   llvm::ArrayRef<Expr *> Args;
   bool IsParenthesized = false;
+  bool IsBracedList = false;
 };
 
 /// 'this': inside a member function, a pointer to the object the function

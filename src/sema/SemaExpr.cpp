@@ -1002,6 +1002,8 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
   case Expr::K_Member:
     return checkMember(cast<MemberExpr>(E));
   case Expr::K_InitList:
+    if (cast<InitListExpr>(E)->isBracedList())
+      return checkBracedList(cast<InitListExpr>(E), Hint);
     return checkInitList(cast<InitListExpr>(E));
   case Expr::K_This:
     return checkThis(cast<ThisExpr>(E));
@@ -2912,6 +2914,172 @@ QualType Sema::setCallResult(Expr *E, const FunctionDecl *F) {
   } else {
     setType(E, Ret.withoutConst());
   }
+  return typeOf(E);
+}
+
+QualType Sema::listConstructorElement(const FunctionDecl *C) const {
+  if (!C->getReturnType() || C->getParams().size() != 1 ||
+      !C->getParams()[0]->getType())
+    return {};
+  QualType P = C->getParams()[0]->getType();
+  // By value, as in C++'s own classes, or by "const&" or "&&"; a list
+  // that can be changed is not something "{...}" gives.
+  if (P->isReference() && !P->isRValueReference() &&
+      !P->getReferent().isConst())
+    return {};
+  P = P.getNonReferenceType();
+  if (stdTemplateName(P) != "initializer_list")
+    return {};
+  llvm::ArrayRef<TemplateArg> Args = P->getRecordDecl()->getTemplateArgs();
+  return Args.size() == 1 && !Args[0].IsValue ? Args[0].Ty : QualType();
+}
+
+QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
+  setType(E, {});
+  bool Valid = expandArgs(E, E->getArgs());
+  llvm::ArrayRef<Expr *> Elems = Valid ? argsOf(E) : E->getArgs();
+  auto Fail = [&] {
+    // The elements are checked anyway, for their own errors.
+    for (Expr *Elem : Elems)
+      if (!typeOf(Elem) && !isa<InitListExpr>(Elem))
+        checkExpr(Elem);
+    return QualType();
+  };
+  if (!Valid)
+    return Fail();
+  QualType Ty = Hint ? Hint.getNonReferenceType().withoutConst() : QualType();
+  if (!Ty) {
+    error(E->getLoc(),
+          "'{...}' does not say what it creates; it is written after '=' "
+          "in a declaration whose type is given: 'T x = {...};'",
+          E->getRange());
+    return Fail();
+  }
+
+  ListInit Info;
+  if (stdTemplateName(Ty) == "initializer_list") {
+    // "std::initializer_list<int32_t> l = {1, 2};" is the list itself.
+    Info.ListTy = Ty;
+  } else {
+    const RecordDecl *R = Ty->isRecord() ? Ty->getRecordDecl() : nullptr;
+    llvm::SmallVector<const FunctionDecl *, 2> Found;
+    if (R)
+      for (const FunctionDecl *C : R->getConstructors())
+        if (listConstructorElement(C))
+          Found.push_back(C);
+    std::string Name = "'" + toString(Ty) + "'";
+    if (Found.empty()) {
+      error(E->getLoc(),
+            R ? Name + " has no constructor that takes a "
+                       "'std::initializer_list', which is the only kind "
+                       "'= {...}' calls (spec §3.2); write 'x{...}' to call "
+                       "another constructor, or to give the members of a "
+                       "class without constructors their values"
+              : "a value of type " + Name + " is not created from a list; "
+                "write '= value'",
+            E->getRange());
+      return Fail();
+    }
+    if (Found.size() > 1) {
+      // As in C++, the list fits a constructor as well as its worst
+      // element fits the element type. An element written "{...}" fits
+      // any. The element types are found out first, without the type of
+      // the elements to go by; a literal goes back to having none after.
+      llvm::SmallVector<Expr *, 8> CheckedHere;
+      for (Expr *Elem : Elems)
+        if (!isa<InitListExpr>(Elem) && !typeOf(Elem)) {
+          if (!checkExpr(Elem))
+            return Fail();
+          CheckedHere.push_back(Elem);
+        }
+      llvm::SmallVector<const FunctionDecl *, 2> Best;
+      int BestRank = -1;
+      for (const FunctionDecl *C : Found) {
+        QualType Elem = listConstructorElement(C);
+        int Worst = 0;
+        for (Expr *Arg : Elems)
+          if (!isa<InitListExpr>(Arg))
+            Worst = conversionRank(Arg, Elem) < 0
+                        ? -1
+                        : std::max(Worst, conversionRank(Arg, Elem));
+        if (Worst < 0)
+          continue;
+        if (Best.empty() || Worst < BestRank) {
+          Best.assign({C});
+          BestRank = Worst;
+        } else if (Worst == BestRank) {
+          Best.push_back(C);
+        }
+      }
+      for (Expr *Arg : CheckedHere)
+        forgetLiteralType(Arg);
+      if (Best.size() != 1) {
+        error(E->getLoc(),
+              Best.empty() ? "no constructor of " + Name + " that takes a "
+                             "'std::initializer_list' accepts these elements"
+                           : "this list fits more than one constructor of " +
+                                 Name + " that takes a "
+                                 "'std::initializer_list' equally well",
+              E->getRange());
+        for (const FunctionDecl *C : Best.empty() ? Found : Best)
+          note(C->getNameLoc(), "candidate: '" + describeFunction(C) + "'");
+        return Fail();
+      }
+      Found.assign({Best[0]});
+    }
+    Info.Ctor = Found[0];
+    if (std::string Why; !checkMemberConstraint(Info.Ctor, &Why)) {
+      error(E->getLoc(),
+            "the constructor of " + Name + " that takes a "
+            "'std::initializer_list' cannot be called: its constraint is not "
+            "satisfied: " + Why,
+            E->getRange());
+      note(Info.Ctor->getNameLoc(), "it is declared here");
+      return Fail();
+    }
+    if (!checkMemberAccess(R, Info.Ctor, Info.Ctor->getAccess(), E->getLoc()))
+      return Fail();
+    Info.ListTy = Info.Ctor->getParams()[0]->getType().getNonReferenceType()
+                      .withoutConst();
+  }
+
+  // The class is the library's, and the compiler fills in its members:
+  // where the first element is, and how many there are.
+  const RecordDecl *List = Info.ListTy->getRecordDecl();
+  llvm::ArrayRef<TemplateArg> ListArgs = List->getTemplateArgs();
+  llvm::ArrayRef<FieldDecl *> Fields = List->getFields();
+  if (ListArgs.size() != 1 || Fields.size() != 2 || !Fields[0]->getType() ||
+      !Fields[0]->getType()->isPointer() || !Fields[1]->getType() ||
+      Fields[1]->getType().getType() !=
+          Ctx.getBuiltinType(BuiltinTypeKind::Size).getType()) {
+    error(E->getLoc(), "'std::initializer_list' is not the class this "
+                       "compiler expects: a pointer to the first element and "
+                       "a 'size_t' count",
+          E->getRange());
+    return Fail();
+  }
+  Info.ElemTy = ListArgs[0].Ty;
+
+  // Each element is created as by "Elem e = value;", or "Elem{...}" for
+  // one written "{...}".
+  for (Expr *Elem : Elems) {
+    if (auto *Inner = dyn_cast<InitListExpr>(Elem); Inner &&
+                                                    Inner->isBracedList()) {
+      setType(Inner, Info.ElemTy);
+      Valid &= !checkInitList(Inner).isNull();
+      continue;
+    }
+    if (!checkExpr(Elem, Info.ElemTy) ||
+        !convertTo(Elem, Info.ElemTy, ConversionSite::Initialization))
+      Valid = false;
+  }
+  if (!Valid)
+    return {};
+  markDestroyUsed(Info.ElemTy);
+  if (Info.Ctor)
+    markUsed(Info.Ctor);
+  Body->setListInit(E, Info);
+  setType(E, Info.Ctor ? Ty : Info.ListTy);
   return typeOf(E);
 }
 

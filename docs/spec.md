@@ -271,6 +271,23 @@ Point p{.x = 1.0, .y = 2.0};        // ② 聚合类型用指定初始化
 - **`T x(args);` 这种写法不存在**，所以没有 most vexing parse。
 - `auto x = {1, 2};` 和 `auto x{1};` 不允许，避免 C++ 里推导出 `initializer_list` 的意外。
 
+**③ 的细节（M6b）。**
+
+```cpp
+std::vector<std::string> names = {"ab", "cde"};
+std::unordered_map<std::string, int32_t> m = {{"a", 1}, {"b", 2}};
+std::vector w = {1.5, 2.5};                    // vector<double>
+struct Bag { std::vector<int32_t> items = {4, 5, 6}; };
+```
+
+- 写在声明的 `=` 后面：局部变量和成员的默认值。类型由声明给出；`T` 必须有且只有用这种方式能选中的一个接受 `std::initializer_list<E>` 的构造函数（按值、`const&` 或 `&&` 接受）。没有就报错，并提示用 `x{...}` 调用别的构造函数或给聚合的成员赋值。`Point p = {1, 2};` 在 C++ 里是聚合初始化，在 Kern 里是错误，因为 ③ 只管列表。
+- 有几个列表构造函数时，和 C++ 一样，列表对一个构造函数有多合适，取决于最不合适的那个元素对元素类型有多合适；一样合适就报二义。
+- 每个元素按 `E e = 元素;` 创建（所以只有 §4.2 的无损转换和 `implicit` 构造函数）。元素本身写成 `{...}` 时是 `E{...}`：`{{"a", 1}, {"b", 2}}` 里每个 `{...}` 是一个 `pair<const string, int32_t>{...}`。
+- `std::initializer_list<E>`（`lib/std/initializer_list.kn`）和 C++ 一样：只有 `size()`、`begin()`、`end()`，元素是 `const`，拷贝列表不拷贝元素。所以列表构造函数**拷贝**元素：`vector<string> v = {"ab"}` 先造一个 `string`，再拷进 vector；只能移动的类型（`unique_ptr`）不能这样放进容器。考虑过让元素可以移走（后备数组是编译器的临时对象），没有采用：列表是视图，同一组元素可能被两个构造函数先后读到，前一个移走以后后一个读到的是空值，不报错；C++ 让元素是 `const` 正是为了这个。
+- 元素放在栈上的一个数组里，和别的临时对象一样在完整表达式结束时析构，最后一个先析构。声明成 `std::initializer_list<E> l = {...};`（或 `const std::initializer_list<E>&`）的变量让数组活到变量的作用域结束，和 C++ 一样。成员的类型是 `std::initializer_list` 时不能用 `= {...}` 给默认值：对象造好时元素已经没了。C++ 允许写，结果是悬空。元素里的 `try` 提前返回时，已经造好的元素会析构。
+- 类模板实参推导：`std::vector w = {1.5, 2.5};` 从元素推出列表构造函数里的 `T`，元素的类型必须一致。元素写成 `{...}` 时推不出来。
+- 和 C++ 不同：C++ 让编译器可以把全是常量的数组放进只读数据段；Kern 现在总是在栈上造。`T x = {};` 在 C++ 里优先调用默认构造函数，在 Kern 里调用列表构造函数，传一个空列表（对标准库的容器结果一样）。`{...}` 不能写在函数实参、`return` 和赋值里（C++ 可以，比如 `f({1, 2})`）。列表构造函数不能是构造函数模板。
+
 **必须初始化：** 标量（整数、浮点、bool、char、指针、枚举）声明时必须有初始值。类类型可以不写初始值，此时调用默认构造函数；如果没有默认构造函数就报错。
 
 C++ 对应：C++26 把读取未初始化变量改成了"错误行为"（erroneous behavior），Kern 更进一步，在编译期直接禁止。
@@ -440,7 +457,7 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 - 拷贝构造函数和拷贝赋值没有约束，和 C++ 一样，原因是 `struct Node { std::vector<Node> children; };`：判断 `Node` 能不能拷贝要先知道 `vector<Node>` 能不能拷贝，如果后者又去问 `Node`，就绕回来了。所以拷贝一个元素不能拷贝的 `vector` 时，错误报在库的函数体里，后面的 note 指回用户的那一行（§8.6）。
 - `v.push_back("text")`（`v` 是 `vector<string>`）调用的是 `push_back(T&&)`：实参要先转换成一个临时对象时，`T&&` 的参数比 `const T&` 的更合适，和不需要转换的临时对象一样（§6）。
 - `emplace_back(args...)` 把新元素直接造在它的位置上，返回它的引用。实参可以引用 vector 自己的元素（`v.emplace_back(v[0])`），扩容时新元素在旧元素搬走之前造好，和 `push_back` 一样。
-- 和 C++ 的差别：没有分配器参数；没有 `emplace(pos, args...)`；没有 `= {1, 2, 3}`（等 `initializer_list`）；没有 `vector<T>::iterator` 这些成员类型（等类里的 `using`），用 `auto`；没有 `assign`、`rbegin`/`rend`、`<`；没有 `vector<bool>` 的特化，`vector<bool>` 就是一个 `bool` 的数组。
+- 和 C++ 的差别：没有分配器参数；没有 `emplace(pos, args...)`；没有 `vector<T>::iterator` 这些成员类型（等类里的 `using`），用 `auto`；没有 `assign`、`rbegin`/`rend`、`<`；没有 `vector<bool>` 的特化，`vector<bool>` 就是一个 `bool` 的数组。
 
 ### 4.6 枚举与 union
 
@@ -1660,7 +1677,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M5 补缺（已完成） | §3.3 的 `constexpr` 常量、§6 的 `[[nodiscard]]`/`[[noreturn]]` 和警告、§8.7 特殊成员函数上的 `requires`、§8.8、§5.2 显式转成类类型、`std::nullopt`、`std::panic` | `test/codegen/run-constants.kn`、`run-conditional-members.kn`、`run-class-deduction.kn`、`run-conversion-to-class.kn`、`run-panic.kn`；`test/sema/constants.kn`、`nodiscard.kn`、`attributes.kn`、`conditional-members.kn`、`class-deduction.kn`；跨模块：`test/modules/constants.kn` |
 | M5（已完成） | §4.6 的 union、§9；为此补上的 §5.2 `implicit` 构造函数和转换运算符、§5.6 `operator->`、可以 import 的 `std` 模块 | `optional`、`expected` 用 Kern 写在 `lib/std/`：`test/codegen/run-optional-expected.kn`。`try`：`test/codegen/run-try.kn`、`run-try-cleanup.kn`、`test/sema/try.kn`，跨模块和增量：`test/modules/try.kn`。union：`test/codegen/run-unions.kn`。转换：`test/codegen/run-implicit.kn`、`run-conversion-operators.kn` |
 | M6（已完成） | `std`：`string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写（§4.5、§11）；为此补上的模板参数默认值、`[[no_unique_address]]`、range-for（§7.2）、字符串字面量（§1）、`operator<=>`（§5.6） | `lib/std/` 下的 `memory.kn`、`vector.kn`、`string_view.kn`、`string.kn`、`hash.kn`、`unordered_map.kn`、`compare.kn`；`test/codegen/run-unique-ptr.kn`、`run-std-vector.kn`、`run-std-string.kn`、`run-unordered-map.kn`、`run-range-for.kn`、`run-compare.kn`；边界检查的代价：`bench/bounds-checks/` |
-| M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③）；内建的 `array<T, N>` 和 `std::span`（§4.5） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn` |
+| M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③，**已完成**：`vector`、`string`、`unordered_map` 的列表构造函数）；内建的 `array<T, N>` 和 `std::span`（§4.5） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn`。列表：`test/codegen/run-initializer-list.kn`、`run-initializer-list-rules.kn`、`test/sema/initializer-list.kn` |
 | M7 | lambda | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })` |
 | M8 | §5.7 | 虚函数和 vtable |
 

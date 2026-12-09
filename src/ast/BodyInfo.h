@@ -78,6 +78,17 @@ struct TryInfo {
   QualType ResultTy;
 };
 
+/// "T x = {1, 2, 3};" (spec §3.2 ③): the elements are created in an
+/// array of the compiler's, a std::initializer_list<Elem> is made to view
+/// them, and the list constructor is called with it. Without a
+/// constructor the list itself is what is initialized
+/// ("std::initializer_list<int32_t> l = {1, 2};").
+struct ListInit {
+  const FunctionDecl *Ctor = nullptr;
+  QualType ListTy;
+  QualType ElemTy;
+};
+
 struct UserConversion {
   /// A constructor, called with the expression as its argument, or a
   /// conversion operator, called on it.
@@ -163,6 +174,7 @@ public:
     Expansions.clear();
     UserConvs.clear();
     Tries.clear();
+    Lists.clear();
   }
 
   /// Whether the expression is written in the code this is about.
@@ -224,6 +236,11 @@ public:
   void setUserConversion(const Expr *E, UserConversion C) {
     UserConvs[E->getId()] = C;
   }
+  const ListInit *listInitOf(const Expr *E) const {
+    auto It = Lists.find(E->getId());
+    return It == Lists.end() ? nullptr : &It->second;
+  }
+  void setListInit(const Expr *E, const ListInit &L) { Lists[E->getId()] = L; }
   const TryInfo &tryOf(const Expr *E) const {
     return Tries.find(E->getId())->second;
   }
@@ -380,6 +397,7 @@ private:
   llvm::DenseMap<const Expr *, llvm::ArrayRef<Expr *>> Expansions;
   llvm::DenseMap<uint32_t, UserConversion> UserConvs;
   llvm::DenseMap<uint32_t, TryInfo> Tries;
+  llvm::DenseMap<uint32_t, ListInit> Lists;
   mutable const Expr *Unconverted = nullptr;
 };
 

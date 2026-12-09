@@ -1,0 +1,22 @@
+// std::initializer_list<E>: the elements of "{1, 2, 3}" as a constructor
+// receives them in "std::vector<int32_t> v = {1, 2, 3};" (spec §3.2 ③).
+//
+// The compiler creates the elements in an array of its own, which lives
+// until the end of the full expression (or as long as a variable of this
+// type initialized with the list), and fills in the two members below.
+// As in C++, the list is a view: copying it does not copy the elements,
+// and they are const, so a constructor copies them.
+
+export template <typename E>
+class initializer_list {
+public:
+    initializer_list() : first_{nullptr}, size_{0} {}
+
+    size_t size() const { return size_; }
+    const E* begin() const { return first_; }
+    const E* end() const { return first_ + size_; }
+
+private:
+    const E* first_;
+    size_t size_;
+};

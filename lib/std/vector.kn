@@ -42,6 +42,18 @@ public:
             }
         }
     }
+    /// "vector<int32_t> v = {1, 2, 3};" (spec §3.2 ③). The elements of the
+    /// list are const, so each is copied, as in C++.
+    vector(initializer_list<T> items) requires copy_constructible<T> {
+        if (items.size() != 0) {
+            data_ = std::allocate<T>(items.size());
+            capacity_ = items.size();
+            for (const T& item : items) {
+                std::construct_at(data_ + size_, item);
+                ++size_;
+            }
+        }
+    }
     vector(const vector& other) {
         if (other.size_ != 0) {
             data_ = std::allocate<T>(other.size_);

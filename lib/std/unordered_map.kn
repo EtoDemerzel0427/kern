@@ -61,6 +61,17 @@ export template <typename K, typename V, typename H = hash<K>>
 class unordered_map {
 public:
     unordered_map() {}
+    /// "unordered_map<string, int32_t> m = {{"a", 1}, {"b", 2}};". Of two
+    /// entries with the same key the first is kept, as in C++.
+    unordered_map(initializer_list<map_entry<K, V>> entries)
+        requires copy_constructible<K> && copy_constructible<V> {
+        reserve(entries.size());
+        for (const map_entry<K, V>& e : entries) {
+            if (!contains(e.first)) {
+                place(e.first, e.second);
+            }
+        }
+    }
     unordered_map(const unordered_map& other) {
         reserve(other.size_);
         for (size_t i = 0; i < other.capacity_; i += 1) {

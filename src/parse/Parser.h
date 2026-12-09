@@ -291,7 +291,12 @@ private:
   Expr *parsePrimary();
   Expr *parseNamedCast(CastKind Kind);
   /// Parses "a, b, ...}" after the opening brace of an initializer list.
-  bool parseInitListArgs(llvm::SmallVectorImpl<Expr *> &Args);
+  /// InBracedList: the elements of "= {...}", which can be "{...}" too.
+  bool parseInitListArgs(llvm::SmallVectorImpl<Expr *> &Args,
+                         bool InBracedList = false);
+  /// "{1, 2, 3}" after the '=' of a declaration. The current token is the
+  /// '{'.
+  Expr *parseBracedList();
   /// Parses "{a, b, ...}" after a type, giving T{a, b, ...}.
   Expr *parseInitList(TypeRepr *Type, llvm::SMLoc Start);
   /// Parses "arg, arg, ...)" after the opening parenthesis of a call.

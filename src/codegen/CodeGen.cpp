@@ -496,8 +496,10 @@ void CodeGen::emitFunction(const kir::Function &F) {
       const kir::Inst &I = F.getInst({Id});
       if (I.Opcode != Op::Slot)
         continue;
-      Values[Id] = B.CreateAlloca(memoryType(F.getType(I.Ty)), nullptr,
-                                  F.getString(I.A));
+      Values[Id] = B.CreateAlloca(
+          memoryType(F.getType(I.Ty)),
+          I.B ? llvm::ConstantInt::get(B.getInt64Ty(), I.B) : nullptr,
+          F.getString(I.A));
       if (I.Flags)
         ZeroedSlots.push_back(Values[Id]);
     }

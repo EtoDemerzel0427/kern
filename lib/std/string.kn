@@ -42,6 +42,8 @@ public:
         }
         set_size(count);
     }
+    /// "string s = {'a', 'b'};"
+    string(initializer_list<char> chars) { build(chars.begin(), chars.size()); }
     string(const string& other) { build(other.data(), other.size()); }
     string(string&& other)
         : data_{other.data_}, size_{other.size_}, cap_{other.cap_} {

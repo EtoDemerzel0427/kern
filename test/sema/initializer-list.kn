@@ -1,0 +1,33 @@
+// "T x = {...};" (spec §3.2 ③): what it cannot create.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+struct Point { int32_t x; int32_t y; };
+struct Two {
+    Two(std::initializer_list<int32_t> a) {}
+    Two(std::initializer_list<double> b) {}
+};
+struct Holds {
+    std::initializer_list<int32_t> l = {1, 2};
+    // CHECK-DAG: :[[@LINE-1]]:40: error: member 'l' would view elements that are gone once the object is made: those of '{...}' live until the end of the full expression; store them in a 'std::vector'
+};
+struct Unique {
+    Unique() {}
+    Unique(Unique&& o) {}
+};
+void use() {
+    Point p = {1, 2};
+    // CHECK-DAG: :[[@LINE-1]]:15: error: 'Point' has no constructor that takes a 'std::initializer_list', which is the only kind '= {...}' calls (spec §3.2); write 'x{...}' to call another constructor, or to give the members of a class without constructors their values
+    int32_t n = {3};
+    // CHECK-DAG: :[[@LINE-1]]:17: error: a value of type 'int32_t' is not created from a list; write '= value'
+    auto a = {1, 2};
+    // CHECK-DAG: :[[@LINE-1]]:14: error: 'auto a = {...}' is not allowed: in C++ it makes 'a' a std::initializer_list, which is rarely what was meant (spec §3.2); write the type
+    Two t = {1};
+    std::vector<int32_t> v = {1, "x"};
+    // CHECK-DAG: :[[@LINE-1]]:34: error: cannot initialize a variable of type 'int32_t' with a value of type 'std::string_view'
+    std::vector<Unique> u = {Unique{}};
+    // CHECK-DAG: :[[@LINE-1]]:29: error: the constructor of 'std::vector<Unique>' that takes a 'std::initializer_list' cannot be called: its constraint is not satisfied: 'Unique' does not satisfy 'copy_constructible', because 'T{from}' is not valid: cannot bind a reference of type 'Unique&&' to an object that is still in use; write 'std::move(...)' to give its value up
+    std::vector w = {1, 2.5};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'vector' cannot be worked out from these values; write them: 'vector<...>'
+    std::vector z = {{1}};
+    // CHECK-DAG: :[[@LINE-1]]:22: error: the template arguments of 'vector' cannot be worked out from an element written '{...}'; write them: 'vector<...>'
+}

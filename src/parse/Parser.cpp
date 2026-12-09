@@ -2113,7 +2113,8 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   llvm::scope_exit Travels(
       [this, Begin = this->Index] { noteTravellingNames(Begin); });
   if (tryConsume(tok::equal)) {
-    DefaultInit = parseExpression();
+    DefaultInit =
+        cur().is(tok::l_brace) ? parseBracedList() : parseExpression();
     if (!DefaultInit)
       return nullptr;
   } else if (cur().is(tok::l_brace)) {
@@ -2655,11 +2656,8 @@ VarDecl *Parser::parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
   llvm::SmallVector<Expr *, 2> Args;
 
   if (tryConsume(tok::equal)) {
-    if (cur().is(tok::l_brace)) {
-      errorAtCur("list initialization with '= {...}' is not implemented yet");
-      return nullptr;
-    }
-    Expr *Init = parseExpression();
+    // "T x = {1, 2, 3};" (spec §3.2 ③)
+    Expr *Init = cur().is(tok::l_brace) ? parseBracedList() : parseExpression();
     if (!Init)
       return nullptr;
     Style = VarDecl::InitStyle::Copy;

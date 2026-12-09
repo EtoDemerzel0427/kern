@@ -1,0 +1,73 @@
+// std::initializer_list: how long the elements live, which list
+// constructor is chosen, and leaving in the middle of a list.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      make 1
+// CHECK-NEXT: make 2
+// CHECK-NEXT: in scope 2
+// CHECK-NEXT: gone 2
+// CHECK-NEXT: gone 1
+// CHECK-NEXT: after
+// CHECK-NEXT: 1 2
+// CHECK-NEXT: make 1
+// CHECK-NEXT: gone 1
+// CHECK-NEXT: 0
+// CHECK-NEXT: make 1
+// CHECK-NEXT: make 3
+// CHECK-NEXT: make 2
+// CHECK-NEXT: copy 1
+// CHECK-NEXT: copy 3
+// CHECK-NEXT: copy 2
+// CHECK-NEXT: gone 2
+// CHECK-NEXT: gone 3
+// CHECK-NEXT: gone 1
+// CHECK-NEXT: gone 1
+// CHECK-NEXT: gone 3
+// CHECK-NEXT: gone 2
+// CHECK-NEXT: 3
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Loud {
+    int32_t v;
+    Loud(int32_t x) : v{x} { printf(c"make %d\n", x); }
+    Loud(const Loud& o) : v{o.v} { printf(c"copy %d\n", v); }
+    ~Loud() { printf(c"gone %d\n", v); }
+};
+
+// Of two list constructors, the one whose element type fits the worst
+// element best.
+struct Two {
+    int32_t k;
+    Two(std::initializer_list<int32_t> a) : k{1} {}
+    Two(std::initializer_list<double> b) : k{2} {}
+};
+
+std::optional<int32_t> get(bool ok) {
+    if (!ok)
+        return std::nullopt;
+    return 3;
+}
+// Leaving in the middle of the list destroys the elements made so far.
+std::optional<int32_t> build(bool ok) {
+    std::vector<Loud> v = {{1}, {try get(ok)}, {2}};
+    return int32_t(v.size());
+}
+
+int32_t main() {
+    // A variable that is the list keeps its elements as long as it lives.
+    {
+        std::initializer_list<Loud> l = {{1}, {2}};
+        printf(c"in scope %d\n", l.begin()[1].v);
+    }
+    printf(c"after\n");
+
+    Two a = {1, 2};
+    Two b = {0.5, 2.5};
+    printf(c"%d %d\n", a.k, b.k);
+
+    printf(c"%d\n", int32_t(build(false).has_value()));
+    printf(c"%d\n", *build(true));
+    return 0;
+}

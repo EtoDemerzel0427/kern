@@ -759,6 +759,16 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
       continue;
     if (!checkExpr(Init, F->getType()))
       continue;
+    // The elements of the list would die at the end of the constructor
+    // that made the object, and leave the member pointing at nothing.
+    if (const ListInit *L = Body->listInitOf(Init); L && !L->Ctor) {
+      error(Init->getLoc(),
+            "member '" + F->getName() + "' would view elements that are "
+            "gone once the object is made: those of '{...}' live until the "
+            "end of the full expression; store them in a 'std::vector'",
+            Init->getRange());
+      continue;
+    }
     convertTo(Init, F->getType(), ConversionSite::Initialization);
   }
 }
@@ -2370,6 +2380,10 @@ void Sema::checkLocalVar(VarDecl *V) {
         !requireCopyOrMove(typeOf(Init), Init,
                            ConversionSite::Initialization))
       return;
+    // "const std::initializer_list<T>& l = {...};": the elements live as
+    // long as the list does.
+    if (const ListInit *L = Body->listInitOf(Args[0]); L && !L->Ctor)
+      V->setKeepsTemporaries();
     Body->var(V).Ty = Declared;
     return;
   }
@@ -2389,6 +2403,14 @@ void Sema::checkLocalVar(VarDecl *V) {
     if (V->getInitStyle() != VarDecl::InitStyle::Copy) {
       error(V->getNameLoc(), "a variable declared 'auto' needs an initializer "
                              "of the form '= value'");
+      return;
+    }
+    if (const auto *L = dyn_cast<InitListExpr>(Args[0]); L && L->isBracedList()) {
+      error(Args[0]->getLoc(),
+            "'auto " + V->getName() + " = {...}' is not allowed: in C++ it "
+            "makes '" + V->getName() + "' a std::initializer_list, which is "
+            "rarely what was meant (spec §3.2); write the type",
+            Args[0]->getRange());
       return;
     }
     QualType InitTy = checkExpr(Args[0]);
@@ -2468,6 +2490,10 @@ void Sema::checkLocalVar(VarDecl *V) {
         return;
       if (!convertTo(Args[0], Ty, ConversionSite::Initialization))
         return;
+      // "std::initializer_list<int32_t> l = {1, 2};": the elements live as
+      // long as l, as in C++.
+      if (const ListInit *L = Body->listInitOf(Args[0]); L && !L->Ctor)
+        V->setKeepsTemporaries();
       break;
     }
     }

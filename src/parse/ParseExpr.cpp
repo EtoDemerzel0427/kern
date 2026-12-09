@@ -367,7 +367,19 @@ bool Parser::parseCallArgs(llvm::SmallVectorImpl<Expr *> &Args) {
   return expect(tok::r_paren, "to close the argument list");
 }
 
-bool Parser::parseInitListArgs(llvm::SmallVectorImpl<Expr *> &Args) {
+Expr *Parser::parseBracedList() {
+  llvm::SMLoc Start = consume().getLocation(); // '{'
+  llvm::SmallVector<Expr *, 8> Elems;
+  if (!parseInitListArgs(Elems, /*InBracedList=*/true))
+    return nullptr;
+  auto *List = Ctx.create<InitListExpr>(nullptr, Ctx.copyArray<Expr *>(Elems),
+                                        rangeFrom(Start));
+  List->setBracedList();
+  return List;
+}
+
+bool Parser::parseInitListArgs(llvm::SmallVectorImpl<Expr *> &Args,
+                               bool InBracedList) {
   // After an error inside the list, move past the list's own '}'. Left in
   // place, statement-level recovery would take it for the end of the
   // enclosing block and misread everything after it.
@@ -395,7 +407,8 @@ bool Parser::parseInitListArgs(llvm::SmallVectorImpl<Expr *> &Args) {
                    "the values in member order");
         return Fail();
       }
-      Expr *Arg = parseArgument();
+      Expr *Arg = InBracedList && cur().is(tok::l_brace) ? parseBracedList()
+                                                         : parseArgument();
       if (!Arg)
         return Fail();
       Args.push_back(Arg);

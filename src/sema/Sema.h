@@ -279,6 +279,12 @@ private:
   bool checkMemberAccess(const RecordDecl *R, const Decl *Member,
                          AccessSpecifier Access, llvm::SMLoc UseLoc);
   QualType checkInitList(InitListExpr *E);
+  /// "T x = {1, 2, 3};": Hint is T, the type the list creates (spec §3.2
+  /// ③). Only a constructor that takes a std::initializer_list is called.
+  QualType checkBracedList(InitListExpr *E, QualType Hint);
+  /// If C takes a std::initializer_list and nothing else, the type of the
+  /// elements; otherwise null.
+  QualType listConstructorElement(const FunctionDecl *C) const;
   /// What a call looks like to overload resolution, and how to talk about
   /// it in diagnostics.
   struct CallSite {

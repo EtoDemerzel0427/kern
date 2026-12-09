@@ -68,8 +68,10 @@ enum class Op : uint8_t {
 
   //===--- Memory ---------------------------------------------------------===//
   /// The address of storage on the stack for one object of type Ty, named
-  /// string A. One slot per instruction, however often it is reached. With
-  /// Flags = 1 the storage holds zero when the function starts.
+  /// string A; with B > 1, for an array of B of them (the elements of
+  /// "{1, 2, 3}" behind a std::initializer_list). One slot per
+  /// instruction, however often it is reached. With Flags = 1 the storage
+  /// holds zero when the function starts.
   Slot,
   /// The value of type Ty stored at address A.
   Load,
@@ -268,7 +270,8 @@ public:
   Value string(llvm::StringRef Bytes);
   Value global(const VarDecl *V);
 
-  Value slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry = false);
+  Value slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry = false,
+             uint32_t Count = 1);
   Value load(Value Addr, QualType T);
   void store(Value V, Value Addr, QualType T);
   void zero(Value Addr, QualType T);

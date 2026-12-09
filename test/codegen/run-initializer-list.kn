@@ -1,0 +1,68 @@
+// "T x = {...};" (spec §3.2 ③) with the list constructors of std::vector,
+// std::string and std::unordered_map, a member default, a list variable,
+// class template argument deduction, and the copies C++ makes too.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      3 1 3 10
+// CHECK-NEXT: ab cde
+// CHECK-NEXT: 2 1 2
+// CHECK-NEXT: hi
+// CHECK-NEXT: 24 3
+// CHECK-NEXT: 5
+// CHECK-NEXT: 0
+// CHECK-NEXT: 2.5
+// CHECK-NEXT: make 1
+// CHECK-NEXT: make 2
+// CHECK-NEXT: copy 1
+// CHECK-NEXT: copy 2
+// CHECK-NEXT: gone 2
+// CHECK-NEXT: gone 1
+// CHECK-NEXT: built 2
+// CHECK-NEXT: gone 1
+// CHECK-NEXT: gone 2
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Loud {
+    int32_t v;
+    Loud(int32_t x) : v{x} { printf(c"make %d\n", x); }
+    Loud(const Loud& o) : v{o.v} { printf(c"copy %d\n", v); }
+    ~Loud() { printf(c"gone %d\n", v); }
+};
+
+int64_t sum(std::initializer_list<int64_t> xs) {
+    int64_t s = 0;
+    for (int64_t x : xs)
+        s += x;
+    return s;
+}
+
+struct Bag {
+    std::vector<int32_t> items = {4, 5, 6};
+};
+
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3};
+    std::vector<int32_t> ten{10};
+    printf(c"%d %d %d %d\n", int32_t(v.size()), v[0], v[2], int32_t(ten.size()));
+    std::vector<std::string> names = {"ab", "cde"};
+    printf(c"%s %s\n", names[0].c_str(), names[1].c_str());
+    std::unordered_map<std::string, int32_t> m = {{"a", 1}, {"b", 2}, {"a", 3}};
+    printf(c"%d %d %d\n", int32_t(m.size()), m["a"], m["b"]);
+    std::string s = {'h', 'i'};
+    printf(c"%s\n", s.c_str());
+    std::initializer_list<int64_t> l = {7, 8, 9};
+    printf(c"%lld %d\n", sum(l), int32_t(l.size()));
+    Bag b;
+    printf(c"%d\n", b.items[1]);
+    std::vector<int32_t> e = {};
+    printf(c"%d\n", int32_t(e.size()));
+    std::vector w = {1.5, 2.5};
+    printf(c"%g\n", w[1]);
+    {
+        std::vector<Loud> loud = {{1}, Loud{2}};
+        printf(c"built %d\n", int32_t(loud.size()));
+    }
+    return 0;
+}

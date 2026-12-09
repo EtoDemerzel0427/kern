@@ -208,9 +208,11 @@ Value Builder::global(const VarDecl *V) {
   return append({Op::Global, 0, 0, Index, 0, 0});
 }
 
-Value Builder::slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry) {
+Value Builder::slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry,
+                   uint32_t Count) {
   return append({Op::Slot, static_cast<uint8_t>(ZeroOnEntry),
-                 internType(T), internString(Name), 0, 0});
+                 internType(T), internString(Name), Count > 1 ? Count : 0,
+                 0});
 }
 
 Value Builder::load(Value Addr, QualType T) {
@@ -374,6 +376,8 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       case Op::Slot:
         OS << ' ' << TypeName(I.Ty);
+        if (I.B)
+          OS << " x " << I.B;
         if (!Strings[I.A].empty())
           OS << " '" << Strings[I.A] << "'";
         if (I.Flags)

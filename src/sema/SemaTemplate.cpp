@@ -1206,6 +1206,27 @@ QualType Sema::resolveOrDeduceType(const TypeRepr *Written,
 QualType Sema::deduceClassTemplate(const TemplateDecl *T,
                                    llvm::ArrayRef<Expr *> Args,
                                    const TypeRepr *Written) {
+  // "std::vector v = {1, 2, 3};": the elements are the values, and the
+  // ways of creating the object are its constructors that take a
+  // std::initializer_list, each element against the type of the elements.
+  InitListExpr *List = nullptr;
+  if (Args.size() == 1)
+    if (auto *L = dyn_cast<InitListExpr>(Args[0]); L && L->isBracedList()) {
+      List = L;
+      if (!expandArgs(L, L->getArgs()))
+        return {};
+      Args = argsOf(L);
+      for (Expr *Arg : Args)
+        if (auto *Inner = dyn_cast<InitListExpr>(Arg);
+            Inner && Inner->isBracedList()) {
+          error(Arg->getLoc(),
+                "the template arguments of '" + T->getName() +
+                    "' cannot be worked out from an element written "
+                    "'{...}'; write them: '" + T->getName() + "<...>'",
+                Arg->getRange());
+          return {};
+        }
+    }
   // The values first: their types are what there is to go by. A literal
   // has the type it has on its own.
   bool Valid = true;
@@ -1225,7 +1246,7 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
     return {};
   llvm::SMLoc Loc = Written->getRange().Start;
   // "Box{b}" with b a Box<int32_t> is a copy of b, as in C++.
-  if (Args.size() == 1 && typeOf(Args[0])->isRecord()) {
+  if (!List && Args.size() == 1 && typeOf(Args[0])->isRecord()) {
     const RecordDecl *R = typeOf(Args[0])->getRecordDecl();
     if (R->getTemplate() == T)
       return R->getType();
@@ -1284,7 +1305,28 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
       Found.push_back(std::move(ClassArgs));
   };
   llvm::SmallVector<const TypeRepr *, 4> Params;
+  // The element type in "initializer_list<T>", "const initializer_list<T>&".
+  auto ListElement = [](const FunctionDecl *Ctor) -> const TypeRepr * {
+    if (Ctor->getParams().size() != 1)
+      return nullptr;
+    const TypeRepr *P = Ctor->getParams()[0]->getTypeRepr();
+    if (const auto *Ref = llvm::dyn_cast_or_null<ReferenceTypeRepr>(P))
+      P = Ref->getReferent();
+    const auto *Named = llvm::dyn_cast_or_null<NamedTypeRepr>(P);
+    if (!Named || Named->getName() != "initializer_list" ||
+        Named->getTemplateArgs().size() != 1 ||
+        (!Named->getQualifier().empty() && Named->getQualifier() != "std"))
+      return nullptr;
+    return Named->getTemplateArgs()[0];
+  };
   for (const FunctionDecl *Ctor : Pattern->getConstructors()) {
+    if (List) {
+      if (const TypeRepr *Elem = ListElement(Ctor)) {
+        Params.assign(Args.size(), Elem);
+        Try(Params);
+      }
+      continue;
+    }
     if (Ctor->getParamPack())
       continue;
     Params.clear();
@@ -1294,7 +1336,7 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
   }
   for (const TemplateDecl *CT : Pattern->getConstructorTemplates()) {
     const auto *Ctor = cast<FunctionDecl>(CT->getPattern());
-    if (Ctor->getParamPack())
+    if (List || Ctor->getParamPack())
       continue;
     TemplateDecl *&Guide = DeductionGuides[CT];
     if (!Guide) {
@@ -1313,7 +1355,7 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
       Params.push_back(P->getTypeRepr());
     Try(Params, Guide, CT);
   }
-  if (!Pattern->hasConstructors() && !Pattern->isUnion()) {
+  if (!List && !Pattern->hasConstructors() && !Pattern->isUnion()) {
     // The first members, one for each value.
     Params.clear();
     for (const FieldDecl *F : Pattern->getFields())
