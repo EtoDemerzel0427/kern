@@ -2322,6 +2322,8 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                              bool OutOfClass) {
   uint32_t FirstExpr = Ctx.getNextExprId();
   NumLocals = 0;
+  // The parameters are local names until the function ends.
+  auto ParamNames = lambdaScope();
   NumLambdas = 0;
   bool Nodiscard = std::exchange(PendingNodiscard, false);
   bool Noreturn = std::exchange(PendingNoreturn, false);
@@ -2458,6 +2460,8 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
                                                    bool OutOfClass) {
   uint32_t FirstExpr = Ctx.getNextExprId();
   NumLocals = 0;
+  // The parameters are local names until the function ends.
+  auto ParamNames = lambdaScope();
   NumLambdas = 0;
   const char *What = IsDestructor ? "destructor" : "constructor";
   consume(); // '('
@@ -2713,6 +2717,8 @@ ParamDecl *Parser::parseParam() {
     if (!Name.empty())
       PackNames.push_back(Name);
   }
+  if (!Name.empty())
+    LocalNames.push_back(Name);
   return P;
 }
 

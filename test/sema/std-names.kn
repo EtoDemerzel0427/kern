@@ -3,8 +3,8 @@
 
 import std;
 int32_t main() {
-    int32_t a = std::max(1, 2);
-    // CHECK-DAG: :[[@LINE-1]]:17: error: module 'std' has no function named 'max'
+    int32_t a = std::accumulate(1, 2);
+    // CHECK-DAG: :[[@LINE-1]]:17: error: module 'std' has no function named 'accumulate'
     std::optional<int32_t> o;
     std::optional_storage<int32_t> s;
     // CHECK-DAG: :[[@LINE-1]]:5: error: 'optional_storage' is not exported from module 'std'; only declarations marked 'export' can be used from another module

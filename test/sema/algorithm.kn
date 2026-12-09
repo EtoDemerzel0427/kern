@@ -1,0 +1,30 @@
+// The algorithms say what is wrong with an argument through their
+// constraints, at the call.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+struct NoLess { int32_t x = 0; };
+std::vector<int32_t> make() {
+  std::vector<int32_t> v = {3, 1, 2};
+  return v;
+}
+int32_t main() {
+  const std::vector<int32_t> c = {1, 2};
+  std::sort(c);
+  // CHECK: :[[@LINE-1]]:3: error: no overload of 'std::sort' accepts these arguments
+  // CHECK: note: this template is not a candidate: the constraint of 'sort' is not satisfied: 'const std::vector<int32_t>&' does not satisfy 'permutable_', because '*r.begin() = std::move(*r.begin())' is not valid: cannot assign to a const object
+  std::vector<NoLess> n;
+  std::sort(n);
+  // CHECK: :[[@LINE-1]]:3: error: no overload of 'std::sort' accepts these arguments
+  // CHECK: note: {{.*}}'relation_on_<std::less, std::vector<NoLess>&, std::identity>' does not hold, because 'f(proj(*r.begin()), proj(*r.begin()))' is not valid: the constraint of 'operator()' is not satisfied: 'a < b' is not valid
+  std::vector<int32_t> v = {1};
+  std::sort(v, [](int32_t a) { return a; });
+  // CHECK: :[[@LINE-1]]:3: error: no overload of 'std::sort' accepts these arguments
+  // CHECK: note: {{.*}}'operator()' takes 1 argument, but 2 were given
+  auto it = std::find(make(), 3);
+  // CHECK: :[[@LINE-1]]:23: error: cannot bind a reference of type 'std::vector<int32_t>&' to a temporary value
+  int32_t x = 5;
+  std::sort(x);
+  // CHECK: :[[@LINE-1]]:3: error: no overload of 'std::sort' accepts these arguments
+  // CHECK: note: {{.*}}'int32_t&' does not satisfy 'range', because 'r.begin()' is not valid
+  return 0;
+}

@@ -134,11 +134,17 @@ private:
     return llvm::is_contained(Names, Tok.getText());
   }
   bool isTypeName(const Token &Tok) const {
-    return Tok.is(tok::identifier) &&
-           (TypeNames.contains(Tok.getText()) ||
-            llvm::is_contained(TemplateParams, Tok.getText()) ||
-            llvm::is_contained(LocalTypeNames, Tok.getText()) ||
-            llvm::is_contained(ClassTypeNames, Tok.getText()));
+    if (Tok.isNot(tok::identifier))
+      return false;
+    llvm::StringRef Name = Tok.getText();
+    if (llvm::is_contained(TemplateParams, Name) ||
+        llvm::is_contained(LocalTypeNames, Name))
+      return true;
+    // A parameter or local variable hides a class of the same name, as in
+    // C++: "bool less(...)" inside a function that has a parameter "less".
+    return (TypeNames.contains(Name) ||
+            llvm::is_contained(ClassTypeNames, Name)) &&
+           !isLocalName(Name);
   }
   /// Whether "Class::Member" is a type: an enum declared inside the
   /// class Class of the module Qualifier, or of this one if that is empty.
@@ -227,14 +233,25 @@ private:
   void noteNameUse(llvm::StringRef Name, llvm::SMRange Range);
   void noteThisUse(llvm::SMLoc Loc);
   void noteLocalName(llvm::StringRef Name) {
+    LocalNames.push_back(Name);
     if (!OpenLambdas.empty())
       LambdaLocals.push_back(Name);
   }
   /// For a statement with its own scope: forgets the names declared in it
   /// when it ends.
   auto lambdaScope() {
-    return llvm::scope_exit(
-        [this, Size = LambdaLocals.size()] { LambdaLocals.truncate(Size); });
+    return llvm::scope_exit([this, Size = LambdaLocals.size(),
+                             Locals = LocalNames.size()] {
+      LambdaLocals.truncate(Size);
+      LocalNames.truncate(Locals);
+    });
+  }
+  /// The parameters and local variables in scope where the parser is. A
+  /// name among them is not a template: "count < n" compares, also where
+  /// a function template "count" is visible, as in C++.
+  llvm::SmallVector<llvm::StringRef, 16> LocalNames;
+  bool isLocalName(llvm::StringRef Name) const {
+    return llvm::is_contained(LocalNames, Name);
   }
   /// How many lambdas the function being parsed has, nested ones too.
   unsigned NumLambdas = 0;

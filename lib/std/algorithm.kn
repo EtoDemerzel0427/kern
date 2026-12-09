@@ -1,0 +1,1029 @@
+// The algorithms, in the style of C++20's std::ranges: they take the
+// container (anything with begin() and end()), a comparison or predicate,
+// and a projection applied to each element first:
+//
+//     std::sort(people, [](const auto& a, const auto& b) { return a < b; });
+//     std::sort(people, std::less{}, [](const Person& p) { return p.age; });
+//
+// They are std::sort, std::find, ... rather than std::ranges::sort: Kern
+// has one namespace per module. Kern has no default arguments, so the
+// shorter forms are overloads that pass std::less{} and std::identity{}.
+
+/// Anything with begin() and end(): the containers, std::span,
+/// std::string_view.
+export template <typename R>
+concept range = requires(R& r) {
+    r.begin();
+    r.end();
+};
+
+/// One whose elements can be reached by number: "r.begin()[i]".
+export template <typename R>
+concept random_access_range = range<R> && requires(R& r) {
+    r.end() - r.begin();
+    r.begin()[0];
+};
+
+/// "a < b", for whatever a and b can be compared so: the comparison the
+/// algorithms use unless told otherwise. Like C++'s std::ranges::less it
+/// is constrained, so "std::sort" of elements without "<" says so.
+export struct less {
+    template <typename A, typename B>
+        requires requires(const A& a, const B& b) {
+            { a < b } -> std::convertible_to<bool>;
+        }
+    bool operator()(const A& a, const B& b) const {
+        return a < b;
+    }
+};
+
+/// Gives back what it is given: the projection the algorithms use unless
+/// told otherwise.
+export struct identity {
+    template <typename T>
+    T&& operator()(T&& t) const {
+        return std::forward<T>(t);
+    }
+};
+
+/// What a predicate on the elements of R, seen through P, has to be.
+template <typename F, typename R, typename P>
+concept predicate_on_ = requires(F& f, P& proj, R& r) {
+    { f(proj(*r.begin())) } -> std::convertible_to<bool>;
+};
+
+/// What a comparison of two elements of R, seen through P, has to be.
+template <typename F, typename R, typename P>
+concept relation_on_ = requires(F& f, P& proj, R& r) {
+    { f(proj(*r.begin()), proj(*r.begin())) } -> std::convertible_to<bool>;
+};
+
+/// The elements of R can be moved around in place: not const.
+template <typename R>
+concept permutable_ = random_access_range<R> && requires(R& r) {
+    *r.begin() = std::move(*r.begin());
+};
+
+//===--- Questions about the elements ----------------------------------===//
+
+export template <typename R, typename F, typename P>
+    requires range<R> && predicate_on_<F, R, P>
+bool all_of(R&& r, F pred, P proj) {
+    for (auto& x : r) {
+        if (!pred(proj(x))) {
+            return false;
+        }
+    }
+    return true;
+}
+export template <typename R, typename F>
+    requires range<R> && predicate_on_<F, R, identity>
+bool all_of(R&& r, F pred) {
+    return std::all_of(r, std::move(pred), identity{});
+}
+
+export template <typename R, typename F, typename P>
+    requires range<R> && predicate_on_<F, R, P>
+bool any_of(R&& r, F pred, P proj) {
+    for (auto& x : r) {
+        if (pred(proj(x))) {
+            return true;
+        }
+    }
+    return false;
+}
+export template <typename R, typename F>
+    requires range<R> && predicate_on_<F, R, identity>
+bool any_of(R&& r, F pred) {
+    return std::any_of(r, std::move(pred), identity{});
+}
+
+export template <typename R, typename F, typename P>
+    requires range<R> && predicate_on_<F, R, P>
+bool none_of(R&& r, F pred, P proj) {
+    return !std::any_of(r, std::move(pred), std::move(proj));
+}
+export template <typename R, typename F>
+    requires range<R> && predicate_on_<F, R, identity>
+bool none_of(R&& r, F pred) {
+    return !std::any_of(r, std::move(pred), identity{});
+}
+
+export template <typename R, typename T, typename P>
+    requires range<R>
+size_t count(R&& r, const T& value, P proj) {
+    size_t n = 0;
+    for (auto& x : r) {
+        if (proj(x) == value) {
+            ++n;
+        }
+    }
+    return n;
+}
+export template <typename R, typename T>
+    requires range<R>
+size_t count(R&& r, const T& value) {
+    return std::count(r, value, identity{});
+}
+
+export template <typename R, typename F, typename P>
+    requires range<R> && predicate_on_<F, R, P>
+size_t count_if(R&& r, F pred, P proj) {
+    size_t n = 0;
+    for (auto& x : r) {
+        if (pred(proj(x))) {
+            ++n;
+        }
+    }
+    return n;
+}
+export template <typename R, typename F>
+    requires range<R> && predicate_on_<F, R, identity>
+size_t count_if(R&& r, F pred) {
+    return std::count_if(r, std::move(pred), identity{});
+}
+
+/// Whether the two hold equal elements in the same order.
+export template <typename A, typename B>
+    requires range<A> && range<B>
+bool equal(const A& a, const B& b) {
+    auto i = a.begin();
+    auto j = b.begin();
+    for (; i != a.end() && j != b.end(); ++i) {
+        if (!(*i == *j)) {
+            return false;
+        }
+        ++j;
+    }
+    return i == a.end() && j == b.end();
+}
+
+/// Calls f with each element in turn, and gives f back.
+export template <typename R, typename F>
+    requires range<R>
+F for_each(R&& r, F f) {
+    for (auto& x : r) {
+        f(x);
+    }
+    return f;
+}
+
+/// f(f(f(init, a), b), c): C++23's std::ranges::fold_left. The result
+/// has the type of init.
+export template <typename R, typename T, typename F>
+    requires range<R>
+T fold_left(R&& r, T init, F f) {
+    for (auto& x : r) {
+        init = f(std::move(init), x);
+    }
+    return init;
+}
+
+//===--- Finding an element --------------------------------------------===//
+//
+// These give an iterator into the range, so the range has to be an object
+// with a name: an iterator into a temporary would point at nothing once
+// the call is over (C++ gives std::ranges::dangling there).
+
+export template <typename R, typename T, typename P>
+    requires range<R>
+auto find(R& r, const T& value, P proj) {
+    auto it = r.begin();
+    for (; it != r.end(); ++it) {
+        if (proj(*it) == value) {
+            break;
+        }
+    }
+    return it;
+}
+export template <typename R, typename T>
+    requires range<R>
+auto find(R& r, const T& value) {
+    return std::find(r, value, identity{});
+}
+
+export template <typename R, typename F, typename P>
+    requires range<R> && predicate_on_<F, R, P>
+auto find_if(R& r, F pred, P proj) {
+    auto it = r.begin();
+    for (; it != r.end(); ++it) {
+        if (pred(proj(*it))) {
+            break;
+        }
+    }
+    return it;
+}
+export template <typename R, typename F>
+    requires range<R> && predicate_on_<F, R, identity>
+auto find_if(R& r, F pred) {
+    return std::find_if(r, std::move(pred), identity{});
+}
+
+export template <typename R, typename F, typename P>
+    requires range<R> && predicate_on_<F, R, P>
+auto find_if_not(R& r, F pred, P proj) {
+    auto it = r.begin();
+    for (; it != r.end(); ++it) {
+        if (!pred(proj(*it))) {
+            break;
+        }
+    }
+    return it;
+}
+export template <typename R, typename F>
+    requires range<R> && predicate_on_<F, R, identity>
+auto find_if_not(R& r, F pred) {
+    return std::find_if_not(r, std::move(pred), identity{});
+}
+
+/// C++23's std::ranges::contains.
+export template <typename R, typename T>
+    requires range<R>
+bool contains(const R& r, const T& value) {
+    for (const auto& x : r) {
+        if (x == value) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The first of the smallest elements, or end() if there are none.
+export template <typename R, typename C, typename P>
+    requires range<R> && relation_on_<C, R, P>
+auto min_element(R& r, C comp, P proj) {
+    auto best = r.begin();
+    if (best == r.end()) {
+        return best;
+    }
+    auto it = best;
+    for (++it; it != r.end(); ++it) {
+        if (comp(proj(*it), proj(*best))) {
+            best = it;
+        }
+    }
+    return best;
+}
+export template <typename R, typename C>
+    requires range<R> && relation_on_<C, R, identity>
+auto min_element(R& r, C comp) {
+    return std::min_element(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires range<R> && relation_on_<less, R, identity>
+auto min_element(R& r) {
+    return std::min_element(r, less{}, identity{});
+}
+
+/// The first of the largest elements, or end() if there are none.
+export template <typename R, typename C, typename P>
+    requires range<R> && relation_on_<C, R, P>
+auto max_element(R& r, C comp, P proj) {
+    auto best = r.begin();
+    if (best == r.end()) {
+        return best;
+    }
+    auto it = best;
+    for (++it; it != r.end(); ++it) {
+        if (comp(proj(*best), proj(*it))) {
+            best = it;
+        }
+    }
+    return best;
+}
+export template <typename R, typename C>
+    requires range<R> && relation_on_<C, R, identity>
+auto max_element(R& r, C comp) {
+    return std::max_element(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires range<R> && relation_on_<less, R, identity>
+auto max_element(R& r) {
+    return std::max_element(r, less{}, identity{});
+}
+
+/// The smaller of two values; a if they are equivalent.
+export template <typename T>
+const T& min(const T& a, const T& b) {
+    return b < a ? b : a;
+}
+export template <typename T, typename C>
+const T& min(const T& a, const T& b, C comp) {
+    return comp(b, a) ? b : a;
+}
+/// The larger of two values; a if they are equivalent.
+export template <typename T>
+const T& max(const T& a, const T& b) {
+    return a < b ? b : a;
+}
+export template <typename T, typename C>
+const T& max(const T& a, const T& b, C comp) {
+    return comp(a, b) ? b : a;
+}
+
+//===--- Sorted ranges -------------------------------------------------===//
+
+/// The first element that is not before value, in a range sorted by comp.
+export template <typename R, typename T, typename C, typename P>
+    requires random_access_range<R>
+auto lower_bound(R& r, const T& value, C comp, P proj) {
+    auto first = r.begin();
+    size_t n = size_t(r.end() - first);
+    while (n > 0) {
+        size_t half = n / 2;
+        if (comp(proj(first[half]), value)) {
+            first = first + (half + 1);
+            n -= half + 1;
+        } else {
+            n = half;
+        }
+    }
+    return first;
+}
+export template <typename R, typename T, typename C>
+    requires random_access_range<R>
+auto lower_bound(R& r, const T& value, C comp) {
+    return std::lower_bound(r, value, std::move(comp), identity{});
+}
+export template <typename R, typename T>
+    requires random_access_range<R>
+auto lower_bound(R& r, const T& value) {
+    return std::lower_bound(r, value, less{}, identity{});
+}
+
+/// The first element that value is before.
+export template <typename R, typename T, typename C, typename P>
+    requires random_access_range<R>
+auto upper_bound(R& r, const T& value, C comp, P proj) {
+    auto first = r.begin();
+    size_t n = size_t(r.end() - first);
+    while (n > 0) {
+        size_t half = n / 2;
+        if (!comp(value, proj(first[half]))) {
+            first = first + (half + 1);
+            n -= half + 1;
+        } else {
+            n = half;
+        }
+    }
+    return first;
+}
+export template <typename R, typename T, typename C>
+    requires random_access_range<R>
+auto upper_bound(R& r, const T& value, C comp) {
+    return std::upper_bound(r, value, std::move(comp), identity{});
+}
+export template <typename R, typename T>
+    requires random_access_range<R>
+auto upper_bound(R& r, const T& value) {
+    return std::upper_bound(r, value, less{}, identity{});
+}
+
+export template <typename R, typename T, typename C>
+    requires random_access_range<R>
+bool binary_search(const R& r, const T& value, C comp) {
+    auto it = std::lower_bound(r, value, comp, identity{});
+    return it != r.end() && !comp(value, *it);
+}
+export template <typename R, typename T>
+    requires random_access_range<R>
+bool binary_search(const R& r, const T& value) {
+    return std::binary_search(r, value, less{});
+}
+
+//===--- Changing the elements -----------------------------------------===//
+//
+// These take a temporary as well: "std::sort(std::span<int32_t>{p, n})".
+
+export template <typename R, typename T>
+    requires permutable_<R>
+void fill(R&& r, const T& value) {
+    for (auto& x : r) {
+        x = value;
+    }
+}
+
+export template <typename R>
+    requires permutable_<R>
+void reverse(R&& r) {
+    auto first = r.begin();
+    size_t n = size_t(r.end() - first);
+    for (size_t i = 0; i < n / 2; ++i) {
+        std::swap(first[i], first[n - 1 - i]);
+    }
+}
+
+/// Moves the elements pred holds for to the end, keeping the order of
+/// the others, and returns where the moved ones start; what they hold
+/// then is whatever was moved out of them. "std::erase_if" uses it.
+export template <typename R, typename F, typename P>
+    requires permutable_<R> && predicate_on_<F, R, P>
+auto remove_if(R& r, F pred, P proj) {
+    auto out = std::find_if(r, pred, proj);
+    if (out == r.end()) {
+        return out;
+    }
+    auto it = out;
+    for (++it; it != r.end(); ++it) {
+        if (!pred(proj(*it))) {
+            *out = std::move(*it);
+            ++out;
+        }
+    }
+    return out;
+}
+export template <typename R, typename F>
+    requires permutable_<R> && predicate_on_<F, R, identity>
+auto remove_if(R& r, F pred) {
+    return std::remove_if(r, std::move(pred), identity{});
+}
+
+// Sorting: pattern-defeating quicksort (Orson Peters, 2021), the
+// algorithm of libc++'s std::sort, Rust's sort_unstable and Go's
+// sort.Sort. A quicksort that
+//   - takes the median of three as the pivot, or of nine (Tukey's
+//     ninther) in parts of more than 128 elements;
+//   - notices a part that was already in order when it partitioned it,
+//     and finishes it with an insertion sort that gives up after 8 moves,
+//     so sorted and almost sorted input take O(n);
+//   - puts the elements equal to the pivot on one side in one go when the
+//     pivot equals the element before the part, so many equal elements
+//     take O(n log k) for k distinct values;
+//   - shuffles a few elements when a split is badly unbalanced, and after
+//     log2(n) such splits gives the part to heapsort, so the worst case
+//     is O(n log n);
+//   - for "std::less" on trivially copyable elements, partitions without
+//     branches on the comparison (Edelkamp and Weiss's BlockQuicksort), which
+//     a random order would otherwise mispredict half of the time.
+// Insertion sort for parts of fewer than 24 elements.
+
+template <typename I, typename C, typename P>
+void insertion_sort_(I first, size_t n, C& comp, P& proj) {
+    for (size_t i = 1; i < n; ++i) {
+        // Only past elements that are strictly greater: equal elements
+        // keep their order, which stable_sort relies on.
+        if (!comp(proj(first[i]), proj(first[i - 1]))) {
+            continue;
+        }
+        auto held = std::move(first[i]);
+        size_t j = i;
+        do {
+            first[j] = std::move(first[j - 1]);
+            --j;
+        } while (j > 0 && comp(proj(held), proj(first[j - 1])));
+        first[j] = std::move(held);
+    }
+}
+
+template <typename I, typename C, typename P>
+void sift_down_(I first, size_t i, size_t n, C& comp, P& proj) {
+    auto held = std::move(first[i]);
+    while (true) {
+        size_t child = 2 * i + 1;
+        if (child >= n) {
+            break;
+        }
+        if (child + 1 < n && comp(proj(first[child]), proj(first[child + 1]))) {
+            ++child;
+        }
+        if (!comp(proj(held), proj(first[child]))) {
+            break;
+        }
+        first[i] = std::move(first[child]);
+        i = child;
+    }
+    first[i] = std::move(held);
+}
+
+template <typename I, typename C, typename P>
+void heap_sort_(I first, size_t n, C& comp, P& proj) {
+    for (size_t i = n / 2; i > 0; --i) {
+        sift_down_(first, i - 1, n, comp, proj);
+    }
+    for (size_t end = n; end > 1; --end) {
+        std::swap(first[0], first[end - 1]);
+        sift_down_(first, 0, end - 1, comp, proj);
+    }
+}
+
+// From here on the comparison takes the projection into account: "less"
+// below is comp(proj(a), proj(b)).
+
+/// Insertion sort of [begin, end) where *(begin - 1) is not after any of
+/// them, so the scan needs no bound.
+template <typename T, typename L>
+void unguarded_insertion_sort_(T* begin, T* end, L& less) {
+    for (T* cur = begin + 1; cur < end; ++cur) {
+        if (!less(*cur, *(cur - 1))) {
+            continue;
+        }
+        T held = std::move(*cur);
+        T* sift = cur;
+        do {
+            *sift = std::move(*(sift - 1));
+            --sift;
+        } while (less(held, *(sift - 1)));
+        *sift = std::move(held);
+    }
+}
+
+/// An insertion sort that gives up once it has moved elements 8 places:
+/// true if [begin, end) is sorted.
+template <typename T, typename L>
+bool partial_insertion_sort_(T* begin, T* end, L& less) {
+    if (begin == end) {
+        return true;
+    }
+    size_t moved = 0;
+    for (T* cur = begin + 1; cur < end; ++cur) {
+        if (less(*cur, *(cur - 1))) {
+            T held = std::move(*cur);
+            T* sift = cur;
+            do {
+                *sift = std::move(*(sift - 1));
+                --sift;
+            } while (sift != begin && less(held, *(sift - 1)));
+            *sift = std::move(held);
+            moved += size_t(cur - sift);
+        }
+        if (moved > 8) {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <typename T, typename L>
+void sort2_(T* a, T* b, L& less) {
+    if (less(*b, *a)) {
+        std::swap(*a, *b);
+    }
+}
+template <typename T, typename L>
+void sort3_(T* a, T* b, T* c, L& less) {
+    sort2_(a, b, less);
+    sort2_(b, c, less);
+    sort2_(a, b, less);
+}
+
+/// Partitions [begin, end) around *begin: what is before the pivot to its
+/// left, the rest to its right. Gives where the pivot ends up, and whether
+/// nothing had to be moved. *(begin - 1) or *(end - 1)... are sentinels as
+/// set up by the caller: some element in the part is not before the
+/// pivot, and the median-of-three left one that is not after it.
+template <typename T, typename L>
+T* partition_right_(T* begin, T* end, L& less, bool& already) {
+    T pivot = std::move(*begin);
+    T* first = begin;
+    T* last = end;
+    do {
+        ++first;
+    } while (less(*first, pivot));
+    if (first - 1 == begin) {
+        while (first < last) {
+            --last;
+            if (less(*last, pivot)) {
+                break;
+            }
+        }
+    } else {
+        do {
+            --last;
+        } while (!less(*last, pivot));
+    }
+    already = first >= last;
+    while (first < last) {
+        std::swap(*first, *last);
+        do {
+            ++first;
+        } while (less(*first, pivot));
+        do {
+            --last;
+        } while (!less(*last, pivot));
+    }
+    T* pivot_pos = first - 1;
+    *begin = std::move(*pivot_pos);
+    *pivot_pos = std::move(pivot);
+    return pivot_pos;
+}
+
+/// Swaps the elements at the offsets the block partition found: num of
+/// them on each side.
+template <typename T>
+void swap_offsets_(T* first, T* last, const uint8_t* left, const uint8_t* right,
+                   size_t num, bool use_swaps) {
+    if (use_swaps) {
+        // As many on both sides: a rotation would leave one in place.
+        for (size_t i = 0; i < num; ++i) {
+            std::swap(*(first + left[i]), *(last - right[i]));
+        }
+        return;
+    }
+    if (num == 0) {
+        return;
+    }
+    // One rotation through all of them: two moves per pair instead of
+    // three.
+    T* l = first + left[0];
+    T* r = last - right[0];
+    T held = std::move(*l);
+    *l = std::move(*r);
+    for (size_t i = 1; i < num; ++i) {
+        l = first + left[i];
+        *r = std::move(*l);
+        r = last - right[i];
+        *l = std::move(*r);
+    }
+    *r = std::move(held);
+}
+
+/// partition_right_ without a branch on the outcome of a comparison:
+/// blocks of 64 elements are compared first on each side, writing down
+/// the offsets of those on the wrong side, and then swapped in pairs.
+template <typename T, typename L>
+T* partition_right_branchless_(T* begin, T* end, L& less, bool& already) {
+    T pivot = std::move(*begin);
+    T* first = begin;
+    T* last = end;
+    do {
+        ++first;
+    } while (less(*first, pivot));
+    if (first - 1 == begin) {
+        while (first < last) {
+            --last;
+            if (less(*last, pivot)) {
+                break;
+            }
+        }
+    } else {
+        do {
+            --last;
+        } while (!less(*last, pivot));
+    }
+    already = first >= last;
+    if (!already) {
+        std::swap(*first, *last);
+        ++first;
+        std::array<uint8_t, 64> left{};
+        std::array<uint8_t, 64> right{};
+        T* left_base = first;
+        T* right_base = last;
+        size_t num_l = 0;
+        size_t num_r = 0;
+        size_t start_l = 0;
+        size_t start_r = 0;
+        while (first < last) {
+            // Fill only the sides that have run out of offsets; at the
+            // end, what is left is split between them.
+            size_t unknown = size_t(last - first);
+            size_t left_split = num_l == 0 ? (num_r == 0 ? unknown / 2 : unknown) : 0;
+            size_t right_split = num_r == 0 ? unknown - left_split : 0;
+            size_t left_count = left_split >= 64 ? 64 : left_split;
+            size_t right_count = right_split >= 64 ? 64 : right_split;
+            for (size_t i = 0; i < left_count; ++i) {
+                left[num_l] = uint8_t(i);
+                num_l += size_t(!less(*first, pivot));
+                ++first;
+            }
+            for (size_t i = 0; i < right_count; ++i) {
+                right[num_r] = uint8_t(i + 1);
+                --last;
+                num_r += size_t(less(*last, pivot));
+            }
+            size_t num = num_l < num_r ? num_l : num_r;
+            swap_offsets_(left_base, right_base, left.data() + start_l,
+                          right.data() + start_r, num, num_l == num_r);
+            num_l -= num;
+            num_r -= num;
+            start_l += num;
+            start_r += num;
+            if (num_l == 0) {
+                start_l = 0;
+                left_base = first;
+            }
+            if (num_r == 0) {
+                start_r = 0;
+                right_base = last;
+            }
+        }
+        // What one side has left over goes to the far end of the other.
+        while (num_l > 0) {
+            --num_l;
+            --last;
+            std::swap(*(left_base + left[start_l + num_l]), *last);
+            first = last;
+        }
+        while (num_r > 0) {
+            --num_r;
+            std::swap(*(right_base - right[start_r + num_r]), *first);
+            ++first;
+            last = first;
+        }
+    }
+    T* pivot_pos = first - 1;
+    *begin = std::move(*pivot_pos);
+    *pivot_pos = std::move(pivot);
+    return pivot_pos;
+}
+
+/// Partitions [begin, end) around *begin with the elements equal to it on
+/// the left: used when the pivot equals the element before the part, so
+/// that all of them are done with at once. Gives where the pivot ends up.
+template <typename T, typename L>
+T* partition_left_(T* begin, T* end, L& less) {
+    T pivot = std::move(*begin);
+    T* first = begin;
+    T* last = end;
+    do {
+        --last;
+    } while (less(pivot, *last));
+    if (last + 1 == end) {
+        while (first < last) {
+            ++first;
+            if (less(pivot, *first)) {
+                break;
+            }
+        }
+    } else {
+        do {
+            ++first;
+        } while (!less(pivot, *first));
+    }
+    while (first < last) {
+        std::swap(*first, *last);
+        do {
+            --last;
+        } while (less(pivot, *last));
+        do {
+            ++first;
+        } while (!less(pivot, *first));
+    }
+    T* pivot_pos = last;
+    *begin = std::move(*pivot_pos);
+    *pivot_pos = std::move(pivot);
+    return pivot_pos;
+}
+
+template <bool Branchless, typename T, typename L>
+void pdqsort_(T* begin, T* end, L& less, size_t bad_allowed, bool leftmost) {
+    while (true) {
+        size_t size = size_t(end - begin);
+        if (size < 24) {
+            if (leftmost) {
+                identity same;
+                insertion_sort_(begin, size, less, same);
+            } else {
+                unguarded_insertion_sort_(begin, end, less);
+            }
+            return;
+        }
+
+        // The pivot goes to *begin.
+        size_t half = size / 2;
+        if (size > 128) {
+            sort3_(begin, begin + half, end - 1, less);
+            sort3_(begin + 1, begin + (half - 1), end - 2, less);
+            sort3_(begin + 2, begin + (half + 1), end - 3, less);
+            sort3_(begin + (half - 1), begin + half, begin + (half + 1), less);
+            std::swap(*begin, *(begin + half));
+        } else {
+            sort3_(begin + half, begin, end - 1, less);
+        }
+
+        // Equal to the element before the part, which is not after any of
+        // its elements: all those equal to it go left, and are done.
+        if (!leftmost && !less(*(begin - 1), *begin)) {
+            begin = partition_left_(begin, end, less) + 1;
+            continue;
+        }
+
+        bool already = false;
+        T* pivot_pos = nullptr;
+        if constexpr (Branchless) {
+            pivot_pos = partition_right_branchless_(begin, end, less, already);
+        } else {
+            pivot_pos = partition_right_(begin, end, less, already);
+        }
+        size_t l_size = size_t(pivot_pos - begin);
+        size_t r_size = size_t(end - (pivot_pos + 1));
+        if (l_size < size / 8 || r_size < size / 8) {
+            // A bad split: after too many, heapsort; otherwise break up
+            // whatever pattern led to it.
+            --bad_allowed;
+            if (bad_allowed == 0) {
+                identity same;
+                heap_sort_(begin, size, less, same);
+                return;
+            }
+            if (l_size >= 24) {
+                std::swap(*begin, *(begin + l_size / 4));
+                std::swap(*(pivot_pos - 1), *(pivot_pos - l_size / 4));
+                if (l_size > 128) {
+                    std::swap(*(begin + 1), *(begin + (l_size / 4 + 1)));
+                    std::swap(*(begin + 2), *(begin + (l_size / 4 + 2)));
+                    std::swap(*(pivot_pos - 2), *(pivot_pos - (l_size / 4 + 1)));
+                    std::swap(*(pivot_pos - 3), *(pivot_pos - (l_size / 4 + 2)));
+                }
+            }
+            if (r_size >= 24) {
+                std::swap(*(pivot_pos + 1), *(pivot_pos + (1 + r_size / 4)));
+                std::swap(*(end - 1), *(end - r_size / 4));
+                if (r_size > 128) {
+                    std::swap(*(pivot_pos + 2), *(pivot_pos + (2 + r_size / 4)));
+                    std::swap(*(pivot_pos + 3), *(pivot_pos + (3 + r_size / 4)));
+                    std::swap(*(end - 2), *(end - (1 + r_size / 4)));
+                    std::swap(*(end - 3), *(end - (2 + r_size / 4)));
+                }
+            }
+        } else if (already && partial_insertion_sort_(begin, pivot_pos, less) &&
+                   partial_insertion_sort_(pivot_pos + 1, end, less)) {
+            // Nothing moved and both sides were nearly sorted: done.
+            return;
+        }
+
+        // The left side separately, the right one here.
+        pdqsort_<Branchless>(begin, pivot_pos, less, bad_allowed, leftmost);
+        begin = pivot_pos + 1;
+        leftmost = false;
+    }
+}
+
+template <typename T, typename C, typename P>
+void sort_(T* first, size_t n, C& comp, P& proj) {
+    if (n < 2) {
+        return;
+    }
+    auto before = [&comp, &proj](const T& a, const T& b) -> bool {
+        return comp(proj(a), proj(b));
+    };
+    size_t bad_allowed = 0;
+    for (size_t k = n; k > 1; k /= 2) {
+        ++bad_allowed;
+    }
+    // Without branches only where a comparison is cheap and has no
+    // effects: the default one on elements that are plain bytes, as in
+    // libc++.
+    if constexpr (std::is_trivially_copyable_v<T> && std::is_same_v<C, less> &&
+                  std::is_same_v<P, identity>) {
+        pdqsort_<true>(first, first + n, before, bad_allowed, true);
+    } else {
+        pdqsort_<false>(first, first + n, before, bad_allowed, true);
+    }
+}
+
+/// Sorts the elements; equivalent ones end up in no particular order. The
+/// elements have to be next to each other in memory (begin() gives a
+/// pointer), as in every container here that is a random-access range.
+export template <typename R, typename C, typename P>
+    requires permutable_<R> && relation_on_<C, R, P>
+void sort(R&& r, C comp, P proj) {
+    auto first = r.begin();
+    sort_(first, size_t(r.end() - first), comp, proj);
+}
+export template <typename R, typename C>
+    requires permutable_<R> && relation_on_<C, R, identity>
+void sort(R&& r, C comp) {
+    std::sort(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires permutable_<R> && relation_on_<less, R, identity>
+void sort(R&& r) {
+    std::sort(r, less{}, identity{});
+}
+
+// Stable sorting: merge sort with a buffer as large as the range, as in
+// libc++. The halves are sorted into the buffer and merged back, and
+// sorting into the buffer sorts the halves in place and merges them into
+// it, so each level of merging moves every element once. Runs of up to
+// 128 trivially copyable elements (16 others) are sorted by insertion.
+// (libstdc++ falls back to an O(n log^2 n) merge in place when it cannot
+// get the memory; allocate stops the program instead.)
+
+/// Merges the sorted [a, a_end) and [b, b_end) into out, which holds no
+/// objects yet. Of equivalent elements those of a come first.
+template <typename T, typename L>
+void merge_construct_(T* a, T* a_end, T* b, T* b_end, T* out, L& less) {
+    while (a != a_end && b != b_end) {
+        if (less(*b, *a)) {
+            std::construct_at(out, std::move(*b));
+            ++b;
+        } else {
+            std::construct_at(out, std::move(*a));
+            ++a;
+        }
+        ++out;
+    }
+    for (; a != a_end; ++a) {
+        std::construct_at(out, std::move(*a));
+        ++out;
+    }
+    for (; b != b_end; ++b) {
+        std::construct_at(out, std::move(*b));
+        ++out;
+    }
+}
+
+/// The same into out, whose objects are assigned.
+template <typename T, typename L>
+void merge_assign_(T* a, T* a_end, T* b, T* b_end, T* out, L& less) {
+    while (a != a_end && b != b_end) {
+        if (less(*b, *a)) {
+            *out = std::move(*b);
+            ++b;
+        } else {
+            *out = std::move(*a);
+            ++a;
+        }
+        ++out;
+    }
+    for (; a != a_end; ++a) {
+        *out = std::move(*a);
+        ++out;
+    }
+    for (; b != b_end; ++b) {
+        *out = std::move(*b);
+        ++out;
+    }
+}
+
+/// Sorts [first, first + n), with room for n objects at buffer.
+template <typename T, typename L>
+void stable_sort_in_place_(T* first, size_t n, T* buffer, L& less) {
+    size_t small = std::is_trivially_copyable_v<T> ? 128 : 16;
+    if (n <= small) {
+        identity same;
+        insertion_sort_(first, n, less, same);
+        return;
+    }
+    size_t half = n / 2;
+    stable_sort_into_(first, half, buffer, less);
+    stable_sort_into_(first + half, n - half, buffer + half, less);
+    merge_assign_(buffer, buffer + half, buffer + half, buffer + n, first, less);
+    for (size_t i = 0; i < n; ++i) {
+        std::destroy_at(buffer + i);
+    }
+}
+
+/// Sorts [first, first + n) into out, where there are no objects yet.
+/// The elements are left moved from.
+template <typename T, typename L>
+void stable_sort_into_(T* first, size_t n, T* out, L& less) {
+    if (n <= 8) {
+        // An insertion sort that builds the result in out.
+        for (size_t i = 0; i < n; ++i) {
+            size_t j = i;
+            if (j > 0 && less(first[i], out[j - 1])) {
+                std::construct_at(out + j, std::move(out[j - 1]));
+                --j;
+                while (j > 0 && less(first[i], out[j - 1])) {
+                    out[j] = std::move(out[j - 1]);
+                    --j;
+                }
+                out[j] = std::move(first[i]);
+            } else {
+                std::construct_at(out + j, std::move(first[i]));
+            }
+        }
+        return;
+    }
+    // Sorted in place, out serving as the buffer, then merged into out.
+    size_t half = n / 2;
+    stable_sort_in_place_(first, half, out, less);
+    stable_sort_in_place_(first + half, n - half, out + half, less);
+    merge_construct_(first, first + half, first + half, first + n, out, less);
+}
+
+template <typename T, typename C, typename P>
+void stable_sort_(T* first, size_t n, C& comp, P& proj) {
+    auto before = [&comp, &proj](const T& a, const T& b) -> bool {
+        return comp(proj(a), proj(b));
+    };
+    if (n <= 128) {
+        identity same;
+        insertion_sort_(first, n, before, same);
+        return;
+    }
+    T* buffer = std::allocate<T>(n);
+    stable_sort_in_place_(first, n, buffer, before);
+    std::deallocate(buffer, n);
+}
+
+/// Like sort, and elements that are equivalent keep their order. The
+/// elements have to be next to each other in memory (begin() gives a
+/// pointer), as in every container that is a random-access range here.
+export template <typename R, typename C, typename P>
+    requires permutable_<R> && relation_on_<C, R, P>
+void stable_sort(R&& r, C comp, P proj) {
+    auto first = r.begin();
+    stable_sort_(first, size_t(r.end() - first), comp, proj);
+}
+export template <typename R, typename C>
+    requires permutable_<R> && relation_on_<C, R, identity>
+void stable_sort(R&& r, C comp) {
+    std::stable_sort(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires permutable_<R> && relation_on_<less, R, identity>
+void stable_sort(R&& r) {
+    std::stable_sort(r, less{}, identity{});
+}

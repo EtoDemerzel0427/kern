@@ -902,7 +902,8 @@ Expr *Parser::parsePrimary() {
     // "max<int32_t>(a, b)": the name of a function template followed by
     // '<' always starts template arguments.
     llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
-    bool HasTemplateArgs = cur().is(tok::less) && isTemplateName("", Name);
+    bool HasTemplateArgs = cur().is(tok::less) && !isLocalName(Name) &&
+                           isTemplateName("", Name);
     if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
       return nullptr;
     auto *Ref =
@@ -1192,7 +1193,8 @@ Expr *Parser::parseLambda() {
 
   // From here on the names belong to the lambda.
   OpenLambdas.push_back({LambdaLocals.size(), {}, {}});
-  llvm::scope_exit Close([this] {
+  llvm::scope_exit Close([this, Locals = LocalNames.size()] {
+    LocalNames.truncate(Locals);
     LambdaLocals.truncate(OpenLambdas.back().LocalsBase);
     OpenLambdas.pop_back();
   });

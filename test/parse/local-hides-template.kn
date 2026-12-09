@@ -1,0 +1,21 @@
+// A parameter or local variable hides a template or a class of the same
+// name, as in C++: "count < n" compares where std::count is visible.
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+template <typename T> T pick(T a) { return a; }
+struct less { int32_t x = 0; };
+bool below(int32_t count, int32_t max) { return count < max; }
+int32_t f(int32_t pick, int32_t less) {
+  int32_t sort = 2;
+  bool a = pick < less;
+  bool b = sort > less;
+  auto g = [](int32_t min) { return min < 3; };
+  return int32_t(a) + int32_t(b) * 2 + int32_t(g(1)) * 4;
+}
+int32_t main() {
+  // After f, "pick" is the template again.
+  // CHECK: 1 6 9
+  printf(c"%d %d %d\n", int32_t(below(1, 2)), f(1, 0) , pick<int32_t>(9));
+  return 0;
+}

@@ -314,6 +314,7 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
 1. **预扫描**：先扫一遍本模块所有文件的顶层声明，记下哪些名字是类型、哪些是模板；import 进来的模块在这之前已经加载完，它有哪些类型是已知的。
 2. **正式解析**：遇到 `a * b;` 或 `a < b > c` 这类写法，查 `a` 是不是类型或模板，再决定怎么解析。
 3. 依赖名字的类型和 C++ 一样，必须写 `typename`。`template` 消歧义可以写但不需要：成员后面的 `<`（`o.f<T>(x)`）也按名字判断，`f` 是某个看得见的模板的名字就是模板实参（§8.6 末尾）。
+4. **参数和局部变量遮住同名的类型和模板**，和 C++ 一样：函数有个参数叫 `count`，`count < n` 就是比较，哪怕 `std::count` 是看得见的函数模板；有个局部变量叫 `less`，`less(a, b)` 调用的是这个变量，不是创建 `std::less`。解析器记着当前作用域里的参数和局部变量名，出了作用域就忘掉。类的数据成员还没有这样处理：成员和某个模板同名时，成员函数里的 `name < x` 仍然当成模板实参，要写 `this->name < x`。
 
 再加上 §3.1 的限制，C++ 里最麻烦的那几种歧义（most vexing parse、`T(x);`、C 风格转换 `(T)x` 和 `(a) - b`）都不存在了。剩下的情况要靠试探解析处理，可以参考 clang 的 `lib/Parse/ParseTentative.cpp`。
 
@@ -518,6 +519,31 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 - `v.push_back("text")`（`v` 是 `vector<string>`）调用的是 `push_back(T&&)`：实参要先转换成一个临时对象时，`T&&` 的参数比 `const T&` 的更合适，和不需要转换的临时对象一样（§6）。
 - `emplace_back(args...)` 把新元素直接造在它的位置上，返回它的引用。实参可以引用 vector 自己的元素（`v.emplace_back(v[0])`），扩容时新元素在旧元素搬走之前造好，和 `push_back` 一样。
 - 和 C++ 的差别：没有分配器参数；没有 `emplace(pos, args...)`；没有 `vector<T>::iterator` 这些成员类型（等类里的 `using`），用 `auto`；没有 `assign`、`rbegin`/`rend`、`<`；没有 `vector<bool>` 的特化，`vector<bool>` 就是一个 `bool` 的数组。
+
+#### 算法（M7）
+
+```cpp
+std::sort(v);                                              // 用 <
+std::sort(v, [](const auto& a, const auto& b) { return a > b; });
+std::stable_sort(people, std::less{}, [](const Person& p) { return p.age; });
+int32_t* it = std::find(v, 7);
+size_t n = std::count_if(v, [](int32_t x) { return x % 2 == 0; });
+auto end = std::remove_if(v, is_bad);
+v.erase(end, v.end());
+```
+
+- 源码在 `lib/std/algorithm.kn`，用法照 C++20 的 `std::ranges`：**传整个容器，不传一对迭代器**，可以带比较（默认 `std::less{}`）和投影（默认 `std::identity{}`）。容器是任何有 `begin()`/`end()` 的类型（concept `std::range`），`vector`、`array`、`span`、`string` 都是。
+- 有这些：`all_of`、`any_of`、`none_of`、`count`、`count_if`、`equal`、`for_each`、`fold_left`、`find`、`find_if`、`find_if_not`、`contains`、`min_element`、`max_element`、两个值的 `min`/`max`、有序范围上的 `lower_bound`、`upper_bound`、`binary_search`、会改元素的 `fill`、`reverse`、`remove_if`、`sort`、`stable_sort`。
+- **条件写在 `requires` 上**，不满足时在调用的地方报错，并说明是哪一条：对 `const vector` 排序是 "cannot assign to a const object"，元素没有 `<` 是 "'a < b' is not valid"，比较函数只收一个参数是 "'operator()' takes 1 argument, but 2 were given"。`std::less` 本身也有约束，和 `std::ranges::less` 一样。C++ 的 `std::sort(v.begin(), v.end())` 没有约束，错误报在 libstdc++ 内部几十行深的地方；`std::ranges::sort` 和这里一样。
+- `sort` 是 pdqsort（pattern-defeating quicksort，Orson Peters），libc++ 的 `std::sort`、Rust 的 `sort_unstable`、Go 的 `sort.Sort` 都是它：三数取中（大于 128 个元素时九数取中）选枢轴；分区时发现这一段本来就有序，就用一次最多挪 8 步的插入排序收尾，所以有序和几乎有序的输入是 O(n)；枢轴等于这一段前面那个元素时，把所有和它相等的一次分到左边，k 种不同值的输入是 O(n log k)；分得很偏就打乱几个元素，偏了 log2(n) 次就改用堆排序，最坏 O(n log n)。用默认的 `std::less`、元素可平凡拷贝时，分区不在比较结果上分支（BlockQuicksort），随机顺序下不会有一半的分支预测失败，这一条和 libc++ 一样只对默认比较开：自定义的比较可能有副作用或者很贵，按块先比再换不划算。
+- `stable_sort` 是归并排序，缓冲区和范围一样大（`std::allocate`），每层归并每个元素只搬一次，128 个以内的可平凡拷贝元素用插入排序。相等的元素保持原来的顺序。分配不到内存时程序停止；libstdc++ 这时退回 O(n log² n) 的原地归并。
+- 量过（Apple M2 Pro，`-O2`，500 万个随机 `int32_t`）：`std::sort` 约 120 ms，libc++ 约 110 ms；元素是 8 字节的结构、自定义比较时两边都在 270–300 ms。`stable_sort` 排 `int32_t` 约 240 ms，libc++ 约 115 ms：libc++ 对默认比较的整数改用基数排序，Kern 没有做；结构加自定义比较时两边一样（约 270 ms）。原来的内省排序（libstdc++ 的做法）排 `int32_t` 要 300 ms，和照抄到 C++ 里的同一份代码一样快，慢在算法不在编译器，所以换成了 pdqsort。
+- 和 C++ 的差别：
+  - 名字在 `std::` 里，不在 `std::ranges::`。Kern 没有旧的迭代器对版本，用不着分开。
+  - `sort` 和 `stable_sort` 要求元素在内存里连续存放（`begin()` 给出指针），标准库里能随机访问的容器都是这样；C++ 只要求随机访问迭代器，`std::deque` 也能排。
+  - `find`、`find_if`、`min_element` 这些返回迭代器的只接受左值容器：`std::find(make(), 3)` 报错，因为返回的迭代器指向一个马上销毁的临时对象。C++ 接受，返回 `std::ranges::dangling`，用的时候才报错。
+  - `count` 返回 `size_t`，C++ 是有符号的 `difference_type`。`fold_left` 返回初值的类型 `T`，C++ 返回 `T` 和 `f` 结果的公共类型。`for_each` 返回 `f`，C++ 返回 `{迭代器, f}`。
+  - 没有 `transform`、`copy`、`unique`、`partition`、`nth_element`、视图和 `|` 管道：输出迭代器和视图需要迭代器 concept 的整套体系，Kern 还没有。
 
 ### 4.6 枚举与 union
 
@@ -1796,7 +1822,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M5（已完成） | §4.6 的 union、§9；为此补上的 §5.2 `implicit` 构造函数和转换运算符、§5.6 `operator->`、可以 import 的 `std` 模块 | `optional`、`expected` 用 Kern 写在 `lib/std/`：`test/codegen/run-optional-expected.kn`。`try`：`test/codegen/run-try.kn`、`run-try-cleanup.kn`、`test/sema/try.kn`，跨模块和增量：`test/modules/try.kn`。union：`test/codegen/run-unions.kn`。转换：`test/codegen/run-implicit.kn`、`run-conversion-operators.kn` |
 | M6（已完成） | `std`：`string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写（§4.5、§11）；为此补上的模板参数默认值、`[[no_unique_address]]`、range-for（§7.2）、字符串字面量（§1）、`operator<=>`（§5.6） | `lib/std/` 下的 `memory.kn`、`vector.kn`、`string_view.kn`、`string.kn`、`hash.kn`、`unordered_map.kn`、`compare.kn`；`test/codegen/run-unique-ptr.kn`、`run-std-vector.kn`、`run-std-string.kn`、`run-unordered-map.kn`、`run-range-for.kn`、`run-compare.kn`；边界检查的代价：`bench/bounds-checks/` |
 | M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③，**已完成**：`vector`、`string`、`unordered_map` 的列表构造函数）；`std::array<T, N>` 和 `std::span`（§4.5，**已完成**） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn`。列表：`test/codegen/run-initializer-list.kn`、`run-initializer-list-rules.kn`、`test/sema/initializer-list.kn`。`array` 和 `span`：`test/codegen/run-std-array.kn`、`run-std-array-rules.kn`、`run-std-array-checks.kn`、`run-std-span.kn`、`test/sema/std-array.kn`、`std-span.kn`、`test/modules/std-array.kn` |
-| M7 | 返回类型推导（§6，**已完成**）、lambda（§6.1，**已完成**）、函数指针（§4.3，**已完成**）、类模板偏特化（§8.3，**已完成**）、`std::function`（§6.1，**已完成**）、算法、`optional::transform` | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })`。返回类型推导：`test/codegen/run-deduced-return.kn`、`test/sema/deduced-return.kn`、`test/modules/deduced-return.kn`。lambda：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`、`test/sema/lambda.kn`、`test/parse/lambda.kn`、`test/modules/lambda.kn`。函数指针：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`、`test/modules/function-pointer.kn`。偏特化：`test/codegen/run-partial-specialization.kn`、`test/sema/partial-specialization.kn`、`test/parse/partial-specialization.kn`、`test/modules/partial-specialize.kn`。`std::function`：`test/codegen/run-function.kn`、`run-function-empty.kn`、`test/sema/function.kn` |
+| M7 | 返回类型推导（§6，**已完成**）、lambda（§6.1，**已完成**）、函数指针（§4.3，**已完成**）、类模板偏特化（§8.3，**已完成**）、`std::function`（§6.1，**已完成**）、算法（§4.5，**已完成**）、`optional::transform` | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })`。返回类型推导：`test/codegen/run-deduced-return.kn`、`test/sema/deduced-return.kn`、`test/modules/deduced-return.kn`。lambda：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`、`test/sema/lambda.kn`、`test/parse/lambda.kn`、`test/modules/lambda.kn`。函数指针：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`、`test/modules/function-pointer.kn`。偏特化：`test/codegen/run-partial-specialization.kn`、`test/sema/partial-specialization.kn`、`test/parse/partial-specialization.kn`、`test/modules/partial-specialize.kn`。`std::function`：`test/codegen/run-function.kn`、`run-function-empty.kn`、`test/sema/function.kn`。算法：`test/codegen/run-algorithm.kn`、`test/sema/algorithm.kn`、`test/parse/local-hides-template.kn` |
 | M8 | §5.7 | 虚函数和 vtable |
 
 ---
