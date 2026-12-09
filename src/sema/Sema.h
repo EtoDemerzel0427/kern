@@ -205,6 +205,16 @@ private:
   void checkOutOfClassDefinition(FunctionDecl *F);
   /// Second pass.
   void checkFunctionBody(FunctionDecl *F);
+  /// For a function whose return type is worked out from its body (spec
+  /// §6): checks the body now if that has not happened, so that a call at
+  /// Loc knows what it gives. False, with an error, if the type cannot be
+  /// known, as for a call from inside the body before its first return.
+  bool requireReturnType(FunctionDecl *F, llvm::SMLoc Loc,
+                         llvm::SMRange Range = {});
+  /// What "return Value;" makes the return type of a function declared
+  /// with Placeholder ("auto", "auto&", "const auto&"); null with an error
+  /// if nothing.
+  QualType deduceReturnType(QualType Placeholder, Expr *Value);
   void checkLocalVar(VarDecl *V);
 
   void checkStmt(Stmt *S);
@@ -960,6 +970,12 @@ private:
   unsigned LoopDepth = 0;
   /// How many switch statements the statement being checked is inside of.
   unsigned SwitchDepth = 0;
+  /// The bodies checked so far, so that one checked early for its return
+  /// type (requireReturnType) is not checked again in its turn.
+  llvm::DenseSet<const FunctionDecl *> BodiesChecked;
+  /// Checking the body of a function of another module only for its
+  /// return type: its code is that module's, not made here.
+  bool OnlyForReturnType = false;
   /// The [[fallthrough]] statements that are where one may be: the last
   /// statement of a case that is not the last.
   llvm::SmallPtrSet<const Stmt *, 4> Fallthroughs;

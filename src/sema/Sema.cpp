@@ -1280,20 +1280,56 @@ const FieldDecl *Sema::findConstField(const RecordDecl *R) const {
 }
 
 bool Sema::resolveSignature(FunctionDecl *F) {
-  // "auto f() -> T" arrives here with T as its return type. A lone "auto"
-  // would mean return type deduction.
+  // "auto f() -> T" arrives here with T as its return type. A lone "auto",
+  // "auto&" or "const auto&" means the body says what it is.
   // A constructor or destructor has no return type; it behaves as void.
   const TypeRepr *RetRepr = F->getReturnTypeRepr();
-  const auto *RetBuiltin = llvm::dyn_cast_if_present<BuiltinTypeRepr>(RetRepr);
-  if (RetBuiltin && RetBuiltin->getBuiltinKind() == BuiltinTypeKind::Auto) {
-    error(RetRepr->getRange().Start,
-          "return type deduction is not implemented yet; write the return "
-          "type");
-    return false;
+  const TypeRepr *AutoRepr = RetRepr;
+  if (const auto *Ref = llvm::dyn_cast_if_present<ReferenceTypeRepr>(RetRepr))
+    AutoRepr = Ref->getReferent();
+  const auto *RetBuiltin = llvm::dyn_cast_if_present<BuiltinTypeRepr>(AutoRepr);
+  bool Deduced =
+      RetBuiltin && RetBuiltin->getBuiltinKind() == BuiltinTypeKind::Auto;
+  if (Deduced) {
+    std::string Name = "'" + F->getName().str() + "'";
+    llvm::SMLoc Loc = RetRepr->getRange().Start;
+    // What other modules see of a function is its declaration; a return
+    // type that comes out of the body would make the body part of it.
+    // A template is compiled by its users anyway.
+    bool Exported = !F->isInstantiated() &&
+                    (F->getParent() ? F->getParent()->isExported()
+                                    : F->isExported());
+    if (Exported) {
+      error(Loc, Name + " is exported, so its return type is written out: "
+                 "other modules see only its declaration, and a type worked "
+                 "out from the body would make a change to the body a change "
+                 "to the interface");
+      return false;
+    }
+    if (isa<ReferenceTypeRepr>(RetRepr) &&
+        cast<ReferenceTypeRepr>(RetRepr)->isRValue()) {
+      error(Loc, "'auto&&' as a return type is not implemented; write "
+                 "'auto', 'auto&' or 'const auto&'");
+      return false;
+    }
+    if (!F->getQualifier().empty() || (F->isMethod() && !F->getBody())) {
+      error(Loc, "a member function whose return type is worked out from "
+                 "its body is defined inside its class");
+      return false;
+    }
+    if (F->isExternC() || !F->getBody()) {
+      error(Loc, Name + " has no body to work out its return type from");
+      return false;
+    }
+    F->setReturnDeduced();
+    if (!F->isInstantiated())
+      F->setDeducedFile(CurFile);
   }
 
   QualType Ret = Ctx.getVoidType();
-  if (RetRepr) {
+  if (Deduced) {
+    Ret = resolveType(RetRepr, /*AllowAuto=*/true);
+  } else if (RetRepr) {
     // "Kind Token::next()": the return type is read before the class is
     // named, so Kind is not Token::Kind there, as in C++. A return type
     // written behind the parameters is inside the class.
@@ -1723,15 +1759,28 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
 }
 
 void Sema::checkFunctionBody(FunctionDecl *F) {
-  CurFunction = F;
-  LoopDepth = 0;
+  if (!BodiesChecked.insert(F).second)
+    return; // early, for its return type
+  // Another body may be in the middle of being checked: one that calls
+  // F, whose return type is worked out from its body.
+  llvm::SaveAndRestore<FunctionDecl *> InFunction(CurFunction, F);
+  llvm::SaveAndRestore<unsigned> Loops(LoopDepth, 0);
+  llvm::SaveAndRestore<unsigned> Switches(SwitchDepth, 0);
+  auto OuterPacks = std::move(PackIndices);
+  PackIndices.clear();
+  llvm::scope_exit RestorePacks(
+      [&] { PackIndices = std::move(OuterPacks); });
   // What is found out about the body is recorded with the function.
   BodyInfo *Outer = Body;
-  assert(!Outer && "function bodies are not checked inside one another");
+  std::unique_ptr<BodyInfo> Nested;
   if (KeepBodyInfo) {
     Body = Ctx.createBodyInfo(F->getFirstExpr(), F->getNumExprs(),
                               F->getNumLocals());
     F->setBodyInfo(Body);
+  } else if (Outer) {
+    Nested = std::make_unique<BodyInfo>();
+    Nested->reset(F->getFirstExpr(), F->getNumExprs(), F->getNumLocals());
+    Body = Nested.get();
   } else {
     ScratchBody.reset(F->getFirstExpr(), F->getNumExprs(), F->getNumLocals());
     Body = &ScratchBody;
@@ -1761,6 +1810,19 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   if (F->isConstructor())
     checkMemberInits(F); // they can use the parameters
   checkCompound(F->getBody(), /*NewScope=*/false);
+  // No "return value;": "auto" is void. "auto&" has nothing to refer to.
+  if (F->hasPendingReturnType()) {
+    if (F->getReturnType()->isReference())
+      error(F->getBody()->getRange().End,
+            "'" + F->getName() + "' returns a reference worked out from "
+            "its return statements, and has none that returns a value");
+    F->setReturnType(F->getReturnType()->isReference() ? QualType()
+                                                       : Ctx.getVoidType());
+  }
+  if (!F->getReturnType()) {
+    Body = Outer;
+    return;
+  }
 
   // Running off the end of a function that returns a value is undefined
   // behavior in C++. Kern rejects it at compile time (spec §6). 'main' keeps
@@ -1778,7 +1840,6 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
           "can reach its end; it has to end in a call of a function that "
           "does not return, or loop forever");
 
-  CurFunction = nullptr;
   const BodyInfo &Info = *Body;
   Body = Outer;
 
@@ -1787,8 +1848,92 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   // the body was the first to name are checked before that: code that
   // creates such an object evaluates them.
   checkInstantiatedMemberInits();
-  if (OnBodyChecked && Diags.getNumErrors() == 0)
+  if (OnBodyChecked && Diags.getNumErrors() == 0 && !OnlyForReturnType)
     OnBodyChecked(F, Info);
+}
+
+bool Sema::requireReturnType(FunctionDecl *F, llvm::SMLoc Loc,
+                             llvm::SMRange Range) {
+  if (!F->hasPendingReturnType())
+    return !F->getReturnType().isNull();
+  std::string Name = "'" + F->getName().str() + "'";
+  if (BodiesChecked.count(F) || (F->isInstantiated() && F->isLateChecked())) {
+    // Called from its own body before a return said what it gives.
+    error(Loc,
+          Name + " is called before its return type is known: it is worked "
+                 "out from the first 'return' with a value, and the body has "
+                 "not got that far",
+          Range);
+    note(F->getNameLoc(), Name + " is declared here");
+    return false;
+  }
+  if (F->isInstantiated()) {
+    checkInstantiatedBody(F);
+  } else {
+    // Only a function of this module can have a deduced return type
+    // and be called (resolveSignature).
+    // A function of another module: called by an instance of one of its
+    // templates made here. Its body is checked here only for the type;
+    // its code is made by its own module.
+    TranslationUnit *File = F->getDeducedFile();
+    auto *Home = const_cast<ModuleDecl *>(
+        F->getParent() ? F->getParent()->getModule() : F->getModule());
+    if (!File || !Home) {
+      error(Loc, Name + " has a return type worked out from its body, "
+                        "which is not available here",
+            Range);
+      return false;
+    }
+    llvm::SaveAndRestore<ModuleDecl *> InModule(CurModule, Home);
+    llvm::SaveAndRestore<bool> TypeOnly(
+        OnlyForReturnType, OnlyForReturnType || Home != CurModule ||
+                               InterfaceOnly);
+    // Nothing of the body being checked is in scope in F's: scope 0 is
+    // namespace scope, the rest belongs to the other body. F's errors are
+    // errors, also when the call that asked was only a question of
+    // whether some code is valid.
+    std::vector<llvm::StringMap<Decl *>> Hidden(
+        std::make_move_iterator(Scopes.begin() + 1),
+        std::make_move_iterator(Scopes.end()));
+    Scopes.resize(1);
+    {
+      llvm::SaveAndRestore<TranslationUnit *> InFile(CurFile, File);
+      llvm::SaveAndRestore<const RecordDecl *> InRecord(CurRecord, nullptr);
+      llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);
+      llvm::SaveAndRestore<bool> Evaluated(Unevaluated, false);
+      checkFunctionBody(F);
+    }
+    Scopes.resize(1);
+    for (auto &Scope : Hidden)
+      Scopes.push_back(std::move(Scope));
+  }
+  if (F->hasPendingReturnType() || !F->getReturnType())
+    return false;
+  return true;
+}
+
+QualType Sema::deduceReturnType(QualType Placeholder, Expr *Value) {
+  QualType ValueTy = typeOf(Value) ? typeOf(Value) : checkExpr(Value);
+  if (!ValueTy)
+    return {};
+  if (ValueTy->isNullPtr()) {
+    error(Value->getLoc(),
+          "cannot work out a return type from 'nullptr'; write the type",
+          Value->getRange());
+    return {};
+  }
+  if (!Placeholder->isReference()) // "auto": the value, without const
+    return ValueTy.withoutConst();
+  if (ValueTy->isVoid()) {
+    error(Value->getLoc(), "cannot return a reference to 'void'",
+          Value->getRange());
+    return {};
+  }
+  // "auto&" refers to the object as it is, const included; "const auto&"
+  // adds const.
+  bool AddConst = Placeholder->getReferent().isConst();
+  return Ctx.getReferenceType(
+      QualType(ValueTy.getType(), ValueTy.isConst() || AddConst), false);
 }
 
 // A deliberately simple, purely structural analysis. It never looks at the
@@ -2765,6 +2910,52 @@ void Sema::checkStmt(Stmt *S) {
   case Stmt::K_Return: {
     auto *R = cast<ReturnStmt>(S);
     QualType RetTy = CurFunction->getReturnType();
+    if (!RetTy) { // a deduced return type that went wrong before
+      if (R->getValue() && !typeOf(R->getValue()))
+        checkExpr(R->getValue());
+      return;
+    }
+    if (CurFunction->isReturnDeduced()) {
+      // The first return says what the function returns; each of the
+      // others has to say the same, as in C++.
+      bool Pending = CurFunction->hasPendingReturnType();
+      QualType Here;
+      if (!R->getValue()) {
+        Here = Ctx.getVoidType();
+        if (Pending && RetTy->isReference()) {
+          error(R->getLoc(), "'" + CurFunction->getName() + "' returns a "
+                             "reference, and 'return;' has nothing to "
+                             "refer to");
+          return;
+        }
+      } else {
+        QualType Placeholder =
+            Pending ? RetTy : resolveType(CurFunction->getReturnTypeRepr(),
+                                          /*AllowAuto=*/true);
+        if (!Placeholder)
+          return;
+        Here = deduceReturnType(Placeholder, R->getValue());
+        if (!Here) {
+          // Nothing is known about what the function returns, and
+          // whatever its callers make of it is not worth reporting.
+          if (Pending)
+            CurFunction->setReturnType({});
+          return;
+        }
+      }
+      if (Pending) {
+        CurFunction->setReturnType(Here);
+        RetTy = Here;
+      } else if (Here != RetTy) {
+        error(R->getValue() ? R->getValue()->getLoc() : R->getLoc(),
+              "'" + CurFunction->getName() + "' returns '" + toString(Here) +
+                  "' here and '" + toString(RetTy) +
+                  "' at a return before; a return type worked out from the "
+                  "body has to be the same at every return",
+              R->getValue() ? R->getValue()->getRange() : llvm::SMRange());
+        return;
+      }
+    }
     if (CurFunction->isNoreturn())
       error(R->getLoc(), "'" + CurFunction->getName() +
                              "' is marked '[[noreturn]]' and returns here");

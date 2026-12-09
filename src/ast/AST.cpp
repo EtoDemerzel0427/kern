@@ -276,6 +276,11 @@ bool kern::isEmptyClass(QualType T) {
                       [](const FieldDecl *F) { return F->takesNoRoom(); });
 }
 
+bool kern::FunctionDecl::hasPendingReturnType() const {
+  return ReturnDeduced && ReturnTy &&
+         ReturnTy.getNonReferenceType()->isBuiltin(BuiltinTypeKind::Auto);
+}
+
 bool kern::FieldDecl::takesNoRoom() const {
   // "T elems_[0]": std::array<T, 0>.
   if (Bound && Count == 0)

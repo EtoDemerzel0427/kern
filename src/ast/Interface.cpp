@@ -323,7 +323,10 @@ private:
   /// member initializer list, which is more than a caller depends on.
   static void appendSignature(const FunctionDecl *F, std::string &Text) {
     llvm::SMRange Range = F->getRange();
-    appendCollapsed(textOf(Range.Start, F->getBody()
+    // "auto helper()": what a caller gets comes out of the body, which a
+    // template instance made in another module may call.
+    bool WholeBody = F->isReturnDeduced();
+    appendCollapsed(textOf(Range.Start, F->getBody() && !WholeBody
                                             ? F->getBody()->getRange().Start
                                             : Range.End),
                     Text);

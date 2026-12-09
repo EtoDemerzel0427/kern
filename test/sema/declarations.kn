@@ -11,8 +11,6 @@ void dup() { }
 void overload(int32_t a) { }
 int32_t overload(int32_t a) { return a; }
 // CHECK: declarations.kn:[[@LINE-1]]:9: error: 'overload' is declared again with the same parameters but a different return type
-auto deduced() { return 1; }
-// CHECK: declarations.kn:[[@LINE-1]]:1: error: return type deduction is not implemented yet
 void params(void v) { }
 // CHECK: declarations.kn:[[@LINE-1]]:13: error: a parameter cannot have type 'void'
 int32_t global = 1;

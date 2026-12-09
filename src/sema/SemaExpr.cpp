@@ -2957,6 +2957,10 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
 }
 
 QualType Sema::setCallResult(Expr *E, const FunctionDecl *F) {
+  // "auto f()": what the call gives is known once the body is checked.
+  if (!requireReturnType(const_cast<FunctionDecl *>(F), E->getLoc(),
+                         E->getRange()))
+    return {};
   markUsed(F);
   // A call to a function returning "T&" names the object referred to.
   QualType Ret = F->getReturnType();

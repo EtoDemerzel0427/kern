@@ -1,0 +1,7 @@
+import lib;
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    printf(c"%d %d\n", lib::direct(), lib::use(int64_t(2)));
+    return 0;
+}

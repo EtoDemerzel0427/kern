@@ -1,0 +1,27 @@
+// A function whose return type is worked out from its body (spec §6),
+// called by the instance of a template made in another module. The body
+// is checked there for the type, from the cache too, and a change to it
+// compiles the users again.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/deduced-return %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling lib
+// COLD-DAG:  compiling (root)
+// FIRST:     2 3
+
+// Only the root changes: lib comes from the cache, and its body is
+// checked for the type all the same.
+// RUN: echo "// touched" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// WARM-NOT:  compiling lib
+// WARM:      compiling (root)
+
+// The body now gives int64_t: the instance in the root is made again.
+// RUN: cp %S/Inputs/deduced-return-edits/lib-int64.kn %t/src/lib/lib.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN-DAG:  compiling lib
+// AGAIN-DAG:  compiling (root)
+// SECOND:     11 12

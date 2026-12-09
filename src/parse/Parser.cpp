@@ -2305,9 +2305,17 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   CompoundStmt *Body = nullptr;
   bool IsDefaulted = false;
   // The body of a template is parsed even where bodies are skipped, and
-  // 'auto' parameters make this function one.
+  // 'auto' parameters make this function one. So is that of "auto f()":
+  // what a call gives comes out of it.
+  const TypeRepr *Written = ReturnType;
+  if (const auto *Ref = llvm::dyn_cast_if_present<ReferenceTypeRepr>(Written))
+    Written = Ref->getReferent();
+  const auto *WrittenBuiltin =
+      llvm::dyn_cast_if_present<BuiltinTypeRepr>(Written);
+  bool DeducesReturn = WrittenBuiltin &&
+                       WrittenBuiltin->getBuiltinKind() == BuiltinTypeKind::Auto;
   llvm::SaveAndRestore<bool> ParseBody(
-      SkipBodies, SkipBodies && InventedParams.empty());
+      SkipBodies, SkipBodies && InventedParams.empty() && !DeducesReturn);
   if (cur().is(tok::l_brace)) {
     Body = parseFunctionBody();
     if (!Body)

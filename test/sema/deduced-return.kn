@@ -1,0 +1,34 @@
+// Return types worked out from the body (spec §6): where they are not
+// allowed, and returns that do not agree.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+export auto api() { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:8: error: 'api' is exported, so its return type is written out: other modules see only its declaration, and a type worked out from the body would make a change to the body a change to the interface
+auto loop(int32_t n) { return loop(n - 1); }
+// CHECK-DAG: :[[@LINE-1]]:31: error: 'loop' is called before its return type is known: it is worked out from the first 'return' with a value, and the body has not got that far
+auto mixed(bool b) {
+    if (b)
+        return 1;
+    return 2.5;
+    // CHECK-DAG: :[[@LINE-1]]:12: error: 'mixed' returns 'double' here and 'int32_t' at a return before; a return type worked out from the body has to be the same at every return
+}
+auto null() { return nullptr; }
+// CHECK-DAG: :[[@LINE-1]]:22: error: cannot work out a return type from 'nullptr'; write the type
+auto& temp() { return 5; }
+// CHECK-DAG: :[[@LINE-1]]:23: error: cannot bind a reference of type 'int32_t&' to a temporary value; it needs an object to refer to. Use 'const int32_t&' to accept temporaries
+auto& none() { }
+// CHECK-DAG: :[[@LINE-1]]:17: error: 'none' returns a reference worked out from its return statements, and has none that returns a value
+auto&& fwd() { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:1: error: 'auto&&' as a return type is not implemented; write 'auto', 'auto&' or 'const auto&'
+struct S {
+    auto f();
+    // CHECK-DAG: :[[@LINE-1]]:5: error: a member function whose return type is worked out from its body is defined inside its class
+};
+export struct E {
+    auto g() { return 1; }
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'g' is exported, so its return type is written out: other modules see only its declaration, and a type worked out from the body would make a change to the body a change to the interface
+};
+void use() {
+    int32_t a = mixed(true);
+}
+int32_t main() { return loop(3); }
