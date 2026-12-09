@@ -281,6 +281,11 @@ private:
   Value emitBuiltinCall(const BuiltinCallExpr *E);
   /// Evaluates the arguments of a call to F, left to right, and appends
   /// them to Out.
+  /// "fp(x)": a call through a function pointer.
+  Value emitIndirectCall(const CallExpr *E, Value Dest);
+  void emitCallArgs(llvm::ArrayRef<QualType> Params,
+                    llvm::ArrayRef<Expr *> Args,
+                    llvm::SmallVectorImpl<Value> &Out);
   void emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
                     llvm::SmallVectorImpl<Value> &Out);
   /// An operator applied to an object of class type: a call to the
@@ -414,6 +419,13 @@ Lowerer::Impl::lower(const FunctionDecl *F, const BodyInfo &FunctionInfo) {
   unsigned Index = 0;
   ResultAddr = returnsIndirectly(F) ? B.param(Index++, {}) : Value();
   ThisValue = F->isMethod() ? B.param(Index++, {}) : Value();
+
+  // "operator R(*)(Args...)()" of a lambda that captures nothing: the
+  // address of its static operator().
+  if (F->isClosureConversion()) {
+    B.ret(B.function(F->getParent()->findMethod("operator()")));
+    return Out;
+  }
   for (const ParamDecl *P : F->getParams()) {
     QualType T = P->getType();
     if (isAggregate(T) || T->isReference()) {
@@ -1588,6 +1600,9 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
     // "Hashable<T>": whether it holds was found out when it was checked.
     if (isa<ConceptDecl>(declOf(cast<DeclRefExpr>(E))))
       return B.constInt(T, Info->isSatisfied(E));
+    // A function named as a value: a pointer to it.
+    if (const auto *F = dyn_cast<FunctionDecl>(declOf(cast<DeclRefExpr>(E))))
+      return B.function(F);
     return B.load(emitLValue(E), T);
 
   case Expr::K_Subscript:
@@ -1630,6 +1645,8 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
   }
   case Expr::K_PackExpansion:
     llvm_unreachable("an expansion is replaced by its elements");
+  case Expr::K_Lambda:
+    llvm_unreachable("a lambda is an object of class type (emitAggregate)");
 
   case Expr::K_Try:
     return B.load(emitLValue(E), T);
@@ -1692,8 +1709,14 @@ Value Lowerer::Impl::emitUnary(const UnaryExpr *E) {
   case UnaryOp::BitNot:
     return B.unary(Op::Not, emitRValue(E->getOperand()), T);
   case UnaryOp::Deref:
+    // "*fp" is the function, and its value is the pointer again.
+    if (typeOf(E->getOperand())->isFunctionPointer())
+      return emitRValue(E->getOperand());
     return B.load(emitRValue(E->getOperand()), T);
   case UnaryOp::AddrOf:
+    // "&f" and "&*fp": the pointer.
+    if (Info->designatesFunction(E->getOperand()))
+      return emitRValue(E->getOperand());
     return emitLValue(E->getOperand());
   case UnaryOp::PreInc:
   case UnaryOp::PreDec:
@@ -1839,6 +1862,8 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
   while (const auto *P = dyn_cast<ParenExpr>(CalleeExpr))
     CalleeExpr = P->getInner();
   const FunctionDecl *Decl = calleeOf(E);
+  if (!Decl)
+    return emitIndirectCall(E, Dest);
 
   llvm::SmallVector<Value, 8> Args;
   bool ResultIsTemporary = false;
@@ -1851,8 +1876,11 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
     Args.push_back(Dest);
   }
   if (Decl->getOperatorSpelling() == "()") {
-    // "o(a)": the callee is the object, whatever expression it is.
-    Args.push_back(emitObjectAddress(CalleeExpr));
+    // "o(a)": the callee is the object, whatever expression it is. A
+    // static operator() does not get it, but it is still evaluated.
+    Value Object = emitObjectAddress(CalleeExpr);
+    if (Decl->isMethod())
+      Args.push_back(Object);
   } else if (Decl->isMethod()) {
     // The object comes first and is evaluated first: o.f(a) is f(&o, a).
     if (const auto *Member = dyn_cast<MemberExpr>(CalleeExpr))
@@ -1869,12 +1897,52 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
   return Call;
 }
 
-void Lowerer::Impl::emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
-                         llvm::SmallVectorImpl<Value> &Out) {
-  llvm::ArrayRef<ParamDecl *> Params = F->getParams();
+Value Lowerer::Impl::emitIndirectCall(const CallExpr *E, Value Dest) {
+  // The callee is evaluated first, then the arguments, as for "o(a)".
+  // Sema checked the callee without its parentheses.
+  const Expr *CalleeExpr = E->getCallee();
+  while (const auto *P = dyn_cast<ParenExpr>(CalleeExpr))
+    CalleeExpr = P->getInner();
+  QualType Callee = typeOf(CalleeExpr);
+  const auto *Fn = cast<FunctionType>(Callee->getPointee().getType());
+  Value Target = emitRValue(CalleeExpr);
+  llvm::SmallVector<Value, 8> Args;
+  QualType Ret = Fn->getReturnType();
+  bool ResultIsTemporary = false;
+  if (Ret->isRecord()) {
+    if (!Dest) {
+      Dest = B.slot(Ret, "tmp");
+      ResultIsTemporary = true;
+    }
+    Args.push_back(Dest);
+  }
+  emitCallArgs(Fn->getParams(), argsOf(E), Args);
+  QualType Result = Ret;
+  if (Ret->isRecord())
+    Result = Ctx.getVoidType();
+  else if (Ret->isReference())
+    Result = QualType();
+  Value Call = B.callIndirect(Target, QualType(Fn), Args, Result);
+  if (ResultIsTemporary)
+    pushTemporary(Dest, Ret);
+  return Call;
+}
+
+void Lowerer::Impl::emitCallArgs(const FunctionDecl *F,
+                                 llvm::ArrayRef<Expr *> Args,
+                                 llvm::SmallVectorImpl<Value> &Out) {
+  llvm::SmallVector<QualType, 8> Params;
+  for (const ParamDecl *P : F->getParams())
+    Params.push_back(P->getType());
+  emitCallArgs(Params, Args, Out);
+}
+
+void Lowerer::Impl::emitCallArgs(llvm::ArrayRef<QualType> Params,
+                                 llvm::ArrayRef<Expr *> Args,
+                                 llvm::SmallVectorImpl<Value> &Out) {
   for (size_t I = 0; I != Args.size(); ++I) { // left to right
     const Expr *Arg = Args[I];
-    if (I < Params.size() && Params[I]->getType()->isReference()) {
+    if (I < Params.size() && Params[I]->isReference()) {
       Out.push_back(emitReferenceBinding(Arg));
     } else if (isAggregate(typeOf(Arg))) {
       // Pass by value: the callee gets its own object, built in a slot of

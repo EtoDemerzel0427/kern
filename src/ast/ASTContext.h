@@ -10,6 +10,7 @@
 #include "llvm/Support/SMLoc.h"
 #include "llvm/ADT/SmallVector.h"
 #include <deque>
+#include <map>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -83,6 +84,8 @@ public:
   QualType getBuiltinType(BuiltinTypeKind BK) const;
   QualType getPointerType(QualType Pointee);
   QualType getReferenceType(QualType Referent, bool IsRValue = false);
+  QualType getFunctionType(QualType Return, llvm::ArrayRef<QualType> Params,
+                           bool IsVariadic = false);
   /// Called once per class definition; the result is stored in the
   /// RecordDecl, which is what keeps record types unique.
   QualType createRecordType(const RecordDecl *D);
@@ -181,6 +184,7 @@ private:
   const BuiltinType *Builtins[NumBuiltinTypes];
   llvm::DenseMap<uintptr_t, const PointerType *> PointerTypes;
   llvm::DenseMap<uintptr_t, const ReferenceType *> ReferenceTypes;
+  std::map<std::vector<uintptr_t>, const FunctionType *> FunctionTypes;
 };
 
 } // namespace kern

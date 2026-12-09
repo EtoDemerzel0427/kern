@@ -1,0 +1,30 @@
+// Pointers to functions and modules (spec §3.1): an exported alias of a
+// pointer type, an exported function named as a value in another module,
+// a pointer to a function of another module that is not exported, a
+// lambda converted in an exported template.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/function-pointer %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling ops
+// COLD-DAG:  compiling (root)
+// FIRST:      6 24 3
+// FIRST-NEXT: 9 5 7 14
+// FIRST-NEXT: 1
+// FIRST-NEXT: 1
+
+// Only the root changes: ops comes from the cache.
+// RUN: echo "// touched" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// WARM-NOT:  compiling ops
+// WARM:      compiling (root)
+
+// A function only ops can name changes; the root reaches it through a
+// pointer.
+// RUN: cp %S/Inputs/function-pointer-edits/ops-sub.kn %t/src/ops/ops.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN:      compiling ops
+// SECOND:     6 24 3
+// SECOND-NEXT: 9 -5 7 14

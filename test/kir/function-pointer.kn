@@ -1,0 +1,44 @@
+// A pointer to a function in KIR (spec §3.1): "function" is the address of
+// a function, "call.indirect" calls through one as a function of the type
+// it names is called. A lambda that captures nothing has a static
+// operator(), and its conversion gives the address of that.
+// RUN: %kernc --dump-kir %s | FileCheck %s
+
+using Unary = int32_t(*)(int32_t);
+struct Big { int64_t a; int64_t b; int64_t c; };
+using MakeBig = Big(*)(int64_t);
+
+int32_t square(int32_t x) { return x * x; }
+
+int32_t call(Unary f, int32_t v) { return f(v); }
+// CHECK-LABEL: func _K4call.pFi32.i32E.i32 {
+// CHECK: [[F:%.*]] = load int32_t(*)(int32_t) %{{.*}}
+// CHECK-NEXT: [[V:%.*]] = load int32_t
+// CHECK-NEXT: [[R:%.*]] = call.indirect int32_t(int32_t) [[F]]([[V]])
+// CHECK-NEXT: return [[R]]
+
+Unary get() { return square; }
+// CHECK-LABEL: func _K3get {
+// CHECK: [[P:%.*]] = function _K6square.i32
+// CHECK-NEXT: return [[P]]
+
+// A class result is built at the address passed first, as for a call by
+// name.
+int64_t first(MakeBig m) { return m(1).a; }
+// CHECK-LABEL: func _K5first.pF3Big.i64E {
+// CHECK: [[TMP:%.*]] = slot Big 'tmp'
+// CHECK-NEXT: [[M:%.*]] = load Big(*)(int64_t)
+// CHECK-NEXT: [[ONE:%.*]] = int int64_t 1
+// CHECK-NEXT: call.indirect Big(int64_t) [[M]]([[TMP]], [[ONE]])
+
+Unary convert() { return [](int32_t x) { return x + 1; }; }
+// CHECK-LABEL: func _K7convert {
+// CHECK: [[C:%.*]] = call [[CONV:_KZ10_K7convertE0_6lambdaocv.*]](%{{.*}})
+// CHECK-NEXT: return [[C]]
+// CHECK: func [[CONV]] {
+// CHECK: [[OP:%.*]] = function [[CALL:_KZ10_K7convertE0_6lambdaocl.*]]
+// CHECK-NEXT: return [[OP]]
+// No 'this': the first parameter is x.
+// CHECK: func [[CALL]] {
+// CHECK-NEXT: entry.0:
+// CHECK-NEXT: param int32_t 0

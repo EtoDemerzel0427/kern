@@ -1,0 +1,11 @@
+import ops;
+extern "C" int32_t printf(const char* fmt, ...);
+int32_t fold(ops::Binary f, int32_t a, int32_t b, int32_t c) { return f(f(a, b), c); }
+int32_t main() {
+    ops::Binary m = ops::mul;
+    printf(c"%d %d %d\n", fold(ops::add, 1, 2, 3), fold(m, 2, 3, 4), fold(&ops::add, 1, 1, 1));
+    printf(c"%d %d %d %d\n", ops::pick('+')(7, 2), ops::pick('-')(7, 2), ops::pick('^')(7, 2), ops::pick('*')(7, 2));
+    printf(c"%d\n", ops::from_template<int64_t>()(7, 3));
+    printf(c"%d\n", m == ops::mul);
+    return 0;
+}

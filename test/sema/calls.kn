@@ -30,8 +30,8 @@ void f(int32_t a, int64_t b, float fl) {
     // CHECK: calls.kn:[[@LINE-1]]:5: error: 'a' is not a function
     one(1)(2);
     // CHECK: calls.kn:[[@LINE-1]]:5: error: a value of type 'int32_t' cannot be called
-    one;
-    // CHECK: calls.kn:[[@LINE-1]]:5: error: 'one' is a function
+    int32_t y = one;
+    // CHECK: calls.kn:[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'int32_t(*)(int32_t)'
     int32_t x = nothing();
     // CHECK: calls.kn:[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'void'
     nothing() + 1;

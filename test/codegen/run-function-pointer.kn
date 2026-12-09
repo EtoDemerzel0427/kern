@@ -1,0 +1,113 @@
+// Pointers to functions (spec §3.1): naming a function as a value, calls
+// through a pointer, overloads chosen by the type, class and reference
+// results, a C function that takes one, lambdas that capture nothing.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      25
+// CHECK-NEXT: 10 12
+// CHECK-NEXT: 3 101
+// CHECK-NEXT: 49 107
+// CHECK-NEXT: 9 6
+// CHECK-NEXT: 4 5
+// CHECK-NEXT: 9 9
+// CHECK-NEXT: 16 25
+// CHECK-NEXT: 1 1 0
+// CHECK-NEXT: 81 36 12
+// CHECK-NEXT: 2
+// CHECK-NEXT: 15
+// CHECK-NEXT: 9 9
+// CHECK-NEXT: 14 21
+// CHECK-NEXT: 1 2 5 9
+// CHECK-NEXT: 12 6
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+using Unary = int32_t(*)(int32_t);
+using Binary = int32_t(*)(int32_t, int32_t);
+using Cmp = int32_t(*)(const void*, const void*);
+// A C function that takes a pointer to a function.
+extern "C" void qsort(void* base, size_t n, size_t size, Cmp cmp);
+
+struct Pt { int32_t x; int32_t y; };
+struct Big { int64_t a; int64_t b; int64_t c; };
+using MakePt = Pt(*)(int32_t);
+using MakeBig = Big(*)(int64_t);
+using Ref = int32_t&(*)(int32_t&);
+
+int32_t square(int32_t x) { return x * x; }
+int32_t twice(int32_t x) { return x * 2; }
+int32_t add(int32_t a, int32_t b) { return a + b; }
+int32_t add(int32_t a) { return a + 100; }
+Pt make(int32_t v) { return Pt{v, v + 1}; }
+int32_t& self(int32_t& r) { return r; }
+auto later(int32_t x) { return x - 1; }
+
+int32_t apply(Unary f, int32_t v) { return f(v); }
+template <typename F> int32_t gapply(F f, int32_t v) { return f(v); }
+Unary pick(bool b) {
+    if (b)
+        return square;
+    return &twice;
+}
+struct Holder {
+    Unary fn;
+    int32_t call(int32_t v) const { return fn(v); }
+};
+
+int32_t main() {
+    // A function named as a value, with or without '&', and "(*f)(x)".
+    Unary f = square;
+    printf(c"%d\n", f(5));
+    f = &twice;
+    printf(c"%d %d\n", f(5), (*f)(6));
+    // Of two overloads, the one with the type of the pointer.
+    Binary g = add;
+    Unary h = add;
+    printf(c"%d %d\n", g(1, 2), h(1));
+    printf(c"%d %d\n", apply(square, 7), apply(add, 7));
+    printf(c"%d %d\n", pick(true)(3), pick(false)(3));
+    // A class result, a reference result, an 'auto' function.
+    MakePt m = make;
+    Pt p = m(4);
+    printf(c"%d %d\n", p.x, p.y);
+    Ref r = self;
+    int32_t z = 1;
+    r(z) = 9;
+    Unary l = later;
+    printf(c"%d %d\n", z, l(10));
+    // A member that is a pointer to a function.
+    Holder hd{square};
+    printf(c"%d %d\n", hd.call(4), hd.fn(5));
+    printf(c"%d %d %d\n", f == twice, f != nullptr, f == &square);
+    auto a = square;
+    printf(c"%d %d %d\n", a(9), gapply(square, 6), gapply(f, 6));
+
+    // A lambda that captures nothing converts to a pointer to a function.
+    Unary inc = [](int32_t x) { return x + 1; };
+    printf(c"%d\n", inc(1));
+    printf(c"%d\n", apply([](int32_t x) { return x * 3; }, 5));
+    auto dec = [](int32_t x) { return x - 1; };
+    printf(c"%d %d\n", dec(10), apply(dec, 10));
+    MakeBig mb = [](int64_t v) { return Big{v, v * 2, v * 3}; };
+    Big b = mb(7);
+    printf(c"%lld %lld\n", b.b, b.c);
+    std::vector<int32_t> v = {5, 2, 9, 1};
+    qsort(v.data(), v.size(), 4, [](const void* x, const void* y) {
+        int32_t l = *static_cast<const int32_t*>(x);
+        int32_t r = *static_cast<const int32_t*>(y);
+        return l < r ? -1 : (l > r ? 1 : 0);
+    });
+    printf(c"%d %d %d %d\n", v[0], v[1], v[2], v[3]);
+
+    // In containers.
+    std::vector<Unary> fs;
+    fs.push_back(square);
+    fs.push_back([](int32_t x) { return -x; });
+    int32_t s = 0;
+    for (Unary k : fs)
+        s += k(4);
+    std::optional<Unary> o = twice;
+    printf(c"%d %d\n", s, (*o)(3));
+    return 0;
+}

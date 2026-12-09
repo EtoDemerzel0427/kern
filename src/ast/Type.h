@@ -61,7 +61,14 @@ private:
 /// pointers.
 class Type {
 public:
-  enum Kind : uint8_t { K_Builtin, K_Pointer, K_Reference, K_Record, K_Enum };
+  enum Kind : uint8_t {
+    K_Builtin,
+    K_Pointer,
+    K_Reference,
+    K_Record,
+    K_Enum,
+    K_Function
+  };
 
   Kind getKind() const { return TheKind; }
 
@@ -84,6 +91,11 @@ public:
   /// An "enum class". Its values are stored as integers, but it is not an
   /// integer type: nothing converts to or from it without a cast.
   bool isEnum() const { return TheKind == K_Enum; }
+  /// "R(Args...)": what a function takes and returns. No object has this
+  /// type; a pointer to a function does (spec §3.1).
+  bool isFunction() const { return TheKind == K_Function; }
+  /// A pointer to a function.
+  bool isFunctionPointer() const;
 
   /// Width in bits of an integer, bool or char type, or of the integers
   /// an enum is stored as.
@@ -167,6 +179,26 @@ public:
 
 private:
   const EnumDecl *D;
+};
+
+/// "R(Args...)", and "R(Args..., ...)" for a C function that takes more.
+/// Parameter types are without top-level const, as in C++: "void(const
+/// int32_t)" is "void(int32_t)".
+class FunctionType : public Type {
+public:
+  FunctionType(QualType Return, llvm::ArrayRef<QualType> Params,
+               bool IsVariadic)
+      : Type(K_Function), Return(Return), Params(Params),
+        IsVariadic(IsVariadic) {}
+  QualType getReturnType() const { return Return; }
+  llvm::ArrayRef<QualType> getParams() const { return Params; }
+  bool isVariadic() const { return IsVariadic; }
+  static bool classof(const Type *T) { return T->getKind() == K_Function; }
+
+private:
+  QualType Return;
+  llvm::ArrayRef<QualType> Params;
+  bool IsVariadic;
 };
 
 /// The type whose values are what a value of T is made of: the

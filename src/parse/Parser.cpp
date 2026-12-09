@@ -480,9 +480,17 @@ bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
 TypeRepr *Parser::parseTemplateArg() {
   unsigned TypeLength = typeNameLength();
   if ((TypeLength != 0 &&
-       !peek(TypeLength).isOneOf(tok::coloncolon, tok::l_paren)) ||
-      cur().is(tok::kw_const))
-    return parseType();
+       (!peek(TypeLength).isOneOf(tok::coloncolon, tok::l_paren) ||
+        (peek(TypeLength).is(tok::l_paren) &&
+         functionTypeFollows(TypeLength)))) ||
+      cur().is(tok::kw_const)) {
+    // "std::function<int32_t(int32_t)>"
+    llvm::SMLoc Start = cur().getLocation();
+    TypeRepr *Type = parseType();
+    if (Type && cur().is(tok::l_paren) && functionTypeFollows(0))
+      Type = parseFunctionTypeSuffix(Type, Start);
+    return Type;
+  }
   llvm::SMLoc Start = cur().getLocation();
   Expr *Value = parseBinary(/*MinPrec=*/10); // '+' and tighter
   return Value ? Ctx.create<ValueTypeRepr>(Value, rangeFrom(Start)) : nullptr;
@@ -1415,14 +1423,84 @@ Decl *Parser::parseAlias() {
   TypeRepr *Target = parseType(/*AfterTypename=*/true);
   if (!Target)
     return nullptr;
+  // "using Callback = void(*)(int32_t);"
   if (cur().is(tok::l_paren)) {
-    errorAtCur("function types are not implemented yet");
-    return nullptr;
+    Target = parseFunctionTypeSuffix(Target, Target->getRange().Start);
+    if (!Target)
+      return nullptr;
   }
   if (!expect(tok::semi, "after the type of an alias"))
     return nullptr;
   return Ctx.create<AliasDecl>(Name.getText(), Name.getLocation(), Target,
                                rangeFrom(Start));
+}
+
+bool Parser::functionTypeFollows(unsigned Offset) const {
+  const Token &Next = peek(Offset + 1);
+  if (Next.isOneOf(tok::r_paren, tok::ellipsis, tok::kw_const,
+                   tok::kw_typename) ||
+      isTypeStart(Next))
+    return true;
+  if (Next.is(tok::star))
+    return peek(Offset + 2).isOneOf(tok::r_paren, tok::kw_const);
+  QualifiedName Q;
+  return peekQualifiedName(Q, Offset + 1) && Q.IsType;
+}
+
+// function-type:
+//   return-type '(' params? ')'
+//   return-type '(' '*' 'const'? ')' '(' params? ')'
+// params:
+//   param (',' param)* (',' '...')?
+//   '...'
+// param:
+//   type identifier? '...'?
+TypeRepr *Parser::parseFunctionTypeSuffix(TypeRepr *Return,
+                                          llvm::SMLoc Start) {
+  consume(); // '('
+  bool IsPointer = false, ConstPointer = false;
+  if (cur().is(tok::star)) {
+    consume();
+    IsPointer = true;
+    ConstPointer = tryConsume(tok::kw_const);
+    if (!expect(tok::r_paren, "after '(*' of a function pointer type") ||
+        !expect(tok::l_paren, "and the parameter types after '(*)'"))
+      return nullptr;
+  }
+  llvm::SmallVector<TypeRepr *, 4> Params;
+  bool IsVariadic = false;
+  if (cur().isNot(tok::r_paren)) {
+    do {
+      if (tryConsume(tok::ellipsis)) {
+        IsVariadic = true;
+        break;
+      }
+      llvm::SMLoc ParamStart = cur().getLocation();
+      size_t Mark = PackUses.size();
+      TypeRepr *Param = parseType();
+      if (!Param)
+        return nullptr;
+      tryConsume(tok::identifier); // a name says nothing about the type
+      // "R(Args...)": a parameter for each element of the pack.
+      if (cur().is(tok::ellipsis)) {
+        llvm::SMLoc Ellipsis = consume().getLocation();
+        llvm::ArrayRef<llvm::StringRef> Packs = takePackUses(Mark);
+        if (!checkNamesPack(Packs, Ellipsis, /*MembersToo=*/false))
+          return nullptr;
+        Param = Ctx.create<PackExpansionTypeRepr>(Param, Packs,
+                                                  rangeFrom(ParamStart));
+      }
+      Params.push_back(Param);
+    } while (tryConsume(tok::comma));
+  }
+  if (!expect(tok::r_paren, "to close the parameter types"))
+    return nullptr;
+  TypeRepr *Result = Ctx.create<FunctionTypeRepr>(
+      Return, Ctx.copyArray<TypeRepr *>(Params), IsVariadic, rangeFrom(Start));
+  if (IsPointer)
+    Result = Ctx.create<PointerTypeRepr>(Result, ConstPointer,
+                                         rangeFrom(Start));
+  return Result;
 }
 
 // enum-decl:

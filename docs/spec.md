@@ -253,7 +253,7 @@ constexpr size_t N = 16;
 
 - **一条声明只声明一个名字**。`int32_t a = 1, b = 2;` 和 `int32_t a, *b;` 都不允许，所以 `*` 和 `&` 总是属于类型。
 - **不能把声明符括起来**，比如 `int32_t (x) = 1;` 和 `T(x);`。所以 `T(x);` 总是表达式。
-- **函数指针类型只能用 `using` 起别名**：`using Callback = void(*)(int32_t);`。不能直接写在变量或参数声明里。
+- **函数指针类型只能用 `using` 起别名**：`using Callback = void(*)(int32_t);`。不能直接写在变量或参数声明里。函数类型 `R(Args...)` 还可以做模板实参（`std::function<int32_t(int32_t)>`）。见 §4.3。
 - C 风格的数组声明符 `int32_t a[10];` 不存在，用 `std::array<int32_t, 10>`（§4.5）。
 
 ### 3.2 初始化：三种写法，各管一件事
@@ -362,6 +362,28 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
 - 没有 C 风格转换 `(T)x`。要转换就用 `static_cast`、`reinterpret_cast`、`const_cast`，或者 `std::bit_cast`。
 - `reinterpret_cast` 只改指针的类型，不改那块内存里放的是什么。通过转换出来的指针读写，要守严格别名规则（§11），否则是 UB。想把一个值的各个字节当成另一种类型来看，用 `std::bit_cast`（还没有实现）。
 - `T(x)` 这种函数式写法，对数值类型表示显式数值转换，对类类型表示调用构造函数。
+
+**指向函数的指针**（M7）：
+
+```cpp
+using Unary = int32_t(*)(int32_t);
+using Cmp = int32_t(*)(const void*, const void*);
+extern "C" void qsort(void* base, size_t n, size_t size, Cmp cmp);
+
+int32_t square(int32_t x) { return x * x; }
+Unary f = square;               // 和 &square 一样
+f(3); (*f)(3);                  // 两种调法都行
+qsort(v.data(), v.size(), 4, [](const void* a, const void* b) { ... });
+```
+
+- **函数类型** `R(A, B)`、`R(A, ...)` 只能出现在三个地方：别名的右边、模板实参、`*` 前面（`using Sig = int32_t(int32_t); using P = Sig*;`）。变量、参数、返回值、类的成员都不能是函数类型，报错时给出对应的指针类型。参数类型最外层的 `const` 不算（`void(const int32_t)` 就是 `void(int32_t)`），参数名可以写也可以不写，`R(Args...)` 可以展开参数包。`R(void)` 不允许，没有参数写 `R()`。
+- **函数名当值用**，得到指向它的指针，前面写不写 `&` 都一样；`*fp` 得到的还是这个指针，所以 `(*fp)(x)` 就是 `fp(x)`，和 C++ 一样。重载的名字按目标类型挑：初始化、赋值、`return`、传给只有一个候选的函数的参数时，挑类型和目标指针所指类型完全相同的那个；没有目标类型（`auto p = over;`）或者没有对得上的，报错并列出各个候选的类型。返回类型要推导的 `auto` 函数先检查函数体。
+- **能做的运算**：调用、`==`、`!=`、和 `nullptr` 比较、赋值、拷贝。不能做算术、`++`、下标、`<` 这类比较（函数之间没有先后），不能转成 `void*`（`static_cast` 也不行；`reinterpret_cast` 可以，给 `dlsym` 这类 C 接口用）。条件里要写 `fp != nullptr`（§7.1）。
+- **没有捕获的 lambda 能隐式转成函数指针**（§6.1）。转换走的是 lambda 的转换运算符，和 C++ 一样算一次用户定义转换（§5.2）。
+- 函数指针类型可以导出、做模板实参、放进 `std::vector` 和 `std::optional`。指向没有导出的函数的指针可以交给别的模块调用。
+- **还没有**：成员函数当值用（C++ 的 `&C::f` 和指向成员的指针，Kern 没有这类类型；报错提示改用 `[this](...) { return f(...); }`）；函数模板当值用（`Unary p = ident<int32_t>;`、按目标类型推导）；泛型 lambda 转成函数指针；调用参数多于一个候选的函数时，重载名字按参数类型挑；函数指针做 `constexpr` 常量。
+
+实现上，函数名当值是一条 KIR 指令 `function`（被指函数的地址），经过指针的调用是 `call.indirect`，带上函数类型；调用约定和按名字调用完全相同（§15 的类类型调用约定），所以两边的参数属性（窄整数的符号扩展等）也一样。测试：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`，跨模块和增量：`test/modules/function-pointer.kn`。
 
 ### 4.4 引用
 
@@ -641,7 +663,7 @@ template <Small T>    using SmallBox = box<T>;          // 可以有约束（§8
 
 实现上两种别名不一样。不是模板的别名只解析一次，结果记在声明上；解析时查找过的名字既算这个别名的依赖，也算它所在模块的依赖，所以 `core::Thing` 变了以后，写了 `using Item = core::Thing;` 的模块和用到 `Item` 的模块都会重编，后者不需要导入 `core`（§2.4）。别名模板每用一次就把它代表的类型重新解析一次，不留记录，查找算在使用者头上。类模板的实例本身是有缓存的，所以重复的只有名字查找。
 
-**还没有的：** 类里面和函数里面的 `using`（成员类型要等 `T::value_type` 这样的写法一起做）；函数类型和函数指针类型（§3.1）；`using a::b;` 和 `using namespace`。
+**还没有的：** 类里面和函数里面的 `using`（成员类型要等 `T::value_type` 这样的写法一起做）；`using a::b;` 和 `using namespace`。
 
 和 §8.6 "更特殊"的规则有一处交互：那条规则比的是写法，`f(Twin<T>)` 和 `f(pair<T, T>)` 在它看来是两个不同的模板，调用时报二义，不会被认成重复定义。
 
@@ -866,15 +888,16 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **捕获**：`x`（拷贝）、`&x`（引用）、`x = e` 和 `&x = e`（用 `e` 初始化的成员，`x = std::move(p)` 把只能移动的对象放进去）、`this`、`*this`（对象的拷贝），开头可以写默认捕获 `[=]` 或 `[&]`，后面再跟单独的捕获。规则和 C++ 一样：同一个名字捕获两次、`[=, x]`、`[&, &x]` 报错；命名空间作用域的常量不用捕获；按值捕获不能拷贝的对象报错，提示改成引用或者 `x = std::move(x)`；lambda 里的 lambda 捕获的是外层 lambda 捕获的东西。
 - **`constexpr` 局部变量**（整数、`bool`、`char`、枚举）在 lambda 里直接当常量用，不用捕获，和 C++ 一样（用它的值不算 odr-use）。
 - **捕获了东西的闭包不能赋值**，可以拷贝、移动（成员都能的话），和 C++ 一样；什么都没捕获的可以赋值。
+- **什么都没捕获的 lambda 能隐式转成函数指针**（§4.3），类型由 `operator()` 的参数和返回类型决定：`using Unary = int32_t(*)(int32_t);` 之后可以写 `Unary f = [](int32_t x) { return x + 1; };`。捕获了东西的、参数类型对不上的，报错时说明原因。
 
 **和 C++ 不同的地方：**
 
 - **`[=]` 不隐式捕获 `this`**。C++ 里 `[=]` 看起来是"全拷贝"，实际只拷贝了 `this` 指针，对象死了 lambda 就悬空了；C++20 已经把这种用法标为废弃。Kern 里在 `[=]` 的 lambda 里用成员或 `this` 报错，提示写 `[=, this]`（指针）或 `[=, *this]`（拷贝对象）。`[&]` 照旧隐式捕获 `this`。
 - **直接返回按引用捕获了局部变量的 lambda 报错**：`return [&] { return local; };`、`return [&p] {...};`（`p` 是按值的参数）。函数返回后这些变量就没了，C++ 照样编译，调用时读的是死掉的对象。只查 `return` 后面直接写的 lambda；先放进变量再返回的查不出来。捕获的是引用变量（`int32_t& r`）不报错，它引用的东西可能还活着。
 - 隐式捕获哪些变量，是在检查函数体之前从函数体里出现的名字定下来的（泛型 lambda 的函数体要等调用时才检查，所以只能这样）。结果和 C++ 一样，只有一处会多捕获：名字只出现在 `requires` 表达式里（不求值）也会被捕获。
-- **还没有**：捕获参数包（`[args...]`、`[...xs = std::move(xs)]`）；`x{e}`、`x(e)` 形式的初始化捕获（写 `x = e`）；lambda 上的 `requires` 子句；函数体之外的 lambda（默认成员初始化、默认参数、命名空间作用域的常量）；`constexpr`、`static` lambda；转成函数指针（M7 后面做）。
+- **还没有**：捕获参数包（`[args...]`、`[...xs = std::move(xs)]`）；`x{e}`、`x(e)` 形式的初始化捕获（写 `x = e`）；lambda 上的 `requires` 子句；函数体之外的 lambda（默认成员初始化、默认参数、命名空间作用域的常量）；`constexpr` lambda，写出来的 `static`；泛型 lambda 转成函数指针。
 
-实现上，lambda 每被检查一次就造一个闭包类型（类名 `lambda`）：先算出捕获，建好成员，再在 lambda 所在的地方检查 `operator()` 的函数体（泛型的除外），函数体只看得到外层函数外面的名字（模板参数等）和自己的成员，看不到外层的局部变量。按引用捕获的成员是指针，用的时候自动解引用。符号名是外层函数的符号加上 lambda 在其中的序号（`_KZ4mainE0_6lambdaocl...`，和函数里的枚举一样）。普通函数里的 lambda 的 `operator()` 是内部链接；模板代码里的（包括泛型 lambda 的实例化）每个用到的模块各生成一份，链接时留一份。别的模块的 `auto` 函数为了推导返回类型在本模块检查时，里面的 lambda 的 `operator()` 也在本模块生成。
+实现上，lambda 每被检查一次就造一个闭包类型（类名 `lambda`）：先算出捕获，建好成员，再在 lambda 所在的地方检查 `operator()` 的函数体（泛型的除外），函数体只看得到外层函数外面的名字（模板参数等）和自己的成员，看不到外层的局部变量。按引用捕获的成员是指针，用的时候自动解引用。符号名是外层函数的符号加上 lambda 在其中的序号（`_KZ4mainE0_6lambdaocl...`，和函数里的枚举一样）。什么都没捕获的 lambda 的 `operator()` 是 `static` 的（C++23 允许 `static operator()`，Kern 对这种 lambda 自动这样做），调用时不传对象，函数指针直接指向它；转换运算符由编译器生成，函数体就是"返回 `operator()` 的地址"，不需要 C++ 实现里常见的转发函数。普通函数里的 lambda 的 `operator()` 是内部链接；模板代码里的（包括泛型 lambda 的实例化）每个用到的模块各生成一份，链接时留一份。别的模块的 `auto` 函数为了推导返回类型在本模块检查时，里面的 lambda 的 `operator()` 也在本模块生成。
 
 测试：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`，`test/sema/lambda.kn`，`test/parse/lambda.kn`，跨模块和缓存：`test/modules/lambda.kn`。
 
@@ -1702,7 +1725,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | 函数名 | 长度 + 名字；构造函数是 `C`，析构函数是 `D`；运算符是 `o` 加两个字母（沿用 Itanium C++ ABI 的代码，`pl` 是 `+`，`aS` 是 `=`，`ix` 是 `[]`） | `3dot`、`C`、`opl` |
 | `const` 成员函数 | 函数名后面加 `K` | `3dotK` |
 | 每个参数 | `.` 加类型 | `.i32` |
-| 类型 | `k` 是 `const`，`r` 是 `T&`，`x` 是 `T&&`，`p` 是指针，后面跟内建类型的代码或"长度 + 类名"（其他模块的类前面带模块名，见下） | `rk3Vec` 是 `const Vec&` |
+| 类型 | `k` 是 `const`，`r` 是 `T&`，`x` 是 `T&&`，`p` 是指针，后面跟内建类型的代码或"长度 + 类名"（其他模块的类前面带模块名，见下）；函数类型是 `F`、返回类型、每个参数 `.` 加类型、`...` 写 `z`、`E` | `rk3Vec` 是 `const Vec&`，`pFi32.i32E` 是 `int32_t(*)(int32_t)` |
 
 所以 `int32_t fib(int32_t)` 是 `_K3fib.i32`，`int32_t Vec::dot(const Vec&) const` 是 `_K3Vec3dotK.rk3Vec`，`Vec::operator+=(const Vec&)` 是 `_K3VecopL.rk3Vec`，`Res` 的移动构造函数是 `_K3ResC.x3Res`。返回类型不参与，因为重载不能只靠返回类型区分。`extern "C"` 函数和 `main` 用原名。
 
@@ -1740,7 +1763,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M5（已完成） | §4.6 的 union、§9；为此补上的 §5.2 `implicit` 构造函数和转换运算符、§5.6 `operator->`、可以 import 的 `std` 模块 | `optional`、`expected` 用 Kern 写在 `lib/std/`：`test/codegen/run-optional-expected.kn`。`try`：`test/codegen/run-try.kn`、`run-try-cleanup.kn`、`test/sema/try.kn`，跨模块和增量：`test/modules/try.kn`。union：`test/codegen/run-unions.kn`。转换：`test/codegen/run-implicit.kn`、`run-conversion-operators.kn` |
 | M6（已完成） | `std`：`string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写（§4.5、§11）；为此补上的模板参数默认值、`[[no_unique_address]]`、range-for（§7.2）、字符串字面量（§1）、`operator<=>`（§5.6） | `lib/std/` 下的 `memory.kn`、`vector.kn`、`string_view.kn`、`string.kn`、`hash.kn`、`unordered_map.kn`、`compare.kn`；`test/codegen/run-unique-ptr.kn`、`run-std-vector.kn`、`run-std-string.kn`、`run-unordered-map.kn`、`run-range-for.kn`、`run-compare.kn`；边界检查的代价：`bench/bounds-checks/` |
 | M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③，**已完成**：`vector`、`string`、`unordered_map` 的列表构造函数）；`std::array<T, N>` 和 `std::span`（§4.5，**已完成**） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn`。列表：`test/codegen/run-initializer-list.kn`、`run-initializer-list-rules.kn`、`test/sema/initializer-list.kn`。`array` 和 `span`：`test/codegen/run-std-array.kn`、`run-std-array-rules.kn`、`run-std-array-checks.kn`、`run-std-span.kn`、`test/sema/std-array.kn`、`std-span.kn`、`test/modules/std-array.kn` |
-| M7 | lambda | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })` |
+| M7 | 返回类型推导（§6，**已完成**）、lambda（§6.1，**已完成**）、函数指针（§4.3，**已完成**）、类模板偏特化、`std::function`、算法、`optional::transform` | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })`。返回类型推导：`test/codegen/run-deduced-return.kn`、`test/sema/deduced-return.kn`、`test/modules/deduced-return.kn`。lambda：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`、`test/sema/lambda.kn`、`test/parse/lambda.kn`、`test/modules/lambda.kn`。函数指针：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`、`test/modules/function-pointer.kn` |
 | M8 | §5.7 | 虚函数和 vtable |
 
 ---

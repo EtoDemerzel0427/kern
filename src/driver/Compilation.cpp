@@ -531,7 +531,8 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
   for (size_t I = 0; I != Out.Functions.size(); ++I)
     for (const FunctionDecl *Callee : Out.Functions[I]->getCallees())
       if ((Callee->isInstantiated() || Callee->isInClosure()) &&
-          Callee->getBody() && Seen.insert(Callee).second) {
+          (Callee->getBody() || Callee->isClosureConversion()) &&
+          Seen.insert(Callee).second) {
         User = Out.Functions[I];
         Add(Callee);
       }

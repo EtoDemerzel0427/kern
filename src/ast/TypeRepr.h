@@ -50,7 +50,8 @@ public:
     K_Reference,
     K_Value,
     K_PackExpansion,
-    K_PackIndex
+    K_PackIndex,
+    K_Function
   };
 
   Kind getKind() const { return TheKind; }
@@ -203,6 +204,29 @@ public:
 private:
   TypeRepr *Referent;
   bool IsRValue;
+};
+
+/// "R(A, B)", a function type: in "using Callback = void(*)(int32_t);" and
+/// as a template argument, "std::function<int32_t(int32_t)>" (spec §3.1).
+/// A parameter may be a pack expansion, "R(Args...)".
+class FunctionTypeRepr : public TypeRepr {
+public:
+  FunctionTypeRepr(TypeRepr *Return, llvm::ArrayRef<TypeRepr *> Params,
+                   bool IsVariadic, llvm::SMRange Range)
+      : TypeRepr(K_Function, /*IsConst=*/false, Range), Return(Return),
+        Params(Params), IsVariadic(IsVariadic) {}
+
+  TypeRepr *getReturnType() const { return Return; }
+  llvm::ArrayRef<TypeRepr *> getParams() const { return Params; }
+  /// "...", for a C function that takes more arguments.
+  bool isVariadic() const { return IsVariadic; }
+
+  static bool classof(const TypeRepr *T) { return T->getKind() == K_Function; }
+
+private:
+  TypeRepr *Return;
+  llvm::ArrayRef<TypeRepr *> Params;
+  bool IsVariadic;
 };
 
 /// Prints the type the way a C++ programmer would write it.

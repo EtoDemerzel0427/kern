@@ -1,4 +1,5 @@
 #include "kir/KIR.h"
+#include "llvm/Support/Casting.h"
 
 #include "ast/Decl.h"
 #include "ast/Mangle.h"
@@ -113,10 +114,12 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Phi:
     return kindOfType(I.Ty);
   case Op::Call:
+  case Op::CallIndirect:
     return kindOfType(I.Ty);
   case Op::ConstNull:
   case Op::String:
   case Op::Global:
+  case Op::Function:
   case Op::Slot:
   case Op::Field:
   case Op::Offset:
@@ -314,28 +317,63 @@ void Verifier::useTyped(uint32_t User, uint32_t Def, Block B, uint32_t Pos,
 
 void Verifier::checkCall(uint32_t Id, Block B, uint32_t Pos) {
   const Inst &I = F.getInst({Id});
-  if (I.A >= F.getCallees().size()) {
-    fail(Id) << "calls function number " << I.A << ", which does not exist\n";
-    return;
-  }
-  const FunctionDecl *Callee = F.getCallee(I.A);
   for (uint32_t Arg : F.getOperands(I.B, I.C))
     use(Id, Arg, B, Pos);
 
+  // What the callee takes and returns, and what to call it in a message.
+  llvm::SmallVector<QualType, 8> Params;
+  QualType Ret;
+  bool IsMethod = false, IsVariadic = false;
+  std::string Name;
   // The values a function is called with, in the order Op::Param lists
   // them.
   llvm::SmallVector<uint32_t, 8> Args(F.getOperands(I.B, I.C));
-  size_t Fixed = Callee->getParams().size();
+  if (I.Opcode == Op::Call) {
+    if (I.A >= F.getCallees().size()) {
+      fail(Id) << "calls function number " << I.A << ", which does not exist\n";
+      return;
+    }
+    const FunctionDecl *Callee = F.getCallee(I.A);
+    for (const ParamDecl *P : Callee->getParams())
+      Params.push_back(P->getType());
+    Ret = Callee->getReturnType();
+    IsMethod = Callee->isMethod();
+    IsVariadic = Callee->isVariadic();
+    Name = "'" + getSymbolName(Callee) + "'";
+  } else {
+    QualType FnTy = F.getType(I.A);
+    const auto *Fn = FnTy ? llvm::dyn_cast<FunctionType>(FnTy.getType()) : nullptr;
+    if (!Fn) {
+      fail(Id) << "calls through a pointer as a type that is not a function "
+                  "type\n";
+      return;
+    }
+    if (Args.empty()) {
+      fail(Id) << "calls through a pointer without the pointer\n";
+      return;
+    }
+    Params.append(Fn->getParams().begin(), Fn->getParams().end());
+    Ret = Fn->getReturnType();
+    IsVariadic = Fn->isVariadic();
+    Name = "a function of type '" + toString(FnTy) + "'";
+    uint32_t Callee = Args.front();
+    if (Callee != 0 && Callee < F.getNumInsts() &&
+        kindOf(Callee).K != ValueKind::None &&
+        kindOf(Callee).K != ValueKind::Address)
+      fail(Id) << "calls %" << Callee << ", which is not an address\n";
+    Args.erase(Args.begin());
+  }
+
+  size_t Fixed = Params.size();
   size_t Leading = 0;
-  if (Callee->getReturnType()->isRecord())
+  if (Ret->isRecord())
     ++Leading;
-  if (Callee->isMethod())
+  if (IsMethod)
     ++Leading;
   if (Args.size() < Leading + Fixed ||
-      (Args.size() > Leading + Fixed && !Callee->isVariadic())) {
-    fail(Id) << "passes " << Args.size() << " values to '"
-             << getSymbolName(Callee) << "', which takes " << Leading + Fixed
-             << "\n";
+      (Args.size() > Leading + Fixed && !IsVariadic)) {
+    fail(Id) << "passes " << Args.size() << " values to " << Name
+             << ", which takes " << Leading + Fixed << "\n";
     return;
   }
   auto Check = [&](size_t Index, QualType T, const char *What) {
@@ -352,20 +390,19 @@ void Verifier::checkCall(uint32_t Id, Block B, uint32_t Pos) {
       Want = {ValueKind::Typed, T.getType()};
     ValueKind Got = kindOf(Arg);
     if (Got.K != ValueKind::None && !same(Got, Want))
-      fail(Id) << "passes %" << Arg << " as " << What << " of '"
-               << getSymbolName(Callee) << "', which is '" << toString(T)
-               << "'\n";
+      fail(Id) << "passes %" << Arg << " as " << What << " of " << Name
+               << ", which is '" << toString(T) << "'\n";
   };
   for (size_t P = 0; P != Fixed; ++P)
-    Check(Leading + P, Callee->getParams()[P]->getType(), "a parameter");
+    Check(Leading + P, Params[P], "a parameter");
   for (size_t L = 0; L != Leading; ++L)
     if (uint32_t Arg = Args[L]; Arg != 0 && Arg < F.getNumInsts() &&
                                 kindOf(Arg).K != ValueKind::None &&
                                 kindOf(Arg).K != ValueKind::Address)
-      fail(Id) << "passes %" << Arg << " where '" << getSymbolName(Callee)
-               << "' takes the address of an object\n";
+      fail(Id) << "passes %" << Arg << " where " << Name
+               << " takes the address of an object\n";
 
-  QualType Ret = getRepresentation(Callee->getReturnType());
+  Ret = getRepresentation(Ret);
   QualType Stated = F.getType(I.Ty);
   bool Same;
   if (Ret->isRecord()) // built at the address passed first
@@ -376,7 +413,7 @@ void Verifier::checkCall(uint32_t Id, Block B, uint32_t Pos) {
     Same = Stated.getType() == Ret.getType() ||
            Stated.getType() == Ret.getNonReferenceType().getType();
   if (!Same)
-    fail(Id) << "says '" << getSymbolName(Callee) << "' returns '"
+    fail(Id) << "says " << Name << " returns '"
              << (Stated ? toString(Stated) : "an address")
              << "', but it returns '" << toString(Ret) << "'\n";
 }
@@ -435,6 +472,11 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   case Op::ConstNull:
   case Op::String:
   case Op::Global:
+    return;
+  case Op::Function:
+    if (I.A >= F.getCallees().size())
+      fail(Id) << "names function number " << I.A
+               << ", which does not exist\n";
     return;
   case Op::Slot:
     NeedsObjectType();
@@ -509,6 +551,7 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     checkPhi(Id, B);
     return;
   case Op::Call:
+  case Op::CallIndirect:
     checkCall(Id, B, Pos);
     return;
   case Op::Allocate:

@@ -145,7 +145,27 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
 // Types
 //===----------------------------------------------------------------------===//
 
-QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
+QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto,
+                           bool AllowFunction) {
+  QualType Result = resolveTypeOnly(T, AllowAuto);
+  if (!Result || !Result->isFunction())
+    return Result;
+  if (!AllowFunction) {
+    std::string Name = toString(Result.withoutConst());
+    std::string Pointer = toString(Ctx.getPointerType(Result.withoutConst()));
+    error(T->getRange().Start,
+          "'" + Name + "' is a function type, and no object or value has "
+          "one; a pointer to such a function is '" + Pointer + "'",
+          T->getRange());
+    return {};
+  }
+  // "const" means nothing for a function, as in C++.
+  return Result.withoutConst();
+}
+
+QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
+  if (const auto *F = dyn_cast<FunctionTypeRepr>(T))
+    return resolveFunctionType(F);
   if (const auto *X = dyn_cast<PackIndexTypeRepr>(T)) {
     // "Ts...[I]"
     const PackDecl *Pack = findPack(X->getName());
@@ -191,7 +211,8 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto) {
   }
 
   if (const auto *P = dyn_cast<PointerTypeRepr>(T)) {
-    QualType Pointee = resolveType(P->getPointee());
+    QualType Pointee = resolveType(P->getPointee(), /*AllowAuto=*/false,
+                                   /*AllowFunction=*/true);
     if (!Pointee)
       return {};
     if (Pointee->isReference()) {

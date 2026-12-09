@@ -310,7 +310,20 @@ public:
   /// analysis sets it for "T C::f() { }" once it has found C.
   const RecordDecl *getParent() const { return Parent; }
   void setParent(const RecordDecl *R) { Parent = R; }
-  bool isMethod() const { return Parent != nullptr; }
+  /// A member function, which is called on an object: not a free
+  /// function and not a static member.
+  bool isMethod() const { return Parent != nullptr && !IsStatic; }
+  /// A member function without 'this'. Only the compiler makes one so
+  /// far: the operator() of a lambda that captures nothing, as C++23
+  /// allows ("static operator()"), so that a pointer to it is a pointer
+  /// to an ordinary function.
+  bool isStatic() const { return IsStatic; }
+  void setStatic() { IsStatic = true; }
+  /// "operator R(*)(Args...)() const" of a lambda that captures nothing:
+  /// the compiler makes it, and its code, which gives the address of the
+  /// static operator().
+  bool isClosureConversion() const { return IsClosureConversion; }
+  void setClosureConversion() { IsClosureConversion = true; }
   /// The operator() of a lambda's closure type, or an instance of it.
   bool isInClosure() const;
   /// Whether every module that uses the function makes it itself: one
@@ -437,6 +450,8 @@ private:
   bool IsExternC;
   bool IsVariadic;
   bool IsConst = false;
+  bool IsStatic = false;
+  bool IsClosureConversion = false;
   AccessSpecifier Access = AccessSpecifier::Public;
 };
 

@@ -1,0 +1,17 @@
+export using Binary = int32_t(*)(int32_t, int32_t);
+export int32_t add(int32_t a, int32_t b) { return a + b; }
+export int32_t mul(int32_t a, int32_t b) { return a * b; }
+int32_t sub(int32_t a, int32_t b) { return b - a; }
+export Binary pick(char c) {
+    if (c == '+')
+        return add;
+    if (c == '-')
+        return sub;
+    if (c == '^')
+        return [](int32_t a, int32_t b) { return a > b ? a : b; };
+    return &mul;
+}
+export template <typename T>
+Binary from_template() {
+    return [](int32_t a, int32_t b) { return int32_t(T(a) % T(b)); };
+}

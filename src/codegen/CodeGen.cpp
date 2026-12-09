@@ -54,6 +54,18 @@ private:
 
   //===--- Functions ------------------------------------------------------===//
 
+  /// What decides how a function is called: its result, 'this' (for a
+  /// member function, its class), its parameters.
+  struct Signature {
+    QualType Ret;
+    llvm::SmallVector<QualType, 8> Params;
+    const RecordDecl *This = nullptr;
+    bool Variadic = false;
+  };
+  static Signature signatureOf(const FunctionDecl *F);
+  static Signature signatureOf(const FunctionType *F);
+  llvm::FunctionType *functionType(const Signature &Sig);
+  llvm::AttributeList attributesOf(const Signature &Sig);
   llvm::Function *getFunction(const FunctionDecl *F);
   /// The constant a constexpr variable at namespace scope is. Every
   /// module that names it has a copy, and the linker keeps one.
@@ -387,70 +399,78 @@ llvm::GlobalVariable *CodeGen::getGlobal(const VarDecl *V) {
   return G;
 }
 
-llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
-  std::string Name = getSymbolName(F);
-  if (llvm::Function *Existing = M->getFunction(Name))
-    return Existing;
+CodeGen::Signature CodeGen::signatureOf(const FunctionDecl *F) {
+  Signature Sig;
+  Sig.Ret = F->getReturnType();
+  for (const ParamDecl *P : F->getParams())
+    Sig.Params.push_back(P->getType());
+  Sig.This = F->isMethod() ? F->getParent() : nullptr;
+  Sig.Variadic = F->isVariadic();
+  return Sig;
+}
 
-  // The values a function is called with are those kir::Op::Param lists:
-  // the address for a class result, 'this', then the parameters, a class
-  // as the address of the caller's copy. No bytes of a class travel in
-  // registers, which is not the fastest choice for small classes but is
-  // simple and correct.
-  bool Indirect = F->getReturnType()->isRecord();
+CodeGen::Signature CodeGen::signatureOf(const FunctionType *F) {
+  Signature Sig;
+  Sig.Ret = F->getReturnType();
+  Sig.Params.append(F->getParams().begin(), F->getParams().end());
+  Sig.Variadic = F->isVariadic();
+  return Sig;
+}
+
+// The values a function is called with are those kir::Op::Param lists:
+// the address for a class result, 'this', then the parameters, a class
+// as the address of the caller's copy. No bytes of a class travel in
+// registers, which is not the fastest choice for small classes but is
+// simple and correct.
+llvm::FunctionType *CodeGen::functionType(const Signature &Sig) {
+  bool Indirect = Sig.Ret->isRecord();
   llvm::SmallVector<llvm::Type *, 8> ParamTypes;
   if (Indirect)
     ParamTypes.push_back(B.getPtrTy());
-  if (F->isMethod())
+  if (Sig.This)
     ParamTypes.push_back(B.getPtrTy());
-  for (const ParamDecl *P : F->getParams())
-    ParamTypes.push_back(P->getType()->isRecord() ? B.getPtrTy()
-                                                  : valueType(P->getType()));
-  llvm::Type *RetTy = Indirect ? B.getVoidTy() : valueType(F->getReturnType());
-  auto *FnTy = llvm::FunctionType::get(RetTy, ParamTypes, F->isVariadic());
-  auto *Fn = llvm::Function::Create(FnTy, llvm::Function::ExternalLinkage,
-                                    Name, M.get());
-  // A function made from a template belongs to no module in particular:
-  // every module that uses one has a copy, and the linker keeps one
-  // (spec §8.1).
-  if (F->isMadeByUsers() && F->getBody())
-    Fn->setLinkage(llvm::Function::LinkOnceODRLinkage);
+  for (QualType P : Sig.Params)
+    ParamTypes.push_back(P->isRecord() ? B.getPtrTy() : valueType(P));
+  llvm::Type *RetTy = Indirect ? B.getVoidTy() : valueType(Sig.Ret);
+  return llvm::FunctionType::get(RetTy, ParamTypes, Sig.Variadic);
+}
+
+// The attributes are part of how a function is called, so a call through
+// a pointer repeats them as a direct call does.
+llvm::AttributeList CodeGen::attributesOf(const Signature &Sig) {
+  llvm::AttributeList Attrs;
+  bool Indirect = Sig.Ret->isRecord();
   if (Indirect) {
-    Fn->addParamAttr(0, llvm::Attribute::getWithStructRetType(
-                            Context, memoryType(F->getReturnType())));
-    Fn->addParamAttr(0, llvm::Attribute::NoAlias);
-    Fn->getArg(0)->setName("result");
+    Attrs = Attrs.addParamAttribute(
+        Context, 0,
+        llvm::Attribute::getWithStructRetType(Context, memoryType(Sig.Ret)));
+    Attrs = Attrs.addParamAttribute(Context, 0, llvm::Attribute::NoAlias);
   }
   // Kern has no exceptions: no call ever unwinds.
-  Fn->addFnAttr(llvm::Attribute::NoUnwind);
-  if (F->isNoreturn()) {
-    // std::panic and the like. Cold: the code that leads to a call is
-    // moved out of the way of the code that does not.
-    Fn->addFnAttr(llvm::Attribute::NoReturn);
-    Fn->addFnAttr(llvm::Attribute::Cold);
-  }
+  Attrs = Attrs.addFnAttribute(Context, llvm::Attribute::NoUnwind);
   // 'this' and references always stand for an object: the address is not
   // null, suitably aligned, and that many bytes can be read there. Not
   // for a class without data: a member that takes no room may be at the
   // end of the object it is in (FieldDecl::takesNoRoom).
   auto ObjectAttrs = [&](QualType T) {
-    llvm::AttrBuilder Attrs(Context);
-    Attrs.addAttribute(llvm::Attribute::NonNull);
+    llvm::AttrBuilder Object(Context);
+    Object.addAttribute(llvm::Attribute::NonNull);
     if (T->isVoid() || isEmptyClass(T))
-      return Attrs;
+      return Object;
     TypeLayout L = getLayout(T);
-    Attrs.addDereferenceableAttr(L.Size);
-    Attrs.addAlignmentAttr(L.Align);
-    return Attrs;
+    Object.addDereferenceableAttr(L.Size);
+    Object.addAlignmentAttr(L.Align);
+    return Object;
   };
   unsigned FirstParam = Indirect ? 1 : 0;
-  if (F->isMethod()) {
-    Fn->addParamAttrs(FirstParam, ObjectAttrs(F->getParent()->getType()));
-    Fn->getArg(FirstParam)->setName("this");
+  if (Sig.This) {
+    Attrs = Attrs.addParamAttributes(Context, FirstParam,
+                                     ObjectAttrs(Sig.This->getType()));
     ++FirstParam;
   }
-  if (F->getReturnType()->isReference())
-    Fn->addRetAttrs(ObjectAttrs(F->getReturnType()->getReferent()));
+  if (Sig.Ret->isReference())
+    Attrs = Attrs.addRetAttributes(Context,
+                                   ObjectAttrs(Sig.Ret->getReferent()));
 
   // Integers narrower than a register must say how they are extended; some
   // C ABIs (arm64 on macOS, for one) let the callee rely on it.
@@ -464,18 +484,48 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
                                   : llvm::Attribute::ZExt;
     return llvm::Attribute::None;
   };
-  if (auto A = ExtAttr(F->getReturnType()); A != llvm::Attribute::None)
-    Fn->addRetAttr(A);
-  for (unsigned I = 0; I != F->getParams().size(); ++I) {
-    const ParamDecl *P = F->getParams()[I];
-    if (auto A = ExtAttr(P->getType()); A != llvm::Attribute::None)
-      Fn->addParamAttr(FirstParam + I, A);
-    if (P->getType()->isReference())
-      Fn->addParamAttrs(FirstParam + I,
-                        ObjectAttrs(P->getType()->getReferent()));
-    if (!P->getName().empty())
-      Fn->getArg(FirstParam + I)->setName(P->getName());
+  if (auto A = ExtAttr(Sig.Ret); A != llvm::Attribute::None)
+    Attrs = Attrs.addRetAttribute(Context, A);
+  for (unsigned I = 0; I != Sig.Params.size(); ++I) {
+    QualType P = Sig.Params[I];
+    if (auto A = ExtAttr(P); A != llvm::Attribute::None)
+      Attrs = Attrs.addParamAttribute(Context, FirstParam + I, A);
+    if (P->isReference())
+      Attrs = Attrs.addParamAttributes(Context, FirstParam + I,
+                                       ObjectAttrs(P->getReferent()));
   }
+  return Attrs;
+}
+
+llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
+  std::string Name = getSymbolName(F);
+  if (llvm::Function *Existing = M->getFunction(Name))
+    return Existing;
+
+  Signature Sig = signatureOf(F);
+  auto *Fn = llvm::Function::Create(functionType(Sig),
+                                    llvm::Function::ExternalLinkage, Name,
+                                    M.get());
+  Fn->setAttributes(attributesOf(Sig));
+  // A function made from a template belongs to no module in particular:
+  // every module that uses one has a copy, and the linker keeps one
+  // (spec §8.1).
+  if (F->isMadeByUsers() && F->getBody())
+    Fn->setLinkage(llvm::Function::LinkOnceODRLinkage);
+  if (Sig.Ret->isRecord())
+    Fn->getArg(0)->setName("result");
+  if (F->isNoreturn()) {
+    // std::panic and the like. Cold: the code that leads to a call is
+    // moved out of the way of the code that does not.
+    Fn->addFnAttr(llvm::Attribute::NoReturn);
+    Fn->addFnAttr(llvm::Attribute::Cold);
+  }
+  unsigned FirstParam = (Sig.Ret->isRecord() ? 1 : 0) + (Sig.This ? 1 : 0);
+  if (Sig.This)
+    Fn->getArg(FirstParam - 1)->setName("this");
+  for (unsigned I = 0; I != F->getParams().size(); ++I)
+    if (!F->getParams()[I]->getName().empty())
+      Fn->getArg(FirstParam + I)->setName(F->getParams()[I]->getName());
   return Fn;
 }
 
@@ -624,6 +674,8 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return B.CreateGlobalString(F.getString(I.A), ".str");
   case Op::Global:
     return getGlobal(F.getGlobal(I.A));
+  case Op::Function:
+    return getFunction(F.getCallee(I.A));
 
   case Op::Load:
     return emitLoad(A, T, I.A);
@@ -717,6 +769,17 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     llvm::CallInst *Call = B.CreateCall(Callee, Args);
     // The sign/zero-extension attributes have to be repeated at the call.
     Call->setAttributes(Callee->getAttributes());
+    return Call;
+  }
+  case Op::CallIndirect: {
+    Signature Sig = signatureOf(llvm::cast<FunctionType>(F.getType(I.A).getType()));
+    llvm::ArrayRef<uint32_t> Ops = F.getOperands(I.B, I.C);
+    llvm::SmallVector<llvm::Value *, 8> Args;
+    for (uint32_t Arg : Ops.drop_front())
+      Args.push_back(Values[Arg]);
+    llvm::CallInst *Call =
+        B.CreateCall(functionType(Sig), Values[Ops[0]], Args);
+    Call->setAttributes(attributesOf(Sig));
     return Call;
   }
   case Op::Allocate:

@@ -19,6 +19,7 @@ const char *kir::getName(Op O) {
   case Op::ConstNull:   return "null";
   case Op::String:      return "string";
   case Op::Global:      return "global";
+  case Op::Function:    return "function";
   case Op::Slot:        return "slot";
   case Op::Load:        return "load";
   case Op::Store:       return "store";
@@ -48,6 +49,7 @@ const char *kir::getName(Op O) {
   case Op::Convert:     return "convert";
   case Op::Phi:         return "phi";
   case Op::Call:        return "call";
+  case Op::CallIndirect: return "call.indirect";
   case Op::Allocate:    return "allocate";
   case Op::Deallocate:  return "deallocate";
   case Op::Jump:        return "jump";
@@ -280,6 +282,20 @@ Value Builder::call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
                  First, static_cast<uint32_t>(Args.size())});
 }
 
+Value Builder::function(const FunctionDecl *Fn) {
+  return append({Op::Function, 0, 0, internCallee(Fn), 0, 0});
+}
+
+Value Builder::callIndirect(Value Callee, QualType FnType,
+                            llvm::ArrayRef<Value> Args, QualType Result) {
+  uint32_t First = F->Operands.size();
+  F->Operands.push_back(Callee.Id);
+  for (Value V : Args)
+    F->Operands.push_back(V.Id);
+  return append({Op::CallIndirect, 0, internType(Result), internType(FnType),
+                 First, static_cast<uint32_t>(Args.size() + 1)});
+}
+
 Value Builder::allocate(Value Count, QualType Elem) {
   return append({Op::Allocate, 0, internType(Elem), Count.Id, 0, 0});
 }
@@ -345,8 +361,8 @@ void Function::print(llvm::raw_ostream &OS) const {
       bool HasValue = !isTerminator(I.Opcode) && I.Opcode != Op::Store &&
                       I.Opcode != Op::Zero && I.Opcode != Op::Copy &&
                       I.Opcode != Op::Deallocate;
-      if (I.Opcode == Op::Call && (!Types[I.Ty] || Types[I.Ty]->isVoid() ||
-                                   Types[I.Ty]->isRecord()))
+      if ((I.Opcode == Op::Call || I.Opcode == Op::CallIndirect) &&
+          (!Types[I.Ty] || Types[I.Ty]->isVoid() || Types[I.Ty]->isRecord()))
         HasValue = false;
       if (HasValue)
         OS << '%' << Id << " = ";
@@ -362,6 +378,17 @@ void Function::print(llvm::raw_ostream &OS) const {
       case Op::Global:
         OS << ' ' << getSymbolName(Globals[I.A]);
         break;
+      case Op::Function:
+        OS << ' ' << getSymbolName(Callees[I.A]);
+        break;
+      case Op::CallIndirect: {
+        llvm::ArrayRef<uint32_t> Ops = getOperands(I.B, I.C);
+        OS << ' ' << TypeName(I.A) << " %" << Ops[0] << '(';
+        for (unsigned A = 1; A != Ops.size(); ++A)
+          OS << (A > 1 ? ", " : "") << '%' << Ops[A];
+        OS << ')';
+        break;
+      }
       case Op::ConstFloat:
         OS << ' ' << TypeName(I.Ty) << ' ' << Strings[I.A];
         break;

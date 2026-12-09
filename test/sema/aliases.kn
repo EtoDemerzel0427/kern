@@ -33,8 +33,6 @@ template <> using Spec = int32_t;
 template <> struct Boxed<int32_t> { };
 // CHECK-DAG: :[[@LINE-1]]:20: error: 'Boxed' is not a class template, so there is nothing to specialize
 
-using F = void(*)(int32_t);
-// CHECK-DAG: :[[@LINE-1]]:15: error: function types are not implemented yet
 using a::b;
 // CHECK-DAG: :[[@LINE-1]]:1: error: 'using' is only implemented for type aliases: 'using Name = type;'
 struct S {

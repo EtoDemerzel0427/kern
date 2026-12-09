@@ -65,6 +65,9 @@ enum class Op : uint8_t {
   String,
   /// The address of constant A (an index into Function::Globals).
   Global,
+  /// The address of function A (an index into Function::Callees): the
+  /// value of a function pointer.
+  Function,
 
   //===--- Memory ---------------------------------------------------------===//
   /// The address of storage on the stack for one object of type Ty, named
@@ -125,6 +128,10 @@ enum class Op : uint8_t {
   /// function returns; void for a class, which is built at the address
   /// passed first.
   Call,
+  /// Calls the function at the address that is the first of the C
+  /// operands starting at B, with the others, as a function of type A (an
+  /// index into Function::Types) is called. Ty as for Call.
+  CallIndirect,
   /// The address of new storage for A objects of type Ty. Stops the
   /// program if that many bytes cannot be counted.
   Allocate,
@@ -269,6 +276,7 @@ public:
   Value constNull();
   Value string(llvm::StringRef Bytes);
   Value global(const VarDecl *V);
+  Value function(const FunctionDecl *F);
 
   Value slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry = false,
              uint32_t Count = 1);
@@ -287,6 +295,8 @@ public:
   Value phi(QualType T, llvm::ArrayRef<std::pair<Value, Block>> Edges);
   Value call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
              QualType Result);
+  Value callIndirect(Value Callee, QualType FnType,
+                     llvm::ArrayRef<Value> Args, QualType Result);
   Value allocate(Value Count, QualType Elem);
   void deallocate(Value Addr);
 

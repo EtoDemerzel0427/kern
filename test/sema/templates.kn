@@ -69,7 +69,7 @@ void types() {
     Box<int32_t&> r;
     // CHECK: templates.kn:[[@LINE-1]]:9: error: 'int32_t&' cannot be a template argument
     int32_t n = add;
-    // CHECK: templates.kn:[[@LINE-1]]:17: error: 'add' is a template, not a value
+    // CHECK: templates.kn:[[@LINE-1]]:17: error: 'add' is a function template; using one as a value is not implemented yet, so wrap the call in a lambda
 
     // Two instantiations of one template are different types.
     Box<int32_t> i{1};

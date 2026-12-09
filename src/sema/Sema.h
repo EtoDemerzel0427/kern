@@ -116,7 +116,13 @@ private:
   /// Turns a written type into a semantic one. Returns null after reporting
   /// an error. 'auto' is only accepted where AllowAuto says so, and comes
   /// back as the Auto builtin for the caller to replace.
-  QualType resolveType(const TypeRepr *T, bool AllowAuto = false);
+  /// A function type, "R(Args...)", only where AllowFunction says so: as
+  /// the target of an alias, as a template argument, behind a pointer
+  /// (spec §3.1). No object has a function type.
+  QualType resolveType(const TypeRepr *T, bool AllowAuto = false,
+                       bool AllowFunction = false);
+  QualType resolveTypeOnly(const TypeRepr *T, bool AllowAuto);
+  QualType resolveFunctionType(const FunctionTypeRepr *T);
 
   /// Resolves the member types of a class and checks them.
   /// Finds the template and the arguments of a specialization and puts
@@ -269,7 +275,19 @@ private:
   QualType checkExprOfKind(Expr *E, QualType Hint);
 
   QualType checkIntegerLiteral(IntegerLiteral *L, QualType Hint, bool Negated);
-  QualType checkDeclRef(DeclRefExpr *E);
+  QualType checkDeclRef(DeclRefExpr *E, QualType Hint = {});
+  /// A function named as a value, "f" or "geom::area": a pointer to it.
+  /// Among overloads, the one whose type Hint, a function pointer type,
+  /// points to (spec §3.1).
+  QualType checkFunctionName(DeclRefExpr *E,
+                             llvm::ArrayRef<FunctionDecl *> Candidates,
+                             QualType Hint);
+  /// "R(Args...)" of a function.
+  QualType functionTypeOf(const FunctionDecl *F);
+  /// "fp(x)", a call through a function pointer of type Callee.
+  QualType checkIndirectCall(CallExpr *E, QualType Callee);
+  /// The arguments of a call that match the "..." of a C function.
+  bool checkVariadicArgs(llvm::ArrayRef<Expr *> Extra);
   QualType checkUnary(UnaryExpr *E, QualType Hint);
   QualType checkBinary(BinaryExpr *E, QualType Hint);
   QualType checkAssignment(BinaryExpr *E);

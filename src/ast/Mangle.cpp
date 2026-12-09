@@ -88,6 +88,20 @@ void mangleName(const Decl *D, std::string &Out) {
 void mangleType(QualType T, std::string &Out) {
   if (T.isConst())
     Out += 'k';
+  // F, the return type, '.' and a parameter type for each parameter, z
+  // for "...", E: "int32_t(*)(int32_t)" is pFi32.i32E.
+  if (const auto *F = llvm::dyn_cast<FunctionType>(T.getType())) {
+    Out += 'F';
+    mangleType(F->getReturnType(), Out);
+    for (QualType P : F->getParams()) {
+      Out += '.';
+      mangleType(P, Out);
+    }
+    if (F->isVariadic())
+      Out += 'z';
+    Out += 'E';
+    return;
+  }
   if (T->isReference()) {
     Out += T->isRValueReference() ? 'x' : 'r';
     mangleType(T->getReferent(), Out);

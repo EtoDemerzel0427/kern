@@ -19,7 +19,7 @@
 // CHECK-DAG: main.kn:18:26: error: module 'lib' has no function named 'nope'
 // CHECK-DAG: main.kn:19:9: error: 'other' is not a module this file imports; add 'import other;' at the top of the file
 // CHECK-DAG: main.kn:20:9: error: cannot assign a value of type 'lib::Open' to an object of type 'int32_t'
-// CHECK-DAG: main.kn:21:9: error: 'shown' is a function; function pointers are not implemented yet, so a function can only be called
+// CHECK-DAG: main.kn:21:9: error: cannot assign a value of type 'int32_t(*)(int32_t)' to an object of type 'int32_t'
 // CHECK-DAG: main.kn:22:20: error: cannot pass a value of type 'const char*' to a parameter of type 'int32_t'
 // CHECK-DAG: main.kn:27:15: error: cannot initialize a variable of type 'Local' with a value of type 'lib::Open'
 // CHECK-DAG: other.kn:3:36: error: 'lib' is not a module this file imports; add 'import lib;' at the top of the file

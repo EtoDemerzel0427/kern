@@ -99,10 +99,56 @@ QualType kern::getRepresentation(QualType T) {
   return T.isConst() ? U.withConst() : U;
 }
 
+/// "R(A, B)" with Inner, "*" or "* const" for a pointer, between R and
+/// the parameters.
+static void printFunctionType(const FunctionType *F, llvm::StringRef Inner,
+                              llvm::raw_ostream &OS) {
+  printType(F->getReturnType(), OS);
+  if (!Inner.empty())
+    OS << '(' << Inner << ')';
+  OS << '(';
+  for (size_t I = 0; I != F->getParams().size(); ++I) {
+    if (I)
+      OS << ", ";
+    printType(F->getParams()[I], OS);
+  }
+  if (F->isVariadic())
+    OS << (F->getParams().empty() ? "..." : ", ...");
+  OS << ')';
+}
+
+bool Type::isFunctionPointer() const {
+  return isPointer() && getPointee()->isFunction();
+}
+
 void kern::printType(QualType T, llvm::raw_ostream &OS) {
   if (T.isNull()) {
     OS << "<error>";
     return;
+  }
+  if (const auto *F = dyn_cast<FunctionType>(T.getType())) {
+    printFunctionType(F, "", OS);
+    return;
+  }
+  // Pointers and references to a function go between its return type
+  // and its parameters, innermost first: "R(*)(A)", "R(**)(A)",
+  // "R(*&)(A)".
+  {
+    std::string Inner;
+    QualType Cur = T;
+    while (Cur->isPointer() || Cur->isReference()) {
+      if (const auto *R = dyn_cast<ReferenceType>(Cur.getType())) {
+        Inner.insert(0, R->isRValue() ? "&&" : "&");
+        Cur = R->getReferent();
+      } else {
+        Inner.insert(0, Cur.isConst() ? "* const" : "*");
+        Cur = Cur->getPointee();
+      }
+    }
+    if (const auto *F = dyn_cast<FunctionType>(Cur.getType())) {
+      printFunctionType(F, Inner, OS);
+      return;
+    }
   }
   if (const auto *R = dyn_cast<ReferenceType>(T.getType())) {
     printType(R->getReferent(), OS);
@@ -187,6 +233,26 @@ QualType ASTContext::createRecordType(const RecordDecl *D) {
 
 QualType ASTContext::createEnumType(const EnumDecl *D) {
   return QualType(new (Allocator.Allocate<EnumType>()) EnumType(D));
+}
+
+QualType ASTContext::getFunctionType(QualType Return,
+                                     llvm::ArrayRef<QualType> Params,
+                                     bool IsVariadic) {
+  auto Word = [](QualType T) {
+    return reinterpret_cast<uintptr_t>(T.getType()) | (T.isConst() ? 1 : 0);
+  };
+  std::vector<uintptr_t> Key{Word(Return), IsVariadic ? 1u : 0u};
+  for (QualType P : Params)
+    Key.push_back(Word(P.withoutConst()));
+  const FunctionType *&Slot = FunctionTypes[Key];
+  if (!Slot) {
+    QualType *Copy = Allocator.Allocate<QualType>(Params.size());
+    for (size_t I = 0; I != Params.size(); ++I)
+      Copy[I] = Params[I].withoutConst();
+    Slot = new (Allocator.Allocate<FunctionType>()) FunctionType(
+        Return, llvm::ArrayRef<QualType>(Copy, Params.size()), IsVariadic);
+  }
+  return QualType(Slot);
 }
 
 QualType ASTContext::getPointerType(QualType Pointee) {

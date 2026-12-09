@@ -146,6 +146,43 @@ private:
   size_t Outer;
 };
 
+QualType Sema::resolveFunctionType(const FunctionTypeRepr *T) {
+  QualType Ret = resolveType(T->getReturnType());
+  bool Valid = !Ret.isNull();
+  llvm::SmallVector<QualType, 4> Params;
+  auto Add = [&](const TypeRepr *Repr) {
+    QualType P = resolveType(Repr);
+    if (P && P->isVoid()) {
+      error(Repr->getRange().Start,
+            "a parameter cannot be 'void'; a function that takes nothing "
+            "is written with '()'",
+            Repr->getRange());
+      P = {};
+    }
+    Valid &= !P.isNull();
+    Params.push_back(P);
+  };
+  for (const TypeRepr *Param : T->getParams()) {
+    // "R(Args...)": a parameter for each element of the pack.
+    const auto *X = dyn_cast<PackExpansionTypeRepr>(Param);
+    if (!X) {
+      Add(Param);
+      continue;
+    }
+    llvm::SmallVector<const PackDecl *, 2> Packs;
+    unsigned Size = 0;
+    if (!findPacks(X->getPacks(), {}, X->getRange().Start, Packs, Size))
+      return {};
+    for (unsigned K = 0; K != Size; ++K) {
+      PackElementScope Element(*this, Packs, K);
+      Add(X->getPattern());
+    }
+  }
+  if (!Valid)
+    return {};
+  return Ctx.getFunctionType(Ret, Params, T->isVariadic());
+}
+
 const PackDecl *Sema::findPack(llvm::StringRef Name) const {
   for (size_t I = Scopes.size(); I-- > 1;)
     if (auto It = Scopes[I].find(Name); It != Scopes[I].end())
@@ -629,7 +666,8 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
       Args.push_back(Arg);
       return;
     }
-    QualType Arg = resolveType(Repr);
+    QualType Arg = resolveType(Repr, /*AllowAuto=*/false,
+                               /*AllowFunction=*/true);
     // A container of T creates objects of type T and pointers to them,
     // which neither void nor a reference allows. A function template can
     // have a reference for T: that is what "T&&" works out for an
@@ -3210,7 +3248,8 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
     // requires-expression.
     llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
     llvm::SaveAndRestore InInst(InInstantiation, false);
-    Ty = resolveType(A->getTarget());
+    Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
+                     /*AllowFunction=*/true);
   }
   // The module of the alias depends on the same things: what it tells
   // the modules that use the name changes with them.
@@ -3262,7 +3301,8 @@ QualType Sema::resolveAliasTemplate(const TemplateDecl *T,
     ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
                           Args, T->getNameLoc());
     llvm::SaveAndRestore Deeper(AliasDepth, AliasDepth + 1);
-    Ty = resolveType(cast<AliasDecl>(T->getPattern())->getTarget());
+    Ty = resolveType(cast<AliasDecl>(T->getPattern())->getTarget(),
+                     /*AllowAuto=*/false, /*AllowFunction=*/true);
   }
   // The mistake is in what the alias stands for; this is who named it.
   if (!Ty && Diags.getNumErrors() != Before && AliasDepth == 0)

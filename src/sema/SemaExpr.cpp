@@ -128,6 +128,10 @@ bool Sema::isImplicitlyConvertible(QualType From, QualType To) const {
     // pointee may be added but never dropped.
     QualType FP = F->getPointee();
     QualType TP = T->getPointee();
+    // A function pointer converts to nothing but its own type: not to
+    // void*, which is for objects.
+    if (FP->isFunction() || TP->isFunction())
+      return FP.getType() == TP.getType();
     if (FP.isConst() && !TP.isConst())
       return false;
     return TP->isVoid() || FP.getType() == TP.getType();
@@ -230,6 +234,24 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
              toString(From.withoutConst()) + "' only if it has a name, and "
              "this one is a temporary; store it in a variable first";
     }
+  }
+  // "Fn p = [x](int32_t v) { ... };"
+  if (From->isRecord() && From->getRecordDecl()->isClosure() &&
+      To->isFunctionPointer()) {
+    const RecordDecl *R = From->getRecordDecl();
+    const FunctionDecl *Conv = nullptr;
+    for (const FunctionDecl *M : R->getMethods())
+      if (M->isClosureConversion())
+        Conv = M;
+    if (!R->getFields().empty())
+      Msg += "; only a lambda that captures nothing converts to a pointer "
+             "to a function";
+    else if (!R->getMemberTemplates().empty())
+      Msg += "; a generic lambda does not convert to a pointer to a "
+             "function yet";
+    else if (Conv && Conv->getReturnType())
+      Msg += "; the lambda converts to '" +
+             toString(Conv->getReturnType()) + "'";
   }
   if (From->isRecord() && !To->isRecord()) {
     bool Ambiguous = false;
@@ -1011,7 +1033,7 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     return typeOf(E);
 
   case Expr::K_DeclRef:
-    return checkDeclRef(cast<DeclRefExpr>(E));
+    return checkDeclRef(cast<DeclRefExpr>(E), Hint);
 
   case Expr::K_Paren: {
     // Parentheses change nothing: same type, same value category.
@@ -1073,7 +1095,7 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
   llvm_unreachable("unknown expression kind");
 }
 
-QualType Sema::checkDeclRef(DeclRefExpr *E) {
+QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
   // "Hashable<T>": whether the concept holds, a bool.
   bool Hidden = false;
   if (const ConceptDecl *C = findConcept(E->getQualifier(), E->getName(),
@@ -1106,12 +1128,16 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
       setType(E, V->getType(), /*IsLValue=*/true);
       return V->getType();
     }
-    if (lookupModuleFunctions(Mod, E->getName(), E->getRange(), Found))
+    if (Mod->FunctionTemplates.count(E->getName())) {
       error(E->getLoc(),
-            "'" + E->getName() +
-                "' is a function; function pointers are not implemented yet, "
-                "so a function can only be called",
+            "'" + E->getQualifier() + "::" + E->getName() +
+                "' is a function template; using one as a value is not "
+                "implemented yet, so wrap the call in a lambda",
             E->getRange());
+      return {};
+    }
+    if (lookupModuleFunctions(Mod, E->getName(), E->getRange(), Found))
+      return checkFunctionName(E, Found, Hint);
     return {};
   }
   Decl *D = lookup(E->getName());
@@ -1156,26 +1182,102 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
     Ty = implicitMemberType(F, E->getLoc(), E->getRange());
     if (!Ty)
       return {};
+  } else if (const auto *T = dyn_cast<TemplateDecl>(D);
+             T && isa<FunctionDecl>(T->getPattern())) {
+    error(E->getLoc(),
+          "'" + E->getName() + "' is a function template; using one as a "
+          "value is not implemented yet, so wrap the call in a lambda",
+          E->getRange());
+    return {};
   } else if (!isa<FunctionDecl>(D)) {
     error(E->getLoc(),
           "'" + E->getName() + "' is a " +
               (isa<TemplateDecl>(D) ? "template" : "type") + ", not a value",
           E->getRange());
     return {};
-  } else {
-    // checkCall handles a function name in callee position itself.
+  } else if (cast<FunctionDecl>(D)->isMethod()) {
+    // C++ has "&Class::f", a pointer to a member function; Kern does
+    // not (spec §3.1).
     error(E->getLoc(),
-          "'" + E->getName() +
-              "' is a function; function pointers are not implemented yet, "
-              "so a function can only be called",
+          "'" + E->getName() + "' is a member function, which cannot be used "
+          "as a value; a lambda can call it: '[this](...) { return " +
+              E->getName() + "(...); }'",
           E->getRange());
     return {};
+  } else {
+    // checkCall handles a function name in callee position itself.
+    noteName(CurModule, E->getName());
+    return checkFunctionName(E, CurModule->Functions.lookup(E->getName()),
+                             Hint);
   }
   if (!Ty)
     return {}; // the declaration itself was ill-formed
   // Naming a "T&" variable gives the T it refers to.
   Ty = Ty.getNonReferenceType();
   setType(E, Ty, /*IsLValue=*/true);
+  return Ty;
+}
+
+QualType Sema::functionTypeOf(const FunctionDecl *F) {
+  llvm::SmallVector<QualType, 4> Params;
+  for (const ParamDecl *P : F->getParams()) {
+    if (!P->getType())
+      return {};
+    Params.push_back(P->getType());
+  }
+  return Ctx.getFunctionType(F->getReturnType(), Params, F->isVariadic());
+}
+
+QualType Sema::checkFunctionName(DeclRefExpr *E,
+                                 llvm::ArrayRef<FunctionDecl *> Candidates,
+                                 QualType Hint) {
+  std::string Name = (E->getQualifier().empty()
+                          ? E->getName()
+                          : E->getQualifier() + "::" + E->getName())
+                         .str();
+  FunctionDecl *F = nullptr;
+  if (Candidates.size() == 1) {
+    F = Candidates[0];
+  } else {
+    // "Fn p = f;": the overload whose type the pointer is made for.
+    QualType Wanted = Hint && Hint->isFunctionPointer()
+                          ? Hint->getPointee().withoutConst()
+                          : QualType();
+    if (Wanted)
+      for (FunctionDecl *C : Candidates) {
+        if (C->getReturnType() &&
+            !requireReturnType(C, E->getLoc(), E->getRange()))
+          return {};
+        if (C->getReturnType() && functionTypeOf(C) == Wanted)
+          F = C;
+      }
+    if (!F) {
+      error(E->getLoc(),
+            Wanted ? "no overload of '" + Name + "' has the type '" +
+                         toString(Wanted) + "'"
+                   : "'" + Name + "' names " + llvm::Twine(Candidates.size()) +
+                         " overloaded functions; say which one by giving "
+                         "the pointer a type: 'using Fn = R(*)(Args...); Fn "
+                         "p = " + Name + ";'",
+            E->getRange());
+      for (const FunctionDecl *C : Candidates)
+        note(C->getNameLoc(), "candidate: '" + toString(functionTypeOf(C)) +
+                                  "'");
+      return {};
+    }
+  }
+  if (!F->getReturnType())
+    return {}; // its declaration is broken, which was reported
+  // "auto f()": the type is known once the body is checked.
+  if (!requireReturnType(F, E->getLoc(), E->getRange()))
+    return {};
+  QualType Fn = functionTypeOf(F);
+  if (!Fn)
+    return {};
+  markUsed(F);
+  setTarget(E, F);
+  QualType Ty = Ctx.getPointerType(Fn);
+  setType(E, Ty);
   return Ty;
 }
 
@@ -1211,8 +1313,10 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
     }
   }
 
+  // "&f" for a pointer to one overload of f: which one, the type says.
   bool PassHint = Op == UnaryOp::Plus || Op == UnaryOp::Minus ||
-                  Op == UnaryOp::BitNot;
+                  Op == UnaryOp::BitNot ||
+                  (Op == UnaryOp::AddrOf && Hint && Hint->isFunctionPointer());
   QualType Full = checkExpr(Operand, PassHint ? Hint : QualType());
   if (!Full)
     return {};
@@ -1279,11 +1383,22 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
             Operand->getRange());
       return {};
     }
+    // "*fp" is the function, which has no value of its own: as in C++,
+    // using it gives the pointer back, so "(*fp)(x)" is "fp(x)".
+    if (Pointee->isFunction()) {
+      setType(E, Ty);
+      return Ty;
+    }
     setType(E, Pointee, /*IsLValue=*/true);
     return Pointee;
   }
 
   case UnaryOp::AddrOf: {
+    // "&f" is a pointer to f, the same as "f".
+    if (Body->designatesFunction(Operand)) {
+      setType(E, Ty);
+      return Ty;
+    }
     if (!isLValue(Operand)) {
       error(E->getOpLoc(), "cannot take the address of a temporary value",
             Operand->getRange());
@@ -1304,7 +1419,8 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
                                  IsInc ? "increment" : "decrement"))
       return {};
     bool Steppable =
-        Ty->isArithmetic() || (Ty->isPointer() && !Ty->getPointee()->isVoid());
+        Ty->isArithmetic() || (Ty->isPointer() && !Ty->getPointee()->isVoid() &&
+                               !Ty->getPointee()->isFunction());
     if (!Steppable)
       return Invalid("a number or an object pointer");
     // ++x is the variable itself; x++ is a copy of its old value.
@@ -1395,8 +1511,13 @@ QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
     return QualType();
   };
   auto IsObjectPointer = [](QualType T) {
-    return T->isPointer() && !T->getPointee()->isVoid();
+    return T->isPointer() && !T->getPointee()->isVoid() &&
+           !T->getPointee()->isFunction();
   };
+  // Functions are not in any order: only == and != compare them.
+  if (L->isFunctionPointer() || R->isFunctionPointer())
+    if (Op != BinaryOp::Equal && Op != BinaryOp::NotEqual)
+      return Invalid();
 
   switch (Op) {
   case BinaryOp::Add:
@@ -1772,9 +1893,15 @@ QualType Sema::checkCall(CallExpr *E) {
   // callee is then an expression like any other, evaluated before the
   // arguments.
   bool CallsObject = false;
+  // "fp(x)": a call through a function pointer.
+  QualType Indirect;
   auto CallObject = [&](QualType Object) {
     if (!Object)
       return;
+    if (Object->isFunctionPointer()) {
+      Indirect = Object.withoutConst();
+      return;
+    }
     if (!Object->isRecord()) {
       // Something with a name is said by its name.
       if (auto *Ref = dyn_cast<DeclRefExpr>(CalleeExpr))
@@ -1914,6 +2041,8 @@ QualType Sema::checkCall(CallExpr *E) {
     CallObject(checkExpr(CalleeExpr));
   }
 
+  if (Indirect)
+    return checkIndirectCall(E, Indirect);
   // Without a usable callee the arguments are still checked on their own.
   if (!Found) {
     for (Expr *Arg : argsOf(E))
@@ -1941,11 +2070,16 @@ QualType Sema::checkCall(CallExpr *E) {
   }
 
   // What is left are the arguments matching the "..." of a C function.
-  llvm::ArrayRef<ParamDecl *> Params = F->getParams();
-  size_t NumArgs = argsOf(E).size();
+  if (!checkVariadicArgs(argsOf(E).drop_front(F->getParams().size())))
+    return {};
+
+  setTarget(E, F);
+  return setCallResult(E, F);
+}
+
+bool Sema::checkVariadicArgs(llvm::ArrayRef<Expr *> Extra) {
   bool Valid = true;
-  for (size_t I = Params.size(); I != NumArgs; ++I) {
-    Expr *Arg = argsOf(E)[I];
+  for (Expr *Arg : Extra) {
     Expr *Converted = nullptr;
     QualType Ty = typeOf(Arg) ? typeOf(Arg) : checkExpr(Arg);
     if ((Ty = Ty.withoutConst())) {
@@ -1978,11 +2112,46 @@ QualType Sema::checkCall(CallExpr *E) {
     if (!Converted)
       Valid = false;
   }
+  return Valid;
+}
+
+QualType Sema::checkIndirectCall(CallExpr *E, QualType Callee) {
+  const auto *Fn = cast<FunctionType>(Callee->getPointee().getType());
+  llvm::ArrayRef<Expr *> Args = argsOf(E);
+  size_t NumParams = Fn->getParams().size();
+  if (Args.size() < NumParams ||
+      (Args.size() > NumParams && !Fn->isVariadic())) {
+    error(E->getLoc(),
+          "a function of type '" + toString(QualType(Fn)) + "' takes " +
+              (Fn->isVariadic() ? "at least " : "") + llvm::Twine(NumParams) +
+              (NumParams == 1 ? " argument" : " arguments") + ", but " +
+              llvm::Twine(Args.size()) + (Args.size() == 1 ? " was" : " were") +
+              " given",
+          E->getRange());
+    for (Expr *Arg : Args)
+      checkExpr(Arg);
+    return {};
+  }
+  bool Valid = true;
+  for (size_t I = 0; I != NumParams; ++I) {
+    QualType ParamTy = Fn->getParams()[I];
+    Expr *Arg = Args[I];
+    Valid &= checkExpr(Arg, ParamTy) &&
+             convertTo(Arg, ParamTy, ConversionSite::Argument);
+  }
+  Valid &= checkVariadicArgs(Args.drop_front(NumParams));
   if (!Valid)
     return {};
-
-  setTarget(E, F);
-  return setCallResult(E, F);
+  // As for a call by name (setCallResult).
+  QualType Ret = Fn->getReturnType();
+  if (Ret->isReference()) {
+    setType(E, Ret->getReferent(), /*IsLValue=*/!Ret->isRValueReference());
+    if (Ret->isRValueReference())
+      setXValue(E);
+  } else {
+    setType(E, Ret.withoutConst());
+  }
+  return typeOf(E);
 }
 
 QualType Sema::checkSubscript(SubscriptExpr *E) {
@@ -2004,7 +2173,8 @@ QualType Sema::checkSubscript(SubscriptExpr *E) {
     return {};
 
   // Only pointers can be indexed so far, and that is unchecked (spec §4.3).
-  if (!Base->isPointer() || Base->getPointee()->isVoid()) {
+  if (!Base->isPointer() || Base->getPointee()->isVoid() ||
+      Base->getPointee()->isFunction()) {
     error(E->getBase()->getLoc(),
           "cannot index a value of type '" + toString(Base) + "'",
           E->getBase()->getRange());
@@ -2049,7 +2219,8 @@ QualType Sema::checkCast(CastExpr *E) {
       return To;
     }
     Ok = isImplicitlyConvertible(From, To) || isCastable(From, To) ||
-         (BothPointers && From->getPointee()->isVoid() && !DropsConst);
+         (BothPointers && From->getPointee()->isVoid() && !DropsConst &&
+          !To->isFunctionPointer());
     // A conversion operator of the operand's class: asked for here, so
     // it need not be 'implicit'.
     if (!Ok && From->isRecord()) {

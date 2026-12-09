@@ -1,0 +1,65 @@
+// Function types and pointers to functions (spec §3.1): where a function
+// type may appear, which overload a name means, what cannot be done to a
+// pointer to a function, and which lambdas convert to one.
+// RUN: not %kernc --no-cache %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+using Unary = int32_t(*)(int32_t);
+using Wide = int32_t(*)(int64_t, int64_t);
+using Sig = int32_t(int32_t);
+using Ptr = Sig*;
+using Bad = void(void);
+// CHECK-DAG: :[[@LINE-1]]:18: error: a parameter cannot be 'void'; a function that takes nothing is written with '()'
+using Unclosed = int32_t(*(int32_t);
+// CHECK-DAG: :[[@LINE-1]]:27: error: expected ')' after '(*' of a function pointer type
+int32_t square(int32_t x) { return x * x; }
+int32_t over(int32_t x) { return x; }
+int32_t over(int64_t x) { return 0; }
+template <typename T> T ident(T x) { return x; }
+struct S {
+    int32_t get() const { return 1; }
+    void f() { auto p = get; }
+    // CHECK-DAG: :[[@LINE-1]]:25: error: 'get' is a member function, which cannot be used as a value; a lambda can call it: '[this](...) { return get(...); }'
+};
+void takes(Sig s) {}
+// CHECK-DAG: :[[@LINE-1]]:12: error: 'int32_t(int32_t)' is a function type, and no object or value has one; a pointer to such a function is 'int32_t(*)(int32_t)'
+Sig make() {}
+// CHECK-DAG: :[[@LINE-1]]:1: error: 'int32_t(int32_t)' is a function type, and no object or value has one; a pointer to such a function is 'int32_t(*)(int32_t)'
+int32_t main() {
+    Sig s;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'int32_t(int32_t)' is a function type, and no object or value has one; a pointer to such a function is 'int32_t(*)(int32_t)'
+    auto a = over;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: 'over' names 2 overloaded functions; say which one by giving the pointer a type: 'using Fn = R(*)(Args...); Fn p = over;'
+    Wide c = over;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: no overload of 'over' has the type 'int32_t(int64_t, int64_t)'
+    Wide d = &over;
+    // CHECK-DAG: :[[@LINE-1]]:15: error: no overload of 'over' has the type 'int32_t(int64_t, int64_t)'
+    auto e = ident;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: 'ident' is a function template; using one as a value is not implemented yet, so wrap the call in a lambda
+    Unary f = square;
+    void* v = f;
+    // CHECK-DAG: :[[@LINE-1]]:15: error: cannot initialize a variable of type 'void*' with a value of type 'int32_t(*)(int32_t)'
+    f + 1;
+    // CHECK-DAG: :[[@LINE-1]]:7: error: operator '+' cannot be applied to 'int32_t(*)(int32_t)' and 'int32_t'
+    f++;
+    // CHECK-DAG: :[[@LINE-1]]:6: error: operator '++' needs a number or an object pointer, but the operand has type 'int32_t(*)(int32_t)'
+    f[0];
+    // CHECK-DAG: :[[@LINE-1]]:5: error: cannot index a value of type 'int32_t(*)(int32_t)'
+    bool lt = f < f;
+    // CHECK-DAG: :[[@LINE-1]]:17: error: operator '<' cannot be applied to 'int32_t(*)(int32_t)' and 'int32_t(*)(int32_t)'
+    f(1, 2);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: a function of type 'int32_t(int32_t)' takes 1 argument, but 2 were given
+    f(nullptr);
+    // CHECK-DAG: :[[@LINE-1]]:7: error: cannot pass a value of type 'nullptr_t' to a parameter of type 'int32_t'
+    int32_t k = 3;
+    Unary g = [k](int32_t x) { return x + k; };
+    // CHECK-DAG: :[[@LINE-1]]:15: error: cannot initialize a variable of type 'int32_t(*)(int32_t)' with a value of type 'lambda'; only a lambda that captures nothing converts to a pointer to a function
+    Unary h = [](int64_t x) { return int32_t(x); };
+    // CHECK-DAG: :[[@LINE-1]]:15: error: cannot initialize a variable of type 'int32_t(*)(int32_t)' with a value of type 'lambda'; the lambda converts to 'int32_t(*)(int64_t)'
+    Unary i = [](auto x) { return x; };
+    // CHECK-DAG: :[[@LINE-1]]:15: error: cannot initialize a variable of type 'int32_t(*)(int32_t)' with a value of type 'lambda'; a generic lambda does not convert to a pointer to a function yet
+    void* w = nullptr;
+    Unary j = static_cast<Unary>(w);
+    // CHECK-DAG: :[[@LINE-1]]:15: error: cannot convert 'void*' to 'int32_t(*)(int32_t)' with static_cast
+    return !f;
+    // CHECK-DAG: :[[@LINE-1]]:12: error: operator '!' needs a 'bool', but the operand has type 'int32_t(*)(int32_t)'
+}

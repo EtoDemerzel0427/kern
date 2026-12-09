@@ -291,6 +291,19 @@ public:
   FunctionDecl *calleeOf(const CallExpr *E) const {
     return llvm::cast_or_null<FunctionDecl>(get(E).Target);
   }
+  /// Whether E names a function, "f" or "*fp", rather than computing a
+  /// pointer to one. Either way its value is the pointer; only '&' tells
+  /// them apart.
+  bool designatesFunction(const Expr *E) const {
+    while (const auto *P = llvm::dyn_cast<ParenExpr>(E))
+      E = P->getInner();
+    if (const auto *R = llvm::dyn_cast<DeclRefExpr>(E))
+      return llvm::isa_and_present<FunctionDecl>(declOf(R));
+    if (const auto *U = llvm::dyn_cast<UnaryExpr>(E))
+      return U->getOp() == UnaryOp::Deref && typeOf(U->getOperand()) &&
+             typeOf(U->getOperand())->isFunctionPointer();
+    return false;
+  }
   /// The operator function an expression calls, if it is an operator
   /// applied to an object of class type; null otherwise.
   const FunctionDecl *operatorOf(const Expr *E) const {

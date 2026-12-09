@@ -167,6 +167,13 @@ private:
   bool parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args);
   /// One template argument: a type, or a value up to the first '>'.
   TypeRepr *parseTemplateArg();
+  /// Whether the '(' at Offset, behind a type, starts the parameters of a
+  /// function type, "R(A, B)", or "(*)" of a pointer to one, rather than
+  /// the operand of a conversion, "T(x)".
+  bool functionTypeFollows(unsigned Offset) const;
+  /// "(A, B)" or "(*)(A, B)" behind the return type Return, which starts at
+  /// Start.
+  TypeRepr *parseFunctionTypeSuffix(TypeRepr *Return, llvm::SMLoc Start);
   /// "= default_delete<T>" after the name of a template parameter, if it
   /// is there. False after an error.
   bool parseTemplateParamDefault(TemplateParam &P);

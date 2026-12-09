@@ -467,6 +467,24 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     Call->setModule(CurModule);
     Methods.push_back(Call);
   }
+  // A lambda that captures nothing converts to a pointer to a function
+  // (spec §6.1). Its operator() is then static, so that the pointer can
+  // be to it; the conversion operator gets its type once the return type
+  // of operator() is known.
+  FunctionDecl *ToPointer = nullptr;
+  if (Call && Fields.empty()) {
+    Call->setStatic();
+    ToPointer = Ctx.create<FunctionDecl>(
+        nullptr, "operator fn", E->getLoc(), llvm::ArrayRef<ParamDecl *>(),
+        nullptr, /*IsExternC=*/false, /*IsVariadic=*/false, E->getRange());
+    ToPointer->setModule(CurModule);
+    ToPointer->setConst(true);
+    ToPointer->setConversion();
+    ToPointer->setConverting();
+    ToPointer->setImplicit();
+    ToPointer->setClosureConversion();
+    Methods.push_back(ToPointer);
+  }
   auto *R = Ctx.create<RecordDecl>(
       "lambda", E->getLoc(), TagKind::Class,
       Ctx.copyArray<FieldDecl *>(Fields),
@@ -488,6 +506,8 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   }
   setType(E, R->getType());
 
+  if (ToPointer)
+    ToPointer->setParent(R);
   if (Call) {
     Call->setParent(R);
     if (!resolveSignature(Call))
@@ -516,6 +536,15 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     Scopes.resize(FunctionScopeBase);
     for (auto &Scope : Hidden)
       Scopes.push_back(std::move(Scope));
+    // "auto" that could not be worked out leaves no type to convert to.
+    if (ToPointer && Call->getReturnType() &&
+        !Call->hasPendingReturnType()) {
+      if (QualType Fn = functionTypeOf(Call)) {
+        ToPointer->setReturnType(Ctx.getPointerType(Fn));
+        if (OnBodyChecked && Diags.getNumErrors() == 0)
+          OnBodyChecked(ToPointer, *Body);
+      }
+    }
   }
   return R->getType();
 }
@@ -524,7 +553,8 @@ void Sema::checkReturnedLambda(const Expr *Value) {
   while (const auto *P = dyn_cast<ParenExpr>(Value))
     Value = P->getInner();
   const auto *L = dyn_cast<LambdaExpr>(Value);
-  if (!L || !typeOf(L))
+  // Converted to a pointer to a function, it captures nothing.
+  if (!L || !typeOf(L) || !typeOf(L)->isRecord())
     return;
   // "return [&] { ... };" refers to variables that die as the function
   // returns: whatever calls the lambda reads a dead object (spec §6).

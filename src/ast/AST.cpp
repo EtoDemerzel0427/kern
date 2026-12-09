@@ -105,7 +105,29 @@ void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS) {
     OS << (R->isRValue() ? "&&" : "&");
     return;
   }
+  auto PrintFunction = [&](const FunctionTypeRepr *F, llvm::StringRef Inner) {
+    printTypeRepr(F->getReturnType(), OS);
+    if (!Inner.empty())
+      OS << '(' << Inner << ')';
+    OS << '(';
+    for (size_t I = 0; I != F->getParams().size(); ++I) {
+      if (I)
+        OS << ", ";
+      printTypeRepr(F->getParams()[I], OS);
+    }
+    if (F->isVariadic())
+      OS << (F->getParams().empty() ? "..." : ", ...");
+    OS << ')';
+  };
+  if (const auto *F = llvm::dyn_cast<FunctionTypeRepr>(T)) {
+    PrintFunction(F, "");
+    return;
+  }
   const auto *P = llvm::cast<PointerTypeRepr>(T);
+  if (const auto *F = llvm::dyn_cast<FunctionTypeRepr>(P->getPointee())) {
+    PrintFunction(F, P->isConst() ? "* const" : "*");
+    return;
+  }
   printTypeRepr(P->getPointee(), OS);
   OS << '*';
   if (P->isConst())
@@ -232,6 +254,7 @@ bool kern::RecordDecl::needsDestruction() const {
 }
 
 kern::TypeLayout kern::getLayout(QualType T) {
+  assert(!T->isFunction() && "a function is not an object");
   if (T->isPointer() || T->isReference())
     return {8, 8};
   if (T->isEnum())
@@ -378,6 +401,14 @@ bool kern::forEachUserTypeIn(
     T = T->isPointer() ? T->getPointee() : T->getReferent();
   if (T.isNull())
     return false;
+  if (const auto *F = llvm::dyn_cast<FunctionType>(T.getType())) {
+    if (forEachUserTypeIn(F->getReturnType(), Visit))
+      return true;
+    for (QualType P : F->getParams())
+      if (forEachUserTypeIn(P, Visit))
+        return true;
+    return false;
+  }
   if (T->isEnum()) {
     // One declared inside a class is named through the class.
     if (const RecordDecl *Parent = T->getEnumDecl()->getParentClass())
