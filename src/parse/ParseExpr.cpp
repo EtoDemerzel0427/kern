@@ -270,14 +270,39 @@ Expr *Parser::parsePostfix(Expr *Base) {
     case tok::period:
     case tok::arrow: {
       bool IsArrow = consume().is(tok::arrow);
+      // "o.template get<0>()": what C++ asks for when the type of o
+      // depends on a template parameter. Kern decides by the name, so it
+      // is never needed, but it may be written.
+      bool SaysTemplate = tryConsume(tok::kw_template);
       if (cur().isNot(tok::identifier)) {
         errorAtCur(llvm::Twine("expected a member name after '") +
-                   (IsArrow ? "->" : ".") + "'");
+                   (IsArrow ? "->" : ".") + (SaysTemplate ? "template" : "") +
+                   "'");
         return nullptr;
       }
       Token Name = consume();
-      Base = Ctx.create<MemberExpr>(Base, IsArrow, Name.getText(),
-                                    Name.getLocation(), rangeFrom(Start));
+      // "o.get<0>()": the type of o is not known here, so the name says
+      // whether '<' begins template arguments: it does if some template of
+      // a module this file can see has this name and what follows reads
+      // as template arguments.
+      llvm::SmallVector<TypeRepr *, 2> Args;
+      bool HasArgs = cur().is(tok::less) &&
+                     (SaysTemplate || (templateArgsLength(0) != 0 &&
+                                       isMemberTemplateName(Name.getText())));
+      if (SaysTemplate && cur().isNot(tok::less)) {
+        errorAtCur("expected template arguments after 'template " +
+                   Name.getText() + "'");
+        return nullptr;
+      }
+      if (HasArgs && !parseTemplateArgs(Args))
+        return nullptr;
+      auto *Member = Ctx.create<MemberExpr>(Base, IsArrow, Name.getText(),
+                                            Name.getLocation(),
+                                            rangeFrom(Start));
+      if (HasArgs)
+        Member->setTemplateArgs(Ctx.copyArray<TypeRepr *>(Args),
+                                rangeFrom(Name.getLocation()));
+      Base = Member;
       // "t.elems" can be a member pack.
       PackUses.push_back({llvm::StringRef(), Base});
       break;

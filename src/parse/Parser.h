@@ -174,6 +174,24 @@ private:
   bool consumeTemplateClose(const llvm::Twine &Context);
   /// Parses "template<typename T> ..." with the declaration behind it.
   Decl *parseTemplateDecl();
+  /// "<typename T, size_t N>" after 'template<': the parameters, as type
+  /// names from where each is written. False after an error.
+  bool parseTemplateParams(llvm::SMLoc Start,
+                           llvm::SmallVectorImpl<TemplateParam> &Params,
+                           llvm::SmallVectorImpl<llvm::StringRef> &TypeParams,
+                           Expr *&ParamConstraints);
+  /// "template<...> R f(...)" inside a class. ReadToEnd tells, after an
+  /// error, whether the declaration was still read to its end.
+  TemplateDecl *parseMemberTemplate(AccessSpecifier Access, unsigned Index,
+                                    llvm::StringRef ClassName,
+                                    bool &ReadToEnd);
+  /// Makes the template a function with 'auto' parameters is: Params and
+  /// Requires as written in front, then the invented parameters from
+  /// FirstInvented on, then the function's own requires-clause.
+  Decl *wrapInventedParams(FunctionDecl *F,
+                           llvm::SmallVectorImpl<TemplateParam> &Params,
+                           Expr *Requires, size_t FirstInvented,
+                           llvm::SMLoc Start);
   /// A call of one of the memory functions the compiler provides, from
   /// the name on: "allocate<T>(n)" after "std::".
   Expr *parseBuiltinCall(llvm::SMLoc Start);
@@ -221,7 +239,8 @@ private:
   FunctionDecl *parseFunctionAfterName(llvm::SMLoc Start, TypeRepr *ReturnType,
                                        Token Name, bool IsExternC,
                                        bool IsMember,
-                                       llvm::StringRef OperatorName = {});
+                                       llvm::StringRef OperatorName = {},
+                                       bool OutOfClass = false);
   /// Parses "operator+", "operator[]" and so on, starting at the keyword,
   /// and returns the name of the function: the same text without spaces.
   /// Returns an empty string after reporting an error.
@@ -282,6 +301,9 @@ private:
   llvm::StringMap<const llvm::StringSet<> *> ModuleTypeNames;
   llvm::StringSet<> TemplateNames;
   llvm::StringMap<const llvm::StringSet<> *> ModuleTemplateNames;
+  /// Whether a member written "o.name" can be a member function template:
+  /// a template of this name is declared in some module this file sees.
+  bool isMemberTemplateName(llvm::StringRef Name) const;
   /// The parameters of the template being parsed. They are type names.
   llvm::SmallVector<llvm::StringRef, 2> TemplateParams;
   /// The enums declared in the blocks being parsed, innermost last. A
@@ -291,6 +313,12 @@ private:
   llvm::SmallVector<llvm::StringRef, 2> ClassTypeNames;
   /// Whether the declaration being parsed is what a template describes.
   bool InTemplate = false;
+  /// Whether it is the function a member template describes: its 'auto'
+  /// parameters go to that template.
+  bool InMemberTemplate = false;
+  /// The parameters of the class template whose members are being parsed:
+  /// a member template cannot reuse their names.
+  llvm::ArrayRef<TemplateParam> EnclosingParams;
   /// The parameter packs of the template being parsed: "typename... Ts"
   /// and the function parameters "Ts... args".
   llvm::SmallVector<llvm::StringRef, 2> PackNames;
@@ -341,8 +369,8 @@ private:
   /// class, which only a function can have. False after an error.
   bool parseDeclAttributes(bool InClassBody = false);
   const char *NoAutoParams =
-      "'auto' as a parameter type makes a function a template, which only "
-      "a function at namespace scope can be";
+      "'auto' as a parameter type makes a function a template, which a "
+      "constructor cannot be yet";
   /// What parseType reads the next 'auto' as: the name of an invented
   /// template parameter. Empty for 'auto' itself.
   llvm::StringRef AutoName;

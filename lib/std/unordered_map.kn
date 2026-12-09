@@ -170,6 +170,55 @@ public:
     pair<map_iterator<map_entry<K, V>>, bool> insert(map_entry<K, V> entry) {
         return insert(entry.first, std::move(entry.second));
     }
+    /// Makes an entry from args, as in "map_entry<K, V>{args...}", and puts
+    /// it in unless its key is there already. The entry is made before
+    /// the key can be looked for, so it is made even when it is not put
+    /// in; try_emplace does not do that.
+    template <typename... Args>
+    pair<map_iterator<map_entry<K, V>>, bool> emplace(Args&&... args) {
+        map_entry<K, V> entry{std::forward<Args>(args)...};
+        size_t h = mixed(entry.first);
+        size_t at = locate(entry.first, h);
+        bool fresh = at == capacity_;
+        if (fresh) {
+            at = claim(h);
+            // The entry is about to go: its key can be moved from.
+            K* key = const_cast<K*>(&entry.first);
+            std::construct_at(entries_ + at, std::move(*key), std::move(entry.second));
+        }
+        return pair<map_iterator<map_entry<K, V>>, bool>{
+            map_iterator<map_entry<K, V>>{state_ + at, state_ + capacity_, entries_ + at},
+            fresh};
+    }
+    /// Puts key in with a value made from args, unless key is there
+    /// already: then nothing is made, and args are left as they are.
+    template <typename... Args>
+    pair<map_iterator<map_entry<K, V>>, bool> try_emplace(const K& key, Args&&... args) {
+        size_t h = mixed(key);
+        size_t at = locate(key, h);
+        bool fresh = at == capacity_;
+        if (fresh) {
+            at = claim(h);
+            std::construct_at(entries_ + at, key, V{std::forward<Args>(args)...});
+        }
+        return pair<map_iterator<map_entry<K, V>>, bool>{
+            map_iterator<map_entry<K, V>>{state_ + at, state_ + capacity_, entries_ + at},
+            fresh};
+    }
+    template <typename... Args>
+    pair<map_iterator<map_entry<K, V>>, bool> try_emplace(K&& key, Args&&... args) {
+        size_t h = mixed(key);
+        size_t at = locate(key, h);
+        bool fresh = at == capacity_;
+        if (fresh) {
+            at = claim(h);
+            std::construct_at(entries_ + at, std::move(key), V{std::forward<Args>(args)...});
+        }
+        return pair<map_iterator<map_entry<K, V>>, bool>{
+            map_iterator<map_entry<K, V>>{state_ + at, state_ + capacity_, entries_ + at},
+            fresh};
+    }
+
     /// Puts key and value in, over the value key had if it was there.
     pair<map_iterator<map_entry<K, V>>, bool> insert_or_assign(K key, V value) {
         size_t h = mixed(key);

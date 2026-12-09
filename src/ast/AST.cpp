@@ -411,6 +411,14 @@ kern::RecordDecl::findFieldPack(llvm::StringRef Name) const {
   return nullptr;
 }
 
+kern::TemplateDecl *
+kern::RecordDecl::findMemberTemplate(llvm::StringRef Name) const {
+  for (TemplateDecl *T : MemberTemplates)
+    if (T->getName() == Name)
+      return T;
+  return nullptr;
+}
+
 kern::EnumDecl *kern::RecordDecl::findEnum(llvm::StringRef Name) const {
   for (EnumDecl *E : Enums)
     if (E->getName() == Name)
@@ -571,6 +579,22 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     Enums.back()->setParentClass(New);
   }
   New->setEnums(Ctx.copyArray<EnumDecl *>(Enums));
+  // A member template of a class made from a template is a template of
+  // its own: its instances are kept apart from those of the same member
+  // of another class made from the template, and it sees the arguments
+  // of its class. What is written is shared.
+  llvm::SmallVector<TemplateDecl *, 2> MemberTemplates;
+  for (const TemplateDecl *T : R->getMemberTemplates()) {
+    auto *Copy = Ctx.create<TemplateDecl>(T->getName(), T->getNameLoc(),
+                                          T->getParams(), T->getPattern(),
+                                          T->getRange());
+    Copy->setRequiresClause(T->getRequiresClause());
+    if (T->clauseNamesParams())
+      Copy->setClauseNamesParams();
+    Copy->setOuterClass(New);
+    MemberTemplates.push_back(Copy);
+  }
+  New->setMemberTemplates(Ctx.copyArray<TemplateDecl *>(MemberTemplates));
   for (FunctionDecl *M : Methods)
     M->setParent(New);
   for (FunctionDecl *C : Constructors)

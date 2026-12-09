@@ -296,7 +296,7 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
 
 1. **预扫描**：先扫一遍本模块所有文件的顶层声明，记下哪些名字是类型、哪些是模板；import 进来的模块在这之前已经加载完，它有哪些类型是已知的。
 2. **正式解析**：遇到 `a * b;` 或 `a < b > c` 这类写法，查 `a` 是不是类型或模板，再决定怎么解析。
-3. 依赖名字和 C++ 一样，必须写 `typename` / `template` 消歧义。
+3. 依赖名字的类型和 C++ 一样，必须写 `typename`。`template` 消歧义可以写但不需要：成员后面的 `<`（`o.f<T>(x)`）也按名字判断，`f` 是某个看得见的模板的名字就是模板实参（§8.6 末尾）。
 
 再加上 §3.1 的限制，C++ 里最麻烦的那几种歧义（most vexing parse、`T(x);`、C 风格转换 `(T)x` 和 `(a) - b`）都不存在了。剩下的情况要靠试探解析处理，可以参考 clang 的 `lib/Parse/ParseTentative.cpp`。
 
@@ -424,7 +424,8 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 - 有的成员：默认构造、拷贝、移动、赋值、`size`、`empty`、`[]`（没有就插入 `V{}`，要求 `std::default_initializable<V>`）、`at`（没有就 panic；C++ 抛 `out_of_range`）、`contains`、`count`、`find`、`insert(key, value)`、`insert(pair)`、`insert_or_assign`、`erase(key)`、`erase(iterator)`（返回下一个元素的位置）、`clear`、`reserve`、`swap`、`begin`/`end`。遍历的顺序没有规定。
 - `K` 必须能用 `==` 比较，这是写在类模板上的约束，`std::unordered_map<NoEq, int32_t>` 在写出这个类型的地方报错。`hash<K>` 没有特化时，报错指向第三个模板参数的默认值被用到的地方。
 - 元素里的键是 `const` 的：`for (auto& e : m) { e.first = 3; }` 报错。表自己在重建时要把键移到新位置，这一处用了 `const_cast`，移完紧接着就销毁旧元素。
-- 和 C++ 的差别（除了上面的）：没有第四个模板参数 `KeyEqual` 和分配器；没有 `emplace`、`try_emplace`（等成员函数模板）；没有用另一种类型查找（`m.find("abc")` 对 `string` 键会先造一个 `string`）；没有 `unordered_set`、`unordered_multimap`；没有 `==`；没有结构化绑定，遍历时写 `e.first`、`e.second`。
+- `emplace(args...)` 先用实参造出一个条目 `pair<const K, V>{args...}`，再看键在不在，所以键已经在的时候也造了一次，和 C++ 一样。`try_emplace(key, args...)` 先查键，键不在时才用 `args` 造值，值直接造在表里，不经过临时对象的移动；键在的时候什么也不造，`args` 原样留着。值写成 `V{args...}`，所以聚合也能这样放进去。
+- 和 C++ 的差别（除了上面的）：没有第四个模板参数 `KeyEqual` 和分配器；没有用另一种类型查找（`m.find("abc")` 对 `string` 键会先造一个 `string`）；没有 `unordered_set`、`unordered_multimap`；没有 `==`；没有结构化绑定，遍历时写 `e.first`、`e.second`。
 - `std::pair<A, B>`（`lib/std/utility.kn`）：两个公开成员 `first`、`second`，`==`，`std::make_pair`。没有 `<=>`、没有从别的 `pair` 类型转换。
 
 #### `std::vector<T>`（M6）
@@ -438,7 +439,8 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 - **对元素类型的要求写在成员函数的 `requires` 上**，不满足时在调用的地方报错：`resize(n)` 要求 `std::default_initializable<T>`，拷贝版的 `push_back`、`insert`、`resize(n, value)`、`vector{n, value}` 要求 `std::copy_constructible<T>`，`==` 要求 `std::equality_comparable<T>`。C++ 的 `vector` 没有这些约束，错误报在标准库内部。这四个 concept 在 `lib/std/concepts.kn`。
 - 拷贝构造函数和拷贝赋值没有约束，和 C++ 一样，原因是 `struct Node { std::vector<Node> children; };`：判断 `Node` 能不能拷贝要先知道 `vector<Node>` 能不能拷贝，如果后者又去问 `Node`，就绕回来了。所以拷贝一个元素不能拷贝的 `vector` 时，错误报在库的函数体里，后面的 note 指回用户的那一行（§8.6）。
 - `v.push_back("text")`（`v` 是 `vector<string>`）调用的是 `push_back(T&&)`：实参要先转换成一个临时对象时，`T&&` 的参数比 `const T&` 的更合适，和不需要转换的临时对象一样（§6）。
-- 和 C++ 的差别：没有分配器参数；没有 `emplace_back`（等成员函数模板）；没有 `= {1, 2, 3}`（等 `initializer_list`）；没有 `vector<T>::iterator` 这些成员类型（等类里的 `using`），用 `auto`；没有 `assign`、`rbegin`/`rend`、`<`；没有 `vector<bool>` 的特化，`vector<bool>` 就是一个 `bool` 的数组。
+- `emplace_back(args...)` 把新元素直接造在它的位置上，返回它的引用。实参可以引用 vector 自己的元素（`v.emplace_back(v[0])`），扩容时新元素在旧元素搬走之前造好，和 `push_back` 一样。
+- 和 C++ 的差别：没有分配器参数；没有 `emplace(pos, args...)`；没有 `= {1, 2, 3}`（等 `initializer_list`）；没有 `vector<T>::iterator` 这些成员类型（等类里的 `using`），用 `auto`；没有 `assign`、`rbegin`/`rend`、`<`；没有 `vector<bool>` 的特化，`vector<bool>` 就是一个 `bool` 的数组。
 
 ### 4.6 枚举与 union
 
@@ -1041,7 +1043,7 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - `take(n...)` 这样 `...` 前面根本没有包的写法，以前在解析时就报错，现在只有前面连名字和成员访问都没有时（`take(1...)`）才在解析时报，其余的要到实例化时才报。
 - 一个成员访问的对象部分会被多看一遍（静默地，只为了知道类型）。对象部分本身用到了正在展开的包时（`ts.elems`，`ts` 是包），这一遍看不出类型，于是不当作成员包；所以"一组 tuple 各自的成员包"不能一次展开两层，要写成对每个 `ts` 取下标（`(ts.elems...[0] + ...)`）或者分两个函数。
 
-没有做的：成员包的默认值；成员函数模板（所以 `t.get<I>()` 写不了，只能写非成员的 `get<I>(t)`，成员包要么是 `public`，要么 `get` 写不出来——Kern 目前也没有 `friend`）；结构化绑定。
+没有做的：成员包的默认值；结构化绑定。成员函数模板（§8.6 末尾）有了以后，`get` 可以写成成员 `t.get<I>()`，成员包就可以是 `private`；上面的例子还是非成员的 `get<I>(t)`。
 
 ### 8.6 目前实现到哪里（M4a）
 
@@ -1076,15 +1078,51 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 还没有的：
 
 - concepts 已经有了，见 §8.7。
-- 默认模板实参、变量模板、成员模板。别名模板见 §4.7。
+- 变量模板。别名模板见 §4.7，成员函数模板见本节末尾。
 - 值参数的类型不能是前面的类型参数（`template<typename T, T v>`，还没有实现）。
 - §8.3 的全特化已经有了。
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。
 - 类模板实参推导（CTAD）：`Box b{1};` 不行，要写 `Box<int32_t> b{1};`。
-- 依赖名字的 `typename`：成员类型目前只有类里的枚举，写法见 §4.6（`typename T::Kind`）。`template` 消歧义符还用不上。
+- 依赖名字的 `typename`：成员类型目前只有类里的枚举，写法见 §4.6（`typename T::Kind`）。`o.template f<T>(x)` 可以写，但不需要（§8.6 末尾）。
 - 有些报错消息里实例化出来的类只写了模板名（`'Box' has no member`）。
 - 类模板的成员函数体出错时，后面的 note 指向用到这个成员函数的地方（`'Box<S>::doubled' is used here`）。那个地方如果又在另一个模板函数体里，就接着往外指，直到不是模板的代码，最多 8 层。所以 `std::vector` 内部的报错能一路指回用户写的那一行。函数模板仍然是 "in the instantiation of ... requested here"。
 - `--dump-typed-ast` 只打印模块自己的声明，不打印实例化出来的类和函数。
+
+#### 成员函数模板（M6b）
+
+```cpp
+template<typename T>
+class vector {
+public:
+    template<typename... Args>
+    T& emplace_back(Args&&... args) { ... }
+};
+
+struct Log {
+    template<typename T> void add(const T& v) { ... }
+    void show(const auto& v) { ... }      // 也是成员模板，参数没有名字
+};
+
+v.emplace_back(3, 'x');                   // Args 从实参推导
+h.get<int8_t>();                          // 写出模板实参
+```
+
+写法和含义和 C++ 一样：
+
+- 普通的类和类模板里都可以写。参数类型写 `auto` 的成员函数也是成员模板（§8.7 的简写）。
+- 在类模板里，成员模板既能用自己的参数，也能用类的参数：签名、函数体、默认模板实参、`requires` 子句里都可以写 `T`（`template<typename U = T> requires Small<U>`）。`Args&&` 里 `Args` 是成员模板自己的参数，所以是转发引用；写成 `T&&` 而 `T` 是类的参数时只收右值，和 C++ 一样。参数包可以是成员模板自己的（`Args&&... args`），也可以是类的（`template<typename F> int32_t call(F f, Ts... rest)`），后者的长度由类决定，不从实参推导。
+- 成员模板的参数不能和类的参数同名（C++ 也不允许）。
+- 调用：`o.f(x)`、`p->f(x)`，在成员函数里直接写 `f(x)`。同名的普通成员函数和成员模板一起参加重载决议，规则和函数模板一样：每个模板先推导，推导不出来的不算候选；实参对两个候选一样合适时普通函数优先，两个都是模板时选更特殊的。运算符和 `operator()` 也可以是成员模板，`a == b` 和 `f(x)` 照常找得到它们。
+- 写出模板实参：`o.f<int32_t>(x)`。解析器不知道 `o` 的类型，所以按名字决定 `.f` 后面的 `<` 是不是模板实参：`f` 是本文件或者导入的模块里某个模板的名字，后面又读得成模板实参，就是；否则是小于号。C++ 在 `o` 的类型依赖模板参数时要求写 `o.template f<int32_t>(x)`，Kern 不要求，写了也可以。代价：数据成员和某个模板同名时，`o.x < a > (b)` 这样连着比较的写法会被读成调用；Kern 里 `bool` 不能和数比大小，这种写法几乎不会是有意的。给不是模板的成员函数写模板实参报错。
+- 实例化和函数模板一样：在调用它的模块里做，符号是 `linkonce_odr`。类模板的每个实例各有一份成员模板（`vector<int32_t>::emplace_back` 和 `vector<string>::emplace_back` 的实例分开记），语法树共用。符号名依次是类、名字、模板实参、参数：`ds::Slot<Point>::emplace<int32_t, int32_t>(int32_t&&, int32_t&&)` 是 `_KN2ds_4SlotI5PointE7emplaceIJi32i32EE.xi32.xi32`。成员模板的函数体里调用的私有成员函数、没有导出的函数，别的模块因此也要调用得到，它们的符号保留（§2.7，`test/modules/member-templates.kn`）。
+- 增量编译（§2.4）：成员模板的函数体由调用它的模块编译，所以算类的接口：改它会让用到这个类的模块重编，不是模板的类也一样。普通成员函数的函数体不算。
+- 函数体里的错误后面跟着 "'Log::add' is used here"，一路指回调用的地方，和类模板的成员函数一样。
+
+还没有的：
+
+- **构造函数模板**（`template<typename U> optional(U&& v)`）和转换运算符模板。构造函数参与隐式转换、聚合的判断、拷贝和移动的判定，要改的地方比普通成员函数多得多，单独做。所以 `pair` 还没有从别的 `pair` 转换过来的构造函数。
+- 在类外定义成员模板（`template<typename T> template<typename U> void Box<T>::f(U)`）：和类模板的成员函数一样，只能写在类里。
+- 成员模板的特化（Kern 没有函数模板特化，§8.2）、成员变量模板、类里的类模板。
 
 ### 8.7 Concepts（M4g）
 
@@ -1135,7 +1173,7 @@ T twice(T v) requires requires { v + v; };    // 写在参数表后面，可以�
 ```
 
 - `template <Key K>`：concept 写在 `typename` 的位置，问的是这个参数。concept 有更多参数时把后面的写出来，可以用前面的模板参数。
-- 参数类型写 `auto`（前面可以有 concept）：函数变成模板，每个 `auto` 是一个没有名字的模板参数，排在写出来的模板参数后面。调用时可以写显式实参：`count<Point, int32_t>(p, i)`。只有命名空间作用域的函数可以这样写；成员函数不行，因为还没有成员模板。
+- 参数类型写 `auto`（前面可以有 concept）：函数变成模板，每个 `auto` 是一个没有名字的模板参数，排在写出来的模板参数后面。调用时可以写显式实参：`count<Point, int32_t>(p, i)`。成员函数也可以这样写，它就成了成员模板（§8.6 末尾）；构造函数不行，因为还没有构造函数模板。
 - 参数表后面的 `requires`：对函数模板，和前面的 `requires` 子句合在一起（用 `&&`），区别只是这里能用函数参数的名字。
 - **类模板的成员函数**后面的 `requires` 要求的是类的模板实参：
 
@@ -1210,7 +1248,6 @@ rank(point);   // Point 又小又是 Key：三个都成立，调用 (2)
 **还没有的：**
 
 - 普通构造函数后面的 `requires`（"`T` 满足某个条件时才有这个构造函数"）。析构函数、拷贝和移动操作后面的已经有了，见下面。
-- 成员函数的 `auto` 参数（要成员模板）。
 - `requires` 子句里的名字要已经声明过：解析器要知道 `Name<` 后面是模板实参还是小于号，而它只认得本文件和导入模块里声明的模板名。
 
 **特殊成员函数上的 `requires`。** 类模板的析构函数、拷贝构造、移动构造、拷贝赋值、移动赋值后面可以写 `requires`。条件不成立时，这个函数**不是这个实例的成员**；如果五个都因此不在了，这个类就和什么都没写一样，由编译器生成（§5.4）。`std::optional` 就是这样写的：
@@ -1299,11 +1336,11 @@ private:
 | `expected(unexpected<E>&&)` | 失败时的返回值 |
 | `optional()` | 失败时的返回值（空） |
 
-`optional<T>` 现在有：默认构造（空）、从 `nullopt_t` 和从 `T` 的 `implicit` 构造、拷贝和移动、赋值、`has_value`、`operator bool`、`*`、`->`、`value()`、`value_or`、`reset`、`==`。`expected<T, E>` 有：从 `T` 和从 `unexpected<E>` 的 `implicit` 构造、拷贝和移动、赋值、`has_value`、`operator bool`、`*`、`->`、`value()`、`error()`、`value_or`、`==`。`value()` 在没有值时往标准错误写一行然后 `abort()`。
+`optional<T>` 现在有：默认构造（空）、从 `nullopt_t` 和从 `T` 的 `implicit` 构造、拷贝和移动、赋值、`has_value`、`operator bool`、`*`、`->`、`value()`、`value_or`、`reset`、`emplace`、`==`。`expected<T, E>` 有：从 `T` 和从 `unexpected<E>` 的 `implicit` 构造、拷贝和移动、赋值、`has_value`、`operator bool`、`*`、`->`、`value()`、`error()`、`value_or`、`==`。`value()` 在没有值时往标准错误写一行然后 `abort()`。
 
 和 C++23 的差别，都是因为语言还缺东西：
 
-- 没有 `emplace`、`and_then`、`transform`、`or_else`（需要成员函数模板和 lambda）、`expected<void, E>`（需要偏特化）、和 `T` 或 `nullopt` 直接比较的 `==`、`swap`。
+- 没有 `and_then`、`transform`、`or_else`：成员函数模板有了，但它们的返回类型是"`f` 对值调用的结果"，要推导返回类型（或者 `decltype`）才写得出来，用起来还要 lambda（M7）。没有 `expected<void, E>`（需要偏特化）、和 `T` 或 `nullopt` 直接比较的 `==`、`swap`。`expected` 没有 `emplace`。
 - `constexpr std::optional<int32_t> x;` 这样的常量写不出来（§3.3：有构造函数的类不能做常量）。
 - `T` 可平凡拷贝时 `optional<T>` 也可平凡拷贝，这一点和 C++ 一样（§8.7 末尾）；但 C++ 还分别看拷贝构造、移动构造、赋值各自是否平凡，Kern 的库只用了"整体可平凡拷贝"和"可平凡析构"两个条件。
 
@@ -1594,7 +1631,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M5 补缺（已完成） | §3.3 的 `constexpr` 常量、§6 的 `[[nodiscard]]`/`[[noreturn]]` 和警告、§8.7 特殊成员函数上的 `requires`、§8.8、§5.2 显式转成类类型、`std::nullopt`、`std::panic` | `test/codegen/run-constants.kn`、`run-conditional-members.kn`、`run-class-deduction.kn`、`run-conversion-to-class.kn`、`run-panic.kn`；`test/sema/constants.kn`、`nodiscard.kn`、`attributes.kn`、`conditional-members.kn`、`class-deduction.kn`；跨模块：`test/modules/constants.kn` |
 | M5（已完成） | §4.6 的 union、§9；为此补上的 §5.2 `implicit` 构造函数和转换运算符、§5.6 `operator->`、可以 import 的 `std` 模块 | `optional`、`expected` 用 Kern 写在 `lib/std/`：`test/codegen/run-optional-expected.kn`。`try`：`test/codegen/run-try.kn`、`run-try-cleanup.kn`、`test/sema/try.kn`，跨模块和增量：`test/modules/try.kn`。union：`test/codegen/run-unions.kn`。转换：`test/codegen/run-implicit.kn`、`run-conversion-operators.kn` |
 | M6（已完成） | `std`：`string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写（§4.5、§11）；为此补上的模板参数默认值、`[[no_unique_address]]`、range-for（§7.2）、字符串字面量（§1）、`operator<=>`（§5.6） | `lib/std/` 下的 `memory.kn`、`vector.kn`、`string_view.kn`、`string.kn`、`hash.kn`、`unordered_map.kn`、`compare.kn`；`test/codegen/run-unique-ptr.kn`、`run-std-vector.kn`、`run-std-string.kn`、`run-unordered-map.kn`、`run-range-for.kn`、`run-compare.kn`；边界检查的代价：`bench/bounds-checks/` |
-| M6b | 标准库还缺的三个语言特性：成员函数模板（`emplace_back`、`emplace`、`try_emplace`、`optional::transform`）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③）；内建的 `array<T, N>` 和 `std::span`（§4.5） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');` |
+| M6b | 标准库还缺的三个语言特性：成员函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③）；内建的 `array<T, N>` 和 `std::span`（§4.5） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn` |
 | M7 | lambda | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })` |
 | M8 | §5.7 | 虚函数和 vtable |
 

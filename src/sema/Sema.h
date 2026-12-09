@@ -550,13 +550,14 @@ private:
                           llvm::MutableArrayRef<TemplateArg> Deduced,
                           unsigned &Conflict, TemplateArg &Other,
                           PackDeduction *Whole = nullptr);
+  /// What a function template is called with: "f<int32_t>(a, b)", or the
+  /// operands of an operator.
+  struct TemplateCall;
   /// "f(a, b)" or "f<T>(a, b)" where f is a function template: finds the
   /// template arguments and returns the function to call. Returns null
   /// after reporting an error.
-  FunctionDecl *resolveTemplateCall(const TemplateDecl *T, DeclRefExpr *Callee,
-                                    CallExpr *E);
-  /// What a function template is called with: "f<int32_t>(a, b)", or the
-  /// operands of an operator.
+  FunctionDecl *resolveTemplateCall(const TemplateDecl *T,
+                                    const TemplateCall &Call);
   struct TemplateCall {
     /// The template arguments that are written, and the name they follow.
     llvm::ArrayRef<TypeRepr *> Written;
@@ -570,6 +571,9 @@ private:
     TemplateCall() = default;
     /// Args: the arguments with the expansions written out.
     TemplateCall(const DeclRefExpr *Callee, const CallExpr *E,
+                 llvm::ArrayRef<Expr *> Args);
+    TemplateCall(llvm::ArrayRef<TypeRepr *> Written, llvm::SMLoc NameLoc,
+                 llvm::SMRange NameRange, const CallExpr *E,
                  llvm::ArrayRef<Expr *> Args);
   };
   //===--- Constraints (spec §8.7) ----------------------------------------===//
@@ -718,7 +722,30 @@ private:
                              CallExpr *E,
                              llvm::SmallVectorImpl<FunctionDecl *> &Out,
                              CallSite &Site);
+  /// The same for "o.f(...)" or "f(...)" inside a member function, f
+  /// being a member of R: its member functions of that name, and what its
+  /// member templates of that name make for these arguments.
+  /// HasTemplateArgs: "o.f<T>(...)", which only the templates can take.
+  bool collectMemberCandidates(const RecordDecl *R, llvm::StringRef Name,
+                               const TemplateCall &Call, bool HasTemplateArgs,
+                               llvm::SmallVectorImpl<FunctionDecl *> &Out,
+                               CallSite &Site);
+  /// What the two above have in common, once the templates and the
+  /// functions of the name are known.
+  bool chooseCallCandidates(llvm::ArrayRef<TemplateDecl *> Templates,
+                            llvm::ArrayRef<FunctionDecl *> Functions,
+                            const TemplateCall &Call,
+                            llvm::SmallVectorImpl<FunctionDecl *> &Out,
+                            CallSite &Site);
   void declareFunctionTemplate(TemplateDecl *T);
+  /// The member templates of a class: what they belong to (module, file),
+  /// and the checks of what is written, once for a class template.
+  void declareMemberTemplates(RecordDecl *R, TranslationUnit *File);
+  llvm::DenseSet<const Decl *> CheckedMemberTemplates;
+  /// Inside a member template of a class made from a template: the
+  /// template parameters of the class stand for its arguments, and the
+  /// name of the template for the class.
+  void bindOuterClass(const RecordDecl *R);
   /// An integer literal ("1", "-1", "(1)") that was checked on its own
   /// goes back to having no type, so that it can take the type of the
   /// parameter it is passed to.

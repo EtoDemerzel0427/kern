@@ -113,6 +113,8 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
       return const_cast<FieldDecl *>(F);
     if (FunctionDecl *M = Class->findMethod(Name))
       return M;
+    if (TemplateDecl *T = Class->findMemberTemplate(Name))
+      return T;
   }
   // The types declared in the class are also found where its members
   // are declared, outside of any function.
@@ -475,6 +477,7 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       declareConstructors(R);
       for (FunctionDecl *Method : R->getMethods())
         declareMethod(R, Method);
+      declareMemberTemplates(R, CurFile);
     }
   });
   // Classes made from templates so far have waited for this point: which

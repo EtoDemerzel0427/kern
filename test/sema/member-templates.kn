@@ -1,0 +1,70 @@
+// Member function templates (spec §8.6): what cannot be one, and what
+// goes wrong where one is called. An error in the body of an instance
+// points back to the call.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+template<typename T> concept Small = sizeof(T) <= 4;
+struct Plain {
+    int32_t x = 0;
+    template<typename T>
+    void set(T v) { x = v.missing; }
+    // CHECK-DAG: :[[@LINE-1]]:27: error: type 'int32_t' has no members
+    void put(int32_t v) { x = v; }
+    template<typename T> requires Small<T>
+    void only_small(T v) {}
+    template<typename A>
+    void dup(A a) {}
+    template<typename B>
+    void dup(B b) {}
+    // CHECK-DAG: :[[@LINE-1]]:10: error: redefinition of 'dup': 'Plain' already has a member template of this name with the same parameters
+    template<typename T>
+    // CHECK-DAG: :[[@LINE-1]]:5: error: a constructor template is not implemented yet
+    Plain(T v) {}
+    template<typename T>
+    // CHECK-DAG: :[[@LINE-1]]:5: error: a destructor cannot be a template
+    ~Plain() {}
+    template<typename T>
+    // CHECK-DAG: :[[@LINE-1]]:5: error: only a member function can be a template inside a class; a member variable or a class inside a class cannot
+    int32_t y;
+    template<>
+    // CHECK-DAG: :[[@LINE-1]]:14: error: a member template cannot be specialized; write an overload
+    void none() {}
+    template<typename T>
+    int32_t x() { return 0; }
+    // CHECK-DAG: :[[@LINE-1]]:13: error: 'x' is already a data member of 'Plain'
+};
+template<typename T>
+struct Box {
+    template<typename T>
+    // CHECK-DAG: :[[@LINE-1]]:23: error: template parameter 'T' has the name of a template parameter of the class; give it another one
+    void bad(T v) {}
+    template<typename U>
+    void over(U u) { take(u); }
+    // CHECK-DAG: :[[@LINE-1]]:27: error: cannot pass a value of type 'double' to a parameter of type 'int32_t'; only conversions that keep every value happen implicitly, so write this one out: 'int32_t(...)'
+    void take(int32_t v) {}
+    template<typename U>
+    void needs_two(U a, U b) {}
+};
+void Plain::put(auto v) {}
+// CHECK-DAG: :[[@LINE-1]]:17: error: 'auto' as a parameter type makes a member function a template, which is defined inside its class for now
+void use() {
+    Plain p;
+    p.set(5);
+    // CHECK-DAG: :[[@LINE-1]]:11: note: 'Plain::set' is used here
+    p.only_small(2.5);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'only_small' is not satisfied: 'double' does not satisfy 'Small', because 'sizeof(T) <= 4' is false
+    auto f = p.set<int32_t>;
+    // CHECK-DAG: :[[@LINE-1]]:16: error: 'set' is a member function; it can only be called
+    p.put.template get<int32_t>();
+    // CHECK-DAG: :[[@LINE-1]]:7: error: 'put' is a member function; it can only be called
+    Box<bool> b;
+    b.over(1.5);
+    // CHECK-DAG: :[[@LINE-1]]:12: note: 'Box<bool>::over' is used here
+    b.needs_two(1, true);
+    // CHECK-DAG: :[[@LINE-1]]:20: error: template parameter 'U' of 'needs_two' would be 'int32_t' for an earlier argument and 'bool' for this one; say which: 'needs_two<...>(...)'
+    b.needs_two(1);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'needs_two' takes 2 arguments, but 1 was given
+    b.take<int32_t>(1);
+    // CHECK-DAG: :[[@LINE-1]]:19: error: expected '(' after 'int32_t'; a type in an expression must be a cast such as 'int32_t(x)'
+    b.template take<int32_t>(1);
+    // CHECK-DAG: :[[@LINE-1]]:16: error: 'take' is not a member template of 'Box<bool>', so it takes no template arguments
+}

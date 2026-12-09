@@ -226,9 +226,14 @@ private:
       return N;
     std::vector<unsigned> Edges;
     // A member function of an instantiated class is described by its
-    // class and by what its own body looked up.
-    if (F && !F->getTemplate() && F->getParent()) {
-      Edges.push_back(instanceNode(F->getParent()));
+    // class and by what its own body looked up. One made from a member
+    // template also by its own template arguments; the template is part
+    // of the class.
+    if (F && F->getParent()) {
+      addType(F->getParent()->getType(), Edges);
+      for (const TemplateArg &Arg : F->getTemplateArgs())
+        if (!Arg.IsValue || Arg.Ty->isEnum())
+          addType(Arg.Ty, Edges);
     } else if (const TemplateDecl *T = D->getTemplate()) {
       Edges.push_back(nameNode(T->getModule(), T->getName()));
       // A value is part of the name of the instance and depends on

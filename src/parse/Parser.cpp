@@ -390,6 +390,15 @@ bool Parser::isTemplateName(llvm::StringRef Qualifier,
          Module->second->contains(Name);
 }
 
+bool Parser::isMemberTemplateName(llvm::StringRef Name) const {
+  if (TemplateNames.contains(Name))
+    return true;
+  for (const auto &Module : ModuleTemplateNames)
+    if (Module.second && Module.second->contains(Name))
+      return true;
+  return false;
+}
+
 unsigned Parser::templateArgsLength(unsigned Offset) const {
   if (peek(Offset).isNot(tok::less))
     return 0;
@@ -1051,6 +1060,127 @@ Decl *Parser::parseTopLevelDecl() {
   return D;
 }
 
+bool Parser::parseTemplateParams(
+    llvm::SMLoc Start, llvm::SmallVectorImpl<TemplateParam> &Params,
+    llvm::SmallVectorImpl<llvm::StringRef> &TypeParams,
+    Expr *&ParamConstraints) {
+  // A parameter is a type name from where it is written: the concept of
+  // a later one can name it, "template<typename T, ConvertibleTo<T> U>".
+  // The caller puts TemplateParams and PackNames back afterwards.
+  auto Taken = [&](llvm::StringRef Name) {
+    if (llvm::any_of(Params,
+                     [&](const TemplateParam &P) { return P.Name == Name; })) {
+      errorAtCur("redefinition of template parameter '" + Name + "'");
+      return true;
+    }
+    // Inside "template<typename T> class vector" a member template cannot
+    // call one of its parameters T as well, as in C++.
+    if (llvm::any_of(EnclosingParams,
+                     [&](const TemplateParam &P) { return P.Name == Name; })) {
+      errorAtCur("template parameter '" + Name + "' has the name of a "
+                 "template parameter of the class; give it another one");
+      return true;
+    }
+    return false;
+  };
+  do {
+    TypeRepr *ValueType = nullptr;
+    // "template<Color C>", "template<gfx::Color C>": a value, of a type
+    // that is not built in. Semantic analysis finds out which type.
+    if (unsigned Length = typeNameLength();
+        Length != 0 && !getBuiltinTypeKind(cur().getKind()) &&
+        peek(Length).is(tok::identifier)) {
+      if (llvm::is_contained(TypeParams, cur().getText())) {
+        errorAtCur("a template parameter whose type is another template "
+                   "parameter is not implemented yet");
+        return false;
+      }
+      ValueType = parseType();
+      if (!ValueType)
+        return false;
+      bool IsPack = tryConsume(tok::ellipsis);
+      if (cur().isNot(tok::identifier)) {
+        errorAtCur("expected the name of the template parameter");
+        return false;
+      }
+      if (Taken(cur().getText()))
+        return false;
+      if (IsPack)
+        PackNames.push_back(cur().getText());
+      Params.push_back({consume().getText(), ValueType, IsPack});
+      if (!parseTemplateParamDefault(Params.back()))
+        return false;
+      continue;
+    }
+    if (unsigned Length = conceptNameLength(0);
+        Length != 0 && peek(Length).is(tok::identifier)) {
+      ConceptName C;
+      if (!parseConceptName(C))
+        return false;
+      if (Taken(cur().getText()))
+        return false;
+      ParamConstraints =
+          makeConjunction(ParamConstraints, makeConceptCheck(C, cur().getText()));
+      TypeParams.push_back(cur().getText());
+      Params.push_back({consume().getText(), nullptr});
+      // The default cannot name the parameter it is for.
+      if (!parseTemplateParamDefault(Params.back()))
+        return false;
+      TemplateParams.push_back(Params.back().Name);
+      continue;
+    }
+    if (!cur().isOneOf(tok::kw_typename, tok::kw_class)) {
+      std::optional<BuiltinTypeKind> Kind = getBuiltinTypeKind(cur().getKind());
+      if (!Kind || *Kind < BuiltinTypeKind::Bool ||
+          *Kind > BuiltinTypeKind::PtrDiff) {
+        errorAtCur("expected 'typename' or the name of a concept to start a "
+                   "template parameter, or the type of one that is a value: "
+                   "an integer type, 'bool', 'char' or an enum");
+        return false;
+      }
+      ValueType = Ctx.create<BuiltinTypeRepr>(
+          *Kind, /*IsConst=*/false,
+          cur().getRange());
+    }
+    consume();
+    // "typename... Ts": a parameter pack.
+    bool IsPack = tryConsume(tok::ellipsis);
+    if (cur().isNot(tok::identifier)) {
+      errorAtCur("expected the name of the template parameter");
+      return false;
+    }
+    if (Taken(cur().getText()))
+      return false;
+    if (IsPack)
+      PackNames.push_back(cur().getText());
+    Params.push_back({consume().getText(), ValueType, IsPack});
+    if (!parseTemplateParamDefault(Params.back()))
+      return false;
+    if (!ValueType) {
+      TypeParams.push_back(Params.back().Name);
+      TemplateParams.push_back(Params.back().Name);
+    }
+  } while (tryConsume(tok::comma));
+  if (!consumeTemplateClose("to close the template parameters"))
+    return false;
+  // Arguments are given from the left, so the parameters that can go
+  // without one are the last ones.
+  for (size_t I = 1; I < Params.size(); ++I)
+    if (Params[I - 1].Default && !Params[I].Default && !Params[I].IsPack) {
+      error(Start, "template parameter '" + Params[I].Name +
+                       "' has no default, but '" + Params[I - 1].Name +
+                       "' before it has one");
+      return false;
+    }
+  for (size_t I = 0; I + 1 < Params.size(); ++I)
+    if (Params[I].IsPack) {
+      error(Start, "the parameter pack '" + Params[I].Name +
+                       "' must be the last template parameter");
+      return false;
+    }
+  return true;
+}
+
 // template-decl:
 //   'template' '<' template-param (',' template-param)* '>' decl
 // template-param:
@@ -1084,127 +1214,13 @@ Decl *Parser::parseTemplateDecl() {
   llvm::SmallVector<llvm::StringRef, 2> TypeParams;
   // "template<Key K>" is "template<typename K> requires Key<K>".
   Expr *ParamConstraints = nullptr;
-  // A parameter is a type name from where it is written: the concept of
-  // a later one can name it, "template<typename T, ConvertibleTo<T> U>".
-  llvm::scope_exit Forget([&] {
-    if (!InTemplate)
-      TemplateParams.clear();
-  });
-  do {
-    TypeRepr *ValueType = nullptr;
-    // "template<Color C>", "template<gfx::Color C>": a value, of a type
-    // that is not built in. Semantic analysis finds out which type.
-    if (unsigned Length = typeNameLength();
-        Length != 0 && !getBuiltinTypeKind(cur().getKind()) &&
-        peek(Length).is(tok::identifier)) {
-      if (llvm::is_contained(TypeParams, cur().getText())) {
-        errorAtCur("a template parameter whose type is another template "
-                   "parameter is not implemented yet");
-        return nullptr;
-      }
-      ValueType = parseType();
-      if (!ValueType)
-        return nullptr;
-      bool IsPack = tryConsume(tok::ellipsis);
-      if (cur().isNot(tok::identifier)) {
-        errorAtCur("expected the name of the template parameter");
-        return nullptr;
-      }
-      if (llvm::any_of(Params, [&](const TemplateParam &P) {
-            return P.Name == cur().getText();
-          })) {
-        errorAtCur("redefinition of template parameter '" + cur().getText() +
-                   "'");
-        return nullptr;
-      }
-      if (IsPack)
-        PackNames.push_back(cur().getText());
-      Params.push_back({consume().getText(), ValueType, IsPack});
-      if (!parseTemplateParamDefault(Params.back()))
-        return nullptr;
-      continue;
-    }
-    if (unsigned Length = conceptNameLength(0);
-        Length != 0 && peek(Length).is(tok::identifier)) {
-      ConceptName C;
-      if (!parseConceptName(C))
-        return nullptr;
-      if (llvm::any_of(Params, [&](const TemplateParam &P) {
-            return P.Name == cur().getText();
-          })) {
-        errorAtCur("redefinition of template parameter '" + cur().getText() +
-                   "'");
-        return nullptr;
-      }
-      ParamConstraints =
-          makeConjunction(ParamConstraints, makeConceptCheck(C, cur().getText()));
-      TypeParams.push_back(cur().getText());
-      Params.push_back({consume().getText(), nullptr});
-      // The default cannot name the parameter it is for.
-      if (!parseTemplateParamDefault(Params.back()))
-        return nullptr;
-      TemplateParams.push_back(Params.back().Name);
-      continue;
-    }
-    if (!cur().isOneOf(tok::kw_typename, tok::kw_class)) {
-      std::optional<BuiltinTypeKind> Kind = getBuiltinTypeKind(cur().getKind());
-      if (!Kind || *Kind < BuiltinTypeKind::Bool ||
-          *Kind > BuiltinTypeKind::PtrDiff) {
-        errorAtCur("expected 'typename' or the name of a concept to start a "
-                   "template parameter, or the type of one that is a value: "
-                   "an integer type, 'bool', 'char' or an enum");
-        return nullptr;
-      }
-      ValueType = Ctx.create<BuiltinTypeRepr>(
-          *Kind, /*IsConst=*/false,
-          cur().getRange());
-    }
-    consume();
-    // "typename... Ts": a parameter pack.
-    bool IsPack = tryConsume(tok::ellipsis);
-    if (cur().isNot(tok::identifier)) {
-      errorAtCur("expected the name of the template parameter");
-      return nullptr;
-    }
-    if (llvm::any_of(Params, [&](const TemplateParam &P) {
-          return P.Name == cur().getText();
-        })) {
-      errorAtCur("redefinition of template parameter '" + cur().getText() +
-                 "'");
-      return nullptr;
-    }
-    if (IsPack)
-      PackNames.push_back(cur().getText());
-    Params.push_back({consume().getText(), ValueType, IsPack});
-    if (!parseTemplateParamDefault(Params.back()))
-      return nullptr;
-    if (!ValueType) {
-      TypeParams.push_back(Params.back().Name);
-      TemplateParams.push_back(Params.back().Name);
-    }
-  } while (tryConsume(tok::comma));
-  if (!consumeTemplateClose("to close the template parameters"))
-    return nullptr;
-  // Arguments are given from the left, so the parameters that can go
-  // without one are the last ones.
-  for (size_t I = 1; I < Params.size(); ++I)
-    if (Params[I - 1].Default && !Params[I].Default && !Params[I].IsPack) {
-      error(Start, "template parameter '" + Params[I].Name +
-                       "' has no default, but '" + Params[I - 1].Name +
-                       "' before it has one");
-      return nullptr;
-    }
-  for (size_t I = 0; I + 1 < Params.size(); ++I)
-    if (Params[I].IsPack) {
-      error(Start, "the parameter pack '" + Params[I].Name +
-                       "' must be the last template parameter");
-      PackNames.clear();
-      return nullptr;
-    }
   llvm::scope_exit ForgetPacks([this] {
+    TemplateParams.clear();
     PackNames.clear();
     PackUses.clear();
   });
+  if (!parseTemplateParams(Start, Params, TypeParams, ParamConstraints))
+    return nullptr;
 
   // Inside the declaration the parameters are type names. The bodies are
   // parsed even in a module that is only read for its declarations: an
@@ -1213,6 +1229,9 @@ Decl *Parser::parseTemplateDecl() {
   SkipBodies = false;
   TemplateParams = TypeParams;
   InTemplate = true;
+  // The member templates of a class template see these parameters too.
+  llvm::SaveAndRestore<llvm::ArrayRef<TemplateParam>> Enclosing(
+      EnclosingParams, Params);
   Decl *Pattern = nullptr;
   Decl *Concept = nullptr;
   Expr *Requires = nullptr;
@@ -1273,6 +1292,99 @@ Decl *Parser::parseTemplateDecl() {
   if (Trailing)
     T->setClauseNamesParams();
   return T;
+}
+
+Decl *Parser::wrapInventedParams(FunctionDecl *F,
+                                 llvm::SmallVectorImpl<TemplateParam> &Params,
+                                 Expr *Requires, size_t FirstInvented,
+                                 llvm::SMLoc Start) {
+  // In the order of C++: the template parameters, the requires-clause,
+  // the 'auto' parameters, and what follows the parameter list.
+  for (size_t I = FirstInvented; I < InventedParams.size(); ++I) {
+    Params.push_back({InventedParams[I].Name, nullptr});
+    Requires = makeConjunction(Requires, InventedParams[I].Constraint);
+  }
+  InventedParams.resize(std::min(FirstInvented, InventedParams.size()));
+  Expr *Trailing = F->getRequiresClause();
+  Requires = makeConjunction(Requires, Trailing);
+  F->setRequiresClause(nullptr);
+  auto *T = Ctx.create<TemplateDecl>(F->getName(), F->getNameLoc(),
+                                     Ctx.copyArray<TemplateParam>(Params), F,
+                                     rangeFrom(Start));
+  T->setRequiresClause(Requires);
+  if (Trailing)
+    T->setClauseNamesParams();
+  return T;
+}
+
+// member-template:
+//   'template' '<' template-param (',' template-param)* '>'
+//   ('requires' constraint)? member-function
+TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
+                                          unsigned Index,
+                                          llvm::StringRef ClassName,
+                                          bool &ReadToEnd) {
+  ReadToEnd = false;
+  // Compiled by the modules that call it, also when the class is not a
+  // template. (Index is the parameter here, hence this->.)
+  llvm::scope_exit Travels(
+      [this, Begin = this->Index] { noteTravellingNames(Begin); });
+  llvm::SMLoc Start = consume().getLocation(); // 'template'
+  if (!expect(tok::less, "after 'template'"))
+    return nullptr;
+  if (cur().is(tok::greater)) {
+    errorAtCur("a member template cannot be specialized; write an overload");
+    return nullptr;
+  }
+  // Inside a class template the parameters of the class stay in scope:
+  // the type names, the packs, what an expansion has not claimed yet.
+  llvm::SmallVector<llvm::StringRef, 4> OuterTypeNames(TemplateParams.begin(),
+                                                       TemplateParams.end());
+  size_t OuterPacks = PackNames.size(), OuterUses = PackUses.size();
+  size_t FirstInvented = InventedParams.size();
+  llvm::scope_exit Restore([&] {
+    TemplateParams.assign(OuterTypeNames.begin(), OuterTypeNames.end());
+    PackNames.resize(OuterPacks);
+    PackUses.resize(std::min(OuterUses, PackUses.size()));
+    InventedParams.resize(std::min(FirstInvented, InventedParams.size()));
+  });
+  llvm::SmallVector<TemplateParam, 2> Params;
+  llvm::SmallVector<llvm::StringRef, 2> TypeParams;
+  Expr *Requires = nullptr;
+  if (!parseTemplateParams(Start, Params, TypeParams, Requires))
+    return nullptr;
+  TemplateParams.assign(OuterTypeNames.begin(), OuterTypeNames.end());
+  TemplateParams.append(TypeParams.begin(), TypeParams.end());
+  llvm::SaveAndRestore<bool> InTemplateNow(InTemplate, true);
+  llvm::SaveAndRestore<bool> Member(InMemberTemplate, true);
+  llvm::SaveAndRestore<bool> ParseBody(SkipBodies, false);
+  if (tryConsume(tok::kw_requires)) {
+    Expr *Clause = parseConstraintClause();
+    if (!Clause)
+      return nullptr;
+    Requires = makeConjunction(Requires, Clause);
+  }
+  Decl *D = parseMember(Access, Index, ClassName);
+  if (!D)
+    return nullptr;
+  ReadToEnd = true;
+  auto *F = llvm::dyn_cast<FunctionDecl>(D);
+  if (!F) {
+    error(Start, "only a member function can be a template inside a class; "
+                 "a member variable or a class inside a class cannot");
+    return nullptr;
+  }
+  if (F->isConstructor() || F->isDestructor() || F->isConversion()) {
+    error(Start, F->isDestructor()
+                     ? "a destructor cannot be a template"
+                     : F->isConstructor()
+                           ? "a constructor template is not implemented yet"
+                           : "a conversion operator template is not "
+                             "implemented yet");
+    return nullptr;
+  }
+  return llvm::cast<TemplateDecl>(
+      wrapInventedParams(F, Params, Requires, FirstInvented, Start));
 }
 
 // alias-decl:
@@ -1553,10 +1665,12 @@ Decl *Parser::parseDeclAfterExport() {
       InClass.emplace(*this, Qualifier.getText());
     FunctionDecl *F = parseFunctionAfterName(Start, Type, Name, IsExternC,
                                              /*IsMember=*/IsQualified,
-                                             OperatorName);
+                                             OperatorName,
+                                             /*OutOfClass=*/IsQualified);
     InClass.reset();
     if (F && IsQualified)
       F->setQualifier(Qualifier.getText(), Qualifier.getLocation());
+
     // "void show(const Printable auto& v)" is a template whose parameters
     // have no names. After "template<...>" they join the ones written
     // there (parseTemplateDecl).
@@ -1688,6 +1802,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   llvm::SmallVector<EnumDecl *, 2> Enums;
   llvm::SmallVector<FieldDecl *, 8> Fields;
   llvm::SmallVector<FunctionDecl *, 8> Methods;
+  llvm::SmallVector<TemplateDecl *, 2> MemberTemplates;
   llvm::SmallVector<FunctionDecl *, 4> Constructors;
   FunctionDecl *Destructor = nullptr;
   while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
@@ -1712,9 +1827,20 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       skipToStmtEnd();
       continue;
     }
+    if (cur().is(tok::kw_template)) {
+      bool ReadToEnd;
+      if (TemplateDecl *T = parseMemberTemplate(Access, Fields.size(),
+                                                Name.getText(), ReadToEnd))
+        MemberTemplates.push_back(T);
+      else if (!ReadToEnd)
+        skipToStmtEnd();
+      continue;
+    }
     Decl *Member = parseMember(Access, Fields.size(), Name.getText());
     if (!Member)
       skipToStmtEnd(); // drop the broken member and keep going
+    else if (auto *T = llvm::dyn_cast<TemplateDecl>(Member))
+      MemberTemplates.push_back(T); // "void f(auto x)"
     else if (auto *Enum = llvm::dyn_cast<EnumDecl>(Member))
       Enums.push_back(Enum);
     else if (auto *Field = llvm::dyn_cast<FieldDecl>(Member))
@@ -1754,6 +1880,11 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     C->setParent(R);
   if (Destructor)
     Destructor->setParent(R);
+  R->setMemberTemplates(Ctx.copyArray<TemplateDecl *>(MemberTemplates));
+  for (TemplateDecl *T : MemberTemplates) {
+    llvm::cast<FunctionDecl>(T->getPattern())->setParent(R);
+    T->setOuterClass(R);
+  }
   return R;
 }
 
@@ -1912,12 +2043,22 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     return nullptr;
   }
   if (cur().is(tok::l_paren)) {
+    size_t FirstInvented = InventedParams.size();
     FunctionDecl *F = parseFunctionAfterName(Start, Type, Name,
                                              /*IsExternC=*/false,
                                              /*IsMember=*/true, OperatorName);
     if (F)
       F->setAccess(Access);
-    return F;
+    // "void show(const auto& x)": a member template whose parameters have
+    // no names. After "template<...>" they join the ones written there
+    // (parseMemberTemplate).
+    if (!F || InMemberTemplate || InventedParams.size() == FirstInvented) {
+      if (!InMemberTemplate)
+        InventedParams.resize(FirstInvented);
+      return F;
+    }
+    llvm::SmallVector<TemplateParam, 2> Params;
+    return wrapInventedParams(F, Params, nullptr, FirstInvented, Start);
   }
   if (cur().is(tok::l_square)) {
     errorAtCur("C arrays are not part of Kern; use 'array<T, N>'");
@@ -2048,7 +2189,8 @@ llvm::StringRef Parser::parseOperatorName() {
 FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                              TypeRepr *ReturnType, Token Name,
                                              bool IsExternC, bool IsMember,
-                                             llvm::StringRef OperatorName) {
+                                             llvm::StringRef OperatorName,
+                                             bool OutOfClass) {
   uint32_t FirstExpr = Ctx.getNextExprId();
   NumLocals = 0;
   bool Nodiscard = std::exchange(PendingNodiscard, false);
@@ -2057,11 +2199,11 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
 
   llvm::SaveAndRestore<const char *> AutoParams(
       NoAutoParams,
-      IsExternC   ? "an extern \"C\" function cannot be a template, so "
-                    "'auto' cannot be the type of a parameter"
-      : IsMember  ? "a member function cannot have an 'auto' parameter: "
-                    "member templates are not implemented yet"
-                  : nullptr);
+      IsExternC    ? "an extern \"C\" function cannot be a template, so "
+                     "'auto' cannot be the type of a parameter"
+      : OutOfClass ? "'auto' as a parameter type makes a member function a "
+                     "template, which is defined inside its class for now"
+                   : nullptr);
   llvm::SmallVector<ParamDecl *, 8> Params;
   bool IsVariadic = false;
   if (cur().isNot(tok::r_paren)) {

@@ -1,0 +1,101 @@
+// Member function templates (spec §8.6): of a class, of a class template,
+// with the arguments worked out or written, and as operators.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      int 3
+// CHECK-NEXT: double 2.5
+// CHECK-NEXT: int 7
+// CHECK-NEXT: int 7
+// CHECK-NEXT: count 4
+// CHECK-NEXT: 4 4
+// CHECK-NEXT: 15
+// CHECK-NEXT: 0 3
+// CHECK-NEXT: 1 0
+// CHECK-NEXT: 0 1
+// CHECK-NEXT: 8
+// CHECK-NEXT: 12 8
+// CHECK-NEXT: 1 0
+// CHECK-NEXT: 2.5 6
+// CHECK-NEXT: 2 1 1
+
+extern "C" int32_t printf(const char* fmt, ...);
+template<typename T> concept Small = sizeof(T) <= 4;
+
+// A member template of a class that is not a template, and one with an
+// 'auto' parameter, which is the same thing written shorter.
+struct Printer {
+    int32_t count = 0;
+    template<typename T>
+    void show(const T& v) { ++count; put(v); }
+    void put(int32_t v) { printf(c"int %d\n", v); }
+    void put(double v) { printf(c"double %.1f\n", v); }
+    void twice(const auto& v) { show(v); show(v); }
+};
+
+template<typename T, typename... Ts>
+struct Holder {
+    T first;
+    // A default and a constraint that name the class's parameter.
+    template<typename U = T> requires Small<U>
+    U get() const { return U(first); }
+    // The class's pack among the parameters: its length is known.
+    template<typename F>
+    int32_t call(F f, Ts... rest) const { return f(first, rest...); }
+    // A pack of its own.
+    template<typename... Args>
+    size_t count(const Args&... args) const { return sizeof...(Args); }
+    template<typename U>
+    bool same_as_first() const { return std::is_same_v<T, U>; }
+    template<typename U>
+    bool same_size(const Holder<U>& o) const { return sizeof(T) == sizeof(U); }
+    // A sibling called by its bare name, with template arguments.
+    template<typename U>
+    U twice() const { return get<U>() + get<U>(); }
+    // A value parameter.
+    template<size_t N>
+    T times() const { return first * T(N); }
+    // An operator that is a member template.
+    bool operator==(const auto& other) const { return first == other.first; }
+};
+
+struct Sum {
+    int32_t operator()(int32_t a, int32_t b, int32_t c) const { return a + b + c; }
+    template<typename T>
+    T operator()(T a) const { return a; }
+};
+
+// A function template and a member function of the same name: the call
+// chooses among them, a function over a template when both fit as well.
+struct Pick {
+    template<typename T>
+    int32_t which(T v) const { return 1; }
+    int32_t which(int32_t v) const { return 2; }
+};
+
+int32_t main() {
+    Printer p;
+    p.show(3);
+    p.show(2.5);
+    p.twice(7);
+    printf(c"count %d\n", p.count);
+
+    Holder<int32_t, int32_t, int32_t> h{4};
+    Holder<double> d{1.5};
+    printf(c"%d %d\n", h.get(), int32_t(h.get<int8_t>()));
+    printf(c"%d\n", h.call(Sum{}, 5, 6));
+    printf(c"%zu %zu\n", h.count(), h.count(1, 2.0, h));
+    printf(c"%d %d\n", int32_t(h.same_as_first<int32_t>()),
+           int32_t(h.same_as_first<bool>()));
+    Holder<int32_t> k{4};
+    printf(c"%d %d\n", int32_t(h.same_size(d)), int32_t(h.same_size(k)));
+    printf(c"%d\n", h.twice<int32_t>());
+    printf(c"%d %d\n", h.times<3>(), h.template times<2>());
+    Holder<int32_t> m{5};
+    printf(c"%d %d\n", int32_t(h == k), int32_t(k == m));
+
+    Sum s;
+    printf(c"%.1f %d\n", s(2.5), s(1, 2, 3));
+    Pick pick;
+    printf(c"%d %d %d\n", pick.which(1), pick.which(true), pick.which<int32_t>(1));
+    return 0;
+}

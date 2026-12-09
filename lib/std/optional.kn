@@ -111,6 +111,15 @@ public:
             has_ = false;
         }
     }
+    /// Makes the value from args in place, after destroying the one there
+    /// was. The answer is the new value.
+    template <typename... Args>
+    T& emplace(Args&&... args) {
+        reset();
+        std::construct_at(&data_.value, std::forward<Args>(args)...);
+        has_ = true;
+        return data_.value;
+    }
 
     bool operator==(const optional& other) const {
         if (has_ != other.has_) {

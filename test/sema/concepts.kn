@@ -167,7 +167,6 @@ template <typename T> struct Cell {
     int32_t wide() const requires (!Small<T>) { return 1; }
     int32_t wide() const requires (sizeof(T) > 64) { return 2; }
     void each(auto f) {}
-    // CHECK-DAG: :[[@LINE-1]]:15: error: a member function cannot have an 'auto' parameter: member templates are not implemented yet
 };
 void members() {
     Opaque o;
@@ -176,13 +175,13 @@ void members() {
     Cell<Point> cp{p};
     co.same(co);
     // CHECK-DAG: :[[@LINE-1]]:5: error: 'same' cannot be called: its constraint is not satisfied: 'Opaque' does not satisfy 'Equal', because 'a == b' is not valid
-    // CHECK-DAG: :[[@LINE-15]]:10: note: 'same' is declared here
+    // CHECK-DAG: :[[@LINE-14]]:10: note: 'same' is declared here
     cp.width();
     // CHECK-DAG: :[[@LINE-1]]:5: error: this call to 'width' is ambiguous: more than one overload fits equally well
     cp.wide();
     // CHECK-DAG: :[[@LINE-1]]:5: error: 'wide' cannot be called: the constraint of none of its overloads is satisfied
-    // CHECK-DAG: :[[@LINE-17]]:13: note: this member function is not a candidate: its constraint is not satisfied: '(!Small<T>)' is false
-    // CHECK-DAG: :[[@LINE-17]]:13: note: this member function is not a candidate: its constraint is not satisfied: '(sizeof(T) > 64)' is false
+    // CHECK-DAG: :[[@LINE-16]]:13: note: this member function is not a candidate: its constraint is not satisfied: '(!Small<T>)' is false
+    // CHECK-DAG: :[[@LINE-16]]:13: note: this member function is not a candidate: its constraint is not satisfied: '(sizeof(T) > 64)' is false
 }
 
 // Only a template has arguments to require something of.

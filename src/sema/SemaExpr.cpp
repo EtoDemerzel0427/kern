@@ -1720,8 +1720,7 @@ QualType Sema::checkCall(CallExpr *E) {
       return;
     }
     const RecordDecl *R = Object->getRecordDecl();
-    collectMethods(R, "operator()", Candidates);
-    if (Candidates.empty()) {
+    if (!R->findMethod("operator()") && !R->findMemberTemplate("operator()")) {
       error(CalleeExpr->getLoc(),
             "an object of type '" + toString(Object.withoutConst()) +
                 "' cannot be called: '" + R->getName() +
@@ -1733,6 +1732,12 @@ QualType Sema::checkCall(CallExpr *E) {
     Site.Name = "'operator()'";
     Site.NameLoc = CalleeExpr->getLoc();
     Site.ObjectRange = CalleeExpr->getRange();
+    if (!collectMemberCandidates(
+            R, "operator()",
+            TemplateCall({}, CalleeExpr->getLoc(), CalleeExpr->getRange(), E,
+                         argsOf(E)),
+            /*HasTemplateArgs=*/false, Candidates, Site))
+      return;
     MemberOf = R;
     Site.HasObject = CallsObject = true;
     Site.ObjectIsConst = Object.isConst();
@@ -1765,8 +1770,19 @@ QualType Sema::checkCall(CallExpr *E) {
     Site.ObjectRange = Callee->getRange();
     Decl *D = lookup(Callee->getName());
     auto *F = llvm::dyn_cast_if_present<FunctionDecl>(D);
-    if (auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
-        Template && isa<FunctionDecl>(Template->getPattern())) {
+    auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
+    if ((F && F->isMethod()) || (Template && Template->getOuterClass())) {
+      // A member function called by its bare name is called on *this,
+      // which a const member function only has as a const object.
+      if (!collectMemberCandidates(currentClass(), Callee->getName(),
+                                   {Callee, E, argsOf(E)},
+                                   Callee->hasTemplateArgs(), Candidates,
+                                   Site))
+        return {};
+      Site.HasObject = Site.ImplicitThis = true;
+      Site.ObjectIsConst = CurFunction->isConst();
+      Found = true;
+    } else if (Template && isa<FunctionDecl>(Template->getPattern())) {
       // The functions and the function templates of the name together.
       if (!collectCallCandidates(CurModule, Callee, E, Candidates, Site))
         return {};
@@ -1780,13 +1796,6 @@ QualType Sema::checkCall(CallExpr *E) {
     } else if (!F) {
       error(Callee->getLoc(), "'" + Callee->getName() + "' is not a function",
             Callee->getRange());
-    } else if (F->isMethod()) {
-      // A member function called by its bare name is called on *this,
-      // which a const member function only has as a const object.
-      collectMethods(currentClass(), Callee->getName(), Candidates);
-      Site.HasObject = Site.ImplicitThis = true;
-      Site.ObjectIsConst = CurFunction->isConst();
-      Found = true;
     } else {
       noteName(CurModule, Callee->getName());
       Candidates = CurModule->Functions.lookup(Callee->getName());
@@ -1800,15 +1809,24 @@ QualType Sema::checkCall(CallExpr *E) {
     bool ObjectIsLValue;
     if (const RecordDecl *R =
             checkMemberObject(Callee, Object, ObjectIsLValue)) {
-      collectMethods(R, Callee->getName(), Candidates);
-      if (Candidates.empty() && R->findField(Callee->getName())) {
+      bool IsFunction = R->findMethod(Callee->getName()) ||
+                        R->findMemberTemplate(Callee->getName());
+      if (!IsFunction && R->findField(Callee->getName()) &&
+          !Callee->hasTemplateArgs()) {
         // "o.fn(x)" where fn is a data member: the member is called.
         CallObject(checkExpr(CalleeExpr));
-      } else if (Candidates.empty()) {
+      } else if (!IsFunction) {
         error(Callee->getNameLoc(),
               "'" + R->getName() + "' has no member function '" +
                   Callee->getName() + "'");
         note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      } else if (!collectMemberCandidates(
+                     R, Callee->getName(),
+                     TemplateCall(Callee->getTemplateArgs(),
+                                  Callee->getNameLoc(), Callee->getNameRange(),
+                                  E, argsOf(E)),
+                     Callee->hasTemplateArgs(), Candidates, Site)) {
+        return {};
       } else {
         MemberOf = R;
         Site.HasObject = true;
@@ -2111,7 +2129,7 @@ QualType Sema::checkMember(MemberExpr *E) {
   if (!F) {
     // checkCall handles "o.f(x)" itself, so a member function that gets
     // here is being used as a value.
-    if (R->findMethod(E->getName()))
+    if (R->findMethod(E->getName()) || R->findMemberTemplate(E->getName()))
       error(E->getNameLoc(), "'" + E->getName() +
                                  "' is a member function; it can only be "
                                  "called");
@@ -2687,6 +2705,9 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
       Object && Object->isRecord() ? Object->getRecordDecl() : nullptr;
   if (R)
     collectMethods(R, Name, Candidates);
+  // A member template, "template<typename U> bool operator==(const U&)",
+  // takes the operands after the first, which is its object.
+  const bool HasMemberTemplate = R && R->findMemberTemplate(Name);
   // The non-member ones are found through the operands, not through the
   // module the expression is written in: an operator function is written
   // in the module of a class that its parameters are made of, so those
@@ -2717,6 +2738,40 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
   // Before the candidates are compared: that is where a literal takes the
   // type of its parameter.
   Forget ForgetLiterals{*this, CheckedHere};
+  auto TryTemplate = [&](const TemplateDecl *T,
+                         llvm::ArrayRef<Expr *> Args) -> bool {
+    for (Expr *Operand : Operands)
+      if (!typeOf(Operand)) {
+        if (!checkExpr(Operand))
+          return false;
+        CheckedHere.push_back(Operand);
+      }
+    TemplateCall Call;
+    Call.NameLoc = Call.Loc = OpLoc;
+    Call.NameRange = Call.Range = Range;
+    Call.Args = Args;
+    Call.MarkerParams = MarkerParams;
+    llvm::SmallVector<TemplateArg, 2> TArgs;
+    DeductionFailure Failure;
+    if (!findCallTemplateArgs(T, Call, /*Quiet=*/true, TArgs, Failure)) {
+      if (Failure.Reported)
+        return false;
+      Notes.push_back(
+          {T->getNameLoc(),
+           "this template is not a candidate: " +
+               llvm::StringRef(Failure.Message).split(';').first.str()});
+      return true;
+    }
+    FunctionDecl *F = instantiateFunction(T, TArgs, OpLoc);
+    if (!F)
+      return false;
+    Candidates.push_back(F);
+    return true;
+  };
+  if (HasMemberTemplate)
+    for (const TemplateDecl *T : R->getMemberTemplates())
+      if (T->getName() == Name && !TryTemplate(T, Operands.drop_front()))
+        return nullptr;
   for (const ModuleDecl *Mod : Modules) {
     // Also when there is none: one declared later would be a candidate.
     if (Deps)
@@ -2737,32 +2792,8 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
           Hidden = T;
         continue;
       }
-      for (Expr *Operand : Operands)
-        if (!typeOf(Operand)) {
-          if (!checkExpr(Operand))
-            return nullptr;
-          CheckedHere.push_back(Operand);
-        }
-      TemplateCall Call;
-      Call.NameLoc = Call.Loc = OpLoc;
-      Call.NameRange = Call.Range = Range;
-      Call.Args = Operands;
-      Call.MarkerParams = MarkerParams;
-      llvm::SmallVector<TemplateArg, 2> Args;
-      DeductionFailure Failure;
-      if (!findCallTemplateArgs(T, Call, /*Quiet=*/true, Args, Failure)) {
-        if (Failure.Reported)
-          return nullptr;
-        Notes.push_back(
-            {T->getNameLoc(),
-             "this template is not a candidate: " +
-                 llvm::StringRef(Failure.Message).split(';').first.str()});
-        continue;
-      }
-      FunctionDecl *F = instantiateFunction(T, Args, OpLoc);
-      if (!F)
+      if (!TryTemplate(T, Operands))
         return nullptr;
-      Candidates.push_back(F);
     }
   }
   }

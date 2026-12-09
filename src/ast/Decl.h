@@ -532,6 +532,18 @@ public:
         return M;
     return nullptr;
   }
+  /// "template<typename... Args> T& emplace_back(Args&&... args)": the
+  /// member function templates declared inside the class, in order. Each
+  /// class made from a class template has its own, which know the class
+  /// (TemplateDecl::getOuterClass); their patterns are shared.
+  llvm::ArrayRef<TemplateDecl *> getMemberTemplates() const {
+    return MemberTemplates;
+  }
+  void setMemberTemplates(llvm::ArrayRef<TemplateDecl *> T) {
+    MemberTemplates = T;
+  }
+  /// The first member template of that name, or null.
+  TemplateDecl *findMemberTemplate(llvm::StringRef Name) const;
 
   /// The constructors declared inside the class, in order. A class with
   /// none is an aggregate: it is initialized member by member (spec §5.5).
@@ -650,6 +662,7 @@ private:
   llvm::ArrayRef<PackDecl *> FieldPacks;
   llvm::ArrayRef<FieldDecl *> Fields;
   llvm::ArrayRef<FunctionDecl *> Methods;
+  llvm::ArrayRef<TemplateDecl *> MemberTemplates;
   llvm::ArrayRef<FunctionDecl *> Constructors;
   llvm::ArrayRef<EnumDecl *> Enums;
   FunctionDecl *Destructor;
@@ -809,6 +822,14 @@ public:
   bool clauseNamesParams() const { return ClauseNamesParams; }
   void setClauseNamesParams() { ClauseNamesParams = true; }
 
+  /// For a member function template: the class it is a member of. That is
+  /// the class as written, or one made from a class template, whose
+  /// template arguments the member template sees as well. The pattern's
+  /// own parent is the class as written. Null for a template at
+  /// namespace scope.
+  const RecordDecl *getOuterClass() const { return OuterClass; }
+  void setOuterClass(const RecordDecl *R) { OuterClass = R; }
+
   static bool classof(const Decl *D) { return D->getKind() == K_Template; }
 
 private:
@@ -817,6 +838,7 @@ private:
   bool ClauseNamesParams = false;
   Expr *Requires = nullptr;
   TranslationUnit *File = nullptr;
+  const RecordDecl *OuterClass = nullptr;
 };
 
 /// "template<typename T> concept Hashable = ...;": a name for a condition

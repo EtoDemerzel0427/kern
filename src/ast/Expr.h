@@ -536,13 +536,26 @@ public:
   bool isArrow() const { return IsArrow; }
   llvm::StringRef getName() const { return Name; }
   llvm::SMLoc getNameLoc() const { return NameLoc; }
+  /// "v.get<0>()": the template arguments of a member function template.
+  bool hasTemplateArgs() const { return HasTemplateArgs; }
+  llvm::ArrayRef<TypeRepr *> getTemplateArgs() const { return TemplateArgs; }
+  /// The name and the template arguments after it.
+  llvm::SMRange getNameRange() const { return NameRange; }
+  void setTemplateArgs(llvm::ArrayRef<TypeRepr *> Args, llvm::SMRange Range) {
+    TemplateArgs = Args;
+    HasTemplateArgs = true;
+    NameRange = Range;
+  }
   static bool classof(const Expr *E) { return E->getKind() == K_Member; }
 
 private:
   Expr *Base;
   llvm::StringRef Name;
   llvm::SMLoc NameLoc;
+  llvm::SMRange NameRange{NameLoc, NameLoc};
+  llvm::ArrayRef<TypeRepr *> TemplateArgs;
   bool IsArrow;
+  bool HasTemplateArgs = false;
 };
 
 /// T{a, b}: a new value of type T built from a list. For a class this

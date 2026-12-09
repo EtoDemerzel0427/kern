@@ -188,6 +188,22 @@ public:
         }
         size_ += 1;
     }
+    /// Makes a new last element from args where it is to live, without a
+    /// temporary to move from. The answer is the new element.
+    template <typename... Args>
+    T& emplace_back(Args&&... args) {
+        if (size_ == capacity_) {
+            // The arguments may refer to elements, as in push_back.
+            size_t wider = grown(size_ + 1);
+            T* fresh = std::allocate<T>(wider);
+            std::construct_at(fresh + size_, std::forward<Args>(args)...);
+            adopt(fresh, wider);
+        } else {
+            std::construct_at(data_ + size_, std::forward<Args>(args)...);
+        }
+        size_ += 1;
+        return data_[size_ - 1];
+    }
     void pop_back() {
         if (size_ == 0) {
             fail_empty(c"std::vector", c"pop_back");

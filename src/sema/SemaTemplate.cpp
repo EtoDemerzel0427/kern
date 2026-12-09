@@ -47,6 +47,9 @@ public:
     // what the template parameters stand for. Local scopes come on top.
     S.Scopes.clear();
     S.Scopes.resize(2);
+    // A member template of a class made from a template sees the
+    // arguments of its class as well.
+    S.bindOuterClass(T->getOuterClass());
     S.bindTemplateParams(T->getParams(), Instance->getTemplateArgs(),
                          T->getNameLoc());
     // Inside "template<typename T> class vector", "vector" on its own is
@@ -108,6 +111,15 @@ void Sema::bindTemplateParams(llvm::ArrayRef<TemplateParam> Params,
     Scopes.back()[Name] =
         Ctx.create<PackDecl>(Name, Loc, Ctx.copyArray<Decl *>(Elements));
   }
+}
+
+void Sema::bindOuterClass(const RecordDecl *R) {
+  if (!R || !R->getTemplate() || R->isSpecialization())
+    return;
+  const TemplateDecl *T = R->getTemplate();
+  bindTemplateParams(T->getParams(), R->getTemplateArgs(), T->getNameLoc());
+  Scopes.back()[T->getName()] =
+      Ctx.create<TypeAliasDecl>(T->getName(), T->getNameLoc(), R->getType());
 }
 
 /// While one element of an expansion is checked: the packs being
@@ -659,6 +671,8 @@ bool Sema::appendDefaultArg(const TemplateHead &Head,
                         T ? T->getFile()
                           : cast<ConceptDecl>(Head.Owner)->getFile(),
                         Head.Params.take_front(I), Args, Range.Start);
+  if (T)
+    bindOuterClass(T->getOuterClass());
   TemplateHead One = Head;
   One.Exact = false;
   TypeRepr *Written = Head.Params[I].Default;
@@ -678,7 +692,9 @@ void Sema::noteInstantiation(const Decl *D, unsigned ErrorsBefore) {
   if (const auto *R = dyn_cast<RecordDecl>(D)) {
     Name = R->getQualifiedName();
   } else {
-    Name = D->getName().str() + "<";
+    if (const RecordDecl *Parent = cast<FunctionDecl>(D)->getParent())
+      Name = Parent->getQualifiedName() + "::";
+    Name += D->getName().str() + "<";
     for (size_t I = 0; I != D->getTemplateArgs().size(); ++I)
       Name += (I ? ", " : "") + toString(D->getTemplateArgs()[I]);
     Name += ">";
@@ -768,6 +784,7 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
       InstantiationScope Scope(*this, R);
       resolveMemberEnumTypes(R);
       checkRecordFields(R);
+      declareMemberTemplates(R, T->getFile());
     }
     if (MembersDeclared)
       declareInstantiatedMembers(R);
@@ -925,20 +942,32 @@ FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
       F = cast<FunctionDecl>(I.D);
 
   if (!F) {
-    F = cast<FunctionDecl>(
-        cloneSignature(T->getPattern(), Ctx, packSize(T, Args)));
+    const auto *Pattern = cast<FunctionDecl>(T->getPattern());
+    const RecordDecl *Outer = T->getOuterClass();
+    // A parameter pack of the function stands for a pack of the template
+    // or, in a member template, for one of its class:
+    // "template<typename U> void f(U u, Ts... rest)".
+    unsigned PackSize = packSize(T, Args);
+    if (const ParamDecl *Pack = Pattern->getParamPack();
+        Pack && Outer && Outer->getTemplate() &&
+        (T->getParams().empty() || !T->getParams().back().IsPack ||
+         !llvm::is_contained(Pack->getPacks(), T->getParams().back().Name)))
+      PackSize = packSize(Outer->getTemplate(), Outer->getTemplateArgs());
+    F = cast<FunctionDecl>(cloneSignature(Pattern, Ctx, PackSize));
     F->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
     F->setModule(T->getModule());
     F->setExported(T->isExported());
+    F->setParent(Outer);
     if (!enterInstantiation(T, F, Loc))
       return nullptr;
     Ctx.addInstantiation(T, Args, F, Loc);
     unsigned ErrorsBefore = Diags.getNumErrors();
     {
       InstantiationScope Scope(*this, F);
+      llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, Outer);
       // The rules of an operator that depend on the types.
       if (resolveSignature(F) && F->isOperator())
-        checkOperatorDecl(F, nullptr);
+        checkOperatorDecl(F, const_cast<RecordDecl *>(Outer));
     }
     noteInstantiation(F, ErrorsBefore);
   }
@@ -989,7 +1018,7 @@ void Sema::checkInstantiatedBody(FunctionDecl *F) {
   checkInstantiatedMemberInits();
   // For a member of a class template: the code that called it, which
   // says more than where the class was first named.
-  if (Diags.getNumErrors() != ErrorsBefore && !F->getTemplate() &&
+  if (Diags.getNumErrors() != ErrorsBefore && F->getParent() &&
       Ctx.getFirstUse(F).Loc.isValid())
     noteUses(F);
   else
@@ -1431,6 +1460,12 @@ Sema::TemplateCall::TemplateCall(const DeclRefExpr *Callee, const CallExpr *E,
       NameRange(Callee->getRange()), Args(Args), Loc(E->getLoc()),
       Range(E->getRange()) {}
 
+Sema::TemplateCall::TemplateCall(llvm::ArrayRef<TypeRepr *> Written,
+                                 llvm::SMLoc NameLoc, llvm::SMRange NameRange,
+                                 const CallExpr *E, llvm::ArrayRef<Expr *> Args)
+    : Written(Written), NameLoc(NameLoc), NameRange(NameRange), Args(Args),
+      Loc(E->getLoc()), Range(E->getRange()) {}
+
 bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                                 bool Quiet,
                                 llvm::SmallVectorImpl<TemplateArg> &Args,
@@ -1485,6 +1520,18 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   Args.resize(NumParams);
   llvm::ArrayRef<ParamDecl *> Params = Pattern->getParams();
   const ParamDecl *ParamPack = Pattern->getParamPack();
+  // In a member template the parameter pack can be one of the class,
+  // "template<typename F> R call(F f, Ts... rest)": its length is that of
+  // the class's pack, and nothing is worked out from it.
+  std::optional<size_t> ClassPack;
+  if (ParamPack &&
+      (!HasPack ||
+       !llvm::is_contained(ParamPack->getPacks(), T->getParams().back().Name))) {
+    const RecordDecl *Outer = T->getOuterClass();
+    ClassPack = Outer && Outer->getTemplate()
+                    ? packSize(Outer->getTemplate(), Outer->getTemplateArgs())
+                    : 0;
+  }
   if (ParamPack)
     Params = Params.drop_back();
   // What was worked out goes into Args in its final form: the elements
@@ -1509,13 +1556,13 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   if (Complete && !Quiet)
     return Constrained();
   size_t NumArgs = Call.Args.size();
-  if (ParamPack ? NumArgs < Params.size()
-                : NumArgs + Call.MarkerParams != Params.size())
+  size_t Needed = Params.size() + ClassPack.value_or(0);
+  bool AtLeast = ParamPack && !ClassPack;
+  if (AtLeast ? NumArgs < Needed : NumArgs + Call.MarkerParams != Needed)
     return Fail(Call.Loc, Call.Range,
                 "'" + T->getName().str() + "' takes " +
-                    (ParamPack ? "at least " : "") +
-                    llvm::utostr(Params.size()) + " argument" +
-                    (Params.size() == 1 ? "" : "s") + ", but " +
+                    (AtLeast ? "at least " : "") + llvm::utostr(Needed) +
+                    " argument" + (Needed == 1 ? "" : "s") + ", but " +
                     llvm::utostr(NumArgs) +
                     (NumArgs == 1 ? " was" : " were") + " given",
                 /*NoteDecl=*/true);
@@ -1527,6 +1574,8 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   for (size_t I = 0; I != NumArgs; ++I) {
     const Expr *Arg = Call.Args[I];
     bool InPack = I >= Params.size();
+    if (InPack && ClassPack)
+      break;
     // An element that was written, "f<int32_t, bool>(a, b)", is not
     // worked out again.
     if (InPack && I - Params.size() < PackArgs.size())
@@ -1623,10 +1672,10 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
 }
 
 FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
-                                        DeclRefExpr *Callee, CallExpr *E) {
+                                        const TemplateCall &Call) {
   auto CheckArgs = [&] {
     bool Valid = true;
-    for (Expr *Arg : argsOf(E))
+    for (Expr *Arg : Call.Args)
       if (!typeOf(Arg))
         Valid &= !checkExpr(Arg).isNull();
     return Valid;
@@ -1634,15 +1683,15 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
   // Everything written, "max<int64_t>(a, b)" with one parameter: the
   // arguments are checked against the parameter types afterwards, so a
   // literal takes the type of its parameter.
-  bool AllWritten = Callee->hasTemplateArgs() &&
-                    Callee->getTemplateArgs().size() == T->getParams().size() &&
-                    !T->getParams().back().IsPack;
+  bool AllWritten = !Call.Written.empty() &&
+                    Call.Written.size() == T->getParams().size() &&
+                    !T->getParams().back().IsPack &&
+                    !isa<PackExpansionTypeRepr>(Call.Written.back());
   if (!AllWritten && !CheckArgs())
     return nullptr;
   llvm::SmallVector<TemplateArg, 2> Args;
   DeductionFailure Failure;
-  if (!findCallTemplateArgs(T, {Callee, E, argsOf(E)}, /*Quiet=*/false, Args,
-                            Failure)) {
+  if (!findCallTemplateArgs(T, Call, /*Quiet=*/false, Args, Failure)) {
     if (!Failure.Reported) {
       error(Failure.Loc, Failure.Message, Failure.Range);
       if (Failure.NoteDecl)
@@ -1651,7 +1700,7 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
     CheckArgs();
     return nullptr;
   }
-  FunctionDecl *F = instantiateFunction(T, Args, Callee->getLoc());
+  FunctionDecl *F = instantiateFunction(T, Args, Call.NameLoc);
   if (!F)
     CheckArgs();
   return F;
@@ -1686,10 +1735,48 @@ bool Sema::collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
     note(D->getNameLoc(), "'" + Name + "' is declared here");
     return false;
   }
+  return chooseCallCandidates(Templates, Functions, {Callee, E, argsOf(E)},
+                              Out, Site);
+}
+
+bool Sema::collectMemberCandidates(const RecordDecl *R, llvm::StringRef Name,
+                                   const TemplateCall &Call,
+                                   bool HasTemplateArgs,
+                                   llvm::SmallVectorImpl<FunctionDecl *> &Out,
+                                   CallSite &Site) {
+  llvm::SmallVector<TemplateDecl *, 2> Templates;
+  for (TemplateDecl *T : R->getMemberTemplates())
+    if (T->getName() == Name)
+      Templates.push_back(T);
+  // "o.f<int32_t>(x)" can only mean a template.
+  llvm::SmallVector<FunctionDecl *, 2> Functions;
+  if (!HasTemplateArgs)
+    collectMethods(R, Name, Functions);
+  if (Templates.empty()) {
+    if (HasTemplateArgs) {
+      error(Call.NameLoc,
+            "'" + Name + "' is not a member template of '" +
+                R->getQualifiedName() + "', so it takes no template arguments",
+            Call.NameRange);
+      if (const FunctionDecl *M = R->findMethod(Name))
+        note(M->getNameLoc(), "'" + Name + "' is declared here");
+      return false;
+    }
+    Out.append(Functions.begin(), Functions.end());
+    return true;
+  }
+  return chooseCallCandidates(Templates, Functions, Call, Out, Site);
+}
+
+bool Sema::chooseCallCandidates(llvm::ArrayRef<TemplateDecl *> Templates,
+                                llvm::ArrayRef<FunctionDecl *> Functions,
+                                const TemplateCall &Call,
+                                llvm::SmallVectorImpl<FunctionDecl *> &Out,
+                                CallSite &Site) {
   // One template and nothing else: there is no choice, and what is wrong
   // with the call can be said precisely.
   if (Templates.size() == 1 && Functions.empty()) {
-    FunctionDecl *F = resolveTemplateCall(Templates[0], Callee, E);
+    FunctionDecl *F = resolveTemplateCall(Templates[0], Call);
     if (F)
       Out.push_back(F);
     return F;
@@ -1702,7 +1789,7 @@ bool Sema::collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
   // size_t (spec §6).
   bool Valid = true;
   llvm::SmallVector<Expr *, 4> CheckedHere;
-  for (Expr *Arg : argsOf(E))
+  for (Expr *Arg : Call.Args)
     if (!typeOf(Arg)) {
       Valid &= !checkExpr(Arg).isNull();
       CheckedHere.push_back(Arg);
@@ -1721,8 +1808,7 @@ bool Sema::collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
   for (TemplateDecl *T : Templates) {
     llvm::SmallVector<TemplateArg, 2> Args;
     DeductionFailure Failure;
-    if (!findCallTemplateArgs(T, {Callee, E, argsOf(E)}, /*Quiet=*/true, Args,
-                              Failure)) {
+    if (!findCallTemplateArgs(T, Call, /*Quiet=*/true, Args, Failure)) {
       if (Failure.Reported)
         return false;
       // Without the advice that only fits a name with one template.
@@ -1735,7 +1821,7 @@ bool Sema::collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
     // A template whose signature does not work with these arguments is an
     // error, not a candidate less: what a template accepts is said with a
     // constraint (spec §8.2), not by failing.
-    FunctionDecl *F = instantiateFunction(T, Args, Callee->getLoc());
+    FunctionDecl *F = instantiateFunction(T, Args, Call.NameLoc);
     if (!F)
       return false;
     Out.push_back(F);
@@ -2062,6 +2148,52 @@ void Sema::declareFunctionTemplate(TemplateDecl *T) {
   List.push_back(T);
 }
 
+void Sema::declareMemberTemplates(RecordDecl *R, TranslationUnit *File) {
+  llvm::ArrayRef<TemplateDecl *> Templates = R->getMemberTemplates();
+  for (size_t I = 0; I != Templates.size(); ++I) {
+    TemplateDecl *T = Templates[I];
+    T->setModule(R->getModule());
+    T->setFile(File);
+    T->setExported(R->isExported());
+    // What is written is the same for every class made from a class
+    // template, and is checked for the first one.
+    if (!CheckedMemberTemplates.insert(T->getPattern()).second)
+      continue;
+    auto *F = cast<FunctionDecl>(T->getPattern());
+    if (const FieldDecl *Clash = R->findField(T->getName())) {
+      error(T->getNameLoc(), "'" + T->getName() + "' is already a data member "
+                             "of '" + R->getName() + "'");
+      note(Clash->getNameLoc(), "previous declaration is here");
+      continue;
+    }
+    if (const EnumDecl *Clash = R->findEnum(T->getName());
+        Clash && !F->isOperator()) {
+      error(T->getNameLoc(), "'" + T->getName() + "' is already a member type "
+                             "of '" + R->getName() + "'");
+      note(Clash->getNameLoc(), "previous declaration is here");
+      continue;
+    }
+    // As at namespace scope: the same parameters, whatever they are
+    // called, and the same requirements make the same template.
+    for (size_t J = 0; J != I; ++J) {
+      const TemplateDecl *Prev = Templates[J];
+      if (Prev->getName() != T->getName() ||
+          cast<FunctionDecl>(Prev->getPattern())->isConst() != F->isConst() ||
+          !haveSameSignature(Prev, T) ||
+          !sameConstraint(Prev->getRequiresClause(), T->getRequiresClause()))
+        continue;
+      error(T->getNameLoc(), "redefinition of '" + T->getName() +
+                                 "': '" + R->getName() + "' already has a "
+                                 "member template of this name with the "
+                                 "same parameters");
+      note(Prev->getNameLoc(), "previous definition is here");
+      break;
+    }
+    if (F->isOperator())
+      checkOperatorDecl(F, R, /*IsPattern=*/true);
+  }
+}
+
 //===----------------------------------------------------------------------===//
 // The memory functions (spec §11)
 //===----------------------------------------------------------------------===//
@@ -2370,6 +2502,7 @@ bool Sema::checkTemplateConstraint(const TemplateDecl *T,
   }
   ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
                         Args, T->getNameLoc());
+  bindOuterClass(T->getOuterClass());
   // What is written after the parameters of a function can name them.
   // One whose type does not exist for these arguments has no name here;
   // the type is reported when the function is made.

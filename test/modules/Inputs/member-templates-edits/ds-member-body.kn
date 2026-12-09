@@ -1,0 +1,24 @@
+// Not exported: the instances of Log::add made in main call it all the
+// same, so it keeps a symbol other modules can reach.
+int64_t twice(int64_t v) { return 2 * v; }
+
+export class Log {
+public:
+    template <typename T>
+    void add(const T& v) { write(int64_t(v)); }
+    int64_t total() const { return total_; }
+
+private:
+    void write(int64_t v) { total_ += 10 * v; }
+    int64_t total_ = 0;
+};
+
+export template <typename T>
+struct Slot {
+    T value;
+    template <typename... Args>
+    T& emplace(Args&&... args) {
+        value = T{std::forward<Args>(args)...};
+        return value;
+    }
+};

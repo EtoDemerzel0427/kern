@@ -1,0 +1,52 @@
+// emplace_back, emplace and try_emplace (lib/std): the element is made
+// from the arguments where it is to live.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      make 1 2
+// CHECK-NEXT: back 1 2
+// CHECK-NEXT: 2 3
+// CHECK-NEXT: make 5 6
+// CHECK-NEXT: 5
+// CHECK-NEXT: make 7 8
+// CHECK-NEXT: 1 0 7
+// CHECK-NEXT: 0 3
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Loud {
+    int32_t a;
+    int32_t b;
+    Loud(int32_t a, int32_t b) : a{a}, b{b} { printf(c"make %d %d\n", a, b); }
+    Loud(const Loud& o) : a{o.a}, b{o.b} { printf(c"copy\n"); }
+    Loud(Loud&& o) : a{o.a}, b{o.b} { printf(c"move\n"); }
+    ~Loud() {}
+};
+
+int32_t main() {
+    // Made where it lives: no copy and no move.
+    std::vector<Loud> v;
+    v.reserve(4);
+    Loud& l = v.emplace_back(1, 2);
+    printf(c"back %d %d\n", l.a, v[0].b);
+    std::vector<std::string> s;
+    s.emplace_back("abc");
+    // An argument that refers to an element, while the vector grows.
+    s.emplace_back(s[0]);
+    printf(c"%zu %zu\n", s.size(), s[1].size());
+
+    std::optional<Loud> o;
+    o.emplace(5, 6);
+    printf(c"%d\n", o->a);
+
+    // The value is made in the entry: no copy and no move.
+    std::unordered_map<std::string, Loud> m;
+    auto r = m.try_emplace("k", 7, 8);
+    auto r2 = m.try_emplace("k", 9, 9);
+    printf(c"%d %d %d\n", int32_t(r.second), int32_t(r2.second), m.at("k").a);
+    std::unordered_map<int32_t, std::string> n;
+    n.emplace(1, "one");
+    auto e = n.emplace(1, "uno");
+    printf(c"%d %zu\n", int32_t(e.second), n.at(1).size());
+    return 0;
+}

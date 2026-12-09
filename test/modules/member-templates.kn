@@ -1,0 +1,39 @@
+// Member function templates (spec §8.6) of another module: of a class
+// and of a class template. The instances are made, and compiled, in the
+// module that calls them, like those of any template.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/member-templates %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD:      compiling ds
+// COLD-NEXT: compiling (root)
+// FIRST:      18
+// FIRST-NEXT: 5 6
+
+// The symbol of an instance: the class, the name, the template
+// arguments, the parameters. A private member function and a function
+// that is not exported, which the instances call, stay callable from
+// other modules.
+// RUN: %kernc %t/src --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define i64 @_KN2ds_5twice.i64(
+// IR-DAG: define void @_KN2ds_3Log5write.i64(
+// IR-DAG: define linkonce_odr void @_KN2ds_3Log3addIi32E.rki32(
+// IR-DAG: define linkonce_odr void @_KN2ds_3Log3addIf64E.rkf64(
+// IR-DAG: define linkonce_odr {{.*}} @_KN2ds_4SlotI5PointE7emplaceIJi32i32EE.xi32.xi32(
+
+// The body of a member template is compiled by its callers, so a change
+// to it compiles them again, also in a class that is not a template.
+// RUN: cp %S/Inputs/member-templates-edits/ds-template-body.kn %t/src/ds/ds.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN:      compiling ds
+// AGAIN-NEXT: compiling (root)
+// SECOND: 9
+
+// The body of an ordinary member function is compiled in its module only.
+// RUN: cp %S/Inputs/member-templates-edits/ds-member-body.kn %t/src/ds/ds.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// BODY:      compiling ds
+// BODY-NEXT: up to date (root)
+// THIRD: 90
