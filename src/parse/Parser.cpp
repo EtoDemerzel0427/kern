@@ -427,7 +427,7 @@ unsigned Parser::templateArgsLength(unsigned Offset) const {
       Depth -= 2;
     else if (!Tok.isOneOf(tok::identifier, tok::coloncolon, tok::comma,
                           tok::star, tok::amp, tok::ampamp, tok::kw_const,
-                          tok::kw_typename, tok::ellipsis) &&
+                          tok::kw_typename, tok::ellipsis, tok::kw_decltype) &&
              !Tok.isOneOf(tok::integer_literal, tok::char_literal,
                           tok::kw_true, tok::kw_false, tok::plus, tok::minus,
                           tok::slash, tok::percent, tok::kw_sizeof,
@@ -580,6 +580,25 @@ Parser::ClassScope::ClassScope(Parser &P, llvm::StringRef Name)
       P.ClassTypeNames.push_back(Entry.getKey().substr(Prefix.size()));
 }
 
+unsigned Parser::decltypeLength(unsigned Offset) const {
+  // "decltype" "(" ... ")" with the parentheses balanced, then what can
+  // follow a type: "const", "*", "&".
+  if (peek(Offset + 1).isNot(tok::l_paren))
+    return 0;
+  unsigned Depth = 0;
+  unsigned I = Offset + 1;
+  for (;; ++I) {
+    const Token &Tok = peek(I);
+    if (Tok.is(tok::eof))
+      return 0;
+    if (Tok.is(tok::l_paren))
+      ++Depth;
+    else if (Tok.is(tok::r_paren) && --Depth == 0)
+      break;
+  }
+  return I + 1 - Offset;
+}
+
 unsigned Parser::typeNameLength() const {
   // "typename T::Kind": the word says that what follows is a type, where
   // the parser cannot know: T is a template parameter, or an alias.
@@ -587,6 +606,8 @@ unsigned Parser::typeNameLength() const {
   unsigned Length = 0;
   llvm::StringRef Qualifier, Name;
   QualifiedName Q;
+  if (First == 0 && cur().is(tok::kw_decltype))
+    return decltypeLength(0);
   if (isTypeStart(peek(First))) {
     Length = 1;
     Name = peek(First).getText();
@@ -813,6 +834,25 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
   bool MemberNeeded = Typename;
   Typename |= AfterTypename;
 
+  if (cur().is(tok::kw_decltype) && !MemberNeeded) {
+    // "decltype(e)": the type of an expression.
+    consume();
+    if (!expect(tok::l_paren, "after 'decltype'"))
+      return nullptr;
+    Expr *Operand = parseExpression();
+    if (!Operand || !expect(tok::r_paren, "to close 'decltype('"))
+      return nullptr;
+    if (cur().is(tok::kw_const)) {
+      if (IsConst)
+        errorAtCur("duplicate 'const'");
+      IsConst = true;
+      consume();
+    }
+    TypeRepr *T =
+        Ctx.create<DecltypeTypeRepr>(Operand, IsConst, rangeFrom(Start));
+    return parseTypeSuffix(T, Start);
+  }
+
   std::optional<BuiltinTypeKind> BK = getBuiltinTypeKind(cur().getKind());
   llvm::StringRef Name, Qualifier;
   QualifiedName Q;
@@ -926,6 +966,10 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
     T = Ctx.create<NamedTypeRepr>(Name, IsConst, rangeFrom(Start), Qualifier,
                                   Ctx.copyArray<TypeRepr *>(TemplateArgs),
                                   HasTemplateArgs, Outer);
+  return parseTypeSuffix(T, Start);
+}
+
+TypeRepr *Parser::parseTypeSuffix(TypeRepr *T, llvm::SMLoc Start) {
   while (tryConsume(tok::star)) {
     bool IsPointerConst = tryConsume(tok::kw_const);
     T = Ctx.create<PointerTypeRepr>(T, IsPointerConst, rangeFrom(Start));
@@ -2366,6 +2410,17 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
     consume();
     IsConst = true;
   }
+  // "f() &", "f() const&", "f() &&"
+  auto RefQual = FunctionDecl::RefQualifier::None;
+  if (cur().isOneOf(tok::amp, tok::ampamp)) {
+    if (!IsMember) {
+      errorAtCur("only a member function can have '" + cur().getText() +
+                 "' after its parameters");
+      return nullptr;
+    }
+    RefQual = consume().is(tok::amp) ? FunctionDecl::RefQualifier::LValue
+                                     : FunctionDecl::RefQualifier::RValue;
+  }
 
   // auto f() -> T
   if (cur().is(tok::arrow)) {
@@ -2440,6 +2495,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   F->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   F->setNumLocals(NumLocals);
   F->setConst(IsConst);
+  F->setRefQualifier(RefQual);
   if (IsDefaulted)
     F->setDefaulted();
   F->setRequiresClause(Requires);

@@ -1,0 +1,23 @@
+// The functions given to transform and and_then are checked at the call.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+enum class Err { bad };
+enum class Other { x };
+std::expected<int32_t, Other> other(int32_t x) { return x; }
+int32_t main() {
+  std::optional<int32_t> a = 8;
+  auto b = a.and_then([](int32_t x) { return x + 1; });
+  // CHECK: :[[@LINE-1]]:12: error: no overload of 'and_then' accepts these arguments
+  // CHECK: note: {{.*}}'int32_t' does not satisfy 'optional_'
+  auto c = a.transform([](int32_t x, int32_t y) { return x; });
+  // CHECK: :[[@LINE-1]]:12: error: no overload of 'transform' accepts these arguments
+  // CHECK: note: {{.*}}'operator()' takes 2 arguments, but 1 was given
+  std::expected<int32_t, Err> e = 1;
+  auto d = e.and_then(other);
+  // CHECK: :[[@LINE-1]]:12: error: no overload of 'and_then' accepts these arguments
+  // CHECK: note: {{.*}}'expected_with_error_<std::expected<int32_t, Other>, Err>' does not hold
+  auto f = a.transform([](int32_t& x) -> int32_t& { return x; });
+  // CHECK: :[[@LINE-1]]:12: error: no overload of 'transform' accepts these arguments
+  // CHECK: note: {{.*}}'!reference_<decltype(f(v))>' is false
+  return 0;
+}

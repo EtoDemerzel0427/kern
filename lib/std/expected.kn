@@ -26,6 +26,19 @@ union expected_storage {
         requires (!std::is_trivially_destructible_v<T> || !std::is_trivially_destructible_v<E>) {}
 };
 
+template <typename T, typename E>
+void has_error_(const expected<T, E>&, const E*) {}
+template <typename T, typename E>
+void has_value_(const expected<T, E>&, const T*) {}
+/// An expected whose error type is E: what the function given to
+/// and_then returns.
+template <typename R, typename E>
+concept expected_with_error_ = requires(const R& r, const E* e) { has_error_(r, e); };
+/// An expected whose value type is T: what the function given to
+/// or_else returns.
+template <typename R, typename T>
+concept expected_with_value_ = requires(const R& r, const T* v) { has_value_(r, v); };
+
 export template <typename T, typename E>
 class [[nodiscard]] expected {
 public:
@@ -140,6 +153,135 @@ public:
             return data_.value == other.data_.value;
         }
         return data_.error == other.data_.error;
+    }
+
+    // The monadic operations of C++23. A function is called only with
+    // what is there, the value or the error; through an lvalue it gets it
+    // as it is, through an rvalue it is moved into it. What is not given
+    // to the function is copied (moved, for an rvalue) into the result.
+
+    /// f(value) as the value, or the same error.
+    template <typename F>
+        requires requires(F& f, T& v) {
+            f(v);
+            requires !reference_<decltype(f(v))>;
+        }
+    auto transform(F&& f) & {
+        if (has_) {
+            return expected<decltype(f(data_.value)), E>{std::forward<F>(f)(data_.value)};
+        }
+        return expected<decltype(f(data_.value)), E>{unexpected<E>{data_.error}};
+    }
+    template <typename F>
+        requires requires(F& f, const T& v) {
+            f(v);
+            requires !reference_<decltype(f(v))>;
+        }
+    auto transform(F&& f) const& {
+        if (has_) {
+            return expected<decltype(f(data_.value)), E>{std::forward<F>(f)(data_.value)};
+        }
+        return expected<decltype(f(data_.value)), E>{unexpected<E>{data_.error}};
+    }
+    template <typename F>
+        requires requires(F& f, T&& v) {
+            f(std::move(v));
+            requires !reference_<decltype(f(std::move(v)))>;
+        }
+    auto transform(F&& f) && {
+        if (has_) {
+            return expected<decltype(f(std::move(data_.value))), E>{std::forward<F>(f)(std::move(data_.value))};
+        }
+        return expected<decltype(f(std::move(data_.value))), E>{unexpected<E>{std::move(data_.error)}};
+    }
+    /// f(value), an expected with the same error type itself, or the
+    /// same error: steps that can each fail, one after another.
+    template <typename F>
+        requires requires(F& f, T& v) { { f(v) } -> expected_with_error_<E>; }
+    auto and_then(F&& f) & {
+        if (has_) {
+            return std::forward<F>(f)(data_.value);
+        }
+        return value_of_<decltype(f(data_.value))>{}.make(unexpected<E>{data_.error});
+    }
+    template <typename F>
+        requires requires(F& f, const T& v) { { f(v) } -> expected_with_error_<E>; }
+    auto and_then(F&& f) const& {
+        if (has_) {
+            return std::forward<F>(f)(data_.value);
+        }
+        return value_of_<decltype(f(data_.value))>{}.make(unexpected<E>{data_.error});
+    }
+    template <typename F>
+        requires requires(F& f, T&& v) { { f(std::move(v)) } -> expected_with_error_<E>; }
+    auto and_then(F&& f) && {
+        if (has_) {
+            return std::forward<F>(f)(std::move(data_.value));
+        }
+        return value_of_<decltype(f(std::move(data_.value)))>{}.make(unexpected<E>{std::move(data_.error)});
+    }
+    /// The same value, or f(error) as the error.
+    template <typename F>
+        requires requires(F& f, E& e) {
+            f(e);
+            requires !reference_<decltype(f(e))>;
+        }
+    auto transform_error(F&& f) & {
+        if (has_) {
+            return expected<T, decltype(f(data_.error))>{data_.value};
+        }
+        return expected<T, decltype(f(data_.error))>{
+            unexpected<decltype(f(data_.error))>{std::forward<F>(f)(data_.error)}};
+    }
+    template <typename F>
+        requires requires(F& f, const E& e) {
+            f(e);
+            requires !reference_<decltype(f(e))>;
+        }
+    auto transform_error(F&& f) const& {
+        if (has_) {
+            return expected<T, decltype(f(data_.error))>{data_.value};
+        }
+        return expected<T, decltype(f(data_.error))>{
+            unexpected<decltype(f(data_.error))>{std::forward<F>(f)(data_.error)}};
+    }
+    template <typename F>
+        requires requires(F& f, E&& e) {
+            f(std::move(e));
+            requires !reference_<decltype(f(std::move(e)))>;
+        }
+    auto transform_error(F&& f) && {
+        if (has_) {
+            return expected<T, decltype(f(std::move(data_.error)))>{std::move(data_.value)};
+        }
+        return expected<T, decltype(f(std::move(data_.error)))>{
+            unexpected<decltype(f(std::move(data_.error)))>{std::forward<F>(f)(std::move(data_.error))}};
+    }
+    /// The same value, or f(error), an expected with the same value
+    /// type: a way to recover from an error.
+    template <typename F>
+        requires requires(F& f, E& e) { { f(e) } -> expected_with_value_<T>; }
+    auto or_else(F&& f) & {
+        if (!has_) {
+            return std::forward<F>(f)(data_.error);
+        }
+        return value_of_<decltype(f(data_.error))>{}.make(data_.value);
+    }
+    template <typename F>
+        requires requires(F& f, const E& e) { { f(e) } -> expected_with_value_<T>; }
+    auto or_else(F&& f) const& {
+        if (!has_) {
+            return std::forward<F>(f)(data_.error);
+        }
+        return value_of_<decltype(f(data_.error))>{}.make(data_.value);
+    }
+    template <typename F>
+        requires requires(F& f, E&& e) { { f(std::move(e)) } -> expected_with_value_<T>; }
+    auto or_else(F&& f) && {
+        if (!has_) {
+            return std::forward<F>(f)(std::move(data_.error));
+        }
+        return value_of_<decltype(f(std::move(data_.error)))>{}.make(std::move(data_.value));
     }
 
 private:

@@ -703,7 +703,7 @@ const FunctionDecl *Sema::findUserConversion(const Expr *E, QualType To,
     for (const FunctionDecl *M : From->getRecordDecl()->getMethods()) {
       if (!M->isConversion() || !(M->isConverting() || AllowExplicit))
         continue;
-      if (From.isConst() && !M->isConst())
+      if (!M->acceptsObject(From.isConst(), !isLValue(E)))
         continue;
       QualType Result = M->getReturnType();
       if (!Result)
@@ -1966,6 +1966,7 @@ QualType Sema::checkCall(CallExpr *E) {
     MemberOf = R;
     Site.HasObject = CallsObject = true;
     Site.ObjectIsConst = Object.isConst();
+    Site.ObjectIsRValue = !isLValue(CalleeExpr);
     Found = true;
   };
 
@@ -2061,6 +2062,7 @@ QualType Sema::checkCall(CallExpr *E) {
         MemberOf = R;
         Site.HasObject = true;
         Site.ObjectIsConst = Object.isConst();
+        Site.ObjectIsRValue = !ObjectIsLValue;
         Found = true;
       }
     }
@@ -2305,7 +2307,7 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
       const FunctionDecl *Arrow = nullptr;
       for (FunctionDecl *M : Base->getRecordDecl()->getMethods()) {
         if (M->getOperatorSpelling() != "->" || !M->getReturnType() ||
-            (Base.isConst() && !M->isConst()))
+            !M->acceptsObject(Base.isConst(), !isLValue(E->getBase())))
           continue;
         // An object that is not const prefers the one that is not.
         if (!Arrow || (!Base.isConst() && Arrow->isConst()))
@@ -2675,6 +2677,10 @@ std::string describeFunction(const FunctionDecl *F) {
   S += ")";
   if (F->isConst())
     S += " const";
+  if (F->getRefQualifier() == FunctionDecl::RefQualifier::LValue)
+    S += F->isConst() ? "&" : " &";
+  else if (F->getRefQualifier() == FunctionDecl::RefQualifier::RValue)
+    S += F->isConst() ? "&&" : " &&";
   return S;
 }
 
@@ -2806,6 +2812,31 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     }
   }
 
+  // Step 2b: "f() &&" only on an rvalue, "f() &" only on an lvalue.
+  if (Site.HasObject || Site.OperatorCall) {
+    auto Refuses = [&](const FunctionDecl *F) {
+      return HasObject(F) && !F->acceptsObject(false, Site.ObjectIsRValue);
+    };
+    const FunctionDecl *First = nullptr;
+    for (const FunctionDecl *F : Fitting)
+      if (!First && Refuses(F))
+        First = F;
+    llvm::erase_if(Fitting, Refuses);
+    if (Fitting.empty()) {
+      bool WantsRValue =
+          First->getRefQualifier() == FunctionDecl::RefQualifier::RValue;
+      error(Site.NameLoc,
+            "cannot call " + Site.Name + " on " +
+                (WantsRValue ? "an object that is still in use, because it "
+                               "is declared '&&'; give the object up with "
+                               "'std::move' if that is meant"
+                             : "a temporary, because it is declared '&'"),
+            Site.ObjectRange);
+      note(First->getNameLoc(), Site.Name + " is declared here");
+      return CheckArgsOnly();
+    }
+  }
+
   // Step 3: an integer literal has no type until it meets a parameter, so
   // it cannot be ranked. But it can only ever be passed to a number, which
   // usually leaves one candidate: "Buf{5}" does not consider Buf(const Buf&).
@@ -2915,9 +2946,24 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     // The first operand of an operator: a member function takes it as its
     // object, which fits a non-const one better if the operand is not
     // const, exactly like a "T&" parameter against a "const T&" one.
+    // On an rvalue, "f() &&" fits better than "f() const&", as a "T&&"
+    // parameter does than a "const T&" one.
+    auto ObjectRef = [&] {
+      if (!Site.ObjectIsRValue)
+        return 0;
+      switch (F->getRefQualifier()) {
+      case FunctionDecl::RefQualifier::None:
+        return 0;
+      case FunctionDecl::RefQualifier::RValue:
+        return 1;
+      case FunctionDecl::RefQualifier::LValue:
+        return 2;
+      }
+      return 0;
+    };
     if (First) {
       Rank.push_back(!Site.ObjectIsConst && F->isConst() ? 1 : 0);
-      Ref.push_back(0);
+      Ref.push_back(ObjectRef());
     }
     for (size_t I = 0; I != ArgParams(F) && Ok; ++I) {
       QualType Param = F->getParams()[I]->getType();
@@ -2931,7 +2977,7 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     // on an object that is not const, the non-const overload fits better.
     Rank.push_back(Site.HasObject && !Site.ObjectIsConst && F->isConst() ? 1
                                                                          : 0);
-    Ref.push_back(0);
+    Ref.push_back(Site.HasObject ? ObjectRef() : 0);
     if (Ok) {
       Viable.push_back(F);
       Ranks.push_back(std::move(Rank));
@@ -2974,6 +3020,8 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
         else if (!TI && !TJ)
           OnceBetter = haveSameParams(Viable[I], Viable[J]) &&
                        Viable[I]->isConst() == Viable[J]->isConst() &&
+                       Viable[I]->getRefQualifier() ==
+                           Viable[J]->getRefQualifier() &&
                        compareConstraints(Viable[I], Viable[J]) < 0;
         else
           OnceBetter = TJ && !TI;
@@ -3163,6 +3211,7 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
                    "' fits equally well";
   Site.OperatorCall = true;
   Site.ObjectIsConst = R && Object.isConst();
+  Site.ObjectIsRValue = R && !isLValue(Operands[0]);
   Site.MarkerParams = MarkerParams;
   Site.Notes = std::move(Notes);
   FunctionDecl *F = resolveOverload(Candidates, Operands, Site);

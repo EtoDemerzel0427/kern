@@ -1,0 +1,49 @@
+// decltype (spec §4.7): the declared type of a name, a reference for an
+// lvalue or xvalue, the type itself for a prvalue; in bodies, in function
+// templates, in aliases bodies use, and for a member in its class.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+struct P { int32_t x = 1; double y = 2.0; };
+struct Box {
+  int32_t v = 0;
+  decltype(v) w = 5;
+  int32_t get() const { return w; }
+};
+int32_t twice(int32_t a) { return a * 2; }
+int32_t& pick(std::vector<int32_t>& v) { return v[0]; }
+template <typename T> decltype(T{} + T{}) add(T a, T b) { return a + b; }
+// Resolved once the functions of the module are known.
+using Num = decltype(add(int64_t(1), int64_t(2)));
+template <typename F, typename T>
+auto apply(F f, T v) {
+  std::optional<decltype(f(v))> r;
+  r = f(v);
+  return r;
+}
+int32_t main() {
+  int32_t a = 3;
+  int32_t& ra = a;
+  decltype(a) b = 4;
+  decltype(ra) rb = a;           // int32_t&: the declared type
+  rb = 10;
+  decltype((a)) rc = b;          // int32_t&: (a) is an lvalue
+  rc = 20;
+  P p;
+  decltype(p.y) d = 1.5;
+  decltype(twice(1)) t = 7;
+  std::vector<int32_t> v = {5};
+  decltype(pick(v)) rv = v[0];
+  rv = 6;
+  static_assert(std::is_same_v<decltype(std::move(a)), int32_t&&>);
+  static_assert(std::is_same_v<decltype(a + 1), int32_t>);
+  static_assert(std::is_same_v<const decltype(a), const int32_t>);
+  static_assert(std::is_same_v<decltype(ra) const, int32_t&>);
+  static_assert(std::is_same_v<Num, int64_t>);
+  auto o = apply([](int32_t x) { return double(x) * 1.5; }, 2);
+  Box box;
+  // CHECK: 10 20 16 1.5 7 6 3 5 8
+  printf(c"%d %d %d %g %d %d %g %d %d\n", a, b, int32_t(sizeof(decltype(p))), d, t,
+         v[0], *o, box.get(), int32_t(sizeof(Num)));
+  return 0;
+}

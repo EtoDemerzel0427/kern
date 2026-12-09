@@ -20,6 +20,51 @@ union optional_storage {
     ~optional_storage() requires (!std::is_trivially_destructible_v<T>) {}
 };
 
+template <typename U>
+void is_optional_(const optional<U>&) {}
+
+// Whether U is a reference: what transform's function must not return,
+// since an optional holds an object (C++23 says the same).
+template <typename U>
+struct reference_tag_ {};
+template <typename U>
+struct reference_tag_<U&> {
+    bool is_reference = true;
+};
+template <typename U>
+struct reference_tag_<U&&> {
+    bool is_reference = true;
+};
+template <typename U>
+concept reference_ = requires(reference_tag_<U> t) { t.is_reference; };
+/// An optional of some type: what the function given to and_then returns.
+template <typename T>
+concept optional_ = requires(const T& t) { is_optional_(t); };
+
+// "decltype(f(x))" with the reference taken off: what and_then returns
+// when there is no value to call f with. C++ writes std::remove_cvref_t;
+// Kern has no member types yet to write that with.
+template <typename T>
+struct value_of_ {
+    template <typename... Args>
+    T make(Args&&... args) const { return T{std::forward<Args>(args)...}; }
+};
+template <typename T>
+struct value_of_<T&> {
+    template <typename... Args>
+    T make(Args&&... args) const { return T{std::forward<Args>(args)...}; }
+};
+template <typename T>
+struct value_of_<const T&> {
+    template <typename... Args>
+    T make(Args&&... args) const { return T{std::forward<Args>(args)...}; }
+};
+template <typename T>
+struct value_of_<T&&> {
+    template <typename... Args>
+    T make(Args&&... args) const { return T{std::forward<Args>(args)...}; }
+};
+
 export template <typename T>
 class [[nodiscard]] optional {
 public:
@@ -133,6 +178,88 @@ public:
             return false;
         }
         return !has_ || data_.value == other.data_.value;
+    }
+
+    // The monadic operations of C++23. f is called only when there is a
+    // value; through an lvalue it gets the value as it is, through an
+    // rvalue the value is moved into it.
+
+    /// f(value) in an optional, or an empty optional of that type.
+    template <typename F>
+        requires requires(F& f, T& v) {
+            f(v);
+            requires !reference_<decltype(f(v))>;
+        }
+    auto transform(F&& f) & {
+        if (has_) {
+            return optional<decltype(f(data_.value))>{std::forward<F>(f)(data_.value)};
+        }
+        return optional<decltype(f(data_.value))>{};
+    }
+    template <typename F>
+        requires requires(F& f, const T& v) {
+            f(v);
+            requires !reference_<decltype(f(v))>;
+        }
+    auto transform(F&& f) const& {
+        if (has_) {
+            return optional<decltype(f(data_.value))>{std::forward<F>(f)(data_.value)};
+        }
+        return optional<decltype(f(data_.value))>{};
+    }
+    template <typename F>
+        requires requires(F& f, T&& v) {
+            f(std::move(v));
+            requires !reference_<decltype(f(std::move(v)))>;
+        }
+    auto transform(F&& f) && {
+        if (has_) {
+            return optional<decltype(f(std::move(data_.value)))>{std::forward<F>(f)(std::move(data_.value))};
+        }
+        return optional<decltype(f(std::move(data_.value)))>{};
+    }
+    /// f(value), which is an optional itself, or an empty one of that
+    /// type: steps that can each come up empty, one after another.
+    template <typename F>
+        requires requires(F& f, T& v) { { f(v) } -> optional_; }
+    auto and_then(F&& f) & {
+        if (has_) {
+            return std::forward<F>(f)(data_.value);
+        }
+        return value_of_<decltype(f(data_.value))>{}.make();
+    }
+    template <typename F>
+        requires requires(F& f, const T& v) { { f(v) } -> optional_; }
+    auto and_then(F&& f) const& {
+        if (has_) {
+            return std::forward<F>(f)(data_.value);
+        }
+        return value_of_<decltype(f(data_.value))>{}.make();
+    }
+    template <typename F>
+        requires requires(F& f, T&& v) { { f(std::move(v)) } -> optional_; }
+    auto and_then(F&& f) && {
+        if (has_) {
+            return std::forward<F>(f)(std::move(data_.value));
+        }
+        return value_of_<decltype(f(std::move(data_.value)))>{}.make();
+    }
+    /// This optional if it has a value, f() otherwise.
+    template <typename F>
+        requires requires(F& f) { { f() } -> std::same_as<optional>; }
+    optional or_else(F&& f) const& {
+        if (has_) {
+            return *this;
+        }
+        return std::forward<F>(f)();
+    }
+    template <typename F>
+        requires requires(F& f) { { f() } -> std::same_as<optional>; }
+    optional or_else(F&& f) && {
+        if (has_) {
+            return std::move(*this);
+        }
+        return std::forward<F>(f)();
     }
 
 private:

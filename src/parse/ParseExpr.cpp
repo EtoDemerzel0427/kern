@@ -780,6 +780,16 @@ Expr *Parser::parsePrimary() {
   case tok::kw_nullptr:
     consume();
     return Ctx.create<NullptrLiteral>(rangeFrom(Start));
+  case tok::kw_decltype:
+    if (peek().isNot(tok::l_paren)) {
+      error(peek().getLocation(), "expected '(' after 'decltype'");
+      return nullptr;
+    }
+    errorAtCur("'decltype(...)' is a type, and a value cannot be made from "
+               "it directly yet; it can be the type of a variable, as in "
+               "'decltype(x) y = ...', or a template argument, as in "
+               "'optional<decltype(x)>{}'");
+    return nullptr;
   case tok::kw_typename: {
     // "typename T::Kind{}": Kind is a type, which the parser cannot see
     // for a template parameter or an alias.

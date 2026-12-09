@@ -1,0 +1,24 @@
+// '&' and '&&' after the parameters of a member function: what does not
+// fit, and overloads that cannot be told apart.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+struct S {
+  int32_t g() && { return 4; }
+  int32_t k() & { return 4; }
+  int32_t m() & { return 1; }
+  int32_t m() const { return 1; }
+  // CHECK-DAG: :[[@LINE-1]]:11: error: 'm' with these parameters is declared both with and without '&' or '&&' after them
+  // CHECK-DAG: :[[@LINE-3]]:11: note: the other declaration is here
+};
+S make() { return S{}; }
+int32_t main() {
+  S s;
+  int32_t a = s.g();
+  // CHECK-DAG: :[[@LINE-1]]:17: error: cannot call 'g' on an object that is still in use, because it is declared '&&'
+  // CHECK-DAG: note: 'g' is declared here
+  int32_t b = make().k();
+  // CHECK-DAG: :[[@LINE-1]]:22: error: cannot call 'k' on a temporary, because it is declared '&'
+  // CHECK-DAG: note: 'k' is declared here
+  return a + b;
+}
+int32_t free() & { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:16: error: only a member function can have '&' after its parameters

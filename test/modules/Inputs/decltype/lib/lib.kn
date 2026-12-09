@@ -1,0 +1,18 @@
+// The alias is what seed() returns: a change to seed's return type changes
+// the alias, and the users of the alias are compiled again.
+int32_t seed() { return 7; }
+export using Num = decltype(seed());
+
+export template <typename F, typename T>
+auto lift(F f, T v) {
+    decltype(f(v)) result = f(v);
+    return result;
+}
+
+// Ref-qualified members: the symbols of the three differ.
+export struct Holder {
+    int32_t v = 1;
+    int32_t get() & { return v; }
+    int32_t get() const& { return v + 10; }
+    int32_t get() && { return v + 100; }
+};

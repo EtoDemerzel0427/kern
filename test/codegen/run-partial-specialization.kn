@@ -6,6 +6,12 @@
 // RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
 
 extern "C" int32_t printf(const char* fmt, ...);
+
+// "U&&" against "int32_t&" is no match: between the angle brackets it is
+// no forwarding reference, as in C++. Only the lvalue one fits.
+template <typename T> struct RefKind { int32_t k() const { return 0; } };
+template <typename U> struct RefKind<U&> { int32_t k() const { return 1; } };
+template <typename U> struct RefKind<U&&> { int32_t k() const { return 2; } };
 template<typename T> concept Small = sizeof(T) <= 4;
 
 template<typename T> struct Kind { int32_t id() const { return 0; } };
@@ -82,5 +88,8 @@ int32_t main() {
   // CHECK-NEXT: 42 43 1
   Box<Box<int32_t>> b;
   printf(c"%d %d %d\n", b.get(), b.plus(Box<int32_t>{3}), int32_t(b.self() == &b));
+  // CHECK-NEXT: 0 1 2
+  printf(c"%d %d %d\n", RefKind<int32_t>{}.k(), RefKind<int32_t&>{}.k(),
+         RefKind<int32_t&&>{}.k());
   return 0;
 }

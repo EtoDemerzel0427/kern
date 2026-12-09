@@ -281,6 +281,10 @@ private:
                          const llvm::Twine &TypeName);
   /// Whether Tok can begin a type: a built-in type keyword or a class name.
   bool isTypeStart(const Token &Tok) const;
+  /// The number of tokens of "decltype(...)" at Offset, or 0.
+  unsigned decltypeLength(unsigned Offset) const;
+  /// What may follow the name of a type: "*", "* const", "&", "&&".
+  TypeRepr *parseTypeSuffix(TypeRepr *T, llvm::SMLoc Start);
 
   RecordDecl *parseRecordDecl(bool IsSpecialization = false);
   /// Parses one data member or member function. Index is the position a

@@ -94,6 +94,15 @@ void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS) {
        << ']';
     return;
   }
+  if (const auto *D = llvm::dyn_cast<DecltypeTypeRepr>(T)) {
+    // The operand as it is written.
+    llvm::SMRange R = D->getOperand()->getRange();
+    OS << (T->isConst() ? "const " : "") << "decltype("
+       << llvm::StringRef(R.Start.getPointer(),
+                          R.End.getPointer() - R.Start.getPointer())
+       << ')';
+    return;
+  }
   if (llvm::isa<ValueTypeRepr>(T)) {
     // As it is written.
     const char *Start = T->getRange().Start.getPointer();
@@ -551,6 +560,7 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
   New->setParent(Parent);
   New->setAccess(F->getAccess());
   New->setConst(F->isConst());
+  New->setRefQualifier(F->getRefQualifier());
   New->setFunctionKind(F->getFunctionKind());
   New->setMemberInits(F->getMemberInits());
   New->setConstructorIndex(F->getConstructorIndex());

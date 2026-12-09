@@ -336,6 +336,21 @@ public:
   /// const object and the function may be called on one.
   bool isConst() const { return IsConst; }
   void setConst(bool C) { IsConst = C; }
+  /// "f() &" and "f() &&": called only on an lvalue, only on an rvalue
+  /// ("f() const&" on either, as a "const T&" takes both).
+  enum class RefQualifier : uint8_t { None, LValue, RValue };
+  RefQualifier getRefQualifier() const { return RefQual; }
+  void setRefQualifier(RefQualifier Q) { RefQual = Q; }
+  /// Whether the function can be called on an object of this kind.
+  bool acceptsObject(bool IsConst, bool IsRValue) const {
+    if (IsConst && !this->IsConst)
+      return false;
+    if (RefQual == RefQualifier::RValue)
+      return IsRValue;
+    if (RefQual == RefQualifier::LValue)
+      return !IsRValue || this->IsConst;
+    return true;
+  }
   /// For "T C::f() { }" written outside the class: the name C. Empty
   /// otherwise.
   llvm::StringRef getQualifier() const { return Qualifier; }
@@ -450,6 +465,7 @@ private:
   bool IsExternC;
   bool IsVariadic;
   bool IsConst = false;
+  RefQualifier RefQual = RefQualifier::None;
   bool IsStatic = false;
   bool IsClosureConversion = false;
   AccessSpecifier Access = AccessSpecifier::Public;

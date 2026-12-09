@@ -237,6 +237,10 @@ std::string kern::getSymbolName(const FunctionDecl *F) {
     mangleName(F, Name);
   if (F->isConst())
     Name += 'K';
+  if (F->getRefQualifier() == FunctionDecl::RefQualifier::LValue)
+    Name += 'R';
+  else if (F->getRefQualifier() == FunctionDecl::RefQualifier::RValue)
+    Name += 'O';
   for (const ParamDecl *P : F->getParams()) {
     Name += '.';
     // "T&&" that became "X&" because T stands for "X&" (reference

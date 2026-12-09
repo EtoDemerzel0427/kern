@@ -1914,9 +1914,20 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
     return nullptr;
   };
 
-  if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(P))
+  if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(P)) {
+    // A type against a type, "U&&" in "tag<U&&>" against "int32_t&": the
+    // same kind of reference, and the referents match. Here "U&&" is no
+    // forwarding reference (that is for the parameters of a function,
+    // whose arguments are not references), so it says nothing about U.
+    if (A->isReference()) {
+      if (A->isRValueReference() != Ref->isRValue())
+        return true;
+      return deduceTemplateArgs(T, Ref->getReferent(), A->getReferent(),
+                                Deduced, Conflict, Other, Whole);
+    }
     return deduceTemplateArgs(T, Ref->getReferent(), A, Deduced, Conflict,
                               Other, Whole);
+  }
   if (const auto *Ptr = dyn_cast<PointerTypeRepr>(P)) {
     // An argument that is not a pointer says nothing here; converting it
     // to the parameter type reports the mismatch.
@@ -2439,6 +2450,10 @@ public:
         return isa<ValueTypeRepr>(Ar) && bind(I, textOf(Ar, true));
       return textOf(Pr, true) == textOf(Ar, true);
     }
+    if (isa<DecltypeTypeRepr>(Pr))
+      // Compared as it is written, as a value is.
+      return isa<DecltypeTypeRepr>(Ar) && PConst == AConst &&
+             textOf(Pr, true) == textOf(Ar, true);
     if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(Pr)) {
       const auto *Other = dyn_cast<ReferenceTypeRepr>(Ar);
       return Other && Ref->isRValue() == Other->isRValue() &&
@@ -2831,6 +2846,8 @@ void Sema::declareMemberTemplates(RecordDecl *R, TranslationUnit *File) {
       const TemplateDecl *Prev = Templates[J];
       if (Prev->getName() != T->getName() ||
           cast<FunctionDecl>(Prev->getPattern())->isConst() != F->isConst() ||
+          cast<FunctionDecl>(Prev->getPattern())->getRefQualifier() !=
+              F->getRefQualifier() ||
           !haveSameSignature(Prev, T) ||
           !sameConstraint(Prev->getRequiresClause(), T->getRequiresClause()))
         continue;

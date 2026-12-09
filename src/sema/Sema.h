@@ -127,6 +127,8 @@ private:
   /// (spec §3.1). No object has a function type.
   QualType resolveType(const TypeRepr *T, bool AllowAuto = false,
                        bool AllowFunction = false);
+  QualType resolveDecltype(const DecltypeTypeRepr *T);
+  static bool containsDecltype(const TypeRepr *T);
   QualType resolveTypeOnly(const TypeRepr *T, bool AllowAuto);
   QualType resolveFunctionType(const FunctionTypeRepr *T);
 
@@ -389,6 +391,9 @@ private:
     /// const.
     bool HasObject = false;
     bool ObjectIsConst = false;
+    /// The object is a temporary or given up ("std::move(o).f()"): only
+    /// for "f() &&" and "f() const&" to tell apart (spec §5.1).
+    bool ObjectIsRValue = false;
     bool ImplicitThis = false;
     /// The use of an operator, "a + b". The candidates are member and
     /// non-member functions together: a member is called on the first
@@ -1041,6 +1046,9 @@ private:
   /// from a constrained template, or that specialize one, before that
   /// point wait here, with the place that asked for them.
   bool FunctionsDeclared = false;
+  /// The module checkModule was given; templates of other modules are
+  /// instantiated with CurModule set to theirs.
+  const ModuleDecl *CheckedModule = nullptr;
   std::vector<std::pair<RecordDecl *, llvm::SMLoc>> AwaitingConstraint;
   /// Reports that the arguments of the class R, an instantiation or a
   /// specialization, do not satisfy the constraint of its template.

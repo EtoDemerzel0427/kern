@@ -51,7 +51,8 @@ public:
     K_Value,
     K_PackExpansion,
     K_PackIndex,
-    K_Function
+    K_Function,
+    K_Decltype
   };
 
   Kind getKind() const { return TheKind; }
@@ -227,6 +228,24 @@ private:
   TypeRepr *Return;
   llvm::ArrayRef<TypeRepr *> Params;
   bool IsVariadic;
+};
+
+/// "decltype(e)": the type of an expression, which is not evaluated. As
+/// in C++, a name of a variable or of a member written on its own gives
+/// the type it was declared with; anything else, "decltype((x))"
+/// included, gives "T&" for an lvalue, "T&&" for an xvalue and "T" for
+/// a prvalue.
+class DecltypeTypeRepr : public TypeRepr {
+public:
+  DecltypeTypeRepr(Expr *Operand, bool IsConst, llvm::SMRange Range)
+      : TypeRepr(K_Decltype, IsConst, Range), Operand(Operand) {}
+
+  Expr *getOperand() const { return Operand; }
+
+  static bool classof(const TypeRepr *T) { return T->getKind() == K_Decltype; }
+
+private:
+  Expr *Operand;
 };
 
 /// Prints the type the way a C++ programmer would write it.

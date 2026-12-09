@@ -184,6 +184,8 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
     QualType Result = cast<TypeAliasDecl>(Pack->getElements()[*I])->getType();
     return T->isConst() && !Result->isReference() ? Result.withConst() : Result;
   }
+  if (const auto *D = dyn_cast<DecltypeTypeRepr>(T))
+    return resolveDecltype(D);
   if (isa<PackExpansionTypeRepr>(T)) {
     error(T->getRange().Start,
           "'...' expands a parameter pack into a list of template arguments; "
@@ -373,6 +375,107 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
   return B->isConst() ? Result.withConst() : Result;
 }
 
+bool Sema::containsDecltype(const TypeRepr *T) {
+  if (isa<DecltypeTypeRepr>(T))
+    return true;
+  if (const auto *R = dyn_cast<ReferenceTypeRepr>(T))
+    return containsDecltype(R->getReferent());
+  if (const auto *P = dyn_cast<PointerTypeRepr>(T))
+    return containsDecltype(P->getPointee());
+  if (const auto *X = dyn_cast<PackExpansionTypeRepr>(T))
+    return containsDecltype(X->getPattern());
+  if (const auto *F = dyn_cast<FunctionTypeRepr>(T))
+    return containsDecltype(F->getReturnType()) ||
+           llvm::any_of(F->getParams(), containsDecltype);
+  if (const auto *N = dyn_cast<NamedTypeRepr>(T))
+    return (N->getOuter() && containsDecltype(N->getOuter())) ||
+           llvm::any_of(N->getTemplateArgs(), containsDecltype);
+  return false;
+}
+
+QualType Sema::resolveDecltype(const DecltypeTypeRepr *T) {
+  Expr *E = T->getOperand();
+  // "decltype(v)" in a class, outside its member functions: the member
+  // declared before it, as in C++. There is no object, so only the name
+  // on its own can be asked about.
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E);
+      Ref && !CurFunction && CurRecord && Ref->getQualifier().empty() &&
+      !Ref->hasTemplateArgs())
+    if (const FieldDecl *F = CurRecord->findField(Ref->getName())) {
+      if (!F->getType()) {
+        error(E->getRange().Start,
+              "'" + F->getName() + "' is declared further down; 'decltype' "
+              "can only ask about the members before it",
+              E->getRange());
+        return {};
+      }
+      QualType Result = F->getType();
+      return T->isConst() && !Result->isReference() ? Result.withConst()
+                                                    : Result;
+    }
+  // The types of class members and the signatures of functions that are
+  // not templates are worked out before the functions of the module are
+  // all known (spec §2: in layers), and the operand may call any of them.
+  if (!FunctionsDeclared && CurModule == CheckedModule) {
+    error(T->getRange().Start,
+          "'decltype' cannot be used here yet: this type is worked out "
+          "before the functions of the module are known, as the type of a "
+          "class member or in the signature of a function that is not a "
+          "template is; it can be used in function bodies, in function "
+          "templates, and in aliases that only those use",
+          T->getRange());
+    return {};
+  }
+  // Written in the body being checked, the operand is part of it; in a
+  // signature or a member's type it has a record of its own, as a value
+  // template argument does.
+  BodyInfo Own;
+  BodyInfo *Outer = Body;
+  if (!Body || !Body->contains(E))
+    Body = &Own;
+  struct Restore {
+    Sema &S;
+    BodyInfo *Outer;
+    ~Restore() { S.Body = Outer; }
+  } RestoreBody{*this, Outer};
+  // Not evaluated: nothing is called, nothing is captured.
+  llvm::SaveAndRestore InUnevaluated(Unevaluated, true);
+  if (isa<LambdaExpr>(E)) {
+    error(E->getRange().Start,
+          "a lambda has a type no other lambda has, so 'decltype' of one "
+          "written here could not be the type of anything",
+          E->getRange());
+    return {};
+  }
+  QualType Ty = checkExpr(E);
+  if (!Ty)
+    return {};
+
+  QualType Result;
+  // "decltype(x)" and "decltype(o.m)": the type x and m were declared
+  // with, a reference included.
+  const Decl *Named = nullptr;
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
+    Named = Body->declOf(Ref);
+  else if (const auto *Member = dyn_cast<MemberExpr>(E))
+    Named = Body->memberOf(Member);
+  if (const auto *V = llvm::dyn_cast_if_present<VarDecl>(Named))
+    Result = V->isGlobal() ? V->getType() : Body->typeOf(V);
+  else if (const auto *P = llvm::dyn_cast_if_present<ParamDecl>(Named))
+    Result = P->getType();
+  else if (const auto *F = llvm::dyn_cast_if_present<FieldDecl>(Named))
+    Result = F->getType();
+  else if (isLValue(E))
+    Result = Ctx.getReferenceType(Ty);
+  else if (isXValue(E))
+    Result = Ctx.getReferenceType(Ty, /*IsRValue=*/true);
+  else
+    Result = Ty;
+  if (!Result)
+    return {}; // the declaration itself was ill-formed, and said so
+  return T->isConst() && !Result->isReference() ? Result.withConst() : Result;
+}
+
 //===----------------------------------------------------------------------===//
 // Declarations
 //===----------------------------------------------------------------------===//
@@ -389,6 +492,7 @@ void Sema::forEachDecl(llvm::function_ref<void(Decl *)> Fn) {
 void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   ScopeRAII NamespaceScope(*this);
   CurModule = &M;
+  CheckedModule = &M;
   this->InterfaceOnly = InterfaceOnly;
   CurUses = Deps ? &Deps->of(&M) : nullptr;
 
@@ -489,8 +593,9 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   // those nobody in the module uses, so that a mistake in one is reported.
   // An alias may name another one written further down; that one is
   // resolved on the way.
+  // One with "decltype(f())" waits until the functions are known.
   forEachDecl([&](Decl *D) {
-    if (auto *A = dyn_cast<AliasDecl>(D))
+    if (auto *A = dyn_cast<AliasDecl>(D); A && !containsDecltype(A->getTarget()))
       resolveAlias(A, A->getNameLoc());
   });
   // The same for the values of the names of every enum.
@@ -553,6 +658,10 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   // Every function is known: what the constrained class templates used
   // so far require can be checked.
   FunctionsDeclared = true;
+  forEachDecl([&](Decl *D) {
+    if (auto *A = dyn_cast<AliasDecl>(D))
+      resolveAlias(A, A->getNameLoc());
+  });
   for (size_t I = 0; I != AwaitingConstraint.size(); ++I) {
     auto [R, Loc] = AwaitingConstraint[I];
     // What the check looks up belongs to the class, as it does when the
@@ -1441,7 +1550,8 @@ bool Sema::resolveSignature(FunctionDecl *F) {
 
 bool Sema::haveSameParams(const FunctionDecl *A, const FunctionDecl *B) {
   if (A->getParams().size() != B->getParams().size() ||
-      A->isVariadic() != B->isVariadic() || A->isConst() != B->isConst())
+      A->isVariadic() != B->isVariadic() || A->isConst() != B->isConst() ||
+      A->getRefQualifier() != B->getRefQualifier())
     return false;
   // "f(int32_t)" and "f(const int32_t)" are the same function: the const
   // only concerns the function's own copy of the argument.
@@ -1552,6 +1662,28 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
   for (FunctionDecl *Prev : R->getMethods()) {
     if (Prev == M)
       break;
+    // "f() &" and "f() const": with the same parameters either all have
+    // '&' or '&&' or none do, as in C++, since a call on an rvalue could
+    // not choose between "f() &&" and "f() const".
+    if (Prev->getName() == M->getName() && Prev->getReturnType() &&
+        (Prev->getRefQualifier() == FunctionDecl::RefQualifier::None) !=
+            (M->getRefQualifier() == FunctionDecl::RefQualifier::None) &&
+        Prev->getParams().size() == M->getParams().size() &&
+        sameConstraint(Prev->getRequiresClause(), M->getRequiresClause())) {
+      bool SameParams = true;
+      for (size_t I = 0; I != M->getParams().size(); ++I)
+        SameParams &= Prev->getParams()[I]->getType().withoutConst() ==
+                      M->getParams()[I]->getType().withoutConst();
+      if (SameParams) {
+        error(M->getNameLoc(),
+              "'" + M->getName() + "' with these parameters is declared both "
+              "with and without '&' or '&&' after them; either every one has "
+              "one or none does");
+        note(Prev->getNameLoc(), "the other declaration is here");
+        M->setReturnType({});
+        return;
+      }
+    }
     // Two that require different things of the class are told apart by
     // which requirement holds.
     if (Prev->getName() == M->getName() && Prev->getReturnType() &&

@@ -1,0 +1,19 @@
+// decltype in an exported alias and in a function template another module
+// instantiates, and ref-qualified member functions used from another
+// module (spec §4.7, §5.1).
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/decltype %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling lib
+// COLD-DAG:  compiling (root)
+// FIRST:     4 1 11 101 8
+
+// seed() now returns int64_t, so Num is int64_t: the root is compiled
+// again although it never names seed.
+// RUN: cp %S/Inputs/decltype-edits/lib-int64.kn %t/src/lib/lib.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN-DAG:  compiling lib
+// AGAIN-DAG:  compiling (root)
+// SECOND:     8 1 11 101 8

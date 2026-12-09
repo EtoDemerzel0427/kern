@@ -1,0 +1,23 @@
+// decltype: what it can ask about, and where it cannot be used yet.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+int32_t f() { return 1; }
+struct S {
+  decltype(f()) x = 0;
+  // CHECK-DAG: :[[@LINE-1]]:3: error: 'decltype' cannot be used here yet: this type is worked out before the functions of the module are known
+  decltype(later) y = 0;
+  // CHECK-DAG: :[[@LINE-1]]:12: error: 'later' is declared further down; 'decltype' can only ask about the members before it
+  int32_t later = 0;
+};
+decltype(f()) g() { return 2; }
+// CHECK-DAG: :[[@LINE-1]]:1: error: 'decltype' cannot be used here yet
+int32_t main() {
+  decltype(zzz) a = 1;
+  // CHECK-DAG: :[[@LINE-1]]:12: error: use of undeclared name 'zzz'
+  decltype([] { return 1; }) l;
+  // CHECK-DAG: :[[@LINE-1]]:12: error: a lambda has a type no other lambda has
+  auto x = decltype(1){};
+  // CHECK-DAG: :[[@LINE-1]]:12: error: 'decltype(...)' is a type, and a value cannot be made from it directly yet
+  decltype 3 y = 1;
+  // CHECK-DAG: :[[@LINE-1]]:12: error: expected '(' after 'decltype'
+  return 0;
+}

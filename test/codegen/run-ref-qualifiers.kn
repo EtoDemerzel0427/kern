@@ -1,0 +1,24 @@
+// Member functions with '&' and '&&' after their parameters (spec §5.1):
+// which one an lvalue, a const object, a temporary and a moved-from
+// object get.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+struct S {
+  int32_t f() & { return 1; }
+  int32_t f() const& { return 2; }
+  int32_t f() && { return 3; }
+  int32_t g() && { return 4; }
+  int32_t h() const& { return 5; }
+  int32_t operator()() & { return 6; }
+  int32_t operator()() && { return 7; }
+};
+S make() { return S{}; }
+int32_t main() {
+  S s;
+  const S c;
+  // CHECK: 1 2 3 3 4 5 5 6 7
+  printf(c"%d %d %d %d %d %d %d %d %d\n", s.f(), c.f(), make().f(), std::move(s).f(),
+         make().g(), make().h(), s.h(), s(), make()());
+  return 0;
+}

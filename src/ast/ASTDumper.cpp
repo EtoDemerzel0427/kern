@@ -145,6 +145,10 @@ void Dumper::dumpDecl(const Decl *D) {
       type(F->getReturnTypeRepr());
     if (F->isConst())
       OS << " const";
+    if (F->getRefQualifier() == FunctionDecl::RefQualifier::LValue)
+      OS << " &";
+    else if (F->getRefQualifier() == FunctionDecl::RefQualifier::RValue)
+      OS << " &&";
     if (F->isExternC())
       OS << " extern_c";
     if (F->isVariadic())
