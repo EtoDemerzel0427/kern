@@ -1524,6 +1524,10 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
                          "written in the module of a class or enum that its "
                          "parameters are made of");
   }
+  if (Op == "<=>" && !isOrderingType(F->getReturnType()))
+    return Fail("'operator<=>' must return 'std::strong_ordering' or "
+                "'std::partial_ordering', because 'a < b' is worked out "
+                "from it");
   if (Op == "==" && !F->getReturnType()->isBool())
     return Fail("'operator==' must return 'bool', because 'a != b' means "
                 "'!(a == b)'");
@@ -2123,6 +2127,18 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
   // A class without constructors: its members, each a constant. One
   // with constructors would take running them here.
   const RecordDecl *R = T->getRecordDecl();
+  // "text": the two members of a std::string_view, where the characters
+  // are and how many (Sema::stringViewClass).
+  if (const auto *Text = llvm::dyn_cast_or_null<StringLiteral>(E);
+      Text && !Text->isCString()) {
+    ConstValue *Chars = Make(ConstValue::String);
+    Chars->Digits = Body->bytesOf(Text);
+    ConstValue *Size = Make(ConstValue::Int);
+    Size->Int64 = Chars->Digits.size();
+    ConstValue *V = Make(ConstValue::Aggregate);
+    V->Members = Ctx.copyArray<const ConstValue *>({Chars, Size});
+    return V;
+  }
   // Another constant: the same value.
   if (const auto *Ref = llvm::dyn_cast_or_null<DeclRefExpr>(E)) {
     const auto *Other = llvm::dyn_cast_or_null<VarDecl>(Body->declOf(Ref));

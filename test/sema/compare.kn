@@ -1,0 +1,38 @@
+// operator<=> is the one ordering operator a class can declare.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+struct Plain { int32_t x; };
+struct Bad {
+    int32_t x;
+    int32_t operator<=>(const Bad& o) const { return x - o.x; }
+    // CHECK-DAG: :[[@LINE-1]]:13: error: 'operator<=>' must return 'std::strong_ordering' or 'std::partial_ordering', because 'a < b' is worked out from it
+};
+struct Old {
+    int32_t x;
+    bool operator<(const Old& o) const { return x < o.x; }
+    // CHECK-DAG: :[[@LINE-1]]:18: error: '<' cannot be overloaded: '<', '<=', '>' and '>=' are generated from 'operator<=>'; define that one
+};
+struct Eq {
+    int32_t x;
+    std::strong_ordering operator<=>(const Eq& o) const { return x <=> o.x; }
+};
+int32_t main() {
+    Plain a{1}; Plain b{2};
+    bool r1 = a < b;
+    // CHECK-DAG: :[[@LINE-1]]:17: error: operator '<' cannot be applied to 'Plain' and 'Plain': '<' is worked out from 'operator<=>', and none is declared for them
+    auto r2 = a <=> b;
+    // CHECK-DAG: :[[@LINE-1]]:17: error: operator '<=>' cannot be applied to 'Plain' and 'Plain': no 'operator<=>' is declared for them
+    auto r3 = 1 <=> 2.0;
+    // CHECK-DAG: :[[@LINE-1]]:17: error: the operands of '<=>' have different types, 'int32_t' and 'double'; there are no implicit conversions between operands, so convert one of them explicitly
+    bool r4 = true <=> false;
+    // CHECK-DAG: :[[@LINE-1]]:20: error: operator '<=>' cannot be applied to 'bool' and 'bool'
+    Eq e{1}; Eq f{2};
+    bool r5 = e == f;
+    // CHECK-DAG: :[[@LINE-1]]:17: error: operator '==' cannot be applied to 'Eq' and 'Eq': no 'operator==' is declared for them
+    std::strong_ordering o = 1.0 <=> 2.0;
+    // CHECK-DAG: :[[@LINE-1]]:30: error: cannot initialize a variable of type 'std::strong_ordering' with a value of type 'std::partial_ordering'
+    bool r6 = (1 <=> 2) < 0;
+    // CHECK-DAG: :[[@LINE-1]]:25: error: operator '<' cannot be applied to 'std::strong_ordering' and 'int32_t'
+    bool r7 = "abc" < c"abd";
+    return 0;
+}

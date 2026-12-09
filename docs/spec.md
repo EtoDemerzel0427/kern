@@ -61,6 +61,9 @@
   - `\xH`、`\xHH`：一到两位十六进制数字，和 C++ 的常见写法一样。C++ 规定 `\x` 会吃掉后面所有的十六进制数字，所以 `"\x41BC"` 在 C++ 里是一个超出范围的转义。Kern 遇到第三位数字直接报错，不给同一段文本另一种含义。
   - `\x{H...}`：C++23 的带花括号写法，没有上面的歧义，`"\x{41}BC"` 就是 `A` 后面跟着 `BC`。
 - 字符串字面量 `"..."` 的类型是 `std::string_view`，没有末尾的 `\0`。`c"..."` 的类型是 `const char*`，带末尾 `\0`，用于 C 互操作。
+  - 用 `"..."` 的文件要 `import std;`，否则报错并提示加上。编译器按名字找标准库里的 `string_view`，直接填它的两个成员（字符的地址、个数），不经过构造函数；所以 `constexpr std::string_view Name = "kern";` 可以写在命名空间作用域。
+  - `"..."` 不会转换成 `const char*`：`puts("text")` 报错，提示写 `c"text"`。反方向可以，`string_view` 有一个 `implicit` 的构造函数接受 `const char*`（数到 `\0` 为止）。
+  - 相邻的两个字面量不会拼接，C++ 会。
 
 **相对 C++ 删掉的关键字：** `goto`、`register`、`volatile`、`typedef`、`throw`、`catch`、`noexcept`、`typeid`、`dynamic_cast`、`inline`、`explicit`、`new`、`int`、`long`、`short`、`signed`、`unsigned`、`wchar_t`、`char16_t`、`char32_t`、`char8_t`、`NULL`（本来就不是关键字，这里一并列出）。编译器遇到这些词会报错，并提示对应的 Kern 写法。完整的关键字表见 `src/basic/TokenKinds.def`。
 
@@ -706,7 +709,10 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **`operator()`**：只能是成员函数，参数个数不限，可以重载。`o(x)` 里的 `o` 可以是任何表达式（变量、数据成员 `h.add(1)`、函数的返回值 `make()(1)`、临时对象 `Add{3}(4)`），先求值 `o`，再求值实参。同一个类里成员函数和数据成员不能同名，所以 `o.f(x)` 不会有两种读法。
 - **`operator->`**（M5）：只能是没有参数的成员函数，返回一个指针。`p->m` 是 `(p.operator->())->m`。可以有 `const` 和非 `const` 两个版本，按对象选。C++ 允许 `operator->` 返回另一个有 `operator->` 的对象然后接着调，Kern 只接受指针。
 - 转换运算符见 §5.2。
-- 暂时没有的：`operator<=>`（以及由它生成的 `<`、`<=`、`>`、`>=`，要等标准库里的 `std::strong_ordering`）。
+- **`operator<=>`**（M6）：类的大小比较只写这一个。它必须返回 `std::strong_ordering` 或 `std::partial_ordering`。`a < b`、`a <= b`、`a > b`、`a >= b` 都是先调用 `a <=> b` 再看结果，`operator<` 这四个不能自己写。`==` 不从 `<=>` 生成，要另写 `operator==`，和 C++ 对自己写的 `operator<=>` 的规定一样。
+  - 内置类型也有 `<=>`：两个同类型的整数、`char`、指针、同一个枚举得到 `std::strong_ordering`，两个同类型的浮点数得到 `std::partial_ordering`（有一个是 NaN 时是 `unordered`，这时四个关系运算全是 `false`）。`bool` 没有 `<=>`，和它没有 `<` 一样。
+  - **两个结果类型是标准库里的枚举**（`lib/std/compare.kn`），存成 `int8_t`：`less` 是 -1，`equal`（`partial_ordering` 里叫 `equivalent`）是 0，`greater` 是 1，`unordered` 是 2。编译器按名字找它们，所以用 `<=>` 的文件要 `import std;`。C++ 里它们是类，值是静态成员，并且可以和字面量 `0` 比较（`(a <=> b) < 0`）。Kern 里写 `c == std::strong_ordering::less`，或者 `std::is_lt(c)`、`is_lteq`、`is_gt`、`is_gteq`、`is_eq`、`is_neq`；因为是枚举，也可以 `switch`。`strong_ordering` 不会隐式转换成 `partial_ordering`。
+  - 和 C++ 的差别：没有 `= default` 的 `operator<=>` 和 `operator==`（按成员逐个比较）；不会把 `a < b` 反过来试 `b <=> a`，所以左操作数需要转换、而 `operator<=>` 是右操作数的成员函数时找不到，这时把 `operator<=>` 写成非成员函数。
 
 ### 5.7 继承（M8 实现）
 

@@ -64,5 +64,5 @@ void locals(int32_t p) {
     undeclared = 1;
     // CHECK: declarations.kn:[[@LINE-1]]:5: error: use of undeclared name 'undeclared'
     int32_t s = "text";
-    // CHECK: declarations.kn:[[@LINE-1]]:17: error: a string literal has type 'std::string_view', which is not implemented yet
+    // CHECK: declarations.kn:[[@LINE-1]]:17: error: a string literal is a 'std::string_view', and this file does not import 'std'; add 'import std;' at the top of the file, or write c"..." for a 'const char*'
 }

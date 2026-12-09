@@ -208,6 +208,12 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
              "operator for this, but it is not marked 'implicit', so write "
              "'" + toString(To.withoutConst()) + "(...)'";
   }
+  // "puts("text")": the C string is c"text".
+  if (const auto *Text = dyn_cast<StringLiteral>(E);
+      Text && !Text->isCString() && To->isPointer() &&
+      To->getPointee()->isChar())
+    Msg += "; a string literal is a 'std::string_view', whose characters "
+           "do not end with a '\\0'; write c\"...\" for a C string";
   if (isNumericLike(From) && isNumericLike(To))
     Msg += "; only conversions that keep every value happen implicitly, so "
            "write this one out: '" +
@@ -793,6 +799,77 @@ bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
 // Expressions
 //===----------------------------------------------------------------------===//
 
+const ModuleDecl *Sema::importedStd() const {
+  if (CurModule->getNamespace() == "std")
+    return CurModule;
+  for (const ImportDecl &Import : CurFile->getImports())
+    if (Import.Namespace == "std")
+      return Import.Target;
+  return nullptr;
+}
+
+bool Sema::isOrderingType(QualType T) const {
+  if (!T || !T->isEnum())
+    return false;
+  const EnumDecl *E = T->getEnumDecl();
+  return E->getModule()->getNamespace() == "std" && !E->getParentClass() &&
+         (E->getName() == "strong_ordering" ||
+          E->getName() == "partial_ordering");
+}
+
+QualType Sema::orderingType(llvm::SMLoc Loc, bool Partial) {
+  llvm::StringRef Name = Partial ? "partial_ordering" : "strong_ordering";
+  const ModuleDecl *Std = importedStd();
+  if (!Std) {
+    error(Loc, "the result of '<=>' is a 'std::" + Name +
+                   "', and this file does not import 'std'; add 'import "
+                   "std;' at the top of the file");
+    return {};
+  }
+  noteName(Std, Name);
+  auto *E = llvm::dyn_cast_if_present<EnumDecl>(Std->Names.lookup(Name));
+  if (E)
+    completeEnum(E);
+  const EnumeratorDecl *Less = E ? E->findEnumerator("less") : nullptr;
+  const EnumeratorDecl *Greater = E ? E->findEnumerator("greater") : nullptr;
+  if (!E || !E->getUnderlyingType()->isBuiltin(BuiltinTypeKind::Int8) ||
+      !Less || !Greater || int8_t(Less->getValue()) != -1 ||
+      Greater->getValue() != 1) {
+    error(Loc, "the standard library's '" + Name + "' is not the enum the "
+               "compiler expects: an 'int8_t' with 'less' as -1 and "
+               "'greater' as 1");
+    return {};
+  }
+  return E->getType();
+}
+
+const RecordDecl *Sema::stringViewClass(const Expr *Literal) {
+  const ModuleDecl *Std = importedStd();
+  if (!Std) {
+    error(Literal->getLoc(),
+          "a string literal is a 'std::string_view', and this file does not "
+          "import 'std'; add 'import std;' at the top of the file, or write "
+          "c\"...\" for a 'const char*'",
+          Literal->getRange());
+    return nullptr;
+  }
+  noteName(Std, "string_view");
+  const auto *View =
+      llvm::dyn_cast_if_present<RecordDecl>(Std->Names.lookup("string_view"));
+  QualType Chars = Ctx.getPointerType(Ctx.getCharType().withConst());
+  if (!View || View->isUnion() || View->getFields().size() != 2 ||
+      View->getFields()[0]->getType() != Chars ||
+      !View->getFields()[1]->getType() ||
+      !View->getFields()[1]->getType()->isBuiltin(BuiltinTypeKind::Size)) {
+    error(Literal->getLoc(),
+          "the standard library's 'string_view' is not the class the "
+          "compiler expects: its members are a 'const char*' and a 'size_t'",
+          Literal->getRange());
+    return nullptr;
+  }
+  return View;
+}
+
 QualType Sema::checkExpr(Expr *E, QualType Hint) {
   UseLoc = E->getLoc();
   QualType Ty = checkExprOfKind(E, Hint);
@@ -841,20 +918,24 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
 
   case Expr::K_StringLiteral: {
     auto *S = cast<StringLiteral>(E);
-    if (!S->isCString()) {
-      error(E->getLoc(),
-            "a string literal has type 'std::string_view', which is not "
-            "implemented yet; write c\"...\" for a 'const char*'",
-            E->getRange());
-      return {};
-    }
-    llvm::StringRef Body = S->getText().drop_front(2).drop_back(); // c" ... "
+    // c" ... " or " ... "
+    llvm::StringRef Body =
+        S->getText().drop_front(S->isCString() ? 2 : 1).drop_back();
     std::string Bytes;
     if (!decodeLiteralBody(Body, llvm::SMLoc::getFromPointer(Body.data()),
                            Bytes))
       return {};
     this->Body->setBytes(S, Ctx.copyString(Bytes));
-    setType(E, Ctx.getPointerType(Ctx.getCharType().withConst()));
+    if (S->isCString()) {
+      setType(E, Ctx.getPointerType(Ctx.getCharType().withConst()));
+      return typeOf(E);
+    }
+    // "text" is a std::string_view: where the characters are and how
+    // many, without the '\0' that ends a C string.
+    const RecordDecl *View = stringViewClass(E);
+    if (!View)
+      return {};
+    setType(E, View->getType());
     return typeOf(E);
   }
 
@@ -1285,6 +1366,16 @@ QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
       return Invalid();
     return L;
 
+  case BinaryOp::Spaceship:
+    // The operands of '<', and the answer says which way they differ.
+    // Two floating-point numbers can also be unordered: one is a NaN.
+    if (L->isArithmetic() && R->isArithmetic() && L != R)
+      return Mismatch();
+    if (L == R && (L->isArithmetic() || L->isChar() || L->isPointer() ||
+                   L->isEnum()))
+      return orderingType(E->getOpLoc(), L->isFloating());
+    return Invalid();
+
   case BinaryOp::Less:
   case BinaryOp::Greater:
   case BinaryOp::LessEqual:
@@ -1316,10 +1407,6 @@ QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
     return Invalid();
   }
 
-  case BinaryOp::Spaceship:
-    error(E->getOpLoc(), "operator '<=>' is not implemented yet");
-    return {};
-
   case BinaryOp::LogicalAnd:
   case BinaryOp::LogicalOr:
     if (!L->isBool() || !R->isBool())
@@ -1350,16 +1437,19 @@ bool Sema::usesOperatorFunction(BinaryOp Op, QualType L, QualType R) {
 }
 
 QualType Sema::checkOverloadedBinary(BinaryExpr *E) {
-  // "a < b" will be derived from operator<=>, which needs the ordering
-  // types of the standard library.
-  if (E->getOp() >= BinaryOp::Spaceship &&
+  // "a < b" asks operator<=> and looks at the answer (spec §5.6).
+  if (E->getOp() > BinaryOp::Spaceship &&
       E->getOp() <= BinaryOp::GreaterEqual) {
-    error(E->getOpLoc(),
-          llvm::Twine("operator '") + getSpelling(E->getOp()) +
-              "' on class types is not implemented yet; it will be "
-              "generated from 'operator<=>'",
-          {E->getLHS()->getRange(), E->getRHS()->getRange()});
-    return {};
+    Expr *Operands[] = {E->getLHS(), E->getRHS()};
+    const FunctionDecl *F =
+        resolveOperator("<=>", Operands, E->getOpLoc(), E->getRange(), 0, {},
+                        getSpelling(E->getOp()));
+    if (!F)
+      return {};
+    setTarget(E, F);
+    markUsed(F);
+    setType(E, Ctx.getBoolType());
+    return typeOf(E);
   }
   // "a != b" means "!(a == b)" (spec §5.6): it calls operator==.
   BinaryOp Op =
@@ -2571,7 +2661,8 @@ const FunctionDecl *
 Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
                       llvm::SMLoc OpLoc, llvm::SMRange Range,
                       unsigned MarkerParams,
-                      llvm::ArrayRef<FunctionDecl *> Extra) {
+                      llvm::ArrayRef<FunctionDecl *> Extra,
+                      llvm::StringRef Written) {
   std::string Name = ("operator" + Spelling).str();
   llvm::SmallVector<FunctionDecl *, 4> Candidates(Extra.begin(), Extra.end());
   QualType Object = typeOf(Operands[0]); // null for an integer literal
@@ -2690,6 +2781,12 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
             "operator '" + Spelling + "' cannot be applied to " + TypeOf(0) +
                 ": no '" + Name + "' is declared for it",
             Operands[0]->getRange());
+    else if (!Written.empty()) // "a < b", which asks operator<=>
+      error(OpLoc,
+            "operator '" + Written + "' cannot be applied to " + TypeOf(0) +
+                " and " + TypeOf(1) + ": '" + Written + "' is worked out "
+                "from '" + Name + "', and none is declared for them",
+            {Operands[0]->getRange(), Operands[1]->getRange()});
     else
       error(OpLoc,
             "operator '" + Spelling + "' cannot be applied to " + TypeOf(0) +

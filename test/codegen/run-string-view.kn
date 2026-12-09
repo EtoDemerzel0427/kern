@@ -1,0 +1,38 @@
+// A string literal is a std::string_view (spec §1): the address of its
+// characters and how many, with no '\0' to end them.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      [hello] 5
+// CHECK-NEXT: [wor	ld!] 7
+// CHECK-NEXT: [] 0
+// CHECK-NEXT: [yes] 3
+// CHECK-NEXT: [from a C string] 15
+// CHECK-NEXT: [unnamed] 7
+// CHECK-NEXT: [given] 5
+// CHECK-NEXT: 1 0 1 b
+// CHECK-NEXT: 3 16
+// CHECK-NEXT: [hi there] 8
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+void show(std::string_view s) { printf(c"[%.*s] %d\n", int32_t(s.size()), s.data(), int32_t(s.size())); }
+std::string_view pick(bool b) { return b ? "yes" : "no"; }
+constexpr std::string_view Greeting = "hi there";
+struct Named { std::string_view name = "unnamed"; int32_t id = 0; };
+int32_t main() {
+    auto s = "hello";
+    show(s);
+    show("wor\tld!");
+    show("");
+    show(pick(true));
+    show(c"from a C string");
+    Named n; Named m{"given", 2};
+    show(n.name); show(m.name);
+    std::string_view a = "abc";
+    printf(c"%d %d %d %c\n", int32_t(a == "abc"), int32_t(a == "abd"), int32_t("x" != "y"), a[1]);
+    int32_t count = 0;
+    for (char ch : "a\0b") { count += 1; }
+    printf(c"%d %d\n", count, int32_t(sizeof(std::string_view)));
+    show(Greeting);
+    return 0;
+}

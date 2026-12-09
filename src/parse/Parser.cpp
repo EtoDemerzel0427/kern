@@ -2001,6 +2001,7 @@ llvm::StringRef Parser::parseOperatorName() {
   case tok::lesslessequal:
   case tok::greatergreaterequal:
   case tok::equalequal:
+  case tok::spaceship:
   case tok::plusplus:
   case tok::minusminus:
     consume();
@@ -2014,9 +2015,8 @@ llvm::StringRef Parser::parseOperatorName() {
   case tok::greater:
   case tok::lessequal:
   case tok::greaterequal:
-  case tok::spaceship:
-    errorAtCur("ordering comparisons of class types are not implemented yet; "
-               "'<', '<=', '>' and '>=' will be generated from 'operator<=>'");
+    errorAtCur("'" + Op.getText() + "' cannot be overloaded: '<', '<=', '>' "
+               "and '>=' are generated from 'operator<=>'; define that one");
     return {};
   case tok::ampamp:
   case tok::pipepipe:

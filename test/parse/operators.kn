@@ -10,7 +10,7 @@ struct V {
     int32_t& operator[](size_t i) { return x; }
     V operator ++ (int32_t);
     bool operator<(const V& o) const;
-    // CHECK: operators.kn:[[@LINE-1]]:18: error: ordering comparisons of class types are not implemented yet
+    // CHECK: operators.kn:[[@LINE-1]]:18: error: '<' cannot be overloaded: '<', '<=', '>' and '>=' are generated from 'operator<=>'; define that one
     bool operator!=(const V& o) const;
     // CHECK: operators.kn:[[@LINE-1]]:18: error: '!=' cannot be overloaded: 'a != b' always means '!(a == b)'
     bool operator&&(const V& o) const;
@@ -41,7 +41,8 @@ struct V {
 V V::operator+(const V& o) const { return V{x + o.x}; }
 V operator-(const V& a, const V& b) { return std::move(a); }
 bool operator<=>(const V& a, const V& b);
-// CHECK: operators.kn:[[@LINE-1]]:14: error: ordering comparisons of class types are not implemented yet
+bool operator>=(const V& a, const V& b);
+// CHECK: operators.kn:[[@LINE-1]]:14: error: '>=' cannot be overloaded
 extern "C" V operator*(const V& a, const V& b);
 // CHECK: operators.kn:[[@LINE-1]]:1: error: an operator function cannot be extern "C"
 int32_t operator/;

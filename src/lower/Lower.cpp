@@ -1211,6 +1211,17 @@ void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
   case Expr::K_InitList:
     emitInitList(cast<InitListExpr>(E), Dest);
     return;
+  case Expr::K_StringLiteral: {
+    // "text", a std::string_view: the address of the constant bytes and
+    // their number (Sema::stringViewClass).
+    QualType View = typeOf(E);
+    llvm::ArrayRef<FieldDecl *> Fields = View->getRecordDecl()->getFields();
+    llvm::StringRef Bytes = bytesOf(cast<StringLiteral>(E));
+    B.store(B.string(Bytes), B.field(Dest, View, 0), Fields[0]->getType());
+    B.store(B.constInt(Fields[1]->getType(), Bytes.size()),
+            B.field(Dest, View, 1), Fields[1]->getType());
+    return;
+  }
   case Expr::K_Call:
     emitCall(cast<CallExpr>(E), Dest);
     return;
@@ -1653,12 +1664,16 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
   const FunctionDecl *Decl = operatorOf(E);
   llvm::SmallVector<Expr *, 2> Operands;
   bool IsPostfix = false, Negate = false;
+  BinaryOp Relation = BinaryOp::Spaceship; // "a < b": what to ask of a <=> b
   if (const auto *U = dyn_cast<UnaryExpr>(E)) {
     Operands = {U->getOperand()};
     IsPostfix = isPostfix(U->getOp());
   } else if (const auto *Bin = dyn_cast<BinaryExpr>(E)) {
     Operands = {Bin->getLHS(), Bin->getRHS()};
     Negate = Bin->getOp() == BinaryOp::NotEqual; // !(a == b)
+    if (Bin->getOp() > BinaryOp::Spaceship &&
+        Bin->getOp() <= BinaryOp::GreaterEqual)
+      Relation = Bin->getOp();
   } else {
     const auto *Sub = cast<SubscriptExpr>(E);
     Operands = {Sub->getBase(), Sub->getIndex()};
@@ -1697,6 +1712,22 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
   Value Call = emitCallTo(Decl, Args);
   if (ResultIsTemporary)
     pushTemporary(Dest, Decl->getReturnType());
+  // The answer is -1, 0, 1 or, for "unordered", 2 (Sema::orderingType).
+  QualType Int8 = Ctx.getBuiltinType(BuiltinTypeKind::Int8);
+  switch (Relation) {
+  case BinaryOp::Less:
+    return B.binary(Op::Lt, Call, B.constInt(Int8, 0), Int8);
+  case BinaryOp::LessEqual:
+    return B.binary(Op::Le, Call, B.constInt(Int8, 0), Int8);
+  case BinaryOp::Greater:
+    return B.binary(Op::Eq, Call, B.constInt(Int8, 1), Int8);
+  case BinaryOp::GreaterEqual: // 0 or 1
+    return B.binary(Op::Eq,
+                    B.binary(Op::Or, Call, B.constInt(Int8, 1), Int8),
+                    B.constInt(Int8, 1), Int8);
+  default:
+    break;
+  }
   return Negate ? B.unary(Op::Not, Call, Bool) : Call;
 }
 
@@ -1760,6 +1791,22 @@ Value Lowerer::Impl::emitBinaryOp(BinaryOp Operator, Value L, Value R, QualType 
   case BinaryOp::BitOr:
     return B.binary(Op::Or, L, R, LT);
 
+  case BinaryOp::Spaceship: {
+    // (a > b) - (a < b), which LLVM knows as a three-way comparison.
+    QualType Int8 = Ctx.getBuiltinType(BuiltinTypeKind::Int8);
+    QualType As = getRepresentation(LT);
+    Value Result =
+        B.binary(Op::Sub, B.convert(B.binary(Op::Gt, L, R, As), Bool, Int8),
+                 B.convert(B.binary(Op::Lt, L, R, As), Bool, Int8), Int8);
+    if (!As->isFloating())
+      return Result;
+    // Neither is true of a NaN, and nor is "a == b": unordered, 2.
+    Value Unordered = B.binary(Op::Or, B.binary(Op::Ne, L, L, As),
+                               B.binary(Op::Ne, R, R, As), Bool);
+    Value Two = B.binary(Op::Add, B.convert(Unordered, Bool, Int8),
+                         B.convert(Unordered, Bool, Int8), Int8);
+    return B.binary(Op::Add, Result, Two, Int8);
+  }
   case BinaryOp::Less:
     return B.binary(Op::Lt, L, R, LT);
   case BinaryOp::Greater:

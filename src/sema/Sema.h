@@ -368,7 +368,8 @@ private:
   resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
                   llvm::SMLoc OpLoc, llvm::SMRange Range,
                   unsigned MarkerParams = 0,
-                  llvm::ArrayRef<FunctionDecl *> Extra = {});
+                  llvm::ArrayRef<FunctionDecl *> Extra = {},
+                  llvm::StringRef Written = {});
   QualType checkOverloadedBinary(BinaryExpr *E);
   /// Whether "L Op R" is a call to an operator function, by the types of
   /// the operands; either is null for an integer literal.
@@ -838,6 +839,19 @@ private:
   /// "optional", "expected", "unexpected": the name of the class template
   /// of the module std that T was made from. Empty for every other type.
   llvm::StringRef stdTemplateName(QualType T) const;
+  /// std::string_view, the type of "text" (spec §1). The compiler knows
+  /// it by name and by its two members, the address of the first
+  /// character and how many there are. Null after an error: this file
+  /// does not import std.
+  const RecordDecl *stringViewClass(const Expr *Literal);
+  /// The module 'std' as this file sees it, or null.
+  const ModuleDecl *importedStd() const;
+  /// std::strong_ordering or std::partial_ordering, what '<=>' gives
+  /// (spec §5.6): enums of the library stored as an int8_t, -1 for less,
+  /// 0 for equal, 1 for greater and 2 for unordered. Null after an error.
+  QualType orderingType(llvm::SMLoc Loc, bool Partial);
+  /// Whether T is one of the two.
+  bool isOrderingType(QualType T) const;
   QualType checkFold(FoldExpr *E);
 
   /// The enum whose values are being worked out: between its braces its

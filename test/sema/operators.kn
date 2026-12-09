@@ -114,7 +114,7 @@ void g(V a, const V c, V* p) {
     a && a;
     // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: operator '&&' cannot be applied to 'V' and 'V'
     a < a;
-    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: operator '<' on class types is not implemented yet
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: operator '<' cannot be applied to 'V' and 'V': '<' is worked out from 'operator<=>', and none is declared for them
     p + a;
     // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: operator '+' cannot be applied to 'V*' and 'V': no 'operator+' is declared for them
     V* q = &a;

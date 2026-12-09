@@ -150,7 +150,7 @@ std::string mangleOperator(llvm::StringRef Spelling) {
                          .Case("|=", "oR").Case("^=", "eO").Case("<<=", "lS")
                          .Case(">>=", "rS").Case("!", "nt").Case("~", "co")
                          .Case("[]", "ix").Case("()", "cl").Case("++", "pp").Case("--", "mm")
-                         .Case("->", "pt")
+                         .Case("->", "pt").Case("<=>", "ss")
                          .Default(nullptr);
   assert(Code && "the parser accepted an operator without a code");
   return std::string("o") + Code;
