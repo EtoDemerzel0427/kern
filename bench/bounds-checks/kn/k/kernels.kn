@@ -1,0 +1,39 @@
+// Each loop twice: with the checked operator[] and with unchecked().
+import std;
+
+// 1. A sum. The index is below size() by the loop's own condition.
+export int64_t sum_checked(const std::vector<int32_t>& v) {
+    int64_t s = 0;
+    for (size_t i = 0; i < v.size(); i += 1) { s += int64_t(v[i]); }
+    return s;
+}
+export int64_t sum_unchecked(const std::vector<int32_t>& v) {
+    int64_t s = 0;
+    for (size_t i = 0; i < v.size(); i += 1) { s += int64_t(v.unchecked(i)); }
+    return s;
+}
+export int64_t sum_range(const std::vector<int32_t>& v) {
+    int64_t s = 0;
+    for (int32_t x : v) { s += int64_t(x); }
+    return s;
+}
+
+// 2. Two vectors, one bound: nothing says b is as long as a.
+export void axpy_checked(std::vector<int32_t>& a, const std::vector<int32_t>& b, int32_t k) {
+    for (size_t i = 0; i < a.size(); i += 1) { a[i] = a[i] + k * b[i]; }
+}
+export void axpy_unchecked(std::vector<int32_t>& a, const std::vector<int32_t>& b, int32_t k) {
+    for (size_t i = 0; i < a.size(); i += 1) { a.unchecked(i) = a.unchecked(i) + k * b.unchecked(i); }
+}
+
+// 3. An index that comes from data.
+export int64_t gather_checked(const std::vector<int32_t>& v, const std::vector<uint32_t>& idx) {
+    int64_t s = 0;
+    for (size_t i = 0; i < idx.size(); i += 1) { s += int64_t(v[size_t(idx[i])]); }
+    return s;
+}
+export int64_t gather_unchecked(const std::vector<int32_t>& v, const std::vector<uint32_t>& idx) {
+    int64_t s = 0;
+    for (size_t i = 0; i < idx.size(); i += 1) { s += int64_t(v.unchecked(size_t(idx.unchecked(i)))); }
+    return s;
+}

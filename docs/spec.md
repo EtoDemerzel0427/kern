@@ -383,7 +383,7 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 
 **C++ 对应：** C++26 采纳了标准库 hardening，让这些前提条件可以检查，但开不开由实现决定，通常是一个构建选项。Kern 规定一律检查。Google 2024 年报告说，在生产环境中给 C++ 代码打开 libc++ hardening，平均性能开销约 0.3%，因为 LLVM 能消掉大部分检查，比如 `i < v.size()` 循环里的那些。
 
-**代价：** 如果 LLVM 消不掉某个循环里的检查，这个循环可能就没法向量化。等 M6 写出 `vector` 之后要实测一下，结果记到 `cpp-pain-log.md`。
+**代价**（M6 实测，过程和数字在 `cpp-pain-log.md`，程序在 `bench/bounds-checks/`）：下标被循环条件管住的循环（`for (i < v.size()) ... v[i]`），检查被 LLVM 消掉，没有代价。循环条件管不住的检查（同一个循环里的 `b[i]`）还在，但测的那个循环仍然向量化了。下标来自数据的循环（`v[idx[i]]`）检查消不掉：数据在缓存里时慢 2% 左右，数据远大于缓存时慢 11% 到 14%，和打开加固模式的 libc++ 一样。这种地方确认过下标之后写 `unchecked(i)`。
 
 #### `std::string_view` 和 `std::string`（M6）
 
@@ -1593,7 +1593,8 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M4b（已完成） | §8.5：类型包和值包、函数参数包、展开、`sizeof...`、fold、推导；转发引用、引用折叠、`std::forward`；成员包和包下标 | 变参 `print`：`test/codegen/run-variadic.kn`、`run-variadic-templates.kn`、`run-variadic-objects.kn`，`test/sema/variadic.kn`，跨模块：`test/modules/variadic.kn`。`make_unique`：`test/codegen/run-forwarding.kn`、`test/sema/forwarding.kn`。`tuple`：`test/codegen/run-tuple.kn`、`run-member-packs.kn`、`test/sema/member-packs.kn`，跨模块：`test/modules/tuple.kn` |
 | M5 补缺（已完成） | §3.3 的 `constexpr` 常量、§6 的 `[[nodiscard]]`/`[[noreturn]]` 和警告、§8.7 特殊成员函数上的 `requires`、§8.8、§5.2 显式转成类类型、`std::nullopt`、`std::panic` | `test/codegen/run-constants.kn`、`run-conditional-members.kn`、`run-class-deduction.kn`、`run-conversion-to-class.kn`、`run-panic.kn`；`test/sema/constants.kn`、`nodiscard.kn`、`attributes.kn`、`conditional-members.kn`、`class-deduction.kn`；跨模块：`test/modules/constants.kn` |
 | M5（已完成） | §4.6 的 union、§9；为此补上的 §5.2 `implicit` 构造函数和转换运算符、§5.6 `operator->`、可以 import 的 `std` 模块 | `optional`、`expected` 用 Kern 写在 `lib/std/`：`test/codegen/run-optional-expected.kn`。`try`：`test/codegen/run-try.kn`、`run-try-cleanup.kn`、`test/sema/try.kn`，跨模块和增量：`test/modules/try.kn`。union：`test/codegen/run-unions.kn`。转换：`test/codegen/run-implicit.kn`、`run-conversion-operators.kn` |
-| M6 | `std` | `string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写 |
+| M6（已完成） | `std`：`string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写（§4.5、§11）；为此补上的模板参数默认值、`[[no_unique_address]]`、range-for（§7.2）、字符串字面量（§1）、`operator<=>`（§5.6） | `lib/std/` 下的 `memory.kn`、`vector.kn`、`string_view.kn`、`string.kn`、`hash.kn`、`unordered_map.kn`、`compare.kn`；`test/codegen/run-unique-ptr.kn`、`run-std-vector.kn`、`run-std-string.kn`、`run-unordered-map.kn`、`run-range-for.kn`、`run-compare.kn`；边界检查的代价：`bench/bounds-checks/` |
+| M6b | 标准库还缺的三个语言特性：成员函数模板（`emplace_back`、`emplace`、`try_emplace`、`optional::transform`）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③）；内建的 `array<T, N>` 和 `std::span`（§4.5） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');` |
 | M7 | lambda | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })` |
 | M8 | §5.7 | 虚函数和 vtable |
 

@@ -1,0 +1,41 @@
+import std;
+import k;
+extern "C" int32_t printf(const char* fmt, ...);
+extern "C" int32_t atoi(const char* s);
+struct Timespec { int64_t sec = 0; int64_t nsec = 0; };
+extern "C" int32_t clock_gettime(int32_t id, Timespec* t);
+double now() {
+    Timespec t;
+    clock_gettime(6, &t); // CLOCK_MONOTONIC on macOS
+    return double(t.sec) + double(t.nsec) / 1000000000.0;
+}
+int32_t main(int32_t argc, char** argv) {
+    size_t n = size_t(atoi(argv[1]));
+    int32_t reps = atoi(argv[2]);
+    int32_t which = atoi(argv[3]);
+    std::vector<int32_t> a{n};
+    std::vector<int32_t> b{n};
+    std::vector<uint32_t> idx{n};
+    uint32_t seed = 12345;
+    for (size_t i = 0; i < n; i += 1) {
+        a[i] = int32_t(i % 1000);
+        b[i] = int32_t(i % 7);
+        seed = seed * 1664525 + 1013904223;
+        idx[i] = seed % uint32_t(n);
+    }
+    int64_t total = 0;
+    double start = now();
+    for (int32_t r = 0; r < reps; r += 1) {
+        if (which == 0) { total += k::sum_checked(a); }
+        if (which == 1) { total += k::sum_unchecked(a); }
+        if (which == 2) { total += k::sum_range(a); }
+        if (which == 3) { k::axpy_checked(a, b, 3); }
+        if (which == 4) { k::axpy_unchecked(a, b, 3); }
+        if (which == 5) { total += k::gather_checked(a, idx); }
+        if (which == 6) { total += k::gather_unchecked(a, idx); }
+    }
+    double seconds = now() - start;
+    total += int64_t(a[n / 2]);
+    printf(c"%d %.4f %lld\n", which, seconds, total);
+    return 0;
+}
