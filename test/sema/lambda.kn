@@ -1,0 +1,45 @@
+// What a lambda may not capture or do (spec §6).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+struct S {
+    int32_t m = 1;
+    void f() {
+        auto a = [=] { return m; };
+        // CHECK-DAG: :[[@LINE-1]]:31: error: 'm' is a member of 'S', used through 'this', and '[=]' does not capture 'this' (spec §6): it would copy the pointer, not the object; write '[=, this]', or '[=, *this]' for a copy of the object
+        auto b = [] { return this; };
+        // CHECK-DAG: :[[@LINE-1]]:30: error: 'this' is the object of the enclosing member function, and the lambda does not capture 'this'; add 'this' to its capture list
+        auto c = [=, this] { return m; };
+        auto d = [&] { return m; };
+    }
+    int32_t g() { return 0; }
+    void h() { auto e = [] { return g(); }; }
+    // CHECK-DAG: :[[@LINE-1]]:37: error: 'g' is a member function, called on 'this', and the lambda does not capture 'this'; add 'this' to its capture list
+};
+auto bad() {
+    int32_t local = 1;
+    return [&local] { return local; };
+    // CHECK-DAG: :[[@LINE-1]]:13: error: the lambda refers to 'local', which is destroyed when the function returns, and is returned; capture it by copy
+}
+auto bad2(int32_t p) { return [&] { return p; }; }
+// CHECK-DAG: :[[@LINE-1]]:44: error: the lambda refers to 'p', which is destroyed when the function returns, and is returned; capture it by copy
+auto fine(int32_t& r) { return [&r] { return r; }; }
+int32_t main() {
+    int32_t x = 1;
+    auto n = [] { return x; };
+    // CHECK-DAG: :[[@LINE-1]]:26: error: 'x' is a local variable of the enclosing code, and the lambda does not capture it; add 'x' to the capture list to copy it, or '&x' to refer to it
+    auto dup = [x, x] { return 0; };
+    // CHECK-DAG: :[[@LINE-1]]:20: error: 'x' is captured twice
+    auto red = [=, x] { return 0; };
+    // CHECK-DAG: :[[@LINE-1]]:20: error: 'x' is already captured by copy by '=' at the start of the capture list
+    auto u = std::make_unique<int32_t>(1);
+    auto cp = [u] { return 0; };
+    // CHECK-DAG: :[[@LINE-1]]:16: error: 'u' is captured by copy, and an object of type 'std::unique_ptr<int32_t, std::default_delete<int32_t>>' cannot be copied; capture it by reference, '&u', or move it into the lambda: 'u = std::move(u)'
+    auto ok = [&u] { return *u; };
+    auto cm = [x] { x = 2; };
+    // CHECK-DAG: :[[@LINE-1]]:23: error: cannot assign to 'x': the lambda holds a copy of it, which it can only change if it is 'mutable'
+    auto tmp = [&t = 5] { return t; };
+    // CHECK-DAG: :[[@LINE-1]]:22: error: '&t = ...' refers to an object, and this is a temporary value; capture it by copy: 't = ...'
+    auto glob = [main] { return 0; };
+    // CHECK-DAG: :[[@LINE-1]]:18: error: 'main' is not a variable
+    return 0;
+}

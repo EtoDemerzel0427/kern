@@ -311,6 +311,11 @@ public:
   const RecordDecl *getParent() const { return Parent; }
   void setParent(const RecordDecl *R) { Parent = R; }
   bool isMethod() const { return Parent != nullptr; }
+  /// The operator() of a lambda's closure type, or an instance of it.
+  bool isInClosure() const;
+  /// Whether every module that uses the function makes it itself: one
+  /// made from a template, or the operator() of a lambda written in one.
+  bool isMadeByUsers() const;
   /// Meaningful for member functions only.
   AccessSpecifier getAccess() const { return Access; }
   void setAccess(AccessSpecifier A) { Access = A; }
@@ -510,6 +515,53 @@ class PackDecl;
 /// which of them is there (spec §4.6).
 enum class TagKind : uint8_t { Struct, Class, Union };
 
+class LambdaExpr;
+
+/// What a closure type (LambdaExpr) holds, and where it comes from.
+struct ClosureCapture {
+  enum Kind : uint8_t {
+    Copy,     ///< a copy of the variable, or the value of "x = e"
+    Ref,      ///< the variable's address: the member is a pointer
+    This,     ///< the enclosing member function's 'this'
+    CopyThis, ///< a copy of *this
+  };
+  Kind TheKind;
+  const FieldDecl *Field;
+  /// What is copied or referred to: a local variable or parameter of the
+  /// enclosing function, or a member of the closure of an enclosing
+  /// lambda. Null for this, *this and "x = e".
+  const Decl *Source = nullptr;
+  /// "x = e"
+  const Expr *Init = nullptr;
+};
+
+/// The closure type of a lambda (spec §6).
+struct ClosureInfo {
+  const LambdaExpr *Lambda = nullptr;
+  /// The function the lambda is written in: another lambda's operator()
+  /// for one inside another.
+  const FunctionDecl *Enclosing = nullptr;
+  /// The class whose member function the lambda is written in, through
+  /// enclosing lambdas, or null. The body has its access to members, and
+  /// names its members if 'this' is captured.
+  const RecordDecl *Owner = nullptr;
+  llvm::ArrayRef<ClosureCapture> Captures;
+  /// The member holding 'this' (a pointer) or '*this' (a copy), or null.
+  const FieldDecl *ThisField = nullptr;
+  /// For a generic lambda, whose operator() is checked when it is called:
+  /// what the names of the enclosing code it may use stand for, the
+  /// template parameters of the enclosing function and its class.
+  llvm::ArrayRef<Decl *> Outer;
+
+  /// The capture a member of the closure type holds.
+  const ClosureCapture *find(const FieldDecl *F) const {
+    for (const ClosureCapture &C : Captures)
+      if (C.Field == F)
+        return &C;
+    return nullptr;
+  }
+};
+
 /// A class, struct or union definition.
 class RecordDecl : public Decl {
 public:
@@ -703,9 +755,15 @@ public:
   /// from a template is not a member of it (spec §8.7).
   void dropSpecialMember(FunctionDecl *F);
   void setInvalid() { Valid = false; }
+  /// For the closure type of a lambda (spec §6): what it captures. Null
+  /// for every other class.
+  const ClosureInfo *getClosure() const { return Closure; }
+  void setClosure(const ClosureInfo *C) { Closure = C; }
+  bool isClosure() const { return Closure != nullptr; }
   static bool classof(const Decl *D) { return D->getKind() == K_Record; }
 
 private:
+  const ClosureInfo *Closure = nullptr;
   llvm::ArrayRef<PackDecl *> FieldPacks;
   llvm::ArrayRef<FieldDecl *> Fields;
   llvm::ArrayRef<FunctionDecl *> Methods;

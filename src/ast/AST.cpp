@@ -408,6 +408,19 @@ bool kern::FunctionDecl::isInstantiated() const {
                            !Parent->isSpecialization());
 }
 
+bool kern::FunctionDecl::isInClosure() const {
+  return Parent && Parent->isClosure();
+}
+
+bool kern::FunctionDecl::isMadeByUsers() const {
+  for (const FunctionDecl *F = this; F;) {
+    if (F->isInstantiated())
+      return true;
+    F = F->isInClosure() ? F->getParent()->getClosure()->Enclosing : nullptr;
+  }
+  return false;
+}
+
 bool kern::FunctionDecl::isMain() const {
   return !Parent && getName() == "main" &&
          (!getModule() || getModule()->isRoot());

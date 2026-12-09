@@ -8,6 +8,7 @@
 #include "lex/Token.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
@@ -197,6 +198,39 @@ private:
   Expr *parseBuiltinCall(llvm::SMLoc Start);
   Expr *parseTypeTrait(llvm::SMLoc Start);
   Expr *parseRequiresExpr();
+  /// "[captures](params) mutable -> T { body }", at the '['.
+  Expr *parseLambda();
+  /// One entry of a capture list. False after an error.
+  bool parseLambdaCapture(llvm::SmallVectorImpl<LambdaCapture> &Captures);
+
+  /// While the body of a lambda is parsed: the names it uses that are not
+  /// declared inside it, from which semantic analysis works out what it
+  /// captures (LambdaExpr::getUses).
+  struct OpenLambda {
+    /// Where its names start in LambdaLocals.
+    size_t LocalsBase;
+    llvm::SmallVector<NameUse, 8> Uses;
+    llvm::SMLoc ThisUse;
+  };
+  llvm::SmallVector<OpenLambda, 2> OpenLambdas;
+  /// The names declared inside the open lambdas that are in scope,
+  /// innermost last.
+  llvm::SmallVector<llvm::StringRef, 16> LambdaLocals;
+  /// A use of a plain name in an expression, or in a capture list.
+  void noteNameUse(llvm::StringRef Name, llvm::SMRange Range);
+  void noteThisUse(llvm::SMLoc Loc);
+  void noteLocalName(llvm::StringRef Name) {
+    if (!OpenLambdas.empty())
+      LambdaLocals.push_back(Name);
+  }
+  /// For a statement with its own scope: forgets the names declared in it
+  /// when it ends.
+  auto lambdaScope() {
+    return llvm::scope_exit(
+        [this, Size = LambdaLocals.size()] { LambdaLocals.truncate(Size); });
+  }
+  /// How many lambdas the function being parsed has, nested ones too.
+  unsigned NumLambdas = 0;
   /// What follows "requires" in front of a declaration.
   Expr *parseConstraintClause();
   Decl *parseConcept(llvm::SMLoc Start, llvm::ArrayRef<TemplateParam> Params);

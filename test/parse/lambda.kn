@@ -1,0 +1,16 @@
+// Lambda syntax errors.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+void f() {
+    auto a = [x{1}] { return 0; };
+    // CHECK-DAG: :[[@LINE-1]]:16: error: a capture with an initializer is written 'name = value'
+    // CHECK-DAG: :[[@LINE-2]]:19: error: expected an expression
+}
+void g() { auto b = []() const { return 0; }; }
+// CHECK-DAG: :[[@LINE-1]]:26: error: the operator() of a lambda is const unless the lambda is 'mutable'; 'const' is not written
+void h() { auto c = [&, =] { return 0; }; }
+// CHECK-DAG: :[[@LINE-1]]:25: error: the default capture, '=' or '&', comes first in the capture list
+void i(int32_t n) { auto d = [n...] { return 0; }; }
+// CHECK-DAG: :[[@LINE-1]]:32: error: capturing a parameter pack is not implemented yet
+void j() { auto e = [](int32_t x, ...) { return 0; }; }
+// CHECK-DAG: :[[@LINE-1]]:35: error: a lambda cannot take C variadic arguments
+void k() { auto f = [] -> int32_t { return 0; }; }

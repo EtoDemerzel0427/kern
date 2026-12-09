@@ -1,6 +1,7 @@
 #include "ast/Mangle.h"
 
 #include "ast/Decl.h"
+#include "ast/Expr.h"
 #include "ast/Type.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
@@ -69,6 +70,16 @@ void mangleTemplateArgs(const Decl *D, std::string &Out) {
 }
 
 void mangleName(const Decl *D, std::string &Out) {
+  // The closure type of a lambda: Z, the symbol of the function the
+  // lambda is written in with its length in front, E, the lambda's number
+  // in that function, '_', as for an enum declared in a function.
+  if (const auto *R = llvm::dyn_cast<RecordDecl>(D))
+    if (const ClosureInfo *C = R->getClosure()) {
+      std::string Symbol = getSymbolName(C->Enclosing);
+      Out += ("Z" + llvm::Twine(Symbol.size()) + Symbol + "E" +
+              llvm::Twine(C->Lambda->getIndex()) + "_")
+                 .str();
+    }
   Out += (llvm::Twine(D->getName().size()) + D->getName()).str();
   mangleTemplateArgs(D, Out);
 }

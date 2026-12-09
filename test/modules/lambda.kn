@@ -1,0 +1,28 @@
+// Lambdas and modules (spec §6): a lambda in an exported template is made
+// by the module that instantiates it, a generic lambda's operator() by the
+// module that calls it, a lambda in a function of another module checked
+// for its return type by the module whose instance calls it.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/lambda %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling algo
+// COLD-DAG:  compiling (root)
+// FIRST:     3 2 1
+// FIRST-NEXT: 6 15 5
+// FIRST-NEXT: 15
+
+// Only the root changes: algo comes from the cache.
+// RUN: echo "// touched" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// WARM-NOT:  compiling algo
+// WARM:      compiling (root)
+
+// The lambda in count_above changes: the root's instance is made again.
+// RUN: cp %S/Inputs/lambda-edits/algo-wider.kn %t/src/algo/algo.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN-DAG:  compiling algo
+// AGAIN-DAG:  compiling (root)
+// SECOND:     3 3 1

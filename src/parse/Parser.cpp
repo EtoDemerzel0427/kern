@@ -2231,6 +2231,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                              bool OutOfClass) {
   uint32_t FirstExpr = Ctx.getNextExprId();
   NumLocals = 0;
+  NumLambdas = 0;
   bool Nodiscard = std::exchange(PendingNodiscard, false);
   bool Noreturn = std::exchange(PendingNoreturn, false);
   consume(); // '('
@@ -2366,6 +2367,7 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
                                                    bool OutOfClass) {
   uint32_t FirstExpr = Ctx.getNextExprId();
   NumLocals = 0;
+  NumLambdas = 0;
   const char *What = IsDestructor ? "destructor" : "constructor";
   consume(); // '('
   // "Box(const auto& v)" inside the class is a constructor template.
@@ -2652,7 +2654,10 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
     return nullptr;
   }
   Token Name = consume();
-  return parseVarDeclAfterName(Start, IsConstexpr, Type, Name, InForInit);
+  VarDecl *V = parseVarDeclAfterName(Start, IsConstexpr, Type, Name, InForInit);
+  if (V)
+    noteLocalName(V->getName());
+  return V;
 }
 
 // initializer:

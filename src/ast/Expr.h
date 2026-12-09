@@ -122,6 +122,7 @@ public:
     K_PackIndex,
     K_Fold,
     K_Try,
+    K_Lambda,
   };
 
   Kind getKind() const { return TheKind; }
@@ -700,6 +701,81 @@ struct Requirement {
   /// type with one template argument less than the concept takes, or null.
   TypeRepr *Repr = nullptr;
   llvm::SMRange Range;
+};
+
+/// One entry of a lambda's capture list (spec §6).
+struct LambdaCapture {
+  enum Kind : uint8_t {
+    Copy,     ///< "x", or "x = e"
+    Ref,      ///< "&x", or "&x = e"
+    This,     ///< "this": the object, by its address
+    CopyThis, ///< "*this": a copy of the object
+  };
+  Kind TheKind;
+  /// Empty for this and *this.
+  llvm::StringRef Name;
+  llvm::SMRange Range;
+  /// "x = e": a member of the closure made from e rather than a copy of
+  /// (or reference to) a variable of the enclosing code.
+  Expr *Init = nullptr;
+};
+
+/// A name a lambda's body uses that is not declared inside the lambda,
+/// at its first use. What it refers to is known only to semantic
+/// analysis; a local variable of the enclosing code is captured.
+struct NameUse {
+  llvm::StringRef Name;
+  llvm::SMRange Range;
+};
+
+/// "[captures](params) mutable -> T { body }" (spec §6): an object of a
+/// class of its own, the closure type, with a member for each captured
+/// variable and an operator() whose body is the lambda's. Semantic
+/// analysis makes the class, one each time the lambda is checked: the
+/// enclosing function may be a template, made again for each set of
+/// arguments.
+class LambdaExpr : public Expr {
+public:
+  enum class Default : uint8_t { None, Copy, Ref };
+
+  LambdaExpr(Default D, llvm::SMLoc DefaultLoc,
+             llvm::ArrayRef<LambdaCapture> Captures, Decl *Call, bool Mutable,
+             llvm::ArrayRef<NameUse> Uses, llvm::SMLoc ThisUse,
+             unsigned Index, llvm::SMRange Range)
+      : Expr(K_Lambda, Range), Captures(Captures), Uses(Uses), Call(Call),
+        DefaultLoc(DefaultLoc), ThisUse(ThisUse), Index(Index), TheDefault(D),
+        Mutable(Mutable) {}
+
+  /// "[=]" or "[&]" at the start of the capture list.
+  Default getDefault() const { return TheDefault; }
+  llvm::SMLoc getDefaultLoc() const { return DefaultLoc; }
+  llvm::ArrayRef<LambdaCapture> getCaptures() const { return Captures; }
+  /// The operator() as written: a FunctionDecl, or for a generic lambda
+  /// ("auto" parameters, "[]<typename T>") a TemplateDecl. Each closure
+  /// type gets its own copy.
+  Decl *getCall() const { return Call; }
+  bool isMutable() const { return Mutable; }
+  /// The names the body uses that are declared outside it, in the order
+  /// of their first use. Lambdas inside it count: their captures are
+  /// uses of the names in this one.
+  llvm::ArrayRef<NameUse> getUses() const { return Uses; }
+  /// Where the body first uses 'this', or names it in the capture list of
+  /// a lambda inside it; invalid if it does not.
+  llvm::SMLoc getThisUse() const { return ThisUse; }
+  /// Its number among the lambdas of the function it is written in, which
+  /// tells closure types apart in symbol names.
+  unsigned getIndex() const { return Index; }
+  static bool classof(const Expr *E) { return E->getKind() == K_Lambda; }
+
+private:
+  llvm::ArrayRef<LambdaCapture> Captures;
+  llvm::ArrayRef<NameUse> Uses;
+  Decl *Call;
+  llvm::SMLoc DefaultLoc;
+  llvm::SMLoc ThisUse;
+  unsigned Index;
+  Default TheDefault;
+  bool Mutable;
 };
 
 /// "requires(const T& a, const T& b) { a + b; }": whether what is written

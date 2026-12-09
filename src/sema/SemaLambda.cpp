@@ -1,0 +1,550 @@
+//===--- SemaLambda.cpp - Lambdas and their closure types -----------------===//
+//
+// A lambda is an object of a class made for it, the closure type (spec §6):
+// a member for each captured variable, and an operator() whose body is the
+// lambda's. The class is made each time the lambda expression is checked,
+// which for a lambda in a function template is once per instantiation.
+//
+// What a lambda captures is settled before its body is checked: the parser
+// records the names the body uses that are declared outside it
+// (LambdaExpr::getUses), and here they are looked up where the lambda is
+// written. That is also what a generic lambda needs, whose body is checked
+// only when its operator() is called, with types that are known only then.
+//
+//===----------------------------------------------------------------------===//
+
+#include "sema/Sema.h"
+
+#include "ast/ASTContext.h"
+#include "basic/Diagnostic.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/Casting.h"
+#include "llvm/Support/SaveAndRestore.h"
+
+using namespace kern;
+using llvm::cast;
+using llvm::dyn_cast;
+using llvm::isa;
+
+const ClosureInfo *Sema::currentClosure() const {
+  const RecordDecl *Class = currentClass();
+  return Class ? Class->getClosure() : nullptr;
+}
+
+const RecordDecl *Sema::implicitObjectClass() const {
+  if (const ClosureInfo *C = currentClosure())
+    return C->Owner;
+  return currentClass();
+}
+
+QualType Sema::implicitObjectType() const {
+  const ClosureInfo *C = currentClosure();
+  if (!C) {
+    const RecordDecl *R = currentClass();
+    if (!R)
+      return {};
+    QualType T = R->getType();
+    return CurFunction->isConst() ? T.withConst() : T;
+  }
+  if (!C->ThisField)
+    return {};
+  // "[this]": the object the pointer points to, const as it was in the
+  // enclosing member function. "[*this]": the copy, const unless the
+  // lambda is mutable.
+  QualType T = C->ThisField->getType();
+  if (T->isPointer())
+    return T->getPointee();
+  return CurFunction->isConst() ? T.withConst() : T;
+}
+
+bool Sema::isInsideClass(const RecordDecl *R) const {
+  if (currentClass() == R)
+    return true;
+  const ClosureInfo *C = currentClosure();
+  return C && C->Owner == R;
+}
+
+bool Sema::requireCapturedThis(llvm::SMLoc Loc, llvm::SMRange Range,
+                               const llvm::Twine &What) {
+  const ClosureInfo *C = currentClosure();
+  if (!C || C->ThisField)
+    return true;
+  if (C->Lambda->getDefault() == LambdaExpr::Default::Copy)
+    error(Loc,
+          What + ", and '[=]' does not capture 'this' (spec §6): it would "
+                 "copy the pointer, not the object; write '[=, this]', or "
+                 "'[=, *this]' for a copy of the object",
+          Range);
+  else
+    error(Loc,
+          What + ", and the lambda does not capture 'this'; add 'this' to "
+                 "its capture list",
+          Range);
+  return false;
+}
+
+QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
+                                  llvm::SMRange Range) {
+  const RecordDecl *Class = currentClass();
+  const ClosureInfo *C = currentClosure();
+  if (C && llvm::is_contained(Class->getFields(), F)) {
+    // A captured variable. One captured by reference is the object the
+    // member points to: the lambda's constness does not reach it.
+    const ClosureCapture *Cap = C->find(F);
+    if (Cap && Cap->TheKind == ClosureCapture::Ref)
+      return F->getType()->getPointee();
+    QualType Ty = F->getType();
+    return Ty && CurFunction->isConst() ? Ty.withConst() : Ty;
+  }
+  if (C && !requireCapturedThis(Loc, Range,
+                                "'" + F->getName() + "' is a member of '" +
+                                    C->Owner->getName() +
+                                    "', used through 'this'"))
+    return {};
+  // A member named on its own inside a member function means
+  // "this->member". In a const member function *this is const, and so
+  // are its members.
+  QualType Ty = F->getType();
+  if (Ty && implicitObjectType().isConst())
+    Ty = Ty.withConst();
+  return Ty;
+}
+
+namespace {
+/// A capture worked out before the closure type is made.
+struct Wanted {
+  ClosureCapture::Kind Kind;
+  llvm::StringRef Name;
+  llvm::SMRange Range;
+  const Decl *Source = nullptr;
+  const Expr *Init = nullptr;
+  QualType FieldType = {};
+};
+} // namespace
+
+bool Sema::findCaptureSource(llvm::StringRef Name, const Decl *&Source,
+                             QualType &Type) {
+  Source = nullptr;
+  Decl *D = lookup(Name);
+  if (!D)
+    return false;
+  if (auto *V = dyn_cast<VarDecl>(D); V && !V->isGlobal()) {
+    Source = V;
+    Type = Body->typeOf(V).getNonReferenceType();
+    return true;
+  }
+  if (auto *P = dyn_cast<ParamDecl>(D)) {
+    Source = P;
+    Type = P->getType().getNonReferenceType();
+    return true;
+  }
+  // What an enclosing lambda captured.
+  if (currentClosure())
+    if (auto *F = dyn_cast<FieldDecl>(D);
+        F && llvm::is_contained(currentClass()->getFields(), F)) {
+      Source = F;
+      Type = implicitMemberType(F, {}, {});
+      return true;
+    }
+  return false;
+}
+
+QualType Sema::checkLambda(LambdaExpr *E) {
+  if (QualType Done = typeOf(E))
+    return Done;
+  if (!CurFunction) {
+    error(E->getLoc(), "a lambda can only be written inside a function body");
+    return {};
+  }
+  const ClosureInfo *Enclosing = currentClosure();
+  const RecordDecl *Owner = implicitObjectClass();
+  LambdaExpr::Default Default = E->getDefault();
+  llvm::SmallVector<Wanted, 4> Wants;
+  bool Valid = true;
+
+  // 'this', as the enclosing code has it: the pointer of a member
+  // function, or what an enclosing lambda captured.
+  auto ThisType = [&](llvm::SMLoc Loc, llvm::SMRange Range) -> QualType {
+    if (!Owner) {
+      error(Loc, "'this' can only be captured inside a member function",
+            Range);
+      return {};
+    }
+    if (Enclosing && !Enclosing->ThisField) {
+      error(Loc, "the enclosing lambda does not capture 'this', so this one "
+                 "cannot",
+            Range);
+      return {};
+    }
+    return implicitObjectType();
+  };
+  auto Captured = [&](llvm::StringRef Name) -> Wanted * {
+    for (Wanted &W : Wants)
+      if (W.Name == Name)
+        return &W;
+    return nullptr;
+  };
+  auto CapturesThis = [&] {
+    return llvm::any_of(Wants, [](const Wanted &W) {
+      return W.Kind == ClosureCapture::This ||
+             W.Kind == ClosureCapture::CopyThis;
+    });
+  };
+  // A variable of the enclosing code, captured by copy or by reference.
+  auto CaptureVariable = [&](ClosureCapture::Kind Kind, llvm::StringRef Name,
+                             llvm::SMRange Range, const Decl *Source,
+                             QualType Type) -> bool {
+    if (!Type)
+      return false;
+    Wanted W{Kind, Name, Range, Source};
+    if (Kind == ClosureCapture::Ref) {
+      W.FieldType = Ctx.getPointerType(Type);
+    } else {
+      if (Type->isRecord()) {
+        const RecordDecl *R = Type->getRecordDecl();
+        declareSpecialMembers(const_cast<RecordDecl *>(R));
+        if (!R->getCopyConstructor()) {
+          error(Range.Start,
+                "'" + Name + "' is captured by copy, and an object of type '" +
+                    toString(Type.withoutConst()) + "' cannot be copied; "
+                    "capture it by reference, '&" + Name + "', or move it "
+                    "into the lambda: '" + Name + " = std::move(" + Name +
+                    ")'",
+                Range);
+          return false;
+        }
+        markCopyOrMoveUsed(R, /*IsMove=*/false);
+      }
+      markDestroyUsed(Type);
+      W.FieldType = Type;
+    }
+    Wants.push_back(W);
+    return true;
+  };
+
+  // The capture list as written.
+  for (const LambdaCapture &C : E->getCaptures()) {
+    llvm::SMLoc Loc = C.Range.Start;
+    if (C.TheKind == LambdaCapture::This ||
+        C.TheKind == LambdaCapture::CopyThis) {
+      bool Copy = C.TheKind == LambdaCapture::CopyThis;
+      if (CapturesThis()) {
+        error(Loc, "'this' is captured twice", C.Range);
+        Valid = false;
+        continue;
+      }
+      QualType Object = ThisType(Loc, C.Range);
+      if (!Object) {
+        Valid = false;
+        continue;
+      }
+      Wanted W{Copy ? ClosureCapture::CopyThis : ClosureCapture::This, "this",
+               C.Range};
+      if (Copy) {
+        // A copy of the object, made like any other.
+        QualType T = Object.withoutConst();
+        const RecordDecl *R = T->getRecordDecl();
+        declareSpecialMembers(const_cast<RecordDecl *>(R));
+        if (!R->getCopyConstructor()) {
+          error(Loc, "'*this' is a copy of the object, and an object of type '" +
+                         toString(T) + "' cannot be copied",
+                C.Range);
+          Valid = false;
+          continue;
+        }
+        markCopyOrMoveUsed(R, /*IsMove=*/false);
+        markDestroyUsed(T);
+        W.FieldType = T;
+      } else {
+        W.FieldType = Ctx.getPointerType(Object);
+      }
+      Wants.push_back(W);
+      continue;
+    }
+    bool ByRef = C.TheKind == LambdaCapture::Ref;
+    if (Captured(C.Name)) {
+      error(Loc, "'" + C.Name + "' is captured twice", C.Range);
+      Valid = false;
+      continue;
+    }
+    if (C.Init) {
+      // "x = e" and "&x = e": a member made from e, as "auto x = e;" and
+      // "auto& x = e;" would make a variable.
+      QualType T = checkExpr(C.Init);
+      if (!T) {
+        Valid = false;
+        continue;
+      }
+      Wanted W{ByRef ? ClosureCapture::Ref : ClosureCapture::Copy, C.Name,
+               C.Range};
+      W.Init = C.Init;
+      if (T->isVoid() || T->isNullPtr()) {
+        error(C.Init->getLoc(),
+              "cannot work out the type of '" + C.Name + "' from a value of "
+              "type '" + toString(T) + "'",
+              C.Init->getRange());
+        Valid = false;
+        continue;
+      }
+      if (ByRef) {
+        if (!isLValue(C.Init)) {
+          error(C.Init->getLoc(),
+                "'&" + C.Name + " = ...' refers to an object, and this is a "
+                "temporary value; capture it by copy: '" + C.Name + " = ...'",
+                C.Init->getRange());
+          Valid = false;
+          continue;
+        }
+        W.FieldType = Ctx.getPointerType(T);
+      } else {
+        W.FieldType = T.withoutConst();
+        if (!convertTo(C.Init, W.FieldType, ConversionSite::Initialization)) {
+          Valid = false;
+          continue;
+        }
+        markDestroyUsed(W.FieldType);
+      }
+      Wants.push_back(W);
+      continue;
+    }
+    // "[=, x]" says twice that x is copied; C++ rejects it as well.
+    if ((Default == LambdaExpr::Default::Copy && !ByRef) ||
+        (Default == LambdaExpr::Default::Ref && ByRef)) {
+      error(Loc,
+            "'" + C.Name + "' is already captured " +
+                (ByRef ? "by reference by '&'" : "by copy by '='") +
+                " at the start of the capture list",
+            C.Range);
+      Valid = false;
+      continue;
+    }
+    const Decl *Source;
+    QualType Type;
+    if (!findCaptureSource(C.Name, Source, Type)) {
+      Decl *D = lookup(C.Name);
+      if (!D)
+        error(Loc, "use of undeclared name '" + C.Name + "'", C.Range);
+      else if (isa<PackDecl>(D))
+        error(Loc, "capturing a parameter pack is not implemented yet",
+              C.Range);
+      else if (isa<FieldDecl>(D))
+        error(Loc,
+              "'" + C.Name + "' is a member; a lambda uses members through "
+              "'this', so capture 'this', or copy the member: '" + C.Name +
+                  " = " + C.Name + "'",
+              C.Range);
+      else if (auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal())
+        error(Loc,
+              "'" + C.Name + "' is a constant at namespace scope; a lambda "
+              "uses it without capturing it",
+              C.Range);
+      else
+        error(Loc, "'" + C.Name + "' is not a variable", C.Range);
+      Valid = false;
+      continue;
+    }
+    if (!CaptureVariable(ByRef ? ClosureCapture::Ref : ClosureCapture::Copy,
+                         C.Name, C.Range, Source, Type))
+      Valid = false;
+  }
+
+  // The names the body uses from outside. With "[=]" or "[&]" the local
+  // variables among them are captured; without, each has to be in the
+  // capture list. A constexpr variable of a built-in type is a constant
+  // the body can use as it is, as in C++ (where using its value is not an
+  // "odr-use").
+  llvm::SmallVector<Decl *, 2> Constants;
+  for (const NameUse &U : E->getUses()) {
+    if (Captured(U.Name))
+      continue;
+    if (auto *V = llvm::dyn_cast_or_null<VarDecl>(lookup(U.Name));
+        V && !V->isGlobal() && V->isConstexpr() && Body->typeOf(V)) {
+      QualType T = Body->typeOf(V);
+      if (T->isInteger() || T->isBool() || T->isChar() || T->isEnum()) {
+        if (std::optional<llvm::APSInt> Value =
+                evaluate(V->getInitArgs()[0])) {
+          Constants.push_back(Ctx.create<ConstantDecl>(
+              V->getName(), V->getNameLoc(), T.withoutConst(),
+              Value->getZExtValue()));
+          continue;
+        }
+      }
+    }
+    const Decl *Source;
+    QualType Type;
+    if (!findCaptureSource(U.Name, Source, Type))
+      continue; // a global, a function, a member, ...: not captured
+    if (Default == LambdaExpr::Default::None) {
+      error(U.Range.Start,
+            "'" + U.Name + "' is a local variable of the enclosing code, and "
+            "the lambda does not capture it; add '" + U.Name +
+                "' to the capture list to copy it, or '&" + U.Name +
+                "' to refer to it",
+            U.Range);
+      note(E->getLoc(), "the capture list is here");
+      Valid = false;
+      continue;
+    }
+    if (!CaptureVariable(Default == LambdaExpr::Default::Ref
+                             ? ClosureCapture::Ref
+                             : ClosureCapture::Copy,
+                         U.Name, U.Range, Source, Type))
+      Valid = false;
+  }
+  // "[&]" captures 'this' if the body uses it, or a member through it,
+  // as in C++. "[=]" does not (spec §6): the body says so where it uses
+  // it.
+  if (Default == LambdaExpr::Default::Ref && !CapturesThis() && Owner &&
+      (!Enclosing || Enclosing->ThisField)) {
+    bool UsesThis = E->getThisUse().isValid();
+    for (const NameUse &U : E->getUses()) {
+      if (UsesThis)
+        break;
+      if (Captured(U.Name))
+        continue;
+      // A member of the class rather than a capture of an enclosing
+      // lambda.
+      Decl *D = lookup(U.Name);
+      UsesThis = D && ((isa<FieldDecl>(D) &&
+                        !(Enclosing &&
+                          llvm::is_contained(currentClass()->getFields(),
+                                             cast<FieldDecl>(D)))) ||
+                       (isa<FunctionDecl>(D) &&
+                        cast<FunctionDecl>(D)->isMethod()) ||
+                       (isa<TemplateDecl>(D) &&
+                        cast<TemplateDecl>(D)->getOuterClass()));
+    }
+    if (UsesThis)
+      Wants.push_back({ClosureCapture::This, "this", E->getRange(), nullptr,
+                       nullptr, Ctx.getPointerType(implicitObjectType())});
+  }
+  if (!Valid)
+    return {};
+
+  // The closure type.
+  llvm::SmallVector<FieldDecl *, 4> Fields;
+  llvm::SmallVector<ClosureCapture, 4> Captures;
+  auto *Info = Ctx.create<ClosureInfo>();
+  for (const Wanted &W : Wants) {
+    auto *F = Ctx.create<FieldDecl>(nullptr, W.Name, W.Range.Start,
+                                    AccessSpecifier::Private, nullptr,
+                                    unsigned(Fields.size()), W.Range);
+    F->setType(W.FieldType);
+    Fields.push_back(F);
+    Captures.push_back({W.Kind, F, W.Source, W.Init});
+    if (W.Kind == ClosureCapture::This || W.Kind == ClosureCapture::CopyThis)
+      Info->ThisField = F;
+  }
+  Info->Lambda = E;
+  Info->Enclosing = CurFunction;
+  Info->Owner = Owner;
+  Info->Captures = Ctx.copyArray<ClosureCapture>(Captures);
+  // What the enclosing code's names mean that a body checked later still
+  // sees: the template parameters, which are in the scopes in front of the
+  // function's own.
+  llvm::SmallVector<Decl *, 8> Outer;
+  for (size_t I = 1; I < FunctionScopeBase && I < Scopes.size(); ++I)
+    for (auto &Entry : Scopes[I])
+      Outer.push_back(Entry.second);
+  Outer.append(Constants.begin(), Constants.end());
+  Info->Outer = Ctx.copyArray<Decl *>(Outer);
+
+  FunctionDecl *Call = nullptr;
+  TemplateDecl *Generic = nullptr;
+  llvm::SmallVector<FunctionDecl *, 1> Methods;
+  if (auto *T = dyn_cast<TemplateDecl>(E->getCall())) {
+    Generic = Ctx.create<TemplateDecl>(T->getName(), T->getNameLoc(),
+                                       T->getParams(), T->getPattern(),
+                                       T->getRange());
+    Generic->setRequiresClause(T->getRequiresClause());
+    if (T->clauseNamesParams())
+      Generic->setClauseNamesParams();
+    Generic->setModule(CurModule);
+    Generic->setFile(CurFile);
+  } else {
+    Call = cast<FunctionDecl>(
+        cloneSignature(cast<FunctionDecl>(E->getCall()), Ctx, 0));
+    Call->setModule(CurModule);
+    Methods.push_back(Call);
+  }
+  auto *R = Ctx.create<RecordDecl>(
+      "lambda", E->getLoc(), TagKind::Class,
+      Ctx.copyArray<FieldDecl *>(Fields),
+      Ctx.copyArray<FunctionDecl *>(Methods),
+      llvm::ArrayRef<FunctionDecl *>(), nullptr, E->getRange());
+  R->setModule(CurModule);
+  R->setClosure(Info);
+  R->setType(Ctx.createRecordType(R));
+  if (Generic) {
+    Generic->setOuterClass(R);
+    TemplateDecl *Templates[] = {Generic};
+    R->setMemberTemplates(Ctx.copyArray<TemplateDecl *>(Templates));
+  }
+  declareSpecialMembers(R);
+  // A closure type that captures something cannot be assigned, as in C++.
+  if (!Fields.empty()) {
+    R->setCopyAssignment(nullptr);
+    R->setMoveAssignment(nullptr);
+  }
+  setType(E, R->getType());
+
+  if (Call) {
+    Call->setParent(R);
+    if (!resolveSignature(Call))
+      return {};
+    // The body sees what the enclosing function sees from outside it, and
+    // the captures, as members of the closure type; not the enclosing
+    // function's own scopes.
+    std::vector<llvm::StringMap<Decl *>> Hidden(
+        std::make_move_iterator(Scopes.begin() + FunctionScopeBase),
+        std::make_move_iterator(Scopes.end()));
+    Scopes.resize(FunctionScopeBase);
+    if (!Constants.empty()) {
+      Scopes.emplace_back();
+      for (Decl *C : Constants)
+        Scopes.back()[C->getName()] = C;
+    }
+    {
+      llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);
+      llvm::SaveAndRestore<bool> Evaluated(Unevaluated, false);
+      // Also where the enclosing function of another module is checked
+      // only for its return type: the code that gets the closure object
+      // calls this operator(), and it is this module's to make.
+      llvm::SaveAndRestore<bool> MakeCode(OnlyForReturnType, false);
+      checkFunctionBody(Call);
+    }
+    Scopes.resize(FunctionScopeBase);
+    for (auto &Scope : Hidden)
+      Scopes.push_back(std::move(Scope));
+  }
+  return R->getType();
+}
+
+void Sema::checkReturnedLambda(const Expr *Value) {
+  while (const auto *P = dyn_cast<ParenExpr>(Value))
+    Value = P->getInner();
+  const auto *L = dyn_cast<LambdaExpr>(Value);
+  if (!L || !typeOf(L))
+    return;
+  // "return [&] { ... };" refers to variables that die as the function
+  // returns: whatever calls the lambda reads a dead object (spec §6).
+  // A reference variable refers to something else, which may live on.
+  for (const ClosureCapture &C :
+       typeOf(L)->getRecordDecl()->getClosure()->Captures) {
+    if (C.TheKind != ClosureCapture::Ref || !C.Source)
+      continue;
+    QualType T;
+    if (const auto *V = dyn_cast<VarDecl>(C.Source))
+      T = Body->typeOf(V);
+    else if (const auto *P = dyn_cast<ParamDecl>(C.Source))
+      T = P->getType();
+    if (!T || T->isReference())
+      continue;
+    error(C.Field->getNameLoc(),
+          "the lambda refers to '" + C.Field->getName() +
+              "', which is destroyed when the function returns, and is "
+              "returned; capture it by copy",
+          C.Field->getRange());
+    return;
+  }
+}

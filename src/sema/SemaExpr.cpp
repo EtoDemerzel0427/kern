@@ -349,7 +349,7 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
           E->getRange());
     return false;
   }
-  if (Ctor->getAccess() != AccessSpecifier::Public && currentClass() != R) {
+  if (Ctor->getAccess() != AccessSpecifier::Public && !isInsideClass(R)) {
     error(E->getLoc(),
           llvm::Twine("cannot ") + Action + " an object of type '" +
               toString(T.withoutConst()) + "' because its " +
@@ -842,6 +842,19 @@ bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
     return false;
   }
   if (typeOf(E).isConst()) {
+    // A copy a lambda holds, which its operator() sees as const.
+    const auto *Ref = dyn_cast<DeclRefExpr>(ignoreParens(const_cast<Expr *>(E)));
+    const auto *F = Ref ? llvm::dyn_cast_or_null<FieldDecl>(declOf(Ref)) : nullptr;
+    const ClosureInfo *C = currentClosure();
+    if (F && C && C->find(F) && CurFunction->isConst() &&
+        !F->getType().isConst()) {
+      error(OpLoc,
+            llvm::Twine("cannot ") + Action + " '" + F->getName() +
+                "': the lambda holds a copy of it, which it can only "
+                "change if it is 'mutable'",
+            E->getRange());
+      return false;
+    }
     error(OpLoc, llvm::Twine("cannot ") + Action + " a const object",
           E->getRange());
     return false;
@@ -1031,6 +1044,8 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     return checkInitList(cast<InitListExpr>(E));
   case Expr::K_This:
     return checkThis(cast<ThisExpr>(E));
+  case Expr::K_Lambda:
+    return checkLambda(cast<LambdaExpr>(E));
   case Expr::K_Move:
     return checkMove(cast<MoveExpr>(E), Hint);
   case Expr::K_BuiltinCall:
@@ -1137,12 +1152,10 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
   } else if (const auto *P = dyn_cast<ParamDecl>(D)) {
     Ty = P->getType();
   } else if (const auto *F = dyn_cast<FieldDecl>(D)) {
-    // A member named on its own inside a member function means
-    // "this->member". In a const member function *this is const, and so
-    // are its members.
-    Ty = F->getType();
-    if (Ty && CurFunction && CurFunction->isConst())
-      Ty = Ty.withConst();
+    // "this->member", or what a lambda captured.
+    Ty = implicitMemberType(F, E->getLoc(), E->getRange());
+    if (!Ty)
+      return {};
   } else if (!isa<FunctionDecl>(D)) {
     error(E->getLoc(),
           "'" + E->getName() + "' is a " +
@@ -1167,15 +1180,17 @@ QualType Sema::checkDeclRef(DeclRefExpr *E) {
 }
 
 QualType Sema::checkThis(ThisExpr *E) {
-  const RecordDecl *R = currentClass();
+  // Inside a lambda, the object of the member function it is in.
+  const RecordDecl *R = implicitObjectClass();
   if (!R) {
     error(E->getLoc(), "'this' can only be used inside a member function");
     return {};
   }
-  QualType Object = R->getType();
-  if (CurFunction->isConst())
-    Object = Object.withConst();
-  setType(E, Ctx.getPointerType(Object));
+  if (!requireCapturedThis(E->getLoc(), E->getRange(),
+                           "'this' is the object of the enclosing member "
+                           "function"))
+    return {};
+  setType(E, Ctx.getPointerType(implicitObjectType()));
   return typeOf(E);
 }
 
@@ -1830,13 +1845,18 @@ QualType Sema::checkCall(CallExpr *E) {
     if ((F && F->isMethod()) || (Template && Template->getOuterClass())) {
       // A member function called by its bare name is called on *this,
       // which a const member function only has as a const object.
-      if (!collectMemberCandidates(currentClass(), Callee->getName(),
+      if (!requireCapturedThis(Callee->getLoc(), Callee->getRange(),
+                               "'" + Callee->getName() +
+                                   "' is a member function, called on "
+                                   "'this'"))
+        return {};
+      if (!collectMemberCandidates(implicitObjectClass(), Callee->getName(),
                                    {Callee, E, argsOf(E)},
                                    Callee->hasTemplateArgs(), Candidates,
                                    Site))
         return {};
       Site.HasObject = Site.ImplicitThis = true;
-      Site.ObjectIsConst = CurFunction->isConst();
+      Site.ObjectIsConst = implicitObjectType().isConst();
       Found = true;
     } else if (Template && isa<FunctionDecl>(Template->getPattern())) {
       // The functions and the function templates of the name together.
@@ -2151,7 +2171,7 @@ bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
   // functions. (Protected will also admit derived classes once inheritance
   // exists.)
   // CurRecord: where the members of R are declared, outside of a body.
-  if (Access == AccessSpecifier::Public || currentClass() == R ||
+  if (Access == AccessSpecifier::Public || isInsideClass(R) ||
       CurRecord == R)
     return true;
   error(UseLoc, "'" + Member->getName() + "' is a " +
@@ -3241,7 +3261,7 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
   if (!Best)
     return false;
 
-  if (Best->getAccess() != AccessSpecifier::Public && currentClass() != R) {
+  if (Best->getAccess() != AccessSpecifier::Public && !isInsideClass(R)) {
     error(E->getLoc(),
           llvm::Twine("this constructor of '") + R->getName() + "' is " +
               (Best->getAccess() == AccessSpecifier::Private ? "private"

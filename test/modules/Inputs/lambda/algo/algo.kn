@@ -1,0 +1,32 @@
+import std;
+export template <typename T, typename F>
+int32_t count_if(const std::vector<T>& v, F pred) {
+    int32_t n = 0;
+    for (const T& x : v)
+        if (pred(x))
+            ++n;
+    return n;
+}
+
+export template <typename T>
+int32_t count_above(const std::vector<T>& v, T limit) {
+    return count_if(v, [limit](const T& x) { return x > limit; });
+}
+
+export template <typename T>
+auto make_scaler(T k) {
+    return [k](auto x) { return x * k; };
+}
+
+export int32_t local_use() {
+    int32_t hits = 0;
+    auto f = [&hits](int32_t x) { hits += x; };
+    f(2);
+    f(3);
+    return hits;
+}
+
+auto helper(int32_t k) { return [k](int32_t x) { return x + k; }; }
+
+export template <typename T>
+int32_t via_helper(T v) { return helper(10)(int32_t(v)); }

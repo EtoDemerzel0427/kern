@@ -222,6 +222,31 @@ private:
   void emitUnionInit(const RecordDecl *R, const Expr *Value0, Value Dest);
   /// Initializes member F of an object of class R, at Addr, from the
   /// default written for it in the class.
+  /// A lambda (spec §6): its closure object, built in Dest member by
+  /// member from what it captures.
+  void emitLambda(const LambdaExpr *E, Value Dest);
+  /// Inside the operator() of a lambda: the address of the object the
+  /// capture F holds, or refers to.
+  Value emitCaptured(const FieldDecl *F) {
+    const RecordDecl *R = CurDecl->getParent();
+    Value Addr = B.field(ThisValue, R->getType(), F->getIndex());
+    const ClosureCapture *C = R->getClosure()->find(F);
+    if (C && C->TheKind == ClosureCapture::Ref)
+      return B.load(Addr, F->getType());
+    return Addr;
+  }
+  /// The address of the object a member named on its own belongs to:
+  /// 'this', or inside a lambda the object it captured.
+  Value emitImplicitObject() {
+    const RecordDecl *R = CurDecl->getParent();
+    const ClosureInfo *C = R ? R->getClosure() : nullptr;
+    if (!C)
+      return ThisValue;
+    const FieldDecl *F = C->ThisField;
+    Value Addr = B.field(ThisValue, R->getType(), F->getIndex());
+    // "[this]" holds the pointer, "[*this]" a copy of the object.
+    return F->getType()->isPointer() ? B.load(Addr, F->getType()) : Addr;
+  }
   void emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *F,
                              Value Addr);
   /// Initializes the raw storage at Dest as a copy of the object at Src,
@@ -1137,6 +1162,52 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
                    [&](const Cleanup &C) { return C.Partial == Object; });
 }
 
+void Lowerer::Impl::emitLambda(const LambdaExpr *E, Value Dest) {
+  QualType T = typeOf(E);
+  llvm::ArrayRef<ClosureCapture> Captures =
+      T->getRecordDecl()->getClosure()->Captures;
+  // Where a captured variable is: a local of this function, or a capture
+  // of the lambda this one is written in.
+  auto Source = [&](const Decl *D) {
+    if (const auto *F = dyn_cast<FieldDecl>(D))
+      return emitCaptured(F);
+    return Locals.lookup(D);
+  };
+  unsigned Object = ++NumPartialObjects;
+  bool AnyPartial = false;
+  for (size_t I = 0; I != Captures.size(); ++I) {
+    const ClosureCapture &C = Captures[I];
+    QualType FT = C.Field->getType();
+    Value Addr = B.field(Dest, T, C.Field->getIndex());
+    switch (C.TheKind) {
+    case ClosureCapture::Copy:
+      if (C.Init)
+        emitInit(C.Init, Addr, FT);
+      else
+        copyOrMoveOne(Addr, Source(C.Source), FT, /*IsMove=*/false);
+      break;
+    case ClosureCapture::Ref:
+      B.store(C.Init ? emitLValue(C.Init) : Source(C.Source), Addr, FT);
+      break;
+    case ClosureCapture::This:
+      B.store(emitImplicitObject(), Addr, FT);
+      break;
+    case ClosureCapture::CopyThis:
+      copyOrMoveOne(Addr, emitImplicitObject(), FT, /*IsMove=*/false);
+      break;
+    }
+    // A "try" in what a later member is made from can leave the function
+    // before the object is complete (as in emitInitList).
+    if (I + 1 < Captures.size() && needsDestruction(FT)) {
+      Temporaries.push_back({Addr, FT, {}, Object});
+      AnyPartial = true;
+    }
+  }
+  if (AnyPartial)
+    llvm::erase_if(Temporaries,
+                   [&](const Cleanup &C) { return C.Partial == Object; });
+}
+
 Value Lowerer::Impl::emitTry(const TryExpr *E) {
   const TryInfo &T = Info->tryOf(E);
   Value Object = emitObjectAddress(E->getOperand());
@@ -1209,10 +1280,18 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
   switch (E->getKind()) {
   case Expr::K_DeclRef: {
     const Decl *D = declOf(cast<DeclRefExpr>(E));
-    // A data member named inside a member function: this->m.
-    if (const auto *F = dyn_cast<FieldDecl>(D))
-      return B.field(ThisValue, CurDecl->getParent()->getType(),
-                     F->getIndex());
+    // A data member named inside a member function: this->m. Inside a
+    // lambda: a capture, or a member of the object it captured.
+    if (const auto *F = dyn_cast<FieldDecl>(D)) {
+      const RecordDecl *R = CurDecl->getParent();
+      if (const ClosureInfo *C = R->getClosure()) {
+        if (llvm::is_contained(R->getFields(), F))
+          return emitCaptured(F);
+        return B.field(emitImplicitObject(), C->Owner->getType(),
+                       F->getIndex());
+      }
+      return B.field(ThisValue, R->getType(), F->getIndex());
+    }
     // A constant at namespace scope is an object in the program's data.
     if (const auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal())
       return B.global(V);
@@ -1358,6 +1437,9 @@ void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
     return;
   case Expr::K_InitList:
     emitInitList(cast<InitListExpr>(E), Dest);
+    return;
+  case Expr::K_Lambda:
+    emitLambda(cast<LambdaExpr>(E), Dest);
     return;
   case Expr::K_StringLiteral: {
     // "text", a std::string_view: the address of the constant bytes and
@@ -1581,7 +1663,7 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
         T, cast<EnumeratorDecl>(Info->get(E).Target)->getValue());
 
   case Expr::K_This:
-    return ThisValue;
+    return emitImplicitObject();
 
   case Expr::K_Cast: {
     const Expr *Operand = cast<CastExpr>(E)->getOperand();
@@ -1777,7 +1859,7 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
       Args.push_back(Member->isArrow() ? emitRValue(Member->getBase())
                                        : emitObjectAddress(Member->getBase()));
     else
-      Args.push_back(ThisValue); // f(a) inside a member function
+      Args.push_back(emitImplicitObject()); // f(a) inside a member function
   }
   emitCallArgs(Decl, argsOf(E), Args);
 

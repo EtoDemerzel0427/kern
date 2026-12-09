@@ -115,6 +115,20 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
       return M;
     if (TemplateDecl *T = Class->findMemberTemplate(Name))
       return T;
+    // Inside a lambda: the members of the class whose member function it
+    // is written in. They are used through 'this', which the lambda has
+    // to capture; whoever uses one checks that.
+    if (const ClosureInfo *C = Class->getClosure(); C && C->Owner) {
+      const RecordDecl *Owner = C->Owner;
+      if (const FieldDecl *F = Owner->findField(Name))
+        return const_cast<FieldDecl *>(F);
+      if (FunctionDecl *M = Owner->findMethod(Name))
+        return M;
+      if (TemplateDecl *T = Owner->findMemberTemplate(Name))
+        return T;
+      if (EnumDecl *E = Owner->findEnum(Name))
+        return E;
+    }
   }
   // The types declared in the class are also found where its members
   // are declared, outside of any function.
@@ -1788,6 +1802,7 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
 
   // Parameters live in the same scope as the outermost block of the body,
   // so a local variable cannot reuse a parameter's name, as in C++.
+  llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase, Scopes.size());
   ScopeRAII FunctionScope(*this);
   llvm::SmallVector<Decl *, 4> PackElements;
   for (ParamDecl *P : F->getParams()) {
@@ -3002,6 +3017,7 @@ void Sema::checkStmt(Stmt *S) {
     Expr *Value = convertTo(R->getValue(), RetTy, ConversionSite::Return);
     if (!Value)
       return;
+    checkReturnedLambda(Value);
     if (!RetTy->isReference())
       return;
     // The object a returned reference names must outlive the call. Two

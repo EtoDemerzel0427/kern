@@ -114,6 +114,13 @@ void Sema::bindTemplateParams(llvm::ArrayRef<TemplateParam> Params,
 }
 
 void Sema::bindOuterClass(const RecordDecl *R) {
+  // The operator() of a generic lambda sees the template parameters of
+  // the code the lambda is written in.
+  if (const ClosureInfo *C = R ? R->getClosure() : nullptr) {
+    for (Decl *D : C->Outer)
+      Scopes.back()[D->getName()] = D;
+    return;
+  }
   if (!R || !R->getTemplate() || R->isSpecialization())
     return;
   const TemplateDecl *T = R->getTemplate();

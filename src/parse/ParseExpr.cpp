@@ -1,5 +1,6 @@
 #include "ast/ASTContext.h"
 #include "parse/Parser.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/SmallVector.h"
 #include <optional>
 
@@ -908,6 +909,7 @@ Expr *Parser::parsePrimary() {
         Ctx.create<DeclRefExpr>(Name, rangeFrom(Start), llvm::StringRef(),
                                 Ctx.copyArray<TypeRepr *>(TemplateArgs),
                                 HasTemplateArgs);
+    noteNameUse(Name, Ref->getRange());
     // A name that is not a pack of the template can be a member pack of
     // the class.
     if (!HasTemplateArgs && !llvm::is_contained(PackNames, Name))
@@ -922,7 +924,10 @@ Expr *Parser::parsePrimary() {
     return parseNamedCast(CastKind::Const);
   case tok::kw_this:
     consume();
+    noteThisUse(Start);
     return Ctx.create<ThisExpr>(rangeFrom(Start));
+  case tok::l_square:
+    return parseLambda();
   case tok::l_paren: {
     // "(int32_t)x" is a C-style cast, which Kern does not have (spec §4.3).
     // "(int32_t(x))" is fine: parentheses around a functional cast.
@@ -1066,4 +1071,236 @@ Expr *Parser::parsePrimary() {
 
   errorAtCur("expected an expression");
   return nullptr;
+}
+
+//===----------------------------------------------------------------------===//
+// Lambdas
+//===----------------------------------------------------------------------===//
+
+void Parser::noteNameUse(llvm::StringRef Name, llvm::SMRange Range) {
+  if (OpenLambdas.empty())
+    return;
+  // The innermost declaration of the name, if one of the open lambdas
+  // declares it: every lambda opened after that uses a name from outside.
+  size_t DeclaredAt = 0;
+  for (size_t I = LambdaLocals.size(); I-- > 0;)
+    if (LambdaLocals[I] == Name) {
+      DeclaredAt = I + 1;
+      break;
+    }
+  for (OpenLambda &L : OpenLambdas) {
+    if (L.LocalsBase < DeclaredAt)
+      continue;
+    if (llvm::none_of(L.Uses, [&](const NameUse &U) { return U.Name == Name; }))
+      L.Uses.push_back({Name, Range});
+  }
+}
+
+void Parser::noteThisUse(llvm::SMLoc Loc) {
+  for (OpenLambda &L : OpenLambdas)
+    if (!L.ThisUse.isValid())
+      L.ThisUse = Loc;
+}
+
+// capture:
+//   identifier ('=' expression)?
+//   '&' identifier ('=' expression)?
+//   'this'
+//   '*' 'this'
+bool Parser::parseLambdaCapture(
+    llvm::SmallVectorImpl<LambdaCapture> &Captures) {
+  llvm::SMLoc Start = cur().getLocation();
+  if (cur().is(tok::kw_this)) {
+    consume();
+    noteThisUse(Start);
+    Captures.push_back({LambdaCapture::This, {}, rangeFrom(Start)});
+    return true;
+  }
+  if (cur().is(tok::star) && peek().is(tok::kw_this)) {
+    consume();
+    consume();
+    noteThisUse(Start);
+    Captures.push_back({LambdaCapture::CopyThis, {}, rangeFrom(Start)});
+    return true;
+  }
+  bool ByRef = tryConsume(tok::amp);
+  if (cur().isNot(tok::identifier)) {
+    errorAtCur("expected a capture: a variable's name, '&' and a name, "
+               "'this' or '*this'");
+    return false;
+  }
+  Token Name = consume();
+  if (cur().is(tok::ellipsis)) {
+    errorAtCur("capturing a parameter pack is not implemented yet");
+    return false;
+  }
+  LambdaCapture C{ByRef ? LambdaCapture::Ref : LambdaCapture::Copy,
+                  Name.getText(), Name.getRange()};
+  if (tryConsume(tok::equal)) {
+    // "x = e": e belongs to the enclosing code.
+    C.Init = parseAssignment();
+    if (!C.Init)
+      return false;
+  } else if (cur().is(tok::l_brace) || cur().is(tok::l_paren)) {
+    errorAtCur("a capture with an initializer is written 'name = value'");
+    return false;
+  } else {
+    noteNameUse(Name.getText(), Name.getRange());
+  }
+  C.Range = rangeFrom(Start);
+  Captures.push_back(C);
+  return true;
+}
+
+// lambda:
+//   '[' captures? ']' ('<' template-params '>')? ('(' params? ')')?
+//   'mutable'? ('->' type)? compound-stmt
+// captures:
+//   ('=' | '&') (',' capture)*
+//   capture (',' capture)*
+Expr *Parser::parseLambda() {
+  llvm::SMLoc Start = consume().getLocation(); // '['
+  auto Default = LambdaExpr::Default::None;
+  llvm::SMLoc DefaultLoc;
+  if ((cur().is(tok::equal) || cur().is(tok::amp)) &&
+      (peek().is(tok::comma) || peek().is(tok::r_square))) {
+    Default = cur().is(tok::equal) ? LambdaExpr::Default::Copy
+                                   : LambdaExpr::Default::Ref;
+    DefaultLoc = consume().getLocation();
+    if (cur().is(tok::comma))
+      consume();
+    else if (cur().isNot(tok::r_square)) {
+      errorAtCur("expected ',' or ']' after the default capture");
+      return nullptr;
+    }
+  }
+  llvm::SmallVector<LambdaCapture, 4> Captures;
+  if (cur().isNot(tok::r_square)) {
+    do {
+      if ((cur().is(tok::equal) || cur().is(tok::amp)) &&
+          (peek().is(tok::comma) || peek().is(tok::r_square))) {
+        errorAtCur("the default capture, '=' or '&', comes first in the "
+                   "capture list");
+        return nullptr;
+      }
+      if (!parseLambdaCapture(Captures))
+        return nullptr;
+    } while (tryConsume(tok::comma));
+  }
+  if (!expect(tok::r_square, "to close the capture list"))
+    return nullptr;
+
+  // From here on the names belong to the lambda.
+  OpenLambdas.push_back({LambdaLocals.size(), {}, {}});
+  llvm::scope_exit Close([this] {
+    LambdaLocals.truncate(OpenLambdas.back().LocalsBase);
+    OpenLambdas.pop_back();
+  });
+  for (const LambdaCapture &C : Captures)
+    if (C.Init)
+      noteLocalName(C.Name);
+  unsigned Index = NumLambdas++;
+  uint32_t FirstExpr = Ctx.getNextExprId();
+  llvm::SaveAndRestore<unsigned> Locals(NumLocals, 0);
+  size_t FirstInvented = InventedParams.size();
+  size_t OuterPacks = PackUses.size();
+  llvm::SmallVector<llvm::StringRef, 4> OuterTypeNames(TemplateParams.begin(),
+                                                       TemplateParams.end());
+  llvm::scope_exit Restore([&] {
+    TemplateParams.assign(OuterTypeNames.begin(), OuterTypeNames.end());
+    InventedParams.resize(std::min(FirstInvented, InventedParams.size()));
+    // What the body names is no candidate for an expansion around the
+    // lambda.
+    PackUses.resize(std::min(OuterPacks, PackUses.size()));
+  });
+
+  // "[]<typename T>(T x)"
+  llvm::SmallVector<TemplateParam, 2> Params;
+  Expr *Requires = nullptr;
+  bool Explicit = false;
+  if (cur().is(tok::less)) {
+    llvm::SMLoc Less = consume().getLocation();
+    llvm::SmallVector<llvm::StringRef, 2> TypeParams;
+    if (!parseTemplateParams(Less, Params, TypeParams, Requires))
+      return nullptr;
+    TemplateParams.append(TypeParams.begin(), TypeParams.end());
+    for (const TemplateParam &P : Params)
+      noteLocalName(P.Name);
+    Explicit = true;
+  }
+  llvm::SaveAndRestore<bool> InTemplateNow(InTemplate, InTemplate || Explicit);
+
+  llvm::SmallVector<ParamDecl *, 4> CallParams;
+  llvm::SMLoc ParamsLoc = cur().getLocation();
+  if (tryConsume(tok::l_paren)) {
+    llvm::SaveAndRestore<const char *> AutoParams(NoAutoParams, nullptr);
+    if (cur().isNot(tok::r_paren)) {
+      do {
+        if (cur().is(tok::ellipsis)) {
+          errorAtCur("a lambda cannot take C variadic arguments");
+          return nullptr;
+        }
+        ParamDecl *P = parseParam();
+        if (!P)
+          return nullptr;
+        CallParams.push_back(P);
+        noteLocalName(P->getName());
+      } while (tryConsume(tok::comma));
+    }
+    if (!expect(tok::r_paren, "to close the parameter list"))
+      return nullptr;
+  } else if (Explicit) {
+    errorAtCur("expected '(' and the parameters after the template "
+               "parameters");
+    return nullptr;
+  }
+  bool Mutable = tryConsume(tok::kw_mutable);
+  if (cur().is(tok::kw_const)) {
+    errorAtCur("the operator() of a lambda is const unless the lambda is "
+               "'mutable'; 'const' is not written");
+    return nullptr;
+  }
+  // Without "-> T" the body says what the lambda returns.
+  TypeRepr *ReturnType = nullptr;
+  if (tryConsume(tok::arrow)) {
+    ReturnType = parseType();
+    if (!ReturnType)
+      return nullptr;
+  } else {
+    ReturnType = Ctx.create<BuiltinTypeRepr>(BuiltinTypeKind::Auto,
+                                             /*IsConst=*/false,
+                                             llvm::SMRange(ParamsLoc,
+                                                           ParamsLoc));
+  }
+  if (cur().is(tok::kw_requires)) {
+    errorAtCur("a requires-clause on a lambda is not implemented yet");
+    return nullptr;
+  }
+  if (cur().isNot(tok::l_brace)) {
+    errorAtCur("expected '{' to start the body of the lambda");
+    return nullptr;
+  }
+  CompoundStmt *Body;
+  {
+    llvm::SaveAndRestore<bool> ParseBody(SkipBodies, false);
+    Body = parseCompoundStmt();
+  }
+  if (!Body)
+    return nullptr;
+
+  auto *Call = Ctx.create<FunctionDecl>(
+      ReturnType, "operator()", Start, Ctx.copyArray<ParamDecl *>(CallParams),
+      Body, /*IsExternC=*/false, /*IsVariadic=*/false, rangeFrom(Start));
+  Call->setConst(!Mutable);
+  Call->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
+  Call->setNumLocals(NumLocals);
+  Decl *CallDecl = Call;
+  if (Explicit || InventedParams.size() != FirstInvented)
+    CallDecl = wrapInventedParams(Call, Params, Requires, FirstInvented, Start);
+
+  OpenLambda &Own = OpenLambdas.back();
+  return Ctx.create<LambdaExpr>(
+      Default, DefaultLoc, Ctx.copyArray<LambdaCapture>(Captures), CallDecl,
+      Mutable, Ctx.copyArray<NameUse>(Own.Uses), Own.ThisUse, Index,
+      rangeFrom(Start));
 }

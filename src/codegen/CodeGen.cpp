@@ -413,7 +413,7 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
   // A function made from a template belongs to no module in particular:
   // every module that uses one has a copy, and the linker keeps one
   // (spec §8.1).
-  if (F->isInstantiated() && F->getBody())
+  if (F->isMadeByUsers() && F->getBody())
     Fn->setLinkage(llvm::Function::LinkOnceODRLinkage);
   if (Indirect) {
     Fn->addParamAttr(0, llvm::Attribute::getWithStructRetType(
@@ -485,7 +485,7 @@ void CodeGen::emitFunction(const kir::Function &F) {
   // Only here, where the function gets its body: no other module can call
   // it (spec §2.7), so the symbol stays in this object file and the
   // optimizer is free to inline every call and drop the function.
-  if (Decl->isInternal() && !Decl->isInstantiated())
+  if ((Decl->isInternal() || Decl->isInClosure()) && !Decl->isMadeByUsers())
     CurFn->setLinkage(llvm::Function::InternalLinkage);
   TrapBlock = nullptr;
   Values.assign(F.getNumInsts(), nullptr);

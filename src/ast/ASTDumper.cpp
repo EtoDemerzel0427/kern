@@ -546,6 +546,43 @@ void Dumper::dumpExpr(const Expr *E) {
     dump(cast<ParenExpr>(E)->getInner());
     return;
   }
+  case Expr::K_Lambda: {
+    const auto *L = cast<LambdaExpr>(E);
+    header("LambdaExpr", E->getLoc()) << " [";
+    const char *Sep = "";
+    if (L->getDefault() != LambdaExpr::Default::None) {
+      OS << (L->getDefault() == LambdaExpr::Default::Copy ? "=" : "&");
+      Sep = ", ";
+    }
+    for (const LambdaCapture &C : L->getCaptures()) {
+      OS << Sep;
+      Sep = ", ";
+      switch (C.TheKind) {
+      case LambdaCapture::This:
+        OS << "this";
+        continue;
+      case LambdaCapture::CopyThis:
+        OS << "*this";
+        continue;
+      case LambdaCapture::Ref:
+        OS << '&';
+        break;
+      case LambdaCapture::Copy:
+        break;
+      }
+      OS << C.Name << (C.Init ? " = ..." : "");
+    }
+    OS << ']';
+    if (L->isMutable())
+      OS << " mutable";
+    exprType(E) << '\n';
+    Indent I(*this);
+    for (const LambdaCapture &C : L->getCaptures())
+      if (C.Init)
+        dump(C.Init);
+    dump(L->getCall());
+    return;
+  }
   case Expr::K_Try: {
     header("TryExpr", E->getLoc());
     exprType(E) << '\n';

@@ -1,0 +1,78 @@
+// Lambdas in templates and generic lambdas (spec §6): a closure type for
+// each instantiation, the template parameters of the enclosing code, a
+// lambda returned from a function, copying and destroying a closure.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      7 12
+// CHECK-NEXT: 21 42
+// CHECK-NEXT: 4 -4
+// CHECK-NEXT: copy 7
+// CHECK-NEXT: copy 7
+// CHECK-NEXT: move 7
+// CHECK-NEXT: 7 7
+// CHECK-NEXT: dtor 7
+// CHECK-NEXT: dtor 7
+// CHECK-NEXT: dtor 7
+// CHECK-NEXT: 123
+// CHECK-NEXT: 6
+// CHECK-NEXT: 120
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Loud {
+    int32_t v;
+    Loud(int32_t x) : v(x) {}
+    Loud(const Loud& o) : v(o.v) { printf(c"copy %d\n", v); }
+    Loud(Loud&& o) : v(o.v) { o.v = 0; printf(c"move %d\n", v); }
+    ~Loud() { if (v != 0) printf(c"dtor %d\n", v); }
+};
+
+template <typename T, size_t N>
+T scaled(T x) {
+    auto f = [x](auto k) { return T(k) * x + T(N); };
+    return f(2);
+}
+
+template <typename T>
+struct Box {
+    T v;
+    template <typename U>
+    U as() const { return [this] { return U(v); }(); }
+    T twice() const { return [&] { return v + v; }(); }
+};
+
+auto pick(bool b) {
+    return [b](int32_t x) {
+        if (b)
+            return x;
+        return -x;
+    };
+}
+
+int32_t main() {
+    printf(c"%d %lld\n", scaled<int32_t, 1>(3), scaled<int64_t, 2>(int64_t(5)));
+    Box<int32_t> b{21};
+    printf(c"%lld %d\n", b.as<int64_t>(), b.twice());
+    printf(c"%d %d\n", pick(true)(4), pick(false)(4));
+    {
+        Loud l{7};
+        auto f = [l] { return l.v; };
+        auto g = f;
+        auto h = std::move(f);
+        printf(c"%d %d\n", g(), h());
+    }
+    auto deep = [](auto x) {
+        return [x](auto y) { return [x, y](auto z) { return x * 100 + y * 10 + z; }; };
+    };
+    printf(c"%d\n", deep(1)(2)(3));
+    int32_t sum = 0;
+    auto each = [&](auto v) { sum += int32_t(v); };
+    each(1);
+    each(int64_t(2));
+    each(uint8_t(3));
+    printf(c"%d\n", sum);
+    auto self = [](auto& me, int32_t n) -> int32_t { return n <= 1 ? 1 : n * me(me, n - 1); };
+    printf(c"%d\n", self(self, 5));
+    return 0;
+}

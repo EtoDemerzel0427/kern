@@ -279,6 +279,43 @@ private:
   QualType checkCast(CastExpr *E);
   QualType checkMember(MemberExpr *E);
   QualType checkThis(ThisExpr *E);
+
+  //===--- Lambdas (SemaLambda.cpp) ---------------------------------------===//
+
+  /// Makes the closure type of the lambda and checks its body, unless it
+  /// is generic.
+  QualType checkLambda(LambdaExpr *E);
+  /// "return [&x] { ... };" where x is a local variable: an error.
+  void checkReturnedLambda(const Expr *Value);
+  /// The closure type whose operator() is being checked, or null.
+  const ClosureInfo *currentClosure() const;
+  /// The class of the object a member named on its own belongs to: the
+  /// current class, or inside a lambda the class whose member function
+  /// it is written in. Null if there is none.
+  const RecordDecl *implicitObjectClass() const;
+  /// The type of that object, const if it is const there; null inside a
+  /// lambda that does not capture 'this'.
+  QualType implicitObjectType() const;
+  /// Whether the code being checked has the access of R's members: it is
+  /// in a member function of R, or in a lambda inside one.
+  bool isInsideClass(const RecordDecl *R) const;
+  /// Inside a lambda: false, with an error that begins with What, if it
+  /// does not capture 'this'.
+  bool requireCapturedThis(llvm::SMLoc Loc, llvm::SMRange Range,
+                           const llvm::Twine &What);
+  /// The type of "member" named on its own: a member of the current
+  /// class, a capture of the current lambda, or a member of the object a
+  /// lambda captured. Null after an error.
+  QualType implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
+                              llvm::SMRange Range);
+  /// What a lambda being made would capture for Name: a local variable or
+  /// parameter of the enclosing function, or a capture of an enclosing
+  /// lambda, and the type of the object. False if Name is none of these.
+  bool findCaptureSource(llvm::StringRef Name, const Decl *&Source,
+                         QualType &Type);
+  /// Where the scopes of the function being checked start in Scopes; the
+  /// ones in front belong to the namespace and the template parameters.
+  size_t FunctionScopeBase = 1;
   /// Checks the left side of "o.m" or "p->m". Returns the class of the
   /// object and says whether the object is const and whether it is an
   /// lvalue; returns null after reporting an error.

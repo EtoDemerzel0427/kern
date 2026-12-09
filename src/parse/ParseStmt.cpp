@@ -131,6 +131,7 @@ CompoundStmt *Parser::parseCompoundStmt() {
   consume(); // '{'
   llvm::scope_exit Forget(
       [&, Size = LocalTypeNames.size()] { LocalTypeNames.resize(Size); });
+  auto Names = lambdaScope();
 
   llvm::SmallVector<Stmt *, 16> Body;
   while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
@@ -193,6 +194,7 @@ Stmt *Parser::parseStaticAssert() {
 //   ('else' statement)?
 Stmt *Parser::parseIfStmt() {
   llvm::SMLoc Start = cur().getLocation();
+  auto Names = lambdaScope();
   consume(); // 'if'
 
   bool IsConstexpr = tryConsume(tok::kw_constexpr);
@@ -233,6 +235,7 @@ Stmt *Parser::parseIfStmt() {
 // while-stmt:
 //   'while' '(' expression ')' statement
 Stmt *Parser::parseWhileStmt() {
+  auto Names = lambdaScope();
   llvm::SMLoc Start = cur().getLocation();
   consume(); // 'while'
 
@@ -257,6 +260,7 @@ Stmt *Parser::parseWhileStmt() {
 // label:
 //   'case' expression ':' | 'default' ':'
 Stmt *Parser::parseSwitchStmt() {
+  auto Names = lambdaScope();
   llvm::SMLoc Start = cur().getLocation();
   consume(); // 'switch'
 
@@ -352,6 +356,7 @@ Stmt *Parser::parseUsingEnum() {
 // do-stmt:
 //   'do' statement 'while' '(' expression ')' ';'
 Stmt *Parser::parseDoStmt() {
+  auto Names = lambdaScope();
   llvm::SMLoc Start = cur().getLocation();
   consume(); // 'do'
 
@@ -378,6 +383,7 @@ Stmt *Parser::parseDoStmt() {
 //   ';' | var-decl | expression ';'
 Stmt *Parser::parseForStmt() {
   llvm::SMLoc Start = cur().getLocation();
+  auto Names = lambdaScope();
   consume(); // 'for'
 
   if (!expect(tok::l_paren, "after 'for'"))
