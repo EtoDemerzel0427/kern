@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "ast/Interface.h"
+#include "ast/Mangle.h"
 #include "basic/Diagnostic.h"
 #include "lex/Lexer.h"
 #include "parse/Parser.h"
@@ -509,14 +510,17 @@ template <typename FnT> static void forEachDefinition(const ModuleDecl &M, FnT F
 
 kir::Module Compilation::getKIR(const ModuleDecl &M) const {
   kir::Module Out;
+  const kir::Function *User = nullptr;
   auto Add = [&](const FunctionDecl *F) {
     auto It = KIR.find(F);
     // Every body the program uses was checked, and lowered right after.
     // Going on without one would fail at link time, far from the cause.
     if (It == KIR.end())
       llvm::report_fatal_error(
-          llvm::Twine("kernc: internal error: '") + F->getName() +
-          "' is used but its body was never checked");
+          llvm::Twine("kernc: internal error: '") + getSymbolName(F) +
+          "' is used" +
+          (User ? " by '" + getSymbolName(User->getDecl()) + "'" : std::string()) +
+          " but its body was never checked");
     Out.Functions.push_back(It->second.get());
   };
   forEachDefinition(M, Add);
@@ -527,8 +531,10 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
   for (size_t I = 0; I != Out.Functions.size(); ++I)
     for (const FunctionDecl *Callee : Out.Functions[I]->getCallees())
       if (Callee->isInstantiated() && Callee->getBody() &&
-          Seen.insert(Callee).second)
+          Seen.insert(Callee).second) {
+        User = Out.Functions[I];
         Add(Callee);
+      }
   // Semantic analysis decided which functions no other module can call
   // (Sema::computeLinkage). If it was wrong the linker would say so, with
   // a symbol name and nothing else.

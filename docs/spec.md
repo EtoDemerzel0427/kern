@@ -400,6 +400,33 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 - `[]`、`front`、`back`、`pop_back` 检查，`substr`、`insert`、`erase`、`remove_prefix`、`remove_suffix` 的位置也检查，失败时的处理和 `vector` 一样。
 - 和 C++ 的差别：没有 `basic_string` 模板、`wstring`、`u8string`、分配器和 `char_traits`；没有 `npos`；没有 `replace`、`find_first_of` 这一族、`compare`、`rfind(string_view)`、流的 `<<`；`to_string` 没有浮点数的版本；没有 `"..."s` 和 `"..."sv` 后缀。
 
+#### `std::hash` 和 `std::unordered_map<K, V, H>`（M6）
+
+源码在 `lib/std/hash.kn` 和 `lib/std/unordered_map.kn`。
+
+- **`std::hash<T>`** 是只声明不定义的类模板，每个能做键的类型有一个全特化，里面是 `size_t operator()(const T&) const`。库里有的：整数类型、`bool`、`char`、`std::string`、`std::string_view`。自己的类型在自己的模块里写特化（§8.3 的规则就是为这个定的）：
+
+  ```cpp
+  template <> struct std::hash<Point> {
+      size_t operator()(const Point& p) const {
+          return std::hash_combine(std::hash<int32_t>{}(p.x), std::hash<int32_t>{}(p.y));
+      }
+  };
+  ```
+
+  - 整数的 `hash` 就是这个数本身，和 libstdc++、libc++ 一样。`unordered_map` 在用之前会再混一次（乘一个常数再折叠），所以 `hash` 写得分布不好也不会让表退化。字符串用 `std::hash_bytes`，每次读 8 个字节。
+  - 没有偏特化，所以没有 `hash<T*>`、`hash<pair<A, B>>`、`hash<vector<T>>`，枚举也要自己写特化。
+  - `hash` 的结果每次运行都一样，没有随机种子：键由外部输入决定时，可以被人构造出大量冲突。C++ 的标准库也是这样，Rust 的 `HashMap` 默认用带随机种子的 SipHash。
+- **`unordered_map` 是开放寻址的表，不是 C++ 的"每个元素一个节点、桶里挂链表"。** 元素（`std::pair<const K, V>`）连续放在一块内存里，另有一块内存给每个位置一个字节：空、已删除，或者这个位置上的键的 hash 的 7 位。查找从 hash 指定的位置开始往后逐个看这些字节，7 位相同才去比较键，遇到"空"就是没有。最多装到 7/8 满，再多就把容量翻倍。这是 `absl::flat_hash_map` 和 Rust `HashMap` 的做法，少了它们一次比较一组字节（SSE2/NEON）的那一步。
+  - **为什么不照 C++ 做**：C++ 标准保证指向元素的引用在元素被删之前一直有效，还规定了桶的接口，这两条把实现钉死在节点上，代价是每次插入一次分配、每次查找多追一次指针。Kern 不给这个保证。
+  - **代价**：表扩容之后，之前拿到的引用、指针、迭代器都失效（插入可能引起扩容），和 `vector` 一样；C++ 里 `auto& v = m[a]; m[b] = 1; v = 2;` 是对的，Kern 里是错的，而且编译器查不出来。没有 `bucket_count`、`load_factor`、`max_load_factor`、`extract`、`merge`。删除留下"已删除"标记，要等下一次重建才清掉。
+  - 两块内存分开分配，没有合成一块；没有按组比较。这两处是可以再做的优化，不影响接口。
+- 有的成员：默认构造、拷贝、移动、赋值、`size`、`empty`、`[]`（没有就插入 `V{}`，要求 `std::default_initializable<V>`）、`at`（没有就 panic；C++ 抛 `out_of_range`）、`contains`、`count`、`find`、`insert(key, value)`、`insert(pair)`、`insert_or_assign`、`erase(key)`、`erase(iterator)`（返回下一个元素的位置）、`clear`、`reserve`、`swap`、`begin`/`end`。遍历的顺序没有规定。
+- `K` 必须能用 `==` 比较，这是写在类模板上的约束，`std::unordered_map<NoEq, int32_t>` 在写出这个类型的地方报错。`hash<K>` 没有特化时，报错指向第三个模板参数的默认值被用到的地方。
+- 元素里的键是 `const` 的：`for (auto& e : m) { e.first = 3; }` 报错。表自己在重建时要把键移到新位置，这一处用了 `const_cast`，移完紧接着就销毁旧元素。
+- 和 C++ 的差别（除了上面的）：没有第四个模板参数 `KeyEqual` 和分配器；没有 `emplace`、`try_emplace`（等成员函数模板）；没有用另一种类型查找（`m.find("abc")` 对 `string` 键会先造一个 `string`）；没有 `unordered_set`、`unordered_multimap`；没有 `==`；没有结构化绑定，遍历时写 `e.first`、`e.second`。
+- `std::pair<A, B>`（`lib/std/utility.kn`）：两个公开成员 `first`、`second`，`==`，`std::make_pair`。没有 `<=>`、没有从别的 `pair` 类型转换。
+
 #### `std::vector<T>`（M6）
 
 源码在 `lib/std/vector.kn`，用 Kern 写的普通类模板。三个成员：指针、元素个数、容量，24 字节。

@@ -1135,7 +1135,9 @@ void Sema::markDefaultInitUsed(const RecordDecl *R) {
 }
 
 void Sema::markDestroyUsed(QualType T) {
-  if (!T || !T->isRecord())
+  // In a requires-clause nothing is used (markUsed), and the class must
+  // not be remembered as done.
+  if (!T || !T->isRecord() || Unevaluated)
     return;
   const RecordDecl *R = T->getRecordDecl();
   if (!DestroyMarked.insert(R).second)

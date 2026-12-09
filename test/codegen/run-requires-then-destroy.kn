@@ -1,0 +1,26 @@
+// A requires-clause that makes a temporary uses nothing. The destructor
+// of the class is still checked and compiled when code that runs needs
+// it afterwards.
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+
+extern "C" int32_t puts(const char* s);
+
+template <typename T> struct Box {
+    T value;
+    ~Box() { puts(c"gone"); }
+};
+template <typename T> concept defaultable = requires { T{}; };
+template <typename T> void destroy(T* p) requires defaultable<T> {
+    std::destroy_at(p);
+}
+
+int32_t main() {
+    Box<int32_t>* p = std::allocate<Box<int32_t>>(1);
+    std::construct_at(p);
+    destroy(p);
+    // CHECK: gone
+    std::deallocate(p, 1);
+    puts(c"done");
+    // CHECK-NEXT: done
+    return 0;
+}

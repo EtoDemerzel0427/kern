@@ -1,0 +1,24 @@
+// What std::unordered_map asks of its key and value types.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+// CHECK-DAG: unordered_map.kn:{{[0-9]+}}:{{[0-9]+}}: error: 'hash<NoHash>' cannot be used: 'hash' is declared without a definition, and there is no specialization for these arguments
+import std;
+struct NoHash { int32_t x; bool operator==(const NoHash& o) const { return x == o.x; } };
+struct NoEq { int32_t x; };
+template <> struct std::hash<NoEq> { size_t operator()(const NoEq& k) const { return 0; } };
+struct NoDefault { int32_t x; NoDefault(int32_t v) : x{v} {} };
+int32_t main() {
+    std::unordered_map<NoHash, int32_t> a;
+    std::unordered_map<NoEq, int32_t> b;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'unordered_map<NoEq, int32_t, std::hash<NoEq>>' cannot be used: the constraint of 'unordered_map' is not satisfied: 'NoEq' does not satisfy 'equality_comparable', because 'a == b' is not valid: operator '==' cannot be applied to 'NoEq' and 'NoEq': no 'operator==' is declared for them
+    b.insert(NoEq{1}, 1);
+    std::unordered_map<int32_t, NoDefault> c;
+    c[1];
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'operator[]' cannot be called: its constraint is not satisfied: 'NoDefault' does not satisfy 'default_initializable', because 'T{}' is not valid: 'NoDefault' has no default constructor; it must be created with arguments
+    c.insert(1, NoDefault{2});
+    for (auto& e : c) { e.first = 3; }
+    // CHECK-DAG: :[[@LINE-1]]:33: error: cannot assign to a const object
+    const std::unordered_map<int32_t, int32_t> d;
+    d[1];
+    // CHECK-DAG: :[[@LINE-1]]:5: error: cannot call 'operator[]' on a const object because it is not a const member function
+    return 0;
+}

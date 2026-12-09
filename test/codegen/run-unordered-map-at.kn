@@ -1,0 +1,11 @@
+// "at" of a key that is not in the map stops the program.
+// RUN: %kernc %s -o %t
+// RUN: not --crash %t 2>&1 | FileCheck %s
+// CHECK: panic: std::unordered_map::at: the key is not in the map
+
+import std;
+int32_t main() {
+    std::unordered_map<std::string, int32_t> ages;
+    ages["ann"] = 30;
+    return ages.at("bob");
+}

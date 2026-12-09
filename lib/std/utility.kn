@@ -15,3 +15,20 @@ export template <typename T, typename U = T>
     object = std::forward<U>(value);
     return old;
 }
+
+/// Two values side by side.
+export template <typename A, typename B>
+struct pair {
+    A first;
+    B second;
+
+    bool operator==(const pair& other) const
+        requires equality_comparable<A> && equality_comparable<B> {
+        return first == other.first && second == other.second;
+    }
+};
+
+export template <typename A, typename B>
+pair<A, B> make_pair(A first, B second) {
+    return pair<A, B>{std::move(first), std::move(second)};
+}
