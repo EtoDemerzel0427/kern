@@ -1,0 +1,195 @@
+// std::function<R(Args...)>: any object that can be called with Args and
+// gives something that converts to R, behind one type. The interface of
+// C++ without target() and target_type() (Kern has no RTTI); calling an
+// empty one stops the program instead of throwing bad_function_call.
+//
+// The object is kept inside the function when it is at most 16 bytes and
+// aligned to at most 8 (a pointer to a function, a lambda that captures a
+// pointer or two), and on the heap otherwise, as libstdc++ does. Every
+// operation that depends on what the object is goes through two pointers
+// to functions made for its type: one calls it, the other copies, moves
+// and destroys it.
+
+/// Where a function keeps its object, or the pointer to it. It is a union
+/// so that writing it here is not a write of any one type (spec §11, the
+/// rule on aliasing): an object of another type is then made in it.
+union function_storage_ {
+    std::array<void*, 2> words;
+    function_storage_() : words{} {}
+};
+
+/// What the manager of a function is asked to do with the object.
+enum class function_op_ { destroy, copy, move };
+
+template <typename R, typename... Args>
+using function_invoker_ = R (*)(const void*, Args...);
+using function_manager_ = void (*)(function_op_, void*, void*);
+
+/// F can be called, as an lvalue, with Args, and gives something that
+/// converts to R; anything does if R is void.
+template <typename F, typename R, typename... Args>
+concept function_callable_ =
+    requires(F& f, Args&&... args) { f(std::forward<Args>(args)...); } &&
+    (std::is_same_v<R, void> ||
+     requires(F& f, Args&&... args) {
+         { f(std::forward<Args>(args)...) } -> std::convertible_to<R>;
+     });
+
+/// The primary template has no definition: only function types have a
+/// std::function.
+export template <typename F>
+class function;
+
+export template <typename R, typename... Args>
+class function<R(Args...)> {
+public:
+    function() {}
+    implicit function(nullptr_t none) {}
+    function(const function& other) {
+        if (other.manager_ != nullptr) {
+            other.manager_(function_op_::copy, storage(), other.storage());
+            manager_ = other.manager_;
+            invoker_ = other.invoker_;
+        }
+    }
+    function(function&& other) { take(other); }
+
+    /// A copy of f, to be called later. As in C++, a null pointer to a
+    /// function or an empty std::function of another type gives an empty
+    /// one: anything that compares equal to nullptr does.
+    template <typename F>
+        requires(!std::is_same_v<F, function>) && std::copy_constructible<F> &&
+                function_callable_<F, R, Args...>
+    implicit function(F f) {
+        if constexpr (requires(const F& g) { { g == nullptr } -> std::same_as<bool>; }) {
+            if (f == nullptr) {
+                return;
+            }
+        }
+        if constexpr (sizeof(F) <= 16 && alignof(F) <= 8) {
+            std::construct_at(static_cast<F*>(storage()), std::move(f));
+            manager_ = [](function_op_ op, void* to, void* from) {
+                F* object = static_cast<F*>(to);
+                if (op == function_op_::destroy) {
+                    std::destroy_at(object);
+                } else if (op == function_op_::copy) {
+                    std::construct_at(object, *static_cast<const F*>(from));
+                } else {
+                    F* old = static_cast<F*>(from);
+                    std::construct_at(object, std::move(*old));
+                    std::destroy_at(old);
+                }
+            };
+            invoker_ = [](const void* self, Args... args) -> R {
+                F& g = *static_cast<F*>(const_cast<void*>(self));
+                if constexpr (std::is_same_v<R, void>) {
+                    g(std::forward<Args>(args)...);
+                } else {
+                    return g(std::forward<Args>(args)...);
+                }
+            };
+        } else {
+            F* object = std::allocate<F>(1);
+            std::construct_at(object, std::move(f));
+            *static_cast<F**>(storage()) = object;
+            manager_ = [](function_op_ op, void* to, void* from) {
+                F** slot = static_cast<F**>(to);
+                if (op == function_op_::destroy) {
+                    std::destroy_at(*slot);
+                    std::deallocate(*slot, 1);
+                } else if (op == function_op_::copy) {
+                    F* copy = std::allocate<F>(1);
+                    std::construct_at(copy, **static_cast<F**>(from));
+                    *slot = copy;
+                } else {
+                    *slot = *static_cast<F**>(from);
+                }
+            };
+            invoker_ = [](const void* self, Args... args) -> R {
+                F& g = **static_cast<F* const*>(self);
+                if constexpr (std::is_same_v<R, void>) {
+                    g(std::forward<Args>(args)...);
+                } else {
+                    return g(std::forward<Args>(args)...);
+                }
+            };
+        }
+    }
+
+    ~function() { reset(); }
+
+    function& operator=(const function& other) {
+        // A copy first: "f = f;" and an object that owns f stay intact.
+        function copy{other};
+        reset();
+        take(copy);
+        return *this;
+    }
+    function& operator=(function&& other) {
+        if (this != &other) {
+            reset();
+            take(other);
+        }
+        return *this;
+    }
+    function& operator=(nullptr_t none) {
+        reset();
+        return *this;
+    }
+    template <typename F>
+        requires(!std::is_same_v<F, function>) && std::copy_constructible<F> &&
+                function_callable_<F, R, Args...>
+    function& operator=(F f) {
+        function made{std::move(f)};
+        reset();
+        take(made);
+        return *this;
+    }
+
+    R operator()(Args... args) const {
+        if (invoker_ == nullptr) {
+            std::panic(c"std::function: called while empty");
+        }
+        return invoker_(storage(), std::forward<Args>(args)...);
+    }
+
+    operator bool() const { return invoker_ != nullptr; }
+    bool operator==(nullptr_t none) const { return invoker_ == nullptr; }
+
+    void swap(function& other) {
+        function held{std::move(other)};
+        other = std::move(*this);
+        *this = std::move(held);
+    }
+
+private:
+    void* storage() const {
+        return const_cast<function_storage_*>(&storage_);
+    }
+
+    /// Moves what other holds here, where there is nothing, and leaves
+    /// other empty.
+    void take(function& other) {
+        if (other.manager_ == nullptr) {
+            return;
+        }
+        other.manager_(function_op_::move, storage(), other.storage());
+        manager_ = other.manager_;
+        invoker_ = other.invoker_;
+        other.manager_ = nullptr;
+        other.invoker_ = nullptr;
+    }
+    void reset() {
+        if (manager_ == nullptr) {
+            return;
+        }
+        manager_(function_op_::destroy, storage(), nullptr);
+        manager_ = nullptr;
+        invoker_ = nullptr;
+    }
+
+    // The object, or a pointer to it on the heap.
+    function_storage_ storage_;
+    function_invoker_<R, Args...> invoker_ = nullptr;
+    function_manager_ manager_ = nullptr;
+};

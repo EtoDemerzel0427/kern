@@ -194,6 +194,31 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
           T;
     break;
   }
+  // Why an 'implicit' constructor template does not take the value:
+  // "std::function<int32_t(int32_t)> f = two;" with two taking two
+  // arguments fails its constraint.
+  std::vector<std::pair<llvm::SMLoc, std::string>> Notes;
+  if (To->isRecord() && From)
+    for (const TemplateDecl *CT :
+         To->getRecordDecl()->getConstructorTemplates()) {
+      const auto *Ctor = cast<FunctionDecl>(CT->getPattern());
+      if (!Ctor->isConverting() || Ctor->getParams().size() != 1)
+        continue;
+      Expr *Arg[] = {E};
+      TemplateCall Call;
+      Call.NameLoc = Call.Loc = E->getLoc();
+      Call.NameRange = Call.Range = E->getRange();
+      Call.Args = Arg;
+      llvm::SmallVector<TemplateArg, 2> Args;
+      DeductionFailure Failure;
+      if (!findCallTemplateArgs(CT, Call, /*Quiet=*/true, Args, Failure) &&
+          !Failure.Reported && !Failure.Message.empty())
+        Notes.push_back({CT->getNameLoc(),
+                         "the constructor template is not a candidate: " +
+                             llvm::StringRef(Failure.Message)
+                                 .split(';')
+                                 .first.str()});
+    }
   // Say how to ask for the conversion when asking is all that is missing.
   if (To->isRecord()) {
     const RecordDecl *R = To->getRecordDecl();
@@ -271,6 +296,8 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
            "write this one out: '" +
            toString(To.withoutConst()) + "(...)'";
   error(E->getLoc(), Msg, E->getRange());
+  for (const auto &[Loc, Text] : Notes)
+    note(Loc, Text);
   return nullptr;
 }
 

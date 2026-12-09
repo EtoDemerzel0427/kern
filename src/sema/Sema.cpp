@@ -3014,10 +3014,15 @@ void Sema::checkStmt(Stmt *S) {
       return;
     }
     if (RetTy->isVoid()) {
-      error(R->getValue()->getLoc(),
-            "'" + CurFunction->getName() +
-                "' returns 'void' and cannot return a value",
-            R->getValue()->getRange());
+      // "return g();" with g returning void, as in C++: generic code can
+      // pass on whatever it calls gives.
+      QualType Ty = checkExpr(R->getValue());
+      if (Ty && !Ty->isVoid())
+        error(R->getValue()->getLoc(),
+              "'" + CurFunction->getName() +
+                  "' returns 'void' and cannot return a value of type '" +
+                  toString(Ty) + "'",
+              R->getValue()->getRange());
       return;
     }
     if (!checkExpr(R->getValue(), RetTy))

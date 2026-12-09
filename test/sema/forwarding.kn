@@ -10,7 +10,6 @@ template<typename T> int32_t both(T&& a, T&& b) { return 0; }
 template<typename T> int32_t ptr(T&& x) { T* p = nullptr; return 0; }
 // CHECK-DAG: :[[@LINE-1]]:43: error: there are no pointers to references: 'Res&' is not an object that has an address of its own
 template<typename T> int32_t box(T&& x) { Box<T> b{x}; return 0; }
-// CHECK-DAG: :[[@LINE-1]]:47: error: 'Res&' cannot be a template argument of a class template: a class has no members that are references
 template<typename T> int32_t alloc(T&& x) { T* p = std::allocate<T>(1); return 0; }
 // CHECK-DAG: :[[@LINE-1]]:45: error: there are no pointers to references: 'Res&' is not an object that has an address of its own
 template<typename T> int32_t wrong(T&& x) { return kind(std::forward<int32_t>(x)); }
@@ -47,7 +46,8 @@ int32_t main() {
   boxed(b);
   // CHECK-DAG: :[[@LINE-1]]:9: error: cannot bind a reference of type 'Box<Res>&&' to an object that is still in use; write 'std::move(...)' to give its value up
   Box<Res&> br;
-  // CHECK-DAG: :[[@LINE-1]]:7: error: 'Res&' cannot be a template argument of a class template: a class has no members that are references
+  // CHECK-DAG: :5:35: error: a class member cannot be a reference; use a pointer
+  // CHECK-DAG: :[[@LINE-2]]:3: note: in the instantiation of 'Box<Res&>' requested here
   int32_t n = 1;
   plain(std::forward<int32_t&>(n));
   // CHECK-DAG: :[[@LINE-1]]:9: error: cannot bind a reference of type 'int32_t&&' to an object that is still in use; write 'std::move(...)' to give its value up

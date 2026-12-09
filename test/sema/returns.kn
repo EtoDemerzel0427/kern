@@ -26,7 +26,10 @@ int32_t bad5(int32_t n) { for (; n > 0; ) { return 1; } }
 int32_t bad6() { return; }
 // CHECK: returns.kn:[[@LINE-1]]:18: error: 'bad6' must return a value of type 'int32_t'
 void bad7() { return 1; }
-// CHECK: returns.kn:[[@LINE-1]]:22: error: 'bad7' returns 'void' and cannot return a value
+// CHECK: returns.kn:[[@LINE-1]]:22: error: 'bad7' returns 'void' and cannot return a value of type 'int32_t'
+// "return g();" with g returning void is fine, as in C++.
+void nothing() {}
+void fine7() { return nothing(); }
 int64_t bad8(double d) { return d; }
 // CHECK: returns.kn:[[@LINE-1]]:33: error: cannot return a value of type 'double' from a function returning 'int64_t'
 void bad9() { break; }

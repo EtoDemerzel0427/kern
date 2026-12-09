@@ -1,0 +1,12 @@
+// Calling an empty std::function stops the program (C++ throws
+// std::bad_function_call).
+// RUN: %kernc %s -o %t
+// RUN: not --crash %t 2>&1 | FileCheck %s
+// CHECK: panic: std::function: called while empty
+
+import std;
+int32_t main() {
+    std::function<int32_t(int32_t)> f = [](int32_t x) { return x; };
+    f = nullptr;
+    return f(1);
+}

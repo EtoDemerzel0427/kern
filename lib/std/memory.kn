@@ -1,6 +1,6 @@
 // std::unique_ptr<T, D>: the one owner of an object on the heap. The
-// interface of C++, without unique_ptr<T[]> (Kern has no partial
-// specialization) and without converting from a unique_ptr of a derived
+// interface of C++, without unique_ptr<T[]> (a partial specialization,
+// not written yet) and without converting from a unique_ptr of a derived
 // class (no inheritance yet).
 
 /// What a unique_ptr does with its object when no deleter is named: the

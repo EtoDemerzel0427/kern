@@ -671,25 +671,11 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
       Args.push_back(Arg);
       return;
     }
+    // Any type, void and references included, as in C++: what cannot be
+    // done with it is reported where the template does it ("T x;" with
+    // T = void).
     QualType Arg = resolveType(Repr, /*AllowAuto=*/false,
                                /*AllowFunction=*/true);
-    // A container of T creates objects of type T and pointers to them,
-    // which neither void nor a reference allows. A function template can
-    // have a reference for T: that is what "T&&" works out for an
-    // argument that is still in use.
-    const auto *Template = dyn_cast<TemplateDecl>(Head.Owner);
-    bool ForClass = Template && (Template->isClassTemplate() ||
-                                 Template->isAliasTemplate());
-    if (Arg && (Arg->isVoid() || (Arg->isReference() && ForClass))) {
-      error(Repr->getRange().Start,
-            "'" + toString(Arg) + "' cannot be a template argument" +
-                (Arg->isReference()
-                     ? " of a class template: a class has no members that "
-                       "are references"
-                     : ""),
-            Repr->getRange());
-      Arg = {};
-    }
     Valid &= !Arg.isNull();
     Args.push_back(Arg);
   };
@@ -846,12 +832,14 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
       for (const Decl *D : ConstraintUses.Instances)
         Own.addInstance(D);
     }
+    unsigned ErrorsBefore = Diags.getNumErrors();
     {
       InstantiationScope Scope(*this, R);
       resolveMemberEnumTypes(R);
       checkRecordFields(R);
       declareMemberTemplates(R, From->getFile());
     }
+    noteInstantiation(R, ErrorsBefore);
     if (MembersDeclared)
       declareInstantiatedMembers(R);
     else
@@ -1315,11 +1303,15 @@ void Sema::declareSpecialization(RecordDecl *R) {
 }
 
 void Sema::declareInstantiatedMembers(RecordDecl *R) {
-  InstantiationScope Scope(*this, R);
-  declareConstructors(R);
-  for (FunctionDecl *Method : R->getMethods())
-    declareMethod(R, Method);
-  declareSpecialMembers(R);
+  unsigned ErrorsBefore = Diags.getNumErrors();
+  {
+    InstantiationScope Scope(*this, R);
+    declareConstructors(R);
+    for (FunctionDecl *Method : R->getMethods())
+      declareMethod(R, Method);
+    declareSpecialMembers(R);
+  }
+  noteInstantiation(R, ErrorsBefore);
 }
 
 FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
@@ -3325,18 +3317,39 @@ bool Sema::checkRequirements(RequiresExpr *E, std::string *Why) {
   // each check declares its own.
   for (const ParamDecl *Written : E->getParams()) {
     DiagTrap Quiet;
-    QualType Ty;
-    {
-      llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
-      Ty = resolveType(Written->getTypeRepr());
-    }
-    if (!Ty || Quiet.Errors)
+    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+    // "Args&&... args": one for each element of the pack, as for the
+    // parameters of a function.
+    llvm::SmallVector<const PackDecl *, 2> Packs;
+    unsigned Size = 1;
+    if (Written->isPack() &&
+        !findPacks(Written->getPacks(), {}, Written->getNameLoc(), Packs,
+                   Size))
       return Fail(Written->getRange(), "is not valid: " + Quiet.First);
-    auto *P = Ctx.create<ParamDecl>(Written->getTypeRepr(), Written->getName(),
-                                    Written->getNameLoc(), Written->getRange());
-    P->setType(Ty);
-    if (!P->getName().empty())
-      Scopes.back()[P->getName()] = P;
+    llvm::SmallVector<Decl *, 4> Elements;
+    for (unsigned K = 0; K != Size; ++K) {
+      QualType Ty;
+      {
+        PackElementScope Element(*this, Packs, K);
+        Ty = resolveType(Written->getTypeRepr());
+      }
+      if (!Ty || Quiet.Errors)
+        return Fail(Written->getRange(), "is not valid: " + Quiet.First);
+      auto *P = Ctx.create<ParamDecl>(Written->getTypeRepr(),
+                                      Written->getName(), Written->getNameLoc(),
+                                      Written->getRange());
+      P->setType(Ty);
+      if (Written->isPack())
+        P->setPackIndex(K, Written->getPacks());
+      Elements.push_back(P);
+    }
+    if (Written->getName().empty())
+      continue;
+    Scopes.back()[Written->getName()] =
+        Written->isPack()
+            ? Ctx.create<PackDecl>(Written->getName(), Written->getNameLoc(),
+                                   Ctx.copyArray<Decl *>(Elements))
+            : Elements[0];
   }
 
   for (const Requirement &Req : E->getRequirements()) {

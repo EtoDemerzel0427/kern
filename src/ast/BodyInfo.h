@@ -202,6 +202,8 @@ public:
     const ExprInfo &I = get(E);
     return I.Converted ? I.Converted : I.Ty;
   }
+  /// The type of the expression itself, before any conversion.
+  QualType ownTypeOf(const Expr *E) const { return get(E).Ty; }
   /// Whether the expression names an object (a variable, *p, p[i]) rather
   /// than producing a temporary value.
   bool isLValue(const Expr *E) const {

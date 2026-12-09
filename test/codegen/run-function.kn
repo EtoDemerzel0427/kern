@@ -1,0 +1,78 @@
+// std::function (spec §9): functions, lambdas with and without captures,
+// objects too large to keep inside, copies, moves, swap, nullptr, mutable
+// lambdas, void results, a result that converts, a std::vector of them,
+// and objects that are destroyed exactly once.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      8 14 10
+// CHECK-NEXT: 0 1 0 1
+// CHECK-NEXT: 7 2
+// CHECK-NEXT: 6 0
+// CHECK-NEXT: call 1
+// CHECK-NEXT: call 2
+// CHECK-NEXT: 7
+// CHECK-NEXT: live 2
+// CHECK-NEXT: live 2
+// CHECK-NEXT: live 0
+// CHECK-NEXT: 10 11 12 
+// CHECK-NEXT: 42
+// CHECK-NEXT: 32 1
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+using Unary = int32_t(*)(int32_t);
+int32_t twice(int32_t x) { return 2 * x; }
+struct Big { int64_t a = 1; int64_t b = 2; int64_t c = 3; int32_t operator()(int32_t x) const { return int32_t(a + b + c) + x; } };
+struct Counted {
+  int32_t* live;
+  Counted(int32_t* l) : live(l) { ++*live; }
+  Counted(const Counted& o) : live(o.live) { ++*live; }
+  ~Counted() { --*live; }
+  void operator()() const {}
+};
+
+std::function<int32_t(int32_t)> adder(int32_t k) { return [k](int32_t x) { return x + k; }; }
+
+int32_t main() {
+  std::function<int32_t(int32_t)> f = twice;
+  std::function<int32_t(int32_t)> g = adder(10);
+  std::function<int32_t(int32_t)> h = Big{};
+  printf(c"%d %d %d\n", f(4), g(4), h(4));
+  std::function<int32_t(int32_t)> e;
+  std::function<int32_t(int32_t)> n = nullptr;
+  printf(c"%d %d %d %d\n", int32_t(bool(e)), int32_t(e == nullptr), int32_t(bool(n)), int32_t(bool(f)));
+  f.swap(h);
+  printf(c"%d %d\n", f(1), h(1));
+  std::function<int32_t(int32_t)> c = f;
+  f = nullptr;
+  printf(c"%d %d\n", c(0), int32_t(bool(f)));
+  int32_t total = 0;
+  std::function<void(int32_t)> acc = [&total](int32_t x) { total += x; };
+  acc(3); acc(4);
+  std::function<void()> m = [n = 0]() mutable { ++n; printf(c"call %d\n", n); };
+  m(); m();
+  printf(c"%d\n", total);
+  int32_t live = 0;
+  {
+    std::function<void()> a = Counted{&live};
+    std::function<void()> b = a;
+    std::function<void()> d = std::move(a);
+    printf(c"live %d\n", live);
+    b = d;
+    printf(c"live %d\n", live);
+  }
+  printf(c"live %d\n", live);
+  std::vector<std::function<int32_t(int32_t)>> fs;
+  for (int32_t i = 0; i < 3; ++i) fs.push_back([i](int32_t x) { return x * 10 + i; });
+  for (auto& q : fs) printf(c"%d ", q(1));
+  printf(c"\n");
+  std::function<int64_t(int32_t)> widen = twice;
+  printf(c"%d\n", int32_t(widen(21)));
+  // A null pointer to a function gives an empty one, as in C++.
+  Unary none = nullptr;
+  std::function<int32_t(int32_t)> empty_fp = none;
+  // Kept inside: two words for the object, two pointers to functions.
+  printf(c"%d %d\n", int32_t(sizeof(std::function<int32_t(int32_t)>)), int32_t(empty_fp == nullptr));
+  return 0;
+}

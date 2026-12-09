@@ -13,8 +13,8 @@
 //
 // What differs from C++ (spec §4.5): operator[], front, back, first, last
 // and subspan check, and "s.unchecked(i)" does not. There is no static
-// extent, "span<T, N>": without partial specialization (spec §8.2) it
-// would store the size all the same; a fixed number of elements is
+// extent, "span<T, N>" (a partial specialization that stores only the
+// pointer, not written yet); a fixed number of elements is
 // "std::array<T, N>&".
 
 export template <typename T>

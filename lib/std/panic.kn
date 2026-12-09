@@ -39,10 +39,10 @@ void put_number(size_t n) {
 }
 
 // "std::vector: back() of an empty container"
-[[noreturn]] void fail_empty(const char* container, const char* function) {
+[[noreturn]] void fail_empty(const char* container, const char* member) {
     put(container);
     put(c": ");
-    put(function);
+    put(member);
     put(c"() of an empty container\n");
     abort();
 }

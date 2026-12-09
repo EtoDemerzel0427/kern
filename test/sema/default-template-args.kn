@@ -12,7 +12,8 @@ template <typename T, typename U = nope<T>> struct d {};
 template <typename T, typename U = T, typename V = U> struct e {};
 template <typename T> struct needs_class { T* p; };
 template <typename T, typename U = needs_class<T&>> struct f {};
-// CHECK-DAG: :[[@LINE-1]]:48: error: 'int32_t&' cannot be a template argument of a class template: a class has no members that are references
+// CHECK-DAG: :[[@LINE-2]]:44: error: there are no pointers to references: 'int32_t&' is not an object that has an address of its own
+// CHECK-DAG: :[[@LINE-2]]:36: note: in the instantiation of 'needs_class<int32_t&>' requested here
 template <typename T, int8_t N = 300> struct g {};
 // CHECK-DAG: :[[@LINE-1]]:34: error: literal 300 does not fit in 'int8_t'
 

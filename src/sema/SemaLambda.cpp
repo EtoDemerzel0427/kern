@@ -462,8 +462,17 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     Generic->setModule(CurModule);
     Generic->setFile(CurFile);
   } else {
-    Call = cast<FunctionDecl>(
-        cloneSignature(cast<FunctionDecl>(E->getCall()), Ctx, 0));
+    // "[](Args... args)" in a template: a parameter for each element of
+    // a pack of the code around.
+    const auto *Written = cast<FunctionDecl>(E->getCall());
+    unsigned PackSize = 0;
+    if (const ParamDecl *Pack = Written->getParamPack()) {
+      llvm::SmallVector<const PackDecl *, 2> Packs;
+      if (!findPacks(Pack->getPacks(), {}, Pack->getNameLoc(), Packs,
+                     PackSize))
+        return {};
+    }
+    Call = cast<FunctionDecl>(cloneSignature(Written, Ctx, PackSize));
     Call->setModule(CurModule);
     Methods.push_back(Call);
   }
@@ -553,14 +562,17 @@ void Sema::checkReturnedLambda(const Expr *Value) {
   while (const auto *P = dyn_cast<ParenExpr>(Value))
     Value = P->getInner();
   const auto *L = dyn_cast<LambdaExpr>(Value);
-  // Converted to a pointer to a function, it captures nothing.
-  if (!L || !typeOf(L) || !typeOf(L)->isRecord())
+  // The closure itself, also when it is converted: kept in a
+  // std::function it refers to the same variables.
+  QualType Closure = L ? Body->ownTypeOf(L) : QualType();
+  if (!Closure || !Closure->isRecord() ||
+      !Closure->getRecordDecl()->isClosure())
     return;
   // "return [&] { ... };" refers to variables that die as the function
   // returns: whatever calls the lambda reads a dead object (spec §6).
   // A reference variable refers to something else, which may live on.
   for (const ClosureCapture &C :
-       typeOf(L)->getRecordDecl()->getClosure()->Captures) {
+       Closure->getRecordDecl()->getClosure()->Captures) {
     if (C.TheKind != ClosureCapture::Ref || !C.Source)
       continue;
     QualType T;

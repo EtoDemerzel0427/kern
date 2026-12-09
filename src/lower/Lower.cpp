@@ -881,7 +881,9 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
     Value Result;
     if (R->getValue()) {
       FullExpr Scope(*this);
-      if (returnsIndirectly(CurDecl)) // built in the caller's storage
+      if (CurDecl->getReturnType()->isVoid()) // "return g();"
+        emitRValue(R->getValue());
+      else if (returnsIndirectly(CurDecl)) // built in the caller's storage
         emitAggregate(R->getValue(), ResultAddr);
       else if (CurDecl->getReturnType()->isReference())
         Result = emitReferenceBinding(R->getValue());
