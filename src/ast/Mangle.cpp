@@ -191,9 +191,12 @@ std::string kern::getSymbolName(const FunctionDecl *F) {
   mangleModule(F->getOwningModule(), Name);
   if (const RecordDecl *R = F->getParent())
     mangleName(R, Name);
-  if (F->isConstructor())
+  if (F->isConstructor()) {
+    // One made from a constructor template is another constructor than
+    // one written out with the same parameters.
     Name += 'C';
-  else if (F->isDestructor())
+    mangleTemplateArgs(F, Name);
+  } else if (F->isDestructor())
     Name += 'D';
   else if (F->isConversion()) {
     // "operator T()": cv and the type, as in the Itanium C++ ABI.

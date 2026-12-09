@@ -1,0 +1,32 @@
+// Constructor templates (spec §8.6) of another module: of a class and of
+// a class template, written with 'template' and with 'auto' parameters,
+// used to convert, to create and to work out the template arguments of
+// a class. The instances are made, and compiled, in the module that uses
+// them.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/constructor-templates %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD:      compiling ds
+// COLD-NEXT: compiling (root)
+// FIRST:      30 3
+// FIRST-NEXT: 12
+
+// The symbol of an instance: the class, C, the template arguments, the
+// parameters, so that it is not the symbol of a constructor written out
+// with the same parameters. The function the instances call, which is
+// not exported, stays callable from other modules.
+// RUN: %kernc %t/src --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define i64 @_KN2ds_5scale.i64(
+// IR-DAG: define linkonce_odr void @_KN2ds_5MeterCIi8E.i8(
+// IR-DAG: define linkonce_odr void @_KN2ds_5MeterCIi32f64E.rki32.rkf64(
+// IR-DAG: define linkonce_odr void @_KN2ds_3BoxIi64ECIi32E.i64.i32(
+
+// The body of a constructor template is compiled by its users, so a
+// change to it compiles them again.
+// RUN: cp %S/Inputs/constructor-templates-edits/ds-template-body.kn %t/src/ds/ds.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN:      compiling ds
+// AGAIN-NEXT: compiling (root)
+// SECOND: 31 3

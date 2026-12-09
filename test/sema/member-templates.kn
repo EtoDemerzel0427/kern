@@ -17,8 +17,8 @@ struct Plain {
     void dup(B b) {}
     // CHECK-DAG: :[[@LINE-1]]:10: error: redefinition of 'dup': 'Plain' already has a member template of this name with the same parameters
     template<typename T>
-    // CHECK-DAG: :[[@LINE-1]]:5: error: a constructor template is not implemented yet
-    Plain(T v) {}
+    // CHECK-DAG: :[[@LINE-1]]:5: error: a constructor template cannot be '= default'; only the default, copy and move constructors can
+    Plain(T v) = default;
     template<typename T>
     // CHECK-DAG: :[[@LINE-1]]:5: error: a destructor cannot be a template
     ~Plain() {}

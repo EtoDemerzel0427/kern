@@ -36,6 +36,13 @@ public:
     implicit optional(T&& value) : has_{true} {
         std::construct_at(&data_.value, std::move(value));
     }
+    // From a value that converts to T: "return \"abc\";" in a function
+    // returning optional<string>. The two above cannot take it, because
+    // that would be two conversions, string_view to string to optional.
+    template <typename U> requires std::convertible_to<U, T>
+    implicit optional(U&& value) : has_{true} {
+        std::construct_at(&data_.value, std::forward<U>(value));
+    }
     optional(const optional& other) requires (!std::is_trivially_copyable_v<T>)
         : has_{other.has_} {
         if (has_) {

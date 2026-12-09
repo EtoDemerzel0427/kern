@@ -1,0 +1,40 @@
+// std::optional and std::expected made from a value that converts to
+// their T: one conversion, as in C++, through a constructor template.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      3 abc 0
+// CHECK-NEXT: file -3
+// CHECK-NEXT: -5 200
+// CHECK-NEXT: filefile
+// CHECK-NEXT: abc
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+std::optional<std::string> name(bool ok) {
+    if (!ok)
+        return std::nullopt;
+    return "abc";
+}
+std::expected<std::string, int32_t> load(int32_t n) {
+    if (n < 0)
+        return std::unexpected{n};
+    return "file";
+}
+std::optional<int64_t> wide(int32_t x) { return x; }
+std::optional<uint8_t> small() { return 200; }
+std::expected<std::string, int32_t> twice(int32_t n) {
+    std::string s = try load(n);
+    return s + s;
+}
+int32_t main() {
+    std::optional<std::string> a = name(true);
+    std::optional<std::string> b = name(false);
+    printf(c"%d %s %d\n", int32_t(a->size()), a->c_str(), int32_t(b.has_value()));
+    printf(c"%s %d\n", load(1)->c_str(), load(-3).error());
+    printf(c"%lld %d\n", *wide(-5), int32_t(*small()));
+    printf(c"%s\n", twice(2)->c_str());
+    std::optional<std::string> c = a;
+    std::optional<std::string> d = std::move(c);
+    printf(c"%s\n", d->c_str());
+    return 0;
+}

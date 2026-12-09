@@ -95,9 +95,9 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 
 - M6：`std::unique_ptr`、`std::make_unique`、`std::swap`、`std::exchange`（`test/codegen/run-unique-ptr.kn`）；为它们补上的默认模板实参（`run-default-template-args.kn`）、`[[no_unique_address]]`（`run-no-unique-address.kn`）、`nullptr_t`；range-for（`run-range-for.kn`）；`std::vector`（`run-std-vector.kn`，越界检查 `run-std-vector-checks.kn`，对元素的要求 `test/sema/std-vector.kn`）；字符串字面量和 `std::string_view`（`run-string-view.kn`）；`operator<=>`、`std::strong_ordering`（`run-compare.kn`，`test/sema/compare.kn`）；`std::string`（`run-std-string.kn`，越界检查 `run-std-string-checks.kn`）；`std::hash`、`std::pair`、`std::unordered_map`（`run-unordered-map.kn`，`test/sema/unordered-map.kn`）；边界检查的代价实测（`bench/bounds-checks/`，结果在 `docs/cpp-pain-log.md`）。
 
-- M6b（进行中）：成员函数模板，普通类和类模板里都能写，`auto` 参数的成员函数也是；`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`（`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`，`test/sema/member-templates.kn`，跨模块和增量 `test/modules/member-templates.kn`）。
+- M6b（进行中）：成员函数模板，普通类和类模板里都能写，`auto` 参数的成员函数也是；`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`（`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`，`test/sema/member-templates.kn`，跨模块和增量 `test/modules/member-templates.kn`）。构造函数模板，用于创建、隐式转换、默认构造和 CTAD；`optional` 和 `expected` 有了转换构造函数，`return "abc";` 可以返回 `optional<string>`（`run-constructor-templates.kn`、`run-std-converting.kn`，`test/sema/constructor-templates.kn`，`test/modules/constructor-templates.kn`）。
 
-还没有的：`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`= default` 的 `operator<=>`、`= delete`、委托构造、默认参数、`constinit` 全局变量、`constexpr` 函数（所以有构造函数的类不能做常量）、类里嵌套的类、构造函数模板、偏特化、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`、`std::bit_cast`、`std::initializer_list` 和 `T x = {a, b};`、内建的 `array<T, N>` 和 `std::span`、类的静态成员、结构化绑定。里程碑见 `docs/spec.md` §15。
+还没有的：`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`= default` 的 `operator<=>`、`= delete`、委托构造、默认参数、`constinit` 全局变量、`constexpr` 函数（所以有构造函数的类不能做常量）、类里嵌套的类、转换运算符模板、偏特化、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`、`std::bit_cast`、`std::initializer_list` 和 `T x = {a, b};`、内建的 `array<T, N>` 和 `std::span`、类的静态成员、结构化绑定。里程碑见 `docs/spec.md` §15。
 
 ## 目录
 

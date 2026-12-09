@@ -1238,10 +1238,16 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
   // parameters of a constructor, or the members of a class without
   // constructors, against the values.
   llvm::SmallVector<llvm::SmallVector<TemplateArg, 2>, 2> Found;
-  auto Try = [&](llvm::ArrayRef<const TypeRepr *> Params) {
+  // Guide: for a constructor template, the parameters of the class and
+  // then its own, which are worked out as well and then dropped.
+  auto Try = [&](llvm::ArrayRef<const TypeRepr *> Params,
+                 const TemplateDecl *Guide = nullptr,
+                 const TemplateDecl *CtorTemplate = nullptr) {
     if (Params.size() != Args.size() || HasPack)
       return;
-    llvm::SmallVector<TemplateArg, 2> Deduced(NumParams);
+    if (!Guide)
+      Guide = T;
+    llvm::SmallVector<TemplateArg, 2> Deduced(Guide->getParams().size());
     for (size_t I = 0; I != Args.size(); ++I) {
       // Passing by value or to "const T&" drops the const of the value.
       QualType A = typeOf(Args[I]);
@@ -1250,14 +1256,32 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
         A = A.withoutConst();
       unsigned Conflict;
       TemplateArg Other;
-      if (!deduceTemplateArgs(T, Params[I], A, Deduced, Conflict, Other))
+      if (!deduceTemplateArgs(Guide, Params[I], A, Deduced, Conflict, Other))
         return;
     }
     for (const TemplateArg &Arg : Deduced)
       if (Arg.isNull())
         return;
-    if (!llvm::is_contained(Found, Deduced))
-      Found.push_back(std::move(Deduced));
+    llvm::SmallVector<TemplateArg, 2> ClassArgs(Deduced.begin(),
+                                                Deduced.begin() + NumParams);
+    // What the constructor template requires holds for these arguments,
+    // or it is not a way of creating the object. That is asked of the
+    // class it would be a member of.
+    if (CtorTemplate && CtorTemplate->getRequiresClause()) {
+      QualType Class = instantiateClass(T, ClassArgs, Loc);
+      if (!Class)
+        return;
+      const RecordDecl *R = Class->getRecordDecl();
+      size_t Index = llvm::find(Pattern->getConstructorTemplates(),
+                                CtorTemplate) -
+                     Pattern->getConstructorTemplates().begin();
+      llvm::ArrayRef<TemplateArg> Own(Deduced);
+      if (!checkTemplateConstraint(R->getConstructorTemplates()[Index],
+                                   Own.drop_front(NumParams), nullptr))
+        return;
+    }
+    if (!llvm::is_contained(Found, ClassArgs))
+      Found.push_back(std::move(ClassArgs));
   };
   llvm::SmallVector<const TypeRepr *, 4> Params;
   for (const FunctionDecl *Ctor : Pattern->getConstructors()) {
@@ -1268,7 +1292,28 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
       Params.push_back(P->getTypeRepr());
     Try(Params);
   }
-  if (Pattern->getConstructors().empty() && !Pattern->isUnion()) {
+  for (const TemplateDecl *CT : Pattern->getConstructorTemplates()) {
+    const auto *Ctor = cast<FunctionDecl>(CT->getPattern());
+    if (Ctor->getParamPack())
+      continue;
+    TemplateDecl *&Guide = DeductionGuides[CT];
+    if (!Guide) {
+      llvm::SmallVector<TemplateParam, 4> Both(T->getParams().begin(),
+                                               T->getParams().end());
+      Both.append(CT->getParams().begin(), CT->getParams().end());
+      Guide = Ctx.create<TemplateDecl>(T->getName(), T->getNameLoc(),
+                                       Ctx.copyArray<TemplateParam>(Both),
+                                       const_cast<Decl *>(T->getPattern()),
+                                       T->getRange());
+      Guide->setModule(T->getModule());
+      Guide->setFile(T->getFile());
+    }
+    Params.clear();
+    for (const ParamDecl *P : Ctor->getParams())
+      Params.push_back(P->getTypeRepr());
+    Try(Params, Guide, CT);
+  }
+  if (!Pattern->hasConstructors() && !Pattern->isUnion()) {
     // The first members, one for each value.
     Params.clear();
     for (const FieldDecl *F : Pattern->getFields())
@@ -1692,6 +1737,10 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
   llvm::SmallVector<TemplateArg, 2> Args;
   DeductionFailure Failure;
   if (!findCallTemplateArgs(T, Call, /*Quiet=*/false, Args, Failure)) {
+    // The advice to write the template arguments out does not apply to a
+    // constructor, which has nowhere to write them.
+    if (cast<FunctionDecl>(T->getPattern())->isConstructor())
+      Failure.Message = llvm::StringRef(Failure.Message).split(';').first.str();
     if (!Failure.Reported) {
       error(Failure.Loc, Failure.Message, Failure.Range);
       if (Failure.NoteDecl)
@@ -1827,7 +1876,10 @@ bool Sema::chooseCallCandidates(llvm::ArrayRef<TemplateDecl *> Templates,
     Out.push_back(F);
   }
   if (Out.empty()) {
-    error(Site.Loc, "no overload of " + Site.Name + " accepts these arguments",
+    error(Site.Loc,
+          Site.NoMatch.empty()
+              ? "no overload of " + Site.Name + " accepts these arguments"
+              : Site.NoMatch,
           Site.Range);
     for (const auto &[Loc, Message] : Site.Notes)
       note(Loc, Message);
@@ -2148,7 +2200,45 @@ void Sema::declareFunctionTemplate(TemplateDecl *T) {
   List.push_back(T);
 }
 
+FunctionDecl *Sema::deduceConversion(const TemplateDecl *T, const Expr *E) {
+  const auto *Pattern = cast<FunctionDecl>(T->getPattern());
+  if (Pattern->getParams().size() != 1 || !typeOf(E))
+    return nullptr;
+  Expr *Arg[] = {const_cast<Expr *>(E)};
+  TemplateCall Call;
+  Call.NameLoc = Call.Loc = E->getLoc();
+  Call.NameRange = Call.Range = E->getRange();
+  Call.Args = Arg;
+  llvm::SmallVector<TemplateArg, 2> Args;
+  DeductionFailure Failure;
+  if (!findCallTemplateArgs(T, Call, /*Quiet=*/true, Args, Failure))
+    return nullptr;
+  return instantiateFunction(T, Args, E->getLoc());
+}
+
 void Sema::declareMemberTemplates(RecordDecl *R, TranslationUnit *File) {
+  for (TemplateDecl *T : R->getConstructorTemplates()) {
+    T->setModule(R->getModule());
+    T->setFile(File);
+    T->setExported(R->isExported());
+  }
+  llvm::ArrayRef<TemplateDecl *> Ctors = R->getConstructorTemplates();
+  for (size_t I = 0; I != Ctors.size(); ++I) {
+    TemplateDecl *T = Ctors[I];
+    if (!CheckedMemberTemplates.insert(T->getPattern()).second)
+      continue;
+    for (size_t J = 0; J != I; ++J) {
+      const TemplateDecl *Prev = Ctors[J];
+      if (!haveSameSignature(Prev, T) ||
+          !sameConstraint(Prev->getRequiresClause(), T->getRequiresClause()))
+        continue;
+      error(T->getNameLoc(), "redefinition of a constructor template of '" +
+                                 R->getName() + "' with the same parameters");
+      note(Prev->getNameLoc(), "previous definition is here");
+      break;
+    }
+  }
+
   llvm::ArrayRef<TemplateDecl *> Templates = R->getMemberTemplates();
   for (size_t I = 0; I != Templates.size(); ++I) {
     TemplateDecl *T = Templates[I];

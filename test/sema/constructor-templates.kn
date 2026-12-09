@@ -1,0 +1,51 @@
+// Constructor templates (spec §8.6): what goes wrong in declaring and
+// calling them.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+template<typename T> concept Small = sizeof(T) <= 4;
+struct Num {
+    int64_t v;
+    template<typename U> requires Small<U>
+    Num(U u) : v{u.missing} {}
+    // CHECK-DAG: :[[@LINE-1]]:20: error: type 'int32_t' has no members
+    template<typename A>
+    Num(A a, A b) : v{0} {}
+    template<typename B>
+    Num(B a, B b) : v{1} {}
+    // CHECK-DAG: :[[@LINE-1]]:5: error: redefinition of a constructor template of 'Num' with the same parameters
+    template<typename... P>
+    implicit Num(P... p) : v{0} {}
+    // CHECK-DAG: :[[@LINE-1]]:5: error: an 'implicit' constructor takes exactly one parameter: the value it converts
+};
+struct Exp {
+    int32_t a;
+    int32_t b;
+    template<typename U> Exp(U u) : a{1}, b{2} {}
+};
+struct Only {
+    int32_t x;
+    template<typename U> requires Small<U>
+    Only(U u) : x{int32_t(u)} {}
+};
+struct Pair2 {
+    template<typename U>
+    Pair2(U a, U b) {}
+};
+Num::Num(auto x) {}
+// CHECK-DAG: :[[@LINE-1]]:10: error: 'auto' as a parameter type makes a constructor a template, which is defined inside its class for now
+int32_t need(Only o) { return o.x; }
+void use() {
+    Num n{3};
+    // CHECK-DAG: :[[@LINE-1]]:11: note: the constructor of 'Num' is used here
+    Exp e{1, 2};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Exp' takes 1 argument, but 2 were given
+    Only o{2.5};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: no constructor of 'Only' accepts these arguments
+    Only p = 7;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: cannot initialize a variable of type 'Only' with a value of type 'int32_t'; 'Only' has a constructor that takes this value, but it is not marked 'implicit', so write 'Only{...}'
+    int32_t k = need(int8_t(1));
+    // CHECK-DAG: :[[@LINE-1]]:22: error: cannot pass a value of type 'int8_t' to a parameter of type 'Only'; 'Only' has a constructor that takes this value, but it is not marked 'implicit', so write 'Only{...}'
+    Pair2 q{1, true};
+    // CHECK-DAG: :[[@LINE-1]]:16: error: template parameter 'U' of 'Pair2' would be 'int32_t' for an earlier argument and 'bool' for this one
+    Pair2 r;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Pair2' takes 2 arguments, but 0 were given
+}

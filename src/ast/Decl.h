@@ -545,16 +545,37 @@ public:
   /// The first member template of that name, or null.
   TemplateDecl *findMemberTemplate(llvm::StringRef Name) const;
 
-  /// The constructors declared inside the class, in order. A class with
-  /// none is an aggregate: it is initialized member by member (spec §5.5).
+  /// The constructors declared inside the class, in order, without the
+  /// constructor templates.
   llvm::ArrayRef<FunctionDecl *> getConstructors() const { return Constructors; }
-  /// The constructor that takes no arguments, or null.
+  /// "template<typename U> implicit optional(U&& v)": the constructor
+  /// templates, in order. Kept apart from the member templates, whose
+  /// names are looked up as members; like those, each class made from a
+  /// class template has its own copies.
+  llvm::ArrayRef<TemplateDecl *> getConstructorTemplates() const {
+    return ConstructorTemplates;
+  }
+  void setConstructorTemplates(llvm::ArrayRef<TemplateDecl *> T) {
+    ConstructorTemplates = T;
+  }
+  /// Whether the class declares a constructor, or a constructor template.
+  /// A class that declares none is an aggregate: it is initialized member
+  /// by member (spec §5.5). One that does is only ever created through
+  /// them.
+  bool hasConstructors() const {
+    return !Constructors.empty() || !ConstructorTemplates.empty();
+  }
+  /// The constructor that takes no arguments, or null. Without one
+  /// declared, what a constructor template makes for no arguments
+  /// ("template<typename... A> T(A... a)"), once semantic analysis has
+  /// looked for it (Sema::findDefaultConstructor).
   FunctionDecl *getDefaultConstructor() const {
     for (FunctionDecl *C : Constructors)
       if (C->getParams().empty())
         return C;
-    return nullptr;
+    return DefaultFromTemplate;
   }
+  void setDefaultFromTemplate(FunctionDecl *F) { DefaultFromTemplate = F; }
   /// The destructor the class declares, or null.
   FunctionDecl *getDestructor() const { return Destructor; }
   /// The enums declared inside the class, in order.
@@ -664,6 +685,8 @@ private:
   llvm::ArrayRef<FunctionDecl *> Methods;
   llvm::ArrayRef<TemplateDecl *> MemberTemplates;
   llvm::ArrayRef<FunctionDecl *> Constructors;
+  llvm::ArrayRef<TemplateDecl *> ConstructorTemplates;
+  FunctionDecl *DefaultFromTemplate = nullptr;
   llvm::ArrayRef<EnumDecl *> Enums;
   FunctionDecl *Destructor;
   FunctionDecl *CopyCtor = nullptr;

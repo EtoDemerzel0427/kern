@@ -196,6 +196,11 @@ private:
   /// Whether "T x;" works for class R: through its default constructor if
   /// it has constructors, otherwise if every member has a default.
   bool isDefaultConstructible(const RecordDecl *R) const;
+  /// The constructor that creates an object of R without arguments: the
+  /// one declared, or else what a constructor template makes for none.
+  /// Null if there is neither.
+  const FunctionDecl *findDefaultConstructor(const RecordDecl *R);
+  llvm::DenseSet<const RecordDecl *> LookedForDefault;
   /// "T C::f() { }": matches the definition to the declaration inside C.
   void checkOutOfClassDefinition(FunctionDecl *F);
   /// Second pass.
@@ -738,10 +743,17 @@ private:
                             llvm::SmallVectorImpl<FunctionDecl *> &Out,
                             CallSite &Site);
   void declareFunctionTemplate(TemplateDecl *T);
+  /// What constructor template T makes to take E as its one argument:
+  /// null if T does not take E (the template arguments cannot be worked
+  /// out from it, or the constraint does not hold).
+  FunctionDecl *deduceConversion(const TemplateDecl *T, const Expr *E);
   /// The member templates of a class: what they belong to (module, file),
   /// and the checks of what is written, once for a class template.
   void declareMemberTemplates(RecordDecl *R, TranslationUnit *File);
   llvm::DenseSet<const Decl *> CheckedMemberTemplates;
+  /// For class template argument deduction: a constructor template with
+  /// the parameters of its class in front of its own.
+  llvm::DenseMap<const TemplateDecl *, TemplateDecl *> DeductionGuides;
   /// Inside a member template of a class made from a template: the
   /// template parameters of the class stand for its arguments, and the
   /// name of the template for the class.

@@ -247,8 +247,10 @@ private:
   llvm::StringRef parseOperatorName();
   /// Parses a constructor or destructor from its name on: "C(...)" or
   /// "~C()". Name is the class name token, already consumed.
+  /// OutOfClass: "C::C(...)", which cannot be a template.
   FunctionDecl *parseConstructorOrDestructor(llvm::SMLoc Start, Token Name,
-                                             bool IsDestructor);
+                                             bool IsDestructor,
+                                             bool OutOfClass = false);
   /// Parses the "{ ... }" of a function, or steps over it (setSkipBodies)
   /// and returns an empty body.
   CompoundStmt *parseFunctionBody();
@@ -369,8 +371,8 @@ private:
   /// class, which only a function can have. False after an error.
   bool parseDeclAttributes(bool InClassBody = false);
   const char *NoAutoParams =
-      "'auto' as a parameter type makes a function a template, which a "
-      "constructor cannot be yet";
+      "'auto' as a parameter type makes a function a template, which this "
+      "one cannot be";
   /// What parseType reads the next 'auto' as: the name of an invented
   /// template parameter. Empty for 'auto' itself.
   llvm::StringRef AutoName;

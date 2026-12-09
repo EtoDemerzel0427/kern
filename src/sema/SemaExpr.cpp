@@ -191,16 +191,22 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
     break;
   }
   // Say how to ask for the conversion when asking is all that is missing.
-  if (To->isRecord())
-    for (const FunctionDecl *Ctor : To->getRecordDecl()->getConstructors())
-      if (!Ctor->isConverting() && Ctor->getParams().size() == 1 &&
-          Ctor->getReturnType() &&
-          standardRank(E, Ctor->getParams()[0]->getType()) >= 0) {
-        Msg += "; '" + toString(To.withoutConst()) + "' has a constructor "
-               "that takes this value, but it is not marked 'implicit', so "
-               "write '" + toString(To.withoutConst()) + "{...}'";
-        break;
-      }
+  if (To->isRecord()) {
+    const RecordDecl *R = To->getRecordDecl();
+    auto Takes = [&](const FunctionDecl *Ctor) {
+      return Ctor && !Ctor->isConverting() && Ctor->getParams().size() == 1 &&
+             Ctor->getReturnType() &&
+             standardRank(E, Ctor->getParams()[0]->getType()) >= 0;
+    };
+    bool Found = llvm::any_of(R->getConstructors(), Takes);
+    for (const TemplateDecl *T : R->getConstructorTemplates())
+      if (!Found && !cast<FunctionDecl>(T->getPattern())->isConverting())
+        Found = Takes(deduceConversion(T, E));
+    if (Found)
+      Msg += "; '" + toString(To.withoutConst()) + "' has a constructor "
+             "that takes this value, but it is not marked 'implicit', so "
+             "write '" + toString(To.withoutConst()) + "{...}'";
+  }
   if (From->isRecord() && !To->isRecord()) {
     bool Ambiguous = false;
     if (findUserConversion(E, To, Ambiguous, /*AllowExplicit=*/true))
@@ -594,26 +600,32 @@ const FunctionDecl *Sema::findUserConversion(const Expr *E, QualType To,
   QualType From = typeOf(E);
   if (!From || !To || To->isReference() || From.getType() == To.getType())
     return nullptr;
-  const FunctionDecl *Best = nullptr;
+  llvm::SmallVector<const FunctionDecl *, 2> Best;
   int BestRank = -1;
   auto Consider = [&](const FunctionDecl *F, int Rank) {
     if (Rank < 0 || !F->getReturnType() ||
         !const_cast<Sema *>(this)->checkMemberConstraint(F, nullptr))
       return;
-    if (!Best || Rank < BestRank) {
-      Best = F;
+    if (Best.empty() || Rank < BestRank) {
+      Best.assign({F});
       BestRank = Rank;
-      Ambiguous = false;
     } else if (Rank == BestRank) {
-      Ambiguous = true;
+      Best.push_back(F);
     }
   };
   // Only one conversion of this kind happens at a time (spec §5.2), so
   // the argument has to fit the parameter without another one.
-  if (To->isRecord())
-    for (const FunctionDecl *Ctor : To->getRecordDecl()->getConstructors())
+  if (To->isRecord()) {
+    const RecordDecl *R = To->getRecordDecl();
+    for (const FunctionDecl *Ctor : R->getConstructors())
       if (Ctor->isConverting())
         Consider(Ctor, standardRank(E, Ctor->getParams()[0]->getType()));
+    for (const TemplateDecl *T : R->getConstructorTemplates())
+      if (cast<FunctionDecl>(T->getPattern())->isConverting())
+        if (const FunctionDecl *Ctor =
+                const_cast<Sema *>(this)->deduceConversion(T, E))
+          Consider(Ctor, standardRank(E, Ctor->getParams()[0]->getType()));
+  }
   if (From->isRecord())
     for (const FunctionDecl *M : From->getRecordDecl()->getMethods()) {
       if (!M->isConversion() || !(M->isConverting() || AllowExplicit))
@@ -631,9 +643,27 @@ const FunctionDecl *Sema::findUserConversion(const Expr *E, QualType To,
       else if (!To->isRecord() && isImplicitlyConvertible(Value, To))
         Consider(M, 2);
     }
-  if (Ambiguous)
-    return nullptr;
-  return Best;
+  // Two constructors that take the argument equally well: as in overload
+  // resolution, one that is not made from a template wins over one that
+  // is, and of two templates the more specialized (spec §8.6).
+  Sema &S = *const_cast<Sema *>(this);
+  auto Beats = [&S](const FunctionDecl *A, const FunctionDecl *B) {
+    if (!A->isConstructor() || !B->isConstructor())
+      return false;
+    const TemplateDecl *TA = A->getTemplate(), *TB = B->getTemplate();
+    if (!TA)
+      return TB != nullptr;
+    return TB && TA != TB &&
+           (compareSpecialization(TA, TB) < 0 ||
+            (haveSameSignature(TA, TB) && S.compareConstraints(TA, TB) < 0));
+  };
+  for (const FunctionDecl *F : Best)
+    if (llvm::all_of(Best, [&](const FunctionDecl *Other) {
+          return Other == F || Beats(F, Other);
+        }))
+      return F;
+  Ambiguous = Best.size() > 1;
+  return nullptr;
 }
 
 bool Sema::applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
@@ -2230,10 +2260,15 @@ QualType Sema::checkInitList(InitListExpr *E) {
         return {};
       ArgTy = ArgTy.withoutConst();
       auto Direct = [&] {
-        if (R->getConstructors().empty())
+        if (!R->hasConstructors())
           return !Fields.empty() && Fields[0]->getType() &&
                  isImplicitlyConvertible(
                      ArgTy, Fields[0]->getType().withoutConst());
+        // A constructor template takes the argument as it is, if its
+        // template arguments can be worked out from it.
+        for (const TemplateDecl *T : R->getConstructorTemplates())
+          if (deduceConversion(T, Args[0]))
+            return true;
         for (const FunctionDecl *C : R->getConstructors())
           if (C->getParams().size() == 1 && C->getParams()[0]->getType() &&
               isImplicitlyConvertible(ArgTy, C->getParams()[0]
@@ -2257,7 +2292,7 @@ QualType Sema::checkInitList(InitListExpr *E) {
     }
 
     // A class with constructors is only ever created through one of them.
-    if (!R->getConstructors().empty()) {
+    if (R->hasConstructors()) {
       if (!checkConstructorCall(E, R) || !R->isValid())
         return {};
       setType(E, Ty);
@@ -2333,8 +2368,7 @@ QualType Sema::checkInitList(InitListExpr *E) {
       if (F->getDefaultInit() || !F->getType() || !F->getType()->isRecord())
         continue;
       const RecordDecl *Member = F->getType()->getRecordDecl();
-      if (!Member->getConstructors().empty() &&
-          !Member->getDefaultConstructor()) {
+      if (Member->hasConstructors() && !findDefaultConstructor(Member)) {
         error(E->getLoc(), "no value is given for member '" + F->getName() +
                                "', and '" + Member->getName() +
                                "' has no default constructor");
@@ -2881,18 +2915,38 @@ QualType Sema::setCallResult(Expr *E, const FunctionDecl *F) {
   return typeOf(E);
 }
 
+/// Whether F takes one argument, an object of class R: "R(R&)", "R(const
+/// R&)", "R(R&&)" or "R(R)".
+static bool isOwnClassParam(const FunctionDecl *F, const RecordDecl *R) {
+  if (F->getParams().size() != 1 || !F->getParams()[0]->getType())
+    return false;
+  QualType P = F->getParams()[0]->getType().getNonReferenceType();
+  return P->isRecord() && P->getRecordDecl() == R;
+}
+
 bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
   llvm::ArrayRef<Expr *> Args = argsOf(E);
   llvm::ArrayRef<FunctionDecl *> Ctors = R->getConstructors();
+  llvm::ArrayRef<TemplateDecl *> Templates = R->getConstructorTemplates();
 
-  // Constructors with the wrong number of parameters are set aside here,
-  // to say something more useful than "no overload".
+  CallSite Site;
+  Site.Loc = E->getLoc();
+  Site.Range = E->getRange();
+  Site.Name = "'" + R->getName().str() + "'";
+  Site.NoMatch =
+      "no constructor of '" + R->getName().str() + "' accepts these arguments";
+  Site.Ambiguous = "this call to a constructor of '" + R->getName().str() +
+                   "' is ambiguous: more than one fits equally well";
+
+  // Without templates, constructors with the wrong number of parameters
+  // are set aside here, to say something more useful than "no overload".
+  // With them, that is only known once each template has been tried.
   llvm::SmallVector<FunctionDecl *, 4> Candidates;
   bool AnyBroken = false;
   for (FunctionDecl *C : Ctors) {
     if (!C->getReturnType())
       AnyBroken = true;
-    else if (C->getParams().size() == Args.size())
+    else if (C->getParams().size() == Args.size() || !Templates.empty())
       Candidates.push_back(C);
   }
   // "T{other}" copies or moves. The constructors the compiler declared
@@ -2901,6 +2955,23 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
     for (FunctionDecl *C : {R->getCopyConstructor(), R->getMoveConstructor()})
       if (C && C->isImplicit())
         Candidates.push_back(C);
+  if (!Templates.empty()) {
+    TemplateCall Call;
+    Call.NameLoc = Call.Loc = E->getLoc();
+    Call.NameRange = Call.Range = E->getRange();
+    Call.Args = Args;
+    llvm::SmallVector<FunctionDecl *, 4> Found;
+    if (!chooseCallCandidates(Templates, Candidates, Call, Found, Site))
+      return false;
+    // Copying or moving an object of the class is what its copy and move
+    // constructors do, also where a template would take the object: the
+    // C++ rule that lets "template<typename U> T(U&&)" take a T& before
+    // T(const T&) is not followed (spec §8.6).
+    Candidates.clear();
+    for (FunctionDecl *F : Found)
+      if (!F->getTemplate() || !isOwnClassParam(F, R))
+        Candidates.push_back(F);
+  }
   if (Candidates.empty()) {
     if (!AnyBroken) { // otherwise the missing one was already reported
       error(E->getLoc(),
@@ -2920,14 +2991,6 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
     return false;
   }
 
-  CallSite Site;
-  Site.Loc = E->getLoc();
-  Site.Range = E->getRange();
-  Site.Name = "'" + R->getName().str() + "'";
-  Site.NoMatch =
-      "no constructor of '" + R->getName().str() + "' accepts these arguments";
-  Site.Ambiguous = "this call to a constructor of '" + R->getName().str() +
-                   "' is ambiguous: more than one fits equally well";
   FunctionDecl *Best = resolveOverload(
       Candidates, Args,
       Site);

@@ -1,0 +1,96 @@
+// Constructor templates (spec §8.6): creating, converting, the default
+// constructor, and working out the template arguments of a class.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      make 7
+// CHECK-NEXT: 7 1
+// CHECK-NEXT: copy 7
+// CHECK-NEXT: 7 2
+// CHECK-NEXT: 7 200 600
+// CHECK-NEXT: 0 3 0 5
+// CHECK-NEXT: 1 2
+// CHECK-NEXT: 5 6
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Loud {
+    int32_t v;
+    Loud(int32_t x) : v{x} { printf(c"make %d\n", x); }
+    Loud(const Loud& o) : v{o.v} { printf(c"copy %d\n", v); }
+    Loud(Loud&& o) : v{o.v} { printf(c"move %d\n", v); }
+};
+
+// The arguments are handed on to the member, which is made from them in
+// place.
+template<typename T>
+struct Box {
+    T value;
+    int32_t how = 0;
+    template<typename... Args>
+    Box(Args&&... args) : value{std::forward<Args>(args)...}, how{1} {}
+    Box(const Box& o) : value{o.value}, how{2} {}
+};
+
+// 'auto' parameters, and an 'implicit' one with a constraint.
+struct Sum {
+    int64_t total;
+    Sum(const auto& a, const auto& b) : total{int64_t(a) + int64_t(b)} {}
+    template<typename U> requires (sizeof(U) == 1)
+    implicit Sum(U small) : total{int64_t(small) * 100} {}
+};
+int64_t twice(Sum s) { return s.total * 2; }
+
+// A pack that can be empty makes the default constructor.
+struct Any {
+    int32_t n;
+    template<typename... A>
+    Any(A... a) : n{int32_t(sizeof...(A))} {}
+};
+struct Holder {
+    Any a;
+    int32_t k = 5;
+};
+
+// Equally good: the constructor that is not a template wins.
+struct Tie {
+    int32_t k;
+    implicit Tie(int32_t x) : k{1} {}
+    template<typename U>
+    implicit Tie(U x) : k{2} {}
+};
+int32_t which(Tie t) { return t.k; }
+
+// The template arguments of the class worked out through a constructor
+// template; one whose constraint does not hold is not a way.
+template<typename T>
+struct Pick {
+    T v;
+    template<typename U> requires (sizeof(U) == 8)
+    Pick(T t, U u) : v{t} {}
+    template<typename U> requires (sizeof(U) == 1)
+    Pick(U u, T t) : v{t} {}
+};
+
+int32_t main() {
+    Box<Loud> b{7};
+    printf(c"%d %d\n", b.value.v, b.how);
+    // A copy is made by the copy constructor, not by the template.
+    Box<Loud> c{b};
+    printf(c"%d %d\n", c.value.v, c.how);
+
+    Sum s{3, 4.5};
+    Sum t{int8_t(2)};
+    printf(c"%lld %lld %lld\n", s.total, t.total, twice(int8_t(3)));
+
+    Any x;
+    Any y{1, 2.0, true};
+    Holder h{};
+    printf(c"%d %d %d %d\n", x.n, y.n, h.a.n, h.k);
+
+    printf(c"%d %d\n", which(5), which(int8_t(5)));
+
+    Pick p{int8_t(1), int32_t(5)};
+    Pick q{int16_t(6), 2.0};
+    printf(c"%d %d\n", p.v, int32_t(q.v));
+    return 0;
+}

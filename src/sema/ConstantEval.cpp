@@ -346,8 +346,21 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
     QualType From = Types[0], To = Types[1];
     bool FromObject = From->isReference() && !From->isRValueReference();
     QualType F = From.getNonReferenceType();
+    QualType Target = To.getNonReferenceType();
+    bool ToTemporary = !To->isReference() || To->isRValueReference() ||
+                       To->getReferent().isConst();
     if (F->isVoid() || To->isVoid()) {
       Value = F->isVoid() && To->isVoid();
+    } else if ((F->isRecord() || Target->isRecord()) &&
+               F.getType() != Target.getType() && ToTemporary) {
+      // Through an 'implicit' constructor of To or a conversion operator
+      // of From, which are looked for with a value of type From standing
+      // in for an expression, as std::declval<From>() does in C++.
+      auto *StandIn = Ctx.create<DeclRefExpr>("", E->getRange());
+      Body->setType(StandIn, F, FromObject);
+      if (!FromObject)
+        Body->setXValue(StandIn);
+      Value = conversionRank(StandIn, To) >= 0;
     } else if (!To->isReference()) {
       Value = isImplicitlyConvertible(F.withoutConst(), To.withoutConst());
     } else {

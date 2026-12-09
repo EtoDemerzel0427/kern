@@ -1374,13 +1374,18 @@ TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
                  "a member variable or a class inside a class cannot");
     return nullptr;
   }
-  if (F->isConstructor() || F->isDestructor() || F->isConversion()) {
-    error(Start, F->isDestructor()
-                     ? "a destructor cannot be a template"
-                     : F->isConstructor()
-                           ? "a constructor template is not implemented yet"
-                           : "a conversion operator template is not "
-                             "implemented yet");
+  if (F->isDestructor() || F->isConversion()) {
+    error(Start, F->isDestructor() ? "a destructor cannot be a template"
+                                   : "a conversion operator template is not "
+                                     "implemented yet");
+    return nullptr;
+  }
+  // Only the special members can be what the compiler would write, and a
+  // template is never one of them: T(const T&) is the copy constructor
+  // also when a template could take the same argument.
+  if (F->isDefaulted()) {
+    error(Start, "a constructor template cannot be '= default'; only the "
+                 "default, copy and move constructors can");
     return nullptr;
   }
   return llvm::cast<TemplateDecl>(
@@ -1584,7 +1589,8 @@ Decl *Parser::parseDeclAfterExport() {
                        (IsExternC ? "extern \"C\"" : "constexpr yet"));
       return nullptr;
     }
-    FunctionDecl *F = parseConstructorOrDestructor(Start, consume(), IsDestructor);
+    FunctionDecl *F = parseConstructorOrDestructor(Start, consume(), IsDestructor,
+                                                   /*OutOfClass=*/true);
     if (F)
       F->setQualifier(Qualifier.getText(), Qualifier.getLocation());
     return F;
@@ -1802,7 +1808,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   llvm::SmallVector<EnumDecl *, 2> Enums;
   llvm::SmallVector<FieldDecl *, 8> Fields;
   llvm::SmallVector<FunctionDecl *, 8> Methods;
-  llvm::SmallVector<TemplateDecl *, 2> MemberTemplates;
+  llvm::SmallVector<TemplateDecl *, 2> MemberTemplates, CtorTemplates;
   llvm::SmallVector<FunctionDecl *, 4> Constructors;
   FunctionDecl *Destructor = nullptr;
   while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
@@ -1831,7 +1837,10 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       bool ReadToEnd;
       if (TemplateDecl *T = parseMemberTemplate(Access, Fields.size(),
                                                 Name.getText(), ReadToEnd))
-        MemberTemplates.push_back(T);
+        (llvm::cast<FunctionDecl>(T->getPattern())->isConstructor()
+             ? CtorTemplates
+             : MemberTemplates)
+            .push_back(T);
       else if (!ReadToEnd)
         skipToStmtEnd();
       continue;
@@ -1840,7 +1849,11 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     if (!Member)
       skipToStmtEnd(); // drop the broken member and keep going
     else if (auto *T = llvm::dyn_cast<TemplateDecl>(Member))
-      MemberTemplates.push_back(T); // "void f(auto x)"
+      // "void f(auto x)", "Box(auto x)"
+      (llvm::cast<FunctionDecl>(T->getPattern())->isConstructor()
+           ? CtorTemplates
+           : MemberTemplates)
+          .push_back(T);
     else if (auto *Enum = llvm::dyn_cast<EnumDecl>(Member))
       Enums.push_back(Enum);
     else if (auto *Field = llvm::dyn_cast<FieldDecl>(Member))
@@ -1881,10 +1894,12 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   if (Destructor)
     Destructor->setParent(R);
   R->setMemberTemplates(Ctx.copyArray<TemplateDecl *>(MemberTemplates));
-  for (TemplateDecl *T : MemberTemplates) {
-    llvm::cast<FunctionDecl>(T->getPattern())->setParent(R);
-    T->setOuterClass(R);
-  }
+  R->setConstructorTemplates(Ctx.copyArray<TemplateDecl *>(CtorTemplates));
+  for (auto *List : {&MemberTemplates, &CtorTemplates})
+    for (TemplateDecl *T : *List) {
+      llvm::cast<FunctionDecl>(T->getPattern())->setParent(R);
+      T->setOuterClass(R);
+    }
   return R;
 }
 
@@ -1893,6 +1908,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
 Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
                           llvm::StringRef ClassName) {
   llvm::SMLoc Start = cur().getLocation();
+  size_t StartIndex = this->Index;
   if (!parseDeclAttributes(/*InClassBody=*/true))
     return nullptr;
 
@@ -1988,8 +2004,23 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   }
   if (cur().is(tok::identifier) && cur().getText() == ClassName &&
       peek().is(tok::l_paren)) {
+    size_t FirstInvented = InventedParams.size();
     FunctionDecl *F =
         parseConstructorOrDestructor(Start, consume(), /*IsDestructor=*/false);
+    // "Box(const auto& v)": a constructor template whose parameters have
+    // no names, as for any other member function.
+    llvm::scope_exit Wrap([&] {
+      if (!InMemberTemplate)
+        InventedParams.resize(std::min(FirstInvented, InventedParams.size()));
+    });
+    auto Result = [&]() -> Decl * {
+      if (!F || InMemberTemplate || InventedParams.size() == FirstInvented)
+        return F;
+      // Compiled by the modules that call it (parseMemberTemplate).
+      noteTravellingNames(StartIndex);
+      llvm::SmallVector<TemplateParam, 2> Params;
+      return wrapInventedParams(F, Params, nullptr, FirstInvented, Start);
+    };
     if (!F)
       return nullptr;
     F->setAccess(Access);
@@ -1998,11 +2029,11 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
         error(ImplicitLoc,
               "an 'implicit' constructor takes exactly one parameter: the "
               "value it converts");
-        return F;
+        return Result();
       }
       F->setConverting();
     }
-    return F;
+    return Result();
   }
 
   size_t PackMark = PackUses.size();
@@ -2057,6 +2088,7 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
         InventedParams.resize(FirstInvented);
       return F;
     }
+    noteTravellingNames(StartIndex);
     llvm::SmallVector<TemplateParam, 2> Params;
     return wrapInventedParams(F, Params, nullptr, FirstInvented, Start);
   }
@@ -2316,11 +2348,18 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
 //   name '{' args? '}' | name '(' args? ')'
 FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
                                                    Token Name,
-                                                   bool IsDestructor) {
+                                                   bool IsDestructor,
+                                                   bool OutOfClass) {
   uint32_t FirstExpr = Ctx.getNextExprId();
   NumLocals = 0;
   const char *What = IsDestructor ? "destructor" : "constructor";
   consume(); // '('
+  // "Box(const auto& v)" inside the class is a constructor template.
+  llvm::SaveAndRestore<const char *> AutoParams(
+      NoAutoParams, OutOfClass ? "'auto' as a parameter type makes a "
+                                 "constructor a template, which is defined "
+                                 "inside its class for now"
+                               : nullptr);
 
   llvm::SmallVector<ParamDecl *, 8> Params;
   if (cur().isNot(tok::r_paren)) {

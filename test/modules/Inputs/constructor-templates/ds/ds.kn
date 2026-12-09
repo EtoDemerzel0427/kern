@@ -1,0 +1,23 @@
+// Not exported: the instances of the constructor templates made in main
+// call it all the same, so it keeps a symbol other modules can reach.
+int64_t scale(int64_t v) { return 10 * v; }
+
+export class Meter {
+public:
+    template <typename T>
+    implicit Meter(T v) : v_{scale(int64_t(v))} {}
+    Meter(const auto& a, const auto& b) : v_{int64_t(a) + int64_t(b)} {}
+    int64_t get() const { return v_; }
+
+private:
+    int64_t v_;
+};
+
+export int64_t read(Meter m) { return m.get(); }
+
+export template <typename T>
+struct Box {
+    T value;
+    template <typename U>
+    Box(T t, U n) : value{t * T(n)} {}
+};

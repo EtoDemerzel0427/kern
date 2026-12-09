@@ -783,9 +783,44 @@ const FieldDecl *Sema::findUninitializedField(const RecordDecl *R) const {
 }
 
 bool Sema::isDefaultConstructible(const RecordDecl *R) const {
-  if (!R->getConstructors().empty())
-    return R->getDefaultConstructor() != nullptr;
+  if (R->hasConstructors())
+    return const_cast<Sema *>(this)->findDefaultConstructor(R) != nullptr;
   return findUninitializedField(R) == nullptr;
+}
+
+const FunctionDecl *Sema::findDefaultConstructor(const RecordDecl *R) {
+  if (const FunctionDecl *Ctor = R->getDefaultConstructor())
+    return Ctor;
+  // A constructor template that can be called without arguments: one
+  // whose only parameter is a pack. What it makes for none is the
+  // default constructor; of two, the more specialized one (spec §8.6).
+  if (!LookedForDefault.insert(R).second)
+    return nullptr;
+  llvm::SmallVector<FunctionDecl *, 2> Found;
+  for (const TemplateDecl *T : R->getConstructorTemplates()) {
+    const auto *Pattern = cast<FunctionDecl>(T->getPattern());
+    if (Pattern->getParams().size() > 1 ||
+        (Pattern->getParams().size() == 1 && !Pattern->getParamPack()))
+      continue;
+    TemplateCall Call;
+    Call.NameLoc = Call.Loc = T->getNameLoc();
+    llvm::SmallVector<TemplateArg, 2> Args;
+    DeductionFailure Failure;
+    if (!findCallTemplateArgs(T, Call, /*Quiet=*/true, Args, Failure))
+      continue;
+    if (FunctionDecl *F = instantiateFunction(T, Args, T->getNameLoc()))
+      Found.push_back(F);
+  }
+  for (FunctionDecl *F : Found)
+    if (llvm::all_of(Found, [&](const FunctionDecl *Other) {
+          const TemplateDecl *A = F->getTemplate(), *B = Other->getTemplate();
+          return Other == F || compareSpecialization(A, B) < 0 ||
+                 (haveSameSignature(A, B) && compareConstraints(A, B) < 0);
+        })) {
+      const_cast<RecordDecl *>(R)->setDefaultFromTemplate(F);
+      return F;
+    }
+  return nullptr;
 }
 
 void Sema::declareConstructors(RecordDecl *R) {
@@ -2147,7 +2182,7 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
     const auto *Other = llvm::dyn_cast_or_null<VarDecl>(Body->declOf(Ref));
     return Other && Other->isGlobal() ? Other->getValue() : nullptr;
   }
-  if (!R->isValid() || R->isUnion() || !R->getConstructors().empty() ||
+  if (!R->isValid() || R->isUnion() || R->hasConstructors() ||
       R->needsDestruction())
     return nullptr;
   // The default values of the members of a class made from a template
@@ -2377,7 +2412,7 @@ void Sema::checkLocalVar(VarDecl *V) {
     // parameters, exactly like "T x{};".
     VarDecl::InitStyle Style = V->getInitStyle();
     if (Style == VarDecl::InitStyle::None && Ty->isRecord() &&
-        !Ty->getRecordDecl()->getConstructors().empty())
+        Ty->getRecordDecl()->hasConstructors())
       Style = VarDecl::InitStyle::Direct;
     switch (Style) {
     case VarDecl::InitStyle::None:
@@ -2390,7 +2425,7 @@ void Sema::checkLocalVar(VarDecl *V) {
         return;
       }
       if (Ty->getRecordDecl()->isUnion() &&
-          Ty->getRecordDecl()->getConstructors().empty() &&
+          !Ty->getRecordDecl()->hasConstructors() &&
           findUninitializedField(Ty->getRecordDecl())) {
         error(V->getNameLoc(),
               "variable '" + V->getName() + "' must be initialized: nothing "

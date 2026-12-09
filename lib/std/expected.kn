@@ -35,6 +35,11 @@ public:
     implicit expected(T&& value) : has_{true} {
         std::construct_at(&data_.value, std::move(value));
     }
+    // From a value that converts to T, as for optional.
+    template <typename U> requires std::convertible_to<U, T>
+    implicit expected(U&& value) : has_{true} {
+        std::construct_at(&data_.value, std::forward<U>(value));
+    }
     implicit expected(const unexpected<E>& failure) : has_{false} {
         std::construct_at(&data_.error, failure.error());
     }

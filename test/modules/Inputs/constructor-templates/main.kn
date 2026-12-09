@@ -1,0 +1,10 @@
+import ds;
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    ds::Meter m{1, 2.5};
+    printf(c"%lld %lld\n", ds::read(int8_t(3)), m.get());
+    ds::Box b{int64_t(4), 3};
+    printf(c"%lld\n", b.value);
+    return 0;
+}

@@ -583,18 +583,22 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
   // its own: its instances are kept apart from those of the same member
   // of another class made from the template, and it sees the arguments
   // of its class. What is written is shared.
-  llvm::SmallVector<TemplateDecl *, 2> MemberTemplates;
-  for (const TemplateDecl *T : R->getMemberTemplates()) {
-    auto *Copy = Ctx.create<TemplateDecl>(T->getName(), T->getNameLoc(),
-                                          T->getParams(), T->getPattern(),
-                                          T->getRange());
-    Copy->setRequiresClause(T->getRequiresClause());
-    if (T->clauseNamesParams())
-      Copy->setClauseNamesParams();
-    Copy->setOuterClass(New);
-    MemberTemplates.push_back(Copy);
-  }
-  New->setMemberTemplates(Ctx.copyArray<TemplateDecl *>(MemberTemplates));
+  auto CopyTemplates = [&](llvm::ArrayRef<TemplateDecl *> List) {
+    llvm::SmallVector<TemplateDecl *, 2> Copies;
+    for (const TemplateDecl *T : List) {
+      auto *Copy = Ctx.create<TemplateDecl>(T->getName(), T->getNameLoc(),
+                                            T->getParams(), T->getPattern(),
+                                            T->getRange());
+      Copy->setRequiresClause(T->getRequiresClause());
+      if (T->clauseNamesParams())
+        Copy->setClauseNamesParams();
+      Copy->setOuterClass(New);
+      Copies.push_back(Copy);
+    }
+    return Ctx.copyArray<TemplateDecl *>(Copies);
+  };
+  New->setMemberTemplates(CopyTemplates(R->getMemberTemplates()));
+  New->setConstructorTemplates(CopyTemplates(R->getConstructorTemplates()));
   for (FunctionDecl *M : Methods)
     M->setParent(New);
   for (FunctionDecl *C : Constructors)

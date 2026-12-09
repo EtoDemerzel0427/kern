@@ -426,7 +426,7 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 - 元素里的键是 `const` 的：`for (auto& e : m) { e.first = 3; }` 报错。表自己在重建时要把键移到新位置，这一处用了 `const_cast`，移完紧接着就销毁旧元素。
 - `emplace(args...)` 先用实参造出一个条目 `pair<const K, V>{args...}`，再看键在不在，所以键已经在的时候也造了一次，和 C++ 一样。`try_emplace(key, args...)` 先查键，键不在时才用 `args` 造值，值直接造在表里，不经过临时对象的移动；键在的时候什么也不造，`args` 原样留着。值写成 `V{args...}`，所以聚合也能这样放进去。
 - 和 C++ 的差别（除了上面的）：没有第四个模板参数 `KeyEqual` 和分配器；没有用另一种类型查找（`m.find("abc")` 对 `string` 键会先造一个 `string`）；没有 `unordered_set`、`unordered_multimap`；没有 `==`；没有结构化绑定，遍历时写 `e.first`、`e.second`。
-- `std::pair<A, B>`（`lib/std/utility.kn`）：两个公开成员 `first`、`second`，`==`，`std::make_pair`。没有 `<=>`、没有从别的 `pair` 类型转换。
+- `std::pair<A, B>`（`lib/std/utility.kn`）：两个公开成员 `first`、`second`，`==`，`std::make_pair`。没有 `<=>`、没有从别的 `pair` 类型转换。后者现在写得出来（构造函数模板），但没有写：`pair` 是聚合，`pair<const K, V>{key, V{args...}}` 把值直接造在成员里，`try_emplace` 靠这一点做到不移动；加了构造函数它就不是聚合了，值要先造成临时对象再移进去。C++ 的 `pair` 不是聚合，`try_emplace` 用 `piecewise_construct` 绕过去。
 
 #### `std::vector<T>`（M6）
 
@@ -707,7 +707,7 @@ C++ 对应：在 C++ 里，只声明析构函数时，拷贝操作仍然会自�
 
 ### 5.5 聚合类型
 
-- 没有用户声明的构造函数、所有非静态成员都是 public、没有基类和虚函数的类是**聚合类型**，可以用 `T{a, b}` 或 `T{.x = a, .y = b}` 初始化。
+- 没有用户声明的构造函数（构造函数模板也算）、所有非静态成员都是 public、没有基类和虚函数的类是**聚合类型**，可以用 `T{a, b}` 或 `T{.x = a, .y = b}` 初始化。
 - 成员可以有默认初始值：`double y = 0.0;` 或 `Point origin{1, 2};`。
 - `T{a, b}` 按声明顺序初始化成员。列表比成员少时，剩下的成员用自己的默认初始值，没有默认初始值的清零，和 C++ 一样。所以 `T{}` 总是合法的。
 - `T{x}` 里的 `x` 本身就是 `T` 时，是拷贝（或移动）`x`，不是用 `x` 初始化第一个成员，和 C++ 一样。
@@ -930,7 +930,7 @@ C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有�
 ### 8.4 类型 trait
 
 - `std::is_trivially_copyable_v<T>`、`std::is_same_v<A, B>` 等名字和 C++ 一样，但由编译器内建实现，不是靠特化写出来的。
-- 已经有的三个：`std::is_trivially_copyable_v<T>`、`std::is_trivially_destructible_v<T>`、`std::is_same_v<A, B>`，不需要 `import std;`。
+- 已经有的三个：`std::is_trivially_copyable_v<T>`、`std::is_trivially_destructible_v<T>`、`std::is_same_v<A, B>`，不需要 `import std;`。concept `std::same_as<A, B>` 和 `std::convertible_to<From, To>` 也是内建的。`convertible_to` 和 C++ 一样问的是 `To x = <From 类型的值>;` 行不行，包括 `To` 的 `implicit` 构造函数（含构造函数模板）和 `From` 的 `implicit` 转换运算符。
 - "可平凡拷贝"的定义和 C++ 一样：类有的每个拷贝/移动操作都是编译器生成的（没声明，或者写了 `= default`），至少有一个，析构函数也是编译器生成的，并且每个成员都满足同样的条件。只写了 `~T() = default;` 的类按 §5.4 没有任何拷贝/移动操作，所以不算；它仍然是可平凡析构的。
 
 ### 8.5 变参模板（M4b）
@@ -1118,9 +1118,37 @@ h.get<int8_t>();                          // 写出模板实参
 - 增量编译（§2.4）：成员模板的函数体由调用它的模块编译，所以算类的接口：改它会让用到这个类的模块重编，不是模板的类也一样。普通成员函数的函数体不算。
 - 函数体里的错误后面跟着 "'Log::add' is used here"，一路指回调用的地方，和类模板的成员函数一样。
 
+#### 构造函数模板（M6b）
+
+```cpp
+template<typename T>
+class optional {
+public:
+    template <typename U> requires std::convertible_to<U, T>
+    implicit optional(U&& value) { ... }
+};
+struct Sum {
+    Sum(const auto& a, const auto& b) { ... }   // 也是构造函数模板
+};
+
+std::optional<std::string> name() { return "abc"; }   // string_view 转成 string，一次转换
+```
+
+构造函数也可以是模板，写法同上（`template<...>` 或者 `auto` 参数），含义和 C++ 一样：
+
+- **创建**：`T{args}` 和 `T x{args};` 在构造函数和构造函数模板里一起选，规则和成员模板一样（推导不出来、约束不成立的模板不算候选；一样合适时非模板优先，两个模板选更特殊的）。模板实参只能推导，没有地方写出来，和 C++ 一样。
+- **隐式转换**：标了 `implicit` 的构造函数模板参与隐式转换（§5.2），模板实参从被转换的值推导。一样合适时非模板优先：`implicit Tie(int32_t)` 和 `template<typename U> implicit Tie(U)` 并存时，传 `5` 用前者，传 `int8_t` 用后者（模板推出 `U = int8_t` 是精确匹配，前者要提升）。
+- **默认构造**：只有一个参数包的构造函数模板（`template<typename... A> T(A... a)`）在没有实参时就是默认构造函数，`T x;`、`T{}`、聚合里没给值的成员都用它。
+- **聚合**：声明了构造函数模板的类有构造函数，所以不是聚合（§5.5），和 C++20 一样；它也不再有编译器生成的默认构造函数。
+- **拷贝和移动**：构造函数模板从来不是拷贝或移动构造函数，所以不影响编译器生成它们（§5.4），也不影响"可平凡拷贝"。不能写 `= default`。
+- **CTAD**（§8.8）：构造函数模板也是推导类模板实参的一种方式。类的参数和它自己的参数一起推导，自己的参数推出来以后丢掉；它的 `requires` 子句对推出来的实参不成立时，这种方式不算。`template<typename U> Box(T t, U n)` 让 `Box b{int64_t(4), 3};` 推出 `Box<int64_t>`。带参数包的构造函数（模板或不是）不参加 CTAD，和以前一样。
+- 符号名在 `C` 后面加模板实参，免得和参数相同的普通构造函数重名：`ds::Meter` 从 `int8_t` 的构造函数是 `_KN2ds_5MeterCIi8E.i8`。实例化、`linkonce_odr`、增量编译和函数体里报错的 note 都和成员模板一样（`test/modules/constructor-templates.kn`）。
+
+**和 C++ 不同的一处：拷贝和移动总是用拷贝和移动构造函数。** C++ 里 `template<typename U> Box(U&& u)` 遇到一个非 `const` 的 `Box` 左值时推出 `Box(Box&)`，比 `Box(const Box&)` 更合适，于是 `Box c{b};` 调用的是模板而不是拷贝构造函数——这是 C++ 里有名的陷阱，标准库为此在每个这样的模板上加约束（`!is_same_v<remove_cvref_t<U>, Box>`）。Kern 的隐式拷贝和移动（传参、返回、`T x = y;`）本来就直接用拷贝和移动构造函数（§5.4），所以 `T{x}` 里的 `x` 是 `T` 本身时，构造函数模板推出来的实例不算候选，行为和隐式拷贝一致，不需要那条约束。
+
 还没有的：
 
-- **构造函数模板**（`template<typename U> optional(U&& v)`）和转换运算符模板。构造函数参与隐式转换、聚合的判断、拷贝和移动的判定，要改的地方比普通成员函数多得多，单独做。所以 `pair` 还没有从别的 `pair` 转换过来的构造函数。
+- 转换运算符模板（`template<typename T> operator T()`）。
 - 在类外定义成员模板（`template<typename T> template<typename U> void Box<T>::f(U)`）：和类模板的成员函数一样，只能写在类里。
 - 成员模板的特化（Kern 没有函数模板特化，§8.2）、成员变量模板、类里的类模板。
 
@@ -1173,7 +1201,7 @@ T twice(T v) requires requires { v + v; };    // 写在参数表后面，可以�
 ```
 
 - `template <Key K>`：concept 写在 `typename` 的位置，问的是这个参数。concept 有更多参数时把后面的写出来，可以用前面的模板参数。
-- 参数类型写 `auto`（前面可以有 concept）：函数变成模板，每个 `auto` 是一个没有名字的模板参数，排在写出来的模板参数后面。调用时可以写显式实参：`count<Point, int32_t>(p, i)`。成员函数也可以这样写，它就成了成员模板（§8.6 末尾）；构造函数不行，因为还没有构造函数模板。
+- 参数类型写 `auto`（前面可以有 concept）：函数变成模板，每个 `auto` 是一个没有名字的模板参数，排在写出来的模板参数后面。调用时可以写显式实参：`count<Point, int32_t>(p, i)`。成员函数和构造函数也可以这样写，它们就成了成员模板和构造函数模板（§8.6 末尾）。
 - 参数表后面的 `requires`：对函数模板，和前面的 `requires` 子句合在一起（用 `&&`），区别只是这里能用函数参数的名字。
 - **类模板的成员函数**后面的 `requires` 要求的是类的模板实参：
 
@@ -1340,6 +1368,7 @@ private:
 
 和 C++23 的差别，都是因为语言还缺东西：
 
+- 从能转换成 `T` 的值构造（`return "abc";` 返回 `optional<string>`）由一个构造函数模板 `template<typename U> requires std::convertible_to<U, T> implicit optional(U&&)` 负责，和 C++ 一样只有一次转换；`expected` 也有。和 C++ 的差别：C++ 的这个构造函数在 `U` 不能隐式转成 `T` 时仍然存在，只是变成 `explicit`；Kern 没有条件 `explicit`，所以这时没有它，要写 `optional<T>{T{u}}`。
 - 没有 `and_then`、`transform`、`or_else`：成员函数模板有了，但它们的返回类型是"`f` 对值调用的结果"，要推导返回类型（或者 `decltype`）才写得出来，用起来还要 lambda（M7）。没有 `expected<void, E>`（需要偏特化）、和 `T` 或 `nullopt` 直接比较的 `==`、`swap`。`expected` 没有 `emplace`。
 - `constexpr std::optional<int32_t> x;` 这样的常量写不出来（§3.3：有构造函数的类不能做常量）。
 - `T` 可平凡拷贝时 `optional<T>` 也可平凡拷贝，这一点和 C++ 一样（§8.7 末尾）；但 C++ 还分别看拷贝构造、移动构造、赋值各自是否平凡，Kern 的库只用了"整体可平凡拷贝"和"可平凡析构"两个条件。
@@ -1631,7 +1660,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M5 补缺（已完成） | §3.3 的 `constexpr` 常量、§6 的 `[[nodiscard]]`/`[[noreturn]]` 和警告、§8.7 特殊成员函数上的 `requires`、§8.8、§5.2 显式转成类类型、`std::nullopt`、`std::panic` | `test/codegen/run-constants.kn`、`run-conditional-members.kn`、`run-class-deduction.kn`、`run-conversion-to-class.kn`、`run-panic.kn`；`test/sema/constants.kn`、`nodiscard.kn`、`attributes.kn`、`conditional-members.kn`、`class-deduction.kn`；跨模块：`test/modules/constants.kn` |
 | M5（已完成） | §4.6 的 union、§9；为此补上的 §5.2 `implicit` 构造函数和转换运算符、§5.6 `operator->`、可以 import 的 `std` 模块 | `optional`、`expected` 用 Kern 写在 `lib/std/`：`test/codegen/run-optional-expected.kn`。`try`：`test/codegen/run-try.kn`、`run-try-cleanup.kn`、`test/sema/try.kn`，跨模块和增量：`test/modules/try.kn`。union：`test/codegen/run-unions.kn`。转换：`test/codegen/run-implicit.kn`、`run-conversion-operators.kn` |
 | M6（已完成） | `std`：`string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写（§4.5、§11）；为此补上的模板参数默认值、`[[no_unique_address]]`、range-for（§7.2）、字符串字面量（§1）、`operator<=>`（§5.6） | `lib/std/` 下的 `memory.kn`、`vector.kn`、`string_view.kn`、`string.kn`、`hash.kn`、`unordered_map.kn`、`compare.kn`；`test/codegen/run-unique-ptr.kn`、`run-std-vector.kn`、`run-std-string.kn`、`run-unordered-map.kn`、`run-range-for.kn`、`run-compare.kn`；边界检查的代价：`bench/bounds-checks/` |
-| M6b | 标准库还缺的三个语言特性：成员函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③）；内建的 `array<T, N>` 和 `std::span`（§4.5） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn` |
+| M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③）；内建的 `array<T, N>` 和 `std::span`（§4.5） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn` |
 | M7 | lambda | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })` |
 | M8 | §5.7 | 虚函数和 vtable |
 
