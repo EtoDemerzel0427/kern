@@ -130,6 +130,19 @@ public:
   llvm::SMLoc getInstantiationLoc(const Decl *D) const {
     return InstantiationLocs.lookup(D);
   }
+  /// Where a function made from a template was first used, and the
+  /// function that code is in, if any. An error in its body is reported
+  /// with the way that led to it.
+  struct FirstUse {
+    llvm::SMLoc Loc;
+    const FunctionDecl *In = nullptr;
+  };
+  void setFirstUse(const FunctionDecl *F, FirstUse Use) {
+    FirstUses.try_emplace(F, Use);
+  }
+  FirstUse getFirstUse(const FunctionDecl *F) const {
+    return FirstUses.lookup(F);
+  }
   /// Every instantiation, in the order they were made.
   const std::vector<Decl *> &getAllInstantiations() const {
     return AllInstantiations;
@@ -160,6 +173,7 @@ private:
   std::vector<FunctionDecl *> UsedInstantiations;
   size_t NextUsedInstantiation = 0;
   llvm::DenseMap<const Decl *, llvm::SMLoc> InstantiationLocs;
+  llvm::DenseMap<const FunctionDecl *, FirstUse> FirstUses;
   static constexpr unsigned NumBuiltinTypes =
       static_cast<unsigned>(BuiltinTypeKind::NullPtr) + 1;
 

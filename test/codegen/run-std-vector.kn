@@ -1,0 +1,196 @@
+// std::vector (lib/std/vector.kn): every operation, with elements that
+// are plain bytes and with elements that count what happens to them.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      empty: 1 0 0
+// CHECK-NEXT: 1 2 4 4 8
+// CHECK-NEXT: pushed: 10 20 30 40 50 (size 5)
+// CHECK-NEXT: changed: 11 21 33 40 52 (size 5)
+// CHECK-NEXT: zeros: 0 0 0 0 (size 4)
+// CHECK-NEXT: sevens: 7 7 7 (size 3)
+// CHECK-NEXT: inserted: 1 11 21 2 33 40 52 3 (size 8)
+// CHECK-NEXT: own: 3 1 3 11 21 2 33 40 52 3 (size 10)
+// CHECK-NEXT: after the erased one: 11
+// CHECK-NEXT: erased: 3 1 11 21 2 (size 5)
+// CHECK-NEXT: resized: 3 1 11 21 0 0 3 3 (size 8)
+// CHECK-NEXT: reserved: 2 1
+// CHECK-NEXT: shrunk: 2
+// CHECK-NEXT: equal: 1
+// CHECK-NEXT: equal: 0 1
+// CHECK-NEXT: copy: 0 0 0 0 (size 4)
+// CHECK-NEXT: sevens: 3 1 5 (size 3)
+// CHECK-NEXT: assigned: 3 1 5 (size 3)
+// CHECK-NEXT: moved in: 7 7 7 (size 3)
+// CHECK-NEXT: moved from: 0 1
+// CHECK-NEXT: itself: 7 7 7 (size 3)
+// CHECK-NEXT: row: 0 (size 1)
+// CHECK-NEXT: row: 1 1 (size 2)
+// CHECK-NEXT: row: 2 2 2 (size 3)
+// CHECK-NEXT: row: 1 1 (size 2)
+// CHECK-NEXT: made 4 moved 4 copied 0 alive 4
+// CHECK-NEXT: moved 8 copied 1 alive 5
+// CHECK-NEXT: objects: 0 1 2 3 0 (size 5)
+// CHECK-NEXT: objects: 9 1 2 3 0 (size 5)
+// CHECK-NEXT: equal 1 alive 10
+// CHECK-NEXT: assigned 3 alive 10
+// CHECK-NEXT: resized: 9 1 9 9 (size 4)
+// CHECK-NEXT: taken 4 left 0 alive 9
+// CHECK-NEXT: cleared: alive 5
+// CHECK-NEXT: alive at the end: 0
+
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+// Counts what happens to it, in main's Counts.
+struct Counts {
+    int32_t made = 0;
+    int32_t copied = 0;
+    int32_t moved = 0;
+    int32_t assigned = 0;
+    int32_t destroyed = 0;
+    int32_t alive() const { return made + copied + moved - destroyed; }
+};
+struct Tracked {
+    int32_t v;
+    Counts* c;
+    Tracked(int32_t v, Counts* c) : v{v}, c{c} { c->made += 1; }
+    Tracked(const Tracked& o) : v{o.v}, c{o.c} { c->copied += 1; }
+    Tracked(Tracked&& o) : v{o.v}, c{o.c} { c->moved += 1; o.v = -1; }
+    Tracked& operator=(const Tracked& o) { v = o.v; c->assigned += 1; return *this; }
+    Tracked& operator=(Tracked&& o) { v = o.v; o.v = -1; c->assigned += 1; return *this; }
+    ~Tracked() { c->destroyed += 1; }
+    bool operator==(const Tracked& o) const { return v == o.v; }
+};
+
+void show(const char* what, const std::vector<int32_t>& v) {
+    printf(c"%s:", what);
+    for (int32_t x : v) {
+        printf(c" %d", x);
+    }
+    printf(c" (size %d)\n", int32_t(v.size()));
+}
+void show(const char* what, const std::vector<Tracked>& v) {
+    printf(c"%s:", what);
+    for (const Tracked& x : v) {
+        printf(c" %d", x.v);
+    }
+    printf(c" (size %d)\n", int32_t(v.size()));
+}
+
+void integers() {
+    std::vector<int32_t> v;
+    printf(c"empty: %d %d %d\n", int32_t(v.empty()), int32_t(v.size()), int32_t(v.capacity()));
+    for (int32_t i = 1; i <= 5; ++i) {
+        v.push_back(i * 10);
+        printf(c"%d ", int32_t(v.capacity()));
+    }
+    printf(c"\n");
+    show(c"pushed", v);
+    v[1] = 21;
+    v.front() += 1;
+    v.back() += 2;
+    v.unchecked(2) += 3;
+    show(c"changed", v);
+
+    // Braces call a constructor: ten zeros, three sevens.
+    std::vector<int32_t> zeros{4};
+    std::vector<int32_t> sevens{3, 7};
+    show(c"zeros", zeros);
+    show(c"sevens", sevens);
+
+    v.insert(v.begin(), 1);
+    v.insert(v.begin() + 3, 2);
+    v.insert(v.end(), 3);
+    show(c"inserted", v);
+    // One of its own elements, while the vector is full and while it is not.
+    v.shrink_to_fit();
+    v.insert(v.begin() + 1, v[7]);
+    v.insert(v.begin(), v.back());
+    show(c"own", v);
+    int32_t* after = v.erase(v.begin() + 2);
+    printf(c"after the erased one: %d\n", *after);
+    v.erase(v.begin() + 5, v.end());
+    show(c"erased", v);
+    v.pop_back();
+    v.resize(6);
+    v.resize(8, v[0]);
+    show(c"resized", v);
+    v.resize(2);
+    v.reserve(100);
+    printf(c"reserved: %d %d\n", int32_t(v.size()), int32_t(v.capacity() >= 100));
+    v.shrink_to_fit();
+    printf(c"shrunk: %d\n", int32_t(v.capacity()));
+
+    std::vector<int32_t> copy = v;
+    printf(c"equal: %d\n", int32_t(copy == v));
+    copy.push_back(5);
+    printf(c"equal: %d %d\n", int32_t(copy == v), int32_t(copy != sevens));
+    copy.swap(sevens);
+    std::swap(copy, zeros);
+    show(c"copy", copy);
+    show(c"sevens", sevens);
+    copy = sevens;
+    sevens.clear();
+    show(c"assigned", copy);
+    copy = std::move(zeros);
+    show(c"moved in", copy);
+    printf(c"moved from: %d %d\n", int32_t(zeros.size()), int32_t(zeros.data() == nullptr));
+    copy = copy;
+    show(c"itself", copy);
+
+    // A vector of vectors.
+    std::vector<std::vector<int32_t>> rows;
+    for (int32_t r = 0; r < 3; ++r) {
+        rows.push_back(std::vector<int32_t>{size_t(r + 1), r});
+    }
+    rows.push_back(rows[1]);
+    for (const auto& row : rows) {
+        show(c"row", row);
+    }
+}
+
+void objects(Counts* c) {
+    std::vector<Tracked> v;
+    v.reserve(4);
+    for (int32_t i = 0; i < 4; ++i) {
+        v.push_back(Tracked{i, c});
+    }
+    // Each was made, and moved into the vector once.
+    printf(c"made %d moved %d copied %d alive %d\n", c->made, c->moved, c->copied, c->alive());
+    // Growing moves the four, after the new one has been copied.
+    v.push_back(v[0]);
+    printf(c"moved %d copied %d alive %d\n", c->moved, c->copied, c->alive());
+    show(c"objects", v);
+    v.insert(v.begin() + 1, Tracked{9, c});
+    v.erase(v.begin());
+    show(c"objects", v);
+
+    std::vector<Tracked> copy = v;
+    printf(c"equal %d alive %d\n", int32_t(copy == v), c->alive());
+    copy.pop_back();
+    copy.pop_back();
+    int32_t before = c->assigned;
+    // Assigning a longer one over a shorter one that has the room: the
+    // three they share are assigned, the rest copied.
+    copy.reserve(8);
+    copy = v;
+    printf(c"assigned %d alive %d\n", c->assigned - before, c->alive());
+    copy.erase(copy.begin() + 2, copy.end());
+    copy.resize(4, copy[0]);
+    show(c"resized", copy);
+    std::vector<Tracked> taken = std::move(copy);
+    printf(c"taken %d left %d alive %d\n", int32_t(taken.size()), int32_t(copy.size()), c->alive());
+    taken.clear();
+    printf(c"cleared: alive %d\n", c->alive());
+}
+
+int32_t main() {
+    static_assert(sizeof(std::vector<int32_t>) == 24, "a pointer and two sizes");
+    integers();
+    Counts c;
+    objects(&c);
+    // Everything that was made has been destroyed.
+    printf(c"alive at the end: %d\n", c.alive());
+    return 0;
+}

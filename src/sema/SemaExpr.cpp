@@ -794,7 +794,10 @@ bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
 //===----------------------------------------------------------------------===//
 
 QualType Sema::checkExpr(Expr *E, QualType Hint) {
+  UseLoc = E->getLoc();
   QualType Ty = checkExprOfKind(E, Hint);
+  // Again: the operands have been checked in between.
+  UseLoc = E->getLoc();
   // An expression that creates an object of class type: wherever the
   // object ends up, it is destroyed in the end.
   if (Ty && Ty->isRecord() && !isGLValue(E))
@@ -1251,7 +1254,10 @@ QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
       return L;
     if (Op == BinaryOp::Add && L->isInteger() && IsObjectPointer(R))
       return R;
-    if (Op == BinaryOp::Sub && IsObjectPointer(L) && L == R)
+    // "const T*" minus "T*" as well: how far apart two elements are
+    // has nothing to do with whether they can be changed.
+    if (Op == BinaryOp::Sub && IsObjectPointer(L) && IsObjectPointer(R) &&
+        L->getPointee().withoutConst() == R->getPointee().withoutConst())
       return Ctx.getBuiltinType(BuiltinTypeKind::PtrDiff);
     [[fallthrough]];
   case BinaryOp::Mul:

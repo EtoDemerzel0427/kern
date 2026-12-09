@@ -987,7 +987,13 @@ void Sema::checkInstantiatedBody(FunctionDecl *F) {
   }
   // The initializers of classes that the body was the first to name.
   checkInstantiatedMemberInits();
-  noteInstantiation(Instance, ErrorsBefore);
+  // For a member of a class template: the code that called it, which
+  // says more than where the class was first named.
+  if (Diags.getNumErrors() != ErrorsBefore && !F->getTemplate() &&
+      Ctx.getFirstUse(F).Loc.isValid())
+    noteUses(F);
+  else
+    noteInstantiation(Instance, ErrorsBefore);
 }
 
 void Sema::checkUsedInstantiations() {
@@ -1043,7 +1049,25 @@ void Sema::markUsed(const FunctionDecl *F) {
     return;
   auto *Fn = const_cast<FunctionDecl *>(F);
   Fn->setUsed();
+  Ctx.setFirstUse(F, {UseLoc, CurFunction});
   Ctx.addUsedInstantiation(Fn);
+}
+
+void Sema::noteUses(const FunctionDecl *F) {
+  for (unsigned Depth = 0; F && Depth != 8; ++Depth) {
+    ASTContext::FirstUse Use = Ctx.getFirstUse(F);
+    if (!Use.Loc.isValid())
+      return;
+    const RecordDecl *R = F->getParent();
+    if (R && (F->isConstructor() || F->isDestructor()))
+      note(Use.Loc, llvm::Twine("the ") +
+                        (F->isConstructor() ? "constructor" : "destructor") +
+                        " of '" + R->getQualifiedName() + "' is used here");
+    else
+      note(Use.Loc, "'" + (R ? R->getQualifiedName() + "::" : std::string()) +
+                        F->getName() + "' is used here");
+    F = Use.In;
+  }
 }
 
 void Sema::markCopyOrMoveUsed(const RecordDecl *R, bool IsMove) {

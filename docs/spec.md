@@ -382,6 +382,18 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 
 **代价：** 如果 LLVM 消不掉某个循环里的检查，这个循环可能就没法向量化。等 M6 写出 `vector` 之后要实测一下，结果记到 `cpp-pain-log.md`。
 
+#### `std::vector<T>`（M6）
+
+源码在 `lib/std/vector.kn`，用 Kern 写的普通类模板。三个成员：指针、元素个数、容量，24 字节。
+
+- 有的成员：默认构造、`vector{n}`（n 个 `T{}`）、`vector{n, value}`、拷贝和移动、赋值、`size`、`capacity`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`（迭代器就是指针）、`push_back`（拷贝和移动两个版本）、`pop_back`、`reserve`、`shrink_to_fit`、`clear`、`resize`（两个版本）、`insert`、`erase`（一个位置或一段）、`swap`、`==`。
+- 检查的有 `[]`、`front`、`back`、`pop_back`，以及 `insert`、`erase` 的位置。失败时往标准错误写一行（`std::vector: index 5 is out of range, the size is 3`）然后 `abort()`。迭代器是指针，和指针一样不检查，扩容之后失效。
+- **扩容**：容量翻倍。元素可平凡拷贝时用 `memcpy` 搬，否则逐个移动构造再析构。C++ 的 `vector` 在元素的移动构造函数可能抛异常时改用拷贝（`move_if_noexcept`），Kern 没有异常，一律移动。
+- `v.push_back(v[0])`、`v.insert(pos, v[i])`、`v.resize(n, v[0])` 这种实参是自己的元素的调用是对的：扩容时先造新元素，再搬旧元素。
+- **对元素类型的要求写在成员函数的 `requires` 上**，不满足时在调用的地方报错：`resize(n)` 要求 `std::default_initializable<T>`，拷贝版的 `push_back`、`insert`、`resize(n, value)`、`vector{n, value}` 要求 `std::copy_constructible<T>`，`==` 要求 `std::equality_comparable<T>`。C++ 的 `vector` 没有这些约束，错误报在标准库内部。这四个 concept 在 `lib/std/concepts.kn`。
+- 拷贝构造函数和拷贝赋值没有约束，和 C++ 一样，原因是 `struct Node { std::vector<Node> children; };`：判断 `Node` 能不能拷贝要先知道 `vector<Node>` 能不能拷贝，如果后者又去问 `Node`，就绕回来了。所以拷贝一个元素不能拷贝的 `vector` 时，错误报在库的函数体里，后面的 note 指回用户的那一行（§8.6）。
+- 和 C++ 的差别：没有分配器参数；没有 `emplace_back`（等成员函数模板）；没有 `= {1, 2, 3}`（等 `initializer_list`）；没有 `vector<T>::iterator` 这些成员类型（等类里的 `using`），用 `auto`；没有 `assign`、`rbegin`/`rend`、`<`；没有 `vector<bool>` 的特化，`vector<bool>` 就是一个 `bool` 的数组。
+
 ### 4.6 枚举与 union
 
 ```cpp
@@ -1020,7 +1032,8 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。
 - 类模板实参推导（CTAD）：`Box b{1};` 不行，要写 `Box<int32_t> b{1};`。
 - 依赖名字的 `typename`：成员类型目前只有类里的枚举，写法见 §4.6（`typename T::Kind`）。`template` 消歧义符还用不上。
-- 有些报错消息里实例化出来的类只写了模板名（`'Box' has no member`）。成员函数体出错时，"in the instantiation of" 指向的是类第一次实例化的位置，不是调用这个成员函数的位置。
+- 有些报错消息里实例化出来的类只写了模板名（`'Box' has no member`）。
+- 类模板的成员函数体出错时，后面的 note 指向用到这个成员函数的地方（`'Box<S>::doubled' is used here`）。那个地方如果又在另一个模板函数体里，就接着往外指，直到不是模板的代码，最多 8 层。所以 `std::vector` 内部的报错能一路指回用户写的那一行。函数模板仍然是 "in the instantiation of ... requested here"。
 - `--dump-typed-ast` 只打印模块自己的声明，不打印实例化出来的类和函数。
 
 ### 8.7 Concepts（M4g）

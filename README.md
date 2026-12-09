@@ -93,7 +93,7 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 
 - M5 补缺：命名空间作用域的 `constexpr` 常量（`test/codegen/run-constants.kn`，所以有了 `std::nullopt`）；`[[nodiscard]]`、`[[noreturn]]` 和编译器的第一种警告（`test/sema/nodiscard.kn`）；特殊成员函数上的 `requires`，`optional<int32_t>` 因此可平凡拷贝（`test/codegen/run-conditional-members.kn`）；类模板实参推导，`return std::unexpected{e};`（`test/codegen/run-class-deduction.kn`）；`std::panic`（`test/codegen/run-panic.kn`）。
 
-- M6（进行中）：`std::unique_ptr`、`std::make_unique`、`std::swap`、`std::exchange`（`test/codegen/run-unique-ptr.kn`）；为它们补上的默认模板实参（`run-default-template-args.kn`）、`[[no_unique_address]]`（`run-no-unique-address.kn`）、`nullptr_t`；range-for（`run-range-for.kn`）。
+- M6（进行中）：`std::unique_ptr`、`std::make_unique`、`std::swap`、`std::exchange`（`test/codegen/run-unique-ptr.kn`）；为它们补上的默认模板实参（`run-default-template-args.kn`）、`[[no_unique_address]]`（`run-no-unique-address.kn`）、`nullptr_t`；range-for（`run-range-for.kn`）；`std::vector`（`run-std-vector.kn`，越界检查 `run-std-vector-checks.kn`，对元素的要求 `test/sema/std-vector.kn`）。
 
 还没有的：`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`operator<=>` 和类的大小比较、`= delete`、委托构造、默认参数、`constinit` 全局变量、`constexpr` 函数（所以有构造函数的类不能做常量）、类里嵌套的类、成员函数模板、偏特化、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`、`std::string_view` 字符串、`std::bit_cast`。里程碑见 `docs/spec.md` §15。
 

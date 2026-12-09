@@ -1,0 +1,40 @@
+// The checked accesses of std::vector stop the program with a message
+// (spec §4.5); "unchecked" does not check.
+// RUN: %kernc %s -o %t
+// RUN: not --crash %t 2>&1 | FileCheck %s --check-prefix=INDEX
+// INDEX: std::vector: index 3 is out of range, the size is 3
+// RUN: not --crash %t 2 2>&1 | FileCheck %s --check-prefix=BACK
+// BACK: std::vector: back() of an empty container
+// RUN: not --crash %t 2 3 2>&1 | FileCheck %s --check-prefix=POP
+// POP: std::vector: pop_back() of an empty container
+// RUN: not --crash %t 2 3 4 2>&1 | FileCheck %s --check-prefix=INSERT
+// INSERT: std::vector::insert: index 5 is out of range, the size is 3
+// RUN: not --crash %t 2 3 4 5 2>&1 | FileCheck %s --check-prefix=ERASE
+// ERASE: std::vector::erase: index 4 is out of range, the size is 3
+// RUN: not --crash %t 2 3 4 5 6 2>&1 | FileCheck %s --check-prefix=FRONT
+// FRONT: std::vector: front() of an empty container
+// RUN: not %t 2 3 4 5 6 7 | FileCheck %s --check-prefix=UNCHECKED
+// UNCHECKED: start
+
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main(int32_t argc, char** argv) {
+    std::vector<int32_t> v{3, 7};
+    std::vector<int32_t> none;
+    printf(c"start\n");
+    switch (argc) {
+    case 1: return v[3];
+    case 2: return none.back();
+    case 3: none.pop_back(); break;
+    case 4: v.insert(v.begin() + 5, 1); break;
+    case 5: v.erase(v.begin() + 3); break;
+    case 6: return none.front();
+    default: break;
+    }
+    // Unchecked access is not stopped: within the capacity this reads
+    // storage that holds no element.
+    v.pop_back();
+    return v.unchecked(2);
+}

@@ -496,6 +496,12 @@ private:
   /// the compiler provides, which has no body of its own, the functions
   /// it calls for the members of the class are used instead.
   void markUsed(const FunctionDecl *F);
+  /// The expression being checked, or the one checked last: where a
+  /// function that markUsed hears of for the first time is used.
+  llvm::SMLoc UseLoc;
+  /// "'vector<T>::resize' is used here", and so on for the function that
+  /// use is in, up to code that was not made from a template.
+  void noteUses(const FunctionDecl *F);
   /// An object of class R is copied, or moved if IsMove.
   void markCopyOrMoveUsed(const RecordDecl *R, bool IsMove);
   /// The same for assignment.

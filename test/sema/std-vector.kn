@@ -1,0 +1,55 @@
+// What a vector asks of its elements is asked where a member is called:
+// a vector of something that cannot be copied works until it is copied.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+// CHECK-DAG: vector.kn:{{[0-9]+}}:{{[0-9]+}}: error: no constructor of 'Unique' accepts these arguments
+import std;
+
+struct Unique {
+    int32_t v;
+    Unique(int32_t v) : v{v} {}
+    Unique(Unique&& o) : v{o.v} {}
+    Unique& operator=(Unique&& o) { v = o.v; return *this; }
+};
+struct Plain { int32_t v; };
+
+// A vector of something that cannot be copied or made from nothing
+// works as long as nothing asks for that.
+void fine() {
+    std::vector<Unique> v;
+    v.push_back(Unique{1});
+    v.reserve(10);
+    v.erase(v.begin());
+    std::vector<Unique> moved = std::move(v);
+}
+void copies(std::vector<Unique>& v) {
+    std::vector<Unique> copy = v;
+    // The error is in the library, and leads back to this line.
+    // CHECK-DAG: :[[@LINE-2]]:32: note: the constructor of 'std::vector<Unique>' is used here
+}
+void fills(std::vector<Unique>& v) {
+    v.resize(3);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'resize' cannot be called: the constraint of none of its overloads is satisfied
+}
+void pushes(std::vector<Unique>& v, Unique& u) {
+    v.push_back(u);
+    // CHECK-DAG: :[[@LINE-1]]:17: error: cannot bind a reference of type 'Unique&&' to an object that is still in use; write 'std::move(...)' to give its value up
+}
+void compares(std::vector<Plain>& a, std::vector<Plain>& b) {
+    bool same = a == b;
+    // CHECK-DAG: :[[@LINE-1]]:19: error: 'operator==' cannot be called: its constraint is not satisfied: 'Plain' does not satisfy 'equality_comparable', because 'a == b' is not valid: operator '==' cannot be applied to 'Plain' and 'Plain': no 'operator==' is declared for them
+}
+void indexes(const std::vector<int32_t>& v) {
+    v[0] = 1;
+    // CHECK-DAG: :[[@LINE-1]]:10: error: cannot assign to a const object
+    v.push_back(2);
+    // CHECK-DAG: :[[@LINE-1]]:7: error: cannot call 'push_back' on a const object because it is not a const member function
+    for (auto& x : v) {
+        x = 3;
+        // CHECK-DAG: :[[@LINE-1]]:11: error: cannot assign to a const object
+    }
+    std::vector<int32_t> other = 5;
+    // CHECK-DAG: :[[@LINE-1]]:34: error: cannot initialize a variable of type 'std::vector<int32_t>' with a value of type 'int32_t'
+    int32_t n = v.size();
+    // CHECK-DAG: :[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'size_t'; only conversions that keep every value happen implicitly, so write this one out: 'int32_t(...)'
+}
+int32_t main() { return 0; }

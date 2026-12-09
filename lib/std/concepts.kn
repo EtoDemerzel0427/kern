@@ -1,0 +1,21 @@
+// The concepts the containers ask of their elements, named as in C++.
+// std::same_as and std::convertible_to are built into the compiler.
+
+/// "T{}" makes one from nothing.
+export template <typename T>
+concept default_initializable = requires { T{}; };
+
+/// A new T can be made as a copy of one.
+export template <typename T>
+concept copy_constructible = requires(const T& from) { T{from}; };
+
+/// A new T can be made from one that is given up. Every type that can be
+/// copied can: the copy stands in for the move.
+export template <typename T>
+concept move_constructible = requires(T&& from) { T{std::move(from)}; };
+
+/// Two of them compare with "==".
+export template <typename T>
+concept equality_comparable = requires(const T& a, const T& b) {
+    { a == b } -> std::same_as<bool>;
+};
