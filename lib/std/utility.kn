@@ -1,0 +1,17 @@
+// Small things everything else uses.
+
+/// Exchanges two objects by moving them.
+export template <typename T>
+void swap(T& a, T& b) {
+    T held = std::move(a);
+    a = std::move(b);
+    b = std::move(held);
+}
+
+/// Puts a new value into an object and returns the one it had.
+export template <typename T, typename U = T>
+[[nodiscard]] T exchange(T& object, U&& value) {
+    T old = std::move(object);
+    object = std::forward<U>(value);
+    return old;
+}

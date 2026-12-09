@@ -314,6 +314,7 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
 | `bool` | 1 字节 | 一样 |
 | `char` | 8 位，一个 UTF-8 编码单元 | 和 `int8_t`、`uint8_t` 都不是同一个类型，没有符号问题 |
 | `void` | — | 一样 |
+| `nullptr_t` | 指针宽度 | `nullptr` 的类型。是内建类型，C++ 里是 `std::nullptr_t` |
 
 **删掉的类型：** `int`、`long`、`short`、`long long`、`signed`/`unsigned` 修饰符、`signed char`、`unsigned char`、`wchar_t`、`char8_t`、`char16_t`、`char32_t`、`long double`。
 
@@ -565,6 +566,7 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
 - 成员函数必须先在类里声明。类外的 `T C::f(...)` 只能是定义，签名（参数类型、返回类型、`const`）要和类里的声明完全一致，并且只能定义一次。
 - 在成员函数里直接写成员的名字，就是 `this->成员`；名字查找的顺序是局部变量、本类成员、外层。`const` 成员函数里 `this` 的类型是 `const C*`，所以不能改成员，也不能调用非 `const` 的成员函数。
 - 访问控制按类算，不按对象算：`C` 的成员函数可以访问任何一个 `C` 对象的私有成员。
+- **`[[no_unique_address]]`** 写在数据成员前面，和 C++20 一样。成员的类型是没有数据的类时（没有成员，或者成员全都是这样不占空间的成员），它不进入对象的布局：`struct Owner { T* p; [[no_unique_address]] D d; };` 在 `D` 没有数据时和一个指针一样大。`std::unique_ptr` 的删除器就是这样放的。这个成员的地址是它后面那个成员的位置，排在最后时是对象的末尾；拷贝、赋值它不读写任何字节，构造函数和析构函数照常调用。类型有数据时这个属性不起作用。单独的一个空类对象仍然占一个字节。和 C++ 的差别：C++ 允许实现忽略这个属性（MSVC 就忽略，要写 `[[msvc::no_unique_address]]`），Kern 规定一定生效。
 
 ### 5.2 构造函数
 
@@ -724,7 +726,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **有返回值的函数，每条执行路径都必须以 `return` 结束**，否则是编译错误。在 C++ 里走到函数末尾是 UB。检查只看语句结构，不看条件的值，例外有两个：`while (true)` 和 `for (;;)` 里面没有 `break` 就认为不会结束；调用 `[[noreturn]]` 函数的语句（`std::panic(...);`）之后也不会继续。`main` 保留 C++ 的特例，走到末尾等于 `return 0`。
 - 没有 `inline` 关键字。模块内没有 ODR 问题，跨模块的内联由编译器决定（还没有做：现在函数体不出模块，见 §2.4）。
 - 命名空间作用域的 `static`（内部链接）去掉了，因为不 `export` 就已经是模块私有的。
-- 保留属性 `[[nodiscard]]`、`[[noreturn]]`、`[[maybe_unused]]`、`[[fallthrough]]`、`[[deprecated]]`。已经实现的是前两个和 `[[fallthrough]]`（§7.3）：
+- 保留属性 `[[nodiscard]]`、`[[noreturn]]`、`[[no_unique_address]]`、`[[maybe_unused]]`、`[[fallthrough]]`、`[[deprecated]]`。已经实现的是前两个、`[[no_unique_address]]`（§5.1）和 `[[fallthrough]]`（§7.3）：
   - **`[[nodiscard]]`** 写在函数前面（`export`、`template<...>` 之后，返回类型之前），或者写在类的 `struct`/`class` 关键字后面：`struct [[nodiscard]] Status { ... };`。位置和 C++ 一样。函数必须有返回值。
   - 一条表达式语句（以及 `for` 的第三部分）把这样的值丢掉时，编译器给**警告**，程序照样编译。对函数：调用的结果被丢掉。对类：一个刚算出来的这种类型的值被丢掉，也就是某个函数或运算符按值返回的；写一个变量的名字、或者 `Status{2};` 这样自己造一个不算。括号不改变结果，`?:` 的两个分支也算。
   - **确实不要这个值就写 `void(f());`**。`void(e)` 和 `static_cast<void>(e)` 对 `e` 求值然后丢掉，这是它们唯一的用途。
@@ -809,6 +811,7 @@ void f(Ordered auto x);
 - 非类型模板参数：整数、`bool`、`enum class`。
 - `if constexpr`、`static_assert`。
 - 依赖名字的 `typename` 和 `template` 消歧义符。
+- **默认模板实参**：`template<typename T, typename D = default_delete<T>>`、`template<typename T, size_t N = 16>`。默认值可以用它前面的参数；有默认值的参数后面的参数也都要有（参数包除外，参数包不能有默认值）。类模板和别名模板少写的实参取默认值，`unique_ptr<Node>` 和 `unique_ptr<Node, default_delete<Node>>` 是同一个类。函数模板里，从实参推不出来的参数取默认值：`template<typename T, typename U = T> T exchange(T& obj, U&& value)` 用 `exchange(p, nullptr)` 调用时 `U` 是 `T`。默认值在模板所在的模块里解析，和使用的地方 import 了什么无关。全部参数都有默认值时仍然要写 `<>`：`buf<> b;`。
 - 实现方式是单态化。相同的实例化在不同模块里会合并（LLVM 的 `linkonce_odr`）。
 
 ### 8.2 去掉的部分
@@ -1254,7 +1257,9 @@ private:
 | 为某个类重载 `operator new` | 不支持。需要的话，把分配器作为模板参数传入 |
 
 - 目前（M4a）这四个函数是编译器内建的：解析器认得 `std::allocate`、`std::deallocate`、`std::construct_at`、`std::destroy_at` 这四个名字，不需要 `import std;`。`allocate<T>(n)` 直接调用 `malloc(n * sizeof(T))`，乘法溢出时终止程序；`deallocate` 直接调用 `free`。`__kern_alloc`/`__kern_free` 要等有运行时库（M6）。`construct_at(p, args...)` 按 `T{args...}` 的规则在 `p` 处构造；`destroy_at(p)` 调用析构函数，`T` 没有析构函数时什么也不做。
-- `std::unique_ptr` 在 M6 实现。`std::shared_ptr` 要等有了原子操作。
+- **`std::unique_ptr<T, D>`**（`lib/std/memory.kn`）：接口和 C++ 一样，`D` 默认是 `std::default_delete<T>`。有默认构造、从 `nullptr` 的 `implicit` 构造、从 `T*` 的构造（不是 `implicit`，要写 `std::unique_ptr<T>{p}`）、带删除器的构造、移动构造和移动赋值、`= nullptr`、`*`、`->`、`get`、`get_deleter`、`operator bool`、`release`（标了 `[[nodiscard]]`）、`reset`、`swap`、`==`。它声明了移动构造函数而没有声明拷贝构造函数，按 §5.4 就不能拷贝，不需要写 `= delete`。没有数据的删除器不占空间（§5.1），所以 `unique_ptr<T>` 和 `T*` 一样大。`std::make_unique<T>(args...)` 也在这个文件里。
+- 和 C++ 的差别：没有 `unique_ptr<T[]>`（需要偏特化，用 `std::vector`）；没有从派生类的 `unique_ptr` 转换（等继承，M8）；`unique_ptr<void, D>` 写不出来（`void` 不能做类模板的实参）；没有 `<`（等 `operator<=>`）。
+- `std::swap(a, b)` 和 `std::exchange(obj, value)` 在 `lib/std/utility.kn`。`std::shared_ptr` 要等有了原子操作。
 - 对象生命周期的规则和 C++ 一样：`construct_at` 开始生命周期，`destroy_at` 结束生命周期。在未构造的内存上读取对象是 UB。
 - **严格别名规则**，和 C++ 的一样：一块内存里放的是什么类型的对象，就只能按那个类型读写，否则是 UB。例外有三条：
   - `char`、`int8_t`、`uint8_t` 可以读写任何对象的字节。

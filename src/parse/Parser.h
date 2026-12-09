@@ -164,6 +164,11 @@ private:
   unsigned templateArgsLength(unsigned Offset) const;
   /// Parses "<T, U>" from the '<' on.
   bool parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args);
+  /// One template argument: a type, or a value up to the first '>'.
+  TypeRepr *parseTemplateArg();
+  /// "= default_delete<T>" after the name of a template parameter, if it
+  /// is there. False after an error.
+  bool parseTemplateParamDefault(TemplateParam &P);
   /// Consumes the '>' that closes template arguments. The lexer has made
   /// one token of the ">>" in "vector<vector<T>>"; this takes it as two.
   bool consumeTemplateClose(const llvm::Twine &Context);
@@ -327,11 +332,13 @@ private:
   /// parsed, and nothing has taken it yet.
   bool PendingNodiscard = false;
   bool PendingNoreturn = false;
+  bool PendingNoUniqueAddress = false;
   /// Parses "[[name]] [[name]]...". False after an error.
-  bool parseAttributes(bool &Nodiscard, bool *Noreturn = nullptr);
+  bool parseAttributes(bool &Nodiscard, bool *Noreturn = nullptr,
+                       bool *NoUniqueAddress = nullptr);
   /// The attributes in front of a declaration at namespace scope or in a
   /// class, which only a function can have. False after an error.
-  bool parseDeclAttributes();
+  bool parseDeclAttributes(bool InClassBody = false);
   const char *NoAutoParams =
       "'auto' as a parameter type makes a function a template, which only "
       "a function at namespace scope can be";

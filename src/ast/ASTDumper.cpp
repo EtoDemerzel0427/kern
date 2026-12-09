@@ -215,6 +215,8 @@ void Dumper::dumpDecl(const Decl *D) {
     type(F->getTypeRepr());
     if (F->isPack())
       OS << " pack";
+    if (F->isNoUniqueAddress())
+      OS << " no_unique_address";
     switch (F->getAccess()) {
     case AccessSpecifier::Public:
       OS << " public";
@@ -245,6 +247,10 @@ void Dumper::dumpDecl(const Decl *D) {
         OS << ' ';
       }
       OS << (P.IsPack ? "..." : "") << P.Name;
+      if (P.Default) {
+        OS << " = ";
+        printTypeRepr(P.Default, OS);
+      }
     }
     OS << ">\n";
     // The pattern is shown as it was parsed; it is never checked.

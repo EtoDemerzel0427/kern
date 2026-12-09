@@ -11,7 +11,7 @@
 [[maybe_unused]] int32_t a() { return 1; }
 // CHECK-DAG: :[[@LINE-1]]:3: error: '{{\[\[}}maybe_unused]]' is not implemented yet
 [[sparkly]] int32_t b() { return 1; }
-// CHECK-DAG: :[[@LINE-1]]:3: error: unknown attribute 'sparkly'; the attributes are '{{\[\[}}nodiscard]]', '{{\[\[}}noreturn]]' and '{{\[\[}}fallthrough]]'
+// CHECK-DAG: :[[@LINE-1]]:3: error: unknown attribute 'sparkly'; the attributes are '{{\[\[}}nodiscard]]', '{{\[\[}}noreturn]]', '{{\[\[}}no_unique_address]]' and '{{\[\[}}fallthrough]]'
 [[nodiscard("why")]] int32_t c() { return 1; }
 // CHECK-DAG: :[[@LINE-1]]:12: error: an attribute with arguments is not implemented yet
 struct S {

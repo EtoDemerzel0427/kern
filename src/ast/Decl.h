@@ -450,6 +450,14 @@ public:
   /// template itself and for an ordinary member.
   int getPackIndex() const { return PackIndex; }
   void setPackIndex(unsigned I) { PackIndex = I; }
+
+  /// "[[no_unique_address]] D deleter;"
+  bool isNoUniqueAddress() const { return NoUniqueAddress; }
+  void setNoUniqueAddress(bool V = true) { NoUniqueAddress = V; }
+  /// A [[no_unique_address]] member of a class without anything in it:
+  /// it is not part of the object's layout, and its address is where the
+  /// next member is. Known once the type is resolved.
+  bool takesNoRoom() const;
   static bool classof(const Decl *D) { return D->getKind() == K_Field; }
 
 private:
@@ -460,6 +468,7 @@ private:
   AccessSpecifier Access;
   llvm::ArrayRef<llvm::StringRef> Packs;
   int PackIndex = -1;
+  bool NoUniqueAddress = false;
 };
 
 class PackDecl;
@@ -747,6 +756,10 @@ struct TemplateParam {
   /// "typename... Ts": any number of arguments, also none. Only the last
   /// parameter can be one.
   bool IsPack = false;
+  /// "typename D = default_delete<T>", "size_t N = 16": the argument when
+  /// none is written. It can name the parameters before it. A value is a
+  /// ValueTypeRepr, as among written arguments.
+  TypeRepr *Default = nullptr;
 };
 
 /// "template<typename T> ..." in front of a class or a function (spec §8).

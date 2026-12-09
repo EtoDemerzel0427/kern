@@ -1,0 +1,119 @@
+// std::unique_ptr (lib/std/memory.kn): one owner, moved and never copied;
+// a deleter without data takes no room in it.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      sum 6, first 1, second 2
+// CHECK-NEXT: moved: 1 1
+// CHECK-NEXT: ~Node 1
+// CHECK-NEXT: ~Node 2
+// CHECK-NEXT: ~Node 3
+// CHECK-NEXT: after reset: 9
+// CHECK-NEXT: swapped: 20 10
+// CHECK-NEXT: ~Node 20
+// CHECK-NEXT: a is null: 1
+// CHECK-NEXT: released 10, b null: 1
+// CHECK-NEXT: exchanged: 10 1
+// CHECK-NEXT: counted value 5
+// CHECK-NEXT: deleter ran 2 times
+// CHECK-NEXT: open: 1, size 8
+// CHECK-NEXT: closing 3
+// CHECK-NEXT: end of main
+// CHECK-NEXT: ~Node 10
+// CHECK-NEXT: ~Node 9
+
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Node {
+    int32_t id;
+    std::unique_ptr<Node> next;
+    Node(int32_t id) : id{id} {}
+    Node(int32_t id, std::unique_ptr<Node> next) : id{id}, next{std::move(next)} {}
+    ~Node() { printf(c"~Node %d\n", id); }
+};
+
+// A deleter with nothing in it: the unique_ptr stays one pointer wide.
+struct Handle { int32_t fd; };
+struct Close {
+    void operator()(Handle* h) const {
+        printf(c"closing %d\n", h->fd);
+        std::deallocate(h, 1);
+    }
+};
+// A deleter that carries something makes it wider.
+struct Counting {
+    int32_t* count;
+    void operator()(int32_t* p) const {
+        *count += 1;
+        std::deallocate(p, 1);
+    }
+};
+
+std::unique_ptr<Node> chain(int32_t n) {
+    std::unique_ptr<Node> head;
+    for (int32_t i = n; i > 0; --i) {
+        head = std::make_unique<Node>(i, std::move(head));
+    }
+    return head;
+}
+
+int32_t sum(const std::unique_ptr<Node>& head) {
+    int32_t total = 0;
+    for (const Node* n = head.get(); n != nullptr; n = n->next.get()) {
+        total += n->id;
+    }
+    return total;
+}
+
+int32_t main() {
+    static_assert(sizeof(std::unique_ptr<Node>) == sizeof(Node*), "one pointer");
+    static_assert(sizeof(std::unique_ptr<int32_t, Counting>) == 16, "a pointer and the deleter");
+    static_assert(!std::is_trivially_copyable_v<std::unique_ptr<Node>>, "it owns something");
+
+    std::unique_ptr<Node> list = chain(3);
+    printf(c"sum %d, first %d, second %d\n", sum(list), list->id, (*list->next).id);
+
+    // Moving hands the object over; the source is null afterwards.
+    std::unique_ptr<Node> other = std::move(list);
+    printf(c"moved: %d %d\n", int32_t(list == nullptr), int32_t(bool(other)));
+
+    // reset destroys what was owned, the rest of the list with it.
+    other.reset(std::make_unique<Node>(9).release());
+    printf(c"after reset: %d\n", other->id);
+
+    std::unique_ptr<Node> a = std::make_unique<Node>(10);
+    std::unique_ptr<Node> b = std::make_unique<Node>(20);
+    a.swap(b);
+    std::swap(a, b);
+    a.swap(b);
+    printf(c"swapped: %d %d\n", a->id, b->id);
+    a = nullptr;
+    printf(c"a is null: %d\n", int32_t(!a));
+    a = std::move(a);
+
+    Node* raw = b.release();
+    printf(c"released %d, b null: %d\n", raw->id, int32_t(b == nullptr));
+    b = std::unique_ptr<Node>(raw);
+    std::unique_ptr<Node> old = std::exchange(b, nullptr);
+    printf(c"exchanged: %d %d\n", old->id, int32_t(b == nullptr));
+
+    int32_t count = 0;
+    {
+        std::unique_ptr<int32_t, Counting> p{std::allocate<int32_t>(1), Counting{&count}};
+        *p = 5;
+        std::unique_ptr<int32_t, Counting> q = std::move(p);
+        printf(c"counted value %d\n", *q);
+        q.reset(std::allocate<int32_t>(1));
+    }
+    printf(c"deleter ran %d times\n", count);
+
+    {
+        Handle* h = std::allocate<Handle>(1);
+        h->fd = 3;
+        std::unique_ptr<Handle, Close> file{h};
+        printf(c"open: %d, size %d\n", int32_t(bool(file)), int32_t(sizeof(std::unique_ptr<Handle, Close>)));
+    }
+    printf(c"end of main\n");
+    return 0;
+}

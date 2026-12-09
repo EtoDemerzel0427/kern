@@ -434,6 +434,12 @@ private:
   /// the template or concept, Owner. Null after an error.
   QualType valueParamType(const TemplateParam &P, const Decl *Owner);
   llvm::DenseMap<const TemplateParam *, QualType> ValueParamTypes;
+  /// The default of the parameter after those that have an argument in
+  /// Args, appended to Args. It is resolved where the template is
+  /// written, with the earlier parameters standing for their arguments.
+  bool appendDefaultArg(const TemplateHead &Head,
+                        llvm::SmallVectorImpl<TemplateArg> &Args,
+                        llvm::SMRange Range);
   /// Written are the arguments for the parameters after those that have
   /// one in Args already.
   bool resolveArgsFor(const TemplateHead &Head,

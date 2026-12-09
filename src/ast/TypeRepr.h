@@ -31,7 +31,7 @@ enum class BuiltinTypeKind : uint8_t {
   Float,
   Double,
   Auto,    // only written in source; never the type of anything
-  NullPtr, // the type of nullptr; cannot be written in source
+  NullPtr, // the type of nullptr, "nullptr_t"
 };
 
 const char *getBuiltinTypeName(BuiltinTypeKind Kind);

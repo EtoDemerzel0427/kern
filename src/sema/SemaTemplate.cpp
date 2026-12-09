@@ -564,12 +564,19 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
   }
 
   size_t Fixed = NumParams - (HasPack ? 1 : 0);
-  if ((!HasPack && Given > NumParams) ||
-      (Head.Exact && (HasPack ? Given < Fixed : Given != NumParams))) {
+  // The parameters at the end that have a default can go without.
+  size_t Needed = Fixed;
+  while (Needed != 0 && Head.Params[First + Needed - 1].Default)
+    --Needed;
+  if ((!HasPack && Given > NumParams) || (Head.Exact && Given < Needed)) {
+    bool TooMany = Given > NumParams;
+    size_t Count = TooMany ? Fixed : Needed;
     error(Range.Start,
-          "'" + Head.Name + "' takes " + (HasPack ? "at least " : "") +
-              llvm::Twine(Fixed) + " template argument" +
-              (Fixed == 1 ? "" : "s") + ", but " + llvm::Twine(Given) +
+          "'" + Head.Name + "' takes " +
+              (TooMany ? (Needed != Fixed ? "at most " : "")
+                       : (HasPack || Needed != Fixed ? "at least " : "")) +
+              llvm::Twine(Count) + " template argument" +
+              (Count == 1 ? "" : "s") + ", but " + llvm::Twine(Given) +
               (Given == 1 ? " was" : " were") + " given",
           Range);
     note(Head.NameLoc, "'" + Head.Name + "' is declared here");
@@ -635,7 +642,32 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
       Add(X->getPattern());
     }
   }
+  if (Head.Exact && Valid)
+    while (Args.size() < Head.Params.size() &&
+           Head.Params[Args.size()].Default)
+      if (!appendDefaultArg(Head, Args, Range))
+        return false;
   return Valid;
+}
+
+bool Sema::appendDefaultArg(const TemplateHead &Head,
+                            llvm::SmallVectorImpl<TemplateArg> &Args,
+                            llvm::SMRange Range) {
+  size_t I = Args.size();
+  const auto *T = dyn_cast<TemplateDecl>(Head.Owner);
+  ConstraintScope Scope(*this, Head.Owner->getModule(),
+                        T ? T->getFile()
+                          : cast<ConceptDecl>(Head.Owner)->getFile(),
+                        Head.Params.take_front(I), Args, Range.Start);
+  TemplateHead One = Head;
+  One.Exact = false;
+  TypeRepr *Written = Head.Params[I].Default;
+  if (resolveArgsFor(One, Written, Range, Args) && Args.size() == I + 1)
+    return true;
+  note(Range.Start,
+       "the default of template parameter '" + Head.Params[I].Name +
+           "' of '" + Head.Name + "' is used here");
+  return false;
 }
 
 void Sema::noteInstantiation(const Decl *D, unsigned ErrorsBefore) {
@@ -1541,13 +1573,26 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
     if (HasPack)
       PackArgs.push_back(Args[Fixed]);
   }
-  for (size_t I = 0; I != Fixed; ++I)
+  for (size_t I = 0; I != Fixed; ++I) {
+    // "template<typename T, typename U = T>": what the arguments did not
+    // say is the default.
+    if (Args[I].isNull() && T->getParams()[I].Default) {
+      llvm::SmallVector<TemplateArg, 4> Known(Args.begin(), Args.begin() + I);
+      if (!appendDefaultArg({T->getName(), T->getNameLoc(), T->getParams(),
+                             false, T},
+                            Known, Call.NameRange)) {
+        Failure.Reported = true;
+        return false;
+      }
+      Args[I] = Known.back();
+    }
     if (Args[I].isNull())
       return Fail(Call.NameLoc, Call.NameRange,
                   "template parameter '" + T->getParams()[I].Name.str() +
                       "' of '" + T->getName().str() +
                       "' cannot be worked out from the arguments; write it: '" +
                       T->getName().str() + "<...>(...)'");
+  }
   return Constrained();
 }
 

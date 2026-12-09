@@ -44,6 +44,11 @@ private:
   /// A class has a memory type and no value type.
   llvm::Type *memoryType(QualType T);
   llvm::StructType *recordType(const RecordDecl *R);
+  /// Which element of recordType(R) a member is: members that take no
+  /// room (FieldDecl::takesNoRoom) are not in it.
+  unsigned elementIndex(const RecordDecl *R, unsigned Field);
+  /// How far into an object of R a member is.
+  uint64_t fieldOffset(const RecordDecl *R, unsigned Field);
   /// bool, char and unsigned integers are zero-extended when widened.
   static bool isSigned(QualType T) { return T->isSignedInteger(); }
 
@@ -169,7 +174,8 @@ llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
                                             L.Size / L.Align));
   } else {
     for (const FieldDecl *F : R->getFields())
-      Elements.push_back(memoryType(F->getType()));
+      if (!F->takesNoRoom())
+        Elements.push_back(memoryType(F->getType()));
   }
   // An object takes at least one byte (spec §5.1).
   if (Elements.empty())
@@ -249,6 +255,25 @@ llvm::MDNode *CodeGen::scalarNode(QualType T) {
   return Node;
 }
 
+unsigned CodeGen::elementIndex(const RecordDecl *R, unsigned Field) {
+  unsigned Index = 0;
+  for (unsigned I = 0; I != Field; ++I)
+    Index += !R->getFields()[I]->takesNoRoom();
+  return Index;
+}
+
+uint64_t CodeGen::fieldOffset(const RecordDecl *R, unsigned Field) {
+  const llvm::StructLayout *Layout =
+      M->getDataLayout().getStructLayout(recordType(R));
+  // A member that takes no room is where the one after it starts.
+  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  while (Field != Fields.size() && Fields[Field]->takesNoRoom())
+    ++Field;
+  if (Field == Fields.size())
+    return isEmptyClass(R->getType()) ? 0 : Layout->getSizeInBytes();
+  return Layout->getElementOffset(elementIndex(R, Field));
+}
+
 llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
   auto Found = RecordNodes.find(R);
   if (Found != RecordNodes.end())
@@ -257,6 +282,8 @@ llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
       M->getDataLayout().getStructLayout(recordType(R));
   llvm::SmallVector<std::pair<llvm::MDNode *, uint64_t>, 8> Members;
   for (size_t I = 0; I != R->getFields().size(); ++I) {
+    if (R->getFields()[I]->takesNoRoom())
+      continue;
     QualType T = R->getFields()[I]->getType();
     // What is in a union is not known: it may be anything.
     llvm::MDNode *Member = !T->isRecord()
@@ -265,7 +292,7 @@ llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
                                      ? byteNode()
                                      : recordNode(T->getRecordDecl());
     if (Member)
-      Members.push_back({Member, Layout->getElementOffset(I)});
+      Members.push_back({Member, Layout->getElementOffset(elementIndex(R, I))});
   }
   llvm::MDNode *Node =
       Members.empty() ? nullptr
@@ -317,7 +344,8 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
     llvm::SmallVector<llvm::Constant *, 8> Members;
     llvm::ArrayRef<FieldDecl *> Fields = T->getRecordDecl()->getFields();
     for (size_t I = 0; I != Fields.size(); ++I)
-      Members.push_back(constantOf(V->Members[I], Fields[I]->getType()));
+      if (!Fields[I]->takesNoRoom())
+        Members.push_back(constantOf(V->Members[I], Fields[I]->getType()));
     return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(Ty),
                                      Members);
   }
@@ -496,9 +524,7 @@ void CodeGen::emitFunction(const kir::Function &F) {
           if (R->isUnion() || Outer.InUnion) {
             Paths[Id].InUnion = true;
           } else {
-            uint64_t Offset = M->getDataLayout()
-                                  .getStructLayout(recordType(R))
-                                  ->getElementOffset(I.B);
+            uint64_t Offset = fieldOffset(R, I.B);
             Paths[Id] = Outer.Base
                             ? MemberPath{Outer.Base, Outer.Offset + Offset}
                             : MemberPath{R, Offset};
@@ -556,9 +582,14 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     emitStore(A, Bv, T, I.B);
     return nullptr;
   case Op::Zero:
-    B.CreateStore(llvm::Constant::getNullValue(memoryType(T)), A);
+    // The one byte of a class without data is nobody's: for a member
+    // that takes no room it belongs to whatever comes next.
+    if (!isEmptyClass(T))
+      B.CreateStore(llvm::Constant::getNullValue(memoryType(T)), A);
     return nullptr;
   case Op::Copy: {
+    if (isEmptyClass(T))
+      return nullptr;
     const llvm::DataLayout &DL = M->getDataLayout();
     llvm::Type *Ty = memoryType(T);
     // memmove, not memcpy: "a = a" passes the same address twice.
@@ -570,8 +601,16 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     const RecordDecl *R = T->getRecordDecl();
     if (R->isUnion()) // every member is at the start
       return A;
-    return B.CreateStructGEP(recordType(R), A, I.B,
-                             R->getFields()[I.B]->getName());
+    const FieldDecl *Field = R->getFields()[I.B];
+    if (Field->takesNoRoom()) {
+      // Where the next member is, or the end of the object.
+      uint64_t Offset = fieldOffset(R, I.B);
+      return Offset == 0 ? A
+                         : B.CreateInBoundsPtrAdd(A, B.getInt64(Offset),
+                                                  Field->getName());
+    }
+    return B.CreateStructGEP(recordType(R), A, elementIndex(R, I.B),
+                             Field->getName());
   }
   case Op::Offset:
     // getelementptr scales the count by the element size. "inbounds" makes

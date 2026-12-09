@@ -1,0 +1,69 @@
+// Default template arguments (spec §8.1): "typename D = del<T>". A
+// parameter that got no argument stands for its default, resolved where
+// the template is written with the earlier parameters known.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      del 1
+// CHECK-NEXT: del 8
+// CHECK-NEXT: del 4
+// CHECK-NEXT: 12 7 9
+// CHECK-NEXT: 1 1 1 7
+// CHECK-NEXT: 8 1
+// CHECK-NEXT: 1 0 0
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template <typename T>
+struct del {
+    void operator()(T* p) const { printf(c"del %d\n", int32_t(sizeof(T))); }
+};
+// The default names the parameter before it.
+template <typename T, typename D = del<T>>
+struct up {
+    T* p;
+    D d;
+    ~up() { d(p); }
+};
+// A value, and a default that is the default before it.
+template <typename T, size_t N = sizeof(T) * 2, typename U = T>
+struct buf {
+    size_t n() const { return N + sizeof(U); }
+};
+// In a function template the default is what the arguments did not say.
+template <typename T, typename U = T>
+T exchange(T& obj, U&& v) {
+    T old = std::move(obj);
+    obj = std::forward<U>(v);
+    return old;
+}
+template <typename T = int64_t>
+size_t width() { return sizeof(T); }
+template <typename T>
+using Up = up<T>;
+// A specialization is found with the default filled in.
+template <typename T, typename U = int32_t>
+struct pick { int32_t which() const { return 0; } };
+template <>
+struct pick<char, int32_t> { int32_t which() const { return 1; } };
+
+int32_t main() {
+    int32_t x = 1;
+    {
+        up<int32_t> u{&x};
+        up<int64_t, del<int64_t>> w{nullptr};
+        Up<char> c{nullptr};
+        static_assert(std::is_same_v<up<int32_t>, up<int32_t, del<int32_t>>>, "one class");
+    }
+    buf<int32_t> b;
+    buf<int32_t, 3> b3;
+    buf<char, 1, int64_t> b4;
+    printf(c"%d %d %d\n", int32_t(b.n()), int32_t(b3.n()), int32_t(b4.n()));
+
+    int32_t* p = &x;
+    int32_t* q = exchange(p, nullptr);
+    int32_t y = exchange(x, 7);
+    printf(c"%d %d %d %d\n", int32_t(p == nullptr), int32_t(q == &x), y, x);
+    printf(c"%d %d\n", int32_t(width()), int32_t(width<int8_t>()));
+    printf(c"%d %d %d\n", pick<char>{}.which(), pick<char, int64_t>{}.which(), pick<bool>{}.which());
+    return 0;
+}

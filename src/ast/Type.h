@@ -214,6 +214,11 @@ struct TypeLayout {
 /// targets are supported for now.
 TypeLayout getLayout(QualType T);
 
+/// A class, not a union, that has no data: no members, or only members
+/// that take no room (FieldDecl::takesNoRoom). An object of it is still
+/// one byte, which nothing reads or writes.
+bool isEmptyClass(QualType T);
+
 /// Calls Visit for every class and enum that T is made of: T itself,
 /// what it points or refers to, and the template arguments of each such
 /// class, at any depth. Visit gets the module the type is named after and

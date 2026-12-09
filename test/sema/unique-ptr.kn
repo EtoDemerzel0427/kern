@@ -1,0 +1,49 @@
+// A unique_ptr is moved, never copied; it is made from a pointer only when
+// that is written out. Also "nullptr_t" and where [[no_unique_address]]
+// can go.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+
+struct Thing { int32_t v; };
+void take(std::unique_ptr<Thing> p) {}
+[[no_unique_address]] int32_t global() { return 0; }
+// CHECK-DAG: :[[@LINE-1]]:1: error: '{{\[\[}}no_unique_address]]' goes in front of a data member of a class
+struct S {
+    [[no_unique_address]] int32_t method() { return 0; }
+    // CHECK-DAG: :[[@LINE-1]]:5: error: '{{\[\[}}no_unique_address]]' goes in front of a data member of a class
+};
+
+void copies(std::unique_ptr<Thing>& a) {
+    std::unique_ptr<Thing> b = a;
+    // CHECK-DAG: :[[@LINE-1]]:32: error: cannot copy an object of type 'std::unique_ptr<Thing, std::default_delete<Thing>>' because 'unique_ptr' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4); it declares no copy constructor
+}
+void assigns(std::unique_ptr<Thing>& a, std::unique_ptr<Thing>& b) {
+    b = a;
+    // CHECK-DAG: :[[@LINE-1]]:7: error: no 'operator=' accepts these operands
+}
+void passes(std::unique_ptr<Thing>& a) {
+    take(a);
+    // CHECK-DAG: :[[@LINE-1]]:10: error: cannot pass a copy of an object of type 'std::unique_ptr<Thing, std::default_delete<Thing>>' because 'unique_ptr' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4); it declares no copy constructor
+}
+void converts(std::unique_ptr<Thing>& a) {
+    Thing* raw = a;
+    // CHECK-DAG: :[[@LINE-1]]:18: error: cannot initialize a variable of type 'Thing*' with a value of type 'std::unique_ptr<Thing, std::default_delete<Thing>>'
+}
+void adopts(Thing* raw) {
+    std::unique_ptr<Thing> c = raw;
+    // CHECK-DAG: :[[@LINE-1]]:32: error: cannot initialize a variable of type 'std::unique_ptr<Thing, std::default_delete<Thing>>' with a value of type 'Thing*'; 'std::unique_ptr<Thing, std::default_delete<Thing>>' has a constructor that takes this value, but it is not marked 'implicit', so write 'std::unique_ptr<Thing, std::default_delete<Thing>>{...}'
+}
+void null_only(Thing* raw) {
+    nullptr_t m = raw;
+    // CHECK-DAG: :[[@LINE-1]]:19: error: cannot initialize a variable of type 'nullptr_t' with a value of type 'Thing*'
+}
+
+int32_t main() {
+    std::unique_ptr<Thing> a = std::make_unique<Thing>(1);
+    take(std::move(a));
+    std::unique_ptr<Thing> d{a.get()};
+    nullptr_t n = nullptr;
+    Thing* p = n;
+    a = n;
+    return 0;
+}

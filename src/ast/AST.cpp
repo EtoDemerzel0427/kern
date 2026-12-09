@@ -240,6 +240,8 @@ kern::TypeLayout kern::getLayout(QualType T) {
     TypeLayout L;
     bool IsUnion = T->getRecordDecl()->isUnion();
     for (const FieldDecl *F : T->getRecordDecl()->getFields()) {
+      if (!IsUnion && F->takesNoRoom())
+        continue;
       TypeLayout Member = getLayout(F->getType());
       // The members of a union all start at the beginning.
       L.Size = IsUnion ? std::max(L.Size, Member.Size)
@@ -263,6 +265,17 @@ kern::TypeLayout kern::getLayout(QualType T) {
     return {Bytes, Bytes};
   }
   }
+}
+
+bool kern::isEmptyClass(QualType T) {
+  if (T.isNull() || !T->isRecord() || T->getRecordDecl()->isUnion())
+    return false;
+  return llvm::all_of(T->getRecordDecl()->getFields(),
+                      [](const FieldDecl *F) { return F->takesNoRoom(); });
+}
+
+bool kern::FieldDecl::takesNoRoom() const {
+  return NoUniqueAddress && isEmptyClass(Ty);
 }
 
 void kern::RecordDecl::dropSpecialMember(FunctionDecl *F) {
@@ -518,6 +531,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
       Fields.push_back(Ctx.create<FieldDecl>(
           F->getTypeRepr(), F->getName(), F->getNameLoc(), F->getAccess(),
           F->getDefaultInit(), Fields.size(), F->getRange()));
+      Fields.back()->setNoUniqueAddress(F->isNoUniqueAddress());
       if (F->isPack()) {
         Fields.back()->setPack(F->getPacks());
         Fields.back()->setPackIndex(K);

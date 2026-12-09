@@ -1,0 +1,80 @@
+// [[no_unique_address]] (spec §5.1): a member whose class has no data is
+// not part of the layout.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      Loud()
+// CHECK-NEXT: Loud(copy)
+// CHECK-NEXT: 3 4 7
+// CHECK-NEXT: 0 8 16
+// CHECK-NEXT: 5 7
+// CHECK-NEXT: ~Loud
+// CHECK-NEXT: ~Loud
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// IR-DAG: %Packed = type { ptr }
+// IR-DAG: %Mixed = type { i32, i64 }
+// IR-DAG: %Empty = type { i8 }
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Empty {
+    int32_t seven() const { return 7; }
+};
+struct Loud {
+    Loud() { printf(c"Loud()\n"); }
+    Loud(const Loud& other) { printf(c"Loud(copy)\n"); }
+    ~Loud() { printf(c"~Loud\n"); }
+};
+struct Plain { int64_t* p; Empty e; };
+struct Packed { int64_t* p; [[no_unique_address]] Empty e; };
+struct Mixed {
+    [[no_unique_address]] Empty first;
+    int32_t x;
+    [[no_unique_address]] Empty middle;
+    int64_t y;
+    [[no_unique_address]] Loud last;
+};
+// Nothing but members that take no room: still one byte, and itself a
+// class without data.
+struct OnlyEmpty { [[no_unique_address]] Empty e; };
+struct Around { [[no_unique_address]] OnlyEmpty inner; int8_t c; };
+// On a member that has data the attribute changes nothing.
+struct NotEmpty { [[no_unique_address]] int32_t i; int8_t c; };
+struct State { int64_t value; };
+template <typename T, typename D>
+struct Owner {
+    T* p;
+    [[no_unique_address]] D d;
+};
+
+uint64_t offset(const Mixed& m, const void* member) {
+    return reinterpret_cast<uint64_t>(member) - reinterpret_cast<uint64_t>(&m);
+}
+
+int32_t main() {
+    static_assert(sizeof(Plain) == 16, "");
+    static_assert(sizeof(Packed) == 8, "");
+    static_assert(sizeof(Mixed) == 16, "");
+    static_assert(sizeof(OnlyEmpty) == 1, "");
+    static_assert(sizeof(Around) == 1, "");
+    static_assert(sizeof(NotEmpty) == 8, "");
+    static_assert(sizeof(Owner<int32_t, Empty>) == 8, "");
+    static_assert(sizeof(Owner<int32_t, State>) == 16, "");
+
+    Mixed m{Empty{}, 3, Empty{}, 4};
+    // Copying copies the members that have data, and calls the copy
+    // constructor of the one that has none.
+    Mixed copy = m;
+    printf(c"%d %d %d\n", copy.x, int32_t(copy.y), copy.middle.seven());
+    // A member that takes no room is where the next one starts, the last
+    // one at the end of the object.
+    printf(c"%d %d %d\n", int32_t(offset(m, &m.first)), int32_t(offset(m, &m.middle)), int32_t(offset(m, &m.last)));
+
+    Packed a{nullptr};
+    Packed b = a;
+    b.e = a.e; // writes nothing: the byte there is b.p's
+    int64_t v = 5;
+    b.p = &v;
+    b.e = Empty{};
+    printf(c"%d %d\n", int32_t(*b.p), b.e.seven());
+    return 0;
+}

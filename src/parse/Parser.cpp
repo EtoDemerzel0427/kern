@@ -33,6 +33,35 @@ static size_t afterAttributes(llvm::ArrayRef<Token> Tokens, size_t I) {
   return I;
 }
 
+// "template<typename T, typename D = del<T>>": Open is the '<'; the
+// result is the '>' or '>>' that closes the parameters. A default that
+// compares values is in parentheses, which are skipped whole.
+static size_t endOfTemplateParams(llvm::ArrayRef<Token> Tokens, size_t Open) {
+  int Angles = 0;
+  unsigned Parens = 0;
+  size_t I = Open;
+  for (; I + 1 < Tokens.size(); ++I) {
+    const Token &Tok = Tokens[I];
+    if (Tok.isOneOf(tok::l_paren, tok::l_square))
+      ++Parens;
+    else if (Tok.isOneOf(tok::r_paren, tok::r_square) && Parens != 0)
+      --Parens;
+    else if (Parens != 0)
+      continue;
+    else if (Tok.isOneOf(tok::semi, tok::l_brace, tok::eof))
+      break; // not a parameter list; the parser reports it
+    else if (Tok.is(tok::less))
+      ++Angles;
+    else if (Tok.is(tok::greater))
+      --Angles;
+    else if (Tok.is(tok::greatergreater))
+      Angles -= 2;
+    if (Angles <= 0)
+      break;
+  }
+  return I;
+}
+
 // "struct Name" and "class Name" are the only ways to introduce a type so
 // far, and both announce themselves with a keyword, so one linear pass over
 // the tokens finds them all without parsing anything.
@@ -68,8 +97,7 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
     }
     // "template<class T>" does not define a class named T.
     if (Tokens[I].is(tok::kw_template) && Tokens[I + 1].is(tok::less)) {
-      while (I + 1 < Tokens.size() && Tokens[I].isNot(tok::greater))
-        ++I;
+      I = endOfTemplateParams(Tokens, I + 1);
       continue;
     }
     if (size_t Name = afterAttributes(Tokens, I + 1);
@@ -93,7 +121,8 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
   }
 }
 
-bool Parser::parseAttributes(bool &Nodiscard, bool *Noreturn) {
+bool Parser::parseAttributes(bool &Nodiscard, bool *Noreturn,
+                             bool *NoUniqueAddress) {
   while (cur().is(tok::l_square) && peek().is(tok::l_square)) {
     consume();
     consume();
@@ -110,6 +139,13 @@ bool Parser::parseAttributes(bool &Nodiscard, bool *Noreturn) {
         return false;
       }
       *Noreturn = true;
+    } else if (Name == "no_unique_address") {
+      if (!NoUniqueAddress) {
+        errorAtCur("'[[no_unique_address]]' goes in front of a data member "
+                   "of a class");
+        return false;
+      }
+      *NoUniqueAddress = true;
     } else if (Name == "maybe_unused" || Name == "deprecated") {
       errorAtCur("'[[" + Name + "]]' is not implemented yet");
       return false;
@@ -119,8 +155,8 @@ bool Parser::parseAttributes(bool &Nodiscard, bool *Noreturn) {
       return false;
     } else {
       errorAtCur("unknown attribute '" + Name +
-                 "'; the attributes are '[[nodiscard]]', '[[noreturn]]' "
-                 "and '[[fallthrough]]'");
+                 "'; the attributes are '[[nodiscard]]', '[[noreturn]]', "
+                 "'[[no_unique_address]]' and '[[fallthrough]]'");
       return false;
     }
     consume();
@@ -135,12 +171,13 @@ bool Parser::parseAttributes(bool &Nodiscard, bool *Noreturn) {
   return true;
 }
 
-bool Parser::parseDeclAttributes() {
+bool Parser::parseDeclAttributes(bool InClassBody) {
+  PendingNoUniqueAddress = false;
   if (cur().isNot(tok::l_square) || peek().isNot(tok::l_square))
     return true;
   llvm::SMLoc Loc = cur().getLocation();
-  bool Nodiscard = false, Noreturn = false;
-  if (!parseAttributes(Nodiscard, &Noreturn))
+  bool Nodiscard = false, Noreturn = false, NoUniqueAddress = false;
+  if (!parseAttributes(Nodiscard, &Noreturn, &NoUniqueAddress))
     return false;
   if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
     error(Loc, "for a class the attribute goes behind '" + cur().getText() +
@@ -159,6 +196,15 @@ bool Parser::parseDeclAttributes() {
                    !(I == 1 && cur().is(tok::identifier));
       break;
     }
+  if (NoUniqueAddress) {
+    if (IsFunction || Nodiscard || Noreturn || !InClassBody) {
+      error(Loc, "'[[no_unique_address]]' goes in front of a data member of "
+                 "a class");
+      return false;
+    }
+    PendingNoUniqueAddress = true;
+    return true;
+  }
   if (!IsFunction) {
     error(Loc, Noreturn
                    ? "'[[noreturn]]' goes in front of a function"
@@ -182,8 +228,7 @@ void Parser::collectTemplateNames(llvm::ArrayRef<Token> Tokens,
     // "template<>": a specialization of a template declared elsewhere.
     if (I + 2 < Tokens.size() && Tokens[I + 2].is(tok::greater))
       continue;
-    while (I + 1 < Tokens.size() && Tokens[I].isNot(tok::greater))
-      ++I;
+    I = endOfTemplateParams(Tokens, I + 1);
     size_t J = I + 1;
     // "concept Name = ...;"
     if (J + 1 < Tokens.size() && Tokens[J].is(tok::kw_concept)) {
@@ -405,20 +450,9 @@ bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
     // so a comparison or a shift has to be put in parentheses. A type
     // followed by "::" or "(" is a value too: "Color::Red", a name of an
     // enum, and "Color(2)", a conversion.
-    TypeRepr *Arg;
     size_t Mark = PackUses.size();
     llvm::SMLoc ArgStart = cur().getLocation();
-    unsigned TypeLength = typeNameLength();
-    if ((TypeLength != 0 &&
-         !peek(TypeLength).isOneOf(tok::coloncolon, tok::l_paren)) ||
-        cur().is(tok::kw_const)) {
-      Arg = parseType();
-    } else {
-      llvm::SMLoc Start = cur().getLocation();
-      Expr *Value = parseBinary(/*MinPrec=*/10); // '+' and tighter
-      Arg = Value ? Ctx.create<ValueTypeRepr>(Value, rangeFrom(Start))
-                  : nullptr;
-    }
+    TypeRepr *Arg = parseTemplateArg();
     if (!Arg)
       return false;
     // "tuple<Ts...>": an argument for each element of the pack.
@@ -432,6 +466,42 @@ bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
     Args.push_back(Arg);
   } while (tryConsume(tok::comma));
   return consumeTemplateClose("to close the template arguments");
+}
+
+TypeRepr *Parser::parseTemplateArg() {
+  unsigned TypeLength = typeNameLength();
+  if ((TypeLength != 0 &&
+       !peek(TypeLength).isOneOf(tok::coloncolon, tok::l_paren)) ||
+      cur().is(tok::kw_const))
+    return parseType();
+  llvm::SMLoc Start = cur().getLocation();
+  Expr *Value = parseBinary(/*MinPrec=*/10); // '+' and tighter
+  return Value ? Ctx.create<ValueTypeRepr>(Value, rangeFrom(Start)) : nullptr;
+}
+
+bool Parser::parseTemplateParamDefault(TemplateParam &P) {
+  if (cur().isNot(tok::equal))
+    return true;
+  llvm::SMLoc Equal = consume().getLocation();
+  if (P.IsPack) {
+    error(Equal, "the parameter pack '" + P.Name +
+                     "' cannot have a default: without arguments it is empty");
+    return false;
+  }
+  if (!P.ValueType) {
+    P.Default = parseType();
+    return P.Default != nullptr;
+  }
+  P.Default = parseTemplateArg();
+  if (!P.Default)
+    return false;
+  if (!llvm::isa<ValueTypeRepr>(P.Default)) {
+    error(P.Default->getRange().Start,
+          "template parameter '" + P.Name +
+              "' is a value, but its default is a type");
+    return false;
+  }
+  return true;
 }
 
 void Parser::addTypeNames(const llvm::StringSet<> &Names) {
@@ -679,6 +749,8 @@ std::optional<BuiltinTypeKind> kern::getBuiltinTypeKind(tok::TokenKind Kind) {
     return BuiltinTypeKind::Size;
   case tok::kw_ptrdiff_t:
     return BuiltinTypeKind::PtrDiff;
+  case tok::kw_nullptr_t:
+    return BuiltinTypeKind::NullPtr;
   case tok::kw_float:
     return BuiltinTypeKind::Float;
   case tok::kw_double:
@@ -1048,6 +1120,8 @@ Decl *Parser::parseTemplateDecl() {
       if (IsPack)
         PackNames.push_back(cur().getText());
       Params.push_back({consume().getText(), ValueType, IsPack});
+      if (!parseTemplateParamDefault(Params.back()))
+        return nullptr;
       continue;
     }
     if (unsigned Length = conceptNameLength(0);
@@ -1065,8 +1139,11 @@ Decl *Parser::parseTemplateDecl() {
       ParamConstraints =
           makeConjunction(ParamConstraints, makeConceptCheck(C, cur().getText()));
       TypeParams.push_back(cur().getText());
-      TemplateParams.push_back(cur().getText());
       Params.push_back({consume().getText(), nullptr});
+      // The default cannot name the parameter it is for.
+      if (!parseTemplateParamDefault(Params.back()))
+        return nullptr;
+      TemplateParams.push_back(Params.back().Name);
       continue;
     }
     if (!cur().isOneOf(tok::kw_typename, tok::kw_class)) {
@@ -1096,16 +1173,27 @@ Decl *Parser::parseTemplateDecl() {
                  "'");
       return nullptr;
     }
-    if (!ValueType) {
-      TypeParams.push_back(cur().getText());
-      TemplateParams.push_back(cur().getText());
-    }
     if (IsPack)
       PackNames.push_back(cur().getText());
     Params.push_back({consume().getText(), ValueType, IsPack});
+    if (!parseTemplateParamDefault(Params.back()))
+      return nullptr;
+    if (!ValueType) {
+      TypeParams.push_back(Params.back().Name);
+      TemplateParams.push_back(Params.back().Name);
+    }
   } while (tryConsume(tok::comma));
-  if (!expect(tok::greater, "to close the template parameters"))
+  if (!consumeTemplateClose("to close the template parameters"))
     return nullptr;
+  // Arguments are given from the left, so the parameters that can go
+  // without one are the last ones.
+  for (size_t I = 1; I < Params.size(); ++I)
+    if (Params[I - 1].Default && !Params[I].Default && !Params[I].IsPack) {
+      error(Start, "template parameter '" + Params[I].Name +
+                       "' has no default, but '" + Params[I - 1].Name +
+                       "' before it has one");
+      return nullptr;
+    }
   for (size_t I = 0; I + 1 < Params.size(); ++I)
     if (Params[I].IsPack) {
       error(Start, "the parameter pack '" + Params[I].Name +
@@ -1674,7 +1762,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
 Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
                           llvm::StringRef ClassName) {
   llvm::SMLoc Start = cur().getLocation();
-  if (!parseDeclAttributes())
+  if (!parseDeclAttributes(/*InClassBody=*/true))
     return nullptr;
 
   // "implicit" in front of a constructor or a conversion operator: it
@@ -1867,6 +1955,7 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       Ctx.create<FieldDecl>(Type, Name.getText(), Name.getLocation(), Access,
                             DefaultInit, Index, rangeFrom(Start));
   Field->setPack(FieldPacks);
+  Field->setNoUniqueAddress(std::exchange(PendingNoUniqueAddress, false));
   return Field;
 }
 
