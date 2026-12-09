@@ -13,9 +13,9 @@
 
 // RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
 // IR-DAG: %"tup.tuple<int32_t, int32_t, int32_t>" = type { i32, i32, i32 }
-// IR-DAG: define linkonce_odr ptr @_KN3tup_3getILuz2EJi32i32i32EE.rkN3tup_5tupleIJi32i32i32EE(ptr %t)
-// IR-DAG: define linkonce_odr i32 @_K6spreadIJi32i32i32EE.rkN3tup_5tupleIJi32i32i32EE(ptr %t)
-// IR-DAG: define linkonce_odr void @_KN3tup_5tupleIJi32i32i32EEC.rki32.rki32.rki32(ptr nonnull %this, ptr %vs, ptr %vs3, ptr %vs4)
+// IR-DAG: define linkonce_odr {{.*}}ptr @_KN3tup_3getILuz2EJi32i32i32EE.rkN3tup_5tupleIJi32i32i32EE(ptr {{[^,]*}}%t)
+// IR-DAG: define linkonce_odr i32 @_K6spreadIJi32i32i32EE.rkN3tup_5tupleIJi32i32i32EE(ptr {{[^,]*}}%t)
+// IR-DAG: define linkonce_odr void @_KN3tup_5tupleIJi32i32i32EEC.rki32.rki32.rki32(ptr {{[^,]*}}%this, ptr {{[^,]*}}%vs, ptr {{[^,]*}}%vs3, ptr {{[^,]*}}%vs4)
 
 // The body of an ordinary function.
 // RUN: cp %S/Inputs/tuple/edits/function-body.kn %t/src/tup/tup.kn

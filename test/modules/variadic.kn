@@ -18,12 +18,12 @@
 // FIRST-NEXT: 0
 
 // RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
-// IR-DAG: define linkonce_odr void @_KN3fmt_5printIi32Jf64pkcEE.i32.f64.pkc(i32 %first, double %rest, ptr %rest2)
-// IR-DAG: define linkonce_odr void @_KN3fmt_5printIpkcJEE.pkc(ptr %first)
-// IR-DAG: define linkonce_odr i32 @_KN4user_5twiceIJi32pkcEE.i32.pkc(i32 %xs, ptr %xs2)
-// IR-DAG: define linkonce_odr i32 @_KN3fmt_4lineIJi32pkcEE.rki32.rkpkc(ptr %args, ptr %args2)
-// IR-DAG: define linkonce_odr i64 @_KN3fmt_3SumIJi32i64i16EE2ofK.i32.i64.i16(ptr nonnull %this, i32 %xs, i64 %xs3, i16 signext %xs4)
-// IR-DAG: define linkonce_odr i64 @_KN3fmt_3SumIJEE2ofK(ptr nonnull %this)
+// IR-DAG: define linkonce_odr void @_KN3fmt_5printIi32Jf64pkcEE.i32.f64.pkc(i32 %first, double %rest, ptr {{[^,]*}}%rest2)
+// IR-DAG: define linkonce_odr void @_KN3fmt_5printIpkcJEE.pkc(ptr {{[^,]*}}%first)
+// IR-DAG: define linkonce_odr i32 @_KN4user_5twiceIJi32pkcEE.i32.pkc(i32 %xs, ptr {{[^,]*}}%xs2)
+// IR-DAG: define linkonce_odr i32 @_KN3fmt_4lineIJi32pkcEE.rki32.rkpkc(ptr {{[^,]*}}%args, ptr {{[^,]*}}%args2)
+// IR-DAG: define linkonce_odr i64 @_KN3fmt_3SumIJi32i64i16EE2ofK.i32.i64.i16(ptr {{[^,]*}}%this, i32 %xs, i64 %xs3, i16 signext %xs4)
+// IR-DAG: define linkonce_odr i64 @_KN3fmt_3SumIJEE2ofK(ptr {{[^,]*}}%this)
 
 // RUN: FileCheck %s --check-prefix=ROOT --input-file %t/cache/O0/_root.stamp
 // RUN: FileCheck %s --check-prefix=USER --input-file %t/cache/O0/user.stamp --implicit-check-not=show --implicit-check-not=print

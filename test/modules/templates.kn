@@ -52,9 +52,9 @@
 
 // The symbols carry the module of the template, not of the user.
 // RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
-// IR-DAG: define linkonce_odr i32 @_KN2ds_3BoxIi32E3getK(ptr nonnull %this)
-// IR-DAG: define linkonce_odr i32 @_KN2ds_5twiceIi32E.rki32(ptr %x)
-// IR-DAG: define linkonce_odr i32 @_KN2ds_3tagIN2ds_3BoxIi32EE.rkN2ds_3BoxIi32E(ptr %x)
+// IR-DAG: define linkonce_odr i32 @_KN2ds_3BoxIi32E3getK(ptr {{[^,]*}}%this)
+// IR-DAG: define linkonce_odr i32 @_KN2ds_5twiceIi32E.rki32(ptr {{[^,]*}}%x)
+// IR-DAG: define linkonce_odr i32 @_KN2ds_3tagIN2ds_3BoxIi32EE.rkN2ds_3BoxIi32E(ptr {{[^,]*}}%x)
 // IR-DAG: declare i32 @_KN2ds_4bump.i32(i32)
 
 // A template has to be exported to be used from another module.

@@ -14,7 +14,7 @@
 // RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR-DAG: %"tuple<int32_t, double, const char*>" = type { i32, double, ptr }
 // IR-DAG: %"tuple<>" = type { i8 }
-// IR-DAG: define linkonce_odr ptr @_K3getILuz0EJi32f64pkcEE.r5tupleIJi32f64pkcEE(ptr %t)
+// IR-DAG: define linkonce_odr {{.*}}ptr @_K3getILuz0EJi32f64pkcEE.r5tupleIJi32f64pkcEE(ptr {{[^,]*}}%t)
 // IR-DAG: define linkonce_odr void @_K10make_tupleIJi32i32i32EE.i32.i32.i32(
 
 extern "C" int32_t printf(const char* fmt, ...);

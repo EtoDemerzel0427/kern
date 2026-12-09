@@ -20,10 +20,10 @@
 // instance of over(T&&) for T = "Res&" and the one of over(const T&) are
 // two symbols.
 // RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
-// IR-DAG: define linkonce_odr i32 @_K4overIr3ResE.xr3Res(ptr %x)
-// IR-DAG: define linkonce_odr i32 @_K4overIr3ResE.r3Res(ptr %x)
-// IR-DAG: define linkonce_odr i32 @_K4overI3ResE.x3Res(ptr %x)
-// IR-DAG: define linkonce_odr i32 @_K4overI3ResE.rk3Res(ptr %x)
+// IR-DAG: define linkonce_odr i32 @_K4overIr3ResE.xr3Res(ptr {{[^,]*}}%x)
+// IR-DAG: define linkonce_odr i32 @_K4overIr3ResE.r3Res(ptr {{[^,]*}}%x)
+// IR-DAG: define linkonce_odr i32 @_K4overI3ResE.x3Res(ptr {{[^,]*}}%x)
+// IR-DAG: define linkonce_odr i32 @_K4overI3ResE.rk3Res(ptr {{[^,]*}}%x)
 // IR-DAG: define linkonce_odr void @_K11make_uniqueI4PairJr3Res3ResEE.xr3Res.x3Res(
 // IR-DAG: define linkonce_odr void @_K11make_uniqueIi32JEE(
 

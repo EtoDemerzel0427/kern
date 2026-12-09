@@ -400,13 +400,36 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
     Fn->addParamAttr(0, llvm::Attribute::NoAlias);
     Fn->getArg(0)->setName("result");
   }
+  // Kern has no exceptions: no call ever unwinds.
+  Fn->addFnAttr(llvm::Attribute::NoUnwind);
+  if (F->isNoreturn()) {
+    // std::panic and the like. Cold: the code that leads to a call is
+    // moved out of the way of the code that does not.
+    Fn->addFnAttr(llvm::Attribute::NoReturn);
+    Fn->addFnAttr(llvm::Attribute::Cold);
+  }
+  // 'this' and references always stand for an object: the address is not
+  // null, suitably aligned, and that many bytes can be read there. Not
+  // for a class without data: a member that takes no room may be at the
+  // end of the object it is in (FieldDecl::takesNoRoom).
+  auto ObjectAttrs = [&](QualType T) {
+    llvm::AttrBuilder Attrs(Context);
+    Attrs.addAttribute(llvm::Attribute::NonNull);
+    if (T->isVoid() || isEmptyClass(T))
+      return Attrs;
+    TypeLayout L = getLayout(T);
+    Attrs.addDereferenceableAttr(L.Size);
+    Attrs.addAlignmentAttr(L.Align);
+    return Attrs;
+  };
   unsigned FirstParam = Indirect ? 1 : 0;
   if (F->isMethod()) {
-    // 'this' always points at an object.
-    Fn->addParamAttr(FirstParam, llvm::Attribute::NonNull);
+    Fn->addParamAttrs(FirstParam, ObjectAttrs(F->getParent()->getType()));
     Fn->getArg(FirstParam)->setName("this");
     ++FirstParam;
   }
+  if (F->getReturnType()->isReference())
+    Fn->addRetAttrs(ObjectAttrs(F->getReturnType()->getReferent()));
 
   // Integers narrower than a register must say how they are extended; some
   // C ABIs (arm64 on macOS, for one) let the callee rely on it.
@@ -426,6 +449,9 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
     const ParamDecl *P = F->getParams()[I];
     if (auto A = ExtAttr(P->getType()); A != llvm::Attribute::None)
       Fn->addParamAttr(FirstParam + I, A);
+    if (P->getType()->isReference())
+      Fn->addParamAttrs(FirstParam + I,
+                        ObjectAttrs(P->getType()->getReferent()));
     if (!P->getName().empty())
       Fn->getArg(FirstParam + I)->setName(P->getName());
   }

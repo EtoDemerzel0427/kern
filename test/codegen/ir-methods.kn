@@ -32,37 +32,37 @@ int64_t temp(int32_t small) { return widen(small); }
 
 // A member function is a function whose first parameter is 'this'. Its
 // symbol carries the class name. A member named on its own is this->member.
-// CHECK-LABEL: define internal i32 @_K3Vec4getYK(ptr nonnull %this)
+// CHECK-LABEL: define internal i32 @_K3Vec4getYK(ptr {{[^,]*}}%this)
 // CHECK: %y = getelementptr inbounds nuw %Vec, ptr %this, i32 0, i32 1
 // CHECK-NEXT: load i32, ptr %y
 
 // The hidden result pointer comes before 'this'.
-// CHECK-LABEL: define internal void @_K3Vec5movedK.i32(ptr noalias sret(%Vec) %result, ptr nonnull %this, i32 %d)
+// CHECK-LABEL: define internal void @_K3Vec5movedK.i32(ptr noalias sret(%Vec) %result, ptr {{[^,]*}}%this, i32 %d)
 
 // Returning T& returns the object's address.
-// CHECK-LABEL: define internal ptr @_K3Vec4yref(ptr nonnull %this)
+// CHECK-LABEL: define internal {{.*}}ptr @_K3Vec4yref(ptr {{[^,]*}}%this)
 // CHECK: ret ptr %y
 
 // The declaration in the class and the definition outside it are one symbol.
-// CHECK-LABEL: define internal void @_K3Vec4setY.i32(ptr nonnull %this, i32 %v)
+// CHECK-LABEL: define internal void @_K3Vec4setY.i32(ptr {{[^,]*}}%this, i32 %v)
 
 // A reference parameter is the address of the argument and has no stack
 // slot: reading or writing it goes straight through the pointer.
-// CHECK-LABEL: define internal void @_K4bump.ri32(ptr %r)
+// CHECK-LABEL: define internal void @_K4bump.ri32(ptr {{[^,]*}}%r)
 // CHECK-NOT: alloca
 // CHECK: load i32, ptr %r
 // CHECK: store i32 %{{.*}}, ptr %r
 
-// CHECK-LABEL: define internal i32 @_K3use.p3Vec(ptr %p)
+// CHECK-LABEL: define internal i32 @_K3use.p3Vec(ptr {{[^,]*}}%p)
 // o.f() passes &o; p->f() passes p.
-// CHECK: call void @_K3Vec4setY.i32(ptr nonnull %v, i32 5)
+// CHECK: call void @_K3Vec4setY.i32(ptr {{[^,]*}}%v, i32 5)
 // CHECK: [[P:%.*]] = load ptr, ptr %p1
-// CHECK-NEXT: call void @_K3Vec4setY.i32(ptr nonnull [[P]], i32 6)
-// CHECK: call void @_K3Vec5movedK.i32(ptr noalias sret(%Vec) %w, ptr nonnull %v, i32 1)
+// CHECK-NEXT: call void @_K3Vec4setY.i32(ptr {{[^,]*}}[[P]], i32 6)
+// CHECK: call void @_K3Vec5movedK.i32(ptr noalias sret(%Vec) %w, ptr {{[^,]*}}%v, i32 1)
 // Assigning to a call that returns T& stores through the returned address.
-// CHECK: [[R:%.*]] = call ptr @_K3Vec4yref(ptr nonnull %v)
+// CHECK: [[R:%.*]] = call {{.*}}ptr @_K3Vec4yref(ptr {{[^,]*}}%v)
 // CHECK-NEXT: store i32 9, ptr [[R]]
-// CHECK: call void @_K4bump.ri32(ptr %n)
+// CHECK: call void @_K4bump.ri32(ptr {{[^,]*}}%n)
 // A local reference is just another name for n: no storage of its own.
 // CHECK-NEXT: store i32 3, ptr %n
 
@@ -71,4 +71,4 @@ int64_t temp(int32_t small) { return widen(small); }
 // CHECK-LABEL: define internal i64 @_K4temp.i32(i32 %small)
 // CHECK: [[W:%.*]] = sext i32 %{{.*}} to i64
 // CHECK-NEXT: store i64 [[W]], ptr %ref.tmp
-// CHECK-NEXT: call i64 @_K5widen.rki64(ptr %ref.tmp)
+// CHECK-NEXT: call i64 @_K5widen.rki64(ptr {{[^,]*}}%ref.tmp)

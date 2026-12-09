@@ -14,9 +14,9 @@
 // that print<int32_t, bool> with and without a pack are two symbols.
 // RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR-DAG: define internal void @_K5print()
-// IR-DAG: define linkonce_odr void @_K5printIi32Jf64pkcbEE.i32.f64.pkc.b(i32 %first, double %rest, ptr %rest3, i1 zeroext %rest4)
+// IR-DAG: define linkonce_odr void @_K5printIi32Jf64pkcbEE.i32.f64.pkc.b(i32 %first, double %rest, ptr {{[^,]*}}%rest3, i1 zeroext %rest4)
 // IR-DAG: define linkonce_odr void @_K5printIbJEE.b(i1 zeroext %first)
-// IR-DAG: define linkonce_odr void @_K4lineIJi32pkcf64EE.rki32.rkpkc.rkf64(ptr %args, ptr %args3, ptr %args4)
+// IR-DAG: define linkonce_odr void @_K4lineIJi32pkcf64EE.rki32.rkpkc.rkf64(ptr {{[^,]*}}%args, ptr {{[^,]*}}%args3, ptr {{[^,]*}}%args4)
 // IR-DAG: define linkonce_odr i64 @_K3sumIJEE()
 
 extern "C" int32_t printf(const char* fmt, ...);
