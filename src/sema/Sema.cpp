@@ -2291,12 +2291,20 @@ void Sema::checkLocalVar(VarDecl *V) {
               Args[0]->getRange());
         return;
       }
-      if (Declared->isRValueReference()) {
-        error(V->getLoc(), "'auto&&' is not implemented yet");
+      // "auto&&" takes anything, like "T&&" in a function template: for
+      // an object still in use it is an ordinary reference to it, for a
+      // value given up an rvalue reference.
+      bool Forwarding = Declared->isRValueReference() && !Referent.isConst();
+      if (Declared->isRValueReference() && !Forwarding && isLValue(Args[0])) {
+        error(Args[0]->getLoc(),
+              "'const auto&&' cannot be bound to an object that is still in "
+              "use; write 'const auto&'",
+              Args[0]->getRange());
         return;
       }
       Declared = Ctx.getReferenceType(
-          QualType(InitTy.getType(), InitTy.isConst() || Referent.isConst()));
+          QualType(InitTy.getType(), InitTy.isConst() || Referent.isConst()),
+          Declared->isRValueReference() && !isLValue(Args[0]));
     }
     Expr *Init = convertTo(Args[0], Declared, ConversionSite::Initialization);
     if (!Init)
@@ -2570,6 +2578,50 @@ void Sema::checkStmt(Stmt *S) {
     ++LoopDepth;
     checkStmt(F->getBody());
     --LoopDepth;
+    return;
+  }
+
+  case Stmt::K_RangeFor: {
+    auto *F = cast<RangeForStmt>(S);
+    ScopeRAII ForScope(*this);
+    VarDecl *RangeVar = F->getRangeVar()->getVar();
+    checkStmt(F->getRangeVar());
+    QualType RangeTy = Body->var(RangeVar).Ty;
+    if (!RangeTy) {
+      // The loop variable is declared all the same, so that its uses in
+      // the body are not reported one by one.
+      ScopeRAII BodyScope(*this);
+      declare(F->getLoopVar());
+      return;
+    }
+    RangeTy = RangeTy.getNonReferenceType();
+    const RecordDecl *Class =
+        RangeTy->isRecord() ? RangeTy->getRecordDecl() : nullptr;
+    if (!Class || !Class->findMethod("begin") || !Class->findMethod("end")) {
+      const Expr *Range = F->getRangeExpr();
+      error(Range->getLoc(),
+            "cannot loop over a value of type '" +
+                toString(RangeTy.withoutConst()) +
+                "': a range-based for calls its member functions 'begin()' "
+                "and 'end()'" +
+                (Class ? ", and '" + Class->getName() + "' has no '" +
+                             (Class->findMethod("begin") ? "end" : "begin") +
+                             "'"
+                       : llvm::Twine()),
+            Range->getRange());
+      ScopeRAII BodyScope(*this);
+      declare(F->getLoopVar());
+      return;
+    }
+    checkStmt(F->getBeginVar());
+    checkStmt(F->getEndVar());
+    if (!Body->var(F->getBeginVar()->getVar()).Ty ||
+        !Body->var(F->getEndVar()->getVar()).Ty) {
+      ScopeRAII BodyScope(*this);
+      declare(F->getLoopVar());
+      return;
+    }
+    checkStmt(F->getLoop());
     return;
   }
 

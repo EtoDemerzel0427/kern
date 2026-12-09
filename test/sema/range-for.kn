@@ -1,0 +1,62 @@
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+struct Numbers {
+    int32_t a;
+    int32_t* begin() { return &a; }
+    int32_t* end() { return &a + 1; }
+    const int32_t* begin() const { return &a; }
+    const int32_t* end() const { return &a + 1; }
+};
+struct NoEnd {
+    int32_t a;
+    int32_t* begin() { return &a; }
+};
+struct Stuck {
+    int32_t a;
+    int32_t operator*() const { return a; }
+    bool operator==(const Stuck& o) const { return a == o.a; }
+};
+struct Sticks {
+    Stuck begin() { return Stuck{0}; }
+    Stuck end() { return Stuck{1}; }
+};
+struct Point { int32_t x; };
+struct OnlyMutable {
+    int32_t a;
+    int32_t* begin() { return &a; }
+    int32_t* end() { return &a + 1; }
+};
+
+void scalars(int32_t n, int32_t* p) {
+    for (int32_t x : n) { x = 1; }
+    // CHECK-DAG: :[[@LINE-1]]:22: error: cannot loop over a value of type 'int32_t': a range-based for calls its member functions 'begin()' and 'end()'
+    for (int32_t x : p) {}
+    // CHECK-DAG: :[[@LINE-1]]:22: error: cannot loop over a value of type 'int32_t*': a range-based for calls its member functions 'begin()' and 'end()'
+}
+void classes(NoEnd e, Point pt, Sticks s) {
+    for (int32_t x : e) {}
+    // CHECK-DAG: :[[@LINE-1]]:22: error: cannot loop over a value of type 'NoEnd': a range-based for calls its member functions 'begin()' and 'end()', and 'NoEnd' has no 'end'
+    for (int32_t x : pt) { x = 2; }
+    // CHECK-DAG: :[[@LINE-1]]:22: error: cannot loop over a value of type 'Point': a range-based for calls its member functions 'begin()' and 'end()', and 'Point' has no 'begin'
+    for (int32_t x : s) {}
+    // CHECK-DAG: :[[@LINE-1]]:20: error: operator '++' cannot be applied to 'Stuck': no 'operator++' is declared for it
+}
+void elements(const Numbers& c, Numbers& n, const OnlyMutable& m) {
+    for (auto& x : c) { x = 1; }
+    // CHECK-DAG: :[[@LINE-1]]:27: error: cannot assign to a const object
+    for (int32_t& x : c) {}
+    // CHECK-DAG: :[[@LINE-1]]:19: error: cannot bind a reference of type 'int32_t&' to a const object; that would allow modifying it
+    for (Point p : n) {}
+    // CHECK-DAG: :[[@LINE-1]]:16: error: cannot initialize a variable of type 'Point' with a value of type 'int32_t'
+    for (bool& b : n) {}
+    // CHECK-DAG: :[[@LINE-1]]:16: error: cannot bind a reference of type 'bool&' to an object of type 'int32_t'; the types must be the same
+    for (int32_t x : m) {}
+    // CHECK-DAG: :[[@LINE-1]]:22: error: cannot call 'begin' on a const object because it is not a const member function
+    // CHECK-DAG: :[[@LINE-2]]:22: error: cannot call 'end' on a const object because it is not a const member function
+    for (constexpr int32_t x : n) {}
+    // CHECK-DAG: :[[@LINE-1]]:10: error: the variable of a range-based for cannot be 'constexpr': it is a different element each time round
+    for (int32_t x : missing) { x = 3; }
+    // CHECK-DAG: :[[@LINE-1]]:22: error: use of undeclared name 'missing'
+    for (auto&& x : n) { x = 4; }
+    for (int32_t x : n) { int32_t y = x; } 
+}
+int32_t main() { return 0; }

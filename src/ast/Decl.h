@@ -207,6 +207,10 @@ public:
   /// BodyInfo of the function.
   unsigned getIndex() const { return Index; }
   bool isConstexpr() const { return IsConstexpr; }
+  /// The hidden variable of a range-based for that holds what is looped
+  /// over: the temporaries of its initializer live as long as it does.
+  bool keepsTemporaries() const { return KeepsTemporaries; }
+  void setKeepsTemporaries() { KeepsTemporaries = true; }
 
   //===--- At namespace scope (spec §3.3) ---------------------------------===//
   //
@@ -239,6 +243,7 @@ private:
   unsigned Index;
   InitStyle Style;
   bool IsConstexpr;
+  bool KeepsTemporaries = false;
   bool IsGlobal = false;
   State TheState = Unchecked;
   TranslationUnit *File = nullptr;

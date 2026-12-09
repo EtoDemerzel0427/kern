@@ -140,14 +140,21 @@ private:
   /// condition. Temporaries created while it is evaluated are destroyed
   /// when it ends, as in C++.
   struct FullExpr {
-    explicit FullExpr(Lowerer::Impl &L) : L(L), Mark(L.Temporaries.size()) {}
+    /// With Keep the temporaries are not destroyed here: they become
+    /// locals of the scope the expression is in.
+    explicit FullExpr(Lowerer::Impl &L, bool Keep = false)
+        : L(L), Mark(L.Temporaries.size()), Keep(Keep) {}
     ~FullExpr() {
-      for (size_t I = L.Temporaries.size(); I-- > Mark;)
-        L.emitCleanup(L.Temporaries[I]);
+      if (Keep)
+        L.Cleanups.append(L.Temporaries.begin() + Mark, L.Temporaries.end());
+      else
+        for (size_t I = L.Temporaries.size(); I-- > Mark;)
+          L.emitCleanup(L.Temporaries[I]);
       L.Temporaries.truncate(Mark);
     }
     Lowerer::Impl &L;
     size_t Mark;
+    bool Keep;
   };
   /// Evaluates a condition as a full expression.
   Value emitCondition(const Expr *E) {
@@ -486,6 +493,9 @@ void Lowerer::Impl::emitAssign(Value Dest, Value Src, QualType T, bool IsMove) {
 void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
   const VarInfo &Var = Info->var(V);
   QualType T = Var.Ty;
+  // "for (x : f().items())": the temporaries of what is looped over are
+  // destroyed with the hidden variable, after the loop.
+  bool Keep = V->keepsTemporaries();
   if (T->isReference()) {
     // A reference is bound once and never changes, so it needs no storage
     // of its own: the name simply stands for the address it was bound to.
@@ -501,7 +511,7 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
       // destroyed like a local variable.
       Value Slot = B.slot(InitTy, V->getName());
       {
-        FullExpr Scope(*this);
+        FullExpr Scope(*this, Keep);
         emitAggregate(Init, Slot);
       }
       Locals[V] = Slot;
@@ -509,7 +519,7 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
         Cleanups.push_back({Slot, InitTy, {}});
       return;
     }
-    FullExpr Scope(*this);
+    FullExpr Scope(*this, Keep);
     Locals[V] = emitReferenceBinding(Init);
     return;
   }
@@ -764,6 +774,17 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
     B.jump(Cond);
 
     B.setInsertPoint(End);
+    return;
+  }
+
+  case Stmt::K_RangeFor: {
+    // The hidden variables are locals of the statement: emitStmt
+    // destroys them when the loop is over.
+    const auto *F = cast<RangeForStmt>(S);
+    emitStmt(F->getRangeVar());
+    emitStmt(F->getBeginVar());
+    emitStmt(F->getEndVar());
+    emitStmt(F->getLoop());
     return;
   }
 

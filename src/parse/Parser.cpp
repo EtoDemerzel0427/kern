@@ -2497,8 +2497,20 @@ VarDecl *Parser::parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
     errorAtCur("C arrays are not part of Kern; use 'array<T, N>'");
     return nullptr;
   } else if (InForInit && cur().is(tok::colon)) {
-    errorAtCur("range-based for loops are not implemented yet");
-    return nullptr;
+    // "for (T x : range)": each time round x is "*<begin>" (RangeForStmt).
+    if (IsConstexpr) {
+      error(Start, "the variable of a range-based for cannot be 'constexpr': "
+                   "it is a different element each time round");
+      return nullptr;
+    }
+    llvm::SMRange At = Name.getRange();
+    Expr *Begin = Ctx.create<DeclRefExpr>("<begin>", At);
+    Args.push_back(
+        Ctx.create<UnaryExpr>(UnaryOp::Deref, Begin, At.Start, At));
+    return Ctx.create<VarDecl>(Type, Name.getText(), Name.getLocation(),
+                               VarDecl::InitStyle::Copy,
+                               Ctx.copyArray<Expr *>(Args), false, NumLocals++,
+                               rangeFrom(Start));
   }
 
   if (cur().is(tok::comma)) {

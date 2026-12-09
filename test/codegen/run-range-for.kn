@@ -1,0 +1,142 @@
+// Range-based for (spec §7.2): "for (x : r)" is the loop over r.begin()
+// and r.end() that C++ defines, and the temporaries of r live until it
+// is over.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      1 2 3
+// CHECK-NEXT: 10 20 30 | 60
+// CHECK-NEXT: 0 2 3
+// CHECK-NEXT: 7 8 9 ~Numbers 7
+// CHECK-NEXT: after
+// CHECK-NEXT: Loud 4
+// CHECK-NEXT: 4 5 6 ~Numbers 4
+// CHECK-NEXT: ~Loud 4
+// CHECK-NEXT: after
+// CHECK-NEXT: Loud 5
+// CHECK-NEXT: ~Numbers 5
+// CHECK-NEXT: ~Loud 5
+// CHECK-NEXT: after
+// CHECK-NEXT: 00 01 10 11 | 3 5
+// CHECK-NEXT: 5 8
+// CHECK-NEXT: ~Numbers 7
+// CHECK-NEXT: ~Numbers 5
+// RUN: %kernc --dump-ast %s | FileCheck %s --check-prefix=AST
+// AST:      RangeForStmt
+// AST-NEXT:   DeclStmt
+// AST-NEXT:     VarDecl {{.*}} <range>
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+// A range whose iterators are pointers.
+struct Numbers {
+    int32_t a;
+    int32_t b;
+    int32_t c;
+    int32_t* begin() { return &a; }
+    int32_t* end() { return &c + 1; }
+    const int32_t* begin() const { return &a; }
+    const int32_t* end() const { return &c + 1; }
+    ~Numbers() { printf(c"~Numbers %d\n", a); }
+};
+
+// A range whose iterator is a class, and whose end is another type.
+struct Stop {};
+struct Counter {
+    int32_t at;
+    int32_t limit;
+    int32_t operator*() const { return at; }
+    Counter& operator++() { at += 1; return *this; }
+    bool operator==(const Stop& s) const { return at == limit; }
+};
+struct UpTo {
+    int32_t limit;
+    Counter begin() const { return Counter{0, limit}; }
+    Stop end() const { return Stop{}; }
+};
+
+struct Loud {
+    int32_t id;
+    Loud(int32_t id) : id{id} { printf(c"Loud %d\n", id); }
+    ~Loud() { printf(c"~Loud %d\n", id); }
+    Numbers numbers() const { return Numbers{id, id + 1, id + 2}; }
+    const Loud& self() const { return *this; }
+};
+Numbers make() { return Numbers{7, 8, 9}; }
+
+int32_t total(const Numbers& n) {
+    int32_t sum = 0;
+    // A const range: the elements are const.
+    for (auto& x : n) {
+        sum += x;
+    }
+    return sum;
+}
+
+template <typename R>
+int32_t count(const R& range) {
+    int32_t n = 0;
+    for (const auto& x : range) {
+        n += 1;
+    }
+    return n;
+}
+
+int32_t main() {
+    Numbers n{1, 2, 3};
+    for (int32_t x : n) {
+        printf(c"%d ", x);
+    }
+    printf(c"\n");
+    // By reference the elements can be changed.
+    for (auto& x : n) {
+        x *= 10;
+    }
+    for (const auto& x : n) {
+        printf(c"%d ", x);
+    }
+    printf(c"| %d\n", total(n));
+
+    for (int32_t i : UpTo{6}) {
+        if (i == 1) {
+            continue;
+        }
+        if (i == 4) {
+            break;
+        }
+        printf(c"%d ", i);
+    }
+    printf(c"\n");
+
+    // The range is a temporary: it lives until the loop is over.
+    for (int32_t x : make()) {
+        printf(c"%d ", x);
+    }
+    printf(c"after\n");
+    // So does every other temporary of the expression (C++23).
+    for (int32_t x : Loud{4}.self().numbers()) {
+        printf(c"%d ", x);
+    }
+    printf(c"after\n");
+    // Leaving early destroys them as well.
+    for (int32_t x : Loud{5}.numbers()) {
+        if (x == 6) {
+            break;
+        }
+    }
+    printf(c"after\n");
+
+    // Nested, and the same name twice.
+    for (int32_t x : UpTo{2}) {
+        for (int32_t y : UpTo{2}) {
+            printf(c"%d%d ", x, y);
+        }
+    }
+    printf(c"| %d %d\n", count(n), count(UpTo{5}));
+
+    // "auto&&" on its own: a reference to an object in use, or to a value.
+    auto&& ref = n;
+    ref.a = 5;
+    auto&& held = make();
+    printf(c"%d %d\n", n.a, held.b);
+    return 0;
+}

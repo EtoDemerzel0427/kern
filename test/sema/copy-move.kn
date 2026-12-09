@@ -64,8 +64,9 @@ void g() {
     int32_t&& r2 = n;
     // CHECK-DAG: copy-move.kn:[[@LINE-1]]:20: error: cannot bind a reference of type 'int32_t&&' to an object that is still in use
     int32_t&& r3 = std::move(n);
-    auto&& u = n;
-    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:5: error: 'auto&&' is not implemented yet
+    auto&& u = n; // an ordinary reference to n
+    const auto&& cu = n;
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:23: error: 'const auto&&' cannot be bound to an object that is still in use; write 'const auto&'
     takeInt(n);
     // CHECK-DAG: copy-move.kn:[[@LINE-1]]:13: error: cannot bind a reference of type 'int32_t&&' to an object that is still in use
     takeInt(n + 1);

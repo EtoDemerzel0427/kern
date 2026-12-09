@@ -32,6 +32,7 @@ public:
     K_Fallthrough,
     K_EnumDecl,
     K_UsingEnum,
+    K_RangeFor,
   };
 
   Kind getKind() const { return TheKind; }
@@ -178,6 +179,44 @@ private:
   Expr *Cond;
   Expr *Inc;
   Stmt *Body;
+};
+
+/// for (decl : range) body
+///
+/// The parser writes out what the loop means, as C++ defines it, in
+/// statements that exist already:
+///
+///     auto&& <range> = range;
+///     auto <begin> = <range>.begin();
+///     auto <end> = <range>.end();
+///     for (; <begin> != <end>; ++<begin>) { decl = *<begin>; body }
+///
+/// The three variables have names no program can write. Temporaries in
+/// "range" live until the loop is over (C++23, P2718).
+class RangeForStmt : public Stmt {
+public:
+  RangeForStmt(DeclStmt *RangeVar, DeclStmt *BeginVar, DeclStmt *EndVar,
+               ForStmt *Loop, VarDecl *LoopVar, Expr *RangeExpr,
+               llvm::SMRange Range)
+      : Stmt(K_RangeFor, Range), RangeVar(RangeVar), BeginVar(BeginVar),
+        EndVar(EndVar), Loop(Loop), LoopVar(LoopVar), RangeExpr(RangeExpr) {}
+  DeclStmt *getRangeVar() const { return RangeVar; }
+  DeclStmt *getBeginVar() const { return BeginVar; }
+  DeclStmt *getEndVar() const { return EndVar; }
+  ForStmt *getLoop() const { return Loop; }
+  /// The variable the program declares, and what it loops over, as
+  /// written.
+  VarDecl *getLoopVar() const { return LoopVar; }
+  Expr *getRangeExpr() const { return RangeExpr; }
+  static bool classof(const Stmt *S) { return S->getKind() == K_RangeFor; }
+
+private:
+  DeclStmt *RangeVar;
+  DeclStmt *BeginVar;
+  DeclStmt *EndVar;
+  ForStmt *Loop;
+  VarDecl *LoopVar;
+  Expr *RangeExpr;
 };
 
 /// return; or return value;

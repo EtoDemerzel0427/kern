@@ -753,6 +753,20 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 ### 7.2 控制流
 
 - `if`、`if (init; cond)`、`if constexpr`、`while`、`do-while`、C 风格 `for`、range-for `for (auto& x : v)`，都和 C++ 一样。
+- **range-for** 的含义和 C++ 的定义一样，就是下面这段代码，编译器也是照这样展开的（`--dump-ast` 能看到）：
+
+  ```cpp
+  auto&& range = v;                 // 三个变量的名字程序里写不出来
+  auto begin = range.begin();
+  auto end = range.end();
+  for (; begin != end; ++begin) { auto& x = *begin; ... }
+  ```
+
+  - `v` 必须是有成员函数 `begin()` 和 `end()` 的类。迭代器可以是指针，也可以是有 `*`、`++`、`==` 的类；`begin()` 和 `end()` 的返回类型可以不同（C++17 起）。C++ 还接受 C 数组和非成员的 `begin(v)`/`end(v)`（靠 ADL），Kern 两样都没有。
+  - `v` 是 `const` 时调用的是 `const` 的 `begin()`，元素也就是 `const` 的：`for (auto& x : c)` 里的 `x` 改不了。
+  - `v` 这个表达式里的临时对象都活到循环结束（C++23，P2718），所以 `for (auto x : f().items())` 没有悬垂引用。提前 `break`、`return` 时它们照常析构。
+  - 循环变量不能是 `constexpr`。还没有 C++20 的 `for (init; x : v)`。
+- 局部变量可以写 `auto&& r = e;`：`e` 是还在用的对象时 `r` 是它的普通引用，是一个值时 `r` 是右值引用，这个值活到 `r` 的作用域结束。
 - **没有 `goto`。**
 
 ### 7.3 switch

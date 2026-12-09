@@ -428,6 +428,17 @@ void Dumper::dump(const Stmt *S) {
     dump(For->getBody());
     return;
   }
+  case Stmt::K_RangeFor: {
+    // Children: the three hidden variables and the loop they are for.
+    const auto *For = cast<RangeForStmt>(S);
+    header("RangeForStmt", S->getLoc()) << '\n';
+    Indent I(*this);
+    dump(For->getRangeVar());
+    dump(For->getBeginVar());
+    dump(For->getEndVar());
+    dump(For->getLoop());
+    return;
+  }
   case Stmt::K_Return: {
     header("ReturnStmt", S->getLoc()) << '\n';
     Indent I(*this);

@@ -391,6 +391,8 @@ Stmt *Parser::parseForStmt() {
     VarDecl *Var = parseVarDecl(/*InForInit=*/true);
     if (!Var)
       return nullptr;
+    if (cur().is(tok::colon))
+      return parseRangeFor(Start, Var);
     Init = Ctx.create<DeclStmt>(Var, rangeFrom(InitStart));
   } else {
     Expr *E = parseExpression();
@@ -423,6 +425,59 @@ Stmt *Parser::parseForStmt() {
   if (!Body)
     return nullptr;
   return Ctx.create<ForStmt>(Init, Cond, Inc, Body, rangeFrom(Start));
+}
+
+// range-for:
+//   'for' '(' type identifier ':' expression ')' statement
+Stmt *Parser::parseRangeFor(llvm::SMLoc Start, VarDecl *LoopVar) {
+  llvm::SMLoc Colon = consume().getLocation();
+  Expr *Range = parseExpression();
+  if (!Range)
+    return nullptr;
+  if (!expect(tok::r_paren, "to close the for-loop header"))
+    return nullptr;
+  Stmt *Body = parseStatement();
+  if (!Body)
+    return nullptr;
+
+  // What the loop means, written out (RangeForStmt). Everything made up
+  // here is located at what is looped over.
+  llvm::SMRange At = Range->getRange();
+  auto Ref = [&](llvm::StringRef Name) -> Expr * {
+    return Ctx.create<DeclRefExpr>(Name, At);
+  };
+  auto Declare = [&](llvm::StringRef Name, bool Forwarding, Expr *Init) {
+    TypeRepr *Type = Ctx.create<BuiltinTypeRepr>(BuiltinTypeKind::Auto,
+                                                 /*IsConst=*/false, At);
+    if (Forwarding)
+      Type = Ctx.create<ReferenceTypeRepr>(Type, /*IsRValue=*/true, At);
+    Expr *Args[] = {Init};
+    auto *Var = Ctx.create<VarDecl>(Type, Name, At.Start,
+                                    VarDecl::InitStyle::Copy,
+                                    Ctx.copyArray<Expr *>(Args), false,
+                                    NumLocals++, At);
+    return Ctx.create<DeclStmt>(Var, At);
+  };
+  auto Call = [&](llvm::StringRef Member) -> Expr * {
+    Expr *Callee = Ctx.create<MemberExpr>(Ref("<range>"), /*IsArrow=*/false,
+                                          Member, At.Start, At);
+    return Ctx.create<CallExpr>(Callee, llvm::ArrayRef<Expr *>(), At);
+  };
+  DeclStmt *RangeVar = Declare("<range>", /*Forwarding=*/true, Range);
+  RangeVar->getVar()->setKeepsTemporaries();
+  DeclStmt *BeginVar = Declare("<begin>", false, Call("begin"));
+  DeclStmt *EndVar = Declare("<end>", false, Call("end"));
+  Expr *Cond = Ctx.create<BinaryExpr>(BinaryOp::NotEqual, Ref("<begin>"),
+                                      Ref("<end>"), Colon, At);
+  Expr *Inc =
+      Ctx.create<UnaryExpr>(UnaryOp::PreInc, Ref("<begin>"), Colon, At);
+  Stmt *Each[] = {Ctx.create<DeclStmt>(LoopVar, LoopVar->getRange()), Body};
+  Stmt *LoopBody = Ctx.create<CompoundStmt>(Ctx.copyArray<Stmt *>(Each),
+                                            Body->getRange());
+  auto *Loop = Ctx.create<ForStmt>(nullptr, Cond, Inc, LoopBody,
+                                   rangeFrom(Start));
+  return Ctx.create<RangeForStmt>(RangeVar, BeginVar, EndVar, Loop, LoopVar,
+                                  Range, rangeFrom(Start));
 }
 
 // return-stmt:

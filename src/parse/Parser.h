@@ -255,6 +255,7 @@ private:
   Stmt *parseUsingEnum();
   Stmt *parseDoStmt();
   Stmt *parseForStmt();
+  Stmt *parseRangeFor(llvm::SMLoc Start, VarDecl *LoopVar);
   Stmt *parseReturnStmt();
   /// An expression used as a condition. Rejects a bare assignment (spec §7.1).
   Expr *parseCondition();
