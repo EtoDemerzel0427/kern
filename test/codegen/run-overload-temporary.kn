@@ -1,0 +1,29 @@
+// An argument that is converted becomes a temporary, and a "T&&"
+// parameter takes it in preference to a "const T&" one (spec §6), as it
+// takes a temporary that needs no conversion.
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+
+extern "C" int32_t puts(const char* s);
+
+struct Text {
+    const char* p;
+    implicit Text(const char* s) : p{s} {}
+};
+void take(const Text& t) { puts(c"copy"); }
+void take(Text&& t) { puts(c"move"); }
+void wide(const int64_t& n) { puts(c"const ref"); }
+void wide(int64_t&& n) { puts(c"rvalue ref"); }
+
+int32_t main() {
+    Text t = c"named";
+    take(t);
+    // CHECK: copy
+    take(c"converted");
+    // CHECK-NEXT: move
+    take(Text{c"temporary"});
+    // CHECK-NEXT: move
+    int32_t small = 1;
+    wide(small + 1);
+    // CHECK-NEXT: rvalue ref
+    return 0;
+}

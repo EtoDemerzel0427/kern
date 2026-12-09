@@ -96,6 +96,7 @@ public:
         return size_ >= suffix.size_ && substr(size_ - suffix.size_) == suffix;
     }
     bool contains(string_view what) const { return find(what).has_value(); }
+    bool contains(char c) const { return find(c).has_value(); }
 
     /// Where 'what' first is at or after 'from', if anywhere. C++ answers
     /// with a position or the constant npos; forgetting to compare with

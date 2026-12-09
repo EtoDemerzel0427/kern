@@ -385,6 +385,21 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 
 **代价：** 如果 LLVM 消不掉某个循环里的检查，这个循环可能就没法向量化。等 M6 写出 `vector` 之后要实测一下，结果记到 `cpp-pain-log.md`。
 
+#### `std::string_view` 和 `std::string`（M6）
+
+源码在 `lib/std/string_view.kn` 和 `lib/std/string.kn`。字符是 UTF-8 的字节，`size()` 是字节数。
+
+- **`string_view`**：一个指针加一个长度，16 字节，不拥有字符，末尾没有 `\0`。有 `size`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`、`==`、`<=>`（按字节的无符号值比，再比长度）、`substr`、`remove_prefix`、`remove_suffix`、`starts_with`、`ends_with`、`contains`、`find`、`rfind`。可以从 `const char*` 隐式转换过来（数到 `\0`）。
+- **`string`**：24 字节。不超过 23 个字符的串放在对象自己里面，更长的放在堆上；末尾总是留着一个 `\0`，所以 `c_str()` 不花时间。最后一个字节区分两种情况：在对象里时它是 `23 - size`（长度 23 时它正好是 `\0`），在堆上时它是容量的最高字节，最高位置 1。这是 folly `fbstring` 的布局。libc++ 同样是 24 字节，放 22 个字符；libstdc++ 是 32 字节，放 15 个字符，对象里总有一个指向字符的指针，`data()` 不用判断，代价是对象更大、移动时要修指针。
+  - **代价**：`data()`、`size()`、`[]` 每次都要先判断在不在堆上。只支持小端机器（Kern 目前只生成 arm64 和 x86-64）。
+  - 有的成员：`string_view` 的那些，加上 `capacity`、`c_str`、`push_back`、`pop_back`、`append`、`+=`、`insert`、`erase`、`clear`、`reserve`、`resize`、`swap`、`substr`（返回 `string`），非成员的 `+`，以及 `std::to_string`（整数）。
+  - `s.append(s)`、`s.insert(0, s)`、`s = std::string_view(s).substr(2)` 这种实参是自己的字符的调用是对的。
+- **转换**：`string_view` 和 `const char*` 到 `string` 是隐式的（要分配内存，但 `void f(const std::string&)` 能直接接 `f("abc")`，这是 §5.2 的例子）；`string` 到 `string_view` 是隐式的（不拷贝字符）；`string` 到 `const char*` 要写 `s.c_str()`。
+- `string` 的 `==` 和 `<=>` 的参数是 `string_view`，所以 `s == "abc"`、`s1 < s2`、`"abc" == s` 都不产生临时的 `string`。
+- **`find` 返回 `std::optional<size_t>`**，不是 C++ 的"位置或者 `npos`"。C++ 里忘了和 `npos` 比较，拿到的是一个极大的下标；这里不解开 `optional` 就拿不到位置。
+- `[]`、`front`、`back`、`pop_back` 检查，`substr`、`insert`、`erase`、`remove_prefix`、`remove_suffix` 的位置也检查，失败时的处理和 `vector` 一样。
+- 和 C++ 的差别：没有 `basic_string` 模板、`wstring`、`u8string`、分配器和 `char_traits`；没有 `npos`；没有 `replace`、`find_first_of` 这一族、`compare`、`rfind(string_view)`、流的 `<<`；`to_string` 没有浮点数的版本；没有 `"..."s` 和 `"..."sv` 后缀。
+
 #### `std::vector<T>`（M6）
 
 源码在 `lib/std/vector.kn`，用 Kern 写的普通类模板。三个成员：指针、元素个数、容量，24 字节。
@@ -395,6 +410,7 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 - `v.push_back(v[0])`、`v.insert(pos, v[i])`、`v.resize(n, v[0])` 这种实参是自己的元素的调用是对的：扩容时先造新元素，再搬旧元素。
 - **对元素类型的要求写在成员函数的 `requires` 上**，不满足时在调用的地方报错：`resize(n)` 要求 `std::default_initializable<T>`，拷贝版的 `push_back`、`insert`、`resize(n, value)`、`vector{n, value}` 要求 `std::copy_constructible<T>`，`==` 要求 `std::equality_comparable<T>`。C++ 的 `vector` 没有这些约束，错误报在标准库内部。这四个 concept 在 `lib/std/concepts.kn`。
 - 拷贝构造函数和拷贝赋值没有约束，和 C++ 一样，原因是 `struct Node { std::vector<Node> children; };`：判断 `Node` 能不能拷贝要先知道 `vector<Node>` 能不能拷贝，如果后者又去问 `Node`，就绕回来了。所以拷贝一个元素不能拷贝的 `vector` 时，错误报在库的函数体里，后面的 note 指回用户的那一行（§8.6）。
+- `v.push_back("text")`（`v` 是 `vector<string>`）调用的是 `push_back(T&&)`：实参要先转换成一个临时对象时，`T&&` 的参数比 `const T&` 的更合适，和不需要转换的临时对象一样（§6）。
 - 和 C++ 的差别：没有分配器参数；没有 `emplace_back`（等成员函数模板）；没有 `= {1, 2, 3}`（等 `initializer_list`）；没有 `vector<T>::iterator` 这些成员类型（等类里的 `using`），用 `auto`；没有 `assign`、`rbegin`/`rend`、`<`；没有 `vector<bool>` 的特化，`vector<bool>` 就是一个 `bool` 的数组。
 
 ### 4.6 枚举与 union
@@ -518,7 +534,7 @@ union Storage {                                  // optional<T> 的存储
 
 - 类型别名只能用 `using`，没有 `typedef`。细节见下面"类型别名"。
 - 可以用 `auto` 推导类型；v0 没有 `decltype`（§14）。
-- 字符串：`std::string_view` 和 `std::string`，和 C++ 一样。
+- 字符串：`std::string_view` 和 `std::string`，和 C++ 一样。细节见 §4.5 的 `std::string`。
 
 **类型别名。**
 
@@ -736,6 +752,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 
   最佳候选的判定和 C++ 一样：每个参数都不比其他候选差，并且至少有一个参数更好。找不到就报歧义错误。
 - 同为精确匹配时，有三条决胜规则，都和 C++ 一样：对象不是 `const` 时，`T&` 参数优先于 `const T&`；实参是右值时，`T&&` 优先于 `const T&`（移动就是这样胜过拷贝的）；在非 `const` 对象上调用成员函数时，非 `const` 的版本优先。`const` 对象只能调用 `const` 成员函数。
+- 实参要先转换（数值变宽，或者经过 `implicit` 的构造函数、转换运算符）才能绑定到引用时，绑定的是转换出来的临时对象。这时 `T&&` 也优先于 `const T&`，和 C++ 一样（[over.ics.rank]/3.2.3）：`void f(const string&); void f(string&&);`，`f("text")` 调用第二个。
 - 整数字面量本身没有类型（§1），在重载里它只可能传给数值类型的参数。这样筛完只剩一个候选，或者所有候选在这个位置的参数类型相同时，字面量取这个类型；否则按 `int32_t` 参加比较。
 - 同名函数的参数表必须不同（成员函数还可以只差一个 `const`）。只有返回类型不同是错误。`extern "C"` 函数不能重载。
 - 模板实参推导完以后，传给"不是模板参数"的那些参数的整数字面量照样取参数的类型：`template<typename T> T f(T a, uint8_t b)` 可以写 `f(x, 6)`。

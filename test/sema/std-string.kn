@@ -1,0 +1,26 @@
+// What a std::string converts to and from without being asked.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+extern "C" int32_t puts(const char* s);
+void take(std::string s) {}
+void view(std::string_view v) {}
+int32_t main() {
+    std::string s = "abc";
+    const std::string c = "const";
+    c[0] = 'x';
+    // CHECK-DAG: :[[@LINE-1]]:10: error: cannot assign to a const object
+    c.push_back('x');
+    // CHECK-DAG: :[[@LINE-1]]:7: error: cannot call 'push_back' on a const object because it is not a const member function
+    puts(s);
+    // CHECK-DAG: :[[@LINE-1]]:10: error: cannot pass a value of type 'std::string' to a parameter of type 'const char*'
+    int32_t n = s.find("b");
+    // CHECK-DAG: :[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'std::optional<size_t>'
+    std::string t = 5;
+    // CHECK-DAG: :[[@LINE-1]]:21: error: cannot initialize a variable of type 'std::string' with a value of type 'int32_t'
+    take("literal");
+    view(s);
+    take(s);
+    bool b = s < 3;
+    // CHECK-DAG: :[[@LINE-1]]:18: error: cannot pass a value of type 'int32_t' to a parameter of type 'std::string_view'
+    return 0;
+}

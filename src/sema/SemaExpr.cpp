@@ -2578,27 +2578,39 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
 
   llvm::SmallVector<FunctionDecl *, 4> Viable;
   llvm::SmallVector<llvm::SmallVector<int, 4>, 4> Ranks;
+  // Next to each rank, for an argument that becomes a temporary (it is
+  // converted first): 1 if the parameter is a "T&&", 2 if a "const T&".
+  // The "T&&" is the better fit, as it is for a temporary that needs no
+  // conversion, so that "v.push_back("text")" moves the string it makes.
+  llvm::SmallVector<llvm::SmallVector<int, 4>, 4> Refs;
   for (FunctionDecl *F : Fitting) {
-    llvm::SmallVector<int, 4> Rank;
+    llvm::SmallVector<int, 4> Rank, Ref;
     bool Ok = true;
     size_t First = ObjectArgs(F);
     // The first operand of an operator: a member function takes it as its
     // object, which fits a non-const one better if the operand is not
     // const, exactly like a "T&" parameter against a "const T&" one.
-    if (First)
+    if (First) {
       Rank.push_back(!Site.ObjectIsConst && F->isConst() ? 1 : 0);
+      Ref.push_back(0);
+    }
     for (size_t I = 0; I != ArgParams(F) && Ok; ++I) {
-      Rank.push_back(
-          conversionRank(Args[First + I], F->getParams()[I]->getType()));
+      QualType Param = F->getParams()[I]->getType();
+      Rank.push_back(conversionRank(Args[First + I], Param));
       Ok = Rank.back() >= 0;
+      Ref.push_back(Rank.back() < 2 || !Param->isReference()
+                        ? 0
+                        : Param->isRValueReference() ? 1 : 2);
     }
     // The object a member function is called on counts as an argument:
     // on an object that is not const, the non-const overload fits better.
     Rank.push_back(Site.HasObject && !Site.ObjectIsConst && F->isConst() ? 1
                                                                          : 0);
+    Ref.push_back(0);
     if (Ok) {
       Viable.push_back(F);
       Ranks.push_back(std::move(Rank));
+      Refs.push_back(std::move(Ref));
     }
   }
   if (Viable.empty()) {
@@ -2615,8 +2627,13 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
         continue;
       bool NeverWorse = true, OnceBetter = false;
       for (size_t K = 0; K != Ranks[I].size(); ++K) {
-        NeverWorse &= Ranks[I][K] <= Ranks[J][K];
-        OnceBetter |= Ranks[I][K] < Ranks[J][K];
+        int Mine = Ranks[I][K], Other = Ranks[J][K];
+        if (Mine == Other && Refs[I][K] && Refs[J][K]) {
+          Mine = Refs[I][K];
+          Other = Refs[J][K];
+        }
+        NeverWorse &= Mine <= Other;
+        OnceBetter |= Mine < Other;
       }
       // The arguments fit both equally well. Then a function wins over
       // one made from a template, and of two made from templates the one

@@ -1,0 +1,31 @@
+// The checked accesses of std::string and std::string_view stop the
+// program with a message (spec §4.5).
+// RUN: %kernc %s -o %t
+// RUN: not --crash %t 2>&1 | FileCheck %s --check-prefix=INDEX
+// INDEX: std::string: index 3 is out of range, the size is 3
+// RUN: not --crash %t 2 2>&1 | FileCheck %s --check-prefix=POP
+// POP: std::string: pop_back() of an empty container
+// RUN: not --crash %t 2 3 2>&1 | FileCheck %s --check-prefix=INSERT
+// INSERT: std::string::insert: index 4 is out of range, the size is 3
+// RUN: not --crash %t 2 3 4 2>&1 | FileCheck %s --check-prefix=VIEW
+// VIEW: std::string_view: index 7 is out of range, the size is 3
+// RUN: not --crash %t 2 3 4 5 2>&1 | FileCheck %s --check-prefix=PREFIX
+// PREFIX: std::string_view::remove_prefix: index 4 is out of range, the size is 3
+// RUN: not --crash %t 2 3 4 5 6 2>&1 | FileCheck %s --check-prefix=BACK
+// BACK: std::string: back() of an empty container
+
+import std;
+extern "C" int32_t puts(const char* s);
+
+int32_t main(int32_t argc, char** argv) {
+    std::string s = "abc";
+    std::string_view v = "abc";
+    puts(c"start");
+    if (argc == 1) { s[3] = 'x'; }
+    if (argc == 2) { s.clear(); s.pop_back(); }
+    if (argc == 3) { s.insert(4, "x"); }
+    if (argc == 4) { return int32_t(v[7]); }
+    if (argc == 5) { v.remove_prefix(4); }
+    if (argc == 6) { s.clear(); return int32_t(s.back()); }
+    return 1;
+}
