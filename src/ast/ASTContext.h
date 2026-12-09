@@ -130,6 +130,19 @@ public:
     Instantiations[T].push_back(
         {llvm::SmallVector<TemplateArg, 2>(Args.begin(), Args.end()), D});
   }
+  /// The partial specializations of a class template that are in effect
+  /// (spec §8.3), in the order they were declared.
+  void addPartialSpecialization(const TemplateDecl *Primary,
+                                const TemplateDecl *T) {
+    PartialSpecializations[Primary].push_back(T);
+  }
+  llvm::ArrayRef<const TemplateDecl *>
+  getPartialSpecializations(const TemplateDecl *Primary) const {
+    auto It = PartialSpecializations.find(Primary);
+    return It == PartialSpecializations.end()
+               ? llvm::ArrayRef<const TemplateDecl *>()
+               : llvm::ArrayRef<const TemplateDecl *>(It->second);
+  }
   llvm::SMLoc getInstantiationLoc(const Decl *D) const {
     return InstantiationLocs.lookup(D);
   }
@@ -177,6 +190,9 @@ private:
   size_t NextUsedInstantiation = 0;
   llvm::DenseMap<const Decl *, llvm::SMLoc> InstantiationLocs;
   llvm::DenseMap<const FunctionDecl *, FirstUse> FirstUses;
+  llvm::DenseMap<const TemplateDecl *,
+                 llvm::SmallVector<const TemplateDecl *, 1>>
+      PartialSpecializations;
   static constexpr unsigned NumBuiltinTypes =
       static_cast<unsigned>(BuiltinTypeKind::NullPtr) + 1;
 

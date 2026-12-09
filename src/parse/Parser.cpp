@@ -1820,9 +1820,13 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     return nullptr;
 
   // "struct std::hash<Point>": the template may be another module's.
+  // Also for a partial specialization: "template<typename T> struct
+  // std::hash<Box<T>>".
   llvm::StringRef Qualifier;
   QualifiedName Q;
-  if (IsSpecialization && peekQualifiedName(Q)) {
+  if ((IsSpecialization ||
+       (InTemplate && peekQualifiedName(Q) && peek(Q.NumTokens).is(tok::less))) &&
+      peekQualifiedName(Q)) {
     Qualifier = Ctx.copyString(Q.Qualifier);
     for (unsigned I = 1; I != Q.NumTokens; ++I)
       consume();
@@ -1840,6 +1844,10 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   Token Name = consume();
 
   llvm::SmallVector<TypeRepr *, 2> SpecArgs;
+  // "template<typename R, typename... Args> class function<R(Args...)>":
+  // a partial specialization.
+  if (InTemplate && !IsSpecialization && cur().is(tok::less))
+    IsSpecialization = true;
   if (IsSpecialization) {
     if (cur().isNot(tok::less)) {
       errorAtCur("expected '<' after '" + Name.getText() +
@@ -1850,6 +1858,11 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       return nullptr;
   }
 
+  if (InTemplate && IsSpecialization && cur().is(tok::semi)) {
+    errorAtCur("a partial specialization needs a definition: a class "
+               "made from it is made from the members written here");
+    return nullptr;
+  }
   // "template<typename T> struct hash;": a template without a definition.
   // Each use needs a specialization.
   if (InTemplate && cur().is(tok::semi)) {

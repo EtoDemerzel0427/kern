@@ -200,6 +200,9 @@ private:
         appendRecord(S, Text);
         addRecordEdges(S, Edges);
       }
+    for (const TemplateDecl *S : M.PartialSpecializations)
+      if (llvm::cast<RecordDecl>(S->getPattern())->getSpecOwner() == Name)
+        AppendTemplate(S);
     // Nothing of that name: declaring one later is a change.
     if (Text.empty())
       Text = "(none)\n";
@@ -242,6 +245,12 @@ private:
         if (!Arg.IsValue || Arg.Ty->isEnum())
           addType(Arg.Ty, Edges);
     }
+    // Made from a partial specialization: that is its code.
+    if (const TemplateDecl *P = R ? R->getPatternTemplate() : nullptr;
+        P && P != R->getTemplate())
+      Edges.push_back(nameNode(
+          P->getModule(),
+          llvm::cast<RecordDecl>(P->getPattern())->getSpecOwner()));
     if (R)
       addRecordEdges(R, Edges);
     else

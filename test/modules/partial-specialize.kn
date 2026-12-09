@@ -1,0 +1,36 @@
+// Partial specializations of a class template (spec §8.3): "hash" is
+// declared in one module without a definition, with a partial
+// specialization for pointers there; another module has one for its
+// boxes, made of whatever hash says about what is in them.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/partial-specialize/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD:      compiling core
+// COLD-NEXT: compiling geom
+// COLD-NEXT: compiling (root)
+// FIRST: 63 64 0 6
+
+// The partial specializations are part of the interface of the modules,
+// and come from there when only the root is compiled.
+// RUN: echo "// touched" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// WARM:      up to date core
+// WARM-NEXT: up to date geom
+// WARM-NEXT: compiling (root)
+// RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O0/geom.kni
+// KNI: export template <typename T> struct core::hash<Box<T>> {
+
+// A class made from a partial specialization is compiled where it is
+// used, like one made from the template: changing the partial
+// specialization compiles its module and the one that uses it.
+// RUN: cp %S/Inputs/partial-specialize/edits/box-body.kn %t/src/geom/box.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// BODY:      up to date core
+// BODY-NEXT: compiling geom
+// BODY-NEXT: compiling (root)
+// SECOND: 64 66 0 6
+
+// RUN: not %kernc %S/Inputs/partial-specialize/errors --no-cache 2>&1 | FileCheck %S/Inputs/partial-specialize/errors/main.kn --implicit-check-not=error:

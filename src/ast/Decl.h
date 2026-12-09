@@ -775,10 +775,30 @@ public:
   const ClosureInfo *getClosure() const { return Closure; }
   void setClosure(const ClosureInfo *C) { Closure = C; }
   bool isClosure() const { return Closure != nullptr; }
+
+  /// For a class made from a partial specialization (spec §8.3):
+  /// getTemplate and getTemplateArgs say which class it is,
+  /// "function<int32_t(int32_t)>", and these what it is made from: the
+  /// partial specialization, and what its own parameters stand for (R =
+  /// int32_t, Args = int32_t). For every other class made from a
+  /// template, the template and its arguments.
+  const TemplateDecl *getPatternTemplate() const {
+    return PatternTemplate ? PatternTemplate : getTemplate();
+  }
+  llvm::ArrayRef<TemplateArg> getPatternArgs() const {
+    return PatternTemplate ? PatternArgs : getTemplateArgs();
+  }
+  void setPartialSpecialization(const TemplateDecl *T,
+                                llvm::ArrayRef<TemplateArg> Args) {
+    PatternTemplate = T;
+    PatternArgs = Args;
+  }
   static bool classof(const Decl *D) { return D->getKind() == K_Record; }
 
 private:
   const ClosureInfo *Closure = nullptr;
+  const TemplateDecl *PatternTemplate = nullptr;
+  llvm::ArrayRef<TemplateArg> PatternArgs;
   llvm::ArrayRef<PackDecl *> FieldPacks;
   llvm::ArrayRef<FieldDecl *> Fields;
   llvm::ArrayRef<FunctionDecl *> Methods;
@@ -928,6 +948,16 @@ public:
   /// the instantiations made from it (cloneSignature).
   Decl *getPattern() const { return Pattern; }
   bool isClassTemplate() const;
+  /// "template<typename R, typename... Args> class function<R(Args...)>":
+  /// a class template whose pattern is a specialization of another one,
+  /// for the arguments that fit what is written after the name (spec
+  /// §8.3). It has no name of its own; it is found through its primary
+  /// template.
+  bool isPartialSpecialization() const;
+  /// For a partial specialization: the template it specializes. Set by
+  /// semantic analysis.
+  const TemplateDecl *getPrimary() const { return Primary; }
+  void setPrimary(const TemplateDecl *T) { Primary = T; }
   /// "template<typename T> using Vec = vector<T>;"
   bool isAliasTemplate() const;
   /// The file the template is written in, set by semantic analysis. Names
@@ -961,6 +991,7 @@ private:
   Expr *Requires = nullptr;
   TranslationUnit *File = nullptr;
   const RecordDecl *OuterClass = nullptr;
+  const TemplateDecl *Primary = nullptr;
 };
 
 /// "template<typename T> concept Hashable = ...;": a name for a condition
@@ -1169,6 +1200,8 @@ public:
   llvm::StringMap<Decl *> Names;
   /// The specializations written in this module that are in effect.
   std::vector<RecordDecl *> Specializations;
+  /// The same for partial specializations.
+  std::vector<TemplateDecl *> PartialSpecializations;
 
 private:
   std::string Namespace;

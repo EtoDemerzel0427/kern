@@ -1,0 +1,17 @@
+// No definition: a partial specialization for pointers here, one for
+// boxes where Box is.
+export template <typename T> struct hash;
+
+template <> struct hash<int32_t> {
+    uint64_t operator()(const int32_t& v) const { return uint64_t(uint32_t(v)) * 31; }
+};
+
+template <typename T> struct hash<T*> {
+    uint64_t operator()(T* p) const { return p == nullptr ? uint64_t(0) : uint64_t(1000); }
+};
+
+export template <typename T>
+uint64_t bucket(const T& v, uint64_t n) {
+    hash<T> h;
+    return h(v) % n;
+}

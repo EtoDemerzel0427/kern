@@ -40,7 +40,7 @@
 | 求值顺序 | 部分未规定 | 全部从左到右 | §7.1 |
 | 异常 | 有 | 没有，用 `std::expected` + `try` 表达式 | §9 |
 | `new`/`delete` | 关键字 | 库函数（`std::construct_at` 等） | §11 |
-| 模板 | SFINAE、偏特化、模板模板参数 | 只用 concepts；只有全特化 | §8 |
+| 模板 | SFINAE、模板模板参数 | 只用 concepts；全特化和类模板偏特化 | §8 |
 | 继承 | 多重继承、虚继承 | 只有单继承；`override` 必须写；有虚函数的类，析构函数自动是虚的 | §5.7 |
 | RTTI | `typeid`、`dynamic_cast` | v0 没有 | §5.7 |
 | 返回引用 | 可以返回局部变量或临时值的引用，得到悬垂引用 | 报错 | §4.4 |
@@ -439,7 +439,7 @@ sum(s.subspan(1, 2));
 - 源码在 `lib/std/span.kn`：一个指针和一个元素个数。可以从指针加个数构造，也可以从任何 `data()` 给出 `T*`、`size()` 给出 `size_t` 的对象隐式构造（`std::vector`、`std::array`、另一个 `span`），这个构造函数是构造函数模板，条件写在 `requires` 上。
 - 和 C++ 一样，能改元素的 `span<T>` 只能从有名字的对象（或另一个 `span`）构造；`span<const T>` 也接受临时对象，所以 `sum(make_vector())` 可以写。从临时对象造 `span<T>` 时报错会说明原因。`std::span<const int32_t> s = make_vector();` 得到的是悬空的视图，和 C++、和 `string_view` 一样，Kern 现在不查。
 - 成员：`size`、`size_bytes`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`、`first(n)`、`last(n)`、`subspan(offset)`、`subspan(offset, count)`。`[]`、`front`、`back`、`first`、`last`、`subspan` 都检查，C++ 里后三个越界是 UB。
-- 和 C++ 的差别：**没有静态长度** `span<T, N>`。C++ 靠偏特化让静态长度的 `span` 只存一个指针，Kern 没有偏特化（§8.2），做出来也要多存一个长度；要编译期长度就传 `std::array<T, N>&`。没有类模板实参推导（`std::span s = v;` 要写成 `std::span<int32_t> s = v;`），C++ 靠推导指引，Kern 没有。没有 `as_bytes`。
+- 和 C++ 的差别：**没有静态长度** `span<T, N>`。C++ 靠偏特化让静态长度的 `span` 只存一个指针。Kern 写 `span` 时还没有偏特化，现在有了（§8.3），但 `span<T, N>` 还没写；要编译期长度就传 `std::array<T, N>&`。没有类模板实参推导（`std::span s = v;` 要写成 `std::span<int32_t> s = v;`），C++ 靠推导指引，Kern 没有。没有 `as_bytes`。
 #### 边界检查
 
 ```cpp
@@ -492,7 +492,7 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
   ```
 
   - 整数的 `hash` 就是这个数本身，和 libstdc++、libc++ 一样。`unordered_map` 在用之前会再混一次（乘一个常数再折叠），所以 `hash` 写得分布不好也不会让表退化。字符串用 `std::hash_bytes`，每次读 8 个字节。
-  - 没有偏特化，所以没有 `hash<T*>`、`hash<pair<A, B>>`、`hash<vector<T>>`，枚举也要自己写特化。
+  - `std` 还没有 `hash<T*>`、`hash<pair<A, B>>`、`hash<vector<T>>`：写 `hash` 时 Kern 还没有偏特化，现在有了（§8.3），这几个还没补。枚举要自己写特化。
   - `hash` 的结果每次运行都一样，没有随机种子：键由外部输入决定时，可以被人构造出大量冲突。C++ 的标准库也是这样，Rust 的 `HashMap` 默认用带随机种子的 SipHash。
 - **`unordered_map` 是开放寻址的表，不是 C++ 的"每个元素一个节点、桶里挂链表"。** 元素（`std::pair<const K, V>`）连续放在一块内存里，另有一块内存给每个位置一个字节：空、已删除，或者这个位置上的键的 hash 的 7 位。查找从 hash 指定的位置开始往后逐个看这些字节，7 位相同才去比较键，遇到"空"就是没有。最多装到 7/8 满，再多就把容量翻倍。这是 `absl::flat_hash_map` 和 Rust `HashMap` 的做法，少了它们一次比较一组字节（SSE2/NEON）的那一步。
   - **为什么不照 C++ 做**：C++ 标准保证指向元素的引用在元素被删之前一直有效，还规定了桶的接口，这两条把实现钉死在节点上，代价是每次插入一次分配、每次查找多追一次指针。Kern 不给这个保证。
@@ -1000,12 +1000,11 @@ void f(Ordered auto x);
 |---|---|
 | SFINAE：签名替换失败时不报错，而是把这个候选移除 | 替换失败直接报错。要按条件启用候选，用 `requires` |
 | `std::enable_if` | `requires` |
-| 偏特化 | `if constexpr` + concepts，见 §16 第 4 条 |
 | 函数模板特化 | 重载 |
 | 模板模板参数 | 暂不支持 |
 | 递归模板元编程 | `constexpr` 函数（§10） |
 
-### 8.3 全特化（customization point）
+### 8.3 全特化（customization point）和偏特化
 
 ```cpp
 // core 里：主模板只声明、不定义
@@ -1021,13 +1020,34 @@ template<> struct std::hash<Point> {
 - 主模板可以只声明不定义（`template<typename T> struct hash;`）。这时每个用到的 `hash<X>` 都要有特化，否则报错。
 - **特化只能写在两个地方**：主模板所在的模块，或者实参里出现的某个类或枚举所在的模块（`gfx` 里可以写 `hash<Color>`）。"出现"不限于直接作为实参：穿过指针、穿过别的模板的实参都算，本模块的类模板实例化出来的类也算。`geom` 里可以写 `hash<Point>`、`hash<Point*>`、`hash<core::pair<Point, Point>>`、`hash<Line<int32_t>>`（`Line` 是 `geom` 的模板）；不能写 `hash<int32_t>`，也不能写 `hash<core::pair<int32_t, int32_t>>`。
 - 这条规则保证两件事。凡是能写出 `hash<pair<Point, Point>>` 的地方，一定叫得出 `Point`，也就读过 `Point` 所在的模块，所以一定能看到这个特化。两个模块要各写一份同样的特化，就得各自叫得出对方的一个类，也就是互相 import，而模块之间不允许循环依赖。同一个特化写了两次，或者写在它已经被用过之后，都在语义分析时报错。
-- Kern 没有偏特化，所以 `std` 没法为所有的 `pair<A, B>` 统一提供 `hash`。需要 `hash<pair<Point, Point>>` 的人自己写这个特化，上面的规则就是为了让这件事做得到。
 - 同一个模块里特化的先后顺序没有影响：一个特化的实参用到了另一个特化的类（`hash<box<Point>>` 和 `box<Point>`），后者写在后面也可以。
 - 特化是它所在模块的一个普通的类：成员函数在那个模块里编译一次，别的模块调用它们。名字仍然按模板算，`geom` 里写的那个特化叫 `core::hash<geom::Point>`。
 - 在特化内部，模板的名字单独写就是这个类自己（`hash* next;`），和 C++ 一样。
 - 增量编译：特化算作"让它能写在这里"的那个名字的一部分，上例里是 `geom` 的 `Point`（写在主模板的模块里时是模板的名字；实参里有本模块的几个类时取第一个）。用到这个特化的代码本来就依赖实参里的每个名字。改特化的成员函数体，只重编它所在的模块；改它的成员或者成员函数的签名，用到这个名字的模块重编。
 
 C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有的看到了特化、有的没看到，都是 ODR 违规，属于不要求诊断的 UB。
+
+**类模板偏特化（M7）**：写法、含义都和 C++ 一样。
+
+```cpp
+template<typename F> class function;                       // 主模板只声明
+template<typename R, typename... Args>
+class function<R(Args...)> { ... };                        // 拆开函数类型
+
+template<typename T> struct hash<T*> { ... };              // 所有指针
+template<typename T> struct hash<geom::Box<T>> { ... };    // 写在 Box 的模块里
+template<typename T, typename... Ts> struct List<T, Ts...> { T head; List<Ts...> rest; };
+template<typename T> requires Small<T> struct C<T*> { ... };
+```
+
+- 用到 `X<args>` 时，先找全特化；没有的话，对每个偏特化像函数模板一样从实参推导出它自己的参数（能穿过指针、引用、`const`、别的模板的实参、函数类型的返回类型和参数），再把推导结果代回尖括号里，得到的必须**正好**是 `args`；有 `requires` 的还要满足它。都不合适就用主模板。
+- 合适的不止一个时，选**最特化**的：它能接受的实参别的都能接受，反过来不行（`hash<const T*>` 比 `hash<T*>` 特化）。两个能接受的实参一样时，约束更强的那个胜出（和函数模板的规则一样，§8.7）。选不出来就报"有歧义"，列出所有合适的偏特化。`P<T, int32_t>` 和 `P<int32_t, T>` 遇到 `P<int32_t, int32_t>` 就是这样，和 C++ 一样。
+- 声明时检查：主模板必须是类模板；实参个数、类型/值和主模板的参数对得上（包展开只能对主模板的参数包）；偏特化的每个参数都必须出现在实参里能推导的位置（C++ [temp.class.spec]/8）；和主模板一模一样（`template<typename T> struct box<T>`，没有 `requires`）报错；同样的实参、同样的约束写两次报错；偏特化必须有定义。
+- **写在哪里**的规则和全特化一样：主模板所在的模块，或者实参里出现的某个本模块的类、类模板、枚举所在的模块（按写出的名字找，因为偏特化的实参里有还不知道是什么的参数）。所以 `geom` 里能写 `hash<Box<T>>`，不能写 `hash<T*>`。理由也一样：能写出 `hash<geom::Box<int32_t>>` 的代码一定读过 `geom`。由此还能推出：偏特化不可能在它适用的类已经被用过之后才出现，所以不用像全特化那样检查。
+- 从偏特化做出来的类，名字、修饰名都按主模板算（`hash<geom::Box<int32_t>>` 还是 `core::hash<...>`），代码是偏特化里写的那份，名字在偏特化所在的模块里查找。和主模板的实例化一样，它在用到它的模块里编译（`linkonce_odr`），不像全特化那样只在一个模块里编译一次：它的代码依赖推导出的参数。
+- 增量编译：偏特化的全文算作"让它能写在这里"的那个名字的一部分（同全特化），从偏特化做出来的类还依赖这个名字。改偏特化的任何地方，它所在的模块和用到它的模块重编。
+- 值参数只能从单独写的参数名推导：`Arr<T, N>` 能推出 `N`，`Arr<T, N + 1>` 不行，和 C++ 一样。
+- 和 C++ 的差别：成员函数要写在类里面（类模板的成员函数目前都是这样）。
 
 ### 8.4 类型 trait
 
@@ -1125,7 +1145,7 @@ template<typename F, typename... Ts>
 int64_t apply(F f, const tuple<Ts...>& t) { return f(t.elems...); }
 ```
 
-C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继承 `tuple<Ts...>`），`get<I>` 靠递归模板一层层剥。Kern 没有偏特化（§8.2），也没有继承，所以用两个更直接的东西：
+C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继承 `tuple<Ts...>`），`get<I>` 靠递归模板一层层剥。Kern 写 `tuple` 时没有偏特化（M7 才加上，§8.3），也没有继承，所以用两个更直接的东西：
 
 - **包下标** `pack...[I]`：取包的第 `I` 个元素，`I` 是常量表达式（任何整数类型，不能是负数），越界报错。类型包、函数参数包、值包、成员包都能用：`Ts...[0]`、`args...[1]`、`Ns...[sizeof...(Ns) - 1]`、`t.elems...[I]`。这是 C++26 的写法（P2662），含义相同。`Ts...[I]` 是类型，可以出现在任何写类型的地方。
 - **成员包** `Ts... elems;`：类模板里的一个声明，实例化时变成和包一样多的成员，依次排列，`tuple<int32_t, double, const char*>` 的布局就是 `{ i32, double, ptr }`。**这不是标准 C++**：C++26 没有成员包，只有提案（P3115）。这是 Kern 唯一超出 C++ 的地方，理由是不这样就得为了 `tuple` 把偏特化加回来。
@@ -1471,7 +1491,7 @@ private:
 和 C++23 的差别，都是因为语言还缺东西：
 
 - 从能转换成 `T` 的值构造（`return "abc";` 返回 `optional<string>`）由一个构造函数模板 `template<typename U> requires std::convertible_to<U, T> implicit optional(U&&)` 负责，和 C++ 一样只有一次转换；`expected` 也有。和 C++ 的差别：C++ 的这个构造函数在 `U` 不能隐式转成 `T` 时仍然存在，只是变成 `explicit`；Kern 没有条件 `explicit`，所以这时没有它，要写 `optional<T>{T{u}}`。
-- 没有 `and_then`、`transform`、`or_else`：成员函数模板有了，但它们的返回类型是"`f` 对值调用的结果"，要推导返回类型（或者 `decltype`）才写得出来，用起来还要 lambda（M7）。没有 `expected<void, E>`（需要偏特化）、和 `T` 或 `nullopt` 直接比较的 `==`、`swap`。`expected` 没有 `emplace`。
+- 没有 `and_then`、`transform`、`or_else`：成员函数模板有了，但它们的返回类型是"`f` 对值调用的结果"，要推导返回类型（或者 `decltype`）才写得出来，用起来还要 lambda（M7）。没有 `expected<void, E>`（需要偏特化，M7 有了，还没写）、和 `T` 或 `nullopt` 直接比较的 `==`、`swap`。`expected` 没有 `emplace`。
 - `constexpr std::optional<int32_t> x;` 这样的常量写不出来（§3.3：有构造函数的类不能做常量）。
 - `T` 可平凡拷贝时 `optional<T>` 也可平凡拷贝，这一点和 C++ 一样（§8.7 末尾）；但 C++ 还分别看拷贝构造、移动构造、赋值各自是否平凡，Kern 的库只用了"整体可平凡拷贝"和"可平凡析构"两个条件。
 
@@ -1503,7 +1523,7 @@ private:
 
 - 目前（M4a）这四个函数是编译器内建的：解析器认得 `std::allocate`、`std::deallocate`、`std::construct_at`、`std::destroy_at` 这四个名字，不需要 `import std;`。`allocate<T>(n)` 直接调用 `malloc(n * sizeof(T))`，乘法溢出时终止程序；`deallocate` 直接调用 `free`。`__kern_alloc`/`__kern_free` 要等有运行时库（M6）。`construct_at(p, args...)` 按 `T{args...}` 的规则在 `p` 处构造；`destroy_at(p)` 调用析构函数，`T` 没有析构函数时什么也不做。
 - **`std::unique_ptr<T, D>`**（`lib/std/memory.kn`）：接口和 C++ 一样，`D` 默认是 `std::default_delete<T>`。有默认构造、从 `nullptr` 的 `implicit` 构造、从 `T*` 的构造（不是 `implicit`，要写 `std::unique_ptr<T>{p}`）、带删除器的构造、移动构造和移动赋值、`= nullptr`、`*`、`->`、`get`、`get_deleter`、`operator bool`、`release`（标了 `[[nodiscard]]`）、`reset`、`swap`、`==`。它声明了移动构造函数而没有声明拷贝构造函数，按 §5.4 就不能拷贝，不需要写 `= delete`。没有数据的删除器不占空间（§5.1），所以 `unique_ptr<T>` 和 `T*` 一样大。`std::make_unique<T>(args...)` 也在这个文件里。
-- 和 C++ 的差别：没有 `unique_ptr<T[]>`（需要偏特化，用 `std::vector`）；没有从派生类的 `unique_ptr` 转换（等继承，M8）；`unique_ptr<void, D>` 写不出来（`void` 不能做类模板的实参）；没有 `<`（等 `operator<=>`）。
+- 和 C++ 的差别：没有 `unique_ptr<T[]>`（需要偏特化，M7 有了，还没写；先用 `std::vector`）；没有从派生类的 `unique_ptr` 转换（等继承，M8）；`unique_ptr<void, D>` 写不出来（`void` 不能做类模板的实参）；没有 `<`（等 `operator<=>`）。
 - `std::swap(a, b)` 和 `std::exchange(obj, value)` 在 `lib/std/utility.kn`。`std::shared_ptr` 要等有了原子操作。
 - 对象生命周期的规则和 C++ 一样：`construct_at` 开始生命周期，`destroy_at` 结束生命周期。在未构造的内存上读取对象是 UB。
 - **严格别名规则**，和 C++ 的一样：一块内存里放的是什么类型的对象，就只能按那个类型读写，否则是 UB。例外有三条：
@@ -1565,7 +1585,7 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 
 - **M7**：lambda
 - **M8**：单继承和虚函数
-- **以后**：`decltype`、反射、偏特化（§16 第 4 条）、线程与原子操作、`shared_ptr`、协程（暂不打算做）、调试信息（DWARF）、LSP
+- **以后**：`decltype`、反射、线程与原子操作、`shared_ptr`、协程（暂不打算做）、调试信息（DWARF）、LSP
 
 ---
 
@@ -1763,7 +1783,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M5（已完成） | §4.6 的 union、§9；为此补上的 §5.2 `implicit` 构造函数和转换运算符、§5.6 `operator->`、可以 import 的 `std` 模块 | `optional`、`expected` 用 Kern 写在 `lib/std/`：`test/codegen/run-optional-expected.kn`。`try`：`test/codegen/run-try.kn`、`run-try-cleanup.kn`、`test/sema/try.kn`，跨模块和增量：`test/modules/try.kn`。union：`test/codegen/run-unions.kn`。转换：`test/codegen/run-implicit.kn`、`run-conversion-operators.kn` |
 | M6（已完成） | `std`：`string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写（§4.5、§11）；为此补上的模板参数默认值、`[[no_unique_address]]`、range-for（§7.2）、字符串字面量（§1）、`operator<=>`（§5.6） | `lib/std/` 下的 `memory.kn`、`vector.kn`、`string_view.kn`、`string.kn`、`hash.kn`、`unordered_map.kn`、`compare.kn`；`test/codegen/run-unique-ptr.kn`、`run-std-vector.kn`、`run-std-string.kn`、`run-unordered-map.kn`、`run-range-for.kn`、`run-compare.kn`；边界检查的代价：`bench/bounds-checks/` |
 | M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③，**已完成**：`vector`、`string`、`unordered_map` 的列表构造函数）；`std::array<T, N>` 和 `std::span`（§4.5，**已完成**） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn`。列表：`test/codegen/run-initializer-list.kn`、`run-initializer-list-rules.kn`、`test/sema/initializer-list.kn`。`array` 和 `span`：`test/codegen/run-std-array.kn`、`run-std-array-rules.kn`、`run-std-array-checks.kn`、`run-std-span.kn`、`test/sema/std-array.kn`、`std-span.kn`、`test/modules/std-array.kn` |
-| M7 | 返回类型推导（§6，**已完成**）、lambda（§6.1，**已完成**）、函数指针（§4.3，**已完成**）、类模板偏特化、`std::function`、算法、`optional::transform` | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })`。返回类型推导：`test/codegen/run-deduced-return.kn`、`test/sema/deduced-return.kn`、`test/modules/deduced-return.kn`。lambda：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`、`test/sema/lambda.kn`、`test/parse/lambda.kn`、`test/modules/lambda.kn`。函数指针：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`、`test/modules/function-pointer.kn` |
+| M7 | 返回类型推导（§6，**已完成**）、lambda（§6.1，**已完成**）、函数指针（§4.3，**已完成**）、类模板偏特化（§8.3，**已完成**）、`std::function`、算法、`optional::transform` | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })`。返回类型推导：`test/codegen/run-deduced-return.kn`、`test/sema/deduced-return.kn`、`test/modules/deduced-return.kn`。lambda：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`、`test/sema/lambda.kn`、`test/parse/lambda.kn`、`test/modules/lambda.kn`。函数指针：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`、`test/modules/function-pointer.kn`。偏特化：`test/codegen/run-partial-specialization.kn`、`test/sema/partial-specialization.kn`、`test/parse/partial-specialization.kn`、`test/modules/partial-specialize.kn` |
 | M8 | §5.7 | 虚函数和 vtable |
 
 ---
@@ -1773,7 +1793,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 1. **整数溢出**：回绕（当前），还是 debug 构建 trap、release 构建回绕？
 2. **`try` 的错误类型转换**：能不能把 `expected<T, E1>` 的错误自动转成 `E2`？如果允许，就需要一个 `implicit` 转换，否则就要求类型完全一致（当前）。
 3. ~~转发引用要不要一个单独的写法~~：已定，照搬 C++（§8.5）。单独的写法能消除"`T&&` 一会儿是右值引用、一会儿是转发引用"的混乱，但 `Args&&...` 加 `std::forward<Args>(args)...` 是每个 C++ 程序员都认识的写法，Kern 的目标是 C++ 的子集而不是另一门语言，换写法的代价比混乱本身大。
-4. **偏特化**：`if constexpr` + concepts 能不能覆盖实际需要？等写到 `std` 再决定。`tuple` 是偏特化最典型的用途，已经用成员包和包下标绕开了（§8.5），代价是成员包不是标准 C++。
+4. **偏特化**：已决定，M7 加上了类模板偏特化（§8.3）。直接原因是 `std::function<R(Args...)>` 要拆开函数类型，`if constexpr` + concepts 做不到；`expected<void, E>`、`unique_ptr<T[]>` 也要它。`tuple` 仍然用成员包和包下标（§8.5），不改回递归继承。函数模板仍然不能特化（用重载）。
 5. ~~从期望类型推导模板参数~~：已定，做 C++17 的类模板实参推导的子集，从初始值推（§8.8）。从期望类型推（`std::vector<int32_t> v = std::vector();`）不做，C++ 也没有。
 6. ~~全特化的冲突检测时机~~：已定。前端在一个进程里按依赖顺序检查所有模块（不用重编的模块也会读它的声明），所以重复的特化在语义分析时就能发现，不用等到链接。
 7. **panic 时要不要运行析构函数**：现在是直接 abort，代价是文件缓冲区不会被刷新。

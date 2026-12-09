@@ -5,6 +5,7 @@
 #include <functional>
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/STLExtras.h"
@@ -34,7 +35,12 @@ public:
     S.Trap = nullptr;
     S.Unevaluated = false;
     S.InstantiationDepth = S.InstantiationDepths.lookup(Instance);
-    const TemplateDecl *T = Instance->getTemplate();
+    // A class made from a partial specialization is the code of that.
+    const auto *Class = dyn_cast<RecordDecl>(Instance);
+    const TemplateDecl *T =
+        Class ? Class->getPatternTemplate() : Instance->getTemplate();
+    llvm::ArrayRef<TemplateArg> Args =
+        Class ? Class->getPatternArgs() : Instance->getTemplateArgs();
     if (S.Deps)
       S.CurUses = &S.Deps->of(Code ? Code : Instance);
     S.CurModule = const_cast<ModuleDecl *>(T->getModule());
@@ -50,8 +56,7 @@ public:
     // A member template of a class made from a template sees the
     // arguments of its class as well.
     S.bindOuterClass(T->getOuterClass());
-    S.bindTemplateParams(T->getParams(), Instance->getTemplateArgs(),
-                         T->getNameLoc());
+    S.bindTemplateParams(T->getParams(), Args, T->getNameLoc());
     // Inside "template<typename T> class vector", "vector" on its own is
     // the class being instantiated.
     if (const auto *R = dyn_cast<RecordDecl>(Instance))
@@ -123,8 +128,8 @@ void Sema::bindOuterClass(const RecordDecl *R) {
   }
   if (!R || !R->getTemplate() || R->isSpecialization())
     return;
-  const TemplateDecl *T = R->getTemplate();
-  bindTemplateParams(T->getParams(), R->getTemplateArgs(), T->getNameLoc());
+  const TemplateDecl *T = R->getPatternTemplate();
+  bindTemplateParams(T->getParams(), R->getPatternArgs(), T->getNameLoc());
   Scopes.back()[T->getName()] =
       Ctx.create<TypeAliasDecl>(T->getName(), T->getNameLoc(), R->getType());
 }
@@ -779,6 +784,14 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     declarePendingSpecializations(T->getName());
     Find();
   }
+  // Not written out for these arguments: it is made from the partial
+  // specialization that fits them best, if any does, or from the template.
+  const TemplateDecl *Partial = nullptr;
+  llvm::SmallVector<TemplateArg, 4> PartialArgs;
+  if (!R && !Ctx.getPartialSpecializations(T).empty() &&
+      !choosePartialSpecialization(T, Args, Loc, Partial, PartialArgs))
+    return {};
+  const TemplateDecl *From = Partial ? Partial : T;
 
   // What the check of the constraint looks up belongs to the class that
   // is made: it is checked once, and every module that uses the class
@@ -790,7 +803,7 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     if (!checkClassConstraint(T, Args, Loc, /*IsSpecialization=*/false))
       return {};
   }
-  if (!R && !cast<RecordDecl>(T->getPattern())->isDefined()) {
+  if (!R && !cast<RecordDecl>(From->getPattern())->isDefined()) {
     std::string Name = T->getName().str() + "<";
     for (size_t I = 0; I != Args.size(); ++I)
       Name += (I ? ", " : "") + toString(Args[I]);
@@ -803,14 +816,22 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
   // Whoever uses a specialization depends on the module it is written in.
   if (R && R->isSpecialization())
     noteName(R->getModule(), R->getSpecOwner());
+  if (Partial)
+    noteName(Partial->getModule(),
+             cast<RecordDecl>(Partial->getPattern())->getSpecOwner());
   if (!R) {
+    llvm::ArrayRef<TemplateArg> FromArgs = Partial ? PartialArgs : Args;
     R = cast<RecordDecl>(
-        cloneSignature(T->getPattern(), Ctx, packSize(T, Args)));
+        cloneSignature(From->getPattern(), Ctx, packSize(From, FromArgs)));
     R->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
-    R->setModule(T->getModule());
+    if (Partial)
+      R->setPartialSpecialization(Partial,
+                                  Ctx.copyArray<TemplateArg>(PartialArgs));
+    // The code of the class means what it means where it is written.
+    R->setModule(From->getModule());
     R->setExported(T->isExported());
     R->setType(Ctx.createRecordType(R));
-    declareMemberEnums(R, T->getFile());
+    declareMemberEnums(R, From->getFile());
     if (!enterInstantiation(T, R, Loc))
       return {};
     // Entered before its members are looked at: they may name the class
@@ -829,7 +850,7 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
       InstantiationScope Scope(*this, R);
       resolveMemberEnumTypes(R);
       checkRecordFields(R);
-      declareMemberTemplates(R, T->getFile());
+      declareMemberTemplates(R, From->getFile());
     }
     if (MembersDeclared)
       declareInstantiatedMembers(R);
@@ -838,6 +859,329 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
   }
   noteInstance(R);
   return R->getType();
+}
+
+bool Sema::matchPartialSpecialization(const TemplateDecl *PS,
+                                     llvm::ArrayRef<TemplateArg> Args,
+                                     llvm::SmallVectorImpl<TemplateArg> &Own) {
+  // As for a call of a function template: what the parameters stand for
+  // is worked out from the arguments, and put into what is written after
+  // the name. It is for the arguments if that gives them back exactly.
+  llvm::ArrayRef<TypeRepr *> Written =
+      cast<RecordDecl>(PS->getPattern())->getSpecArgs();
+  const auto *Tail = Written.empty()
+                         ? nullptr
+                         : dyn_cast<PackExpansionTypeRepr>(Written.back());
+  size_t Head = Written.size() - (Tail ? 1 : 0);
+  if (Tail ? Args.size() < Head : Args.size() != Written.size())
+    return false;
+  size_t N = PS->getParams().size();
+  bool HasPack = N && PS->getParams().back().IsPack;
+  llvm::SmallVector<TemplateArg, 4> Deduced(N);
+  PackDeduction Whole;
+  unsigned Conflict;
+  TemplateArg Other;
+  if (!deduceArgList(PS, Written, Args, Deduced, Conflict, Other,
+                     HasPack ? &Whole : nullptr))
+    return false;
+  Own.clear();
+  for (size_t I = 0; I != N - HasPack; ++I) {
+    if (Deduced[I].isNull())
+      return false;
+    Own.push_back(Deduced[I]);
+  }
+  if (HasPack) {
+    if (!Whole.Found)
+      return false;
+    Own.append(Whole.Elements.begin(), Whole.Elements.end());
+  }
+
+  llvm::SmallVector<TemplateArg, 4> Substituted;
+  DiagTrap Quiet;
+  {
+    ConstraintScope Scope(*this, PS->getModule(), PS->getFile(),
+                          PS->getParams(), Own, PS->getNameLoc());
+    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+    llvm::SMRange Range(PS->getNameLoc(), PS->getNameLoc());
+    if (!resolveTemplateArgs(PS->getPrimary(), Written, Range, Substituted))
+      return false;
+  }
+  return !Quiet.Errors &&
+         llvm::ArrayRef<TemplateArg>(Substituted) == Args;
+}
+
+bool Sema::choosePartialSpecialization(const TemplateDecl *T,
+                                       llvm::ArrayRef<TemplateArg> Args,
+                                       llvm::SMLoc Loc,
+                                       const TemplateDecl *&Chosen,
+                                       llvm::SmallVectorImpl<TemplateArg> &Own) {
+  Chosen = nullptr;
+  struct Fit {
+    const TemplateDecl *PS;
+    llvm::SmallVector<TemplateArg, 4> Args;
+  };
+  llvm::SmallVector<Fit, 2> Fits;
+  for (const TemplateDecl *PS : Ctx.getPartialSpecializations(T)) {
+    Fit F{PS, {}};
+    if (!matchPartialSpecialization(PS, Args, F.Args))
+      continue;
+    // One whose requires clause does not hold is not for these arguments
+    // (spec §8.7).
+    if (PS->getRequiresClause()) {
+      if (!constraintsUsable(Loc, {}))
+        return false;
+      if (!checkTemplateConstraint(PS, F.Args, nullptr))
+        continue;
+    }
+    Fits.push_back(std::move(F));
+  }
+  if (Fits.empty())
+    return true;
+
+  // The most specialized: whatever arguments it is for, the other ones
+  // are for as well. Of two that are for the same arguments, the one
+  // whose constraint says more.
+  auto Better = [&](const TemplateDecl *A, const TemplateDecl *B) {
+    int C = comparePartialSpecialization(A, B);
+    if (C == 0 && isPartialAtLeastAsSpecialized(A, B) &&
+        isPartialAtLeastAsSpecialized(B, A))
+      C = compareConstraints(A, B);
+    return C < 0;
+  };
+  size_t Best = 0;
+  for (size_t I = 1; I != Fits.size(); ++I)
+    if (Better(Fits[I].PS, Fits[Best].PS))
+      Best = I;
+  for (size_t I = 0; I != Fits.size(); ++I) {
+    if (I == Best || Better(Fits[Best].PS, Fits[I].PS))
+      continue;
+    std::string Name = T->getName().str() + "<";
+    for (size_t J = 0; J != Args.size(); ++J)
+      Name += (J ? ", " : "") + toString(Args[J]);
+    error(Loc, "'" + Name + ">' is ambiguous: more than one partial "
+                   "specialization of '" + T->getName() +
+                   "' is for these arguments, and none of them is more "
+                   "specialized than the others");
+    for (const Fit &F : Fits)
+      note(F.PS->getNameLoc(), "a partial specialization that fits is here");
+    return false;
+  }
+  Chosen = Fits[Best].PS;
+  Own.assign(Fits[Best].Args.begin(), Fits[Best].Args.end());
+  return true;
+}
+
+/// Calls Visit with each name written in a type, also in its template
+/// arguments, and says whether it is in a place from which deduction can
+/// tell what it stands for (deduceTemplateArgs).
+static void forEachNameIn(const TypeRepr *T,
+                          llvm::function_ref<void(const NamedTypeRepr *)> Type,
+                          llvm::function_ref<void(llvm::StringRef)> Value) {
+  if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(T))
+    return forEachNameIn(Ref->getReferent(), Type, Value);
+  if (const auto *Ptr = dyn_cast<PointerTypeRepr>(T))
+    return forEachNameIn(Ptr->getPointee(), Type, Value);
+  if (const auto *Exp = dyn_cast<PackExpansionTypeRepr>(T))
+    return forEachNameIn(Exp->getPattern(), Type, Value);
+  if (const auto *Fn = dyn_cast<FunctionTypeRepr>(T)) {
+    forEachNameIn(Fn->getReturnType(), Type, Value);
+    for (const TypeRepr *P : Fn->getParams())
+      forEachNameIn(P, Type, Value);
+    return;
+  }
+  if (const auto *V = dyn_cast<ValueTypeRepr>(T)) {
+    const auto *Ref = dyn_cast<DeclRefExpr>(V->getValue());
+    if (Ref && Ref->getQualifier().empty() && !Ref->hasTemplateArgs())
+      Value(Ref->getName());
+    return;
+  }
+  const auto *Named = dyn_cast<NamedTypeRepr>(T);
+  if (!Named || Named->getOuter())
+    return;
+  Type(Named);
+  for (const TypeRepr *Arg : Named->getTemplateArgs())
+    forEachNameIn(Arg, Type, Value);
+}
+
+void Sema::declarePartialSpecialization(TemplateDecl *PS) {
+  auto *Pattern = cast<RecordDecl>(PS->getPattern());
+  llvm::SMRange NameRange(PS->getNameLoc(), PS->getNameLoc());
+  const ModuleDecl *Mod = CurModule;
+  if (!Pattern->getSpecQualifier().empty()) {
+    if (!findModule(Pattern->getSpecQualifier(), NameRange, Mod))
+      return;
+    noteName(Mod, PS->getName());
+  }
+  auto *T = llvm::dyn_cast_if_present<TemplateDecl>(
+      Mod->Names.lookup(PS->getName()));
+  if (!T || !T->isClassTemplate()) {
+    error(PS->getNameLoc(), "'" + PS->getName() +
+                                "' is not a class template, so there is "
+                                "nothing to specialize");
+    return;
+  }
+  if (Mod != CurModule && !T->isExported()) {
+    error(PS->getNameLoc(),
+          "'" + PS->getName() + "' is not exported from module '" +
+              Mod->getName() + "'; only declarations marked 'export' can be "
+              "used from another module");
+    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+    return;
+  }
+  std::string Written;
+  {
+    llvm::raw_string_ostream OS(Written);
+    OS << T->getName() << '<';
+    for (size_t I = 0; I != Pattern->getSpecArgs().size(); ++I) {
+      if (I)
+        OS << ", ";
+      printTypeRepr(Pattern->getSpecArgs()[I], OS);
+    }
+    OS << '>';
+  }
+
+  // The arguments have to be ones the template takes: as many, and a type
+  // where it takes a type. A pack expansion stands for the rest of them,
+  // which only a parameter pack takes.
+  llvm::ArrayRef<TemplateParam> Params = T->getParams();
+  llvm::ArrayRef<TypeRepr *> Args = Pattern->getSpecArgs();
+  bool PrimaryPack = !Params.empty() && Params.back().IsPack;
+  const auto *Tail =
+      Args.empty() ? nullptr : dyn_cast<PackExpansionTypeRepr>(Args.back());
+  size_t Head = Args.size() - (Tail ? 1 : 0);
+  size_t Fixed = Params.size() - PrimaryPack;
+  if (Tail ? !PrimaryPack || Head < Fixed
+           : PrimaryPack ? Head < Fixed : Head != Fixed) {
+    error(PS->getNameLoc(),
+          "'" + Written + "' has " + llvm::Twine(Args.size()) +
+              " template argument" + (Args.size() == 1 ? "" : "s") +
+              ", but '" + T->getName() + "' takes " +
+              (PrimaryPack ? "at least " : "") + llvm::Twine(Fixed),
+          NameRange);
+    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+    return;
+  }
+  for (size_t I = 0; I != Head; ++I) {
+    const TemplateParam &P = Params[std::min(I, Params.size() - 1)];
+    if (isa<ValueTypeRepr>(Args[I]) == (P.ValueType != nullptr))
+      continue;
+    error(PS->getNameLoc(),
+          "template argument " + llvm::Twine(I + 1) + " of '" + Written +
+              "' has to be " + (P.ValueType ? "a value" : "a type") +
+              ", as parameter '" + P.Name + "' of '" + T->getName() + "' is",
+          NameRange);
+    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+    return;
+  }
+
+  // Each parameter is worked out from the arguments, so each has to be
+  // written among them where deduction looks (C++ [temp.class.spec]/8).
+  llvm::StringSet<> Seen;
+  for (const TypeRepr *Arg : Args)
+    forEachNameIn(
+        Arg,
+        [&](const NamedTypeRepr *N) {
+          if (N->getQualifier().empty() && !N->hasTemplateArgs())
+            Seen.insert(N->getName());
+        },
+        [&](llvm::StringRef Name) { Seen.insert(Name); });
+  for (const TemplateParam &P : PS->getParams()) {
+    if (Seen.contains(P.Name))
+      continue;
+    error(PS->getNameLoc(),
+          "'" + P.Name + "' cannot be worked out from the arguments of '" +
+              Written + "': every template parameter of a partial "
+              "specialization has to appear in them",
+          NameRange);
+    return;
+  }
+
+  // "template<typename T> class box<T>" is the template once more: its
+  // parameters, each in the place of one of the template's.
+  bool Same = !Tail == !PrimaryPack && Args.size() == Params.size() &&
+              Args.size() == PS->getParams().size();
+  for (size_t I = 0; Same && I != Args.size(); ++I) {
+    const TypeRepr *A = Args[I];
+    if (const auto *Exp = dyn_cast<PackExpansionTypeRepr>(A))
+      A = Exp->getPattern();
+    const TemplateParam &P = PS->getParams()[I];
+    if (const auto *V = dyn_cast<ValueTypeRepr>(A)) {
+      const auto *Ref = dyn_cast<DeclRefExpr>(V->getValue());
+      Same = Ref && Ref->getQualifier().empty() && Ref->getName() == P.Name;
+    } else {
+      const auto *N = dyn_cast<NamedTypeRepr>(A);
+      Same = N && !N->isConst() && !N->getOuter() &&
+             N->getQualifier().empty() && !N->hasTemplateArgs() &&
+             N->getName() == P.Name;
+    }
+  }
+  if (Same && !PS->getRequiresClause()) {
+    error(PS->getNameLoc(),
+          "'" + Written + "' is for every argument list, like '" +
+              T->getName() + "' itself; a partial specialization has to "
+              "be for fewer of them",
+          NameRange);
+    return;
+  }
+
+  // Where it may be written: as for a specialization (declareSpecialization),
+  // with the template or with a class, class template or enum that the
+  // arguments are made of. The latter is found by its name: what the
+  // arguments stand for is only known for given arguments.
+  llvm::StringRef Owner;
+  if (T->getModule() == CurModule)
+    Owner = T->getName();
+  auto IsParam = [&](llvm::StringRef Name) {
+    return llvm::any_of(PS->getParams(), [&](const TemplateParam &P) {
+      return P.Name == Name;
+    });
+  };
+  for (const TypeRepr *Arg : Args)
+    forEachNameIn(
+        Arg,
+        [&](const NamedTypeRepr *N) {
+          if (!Owner.empty() || IsParam(N->getName()) ||
+              (!N->getQualifier().empty() &&
+               N->getQualifier() != CurModule->getNamespace()))
+            return;
+          const Decl *D = CurModule->Names.lookup(N->getName());
+          const auto *Class = llvm::dyn_cast_if_present<TemplateDecl>(D);
+          if (llvm::isa_and_present<RecordDecl>(D) ||
+              llvm::isa_and_present<EnumDecl>(D) ||
+              (Class && Class->isClassTemplate()))
+            Owner = D->getName();
+        },
+        [](llvm::StringRef) {});
+  if (Owner.empty()) {
+    error(PS->getNameLoc(),
+          "'" + Written + "' cannot be specialized here: a partial "
+              "specialization is written in the module of the template or "
+              "in the module of a class or enum that its arguments are made "
+              "of",
+          NameRange);
+    return;
+  }
+
+  // Two for the same arguments, with the same constraint.
+  for (const TemplateDecl *Other : Ctx.getPartialSpecializations(T)) {
+    if (!isPartialAtLeastAsSpecialized(PS, Other) ||
+        !isPartialAtLeastAsSpecialized(Other, PS) ||
+        !sameConstraint(PS->getRequiresClause(), Other->getRequiresClause()))
+      continue;
+    error(PS->getNameLoc(), "'" + Written + "' is partially specialized twice",
+          NameRange);
+    note(Other->getNameLoc(), "the other partial specialization is here");
+    return;
+  }
+
+  // Nobody can have used the template for arguments it is for: those are
+  // made of this module's classes, or the template is this module's, and
+  // the partial specializations come before anything else in it.
+  PS->setPrimary(T);
+  PS->setExported(T->isExported());
+  Pattern->setSpecOwner(Owner);
+  Ctx.addPartialSpecialization(T, PS);
+  CurModule->PartialSpecializations.push_back(PS);
 }
 
 void Sema::declarePendingSpecializations(llvm::StringRef Name) {
@@ -997,7 +1341,7 @@ FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
         Pack && Outer && Outer->getTemplate() &&
         (T->getParams().empty() || !T->getParams().back().IsPack ||
          !llvm::is_contained(Pack->getPacks(), T->getParams().back().Name)))
-      PackSize = packSize(Outer->getTemplate(), Outer->getTemplateArgs());
+      PackSize = packSize(Outer->getPatternTemplate(), Outer->getPatternArgs());
     F = cast<FunctionDecl>(cloneSignature(Pattern, Ctx, PackSize));
     F->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
     F->setModule(T->getModule());
@@ -1467,6 +1811,92 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
   return instantiateClass(T, Found[0], Loc);
 }
 
+bool Sema::deduceArgList(const TemplateDecl *T,
+                         llvm::ArrayRef<TypeRepr *> WrittenArgs,
+                         llvm::ArrayRef<TemplateArg> Actual,
+                         llvm::MutableArrayRef<TemplateArg> Deduced,
+                         unsigned &Conflict, TemplateArg &Other,
+                         PackDeduction *Whole) {
+  auto Record = [&](unsigned Index, const TemplateArg &Arg) {
+    if (Deduced[Index].isNull()) {
+      Deduced[Index] = Arg;
+      return true;
+    }
+    if (Deduced[Index] == Arg)
+      return true;
+    Conflict = Index;
+    Other = Arg;
+    return false;
+  };
+  auto FindParam = [&](llvm::StringRef Name) -> const TemplateParam * {
+    for (const TemplateParam &P : T->getParams())
+      if (P.Name == Name)
+        return &P;
+    return nullptr;
+  };
+  const auto *Tail =
+      WrittenArgs.empty()
+          ? nullptr
+          : dyn_cast<PackExpansionTypeRepr>(WrittenArgs.back());
+  size_t Head = WrittenArgs.size() - (Tail ? 1 : 0);
+  // The place of the pack among the arguments is where one element at a
+  // time is worked out; what it held is put back afterwards.
+  size_t Slot = T->getParams().size() - 1;
+  TemplateArg Kept = Tail ? Deduced[Slot] : TemplateArg();
+  llvm::SmallVector<TemplateArg, 4> Elements;
+  bool AllFound = true;
+  llvm::scope_exit PutBack([&] {
+    if (Tail)
+      Deduced[Slot] = Kept;
+  });
+  for (size_t I = 0; I != Actual.size(); ++I) {
+    const TypeRepr *Written =
+        I < Head ? WrittenArgs[I] : Tail->getPattern();
+    if (I >= Head)
+      Deduced[Slot] = {};
+    llvm::scope_exit Collect([&] {
+      if (I < Head)
+        return;
+      AllFound &= !Deduced[Slot].isNull();
+      Elements.push_back(Deduced[Slot]);
+    });
+    const TemplateArg &Arg = Actual[I];
+    const auto *Value = dyn_cast<ValueTypeRepr>(Written);
+    if (!Arg.IsValue) {
+      // A pack inside an argument that is not itself one more element of
+      // a pack: "function<R(Args...)>".
+      if (!Value &&
+          !deduceTemplateArgs(T, Written, Arg.Ty, Deduced, Conflict, Other,
+                              I < Head ? Whole : nullptr))
+        return false;
+      continue;
+    }
+    // "buffer<T, N>" matched against "buffer<int32_t, 4>" gives N = 4,
+    // if N is a parameter of the same type as the 4. Any other
+    // expression, "N + 1", says nothing, as in C++.
+    const auto *Ref =
+        Value ? dyn_cast<DeclRefExpr>(Value->getValue()) : nullptr;
+    if (!Ref || !Ref->getQualifier().empty() || Ref->hasTemplateArgs())
+      continue;
+    const TemplateParam *Param = FindParam(Ref->getName());
+    if (!Param || !Param->ValueType || valueParamType(*Param, T) != Arg.Ty)
+      continue;
+    if (!Record(Param - T->getParams().begin(), Arg))
+      return false;
+  }
+  if (Tail && AllFound) {
+    if (!Whole->Found) {
+      Whole->Found = true;
+      Whole->Elements = Elements;
+    } else if (Whole->Elements != Elements) {
+      Whole->Conflict = true;
+      Whole->Other = Elements;
+      return false;
+    }
+  }
+  return true;
+}
+
 bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
                               QualType A,
                               llvm::MutableArrayRef<TemplateArg> Deduced,
@@ -1503,6 +1933,28 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
     return deduceTemplateArgs(T, Ptr->getPointee(), A->getPointee(), Deduced,
                               Conflict, Other, Whole);
   }
+  // "R(Args...)" matched against "int32_t(int32_t, bool)": the return
+  // type, and the parameters as template arguments are matched.
+  if (const auto *Fn = dyn_cast<FunctionTypeRepr>(P)) {
+    const auto *G = dyn_cast<FunctionType>(A.getType());
+    if (!G || G->isVariadic() != Fn->isVariadic())
+      return true;
+    if (!deduceTemplateArgs(T, Fn->getReturnType(), G->getReturnType(),
+                            Deduced, Conflict, Other))
+      return false;
+    llvm::ArrayRef<TypeRepr *> Written = Fn->getParams();
+    const auto *Tail = Written.empty()
+                           ? nullptr
+                           : dyn_cast<PackExpansionTypeRepr>(Written.back());
+    size_t Head = Written.size() - (Tail ? 1 : 0);
+    bool HasPack = !T->getParams().empty() && T->getParams().back().IsPack;
+    if (Tail ? !HasPack || !Whole || G->getParams().size() < Head
+             : G->getParams().size() != Written.size())
+      return true;
+    llvm::SmallVector<TemplateArg, 4> Params(G->getParams().begin(),
+                                             G->getParams().end());
+    return deduceArgList(T, Written, Params, Deduced, Conflict, Other, Whole);
+  }
   const auto *Named = dyn_cast<NamedTypeRepr>(P);
   // "typename T::Kind" says nothing about T: any number of classes can
   // have a member type that is the argument's type.
@@ -1533,59 +1985,8 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
         (Tail ? !HasPack || !Whole || R->getTemplateArgs().size() < Head
               : R->getTemplateArgs().size() != WrittenArgs.size()))
       return true;
-    // The place of the pack among the arguments is where one element at a
-    // time is worked out; what it held is put back afterwards.
-    size_t Slot = T->getParams().size() - 1;
-    TemplateArg Kept = Tail ? Deduced[Slot] : TemplateArg();
-    llvm::SmallVector<TemplateArg, 4> Elements;
-    bool AllFound = true;
-    llvm::scope_exit PutBack([&] {
-      if (Tail)
-        Deduced[Slot] = Kept;
-    });
-    for (size_t I = 0; I != R->getTemplateArgs().size(); ++I) {
-      const TypeRepr *Written =
-          I < Head ? WrittenArgs[I] : Tail->getPattern();
-      if (I >= Head)
-        Deduced[Slot] = {};
-      llvm::scope_exit Collect([&] {
-        if (I < Head)
-          return;
-        AllFound &= !Deduced[Slot].isNull();
-        Elements.push_back(Deduced[Slot]);
-      });
-      const TemplateArg &Arg = R->getTemplateArgs()[I];
-      const auto *Value = dyn_cast<ValueTypeRepr>(Written);
-      if (!Arg.IsValue) {
-        if (!Value &&
-            !deduceTemplateArgs(T, Written, Arg.Ty, Deduced, Conflict, Other))
-          return false;
-        continue;
-      }
-      // "buffer<T, N>" matched against "buffer<int32_t, 4>" gives N = 4,
-      // if N is a parameter of the same type as the 4. Any other
-      // expression, "N + 1", says nothing, as in C++.
-      const auto *Ref =
-          Value ? dyn_cast<DeclRefExpr>(Value->getValue()) : nullptr;
-      if (!Ref || !Ref->getQualifier().empty() || Ref->hasTemplateArgs())
-        continue;
-      const TemplateParam *Param = FindParam(Ref->getName());
-      if (!Param || !Param->ValueType || valueParamType(*Param, T) != Arg.Ty)
-        continue;
-      if (!Record(Param - T->getParams().begin(), Arg))
-        return false;
-    }
-    if (Tail && AllFound) {
-      if (!Whole->Found) {
-        Whole->Found = true;
-        Whole->Elements = Elements;
-      } else if (Whole->Elements != Elements) {
-        Whole->Conflict = true;
-        Whole->Other = Elements;
-        return false;
-      }
-    }
-    return true;
+    return deduceArgList(T, WrittenArgs, R->getTemplateArgs(), Deduced,
+                         Conflict, Other, Whole);
   }
 
   if (!Named->getQualifier().empty())
@@ -1685,7 +2086,7 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
        !llvm::is_contained(ParamPack->getPacks(), T->getParams().back().Name))) {
     const RecordDecl *Outer = T->getOuterClass();
     ClassPack = Outer && Outer->getTemplate()
-                    ? packSize(Outer->getTemplate(), Outer->getTemplateArgs())
+                    ? packSize(Outer->getPatternTemplate(), Outer->getPatternArgs())
                     : 0;
   }
   if (ParamPack)
@@ -2051,6 +2452,12 @@ public:
       return Other && Ref->isRValue() == Other->isRValue() &&
              match(Ref->getReferent(), Other->getReferent(), false);
     }
+    if (const auto *Fn = dyn_cast<FunctionTypeRepr>(Pr)) {
+      const auto *Other = dyn_cast<FunctionTypeRepr>(Ar);
+      return Other && Fn->isVariadic() == Other->isVariadic() &&
+             match(Fn->getReturnType(), Other->getReturnType(), false) &&
+             matchList(Fn->getParams(), Other->getParams());
+    }
     if (const auto *Ptr = dyn_cast<PointerTypeRepr>(Pr)) {
       const auto *Other = dyn_cast<PointerTypeRepr>(Ar);
       return Other && PConst == AConst &&
@@ -2104,6 +2511,42 @@ public:
   /// Forgets what parameter I was found to stand for: a pack stands for
   /// something else in each position.
   void unbind(unsigned I) { Bound[I].clear(); }
+
+  /// Lists of template arguments or of parameter types. The last one of
+  /// P may be a pack expansion, which takes the rest of A's, one at a
+  /// time; A's own expansion only matches it.
+  bool matchList(llvm::ArrayRef<TypeRepr *> PL, llvm::ArrayRef<TypeRepr *> AL) {
+    auto TailOf = [](llvm::ArrayRef<TypeRepr *> L) {
+      return L.empty() ? nullptr : dyn_cast<PackExpansionTypeRepr>(L.back());
+    };
+    const PackExpansionTypeRepr *PTail = TailOf(PL), *ATail = TailOf(AL);
+    size_t PHead = PL.size() - (PTail ? 1 : 0);
+    size_t AHead = AL.size() - (ATail ? 1 : 0);
+    if (!PTail) {
+      if (ATail || PL.size() != AL.size())
+        return false;
+      for (size_t I = 0; I != PL.size(); ++I)
+        if (!match(PL[I], AL[I], false))
+          return false;
+      return true;
+    }
+    if (AHead < PHead || P->getParams().empty() || !P->getParams().back().IsPack)
+      return false;
+    for (size_t I = 0; I != PHead; ++I)
+      if (!match(PL[I], AL[I], false))
+        return false;
+    unsigned Pack = P->getParams().size() - 1;
+    for (size_t I = PHead; I != AHead; ++I) {
+      unbind(Pack);
+      if (!match(PTail->getPattern(), AL[I], false))
+        return false;
+    }
+    if (ATail) {
+      unbind(Pack);
+      return match(PTail->getPattern(), ATail->getPattern(), false);
+    }
+    return true;
+  }
 
 private:
   bool bind(unsigned I, std::string Text) {
@@ -2161,6 +2604,22 @@ bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
 }
 
 } // namespace
+
+bool kern::isPartialAtLeastAsSpecialized(const TemplateDecl *A,
+                                         const TemplateDecl *B) {
+  // B's arguments, with B's parameters standing for anything, can be
+  // made into A's, with A's standing for types nothing is known about.
+  ReprMatcher Matcher(B, A);
+  return Matcher.matchList(cast<RecordDecl>(B->getPattern())->getSpecArgs(),
+                           cast<RecordDecl>(A->getPattern())->getSpecArgs());
+}
+
+int kern::comparePartialSpecialization(const TemplateDecl *A,
+                                       const TemplateDecl *B) {
+  bool AB = isPartialAtLeastAsSpecialized(A, B);
+  bool BA = isPartialAtLeastAsSpecialized(B, A);
+  return AB == BA ? 0 : AB ? -1 : 1;
+}
 
 int kern::compareSpecialization(const TemplateDecl *A, const TemplateDecl *B) {
   bool AB = isAtLeastAsSpecialized(A, B, /*Exact=*/false);
@@ -2672,14 +3131,14 @@ bool Sema::checkMemberConstraint(const FunctionDecl *F, std::string *Why,
   if (!F->getRequiresClause())
     return true;
   const RecordDecl *R = F->getParent();
-  const TemplateDecl *T = R->getTemplate();
+  const TemplateDecl *T = R->getPatternTemplate();
   if (!BeforeFunctions && !constraintsUsable(F->getNameLoc(), {})) {
     if (Why)
       *Why = "it cannot be checked here";
     return false;
   }
   ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
-                        R->getTemplateArgs(), F->getNameLoc());
+                        R->getPatternArgs(), F->getNameLoc());
   // As in the class: its name alone is the class made from the template.
   Scopes.back()[T->getName()] =
       Ctx.create<TypeAliasDecl>(T->getName(), T->getNameLoc(), R->getType());

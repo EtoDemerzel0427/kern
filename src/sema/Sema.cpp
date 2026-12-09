@@ -411,7 +411,11 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       // A template is only a name until it is used (spec §8). What it
       // describes is checked once per set of template arguments.
       T->setFile(CurFile);
-      if (T->isClassTemplate() || T->isAliasTemplate())
+      // A partial specialization is found through its template, like a
+      // specialization.
+      if (T->isPartialSpecialization())
+        PendingPartialSpecializations.push_back({T, CurFile});
+      else if (T->isClassTemplate() || T->isAliasTemplate())
         declare(T);
       else
         declareFunctionTemplate(T);
@@ -462,6 +466,13 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   // The arguments of one may name a class that another one specializes
   // ("hash<box<Point>>" next to "box<Point>"); that one is then declared
   // first, where the class is asked for (instantiateClass).
+  // Partial specializations first: declaring one makes no class, and the
+  // arguments of a specialization may name a class made from one.
+  for (auto [T, File] : PendingPartialSpecializations) {
+    CurFile = File;
+    declarePartialSpecialization(T);
+  }
+  PendingPartialSpecializations.clear();
   forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D); R && R->isSpecialization())
       PendingSpecializations.push_back({R, CurFile});

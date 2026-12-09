@@ -429,8 +429,9 @@ bool kern::forEachUserTypeIn(
 }
 
 const kern::ModuleDecl *kern::RecordDecl::getNamingModule() const {
-  return IsSpecialization && getTemplate() ? getTemplate()->getModule()
-                                           : getModule();
+  // Also for a class made from a partial specialization of another
+  // module: it is the template's class all the same.
+  return getTemplate() ? getTemplate()->getModule() : getModule();
 }
 
 bool kern::FunctionDecl::isInstantiated() const {
@@ -504,6 +505,11 @@ std::string kern::RecordDecl::getQualifiedName() const {
 
 bool kern::TemplateDecl::isClassTemplate() const {
   return llvm::isa<RecordDecl>(Pattern);
+}
+
+bool kern::TemplateDecl::isPartialSpecialization() const {
+  const auto *R = llvm::dyn_cast<RecordDecl>(Pattern);
+  return R && R->isSpecialization();
 }
 
 bool kern::TemplateDecl::isAliasTemplate() const {

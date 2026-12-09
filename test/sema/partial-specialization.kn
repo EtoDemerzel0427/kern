@@ -1,0 +1,42 @@
+// Partial specializations of class templates (spec §8.3): what has to be
+// written, and arguments two of them fit equally well.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template<typename A, typename B> struct P { };
+template<typename T> struct P<T, int32_t> { };
+template<typename T> struct P<int32_t, T> { };
+template<typename A, typename B> struct P<A, B> { };
+// CHECK: partial-specialization.kn:[[@LINE-1]]:41: error: 'P<A, B>' is for every argument list, like 'P' itself; a partial specialization has to be for fewer of them
+template<typename T, typename U> struct P<T*, T*> { };
+// CHECK: partial-specialization.kn:[[@LINE-1]]:41: error: 'U' cannot be worked out from the arguments of 'P<T*, T*>': every template parameter of a partial specialization has to appear in them
+template<typename X> struct P<X, int32_t> { };
+// CHECK: partial-specialization.kn:[[@LINE-1]]:29: error: 'P<X, int32_t>' is partially specialized twice
+// CHECK: partial-specialization.kn:6:29: note: the other partial specialization is here
+template<typename T> struct Q<T*> { };
+// CHECK: partial-specialization.kn:[[@LINE-1]]:29: error: 'Q' is not a class template, so there is nothing to specialize
+template<typename T> struct P<T> { };
+// CHECK: partial-specialization.kn:[[@LINE-1]]:29: error: 'P<T>' has 1 template argument, but 'P' takes 2
+// CHECK: partial-specialization.kn:5:41: note: 'P' is declared here
+template<typename T, size_t N> struct P<T, N> { };
+// CHECK: partial-specialization.kn:[[@LINE-1]]:39: error: template argument 2 of 'P<T, N>' has to be a type, as parameter 'B' of 'P' is
+// CHECK: partial-specialization.kn:5:41: note: 'P' is declared here
+
+template<typename... Ts> struct List { };
+template<typename T, typename... Ts> struct List<T, Ts...> { };
+template<typename... Ts> struct List<Ts...> { };
+// CHECK: partial-specialization.kn:[[@LINE-1]]:33: error: 'List<Ts...>' is for every argument list, like 'List' itself
+
+template<typename T, size_t N> struct Arr { };
+template<typename T> struct Arr<T, 0> { };
+template<size_t N> struct Arr<bool, N> { };
+
+int32_t main() {
+  P<bool, int32_t> fine;
+  P<int32_t, int32_t> a;
+  // CHECK: partial-specialization.kn:[[@LINE-1]]:3: error: 'P<int32_t, int32_t>' is ambiguous: more than one partial specialization of 'P' is for these arguments, and none of them is more specialized than the others
+  // CHECK: partial-specialization.kn:6:29: note: a partial specialization that fits is here
+  // CHECK: partial-specialization.kn:7:29: note: a partial specialization that fits is here
+  Arr<bool, 0> b;
+  // CHECK: partial-specialization.kn:[[@LINE-1]]:3: error: 'Arr<bool, 0>' is ambiguous
+  return 0;
+}

@@ -1,0 +1,86 @@
+// Partial specializations of class templates (spec §8.3): which one a
+// class is made from, the most specialized of those that fit, function
+// types taken apart, packs, values, constraints, and a class made from
+// one that names the template again.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char* fmt, ...);
+template<typename T> concept Small = sizeof(T) <= 4;
+
+template<typename T> struct Kind { int32_t id() const { return 0; } };
+template<typename T> struct Kind<T*> { int32_t id() const { return 1; } };
+template<typename T> struct Kind<const T*> { int32_t id() const { return 2; } };
+
+// The primary template is only declared: every use is of the partial
+// specialization.
+template<typename R, typename... Args> using FnPtr = R(*)(Args...);
+template<typename F> class Fn;
+template<typename R, typename... Args> class Fn<R(Args...)> {
+public:
+  Fn(FnPtr<R, Args...> p) : p_(p) {}
+  R operator()(Args... args) const { return p_(args...); }
+  int32_t arity() const { return int32_t(sizeof...(Args)); }
+private:
+  FnPtr<R, Args...> p_;
+};
+
+template<typename A, typename B> struct Pair { int32_t k() const { return 0; } };
+template<typename T> struct Pair<T, int32_t> { int32_t k() const { return 1; } };
+template<typename T> struct Pair<int32_t, T> { int32_t k() const { return 2; } };
+template<typename T> struct Pair<T, T> { int32_t k() const { return 3; } };
+
+template<typename T> struct C { int32_t k() const { return 0; } };
+template<typename T> requires Small<T> struct C<T*> { int32_t k() const { return 1; } };
+template<typename T> struct C<T*> { int32_t k() const { return 2; } };
+
+template<typename T, size_t N> struct Arr { int32_t k() const { return 0; } };
+template<typename T> struct Arr<T, 0> { int32_t k() const { return 1; } };
+template<size_t N> struct Arr<bool, N> { int32_t k() const { return int32_t(N); } };
+
+template<typename... Ts> struct List { int32_t n() const { return 0; } };
+template<typename T, typename... Ts> struct List<T, Ts...> {
+  T head;
+  List<Ts...> rest;
+  int32_t n() const { return 1 + rest.n(); }
+  template<typename U> U first_as() const { return U(head); }
+};
+
+template<typename T> struct Box { T v; };
+template<typename T> struct Box<Box<T>> {
+  T v = T(40);
+  Box() {}
+  T get() const { return v + 2; }
+  T plus(const Box<T>& other) const { return v + other.v; }
+  Box* self() { return this; }
+};
+
+int32_t add(int32_t a, int32_t b) { return a + b; }
+int32_t neg(int32_t a) { return -a; }
+int32_t seven() { return 7; }
+
+int32_t main() {
+  // CHECK: 0 1 2 1
+  printf(c"%d %d %d %d\n", Kind<int32_t>{}.id(), Kind<int32_t*>{}.id(),
+         Kind<const int32_t*>{}.id(), Kind<bool**>{}.id());
+  // CHECK-NEXT: 5 -4 7 2 1 0
+  Fn<int32_t(int32_t, int32_t)> f{add};
+  Fn<int32_t(int32_t)> g{neg};
+  Fn<int32_t()> h{seven};
+  printf(c"%d %d %d %d %d %d\n", f(2, 3), g(4), h(), f.arity(), g.arity(), h.arity());
+  // CHECK-NEXT: 1 2 3 0
+  printf(c"%d %d %d %d\n", Pair<bool, int32_t>{}.k(), Pair<int32_t, bool>{}.k(),
+         Pair<bool, bool>{}.k(), Pair<bool, int64_t>{}.k());
+  // CHECK-NEXT: 1 2 0
+  printf(c"%d %d %d\n", C<int32_t*>{}.k(), C<int64_t*>{}.k(), C<int32_t>{}.k());
+  // CHECK-NEXT: 0 1 3
+  printf(c"%d %d %d\n", Arr<int32_t, 3>{}.k(), Arr<int32_t, 0>{}.k(), Arr<bool, 3>{}.k());
+  // CHECK-NEXT: 3 0 5
+  List<int32_t, bool, int64_t> l{};
+  l.head = 5;
+  printf(c"%d %d %d\n", l.n(), List<>{}.n(), int32_t(l.first_as<int64_t>()));
+  // CHECK-NEXT: 42 43 1
+  Box<Box<int32_t>> b;
+  printf(c"%d %d %d\n", b.get(), b.plus(Box<int32_t>{3}), int32_t(b.self() == &b));
+  return 0;
+}

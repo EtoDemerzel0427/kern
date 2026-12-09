@@ -40,6 +40,12 @@ class DiagnosticEngine;
 /// positive if B, zero if neither. A is more specialized if whatever
 /// fits its parameters also fits B's, and not the other way around.
 int compareSpecialization(const TemplateDecl *A, const TemplateDecl *B);
+/// The same for two partial specializations of one class template (spec
+/// §8.3), by their arguments as written.
+int comparePartialSpecialization(const TemplateDecl *A, const TemplateDecl *B);
+/// Whether every list of arguments A is for is one B is for.
+bool isPartialAtLeastAsSpecialized(const TemplateDecl *A,
+                                   const TemplateDecl *B);
 
 class Sema {
 public:
@@ -137,6 +143,24 @@ private:
   /// not be made if one of them is for the same arguments, whichever of
   /// the two comes first in the source.
   void declarePendingSpecializations(llvm::StringRef Name);
+  /// "template<typename R, typename... Args> class function<R(Args...)>"
+  /// (spec §8.3): checks it and enters it with its primary template.
+  void declarePartialSpecialization(TemplateDecl *T);
+  std::vector<std::pair<TemplateDecl *, TranslationUnit *>>
+      PendingPartialSpecializations;
+  /// Whether a partial specialization is for these arguments of its
+  /// primary template, and if so what its own parameters stand for.
+  bool matchPartialSpecialization(const TemplateDecl *T,
+                                  llvm::ArrayRef<TemplateArg> Args,
+                                  llvm::SmallVectorImpl<TemplateArg> &Own);
+  /// The partial specialization a class made from T for Args is made
+  /// from: null if none is for them, the most specialized one if several
+  /// are. False after an error: two of them fit equally well.
+  bool choosePartialSpecialization(const TemplateDecl *T,
+                                   llvm::ArrayRef<TemplateArg> Args,
+                                   llvm::SMLoc Loc,
+                                   const TemplateDecl *&Chosen,
+                                   llvm::SmallVectorImpl<TemplateArg> &Own);
   void checkRecordFields(RecordDecl *R);
   /// Reports a class that contains itself by value, directly or through
   /// other classes: such an object would be infinitely large.
@@ -626,6 +650,15 @@ private:
                           llvm::MutableArrayRef<TemplateArg> Deduced,
                           unsigned &Conflict, TemplateArg &Other,
                           PackDeduction *Whole = nullptr);
+  /// The same for a list of written arguments against the arguments of a
+  /// class, or parameter types against those of a function type. The
+  /// last written one may be a pack expansion, which takes the rest.
+  bool deduceArgList(const TemplateDecl *T,
+                     llvm::ArrayRef<TypeRepr *> WrittenArgs,
+                     llvm::ArrayRef<TemplateArg> Actual,
+                     llvm::MutableArrayRef<TemplateArg> Deduced,
+                     unsigned &Conflict, TemplateArg &Other,
+                     PackDeduction *Whole);
   /// What a function template is called with: "f<int32_t>(a, b)", or the
   /// operands of an operator.
   struct TemplateCall;

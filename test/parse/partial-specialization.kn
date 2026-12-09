@@ -1,0 +1,5 @@
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+template<typename T> struct Wrap { T v; };
+template<typename T> struct Wrap<T*>;
+// CHECK: partial-specialization.kn:[[@LINE-1]]:37: error: a partial specialization needs a definition: a class made from it is made from the members written here
+int32_t main() { return 0; }

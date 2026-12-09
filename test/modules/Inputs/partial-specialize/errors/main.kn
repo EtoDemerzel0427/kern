@@ -1,0 +1,19 @@
+import other;
+struct Mine { int32_t x = 0; };
+template <typename T> struct Wrap { T v; };
+
+template <typename T> struct other::hash<T*> { };
+// CHECK: main.kn:[[@LINE-1]]:37: error: 'hash<T*>' cannot be specialized here: a partial specialization is written in the module of the template or in the module of a class or enum that its arguments are made of
+template <typename T> struct other::hash<other::box<T>> { };
+// CHECK: main.kn:[[@LINE-1]]:37: error: 'hash<other::box<T>>' cannot be specialized here
+// A class or class template of this module anywhere in the arguments.
+template <typename T> struct other::hash<other::box<Wrap<T>>> { };
+template <typename T> struct other::hash<Wrap<T>*> { };
+template <typename T> struct other::hash<Mine(T)> { };
+template <typename T> struct other::hidden<Wrap<T>> { };
+// CHECK: main.kn:[[@LINE-1]]:37: error: 'hidden' is not exported from module 'other'
+// CHECK: o.kn:3:30: note: 'hidden' is declared here
+template <typename T> struct Mine<T*> { };
+// CHECK: main.kn:[[@LINE-1]]:30: error: 'Mine' is not a class template, so there is nothing to specialize
+
+int32_t main() { return 0; }
