@@ -1,6 +1,7 @@
 #ifndef KERN_KIR_KIR_H
 #define KERN_KIR_KIR_H
 
+#include "ast/Decl.h"
 #include "ast/Type.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -65,6 +66,11 @@ enum class Op : uint8_t {
   String,
   /// The address of constant A (an index into Function::Globals).
   Global,
+  /// The address of the storage of static local variable A (an index into
+  /// Function::Statics): one object for the whole program. One whose first
+  /// value is known (StaticLocalRef::Init) holds it from the start; any
+  /// other is zero until it is initialized.
+  Static,
   /// The address of function A (an index into Function::Callees): the
   /// value of a function pointer.
   Function,
@@ -137,6 +143,18 @@ enum class Op : uint8_t {
   Allocate,
   /// Gives the storage at address A back.
   Deallocate,
+  /// Whether this thread is to initialize static local variable A now:
+  /// true the first time control gets to it, in one thread only; another
+  /// thread that gets there meanwhile waits until the first one is done
+  /// (StaticDone), and then it is false, as it is from then on. Getting
+  /// there again in the thread that is initializing it stops the program.
+  StaticBegin,
+  /// Static local variable A is initialized: threads waiting for it go on.
+  StaticDone,
+  /// When the program exits, static local variable A is destroyed by its
+  /// exit function (Function::getExitFunctions), before those registered
+  /// earlier.
+  AtExit,
 
   //===--- Ends of blocks -------------------------------------------------===//
   /// Continues at block A.
@@ -190,8 +208,25 @@ struct BlockData {
 class Function {
 public:
   explicit Function(const FunctionDecl *Decl);
+  /// The exit function of static local variable S, which destroys it:
+  /// it takes nothing and returns nothing. Its declaration is that of the
+  /// function the variable belongs to.
+  explicit Function(const StaticLocalRef &S);
 
   const FunctionDecl *getDecl() const { return Decl; }
+  /// The variable an exit function destroys, or null.
+  const StaticLocalRef *getExitOf() const {
+    return IsExit ? &ExitOf : nullptr;
+  }
+  /// The exit functions of the static local variables of this function
+  /// that need destruction. They are part of every module this one is.
+  llvm::ArrayRef<std::unique_ptr<Function>> getExitFunctions() const {
+    return ExitFunctions;
+  }
+  Function &addExitFunction(const StaticLocalRef &S) {
+    ExitFunctions.push_back(std::make_unique<Function>(S));
+    return *ExitFunctions.back();
+  }
 
   //===--- Reading --------------------------------------------------------===//
 
@@ -205,6 +240,10 @@ public:
   llvm::StringRef getString(uint32_t Index) const { return Strings[Index]; }
   const FunctionDecl *getCallee(uint32_t Index) const { return Callees[Index]; }
   const VarDecl *getGlobal(uint32_t Index) const { return Globals[Index]; }
+  const StaticLocalRef &getStatic(uint32_t Index) const {
+    return Statics[Index];
+  }
+  size_t getNumStatics() const { return Statics.size(); }
   llvm::ArrayRef<const FunctionDecl *> getCallees() const { return Callees; }
   /// Count operands starting at index First: the arguments of a call, or
   /// the value and block of each edge into a phi.
@@ -224,6 +263,9 @@ private:
   friend class Builder;
 
   const FunctionDecl *Decl;
+  bool IsExit = false;
+  StaticLocalRef ExitOf;
+  std::vector<std::unique_ptr<Function>> ExitFunctions;
   std::vector<Inst> Insts;
   std::vector<BlockData> Blocks;
   std::vector<QualType> Types;
@@ -231,6 +273,7 @@ private:
   std::vector<std::string> Strings;
   std::vector<const FunctionDecl *> Callees;
   std::vector<const VarDecl *> Globals;
+  std::vector<StaticLocalRef> Statics;
   std::vector<uint32_t> Operands;
 };
 
@@ -276,6 +319,7 @@ public:
   Value constNull();
   Value string(llvm::StringRef Bytes);
   Value global(const VarDecl *V);
+  Value staticAddr(const StaticLocalRef &S);
   Value function(const FunctionDecl *F);
 
   Value slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry = false,
@@ -299,6 +343,9 @@ public:
                      llvm::ArrayRef<Value> Args, QualType Result);
   Value allocate(Value Count, QualType Elem);
   void deallocate(Value Addr);
+  Value staticBegin(const StaticLocalRef &S);
+  void staticDone(const StaticLocalRef &S);
+  void atExit(const StaticLocalRef &S);
 
   void jump(Block Target);
   void branch(Value Cond, Block Then, Block Else);
@@ -313,6 +360,7 @@ private:
   uint32_t internType(QualType T);
   uint32_t internString(llvm::StringRef S);
   uint32_t internCallee(const FunctionDecl *Callee);
+  uint32_t internStatic(const StaticLocalRef &S);
 
   Function *F = nullptr;
   Block Cur;

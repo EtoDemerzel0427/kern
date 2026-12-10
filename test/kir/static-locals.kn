@@ -1,0 +1,36 @@
+// Static local variables in KIR (spec §3.3): "static" is the address of
+// the variable's storage; "static.begin" says whether this thread is to
+// initialize it now, "static.done" that it is; "atexit" registers the
+// exit function that destroys it. A first value the compiler worked out
+// needs none of them.
+// RUN: %kernc --dump-kir %s | FileCheck %s
+struct Res {
+  int32_t id;
+  Res(int32_t i) : id(i) {}
+  ~Res() {}
+};
+
+int32_t next() {
+  static int32_t n = 0;
+  return ++n;
+}
+// CHECK-LABEL: func _K4next {
+// CHECK-NOT: static.begin
+// CHECK: static _KZ7_K4nextE0_1n
+// CHECK: }
+
+int32_t get(int32_t i) {
+  static Res r{i};
+  return r.id;
+}
+// CHECK-LABEL: func _K3get.i32 {
+// CHECK: [[FIRST:%.*]] = static.begin _KZ10_K3get.i32E0_1r
+// CHECK-NEXT: branch [[FIRST]], static.init.{{[0-9]+}}, static.end.{{[0-9]+}}
+// CHECK: static.init.{{[0-9]+}}:
+// CHECK: call _K3ResC.i32
+// CHECK-NEXT: atexit _KZ10_K3get.i32E0_1r
+// CHECK-NEXT: static.done _KZ10_K3get.i32E0_1r
+// CHECK-LABEL: func _KZ10_K3get.i32E0_1r.exit {
+// CHECK: [[R:%.*]] = static _KZ10_K3get.i32E0_1r
+// CHECK-NEXT: call _K3ResD([[R]])
+// CHECK-NEXT: return

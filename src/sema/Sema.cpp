@@ -611,7 +611,7 @@ QualType Sema::decltypeOf(const Expr *E, QualType Ty) {
   else if (const auto *Member = dyn_cast<MemberExpr>(E))
     Named = Body->memberOf(Member);
   if (const auto *V = llvm::dyn_cast_if_present<VarDecl>(Named))
-    Result = V->isGlobal() ? V->getType() : Body->typeOf(V);
+    Result = varType(V);
   else if (const auto *P = llvm::dyn_cast_if_present<ParamDecl>(Named))
     Result = P->getType();
   else if (const auto *F = llvm::dyn_cast_if_present<FieldDecl>(Named)) {
@@ -2941,9 +2941,11 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
   // with constructors would take running them here.
   const RecordDecl *R = T->getRecordDecl();
   // "text": the two members of a std::string_view, where the characters
-  // are and how many (Sema::stringViewClass).
+  // are and how many (Sema::stringViewClass). Not another class made from
+  // one, such as a std::string, which a constructor builds.
   if (const auto *Text = llvm::dyn_cast_or_null<StringLiteral>(E);
-      Text && !Text->isCString()) {
+      Text && !Text->isCString() &&
+      Body->ownTypeOf(Text)->getRecordDecl() == R) {
     ConstValue *Chars = Make(ConstValue::String);
     Chars->Digits = Body->bytesOf(Text);
     ConstValue *Size = Make(ConstValue::Int);
@@ -3218,6 +3220,15 @@ void Sema::checkLocalVar(VarDecl *V) {
     if (const ListInit *L = Body->listInitOf(Args[0]); L && !L->Ctor)
       V->setKeepsTemporaries();
     Body->var(V).Ty = Declared;
+    if (V->isStaticLocal()) {
+      // Bound to a temporary, the reference keeps it as long as it
+      // lives, to the end of the program; the storage holds it.
+      // Otherwise the storage holds the address of an object.
+      bool Temporary = !isGLValue(Args[0]) ||
+                       (isXValue(Args[0]) && isa<MemberExpr>(Args[0]));
+      checkStaticLocal(V, Temporary ? typeOf(Args[0]).withoutConst()
+                                    : QualType());
+    }
     return;
   }
 
@@ -3377,6 +3388,59 @@ void Sema::checkLocalVar(VarDecl *V) {
   }
 
   Body->var(V).Ty = IsConst ? Ty.withConst() : Ty;
+  if (V->isStaticLocal())
+    checkStaticLocal(V, Ty);
+}
+
+void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
+  VarInfo &Var = Body->var(V);
+  QualType Ty = Var.Ty;
+  Var.StaticObject = Object;
+  if (V->keepsTemporaries()) {
+    // The elements are made on the stack of the function, which they
+    // would have to outlive.
+    error(V->getNameLoc(),
+          "a static std::initializer_list is not implemented yet: its "
+          "elements would have to live as long as the program; use a "
+          "std::array");
+    Var.Ty = {};
+    return;
+  }
+  // A first value the compiler can work out is there when the program
+  // starts, as for a variable at namespace scope: nothing is done when
+  // control gets to the declaration. The same values as there (spec
+  // §3.3); a reference is always bound when control gets there.
+  llvm::ArrayRef<Expr *> Args = V->getInitArgs();
+  const Expr *Init = Var.Init;
+  if (!Init && Args.size() == 1)
+    Init = Args[0];
+  const ConstValue *Value = nullptr;
+  if (!Ty->isReference() && (Init || Args.empty())) {
+    llvm::SaveAndRestore<const Expr *> Quiet(NotConstant, nullptr);
+    Value = constantValue(Init, Ty.withoutConst());
+  }
+  if (V->isConstinit() && !Value) {
+    if (Ty->isReference())
+      error(V->getNameLoc(), "a 'constinit' reference is not implemented "
+                             "yet; write 'static' without 'constinit'");
+    else
+      error(V->getNameLoc(),
+            "the compiler cannot work out the first value of '" +
+                V->getName() +
+                "': it is an integer, a 'bool', a 'char' or an enum "
+                "computed from constants, a floating-point literal, a "
+                "string literal, 'nullptr', or a class without "
+                "constructors whose members are such values; without "
+                "'constinit' it is computed the first time control gets "
+                "here");
+    if (const VarDecl *Other = constinitNamedBy(Init))
+      note(Other->getNameLoc(),
+           "'" + Other->getName() + "' is a 'constinit' variable, which the "
+           "program can change; only a constant can be used here");
+    Var.Ty = {};
+    return;
+  }
+  Var.StaticInit = Value;
 }
 
 //===----------------------------------------------------------------------===//
@@ -3634,7 +3698,9 @@ void Sema::checkStmt(Stmt *S) {
         Named = P->getInner();
       if (const auto *Ref = dyn_cast<DeclRefExpr>(Named)) {
         QualType DeclTy;
-        if (const auto *V = dyn_cast<VarDecl>(declOf(Ref)))
+        // Not a static one: that lives on after the function returns.
+        if (const auto *V = dyn_cast<VarDecl>(declOf(Ref));
+            V && !V->isStaticLocal())
           DeclTy = Body->typeOf(V);
         else if (const auto *P = dyn_cast<ParamDecl>(declOf(Ref)))
           DeclTy = P->getType();
@@ -3681,7 +3747,8 @@ void Sema::checkStmt(Stmt *S) {
     if (const auto *Ref = dyn_cast<DeclRefExpr>(Named)) {
       const Decl *D = declOf(Ref);
       QualType Ty;
-      if (const auto *V = dyn_cast<VarDecl>(D))
+      // A static one lives on.
+      if (const auto *V = dyn_cast<VarDecl>(D); V && !V->isStaticLocal())
         Ty = Body->typeOf(V);
       else if (const auto *P = dyn_cast<ParamDecl>(D))
         Ty = P->getType();

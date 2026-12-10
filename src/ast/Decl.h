@@ -215,6 +215,14 @@ public:
   /// it.
   bool isConstinit() const { return IsConstinit; }
   void setConstinit() { IsConstinit = true; }
+  /// "static T x = f();" in a function (spec §3.3): one object for the
+  /// whole program (for each function made from a template), initialized
+  /// the first time control passes the declaration, by one thread while
+  /// any other waits, and destroyed when the program exits. Not global:
+  /// it is a name of the function, and its type and first value are part
+  /// of the function's body (BodyInfo::var).
+  bool isStaticLocal() const { return IsStaticLocal; }
+  void setStaticLocal() { IsStaticLocal = true; }
   /// The hidden variable of a range-based for that holds what is looped
   /// over: the temporaries of its initializer live as long as it does.
   bool keepsTemporaries() const { return KeepsTemporaries; }
@@ -259,6 +267,7 @@ private:
   InitStyle Style;
   bool IsConstexpr;
   bool IsConstinit = false;
+  bool IsStaticLocal = false;
   bool KeepsTemporaries = false;
   bool IsGlobal = false;
   State TheState = Unchecked;
@@ -605,6 +614,21 @@ struct ClosureCapture {
 };
 
 /// The closure type of a lambda (spec §6).
+/// A static local variable as code names it: which function's object it
+/// is, of what type, and its first value if that is a constant (null if
+/// it is computed the first time control passes the declaration).
+struct StaticLocalRef {
+  const VarDecl *Var = nullptr;
+  const FunctionDecl *Owner = nullptr;
+  /// The type names of it have: for a reference, the reference type.
+  QualType Ty;
+  /// What the storage holds: the object, of type Ty; for a reference, the
+  /// temporary it was bound to (whose life is extended to the program's),
+  /// or null if it holds the address of an object that lives on its own.
+  QualType Object;
+  const ConstValue *Init = nullptr;
+};
+
 struct ClosureInfo {
   const LambdaExpr *Lambda = nullptr;
   /// The function the lambda is written in: another lambda's operator()
@@ -621,6 +645,15 @@ struct ClosureInfo {
   /// what the names of the enclosing code it may use stand for, the
   /// template parameters of the enclosing function and its class.
   llvm::ArrayRef<Decl *> Outer;
+  /// The static local variables of the enclosing functions the body
+  /// names; a lambda uses them without capturing them, as in C++.
+  llvm::ArrayRef<StaticLocalRef> StaticLocals;
+  const StaticLocalRef *findStatic(const VarDecl *V) const {
+    for (const StaticLocalRef &S : StaticLocals)
+      if (S.Var == V)
+        return &S;
+    return nullptr;
+  }
 
   /// The capture a member of the closure type holds.
   const ClosureCapture *find(const FieldDecl *F) const {

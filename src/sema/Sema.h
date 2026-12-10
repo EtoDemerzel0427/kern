@@ -139,6 +139,13 @@ private:
   QualType resolveDecltype(const DecltypeTypeRepr *T);
   /// What decltype gives for E, checked already, of type Ty.
   QualType decltypeOf(const Expr *E, QualType Ty);
+  /// The type of variable V as a name in the code being checked: a
+  /// global's own, a local's from the body, and in a lambda, that of a
+  /// static local variable of an enclosing function.
+  QualType varType(const VarDecl *V);
+  /// "static T x = e;" in a function, once its type is known: whether the
+  /// compiler can work out its first value, which constinit requires.
+  void checkStaticLocal(VarDecl *V, QualType Object);
   static bool containsDecltype(const TypeRepr *T);
   QualType resolveTypeOnly(const TypeRepr *T, bool AllowAuto);
   QualType resolveFunctionType(const FunctionTypeRepr *T);

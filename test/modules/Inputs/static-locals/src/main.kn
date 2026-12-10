@@ -1,0 +1,17 @@
+import geo;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    geo::tally<int32_t>();
+    int32_t a = geo::from_geo();
+    int32_t b = geo::tally<int32_t>();
+    auto f = geo::counter<int32_t>();
+    int32_t c = geo::geo_counter();
+    geo::set_geo(7);
+    int32_t d = geo::computed(5);
+    int32_t e = geo::computed(9);
+    printf(c"%d %d %d %d %d %d %d\n", a, b, f(), c,
+           geo::Cache<int32_t>::get(), d, e);
+    return 0;
+}

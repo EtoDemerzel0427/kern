@@ -8,11 +8,14 @@ namespace kern {
 class FunctionDecl;
 class RecordDecl;
 class VarDecl;
+struct StaticLocalRef;
 
 /// The name the linker sees for a function (spec §15).
 std::string getSymbolName(const FunctionDecl *F);
 /// The symbol of a constant at namespace scope.
 std::string getSymbolName(const VarDecl *V);
+/// The symbol of a static local variable of a function.
+std::string getSymbolName(const StaticLocalRef &S);
 
 /// A class the way it is written in symbol names: unlike the name shown
 /// to people, different for any two classes.

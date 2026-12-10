@@ -1,0 +1,54 @@
+// Static local variables (spec §3.3): what is rejected. A static is not
+// destroyed when the function returns, so returning it by reference is
+// fine and "return x;" copies it rather than moving it out.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+constinit int32_t global = 1;
+constexpr int32_t fixed = 2;
+
+int32_t f(int32_t n) {
+  static constinit int32_t a = n;
+  // CHECK-DAG: :[[@LINE-1]]:28: error: the compiler cannot work out the first value of 'a': it is an integer, a 'bool', a 'char' or an enum computed from constants, a floating-point literal, a string literal, 'nullptr', or a class without constructors whose members are such values; without 'constinit' it is computed the first time control gets here
+  static constinit int32_t b = global;
+  // CHECK-DAG: :[[@LINE-1]]:28: error: the compiler cannot work out the first value of 'b'
+  // CHECK-DAG: :6:19: note: 'global' is a 'constinit' variable, which the program can change; only a constant can be used here
+  static constinit int32_t c = fixed * 2;
+  constinit int32_t d = 1;
+  // CHECK-DAG: :[[@LINE-1]]:3: error: 'constinit' is for a variable that is not made each time its declaration runs: write 'static constinit' in a function
+  static constinit constexpr int32_t e = 1;
+  // CHECK-DAG: :[[@LINE-1]]:20: error: a declaration is 'constexpr', a constant, or 'constinit', a variable, not both
+  static std::initializer_list<int32_t> list = {1, 2};
+  // CHECK-DAG: :[[@LINE-1]]:41: error: a static std::initializer_list is not implemented yet: its elements would have to live as long as the program; use a std::array
+  // A std::string is built by its constructor, not from the two members
+  // of the string_view a literal is.
+  static constinit std::string text = "x";
+  // CHECK-DAG: :[[@LINE-1]]:32: error: the compiler cannot work out the first value of 'text'
+  static int32_t& r = global;
+  static constinit int32_t& cr = global;
+  // CHECK-DAG: :[[@LINE-1]]:29: error: a 'constinit' reference is not implemented yet; write 'static' without 'constinit'
+  static int32_t g = n;
+  auto bad = [g] { return g; };
+  // CHECK-DAG: :[[@LINE-1]]:15: error: 'g' is a static variable, one object for the whole program; a lambda uses it without capturing it
+  auto good = [] { return g + c; };
+  for (static int32_t x : {1, 2}) {}
+  // CHECK-DAG: :[[@LINE-1]]:8: error: the variable of a range-based for cannot be 'static': it is a different element each time round
+  // CHECK-DAG: :[[@LINE-2]]:33: error: expected an expression
+  return good() + r;
+}
+
+int32_t& counter() {
+  static int32_t count = 0;
+  return count;
+}
+
+std::string&& takeName() {
+  static std::string name = "x";
+  return std::move(name);
+}
+
+std::string copied() {
+  static std::string name = "y";
+  return name;
+}
+
+int32_t main() { return f(1) + counter(); }

@@ -31,6 +31,18 @@ const ClosureInfo *Sema::currentClosure() const {
   return Class ? Class->getClosure() : nullptr;
 }
 
+QualType Sema::varType(const VarDecl *V) {
+  if (V->isGlobal())
+    return V->getType();
+  // Only the static ones of an enclosing function are seen in a lambda's
+  // body; it captured the others.
+  if (V->isStaticLocal())
+    if (const ClosureInfo *C = currentClosure())
+      if (const StaticLocalRef *S = C->findStatic(V))
+        return S->Ty;
+  return Body->typeOf(V);
+}
+
 const FunctionDecl *Sema::outermostFunction() const {
   const FunctionDecl *F = CurFunction;
   while (F && F->isInClosure())
@@ -177,7 +189,10 @@ bool Sema::findCaptureSource(llvm::StringRef Name, const Decl *&Source,
   Decl *D = lookup(Name);
   if (!D)
     return false;
-  if (auto *V = dyn_cast<VarDecl>(D); V && !V->isGlobal()) {
+  // A static local variable is one object for the whole program: the
+  // lambda uses it as the function does, without capturing it.
+  if (auto *V = dyn_cast<VarDecl>(D);
+      V && !V->isGlobal() && !V->isStaticLocal()) {
     Source = V;
     Type = Body->typeOf(V).getNonReferenceType();
     return true;
@@ -398,6 +413,11 @@ QualType Sema::checkLambda(LambdaExpr *E) {
                   " outside every function; a lambda uses it without "
                   "capturing it",
               C.Range);
+      else if (auto *V = dyn_cast<VarDecl>(D); V && V->isStaticLocal())
+        error(Loc,
+              "'" + C.Name + "' is a static variable, one object for the "
+              "whole program; a lambda uses it without capturing it",
+              C.Range);
       else
         error(Loc, "'" + C.Name + "' is not a variable", C.Range);
       Valid = false;
@@ -414,12 +434,14 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   // the body can use as it is, as in C++ (where using its value is not an
   // "odr-use").
   llvm::SmallVector<Decl *, 2> Constants;
+  // The static local variables of enclosing functions the body names.
+  llvm::SmallVector<StaticLocalRef, 2> Statics;
   for (const NameUse &U : E->getUses()) {
     if (Captured(U.Name))
       continue;
     if (auto *V = llvm::dyn_cast_or_null<VarDecl>(lookup(U.Name));
-        V && !V->isGlobal() && V->isConstexpr() && Body->typeOf(V)) {
-      QualType T = Body->typeOf(V);
+        V && !V->isGlobal() && V->isConstexpr() && varType(V)) {
+      QualType T = varType(V);
       if (T->isInteger() || T->isBool() || T->isChar() || T->isEnum()) {
         if (std::optional<llvm::APSInt> Value =
                 evaluate(V->getInitArgs()[0])) {
@@ -429,6 +451,23 @@ QualType Sema::checkLambda(LambdaExpr *E) {
           continue;
         }
       }
+    }
+    if (auto *V = llvm::dyn_cast_or_null<VarDecl>(lookup(U.Name));
+        V && V->isStaticLocal()) {
+      if (llvm::any_of(Statics,
+                       [&](const StaticLocalRef &S) { return S.Var == V; }))
+        continue;
+      // Of the function the lambda is written in, or one further out
+      // that an enclosing lambda already found.
+      const ClosureInfo *C = currentClosure();
+      if (const StaticLocalRef *Outer = C ? C->findStatic(V) : nullptr) {
+        Statics.push_back(*Outer);
+      } else if (Body->typeOf(V)) {
+        const VarInfo &Var = Body->var(V);
+        Statics.push_back(
+            {V, CurFunction, Var.Ty, Var.StaticObject, Var.StaticInit});
+      }
+      continue;
     }
     const Decl *Source;
     QualType Type;
@@ -493,7 +532,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     Fields.push_back(F);
     QualType Declared;
     if (const auto *V = llvm::dyn_cast_if_present<VarDecl>(W.Source))
-      Declared = Body->typeOf(V);
+      Declared = varType(V);
     else if (const auto *P = llvm::dyn_cast_if_present<ParamDecl>(W.Source))
       Declared = P->getType();
     else if (const auto *Outer = llvm::dyn_cast_if_present<FieldDecl>(W.Source)) {
@@ -523,7 +562,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     for (auto &Entry : Scopes[I])
       Outer.push_back(Entry.second);
   Outer.append(Constants.begin(), Constants.end());
+  for (const StaticLocalRef &S : Statics)
+    Outer.push_back(const_cast<VarDecl *>(S.Var));
   Info->Outer = Ctx.copyArray<Decl *>(Outer);
+  Info->StaticLocals = Ctx.copyArray<StaticLocalRef>(Statics);
 
   FunctionDecl *Call = nullptr;
   TemplateDecl *Generic = nullptr;
@@ -604,10 +646,12 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         std::make_move_iterator(Scopes.begin() + FunctionScopeBase),
         std::make_move_iterator(Scopes.end()));
     Scopes.resize(FunctionScopeBase);
-    if (!Constants.empty()) {
+    if (!Constants.empty() || !Statics.empty()) {
       Scopes.emplace_back();
       for (Decl *C : Constants)
         Scopes.back()[C->getName()] = C;
+      for (const StaticLocalRef &S : Statics)
+        Scopes.back()[S.Var->getName()] = const_cast<VarDecl *>(S.Var);
     }
     {
       llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);

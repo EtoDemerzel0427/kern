@@ -119,6 +119,7 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::ConstNull:
   case Op::String:
   case Op::Global:
+  case Op::Static:
   case Op::Function:
   case Op::Slot:
   case Op::Field:
@@ -133,6 +134,7 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Ge:
   case Op::Eq:
   case Op::Ne:
+  case Op::StaticBegin:
     return {ValueKind::Bool};
   default:
     return {ValueKind::None};
@@ -478,6 +480,20 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
       fail(Id) << "names function number " << I.A
                << ", which does not exist\n";
     return;
+  case Op::Static:
+  case Op::StaticBegin:
+  case Op::StaticDone:
+  case Op::AtExit:
+    if (I.A >= F.getNumStatics())
+      fail(Id) << "names static variable number " << I.A
+               << ", which does not exist\n";
+    else if (I.Opcode == Op::AtExit &&
+             !llvm::any_of(F.getExitFunctions(), [&](const auto &X) {
+               return X->getExitOf()->Var == F.getStatic(I.A).Var &&
+                      X->getExitOf()->Owner == F.getStatic(I.A).Owner;
+             }))
+      fail(Id) << "registers a static variable without an exit function\n";
+    return;
   case Op::Slot:
     NeedsObjectType();
     return;
@@ -576,7 +592,15 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     return;
   }
   case Op::Return: {
-    QualType Ret = getRepresentation(F.getDecl()->getReturnType());
+    // An exit function returns nothing.
+    QualType Ret = F.getExitOf()
+                       ? QualType()
+                       : getRepresentation(F.getDecl()->getReturnType());
+    if (!Ret) {
+      if (I.Flags == 1)
+        fail(Id) << "returns a value from an exit function\n";
+      return;
+    }
     bool HasValue = !Ret->isVoid() && !Ret->isRecord();
     if (HasValue != (I.Flags == 1)) {
       fail(Id) << (HasValue ? "returns nothing from" : "returns a value from")

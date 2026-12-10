@@ -19,6 +19,10 @@ const char *kir::getName(Op O) {
   case Op::ConstNull:   return "null";
   case Op::String:      return "string";
   case Op::Global:      return "global";
+  case Op::Static:      return "static";
+  case Op::StaticBegin: return "static.begin";
+  case Op::StaticDone:  return "static.done";
+  case Op::AtExit:      return "atexit";
   case Op::Function:    return "function";
   case Op::Slot:        return "slot";
   case Op::Load:        return "load";
@@ -69,6 +73,12 @@ const char *kir::getName(Op O) {
 Function::Function(const FunctionDecl *Decl) : Decl(Decl) {
   Insts.emplace_back();  // value 0 is "no value"
   Types.emplace_back();  // type 0 is "an address"
+}
+
+Function::Function(const StaticLocalRef &S)
+    : Function(S.Owner) {
+  IsExit = true;
+  ExitOf = S;
 }
 
 void Function::getSuccessors(Block B,
@@ -210,6 +220,30 @@ Value Builder::global(const VarDecl *V) {
   return append({Op::Global, 0, 0, Index, 0, 0});
 }
 
+uint32_t Builder::internStatic(const StaticLocalRef &S) {
+  for (uint32_t I = 0; I != F->Statics.size(); ++I)
+    if (F->Statics[I].Var == S.Var && F->Statics[I].Owner == S.Owner)
+      return I;
+  F->Statics.push_back(S);
+  return F->Statics.size() - 1;
+}
+
+Value Builder::staticAddr(const StaticLocalRef &S) {
+  return append({Op::Static, 0, 0, internStatic(S), 0, 0});
+}
+
+Value Builder::staticBegin(const StaticLocalRef &S) {
+  return append({Op::StaticBegin, 0, 0, internStatic(S), 0, 0});
+}
+
+void Builder::staticDone(const StaticLocalRef &S) {
+  append({Op::StaticDone, 0, 0, internStatic(S), 0, 0});
+}
+
+void Builder::atExit(const StaticLocalRef &S) {
+  append({Op::AtExit, 0, 0, internStatic(S), 0, 0});
+}
+
 Value Builder::slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry,
                    uint32_t Count) {
   return append({Op::Slot, static_cast<uint8_t>(ZeroOnEntry),
@@ -344,7 +378,9 @@ void Builder::trap() { append({Op::Trap, 0, 0, 0, 0, 0}); }
 //
 // Blocks are numbered where two have the same name: "if.then.4".
 void Function::print(llvm::raw_ostream &OS) const {
-  OS << "func " << getSymbolName(Decl) << " {\n";
+  OS << "func "
+     << (IsExit ? getSymbolName(ExitOf) + ".exit" : getSymbolName(Decl))
+     << " {\n";
 
   auto BlockName = [&](uint32_t Id) {
     return (llvm::Twine(Blocks[Id].Name) + "." + llvm::Twine(Id)).str();
@@ -360,7 +396,8 @@ void Function::print(llvm::raw_ostream &OS) const {
       OS << "  ";
       bool HasValue = !isTerminator(I.Opcode) && I.Opcode != Op::Store &&
                       I.Opcode != Op::Zero && I.Opcode != Op::Copy &&
-                      I.Opcode != Op::Deallocate;
+                      I.Opcode != Op::Deallocate &&
+                      I.Opcode != Op::StaticDone && I.Opcode != Op::AtExit;
       if ((I.Opcode == Op::Call || I.Opcode == Op::CallIndirect) &&
           (!Types[I.Ty] || Types[I.Ty]->isVoid() || Types[I.Ty]->isRecord()))
         HasValue = false;
@@ -377,6 +414,12 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       case Op::Global:
         OS << ' ' << getSymbolName(Globals[I.A]);
+        break;
+      case Op::Static:
+      case Op::StaticBegin:
+      case Op::StaticDone:
+      case Op::AtExit:
+        OS << ' ' << getSymbolName(Statics[I.A]);
         break;
       case Op::Function:
         OS << ' ' << getSymbolName(Callees[I.A]);

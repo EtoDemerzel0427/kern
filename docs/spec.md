@@ -299,7 +299,7 @@ C++ 对应：C++26 把读取未初始化变量改成了"错误行为"（erroneou
 
 C++ 对应：这样一来，不同翻译单元之间全局变量初始化顺序不确定的问题（static initialization order fiasco）就不存在了。
 
-**目前实现到哪里。** `constexpr` 常量和 `constinit` 变量都有；类的 `static constexpr`、`static constinit` 数据成员和它们是一回事（§5.1）。函数里的 `static` 局部变量还没有。不写 `constexpr` 或 `constinit` 的 `int32_t x = 0;` 报错并说明该写哪个。
+**目前实现到哪里。** `constexpr` 常量、`constinit` 变量和函数里的 `static` 局部变量都有；类的 `static constexpr`、`static constinit` 数据成员和前两种是一回事（§5.1）。不写 `constexpr` 或 `constinit` 的 `int32_t x = 0;` 报错并说明该写哪个。
 
 - 常量是只读数据段里的一个对象：有地址（`&Origin` 是 `const Point*`），可以绑到 `const T&` 上，不能修改。
 - 值必须是编译器现在算得出来的：整数、`bool`、`char`、枚举（任何常量表达式，§10），浮点字面量（可以带负号），字符串字面量 `c"..."`，`nullptr`，以及**没有构造函数、不需要析构的类**，它的每个成员又是上面这些值，没写的成员取默认值或者零。有构造函数的类不行，因为那需要在编译期执行函数，`constexpr` 函数还没有做。所以 `constexpr std::optional<int32_t> none;` 现在写不出来。
@@ -318,8 +318,29 @@ class Log { public: static constinit int32_t lines = 0; };
 - 第一个值的规则和常量完全一样：编译时算出来，能写的值也一样（所以有构造函数的类还不行）。程序开始时它就已经是这个值，`main` 之前不运行任何代码，没有初始化顺序问题。必须有初始值，`constinit int32_t x{};` 是零。
 - 它是变量，不是常量，和 C++ 一样：类型不带 `const`，可以赋值、取地址、绑到 `T&` 上；**不能用在需要常量的地方**（`constexpr` 的初始值、`static_assert`、模板实参、另一个 `constinit` 的初始值），报错时指出是哪个 `constinit` 变量。编译器也不会把它当成已知值折叠，每次都从内存读。
 - 整个程序只有一个对象：每个用到它的模块都放一份（`linkonce_odr global`，可写的数据段），链接器留一份，和 C++ 的 `inline` 变量一样。几个模块改的是同一个对象（`test/modules/constinit.kn`）。改了初始值，用到它的模块重编。
-- 不能用在局部变量、非静态数据成员、函数上，`constexpr constinit` 也不行，都报错并说明。
+- 不能用在普通的局部变量（函数里要写 `static constinit`，见下面）、非静态数据成员、函数上，`constexpr constinit` 也不行，都报错并说明。
 - 没有加锁：多个线程同时改它是数据竞争，和 C++ 一样。
+
+**函数里的 `static` 局部变量。**
+
+```cpp
+const Config& config() {
+    static Config c = load_config();   // 第一次执行到这里时初始化
+    return c;
+}
+```
+
+- 整个程序只有一个对象，函数模板的每个实例各有一个。第一次执行到声明时初始化，初始值可以用参数、可以调用函数，所以 `main` 之前仍然不运行任何代码。
+- 初始化是线程安全的，和 C++ 一样：几个线程同时第一次执行到这里，只有一个线程执行初始值，别的线程等它做完再往下走，看到的是初始化好的对象。初始化好以后，每次经过声明只多一次原子读（acquire）和一次比较。
+- 还没初始化完又执行到同一个声明（初始值直接或间接调用了这个函数自己），程序打印 `kern: a static local variable is used in its own initialization` 后停止。C++ 里这是未定义行为，常见的运行库在这里一直等下去，程序卡死。
+- 初始值是编译器算得出来的值（规则和 `constinit` 一样）时，程序开始时它就已经是这个值，声明处什么都不做，也没有守卫变量。`static constinit` 要求必须这样，算不出来报错。`static const` 和 `static constexpr` 的这种值放在只读数据段。
+- 需要析构的对象在程序退出时（`main` 返回之后）析构，按构造完成的逆序，用 C 库的 `atexit` 登记，和 C++ 一样。`std::panic` 直接终止程序，不析构（§16 第 7 条）。
+- 引用也可以：`static T& r = x;` 第一次执行到时绑定，存的是地址；绑定到临时对象（`static const T& r = T{1};`）时，临时对象活到程序结束。
+- lambda 用外层函数的 `static` 变量不用捕获，和 C++ 一样；写进捕获列表报错。返回它的引用不报错，因为函数返回后它还在；`return x;` 是拷贝，不会被当成 `std::move(x)`。
+- `for (static int32_t i = 0; ...)` 可以写，和 C++ 一样；范围 for 的变量不能是 `static`。
+- 实现：对象和守卫变量都是全局变量。守卫是一个指针宽度的整数：0 是还没初始化，1 是初始化好了，别的值是正在初始化它的线程。符号名是函数的符号、变量在函数里的序号和名字（`_KZ4mainE0_4temp`，守卫是后面加 `.guard`）。只有本模块调用得到的函数（§2.7），它们是内部链接；函数模板的实例、lambda 和别的模块调用得到的函数里的是 `linkonce_odr`，每个用到的模块放一份，链接器留一份，几个模块用的是同一个对象（`test/modules/static-locals.kn`）。
+- 慢路径不用 C++ 运行库的 `__cxa_guard_acquire`，因为 Kern 程序不链接 C++ 运行库。每个目标文件里放一份 `linkonce_odr` 的 `__kern_static_begin` 和 `__kern_static_done`，用整个程序共用的一个 pthread 互斥量和一个条件变量，做法和 libc++abi 一样；锁只在初始化期间用。在 KIR 里是 `static`、`static.begin`、`static.done`、`atexit` 四条指令，析构放在函数附带的"退出函数"里（`test/kir/static-locals.kn`）。
+- 还没有：`static std::initializer_list`（元素在函数的栈上，活不到程序结束，报错）、`static constinit` 引用（报错）。引用总是在第一次执行到时绑定，哪怕它绑定的是全局对象；C++ 编译器会把这种情况做成静态初始化，Kern 这里多一次守卫检查。
 
 ### 3.4 解析方式
 
@@ -1964,6 +1985,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M6（已完成） | `std`：`string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写（§4.5、§11）；为此补上的模板参数默认值、`[[no_unique_address]]`、range-for（§7.2）、字符串字面量（§1）、`operator<=>`（§5.6） | `lib/std/` 下的 `memory.kn`、`vector.kn`、`string_view.kn`、`string.kn`、`hash.kn`、`unordered_map.kn`、`compare.kn`；`test/codegen/run-unique-ptr.kn`、`run-std-vector.kn`、`run-std-string.kn`、`run-unordered-map.kn`、`run-range-for.kn`、`run-compare.kn`；边界检查的代价：`bench/bounds-checks/` |
 | M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③，**已完成**：`vector`、`string`、`unordered_map` 的列表构造函数）；`std::array<T, N>` 和 `std::span`（§4.5，**已完成**） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn`。列表：`test/codegen/run-initializer-list.kn`、`run-initializer-list-rules.kn`、`test/sema/initializer-list.kn`。`array` 和 `span`：`test/codegen/run-std-array.kn`、`run-std-array-rules.kn`、`run-std-array-checks.kn`、`run-std-span.kn`、`test/sema/std-array.kn`、`std-span.kn`、`test/modules/std-array.kn` |
 | M7（已完成） | 返回类型推导（§6，**已完成**）、lambda（§6.1，**已完成**）、函数指针（§4.3，**已完成**）、类模板偏特化（§8.3，**已完成**）、`std::function`（§6.1，**已完成**）、算法（§4.5，**已完成**）、`decltype`（§4.7，**已完成**）、成员函数的引用限定（§5.1，**已完成**）、`optional`/`expected` 的 `transform`、`and_then`、`or_else`、`transform_error`（§9，**已完成**） | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })`。返回类型推导：`test/codegen/run-deduced-return.kn`、`test/sema/deduced-return.kn`、`test/modules/deduced-return.kn`。lambda：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`、`test/sema/lambda.kn`、`test/parse/lambda.kn`、`test/modules/lambda.kn`。函数指针：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`、`test/modules/function-pointer.kn`。偏特化：`test/codegen/run-partial-specialization.kn`、`test/sema/partial-specialization.kn`、`test/parse/partial-specialization.kn`、`test/modules/partial-specialize.kn`。`std::function`：`test/codegen/run-function.kn`、`run-function-empty.kn`、`test/sema/function.kn`。算法：`test/codegen/run-algorithm.kn`、`test/sema/algorithm.kn`、`test/parse/local-hides-template.kn`。`decltype`：`test/codegen/run-decltype.kn`、`run-decltype-order.kn`、`run-decltype-auto.kn`、`test/sema/decltype.kn`、`test/modules/decltype.kn`。引用限定：`test/codegen/run-ref-qualifiers.kn`、`test/sema/ref-qualifiers.kn`。组合操作：`test/codegen/run-optional-monadic.kn`、`test/sema/optional-monadic.kn` |
+| 类的基础（已完成，M7 之后） | 成员类型别名、嵌套类、静态成员、`mutable`、`friend`（§5）；`constinit`、函数里的 `static` 局部变量（§3.3） | `test/codegen/run-static-members.kn`、`run-mutable.kn`、`run-friends.kn`、`run-constinit.kn`、`run-static-locals.kn`、`run-static-local-threads.kn`；`test/sema` 和 `test/modules` 下同名的测试；`test/kir/static-locals.kn` |
 | M8 | §5.7 | 虚函数和 vtable |
 
 ---

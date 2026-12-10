@@ -1073,7 +1073,7 @@ void Parser::noteTravellingNames(size_t Begin) {
 //   record-decl
 //   'extern' "C" type name function-rest
 //   type name function-rest
-//   'constexpr'? type name initializer ';'
+//   ('constinit' | 'constexpr')? type name initializer ';'
 // import-decl:
 //   'import' identifier ('.' identifier)* ';'
 llvm::MutableArrayRef<ImportDecl> Parser::parseImports() {
@@ -3119,18 +3119,27 @@ ParamDecl *Parser::parseParam() {
 }
 
 // var-decl:
-//   'constexpr'? type name initializer ';'
+//   'static'? ('constinit' | 'constexpr')? type name initializer ';'
 VarDecl *Parser::parseVarDecl(bool InForInit) {
   llvm::SMLoc Start = cur().getLocation();
 
-  if (cur().is(tok::kw_static)) {
-    errorAtCur("static local variables are not implemented yet");
-    return nullptr;
-  }
+  // "static T x = f();": one object, initialized the first time control
+  // gets here (spec §3.3).
+  bool IsStatic = tryConsume(tok::kw_static);
+  bool IsConstinit = false;
   if (cur().is(tok::kw_constinit)) {
-    errorAtCur("'constinit' is for a variable outside every function, at "
-               "namespace scope or 'static' in a class; a local variable "
-               "is made each time its declaration runs");
+    if (!IsStatic) {
+      errorAtCur("'constinit' is for a variable that is not made each time "
+                 "its declaration runs: write 'static constinit' in a "
+                 "function");
+      return nullptr;
+    }
+    consume();
+    IsConstinit = true;
+  }
+  if (IsConstinit && cur().is(tok::kw_constexpr)) {
+    errorAtCur("a declaration is 'constexpr', a constant, or 'constinit', a "
+               "variable, not both");
     return nullptr;
   }
   bool IsConstexpr = tryConsume(tok::kw_constexpr);
@@ -3149,7 +3158,12 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
     return nullptr;
   }
   Token Name = consume();
-  VarDecl *V = parseVarDeclAfterName(Start, IsConstexpr, Type, Name, InForInit);
+  VarDecl *V = parseVarDeclAfterName(Start, IsConstexpr, Type, Name, InForInit,
+                                     IsStatic);
+  if (V && IsStatic)
+    V->setStaticLocal();
+  if (V && IsConstinit)
+    V->setConstinit();
   if (V)
     noteLocalName(V->getName());
   return V;
@@ -3164,7 +3178,7 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
 // recognized here so that each gets an error saying what to write instead.
 VarDecl *Parser::parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
                                        TypeRepr *Type, Token Name,
-                                       bool InForInit) {
+                                       bool InForInit, bool IsStatic) {
   VarDecl::InitStyle Style = VarDecl::InitStyle::None;
   llvm::SmallVector<Expr *, 2> Args;
 
@@ -3190,9 +3204,10 @@ VarDecl *Parser::parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
     return nullptr;
   } else if (InForInit && cur().is(tok::colon)) {
     // "for (T x : range)": each time round x is "*<begin>" (RangeForStmt).
-    if (IsConstexpr) {
-      error(Start, "the variable of a range-based for cannot be 'constexpr': "
-                   "it is a different element each time round");
+    if (IsConstexpr || IsStatic) {
+      error(Start, "the variable of a range-based for cannot be '" +
+                       llvm::Twine(IsStatic ? "static" : "constexpr") +
+                       "': it is a different element each time round");
       return nullptr;
     }
     llvm::SMRange At = Name.getRange();

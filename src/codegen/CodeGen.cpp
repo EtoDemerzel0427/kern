@@ -71,6 +71,30 @@ private:
   /// module that names it has a copy, and the linker keeps one.
   llvm::GlobalVariable *getGlobal(const VarDecl *V);
   llvm::Constant *constantOf(const ConstValue *V, QualType T);
+
+  //===--- Static local variables (spec §3.3) -----------------------------===//
+
+  /// One object for the program: in the object file of the function if
+  /// only that module has the function, otherwise in every module that
+  /// has it, and the linker keeps one.
+  llvm::GlobalValue::LinkageTypes staticLinkage(const StaticLocalRef &S);
+  llvm::GlobalVariable *getStatic(const StaticLocalRef &S);
+  /// 0 until the variable is initialized, then 1; meanwhile, which thread
+  /// is initializing it.
+  llvm::GlobalVariable *getStaticGuard(const StaticLocalRef &S);
+  llvm::Function *getStaticExit(const StaticLocalRef &S);
+  /// The part of kir::Op::StaticBegin and StaticDone that is the same for
+  /// every variable: functions that every module has, and the linker
+  /// keeps one of. One lock for all variables, as in the C++ runtime
+  /// libraries; it is taken only until the variables are initialized.
+  llvm::Function *getStaticBegin();
+  llvm::Function *getStaticDone();
+  /// The lock, and the condition threads wait on for an initialization.
+  std::pair<llvm::GlobalVariable *, llvm::GlobalVariable *> getStaticLock();
+  llvm::FunctionCallee getLibC(llvm::StringRef Name, llvm::Type *Ret,
+                               llvm::ArrayRef<llvm::Type *> Params);
+  llvm::Value *emitStaticBegin(const StaticLocalRef &S);
+
   void emitFunction(const kir::Function &F);
   /// Returns the value the instruction computes, or null if it has none.
   llvm::Value *emitInst(const kir::Function &F, const kir::Inst &I);
@@ -546,22 +570,27 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
 
 void CodeGen::emitFunction(const kir::Function &F) {
   const FunctionDecl *Decl = F.getDecl();
-  CurFn = getFunction(Decl);
-  // Only here, where the function gets its body: no other module can call
-  // it (spec §2.7), so the symbol stays in this object file and the
-  // optimizer is free to inline every call and drop the function.
-  if ((Decl->isInternal() || Decl->isInClosure()) && !Decl->isMadeByUsers())
-    CurFn->setLinkage(llvm::Function::InternalLinkage);
   TrapBlock = nullptr;
   Values.assign(F.getNumInsts(), nullptr);
   Paths.assign(F.getNumInsts(), MemberPath());
+  if (const StaticLocalRef *S = F.getExitOf()) {
+    CurFn = getStaticExit(*S);
+  } else {
+    CurFn = getFunction(Decl);
+    // Only here, where the function gets its body: no other module can
+    // call it (spec §2.7), so the symbol stays in this object file and
+    // the optimizer is free to inline every call and drop the function.
+    if ((Decl->isInternal() || Decl->isInClosure()) && !Decl->isMadeByUsers())
+      CurFn->setLinkage(llvm::Function::InternalLinkage);
 
-  // The definition's parameter names win over the declaration's.
-  unsigned FirstParam =
-      (Decl->getReturnType()->isRecord() ? 1 : 0) + (Decl->isMethod() ? 1 : 0);
-  for (unsigned I = 0; I != Decl->getParams().size(); ++I)
-    if (!Decl->getParams()[I]->getName().empty())
-      CurFn->getArg(FirstParam + I)->setName(Decl->getParams()[I]->getName());
+    // The definition's parameter names win over the declaration's.
+    unsigned FirstParam = (Decl->getReturnType()->isRecord() ? 1 : 0) +
+                          (Decl->isMethod() ? 1 : 0);
+    for (unsigned I = 0; I != Decl->getParams().size(); ++I)
+      if (!Decl->getParams()[I]->getName().empty())
+        CurFn->getArg(FirstParam + I)
+            ->setName(Decl->getParams()[I]->getName());
+  }
 
   // Only the blocks control can reach, each after the blocks that lead to
   // it, so a value is always generated before it is used.
@@ -689,6 +718,18 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return B.CreateGlobalString(F.getString(I.A), ".str");
   case Op::Global:
     return getGlobal(F.getGlobal(I.A));
+  case Op::Static:
+    return getStatic(F.getStatic(I.A));
+  case Op::StaticBegin:
+    return emitStaticBegin(F.getStatic(I.A));
+  case Op::StaticDone:
+    B.CreateCall(getStaticDone(), {getStaticGuard(F.getStatic(I.A))});
+    return nullptr;
+  case Op::AtExit:
+    // In the C library: run at exit, the last registered first.
+    B.CreateCall(getLibC("atexit", B.getInt32Ty(), {B.getPtrTy()}),
+                 {getStaticExit(F.getStatic(I.A))});
+    return nullptr;
   case Op::Function:
     return getFunction(F.getCallee(I.A));
 
@@ -834,6 +875,226 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
 // Operations that need more than one instruction
 //===----------------------------------------------------------------------===//
 
+llvm::GlobalValue::LinkageTypes
+CodeGen::staticLinkage(const StaticLocalRef &S) {
+  // A function made from a template is in every module that uses it, and
+  // so is a lambda's operator() that another module needs (spec §6): a
+  // lambda in a function another module can call may name the variable
+  // from there. Only a function no other module can call keeps it to
+  // itself.
+  return S.Owner->isInternal() && !S.Owner->isMadeByUsers() &&
+                 !S.Owner->isInClosure()
+             ? llvm::GlobalValue::InternalLinkage
+             : llvm::GlobalValue::LinkOnceODRLinkage;
+}
+
+llvm::GlobalVariable *CodeGen::getStatic(const StaticLocalRef &S) {
+  std::string Name = getSymbolName(S);
+  if (llvm::GlobalVariable *Existing = M->getNamedGlobal(Name))
+    return Existing;
+  llvm::Type *Ty;
+  llvm::Align Align;
+  if (S.Object) {
+    Ty = memoryType(S.Object);
+    Align = llvm::Align(getLayout(S.Object).Align);
+  } else { // a reference: the address of the object
+    Ty = B.getPtrTy();
+    Align = M->getDataLayout().getPointerABIAlignment(0);
+  }
+  // A first value the compiler worked out is there from the start; any
+  // other is zero until the variable is initialized.
+  llvm::Constant *Init = S.Init ? constantOf(S.Init, S.Object)
+                                : llvm::Constant::getNullValue(Ty);
+  bool IsConstant =
+      S.Init && S.Ty.isConst() && !hasMutableMember(S.Object);
+  auto *G = new llvm::GlobalVariable(*M, Ty, IsConstant, staticLinkage(S),
+                                     Init, Name);
+  G->setAlignment(Align);
+  return G;
+}
+
+llvm::GlobalVariable *CodeGen::getStaticGuard(const StaticLocalRef &S) {
+  std::string Name = getSymbolName(S) + ".guard";
+  if (llvm::GlobalVariable *Existing = M->getNamedGlobal(Name))
+    return Existing;
+  llvm::Type *Word = M->getDataLayout().getIntPtrType(Context);
+  auto *G = new llvm::GlobalVariable(*M, Word, /*isConstant=*/false,
+                                     staticLinkage(S),
+                                     llvm::ConstantInt::get(Word, 0), Name);
+  G->setAlignment(M->getDataLayout().getPointerABIAlignment(0));
+  return G;
+}
+
+llvm::Function *CodeGen::getStaticExit(const StaticLocalRef &S) {
+  std::string Name = getSymbolName(S) + ".exit";
+  if (llvm::Function *Existing = M->getFunction(Name))
+    return Existing;
+  return llvm::Function::Create(
+      llvm::FunctionType::get(B.getVoidTy(), /*isVarArg=*/false),
+      staticLinkage(S), Name, M.get());
+}
+
+llvm::FunctionCallee CodeGen::getLibC(llvm::StringRef Name, llvm::Type *Ret,
+                                      llvm::ArrayRef<llvm::Type *> Params) {
+  return M->getOrInsertFunction(
+      Name, llvm::FunctionType::get(Ret, Params, /*isVarArg=*/false));
+}
+
+std::pair<llvm::GlobalVariable *, llvm::GlobalVariable *>
+CodeGen::getStaticLock() {
+  // pthread_mutex_t and pthread_cond_t, made with PTHREAD_MUTEX_INITIALIZER
+  // and PTHREAD_COND_INITIALIZER: a signature word and zeros on Darwin,
+  // all zeros elsewhere. 64 bytes hold either of them on every target.
+  auto Make = [&](llvm::StringRef Name, uint64_t DarwinSignature) {
+    if (llvm::GlobalVariable *Existing = M->getNamedGlobal(Name))
+      return Existing;
+    llvm::Type *I64 = B.getInt64Ty();
+    auto *Ty = llvm::StructType::get(
+        Context, {I64, llvm::ArrayType::get(B.getInt8Ty(), 56)});
+    uint64_t Signature =
+        M->getTargetTriple().isOSDarwin() ? DarwinSignature : 0;
+    auto *Init = llvm::ConstantStruct::get(
+        Ty, {llvm::ConstantInt::get(I64, Signature),
+             llvm::ConstantAggregateZero::get(Ty->getElementType(1))});
+    auto *G = new llvm::GlobalVariable(*M, Ty, /*isConstant=*/false,
+                                       llvm::GlobalValue::LinkOnceODRLinkage,
+                                       Init, Name);
+    G->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    G->setAlignment(llvm::Align(8));
+    return G;
+  };
+  return {Make("__kern_static_mutex", 0x32AAABA7),
+          Make("__kern_static_cond", 0x3CB0B1BB)};
+}
+
+llvm::Function *CodeGen::getStaticBegin() {
+  if (llvm::Function *Existing = M->getFunction("__kern_static_begin"))
+    return Existing;
+  llvm::Type *Ptr = B.getPtrTy();
+  llvm::Type *I32 = B.getInt32Ty();
+  llvm::Type *Word = M->getDataLayout().getIntPtrType(Context);
+  llvm::Align WordAlign = M->getDataLayout().getPointerABIAlignment(0);
+  auto *Fn = llvm::Function::Create(
+      llvm::FunctionType::get(B.getInt1Ty(), {Ptr}, /*isVarArg=*/false),
+      llvm::GlobalValue::LinkOnceODRLinkage, "__kern_static_begin", M.get());
+  Fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  Fn->addFnAttr(llvm::Attribute::Cold);
+  Fn->addFnAttr(llvm::Attribute::NoInline);
+  llvm::Value *Guard = Fn->getArg(0);
+  Guard->setName("guard");
+  auto [Mutex, Cond] = getStaticLock();
+
+  // lock
+  // loop:
+  //   switch guard: 0 -> claim it with this thread's id, unlock, true
+  //                 1 -> initialized: unlock, false
+  //                 this thread's id -> initializing itself: stop
+  //                 another id -> wait for the condition, loop
+  llvm::IRBuilder<> RB(llvm::BasicBlock::Create(Context, "entry", Fn));
+  RB.CreateCall(getLibC("pthread_mutex_lock", I32, {Ptr}), {Mutex});
+  llvm::Value *Self = RB.CreatePtrToInt(
+      RB.CreateCall(getLibC("pthread_self", Ptr, {})), Word, "self");
+  auto *Loop = llvm::BasicBlock::Create(Context, "loop", Fn);
+  auto *Claim = llvm::BasicBlock::Create(Context, "claim", Fn);
+  auto *Done = llvm::BasicBlock::Create(Context, "done", Fn);
+  auto *Busy = llvm::BasicBlock::Create(Context, "busy", Fn);
+  auto *Wait = llvm::BasicBlock::Create(Context, "wait", Fn);
+  auto *Again = llvm::BasicBlock::Create(Context, "recursive", Fn);
+  RB.CreateBr(Loop);
+
+  RB.SetInsertPoint(Loop);
+  // Written by the thread that finishes under the lock, read without it
+  // by the fast path: atomic.
+  llvm::LoadInst *State = RB.CreateAlignedLoad(Word, Guard, WordAlign, "state");
+  State->setAtomic(llvm::AtomicOrdering::Monotonic);
+  llvm::SwitchInst *Sw = RB.CreateSwitch(State, Busy, 2);
+  Sw->addCase(llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(Word), 0),
+              Claim);
+  Sw->addCase(llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(Word), 1),
+              Done);
+
+  RB.SetInsertPoint(Claim);
+  RB.CreateAlignedStore(Self, Guard, WordAlign)
+      ->setAtomic(llvm::AtomicOrdering::Monotonic);
+  RB.CreateCall(getLibC("pthread_mutex_unlock", I32, {Ptr}), {Mutex});
+  RB.CreateRet(RB.getTrue());
+
+  RB.SetInsertPoint(Done);
+  RB.CreateCall(getLibC("pthread_mutex_unlock", I32, {Ptr}), {Mutex});
+  RB.CreateRet(RB.getFalse());
+
+  RB.SetInsertPoint(Busy);
+  RB.CreateCondBr(RB.CreateICmpEQ(State, Self), Again, Wait);
+
+  RB.SetInsertPoint(Wait);
+  RB.CreateCall(getLibC("pthread_cond_wait", I32, {Ptr, Ptr}), {Cond, Mutex});
+  RB.CreateBr(Loop);
+
+  // Its initialization got to the declaration again: in C++ undefined
+  // behavior, which waits forever with most runtime libraries.
+  RB.SetInsertPoint(Again);
+  llvm::StringRef Message =
+      "kern: a static local variable is used in its own initialization\n";
+  RB.CreateCall(getLibC("write", Word, {I32, Ptr, Word}),
+                {RB.getInt32(2), RB.CreateGlobalString(Message, ".str"),
+                 llvm::ConstantInt::get(Word, Message.size())});
+  llvm::FunctionCallee Abort = getLibC("abort", B.getVoidTy(), {});
+  llvm::cast<llvm::Function>(Abort.getCallee())
+      ->addFnAttr(llvm::Attribute::NoReturn);
+  RB.CreateCall(Abort);
+  RB.CreateUnreachable();
+  return Fn;
+}
+
+llvm::Function *CodeGen::getStaticDone() {
+  if (llvm::Function *Existing = M->getFunction("__kern_static_done"))
+    return Existing;
+  llvm::Type *Ptr = B.getPtrTy();
+  llvm::Type *I32 = B.getInt32Ty();
+  llvm::Type *Word = M->getDataLayout().getIntPtrType(Context);
+  auto *Fn = llvm::Function::Create(
+      llvm::FunctionType::get(B.getVoidTy(), {Ptr}, /*isVarArg=*/false),
+      llvm::GlobalValue::LinkOnceODRLinkage, "__kern_static_done", M.get());
+  Fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  Fn->addFnAttr(llvm::Attribute::NoInline);
+  Fn->getArg(0)->setName("guard");
+  auto [Mutex, Cond] = getStaticLock();
+  llvm::IRBuilder<> RB(llvm::BasicBlock::Create(Context, "entry", Fn));
+  RB.CreateCall(getLibC("pthread_mutex_lock", I32, {Ptr}), {Mutex});
+  // Release: a thread that sees the 1 without the lock sees the object.
+  RB.CreateAlignedStore(llvm::ConstantInt::get(Word, 1), Fn->getArg(0),
+                        M->getDataLayout().getPointerABIAlignment(0))
+      ->setAtomic(llvm::AtomicOrdering::Release);
+  RB.CreateCall(getLibC("pthread_cond_broadcast", I32, {Ptr}), {Cond});
+  RB.CreateCall(getLibC("pthread_mutex_unlock", I32, {Ptr}), {Mutex});
+  RB.CreateRetVoid();
+  return Fn;
+}
+
+llvm::Value *CodeGen::emitStaticBegin(const StaticLocalRef &S) {
+  // Once the variable is initialized, all it costs is a load: acquire,
+  // so that what the initializing thread wrote is seen.
+  llvm::GlobalVariable *Guard = getStaticGuard(S);
+  llvm::Type *Word = Guard->getValueType();
+  llvm::LoadInst *State =
+      B.CreateAlignedLoad(Word, Guard, Guard->getAlign(), "guard");
+  State->setAtomic(llvm::AtomicOrdering::Acquire);
+  llvm::BasicBlock *Fast = B.GetInsertBlock();
+  auto *Slow = llvm::BasicBlock::Create(Context, "static.check", CurFn);
+  auto *Join = llvm::BasicBlock::Create(Context, "static.checked", CurFn);
+  B.CreateCondBr(B.CreateICmpEQ(State, llvm::ConstantInt::get(Word, 1)), Join,
+                 Slow,
+                 llvm::MDBuilder(Context).createLikelyBranchWeights());
+  B.SetInsertPoint(Slow);
+  llvm::Value *First = B.CreateCall(getStaticBegin(), {Guard});
+  B.CreateBr(Join);
+  B.SetInsertPoint(Join);
+  llvm::PHINode *Result = B.CreatePHI(B.getInt1Ty(), 2, "static.first");
+  Result->addIncoming(B.getFalse(), Fast);
+  Result->addIncoming(First, Slow);
+  return Result;
+}
+
 llvm::BasicBlock *CodeGen::getTrapBlock() {
   // One trap block per function, shared by all checks in it.
   if (!TrapBlock) {
@@ -978,7 +1239,8 @@ std::unique_ptr<llvm::Module> CodeGen::run(const kir::Module &Mod) {
   // declared when a call first refers to it, and the linker finds its
   // definition in that module's object file.
   for (const auto &F : Mod.Functions)
-    getFunction(F->getDecl());
+    if (!F->getExitOf())
+      getFunction(F->getDecl());
   for (const auto &F : Mod.Functions)
     emitFunction(*F);
 

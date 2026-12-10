@@ -1208,7 +1208,7 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
       return {};
     Ty = V->getType();
   } else if (const auto *V = dyn_cast<VarDecl>(D)) {
-    Ty = this->Body->typeOf(V);
+    Ty = varType(V);
   } else if (const auto *P = dyn_cast<ParamDecl>(D)) {
     Ty = P->getType();
   } else if (const auto *F = dyn_cast<FieldDecl>(D)) {

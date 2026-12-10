@@ -232,6 +232,17 @@ std::string kern::getSymbolName(const VarDecl *V) {
   return Name;
 }
 
+std::string kern::getSymbolName(const StaticLocalRef &S) {
+  // As for an enum declared in a function: Z, the function's symbol with
+  // its length in front, E, the variable's number in the function, '_',
+  // the name. Each function made from a template has its own.
+  std::string Symbol = getSymbolName(S.Owner);
+  return ("_KZ" + llvm::Twine(Symbol.size()) + Symbol + "E" +
+          llvm::Twine(S.Var->getIndex()) + "_" +
+          llvm::Twine(S.Var->getName().size()) + S.Var->getName())
+      .str();
+}
+
 std::string kern::getSymbolName(const FunctionDecl *F) {
   if (F->isExternC() || F->isMain())
     return F->getName().str();

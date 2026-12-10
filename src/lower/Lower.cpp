@@ -88,6 +88,13 @@ private:
     popCleanupsTo(Mark);
   }
   void emitLocalVar(const VarDecl *V);
+  /// "static T x = e;": initializes x the first time control gets here.
+  void emitStaticLocal(const VarDecl *V);
+  /// Static local variable V as the current function names it: one of its
+  /// own, or in a lambda, one of an enclosing function.
+  StaticLocalRef staticRef(const VarDecl *V) const;
+  /// The address of the object static local variable V names.
+  Value emitStaticAddress(const VarDecl *V);
   /// The start of a constructor: gives every member its initial value, in
   /// declaration order.
   void emitMemberInits(const FunctionDecl *Ctor);
@@ -385,6 +392,9 @@ private:
     size_t ContinueDepth;
   };
   llvm::SmallVector<LoopTargets, 4> Loops;
+  /// The static local variables of the current function to be given an
+  /// exit function once its body is done.
+  llvm::SmallVector<StaticLocalRef, 2> ExitFunctions;
 };
 
 //===----------------------------------------------------------------------===//
@@ -401,6 +411,7 @@ Lowerer::Impl::lower(const FunctionDecl *F, const BodyInfo &FunctionInfo) {
   Cleanups.clear();
   Temporaries.clear();
   Loops.clear();
+  ExitFunctions.clear();
   ConditionalDepth = 0;
 
   B.setInsertPoint(B.createBlock("entry"));
@@ -475,6 +486,15 @@ Lowerer::Impl::lower(const FunctionDecl *F, const BodyInfo &FunctionInfo) {
       B.ret(B.constInt(Int32, 0));
     else
       B.unreachable();
+  }
+
+  // What destroys a static local variable when the program exits.
+  for (const StaticLocalRef &S : ExitFunctions) {
+    kir::Function &Exit = Out->addExitFunction(S);
+    B.reset(Exit);
+    B.setInsertPoint(B.createBlock("entry"));
+    emitDestroy(B.staticAddr(S), S.Object);
+    B.ret();
   }
   return Out;
 }
@@ -574,7 +594,75 @@ void Lowerer::Impl::emitAssign(Value Dest, Value Src, QualType T, bool IsMove) {
 // Statements
 //===----------------------------------------------------------------------===//
 
+StaticLocalRef Lowerer::Impl::staticRef(const VarDecl *V) const {
+  if (CurDecl->isInClosure())
+    if (const StaticLocalRef *S =
+            CurDecl->getParent()->getClosure()->findStatic(V))
+      return *S;
+  const VarInfo &Var = Info->var(V);
+  return {V, CurDecl, Var.Ty, Var.StaticObject, Var.StaticInit};
+}
+
+Value Lowerer::Impl::emitStaticAddress(const VarDecl *V) {
+  StaticLocalRef S = staticRef(V);
+  Value Addr = B.staticAddr(S);
+  // A reference bound to an object that lives on its own holds its
+  // address.
+  if (S.Ty->isReference() && !S.Object)
+    return B.load(Addr, Ctx.getPointerType(S.Ty->getReferent()));
+  return Addr;
+}
+
+void Lowerer::Impl::emitStaticLocal(const VarDecl *V) {
+  StaticLocalRef S = staticRef(V);
+  // A value the compiler worked out is there when the program starts.
+  if (S.Init)
+    return;
+  Block Init = B.createBlock("static.init");
+  Block Done = B.createBlock("static.end");
+  B.branch(B.staticBegin(S), Init, Done);
+  B.setInsertPoint(Init);
+  Value Addr = B.staticAddr(S);
+  {
+    FullExpr Scope(*this, /*Keep=*/false);
+    const VarInfo &Var = Info->var(V);
+    if (S.Ty->isReference()) {
+      const Expr *E = V->getInitArgs()[0];
+      if (!S.Object) // the address of an object that lives on its own
+        B.store(emitReferenceBinding(E), Addr,
+                Ctx.getPointerType(S.Ty->getReferent()));
+      else if (isAggregate(S.Object)) // the temporary it was bound to
+        emitAggregate(E, Addr);
+      else
+        B.store(emitRValue(E), Addr, S.Object);
+    } else if (Var.Init) { // "static T x{a, b};" for a class
+      emitInit(Var.Init, Addr, S.Ty);
+    } else if (!V->getInitArgs().empty()) {
+      emitInit(V->getInitArgs()[0], Addr, S.Ty);
+    } else if (V->getInitStyle() == VarDecl::InitStyle::None) {
+      emitDefaultInit(Addr, S.Ty);
+    } else {
+      B.zero(Addr, S.Ty);
+    }
+  }
+  // Registered once the object exists, so objects are destroyed in the
+  // reverse order of their construction, as in C++.
+  if (S.Object && needsDestruction(S.Object)) {
+    if (!llvm::any_of(ExitFunctions,
+                      [&](const StaticLocalRef &E) { return E.Var == V; }))
+      ExitFunctions.push_back(S);
+    B.atExit(S);
+  }
+  B.staticDone(S);
+  B.jump(Done);
+  B.setInsertPoint(Done);
+}
+
 void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
+  if (V->isStaticLocal()) {
+    emitStaticLocal(V);
+    return;
+  }
   const VarInfo &Var = Info->var(V);
   QualType T = Var.Ty;
   // "for (x : f().items())": the temporaries of what is looped over are
@@ -1309,6 +1397,8 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     // A constant at namespace scope is an object in the program's data.
     if (const auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal())
       return B.global(V);
+    if (const auto *V = dyn_cast<VarDecl>(D); V && V->isStaticLocal())
+      return emitStaticAddress(V);
     // For a reference this is the address of the object it is bound to.
     return Locals.lookup(D);
   }

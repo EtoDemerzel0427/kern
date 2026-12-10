@@ -334,7 +334,8 @@ private:
   VarDecl *parseVarDecl(bool InForInit = false);
   /// The rest of a variable declaration once its name has been consumed.
   VarDecl *parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
-                                 TypeRepr *Type, Token Name, bool InForInit);
+                                 TypeRepr *Type, Token Name, bool InForInit,
+                                 bool IsStatic = false);
   /// AfterTypename: the 'typename' in front has been consumed already.
   TypeRepr *parseType(bool AfterTypename = false);
   /// Set by 'typename' in an expression until the type behind it is read.

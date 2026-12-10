@@ -15,8 +15,6 @@ void f() {
     // CHECK: banned-forms.kn:[[@LINE-1]]:11: error: an assignment cannot be used as a condition
     while (a += 1) { }
     // CHECK: banned-forms.kn:[[@LINE-1]]:14: error: an assignment cannot be used as a condition
-    static int32_t s = 0;
-    // CHECK: banned-forms.kn:[[@LINE-1]]:5: error: static local variables are not implemented yet
 }
 
 // CHECK-NOT: error:

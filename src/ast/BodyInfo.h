@@ -123,6 +123,12 @@ struct VarInfo {
   /// way of initializing an object from a list. Null otherwise: the
   /// initializer is the one that was written.
   Expr *Init = nullptr;
+  /// For a static local variable: its first value, if the compiler could
+  /// work it out; then nothing is done when control first gets there.
+  const ConstValue *StaticInit = nullptr;
+  /// For a static local variable: what its storage holds (see
+  /// StaticLocalRef::Object).
+  QualType StaticObject;
 };
 
 /// What semantic analysis finds out about one entry of a constructor's

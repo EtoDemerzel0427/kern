@@ -1,0 +1,27 @@
+export template <typename T> int32_t tally() {
+    static int32_t count = 0;
+    return ++count;
+}
+export int32_t from_geo() { return tally<int32_t>(); }
+
+// The lambda's operator() is made in each module that calls counter<T>().
+export template <typename T> auto counter() {
+    static int32_t made = 0;
+    ++made;
+    return [] { return made * 10; };
+}
+export int32_t geo_counter() { return counter<int32_t>()(); }
+
+export template <typename T> struct Cache {
+    static T& get() {
+        static T value{};
+        return value;
+    }
+};
+export void set_geo(int32_t v) { Cache<int32_t>::get() = v; }
+
+// Computed once, by whichever module gets there first.
+export int32_t computed(int32_t seed) {
+    static int32_t value = seed * 3;
+    return value;
+}

@@ -529,6 +529,9 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
           (User ? " by '" + getSymbolName(User->getDecl()) + "'" : std::string()) +
           " but its body was never checked");
     Out.Functions.push_back(It->second.get());
+    // What destroys its static local variables goes with it.
+    for (const auto &Exit : It->second->getExitFunctions())
+      Out.Functions.push_back(Exit.get());
   };
   forEachDefinition(M, Add);
   // An instantiation belongs to no module in particular: every module that
