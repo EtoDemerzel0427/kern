@@ -1,6 +1,7 @@
 #include "sema/Sema.h"
 
 #include "ast/ASTContext.h"
+#include "ast/Subobjects.h"
 #include "basic/Diagnostic.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
@@ -112,26 +113,88 @@ bool Sema::declaresMember(const RecordDecl *R, llvm::StringRef Name) {
          R->findNested(Name);
 }
 
+namespace {
+/// What C++ member lookup finds in an object ([class.member.lookup]):
+/// the class whose declaration of the name is found, and the bases in
+/// the object that have it. A class nearer the object hides the name in
+/// the bases inside it; two that hide nothing of each other make the
+/// name ambiguous, unless they are the same declaration.
+struct LookupSet {
+  const RecordDecl *Class = nullptr;
+  const RecordDecl *Other = nullptr; // another class: ambiguous
+  llvm::SmallVector<int, 2> Subobjects;
+};
+
+LookupSet lookupMember(const SubobjectGraph &G,
+                       llvm::function_ref<bool(const RecordDecl *)> Declares) {
+  std::vector<std::optional<LookupSet>> Memo(G.size());
+  auto Find = [&](auto &Self, int N) -> LookupSet {
+    if (Memo[N])
+      return *Memo[N];
+    LookupSet S;
+    if (Declares(G[N].Class)) {
+      S.Class = G[N].Class;
+      S.Subobjects.push_back(N);
+      return *(Memo[N] = S);
+    }
+    for (int B : G[N].Bases) {
+      if (B < 0)
+        continue;
+      LookupSet T = Self(Self, B);
+      if (!T.Class)
+        continue;
+      auto Within = [&](const LookupSet &Inner, const LookupSet &Outer) {
+        return llvm::all_of(Inner.Subobjects, [&](int I) {
+          return llvm::any_of(Outer.Subobjects,
+                              [&](int O) { return G.contains(O, I); });
+        });
+      };
+      if (!S.Class || Within(S, T)) {
+        S = T;
+      } else if (!Within(T, S)) {
+        if (S.Class != T.Class && !S.Other)
+          S.Other = T.Class;
+        else if (!S.Other)
+          S.Other = T.Other;
+        for (int I : T.Subobjects)
+          if (!llvm::is_contained(S.Subobjects, I))
+            S.Subobjects.push_back(I);
+      }
+    }
+    return *(Memo[N] = S);
+  };
+  return Find(Find, 0);
+}
+
+/// Whether a member called Name of C is one of each object: a data
+/// member or a member function that is not static.
+bool isPerObject(const RecordDecl *C, llvm::StringRef Name) {
+  if (C->findField(Name) || C->findFieldPack(Name) ||
+      C->findMemberTemplate(Name))
+    return true;
+  for (const FunctionDecl *M : C->getMethods())
+    if (M->getName() == Name && !M->isStatic())
+      return true;
+  return false;
+}
+} // namespace
+
 const RecordDecl *Sema::findDeclaringClass(const RecordDecl *R,
                                             llvm::StringRef Name,
                                             const RecordDecl *&Other) {
   resolvePendingMethods(R, Name);
   if (declaresMember(R, Name))
     return R;
-  const RecordDecl *Found = nullptr;
-  for (const FieldDecl *F : R->getBaseFields()) {
-    const RecordDecl *Base = RecordDecl::classOf(F);
-    if (!Base)
-      continue;
-    const RecordDecl *In = findDeclaringClass(Base, Name, Other);
-    if (!In)
-      continue;
-    if (!Found)
-      Found = In;
-    else if (!Other)
-      Other = In;
-  }
-  return Found;
+  SubobjectGraph G(R);
+  LookupSet S = lookupMember(G, [&](const RecordDecl *C) {
+    resolvePendingMethods(C, Name);
+    return declaresMember(C, Name);
+  });
+  if (S.Other)
+    Other = S.Other;
+  else if (S.Subobjects.size() > 1 && isPerObject(S.Class, Name))
+    Other = S.Class; // the same class, twice in the object
+  return S.Class;
 }
 
 const RecordDecl *Sema::memberScope(const RecordDecl *R,
@@ -147,6 +210,25 @@ bool Sema::checkUnambiguousMember(const RecordDecl *R, llvm::StringRef Name,
   const RecordDecl *C = findDeclaringClass(R, Name, Other);
   if (!C || !Other)
     return true;
+  if (Other == C) {
+    // "struct D : B, C" with B and C both derived from A: two A's. The
+    // first base that has one makes the example.
+    std::string Via = "B";
+    for (const FieldDecl *F : R->getBaseFields())
+      if (const RecordDecl *B = RecordDecl::classOf(F);
+          B && B != C && B->derivesFrom(C)) {
+        Via = B->getName().str();
+        break;
+      }
+    error(Loc, "'" + Name + "' is ambiguous: '" + R->getName() +
+                   "' has more than one '" + C->getName() + "' in it, each "
+                   "with its own '" + Name + "'; name the base it is "
+                   "reached through, as in '" + Via + "::" + Name +
+                   "' for the '" + C->getName() + "' in '" + Via +
+                   "', or make '" + C->getName() + "' a virtual base");
+    note(C->getNameLoc(), "'" + C->getName() + "' is declared here");
+    return false;
+  }
   // C++ reports the same: neither base hides the other's member.
   error(Loc, "'" + Name + "' is ambiguous: bases '" + C->getName() +
                  "' and '" + Other->getName() + "' of '" + R->getName() +
@@ -164,11 +246,10 @@ const RecordDecl *Sema::declaringClass(const RecordDecl *R,
                                        llvm::StringRef Name) {
   if (declaresMember(R, Name))
     return R;
-  for (const FieldDecl *F : R->getBaseFields())
-    if (const RecordDecl *Base = RecordDecl::classOf(F))
-      if (const RecordDecl *C = declaringClass(Base, Name))
-        return C;
-  return nullptr;
+  SubobjectGraph G(R);
+  return lookupMember(G, [&](const RecordDecl *C) {
+           return declaresMember(C, Name);
+         }).Class;
 }
 
 Decl *Sema::findMemberType(const RecordDecl *R, llvm::StringRef Name) {
@@ -981,6 +1062,12 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       for (FunctionDecl *C : R->getConstructors())
         if (C->getBody() && C->getReturnType())
           checkFunctionBody(C);
+        else if (C->isSynthesized())
+          checkSynthesizedBody(C);
+      for (FunctionDecl *C :
+           {R->getCopyConstructor(), R->getMoveConstructor()})
+        if (C && C->isImplicit() && C->isSynthesized())
+          checkSynthesizedBody(C);
       if (FunctionDecl *Dtor = R->getDestructor();
           Dtor && Dtor->getBody() && Dtor->getReturnType())
         checkFunctionBody(Dtor);
@@ -1435,9 +1522,37 @@ std::string Sema::describeField(const FieldDecl *F) {
   return "member '" + F->getName().str() + "'";
 }
 
+void Sema::reportNoDefaultConstructor(const RecordDecl *R, llvm::SMLoc Loc,
+                                      llvm::SMRange Range) {
+  // What stops the compiler from writing one.
+  std::string Why;
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  R->getVirtualBases(Virtual);
+  for (const RecordDecl *V : Virtual)
+    if (Why.empty() && !isDefaultConstructible(V))
+      Why = "its virtual base '" + V->getName().str() +
+            "' cannot be made without arguments";
+  for (const FieldDecl *F : R->getFields())
+    if (Why.empty() && !F->isVirtualBase() && !F->getDefaultInit() &&
+        F->getType() &&
+        (!F->getType()->isRecord() ||
+         !isDefaultConstructible(F->getType()->getRecordDecl())))
+      Why = describeField(F) + " has no default value";
+  error(Loc,
+        "cannot create an object of '" + R->getName() + "' without "
+        "arguments: it has a virtual base, so only a constructor makes its "
+        "objects (spec §5.7), and the compiler writes none because " + Why +
+            "; declare a constructor of '" + R->getName() + "'",
+        Range);
+}
+
 bool Sema::isDefaultConstructible(const RecordDecl *R) const {
   if (R->hasConstructors())
     return const_cast<Sema *>(this)->findDefaultConstructor(R) != nullptr;
+  // A class with virtual bases gets the compiler's default constructor
+  // when it can have one (declareSpecialMembers): without one, it cannot.
+  if (R->hasVirtualBases())
+    return false;
   return findUninitializedField(R) == nullptr;
 }
 
@@ -1619,6 +1734,36 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
   if (R->isUnion()) {
     declareUnionSpecialMembers(R);
     return;
+  }
+  // A class with virtual bases is not an aggregate: its objects are made
+  // by a constructor, which knows whether it makes a whole object
+  // (spec §5.7). Without one declared, the compiler's, if every member
+  // and base can be made without being told how.
+  if (R->hasVirtualBases() && !R->hasConstructors()) {
+    bool Possible = true;
+    for (const FieldDecl *F : R->getFields())
+      if (!F->getDefaultInit() && F->getType() &&
+          (!F->getType()->isRecord() ||
+           !isDefaultConstructible(F->getType()->getRecordDecl())))
+        Possible = false;
+    llvm::SmallVector<const RecordDecl *, 4> Virtual;
+    R->getVirtualBases(Virtual);
+    for (const RecordDecl *V : Virtual)
+      Possible &= isDefaultConstructible(V);
+    if (Possible) {
+      auto *F = Ctx.create<FunctionDecl>(
+          nullptr, R->getName(), R->getNameLoc(),
+          llvm::ArrayRef<ParamDecl *>(), /*Body=*/nullptr,
+          /*IsExternC=*/false, /*IsVariadic=*/false, R->getRange());
+      F->setFunctionKind(FunctionDecl::FunctionKind::Constructor);
+      F->setParent(R);
+      F->setReturnType(Ctx.getVoidType());
+      F->setDefaulted();
+      F->setImplicit();
+      F->setAccess(AccessSpecifier::Public);
+      FunctionDecl *Ctors[] = {F};
+      R->setConstructors(Ctx.copyArray<FunctionDecl *>(Ctors));
+    }
   }
 
   if (R->hasUserSpecialMember()) {
@@ -1868,6 +2013,9 @@ const FieldDecl *Sema::checkBaseInit(const RecordDecl *R,
   for (const FieldDecl *F : R->getBaseFields())
     if (Written.withoutConst() == F->getType())
       return F;
+  // A virtual base anywhere below: the whole object makes it (spec §5.7).
+  if (const FieldDecl *F = findVirtualBaseField(R, Written->getRecordDecl()))
+    return F;
   std::string Bases;
   for (const FieldDecl *F : R->getBaseFields())
     Bases += (Bases.empty() ? "'" : ", '") + toString(F->getType()) + "'";
@@ -1876,6 +2024,23 @@ const FieldDecl *Sema::checkBaseInit(const RecordDecl *R,
             R->getName() + "', whose bases are " + Bases +
             "; a member initializer list names the members and the bases",
         MI.BaseType->getRange());
+  return nullptr;
+}
+
+const FieldDecl *Sema::findVirtualBaseField(const RecordDecl *R,
+                                           const RecordDecl *V) {
+  if (!V || !R->hasVirtualBases())
+    return nullptr;
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  R->getVirtualBases(Virtual);
+  if (!llvm::is_contained(Virtual, V))
+    return nullptr;
+  // Any class below that names it as a virtual base: it is the same one.
+  SubobjectGraph G(R);
+  for (int N = 0; N != G.size(); ++N)
+    for (const FieldDecl *F : G[N].Class->getBaseFields())
+      if (F->isVirtualBase() && RecordDecl::classOf(F) == V)
+        return F;
   return nullptr;
 }
 
@@ -1888,16 +2053,43 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
   llvm::SmallVector<bool, 16> Initialized(Fields.size(), false);
   const FieldDecl *Last = nullptr;
+  // The virtual bases are made first, in the order getVirtualBases gives,
+  // so the list has them first in that order.
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  R->getVirtualBases(Virtual);
+  llvm::SmallPtrSet<const RecordDecl *, 4> VirtualDone;
+  int LastVirtual = -1;
 
   // One member gets its value from the values written for it.
   auto InitOne = [&](const MemberInit &MI, const FieldDecl *Field,
                      llvm::ArrayRef<Expr *> Args) {
     bool Valid = true;
-    if (!Field) {
+    if (Field && Field->isVirtualBase()) {
+      const RecordDecl *V = RecordDecl::classOf(Field);
+      int Rank = llvm::find(Virtual, V) - Virtual.begin();
+      if (!VirtualDone.insert(V).second) {
+        error(MI.NameLoc, "the virtual base '" + V->getName() +
+                              "' is initialized more than once");
+        Valid = false;
+      } else if (Last || Rank < LastVirtual) {
+        error(MI.NameLoc,
+              "the virtual base '" + V->getName() + "' is initialized out "
+              "of order; the virtual bases are initialized first, before the "
+              "other bases and the members, in the order they are met "
+              "going through the bases left to right, so it comes " +
+                  (Last ? "before '" + Last->getName() + "'"
+                        : std::string("earlier")) +
+                  " in the list");
+      } else {
+        LastVirtual = Rank;
+      }
+      if (Field->getParent() == R)
+        Initialized[Field->getIndex()] = true;
+    } else if (!Field) {
       error(MI.NameLoc,
             "'" + R->getName() + "' has no data member '" + MI.Name + "'");
       Valid = false;
-    } else if (Initialized[Field->getIndex()]) {
+    } else if (Field->getParent() == R && Initialized[Field->getIndex()]) {
       error(MI.NameLoc,
             describeField(Field) + " is initialized more than once");
       Valid = false;
@@ -1963,6 +2155,9 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       if (const RecordDecl *B = RecordDecl::classOf(F);
           B && B->getName() == MI.Name)
         NamedBase = F;
+    for (const RecordDecl *V : Virtual)
+      if (!NamedBase && V->getName() == MI.Name)
+        NamedBase = findVirtualBaseField(R, V);
     if (!MI.BaseType && !MI.IsExpansion && NamedBase &&
         !R->findField(MI.Name) && !R->findFieldPack(MI.Name)) {
       InitOne(MI, NamedBase, MI.Args);
@@ -2035,8 +2230,34 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     return;
   }
 
+  // Every virtual base is made by the constructor of the whole object; an
+  // abstract class has no whole objects, so it need not say how.
+  for (const RecordDecl *V : Virtual) {
+    if (VirtualDone.count(V))
+      continue;
+    if (isDefaultConstructible(V)) {
+      markDefaultInitUsed(V);
+      continue;
+    }
+    if (R->isAbstract())
+      continue;
+    error(Ctor->getNameLoc(),
+          "this constructor does not initialize the virtual base '" +
+              V->getName() + "', and " +
+              (V->hasConstructors()
+                   ? std::string("it has no default constructor")
+                   : "its member '" +
+                         findUninitializedField(V)->getName().str() +
+                         "' has no default value") +
+              "; the whole object makes its virtual bases, so add '" +
+              V->getName() + "{...}' to its member initializer list");
+    note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
+  }
+
   // Every member must end up with a value (spec §3.2).
   for (const FieldDecl *F : Fields) {
+    if (F->isVirtualBase())
+      continue;
     if (Initialized[F->getIndex()] || F->getDefaultInit() || !F->getType())
       continue;
     if (F->getType()->isRecord() &&
@@ -2241,11 +2462,11 @@ bool Sema::haveSameParams(const FunctionDecl *A, const FunctionDecl *B) {
   return true;
 }
 
-bool Sema::isCovariantReturn(QualType Over, QualType Base) {
-  if (!Over || !Base)
-    return false;
-  if (Over == Base)
-    return true;
+/// The classes a covariant return converts between: "Circle*" and
+/// "Shape*" give Circle and Shape. Null if the types are not pointers or
+/// references to classes of the same kind.
+static std::pair<const RecordDecl *, const RecordDecl *>
+returnClasses(QualType Over, QualType Base, bool &ConstOk) {
   QualType O, B;
   if (Over->isPointer() && Base->isPointer()) {
     O = Over->getPointee();
@@ -2255,18 +2476,34 @@ bool Sema::isCovariantReturn(QualType Over, QualType Base) {
     O = Over->getReferent();
     B = Base->getReferent();
   } else {
-    return false;
+    return {};
   }
-  // The pointer it returns may promise more constness, never less. The
-  // class it points to is B, or has B at its start: a call through the
-  // base takes the pointer as it is.
-  if (!O->isRecord() || !B->isRecord() || (!B.isConst() && O.isConst()))
+  ConstOk = B.isConst() || !O.isConst();
+  if (!O->isRecord() || !B->isRecord())
+    return {};
+  return {O->getRecordDecl(), B->getRecordDecl()};
+}
+
+bool Sema::isCovariantReturn(QualType Over, QualType Base, llvm::SMLoc Loc) {
+  if (!Over || !Base)
     return false;
-  llvm::SmallVector<const FieldDecl *, 4> Path;
-  if (!O->getRecordDecl()->findBasePath(B->getRecordDecl(), Path))
+  if (Over == Base)
+    return true;
+  // The pointer it returns may promise more constness, never less, and
+  // points to a class with one of the other in it: a call through the
+  // base gets the address of that one (spec §5.7).
+  bool ConstOk = false;
+  auto [O, B] = returnClasses(Over, Base, ConstOk);
+  if (!O || !ConstOk || !O->derivesFrom(B))
     return false;
-  return llvm::all_of(Path,
-                      [](const FieldDecl *F) { return F->getIndex() == 0; });
+  if (O->isAmbiguousBase(B)) {
+    error(Loc, "'" + O->getName() + "' has more than one '" + B->getName() +
+                   "' in it, so a '" + toString(Over) +
+                   "' does not say which '" + toString(Base) +
+                   "' to return through the base");
+    return true; // reported
+  }
+  return true;
 }
 
 bool Sema::requireConcrete(const RecordDecl *R, llvm::SMLoc Loc,
@@ -2284,18 +2521,6 @@ bool Sema::requireConcrete(const RecordDecl *R, llvm::SMLoc Loc,
   return false;
 }
 
-/// Whether a class or one of its bases has a member that holds data.
-static const FieldDecl *findDataMember(const RecordDecl *R) {
-  for (const FieldDecl *F : R->getFields()) {
-    if (!F->isBase())
-      return F;
-    if (const RecordDecl *B = RecordDecl::classOf(F))
-      if (const FieldDecl *Data = findDataMember(B))
-        return Data;
-  }
-  return nullptr;
-}
-
 void Sema::checkBases(const RecordDecl *R) {
   llvm::ArrayRef<FieldDecl *> Bases = R->getBaseFields();
   for (size_t I = 0; I != Bases.size(); ++I) {
@@ -2309,43 +2534,37 @@ void Sema::checkBases(const RecordDecl *R) {
             Bases[I]->getRange());
       note(Base->getNameLoc(), "'" + Base->getName() + "' is declared here");
     }
-    // The bases after the first are interfaces: the data of an object is
-    // in one chain of classes, which starts at the object (spec §5.7).
-    if (I != 0)
-      if (const FieldDecl *Data = findDataMember(Base)) {
+    // "struct D : A, A": which one would 'A' mean? C++ rejects it too.
+    for (size_t J = 0; J != I; ++J)
+      if (RecordDecl::classOf(Bases[J]) == Base) {
         error(Bases[I]->getLoc(),
-              "'" + Base->getQualifiedName() + "' cannot be a base after the "
-              "first: it has data members, and only the first base of a "
-              "class may (spec §5.7); make it the first base, or hold it as "
-              "a member",
+              "'" + Base->getQualifiedName() + "' is named twice as a base "
+              "of '" + R->getName() + "'",
               Bases[I]->getRange());
-        note(Data->getLoc(), "a data member of '" +
-                                 Data->getParent()->getName() + "'");
+        break;
       }
+    // "struct D : B, A" with A also inside B: the direct A can never be
+    // named or converted to. Allowed, as in C++; clang warns too.
+    if (!Bases[I]->isVirtualBase() && R->isAmbiguousBase(Base))
+      warning(Bases[I]->getLoc(),
+                    "the base '" + Base->getQualifiedName() + "' of '" +
+                        R->getName() + "' cannot be reached: '" +
+                        R->getName() + "' has more than one '" +
+                        Base->getName() + "', so naming it or converting "
+                        "to it is ambiguous",
+                    Bases[I]->getRange());
   }
-  // Each class at most once among the bases, at any depth: there is no
-  // virtual inheritance to make two of them one, and with two a
-  // conversion to it would not know which to take.
-  llvm::SmallPtrSet<const RecordDecl *, 8> Seen;
-  bool Reported = false;
-  auto Walk = [&](auto &Self, const RecordDecl *C) -> void {
-    for (const FieldDecl *F : C->getBaseFields()) {
-      const RecordDecl *Base = RecordDecl::classOf(F);
-      if (!Base)
-        continue;
-      if (!Seen.insert(Base).second && !Reported) {
-        Reported = true;
-        error(R->getNameLoc(),
-              "'" + Base->getQualifiedName() + "' is twice among the bases "
-              "of '" + R->getName() + "'; Kern has no virtual inheritance, "
-              "so each class is at most once among the bases of another "
-              "(spec §5.7)");
-        note(Base->getNameLoc(), "'" + Base->getName() + "' is declared here");
-      }
-      Self(Self, Base);
-    }
-  };
-  Walk(Walk, R);
+}
+
+/// The base members of the classes between R and the base at node N, for
+/// a message: "B" or "B::A".
+static std::string describeSubobject(const SubobjectGraph &G, int N) {
+  llvm::SmallVector<const FieldDecl *, 4> Path;
+  G.pathTo(N, Path);
+  std::string Out = G.getClass()->getName().str();
+  for (const FieldDecl *F : Path)
+    Out += " -> " + RecordDecl::classOf(F)->getName().str();
+  return Out;
 }
 
 void Sema::buildVTable(RecordDecl *R) {
@@ -2361,24 +2580,28 @@ void Sema::buildVTable(RecordDecl *R) {
     return;
   }
 
-  // The table of the first base is the start of this one. The tables of
+  // The table of the primary base is the start of this one. The tables of
   // the other bases stay theirs, each with the functions that override
-  // theirs here (RecordDecl::getSecondaryVPtrs).
-  const RecordDecl *Base = R->getBase();
-  llvm::SmallVector<const FunctionDecl *, 8> Slots;
-  if (Base)
-    Slots.assign(Base->getVTable().begin(), Base->getVTable().end());
-  bool BasePolymorphic = !Slots.empty();
-  llvm::SmallVector<RecordDecl::SecondaryVPtr, 2> Secondary;
-  R->getSecondaryVPtrs(Secondary);
-  // What a function here can override: what a call through any base
-  // runs now.
-  llvm::SmallVector<const FunctionDecl *, 16> Candidates(Slots.begin(),
-                                                         Slots.end());
-  for (const RecordDecl::SecondaryVPtr &S : Secondary)
-    for (const FunctionDecl *F : S.Class->getVTable())
-      if (!llvm::is_contained(Candidates, F))
+  // theirs here (getTableSlots).
+  const RecordDecl *Primary = R->getPrimaryBase();
+  llvm::SmallVector<const FunctionDecl *, 8> Slots, Owners;
+  if (Primary) {
+    Slots.assign(Primary->getVTable().begin(), Primary->getVTable().end());
+    Owners.assign(Primary->getVTableOwners().begin(),
+                  Primary->getVTableOwners().end());
+  }
+  bool PrimaryPolymorphic = !Slots.empty();
+  SubobjectGraph Graph(R);
+  // What a function here can override: every virtual function of every
+  // base, at any depth.
+  llvm::SmallVector<const FunctionDecl *, 16> Candidates;
+  bool AnyBasePolymorphic = false;
+  for (int N = 1; N != Graph.size(); ++N) {
+    AnyBasePolymorphic |= Graph[N].Class->isPolymorphic();
+    for (const FunctionDecl *F : Graph[N].Class->getMethods())
+      if (F->isVirtual() && !llvm::is_contained(Candidates, F))
         Candidates.push_back(F);
+  }
 
   llvm::SmallVector<FunctionDecl *, 4> New;
   for (FunctionDecl *M : R->getMethods()) {
@@ -2390,7 +2613,6 @@ void Sema::buildVTable(RecordDecl *R) {
           haveSameParams(C, M))
         Matches.push_back(C);
     if (!Matches.empty()) {
-      llvm::SmallVector<const FunctionDecl *, 4> Overridden;
       bool Keyword = M->isOverrideWritten() || M->isFinal();
       for (const FunctionDecl *Over : Matches) {
         std::string Name = "'" + Over->getParent()->getQualifiedName() +
@@ -2409,37 +2631,36 @@ void Sema::buildVTable(RecordDecl *R) {
           note(Over->getNameLoc(), Name + " is declared here");
           Keyword = true; // once
         }
-        if (!isCovariantReturn(M->getReturnType(), Over->getReturnType())) {
+        if (!isCovariantReturn(M->getReturnType(), Over->getReturnType(),
+                               M->getNameLoc())) {
           error(M->getNameLoc(),
                 "'" + M->getName() + "' returns '" +
                     toString(M->getReturnType()) + "', and " + Name +
                     ", which it overrides, returns '" +
                     toString(Over->getReturnType()) + "'; an override "
                     "returns the same type, or a pointer or reference to a "
-                    "class that has the other one at its start: derived "
-                    "from it through first bases only");
+                    "class derived from the one the other returns");
           note(Over->getNameLoc(), Name + " is declared here");
         }
-        Overridden.push_back(Over);
-        for (const FunctionDecl *O : Over->getOverridden())
-          if (!llvm::is_contained(Overridden, O))
-            Overridden.push_back(O);
       }
       M->setVirtual();
-      M->setOverridden(Ctx.copyArray<const FunctionDecl *>(Overridden));
-      // Its place in this class's own table: the slot of the function of
-      // the first base it overrides, else a new one, so that a call
-      // through this class finds it.
+      M->setOverridden(Ctx.copyArray<const FunctionDecl *>(Matches));
+      // In the slots of the primary base it overrides it is what runs.
+      // Its own place is one of them whose callers can take its result as
+      // it is; else a new one, which callers through this class use, as
+      // they do for a function that only overrides those of other bases.
       std::optional<unsigned> Slot;
       for (unsigned I = 0; I != Slots.size(); ++I)
-        if (llvm::is_contained(Matches, Slots[I]))
-          Slot = I;
-      if (Slot) {
+        if (llvm::is_contained(Matches, Owners[I])) {
+          Slots[I] = M;
+          if (!kern::returnNeedsAdjustment(M->getReturnType(),
+                                     Owners[I]->getReturnType()))
+            Slot = I;
+        }
+      if (Slot)
         M->setVTableIndex(*Slot);
-        Slots[*Slot] = M;
-      } else {
+      else
         New.push_back(M);
-      }
       continue;
     }
     if (M->isVirtualWritten()) {
@@ -2459,7 +2680,6 @@ void Sema::buildVTable(RecordDecl *R) {
   }
 
   FunctionDecl *Dtor = R->getDestructor();
-  bool AnyBasePolymorphic = BasePolymorphic || !Secondary.empty();
   bool Polymorphic = AnyBasePolymorphic || !New.empty() ||
                      (Dtor && Dtor->isVirtualWritten());
   auto CheckDtorKeyword = [&] {
@@ -2477,39 +2697,53 @@ void Sema::buildVTable(RecordDecl *R) {
   }
   // A class with virtual functions has a virtual destructor, written or
   // not: destroying a Circle through a Shape* destroys the Circle.
-  if (!Dtor) {
-    Dtor = Ctx.create<FunctionDecl>(
-        nullptr, R->getName(), R->getNameLoc(), llvm::ArrayRef<ParamDecl *>(),
-        Ctx.create<CompoundStmt>(llvm::ArrayRef<Stmt *>(), R->getRange()),
-        /*IsExternC=*/false, /*IsVariadic=*/false, R->getRange());
-    Dtor->setFunctionKind(FunctionDecl::FunctionKind::Destructor);
-    Dtor->setParent(R);
-    Dtor->setReturnType(Ctx.getVoidType());
-    Dtor->setImplicit();
-    Dtor->setAccess(AccessSpecifier::Public);
-    R->setImplicitDestructor(Dtor);
-  }
+  if (!Dtor)
+    Dtor = createImplicitDestructor(R);
   Dtor->setVirtual();
   CheckDtorKeyword();
-  if (BasePolymorphic)
+  if (PrimaryPolymorphic) {
     Slots[0] = Dtor;
-  else
+  } else {
     Slots.insert(Slots.begin(), Dtor);
+    Owners.insert(Owners.begin(), Dtor);
+  }
   for (FunctionDecl *M : New) {
     M->setVTableIndex(Slots.size());
     Slots.push_back(M);
+    Owners.push_back(M);
   }
   R->setVTable(Ctx.copyArray<const FunctionDecl *>(Slots));
+  R->setVTableOwners(Ctx.copyArray<const FunctionDecl *>(Owners));
 
-  // Abstract: a pure function is what some call through a base runs.
-  for (const FunctionDecl *F : Slots)
-    if (F->isPure() && !R->getPureFunction())
-      R->setPureFunction(F);
-  for (const RecordDecl::SecondaryVPtr &S : Secondary)
-    for (const FunctionDecl *F : S.Class->getVTable())
-      if (const FunctionDecl *Final = R->getFinalOverrider(F);
-          Final->isPure() && !R->getPureFunction())
-        R->setPureFunction(Final);
+  // What every slot of every table runs. Abstract: a pure function is
+  // what some call through a base runs. (Anew: whether R has a pointer to
+  // a table of its own is known only now.)
+  SubobjectGraph Complete(R);
+  llvm::SmallVector<int, 4> VPtrs;
+  Complete.vptrNodes(VPtrs);
+  llvm::SmallPtrSet<const FunctionDecl *, 8> Reported;
+  for (int N : VPtrs) {
+    llvm::SmallVector<VTableSlot, 8> Table;
+    getTableSlots(Complete, N, Table);
+    for (const VTableSlot &S : Table) {
+      if (S.Final.Fn->isPure() && !R->getPureFunction())
+        R->setPureFunction(S.Final.Fn);
+      if (!S.Other.Fn || !Reported.insert(S.Owner).second)
+        continue;
+      // Two classes override it on two ways down to one base, and
+      // neither is derived from the other (spec §5.7).
+      error(R->getNameLoc(),
+            "'" + R->getName() + "' has no single function for '" +
+                S.Owner->getParent()->getName() + "::" + S.Owner->getName() +
+                "': '" + S.Final.Fn->getParent()->getName() + "::" +
+                S.Final.Fn->getName() + "' (in " +
+                describeSubobject(Complete, S.Final.Node) + ") and '" +
+                S.Other.Fn->getParent()->getName() + "::" +
+                S.Other.Fn->getName() + "' (in " +
+                describeSubobject(Complete, S.Other.Node) +
+                ") both override it; override it in '" + R->getName() + "'");
+    }
+  }
 
   // The table names every function in it: those of a class made from a
   // template are needed as soon as its objects can be. (markUsed leaves
@@ -2517,6 +2751,20 @@ void Sema::buildVTable(RecordDecl *R) {
   for (const FunctionDecl *F : Slots)
     if (F->getParent() == R)
       markUsed(F);
+}
+
+FunctionDecl *Sema::createImplicitDestructor(RecordDecl *R) {
+  auto *Dtor = Ctx.create<FunctionDecl>(
+      nullptr, R->getName(), R->getNameLoc(), llvm::ArrayRef<ParamDecl *>(),
+      Ctx.create<CompoundStmt>(llvm::ArrayRef<Stmt *>(), R->getRange()),
+      /*IsExternC=*/false, /*IsVariadic=*/false, R->getRange());
+  Dtor->setFunctionKind(FunctionDecl::FunctionKind::Destructor);
+  Dtor->setParent(R);
+  Dtor->setReturnType(Ctx.getVoidType());
+  Dtor->setImplicit();
+  Dtor->setAccess(AccessSpecifier::Public);
+  R->setImplicitDestructor(Dtor);
+  return Dtor;
 }
 
 bool Sema::haveSameSignature(const FunctionDecl *A, const FunctionDecl *B) {
@@ -3064,6 +3312,34 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   checkInstantiatedMemberInits();
   if (OnBodyChecked && Diags.getNumErrors() == 0 && !OnlyForReturnType)
     OnBodyChecked(F, Info);
+}
+
+void Sema::checkSynthesizedBody(FunctionDecl *F) {
+  if (!BodiesChecked.insert(F).second)
+    return;
+  // What it does with each member and base, and with the virtual bases,
+  // which are its to make too.
+  markUsed(F);
+  const RecordDecl *R = F->getParent();
+  bool IsCopy = F == R->getCopyConstructor();
+  bool IsMove = F == R->getMoveConstructor();
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  R->getVirtualBases(Virtual);
+  for (const RecordDecl *V : Virtual)
+    if (IsCopy || IsMove)
+      markCopyOrMoveUsed(V, IsMove);
+    else
+      markDefaultInitUsed(V);
+  for (const FieldDecl *Field : R->getFields())
+    markDestroyUsed(Field->getType());
+  BodyInfo *Info = Ctx.createBodyInfo(0, 0, 0);
+  if (KeepBodyInfo)
+    F->setBodyInfo(Info);
+  // It evaluates the default member initializers, of a class made from a
+  // template too.
+  checkInstantiatedMemberInits();
+  if (OnBodyChecked && Diags.getNumErrors() == 0 && !OnlyForReturnType)
+    OnBodyChecked(F, *Info);
 }
 
 bool Sema::requireReturnType(FunctionDecl *F, llvm::SMLoc Loc,
@@ -3926,6 +4202,10 @@ void Sema::checkLocalVar(VarDecl *V) {
       Style = VarDecl::InitStyle::Direct;
     switch (Style) {
     case VarDecl::InitStyle::None:
+      if (Ty->isRecord() && Ty->getRecordDecl()->hasVirtualBases()) {
+        reportNoDefaultConstructor(Ty->getRecordDecl(), V->getNameLoc());
+        return;
+      }
       // A scalar must be given a value. A class object may be created
       // without one if all of its members have default values (spec §3.2).
       if (!Ty->isRecord()) {

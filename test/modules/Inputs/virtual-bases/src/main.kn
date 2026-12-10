@@ -1,0 +1,22 @@
+import shapes;
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Tagged : virtual shapes::Node {
+    int32_t tag = 3;
+    Tagged() : shapes::Node{1} {}
+};
+
+// One Node, made here: the whole object makes its virtual bases.
+struct Both : Tagged, shapes::Named {
+    Both() : shapes::Node{4} {}
+    ~Both() override { printf(c"~Both %d\n", id); }
+    int32_t size() const override { return tag; }
+};
+
+int32_t main() {
+    Both b;
+    printf(c"%d\n", shapes::describe(b));
+    printf(c"%d\n", shapes::release(std::make_unique<Both>()));
+    return 0;
+}

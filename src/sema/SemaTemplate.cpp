@@ -1495,6 +1495,11 @@ void Sema::markUsed(const FunctionDecl *F) {
   // "~T() = default;" is a function with an empty body, called like any
   // destructor; the members are destroyed after its body.
   if (R && F->isDefaulted() && !F->isDestructor()) {
+    // A constructor of a class with virtual bases is a function even when
+    // the compiler writes it; one of a class made from a template is
+    // written where it is first used.
+    if (F->isSynthesized() && R->isInstantiated())
+      checkSynthesizedBody(const_cast<FunctionDecl *>(F));
     // Copying a class the compiler's way copies each member its own way,
     // and so on for the other special members.
     bool IsCopy = F == R->getCopyConstructor();
@@ -1557,7 +1562,7 @@ void Sema::markCopyOrMoveUsed(const RecordDecl *R, bool IsMove) {
   }
   if (!Ctor) // not possible at all, which is reported where it is asked for
     return;
-  if (!Ctor->isDefaulted()) {
+  if (!Ctor->isDefaulted() || Ctor->isSynthesized()) {
     markUsed(Ctor);
     // "T(const T&, int32_t n = 0)": every copy passes the default.
     checkDefaultArgs(Ctor, 1, Ctor->getNameLoc());

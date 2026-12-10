@@ -2,6 +2,7 @@
 
 #include "ast/Decl.h"
 #include "ast/Mangle.h"
+#include "ast/Subobjects.h"
 #include "ast/Type.h"
 #include "kir/KIR.h"
 #include "llvm/ADT/APFloat.h"
@@ -43,7 +44,11 @@ private:
   /// only: i1 as a value, a whole byte in memory, which is the C ABI.
   /// A class has a memory type and no value type.
   llvm::Type *memoryType(QualType T);
+  /// The type of a whole object of class R.
   llvm::StructType *recordType(const RecordDecl *R);
+  /// The type of R as a base: without its virtual bases, which the whole
+  /// object has after it (spec §5.7). recordType for a class without.
+  llvm::StructType *baseType(const RecordDecl *R);
   /// Which element of recordType(R) a member is: members that take no
   /// room (FieldDecl::takesNoRoom) are not in it.
   unsigned elementIndex(const RecordDecl *R, unsigned Field);
@@ -52,23 +57,46 @@ private:
 
   //===--- Virtual functions (spec §5.7) ----------------------------------===//
 
-  /// A table of virtual functions of R: Group 0 is its own, the one its
-  /// pointer at the start of the object holds; Group k is the one for
-  /// the k-th base of R that has a pointer of its own
-  /// (RecordDecl::getSecondaryVPtrs). One per class and group, in every
-  /// module that makes objects of R, and the linker keeps one. What the
-  /// object holds is the address of the first function in it; the word
-  /// before that is how far the object starts before the pointer, which
-  /// dynamic_cast<void*> reads.
-  llvm::Constant *getVTable(const RecordDecl *R, unsigned Group = 0);
-  /// How far into an object of R the base that Path leads to is.
-  uint64_t subobjectOffset(const RecordDecl *R,
-                           llvm::ArrayRef<const FieldDecl *> Path);
-  /// A function that calls Target with 'this' moved by Delta bytes: what
-  /// the table of a base elsewhere than the start of the object holds.
-  llvm::Function *getThunk(const FunctionDecl *Target, int64_t Delta);
+  /// A table of virtual functions of R: for node 0 of its subobject graph
+  /// its own, the one its pointer at the start of the object holds; for
+  /// another node with a pointer of its own (SubobjectGraph::vptrNodes),
+  /// the one for that base. One per class and node, in every module that
+  /// makes objects of R, and the linker keeps one. What the object holds
+  /// is the address of the first function in it; the word before that is
+  /// how far the object starts before the pointer, which
+  /// dynamic_cast<void*> reads, and before that, the offset of each
+  /// virtual base, the last first.
+  llvm::Constant *getVTable(const RecordDecl *R, int Node = 0);
+  /// The table for node K of the graph of the class of node C of X's
+  /// graph, while that base of an object of class X is being made
+  /// (Subobjects.h); C = 0, K a node of X's graph, for X's own tables.
+  llvm::Constant *getTable(const SubobjectGraph &X, int C,
+                           const SubobjectGraph &Sub, int K);
+  /// The VTT of X (Subobjects.h).
+  llvm::GlobalVariable *getVTT(const RecordDecl *X);
+  /// How far into a whole object of G's class node N is.
+  uint64_t nodeOffset(const SubobjectGraph &G, int N);
+  /// How far node N is from the top of the tree it is in: the object, or
+  /// a virtual base, which Top is set to.
+  uint64_t offsetInTree(const SubobjectGraph &G, int N, int &Top);
+  /// A function that calls Target with 'this' moved by Delta bytes and,
+  /// if Ret is not null, its result converted to a pointer or reference
+  /// to class Ret: what the table of a base elsewhere than the start of
+  /// the object holds, or a slot whose callers expect a base of what the
+  /// function returns.
+  llvm::Function *getThunk(const FunctionDecl *Target, int64_t Delta,
+                           const RecordDecl *Ret = nullptr);
+  /// The address of the base To in the object at P of class From,
+  /// through the table where it is a virtual base.
+  llvm::Value *emitBaseConversion(llvm::IRBuilder<> &IRB, llvm::Value *P,
+                                  const RecordDecl *From, const RecordDecl *To);
+  /// The version of a constructor or destructor of a class with virtual
+  /// bases for a base of a bigger object: it takes the VTT after 'this'.
+  llvm::Function *getBaseVariant(const FunctionDecl *F);
   /// The address of the pointer to the table in an object of class R.
   llvm::Value *vptrAddress(llvm::Value *Object, const RecordDecl *R);
+  llvm::Value *vptrAddress(llvm::IRBuilder<> &IRB, llvm::Value *Object,
+                           const RecordDecl *R);
   /// What the slot of a pure virtual function points to: it stops the
   /// program. Only a call from the constructor or destructor of an
   /// abstract class gets there.
@@ -166,6 +194,7 @@ private:
   llvm::IRBuilder<> B;
 
   llvm::DenseMap<const RecordDecl *, llvm::StructType *> RecordTypes;
+  llvm::DenseMap<const RecordDecl *, llvm::StructType *> CompleteTypes;
   bool StrictAliasing;
   llvm::MDNode *ByteNode = nullptr;
   llvm::StringMap<llvm::MDNode *> ScalarNodes;
@@ -220,6 +249,27 @@ llvm::Type *CodeGen::memoryType(QualType T) {
 // order. LLVM computes offsets and padding from the target's data layout,
 // using the same rules as C, so the layout matches the equivalent C struct.
 llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
+  if (!R->hasVirtualBases())
+    return baseType(R);
+  llvm::StructType *&Ty = CompleteTypes[R];
+  if (Ty)
+    return Ty;
+  // The class as a base, then each virtual base as a base.
+  llvm::SmallVector<llvm::Type *, 4> Elements = {baseType(R)};
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  R->getVirtualBases(Virtual);
+  for (const RecordDecl *V : Virtual)
+    Elements.push_back(baseType(V));
+  llvm::StructType *Result =
+      llvm::StructType::create(Context, Elements, getStructName(R));
+  assert(M->getDataLayout().getTypeAllocSize(Result) ==
+             getLayout(R->getType()).Size &&
+         "the front end and LLVM lay the class out differently");
+  CompleteTypes[R] = Result;
+  return Result;
+}
+
+llvm::StructType *CodeGen::baseType(const RecordDecl *R) {
   llvm::StructType *&Ty = RecordTypes[R];
   if (Ty)
     return Ty;
@@ -244,6 +294,8 @@ llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
       if (F->isArray() && !F->takesNoRoom()) // std::array's elements
         Elements.push_back(
             llvm::ArrayType::get(memoryType(F->getType()), F->getCount()));
+      else if (F->isBase() && !F->takesNoRoom() && RecordDecl::classOf(F))
+        Elements.push_back(baseType(RecordDecl::classOf(F)));
       else if (!F->takesNoRoom())
         Elements.push_back(memoryType(F->getType()));
     }
@@ -251,13 +303,14 @@ llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
   // An object takes at least one byte (spec §5.1).
   if (Elements.empty())
     Elements.push_back(B.getInt8Ty());
-  llvm::StructType *Result =
-      llvm::StructType::create(Context, Elements, getStructName(R));
+  llvm::StructType *Result = llvm::StructType::create(
+      Context, Elements,
+      getStructName(R) + (R->hasVirtualBases() ? ".base" : ""));
   // sizeof and alignof were answered by the front end.
   assert(M->getDataLayout().getTypeAllocSize(Result) ==
-             getLayout(R->getType()).Size &&
+             getBaseLayout(R).Size &&
          M->getDataLayout().getABITypeAlign(Result).value() ==
-             getLayout(R->getType()).Align &&
+             getBaseLayout(R).Align &&
          "the front end and LLVM lay the class out differently");
   // Look the slot up again: the recursion above may have grown the map.
   RecordTypes[R] = Result;
@@ -336,74 +389,181 @@ unsigned CodeGen::elementIndex(const RecordDecl *R, unsigned Field) {
 }
 
 llvm::Value *CodeGen::vptrAddress(llvm::Value *Object, const RecordDecl *R) {
-  // The base is at the start of the object, so the pointer is where the
-  // first class with virtual functions in the chain has it.
+  return vptrAddress(B, Object, R);
+}
+
+llvm::Value *CodeGen::vptrAddress(llvm::IRBuilder<> &IRB, llvm::Value *Object,
+                                  const RecordDecl *R) {
+  // The primary base is at the start of the object, so the pointer is
+  // where the first class in the chain that has one has it.
   while (!R->introducesVPtr())
-    R = R->getBase();
+    R = R->getPrimaryBase();
   unsigned Index = 0;
   for (unsigned I = 0; I != R->getVPtrPosition(); ++I)
     Index += !R->getFields()[I]->takesNoRoom();
-  return B.CreateStructGEP(recordType(R), Object, Index, "vptr");
+  return IRB.CreateStructGEP(baseType(R), Object, Index, "vptr");
 }
 
-uint64_t CodeGen::subobjectOffset(const RecordDecl *R,
-                                  llvm::ArrayRef<const FieldDecl *> Path) {
+uint64_t CodeGen::offsetInTree(const SubobjectGraph &G, int N, int &Top) {
   uint64_t Offset = 0;
-  for (const FieldDecl *F : Path)
-    Offset += fieldOffset(F->getParent(), F->getIndex());
+  while (G[N].Parent >= 0) {
+    Offset += fieldOffset(G[G[N].Parent].Class, G[N].Via->getIndex());
+    N = G[N].Parent;
+  }
+  Top = N;
   return Offset;
 }
 
-llvm::Constant *CodeGen::getVTable(const RecordDecl *R, unsigned Group) {
-  std::string Name = "_KTV" + getClassSymbol(R);
-  if (Group)
-    Name += "_" + std::to_string(Group);
-  llvm::GlobalVariable *V = M->getGlobalVariable(Name, true);
-  if (!V) {
-    llvm::SmallVector<llvm::Constant *, 8> Slots;
-    int64_t Top = 0;
-    if (Group == 0) {
-      // Each function is of R or of a first base, at the start.
-      for (const FunctionDecl *F : R->getVTable())
-        Slots.push_back(F->isPure() ? getPureVirtual() : getFunction(F));
-    } else {
-      llvm::SmallVector<RecordDecl::SecondaryVPtr, 2> Secondary;
-      R->getSecondaryVPtrs(Secondary);
-      const RecordDecl::SecondaryVPtr &S = Secondary[Group - 1];
-      uint64_t At = subobjectOffset(R, S.Path);
-      Top = -int64_t(At);
-      // The layout of the base's table, with what R runs for each slot;
-      // that function wants 'this' where its own class is in R.
-      for (const FunctionDecl *F : S.Class->getVTable()) {
-        const FunctionDecl *Final = R->getFinalOverrider(F);
-        if (Final->isPure()) {
-          Slots.push_back(getPureVirtual());
-          continue;
-        }
-        llvm::SmallVector<const FieldDecl *, 4> Path;
-        R->findBasePath(Final->getParent(), Path);
-        int64_t Delta = int64_t(subobjectOffset(R, Path)) - int64_t(At);
-        Slots.push_back(Delta == 0 ? getFunction(Final)
-                                   : getThunk(Final, Delta));
-      }
-    }
-    auto *Array = llvm::ArrayType::get(B.getPtrTy(), Slots.size());
-    auto *Ty = llvm::StructType::get(Context, {B.getInt64Ty(), Array});
-    V = new llvm::GlobalVariable(
-        *M, Ty, /*isConstant=*/true, llvm::GlobalValue::LinkOnceODRLinkage,
-        llvm::ConstantStruct::get(
-            Ty, {B.getInt64(Top), llvm::ConstantArray::get(Array, Slots)}),
-        Name);
-    V->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-  }
-  llvm::Constant *Indices[] = {B.getInt32(0), B.getInt32(1), B.getInt32(0)};
-  return llvm::ConstantExpr::getInBoundsGetElementPtr(V->getValueType(), V,
-                                                      Indices);
+uint64_t CodeGen::nodeOffset(const SubobjectGraph &G, int N) {
+  int Top;
+  uint64_t Offset = offsetInTree(G, N, Top);
+  if (Top == 0)
+    return Offset;
+  // A virtual base: an element of the whole object, after the class.
+  const RecordDecl *X = G.getClass();
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  X->getVirtualBases(Virtual);
+  unsigned K = llvm::find(Virtual, G[Top].Class) - Virtual.begin();
+  return Offset + M->getDataLayout()
+                      .getStructLayout(recordType(X))
+                      ->getElementOffset(1 + K);
 }
 
-llvm::Function *CodeGen::getThunk(const FunctionDecl *Target, int64_t Delta) {
+llvm::Constant *CodeGen::getVTable(const RecordDecl *R, int Node) {
+  SubobjectGraph G(R);
+  return getTable(G, 0, G, Node);
+}
+
+llvm::Constant *CodeGen::getTable(const SubobjectGraph &X, int C,
+                                  const SubobjectGraph &Sub, int K) {
+  const RecordDecl *R = X.getClass();
+  // _KTV<R> for R's own table, _KTV<R>_<n> for that of node n of R;
+  // _KTC<R>_<c>_<k> while the base at node c is being made.
+  std::string Name = (C == 0 ? "_KTV" : "_KTC") + getClassSymbol(R);
+  if (C != 0)
+    Name += "_" + std::to_string(C);
+  if (K != 0 || C != 0)
+    Name += "_" + std::to_string(K);
+  llvm::GlobalVariable *V = M->getGlobalVariable(Name, true);
+  if (!V) {
+    int At = mapSubobject(X, C, Sub, K);
+    int64_t Here = nodeOffset(X, At);
+    int64_t Start = nodeOffset(X, C);
+    const RecordDecl *Cls = Sub[K].Class;
+    // Before the functions: where each virtual base of the class is, the
+    // last first, then how far the object starts before this pointer.
+    llvm::SmallVector<const RecordDecl *, 4> Order;
+    Cls->getVBaseTableOrder(Order);
+    llvm::SmallVector<llvm::Constant *, 4> VBases;
+    for (const RecordDecl *Base : llvm::reverse(Order))
+      VBases.push_back(B.getInt64(
+          int64_t(nodeOffset(X, X.virtualBase(Base))) - Here));
+    llvm::SmallVector<VTableSlot, 8> Table;
+    getTableSlots(Sub, K, Table);
+    llvm::SmallVector<llvm::Constant *, 8> Slots;
+    for (const VTableSlot &S : Table) {
+      if (S.Final.Fn->isPure()) {
+        Slots.push_back(getPureVirtual());
+        continue;
+      }
+      // The function wants 'this' where its class is; a caller through
+      // the slot may want the result as a base of what it returns.
+      int64_t Delta =
+          int64_t(nodeOffset(X, mapSubobject(X, C, Sub, S.Final.Node))) - Here;
+      const RecordDecl *Ret = nullptr;
+      if (!S.Final.Fn->isDestructor() &&
+          returnNeedsAdjustment(S.Final.Fn->getReturnType(),
+                                S.Owner->getReturnType())) {
+        QualType OT = S.Owner->getReturnType();
+        Ret = (OT->isPointer() ? OT->getPointee() : OT->getReferent())
+                  ->getRecordDecl();
+      }
+      Slots.push_back(Delta == 0 && !Ret ? getFunction(S.Final.Fn)
+                                         : getThunk(S.Final.Fn, Delta, Ret));
+    }
+    auto *Array = llvm::ArrayType::get(B.getPtrTy(), Slots.size());
+    llvm::SmallVector<llvm::Type *, 3> Types;
+    llvm::SmallVector<llvm::Constant *, 3> Parts;
+    if (!VBases.empty()) {
+      auto *Offsets = llvm::ArrayType::get(B.getInt64Ty(), VBases.size());
+      Types.push_back(Offsets);
+      Parts.push_back(llvm::ConstantArray::get(Offsets, VBases));
+    }
+    Types.push_back(B.getInt64Ty());
+    Parts.push_back(B.getInt64(Start - Here));
+    Types.push_back(Array);
+    Parts.push_back(llvm::ConstantArray::get(Array, Slots));
+    auto *Ty = llvm::StructType::get(Context, Types);
+    V = new llvm::GlobalVariable(*M, Ty, /*isConstant=*/true,
+                                 llvm::GlobalValue::LinkOnceODRLinkage,
+                                 llvm::ConstantStruct::get(Ty, Parts), Name);
+    V->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  }
+  // The object points at the first function.
+  auto *Ty = llvm::cast<llvm::StructType>(V->getValueType());
+  llvm::Constant *Indices[] = {B.getInt32(0),
+                               B.getInt32(Ty->getNumElements() - 1),
+                               B.getInt32(0)};
+  return llvm::ConstantExpr::getInBoundsGetElementPtr(Ty, V, Indices);
+}
+
+llvm::GlobalVariable *CodeGen::getVTT(const RecordDecl *X) {
+  std::string Name = "_KTT" + getClassSymbol(X);
+  if (llvm::GlobalVariable *V = M->getGlobalVariable(Name, true))
+    return V;
+  SubobjectGraph G(X);
+  llvm::SmallVector<std::pair<int, int>, 8> Entries;
+  getVTTEntries(G, Entries);
+  llvm::SmallVector<llvm::Constant *, 8> Tables;
+  for (auto [N, K] : Entries) {
+    SubobjectGraph Sub(G[N].Class);
+    Tables.push_back(getTable(G, N, Sub, K));
+  }
+  auto *Ty = llvm::ArrayType::get(B.getPtrTy(), Tables.size());
+  auto *V = new llvm::GlobalVariable(*M, Ty, /*isConstant=*/true,
+                                     llvm::GlobalValue::LinkOnceODRLinkage,
+                                     llvm::ConstantArray::get(Ty, Tables),
+                                     Name);
+  V->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  return V;
+}
+
+llvm::Value *CodeGen::emitBaseConversion(llvm::IRBuilder<> &IRB,
+                                         llvm::Value *P, const RecordDecl *From,
+                                         const RecordDecl *To) {
+  llvm::SmallVector<const FieldDecl *, 4> Path;
+  From->findBasePath(To, Path);
+  for (const FieldDecl *F : Path) {
+    const RecordDecl *C = F->getParent();
+    if (!F->isVirtualBase()) {
+      uint64_t Offset = fieldOffset(C, F->getIndex());
+      if (Offset)
+        P = IRB.CreateInBoundsPtrAdd(P, IRB.getInt64(Offset));
+      continue;
+    }
+    // Where the table of the object says the virtual base is.
+    llvm::SmallVector<const RecordDecl *, 4> Order;
+    C->getVBaseTableOrder(Order);
+    unsigned K = llvm::find(Order, RecordDecl::classOf(F)) - Order.begin();
+    llvm::Value *Table =
+        IRB.CreateLoad(IRB.getPtrTy(), vptrAddress(IRB, P, C), "vtable");
+    llvm::Value *Offset = IRB.CreateLoad(
+        IRB.getInt64Ty(),
+        IRB.CreateConstInBoundsGEP1_64(IRB.getInt64Ty(), Table,
+                                       -2 - int64_t(K)),
+        "vbase.offset");
+    P = IRB.CreateInBoundsPtrAdd(P, Offset, "vbase");
+  }
+  return P;
+}
+
+llvm::Function *CodeGen::getThunk(const FunctionDecl *Target, int64_t Delta,
+                                  const RecordDecl *Ret) {
   llvm::Function *Fn = getFunction(Target);
-  std::string Name = "_KTh" + std::to_string(Delta) + "_" + Fn->getName().str();
+  std::string Name = "_KTh" + std::to_string(Delta) + "_";
+  if (Ret)
+    Name += "R" + getClassSymbol(Ret) + "_";
+  Name += Fn->getName().str();
   if (llvm::Function *Existing = M->getFunction(Name))
     return Existing;
   auto *Thunk = llvm::Function::Create(Fn->getFunctionType(),
@@ -416,20 +576,48 @@ llvm::Function *CodeGen::getThunk(const FunctionDecl *Target, int64_t Delta) {
     Args.push_back(&A);
   // 'this' comes after the address of the result, if there is one.
   unsigned This = signatureOf(Target).Ret->isRecord() ? 1 : 0;
-  Args[This] = TB.CreatePtrAdd(Args[This], TB.getInt64(Delta), "this");
+  if (Delta)
+    Args[This] = TB.CreatePtrAdd(Args[This], TB.getInt64(Delta), "this");
   llvm::CallInst *Call = TB.CreateCall(Fn, Args);
   Call->setAttributes(Fn->getAttributes());
-  Call->setTailCallKind(llvm::CallInst::TCK_Tail);
-  if (Fn->getReturnType()->isVoidTy())
+  if (Fn->getReturnType()->isVoidTy()) {
+    Call->setTailCallKind(llvm::CallInst::TCK_Tail);
     TB.CreateRetVoid();
-  else
+    return Thunk;
+  }
+  if (!Ret) {
+    Call->setTailCallKind(llvm::CallInst::TCK_Tail);
     TB.CreateRet(Call);
+    return Thunk;
+  }
+  // "Sheep* clone()" in a slot for "IClone* clone()": the IClone in the
+  // Sheep. A null pointer stays null; a reference is never null.
+  QualType RT = Target->getReturnType();
+  const RecordDecl *From =
+      (RT->isPointer() ? RT->getPointee() : RT->getReferent())->getRecordDecl();
+  if (!RT->isPointer()) {
+    TB.CreateRet(emitBaseConversion(TB, Call, From, Ret));
+    return Thunk;
+  }
+  llvm::BasicBlock *Entry = TB.GetInsertBlock();
+  llvm::BasicBlock *Adjust = llvm::BasicBlock::Create(Context, "adjust", Thunk);
+  llvm::BasicBlock *Done = llvm::BasicBlock::Create(Context, "done", Thunk);
+  TB.CreateCondBr(TB.CreateIsNull(Call), Done, Adjust);
+  TB.SetInsertPoint(Adjust);
+  llvm::Value *Adjusted = emitBaseConversion(TB, Call, From, Ret);
+  llvm::BasicBlock *AdjustEnd = TB.GetInsertBlock();
+  TB.CreateBr(Done);
+  TB.SetInsertPoint(Done);
+  llvm::PHINode *Phi = TB.CreatePHI(TB.getPtrTy(), 2);
+  Phi->addIncoming(Call, Entry);
+  Phi->addIncoming(Adjusted, AdjustEnd);
+  TB.CreateRet(Phi);
   return Thunk;
 }
 
 uint64_t CodeGen::fieldOffset(const RecordDecl *R, unsigned Field) {
   const llvm::StructLayout *Layout =
-      M->getDataLayout().getStructLayout(recordType(R));
+      M->getDataLayout().getStructLayout(baseType(R));
   // A member that takes no room is where the one after it starts.
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
   while (Field != Fields.size() && Fields[Field]->takesNoRoom())
@@ -444,7 +632,7 @@ llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
   if (Found != RecordNodes.end())
     return Found->second;
   const llvm::StructLayout *Layout =
-      M->getDataLayout().getStructLayout(recordType(R));
+      M->getDataLayout().getStructLayout(baseType(R));
   llvm::SmallVector<std::pair<llvm::MDNode *, uint64_t>, 8> Members;
   for (size_t I = 0; I != R->getFields().size(); ++I) {
     if (R->getFields()[I]->takesNoRoom())
@@ -456,7 +644,7 @@ llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
     llvm::MDNode *Member = !T->isRecord()
                                ? scalarNode(T)
                                : T->getRecordDecl()->isUnion() ||
-                                         T->getRecordDecl()->isPolymorphic()
+                                         T->getRecordDecl()->isDynamic()
                                      ? byteNode()
                                      : recordNode(T->getRecordDecl());
     if (Member)
@@ -625,7 +813,9 @@ llvm::AttributeList CodeGen::attributesOf(const Signature &Sig) {
     Object.addAttribute(llvm::Attribute::NonNull);
     if (T->isVoid() || isEmptyClass(T))
       return Object;
-    TypeLayout L = getLayout(T);
+    // A base of a bigger object has its virtual bases elsewhere.
+    TypeLayout L = T->isRecord() ? getBaseLayout(T->getRecordDecl())
+                                 : getLayout(T);
     Object.addDereferenceableAttr(L.Size);
     Object.addAlignmentAttr(L.Align);
     return Object;
@@ -678,7 +868,7 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
   // A function made from a template belongs to no module in particular:
   // every module that uses one has a copy, and the linker keeps one
   // (spec §8.1).
-  if (F->isMadeByUsers() && F->getBody())
+  if (F->isMadeByUsers() && (F->getBody() || F->isSynthesized()))
     Fn->setLinkage(llvm::Function::LinkOnceODRLinkage);
   if (Sig.Ret->isRecord())
     Fn->getArg(0)->setName("result");
@@ -697,6 +887,38 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
   return Fn;
 }
 
+llvm::Function *CodeGen::getBaseVariant(const FunctionDecl *F) {
+  llvm::Function *Whole = getFunction(F);
+  std::string Name = Whole->getName().str() + "$base";
+  if (llvm::Function *Existing = M->getFunction(Name))
+    return Existing;
+  // The same parameters, with the VTT after 'this'.
+  llvm::FunctionType *WholeTy = Whole->getFunctionType();
+  unsigned At = (WholeTy->getReturnType()->isVoidTy() &&
+                 signatureOf(F).Ret->isRecord())
+                    ? 2
+                    : 1;
+  llvm::SmallVector<llvm::Type *, 8> Params(WholeTy->params());
+  Params.insert(Params.begin() + At, B.getPtrTy());
+  auto *Fn = llvm::Function::Create(
+      llvm::FunctionType::get(WholeTy->getReturnType(), Params, false),
+      Whole->getLinkage(), Name, M.get());
+  llvm::AttributeList Attrs = Whole->getAttributes();
+  llvm::SmallVector<llvm::AttributeSet, 8> ParamAttrs;
+  for (unsigned I = 0; I != WholeTy->getNumParams(); ++I) {
+    if (I == At)
+      ParamAttrs.push_back(llvm::AttributeSet());
+    ParamAttrs.push_back(Attrs.getParamAttrs(I));
+  }
+  if (At == WholeTy->getNumParams())
+    ParamAttrs.push_back(llvm::AttributeSet());
+  Fn->setAttributes(llvm::AttributeList::get(Context, Attrs.getFnAttrs(),
+                                             Attrs.getRetAttrs(), ParamAttrs));
+  Fn->getArg(At - 1)->setName("this");
+  Fn->getArg(At)->setName("vtt");
+  return Fn;
+}
+
 void CodeGen::emitFunction(const kir::Function &F) {
   const FunctionDecl *Decl = F.getDecl();
   TrapBlock = nullptr;
@@ -705,7 +927,7 @@ void CodeGen::emitFunction(const kir::Function &F) {
   if (const StaticLocalRef *S = F.getExitOf()) {
     CurFn = getStaticExit(*S);
   } else {
-    CurFn = getFunction(Decl);
+    CurFn = F.isBaseVariant() ? getBaseVariant(Decl) : getFunction(Decl);
     // Only here, where the function gets its body: no other module can
     // call it (spec §2.7), so the symbol stays in this object file and
     // the optimizer is free to inline every call and drop the function.
@@ -714,7 +936,8 @@ void CodeGen::emitFunction(const kir::Function &F) {
 
     // The definition's parameter names win over the declaration's.
     unsigned FirstParam = (Decl->getReturnType()->isRecord() ? 1 : 0) +
-                          (Decl->isMethod() ? 1 : 0);
+                          (Decl->isMethod() ? 1 : 0) +
+                          (F.isBaseVariant() ? 1 : 0);
     for (unsigned I = 0; I != Decl->getParams().size(); ++I)
       if (!Decl->getParams()[I]->getName().empty())
         CurFn->getArg(FirstParam + I)
@@ -895,7 +1118,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
                          : B.CreateInBoundsPtrAdd(A, B.getInt64(Offset),
                                                   Field->getName());
     }
-    return B.CreateStructGEP(recordType(R), A, elementIndex(R, I.B),
+    return B.CreateStructGEP(baseType(R), A, elementIndex(R, I.B),
                              Field->getName());
   }
   case Op::CompleteObject: {
@@ -970,11 +1193,12 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
 
   case Op::Call: {
     const FunctionDecl *Decl = F.getCallee(I.A);
-    llvm::Function *Callee = getFunction(Decl);
+    llvm::Function *Callee =
+        I.Flags == 2 ? getBaseVariant(Decl) : getFunction(Decl);
     llvm::SmallVector<llvm::Value *, 8> Args;
     for (uint32_t Arg : F.getOperands(I.B, I.C))
       Args.push_back(Values[Arg]);
-    if (I.Flags) {
+    if (I.Flags == 1) {
       // Through the table of the object: 'this' comes after the address
       // of the result, if there is one.
       llvm::Value *This = Args[signatureOf(Decl).Ret->isRecord() ? 1 : 0];
@@ -1008,20 +1232,65 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   case Op::Allocate:
     return emitAllocate(A, T);
   case Op::SetVPtr: {
-    // Every pointer to a table in the object, its own and those of its
-    // bases elsewhere than the start.
+    // Every pointer to a table in the whole object: its own, those of its
+    // bases elsewhere than the start, and those of its virtual bases.
     const RecordDecl *R = T->getRecordDecl();
-    B.CreateStore(getVTable(R), vptrAddress(A, R));
-    llvm::SmallVector<RecordDecl::SecondaryVPtr, 2> Secondary;
-    R->getSecondaryVPtrs(Secondary);
-    for (unsigned K = 0; K != Secondary.size(); ++K) {
-      uint64_t At = subobjectOffset(R, Secondary[K].Path);
-      llvm::Value *Base =
-          At ? B.CreateInBoundsPtrAdd(A, B.getInt64(At)) : A;
-      B.CreateStore(getVTable(R, K + 1),
-                    vptrAddress(Base, Secondary[K].Class));
+    SubobjectGraph G(R);
+    llvm::SmallVector<int, 4> VPtrs;
+    G.vptrNodes(VPtrs);
+    for (int N : VPtrs) {
+      uint64_t At = nodeOffset(G, N);
+      llvm::Value *Base = At ? B.CreateInBoundsPtrAdd(A, B.getInt64(At)) : A;
+      B.CreateStore(getVTable(R, N), vptrAddress(Base, G[N].Class));
     }
     return nullptr;
+  }
+  case Op::SetVPtrVTT: {
+    // The same for a base of a bigger object, with the tables its part of
+    // the VTT has. Its virtual bases are where its new table says.
+    const RecordDecl *R = T->getRecordDecl();
+    SubobjectGraph G(R);
+    llvm::SmallVector<int, 4> VPtrs;
+    G.vptrNodes(VPtrs);
+    llvm::SmallVector<const RecordDecl *, 4> Order;
+    R->getVBaseTableOrder(Order);
+    llvm::Value *Primary = nullptr;
+    for (unsigned Idx = 0; Idx != VPtrs.size(); ++Idx) {
+      int N = VPtrs[Idx];
+      llvm::Value *Table = B.CreateLoad(
+          B.getPtrTy(), B.CreateConstInBoundsGEP1_64(B.getPtrTy(), Bv, Idx),
+          "vtt.table");
+      if (Idx == 0)
+        Primary = Table;
+      int Top;
+      uint64_t At = offsetInTree(G, N, Top);
+      llvm::Value *Base = A;
+      if (Top != 0) {
+        unsigned K = llvm::find(Order, G[Top].Class) - Order.begin();
+        llvm::Value *Offset = B.CreateLoad(
+            B.getInt64Ty(),
+            B.CreateConstInBoundsGEP1_64(B.getInt64Ty(), Primary,
+                                         -2 - int64_t(K)),
+            "vbase.offset");
+        Base = B.CreateInBoundsPtrAdd(A, Offset, "vbase");
+      }
+      if (At)
+        Base = B.CreateInBoundsPtrAdd(Base, B.getInt64(At));
+      B.CreateStore(Table, vptrAddress(Base, G[N].Class));
+    }
+    return nullptr;
+  }
+  case Op::VBase: {
+    const RecordDecl *R = T->getRecordDecl();
+    return emitBaseConversion(B, A, R,
+                              RecordDecl::classOf(R->getFields()[I.B]));
+  }
+  case Op::VBaseAt:
+    return B.CreateStructGEP(recordType(T->getRecordDecl()), A, 1 + I.B,
+                             "vbase");
+  case Op::VTT: {
+    llvm::GlobalVariable *V = getVTT(T->getRecordDecl());
+    return B.CreateConstInBoundsGEP2_64(V->getValueType(), V, 0, I.B, "vtt");
   }
   case Op::Deallocate: {
     llvm::FunctionCallee Free = M->getOrInsertFunction(

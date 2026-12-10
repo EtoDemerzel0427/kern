@@ -1,0 +1,77 @@
+// Virtual bases (spec §5.7): deleting through a virtual base with
+// std::unique_ptr, classes made from templates, the compiler's copy
+// constructor and assignment (which assigns a shared base once for each
+// base that has it, as clang does), std::array.
+// The output is what clang++ prints for the same program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+struct Base {
+  int32_t id = 0;
+  virtual int32_t kind() const { return 0; }
+  virtual ~Base() { printf(c"~Base %d\n", id); }
+};
+template<typename T>
+struct Holder : virtual Base {
+  T value{};
+  int32_t kind() const override { return 1; }
+};
+template<typename T>
+struct Tagged : virtual Base {
+  int32_t tag = 5;
+};
+template<typename T>
+struct Both : Holder<T>, Tagged<T> {
+  int32_t kind() const override { return 2 + this->tag; }
+};
+struct Plain { int32_t id = 0; virtual int32_t kind() const { return 0; } };
+template<typename T>
+struct PH : virtual Plain { T value{}; int32_t kind() const override { return 1; } };
+template<typename T>
+struct PT : virtual Plain { int32_t tag = 5; };
+struct CB : PH<double>, PT<double> { int32_t kind() const override { return 2 + tag; } };
+struct Named {
+  int32_t n;
+  Named(int32_t i) : n{i} {}
+  Named(const Named& o) : n{o.n + 100} { printf(c"copy Named\n"); }
+  Named& operator=(const Named& o) { n = o.n + 1000; printf(c"assign Named\n"); return *this; }
+};
+struct VN : virtual Named { VN() : Named{1} {} };
+struct WN : virtual Named { WN() : Named{2} {} };
+struct XN : VN, WN { XN() : Named{3} {} };
+
+int32_t main() {
+  {
+    std::unique_ptr<Base> p = std::make_unique<Both<int64_t>>();
+    p->id = 42;
+    printf(c"kind %d\n", p->kind());
+  }
+  CB b;
+  CB c = b;
+  c.value = 2.5;
+  c.tag = 9;
+  b = c;
+  printf(c"%d %d %d\n", int32_t(b.value * 2.0), b.kind(), b.tag);
+  XN x;
+  XN y = x;
+  printf(c"y %d\n", y.n);
+  y = x;
+  printf(c"y %d\n", y.n);
+  std::array<Both<int32_t>, 2> arr;
+  printf(c"arr %d\n", arr[1].kind());
+  return 0;
+}
+
+// CHECK:      kind 7
+// CHECK-NEXT: ~Base 42
+// CHECK-NEXT: 5 11 9
+// CHECK-NEXT: copy Named
+// CHECK-NEXT: y 103
+// CHECK-NEXT: assign Named
+// CHECK-NEXT: assign Named
+// CHECK-NEXT: y 1003
+// CHECK-NEXT: arr 7
+// CHECK-NEXT: ~Base 0
+// CHECK-NEXT: ~Base 0

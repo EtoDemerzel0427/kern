@@ -1,0 +1,24 @@
+// Virtual bases across modules (spec §5.7): a module reads a virtual base
+// through a class of its own, in an object of a class of the module that
+// imports it, and destroys such an object through the virtual base. A
+// change to the layout of its class compiles the other module again.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/virtual-bases/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD-DAG:  compiling shapes
+// COLD-DAG:  compiling (root)
+// FIRST:      473
+// FIRST-NEXT: 3
+// FIRST-NEXT: ~Both 4
+// FIRST-NEXT: ~Both 4
+
+// RUN: cp %S/Inputs/virtual-bases-edits/node-wider.kn %t/src/shapes/node.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// AGAIN-DAG:  compiling shapes
+// AGAIN-DAG:  compiling (root)
+// SECOND:      483
+// SECOND-NEXT: 3
+// SECOND-NEXT: ~Both 4
+// SECOND-NEXT: ~Both 4

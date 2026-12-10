@@ -137,7 +137,7 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
           Tokens[Colon].is(tok::colon)) {
         size_t B = Colon + 1;
         while (B + 1 < Tokens.size()) {
-          if (Tokens[B].is(tok::kw_public))
+          while (Tokens[B].isOneOf(tok::kw_public, tok::kw_virtual))
             ++B;
           if (B + 1 < Tokens.size() && Tokens[B].is(tok::identifier) &&
               Tokens[B + 1].isNot(tok::coloncolon))
@@ -2216,13 +2216,15 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
         errorAtCur("only public inheritance exists in Kern; write 'public'");
         return nullptr;
       }
-      if (cur().is(tok::kw_virtual)) {
-        errorAtCur("Kern has no virtual inheritance: a class is at most "
-                   "once among the bases of another, so there is never a "
-                   "second copy of it to share");
+      // "virtual public B" or "public virtual B" (spec §5.7).
+      bool Virtual = tryConsume(tok::kw_virtual);
+      bool Public = tryConsume(tok::kw_public);
+      if (!Virtual)
+        Virtual = tryConsume(tok::kw_virtual);
+      if (cur().isOneOf(tok::kw_private, tok::kw_protected)) {
+        errorAtCur("only public inheritance exists in Kern; write 'public'");
         return nullptr;
       }
-      bool Public = tryConsume(tok::kw_public);
       llvm::SMLoc TypeLoc = cur().getLocation();
       TypeRepr *BaseType = parseType();
       if (!BaseType)
@@ -2239,6 +2241,8 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
                                          AccessSpecifier::Public, nullptr,
                                          Bases.size(), rangeFrom(TypeLoc));
       Base->setBase();
+      if (Virtual)
+        Base->setVirtualBase();
       // An empty base takes no room, as in C++.
       Base->setNoUniqueAddress();
       Bases.push_back(Base);
@@ -3171,10 +3175,13 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
                          cur().getText() == Name.getText() &&
                          peek().isNot(tok::less);
         // "Circle() : Shape{1} {}": another type is the base class, which
-        // semantic analysis checks.
+        // semantic analysis checks. So is a qualified name, "io::Shape{1}",
+        // also of a class of another module the parser does not know.
         TypeRepr *BaseType = nullptr;
         llvm::SMLoc BaseLoc = cur().getLocation();
-        if (!Delegates && isTypeName(cur())) {
+        if (!Delegates &&
+            (isTypeName(cur()) || cur().is(tok::coloncolon) ||
+             (cur().is(tok::identifier) && peek().is(tok::coloncolon)))) {
           BaseType = parseType();
           if (!BaseType)
             return nullptr;

@@ -125,6 +125,9 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Field:
   case Op::Outer:
   case Op::CompleteObject:
+  case Op::VBase:
+  case Op::VBaseAt:
+  case Op::VTT:
   case Op::Offset:
   case Op::Allocate:
     return {ValueKind::Address};
@@ -338,13 +341,16 @@ void Verifier::checkCall(uint32_t Id, Block B, uint32_t Pos) {
       return;
     }
     const FunctionDecl *Callee = F.getCallee(I.A);
-    if (I.Flags && !Callee->isVirtual())
+    if (I.Flags == 1 && !Callee->isVirtual())
       fail(Id) << "calls '" << getSymbolName(Callee)
                << "' through the object, and it is not virtual\n";
     for (const ParamDecl *P : Callee->getParams())
       Params.push_back(P->getType());
     Ret = Callee->getReturnType();
     IsMethod = Callee->isMethod();
+    // The base version of a constructor or destructor takes the VTT.
+    if (I.Flags == 2 && !Args.empty())
+      Args.erase(Args.begin() + (Ret && Ret->isRecord() ? 2 : 1));
     IsVariadic = Callee->isVariadic();
     Name = "'" + getSymbolName(Callee) + "'";
   } else {
@@ -519,6 +525,7 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     Use(I.B, ValueKind::Address);
     return;
   case Op::Field:
+  case Op::VBase:
   case Op::Outer: {
     Use(I.A, ValueKind::Address);
     QualType T = F.getType(I.Ty);
@@ -529,11 +536,29 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
                << "', which has "
                << T->getRecordDecl()->getFields().size() << "\n";
     else if (I.Opcode == Op::Outer &&
-             !T->getRecordDecl()->getFields()[I.B]->isBase())
+             (!T->getRecordDecl()->getFields()[I.B]->isBase() ||
+              T->getRecordDecl()->getFields()[I.B]->isVirtualBase()))
       fail(Id) << "goes out of a member of '" << toString(T)
-               << "' that is not a base\n";
+               << "' that is not a base, or a virtual one\n";
+    else if (I.Opcode == Op::Field &&
+             T->getRecordDecl()->getFields()[I.B]->isVirtualBase())
+      fail(Id) << "takes a virtual base of '" << toString(T)
+               << "' as a member; it is where the table says\n";
+    else if (I.Opcode == Op::VBase &&
+             !T->getRecordDecl()->getFields()[I.B]->isVirtualBase())
+      fail(Id) << "takes member " << I.B << " of '" << toString(T)
+               << "' as a virtual base\n";
     return;
   }
+  case Op::VBaseAt:
+    Use(I.A, ValueKind::Address);
+    return;
+  case Op::VTT:
+    return;
+  case Op::SetVPtrVTT:
+    Use(I.A, ValueKind::Address);
+    Use(I.B, ValueKind::Address);
+    return;
   case Op::Offset:
     Use(I.A, ValueKind::Address);
     Use(I.B, ValueKind::Integer);
@@ -591,7 +616,7 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   case Op::SetVPtr: {
     Use(I.A, ValueKind::Address);
     QualType T = F.getType(I.Ty);
-    if (!T || !T->isRecord() || !T->getRecordDecl()->isPolymorphic())
+    if (!T || !T->isRecord() || !T->getRecordDecl()->isDynamic())
       fail(Id) << "sets the table of virtual functions of an object whose "
                   "class has none\n";
     return;

@@ -1,0 +1,58 @@
+// KIR of virtual bases (spec §5.7): a constructor or destructor of a class
+// with virtual bases comes twice. The one for a whole object makes the
+// virtual bases at fixed places and takes the tables of the bases from
+// the VTT; the one for a base of a bigger object leaves the virtual bases
+// alone and gets its part of the VTT after 'this'. Code that only has a
+// pointer finds a virtual base through the table.
+// RUN: %kernc --dump-kir %s | FileCheck %s
+
+struct V {
+  int32_t v;
+  V(int32_t i) : v{i} {}
+  virtual ~V() {}
+};
+struct L : virtual V {
+  int32_t l = 1;
+  L() : V{1} {}
+};
+struct D : L {
+  D() : V{2} {}
+};
+int32_t get(L& l) { return l.v; }
+
+// CHECK-LABEL: func _K1LC {
+// CHECK:         %[[THIS:[0-9]+]] = param ptr 0
+// CHECK-NEXT:    %[[V:[0-9]+]] = vbase.at L %[[THIS]], 0
+// CHECK:         call _K1VC.i32(%[[V]],
+// CHECK-NEXT:    setvptr L %[[THIS]]
+
+// CHECK-LABEL: func _K1LC base {
+// CHECK:         %[[THIS:[0-9]+]] = param ptr 0
+// CHECK-NEXT:    %[[VTT:[0-9]+]] = param ptr 1
+// CHECK-NOT:     call
+// CHECK:         setvptr.vtt L %[[THIS]], %[[VTT]]
+
+// CHECK-LABEL: func _K1LD {
+// CHECK:         %[[V:[0-9]+]] = vbase.at L
+// CHECK-NEXT:    call _K1VD(%[[V]])
+
+// CHECK-LABEL: func _K1LD base {
+// CHECK-NOT:     call
+// CHECK:         return
+
+// CHECK-LABEL: func _K1DC {
+// CHECK:         vbase.at D
+// CHECK:         call _K1VC.i32
+// CHECK:         %[[VTT:[0-9]+]] = vtt D, 0
+// CHECK-NEXT:    call base _K1LC(%{{[0-9]+}}, %[[VTT]])
+// CHECK-NEXT:    setvptr D
+
+// CHECK-LABEL: func _K1DC base {
+// CHECK:         %[[VTT:[0-9]+]] = param ptr 1
+// CHECK:         %[[SUB:[0-9]+]] = offset void* %[[VTT]],
+// CHECK-NEXT:    call base _K1LC(%{{[0-9]+}}, %[[SUB]])
+// CHECK-NEXT:    setvptr.vtt D
+
+// CHECK-LABEL: func _K3get.r1L {
+// CHECK:         %[[V:[0-9]+]] = vbase L %{{[0-9]+}}, base
+// CHECK-NEXT:    field V %[[V]], v

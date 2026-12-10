@@ -1,0 +1,35 @@
+// Several bases with data (spec §5.7): a base after the first has its
+// own table and its data; a class twice among the bases, each copy named
+// through the base in between.
+// The output is what clang++ prints for the same program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char* fmt, ...);
+struct A { int32_t a = 1; virtual int32_t f() const { return a; } virtual ~A() {} };
+struct B { int32_t b = 2; virtual int32_t g() const { return b; } virtual ~B() {} };
+struct C : A, B {
+  int32_t c = 3;
+  int32_t g() const override { return b + c; }
+};
+struct X { int32_t x = 0; };
+struct L : X { };
+struct R : X { };
+struct D : L, R { };
+
+int32_t main() {
+  C obj;
+  B* pb = &obj;
+  printf(c"%d %d %d\n", pb->g(), obj.f(), pb->b);
+  C* back = static_cast<C*>(pb);
+  printf(c"%d\n", back == &obj);
+  D d;
+  d.L::x = 5; d.R::x = 7;
+  L& l = d; R& r = d;
+  printf(c"%d %d %d\n", l.x, r.x, int32_t(sizeof(D)));
+  return 0;
+}
+
+// CHECK:      5 1 2
+// CHECK-NEXT: 1
+// CHECK-NEXT: 5 7 8

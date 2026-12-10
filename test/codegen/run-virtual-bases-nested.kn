@@ -1,0 +1,45 @@
+// Virtual bases of virtual bases (spec §5.7): an empty one, and a class
+// that is both a virtual base and, once more, a base that is not virtual.
+// While each base is being made, calls go to the functions of its class.
+// The output is what clang++ prints for the same program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char* fmt, ...);
+struct Empty {};
+struct V1 { int32_t a = 1; virtual int32_t f() const { return 10; } virtual int32_t g() const { return a; } };
+struct V2 : virtual V1, virtual Empty {
+  int64_t b = 2;
+  V2() { printf(c"V2 f=%d g=%d\n", f(), g()); }
+  int32_t f() const override { return 20; }
+};
+struct M : virtual V2 {
+  int32_t c = 3;
+  M() { printf(c"M f=%d g=%d\n", f(), g()); }
+  int32_t g() const override { return 30 + a; }
+};
+struct N : V1 { int32_t n = 4; int32_t f() const override { return 40; } };
+struct Top : N, M, virtual V1 {
+  int32_t t = 5;
+  Top() { printf(c"Top f=%d g=%d\n", f(), M::g()); }
+  int32_t f() const override { return 50; }
+};
+int32_t main() {
+  Top t;
+  M& m = t; V2& v2 = t; N& n = t;
+  V1& shared = v2;
+  printf(c"%d %d %d %d\n", m.f(), v2.g(), n.f(), shared.a);
+  printf(c"%d\n", static_cast<V1&>(n).a);
+  printf(c"%d\n", dynamic_cast<void*>(&shared) == static_cast<void*>(&t));
+  Top u = t;
+  printf(c"%d %d\n", u.f(), u.M::g());
+  return 0;
+}
+
+// CHECK:      V2 f=20 g=1
+// CHECK-NEXT: M f=20 g=31
+// CHECK-NEXT: Top f=50 g=31
+// CHECK-NEXT: 50 31 50 1
+// CHECK-NEXT: 1
+// CHECK-NEXT: 1
+// CHECK-NEXT: 50 31

@@ -107,7 +107,7 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 - 函数里的 `static` 局部变量：第一次执行到时初始化，线程安全（不依赖 C++ 运行库，用 pthread），初始化中又执行到自己时报错停止；初始值算得出来时不用守卫；程序退出时逆序析构；lambda 不捕获直接用（`run-static-locals.kn`、`run-static-local-threads.kn`，`test/sema/static-locals.kn`，`test/kir/static-locals.kn`，`test/modules/static-locals.kn`）。
 - 默认参数：每次省略都在调用处重新求值，只写在第一个声明上，全有默认值的构造函数就是默认构造函数，模板实例用到才检查，跨模块可以用没导出的名字（`run-default-args.kn`，`test/sema/default-args.kn`，`test/modules/default-args.kn`）。
 - `= delete`：任何函数都能删，参加重载决议、选中报错；删掉的移动构造不退回拷贝（`run-deleted-functions.kn`，`test/sema/deleted-functions.kn`）。委托构造 `T() : T{0} {}`，绕回自己报错（`run-delegating-constructors.kn`，`test/sema/delegating-constructors.kn`）。
-- M8 继承和虚函数：public 基类，第一个放在对象开头、可以有数据，其余是没有数据的接口（`struct Pipe : Resource, IReader, IWriter`，通过接口指针调用、析构、`unique_ptr<IReader>` 释放都对；`test/codegen/run-interfaces.kn` 等）；基类成员可见、同名隐藏、protected 只能经派生类对象访问；`Base{...}` 写在初始化列表最前面，类模板基类只写模板名；`Derived*`/`Derived&` 隐式转成基类，近的基类优先；`static_cast` 向下转换（指针和引用）；`dynamic_cast<void*>`；按值切片报错，要切片写 `Base{d}`（`run-inheritance.kn`，`test/sema/inheritance.kn`，`test/parse/class-errors.kn`，`test/modules/inheritance.kn`）。虚函数：覆盖必须写 `override`，析构函数自动是虚的，抽象类不能有对象，构造/析构期间按当前类分派，`s.Shape::f()` 不经过虚函数表，`unique_ptr<Derived>` 转 `unique_ptr<Base>`（`run-virtual.kn`，`run-pure-virtual.kn`，`test/sema/virtual.kn`，`test/parse/virtual-errors.kn`，`test/kir/virtual.kn`，`test/modules/virtual.kn`）。
+- M8 继承和虚函数：public 基类，多重继承和 C++ 一样，每个基类都可以有数据（`struct Pipe : Resource, IReader, IWriter`，通过任何一个基类的指针调用、析构、`unique_ptr<IReader>` 释放都对；`test/codegen/run-interfaces.kn`、`run-multiple-bases.kn`）；同一个类出现多次时按 C++ 的规则报歧义（`test/sema/virtual-bases.kn`）；虚继承：菱形里共用一个虚基类，由整个对象的构造函数构造，构造期间的虚调用、拷贝、赋值、模板、跨模块都和 clang 输出一致（`run-virtual-bases*.kn`，`test/kir/virtual-bases.kn`，`test/modules/virtual-bases.kn`）；协变返回可以经过任何基类（`run-covariant.kn`）；基类成员可见、同名隐藏、protected 只能经派生类对象访问；`Base{...}` 写在初始化列表最前面，类模板基类只写模板名；`Derived*`/`Derived&` 隐式转成基类，近的基类优先；`static_cast` 向下转换（指针和引用）；`dynamic_cast<void*>`；按值切片报错，要切片写 `Base{d}`（`run-inheritance.kn`，`test/sema/inheritance.kn`，`test/parse/class-errors.kn`，`test/modules/inheritance.kn`）。虚函数：覆盖必须写 `override`，析构函数自动是虚的，抽象类不能有对象，构造/析构期间按当前类分派，`s.Shape::f()` 不经过虚函数表，`unique_ptr<Derived>` 转 `unique_ptr<Base>`（`run-virtual.kn`，`run-pure-virtual.kn`，`test/sema/virtual.kn`，`test/parse/virtual-errors.kn`，`test/kir/virtual.kn`，`test/modules/virtual.kn`）。
 
 还没有的：友元函数模板、`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`= default` 的 `operator<=>`、`constexpr` 函数（所以有构造函数的类不能做常量）、转换运算符模板、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`、`std::bit_cast`、结构化绑定。里程碑见 `docs/spec.md` §15。
 
@@ -118,7 +118,7 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 | `docs/` | 语言规范、`cpp-pain-log.md` |
 | `src/basic/` | 各阶段共用的基础设施：报错（`DiagnosticEngine`）、token 种类表 |
 | `src/lex/` | 词法分析器 |
-| `src/ast/` | 语法树节点（`Decl`、`Stmt`、`Expr`、`TypeRepr`）、分配节点的 `ASTContext`、打印语法树的 `ASTDumper`、生成模块接口文本的 `Interface` |
+| `src/ast/` | 语法树节点（`Decl`、`Stmt`、`Expr`、`TypeRepr`）、分配节点的 `ASTContext`、打印语法树的 `ASTDumper`、生成模块接口文本的 `Interface`、对象里每一份基类和最终覆盖函数的 `Subobjects` |
 | `src/parse/` | 语法分析器：手写的递归下降，把 token 数组变成语法树 |
 | `src/sema/` | 语义分析：名字查找、类型检查、隐式转换。函数体的语法树只读，查出来的结果记在树旁边的 `BodyInfo` 里（`src/ast/BodyInfo.h`） |
 | `src/kir/` | KIR：Kern 自己的中间表示，每个函数一个控制流图，语言自动做的事（析构、拷贝、转换）都是显式的指令。`kernc --dump-kir` 打印它 |

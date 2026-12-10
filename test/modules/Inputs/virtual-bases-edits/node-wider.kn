@@ -1,0 +1,21 @@
+import std;
+
+export struct Node {
+    int32_t id;
+    Node(int32_t i) : id{i} {}
+    virtual ~Node() {}
+    virtual int32_t size() const { return 1; }
+};
+
+// A member before the name moves it.
+export struct Named : virtual Node {
+    int64_t extra = 0;
+    int32_t name = 8;
+    Named() : Node{0} {}
+};
+
+export int32_t describe(const Named& n) {
+    return n.id * 100 + n.name * 10 + n.size();
+}
+
+export int32_t release(std::unique_ptr<Node> p) { return p->size(); }

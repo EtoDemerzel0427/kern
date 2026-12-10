@@ -141,6 +141,21 @@ bool Sema::isImplicitlyConvertible(QualType From, QualType To) const {
   return false;
 }
 
+bool Sema::checkUnambiguousBase(const RecordDecl *Derived,
+                                const RecordDecl *Base, llvm::SMLoc Loc) {
+  if (!Derived || !Base || Derived == Base ||
+      !Derived->isAmbiguousBase(Base))
+    return true;
+  error(Loc, "'" + Derived->getName() + "' has more than one '" +
+                 Base->getName() + "' in it: two of its bases each have "
+                 "one, so converting to '" + Base->getName() +
+                 "' does not say which; convert to the base in between "
+                 "first, or make '" + Base->getName() +
+                 "' a virtual base (spec §5.7)");
+  note(Base->getNameLoc(), "'" + Base->getName() + "' is declared here");
+  return false;
+}
+
 int Sema::baseDistance(QualType From, QualType To) {
   if (!From || !To || !From->isRecord() || !To->isRecord())
     return -1;
@@ -174,6 +189,12 @@ Expr *Sema::implicitCast(Expr *E, QualType To) {
   To = To.withoutConst();
   if (typeOf(E).getType() == To.getType())
     return E;
+  // "Circle* -> Shape*": only to one Shape.
+  if (QualType From = typeOf(E); From && From->isPointer() && To->isPointer() &&
+                                 From->getPointee()->isRecord() &&
+                                 To->getPointee()->isRecord())
+    checkUnambiguousBase(From->getPointee()->getRecordDecl(),
+                         To->getPointee()->getRecordDecl(), E->getLoc());
   // Nothing is added to the tree: the conversion is noted for E.
   Body->get(E).Converted = To;
   return E;
@@ -897,8 +918,12 @@ Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
   // of the Circle, the same address, so it binds as to its own type.
   bool SameType = From.getType() == Referent.getType() ||
                   baseDistance(From, Referent) > 0;
-  if (From.getType() != Referent.getType() && SameType)
+  if (From.getType() != Referent.getType() && SameType) {
     Body->get(E).BoundBase = Referent->getRecordDecl();
+    if (!checkUnambiguousBase(From->getRecordDecl(), Referent->getRecordDecl(),
+                              E->getLoc()))
+      return nullptr;
+  }
 
   bool ConstOk = Referent.isConst() || !From.isConst();
 
@@ -2499,10 +2524,37 @@ QualType Sema::checkReferenceCast(CastExpr *E, QualType To) {
           E->getOperand()->getRange());
     return {};
   }
+  if (From->isRecord() && Referent->isRecord() &&
+      !checkClassCast(From->getRecordDecl(), Referent->getRecordDecl(), E))
+    return {};
   setType(E, Referent, /*IsLValue=*/!To->isRValueReference());
   if (To->isRValueReference())
     setXValue(E);
   return Referent;
+}
+
+bool Sema::checkClassCast(const RecordDecl *From, const RecordDecl *To,
+                          const CastExpr *E) {
+  if (From == To)
+    return true;
+  if (From->derivesFrom(To))
+    return checkUnambiguousBase(From, To, E->getLoc());
+  if (!To->derivesFrom(From))
+    return true;
+  if (!checkUnambiguousBase(To, From, E->getLoc()))
+    return false;
+  // Where a virtual base is in the object depends on the class of the
+  // whole object, which a cast does not know (no RTTI), as in C++.
+  if (To->isVirtualPath(From)) {
+    error(E->getLoc(),
+          "cannot cast from '" + From->getName() + "' down to '" +
+              To->getName() + "': '" + From->getName() + "' is a virtual "
+              "base of it, or in one, and where a virtual base is in an "
+              "object depends on the class of the whole object (spec §5.7)",
+          E->getRange());
+    return false;
+  }
+  return true;
 }
 
 QualType Sema::checkCast(CastExpr *E) {
@@ -2580,6 +2632,11 @@ QualType Sema::checkCast(CastExpr *E) {
     break;
   }
 
+  if (Ok && BothPointers && From->getPointee()->isRecord() &&
+      To->getPointee()->isRecord() && E->getCastKind() != CastKind::Reinterpret &&
+      !checkClassCast(From->getPointee()->getRecordDecl(),
+                      To->getPointee()->getRecordDecl(), E))
+    return {};
   if (!Ok) {
     std::string Msg = (llvm::Twine("cannot convert '") + toString(From) +
                        "' to '" + toString(To) + "' with ")
@@ -2723,6 +2780,10 @@ const RecordDecl *Sema::qualifiedMemberScope(const MemberExpr *E,
         Self(Self, Base);
   };
   Find(Find, R);
+  if (Named && Named != R && !checkUnambiguousBase(R, Named, E->getQualifierLoc()))
+    return nullptr;
+  if (Named && Named != R)
+    Body->get(E).NamingClass = Named;
   if (Named)
     return checkUnambiguousMember(Named, E->getName(), E->getNameLoc())
                ? memberScope(Named, E->getName())
@@ -2950,6 +3011,13 @@ QualType Sema::checkInitList(InitListExpr *E) {
         setType(E, Ty);
         return Ty;
       }
+    }
+
+    // A class with virtual bases has the compiler's default constructor
+    // when it can (declareSpecialMembers), so here it has none.
+    if (R->hasVirtualBases()) {
+      reportNoDefaultConstructor(R, E->getLoc(), E->getRange());
+      return {};
     }
 
     // A class with a base is not an aggregate (spec §5.5): "Circle{1, 2}"
@@ -3960,8 +4028,17 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
                       (Args.size() == 1 ? " argument" : " arguments"),
             E->getRange());
       for (const FunctionDecl *C : Ctors)
-        if (C->getReturnType())
+        if (C->getReturnType() && !C->isImplicit())
           note(C->getNameLoc(), "candidate: '" + describeFunction(C) + "'");
+      // "Agg{base, 1}" where Agg would be an aggregate in C++ but for its
+      // virtual base.
+      if (R->hasVirtualBases() && llvm::none_of(Ctors, [](const FunctionDecl *C) {
+            return !C->isImplicit();
+          }))
+        note(R->getNameLoc(),
+             "'" + R->getName() + "' has a virtual base, so it is not an "
+             "aggregate: its members are not given one by one, and only "
+             "constructors make its objects (spec §5.7)");
     }
     for (Expr *Arg : Args)
       checkExpr(Arg);

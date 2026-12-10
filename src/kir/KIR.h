@@ -97,6 +97,19 @@ enum class Op : uint8_t {
   /// class Ty with virtual functions, is part of; null for null
   /// (dynamic_cast<void*>, spec §5.7).
   CompleteObject,
+  /// The address of the virtual base that member B of class Ty names, in
+  /// the object at address A: as far from A as the table of A says,
+  /// since that depends on the class of the whole object (spec §5.7).
+  VBase,
+  /// The address of virtual base number B (RecordDecl::getVirtualBases)
+  /// of a whole object of class Ty at address A: where the class puts it.
+  VBaseAt,
+  /// The address of entry B of the VTT of class Ty (Subobjects.h).
+  VTT,
+  /// As SetVPtr, for a base of a bigger object: each pointer to a table
+  /// in the object of class Ty at address A takes its table from the
+  /// part of the VTT at address B.
+  SetVPtrVTT,
   /// The reverse of Field for a base: A is the address of base member B
   /// of an object of class Ty, and this is the address of that object
   /// (a static_cast from a base pointer, spec §5.7).
@@ -144,6 +157,10 @@ enum class Op : uint8_t {
   /// With Flags = 1, A is a virtual member function (spec §5.7), and what
   /// runs is the function that overrides it in the class the object it
   /// is called on really is; that object is the one passed as 'this'.
+  /// With Flags = 2, A is a constructor or destructor of a class with
+  /// virtual bases, and what runs is its version for a base of a bigger
+  /// object: it leaves the virtual bases alone and takes the part of the
+  /// VTT for it after 'this'.
   Call,
   /// Calls the function at the address that is the first of the C
   /// operands starting at B, with the others, as a function of type A (an
@@ -243,6 +260,16 @@ public:
     ExitFunctions.push_back(std::make_unique<Function>(S));
     return *ExitFunctions.back();
   }
+  /// For a constructor or destructor of a class with virtual bases, this
+  /// is the version for a whole object, and this one the version for a
+  /// base (Op::Call, Flags = 2).
+  Function *getBaseVariant() const { return BaseVariant.get(); }
+  Function &addBaseVariant() {
+    BaseVariant = std::make_unique<Function>(Decl);
+    BaseVariant->IsBaseVariant = true;
+    return *BaseVariant;
+  }
+  bool isBaseVariant() const { return IsBaseVariant; }
 
   //===--- Reading --------------------------------------------------------===//
 
@@ -280,6 +307,8 @@ private:
 
   const FunctionDecl *Decl;
   bool IsExit = false;
+  bool IsBaseVariant = false;
+  std::unique_ptr<Function> BaseVariant;
   StaticLocalRef ExitOf;
   std::vector<std::unique_ptr<Function>> ExitFunctions;
   std::vector<Inst> Insts;
@@ -346,6 +375,12 @@ public:
   void copy(Value Dest, Value Src, QualType T);
   Value field(Value Object, QualType Class, unsigned Index);
   Value outer(Value Base, QualType Class, unsigned Index);
+  Value vbase(Value Object, QualType Class, unsigned Index);
+  Value vbaseAt(Value Object, QualType Class, unsigned Index);
+  Value vtt(QualType Class, unsigned Index);
+  void setVPtrVTT(Value Object, QualType Class, Value VTT);
+  /// Interns the functions the tables of Class name.
+  void internTableFunctions(QualType Class);
   Value completeObject(Value Object, QualType Class);
   Value offset(Value Addr, Value Count, QualType Elem);
   Value ptrDiff(Value L, Value R, QualType Elem);
@@ -356,7 +391,7 @@ public:
   Value convert(Value V, QualType From, QualType To);
   Value phi(QualType T, llvm::ArrayRef<std::pair<Value, Block>> Edges);
   Value call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
-             QualType Result, bool Virtual = false);
+             QualType Result, bool Virtual = false, bool BaseVariant = false);
   void setVPtr(Value Object, QualType Class);
   Value callIndirect(Value Callee, QualType FnType,
                      llvm::ArrayRef<Value> Args, QualType Result);

@@ -1,0 +1,23 @@
+import std;
+
+export struct Node {
+    int32_t id;
+    Node(int32_t i) : id{i} {}
+    virtual ~Node() {}
+    virtual int32_t size() const { return 1; }
+};
+
+// Shares its Node with every other class of the object that names it
+// virtual.
+export struct Named : virtual Node {
+    int32_t name = 7;
+    Named() : Node{0} {}
+};
+
+// Reads the shared Node through a Named: where it is depends on the
+// class of the whole object, which this module does not know.
+export int32_t describe(const Named& n) {
+    return n.id * 100 + n.name * 10 + n.size();
+}
+
+export int32_t release(std::unique_ptr<Node> p) { return p->size(); }

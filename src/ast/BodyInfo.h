@@ -24,6 +24,9 @@ struct ExprInfo {
   /// one a reference to it is bound to, and the reference refers to this
   /// base in it, which may be elsewhere than its start (spec §5.7).
   const RecordDecl *BoundBase = nullptr;
+  /// "d.B::x": the base the member is reached through, which says which
+  /// of two A's in a D is meant when A has x (spec §5.7).
+  const RecordDecl *NamingClass = nullptr;
   /// The declaration the expression resolves to, whichever kind of
   /// expression it is:
   ///  - a name: what it names;

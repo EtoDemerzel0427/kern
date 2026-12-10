@@ -16,7 +16,7 @@ struct NoKeyword : Shape {
 
 struct WrongReturn : Shape {
   int64_t sides() const override { return 1; }
-  // CHECK: virtual.kn:[[@LINE-1]]:11: error: 'sides' returns 'int64_t', and 'Shape::sides', which it overrides, returns 'int32_t'; an override returns the same type, or a pointer or reference to a class that has the other one at its start: derived from it through first bases only
+  // CHECK: virtual.kn:[[@LINE-1]]:11: error: 'sides' returns 'int64_t', and 'Shape::sides', which it overrides, returns 'int32_t'; an override returns the same type, or a pointer or reference to a class derived from the one the other returns
 };
 
 struct NothingToOverride : Shape {

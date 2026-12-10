@@ -1,0 +1,64 @@
+// Several bases and virtual bases (spec §5.7): what is rejected, as in C++.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error: --implicit-check-not=warning:
+
+struct X { int32_t x = 0; int32_t get() const { return x; } static int32_t s() { return 1; } };
+struct L : X {};
+struct R : X {};
+struct D : L, R {};
+
+// Two classes override the function of one shared base; neither wins.
+struct V { int32_t v = 0; virtual int32_t f() const { return 0; } };
+struct A : virtual V { int32_t f() const override { return 1; } };
+struct B : virtual V { int32_t f() const override { return 2; } };
+struct AB : A, B {};
+// CHECK: virtual-bases.kn:[[@LINE-1]]:8: error: 'AB' has no single function for 'V::f': 'A::f' (in AB -> A) and 'B::f' (in AB -> B) both override it; override it in 'AB'
+
+// A::f overrides V::f, and A has the only V: it wins.
+struct VV : virtual V {};
+struct W : VV, A {};
+
+struct NoDefault { int32_t n; NoDefault(int32_t i) : n{i} {} };
+struct ND1 : virtual NoDefault { ND1() : NoDefault{1} {} };
+// The whole object makes the virtual base, so each constructor says how.
+struct ND2 : ND1 { ND2() {} };
+// CHECK: virtual-bases.kn:[[@LINE-1]]:20: error: this constructor does not initialize the virtual base 'NoDefault', and it has no default constructor; the whole object makes its virtual bases, so add 'NoDefault{...}' to its member initializer list
+struct ND3 : ND1 { int32_t m = 0; ND3() : m{1}, NoDefault{2} {} };
+// CHECK: virtual-bases.kn:[[@LINE-1]]:49: error: the virtual base 'NoDefault' is initialized out of order; the virtual bases are initialized first, before the other bases and the members, in the order they are met going through the bases left to right, so it comes before 'm' in the list
+struct ND4 : ND1 { ND4() : NoDefault{1}, NoDefault{2} {} };
+// CHECK: virtual-bases.kn:[[@LINE-1]]:42: error: the virtual base 'NoDefault' is initialized more than once
+// An abstract class never makes a whole object: it need not say.
+struct Pure : virtual NoDefault { virtual void f() = 0; Pure() {} };
+// No constructor, and the compiler cannot write one.
+struct ND5 : ND1 {};
+// A class with a virtual base is not an aggregate.
+struct Agg : virtual V { int32_t a = 0; };
+
+int32_t main() {
+  D d;
+  int32_t a = d.x;
+  // CHECK: virtual-bases.kn:[[@LINE-1]]:17: error: 'x' is ambiguous: 'D' has more than one 'X' in it, each with its own 'x'; name the base it is reached through, as in 'L::x' for the 'X' in 'L', or make 'X' a virtual base
+  int32_t b = d.get();
+  // CHECK: virtual-bases.kn:[[@LINE-1]]:17: error: 'get' is ambiguous: 'D' has more than one 'X' in it, each with its own 'get'; name the base it is reached through, as in 'L::get' for the 'X' in 'L', or make 'X' a virtual base
+  // A static member is the same in every X.
+  int32_t c = d.s() + d.L::x + d.R::get();
+  X* p = &d;
+  // CHECK: virtual-bases.kn:[[@LINE-1]]:10: error: 'D' has more than one 'X' in it: two of its bases each have one, so converting to 'X' does not say which; convert to the base in between first, or make 'X' a virtual base (spec §5.7)
+  X& r = d;
+  // CHECK: virtual-bases.kn:[[@LINE-1]]:10: error: 'D' has more than one 'X' in it: two of its bases each have one, so converting to 'X' does not say which; convert to the base in between first, or make 'X' a virtual base (spec §5.7)
+  X* q = static_cast<L*>(&d);
+  VV vv;
+  V* pv = &vv;
+  VV* back = static_cast<VV*>(pv);
+  // CHECK: virtual-bases.kn:[[@LINE-1]]:14: error: cannot cast from 'V' down to 'VV': 'V' is a virtual base of it, or in one, and where a virtual base is in an object depends on the class of the whole object (spec §5.7)
+  W w;
+  int32_t e = w.v + w.f();
+  V* wv = &w;
+  ND5 n5;
+  // CHECK: virtual-bases.kn:[[@LINE-1]]:7: error: cannot create an object of 'ND5' without arguments: it has a virtual base, so only a constructor makes its objects (spec §5.7), and the compiler writes none because its virtual base 'NoDefault' cannot be made without arguments; declare a constructor of 'ND5'
+  ND5 m5{};
+  // CHECK: virtual-bases.kn:[[@LINE-1]]:3: error: cannot create an object of 'ND5' without arguments: it has a virtual base, so only a constructor makes its objects (spec §5.7), and the compiler writes none because its virtual base 'NoDefault' cannot be made without arguments; declare a constructor of 'ND5'
+  Agg g{V{}, 1};
+  // CHECK: virtual-bases.kn:[[@LINE-1]]:3: error: 'Agg' has no constructor taking 2 arguments
+  // CHECK: note: 'Agg' has a virtual base, so it is not an aggregate
+  return a + b + c + e;
+}

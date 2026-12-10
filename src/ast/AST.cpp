@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "ast/Decl.h"
+#include "ast/Subobjects.h"
 #include "ast/Expr.h"
 #include "ast/TypeRepr.h"
 #include "llvm/ADT/StringExtras.h"
@@ -276,9 +277,28 @@ kern::TypeLayout kern::getLayout(QualType T) {
     return {8, 8};
   if (T->isEnum())
     return getLayout(getRepresentation(T));
-  if (T->isRecord()) {
-    TypeLayout L;
+  if (T->isRecord() && T->getRecordDecl()->hasVirtualBases()) {
+    // The class without its virtual bases, then each of them (spec §5.7).
     const RecordDecl *R = T->getRecordDecl();
+    TypeLayout L = getBaseLayout(R);
+    llvm::SmallVector<const RecordDecl *, 4> Virtual;
+    R->getVirtualBases(Virtual);
+    for (const RecordDecl *V : Virtual) {
+      TypeLayout Part = getBaseLayout(V);
+      L.Size = llvm::alignTo(L.Size, Part.Align) + Part.Size;
+      L.Align = std::max(L.Align, Part.Align);
+    }
+    L.Size = llvm::alignTo(L.Size, L.Align);
+    return L;
+  }
+  if (T->isRecord())
+    return getBaseLayout(T->getRecordDecl());
+  return getScalarLayout(T);
+}
+
+kern::TypeLayout kern::getBaseLayout(const RecordDecl *R) {
+  {
+    TypeLayout L;
     bool IsUnion = R->isUnion();
     // The pointer to the table of virtual functions (spec §5.7).
     auto AddVPtr = [&] {
@@ -292,7 +312,10 @@ kern::TypeLayout kern::getLayout(QualType T) {
         AddVPtr();
       if (!IsUnion && F->takesNoRoom())
         continue;
-      TypeLayout Member = getLayout(F->getType());
+      // A base is there without its virtual bases.
+      TypeLayout Member = F->isBase() && RecordDecl::classOf(F)
+                              ? getBaseLayout(RecordDecl::classOf(F))
+                              : getLayout(F->getType());
       if (F->isArray())
         Member.Size *= F->getCount();
       // The members of a union all start at the beginning.
@@ -305,6 +328,9 @@ kern::TypeLayout kern::getLayout(QualType T) {
     L.Size = L.Size ? llvm::alignTo(L.Size, L.Align) : 1;
     return L;
   }
+}
+
+kern::TypeLayout kern::getScalarLayout(QualType T) {
   switch (llvm::cast<BuiltinType>(T.getType())->getBuiltinKind()) {
   case BuiltinTypeKind::Float:
     return {4, 4};
@@ -323,7 +349,7 @@ kern::TypeLayout kern::getLayout(QualType T) {
 
 bool kern::isEmptyClass(QualType T) {
   if (T.isNull() || !T->isRecord() || T->getRecordDecl()->isUnion() ||
-      T->getRecordDecl()->isPolymorphic())
+      T->getRecordDecl()->isDynamic())
     return false;
   return llvm::all_of(T->getRecordDecl()->getFields(),
                       [](const FieldDecl *F) { return F->takesNoRoom(); });
@@ -338,7 +364,8 @@ bool kern::FieldDecl::takesNoRoom() const {
   // "T elems_[0]": std::array<T, 0>.
   if (Bound && Count == 0)
     return true;
-  return NoUniqueAddress && isEmptyClass(Ty);
+  // A virtual base is elsewhere (isVirtualBase).
+  return IsVirtualBase || (NoUniqueAddress && isEmptyClass(Ty));
 }
 
 void kern::RecordDecl::dropSpecialMember(FunctionDecl *F) {
@@ -397,41 +424,70 @@ bool kern::RecordDecl::findBasePath(
   return false;
 }
 
-void kern::RecordDecl::getSecondaryVPtrs(
-    llvm::SmallVectorImpl<SecondaryVPtr> &Out) const {
-  // The first base shares the pointer of the class around it; every other
-  // base with virtual functions has its own. Either may hold more.
-  llvm::SmallVector<const FieldDecl *, 2> Path;
-  auto Walk = [&](auto &Self, const RecordDecl *C) -> void {
-    llvm::ArrayRef<FieldDecl *> Bases = C->getBaseFields();
-    for (size_t I = 0; I != Bases.size(); ++I) {
-      const RecordDecl *Base = classOf(Bases[I]);
-      if (!Base || !Base->isPolymorphic())
-        continue;
-      Path.push_back(Bases[I]);
-      if (I != 0)
-        Out.push_back({Path, Base});
-      Self(Self, Base);
-      Path.pop_back();
-    }
-  };
-  Walk(Walk, this);
+bool kern::FunctionDecl::isSynthesized() const {
+  return isConstructor() && isDefaulted() && getParent() &&
+         getParent()->hasVirtualBases();
 }
 
-const kern::FunctionDecl *
-kern::RecordDecl::getFinalOverrider(const FunctionDecl *F) const {
-  if (F->isDestructor())
-    return getDestructor();
-  if (F->getParent() == this)
-    return F;
-  for (const FunctionDecl *M : getMethods())
-    if (M->isVirtual() && M->overrides(F))
-      return M;
-  for (const FieldDecl *B : getBaseFields())
-    if (const RecordDecl *Base = classOf(B);
-        Base && Base->derivesFrom(F->getParent()))
-      return Base->getFinalOverrider(F);
-  return F;
+bool kern::RecordDecl::isAmbiguousBase(const RecordDecl *B) const {
+  SubobjectGraph G(this);
+  llvm::SmallVector<int, 2> Nodes;
+  G.nodesOf(B, Nodes);
+  return Nodes.size() > 1;
+}
+
+bool kern::RecordDecl::isVirtualPath(const RecordDecl *B) const {
+  if (this == B)
+    return false;
+  for (const FieldDecl *F : getBaseFields())
+    if (const RecordDecl *Base = classOf(F); Base && Base->derivesFrom(B) &&
+                                             (F->isVirtualBase() ||
+                                              Base->isVirtualPath(B)))
+      return true;
+  return false;
+}
+
+const kern::RecordDecl *kern::RecordDecl::getPrimaryBase() const {
+  const FieldDecl *F = getBaseField();
+  const RecordDecl *B = classOf(F);
+  return B && !F->isVirtualBase() && B->isDynamic() ? B : nullptr;
+}
+
+void kern::RecordDecl::getVirtualBases(
+    llvm::SmallVectorImpl<const RecordDecl *> &Out) const {
+  for (const FieldDecl *F : getBaseFields()) {
+    const RecordDecl *B = classOf(F);
+    if (!B)
+      continue;
+    B->getVirtualBases(Out);
+    if (F->isVirtualBase() && !llvm::is_contained(Out, B))
+      Out.push_back(B);
+  }
+  // A virtual base reached twice is kept where it was first.
+  llvm::SmallVector<const RecordDecl *, 4> Unique;
+  for (const RecordDecl *V : Out)
+    if (!llvm::is_contained(Unique, V))
+      Unique.push_back(V);
+  Out.assign(Unique.begin(), Unique.end());
+}
+
+bool kern::RecordDecl::hasVirtualBases() const {
+  for (const FieldDecl *F : getBaseFields())
+    if (F->isVirtualBase() ||
+        (classOf(F) && classOf(F)->hasVirtualBases()))
+      return true;
+  return false;
+}
+
+void kern::RecordDecl::getVBaseTableOrder(
+    llvm::SmallVectorImpl<const RecordDecl *> &Out) const {
+  if (const RecordDecl *P = getPrimaryBase())
+    P->getVBaseTableOrder(Out);
+  llvm::SmallVector<const RecordDecl *, 4> All;
+  getVirtualBases(All);
+  for (const RecordDecl *V : All)
+    if (!llvm::is_contained(Out, V))
+      Out.push_back(V);
 }
 
 bool kern::RecordDecl::hasUserSpecialMember() const {
@@ -441,7 +497,7 @@ bool kern::RecordDecl::hasUserSpecialMember() const {
 }
 
 bool kern::RecordDecl::isTriviallyCopyable() const {
-  if (needsDestruction() || isPolymorphic())
+  if (needsDestruction() || isDynamic())
     return false;
   // The implicit operations count as defaulted. One that is missing does
   // not stand in the way, as long as the class can be copied or moved
@@ -465,7 +521,7 @@ bool kern::RecordDecl::hasTrivialCopy() const {
   // Copying the bytes would copy the pointer to the table of virtual
   // functions too: a Shape assigned through a reference to a Circle
   // would stop being a Circle.
-  if (hasUserSpecialMember() || isPolymorphic())
+  if (hasUserSpecialMember() || isDynamic())
     return false;
   for (const FieldDecl *F : Fields)
     if (F->getType() && F->getType()->isRecord() &&
@@ -762,6 +818,8 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
       Fields.back()->setMutable(F->isMutable());
       if (F->isBase())
         Fields.back()->setBase();
+      if (F->isVirtualBase())
+        Fields.back()->setVirtualBase();
       Fields.back()->setBound(F->getBound());
       if (F->isPack()) {
         Fields.back()->setPack(F->getPacks());

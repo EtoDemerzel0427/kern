@@ -388,6 +388,12 @@ public:
   /// Whether every module that uses the function makes it itself: one
   /// made from a template, or the operator() of a lambda written in one.
   bool isMadeByUsers() const;
+  /// A constructor the compiler writes the body of: the default, copy or
+  /// move constructor of a class with virtual bases that declares none,
+  /// or declares it "= default". Unlike those of other classes it is a
+  /// function of its own: it has a version for a whole object and one
+  /// for a base (spec §5.7).
+  bool isSynthesized() const;
   /// Meaningful for member functions only.
   AccessSpecifier getAccess() const { return Access; }
   void setAccess(AccessSpecifier A) { Access = A; }
@@ -670,6 +676,12 @@ public:
   /// the other members and after them, as C++ does with a base.
   bool isBase() const { return IsBase; }
   void setBase() { IsBase = true; }
+  /// "struct B : virtual A": one A for the whole object, however many of
+  /// its bases have it too (spec §5.7). It is not where the member is:
+  /// it is after everything else in the object, at a distance the table
+  /// of virtual functions records, so the member takes no room in B.
+  bool isVirtualBase() const { return IsVirtualBase; }
+  void setVirtualBase() { IsVirtualBase = true; }
   /// The class the member belongs to.
   const RecordDecl *getParent() const { return Parent; }
   void setParent(const RecordDecl *R) { Parent = R; }
@@ -689,6 +701,7 @@ private:
   bool NoUniqueAddress = false;
   bool Mutable = false;
   bool IsBase = false;
+  bool IsVirtualBase = false;
 };
 
 class PackDecl;
@@ -819,19 +832,41 @@ public:
       ++N;
     return Fields.take_front(N);
   }
-  /// The primary base class, once semantic analysis has resolved it; null
+  /// The first base class, once semantic analysis has resolved it; null
   /// for a class without one.
   const RecordDecl *getBase() const;
+  /// The primary base: the first base, if it is not virtual and has a
+  /// pointer to a table. It is at the start of the object and shares
+  /// that pointer, so this class's table extends its table.
+  const RecordDecl *getPrimaryBase() const;
+  /// The virtual bases at every depth, each once, in the order the
+  /// object of this class creates them: depth first, left to right, a
+  /// class after its own virtual bases.
+  void getVirtualBases(llvm::SmallVectorImpl<const RecordDecl *> &Out) const;
+  bool hasVirtualBases() const;
+  /// The virtual bases in the order the table says where they are: those
+  /// of the primary base first, in its order, so that the table of this
+  /// class is also one of the primary base.
+  void getVBaseTableOrder(
+      llvm::SmallVectorImpl<const RecordDecl *> &Out) const;
+  /// Whether an object has a pointer to a table: for virtual functions,
+  /// or to find its virtual bases.
+  bool isDynamic() const { return isPolymorphic() || hasVirtualBases(); }
   /// The class a base member holds, null before it is resolved.
   static const RecordDecl *classOf(const FieldDecl *Base);
   /// Whether B is this class or one it derives from, at any depth.
   bool derivesFrom(const RecordDecl *B) const;
   /// The base members to go through, outermost first, from an object of
-  /// this class to the B in it. False if it does not derive from B. Each
-  /// class is at most once among the bases (spec §5.7), so there is one
-  /// path.
+  /// this class to a B in it. False if it does not derive from B. With
+  /// more than one B in the object (isAmbiguousBase), the first.
   bool findBasePath(const RecordDecl *B,
                     llvm::SmallVectorImpl<const FieldDecl *> &Path) const;
+  /// Whether an object of this class has more than one B in it: B is a
+  /// non-virtual base of two of its bases.
+  bool isAmbiguousBase(const RecordDecl *B) const;
+  /// Whether the way to B goes through a virtual base, so that where B is
+  /// depends on the class of the whole object.
+  bool isVirtualPath(const RecordDecl *B) const;
   /// A member that is not a pack.
   const FieldDecl *findField(llvm::StringRef Name) const {
     for (const FieldDecl *F : Fields)
@@ -868,6 +903,7 @@ public:
   /// The constructors declared inside the class, in order, without the
   /// constructor templates.
   llvm::ArrayRef<FunctionDecl *> getConstructors() const { return Constructors; }
+  void setConstructors(llvm::ArrayRef<FunctionDecl *> C) { Constructors = C; }
   /// "template<typename U> implicit optional(U&& v)": the constructor
   /// templates, in order. Kept apart from the member templates, whose
   /// names are looked up as members; like those, each class made from a
@@ -1083,30 +1119,23 @@ public:
   llvm::ArrayRef<const FunctionDecl *> getVTable() const { return VTable; }
   void setVTable(llvm::ArrayRef<const FunctionDecl *> T) { VTable = T; }
   bool isPolymorphic() const { return !VTable.empty(); }
-  /// Whether the pointer to the table is in this class itself, and not in
-  /// a base: it is the first class with virtual functions in its chain.
-  bool introducesVPtr() const {
-    return isPolymorphic() && !(getBase() && getBase()->isPolymorphic());
+  /// For each slot, the function that introduced it: what a call through
+  /// the slot expects back.
+  llvm::ArrayRef<const FunctionDecl *> getVTableOwners() const {
+    return VTableOwners;
   }
+  void setVTableOwners(llvm::ArrayRef<const FunctionDecl *> T) {
+    VTableOwners = T;
+  }
+  /// Whether the pointer to the table is in this class itself, and not in
+  /// its primary base.
+  bool introducesVPtr() const { return isDynamic() && !getPrimaryBase(); }
   /// Where the pointer to the table is, for a class that introduces it:
   /// before the member of this index. Right after the bases, so that the
   /// primary base stays at the start of the object. It is also when a
   /// constructor makes the object one of this class: once every base is
   /// made.
   unsigned getVPtrPosition() const { return getBaseFields().size(); }
-  /// A base with virtual functions that does not share the pointer to
-  /// the table of this class: an interface after the first base, or one
-  /// inside a base (spec §5.7). Path leads from this class to it; Class
-  /// is the class the base member holds, whose layout its table has.
-  struct SecondaryVPtr {
-    llvm::SmallVector<const FieldDecl *, 2> Path;
-    const RecordDecl *Class;
-  };
-  void getSecondaryVPtrs(llvm::SmallVectorImpl<SecondaryVPtr> &Out) const;
-  /// What a call of the virtual function F of a base runs for an object
-  /// of this class: the function that overrides it here, or in the base
-  /// that holds F; F itself when nothing does.
-  const FunctionDecl *getFinalOverrider(const FunctionDecl *F) const;
   /// A class with a pure virtual function, of its own or of a base, that
   /// nothing overrides: there are no objects of it, only of classes
   /// derived from it. Set by semantic analysis.
@@ -1158,6 +1187,7 @@ public:
 
 private:
   const ClosureInfo *Closure = nullptr;
+  llvm::ArrayRef<const FunctionDecl *> VTableOwners;
   const TemplateDecl *PatternTemplate = nullptr;
   llvm::ArrayRef<TemplateArg> PatternArgs;
   llvm::ArrayRef<PackDecl *> FieldPacks;

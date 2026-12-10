@@ -243,8 +243,13 @@ struct TypeLayout {
 /// alignment. A class without members takes one byte, so that two objects
 /// never share an address. The back end lays classes out by the same
 /// rules and checks that it arrives at the same numbers. Only 64-bit
-/// targets are supported for now.
+/// targets are supported for now. A class with virtual bases has them
+/// after the rest of it (spec §5.7).
 TypeLayout getLayout(QualType T);
+/// The layout of R as a base: without its virtual bases. The same as
+/// getLayout for a class without virtual bases.
+TypeLayout getBaseLayout(const RecordDecl *R);
+TypeLayout getScalarLayout(QualType T);
 
 /// A class, not a union, that has no data: no members, or only members
 /// that take no room (FieldDecl::takesNoRoom). An object of it is still

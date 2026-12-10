@@ -262,6 +262,13 @@ private:
   /// Checks the member initializer list of a constructor, and that every
   /// member ends up with a value.
   void checkMemberInits(FunctionDecl *Ctor);
+  /// "T x;" or "T{}" for a class with virtual bases that has no
+  /// constructor: why the compiler wrote none.
+  void reportNoDefaultConstructor(const RecordDecl *R, llvm::SMLoc Loc,
+                                  llvm::SMRange Range = {});
+  /// The base member through which R has V as a virtual base, if it does.
+  const FieldDecl *findVirtualBaseField(const RecordDecl *R,
+                                        const RecordDecl *V);
   /// "T() : T{0} {}": the constructor the object is handed to.
   void checkDelegation(FunctionDecl *Ctor);
   /// Whether "T x;" works for class R: through its default constructor if
@@ -276,6 +283,9 @@ private:
   void checkOutOfClassDefinition(FunctionDecl *F);
   /// Second pass.
   void checkFunctionBody(FunctionDecl *F);
+  /// The same for a constructor the compiler writes for a class with
+  /// virtual bases, which is a function of its own (spec §5.7).
+  void checkSynthesizedBody(FunctionDecl *F);
   /// For a function whose return type is worked out from its body (spec
   /// §6): checks the body now if that has not happened, so that a call at
   /// Loc knows what it gives. False, with an error, if the type cannot be
@@ -597,6 +607,10 @@ private:
   /// To: 0 for the same class, -1 if To is not a base of From. Both are
   /// class types, const or not.
   static int baseDistance(QualType From, QualType To);
+  /// Reports a conversion from Derived to Base when Derived has more than
+  /// one Base in it.
+  bool checkUnambiguousBase(const RecordDecl *Derived, const RecordDecl *Base,
+                            llvm::SMLoc Loc);
   /// For overload resolution, of two conversions of the same rank: how
   /// far a conversion to a base class goes, Derived* to Base* or a
   /// Base& bound to a Derived. The nearer base fits better, as in C++;
@@ -1174,7 +1188,8 @@ private:
   /// Whether a function returning Over can override one returning Base:
   /// the same type, or a pointer or reference to a class derived from
   /// the one Base points or refers to.
-  static bool isCovariantReturn(QualType Over, QualType Base);
+  bool isCovariantReturn(QualType Over, QualType Base, llvm::SMLoc Loc);
+  FunctionDecl *createImplicitDestructor(RecordDecl *R);
   /// Reports an error if an object of R would be created: R has a pure
   /// virtual function that nothing overrides.
   /// The list that initializes the base in the member initializer list
@@ -1187,6 +1202,10 @@ private:
                                          const RecordDecl *R);
   /// "static_cast<T&>(x)": x is the object, seen as a T.
   QualType checkReferenceCast(CastExpr *E, QualType To);
+  /// A static_cast between a class and one derived from it: to one base
+  /// only, and not down from a virtual base.
+  bool checkClassCast(const RecordDecl *From, const RecordDecl *To,
+                      const CastExpr *E);
   /// The same for an object of type T, if it is a class.
   bool requireConcrete(QualType T, llvm::SMLoc Loc, llvm::SMRange Range = {}) {
     return !T || !T->isRecord() ||

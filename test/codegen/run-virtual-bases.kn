@@ -1,0 +1,75 @@
+// Virtual bases (spec §5.7): one shared base in a diamond, made first by
+// the constructor of the whole object, with what it passes; while a base
+// is being made, the object is of that base's class, its virtual base
+// included; the shared base is destroyed last.
+// The output is what clang++ prints for the same program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char* fmt, ...);
+struct V {
+  int32_t v;
+  V(int32_t i) : v{i} { printf(c"V(%d) who=%d\n", v, who()); }
+  virtual int32_t who() const { return 0; }
+  virtual ~V() { printf(c"~V who=%d\n", who()); }
+};
+struct L : virtual V {
+  int32_t l = 10;
+  L() : V{1} { printf(c"L who=%d v=%d\n", who(), v); }
+  int32_t who() const override { return 1; }
+  ~L() override { printf(c"~L\n"); }
+};
+struct R : virtual V {
+  int32_t r = 20;
+  R() : V{2} { printf(c"R who=%d v=%d\n", who(), v); }
+  ~R() override { printf(c"~R\n"); }
+};
+struct D : L, R {
+  int32_t d = 30;
+  D() : V{3} { printf(c"D who=%d\n", who()); }
+  int32_t who() const override { return 4; }
+  ~D() override { printf(c"~D\n"); }
+};
+struct CV { int32_t v = 0; virtual int32_t get() const { return v; } };
+struct CL : virtual CV { int32_t l = 0; };
+struct CR : virtual CV { int32_t r = 0; int32_t get() const override { return v + r; } };
+struct CD : CL, CR {};
+int32_t main() {
+  {
+    D x;
+    V* pv = &x; R* pr = &x; L* pl = &x;
+    printf(c"%d %d %d %d\n", pv->v, pr->v, pl->v, pr->who());
+    printf(c"same V: %d\n", static_cast<V*>(pr) == static_cast<V*>(pl));
+    printf(c"whole: %d\n", dynamic_cast<void*>(pv) == static_cast<void*>(&x));
+  }
+  printf(c"--\n");
+  L solo;
+  printf(c"solo %d %d\n", solo.v, solo.who());
+  CD a{};
+  a.v = 9; a.l = 8; a.r = 7;
+  CD b = a;
+  printf(c"copy %d %d %d %d\n", b.v, b.l, b.r, b.get());
+  CL& lb = b; CV& vb = lb;
+  printf(c"via %d %d\n", vb.v, int32_t(sizeof(CD)));
+  return 0;
+}
+
+// CHECK:      V(3) who=0
+// CHECK-NEXT: L who=1 v=3
+// CHECK-NEXT: R who=0 v=3
+// CHECK-NEXT: D who=4
+// CHECK-NEXT: 3 3 3 4
+// CHECK-NEXT: same V: 1
+// CHECK-NEXT: whole: 1
+// CHECK-NEXT: ~D
+// CHECK-NEXT: ~R
+// CHECK-NEXT: ~L
+// CHECK-NEXT: ~V who=0
+// CHECK-NEXT: --
+// CHECK-NEXT: V(1) who=0
+// CHECK-NEXT: L who=1 v=1
+// CHECK-NEXT: solo 1 1
+// CHECK-NEXT: copy 9 8 7 16
+// CHECK-NEXT: via 9 48
+// CHECK-NEXT: ~L
+// CHECK-NEXT: ~V who=0

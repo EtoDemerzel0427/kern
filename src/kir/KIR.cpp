@@ -1,4 +1,5 @@
 #include "kir/KIR.h"
+#include "ast/Subobjects.h"
 
 #include "ast/Decl.h"
 #include "ast/Mangle.h"
@@ -32,6 +33,10 @@ const char *kir::getName(Op O) {
   case Op::Field:       return "field";
   case Op::Outer:       return "outer";
   case Op::CompleteObject: return "complete";
+  case Op::VBase:       return "vbase";
+  case Op::VBaseAt:     return "vbase.at";
+  case Op::VTT:         return "vtt";
+  case Op::SetVPtrVTT:  return "setvptr.vtt";
   case Op::Offset:      return "offset";
   case Op::PtrDiff:     return "ptrdiff";
   case Op::Neg:         return "neg";
@@ -319,11 +324,12 @@ Value Builder::phi(QualType T,
 }
 
 Value Builder::call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
-                    QualType Result, bool Virtual) {
+                    QualType Result, bool Virtual, bool BaseVariant) {
   uint32_t First = F->Operands.size();
   for (Value V : Args)
     F->Operands.push_back(V.Id);
-  return append({Op::Call, uint8_t(Virtual ? 1 : 0), internType(Result),
+  return append({Op::Call, uint8_t(Virtual ? 1 : BaseVariant ? 2 : 0),
+                 internType(Result),
                  internCallee(Callee), First,
                  static_cast<uint32_t>(Args.size())});
 }
@@ -331,18 +337,32 @@ Value Builder::call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
 void Builder::setVPtr(Value Object, QualType Class) {
   // The table names its functions: they are used wherever it is, and a
   // function made from a template goes with the module that uses it.
-  const RecordDecl *R = Class->getRecordDecl();
-  for (const FunctionDecl *F : R->getVTable())
-    if (!F->isPure())
-      internCallee(F);
-  llvm::SmallVector<RecordDecl::SecondaryVPtr, 2> Secondary;
-  R->getSecondaryVPtrs(Secondary);
-  for (const RecordDecl::SecondaryVPtr &S : Secondary)
-    for (const FunctionDecl *F : S.Class->getVTable())
-      if (const FunctionDecl *Final = R->getFinalOverrider(F);
-          !Final->isPure())
-        internCallee(Final);
+  internTableFunctions(Class);
   append({Op::SetVPtr, 0, internType(Class), Object.Id, 0, 0});
+}
+
+void Builder::internTableFunctions(QualType Class) {
+  llvm::SmallVector<const FunctionDecl *, 16> Fns;
+  getTableFunctions(Class->getRecordDecl(), Fns);
+  for (const FunctionDecl *Fn : Fns)
+    internCallee(Fn);
+}
+
+Value Builder::vbase(Value Object, QualType Class, unsigned Index) {
+  return append({Op::VBase, 0, internType(Class), Object.Id, Index, 0});
+}
+
+Value Builder::vbaseAt(Value Object, QualType Class, unsigned Index) {
+  return append({Op::VBaseAt, 0, internType(Class), Object.Id, Index, 0});
+}
+
+Value Builder::vtt(QualType Class, unsigned Index) {
+  internTableFunctions(Class);
+  return append({Op::VTT, 0, internType(Class), 0, Index, 0});
+}
+
+void Builder::setVPtrVTT(Value Object, QualType Class, Value VTT) {
+  append({Op::SetVPtrVTT, 0, internType(Class), Object.Id, VTT.Id, 0});
 }
 
 Value Builder::function(const FunctionDecl *Fn) {
@@ -409,7 +429,9 @@ void Builder::trap() { append({Op::Trap, 0, 0, 0, 0, 0}); }
 void Function::print(llvm::raw_ostream &OS) const {
   OS << "func "
      << (IsExit ? getSymbolName(ExitOf) + ".exit" : getSymbolName(Decl))
-     << " {\n";
+     // The version of a constructor or destructor for a base of a bigger
+     // object, which takes the VTT after 'this'.
+     << (isBaseVariant() ? " base" : "") << " {\n";
 
   auto BlockName = [&](uint32_t Id) {
     return (llvm::Twine(Blocks[Id].Name) + "." + llvm::Twine(Id)).str();
@@ -426,6 +448,7 @@ void Function::print(llvm::raw_ostream &OS) const {
       bool HasValue = !isTerminator(I.Opcode) && I.Opcode != Op::Store &&
                       I.Opcode != Op::Zero && I.Opcode != Op::Copy &&
                       I.Opcode != Op::Deallocate && I.Opcode != Op::SetVPtr &&
+                      I.Opcode != Op::SetVPtrVTT &&
                       I.Opcode != Op::StaticDone && I.Opcode != Op::AtExit;
       if ((I.Opcode == Op::Call || I.Opcode == Op::CallIndirect) &&
           (!Types[I.Ty] || Types[I.Ty]->isVoid() || Types[I.Ty]->isRecord()))
@@ -496,7 +519,17 @@ void Function::print(llvm::raw_ostream &OS) const {
       case Op::CompleteObject:
         OS << ' ' << TypeName(I.Ty) << " %" << I.A;
         break;
+      case Op::SetVPtrVTT:
+        OS << ' ' << TypeName(I.Ty) << " %" << I.A << ", %" << I.B;
+        break;
+      case Op::VBaseAt:
+        OS << ' ' << TypeName(I.Ty) << " %" << I.A << ", " << I.B;
+        break;
+      case Op::VTT:
+        OS << ' ' << TypeName(I.Ty) << ", " << I.B;
+        break;
       case Op::Field:
+      case Op::VBase:
       case Op::Outer: {
         const RecordDecl *R = Types[I.Ty]->getRecordDecl();
         const FieldDecl *Member = R->getFields()[I.B];
@@ -521,8 +554,10 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       }
       case Op::Call: {
-        if (I.Flags)
+        if (I.Flags == 1)
           OS << " virtual";
+        else if (I.Flags == 2)
+          OS << " base";
         OS << ' ' << getSymbolName(Callees[I.A]) << '(';
         llvm::ArrayRef<uint32_t> Args = getOperands(I.B, I.C);
         for (unsigned A = 0; A != Args.size(); ++A)

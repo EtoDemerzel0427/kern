@@ -14,14 +14,10 @@ struct ILabel {
   int32_t id() const { return 2; }
 };
 
-// Only the first base holds data.
-struct DataSecond : IShape, Data {};
-// CHECK: interfaces.kn:[[@LINE-1]]:29: error: 'Data' cannot be a base after the first: it has data members, and only the first base of a class may (spec §5.7); make it the first base, or hold it as a member
-
-// A class at most once among the bases, at any depth.
+// A direct base that is also inside another base can never be reached.
 struct IWide : IShape {};
 struct Twice : IWide, IShape {};
-// CHECK: interfaces.kn:[[@LINE-1]]:8: error: 'IShape' is twice among the bases of 'Twice'; Kern has no virtual inheritance, so each class is at most once among the bases of another (spec §5.7)
+// CHECK: interfaces.kn:[[@LINE-1]]:23: warning: the base 'IShape' of 'Twice' cannot be reached: 'Twice' has more than one 'IShape', so naming it or converting to it is ambiguous
 
 // A function of the first base with the same name does not override one
 // of an interface: the class is abstract.
@@ -30,14 +26,15 @@ struct Area {
 };
 struct NotOverridden : Area, IShape {};
 
-// Covariant returns through a base after the first would need the
-// pointer moved; a return through first bases is fine.
+// A covariant return needs the base to be unambiguous.
 struct IClone {
   virtual IClone* clone() const = 0;
 };
-struct Sheep : Data, IClone {
-  Sheep* clone() const override { return nullptr; }
-  // CHECK: interfaces.kn:[[@LINE-1]]:10: error: 'clone' returns 'Sheep*', and 'IClone::clone', which it overrides, returns 'IClone*'; an override returns the same type, or a pointer or reference to a class that has the other one at its start: derived from it through first bases only
+struct CloneA : IClone {};
+struct CloneB : IClone {};
+struct Two : CloneA, CloneB {
+  Two* clone() const override { return nullptr; }
+  // CHECK: interfaces.kn:[[@LINE-1]]:8: error: 'Two' has more than one 'IClone' in it, so a 'Two*' does not say which 'IClone*' to return through the base
 };
 
 // Two interfaces with the same name: ambiguous unless the class

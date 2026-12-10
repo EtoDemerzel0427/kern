@@ -491,13 +491,19 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
 /// class or by a separate top-level "T C::f() {...}".
 template <typename FnT> static void forEachDefinition(const ModuleDecl &M, FnT Fn) {
   auto Visit = [&](const FunctionDecl *F) {
-    if (F && F->getBody())
+    if (F && (F->getBody() || F->isSynthesized()))
       Fn(F);
   };
   // A class's own members, then those of the classes declared inside it.
   auto VisitClass = [&](auto &Self, const RecordDecl *R) -> void {
     for (const FunctionDecl *C : R->getConstructors())
       Visit(C);
+    // The copy and move constructors of a class with virtual bases are
+    // functions even when the compiler makes them (spec §5.7).
+    for (const FunctionDecl *C :
+         {R->getCopyConstructor(), R->getMoveConstructor()})
+      if (C && C->isImplicit())
+        Visit(C);
     Visit(R->getDestructor());
     for (const FunctionDecl *Friend : R->getFriends())
       Visit(Friend);
@@ -529,6 +535,8 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
           (User ? " by '" + getSymbolName(User->getDecl()) + "'" : std::string()) +
           " but its body was never checked");
     Out.Functions.push_back(It->second.get());
+    if (const kir::Function *Base = It->second->getBaseVariant())
+      Out.Functions.push_back(Base);
     // What destroys its static local variables goes with it.
     for (const auto &Exit : It->second->getExitFunctions())
       Out.Functions.push_back(Exit.get());
@@ -541,7 +549,8 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
   for (size_t I = 0; I != Out.Functions.size(); ++I)
     for (const FunctionDecl *Callee : Out.Functions[I]->getCallees())
       if ((Callee->isInstantiated() || Callee->isInClosure()) &&
-          (Callee->getBody() || Callee->isClosureConversion()) &&
+          (Callee->getBody() || Callee->isClosureConversion() ||
+           Callee->isSynthesized()) &&
           Seen.insert(Callee).second) {
         User = Out.Functions[I];
         Add(Callee);
