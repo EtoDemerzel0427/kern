@@ -431,6 +431,9 @@ bool kern::forEachUserTypeIn(
   if (!T->isRecord())
     return false;
   const RecordDecl *Class = T->getRecordDecl();
+  // One declared inside a class is named through the class.
+  if (const RecordDecl *Parent = Class->getParentClass())
+    return forEachUserTypeIn(Parent->getType(), Visit);
   if (Visit(Class->getNamingModule(), Class->getTemplate()
                                           ? Class->getTemplate()->getName()
                                           : Class->getName()))
@@ -444,13 +447,14 @@ bool kern::forEachUserTypeIn(
 const kern::ModuleDecl *kern::RecordDecl::getNamingModule() const {
   // Also for a class made from a partial specialization of another
   // module: it is the template's class all the same.
+  if (ParentClass)
+    return ParentClass->getNamingModule();
   return getTemplate() ? getTemplate()->getModule() : getModule();
 }
 
 bool kern::FunctionDecl::isInstantiated() const {
   // The members of a specialization are written out like the class.
-  return getTemplate() || (Parent && Parent->getTemplate() &&
-                           !Parent->isSpecialization());
+  return getTemplate() || (Parent && Parent->isInstantiated());
 }
 
 bool kern::FunctionDecl::isInClosure() const {
@@ -487,6 +491,20 @@ kern::RecordDecl::findMemberTemplate(llvm::StringRef Name) const {
   return nullptr;
 }
 
+kern::RecordDecl *kern::RecordDecl::findNested(llvm::StringRef Name) const {
+  for (RecordDecl *R : Nested)
+    if (R->getName() == Name)
+      return R;
+  return nullptr;
+}
+
+const kern::RecordDecl *kern::RecordDecl::getInstantiation() const {
+  for (const RecordDecl *R = this; R; R = R->getParentClass())
+    if (R->getTemplate() && !R->isSpecialization())
+      return R;
+  return nullptr;
+}
+
 kern::AliasDecl *kern::RecordDecl::findAlias(llvm::StringRef Name) const {
   for (AliasDecl *A : Aliases)
     if (A->getName() == Name)
@@ -511,7 +529,10 @@ std::string kern::EnumDecl::getQualifiedName() const {
 
 std::string kern::RecordDecl::getQualifiedName() const {
   std::string Name = getName().str();
-  if (const ModuleDecl *M = getNamingModule(); M && !M->isRoot())
+  // "list<int32_t>::node"
+  if (ParentClass)
+    Name = ParentClass->getQualifiedName() + "::" + Name;
+  else if (const ModuleDecl *M = getNamingModule(); M && !M->isRoot())
     Name = (M->getNamespace() + "::" + Name).str();
   // "vector<int32_t>": an instantiation is named with its arguments.
   if (getTemplate()) {
@@ -672,6 +693,15 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     Aliases.push_back(Copy);
   }
   New->setAliases(Ctx.copyArray<AliasDecl *>(Aliases));
+  // And classes of its own: list<int32_t>::node holds an int32_t.
+  llvm::SmallVector<RecordDecl *, 2> Nested;
+  for (const RecordDecl *N : R->getNested()) {
+    auto *Copy = llvm::cast<RecordDecl>(cloneSignature(N, Ctx, PackSize));
+    Copy->setAccess(N->getAccess());
+    Copy->setParentClass(New);
+    Nested.push_back(Copy);
+  }
+  New->setNested(Ctx.copyArray<RecordDecl *>(Nested));
   // A member template of a class made from a template is a template of
   // its own: its instances are kept apart from those of the same member
   // of another class made from the template, and it sees the arguments

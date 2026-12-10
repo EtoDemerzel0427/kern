@@ -39,9 +39,13 @@ public:
     // was only whether some code is valid.
     S.Trap = nullptr;
     S.Unevaluated = false;
+    // A class declared inside one made from a template has the arguments
+    // of that one.
+    const auto *Class = dyn_cast<RecordDecl>(Instance);
+    if (Class)
+      Instance = Class = Class->getInstantiation();
     S.InstantiationDepth = S.InstantiationDepths.lookup(Instance);
     // A class made from a partial specialization is the code of that.
-    const auto *Class = dyn_cast<RecordDecl>(Instance);
     const TemplateDecl *T =
         Class ? Class->getPatternTemplate() : Instance->getTemplate();
     llvm::ArrayRef<TemplateArg> Args =
@@ -135,7 +139,10 @@ void Sema::bindOuterClass(const RecordDecl *R) {
       Scopes.back()[D->getName()] = D;
     return;
   }
-  if (!R || !R->getTemplate() || R->isSpecialization())
+  // For a class declared inside one made from a template: that one.
+  if (R)
+    R = R->getInstantiation();
+  if (!R)
     return;
   const TemplateDecl *T = R->getPatternTemplate();
   bindTemplateParams(T->getParams(), R->getPatternArgs(), T->getNameLoc());
@@ -842,19 +849,23 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
         Own.addInstance(D);
     }
     unsigned ErrorsBefore = Diags.getNumErrors();
-    {
-      InstantiationScope Scope(*this, R);
-      resolveMemberEnumTypes(R);
-      checkRecordFields(R);
-      declareMemberTemplates(R, From->getFile());
-    }
+    // The classes declared inside it first: a member of the class can
+    // be an object of one, as in C++, where they are complete by then.
+    forEachClassInside(R, [&](RecordDecl *C) {
+      InstantiationScope Scope(*this, C);
+      resolveMemberEnumTypes(C);
+      checkRecordFields(C);
+      declareMemberTemplates(C, From->getFile());
+    });
     noteInstantiation(R, ErrorsBefore);
     // Its aliases, as C++ makes them with the class: a mistake in one is
     // reported for these arguments. One may ask decltype about the
     // functions of the module, so they wait for those.
     if (FunctionsDeclared || T->getModule() != CheckedModule)
-      for (AliasDecl *A : R->getAliases())
-        resolveAlias(A, Loc);
+      forEachClassInside(R, [&](RecordDecl *C) {
+        for (AliasDecl *A : C->getAliases())
+          resolveAlias(A, Loc);
+      });
     else
       AwaitingAliases.push_back(R);
     if (MembersDeclared)
@@ -1319,15 +1330,22 @@ void Sema::declareSpecialization(RecordDecl *R) {
   CurModule->Specializations.push_back(R);
 }
 
+void Sema::forEachClassInside(RecordDecl *R,
+                              llvm::function_ref<void(RecordDecl *)> Fn) {
+  for (RecordDecl *N : R->getNested())
+    forEachClassInside(N, Fn);
+  Fn(R);
+}
+
 void Sema::declareInstantiatedMembers(RecordDecl *R) {
   unsigned ErrorsBefore = Diags.getNumErrors();
-  {
-    InstantiationScope Scope(*this, R);
-    declareConstructors(R);
-    for (FunctionDecl *Method : R->getMethods())
-      declareMethod(R, Method);
-    declareSpecialMembers(R);
-  }
+  forEachClassInside(R, [&](RecordDecl *C) {
+    InstantiationScope Scope(*this, C);
+    declareConstructors(C);
+    for (FunctionDecl *Method : C->getMethods())
+      declareMethod(C, Method);
+    declareSpecialMembers(C);
+  });
   noteInstantiation(R, ErrorsBefore);
 }
 
@@ -1396,7 +1414,9 @@ void Sema::checkInstantiatedMemberInits(RecordDecl *R) {
     InstantiationScope Scope(*this, R);
     checkDefaultMemberInits(R);
   }
-  noteInstantiation(R, ErrorsBefore);
+  noteInstantiation(R->getInstantiation(), ErrorsBefore);
+  for (RecordDecl *N : R->getNested())
+    checkInstantiatedMemberInits(N);
 }
 
 void Sema::checkInstantiatedBody(FunctionDecl *F) {
@@ -3096,7 +3116,7 @@ static bool isMadeOfTypeTraits(const Expr *E) {
 }
 
 void Sema::dropUnsatisfiedSpecialMembers(RecordDecl *R) {
-  if (!R->getTemplate() || R->isSpecialization())
+  if (!R->isInstantiated())
     return;
   InstantiationScope Scope(*this, R);
   for (FunctionDecl *F :
@@ -3747,7 +3767,7 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
   bool DeferredBefore = DecltypeDeferred;
   DecltypeDeferred = false;
   if (const RecordDecl *Parent = A->getParentClass();
-      Parent && Parent->getTemplate() && !Parent->isSpecialization()) {
+      Parent && Parent->isInstantiated()) {
     // A member of a class made from a template: the template parameters
     // stand for the arguments of the class.
     unsigned ErrorsBefore = Diags.getNumErrors();
@@ -4002,7 +4022,7 @@ void Sema::completeEnum(EnumDecl *E) {
   // up belongs to the class.
   const RecordDecl *Class = E->getParentClass();
   const Decl *Owner = Class ? static_cast<const Decl *>(Class) : E;
-  if (Class && Class->getTemplate() && !Class->isSpecialization()) {
+  if (Class && Class->isInstantiated()) {
     // In a class made from a template the values can depend on the
     // template arguments. They are worked out when something asks for
     // them, so that a class whose enum cannot be given values for some
@@ -4261,7 +4281,7 @@ void Sema::resolvePending(size_t I) {
     }
   };
   // Whoever asked, it is worked out where it is written.
-  if (P.Record && P.Record->getTemplate() && !P.Record->isSpecialization()) {
+  if (P.Record && P.Record->isInstantiated()) {
     unsigned ErrorsBefore = Diags.getNumErrors();
     {
       InstantiationScope Scope(*this, P.Record);

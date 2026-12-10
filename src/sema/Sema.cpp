@@ -105,6 +105,44 @@ void Sema::declare(Decl *D) {
   note(It->second->getNameLoc(), "previous definition is here");
 }
 
+Decl *Sema::findMemberType(const RecordDecl *R, llvm::StringRef Name) {
+  if (EnumDecl *E = R->findEnum(Name))
+    return E;
+  if (AliasDecl *A = R->findAlias(Name))
+    return A;
+  return R->findNested(Name);
+}
+
+const Decl *Sema::findObjectMember(const RecordDecl *R, llvm::StringRef Name) {
+  if (const FieldDecl *F = R->findField(Name))
+    return F;
+  if (const PackDecl *P = R->findFieldPack(Name))
+    return P;
+  if (const FunctionDecl *F = R->findMethod(Name))
+    return F;
+  return R->findMemberTemplate(Name);
+}
+
+void Sema::noteOuterMember(llvm::StringRef Name) {
+  const RecordDecl *Types = currentClass();
+  if (const ClosureInfo *C = Types ? Types->getClosure() : nullptr)
+    Types = C->Owner;
+  if (!Types)
+    Types = CurRecord;
+  if (!Types)
+    return;
+  for (const RecordDecl *R = Types->getParentClass(); R;
+       R = R->getParentClass())
+    if (const Decl *Member = findObjectMember(R, Name)) {
+      note(Member->getNameLoc(),
+           "'" + Name + "' is a member of '" + R->getName() + "'; '" +
+               Types->getName() + "' is declared inside it, but is not a '" +
+               R->getName() + "' and has no 'this' of one; use it on an "
+               "object, as in 'o." + Name + "'");
+      return;
+    }
+}
+
 Decl *Sema::lookup(llvm::StringRef Name) const {
   // Local scopes, innermost first.
   for (size_t I = Scopes.size(); I-- > 1;) {
@@ -121,6 +159,9 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
   // rather than in a scope map, which is why a member function can use a
   // member declared further down.
   const RecordDecl *Class = currentClass();
+  // Whose member types are found: the class, or for a lambda the class
+  // its function belongs to, and then the classes around that one.
+  const RecordDecl *Types = Class;
   if (Class) {
     // "Ts... elems;": one of the members it became, or all of them.
     if (const PackDecl *Pack = Class->findFieldPack(Name)) {
@@ -145,21 +186,21 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
         return M;
       if (TemplateDecl *T = Owner->findMemberTemplate(Name))
         return T;
-      if (EnumDecl *E = Owner->findEnum(Name))
-        return E;
-      if (AliasDecl *A = Owner->findAlias(Name))
-        return A;
+      Types = Owner;
     }
   }
   // The types declared in the class are also found where its members
   // are declared, outside of any function.
-  if (!Class && !BeforeClassName)
-    Class = CurRecord;
-  if (Class) {
-    if (EnumDecl *E = Class->findEnum(Name))
-      return E;
-    if (AliasDecl *A = Class->findAlias(Name))
-      return A;
+  if (!Types && !BeforeClassName)
+    Types = CurRecord;
+  for (const RecordDecl *R = Types; R; R = R->getParentClass()) {
+    if (Decl *T = findMemberType(R, Name))
+      return T;
+    // A member of the class around this one that needs an object of that
+    // class: C++ finds it, and the use is an error (see
+    // noteOuterMember). Nothing further out is found instead.
+    if (R != Types && findObjectMember(R, Name))
+      return nullptr;
   }
   noteName(CurModule, Name);
   const_cast<Sema *>(this)->resolvePendingFunctions(Name);
@@ -289,6 +330,13 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
       if (!Ty)
         return {};
       return N->isConst() && !Ty->isReference() ? Ty.withConst() : Ty;
+    }
+    // "list<T>::node": a class declared inside the class.
+    if (const RecordDecl *Inner = R->findNested(N->getName())) {
+      if (!checkMemberAccess(R, Inner, Inner->getAccess(),
+                             T->getRange().Start))
+        return {};
+      return N->isConst() ? Inner->getType().withConst() : Inner->getType();
     }
     const EnumDecl *E = R->findEnum(N->getName());
     if (!E) {
@@ -547,10 +595,17 @@ QualType Sema::decltypeOf(const Expr *E, QualType Ty) {
 //===----------------------------------------------------------------------===//
 
 void Sema::forEachDecl(llvm::function_ref<void(Decl *)> Fn) {
+  // A class declared inside another one comes right after it.
+  auto Visit = [&](auto &Self, Decl *D) -> void {
+    Fn(D);
+    if (auto *R = dyn_cast<RecordDecl>(D))
+      for (RecordDecl *N : R->getNested())
+        Self(Self, N);
+  };
   for (TranslationUnit *TU : CurModule->getFiles()) {
     CurFile = TU;
     for (Decl *D : TU->getDecls())
-      Fn(D);
+      Visit(Visit, D);
   }
   CurFile = nullptr;
 }
@@ -571,6 +626,9 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   forEachDecl([&](Decl *D) {
     D->setModule(&M);
     if (auto *R = dyn_cast<RecordDecl>(D)) {
+      // One declared inside a class was declared with it.
+      if (R->getParentClass())
+        return;
       R->setType(Ctx.createRecordType(R));
       // A specialization is found through its template, not by a name
       // of its own.
@@ -735,8 +793,10 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
         resolveAlias(A, A->getNameLoc());
   });
   for (size_t I = 0; I != AwaitingAliases.size(); ++I)
-    for (AliasDecl *A : AwaitingAliases[I]->getAliases())
-      resolveAlias(A, A->getNameLoc());
+    forEachClassInside(AwaitingAliases[I], [&](RecordDecl *C) {
+      for (AliasDecl *A : C->getAliases())
+        resolveAlias(A, A->getNameLoc());
+    });
   AwaitingAliases.clear();
   for (size_t I = 0; I != AwaitingConstraint.size(); ++I) {
     auto [R, Loc] = AwaitingConstraint[I];
@@ -940,6 +1000,30 @@ void Sema::checkRecordFields(RecordDecl *R) {
       note(Prev->getNameLoc(), "previous declaration is here");
     } else if (A->getName() == R->getName()) {
       error(A->getNameLoc(),
+            "a member type cannot have the name of its class, '" +
+                R->getName() + "'");
+    }
+  }
+  for (const RecordDecl *N : R->getNested()) {
+    const Decl *Prev = Enums.lookup(N->getName());
+    if (!Prev)
+      Prev = R->findAlias(N->getName());
+    if (!Prev)
+      Prev = R->findField(N->getName());
+    if (!Prev)
+      Prev = R->findMethod(N->getName());
+    if (!Prev)
+      for (const RecordDecl *M : R->getNested()) {
+        if (M == N)
+          break;
+        if (M->getName() == N->getName())
+          Prev = M;
+      }
+    if (Prev) {
+      error(N->getNameLoc(), "duplicate member '" + N->getName() + "'");
+      note(Prev->getNameLoc(), "previous declaration is here");
+    } else if (N->getName() == R->getName()) {
+      error(N->getNameLoc(),
             "a member type cannot have the name of its class, '" +
                 R->getName() + "'");
     }
@@ -2017,7 +2101,13 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
 }
 
 void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
-  auto *R = llvm::dyn_cast_if_present<RecordDecl>(lookup(F->getQualifier()));
+  // "Outer::Inner": the class, then each class declared inside the one
+  // before.
+  llvm::SmallVector<llvm::StringRef, 2> Path;
+  F->getQualifier().split(Path, "::");
+  auto *R = llvm::dyn_cast_if_present<RecordDecl>(lookup(Path.front()));
+  for (size_t I = 1; R && I != Path.size(); ++I)
+    R = R->findNested(Path[I]);
   if (!R) {
     error(F->getQualifierLoc(), "'" + F->getQualifier() + "' is not a class");
     return;
@@ -2585,6 +2675,14 @@ void Sema::resolveUnderlyingType(EnumDecl *E) {
 }
 
 void Sema::declareMemberEnums(RecordDecl *R, TranslationUnit *File) {
+  // The classes declared inside it are types from the start, like the
+  // class, and belong where it belongs.
+  for (RecordDecl *N : R->getNested()) {
+    N->setModule(R->getModule());
+    N->setExported(R->isExported());
+    N->setType(Ctx.createRecordType(N));
+    declareMemberEnums(N, File);
+  }
   for (AliasDecl *A : R->getAliases()) {
     A->setModule(R->getModule());
     A->setFile(File);
@@ -2734,7 +2832,7 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
     return nullptr;
   // The default values of the members of a class made from a template
   // are checked when the class is first used for an object.
-  if (R->getTemplate() && !R->isSpecialization())
+  if (R->isInstantiated())
     checkInstantiatedMemberInits(const_cast<RecordDecl *>(R));
   llvm::ArrayRef<Expr *> Args;
   if (const auto *List = llvm::dyn_cast_or_null<InitListExpr>(E)) {
@@ -3521,7 +3619,7 @@ void Sema::computeLinkage(ModuleDecl &M) {
         ReachType(Arg.Ty);
     // A class made from a template has its code in every module that
     // uses it, and what that code names is in Names already.
-    if (R->getModule() != &M || (R->getTemplate() && !R->isSpecialization()))
+    if (R->getModule() != &M || R->isInstantiated())
       return;
     if (Reached.insert(R).second)
       Work.push_back(R);

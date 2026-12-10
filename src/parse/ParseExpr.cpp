@@ -478,13 +478,14 @@ TypeRepr *Parser::parseMemberTypes(TypeRepr *Type, llvm::StringRef Qualifier,
   // is how "T::Kind::Ident" is read for a template parameter T.
   // After 'typename' so is one that a value is made of: "T::Kind{}".
   bool Typename = std::exchange(ExprTypename, false);
+  std::string Path = Name.str();
   while (cur().is(tok::coloncolon) && peek().is(tok::identifier) &&
          (peek(2).is(tok::coloncolon) ||
           (Typename && peek(2).isOneOf(tok::l_brace, tok::l_paren)) ||
-          isMemberTypeName(Qualifier, Name, peek().getText()))) {
+          isMemberTypeName(Qualifier, Path, peek().getText()))) {
     consume(); // '::'
     Name = consume().getText();
-    Qualifier = {};
+    Path += "::" + Name.str();
     Type = Ctx.create<NamedTypeRepr>(Name, /*IsConst=*/false,
                                      rangeFrom(Start), llvm::StringRef(),
                                      llvm::ArrayRef<TypeRepr *>(),

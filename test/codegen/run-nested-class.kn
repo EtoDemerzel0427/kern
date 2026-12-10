@@ -1,0 +1,116 @@
+// Classes declared inside classes (spec §5.1): named on their own inside
+// the class and as "Outer::Inner" outside, usable before they are
+// declared, with access to the private members of the class around them,
+// and in a class template, one for each class made from it, which sees
+// the template parameters and the names of the class around it.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+class Shape {
+public:
+  enum class Kind { Circle, Square };
+  Size size{3, 4}; // declared further down
+  struct Size {
+    int32_t w = 0;
+    int32_t h = 0;
+    int32_t area() const { return w * h; }
+    Kind guess() const { return w == h ? Kind::Square : Kind::Circle; }
+    struct Unit { // two levels down
+      using rep = int64_t;
+      rep scale = 10;
+    };
+  };
+  int32_t hits() const { return cache_.hits; }
+  struct Peek {
+    // A class declared inside Shape can use its private members.
+    int32_t read(const Shape& s) const { return s.hidden_ + s.cache_.hits; }
+  };
+
+private:
+  struct Cache {
+    int32_t hits = 7;
+  };
+  Cache cache_;
+  int32_t hidden_ = 9;
+};
+
+template <typename T> class List {
+  struct Node {
+    T value;
+    std::unique_ptr<Node> next;
+    const List* owner = nullptr; // "List" is List<T>
+  };
+  std::unique_ptr<Node> head_;
+
+public:
+  using value_type = T;
+  class iterator {
+  public:
+    iterator(Node* n) : n_{n} {}
+    value_type& operator*() const { return n_->value; }
+    iterator& operator++() {
+      n_ = n_->next.get();
+      return *this;
+    }
+    bool operator==(const iterator& o) const { return n_ == o.n_; }
+    template <typename F> void apply(F f) { f(n_->value); }
+    bool mine(const List& l) const { return n_->owner == &l; }
+
+  private:
+    Node* n_;
+  };
+  void push_front(T v) {
+    head_ = std::make_unique<Node>(std::move(v), std::move(head_), this);
+  }
+  iterator begin() { return iterator{head_.get()}; }
+  iterator end() { return iterator{nullptr}; }
+};
+
+template <typename L> typename L::value_type first(L& l) {
+  typename L::iterator it = l.begin();
+  return *it;
+}
+
+template <typename T> struct Wrapper {
+  struct Inner {
+    T v{};
+  };
+};
+template <> struct Wrapper<bool> {
+  struct Inner {
+    int32_t special = 42;
+  };
+};
+
+int32_t main() {
+  Shape s;
+  Shape::Size z{5, 5};
+  Shape::Size::Unit u;
+  static_assert(std::is_same_v<Shape::Size::Unit::rep, int64_t>);
+  printf(c"%d %d %d %d %d %lld\n", s.size.area(), z.area(),
+         int32_t(z.guess()), s.hits(), Shape::Peek{}.read(s), u.scale);
+  // CHECK: 12 25 1 7 16 10
+
+  List<int32_t> l;
+  l.push_front(1);
+  l.push_front(2);
+  l.push_front(3);
+  int32_t sum = 0;
+  for (int32_t x : l)
+    sum += x;
+  List<double> d;
+  d.push_front(1.5);
+  List<double>::iterator it = d.begin();
+  it.apply([](double& v) { v *= 2.0; });
+  static_assert(!std::is_same_v<List<int32_t>::iterator, List<double>::iterator>);
+  printf(c"%d %.1f %d %d %d\n", sum, *it, first(l), int32_t(it.mine(d)),
+         int32_t(l.begin().mine(l)));
+  // CHECK-NEXT: 6 3.0 3 1 1
+
+  Wrapper<int32_t>::Inner wi;
+  Wrapper<bool>::Inner wb;
+  printf(c"%d %d %d\n", wi.v, wb.special, int32_t(sizeof(Shape::Size)));
+  // CHECK-NEXT: 0 42 8
+  return 0;
+}

@@ -157,11 +157,16 @@ private:
   /// For as long as it lives, the types declared inside the class Name
   /// can be written on their own: the parser is inside the class, or
   /// inside a member function defined outside it.
+  /// Name is the whole path of the class: "Outer::Inner".
   struct ClassScope {
     ClassScope(Parser &P, llvm::StringRef Name);
-    ~ClassScope() { P.ClassTypeNames = std::move(Saved); }
+    ~ClassScope() {
+      P.ClassTypeNames = std::move(Saved);
+      P.ClassPath = std::move(SavedPath);
+    }
     Parser &P;
     llvm::SmallVector<llvm::StringRef, 2> Saved;
+    std::string SavedPath;
   };
   /// Whether Name, of the module Qualifier or of this one if that is
   /// empty, is a template.
@@ -378,8 +383,12 @@ private:
   /// The enums declared in the blocks being parsed, innermost last. A
   /// block forgets its own when it ends.
   llvm::SmallVector<llvm::StringRef, 2> LocalTypeNames;
-  /// The enums declared inside the class being parsed (ClassScope).
+  /// The types declared inside the class being parsed and the classes
+  /// around it (ClassScope).
   llvm::SmallVector<llvm::StringRef, 2> ClassTypeNames;
+  /// The class being parsed, with the classes it is declared inside:
+  /// "Outer::Inner". Empty outside a class.
+  std::string ClassPath;
   /// Whether the declaration being parsed is what a template describes.
   bool InTemplate = false;
   /// Whether it is the function a member template describes: its 'auto'

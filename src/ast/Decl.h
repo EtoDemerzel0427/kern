@@ -700,6 +700,24 @@ public:
   llvm::ArrayRef<AliasDecl *> getAliases() const { return Aliases; }
   void setAliases(llvm::ArrayRef<AliasDecl *> A) { Aliases = A; }
   AliasDecl *findAlias(llvm::StringRef Name) const;
+  /// "struct Node { ... };" written inside the class, in order.
+  llvm::ArrayRef<RecordDecl *> getNested() const { return Nested; }
+  void setNested(llvm::ArrayRef<RecordDecl *> N) { Nested = N; }
+  RecordDecl *findNested(llvm::StringRef Name) const;
+  /// For a class declared inside another one: that class. Null for one at
+  /// namespace scope.
+  const RecordDecl *getParentClass() const { return ParentClass; }
+  void setParentClass(const RecordDecl *R) { ParentClass = R; }
+  /// For a class declared inside another one: public, protected or
+  /// private, as a member of that class.
+  AccessSpecifier getAccess() const { return Access; }
+  void setAccess(AccessSpecifier A) { Access = A; }
+  /// Whether the class is made from a template: an instantiation, or a
+  /// class declared inside one ("list<int32_t>::node").
+  bool isInstantiated() const { return getInstantiation() != nullptr; }
+  /// The instantiation this class is, or is declared inside; null if
+  /// none.
+  const RecordDecl *getInstantiation() const;
 
   /// The name other modules use: "net::http::Response". Just the name for
   /// a class of the root module.
@@ -833,6 +851,9 @@ private:
   FunctionDecl *DefaultFromTemplate = nullptr;
   llvm::ArrayRef<EnumDecl *> Enums;
   llvm::ArrayRef<AliasDecl *> Aliases;
+  llvm::ArrayRef<RecordDecl *> Nested;
+  const RecordDecl *ParentClass = nullptr;
+  AccessSpecifier Access = AccessSpecifier::Public;
   FunctionDecl *Destructor;
   FunctionDecl *CopyCtor = nullptr;
   FunctionDecl *MoveCtor = nullptr;

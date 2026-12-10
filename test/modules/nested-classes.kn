@@ -1,0 +1,24 @@
+// Classes declared inside other classes, across modules (spec §5.1): one
+// inside an exported class, with a member function defined outside both,
+// and those of a class template, one per class made from it. They are
+// named through their class, in symbols too, and a change to one
+// compiles again the modules that use the class.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/nested-classes/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling geo
+// COLD-NEXT: compiling (root)
+// FIRST: 12 30 6 8
+
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: %geo.Shape.Size = type { i32, i32 }
+// IR-DAG: %"geo.Stack<int32_t>.cursor" = type { ptr }
+// IR-DAG: define i32 @_KN3geo_5Shape4Size4areaK(
+// IR-DAG: define internal i32 @_K5total.MN3geo_5StackIi32E6cursor(
+// IR-DAG: define linkonce_odr void @_KN3geo_5StackIi32E6cursorC.pkMN3geo_5StackIi32E4Node(
+
+// RUN: cp %S/Inputs/nested-classes/edit-size.kn %t/src/geo/g.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// SECOND: 24 60 6 12

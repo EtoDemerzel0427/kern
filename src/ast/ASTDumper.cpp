@@ -203,6 +203,8 @@ void Dumper::dumpDecl(const Decl *D) {
     Indent I(*this);
     for (const EnumDecl *E : R->getEnums())
       dump(E);
+    for (const RecordDecl *N : R->getNested())
+      dump(N);
     for (const FieldDecl *F : R->getFields())
       dump(F);
     for (const FunctionDecl *C : R->getConstructors())

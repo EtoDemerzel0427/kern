@@ -84,6 +84,15 @@ void mangleName(const Decl *D, std::string &Out) {
   mangleTemplateArgs(D, Out);
 }
 
+/// A class and the classes it is declared inside, the outermost first:
+/// "5Outer5Inner". No member of Outer can be called Inner besides the
+/// class, so this is not the name of a member function of Outer.
+void mangleClassPath(const RecordDecl *R, std::string &Out) {
+  if (const RecordDecl *Parent = R->getParentClass())
+    mangleClassPath(Parent, Out);
+  mangleName(R, Out);
+}
+
 /// Appends the encoding of a parameter type to a symbol name.
 void mangleType(QualType T, std::string &Out) {
   if (T.isConst())
@@ -111,7 +120,13 @@ void mangleType(QualType T, std::string &Out) {
   } else if (T->isRecord()) {
     // Two modules may each have a class of this name, and a function can
     // be overloaded on them, so the module is part of the encoding.
-    mangleModule(T->getRecordDecl()->getNamingModule(), Out);
+    // One declared inside a class: M and that class, as for an enum.
+    if (const RecordDecl *Parent = T->getRecordDecl()->getParentClass()) {
+      Out += 'M';
+      mangleType(Parent->getType(), Out);
+    } else {
+      mangleModule(T->getRecordDecl()->getNamingModule(), Out);
+    }
     mangleName(T->getRecordDecl(), Out);
   } else if (T->isEnum()) {
     // The enum, not the integers it is stored as: f(Color) and
@@ -196,7 +211,7 @@ std::string kern::getStructName(const RecordDecl *R) {
 std::string kern::getClassSymbol(const RecordDecl *R) {
   std::string Name;
   mangleModule(R->getNamingModule(), Name);
-  mangleName(R, Name);
+  mangleClassPath(R, Name);
   return Name;
 }
 
@@ -215,7 +230,7 @@ std::string kern::getSymbolName(const FunctionDecl *F) {
   std::string Name = "_K";
   mangleModule(F->getOwningModule(), Name);
   if (const RecordDecl *R = F->getParent())
-    mangleName(R, Name);
+    mangleClassPath(R, Name);
   if (F->isConstructor()) {
     // One made from a constructor template is another constructor than
     // one written out with the same parameters.

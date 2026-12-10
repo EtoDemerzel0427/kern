@@ -657,7 +657,7 @@ union Storage {                                  // optional<T> 的存储
   - C++ 的规则是同一个意思，区别在报错时机：C++ 把这些操作定为 deleted，用到才报错；Kern 对析构函数在定义时就报，因为一个不能销毁的 union 没有用处。
 - **union 作为成员**：包着它的类按普通规则办，union 不能拷贝时这个类也不能自动拷贝，要自己写。
 - **别名规则（§11）**：通过 union 的成员读写，按"可能和任何读写重叠"处理，不参与按类型的别名优化。先 `u.value = 1`，再通过一个 `int64_t*` 写，再读 `u.value`，读到的是后写的值。clang 也是这样做的。
-- **还没有的**：没有名字的 union（成员直接成为外层类的名字）；写在类里面的 union（嵌套类型都还没有）；指定成员的初始化 `U{.d = 1.0}`，所以没有构造函数的 union 只能从第一个成员开始，要从别的成员开始得写构造函数。
+- **还没有的**：没有名字的 union（成员直接成为外层类的名字）；指定成员的初始化 `U{.d = 1.0}`，所以没有构造函数的 union 只能从第一个成员开始，要从别的成员开始得写构造函数。
 - 实现：`RecordDecl` 多了一个种类（`struct`/`class`/`union`）。KIR 里取 union 的成员还是 `field` 指令；LLVM IR 里 union 是一个大小和对齐正确的整数数组，`field` 就是原地址。
 
 测试：`test/codegen/run-unions.kn`、`run-union-templates.kn`、`ir-unions.kn`，`test/sema/unions.kn`、`test/parse/unions.kn`，跨模块：`test/modules/unions.kn`。
@@ -781,12 +781,32 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
 
 - `class` 和 `struct` 都有，唯一区别是默认访问权限，和 C++ 一样。
 - `public`、`private`、`protected` 和 `this` 指针，和 C++ 一样。
-- **还没有实现的**（规范原来写的是"和 C++ 一样"，那是设计意图，不是现状）：`static` 成员（数据和函数都报 "static members are not implemented yet"）、`mutable` 数据成员、`friend`、嵌套类型（类里的 `struct`/`class`/`union`，报 "nested types are not implemented yet"；类里的 `enum` 和 `using` 已经有了，见 §4.6、§4.7 末尾）。
+- **还没有实现的**（规范原来写的是"和 C++ 一样"，那是设计意图，不是现状）：`static` 成员（数据和函数都报 "static members are not implemented yet"）、`mutable` 数据成员、`friend`。
 - 成员函数的 `const` 限定和 `&`/`&&` 引用限定，和 C++ 一样（引用限定 M7 实现）：`f() &` 只能在左值上调用，`f() &&` 只能在右值（临时对象、`std::move(o)`）上调用，`f() const&` 两种都行。右值上 `&&` 的比 `const&` 的更合适，和 `T&&` 参数比 `const T&` 参数更合适是同一条规则。同名、同参数的成员函数要么都有引用限定，要么都没有，否则报错（C++ 也是这样）。在 `&` 的上面用临时对象、在 `&&` 的上面用还要用的对象，报错并说明原因。函数体里 `*this` 总是左值。转换运算符和 `operator->` 也看引用限定。
 - 成员函数可以写在类里，也可以在类外定义。因为没有头文件，类外定义只是代码组织上的选择，可以写在同一模块的任何文件里。
 - 成员函数必须先在类里声明。类外的 `T C::f(...)` 只能是定义，签名（参数类型、返回类型、`const`）要和类里的声明完全一致，并且只能定义一次。
 - 在成员函数里直接写成员的名字，就是 `this->成员`；名字查找的顺序是局部变量、本类成员、外层。`const` 成员函数里 `this` 的类型是 `const C*`，所以不能改成员，也不能调用非 `const` 的成员函数。
 - 访问控制按类算，不按对象算：`C` 的成员函数可以访问任何一个 `C` 对象的私有成员。
+- **嵌套类**：类里可以写 `struct`/`class`/`union`，和 C++ 一样。
+
+  ```cpp
+  template <typename T> class List {
+      struct Node { T value; std::unique_ptr<Node> next; };  // 私有的成员类型
+      std::unique_ptr<Node> head_;
+  public:
+      class iterator { /* 用 Node*，可以访问 List 的私有成员 */ };
+      iterator begin();
+  };
+  List<int32_t>::iterator it = l.begin();
+  ```
+
+  - 它是外层类的成员类型：类里（包括嵌套类自己里面）直接写名字，类外写 `Outer::Inner`，模板参数后面写 `typename T::iterator`。受访问控制，`private` 的在类外不能用。名字不能和外层类的其他成员相同，也不能和外层类同名。
+  - 和类里的其他名字一样不分先后：`Node* head;` 可以写在 `struct Node` 前面。
+  - 嵌套类是外层类的成员，所以它的成员函数可以访问外层类的私有成员（C++11 的规则）。它看得见外层类的成员类型（枚举、别名、别的嵌套类），但没有外层类的对象：在它的成员函数里直接写外层类的数据成员或成员函数，报错并说明要通过一个对象来用，和 C++ 一样。
+  - 成员函数可以在类外定义：`int32_t Outer::Inner::f() const { ... }`，构造函数是 `Outer::Inner::Inner(...)`。
+  - 类模板里的嵌套类不是模板，但每个实例各有一份：`List<int32_t>::iterator` 和 `List<double>::iterator` 是不同的类型。它看得见模板参数，类名 `List` 在里面指的是 `List<T>`。成员函数和外层类的一样，用到才检查、才生成。
+  - 符号名里嵌套类跟在外层类后面：`int32_t geo::Shape::Size::area() const` 是 `_KN3geo_5Shape4Size4areaK`，作参数类型时是 `M` 加外层类再加名字，和类里的枚举一样。
+  - 还没有的：类里的类模板（`template<class U> struct X` 写在类里）；类模板的成员（包括嵌套类的成员）在类外定义（Kern 本来就要求类模板的成员函数写在类里）；嵌套类的前置声明 `struct Inner;`（Kern 不需要前置声明）。
 - **`[[no_unique_address]]`** 写在数据成员前面，和 C++20 一样。成员的类型是没有数据的类时（没有成员，或者成员全都是这样不占空间的成员），它不进入对象的布局：`struct Owner { T* p; [[no_unique_address]] D d; };` 在 `D` 没有数据时和一个指针一样大。`std::unique_ptr` 的删除器就是这样放的。这个成员的地址是它后面那个成员的位置，排在最后时是对象的末尾；拷贝、赋值它不读写任何字节，构造函数和析构函数照常调用。类型有数据时这个属性不起作用。单独的一个空类对象仍然占一个字节。和 C++ 的差别：C++ 允许实现忽略这个属性（MSVC 就忽略，要写 `[[msvc::no_unique_address]]`），Kern 规定一定生效。
 
 ### 5.2 构造函数

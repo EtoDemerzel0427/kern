@@ -1173,9 +1173,11 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
   }
   Decl *D = lookup(E->getName());
   if (!D) {
-    if (!FailedPending.count(E->getName()))
+    if (!FailedPending.count(E->getName())) {
       error(E->getLoc(), "use of undeclared name '" + E->getName() + "'",
             E->getRange());
+      noteOuterMember(E->getName());
+    }
     return {};
   }
   if (isa<PackDecl>(D)) {
@@ -2037,10 +2039,12 @@ QualType Sema::checkCall(CallExpr *E) {
       Found = true;
     } else if (!D) {
       // A function whose signature waited and failed: reported there.
-      if (!FailedPending.count(Callee->getName()))
+      if (!FailedPending.count(Callee->getName())) {
         error(Callee->getLoc(),
               "use of undeclared name '" + Callee->getName() + "'",
               Callee->getRange());
+        noteOuterMember(Callee->getName());
+      }
     } else if (isa<VarDecl>(D) || isa<ParamDecl>(D) || isa<FieldDecl>(D)) {
       CallObject(checkExpr(CalleeExpr));
     } else if (!F) {
@@ -2391,9 +2395,11 @@ bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
   // functions. (Protected will also admit derived classes once inheritance
   // exists.)
   // CurRecord: where the members of R are declared, outside of a body.
-  if (Access == AccessSpecifier::Public || isInsideClass(R) ||
-      CurRecord == R)
+  if (Access == AccessSpecifier::Public || isInsideClass(R))
     return true;
+  for (const RecordDecl *C = CurRecord; C; C = C->getParentClass())
+    if (C == R)
+      return true;
   error(UseLoc, "'" + Member->getName() + "' is a " +
                     (Access == AccessSpecifier::Private ? "private"
                                                         : "protected") +

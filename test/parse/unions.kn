@@ -17,6 +17,6 @@ union {
 };
 
 struct Outer {
-    union Inner { int32_t i; };
-    // CHECK-DAG: :[[@LINE-1]]:5: error: nested types are not implemented yet
+    union Inner { int32_t i; }; // a union inside a class is a member type
+    Inner in{};
 };

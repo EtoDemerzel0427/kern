@@ -1055,6 +1055,18 @@ private:
   /// declared, so that those of a new instantiation can be as well.
   bool MembersDeclared = false;
   std::vector<RecordDecl *> AwaitingMembers;
+  /// Fn for each class declared inside R, at any depth, and then R: the
+  /// innermost first.
+  static void forEachClassInside(RecordDecl *R,
+                                 llvm::function_ref<void(RecordDecl *)> Fn);
+  /// An enum, alias or class declared inside R by that name, or null.
+  static Decl *findMemberType(const RecordDecl *R, llvm::StringRef Name);
+  /// A member of R by that name that is used on an object, or null.
+  static const Decl *findObjectMember(const RecordDecl *R,
+                                      llvm::StringRef Name);
+  /// After "undeclared name": if a class around the current one has a
+  /// member of that name, says why it cannot be used here.
+  void noteOuterMember(llvm::StringRef Name);
   /// Classes made from templates before the functions of the module were
   /// declared, whose aliases are resolved then.
   std::vector<RecordDecl *> AwaitingAliases;

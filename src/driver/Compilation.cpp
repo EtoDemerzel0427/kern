@@ -494,17 +494,22 @@ template <typename FnT> static void forEachDefinition(const ModuleDecl &M, FnT F
     if (F && F->getBody())
       Fn(F);
   };
+  // A class's own members, then those of the classes declared inside it.
+  auto VisitClass = [&](auto &Self, const RecordDecl *R) -> void {
+    for (const FunctionDecl *C : R->getConstructors())
+      Visit(C);
+    Visit(R->getDestructor());
+    for (const FunctionDecl *Method : R->getMethods())
+      Visit(Method);
+    for (const RecordDecl *N : R->getNested())
+      Self(Self, N);
+  };
   for (const TranslationUnit *TU : M.getFiles())
     for (const Decl *D : TU->getDecls()) {
-      if (const auto *F = llvm::dyn_cast<FunctionDecl>(D)) {
+      if (const auto *F = llvm::dyn_cast<FunctionDecl>(D))
         Visit(F);
-      } else if (const auto *R = llvm::dyn_cast<RecordDecl>(D)) {
-        for (const FunctionDecl *C : R->getConstructors())
-          Visit(C);
-        Visit(R->getDestructor());
-        for (const FunctionDecl *Method : R->getMethods())
-          Visit(Method);
-      }
+      else if (const auto *R = llvm::dyn_cast<RecordDecl>(D))
+        VisitClass(VisitClass, R);
     }
 }
 

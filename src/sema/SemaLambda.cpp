@@ -58,10 +58,18 @@ QualType Sema::implicitObjectType() const {
 }
 
 bool Sema::isInsideClass(const RecordDecl *R) const {
-  if (currentClass() == R)
+  // A class declared inside R is a member of it, and has the access the
+  // members of R have (C++11).
+  auto Within = [R](const RecordDecl *C) {
+    for (; C; C = C->getParentClass())
+      if (C == R)
+        return true;
+    return false;
+  };
+  if (Within(currentClass()))
     return true;
   const ClosureInfo *C = currentClosure();
-  return C && C->Owner == R;
+  return C && Within(C->Owner);
 }
 
 bool Sema::requireCapturedThis(llvm::SMLoc Loc, llvm::SMRange Range,

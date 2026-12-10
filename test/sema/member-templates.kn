@@ -23,7 +23,7 @@ struct Plain {
     // CHECK-DAG: :[[@LINE-1]]:5: error: a destructor cannot be a template
     ~Plain() {}
     template<typename T>
-    // CHECK-DAG: :[[@LINE-1]]:5: error: only a member function can be a template inside a class; a member variable or a class inside a class cannot
+    // CHECK-DAG: :[[@LINE-1]]:5: error: only a member function can be a template inside a class; a member variable cannot
     int32_t y;
     template<>
     // CHECK-DAG: :[[@LINE-1]]:14: error: a member template cannot be specialized; write an overload

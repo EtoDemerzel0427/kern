@@ -1,0 +1,34 @@
+import std;
+
+export class Shape {
+public:
+    struct Size {
+        int32_t w = 0;
+        int32_t h = 0;
+        int32_t area() const;
+    };
+    Size size{3, 4};
+};
+int32_t Shape::Size::area() const { return w * h; }
+
+export template <typename T> class Stack {
+    struct Node {
+        T value;
+        std::unique_ptr<Node> below;
+    };
+    std::unique_ptr<Node> top_;
+
+public:
+    class cursor {
+    public:
+        cursor(const Node* n) : n_{n} {}
+        const T& get() const { return n_->value; }
+        void next() { n_ = n_->below.get(); }
+        bool done() const { return n_ == nullptr; }
+
+    private:
+        const Node* n_;
+    };
+    void push(T v) { top_ = std::make_unique<Node>(std::move(v), std::move(top_)); }
+    cursor walk() const { return cursor{top_.get()}; }
+};

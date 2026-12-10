@@ -1,6 +1,7 @@
 // decltype in an exported alias, in a function template another module
-// instantiates, in the type of a member, a member alias and a signature, and ref-qualified member functions used from another
-// module (spec §4.7, §5.1).
+// instantiates, in the type of a member, a member alias and a signature,
+// and ref-qualified member functions used from another module (spec
+// §4.7, §5.1).
 
 // RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/decltype %t/src
 // RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD

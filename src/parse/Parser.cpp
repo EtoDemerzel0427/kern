@@ -67,11 +67,13 @@ static size_t endOfTemplateParams(llvm::ArrayRef<Token> Tokens, size_t Open) {
 // the tokens finds them all without parsing anything.
 void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
                               llvm::StringSet<> &Names) {
-  // What each open brace belongs to: the name of the class for the body
-  // of a class, nothing for every other brace.
-  llvm::SmallVector<llvm::StringRef, 8> Braces;
+  // What each open brace belongs to: the path of the class for the body
+  // of a class ("Outer::Inner"), nothing for every other brace.
+  llvm::SmallVector<std::string, 8> Braces;
   // The class whose "struct Name" has been seen and whose '{' has not.
-  llvm::StringRef Opening;
+  std::string Opening;
+  // Directly inside the body of a class.
+  auto InClass = [&] { return !Braces.empty() && !Braces.back().empty(); };
   for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
     if (Tokens[I].is(tok::l_brace)) {
       Braces.push_back(Opening);
@@ -88,9 +90,8 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
       if (I + 2 < Tokens.size() && Tokens[I + 2].is(tok::identifier)) {
         if (Braces.empty())
           Names.insert(Tokens[I + 2].getText());
-        else if (Braces.size() == 1 && !Braces.back().empty())
-          Names.insert(
-              (Braces.back() + "::" + Tokens[I + 2].getText()).str());
+        else if (InClass())
+          Names.insert(Braces.back() + "::" + Tokens[I + 2].getText().str());
       }
       ++I;
       continue;
@@ -110,9 +111,16 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
       while (Last + 2 < Tokens.size() && Tokens[Last + 1].is(tok::coloncolon) &&
              Tokens[Last + 2].is(tok::identifier))
         Last += 2;
-      if (Last == Name)
-        Names.insert(Tokens[Name].getText());
-      Opening = Tokens[Last].getText();
+      if (Last != Name)
+        Opening = Tokens[Last].getText().str();
+      else if (Braces.empty())
+        Names.insert(Opening = Tokens[Name].getText().str());
+      else if (InClass())
+        // "struct Node" inside a class: "List::Node".
+        Names.insert(Opening = Braces.back() + "::" +
+                               Tokens[Name].getText().str());
+      else
+        Opening = {}; // inside a function
     }
     // "using Id = uint64_t;", also after "template<...>". Directly
     // inside a class, "Class::Id".
@@ -120,8 +128,8 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
         I + 2 < Tokens.size() && Tokens[I + 2].is(tok::equal)) {
       if (Braces.empty())
         Names.insert(Tokens[I + 1].getText());
-      else if (Braces.size() == 1 && !Braces.back().empty())
-        Names.insert((Braces.back() + "::" + Tokens[I + 1].getText()).str());
+      else if (InClass())
+        Names.insert(Braces.back() + "::" + Tokens[I + 1].getText().str());
     }
   }
 }
@@ -573,12 +581,27 @@ bool Parser::isMemberTypeName(llvm::StringRef Qualifier, llvm::StringRef Class,
       return false;
     Names = Module->second;
   }
-  return Names->contains((Class + "::" + Member).str());
+  std::string Tail = (Class + "::" + Member).str();
+  // Inside "Outer::Inner", "Kind" may be Outer::Inner::Kind or
+  // Outer::Kind: the innermost class that has it.
+  if (Qualifier.empty())
+    for (llvm::StringRef Path = ClassPath; !Path.empty();) {
+      if (Names->contains((Path + "::" + Tail).str()))
+        return true;
+      size_t At = Path.rfind("::");
+      Path = At == llvm::StringRef::npos ? llvm::StringRef() : Path.take_front(At);
+    }
+  return Names->contains(Tail);
 }
 
 Parser::ClassScope::ClassScope(Parser &P, llvm::StringRef Name)
-    : P(P), Saved(std::move(P.ClassTypeNames)) {
-  P.ClassTypeNames.clear();
+    : P(P), Saved(P.ClassTypeNames), SavedPath(P.ClassPath) {
+  // Inside a nested class the types of the classes around it can be
+  // written on their own as well.
+  if (llvm::StringRef(P.ClassPath).empty() ||
+      !Name.starts_with(P.ClassPath + "::"))
+    P.ClassTypeNames.clear();
+  P.ClassPath = Name.str();
   std::string Prefix = (Name + "::").str();
   for (const auto &Entry : P.TypeNames)
     if (Entry.getKey().starts_with(Prefix))
@@ -627,16 +650,15 @@ unsigned Parser::typeNameLength() const {
   // "vector<int32_t>": the arguments belong to the name.
   if (peek(Length).is(tok::less) && isTemplateName(Qualifier, Name))
     Length += templateArgsLength(Length);
-  // "Token::Kind": an enum declared inside the class.
+  // "Token::Kind", "Outer::Inner::Kind": types declared inside classes.
+  std::string Path = Name.str();
   while (peek(Length).is(tok::coloncolon) &&
          peek(Length + 1).is(tok::identifier) &&
          (First != 0 ||
-          isMemberTypeName(Qualifier, Name, peek(Length + 1).getText()))) {
+          isMemberTypeName(Qualifier, Path, peek(Length + 1).getText()))) {
     Name = peek(Length + 1).getText();
-    Qualifier = {};
+    Path += "::" + Name.str();
     Length += 2;
-    if (First == 0)
-      break; // nothing is declared inside an enum
   }
   return Length;
 }
@@ -917,19 +939,22 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
 
   // "Token::Kind": an enum declared inside the class.
   const TypeRepr *Outer = nullptr;
+  // What the parser knows the classes contain is filed by the whole path:
+  // "Outer::Inner::Kind".
+  std::string Path = Name.str();
+  llvm::StringRef PathModule = Qualifier;
   while (!BK && cur().is(tok::coloncolon) && peek().is(tok::identifier) &&
-         (Typename || isMemberTypeName(Qualifier, Name, peek().getText()))) {
+         (Typename || isMemberTypeName(PathModule, Path, peek().getText()))) {
     Outer = Ctx.create<NamedTypeRepr>(Name, /*IsConst=*/false,
                                       rangeFrom(Start), Qualifier,
                                       Ctx.copyArray<TypeRepr *>(TemplateArgs),
                                       HasTemplateArgs, Outer);
     consume(); // '::'
     Name = consume().getText();
+    Path += "::" + Name.str();
     Qualifier = {};
     TemplateArgs.clear();
     HasTemplateArgs = false;
-    if (!Typename)
-      break;
   }
   if (MemberNeeded && !Outer) {
     error(Start, "'typename' goes in front of a type declared inside another "
@@ -1439,8 +1464,12 @@ TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
   ReadToEnd = true;
   auto *F = llvm::dyn_cast<FunctionDecl>(D);
   if (!F) {
-    error(Start, "only a member function can be a template inside a class; "
-                 "a member variable or a class inside a class cannot");
+    if (llvm::isa<RecordDecl>(D))
+      error(Start, "a class template inside a class is not implemented yet; "
+                   "declare it at namespace scope");
+    else
+      error(Start, "only a member function can be a template inside a "
+                   "class; a member variable cannot");
     return nullptr;
   }
   if (F->isDestructor() || F->isConversion()) {
@@ -1697,12 +1726,26 @@ Decl *Parser::parseDeclAfterExport() {
   // "C::C(...) { }" and "C::~C() { }": a constructor or destructor defined
   // outside its class. There is no return type in front, so the class name
   // followed by '::' is what gives it away.
-  if (isTypeName(cur()) && peek().is(tok::coloncolon) &&
-      !(peek(2).is(tok::identifier) &&
-        isMemberTypeName("", cur().getText(), peek(2).getText()))) {
-    Token Qualifier = consume();
+  // "Outer::Inner::Inner(...)": the class can be declared inside another.
+  std::string CtorPath = cur().getText().str();
+  unsigned CtorLength = 1;
+  while (peek(CtorLength).is(tok::coloncolon) &&
+         peek(CtorLength + 1).is(tok::identifier) &&
+         isMemberTypeName("", CtorPath, peek(CtorLength + 1).getText()) &&
+         peek(CtorLength + 2).is(tok::coloncolon)) {
+    CtorPath += "::" + peek(CtorLength + 1).getText().str();
+    CtorLength += 2;
+  }
+  if (isTypeName(cur()) && peek(CtorLength).is(tok::coloncolon) &&
+      !(peek(CtorLength + 1).is(tok::identifier) &&
+        isMemberTypeName("", CtorPath, peek(CtorLength + 1).getText()))) {
+    llvm::SMLoc QualifierLoc = cur().getLocation();
+    for (unsigned I = 1; I != CtorLength; ++I)
+      consume();
+    Token Qualifier = consume(); // the class itself
     consume(); // '::'
-    ClassScope InClass(*this, Qualifier.getText());
+    llvm::StringRef Path = Ctx.copyString(CtorPath);
+    ClassScope InClass(*this, Path);
     bool IsDestructor = tryConsume(tok::tilde);
     if (cur().isNot(tok::identifier) || cur().getText() != Qualifier.getText() ||
         peek().isNot(tok::l_paren)) {
@@ -1710,14 +1753,14 @@ Decl *Parser::parseDeclAfterExport() {
         errorAtCur("expected '" + Qualifier.getText() + "' after '~'");
       else if (cur().is(tok::identifier) && peek().is(tok::identifier))
         // "Token::Missing f()": meant as a return type.
-        errorAtCur("'" + Qualifier.getText() + "::" + cur().getText() +
+        errorAtCur("'" + Path + "::" + cur().getText() +
                    "' is not known to be a type here; if '" + cur().getText() +
-                   "' is a type declared inside what '" + Qualifier.getText() +
-                   "' stands for, write 'typename " + Qualifier.getText() +
+                   "' is a type declared inside what '" + Path +
+                   "' stands for, write 'typename " + Path +
                    "::" + cur().getText() + "'");
       else
         errorAtCur("a member function defined outside its class needs its "
-                   "return type in front: 'T " + Qualifier.getText() +
+                   "return type in front: 'T " + Path +
                    "::name(...)'");
       return nullptr;
     }
@@ -1731,7 +1774,7 @@ Decl *Parser::parseDeclAfterExport() {
     FunctionDecl *F = parseConstructorOrDestructor(Start, consume(), IsDestructor,
                                                    /*OutOfClass=*/true);
     if (F)
-      F->setQualifier(Qualifier.getText(), Qualifier.getLocation());
+      F->setQualifier(Path, QualifierLoc);
     return F;
   }
 
@@ -1769,10 +1812,19 @@ Decl *Parser::parseDeclAfterExport() {
   // "T C::f(...) { }" defines, outside the class, a member function that
   // was declared inside it.
   Token Qualifier;
+  // "Outer::Inner": the class, which can be declared inside another one.
+  llvm::StringRef QualifierPath;
   bool IsQualified = OperatorName.empty() && cur().is(tok::coloncolon);
   if (IsQualified) {
     Qualifier = Name;
+    std::string Path = Name.getText().str();
     consume();
+    while (cur().is(tok::identifier) && peek().is(tok::coloncolon)) {
+      Path += "::" + cur().getText().str();
+      consume();
+      consume();
+    }
+    QualifierPath = Ctx.copyString(Path);
     Name = cur();
     if (cur().is(tok::kw_operator)) {
       OperatorName = parseOperatorName();
@@ -1807,14 +1859,14 @@ Decl *Parser::parseDeclAfterExport() {
     // and the body can name what is declared inside the class.
     std::optional<ClassScope> InClass;
     if (IsQualified)
-      InClass.emplace(*this, Qualifier.getText());
+      InClass.emplace(*this, QualifierPath);
     FunctionDecl *F = parseFunctionAfterName(Start, Type, Name, IsExternC,
                                              /*IsMember=*/IsQualified,
                                              OperatorName,
                                              /*OutOfClass=*/IsQualified);
     InClass.reset();
     if (F && IsQualified)
-      F->setQualifier(Qualifier.getText(), Qualifier.getLocation());
+      F->setQualifier(QualifierPath, Qualifier.getLocation());
 
     // "void show(const Printable auto& v)" is a template whose parameters
     // have no names. After "template<...>" they join the ones written
@@ -1955,10 +2007,14 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   // starts out public like a struct.
   AccessSpecifier Access = Tag == TagKind::Class ? AccessSpecifier::Private
                                                  : AccessSpecifier::Public;
-  ClassScope InClass(*this, Name.getText());
+  std::string Path = ClassPath.empty()
+                         ? Name.getText().str()
+                         : ClassPath + "::" + Name.getText().str();
+  ClassScope InClass(*this, Path);
 
   llvm::SmallVector<EnumDecl *, 2> Enums;
   llvm::SmallVector<AliasDecl *, 2> Aliases;
+  llvm::SmallVector<RecordDecl *, 2> Nested;
   llvm::SmallVector<FieldDecl *, 8> Fields;
   llvm::SmallVector<FunctionDecl *, 8> Methods;
   llvm::SmallVector<TemplateDecl *, 2> MemberTemplates, CtorTemplates;
@@ -2015,6 +2071,8 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
           .push_back(T);
     else if (auto *Enum = llvm::dyn_cast<EnumDecl>(Member))
       Enums.push_back(Enum);
+    else if (auto *Inner = llvm::dyn_cast<RecordDecl>(Member))
+      Nested.push_back(Inner);
     else if (auto *Field = llvm::dyn_cast<FieldDecl>(Member))
       Fields.push_back(Field);
     else if (auto *F = llvm::cast<FunctionDecl>(Member); F->isConstructor()) {
@@ -2047,6 +2105,9 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   R->setAliases(Ctx.copyArray<AliasDecl *>(Aliases));
   for (AliasDecl *A : Aliases)
     A->setParentClass(R);
+  R->setNested(Ctx.copyArray<RecordDecl *>(Nested));
+  for (RecordDecl *Inner : Nested)
+    Inner->setParentClass(R);
   if (IsSpecialization)
     R->setSpecialization(Qualifier, Ctx.copyArray<TypeRepr *>(SpecArgs));
   for (FunctionDecl *M : Methods)
@@ -2116,9 +2177,16 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     return nullptr;
   case tok::kw_struct:
   case tok::kw_class:
-  case tok::kw_union:
-    errorAtCur("nested types are not implemented yet");
-    return nullptr;
+  case tok::kw_union: {
+    // A class declared inside this one. It is not a template itself, even
+    // inside a class template: its members see the parameters of that.
+    llvm::SaveAndRestore<bool> NotTemplate(InTemplate, false);
+    RecordDecl *R = parseRecordDecl(/*IsSpecialization=*/false);
+    if (!R)
+      return nullptr;
+    R->setAccess(Access);
+    return R;
+  }
   case tok::kw_operator: {
     // No return type in front: "operator T()", which turns the object
     // into a T.
