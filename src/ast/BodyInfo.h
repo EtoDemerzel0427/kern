@@ -139,6 +139,10 @@ struct VarInfo {
   /// For a static local variable: what its storage holds (see
   /// StaticLocalRef::Object).
   QualType StaticObject;
+  /// For a reference that keeps a temporary alive (extendedTemporary):
+  /// the members and bases to go through, outermost first, from the
+  /// temporary to the object the reference names.
+  llvm::ArrayRef<const FieldDecl *> BoundPath;
 };
 
 /// What semantic analysis finds out about one entry of a constructor's
@@ -241,6 +245,19 @@ public:
   }
   /// Whether the expression refers to an object that has an address.
   bool isGLValue(const Expr *E) const { return isLValue(E) || isXValue(E); }
+  /// A reference initialized with E keeps a temporary alive for as long
+  /// as it lives ([class.temporary]/6): the whole object, also when the
+  /// reference names only a member or base of it ("const T& r = f().m;",
+  /// "const Base& r = Derived{};"). Returns the expression that makes that
+  /// temporary, or null if E names an object that lives on its own.
+  const Expr *extendedTemporary(const Expr *E) const {
+    if (const auto *M = llvm::dyn_cast<MemberExpr>(E);
+        M && !M->isArrow() && !get(E).Converted && !userConversionOf(E) &&
+        llvm::isa_and_nonnull<FieldDecl>(get(E).Target))
+      if (const Expr *Temp = extendedTemporary(M->getBase()))
+        return Temp;
+    return isGLValue(E) ? nullptr : E;
+  }
 
   //===--- Conversions through a function ---------------------------------===//
 

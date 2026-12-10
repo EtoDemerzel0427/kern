@@ -1,0 +1,99 @@
+// A reference bound to a temporary, or to a member or base of one, keeps
+// the whole temporary alive until the reference goes out of scope
+// ([class.temporary]/6). The expected output is clang's for the same
+// program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char *, ...);
+struct Note {
+  int32_t id;
+  Note(int32_t i) : id{i} {}
+  Note(const Note&) = delete;
+  ~Note() { printf(c"~Note %d\n", id); }
+};
+struct Pair { Note a; Note b; int32_t n; ~Pair() { printf(c"~Pair %d\n", n); } };
+struct Wrap { Pair p; ~Wrap() { printf(c"~Wrap\n"); } };
+Pair makePair(int32_t n) { return Pair{Note{n * 10}, Note{n * 10 + 1}, n}; }
+Wrap makeWrap() { return Wrap{Pair{Note{70}, Note{71}, 7}}; }
+
+struct B1 { int32_t x = 1; };
+struct B2 { int32_t y = 2; ~B2() { printf(c"~B2 %d\n", y); } };
+struct D : B1, B2 { int32_t z = 3; };
+struct Holder { D d; };
+Holder makeHolder() { return Holder{}; }
+
+struct V { int32_t v = 5; };
+struct L : virtual V { int32_t l = 6; };
+struct R : virtual V { int32_t r = 8; };
+struct J : L, R { int32_t j = 9; };
+
+const Note& keep() {
+  static const Note& s = makePair(4).b;
+  return s;
+}
+
+struct P { int32_t a; int32_t b; };
+constexpr int32_t inConstexpr() {
+  const int32_t& r = P{3, 4}.b;
+  return r;
+}
+
+int32_t main() {
+  {
+    const Note& r = makePair(1).b;     // non-copyable member: the whole Pair lives
+    printf(c"r %d\n", r.id);
+  }
+  printf(c"--\n");
+  {
+    const Note& r = makeWrap().p.a;    // member of a member
+    const int32_t& n = makePair(2).n;  // scalar member
+    printf(c"r %d n %d\n", r.id, n);
+  }
+  printf(c"--\n");
+  {
+    const B2& b = makeHolder().d;      // base of a member
+    const int32_t& y = D{}.B2::y;      // through a named base
+    printf(c"b %d y %d\n", b.y, y);
+  }
+  printf(c"--\n");
+  {
+    const V& v = J{};                  // virtual base of a temporary
+    const int32_t& w = J{}.v;
+    printf(c"v %d w %d\n", v.v, w);
+  }
+  printf(c"--\n");
+  printf(c"keep %d %d\n", keep().id, keep().id);
+  auto f = [] { return keep().id; };
+  printf(c"lambda %d\n", f());
+  static_assert(inConstexpr() == 4);
+  printf(c"end\n");
+  return 0;
+}
+
+// CHECK: r 11
+// CHECK-NEXT: ~Pair 1
+// CHECK-NEXT: ~Note 11
+// CHECK-NEXT: ~Note 10
+// CHECK-NEXT: --
+// CHECK-NEXT: r 70 n 2
+// CHECK-NEXT: ~Pair 2
+// CHECK-NEXT: ~Note 21
+// CHECK-NEXT: ~Note 20
+// CHECK-NEXT: ~Wrap
+// CHECK-NEXT: ~Pair 7
+// CHECK-NEXT: ~Note 71
+// CHECK-NEXT: ~Note 70
+// CHECK-NEXT: --
+// CHECK-NEXT: b 2 y 2
+// CHECK-NEXT: ~B2 2
+// CHECK-NEXT: ~B2 2
+// CHECK-NEXT: --
+// CHECK-NEXT: v 5 w 5
+// CHECK-NEXT: --
+// CHECK-NEXT: keep 41 41
+// CHECK-NEXT: lambda 41
+// CHECK-NEXT: end
+// CHECK-NEXT: ~Pair 4
+// CHECK-NEXT: ~Note 41
+// CHECK-NEXT: ~Note 40

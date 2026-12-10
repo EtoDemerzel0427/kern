@@ -520,6 +520,12 @@ private:
     return F->isVirtualBase() ? B.vbase(Object, R->getType(), F->getIndex())
                               : B.field(Object, R->getType(), F->getIndex());
   }
+  /// Through members and bases, outermost first (VarInfo::BoundPath).
+  Value emitPath(Value Object, llvm::ArrayRef<const FieldDecl *> Path) {
+    for (const FieldDecl *F : Path)
+      Object = emitBaseField(Object, F->getParent(), F);
+    return Object;
+  }
   /// The members and bases of the current constructor's class, built in
   /// order; the virtual bases first in the version for a whole object.
   void emitVirtualBaseInits(const RecordDecl *R,
@@ -838,7 +844,8 @@ StaticLocalRef Lowerer::Impl::staticRef(const VarDecl *V) const {
             CurDecl->getParent()->getClosure()->findStatic(V))
       return *S;
   const VarInfo &Var = Info->var(V);
-  return {V, CurDecl, Var.Ty, Var.StaticObject, Var.StaticInit};
+  return {V, CurDecl, Var.Ty, Var.StaticObject, Var.StaticInit,
+          Var.BoundPath};
 }
 
 Value Lowerer::Impl::emitStaticAddress(const VarDecl *V) {
@@ -848,7 +855,7 @@ Value Lowerer::Impl::emitStaticAddress(const VarDecl *V) {
   // address.
   if (S.Ty->isReference() && !S.Object)
     return B.load(Addr, Ctx.getPointerType(S.Ty->getReferent()));
-  return Addr;
+  return emitPath(Addr, S.Path);
 }
 
 void Lowerer::Impl::emitStaticLocal(const VarDecl *V) {
@@ -869,10 +876,10 @@ void Lowerer::Impl::emitStaticLocal(const VarDecl *V) {
       if (!S.Object) // the address of an object that lives on its own
         B.store(emitReferenceBinding(E), Addr,
                 Ctx.getPointerType(S.Ty->getReferent()));
-      else if (isAggregate(S.Object)) // the temporary it was bound to
-        emitAggregate(E, Addr);
+      else if (isAggregate(S.Object)) // the temporary it keeps alive
+        emitAggregate(Info->extendedTemporary(E), Addr);
       else
-        B.store(emitRValue(E), Addr, S.Object);
+        B.store(emitRValue(Info->extendedTemporary(E)), Addr, S.Object);
     } else if (Var.Init) { // "static T x{a, b};" for a class
       emitInit(Var.Init, Addr, S.Ty);
     } else if (!V->getInitArgs().empty()) {
@@ -910,25 +917,23 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
     // A reference is bound once and never changes, so it needs no storage
     // of its own: the name simply stands for the address it was bound to.
     const Expr *Init = V->getInitArgs()[0];
-    QualType InitTy = typeOf(Init);
-    // A member of a temporary: "const T& r = f().m;". The temporary dies
-    // at the end of this declaration, so the reference keeps its own copy
-    // of the member (moved out of the temporary).
-    bool IsTemporaryMember = isXValue(Init) && isa<MemberExpr>(Init);
-    if (!isGLValue(Init) || IsTemporaryMember) {
-      // "const T& r = T{...};", "const int32_t& r = 5;" The temporary
-      // lives as long as the reference does (lifetime extension), so it is
-      // created and destroyed like a local variable.
-      Value Slot = varSlot(InitTy, V);
+    // "const T& r = T{...};", "const int32_t& r = 5;", "const T& r =
+    // f().m;": the temporary lives as long as the reference does
+    // (lifetime extension), all of it also when the reference names a
+    // member or base of it, so it is created and destroyed like a local
+    // variable.
+    if (const Expr *Temp = Info->extendedTemporary(Init)) {
+      QualType TempTy = typeOf(Temp);
+      Value Slot = varSlot(TempTy, V);
       {
         FullExpr Scope(*this, Keep);
-        if (isAggregate(InitTy))
-          emitAggregate(Init, Slot);
+        if (isAggregate(TempTy))
+          emitAggregate(Temp, Slot);
         else
-          B.store(emitRValue(Init), Slot, InitTy);
+          B.store(emitRValue(Temp), Slot, TempTy);
       }
-      Locals[V] = Slot;
-      pushLocal(Slot, InitTy);
+      Locals[V] = emitPath(Slot, Var.BoundPath);
+      pushLocal(Slot, TempTy);
       return;
     }
     FullExpr Scope(*this, Keep);

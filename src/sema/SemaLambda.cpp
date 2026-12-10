@@ -467,7 +467,8 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       } else if (Body->typeOf(V)) {
         const VarInfo &Var = Body->var(V);
         Statics.push_back(
-            {V, CurFunction, Var.Ty, Var.StaticObject, Var.StaticInit});
+            {V, CurFunction, Var.Ty, Var.StaticObject, Var.StaticInit,
+             Var.BoundPath});
       }
       continue;
     }

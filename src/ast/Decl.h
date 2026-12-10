@@ -767,6 +767,9 @@ struct StaticLocalRef {
   /// or null if it holds the address of an object that lives on its own.
   QualType Object;
   const ConstValue *Init = nullptr;
+  /// For a reference whose storage holds a temporary: the members and
+  /// bases from it to the object the reference names (VarInfo::BoundPath).
+  llvm::ArrayRef<const FieldDecl *> Path;
 };
 
 struct ClosureInfo {

@@ -4155,6 +4155,28 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
   return !V->getType().isNull();
 }
 
+/// The members and bases from the temporary Temp to the object E names,
+/// where E is Temp or a member of a member ... of it ("f().a.b").
+static void appendBoundPath(const BodyInfo &Body, const Expr *E,
+                            const Expr *Temp,
+                            llvm::SmallVectorImpl<const FieldDecl *> &Path) {
+  if (E == Temp)
+    return;
+  const auto *M = cast<MemberExpr>(E);
+  appendBoundPath(Body, M->getBase(), Temp, Path);
+  // As Lowerer's emitFieldOf: "d.B::x" through the B first, then to the
+  // class that declares the member.
+  const RecordDecl *R = Body.typeOf(M->getBase())->getRecordDecl();
+  if (const RecordDecl *Naming = Body.get(M).NamingClass) {
+    R->findBasePath(Naming, Path);
+    R = Naming;
+  }
+  const auto *F = cast<FieldDecl>(Body.memberOf(M));
+  if (const RecordDecl *Owner = F->getParent())
+    R->findBasePath(Owner, Path);
+  Path.push_back(F);
+}
+
 void Sema::checkLocalVar(VarDecl *V) {
   // Whatever goes wrong, the name is declared at the end, so that later uses
   // do not each report "undeclared name" on top of the real error. A null
@@ -4243,13 +4265,18 @@ void Sema::checkLocalVar(VarDecl *V) {
     Expr *Init = convertTo(Args[0], Declared, ConversionSite::Initialization);
     if (!Init)
       return;
-    // A reference bound to a member of a temporary ("const T& r = f().m;")
-    // keeps a copy of that member, which has to be possible.
-    if (isXValue(Init) && isa<MemberExpr>(Init) &&
-        typeOf(Init)->isRecord() &&
-        !requireCopyOrMove(typeOf(Init), Init,
-                           ConversionSite::Initialization))
-      return;
+    // Bound to a temporary or to a member or base of one, the reference
+    // keeps the whole temporary alive ([class.temporary]/6); the path
+    // leads from it to the object the reference names.
+    const Expr *Temp = Body->extendedTemporary(Args[0]);
+    if (Temp) {
+      llvm::SmallVector<const FieldDecl *, 4> Path;
+      appendBoundPath(*Body, Args[0], Temp, Path);
+      if (const RecordDecl *Base = Body->get(Args[0]).BoundBase)
+        typeOf(Args[0])->getRecordDecl()->findBasePath(Base, Path);
+      Body->var(V).BoundPath =
+          Ctx.copyArray(llvm::ArrayRef<const FieldDecl *>(Path));
+    }
     // "const std::initializer_list<T>& l = {...};": the elements live as
     // long as the list does.
     if (const ListInit *L = Body->listInitOf(Args[0]); L && !L->Ctor)
@@ -4259,10 +4286,7 @@ void Sema::checkLocalVar(VarDecl *V) {
       // Bound to a temporary, the reference keeps it as long as it
       // lives, to the end of the program; the storage holds it.
       // Otherwise the storage holds the address of an object.
-      bool Temporary = !isGLValue(Args[0]) ||
-                       (isXValue(Args[0]) && isa<MemberExpr>(Args[0]));
-      checkStaticLocal(V, Temporary ? typeOf(Args[0]).withoutConst()
-                                    : QualType());
+      checkStaticLocal(V, Temp ? typeOf(Temp).withoutConst() : QualType());
     }
     return;
   }
