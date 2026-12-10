@@ -402,10 +402,12 @@ llvm::GlobalVariable *CodeGen::getGlobal(const VarDecl *V) {
   if (llvm::GlobalVariable *Existing = M->getNamedGlobal(Name))
     return Existing;
   QualType T = V->getType();
-  // A constant whose class has a 'mutable' member can still be changed
-  // there, so it is not put in read-only memory.
+  // A constinit variable, and a constant whose class has a 'mutable'
+  // member, can be changed, so they are not put in read-only memory.
+  // Every module that uses one makes it, and the linker keeps one: the
+  // program has one object, as for a C++ inline variable.
   auto *G = new llvm::GlobalVariable(
-      *M, memoryType(T), /*isConstant=*/!hasMutableMember(T),
+      *M, memoryType(T), /*isConstant=*/V->isConstexpr() && !hasMutableMember(T),
       llvm::GlobalValue::LinkOnceODRLinkage, constantOf(V->getValue(), T),
       Name);
   G->setAlignment(llvm::Align(getLayout(T).Align));

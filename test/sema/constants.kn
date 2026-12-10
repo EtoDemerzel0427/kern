@@ -8,26 +8,24 @@ struct Made { int32_t v; Made(int32_t v) : v{v} {} };
 int32_t compute() { return 3; }
 
 int32_t counter = 0;
-// CHECK-DAG: :[[@LINE-1]]:9: error: a variable at namespace scope has to be 'constexpr': a constant whose value is known when the program is compiled. Variables that can change ('constinit') are not implemented yet
+// CHECK-DAG: :[[@LINE-1]]:9: error: a variable at namespace scope has its value worked out when the program is compiled, so that no code runs before 'main': write 'constinit' for a variable, 'constexpr' for a constant
 constexpr int32_t A = B + 1;
 constexpr int32_t B = A + 1;
 // CHECK-DAG: :[[@LINE-1]]:23: error: the value of 'A' depends on itself
 constexpr int32_t Called = compute();
 // CHECK-DAG: :[[@LINE-1]]:28: error: the initializer of a constexpr variable has to be a constant, and this cannot be computed while compiling
 constexpr Made Object{1};
-// CHECK-DAG: :[[@LINE-1]]:16: error: the compiler cannot work out the value of 'Object': a constant at namespace scope is an integer, a 'bool', a 'char' or an enum computed from constants, a floating-point literal, a string literal, 'nullptr', or a class without constructors whose members are such values; calling functions while compiling is not implemented yet
+// CHECK-DAG: :[[@LINE-1]]:16: error: the compiler cannot work out the value of 'Object': it is an integer, a 'bool', a 'char' or an enum computed from constants, a floating-point literal, a string literal, 'nullptr', or a class without constructors whose members are such values; calling functions while compiling is not implemented yet
 constexpr double Half = 1.0 / 2.0;
-// CHECK-DAG: :[[@LINE-1]]:18: error: the compiler cannot work out the value of 'Half': a constant at namespace scope is an integer, a 'bool', a 'char' or an enum computed from constants, a floating-point literal, a string literal, 'nullptr', or a class without constructors whose members are such values; calling functions while compiling is not implemented yet
+// CHECK-DAG: :[[@LINE-1]]:18: error: the compiler cannot work out the value of 'Half': it is an integer, a 'bool', a 'char' or an enum computed from constants, a floating-point literal, a string literal, 'nullptr', or a class without constructors whose members are such values; calling functions while compiling is not implemented yet
 constexpr const char* Text = c"abc";
 constexpr Point P{1, compute()};
-// CHECK-DAG: :[[@LINE-1]]:17: error: the compiler cannot work out the value of 'P': a constant at namespace scope is an integer, a 'bool', a 'char' or an enum computed from constants, a floating-point literal, a string literal, 'nullptr', or a class without constructors whose members are such values; calling functions while compiling is not implemented yet
+// CHECK-DAG: :[[@LINE-1]]:17: error: the compiler cannot work out the value of 'P': it is an integer, a 'bool', a 'char' or an enum computed from constants, a floating-point literal, a string literal, 'nullptr', or a class without constructors whose members are such values; calling functions while compiling is not implemented yet
 constexpr int32_t Fine = 4;
 constexpr int32_t Fine = 5;
 // CHECK-DAG: :[[@LINE-1]]:19: error: redefinition of 'Fine'
 constexpr int8_t Small = 300;
 // CHECK-DAG: :[[@LINE-1]]:26: error: literal 300 does not fit in 'int8_t'
-constinit int32_t later = 0;
-// CHECK-DAG: :[[@LINE-1]]:1: error: 'constinit' variables are not implemented yet; a variable at namespace scope has to be 'constexpr', a constant
 
 int32_t main() {
     Fine = 6;

@@ -1,0 +1,21 @@
+// constinit variables across modules (spec §3.3): each module that uses
+// one makes it, and the program has one object, whichever module changes
+// it; the same for a static data member, and for that of a class made
+// from a class template in two modules. The first value is part of the
+// declaration: changing it compiles again the modules that use it.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/constinit/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling geo
+// COLD-NEXT: compiling (root)
+// FIRST: 12 7 2 2 101
+
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: @_KN3geo_4hits.var = linkonce_odr global i32 0
+// IR-DAG: @_KN3geo_3Log5lines.var = linkonce_odr global i32 0
+
+// RUN: cp %S/Inputs/constinit/edit-base.kn %t/src/geo/g.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// SECOND: 12 7 2 2 201

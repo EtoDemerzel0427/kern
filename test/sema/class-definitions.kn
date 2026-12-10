@@ -38,4 +38,4 @@ extern "C" Point give();
 // CHECK-DAG: class-definitions.kn:[[@LINE-1]]:1: error: passing or returning a class by value in an extern "C" function is not implemented yet
 extern "C" void fine(Point* p);
 Point origin{0, 0};
-// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:7: error: a variable at namespace scope has to be 'constexpr'
+// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:7: error: a variable at namespace scope has its value worked out when the program is compiled, so that no code runs before 'main': write 'constinit' for a variable, 'constexpr' for a constant

@@ -26,7 +26,7 @@ struct Members {
     ~Members() : ok{1};
     // CHECK: class-errors.kn:[[@LINE-1]]:16: error: a destructor has no member initializer list
     static int32_t count;
-    // CHECK: class-errors.kn:[[@LINE-1]]:5: error: a static data member is a variable outside every function, which has to be 'constexpr' (spec §3.3)
+    // CHECK: class-errors.kn:[[@LINE-1]]:5: error: a static data member is a variable outside every function, whose value is worked out when the program is compiled (spec §3.3): write 'static constinit' for a variable, 'static constexpr' for a constant
     int32_t a, b;
     // CHECK: class-errors.kn:[[@LINE-1]]:14: error: a declaration introduces exactly one name
     struct Inner;

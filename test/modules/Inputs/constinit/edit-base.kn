@@ -1,0 +1,20 @@
+export constinit int32_t hits = 0;
+export constinit int32_t base = 200;
+
+export void hit() { ++hits; }
+export int32_t from_base() { return base; }
+
+export class Log {
+public:
+    static constinit int32_t lines = 0;
+    static void write() { ++lines; }
+};
+
+export template <typename T> struct Pool {
+    static constinit int32_t live = 0;
+    Pool() { ++live; }
+};
+export int32_t pools() {
+    Pool<int32_t> p;
+    return Pool<int32_t>::live;
+}

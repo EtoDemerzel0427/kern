@@ -393,8 +393,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
               C.Range);
       else if (auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal())
         error(Loc,
-              "'" + C.Name + "' is a constant at namespace scope; a lambda "
-              "uses it without capturing it",
+              "'" + C.Name + "' is a " +
+                  (V->isConstinit() ? "variable" : "constant") +
+                  " outside every function; a lambda uses it without "
+                  "capturing it",
               C.Range);
       else
         error(Loc, "'" + C.Name + "' is not a variable", C.Range);

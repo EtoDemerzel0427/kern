@@ -362,6 +362,8 @@ void Dumper::dumpDecl(const Decl *D) {
       OS << " init=direct";
       break;
     }
+    if (V->isConstinit())
+      OS << " constinit";
     if (V->isConstexpr())
       OS << " constexpr";
     OS << '\n';

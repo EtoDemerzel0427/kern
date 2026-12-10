@@ -226,7 +226,9 @@ std::string kern::getSymbolName(const VarDecl *V) {
   } else {
     mangleModule(V->getModule(), Name);
   }
-  Name += (llvm::Twine(V->getName().size()) + V->getName() + ".const").str();
+  Name += (llvm::Twine(V->getName().size()) + V->getName() +
+           (V->isConstinit() ? ".var" : ".const"))
+              .str();
   return Name;
 }
 

@@ -80,6 +80,11 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
     const Decl *D = Body->get(E).Target;
     // "Shape::N": a constant of a class, worked out where it is declared.
     if (const auto *V = llvm::dyn_cast_or_null<VarDecl>(D)) {
+      // "Registry::count", a constinit variable: not a constant.
+      if (!V->isConstexpr()) {
+        NotConstant = E;
+        return std::nullopt;
+      }
       const ConstValue *Value = V->getValue();
       if (!Value || !isIntegral(T))
         return std::nullopt;
@@ -123,6 +128,11 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
     // A constant at namespace scope: its value was worked out where it
     // is declared, in a module of its own perhaps.
     if (V && V->isGlobal()) {
+      // A constinit variable is not a constant: it may have changed.
+      if (!V->isConstexpr()) {
+        NotConstant = E;
+        return std::nullopt;
+      }
       const ConstValue *Value = V->getValue();
       if (!Value || !isIntegral(T))
         return std::nullopt;
@@ -284,6 +294,20 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
   }
 }
 
+const VarDecl *Sema::constinitNamedBy(const Expr *E) const {
+  while (const auto *P = llvm::dyn_cast_or_null<ParenExpr>(E))
+    E = P->getInner();
+  if (!E || !Body)
+    return nullptr;
+  const Decl *D = nullptr;
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
+    D = Body->declOf(Ref);
+  else if (llvm::isa<EnumeratorExpr>(E))
+    D = Body->get(E).Target;
+  const auto *V = llvm::dyn_cast_or_null<VarDecl>(D);
+  return V && V->isConstinit() ? V : nullptr;
+}
+
 std::optional<llvm::APSInt> Sema::evaluateConstant(const Expr *E,
                                                    const llvm::Twine &What) {
   // Stay quiet about an expression that has an error of its own.
@@ -293,6 +317,14 @@ std::optional<llvm::APSInt> Sema::evaluateConstant(const Expr *E,
   std::optional<llvm::APSInt> V = evaluate(E);
   if (!V) {
     const Expr *Culprit = NotConstant ? NotConstant : E;
+    if (const VarDecl *V = constinitNamedBy(Culprit)) {
+      error(Culprit->getLoc(),
+            What + " has to be a constant, and '" + V->getName() +
+                "' is a 'constinit' variable, which the program can change",
+            Culprit->getRange());
+      note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
+      return std::nullopt;
+    }
     error(Culprit->getLoc(),
           What + " has to be a constant, and this cannot be computed while "
                  "compiling",

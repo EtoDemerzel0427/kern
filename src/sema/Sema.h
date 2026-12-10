@@ -366,6 +366,9 @@ private:
   /// defined in a class of the module, which a call only finds through
   /// its arguments.
   void noteHiddenFriend(llvm::StringRef Name);
+  /// The constinit variable E names, if it does: not a constant, which
+  /// is said when a constant is asked for.
+  const VarDecl *constinitNamedBy(const Expr *E) const;
   /// A friend function, once its signature is known.
   void declareFriend(RecordDecl *R, FunctionDecl *F);
   QualType checkFunctionName(DeclRefExpr *E,

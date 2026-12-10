@@ -1833,9 +1833,13 @@ Decl *Parser::parseDeclAfterExport() {
   }
 
   uint32_t FirstGlobalExpr = Ctx.getNextExprId();
-  if (cur().is(tok::kw_constinit)) {
-    errorAtCur("'constinit' variables are not implemented yet; a variable "
-               "at namespace scope has to be 'constexpr', a constant");
+  // "constinit int32_t count = 0;": a variable whose first value is known
+  // when the program is compiled (spec §3.3).
+  llvm::SMLoc ConstinitLoc = cur().getLocation();
+  bool IsConstinit = tryConsume(tok::kw_constinit);
+  if (IsConstinit && cur().is(tok::kw_constexpr)) {
+    errorAtCur("a declaration is 'constexpr', a constant, or 'constinit', a "
+               "variable, not both");
     return nullptr;
   }
   bool IsConstexpr = tryConsume(tok::kw_constexpr);
@@ -1881,7 +1885,7 @@ Decl *Parser::parseDeclAfterExport() {
                    "::name(...)'");
       return nullptr;
     }
-    if (IsExternC || IsConstexpr) {
+    if (IsExternC || IsConstexpr || IsConstinit) {
       error(Start, llvm::Twine("a ") +
                        (IsDestructor ? "destructor" : "constructor") +
                        " cannot be " +
@@ -1968,6 +1972,11 @@ Decl *Parser::parseDeclAfterExport() {
       error(Start, "constexpr functions are not implemented yet");
       return nullptr;
     }
+    if (IsConstinit) {
+      error(ConstinitLoc, "'constinit' is for variables; a function cannot "
+                          "be 'constinit'");
+      return nullptr;
+    }
     if (IsExternC && !OperatorName.empty()) {
       error(Start, "an operator function cannot be extern \"C\"");
       return nullptr;
@@ -2024,6 +2033,8 @@ Decl *Parser::parseDeclAfterExport() {
                                      /*InForInit=*/false);
   if (V) {
     V->setGlobal();
+    if (IsConstinit)
+      V->setConstinit();
     V->setExprRange(FirstGlobalExpr, Ctx.getNextExprId() - FirstGlobalExpr);
   }
   return V;
@@ -2315,15 +2326,22 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       F->setAccess(Access);
     return F;
   }
+  case tok::kw_constinit:
+    errorAtCur("a data member that is not static is part of each object; "
+               "'constinit' is for a variable outside every function: write "
+               "'static constinit'");
+    return nullptr;
   case tok::kw_static: {
     llvm::SMLoc StaticLoc = consume().getLocation();
     if (cur().is(tok::kw_static)) {
       errorAtCur("'static' is written twice");
       return nullptr;
     }
-    if (tryConsume(tok::kw_constexpr)) {
+    bool IsConstinit = tryConsume(tok::kw_constinit);
+    if (IsConstinit || tryConsume(tok::kw_constexpr)) {
       // "static constexpr int32_t N = 4;": a constant of the class, global
-      // like one at namespace scope (spec §3.3).
+      // like one at namespace scope (spec §3.3). "static constinit": a
+      // variable of the class, whose first value is known the same way.
       uint32_t FirstExpr = Ctx.getNextExprId();
       TypeRepr *Type = parseType();
       if (!Type)
@@ -2334,14 +2352,19 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       }
       Token Name = consume();
       if (cur().is(tok::l_paren)) {
-        error(Start, "constexpr functions are not implemented yet");
+        error(Start, IsConstinit ? "'constinit' is for variables; a function "
+                                   "cannot be 'constinit'"
+                                 : "constexpr functions are not implemented "
+                                   "yet");
         return nullptr;
       }
-      VarDecl *V = parseVarDeclAfterName(Start, /*IsConstexpr=*/true, Type,
-                                         Name, /*InForInit=*/false);
+      VarDecl *V = parseVarDeclAfterName(Start, /*IsConstexpr=*/!IsConstinit,
+                                         Type, Name, /*InForInit=*/false);
       if (!V)
         return nullptr;
       V->setGlobal();
+      if (IsConstinit)
+        V->setConstinit();
       V->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
       V->setAccess(Access);
       return V;
@@ -2356,9 +2379,9 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       // Spec §3.3: a variable outside every function is a constant.
       error(StaticLoc,
             "a static data member is a variable outside every function, "
-            "which has to be 'constexpr' (spec §3.3): write 'static "
-            "constexpr'. Variables that can change ('constinit') are not "
-            "implemented yet");
+            "whose value is worked out when the program is compiled (spec "
+            "§3.3): write 'static constinit' for a variable, 'static "
+            "constexpr' for a constant");
       return D;
     }
     if (F->isConstructor() || F->isDestructor() || F->isConversion()) {
@@ -3105,7 +3128,9 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
     return nullptr;
   }
   if (cur().is(tok::kw_constinit)) {
-    errorAtCur("'constinit' is not implemented yet");
+    errorAtCur("'constinit' is for a variable outside every function, at "
+               "namespace scope or 'static' in a class; a local variable "
+               "is made each time its declaration runs");
     return nullptr;
   }
   bool IsConstexpr = tryConsume(tok::kw_constexpr);

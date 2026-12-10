@@ -1,0 +1,67 @@
+// constinit variables (spec §3.3): at namespace scope and as static data
+// members, one per class made from a class template. Their first value
+// is worked out when compiling, as for a constant, but they are
+// variables: assigned, passed by reference, pointed to, used in lambdas
+// without being captured. They are in writable memory.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Stats {
+  int32_t hits = 0;
+  int32_t misses = 0;
+};
+constexpr int32_t start = 5;
+constinit int32_t counter = start * 2;
+constinit Stats stats{};
+constinit const char* label = c"hello";
+constinit int32_t zero{};
+// IR-DAG: @_K7counter.var = linkonce_odr global i32 10
+// IR-DAG: @_K5stats.var = linkonce_odr global %Stats zeroinitializer
+
+class Registry {
+public:
+  static int32_t add() { return ++count; }
+  static constinit int32_t count = 0;
+  static int32_t secret() { return hidden++; }
+
+private:
+  static constinit int32_t hidden = 100;
+};
+// IR-DAG: @_K8Registry5count.var = linkonce_odr global i32 0
+
+template <typename T> struct Pool {
+  static constinit int32_t live = 0;
+  Pool() { ++live; }
+};
+// IR-DAG: @_K4PoolIi32E4live.var = linkonce_odr global i32 0
+// IR-DAG: @_K4PoolIf64E4live.var = linkonce_odr global i32 0
+
+void bump(int32_t& r) { r += 1; }
+
+int32_t main() {
+  counter += 1;
+  bump(counter);
+  int32_t* p = &counter;
+  *p *= 2;
+  stats.hits = 3;
+  auto f = [] { return ++stats.misses; };
+  f();
+  f();
+  printf(c"%d %d %d %s %d\n", counter, stats.hits, stats.misses, label, zero);
+  // CHECK: 24 3 2 hello 0
+  Registry::add();
+  Registry::add();
+  Registry r;
+  r.count += 10;
+  int32_t s1 = Registry::secret();
+  int32_t s2 = Registry::secret();
+  printf(c"%d %d %d\n", Registry::count, s1, s2);
+  // CHECK-NEXT: 12 100 101
+  Pool<int32_t> a;
+  Pool<int32_t> b;
+  Pool<double> c;
+  printf(c"%d %d\n", Pool<int32_t>::live, Pool<double>::live);
+  // CHECK-NEXT: 2 1
+  return 0;
+}

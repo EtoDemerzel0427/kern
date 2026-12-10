@@ -721,6 +721,8 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
         V->getTypeRepr(), V->getName(), V->getNameLoc(), V->getInitStyle(),
         V->getInitArgs(), V->isConstexpr(), 0, V->getRange());
     Copy->setGlobal();
+    if (V->isConstinit())
+      Copy->setConstinit();
     Copy->setExprRange(V->getFirstExpr(), V->getNumExprs());
     Copy->setAccess(V->getAccess());
     Copy->setParentClass(New);

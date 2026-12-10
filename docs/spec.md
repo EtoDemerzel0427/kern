@@ -299,13 +299,27 @@ C++ 对应：C++26 把读取未初始化变量改成了"错误行为"（erroneou
 
 C++ 对应：这样一来，不同翻译单元之间全局变量初始化顺序不确定的问题（static initialization order fiasco）就不存在了。
 
-**目前实现到哪里。** 只有 `constexpr` 的常量，`constinit` 的可变全局变量还没有。类的 `static constexpr` 数据成员也是这种常量（§5.1）；能改的静态数据成员和 `constinit` 全局变量一起做。
+**目前实现到哪里。** `constexpr` 常量和 `constinit` 变量都有；类的 `static constexpr`、`static constinit` 数据成员和它们是一回事（§5.1）。函数里的 `static` 局部变量还没有。不写 `constexpr` 或 `constinit` 的 `int32_t x = 0;` 报错并说明该写哪个。
 
 - 常量是只读数据段里的一个对象：有地址（`&Origin` 是 `const Point*`），可以绑到 `const T&` 上，不能修改。
 - 值必须是编译器现在算得出来的：整数、`bool`、`char`、枚举（任何常量表达式，§10），浮点字面量（可以带负号），字符串字面量 `c"..."`，`nullptr`，以及**没有构造函数、不需要析构的类**，它的每个成员又是上面这些值，没写的成员取默认值或者零。有构造函数的类不行，因为那需要在编译期执行函数，`constexpr` 函数还没有做。所以 `constexpr std::optional<int32_t> none;` 现在写不出来。
 - 常量之间可以互相引用，**和声明的先后无关**，也可以跨模块（`cfg::Count`，要 `export`）。编译器在第一次用到一个常量时才去算它；算的过程中又要用到自己，就报"依赖自身"。
 - 整数类的常量可以用在一切需要常量的地方：模板实参、`static_assert`、`case`、别的常量的初始值。
 - 实现：每个用到常量的模块都在自己的目标文件里放一份（LLVM 的 `linkonce_odr constant`），链接器留一份。用到常量的模块依赖它的声明：改了值，这些模块重编，没用到的不动（`test/modules/constants.kn`）。
+
+**`constinit` 变量。**
+
+```cpp
+constinit int32_t hits = 0;              // 可以改的全局变量
+export constinit Stats stats{};          // 别的模块用 geo::stats
+class Log { public: static constinit int32_t lines = 0; };
+```
+
+- 第一个值的规则和常量完全一样：编译时算出来，能写的值也一样（所以有构造函数的类还不行）。程序开始时它就已经是这个值，`main` 之前不运行任何代码，没有初始化顺序问题。必须有初始值，`constinit int32_t x{};` 是零。
+- 它是变量，不是常量，和 C++ 一样：类型不带 `const`，可以赋值、取地址、绑到 `T&` 上；**不能用在需要常量的地方**（`constexpr` 的初始值、`static_assert`、模板实参、另一个 `constinit` 的初始值），报错时指出是哪个 `constinit` 变量。编译器也不会把它当成已知值折叠，每次都从内存读。
+- 整个程序只有一个对象：每个用到它的模块都放一份（`linkonce_odr global`，可写的数据段），链接器留一份，和 C++ 的 `inline` 变量一样。几个模块改的是同一个对象（`test/modules/constinit.kn`）。改了初始值，用到它的模块重编。
+- 不能用在局部变量、非静态数据成员、函数上，`constexpr constinit` 也不行，都报错并说明。
+- 没有加锁：多个线程同时改它是数据竞争，和 C++ 一样。
 
 ### 3.4 解析方式
 
@@ -819,7 +833,7 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
 
   - 静态成员函数没有 `this`，和 C++ 一样：`C::f(...)`、`o.f(...)`（`o` 照样求值，只是不传进去）、类里直接写 `f(...)`。在它里面用非静态成员、`this`，或在 lambda 里捕获 `this`，都报错并说明原因；没有对象的地方调用非静态成员函数也一样（静态成员函数里、嵌套类里、`C::f()` 写在没有 `C` 的 `this` 的地方）。有 `this` 的地方写 `C::g()` 调用非静态的 `g`，和 C++ 一样作用在 `*this` 上。
   - 可以在类外定义（`static` 只写在类里的声明上），可以是模板，可以和非静态的同名重载；参数相同的一个静态、一个非静态报错（C++ 也不允许）。不能是构造函数、析构函数、转换运算符，不能带 `const`、`&`、`&&`。运算符只有 `static operator()`（C++23）；别的静态运算符还没有实现。
-  - **静态数据成员只能是 `static constexpr`**。它和命名空间作用域的变量是一回事，§3.3 的规则照样适用：值在编译时算出，放在只读数据里。`static int32_t count;` 这样能改的静态数据成员要等 `constinit` 全局变量一起做，现在报错并说明。用法：`C::N`、类里直接写 `N`、`o.N`（`o` 照样求值）；能用在常量表达式里（`std::array<int32_t, C::N>`、`static_assert`）。
+  - **静态数据成员是 `static constexpr`（常量）或 `static constinit`（变量）**。它和命名空间作用域的变量是一回事，§3.3 的规则照样适用：值在编译时算出，常量放在只读数据里，`constinit` 变量放在可写数据里、整个程序一个对象。只写 `static int32_t count;` 报错并说明该写哪个。用法：`C::N`、类里直接写 `N`、`o.N`（`o` 照样求值）；常量能用在常量表达式里（`std::array<int32_t, C::N>`、`static_assert`），`constinit` 变量不能。
   - 访问控制照常。嵌套类里可以直接用外层类的静态成员。类模板的每个实例各有一份：`Buf<int32_t, 4>::extent` 是 4。
   - 符号名：静态成员函数和成员函数一样跟在类后面，只是没有 `this` 参数；常量是类后面加名字和 `.const`，`linkonce_odr`。
 - **嵌套类**：类里可以写 `struct`/`class`/`union`，和 C++ 一样。
@@ -1665,7 +1679,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 
 ## 10. 编译期计算
 
-- `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。命名空间作用域的 `constexpr` 常量见 §3.3；`constexpr` 函数和 `constinit` 还没有实现。
+- `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。命名空间作用域的 `constexpr` 常量和 `constinit` 变量见 §3.3；`constexpr` 函数还没有实现。
 - 目前能在编译期算的：整数、`bool`、`char` 类型的表达式，由字面量、`sizeof`、`alignof`、类型 trait、局部的和命名空间作用域的 `constexpr` 变量，经过内建运算符和这几种类型之间的转换组成。运行时会终止程序的运算（除以零、移位超出位宽）在编译期没有值，用在需要常量的地方会报错。溢出按回绕算，和运行时一样。
 - `static_assert(条件);` 和 `static_assert(条件, "说明");` 目前只能写在函数体里，命名空间作用域和类里的还没有实现。
 - `if constexpr (条件)`：条件必须是常量，只有被选中的分支生成代码。在模板的实例化里，没被选中的分支不做语义检查，所以可以写对这组模板实参不成立的代码；在模板之外，两个分支都要检查。和 C++ 的差别：C++ 在模板里只对"依赖模板参数的条件"跳过检查，Kern 的模板在实例化之前本来就不检查（§8.6），所以实例化里一律跳过。判断"函数会不会不返回值就结束"（§6）时只看被选中的分支。

@@ -208,6 +208,13 @@ public:
   /// BodyInfo of the function.
   unsigned getIndex() const { return Index; }
   bool isConstexpr() const { return IsConstexpr; }
+  /// "constinit T x = 0;" at namespace scope, "static constinit" in a
+  /// class (spec §3.3): a variable whose first value is worked out when
+  /// the program is compiled, as for a constant, but which the program
+  /// can change. It is not a constant: constant expressions cannot use
+  /// it.
+  bool isConstinit() const { return IsConstinit; }
+  void setConstinit() { IsConstinit = true; }
   /// The hidden variable of a range-based for that holds what is looped
   /// over: the temporaries of its initializer live as long as it does.
   bool keepsTemporaries() const { return KeepsTemporaries; }
@@ -251,6 +258,7 @@ private:
   unsigned Index;
   InitStyle Style;
   bool IsConstexpr;
+  bool IsConstinit = false;
   bool KeepsTemporaries = false;
   bool IsGlobal = false;
   State TheState = Unchecked;

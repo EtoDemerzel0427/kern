@@ -2955,7 +2955,10 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
   // Another constant: the same value.
   if (const auto *Ref = llvm::dyn_cast_or_null<DeclRefExpr>(E)) {
     const auto *Other = llvm::dyn_cast_or_null<VarDecl>(Body->declOf(Ref));
-    return Other && Other->isGlobal() ? Other->getValue() : nullptr;
+    // Not a constinit variable: what it holds can have changed.
+    return Other && Other->isGlobal() && Other->isConstexpr()
+               ? Other->getValue()
+               : nullptr;
   }
   if (!R->isValid() || R->isUnion() || R->hasConstructors() ||
       R->needsDestruction())
@@ -3060,14 +3063,13 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
                                            Deps ? &Deps->of(V) : nullptr);
     llvm::SaveAndRestore<BodyInfo *> OwnBody(Body, V->getBodyInfo());
     unsigned Before = Diags.getNumErrors();
-    if (!V->isConstexpr()) {
+    if (!V->isConstexpr() && !V->isConstinit()) {
       // Spec §3.3: no code runs before main, so that the order in which
       // modules are initialized can never matter.
       error(V->getNameLoc(),
-            "a variable at namespace scope has to be 'constexpr': a "
-            "constant whose value is known when the program is compiled. "
-            "Variables that can change ('constinit') are not implemented "
-            "yet");
+            "a variable at namespace scope has its value worked out when "
+            "the program is compiled, so that no code runs before 'main': "
+            "write 'constinit' for a variable, 'constexpr' for a constant");
     } else {
       checkLocalVar(V);
       QualType Ty = Body->var(V).Ty;
@@ -3079,17 +3081,24 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
           Init = Args[0];
         const ConstValue *Value =
             Init || Args.empty() ? constantValue(Init, Ty) : nullptr;
-        if (!Value)
+        if (!Value) {
           error(V->getNameLoc(),
-                "the compiler cannot work out the value of '" + V->getName() +
-                    "': a constant at namespace scope is an integer, a "
-                    "'bool', a 'char' or an enum computed from constants, a "
-                    "floating-point literal, a string literal, 'nullptr', or "
-                    "a class without constructors whose members are such "
-                    "values; calling "
+                "the compiler cannot work out the " +
+                    llvm::StringRef(V->isConstinit() ? "first " : "") +
+                    "value of '" + V->getName() +
+                    "': it is an integer, a 'bool', a 'char' or an enum "
+                    "computed from constants, a floating-point literal, a "
+                    "string literal, 'nullptr', or a class without "
+                    "constructors whose members are such values; calling "
                     "functions while compiling is not implemented yet");
-        else {
-          V->setType(Ty.withConst());
+          if (const VarDecl *Other = constinitNamedBy(Init))
+            note(Other->getNameLoc(),
+                 "'" + Other->getName() + "' is a 'constinit' variable, "
+                 "which the program can change; only a constant can be "
+                 "used here");
+        } else {
+          // A constinit variable is one the program changes.
+          V->setType(V->isConstexpr() ? Ty.withConst() : Ty);
           V->setValue(Value);
         }
       }

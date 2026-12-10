@@ -1,0 +1,18 @@
+import geo;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    geo::hit();
+    geo::hits += 10;
+    geo::hit();
+    geo::Log::write();
+    geo::Log::lines += 5;
+    geo::Log::write();
+    geo::Pool<int32_t> a;
+    int32_t p = geo::pools();
+    geo::base += 1;
+    printf(c"%d %d %d %d %d\n", geo::hits, geo::Log::lines, p,
+           geo::Pool<int32_t>::live, geo::from_base());
+    return 0;
+}
