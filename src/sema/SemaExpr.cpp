@@ -991,6 +991,10 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
   QualType Ty = checkExprOfKind(E, Hint);
   // Again: the operands have been checked in between.
   UseLoc = E->getLoc();
+  // A class whose members wait for the functions of the module is
+  // completed before anything uses an object of it.
+  if (Ty && !requireComplete(Ty, E))
+    return {};
   // An expression that creates an object of class type: wherever the
   // object ends up, it is destroyed in the end.
   if (Ty && Ty->isRecord() && !isGLValue(E))
@@ -1169,8 +1173,9 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
   }
   Decl *D = lookup(E->getName());
   if (!D) {
-    error(E->getLoc(), "use of undeclared name '" + E->getName() + "'",
-          E->getRange());
+    if (!FailedPending.count(E->getName()))
+      error(E->getLoc(), "use of undeclared name '" + E->getName() + "'",
+            E->getRange());
     return {};
   }
   if (isa<PackDecl>(D)) {
@@ -1205,6 +1210,17 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
   } else if (const auto *P = dyn_cast<ParamDecl>(D)) {
     Ty = P->getType();
   } else if (const auto *F = dyn_cast<FieldDecl>(D)) {
+    // In the type of a member, as in C++: the members before it.
+    if (DeclaringField && !CurFunction && UnevaluatedClass &&
+        llvm::is_contained(UnevaluatedClass->getFields(), DeclaringField) &&
+        llvm::is_contained(UnevaluatedClass->getFields(), F) &&
+        F->getIndex() >= DeclaringField->getIndex()) {
+      error(E->getLoc(),
+            "'" + F->getName() + "' is declared further down; 'decltype' "
+            "can only ask about the members before it",
+            E->getRange());
+      return {};
+    }
     // "this->member", or what a lambda captured.
     Ty = implicitMemberType(F, E->getLoc(), E->getRange());
     if (!Ty)
@@ -1234,6 +1250,7 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
   } else {
     // checkCall handles a function name in callee position itself.
     noteName(CurModule, E->getName());
+    resolvePendingFunctions(E->getName());
     return checkFunctionName(E, CurModule->Functions.lookup(E->getName()),
                              Hint);
   }
@@ -1311,7 +1328,7 @@ QualType Sema::checkFunctionName(DeclRefExpr *E,
 QualType Sema::checkThis(ThisExpr *E) {
   // Inside a lambda, the object of the member function it is in.
   const RecordDecl *R = implicitObjectClass();
-  if (!R) {
+  if (!R || !CurFunction) {
     error(E->getLoc(), "'this' can only be used inside a member function");
     return {};
   }
@@ -2019,9 +2036,11 @@ QualType Sema::checkCall(CallExpr *E) {
         return {};
       Found = true;
     } else if (!D) {
-      error(Callee->getLoc(),
-            "use of undeclared name '" + Callee->getName() + "'",
-            Callee->getRange());
+      // A function whose signature waited and failed: reported there.
+      if (!FailedPending.count(Callee->getName()))
+        error(Callee->getLoc(),
+              "use of undeclared name '" + Callee->getName() + "'",
+              Callee->getRange());
     } else if (isa<VarDecl>(D) || isa<ParamDecl>(D) || isa<FieldDecl>(D)) {
       CallObject(checkExpr(CalleeExpr));
     } else if (!F) {
@@ -2029,6 +2048,7 @@ QualType Sema::checkCall(CallExpr *E) {
             Callee->getRange());
     } else {
       noteName(CurModule, Callee->getName());
+      resolvePendingFunctions(Callee->getName());
       Candidates = CurModule->Functions.lookup(Callee->getName());
       Found = true;
     }
@@ -2579,6 +2599,15 @@ QualType Sema::checkInitList(InitListExpr *E) {
       }
     }
 
+    // The closure type of a lambda that captures something, as in C++:
+    // only the lambda expression makes one, or a copy.
+    if (R->isClosure() && !Fields.empty()) {
+      error(E->getLoc(),
+            "the closure type of a lambda that captures variables has no "
+            "constructor: an object of it is made by its lambda expression "
+            "or copied from another one");
+      return {};
+    }
     for (const FieldDecl *F : Fields)
       if (F->getAccess() != AccessSpecifier::Public) {
         error(E->getLoc(),

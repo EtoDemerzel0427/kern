@@ -839,6 +839,18 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
     consume();
     if (!expect(tok::l_paren, "after 'decltype'"))
       return nullptr;
+    if (cur().is(tok::kw_auto) && peek(1).is(tok::r_paren)) {
+      // "decltype(auto)": a placeholder, which stands alone.
+      consume();
+      consume();
+      if (IsConst || cur().isOneOf(tok::kw_const, tok::star, tok::amp,
+                                   tok::ampamp)) {
+        error(Start, "'decltype(auto)' stands for the whole type; it "
+                     "cannot have 'const', '*' or '&' with it");
+        return nullptr;
+      }
+      return Ctx.create<DecltypeTypeRepr>(nullptr, false, rangeFrom(Start));
+    }
     Expr *Operand = parseExpression();
     if (!Operand || !expect(tok::r_paren, "to close 'decltype('"))
       return nullptr;

@@ -23,13 +23,26 @@ void Sema::error(llvm::SMLoc Loc, const llvm::Twine &Msg,
       Trap->First = Msg.str();
     return;
   }
+  if (Held) {
+    Held->push_back({HeldDiag::Error, Loc, Msg.str(),
+                     std::vector<llvm::SMRange>(Ranges.begin(), Ranges.end())});
+    return;
+  }
   Diags.error(Loc, Msg, Ranges);
 }
 
 void Sema::warning(llvm::SMLoc Loc, const llvm::Twine &Msg,
                    llvm::ArrayRef<llvm::SMRange> Ranges) {
   // Not while only asking whether something would compile.
-  if (Trap || !Warned.insert(Loc.getPointer()).second)
+  if (Trap)
+    return;
+  // Counted as reported once it is let through.
+  if (Held) {
+    Held->push_back({HeldDiag::Warning, Loc, Msg.str(),
+                     std::vector<llvm::SMRange>(Ranges.begin(), Ranges.end())});
+    return;
+  }
+  if (!Warned.insert(Loc.getPointer()).second)
     return;
   Diags.warning(Loc, Msg, Ranges);
 }
@@ -66,8 +79,13 @@ void Sema::checkDiscarded(const Expr *E) {
 }
 
 void Sema::note(llvm::SMLoc Loc, const llvm::Twine &Msg) {
-  if (!Trap)
-    Diags.note(Loc, Msg);
+  if (Trap)
+    return;
+  if (Held) {
+    Held->push_back({HeldDiag::Note, Loc, Msg.str(), {}});
+    return;
+  }
+  Diags.note(Loc, Msg);
 }
 
 //===----------------------------------------------------------------------===//
@@ -111,6 +129,7 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
     }
     if (const FieldDecl *F = Class->findField(Name))
       return const_cast<FieldDecl *>(F);
+    const_cast<Sema *>(this)->resolvePendingMethods(Class, Name);
     if (FunctionDecl *M = Class->findMethod(Name))
       return M;
     if (TemplateDecl *T = Class->findMemberTemplate(Name))
@@ -138,6 +157,7 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
     if (EnumDecl *E = Class->findEnum(Name))
       return E;
   noteName(CurModule, Name);
+  const_cast<Sema *>(this)->resolvePendingFunctions(Name);
   return CurModule->Names.lookup(Name);
 }
 
@@ -148,6 +168,9 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
 QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto,
                            bool AllowFunction) {
   QualType Result = resolveTypeOnly(T, AllowAuto);
+  // "S{}", "S(x)" in an expression: S is complete first.
+  if (Result && Unevaluated)
+    requireComplete(Result, nullptr);
   if (!Result || !Result->isFunction())
     return Result;
   if (!AllowFunction) {
@@ -184,8 +207,20 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
     QualType Result = cast<TypeAliasDecl>(Pack->getElements()[*I])->getType();
     return T->isConst() && !Result->isReference() ? Result.withConst() : Result;
   }
-  if (const auto *D = dyn_cast<DecltypeTypeRepr>(T))
-    return resolveDecltype(D);
+  if (const auto *D = dyn_cast<DecltypeTypeRepr>(T)) {
+    if (!D->isAuto())
+      return resolveDecltype(D);
+    // "decltype(auto)": worked out where the variable or the function is.
+    if (!AllowAuto) {
+      error(T->getRange().Start,
+            "'decltype(auto)' is not allowed here: it is the type of a "
+            "variable or the return type of a function, worked out from "
+            "the initializer or from what is returned",
+            T->getRange());
+      return {};
+    }
+    return Ctx.getBuiltinType(BuiltinTypeKind::Auto);
+  }
   if (isa<PackExpansionTypeRepr>(T)) {
     error(T->getRange().Start,
           "'...' expands a parameter pack into a list of template arguments; "
@@ -402,6 +437,14 @@ QualType Sema::resolveDecltype(const DecltypeTypeRepr *T) {
       Ref && !CurFunction && CurRecord && Ref->getQualifier().empty() &&
       !Ref->hasTemplateArgs())
     if (const FieldDecl *F = CurRecord->findField(Ref->getName())) {
+      // A member before it whose type waits: this one waits too.
+      if (!F->getType() && CanDeferDecltype &&
+          llvm::any_of(Pending, [&](const PendingDecl &P) {
+            return P.D == F && P.TheState != PendingDecl::Done;
+          })) {
+        DecltypeDeferred = true;
+        return {};
+      }
       if (!F->getType()) {
         error(E->getRange().Start,
               "'" + F->getName() + "' is declared further down; 'decltype' "
@@ -417,12 +460,16 @@ QualType Sema::resolveDecltype(const DecltypeTypeRepr *T) {
   // not templates are worked out before the functions of the module are
   // all known (spec §2: in layers), and the operand may call any of them.
   if (!FunctionsDeclared && CurModule == CheckedModule) {
+    // The type of a member or a signature: it waits until the functions
+    // are known.
+    if (CanDeferDecltype) {
+      DecltypeDeferred = true;
+      return {};
+    }
     error(T->getRange().Start,
-          "'decltype' cannot be used here yet: this type is worked out "
-          "before the functions of the module are known, as the type of a "
-          "class member or in the signature of a function that is not a "
-          "template is; it can be used in function bodies, in function "
-          "templates, and in aliases that only those use",
+          "'decltype' cannot be used here: this type is worked out before "
+          "the functions of the module are known, as the underlying type "
+          "of an enum and the arguments of a specialization are",
           T->getRange());
     return {};
   }
@@ -440,17 +487,20 @@ QualType Sema::resolveDecltype(const DecltypeTypeRepr *T) {
   } RestoreBody{*this, Outer};
   // Not evaluated: nothing is called, nothing is captured.
   llvm::SaveAndRestore InUnevaluated(Unevaluated, true);
-  if (isa<LambdaExpr>(E)) {
-    error(E->getRange().Start,
-          "a lambda has a type no other lambda has, so 'decltype' of one "
-          "written here could not be the type of anything",
-          E->getRange());
-    return {};
-  }
+  // In the type of a member: the other members can be named.
+  llvm::SaveAndRestore<const RecordDecl *> Members(
+      UnevaluatedClass, !CurFunction && CurRecord ? CurRecord : nullptr);
+  llvm::SaveAndRestore<const Expr *> Operand(DecltypeOperand, E);
   QualType Ty = checkExpr(E);
   if (!Ty)
     return {};
+  QualType Result = decltypeOf(E, Ty);
+  if (!Result)
+    return {}; // the declaration itself was ill-formed, and said so
+  return T->isConst() && !Result->isReference() ? Result.withConst() : Result;
+}
 
+QualType Sema::decltypeOf(const Expr *E, QualType Ty) {
   QualType Result;
   // "decltype(x)" and "decltype(o.m)": the type x and m were declared
   // with, a reference included.
@@ -463,17 +513,19 @@ QualType Sema::resolveDecltype(const DecltypeTypeRepr *T) {
     Result = V->isGlobal() ? V->getType() : Body->typeOf(V);
   else if (const auto *P = llvm::dyn_cast_if_present<ParamDecl>(Named))
     Result = P->getType();
-  else if (const auto *F = llvm::dyn_cast_if_present<FieldDecl>(Named))
-    Result = F->getType();
+  else if (const auto *F = llvm::dyn_cast_if_present<FieldDecl>(Named)) {
+    // In a lambda, a name it captured: the variable's declared type.
+    const ClosureInfo *C = isa<DeclRefExpr>(E) ? currentClosure() : nullptr;
+    const ClosureCapture *Cap = C ? C->find(F) : nullptr;
+    Result = Cap && Cap->Declared ? Cap->Declared : F->getType();
+  }
   else if (isLValue(E))
     Result = Ctx.getReferenceType(Ty);
   else if (isXValue(E))
     Result = Ctx.getReferenceType(Ty, /*IsRValue=*/true);
   else
     Result = Ty;
-  if (!Result)
-    return {}; // the declaration itself was ill-formed, and said so
-  return T->isConst() && !Result->isReference() ? Result.withConst() : Result;
+  return Result;
 }
 
 //===----------------------------------------------------------------------===//
@@ -656,8 +708,11 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   });
 
   // Every function is known: what the constrained class templates used
-  // so far require can be checked.
+  // so far require can be checked. The declarations with "decltype"
+  // that waited for this are resolved, each one when something asks
+  // about it or else in the order they are written.
   FunctionsDeclared = true;
+  resolveAllPending();
   forEachDecl([&](Decl *D) {
     if (auto *A = dyn_cast<AliasDecl>(D))
       resolveAlias(A, A->getNameLoc());
@@ -747,6 +802,8 @@ bool Sema::lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
                                  llvm::SMRange Range,
                                  llvm::SmallVectorImpl<FunctionDecl *> &Out) {
   noteName(Mod, Name);
+  if (Mod == CurModule)
+    resolvePendingFunctions(Name);
   llvm::SmallVector<FunctionDecl *, 2> All = Mod->Functions.lookup(Name);
   std::string Shown = Mod->isRoot() ? "the root module"
                                     : "module '" + Mod->getName() + "'";
@@ -773,6 +830,61 @@ bool Sema::lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
   return true;
 }
 
+QualType Sema::resolveFieldType(FieldDecl *F) {
+  // An element of "Ts... elems;": the packs in its type stand for
+  // their element of that number.
+  llvm::SmallVector<const PackDecl *, 2> Packs;
+  if (F->getPackIndex() >= 0)
+    for (llvm::StringRef Name : F->getPacks())
+      if (const PackDecl *Pack = findPack(Name))
+        Packs.push_back(Pack);
+  size_t OuterPacks = PackIndices.size();
+  for (const PackDecl *Pack : Packs)
+    PackIndices.push_back({Pack, unsigned(F->getPackIndex())});
+  llvm::SaveAndRestore<const FieldDecl *> Declaring(DeclaringField, F);
+  QualType Ty = resolveType(F->getTypeRepr());
+  PackIndices.resize(OuterPacks);
+  return Ty;
+}
+
+void Sema::setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty) {
+  if (Ty && Ty->isVoid()) {
+    error(F->getLoc(), "a member cannot have type 'void'");
+    Ty = {};
+  }
+  // A reference member would make the class impossible to assign
+  // (spec §4.4).
+  if (Ty && Ty->isReference()) {
+    error(F->getLoc(), "a class member cannot be a reference; use a pointer");
+    Ty = {};
+  }
+  F->setType(Ty);
+  if (!Ty)
+    R->setInvalid();
+  if (F->isArray()) {
+    const ModuleDecl *M = R->getModule();
+    if (!M || M->getNamespace() != "std") {
+      error(F->getNameLoc(),
+            "C arrays are not part of Kern; use 'std::array<T, N>'");
+      R->setInvalid();
+    } else if (R->isUnion() || R->getFields().size() != 1 ||
+               F->isPack() || F->getDefaultInit()) {
+      // What std::array needs, and all the compiler handles.
+      error(F->getNameLoc(), "a member with a number of elements is the "
+                             "only member of a class that is not a union, "
+                             "and has no default value");
+      R->setInvalid();
+    } else if (Ty) {
+      std::optional<uint64_t> N = checkValueArg(
+          F->getBound(), Ctx.getBuiltinType(BuiltinTypeKind::Size));
+      if (N)
+        F->setCount(*N);
+      else
+        R->setInvalid();
+    }
+  }
+}
+
 void Sema::checkRecordFields(RecordDecl *R) {
   llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
   llvm::StringMap<const EnumDecl *> Enums;
@@ -790,53 +902,11 @@ void Sema::checkRecordFields(RecordDecl *R) {
   }
   llvm::StringMap<const FieldDecl *> Seen;
   for (FieldDecl *F : R->getFields()) {
-    // An element of "Ts... elems;": the packs in its type stand for
-    // their element of that number.
-    llvm::SmallVector<const PackDecl *, 2> Packs;
-    if (F->getPackIndex() >= 0)
-      for (llvm::StringRef Name : F->getPacks())
-        if (const PackDecl *Pack = findPack(Name))
-          Packs.push_back(Pack);
-    size_t OuterPacks = PackIndices.size();
-    for (const PackDecl *Pack : Packs)
-      PackIndices.push_back({Pack, unsigned(F->getPackIndex())});
-    QualType Ty = resolveType(F->getTypeRepr());
-    PackIndices.resize(OuterPacks);
-    if (Ty && Ty->isVoid()) {
-      error(F->getLoc(), "a member cannot have type 'void'");
-      Ty = {};
-    }
-    // A reference member would make the class impossible to assign
-    // (spec §4.4).
-    if (Ty && Ty->isReference()) {
-      error(F->getLoc(), "a class member cannot be a reference; use a pointer");
-      Ty = {};
-    }
-    F->setType(Ty);
-    if (!Ty)
-      R->setInvalid();
-    if (F->isArray()) {
-      const ModuleDecl *M = R->getModule();
-      if (!M || M->getNamespace() != "std") {
-        error(F->getNameLoc(),
-              "C arrays are not part of Kern; use 'std::array<T, N>'");
-        R->setInvalid();
-      } else if (R->isUnion() || R->getFields().size() != 1 ||
-                 F->isPack() || F->getDefaultInit()) {
-        // What std::array needs, and all the compiler handles.
-        error(F->getNameLoc(), "a member with a number of elements is the "
-                               "only member of a class that is not a union, "
-                               "and has no default value");
-        R->setInvalid();
-      } else if (Ty) {
-        std::optional<uint64_t> N = checkValueArg(
-            F->getBound(), Ctx.getBuiltinType(BuiltinTypeKind::Size));
-        if (N)
-          F->setCount(*N);
-        else
-          R->setInvalid();
-      }
-    }
+    QualType Ty;
+    if (deferring([&] { Ty = resolveFieldType(F); }))
+      addPending(PendingDecl::Field, F, R);
+    else
+      setFieldType(R, F, Ty);
 
     if (F->getPackIndex() > 0)
       continue; // one name for all the elements
@@ -1012,59 +1082,68 @@ const FunctionDecl *Sema::findDefaultConstructor(const RecordDecl *R) {
 
 void Sema::declareConstructors(RecordDecl *R) {
   llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
-  llvm::ArrayRef<FunctionDecl *> Ctors = R->getConstructors();
-  for (size_t I = 0; I != Ctors.size(); ++I) {
-    FunctionDecl *C = Ctors[I];
-    if (!resolveSignature(C))
-      continue;
-
-    // A constructor taking a reference to another object of the same
-    // class is the copy constructor (T(const T&)) or the move constructor
-    // (T(T&&)). They are what runs when an object is initialized from
-    // another one.
-    bool IsCopyOrMove = false;
-    if (C->getParams().size() == 1) {
-      QualType P = C->getParams()[0]->getType();
-      bool SameClass =
-          P.getNonReferenceType().getType() == R->getType().getType();
-      if (SameClass && !P->isReference()) {
-        error(C->getNameLoc(),
-              "a constructor cannot take its own class by value: passing "
-              "the argument would itself need this constructor; take "
-              "'const " + R->getName() + "&'");
-        C->setReturnType({});
-        continue;
-      }
-      if (SameClass) {
-        IsCopyOrMove = true;
-        if (P->isRValueReference())
-          R->setMoveConstructor(C);
-        else
-          R->setCopyConstructor(C);
-      }
-    }
-    if (C->isDefaulted() && !C->getParams().empty() && !IsCopyOrMove) {
-      error(C->getNameLoc(), "only the default constructor, the copy "
-                             "constructor and the move constructor can be "
-                             "'= default'");
-      C->setReturnType({});
-      continue;
-    }
-
-    // Constructors are told apart by their parameters, so two with the
-    // same parameter types could never be chosen between.
-    for (size_t J = 0; J != I; ++J)
-      if (Ctors[J]->getReturnType() && haveSameSignature(Ctors[J], C)) {
-        error(C->getNameLoc(), "'" + R->getName() +
-                                   "' already has a constructor with these "
-                                   "parameters");
-        note(Ctors[J]->getNameLoc(), "the other one is here");
-        C->setReturnType({});
-        break;
-      }
-  }
+  for (FunctionDecl *C : R->getConstructors())
+    declareConstructor(R, C);
   if (FunctionDecl *D = R->getDestructor())
     resolveSignature(D);
+}
+
+void Sema::declareConstructor(RecordDecl *R, FunctionDecl *C, bool Late) {
+  llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
+  if (!resolveSignatureOrDefer(C, PendingDecl::Constructor, R))
+    return;
+
+  // A constructor taking a reference to another object of the same
+  // class is the copy constructor (T(const T&)) or the move constructor
+  // (T(T&&)). They are what runs when an object is initialized from
+  // another one.
+  bool IsCopyOrMove = false;
+  if (C->getParams().size() == 1) {
+    QualType P = C->getParams()[0]->getType();
+    bool SameClass =
+        P.getNonReferenceType().getType() == R->getType().getType();
+    if (SameClass && !P->isReference()) {
+      error(C->getNameLoc(),
+            "a constructor cannot take its own class by value: passing "
+            "the argument would itself need this constructor; take "
+            "'const " + R->getName() + "&'");
+      C->setReturnType({});
+      return;
+    }
+    if (SameClass) {
+      IsCopyOrMove = true;
+      if (P->isRValueReference())
+        R->setMoveConstructor(C);
+      else
+        R->setCopyConstructor(C);
+    }
+  }
+  if (C->isDefaulted() && !C->getParams().empty() && !IsCopyOrMove) {
+    error(C->getNameLoc(), "only the default constructor, the copy "
+                           "constructor and the move constructor can be "
+                           "'= default'");
+    C->setReturnType({});
+    return;
+  }
+
+  // Constructors are told apart by their parameters, so two with the
+  // same parameter types could never be chosen between. One that waited
+  // is compared with all the others, the rest with those before them.
+  for (FunctionDecl *Other : R->getConstructors()) {
+    if (Other == C) {
+      if (!Late)
+        break;
+      continue;
+    }
+    if (Other->getReturnType() && haveSameSignature(Other, C)) {
+      error(C->getNameLoc(), "'" + R->getName() +
+                                 "' already has a constructor with these "
+                                 "parameters");
+      note(Other->getNameLoc(), "the other one is here");
+      C->setReturnType({});
+      return;
+    }
+  }
 }
 
 FunctionDecl *Sema::createImplicitMember(RecordDecl *R,
@@ -1090,6 +1169,18 @@ FunctionDecl *Sema::createImplicitMember(RecordDecl *R,
 void Sema::declareSpecialMembers(RecordDecl *R) {
   if (R->areSpecialMembersDeclared())
     return;
+  // They depend on the types of the members: one that waits for the
+  // functions of the module makes them wait too.
+  if (waitsForMembers(R)) {
+    if (!FunctionsDeclared) {
+      WaitingSpecialMembers.push_back(R);
+      return;
+    }
+    // Resolves the members, then comes back here; or R is being
+    // completed and its members are not all known yet.
+    completeClass(R);
+    return;
+  }
   R->setSpecialMembersDeclared();
   R->setDeclaringSpecialMembers(true);
   llvm::scope_exit Done([R] { R->setDeclaringSpecialMembers(false); });
@@ -1443,8 +1534,10 @@ bool Sema::resolveSignature(FunctionDecl *F) {
   if (const auto *Ref = llvm::dyn_cast_if_present<ReferenceTypeRepr>(RetRepr))
     AutoRepr = Ref->getReferent();
   const auto *RetBuiltin = llvm::dyn_cast_if_present<BuiltinTypeRepr>(AutoRepr);
+  const auto *RetDecltype = llvm::dyn_cast_if_present<DecltypeTypeRepr>(RetRepr);
   bool Deduced =
-      RetBuiltin && RetBuiltin->getBuiltinKind() == BuiltinTypeKind::Auto;
+      (RetBuiltin && RetBuiltin->getBuiltinKind() == BuiltinTypeKind::Auto) ||
+      (RetDecltype && RetDecltype->isAuto());
   if (Deduced) {
     std::string Name = "'" + F->getName().str() + "'";
     llvm::SMLoc Loc = RetRepr->getRange().Start;
@@ -1481,42 +1574,71 @@ bool Sema::resolveSignature(FunctionDecl *F) {
       F->setDeducedFile(CurFile);
   }
 
+  // The parameters. A return type written behind them, "auto f(T a) ->
+  // decltype(a + 1)", can name them, and in a member function the other
+  // members and 'this', as in C++; so they come first then.
+  auto ResolveParams = [&] {
+    bool Valid = true;
+    for (ParamDecl *P : F->getParams()) {
+      // One of the parameters "Ts... args" stands for: the packs in its
+      // type mean their element of that number.
+      llvm::SmallVector<const PackDecl *, 2> Packs;
+      if (P->getPackIndex() >= 0)
+        for (llvm::StringRef Name : P->getPacks())
+          if (const PackDecl *Pack = findPack(Name))
+            Packs.push_back(Pack);
+      size_t Outer = PackIndices.size();
+      for (const PackDecl *Pack : Packs)
+        PackIndices.push_back({Pack, unsigned(P->getPackIndex())});
+      QualType PT = resolveType(P->getTypeRepr());
+      PackIndices.resize(Outer);
+      if (PT && PT->isVoid()) {
+        error(P->getLoc(), "a parameter cannot have type 'void'");
+        PT = {};
+      }
+      P->setType(PT);
+      Valid &= !PT.isNull();
+    }
+    return Valid;
+  };
+  bool Trailing = RetRepr && !Deduced &&
+                  RetRepr->getRange().Start.getPointer() >
+                      F->getNameLoc().getPointer();
+  bool Valid = true;
+  if (Trailing)
+    Valid = ResolveParams();
+
   QualType Ret = Ctx.getVoidType();
   if (Deduced) {
     Ret = resolveType(RetRepr, /*AllowAuto=*/true);
+  } else if (Trailing) {
+    ScopeRAII Params(*this);
+    llvm::SmallVector<Decl *, 4> PackElements;
+    for (ParamDecl *P : F->getParams()) {
+      if (P->getName().empty())
+        continue;
+      if (P->getPackIndex() >= 0)
+        PackElements.push_back(P);
+      else
+        Scopes.back()[P->getName()] = P;
+    }
+    if (const ParamDecl *Pack = F->getPackPattern())
+      Scopes.back()[Pack->getName()] = Ctx.create<PackDecl>(
+          Pack->getName(), Pack->getNameLoc(),
+          Ctx.copyArray<Decl *>(PackElements));
+    llvm::SaveAndRestore<FunctionDecl *> In(CurFunction, F);
+    llvm::SaveAndRestore<BodyInfo *> NoBody(Body, nullptr);
+    llvm::SaveAndRestore<const FunctionDecl *> Sig(SignatureOf, F);
+    Ret = resolveType(RetRepr);
   } else if (RetRepr) {
     // "Kind Token::next()": the return type is read before the class is
-    // named, so Kind is not Token::Kind there, as in C++. A return type
-    // written behind the parameters is inside the class.
-    llvm::SaveAndRestore Before(
-        BeforeClassName,
-        !F->getQualifier().empty() &&
-            RetRepr->getRange().Start.getPointer() <
-                F->getNameLoc().getPointer());
+    // named, so Kind is not Token::Kind there, as in C++.
+    llvm::SaveAndRestore Before(BeforeClassName, !F->getQualifier().empty());
     Ret = resolveType(RetRepr);
   }
-  bool Valid = !Ret.isNull();
-
-  for (ParamDecl *P : F->getParams()) {
-    // One of the parameters "Ts... args" stands for: the packs in its
-    // type mean their element of that number.
-    llvm::SmallVector<const PackDecl *, 2> Packs;
-    if (P->getPackIndex() >= 0)
-      for (llvm::StringRef Name : P->getPacks())
-        if (const PackDecl *Pack = findPack(Name))
-          Packs.push_back(Pack);
-    size_t Outer = PackIndices.size();
-    for (const PackDecl *Pack : Packs)
-      PackIndices.push_back({Pack, unsigned(P->getPackIndex())});
-    QualType PT = resolveType(P->getTypeRepr());
-    PackIndices.resize(Outer);
-    if (PT && PT->isVoid()) {
-      error(P->getLoc(), "a parameter cannot have type 'void'");
-      PT = {};
-    }
-    P->setType(PT);
-    Valid &= !PT.isNull();
-  }
+  Valid &= !Ret.isNull();
+  if (!Trailing)
+    Valid &= ResolveParams();
 
   // Passing a class by value across the C boundary needs the platform's C
   // calling convention for structs, which is a project of its own.
@@ -1575,7 +1697,7 @@ void Sema::collectMethods(const RecordDecl *R, llvm::StringRef Name,
 }
 
 void Sema::declareFunction(FunctionDecl *F) {
-  if (!resolveSignature(F))
+  if (!resolveSignatureOrDefer(F, PendingDecl::Function, nullptr))
     return;
 
   if (F->isMain() && F->getReturnType() != Ctx.getInt32Type()) {
@@ -1637,9 +1759,9 @@ void Sema::declareFunction(FunctionDecl *F) {
   Overloads.push_back(F);
 }
 
-void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
+void Sema::declareMethod(RecordDecl *R, FunctionDecl *M, bool Late) {
   llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
-  if (!resolveSignature(M))
+  if (!resolveSignatureOrDefer(M, PendingDecl::Method, R))
     return;
 
   if (const FieldDecl *Clash = R->findField(M->getName())) {
@@ -1659,9 +1781,13 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
   }
   // Member functions with the same name are overloads, as long as a call
   // can tell them apart.
+  // One that waited is compared with all the others.
   for (FunctionDecl *Prev : R->getMethods()) {
-    if (Prev == M)
-      break;
+    if (Prev == M) {
+      if (!Late)
+        break;
+      continue;
+    }
     // "f() &" and "f() const": with the same parameters either all have
     // '&' or '&&' or none do, as in C++, since a call on an rvalue could
     // not choose between "f() &&" and "f() const".
@@ -1860,9 +1986,19 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
       (R->getName() + "::" + (F->isDestructor() ? "~" : "") + F->getName())
           .str();
 
+  // The declaration it defines waits: so does the definition.
+  if (!FunctionsDeclared &&
+      llvm::any_of(Pending, [&](const PendingDecl &P) {
+        auto *G = dyn_cast<FunctionDecl>(P.D);
+        return P.Record == R && G && G->getName() == F->getName() &&
+               G->isConstructor() == F->isConstructor();
+      })) {
+    addPending(PendingDecl::OutOfClass, F, R);
+    return;
+  }
   // Find the declaration inside the class that this defines. Overloads
   // share a name, so it is found by parameter types.
-  if (!resolveSignature(F))
+  if (!resolveSignatureOrDefer(F, PendingDecl::OutOfClass, R))
     return;
   FunctionDecl *Decl = nullptr;
   if (F->isConstructor()) {
@@ -2101,6 +2237,12 @@ QualType Sema::deduceReturnType(QualType Placeholder, Expr *Value) {
           Value->getRange());
     return {};
   }
+  // "decltype(auto)": by the rules of decltype, a reference for an
+  // lvalue, the declared type for a name.
+  if (const auto *D = llvm::dyn_cast_if_present<DecltypeTypeRepr>(
+          CurFunction->getReturnTypeRepr());
+      D && D->isAuto())
+    return decltypeOf(Value, ValueTy);
   if (!Placeholder->isReference()) // "auto": the value, without const
     return ValueTy.withoutConst();
   if (ValueTy->isVoid()) {
@@ -2699,6 +2841,32 @@ void Sema::checkLocalVar(VarDecl *V) {
     return;
   llvm::ArrayRef<Expr *> Args = V->getInitArgs();
 
+  // "decltype(auto) x = e;": the type is decltype(e), and from there on
+  // it is as if it were written.
+  if (const auto *D = dyn_cast<DecltypeTypeRepr>(V->getTypeRepr());
+      D && D->isAuto()) {
+    if (V->getInitStyle() != VarDecl::InitStyle::Copy ||
+        (isa<InitListExpr>(Args[0]) &&
+         cast<InitListExpr>(Args[0])->isBracedList())) {
+      error(V->getNameLoc(), "a variable declared 'decltype(auto)' needs "
+                             "an initializer of the form '= value'");
+      return;
+    }
+    QualType InitTy = checkExpr(Args[0]);
+    if (!InitTy)
+      return;
+    if (InitTy->isVoid() || InitTy->isNullPtr()) {
+      error(Args[0]->getLoc(),
+            "cannot deduce a variable type from an initializer of type '" +
+                toString(InitTy) + "'",
+            Args[0]->getRange());
+      return;
+    }
+    Declared = decltypeOf(Args[0], InitTy);
+    if (!Declared)
+      return;
+  }
+
   // A reference is another name for an existing object, so there is nothing
   // to initialize: it is bound, once, to the object its initializer names.
   if (Declared->isReference()) {
@@ -2837,6 +3005,12 @@ void Sema::checkLocalVar(VarDecl *V) {
               "elements of '" + toString(Ty) + "' have no default value; "
               "write '" + V->getName() + "{}' to make them zero, or give "
               "them values: '" + V->getName() + "{a, b, ...}'");
+        return;
+      } else if (F && Ty->getRecordDecl()->isClosure()) {
+        error(V->getNameLoc(),
+              "variable '" + V->getName() + "' must be initialized: the "
+              "closure type of a lambda that captures variables has no "
+              "default constructor; copy another object of it");
         return;
       } else if (F) {
         error(V->getNameLoc(),

@@ -16,3 +16,9 @@ export struct Holder {
     int32_t get() const& { return v + 10; }
     int32_t get() && { return v + 100; }
 };
+
+// A member type and the signature of a function that is not a template,
+// both asking about seed(): they wait until the functions of the module
+// are declared.
+export struct Pair { decltype(seed()) a = 1; };
+export auto twice(decltype(seed()) x) -> decltype(x * 2) { return x * 2; }

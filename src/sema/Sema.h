@@ -15,6 +15,7 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
 #include <vector>
 
@@ -99,8 +100,16 @@ private:
   Decl *lookup(llvm::StringRef Name) const;
   /// The class whose member function is being checked, or null.
   const RecordDecl *currentClass() const {
-    return CurFunction ? CurFunction->getParent() : nullptr;
+    return CurFunction ? CurFunction->getParent() : UnevaluatedClass;
   }
+  /// "decltype(a + 1)" in the type of a member: the members of the class
+  /// can be named, as in C++, though there is no object. The member whose
+  /// type it is: only those before it can.
+  const RecordDecl *UnevaluatedClass = nullptr;
+  /// The function whose return type, written behind its parameters, is
+  /// being worked out: CurFunction is it, but its body is not checked.
+  const FunctionDecl *SignatureOf = nullptr;
+  const FieldDecl *DeclaringField = nullptr;
 
   /// Calls Fn for every top-level declaration of the module, file by
   /// file, with CurFile set: which modules a name may come from depends
@@ -128,6 +137,8 @@ private:
   QualType resolveType(const TypeRepr *T, bool AllowAuto = false,
                        bool AllowFunction = false);
   QualType resolveDecltype(const DecltypeTypeRepr *T);
+  /// What decltype gives for E, checked already, of type Ty.
+  QualType decltypeOf(const Expr *E, QualType Ty);
   static bool containsDecltype(const TypeRepr *T);
   QualType resolveTypeOnly(const TypeRepr *T, bool AllowAuto);
   QualType resolveFunctionType(const FunctionTypeRepr *T);
@@ -195,7 +206,11 @@ private:
   /// (spec §2: declaration order does not matter).
   void declareFunction(FunctionDecl *F);
   /// The same for a function declared inside class R.
-  void declareMethod(RecordDecl *R, FunctionDecl *M);
+  void declareMethod(RecordDecl *R, FunctionDecl *M, bool Late = false);
+  void declareConstructor(RecordDecl *R, FunctionDecl *C, bool Late = false);
+  /// The type of a member, packs taken care of, and the checks on it.
+  QualType resolveFieldType(FieldDecl *F);
+  void setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty);
   /// Resolves the constructors and the destructor of R.
   void declareConstructors(RecordDecl *R);
   /// Declares the copy and move operations the compiler provides for a
@@ -1046,6 +1061,75 @@ private:
   /// from a constrained template, or that specialize one, before that
   /// point wait here, with the place that asked for them.
   bool FunctionsDeclared = false;
+
+  /// "decltype(f())" in the type of a class member or in the signature
+  /// of a function that is not a template asks about the functions of
+  /// the module, which are not all known while those are worked out
+  /// (spec §2: in layers). Such a declaration waits: once every other
+  /// function is declared, it is resolved, and on the way whatever it
+  /// asks about that is waiting as well. A function is not visible in
+  /// its own signature, as in C++.
+  struct PendingDecl {
+    enum Kind : uint8_t { Field, Constructor, Method, Function, OutOfClass };
+    enum State : uint8_t { Waiting, Resolving, Done };
+    Kind TheKind;
+    State TheState = Waiting;
+    Decl *D;
+    RecordDecl *Record;
+    TranslationUnit *File;
+  };
+  std::vector<PendingDecl> Pending;
+  /// What is reported while working out something that may wait: kept
+  /// back until it is known whether it does, and dropped if so (it is
+  /// worked out, and reported, again).
+  struct HeldDiag {
+    enum Kind : uint8_t { Error, Warning, Note };
+    Kind TheKind;
+    llvm::SMLoc Loc;
+    std::string Msg;
+    std::vector<llvm::SMRange> Ranges;
+  };
+  std::vector<HeldDiag> *Held = nullptr;
+  /// The operand of the decltype being worked out: a call there may
+  /// return a class that is not complete, as in C++.
+  const Expr *DecltypeOperand = nullptr;
+  /// Set while working out a type that may wait; set by resolveDecltype
+  /// when it does.
+  bool CanDeferDecltype = false;
+  bool DecltypeDeferred = false;
+  /// The classes whose waiting members are being resolved.
+  llvm::SmallPtrSet<const RecordDecl *, 4> CompletingClasses;
+  /// Classes whose special members wait for the type of a member.
+  std::vector<RecordDecl *> WaitingSpecialMembers;
+  /// Functions of the module whose signature waited and could not be
+  /// worked out: that has been reported, not what uses them.
+  llvm::StringSet<> FailedPending;
+  /// Runs Fn, letting decltype wait. True if it did: what Fn worked out
+  /// is then not valid, and nothing was reported.
+  bool deferring(llvm::function_ref<void()> Fn);
+  /// resolveSignature, or false and F waits.
+  bool resolveSignatureOrDefer(FunctionDecl *F, PendingDecl::Kind K,
+                               RecordDecl *R);
+  void addPending(PendingDecl::Kind K, Decl *D, RecordDecl *R);
+  void resolvePending(size_t I);
+  /// Resolves what waits of the class: the types of its members, then
+  /// its constructors and member functions; then declares its special
+  /// members.
+  void completeClass(const RecordDecl *R);
+  bool hasPending(const RecordDecl *R) const;
+  /// Whether the special members of R depend on the type of a member
+  /// that waits, of R or of a class it holds.
+  bool waitsForMembers(const RecordDecl *R) const;
+  /// The functions of the module with this name, and the member
+  /// functions of R, that wait.
+  void resolvePendingFunctions(llvm::StringRef Name);
+  void resolvePendingMethods(const RecordDecl *R, llvm::StringRef Name);
+  /// Before an expression of type R (or pointing to one) is used: R is
+  /// complete. False, after an error, if R is being completed and the
+  /// members it needs are not known yet.
+  bool requireComplete(QualType Ty, const Expr *E);
+  /// Everything that waits, in the order it was written.
+  void resolveAllPending();
   /// The module checkModule was given; templates of other modules are
   /// instantiated with CurModule set to theirs.
   const ModuleDecl *CheckedModule = nullptr;

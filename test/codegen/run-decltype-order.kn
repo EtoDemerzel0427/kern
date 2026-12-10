@@ -1,0 +1,93 @@
+// decltype in the types of class members and in the signatures of
+// functions that are not templates, asking about functions written
+// anywhere in the module (spec §2, §4.7): such a declaration waits until
+// the functions are declared, and is then resolved, along with whatever
+// else it asks about that waits. A return type behind the parameters
+// sees the parameters, and in a member function the members and 'this'.
+// In a lambda, decltype of a captured name is the variable's declared
+// type.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Pair {
+  decltype(make_first()) first = 0;
+  decltype(double(first) + 1.5) second = 0.0; // members before it
+  decltype(twice(first)) third = 0;           // a function that waits too
+};
+int64_t make_first() { return 7; }
+auto twice(int64_t x) -> decltype(x * 2) { return x * 2; }
+decltype(twice(1)) sum(const Pair& p) { return p.first + p.third; }
+
+// A class template made early, by the member of a class, whose member
+// asks about a function.
+template <typename T> struct Box { decltype(convert(T{})) v{}; };
+double convert(int32_t x) { return double(x) + 0.5; }
+struct Holder { Box<int32_t> b; Pair p; };
+struct Outer { Holder h; decltype(h.b.v) d = 1.25; };
+
+struct Node {
+  auto size() const -> decltype(count_of(*this)) { return count_of(*this); }
+  auto self() -> decltype(*this) { return *this; }
+  int32_t n = 3;
+};
+size_t count_of(const Node& n) { return size_t(n.n); }
+
+// A member function that waits, defined outside its class.
+struct W { decltype(make_first()) get() const; };
+decltype(make_first()) W::get() const { return 40; }
+
+// An overload that waits sees the others, not itself, as in C++.
+int32_t over(int32_t x) { return x; }
+auto over(double d) -> decltype(over(1)) { return 2; }
+
+template <typename A, typename B> auto add(A a, B b) -> decltype(a + b) {
+  return a + b;
+}
+int32_t three(int32_t a, int32_t b, int32_t c) { return a + b + c; }
+template <typename F, typename... Ts>
+auto call(F f, Ts... args) -> decltype(f(args...)) { return f(args...); }
+
+int32_t main() {
+  static_assert(std::is_same_v<decltype(Pair{}.first), int64_t>);
+  static_assert(std::is_same_v<decltype(Pair{}.second), double>);
+  static_assert(std::is_same_v<decltype(Holder{}.b.v), double>);
+  static_assert(std::is_same_v<decltype(Node{}.size()), size_t>);
+  static_assert(std::is_same_v<decltype(Node{}.self()), Node&>);
+  static_assert(std::is_same_v<decltype(add(1, 2)), int32_t>);
+  Pair p;
+  p.first = 2;
+  p.third = twice(p.first);
+  Holder h;
+  h.b.v = convert(1);
+  Holder h2 = h;
+  W w;
+  Outer o;
+  Node n;
+  n.self().n = 5;
+  printf(c"%lld %.1f %zu %lld %.2f %zu\n", sum(p), h2.b.v, Node{}.size(),
+         w.get(), o.d, n.size());
+  // CHECK: 6 1.5 3 40 1.25 5
+  printf(c"%d %d %d\n", over(1.0), add(1, 2), call(three, 1, 2, 3));
+  // CHECK-NEXT: 2 3 6
+
+  int32_t a = 1;
+  int32_t& r = a;
+  const int32_t c = 2;
+  auto l = [&a, r, c, k = a + 1, &m = a]() {
+    static_assert(std::is_same_v<decltype(a), int32_t>);
+    static_assert(std::is_same_v<decltype(r), int32_t&>);
+    static_assert(std::is_same_v<decltype(c), const int32_t>);
+    static_assert(std::is_same_v<decltype(k), int32_t>);
+    static_assert(std::is_same_v<decltype(m), int32_t&>);
+    auto inner = [a, r]() {
+      static_assert(std::is_same_v<decltype(a), int32_t>);
+      static_assert(std::is_same_v<decltype(r), int32_t&>);
+      return a;
+    };
+    return inner() + k + m;
+  };
+  printf(c"%d\n", l());
+  // CHECK-NEXT: 4
+  return 0;
+}

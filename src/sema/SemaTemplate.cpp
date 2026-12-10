@@ -27,8 +27,13 @@ public:
         LoopDepth(S.LoopDepth),
         Body(S.Body), Uses(S.CurUses), InInstantiation(S.InInstantiation),
         Depth(S.InstantiationDepth), Trap(S.Trap),
-        Unevaluated(S.Unevaluated) {
+        Unevaluated(S.Unevaluated), CanDefer(S.CanDeferDecltype) {
     S.InInstantiation = true;
+    // What waits is decided by each member of the instantiation, not by
+    // whoever named it.
+    S.CanDeferDecltype = false;
+    // An instantiation is made once: what it reports is reported now.
+    S.Held = nullptr;
     // What is checked for an instantiation is checked for good: its
     // errors are errors even if it was first named where the question
     // was only whether some code is valid.
@@ -76,6 +81,8 @@ public:
     S.InstantiationDepth = Depth;
     S.Trap = Trap;
     S.Unevaluated = Unevaluated;
+    S.CanDeferDecltype = CanDefer;
+    S.Held = HeldDiags;
   }
 
 private:
@@ -92,6 +99,8 @@ private:
   unsigned Depth;
   DiagTrap *Trap;
   bool Unevaluated;
+  bool CanDefer;
+  std::vector<HeldDiag> *HeldDiags = S.Held;
 };
 
 void Sema::bindTemplateParams(llvm::ArrayRef<TemplateParam> Params,
@@ -3725,6 +3734,10 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
   }
   A->setResolving();
   QualType Ty;
+  // "using T = decltype(f());" named by a member's type: the alias waits
+  // with it.
+  bool DeferredBefore = DecltypeDeferred;
+  DecltypeDeferred = false;
   {
     // In the module and the file the alias is written in, whoever asks.
     // What naming the type looks up belongs to the alias: every module
@@ -3740,6 +3753,11 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
     Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
                      /*AllowFunction=*/true);
   }
+  if (DecltypeDeferred) {
+    A->setUnresolved();
+    return {};
+  }
+  DecltypeDeferred = DeferredBefore;
   // The module of the alias depends on the same things: what it tells
   // the modules that use the name changes with them.
   if (Deps) {
@@ -4112,4 +4130,273 @@ QualType Sema::checkEnumerator(EnumeratorExpr *E) {
     T = D->getUnderlyingType();
   setType(E, T);
   return T;
+}
+
+//===----------------------------------------------------------------------===//
+// Declarations that wait for the functions of the module
+//===----------------------------------------------------------------------===//
+
+bool Sema::deferring(llvm::function_ref<void()> Fn) {
+  std::vector<HeldDiag> Kept;
+  bool Deferred;
+  {
+    llvm::SaveAndRestore Can(CanDeferDecltype, true);
+    llvm::SaveAndRestore Flag(DecltypeDeferred, false);
+    llvm::SaveAndRestore Hold(Held, &Kept);
+    Fn();
+    Deferred = DecltypeDeferred;
+  }
+  if (Deferred)
+    return true;
+  for (HeldDiag &D : Kept)
+    switch (D.TheKind) {
+    case HeldDiag::Error:
+      error(D.Loc, D.Msg, D.Ranges);
+      break;
+    case HeldDiag::Warning:
+      warning(D.Loc, D.Msg, D.Ranges);
+      break;
+    case HeldDiag::Note:
+      note(D.Loc, D.Msg);
+      break;
+    }
+  return false;
+}
+
+bool Sema::resolveSignatureOrDefer(FunctionDecl *F, PendingDecl::Kind K,
+                                   RecordDecl *R) {
+  bool Resolved = false;
+  if (deferring([&] { Resolved = resolveSignature(F); })) {
+    F->setReturnType({});
+    addPending(K, F, R);
+    return false;
+  }
+  return Resolved;
+}
+
+void Sema::addPending(PendingDecl::Kind K, Decl *D, RecordDecl *R) {
+  Pending.push_back({K, PendingDecl::Waiting, D, R, CurFile});
+}
+
+bool Sema::hasPending(const RecordDecl *R) const {
+  return llvm::any_of(Pending, [&](const PendingDecl &P) {
+    return P.Record == R && P.TheKind != PendingDecl::OutOfClass &&
+           P.TheState != PendingDecl::Done;
+  });
+}
+
+bool Sema::waitsForMembers(const RecordDecl *R) const {
+  if (Pending.empty())
+    return false;
+  llvm::SmallPtrSet<const RecordDecl *, 8> Seen;
+  auto Visit = [&](auto &&Self, const RecordDecl *C) -> bool {
+    if (!Seen.insert(C).second)
+      return false;
+    for (const PendingDecl &P : Pending)
+      if (P.Record == C && P.TheKind == PendingDecl::Field &&
+          P.TheState != PendingDecl::Done)
+        return true;
+    for (const FieldDecl *F : C->getFields())
+      if (F->getType() && F->getType()->isRecord() &&
+          Self(Self, F->getType()->getRecordDecl()))
+        return true;
+    return false;
+  };
+  return Visit(Visit, R);
+}
+
+void Sema::resolvePending(size_t I) {
+  if (Pending[I].TheState != PendingDecl::Waiting)
+    return;
+  Pending[I].TheState = PendingDecl::Resolving;
+  PendingDecl P = Pending[I];
+  auto Resolve = [&] {
+    switch (P.TheKind) {
+    case PendingDecl::Field: {
+      llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, P.Record);
+      auto *F = cast<FieldDecl>(P.D);
+      setFieldType(P.Record, F, resolveFieldType(F));
+      break;
+    }
+    case PendingDecl::Constructor:
+      declareConstructor(P.Record, cast<FunctionDecl>(P.D), /*Late=*/true);
+      break;
+    case PendingDecl::Method:
+      declareMethod(P.Record, cast<FunctionDecl>(P.D), /*Late=*/true);
+      break;
+    case PendingDecl::Function: {
+      auto *F = cast<FunctionDecl>(P.D);
+      declareFunction(F);
+      if (!F->getReturnType() &&
+          CheckedModule->Functions.lookup(F->getName()).empty())
+        FailedPending.insert(F->getName());
+      break;
+    }
+    case PendingDecl::OutOfClass:
+      checkOutOfClassDefinition(cast<FunctionDecl>(P.D));
+      break;
+    }
+  };
+  // Whoever asked, it is worked out where it is written.
+  if (P.Record && P.Record->getTemplate() && !P.Record->isSpecialization()) {
+    unsigned ErrorsBefore = Diags.getNumErrors();
+    {
+      InstantiationScope Scope(*this, P.Record);
+      Resolve();
+    }
+    noteInstantiation(P.Record, ErrorsBefore);
+  } else {
+    std::vector<llvm::StringMap<Decl *>> OuterScopes = std::move(Scopes);
+    Scopes.clear();
+    Scopes.resize(1);
+    llvm::SaveAndRestore M(CurModule, const_cast<ModuleDecl *>(CheckedModule));
+    llvm::SaveAndRestore File(CurFile, P.File);
+    llvm::SaveAndRestore<FunctionDecl *> Fn(CurFunction, nullptr);
+    llvm::SaveAndRestore<const RecordDecl *> Rec(CurRecord, nullptr);
+    llvm::SaveAndRestore Loops(LoopDepth, 0u);
+    llvm::SaveAndRestore<BodyInfo *> B(Body, nullptr);
+    llvm::SaveAndRestore<UseSet *> Uses(
+        CurUses, Deps ? &Deps->of(CheckedModule) : nullptr);
+    llvm::SaveAndRestore Inst(InInstantiation, false);
+    llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
+    llvm::SaveAndRestore<std::vector<HeldDiag> *> NotHeld(Held, nullptr);
+    llvm::SaveAndRestore Uneval(Unevaluated, false);
+    llvm::SaveAndRestore<const Expr *> Operand(DecltypeOperand, nullptr);
+    auto OuterPacks = std::move(PackIndices);
+    PackIndices.clear();
+    Resolve();
+    PackIndices = std::move(OuterPacks);
+    Scopes = std::move(OuterScopes);
+  }
+  Pending[I].TheState = PendingDecl::Done;
+}
+
+void Sema::completeClass(const RecordDecl *CR) {
+  auto *R = const_cast<RecordDecl *>(CR);
+  if (!FunctionsDeclared || CompletingClasses.count(R))
+    return;
+  CompletingClasses.insert(R);
+  bool HadFields = false;
+  // The members first, in order: one may ask about those before it.
+  for (size_t I = 0; I != Pending.size(); ++I)
+    if (Pending[I].Record == R && Pending[I].TheKind == PendingDecl::Field) {
+      HadFields = true;
+      resolvePending(I);
+    }
+  for (size_t I = 0; I != Pending.size(); ++I)
+    if (Pending[I].Record == R &&
+        (Pending[I].TheKind == PendingDecl::Constructor ||
+         Pending[I].TheKind == PendingDecl::Method))
+      resolvePending(I);
+  // The classes it holds, whose special members its own depend on.
+  for (const FieldDecl *F : R->getFields())
+    if (F->getType() && F->getType()->isRecord())
+      completeClass(F->getType()->getRecordDecl());
+  if (HadFields) {
+    checkRecordCycles(R);
+    for (FieldDecl *F : CircularFields)
+      F->setType({});
+    CircularFields.clear();
+  }
+  CompletingClasses.erase(R);
+  if (MembersDeclared && !R->areSpecialMembersDeclared()) {
+    if (waitsForMembers(R))
+      WaitingSpecialMembers.push_back(R); // on a class being completed
+    else
+      declareSpecialMembers(R);
+  }
+}
+
+void Sema::resolvePendingFunctions(llvm::StringRef Name) {
+  if (!FunctionsDeclared || Pending.empty() || CurModule != CheckedModule)
+    return;
+  const FunctionDecl *Own = nullptr;
+  for (size_t I = 0; I != Pending.size(); ++I) {
+    if (Pending[I].TheKind != PendingDecl::Function)
+      continue;
+    auto *F = cast<FunctionDecl>(Pending[I].D);
+    if (F->getName() != Name)
+      continue;
+    // Not visible in its own signature, as in C++.
+    if (Pending[I].TheState == PendingDecl::Resolving)
+      Own = F;
+    else
+      resolvePending(I);
+  }
+  if (Own && CurModule->Functions.lookup(Name).empty() && UseLoc.isValid() &&
+      !FailedPending.count(Name)) {
+    // As in C++, where a function is declared once its signature ends.
+    error(UseLoc, "the signature of '" + Name + "' depends on itself: its "
+                  "'decltype' needs '" + Name + "', directly or through "
+                  "another function");
+    note(Own->getNameLoc(), "'" + Name + "' is declared here");
+    FailedPending.insert(Name);
+  }
+}
+
+void Sema::resolvePendingMethods(const RecordDecl *R, llvm::StringRef Name) {
+  if (!FunctionsDeclared || Pending.empty())
+    return;
+  for (size_t I = 0; I != Pending.size(); ++I)
+    if (Pending[I].Record == R &&
+        Pending[I].TheKind == PendingDecl::Method &&
+        cast<FunctionDecl>(Pending[I].D)->getName() == Name)
+      resolvePending(I);
+}
+
+bool Sema::requireComplete(QualType Ty, const Expr *E) {
+  if (!Ty || !FunctionsDeclared ||
+      (Pending.empty() && WaitingSpecialMembers.empty()))
+    return true;
+  QualType T = Ty.getNonReferenceType();
+  bool Pointer = false;
+  if (T->isPointer()) {
+    T = T->getPointee();
+    Pointer = true;
+  }
+  if (!T || !T->isRecord())
+    return true;
+  const RecordDecl *R = T->getRecordDecl();
+  if (CompletingClasses.count(R)) {
+    // The class whose members are being worked out: an object of it
+    // needs them all, as in C++, where it is not complete yet. A pointer
+    // does not, nor does a call that decltype asks about.
+    if (Pointer || !E || E == DecltypeOperand)
+      return true;
+    for (const PendingDecl &P : Pending)
+      if (P.Record == R && P.TheKind == PendingDecl::Field &&
+          P.TheState != PendingDecl::Done) {
+        auto *F = cast<FieldDecl>(P.D);
+        error(E->getLoc(),
+              "an object of '" + toString(T.withoutConst()) + "' is used "
+              "here while the types of its members are being worked out: "
+              "the type of '" + F->getName() + "' depends on it",
+              E->getRange());
+        note(F->getNameLoc(), "'" + F->getName() + "' is declared here");
+        return false;
+      }
+    return true;
+  }
+  if (hasPending(R) || (MembersDeclared && !R->areSpecialMembersDeclared() &&
+                        waitsForMembers(R)))
+    completeClass(R);
+  return true;
+}
+
+void Sema::resolveAllPending() {
+  for (size_t I = 0; I != Pending.size(); ++I) {
+    if (Pending[I].TheState != PendingDecl::Waiting ||
+        Pending[I].TheKind == PendingDecl::OutOfClass)
+      continue;
+    if (Pending[I].Record)
+      completeClass(Pending[I].Record);
+    else
+      resolvePending(I);
+  }
+  for (size_t I = 0; I != Pending.size(); ++I)
+    resolvePending(I);
+  for (size_t I = 0; I != WaitingSpecialMembers.size(); ++I)
+    declareSpecialMembers(WaitingSpecialMembers[I]);
+  WaitingSpecialMembers.clear();
+  Pending.clear();
 }

@@ -95,6 +95,10 @@ void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS) {
     return;
   }
   if (const auto *D = llvm::dyn_cast<DecltypeTypeRepr>(T)) {
+    if (D->isAuto()) {
+      OS << "decltype(auto)";
+      return;
+    }
     // The operand as it is written.
     llvm::SMRange R = D->getOperand()->getRange();
     OS << (T->isConst() ? "const " : "") << "decltype("

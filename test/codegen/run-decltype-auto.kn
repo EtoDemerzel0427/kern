@@ -1,0 +1,67 @@
+// decltype(auto), decltype(...) as the type of a new value, and a lambda
+// as the operand of decltype (spec §4.7).
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct G { int32_t g = 10; };
+int32_t& ref_g(G& s) { return s.g; }
+int32_t val(G&) { return 3; }
+decltype(auto) fwd_ref(G& s) { return ref_g(s); }
+decltype(auto) fwd_val(G& s) { return val(s); }
+decltype(auto) name(G& s) { return s.g; }   // the declared type
+decltype(auto) paren(G& s) { return (s.g); } // an lvalue: a reference
+template <typename F> decltype(auto) pass(F f, G& s) { return f(s); }
+
+enum class Color { Red, Green };
+struct P { int32_t x = 1; int32_t y = 2; };
+
+int32_t main() {
+  G s;
+  static_assert(std::is_same_v<decltype(fwd_ref(s)), int32_t&>);
+  static_assert(std::is_same_v<decltype(fwd_val(s)), int32_t>);
+  static_assert(std::is_same_v<decltype(name(s)), int32_t>);
+  static_assert(std::is_same_v<decltype(paren(s)), int32_t&>);
+  static_assert(std::is_same_v<decltype(pass(ref_g, s)), int32_t&>);
+  static_assert(std::is_same_v<decltype(pass(val, s)), int32_t>);
+  int32_t a = 1;
+  const int32_t c = 2;
+  decltype(auto) x = a;
+  decltype(auto) y = (a);
+  decltype(auto) z = c;
+  decltype(auto) m = std::move(a);
+  static_assert(std::is_same_v<decltype(x), int32_t>);
+  static_assert(std::is_same_v<decltype(y), int32_t&>);
+  static_assert(std::is_same_v<decltype(z), const int32_t>);
+  static_assert(std::is_same_v<decltype(m), int32_t&&>);
+  y = 7;
+  fwd_ref(s) = 20;
+  pass(ref_g, s) += 1;
+  auto r = [&a]() -> decltype(auto) { return (a); };
+  r() += 1;
+  printf(c"%d %d %d %d\n", a, s.g, x, z);
+  // CHECK: 8 21 1 2
+
+  // A value of the type: "decltype(x){...}", "decltype(x)(y)".
+  int64_t big = 5;
+  auto zero = decltype(big){};
+  auto seven = decltype(big)(7);
+  P p;
+  auto q = decltype(p){3, 4};
+  Color col = Color::Red;
+  auto g = decltype(col)::Green;
+  static_assert(std::is_same_v<decltype(zero), int64_t>);
+  printf(c"%lld %lld %d %d %d\n", zero, seven, q.x, q.y, g == Color::Green);
+  // CHECK-NEXT: 0 7 3 4 1
+
+  // Each lambda has a type of its own. One that captures nothing can be
+  // made without a value, and called.
+  static_assert(!std::is_same_v<decltype([] { return 1; }),
+                                decltype([] { return 1; })>);
+  decltype([](int32_t v) { return v * 2; }) twice;
+  auto copy = twice;
+  decltype([](auto v) { return v + 1; }) next;
+  printf(c"%d %d %lld\n", twice(4), copy(1), next(int64_t(9)));
+  // CHECK-NEXT: 8 2 10
+  return 0;
+}

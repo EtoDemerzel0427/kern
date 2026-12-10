@@ -564,6 +564,10 @@ struct ClosureCapture {
   const Decl *Source = nullptr;
   /// "x = e"
   const Expr *Init = nullptr;
+  /// The type the captured variable was declared with, a reference
+  /// included: what "decltype(x)" in the body gives, as in C++, rather
+  /// than the type of the member that holds it.
+  QualType Declared;
 };
 
 /// The closure type of a lambda (spec §6).
@@ -1057,6 +1061,9 @@ public:
   enum State { Unresolved, Resolving, Resolved };
   State getState() const { return TheState; }
   void setResolving() { TheState = Resolving; }
+  /// Back to not resolved: its target waits for the functions of the
+  /// module ("decltype(f())").
+  void setUnresolved() { TheState = Unresolved; }
 
   static bool classof(const Decl *D) { return D->getKind() == K_Alias; }
 

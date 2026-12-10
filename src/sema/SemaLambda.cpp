@@ -44,7 +44,7 @@ QualType Sema::implicitObjectType() const {
     if (!R)
       return {};
     QualType T = R->getType();
-    return CurFunction->isConst() ? T.withConst() : T;
+    return CurFunction && CurFunction->isConst() ? T.withConst() : T;
   }
   if (!C->ThisField)
     return {};
@@ -152,8 +152,13 @@ bool Sema::findCaptureSource(llvm::StringRef Name, const Decl *&Source,
 QualType Sema::checkLambda(LambdaExpr *E) {
   if (QualType Done = typeOf(E))
     return Done;
-  if (!CurFunction) {
-    error(E->getLoc(), "a lambda can only be written inside a function body");
+  if (!CurFunction || !Body || SignatureOf == CurFunction) {
+    error(E->getLoc(),
+          Unevaluated
+              ? "a lambda in 'decltype' outside a function body is not "
+                "implemented yet: its closure type would need a name of its "
+                "own; write the lambda in a function, or use a named class"
+              : "a lambda can only be written inside a function body");
     return {};
   }
   const ClosureInfo *Enclosing = currentClosure();
@@ -431,7 +436,23 @@ QualType Sema::checkLambda(LambdaExpr *E) {
                                     unsigned(Fields.size()), W.Range);
     F->setType(W.FieldType);
     Fields.push_back(F);
-    Captures.push_back({W.Kind, F, W.Source, W.Init});
+    QualType Declared;
+    if (const auto *V = llvm::dyn_cast_if_present<VarDecl>(W.Source))
+      Declared = Body->typeOf(V);
+    else if (const auto *P = llvm::dyn_cast_if_present<ParamDecl>(W.Source))
+      Declared = P->getType();
+    else if (const auto *Outer = llvm::dyn_cast_if_present<FieldDecl>(W.Source)) {
+      // What an enclosing lambda captured: what it captured in turn.
+      const ClosureInfo *C = currentClosure();
+      const ClosureCapture *Cap = C ? C->find(Outer) : nullptr;
+      Declared = Cap && Cap->Declared ? Cap->Declared : Outer->getType();
+    } else if (W.Kind == ClosureCapture::Ref && W.FieldType &&
+               W.FieldType->isPointer()) {
+      Declared = Ctx.getReferenceType(W.FieldType->getPointee()); // "&r = e"
+    } else {
+      Declared = W.FieldType;
+    }
+    Captures.push_back({W.Kind, F, W.Source, W.Init, Declared});
     if (W.Kind == ClosureCapture::This || W.Kind == ClosureCapture::CopyThis)
       Info->ThisField = F;
   }

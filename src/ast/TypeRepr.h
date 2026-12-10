@@ -240,7 +240,11 @@ public:
   DecltypeTypeRepr(Expr *Operand, bool IsConst, llvm::SMRange Range)
       : TypeRepr(K_Decltype, IsConst, Range), Operand(Operand) {}
 
+  /// Null for "decltype(auto)".
   Expr *getOperand() const { return Operand; }
+  /// "decltype(auto)": the type of the initializer or of what is
+  /// returned, by the rules of decltype.
+  bool isAuto() const { return !Operand; }
 
   static bool classof(const TypeRepr *T) { return T->getKind() == K_Decltype; }
 

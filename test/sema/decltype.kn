@@ -1,23 +1,48 @@
-// decltype: what it can ask about, and where it cannot be used yet.
+// decltype: what it cannot ask about, where it cannot be used, and
+// decltype(auto) and lambdas in it (spec §4.7).
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
 int32_t f() { return 1; }
 struct S {
-  decltype(f()) x = 0;
-  // CHECK-DAG: :[[@LINE-1]]:3: error: 'decltype' cannot be used here yet: this type is worked out before the functions of the module are known
   decltype(later) y = 0;
-  // CHECK-DAG: :[[@LINE-1]]:12: error: 'later' is declared further down; 'decltype' can only ask about the members before it
+// CHECK-DAG: :[[@LINE-1]]:12: error: 'later' is declared further down; 'decltype' can only ask about the members before it
+  decltype(later * 2) z = 0;
+// CHECK-DAG: :[[@LINE-1]]:12: error: 'later' is declared further down; 'decltype' can only ask about the members before it
   int32_t later = 0;
 };
-decltype(f()) g() { return 2; }
-// CHECK-DAG: :[[@LINE-1]]:1: error: 'decltype' cannot be used here yet
+struct T { decltype(T{}.n) m = 0; int32_t n = 0; };
+// CHECK-DAG: :[[@LINE-1]]:21: error: an object of 'T' is used here while the types of its members are being worked out: the type of 'm' depends on it
+// CHECK-DAG: :[[@LINE-2]]:28: note: 'm' is declared here
+struct X { decltype(this) p; };
+// CHECK-DAG: :[[@LINE-1]]:21: error: 'this' can only be used inside a member function
+auto self(int32_t x) -> decltype(self(x)) { return 0; }
+// CHECK-DAG: :[[@LINE-1]]:34: error: the signature of 'self' depends on itself: its 'decltype' needs 'self', directly or through another function
+// CHECK-DAG: :[[@LINE-2]]:6: note: 'self' is declared here
+auto ping() -> decltype(pong()) { return 0; }
+// CHECK-DAG: :[[@LINE-1]]:6: note: 'ping' is declared here
+auto pong() -> decltype(ping()) { return 0; }
+// CHECK-DAG: :[[@LINE-1]]:25: error: the signature of 'ping' depends on itself: its 'decltype' needs 'ping', directly or through another function
+enum class E : decltype(f()) { A };
+// CHECK-DAG: :[[@LINE-1]]:16: error: 'decltype' cannot be used here: this type is worked out before the functions of the module are known, as the underlying type of an enum and the arguments of a specialization are
+using Tag = decltype([] { return 1; });
+// CHECK-DAG: :[[@LINE-1]]:22: error: a lambda in 'decltype' outside a function body is not implemented yet: its closure type would need a name of its own; write the lambda in a function, or use a named class
+decltype(auto)* bad_ptr() { return nullptr; }
+// CHECK-DAG: :[[@LINE-1]]:1: error: 'decltype(auto)' stands for the whole type; it cannot have 'const', '*' or '&' with it
+void param(decltype(auto) p) {}
+// CHECK-DAG: :[[@LINE-1]]:12: error: 'decltype(auto)' is not allowed here: it is the type of a variable or the return type of a function, worked out from the initializer or from what is returned
 int32_t main() {
   decltype(zzz) a = 1;
-  // CHECK-DAG: :[[@LINE-1]]:12: error: use of undeclared name 'zzz'
-  decltype([] { return 1; }) l;
-  // CHECK-DAG: :[[@LINE-1]]:12: error: a lambda has a type no other lambda has
-  auto x = decltype(1){};
-  // CHECK-DAG: :[[@LINE-1]]:12: error: 'decltype(...)' is a type, and a value cannot be made from it directly yet
+// CHECK-DAG: :[[@LINE-1]]:12: error: use of undeclared name 'zzz'
+  decltype(auto) b{1};
+// CHECK-DAG: :[[@LINE-1]]:18: error: a variable declared 'decltype(auto)' needs an initializer of the form '= value'
+  auto v = decltype(auto){};
+// CHECK-DAG: :[[@LINE-1]]:21: error: 'decltype(auto)' is worked out from an initializer or from what is returned; it does not name a type a value can be made of
+  int32_t k = 3;
+  auto l = [k] { return k; };
+  decltype(l) none;
+// CHECK-DAG: :[[@LINE-1]]:15: error: variable 'none' must be initialized: the closure type of a lambda that captures variables has no default constructor; copy another object of it
+  auto made = decltype(l){5};
+// CHECK-DAG: :[[@LINE-1]]:15: error: the closure type of a lambda that captures variables has no constructor: an object of it is made by its lambda expression or copied from another one
   decltype 3 y = 1;
-  // CHECK-DAG: :[[@LINE-1]]:12: error: expected '(' after 'decltype'
+// CHECK-DAG: :[[@LINE-1]]:12: error: expected '(' after 'decltype'
   return 0;
 }

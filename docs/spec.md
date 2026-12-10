@@ -682,14 +682,32 @@ std::optional<decltype(f(v))> o;
 ```
 
 - 不加括号的变量名、参数名、成员访问（`decltype(p.y)`）给声明的类型，引用也保留；别的表达式按值类别给 `T&`、`T&&` 或 `T`。前面可以加 `const`，后面可以跟 `*`、`&`。
-- 在类里、成员函数外面，`decltype(v)` 可以问前面声明的成员 `v`（`struct Box { int32_t v; decltype(v) w; };`），只能是名字本身，因为那里没有对象。
-- **用在哪里**：函数体、函数模板（签名和函数体）、只被这些用到的别名。类成员的类型、不是模板的函数的签名里不能用 `decltype` 调用函数，报错说明原因：模块按层检查（§2），这些类型在本模块的函数都登记好之前就要定下来，而 `decltype(f(x))` 要做重载决议。C++ 要求先声明后使用，没有这个问题；Kern 的命名空间作用域不分先后，代价就在这里。别名 `using Num = decltype(f());` 在函数都登记好以后才解析，所以函数体里可以用 `Num`。
+- 在类里、成员函数外面，`decltype(...)` 可以用前面声明的成员，和 C++ 一样：`struct Box { int32_t v; decltype(v) w; decltype(double(v) + 1.5) d; };`。那里没有对象，`this` 不能用；用后面才声明的成员报错。
+- 写在参数后面的返回类型能看到参数，成员函数的还能看到别的成员和 `this`，和 C++ 一样：`auto add(A a, B b) -> decltype(a + b)`、`auto call(F f, Ts... args) -> decltype(f(args...))`、`auto self() -> decltype(*this)`。写在前面的返回类型看不到参数。
+- **用在哪里**：变量的类型、函数签名、类成员的类型、别名、模板实参，模板和非模板都可以，操作数可以调用模块里任何地方的函数：
+
+```cpp
+struct Pair {
+    decltype(make_first()) first = 0;   // make_first 写在后面
+    decltype(twice(first)) third = 0;
+};
+int64_t make_first() { return 7; }
+auto twice(int64_t x) -> decltype(x * 2) { return x * 2; }
+```
+
+  模块按层检查（§2），类成员的类型和函数签名本来在函数都登记好之前就要定下来，而 `decltype(f(x))` 要做重载决议。所以这样的声明**先挂起**：别的函数都登记好以后再解析，解析时要用到的另一个挂起的东西当场解析（上面 `third` 要用 `twice`，`twice` 的签名就在那时解析）。规则和 C++ 对齐：
+  - 函数在自己的签名里看不到自己，和 C++ "签名结束才算声明"一样：`auto over(double) -> decltype(over(1))` 用的是另一个重载。签名绕回自己（直接的或者经过别的函数）报错："the signature of 'f' depends on itself"。
+  - 类的成员类型还没定完时，用这个类的对象（`struct T { decltype(T{}.n) m; int32_t n; };`）报错，相当于 C++ 里类还不完整。指针和 `decltype` 直接问的函数调用不算，这两样 C++ 也允许类不完整。
+  - 一个类的成员类型挂起了，它的拷贝、移动、析构（§5.4）也等这些成员定下来再定；装着它的类同样。
+  - 还不能挂起、只能报错的地方：`enum` 的底层类型、特化的模板实参。这些在更早的层里就要定下来。
+- `decltype(...)` 可以直接造值，和 `T{...}`、`T(...)` 一样：`decltype(x){}`、`decltype(x)(y)`、`decltype(c)::Green`。
+- `decltype(auto)`：类型按 `decltype` 的规则从初始值或者 `return` 的表达式推出来，和 C++ 一样。`decltype(auto) x = (a);` 是 `int32_t&`，`decltype(auto) f() { return g(); }` 把 `g()` 的引用原样转发出去。它必须是整个类型，不能加 `const`、`*`、`&`；变量要写成 `= 值`。返回对局部变量的引用照样报错。lambda 可以写 `-> decltype(auto)`。
+- lambda 里 `decltype(x)` 给的是被捕获的变量声明的类型，和 C++ 一样：按引用捕获的 `int32_t a` 给 `int32_t`，按值捕获的 `int32_t& r` 给 `int32_t&`，`&m = a` 给 `int32_t&`。
+- 操作数可以是 lambda（C++20）：每个 lambda 的类型都独一无二，`decltype([] {})` 和另一个 `decltype([] {})` 不同。没有捕获的闭包可以不给值直接造出来、可以赋值（C++20 也是这样），所以 `decltype([](int32_t v) { return v * 2; }) twice; twice(4);` 可以用；有捕获的闭包只能由 lambda 表达式造出来或者拷贝，`decltype(l){5}` 报错。
 - 和 C++ 的差别：
-  - `decltype(...)` 还不能直接造值：`decltype(x){}`、`decltype(x)(y)` 报错，提示写成变量的类型或者模板实参。
-  - 操作数不能是 lambda（C++20 可以）：每个 lambda 的类型都独一无二，写在这里的那个不会是任何东西的类型。
-  - lambda 里 `decltype(x)` 问的是捕获下来的成员，按引用捕获时得到的是引用类型；C++ 问的是外面那个变量声明的类型。
-  - 没有 `decltype(auto)`。
-- 实现：`DecltypeTypeRepr` 存着表达式；解析类型时在不求值的状态下检查它（和 `requires` 表达式用的是同一套），在函数体里时结果记在函数体的记录里，在签名里时记在一份临时记录里。模块接口按源码文本记，改了 `decltype` 里调用的函数的返回类型，用到它的模块会重编（`test/modules/decltype.kn`）。
+  - lambda 当操作数只能写在函数体里。写在别名、类成员、函数签名里报错：闭包类型的符号名由它所在的函数决定（§6.1），函数体外的 lambda 没有所在的函数，要另起一套命名。
+  - `decltype(sizeof(T))` 写在 `T` 自己的成员类型里不报错（结果是 `size_t`，值不会算）；C++ 会说 `T` 还不完整。
+- 实现：`DecltypeTypeRepr` 存着表达式（`decltype(auto)` 时为空）；解析类型时在不求值的状态下检查它（和 `requires` 表达式用的是同一套），在函数体里时结果记在函数体的记录里，在签名里时记在一份临时记录里。挂起：解析成员类型和签名时允许挂起，碰到本模块的函数还没登记完就记下这条声明，期间的诊断先扣住，挂起了就丢掉（解析时会重新报）。名字查找、`Functions` 查找、表达式的类型是类（或者指向类）、类型名出现在不求值的表达式里，这几处会把挂起的东西当场解析。模块接口按源码文本记，改了 `decltype` 里调用的函数的返回类型，用到它的模块会重编（`test/modules/decltype.kn`）。
 
 **类型别名。**
 
@@ -746,7 +764,8 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
 ```
 
 - `class` 和 `struct` 都有，唯一区别是默认访问权限，和 C++ 一样。
-- `public`、`private`、`protected`、`friend`、`static` 成员、`mutable`、嵌套类型、`this` 指针，全部和 C++ 一样。
+- `public`、`private`、`protected` 和 `this` 指针，和 C++ 一样。
+- **还没有实现的**（规范原来写的是"和 C++ 一样"，那是设计意图，不是现状）：`static` 成员（数据和函数都报 "static members are not implemented yet"）、`mutable` 数据成员、`friend`、嵌套类型（类里的 `struct`/`class`/`union`，报 "nested types are not implemented yet"；类里的 `enum` 已经有了，见 §4.6）、类里的 `using`（§4.7 末尾）。成员类型（`T::value_type`）要等后两项。
 - 成员函数的 `const` 限定和 `&`/`&&` 引用限定，和 C++ 一样（引用限定 M7 实现）：`f() &` 只能在左值上调用，`f() &&` 只能在右值（临时对象、`std::move(o)`）上调用，`f() const&` 两种都行。右值上 `&&` 的比 `const&` 的更合适，和 `T&&` 参数比 `const T&` 参数更合适是同一条规则。同名、同参数的成员函数要么都有引用限定，要么都没有，否则报错（C++ 也是这样）。在 `&` 的上面用临时对象、在 `&&` 的上面用还要用的对象，报错并说明原因。函数体里 `*this` 总是左值。转换运算符和 `operator->` 也看引用限定。
 - 成员函数可以写在类里，也可以在类外定义。因为没有头文件，类外定义只是代码组织上的选择，可以写在同一模块的任何文件里。
 - 成员函数必须先在类里声明。类外的 `T C::f(...)` 只能是定义，签名（参数类型、返回类型、`const`）要和类里的声明完全一致，并且只能定义一次。
@@ -1679,8 +1698,8 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
                → 预扫描顶层声明（收集本模块的类型名和模板名）
                → 解析文件开头的 import，递归加载它们指向的模块
                → 解析（知道本模块和 import 进来的模块里哪些名字是类型、哪些是模板）
-               → 语义分析（整个模块一起，分层：类名 → 类的成员 → 函数签名 → 函数体
-                           → 用到的模板函数体）
+               → 语义分析（整个模块一起，分层：类名 → 类的成员 → 函数签名
+                           → 挂起的 decltype 声明（§4.7）→ 函数体 → 用到的模板函数体）
                  每检查完一个函数体，立刻生成它的 KIR（一个控制流图）
                → 每个名字的哈希，用到的外部名字（§2.4）
 对每个要生成代码的模块（前端全部做完之后，几个模块同时做）：
@@ -1859,7 +1878,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M5（已完成） | §4.6 的 union、§9；为此补上的 §5.2 `implicit` 构造函数和转换运算符、§5.6 `operator->`、可以 import 的 `std` 模块 | `optional`、`expected` 用 Kern 写在 `lib/std/`：`test/codegen/run-optional-expected.kn`。`try`：`test/codegen/run-try.kn`、`run-try-cleanup.kn`、`test/sema/try.kn`，跨模块和增量：`test/modules/try.kn`。union：`test/codegen/run-unions.kn`。转换：`test/codegen/run-implicit.kn`、`run-conversion-operators.kn` |
 | M6（已完成） | `std`：`string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写（§4.5、§11）；为此补上的模板参数默认值、`[[no_unique_address]]`、range-for（§7.2）、字符串字面量（§1）、`operator<=>`（§5.6） | `lib/std/` 下的 `memory.kn`、`vector.kn`、`string_view.kn`、`string.kn`、`hash.kn`、`unordered_map.kn`、`compare.kn`；`test/codegen/run-unique-ptr.kn`、`run-std-vector.kn`、`run-std-string.kn`、`run-unordered-map.kn`、`run-range-for.kn`、`run-compare.kn`；边界检查的代价：`bench/bounds-checks/` |
 | M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③，**已完成**：`vector`、`string`、`unordered_map` 的列表构造函数）；`std::array<T, N>` 和 `std::span`（§4.5，**已完成**） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn`。列表：`test/codegen/run-initializer-list.kn`、`run-initializer-list-rules.kn`、`test/sema/initializer-list.kn`。`array` 和 `span`：`test/codegen/run-std-array.kn`、`run-std-array-rules.kn`、`run-std-array-checks.kn`、`run-std-span.kn`、`test/sema/std-array.kn`、`std-span.kn`、`test/modules/std-array.kn` |
-| M7（已完成） | 返回类型推导（§6，**已完成**）、lambda（§6.1，**已完成**）、函数指针（§4.3，**已完成**）、类模板偏特化（§8.3，**已完成**）、`std::function`（§6.1，**已完成**）、算法（§4.5，**已完成**）、`decltype`（§4.7，**已完成**）、成员函数的引用限定（§5.1，**已完成**）、`optional`/`expected` 的 `transform`、`and_then`、`or_else`、`transform_error`（§9，**已完成**） | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })`。返回类型推导：`test/codegen/run-deduced-return.kn`、`test/sema/deduced-return.kn`、`test/modules/deduced-return.kn`。lambda：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`、`test/sema/lambda.kn`、`test/parse/lambda.kn`、`test/modules/lambda.kn`。函数指针：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`、`test/modules/function-pointer.kn`。偏特化：`test/codegen/run-partial-specialization.kn`、`test/sema/partial-specialization.kn`、`test/parse/partial-specialization.kn`、`test/modules/partial-specialize.kn`。`std::function`：`test/codegen/run-function.kn`、`run-function-empty.kn`、`test/sema/function.kn`。算法：`test/codegen/run-algorithm.kn`、`test/sema/algorithm.kn`、`test/parse/local-hides-template.kn`。`decltype`：`test/codegen/run-decltype.kn`、`test/sema/decltype.kn`、`test/modules/decltype.kn`。引用限定：`test/codegen/run-ref-qualifiers.kn`、`test/sema/ref-qualifiers.kn`。组合操作：`test/codegen/run-optional-monadic.kn`、`test/sema/optional-monadic.kn` |
+| M7（已完成） | 返回类型推导（§6，**已完成**）、lambda（§6.1，**已完成**）、函数指针（§4.3，**已完成**）、类模板偏特化（§8.3，**已完成**）、`std::function`（§6.1，**已完成**）、算法（§4.5，**已完成**）、`decltype`（§4.7，**已完成**）、成员函数的引用限定（§5.1，**已完成**）、`optional`/`expected` 的 `transform`、`and_then`、`or_else`、`transform_error`（§9，**已完成**） | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })`。返回类型推导：`test/codegen/run-deduced-return.kn`、`test/sema/deduced-return.kn`、`test/modules/deduced-return.kn`。lambda：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`、`test/sema/lambda.kn`、`test/parse/lambda.kn`、`test/modules/lambda.kn`。函数指针：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`、`test/modules/function-pointer.kn`。偏特化：`test/codegen/run-partial-specialization.kn`、`test/sema/partial-specialization.kn`、`test/parse/partial-specialization.kn`、`test/modules/partial-specialize.kn`。`std::function`：`test/codegen/run-function.kn`、`run-function-empty.kn`、`test/sema/function.kn`。算法：`test/codegen/run-algorithm.kn`、`test/sema/algorithm.kn`、`test/parse/local-hides-template.kn`。`decltype`：`test/codegen/run-decltype.kn`、`run-decltype-order.kn`、`run-decltype-auto.kn`、`test/sema/decltype.kn`、`test/modules/decltype.kn`。引用限定：`test/codegen/run-ref-qualifiers.kn`、`test/sema/ref-qualifiers.kn`。组合操作：`test/codegen/run-optional-monadic.kn`、`test/sema/optional-monadic.kn` |
 | M8 | §5.7 | 虚函数和 vtable |
 
 ---
