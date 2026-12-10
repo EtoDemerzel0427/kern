@@ -848,6 +848,9 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     Statics.push_back(Copy);
   }
   New->setStaticVars(Ctx.copyArray<VarDecl *>(Statics));
+  // What a static_assert means for these arguments is in the BodyInfo of
+  // the new class; the condition as written is shared.
+  New->setStaticAsserts(R->getStaticAsserts());
   // And friends of its own: "friend bool operator==(const Box&, const
   // Box&)" is a function for each class made from the template.
   llvm::SmallVector<FunctionDecl *, 2> Friends;

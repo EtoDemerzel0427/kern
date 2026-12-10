@@ -23,6 +23,7 @@ class Expr;
 class FieldDecl;
 class ModuleDecl;
 class RecordDecl;
+class StaticAssertStmt;
 struct RecordLayout;
 class TemplateDecl;
 class TranslationUnit;
@@ -44,7 +45,8 @@ public:
     K_Alias,
     K_Enum,
     K_Enumerator,
-    K_Pack
+    K_Pack,
+    K_StaticAssert
   };
 
   Kind getKind() const { return TheKind; }
@@ -971,6 +973,15 @@ public:
   llvm::ArrayRef<VarDecl *> getStaticVars() const { return StaticVars; }
   void setStaticVars(llvm::ArrayRef<VarDecl *> V) { StaticVars = V; }
   VarDecl *findStaticVar(llvm::StringRef Name) const;
+  /// The static_asserts written in the class. They are checked once the
+  /// class is complete, with its default member initializers; for a class
+  /// made from a template, for each one (Sema::checkDefaultMemberInits).
+  llvm::ArrayRef<StaticAssertStmt *> getStaticAsserts() const {
+    return StaticAsserts;
+  }
+  void setStaticAsserts(llvm::ArrayRef<StaticAssertStmt *> A) {
+    StaticAsserts = A;
+  }
   /// The friend functions declared in the class, in order (see
   /// FunctionDecl::isFriend).
   llvm::ArrayRef<FunctionDecl *> getFriends() const { return Friends; }
@@ -1225,6 +1236,7 @@ private:
   llvm::ArrayRef<AliasDecl *> Aliases;
   llvm::ArrayRef<RecordDecl *> Nested;
   llvm::ArrayRef<VarDecl *> StaticVars;
+  llvm::ArrayRef<StaticAssertStmt *> StaticAsserts;
   llvm::ArrayRef<FunctionDecl *> Friends;
   llvm::ArrayRef<TypeRepr *> FriendTypes;
   llvm::ArrayRef<FriendTemplateName> FriendTemplateNames;
@@ -1424,6 +1436,21 @@ private:
   TranslationUnit *File = nullptr;
   const RecordDecl *OuterClass = nullptr;
   const TemplateDecl *Primary = nullptr;
+};
+
+/// "static_assert(cond, "message");" at namespace scope. It names nothing;
+/// it is a declaration so that it has expressions of its own
+/// (getFirstExpr) and is checked with the rest of the module, after the
+/// constants, so it may use anything declared anywhere in the module.
+class StaticAssertDecl : public Decl {
+public:
+  StaticAssertDecl(StaticAssertStmt *Assert, llvm::SMRange Range)
+      : Decl(K_StaticAssert, "", Range.Start, Range), Assert(Assert) {}
+  StaticAssertStmt *getAssert() const { return Assert; }
+  static bool classof(const Decl *D) { return D->getKind() == K_StaticAssert; }
+
+private:
+  StaticAssertStmt *Assert;
 };
 
 /// "template<typename T> concept Hashable = ...;": a name for a condition

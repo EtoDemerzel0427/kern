@@ -1,0 +1,22 @@
+// A static_assert at namespace scope depends on what it looks up in other
+// modules, like any other code of its module: the module is compiled
+// again when that changes, and not when something it does not use does.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/static-assert/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// BOTH:      compiling lib
+// BOTH-NEXT: compiling (root)
+// FIRST: 7
+
+// The body of f is not part of what the root module uses.
+// RUN: cp %S/Inputs/static-assert/edits/lib-body.kn %t/src/lib/lib.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// BODY:     compiling lib
+// BODY-NOT: compiling (root)
+// SECOND: 8
+
+// RUN: cp %S/Inputs/static-assert/edits/lib-k.kn %t/src/lib/lib.kn
+// RUN: not %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=FAIL
+// FAIL: main.kn:2:1: error: static assertion failed: K changed

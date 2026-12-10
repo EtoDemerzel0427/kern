@@ -279,6 +279,7 @@ private:
   std::vector<FieldDecl *> CircularFields;
   void checkDefaultMemberInits(RecordDecl *R);
   void checkDefaultMemberInitsImpl(RecordDecl *R);
+  void checkStaticAssert(StaticAssertStmt *A);
   /// The first member that has no value when an object is created without
   /// an initializer ("T x;"), or null if every member has one.
   const FieldDecl *findUninitializedField(const RecordDecl *R) const;

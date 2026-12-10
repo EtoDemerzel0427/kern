@@ -1062,6 +1062,17 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       for (VarDecl *Static : R->getStaticVars())
         checkGlobal(Static, Static->getNameLoc());
   });
+  // The static_asserts at namespace scope, which may use any of those.
+  // Only when the module is compiled: they change nothing another module
+  // sees, and what they look up is recorded for the module.
+  if (!InterfaceOnly)
+    forEachDecl([&](Decl *D) {
+      if (auto *A = dyn_cast<StaticAssertDecl>(D)) {
+        llvm::SaveAndRestore<BodyInfo *> Own(
+            Body, Ctx.createBodyInfo(A->getFirstExpr(), A->getNumExprs()));
+        checkStaticAssert(A->getAssert());
+      }
+    });
 
   // Layer 5: function bodies.
   if (InterfaceOnly)
@@ -1511,6 +1522,10 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
     }
     convertTo(Init, F->getType(), ConversionSite::Initialization);
   }
+  // Checked once the class is complete, so they may ask for its size, and
+  // for a class made from a template, for each one, as in C++.
+  for (StaticAssertStmt *A : R->getStaticAsserts())
+    checkStaticAssert(A);
 }
 
 const FieldDecl *Sema::findUninitializedField(const RecordDecl *R) const {
@@ -4155,6 +4170,23 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
   return !V->getType().isNull();
 }
 
+void Sema::checkStaticAssert(StaticAssertStmt *A) {
+  unsigned Before = Diags.getNumErrors();
+  checkCondition(A->getCond());
+  if (Diags.getNumErrors() != Before)
+    return;
+  HarmlessRAII Harmless(*this);
+  std::optional<llvm::APSInt> Cond =
+      evaluateConstant(A->getCond(), "the condition of a static_assert");
+  llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
+  if (Cond && !Cond->getBoolValue())
+    error(A->getLoc(),
+          A->getMessage().empty()
+              ? llvm::Twine("static assertion failed")
+              : "static assertion failed: " + A->getMessage(),
+          A->getCond()->getRange());
+}
+
 /// The members and bases from the temporary Temp to the object E names,
 /// where E is Temp or a member of a member ... of it ("f().a.b").
 static void appendBoundPath(const BodyInfo &Body, const Expr *E,
@@ -4614,24 +4646,9 @@ void Sema::checkStmt(Stmt *S) {
     return;
   }
 
-  case Stmt::K_StaticAssert: {
-    auto *A = cast<StaticAssertStmt>(S);
-    unsigned Before = Diags.getNumErrors();
-    checkCondition(A->getCond());
-    if (Diags.getNumErrors() != Before)
-      return;
-    HarmlessRAII Harmless(*this);
-    std::optional<llvm::APSInt> Cond =
-        evaluateConstant(A->getCond(), "the condition of a static_assert");
-    llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
-    if (Cond && !Cond->getBoolValue())
-      error(S->getLoc(),
-            A->getMessage().empty()
-                ? llvm::Twine("static assertion failed")
-                : "static assertion failed: " + A->getMessage(),
-            A->getCond()->getRange());
+  case Stmt::K_StaticAssert:
+    checkStaticAssert(cast<StaticAssertStmt>(S));
     return;
-  }
 
   case Stmt::K_While: {
     auto *W = cast<WhileStmt>(S);

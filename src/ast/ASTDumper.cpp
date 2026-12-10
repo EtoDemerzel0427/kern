@@ -213,6 +213,8 @@ void Dumper::dumpDecl(const Decl *D) {
       dump(N);
     for (const VarDecl *V : R->getStaticVars())
       dump(V);
+    for (const StaticAssertStmt *A : R->getStaticAsserts())
+      dump(A);
     for (const FunctionDecl *F : R->getFriends())
       dump(F);
     for (const FieldDecl *F : R->getFields())
@@ -283,6 +285,9 @@ void Dumper::dumpDecl(const Decl *D) {
     dump(T->getPattern());
     return;
   }
+  case Decl::K_StaticAssert:
+    dump(cast<StaticAssertDecl>(D)->getAssert());
+    return;
   case Decl::K_Concept: {
     const auto *C = cast<ConceptDecl>(D);
     header("ConceptDecl", C->getLoc())

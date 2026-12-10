@@ -1,0 +1,4 @@
+import lib;
+static_assert(lib::K == 2, "K changed");
+extern "C" int32_t printf(const char *, ...);
+int32_t main() { printf(c"%d\n", lib::f()); return 0; }

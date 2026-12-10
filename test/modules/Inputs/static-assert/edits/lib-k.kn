@@ -1,0 +1,2 @@
+export constexpr int32_t K = 3;
+export int32_t f() { return 8; }

@@ -1204,6 +1204,16 @@ Decl *Parser::parseTopLevelDecl() {
       errorAtCur("there is no 'namespace' declaration in Kern: the "
                  "directory a file is in is its namespace");
     return nullptr;
+  case tok::kw_static_assert: {
+    // Its expressions are its own, as those of a constant are.
+    uint32_t FirstExpr = Ctx.getNextExprId();
+    auto *A = llvm::cast_or_null<StaticAssertStmt>(parseStaticAssert());
+    if (!A)
+      return nullptr;
+    auto *D = Ctx.create<StaticAssertDecl>(A, A->getRange());
+    D->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
+    return D;
+  }
   case tok::kw_using:
     if ((peek().is(tok::identifier) && peek(2).is(tok::equal)) ||
         peek().is(tok::kw_enum))
@@ -1218,6 +1228,11 @@ Decl *Parser::parseTopLevelDecl() {
     return parseDeclAfterExport();
 
   llvm::SMLoc ExportLoc = consume().getLocation();
+  if (cur().is(tok::kw_static_assert)) {
+    error(ExportLoc, "a static_assert names nothing that could be exported; "
+                     "remove 'export'");
+    return parseTopLevelDecl();
+  }
   if (cur().is(tok::kw_import)) {
     error(ExportLoc, "'export import' is not implemented yet");
     return nullptr;
@@ -2276,6 +2291,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   llvm::SmallVector<AliasDecl *, 2> Aliases;
   llvm::SmallVector<RecordDecl *, 2> Nested;
   llvm::SmallVector<VarDecl *, 2> StaticVars;
+  llvm::SmallVector<StaticAssertStmt *, 1> StaticAsserts;
   llvm::SmallVector<FunctionDecl *, 2> Friends;
   llvm::SmallVector<TypeRepr *, 2> FriendTypes;
   llvm::SmallVector<RecordDecl::FriendTemplateName, 1> FriendTemplates;
@@ -2296,6 +2312,13 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     }
     if (tryConsume(tok::semi))
       continue;
+    if (cur().is(tok::kw_static_assert)) {
+      if (auto *A = llvm::cast_or_null<StaticAssertStmt>(parseStaticAssert()))
+        StaticAsserts.push_back(A);
+      else
+        skipToStmtEnd();
+      continue;
+    }
     if (cur().is(tok::kw_using)) {
       if (peek().is(tok::kw_enum)) {
         errorAtCur("'using enum' is written inside a function; inside a "
@@ -2391,6 +2414,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   R->setStaticVars(Ctx.copyArray<VarDecl *>(StaticVars));
   for (VarDecl *V : StaticVars)
     V->setParentClass(R);
+  R->setStaticAsserts(Ctx.copyArray<StaticAssertStmt *>(StaticAsserts));
   R->setFriends(Ctx.copyArray<FunctionDecl *>(Friends));
   for (FunctionDecl *F : Friends)
     F->setParent(R);
