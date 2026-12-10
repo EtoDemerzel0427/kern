@@ -615,6 +615,8 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
     New->setConversion();
   if (F->isStatic())
     New->setStatic();
+  if (F->isFriend())
+    New->setFriend();
   return New;
 }
 
@@ -725,6 +727,14 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     Statics.push_back(Copy);
   }
   New->setStaticVars(Ctx.copyArray<VarDecl *>(Statics));
+  // And friends of its own: "friend bool operator==(const Box&, const
+  // Box&)" is a function for each class made from the template.
+  llvm::SmallVector<FunctionDecl *, 2> Friends;
+  for (const FunctionDecl *F : R->getFriends())
+    Friends.push_back(cloneFunction(F, New, Ctx, PackSize));
+  New->setFriends(Ctx.copyArray<FunctionDecl *>(Friends));
+  New->setFriendTypes(R->getFriendTypes());
+  New->setFriendTemplateNames(R->getFriendTemplateNames());
   // A member template of a class made from a template is a template of
   // its own: its instances are kept apart from those of the same member
   // of another class made from the template, and it sees the arguments

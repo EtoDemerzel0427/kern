@@ -310,6 +310,7 @@ private:
     if (const FunctionDecl *Dtor = R->getDestructor())
       Out.push_back(Dtor);
     Out.append(R->getMethods().begin(), R->getMethods().end());
+    Out.append(R->getFriends().begin(), R->getFriends().end());
   }
 
   /// A caller needs the layout of a class it receives by value, the

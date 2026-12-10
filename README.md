@@ -102,6 +102,7 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 - 嵌套类：类里的 `struct`/`class`/`union`，`Outer::Inner`，类模板里的 `Node`/`iterator` 每个实例各一份，可访问外层私有成员，类外定义 `Outer::Inner::f`（`run-nested-class.kn`，`test/sema/nested-class.kn`，`test/modules/nested-classes.kn`）。
 - 静态成员：`static` 成员函数（`C::f()`、`o.f()`、函数指针、类外定义、模板），`static constexpr` 数据成员；能改的静态数据成员要等 `constinit`（`run-static-members.kn`，`test/sema/static-members.kn`，`test/modules/static-members.kn`）。
 - `mutable` 数据成员：const 对象和 `const` 成员函数里也能改；含 `mutable` 成员的常量不放只读内存（`run-mutable.kn`，`test/sema/mutable.kn`）。
+- `friend`：类里定义的友元函数（按实参和操作数找到，类模板每个实例一个）、命名空间函数、友元类、类模板的所有实例；友元函数模板还没有（`run-friends.kn`，`test/sema/friends.kn`，`test/modules/friends.kn`）。
 
 还没有的：`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`= default` 的 `operator<=>`、`= delete`、委托构造、默认参数、`constinit` 全局变量、`constexpr` 函数（所以有构造函数的类不能做常量）、类里嵌套的类、转换运算符模板、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`、`std::bit_cast`、类的静态成员、结构化绑定。里程碑见 `docs/spec.md` §15。
 

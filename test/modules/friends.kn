@@ -1,0 +1,29 @@
+// Friends across modules (spec §5.1): the friend functions defined in an
+// exported class are found through the arguments of a call in another
+// module, also those of a class template, made by the module that uses
+// them. The body of one in a class that is not a template is the
+// module's own, as for member functions: changing it compiles only that
+// module. One in a class template is compiled by its users.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/friends/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling geo
+// COLD-NEXT: compiling (root)
+// FIRST: 1 6 2 3 0 5
+
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define i32 @_KN3geo_5ShapeF4area.rkN3geo_5Shape(
+// IR-DAG: define linkonce_odr i32 @_KN3geo_3BoxIi32EF6unwrap.rkN3geo_3BoxIi32E(
+
+// RUN: cp %S/Inputs/friends/edit-body.kn %t/src/geo/g.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// BODY:      compiling geo
+// BODY-NEXT: up to date (root)
+// SECOND: 1 60 2 3 0 5
+
+// RUN: cp %S/Inputs/friends/edit-template.kn %t/src/geo/g.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD --match-full-lines
+// THIRD: 1 6 2 3 0 6

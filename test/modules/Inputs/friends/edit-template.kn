@@ -1,0 +1,31 @@
+export class Shape {
+public:
+    Shape(int32_t w, int32_t h) : w_{w}, h_{h} {}
+    friend bool operator==(const Shape& a, const Shape& b) {
+        return a.w_ == b.w_ && a.h_ == b.h_;
+    }
+    friend int32_t area(const Shape& s) { return s.w_ * s.h_; }
+    friend int32_t width(const Shape& s);
+    friend class Ruler;
+
+private:
+    int32_t w_;
+    int32_t h_;
+};
+export int32_t width(const Shape& s) { return s.w_; }
+
+export class Ruler {
+public:
+    int32_t height(const Shape& s) const { return s.h_; }
+};
+
+
+export template <typename T> class Box {
+public:
+    Box(T v) : v_{v} {}
+    friend bool operator==(const Box& a, const Box& b) { return a.v_ == b.v_; }
+    friend T unwrap(const Box& b) { return b.v_ + T(2); }
+
+private:
+    T v_;
+};

@@ -334,8 +334,40 @@ private:
   /// "C::f" where C is a class with member functions named f.
   bool namesMemberFunction(EnumeratorExpr *E);
   /// Whether the function being checked, or the one the lambdas around
-  /// the code are written in, is a static member function.
+  /// the code are written in, is a static member function or a friend
+  /// defined in its class: written in a class, without 'this'.
   bool inStaticMember() const;
+  /// What inStaticMember is in, for messages: "a static member function"
+  /// or "a friend function".
+  llvm::StringRef noThisFunction() const;
+  /// The function the code being checked is written in, through the
+  /// lambdas around it.
+  const FunctionDecl *outermostFunction() const;
+
+  /// Friends (spec §5.1). What "friend class X;" and "template<...>
+  /// friend class X;" name, worked out before anything else in the
+  /// class can use the access they give.
+  void resolveFriendClasses(RecordDecl *R);
+  /// What "friend R f(...);" names: a function at namespace scope of R's
+  /// module, which therefore waits until those are declared.
+  void resolveFriendFunctions(RecordDecl *R);
+  /// The classes whose friend functions wait for the functions of the
+  /// module.
+  std::vector<RecordDecl *> AwaitingFriendFunctions;
+  /// Whether the code being checked is a friend of R.
+  bool isFriendHere(const RecordDecl *R) const;
+  /// The friend functions with that name defined in the classes of Args
+  /// (C++'s "hidden friends"): those classes, the classes they are
+  /// declared in, and the classes of their template arguments. Added to
+  /// Out, each once.
+  void collectHiddenFriends(llvm::StringRef Name, llvm::ArrayRef<Expr *> Args,
+                            llvm::SmallVectorImpl<FunctionDecl *> &Out);
+  /// After "use of undeclared name": a friend function of that name
+  /// defined in a class of the module, which a call only finds through
+  /// its arguments.
+  void noteHiddenFriend(llvm::StringRef Name);
+  /// A friend function, once its signature is known.
+  void declareFriend(RecordDecl *R, FunctionDecl *F);
   QualType checkFunctionName(DeclRefExpr *E,
                              llvm::ArrayRef<FunctionDecl *> Candidates,
                              QualType Hint);

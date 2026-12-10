@@ -499,6 +499,8 @@ template <typename FnT> static void forEachDefinition(const ModuleDecl &M, FnT F
     for (const FunctionDecl *C : R->getConstructors())
       Visit(C);
     Visit(R->getDestructor());
+    for (const FunctionDecl *Friend : R->getFriends())
+      Visit(Friend);
     for (const FunctionDecl *Method : R->getMethods())
       Visit(Method);
     for (const RecordDecl *N : R->getNested())

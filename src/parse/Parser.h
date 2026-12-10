@@ -294,6 +294,14 @@ private:
   RecordDecl *parseRecordDecl(bool IsSpecialization = false);
   /// Parses one data member or member function. Index is the position a
   /// data member would get among the fields.
+  /// "friend class X;", "friend X;" and friend functions. Returns the
+  /// function, or null for a class, which goes into Types.
+  Decl *parseFriend(llvm::StringRef ClassName,
+                    llvm::SmallVectorImpl<TypeRepr *> &Types);
+  /// Whether the 'template' here begins "template <...> friend ...".
+  bool isTemplateFriend() const;
+  void parseTemplateFriend(
+      llvm::SmallVectorImpl<RecordDecl::FriendTemplateName> &Out);
   Decl *parseMember(AccessSpecifier Access, unsigned Index,
                     llvm::StringRef ClassName);
 

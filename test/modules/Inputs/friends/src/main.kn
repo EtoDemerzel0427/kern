@@ -1,0 +1,13 @@
+import geo;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    geo::Shape a{2, 3};
+    geo::Shape b{2, 3};
+    geo::Box<int32_t> x{4};
+    geo::Box<int32_t> y{5};
+    printf(c"%d %d %d %d %d %d\n", a == b, area(a), geo::width(a),
+           geo::Ruler{}.height(a), x == y, unwrap(x));
+    return 0;
+}

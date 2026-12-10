@@ -129,8 +129,10 @@ void Sema::noteOuterMember(llvm::StringRef Name) {
     Types = C->Owner;
   if (!Types)
     Types = CurRecord;
-  if (!Types)
+  if (!Types) {
+    noteHiddenFriend(Name);
     return;
+  }
   for (const RecordDecl *R = Types->getParentClass(); R;
        R = R->getParentClass())
     if (const Decl *Member = findObjectMember(R, Name)) {
@@ -141,6 +143,30 @@ void Sema::noteOuterMember(llvm::StringRef Name) {
                "object, as in 'o." + Name + "'");
       return;
     }
+  noteHiddenFriend(Name);
+}
+
+void Sema::noteHiddenFriend(llvm::StringRef Name) {
+  if (!CurModule)
+    return;
+  auto Visit = [&](auto &&Self, const RecordDecl *R) -> bool {
+    for (const FunctionDecl *F : R->getFriends())
+      if (F->getName() == Name && F->getBody()) {
+        note(F->getNameLoc(),
+             "'" + Name + "' is a friend function defined in '" +
+                 R->getName() + "'; only a call with an argument of that "
+                 "class finds it");
+        return true;
+      }
+    for (const RecordDecl *N : R->getNested())
+      if (Self(Self, N))
+        return true;
+    return false;
+  };
+  for (const auto &Entry : CurModule->Names)
+    if (const auto *R = llvm::dyn_cast<RecordDecl>(Entry.second))
+      if (Visit(Visit, R))
+        return;
 }
 
 Decl *Sema::lookup(llvm::StringRef Name) const {
@@ -726,6 +752,13 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   }
   CurFile = nullptr;
 
+  // Friend classes: the access they give is there for everything that
+  // follows, the types of members and aliases included.
+  forEachDecl([&](Decl *D) {
+    if (auto *R = dyn_cast<RecordDecl>(D))
+      resolveFriendClasses(R);
+  });
+
   // Aliases: every one that is not a template is given its type, also
   // those nobody in the module uses, so that a mistake in one is reported.
   // An alias may name another one written further down; that one is
@@ -765,6 +798,8 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       declareConstructors(R);
       for (FunctionDecl *Method : R->getMethods())
         declareMethod(R, Method);
+      for (FunctionDecl *Friend : R->getFriends())
+        declareMethod(R, Friend);
       declareMemberTemplates(R, CurFile);
     }
   });
@@ -798,6 +833,15 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   // about it or else in the order they are written.
   FunctionsDeclared = true;
   resolveAllPending();
+  // "friend void f(Box&);" names one of those functions.
+  forEachDecl([&](Decl *D) {
+    if (auto *R = dyn_cast<RecordDecl>(D))
+      resolveFriendFunctions(R);
+  });
+  // Signatures that are resolved already are compared: no scope needed.
+  for (size_t I = 0; I != AwaitingFriendFunctions.size(); ++I)
+    resolveFriendFunctions(AwaitingFriendFunctions[I]);
+  AwaitingFriendFunctions.clear();
   forEachDecl([&](Decl *D) {
     if (auto *A = dyn_cast<AliasDecl>(D))
       resolveAlias(A, A->getNameLoc());
@@ -859,6 +903,9 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       for (FunctionDecl *Method : R->getMethods())
         if (Method->getBody() && Method->getReturnType())
           checkFunctionBody(Method);
+      for (FunctionDecl *Friend : R->getFriends())
+        if (Friend->getBody() && Friend->getReturnType())
+          checkFunctionBody(Friend);
     } else if (auto *F = dyn_cast<FunctionDecl>(D)) {
       if (F->getBody() && F->getReturnType())
         checkFunctionBody(F);
@@ -1934,6 +1981,10 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M, bool Late) {
   llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
   if (!resolveSignatureOrDefer(M, PendingDecl::Method, R))
     return;
+  if (M->isFriend()) {
+    declareFriend(R, M);
+    return;
+  }
 
   if (const FieldDecl *Clash = R->findField(M->getName())) {
     error(M->getNameLoc(), "'" + M->getName() + "' is already a data member "
@@ -3753,6 +3804,8 @@ void Sema::computeLinkage(ModuleDecl &M) {
       ReachSignature(C);
     for (const FunctionDecl *Method : R->getMethods())
       ReachSignature(Method);
+    for (const FunctionDecl *Friend : R->getFriends())
+      ReachSignature(Friend);
   }
 
   forEachDecl([&](Decl *D) {
@@ -3767,6 +3820,210 @@ void Sema::computeLinkage(ModuleDecl &M) {
         Dtor->setInternal(Internal);
       for (FunctionDecl *Method : R->getMethods())
         Method->setInternal(Internal);
+      for (FunctionDecl *Friend : R->getFriends())
+        Friend->setInternal(Internal);
     }
   });
+}
+
+//===----------------------------------------------------------------------===//
+// Friends
+//===----------------------------------------------------------------------===//
+
+void Sema::resolveFriendClasses(RecordDecl *R) {
+  if (R->getFriendTypes().empty() && R->getFriendTemplateNames().empty())
+    return;
+  llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
+  llvm::SmallVector<const RecordDecl *, 2> Classes;
+  for (TypeRepr *T : R->getFriendTypes()) {
+    QualType Ty = resolveType(T);
+    if (!Ty)
+      continue;
+    if (!Ty->isRecord()) {
+      error(T->getRange().Start,
+            "a friend is a class or a function; '" + toString(Ty) +
+                "' is neither",
+            T->getRange());
+      continue;
+    }
+    Classes.push_back(Ty->getRecordDecl());
+  }
+  llvm::SmallVector<const TemplateDecl *, 1> Templates;
+  for (const RecordDecl::FriendTemplateName &N : R->getFriendTemplateNames()) {
+    auto [Qualifier, Name] = N.Name.rsplit("::");
+    if (Name.empty())
+      std::swap(Qualifier, Name);
+    Decl *D = nullptr;
+    if (Qualifier.empty()) {
+      D = lookup(Name);
+      // Inside a class template its own name stands for the class.
+      if (llvm::isa_and_present<TypeAliasDecl>(D)) {
+        noteName(CurModule, Name);
+        D = CurModule->Names.lookup(Name);
+      }
+    } else {
+      const ModuleDecl *Mod;
+      if (!findModule(Qualifier, N.Range, Mod))
+        continue;
+      noteName(Mod, Name);
+      D = Mod->Names.lookup(Name);
+      if (D && Mod != CurModule && !D->isExported()) {
+        error(N.Range.Start,
+              "'" + Name + "' is not exported from module '" + Mod->getName() +
+                  "'; only declarations marked 'export' can be used from "
+                  "another module",
+              N.Range);
+        note(D->getNameLoc(), "'" + Name + "' is declared here");
+        continue;
+      }
+    }
+    auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
+    if (!T || !T->isClassTemplate()) {
+      error(N.Range.Start,
+            D ? "'" + N.Name + "' is not a class template; 'template <...> "
+                               "friend class' names one"
+              : "use of undeclared name '" + N.Name + "'",
+            N.Range);
+      continue;
+    }
+    Templates.push_back(T);
+  }
+  R->setFriendClasses(Ctx.copyArray<const RecordDecl *>(Classes));
+  R->setFriendClassTemplates(Ctx.copyArray<const TemplateDecl *>(Templates));
+}
+
+void Sema::declareFriend(RecordDecl *R, FunctionDecl *F) {
+  // Not a member: "friend bool operator==(const P&, const P&)" takes both
+  // operands.
+  if (!checkOperatorDecl(F, nullptr))
+    return;
+  if (!F->getBody())
+    return; // names a function at namespace scope: resolveFriendFunctions
+  // One defined here is a function of its own; two with the same
+  // parameters could not be told apart.
+  for (FunctionDecl *Prev : R->getFriends()) {
+    if (Prev == F)
+      break;
+    if (Prev->getBody() && Prev->getReturnType() &&
+        Prev->getName() == F->getName() && haveSameParams(Prev, F)) {
+      error(F->getNameLoc(), "'" + R->getName() + "' already defines a "
+                             "friend function '" + F->getName() +
+                                 "' with these parameters");
+      note(Prev->getNameLoc(), "previous definition is here");
+      F->setReturnType({});
+      return;
+    }
+  }
+}
+
+void Sema::resolveFriendFunctions(RecordDecl *R) {
+  const ModuleDecl *M = R->getModule();
+  llvm::SmallVector<const FunctionDecl *, 2> Granted;
+  for (FunctionDecl *F : R->getFriends()) {
+    if (!F->getReturnType() || !M)
+      continue;
+    const FunctionDecl *Match = nullptr;
+    if (auto It = M->Functions.find(F->getName()); It != M->Functions.end())
+      for (const FunctionDecl *G : It->second)
+        if (G->getReturnType() && haveSameParams(G, F)) {
+          Match = G;
+          break;
+        }
+    if (F->getBody()) {
+      // C++ would take the two for one function defined twice.
+      if (Match) {
+        error(F->getNameLoc(),
+              "'" + F->getName() + "' with these parameters is also declared "
+              "at namespace scope; a friend function defined in a class is a "
+              "function of its own, so define it in one of the two places");
+        note(Match->getNameLoc(), "the other declaration is here");
+        F->setReturnType({});
+      }
+      continue;
+    }
+    if (!Match || Match->getReturnType() != F->getReturnType()) {
+      error(F->getNameLoc(),
+            "'" + F->getName() + "' is declared a friend of '" +
+                R->getName() + "', but its module has no function '" +
+                F->getName() +
+                "' with these parameters and this return type at namespace "
+                "scope; declare one there, or define it here in the class");
+      if (Match)
+        note(Match->getNameLoc(), "this one returns '" +
+                                      toString(Match->getReturnType()) + "'");
+      continue;
+    }
+    Granted.push_back(Match->getCanonical());
+  }
+  R->setFriendFunctions(Ctx.copyArray<const FunctionDecl *>(Granted));
+}
+
+bool Sema::isFriendHere(const RecordDecl *R) const {
+  const FunctionDecl *F = outermostFunction();
+  // "friend void f(Box&);": the function at namespace scope.
+  if (F && !F->getParent()) {
+    const FunctionDecl *Own = F->getCanonical();
+    if (llvm::is_contained(R->getFriendFunctions(), Own))
+      return true;
+  }
+  // "friend class X;": the member functions of X, and what is declared
+  // in it, the classes in it included.
+  auto IsFriendClass = [R](const RecordDecl *C) {
+    for (; C; C = C->getParentClass()) {
+      if (llvm::is_contained(R->getFriendClasses(), C))
+        return true;
+      if (C->getTemplate() && !C->isSpecialization() &&
+          llvm::is_contained(R->getFriendClassTemplates(), C->getTemplate()))
+        return true;
+    }
+    return false;
+  };
+  return (F && IsFriendClass(F->getParent())) || IsFriendClass(CurRecord);
+}
+
+void Sema::collectHiddenFriends(llvm::StringRef Name,
+                                llvm::ArrayRef<Expr *> Args,
+                                llvm::SmallVectorImpl<FunctionDecl *> &Out) {
+  // The classes an argument is associated with, as in C++.
+  llvm::SmallVector<const RecordDecl *, 4> Classes;
+  auto AddType = [&](auto &&Self, QualType T) -> void {
+    if (!T)
+      return;
+    T = T.getNonReferenceType();
+    while (T && T->isPointer())
+      T = T->getPointee();
+    if (!T || !T->isRecord())
+      return;
+    for (const RecordDecl *C = T->getRecordDecl(); C; C = C->getParentClass()) {
+      if (llvm::is_contained(Classes, C))
+        return;
+      Classes.push_back(C);
+      for (const TemplateArg &A : C->getTemplateArgs())
+        if (!A.IsValue)
+          Self(Self, A.Ty);
+    }
+  };
+  for (Expr *Arg : Args) {
+    QualType T = typeOf(Arg);
+    // What is not checked yet is checked here, except what takes its type
+    // from the parameter: a literal, a braced list, a lambda, a name.
+    if (!T && !isa<IntegerLiteral>(Arg) && !isa<InitListExpr>(Arg) &&
+        !isa<LambdaExpr>(Arg) && !isa<DeclRefExpr>(Arg))
+      T = checkExpr(Arg);
+    else if (!T && isa<DeclRefExpr>(Arg)) {
+      Decl *D = lookup(cast<DeclRefExpr>(Arg)->getName());
+      if (llvm::isa_and_present<VarDecl, ParamDecl, FieldDecl>(D))
+        T = checkExpr(Arg);
+    }
+    AddType(AddType, T);
+  }
+  for (const RecordDecl *C : Classes) {
+    if (C->getFriends().empty())
+      continue;
+    resolvePendingMethods(C, Name);
+    for (FunctionDecl *F : C->getFriends())
+      if (F->getName() == Name && F->getBody() && F->getReturnType() &&
+          !llvm::is_contained(Out, F))
+        Out.push_back(F);
+  }
 }

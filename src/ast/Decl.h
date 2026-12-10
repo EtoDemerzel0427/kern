@@ -322,7 +322,17 @@ public:
   void setParent(const RecordDecl *R) { Parent = R; }
   /// A member function, which is called on an object: not a free
   /// function and not a static member.
-  bool isMethod() const { return Parent != nullptr && !IsStatic; }
+  bool isMethod() const {
+    return Parent != nullptr && !IsStatic && !IsFriend;
+  }
+  /// "friend bool operator==(const P&, const P&);" written in class P. It
+  /// is not a member: it has no 'this', and member lookup does not find
+  /// it. Parent is the class it is written in, whose names it sees. With
+  /// a body it is a function of its own, found only through the classes
+  /// of the arguments of a call (C++'s "hidden friend"); without one it
+  /// names a function at namespace scope, which gets access.
+  bool isFriend() const { return IsFriend; }
+  void setFriend() { IsFriend = true; }
   /// A member function without 'this': "static T make();", or the
   /// operator() of a lambda that captures nothing, as C++23 allows
   /// ("static operator()"), so that a pointer to it is a pointer to an
@@ -477,6 +487,7 @@ private:
   bool IsConst = false;
   RefQualifier RefQual = RefQualifier::None;
   bool IsStatic = false;
+  bool IsFriend = false;
   bool IsClosureConversion = false;
   AccessSpecifier Access = AccessSpecifier::Public;
 };
@@ -718,6 +729,46 @@ public:
   llvm::ArrayRef<VarDecl *> getStaticVars() const { return StaticVars; }
   void setStaticVars(llvm::ArrayRef<VarDecl *> V) { StaticVars = V; }
   VarDecl *findStaticVar(llvm::StringRef Name) const;
+  /// The friend functions declared in the class, in order (see
+  /// FunctionDecl::isFriend).
+  llvm::ArrayRef<FunctionDecl *> getFriends() const { return Friends; }
+  void setFriends(llvm::ArrayRef<FunctionDecl *> F) { Friends = F; }
+  /// "friend class X;" and "friend X;": the types as written.
+  llvm::ArrayRef<TypeRepr *> getFriendTypes() const { return FriendTypes; }
+  void setFriendTypes(llvm::ArrayRef<TypeRepr *> T) { FriendTypes = T; }
+  /// "template<typename U> friend class X;": X as written, perhaps with
+  /// its module ("geo::Grid"), and where.
+  struct FriendTemplateName {
+    llvm::StringRef Name;
+    llvm::SMRange Range;
+  };
+  llvm::ArrayRef<FriendTemplateName> getFriendTemplateNames() const {
+    return FriendTemplateNames;
+  }
+  void setFriendTemplateNames(llvm::ArrayRef<FriendTemplateName> N) {
+    FriendTemplateNames = N;
+  }
+  /// What the friend declarations name, set by semantic analysis: the
+  /// classes, the class templates whose classes are all friends, and the
+  /// functions at namespace scope.
+  void setFriendClasses(llvm::ArrayRef<const RecordDecl *> R) {
+    FriendClasses = R;
+  }
+  void setFriendClassTemplates(llvm::ArrayRef<const TemplateDecl *> T) {
+    FriendClassTemplates = T;
+  }
+  void setFriendFunctions(llvm::ArrayRef<const FunctionDecl *> F) {
+    FriendFunctions = F;
+  }
+  llvm::ArrayRef<const RecordDecl *> getFriendClasses() const {
+    return FriendClasses;
+  }
+  llvm::ArrayRef<const TemplateDecl *> getFriendClassTemplates() const {
+    return FriendClassTemplates;
+  }
+  llvm::ArrayRef<const FunctionDecl *> getFriendFunctions() const {
+    return FriendFunctions;
+  }
   /// "struct Node { ... };" written inside the class, in order.
   llvm::ArrayRef<RecordDecl *> getNested() const { return Nested; }
   void setNested(llvm::ArrayRef<RecordDecl *> N) { Nested = N; }
@@ -871,6 +922,12 @@ private:
   llvm::ArrayRef<AliasDecl *> Aliases;
   llvm::ArrayRef<RecordDecl *> Nested;
   llvm::ArrayRef<VarDecl *> StaticVars;
+  llvm::ArrayRef<FunctionDecl *> Friends;
+  llvm::ArrayRef<TypeRepr *> FriendTypes;
+  llvm::ArrayRef<FriendTemplateName> FriendTemplateNames;
+  llvm::ArrayRef<const RecordDecl *> FriendClasses;
+  llvm::ArrayRef<const TemplateDecl *> FriendClassTemplates;
+  llvm::ArrayRef<const FunctionDecl *> FriendFunctions;
   const RecordDecl *ParentClass = nullptr;
   AccessSpecifier Access = AccessSpecifier::Public;
   FunctionDecl *Destructor;

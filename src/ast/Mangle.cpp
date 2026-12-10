@@ -237,6 +237,10 @@ std::string kern::getSymbolName(const FunctionDecl *F) {
   mangleModule(F->getOwningModule(), Name);
   if (const RecordDecl *R = F->getParent())
     mangleClassPath(R, Name);
+  // A friend defined in the class is not a member: "friend void f(P)" and
+  // "static void f(P)" of P are two functions.
+  if (F->isFriend())
+    Name += 'F';
   if (F->isConstructor()) {
     // One made from a constructor template is another constructor than
     // one written out with the same parameters.

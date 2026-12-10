@@ -853,6 +853,7 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     // be an object of one, as in C++, where they are complete by then.
     forEachClassInside(R, [&](RecordDecl *C) {
       InstantiationScope Scope(*this, C);
+      resolveFriendClasses(C);
       resolveMemberEnumTypes(C);
       checkRecordFields(C);
       declareMemberTemplates(C, From->getFile());
@@ -1363,6 +1364,12 @@ void Sema::declareInstantiatedMembers(RecordDecl *R) {
     declareConstructors(C);
     for (FunctionDecl *Method : C->getMethods())
       declareMethod(C, Method);
+    for (FunctionDecl *Friend : C->getFriends())
+      declareMethod(C, Friend);
+    if (FunctionsDeclared || C->getModule() != CheckedModule)
+      resolveFriendFunctions(C);
+    else
+      AwaitingFriendFunctions.push_back(C);
     declareSpecialMembers(C);
   });
   noteInstantiation(R, ErrorsBefore);

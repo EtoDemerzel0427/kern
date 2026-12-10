@@ -31,12 +31,21 @@ const ClosureInfo *Sema::currentClosure() const {
   return Class ? Class->getClosure() : nullptr;
 }
 
-bool Sema::inStaticMember() const {
-  // Through the lambdas to the function they are written in.
+const FunctionDecl *Sema::outermostFunction() const {
   const FunctionDecl *F = CurFunction;
   while (F && F->isInClosure())
     F = F->getParent()->getClosure()->Enclosing;
-  return F && F->isStatic() && F->getParent();
+  return F;
+}
+
+bool Sema::inStaticMember() const {
+  const FunctionDecl *F = outermostFunction();
+  return F && (F->isStatic() || F->isFriend()) && F->getParent();
+}
+
+llvm::StringRef Sema::noThisFunction() const {
+  const FunctionDecl *F = outermostFunction();
+  return F && F->isFriend() ? "a friend function" : "a static member function";
 }
 
 bool Sema::hasThisOf(const RecordDecl *R) const {
@@ -131,8 +140,8 @@ QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
   if (inStaticMember()) {
     error(Loc,
           "'" + F->getName() + "' is a member of '" + Class->getName() +
-              "' that each object has, and a static member function has no "
-              "object; use it on one, as in 'o." + F->getName() + "'",
+              "' that each object has, and " + noThisFunction() +
+              " has no object; use it on one, as in 'o." + F->getName() + "'",
           Range);
     return {};
   }
@@ -211,7 +220,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   // function, or what an enclosing lambda captured.
   auto ThisType = [&](llvm::SMLoc Loc, llvm::SMRange Range) -> QualType {
     if (inStaticMember()) {
-      error(Loc, "a static member function has no 'this' to capture", Range);
+      error(Loc, noThisFunction() + " has no 'this' to capture", Range);
       return {};
     }
     if (!Owner) {

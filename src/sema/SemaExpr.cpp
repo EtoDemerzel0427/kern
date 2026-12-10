@@ -1346,8 +1346,8 @@ QualType Sema::checkThis(ThisExpr *E) {
     return {};
   }
   if (inStaticMember()) {
-    error(E->getLoc(), "a static member function has no 'this': it is not "
-                       "called on an object");
+    error(E->getLoc(), noThisFunction() + " has no 'this': it is not "
+                                          "called on an object");
     return {};
   }
   if (!requireCapturedThis(E->getLoc(), E->getRange(),
@@ -2055,7 +2055,7 @@ QualType Sema::checkCall(CallExpr *E) {
       Site.NoObject = true;
       const RecordDecl *Here = implicitObjectClass();
       Site.NoObjectWhy =
-          inStaticMember() ? "a static member function has none"
+          inStaticMember() ? noThisFunction().str() + " has none"
           : Here != Owner && Here
               ? "'" + Here->getName().str() + "' is not a '" +
                     Owner->getName().str() + "' and has no 'this' of one"
@@ -2088,6 +2088,14 @@ QualType Sema::checkCall(CallExpr *E) {
       // The functions and the function templates of the name together.
       if (!collectCallCandidates(CurModule, Callee, E, Candidates, Site))
         return {};
+      if (!Callee->hasTemplateArgs())
+        collectHiddenFriends(Callee->getName(), argsOf(E), Candidates);
+      Found = true;
+    } else if (!D && !Callee->hasTemplateArgs() &&
+               (collectHiddenFriends(Callee->getName(), argsOf(E), Candidates),
+                !Candidates.empty())) {
+      // A friend function defined in the class of an argument, which only
+      // a call with such an argument finds, as in C++.
       Found = true;
     } else if (!D) {
       // A function whose signature waited and failed: reported there.
@@ -2106,6 +2114,8 @@ QualType Sema::checkCall(CallExpr *E) {
       noteName(CurModule, Callee->getName());
       resolvePendingFunctions(Callee->getName());
       Candidates = CurModule->Functions.lookup(Callee->getName());
+      if (!Callee->hasTemplateArgs())
+        collectHiddenFriends(Callee->getName(), argsOf(E), Candidates);
       Found = true;
     }
   } else if (auto *Callee = dyn_cast<MemberExpr>(CalleeExpr)) {
@@ -2487,7 +2497,8 @@ bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
   // functions. (Protected will also admit derived classes once inheritance
   // exists.)
   // CurRecord: where the members of R are declared, outside of a body.
-  if (Access == AccessSpecifier::Public || isInsideClass(R))
+  if (Access == AccessSpecifier::Public || isInsideClass(R) ||
+      isFriendHere(R))
     return true;
   for (const RecordDecl *C = CurRecord; C; C = C->getParentClass())
     if (C == R)
@@ -3309,6 +3320,9 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
         return nullptr;
     }
   }
+  // "friend bool operator==(const P&, const P&) { ... }" in the class of
+  // an operand.
+  collectHiddenFriends(Name, Operands, Candidates);
   }
 
   if (Candidates.empty()) {
