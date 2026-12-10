@@ -1,0 +1,6 @@
+export constexpr int32_t square(int32_t x) { return x * x + 1; }
+// Not exported: run while compiling the modules that call 'cube'.
+constexpr int32_t times(int32_t a, int32_t b) { return a * b + 100; }
+export constexpr int32_t cube(int32_t x) { return times(square(x), x); }
+export int32_t plain(int32_t x) { return x; }
+export constexpr int32_t viaPlain(int32_t x) { return plain(x); }

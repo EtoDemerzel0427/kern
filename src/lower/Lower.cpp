@@ -57,6 +57,20 @@ BinaryOp getUnderlyingOp(BinaryOp Op) {
 
 } // namespace
 
+namespace {
+/// Gives the instructions emitted while it lives the location of the
+/// code they come from (kir::Function::getLoc).
+struct AtLoc {
+  AtLoc(kir::Builder &B, llvm::SMLoc L) : B(B), Saved(B.getLoc()) {
+    if (L.isValid())
+      B.setLoc(L);
+  }
+  ~AtLoc() { B.setLoc(Saved); }
+  kir::Builder &B;
+  llvm::SMLoc Saved;
+};
+} // namespace
+
 class kern::Lowerer::Impl {
 public:
   explicit Impl(ASTContext &Ctx)
@@ -65,8 +79,34 @@ public:
 
   std::unique_ptr<kir::Function> lower(const FunctionDecl *F,
                                        const BodyInfo &FunctionInfo);
+  std::unique_ptr<kir::Function> lowerConstant(const Expr *E, QualType T,
+                                               const BodyInfo &I,
+                                               const FunctionDecl *Context,
+                                               const Expr *&Culprit);
 
 private:
+  /// Lowering a constant expression: names that have no value while
+  /// compiling are noted instead of lowered.
+  bool ConstantMode = false;
+  const Expr *NotConstant = nullptr;
+  /// The expression being lowered, innermost.
+  const Expr *CurExpr = nullptr;
+  Value notConstant(const Expr *E) {
+    if (!NotConstant)
+      NotConstant = E;
+    return B.constNull();
+  }
+  void resetFunctionState() {
+    VTTValue = Value();
+    PendingVTT = {};
+    Locals.clear();
+    Cleanups.clear();
+    Temporaries.clear();
+    Loops.clear();
+    ExitFunctions.clear();
+    ConditionalDepth = 0;
+  }
+
   //===--- Types ----------------------------------------------------------===//
 
   /// Whether values of this type live in memory rather than being passed
@@ -250,6 +290,8 @@ private:
   /// The address of the object a member named on its own belongs to:
   /// 'this', or inside a lambda the object it captured.
   Value emitImplicitObject() {
+    if (!ThisValue)
+      return notConstant(CurExpr);
     const RecordDecl *R = CurDecl->getParent();
     const ClosureInfo *C = R ? R->getClosure() : nullptr;
     if (!C)
@@ -513,18 +555,39 @@ Lowerer::Impl::lower(const FunctionDecl *F, const BodyInfo &FunctionInfo) {
   return Out;
 }
 
+std::unique_ptr<kir::Function>
+Lowerer::Impl::lowerConstant(const Expr *E, QualType T, const BodyInfo &I,
+                             const FunctionDecl *Context,
+                             const Expr *&Culprit) {
+  auto Out = std::make_unique<kir::Function>(T);
+  CurDecl = Context;
+  Info = &I;
+  B.reset(*Out);
+  BaseVariant = false;
+  resetFunctionState();
+  llvm::SaveAndRestore<bool> Constant(ConstantMode, true);
+  NotConstant = nullptr;
+  B.setInsertPoint(B.createBlock("entry"));
+  ThisValue = Value();
+  ResultAddr = isAggregate(T) ? B.param(0, {}) : Value();
+  Value Result;
+  {
+    FullExpr Scope(*this);
+    if (ResultAddr)
+      emitAggregate(E, ResultAddr);
+    else
+      Result = emitRValue(E);
+  }
+  B.ret(Result);
+  Culprit = NotConstant;
+  return Out;
+}
+
 void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
                               bool Base) {
   B.reset(Out);
   BaseVariant = Base;
-  VTTValue = Value();
-  PendingVTT = {};
-  Locals.clear();
-  Cleanups.clear();
-  Temporaries.clear();
-  Loops.clear();
-  ExitFunctions.clear();
-  ConditionalDepth = 0;
+  resetFunctionState();
 
   B.setInsertPoint(B.createBlock("entry"));
 
@@ -854,6 +917,26 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
   Value Slot = B.slot(T, V->getName());
   Locals[V] = Slot;
 
+  // A constant whose value was worked out while compiling is not
+  // computed again.
+  if (const ConstValue *C = Var.Constant) {
+    QualType R = T.withoutConst();
+    if (R->isEnum())
+      R = R->getEnumDecl()->getUnderlyingType();
+    bool IsInt = R->isInteger() || R->isBool() || R->isChar();
+    if (IsInt && (C->TheKind == ConstValue::Int ||
+                  C->TheKind == ConstValue::Zero)) {
+      B.store(B.constInt(T.withoutConst(),
+                         C->TheKind == ConstValue::Int ? C->Int64 : 0),
+              Slot, T);
+      return;
+    }
+    if (R->isFloating() && C->TheKind == ConstValue::Float) {
+      B.store(B.constFloat(T.withoutConst(), C->Digits), Slot, T);
+      return;
+    }
+  }
+
   {
     // "std::initializer_list<T> l = {...};" keeps its elements.
     FullExpr Scope(*this, Keep);
@@ -983,6 +1066,7 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
 }
 
 void Lowerer::Impl::emitStmt(const Stmt *S) {
+  AtLoc Here(B, S->getLoc());
   if (isa<DeclStmt>(S)) {
     emitStmtImpl(S);
     return;
@@ -1326,6 +1410,7 @@ void Lowerer::Impl::pushTemporary(Value Addr, QualType T) {
 //===----------------------------------------------------------------------===//
 
 void Lowerer::Impl::emitInit(const Expr *E, Value Dest, QualType T) {
+  AtLoc Here(B, E->getLoc());
   if (isAggregate(T))
     emitAggregate(E, Dest); // built in place, no temporary and no copy
   else
@@ -1640,6 +1725,8 @@ Value Lowerer::Impl::emitUserConversion(const Expr *E, const UserConversion &C,
 }
 
 Value Lowerer::Impl::emitLValue(const Expr *E) {
+  AtLoc Here(B, E->getLoc());
+  llvm::SaveAndRestore<const Expr *> InExpr(CurExpr, E);
   if (const UserConversion *C = Info->userConversionOf(E))
     return emitUserConversion(E, *C); // "operator T&()"
   // An operator function returning "T&": "v[i]", "a = b", "++it".
@@ -1658,6 +1745,8 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
           return emitCaptured(F);
         return emitFieldOf(emitImplicitObject(), C->Owner, F);
       }
+      if (!ThisValue)
+        return notConstant(E);
       return emitFieldOf(ThisValue, R, F);
     }
     // A constant at namespace scope is an object in the program's data.
@@ -1666,7 +1755,16 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     if (const auto *V = dyn_cast<VarDecl>(D); V && V->isStaticLocal())
       return emitStaticAddress(V);
     // For a reference this is the address of the object it is bound to.
-    return Locals.lookup(D);
+    if (Value Addr = Locals.lookup(D))
+      return Addr;
+    // A constant expression: a local constexpr variable of the code
+    // around it has a value the interpreter knows; anything else of that
+    // code has none yet.
+    if (!ConstantMode)
+      return Value();
+    if (const auto *V = dyn_cast<VarDecl>(D); V && V->isConstexpr())
+      return B.global(V);
+    return notConstant(E);
   }
 
   case Expr::K_Enumerator: // "Shape::N", a constant of a class
@@ -1772,6 +1870,7 @@ Value Lowerer::Impl::emitObjectAddress(const Expr *E) {
 }
 
 Value Lowerer::Impl::emitReferenceBinding(const Expr *E) {
+  AtLoc Here(B, E->getLoc());
   if (isGLValue(E) || isAggregate(typeOf(E))) {
     Value Object = emitObjectAddress(E);
     if (const RecordDecl *Base = Info->get(E).BoundBase)
@@ -1858,6 +1957,7 @@ Value Lowerer::Impl::emitFieldOf(Value Object, const RecordDecl *R,
 }
 
 void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
+  AtLoc Here(B, E->getLoc());
   // A conversion through a constructor, or through a conversion operator
   // that returns an object, builds its result straight in Dest.
   if (const UserConversion *C = Info->userConversionOf(E); C && !C->LValue) {
@@ -1986,6 +2086,8 @@ Value Lowerer::Impl::emitZeroValue(QualType T) {
 }
 
 Value Lowerer::Impl::emitRValue(const Expr *E) {
+  AtLoc Here(B, E->getLoc());
+  llvm::SaveAndRestore<const Expr *> InExpr(CurExpr, E);
   if (const UserConversion *C = Info->userConversionOf(E)) {
     Value V = emitUserConversion(E, *C);
     if (C->Fn->getReturnType()->isReference())
@@ -2349,6 +2451,7 @@ Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Arg
 }
 
 Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
+  AtLoc Here(B, E->getLoc());
   const Expr *CalleeExpr = E->getCallee();
   while (const auto *P = dyn_cast<ParenExpr>(CalleeExpr))
     CalleeExpr = P->getInner();
@@ -2664,4 +2767,11 @@ kern::Lowerer::~Lowerer() = default;
 std::unique_ptr<kir::Function> kern::Lowerer::lower(const FunctionDecl *F,
                                                     const BodyInfo &Info) {
   return P->lower(F, Info);
+}
+
+std::unique_ptr<kir::Function>
+kern::Lowerer::lowerConstant(const Expr *E, QualType T, const BodyInfo &Info,
+                             const FunctionDecl *Context,
+                             const Expr *&NotConstant) {
+  return P->lowerConstant(E, T, Info, Context, NotConstant);
 }

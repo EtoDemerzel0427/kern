@@ -8,6 +8,7 @@ namespace kern {
 
 class ASTContext;
 class BodyInfo;
+class Expr;
 class FunctionDecl;
 
 /// Turns checked function bodies into KIR, one at a time.
@@ -30,6 +31,19 @@ public:
   /// F has a body, and Info is what checking that body found out.
   std::unique_ptr<kir::Function> lower(const FunctionDecl *F,
                                        const BodyInfo &Info);
+
+  /// For a value the compiler has to work out (spec §10): a function that
+  /// computes E, converted the way the code around it uses it, to a value
+  /// of type T, and returns it. E was checked into Info, inside function
+  /// Context if it is in one. A local constexpr variable that E names is
+  /// read with Op::Global, whose value the interpreter knows.
+  /// If E uses something that has no value while compiling, such as a
+  /// parameter of Context or 'this', NotConstant is set to the innermost
+  /// expression to blame; the function is then not to be run.
+  std::unique_ptr<kir::Function> lowerConstant(const Expr *E, QualType T,
+                                               const BodyInfo &Info,
+                                               const FunctionDecl *Context,
+                                               const Expr *&NotConstant);
 
 private:
   class Impl;

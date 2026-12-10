@@ -93,6 +93,22 @@ llvm::cl::opt<unsigned> OptLevel("O", llvm::cl::Prefix,
                                  llvm::cl::desc("Optimization level, 0 to 3"),
                                  llvm::cl::init(0));
 
+// How far running code while compiling may go (spec §10). The names and
+// defaults are clang's.
+llvm::cl::opt<uint64_t> ConstexprSteps(
+    "fconstexpr-steps",
+    llvm::cl::desc("How many steps a computation while compiling may take"),
+    llvm::cl::init(1048576));
+llvm::cl::opt<unsigned> ConstexprDepth(
+    "fconstexpr-depth",
+    llvm::cl::desc("How deep calls while compiling may nest"),
+    llvm::cl::init(512));
+llvm::cl::opt<unsigned> ConstexprBacktraceLimit(
+    "fconstexpr-backtrace-limit",
+    llvm::cl::desc("How many calls an error while compiling shows; 0 for "
+                   "all"),
+    llvm::cl::init(10));
+
 llvm::cl::opt<bool> NoStrictAliasing(
     "fno-strict-aliasing",
     llvm::cl::desc("Do not optimize on the rule that an object is only "
@@ -227,6 +243,9 @@ int main(int argc, char **argv) {
     StdDir = std::string(Dir);
   }
   Program.setStdDir(StdDir);
+  Program.getInterpLimits().Steps = ConstexprSteps;
+  Program.getInterpLimits().Depth = ConstexprDepth;
+  Program.getInterpLimits().BacktraceLimit = ConstexprBacktraceLimit;
   if (DumpTypedAST)
     Program.keepBodyInfo();
   kern::ModuleDecl *Root =

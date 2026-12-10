@@ -7,10 +7,10 @@ constinit int32_t counter = 10;
 constexpr int32_t a = counter;
 // CHECK-DAG: :[[@LINE-1]]:23: error: the initializer of a constexpr variable has to be a constant, and 'counter' is a 'constinit' variable, which the program can change
 constinit int32_t b = counter;
-// CHECK-DAG: :[[@LINE-1]]:19: error: the compiler cannot work out the first value of 'b': it is an integer, a 'bool', a 'char' or an enum computed from constants
-// CHECK-DAG: :5:19: note: 'counter' is a 'constinit' variable, which the program can change; only a constant can be used here
+// CHECK-DAG: :[[@LINE-1]]:23: error: the first value of 'b' has to be a constant, and 'counter' is a 'constinit' variable, which the program can change
 constinit int32_t c = make();
-// CHECK-DAG: :[[@LINE-1]]:19: error: the compiler cannot work out the first value of 'c'
+// CHECK-DAG: :[[@LINE-1]]:23: error: the first value of 'c' has to be a constant, and computing it calls 'make', which is not constexpr
+// CHECK-DAG: :4:9: note: 'make' is declared here
 int32_t plain = 0;
 // CHECK-DAG: :[[@LINE-1]]:9: error: a variable at namespace scope has its value worked out when the program is compiled, so that no code runs before 'main': write 'constinit' for a variable, 'constexpr' for a constant
 constinit constexpr int32_t both = 1;

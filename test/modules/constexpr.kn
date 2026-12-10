@@ -1,0 +1,39 @@
+// constexpr functions run while compiling across modules (spec §10). The
+// module that runs one has the value compiled in, so it is compiled again
+// when the body changes, also the body of a function it does not export.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/constexpr/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD:      compiling calc
+// COLD-NEXT: compiling (root)
+// FIRST: 9 8 25
+
+// Only the root changes: calc is read for its declarations, and the
+// bodies of its constexpr functions are checked to be run.
+// RUN: cp %S/Inputs/constexpr/edits/main-six.kn %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=ROOT
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// ROOT:      up to date calc
+// ROOT-NEXT: compiling (root)
+// SECOND: 9 8 36
+
+// The body of an exported constexpr function changes.
+// RUN: cp %S/Inputs/constexpr/edits/calc-square.kn %t/src/calc/calc.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// BOTH:      compiling calc
+// BOTH-NEXT: compiling (root)
+// THIRD: 10 10 37
+
+// The body of one it calls, not exported, changes.
+// RUN: cp %S/Inputs/constexpr/edits/calc-times.kn %t/src/calc/calc.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=FOURTH
+// FOURTH: 10 110 37
+
+// RUN: not %kernc %S/Inputs/constexpr/bad -o %t/b 2>&1 | FileCheck %s --check-prefix=BAD
+// BAD: main.kn:4:19: error: the condition of a static_assert has to be a constant, and computing it calls 'plain', which is not constexpr
+// BAD: calc.kn:6:55: note: the computation stops here
+// BAD: calc.kn:5:16: note: 'plain' is declared here
+// BAD: main.kn:4:19: note: in the call 'viaPlain(1)'

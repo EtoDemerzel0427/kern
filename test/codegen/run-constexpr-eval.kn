@@ -1,0 +1,66 @@
+// constexpr functions run while compiling (spec §10): wherever a constant
+// is needed, a call to one is run. A local constant is stored, not
+// computed again at run time.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc --dump-kir %s | FileCheck %s --check-prefix=KIR
+// CHECK: 16
+// CHECK-NEXT: 144 5 5000050000 1.5 25 -2147483648
+// CHECK-NEXT: 1 2 34
+// KIR-LABEL: func main {
+// KIR:      %[[K:[0-9]+]] = slot int32_t 'k'
+// KIR-NEXT: %[[V:[0-9]+]] = int int32_t 144
+// KIR-NEXT: store int32_t %[[V]], %[[K]]
+// KIR-NOT:  call _K3fib
+// KIR:      }
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+constexpr int32_t fib(int32_t n) {
+  if (n < 2) return n;
+  return fib(n - 1) + fib(n - 2);
+}
+constexpr int32_t square(int32_t x) { return x * x; }
+constexpr size_t usquare(size_t x) { return x * x; }
+constexpr uint64_t sumTo(uint64_t n) {
+  uint64_t s = 0;
+  for (uint64_t i = 1; i <= n; ++i) s += i;
+  return s;
+}
+constexpr double half(double x) { return x / 2.0; }
+constexpr bool isPrime(int32_t n) {
+  if (n < 2) return false;
+  for (int32_t d = 2; d * d <= n; ++d)
+    if (n % d == 0) return false;
+  return true;
+}
+// Declared further down: order does not matter (spec §2.2).
+constexpr int32_t Later = laterFn(4);
+constexpr int32_t laterFn(int32_t x) { return x + 1; }
+constexpr uint64_t Big = sumTo(100000);
+constexpr double H = half(3.0);
+constinit int32_t counter = square(5);
+// Overflow wraps, as at run time (spec §4.2).
+constexpr int32_t Wrap = 2147483647 + square(1);
+
+template <int32_t N> int32_t get() { return N; }
+
+int32_t classify(int32_t x) {
+  switch (x) {
+  case square(2): return 1;
+  case fib(6): return 2;
+  default: return 0;
+  }
+}
+
+int32_t main() {
+  static_assert(fib(10) == 55);
+  static_assert(isPrime(97) && !isPrime(91));
+  std::array<int32_t, usquare(4)> a{};
+  constexpr int32_t k = fib(12);
+  constexpr int32_t k2 = square(k % 10);
+  static_assert(k2 == 16);
+  if constexpr (isPrime(13)) printf(c"%d\n", static_cast<int32_t>(a.size()));
+  printf(c"%d %d %llu %g %d %d\n", k, Later, Big, H, counter, Wrap);
+  printf(c"%d %d %d\n", classify(4), classify(8), get<fib(9)>());
+  return 0;
+}

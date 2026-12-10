@@ -1,0 +1,6 @@
+import calc;
+
+int32_t main() {
+    static_assert(calc::viaPlain(1) == 1);
+    return 0;
+}

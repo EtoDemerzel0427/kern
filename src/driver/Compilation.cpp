@@ -443,6 +443,10 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
     Timed T(Timings.Lower);
     KIR[F] = Lower.lower(F, Info);
   };
+  S.RunConstant = [this, &S](const Expr *E, QualType T, const BodyInfo &Info,
+                             const FunctionDecl *Context) {
+    return runConstant(S, E, T, Info, Context);
+  };
   {
     // Lowering runs inside checking; its share is taken out again.
     Times::Duration LowerBefore = Timings.Lower;
@@ -576,5 +580,69 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
 }
 
 void Compilation::discardKIR(const ModuleDecl &M) {
-  forEachDefinition(M, [&](const FunctionDecl *F) { KIR.erase(F); });
+  // A constexpr function stays: the modules compiled later may run it.
+  forEachDefinition(M, [&](const FunctionDecl *F) {
+    if (!F->isConstexpr() && !F->getCanonical()->isConstexpr() &&
+        !F->isInClosure() && !F->isSynthesized())
+      KIR.erase(F);
+  });
+}
+
+namespace {
+/// What the interpreter asks of a compilation.
+class Host : public kir::InterpHost {
+public:
+  Host(Sema &S,
+       llvm::DenseMap<const FunctionDecl *, std::unique_ptr<kir::Function>>
+           &KIR)
+      : S(S), KIR(KIR) {}
+
+  const kir::Function *getFunction(const FunctionDecl *F) override {
+    S.noteRun(F);
+    const FunctionDecl *Def = F->getDefinition();
+    if (!Def && F->isSynthesized())
+      Def = F;
+    if (Def)
+      if (auto It = KIR.find(Def); It != KIR.end())
+        return It->second.get();
+    // Not checked yet: a function declared further down, of a module that
+    // was only read for its declarations, or made from a template.
+    Def = S.prepareBody(F);
+    if (!Def)
+      return nullptr;
+    auto It = KIR.find(Def);
+    return It == KIR.end() ? nullptr : It->second.get();
+  }
+
+  const ConstValue *getLocalConstant(const VarDecl *V,
+                                     QualType &T) override {
+    return S.getLocalConstant(V, T);
+  }
+
+private:
+  Sema &S;
+  llvm::DenseMap<const FunctionDecl *, std::unique_ptr<kir::Function>> &KIR;
+};
+} // namespace
+
+Sema::ConstantRun Compilation::runConstant(Sema &S, const Expr *E, QualType T,
+                                           const BodyInfo &Info,
+                                           const FunctionDecl *Context) {
+  Sema::ConstantRun Run;
+  std::unique_ptr<kir::Function> F;
+  {
+    Timed Time(Timings.Lower);
+    F = Lower.lowerConstant(E, T, Info, Context, Run.NotConstant);
+  }
+  if (Run.NotConstant)
+    return Run;
+  Host H(S, KIR);
+  kir::InterpFailure Failure;
+  Run.Value = kir::interpret(*F, Ctx, H, Limits, Failure);
+  if (!Run.Value) {
+    Run.Message = std::move(Failure.Message);
+    Run.Loc = Failure.Loc;
+    Run.Notes = std::move(Failure.Notes);
+  }
+  return Run;
 }

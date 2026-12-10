@@ -1,0 +1,12 @@
+import calc;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+constexpr int32_t Nine = calc::square(3);
+
+int32_t main() {
+    constexpr int32_t c = calc::cube(2);
+    static_assert(calc::square(4) == 16 || calc::square(4) == 17);
+    printf(c"%d %d %d\n", Nine, c, calc::square(5));
+    return 0;
+}

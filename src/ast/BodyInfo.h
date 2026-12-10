@@ -133,6 +133,9 @@ struct VarInfo {
   /// For a static local variable: its first value, if the compiler could
   /// work it out; then nothing is done when control first gets there.
   const ConstValue *StaticInit = nullptr;
+  /// For a constexpr variable that is not static: its value, worked out
+  /// while compiling. The code stores it rather than computing it again.
+  const ConstValue *Constant = nullptr;
   /// For a static local variable: what its storage holds (see
   /// StaticLocalRef::Object).
   QualType StaticObject;

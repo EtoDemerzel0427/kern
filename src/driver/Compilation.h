@@ -3,7 +3,9 @@
 
 #include "ast/Decl.h"
 #include "ast/Dependencies.h"
+#include "kir/Interp.h"
 #include "kir/KIR.h"
+#include "sema/Sema.h"
 #include "lower/Lower.h"
 #include "llvm/ADT/DenseMap.h"
 #include "lex/Token.h"
@@ -113,6 +115,8 @@ public:
   std::error_code createCacheDir() const;
   /// The directory of the standard library, the module std.
   void setStdDir(llvm::StringRef Dir) { StdDir = Dir.str(); }
+  /// How far running code while compiling may go (spec §10).
+  kir::InterpLimits &getInterpLimits() { return Limits; }
 
   /// Records that the object file of a module has been written, so that
   /// the next build can use it. Returns false if the cache cannot be
@@ -177,6 +181,11 @@ private:
   ASTContext &Ctx;
   /// The KIR of every function body checked so far.
   llvm::DenseMap<const FunctionDecl *, std::unique_ptr<kir::Function>> KIR;
+  kir::InterpLimits Limits;
+  /// Runs a constant expression for semantic analysis (Sema::RunConstant).
+  Sema::ConstantRun runConstant(Sema &S, const Expr *E, QualType T,
+                                const BodyInfo &Info,
+                                const FunctionDecl *Context);
   Lowerer Lower;
   Times Timings;
   /// Which names each module, and each instantiation, looked up.

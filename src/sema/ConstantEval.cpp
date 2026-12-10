@@ -2,11 +2,13 @@
 // about types whose answers are such values (spec §8.4, §10).
 #include "sema/Sema.h"
 #include "ast/ASTContext.h"
+#include "basic/Diagnostic.h"
 #include "llvm/Support/SaveAndRestore.h"
 
 using namespace kern;
 using llvm::cast;
 using llvm::dyn_cast;
+using llvm::isa;
 
 namespace {
 
@@ -311,26 +313,91 @@ const VarDecl *Sema::constinitNamedBy(const Expr *E) const {
 std::optional<llvm::APSInt> Sema::evaluateConstant(const Expr *E,
                                                    const llvm::Twine &What) {
   // Stay quiet about an expression that has an error of its own.
-  if (!Body->get(E).Ty)
+  const ExprInfo &Info = Body->get(E);
+  if (!Info.Ty)
     return std::nullopt;
   NotConstant = nullptr;
-  std::optional<llvm::APSInt> V = evaluate(E);
-  if (!V) {
-    const Expr *Culprit = NotConstant ? NotConstant : E;
-    if (const VarDecl *V = constinitNamedBy(Culprit)) {
-      error(Culprit->getLoc(),
-            What + " has to be a constant, and '" + V->getName() +
-                "' is a 'constinit' variable, which the program can change",
-            Culprit->getRange());
-      note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
-      return std::nullopt;
-    }
+  if (std::optional<llvm::APSInt> V = evaluate(E))
+    return V;
+  // What is not computed here, such as a call, is run (spec §10).
+  QualType T = (Info.Converted ? Info.Converted : Info.Ty).withoutConst();
+  const ConstValue *Value = runConstant(E, T, What);
+  if (!Value)
+    return std::nullopt;
+  return fromBits(Value->TheKind == ConstValue::Int ? Value->Int64 : 0, T);
+}
+
+void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
+  llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
+  if (const VarDecl *V = constinitNamedBy(Culprit)) {
     error(Culprit->getLoc(),
-          What + " has to be a constant, and this cannot be computed while "
-                 "compiling",
+          What + " has to be a constant, and '" + V->getName() +
+              "' is a 'constinit' variable, which the program can change",
           Culprit->getRange());
+    note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
+    return;
   }
-  return V;
+  error(Culprit->getLoc(),
+        What + " has to be a constant, and this cannot be computed while "
+               "compiling",
+        Culprit->getRange());
+}
+
+const ConstValue *Sema::runConstant(const Expr *E, QualType T,
+                                    const llvm::Twine &What, bool Quiet) {
+  auto Key = std::make_pair(static_cast<const BodyInfo *>(Body), E);
+  if (const ConstValue *Known = ConstantRuns.lookup(Key))
+    return Known;
+  // Running needs the KIR of a program without errors. After errors,
+  // only what is certain is said: the errors may be why there is no
+  // value.
+  if (!RunConstant || !isWhole()) {
+    if (Quiet)
+      return nullptr;
+    llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
+    // The part to blame, as far as the evaluator here can tell.
+    llvm::SaveAndRestore<const Expr *> Fresh(NotConstant, nullptr);
+    if (isIntegral(Body->get(E).Ty.withoutConst()))
+      evaluate(E);
+    const Expr *Culprit = NotConstant ? NotConstant : E;
+    const FunctionDecl *Callee = nullptr;
+    if (const auto *Call = dyn_cast<CallExpr>(Culprit))
+      Callee = Body->calleeOf(Call);
+    if (Callee && !Callee->isConstexpr() &&
+        !Callee->getCanonical()->isConstexpr() && !Callee->isInClosure()) {
+      error(Culprit->getLoc(),
+            What + " has to be a constant, and computing it calls '" +
+                Callee->getName() + "', which is not constexpr",
+            Culprit->getRange());
+      note(Callee->getNameLoc(),
+           "'" + Callee->getName() + "' is declared here");
+    } else if (!RunConstant || isa<DeclRefExpr>(Culprit) ||
+               constinitNamedBy(Culprit)) {
+      reportNotConstant(Culprit, What);
+    }
+    return nullptr;
+  }
+  ConstantRun Run = RunConstant(E, T, *Body, CurFunction);
+  if (Run.Value) {
+    ConstantRuns[Key] = Run.Value;
+    return Run.Value;
+  }
+  if (Quiet)
+    return nullptr;
+  if (Run.NotConstant) {
+    reportNotConstant(Run.NotConstant, What);
+    return nullptr;
+  }
+  llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
+  error(E->getLoc(),
+        What + " has to be a constant, and computing it " + Run.Message,
+        E->getRange());
+  // Where it stops, unless that is where the expression is.
+  if (Run.Loc.isValid() && Run.Loc != E->getLoc())
+    note(Run.Loc, "the computation stops here");
+  for (const auto &[Loc, Text] : Run.Notes)
+    note(Loc, Text);
+  return nullptr;
 }
 
 QualType Sema::checkTypeTrait(TypeTraitExpr *E) {

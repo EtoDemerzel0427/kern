@@ -8,10 +8,10 @@ constexpr int32_t fixed = 2;
 
 int32_t f(int32_t n) {
   static constinit int32_t a = n;
-  // CHECK-DAG: :[[@LINE-1]]:28: error: the compiler cannot work out the first value of 'a': it is an integer, a 'bool', a 'char' or an enum computed from constants, a floating-point literal, a string literal, 'nullptr', or a class without constructors whose members are such values; without 'constinit' it is computed the first time control gets here
+  // CHECK-DAG: :[[@LINE-1]]:32: error: the first value of 'a' has to be a constant, and this cannot be computed while compiling
   static constinit int32_t b = global;
-  // CHECK-DAG: :[[@LINE-1]]:28: error: the compiler cannot work out the first value of 'b'
-  // CHECK-DAG: :6:19: note: 'global' is a 'constinit' variable, which the program can change; only a constant can be used here
+  // CHECK-DAG: :[[@LINE-1]]:32: error: the first value of 'b' has to be a constant, and 'global' is a 'constinit' variable, which the program can change
+  // CHECK-DAG: :6:19: note: 'global' is declared here
   static constinit int32_t c = fixed * 2;
   constinit int32_t d = 1;
   // CHECK-DAG: :[[@LINE-1]]:3: error: 'constinit' is for a variable that is not made each time its declaration runs: write 'static constinit' in a function
@@ -22,7 +22,7 @@ int32_t f(int32_t n) {
   // A std::string is built by its constructor, not from the two members
   // of the string_view a literal is.
   static constinit std::string text = "x";
-  // CHECK-DAG: :[[@LINE-1]]:32: error: the compiler cannot work out the first value of 'text'
+  // CHECK-DAG: :[[@LINE-1]]:32: error: a 'constinit' variable of a class that needs destruction is not implemented yet
   static int32_t& r = global;
   static constinit int32_t& cr = global;
   // CHECK-DAG: :[[@LINE-1]]:29: error: a 'constinit' reference is not implemented yet; write 'static' without 'constinit'

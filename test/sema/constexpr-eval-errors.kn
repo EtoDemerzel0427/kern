@@ -1,0 +1,64 @@
+// Running code while compiling (spec §10): what goes wrong is said with
+// where the computation stopped and the calls it was in. Each constant
+// is reported on its own: one that fails does not hide the next.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+// RUN: not %kernc -fconstexpr-backtrace-limit=4 %s 2>&1 | FileCheck %s --check-prefix=SHORT
+// RUN: not %kernc -fconstexpr-steps=100 %s 2>&1 | FileCheck %s --check-prefix=STEPS
+extern "C" int32_t puts(const char* s);
+int32_t plain(int32_t x) { return x; }
+// CHECK-DAG: :[[@LINE-1]]:9: note: 'plain' is declared here
+constexpr int32_t div(int32_t a, int32_t b) { return a / b; }
+// CHECK-DAG: :[[@LINE-1]]:54: note: the computation stops here
+constexpr int32_t viaPlain(int32_t x) { return plain(x) + 1; }
+// CHECK-DAG: :[[@LINE-1]]:48: note: the computation stops here
+constexpr int32_t outer(int32_t x) { return viaPlain(x * 2); }
+// CHECK-DAG: :[[@LINE-1]]:45: note: in the call 'viaPlain(6)'
+constexpr int32_t loud(int32_t x) { if (x > 0) puts(c"hi"); return x; }
+constexpr int32_t forever(int32_t x) { while (true) ++x; return x; }
+constexpr int32_t deep(int32_t x) { return deep(x + 1) + 1; }
+constexpr int32_t shift(int32_t x) { return 1 << x; }
+constexpr int32_t declared(int32_t x);
+// CHECK-DAG: :[[@LINE-1]]:19: note: 'declared' is declared here
+constexpr int32_t sum(int32_t n) {
+  int32_t s = 0;
+  for (int32_t i = 0; i < n; ++i) s += i;
+  return s;
+}
+
+constexpr int32_t Bad = div(2, 0);
+// CHECK-DAG: :[[@LINE-1]]:25: error: the initializer of a constexpr variable has to be a constant, and computing it divides by zero
+// CHECK-DAG: :[[@LINE-2]]:25: note: in the call 'div(2, 0)'
+
+int32_t main() {
+  int32_t n = 3;
+  static_assert(div(1, 0) == 0);
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it divides by zero
+  // CHECK-DAG: :[[@LINE-2]]:17: note: in the call 'div(1, 0)'
+  static_assert(outer(3) == 7);
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it calls 'plain', which is not constexpr
+  // CHECK-DAG: :[[@LINE-2]]:17: note: in the call 'outer(3)'
+  // Only what is run counts: loud(0) does not call puts.
+  static_assert(loud(0) == 0);
+  static_assert(loud(1) == 1);
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it calls 'puts', which is not constexpr
+  static_assert(forever(0) == 1);
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it takes more than 1048576 steps; -fconstexpr-steps=N raises the limit
+  static_assert(deep(0) == 1);
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it calls functions more than 512 deep; -fconstexpr-depth=N raises the limit
+  // CHECK-DAG: note: (502 calls not shown; -fconstexpr-backtrace-limit=0 shows all)
+  // SHORT: (508 calls not shown; -fconstexpr-backtrace-limit=0 shows all)
+  static_assert(shift(40) == 0);
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it shifts by 40 bits, and 'int32_t' has only 32
+  static_assert(declared(1) == 0);
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it calls 'declared', which is declared but never defined
+  static_assert(div(n, 1) == 3);
+  // CHECK-DAG: :[[@LINE-1]]:21: error: the condition of a static_assert has to be a constant, and this cannot be computed while compiling
+  static_assert(div(4, 2) == 3);
+  // CHECK-DAG: :[[@LINE-1]]:3: error: static assertion failed
+  constexpr int32_t k = div(5, 0);
+  // CHECK-DAG: :[[@LINE-1]]:25: error: the initializer of a constexpr variable has to be a constant, and computing it divides by zero
+  // A constant that failed is still a variable of its type.
+  static_assert(sum(100) == 4950);
+  // STEPS: :[[@LINE-1]]:17: error: {{.*}}takes more than 100 steps; -fconstexpr-steps=N raises the limit
+  return k;
+}

@@ -11,6 +11,11 @@
 #include "llvm/Support/Casting.h"
 
 using namespace kern;
+
+/// Why a constant is not worked out in a program with errors.
+static const char *const OtherErrors =
+    ": computing it runs code of the program, which waits until the other "
+    "errors are fixed";
 using llvm::cast;
 using llvm::dyn_cast;
 using llvm::isa;
@@ -24,11 +29,15 @@ void Sema::error(llvm::SMLoc Loc, const llvm::Twine &Msg,
       Trap->First = Msg.str();
     return;
   }
+  bool Harmless = ValueOnly && ReportingValue;
   if (Held) {
     Held->push_back({HeldDiag::Error, Loc, Msg.str(),
-                     std::vector<llvm::SMRange>(Ranges.begin(), Ranges.end())});
+                     std::vector<llvm::SMRange>(Ranges.begin(), Ranges.end()),
+                     Harmless});
     return;
   }
+  if (Harmless)
+    ++HarmlessErrors;
   Diags.error(Loc, Msg, Ranges);
 }
 
@@ -2845,6 +2854,8 @@ void Sema::declareFunction(FunctionDecl *F) {
       checkRedeclaredDeleted(F, Prev);
       checkRedeclaredConstexpr(F, Prev);
       F->setCanonical(Prev);
+      if (F->getBody())
+        Prev->setDefinition(F);
       // 'export' on any declaration of a function exports the function.
       if (F->isExported())
         Prev->setExported();
@@ -3217,6 +3228,8 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
   checkRedeclaredDeleted(F, Decl);
   checkRedeclaredConstexpr(F, Decl);
   F->setCanonical(Decl);
+  if (F->getBody())
+    Decl->setDefinition(F);
   // "static" is written on the declaration only, as in C++.
   if (Decl->isStatic())
     F->setStatic();
@@ -3245,6 +3258,10 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
 void Sema::checkFunctionBody(FunctionDecl *F) {
   if (!BodiesChecked.insert(F).second)
     return; // early, for its return type
+  // The values of its local constants go with it.
+  size_t OuterConstants = LocalConstants.size();
+  llvm::scope_exit DropConstants(
+      [&] { LocalConstants.resize(OuterConstants); });
   // Another body may be in the middle of being checked: one that calls
   // F, whose return type is worked out from its body.
   llvm::SaveAndRestore<FunctionDecl *> InFunction(CurFunction, F);
@@ -3336,7 +3353,7 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   // the body was the first to name are checked before that: code that
   // creates such an object evaluates them.
   checkInstantiatedMemberInits();
-  if (OnBodyChecked && Diags.getNumErrors() == 0 && !OnlyForReturnType)
+  if (OnBodyChecked && isWhole() && !OnlyForReturnType)
     OnBodyChecked(F, Info);
 }
 
@@ -3364,7 +3381,7 @@ void Sema::checkSynthesizedBody(FunctionDecl *F) {
   // It evaluates the default member initializers, of a class made from a
   // template too.
   checkInstantiatedMemberInits();
-  if (OnBodyChecked && Diags.getNumErrors() == 0 && !OnlyForReturnType)
+  if (OnBodyChecked && isWhole() && !OnlyForReturnType)
     OnBodyChecked(F, *Info);
 }
 
@@ -3400,32 +3417,99 @@ bool Sema::requireReturnType(FunctionDecl *F, llvm::SMLoc Loc,
             Range);
       return false;
     }
-    llvm::SaveAndRestore<ModuleDecl *> InModule(CurModule, Home);
-    llvm::SaveAndRestore<bool> TypeOnly(
-        OnlyForReturnType, OnlyForReturnType || Home != CurModule ||
-                               InterfaceOnly);
-    // Nothing of the body being checked is in scope in F's: scope 0 is
-    // namespace scope, the rest belongs to the other body. F's errors are
-    // errors, also when the call that asked was only a question of
-    // whether some code is valid.
-    std::vector<llvm::StringMap<Decl *>> Hidden(
-        std::make_move_iterator(Scopes.begin() + 1),
-        std::make_move_iterator(Scopes.end()));
-    Scopes.resize(1);
-    {
-      llvm::SaveAndRestore<TranslationUnit *> InFile(CurFile, File);
-      llvm::SaveAndRestore<const RecordDecl *> InRecord(CurRecord, nullptr);
-      llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);
-      llvm::SaveAndRestore<bool> Evaluated(Unevaluated, false);
-      checkFunctionBody(F);
-    }
-    Scopes.resize(1);
-    for (auto &Scope : Hidden)
-      Scopes.push_back(std::move(Scope));
+    // A constexpr one is made into KIR all the same: it may be run while
+    // compiling (spec §10).
+    checkBodyElsewhere(F, Home, File,
+                       OnlyForReturnType ||
+                           ((Home != CurModule || InterfaceOnly) &&
+                            !F->isConstexpr()));
   }
   if (F->hasPendingReturnType() || !F->getReturnType())
     return false;
   return true;
+}
+
+void Sema::checkBodyElsewhere(FunctionDecl *F, ModuleDecl *Home,
+                              TranslationUnit *File, bool OnlyType) {
+  llvm::SaveAndRestore<ModuleDecl *> InModule(CurModule, Home);
+  llvm::SaveAndRestore<bool> TypeOnly(OnlyForReturnType, OnlyType);
+  // Nothing of the body being checked is in scope in F's: scope 0 is
+  // namespace scope, the rest belongs to the other body. F's errors are
+  // errors, also when the call that asked was only a question of whether
+  // some code is valid.
+  std::vector<llvm::StringMap<Decl *>> Hidden(
+      std::make_move_iterator(Scopes.begin() + 1),
+      std::make_move_iterator(Scopes.end()));
+  Scopes.resize(1);
+  {
+    llvm::SaveAndRestore<TranslationUnit *> InFile(CurFile, File);
+    llvm::SaveAndRestore<const RecordDecl *> InRecord(CurRecord, nullptr);
+    llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);
+    llvm::SaveAndRestore<bool> Evaluated(Unevaluated, false);
+    checkFunctionBody(F);
+  }
+  Scopes.resize(1);
+  for (auto &Scope : Hidden)
+    Scopes.push_back(std::move(Scope));
+}
+
+bool Sema::isWhole() const { return Diags.getNumErrors() == HarmlessErrors; }
+
+const FunctionDecl *Sema::prepareBody(const FunctionDecl *Decl) {
+  const FunctionDecl *Def = Decl->getDefinition();
+  if (!Def && Decl->isSynthesized())
+    Def = Decl;
+  if (!Def)
+    return nullptr;
+  auto *F = const_cast<FunctionDecl *>(Def);
+  // What goes wrong in F's body is not a missing value.
+  llvm::SaveAndRestore<bool> NotValue(ValueOnly, false);
+  llvm::SaveAndRestore<bool> NotReporting(ReportingValue, false);
+  if (F->isSynthesized()) {
+    checkSynthesizedBody(F);
+    return F;
+  }
+  if (F->isInstantiated()) {
+    checkInstantiatedBody(F);
+    return F;
+  }
+  // A lambda's operator() is checked with the lambda.
+  if (BodiesChecked.count(F) || F->isInClosure() || !F->getReturnType())
+    return F;
+  TranslationUnit *File = F->getBodyFile();
+  auto *Home = const_cast<ModuleDecl *>(
+      F->getParent() ? F->getParent()->getModule() : F->getModule());
+  if (!File || !Home)
+    return nullptr;
+  checkBodyElsewhere(F, Home, File, /*OnlyType=*/false);
+  return F;
+}
+
+void Sema::noteRun(const FunctionDecl *F) {
+  if (!CurUses)
+    return;
+  if (F->isInstantiated())
+    noteInstance(F);
+  // A member is part of its outermost class.
+  const Decl *Named = F;
+  for (const RecordDecl *R = F->getParent(); R; R = R->getParentClass()) {
+    Named = R;
+    if (R->getInstantiation() || R->isSpecialization())
+      noteInstance(R);
+  }
+  const ModuleDecl *M = Named == F ? F->getModule()
+                                   : cast<RecordDecl>(Named)->getModule();
+  if (M)
+    noteName(M, Named->getName());
+}
+
+const ConstValue *Sema::getLocalConstant(const VarDecl *V, QualType &T) const {
+  for (size_t I = LocalConstants.size(); I-- > 0;)
+    if (std::get<0>(LocalConstants[I]) == V) {
+      T = std::get<2>(LocalConstants[I]);
+      return std::get<1>(LocalConstants[I]);
+    }
+  return nullptr;
 }
 
 QualType Sema::deduceReturnType(QualType Placeholder, Expr *Value) {
@@ -4017,6 +4101,10 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
     } else {
       checkLocalVar(V);
       QualType Ty = Body->var(V).Ty;
+      // Whether there is a value or not, the variable has its type.
+      if (Ty)
+        V->setType(V->isConstexpr() ? Ty.withConst() : Ty);
+      HarmlessRAII Harmless(*this);
       if (Ty && Diags.getNumErrors() == Before) {
         // "T x{a, b};" and "T x;" of a class were turned into "T{a, b}".
         llvm::ArrayRef<Expr *> Args = V->getInitArgs();
@@ -4025,24 +4113,29 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
           Init = Args[0];
         const ConstValue *Value =
             Init || Args.empty() ? constantValue(Init, Ty) : nullptr;
-        if (!Value) {
+        // What is not folded here is run (spec §10).
+        if (!Value && Init && Ty->isRecord() &&
+            Ty->getRecordDecl()->needsDestruction())
           error(V->getNameLoc(),
-                "the compiler cannot work out the " +
-                    llvm::StringRef(V->isConstinit() ? "first " : "") +
-                    "value of '" + V->getName() +
-                    "': it is an integer, a 'bool', a 'char' or an enum "
-                    "computed from constants, a floating-point literal, a "
-                    "string literal, 'nullptr', or a class without "
-                    "constructors whose members are such values; calling "
-                    "functions while compiling is not implemented yet");
-          if (const VarDecl *Other = constinitNamedBy(Init))
-            note(Other->getNameLoc(),
-                 "'" + Other->getName() + "' is a 'constinit' variable, "
-                 "which the program can change; only a constant can be "
-                 "used here");
+                "'" + V->getName() + "' cannot be of a class that needs "
+                "destruction: its value is made while compiling, and "
+                "nothing would destroy it");
+        else if (!Value && Init && !Ty->isReference())
+          Value = runConstant(Init, Ty,
+                              "the " +
+                                  llvm::StringRef(V->isConstinit() ? "first "
+                                                                   : "") +
+                                  "value of '" + V->getName() + "'");
+        if (!Value) {
+          llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
+          // Unless running it said why.
+          if (Diags.getNumErrors() == Before)
+            error(V->getNameLoc(),
+                  "the compiler cannot work out the " +
+                      llvm::StringRef(V->isConstinit() ? "first " : "") +
+                      "value of '" + V->getName() + "'" +
+                      llvm::StringRef(isWhole() ? "" : OtherErrors));
         } else {
-          // A constinit variable is one the program changes.
-          V->setType(V->isConstexpr() ? Ty.withConst() : Ty);
           V->setValue(Value);
         }
       }
@@ -4316,32 +4409,49 @@ void Sema::checkLocalVar(VarDecl *V) {
 
   markDestroyUsed(Ty);
 
-  // An integer, bool or char has to be something the compiler can compute
-  // (ConstantEval.cpp). For the other types constexpr is still limited to
-  // what is constant by construction.
-  if (V->isConstexpr() && !Args.empty() &&
-      (Ty->isInteger() || Ty->isBool() || Ty->isChar() || Ty->isEnum())) {
-    if (!evaluateConstant(Args[0], "the initializer of a constexpr variable"))
-      return;
-  } else if (V->isConstexpr() && !V->isGlobal()) {
-    // (What a constant at namespace scope can be is up to checkGlobal.)
-    const Expr *Init = Args.empty() ? nullptr : V->getInitArgs()[0];
-    while (Init && (isa<ParenExpr>(Init) || isa<UnaryExpr>(Init))) {
-      if (const auto *P = dyn_cast<ParenExpr>(Init))
-        Init = P->getInner();
-      else
-        Init = cast<UnaryExpr>(Init)->getOperand();
+  // The value of a constant is worked out here (ConstantEval.cpp, or by
+  // running the code, spec §10). (What a constant at namespace scope can
+  // be is up to checkGlobal.)
+  bool IsInt = Ty->isInteger() || Ty->isBool() || Ty->isChar() || Ty->isEnum();
+  // A value that cannot be worked out leaves the variable whole.
+  std::optional<HarmlessRAII> Harmless;
+  if (V->isConstexpr())
+    Harmless.emplace(*this);
+  if (V->isConstexpr() && !Args.empty() && IsInt) {
+    std::optional<llvm::APSInt> Value =
+        evaluateConstant(Args[0], "the initializer of a constexpr variable");
+    if (Value && !V->isGlobal() && !V->isStaticLocal()) {
+      auto *C = Ctx.create<ConstValue>();
+      C->TheKind = ConstValue::Int;
+      C->Int64 = Value->zextOrTrunc(64).getZExtValue();
+      LocalConstants.push_back({V, C, Ty});
+      Body->var(V).Constant = C;
     }
-    if (Init && !isa<IntegerLiteral>(Init) && !isa<FloatLiteral>(Init) &&
-        !isa<BoolLiteral>(Init) && !isa<CharLiteral>(Init) &&
-        !isa<NullptrLiteral>(Init)) {
-      error(Init->getLoc(), "constant evaluation is only implemented for "
-                            "integers, 'bool' and 'char'; a constexpr "
-                            "variable of another type can only be "
-                            "initialized from a literal for now");
+  } else if (V->isConstexpr() && !V->isGlobal() && !V->isStaticLocal()) {
+    if (!Ty->isReference() && Ty->isRecord() && Ty->getRecordDecl()->needsDestruction()) {
+      error(V->getNameLoc(),
+            "a constant cannot be of a class that needs destruction: its "
+            "value is made while compiling, and nothing would destroy it",
+            V->getRange());
       return;
+    }
+    if (Ty->isReference()) {
+      error(V->getNameLoc(), "a constexpr reference is not implemented yet");
+      return;
+    }
+    const Expr *Init = Body->var(V).Init;
+    if (!Init && Args.size() == 1)
+      Init = Args[0];
+    const ConstValue *Value =
+        Init || Args.empty() ? constantValue(Init, Ty) : nullptr;
+    if (!Value && Init)
+      Value = runConstant(Init, Ty, "the initializer of a constexpr variable");
+    if (Value) {
+      LocalConstants.push_back({V, Value, Ty});
+      Body->var(V).Constant = Value;
     }
   }
+  Harmless.reset();
 
   Body->var(V).Ty = IsConst ? Ty.withConst() : Ty;
   if (V->isStaticLocal())
@@ -4371,28 +4481,32 @@ void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
   if (!Init && Args.size() == 1)
     Init = Args[0];
   const ConstValue *Value = nullptr;
+  unsigned Before = Diags.getNumErrors();
+  bool NeedsDestruction =
+      Ty->isRecord() && Ty->getRecordDecl()->needsDestruction();
   if (!Ty->isReference() && (Init || Args.empty())) {
     llvm::SaveAndRestore<const Expr *> Quiet(NotConstant, nullptr);
     Value = constantValue(Init, Ty.withoutConst());
+    // As in C++, a first value that can be worked out while compiling is
+    // (spec §10). A 'constinit' one has to be, and says why not.
+    if (!Value && Init && !NeedsDestruction)
+      Value = runConstant(Init, Ty.withoutConst(),
+                          "the first value of '" + V->getName() + "'",
+                          /*Quiet=*/!V->isConstinit());
   }
   if (V->isConstinit() && !Value) {
     if (Ty->isReference())
       error(V->getNameLoc(), "a 'constinit' reference is not implemented "
                              "yet; write 'static' without 'constinit'");
-    else
+    else if (NeedsDestruction)
       error(V->getNameLoc(),
-            "the compiler cannot work out the first value of '" +
-                V->getName() +
-                "': it is an integer, a 'bool', a 'char' or an enum "
-                "computed from constants, a floating-point literal, a "
-                "string literal, 'nullptr', or a class without "
-                "constructors whose members are such values; without "
-                "'constinit' it is computed the first time control gets "
-                "here");
-    if (const VarDecl *Other = constinitNamedBy(Init))
-      note(Other->getNameLoc(),
-           "'" + Other->getName() + "' is a 'constinit' variable, which the "
-           "program can change; only a constant can be used here");
+            "a 'constinit' variable of a class that needs destruction is "
+            "not implemented yet; without 'constinit' its first value is "
+            "computed the first time control gets here");
+    else if (Diags.getNumErrors() == Before)
+      error(V->getNameLoc(), "the compiler cannot work out the first value "
+                             "of '" + V->getName() + "'" +
+                                 llvm::StringRef(isWhole() ? "" : OtherErrors));
     Var.Ty = {};
     return;
   }
@@ -4478,9 +4592,14 @@ void Sema::checkStmt(Stmt *S) {
 
   case Stmt::K_StaticAssert: {
     auto *A = cast<StaticAssertStmt>(S);
+    unsigned Before = Diags.getNumErrors();
     checkCondition(A->getCond());
+    if (Diags.getNumErrors() != Before)
+      return;
+    HarmlessRAII Harmless(*this);
     std::optional<llvm::APSInt> Cond =
         evaluateConstant(A->getCond(), "the condition of a static_assert");
+    llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
     if (Cond && !Cond->getBoolValue())
       error(S->getLoc(),
             A->getMessage().empty()

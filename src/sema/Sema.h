@@ -17,6 +17,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <vector>
 
 namespace kern {
@@ -78,7 +79,79 @@ public:
   /// (Decl::getBodyInfo), for --dump-typed-ast.
   bool KeepBodyInfo = false;
 
+  //===--- Running code while compiling (spec §10) ------------------------===//
+
+  /// What running a constant expression came to.
+  struct ConstantRun {
+    /// The value, if there is one.
+    const ConstValue *Value = nullptr;
+    /// Or: something the expression names has no value while compiling.
+    const Expr *NotConstant = nullptr;
+    /// Or: running it went wrong. What, to complete "computing it ...",
+    /// where, and the calls it was in.
+    std::string Message;
+    llvm::SMLoc Loc;
+    std::vector<std::pair<llvm::SMLoc, std::string>> Notes;
+  };
+  /// Runs E, checked into Info inside function Context (null outside
+  /// every function), to a value of type T. Set by the driver, which has
+  /// the KIR and the interpreter. Without it only what ConstantEval.cpp
+  /// computes on its own is a constant.
+  std::function<ConstantRun(const Expr *E, QualType T, const BodyInfo &Info,
+                            const FunctionDecl *Context)>
+      RunConstant;
+  /// For RunConstant: makes sure the body of F is checked, and so turned
+  /// into KIR (OnBodyChecked) if the program has no errors. Returns the
+  /// declaration with the body, or null if there is none.
+  const FunctionDecl *prepareBody(const FunctionDecl *F);
+  /// For RunConstant: F has been run. The code being checked has a value
+  /// that comes out of F's body, so it depends on it as on a name it
+  /// looked up (spec §2.4).
+  void noteRun(const FunctionDecl *F);
+  /// For RunConstant: the value of a local constexpr variable of the code
+  /// being checked, and its type. Null if it has none.
+  const ConstValue *getLocalConstant(const VarDecl *V, QualType &T) const;
+
 private:
+  /// Runs E for a value of type T with RunConstant. If there is none,
+  /// reports why, as the value of What, unless Quiet. Remembered for the
+  /// record E is checked into.
+  const ConstValue *runConstant(const Expr *E, QualType T,
+                                const llvm::Twine &What, bool Quiet = false);
+  llvm::DenseMap<std::pair<const BodyInfo *, const Expr *>, const ConstValue *>
+      ConstantRuns;
+  /// How many of the errors so far leave every tree whole: the value of
+  /// a constant cannot be worked out, but its type is known, or a
+  /// static_assert fails. Code is still made and run after them, so that
+  /// every such error of a program is reported at once.
+  unsigned HarmlessErrors = 0;
+  /// Whether a missing value would leave the trees whole: while working
+  /// out the value of a constant or the condition of a static_assert,
+  /// not while checking some other code that needs.
+  bool ValueOnly = false;
+  /// Whether the error being reported is about a missing value.
+  bool ReportingValue = false;
+  /// Marks the code during its life as the working out of a value whose
+  /// absence leaves the trees whole.
+  struct HarmlessRAII {
+    explicit HarmlessRAII(Sema &S) : Saved(S.ValueOnly, true) {}
+    llvm::SaveAndRestore<bool> Saved;
+  };
+  /// Whether every error so far is harmless: the program can still be
+  /// turned into KIR and run.
+  bool isWhole() const;
+  /// The local constexpr variables whose values are known, innermost
+  /// last, with their types. A function made from a template has its own
+  /// values for the same variables; they come after those of a function
+  /// that is being checked around it, and go with it.
+  std::vector<std::tuple<const VarDecl *, const ConstValue *, QualType>>
+      LocalConstants;
+  /// Checks the body of F, which belongs to module Home and file File,
+  /// in the middle of checking something else. Only for its return type:
+  /// no code is made.
+  void checkBodyElsewhere(FunctionDecl *F, ModuleDecl *Home,
+                          TranslationUnit *File, bool OnlyType);
+
   //===--- Scopes ---------------------------------------------------------===//
 
   /// One map per nested block; Scopes[0] is namespace scope. A lookup walks
@@ -1021,6 +1094,9 @@ private:
   /// expression: "the condition of 'if constexpr'".
   std::optional<llvm::APSInt> evaluateConstant(const Expr *E,
                                                const llvm::Twine &What);
+  /// "What has to be a constant, and this cannot be computed": Culprit
+  /// has no value while compiling.
+  void reportNotConstant(const Expr *Culprit, const llvm::Twine &What);
 
   //===--- Literals (Literals.cpp) ----------------------------------------===//
 
@@ -1293,6 +1369,7 @@ private:
     llvm::SMLoc Loc;
     std::string Msg;
     std::vector<llvm::SMRange> Ranges;
+    bool Harmless = false;
   };
   std::vector<HeldDiag> *Held = nullptr;
   /// The operand of the decltype being worked out: a call there may

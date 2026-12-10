@@ -474,6 +474,14 @@ public:
   /// itself. Calls always refer to the canonical declaration.
   const FunctionDecl *getCanonical() const { return Canonical ? Canonical : this; }
   void setCanonical(const FunctionDecl *F) { Canonical = F; }
+  /// The declaration with the body: this one if it has a body, else the
+  /// later one that defines it, if semantic analysis has seen it.
+  const FunctionDecl *getDefinition() const {
+    if (Body)
+      return this;
+    return getCanonical()->Definition;
+  }
+  void setDefinition(const FunctionDecl *F) const { Definition = F; }
   /// Whether no other module can call this function, so that its symbol
   /// need not leave the object file of its module (spec §2.7). Set by
   /// semantic analysis on the canonical declaration.
@@ -585,6 +593,7 @@ private:
   CompoundStmt *Body;
   const RecordDecl *Parent = nullptr;
   const FunctionDecl *Canonical = nullptr;
+  mutable const FunctionDecl *Definition = nullptr;
   const FunctionDecl *DelegateTarget = nullptr;
   llvm::ArrayRef<MemberInit> Inits;
   unsigned CtorIndex = 0;

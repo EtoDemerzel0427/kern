@@ -302,7 +302,7 @@ C++ 对应：这样一来，不同翻译单元之间全局变量初始化顺序�
 **目前实现到哪里。** `constexpr` 常量、`constinit` 变量和函数里的 `static` 局部变量都有；类的 `static constexpr`、`static constinit` 数据成员和前两种是一回事（§5.1）。不写 `constexpr` 或 `constinit` 的 `int32_t x = 0;` 报错并说明该写哪个。
 
 - 常量是只读数据段里的一个对象：有地址（`&Origin` 是 `const Point*`），可以绑到 `const T&` 上，不能修改。
-- 值必须是编译器现在算得出来的：整数、`bool`、`char`、枚举（任何常量表达式，§10），浮点字面量（可以带负号），字符串字面量 `c"..."`，`nullptr`，以及**没有构造函数、不需要析构的类**，它的每个成员又是上面这些值，没写的成员取默认值或者零。有构造函数的类不行，因为那需要在编译期执行函数，`constexpr` 函数还没有做。所以 `constexpr std::optional<int32_t> none;` 现在写不出来。
+- 值在编译时算出来，可以调用 `constexpr` 函数（§10）：`constexpr Point Q = make(5);`、`constexpr double Half = 1.0 / 2.0;`。结果可以是整数、`bool`、`char`、枚举、浮点数、`nullptr`、字符串字面量 `c"..."` 的起点，以及**不需要析构的类**，它的每个成员又是这些值，没写的成员取默认值或者零。类可以有 `constexpr` 构造函数。需要析构的类不能做常量：值是编译时造出来的，没有人去析构它。还不支持的结果：指向别的对象的指针、联合体，以及 `std::optional` 这类库里的类（库函数还没标 `constexpr`，见 `docs/constexpr-plan.md` 第 4 步）。
 - 常量之间可以互相引用，**和声明的先后无关**，也可以跨模块（`cfg::Count`，要 `export`）。编译器在第一次用到一个常量时才去算它；算的过程中又要用到自己，就报"依赖自身"。
 - 整数类的常量可以用在一切需要常量的地方：模板实参、`static_assert`、`case`、别的常量的初始值。
 - 实现：每个用到常量的模块都在自己的目标文件里放一份（LLVM 的 `linkonce_odr constant`），链接器留一份。用到常量的模块依赖它的声明：改了值，这些模块重编，没用到的不动（`test/modules/constants.kn`）。
@@ -315,7 +315,7 @@ export constinit Stats stats{};          // 别的模块用 geo::stats
 class Log { public: static constinit int32_t lines = 0; };
 ```
 
-- 第一个值的规则和常量完全一样：编译时算出来，能写的值也一样（所以有构造函数的类还不行）。程序开始时它就已经是这个值，`main` 之前不运行任何代码，没有初始化顺序问题。必须有初始值，`constinit int32_t x{};` 是零。
+- 第一个值的规则和常量完全一样：编译时算出来，能写的值也一样。程序开始时它就已经是这个值，`main` 之前不运行任何代码，没有初始化顺序问题。必须有初始值，`constinit int32_t x{};` 是零。
 - 它是变量，不是常量，和 C++ 一样：类型不带 `const`，可以赋值、取地址、绑到 `T&` 上；**不能用在需要常量的地方**（`constexpr` 的初始值、`static_assert`、模板实参、另一个 `constinit` 的初始值），报错时指出是哪个 `constinit` 变量。编译器也不会把它当成已知值折叠，每次都从内存读。
 - 整个程序只有一个对象：每个用到它的模块都放一份（`linkonce_odr global`，可写的数据段），链接器留一份，和 C++ 的 `inline` 变量一样。几个模块改的是同一个对象（`test/modules/constinit.kn`）。改了初始值，用到它的模块重编。
 - 不能用在普通的局部变量（函数里要写 `static constinit`，见下面）、非静态数据成员、函数上，`constexpr constinit` 也不行，都报错并说明。
@@ -1754,11 +1754,17 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 
 ## 10. 编译期计算
 
-- `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。命名空间作用域的 `constexpr` 常量和 `constinit` 变量见 §3.3。`constexpr` 可以写在普通函数、成员函数（包括 `static`、`virtual` 的）、构造函数、析构函数、函数模板上；一个函数的每个声明都要写或者都不写 `constexpr`，`main` 不能是 `constexpr`。目前它们只能在运行时调用，编译期调用见下面。
-- 目前能在编译期算的：整数、`bool`、`char` 类型的表达式，由字面量、`sizeof`、`alignof`、类型 trait、局部的和命名空间作用域的 `constexpr` 变量，经过内建运算符和这几种类型之间的转换组成。运行时会终止程序的运算（除以零、移位超出位宽）在编译期没有值，用在需要常量的地方会报错。溢出按回绕算，和运行时一样。
+- `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。命名空间作用域的 `constexpr` 常量和 `constinit` 变量见 §3.3。`constexpr` 可以写在普通函数、成员函数（包括 `static`、`virtual` 的）、构造函数、析构函数、函数模板上；一个函数的每个声明都要写或者都不写 `constexpr`，`main` 不能是 `constexpr`。
+- 需要常量的地方（`static_assert`、`constexpr` 变量、`constinit` 变量的第一个值、模板实参、`case`、`if constexpr`）都可以调用 `constexpr` 函数：`static_assert(fib(10) == 55);`、`std::array<int32_t, square(4)>`。运行时会终止程序的运算（除以零、移位超出位宽）在编译期没有值，用在需要常量的地方会报错。溢出按回绕算，和运行时一样；浮点数转整数也和运行时一样饱和（NaN 是 0）。
+- 编译期调用：函数要写 `constexpr` 才能在常量里调用，和 C++ 一样。lambda、编译器生成的特殊成员函数和 `= default` 的不用写。函数体里能写什么一次放开：除了 I/O 和 `reinterpret_cast`，运行时能写的都能写，不需要像 C++ 那样每个标准版本放宽一点限制。**只看实际执行到的代码**（C++23 P2448 的做法）：`constexpr` 函数里有 `puts`，只要这次没执行到，就照样能在编译期算；执行到了才报错。
+- 怎么算：先把常量表达式变成 KIR，再由解释器执行（`src/kir/Interp.cpp`）。解释器里的内存是带类型的对象，所以读未初始化的值、越界、用生命周期已经结束的对象、读不是当前成员的联合体成员、用空指针、分配了不释放，都能查出来并报错。和 clang 一样有上限：`-fconstexpr-steps=N`（默认 1048576，按进入的基本块计数）、`-fconstexpr-depth=N`（调用深度，默认 512）。报错指出停在哪里，并列出所在的每一层调用（"in the call 'fib(3)'"），多于 `-fconstexpr-backtrace-limit=N`（默认 10，0 是全部）层时省略中间的。
+- 一个常量出错不影响别的：算不出值的常量照样有类型，`static_assert` 失败也不破坏语法树，所以后面的常量照样计算、照样报错，一次能看到所有这类错误（`test/sema/constexpr-eval-errors.kn`）。别的错误（类型不对、名字找不到）之后就不再在编译期执行代码了，这时要调用函数的常量报"等其余错误改完再算"。clang 在有别的错误时也照样计算，Kern 做不到：解释器执行的是 KIR，有错误的函数体变不成 KIR。
+- 函数里的 `constexpr` 局部变量，值在编译时算出，运行时直接存这个值，不再调用一遍。目前只对标量做到了；类类型的局部常量运行时还会再算一遍（第 3 步解决）。
+- 增量编译：一个模块在编译期执行了别的模块的函数，就把这些函数（包括间接调用到的、没有 `export` 的）记进依赖。其中任何一个函数体变了，这个模块重编（`test/modules/constexpr.kn`）。
 - `static_assert(条件);` 和 `static_assert(条件, "说明");` 目前只能写在函数体里，命名空间作用域和类里的还没有实现。
 - `if constexpr (条件)`：条件必须是常量，只有被选中的分支生成代码。在模板的实例化里，没被选中的分支不做语义检查，所以可以写对这组模板实参不成立的代码；在模板之外，两个分支都要检查。和 C++ 的差别：C++ 在模板里只对"依赖模板参数的条件"跳过检查，Kern 的模板在实例化之前本来就不检查（§8.6），所以实例化里一律跳过。判断"函数会不会不返回值就结束"（§6）时只看被选中的分支。
-- 编译期函数调用：函数要写 `constexpr` 才能在常量里调用，和 C++ 一样（正在实现，方案见 `docs/constexpr-plan.md`）。函数体里能写什么一次放开：除了 I/O 和 `reinterpret_cast`，运行时能写的都能写，不需要像 C++ 那样每个标准版本放宽一点限制。
+- 还没有实现的（方案见 `docs/constexpr-plan.md`）：编译期的 `std::allocate`/`construct_at`、虚函数调用、函数指针和 lambda、联合体，以及标准库的 `constexpr`。
+- 枚举的值还不能调用函数：`enum class Color { Red = square(3) };` 报"找不到 square"。Kern 的声明不分先后（§2.2），编译器分层处理：先定类和枚举，再定函数签名。枚举值在第一层就算了，那时函数还没有声明。要支持，得让枚举值在用到时才算。
 - 不提供 `consteval`。
 
 ---

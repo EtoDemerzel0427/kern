@@ -80,7 +80,18 @@ const char *kir::getName(Op O) {
 
 Function::Function(const FunctionDecl *Decl) : Decl(Decl) {
   Insts.emplace_back();  // value 0 is "no value"
+  Locs.emplace_back();
   Types.emplace_back();  // type 0 is "an address"
+}
+
+Function::Function(QualType Result) : Function(nullptr) {
+  ConstantResult = Result;
+}
+
+QualType Function::getResultType() const {
+  if (IsExit)
+    return {};
+  return Decl ? Decl->getReturnType() : ConstantResult;
 }
 
 Function::Function(const StaticLocalRef &S)
@@ -151,6 +162,7 @@ std::vector<Block> Function::getBlockOrder() const {
 void Builder::reset(Function &Fn) {
   F = &Fn;
   Cur = {};
+  Loc = {};
   TypeIndex.clear();
   CalleeIndex.clear();
 }
@@ -194,6 +206,7 @@ Value Builder::append(Inst I) {
   assert(Cur && "no block to add the instruction to");
   assert(!hasTerminator() && "the block has ended");
   F->Insts.push_back(I);
+  F->Locs.push_back(Loc);
   uint32_t Id = F->Insts.size() - 1;
   F->Blocks[Cur.Id].Insts.push_back(Id);
   return {Id};
@@ -428,7 +441,9 @@ void Builder::trap() { append({Op::Trap, 0, 0, 0, 0, 0}); }
 // Blocks are numbered where two have the same name: "if.then.4".
 void Function::print(llvm::raw_ostream &OS) const {
   OS << "func "
-     << (IsExit ? getSymbolName(ExitOf) + ".exit" : getSymbolName(Decl))
+     << (IsExit   ? getSymbolName(ExitOf) + ".exit"
+         : Decl ? getSymbolName(Decl)
+                : std::string("constant"))
      // The version of a constructor or destructor for a base of a bigger
      // object, which takes the VTT after 'this'.
      << (isBaseVariant() ? " base" : "") << " {\n";

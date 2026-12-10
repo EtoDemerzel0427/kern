@@ -672,7 +672,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         !Call->hasPendingReturnType()) {
       if (QualType Fn = functionTypeOf(Call)) {
         ToPointer->setReturnType(Ctx.getPointerType(Fn));
-        if (OnBodyChecked && Diags.getNumErrors() == 0)
+        if (OnBodyChecked && isWhole())
           OnBodyChecked(ToPointer, *Body);
       }
     }

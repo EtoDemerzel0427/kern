@@ -7,6 +7,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/SMLoc.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -245,8 +246,17 @@ public:
   /// it takes nothing and returns nothing. Its declaration is that of the
   /// function the variable belongs to.
   explicit Function(const StaticLocalRef &S);
+  /// A constant expression (spec §10): a function of no declaration that
+  /// takes nothing and returns the value, of type Result, that the code
+  /// it was made from computes. Only the constant interpreter runs one.
+  explicit Function(QualType Result);
 
+  /// Null for a constant expression.
   const FunctionDecl *getDecl() const { return Decl; }
+  bool isConstantExpr() const { return !Decl && !IsExit; }
+  /// What the function returns: void for a class, which is built at the
+  /// address passed first.
+  QualType getResultType() const;
   /// The variable an exit function destroys, or null.
   const StaticLocalRef *getExitOf() const {
     return IsExit ? &ExitOf : nullptr;
@@ -274,6 +284,8 @@ public:
   //===--- Reading --------------------------------------------------------===//
 
   const Inst &getInst(Value V) const { return Insts[V.Id]; }
+  /// Where in the source the code that became instruction V is, if known.
+  llvm::SMLoc getLoc(Value V) const { return Locs[V.Id]; }
   size_t getNumInsts() const { return Insts.size(); }
   const BlockData &getBlock(Block B) const { return Blocks[B.Id]; }
   size_t getNumBlocks() const { return Blocks.size(); }
@@ -306,12 +318,14 @@ private:
   friend class Builder;
 
   const FunctionDecl *Decl;
+  QualType ConstantResult;
   bool IsExit = false;
   bool IsBaseVariant = false;
   std::unique_ptr<Function> BaseVariant;
   StaticLocalRef ExitOf;
   std::vector<std::unique_ptr<Function>> ExitFunctions;
   std::vector<Inst> Insts;
+  std::vector<llvm::SMLoc> Locs;
   std::vector<BlockData> Blocks;
   std::vector<QualType> Types;
   std::vector<uint64_t> Ints;
@@ -351,6 +365,11 @@ public:
   /// of a program, so that the tables it looks types and callees up in are
   /// allocated once and not kept with each function.
   void reset(Function &F);
+
+  /// Where the code that the instructions appended from now on come from
+  /// is in the source.
+  void setLoc(llvm::SMLoc L) { Loc = L; }
+  llvm::SMLoc getLoc() const { return Loc; }
 
   Block createBlock(const char *Name);
   void setInsertPoint(Block B) { Cur = B; }
@@ -418,6 +437,7 @@ private:
 
   Function *F = nullptr;
   Block Cur;
+  llvm::SMLoc Loc;
   /// Where a type or a callee already is in the tables of F.
   llvm::DenseMap<const Type *, uint32_t> TypeIndex;
   llvm::DenseMap<const FunctionDecl *, uint32_t> CalleeIndex;

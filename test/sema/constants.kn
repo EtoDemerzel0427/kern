@@ -13,14 +13,15 @@ constexpr int32_t A = B + 1;
 constexpr int32_t B = A + 1;
 // CHECK-DAG: :[[@LINE-1]]:23: error: the value of 'A' depends on itself
 constexpr int32_t Called = compute();
-// CHECK-DAG: :[[@LINE-1]]:28: error: the initializer of a constexpr variable has to be a constant, and this cannot be computed while compiling
+// CHECK-DAG: :[[@LINE-1]]:28: error: the initializer of a constexpr variable has to be a constant, and computing it calls 'compute', which is not constexpr
+// CHECK-DAG: :8:9: note: 'compute' is declared here
 constexpr Made Object{1};
-// CHECK-DAG: :[[@LINE-1]]:16: error: the compiler cannot work out the value of 'Object': it is an integer, a 'bool', a 'char' or an enum computed from constants, a floating-point literal, a string literal, 'nullptr', or a class without constructors whose members are such values; calling functions while compiling is not implemented yet
+// CHECK-DAG: :[[@LINE-1]]:16: error: the compiler cannot work out the value of 'Object': computing it runs code of the program, which waits until the other errors are fixed
 constexpr double Half = 1.0 / 2.0;
-// CHECK-DAG: :[[@LINE-1]]:18: error: the compiler cannot work out the value of 'Half': it is an integer, a 'bool', a 'char' or an enum computed from constants, a floating-point literal, a string literal, 'nullptr', or a class without constructors whose members are such values; calling functions while compiling is not implemented yet
+// CHECK-DAG: :[[@LINE-1]]:18: error: the compiler cannot work out the value of 'Half': computing it runs code of the program, which waits until the other errors are fixed
 constexpr const char* Text = c"abc";
 constexpr Point P{1, compute()};
-// CHECK-DAG: :[[@LINE-1]]:17: error: the compiler cannot work out the value of 'P': it is an integer, a 'bool', a 'char' or an enum computed from constants, a floating-point literal, a string literal, 'nullptr', or a class without constructors whose members are such values; calling functions while compiling is not implemented yet
+// CHECK-DAG: :[[@LINE-1]]:17: error: the compiler cannot work out the value of 'P': computing it runs code of the program, which waits until the other errors are fixed
 constexpr int32_t Fine = 4;
 constexpr int32_t Fine = 5;
 // CHECK-DAG: :[[@LINE-1]]:19: error: redefinition of 'Fine'

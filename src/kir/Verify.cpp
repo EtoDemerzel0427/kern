@@ -639,7 +639,7 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     // An exit function returns nothing.
     QualType Ret = F.getExitOf()
                        ? QualType()
-                       : getRepresentation(F.getDecl()->getReturnType());
+                       : getRepresentation(F.getResultType());
     if (!Ret) {
       if (I.Flags == 1)
         fail(Id) << "returns a value from an exit function\n";
@@ -698,7 +698,9 @@ void kir::verifyOrDie(const Module &M) {
       continue;
     llvm::errs() << "kernc: internal error: the compiler produced KIR that "
                     "breaks the rules of KIR, in '"
-                 << getSymbolName(F->getDecl()) << "':\n"
+                 << (F->getDecl() ? getSymbolName(F->getDecl())
+                                  : std::string("constant"))
+                 << "':\n"
                  << Errors << "\n";
     F->print(llvm::errs());
     llvm::report_fatal_error("invalid KIR", /*gen_crash_diag=*/false);

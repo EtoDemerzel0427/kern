@@ -4371,9 +4371,12 @@ bool Sema::deferring(llvm::function_ref<void()> Fn) {
     return true;
   for (HeldDiag &D : Kept)
     switch (D.TheKind) {
-    case HeldDiag::Error:
+    case HeldDiag::Error: {
+      llvm::SaveAndRestore<bool> Value(ValueOnly, D.Harmless);
+      llvm::SaveAndRestore<bool> Reporting(ReportingValue, D.Harmless);
       error(D.Loc, D.Msg, D.Ranges);
       break;
+    }
     case HeldDiag::Warning:
       warning(D.Loc, D.Msg, D.Ranges);
       break;
