@@ -1,0 +1,84 @@
+// Virtual calls while compiling run what the tables of the compiled
+// program run (findFinalOverrider), with 'this' moved to the base whose
+// function it is and a covariant result moved to the base the caller asked
+// for, as thunks do. The constants and the same calls at run time agree;
+// the expected output is clang's for the same program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char *, ...);
+
+struct A {
+  int32_t a = 1;
+  constexpr virtual int32_t f() const { return a; }
+  constexpr virtual int32_t g() const { return 100 + a; }
+  constexpr virtual ~A() {}
+};
+struct X { int32_t pad = 7; constexpr virtual int32_t x() const { return pad; } };
+
+// The overrider is in a base that is not at the start.
+struct B : X, A {
+  int32_t b = 40;
+  constexpr int32_t f() const override { return b + a; }
+};
+// Overridden in the middle of a chain, not at the bottom.
+struct M : A { constexpr int32_t g() const override { return 200 + a; } };
+struct Bottom : M { int32_t z = 3; constexpr int32_t f() const override { return z; } };
+
+// Two A's (not virtual): each has its own final overrider.
+struct L : A { constexpr int32_t f() const override { return 10; } };
+struct R : A { constexpr int32_t f() const override { return 20; } };
+struct Diamond : L, R { int32_t d = 5; };
+
+// While a base is being made, the object is of that base.
+struct Base {
+  int32_t seen = 0;
+  constexpr Base() { seen = who(); }
+  constexpr virtual int32_t who() const { return 1; }
+};
+struct Derived : Base {
+  int32_t later = 0;
+  constexpr Derived() { later = who(); }
+  constexpr int32_t who() const override { return 2; }
+};
+
+// Covariant returns: the caller gets the base it asked for.
+struct Shape {
+  int32_t s = 4;
+  constexpr virtual const Shape* me() const { return this; }
+  constexpr virtual const Shape& ref() const { return *this; }
+};
+struct Circle : X, Shape {
+  int32_t r = 6;
+  constexpr const Circle* me() const override { return this; }
+  constexpr const Circle& ref() const override { return *this; }
+};
+
+constexpr int32_t viaA(const A& r) { return r.f() * 1000 + r.g(); }
+constexpr int32_t viaX(const X& r) { return r.x(); }
+constexpr int32_t allA() {
+  B b;
+  Bottom bottom;
+  Diamond d;
+  const L& l = d;
+  const R& r = d;
+  return viaA(b) + viaA(bottom) + viaA(l) + viaA(r) + viaX(b);
+}
+constexpr int32_t construction() { Derived d; return d.seen * 10 + d.later; }
+constexpr int32_t covariant() {
+  Circle c;
+  const Shape& s = c;
+  return s.me()->s * 10 + s.ref().s;
+}
+
+int32_t main() {
+  constexpr int32_t A1 = allA();
+  constexpr int32_t C1 = construction();
+  constexpr int32_t V1 = covariant();
+  static_assert(A1 == allA());
+  printf(c"%d %d %d\n", A1, C1, V1);
+  printf(c"%d %d %d\n", allA(), construction(), covariant());
+  return 0;
+}
+// CHECK:      74511 12 44
+// CHECK-NEXT: 74511 12 44

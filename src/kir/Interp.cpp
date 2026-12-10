@@ -13,6 +13,7 @@
 #include "ast/ASTContext.h"
 #include "ast/Decl.h"
 #include "ast/Mangle.h"
+#include "ast/Subobjects.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/APSInt.h"
@@ -249,7 +250,12 @@ private:
   bool step(Frame &Fr, Value V, Block &Next, bool &Returned, RValue &Result);
   bool callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
                 llvm::ArrayRef<uint32_t> Operands, RValue &Out);
-  const FunctionDecl *overrider(const FunctionDecl *F, const Pointer &This);
+  /// For a virtual call: the function that runs for the object at This,
+  /// with This moved to the base whose function it is.
+  bool dispatch(const FunctionDecl *&Callee, Pointer &This);
+  /// The result of an overrider whose return type Over is a pointer or
+  /// reference to a class derived from that of Base, the one called.
+  bool adjustCovariant(QualType Over, QualType Base, RValue &Result);
   bool arith(Op O, const RValue &L, const RValue &R, QualType T,
              RValue &Out);
   bool compare(Op O, const RValue &L, const RValue &R, QualType T,
@@ -911,55 +917,80 @@ static std::string nameOf(const FunctionDecl *F) {
   return Name + F->getName().str();
 }
 
-const FunctionDecl *Interp::overrider(const FunctionDecl *F,
-                                      const Pointer &This) {
-  // The class the object is now: the outermost object around it, through
-  // base members, whose SetVPtr says so.
+bool Interp::dispatch(const FunctionDecl *&Callee, Pointer &This) {
+  // The class the object is now: that of the outermost object around it,
+  // through base members, whose SetVPtr says so (while a base is being
+  // constructed, the base).
   if (This.Alloc == 0 || This.Fn)
-    return nullptr;
+    return true;
   Cell *C = &Allocs[This.Alloc].Root;
-  const RecordDecl *Dynamic = nullptr;
-  size_t Depth = 0, Found = 0;
   llvm::SmallVector<Cell *, 4> Chain{C};
   for (uint32_t Index : This.Path) {
     if (C->K == Cell::Scalar || Index >= C->Elems.size())
-      return nullptr;
+      return true; // reading through This says what is wrong
     C = &C->Elems[Index];
     Chain.push_back(C);
   }
-  // From the object itself out, as long as each step out is from a base.
+  size_t Top = Chain.size();
   for (size_t I = Chain.size(); I-- > 0;) {
-    if (Chain[I]->Dynamic) {
-      Dynamic = Chain[I]->Dynamic;
-      Found = I;
-    }
-    if (I == 0)
-      break;
-    const Cell *Outer = Chain[I - 1];
-    if (Outer->K != Cell::Record ||
-        !Outer->Ty->getRecordDecl()->getFields()[This.Path[I - 1]]->isBase())
+    if (Chain[I]->Dynamic)
+      Top = I;
+    if (I == 0 || Chain[I - 1]->K != Cell::Record ||
+        !Chain[I - 1]->Ty->getRecordDecl()->getFields()[This.Path[I - 1]]
+             ->isBase())
       break;
   }
-  (void)Depth;
-  (void)Found;
-  if (!Dynamic)
-    return nullptr;
-  // The function of that class, or of the nearest base, that overrides F.
-  std::function<const FunctionDecl *(const RecordDecl *)> Find =
-      [&](const RecordDecl *R) -> const FunctionDecl * {
-    if (F->isDestructor())
-      return R->getDestructor();
-    for (const FunctionDecl *M : R->getMethods())
-      if (M->getCanonical() == F->getCanonical() || M->overrides(F) ||
-          M->overrides(F->getCanonical()))
-        return M;
-    for (const FieldDecl *B : R->getFields())
-      if (B->isBase())
-        if (const FunctionDecl *M = Find(RecordDecl::classOf(B)))
-          return M;
-    return nullptr;
-  };
-  return Find(Dynamic);
+  if (Top == Chain.size())
+    return true;
+
+  // Which base of that object This is, and what the tables of a compiled
+  // program run for it (the same function, findFinalOverrider).
+  SubobjectGraph G(Chain[Top]->Dynamic);
+  int N = 0;
+  for (size_t K = Top; K != This.Path.size(); ++K)
+    N = G.baseOf(N, Chain[K]->Ty->getRecordDecl()->getFields()[This.Path[K]]);
+  if (N < 0)
+    return true;
+  if (!Callee->isDestructor() && G[N].Class != Callee->getParent())
+    N = G.primaryDescendant(N, Callee->getParent());
+  if (N < 0)
+    return true;
+  Overrider O = findFinalOverrider(G, N, Callee);
+
+  // 'this' for it is the object of the class that declares it, as a thunk
+  // makes it in a compiled program.
+  llvm::SmallVector<const FieldDecl *, 4> Way;
+  G.pathTo(O.Node, Way);
+  This.Path.resize(Top);
+  for (const FieldDecl *F : Way) {
+    if (F->isVirtualBase())
+      return fail("calls '" + nameOf(O.Fn) + "' on a virtual base, which "
+                  "running code while compiling does not support yet");
+    This.Path.push_back(F->getIndex());
+  }
+  Callee = O.Fn;
+  return true;
+}
+
+bool Interp::adjustCovariant(QualType Over, QualType Base, RValue &Result) {
+  // "Derived* clone() override" called as "Base* clone()": the caller
+  // gets the Base in the Derived, as a thunk gives it.
+  if (!Over || !Base || Over == Base || Result.K != RValue::Ptr ||
+      Result.P.isNull())
+    return true;
+  QualType O = Over->isPointer() ? Over->getPointee() : Over->getReferent();
+  QualType B = Base->isPointer() ? Base->getPointee() : Base->getReferent();
+  llvm::SmallVector<const FieldDecl *, 4> Way;
+  if (!O || !B || !O->isRecord() || !B->isRecord() ||
+      !O->getRecordDecl()->findBasePath(B->getRecordDecl(), Way))
+    return true;
+  for (const FieldDecl *F : Way) {
+    if (F->isVirtualBase())
+      return fail("converts the result to a virtual base, which running "
+                  "code while compiling does not support yet");
+    Result.P.Path.push_back(F->getIndex());
+  }
+  return true;
 }
 
 bool Interp::call(const FunctionDecl *Callee, const Function *F,
@@ -1006,6 +1037,7 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
   llvm::SmallVector<RValue, 8> Args;
   for (uint32_t Op : Operands)
     Args.push_back(Fr.Regs[Op]);
+  const FunctionDecl *Called = Callee;
   if (I.Opcode == Op::Call && I.Flags == 1) {
     // Virtual: the function of the class the object is.
     QualType Ret = Callee->getReturnType();
@@ -1014,8 +1046,8 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
       return fail("calls a virtual function without an object");
     if (Args[This].P.isNull())
       return fail("calls '" + nameOf(Callee) + "' through a null pointer");
-    if (const FunctionDecl *O = overrider(Callee, Args[This].P))
-      Callee = O;
+    if (!dispatch(Callee, Args[This].P))
+      return false;
   }
   if (!mayRun(Callee)) {
     fail("calls '" + nameOf(Callee) + "', which is not constexpr");
@@ -1034,7 +1066,10 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
       return fail("calls the version for a base of '" + nameOf(Callee) +
                   "', which does not exist");
   }
-  return call(Callee, F, Args, Out);
+  if (!call(Callee, F, Args, Out))
+    return false;
+  return adjustCovariant(Callee->getReturnType(), Called->getReturnType(),
+                         Out);
 }
 
 //===----------------------------------------------------------------------===//

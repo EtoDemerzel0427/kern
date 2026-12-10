@@ -1767,7 +1767,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
   - 类里的在类完整之后检查，和默认成员初始值一起，所以可以写 `static_assert(sizeof(Point) == 8);`。C++ 里类在自己的定义里还不完整，这样写是错的。
   - 类模板里的，每个用到的实例化各检查一次，失败时注释指出是哪里用到的；没人用的模板不检查，和 C++ 一样。
 - `if constexpr (条件)`：条件必须是常量，只有被选中的分支生成代码。在模板的实例化里，没被选中的分支不做语义检查，所以可以写对这组模板实参不成立的代码；在模板之外，两个分支都要检查。和 C++ 的差别：C++ 在模板里只对"依赖模板参数的条件"跳过检查，Kern 的模板在实例化之前本来就不检查（§8.6），所以实例化里一律跳过。判断"函数会不会不返回值就结束"（§6）时只看被选中的分支。
-- 还没有实现的（方案见 `docs/constexpr-plan.md`）：编译期的 `std::allocate`/`construct_at`、虚函数调用、函数指针和 lambda、联合体，以及标准库的 `constexpr`。
+- 还没有实现的（方案见 `docs/constexpr-plan.md`）：编译期的 `std::allocate`/`construct_at`、虚基类、函数指针和 lambda、联合体，以及标准库的 `constexpr`。
 - 枚举的值还不能调用函数：`enum class Color { Red = square(3) };` 报"找不到 square"。Kern 的声明不分先后（§2.2），编译器分层处理：先定类和枚举，再定函数签名。枚举值在第一层就算了，那时函数还没有声明。要支持，得让枚举值在用到时才算。
 - 不提供 `consteval`。
 
