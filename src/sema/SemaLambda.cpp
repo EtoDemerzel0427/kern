@@ -143,9 +143,9 @@ QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
     return {};
   // A member named on its own inside a member function means
   // "this->member". In a const member function *this is const, and so
-  // are its members.
+  // are its members, except the 'mutable' ones.
   QualType Ty = F->getType();
-  if (Ty && implicitObjectType().isConst())
+  if (Ty && !F->isMutable() && implicitObjectType().isConst())
     Ty = Ty.withConst();
   return Ty;
 }

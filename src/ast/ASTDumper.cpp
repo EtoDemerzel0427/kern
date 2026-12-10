@@ -227,6 +227,8 @@ void Dumper::dumpDecl(const Decl *D) {
       OS << " pack";
     if (F->isNoUniqueAddress())
       OS << " no_unique_address";
+    if (F->isMutable())
+      OS << " mutable";
     switch (F->getAccess()) {
     case AccessSpecifier::Public:
       OS << " public";

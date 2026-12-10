@@ -533,6 +533,10 @@ public:
   /// it is not part of the object's layout, and its address is where the
   /// next member is. Known once the type is resolved.
   bool takesNoRoom() const;
+  /// "mutable T m;": the member can be changed in a const object, as in
+  /// a const member function. It is never const itself.
+  bool isMutable() const { return Mutable; }
+  void setMutable(bool V = true) { Mutable = V; }
   static bool classof(const Decl *D) { return D->getKind() == K_Field; }
 
 private:
@@ -546,6 +550,7 @@ private:
   Expr *Bound = nullptr;
   uint64_t Count = 0;
   bool NoUniqueAddress = false;
+  bool Mutable = false;
 };
 
 class PackDecl;

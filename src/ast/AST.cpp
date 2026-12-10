@@ -651,6 +651,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
           F->getTypeRepr(), F->getName(), F->getNameLoc(), F->getAccess(),
           F->getDefaultInit(), Fields.size(), F->getRange()));
       Fields.back()->setNoUniqueAddress(F->isNoUniqueAddress());
+      Fields.back()->setMutable(F->isMutable());
       Fields.back()->setBound(F->getBound());
       if (F->isPack()) {
         Fields.back()->setPack(F->getPacks());

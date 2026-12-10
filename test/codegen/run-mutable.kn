@@ -1,0 +1,68 @@
+// 'mutable' members (spec §5.1): a const member function, a const
+// reference and a lambda capturing a const object by reference can change
+// them, and a constant whose class has one is not put in read-only memory.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+class Cache {
+public:
+  int32_t get(int32_t k) const {
+    ++hits;
+    if (k != key_) {
+      key_ = k;
+      val_ = k * k;
+      log.push_back(k);
+    }
+    return val_;
+  }
+  mutable int32_t hits = 0;
+  mutable std::vector<int32_t> log;
+
+private:
+  mutable int32_t key_ = -1;
+  mutable int32_t val_ = 0;
+};
+struct Box {
+  Cache c;
+  int32_t x = 0;
+};
+int32_t use(const Box& b) {
+  b.c.hits += 100;
+  return b.c.get(3);
+}
+
+struct Stats {
+  int32_t limit = 5;
+  mutable int32_t seen = 0;
+};
+struct Holder {
+  Stats s;
+};
+constexpr Stats g{};
+constexpr Holder h{};
+constexpr int32_t plain = 4;
+// IR-DAG: @_K1g.const = linkonce_odr global %Stats { i32 5, i32 0 }
+// IR-DAG: @_K1h.const = linkonce_odr global %Holder
+// IR-DAG: @_K5plain.const = linkonce_odr constant i32 4
+
+int32_t main() {
+  const Cache c;
+  int32_t a = c.get(3);
+  int32_t b = c.get(3);
+  int32_t d = c.get(4);
+  printf(c"%d %d %d %d %d\n", a, b, d, c.hits, int32_t(c.log.size()));
+  // CHECK: 9 9 16 3 2
+  const Box x;
+  auto f = [&x] { return x.c.get(2); };
+  int32_t u = use(x);
+  int32_t v = f();
+  printf(c"%d %d %d\n", u, v, x.c.hits);
+  // CHECK-NEXT: 9 4 102
+  g.seen += 2;
+  h.s.seen = 7;
+  printf(c"%d %d %d %d\n", g.seen, h.s.seen, g.limit, plain);
+  // CHECK-NEXT: 2 7 5 4
+  return 0;
+}

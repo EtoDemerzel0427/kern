@@ -386,13 +386,26 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
   return llvm::Constant::getNullValue(Ty);
 }
 
+/// Whether an object of type T has a 'mutable' member, in it or in one of
+/// its members.
+static bool hasMutableMember(QualType T) {
+  if (!T->isRecord())
+    return false;
+  for (const FieldDecl *F : T->getRecordDecl()->getFields())
+    if (F->isMutable() || (F->getType() && hasMutableMember(F->getType())))
+      return true;
+  return false;
+}
+
 llvm::GlobalVariable *CodeGen::getGlobal(const VarDecl *V) {
   std::string Name = getSymbolName(V);
   if (llvm::GlobalVariable *Existing = M->getNamedGlobal(Name))
     return Existing;
   QualType T = V->getType();
+  // A constant whose class has a 'mutable' member can still be changed
+  // there, so it is not put in read-only memory.
   auto *G = new llvm::GlobalVariable(
-      *M, memoryType(T), /*isConstant=*/true,
+      *M, memoryType(T), /*isConstant=*/!hasMutableMember(T),
       llvm::GlobalValue::LinkOnceODRLinkage, constantOf(V->getValue(), T),
       Name);
   G->setAlignment(llvm::Align(getLayout(T).Align));

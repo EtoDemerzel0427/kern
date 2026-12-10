@@ -2559,9 +2559,10 @@ QualType Sema::checkMember(MemberExpr *E) {
   if (!F->getType())
     return {};
 
-  // A member of a const object is const, and a member of a temporary is a
-  // temporary.
-  QualType Ty = Object.isConst() ? F->getType().withConst() : F->getType();
+  // A member of a const object is const, unless it is 'mutable', and a
+  // member of a temporary is a temporary.
+  QualType Ty = Object.isConst() && !F->isMutable() ? F->getType().withConst()
+                                                     : F->getType();
   setType(E, Ty, ObjectIsLValue);
   // A class-type member of a temporary is part of an object that already
   // exists, so using it as a value moves it out.

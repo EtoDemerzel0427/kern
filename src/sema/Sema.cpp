@@ -955,6 +955,11 @@ void Sema::setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty) {
     error(F->getLoc(), "a class member cannot be a reference; use a pointer");
     Ty = {};
   }
+  if (Ty && F->isMutable() && Ty.isConst()) {
+    error(F->getLoc(), "a 'mutable' member cannot be const: 'mutable' is "
+                       "what lets it change in a const object");
+    Ty = {};
+  }
   F->setType(Ty);
   if (!Ty)
     R->setInvalid();

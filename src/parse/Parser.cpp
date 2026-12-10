@@ -2244,6 +2244,22 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
                        "cannot be 'const', '&' or '&&'");
     return D;
   }
+  case tok::kw_mutable: {
+    // "mutable T m;": a member a const object can still change.
+    llvm::SMLoc MutableLoc = consume().getLocation();
+    if (cur().is(tok::kw_mutable)) {
+      errorAtCur("'mutable' is written twice");
+      return nullptr;
+    }
+    Decl *D = parseMember(Access, Index, ClassName);
+    if (auto *F = llvm::dyn_cast_if_present<FieldDecl>(D))
+      F->setMutable();
+    else if (D)
+      error(MutableLoc, "only a data member that is not static can be "
+                        "'mutable'; a member function that changes a const "
+                        "object's 'mutable' members is 'const'");
+    return D;
+  }
   case tok::kw_struct:
   case tok::kw_class:
   case tok::kw_union: {
