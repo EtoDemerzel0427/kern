@@ -1380,18 +1380,9 @@ void Sema::declareConstructor(RecordDecl *R, FunctionDecl *C, bool Late) {
   // (T(T&&)). They are what runs when an object is initialized from
   // another one.
   bool IsCopyOrMove = false;
-  if (C->getParams().size() > 1 && C->getMinArgs() <= 1 &&
-      C->getParams()[0]->getType() &&
-      C->getParams()[0]->getType().getNonReferenceType().getType() ==
-          R->getType().getType()) {
-    // C++ makes "T(const T&, int32_t n = 0)" the copy constructor.
-    error(C->getNameLoc(),
-          "a copy or move constructor takes only the object to copy or "
-          "move from; give the other parameters to a separate constructor");
-    C->setReturnType({});
-    return;
-  }
-  if (C->getParams().size() == 1) {
+  // "T(const T&, int32_t n = 0)" is the copy constructor too, as in C++;
+  // copying passes the defaults.
+  if (C->takesOneArgument()) {
     QualType P = C->getParams()[0]->getType();
     bool SameClass =
         P.getNonReferenceType().getType() == R->getType().getType();
@@ -1413,6 +1404,12 @@ void Sema::declareConstructor(RecordDecl *R, FunctionDecl *C, bool Late) {
       else
         R->setCopyConstructor(C);
     }
+  }
+  if (C->isDefaulted() && IsCopyOrMove && C->getParams().size() > 1) {
+    error(C->getNameLoc(), "a '= default' copy or move constructor takes "
+                           "only the object to copy or move from");
+    C->setReturnType({});
+    return;
   }
   if (C->isDefaulted() && !C->getParams().empty() && !IsCopyOrMove) {
     error(C->getNameLoc(), "only the default constructor, the copy "

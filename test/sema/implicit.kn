@@ -5,7 +5,7 @@ struct Meters {
     int64_t n;
     implicit Meters(int64_t n) : n{n} {}
     implicit Meters(int64_t a, int64_t b) : n{a + b} {}
-    // CHECK-DAG: :[[@LINE-1]]:5: error: an 'implicit' constructor takes exactly one parameter: the value it converts
+    // CHECK-DAG: :[[@LINE-1]]:5: error: an 'implicit' constructor takes one argument: the value it converts; any other parameter needs a default argument
     implicit int32_t twice() const { return 2; }
     // CHECK-DAG: :[[@LINE-1]]:5: error: 'implicit' goes in front of a constructor with one parameter, or of a conversion operator, 'operator T()'
     implicit int32_t x = 0;

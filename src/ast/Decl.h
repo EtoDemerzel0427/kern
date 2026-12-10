@@ -417,6 +417,12 @@ public:
         return I;
     return Ps.size();
   }
+  /// Whether a call can pass exactly one argument: "T(const T&)", and
+  /// also "T(const T&, int32_t n = 0)", which C++ makes the copy
+  /// constructor all the same.
+  bool takesOneArgument() const {
+    return !Params.empty() && !Params[0]->isPack() && getMinArgs() <= 1;
+  }
   /// The parameter a call that leaves out argument I takes the default
   /// argument of.
   ParamDecl *getDefaultParam(unsigned I) const {

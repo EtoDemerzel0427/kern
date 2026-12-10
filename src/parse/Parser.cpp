@@ -2500,10 +2500,13 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       return nullptr;
     F->setAccess(Access);
     if (ImplicitLoc.isValid()) {
-      if (F->getParams().size() != 1 || F->getParams()[0]->isPack()) {
+      // More parameters are fine if they have defaults, as in C++.
+      llvm::ArrayRef<ParamDecl *> Ps = F->getParams();
+      if (Ps.empty() || Ps[0]->isPack() ||
+          (Ps.size() > 1 && !Ps[1]->getDefaultArg())) {
         error(ImplicitLoc,
-              "an 'implicit' constructor takes exactly one parameter: the "
-              "value it converts");
+              "an 'implicit' constructor takes one argument: the value it "
+              "converts; any other parameter needs a default argument");
         return Result();
       }
       F->setConverting();

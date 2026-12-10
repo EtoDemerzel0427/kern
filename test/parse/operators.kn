@@ -28,7 +28,7 @@ struct V {
     operator int32_t(int32_t scale) const;
     // CHECK: operators.kn:[[@LINE-1]]:5: error: a conversion operator takes no parameters: it converts the object it is called on
     implicit V(int32_t a, int32_t b);
-    // CHECK: operators.kn:[[@LINE-1]]:5: error: an 'implicit' constructor takes exactly one parameter: the value it converts
+    // CHECK: operators.kn:[[@LINE-1]]:5: error: an 'implicit' constructor takes one argument: the value it converts; any other parameter needs a default argument
     implicit int32_t x = 0;
     // CHECK: operators.kn:[[@LINE-1]]:5: error: 'implicit' goes in front of a constructor with one parameter, or of a conversion operator, 'operator T()'
     V operator 5;

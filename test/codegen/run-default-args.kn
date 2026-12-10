@@ -67,6 +67,28 @@ struct Box {
   T plus(T d = T{1}) const { return value + d; }
 };
 
+// As in C++, a copy constructor may take more, with defaults; every copy
+// passes them, also one made for a member or inside std::vector.
+constinit int32_t copies = 0;
+int32_t noteCopy(int32_t n) {
+  copies += n;
+  return n;
+}
+struct Tag {
+  int32_t id;
+  Tag(int32_t i) : id(i) {}
+  Tag(const Tag& o, int32_t bump = noteCopy(1)) : id(o.id + bump) {}
+};
+struct Holder {
+  Tag t;
+};
+// An 'implicit' constructor converts one value; the rest are defaults.
+struct Num {
+  int32_t v;
+  implicit Num(int32_t x, int32_t scale = 10) : v(x * scale) {}
+};
+int32_t show(Num n) { return n.v; }
+
 // A forward declaration has the defaults; the definition repeats none.
 int32_t later(int32_t a, int32_t b = 100);
 int32_t later(int32_t a, int32_t b) { return a + b; }
@@ -121,6 +143,19 @@ int32_t main() {
   // CHECK-NEXT: 101 3
   printf(c"%d %d %d\n", over(1), over(1, 2), over(1, 2, 3));
   // CHECK-NEXT: 1 3 3
+
+  Tag ta{1};
+  Tag tb = ta;
+  Tag tc{ta, 5};
+  Holder h{Tag{3}};
+  Holder g = h;
+  std::vector<Tag> tags;
+  tags.push_back(ta);
+  printf(c"%d %d %d %d %d\n", tb.id, tc.id, g.t.id, tags[0].id, copies);
+  // CHECK-NEXT: 2 6 4 2 3
+  Num n = 4;
+  printf(c"%d %d\n", n.v, show(7));
+  // CHECK-NEXT: 40 70
 
   auto add = [](int32_t a, int32_t b = 10) { return a + b; };
   printf(c"%d %d\n", add(1), add(1, 2));

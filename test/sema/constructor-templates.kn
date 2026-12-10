@@ -14,7 +14,7 @@ struct Num {
     // CHECK-DAG: :[[@LINE-1]]:5: error: redefinition of a constructor template of 'Num' with the same parameters
     template<typename... P>
     implicit Num(P... p) : v{0} {}
-    // CHECK-DAG: :[[@LINE-1]]:5: error: an 'implicit' constructor takes exactly one parameter: the value it converts
+    // CHECK-DAG: :[[@LINE-1]]:5: error: an 'implicit' constructor takes one argument: the value it converts; any other parameter needs a default argument
 };
 struct Exp {
     int32_t a;

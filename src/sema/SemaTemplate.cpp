@@ -1557,6 +1557,8 @@ void Sema::markCopyOrMoveUsed(const RecordDecl *R, bool IsMove) {
     return;
   if (!Ctor->isDefaulted()) {
     markUsed(Ctor);
+    // "T(const T&, int32_t n = 0)": every copy passes the default.
+    checkDefaultArgs(Ctor, 1, Ctor->getNameLoc());
     return;
   }
   for (const FieldDecl *F : R->getFields())
@@ -1825,7 +1827,7 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
   llvm::SmallVector<const TypeRepr *, 4> Params;
   // The element type in "initializer_list<T>", "const initializer_list<T>&".
   auto ListElement = [](const FunctionDecl *Ctor) -> const TypeRepr * {
-    if (Ctor->getParams().size() != 1)
+    if (!Ctor->takesOneArgument())
       return nullptr;
     const TypeRepr *P = Ctor->getParams()[0]->getTypeRepr();
     if (const auto *Ref = llvm::dyn_cast_or_null<ReferenceTypeRepr>(P))
@@ -2930,7 +2932,7 @@ void Sema::declareFunctionTemplate(TemplateDecl *T) {
 
 FunctionDecl *Sema::deduceConversion(const TemplateDecl *T, const Expr *E) {
   const auto *Pattern = cast<FunctionDecl>(T->getPattern());
-  if (Pattern->getParams().size() != 1 || !typeOf(E))
+  if (!Pattern->takesOneArgument() || !typeOf(E))
     return nullptr;
   Expr *Arg[] = {const_cast<Expr *>(E)};
   TemplateCall Call;

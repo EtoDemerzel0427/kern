@@ -202,7 +202,7 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
     for (const TemplateDecl *CT :
          To->getRecordDecl()->getConstructorTemplates()) {
       const auto *Ctor = cast<FunctionDecl>(CT->getPattern());
-      if (!Ctor->isConverting() || Ctor->getParams().size() != 1)
+      if (!Ctor->isConverting() || !Ctor->takesOneArgument())
         continue;
       Expr *Arg[] = {E};
       TemplateCall Call;
@@ -223,7 +223,7 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
   if (To->isRecord()) {
     const RecordDecl *R = To->getRecordDecl();
     auto Takes = [&](const FunctionDecl *Ctor) {
-      return Ctor && !Ctor->isConverting() && Ctor->getParams().size() == 1 &&
+      return Ctor && !Ctor->isConverting() && Ctor->takesOneArgument() &&
              Ctor->getReturnType() &&
              standardRank(E, Ctor->getParams()[0]->getType()) >= 0;
     };
@@ -240,7 +240,7 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
     for (const TemplateDecl *CT : R->getConstructorTemplates()) {
       const auto *Ctor = cast<FunctionDecl>(CT->getPattern());
       if (Found || isLValue(E) || !From->isRecord() || !Ctor->isConverting() ||
-          CT->getParams().size() != 1 || Ctor->getParams().size() != 1)
+          CT->getParams().size() != 1 || !Ctor->takesOneArgument())
         continue;
       const auto *Ref = llvm::dyn_cast_or_null<ReferenceTypeRepr>(
           Ctor->getParams()[0]->getTypeRepr());
@@ -774,6 +774,9 @@ bool Sema::applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
     // The argument is converted to what the constructor takes; that is
     // recorded for E itself.
     if (!convertTo(E, Fn->getParams()[0]->getType(), ConversionSite::Argument))
+      return false;
+    // "implicit T(int32_t v, int32_t base = 10)": the rest are defaults.
+    if (!checkDefaultArgs(Fn, 1, E->getLoc()))
       return false;
     if (!R->isValid())
       return false;
@@ -2703,7 +2706,7 @@ QualType Sema::checkInitList(InitListExpr *E) {
           if (deduceConversion(T, Args[0]))
             return true;
         for (const FunctionDecl *C : R->getConstructors())
-          if (C->getParams().size() == 1 && C->getParams()[0]->getType() &&
+          if (C->takesOneArgument() && C->getParams()[0]->getType() &&
               isImplicitlyConvertible(ArgTy, C->getParams()[0]
                                                  ->getType()
                                                  .getNonReferenceType()
@@ -3479,7 +3482,7 @@ QualType Sema::setCallResult(Expr *E, const FunctionDecl *F) {
 }
 
 QualType Sema::listConstructorElement(const FunctionDecl *C) const {
-  if (!C->getReturnType() || C->getParams().size() != 1 ||
+  if (!C->getReturnType() || !C->takesOneArgument() ||
       !C->getParams()[0]->getType())
     return {};
   QualType P = C->getParams()[0]->getType();
@@ -3666,7 +3669,7 @@ QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
 /// Whether F takes one argument, an object of class R: "R(R&)", "R(const
 /// R&)", "R(R&&)" or "R(R)".
 static bool isOwnClassParam(const FunctionDecl *F, const RecordDecl *R) {
-  if (F->getParams().size() != 1 || !F->getParams()[0]->getType())
+  if (!F->takesOneArgument() || !F->getParams()[0]->getType())
     return false;
   QualType P = F->getParams()[0]->getType().getNonReferenceType();
   return P->isRecord() && P->getRecordDecl() == R;
