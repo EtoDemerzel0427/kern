@@ -94,10 +94,18 @@ Stmt *Parser::parseStatement() {
     return Ctx.create<DeclStmt>(Var, rangeFrom(Start));
   }
 
-  // "Foo x" can only be a declaration, so Foo was meant to be a type.
+  // "Foo x" can only be a declaration, so Foo was meant to be a type. The
+  // name is still declared (VarDecl::isInvalid).
   if (cur().is(tok::identifier) && peek().is(tok::identifier)) {
     errorAtCur("unknown type name '" + cur().getText() + "'");
-    return nullptr;
+    consume();
+    Token Name = consume();
+    VarDecl *Var = invalidVar(parseVarDeclAfterName(
+        Start, /*IsConstexpr=*/false, nullptr, Name, /*InForInit=*/false,
+        /*IsStatic=*/false));
+    if (!Var)
+      return nullptr;
+    return Ctx.create<DeclStmt>(Var, rangeFrom(Start));
   }
 
   // And so can "Token::Missing x": parseType says that Missing is not

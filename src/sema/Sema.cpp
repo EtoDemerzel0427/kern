@@ -4070,6 +4070,10 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
 bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
   if (V->getState() == VarDecl::Checked)
     return !V->getType().isNull();
+  if (V->isInvalid()) {
+    V->setState(VarDecl::Checked);
+    return false;
+  }
   if (V->getState() == VarDecl::Checking) {
     error(Loc, "the value of '" + V->getName() + "' depends on itself");
     note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
@@ -4218,6 +4222,12 @@ void Sema::checkLocalVar(VarDecl *V) {
     VarDecl *V;
     ~DeclareOnExit() { S.declare(V); }
   } DeclareLast{*this, V};
+  // The parser reported what is wrong with it; what it is initialized with
+  // may have errors of its own.
+  if (V->isInvalid()) {
+    checkStandalone(V->getInitArgs());
+    return;
+  }
 
   QualType Declared = resolveOrDeduceType(V->getTypeRepr(), V->getInitArgs(),
                                           /*AllowAuto=*/true);

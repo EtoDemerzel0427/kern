@@ -1094,7 +1094,21 @@ const RecordDecl *Sema::stringViewClass(const Expr *Literal) {
   return View;
 }
 
+void Sema::checkStandalone(llvm::ArrayRef<Expr *> Exprs) {
+  for (Expr *E : Exprs)
+    if (auto *L = dyn_cast<InitListExpr>(E))
+      checkStandalone(L->getArgs());
+    else
+      checkExpr(E);
+}
+
 QualType Sema::checkExpr(Expr *E, QualType Hint) {
+  // One whose errors have been reported is not checked again (an argument
+  // checked against a parameter, and then on its own): they would be
+  // reported twice, and nothing new would be learned.
+  if (Body->get(E).Failed)
+    return {};
+  unsigned Before = Diags.getNumErrors();
   UseLoc = E->getLoc();
   QualType Ty = checkExprOfKind(E, Hint);
   // Again: the operands have been checked in between.
@@ -1102,7 +1116,11 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
   // A class whose members wait for the functions of the module is
   // completed before anything uses an object of it.
   if (Ty && !requireComplete(Ty, E))
-    return {};
+    Ty = {};
+  // Not while errors are only counted or held back: then they may not be
+  // reported, and checking again is how they are.
+  if (!Ty && !Trap && !Held && Diags.getNumErrors() != Before)
+    Body->get(E).Failed = true;
   // An expression that creates an object of class type: wherever the
   // object ends up, it is destroyed in the end.
   if (Ty && Ty->isRecord() && !isGLValue(E))
@@ -3391,7 +3409,6 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     // precisely.
     Best = Fitting[0];
     bool Valid = true;
-    llvm::SmallPtrSet<Expr *, 4> Reported;
     size_t First = ObjectArgs(Best);
     for (size_t I = 0; I != ArgParams(Best); ++I) {
       QualType ParamTy = Best->getParams()[I]->getType();
@@ -3404,17 +3421,15 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       if ((typeOf(Arg) && !isIntegerLiteralForm(Arg)) ||
           checkExpr(Arg, ParamTy))
         Converted = convertTo(Arg, ParamTy, ConversionSite::Argument);
-      else
-        Reported.insert(Arg);
       if (!Converted)
         Valid = false;
     }
     if (Valid)
       return WithDefaults(Best);
-    // The remaining arguments still get checked, but one that has just
-    // failed is not checked again: its error would be reported twice.
+    // The remaining arguments still get checked (checkExpr skips one that
+    // has just failed).
     for (Expr *Arg : Args)
-      if (!typeOf(Arg) && !Reported.contains(Arg))
+      if (!typeOf(Arg))
         checkExpr(Arg);
     return nullptr;
   }

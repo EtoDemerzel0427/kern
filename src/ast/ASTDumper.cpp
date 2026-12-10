@@ -94,6 +94,8 @@ private:
   }
 
   llvm::raw_ostream &type(const TypeRepr *T) {
+    if (!T)
+      return OS << " <invalid>";
     OS << " '";
     printTypeRepr(T, OS);
     return OS << '\'';

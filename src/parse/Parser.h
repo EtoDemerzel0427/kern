@@ -352,6 +352,11 @@ private:
   CompoundStmt *parseCompoundStmt();
   Stmt *parseIfStmt();
   Stmt *parseStaticAssert();
+  /// Consumes '(' '[' or '{' and everything up to the bracket that closes
+  /// it.
+  void skipBalanced();
+  /// V, marked as a declaration the parser reported an error in.
+  VarDecl *invalidVar(VarDecl *V);
   Stmt *parseWhileStmt();
   Stmt *parseSwitchStmt();
   Stmt *parseUsingEnum();

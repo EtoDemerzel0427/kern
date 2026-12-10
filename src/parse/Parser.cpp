@@ -833,6 +833,23 @@ void Parser::skipToStmtEnd() {
   }
 }
 
+void Parser::skipBalanced() {
+  unsigned Depth = 0;
+  do {
+    if (cur().isOneOf(tok::l_paren, tok::l_square, tok::l_brace))
+      ++Depth;
+    else if (cur().isOneOf(tok::r_paren, tok::r_square, tok::r_brace))
+      --Depth;
+    consume();
+  } while (Depth != 0 && cur().isNot(tok::eof));
+}
+
+VarDecl *Parser::invalidVar(VarDecl *V) {
+  if (V)
+    V->setInvalid();
+  return V;
+}
+
 void Parser::skipToNextTopLevelDecl() {
   unsigned Depth = 0;
   while (cur().isNot(tok::eof)) {
@@ -3563,10 +3580,24 @@ VarDecl *Parser::parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
     errorAtCur("'" + Name.getText() + "(...)' is not a valid initializer; "
                "write '" + Name.getText() + "{...}' or '" + Name.getText() +
                " = ...'");
-    return nullptr;
+    // Read as the braces were meant, so that the name is still declared
+    // (VarDecl::isInvalid) and errors in the arguments are reported.
+    consume();
+    if (!parseCallArgs(Args))
+      return nullptr;
+    Style = VarDecl::InitStyle::Direct;
+    if (!expect(tok::semi, "after variable declaration") && InForInit)
+      return nullptr;
+    return invalidVar(Ctx.create<VarDecl>(
+        Type, Name.getText(), Name.getLocation(), Style,
+        Ctx.copyArray<Expr *>(Args), IsConstexpr, NumLocals++,
+        rangeFrom(Start)));
   } else if (cur().is(tok::l_square)) {
     errorAtCur("C arrays are not part of Kern; use 'std::array<T, N>'");
-    return nullptr;
+    while (cur().is(tok::l_square))
+      skipBalanced();
+    return invalidVar(parseVarDeclAfterName(Start, IsConstexpr, Type, Name,
+                                            InForInit, IsStatic));
   } else if (InForInit && cur().is(tok::colon)) {
     // "for (T x : range)": each time round x is "*<begin>" (RangeForStmt).
     if (IsConstexpr || IsStatic) {

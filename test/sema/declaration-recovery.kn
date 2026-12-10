@@ -1,0 +1,41 @@
+// A declaration with an error the parser reports is kept: its name is
+// declared, so its uses do not each say it is undeclared, and errors in
+// its initializer are still reported. An expression whose error has been
+// reported is not checked again, so the error appears once. clang reports
+// the same errors for the C++ forms of these.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+extern "C" void use(int32_t *p);
+void take(int32_t v);
+
+void cArray() {
+  int32_t a[100] = {};
+// CHECK-DAG: declaration-recovery.kn:[[@LINE-1]]:12: error: C arrays are not part of Kern; use 'std::array<T, N>'
+  use(&a[0]);
+}
+
+void unknownType() {
+  Nope x = missing1;
+// CHECK-DAG: declaration-recovery.kn:[[@LINE-1]]:3: error: unknown type name 'Nope'
+// CHECK-DAG: declaration-recovery.kn:[[@LINE-2]]:12: error: use of undeclared name 'missing1'
+  use(&x);
+  x = 3;
+}
+
+void parens() {
+  int32_t v(3, missing2);
+// CHECK-DAG: declaration-recovery.kn:[[@LINE-1]]:12: error: 'v(...)' is not a valid initializer; write 'v{...}' or 'v = ...'
+// CHECK-DAG: declaration-recovery.kn:[[@LINE-2]]:16: error: use of undeclared name 'missing2'
+  int32_t w = v + 1;
+}
+
+void once() {
+  use(&missing3);
+// CHECK-DAG: declaration-recovery.kn:[[@LINE-1]]:8: error: use of undeclared name 'missing3'
+  take(missing4 + 1);
+// CHECK-DAG: declaration-recovery.kn:[[@LINE-1]]:8: error: use of undeclared name 'missing4'
+}
+
+int32_t global[3];
+// CHECK-DAG: declaration-recovery.kn:[[@LINE-1]]:15: error: C arrays are not part of Kern; use 'std::array<T, N>'
+int32_t main() { return global[0]; }

@@ -280,6 +280,10 @@ private:
   void checkDefaultMemberInits(RecordDecl *R);
   void checkDefaultMemberInitsImpl(RecordDecl *R);
   void checkStaticAssert(StaticAssertStmt *A);
+  /// Checks expressions that nothing gives a type to ("{...}" lists are
+  /// looked into), for the errors in them: the initializer of a
+  /// declaration the parser kept despite an error.
+  void checkStandalone(llvm::ArrayRef<Expr *> Exprs);
   /// The first member that has no value when an object is created without
   /// an initializer ("T x;"), or null if every member has one.
   const FieldDecl *findUninitializedField(const RecordDecl *R) const;

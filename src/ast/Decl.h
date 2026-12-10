@@ -233,6 +233,12 @@ public:
   /// it.
   bool isConstinit() const { return IsConstinit; }
   void setConstinit() { IsConstinit = true; }
+  /// The parser reported an error in the declaration ("Foo x = 1;" with no
+  /// type Foo, "int32_t a[4];") but kept it, so that the name is declared
+  /// and its uses do not each report it as undeclared. The type may be
+  /// null; semantic analysis checks only the initializer.
+  bool isInvalid() const { return Invalid; }
+  void setInvalid() { Invalid = true; }
   /// "static T x = f();" in a function (spec §3.3): one object for the
   /// whole program (for each function made from a template), initialized
   /// the first time control passes the declaration, by one thread while
@@ -285,6 +291,7 @@ private:
   InitStyle Style;
   bool IsConstexpr;
   bool IsConstinit = false;
+  bool Invalid = false;
   bool IsStaticLocal = false;
   bool KeepsTemporaries = false;
   bool IsGlobal = false;

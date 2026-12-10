@@ -53,6 +53,9 @@ struct ExprInfo {
   /// "return local;": the variable is about to be destroyed, so where it
   /// is returned it is an rvalue, as if std::move(local) had been written.
   bool Moved = false;
+  /// Checking the expression reported an error. A null type alone does not
+  /// say so: it is also the type of one not checked yet.
+  bool Failed = false;
 };
 
 /// A conversion through a function of a class that nobody wrote out
