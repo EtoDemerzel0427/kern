@@ -80,9 +80,18 @@ enum class Op : uint8_t {
   /// The address of storage on the stack for one object of type Ty, named
   /// string A; with B > 1, for an array of B of them (the elements of
   /// "{1, 2, 3}" behind a std::initializer_list). One slot per
-  /// instruction, however often it is reached. With Flags = 1 the storage
-  /// holds zero when the function starts.
+  /// instruction, however often it is reached. Flags is a set of bits:
+  /// SlotZeroed, the storage holds zero when the function starts;
+  /// SlotTemporary, it holds a temporary object rather than a variable.
+  /// The storage exists for the whole call. The object in it begins each
+  /// time control gets here, and ends at an End, or when the function
+  /// returns.
   Slot,
+  /// The object in the storage of Slot A ends here: the end of the scope
+  /// of a variable, or of the full expression for a temporary. Using it
+  /// afterwards, through an address kept from before, is an error. Nothing
+  /// happens if control did not get to the Slot this time.
+  End,
   /// The value of type Ty stored at address A.
   Load,
   /// Stores value A of type Ty at address B.
@@ -210,6 +219,8 @@ enum class Op : uint8_t {
 };
 
 inline bool isTerminator(Op O) { return O >= Op::Jump; }
+/// The bits of Inst::Flags of a Slot.
+enum : uint8_t { SlotZeroed = 1, SlotTemporary = 2 };
 /// The spelling of an instruction in the textual form.
 const char *getName(Op O);
 
@@ -387,7 +398,8 @@ public:
   Value function(const FunctionDecl *F);
 
   Value slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry = false,
-             uint32_t Count = 1);
+             uint32_t Count = 1, bool Temporary = false);
+  void end(Value Slot);
   Value load(Value Addr, QualType T);
   void store(Value V, Value Addr, QualType T);
   void zero(Value Addr, QualType T);

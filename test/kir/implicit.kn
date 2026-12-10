@@ -42,17 +42,22 @@ int32_t use(bool c) {
 }
 // CHECK-LABEL: func _K3use.b {
 // CHECK: [[R:%.*]] = slot Res 'r'
+// CHECK: [[I:%.*]] = slot int32_t 'i'
 // CHECK: [[INNER:%.*]] = slot Res 'inner'
 // CHECK: if.then.{{.*}}:
 // CHECK-NEXT: call _K3ResD([[INNER]])
+// CHECK-NEXT: end [[INNER]]
 // CHECK-NEXT: jump for.end
 // CHECK: if.end.{{.*}}:
 // CHECK-NEXT: call _K3ResD([[INNER]])
+// CHECK-NEXT: end [[INNER]]
 // CHECK-NEXT: jump for.inc
 // CHECK: for.end.{{.*}}:
+// CHECK-NEXT: end [[I]]
 // CHECK-NEXT: [[ID:%.*]] = field Res [[R]], id
 // CHECK-NEXT: [[V:%.*]] = load int32_t [[ID]]
 // CHECK-NEXT: call _K3ResD([[R]])
+// CHECK-NEXT: end [[R]]
 // CHECK-NEXT: return [[V]]
 
 // Code behind a return is not part of the function.

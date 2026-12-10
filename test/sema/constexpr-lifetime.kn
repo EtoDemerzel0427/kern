@@ -1,0 +1,97 @@
+// Lifetime while running code at compile time (spec §10): an object ends
+// at the end of its scope, a temporary at the end of its full expression,
+// and using it through an address kept from before is an error, as clang
+// reports it (C++ [basic.life], [expr.const]).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+constexpr int32_t blockScope() {
+  int32_t* p = nullptr;
+  { int32_t x = 1; p = &x; }
+  // CHECK-DAG: :[[@LINE-1]]:13: note: it is declared here
+  return *p;
+  // CHECK-DAG: :[[@LINE-1]]:10: note: the computation stops here
+}
+
+// Each time round the loop, x is a new object.
+constexpr int32_t lastIteration() {
+  int32_t* p = nullptr;
+  int32_t s = 0;
+  for (int32_t i = 0; i < 2; ++i) {
+    int32_t x = i + 10;
+    // CHECK-DAG: :[[@LINE-1]]:13: note: it is declared here
+    if (p != nullptr) s += *p;
+    // CHECK-DAG: :[[@LINE-1]]:28: note: the computation stops here
+    p = &x;
+  }
+  return s;
+}
+
+// The temporary that holds 5 ends with the declaration of r.
+constexpr const int32_t& pick(const int32_t& a) { return a; }
+constexpr int32_t throughTemporary() {
+  const int32_t& r = pick(5);
+  // CHECK-DAG: :[[@LINE-1]]:27: note: it is created here
+  return r;
+  // CHECK-DAG: :[[@LINE-1]]:10: note: the computation stops here
+}
+
+constexpr const int32_t* local() { int32_t x = 3; return &x; }
+// CHECK-DAG: :[[@LINE-1]]:44: note: it is declared here
+constexpr int32_t returnedLocal() { return *local(); }
+// CHECK-DAG: :[[@LINE-1]]:44: note: the computation stops here
+
+constexpr bool pastEnd() {
+  int32_t a = 0;
+  int32_t b = 0;
+  return &a + 1 == &b;
+  // CHECK-DAG: :[[@LINE-1]]:10: note: the computation stops here
+}
+
+constexpr int32_t* escape() { int32_t x = 1; return &x; }
+// CHECK-DAG: :[[@LINE-1]]:39: note: it is declared here
+constexpr int32_t* Escaped = escape();
+// CHECK-DAG: :[[@LINE-1]]:30: error: the value of 'Escaped' has to be a constant, and computing it gives the address of 'x', which does not outlive the computation
+
+// What is fine: a temporary bound to a local reference lives as long as
+// the reference, also when the reference is to a member of it.
+struct Pair {
+  int32_t a;
+  int32_t b;
+};
+constexpr Pair make() { return Pair{7, 8}; }
+constexpr int32_t extended() {
+  const int32_t& r = 5;
+  const int32_t& m = make().b;
+  const Pair& p = make();
+  return r + m + p.a;
+}
+constexpr bool sameObject() {
+  int32_t a = 0;
+  return &a + 1 == &a + 1 && &a != &a + 1;
+}
+// A temporary made in one branch only.
+struct Counted {
+  int32_t v;
+  constexpr ~Counted() {}
+};
+constexpr int32_t pickC(bool c) { return c ? Counted{1}.v : 0; }
+
+int32_t main() {
+  static_assert(extended() == 20);
+  static_assert(sameObject());
+  static_assert(pickC(true) == 1);
+  static_assert(pickC(false) == 0);
+
+  static_assert(blockScope() == 1);
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it reads 'x' after its lifetime ended
+  // CHECK-DAG: :[[@LINE-2]]:17: note: in the call 'blockScope()'
+  static_assert(lastIteration() == 10);
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it reads 'x' after its lifetime ended
+  static_assert(throughTemporary() == 5);
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it reads a temporary object after its lifetime ended
+  static_assert(returnedLocal() == 3);
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it reads 'x' after its lifetime ended
+  static_assert(!pastEnd());
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it compares the address one past the end of 'a' with the address of another object, and C++ leaves open whether they are equal
+  return 0;
+}

@@ -26,6 +26,7 @@ const char *kir::getName(Op O) {
   case Op::AtExit:      return "atexit";
   case Op::Function:    return "function";
   case Op::Slot:        return "slot";
+  case Op::End:         return "end";
   case Op::Load:        return "load";
   case Op::Store:       return "store";
   case Op::Zero:        return "zero";
@@ -266,8 +267,10 @@ void Builder::atExit(const StaticLocalRef &S) {
 }
 
 Value Builder::slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry,
-                   uint32_t Count) {
-  return append({Op::Slot, static_cast<uint8_t>(ZeroOnEntry),
+                   uint32_t Count, bool Temporary) {
+  uint8_t Flags = (ZeroOnEntry ? SlotZeroed : 0) |
+                  (Temporary ? SlotTemporary : 0);
+  return append({Op::Slot, Flags,
                  internType(T), internString(Name), Count > 1 ? Count : 0,
                  0});
 }
@@ -396,6 +399,10 @@ Value Builder::allocate(Value Count, QualType Elem) {
   return append({Op::Allocate, 0, internType(Elem), Count.Id, 0, 0});
 }
 
+void Builder::end(Value Slot) {
+  append({Op::End, 0, 0, Slot.Id, 0, 0});
+}
+
 void Builder::deallocate(Value Addr) {
   append({Op::Deallocate, 0, 0, Addr.Id, 0, 0});
 }
@@ -462,7 +469,8 @@ void Function::print(llvm::raw_ostream &OS) const {
       OS << "  ";
       bool HasValue = !isTerminator(I.Opcode) && I.Opcode != Op::Store &&
                       I.Opcode != Op::Zero && I.Opcode != Op::Copy &&
-                      I.Opcode != Op::Deallocate && I.Opcode != Op::SetVPtr &&
+                      I.Opcode != Op::Deallocate && I.Opcode != Op::End &&
+                      I.Opcode != Op::SetVPtr &&
                       I.Opcode != Op::SetVPtrVTT &&
                       I.Opcode != Op::StaticDone && I.Opcode != Op::AtExit;
       if ((I.Opcode == Op::Call || I.Opcode == Op::CallIndirect) &&
@@ -517,7 +525,9 @@ void Function::print(llvm::raw_ostream &OS) const {
           OS << " x " << I.B;
         if (!Strings[I.A].empty())
           OS << " '" << Strings[I.A] << "'";
-        if (I.Flags)
+        if (I.Flags & SlotTemporary)
+          OS << " temporary";
+        if (I.Flags & SlotZeroed)
           OS << " zeroed";
         break;
       case Op::Load:
@@ -528,6 +538,7 @@ void Function::print(llvm::raw_ostream &OS) const {
         OS << ' ' << TypeName(I.Ty) << " %" << I.A;
         break;
       case Op::Deallocate:
+      case Op::End:
         OS << " %" << I.A;
         break;
       case Op::SetVPtr:

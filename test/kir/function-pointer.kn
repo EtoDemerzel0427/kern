@@ -26,7 +26,7 @@ Unary get() { return square; }
 // name.
 int64_t first(MakeBig m) { return m(1).a; }
 // CHECK-LABEL: func _K5first.pF3Big.i64E {
-// CHECK: [[TMP:%.*]] = slot Big 'tmp'
+// CHECK: [[TMP:%.*]] = slot Big 'tmp' temporary
 // CHECK-NEXT: [[M:%.*]] = load Big(*)(int64_t)
 // CHECK-NEXT: [[ONE:%.*]] = int int64_t 1
 // CHECK-NEXT: call.indirect Big(int64_t) [[M]]([[TMP]], [[ONE]])
@@ -34,6 +34,7 @@ int64_t first(MakeBig m) { return m(1).a; }
 Unary convert() { return [](int32_t x) { return x + 1; }; }
 // CHECK-LABEL: func _K7convert {
 // CHECK: [[C:%.*]] = call [[CONV:_KZ10_K7convertE0_6lambdaocv.*]](%{{.*}})
+// CHECK-NEXT: end %{{.*}}
 // CHECK-NEXT: return [[C]]
 // CHECK: func [[CONV]] {
 // CHECK: [[OP:%.*]] = function [[CALL:_KZ10_K7convertE0_6lambdaocl.*]]

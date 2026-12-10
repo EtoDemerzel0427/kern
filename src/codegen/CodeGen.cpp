@@ -983,7 +983,7 @@ void CodeGen::emitFunction(const kir::Function &F) {
         Slot->setAlignment(std::max(
             Slot->getAlign(), llvm::Align(getLayout(SlotTy).Align)));
       Values[Id] = Slot;
-      if (I.Flags)
+      if (I.Flags & kir::SlotZeroed)
         ZeroedSlots.push_back(Values[Id]);
     }
   for (llvm::Value *Slot : ZeroedSlots)
@@ -1326,6 +1326,12 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     llvm::GlobalVariable *V = getVTT(T->getRecordDecl());
     return B.CreateConstInBoundsGEP2_64(V->getValueType(), V, 0, I.B, "vtt");
   }
+  case Op::End:
+    // The storage stays for the whole call. llvm.lifetime.start/end would
+    // let LLVM share stack space between scopes, but they require every
+    // use to be between the two on every path, which KIR does not promise
+    // (a slot can be used anywhere in the function).
+    return nullptr;
   case Op::Deallocate: {
     llvm::FunctionCallee Free = M->getOrInsertFunction(
         "free", llvm::FunctionType::get(B.getVoidTy(), {B.getPtrTy()}, false));

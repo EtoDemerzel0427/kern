@@ -102,7 +102,8 @@ struct Cell {
 };
 
 struct Allocation {
-  enum Origin : uint8_t { Local, Heap, Constant, String, Result };
+  /// Temporary is a Local that holds a temporary object.
+  enum Origin : uint8_t { Local, Temporary, Heap, Constant, String, Result };
   Origin Kind = Local;
   Cell Root;
   bool Alive = true;
@@ -151,7 +152,10 @@ private:
     const Function *F;
     std::vector<RValue> Regs;
     llvm::ArrayRef<RValue> Args;
-    /// The allocation of each Slot instruction reached so far.
+    /// The allocation of the object each Slot instruction made last. Each
+    /// time control gets to the Slot again, a new object begins in a new
+    /// allocation, so that an address kept from before is of an object
+    /// whose lifetime is over.
     llvm::DenseMap<uint32_t, uint32_t> Slots;
     /// The call that made this frame, in the frame below.
     llvm::SMLoc CallLoc;
@@ -212,11 +216,23 @@ private:
   void zeroCell(Cell &C);
   uint32_t allocate(Allocation::Origin Kind, Cell Root, llvm::StringRef Name,
                     llvm::SMLoc Loc);
+  /// The lifetime of the object in allocation Id is over.
+  void kill(uint32_t Id) {
+    Allocs[Id].Alive = false;
+    Allocs[Id].Root = Cell(); // nothing reads it again
+  }
   /// The object P points to; null after reporting why there is none.
   /// Writing makes the member of a union on the way the active one.
   Cell *navigate(const Pointer &P, bool Write, const char *What);
   /// For a pointer to an element of an array: the array and the index.
   Cell *arrayOf(const Pointer &P, uint32_t &Index);
+  /// Whether P points one past the end of an object or an array.
+  bool isPastEnd(const Pointer &P) {
+    uint32_t Index;
+    if (const Cell *A = arrayOf(P, Index))
+      return Index == A->Elems.size();
+    return P.PastEnd;
+  }
   bool fromConstValue(const ConstValue *V, QualType T, Cell &Out);
   const ConstValue *toConstValue(const Cell &C, QualType T);
   const ConstValue *toConstValue(const RValue &V, QualType T);
@@ -340,8 +356,9 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const char *What) {
       fail(llvm::Twine(What) + " " + A.Name +
            " after its lifetime ended");
     if (A.Loc.isValid())
-      noteAt(A.Loc, A.Kind == Allocation::Heap ? "it was allocated here"
-                                               : "it is declared here");
+      noteAt(A.Loc, A.Kind == Allocation::Heap        ? "it was allocated here"
+                    : A.Kind == Allocation::Temporary ? "it is created here"
+                                                      : "it is declared here");
     return nullptr;
   }
   if (Write && A.ReadOnly) {
@@ -591,6 +608,24 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
     C->Digits = Ctx.copyString(Bytes);
     return C;
   }
+  // The objects of the computation itself are gone once it is over.
+  if (!V.P.Fn && (A.Kind == Allocation::Local ||
+                  A.Kind == Allocation::Temporary ||
+                  A.Kind == Allocation::Result)) {
+    fail("gives the address of " + describe(V.P) +
+         ", which does not outlive the computation");
+    if (A.Loc.isValid())
+      noteAt(A.Loc, A.Kind == Allocation::Temporary ? "it is created here"
+                                                    : "it is declared here");
+    return nullptr;
+  }
+  if (!V.P.Fn && A.Kind == Allocation::Heap) {
+    fail("gives the address of memory from 'std::allocate', which is freed "
+         "before the computation ends");
+    if (A.Loc.isValid())
+      noteAt(A.Loc, "it was allocated here");
+    return nullptr;
+  }
   fail("gives a pointer to " +
        (V.P.Fn ? std::string("a function") : describe(V.P)) +
        ", and a constant that holds such a pointer is not implemented yet");
@@ -752,6 +787,18 @@ bool Interp::compare(Op O, const RValue &L, const RValue &R, QualType T,
     }
   } else if (L.K == RValue::Ptr) {
     if (O == Op::Eq || O == Op::Ne) {
+      // One past the end of an object may or may not be where another
+      // object starts: C++ leaves the answer open, so it is no constant.
+      if (L.P.Alloc != R.P.Alloc && !L.P.isNull() && !R.P.isNull() &&
+          !L.P.Fn && !R.P.Fn && (isPastEnd(L.P) || isPastEnd(R.P)))
+      {
+        const Pointer &End = isPastEnd(L.P) ? L.P : R.P;
+        const std::string &Name = Allocs[End.Alloc].Name;
+        return fail("compares the address one past the end of " +
+                    (End.Path.empty() ? Name : "an array in " + Name) +
+                    " with the address of another object, and C++ leaves "
+                    "open whether they are equal");
+      }
       Result = (L.P == R.P) == (O == Op::Eq);
     } else {
       // Only positions in one array are ordered.
@@ -950,7 +997,7 @@ bool Interp::call(const FunctionDecl *Callee, const Function *F,
   Stack.pop_back();
   // The local variables of the function end with it.
   for (const auto &Entry : Fr.Slots)
-    Allocs[Entry.second].Alive = false;
+    kill(Entry.second);
   return Ok;
 }
 
@@ -997,6 +1044,25 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
 bool Interp::execute(Frame &Fr, RValue &Result) {
   const Function &F = *Fr.F;
   Fr.Regs.assign(F.getNumInsts(), RValue());
+  // Storage that holds zero from the start of the call exists before
+  // control gets to its Slot (a flag that says whether a temporary was
+  // made is read where the temporary may not have been).
+  for (uint32_t Id = 1; Id < F.getNumInsts(); ++Id) {
+    const Inst &I = F.getInst({Id});
+    if (I.Opcode != Op::Slot || !(I.Flags & SlotZeroed))
+      continue;
+    QualType T = F.getType(I.Ty);
+    Cell C = I.B > 1 ? makeArray(T, I.B) : makeCell(T);
+    zeroCell(C);
+    uint32_t A = allocate(Allocation::Local, std::move(C),
+                          "'" + F.getString(I.A).str() + "'", F.getLoc({Id}));
+    Fr.Slots[Id] = A;
+    Pointer P;
+    P.Alloc = A;
+    if (I.B > 1)
+      P.Path.push_back(0);
+    Fr.Regs[Id] = RValue::pointer(P);
+  }
   Block Cur{0}, Prev;
   while (true) {
     if (++Steps > Limits.Steps)
@@ -1123,24 +1189,34 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
   //===--- Memory -------------------------------------------------------===//
   case Op::Slot: {
     Cell C = I.B > 1 ? makeArray(T, I.B) : makeCell(T);
-    if (I.Flags == 1)
+    if (I.Flags & SlotZeroed) {
+      // Made when the frame started (execute); zero again.
       zeroCell(C);
-    std::string Name = "'" + F.getString(I.A).str() + "'";
-    if (F.getString(I.A).empty())
-      Name = "a temporary object";
-    auto [It, New] = Fr.Slots.try_emplace(V.Id, 0);
-    if (New) {
-      It->second = allocate(Allocation::Local, std::move(C), Name, CurLoc);
-    } else {
-      // Reached again, in a loop: the same storage, a new object.
-      Allocs[It->second].Root = std::move(C);
-      Allocs[It->second].Alive = true;
+      Allocs[Fr.Slots[V.Id]].Root = std::move(C);
+      return true;
     }
+    bool Temp = I.Flags & SlotTemporary;
+    std::string Name = Temp || F.getString(I.A).empty()
+                           ? std::string("a temporary object")
+                           : "'" + F.getString(I.A).str() + "'";
+    // Reached again, in a loop: the object from before is over (if an End
+    // has not said so already), and a new one begins.
+    auto [It, New] = Fr.Slots.try_emplace(V.Id, 0);
+    if (!New)
+      kill(It->second);
+    It->second = allocate(Temp ? Allocation::Temporary : Allocation::Local,
+                          std::move(C), Name, CurLoc);
     Pointer P;
     P.Alloc = It->second;
     if (I.B > 1)
       P.Path.push_back(0);
     Out = RValue::pointer(P);
+    return true;
+  }
+  case Op::End: {
+    auto It = Fr.Slots.find(I.A);
+    if (It != Fr.Slots.end() && Allocs[It->second].Alive)
+      kill(It->second);
     return true;
   }
   case Op::Load: {

@@ -168,6 +168,10 @@ private:
     /// For a base with virtual bases, in a destructor: the part of the
     /// VTT its destructor gets, which then leaves its virtual bases alone.
     Value VTT = Value();
+    /// A slot whose object ends here, after it is destroyed (kir::Op::End):
+    /// Addr for a variable or a temporary in a slot of its own. No value
+    /// for a part of an object.
+    Value Storage = Value();
   };
   static bool needsDestruction(QualType T) {
     return T->isRecord() && T->getRecordDecl()->needsDestruction();
@@ -203,8 +207,23 @@ private:
     emitCleanupsTo(Depth);
     Cleanups.truncate(Depth);
   }
-  /// Registers a temporary that was just created.
-  void pushTemporary(Value Addr, QualType T);
+  /// Registers a temporary that was just created. With OwnsStorage, Addr
+  /// is a slot of its own (tempSlot), whose object ends with it.
+  void pushTemporary(Value Addr, QualType T, bool OwnsStorage = true);
+  /// Registers the end of a variable's object at the end of its scope,
+  /// after it is destroyed if it needs that.
+  void pushLocal(Value Slot, QualType T) {
+    Cleanups.push_back({Slot, T, {}, 0, 1, {}, Slot});
+  }
+  /// Storage for variable V, which says where V is declared.
+  Value varSlot(QualType T, const VarDecl *V) {
+    AtLoc Here(B, V->getNameLoc());
+    return B.slot(T, V->getName());
+  }
+  /// Storage for a temporary object.
+  Value tempSlot(QualType T, llvm::StringRef Name, uint32_t Count = 1) {
+    return B.slot(T, Name, /*ZeroOnEntry=*/false, Count, /*Temporary=*/true);
+  }
   /// A full expression: a whole expression statement, initializer or
   /// condition. Temporaries created while it is evaluated are destroyed
   /// when it ends, as in C++.
@@ -771,7 +790,7 @@ void Lowerer::Impl::emitAssign(Value Dest, Value Src, QualType T, bool IsMove) {
     llvm::SmallVector<Value, 3> Args;
     if (returnsIndirectly(Op)) {
       // An operator= that returns an object: nobody looks at it here.
-      Value Result = B.slot(Op->getReturnType(), "tmp");
+      Value Result = tempSlot(Op->getReturnType(), "tmp");
       pushTemporary(Result, Op->getReturnType());
       Args.push_back(Result);
     }
@@ -896,25 +915,27 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
     // at the end of this declaration, so the reference keeps its own copy
     // of the member (moved out of the temporary).
     bool IsTemporaryMember = isXValue(Init) && isa<MemberExpr>(Init);
-    if ((!isGLValue(Init) || IsTemporaryMember) && isAggregate(InitTy)) {
-      // "const T& r = T{...};" The temporary lives as long as the
-      // reference does (lifetime extension), so it is created and
-      // destroyed like a local variable.
-      Value Slot = B.slot(InitTy, V->getName());
+    if (!isGLValue(Init) || IsTemporaryMember) {
+      // "const T& r = T{...};", "const int32_t& r = 5;" The temporary
+      // lives as long as the reference does (lifetime extension), so it is
+      // created and destroyed like a local variable.
+      Value Slot = varSlot(InitTy, V);
       {
         FullExpr Scope(*this, Keep);
-        emitAggregate(Init, Slot);
+        if (isAggregate(InitTy))
+          emitAggregate(Init, Slot);
+        else
+          B.store(emitRValue(Init), Slot, InitTy);
       }
       Locals[V] = Slot;
-      if (needsDestruction(InitTy))
-        Cleanups.push_back({Slot, InitTy, {}});
+      pushLocal(Slot, InitTy);
       return;
     }
     FullExpr Scope(*this, Keep);
     Locals[V] = emitReferenceBinding(Init);
     return;
   }
-  Value Slot = B.slot(T, V->getName());
+  Value Slot = varSlot(T, V);
   Locals[V] = Slot;
 
   // A constant whose value was worked out while compiling is not
@@ -929,10 +950,12 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
       B.store(B.constInt(T.withoutConst(),
                          C->TheKind == ConstValue::Int ? C->Int64 : 0),
               Slot, T);
+      pushLocal(Slot, T);
       return;
     }
     if (R->isFloating() && C->TheKind == ConstValue::Float) {
       B.store(B.constFloat(T.withoutConst(), C->Digits), Slot, T);
+      pushLocal(Slot, T);
       return;
     }
   }
@@ -949,9 +972,9 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
     else
       B.zero(Slot, T); // T x{};
   }
-  // Registered only now: the variable exists once its initializer is done.
-  if (needsDestruction(T))
-    Cleanups.push_back({Slot, T, {}});
+  // Registered only now: the variable is destroyed only once its
+  // initializer is done.
+  pushLocal(Slot, T);
 }
 
 void Lowerer::Impl::emitVirtualBaseInits(
@@ -1378,31 +1401,41 @@ void Lowerer::Impl::emitCleanup(const Cleanup &C) {
       forEachElement(C.Addr, C.Ty, C.Count, /*Reverse=*/true,
                      [&](Value A) { emitDestroy(A, C.Ty); });
   };
-  if (!C.Flag) {
+  if (!C.Ty || !needsDestruction(C.Ty)) {
+    // Nothing to destroy.
+  } else if (!C.Flag) {
     Destroy();
-    return;
+  } else {
+    Block DestroyBlock = B.createBlock("cleanup");
+    Block Done = B.createBlock("cleanup.done");
+    B.branch(B.load(C.Flag, Bool), DestroyBlock, Done);
+    B.setInsertPoint(DestroyBlock);
+    Destroy();
+    // Reset for the next time this expression runs, in a loop for example.
+    B.store(B.constInt(Bool, 0), C.Flag, Bool);
+    B.jump(Done);
+    B.setInsertPoint(Done);
   }
-  Block DestroyBlock = B.createBlock("cleanup");
-  Block Done = B.createBlock("cleanup.done");
-  B.branch(B.load(C.Flag, Bool), DestroyBlock, Done);
-  B.setInsertPoint(DestroyBlock);
-  Destroy();
-  // Reset for the next time this expression runs, in a loop for example.
-  B.store(B.constInt(Bool, 0), C.Flag, Bool);
-  B.jump(Done);
-  B.setInsertPoint(Done);
+  // Then the object ends. For a temporary that may not have been made the
+  // End is reached all the same; it does nothing then.
+  if (C.Storage)
+    B.end(C.Storage);
 }
 
-void Lowerer::Impl::pushTemporary(Value Addr, QualType T) {
-  if (!needsDestruction(T))
+void Lowerer::Impl::pushTemporary(Value Addr, QualType T, bool OwnsStorage) {
+  Value Storage = OwnsStorage ? Addr : Value();
+  if (!needsDestruction(T)) {
+    if (Storage)
+      Temporaries.push_back({Addr, T, {}, 0, 1, {}, Storage});
     return;
+  }
   Value Flag;
   if (ConditionalDepth != 0) {
     // The flag is false when the function starts.
     Flag = B.slot(Bool, "cleanup.active", /*ZeroOnEntry=*/true);
     B.store(B.constInt(Bool, 1), Flag, Bool);
   }
-  Temporaries.push_back({Addr, T, Flag});
+  Temporaries.push_back({Addr, T, Flag, 0, 1, {}, Storage});
 }
 
 //===----------------------------------------------------------------------===//
@@ -1479,18 +1512,24 @@ void Lowerer::Impl::emitBracedList(const InitListExpr *E, const ListInit &L,
   if (Elems.empty()) {
     First = B.constNull();
   } else {
-    First = B.slot(L.ElemTy, "list", /*ZeroOnEntry=*/false, Elems.size());
+    First = tempSlot(L.ElemTy, "list", Elems.size());
+    // The array ends after its elements are destroyed.
+    Temporaries.push_back({First, QualType(), {}, 0, 1, {}, First});
     for (size_t I = 0; I != Elems.size(); ++I) {
       Value Addr = I == 0 ? First
                           : B.offset(First, B.constInt(Int64, I), L.ElemTy);
       emitInit(Elems[I], Addr, L.ElemTy);
       // Destroyed with the other temporaries, last element first; an
       // early return out of a later element destroys those made so far.
-      pushTemporary(Addr, L.ElemTy);
+      pushTemporary(Addr, L.ElemTy, /*OwnsStorage=*/false);
     }
   }
   const RecordDecl *List = L.ListTy->getRecordDecl();
-  Value View = L.Ctor ? B.slot(L.ListTy, "list.view") : Dest;
+  Value View = Dest;
+  if (L.Ctor) {
+    View = tempSlot(L.ListTy, "list.view");
+    pushTemporary(View, L.ListTy);
+  }
   QualType PtrTy = List->getFields()[0]->getType();
   QualType SizeTy = List->getFields()[1]->getType();
   B.store(First, B.field(View, L.ListTy, 0), PtrTy);
@@ -1523,7 +1562,7 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
       if (isGLValue(Args[0])) {
         Src = emitLValue(Args[0]);
       } else {
-        Src = B.slot(typeOf(Args[0]), "slice.tmp");
+        Src = tempSlot(typeOf(Args[0]), "slice.tmp");
         emitAggregate(Args[0], Src);
         pushTemporary(Src, typeOf(Args[0]));
       }
@@ -1704,7 +1743,7 @@ Value Lowerer::Impl::emitUserConversion(const Expr *E, const UserConversion &C,
   QualType Result = Fn->isConstructor() ? C.Ty : Fn->getReturnType();
   bool ResultIsTemporary = false;
   if (isAggregate(Result) && !Dest) {
-    Dest = B.slot(Result, "tmp");
+    Dest = tempSlot(Result, "tmp");
     ResultIsTemporary = true;
   }
   Value Call;
@@ -1863,7 +1902,7 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
 Value Lowerer::Impl::emitObjectAddress(const Expr *E) {
   if (isGLValue(E))
     return emitLValue(E);
-  Value Temp = B.slot(typeOf(E), "tmp");
+  Value Temp = tempSlot(typeOf(E), "tmp");
   emitAggregate(E, Temp);
   pushTemporary(Temp, typeOf(E));
   return Temp;
@@ -1878,8 +1917,9 @@ Value Lowerer::Impl::emitReferenceBinding(const Expr *E) {
     return Object;
   }
   // "const int32_t& r = 5": the value needs an object to live in.
-  Value Temp = B.slot(typeOf(E), "ref.tmp");
+  Value Temp = tempSlot(typeOf(E), "ref.tmp");
   B.store(emitRValue(E), Temp, typeOf(E));
+  pushTemporary(Temp, typeOf(E));
   return Temp;
 }
 
@@ -2464,7 +2504,7 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
   if (returnsIndirectly(Decl)) {
     // The result needs storage even if the caller ignores it.
     if (!Dest) {
-      Dest = B.slot(Decl->getReturnType(), "tmp");
+      Dest = tempSlot(Decl->getReturnType(), "tmp");
       ResultIsTemporary = true;
     }
     Args.push_back(Dest);
@@ -2528,7 +2568,7 @@ Value Lowerer::Impl::emitIndirectCall(const CallExpr *E, Value Dest) {
   bool ResultIsTemporary = false;
   if (Ret->isRecord()) {
     if (!Dest) {
-      Dest = B.slot(Ret, "tmp");
+      Dest = tempSlot(Ret, "tmp");
       ResultIsTemporary = true;
     }
     Args.push_back(Dest);
@@ -2565,7 +2605,7 @@ void Lowerer::Impl::emitCallArgs(llvm::ArrayRef<QualType> Params,
       // Pass by value: the callee gets its own object, built in a slot of
       // this frame. It is a temporary of the caller, which destroys it at
       // the end of the full expression; the callee never does.
-      Value Copy = B.slot(typeOf(Arg), "arg");
+      Value Copy = tempSlot(typeOf(Arg), "arg");
       emitAggregate(Arg, Copy);
       pushTemporary(Copy, typeOf(Arg));
       Out.push_back(Copy);
@@ -2608,7 +2648,7 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
   bool ResultIsTemporary = false;
   if (returnsIndirectly(Decl)) {
     if (!Dest) {
-      Dest = B.slot(Decl->getReturnType(), "tmp");
+      Dest = tempSlot(Decl->getReturnType(), "tmp");
       ResultIsTemporary = true;
     }
     Args.push_back(Dest);
