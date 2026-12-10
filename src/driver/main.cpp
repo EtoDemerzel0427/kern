@@ -114,6 +114,12 @@ llvm::cl::opt<bool> NoStrictAliasing(
     llvm::cl::desc("Do not optimize on the rule that an object is only "
                    "accessed as its own type"));
 
+// For testing the compiler: shows reads of an object's storage after its
+// end (CodeGenOptions::PoisonEnded).
+llvm::cl::opt<bool> PoisonEnded(
+    "fpoison-ended-objects", llvm::cl::Hidden,
+    llvm::cl::desc("Fill the storage of an object with 0xAA where it ends"));
+
 llvm::cl::opt<std::string> StdDir(
     "std-dir",
     llvm::cl::desc("Where the standard library is (default: lib/kern/std "
@@ -232,7 +238,8 @@ int main(int argc, char **argv) {
   if (!Stops && (!NoCache || !CacheDir.empty()))
     Program.enableCache(CacheDir,
                         "O" + std::to_string(OptLevel) +
-                            (NoStrictAliasing ? "-no-strict-aliasing" : ""),
+                            (NoStrictAliasing ? "-no-strict-aliasing" : "") +
+                            (PoisonEnded ? "-poison-ended" : ""),
                         getCompilerID(argv[0]));
   if (StdDir.empty()) {
     llvm::SmallString<128> Dir(
@@ -384,7 +391,10 @@ int main(int argc, char **argv) {
     std::unique_ptr<llvm::Module> M = kern::generateIR(
         J.KIR, LLVMCtx,
         Mod->isRoot() ? std::string(InputFile) : Mod->getName(), *TM,
-        /*StrictAliasing=*/OptLevel > 0 && !NoStrictAliasing);
+        kern::CodeGenOptions{
+            /*StrictAliasing=*/OptLevel > 0 && !NoStrictAliasing,
+            /*LifetimeMarkers=*/OptLevel > 0 && !PoisonEnded,
+            /*PoisonEnded=*/PoisonEnded});
     // The functions this module defines are in no other module's list.
     J.KIR.Functions.clear();
     {

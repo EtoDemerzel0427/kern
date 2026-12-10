@@ -25,9 +25,9 @@ namespace {
 class CodeGen {
 public:
   CodeGen(llvm::LLVMContext &Context, llvm::StringRef ModuleName,
-          const llvm::TargetMachine &TM, bool StrictAliasing)
+          const llvm::TargetMachine &TM, const CodeGenOptions &Opts)
       : Context(Context), M(std::make_unique<llvm::Module>(ModuleName, Context)),
-        B(Context), StrictAliasing(StrictAliasing) {
+        B(Context), Opts(Opts) {
     // The data layout tells LLVM the size and alignment of every type on
     // this target; without it pointer arithmetic could not be lowered.
     M->setDataLayout(TM.createDataLayout());
@@ -203,7 +203,7 @@ private:
 
   llvm::DenseMap<const RecordDecl *, LoweredRecord> BaseTypes;
   llvm::DenseMap<const RecordDecl *, LoweredRecord> CompleteTypes;
-  bool StrictAliasing;
+  CodeGenOptions Opts;
   llvm::MDNode *ByteNode = nullptr;
   llvm::StringMap<llvm::MDNode *> ScalarNodes;
   llvm::DenseMap<const RecordDecl *, llvm::MDNode *> RecordNodes;
@@ -657,7 +657,7 @@ llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
 }
 
 llvm::MDNode *CodeGen::accessTag(QualType T, uint32_t AddrInst) {
-  if (!StrictAliasing || (T && T->isRecord()))
+  if (!Opts.StrictAliasing || (T && T->isRecord()))
     return nullptr;
   llvm::MDBuilder MD(Context);
   llvm::MDNode *Access = scalarNode(T);
@@ -1003,7 +1003,11 @@ void CodeGen::emitFunction(const kir::Function &F) {
       const kir::Inst &I = F.getInst({Id});
       switch (I.Opcode) {
       case Op::Slot:
-        break; // made above
+        // Made above; the object begins here. A zeroed slot is in use
+        // from the start of the call, so it has no markers.
+        if (Opts.LifetimeMarkers && !(I.Flags & kir::SlotZeroed))
+          B.CreateLifetimeStart(Values[Id]);
+        break;
       case Op::Phi: {
         // The values that arrive may not exist yet: filled in below.
         auto *Phi = B.CreatePHI(valueType(F.getType(I.Ty)), I.B);
@@ -1326,12 +1330,20 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     llvm::GlobalVariable *V = getVTT(T->getRecordDecl());
     return B.CreateConstInBoundsGEP2_64(V->getValueType(), V, 0, I.B, "vtt");
   }
-  case Op::End:
-    // The storage stays for the whole call. llvm.lifetime.start/end would
-    // let LLVM share stack space between scopes, but they require every
-    // use to be between the two on every path, which KIR does not promise
-    // (a slot can be used anywhere in the function).
+  case Op::End: {
+    // KIR promises that the storage is not used again until control gets
+    // back to the Slot (spec §KIR), which is what LLVM needs of
+    // lifetime.end. If control never got to the Slot this time, the
+    // storage is dead already and marking it dead again does nothing.
+    auto *Slot = llvm::cast<llvm::AllocaInst>(A);
+    if (Opts.PoisonEnded)
+      B.CreateMemSet(Slot, B.getInt8(0xAA),
+                     B.getInt64(*Slot->getAllocationSize(M->getDataLayout())),
+                     Slot->getAlign(), /*isVolatile=*/true);
+    else if (Opts.LifetimeMarkers)
+      B.CreateLifetimeEnd(Slot);
     return nullptr;
+  }
   case Op::Deallocate: {
     llvm::FunctionCallee Free = M->getOrInsertFunction(
         "free", llvm::FunctionType::get(B.getVoidTy(), {B.getPtrTy()}, false));
@@ -1773,6 +1785,6 @@ std::unique_ptr<llvm::Module> CodeGen::run(const kir::Module &Mod) {
 std::unique_ptr<llvm::Module>
 kern::generateIR(const kir::Module &Mod, llvm::LLVMContext &Context,
                  llvm::StringRef ModuleName, const llvm::TargetMachine &TM,
-                 bool StrictAliasing) {
-  return CodeGen(Context, ModuleName, TM, StrictAliasing).run(Mod);
+                 const CodeGenOptions &Opts) {
+  return CodeGen(Context, ModuleName, TM, Opts).run(Mod);
 }

@@ -1,0 +1,48 @@
+// Where an object begins and ends in KIR (slot, end) becomes
+// llvm.lifetime.start/end when optimizing, so objects whose lifetimes do
+// not overlap share stack space, as with clang. Without optimization
+// nothing is gained, so there are none. -fpoison-ended-objects fills the
+// storage at the end instead, for finding reads after it.
+// RUN: %kernc -O1 --emit-llvm %s | FileCheck %s --check-prefix=O1
+// RUN: %kernc -O0 --emit-llvm %s | FileCheck %s --check-prefix=O0
+// RUN: %kernc -O0 -fpoison-ended-objects --emit-llvm %s | FileCheck %s --check-prefix=POISON
+
+struct Big { int64_t a; int64_t b; int64_t c; int64_t d; int64_t e; int64_t f; int64_t g; int64_t h; };
+extern "C" void use(Big *p);
+
+export void two() {
+  {
+    Big x{};
+    use(&x);
+  }
+  {
+    Big y{};
+    use(&y);
+  }
+}
+// O1-LABEL: define void @_K3two()
+// O1:       call void @llvm.lifetime.start.p0(ptr nonnull %x)
+// O1:       call void @use(ptr {{.*}}%x)
+// O1-NEXT:  call void @llvm.lifetime.end.p0(ptr nonnull %x)
+// O1-NEXT:  call void @llvm.lifetime.start.p0(ptr nonnull %y)
+// O1:       call void @use(ptr {{.*}}%y)
+// O1-NEXT:  call void @llvm.lifetime.end.p0(ptr nonnull %y)
+
+// Each iteration's object begins and ends again.
+export void loop(int32_t n) {
+  for (int32_t i = 0; i < n; ++i) {
+    Big z{};
+    use(&z);
+  }
+}
+// O1-LABEL: define void @_K4loop.i32(
+// O1:       call void @llvm.lifetime.start.p0(ptr nonnull %z)
+// O1:       call void @use(ptr {{.*}}%z)
+// O1-NEXT:  call void @llvm.lifetime.end.p0(ptr nonnull %z)
+
+// O0-NOT: llvm.lifetime
+
+// POISON-LABEL: define void @_K3two()
+// POISON:       call void @use(ptr %x)
+// POISON-NEXT:  call void @llvm.memset.p0.i64(ptr align 8 %x, i8 -86, i64 64, i1 true)
+// POISON-NOT:   llvm.lifetime

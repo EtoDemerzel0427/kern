@@ -26,14 +26,27 @@ struct Module;
 /// divisor is built from one that is undefined for it, which attributes a
 /// call needs.
 ///
-/// With StrictAliasing every read and write of memory says which type it
-/// accesses, so that LLVM can use the rule of spec §11: an object is only
-/// accessed as its own type. Nothing is gained from that without
-/// optimization.
+/// What the generated IR tells LLVM beyond what the program does.
+struct CodeGenOptions {
+  /// Every read and write of memory says which type it accesses, so that
+  /// LLVM can use the rule of spec §11: an object is only accessed as its
+  /// own type. Nothing is gained from that without optimization.
+  bool StrictAliasing = false;
+  /// llvm.lifetime.start at each KIR slot and llvm.lifetime.end at each
+  /// end, so that objects whose lifetimes do not overlap can share stack
+  /// space. Nothing is gained from that without optimization.
+  bool LifetimeMarkers = false;
+  /// For testing the compiler: an end fills the storage with 0xAA instead
+  /// of telling LLVM it is dead, so a read after the end gives garbage
+  /// that shows up in the output, where with LifetimeMarkers it would be
+  /// undefined behavior that may go unnoticed.
+  bool PoisonEnded = false;
+};
+
 std::unique_ptr<llvm::Module>
 generateIR(const kir::Module &Mod, llvm::LLVMContext &Context,
            llvm::StringRef ModuleName, const llvm::TargetMachine &TM,
-           bool StrictAliasing);
+           const CodeGenOptions &Opts);
 
 //===--- Backend.cpp: everything after the IR exists ------------------------===//
 

@@ -15,8 +15,17 @@ config.test_exec_root = os.path.join(config.kern_obj_root, "test")
 # Tests do not share a build cache: it would be written into the source
 # tree, and one test's leftovers could change what another test does. A
 # test of the cache itself passes --cache-dir, which turns it back on.
+#
+# --param kernc_flags="..." puts more flags before each test's own, to run
+# the whole suite another way: -O2, or -fpoison-ended-objects to show reads
+# of storage after the end of its object. A test's own -O still wins.
 config.substitutions.append(
-    ("%kernc", os.path.join(config.kern_tools_dir, "kernc") + " --no-cache")
+    (
+        "%kernc",
+        os.path.join(config.kern_tools_dir, "kernc")
+        + " --no-cache "
+        + lit_config.params.get("kernc_flags", ""),
+    )
 )
 
 # FileCheck, not and friends come from LLVM's bin directory.
