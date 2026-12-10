@@ -1,0 +1,20 @@
+// An interface of another module as a base after the first (spec §5.7):
+// that module calls through it and destroys the object through it. A new
+// virtual function in the interface changes its table, so the module
+// that implements it is compiled again.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/interfaces/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling io
+// COLD-DAG:  compiling (root)
+// FIRST:     5
+// FIRST-NEXT: ~Summer 10
+
+// RUN: cp %S/Inputs/interfaces-edits/sink-weight.kn %t/src/io/sink.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN-DAG:  compiling io
+// AGAIN-DAG:  compiling (root)
+// SECOND:     105
+// SECOND-NEXT: ~Summer 10

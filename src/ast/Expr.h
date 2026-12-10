@@ -68,6 +68,7 @@ enum class CastKind : uint8_t {
   Static,     // static_cast<T>(x)
   Reinterpret,
   Const,
+  Dynamic, // dynamic_cast<void*>(p) only
 };
 
 const char *getSpelling(UnaryOp Op);
@@ -670,6 +671,7 @@ enum class TypeTrait : uint8_t {
   IsTriviallyDestructible, // std::is_trivially_destructible_v<T>
   IsSame,                  // std::is_same_v<A, B>, std::same_as<A, B>
   IsConvertible,           // std::convertible_to<From, To>
+  IsPolymorphic,           // std::is_polymorphic_v<T>
 };
 
 /// The spelling of a trait, as in source.
@@ -677,7 +679,7 @@ inline const char *getSpelling(TypeTrait T) {
   static const char *const Names[] = {
       "sizeof", "alignof", "std::is_trivially_copyable_v",
       "std::is_trivially_destructible_v", "std::is_same_v",
-      "std::convertible_to"};
+      "std::convertible_to", "std::is_polymorphic_v"};
   return Names[static_cast<unsigned>(T)];
 }
 

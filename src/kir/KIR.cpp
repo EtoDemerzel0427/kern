@@ -30,6 +30,8 @@ const char *kir::getName(Op O) {
   case Op::Zero:        return "zero";
   case Op::Copy:        return "copy";
   case Op::Field:       return "field";
+  case Op::Outer:       return "outer";
+  case Op::CompleteObject: return "complete";
   case Op::Offset:      return "offset";
   case Op::PtrDiff:     return "ptrdiff";
   case Op::Neg:         return "neg";
@@ -272,6 +274,14 @@ Value Builder::field(Value Object, QualType Class, unsigned Index) {
   return append({Op::Field, 0, internType(Class), Object.Id, Index, 0});
 }
 
+Value Builder::completeObject(Value Object, QualType Class) {
+  return append({Op::CompleteObject, 0, internType(Class), Object.Id, 0, 0});
+}
+
+Value Builder::outer(Value Base, QualType Class, unsigned Index) {
+  return append({Op::Outer, 0, internType(Class), Base.Id, Index, 0});
+}
+
 Value Builder::offset(Value Addr, Value Count, QualType Elem) {
   return append({Op::Offset, 0, internType(Elem), Addr.Id, Count.Id, 0});
 }
@@ -321,9 +331,17 @@ Value Builder::call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
 void Builder::setVPtr(Value Object, QualType Class) {
   // The table names its functions: they are used wherever it is, and a
   // function made from a template goes with the module that uses it.
-  for (const FunctionDecl *F : Class->getRecordDecl()->getVTable())
+  const RecordDecl *R = Class->getRecordDecl();
+  for (const FunctionDecl *F : R->getVTable())
     if (!F->isPure())
       internCallee(F);
+  llvm::SmallVector<RecordDecl::SecondaryVPtr, 2> Secondary;
+  R->getSecondaryVPtrs(Secondary);
+  for (const RecordDecl::SecondaryVPtr &S : Secondary)
+    for (const FunctionDecl *F : S.Class->getVTable())
+      if (const FunctionDecl *Final = R->getFinalOverrider(F);
+          !Final->isPure())
+        internCallee(Final);
   append({Op::SetVPtr, 0, internType(Class), Object.Id, 0, 0});
 }
 
@@ -475,14 +493,18 @@ void Function::print(llvm::raw_ostream &OS) const {
         OS << " %" << I.A;
         break;
       case Op::SetVPtr:
+      case Op::CompleteObject:
         OS << ' ' << TypeName(I.Ty) << " %" << I.A;
         break;
-      case Op::Field: {
+      case Op::Field:
+      case Op::Outer: {
         const RecordDecl *R = Types[I.Ty]->getRecordDecl();
         const FieldDecl *Member = R->getFields()[I.B];
         OS << ' ' << TypeName(I.Ty) << " %" << I.A << ", ";
-        if (Member->isBase())
+        if (Member->isBase() && Member->getIndex() == 0)
           OS << "base";
+        else if (Member->isBase())
+          OS << "base." << Member->getIndex();
         else
           OS << Member->getName();
         break;

@@ -1,0 +1,31 @@
+// KIR of several bases (spec §5.7): a base after the first is a member
+// elsewhere than the start, so converting to it takes its address, a
+// pointer stays null if it was, and a cast back goes out of it.
+// RUN: %kernc --dump-kir %s | FileCheck %s
+
+struct Data { int32_t x = 0; };
+struct IShape {
+  virtual int32_t area() const = 0;
+  int32_t twice() const { return area() * 2; }
+};
+struct Square : Data, IShape {
+  int32_t area() const override { return x * x; }
+  int32_t both() const { return twice(); }
+};
+
+void* whole(IShape* s) { return dynamic_cast<void*>(s); }
+Square* back(IShape* s) { return static_cast<Square*>(s); }
+IShape* up(Square* s) { return s; }
+
+// CHECK-LABEL: func _K6Square4bothK {
+// CHECK:         %2 = field Square %1, base.1
+// CHECK-NEXT:    %3 = call _K6IShape5twiceK(%2)
+// CHECK-LABEL: func _K5whole.p6IShape {
+// CHECK:         complete IShape
+// CHECK-LABEL: func _K4back.p6IShape {
+// CHECK:         branch
+// CHECK:         outer Square %{{[0-9]+}}, base.1
+// CHECK:         phi ptr
+// CHECK-LABEL: func _K2up.p6Square {
+// CHECK:         eq ptr
+// CHECK:         field Square %{{[0-9]+}}, base.1

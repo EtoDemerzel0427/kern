@@ -20,6 +20,10 @@ struct ExprInfo {
   /// If not null: the value is implicitly converted to this type where it
   /// is used ("int64_t x = i;" converts i).
   QualType Converted;
+  /// "IPrintable& p = shape;": the object is of a class derived from the
+  /// one a reference to it is bound to, and the reference refers to this
+  /// base in it, which may be elsewhere than its start (spec §5.7).
+  const RecordDecl *BoundBase = nullptr;
   /// The declaration the expression resolves to, whichever kind of
   /// expression it is:
   ///  - a name: what it names;

@@ -112,43 +112,90 @@ bool Sema::declaresMember(const RecordDecl *R, llvm::StringRef Name) {
          R->findNested(Name);
 }
 
+const RecordDecl *Sema::findDeclaringClass(const RecordDecl *R,
+                                            llvm::StringRef Name,
+                                            const RecordDecl *&Other) {
+  resolvePendingMethods(R, Name);
+  if (declaresMember(R, Name))
+    return R;
+  const RecordDecl *Found = nullptr;
+  for (const FieldDecl *F : R->getBaseFields()) {
+    const RecordDecl *Base = RecordDecl::classOf(F);
+    if (!Base)
+      continue;
+    const RecordDecl *In = findDeclaringClass(Base, Name, Other);
+    if (!In)
+      continue;
+    if (!Found)
+      Found = In;
+    else if (!Other)
+      Other = In;
+  }
+  return Found;
+}
+
 const RecordDecl *Sema::memberScope(const RecordDecl *R,
                                     llvm::StringRef Name) {
-  for (const RecordDecl *C = R; C; C = C->getBase()) {
-    resolvePendingMethods(C, Name);
-    if (declaresMember(C, Name))
-      return C;
-  }
-  return R;
+  const RecordDecl *Other = nullptr;
+  const RecordDecl *C = findDeclaringClass(R, Name, Other);
+  return C ? C : R;
+}
+
+bool Sema::checkUnambiguousMember(const RecordDecl *R, llvm::StringRef Name,
+                                  llvm::SMLoc Loc) {
+  const RecordDecl *Other = nullptr;
+  const RecordDecl *C = findDeclaringClass(R, Name, Other);
+  if (!C || !Other)
+    return true;
+  // C++ reports the same: neither base hides the other's member.
+  error(Loc, "'" + Name + "' is ambiguous: bases '" + C->getName() +
+                 "' and '" + Other->getName() + "' of '" + R->getName() +
+                 "' both have a member of that name; name one, as in '" +
+                 C->getName() + "::" + Name + "', or declare '" + Name +
+                 "' in '" + R->getName() + "'");
+  note(C->getNameLoc(), "'" + C->getName() + "' is declared here");
+  note(Other->getNameLoc(), "'" + Other->getName() + "' is declared here");
+  return false;
+}
+
+/// The class among R and its bases that declares Name, for what is
+/// declared with the class itself (no pending member functions).
+const RecordDecl *Sema::declaringClass(const RecordDecl *R,
+                                       llvm::StringRef Name) {
+  if (declaresMember(R, Name))
+    return R;
+  for (const FieldDecl *F : R->getBaseFields())
+    if (const RecordDecl *Base = RecordDecl::classOf(F))
+      if (const RecordDecl *C = declaringClass(Base, Name))
+        return C;
+  return nullptr;
 }
 
 Decl *Sema::findMemberType(const RecordDecl *R, llvm::StringRef Name) {
   // A base's member types are members of the derived class too.
-  for (const RecordDecl *C = R; C; C = C->getBase()) {
-    if (!declaresMember(C, Name))
-      continue;
-    if (EnumDecl *E = C->findEnum(Name))
-      return E;
-    if (AliasDecl *A = C->findAlias(Name))
-      return A;
-    return C->findNested(Name);
-  }
-  return nullptr;
+  const RecordDecl *C = declaringClass(R, Name);
+  if (!C)
+    return nullptr;
+  if (!declaresMember(C, Name))
+    return nullptr;
+  if (EnumDecl *E = C->findEnum(Name))
+    return E;
+  if (AliasDecl *A = C->findAlias(Name))
+    return A;
+  return C->findNested(Name);
 }
 
 const Decl *Sema::findObjectMember(const RecordDecl *R, llvm::StringRef Name) {
-  for (const RecordDecl *C = R; C; C = C->getBase()) {
-    if (!declaresMember(C, Name))
-      continue;
-    if (const FieldDecl *F = C->findField(Name))
-      return F;
-    if (const PackDecl *P = C->findFieldPack(Name))
-      return P;
-    if (const FunctionDecl *F = C->findMethod(Name))
-      return F;
-    return C->findMemberTemplate(Name);
-  }
-  return nullptr;
+  const RecordDecl *C = declaringClass(R, Name);
+  if (!C)
+    return nullptr;
+  if (const FieldDecl *F = C->findField(Name))
+    return F;
+  if (const PackDecl *P = C->findFieldPack(Name))
+    return P;
+  if (const FunctionDecl *F = C->findMethod(Name))
+    return F;
+  return C->findMemberTemplate(Name);
 }
 
 void Sema::noteOuterMember(llvm::StringRef Name) {
@@ -1176,8 +1223,8 @@ void Sema::checkRecordFields(RecordDecl *R) {
     else
       setFieldType(R, F, Ty);
 
-    if (F->getPackIndex() > 0)
-      continue; // one name for all the elements
+    if (F->getPackIndex() > 0 || F->isBase())
+      continue; // one name for all the elements; a base has none
     auto [It, Inserted] = Seen.try_emplace(F->getName(), F);
     if (!Inserted) {
       error(F->getNameLoc(), "duplicate member '" + F->getName() + "'");
@@ -1803,29 +1850,33 @@ const FieldDecl *Sema::checkBaseInit(const RecordDecl *R,
                           "which is not a member pack");
     return nullptr;
   }
-  if (!BaseField->getType())
-    return nullptr;
-  const RecordDecl *Base = BaseField->getType()->getRecordDecl();
+  for (const FieldDecl *F : R->getBaseFields())
+    if (!F->getType())
+      return nullptr;
   // "Box() : Base{1}" for a base made from "template<...> struct Base":
   // the name of the template is enough, as in C++.
   const auto *Named = dyn_cast<NamedTypeRepr>(MI.BaseType);
   if (Named && Named->getQualifier().empty() && !Named->hasTemplateArgs() &&
-      !Named->getOuter() && Base->getTemplate() &&
-      Named->getName() == Base->getName())
-    return BaseField;
+      !Named->getOuter())
+    for (const FieldDecl *F : R->getBaseFields())
+      if (const RecordDecl *Base = RecordDecl::classOf(F);
+          Base->getTemplate() && Named->getName() == Base->getName())
+        return F;
   QualType Written = resolveType(MI.BaseType);
   if (!Written)
     return nullptr;
-  if (Written.withoutConst() != BaseField->getType()) {
-    error(MI.NameLoc,
-          "'" + toString(Written.withoutConst()) + "' is not the base class "
-          "of '" + R->getName() + "', which is '" +
-              toString(BaseField->getType()) + "'; a member initializer list "
-              "names the members and the base class",
-          MI.BaseType->getRange());
-    return nullptr;
-  }
-  return BaseField;
+  for (const FieldDecl *F : R->getBaseFields())
+    if (Written.withoutConst() == F->getType())
+      return F;
+  std::string Bases;
+  for (const FieldDecl *F : R->getBaseFields())
+    Bases += (Bases.empty() ? "'" : ", '") + toString(F->getType()) + "'";
+  error(MI.NameLoc,
+        "'" + toString(Written.withoutConst()) + "' is not a base class of '" +
+            R->getName() + "', whose bases are " + Bases +
+            "; a member initializer list names the members and the bases",
+        MI.BaseType->getRange());
+  return nullptr;
 }
 
 void Sema::checkMemberInits(FunctionDecl *Ctor) {
@@ -1907,10 +1958,14 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     // "Tri() : Shape{3}" with Shape from another module, which the parser
     // did not know as a type: the name of the base is a name of the
     // classes derived from it, as in C++, unless a member hides it.
-    if (!MI.BaseType && !MI.IsExpansion && R->getBase() &&
-        MI.Name == R->getBase()->getName() && !R->findField(MI.Name) &&
-        !R->findFieldPack(MI.Name)) {
-      InitOne(MI, R->getBaseField(), MI.Args);
+    const FieldDecl *NamedBase = nullptr;
+    for (const FieldDecl *F : R->getBaseFields())
+      if (const RecordDecl *B = RecordDecl::classOf(F);
+          B && B->getName() == MI.Name)
+        NamedBase = F;
+    if (!MI.BaseType && !MI.IsExpansion && NamedBase &&
+        !R->findField(MI.Name) && !R->findFieldPack(MI.Name)) {
+      InitOne(MI, NamedBase, MI.Args);
       continue;
     }
     if (MI.BaseType) {
@@ -1919,7 +1974,8 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
         for (Expr *Arg : MI.Args)
           checkExpr(Arg);
         if (R->getBaseField())
-          Initialized[0] = true; // reported; not also "not initialized"
+          for (const FieldDecl *B : R->getBaseFields())
+            Initialized[B->getIndex()] = true; // not also "not initialized"
         continue;
       }
       InitOne(MI, BaseField, MI.Args);
@@ -2201,8 +2257,16 @@ bool Sema::isCovariantReturn(QualType Over, QualType Base) {
   } else {
     return false;
   }
-  // The pointer it returns may promise more constness, never less.
-  return (B.isConst() || !O.isConst()) && baseDistance(O, B) >= 0;
+  // The pointer it returns may promise more constness, never less. The
+  // class it points to is B, or has B at its start: a call through the
+  // base takes the pointer as it is.
+  if (!O->isRecord() || !B->isRecord() || (!B.isConst() && O.isConst()))
+    return false;
+  llvm::SmallVector<const FieldDecl *, 4> Path;
+  if (!O->getRecordDecl()->findBasePath(B->getRecordDecl(), Path))
+    return false;
+  return llvm::all_of(Path,
+                      [](const FieldDecl *F) { return F->getIndex() == 0; });
 }
 
 bool Sema::requireConcrete(const RecordDecl *R, llvm::SMLoc Loc,
@@ -2220,18 +2284,75 @@ bool Sema::requireConcrete(const RecordDecl *R, llvm::SMLoc Loc,
   return false;
 }
 
+/// Whether a class or one of its bases has a member that holds data.
+static const FieldDecl *findDataMember(const RecordDecl *R) {
+  for (const FieldDecl *F : R->getFields()) {
+    if (!F->isBase())
+      return F;
+    if (const RecordDecl *B = RecordDecl::classOf(F))
+      if (const FieldDecl *Data = findDataMember(B))
+        return Data;
+  }
+  return nullptr;
+}
+
+void Sema::checkBases(const RecordDecl *R) {
+  llvm::ArrayRef<FieldDecl *> Bases = R->getBaseFields();
+  for (size_t I = 0; I != Bases.size(); ++I) {
+    const RecordDecl *Base = RecordDecl::classOf(Bases[I]);
+    if (!Base)
+      continue;
+    if (Base->isFinal()) {
+      error(Bases[I]->getLoc(),
+            "'" + Base->getQualifiedName() + "' is 'final': no class derives "
+            "from it",
+            Bases[I]->getRange());
+      note(Base->getNameLoc(), "'" + Base->getName() + "' is declared here");
+    }
+    // The bases after the first are interfaces: the data of an object is
+    // in one chain of classes, which starts at the object (spec §5.7).
+    if (I != 0)
+      if (const FieldDecl *Data = findDataMember(Base)) {
+        error(Bases[I]->getLoc(),
+              "'" + Base->getQualifiedName() + "' cannot be a base after the "
+              "first: it has data members, and only the first base of a "
+              "class may (spec §5.7); make it the first base, or hold it as "
+              "a member",
+              Bases[I]->getRange());
+        note(Data->getLoc(), "a data member of '" +
+                                 Data->getParent()->getName() + "'");
+      }
+  }
+  // Each class at most once among the bases, at any depth: there is no
+  // virtual inheritance to make two of them one, and with two a
+  // conversion to it would not know which to take.
+  llvm::SmallPtrSet<const RecordDecl *, 8> Seen;
+  bool Reported = false;
+  auto Walk = [&](auto &Self, const RecordDecl *C) -> void {
+    for (const FieldDecl *F : C->getBaseFields()) {
+      const RecordDecl *Base = RecordDecl::classOf(F);
+      if (!Base)
+        continue;
+      if (!Seen.insert(Base).second && !Reported) {
+        Reported = true;
+        error(R->getNameLoc(),
+              "'" + Base->getQualifiedName() + "' is twice among the bases "
+              "of '" + R->getName() + "'; Kern has no virtual inheritance, "
+              "so each class is at most once among the bases of another "
+              "(spec §5.7)");
+        note(Base->getNameLoc(), "'" + Base->getName() + "' is declared here");
+      }
+      Self(Self, Base);
+    }
+  };
+  Walk(Walk, R);
+}
+
 void Sema::buildVTable(RecordDecl *R) {
   if (R->isVTableBuilt())
     return;
   R->setVTableBuilt();
-  const RecordDecl *Base = R->getBase();
-  if (Base && Base->isFinal()) {
-    error(R->getBaseField()->getLoc(),
-          "'" + Base->getQualifiedName() + "' is 'final': no class derives "
-          "from it",
-          R->getBaseField()->getRange());
-    note(Base->getNameLoc(), "'" + Base->getName() + "' is declared here");
-  }
+  checkBases(R);
   if (R->isUnion()) {
     for (FunctionDecl *M : R->getMethods())
       if (M->isVirtualWritten())
@@ -2240,49 +2361,85 @@ void Sema::buildVTable(RecordDecl *R) {
     return;
   }
 
+  // The table of the first base is the start of this one. The tables of
+  // the other bases stay theirs, each with the functions that override
+  // theirs here (RecordDecl::getSecondaryVPtrs).
+  const RecordDecl *Base = R->getBase();
   llvm::SmallVector<const FunctionDecl *, 8> Slots;
   if (Base)
     Slots.assign(Base->getVTable().begin(), Base->getVTable().end());
   bool BasePolymorphic = !Slots.empty();
+  llvm::SmallVector<RecordDecl::SecondaryVPtr, 2> Secondary;
+  R->getSecondaryVPtrs(Secondary);
+  // What a function here can override: what a call through any base
+  // runs now.
+  llvm::SmallVector<const FunctionDecl *, 16> Candidates(Slots.begin(),
+                                                         Slots.end());
+  for (const RecordDecl::SecondaryVPtr &S : Secondary)
+    for (const FunctionDecl *F : S.Class->getVTable())
+      if (!llvm::is_contained(Candidates, F))
+        Candidates.push_back(F);
+
   llvm::SmallVector<FunctionDecl *, 4> New;
   for (FunctionDecl *M : R->getMethods()) {
     if (!M->getReturnType() || M->isStatic())
       continue;
-    std::optional<unsigned> Found;
-    for (unsigned I = 0; I != Slots.size(); ++I)
-      if (!Slots[I]->isDestructor() && Slots[I]->getName() == M->getName() &&
-          haveSameParams(Slots[I], M))
-        Found = I;
-    if (Found) {
-      const FunctionDecl *Over = Slots[*Found];
-      std::string Name = "'" + Over->getParent()->getQualifiedName() +
-                         "::" + Over->getName().str() + "'";
-      if (Over->isFinal()) {
-        error(M->getNameLoc(), "'" + M->getName() + "' would override " +
-                                   Name + ", which is 'final'");
-        note(Over->getNameLoc(), Name + " is declared here");
-      } else if (!M->isOverrideWritten() && !M->isFinal()) {
-        // A function that overrides without saying so is the mistake the
-        // rule is there for: a change to the base silently makes it a
-        // new function, or makes a new function an override.
-        error(M->getNameLoc(), "'" + M->getName() + "' overrides " + Name +
-                                   "; write 'override' after its "
-                                   "parameters to say so (spec §5.7)");
-        note(Over->getNameLoc(), Name + " is declared here");
-      }
-      if (!isCovariantReturn(M->getReturnType(), Over->getReturnType())) {
-        error(M->getNameLoc(),
-              "'" + M->getName() + "' returns '" +
-                  toString(M->getReturnType()) + "', and " + Name +
-                  ", which it overrides, returns '" +
-                  toString(Over->getReturnType()) + "'; an override returns "
-                  "the same type, or a pointer or reference to a class "
-                  "derived from the one the other returns");
-        note(Over->getNameLoc(), Name + " is declared here");
+    llvm::SmallVector<const FunctionDecl *, 2> Matches;
+    for (const FunctionDecl *C : Candidates)
+      if (!C->isDestructor() && C->getName() == M->getName() &&
+          haveSameParams(C, M))
+        Matches.push_back(C);
+    if (!Matches.empty()) {
+      llvm::SmallVector<const FunctionDecl *, 4> Overridden;
+      bool Keyword = M->isOverrideWritten() || M->isFinal();
+      for (const FunctionDecl *Over : Matches) {
+        std::string Name = "'" + Over->getParent()->getQualifiedName() +
+                           "::" + Over->getName().str() + "'";
+        if (Over->isFinal()) {
+          error(M->getNameLoc(), "'" + M->getName() + "' would override " +
+                                     Name + ", which is 'final'");
+          note(Over->getNameLoc(), Name + " is declared here");
+        } else if (!Keyword) {
+          // A function that overrides without saying so is the mistake
+          // the rule is there for: a change to the base silently makes it
+          // a new function, or makes a new function an override.
+          error(M->getNameLoc(), "'" + M->getName() + "' overrides " + Name +
+                                     "; write 'override' after its "
+                                     "parameters to say so (spec §5.7)");
+          note(Over->getNameLoc(), Name + " is declared here");
+          Keyword = true; // once
+        }
+        if (!isCovariantReturn(M->getReturnType(), Over->getReturnType())) {
+          error(M->getNameLoc(),
+                "'" + M->getName() + "' returns '" +
+                    toString(M->getReturnType()) + "', and " + Name +
+                    ", which it overrides, returns '" +
+                    toString(Over->getReturnType()) + "'; an override "
+                    "returns the same type, or a pointer or reference to a "
+                    "class that has the other one at its start: derived "
+                    "from it through first bases only");
+          note(Over->getNameLoc(), Name + " is declared here");
+        }
+        Overridden.push_back(Over);
+        for (const FunctionDecl *O : Over->getOverridden())
+          if (!llvm::is_contained(Overridden, O))
+            Overridden.push_back(O);
       }
       M->setVirtual();
-      M->setVTableIndex(*Found);
-      Slots[*Found] = M;
+      M->setOverridden(Ctx.copyArray<const FunctionDecl *>(Overridden));
+      // Its place in this class's own table: the slot of the function of
+      // the first base it overrides, else a new one, so that a call
+      // through this class finds it.
+      std::optional<unsigned> Slot;
+      for (unsigned I = 0; I != Slots.size(); ++I)
+        if (llvm::is_contained(Matches, Slots[I]))
+          Slot = I;
+      if (Slot) {
+        M->setVTableIndex(*Slot);
+        Slots[*Slot] = M;
+      } else {
+        New.push_back(M);
+      }
       continue;
     }
     if (M->isVirtualWritten()) {
@@ -2302,15 +2459,20 @@ void Sema::buildVTable(RecordDecl *R) {
   }
 
   FunctionDecl *Dtor = R->getDestructor();
-  bool Polymorphic = BasePolymorphic || !New.empty() ||
+  bool AnyBasePolymorphic = BasePolymorphic || !Secondary.empty();
+  bool Polymorphic = AnyBasePolymorphic || !New.empty() ||
                      (Dtor && Dtor->isVirtualWritten());
-  if (!Polymorphic) {
-    if (Dtor && (Dtor->isOverrideWritten() || Dtor->isFinal()))
+  auto CheckDtorKeyword = [&] {
+    if (Dtor && !AnyBasePolymorphic &&
+        (Dtor->isOverrideWritten() || Dtor->isFinal()))
       error(Dtor->getNameLoc(),
             "the destructor is marked '" +
                 llvm::StringRef(Dtor->isOverrideWritten() ? "override"
                                                           : "final") +
                 "', but no base class has virtual functions");
+  };
+  if (!Polymorphic) {
+    CheckDtorKeyword();
     return;
   }
   // A class with virtual functions has a virtual destructor, written or
@@ -2328,22 +2490,27 @@ void Sema::buildVTable(RecordDecl *R) {
     R->setImplicitDestructor(Dtor);
   }
   Dtor->setVirtual();
-  if (BasePolymorphic) {
+  CheckDtorKeyword();
+  if (BasePolymorphic)
     Slots[0] = Dtor;
-  } else {
+  else
     Slots.insert(Slots.begin(), Dtor);
-    if (Dtor->isOverrideWritten() || Dtor->isFinal())
-      error(Dtor->getNameLoc(),
-            "the destructor is marked '" +
-                llvm::StringRef(Dtor->isOverrideWritten() ? "override"
-                                                          : "final") +
-                "', but no base class has virtual functions");
-  }
   for (FunctionDecl *M : New) {
     M->setVTableIndex(Slots.size());
     Slots.push_back(M);
   }
   R->setVTable(Ctx.copyArray<const FunctionDecl *>(Slots));
+
+  // Abstract: a pure function is what some call through a base runs.
+  for (const FunctionDecl *F : Slots)
+    if (F->isPure() && !R->getPureFunction())
+      R->setPureFunction(F);
+  for (const RecordDecl::SecondaryVPtr &S : Secondary)
+    for (const FunctionDecl *F : S.Class->getVTable())
+      if (const FunctionDecl *Final = R->getFinalOverrider(F);
+          Final->isPure() && !R->getPureFunction())
+        R->setPureFunction(Final);
+
   // The table names every function in it: those of a class made from a
   // template are needed as soon as its objects can be. (markUsed leaves
   // the other functions alone.)
@@ -2362,17 +2529,12 @@ void Sema::collectMethods(const RecordDecl *R, llvm::StringRef Name,
   // The nearest class that declares the name; its overloads hide those of
   // the bases. Assignment is never taken from a base: every class has
   // its own, declared or not, as in C++.
-  for (const RecordDecl *C = R; C; C = C->getBase()) {
-    if (!declaresMember(C, Name)) {
-      if (Name == "operator=")
-        return;
-      continue;
-    }
-    for (FunctionDecl *M : C->getMethods())
-      if (M->getName() == Name)
-        Out.push_back(M);
+  const RecordDecl *C = Name == "operator=" ? R : declaringClass(R, Name);
+  if (!C || !declaresMember(C, Name))
     return;
-  }
+  for (FunctionDecl *M : C->getMethods())
+    if (M->getName() == Name)
+      Out.push_back(M);
 }
 
 void Sema::declareFunction(FunctionDecl *F) {

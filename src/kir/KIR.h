@@ -93,6 +93,14 @@ enum class Op : uint8_t {
   Copy,
   /// The address of member B of the object at address A, whose class is Ty.
   Field,
+  /// The address of the whole object that the object at address A, of a
+  /// class Ty with virtual functions, is part of; null for null
+  /// (dynamic_cast<void*>, spec §5.7).
+  CompleteObject,
+  /// The reverse of Field for a base: A is the address of base member B
+  /// of an object of class Ty, and this is the address of that object
+  /// (a static_cast from a base pointer, spec §5.7).
+  Outer,
   /// Address A moved forward by B elements of type Ty. B is an int64_t.
   /// Leaving the array the address points into is undefined.
   Offset,
@@ -337,6 +345,8 @@ public:
   void zero(Value Addr, QualType T);
   void copy(Value Dest, Value Src, QualType T);
   Value field(Value Object, QualType Class, unsigned Index);
+  Value outer(Value Base, QualType Class, unsigned Index);
+  Value completeObject(Value Object, QualType Class);
   Value offset(Value Addr, Value Count, QualType Elem);
   Value ptrDiff(Value L, Value R, QualType Elem);
 

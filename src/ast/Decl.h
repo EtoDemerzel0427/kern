@@ -552,6 +552,16 @@ public:
   /// class, which it shares with every function it overrides.
   unsigned getVTableIndex() const { return getCanonical()->VTableIndex; }
   void setVTableIndex(unsigned I) { VTableIndex = I; }
+  /// The virtual functions of the bases this one overrides, and those
+  /// they override in turn. One function can override several: "f" of
+  /// two interfaces (spec §5.7). Set by semantic analysis.
+  llvm::ArrayRef<const FunctionDecl *> getOverridden() const {
+    return getCanonical()->Overridden;
+  }
+  void setOverridden(llvm::ArrayRef<const FunctionDecl *> O) { Overridden = O; }
+  bool overrides(const FunctionDecl *F) const {
+    return llvm::is_contained(getOverridden(), F);
+  }
 
   static bool classof(const Decl *D) { return D->getKind() == K_Function; }
 
@@ -574,6 +584,7 @@ private:
   bool Pure = false;
   bool Virtual = false;
   unsigned VTableIndex = 0;
+  llvm::ArrayRef<const FunctionDecl *> Overridden;
   Expr *RequiresClause = nullptr;
   bool IsImplicit = false;
   bool IsConverting = false;
@@ -795,19 +806,32 @@ public:
   }
   llvm::ArrayRef<FieldDecl *> getFields() const { return Fields; }
   /// "struct Circle : Shape": the member that holds the Shape, or null.
+  /// With several bases, the first: the primary base, at the start of the
+  /// object, whose table of virtual functions this class extends.
   const FieldDecl *getBaseField() const {
     return !Fields.empty() && Fields[0]->isBase() ? Fields[0] : nullptr;
   }
-  /// The base class, once semantic analysis has resolved it; null for a
-  /// class without one.
-  const RecordDecl *getBase() const;
-  /// Whether B is this class or one it derives from, at any depth.
-  bool derivesFrom(const RecordDecl *B) const {
-    for (const RecordDecl *R = this; R; R = R->getBase())
-      if (R == B)
-        return true;
-    return false;
+  /// The members that hold the bases, in the order they are written:
+  /// they are the first members.
+  llvm::ArrayRef<FieldDecl *> getBaseFields() const {
+    size_t N = 0;
+    while (N != Fields.size() && Fields[N]->isBase())
+      ++N;
+    return Fields.take_front(N);
   }
+  /// The primary base class, once semantic analysis has resolved it; null
+  /// for a class without one.
+  const RecordDecl *getBase() const;
+  /// The class a base member holds, null before it is resolved.
+  static const RecordDecl *classOf(const FieldDecl *Base);
+  /// Whether B is this class or one it derives from, at any depth.
+  bool derivesFrom(const RecordDecl *B) const;
+  /// The base members to go through, outermost first, from an object of
+  /// this class to the B in it. False if it does not derive from B. Each
+  /// class is at most once among the bases (spec §5.7), so there is one
+  /// path.
+  bool findBasePath(const RecordDecl *B,
+                    llvm::SmallVectorImpl<const FieldDecl *> &Path) const;
   /// A member that is not a pack.
   const FieldDecl *findField(llvm::StringRef Name) const {
     for (const FieldDecl *F : Fields)
@@ -1065,18 +1089,29 @@ public:
     return isPolymorphic() && !(getBase() && getBase()->isPolymorphic());
   }
   /// Where the pointer to the table is, for a class that introduces it:
-  /// before the member of this index. Right after the base, so that the
-  /// base stays at the start of the object.
-  unsigned getVPtrPosition() const { return getBaseField() ? 1 : 0; }
+  /// before the member of this index. Right after the bases, so that the
+  /// primary base stays at the start of the object. It is also when a
+  /// constructor makes the object one of this class: once every base is
+  /// made.
+  unsigned getVPtrPosition() const { return getBaseFields().size(); }
+  /// A base with virtual functions that does not share the pointer to
+  /// the table of this class: an interface after the first base, or one
+  /// inside a base (spec §5.7). Path leads from this class to it; Class
+  /// is the class the base member holds, whose layout its table has.
+  struct SecondaryVPtr {
+    llvm::SmallVector<const FieldDecl *, 2> Path;
+    const RecordDecl *Class;
+  };
+  void getSecondaryVPtrs(llvm::SmallVectorImpl<SecondaryVPtr> &Out) const;
+  /// What a call of the virtual function F of a base runs for an object
+  /// of this class: the function that overrides it here, or in the base
+  /// that holds F; F itself when nothing does.
+  const FunctionDecl *getFinalOverrider(const FunctionDecl *F) const;
   /// A class with a pure virtual function, of its own or of a base, that
   /// nothing overrides: there are no objects of it, only of classes
-  /// derived from it.
-  const FunctionDecl *getPureFunction() const {
-    for (const FunctionDecl *F : VTable)
-      if (F->isPure())
-        return F;
-    return nullptr;
-  }
+  /// derived from it. Set by semantic analysis.
+  const FunctionDecl *getPureFunction() const { return PureFunction; }
+  void setPureFunction(const FunctionDecl *F) { PureFunction = F; }
   bool isAbstract() const { return getPureFunction() != nullptr; }
   bool isVTableBuilt() const { return VTableBuilt; }
   void setVTableBuilt() { VTableBuilt = true; }
@@ -1162,6 +1197,7 @@ private:
   bool VTableBuilt = false;
   bool Final = false;
   llvm::ArrayRef<const FunctionDecl *> VTable;
+  const FunctionDecl *PureFunction = nullptr;
   bool DeclaringSpecialMembers = false;
 };
 

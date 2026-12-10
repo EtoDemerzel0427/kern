@@ -1,0 +1,14 @@
+import std;
+
+export struct ISink {
+    virtual ~ISink() {}
+    virtual void put(int32_t v) = 0;
+};
+
+// Calls through the interface of an object of a class of the module
+// that imports this one; then destroys it, through the interface too.
+export int32_t drain(std::unique_ptr<ISink> s, int32_t n) {
+    for (int32_t i = 0; i < n; ++i)
+        s->put(i);
+    return n;
+}

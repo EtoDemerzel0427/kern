@@ -247,6 +247,8 @@ const char *getCastKindName(CastKind Kind) {
     return "reinterpret_cast";
   case CastKind::Const:
     return "const_cast";
+  case CastKind::Dynamic:
+    return "dynamic_cast";
   }
   llvm_unreachable("unknown cast kind");
 }
@@ -360,11 +362,76 @@ void kern::RecordDecl::dropSpecialMember(FunctionDecl *F) {
     MoveAssign = nullptr;
 }
 
-const kern::RecordDecl *kern::RecordDecl::getBase() const {
-  const FieldDecl *F = getBaseField();
+const kern::RecordDecl *kern::RecordDecl::classOf(const FieldDecl *F) {
   return F && F->getType() && F->getType()->isRecord()
              ? F->getType()->getRecordDecl()
              : nullptr;
+}
+
+const kern::RecordDecl *kern::RecordDecl::getBase() const {
+  return classOf(getBaseField());
+}
+
+bool kern::RecordDecl::derivesFrom(const RecordDecl *B) const {
+  if (this == B)
+    return true;
+  for (const FieldDecl *F : getBaseFields())
+    if (const RecordDecl *Base = classOf(F); Base && Base->derivesFrom(B))
+      return true;
+  return false;
+}
+
+bool kern::RecordDecl::findBasePath(
+    const RecordDecl *B, llvm::SmallVectorImpl<const FieldDecl *> &Path) const {
+  if (this == B)
+    return true;
+  for (const FieldDecl *F : getBaseFields()) {
+    const RecordDecl *Base = classOf(F);
+    if (!Base)
+      continue;
+    Path.push_back(F);
+    if (Base->findBasePath(B, Path))
+      return true;
+    Path.pop_back();
+  }
+  return false;
+}
+
+void kern::RecordDecl::getSecondaryVPtrs(
+    llvm::SmallVectorImpl<SecondaryVPtr> &Out) const {
+  // The first base shares the pointer of the class around it; every other
+  // base with virtual functions has its own. Either may hold more.
+  llvm::SmallVector<const FieldDecl *, 2> Path;
+  auto Walk = [&](auto &Self, const RecordDecl *C) -> void {
+    llvm::ArrayRef<FieldDecl *> Bases = C->getBaseFields();
+    for (size_t I = 0; I != Bases.size(); ++I) {
+      const RecordDecl *Base = classOf(Bases[I]);
+      if (!Base || !Base->isPolymorphic())
+        continue;
+      Path.push_back(Bases[I]);
+      if (I != 0)
+        Out.push_back({Path, Base});
+      Self(Self, Base);
+      Path.pop_back();
+    }
+  };
+  Walk(Walk, this);
+}
+
+const kern::FunctionDecl *
+kern::RecordDecl::getFinalOverrider(const FunctionDecl *F) const {
+  if (F->isDestructor())
+    return getDestructor();
+  if (F->getParent() == this)
+    return F;
+  for (const FunctionDecl *M : getMethods())
+    if (M->isVirtual() && M->overrides(F))
+      return M;
+  for (const FieldDecl *B : getBaseFields())
+    if (const RecordDecl *Base = classOf(B);
+        Base && Base->derivesFrom(F->getParent()))
+      return Base->getFinalOverrider(F);
+  return F;
 }
 
 bool kern::RecordDecl::hasUserSpecialMember() const {

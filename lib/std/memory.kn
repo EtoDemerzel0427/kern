@@ -15,8 +15,18 @@ struct default_delete {
     implicit default_delete(const default_delete<U>& other) {}
 
     void operator()(T* p) const {
-        std::destroy_at(p);
-        std::deallocate(p, 1);
+        if constexpr (std::is_polymorphic_v<T>) {
+            // The object may be of a class derived from T, with the T
+            // elsewhere than at its start (an interface, spec §5.7): the
+            // storage is given back from where the whole object starts,
+            // which is known only until it is destroyed.
+            void* whole = dynamic_cast<void*>(p);
+            std::destroy_at(p);
+            std::deallocate(whole, 1);
+        } else {
+            std::destroy_at(p);
+            std::deallocate(p, 1);
+        }
     }
 };
 

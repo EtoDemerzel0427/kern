@@ -382,6 +382,12 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
   case TypeTrait::IsSame:
     Value = Types[0] == Types[1];
     break;
+  case TypeTrait::IsPolymorphic:
+    // Whether the class has virtual functions, of its own or of a base.
+    if (R && !settleSpecialMembers(R, E))
+      return {};
+    Value = R && R->isPolymorphic();
+    break;
   case TypeTrait::IsConvertible: {
     // Whether "To x = <a value of type From>;" works. A From that is
     // "T&" stands for an object, anything else for a value.

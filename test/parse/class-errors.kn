@@ -38,9 +38,7 @@ class PrivateBase : Members { };
 struct ProtectedBase : protected Members { };
 // CHECK: class-errors.kn:[[@LINE-1]]:24: error: only public inheritance exists in Kern; write 'public'
 struct VirtualBase : virtual Members { };
-// CHECK: class-errors.kn:[[@LINE-1]]:22: error: Kern has no virtual inheritance: a class has one base, so there is never a second copy of it to share
-struct TwoBases : Members, NoSemi { };
-// CHECK: class-errors.kn:[[@LINE-1]]:26: error: a class has at most one base class in Kern (spec §5.7)
+// CHECK: class-errors.kn:[[@LINE-1]]:22: error: Kern has no virtual inheritance: a class is at most once among the bases of another, so there is never a second copy of it to share
 union UnionBase : Members { };
 // CHECK: class-errors.kn:[[@LINE-1]]:17: error: a union cannot have a base class
 struct { int32_t x; };

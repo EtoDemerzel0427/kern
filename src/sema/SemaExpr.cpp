@@ -144,14 +144,10 @@ bool Sema::isImplicitlyConvertible(QualType From, QualType To) const {
 int Sema::baseDistance(QualType From, QualType To) {
   if (!From || !To || !From->isRecord() || !To->isRecord())
     return -1;
-  const RecordDecl *Target = To->getRecordDecl();
-  int Steps = 0;
-  for (const RecordDecl *R = From->getRecordDecl(); R; R = R->getBase()) {
-    if (R == Target)
-      return Steps;
-    ++Steps;
-  }
-  return -1;
+  llvm::SmallVector<const FieldDecl *, 4> Path;
+  if (!From->getRecordDecl()->findBasePath(To->getRecordDecl(), Path))
+    return -1;
+  return Path.size();
 }
 
 int Sema::upcastDistance(const Expr *E, QualType To) const {
@@ -901,6 +897,8 @@ Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
   // of the Circle, the same address, so it binds as to its own type.
   bool SameType = From.getType() == Referent.getType() ||
                   baseDistance(From, Referent) > 0;
+  if (From.getType() != Referent.getType() && SameType)
+    Body->get(E).BoundBase = Referent->getRecordDecl();
 
   bool ConstOk = Referent.isConst() || !From.isConst();
 
@@ -1257,6 +1255,8 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
     return {};
   }
   Decl *D = lookup(E->getName());
+  if (D && !isMemberNameUnambiguous(D, E->getName(), E->getLoc()))
+    return {};
   if (!D) {
     if (!FailedPending.count(E->getName())) {
       error(E->getLoc(), "use of undeclared name '" + E->getName() + "'",
@@ -2143,6 +2143,8 @@ QualType Sema::checkCall(CallExpr *E) {
     Site.NameLoc = Callee->getLoc();
     Site.ObjectRange = Callee->getRange();
     Decl *D = lookup(Callee->getName());
+    if (D && !isMemberNameUnambiguous(D, Callee->getName(), Callee->getLoc()))
+      return {};
     auto *F = llvm::dyn_cast_if_present<FunctionDecl>(D);
     auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
     // A member function by its bare name. Without 'this' of its class -
@@ -2470,12 +2472,43 @@ QualType Sema::checkSubscript(SubscriptExpr *E) {
   return typeOf(E);
 }
 
+QualType Sema::checkReferenceCast(CastExpr *E, QualType To) {
+  QualType From = checkExpr(E->getOperand());
+  if (!From)
+    return {};
+  QualType Referent = To->getReferent();
+  // "static_cast<Circle&>(shape)", "static_cast<Shape&>(circle)": the
+  // same object, seen as another class of its chain. The address changes
+  // for a base other than the first (spec §5.7).
+  bool Related =
+      From.getType() == Referent.getType() ||
+      (From->isRecord() && Referent->isRecord() &&
+       (From->getRecordDecl()->derivesFrom(Referent->getRecordDecl()) ||
+        Referent->getRecordDecl()->derivesFrom(From->getRecordDecl())));
+  bool Ok = E->getCastKind() == CastKind::Static && Related &&
+            (Referent.isConst() || !From.isConst()) &&
+            (isLValue(E->getOperand()) || To->isRValueReference() ||
+             isXValue(E->getOperand()));
+  if (!Ok) {
+    error(E->getLoc(),
+          "cannot convert '" + toString(From) + "' to '" + toString(To) +
+              "' with " + getCastKindName(E->getCastKind()) +
+              ": a cast to a reference is a static_cast between a class "
+              "and one derived from it, or to the same type, of an object "
+              "that exists; it may add 'const', never remove it",
+          E->getOperand()->getRange());
+    return {};
+  }
+  setType(E, Referent, /*IsLValue=*/!To->isRValueReference());
+  if (To->isRValueReference())
+    setXValue(E);
+  return Referent;
+}
+
 QualType Sema::checkCast(CastExpr *E) {
   QualType To = resolveType(E->getTypeRepr()).withoutConst();
-  if (To && To->isReference()) {
-    error(E->getLoc(), "casts to a reference type are not implemented yet");
-    To = {};
-  }
+  if (To && To->isReference())
+    return checkReferenceCast(E, To);
   // A literal operand takes the target type directly, so uint8_t(300) is
   // reported as a literal that does not fit.
   QualType From =
@@ -2529,6 +2562,21 @@ QualType Sema::checkCast(CastExpr *E) {
   case CastKind::Const:
     Ok = BothPointers &&
          From->getPointee().getType() == To->getPointee().getType();
+    break;
+  case CastKind::Dynamic:
+    // The one dynamic_cast that needs no RTTI: where the whole object
+    // starts, which the table of virtual functions records.
+    if (!BothPointers || !To->getPointee()->isVoid() || DropsConst ||
+        !From->getPointee()->isRecord() ||
+        !From->getPointee()->getRecordDecl()->isPolymorphic()) {
+      error(E->getLoc(),
+            "Kern has no RTTI: dynamic_cast only converts a pointer to an "
+            "object of a class with virtual functions to 'void*', which "
+            "points to the whole object it is part of (spec §5.7)",
+            E->getRange());
+      return {};
+    }
+    Ok = true;
     break;
   }
 
@@ -2661,12 +2709,24 @@ bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
 const RecordDecl *Sema::qualifiedMemberScope(const MemberExpr *E,
                                              const RecordDecl *R) {
   if (E->getQualifier().empty())
-    return memberScope(R, E->getName());
+    return checkUnambiguousMember(R, E->getName(), E->getNameLoc())
+               ? memberScope(R, E->getName())
+               : nullptr;
   // The name of a base is a name in the derived class, as in C++: written
   // without template arguments, it is the base made from its template.
-  for (const RecordDecl *C = R; C; C = C->getBase())
-    if (C->getName() == E->getQualifier())
-      return memberScope(C, E->getName());
+  const RecordDecl *Named = nullptr;
+  auto Find = [&](auto &Self, const RecordDecl *C) -> void {
+    if (C->getName() == E->getQualifier() && !Named)
+      Named = C;
+    for (const FieldDecl *F : C->getBaseFields())
+      if (const RecordDecl *Base = RecordDecl::classOf(F))
+        Self(Self, Base);
+  };
+  Find(Find, R);
+  if (Named)
+    return checkUnambiguousMember(Named, E->getName(), E->getNameLoc())
+               ? memberScope(Named, E->getName())
+               : nullptr;
   error(E->getQualifierLoc(),
         "'" + E->getQualifier() + "' is not '" + R->getName() +
             "' or a base class of it, so it has no member of the object");

@@ -157,6 +157,8 @@ KEYWORD(alignof)
 KEYWORD(static_cast)
 KEYWORD(reinterpret_cast)
 KEYWORD(const_cast)
+// Only dynamic_cast<void*>: Kern has no RTTI (spec §5.7).
+KEYWORD(dynamic_cast)
 
 // `override` and `final` are contextual keywords, as in C++. The parser
 // recognizes them by position, so they are not listed here.
@@ -178,7 +180,6 @@ REMOVED_KEYWORD(throw, "Kern has no exceptions; return 'std::unexpected' or call
 REMOVED_KEYWORD(catch, "Kern has no exceptions; use 'std::expected' and 'try'")
 REMOVED_KEYWORD(noexcept, "no function can throw; remove it")
 REMOVED_KEYWORD(typeid, "Kern has no RTTI")
-REMOVED_KEYWORD(dynamic_cast, "Kern has no RTTI")
 REMOVED_KEYWORD(inline, "the compiler decides inlining; remove it")
 REMOVED_KEYWORD(explicit, "constructors are explicit by default; remove it")
 REMOVED_KEYWORD(new, "use 'std::make_unique' or 'std::construct_at'")

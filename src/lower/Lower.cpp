@@ -316,6 +316,28 @@ private:
   /// The address of member F of the object at Object, of class R; F may
   /// be a member of a base of R.
   Value emitFieldOf(Value Object, const RecordDecl *R, const FieldDecl *F);
+  /// The address of the object of class Derived that the base at Base,
+  /// of class To, is in.
+  Value emitDerivedAddress(Value Base, const RecordDecl *Derived,
+                           const RecordDecl *To);
+  /// A pointer converted between a class and one of its bases, either
+  /// way. A base other than the first is elsewhere than the start of the
+  /// object, and a null pointer stays null.
+  Value emitClassPointerConversion(Value P, const RecordDecl *From,
+                                   const RecordDecl *To);
+  /// The address a member function F is called with when the object is
+  /// at Object and of class R: that of the base of R that F belongs to.
+  Value emitThisFor(Value Object, const RecordDecl *R, const FunctionDecl *F) {
+    return F->getParent() && R ? emitBaseAddress(Object, R, F->getParent())
+                               : Object;
+  }
+  /// The class of what emitImplicitObject gives.
+  const RecordDecl *implicitObjectClass() const {
+    const RecordDecl *R = CurDecl->getParent();
+    if (const ClosureInfo *C = R ? R->getClosure() : nullptr)
+      return C->Owner;
+    return R;
+  }
   /// While the members of an object of class R at Object are created in
   /// order: before member I, the object becomes one of class R for calls
   /// of virtual functions, once its base is made (spec §5.7). I is the
@@ -1426,7 +1448,8 @@ Value Lowerer::Impl::emitUserConversion(const Expr *E, const UserConversion &C,
     llvm::SmallVector<Value, 2> Args;
     if (returnsIndirectly(Fn))
       Args.push_back(Dest);
-    Args.push_back(emitObjectAddress(E));
+    Args.push_back(emitThisFor(emitObjectAddress(E),
+                               typeOf(E)->getRecordDecl(), Fn));
     Call = emitCallTo(Fn, Args);
   }
   if (ResultIsTemporary)
@@ -1472,6 +1495,24 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
 
   case Expr::K_Move: // the same object; only what may be done to it changed
     return emitLValue(cast<MoveExpr>(E)->getOperand());
+
+  case Expr::K_Cast: {
+    // "static_cast<Base&>(d)": the same object, maybe a base inside it or
+    // the object around it.
+    const Expr *Operand = cast<CastExpr>(E)->getOperand();
+    Value Object = emitLValue(Operand);
+    const RecordDecl *From = typeOf(Operand)->isRecord()
+                                 ? typeOf(Operand)->getRecordDecl()
+                                 : nullptr;
+    const RecordDecl *To = typeOf(E)->isRecord()
+                               ? typeOf(E)->getRecordDecl()
+                               : nullptr;
+    if (!From || !To || From == To)
+      return Object;
+    if (From->derivesFrom(To))
+      return emitBaseAddress(Object, From, To);
+    return emitDerivedAddress(Object, To, From);
+  }
 
   case Expr::K_Conditional: {
     // Both branches are lvalues of one type: the address of the chosen one.
@@ -1549,8 +1590,12 @@ Value Lowerer::Impl::emitObjectAddress(const Expr *E) {
 }
 
 Value Lowerer::Impl::emitReferenceBinding(const Expr *E) {
-  if (isGLValue(E) || isAggregate(typeOf(E)))
-    return emitObjectAddress(E);
+  if (isGLValue(E) || isAggregate(typeOf(E))) {
+    Value Object = emitObjectAddress(E);
+    if (const RecordDecl *Base = Info->get(E).BoundBase)
+      Object = emitBaseAddress(Object, typeOf(E)->getRecordDecl(), Base);
+    return Object;
+  }
   // "const int32_t& r = 5": the value needs an object to live in.
   Value Temp = B.slot(typeOf(E), "ref.tmp");
   B.store(emitRValue(E), Temp, typeOf(E));
@@ -1573,11 +1618,45 @@ Value Lowerer::Impl::emitMemberAddress(const MemberExpr *E) {
 
 Value Lowerer::Impl::emitBaseAddress(Value Object, const RecordDecl *From,
                                      const RecordDecl *To) {
-  // Each base is the first member of the class derived from it, so this
-  // is the same address; the steps keep the types of the fields right.
-  for (const RecordDecl *R = From; R && R != To; R = R->getBase())
-    Object = B.field(Object, R->getType(), R->getBaseField()->getIndex());
+  // A base is a member of the class derived from it: the first one at
+  // the same address, the others after it.
+  llvm::SmallVector<const FieldDecl *, 4> Path;
+  if (!From || !To || !From->findBasePath(To, Path))
+    return Object;
+  for (const FieldDecl *F : Path)
+    Object = B.field(Object, F->getParent()->getType(), F->getIndex());
   return Object;
+}
+
+Value Lowerer::Impl::emitDerivedAddress(Value Base, const RecordDecl *Derived,
+                                        const RecordDecl *To) {
+  llvm::SmallVector<const FieldDecl *, 4> Path;
+  Derived->findBasePath(To, Path);
+  for (const FieldDecl *F : llvm::reverse(Path))
+    Base = B.outer(Base, F->getParent()->getType(), F->getIndex());
+  return Base;
+}
+
+Value Lowerer::Impl::emitClassPointerConversion(Value P, const RecordDecl *From,
+                                                const RecordDecl *To) {
+  llvm::SmallVector<const FieldDecl *, 4> Path;
+  bool Up = From->findBasePath(To, Path);
+  if (!Up && !To->findBasePath(From, Path))
+    return P; // not related: a reinterpret_cast
+  // Through first bases only: the same address.
+  if (llvm::all_of(Path, [](const FieldDecl *F) { return F->getIndex() == 0; }))
+    return P;
+  Block Adjust = B.createBlock("cast.notnull");
+  Block Done = B.createBlock("cast.end");
+  Block Before = B.getInsertBlock();
+  B.branch(B.binary(Op::Eq, P, B.constNull(), QualType()), Done, Adjust);
+  B.setInsertPoint(Adjust);
+  Value Adjusted = Up ? emitBaseAddress(P, From, To)
+                      : emitDerivedAddress(P, To, From);
+  Block AdjustEnd = B.getInsertBlock();
+  B.jump(Done);
+  B.setInsertPoint(Done);
+  return B.phi({}, {{P, Before}, {Adjusted, AdjustEnd}});
 }
 
 Value Lowerer::Impl::emitFieldOf(Value Object, const RecordDecl *R,
@@ -1869,6 +1948,8 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
 
   case Expr::K_Cast: {
     const Expr *Operand = cast<CastExpr>(E)->getOperand();
+    if (OwnGLValue) // a cast to a reference
+      return B.load(emitLValue(E), T);
     // "void(f())": for what evaluating it does.
     if (T->isVoid()) {
       if (isAggregate(typeOf(Operand)))
@@ -1877,6 +1958,9 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
         emitRValue(Operand);
       return {};
     }
+    if (cast<CastExpr>(E)->getCastKind() == CastKind::Dynamic)
+      return B.completeObject(emitRValue(Operand),
+                              typeOf(Operand)->getPointee().withoutConst());
     return emitConversion(emitRValue(Operand), typeOf(Operand), T);
   }
   }
@@ -2086,14 +2170,22 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
     // static operator() does not get it, but it is still evaluated.
     Value Object = emitObjectAddress(CalleeExpr);
     if (Decl->isMethod())
-      Args.push_back(Object);
+      Args.push_back(emitThisFor(Object, typeOf(CalleeExpr)->getRecordDecl(),
+                                 Decl));
   } else if (Decl->isMethod()) {
     // The object comes first and is evaluated first: o.f(a) is f(&o, a).
-    if (const auto *Member = dyn_cast<MemberExpr>(CalleeExpr))
-      Args.push_back(Member->isArrow() ? emitRValue(Member->getBase())
-                                       : emitObjectAddress(Member->getBase()));
-    else
-      Args.push_back(emitImplicitObject()); // f(a) inside a member function
+    if (const auto *Member = dyn_cast<MemberExpr>(CalleeExpr)) {
+      const Expr *Base = Member->getBase();
+      QualType ObjectTy = Member->isArrow() ? typeOf(Base)->getPointee()
+                                            : typeOf(Base);
+      Value Object = Member->isArrow() ? emitRValue(Base)
+                                       : emitObjectAddress(Base);
+      Args.push_back(emitThisFor(Object, ObjectTy->getRecordDecl(), Decl));
+    } else {
+      // f(a) inside a member function
+      Args.push_back(
+          emitThisFor(emitImplicitObject(), implicitObjectClass(), Decl));
+    }
   } else if (const auto *Member = dyn_cast<MemberExpr>(CalleeExpr)) {
     // "o.make(a)" of a static member function: o is evaluated, for what
     // that does, and not passed (C++ [expr.ref]).
@@ -2220,7 +2312,8 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
   // evaluated left to right either way.
   llvm::ArrayRef<Expr *> Rest = Operands;
   if (Decl->isMethod()) {
-    Args.push_back(emitObjectAddress(Operands[0]));
+    Args.push_back(emitThisFor(emitObjectAddress(Operands[0]),
+                               typeOf(Operands[0])->getRecordDecl(), Decl));
     Rest = Rest.drop_front();
   }
   emitCallArgs(Decl, Rest, Args);
@@ -2352,7 +2445,12 @@ Value Lowerer::Impl::emitConversion(Value V, QualType From, QualType To) {
   To = getRepresentation(To);
   if (From.getType() == To.getType())
     return V;
-  // Pointers to different types are the same kind of value.
+  // Pointers to different types are the same kind of value; between a
+  // class and its base the address may change.
+  if (From->isPointer() && To->isPointer() &&
+      From->getPointee()->isRecord() && To->getPointee()->isRecord())
+    return emitClassPointerConversion(V, From->getPointee()->getRecordDecl(),
+                                      To->getPointee()->getRecordDecl());
   if ((From->isPointer() || From->isNullPtr()) && To->isPointer())
     return V;
   return B.convert(V, From, To);

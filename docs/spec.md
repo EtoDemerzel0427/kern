@@ -41,8 +41,8 @@
 | 异常 | 有 | 没有，用 `std::expected` + `try` 表达式 | §9 |
 | `new`/`delete` | 关键字 | 库函数（`std::construct_at` 等） | §11 |
 | 模板 | SFINAE、模板模板参数 | 只用 concepts；全特化和类模板偏特化 | §8 |
-| 继承 | 多重继承、虚继承 | 只有单继承；`override` 必须写；有虚函数的类，析构函数自动是虚的 | §5.7 |
-| RTTI | `typeid`、`dynamic_cast` | v0 没有 | §5.7 |
+| 继承 | 带数据的多重继承、虚继承 | 第一个基类可以有数据，其余基类只能是没有数据的接口；`override` 必须写；有虚函数的类，析构函数自动是虚的 | §5.7 |
+| RTTI | `typeid`、`dynamic_cast` | v0 没有；只有不需要 RTTI 的 `dynamic_cast<void*>` | §5.7 |
 | 返回引用 | 可以返回局部变量或临时值的引用，得到悬垂引用 | 报错 | §4.4 |
 | 运算符重载 | `!=` 可以单独重载，可以和 `==` 不一致；临时对象可以被赋值 | `!=` 永远是 `!(a == b)`，不能单独重载；赋值只能对左值做 | §5.6 |
 
@@ -65,7 +65,7 @@
   - `"..."` 不会转换成 `const char*`：`puts("text")` 报错，提示写 `c"text"`。反方向可以，`string_view` 有一个 `implicit` 的构造函数接受 `const char*`（数到 `\0` 为止）。
   - 相邻的两个字面量不会拼接，C++ 会。
 
-**相对 C++ 删掉的关键字：** `goto`、`register`、`volatile`、`typedef`、`throw`、`catch`、`noexcept`、`typeid`、`dynamic_cast`、`inline`、`explicit`、`new`、`int`、`long`、`short`、`signed`、`unsigned`、`wchar_t`、`char16_t`、`char32_t`、`char8_t`、`NULL`（本来就不是关键字，这里一并列出）。编译器遇到这些词会报错，并提示对应的 Kern 写法。完整的关键字表见 `src/basic/TokenKinds.def`。
+**相对 C++ 删掉的关键字：** `goto`、`register`、`volatile`、`typedef`、`throw`、`catch`、`noexcept`、`typeid`、`inline`、`explicit`、`new`、`int`、`long`、`short`、`signed`、`unsigned`、`wchar_t`、`char16_t`、`char32_t`、`char8_t`、`NULL`（本来就不是关键字，这里一并列出）。编译器遇到这些词会报错，并提示对应的 Kern 写法。完整的关键字表见 `src/basic/TokenKinds.def`。
 
 `volatile` 的唯一正当用途是内存映射 I/O，改成内建函数 `std::volatile_load(p)` / `std::volatile_store(p, v)`。
 
@@ -1017,8 +1017,12 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 
 ### 5.7 继承（M8）
 
-- **只有单继承**，而且只能是 public 继承：`struct Circle : Shape` 或 `class Circle : public Shape`。没有多重继承、虚继承、private/protected 继承，写了报错。`class` 里不写 `public` 也报错：C++ 在 `class` 里默认是 private 继承，Kern 没有，当成 public 会改变代码的意思。
-- **布局**：基类对象放在派生类对象的最开头，后面才是派生类自己的成员。所以 `Circle*` 和指向其中 `Shape` 的指针是同一个地址，向上转换不用调整指针。空基类不占空间（和 C++ 的空基类优化一样）。
+- **只能是 public 继承**：`struct Circle : Shape` 或 `class Circle : public Shape`。没有虚继承、private/protected 继承，写了报错。`class` 里不写 `public` 也报错：C++ 在 `class` 里默认是 private 继承，Kern 没有，当成 public 会改变代码的意思。
+- **可以有多个基类，但只有第一个能有数据**：`struct Pipe : Resource, IReader, IWriter`。第二个起的基类是**接口**：它和它的所有基类都没有数据成员，只有（虚）函数。这覆盖了 C++ 代码里最常见的多重继承：一个实现基类加几个接口，和 Java、C#、Go、Rust 的接口/trait 是同一个用途。
+  - 不支持的：后面的基类有数据（报错，提示把它放第一个或改成成员）；同一个类在基类里出现两次，任何深度都算（`struct Twice : IWide, IShape`，而 `IWide` 也继承 `IShape`），因为没有虚继承把两份合成一份，转换到它时也不知道取哪一份。有数据的多重继承和菱形继承在 C++ 里本来就是麻烦的来源，Kern 先不做。
+  - 两个基类有同名成员、派生类自己没有声明时，用到这个名字报**有歧义**，和 C++ 一样；写 `o.IName::id()` 选一个，或者在派生类里声明它。一个函数可以同时覆盖两个接口里同名同参数的虚函数。
+  - 第一个基类里的函数**不会**覆盖接口里同名同参数的纯虚函数（两者没有关系，和 C++ 一样），这时类仍然是抽象类，要在派生类里覆盖。
+- **布局**：第一个基类放在派生类对象的最开头，然后是其余的基类，最后是派生类自己的成员。所以 `Circle*` 和指向其中第一个基类的指针是同一个地址；指向后面的基类（接口）时地址要加上它的偏移，空指针转换后仍是空指针。这些转换都由编译器完成，和 C++ 一样。空基类不占空间（和 C++ 的空基类优化一样）。
 - **名字查找和 C++ 一样**：基类的成员（数据成员、成员函数、静态成员、成员类型）也是派生类的成员。派生类里声明了同名成员，就把基类里所有同名的都**隐藏**，包括重载。只有赋值运算符例外：每个类都有自己的赋值运算符（写了的或自动生成的），不会用到基类的。
   - 基类是类模板的实例时（`template<typename T> struct Labeled : Box<T>`），基类的成员不用写 `this->` 就能用。C++ 要求写 `this->get()` 或 `typename Box<T>::value_type`，因为它在实例化之前就要检查模板；Kern 的模板在实例化时才检查，这时基类已经确定了，所以直接找得到。基类是模板参数本身（`template<typename B> struct Mixin : B`）时，基类的成员类型仍然要写 `typename B::X`：解析器靠名字判断哪些是类型，不知道 `B` 里有什么。
   - 基类在另一个模块里时，成员类型要带上类名写（`geom::Shape::Kind`），原因同上。
@@ -1029,9 +1033,9 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **转换**：
   - `Circle*` 隐式转成 `Shape*`，`Circle&` 绑定到 `Shape&`、`const Shape&`。临时的 `Circle` 也能绑定到 `const Shape&` 或 `Shape&&`，整个临时对象活到引用结束，析构时析构的是 `Circle`。
   - 重载决议里这种转换和 C++ 一样是"转换"一级，并且**越近的基类越好**：`f(const Named&)` 和 `f(const Shape&)` 都能接受 `Square` 时选后者；转成基类指针比转成 `void*` 好。
-  - 反方向用 `static_cast<Circle*>(shape)`，和 C++ 一样**不检查**对象是不是真的 `Circle`，这是程序员的承诺。转换到引用类型（`static_cast<Circle&>`）还没有实现，先写 `*static_cast<Circle*>(&shape)`。
+  - 反方向用 `static_cast<Circle*>(shape)` 或 `static_cast<Circle&>(shape)`，和 C++ 一样**不检查**对象是不是真的 `Circle`，这是程序员的承诺。引用的 `static_cast` 只用于类和它的基类之间（或者同一类型、加 `const`、转成 `T&&`），对象必须已经存在。
   - **对象切片要明写**：把 `Circle` 按值当成 `Shape` 用（`Shape s = circle;`、按值传参、按值返回、`shape = circle;`）报错，因为结果只有 `Shape` 那一部分，常常不是本意。确实要的话写 `Shape{circle}`，拷贝其中的 `Shape` 部分。C++ 里这些都静默编译通过。
-- v0 没有 RTTI，所以没有 `typeid` 和 `dynamic_cast`。需要的时候用 LLVM 那种手写 `kind` 字段的做法。
+- v0 没有 RTTI，所以没有 `typeid`，`dynamic_cast` 只能转到 `void*`：`dynamic_cast<void*>(p)` 得到 `p` 所在的整个对象的起点（`p` 指向有虚函数的类，可能是对象中间的一个接口）。这和 C++ 一样，只需要虚函数表里记录的偏移，不需要类型信息。标准库的 `default_delete` 用它找到要释放的地址（§11）。其他的 `dynamic_cast` 报错，需要判断类型时用 LLVM 那种手写 `kind` 字段的做法。
 - **虚函数**：`virtual`、纯虚函数 `= 0`、类和函数上的 `final` 和 C++ 一样。通过基类的指针或引用调用，执行的是对象实际所属类的那个函数。
   - **覆盖基类的虚函数必须写 `override`**（或 `final`），不写报错。C++ 里不写也算覆盖，这样基类改了签名，派生类的函数会悄悄变成一个新函数；反过来，基类新加一个虚函数，可能悄悄把派生类里一个同名函数变成覆盖。写了 `override` 却没有可覆盖的函数，也报错。析构函数不用写。
   - **有虚函数的类，析构函数自动是虚的**，没写析构函数的也一样。所以 `std::unique_ptr<Shape>`、`std::destroy_at(shape)` 析构的总是对象实际的类。C++ 里忘了 `virtual ~Shape()` 是未定义行为。
@@ -1040,7 +1044,11 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   - **构造和析构期间**，对象是正在构造或析构的那个类，和 C++ 一样：`Shape` 的构造函数里调用虚函数，执行的是 `Shape` 的版本，不是 `Circle` 的。调用的是纯虚函数时，程序打印一条消息后终止（C++ 是未定义行为）。
   - `Shape::area()`、`s.Shape::area()` 这种带类名的调用不经过虚函数表，直接调用那个类的函数，和 C++ 一样。`s.X::f()` 里的 `X` 必须是对象的类或它的基类；基类是类模板的实例时只写模板名（`this->Source::next()`）。
   - 不能是虚函数的：构造函数、静态成员函数、成员函数模板（每个实例都要在表里占一个位置，但做表的时候不知道会有哪些实例）。union 不能有虚函数。纯虚析构函数不支持：有纯虚函数的类本来就是抽象类，它的析构函数总要有函数体。
-- **实现**：和 C++ 的通常做法一样，每个有虚函数的对象里有一个指针，指向它的类的虚函数表。这个指针放在引入虚函数的那个类里，基类之后、自己的成员之前；派生类和基类共用这一个指针，所以 `sizeof` 只多 8 字节，基类仍然在对象开头。表里第 0 项是析构函数，之后依次是基类的表（被覆盖的项换成覆盖函数）、本类新加的虚函数。每个用到这个类的模块都生成一份表（`linkonce_odr`），链接器保留一份。有虚函数的类不可平凡拷贝（拷贝要重新设置表指针）。
+- **实现**：和 C++ 的通常做法（Itanium ABI）一样，每个有虚函数的对象里有一个指针，指向它的类的虚函数表。这个指针放在引入虚函数的那个类里，所有基类之后、自己的成员之前；派生类和第一个基类共用这一个指针，所以单继承时 `sizeof` 只多 8 字节。表里第 0 项是析构函数，之后依次是第一个基类的表（被覆盖的项换成覆盖函数）、本类新加的虚函数（包括只覆盖了接口函数的那些，这样通过派生类调用时也能找到）。表前面还有一个字，记录这个指针离整个对象的起点有多远，`dynamic_cast<void*>` 读它。
+  - 后面的每个有虚函数的基类（接口，也包括第一个基类里面的接口）在对象里有自己的表指针，指向派生类为它生成的一张表：布局是接口自己的表，内容是派生类里最终覆盖它们的函数。这些函数要的 `this` 是派生类对象的地址，不是接口的地址，所以表里放的是调整 `this` 再跳过去的小函数（thunk）。
+  - 构造函数在所有基类构造完、成员构造前，把对象里所有的表指针都设成本类的；析构函数在开始时也这样做。
+  - 协变返回只允许返回类型沿着**第一个基类**派生：那样返回的指针不用调整。沿着接口派生的协变返回（`Sheep* clone()` 覆盖 `IClone* clone()`，而 `IClone` 是 `Sheep` 的第二个基类）报错；C++ 用调整返回值的 thunk 支持它，Kern 还没做。
+  - 每个用到这个类的模块都生成一份表（`linkonce_odr`），链接器保留一份。有虚函数的类不可平凡拷贝（拷贝要重新设置表指针）。
 
 ---
 
@@ -1274,7 +1282,7 @@ template<typename T> requires Small<T> struct C<T*> { ... };
 ### 8.4 类型 trait
 
 - `std::is_trivially_copyable_v<T>`、`std::is_same_v<A, B>` 等名字和 C++ 一样，但由编译器内建实现，不是靠特化写出来的。
-- 已经有的三个：`std::is_trivially_copyable_v<T>`、`std::is_trivially_destructible_v<T>`、`std::is_same_v<A, B>`，不需要 `import std;`。concept `std::same_as<A, B>` 和 `std::convertible_to<From, To>` 也是内建的。`convertible_to` 和 C++ 一样问的是 `To x = <From 类型的值>;` 行不行，包括 `To` 的 `implicit` 构造函数（含构造函数模板）和 `From` 的 `implicit` 转换运算符。
+- 已经有的四个：`std::is_trivially_copyable_v<T>`、`std::is_trivially_destructible_v<T>`、`std::is_same_v<A, B>`、`std::is_polymorphic_v<T>`（类有没有虚函数，自己的或基类的），不需要 `import std;`。concept `std::same_as<A, B>` 和 `std::convertible_to<From, To>` 也是内建的。`convertible_to` 和 C++ 一样问的是 `To x = <From 类型的值>;` 行不行，包括 `To` 的 `implicit` 构造函数（含构造函数模板）和 `From` 的 `implicit` 转换运算符。
 - "可平凡拷贝"的定义和 C++ 一样：类有的每个拷贝/移动操作都是编译器生成的（没声明，或者写了 `= default`），至少有一个，析构函数也是编译器生成的，并且每个成员都满足同样的条件。只写了 `~T() = default;` 的类按 §5.4 没有任何拷贝/移动操作，所以不算；它仍然是可平凡析构的。
 
 ### 8.5 变参模板（M4b）
@@ -1757,7 +1765,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 | 为某个类重载 `operator new` | 不支持。需要的话，把分配器作为模板参数传入 |
 
 - 目前（M4a）这四个函数是编译器内建的：解析器认得 `std::allocate`、`std::deallocate`、`std::construct_at`、`std::destroy_at` 这四个名字，不需要 `import std;`。`allocate<T>(n)` 直接调用 `malloc(n * sizeof(T))`，乘法溢出时终止程序；`deallocate` 直接调用 `free`。`__kern_alloc`/`__kern_free` 要等有运行时库（M6）。`construct_at(p, args...)` 按 `T{args...}` 的规则在 `p` 处构造；`destroy_at(p)` 调用析构函数，`T` 没有析构函数时什么也不做。
-- **`std::unique_ptr<T, D>`**（`lib/std/memory.kn`）：接口和 C++ 一样，`D` 默认是 `std::default_delete<T>`。有默认构造、从 `nullptr` 的 `implicit` 构造、从 `T*` 的构造（不是 `implicit`，要写 `std::unique_ptr<T>{p}`）、带删除器的构造、移动构造和移动赋值、`= nullptr`、`*`、`->`、`get`、`get_deleter`、`operator bool`、`release`（标了 `[[nodiscard]]`）、`reset`、`swap`、`==`。它声明了移动构造函数而没有声明拷贝构造函数，按 §5.4 就不能拷贝，不需要写 `= delete`（写了效果一样，只是报错信息会直接说拷贝构造函数被删除）。没有数据的删除器不占空间（§5.1），所以 `unique_ptr<T>` 和 `T*` 一样大。`std::make_unique<T>(args...)` 也在这个文件里。`unique_ptr<Circle>` 可以隐式转成 `unique_ptr<Shape>`（`std::unique_ptr<Shape> p = std::make_unique<Circle>(1);`），删除器也随之转换；`Shape` 的析构函数是虚的（§5.7），所以析构的是 `Circle`。
+- **`std::unique_ptr<T, D>`**（`lib/std/memory.kn`）：接口和 C++ 一样，`D` 默认是 `std::default_delete<T>`。有默认构造、从 `nullptr` 的 `implicit` 构造、从 `T*` 的构造（不是 `implicit`，要写 `std::unique_ptr<T>{p}`）、带删除器的构造、移动构造和移动赋值、`= nullptr`、`*`、`->`、`get`、`get_deleter`、`operator bool`、`release`（标了 `[[nodiscard]]`）、`reset`、`swap`、`==`。它声明了移动构造函数而没有声明拷贝构造函数，按 §5.4 就不能拷贝，不需要写 `= delete`（写了效果一样，只是报错信息会直接说拷贝构造函数被删除）。没有数据的删除器不占空间（§5.1），所以 `unique_ptr<T>` 和 `T*` 一样大。`std::make_unique<T>(args...)` 也在这个文件里。`unique_ptr<Circle>` 可以隐式转成 `unique_ptr<Shape>`（`std::unique_ptr<Shape> p = std::make_unique<Circle>(1);`），删除器也随之转换；`Shape` 的析构函数是虚的（§5.7），所以析构的是 `Circle`。`Shape` 是接口、不在 `Circle` 开头时也一样：`default_delete` 先用 `dynamic_cast<void*>` 找到整个对象的起点，再析构、释放（C++ 靠编译器生成的"deleting destructor"做同一件事）。
 - 和 C++ 的差别：没有 `unique_ptr<T[]>`（需要偏特化，M7 有了，还没写；先用 `std::vector`）；`unique_ptr<void, D>` 写不出来（`void` 现在能做模板实参了，但成员都随类一起声明，`T& operator*()` 在 `T = void` 时声明不出来；C++ 用 `add_lvalue_reference_t<T>` 绕过）；没有 `<`（等 `operator<=>`）。
 - `std::swap(a, b)` 和 `std::exchange(obj, value)` 在 `lib/std/utility.kn`。`std::shared_ptr` 要等有了原子操作。
 - 对象生命周期的规则和 C++ 一样：`construct_at` 开始生命周期，`destroy_at` 结束生命周期。在未构造的内存上读取对象是 UB。
@@ -2019,7 +2027,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③，**已完成**：`vector`、`string`、`unordered_map` 的列表构造函数）；`std::array<T, N>` 和 `std::span`（§4.5，**已完成**） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn`。列表：`test/codegen/run-initializer-list.kn`、`run-initializer-list-rules.kn`、`test/sema/initializer-list.kn`。`array` 和 `span`：`test/codegen/run-std-array.kn`、`run-std-array-rules.kn`、`run-std-array-checks.kn`、`run-std-span.kn`、`test/sema/std-array.kn`、`std-span.kn`、`test/modules/std-array.kn` |
 | M7（已完成） | 返回类型推导（§6，**已完成**）、lambda（§6.1，**已完成**）、函数指针（§4.3，**已完成**）、类模板偏特化（§8.3，**已完成**）、`std::function`（§6.1，**已完成**）、算法（§4.5，**已完成**）、`decltype`（§4.7，**已完成**）、成员函数的引用限定（§5.1，**已完成**）、`optional`/`expected` 的 `transform`、`and_then`、`or_else`、`transform_error`（§9，**已完成**） | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })`。返回类型推导：`test/codegen/run-deduced-return.kn`、`test/sema/deduced-return.kn`、`test/modules/deduced-return.kn`。lambda：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`、`test/sema/lambda.kn`、`test/parse/lambda.kn`、`test/modules/lambda.kn`。函数指针：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`、`test/modules/function-pointer.kn`。偏特化：`test/codegen/run-partial-specialization.kn`、`test/sema/partial-specialization.kn`、`test/parse/partial-specialization.kn`、`test/modules/partial-specialize.kn`。`std::function`：`test/codegen/run-function.kn`、`run-function-empty.kn`、`test/sema/function.kn`。算法：`test/codegen/run-algorithm.kn`、`test/sema/algorithm.kn`、`test/parse/local-hides-template.kn`。`decltype`：`test/codegen/run-decltype.kn`、`run-decltype-order.kn`、`run-decltype-auto.kn`、`test/sema/decltype.kn`、`test/modules/decltype.kn`。引用限定：`test/codegen/run-ref-qualifiers.kn`、`test/sema/ref-qualifiers.kn`。组合操作：`test/codegen/run-optional-monadic.kn`、`test/sema/optional-monadic.kn` |
 | 类的基础（已完成，M7 之后） | 成员类型别名、嵌套类、静态成员、`mutable`、`friend`（§5）；`constinit`、函数里的 `static` 局部变量（§3.3）；默认参数、`= delete`（§6）、委托构造（§5.2） | `test/codegen/run-static-members.kn`、`run-mutable.kn`、`run-friends.kn`、`run-constinit.kn`、`run-static-locals.kn`、`run-static-local-threads.kn`、`run-default-args.kn`、`run-deleted-functions.kn`、`run-delegating-constructors.kn`；`test/sema` 和 `test/modules` 下同名的测试；`test/kir/static-locals.kn` |
-| M8（已完成） | 单继承（§5.7）：布局、名字查找和隐藏、protected、构造和析构顺序、向上和向下转换、显式切片；虚函数：`override`/`final`、纯虚函数和抽象类、自动的虚析构函数、协变返回、构造和析构期间的调用、带类名的非虚调用；`unique_ptr<Derived>` 转 `unique_ptr<Base>` | `std::vector<std::unique_ptr<Shape>>`。继承：`test/codegen/run-inheritance.kn`、`test/sema/inheritance.kn`、`test/parse/class-errors.kn`、`test/modules/inheritance.kn`。虚函数：`test/codegen/run-virtual.kn`、`run-pure-virtual.kn`、`test/sema/virtual.kn`、`test/parse/virtual-errors.kn`、`test/kir/virtual.kn`，跨模块和增量：`test/modules/virtual.kn` |
+| M8（已完成） | 继承（§5.7）：第一个基类带数据、其余基类是接口；布局、名字查找、隐藏和歧义、protected、构造和析构顺序、向上和向下转换（指针和引用）、显式切片、`dynamic_cast<void*>`；虚函数：`override`/`final`、纯虚函数和抽象类、自动的虚析构函数、协变返回、构造和析构期间的调用、带类名的非虚调用；`unique_ptr<Derived>` 转 `unique_ptr<Base>` | `std::vector<std::unique_ptr<Shape>>`。继承：`test/codegen/run-inheritance.kn`、`test/sema/inheritance.kn`、`test/parse/class-errors.kn`、`test/modules/inheritance.kn`。虚函数：`test/codegen/run-virtual.kn`、`run-pure-virtual.kn`、`test/sema/virtual.kn`、`test/parse/virtual-errors.kn`、`test/kir/virtual.kn`，跨模块和增量：`test/modules/virtual.kn`。接口：`test/codegen/run-interfaces.kn`、`test/sema/interfaces.kn`、`test/kir/interfaces.kn`、`test/modules/interfaces.kn` |
 
 ---
 

@@ -131,17 +131,30 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
                                Tokens[Name].getText().str());
       else
         Opening = {}; // inside a function
-      // The base, if it is a class of this module named on its own.
+      // The bases that are classes of this module named on their own.
       size_t Colon = Last + 1;
       if (!Opening.empty() && Colon + 1 < Tokens.size() &&
           Tokens[Colon].is(tok::colon)) {
         size_t B = Colon + 1;
-        if (Tokens[B].is(tok::kw_public))
+        while (B + 1 < Tokens.size()) {
+          if (Tokens[B].is(tok::kw_public))
+            ++B;
+          if (B + 1 < Tokens.size() && Tokens[B].is(tok::identifier) &&
+              Tokens[B + 1].isNot(tok::coloncolon))
+            Bases.push_back({Opening, InClass() ? Braces.back() : "",
+                             Tokens[B].getText()});
+          // On to the ',' before the next base, past template arguments.
+          int Depth = 0;
+          while (B < Tokens.size() && Tokens[B].isNot(tok::l_brace) &&
+                 Tokens[B].isNot(tok::semi) &&
+                 !(Depth == 0 && Tokens[B].is(tok::comma))) {
+            Depth += Tokens[B].is(tok::less) - Tokens[B].is(tok::greater);
+            ++B;
+          }
+          if (B == Tokens.size() || Tokens[B].isNot(tok::comma))
+            break;
           ++B;
-        if (B + 1 < Tokens.size() && Tokens[B].is(tok::identifier) &&
-            Tokens[B + 1].isNot(tok::coloncolon))
-          Bases.push_back({Opening, InClass() ? Braces.back() : "",
-                           Tokens[B].getText()});
+        }
       }
     }
     // "using Id = uint64_t;", also after "template<...>". Directly
@@ -2188,45 +2201,48 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
                "before its definition");
     return nullptr;
   }
-  // "struct Circle : Shape": one base class, public (spec §5.7).
-  FieldDecl *Base = nullptr;
+  // "struct Circle : Shape, Printable": public bases; those after the
+  // first have no data members (spec §5.7), which semantic analysis
+  // checks once their classes are known.
+  llvm::SmallVector<FieldDecl *, 2> Bases;
   if (cur().is(tok::colon)) {
     llvm::SMLoc BaseStart = consume().getLocation();
     if (Tag == TagKind::Union) {
       error(BaseStart, "a union cannot have a base class");
       return nullptr;
     }
-    if (cur().isOneOf(tok::kw_private, tok::kw_protected)) {
-      errorAtCur("only public inheritance exists in Kern; write 'public'");
-      return nullptr;
-    }
-    if (cur().is(tok::kw_virtual)) {
-      errorAtCur("Kern has no virtual inheritance: a class has one base, "
-                 "so there is never a second copy of it to share");
-      return nullptr;
-    }
-    bool Public = tryConsume(tok::kw_public);
-    llvm::SMLoc TypeLoc = cur().getLocation();
-    TypeRepr *BaseType = parseType();
-    if (!BaseType)
-      return nullptr;
-    // C++ makes "class D : B" private inheritance, which Kern does not
-    // have; taking it as public would change what the code means.
-    if (!Public && Tag == TagKind::Class) {
-      error(TypeLoc, "in a 'class' the base is private unless it says "
-                     "otherwise, and Kern has only public inheritance; "
-                     "write 'public' in front of it");
-      return nullptr;
-    }
-    if (cur().is(tok::comma)) {
-      errorAtCur("a class has at most one base class in Kern (spec §5.7)");
-      return nullptr;
-    }
-    Base = Ctx.create<FieldDecl>(BaseType, "", TypeLoc, AccessSpecifier::Public,
-                                 nullptr, 0, rangeFrom(TypeLoc));
-    Base->setBase();
-    // An empty base takes no room, as in C++.
-    Base->setNoUniqueAddress();
+    do {
+      if (cur().isOneOf(tok::kw_private, tok::kw_protected)) {
+        errorAtCur("only public inheritance exists in Kern; write 'public'");
+        return nullptr;
+      }
+      if (cur().is(tok::kw_virtual)) {
+        errorAtCur("Kern has no virtual inheritance: a class is at most "
+                   "once among the bases of another, so there is never a "
+                   "second copy of it to share");
+        return nullptr;
+      }
+      bool Public = tryConsume(tok::kw_public);
+      llvm::SMLoc TypeLoc = cur().getLocation();
+      TypeRepr *BaseType = parseType();
+      if (!BaseType)
+        return nullptr;
+      // C++ makes "class D : B" private inheritance, which Kern does not
+      // have; taking it as public would change what the code means.
+      if (!Public && Tag == TagKind::Class) {
+        error(TypeLoc, "in a 'class' the base is private unless it says "
+                       "otherwise, and Kern has only public inheritance; "
+                       "write 'public' in front of it");
+        return nullptr;
+      }
+      auto *Base = Ctx.create<FieldDecl>(BaseType, "", TypeLoc,
+                                         AccessSpecifier::Public, nullptr,
+                                         Bases.size(), rangeFrom(TypeLoc));
+      Base->setBase();
+      // An empty base takes no room, as in C++.
+      Base->setNoUniqueAddress();
+      Bases.push_back(Base);
+    } while (tryConsume(tok::comma));
   }
   if (!expect(tok::l_brace, "to begin the definition of '" + Name.getText() +
                                 "'"))
@@ -2249,8 +2265,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   llvm::SmallVector<TypeRepr *, 2> FriendTypes;
   llvm::SmallVector<RecordDecl::FriendTemplateName, 1> FriendTemplates;
   llvm::SmallVector<FieldDecl *, 8> Fields;
-  if (Base)
-    Fields.push_back(Base);
+  Fields.append(Bases.begin(), Bases.end());
   llvm::SmallVector<FunctionDecl *, 8> Methods;
   llvm::SmallVector<TemplateDecl *, 2> MemberTemplates, CtorTemplates;
   llvm::SmallVector<FunctionDecl *, 4> Constructors;

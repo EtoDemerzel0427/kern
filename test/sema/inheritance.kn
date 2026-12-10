@@ -33,7 +33,7 @@ struct C : A {
 };
 struct D : A {
   D() : B{} {}
-  // CHECK: inheritance.kn:[[@LINE-1]]:9: error: 'B' is not the base class of 'D', which is 'A'; a member initializer list names the members and the base class
+  // CHECK: inheritance.kn:[[@LINE-1]]:9: error: 'B' is not a base class of 'D', whose bases are 'A'; a member initializer list names the members and the bases
 };
 struct E : A {
   int32_t y;

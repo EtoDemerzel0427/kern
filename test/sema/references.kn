@@ -59,8 +59,8 @@ void g() {
     // CHECK-DAG: references.kn:[[@LINE-1]]:16: error: cannot bind a reference of type 'int32_t&' to a temporary value
     auto& d3 = nullptr;
     // CHECK-DAG: references.kn:[[@LINE-1]]:16: error: cannot deduce a reference type from an initializer of type 'nullptr_t'
-    int32_t x = static_cast<int32_t&>(a);
-    // CHECK-DAG: references.kn:[[@LINE-1]]:17: error: casts to a reference type are not implemented yet
+    int32_t x = static_cast<int32_t&>(a) + static_cast<int64_t&>(a);
+    // CHECK-DAG: references.kn:[[@LINE-1]]:44: error: cannot convert 'int32_t' to 'int64_t&' with static_cast: a cast to a reference is a static_cast between a class and one derived from it, or to the same type, of an object that exists; it may add 'const', never remove it
     fine(a) = 2;
     make() = 2;
     // CHECK-DAG: references.kn:[[@LINE-1]]:12: error: cannot assign to a temporary value

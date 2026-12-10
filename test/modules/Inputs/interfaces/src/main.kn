@@ -1,0 +1,19 @@
+import io;
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Counter {
+    int32_t total = 0;
+    virtual ~Counter() {}
+};
+
+// The interface of the other module is the second base.
+struct Summer : Counter, io::ISink {
+    ~Summer() override { printf(c"~Summer %d\n", total); }
+    void put(int32_t v) override { total += v; }
+};
+
+int32_t main() {
+    printf(c"%d\n", io::drain(std::make_unique<Summer>(), 5));
+    return 0;
+}

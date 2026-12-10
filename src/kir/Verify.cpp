@@ -123,6 +123,8 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Function:
   case Op::Slot:
   case Op::Field:
+  case Op::Outer:
+  case Op::CompleteObject:
   case Op::Offset:
   case Op::Allocate:
     return {ValueKind::Address};
@@ -516,7 +518,8 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     Use(I.A, ValueKind::Address);
     Use(I.B, ValueKind::Address);
     return;
-  case Op::Field: {
+  case Op::Field:
+  case Op::Outer: {
     Use(I.A, ValueKind::Address);
     QualType T = F.getType(I.Ty);
     if (!T || !T->isRecord())
@@ -525,6 +528,10 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
       fail(Id) << "takes member " << I.B << " of '" << toString(T)
                << "', which has "
                << T->getRecordDecl()->getFields().size() << "\n";
+    else if (I.Opcode == Op::Outer &&
+             !T->getRecordDecl()->getFields()[I.B]->isBase())
+      fail(Id) << "goes out of a member of '" << toString(T)
+               << "' that is not a base\n";
     return;
   }
   case Op::Offset:
@@ -580,6 +587,7 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   case Op::Deallocate:
     Use(I.A, ValueKind::Address);
     return;
+  case Op::CompleteObject:
   case Op::SetVPtr: {
     Use(I.A, ValueKind::Address);
     QualType T = F.getType(I.Ty);

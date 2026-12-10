@@ -1,0 +1,67 @@
+// Several bases (spec §5.7): what is rejected.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Data { int32_t x = 0; };
+struct IShape {
+  virtual int32_t area() const = 0;
+};
+struct IName {
+  virtual const char* name() const = 0;
+  int32_t id() const { return 1; }
+};
+struct ILabel {
+  virtual const char* name() const = 0;
+  int32_t id() const { return 2; }
+};
+
+// Only the first base holds data.
+struct DataSecond : IShape, Data {};
+// CHECK: interfaces.kn:[[@LINE-1]]:29: error: 'Data' cannot be a base after the first: it has data members, and only the first base of a class may (spec §5.7); make it the first base, or hold it as a member
+
+// A class at most once among the bases, at any depth.
+struct IWide : IShape {};
+struct Twice : IWide, IShape {};
+// CHECK: interfaces.kn:[[@LINE-1]]:8: error: 'IShape' is twice among the bases of 'Twice'; Kern has no virtual inheritance, so each class is at most once among the bases of another (spec §5.7)
+
+// A function of the first base with the same name does not override one
+// of an interface: the class is abstract.
+struct Area {
+  virtual int32_t area() const { return 1; }
+};
+struct NotOverridden : Area, IShape {};
+
+// Covariant returns through a base after the first would need the
+// pointer moved; a return through first bases is fine.
+struct IClone {
+  virtual IClone* clone() const = 0;
+};
+struct Sheep : Data, IClone {
+  Sheep* clone() const override { return nullptr; }
+  // CHECK: interfaces.kn:[[@LINE-1]]:10: error: 'clone' returns 'Sheep*', and 'IClone::clone', which it overrides, returns 'IClone*'; an override returns the same type, or a pointer or reference to a class that has the other one at its start: derived from it through first bases only
+};
+
+// Two interfaces with the same name: ambiguous unless the class
+// declares it or the call names one.
+struct Both : Data, IName, ILabel {
+  const char* name() const override { return c"both"; }
+  int32_t mine() const { return id(); }
+  // CHECK: interfaces.kn:[[@LINE-1]]:33: error: 'id' is ambiguous: bases 'IName' and 'ILabel' of 'Both' both have a member of that name; name one, as in 'IName::id', or declare 'id' in 'Both'
+};
+
+int32_t main() {
+  NotOverridden n;
+  // CHECK: interfaces.kn:[[@LINE-1]]:17: error: cannot create an object of 'NotOverridden', which is abstract: its virtual function 'area' is pure ('= 0'), and only a class derived from it that overrides it has objects
+  Both b;
+  int32_t a = b.id() + b.IName::id() + b.ILabel::id();
+  // CHECK: interfaces.kn:[[@LINE-1]]:17: error: 'id' is ambiguous: bases 'IName' and 'ILabel' of 'Both' both have a member of that name; name one, as in 'IName::id', or declare 'id' in 'Both'
+  const char* s = b.name();
+  IName* p = &b;
+  void* whole = dynamic_cast<void*>(p);
+  Data* d = dynamic_cast<Data*>(p);
+  // CHECK: interfaces.kn:[[@LINE-1]]:13: error: Kern has no RTTI: dynamic_cast only converts a pointer to an object of a class with virtual functions to 'void*', which points to the whole object it is part of (spec §5.7)
+  void* plain = dynamic_cast<void*>(&b.x);
+  // CHECK: interfaces.kn:[[@LINE-1]]:17: error: Kern has no RTTI: dynamic_cast only converts a pointer to an object of a class with virtual functions to 'void*', which points to the whole object it is part of (spec §5.7)
+  ILabel& l = static_cast<ILabel&>(*p);
+  // CHECK: interfaces.kn:[[@LINE-1]]:15: error: cannot convert 'IName' to 'ILabel&' with static_cast: a cast to a reference is a static_cast between a class and one derived from it, or to the same type, of an object that exists; it may add 'const', never remove it
+  return 0;
+}

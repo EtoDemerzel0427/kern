@@ -568,6 +568,8 @@ Expr *Parser::parseTypeTrait(llvm::SMLoc Start) {
                         ? TypeTrait::IsTriviallyDestructible
                     : Name.getText() == "convertible_to"
                         ? TypeTrait::IsConvertible
+                    : Name.getText() == "is_polymorphic_v"
+                        ? TypeTrait::IsPolymorphic
                         : TypeTrait::IsSame;
   unsigned Wanted =
       Trait == TypeTrait::IsSame || Trait == TypeTrait::IsConvertible ? 2 : 1;
@@ -867,7 +869,8 @@ Expr *Parser::parsePrimary() {
           (cur().getText() == "is_trivially_copyable_v" ||
            cur().getText() == "is_trivially_destructible_v" ||
            cur().getText() == "is_same_v" || cur().getText() == "same_as" ||
-           cur().getText() == "convertible_to"))
+           cur().getText() == "convertible_to" ||
+           cur().getText() == "is_polymorphic_v"))
         return parseTypeTrait(Start);
       if (cur().is(tok::identifier) && cur().getText() == "forward") {
         consume();
@@ -961,6 +964,8 @@ Expr *Parser::parsePrimary() {
     return parseNamedCast(CastKind::Reinterpret);
   case tok::kw_const_cast:
     return parseNamedCast(CastKind::Const);
+  case tok::kw_dynamic_cast:
+    return parseNamedCast(CastKind::Dynamic);
   case tok::kw_this:
     consume();
     noteThisUse(Start);

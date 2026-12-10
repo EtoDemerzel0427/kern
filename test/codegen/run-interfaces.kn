@@ -1,0 +1,124 @@
+// Several bases (spec §5.7): the first may hold data, the others are
+// interfaces, without data. A pointer or reference to an interface
+// points into the middle of the object, and calls through it still run
+// the functions of the class the object really is.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct IReader {
+  virtual ~IReader() {}
+  virtual int32_t read() = 0;
+  // Calls through 'this', which is the IReader inside the object.
+  int32_t readTwo() { return read() * 10 + read(); }
+};
+struct IWriter {
+  virtual void write(int32_t v) = 0;
+  virtual const char* name() const { return c"writer"; }
+};
+// An interface of interfaces.
+struct IStream : IReader, IWriter {
+  virtual bool good() const = 0;
+};
+struct ICloseable {
+  virtual void close() = 0;
+  virtual const char* name() const { return c"closeable"; }
+};
+
+struct Resource {
+  int32_t id;
+  Resource(int32_t i) : id{i} { printf(c"Resource(%d)\n", id); }
+  virtual ~Resource() { printf(c"~Resource(%d)\n", id); }
+};
+
+// Data in the first base; two interfaces after it, one of them with two
+// interfaces of its own.
+struct Pipe : Resource, IStream, ICloseable {
+  std::vector<int32_t> items;
+  bool open = true;
+  Pipe(int32_t i) : Resource{i} {}
+  ~Pipe() override { printf(c"~Pipe(%d)\n", id); }
+  int32_t read() override {
+    int32_t v = items.front();
+    items.erase(items.begin());
+    return v;
+  }
+  void write(int32_t v) override { items.push_back(v); }
+  bool good() const override { return open && !items.empty(); }
+  void close() override { open = false; }
+  // One function overrides 'name' of both IWriter and ICloseable.
+  const char* name() const override { return c"pipe"; }
+};
+
+// An interface inside the first base: the class derived from Pipe
+// overrides a function of it, through a table of its own.
+struct LoggedPipe : Pipe {
+  LoggedPipe(int32_t i) : Pipe{i} {}
+  void write(int32_t v) override {
+    printf(c"log %d\n", v);
+    Pipe::write(v);
+  }
+};
+
+void fill(IWriter& w, int32_t n) {
+  for (int32_t i = 1; i <= n; ++i)
+    w.write(i);
+}
+
+// A class template with an interface.
+template <typename T>
+struct Constant : IReader {
+  T value;
+  Constant(T v) : IReader{}, value{v} {}
+  int32_t read() override { return int32_t(value); }
+};
+
+int32_t main() {
+  {
+    // CHECK: Resource(1)
+    Pipe p{1};
+    fill(p, 3);
+    IStream& s = p;
+    IReader& r = p;
+    // CHECK-NEXT: 1 12 1 pipe pipe pipe
+    printf(c"%d %d %d %s %s %s\n", int32_t(s.good()), r.readTwo(),
+           int32_t(s.good()), static_cast<IWriter&>(s).name(),
+           static_cast<ICloseable*>(&p)->name(), p.name());
+    // The interface pointers are elsewhere than the object, and convert
+    // back to it.
+    ICloseable* c = &p;
+    IWriter* w = &p;
+    // CHECK-NEXT: 1 1 1 1
+    printf(c"%d %d %d %d\n", int32_t(static_cast<void*>(c) != &p),
+           int32_t(static_cast<Pipe*>(c) == &p),
+           int32_t(static_cast<Pipe*>(w) == &p),
+           int32_t(dynamic_cast<void*>(w) == &p));
+    c->close();
+    s.write(9);
+    // CHECK-NEXT: 0
+    printf(c"%d\n", int32_t(s.good()));
+    // CHECK-NEXT: ~Pipe(1)
+    // CHECK-NEXT: ~Resource(1)
+  }
+  {
+    // Destroyed through an interface: the whole object is destroyed and
+    // its storage given back from its start.
+    // CHECK-NEXT: Resource(2)
+    std::vector<std::unique_ptr<IReader>> readers;
+    readers.push_back(std::make_unique<LoggedPipe>(2));
+    readers.push_back(std::make_unique<Constant<int64_t>>(7));
+    IWriter* w = static_cast<LoggedPipe*>(readers[0].get());
+    // CHECK-NEXT: log 4
+    // CHECK-NEXT: log 5
+    w->write(4);
+    w->write(5);
+    // CHECK-NEXT: 45 77
+    printf(c"%d %d\n", readers[0]->readTwo(), readers[1]->readTwo());
+    // CHECK-NEXT: ~Pipe(2)
+    // CHECK-NEXT: ~Resource(2)
+  }
+  // CHECK-NEXT: 72 72
+  printf(c"%d %d\n", int32_t(sizeof(Pipe)), int32_t(sizeof(LoggedPipe)));
+  return 0;
+}

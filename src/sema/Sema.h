@@ -1168,6 +1168,9 @@ private:
   /// of a base each overrides, and the table of virtual functions
   /// (spec §5.7). The base has its table already.
   void buildVTable(RecordDecl *R);
+  /// The rules for the bases of R (spec §5.7): none final, those after the
+  /// first without data, no class twice.
+  void checkBases(const RecordDecl *R);
   /// Whether a function returning Over can override one returning Base:
   /// the same type, or a pointer or reference to a class derived from
   /// the one Base points or refers to.
@@ -1182,6 +1185,8 @@ private:
   /// after an error.
   const RecordDecl *qualifiedMemberScope(const MemberExpr *E,
                                          const RecordDecl *R);
+  /// "static_cast<T&>(x)": x is the object, seen as a T.
+  QualType checkReferenceCast(CastExpr *E, QualType To);
   /// The same for an object of type T, if it is a class.
   bool requireConcrete(QualType T, llvm::SMLoc Loc, llvm::SMRange Range = {}) {
     return !T || !T->isRecord() ||
@@ -1200,7 +1205,31 @@ private:
   /// C++, lookup stops there: a member of a derived class hides every
   /// member of that name in its bases, overloads included.
   const RecordDecl *memberScope(const RecordDecl *R, llvm::StringRef Name);
+  /// The class that declares Name among R and its bases, the bases
+  /// searched in order; null if none does. Other is set to a second
+  /// class that does, from another base: the name is ambiguous then.
+  const RecordDecl *findDeclaringClass(const RecordDecl *R,
+                                       llvm::StringRef Name,
+                                       const RecordDecl *&Other);
+  /// For a name D found by unqualified lookup: if it is a member of the
+  /// class of 'this' or of its bases, that the bases do not disagree.
+  bool isMemberNameUnambiguous(const Decl *D, llvm::StringRef Name,
+                               llvm::SMLoc Loc) {
+    const auto *Field = llvm::dyn_cast<FieldDecl>(D);
+    const auto *Fn = llvm::dyn_cast<FunctionDecl>(D);
+    bool IsMember = (Field && Field->getParent()) ||
+                    (Fn && Fn->getParent());
+    const RecordDecl *R = IsMember ? implicitObjectClass() : nullptr;
+    return !R || checkUnambiguousMember(R, Name, Loc);
+  }
+  /// Reports, at Loc, a name that two bases of R declare and R does not.
+  bool checkUnambiguousMember(const RecordDecl *R, llvm::StringRef Name,
+                              llvm::SMLoc Loc);
   static bool declaresMember(const RecordDecl *R, llvm::StringRef Name);
+  /// The class among R and its bases that declares Name, null if none:
+  /// what memberScope finds, without resolving pending functions.
+  static const RecordDecl *declaringClass(const RecordDecl *R,
+                                          llvm::StringRef Name);
   /// A member of R by that name that is used on an object, or null.
   static const Decl *findObjectMember(const RecordDecl *R,
                                       llvm::StringRef Name);
