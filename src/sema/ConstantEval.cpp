@@ -76,9 +76,19 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
     return fromBits(Body->valueOf(cast<TypeTraitExpr>(E)), T);
   case Expr::K_Requires:
     return fromBits(Body->isSatisfied(E), T);
-  case Expr::K_Enumerator:
-    return fromBits(
-        cast<EnumeratorDecl>(Body->get(E).Target)->getValue(), T);
+  case Expr::K_Enumerator: {
+    const Decl *D = Body->get(E).Target;
+    // "Shape::N": a constant of a class, worked out where it is declared.
+    if (const auto *V = llvm::dyn_cast_or_null<VarDecl>(D)) {
+      const ConstValue *Value = V->getValue();
+      if (!Value || !isIntegral(T))
+        return std::nullopt;
+      return fromBits(Value->TheKind == ConstValue::Int ? Value->Int64 : 0, T);
+    }
+    if (const auto *N = llvm::dyn_cast_or_null<EnumeratorDecl>(D))
+      return fromBits(N->getValue(), T);
+    return std::nullopt;
+  }
   case Expr::K_Paren:
     return evaluate(cast<ParenExpr>(E)->getInner());
   case Expr::K_PackElement: {

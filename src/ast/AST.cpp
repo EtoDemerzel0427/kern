@@ -491,6 +491,13 @@ kern::RecordDecl::findMemberTemplate(llvm::StringRef Name) const {
   return nullptr;
 }
 
+kern::VarDecl *kern::RecordDecl::findStaticVar(llvm::StringRef Name) const {
+  for (VarDecl *V : StaticVars)
+    if (V->getName() == Name)
+      return V;
+  return nullptr;
+}
+
 kern::RecordDecl *kern::RecordDecl::findNested(llvm::StringRef Name) const {
   for (RecordDecl *R : Nested)
     if (R->getName() == Name)
@@ -606,6 +613,8 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
     New->setConverting();
   if (F->isConversion())
     New->setConversion();
+  if (F->isStatic())
+    New->setStatic();
   return New;
 }
 
@@ -702,6 +711,19 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     Nested.push_back(Copy);
   }
   New->setNested(Ctx.copyArray<RecordDecl *>(Nested));
+  // And constants of its own: "static constexpr size_t extent = N;".
+  llvm::SmallVector<VarDecl *, 2> Statics;
+  for (const VarDecl *V : R->getStaticVars()) {
+    auto *Copy = Ctx.create<VarDecl>(
+        V->getTypeRepr(), V->getName(), V->getNameLoc(), V->getInitStyle(),
+        V->getInitArgs(), V->isConstexpr(), 0, V->getRange());
+    Copy->setGlobal();
+    Copy->setExprRange(V->getFirstExpr(), V->getNumExprs());
+    Copy->setAccess(V->getAccess());
+    Copy->setParentClass(New);
+    Statics.push_back(Copy);
+  }
+  New->setStaticVars(Ctx.copyArray<VarDecl *>(Statics));
   // A member template of a class made from a template is a template of
   // its own: its instances are kept apart from those of the same member
   // of another class made from the template, and it sees the arguments

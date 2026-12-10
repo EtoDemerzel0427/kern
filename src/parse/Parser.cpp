@@ -2015,6 +2015,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   llvm::SmallVector<EnumDecl *, 2> Enums;
   llvm::SmallVector<AliasDecl *, 2> Aliases;
   llvm::SmallVector<RecordDecl *, 2> Nested;
+  llvm::SmallVector<VarDecl *, 2> StaticVars;
   llvm::SmallVector<FieldDecl *, 8> Fields;
   llvm::SmallVector<FunctionDecl *, 8> Methods;
   llvm::SmallVector<TemplateDecl *, 2> MemberTemplates, CtorTemplates;
@@ -2073,6 +2074,8 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       Enums.push_back(Enum);
     else if (auto *Inner = llvm::dyn_cast<RecordDecl>(Member))
       Nested.push_back(Inner);
+    else if (auto *V = llvm::dyn_cast<VarDecl>(Member))
+      StaticVars.push_back(V);
     else if (auto *Field = llvm::dyn_cast<FieldDecl>(Member))
       Fields.push_back(Field);
     else if (auto *F = llvm::cast<FunctionDecl>(Member); F->isConstructor()) {
@@ -2108,6 +2111,9 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   R->setNested(Ctx.copyArray<RecordDecl *>(Nested));
   for (RecordDecl *Inner : Nested)
     Inner->setParentClass(R);
+  R->setStaticVars(Ctx.copyArray<VarDecl *>(StaticVars));
+  for (VarDecl *V : StaticVars)
+    V->setParentClass(R);
   if (IsSpecialization)
     R->setSpecialization(Qualifier, Ctx.copyArray<TypeRepr *>(SpecArgs));
   for (FunctionDecl *M : Methods)
@@ -2172,9 +2178,72 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       F->setAccess(Access);
     return F;
   }
-  case tok::kw_static:
-    errorAtCur("static members are not implemented yet");
-    return nullptr;
+  case tok::kw_static: {
+    llvm::SMLoc StaticLoc = consume().getLocation();
+    if (cur().is(tok::kw_static)) {
+      errorAtCur("'static' is written twice");
+      return nullptr;
+    }
+    if (tryConsume(tok::kw_constexpr)) {
+      // "static constexpr int32_t N = 4;": a constant of the class, global
+      // like one at namespace scope (spec §3.3).
+      uint32_t FirstExpr = Ctx.getNextExprId();
+      TypeRepr *Type = parseType();
+      if (!Type)
+        return nullptr;
+      if (cur().isNot(tok::identifier)) {
+        errorAtCur("expected a member name after the type");
+        return nullptr;
+      }
+      Token Name = consume();
+      if (cur().is(tok::l_paren)) {
+        error(Start, "constexpr functions are not implemented yet");
+        return nullptr;
+      }
+      VarDecl *V = parseVarDeclAfterName(Start, /*IsConstexpr=*/true, Type,
+                                         Name, /*InForInit=*/false);
+      if (!V)
+        return nullptr;
+      V->setGlobal();
+      V->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
+      V->setAccess(Access);
+      return V;
+    }
+    Decl *D = parseMember(Access, Index, ClassName);
+    if (!D)
+      return nullptr;
+    auto *F = llvm::dyn_cast<FunctionDecl>(D);
+    if (auto *T = llvm::dyn_cast<TemplateDecl>(D)) // "static void f(auto x)"
+      F = llvm::dyn_cast<FunctionDecl>(T->getPattern());
+    if (!F) {
+      // Spec §3.3: a variable outside every function is a constant.
+      error(StaticLoc,
+            "a static data member is a variable outside every function, "
+            "which has to be 'constexpr' (spec §3.3): write 'static "
+            "constexpr'. Variables that can change ('constinit') are not "
+            "implemented yet");
+      return D;
+    }
+    if (F->isConstructor() || F->isDestructor() || F->isConversion()) {
+      error(StaticLoc, llvm::Twine("a ") +
+                           (F->isConstructor()   ? "constructor"
+                            : F->isDestructor() ? "destructor"
+                                                : "conversion operator") +
+                           " cannot be static: it works on an object");
+      return D;
+    }
+    // Kept static after an error, so that what follows is not reported
+    // as if it were not.
+    F->setStatic();
+    if (F->isOperator() && F->getOperatorSpelling() != "()")
+      error(StaticLoc, "a static operator function other than "
+                       "'operator()' is not implemented yet");
+    else if (F->isConst() ||
+             F->getRefQualifier() != FunctionDecl::RefQualifier::None)
+      error(StaticLoc, "a static member function has no object, so it "
+                       "cannot be 'const', '&' or '&&'");
+    return D;
+  }
   case tok::kw_struct:
   case tok::kw_class:
   case tok::kw_union: {

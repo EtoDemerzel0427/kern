@@ -196,8 +196,21 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
   for (const RecordDecl *R = Types; R; R = R->getParentClass()) {
     if (Decl *T = findMemberType(R, Name))
       return T;
-    // A member of the class around this one that needs an object of that
-    // class: C++ finds it, and the use is an error (see
+    // "static constexpr int32_t N": needs no object.
+    if (VarDecl *V = R->findStaticVar(Name))
+      return V;
+    // The member functions of the class around this one, or of this one
+    // where its members are declared: a call works out whether there is
+    // an object for them (checkCall).
+    if (R != Class) {
+      const_cast<Sema *>(this)->resolvePendingMethods(R, Name);
+      if (FunctionDecl *M = R->findMethod(Name))
+        return M;
+      if (TemplateDecl *T = R->findMemberTemplate(Name))
+        return T;
+    }
+    // A data member of the class around this one, which needs an object
+    // of that class: C++ finds it, and the use is an error (see
     // noteOuterMember). Nothing further out is found instead.
     if (R != Types && findObjectMember(R, Name))
       return nullptr;
@@ -827,6 +840,9 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   forEachDecl([&](Decl *D) {
     if (auto *V = dyn_cast<VarDecl>(D))
       checkGlobal(V, V->getNameLoc());
+    else if (auto *R = dyn_cast<RecordDecl>(D))
+      for (VarDecl *Static : R->getStaticVars())
+        checkGlobal(Static, Static->getNameLoc());
   });
 
   // Layer 5: function bodies.
@@ -1002,6 +1018,28 @@ void Sema::checkRecordFields(RecordDecl *R) {
       error(A->getNameLoc(),
             "a member type cannot have the name of its class, '" +
                 R->getName() + "'");
+    }
+  }
+  for (const VarDecl *V : R->getStaticVars()) {
+    const Decl *Prev = Enums.lookup(V->getName());
+    if (!Prev)
+      Prev = R->findAlias(V->getName());
+    if (!Prev)
+      Prev = R->findNested(V->getName());
+    if (!Prev)
+      Prev = R->findField(V->getName());
+    if (!Prev)
+      Prev = R->findMethod(V->getName());
+    if (!Prev)
+      for (const VarDecl *W : R->getStaticVars()) {
+        if (W == V)
+          break;
+        if (W->getName() == V->getName())
+          Prev = W;
+      }
+    if (Prev) {
+      error(V->getNameLoc(), "duplicate member '" + V->getName() + "'");
+      note(Prev->getNameLoc(), "previous declaration is here");
     }
   }
   for (const RecordDecl *N : R->getNested()) {
@@ -1916,6 +1954,29 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M, bool Late) {
         break;
       continue;
     }
+    // "static f()" and "f() const" cannot be told apart by a call on an
+    // object, which could be either, so C++ does not allow both.
+    auto SameParamTypes = [&] {
+      if (Prev->getParams().size() != M->getParams().size() ||
+          Prev->isVariadic() != M->isVariadic())
+        return false;
+      for (size_t I = 0; I != M->getParams().size(); ++I)
+        if (Prev->getParams()[I]->getType().withoutConst() !=
+            M->getParams()[I]->getType().withoutConst())
+          return false;
+      return true;
+    };
+    if (Prev->getName() == M->getName() && Prev->getReturnType() &&
+        Prev->isStatic() != M->isStatic() && SameParamTypes() &&
+        sameConstraint(Prev->getRequiresClause(), M->getRequiresClause())) {
+      error(M->getNameLoc(),
+            "'" + M->getName() + "' with these parameters is declared both "
+            "static and not static; a call on an object could not choose "
+            "between them");
+      note(Prev->getNameLoc(), "the other declaration is here");
+      M->setReturnType({});
+      return;
+    }
     // "f() &" and "f() const": with the same parameters either all have
     // '&' or '&&' or none do, as in C++, since a call on an rvalue could
     // not choose between "f() &&" and "f() const".
@@ -1960,6 +2021,11 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
     F->setReturnType({});
     return false;
   };
+  // Reported by the parser: only "static operator()" exists so far.
+  if (F->isStatic() && F->isOperator() && F->getOperatorSpelling() != "()") {
+    F->setReturnType({});
+    return false;
+  }
   if (F->isConversion()) {
     if (!IsPattern && F->getReturnType()->isVoid())
       return Fail("a conversion operator cannot convert to 'void'");
@@ -2184,6 +2250,9 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
   }
   F->setAccess(Decl->getAccess());
   F->setCanonical(Decl);
+  // "static" is written on the declaration only, as in C++.
+  if (Decl->isStatic())
+    F->setStatic();
   F->setConstructorIndex(Decl->getConstructorIndex());
   if (!Decl->getReturnType()) {
     F->setReturnType({}); // the declaration is broken; so is this
@@ -2677,6 +2746,11 @@ void Sema::resolveUnderlyingType(EnumDecl *E) {
 void Sema::declareMemberEnums(RecordDecl *R, TranslationUnit *File) {
   // The classes declared inside it are types from the start, like the
   // class, and belong where it belongs.
+  for (VarDecl *V : R->getStaticVars()) {
+    V->setModule(R->getModule());
+    V->setFile(File);
+    V->setExported(R->isExported());
+  }
   for (RecordDecl *N : R->getNested()) {
     N->setModule(R->getModule());
     N->setExported(R->isExported());
@@ -2923,6 +2997,12 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
     Scopes.clear();
     Scopes.resize(2);
 
+    // A constant of a class sees the names of the class, and in one made
+    // from a template what the template parameters stand for.
+    inClassOf(V->getParentClass(), [&] {
+    llvm::SaveAndRestore<UseSet *> OwnUses(CurUses,
+                                           Deps ? &Deps->of(V) : nullptr);
+    llvm::SaveAndRestore<BodyInfo *> OwnBody(Body, V->getBodyInfo());
     unsigned Before = Diags.getNumErrors();
     if (!V->isConstexpr()) {
       // Spec §3.3: no code runs before main, so that the order in which
@@ -2958,6 +3038,7 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
         }
       }
     }
+    });
   }
   // The module of the constant depends on what working it out looked up.
   if (Deps) {

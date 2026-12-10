@@ -1313,6 +1313,9 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     return Locals.lookup(D);
   }
 
+  case Expr::K_Enumerator: // "Shape::N", a constant of a class
+    return B.global(cast<VarDecl>(Info->get(E).Target));
+
   case Expr::K_Call: // a call returning T& or T&& gives the object's address
     return emitCall(cast<CallExpr>(E));
 
@@ -1408,6 +1411,9 @@ Value Lowerer::Impl::emitMemberAddress(const MemberExpr *E) {
   // temporary such as f().m means giving the temporary a stack slot first.
   const Expr *Base = E->getBase();
   Value Object = E->isArrow() ? emitRValue(Base) : emitObjectAddress(Base);
+  // "o.N", a constant of the class: o only for what evaluating it does.
+  if (const auto *V = dyn_cast<VarDecl>(memberOf(E)))
+    return B.global(V);
   QualType ObjectTy =
       E->isArrow() ? typeOf(Base)->getPointee() : typeOf(Base);
   return B.field(Object, ObjectTy,
@@ -1677,9 +1683,15 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
     // Nothing between its braces is ever run.
     return B.constInt(T, Info->isSatisfied(E));
 
-  case Expr::K_Enumerator:
-    return B.constInt(
-        T, cast<EnumeratorDecl>(Info->get(E).Target)->getValue());
+  case Expr::K_Enumerator: {
+    const Decl *D = Info->get(E).Target;
+    // "Shape::N" and "Shape::make": static members.
+    if (isa<VarDecl>(D))
+      return B.load(emitLValue(E), T);
+    if (const auto *F = dyn_cast<FunctionDecl>(D))
+      return B.function(F);
+    return B.constInt(T, cast<EnumeratorDecl>(D)->getValue());
+  }
 
   case Expr::K_This:
     return emitImplicitObject();
@@ -1890,6 +1902,13 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
                                        : emitObjectAddress(Member->getBase()));
     else
       Args.push_back(emitImplicitObject()); // f(a) inside a member function
+  } else if (const auto *Member = dyn_cast<MemberExpr>(CalleeExpr)) {
+    // "o.make(a)" of a static member function: o is evaluated, for what
+    // that does, and not passed (C++ [expr.ref]).
+    if (Member->isArrow())
+      emitRValue(Member->getBase());
+    else
+      emitObjectAddress(Member->getBase());
   }
   emitCallArgs(Decl, argsOf(E), Args);
 

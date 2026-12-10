@@ -145,6 +145,8 @@ void Dumper::dumpDecl(const Decl *D) {
       type(F->getReturnTypeRepr());
     if (F->isConst())
       OS << " const";
+    if (F->isStatic())
+      OS << " static";
     if (F->getRefQualifier() == FunctionDecl::RefQualifier::LValue)
       OS << " &";
     else if (F->getRefQualifier() == FunctionDecl::RefQualifier::RValue)
@@ -205,6 +207,8 @@ void Dumper::dumpDecl(const Decl *D) {
       dump(E);
     for (const RecordDecl *N : R->getNested())
       dump(N);
+    for (const VarDecl *V : R->getStaticVars())
+      dump(V);
     for (const FieldDecl *F : R->getFields())
       dump(F);
     for (const FunctionDecl *C : R->getConstructors())

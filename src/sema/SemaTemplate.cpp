@@ -1330,6 +1330,25 @@ void Sema::declareSpecialization(RecordDecl *R) {
   CurModule->Specializations.push_back(R);
 }
 
+void Sema::inClassOf(const RecordDecl *R, llvm::function_ref<void()> Fn) {
+  if (!R) {
+    Fn();
+    return;
+  }
+  if (!R->isInstantiated()) {
+    llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
+    Fn();
+    return;
+  }
+  unsigned ErrorsBefore = Diags.getNumErrors();
+  {
+    InstantiationScope Scope(*this, R);
+    llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
+    Fn();
+  }
+  noteInstantiation(R->getInstantiation(), ErrorsBefore);
+}
+
 void Sema::forEachClassInside(RecordDecl *R,
                               llvm::function_ref<void(RecordDecl *)> Fn) {
   for (RecordDecl *N : R->getNested())
@@ -4136,14 +4155,65 @@ void Sema::computeEnumValues(EnumDecl *E) {
   E->setState(EnumDecl::Complete);
 }
 
-QualType Sema::checkEnumerator(EnumeratorExpr *E) {
+QualType Sema::checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
+                                 QualType Hint) {
+  std::string Name = R->getQualifiedName() + "::" + E->getName().str();
+  if (VarDecl *V = R->findStaticVar(E->getName())) {
+    if (!checkMemberAccess(R, V, V->getAccess(), E->getNameLoc()) ||
+        !checkGlobal(V, E->getLoc()))
+      return {};
+    setTarget(E, V);
+    QualType Ty = V->getType().getNonReferenceType();
+    setType(E, Ty, /*IsLValue=*/true);
+    return Ty;
+  }
+  resolvePendingMethods(R, E->getName());
+  if (R->findMethod(E->getName()) || R->findMemberTemplate(E->getName())) {
+    llvm::SmallVector<FunctionDecl *, 2> Static =
+        staticMethods(R, E->getName());
+    if (Static.empty()) {
+      // C++ has "&Class::f", a pointer to a member function; Kern does
+      // not (spec §3.1).
+      error(E->getNameLoc(),
+            "'" + Name + "' is a member function that is not static, which "
+            "cannot be used as a value; a lambda can call it",
+            E->getRange());
+      return {};
+    }
+    QualType Ty = checkFunctionName(E, Name, Static, Hint);
+    if (!Ty)
+      return {};
+    const auto *F = cast<FunctionDecl>(Body->get(E).Target);
+    if (!checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
+      return {};
+    return Ty;
+  }
+  if (findObjectMember(R, E->getName())) {
+    error(E->getNameLoc(),
+          "'" + Name + "' is a member that each object has; use it on an "
+          "object, as in 'o." + E->getName() + "'",
+          E->getRange());
+    return {};
+  }
+  error(E->getNameLoc(),
+        "'" + R->getQualifiedName() + "' has no static member '" +
+            E->getName() + "'",
+        E->getRange());
+  note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+  return {};
+}
+
+QualType Sema::checkEnumerator(EnumeratorExpr *E, QualType Hint) {
   QualType T = resolveType(E->getTypeRepr()).withoutConst();
   if (!T)
     return {};
+  if (T->isRecord())
+    return checkStaticMember(E, T->getRecordDecl(), Hint);
   if (!T->isEnum()) {
     error(E->getNameLoc(),
-          "'" + toString(T) + "' is not an enum; '::' after the name of a "
-          "type is only for the names of an enum",
+          "'" + toString(T) + "' is not an enum or a class; '::' after the "
+          "name of a type is for the names of an enum and the static "
+          "members of a class",
           E->getRange());
     return {};
   }

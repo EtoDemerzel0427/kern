@@ -1,0 +1,58 @@
+// Static members: what has no object cannot use one, what cannot be
+// static, and static data members, which are constants (spec §3.3, §5.1).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+struct S {
+  int32_t x = 1;
+  int32_t get() const { return x; }
+  static int32_t bad1() { return x; }
+  // CHECK-DAG: :[[@LINE-1]]:34: error: 'x' is a member of 'S' that each object has, and a static member function has no object; use it on one, as in 'o.x'
+  static int32_t bad2() { return get(); }
+  // CHECK-DAG: :[[@LINE-1]]:34: error: cannot call 'get' here: it is not static, so it is called on an object, and a static member function has none
+  // CHECK-DAG: :6:11: note: 'get' is declared here
+  static const S* bad3() { return this; }
+  // CHECK-DAG: :[[@LINE-1]]:35: error: a static member function has no 'this': it is not called on an object
+  static int32_t bad4() {
+    auto f = [this] { return 1; };
+    // CHECK-DAG: :[[@LINE-1]]:15: error: a static member function has no 'this' to capture
+    return f();
+  }
+  static int32_t count;
+  // CHECK-DAG: :[[@LINE-1]]:3: error: a static data member is a variable outside every function, which has to be 'constexpr' (spec §3.3)
+  static S(int32_t v);
+  // CHECK-DAG: :[[@LINE-1]]:3: error: a constructor cannot be static: it works on an object
+  static int32_t c() const;
+  // CHECK-DAG: :[[@LINE-1]]:3: error: a static member function has no object, so it cannot be 'const', '&' or '&&'
+  static bool operator==(const S&, const S&);
+  // CHECK-DAG: :[[@LINE-1]]:3: error: a static operator function other than 'operator()' is not implemented yet
+  static int32_t twice(int32_t v) { return 2 * v; }
+  int32_t twice(int32_t v) const { return v; }
+  // CHECK-DAG: :[[@LINE-1]]:11: error: 'twice' with these parameters is declared both static and not static; a call on an object could not choose between them
+  // CHECK-DAG: :[[@LINE-3]]:18: note: the other declaration is here
+  static constexpr int32_t N = 4;
+  static constexpr int32_t N = 5;
+  // CHECK-DAG: :[[@LINE-1]]:28: error: duplicate member 'N'
+  // CHECK-DAG: :[[@LINE-3]]:28: note: previous declaration is here
+  static constexpr int32_t M = unknown;
+  // CHECK-DAG: :[[@LINE-1]]:32: error: use of undeclared name 'unknown'
+private:
+  static constexpr int32_t P = 1;
+  static int32_t hidden() { return P; }
+};
+int32_t main() {
+  int32_t a = S::get();
+  // CHECK-DAG: :[[@LINE-1]]:18: error: cannot call 'S::get' here: it is not static, so it is called on an object, and the code here has no 'this' of 'S'
+  // CHECK-DAG: :6:11: note: 'S::get' is declared here
+  int32_t b = S::P + S::hidden();
+  // CHECK-DAG: :[[@LINE-1]]:18: error: 'P' is a private member of 'S'
+  // CHECK-DAG: :[[@LINE-2]]:25: error: 'hidden' is a private member of 'S'
+  // CHECK-DAG: :38:28: note: 'P' is declared here
+  // CHECK-DAG: :39:18: note: 'hidden' is declared here
+  int32_t c = S::x;
+  // CHECK-DAG: :[[@LINE-1]]:18: error: 'S::x' is a member that each object has; use it on an object, as in 'o.x'
+  int32_t d = S::nothing;
+  // CHECK-DAG: :[[@LINE-1]]:18: error: 'S' has no static member 'nothing'
+  // CHECK-DAG: :4:8: note: 'S' is defined here
+  auto e = S::get;
+  // CHECK-DAG: :[[@LINE-1]]:15: error: 'S::get' is a member function that is not static, which cannot be used as a value; a lambda can call it
+  return a + b + c + d;
+}

@@ -320,6 +320,22 @@ private:
   /// A function named as a value, "f" or "geom::area": a pointer to it.
   /// Among overloads, the one whose type Hint, a function pointer type,
   /// points to (spec §3.1).
+  /// For "C::f" and "f" used as a value: Name as it is to be shown.
+  QualType checkFunctionName(Expr *E, llvm::StringRef Name,
+                             llvm::ArrayRef<FunctionDecl *> Candidates,
+                             QualType Hint);
+  /// The static member functions of R by that name.
+  llvm::SmallVector<FunctionDecl *, 2> staticMethods(const RecordDecl *R,
+                                                     llvm::StringRef Name);
+  /// Whether the code being checked has 'this' pointing to an R: inside a
+  /// member function of R that is not static, or a lambda in one that
+  /// captured it.
+  bool hasThisOf(const RecordDecl *R) const;
+  /// "C::f" where C is a class with member functions named f.
+  bool namesMemberFunction(EnumeratorExpr *E);
+  /// Whether the function being checked, or the one the lambdas around
+  /// the code are written in, is a static member function.
+  bool inStaticMember() const;
   QualType checkFunctionName(DeclRefExpr *E,
                              llvm::ArrayRef<FunctionDecl *> Candidates,
                              QualType Hint);
@@ -410,6 +426,11 @@ private:
     /// for "f() &&" and "f() const&" to tell apart (spec §5.1).
     bool ObjectIsRValue = false;
     bool ImplicitThis = false;
+    /// A member function named where there is no object to call it on:
+    /// only the static ones can be called, and NoObjectWhy says why the
+    /// others cannot.
+    bool NoObject = false;
+    std::string NoObjectWhy;
     /// The use of an operator, "a + b". The candidates are member and
     /// non-member functions together: a member is called on the first
     /// operand and takes the rest as arguments, a non-member takes them
@@ -758,7 +779,10 @@ private:
   void declareMemberEnums(RecordDecl *R, TranslationUnit *File);
   /// What the enums declared inside R are stored as.
   void resolveMemberEnumTypes(RecordDecl *R);
-  QualType checkEnumerator(EnumeratorExpr *E);
+  /// "Color::Red", or "Shape::N" and "Shape::make", a static member.
+  QualType checkEnumerator(EnumeratorExpr *E, QualType Hint = {});
+  QualType checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
+                             QualType Hint);
   /// "enum class E { ... };" inside a function body.
   void checkLocalEnum(EnumDeclStmt *S);
   /// How many enums each function has declared so far.
@@ -1055,6 +1079,10 @@ private:
   /// declared, so that those of a new instantiation can be as well.
   bool MembersDeclared = false;
   std::vector<RecordDecl *> AwaitingMembers;
+  /// Fn as code written inside the class R, which may be null: it sees
+  /// the names of R and, if R is made from a template, what the template
+  /// parameters stand for.
+  void inClassOf(const RecordDecl *R, llvm::function_ref<void()> Fn);
   /// Fn for each class declared inside R, at any depth, and then R: the
   /// innermost first.
   static void forEachClassInside(RecordDecl *R,

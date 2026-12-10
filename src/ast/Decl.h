@@ -235,6 +235,13 @@ public:
   /// Null if it has no value the compiler could work out.
   const ConstValue *getValue() const { return Value; }
   void setValue(const ConstValue *V) { Value = V; }
+  /// "static constexpr int32_t N = 4;" inside a class: the class. Such a
+  /// constant is global like one at namespace scope, and named through
+  /// its class. Null for every other variable.
+  const RecordDecl *getParentClass() const { return ParentClass; }
+  void setParentClass(const RecordDecl *R) { ParentClass = R; }
+  AccessSpecifier getAccess() const { return Access; }
+  void setAccess(AccessSpecifier A) { Access = A; }
 
   static bool classof(const Decl *D) { return D->getKind() == K_Var; }
 
@@ -250,6 +257,8 @@ private:
   TranslationUnit *File = nullptr;
   QualType Ty;
   const ConstValue *Value = nullptr;
+  const RecordDecl *ParentClass = nullptr;
+  AccessSpecifier Access = AccessSpecifier::Public;
 };
 
 /// One entry of a constructor's member initializer list: "x{a}" in
@@ -314,10 +323,10 @@ public:
   /// A member function, which is called on an object: not a free
   /// function and not a static member.
   bool isMethod() const { return Parent != nullptr && !IsStatic; }
-  /// A member function without 'this'. Only the compiler makes one so
-  /// far: the operator() of a lambda that captures nothing, as C++23
-  /// allows ("static operator()"), so that a pointer to it is a pointer
-  /// to an ordinary function.
+  /// A member function without 'this': "static T make();", or the
+  /// operator() of a lambda that captures nothing, as C++23 allows
+  /// ("static operator()"), so that a pointer to it is a pointer to an
+  /// ordinary function.
   bool isStatic() const { return IsStatic; }
   void setStatic() { IsStatic = true; }
   /// "operator R(*)(Args...)() const" of a lambda that captures nothing:
@@ -700,6 +709,10 @@ public:
   llvm::ArrayRef<AliasDecl *> getAliases() const { return Aliases; }
   void setAliases(llvm::ArrayRef<AliasDecl *> A) { Aliases = A; }
   AliasDecl *findAlias(llvm::StringRef Name) const;
+  /// "static constexpr int32_t N = 4;": the constants of the class.
+  llvm::ArrayRef<VarDecl *> getStaticVars() const { return StaticVars; }
+  void setStaticVars(llvm::ArrayRef<VarDecl *> V) { StaticVars = V; }
+  VarDecl *findStaticVar(llvm::StringRef Name) const;
   /// "struct Node { ... };" written inside the class, in order.
   llvm::ArrayRef<RecordDecl *> getNested() const { return Nested; }
   void setNested(llvm::ArrayRef<RecordDecl *> N) { Nested = N; }
@@ -852,6 +865,7 @@ private:
   llvm::ArrayRef<EnumDecl *> Enums;
   llvm::ArrayRef<AliasDecl *> Aliases;
   llvm::ArrayRef<RecordDecl *> Nested;
+  llvm::ArrayRef<VarDecl *> StaticVars;
   const RecordDecl *ParentClass = nullptr;
   AccessSpecifier Access = AccessSpecifier::Public;
   FunctionDecl *Destructor;

@@ -13,8 +13,8 @@ public:
     // CHECK-DAG: :[[@LINE-1]]:34: error: use of undeclared name 'hidden_'
     // CHECK-DAG: :7:11: note: 'hidden_' is a member of 'Shape'; 'Size' is declared inside it, but is not a 'Shape' and has no 'this' of one; use it on an object, as in 'o.hidden_'
     int32_t worse() const { return area(); }
-    // CHECK-DAG: :[[@LINE-1]]:36: error: use of undeclared name 'area'
-    // CHECK-DAG: :8:11: note: 'area' is a member of 'Shape'
+    // CHECK-DAG: :[[@LINE-1]]:36: error: cannot call 'area' here: it is not static, so it is called on an object, and 'Size' is not a 'Shape' and has no 'this' of one
+    // CHECK-DAG: :8:11: note: 'area' is declared here
   };
   struct Size { };
   // CHECK-DAG: :[[@LINE-1]]:10: error: duplicate member 'Size'

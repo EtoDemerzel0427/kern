@@ -1108,7 +1108,7 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
   case Expr::K_Requires:
     return checkRequiresExpr(cast<RequiresExpr>(E));
   case Expr::K_Enumerator:
-    return checkEnumerator(cast<EnumeratorExpr>(E));
+    return checkEnumerator(cast<EnumeratorExpr>(E), Hint);
   case Expr::K_PackExpansion:
     error(cast<PackExpansionExpr>(E)->getEllipsisLoc(),
           "'...' expands a parameter pack into a list of arguments: of a "
@@ -1240,6 +1240,11 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
               (isa<TemplateDecl>(D) ? "template" : "type") + ", not a value",
           E->getRange());
     return {};
+  } else if (const auto *F = cast<FunctionDecl>(D);
+             F->isStatic() && F->getParent() && !F->isInClosure()) {
+    // A static member function: a pointer to it, as to any function.
+    return checkFunctionName(E, staticMethods(F->getParent(), E->getName()),
+                             Hint);
   } else if (cast<FunctionDecl>(D)->isMethod()) {
     // C++ has "&Class::f", a pointer to a member function; Kern does
     // not (spec §3.1).
@@ -1281,6 +1286,12 @@ QualType Sema::checkFunctionName(DeclRefExpr *E,
                           ? E->getName()
                           : E->getQualifier() + "::" + E->getName())
                          .str();
+  return checkFunctionName(E, Name, Candidates, Hint);
+}
+
+QualType Sema::checkFunctionName(Expr *E, llvm::StringRef Name,
+                                 llvm::ArrayRef<FunctionDecl *> Candidates,
+                                 QualType Hint) {
   FunctionDecl *F = nullptr;
   if (Candidates.size() == 1) {
     F = Candidates[0];
@@ -1332,6 +1343,11 @@ QualType Sema::checkThis(ThisExpr *E) {
   const RecordDecl *R = implicitObjectClass();
   if (!R || !CurFunction) {
     error(E->getLoc(), "'this' can only be used inside a member function");
+    return {};
+  }
+  if (inStaticMember()) {
+    error(E->getLoc(), "a static member function has no 'this': it is not "
+                       "called on an object");
     return {};
   }
   if (!requireCapturedThis(E->getLoc(), E->getRange(),
@@ -2016,7 +2032,43 @@ QualType Sema::checkCall(CallExpr *E) {
     Decl *D = lookup(Callee->getName());
     auto *F = llvm::dyn_cast_if_present<FunctionDecl>(D);
     auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
-    if ((F && F->isMethod()) || (Template && Template->getOuterClass())) {
+    // A member function by its bare name. Without 'this' of its class -
+    // in a static member function, in a class declared inside that one,
+    // or in a lambda that did not capture 'this' - only the static ones
+    // can be called; with it, all of them.
+    const RecordDecl *Owner =
+        F && !F->isInClosure() ? F->getParent()
+        : Template             ? Template->getOuterClass()
+                               : nullptr;
+    auto HasStatic = [&] {
+      for (const FunctionDecl *M : Owner->getMethods())
+        if (M->getName() == Callee->getName() && M->isStatic())
+          return true;
+      for (const TemplateDecl *T : Owner->getMemberTemplates())
+        if (T->getName() == Callee->getName() &&
+            cast<FunctionDecl>(T->getPattern())->isStatic())
+          return true;
+      return false;
+    };
+    if (Owner && !hasThisOf(Owner) &&
+        (inStaticMember() || implicitObjectClass() != Owner || HasStatic())) {
+      Site.NoObject = true;
+      const RecordDecl *Here = implicitObjectClass();
+      Site.NoObjectWhy =
+          inStaticMember() ? "a static member function has none"
+          : Here != Owner && Here
+              ? "'" + Here->getName().str() + "' is not a '" +
+                    Owner->getName().str() + "' and has no 'this' of one"
+              : "the lambda does not capture 'this'";
+      if (!collectMemberCandidates(Owner, Callee->getName(),
+                                   {Callee, E, argsOf(E)},
+                                   Callee->hasTemplateArgs(), Candidates,
+                                   Site))
+        return {};
+      MemberOf = Owner;
+      Found = true;
+    } else if ((F && F->getParent() && !F->isInClosure()) ||
+               (Template && Template->getOuterClass())) {
       // A member function called by its bare name is called on *this,
       // which a const member function only has as a const object.
       if (!requireCapturedThis(Callee->getLoc(), Callee->getRange(),
@@ -2090,6 +2142,31 @@ QualType Sema::checkCall(CallExpr *E) {
         Found = true;
       }
     }
+  } else if (auto *Qualified = dyn_cast<EnumeratorExpr>(CalleeExpr);
+             Qualified && namesMemberFunction(Qualified)) {
+    // "Shape::make(x)": a member function named through its class. On
+    // 'this' if the code has one of that class, as in C++.
+    QualType Class = resolveType(Qualified->getTypeRepr()).withoutConst();
+    const RecordDecl *R = Class->getRecordDecl();
+    Site.Name = "'" + toString(Class) + "::" + Qualified->getName().str() + "'";
+    Site.NameLoc = Qualified->getNameLoc();
+    Site.ObjectRange = Qualified->getRange();
+    if (!collectMemberCandidates(
+            R, Qualified->getName(),
+            TemplateCall({}, Qualified->getNameLoc(), Qualified->getRange(), E,
+                         argsOf(E)),
+            /*HasTemplateArgs=*/false, Candidates, Site))
+      return {};
+    if (hasThisOf(R)) {
+      Site.HasObject = Site.ImplicitThis = true;
+      Site.ObjectIsConst = implicitObjectType().isConst();
+    } else {
+      Site.NoObject = true;
+      Site.NoObjectWhy = "the code here has no 'this' of '" +
+                         R->getName().str() + "'";
+    }
+    MemberOf = R;
+    Found = true;
   } else {
     CallObject(checkExpr(CalleeExpr));
   }
@@ -2114,12 +2191,12 @@ QualType Sema::checkCall(CallExpr *E) {
     if (!checkMemberAccess(MemberOf, F, F->getAccess(), CalleeExpr->getLoc()))
       return {};
   } else if (MemberOf) {
-    auto *Callee = cast<MemberExpr>(CalleeExpr);
-    if (!checkMemberAccess(MemberOf, F, F->getAccess(), Callee->getNameLoc()))
+    llvm::SMLoc NameLoc = Site.NameLoc;
+    if (!checkMemberAccess(MemberOf, F, F->getAccess(), NameLoc))
       return {};
-    setTarget(Callee, F);
+    setTarget(CalleeExpr, F);
   } else {
-    setTarget(cast<DeclRefExpr>(CalleeExpr), F);
+    setTarget(CalleeExpr, F);
   }
 
   // What is left are the arguments matching the "..." of a C function.
@@ -2166,6 +2243,21 @@ bool Sema::checkVariadicArgs(llvm::ArrayRef<Expr *> Extra) {
       Valid = false;
   }
   return Valid;
+}
+
+bool Sema::namesMemberFunction(EnumeratorExpr *E) {
+  // Quietly: if the type is wrong, checking the expression says so.
+  QualType T;
+  {
+    DiagTrap Quiet;
+    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+    T = resolveType(E->getTypeRepr());
+  }
+  if (!T || !T->isRecord())
+    return false;
+  const RecordDecl *R = T->getRecordDecl();
+  resolvePendingMethods(R, E->getName());
+  return R->findMethod(E->getName()) || R->findMemberTemplate(E->getName());
 }
 
 QualType Sema::checkIndirectCall(CallExpr *E, QualType Callee) {
@@ -2427,6 +2519,17 @@ QualType Sema::checkMember(MemberExpr *E) {
             E->getRange());
       return {};
     }
+  }
+  // "o.N" of "static constexpr int32_t N": the constant of the class. The
+  // object is evaluated all the same, as in C++.
+  if (VarDecl *V = F ? nullptr : R->findStaticVar(E->getName())) {
+    if (!checkMemberAccess(R, V, V->getAccess(), E->getNameLoc()) ||
+        !checkGlobal(V, E->getLoc()))
+      return {};
+    setTarget(E, V);
+    QualType Ty = V->getType().getNonReferenceType();
+    setType(E, Ty, /*IsLValue=*/true);
+    return Ty;
   }
   if (!F) {
     // checkCall handles "o.f(x)" itself, so a member function that gets
@@ -2777,8 +2880,10 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
   auto ObjectArgs = [&](const FunctionDecl *F) -> size_t {
     return Site.OperatorCall && F->isMethod() ? 1 : 0;
   };
+  // A static member function is not called on the object, which is only
+  // evaluated.
   auto HasObject = [&](const FunctionDecl *F) {
-    return Site.HasObject || ObjectArgs(F) != 0;
+    return (Site.HasObject && !F->isStatic()) || ObjectArgs(F) != 0;
   };
   // The parameters that receive an argument.
   auto ArgParams = [&](const FunctionDecl *F) -> size_t {
@@ -2818,6 +2923,23 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       NoteCandidates(Usable);
     }
     return CheckArgsOnly();
+  }
+
+  // Step 1b: without an object, only the static member functions.
+  if (Site.NoObject) {
+    const FunctionDecl *First = nullptr;
+    for (const FunctionDecl *F : Fitting)
+      if (!First && F->isMethod())
+        First = F;
+    llvm::erase_if(Fitting, [](const FunctionDecl *F) { return F->isMethod(); });
+    if (Fitting.empty()) {
+      error(Site.NameLoc,
+            "cannot call " + Site.Name + " here: it is not static, so it "
+            "is called on an object, and " + Site.NoObjectWhy,
+            Site.ObjectRange);
+      note(First->getNameLoc(), Site.Name + " is declared here");
+      return CheckArgsOnly();
+    }
   }
 
   // Step 2: a const object only has its const member functions.
@@ -3010,9 +3132,9 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     }
     // The object a member function is called on counts as an argument:
     // on an object that is not const, the non-const overload fits better.
-    Rank.push_back(Site.HasObject && !Site.ObjectIsConst && F->isConst() ? 1
-                                                                         : 0);
-    Ref.push_back(Site.HasObject ? ObjectRef() : 0);
+    bool OnObject = Site.HasObject && !F->isStatic();
+    Rank.push_back(OnObject && !Site.ObjectIsConst && F->isConst() ? 1 : 0);
+    Ref.push_back(OnObject ? ObjectRef() : 0);
     if (Ok) {
       Viable.push_back(F);
       Ranks.push_back(std::move(Rank));

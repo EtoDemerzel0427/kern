@@ -1,0 +1,21 @@
+export class Shape {
+public:
+    static constexpr int32_t sides = 4;
+    static Shape square(int32_t side);
+    int32_t perimeter() const { return sides * side_; }
+
+private:
+    Shape(int32_t side) : side_{side} {}
+    int32_t side_;
+};
+Shape Shape::square(int32_t side) { return Shape{side}; }
+
+export template <typename T, size_t N> struct Ring {
+    static constexpr size_t capacity = N;
+    static Ring of(T v) {
+        Ring r;
+        r.first = v;
+        return r;
+    }
+    T first{};
+};

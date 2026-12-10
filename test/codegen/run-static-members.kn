@@ -1,0 +1,69 @@
+// Static members (spec §5.1): member functions without an object and
+// constants of a class. "C::f()", "o.f()" (o is still evaluated), "f()"
+// inside the class and the classes declared in it, a pointer to one, a
+// definition outside the class, and in a class template one of each per
+// class made from it.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+class Counter {
+public:
+  static constexpr int32_t limit = 3;
+  static Counter make(int32_t start) { return Counter{clamp(start)}; }
+  static int32_t clamp(int32_t v) { return v > limit ? limit : v; }
+  Counter(int32_t v) : v_{v} {}
+  int32_t value() const { return v_ + twice(1) + Counter::twice(0); }
+  static int32_t twice(int32_t x);
+  // Overloads, one static: "pick(1)" on an object or without one.
+  static int32_t pick(int32_t x) { return x; }
+  int32_t pick(bool) const { return v_; }
+  struct Helper {
+    int32_t use() const { return clamp(10) + limit; }
+  };
+  static int32_t secret() { return hidden_; }
+
+private:
+  static constexpr int32_t hidden_ = 42;
+  int32_t v_;
+};
+int32_t Counter::twice(int32_t x) { return 2 * x; }
+
+template <typename T, size_t N> struct Buf {
+  static constexpr size_t extent = N;
+  static constexpr T zero{};
+  static Buf filled(T v) {
+    Buf b;
+    b.first = v;
+    return b;
+  }
+  T first{};
+};
+
+using Fn = int32_t (*)(int32_t);
+Counter side(int32_t& n) {
+  ++n;
+  return Counter{0};
+}
+
+int32_t main() {
+  Counter c = Counter::make(7);
+  Fn f = Counter::clamp;
+  int32_t n = 0;
+  int32_t t = side(n).twice(5); // side(n) runs
+  int32_t k = side(n).limit;    // and here
+  auto g = [] { return Counter::limit * Counter::twice(2); };
+  printf(c"%d %d %d %d %d %d %d %d\n", c.value(), Counter::limit, f(1), t, k,
+         n, g(), Counter::Helper{}.use());
+  // CHECK: 5 3 1 10 3 2 12 6
+  printf(c"%d %d %d\n", Counter::pick(4), c.pick(true), Counter::secret());
+  // CHECK-NEXT: 4 3 42
+
+  static_assert(Buf<int32_t, 4>::extent == 4);
+  std::array<int32_t, Buf<int32_t, 3>::extent> a{};
+  printf(c"%d %d %d %d\n", int32_t(Buf<int32_t, 4>::extent),
+         Buf<int32_t, 2>::filled(9).first, Buf<int32_t, 2>::zero,
+         int32_t(a.size()));
+  // CHECK-NEXT: 4 9 0 3
+  return 0;
+}

@@ -31,6 +31,30 @@ const ClosureInfo *Sema::currentClosure() const {
   return Class ? Class->getClosure() : nullptr;
 }
 
+bool Sema::inStaticMember() const {
+  // Through the lambdas to the function they are written in.
+  const FunctionDecl *F = CurFunction;
+  while (F && F->isInClosure())
+    F = F->getParent()->getClosure()->Enclosing;
+  return F && F->isStatic() && F->getParent();
+}
+
+bool Sema::hasThisOf(const RecordDecl *R) const {
+  if (const ClosureInfo *C = currentClosure())
+    return C->ThisField && C->Owner == R;
+  return CurFunction && CurFunction->isMethod() && currentClass() == R;
+}
+
+llvm::SmallVector<FunctionDecl *, 2>
+Sema::staticMethods(const RecordDecl *R, llvm::StringRef Name) {
+  const_cast<Sema *>(this)->resolvePendingMethods(R, Name);
+  llvm::SmallVector<FunctionDecl *, 2> Found;
+  for (FunctionDecl *M : R->getMethods())
+    if (M->getName() == Name && M->isStatic())
+      Found.push_back(M);
+  return Found;
+}
+
 const RecordDecl *Sema::implicitObjectClass() const {
   if (const ClosureInfo *C = currentClosure())
     return C->Owner;
@@ -103,6 +127,14 @@ QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
       return F->getType()->getPointee();
     QualType Ty = F->getType();
     return Ty && CurFunction->isConst() ? Ty.withConst() : Ty;
+  }
+  if (inStaticMember()) {
+    error(Loc,
+          "'" + F->getName() + "' is a member of '" + Class->getName() +
+              "' that each object has, and a static member function has no "
+              "object; use it on one, as in 'o." + F->getName() + "'",
+          Range);
+    return {};
   }
   if (C && !requireCapturedThis(Loc, Range,
                                 "'" + F->getName() + "' is a member of '" +
@@ -178,6 +210,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   // 'this', as the enclosing code has it: the pointer of a member
   // function, or what an enclosing lambda captured.
   auto ThisType = [&](llvm::SMLoc Loc, llvm::SMRange Range) -> QualType {
+    if (inStaticMember()) {
+      error(Loc, "a static member function has no 'this' to capture", Range);
+      return {};
+    }
     if (!Owner) {
       error(Loc, "'this' can only be captured inside a member function",
             Range);

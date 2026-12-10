@@ -26,7 +26,7 @@ struct Members {
     ~Members() : ok{1};
     // CHECK: class-errors.kn:[[@LINE-1]]:16: error: a destructor has no member initializer list
     static int32_t count;
-    // CHECK: class-errors.kn:[[@LINE-1]]:5: error: static members are not implemented yet
+    // CHECK: class-errors.kn:[[@LINE-1]]:5: error: a static data member is a variable outside every function, which has to be 'constexpr' (spec §3.3)
     int32_t a, b;
     // CHECK: class-errors.kn:[[@LINE-1]]:14: error: a declaration introduces exactly one name
     struct Inner;
@@ -59,6 +59,8 @@ void f(Members m) {
     // CHECK: class-errors.kn:[[@LINE-1]]:8: error: expected a member name after '->'
 }
 
-// The members that did parse are still there.
+// The members that did parse are still there, the static one as an
+// ordinary member.
 // CHECK: RecordDecl {{.*}} struct Members
+// CHECK-NEXT: FieldDecl {{.*}} count 'int32_t' public
 // CHECK-NEXT: FieldDecl {{.*}} ok 'int32_t' public

@@ -76,7 +76,7 @@ enum class Fwd;
 // CHECK-DAG: {{.*}}:23:17: error: operator '+' cannot be applied to 'Color' and 'Color': no 'operator+' is declared for them
 // CHECK-DAG: {{.*}}:24:22: error: 'Color' has no name 'Purple'
 // CHECK-DAG: {{.*}}:4:12: note: 'Color' is declared here
-// CHECK-DAG: {{.*}}:25:24: error: 'Point' is not an enum; '::' after the name of a type is only for the names of an enum
+// CHECK-DAG: {{.*}}:25:24: error: 'Point::x' is a member that each object has; use it on an object, as in 'o.x'
 // CHECK-DAG: {{.*}}:26:21: error: literal 300 does not fit in 'uint8_t'
 // CHECK-DAG: {{.*}}:27:16: error: cannot convert 'Color' to 'double' with a function-style cast
 // CHECK-DAG: {{.*}}:28:21: error: cannot initialize a variable of type 'Color' with a value of type 'double'

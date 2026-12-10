@@ -1,0 +1,11 @@
+import geo;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    geo::Shape s = geo::Shape::square(3);
+    printf(c"%d %d %d %d\n", s.perimeter(), geo::Shape::sides,
+           int32_t(geo::Ring<int32_t, 8>::capacity),
+           geo::Ring<int32_t, 2>::of(7).first);
+    return 0;
+}

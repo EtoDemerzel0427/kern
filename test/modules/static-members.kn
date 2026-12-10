@@ -1,0 +1,20 @@
+// Static members across modules (spec §5.1): a static member function
+// defined outside its class, a constant of a class, and those of a class
+// template. A constant's value is part of its class, so changing it
+// compiles again the modules that use the class.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/static-members/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling geo
+// COLD-NEXT: compiling (root)
+// FIRST: 12 4 8 7
+
+// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define void @_KN3geo_5Shape6square.i32(
+// IR-DAG: define linkonce_odr void @_KN3geo_4RingIi32Luz2EE2of.i32(
+
+// RUN: cp %S/Inputs/static-members/edit-sides.kn %t/src/geo/g.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// SECOND: 15 5 8 7

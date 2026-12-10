@@ -219,7 +219,13 @@ std::string kern::getSymbolName(const VarDecl *V) {
   // A name at namespace scope is a class, a constant or functions, never
   // two of them, and a function's symbol goes on with its parameters.
   std::string Name = "_K";
-  mangleModule(V->getModule(), Name);
+  // "static constexpr int32_t N" of a class: after the class.
+  if (const RecordDecl *R = V->getParentClass()) {
+    mangleModule(R->getNamingModule(), Name);
+    mangleClassPath(R, Name);
+  } else {
+    mangleModule(V->getModule(), Name);
+  }
   Name += (llvm::Twine(V->getName().size()) + V->getName() + ".const").str();
   return Name;
 }
