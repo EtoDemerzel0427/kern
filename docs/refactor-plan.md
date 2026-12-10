@@ -1,0 +1,69 @@
+# 代码结构整理计划
+
+2026-12-10 对整个代码库（约 4.1 万行）做了一次结构审查：分前端/驱动、语义分析、Lower/KIR/解释器/后端三块，各自独立阅读，关键结论再写程序复现。这份文档记下结论和整理的计划。
+
+## 结论
+
+不是一堆补丁堆起来的庞然大物。
+
+- 大函数大多是对节点种类或指令种类的 `switch`（`Interp::step` 392 行、`CodeGen::emitInst` 311 行、`parsePrimary` 348 行），本来就该这么大。clang 的 `SemaExpr.cpp` 一个文件就比 Kern 整个 `sema/` 大。
+- KIR 是干净的扁平 IR，有真正起作用的校验器；增量编译的依赖图（记录名字查找，再按名字建哈希图）思路是对的；词法、`basic`、`ASTContext`、名字修饰、CMake 都没有问题。
+- 代码里写"还没有实现"的地方，绝大多数是 spec 里写明的语言子集限制，不是临时补丁。
+
+问题集中在少数几个**同一件事写了好几遍**的机制上。副本之间已经开始不一致，下面"已经修掉的"几个 bug 都是这样来的：每加一个功能，都要选扩展哪一份，漏了另一份就出错。
+
+## 已经修掉的
+
+审查时复现出来、当场修掉的（每条一个提交）：
+
+1. 编译期虚函数调用自己找覆盖函数、不调整 `this`，覆盖函数在不在开头的基类里时读错对象。改为和虚函数表共用 `findFinalOverrider`（0f0a055）。
+2. `const T& r = f().m;` 只保留成员的一份拷贝，成员不能复制时报错；`const Base& r = Derived{};` 在 `Base` 不在开头时地址错。改为整个临时对象活到引用结束（bd284d4）。
+3. 命名空间作用域和类里的 `static_assert`（28a6e16）。
+4. 诊断：同一个错误报两次（"没检查"和"检查失败"都用空类型表示）；解析出错的声明整个丢掉，后面每次使用都报未声明（d9f2426）。
+
+## 要整理的地方
+
+每一项：现状（带位置），代价，做法，什么时候做。
+
+### A. 和 `constexpr` 剩下的步骤一起做
+
+这几项和接下来要写的代码在同一处，先整理再写新功能，比写完再改省事。
+
+**A1. 数组不是类型。** 现状：数组是字段上的一个标记（`FieldDecl::isArray`，`Decl.h`），KIR 的 `field` 因此有两种意思，解释器（`Interp.cpp` 里给路径补元素 0）、后端、Lower（7 处、`Cleanup::Count`、`std::array` 的分支）各自特殊处理。代价：`allocate<T>(n)` 返回的就是数组，`construct_at` 要在数组元素上构造，每加一处都要再特殊处理一遍。做法：加数组类型，KIR 里显式写出"数组退化成指向首元素的指针"。时间：第 3 步 `allocate`/`construct_at`/`destroy_at` 之前。
+
+**A2. KIR 里没写明的约定。** 现状：参数的顺序（结果地址、`this`、VTT）在 Lower、解释器、后端各算一遍；`call` 的 `Flags` 是裸的 1 和 2（slot 的已经有名字）；常量模式下 `global` 指令里放的是**局部** `constexpr` 变量，解释器靠 `getLocalConstant` 认出来，后端遇到就会出错。做法：调用约定做成 KIR 的辅助函数；`Flags` 起名字；局部常量单独一条指令或在 Lower 里换成值。时间：第 3 步 lambda 和函数指针之前（那一步要动调用）。
+
+**A3. VTT 走旁路传递。** 现状：Lower 在 12 处设置 `PendingVTT`，只有在紧接着的调用的第一个参数恰好是那个地址时才用上，否则悄悄丢掉。做法：像 clang 的 `AggValueSlot` 一样，"作为基类子对象构造、用这个 VTT"跟着初始化的目标一起传。时间：第 3 步虚基类时。
+
+**A4. 常量求值有三套。** 现状：AST 上的折叠（`ConstantEval.cpp`）、`Sema::constantValue`（聚合、浮点字面量、`string_view` 特例）、KIR 解释器。折叠器认为 `INT_MIN / -1` 不是常量，注释写"终止程序（spec §4.2）"，而 spec §4.2 规定是回绕，解释器和后端也是回绕；现在靠"折叠失败就交给解释器"掩盖，lambda 和出错模式的路径不交给解释器。做法：折叠器只留查表（字面量、枚举值、模板参数）和出错时的恢复，算术和解释器共用一份。时间：第 5 步（那一步本来就要让有类型错误时也能执行）。
+
+### B. `constexpr` 做完之后、标准审计之前
+
+审计（`docs/audit-plan.md`）会逐条改规则。一条规则有几份副本，每改一条就要改几处，漏一处就是新的不一致，所以这些放在审计之前。
+
+**B1. 按需检查和循环检测写了好几套。** 现状：`checkModule` 分层检查，层次之外的情况靠 7 个以上的等待队列（`PendingSpecializations`、`AwaitingMembers`、`AwaitingAliases`、`AwaitingConstraint`、`AwaitingFriendFunctions`、`WaitingSpecialMembers`……），`decltype` 另有一套"先试算、再重放诊断"；"正在算/有循环"的标记至少 7 个（`VarDecl::Checking`、别名的 `Resolving`、`CompletingClasses` 等），各自报各自的循环错误。代价：每个新的声明种类都要选一层、选一个队列。做法：一个请求引擎（类似 Swift 的 Evaluator、rustc 的 query）：每个属性是一个请求，状态和循环报错只有一套；分层变成"按源码顺序把所有请求都要一遍"。
+
+**B2. 检查的上下文是 30 个左右的零散字段。** 现状：`sema/` 里 136 处 `SaveAndRestore`，每个切换上下文的地方各存一部分：`checkBodyElsewhere` 存 6 个，`checkGlobal` 存 11 个，`resolvePending` 存 13 个。做法：合成一个上下文对象，整体切换。和 B1 一起做。
+
+**B3. 隐式转换的"排名"和"执行"分开写。** 现状：`standardRank` 把 `bindReference` 的引用绑定规则又写了一遍；转换运算符的排名写死成 0 和 2；`literalHint` 不看构造函数模板而 `findUserConversion` 看；平手规则有三份（`resolveOverload`、`findUserConversion` 的 `Beats`、`findDefaultConstructor`）；BodyInfo 只记转换后的类型，Lower 再推一遍是哪种转换。审查还指出 `RecordDecl::getDefaultConstructor` 取第一个无参构造函数、不看约束，可能和 `T x;` 实际选中的不一致，待核实。做法：一个"隐式转换序列"对象，算一次，既用来排名也用来执行，种类记进 BodyInfo；一个"选最佳可行函数"的例程，"能不能"的问题也用它、不报错地跑。
+
+**B4. 模板按写法比较。** 现状：偏序比较打印出来的文本，还要手工删掉 `"const "`（`SemaTemplate.cpp` 的 `textOf`），别名和它代表的类型因此不相等；`sameConstraint` 比较约束的源码文本，用于重复声明的匹配，而排序又用结构化的 `subsumes`，参数改名、多一对括号时两者结论不同。做法：模板参数按（深度、序号）引用，结构化比较。
+
+**B5. 解析器里还有一个解析器。** 现状：`collectTypeNames`（136 行）和 `collectTemplateNames`（100 行）按 token 扫一遍，自己跟踪花括号作用域、拼 `Outer::Inner`、从基类继承成员类型名；解析器还跟踪局部变量遮蔽、写死标准库的名字（`isBuiltinStdName`）。代价：每种新的声明写法都要教两份，不一致时是解析错，不是诊断。做法：先做一遍只读声明、跳过函数体的骨架解析，从那棵树上得到类型名和模板名。
+
+**B6. 接口哈希靠截取源码文本。** 现状：依赖图部分是对的；节点内容是声明的源码文本加一串规则（`constexpr` 和推导返回类型的函数带函数体、类外定义的 `constexpr` 成员要扫全部声明找、按指针范围剪掉函数体……）。错的方向现在都是"多重编"，但以后某个功能的含义写在声明范围之外而又没加规则，就会该重编没重编，没有任何提示。另有一条错的依赖边：嵌套类被当成命名空间里的名字（`Shape` 依赖一个不存在的 `Size`，实际是 `Shape::Size`），已核实。`Interface::addType` 是 `forEachUserTypeIn` 的一个更弱的副本（不看函数类型和模板实参）。做法：哈希语义分析的结论的规范序列化（类似 clang 的 `ODRHash`、rustc 的稳定哈希）：解析后的签名类型、布局和成员表、会在编译期执行的函数体的 KIR；类型遍历只用一份。
+
+**B7. 遍历写了很多遍。** 现状：AST 没有子节点遍历接口，Dumper、Sema、Lower 各写自己的递归 `switch`；类的成员分在约 15 个数组里（友元就有 5 个），"一个类的所有成员"至少手写了三遍，各自的取舍不同；Lower 里按成员逐个构造的循环有 5 份（`emitCopyOrMove`、`emitAssign`、`emitSynthesizedCopy`、`emitMemberInits`、`emitInitList`）。做法：生成的 `children()` 或一个递归访问器；一个按源码顺序的成员迭代器；Lower 里一个按构造顺序走的函数。
+
+### C. 小的，碰到时顺手做
+
+- `main()` 303 行，混着选项、后端任务、线程池、临时文件清理（7 处）、缓存提交、链接；缓存提交的协议分在 `Compilation` 和 `main` 两处。拆成一个后端构建类，用 RAII 清理。
+- Lower 的 `Cleanup` 有 5 个可选字段，按位置初始化（`{Slot, T, {}, 0, 1, {}, Slot}`），改成有名字的构造函数。
+- 布局是第一次用到时算、写进 `mutable` 字段，多线程读时靠 `atomic_ref`。语义分析结束时一次算完、冻结。
+- spec 的 KIR 一节说后端"约 590 行"、不懂语言规则；现在 1790 行，其中 Itanium 的虚函数表、VTT、thunk 属于 ABI，放在后端是对的，改正这句话。
+
+## 做法
+
+- 每一项单独做、单独提交，只改结构、不改行为。不和新功能混在一个提交里。
+- 每一项做完：全部测试；`lit --param kernc_flags=-O2` 和 `-fpoison-ended-objects` 各跑一遍，能运行的测试程序输出不变（见 spec 的 KIR 一节）；涉及诊断的，和 clang 对比。
+- 做之前先看是否还成立。这份文档写的是 2026-12-10 的状态，行号会变。
