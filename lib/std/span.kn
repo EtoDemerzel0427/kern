@@ -20,6 +20,13 @@
 export template <typename T>
 class span {
 public:
+    /// The member types C++ code expects of it.
+    using element_type = T;
+    using value_type = remove_const_t<T>;
+    using size_type = size_t;
+    using reference = T&;
+    using pointer = T*;
+    using iterator = T*;
     span() : data_{nullptr}, size_{0} {}
     span(T* data, size_t size) : data_{data}, size_{size} {}
 

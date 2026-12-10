@@ -1055,6 +1055,9 @@ private:
   /// declared, so that those of a new instantiation can be as well.
   bool MembersDeclared = false;
   std::vector<RecordDecl *> AwaitingMembers;
+  /// Classes made from templates before the functions of the module were
+  /// declared, whose aliases are resolved then.
+  std::vector<RecordDecl *> AwaitingAliases;
   /// Whether every function of the module has been declared. A constraint
   /// asks whether expressions are valid, which depends on the functions
   /// there are, so none is checked before. The classes that were made

@@ -487,6 +487,13 @@ kern::RecordDecl::findMemberTemplate(llvm::StringRef Name) const {
   return nullptr;
 }
 
+kern::AliasDecl *kern::RecordDecl::findAlias(llvm::StringRef Name) const {
+  for (AliasDecl *A : Aliases)
+    if (A->getName() == Name)
+      return A;
+  return nullptr;
+}
+
 kern::EnumDecl *kern::RecordDecl::findEnum(llvm::StringRef Name) const {
   for (EnumDecl *E : Enums)
     if (E->getName() == Name)
@@ -654,6 +661,17 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     Enums.back()->setParentClass(New);
   }
   New->setEnums(Ctx.copyArray<EnumDecl *>(Enums));
+  // So does each have aliases of its own: "using value_type = T;" is a
+  // different type in each.
+  llvm::SmallVector<AliasDecl *, 2> Aliases;
+  for (const AliasDecl *A : R->getAliases()) {
+    auto *Copy = Ctx.create<AliasDecl>(A->getName(), A->getNameLoc(),
+                                       A->getTarget(), A->getRange());
+    Copy->setAccess(A->getAccess());
+    Copy->setParentClass(New);
+    Aliases.push_back(Copy);
+  }
+  New->setAliases(Ctx.copyArray<AliasDecl *>(Aliases));
   // A member template of a class made from a template is a template of
   // its own: its instances are kept apart from those of the same member
   // of another class made from the template, and it sees the arguments

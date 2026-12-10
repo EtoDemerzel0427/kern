@@ -42,6 +42,10 @@ concept expected_with_value_ = requires(const R& r, const T* v) { has_value_(r, 
 export template <typename T, typename E>
 class [[nodiscard]] expected {
 public:
+    /// The member types C++ code expects of it.
+    using value_type = T;
+    using error_type = E;
+    using unexpected_type = unexpected<E>;
     implicit expected(const T& value) : has_{true} {
         std::construct_at(&data_.value, value);
     }
@@ -202,7 +206,7 @@ public:
         if (has_) {
             return std::forward<F>(f)(data_.value);
         }
-        return value_of_<decltype(f(data_.value))>{}.make(unexpected<E>{data_.error});
+        return std::remove_cvref_t<decltype(f(data_.value))>{unexpected<E>{data_.error}};
     }
     template <typename F>
         requires requires(F& f, const T& v) { { f(v) } -> expected_with_error_<E>; }
@@ -210,7 +214,7 @@ public:
         if (has_) {
             return std::forward<F>(f)(data_.value);
         }
-        return value_of_<decltype(f(data_.value))>{}.make(unexpected<E>{data_.error});
+        return std::remove_cvref_t<decltype(f(data_.value))>{unexpected<E>{data_.error}};
     }
     template <typename F>
         requires requires(F& f, T&& v) { { f(std::move(v)) } -> expected_with_error_<E>; }
@@ -218,7 +222,7 @@ public:
         if (has_) {
             return std::forward<F>(f)(std::move(data_.value));
         }
-        return value_of_<decltype(f(std::move(data_.value)))>{}.make(unexpected<E>{std::move(data_.error)});
+        return std::remove_cvref_t<decltype(f(std::move(data_.value)))>{unexpected<E>{std::move(data_.error)}};
     }
     /// The same value, or f(error) as the error.
     template <typename F>
@@ -265,7 +269,7 @@ public:
         if (!has_) {
             return std::forward<F>(f)(data_.error);
         }
-        return value_of_<decltype(f(data_.error))>{}.make(data_.value);
+        return std::remove_cvref_t<decltype(f(data_.error))>{data_.value};
     }
     template <typename F>
         requires requires(F& f, const E& e) { { f(e) } -> expected_with_value_<T>; }
@@ -273,7 +277,7 @@ public:
         if (!has_) {
             return std::forward<F>(f)(data_.error);
         }
-        return value_of_<decltype(f(data_.error))>{}.make(data_.value);
+        return std::remove_cvref_t<decltype(f(data_.error))>{data_.value};
     }
     template <typename F>
         requires requires(F& f, E&& e) { { f(std::move(e)) } -> expected_with_value_<T>; }
@@ -281,7 +285,7 @@ public:
         if (!has_) {
             return std::forward<F>(f)(std::move(data_.error));
         }
-        return value_of_<decltype(f(std::move(data_.error)))>{}.make(std::move(data_.value));
+        return std::remove_cvref_t<decltype(f(std::move(data_.error)))>{std::move(data_.value)};
     }
 
 private:

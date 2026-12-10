@@ -37,13 +37,15 @@ using a::b;
 // CHECK-DAG: :[[@LINE-1]]:1: error: 'using' is only implemented for type aliases: 'using Name = type;'
 struct S {
     using value = int32_t;
-    // CHECK-DAG: :[[@LINE-1]]:5: error: a type alias is declared at namespace scope; inside a function or a class it is not implemented yet
-    int32_t v = 0;
+    value v = 0;
+    using value = bool;
+    // CHECK-DAG: :[[@LINE-1]]:11: error: duplicate member 'value'
+    // CHECK-DAG: :[[@LINE-4]]:11: note: previous declaration is here
 };
 
 void f() {
     using Local = int32_t;
-    // CHECK-DAG: :[[@LINE-1]]:5: error: a type alias is declared at namespace scope; inside a function or a class it is not implemented yet
+    // CHECK-DAG: :[[@LINE-1]]:5: error: a type alias inside a function is not implemented yet; declare it at namespace scope or in a class
     Boxed b{};
     // CHECK-DAG: :[[@LINE-1]]:5: error: 'Boxed' is an alias template; say which type: 'Boxed<...>'
     Boxed<int32_t, int32_t> c{};

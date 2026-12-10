@@ -114,10 +114,15 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
         Names.insert(Tokens[Name].getText());
       Opening = Tokens[Last].getText();
     }
-    // "using Id = uint64_t;", also after "template<...>".
+    // "using Id = uint64_t;", also after "template<...>". Directly
+    // inside a class, "Class::Id".
     if (Tokens[I].is(tok::kw_using) && Tokens[I + 1].is(tok::identifier) &&
-        I + 2 < Tokens.size() && Tokens[I + 2].is(tok::equal))
-      Names.insert(Tokens[I + 1].getText());
+        I + 2 < Tokens.size() && Tokens[I + 2].is(tok::equal)) {
+      if (Braces.empty())
+        Names.insert(Tokens[I + 1].getText());
+      else if (Braces.size() == 1 && !Braces.back().empty())
+        Names.insert((Braces.back() + "::" + Tokens[I + 1].getText()).str());
+    }
   }
 }
 
@@ -1953,6 +1958,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   ClassScope InClass(*this, Name.getText());
 
   llvm::SmallVector<EnumDecl *, 2> Enums;
+  llvm::SmallVector<AliasDecl *, 2> Aliases;
   llvm::SmallVector<FieldDecl *, 8> Fields;
   llvm::SmallVector<FunctionDecl *, 8> Methods;
   llvm::SmallVector<TemplateDecl *, 2> MemberTemplates, CtorTemplates;
@@ -1970,14 +1976,20 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     if (tryConsume(tok::semi))
       continue;
     if (cur().is(tok::kw_using)) {
-      if (peek().is(tok::kw_enum))
+      if (peek().is(tok::kw_enum)) {
         errorAtCur("'using enum' is written inside a function; inside a "
                    "class it would make the names of the enum members of "
                    "the class, which is not implemented");
-      else
-        errorAtCur("a type alias is declared at namespace scope; inside a "
-                   "function or a class it is not implemented yet");
-      skipToStmtEnd();
+        skipToStmtEnd();
+        continue;
+      }
+      // "using value_type = T;": a member type.
+      if (auto *A = llvm::cast_or_null<AliasDecl>(parseAlias())) {
+        A->setAccess(Access);
+        Aliases.push_back(A);
+      } else {
+        skipToStmtEnd();
+      }
       continue;
     }
     if (cur().is(tok::kw_template)) {
@@ -2032,6 +2044,9 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   R->setEnums(Ctx.copyArray<EnumDecl *>(Enums));
   for (EnumDecl *E : Enums)
     E->setParentClass(R);
+  R->setAliases(Ctx.copyArray<AliasDecl *>(Aliases));
+  for (AliasDecl *A : Aliases)
+    A->setParentClass(R);
   if (IsSpecialization)
     R->setSpecialization(Qualifier, Ctx.copyArray<TypeRepr *>(SpecArgs));
   for (FunctionDecl *M : Methods)

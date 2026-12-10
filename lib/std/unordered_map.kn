@@ -60,6 +60,14 @@ export template <typename K, typename V, typename H = hash<K>>
     requires equality_comparable<K>
 class unordered_map {
 public:
+    /// The member types C++ code expects of it.
+    using key_type = K;
+    using mapped_type = V;
+    using value_type = map_entry<K, V>;
+    using size_type = size_t;
+    using hasher = H;
+    using iterator = map_iterator<map_entry<K, V>>;
+    using const_iterator = map_iterator<const map_entry<K, V>>;
     unordered_map() {}
     /// "unordered_map<string, int32_t> m = {{"a", 1}, {"b", 2}};". Of two
     /// entries with the same key the first is kept, as in C++.

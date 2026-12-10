@@ -849,6 +849,14 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
       declareMemberTemplates(R, From->getFile());
     }
     noteInstantiation(R, ErrorsBefore);
+    // Its aliases, as C++ makes them with the class: a mistake in one is
+    // reported for these arguments. One may ask decltype about the
+    // functions of the module, so they wait for those.
+    if (FunctionsDeclared || T->getModule() != CheckedModule)
+      for (AliasDecl *A : R->getAliases())
+        resolveAlias(A, Loc);
+    else
+      AwaitingAliases.push_back(R);
     if (MembersDeclared)
       declareInstantiatedMembers(R);
     else
@@ -3738,8 +3746,21 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
   // with it.
   bool DeferredBefore = DecltypeDeferred;
   DecltypeDeferred = false;
-  {
-    // In the module and the file the alias is written in, whoever asks.
+  if (const RecordDecl *Parent = A->getParentClass();
+      Parent && Parent->getTemplate() && !Parent->isSpecialization()) {
+    // A member of a class made from a template: the template parameters
+    // stand for the arguments of the class.
+    unsigned ErrorsBefore = Diags.getNumErrors();
+    {
+      InstantiationScope Scope(*this, Parent);
+      llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, Parent);
+      Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
+                       /*AllowFunction=*/true);
+    }
+    noteInstantiation(Parent, ErrorsBefore);
+  } else {
+    // In the module and the file the alias is written in, whoever asks;
+    // for a member, inside its class.
     // What naming the type looks up belongs to the alias: every module
     // that uses the name depends on it.
     ConstraintScope Scope(*this, A->getModule(), A->getFile(), {}, {},
@@ -3750,6 +3771,8 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
     // requires-expression.
     llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
     llvm::SaveAndRestore InInst(InInstantiation, false);
+    llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord,
+                                                     A->getParentClass());
     Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
                      /*AllowFunction=*/true);
   }

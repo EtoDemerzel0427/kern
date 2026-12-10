@@ -17,6 +17,7 @@ namespace kern {
 class ASTContext;
 class BodyInfo;
 class CompoundStmt;
+class AliasDecl;
 class EnumDecl;
 class Expr;
 class FieldDecl;
@@ -695,6 +696,10 @@ public:
   llvm::ArrayRef<EnumDecl *> getEnums() const { return Enums; }
   void setEnums(llvm::ArrayRef<EnumDecl *> E) { Enums = E; }
   EnumDecl *findEnum(llvm::StringRef Name) const;
+  /// The type aliases declared inside the class, in order.
+  llvm::ArrayRef<AliasDecl *> getAliases() const { return Aliases; }
+  void setAliases(llvm::ArrayRef<AliasDecl *> A) { Aliases = A; }
+  AliasDecl *findAlias(llvm::StringRef Name) const;
 
   /// The name other modules use: "net::http::Response". Just the name for
   /// a class of the root module.
@@ -827,6 +832,7 @@ private:
   llvm::ArrayRef<TemplateDecl *> ConstructorTemplates;
   FunctionDecl *DefaultFromTemplate = nullptr;
   llvm::ArrayRef<EnumDecl *> Enums;
+  llvm::ArrayRef<AliasDecl *> Aliases;
   FunctionDecl *Destructor;
   FunctionDecl *CopyCtor = nullptr;
   FunctionDecl *MoveCtor = nullptr;
@@ -1064,6 +1070,12 @@ public:
   /// Back to not resolved: its target waits for the functions of the
   /// module ("decltype(f())").
   void setUnresolved() { TheState = Unresolved; }
+  /// For an alias declared inside a class ("using value_type = T;"):
+  /// the class, and who may name it.
+  const RecordDecl *getParentClass() const { return ParentClass; }
+  void setParentClass(const RecordDecl *R) { ParentClass = R; }
+  AccessSpecifier getAccess() const { return Access; }
+  void setAccess(AccessSpecifier A) { Access = A; }
 
   static bool classof(const Decl *D) { return D->getKind() == K_Alias; }
 
@@ -1072,6 +1084,8 @@ private:
   TranslationUnit *File = nullptr;
   QualType Ty;
   State TheState = Unresolved;
+  const RecordDecl *ParentClass = nullptr;
+  AccessSpecifier Access = AccessSpecifier::Public;
 };
 
 class EnumDecl;

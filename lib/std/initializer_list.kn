@@ -10,6 +10,11 @@
 export template <typename E>
 class initializer_list {
 public:
+    /// The member types C++ code expects of it.
+    using value_type = E;
+    using size_type = size_t;
+    using iterator = const E*;
+    using const_iterator = const E*;
     initializer_list() : first_{nullptr}, size_{0} {}
 
     size_t size() const { return size_; }

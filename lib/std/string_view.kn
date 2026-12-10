@@ -11,6 +11,11 @@ extern "C" int32_t memcmp(const void* a, const void* b, size_t n);
 
 export class string_view {
 public:
+    /// The member types C++ code expects of it.
+    using value_type = char;
+    using size_type = size_t;
+    using iterator = const char*;
+    using const_iterator = const char*;
     string_view() {}
     string_view(const char* data, size_t size) : data_{data}, size_{size} {}
     /// A C string, up to its '\0': "std::string_view name = argv[1];".

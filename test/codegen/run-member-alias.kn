@@ -1,0 +1,68 @@
+// Type aliases declared inside a class (spec §5.1): "Meters::rep",
+// "typename C::value_type" in a template, a different type for each class
+// made from a template, type traits made of partial specializations, and
+// the member types of the standard containers.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Meters {
+  using rep = int64_t;
+  using ptr = rep*; // another member type, by its name alone
+  rep value = 3;
+  rep twice() const { return value * 2; }
+};
+template <typename T> struct Box {
+  using value_type = T;
+  using pointer = value_type*;
+  value_type v{};
+  pointer addr() { return &v; }
+};
+template <typename C> typename C::value_type first(const C& c) { return c.v; }
+template <typename C> auto get(C& c) -> typename C::pointer {
+  return c.addr();
+}
+template <typename C> typename C::value_type sum(const C& c) {
+  typename C::value_type total{};
+  for (const auto& x : c)
+    total += x;
+  return total;
+}
+template <typename T> struct remove_ref { using type = T; };
+template <typename T> struct remove_ref<T&> { using type = T; };
+template <typename T> using remove_ref_t = typename remove_ref<T>::type;
+
+int32_t main() {
+  Meters::rep r = 5;
+  Meters m;
+  Meters::ptr p = &m.value;
+  Box<double> b;
+  b.v = 2.5;
+  *get(b) += 1.0;
+  static_assert(std::is_same_v<Box<int32_t>::value_type, int32_t>);
+  static_assert(std::is_same_v<decltype(first(b)), double>);
+  static_assert(std::is_same_v<remove_ref_t<int32_t&>, int32_t>);
+  static_assert(std::is_same_v<remove_ref_t<int32_t>, int32_t>);
+  printf(c"%lld %lld %lld %.1f\n", r, m.twice(), *p, first(b));
+  // CHECK: 5 6 3 3.5
+
+  static_assert(std::is_same_v<std::remove_cvref_t<const int32_t&>, int32_t>);
+  static_assert(std::is_same_v<std::remove_cvref_t<int32_t&&>, int32_t>);
+  static_assert(
+      std::is_same_v<std::remove_cvref_t<const int32_t*>, const int32_t*>);
+  static_assert(
+      std::is_same_v<std::remove_reference_t<const double&>, const double>);
+  static_assert(std::is_same_v<std::vector<int32_t>::value_type, int32_t>);
+  static_assert(std::is_same_v<std::span<const int32_t>::value_type, int32_t>);
+  static_assert(
+      std::is_same_v<std::unordered_map<int32_t, bool>::mapped_type, bool>);
+  static_assert(std::is_same_v<std::expected<int32_t, bool>::error_type, bool>);
+  std::vector<int32_t> v = {1, 2, 3};
+  std::array<double, 2> a{1.5, 2.5};
+  std::vector<int32_t>::iterator it = v.begin();
+  std::unordered_map<int32_t, int32_t> map = {{1, 10}};
+  std::unordered_map<int32_t, int32_t>::iterator mi = map.begin();
+  printf(c"%d %.1f %d %d\n", sum(v), sum(a), *it, (*mi).second);
+  // CHECK-NEXT: 6 4.0 1 10
+  return 0;
+}

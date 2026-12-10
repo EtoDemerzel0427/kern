@@ -1,5 +1,5 @@
 // decltype in an exported alias, in a function template another module
-// instantiates, in the type of a member and in a signature, and ref-qualified member functions used from another
+// instantiates, in the type of a member, a member alias and a signature, and ref-qualified member functions used from another
 // module (spec §4.7, §5.1).
 
 // RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/decltype %t/src
@@ -7,7 +7,7 @@
 // RUN: %t/a | FileCheck %s --check-prefix=FIRST
 // COLD-DAG:  compiling lib
 // COLD-DAG:  compiling (root)
-// FIRST:     4 1 11 101 8 4 10
+// FIRST:     4 1 11 101 8 4 10 4
 
 // seed() now returns int64_t, so Num and the member of Pair are int64_t:
 // the root is compiled again although it never names seed.
@@ -16,4 +16,4 @@
 // RUN: %t/a | FileCheck %s --check-prefix=SECOND
 // AGAIN-DAG:  compiling lib
 // AGAIN-DAG:  compiling (root)
-// SECOND:     8 1 11 101 8 8 10
+// SECOND:     8 1 11 101 8 8 10 8

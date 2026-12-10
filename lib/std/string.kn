@@ -25,6 +25,11 @@
 
 export class string {
 public:
+    /// The member types C++ code expects of it.
+    using value_type = char;
+    using size_type = size_t;
+    using iterator = char*;
+    using const_iterator = const char*;
     string() {}
     implicit string(string_view text) { build(text.data(), text.size()); }
     /// A C string, up to its '\0'.

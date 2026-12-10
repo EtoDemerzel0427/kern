@@ -1,0 +1,41 @@
+// Type traits: questions about types, and types made from other types.
+// A trait is a class template with a member alias, "type"; the "_t" alias
+// template names that member, as in C++.
+
+/// T without a reference: "int32_t&" and "int32_t&&" give "int32_t".
+export template <typename T>
+struct remove_reference {
+    using type = T;
+};
+export template <typename T>
+struct remove_reference<T&> {
+    using type = T;
+};
+export template <typename T>
+struct remove_reference<T&&> {
+    using type = T;
+};
+export template <typename T>
+using remove_reference_t = typename remove_reference<T>::type;
+
+/// T without a const on the outside: "const int32_t" gives "int32_t",
+/// "const int32_t*" stays what it is.
+export template <typename T>
+struct remove_const {
+    using type = T;
+};
+export template <typename T>
+struct remove_const<const T> {
+    using type = T;
+};
+export template <typename T>
+using remove_const_t = typename remove_const<T>::type;
+
+/// T without a reference and then without const: the type of the object
+/// a "const T&" or a "T&&" refers to.
+export template <typename T>
+struct remove_cvref {
+    using type = remove_const_t<remove_reference_t<T>>;
+};
+export template <typename T>
+using remove_cvref_t = typename remove_cvref<T>::type;

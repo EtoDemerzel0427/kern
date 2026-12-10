@@ -47,8 +47,8 @@ Stmt *Parser::parseStatement() {
   case tok::kw_using:
     if (peek().is(tok::kw_enum))
       return parseUsingEnum();
-    errorAtCur("a type alias is declared at namespace scope; inside a "
-               "function or a class it is not implemented yet");
+    errorAtCur("a type alias inside a function is not implemented yet; "
+               "declare it at namespace scope or in a class");
     return nullptr;
   case tok::kw_enum: {
     auto *E = llvm::cast_or_null<EnumDecl>(parseEnum());

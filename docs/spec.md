@@ -518,7 +518,7 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 - 拷贝构造函数和拷贝赋值没有约束，和 C++ 一样，原因是 `struct Node { std::vector<Node> children; };`：判断 `Node` 能不能拷贝要先知道 `vector<Node>` 能不能拷贝，如果后者又去问 `Node`，就绕回来了。所以拷贝一个元素不能拷贝的 `vector` 时，错误报在库的函数体里，后面的 note 指回用户的那一行（§8.6）。
 - `v.push_back("text")`（`v` 是 `vector<string>`）调用的是 `push_back(T&&)`：实参要先转换成一个临时对象时，`T&&` 的参数比 `const T&` 的更合适，和不需要转换的临时对象一样（§6）。
 - `emplace_back(args...)` 把新元素直接造在它的位置上，返回它的引用。实参可以引用 vector 自己的元素（`v.emplace_back(v[0])`），扩容时新元素在旧元素搬走之前造好，和 `push_back` 一样。
-- 和 C++ 的差别：没有分配器参数；没有 `emplace(pos, args...)`；没有 `vector<T>::iterator` 这些成员类型（等类里的 `using`），用 `auto`；没有 `assign`、`rbegin`/`rend`、`<`；没有 `vector<bool>` 的特化，`vector<bool>` 就是一个 `bool` 的数组。
+- 和 C++ 的差别：没有分配器参数；没有 `emplace(pos, args...)`；没有 `assign`、`rbegin`/`rend`、`<`；没有 `vector<bool>` 的特化，`vector<bool>` 就是一个 `bool` 的数组。
 
 #### 算法（M7）
 
@@ -730,7 +730,23 @@ template <Small T>    using SmallBox = box<T>;          // 可以有约束（§8
 
 实现上两种别名不一样。不是模板的别名只解析一次，结果记在声明上；解析时查找过的名字既算这个别名的依赖，也算它所在模块的依赖，所以 `core::Thing` 变了以后，写了 `using Item = core::Thing;` 的模块和用到 `Item` 的模块都会重编，后者不需要导入 `core`（§2.4）。别名模板每用一次就把它代表的类型重新解析一次，不留记录，查找算在使用者头上。类模板的实例本身是有缓存的，所以重复的只有名字查找。
 
-**还没有的：** 类里面和函数里面的 `using`（成员类型要等 `T::value_type` 这样的写法一起做）；`using a::b;` 和 `using namespace`。
+**类里的别名（成员类型）。** 和 C++ 一样：
+
+```cpp
+template <typename T> class vector {
+public:
+    using value_type = T;
+    using pointer = value_type*;   // 类里可以只写名字
+};
+template <typename C> typename C::value_type sum(const C& c);
+std::vector<int32_t>::iterator it = v.begin();
+```
+
+- 类里、类外的成员函数里可以只写名字；类外写 `Class::Name`，模板参数后面写 `typename T::Name`（§4.6 的规则）。受访问控制：`private` 的别名在类外不能用。
+- 名字不能和类的其他成员相同，也不能和类同名。和命名空间作用域的别名一样不分先后，绕回自己报错，没被用到的也检查。
+- 类模板的每个实例各有一份，`Box<int32_t>::value_type` 和 `Box<bool>::value_type` 是不同的类型；别名里的错误在实例化时针对这组实参报告，和 C++ 一样。右边可以用 `decltype`（§4.7 的挂起对它同样有效）。
+- 有了它，类型特征就能照 C++ 的写法写：`std::remove_reference_t`、`std::remove_const_t`、`std::remove_cvref_t`（`lib/std/type_traits.kn`，主模板加偏特化，`type` 成员）。标准库容器有 C++ 的成员类型：`value_type`、`size_type`、`reference`、`pointer`、`iterator`、`const_iterator` 等，`unordered_map` 有 `key_type`、`mapped_type`，`expected` 有 `error_type`。
+- 还没有的：类里的别名模板（`template<class U> using rebind = ...;`）；函数里的 `using`；`using a::b;` 和 `using namespace`。
 
 和 §8.6 "更特殊"的规则有一处交互：那条规则比的是写法，`f(Twin<T>)` 和 `f(pair<T, T>)` 在它看来是两个不同的模板，调用时报二义，不会被认成重复定义。
 
@@ -765,7 +781,7 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
 
 - `class` 和 `struct` 都有，唯一区别是默认访问权限，和 C++ 一样。
 - `public`、`private`、`protected` 和 `this` 指针，和 C++ 一样。
-- **还没有实现的**（规范原来写的是"和 C++ 一样"，那是设计意图，不是现状）：`static` 成员（数据和函数都报 "static members are not implemented yet"）、`mutable` 数据成员、`friend`、嵌套类型（类里的 `struct`/`class`/`union`，报 "nested types are not implemented yet"；类里的 `enum` 已经有了，见 §4.6）、类里的 `using`（§4.7 末尾）。成员类型（`T::value_type`）要等后两项。
+- **还没有实现的**（规范原来写的是"和 C++ 一样"，那是设计意图，不是现状）：`static` 成员（数据和函数都报 "static members are not implemented yet"）、`mutable` 数据成员、`friend`、嵌套类型（类里的 `struct`/`class`/`union`，报 "nested types are not implemented yet"；类里的 `enum` 和 `using` 已经有了，见 §4.6、§4.7 末尾）。
 - 成员函数的 `const` 限定和 `&`/`&&` 引用限定，和 C++ 一样（引用限定 M7 实现）：`f() &` 只能在左值上调用，`f() &&` 只能在右值（临时对象、`std::move(o)`）上调用，`f() const&` 两种都行。右值上 `&&` 的比 `const&` 的更合适，和 `T&&` 参数比 `const T&` 参数更合适是同一条规则。同名、同参数的成员函数要么都有引用限定，要么都没有，否则报错（C++ 也是这样）。在 `&` 的上面用临时对象、在 `&&` 的上面用还要用的对象，报错并说明原因。函数体里 `*this` 总是左值。转换运算符和 `operator->` 也看引用限定。
 - 成员函数可以写在类里，也可以在类外定义。因为没有头文件，类外定义只是代码组织上的选择，可以写在同一模块的任何文件里。
 - 成员函数必须先在类里声明。类外的 `T C::f(...)` 只能是定义，签名（参数类型、返回类型、`const`）要和类里的声明完全一致，并且只能定义一次。
@@ -1287,7 +1303,7 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - §8.3 的全特化已经有了。
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。
 - 类模板实参推导（CTAD）：`Box b{1};` 不行，要写 `Box<int32_t> b{1};`。
-- 依赖名字的 `typename`：成员类型目前只有类里的枚举，写法见 §4.6（`typename T::Kind`）。`o.template f<T>(x)` 可以写，但不需要（§8.6 末尾）。
+- 依赖名字的 `typename`：成员类型是类里的枚举和别名，写法见 §4.6（`typename T::Kind`、`typename C::value_type`）。`o.template f<T>(x)` 可以写，但不需要（§8.6 末尾）。
 - 有些报错消息里实例化出来的类只写了模板名（`'Box' has no member`）。
 - 类模板的成员函数体出错时，后面的 note 指向用到这个成员函数的地方（`'Box<S>::doubled' is used here`）。那个地方如果又在另一个模板函数体里，就接着往外指，直到不是模板的代码，最多 8 层。所以 `std::vector` 内部的报错能一路指回用户写的那一行。函数模板仍然是 "in the instantiation of ... requested here"。
 - `--dump-typed-ast` 只打印模块自己的声明，不打印实例化出来的类和函数。
@@ -1579,7 +1595,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - `expected`：`transform`、`and_then` 同上，错误原样带过去（`and_then` 的 `f` 必须返回错误类型相同的 `expected`）；`transform_error(f)` 把错误换成 `f(错误)`；`or_else(f)` 出错时是 `f(错误)`（必须返回值类型相同的 `expected`），否则原样。
 - `f` 只在有东西给它时才调用。在左值上调用时 `f` 拿到的是里面的值本身，在右值上（`std::move(o).transform(f)`）值移给 `f`，靠成员函数的 `&`/`&&` 重载（§5.1）。
 - `f` 不合要求时在调用的地方报错，说清楚哪一条不满足：参数个数不对、`and_then` 的 `f` 返回的不是 `optional`、错误类型不同、`transform` 的 `f` 返回引用（`optional` 装的是对象，C++23 也不允许）。C++ 的标准库在函数体里用 `static_assert` 报，错误出现在库的内部。
-- 返回类型靠 `decltype(f(value))`（§4.7）。C++ 用 `std::remove_cvref_t` 去掉 `and_then` 结果上的引用；Kern 还没有类里的 `using`，写不出这个 trait，库里用一个偏特化的辅助类代替，效果相同。
+- 返回类型靠 `decltype(f(value))`（§4.7）。没有值时返回 `std::remove_cvref_t<decltype(f(value))>{}`，和 C++ 的写法一样。
 
 `optional<T>` 现在有：默认构造（空）、从 `nullopt_t` 和从 `T` 的 `implicit` 构造、拷贝和移动、赋值、`has_value`、`operator bool`、`*`、`->`、`value()`、`value_or`、`reset`、`emplace`、`==`。`expected<T, E>` 有：从 `T` 和从 `unexpected<E>` 的 `implicit` 构造、拷贝和移动、赋值、`has_value`、`operator bool`、`*`、`->`、`value()`、`error()`、`value_or`、`==`。`value()` 在没有值时往标准错误写一行然后 `abort()`。
 

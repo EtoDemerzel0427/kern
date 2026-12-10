@@ -21,6 +21,15 @@ extern "C" void* memmove(void* dst, const void* src, size_t n);
 export template <typename T>
 class vector {
 public:
+    /// The member types C++ code expects of it.
+    using value_type = T;
+    using size_type = size_t;
+    using reference = T&;
+    using const_reference = const T&;
+    using pointer = T*;
+    using const_pointer = const T*;
+    using iterator = T*;
+    using const_iterator = const T*;
     vector() {}
     /// "vector<int32_t> v{10};" is ten zeros: braces call a constructor,
     /// they are not a list of elements (spec §3.2).

@@ -147,15 +147,20 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
         return T;
       if (EnumDecl *E = Owner->findEnum(Name))
         return E;
+      if (AliasDecl *A = Owner->findAlias(Name))
+        return A;
     }
   }
   // The types declared in the class are also found where its members
   // are declared, outside of any function.
   if (!Class && !BeforeClassName)
     Class = CurRecord;
-  if (Class)
+  if (Class) {
     if (EnumDecl *E = Class->findEnum(Name))
       return E;
+    if (AliasDecl *A = Class->findAlias(Name))
+      return A;
+  }
   noteName(CurModule, Name);
   const_cast<Sema *>(this)->resolvePendingFunctions(Name);
   return CurModule->Names.lookup(Name);
@@ -276,6 +281,15 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
       return {};
     }
     const RecordDecl *R = Outer->getRecordDecl();
+    // "vector<T>::value_type": an alias declared inside the class.
+    if (AliasDecl *A = R->findAlias(N->getName())) {
+      if (!checkMemberAccess(R, A, A->getAccess(), T->getRange().Start))
+        return {};
+      QualType Ty = resolveAlias(A, T->getRange().Start);
+      if (!Ty)
+        return {};
+      return N->isConst() && !Ty->isReference() ? Ty.withConst() : Ty;
+    }
     const EnumDecl *E = R->findEnum(N->getName());
     if (!E) {
       error(T->getRange().Start,
@@ -716,7 +730,14 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   forEachDecl([&](Decl *D) {
     if (auto *A = dyn_cast<AliasDecl>(D))
       resolveAlias(A, A->getNameLoc());
+    else if (auto *R = dyn_cast<RecordDecl>(D))
+      for (AliasDecl *A : R->getAliases())
+        resolveAlias(A, A->getNameLoc());
   });
+  for (size_t I = 0; I != AwaitingAliases.size(); ++I)
+    for (AliasDecl *A : AwaitingAliases[I]->getAliases())
+      resolveAlias(A, A->getNameLoc());
+  AwaitingAliases.clear();
   for (size_t I = 0; I != AwaitingConstraint.size(); ++I) {
     auto [R, Loc] = AwaitingConstraint[I];
     // What the check looks up belongs to the class, as it does when the
@@ -896,6 +917,29 @@ void Sema::checkRecordFields(RecordDecl *R) {
     } else if (E->getName() == R->getName()) {
       // "Token::Token" is the constructor.
       error(E->getNameLoc(),
+            "a member type cannot have the name of its class, '" +
+                R->getName() + "'");
+    }
+  }
+  // A member type has a name no other member of the class has.
+  for (const AliasDecl *A : R->getAliases()) {
+    const Decl *Prev = Enums.lookup(A->getName());
+    if (!Prev)
+      Prev = R->findField(A->getName());
+    if (!Prev)
+      Prev = R->findMethod(A->getName());
+    if (!Prev)
+      for (const AliasDecl *B : R->getAliases()) {
+        if (B == A)
+          break;
+        if (B->getName() == A->getName())
+          Prev = B;
+      }
+    if (Prev) {
+      error(A->getNameLoc(), "duplicate member '" + A->getName() + "'");
+      note(Prev->getNameLoc(), "previous declaration is here");
+    } else if (A->getName() == R->getName()) {
+      error(A->getNameLoc(),
             "a member type cannot have the name of its class, '" +
                 R->getName() + "'");
     }
@@ -2541,6 +2585,11 @@ void Sema::resolveUnderlyingType(EnumDecl *E) {
 }
 
 void Sema::declareMemberEnums(RecordDecl *R, TranslationUnit *File) {
+  for (AliasDecl *A : R->getAliases()) {
+    A->setModule(R->getModule());
+    A->setFile(File);
+    A->setExported(R->isExported());
+  }
   for (EnumDecl *E : R->getEnums()) {
     E->setModule(R->getModule());
     E->setFile(File);

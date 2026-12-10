@@ -16,6 +16,15 @@
 export template <typename T, size_t N>
 class array {
 public:
+    /// The member types C++ code expects of it.
+    using value_type = T;
+    using size_type = size_t;
+    using reference = T&;
+    using const_reference = const T&;
+    using pointer = T*;
+    using const_pointer = const T*;
+    using iterator = T*;
+    using const_iterator = const T*;
     // Naming the member gives the first element (FieldDecl::isArray).
     T elems_[N];
 

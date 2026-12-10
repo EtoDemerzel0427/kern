@@ -41,33 +41,11 @@ concept reference_ = requires(reference_tag_<U> t) { t.is_reference; };
 template <typename T>
 concept optional_ = requires(const T& t) { is_optional_(t); };
 
-// "decltype(f(x))" with the reference taken off: what and_then returns
-// when there is no value to call f with. C++ writes std::remove_cvref_t;
-// Kern has no member types yet to write that with.
-template <typename T>
-struct value_of_ {
-    template <typename... Args>
-    T make(Args&&... args) const { return T{std::forward<Args>(args)...}; }
-};
-template <typename T>
-struct value_of_<T&> {
-    template <typename... Args>
-    T make(Args&&... args) const { return T{std::forward<Args>(args)...}; }
-};
-template <typename T>
-struct value_of_<const T&> {
-    template <typename... Args>
-    T make(Args&&... args) const { return T{std::forward<Args>(args)...}; }
-};
-template <typename T>
-struct value_of_<T&&> {
-    template <typename... Args>
-    T make(Args&&... args) const { return T{std::forward<Args>(args)...}; }
-};
-
 export template <typename T>
 class [[nodiscard]] optional {
 public:
+    /// The member types C++ code expects of it.
+    using value_type = T;
     // The five members below that copy, move and destroy are for a T that
     // needs them. For one that is plain bytes they are not part of the
     // class (spec §8.7), the compiler provides its own, and optional<T>
@@ -226,7 +204,7 @@ public:
         if (has_) {
             return std::forward<F>(f)(data_.value);
         }
-        return value_of_<decltype(f(data_.value))>{}.make();
+        return std::remove_cvref_t<decltype(f(data_.value))>{};
     }
     template <typename F>
         requires requires(F& f, const T& v) { { f(v) } -> optional_; }
@@ -234,7 +212,7 @@ public:
         if (has_) {
             return std::forward<F>(f)(data_.value);
         }
-        return value_of_<decltype(f(data_.value))>{}.make();
+        return std::remove_cvref_t<decltype(f(data_.value))>{};
     }
     template <typename F>
         requires requires(F& f, T&& v) { { f(std::move(v)) } -> optional_; }
@@ -242,7 +220,7 @@ public:
         if (has_) {
             return std::forward<F>(f)(std::move(data_.value));
         }
-        return value_of_<decltype(f(std::move(data_.value)))>{}.make();
+        return std::remove_cvref_t<decltype(f(std::move(data_.value)))>{};
     }
     /// This optional if it has a value, f() otherwise.
     template <typename F>
