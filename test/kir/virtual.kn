@@ -1,0 +1,37 @@
+// KIR of virtual functions (spec §5.7): a call through the table says so,
+// and a constructor makes the object one of its class once the base is
+// made, before the members; a destructor does so before its body.
+// RUN: %kernc --dump-kir %s | FileCheck %s
+
+struct Shape {
+  virtual ~Shape() {}
+  virtual int32_t area() const { return 0; }
+};
+
+struct Square : Shape {
+  int32_t side;
+  Square(int32_t s) : Shape{}, side{s} {}
+  int32_t area() const override { return side * side; }
+};
+
+int32_t measure(const Shape& s) { return s.area() + s.Shape::area(); }
+
+int32_t main() {
+  Square sq{2};
+  return measure(sq);
+}
+
+// CHECK-LABEL: func _K5ShapeD {
+// CHECK:         setvptr Shape %1
+// CHECK-LABEL: func _K6SquareC.i32 {
+// CHECK:         %5 = field Square %1, base
+// CHECK-NEXT:    setvptr Shape %5
+// CHECK-NEXT:    setvptr Square %1
+// CHECK-NEXT:    %8 = field Square %1, side
+// CHECK-LABEL: func _K6SquareD {
+// CHECK-NEXT:  entry.0:
+// CHECK-NEXT:    %1 = param ptr 0
+// CHECK-NEXT:    setvptr Square %1
+// CHECK-LABEL: func _K7measure.rk5Shape {
+// CHECK:         %2 = call virtual _K5Shape4areaK(%1)
+// CHECK-NEXT:    %3 = call _K5Shape4areaK(%1)

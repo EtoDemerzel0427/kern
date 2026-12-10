@@ -1552,7 +1552,12 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
       auto *Member = const_cast<RecordDecl *>(F->getType()->getRecordDecl());
       declareSpecialMembers(Member);
       Members.push_back({F, Member});
+      // The base of R is only part of an object: it may be abstract.
+      if (!F->isBase())
+        requireConcrete(Member, F->getLoc());
     }
+  // The base has its table of virtual functions now.
+  buildVTable(R);
   // An object is moved with its move constructor if it has one and copied
   // otherwise, so "can be moved" includes "can be copied".
   auto CanMove = [](const RecordDecl *M) { return M->canMove(); };
@@ -1884,6 +1889,9 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     auto *List = Ctx.create<InitListExpr>(
         nullptr, Args, llvm::SMRange(MI.NameLoc, MI.NameLoc));
     setType(List, Field->getType().withoutConst());
+    // The base is only part of the object: it may be abstract.
+    llvm::SaveAndRestore<const InitListExpr *> Base(
+        BaseInit, Field->isBase() ? List : nullptr);
     Body->addMemberInit(Field, checkInitList(List) ? List : nullptr, Written);
   };
 
@@ -2175,6 +2183,173 @@ bool Sema::haveSameParams(const FunctionDecl *A, const FunctionDecl *B) {
         B->getParams()[I]->getType().withoutConst())
       return false;
   return true;
+}
+
+bool Sema::isCovariantReturn(QualType Over, QualType Base) {
+  if (!Over || !Base)
+    return false;
+  if (Over == Base)
+    return true;
+  QualType O, B;
+  if (Over->isPointer() && Base->isPointer()) {
+    O = Over->getPointee();
+    B = Base->getPointee();
+  } else if (Over->isReference() && Base->isReference() &&
+             Over->isRValueReference() == Base->isRValueReference()) {
+    O = Over->getReferent();
+    B = Base->getReferent();
+  } else {
+    return false;
+  }
+  // The pointer it returns may promise more constness, never less.
+  return (B.isConst() || !O.isConst()) && baseDistance(O, B) >= 0;
+}
+
+bool Sema::requireConcrete(const RecordDecl *R, llvm::SMLoc Loc,
+                           llvm::SMRange Range) {
+  const FunctionDecl *Pure = R ? R->getPureFunction() : nullptr;
+  if (!Pure)
+    return true;
+  error(Loc,
+        "cannot create an object of '" + R->getQualifiedName() +
+            "', which is abstract: its virtual function '" + Pure->getName() +
+            "' is pure ('= 0'), and only a class derived from it that "
+            "overrides it has objects",
+        Range);
+  note(Pure->getNameLoc(), "'" + Pure->getName() + "' is declared here");
+  return false;
+}
+
+void Sema::buildVTable(RecordDecl *R) {
+  if (R->isVTableBuilt())
+    return;
+  R->setVTableBuilt();
+  const RecordDecl *Base = R->getBase();
+  if (Base && Base->isFinal()) {
+    error(R->getBaseField()->getLoc(),
+          "'" + Base->getQualifiedName() + "' is 'final': no class derives "
+          "from it",
+          R->getBaseField()->getRange());
+    note(Base->getNameLoc(), "'" + Base->getName() + "' is declared here");
+  }
+  if (R->isUnion()) {
+    for (FunctionDecl *M : R->getMethods())
+      if (M->isVirtualWritten())
+        error(M->getNameLoc(), "a union cannot have virtual functions: it "
+                               "has no base and no class derives from it");
+    return;
+  }
+
+  llvm::SmallVector<const FunctionDecl *, 8> Slots;
+  if (Base)
+    Slots.assign(Base->getVTable().begin(), Base->getVTable().end());
+  bool BasePolymorphic = !Slots.empty();
+  llvm::SmallVector<FunctionDecl *, 4> New;
+  for (FunctionDecl *M : R->getMethods()) {
+    if (!M->getReturnType() || M->isStatic())
+      continue;
+    std::optional<unsigned> Found;
+    for (unsigned I = 0; I != Slots.size(); ++I)
+      if (!Slots[I]->isDestructor() && Slots[I]->getName() == M->getName() &&
+          haveSameParams(Slots[I], M))
+        Found = I;
+    if (Found) {
+      const FunctionDecl *Over = Slots[*Found];
+      std::string Name = "'" + Over->getParent()->getQualifiedName() +
+                         "::" + Over->getName().str() + "'";
+      if (Over->isFinal()) {
+        error(M->getNameLoc(), "'" + M->getName() + "' would override " +
+                                   Name + ", which is 'final'");
+        note(Over->getNameLoc(), Name + " is declared here");
+      } else if (!M->isOverrideWritten() && !M->isFinal()) {
+        // A function that overrides without saying so is the mistake the
+        // rule is there for: a change to the base silently makes it a
+        // new function, or makes a new function an override.
+        error(M->getNameLoc(), "'" + M->getName() + "' overrides " + Name +
+                                   "; write 'override' after its "
+                                   "parameters to say so (spec §5.7)");
+        note(Over->getNameLoc(), Name + " is declared here");
+      }
+      if (!isCovariantReturn(M->getReturnType(), Over->getReturnType())) {
+        error(M->getNameLoc(),
+              "'" + M->getName() + "' returns '" +
+                  toString(M->getReturnType()) + "', and " + Name +
+                  ", which it overrides, returns '" +
+                  toString(Over->getReturnType()) + "'; an override returns "
+                  "the same type, or a pointer or reference to a class "
+                  "derived from the one the other returns");
+        note(Over->getNameLoc(), Name + " is declared here");
+      }
+      M->setVirtual();
+      M->setVTableIndex(*Found);
+      Slots[*Found] = M;
+      continue;
+    }
+    if (M->isVirtualWritten()) {
+      M->setVirtual();
+      New.push_back(M);
+      continue;
+    }
+    if (M->isOverrideWritten() || M->isFinal())
+      error(M->getNameLoc(),
+            "'" + M->getName() + "' is marked '" +
+                (M->isOverrideWritten() ? "override" : "final") +
+                "', but no base class has a virtual function with its "
+                "name and parameters");
+    else if (M->isPure())
+      error(M->getNameLoc(), "only a virtual function can be pure ('= 0'); "
+                             "write 'virtual' in front of it");
+  }
+
+  FunctionDecl *Dtor = R->getDestructor();
+  bool Polymorphic = BasePolymorphic || !New.empty() ||
+                     (Dtor && Dtor->isVirtualWritten());
+  if (!Polymorphic) {
+    if (Dtor && (Dtor->isOverrideWritten() || Dtor->isFinal()))
+      error(Dtor->getNameLoc(),
+            "the destructor is marked '" +
+                llvm::StringRef(Dtor->isOverrideWritten() ? "override"
+                                                          : "final") +
+                "', but no base class has virtual functions");
+    return;
+  }
+  // A class with virtual functions has a virtual destructor, written or
+  // not: destroying a Circle through a Shape* destroys the Circle.
+  if (!Dtor) {
+    Dtor = Ctx.create<FunctionDecl>(
+        nullptr, R->getName(), R->getNameLoc(), llvm::ArrayRef<ParamDecl *>(),
+        Ctx.create<CompoundStmt>(llvm::ArrayRef<Stmt *>(), R->getRange()),
+        /*IsExternC=*/false, /*IsVariadic=*/false, R->getRange());
+    Dtor->setFunctionKind(FunctionDecl::FunctionKind::Destructor);
+    Dtor->setParent(R);
+    Dtor->setReturnType(Ctx.getVoidType());
+    Dtor->setImplicit();
+    Dtor->setAccess(AccessSpecifier::Public);
+    R->setImplicitDestructor(Dtor);
+  }
+  Dtor->setVirtual();
+  if (BasePolymorphic) {
+    Slots[0] = Dtor;
+  } else {
+    Slots.insert(Slots.begin(), Dtor);
+    if (Dtor->isOverrideWritten() || Dtor->isFinal())
+      error(Dtor->getNameLoc(),
+            "the destructor is marked '" +
+                llvm::StringRef(Dtor->isOverrideWritten() ? "override"
+                                                          : "final") +
+                "', but no base class has virtual functions");
+  }
+  for (FunctionDecl *M : New) {
+    M->setVTableIndex(Slots.size());
+    Slots.push_back(M);
+  }
+  R->setVTable(Ctx.copyArray<const FunctionDecl *>(Slots));
+  // The table names every function in it: those of a class made from a
+  // template are needed as soon as its objects can be. (markUsed leaves
+  // the other functions alone.)
+  for (const FunctionDecl *F : Slots)
+    if (F->getParent() == R)
+      markUsed(F);
 }
 
 bool Sema::haveSameSignature(const FunctionDecl *A, const FunctionDecl *B) {
@@ -2670,7 +2845,10 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
     else
       declare(P);
     markDestroyUsed(P->getType()); // a parameter passed by value
+    requireConcrete(P->getType(), P->getLoc());
   }
+  if (!F->hasPendingReturnType() && F->getReturnType())
+    requireConcrete(F->getReturnType(), F->getNameLoc());
   // "Ts... args": the name stands for all of them, also when there are
   // none.
   if (const ParamDecl *Pack = F->getPackPattern())
@@ -3568,12 +3746,16 @@ void Sema::checkLocalVar(VarDecl *V) {
       return;
     }
     Ty = InitTy.withoutConst();
+    if (!requireConcrete(Ty, V->getNameLoc()))
+      return;
     // The types match by construction; this checks that a class object
     // may be copied.
     if (!convertTo(Args[0], Ty, ConversionSite::Initialization))
       return;
   } else {
     Ty = Declared.withoutConst();
+    if (!requireConcrete(Ty, V->getNameLoc()))
+      return;
     // "T x;" for a class with constructors calls the one without
     // parameters, exactly like "T x{};".
     VarDecl::InitStyle Style = V->getInitStyle();

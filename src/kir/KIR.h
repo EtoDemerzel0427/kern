@@ -133,6 +133,9 @@ enum class Op : uint8_t {
   /// starting at operand B, in the order Param describes. Ty is what the
   /// function returns; void for a class, which is built at the address
   /// passed first.
+  /// With Flags = 1, A is a virtual member function (spec §5.7), and what
+  /// runs is the function that overrides it in the class the object it
+  /// is called on really is; that object is the one passed as 'this'.
   Call,
   /// Calls the function at the address that is the first of the C
   /// operands starting at B, with the others, as a function of type A (an
@@ -143,6 +146,11 @@ enum class Op : uint8_t {
   Allocate,
   /// Gives the storage at address A back.
   Deallocate,
+  /// The object at address A is from here on one of class Ty, which has
+  /// virtual functions: calls through it run the functions of Ty. A
+  /// constructor does this once the base is made, and a destructor before
+  /// its body, so that during each the object is of its class.
+  SetVPtr,
   /// Whether this thread is to initialize static local variable A now:
   /// true the first time control gets to it, in one thread only; another
   /// thread that gets there meanwhile waits until the first one is done
@@ -338,7 +346,8 @@ public:
   Value convert(Value V, QualType From, QualType To);
   Value phi(QualType T, llvm::ArrayRef<std::pair<Value, Block>> Edges);
   Value call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
-             QualType Result);
+             QualType Result, bool Virtual = false);
+  void setVPtr(Value Object, QualType Class);
   Value callIndirect(Value Callee, QualType FnType,
                      llvm::ArrayRef<Value> Args, QualType Result);
   Value allocate(Value Count, QualType Elem);

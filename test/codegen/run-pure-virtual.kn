@@ -1,0 +1,18 @@
+// A pure virtual function called while its class's constructor runs
+// (spec §5.7): the object is of the abstract class then, and the program
+// stops with a message, where C++ leaves it undefined.
+// RUN: %kernc %s -o %t && not --crash %t 2>&1 | FileCheck %s
+struct Shape {
+  Shape() { describe(); }
+  void describe() { area(); }
+  virtual int32_t area() const = 0;
+};
+struct Square : Shape {
+  Square() : Shape{} {}
+  int32_t area() const override { return 1; }
+};
+int32_t main() {
+  Square s;
+  return 0;
+}
+// CHECK: kern: a pure virtual function was called, from the constructor or destructor of an abstract class

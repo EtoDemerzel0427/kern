@@ -307,7 +307,10 @@ private:
   static void members(const RecordDecl *R,
                       llvm::SmallVectorImpl<const FunctionDecl *> &Out) {
     Out.append(R->getConstructors().begin(), R->getConstructors().end());
-    if (const FunctionDecl *Dtor = R->getDestructor())
+    // Not the destructor the compiler made for a class with virtual
+    // functions: the class's own text says all there is about it.
+    if (const FunctionDecl *Dtor = R->getDestructor();
+        Dtor && !Dtor->isImplicit())
       Out.push_back(Dtor);
     Out.append(R->getMethods().begin(), R->getMethods().end());
     Out.append(R->getFriends().begin(), R->getFriends().end());

@@ -254,8 +254,10 @@ const char *getCastKindName(CastKind Kind) {
 } // namespace kern
 
 bool kern::RecordDecl::needsDestruction() const {
-  // "~T() = default;" does what no destructor at all does.
-  if (Destructor && !Destructor->isDefaulted())
+  // "~T() = default;" does what no destructor at all does. An object
+  // with virtual functions may be of a derived class whose destructor
+  // does more, which only a call through the table finds out.
+  if ((Destructor && !Destructor->isDefaulted()) || isPolymorphic())
     return true;
   if (isUnion())
     return false;
@@ -274,8 +276,18 @@ kern::TypeLayout kern::getLayout(QualType T) {
     return getLayout(getRepresentation(T));
   if (T->isRecord()) {
     TypeLayout L;
-    bool IsUnion = T->getRecordDecl()->isUnion();
-    for (const FieldDecl *F : T->getRecordDecl()->getFields()) {
+    const RecordDecl *R = T->getRecordDecl();
+    bool IsUnion = R->isUnion();
+    // The pointer to the table of virtual functions (spec §5.7).
+    auto AddVPtr = [&] {
+      L.Size = llvm::alignTo(L.Size, 8) + 8;
+      L.Align = std::max<uint64_t>(L.Align, 8);
+    };
+    llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+    for (size_t I = 0; I != Fields.size(); ++I) {
+      const FieldDecl *F = Fields[I];
+      if (R->introducesVPtr() && I == R->getVPtrPosition())
+        AddVPtr();
       if (!IsUnion && F->takesNoRoom())
         continue;
       TypeLayout Member = getLayout(F->getType());
@@ -286,6 +298,8 @@ kern::TypeLayout kern::getLayout(QualType T) {
                        : llvm::alignTo(L.Size, Member.Align) + Member.Size;
       L.Align = std::max(L.Align, Member.Align);
     }
+    if (R->introducesVPtr() && Fields.size() == R->getVPtrPosition())
+      AddVPtr();
     L.Size = L.Size ? llvm::alignTo(L.Size, L.Align) : 1;
     return L;
   }
@@ -306,7 +320,8 @@ kern::TypeLayout kern::getLayout(QualType T) {
 }
 
 bool kern::isEmptyClass(QualType T) {
-  if (T.isNull() || !T->isRecord() || T->getRecordDecl()->isUnion())
+  if (T.isNull() || !T->isRecord() || T->getRecordDecl()->isUnion() ||
+      T->getRecordDecl()->isPolymorphic())
     return false;
   return llvm::all_of(T->getRecordDecl()->getFields(),
                       [](const FieldDecl *F) { return F->takesNoRoom(); });
@@ -354,12 +369,12 @@ const kern::RecordDecl *kern::RecordDecl::getBase() const {
 
 bool kern::RecordDecl::hasUserSpecialMember() const {
   auto IsUser = [](const FunctionDecl *F) { return F && !F->isImplicit(); };
-  return Destructor || IsUser(CopyCtor) || IsUser(MoveCtor) ||
+  return IsUser(Destructor) || IsUser(CopyCtor) || IsUser(MoveCtor) ||
          IsUser(CopyAssign) || IsUser(MoveAssign) || DeletedSpecial;
 }
 
 bool kern::RecordDecl::isTriviallyCopyable() const {
-  if (needsDestruction())
+  if (needsDestruction() || isPolymorphic())
     return false;
   // The implicit operations count as defaulted. One that is missing does
   // not stand in the way, as long as the class can be copied or moved
@@ -380,7 +395,10 @@ bool kern::RecordDecl::isTriviallyCopyable() const {
 }
 
 bool kern::RecordDecl::hasTrivialCopy() const {
-  if (hasUserSpecialMember())
+  // Copying the bytes would copy the pointer to the table of virtual
+  // functions too: a Shape assigned through a reference to a Circle
+  // would stop being a Circle.
+  if (hasUserSpecialMember() || isPolymorphic())
     return false;
   for (const FieldDecl *F : Fields)
     if (F->getType() && F->getType()->isRecord() &&
@@ -620,8 +638,14 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
     New->setDefaulted();
   if (F->isDeleted())
     New->setDeleted();
-  if (F->isDeleted())
-    New->setDeleted();
+  if (F->isVirtualWritten())
+    New->setVirtualWritten();
+  if (F->isOverrideWritten())
+    New->setOverrideWritten();
+  if (F->isFinal())
+    New->setFinal();
+  if (F->isPure())
+    New->setPure();
   New->setRequiresClause(F->getRequiresClause());
   New->setPackPattern(F->getParamPack());
   if (F->isConverting())
@@ -701,6 +725,8 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
       Ctx.copyArray<FunctionDecl *>(Constructors), Destructor, R->getRange());
   copyParsedParts(New, R);
   New->setNodiscard(R->isNodiscard());
+  if (R->isFinal())
+    New->setFinal();
   New->setFieldPacks(Ctx.copyArray<PackDecl *>(FieldPacks));
   // Each class made from a template has enums of its own: Box<int32_t>::Kind
   // and Box<bool>::Kind are two types, and their values can depend on

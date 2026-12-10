@@ -282,6 +282,15 @@ Expr *Parser::parsePostfix(Expr *Base) {
         return nullptr;
       }
       Token Name = consume();
+      // "s.Shape::area()": a member of the named class of the object.
+      Token Qualifier;
+      bool IsQualified = !SaysTemplate && cur().is(tok::coloncolon) &&
+                         peek().is(tok::identifier);
+      if (IsQualified) {
+        Qualifier = Name;
+        consume(); // '::'
+        Name = consume();
+      }
       // "o.get<0>()": the type of o is not known here, so the name says
       // whether '<' begins template arguments: it does if some template of
       // a module this file can see has this name and what follows reads
@@ -303,6 +312,8 @@ Expr *Parser::parsePostfix(Expr *Base) {
       if (HasArgs)
         Member->setTemplateArgs(Ctx.copyArray<TypeRepr *>(Args),
                                 rangeFrom(Name.getLocation()));
+      if (IsQualified)
+        Member->setQualifier(Qualifier.getText(), Qualifier.getLocation());
       Base = Member;
       // "t.elems" can be a member pack.
       PackUses.push_back({llvm::StringRef(), Base});

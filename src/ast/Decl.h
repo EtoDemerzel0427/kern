@@ -532,6 +532,27 @@ public:
   bool isImplicit() const { return IsImplicit; }
   void setImplicit() { IsImplicit = true; }
 
+  /// What is written on a member function about virtual dispatch (spec
+  /// §5.7): "virtual" in front, "override" and "final" behind the
+  /// parameters, "= 0" at the end.
+  bool isVirtualWritten() const { return VirtualWritten; }
+  void setVirtualWritten() { VirtualWritten = true; }
+  bool isOverrideWritten() const { return OverrideWritten; }
+  void setOverrideWritten() { OverrideWritten = true; }
+  bool isFinal() const { return getCanonical()->Final; }
+  void setFinal() { Final = true; }
+  bool isPure() const { return getCanonical()->Pure; }
+  void setPure() { Pure = true; }
+  /// Whether a call through an object chooses the function by the class
+  /// the object really is: declared 'virtual', or overriding a virtual
+  /// function of a base. Set by semantic analysis.
+  bool isVirtual() const { return getCanonical()->Virtual; }
+  void setVirtual() { Virtual = true; }
+  /// The slot of the function in the table of virtual functions of its
+  /// class, which it shares with every function it overrides.
+  unsigned getVTableIndex() const { return getCanonical()->VTableIndex; }
+  void setVTableIndex(unsigned I) { VTableIndex = I; }
+
   static bool classof(const Decl *D) { return D->getKind() == K_Function; }
 
 private:
@@ -547,6 +568,12 @@ private:
   FunctionKind FnKind = FunctionKind::Function;
   bool IsDefaulted = false;
   bool IsDeleted = false;
+  bool VirtualWritten = false;
+  bool OverrideWritten = false;
+  bool Final = false;
+  bool Pure = false;
+  bool Virtual = false;
+  unsigned VTableIndex = 0;
   Expr *RequiresClause = nullptr;
   bool IsImplicit = false;
   bool IsConverting = false;
@@ -1023,6 +1050,42 @@ public:
   /// operations the class has. A class is used by many modules, and this
   /// is done once.
   bool areSpecialMembersDeclared() const { return SpecialMembersDeclared; }
+
+  /// Virtual functions (spec §5.7). The table has, for each slot, the
+  /// function a call through that slot runs for an object of this class:
+  /// the destructor first, then the virtual functions of the bases, each
+  /// replaced by the one here that overrides it, then the new ones. Empty
+  /// for a class without virtual functions. Set by semantic analysis.
+  llvm::ArrayRef<const FunctionDecl *> getVTable() const { return VTable; }
+  void setVTable(llvm::ArrayRef<const FunctionDecl *> T) { VTable = T; }
+  bool isPolymorphic() const { return !VTable.empty(); }
+  /// Whether the pointer to the table is in this class itself, and not in
+  /// a base: it is the first class with virtual functions in its chain.
+  bool introducesVPtr() const {
+    return isPolymorphic() && !(getBase() && getBase()->isPolymorphic());
+  }
+  /// Where the pointer to the table is, for a class that introduces it:
+  /// before the member of this index. Right after the base, so that the
+  /// base stays at the start of the object.
+  unsigned getVPtrPosition() const { return getBaseField() ? 1 : 0; }
+  /// A class with a pure virtual function, of its own or of a base, that
+  /// nothing overrides: there are no objects of it, only of classes
+  /// derived from it.
+  const FunctionDecl *getPureFunction() const {
+    for (const FunctionDecl *F : VTable)
+      if (F->isPure())
+        return F;
+    return nullptr;
+  }
+  bool isAbstract() const { return getPureFunction() != nullptr; }
+  bool isVTableBuilt() const { return VTableBuilt; }
+  void setVTableBuilt() { VTableBuilt = true; }
+  /// "struct Circle final : Shape": no class derives from it.
+  bool isFinal() const { return Final; }
+  void setFinal() { Final = true; }
+  /// For a class with virtual functions that declares no destructor: the
+  /// one the compiler makes, which the table needs.
+  void setImplicitDestructor(FunctionDecl *D) { Destructor = D; }
   void setSpecialMembersDeclared() { SpecialMembersDeclared = true; }
   /// True while that is being settled: nothing can be said yet about how
   /// objects of the class are copied or destroyed.
@@ -1096,6 +1159,9 @@ private:
   llvm::StringRef SpecOwner;
   bool Valid = true;
   bool SpecialMembersDeclared = false;
+  bool VTableBuilt = false;
+  bool Final = false;
+  llvm::ArrayRef<const FunctionDecl *> VTable;
   bool DeclaringSpecialMembers = false;
 };
 

@@ -323,6 +323,9 @@ private:
   /// Parses a constructor or destructor from its name on: "C(...)" or
   /// "~C()". Name is the class name token, already consumed.
   /// OutOfClass: "C::C(...)", which cannot be a template.
+  /// "override", "final" and "= 0" behind the parameters of a member
+  /// function (spec §5.7).
+  bool parseVirtSpecifiers(bool &IsOverride, bool &IsFinal, bool &IsPure);
   FunctionDecl *parseConstructorOrDestructor(llvm::SMLoc Start, Token Name,
                                              bool IsDestructor,
                                              bool OutOfClass = false);

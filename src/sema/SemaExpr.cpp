@@ -2242,7 +2242,9 @@ QualType Sema::checkCall(CallExpr *E) {
             checkMemberObject(Callee, Object, ObjectIsLValue)) {
       // The function may be a member of a base.
       NamingClass = R;
-      R = memberScope(R, Callee->getName());
+      R = qualifiedMemberScope(Callee, R);
+      if (!R)
+        return {};
       bool IsFunction = R->findMethod(Callee->getName()) ||
                         R->findMemberTemplate(Callee->getName());
       if (!IsFunction && R->findField(Callee->getName()) &&
@@ -2656,6 +2658,21 @@ bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
   return false;
 }
 
+const RecordDecl *Sema::qualifiedMemberScope(const MemberExpr *E,
+                                             const RecordDecl *R) {
+  if (E->getQualifier().empty())
+    return memberScope(R, E->getName());
+  // The name of a base is a name in the derived class, as in C++: written
+  // without template arguments, it is the base made from its template.
+  for (const RecordDecl *C = R; C; C = C->getBase())
+    if (C->getName() == E->getQualifier())
+      return memberScope(C, E->getName());
+  error(E->getQualifierLoc(),
+        "'" + E->getQualifier() + "' is not '" + R->getName() +
+            "' or a base class of it, so it has no member of the object");
+  return nullptr;
+}
+
 QualType Sema::checkMember(MemberExpr *E) {
   QualType Object;
   bool ObjectIsLValue;
@@ -2664,7 +2681,9 @@ QualType Sema::checkMember(MemberExpr *E) {
     return {};
   // The member may be one of a base; R is the class of the object.
   const RecordDecl *Naming = R;
-  R = memberScope(R, E->getName());
+  R = qualifiedMemberScope(E, R);
+  if (!R)
+    return {};
 
   const FieldDecl *F = R->findField(E->getName());
   if (const PackDecl *Pack = F ? nullptr : R->findFieldPack(E->getName())) {
@@ -2792,6 +2811,8 @@ QualType Sema::checkInitList(InitListExpr *E) {
     // declaration order. Members without a value get their default member
     // initializer, or zero if they have none, as in C++.
     const RecordDecl *R = Ty->getRecordDecl();
+    if (E != BaseInit && !requireConcrete(R, E->getLoc(), E->getRange()))
+      return {};
     llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
     // std::array: the values are its elements, each of which is like a
     // member here.

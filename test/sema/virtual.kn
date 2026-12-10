@@ -1,0 +1,98 @@
+// Virtual functions (spec §5.7): what is rejected.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Shape {
+  virtual int32_t area() const = 0;
+  virtual int32_t sides() const { return 0; }
+  virtual Shape* self() { return this; }
+  virtual void last() final {}
+  int32_t plain() const { return 1; }
+};
+
+struct NoKeyword : Shape {
+  int32_t area() const { return 1; }
+  // CHECK: virtual.kn:[[@LINE-1]]:11: error: 'area' overrides 'Shape::area'; write 'override' after its parameters to say so (spec §5.7)
+};
+
+struct WrongReturn : Shape {
+  int64_t sides() const override { return 1; }
+  // CHECK: virtual.kn:[[@LINE-1]]:11: error: 'sides' returns 'int64_t', and 'Shape::sides', which it overrides, returns 'int32_t'; an override returns the same type, or a pointer or reference to a class derived from the one the other returns
+};
+
+struct NothingToOverride : Shape {
+  int32_t area() const override { return 1; }
+  int32_t plain() const override { return 2; }
+  // CHECK: virtual.kn:[[@LINE-1]]:11: error: 'plain' is marked 'override', but no base class has a virtual function with its name and parameters
+  void other(int32_t x) final {}
+  // CHECK: virtual.kn:[[@LINE-1]]:8: error: 'other' is marked 'final', but no base class has a virtual function with its name and parameters
+};
+
+struct OverFinal : Shape {
+  int32_t area() const override { return 1; }
+  void last() override {}
+  // CHECK: virtual.kn:[[@LINE-1]]:8: error: 'last' would override 'Shape::last', which is 'final'
+};
+
+struct Covariant : Shape {
+  int32_t area() const override { return 1; }
+  Covariant* self() override { return this; }
+};
+
+struct Sealed final : Shape {
+  int32_t area() const override { return 1; }
+};
+struct AfterSealed : Sealed {};
+// CHECK: virtual.kn:[[@LINE-1]]:22: error: 'Sealed' is 'final': no class derives from it
+
+struct NoVirtual {
+  ~NoVirtual() override {}
+  // CHECK: virtual.kn:[[@LINE-1]]:4: error: the destructor is marked 'override', but no base class has virtual functions
+};
+
+struct PureWithoutVirtual {
+  int32_t f() = 0;
+  // CHECK: virtual.kn:[[@LINE-1]]:11: error: only a virtual function can be pure ('= 0'); write 'virtual' in front of it
+};
+
+union WithVirtual {
+  int32_t i;
+  virtual void f() {}
+  // CHECK: virtual.kn:[[@LINE-1]]:16: error: a union cannot have virtual functions: it has no base and no class derives from it
+};
+
+// A class that does not override every pure function is abstract too.
+struct StillAbstract : Shape {
+  int32_t sides() const override { return 4; }
+};
+
+struct HoldsShape {
+  Shape s;
+  // CHECK: virtual.kn:[[@LINE-1]]:3: error: cannot create an object of 'Shape', which is abstract: its virtual function 'area' is pure ('= 0'), and only a class derived from it that overrides it has objects
+};
+
+int32_t take(Shape s) { return 0; }
+// CHECK: virtual.kn:[[@LINE-1]]:14: error: cannot create an object of 'Shape', which is abstract: its virtual function 'area' is pure ('= 0'), and only a class derived from it that overrides it has objects
+
+Shape give();
+
+int32_t main() {
+  Shape s;
+  // CHECK: virtual.kn:[[@LINE-1]]:9: error: cannot create an object of 'Shape', which is abstract: its virtual function 'area' is pure ('= 0'), and only a class derived from it that overrides it has objects
+  StillAbstract a{};
+  // CHECK: virtual.kn:[[@LINE-1]]:17: error: cannot create an object of 'StillAbstract', which is abstract: its virtual function 'area' is pure ('= 0'), and only a class derived from it that overrides it has objects
+  auto t = Shape{};
+  // CHECK: virtual.kn:[[@LINE-1]]:12: error: cannot create an object of 'Shape', which is abstract: its virtual function 'area' is pure ('= 0'), and only a class derived from it that overrides it has objects
+  Covariant c;
+  Shape& r = c;
+  auto copy = r;
+  // CHECK: virtual.kn:[[@LINE-1]]:8: error: cannot create an object of 'Shape', which is abstract: its virtual function 'area' is pure ('= 0'), and only a class derived from it that overrides it has objects
+  return 0;
+}
+
+struct Unrelated {
+  int32_t area() const { return 0; }
+};
+int32_t qualified(Covariant& c) {
+  return c.Shape::sides() + c.Unrelated::area();
+  // CHECK: virtual.kn:[[@LINE-1]]:31: error: 'Unrelated' is not 'Covariant' or a base class of it, so it has no member of the object
+}

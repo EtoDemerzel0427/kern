@@ -1032,7 +1032,15 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   - 反方向用 `static_cast<Circle*>(shape)`，和 C++ 一样**不检查**对象是不是真的 `Circle`，这是程序员的承诺。转换到引用类型（`static_cast<Circle&>`）还没有实现，先写 `*static_cast<Circle*>(&shape)`。
   - **对象切片要明写**：把 `Circle` 按值当成 `Shape` 用（`Shape s = circle;`、按值传参、按值返回、`shape = circle;`）报错，因为结果只有 `Shape` 那一部分，常常不是本意。确实要的话写 `Shape{circle}`，拷贝其中的 `Shape` 部分。C++ 里这些都静默编译通过。
 - v0 没有 RTTI，所以没有 `typeid` 和 `dynamic_cast`。需要的时候用 LLVM 那种手写 `kind` 字段的做法。
-- 虚函数还没有实现：`virtual`、纯虚函数 `= 0`、`final` 计划和 C++ 一样；覆盖基类虚函数时**必须写 `override`**；**有虚函数的类，析构函数自动是虚的。**
+- **虚函数**：`virtual`、纯虚函数 `= 0`、类和函数上的 `final` 和 C++ 一样。通过基类的指针或引用调用，执行的是对象实际所属类的那个函数。
+  - **覆盖基类的虚函数必须写 `override`**（或 `final`），不写报错。C++ 里不写也算覆盖，这样基类改了签名，派生类的函数会悄悄变成一个新函数；反过来，基类新加一个虚函数，可能悄悄把派生类里一个同名函数变成覆盖。写了 `override` 却没有可覆盖的函数，也报错。析构函数不用写。
+  - **有虚函数的类，析构函数自动是虚的**，没写析构函数的也一样。所以 `std::unique_ptr<Shape>`、`std::destroy_at(shape)` 析构的总是对象实际的类。C++ 里忘了 `virtual ~Shape()` 是未定义行为。
+  - 覆盖函数的返回类型和基类的一样，或者是协变的：基类返回 `Shape*`/`Shape&`，覆盖函数可以返回 `Circle*`/`Circle&`。
+  - 有纯虚函数（包括继承来、没有覆盖的）的类是**抽象类**，不能创建它的对象：变量、成员、按值的参数和返回值、`T{...}`、`std::construct_at` 都报错。作为别的类的基类可以。
+  - **构造和析构期间**，对象是正在构造或析构的那个类，和 C++ 一样：`Shape` 的构造函数里调用虚函数，执行的是 `Shape` 的版本，不是 `Circle` 的。调用的是纯虚函数时，程序打印一条消息后终止（C++ 是未定义行为）。
+  - `Shape::area()`、`s.Shape::area()` 这种带类名的调用不经过虚函数表，直接调用那个类的函数，和 C++ 一样。`s.X::f()` 里的 `X` 必须是对象的类或它的基类；基类是类模板的实例时只写模板名（`this->Source::next()`）。
+  - 不能是虚函数的：构造函数、静态成员函数、成员函数模板（每个实例都要在表里占一个位置，但做表的时候不知道会有哪些实例）。union 不能有虚函数。纯虚析构函数不支持：有纯虚函数的类本来就是抽象类，它的析构函数总要有函数体。
+- **实现**：和 C++ 的通常做法一样，每个有虚函数的对象里有一个指针，指向它的类的虚函数表。这个指针放在引入虚函数的那个类里，基类之后、自己的成员之前；派生类和基类共用这一个指针，所以 `sizeof` 只多 8 字节，基类仍然在对象开头。表里第 0 项是析构函数，之后依次是基类的表（被覆盖的项换成覆盖函数）、本类新加的虚函数。每个用到这个类的模块都生成一份表（`linkonce_odr`），链接器保留一份。有虚函数的类不可平凡拷贝（拷贝要重新设置表指针）。
 
 ---
 
@@ -1749,8 +1757,8 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 | 为某个类重载 `operator new` | 不支持。需要的话，把分配器作为模板参数传入 |
 
 - 目前（M4a）这四个函数是编译器内建的：解析器认得 `std::allocate`、`std::deallocate`、`std::construct_at`、`std::destroy_at` 这四个名字，不需要 `import std;`。`allocate<T>(n)` 直接调用 `malloc(n * sizeof(T))`，乘法溢出时终止程序；`deallocate` 直接调用 `free`。`__kern_alloc`/`__kern_free` 要等有运行时库（M6）。`construct_at(p, args...)` 按 `T{args...}` 的规则在 `p` 处构造；`destroy_at(p)` 调用析构函数，`T` 没有析构函数时什么也不做。
-- **`std::unique_ptr<T, D>`**（`lib/std/memory.kn`）：接口和 C++ 一样，`D` 默认是 `std::default_delete<T>`。有默认构造、从 `nullptr` 的 `implicit` 构造、从 `T*` 的构造（不是 `implicit`，要写 `std::unique_ptr<T>{p}`）、带删除器的构造、移动构造和移动赋值、`= nullptr`、`*`、`->`、`get`、`get_deleter`、`operator bool`、`release`（标了 `[[nodiscard]]`）、`reset`、`swap`、`==`。它声明了移动构造函数而没有声明拷贝构造函数，按 §5.4 就不能拷贝，不需要写 `= delete`（写了效果一样，只是报错信息会直接说拷贝构造函数被删除）。没有数据的删除器不占空间（§5.1），所以 `unique_ptr<T>` 和 `T*` 一样大。`std::make_unique<T>(args...)` 也在这个文件里。
-- 和 C++ 的差别：没有 `unique_ptr<T[]>`（需要偏特化，M7 有了，还没写；先用 `std::vector`）；没有从派生类的 `unique_ptr` 转换（等继承，M8）；`unique_ptr<void, D>` 写不出来（`void` 现在能做模板实参了，但成员都随类一起声明，`T& operator*()` 在 `T = void` 时声明不出来；C++ 用 `add_lvalue_reference_t<T>` 绕过）；没有 `<`（等 `operator<=>`）。
+- **`std::unique_ptr<T, D>`**（`lib/std/memory.kn`）：接口和 C++ 一样，`D` 默认是 `std::default_delete<T>`。有默认构造、从 `nullptr` 的 `implicit` 构造、从 `T*` 的构造（不是 `implicit`，要写 `std::unique_ptr<T>{p}`）、带删除器的构造、移动构造和移动赋值、`= nullptr`、`*`、`->`、`get`、`get_deleter`、`operator bool`、`release`（标了 `[[nodiscard]]`）、`reset`、`swap`、`==`。它声明了移动构造函数而没有声明拷贝构造函数，按 §5.4 就不能拷贝，不需要写 `= delete`（写了效果一样，只是报错信息会直接说拷贝构造函数被删除）。没有数据的删除器不占空间（§5.1），所以 `unique_ptr<T>` 和 `T*` 一样大。`std::make_unique<T>(args...)` 也在这个文件里。`unique_ptr<Circle>` 可以隐式转成 `unique_ptr<Shape>`（`std::unique_ptr<Shape> p = std::make_unique<Circle>(1);`），删除器也随之转换；`Shape` 的析构函数是虚的（§5.7），所以析构的是 `Circle`。
+- 和 C++ 的差别：没有 `unique_ptr<T[]>`（需要偏特化，M7 有了，还没写；先用 `std::vector`）；`unique_ptr<void, D>` 写不出来（`void` 现在能做模板实参了，但成员都随类一起声明，`T& operator*()` 在 `T = void` 时声明不出来；C++ 用 `add_lvalue_reference_t<T>` 绕过）；没有 `<`（等 `operator<=>`）。
 - `std::swap(a, b)` 和 `std::exchange(obj, value)` 在 `lib/std/utility.kn`。`std::shared_ptr` 要等有了原子操作。
 - 对象生命周期的规则和 C++ 一样：`construct_at` 开始生命周期，`destroy_at` 结束生命周期。在未构造的内存上读取对象是 UB。
 - **严格别名规则**，和 C++ 的一样：一块内存里放的是什么类型的对象，就只能按那个类型读写，否则是 UB。例外有三条：
@@ -1811,7 +1819,6 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 ## 14. 推迟到以后的功能
 
 - **M7**：lambda
-- **M8**：单继承和虚函数
 - **以后**：反射、线程与原子操作、`shared_ptr`、协程（暂不打算做）、调试信息（DWARF）、LSP
 
 ---
@@ -2012,7 +2019,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③，**已完成**：`vector`、`string`、`unordered_map` 的列表构造函数）；`std::array<T, N>` 和 `std::span`（§4.5，**已完成**） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn`。列表：`test/codegen/run-initializer-list.kn`、`run-initializer-list-rules.kn`、`test/sema/initializer-list.kn`。`array` 和 `span`：`test/codegen/run-std-array.kn`、`run-std-array-rules.kn`、`run-std-array-checks.kn`、`run-std-span.kn`、`test/sema/std-array.kn`、`std-span.kn`、`test/modules/std-array.kn` |
 | M7（已完成） | 返回类型推导（§6，**已完成**）、lambda（§6.1，**已完成**）、函数指针（§4.3，**已完成**）、类模板偏特化（§8.3，**已完成**）、`std::function`（§6.1，**已完成**）、算法（§4.5，**已完成**）、`decltype`（§4.7，**已完成**）、成员函数的引用限定（§5.1，**已完成**）、`optional`/`expected` 的 `transform`、`and_then`、`or_else`、`transform_error`（§9，**已完成**） | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })`。返回类型推导：`test/codegen/run-deduced-return.kn`、`test/sema/deduced-return.kn`、`test/modules/deduced-return.kn`。lambda：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`、`test/sema/lambda.kn`、`test/parse/lambda.kn`、`test/modules/lambda.kn`。函数指针：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`、`test/modules/function-pointer.kn`。偏特化：`test/codegen/run-partial-specialization.kn`、`test/sema/partial-specialization.kn`、`test/parse/partial-specialization.kn`、`test/modules/partial-specialize.kn`。`std::function`：`test/codegen/run-function.kn`、`run-function-empty.kn`、`test/sema/function.kn`。算法：`test/codegen/run-algorithm.kn`、`test/sema/algorithm.kn`、`test/parse/local-hides-template.kn`。`decltype`：`test/codegen/run-decltype.kn`、`run-decltype-order.kn`、`run-decltype-auto.kn`、`test/sema/decltype.kn`、`test/modules/decltype.kn`。引用限定：`test/codegen/run-ref-qualifiers.kn`、`test/sema/ref-qualifiers.kn`。组合操作：`test/codegen/run-optional-monadic.kn`、`test/sema/optional-monadic.kn` |
 | 类的基础（已完成，M7 之后） | 成员类型别名、嵌套类、静态成员、`mutable`、`friend`（§5）；`constinit`、函数里的 `static` 局部变量（§3.3）；默认参数、`= delete`（§6）、委托构造（§5.2） | `test/codegen/run-static-members.kn`、`run-mutable.kn`、`run-friends.kn`、`run-constinit.kn`、`run-static-locals.kn`、`run-static-local-threads.kn`、`run-default-args.kn`、`run-deleted-functions.kn`、`run-delegating-constructors.kn`；`test/sema` 和 `test/modules` 下同名的测试；`test/kir/static-locals.kn` |
-| M8 | §5.7 | 虚函数和 vtable |
+| M8（已完成） | 单继承（§5.7）：布局、名字查找和隐藏、protected、构造和析构顺序、向上和向下转换、显式切片；虚函数：`override`/`final`、纯虚函数和抽象类、自动的虚析构函数、协变返回、构造和析构期间的调用、带类名的非虚调用；`unique_ptr<Derived>` 转 `unique_ptr<Base>` | `std::vector<std::unique_ptr<Shape>>`。继承：`test/codegen/run-inheritance.kn`、`test/sema/inheritance.kn`、`test/parse/class-errors.kn`、`test/modules/inheritance.kn`。虚函数：`test/codegen/run-virtual.kn`、`run-pure-virtual.kn`、`test/sema/virtual.kn`、`test/parse/virtual-errors.kn`、`test/kir/virtual.kn`，跨模块和增量：`test/modules/virtual.kn` |
 
 ---
 

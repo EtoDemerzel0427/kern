@@ -1,0 +1,17 @@
+import geom;
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Square : geom::Shape {
+    int32_t side;
+    Square(int32_t s) : Shape{}, side{s} {}
+    int32_t area() const override { return side * side; }
+    int32_t sides() const override { return 4; }
+};
+
+int32_t main() {
+    Square sq{3};
+    std::unique_ptr<geom::Shape> c = geom::circle(2);
+    printf(c"%d %d %d\n", geom::describe(sq), geom::describe(*c), c->sides());
+    return 0;
+}

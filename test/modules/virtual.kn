@@ -1,0 +1,18 @@
+// Virtual functions across modules (spec §5.7): a function of one module
+// calls, through the table, a function of a module that imports it. A
+// new virtual function in the base moves the slots after it, so the
+// module that derives from it is compiled again.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/virtual/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling geom
+// COLD-DAG:  compiling (root)
+// FIRST:     904 1200 0
+
+// RUN: cp %S/Inputs/virtual-edits/shape-extra.kn %t/src/geom/shape.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN-DAG:  compiling geom
+// AGAIN-DAG:  compiling (root)
+// SECOND:     7904 8200 0

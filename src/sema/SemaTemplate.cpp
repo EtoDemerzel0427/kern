@@ -1492,7 +1492,9 @@ void Sema::markUsed(const FunctionDecl *F) {
   if (!F || Unevaluated)
     return;
   const RecordDecl *R = F->getParent();
-  if (R && F->isDefaulted()) {
+  // "~T() = default;" is a function with an empty body, called like any
+  // destructor; the members are destroyed after its body.
+  if (R && F->isDefaulted() && !F->isDestructor()) {
     // Copying a class the compiler's way copies each member its own way,
     // and so on for the other special members.
     bool IsCopy = F == R->getCopyConstructor();
@@ -1686,7 +1688,7 @@ void Sema::markDestroyUsed(QualType T) {
   const RecordDecl *R = T->getRecordDecl();
   if (!DestroyMarked.insert(R).second)
     return;
-  if (const FunctionDecl *D = R->getDestructor(); D && !D->isDefaulted())
+  if (const FunctionDecl *D = R->getDestructor())
     markUsed(D);
   // With or without a destructor of its own, the members go as well.
   // Those of a union only where its destructor says so.

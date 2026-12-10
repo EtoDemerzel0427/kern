@@ -1,0 +1,123 @@
+// Virtual functions (spec §5.7): a call through a base class runs the
+// function of the class the object really is. During a constructor or
+// destructor the object is of that constructor's class.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Shape {
+  int32_t id;
+  Shape(int32_t i) : id{i} { printf(c"Shape(%d) is a %s\n", id, name()); }
+  virtual ~Shape() { printf(c"~Shape(%d) is a %s\n", id, name()); }
+  virtual int32_t area() const = 0;
+  virtual const char* name() const { return c"shape"; }
+  virtual Shape* self() { return this; }
+  // Not virtual itself, but its calls are.
+  int32_t twice() const { return area() * 2; }
+  // Names the function itself: no dispatch.
+  const char* baseName() const { return Shape::name(); }
+  virtual bool operator==(const Shape& o) const { return id == o.id; }
+};
+
+struct Square : Shape {
+  int32_t side;
+  Square(int32_t i, int32_t s) : Shape{i}, side{s} {}
+  ~Square() override { printf(c"~Square(%d)\n", id); }
+  int32_t area() const override { return side * side; }
+  const char* name() const override { return c"square"; }
+  Square* self() override { return this; }
+};
+
+// Derives from a class that overrides; does not override name().
+struct Big final : Square {
+  Big(int32_t i) : Square{i, 10} {}
+  int32_t area() const final { return 1000; }
+  bool operator==(const Shape& o) const override { return true; }
+};
+
+int32_t total(const std::vector<std::unique_ptr<Shape>>& v) {
+  int32_t sum = 0;
+  for (const std::unique_ptr<Shape>& s : v)
+    sum += s->area();
+  return sum;
+}
+
+// A class template with virtual functions, and one that derives from it.
+template <typename T>
+struct Source {
+  virtual ~Source() {}
+  virtual T next() = 0;
+};
+template <typename T>
+struct Counter : Source<T> {
+  T n;
+  Counter(T start) : Source<T>{}, n{start} {}
+  T next() override { return n++; }
+};
+
+// Without a user-written destructor: the compiler's one is virtual too.
+struct Plain {
+  virtual int32_t value() const { return 1; }
+};
+struct Other : Plain {
+  std::string text{"owned"};
+  int32_t value() const override { return 2; }
+};
+
+int32_t main() {
+  // CHECK: Shape(1) is a shape
+  Square sq{1, 3};
+  const Shape& r = sq;
+  // CHECK-NEXT: 9 18 square shape
+  printf(c"%d %d %s %s\n", r.area(), r.twice(), r.name(), r.baseName());
+  // Qualified: the function of that class, whatever the object is.
+  // CHECK-NEXT: shape
+  printf(c"%s\n", r.Shape::name());
+  // Covariant: through a Square, self() is a Square*.
+  // CHECK-NEXT: 3
+  printf(c"%d\n", sq.self()->side);
+  {
+    // CHECK-NEXT: Shape(2) is a shape
+    // CHECK-NEXT: Shape(3) is a shape
+    std::vector<std::unique_ptr<Shape>> v;
+    v.push_back(std::make_unique<Square>(2, 4));
+    std::unique_ptr<Shape> big = std::make_unique<Big>(3);
+    // CHECK-NEXT: 1000 square 1
+    printf(c"%d %s %d\n", big->area(), big->name(),
+           int32_t(*big == r));
+    v.push_back(std::move(big));
+    // CHECK-NEXT: 1016
+    printf(c"%d\n", total(v));
+    // Destroyed through Shape*: each destructor of the chain runs, and
+    // ~Shape sees a Shape.
+    // CHECK-NEXT: ~Square(2)
+    // CHECK-NEXT: ~Shape(2) is a shape
+    // CHECK-NEXT: ~Square(3)
+    // CHECK-NEXT: ~Shape(3) is a shape
+  }
+  {
+    Counter<int64_t> c{40};
+    Source<int64_t>& s = c;
+    s.next();
+    // CHECK-NEXT: 41
+    printf(c"%lld\n", s.next());
+  }
+  {
+    Plain* p = std::allocate<Other>(1);
+    std::construct_at(static_cast<Other*>(p));
+    // CHECK-NEXT: 2
+    printf(c"%d\n", p->value());
+    // Destroys the string of Other.
+    std::destroy_at(p);
+    std::deallocate(p, 1);
+    // A copy of the Plain in an Other is a Plain.
+    Other o;
+    Plain copy = Plain{o};
+    // CHECK-NEXT: 1 2
+    printf(c"%d %d\n", copy.value(), o.value());
+  }
+  // CHECK-NEXT: ~Square(1)
+  // CHECK-NEXT: ~Shape(1) is a shape
+  return 0;
+}

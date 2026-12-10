@@ -1164,6 +1164,31 @@ private:
                                  llvm::function_ref<void(RecordDecl *)> Fn);
   /// An enum, alias or class declared inside R by that name, or null.
   static Decl *findMemberType(const RecordDecl *R, llvm::StringRef Name);
+  /// Works out which member functions of R are virtual, which function
+  /// of a base each overrides, and the table of virtual functions
+  /// (spec §5.7). The base has its table already.
+  void buildVTable(RecordDecl *R);
+  /// Whether a function returning Over can override one returning Base:
+  /// the same type, or a pointer or reference to a class derived from
+  /// the one Base points or refers to.
+  static bool isCovariantReturn(QualType Over, QualType Base);
+  /// Reports an error if an object of R would be created: R has a pure
+  /// virtual function that nothing overrides.
+  /// The list that initializes the base in the member initializer list
+  /// being checked: the one place an abstract class is created.
+  const InitListExpr *BaseInit = nullptr;
+  /// Where the member E names is looked up, R being the class of the
+  /// object: as memberScope, or from the class "o.Base::m" names. Null
+  /// after an error.
+  const RecordDecl *qualifiedMemberScope(const MemberExpr *E,
+                                         const RecordDecl *R);
+  /// The same for an object of type T, if it is a class.
+  bool requireConcrete(QualType T, llvm::SMLoc Loc, llvm::SMRange Range = {}) {
+    return !T || !T->isRecord() ||
+           requireConcrete(T->getRecordDecl(), Loc, Range);
+  }
+  bool requireConcrete(const RecordDecl *R, llvm::SMLoc Loc,
+                       llvm::SMRange Range = {});
   /// "member 'x'", or "base class 'Shape'" for the member that holds the
   /// base.
   std::string describeField(const FieldDecl *F);

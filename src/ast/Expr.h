@@ -547,10 +547,21 @@ public:
     HasTemplateArgs = true;
     NameRange = Range;
   }
+  /// "s.Shape::area()": the class, the object's own or one of its bases,
+  /// whose member is meant. A call through it is not virtual. Empty when
+  /// the name is not qualified.
+  llvm::StringRef getQualifier() const { return Qualifier; }
+  llvm::SMLoc getQualifierLoc() const { return QualifierLoc; }
+  void setQualifier(llvm::StringRef Q, llvm::SMLoc Loc) {
+    Qualifier = Q;
+    QualifierLoc = Loc;
+  }
   static bool classof(const Expr *E) { return E->getKind() == K_Member; }
 
 private:
   Expr *Base;
+  llvm::StringRef Qualifier;
+  llvm::SMLoc QualifierLoc;
   llvm::StringRef Name;
   llvm::SMLoc NameLoc;
   llvm::SMRange NameRange{NameLoc, NameLoc};

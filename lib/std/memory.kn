@@ -1,12 +1,19 @@
 // std::unique_ptr<T, D>: the one owner of an object on the heap. The
 // interface of C++, without unique_ptr<T[]> (a partial specialization,
-// not written yet) and without converting from a unique_ptr of a derived
-// class (no inheritance yet).
+// not written yet).
 
 /// What a unique_ptr does with its object when no deleter is named: the
 /// reverse of std::make_unique.
 export template <typename T>
 struct default_delete {
+    default_delete() {}
+    // The deleter of a derived class's unique_ptr becomes the base's. The
+    // destructor of a class with virtual functions is virtual, so the
+    // object is destroyed as what it really is.
+    template <typename U>
+        requires std::convertible_to<U*, T*>
+    implicit default_delete(const default_delete<U>& other) {}
+
     void operator()(T* p) const {
         std::destroy_at(p);
         std::deallocate(p, 1);
@@ -24,6 +31,11 @@ public:
     unique_ptr(T* p, D deleter) : ptr_{p}, deleter_{std::move(deleter)} {}
     unique_ptr(unique_ptr&& other)
         : ptr_{other.release()}, deleter_{std::move(other.deleter_)} {}
+    // "unique_ptr<Shape> p = std::make_unique<Circle>(1);"
+    template <typename U, typename E>
+        requires std::convertible_to<U*, T*> && std::convertible_to<E, D>
+    implicit unique_ptr(unique_ptr<U, E>&& other)
+        : ptr_{other.release()}, deleter_{std::move(other.get_deleter())} {}
     ~unique_ptr() {
         if (ptr_ != nullptr) {
             deleter_(ptr_);

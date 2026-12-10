@@ -56,6 +56,7 @@ const char *kir::getName(Op O) {
   case Op::CallIndirect: return "call.indirect";
   case Op::Allocate:    return "allocate";
   case Op::Deallocate:  return "deallocate";
+  case Op::SetVPtr:     return "setvptr";
   case Op::Jump:        return "jump";
   case Op::Branch:      return "branch";
   case Op::Switch:      return "switch";
@@ -308,12 +309,22 @@ Value Builder::phi(QualType T,
 }
 
 Value Builder::call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
-                    QualType Result) {
+                    QualType Result, bool Virtual) {
   uint32_t First = F->Operands.size();
   for (Value V : Args)
     F->Operands.push_back(V.Id);
-  return append({Op::Call, 0, internType(Result), internCallee(Callee),
-                 First, static_cast<uint32_t>(Args.size())});
+  return append({Op::Call, uint8_t(Virtual ? 1 : 0), internType(Result),
+                 internCallee(Callee), First,
+                 static_cast<uint32_t>(Args.size())});
+}
+
+void Builder::setVPtr(Value Object, QualType Class) {
+  // The table names its functions: they are used wherever it is, and a
+  // function made from a template goes with the module that uses it.
+  for (const FunctionDecl *F : Class->getRecordDecl()->getVTable())
+    if (!F->isPure())
+      internCallee(F);
+  append({Op::SetVPtr, 0, internType(Class), Object.Id, 0, 0});
 }
 
 Value Builder::function(const FunctionDecl *Fn) {
@@ -396,7 +407,7 @@ void Function::print(llvm::raw_ostream &OS) const {
       OS << "  ";
       bool HasValue = !isTerminator(I.Opcode) && I.Opcode != Op::Store &&
                       I.Opcode != Op::Zero && I.Opcode != Op::Copy &&
-                      I.Opcode != Op::Deallocate &&
+                      I.Opcode != Op::Deallocate && I.Opcode != Op::SetVPtr &&
                       I.Opcode != Op::StaticDone && I.Opcode != Op::AtExit;
       if ((I.Opcode == Op::Call || I.Opcode == Op::CallIndirect) &&
           (!Types[I.Ty] || Types[I.Ty]->isVoid() || Types[I.Ty]->isRecord()))
@@ -463,10 +474,17 @@ void Function::print(llvm::raw_ostream &OS) const {
       case Op::Deallocate:
         OS << " %" << I.A;
         break;
+      case Op::SetVPtr:
+        OS << ' ' << TypeName(I.Ty) << " %" << I.A;
+        break;
       case Op::Field: {
         const RecordDecl *R = Types[I.Ty]->getRecordDecl();
-        OS << ' ' << TypeName(I.Ty) << " %" << I.A << ", "
-           << R->getFields()[I.B]->getName();
+        const FieldDecl *Member = R->getFields()[I.B];
+        OS << ' ' << TypeName(I.Ty) << " %" << I.A << ", ";
+        if (Member->isBase())
+          OS << "base";
+        else
+          OS << Member->getName();
         break;
       }
       case Op::Convert:
@@ -481,6 +499,8 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       }
       case Op::Call: {
+        if (I.Flags)
+          OS << " virtual";
         OS << ' ' << getSymbolName(Callees[I.A]) << '(';
         llvm::ArrayRef<uint32_t> Args = getOperands(I.B, I.C);
         for (unsigned A = 0; A != Args.size(); ++A)

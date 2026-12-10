@@ -49,6 +49,18 @@ private:
   unsigned elementIndex(const RecordDecl *R, unsigned Field);
   /// How far into an object of R a member is.
   uint64_t fieldOffset(const RecordDecl *R, unsigned Field);
+
+  //===--- Virtual functions (spec §5.7) ----------------------------------===//
+
+  /// The table of virtual functions of R: one per class, in every module
+  /// that makes objects of it, and the linker keeps one.
+  llvm::GlobalVariable *getVTable(const RecordDecl *R);
+  /// The address of the pointer to the table in an object of class R.
+  llvm::Value *vptrAddress(llvm::Value *Object, const RecordDecl *R);
+  /// What the slot of a pure virtual function points to: it stops the
+  /// program. Only a call from the constructor or destructor of an
+  /// abstract class gets there.
+  llvm::Function *getPureVirtual();
   /// bool, char and unsigned integers are zero-extended when widened.
   static bool isSigned(QualType T) { return T->isSignedInteger(); }
 
@@ -209,12 +221,20 @@ llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
     Elements.push_back(llvm::ArrayType::get(B.getIntNTy(L.Align * 8),
                                             L.Size / L.Align));
   } else {
-    for (const FieldDecl *F : R->getFields())
+    llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+    for (size_t I = 0; I <= Fields.size(); ++I) {
+      // The pointer to the table of virtual functions, after the base.
+      if (R->introducesVPtr() && I == R->getVPtrPosition())
+        Elements.push_back(B.getPtrTy());
+      if (I == Fields.size())
+        break;
+      const FieldDecl *F = Fields[I];
       if (F->isArray() && !F->takesNoRoom()) // std::array's elements
         Elements.push_back(
             llvm::ArrayType::get(memoryType(F->getType()), F->getCount()));
       else if (!F->takesNoRoom())
         Elements.push_back(memoryType(F->getType()));
+    }
   }
   // An object takes at least one byte (spec §5.1).
   if (Elements.empty())
@@ -298,7 +318,35 @@ unsigned CodeGen::elementIndex(const RecordDecl *R, unsigned Field) {
   unsigned Index = 0;
   for (unsigned I = 0; I != Field; ++I)
     Index += !R->getFields()[I]->takesNoRoom();
+  if (R->introducesVPtr() && Field >= R->getVPtrPosition())
+    ++Index;
   return Index;
+}
+
+llvm::Value *CodeGen::vptrAddress(llvm::Value *Object, const RecordDecl *R) {
+  // The base is at the start of the object, so the pointer is where the
+  // first class with virtual functions in the chain has it.
+  while (!R->introducesVPtr())
+    R = R->getBase();
+  unsigned Index = 0;
+  for (unsigned I = 0; I != R->getVPtrPosition(); ++I)
+    Index += !R->getFields()[I]->takesNoRoom();
+  return B.CreateStructGEP(recordType(R), Object, Index, "vptr");
+}
+
+llvm::GlobalVariable *CodeGen::getVTable(const RecordDecl *R) {
+  std::string Name = "_KTV" + getClassSymbol(R);
+  if (llvm::GlobalVariable *Existing = M->getGlobalVariable(Name, true))
+    return Existing;
+  llvm::SmallVector<llvm::Constant *, 8> Slots;
+  for (const FunctionDecl *F : R->getVTable())
+    Slots.push_back(F->isPure() ? getPureVirtual() : getFunction(F));
+  auto *Ty = llvm::ArrayType::get(B.getPtrTy(), Slots.size());
+  auto *V = new llvm::GlobalVariable(
+      *M, Ty, /*isConstant=*/true, llvm::GlobalValue::LinkOnceODRLinkage,
+      llvm::ConstantArray::get(Ty, Slots), Name);
+  V->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  return V;
 }
 
 uint64_t CodeGen::fieldOffset(const RecordDecl *R, unsigned Field) {
@@ -325,9 +373,12 @@ llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
       continue;
     QualType T = R->getFields()[I]->getType();
     // What is in a union is not known: it may be anything.
+    // So is a class with virtual functions: its pointer to the table is
+    // not among the members.
     llvm::MDNode *Member = !T->isRecord()
                                ? scalarNode(T)
-                               : T->getRecordDecl()->isUnion()
+                               : T->getRecordDecl()->isUnion() ||
+                                         T->getRecordDecl()->isPolymorphic()
                                      ? byteNode()
                                      : recordNode(T->getRecordDecl());
     if (Member)
@@ -664,7 +715,7 @@ void CodeGen::emitFunction(const kir::Function &F) {
           // The member of a member continues the path of the outer one.
           const RecordDecl *R = F.getType(I.Ty)->getRecordDecl();
           const MemberPath &Outer = Paths[I.A];
-          if (R->isUnion() || Outer.InUnion) {
+          if (R->isUnion() || R->isPolymorphic() || Outer.InUnion) {
             Paths[Id].InUnion = true;
           } else {
             uint64_t Offset = fieldOffset(R, I.B);
@@ -818,10 +869,26 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return emitConversion(A, F.getType(I.B), T);
 
   case Op::Call: {
-    llvm::Function *Callee = getFunction(F.getCallee(I.A));
+    const FunctionDecl *Decl = F.getCallee(I.A);
+    llvm::Function *Callee = getFunction(Decl);
     llvm::SmallVector<llvm::Value *, 8> Args;
     for (uint32_t Arg : F.getOperands(I.B, I.C))
       Args.push_back(Values[Arg]);
+    if (I.Flags) {
+      // Through the table of the object: 'this' comes after the address
+      // of the result, if there is one.
+      llvm::Value *This = Args[signatureOf(Decl).Ret->isRecord() ? 1 : 0];
+      llvm::Value *Table =
+          B.CreateLoad(B.getPtrTy(), vptrAddress(This, Decl->getParent()),
+                       "vtable");
+      llvm::Value *Slot = B.CreateConstInBoundsGEP1_64(
+          B.getPtrTy(), Table, Decl->getVTableIndex());
+      llvm::Value *Target = B.CreateLoad(B.getPtrTy(), Slot, "virtual");
+      llvm::CallInst *Call =
+          B.CreateCall(Callee->getFunctionType(), Target, Args);
+      Call->setAttributes(Callee->getAttributes());
+      return Call;
+    }
     llvm::CallInst *Call = B.CreateCall(Callee, Args);
     // The sign/zero-extension attributes have to be repeated at the call.
     Call->setAttributes(Callee->getAttributes());
@@ -840,6 +907,11 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   }
   case Op::Allocate:
     return emitAllocate(A, T);
+  case Op::SetVPtr: {
+    const RecordDecl *R = T->getRecordDecl();
+    B.CreateStore(getVTable(R), vptrAddress(A, R));
+    return nullptr;
+  }
   case Op::Deallocate: {
     llvm::FunctionCallee Free = M->getOrInsertFunction(
         "free", llvm::FunctionType::get(B.getVoidTy(), {B.getPtrTy()}, false));
@@ -1035,6 +1107,32 @@ llvm::Function *CodeGen::getStaticBegin() {
   RB.SetInsertPoint(Again);
   llvm::StringRef Message =
       "kern: a static local variable is used in its own initialization\n";
+  RB.CreateCall(getLibC("write", Word, {I32, Ptr, Word}),
+                {RB.getInt32(2), RB.CreateGlobalString(Message, ".str"),
+                 llvm::ConstantInt::get(Word, Message.size())});
+  llvm::FunctionCallee Abort = getLibC("abort", B.getVoidTy(), {});
+  llvm::cast<llvm::Function>(Abort.getCallee())
+      ->addFnAttr(llvm::Attribute::NoReturn);
+  RB.CreateCall(Abort);
+  RB.CreateUnreachable();
+  return Fn;
+}
+
+llvm::Function *CodeGen::getPureVirtual() {
+  if (llvm::Function *Existing = M->getFunction("__kern_pure_virtual"))
+    return Existing;
+  llvm::Type *Ptr = B.getPtrTy();
+  llvm::Type *I32 = B.getInt32Ty();
+  llvm::Type *Word = M->getDataLayout().getIntPtrType(Context);
+  auto *Fn = llvm::Function::Create(
+      llvm::FunctionType::get(B.getVoidTy(), {}, /*isVarArg=*/false),
+      llvm::GlobalValue::LinkOnceODRLinkage, "__kern_pure_virtual", M.get());
+  Fn->addFnAttr(llvm::Attribute::NoReturn);
+  Fn->addFnAttr(llvm::Attribute::Cold);
+  llvm::IRBuilder<> RB(llvm::BasicBlock::Create(Context, "entry", Fn));
+  llvm::StringRef Message =
+      "kern: a pure virtual function was called, from the constructor or "
+      "destructor of an abstract class\n";
   RB.CreateCall(getLibC("write", Word, {I32, Ptr, Word}),
                 {RB.getInt32(2), RB.CreateGlobalString(Message, ".str"),
                  llvm::ConstantInt::get(Word, Message.size())});

@@ -336,6 +336,9 @@ void Verifier::checkCall(uint32_t Id, Block B, uint32_t Pos) {
       return;
     }
     const FunctionDecl *Callee = F.getCallee(I.A);
+    if (I.Flags && !Callee->isVirtual())
+      fail(Id) << "calls '" << getSymbolName(Callee)
+               << "' through the object, and it is not virtual\n";
     for (const ParamDecl *P : Callee->getParams())
       Params.push_back(P->getType());
     Ret = Callee->getReturnType();
@@ -577,6 +580,14 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   case Op::Deallocate:
     Use(I.A, ValueKind::Address);
     return;
+  case Op::SetVPtr: {
+    Use(I.A, ValueKind::Address);
+    QualType T = F.getType(I.Ty);
+    if (!T || !T->isRecord() || !T->getRecordDecl()->isPolymorphic())
+      fail(Id) << "sets the table of virtual functions of an object whose "
+                  "class has none\n";
+    return;
+  }
   case Op::Jump:
   case Op::Unreachable:
   case Op::Trap:

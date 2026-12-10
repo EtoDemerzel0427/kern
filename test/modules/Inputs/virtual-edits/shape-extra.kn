@@ -1,0 +1,23 @@
+import std;
+
+export struct Shape {
+    virtual ~Shape() {}
+    virtual int32_t extra() const { return 7; }
+    virtual int32_t area() const = 0;
+    virtual int32_t sides() const { return 0; }
+};
+
+// Calls through the table: the function that runs may be one of a class
+// of a module that imports this one.
+export int32_t describe(const Shape& s) { return s.area() * 100 + s.sides() + s.extra() * 1000; }
+
+// Not exported: only this module makes its objects, and its table.
+struct Circle : Shape {
+    int32_t r;
+    Circle(int32_t x) : Shape{}, r{x} {}
+    int32_t area() const override { return 3 * r * r; }
+};
+
+export std::unique_ptr<Shape> circle(int32_t r) {
+    return std::make_unique<Circle>(r);
+}

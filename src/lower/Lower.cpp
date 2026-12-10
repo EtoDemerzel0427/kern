@@ -316,13 +316,22 @@ private:
   /// The address of member F of the object at Object, of class R; F may
   /// be a member of a base of R.
   Value emitFieldOf(Value Object, const RecordDecl *R, const FieldDecl *F);
+  /// While the members of an object of class R at Object are created in
+  /// order: before member I, the object becomes one of class R for calls
+  /// of virtual functions, once its base is made (spec §5.7). I is the
+  /// number of members for the point after the last one.
+  void emitVPtrBefore(const RecordDecl *R, Value Object, size_t I) {
+    if (R->isPolymorphic() && I == R->getVPtrPosition())
+      B.setVPtr(Object, R->getType());
+  }
   /// Runs a constructor on the raw storage at Dest.
   void emitConstructorCall(const FunctionDecl *Ctor, Value Dest,
                            llvm::ArrayRef<Expr *> Args);
   /// The call instruction itself. This is the one place a function is
   /// referred to, so it is also where a function made from a template is
   /// found to be needed.
-  Value emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args);
+  Value emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args,
+                   bool Virtual = false);
 
   /// The operation itself, once both operands are values.
   Value emitBinaryOp(BinaryOp Op, Value L, Value R, QualType LT, QualType RT);
@@ -467,6 +476,10 @@ Lowerer::Impl::lower(const FunctionDecl *F, const BodyInfo &FunctionInfo) {
   if (F->isConstructor())
     emitMemberInits(F);
   if (F->isDestructor()) {
+    // During the destructor the object is of this class again: what a
+    // derived class added is gone (spec §5.7).
+    if (F->getParent()->isPolymorphic())
+      B.setVPtr(ThisValue, F->getParent()->getType());
     // After the body, the members are destroyed in reverse order. They
     // are registered like local variables declared before the body, so
     // every way out of the destructor destroys them.
@@ -530,8 +543,10 @@ void Lowerer::Impl::emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMov
     B.copy(Dest, Src, T);
     return;
   }
-  // The compiler's version: each member is copied or moved in turn.
+  // The compiler's version: each member is copied or moved in turn. The
+  // new object is of class T, whatever the one it copies is.
   for (const FieldDecl *F : R->getFields()) {
+    emitVPtrBefore(R, Dest, F->getIndex());
     Value To = B.field(Dest, T, F->getIndex());
     Value From = B.field(Src, T, F->getIndex());
     QualType FT = F->getType();
@@ -545,6 +560,7 @@ void Lowerer::Impl::emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMov
       copyOrMoveOne(Elem, B.offset(From, Distance, FT), FT, IsMove);
     });
   }
+  emitVPtrBefore(R, Dest, R->getFields().size());
 }
 
 void Lowerer::Impl::emitAssign(Value Dest, Value Src, QualType T, bool IsMove) {
@@ -744,6 +760,7 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
   for (const FieldDecl *F : R->getFields()) {
     if (R->isUnion() && F != Held)
       continue;
+    emitVPtrBefore(R, ThisValue, F->getIndex());
     Value Addr = B.field(ThisValue, R->getType(), F->getIndex());
     // The value comes from the member initializer list, else from the
     // member's default, else from its type's default constructor.
@@ -760,6 +777,7 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
       forEachObjectOf(F, Addr, false,
                       [&](Value A) { emitDefaultInit(A, F->getType()); });
   }
+  emitVPtrBefore(R, ThisValue, R->getFields().size());
 }
 
 void Lowerer::Impl::emitStmt(const Stmt *S) {
@@ -1125,6 +1143,7 @@ void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T) {
     return;
   }
   for (const FieldDecl *F : R->getFields()) {
+    emitVPtrBefore(R, Dest, F->getIndex());
     Value Addr = B.field(Dest, T, F->getIndex());
     if (F->getDefaultInit())
       emitDefaultMemberInit(R, F, Addr);
@@ -1132,6 +1151,7 @@ void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T) {
       forEachObjectOf(F, Addr, false,
                       [&](Value A) { emitDefaultInit(A, F->getType()); });
   }
+  emitVPtrBefore(R, Dest, R->getFields().size());
 }
 
 // A union created without a constructor. With a value: its first member
@@ -1285,6 +1305,7 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
     return;
   }
   for (const FieldDecl *F : R->getFields()) {
+    emitVPtrBefore(R, Dest, F->getIndex());
     Value Addr = B.field(Dest, typeOf(E), F->getIndex());
     if (F->getIndex() < Args.size())
       emitInit(Args[F->getIndex()], Addr, F->getType());
@@ -1299,6 +1320,7 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
       AnyPartial = true;
     }
   }
+  emitVPtrBefore(R, Dest, R->getFields().size());
   if (AnyPartial)
     llvm::erase_if(Temporaries,
                    [&](const Cleanup &C) { return C.Partial == Object; });
@@ -1673,7 +1695,11 @@ Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
   }
   case BuiltinFn::DestroyAt: {
     Value Ptr = emitRValue(argsOf(E)[0]);
-    if (needsDestruction(T))
+    // The object may be of a class derived from T: its destructor is the
+    // one in the table.
+    if (T->isRecord() && T->getRecordDecl()->isPolymorphic())
+      emitCallTo(T->getRecordDecl()->getDestructor(), {Ptr}, /*Virtual=*/true);
+    else if (needsDestruction(T))
       emitDestroy(Ptr, T);
     return {};
   }
@@ -2004,7 +2030,8 @@ Value Lowerer::Impl::emitConditional(const ConditionalExpr *E) {
 // Calls
 //===----------------------------------------------------------------------===//
 
-Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args) {
+Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args,
+                                bool Virtual) {
   // The arguments a call left out are the default arguments, evaluated
   // here, after the others, in the caller, as part of its full
   // expression. Every way of calling a function comes through here: a
@@ -2033,7 +2060,7 @@ Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Arg
     Result = Ctx.getVoidType();
   else if (Result->isReference())
     Result = QualType();
-  return B.call(F, Args, Result);
+  return B.call(F, Args, Result, Virtual && F->isVirtual());
 }
 
 Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
@@ -2077,7 +2104,14 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
   }
   emitCallArgs(Decl, argsOf(E), Args);
 
-  Value Call = emitCallTo(Decl, Args);
+  // "o.f()", "p->f()", "f()" on this: the function of the class the
+  // object really is. "Shape::f()" names the function itself.
+  bool Virtual = (isa<MemberExpr>(CalleeExpr) &&
+                  cast<MemberExpr>(CalleeExpr)->getQualifier().empty()) ||
+                 Decl->getOperatorSpelling() == "()" ||
+                 (isa<DeclRefExpr>(CalleeExpr) &&
+                  cast<DeclRefExpr>(CalleeExpr)->getQualifier().empty());
+  Value Call = emitCallTo(Decl, Args, Virtual);
   if (ResultIsTemporary)
     pushTemporary(Dest, Decl->getReturnType());
   return Call;
@@ -2193,7 +2227,8 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
   if (IsPostfix) // the parameter that only marks "a++"
     Args.push_back(B.constInt(Int32, 0));
 
-  Value Call = emitCallTo(Decl, Args);
+  // A virtual operator function is chosen by the class of the object.
+  Value Call = emitCallTo(Decl, Args, /*Virtual=*/Decl->isMethod());
   if (ResultIsTemporary)
     pushTemporary(Dest, Decl->getReturnType());
   // The answer is -1, 0, 1 or, for "unordered", 2 (Sema::orderingType).

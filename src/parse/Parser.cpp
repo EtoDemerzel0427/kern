@@ -1513,6 +1513,12 @@ TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
       return nullptr;
     Requires = makeConjunction(Requires, Clause);
   }
+  if (cur().is(tok::kw_virtual)) {
+    errorAtCur("a member function template cannot be virtual: each of its "
+               "instances would need a place in the table of virtual "
+               "functions, and they are not known when the table is made");
+    return nullptr;
+  }
   Decl *D = parseMember(Access, Index, ClassName);
   if (!D)
     return nullptr;
@@ -2152,6 +2158,14 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       return nullptr;
   }
 
+  // "struct Circle final : Shape": no class derives from it.
+  bool IsFinalClass = false;
+  if (cur().is(tok::identifier) && cur().getText() == "final" &&
+      peek().isOneOf(tok::colon, tok::l_brace)) {
+    consume();
+    IsFinalClass = true;
+  }
+
   if (InTemplate && IsSpecialization && cur().is(tok::semi)) {
     errorAtCur("a partial specialization needs a definition: a class "
                "made from it is made from the members written here");
@@ -2332,6 +2346,8 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
                                    Ctx.copyArray<FunctionDecl *>(Constructors),
                                    Destructor, rangeFrom(Start));
   R->setNodiscard(Nodiscard);
+  if (IsFinalClass)
+    R->setFinal();
   R->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   R->setEnums(Ctx.copyArray<EnumDecl *>(Enums));
   for (EnumDecl *E : Enums)
@@ -2491,6 +2507,35 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
              F->getRefQualifier() != FunctionDecl::RefQualifier::None)
       error(StaticLoc, "a static member function has no object, so it "
                        "cannot be 'const', '&' or '&&'");
+    return D;
+  }
+  case tok::kw_virtual: {
+    // "virtual double area() const;": calls through a base choose the
+    // function by the class the object really is (spec §5.7).
+    llvm::SMLoc VirtualLoc = consume().getLocation();
+    if (cur().is(tok::kw_virtual)) {
+      errorAtCur("'virtual' is written twice");
+      return nullptr;
+    }
+    Decl *D = parseMember(Access, Index, ClassName);
+    if (!D)
+      return nullptr;
+    auto *F = llvm::dyn_cast<FunctionDecl>(D);
+    if (!F) {
+      error(VirtualLoc, "only a member function can be 'virtual'");
+      return D;
+    }
+    if (F->isConstructor()) {
+      error(VirtualLoc, "a constructor cannot be virtual: it makes an object "
+                        "of the class it belongs to, which is known");
+      return D;
+    }
+    if (F->isStatic()) {
+      error(VirtualLoc, "a static member function cannot be virtual: it has "
+                        "no object to choose by");
+      return D;
+    }
+    F->setVirtualWritten();
     return D;
   }
   case tok::kw_mutable: {
@@ -2870,6 +2915,11 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
       return nullptr;
   }
 
+  // "double area() const override", "void f() final", "= 0".
+  bool IsOverride = false, IsFinal = false, IsPure = false;
+  if (IsMember && !parseVirtSpecifiers(IsOverride, IsFinal, IsPure))
+    return nullptr;
+
   // "void sort() requires Ordered<T>"
   Expr *Requires = nullptr;
   if (cur().is(tok::kw_requires)) {
@@ -2899,7 +2949,14 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                        WrittenBuiltin->getBuiltinKind() == BuiltinTypeKind::Auto;
   llvm::SaveAndRestore<bool> ParseBody(
       SkipBodies, SkipBodies && InventedParams.empty() && !DeducesReturn);
-  if (cur().is(tok::l_brace)) {
+  if (IsPure) {
+    if (cur().is(tok::l_brace)) {
+      errorAtCur("a pure virtual function has no body: '= 0' says the "
+                 "classes derived from this one define it");
+      return nullptr;
+    }
+    expect(tok::semi, "after '= 0'");
+  } else if (cur().is(tok::l_brace)) {
     Body = parseFunctionBody();
     if (!Body)
       return nullptr;
@@ -2937,8 +2994,39 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
     F->setDefaulted();
   if (IsDeleted)
     F->setDeleted();
+  if (IsOverride)
+    F->setOverrideWritten();
+  if (IsFinal)
+    F->setFinal();
+  if (IsPure)
+    F->setPure();
   F->setRequiresClause(Requires);
   return F;
+}
+
+bool Parser::parseVirtSpecifiers(bool &IsOverride, bool &IsFinal,
+                                 bool &IsPure) {
+  while (cur().is(tok::identifier) &&
+         (cur().getText() == "override" || cur().getText() == "final")) {
+    bool &Flag = cur().getText() == "override" ? IsOverride : IsFinal;
+    if (Flag) {
+      errorAtCur("'" + cur().getText() + "' is written twice");
+      return false;
+    }
+    Flag = true;
+    consume();
+  }
+  if (cur().is(tok::equal) && peek().is(tok::integer_literal)) {
+    if (peek().getText() != "0") {
+      error(peek().getLocation(), "a pure virtual function is declared with "
+                                  "'= 0', and no other number");
+      return false;
+    }
+    consume();
+    consume();
+    IsPure = true;
+  }
+  return true;
 }
 
 // constructor:
@@ -2990,6 +3078,23 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
     return nullptr;
   if (cur().is(tok::kw_const)) {
     errorAtCur(llvm::Twine("a ") + What + " cannot be 'const'");
+    return nullptr;
+  }
+  // "~Circle() override": allowed, as in C++, though the destructor of a
+  // class with virtual functions is virtual anyway (spec §5.7).
+  bool IsOverride = false, IsFinal = false, IsPure = false;
+  llvm::SMLoc SpecLoc = cur().getLocation();
+  if (!parseVirtSpecifiers(IsOverride, IsFinal, IsPure))
+    return nullptr;
+  if (!IsDestructor && (IsOverride || IsFinal || IsPure)) {
+    error(SpecLoc, "a constructor cannot be virtual, so it is never "
+                   "'override', 'final' or '= 0'");
+    return nullptr;
+  }
+  if (IsPure) {
+    error(SpecLoc, "a pure virtual destructor is not part of Kern: a class "
+                   "with a pure virtual function is abstract already, and "
+                   "its destructor always needs a body");
     return nullptr;
   }
   // "~optional() requires (!std::is_trivially_destructible_v<T>)"
@@ -3120,6 +3225,10 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
   F->setFunctionKind(IsDestructor ? FunctionDecl::FunctionKind::Destructor
                                   : FunctionDecl::FunctionKind::Constructor);
   F->setMemberInits(Ctx.copyArray<MemberInit>(Inits));
+  if (IsOverride)
+    F->setOverrideWritten();
+  if (IsFinal)
+    F->setFinal();
   F->setRequiresClause(Requires);
   if (IsDefaulted)
     F->setDefaulted();
