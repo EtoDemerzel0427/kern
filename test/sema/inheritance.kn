@@ -1,0 +1,90 @@
+// Inheritance (spec §5.7): what is rejected.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+// The types of the members are worked out first, base classes too.
+struct Num : int32_t {};
+// CHECK: inheritance.kn:[[@LINE-1]]:14: error: 'int32_t' cannot be a base class: it is not a class
+union U { int32_t i; };
+struct FromUnion : U {};
+// CHECK: inheritance.kn:[[@LINE-1]]:20: error: 'U' cannot be a base class: it is a union
+struct Self : Self {};
+// CHECK: inheritance.kn:[[@LINE-1]]:15: error: 'Self' would derive from itself
+
+struct A {
+  int32_t x = 0;
+protected:
+  int32_t p = 1;
+private:
+  int32_t q = 2;
+};
+
+struct B : A {
+  // Protected: on objects of the derived class, not on any A.
+  int32_t f(const A& other) const { return p + other.p; }
+  // CHECK: inheritance.kn:[[@LINE-1]]:54: error: 'p' is a protected member of 'A'
+  int32_t g() const { return q; }
+  // CHECK: inheritance.kn:[[@LINE-1]]:30: error: 'q' is a private member of 'A'
+  int32_t h(const B& o) const { return o.p; }
+};
+
+struct C : A {
+  C() : x{1} {}
+  // CHECK: inheritance.kn:[[@LINE-1]]:9: error: 'C' has no data member 'x'
+};
+struct D : A {
+  D() : B{} {}
+  // CHECK: inheritance.kn:[[@LINE-1]]:9: error: 'B' is not the base class of 'D', which is 'A'; a member initializer list names the members and the base class
+};
+struct E : A {
+  int32_t y;
+  E() : y{1}, A{} {}
+  // CHECK: inheritance.kn:[[@LINE-1]]:15: error: the base class 'A' is initialized out of order; it is initialized first, before every member, so it comes first in the list
+};
+struct Plain {
+  int32_t v = 0;
+  Plain() : Plain2{} {}
+  // CHECK: inheritance.kn:[[@LINE-1]]:13: error: 'Plain' has no base class; a member initializer list names its members, or the class itself, 'Plain{...}', to hand the object to another constructor
+};
+struct Plain2 {};
+
+struct NeedsArg {
+  NeedsArg(int32_t v) {}
+};
+struct F : NeedsArg {
+  F() {}
+  // CHECK: inheritance.kn:[[@LINE-1]]:3: error: this constructor does not initialize the base class 'NeedsArg', and it has no default constructor; add 'NeedsArg{...}' to its member initializer list
+  // CHECK: inheritance.kn:[[@LINE-3]]:12: note: the base class is named here
+};
+
+struct G : NeedsArg {};
+
+
+void byValue(A a) {}
+A returns(const B& b) { return b; }
+// CHECK: inheritance.kn:[[@LINE-1]]:32: error: a 'B' is not converted to its base class 'A' implicitly: the copy would keep only the 'A' part of it; write 'A{...}' if that is what is meant, or use a reference
+
+int32_t main() {
+  B b{};
+  A a = b;
+  // CHECK: inheritance.kn:[[@LINE-1]]:9: error: a 'B' is not converted to its base class 'A' implicitly
+  byValue(b);
+  // CHECK: inheritance.kn:[[@LINE-1]]:11: error: a 'B' is not converted to its base class 'A' implicitly
+  A a2{};
+  a2 = b;
+  // CHECK: inheritance.kn:[[@LINE-1]]:8: error: a 'B' is not converted to its base class 'A' implicitly
+  B b2{1, 2};
+  // CHECK: inheritance.kn:[[@LINE-1]]:3: error: 'B' has a base class, so it is not initialized member by member from a list; give it a constructor
+  b.p;
+  // CHECK: inheritance.kn:[[@LINE-1]]:5: error: 'p' is a protected member of 'A'
+  A* pa = &b;
+  B* pb = pa;
+  // CHECK: inheritance.kn:[[@LINE-1]]:11: error: cannot initialize a variable of type 'B*' with a value of type 'A*'
+  B* ok = static_cast<B*>(pa);
+  const A* ca = &b;
+  B* dropsConst = static_cast<B*>(ca);
+  // CHECK: inheritance.kn:[[@LINE-1]]:19: error: cannot convert 'const A*' to 'B*' with static_cast; removing 'const' takes a const_cast
+  G g;
+  // CHECK: inheritance.kn:[[@LINE-1]]:5: error: variable 'g' must be initialized: its base class 'NeedsArg' has no default constructor
+  // CHECK: inheritance.kn:[[@LINE-29]]:12: note: the base class is named here
+  return 0;
+}

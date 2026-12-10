@@ -61,9 +61,11 @@ llvm::StringRef Sema::noThisFunction() const {
 }
 
 bool Sema::hasThisOf(const RecordDecl *R) const {
+  // 'this' of a derived class is also one of its base.
   if (const ClosureInfo *C = currentClosure())
-    return C->ThisField && C->Owner == R;
-  return CurFunction && CurFunction->isMethod() && currentClass() == R;
+    return C->ThisField && C->Owner && C->Owner->derivesFrom(R);
+  return CurFunction && CurFunction->isMethod() && currentClass() &&
+         currentClass()->derivesFrom(R);
 }
 
 llvm::SmallVector<FunctionDecl *, 2>

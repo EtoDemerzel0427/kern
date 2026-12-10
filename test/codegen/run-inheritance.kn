@@ -1,0 +1,125 @@
+// Inheritance (spec §5.7): one public base, at the start of the derived
+// object. Construction runs the base first and destruction last; members
+// of the base are members of the derived class unless a member of the
+// same name hides them; a Derived* or Derived& is a Base* or Base&.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Named {
+  int32_t id;
+  Named(int32_t i) : id{i} { printf(c"Named(%d)\n", id); }
+  Named(const Named& o) : id{o.id + 100} { printf(c"copy Named(%d)\n", id); }
+  ~Named() { printf(c"~Named(%d)\n", id); }
+  int32_t get() const { return id; }
+  using tag_type = int64_t;
+protected:
+  int32_t secret() const { return id * 2; }
+};
+
+class Shape : public Named {
+public:
+  int32_t sides;
+  Shape(int32_t i, int32_t s) : Named{i}, sides{s} { printf(c"Shape(%d)\n", s); }
+  ~Shape() { printf(c"~Shape(%d)\n", sides); }
+  int32_t twice() const { return secret(); }
+};
+
+struct Square : Shape {
+  int32_t side = 2;
+  Square(int32_t i) : Shape{i, 4} {}
+  // Hides Named::get, as in C++.
+  int32_t get() const { return 7; }
+  tag_type tag() const { return tag_type(id) * 1000; }
+};
+
+int32_t viaRef(const Named& n) { return n.get(); }
+int32_t viaPtr(Shape* s) { return s->sides; }
+// The nearer base fits better.
+int32_t pick(const Named&) { return 1; }
+int32_t pick(const Shape&) { return 2; }
+int32_t pickPtr(const void*) { return 0; }
+int32_t pickPtr(const Named*) { return 1; }
+
+// A class without constructors: Plain{} gives every member, the base's
+// too, its default.
+struct Point { int32_t x = 1; int32_t y = 2; };
+struct Point3 : Point { int32_t z = 3; };
+
+template <typename T> struct Box {
+  T v;
+  Box(T x) : v{x} {}
+  T get() const { return v; }
+  using value_type = T;
+};
+template <typename T> struct Labeled : Box<T> {
+  int32_t label;
+  // The name of the template is enough for the base, as in C++.
+  Labeled(T x, int32_t l) : Box{x}, label{l} {}
+  T both() const { return get() + v + T(label); }
+  value_type first() const { return v; }
+};
+struct IntBox : Box<int32_t> {
+  IntBox() : Box<int32_t>{9} {}
+};
+template <typename B> struct Doubler : B {
+  Doubler() : B{3} {}
+  int32_t twice() const { return this->get() * 2; }
+};
+
+int32_t main() {
+  {
+    Square q{5};
+    // CHECK:      Named(5)
+    // CHECK-NEXT: Shape(4)
+    printf(c"%d %d %d %d %d %lld\n", q.id, q.sides, q.side, q.get(), q.twice(),
+           q.tag());
+    // CHECK-NEXT: 5 4 2 7 10 5000
+    printf(c"%d %d %d %d\n", viaRef(q), viaPtr(&q), pick(q), pickPtr(&q));
+    // CHECK-NEXT: 5 4 2 1
+    Named* p = &q;
+    Square* back = static_cast<Square*>(p);
+    printf(c"%d %d\n", p->get(), back->get());
+    // CHECK-NEXT: 5 7
+    // Written out, a copy of the base part.
+    Named n = Named{q};
+    // CHECK-NEXT: copy Named(105)
+    printf(c"sliced %d\n", n.id);
+    // CHECK-NEXT: sliced 105
+  }
+  // CHECK-NEXT: ~Named(105)
+  // CHECK-NEXT: ~Shape(4)
+  // CHECK-NEXT: ~Named(5)
+  {
+    // A temporary: the whole Square is made, its base copied, and the
+    // temporary destroyed at the end of the full expression.
+    Named n = Named{Square{6}};
+    // CHECK-NEXT: Named(6)
+    // CHECK-NEXT: Shape(4)
+    // CHECK-NEXT: copy Named(106)
+    // CHECK-NEXT: ~Shape(4)
+    // CHECK-NEXT: ~Named(6)
+    const Named& r = Square{8};
+    // CHECK-NEXT: Named(8)
+    // CHECK-NEXT: Shape(4)
+    printf(c"%d %d\n", n.id, r.get());
+    // CHECK-NEXT: 106 8
+  }
+  // CHECK-NEXT: ~Shape(4)
+  // CHECK-NEXT: ~Named(8)
+  // CHECK-NEXT: ~Named(106)
+  Point3 p{};
+  Point3 copy = p;
+  copy.x = 10;
+  Point base = Point{copy};
+  printf(c"%d %d %d %d %d\n", p.x, p.y, p.z, copy.x, base.x);
+  // CHECK-NEXT: 1 2 3 10 10
+
+  Labeled<int64_t> l{10, 1};
+  IntBox ib;
+  Doubler<Box<int32_t>> d;
+  Labeled<int64_t>::value_type z = 4;
+  printf(c"%lld %lld %d %d %lld\n", l.both(), l.first(), ib.get(), d.twice(), z);
+  // CHECK-NEXT: 21 10 9 6 4
+  return 0;
+}

@@ -105,22 +105,50 @@ void Sema::declare(Decl *D) {
   note(It->second->getNameLoc(), "previous definition is here");
 }
 
+bool Sema::declaresMember(const RecordDecl *R, llvm::StringRef Name) {
+  return R->findField(Name) || R->findFieldPack(Name) ||
+         R->findMethod(Name) || R->findMemberTemplate(Name) ||
+         R->findStaticVar(Name) || R->findEnum(Name) || R->findAlias(Name) ||
+         R->findNested(Name);
+}
+
+const RecordDecl *Sema::memberScope(const RecordDecl *R,
+                                    llvm::StringRef Name) {
+  for (const RecordDecl *C = R; C; C = C->getBase()) {
+    resolvePendingMethods(C, Name);
+    if (declaresMember(C, Name))
+      return C;
+  }
+  return R;
+}
+
 Decl *Sema::findMemberType(const RecordDecl *R, llvm::StringRef Name) {
-  if (EnumDecl *E = R->findEnum(Name))
-    return E;
-  if (AliasDecl *A = R->findAlias(Name))
-    return A;
-  return R->findNested(Name);
+  // A base's member types are members of the derived class too.
+  for (const RecordDecl *C = R; C; C = C->getBase()) {
+    if (!declaresMember(C, Name))
+      continue;
+    if (EnumDecl *E = C->findEnum(Name))
+      return E;
+    if (AliasDecl *A = C->findAlias(Name))
+      return A;
+    return C->findNested(Name);
+  }
+  return nullptr;
 }
 
 const Decl *Sema::findObjectMember(const RecordDecl *R, llvm::StringRef Name) {
-  if (const FieldDecl *F = R->findField(Name))
-    return F;
-  if (const PackDecl *P = R->findFieldPack(Name))
-    return P;
-  if (const FunctionDecl *F = R->findMethod(Name))
-    return F;
-  return R->findMemberTemplate(Name);
+  for (const RecordDecl *C = R; C; C = C->getBase()) {
+    if (!declaresMember(C, Name))
+      continue;
+    if (const FieldDecl *F = C->findField(Name))
+      return F;
+    if (const PackDecl *P = C->findFieldPack(Name))
+      return P;
+    if (const FunctionDecl *F = C->findMethod(Name))
+      return F;
+    return C->findMemberTemplate(Name);
+  }
+  return nullptr;
 }
 
 void Sema::noteOuterMember(llvm::StringRef Name) {
@@ -189,6 +217,8 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
   // its function belongs to, and then the classes around that one.
   const RecordDecl *Types = Class;
   if (Class) {
+    // A member of a base, unless this class has one of that name.
+    Class = const_cast<Sema *>(this)->memberScope(Class, Name);
     // "Ts... elems;": one of the members it became, or all of them.
     if (const PackDecl *Pack = Class->findFieldPack(Name)) {
       Decl *Element = currentElement(Pack);
@@ -205,21 +235,25 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
     // is written in. They are used through 'this', which the lambda has
     // to capture; whoever uses one checks that.
     if (const ClosureInfo *C = Class->getClosure(); C && C->Owner) {
-      const RecordDecl *Owner = C->Owner;
+      const RecordDecl *Owner =
+          const_cast<Sema *>(this)->memberScope(C->Owner, Name);
       if (const FieldDecl *F = Owner->findField(Name))
         return const_cast<FieldDecl *>(F);
       if (FunctionDecl *M = Owner->findMethod(Name))
         return M;
       if (TemplateDecl *T = Owner->findMemberTemplate(Name))
         return T;
-      Types = Owner;
+      Types = C->Owner;
     }
   }
   // The types declared in the class are also found where its members
   // are declared, outside of any function.
   if (!Types && !BeforeClassName)
     Types = CurRecord;
-  for (const RecordDecl *R = Types; R; R = R->getParentClass()) {
+  for (const RecordDecl *Outer = Types; Outer;
+       Outer = Outer->getParentClass()) {
+    // The members of its base count as its own.
+    const RecordDecl *R = const_cast<Sema *>(this)->memberScope(Outer, Name);
     if (Decl *T = findMemberType(R, Name))
       return T;
     // "static constexpr int32_t N": needs no object.
@@ -228,7 +262,7 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
     // The member functions of the class around this one, or of this one
     // where its members are declared: a call works out whether there is
     // an object for them (checkCall).
-    if (R != Class) {
+    if (Outer != Types || R != Class) {
       const_cast<Sema *>(this)->resolvePendingMethods(R, Name);
       if (FunctionDecl *M = R->findMethod(Name))
         return M;
@@ -238,7 +272,7 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
     // A data member of the class around this one, which needs an object
     // of that class: C++ finds it, and the use is an error (see
     // noteOuterMember). Nothing further out is found instead.
-    if (R != Types && findObjectMember(R, Name))
+    if (Outer != Types && findObjectMember(R, Name))
       return nullptr;
   }
   noteName(CurModule, Name);
@@ -360,7 +394,8 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
             T->getRange());
       return {};
     }
-    const RecordDecl *R = Outer->getRecordDecl();
+    // A member type of a base is one of the derived class too.
+    const RecordDecl *R = memberScope(Outer->getRecordDecl(), N->getName());
     // "vector<T>::value_type": an alias declared inside the class.
     if (AliasDecl *A = R->findAlias(N->getName())) {
       if (!checkMemberAccess(R, A, A->getAccess(), T->getRange().Start))
@@ -994,6 +1029,19 @@ QualType Sema::resolveFieldType(FieldDecl *F) {
 }
 
 void Sema::setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty) {
+  if (Ty && F->isBase()) {
+    // "struct Circle : Shape": Shape is a class, and not a union.
+    const RecordDecl *B = Ty->isRecord() ? Ty->getRecordDecl() : nullptr;
+    if (!B || B->isUnion() || B->isClosure()) {
+      error(F->getLoc(),
+            "'" + toString(Ty.withoutConst()) + "' cannot be a base class: " +
+                (B && B->isUnion() ? "it is a union" : "it is not a class"),
+            F->getRange());
+      Ty = {};
+    } else {
+      Ty = Ty.withoutConst();
+    }
+  }
   if (Ty && Ty->isVoid()) {
     error(F->getLoc(), "a member cannot have type 'void'");
     Ty = {};
@@ -1182,10 +1230,14 @@ void Sema::checkRecordCycles(RecordDecl *Root) {
         continue;
       const RecordDecl *Member = F->getType()->getRecordDecl();
       if (Member == Root) {
-        error(F->getNameLoc(),
-              "member '" + F->getName() + "' makes '" + Root->getName() +
-                  "' contain itself, so it would have infinite size; use a "
-                  "pointer");
+        if (F->isBase())
+          error(F->getNameLoc(), "'" + Root->getName() + "' would derive "
+                                 "from itself");
+        else
+          error(F->getNameLoc(),
+                "member '" + F->getName() + "' makes '" + Root->getName() +
+                    "' contain itself, so it would have infinite size; use a "
+                    "pointer");
         Reported = true;
         // Once every class has been looked at the member loses its
         // type, which breaks the circle for everything that walks the
@@ -1312,6 +1364,14 @@ const FieldDecl *Sema::findUninitializedField(const RecordDecl *R) const {
   for (const FieldDecl *F : R->getFields()) {
     if (F->getDefaultInit() || !F->getType())
       continue;
+    // A base without constructors: the member of it that has no value,
+    // which is the one to name.
+    if (F->isBase() && !F->getType()->getRecordDecl()->hasConstructors()) {
+      if (const FieldDecl *Inner =
+              findUninitializedField(F->getType()->getRecordDecl()))
+        return Inner;
+      continue;
+    }
     // A member of class type is fine if that class can be created without
     // an initializer in turn.
     if (!F->getType()->isRecord() ||
@@ -1319,6 +1379,13 @@ const FieldDecl *Sema::findUninitializedField(const RecordDecl *R) const {
       return F;
   }
   return nullptr;
+}
+
+std::string Sema::describeField(const FieldDecl *F) {
+  if (F->isBase())
+    return "base class '" +
+           (F->getType() ? toString(F->getType()) : std::string("?")) + "'";
+  return "member '" + F->getName().str() + "'";
 }
 
 bool Sema::isDefaultConstructible(const RecordDecl *R) const {
@@ -1511,16 +1578,16 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
       if (Copy && Copy->isDefaulted() && !Member->getCopyConstructor()) {
         error(Copy->getNameLoc(),
               "the copy constructor of '" + R->getName() + "' cannot be "
-              "'= default' because its member '" + Field->getName() +
-                  "' cannot be copied");
+              "'= default' because its " + describeField(Field) +
+                  " cannot be copied");
         R->setCopyConstructor(nullptr);
       }
       FunctionDecl *Move = R->getMoveConstructor();
       if (Move && Move->isDefaulted() && !CanMove(Member)) {
         error(Move->getNameLoc(),
               "the move constructor of '" + R->getName() + "' cannot be "
-              "'= default' because its member '" + Field->getName() +
-                  "' cannot be moved");
+              "'= default' because its " + describeField(Field) +
+                  " cannot be moved");
         R->setMoveConstructor(nullptr);
       }
     }
@@ -1716,6 +1783,46 @@ void Sema::checkDelegation(FunctionDecl *Ctor) {
   }
 }
 
+const FieldDecl *Sema::checkBaseInit(const RecordDecl *R,
+                                     const MemberInit &MI) {
+  const FieldDecl *BaseField = R->getBaseField();
+  if (!BaseField) {
+    error(MI.NameLoc,
+          "'" + R->getName() + "' has no base class; a member initializer "
+          "list names its members, or the class itself, '" + R->getName() +
+              "{...}', to hand the object to another constructor");
+    return nullptr;
+  }
+  if (MI.IsExpansion) {
+    error(MI.EllipsisLoc, "'...' follows the initializer of the base class, "
+                          "which is not a member pack");
+    return nullptr;
+  }
+  if (!BaseField->getType())
+    return nullptr;
+  const RecordDecl *Base = BaseField->getType()->getRecordDecl();
+  // "Box() : Base{1}" for a base made from "template<...> struct Base":
+  // the name of the template is enough, as in C++.
+  const auto *Named = dyn_cast<NamedTypeRepr>(MI.BaseType);
+  if (Named && Named->getQualifier().empty() && !Named->hasTemplateArgs() &&
+      !Named->getOuter() && Base->getTemplate() &&
+      Named->getName() == Base->getName())
+    return BaseField;
+  QualType Written = resolveType(MI.BaseType);
+  if (!Written)
+    return nullptr;
+  if (Written.withoutConst() != BaseField->getType()) {
+    error(MI.NameLoc,
+          "'" + toString(Written.withoutConst()) + "' is not the base class "
+          "of '" + R->getName() + "', which is '" +
+              toString(BaseField->getType()) + "'; a member initializer list "
+              "names the members and the base class",
+          MI.BaseType->getRange());
+    return nullptr;
+  }
+  return BaseField;
+}
+
 void Sema::checkMemberInits(FunctionDecl *Ctor) {
   if (Ctor->isDelegating()) {
     checkDelegation(Ctor);
@@ -1736,7 +1843,7 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       Valid = false;
     } else if (Initialized[Field->getIndex()]) {
       error(MI.NameLoc,
-            "member '" + MI.Name + "' is initialized more than once");
+            describeField(Field) + " is initialized more than once");
       Valid = false;
     } else if (R->isUnion() && Last) {
       error(MI.NameLoc,
@@ -1749,10 +1856,17 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       // Members are always initialized in the order they are declared, so
       // a list in another order would only mislead (spec §5.2).
       if (Last && Field->getIndex() < Last->getIndex()) {
-        error(MI.NameLoc,
-              "member '" + MI.Name + "' is initialized out of order; members "
-              "are initialized in the order they are declared, and '" +
-                  MI.Name + "' is declared before '" + Last->getName() + "'");
+        if (Field->isBase())
+          error(MI.NameLoc,
+                "the " + describeField(Field) + " is initialized out of "
+                "order; it is initialized first, before every member, so "
+                "it comes first in the list");
+        else
+          error(MI.NameLoc,
+                "member '" + MI.Name + "' is initialized out of order; "
+                "members are initialized in the order they are declared, and "
+                "'" + MI.Name + "' is declared before '" + Last->getName() +
+                    "'");
       } else {
         Last = Field;
       }
@@ -1780,6 +1894,27 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
                         "list; it comes first and alone");
       for (Expr *Arg : MI.Args)
         checkExpr(Arg);
+      continue;
+    }
+    // "Tri() : Shape{3}" with Shape from another module, which the parser
+    // did not know as a type: the name of the base is a name of the
+    // classes derived from it, as in C++, unless a member hides it.
+    if (!MI.BaseType && !MI.IsExpansion && R->getBase() &&
+        MI.Name == R->getBase()->getName() && !R->findField(MI.Name) &&
+        !R->findFieldPack(MI.Name)) {
+      InitOne(MI, R->getBaseField(), MI.Args);
+      continue;
+    }
+    if (MI.BaseType) {
+      const FieldDecl *BaseField = checkBaseInit(R, MI);
+      if (!BaseField) {
+        for (Expr *Arg : MI.Args)
+          checkExpr(Arg);
+        if (R->getBaseField())
+          Initialized[0] = true; // reported; not also "not initialized"
+        continue;
+      }
+      InitOne(MI, BaseField, MI.Args);
       continue;
     }
     const PackDecl *Pack = R->findFieldPack(MI.Name);
@@ -1843,6 +1978,20 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     if (F->getType()->isRecord() &&
         isDefaultConstructible(F->getType()->getRecordDecl())) {
       markDefaultInitUsed(F->getType()->getRecordDecl());
+      continue;
+    }
+    if (F->isBase()) {
+      const RecordDecl *B = F->getType()->getRecordDecl();
+      std::string Why =
+          B->hasConstructors()
+              ? "it has no default constructor"
+              : "its member '" + findUninitializedField(B)->getName().str() +
+                    "' has no default value";
+      error(Ctor->getNameLoc(),
+            "this constructor does not initialize the " + describeField(F) +
+                ", and " + Why + "; add '" + B->getName() +
+                "{...}' to its member initializer list");
+      note(F->getNameLoc(), "the base class is named here");
       continue;
     }
     error(Ctor->getNameLoc(),
@@ -2035,9 +2184,20 @@ bool Sema::haveSameSignature(const FunctionDecl *A, const FunctionDecl *B) {
 
 void Sema::collectMethods(const RecordDecl *R, llvm::StringRef Name,
                           llvm::SmallVectorImpl<FunctionDecl *> &Out) {
-  for (FunctionDecl *M : R->getMethods())
-    if (M->getName() == Name)
-      Out.push_back(M);
+  // The nearest class that declares the name; its overloads hide those of
+  // the bases. Assignment is never taken from a base: every class has
+  // its own, declared or not, as in C++.
+  for (const RecordDecl *C = R; C; C = C->getBase()) {
+    if (!declaresMember(C, Name)) {
+      if (Name == "operator=")
+        return;
+      continue;
+    }
+    for (FunctionDecl *M : C->getMethods())
+      if (M->getName() == Name)
+        Out.push_back(M);
+    return;
+  }
 }
 
 void Sema::declareFunction(FunctionDecl *F) {
@@ -3456,6 +3616,12 @@ void Sema::checkLocalVar(VarDecl *V) {
               "closure type of a lambda that captures variables has no "
               "default constructor; copy another object of it");
         return;
+      } else if (F && F->isBase()) {
+        error(V->getNameLoc(),
+              "variable '" + V->getName() + "' must be initialized: its " +
+                  describeField(F) + " has no default constructor");
+        note(F->getNameLoc(), "the base class is named here");
+        return;
       } else if (F) {
         error(V->getNameLoc(),
               "variable '" + V->getName() + "' must be initialized: member '" +
@@ -3729,7 +3895,10 @@ void Sema::checkStmt(Stmt *S) {
     RangeTy = RangeTy.getNonReferenceType();
     const RecordDecl *Class =
         RangeTy->isRecord() ? RangeTy->getRecordDecl() : nullptr;
-    if (!Class || !Class->findMethod("begin") || !Class->findMethod("end")) {
+    auto Has = [&](llvm::StringRef Name) {
+      return memberScope(Class, Name)->findMethod(Name) != nullptr;
+    };
+    if (!Class || !Has("begin") || !Has("end")) {
       const Expr *Range = F->getRangeExpr();
       error(Range->getLoc(),
             "cannot loop over a value of type '" +

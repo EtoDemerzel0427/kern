@@ -1,0 +1,17 @@
+// A base class from another module (spec §5.7): the derived class holds
+// it, so a change to its members changes the layout of the derived class,
+// and the module that defines that class is compiled again.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/inheritance/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling geom
+// COLD-DAG:  compiling (root)
+// FIRST:     3 3 42 1 9 1
+
+// RUN: cp %S/Inputs/inheritance-edits/shape-wider.kn %t/src/geom/shape.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN-DAG:  compiling geom
+// AGAIN-DAG:  compiling (root)
+// SECOND:     10 10 52 1 9 1

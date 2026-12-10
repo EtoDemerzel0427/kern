@@ -345,6 +345,13 @@ void kern::RecordDecl::dropSpecialMember(FunctionDecl *F) {
     MoveAssign = nullptr;
 }
 
+const kern::RecordDecl *kern::RecordDecl::getBase() const {
+  const FieldDecl *F = getBaseField();
+  return F && F->getType() && F->getType()->isRecord()
+             ? F->getType()->getRecordDecl()
+             : nullptr;
+}
+
 bool kern::RecordDecl::hasUserSpecialMember() const {
   auto IsUser = [](const FunctionDecl *F) { return F && !F->isImplicit(); };
   return Destructor || IsUser(CopyCtor) || IsUser(MoveCtor) ||
@@ -662,6 +669,8 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
           F->getDefaultInit(), Fields.size(), F->getRange()));
       Fields.back()->setNoUniqueAddress(F->isNoUniqueAddress());
       Fields.back()->setMutable(F->isMutable());
+      if (F->isBase())
+        Fields.back()->setBase();
       Fields.back()->setBound(F->getBound());
       if (F->isPack()) {
         Fields.back()->setPack(F->getPacks());

@@ -15,8 +15,6 @@ struct Members {
     // CHECK: class-errors.kn:[[@LINE-1]]:16: error: a destructor cannot be deleted: every object is destroyed when its lifetime ends
     Members() : Members{1};
     // CHECK: class-errors.kn:[[@LINE-1]]:27: error: expected the constructor body after the member initializer list
-    Members(int64_t a) : NoSemi{} {}
-    // CHECK: class-errors.kn:[[@LINE-1]]:26: error: a member initializer list names members, or only the class itself, 'Members{...}', to hand the object to another constructor (inheritance is not implemented yet)
     Members(char c) : ok = 1 { }
     // CHECK: class-errors.kn:[[@LINE-1]]:26: error: expected '{' after the member name: 'ok{value}'
     Members(bool b) : ok{1};
@@ -35,8 +33,16 @@ struct Members {
 };
 struct Fwd;
 // CHECK: class-errors.kn:[[@LINE-1]]:11: error: 'Fwd' does not need a forward declaration
-struct Derived : Members { };
-// CHECK: class-errors.kn:[[@LINE-1]]:16: error: inheritance is not implemented yet
+class PrivateBase : Members { };
+// CHECK: class-errors.kn:[[@LINE-1]]:21: error: in a 'class' the base is private unless it says otherwise, and Kern has only public inheritance; write 'public' in front of it
+struct ProtectedBase : protected Members { };
+// CHECK: class-errors.kn:[[@LINE-1]]:24: error: only public inheritance exists in Kern; write 'public'
+struct VirtualBase : virtual Members { };
+// CHECK: class-errors.kn:[[@LINE-1]]:22: error: Kern has no virtual inheritance: a class has one base, so there is never a second copy of it to share
+struct TwoBases : Members, NoSemi { };
+// CHECK: class-errors.kn:[[@LINE-1]]:26: error: a class has at most one base class in Kern (spec §5.7)
+union UnionBase : Members { };
+// CHECK: class-errors.kn:[[@LINE-1]]:17: error: a union cannot have a base class
 struct { int32_t x; };
 // CHECK: class-errors.kn:[[@LINE-1]]:8: error: expected a name after 'struct'
 

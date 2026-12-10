@@ -1,0 +1,19 @@
+import geom;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Tri : geom::Shape {
+    // The name of the base is a name in the derived class, as in C++.
+    Tri() : Shape{3} {}
+    int32_t h() const { return hidden + 2; }
+    geom::Shape::Kind k = geom::Shape::Kind::Round;
+    int32_t own = 9;
+};
+
+int32_t main() {
+    Tri t;
+    geom::Shape* s = &t;
+    geom::Leak l{};
+    printf(c"%d %d %d %d %d %d\n", t.count(), s->count(), t.h(), int32_t(t.k),
+           t.own, l.x);
+    return 0;
+}

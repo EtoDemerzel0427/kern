@@ -309,6 +309,13 @@ private:
   /// "try e": returns the address of the value, after the code that
   /// returns from the function if there is none.
   Value emitTry(const TryExpr *E);
+  /// The address of the part of the object at Object, of class From,
+  /// that is its base To (From itself, or a class it derives from).
+  Value emitBaseAddress(Value Object, const RecordDecl *From,
+                        const RecordDecl *To);
+  /// The address of member F of the object at Object, of class R; F may
+  /// be a member of a base of R.
+  Value emitFieldOf(Value Object, const RecordDecl *R, const FieldDecl *F);
   /// Runs a constructor on the raw storage at Dest.
   void emitConstructorCall(const FunctionDecl *Ctor, Value Dest,
                            llvm::ArrayRef<Expr *> Args);
@@ -1193,6 +1200,32 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
   }
   const RecordDecl *R = typeOf(E)->getRecordDecl();
   llvm::ArrayRef<Expr *> Args = argsOf(E);
+  // "Shape{circle}": a copy of the Shape at the start of the circle. A
+  // temporary circle is created whole first, and destroyed with the
+  // other temporaries.
+  bool Slices = (isCopy(E) || constructorOf(E)) && Args.size() == 1 &&
+                typeOf(Args[0])->isRecord() &&
+                typeOf(Args[0])->getRecordDecl() != R &&
+                typeOf(Args[0])->getRecordDecl()->derivesFrom(R);
+  if (Slices) {
+    const FunctionDecl *Ctor = constructorOf(E);
+    if (!Ctor || Ctor->isDefaulted() || Ctor->isImplicit()) {
+      Value Src;
+      if (isGLValue(Args[0])) {
+        Src = emitLValue(Args[0]);
+      } else {
+        Src = B.slot(typeOf(Args[0]), "slice.tmp");
+        emitAggregate(Args[0], Src);
+        pushTemporary(Src, typeOf(Args[0]));
+      }
+      Src = emitBaseAddress(Src, typeOf(Args[0])->getRecordDecl(), R);
+      emitCopyOrMove(Dest, Src, typeOf(E),
+                     Ctor && Ctor == R->getMoveConstructor());
+      return;
+    }
+    emitConstructorCall(Ctor, Dest, Args);
+    return;
+  }
   if (isCopy(E)) { // "T{other}" for a class without constructors
     emitAggregate(Args[0], Dest);
     return;
@@ -1396,10 +1429,9 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
       if (const ClosureInfo *C = R->getClosure()) {
         if (llvm::is_contained(R->getFields(), F))
           return emitCaptured(F);
-        return B.field(emitImplicitObject(), C->Owner->getType(),
-                       F->getIndex());
+        return emitFieldOf(emitImplicitObject(), C->Owner, F);
       }
-      return B.field(ThisValue, R->getType(), F->getIndex());
+      return emitFieldOf(ThisValue, R, F);
     }
     // A constant at namespace scope is an object in the program's data.
     if (const auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal())
@@ -1513,8 +1545,24 @@ Value Lowerer::Impl::emitMemberAddress(const MemberExpr *E) {
     return B.global(V);
   QualType ObjectTy =
       E->isArrow() ? typeOf(Base)->getPointee() : typeOf(Base);
-  return B.field(Object, ObjectTy,
-                 cast<FieldDecl>(memberOf(E))->getIndex());
+  return emitFieldOf(Object, ObjectTy->getRecordDecl(),
+                     cast<FieldDecl>(memberOf(E)));
+}
+
+Value Lowerer::Impl::emitBaseAddress(Value Object, const RecordDecl *From,
+                                     const RecordDecl *To) {
+  // Each base is the first member of the class derived from it, so this
+  // is the same address; the steps keep the types of the fields right.
+  for (const RecordDecl *R = From; R && R != To; R = R->getBase())
+    Object = B.field(Object, R->getType(), R->getBaseField()->getIndex());
+  return Object;
+}
+
+Value Lowerer::Impl::emitFieldOf(Value Object, const RecordDecl *R,
+                                 const FieldDecl *F) {
+  const RecordDecl *Owner = F->getParent() ? F->getParent() : R;
+  Value Addr = emitBaseAddress(Object, R, Owner);
+  return B.field(Addr, Owner->getType(), F->getIndex());
 }
 
 void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {

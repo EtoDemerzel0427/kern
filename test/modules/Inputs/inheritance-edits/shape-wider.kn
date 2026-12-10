@@ -1,0 +1,12 @@
+export struct Shape {
+    int64_t before = 7;
+    int32_t sides;
+    Shape(int32_t s) : sides{s} {}
+    int32_t count() const { return sides + int32_t(before); }
+    enum class Kind { Flat, Round };
+protected:
+    int32_t hidden = 50;
+};
+
+struct Secret { int32_t x = 1; };
+export struct Leak : Secret {};

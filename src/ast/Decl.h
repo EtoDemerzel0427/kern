@@ -304,6 +304,9 @@ struct MemberInit {
   /// creates the object (a delegating constructor). It is then the only
   /// entry.
   bool IsDelegation = false;
+  /// "Circle() : Shape{1} {}": the base class, as written. Name is then
+  /// empty.
+  TypeRepr *BaseType = nullptr;
   /// "elems{vs}...": one entry for each element of the member pack
   /// 'elems', with the packs named in the values standing for the same
   /// element. Packs and Candidates are as in PackExpansionExpr.
@@ -622,6 +625,16 @@ public:
   /// a const member function. It is never const itself.
   bool isMutable() const { return Mutable; }
   void setMutable(bool V = true) { Mutable = V; }
+  /// "struct Circle : Shape": the Shape inside every Circle (spec §5.7).
+  /// It is the first member, without a name, so that it starts where the
+  /// object starts: a Circle* is a Shape* without any adjustment. Being
+  /// a member is also how it is created, copied and destroyed: before
+  /// the other members and after them, as C++ does with a base.
+  bool isBase() const { return IsBase; }
+  void setBase() { IsBase = true; }
+  /// The class the member belongs to.
+  const RecordDecl *getParent() const { return Parent; }
+  void setParent(const RecordDecl *R) { Parent = R; }
   static bool classof(const Decl *D) { return D->getKind() == K_Field; }
 
 private:
@@ -634,8 +647,10 @@ private:
   int PackIndex = -1;
   Expr *Bound = nullptr;
   uint64_t Count = 0;
+  const RecordDecl *Parent = nullptr;
   bool NoUniqueAddress = false;
   bool Mutable = false;
+  bool IsBase = false;
 };
 
 class PackDecl;
@@ -730,7 +745,10 @@ public:
              llvm::ArrayRef<FunctionDecl *> Constructors,
              FunctionDecl *Destructor, llvm::SMRange Range)
       : Decl(K_Record, Name, NameLoc, Range), Fields(Fields), Methods(Methods),
-        Constructors(Constructors), Destructor(Destructor), Tag(Tag) {}
+        Constructors(Constructors), Destructor(Destructor), Tag(Tag) {
+    for (FieldDecl *F : Fields)
+      F->setParent(this);
+  }
 
   TagKind getTagKind() const { return Tag; }
   bool isUnion() const { return Tag == TagKind::Union; }
@@ -749,6 +767,20 @@ public:
     return nullptr;
   }
   llvm::ArrayRef<FieldDecl *> getFields() const { return Fields; }
+  /// "struct Circle : Shape": the member that holds the Shape, or null.
+  const FieldDecl *getBaseField() const {
+    return !Fields.empty() && Fields[0]->isBase() ? Fields[0] : nullptr;
+  }
+  /// The base class, once semantic analysis has resolved it; null for a
+  /// class without one.
+  const RecordDecl *getBase() const;
+  /// Whether B is this class or one it derives from, at any depth.
+  bool derivesFrom(const RecordDecl *B) const {
+    for (const RecordDecl *R = this; R; R = R->getBase())
+      if (R == B)
+        return true;
+    return false;
+  }
   /// A member that is not a pack.
   const FieldDecl *findField(llvm::StringRef Name) const {
     for (const FieldDecl *F : Fields)

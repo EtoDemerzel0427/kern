@@ -225,6 +225,11 @@ void Dumper::dumpDecl(const Decl *D) {
   }
   case Decl::K_Field: {
     const auto *F = cast<FieldDecl>(D);
+    if (F->isBase()) {
+      header("BaseClass", F->getLoc());
+      type(F->getTypeRepr());
+      break;
+    }
     header("FieldDecl", F->getLoc()) << ' ' << F->getName();
     type(F->getTypeRepr());
     if (F->isPack())

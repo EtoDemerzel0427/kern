@@ -456,9 +456,12 @@ private:
   const RecordDecl *checkMemberObject(MemberExpr *E, QualType &Object,
                                       bool &ObjectIsLValue);
   /// Reports an error if the code being checked may not use a member with
-  /// the given access.
+  /// the given access. R declares the member; Naming is the class of the
+  /// object it is used on, if any, which for a protected member has to
+  /// be the class using it or one derived from that.
   bool checkMemberAccess(const RecordDecl *R, const Decl *Member,
-                         AccessSpecifier Access, llvm::SMLoc UseLoc);
+                         AccessSpecifier Access, llvm::SMLoc UseLoc,
+                         const RecordDecl *Naming = nullptr);
   QualType checkInitList(InitListExpr *E);
   /// "T x = {1, 2, 3};": Hint is T, the type the list creates (spec §3.2
   /// ③). Only a constructor that takes a std::initializer_list is called.
@@ -590,6 +593,19 @@ private:
   /// Whether a value of type From converts to To without being asked
   /// (spec §4.2: only lossless widening, plus the pointer conversions).
   bool isImplicitlyConvertible(QualType From, QualType To) const;
+  /// How many steps up the classes From derives from it takes to reach
+  /// To: 0 for the same class, -1 if To is not a base of From. Both are
+  /// class types, const or not.
+  static int baseDistance(QualType From, QualType To);
+  /// For overload resolution, of two conversions of the same rank: how
+  /// far a conversion to a base class goes, Derived* to Base* or a
+  /// Base& bound to a Derived. The nearer base fits better, as in C++;
+  /// 0 for any other conversion.
+  int upcastDistance(const Expr *E, QualType To) const;
+  /// "Shape s = circle;": a value of a derived class where one of its
+  /// base is wanted, which would copy only the base part. Kern asks for
+  /// that to be written out (spec §5.7).
+  bool isSlicing(QualType From, QualType To) const;
 
   /// Converts E to type To: returns E itself, E wrapped in an
   /// ImplicitCastExpr, or null after reporting an error.
@@ -1148,6 +1164,18 @@ private:
                                  llvm::function_ref<void(RecordDecl *)> Fn);
   /// An enum, alias or class declared inside R by that name, or null.
   static Decl *findMemberType(const RecordDecl *R, llvm::StringRef Name);
+  /// "member 'x'", or "base class 'Shape'" for the member that holds the
+  /// base.
+  std::string describeField(const FieldDecl *F);
+  /// "Circle() : Shape{1} {}": the member holding the base, if the type
+  /// written is the base of R; reports an error otherwise.
+  const FieldDecl *checkBaseInit(const RecordDecl *R, const MemberInit &MI);
+  /// Of R and the classes it derives from, nearest first, the one that
+  /// declares a member called Name, of any kind; R if none does. As in
+  /// C++, lookup stops there: a member of a derived class hides every
+  /// member of that name in its bases, overloads included.
+  const RecordDecl *memberScope(const RecordDecl *R, llvm::StringRef Name);
+  static bool declaresMember(const RecordDecl *R, llvm::StringRef Name);
   /// A member of R by that name that is used on an object, or null.
   static const Decl *findObjectMember(const RecordDecl *R,
                                       llvm::StringRef Name);

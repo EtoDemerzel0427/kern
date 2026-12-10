@@ -134,9 +134,44 @@ bool Sema::isImplicitlyConvertible(QualType From, QualType To) const {
       return FP.getType() == TP.getType();
     if (FP.isConst() && !TP.isConst())
       return false;
-    return TP->isVoid() || FP.getType() == TP.getType();
+    // Circle* -> Shape*: the Shape is at the start of every Circle.
+    return TP->isVoid() || FP.getType() == TP.getType() ||
+           baseDistance(FP, TP) > 0;
   }
   return false;
+}
+
+int Sema::baseDistance(QualType From, QualType To) {
+  if (!From || !To || !From->isRecord() || !To->isRecord())
+    return -1;
+  const RecordDecl *Target = To->getRecordDecl();
+  int Steps = 0;
+  for (const RecordDecl *R = From->getRecordDecl(); R; R = R->getBase()) {
+    if (R == Target)
+      return Steps;
+    ++Steps;
+  }
+  return -1;
+}
+
+int Sema::upcastDistance(const Expr *E, QualType To) const {
+  QualType From = typeOf(E);
+  if (!From || !To)
+    return 0;
+  if (To->isReference())
+    return std::max(baseDistance(From, To->getReferent()), 0);
+  if (From->isPointer() && To->isPointer()) {
+    QualType TP = To->getPointee();
+    // A class pointer to void* is worse than to any of its bases.
+    if (TP->isVoid() && From->getPointee()->isRecord())
+      return 1 << 20;
+    return std::max(baseDistance(From->getPointee(), TP), 0);
+  }
+  return 0;
+}
+
+bool Sema::isSlicing(QualType From, QualType To) const {
+  return baseDistance(From, To) > 0;
 }
 
 Expr *Sema::implicitCast(Expr *E, QualType To) {
@@ -154,6 +189,16 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
     return nullptr; // an error was already reported
   if (To->isReference())
     return bindReference(E, To, Site);
+  if (isSlicing(From, To)) {
+    error(E->getLoc(),
+          "a '" + toString(From.withoutConst()) + "' is not converted to "
+          "its base class '" + toString(To.withoutConst()) + "' implicitly: "
+          "the copy would keep only the '" + toString(To.withoutConst()) +
+              "' part of it; write '" + toString(To.withoutConst()) +
+              "{...}' if that is what is meant, or use a reference",
+          E->getRange());
+    return nullptr;
+  }
   if (isImplicitlyConvertible(From, To)) {
     // Initializing a class object from an existing one copies or moves it.
     if (To->isRecord() && Site != ConversionSite::Assignment &&
@@ -410,7 +455,7 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
         const RecordDecl *M = F->getType()->getRecordDecl();
         if (Source == InitSource::Copy ? !M->getCopyConstructor()
                                        : !M->canMove()) {
-          Why = "its member '" + F->getName().str() + "' cannot be " +
+          Why = "its " + describeField(F) + " cannot be " +
                 Operation;
           break;
         }
@@ -825,15 +870,21 @@ int Sema::standardRank(const Expr *E, QualType To) const {
     bool ConstOk = Referent.isConst() || !From.isConst();
     // "T&&" takes rvalues only, and takes them in preference to
     // "const T&": that is how a move is chosen over a copy.
+    // A Shape& refers to the Shape in a Circle: a conversion (level 2).
+    bool Upcast = baseDistance(From, Referent) > 0;
     if (To->isRValueReference()) {
       if (isLValue(E))
         return -1;
       if (SameType && ConstOk)
         return 0;
+      if (Upcast)
+        return ConstOk ? 2 : -1;
       return isImplicitlyConvertible(From, Referent) ? 2 : -1;
     }
     if (isLValue(E) && SameType && ConstOk)
       return Referent.isConst() && !From.isConst() ? 1 : 0;
+    if (Upcast && ConstOk && (isLValue(E) || Referent.isConst()))
+      return 2;
     if (Referent.isConst() && isImplicitlyConvertible(From, Referent))
       return SameType ? 1 : 2;
     return -1;
@@ -846,7 +897,10 @@ int Sema::standardRank(const Expr *E, QualType To) const {
 Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
   QualType Referent = RefTy->getReferent();
   QualType From = typeOf(E);
-  bool SameType = From.getType() == Referent.getType();
+  // "Shape& s = circle;": the reference refers to the Shape at the start
+  // of the Circle, the same address, so it binds as to its own type.
+  bool SameType = From.getType() == Referent.getType() ||
+                  baseDistance(From, Referent) > 0;
 
   bool ConstOk = Referent.isConst() || !From.isConst();
 
@@ -867,6 +921,10 @@ Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
       return implicitCast(E, Referent);
     return convertTo(E, Referent.withoutConst(), Site);
   }
+  // A temporary of a derived class: the reference refers to the base in
+  // it, and the whole temporary lives as long as the reference does.
+  if (SameType && ConstOk && Referent.isConst())
+    return E;
 
   // The normal case: the reference becomes another name for the object E
   // names. The reference may promise more constness than the object has,
@@ -1250,6 +1308,11 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
             E->getRange());
       return {};
     }
+    // A member of a base, named on its own, may be private to it.
+    if (F->getParent() && !F->getParent()->isClosure() &&
+        !checkMemberAccess(F->getParent(), F, F->getAccess(), E->getLoc(),
+                           implicitObjectClass()))
+      return {};
     // "this->member", or what a lambda captured.
     Ty = implicitMemberType(F, E->getLoc(), E->getRange());
     if (!Ty)
@@ -1424,7 +1487,8 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
   // "!o" asks for a bool, like a condition, unless the class says what
   // '!' means for it.
   if (Op == UnaryOp::LogicalNot && Ty->isRecord() &&
-      !Ty->getRecordDecl()->findMethod("operator!") && convertToBool(Operand)) {
+      !memberScope(Ty->getRecordDecl(), "operator!")->findMethod("operator!") &&
+      convertToBool(Operand)) {
     setType(E, Ctx.getBoolType());
     return Ctx.getBoolType();
   }
@@ -1789,7 +1853,7 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
     // Say what stands in the way.
     std::string Why;
     if (const FieldDecl *F = findConstField(R)) {
-      Why = "its member '" + F->getName().str() + "' is const";
+      Why = "its " + describeField(F) + " is const";
     } else if (R->hasUserSpecialMember()) {
       Why = "'" + R->getName().str() +
             "' declares a destructor or a copy or move operation, and then "
@@ -1809,8 +1873,7 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
       for (const FieldDecl *F : R->getFields())
         if (F->getType() && F->getType()->isRecord() &&
             !F->getType()->getRecordDecl()->getCopyAssignment()) {
-          Why = "its member '" + F->getName().str() +
-                "' cannot be assigned to";
+          Why = "its " + describeField(F) + " cannot be assigned to";
           break;
         }
     }
@@ -1839,6 +1902,20 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
                       /*MarkerParams=*/0, Implicit);
   if (!F)
     return {};
+  // "shape = circle" through Shape's copy assignment would take only the
+  // Shape part of the circle.
+  if (F->getParent() == R && F->getParams().size() == 1 &&
+      F->getParams()[0]->getType()->isReference() &&
+      F->getParams()[0]->getType()->getReferent().getType() == L.getType() &&
+      isSlicing(typeOf(RHS), L)) {
+    error(RHS->getLoc(),
+          "assigning a '" + toString(typeOf(RHS).withoutConst()) +
+              "' to a '" + toString(L) + "' would copy only the '" +
+              toString(L) + "' part of it; write '" + toString(L) +
+              "{...}' if that is what is meant",
+          RHS->getRange());
+    return {};
+  }
   setTarget(E, F);
   return setCallResult(E, F);
 }
@@ -1979,6 +2056,8 @@ QualType Sema::checkCall(CallExpr *E) {
   Expr *CalleeExpr = ignoreParens(E->getCallee());
   llvm::SmallVector<FunctionDecl *, 4> Candidates;
   const RecordDecl *MemberOf = nullptr; // for "o.f(x)": the class of o
+  // For a protected member: the class of the object it is used on.
+  const RecordDecl *NamingClass = nullptr;
   bool Found = false;
   CallSite Site;
   Site.Loc = E->getLoc();
@@ -2012,7 +2091,8 @@ QualType Sema::checkCall(CallExpr *E) {
               CalleeExpr->getRange());
       return;
     }
-    const RecordDecl *R = Object->getRecordDecl();
+    NamingClass = Object->getRecordDecl();
+    const RecordDecl *R = memberScope(Object->getRecordDecl(), "operator()");
     if (!R->findMethod("operator()") && !R->findMemberTemplate("operator()")) {
       error(CalleeExpr->getLoc(),
             "an object of type '" + toString(Object.withoutConst()) +
@@ -2084,7 +2164,8 @@ QualType Sema::checkCall(CallExpr *E) {
       return false;
     };
     if (Owner && !hasThisOf(Owner) &&
-        (inStaticMember() || implicitObjectClass() != Owner || HasStatic())) {
+        (inStaticMember() || !implicitObjectClass() ||
+         !implicitObjectClass()->derivesFrom(Owner) || HasStatic())) {
       Site.NoObject = true;
       const RecordDecl *Here = implicitObjectClass();
       Site.NoObjectWhy =
@@ -2159,6 +2240,9 @@ QualType Sema::checkCall(CallExpr *E) {
     bool ObjectIsLValue;
     if (const RecordDecl *R =
             checkMemberObject(Callee, Object, ObjectIsLValue)) {
+      // The function may be a member of a base.
+      NamingClass = R;
+      R = memberScope(R, Callee->getName());
       bool IsFunction = R->findMethod(Callee->getName()) ||
                         R->findMemberTemplate(Callee->getName());
       if (!IsFunction && R->findField(Callee->getName()) &&
@@ -2229,13 +2313,19 @@ QualType Sema::checkCall(CallExpr *E) {
       Candidates, argsOf(E), Site);
   if (!F)
     return {};
-  // Access is checked for the function that was chosen, as in C++.
+  // Access is checked for the function that was chosen, as in C++, in
+  // the class that declares it: a base's, for one inherited.
+  const RecordDecl *Declaring =
+      F->getParent() && !F->isInClosure() && !F->isFriend() ? F->getParent()
+                                                             : MemberOf;
   if (CallsObject) {
-    if (!checkMemberAccess(MemberOf, F, F->getAccess(), CalleeExpr->getLoc()))
+    if (!checkMemberAccess(Declaring, F, F->getAccess(), CalleeExpr->getLoc(),
+                           NamingClass))
       return {};
-  } else if (MemberOf) {
+  } else if (Declaring) {
     llvm::SMLoc NameLoc = Site.NameLoc;
-    if (!checkMemberAccess(MemberOf, F, F->getAccess(), NameLoc))
+    if (!checkMemberAccess(Declaring, F, F->getAccess(), NameLoc,
+                           NamingClass))
       return {};
     setTarget(CalleeExpr, F);
   } else {
@@ -2299,8 +2389,7 @@ bool Sema::namesMemberFunction(EnumeratorExpr *E) {
   }
   if (!T || !T->isRecord())
     return false;
-  const RecordDecl *R = T->getRecordDecl();
-  resolvePendingMethods(R, E->getName());
+  const RecordDecl *R = memberScope(T->getRecordDecl(), E->getName());
   return R->findMethod(E->getName()) || R->findMemberTemplate(E->getName());
 }
 
@@ -2407,9 +2496,15 @@ QualType Sema::checkCast(CastExpr *E) {
       setType(E, To);
       return To;
     }
+    // "static_cast<Circle*>(shape)": back down to a derived class. As in
+    // C++ it is not checked that the object is one; that is the
+    // programmer's promise.
     Ok = isImplicitlyConvertible(From, To) || isCastable(From, To) ||
          (BothPointers && From->getPointee()->isVoid() && !DropsConst &&
-          !To->isFunctionPointer());
+          !To->isFunctionPointer()) ||
+         (BothPointers && !DropsConst &&
+          baseDistance(To->getPointee(), From->getPointee()) > 0 &&
+          E->getCastKind() == CastKind::Static);
     // A conversion operator of the operand's class: asked for here, so
     // it need not be 'implicit'.
     if (!Ok && From->isRecord()) {
@@ -2526,10 +2621,10 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
 }
 
 bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
-                             AccessSpecifier Access, llvm::SMLoc UseLoc) {
+                             AccessSpecifier Access, llvm::SMLoc UseLoc,
+                             const RecordDecl *Naming) {
   // Private and protected members are for the class's own member
-  // functions. (Protected will also admit derived classes once inheritance
-  // exists.)
+  // functions.
   // CurRecord: where the members of R are declared, outside of a body.
   if (Access == AccessSpecifier::Public || isInsideClass(R) ||
       isFriendHere(R))
@@ -2537,6 +2632,22 @@ bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
   for (const RecordDecl *C = CurRecord; C; C = C->getParentClass())
     if (C == R)
       return true;
+  // Protected: also for the classes derived from R, on objects of their
+  // own kind, as in C++. A Circle can use the protected members of the
+  // Shape in a Circle, not those of some other Shape.
+  if (Access == AccessSpecifier::Protected) {
+    auto Derives = [&](const RecordDecl *C) {
+      for (; C; C = C->getParentClass())
+        if (C != R && C->derivesFrom(R) &&
+            (!Naming || Naming->derivesFrom(C)))
+          return true;
+      return false;
+    };
+    const ClosureInfo *Closure = currentClosure();
+    if (Derives(currentClass()) || Derives(CurRecord) ||
+        (Closure && Derives(Closure->Owner)))
+      return true;
+  }
   error(UseLoc, "'" + Member->getName() + "' is a " +
                     (Access == AccessSpecifier::Private ? "private"
                                                         : "protected") +
@@ -2551,6 +2662,9 @@ QualType Sema::checkMember(MemberExpr *E) {
   const RecordDecl *R = checkMemberObject(E, Object, ObjectIsLValue);
   if (!R)
     return {};
+  // The member may be one of a base; R is the class of the object.
+  const RecordDecl *Naming = R;
+  R = memberScope(R, E->getName());
 
   const FieldDecl *F = R->findField(E->getName());
   if (const PackDecl *Pack = F ? nullptr : R->findFieldPack(E->getName())) {
@@ -2589,7 +2703,7 @@ QualType Sema::checkMember(MemberExpr *E) {
     note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
     return {};
   }
-  if (!checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
+  if (!checkMemberAccess(R, F, F->getAccess(), E->getNameLoc(), Naming))
     return {};
   // The storage of std::array: naming it gives only the first element,
   // which is how the library itself gets at the elements.
@@ -2745,7 +2859,10 @@ QualType Sema::checkInitList(InitListExpr *E) {
               : checkExpr(Args[0],
                           Fields.empty() ? QualType() : Fields[0]->getType());
       FirstChecked = true;
-      if (ArgTy && ArgTy->isRecord() && ArgTy->getRecordDecl() == R) {
+      // "Shape{circle}" copies the Shape part of the circle, which is
+      // how that is asked for.
+      if (ArgTy && ArgTy->isRecord() &&
+          ArgTy->getRecordDecl()->derivesFrom(R)) {
         if (!requireCopyOrMove(Ty, Args[0], ConversionSite::Initialization))
           return {};
         Body->setCopy(E);
@@ -2754,6 +2871,19 @@ QualType Sema::checkInitList(InitListExpr *E) {
       }
     }
 
+    // A class with a base is not an aggregate (spec §5.5): "Circle{1, 2}"
+    // would leave open which values are the Shape's. "Circle{}" gives
+    // every member, the base too, its default.
+    if (R->getBaseField() && !Args.empty()) {
+      error(E->getLoc(),
+            "'" + R->getName() + "' has a base class, so it is not "
+            "initialized member by member from a list; give it a "
+            "constructor");
+      for (Expr *Arg : Args)
+        if (!typeOf(Arg))
+          checkExpr(Arg);
+      return {};
+    }
     // The closure type of a lambda that captures something, as in C++:
     // only the lambda expression makes one, or a copy.
     if (R->isClosure() && !Fields.empty()) {
@@ -2763,8 +2893,10 @@ QualType Sema::checkInitList(InitListExpr *E) {
             "or copied from another one");
       return {};
     }
+    // "T{}" gives every member its default, or zero, which needs no
+    // access to them: in C++ that is value-initialization.
     for (const FieldDecl *F : Fields)
-      if (F->getAccess() != AccessSpecifier::Public) {
+      if (!Args.empty() && F->getAccess() != AccessSpecifier::Public) {
         error(E->getLoc(),
               "'" + R->getName() + "' cannot be initialized from a list "
               "because its member '" + F->getName() + "' is not public; give '" + R->getName() + "' a constructor");
@@ -3176,8 +3308,9 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
   // The "T&&" is the better fit, as it is for a temporary that needs no
   // conversion, so that "v.push_back("text")" moves the string it makes.
   llvm::SmallVector<llvm::SmallVector<int, 4>, 4> Refs;
+  llvm::SmallVector<llvm::SmallVector<int, 4>, 4> Ups;
   for (FunctionDecl *F : Fitting) {
-    llvm::SmallVector<int, 4> Rank, Ref;
+    llvm::SmallVector<int, 4> Rank, Ref, Up;
     bool Ok = true;
     size_t First = ObjectArgs(F);
     // The first operand of an operator: a member function takes it as its
@@ -3201,9 +3334,11 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     if (First) {
       Rank.push_back(!Site.ObjectIsConst && F->isConst() ? 1 : 0);
       Ref.push_back(ObjectRef());
+      Up.push_back(0);
     }
     for (size_t I = 0; I != ArgParams(F) && Ok; ++I) {
       QualType Param = F->getParams()[I]->getType();
+      Up.push_back(upcastDistance(Args[First + I], Param));
       Rank.push_back(conversionRank(Args[First + I], Param));
       Ok = Rank.back() >= 0;
       Ref.push_back(Rank.back() < 2 || !Param->isReference()
@@ -3215,10 +3350,12 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     bool OnObject = Site.HasObject && !F->isStatic();
     Rank.push_back(OnObject && !Site.ObjectIsConst && F->isConst() ? 1 : 0);
     Ref.push_back(OnObject ? ObjectRef() : 0);
+    Up.push_back(0);
     if (Ok) {
       Viable.push_back(F);
       Ranks.push_back(std::move(Rank));
       Refs.push_back(std::move(Ref));
+      Ups.push_back(std::move(Up));
     }
   }
   if (Viable.empty()) {
@@ -3239,6 +3376,11 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
         if (Mine == Other && Refs[I][K] && Refs[J][K]) {
           Mine = Refs[I][K];
           Other = Refs[J][K];
+        }
+        // To the nearer base: f(Circle&) over f(Shape&) for a Square.
+        if (Mine == Other && Ups[I][K] && Ups[J][K]) {
+          Mine = Ups[I][K];
+          Other = Ups[J][K];
         }
         NeverWorse &= Mine <= Other;
         OnceBetter |= Mine < Other;
@@ -3299,7 +3441,8 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
     collectMethods(R, Name, Candidates);
   // A member template, "template<typename U> bool operator==(const U&)",
   // takes the operands after the first, which is its object.
-  const bool HasMemberTemplate = R && R->findMemberTemplate(Name);
+  const bool HasMemberTemplate =
+      R && memberScope(R, Name)->findMemberTemplate(Name);
   // The non-member ones are found through the operands, not through the
   // module the expression is written in: an operator function is written
   // in the module of a class that its parameters are made of, so those

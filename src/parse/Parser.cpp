@@ -74,6 +74,14 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
   std::string Opening;
   // Directly inside the body of a class.
   auto InClass = [&] { return !Braces.empty() && !Braces.back().empty(); };
+  // "struct Circle : Shape": the types declared in Shape are types of
+  // Circle too. Each entry is the path of the class, the path of the
+  // class it is declared in, and the name of the base.
+  struct Derived {
+    std::string Path, Scope;
+    llvm::StringRef Base;
+  };
+  llvm::SmallVector<Derived, 4> Bases;
   for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
     if (Tokens[I].is(tok::l_brace)) {
       Braces.push_back(Opening);
@@ -123,6 +131,18 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
                                Tokens[Name].getText().str());
       else
         Opening = {}; // inside a function
+      // The base, if it is a class of this module named on its own.
+      size_t Colon = Last + 1;
+      if (!Opening.empty() && Colon + 1 < Tokens.size() &&
+          Tokens[Colon].is(tok::colon)) {
+        size_t B = Colon + 1;
+        if (Tokens[B].is(tok::kw_public))
+          ++B;
+        if (B + 1 < Tokens.size() && Tokens[B].is(tok::identifier) &&
+            Tokens[B + 1].isNot(tok::coloncolon))
+          Bases.push_back({Opening, InClass() ? Braces.back() : "",
+                           Tokens[B].getText()});
+      }
     }
     // "using Id = uint64_t;", also after "template<...>". Directly
     // inside a class, "Class::Id".
@@ -132,6 +152,39 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
         Names.insert(Tokens[I + 1].getText());
       else if (InClass())
         Names.insert(Braces.back() + "::" + Tokens[I + 1].getText().str());
+    }
+  }
+  // Copy the member types of each base into the class derived from it,
+  // until nothing changes: the base may itself have one.
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (const Derived &D : Bases) {
+      // The base is looked for as the name is: in the classes around the
+      // derived one, innermost first, then at namespace scope.
+      std::string BasePath;
+      for (llvm::StringRef Scope = D.Scope;; ) {
+        std::string Try =
+            Scope.empty() ? D.Base.str() : (Scope + "::" + D.Base).str();
+        if (Names.contains(Try)) {
+          BasePath = Try;
+          break;
+        }
+        if (Scope.empty())
+          break;
+        size_t At = Scope.rfind("::");
+        Scope = At == llvm::StringRef::npos ? llvm::StringRef()
+                                            : Scope.take_front(At);
+      }
+      if (BasePath.empty() || BasePath == D.Path)
+        continue;
+      std::string Prefix = BasePath + "::";
+      llvm::SmallVector<std::string, 4> Add;
+      for (const auto &Entry : Names)
+        if (Entry.getKey().starts_with(Prefix))
+          Add.push_back(D.Path + "::" +
+                        Entry.getKey().substr(Prefix.size()).str());
+      for (const std::string &Name : Add)
+        Changed |= Names.insert(Name).second;
     }
   }
 }
@@ -2121,11 +2174,45 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
                "before its definition");
     return nullptr;
   }
+  // "struct Circle : Shape": one base class, public (spec §5.7).
+  FieldDecl *Base = nullptr;
   if (cur().is(tok::colon)) {
-    errorAtCur(Tag == TagKind::Union
-                   ? "a union cannot have a base class"
-                   : "inheritance is not implemented yet");
-    return nullptr;
+    llvm::SMLoc BaseStart = consume().getLocation();
+    if (Tag == TagKind::Union) {
+      error(BaseStart, "a union cannot have a base class");
+      return nullptr;
+    }
+    if (cur().isOneOf(tok::kw_private, tok::kw_protected)) {
+      errorAtCur("only public inheritance exists in Kern; write 'public'");
+      return nullptr;
+    }
+    if (cur().is(tok::kw_virtual)) {
+      errorAtCur("Kern has no virtual inheritance: a class has one base, "
+                 "so there is never a second copy of it to share");
+      return nullptr;
+    }
+    bool Public = tryConsume(tok::kw_public);
+    llvm::SMLoc TypeLoc = cur().getLocation();
+    TypeRepr *BaseType = parseType();
+    if (!BaseType)
+      return nullptr;
+    // C++ makes "class D : B" private inheritance, which Kern does not
+    // have; taking it as public would change what the code means.
+    if (!Public && Tag == TagKind::Class) {
+      error(TypeLoc, "in a 'class' the base is private unless it says "
+                     "otherwise, and Kern has only public inheritance; "
+                     "write 'public' in front of it");
+      return nullptr;
+    }
+    if (cur().is(tok::comma)) {
+      errorAtCur("a class has at most one base class in Kern (spec §5.7)");
+      return nullptr;
+    }
+    Base = Ctx.create<FieldDecl>(BaseType, "", TypeLoc, AccessSpecifier::Public,
+                                 nullptr, 0, rangeFrom(TypeLoc));
+    Base->setBase();
+    // An empty base takes no room, as in C++.
+    Base->setNoUniqueAddress();
   }
   if (!expect(tok::l_brace, "to begin the definition of '" + Name.getText() +
                                 "'"))
@@ -2148,6 +2235,8 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   llvm::SmallVector<TypeRepr *, 2> FriendTypes;
   llvm::SmallVector<RecordDecl::FriendTemplateName, 1> FriendTemplates;
   llvm::SmallVector<FieldDecl *, 8> Fields;
+  if (Base)
+    Fields.push_back(Base);
   llvm::SmallVector<FunctionDecl *, 8> Methods;
   llvm::SmallVector<TemplateDecl *, 2> MemberTemplates, CtorTemplates;
   llvm::SmallVector<FunctionDecl *, 4> Constructors;
@@ -2957,26 +3046,26 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
       consume();
       do {
         // "T() : T{0} {}": the class's own name hands the object to
-        // another of its constructors. Kern has no base classes, so no
-        // other type can appear here.
+        // another of its constructors.
         bool Delegates = cur().is(tok::identifier) &&
-                         cur().getText() == Name.getText();
-        // Another type is reported, and its values are parsed past.
-        bool OtherType = !Delegates && isTypeName(cur());
-        if (OtherType) {
-          errorAtCur("a member initializer list names members, or only the "
-                     "class itself, '" + Name.getText() + "{...}', to hand "
-                     "the object to another constructor (inheritance is not "
-                     "implemented yet)");
-          if (cur().isNot(tok::identifier))
+                         cur().getText() == Name.getText() &&
+                         peek().isNot(tok::less);
+        // "Circle() : Shape{1} {}": another type is the base class, which
+        // semantic analysis checks.
+        TypeRepr *BaseType = nullptr;
+        llvm::SMLoc BaseLoc = cur().getLocation();
+        if (!Delegates && isTypeName(cur())) {
+          BaseType = parseType();
+          if (!BaseType)
             return nullptr;
-        }
-        if (cur().isNot(tok::identifier)) {
+        } else if (cur().isNot(tok::identifier)) {
           errorAtCur("expected a member name in the member initializer list");
           return nullptr;
         }
         size_t Mark = PackUses.size();
-        Token Member = consume();
+        Token Member = BaseType ? Token() : consume();
+        llvm::StringRef Shown =
+            BaseType ? llvm::StringRef("Base") : Member.getText();
         llvm::SmallVector<Expr *, 4> Args;
         // Both spellings are C++ and mean the same here.
         if (tryConsume(tok::l_brace)) {
@@ -2986,18 +3075,18 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
           if (!parseCallArgs(Args))
             return nullptr;
         } else {
-          errorAtCur("expected '{' after the member name: '" +
-                     Member.getText() + "{value}'");
+          errorAtCur("expected '{' after the member name: '" + Shown +
+                     "{value}'");
           return nullptr;
         }
         MemberInit Init;
-        Init.Name = Member.getText();
-        Init.NameLoc = Member.getLocation();
+        Init.Name = BaseType ? llvm::StringRef() : Member.getText();
+        Init.NameLoc = BaseType ? BaseLoc : Member.getLocation();
         Init.Args = Ctx.copyArray<Expr *>(Args);
         Init.IsDelegation = Delegates;
-        if (!OtherType)
-          Inits.push_back(Init);
-        if (!OtherType && cur().is(tok::ellipsis)) {
+        Init.BaseType = BaseType;
+        Inits.push_back(Init);
+        if (cur().is(tok::ellipsis)) {
           // "elems{vs}...": for each element of the member pack.
           Inits.back().IsExpansion = true;
           Inits.back().EllipsisLoc = consume().getLocation();

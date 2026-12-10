@@ -2461,6 +2461,8 @@ bool Sema::collectMemberCandidates(const RecordDecl *R, llvm::StringRef Name,
                                    bool HasTemplateArgs,
                                    llvm::SmallVectorImpl<FunctionDecl *> &Out,
                                    CallSite &Site) {
+  // The nearest class, R or a base, that has a member of the name.
+  R = memberScope(R, Name);
   llvm::SmallVector<TemplateDecl *, 2> Templates;
   for (TemplateDecl *T : R->getMemberTemplates())
     if (T->getName() == Name)
@@ -4255,6 +4257,8 @@ void Sema::computeEnumValues(EnumDecl *E) {
 QualType Sema::checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
                                  QualType Hint) {
   std::string Name = R->getQualifiedName() + "::" + E->getName().str();
+  // "Circle::origin" may be a member of Shape.
+  R = memberScope(R, E->getName());
   if (VarDecl *V = R->findStaticVar(E->getName())) {
     if (!checkMemberAccess(R, V, V->getAccess(), E->getNameLoc()) ||
         !checkGlobal(V, E->getLoc()))
