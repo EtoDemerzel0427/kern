@@ -35,8 +35,6 @@ struct V {
     // CHECK: operators.kn:[[@LINE-1]]:16: error: expected an operator after 'operator'
     V operator+;
     // CHECK: operators.kn:[[@LINE-1]]:16: error: expected '(' after the operator name
-    void f() = delete;
-    // CHECK: operators.kn:[[@LINE-1]]:16: error: '= delete' is not implemented yet
 };
 V V::operator+(const V& o) const { return V{x + o.x}; }
 V operator-(const V& a, const V& b) { return std::move(a); }

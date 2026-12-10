@@ -347,19 +347,43 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
   if (Source == InitSource::InPlace)
     return true;
   const RecordDecl *R = T->getRecordDecl();
-  // Moving falls back to copying for a class without a move constructor.
-  const FunctionDecl *Ctor = nullptr;
-  if (Source == InitSource::Move)
-    Ctor = R->getMoveConstructor();
-  if (!Ctor)
-    Ctor = R->getCopyConstructor();
-
   static const char *const CopyActions[] = {"copy", "copy", "pass a copy of",
                                             "return a copy of"};
   const char *Action = Source == InitSource::Move
                            ? "move"
                            : CopyActions[static_cast<int>(Site)];
   const char *Operation = Source == InitSource::Move ? "moved" : "copied";
+
+  // Moving falls back to copying for a class without a move constructor,
+  // but not for one whose move constructor is deleted: as in C++, that
+  // one is chosen, and choosing it is the error.
+  const FunctionDecl *Ctor = nullptr;
+  bool Deleted = false;
+  if (Source == InitSource::Move) {
+    Ctor = R->getMoveConstructor();
+    Deleted = !Ctor && R->isDeleted(RecordDecl::SM_MoveCtor);
+  }
+  if (!Ctor && !Deleted) {
+    Ctor = R->getCopyConstructor();
+    Deleted = !Ctor && R->isDeleted(RecordDecl::SM_CopyCtor);
+  }
+  if (Deleted) {
+    bool Move = Source == InitSource::Move &&
+                R->isDeleted(RecordDecl::SM_MoveCtor);
+    error(E->getLoc(),
+          llvm::Twine("cannot ") + Action + " an object of type '" +
+              toString(T.withoutConst()) + "' because its " +
+              (Move ? "move" : "copy") + " constructor is deleted",
+          E->getRange());
+    for (const FunctionDecl *C : R->getConstructors())
+      if (C->isDeleted() && C->getParams().size() == 1 &&
+          C->getParams()[0]->getType() &&
+          C->getParams()[0]->getType()->isRValueReference() == Move &&
+          C->getParams()[0]->getType().getNonReferenceType().getType() ==
+              R->getType().getType())
+        note(C->getNameLoc(), "it is deleted here");
+    return false;
+  }
   if (!Ctor) {
     // Say what stands in the way: the class itself, or a member.
     std::string Why;
@@ -384,8 +408,8 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
         if (!F->getType() || !F->getType()->isRecord())
           continue;
         const RecordDecl *M = F->getType()->getRecordDecl();
-        if (!M->getCopyConstructor() &&
-            (Source == InitSource::Copy || !M->getMoveConstructor())) {
+        if (Source == InitSource::Copy ? !M->getCopyConstructor()
+                                       : !M->canMove()) {
           Why = "its member '" + F->getName().str() + "' cannot be " +
                 Operation;
           break;
@@ -1325,6 +1349,12 @@ QualType Sema::checkFunctionName(Expr *E, llvm::StringRef Name,
   }
   if (!F->getReturnType())
     return {}; // its declaration is broken, which was reported
+  if (F->isDeleted()) {
+    error(E->getLoc(), "'" + Name + "' is deleted; there is no function to "
+                       "point to", E->getRange());
+    note(F->getCanonical()->getNameLoc(), "it is deleted here");
+    return {};
+  }
   // "auto f()": the type is known once the body is checked.
   if (!requireReturnType(F, E->getLoc(), E->getRange()))
     return {};
@@ -2210,7 +2240,8 @@ QualType Sema::checkCall(CallExpr *E) {
   }
 
   // What is left are the arguments matching the "..." of a C function.
-  if (!checkVariadicArgs(argsOf(E).drop_front(F->getParams().size())))
+  if (!checkVariadicArgs(argsOf(E).drop_front(
+          std::min(F->getParams().size(), argsOf(E).size()))))
     return {};
 
   setTarget(E, F);
@@ -2898,8 +2929,33 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     return (Site.HasObject && !F->isStatic()) || ObjectArgs(F) != 0;
   };
   // The parameters that receive an argument.
-  auto ArgParams = [&](const FunctionDecl *F) -> size_t {
-    return F->getParams().size() - Site.MarkerParams;
+  // Of those, the ones the call passes an argument to; the rest take
+  // their default arguments.
+  auto Passed = [&](const FunctionDecl *F) -> size_t {
+    size_t Given = Args.size() - std::min(Args.size(), ObjectArgs(F));
+    return std::min(F->getParams().size() - Site.MarkerParams, Given);
+  };
+  auto ArgParams = Passed;
+  // The parameters that need an argument.
+  auto MinArgs = [&](const FunctionDecl *F) -> size_t {
+    return std::min<size_t>(F->getMinArgs(),
+                            F->getParams().size() - Site.MarkerParams);
+  };
+  // Once a function is chosen: whether it may be, and the default
+  // arguments it is called with.
+  auto WithDefaults = [&](FunctionDecl *F) -> FunctionDecl * {
+    if (F->isDeleted()) {
+      // "void f(double) = delete;": it was the best fit, and that is
+      // the error.
+      error(Site.Loc,
+            "this calls '" + describeFunction(F) + "', which is deleted",
+            Site.Range);
+      note(F->getCanonical()->getNameLoc(), "it is deleted here");
+      return nullptr;
+    }
+    return checkDefaultArgs(F, Passed(F) + Site.MarkerParams, Site.Loc)
+               ? F
+               : nullptr;
   };
 
   // Step 1: the number of arguments.
@@ -2907,8 +2963,10 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
   for (FunctionDecl *F : Usable) {
     if (F->getParams().size() < Site.MarkerParams)
       continue;
-    size_t NumParams = ArgParams(F) + ObjectArgs(F);
-    if (Args.size() == NumParams || (F->isVariadic() && Args.size() > NumParams))
+    size_t NumParams = F->getParams().size() - Site.MarkerParams + ObjectArgs(F);
+    size_t Needed = MinArgs(F) + ObjectArgs(F);
+    if ((Args.size() >= Needed && Args.size() <= NumParams) ||
+        (F->isVariadic() && Args.size() > NumParams))
       Fitting.push_back(F);
   }
   if (Fitting.empty()) {
@@ -2918,9 +2976,16 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     } else if (Usable.size() == 1) {
       const FunctionDecl *F = Usable[0];
       size_t NumParams = F->getParams().size();
+      size_t Needed = F->getMinArgs();
+      std::string Range =
+          Needed != NumParams && !F->isVariadic()
+              ? (llvm::Twine(Needed) + " to ").str()
+              : std::string();
+      if (F->isVariadic())
+        NumParams = Needed;
       error(Site.Loc,
             Site.Name + " takes " + (F->isVariadic() ? "at least " : "") +
-                llvm::Twine(NumParams) +
+                Range + llvm::Twine(NumParams) +
                 (NumParams == 1 ? " argument" : " arguments") + ", but " +
                 llvm::Twine(Args.size()) +
                 (Args.size() == 1 ? " was" : " were") + " given",
@@ -3061,7 +3126,7 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
         Valid = false;
     }
     if (Valid)
-      return Best;
+      return WithDefaults(Best);
     // The remaining arguments still get checked, but one that has just
     // failed is not checked again: its error would be reported twice.
     for (Expr *Arg : Args)
@@ -3213,7 +3278,7 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     if (!Converted)
       return nullptr;
   }
-  return Best;
+  return WithDefaults(Best);
 }
 
 const FunctionDecl *
@@ -3629,7 +3694,9 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
   for (FunctionDecl *C : Ctors) {
     if (!C->getReturnType())
       AnyBroken = true;
-    else if (C->getParams().size() == Args.size() || !Templates.empty())
+    else if ((Args.size() >= C->getMinArgs() &&
+              Args.size() <= C->getParams().size()) ||
+             !Templates.empty())
       Candidates.push_back(C);
   }
   // "T{other}" copies or moves. The constructors the compiler declared

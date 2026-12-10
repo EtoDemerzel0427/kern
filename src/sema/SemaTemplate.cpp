@@ -1586,10 +1586,79 @@ void Sema::markAssignUsed(const RecordDecl *R, bool IsMove) {
       markAssignUsed(M, IsMove);
 }
 
+bool Sema::checkDefaultArg(const FunctionDecl *F, ParamDecl *P,
+                           llvm::SMLoc Loc) {
+  if (P->getBodyInfo())
+    return true;
+  if (P->isLateChecked())
+    return false; // reported when it was checked
+  if (P->isCheckingDefault()) {
+    // "void f(int32_t n = f())": the call needs the value being worked out.
+    error(Loc,
+          "the default argument of parameter '" + P->getName() + "' of '" +
+              F->getName() + "' is needed to work out itself");
+    note(P->getDefaultArg()->getLoc(), "the default argument is here");
+    return false;
+  }
+  if (!P->getType())
+    return false;
+  P->setCheckingDefault(true);
+  BodyInfo *Info = Ctx.createBodyInfo(P->getFirstExpr(), P->getNumExprs());
+  bool Valid = false;
+  const RecordDecl *R = F->getParent();
+  // Code of its own, not part of whatever is being checked: no local
+  // variables, no 'this' (C++ allows neither), its own record.
+  auto Check = [&] {
+    llvm::SaveAndRestore<BodyInfo *> In(Body, Info);
+    llvm::SaveAndRestore<FunctionDecl *> NoFunction(CurFunction, nullptr);
+    llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
+    llvm::SaveAndRestore<unsigned> Loops(LoopDepth, 0);
+    llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);
+    llvm::SaveAndRestore<bool> Evaluated(Unevaluated, false);
+    unsigned Before = Diags.getNumErrors();
+    Expr *E = P->getDefaultArg();
+    QualType T = P->getType();
+    Valid = checkExpr(E, T) && convertTo(E, T, ConversionSite::Argument) &&
+            Diags.getNumErrors() == Before;
+  };
+  if (F->getTemplate()) {
+    // Made from a function template: with what its parameters stand for.
+    unsigned ErrorsBefore = Diags.getNumErrors();
+    {
+      InstantiationScope Scope(*this, F, F);
+      Check();
+    }
+    noteInstantiation(F, ErrorsBefore);
+  } else if (R && R->isInstantiated()) {
+    // A member of a class made from a template: with the class's.
+    llvm::SaveAndRestore<UseSet *> Uses(CurUses, Deps ? &Deps->of(R)
+                                                      : CurUses);
+    inClassOf(R, Check);
+  } else {
+    // Looked up where any code of the module sees it, and part of the
+    // interface of the class or of the function's name: a call in
+    // another module evaluates it.
+    llvm::SaveAndRestore<UseSet *> Uses(
+        CurUses, Deps ? &Deps->of(R ? static_cast<const Decl *>(R) : F)
+                      : CurUses);
+    llvm::SaveAndRestore SavedScopes(Scopes);
+    Scopes.resize(std::min<size_t>(Scopes.size(), 1));
+    Check();
+  }
+  P->setCheckingDefault(false);
+  P->setLateChecked();
+  if (Valid)
+    P->setBodyInfo(Info);
+  return Valid;
+}
+
 void Sema::markDefaultInitUsed(const RecordDecl *R) {
   markDestroyUsed(R->getType());
   if (const FunctionDecl *Ctor = R->getDefaultConstructor()) {
     markUsed(Ctor);
+    // "T(int32_t n = 0)": its default arguments, which the creation of
+    // every such object passes.
+    checkDefaultArgs(Ctor, 0, Ctor->getNameLoc());
     return;
   }
   // A union holds one member: the one with a default value, or else the
@@ -2181,10 +2250,29 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   size_t NumArgs = Call.Args.size();
   size_t Needed = Params.size() + ClassPack.value_or(0);
   bool AtLeast = ParamPack && !ClassPack;
-  if (AtLeast ? NumArgs < Needed : NumArgs + Call.MarkerParams != Needed)
+  // Default arguments: a call may leave out the parameters from the
+  // first one that has one, as long as no element of a class's pack
+  // follows (those are always passed). Nothing is worked out from them,
+  // as in C++.
+  size_t MinNeeded = Needed;
+  if (!ClassPack.value_or(0))
+    for (size_t I = 0; I != Params.size(); ++I)
+      if (Params[I]->getDefaultArg()) {
+        MinNeeded = I;
+        break;
+      }
+  NumArgs += Call.MarkerParams;
+  bool Fits = AtLeast ? NumArgs >= MinNeeded
+                      : NumArgs >= MinNeeded && NumArgs <= Needed;
+  NumArgs -= Call.MarkerParams;
+  if (!Fits)
     return Fail(Call.Loc, Call.Range,
                 "'" + T->getName().str() + "' takes " +
-                    (AtLeast ? "at least " : "") + llvm::utostr(Needed) +
+                    (AtLeast ? "at least " : "") +
+                    (!AtLeast && MinNeeded != Needed
+                         ? llvm::utostr(MinNeeded) + " to "
+                         : std::string()) +
+                    llvm::utostr(AtLeast ? MinNeeded : Needed) +
                     " argument" + (Needed == 1 ? "" : "s") + ", but " +
                     llvm::utostr(NumArgs) +
                     (NumArgs == 1 ? " was" : " were") + " given",

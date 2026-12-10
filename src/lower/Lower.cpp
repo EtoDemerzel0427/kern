@@ -717,6 +717,13 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
 
 void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
   const RecordDecl *R = Ctor->getParent();
+  // "T() : T{0} {}": the other constructor creates the whole object; the
+  // body of this one runs on it afterwards.
+  if (Ctor->isDelegating()) {
+    FullExpr Scope(*this);
+    emitInit(Info->getMemberInits()[0].Init, ThisValue, R->getType());
+    return;
+  }
   // A union holds one member: the one the constructor names, or else the
   // one with a default value.
   const FieldDecl *Held = nullptr;
@@ -1950,6 +1957,26 @@ Value Lowerer::Impl::emitConditional(const ConditionalExpr *E) {
 //===----------------------------------------------------------------------===//
 
 Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args) {
+  // The arguments a call left out are the default arguments, evaluated
+  // here, after the others, in the caller, as part of its full
+  // expression. Every way of calling a function comes through here: a
+  // constructor run for "T x;" passes no arguments at all.
+  size_t Lead = (returnsIndirectly(F) ? 1 : 0) + (F->isMethod() ? 1 : 0);
+  llvm::SmallVector<Value, 8> Full;
+  if (Args.size() < Lead + F->getParams().size()) {
+    Full.assign(Args.begin(), Args.end());
+    for (size_t I = Args.size() - Lead; I != F->getParams().size(); ++I) {
+      const ParamDecl *P = F->getDefaultParam(I);
+      assert(P->getDefaultArg() && P->getBodyInfo() &&
+             "a call left out an argument that has no default");
+      const BodyInfo *Outer = Info;
+      Info = P->getBodyInfo();
+      Expr *Default = P->getDefaultArg();
+      emitCallArgs({F->getParams()[I]->getType()}, {Default}, Full);
+      Info = Outer;
+    }
+    Args = Full;
+  }
   // What the call instruction itself gives back: nothing for a class,
   // which is built at the address passed first, and an address for a
   // reference.

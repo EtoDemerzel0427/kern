@@ -1,0 +1,20 @@
+// Default arguments across modules (spec §6): a call that leaves an
+// argument out evaluates the default in the calling module, so what the
+// default names works there even if its module does not export it, and
+// a change to what it names compiles the callers again.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/default-args/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling cfg
+// COLD-DAG:  compiling (root)
+// FIRST:     17 3 18 10 4 2
+
+// The constant a default uses changes: the root, which evaluates the
+// default, is compiled again.
+// RUN: cp %S/Inputs/default-args-edits/c-width5.kn %t/src/cfg/c.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN-DAG:  compiling cfg
+// AGAIN-DAG:  compiling (root)
+// SECOND:     17 3 50 10 6 2

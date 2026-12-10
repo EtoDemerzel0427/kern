@@ -105,8 +105,10 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 - `friend`：类里定义的友元函数（按实参和操作数找到，类模板每个实例一个）、命名空间函数、友元类、类模板的所有实例；友元函数模板还没有（`run-friends.kn`，`test/sema/friends.kn`，`test/modules/friends.kn`）。
 - `constinit` 变量：命名空间作用域和 `static constinit` 数据成员，编译时算出第一个值，整个程序一个对象（`run-constinit.kn`，`test/sema/constinit.kn`，`test/modules/constinit.kn`）。
 - 函数里的 `static` 局部变量：第一次执行到时初始化，线程安全（不依赖 C++ 运行库，用 pthread），初始化中又执行到自己时报错停止；初始值算得出来时不用守卫；程序退出时逆序析构；lambda 不捕获直接用（`run-static-locals.kn`、`run-static-local-threads.kn`，`test/sema/static-locals.kn`，`test/kir/static-locals.kn`，`test/modules/static-locals.kn`）。
+- 默认参数：每次省略都在调用处重新求值，只写在第一个声明上，全有默认值的构造函数就是默认构造函数，模板实例用到才检查，跨模块可以用没导出的名字（`run-default-args.kn`，`test/sema/default-args.kn`，`test/modules/default-args.kn`）。
+- `= delete`：任何函数都能删，参加重载决议、选中报错；删掉的移动构造不退回拷贝（`run-deleted-functions.kn`，`test/sema/deleted-functions.kn`）。委托构造 `T() : T{0} {}`，绕回自己报错（`run-delegating-constructors.kn`，`test/sema/delegating-constructors.kn`）。
 
-还没有的：友元函数模板、`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`= default` 的 `operator<=>`、`= delete`、委托构造、默认参数、`constexpr` 函数（所以有构造函数的类不能做常量）、转换运算符模板、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`、`std::bit_cast`、结构化绑定。里程碑见 `docs/spec.md` §15。
+还没有的：友元函数模板、`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`= default` 的 `operator<=>`、`constexpr` 函数（所以有构造函数的类不能做常量）、转换运算符模板、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`、`std::bit_cast`、结构化绑定。里程碑见 `docs/spec.md` §15。
 
 ## 目录
 

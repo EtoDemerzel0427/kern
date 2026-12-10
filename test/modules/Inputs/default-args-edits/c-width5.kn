@@ -1,0 +1,22 @@
+import std;
+
+
+// Not exported: a default argument that names it is still evaluated in
+// the modules that call without the argument.
+int32_t hidden_base() { return 16; }
+constexpr int32_t hidden_width = 5;
+
+export int32_t parse(std::string_view s, int32_t base = hidden_base()) {
+    int32_t n = 0;
+    for (char c : s)
+        n = n * base + (int32_t(c) - int32_t('0'));
+    return n;
+}
+
+export struct Grid {
+    int32_t w;
+    Grid(int32_t width = hidden_width * 2) : w(width) {}
+    int32_t cells(int32_t h = hidden_width) const { return w * h; }
+};
+
+export template <typename T> T bump(T v, T by = T{hidden_width}) { return v + by; }

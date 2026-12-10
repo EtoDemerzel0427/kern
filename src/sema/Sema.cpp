@@ -873,8 +873,10 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
     if (auto *R = dyn_cast<RecordDecl>(Entry.second))
       M.Classes[Entry.first()] = R;
 
-  // Layer 4: default member initializers. They are expressions, so they
-  // need the complete layout of every class and may call any function.
+  // Layer 4: default member initializers and default arguments. They are
+  // expressions, so they need the complete layout of every class and may
+  // call any function.
+  checkModuleDefaultArgs();
   forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D))
       checkDefaultMemberInits(R);
@@ -1201,6 +1203,68 @@ void Sema::checkRecordCycles(RecordDecl *Root) {
     Root->setInvalid();
 }
 
+void Sema::checkRedeclaredDeleted(FunctionDecl *F, const FunctionDecl *First) {
+  // As in C++: '= delete' is said on the first declaration, which every
+  // call sees, and a deleted function has no body.
+  if (F->isDeleted()) {
+    error(F->getNameLoc(), "'" + F->getName() + "' is declared before; only "
+                           "its first declaration can make it '= delete'");
+    note(First->getNameLoc(), "the first declaration is here");
+  } else if (First->isDeleted() && F->getBody()) {
+    error(F->getNameLoc(), "'" + F->getName() + "' is deleted; it cannot "
+                           "have a body");
+    note(First->getNameLoc(), "it is deleted here");
+  }
+}
+
+void Sema::rejectLaterDefaults(const FunctionDecl *F) {
+  // C++ lets later declarations add default arguments, so that what a
+  // call may leave out depends on where it is. In Kern they are part of
+  // the one declaration callers see.
+  for (const ParamDecl *P : F->getParams())
+    if (const Expr *E = P->getDefaultArg())
+      error(E->getLoc(),
+            "a default argument is written on the first declaration of '" +
+                F->getName() + "' only" +
+                (F->getQualifier().empty() ? "" : ", the one in the class"),
+            E->getRange());
+}
+
+void Sema::checkModuleDefaultArgs() {
+  auto CheckAll = [&](FunctionDecl *F) {
+    for (ParamDecl *P : F->getParams())
+      if (P->getDefaultArg())
+        checkDefaultArg(F, P, P->getDefaultArg()->getLoc());
+  };
+  forEachDecl([&](Decl *D) {
+    if (auto *R = dyn_cast<RecordDecl>(D)) {
+      // A class made from a template has its own, checked on use.
+      for (FunctionDecl *C : R->getConstructors())
+        CheckAll(C);
+      for (FunctionDecl *M : R->getMethods())
+        CheckAll(M);
+      for (FunctionDecl *Friend : R->getFriends())
+        CheckAll(Friend);
+    } else if (auto *F = dyn_cast<FunctionDecl>(D)) {
+      // One defined outside its class was checked with the class.
+      if (F->getQualifier().empty())
+        CheckAll(F);
+    }
+  });
+}
+
+bool Sema::checkDefaultArgs(const FunctionDecl *F, size_t NumArgs,
+                            llvm::SMLoc Loc) {
+  bool Valid = true;
+  for (size_t I = NumArgs; I < F->getParams().size(); ++I) {
+    ParamDecl *P = F->getDefaultParam(I);
+    if (!P->getDefaultArg())
+      break; // the elements of a pack, which can be none
+    Valid &= checkDefaultArg(F->getCanonical(), P, Loc);
+  }
+  return Valid;
+}
+
 void Sema::checkDefaultMemberInits(RecordDecl *R) {
   // What is found out about the initializers is recorded with the class.
   // So is what they look up: an initializer is evaluated wherever an
@@ -1316,6 +1380,17 @@ void Sema::declareConstructor(RecordDecl *R, FunctionDecl *C, bool Late) {
   // (T(T&&)). They are what runs when an object is initialized from
   // another one.
   bool IsCopyOrMove = false;
+  if (C->getParams().size() > 1 && C->getMinArgs() <= 1 &&
+      C->getParams()[0]->getType() &&
+      C->getParams()[0]->getType().getNonReferenceType().getType() ==
+          R->getType().getType()) {
+    // C++ makes "T(const T&, int32_t n = 0)" the copy constructor.
+    error(C->getNameLoc(),
+          "a copy or move constructor takes only the object to copy or "
+          "move from; give the other parameters to a separate constructor");
+    C->setReturnType({});
+    return;
+  }
   if (C->getParams().size() == 1) {
     QualType P = C->getParams()[0]->getType();
     bool SameClass =
@@ -1330,7 +1405,10 @@ void Sema::declareConstructor(RecordDecl *R, FunctionDecl *C, bool Late) {
     }
     if (SameClass) {
       IsCopyOrMove = true;
-      if (P->isRValueReference())
+      if (C->isDeleted())
+        R->setDeleted(P->isRValueReference() ? RecordDecl::SM_MoveCtor
+                                             : RecordDecl::SM_CopyCtor);
+      else if (P->isRValueReference())
         R->setMoveConstructor(C);
       else
         R->setCopyConstructor(C);
@@ -1413,12 +1491,8 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
     }
   // An object is moved with its move constructor if it has one and copied
   // otherwise, so "can be moved" includes "can be copied".
-  auto CanMove = [](const RecordDecl *M) {
-    return M->getMoveConstructor() || M->getCopyConstructor();
-  };
-  auto CanMoveAssign = [](const RecordDecl *M) {
-    return M->getMoveAssignment() || M->getCopyAssignment();
-  };
+  auto CanMove = [](const RecordDecl *M) { return M->canMove(); };
+  auto CanMoveAssign = [](const RecordDecl *M) { return M->canMoveAssign(); };
   // Assignment writes to every member, so a const member rules it out.
   const FieldDecl *ConstField = nullptr;
   for (const FieldDecl *F : R->getFields())
@@ -1602,7 +1676,54 @@ void Sema::declareUnionSpecialMembers(RecordDecl *R) {
       Ctx.getReferenceType(Self, /*IsRValue=*/true), SelfRef));
 }
 
+void Sema::checkDelegation(FunctionDecl *Ctor) {
+  const RecordDecl *R = Ctor->getParent();
+  llvm::ArrayRef<MemberInit> Inits = Ctor->getMemberInits();
+  const MemberInit &MI = Inits[0];
+  // The other constructor initializes every member; nothing else may.
+  for (const MemberInit &Other : Inits.drop_front()) {
+    error(Other.NameLoc,
+          "a constructor that hands the object to another one initializes "
+          "nothing itself: '" + MI.Name + "{...}' already gives every "
+          "member its value");
+    for (Expr *Arg : Other.Args)
+      checkExpr(Arg);
+  }
+  // "T{a, b}", checked as the same expression anywhere else: which
+  // constructor runs is chosen the same way.
+  auto *List = Ctx.create<InitListExpr>(nullptr, MI.Args,
+                                        llvm::SMRange(MI.NameLoc, MI.NameLoc));
+  setType(List, R->getType());
+  bool Valid = !checkInitList(List).isNull();
+  const FunctionDecl *Target = Valid ? Body->constructorOf(List) : nullptr;
+  if (Valid && !Target) {
+    // "T{}" of a class whose members all have defaults.
+    error(MI.NameLoc, "'" + MI.Name + "{...}' hands the object to another "
+                      "constructor, and this one does not take these "
+                      "arguments");
+    Valid = false;
+  }
+  Body->addMemberInit(nullptr, Valid ? List : nullptr, 0);
+  if (!Valid)
+    return;
+  // C++ leaves a circle undiagnosed; the program would recurse forever.
+  const FunctionDecl *Self = Ctor->getCanonical();
+  const_cast<FunctionDecl *>(Self)->setDelegateTarget(Target->getCanonical());
+  const FunctionDecl *Next = Target->getCanonical();
+  for (unsigned Steps = 0; Next && Next != Self && Steps != 64; ++Steps)
+    Next = Next->getDelegateTarget();
+  if (Next == Self) {
+    error(MI.NameLoc, "this constructor hands the object to itself, directly "
+                      "or through others; it would never finish");
+    note(Target->getNameLoc(), "the constructor it hands the object to");
+  }
+}
+
 void Sema::checkMemberInits(FunctionDecl *Ctor) {
+  if (Ctor->isDelegating()) {
+    checkDelegation(Ctor);
+    return;
+  }
   const RecordDecl *R = Ctor->getParent();
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
   llvm::SmallVector<bool, 16> Initialized(Fields.size(), false);
@@ -1656,6 +1777,14 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
   };
 
   for (const MemberInit &MI : Ctor->getMemberInits()) {
+    if (MI.IsDelegation) {
+      error(MI.NameLoc, "'" + MI.Name + "{...}' hands the object to another "
+                        "constructor, so it is the whole member initializer "
+                        "list; it comes first and alone");
+      for (Expr *Arg : MI.Args)
+        checkExpr(Arg);
+      continue;
+    }
     const PackDecl *Pack = R->findFieldPack(MI.Name);
     if (!Pack && !MI.IsExpansion) {
       InitOne(MI, R->findField(MI.Name), MI.Args);
@@ -1946,6 +2075,8 @@ void Sema::declareFunction(FunctionDecl *F) {
       note(Prev->getNameLoc(), "previous definition is here");
       F->setReturnType({});
     } else {
+      rejectLaterDefaults(F);
+      checkRedeclaredDeleted(F, Prev);
       F->setCanonical(Prev);
       // 'export' on any declaration of a function exports the function.
       if (F->isExported())
@@ -2082,6 +2213,13 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
     F->setReturnType({});
     return false;
   }
+  // "a + b" always has its operands: only a call "o(...)" can leave
+  // arguments out, as in C++.
+  if (F->isOperator() && F->getOperatorSpelling() != "()")
+    for (const ParamDecl *P : F->getParams())
+      if (P->getDefaultArg())
+        return Fail("only 'operator()' can have default arguments: an "
+                    "operator is always given all its operands");
   if (F->isConversion()) {
     if (!IsPattern && F->getReturnType()->isVoid())
       return Fail("a conversion operator cannot convert to 'void'");
@@ -2215,7 +2353,10 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
     return Fail("only a constructor, a destructor or an assignment "
                 "operator can be '= default'");
   }
-  if (IsMove)
+  if (IsCopyOrMove && F->isDeleted())
+    R->setDeleted(IsMove ? RecordDecl::SM_MoveAssign
+                         : RecordDecl::SM_CopyAssign);
+  else if (IsMove)
     R->setMoveAssignment(F);
   else if (IsCopyOrMove)
     R->setCopyAssignment(F);
@@ -2305,6 +2446,8 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
     }
   }
   F->setAccess(Decl->getAccess());
+  rejectLaterDefaults(F);
+  checkRedeclaredDeleted(F, Decl);
   F->setCanonical(Decl);
   // "static" is written on the declaration only, as in C++.
   if (Decl->isStatic())

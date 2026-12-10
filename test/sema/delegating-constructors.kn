@@ -1,0 +1,22 @@
+// Delegating constructors (spec §5.2): what is rejected.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+
+struct A {
+  int32_t x;
+  A(int32_t v) : x(v) {}
+  A() : A{1}, x(2) {}
+  // CHECK-DAG: :[[@LINE-1]]:15: error: a constructor that hands the object to another one initializes nothing itself: 'A{...}' already gives every member its value
+  A(bool b) : x(1), A{2} {}
+  // CHECK-DAG: :[[@LINE-1]]:21: error: 'A{...}' hands the object to another constructor, so it is the whole member initializer list; it comes first and alone
+};
+
+struct B {
+  int32_t x;
+  B(int32_t v) : B{v != 0} {}
+  B(bool b) : B{int32_t(b)} {}
+  // CHECK-DAG: :[[@LINE-1]]:15: error: this constructor hands the object to itself, directly or through others; it would never finish
+  // CHECK-DAG: :[[@LINE-3]]:3: note: the constructor it hands the object to
+  B(double d) : B{"text"} {}
+  // CHECK-DAG: :[[@LINE-1]]:17: error: no constructor of 'B' accepts these arguments
+};

@@ -150,6 +150,19 @@ public:
     IsPack = true;
     Packs = Names;
   }
+  /// "int32_t base = 10": what a call that leaves the argument out
+  /// passes, or null. Its expressions are the parameter's (getFirstExpr);
+  /// what checking them found out is its BodyInfo, kept for every call.
+  /// A parameter of a function made from a template shares the
+  /// expression and has a BodyInfo of its own, made when a call first
+  /// leaves the argument out.
+  Expr *getDefaultArg() const { return DefaultArg; }
+  void setDefaultArg(Expr *E) { DefaultArg = E; }
+  /// While the default argument is being checked; a call to the function
+  /// in it that leaves the argument out would need it to be done.
+  bool isCheckingDefault() const { return CheckingDefault; }
+  void setCheckingDefault(bool B) { CheckingDefault = B; }
+
   /// For a parameter made from a pack: which element it is; -1 otherwise.
   int getPackIndex() const { return PackIndex; }
   void setPackIndex(unsigned I, llvm::ArrayRef<llvm::StringRef> Names) {
@@ -161,9 +174,11 @@ public:
 private:
   TypeRepr *Type;
   QualType Ty;
+  Expr *DefaultArg = nullptr;
   llvm::ArrayRef<llvm::StringRef> Packs;
   int PackIndex = -1;
   bool IsPack = false;
+  bool CheckingDefault = false;
 };
 
 /// A variable, local or at namespace scope.
@@ -285,6 +300,10 @@ struct MemberInit {
   llvm::SMLoc NameLoc;
   /// The values as written.
   llvm::ArrayRef<Expr *> Args;
+  /// "T() : T{0} {}": the class's own name, so another constructor
+  /// creates the object (a delegating constructor). It is then the only
+  /// entry.
+  bool IsDelegation = false;
   /// "elems{vs}...": one entry for each element of the member pack
   /// 'elems', with the packs named in the values standing for the same
   /// element. Packs and Candidates are as in PackExpansionExpr.
@@ -388,6 +407,22 @@ public:
       return !IsRValue || this->IsConst;
     return true;
   }
+  /// How many arguments a call has to pass: the parameters in front of
+  /// the first one with a default argument. Those are written on the
+  /// declaration in the class for a member function defined outside it.
+  unsigned getMinArgs() const {
+    llvm::ArrayRef<ParamDecl *> Ps = getCanonical()->getParams();
+    for (unsigned I = 0; I != Ps.size(); ++I)
+      if (Ps[I]->getDefaultArg())
+        return I;
+    return Ps.size();
+  }
+  /// The parameter a call that leaves out argument I takes the default
+  /// argument of.
+  ParamDecl *getDefaultParam(unsigned I) const {
+    return getCanonical()->getParams()[I];
+  }
+
   /// For "T C::f() { }" written outside the class: the name C. Empty
   /// otherwise.
   llvm::StringRef getQualifier() const { return Qualifier; }
@@ -405,6 +440,15 @@ public:
   bool isDestructor() const { return FnKind == FunctionKind::Destructor; }
   /// The member initializer list of a constructor definition.
   llvm::ArrayRef<MemberInit> getMemberInits() const { return Inits; }
+  /// "T() : T{0} {}": whether another constructor creates the object.
+  bool isDelegating() const {
+    return !Inits.empty() && Inits[0].IsDelegation;
+  }
+  /// For a delegating constructor, once its body has been checked: the
+  /// constructor it hands the object to. Kept on the declaration in the
+  /// class (getCanonical), to find constructors that delegate in a circle.
+  const FunctionDecl *getDelegateTarget() const { return DelegateTarget; }
+  void setDelegateTarget(const FunctionDecl *F) { DelegateTarget = F; }
   void setMemberInits(llvm::ArrayRef<MemberInit> I) { Inits = I; }
   /// Position among the constructors of the class, in declaration order.
   unsigned getConstructorIndex() const { return CtorIndex; }
@@ -424,6 +468,11 @@ public:
   /// expanded where the operation is used; there is no function to call.
   bool isDefaulted() const { return IsDefaulted; }
   void setDefaulted() { IsDefaulted = true; }
+  /// "void f(double) = delete;": the function takes part in overload
+  /// resolution, and a call that chooses it is an error. Kept on the
+  /// first declaration, which is the one that can say it.
+  bool isDeleted() const { return getCanonical()->IsDeleted; }
+  void setDeleted() { IsDeleted = true; }
   /// "void sort() requires Ordered<T>": what a member function of a class
   /// template requires of the template arguments of its class (spec
   /// §8.7). Null if nothing. For a function template, what is written
@@ -483,10 +532,12 @@ private:
   CompoundStmt *Body;
   const RecordDecl *Parent = nullptr;
   const FunctionDecl *Canonical = nullptr;
+  const FunctionDecl *DelegateTarget = nullptr;
   llvm::ArrayRef<MemberInit> Inits;
   unsigned CtorIndex = 0;
   FunctionKind FnKind = FunctionKind::Function;
   bool IsDefaulted = false;
+  bool IsDeleted = false;
   Expr *RequiresClause = nullptr;
   bool IsImplicit = false;
   bool IsConverting = false;
@@ -750,8 +801,9 @@ public:
   /// ("template<typename... A> T(A... a)"), once semantic analysis has
   /// looked for it (Sema::findDefaultConstructor).
   FunctionDecl *getDefaultConstructor() const {
+    // One whose parameters all have default arguments counts.
     for (FunctionDecl *C : Constructors)
-      if (C->getParams().empty())
+      if (C->getMinArgs() == 0 && !C->isDeleted())
         return C;
     return DefaultFromTemplate;
   }
@@ -852,6 +904,26 @@ public:
   FunctionDecl *getCopyAssignment() const { return CopyAssign; }
   /// operator=(T&&)
   FunctionDecl *getMoveAssignment() const { return MoveAssign; }
+  /// "T(const T&) = delete;" and the like: the special members the class
+  /// declares deleted. They are not in the slots above, which hold what
+  /// can be used, but they still count as declared: the class gets no
+  /// others, and a deleted move constructor is not replaced by copying.
+  enum SpecialMember : uint8_t {
+    SM_CopyCtor = 1,
+    SM_MoveCtor = 2,
+    SM_CopyAssign = 4,
+    SM_MoveAssign = 8,
+  };
+  bool isDeleted(SpecialMember M) const { return DeletedSpecial & M; }
+  void setDeleted(SpecialMember M) { DeletedSpecial |= M; }
+  /// Whether an object can be moved: with its move constructor, or by
+  /// copying if it has none (unless that one is deleted).
+  bool canMove() const {
+    return MoveCtor || (!isDeleted(SM_MoveCtor) && CopyCtor);
+  }
+  bool canMoveAssign() const {
+    return MoveAssign || (!isDeleted(SM_MoveAssign) && CopyAssign);
+  }
   void setCopyConstructor(FunctionDecl *F) { CopyCtor = F; }
   void setMoveConstructor(FunctionDecl *F) { MoveCtor = F; }
   void setCopyAssignment(FunctionDecl *F) { CopyAssign = F; }
@@ -976,6 +1048,7 @@ private:
   FunctionDecl *MoveCtor = nullptr;
   FunctionDecl *CopyAssign = nullptr;
   FunctionDecl *MoveAssign = nullptr;
+  uint8_t DeletedSpecial = 0;
   QualType Ty;
   TagKind Tag;
   bool IsDefined = true;

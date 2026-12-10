@@ -881,7 +881,10 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
 
 ### 5.2 构造函数
 
-- 写法和 C++ 一样，包括成员初始化列表和 `= default`。委托构造（`T() : T{0} {}`）和 `= delete` 还没有实现，写了报错并说明。
+- 写法和 C++ 一样，包括成员初始化列表、`= default` 和 `= delete`（§6）。
+- **委托构造**和 C++ 一样：`T() : T{0} {}` 或 `T() : T(0) {}`，把对象交给另一个构造函数创建，选哪个构造函数和写 `T{0}` 时一样。被委托的构造函数初始化全部成员，所以初始化列表里只能有这一项，写了别的成员报错；它执行完，对象就算创建好了，再执行委托者自己的函数体。类外定义的构造函数、类模板的构造函数都可以委托。
+  - 和 C++ 不同：构造函数绕一圈委托回自己（`A(int) : A{true}`、`A(bool) : A{1}`）是编译错误。C++ 不要求诊断，程序运行时无限递归。
+  - 初始化列表里写别的类型名报错，说明 Kern 还没有继承，这里只能写成员或者类自己的名字。
 - **成员初始化列表的顺序必须和成员声明顺序一致**，否则报错（相当于把 `-Wreorder` 当成错误）。列表里 `m{a}` 和 `m(a)` 两种写法都接受，意思相同。
 - **构造函数必须让每个成员都有值**：成员要么出现在初始化列表里，要么有默认初始值，要么是能默认构造的类类型，否则报错。这是 §3.2"标量必须初始化"在构造函数上的延伸，C++ 里漏掉的成员是未初始化的。
 - 成员的初始化顺序是声明顺序。每个成员的值依次取自：初始化列表、默认初始值、成员类型的默认构造函数。
@@ -954,6 +957,7 @@ C++ 对应：在 C++ 里，只声明析构函数时，拷贝操作仍然会自�
 
 - 含有 `const` 成员的类没有自动生成的赋值运算符，和 C++ 一样。
 - 某个成员不支持某个操作时，外层的类也就没有这个操作；`= default` 这样的操作则直接报错。
+- **`= delete` 的特殊成员**算作"用户声明了"，所以其余的也不再生成，这一点和 C++ 一样：`T(const T&) = delete; T(T&&) = default;` 就是只能移动的类型。被删除的拷贝构造让拷贝报"拷贝构造函数被删除"并指向声明；被删除的移动构造**不会退回到拷贝**，`std::move(a)` 初始化直接报错，和 C++ 选中被删除的函数报错一样。成员的拷贝被删除，外层类也不能拷贝。
 - 类不能拷贝（或移动、赋值）时，报错信息会说明原因：是它自己声明了特殊成员，还是哪个成员不支持。
 
 ### 5.5 聚合类型
@@ -1029,7 +1033,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   - **导出的普通函数、导出的类的成员函数不能这样写**，要写出返回类型：别的模块只看声明，类型来自函数体，就等于把函数体变成了接口的一部分，改函数体就要重编所有用户。模板（包括类模板的成员、成员函数模板）、没导出的函数、lambda 可以。和 C++ 不同的地方只有这一条。
   - 没导出的 `auto` 函数可以被导出模板的函数体调用；模板在别的模块里实例化时，在那里检查这个函数体以得到类型（不生成代码），它的函数体也算进模块的接口哈希，改了函数体用户会重编（`test/modules/deduced-return.kn`）。
   - 推导返回类型的成员函数要在类里定义；`auto&&` 返回还没有做。
-- 支持默认参数和函数重载。
+- 支持默认参数（见下面）和函数重载。
 - **重载决议简化为三个等级**：
   1. 精确匹配（包括加 `const`、引用绑定）；
   2. 无损拓宽，或者派生类指针/引用转成基类；
@@ -1041,7 +1045,17 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - 整数字面量本身没有类型（§1），在重载里它只可能传给数值类型的参数。这样筛完只剩一个候选，或者所有候选在这个位置的参数类型相同时，字面量取这个类型；否则按 `int32_t` 参加比较。
 - 同名函数的参数表必须不同（成员函数还可以只差一个 `const`）。只有返回类型不同是错误。`extern "C"` 函数不能重载。
 - 模板实参推导完以后，传给"不是模板参数"的那些参数的整数字面量照样取参数的类型：`template<typename T> T f(T a, uint8_t b)` 可以写 `f(x, 6)`。
-- 默认参数还没实现。
+- **默认参数**和 C++ 一样：`int32_t parse(std::string_view s, int32_t base = 10);`，调用时可以从后往前省略有默认值的实参。
+  - 每次省略都在**调用的地方重新求值**，在给出的实参之后求值；它造出的临时对象活到调用所在的完整表达式结束。默认值里的名字在函数声明的地方查找（成员函数在类的作用域里），和调用处 import 了什么无关；看不到前面的参数、局部变量和 `this`，和 C++ 一样。
+  - 有默认值的参数后面的参数也都要有默认值（参数包除外，参数包本身不能有默认值）。
+  - **默认值只写在第一个声明上**：先声明后定义时、成员函数在类外定义时，定义上再写默认值报错。C++ 允许后面的声明再补默认值，同一个函数在不同位置能省略的实参就不一样，Kern 不这样做。
+  - 所有参数都有默认值的构造函数也是默认构造函数，`T x;`、`std::array<T, N>`、成员的默认初始化都会用它。
+  - 只有 `operator()` 可以有默认参数，其他运算符总是拿到全部操作数，和 C++ 一样。拷贝/移动构造函数不能再带有默认值的参数：C++ 把 `T(const T&, int = 0)` 当作拷贝构造函数，Kern 报错，请把多出来的参数放到另一个构造函数里。
+  - 默认参数不属于函数类型：经过函数指针调用要给全部实参。模板实参不从默认值推导（`template<typename T> T pick(T a, T b = T{})`，`pick(3)` 里 `T` 从 `a` 推出）。
+  - 函数模板的实例（包括类模板的成员）在调用第一次省略某个实参时才检查那个默认值，所以对某些类型无效的默认值，只要不省略就不报错，和 C++ 一样。普通函数的默认值和函数一起检查。默认值调用自己（`int32_t f(int32_t n = f())`）报错。
+  - 跨模块：默认值在调用方的模块里求值，所以它可以用定义模块里没有导出的函数和常量；这些名字跟默认值一起算进模块的接口，改了默认值，调用方会重编（`test/modules/default-args.kn`）。
+  - 默认值里不能写 lambda（§6.1）。
+- **`= delete`** 和 C++ 一样，可以写在任何函数上，包括普通函数、成员函数、构造函数、运算符和函数模板：被删除的函数照常参加重载决议，选中它就报错，并指向声明。典型用法是 `int32_t half(double) = delete;` 挡住会隐式转换的调用，以及删掉拷贝操作（§5.4）。取被删除函数的地址也报错。`= delete` 只能写在第一个声明上，被删除的函数不能有函数体。析构函数不能 `= delete`：Kern 的对象生命周期结束时总要析构。
 - 没有 C 风格变参，`extern "C"` 声明除外。传给 `...` 的实参按 C 的调用约定提升：比 32 位窄的整数、`bool`、`char` 提升为 `int32_t`，`float` 提升为 `double`。
 - **有返回值的函数，每条执行路径都必须以 `return` 结束**，否则是编译错误。在 C++ 里走到函数末尾是 UB。检查只看语句结构，不看条件的值，例外有两个：`while (true)` 和 `for (;;)` 里面没有 `break` 就认为不会结束；调用 `[[noreturn]]` 函数的语句（`std::panic(...);`）之后也不会继续。`main` 保留 C++ 的特例，走到末尾等于 `return 0`。
 - 没有 `inline` 关键字。模块内没有 ODR 问题，跨模块的内联由编译器决定（还没有做：现在函数体不出模块，见 §2.4）。
@@ -1723,7 +1737,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 | 为某个类重载 `operator new` | 不支持。需要的话，把分配器作为模板参数传入 |
 
 - 目前（M4a）这四个函数是编译器内建的：解析器认得 `std::allocate`、`std::deallocate`、`std::construct_at`、`std::destroy_at` 这四个名字，不需要 `import std;`。`allocate<T>(n)` 直接调用 `malloc(n * sizeof(T))`，乘法溢出时终止程序；`deallocate` 直接调用 `free`。`__kern_alloc`/`__kern_free` 要等有运行时库（M6）。`construct_at(p, args...)` 按 `T{args...}` 的规则在 `p` 处构造；`destroy_at(p)` 调用析构函数，`T` 没有析构函数时什么也不做。
-- **`std::unique_ptr<T, D>`**（`lib/std/memory.kn`）：接口和 C++ 一样，`D` 默认是 `std::default_delete<T>`。有默认构造、从 `nullptr` 的 `implicit` 构造、从 `T*` 的构造（不是 `implicit`，要写 `std::unique_ptr<T>{p}`）、带删除器的构造、移动构造和移动赋值、`= nullptr`、`*`、`->`、`get`、`get_deleter`、`operator bool`、`release`（标了 `[[nodiscard]]`）、`reset`、`swap`、`==`。它声明了移动构造函数而没有声明拷贝构造函数，按 §5.4 就不能拷贝，不需要写 `= delete`。没有数据的删除器不占空间（§5.1），所以 `unique_ptr<T>` 和 `T*` 一样大。`std::make_unique<T>(args...)` 也在这个文件里。
+- **`std::unique_ptr<T, D>`**（`lib/std/memory.kn`）：接口和 C++ 一样，`D` 默认是 `std::default_delete<T>`。有默认构造、从 `nullptr` 的 `implicit` 构造、从 `T*` 的构造（不是 `implicit`，要写 `std::unique_ptr<T>{p}`）、带删除器的构造、移动构造和移动赋值、`= nullptr`、`*`、`->`、`get`、`get_deleter`、`operator bool`、`release`（标了 `[[nodiscard]]`）、`reset`、`swap`、`==`。它声明了移动构造函数而没有声明拷贝构造函数，按 §5.4 就不能拷贝，不需要写 `= delete`（写了效果一样，只是报错信息会直接说拷贝构造函数被删除）。没有数据的删除器不占空间（§5.1），所以 `unique_ptr<T>` 和 `T*` 一样大。`std::make_unique<T>(args...)` 也在这个文件里。
 - 和 C++ 的差别：没有 `unique_ptr<T[]>`（需要偏特化，M7 有了，还没写；先用 `std::vector`）；没有从派生类的 `unique_ptr` 转换（等继承，M8）；`unique_ptr<void, D>` 写不出来（`void` 现在能做模板实参了，但成员都随类一起声明，`T& operator*()` 在 `T = void` 时声明不出来；C++ 用 `add_lvalue_reference_t<T>` 绕过）；没有 `<`（等 `operator<=>`）。
 - `std::swap(a, b)` 和 `std::exchange(obj, value)` 在 `lib/std/utility.kn`。`std::shared_ptr` 要等有了原子操作。
 - 对象生命周期的规则和 C++ 一样：`construct_at` 开始生命周期，`destroy_at` 结束生命周期。在未构造的内存上读取对象是 UB。
@@ -1985,7 +1999,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M6（已完成） | `std`：`string`、`vector`、`unordered_map`（通过特化 `hash` 支持用户类型）、`unique_ptr` 都用 Kern 写（§4.5、§11）；为此补上的模板参数默认值、`[[no_unique_address]]`、range-for（§7.2）、字符串字面量（§1）、`operator<=>`（§5.6） | `lib/std/` 下的 `memory.kn`、`vector.kn`、`string_view.kn`、`string.kn`、`hash.kn`、`unordered_map.kn`、`compare.kn`；`test/codegen/run-unique-ptr.kn`、`run-std-vector.kn`、`run-std-string.kn`、`run-unordered-map.kn`、`run-range-for.kn`、`run-compare.kn`；边界检查的代价：`bench/bounds-checks/` |
 | M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③，**已完成**：`vector`、`string`、`unordered_map` 的列表构造函数）；`std::array<T, N>` 和 `std::span`（§4.5，**已完成**） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn`。列表：`test/codegen/run-initializer-list.kn`、`run-initializer-list-rules.kn`、`test/sema/initializer-list.kn`。`array` 和 `span`：`test/codegen/run-std-array.kn`、`run-std-array-rules.kn`、`run-std-array-checks.kn`、`run-std-span.kn`、`test/sema/std-array.kn`、`std-span.kn`、`test/modules/std-array.kn` |
 | M7（已完成） | 返回类型推导（§6，**已完成**）、lambda（§6.1，**已完成**）、函数指针（§4.3，**已完成**）、类模板偏特化（§8.3，**已完成**）、`std::function`（§6.1，**已完成**）、算法（§4.5，**已完成**）、`decltype`（§4.7，**已完成**）、成员函数的引用限定（§5.1，**已完成**）、`optional`/`expected` 的 `transform`、`and_then`、`or_else`、`transform_error`（§9，**已完成**） | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })`。返回类型推导：`test/codegen/run-deduced-return.kn`、`test/sema/deduced-return.kn`、`test/modules/deduced-return.kn`。lambda：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`、`test/sema/lambda.kn`、`test/parse/lambda.kn`、`test/modules/lambda.kn`。函数指针：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`、`test/modules/function-pointer.kn`。偏特化：`test/codegen/run-partial-specialization.kn`、`test/sema/partial-specialization.kn`、`test/parse/partial-specialization.kn`、`test/modules/partial-specialize.kn`。`std::function`：`test/codegen/run-function.kn`、`run-function-empty.kn`、`test/sema/function.kn`。算法：`test/codegen/run-algorithm.kn`、`test/sema/algorithm.kn`、`test/parse/local-hides-template.kn`。`decltype`：`test/codegen/run-decltype.kn`、`run-decltype-order.kn`、`run-decltype-auto.kn`、`test/sema/decltype.kn`、`test/modules/decltype.kn`。引用限定：`test/codegen/run-ref-qualifiers.kn`、`test/sema/ref-qualifiers.kn`。组合操作：`test/codegen/run-optional-monadic.kn`、`test/sema/optional-monadic.kn` |
-| 类的基础（已完成，M7 之后） | 成员类型别名、嵌套类、静态成员、`mutable`、`friend`（§5）；`constinit`、函数里的 `static` 局部变量（§3.3） | `test/codegen/run-static-members.kn`、`run-mutable.kn`、`run-friends.kn`、`run-constinit.kn`、`run-static-locals.kn`、`run-static-local-threads.kn`；`test/sema` 和 `test/modules` 下同名的测试；`test/kir/static-locals.kn` |
+| 类的基础（已完成，M7 之后） | 成员类型别名、嵌套类、静态成员、`mutable`、`friend`（§5）；`constinit`、函数里的 `static` 局部变量（§3.3）；默认参数、`= delete`（§6）、委托构造（§5.2） | `test/codegen/run-static-members.kn`、`run-mutable.kn`、`run-friends.kn`、`run-constinit.kn`、`run-static-locals.kn`、`run-static-local-threads.kn`、`run-default-args.kn`、`run-deleted-functions.kn`、`run-delegating-constructors.kn`；`test/sema` 和 `test/modules` 下同名的测试；`test/kir/static-locals.kn` |
 | M8 | §5.7 | 虚函数和 vtable |
 
 ---

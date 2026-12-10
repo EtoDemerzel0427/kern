@@ -2738,6 +2738,8 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
       Params.push_back(P);
     } while (tryConsume(tok::comma));
   }
+  if (!checkDefaultArgOrder(Params))
+    return nullptr;
   if (!expect(tok::r_paren, "to close the parameter list"))
     return nullptr;
 
@@ -2792,7 +2794,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   }
 
   CompoundStmt *Body = nullptr;
-  bool IsDefaulted = false;
+  bool IsDefaulted = false, IsDeleted = false;
   // The body of a template is parsed even where bodies are skipped, and
   // 'auto' parameters make this function one. So is that of "auto f()":
   // what a call gives comes out of it.
@@ -2809,13 +2811,16 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
     Body = parseFunctionBody();
     if (!Body)
       return nullptr;
+  } else if (cur().is(tok::equal) && peek().is(tok::kw_delete)) {
+    // "void f(double) = delete;": any function, so that a call that would
+    // convert to another overload's parameters is an error instead.
+    consume();
+    consume();
+    IsDeleted = true;
+    expect(tok::semi, "after '= delete'");
   } else if (IsMember && tryConsume(tok::equal)) {
     // "T& operator=(const T&) = default;". Semantic analysis checks that
     // the function is one the compiler knows how to write.
-    if (cur().is(tok::kw_delete)) {
-      errorAtCur("'= delete' is not implemented yet");
-      return nullptr;
-    }
     if (!expect(tok::kw_default, "after '=' in a member function declaration"))
       return nullptr;
     IsDefaulted = true;
@@ -2838,6 +2843,8 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   F->setRefQualifier(RefQual);
   if (IsDefaulted)
     F->setDefaulted();
+  if (IsDeleted)
+    F->setDeleted();
   F->setRequiresClause(Requires);
   return F;
 }
@@ -2885,6 +2892,8 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
       Params.push_back(P);
     } while (tryConsume(tok::comma));
   }
+  if (!checkDefaultArgOrder(Params))
+    return nullptr;
   if (!expect(tok::r_paren, "to close the parameter list"))
     return nullptr;
   if (cur().is(tok::kw_const)) {
@@ -2908,14 +2917,21 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
 
   llvm::SmallVector<MemberInit, 8> Inits;
   CompoundStmt *Body = nullptr;
-  bool IsDefaulted = false;
-  if (tryConsume(tok::equal)) {
-    // "= default" asks for the function the compiler would write: one with
-    // an empty body. An empty body is exactly how it is represented.
-    if (cur().is(tok::kw_delete)) {
-      errorAtCur("'= delete' is not implemented yet");
+  bool IsDefaulted = false, IsDeleted = false;
+  if (cur().is(tok::equal) && peek().is(tok::kw_delete)) {
+    // "T(const T&) = delete;": the object cannot be made that way.
+    if (IsDestructor) {
+      errorAtCur("a destructor cannot be deleted: every object is destroyed "
+                 "when its lifetime ends");
       return nullptr;
     }
+    consume();
+    consume();
+    IsDeleted = true;
+    expect(tok::semi, "after '= delete'");
+  } else if (tryConsume(tok::equal)) {
+    // "= default" asks for the function the compiler would write: one with
+    // an empty body. An empty body is exactly how it is represented.
     llvm::SMLoc DefaultLoc = cur().getLocation();
     if (!expect(tok::kw_default, llvm::Twine("after '=' in a ") + What +
                                      " declaration"))
@@ -2937,9 +2953,20 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
       }
       consume();
       do {
-        if (isTypeName(cur())) {
-          errorAtCur("delegating constructors are not implemented yet");
-          return nullptr;
+        // "T() : T{0} {}": the class's own name hands the object to
+        // another of its constructors. Kern has no base classes, so no
+        // other type can appear here.
+        bool Delegates = cur().is(tok::identifier) &&
+                         cur().getText() == Name.getText();
+        // Another type is reported, and its values are parsed past.
+        bool OtherType = !Delegates && isTypeName(cur());
+        if (OtherType) {
+          errorAtCur("a member initializer list names members, or only the "
+                     "class itself, '" + Name.getText() + "{...}', to hand "
+                     "the object to another constructor (inheritance is not "
+                     "implemented yet)");
+          if (cur().isNot(tok::identifier))
+            return nullptr;
         }
         if (cur().isNot(tok::identifier)) {
           errorAtCur("expected a member name in the member initializer list");
@@ -2964,8 +2991,10 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
         Init.Name = Member.getText();
         Init.NameLoc = Member.getLocation();
         Init.Args = Ctx.copyArray<Expr *>(Args);
-        Inits.push_back(Init);
-        if (cur().is(tok::ellipsis)) {
+        Init.IsDelegation = Delegates;
+        if (!OtherType)
+          Inits.push_back(Init);
+        if (!OtherType && cur().is(tok::ellipsis)) {
           // "elems{vs}...": for each element of the member pack.
           Inits.back().IsExpansion = true;
           Inits.back().EllipsisLoc = consume().getLocation();
@@ -3002,6 +3031,8 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
   F->setRequiresClause(Requires);
   if (IsDefaulted)
     F->setDefaulted();
+  if (IsDeleted)
+    F->setDeleted();
   return F;
 }
 
@@ -3026,6 +3057,28 @@ CompoundStmt *Parser::parseFunctionBody() {
 
 // param:
 //   type name?
+bool Parser::checkDefaultArgOrder(llvm::ArrayRef<ParamDecl *> Params) {
+  // A call leaves out arguments from the end only, so once a parameter
+  // has a default argument every one after it needs one (but a pack,
+  // which can be empty).
+  const ParamDecl *First = nullptr;
+  for (const ParamDecl *P : Params) {
+    if (P->getDefaultArg()) {
+      if (!First)
+        First = P;
+      continue;
+    }
+    if (First && !P->isPack()) {
+      error(P->getNameLoc().isValid() ? P->getNameLoc() : P->getLoc(),
+            "parameter '" + P->getName() + "' needs a default argument: an "
+            "earlier one has one, and a call can only leave out arguments "
+            "at the end");
+      return false;
+    }
+  }
+  return true;
+}
+
 ParamDecl *Parser::parseParam() {
   llvm::SMLoc Start = cur().getLocation();
   size_t Mark = PackUses.size();
@@ -3103,11 +3156,28 @@ ParamDecl *Parser::parseParam() {
                "type a name with 'using'");
     return nullptr;
   }
+  // "int32_t base = 10": the value when a call leaves the argument out.
+  // It is evaluated at each such call, in the module that makes it.
+  Expr *Default = nullptr;
+  uint32_t FirstDefaultExpr = 0;
   if (cur().is(tok::equal)) {
-    errorAtCur("default arguments are not implemented yet");
-    return nullptr;
+    if (IsPack) {
+      errorAtCur("a parameter pack cannot have a default argument");
+      return nullptr;
+    }
+    consume();
+    size_t Begin = Index;
+    FirstDefaultExpr = Ctx.getNextExprId();
+    Default = cur().is(tok::l_brace) ? parseBracedList() : parseExpression();
+    if (!Default)
+      return nullptr;
+    noteTravellingNames(Begin);
   }
   auto *P = Ctx.create<ParamDecl>(Type, Name, NameLoc, rangeFrom(Start));
+  if (Default) {
+    P->setDefaultArg(Default);
+    P->setExprRange(FirstDefaultExpr, Ctx.getNextExprId() - FirstDefaultExpr);
+  }
   if (IsPack) {
     P->setPack(Packs);
     if (!Name.empty())

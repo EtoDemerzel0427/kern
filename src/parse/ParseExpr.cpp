@@ -598,6 +598,11 @@ Expr *Parser::parseRequiresExpr() {
         ParamDecl *P = parseParam();
         if (!P)
           return nullptr;
+        if (P->getDefaultArg()) {
+          error(P->getNameLoc(), "a parameter of 'requires' only names a "
+                                 "value of its type; it has no default");
+          return nullptr;
+        }
         Params.push_back(P);
       } while (tryConsume(tok::comma));
     }
@@ -1270,6 +1275,8 @@ Expr *Parser::parseLambda() {
         CallParams.push_back(P);
         noteLocalName(P->getName());
       } while (tryConsume(tok::comma));
+      if (!checkDefaultArgOrder(CallParams))
+        return nullptr;
     }
     if (!expect(tok::r_paren, "to close the parameter list"))
       return nullptr;

@@ -1,0 +1,70 @@
+// Delegating constructors (spec §5.2): "T() : T{0} {}" hands the object
+// to another constructor of the class, which initializes every member;
+// the body of the delegating one then runs on the finished object. Once
+// any constructor has finished, the object exists and its destructor runs.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Tracer {
+  int32_t id;
+  Tracer(int32_t i) : id(i) { printf(c"tracer %d\n", id); }
+  ~Tracer() { printf(c"~tracer %d\n", id); }
+};
+
+struct Range {
+  int32_t lo;
+  int32_t hi;
+  Tracer t{0};
+  Range(int32_t l, int32_t h) : lo(l), hi(h) {
+    printf(c"target %d %d\n", lo, hi);
+  }
+  // Both spellings; a chain of two.
+  Range(int32_t h) : Range{0, h} { printf(c"one %d\n", hi); }
+  Range() : Range(10) { printf(c"none\n"); }
+  ~Range() { printf(c"~range %d %d\n", lo, hi); }
+};
+
+// Defined outside the class, and to a constructor with default arguments.
+struct Name {
+  std::string text;
+  Name(std::string_view t, int32_t times = 1);
+  Name(char c);
+};
+Name::Name(std::string_view t, int32_t times) {
+  for (int32_t i = 0; i < times; ++i)
+    text += t;
+}
+Name::Name(char c) : Name{std::string_view(&c, 1), 3} {}
+
+template<typename T>
+struct Pair {
+  T a;
+  T b;
+  Pair(T x, T y) : a(x), b(y) {}
+  Pair(T x) : Pair{x, x} {}
+  Pair() : Pair{T{}} {}
+};
+
+int32_t main() {
+  {
+    Range r;
+    printf(c"%d %d\n", r.lo, r.hi);
+  }
+  // CHECK: tracer 0
+  // CHECK-NEXT: target 0 10
+  // CHECK-NEXT: one 10
+  // CHECK-NEXT: none
+  // CHECK-NEXT: 0 10
+  // CHECK-NEXT: ~range 0 10
+  // CHECK-NEXT: ~tracer 0
+  Name n{'x'};
+  printf(c"%s\n", n.text.c_str());
+  // CHECK-NEXT: xxx
+  Pair<int32_t> p{7};
+  Pair<double> q;
+  printf(c"%d %d %.1f\n", p.a, p.b, q.b);
+  // CHECK-NEXT: 7 7 0.0
+  return 0;
+}

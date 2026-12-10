@@ -348,7 +348,7 @@ void kern::RecordDecl::dropSpecialMember(FunctionDecl *F) {
 bool kern::RecordDecl::hasUserSpecialMember() const {
   auto IsUser = [](const FunctionDecl *F) { return F && !F->isImplicit(); };
   return Destructor || IsUser(CopyCtor) || IsUser(MoveCtor) ||
-         IsUser(CopyAssign) || IsUser(MoveAssign);
+         IsUser(CopyAssign) || IsUser(MoveAssign) || DeletedSpecial;
 }
 
 bool kern::RecordDecl::isTriviallyCopyable() const {
@@ -587,6 +587,10 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
     for (unsigned I = 0, N = P->isPack() ? PackSize : 1; I != N; ++I) {
       Params.push_back(Ctx.create<ParamDecl>(P->getTypeRepr(), P->getName(),
                                              P->getNameLoc(), P->getRange()));
+      if (P->getDefaultArg()) {
+        Params.back()->setDefaultArg(P->getDefaultArg());
+        copyParsedParts(Params.back(), P);
+      }
       if (P->isPack())
         Params.back()->setPackIndex(I, P->getPacks());
     }
@@ -607,6 +611,10 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
   New->setNoreturn(F->isNoreturn());
   if (F->isDefaulted())
     New->setDefaulted();
+  if (F->isDeleted())
+    New->setDeleted();
+  if (F->isDeleted())
+    New->setDeleted();
   New->setRequiresClause(F->getRequiresClause());
   New->setPackPattern(F->getParamPack());
   if (F->isConverting())

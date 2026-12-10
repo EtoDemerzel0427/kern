@@ -330,6 +330,8 @@ private:
   /// and returns an empty body.
   CompoundStmt *parseFunctionBody();
   ParamDecl *parseParam();
+  /// Reports a parameter without a default argument after one with.
+  bool checkDefaultArgOrder(llvm::ArrayRef<ParamDecl *> Params);
   /// Parses a whole variable declaration including the ';'.
   VarDecl *parseVarDecl(bool InForInit = false);
   /// The rest of a variable declaration once its name has been consumed.

@@ -143,6 +143,21 @@ private:
   /// global's own, a local's from the body, and in a lambda, that of a
   /// static local variable of an enclosing function.
   QualType varType(const VarDecl *V);
+  /// The default argument of parameter P of F, checked once, where F is
+  /// declared: its names are looked up there, and it is converted to
+  /// the parameter's type. A function made from a template has its own,
+  /// checked when a call first leaves the argument out, as in C++. Loc is
+  /// that call. False if it is not valid, which has been reported.
+  bool checkDefaultArg(const FunctionDecl *F, ParamDecl *P, llvm::SMLoc Loc);
+  /// The default arguments a call of F with NumArgs arguments uses.
+  bool checkDefaultArgs(const FunctionDecl *F, size_t NumArgs, llvm::SMLoc Loc);
+  /// Layer 4: the default arguments of the functions of the module,
+  /// whether or not a call uses them.
+  void checkModuleDefaultArgs();
+  /// '= delete' on a later declaration, or a body for a deleted function.
+  void checkRedeclaredDeleted(FunctionDecl *F, const FunctionDecl *First);
+  /// A default argument written on a declaration other than the first.
+  void rejectLaterDefaults(const FunctionDecl *F);
   /// "static T x = e;" in a function, once its type is known: whether the
   /// compiler can work out its first value, which constinit requires.
   void checkStaticLocal(VarDecl *V, QualType Object);
@@ -247,6 +262,8 @@ private:
   /// Checks the member initializer list of a constructor, and that every
   /// member ends up with a value.
   void checkMemberInits(FunctionDecl *Ctor);
+  /// "T() : T{0} {}": the constructor the object is handed to.
+  void checkDelegation(FunctionDecl *Ctor);
   /// Whether "T x;" works for class R: through its default constructor if
   /// it has constructors, otherwise if every member has a default.
   bool isDefaultConstructible(const RecordDecl *R) const;
