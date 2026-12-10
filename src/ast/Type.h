@@ -238,16 +238,11 @@ struct TypeLayout {
   uint64_t Align = 1;
 };
 
-/// The layout of an object type. That of a class follows the rules of C:
-/// members in declaration order, each at the next offset that suits its
-/// alignment. A class without members takes one byte, so that two objects
-/// never share an address. The back end lays classes out by the same
-/// rules and checks that it arrives at the same numbers. Only 64-bit
-/// targets are supported for now. A class with virtual bases has them
-/// after the rest of it (spec §5.7).
+/// The layout of an object type. That of a class is the one clang gives
+/// it (RecordLayout, spec §5.7). Only 64-bit targets are supported.
 TypeLayout getLayout(QualType T);
-/// The layout of R as a base: without its virtual bases. The same as
-/// getLayout for a class without virtual bases.
+/// The room R takes as a base: without its virtual bases and without the
+/// tail padding that may hold members of the class derived from it.
 TypeLayout getBaseLayout(const RecordDecl *R);
 TypeLayout getScalarLayout(QualType T);
 

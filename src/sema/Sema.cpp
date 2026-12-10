@@ -2571,6 +2571,8 @@ void Sema::buildVTable(RecordDecl *R) {
   if (R->isVTableBuilt())
     return;
   R->setVTableBuilt();
+  // The layout depends on the table: whether there is a pointer to one.
+  auto Done = llvm::make_scope_exit([R] { R->setLayoutFinal(); });
   checkBases(R);
   if (R->isUnion()) {
     for (FunctionDecl *M : R->getMethods())

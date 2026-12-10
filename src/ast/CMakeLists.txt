@@ -1,5 +1,6 @@
 add_library(kernAST
   AST.cpp
+  RecordLayout.cpp
   Subobjects.cpp
   ASTDumper.cpp
   Interface.cpp

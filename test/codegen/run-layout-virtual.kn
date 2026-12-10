@@ -1,0 +1,63 @@
+// What the layout of spec §5.7 means for running code: a virtual base
+// that is the primary base shares the pointer to the table with the
+// class, in an object of that class, and has its own elsewhere; calls go
+// to the right function while each base is made; assigning to a base, or
+// to a [[no_unique_address]] member, copies its data only, not the tail
+// padding where the derived class has a member.
+// The output is what clang++ prints for the same program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// IR-DAG: %A2.base = type <{ i64, i32 }>
+// IR-DAG: %B2 = type { %A2.base, i32 }
+// IR-DAG: %N10 = type { %A2.base, i32 }
+// IR-DAG: %X = type { %C.base, [4 x i8], %B.base, i32 }
+// IR-DAG: %R = type { %Q.base, [4 x i8], %P.base, [4 x i8] }
+// IR: call void @llvm.memmove.p0.p0.i64(ptr align 8 %{{.*}}, ptr align 8 %{{.*}}, i64 12, i1 false)
+// CHECK:      C sees 1 30
+// CHECK-NEXT: B sees 40 2
+// CHECK-NEXT: X sees 40 30
+// CHECK-NEXT: 40 30 40 30 40 30
+// CHECK-NEXT: 1
+// CHECK-NEXT: B sees 40 2
+// CHECK-NEXT: C sees 1 30
+// CHECK-NEXT: 40 60
+// CHECK-NEXT: 1 2 77
+// CHECK-NEXT: 3 88
+// CHECK-NEXT: 8 1 1
+
+extern "C" int32_t printf(const char* fmt, ...);
+struct V { virtual int32_t f() const { return 1; } virtual int32_t g() const { return 2; } };
+struct C : virtual V { int32_t c = 3; C() { printf(c"C sees %d %d\n", f(), g()); } int32_t g() const override { return 30; } };
+struct B : virtual V { int32_t b = 4; B() { printf(c"B sees %d %d\n", f(), g()); } int32_t f() const override { return 40; } };
+struct X : C, B { int32_t x = 5; X() { printf(c"X sees %d %d\n", f(), g()); } };
+struct Y : B, C { Y() {} int32_t g() const override { return 60; } };
+struct A2 { int64_t x; int32_t y = 0; };
+struct B2 : A2 { int32_t z; };
+struct N10 { [[no_unique_address]] A2 a; int32_t z; };
+struct VI { virtual VI* self() { return this; } virtual int32_t id() const { return 7; } };
+struct P : virtual VI { int32_t p = 8; P() {} P* self() override { return this; } int32_t id() const override { return p; } };
+struct Q : virtual VI { int32_t q = 9; Q() {} };
+struct R : Q, P { R() {} };
+int32_t main() {
+  X x;
+  V& v = x; C& c = x; B& b = x;
+  printf(c"%d %d %d %d %d %d\n", v.f(), v.g(), c.f(), c.g(), b.f(), b.g());
+  printf(c"%d\n", dynamic_cast<void*>(&v) == static_cast<void*>(&x));
+  Y y;
+  V& vy = y;
+  printf(c"%d %d\n", vy.f(), vy.g());
+  B2 d{};
+  d.z = 77;
+  A2& base = d;
+  base = A2{1, 2};
+  printf(c"%d %d %d\n", int32_t(d.x), d.y, d.z);
+  N10 n{};
+  n.z = 88;
+  n.a = A2{3, 4};
+  printf(c"%d %d\n", int32_t(n.a.x), n.z);
+  R r;
+  VI& vi = r;
+  printf(c"%d %d %d\n", vi.id(), int32_t(vi.self() == &vi), int32_t(static_cast<P&>(r).self() == static_cast<P*>(&r)));
+  return 0;
+}

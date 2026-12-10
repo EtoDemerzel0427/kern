@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "ast/Decl.h"
+#include "ast/RecordLayout.h"
 #include "ast/Subobjects.h"
 #include "ast/Expr.h"
 #include "ast/TypeRepr.h"
@@ -271,65 +272,6 @@ bool kern::RecordDecl::needsDestruction() const {
   return false;
 }
 
-kern::TypeLayout kern::getLayout(QualType T) {
-  assert(!T->isFunction() && "a function is not an object");
-  if (T->isPointer() || T->isReference())
-    return {8, 8};
-  if (T->isEnum())
-    return getLayout(getRepresentation(T));
-  if (T->isRecord() && T->getRecordDecl()->hasVirtualBases()) {
-    // The class without its virtual bases, then each of them (spec §5.7).
-    const RecordDecl *R = T->getRecordDecl();
-    TypeLayout L = getBaseLayout(R);
-    llvm::SmallVector<const RecordDecl *, 4> Virtual;
-    R->getVirtualBases(Virtual);
-    for (const RecordDecl *V : Virtual) {
-      TypeLayout Part = getBaseLayout(V);
-      L.Size = llvm::alignTo(L.Size, Part.Align) + Part.Size;
-      L.Align = std::max(L.Align, Part.Align);
-    }
-    L.Size = llvm::alignTo(L.Size, L.Align);
-    return L;
-  }
-  if (T->isRecord())
-    return getBaseLayout(T->getRecordDecl());
-  return getScalarLayout(T);
-}
-
-kern::TypeLayout kern::getBaseLayout(const RecordDecl *R) {
-  {
-    TypeLayout L;
-    bool IsUnion = R->isUnion();
-    // The pointer to the table of virtual functions (spec §5.7).
-    auto AddVPtr = [&] {
-      L.Size = llvm::alignTo(L.Size, 8) + 8;
-      L.Align = std::max<uint64_t>(L.Align, 8);
-    };
-    llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
-    for (size_t I = 0; I != Fields.size(); ++I) {
-      const FieldDecl *F = Fields[I];
-      if (R->introducesVPtr() && I == R->getVPtrPosition())
-        AddVPtr();
-      if (!IsUnion && F->takesNoRoom())
-        continue;
-      // A base is there without its virtual bases.
-      TypeLayout Member = F->isBase() && RecordDecl::classOf(F)
-                              ? getBaseLayout(RecordDecl::classOf(F))
-                              : getLayout(F->getType());
-      if (F->isArray())
-        Member.Size *= F->getCount();
-      // The members of a union all start at the beginning.
-      L.Size = IsUnion ? std::max(L.Size, Member.Size)
-                       : llvm::alignTo(L.Size, Member.Align) + Member.Size;
-      L.Align = std::max(L.Align, Member.Align);
-    }
-    if (R->introducesVPtr() && Fields.size() == R->getVPtrPosition())
-      AddVPtr();
-    L.Size = L.Size ? llvm::alignTo(L.Size, L.Align) : 1;
-    return L;
-  }
-}
-
 kern::TypeLayout kern::getScalarLayout(QualType T) {
   switch (llvm::cast<BuiltinType>(T.getType())->getBuiltinKind()) {
   case BuiltinTypeKind::Float:
@@ -448,9 +390,17 @@ bool kern::RecordDecl::isVirtualPath(const RecordDecl *B) const {
 }
 
 const kern::RecordDecl *kern::RecordDecl::getPrimaryBase() const {
-  const FieldDecl *F = getBaseField();
-  const RecordDecl *B = classOf(F);
-  return B && !F->isVirtualBase() && B->isDynamic() ? B : nullptr;
+  if (isLayoutFinal())
+    return getRecordLayout(this).getPrimaryBase();
+  return findPrimaryBase(this, nullptr);
+}
+
+bool kern::RecordDecl::isPrimaryBaseVirtual() const {
+  if (isLayoutFinal())
+    return getRecordLayout(this).PrimaryVirtualBase != nullptr;
+  bool Virtual = false;
+  findPrimaryBase(this, &Virtual);
+  return Virtual;
 }
 
 void kern::RecordDecl::getVirtualBases(

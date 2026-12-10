@@ -1,6 +1,7 @@
 #include "ast/Subobjects.h"
 
 #include "ast/Decl.h"
+#include "ast/RecordLayout.h"
 
 using namespace kern;
 
@@ -31,8 +32,14 @@ int SubobjectGraph::addTree(const RecordDecl *C, int Parent,
   Nodes[Index].Virtual = Virtual;
   // A pointer of its own, unless it is the primary base of its parent,
   // which then has the pointer for both.
-  bool Primary = Parent >= 0 && Via == Nodes[Parent].Class->getBaseField() &&
-                 Nodes[Parent].Class->getPrimaryBase() == C;
+  bool Primary = Parent >= 0 && !Nodes[Parent].Class->isPrimaryBaseVirtual() &&
+                 Nodes[Parent].Class->getPrimaryBase() == C &&
+                 llvm::find_if(Nodes[Parent].Class->getBaseFields(),
+                               [&](const FieldDecl *F) {
+                                 return !F->isVirtualBase() &&
+                                        RecordDecl::classOf(F) == C;
+                               }) == llvm::find(Nodes[Parent].Class->getBaseFields(),
+                                                Via);
   Nodes[Index].OwnVPtr = C->isDynamic() && !Primary;
   for (const FieldDecl *F : C->getBaseFields()) {
     const RecordDecl *B = RecordDecl::classOf(F);
@@ -65,11 +72,33 @@ int SubobjectGraph::virtualBase(const RecordDecl *V) const {
   return -1;
 }
 
+uint64_t SubobjectGraph::offset(int N) const {
+  if (Nodes[N].Virtual)
+    return getRecordLayout(getClass()).getVBaseOffset(Nodes[N].Class);
+  if (Nodes[N].Parent < 0)
+    return 0;
+  return offset(Nodes[N].Parent) + getRecordLayout(Nodes[Nodes[N].Parent].Class)
+                                       .FieldOffsets[Nodes[N].Via->getIndex()];
+}
+
+int SubobjectGraph::primaryBaseOf(int N) const {
+  const RecordDecl *Cls = Nodes[N].Class;
+  const RecordDecl *P = Cls->getPrimaryBase();
+  if (!P)
+    return -1;
+  if (Cls->isPrimaryBaseVirtual())
+    return virtualBase(P);
+  // The first base of that class that is not virtual.
+  llvm::ArrayRef<FieldDecl *> Fields = Cls->getBaseFields();
+  for (size_t I = 0; I != Fields.size(); ++I)
+    if (!Fields[I]->isVirtualBase() && RecordDecl::classOf(Fields[I]) == P)
+      return Nodes[N].Bases[I];
+  return -1;
+}
+
 int SubobjectGraph::primaryDescendant(int N, const RecordDecl *C) const {
-  while (N >= 0 && Nodes[N].Class != C) {
-    const RecordDecl *Cls = Nodes[N].Class;
-    N = Cls->getPrimaryBase() ? Nodes[N].Bases[0] : -1;
-  }
+  while (N >= 0 && Nodes[N].Class != C)
+    N = primaryBaseOf(N);
   return N;
 }
 
@@ -272,6 +301,26 @@ void kern::getTableFunctions(const RecordDecl *X,
   }
 }
 
+int kern::tableNode(const SubobjectGraph &G, int N, const SubobjectGraph &Sub,
+                    int K) {
+  // A chain: a virtual base may share the pointer of one that shares it
+  // with another.
+  for (unsigned Steps = 0; Steps != unsigned(Sub.size()); ++Steps) {
+    if (!Sub[K].Virtual)
+      return K;
+    uint64_t At = G.offset(mapSubobject(G, N, Sub, K));
+    int Sharer = -1;
+    for (int I = 0; I != Sub.size() && Sharer < 0; ++I)
+      if (I != K && Sub.primaryBaseOf(I) == K &&
+          G.offset(mapSubobject(G, N, Sub, I)) == At)
+        Sharer = I;
+    if (Sharer < 0)
+      return K;
+    K = Sub.vptrOwner(Sharer);
+  }
+  return K;
+}
+
 bool kern::returnNeedsAdjustment(QualType Over, QualType Base) {
   if (!Over || !Base || Over == Base)
     return false;
@@ -287,13 +336,14 @@ bool kern::returnNeedsAdjustment(QualType Over, QualType Base) {
   }
   if (!O->isRecord() || !B->isRecord())
     return false;
-  // Through first bases that are not virtual, the address is the same.
-  for (const RecordDecl *C = O->getRecordDecl(); C;) {
-    if (C == B->getRecordDecl())
-      return false;
-    const FieldDecl *First = C->getBaseField();
-    C = First && !First->isVirtualBase() ? RecordDecl::classOf(First)
-                                         : nullptr;
-  }
-  return true;
+  // Through bases that are not virtual and at offset 0, the address is
+  // the same.
+  llvm::SmallVector<const FieldDecl *, 4> Path;
+  if (!O->getRecordDecl()->findBasePath(B->getRecordDecl(), Path))
+    return true;
+  for (const FieldDecl *F : Path)
+    if (F->isVirtualBase() ||
+        getRecordLayout(F->getParent()).FieldOffsets[F->getIndex()] != 0)
+      return true;
+  return false;
 }

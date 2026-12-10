@@ -1,0 +1,102 @@
+// Layout of classes (spec §5.7): sizeof, alignof and offsets are those
+// clang gives the same classes (Itanium C++ ABI, Apple arm64). Tail
+// padding of a base that is not a POD holds members of the derived class;
+// an empty base or [[no_unique_address]] member takes no room unless an
+// object of its class is already there; the pointer to the table is at
+// offset 0, shared with the primary base, which is the first base with a
+// table or else a virtual base that is nothing but that pointer; virtual
+// bases go last, in the order of the bases, depth first.
+// The output is what clang++ prints for the same program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+// CHECK:      B1 24 8 16
+// CHECK-NEXT: B2 16 8 12
+// CHECK-NEXT: B3 16 8 12
+// CHECK-NEXT: B4 16 8 12
+// CHECK-NEXT: F7 8 1 4
+// CHECK-NEXT: F8 8 1 4
+// CHECK-NEXT: P8 16 8 0
+// CHECK-NEXT: R8 32 16 28 0 1
+// CHECK-NEXT: C9 24 8 16
+// CHECK-NEXT: N10 16 12
+// CHECK-NEXT: N11 4 0 0
+// CHECK-NEXT: S12 16 0 12
+// CHECK-NEXT: Square 16 8 0 12
+// CHECK-NEXT: V2 32 16 0
+// CHECK-NEXT: M 48 16 32
+// CHECK-NEXT: Top 64 16 32 48 28
+// CHECK-NEXT: W2 16 0 0 8 1
+// CHECK-NEXT: Dia 48 16 32 28
+// CHECK-NEXT: EV2 16 10 0 9
+// CHECK-NEXT: G13 12 4
+// CHECK-NEXT: U14 24 16
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+int64_t off(const void* whole, const void* part) {
+  return reinterpret_cast<int64_t>(part) - reinterpret_cast<int64_t>(whole);
+}
+struct E {};
+struct E2 : E {};
+struct A1 { int64_t x; int32_t y; };
+struct B1 : A1 { int32_t z; };
+struct A2 { int64_t x; int32_t y = 0; };
+struct B2 : A2 { int32_t z; };
+struct A3 { int64_t x; int32_t y; A3() : x{0}, y{0} {} };
+struct B3 : A3 { int8_t z; };
+struct A4 { int64_t x; int32_t y; ~A4() {} };
+struct B4 : A4 { int16_t z; };
+struct F7 : E { E e; int32_t x; };
+struct F8 : E2 { E e; int32_t x; };
+struct I { virtual int32_t f() const { return 1; } };
+struct P8 : virtual I { int32_t x = 0; P8() {} };
+struct Q8 : virtual I { int32_t y = 0; Q8() {} };
+struct R8 : P8, Q8 { int32_t z = 0; R8() {} };
+struct D9 { int64_t d; };
+struct C9 : D9, I { int32_t c; };
+struct N10 { [[no_unique_address]] A2 a; int32_t z; };
+struct N11 { [[no_unique_address]] E e; int32_t z; };
+struct S12 : A2, E { int32_t w; };
+struct Data { int32_t x = 0; };
+struct IShape { virtual int32_t area() const { return 0; } };
+struct Square : Data, IShape { int32_t s = 0; };
+struct V1 { int32_t a = 1; virtual int32_t f() const { return 10; } };
+struct V2 : virtual V1, virtual E { int64_t b = 2; V2() {} };
+struct M : virtual V2 { int32_t c = 3; M() {} };
+struct N : V1 { int32_t n = 4; };
+struct Top : N, M, virtual V1 { int32_t t = 5; Top() {} };
+struct W1 : virtual I { W1() {} };
+struct W2 : virtual W1 { int32_t w = 0; W2() {} };
+struct Dia1 : virtual A1 { int32_t p = 0; Dia1() : A1{0, 0} {} };
+struct Dia2 : virtual A1 { int32_t q = 0; Dia2() : A1{0, 0} {} };
+struct Dia : Dia1, Dia2 { int32_t r = 0; Dia() : A1{0, 0} {} };
+struct EV : virtual E { int8_t c = 0; EV() {} };
+struct EV2 : EV, virtual E2 { int8_t d = 0; EV2() {} };
+struct Arr { std::array<E, 2> es; int32_t x; };
+struct G13 : E { Arr a; };
+struct U14 { A2 a; int8_t c; };
+
+int32_t main() {
+  { B1 v{}; printf(c"B1 %d %d %d\n", int32_t(sizeof(B1)), int32_t(alignof(B1)), int32_t(off(&v, &v.z))); }
+  { B2 v{}; printf(c"B2 %d %d %d\n", int32_t(sizeof(B2)), int32_t(alignof(B2)), int32_t(off(&v, &v.z))); }
+  { B3 v{}; printf(c"B3 %d %d %d\n", int32_t(sizeof(B3)), int32_t(alignof(B3)), int32_t(off(&v, &v.z))); }
+  { B4 v{}; printf(c"B4 %d %d %d\n", int32_t(sizeof(B4)), int32_t(alignof(B4)), int32_t(off(&v, &v.z))); }
+  { F7 v{}; printf(c"F7 %d %d %d\n", int32_t(sizeof(F7)), int32_t(off(&v, &v.e)), int32_t(off(&v, &v.x))); }
+  { F8 v{}; printf(c"F8 %d %d %d\n", int32_t(sizeof(F8)), int32_t(off(&v, &v.e)), int32_t(off(&v, &v.x))); }
+  { P8 v{}; printf(c"P8 %d %d %d\n", int32_t(sizeof(P8)), int32_t(off(&v, &v.x)), int32_t(off(&v, static_cast<I*>(&v)))); }
+  { R8 v{}; printf(c"R8 %d %d %d %d %d\n", int32_t(sizeof(R8)), int32_t(off(&v, static_cast<Q8*>(&v))), int32_t(off(&v, &v.z)), int32_t(off(&v, static_cast<I*>(&v))), v.f()); }
+  { C9 v{}; printf(c"C9 %d %d %d\n", int32_t(sizeof(C9)), int32_t(off(&v, static_cast<D9*>(&v))), int32_t(off(&v, &v.c))); }
+  { N10 v{}; printf(c"N10 %d %d\n", int32_t(sizeof(N10)), int32_t(off(&v, &v.z))); }
+  { N11 v{}; printf(c"N11 %d %d %d\n", int32_t(sizeof(N11)), int32_t(off(&v, &v.e)), int32_t(off(&v, &v.z))); }
+  { S12 v{}; printf(c"S12 %d %d %d\n", int32_t(sizeof(S12)), int32_t(off(&v, static_cast<E*>(&v))), int32_t(off(&v, &v.w))); }
+  { Square v{}; printf(c"Square %d %d %d %d\n", int32_t(sizeof(Square)), int32_t(off(&v, static_cast<Data*>(&v))), int32_t(off(&v, static_cast<IShape*>(&v))), int32_t(off(&v, &v.s))); }
+  { V2 v{}; printf(c"V2 %d %d %d\n", int32_t(sizeof(V2)), int32_t(off(&v, static_cast<V1*>(&v))), int32_t(off(&v, static_cast<E*>(&v)))); }
+  { M v{}; printf(c"M %d %d %d\n", int32_t(sizeof(M)), int32_t(off(&v, static_cast<V2*>(&v))), int32_t(off(&v, static_cast<V1*>(&v)))); }
+  { Top v{}; printf(c"Top %d %d %d %d %d\n", int32_t(sizeof(Top)), int32_t(off(&v, static_cast<M*>(&v))), int32_t(off(&v, static_cast<V2*>(&v))), int32_t(off(&v, static_cast<V1*>(static_cast<V2*>(&v)))), int32_t(off(&v, &v.t))); }
+  { W2 v{}; printf(c"W2 %d %d %d %d %d\n", int32_t(sizeof(W2)), int32_t(off(&v, static_cast<W1*>(&v))), int32_t(off(&v, static_cast<I*>(&v))), int32_t(off(&v, &v.w)), v.f()); }
+  { Dia v{}; printf(c"Dia %d %d %d %d\n", int32_t(sizeof(Dia)), int32_t(off(&v, static_cast<Dia2*>(&v))), int32_t(off(&v, static_cast<A1*>(&v))), int32_t(off(&v, &v.r))); }
+  { EV2 v{}; printf(c"EV2 %d %d %d %d\n", int32_t(sizeof(EV2)), int32_t(off(&v, static_cast<E2*>(&v))), int32_t(off(&v, static_cast<E*>(static_cast<EV*>(&v)))), int32_t(off(&v, &v.d))); }
+  { G13 v{}; printf(c"G13 %d %d\n", int32_t(sizeof(G13)), int32_t(off(&v, &v.a))); }
+  { U14 v{}; printf(c"U14 %d %d\n", int32_t(sizeof(U14)), int32_t(off(&v, &v.c))); }
+  return 0;
+}

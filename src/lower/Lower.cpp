@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "ast/BodyInfo.h"
+#include "ast/RecordLayout.h"
 #include "ast/Subobjects.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "ast/Decl.h"
@@ -1824,9 +1825,10 @@ Value Lowerer::Impl::emitClassPointerConversion(Value P, const RecordDecl *From,
   bool Up = From->findBasePath(To, Path);
   if (!Up && !To->findBasePath(From, Path))
     return P; // not related: a reinterpret_cast
-  // Through first bases only: the same address.
+  // Through bases at offset 0 only: the same address.
   if (llvm::all_of(Path, [](const FieldDecl *F) {
-        return F->getIndex() == 0 && !F->isVirtualBase();
+        return !F->isVirtualBase() &&
+               getRecordLayout(F->getParent()).FieldOffsets[F->getIndex()] == 0;
       }))
     return P;
   Block Adjust = B.createBlock("cast.notnull");

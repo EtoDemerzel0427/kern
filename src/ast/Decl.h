@@ -23,6 +23,7 @@ class Expr;
 class FieldDecl;
 class ModuleDecl;
 class RecordDecl;
+struct RecordLayout;
 class TemplateDecl;
 class TranslationUnit;
 class TypeRepr;
@@ -819,8 +820,7 @@ public:
   }
   llvm::ArrayRef<FieldDecl *> getFields() const { return Fields; }
   /// "struct Circle : Shape": the member that holds the Shape, or null.
-  /// With several bases, the first: the primary base, at the start of the
-  /// object, whose table of virtual functions this class extends.
+  /// With several bases, the first.
   const FieldDecl *getBaseField() const {
     return !Fields.empty() && Fields[0]->isBase() ? Fields[0] : nullptr;
   }
@@ -835,10 +835,15 @@ public:
   /// The first base class, once semantic analysis has resolved it; null
   /// for a class without one.
   const RecordDecl *getBase() const;
-  /// The primary base: the first base, if it is not virtual and has a
-  /// pointer to a table. It is at the start of the object and shares
-  /// that pointer, so this class's table extends its table.
+  /// The primary base (RecordLayout): the first base that is not virtual
+  /// and has a pointer to a table, or else a virtual base that has
+  /// nothing but such a pointer. It is at the start of the object and
+  /// shares that pointer, so this class's table extends its table. A
+  /// virtual one is only there in an object of this class itself, or of
+  /// a class where no other class claims it first.
   const RecordDecl *getPrimaryBase() const;
+  /// Whether the primary base is a virtual base.
+  bool isPrimaryBaseVirtual() const;
   /// The virtual bases at every depth, each once, in the order the
   /// object of this class creates them: depth first, left to right, a
   /// class after its own virtual bases.
@@ -1127,14 +1132,9 @@ public:
   void setVTableOwners(llvm::ArrayRef<const FunctionDecl *> T) {
     VTableOwners = T;
   }
-  /// Whether the pointer to the table is in this class itself, and not in
-  /// its primary base.
-  bool introducesVPtr() const { return isDynamic() && !getPrimaryBase(); }
-  /// Where the pointer to the table is, for a class that introduces it:
-  /// before the member of this index. Right after the bases, so that the
-  /// primary base stays at the start of the object. It is also when a
-  /// constructor makes the object one of this class: once every base is
-  /// made.
+  /// When a constructor makes the object one of this class, for calls of
+  /// virtual functions: before the member of this index, once every base
+  /// is made. (The pointer to the table itself is at offset 0.)
   unsigned getVPtrPosition() const { return getBaseFields().size(); }
   /// A class with a pure virtual function, of its own or of a base, that
   /// nothing overrides: there are no objects of it, only of classes
@@ -1144,6 +1144,11 @@ public:
   bool isAbstract() const { return getPureFunction() != nullptr; }
   bool isVTableBuilt() const { return VTableBuilt; }
   void setVTableBuilt() { VTableBuilt = true; }
+  /// Whether the table is done, and with it the layout (getRecordLayout).
+  bool isLayoutFinal() const { return LayoutFinal; }
+  void setLayoutFinal() { LayoutFinal = true; }
+  /// getRecordLayout's answer, once it is final.
+  mutable const RecordLayout *LayoutCache = nullptr;
   /// "struct Circle final : Shape": no class derives from it.
   bool isFinal() const { return Final; }
   void setFinal() { Final = true; }
@@ -1225,6 +1230,7 @@ private:
   bool Valid = true;
   bool SpecialMembersDeclared = false;
   bool VTableBuilt = false;
+  bool LayoutFinal = false;
   bool Final = false;
   llvm::ArrayRef<const FunctionDecl *> VTable;
   const FunctionDecl *PureFunction = nullptr;

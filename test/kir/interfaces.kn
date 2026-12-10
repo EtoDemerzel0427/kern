@@ -1,9 +1,13 @@
-// KIR of several bases (spec §5.7): a base after the first is a member
-// elsewhere than the start, so converting to it takes its address, a
-// pointer stays null if it was, and a cast back goes out of it.
+// KIR of several bases (spec §5.7): a base after the primary one is a
+// member elsewhere than the start, so converting to it takes its address,
+// a pointer stays null if it was, and a cast back goes out of it. (Data
+// has a table, so it is the primary base, at the start.)
 // RUN: %kernc --dump-kir %s | FileCheck %s
 
-struct Data { int32_t x = 0; };
+struct Data {
+  int32_t x = 0;
+  virtual int32_t id() const { return 0; }
+};
 struct IShape {
   virtual int32_t area() const = 0;
   int32_t twice() const { return area() * 2; }

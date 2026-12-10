@@ -877,7 +877,7 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
   - 类模板里的嵌套类不是模板，但每个实例各有一份：`List<int32_t>::iterator` 和 `List<double>::iterator` 是不同的类型。它看得见模板参数，类名 `List` 在里面指的是 `List<T>`。成员函数和外层类的一样，用到才检查、才生成。
   - 符号名里嵌套类跟在外层类后面：`int32_t geo::Shape::Size::area() const` 是 `_KN3geo_5Shape4Size4areaK`，作参数类型时是 `M` 加外层类再加名字，和类里的枚举一样。
   - 还没有的：类里的类模板（`template<class U> struct X` 写在类里）；类模板的成员（包括嵌套类的成员）在类外定义（Kern 本来就要求类模板的成员函数写在类里）；嵌套类的前置声明 `struct Inner;`（Kern 不需要前置声明）。
-- **`[[no_unique_address]]`** 写在数据成员前面，和 C++20 一样。成员的类型是没有数据的类时（没有成员，或者成员全都是这样不占空间的成员），它不进入对象的布局：`struct Owner { T* p; [[no_unique_address]] D d; };` 在 `D` 没有数据时和一个指针一样大。`std::unique_ptr` 的删除器就是这样放的。这个成员的地址是它后面那个成员的位置，排在最后时是对象的末尾；拷贝、赋值它不读写任何字节，构造函数和析构函数照常调用。类型有数据时这个属性不起作用。单独的一个空类对象仍然占一个字节。和 C++ 的差别：C++ 允许实现忽略这个属性（MSVC 就忽略，要写 `[[msvc::no_unique_address]]`），Kern 规定一定生效。
+- **`[[no_unique_address]]`** 写在数据成员前面，和 C++20 一样，布局和 clang 相同（§5.7）。成员的类型是没有数据的类时（没有成员，或者成员全都是这样不占空间的成员），它不占空间：`struct Owner { T* p; [[no_unique_address]] D d; };` 在 `D` 没有数据时和一个指针一样大，`std::unique_ptr` 的删除器就是这样放的。它放在偏移 0；那里已经有一个同类的对象时（两个同类对象不能在同一个地址），放到已有数据之后。成员的类型有数据时，后面的成员可以放进它末尾的填充里（规则和基类一样，见 §5.7）。拷贝、赋值一个空的成员不读写任何字节，构造函数和析构函数照常调用。单独的一个空类对象仍然占一个字节。和 C++ 的差别：C++ 允许实现忽略这个属性（MSVC 就忽略，要写 `[[msvc::no_unique_address]]`），Kern 规定一定生效。
 
 ### 5.2 构造函数
 
@@ -1024,8 +1024,14 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   - 两个基类有同名成员、派生类自己没有声明时，用到这个名字报**有歧义**，和 C++ 一样；写 `o.IName::id()` 选一个，或者在派生类里声明它。规则就是 C++ 的成员查找：一个类里的声明隐藏它的基类（包括经过虚继承的）里的同名声明。一个函数可以同时覆盖两个接口里同名同参数的虚函数。
   - 一个基类里的函数**不会**覆盖另一个基类里同名同参数的纯虚函数（两者没有关系，和 C++ 一样），这时类仍然是抽象类，要在派生类里覆盖。
   - 虚基类的一个虚函数被两个类分别覆盖（`A : virtual V`、`B : virtual V` 都覆盖 `V::f`），而 `struct AB : A, B` 自己不覆盖时，`AB` 里没有唯一的最终覆盖函数，报错，和 C++ 一样。
-- **布局**：基类按顺序放在派生类对象的开头，然后是派生类自己的成员，最后是所有虚基类，每个一份。所以 `Circle*` 和指向第一个（非虚）基类的指针是同一个地址；指向后面的基类时地址要加上它的偏移，空指针转换后仍是空指针。虚基类的位置取决于整个对象的类（`L` 单独存在时 `V` 紧跟在 `L` 后面，在 `D` 里就在 `R` 后面），所以通过 `L*` 找 `V` 要读虚函数表里记的偏移。这些转换都由编译器完成，和 C++ 一样。空基类不占空间（和 C++ 的空基类优化一样）。
-  - 和 C++（Itanium ABI）不同的地方：类按 C 结构体的规则排列，不复用基类末尾的填充（`struct N : V1 { int32_t n; }`，`V1` 是指针加 `int32_t`，clang 把 `n` 放进 `V1` 末尾的 4 字节空隙，Kern 放在后面），空的虚基类也占一个字节。所以有这种基类时 `sizeof` 会比 clang 大。行为不受影响，Kern 的类本来就不和 C++ 代码共享布局（只有 `extern "C"` 的函数和普通结构体互通）。
+- **布局**：和 clang 在同一个平台上给同样的类的布局完全一样（Itanium C++ ABI），`sizeof`、`alignof` 和每个成员、每个基类的偏移都相同（`test/codegen/run-layout.kn` 对照了 21 个类）。规则（`src/ast/RecordLayout.h`）：
+  - 有表指针的类（§5.7 虚函数）把它放在偏移 0。**主基类**也在偏移 0，和派生类共用这个指针：它是第一个有表指针的非虚基类；没有的话，是一个只有表指针、没有别的数据的虚基类（"几乎为空"），按基类的顺序深度优先找，跳过已经是某个基类的主基类的那些。所以 `struct C : Data, IShape`（`IShape` 有虚函数，`Data` 没有）里 `IShape` 在开头，`Data` 在它后面。
+  - 然后是其余的非虚基类和自己的成员，按声明顺序，各自放在"到目前为止的数据"之后第一个满足对齐的位置。作为基类时，一个类只占它的数据那么多（**dsize**），末尾的填充可以放派生类的成员：`struct A { int64_t x; int32_t y = 0; }; struct B : A { int32_t z; };` 里 `z` 在偏移 12，`sizeof(B)` 是 16。例外是 POD 类：苹果 arm64 上是平凡且标准布局的类（C++11 的 POD），别的平台是 C++03 的 POD（没有用户写的构造函数，没有基类，成员都是 public），和 C 结构体一样不出借末尾填充，这样 C 的 `memcpy` 整个拷贝不会出问题。上面的 `A` 因为成员有默认值，构造函数不平凡，所以不是 POD。
+  - 空类（没有表指针、没有数据）做基类或者 `[[no_unique_address]]` 成员时不占空间，放在偏移 0；那里已经有一个同类的对象时往后挪，因为两个同类对象不能在同一个地址：`struct F : E { E e; int32_t x; }` 里成员 `e` 在偏移 1，`x` 在 4，`sizeof(F)` 是 8。
+  - 最后是虚基类，每个一份，按基类的顺序深度优先排列。虚基类也能放进前面的末尾填充，空的虚基类不占空间。
+  - 拷贝和清零一个类的对象只写它的 dsize 个字节：这个对象可能是一个基类或者 `[[no_unique_address]]` 成员，末尾的填充里是别的成员。
+  - 所以 `Circle*` 和指向主基类（以及偏移 0 处的其他基类）的指针是同一个地址；指向别的基类时地址要加上它的偏移，空指针转换后仍是空指针。虚基类的位置取决于整个对象的类（`L` 单独存在时 `V` 紧跟在 `L` 后面，在 `D` 里就在 `R` 后面），所以通过 `L*` 找 `V` 要读虚函数表里记的偏移。这些转换都由编译器完成，和 C++ 一样。
+  - LLVM 类型按这些偏移生成，空隙用字节数组填，LLVM 自己的对齐规则放不到那个位置时用 packed 结构体，和 clang 的做法一样（`test/codegen/run-layout-virtual.kn`）。
 - **名字查找和 C++ 一样**：基类的成员（数据成员、成员函数、静态成员、成员类型）也是派生类的成员。派生类里声明了同名成员，就把基类里所有同名的都**隐藏**，包括重载。只有赋值运算符例外：每个类都有自己的赋值运算符（写了的或自动生成的），不会用到基类的。
   - 基类是类模板的实例时（`template<typename T> struct Labeled : Box<T>`），基类的成员不用写 `this->` 就能用。C++ 要求写 `this->get()` 或 `typename Box<T>::value_type`，因为它在实例化之前就要检查模板；Kern 的模板在实例化时才检查，这时基类已经确定了，所以直接找得到。基类是模板参数本身（`template<typename B> struct Mixin : B`）时，基类的成员类型仍然要写 `typename B::X`：解析器靠名字判断哪些是类型，不知道 `B` 里有什么。
   - 基类在另一个模块里时，成员类型要带上类名写（`geom::Shape::Kind`），原因同上。
@@ -1048,7 +1054,8 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   - **构造和析构期间**，对象是正在构造或析构的那个类，和 C++ 一样：`Shape` 的构造函数里调用虚函数，执行的是 `Shape` 的版本，不是 `Circle` 的。调用的是纯虚函数时，程序打印一条消息后终止（C++ 是未定义行为）。
   - `Shape::area()`、`s.Shape::area()` 这种带类名的调用不经过虚函数表，直接调用那个类的函数，和 C++ 一样。`s.X::f()` 里的 `X` 必须是对象的类或它的基类；基类是类模板的实例时只写模板名（`this->Source::next()`）。
   - 不能是虚函数的：构造函数、静态成员函数、成员函数模板（每个实例都要在表里占一个位置，但做表的时候不知道会有哪些实例）。union 不能有虚函数。纯虚析构函数不支持：有纯虚函数的类本来就是抽象类，它的析构函数总要有函数体。
-- **实现**：和 C++ 的通常做法（Itanium ABI）一样，每个有虚函数或虚基类的对象里有一个指针，指向它的类的虚函数表。这个指针放在引入它的那个类里，所有基类之后、自己的成员之前；派生类和第一个基类（不是虚基类、并且有表指针时，叫**主基类**）共用这一个指针，所以单继承时 `sizeof` 只多 8 字节。表里第 0 项是析构函数，之后依次是主基类的表（被覆盖的项换成覆盖函数）、本类新加的虚函数（包括只覆盖了其他基类的函数的那些，这样通过派生类调用时也能找到）。表前面一个字记录这个指针离整个对象的起点有多远，`dynamic_cast<void*>` 读它；再往前，每个虚基类一个字，记录它离这个指针多远。
+- **实现**：和 C++ 的通常做法（Itanium ABI）一样，每个有虚函数或虚基类的对象里有一个指针，指向它的类的虚函数表。这个指针在对象的偏移 0；派生类和主基类（见上面的布局）共用这一个指针，所以单继承时 `sizeof` 只多 8 字节。构造函数仍然在所有基类构造完之后、构造自己的成员之前把它改成指向本类的表。表里第 0 项是析构函数，之后依次是主基类的表（被覆盖的项换成覆盖函数）、本类新加的虚函数（包括只覆盖了其他基类的函数的那些，这样通过派生类调用时也能找到）。表前面一个字记录这个指针离整个对象的起点有多远，`dynamic_cast<void*>` 读它；再往前，每个虚基类一个字，记录它离这个指针多远。
+  - 主基类是虚基类时，它只在这个类自己的完整对象里（或者没有别的类先占用它时）和这个类共用指针；在更大的对象里它可能在别处，有自己的指针。所以它像其他虚基类一样有自己的表和 VTT 项，两者在同一个地址时，写进去的是共用它的那个类的表，那张表的开头就是它的表。
   - 对象里每个不是主基类的、有表指针的基类（包括虚基类）都有自己的表指针，指向派生类为它生成的一张表：布局是那个基类自己的表，内容是这个对象里最终覆盖它们的函数（`src/ast/Subobjects.h` 按 C++ 的规则对每一份基类分别算）。这些函数要的 `this` 是覆盖它的那个类的地址，不是这个基类的地址，所以表里放的是调整 `this` 再跳过去的小函数（thunk）。每个类的表是为它自己的完整对象生成的，调整量都是常数，不需要 Itanium 的"vcall offset"。
   - 构造函数在所有基类构造完、成员构造前，把对象里所有的表指针都设成本类的；析构函数在开始时也这样做。
   - 有虚基类的类，每个构造函数和析构函数生成两个版本（Itanium 的 C1/C2、D1/D2）：构造整个对象的版本构造和析构虚基类；作为别的对象的基类时用的版本不碰虚基类，多一个参数，指向 **VTT**。这时虚基类在对象里的位置不是它自己的类决定的，所以构造期间要用的表（"`L` 在 `D` 里"的构造表：`L` 的函数，`D` 的偏移）由整个对象的类生成，放在 VTT 里一层层传下去。KIR 里这两个版本分别是 `func f` 和 `func f base`，后者调用时写成 `call base`（`test/kir/virtual-bases.kn`）。
@@ -1144,7 +1151,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **求值顺序全部从左到右**，包括函数参数和二元运算的两个操作数。
 - **条件必须是 `bool`**：`if (p)`、`while (n)` 都不允许，要写 `if (p != nullptr)`、`while (n != 0)`。`!` 也只能作用于 `bool`，`!p`（`p` 是指针）不允许。
 - **赋值不能直接作为条件**：`if (a = b)` 报错。其他地方赋值仍然是表达式，`a = b = c` 可以用。
-- `sizeof(T)`、`alignof(T)` 和 C++ 一样，类型是 `size_t`。类的布局和等价的 C 结构体相同；没有成员的类占 1 个字节。目前只能写类型，`sizeof(表达式)` 还没有实现。
+- `sizeof(T)`、`alignof(T)` 和 C++ 一样，类型是 `size_t`，类的布局和 clang 给的相同（§5.7）；没有成员的类占 1 个字节。目前只能写类型，`sizeof(表达式)` 还没有实现。
 - `c ? a : b` 的两个分支必须是同一类型（指针和 `nullptr` 除外）。两个分支都是同一类型的左值时结果是左值，否则是右值，和 C++ 一样。`const T& max(const T& a, const T& b) { return a < b ? b : a; }` 靠的就是这一条：结果如果是右值，返回的就是临时对象的引用。
 - `T(x)` 在 `T` 不是类类型时是显式转换，等于 `static_cast<T>(x)`。模板里写 `T(1)`，`T` 是 `double` 或者是一个有构造函数的类都能用。
 
@@ -1797,7 +1804,7 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 
 - `extern "C"` 声明的函数按 C ABI 调用，只有这种声明可以带 `...`。
 - `export extern "C"` 定义的函数按 C ABI 导出，名字不做修饰。
-- 类的布局按成员声明顺序；只要成员类型兼容，就能和 C 结构体对应上。
+- 类的布局和 clang 相同（§5.7）。没有基类和虚函数的 POD 类按成员声明顺序排列，只要成员类型兼容，就能和 C 结构体对应上。
 - 普通 Kern 函数的名字修饰方案由编译器自己定。
 
 ---
@@ -2032,7 +2039,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M6b | 标准库还缺的三个语言特性：成员函数模板和构造函数模板（§8.6 末尾，**已完成**：`emplace_back`、`emplace`、`try_emplace`、`optional::emplace`，`optional` 和 `expected` 的转换构造函数；`optional::transform` 要推导返回类型，不在这里）；`std::initializer_list` 和 `T x = {a, b, c};`（§3.2 的 ③，**已完成**：`vector`、`string`、`unordered_map` 的列表构造函数）；`std::array<T, N>` 和 `std::span`（§4.5，**已完成**） | `std::vector<std::string> v = {"a", "b"}; v.emplace_back(3, 'x');`。成员函数模板：`test/codegen/run-member-templates.kn`、`run-std-emplace.kn`、`test/sema/member-templates.kn`，跨模块和增量：`test/modules/member-templates.kn`。构造函数模板：`test/codegen/run-constructor-templates.kn`、`run-std-converting.kn`、`test/sema/constructor-templates.kn`、`test/modules/constructor-templates.kn`。列表：`test/codegen/run-initializer-list.kn`、`run-initializer-list-rules.kn`、`test/sema/initializer-list.kn`。`array` 和 `span`：`test/codegen/run-std-array.kn`、`run-std-array-rules.kn`、`run-std-array-checks.kn`、`run-std-span.kn`、`test/sema/std-array.kn`、`std-span.kn`、`test/modules/std-array.kn` |
 | M7（已完成） | 返回类型推导（§6，**已完成**）、lambda（§6.1，**已完成**）、函数指针（§4.3，**已完成**）、类模板偏特化（§8.3，**已完成**）、`std::function`（§6.1，**已完成**）、算法（§4.5，**已完成**）、`decltype`（§4.7，**已完成**）、成员函数的引用限定（§5.1，**已完成**）、`optional`/`expected` 的 `transform`、`and_then`、`or_else`、`transform_error`（§9，**已完成**） | `std::sort(v, [](const auto& a, const auto& b) { return a < b; })`。返回类型推导：`test/codegen/run-deduced-return.kn`、`test/sema/deduced-return.kn`、`test/modules/deduced-return.kn`。lambda：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`、`test/sema/lambda.kn`、`test/parse/lambda.kn`、`test/modules/lambda.kn`。函数指针：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`、`test/modules/function-pointer.kn`。偏特化：`test/codegen/run-partial-specialization.kn`、`test/sema/partial-specialization.kn`、`test/parse/partial-specialization.kn`、`test/modules/partial-specialize.kn`。`std::function`：`test/codegen/run-function.kn`、`run-function-empty.kn`、`test/sema/function.kn`。算法：`test/codegen/run-algorithm.kn`、`test/sema/algorithm.kn`、`test/parse/local-hides-template.kn`。`decltype`：`test/codegen/run-decltype.kn`、`run-decltype-order.kn`、`run-decltype-auto.kn`、`test/sema/decltype.kn`、`test/modules/decltype.kn`。引用限定：`test/codegen/run-ref-qualifiers.kn`、`test/sema/ref-qualifiers.kn`。组合操作：`test/codegen/run-optional-monadic.kn`、`test/sema/optional-monadic.kn` |
 | 类的基础（已完成，M7 之后） | 成员类型别名、嵌套类、静态成员、`mutable`、`friend`（§5）；`constinit`、函数里的 `static` 局部变量（§3.3）；默认参数、`= delete`（§6）、委托构造（§5.2） | `test/codegen/run-static-members.kn`、`run-mutable.kn`、`run-friends.kn`、`run-constinit.kn`、`run-static-locals.kn`、`run-static-local-threads.kn`、`run-default-args.kn`、`run-deleted-functions.kn`、`run-delegating-constructors.kn`；`test/sema` 和 `test/modules` 下同名的测试；`test/kir/static-locals.kn` |
-| M8（已完成） | 继承（§5.7）：多重继承（每个基类都可以有数据，同一个类可以出现多次，C++ 的歧义规则）、虚继承（共用的虚基类、两个版本的构造和析构函数、VTT 和构造表）；布局、名字查找、隐藏和歧义、protected、构造和析构顺序、向上和向下转换（指针和引用）、显式切片、`dynamic_cast<void*>`；虚函数：`override`/`final`、纯虚函数和抽象类、自动的虚析构函数、协变返回、构造和析构期间的调用、带类名的非虚调用；`unique_ptr<Derived>` 转 `unique_ptr<Base>` | `std::vector<std::unique_ptr<Shape>>`。继承：`test/codegen/run-inheritance.kn`、`test/sema/inheritance.kn`、`test/parse/class-errors.kn`、`test/modules/inheritance.kn`。虚函数：`test/codegen/run-virtual.kn`、`run-pure-virtual.kn`、`test/sema/virtual.kn`、`test/parse/virtual-errors.kn`、`test/kir/virtual.kn`，跨模块和增量：`test/modules/virtual.kn`。接口：`test/codegen/run-interfaces.kn`、`test/sema/interfaces.kn`、`test/kir/interfaces.kn`、`test/modules/interfaces.kn`。多重继承和虚继承：`test/codegen/run-multiple-bases.kn`、`run-virtual-bases.kn`、`run-virtual-bases-copy.kn`、`run-virtual-bases-nested.kn`、`run-covariant.kn`、`test/sema/virtual-bases.kn`、`test/kir/virtual-bases.kn`、`test/modules/virtual-bases.kn` |
+| M8（已完成） | 继承（§5.7）：多重继承（每个基类都可以有数据，同一个类可以出现多次，C++ 的歧义规则）、虚继承（共用的虚基类、两个版本的构造和析构函数、VTT 和构造表）；布局、名字查找、隐藏和歧义、protected、构造和析构顺序、向上和向下转换（指针和引用）、显式切片、`dynamic_cast<void*>`；虚函数：`override`/`final`、纯虚函数和抽象类、自动的虚析构函数、协变返回、构造和析构期间的调用、带类名的非虚调用；`unique_ptr<Derived>` 转 `unique_ptr<Base>` | `std::vector<std::unique_ptr<Shape>>`。继承：`test/codegen/run-inheritance.kn`、`test/sema/inheritance.kn`、`test/parse/class-errors.kn`、`test/modules/inheritance.kn`。虚函数：`test/codegen/run-virtual.kn`、`run-pure-virtual.kn`、`test/sema/virtual.kn`、`test/parse/virtual-errors.kn`、`test/kir/virtual.kn`，跨模块和增量：`test/modules/virtual.kn`。接口：`test/codegen/run-interfaces.kn`、`test/sema/interfaces.kn`、`test/kir/interfaces.kn`、`test/modules/interfaces.kn`。多重继承和虚继承：`test/codegen/run-multiple-bases.kn`、`run-virtual-bases.kn`、`run-virtual-bases-copy.kn`、`run-virtual-bases-nested.kn`、`run-covariant.kn`、`test/sema/virtual-bases.kn`、`test/kir/virtual-bases.kn`、`test/modules/virtual-bases.kn`。和 clang 相同的布局：`test/codegen/run-layout.kn`、`run-layout-virtual.kn` |
 
 ---
 

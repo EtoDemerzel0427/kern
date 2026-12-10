@@ -33,7 +33,9 @@ public:
     const FieldDecl *Via = nullptr;
     bool Virtual = false;
     /// Whether the node has a pointer to a table of its own, rather than
-    /// sharing that of the class it is the primary base of.
+    /// sharing that of the class it is the primary base of (one that is
+    /// not virtual: a virtual primary base shares it in some objects only,
+    /// so it counts as having its own; see tableNode).
     bool OwnVPtr = false;
     /// For each base member of Class, in order: the node it is (-1 for
     /// one not resolved).
@@ -53,9 +55,14 @@ public:
   void nodesOf(const RecordDecl *C, llvm::SmallVectorImpl<int> &Out) const;
   /// The node of virtual base V; -1 if V is not one.
   int virtualBase(const RecordDecl *V) const;
-  /// The node of class C reached from N through primary bases only (N
-  /// itself if it is of class C); -1 if there is none.
+  /// Where node N is in an object of the graph's class (RecordLayout).
+  uint64_t offset(int N) const;
+  /// The node of class C reached from N through primary bases only, a
+  /// virtual one too (N itself if it is of class C); -1 if there is none.
   int primaryDescendant(int N, const RecordDecl *C) const;
+  /// The node of the primary base of N's class, a virtual one too; -1 for
+  /// none.
+  int primaryBaseOf(int N) const;
   /// The node whose pointer to a table N uses: N, or the class N is the
   /// primary base of, and so on up.
   int vptrOwner(int N) const;
@@ -137,6 +144,13 @@ void getVTTEntries(const SubobjectGraph &X,
 /// Node K of Sub, the graph of the class of node N of G, as a node of G.
 int mapSubobject(const SubobjectGraph &G, int N, const SubobjectGraph &Sub,
                  int K);
+/// The node of Sub whose table the pointer of node K of Sub holds, when
+/// the object of Sub's class is the one at node N of G: K, unless K is a
+/// virtual base that is the primary base of another node of Sub at the
+/// same place in G. That one's table starts with K's, and the two share
+/// the pointer.
+int tableNode(const SubobjectGraph &G, int N, const SubobjectGraph &Sub,
+              int K);
 /// Every function the tables of X name, its own and the construction
 /// tables of its bases.
 void getTableFunctions(const RecordDecl *X,

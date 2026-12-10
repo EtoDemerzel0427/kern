@@ -2,6 +2,7 @@
 
 #include "ast/Decl.h"
 #include "ast/Mangle.h"
+#include "ast/RecordLayout.h"
 #include "ast/Subobjects.h"
 #include "ast/Type.h"
 #include "kir/KIR.h"
@@ -44,16 +45,32 @@ private:
   /// only: i1 as a value, a whole byte in memory, which is the C ABI.
   /// A class has a memory type and no value type.
   llvm::Type *memoryType(QualType T);
+  /// A class as an LLVM struct: the elements are at the offsets the front
+  /// end gave (RecordLayout), with arrays of bytes for the gaps; packed
+  /// when LLVM's own alignment would put them elsewhere.
+  struct LoweredRecord {
+    llvm::StructType *Ty = nullptr;
+    /// For each member of the class: its element, or -1 for a member
+    /// that takes no room or is a virtual base.
+    llvm::SmallVector<int, 8> FieldElements;
+    /// For each virtual base (RecordDecl::getVirtualBases): its element
+    /// in the whole object, or -1.
+    llvm::SmallVector<int, 2> VBaseElements;
+  };
+  const LoweredRecord &lowerRecord(const RecordDecl *R, bool AsBase);
   /// The type of a whole object of class R.
-  llvm::StructType *recordType(const RecordDecl *R);
-  /// The type of R as a base: without its virtual bases, which the whole
-  /// object has after it (spec §5.7). recordType for a class without.
-  llvm::StructType *baseType(const RecordDecl *R);
-  /// Which element of recordType(R) a member is: members that take no
-  /// room (FieldDecl::takesNoRoom) are not in it.
-  unsigned elementIndex(const RecordDecl *R, unsigned Field);
+  llvm::StructType *recordType(const RecordDecl *R) {
+    return lowerRecord(R, false).Ty;
+  }
+  /// The type of R as a base: without its virtual bases and its tail
+  /// padding, where the class derived from it may have members.
+  llvm::StructType *baseType(const RecordDecl *R) {
+    return lowerRecord(R, true).Ty;
+  }
   /// How far into an object of R a member is.
   uint64_t fieldOffset(const RecordDecl *R, unsigned Field);
+  llvm::Constant *recordConstant(const ConstValue *V, const RecordDecl *R,
+                                 bool AsBase);
 
   //===--- Virtual functions (spec §5.7) ----------------------------------===//
 
@@ -74,11 +91,6 @@ private:
                            const SubobjectGraph &Sub, int K);
   /// The VTT of X (Subobjects.h).
   llvm::GlobalVariable *getVTT(const RecordDecl *X);
-  /// How far into a whole object of G's class node N is.
-  uint64_t nodeOffset(const SubobjectGraph &G, int N);
-  /// How far node N is from the top of the tree it is in: the object, or
-  /// a virtual base, which Top is set to.
-  uint64_t offsetInTree(const SubobjectGraph &G, int N, int &Top);
   /// A function that calls Target with 'this' moved by Delta bytes and,
   /// if Ret is not null, its result converted to a pointer or reference
   /// to class Ret: what the table of a base elsewhere than the start of
@@ -93,10 +105,6 @@ private:
   /// The version of a constructor or destructor of a class with virtual
   /// bases for a base of a bigger object: it takes the VTT after 'this'.
   llvm::Function *getBaseVariant(const FunctionDecl *F);
-  /// The address of the pointer to the table in an object of class R.
-  llvm::Value *vptrAddress(llvm::Value *Object, const RecordDecl *R);
-  llvm::Value *vptrAddress(llvm::IRBuilder<> &IRB, llvm::Value *Object,
-                           const RecordDecl *R);
   /// What the slot of a pure virtual function points to: it stops the
   /// program. Only a call from the constructor or destructor of an
   /// abstract class gets there.
@@ -193,8 +201,8 @@ private:
   std::unique_ptr<llvm::Module> M;
   llvm::IRBuilder<> B;
 
-  llvm::DenseMap<const RecordDecl *, llvm::StructType *> RecordTypes;
-  llvm::DenseMap<const RecordDecl *, llvm::StructType *> CompleteTypes;
+  llvm::DenseMap<const RecordDecl *, LoweredRecord> BaseTypes;
+  llvm::DenseMap<const RecordDecl *, LoweredRecord> CompleteTypes;
   bool StrictAliasing;
   llvm::MDNode *ByteNode = nullptr;
   llvm::StringMap<llvm::MDNode *> ScalarNodes;
@@ -245,76 +253,125 @@ llvm::Type *CodeGen::memoryType(QualType T) {
   return T && T->isBool() ? B.getInt8Ty() : valueType(T);
 }
 
-// A class becomes an LLVM struct with one element per member, in declaration
-// order. LLVM computes offsets and padding from the target's data layout,
-// using the same rules as C, so the layout matches the equivalent C struct.
-llvm::StructType *CodeGen::recordType(const RecordDecl *R) {
-  if (!R->hasVirtualBases())
-    return baseType(R);
-  llvm::StructType *&Ty = CompleteTypes[R];
-  if (Ty)
-    return Ty;
-  // The class as a base, then each virtual base as a base.
-  llvm::SmallVector<llvm::Type *, 4> Elements = {baseType(R)};
+const CodeGen::LoweredRecord &CodeGen::lowerRecord(const RecordDecl *R,
+                                                  bool AsBase) {
+  const RecordLayout &L = getRecordLayout(R);
+  // As a base, a class without virtual bases and without tail padding to
+  // lend is the same as a whole object.
+  if (AsBase && (R->isUnion() || (!R->hasVirtualBases() &&
+                                  (L.NVSize == L.Size || L.NVSize == 0))))
+    AsBase = false;
+  auto &Cache = AsBase ? BaseTypes : CompleteTypes;
+  if (auto Found = Cache.find(R); Found != Cache.end())
+    return Found->second;
+  const llvm::DataLayout &DL = M->getDataLayout();
+  LoweredRecord Out;
+  Out.FieldElements.assign(R->getFields().size(), -1);
   llvm::SmallVector<const RecordDecl *, 4> Virtual;
   R->getVirtualBases(Virtual);
-  for (const RecordDecl *V : Virtual)
-    Elements.push_back(baseType(V));
-  llvm::StructType *Result =
-      llvm::StructType::create(Context, Elements, getStructName(R));
-  assert(M->getDataLayout().getTypeAllocSize(Result) ==
-             getLayout(R->getType()).Size &&
-         "the front end and LLVM lay the class out differently");
-  CompleteTypes[R] = Result;
-  return Result;
-}
-
-llvm::StructType *CodeGen::baseType(const RecordDecl *R) {
-  llvm::StructType *&Ty = RecordTypes[R];
-  if (Ty)
-    return Ty;
-  // Sema rejected classes that contain themselves, so this recursion ends.
+  Out.VBaseElements.assign(Virtual.size(), -1);
+  uint64_t Size = AsBase ? L.NVSize : L.Size;
   llvm::SmallVector<llvm::Type *, 8> Elements;
+  bool Packed = false;
   if (R->isUnion()) {
     // The members share the storage, so there is nothing to list: the
     // type only has to have the size and the alignment. Each access
     // says what it reads or writes.
-    TypeLayout L = getLayout(R->getType());
     Elements.push_back(llvm::ArrayType::get(B.getIntNTy(L.Align * 8),
                                             L.Size / L.Align));
   } else {
+    struct Piece {
+      uint64_t Offset;
+      llvm::Type *Ty;
+      int Field = -1, VBase = -1;
+    };
+    llvm::SmallVector<Piece, 8> Pieces;
+    if (L.HasVPtr)
+      Pieces.push_back({0, B.getPtrTy()});
     llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
-    for (size_t I = 0; I <= Fields.size(); ++I) {
-      // The pointer to the table of virtual functions, after the base.
-      if (R->introducesVPtr() && I == R->getVPtrPosition())
-        Elements.push_back(B.getPtrTy());
-      if (I == Fields.size())
-        break;
+    // Sema rejected classes that contain themselves, so the recursion ends.
+    for (size_t I = 0; I != Fields.size(); ++I) {
       const FieldDecl *F = Fields[I];
-      if (F->isArray() && !F->takesNoRoom()) // std::array's elements
-        Elements.push_back(
-            llvm::ArrayType::get(memoryType(F->getType()), F->getCount()));
-      else if (F->isBase() && !F->takesNoRoom() && RecordDecl::classOf(F))
-        Elements.push_back(baseType(RecordDecl::classOf(F)));
-      else if (!F->takesNoRoom())
-        Elements.push_back(memoryType(F->getType()));
+      if (F->isVirtualBase() || F->takesNoRoom() || !F->getType())
+        continue;
+      const RecordDecl *C =
+          F->getType()->isRecord() ? F->getType()->getRecordDecl() : nullptr;
+      llvm::Type *Ty;
+      if (F->isBase()) {
+        if (!C || isEmptyClass(F->getType()))
+          continue;
+        Ty = baseType(C);
+      } else if (F->isArray()) { // std::array's elements
+        Ty = llvm::ArrayType::get(memoryType(F->getType()), F->getCount());
+      } else if (F->isNoUniqueAddress() && C) {
+        Ty = baseType(C); // what comes after may be in its tail padding
+      } else {
+        Ty = memoryType(F->getType());
+      }
+      Pieces.push_back({L.FieldOffsets[I], Ty, int(I)});
+    }
+    if (!AsBase)
+      for (size_t K = 0; K != Virtual.size(); ++K)
+        if (!isEmptyClass(Virtual[K]->getType()))
+          Pieces.push_back(
+              {L.getVBaseOffset(Virtual[K]), baseType(Virtual[K]), -1, int(K)});
+    llvm::stable_sort(Pieces, [](const Piece &X, const Piece &Y) {
+      return X.Offset < Y.Offset;
+    });
+    // The elements, with LLVM's alignment or none; false if LLVM would
+    // not put them where they are.
+    auto Build = [&](bool AsPacked) {
+      Elements.clear();
+      Out.FieldElements.assign(Fields.size(), -1);
+      Out.VBaseElements.assign(Virtual.size(), -1);
+      uint64_t At = 0, MaxAlign = 1;
+      auto Pad = [&](uint64_t N) {
+        if (N)
+          Elements.push_back(llvm::ArrayType::get(B.getInt8Ty(), N));
+        At += N;
+      };
+      for (const Piece &P : Pieces) {
+        // A virtual base that is nothing but a pointer to a table, the
+        // primary base of the one already there: that pointer is its.
+        if (P.VBase >= 0 && P.Offset < At && isNearlyEmpty(Virtual[P.VBase]))
+          continue;
+        uint64_t A = AsPacked ? 1 : DL.getABITypeAlign(P.Ty).value();
+        if (P.Offset < At || P.Offset % A)
+          return false;
+        if (llvm::alignTo(At, A) != P.Offset)
+          Pad(P.Offset - At);
+        At = P.Offset;
+        if (P.Field >= 0)
+          Out.FieldElements[P.Field] = Elements.size();
+        else if (P.VBase >= 0)
+          Out.VBaseElements[P.VBase] = Elements.size();
+        Elements.push_back(P.Ty);
+        At += DL.getTypeAllocSize(P.Ty);
+        MaxAlign = std::max(MaxAlign, A);
+      }
+      if (At > Size || Size % MaxAlign)
+        return false;
+      // An object takes at least one byte (spec §5.1).
+      if (Elements.empty() && Size <= 1)
+        Elements.push_back(B.getInt8Ty());
+      else if (llvm::alignTo(At, MaxAlign) != Size) // LLVM's own padding
+        Pad(Size - At);
+      return true;
+    };
+    if (!Build(false)) {
+      Packed = true;
+      bool Fits = Build(true);
+      assert(Fits && "members overlap");
+      (void)Fits;
     }
   }
-  // An object takes at least one byte (spec §5.1).
-  if (Elements.empty())
-    Elements.push_back(B.getInt8Ty());
-  llvm::StructType *Result = llvm::StructType::create(
-      Context, Elements,
-      getStructName(R) + (R->hasVirtualBases() ? ".base" : ""));
-  // sizeof and alignof were answered by the front end.
-  assert(M->getDataLayout().getTypeAllocSize(Result) ==
-             getBaseLayout(R).Size &&
-         M->getDataLayout().getABITypeAlign(Result).value() ==
-             getBaseLayout(R).Align &&
+  Out.Ty = llvm::StructType::create(Context, Elements,
+                                    getStructName(R) + (AsBase ? ".base" : ""),
+                                    Packed);
+  assert(DL.getTypeAllocSize(Out.Ty) == std::max<uint64_t>(Size, 1) &&
          "the front end and LLVM lay the class out differently");
   // Look the slot up again: the recursion above may have grown the map.
-  RecordTypes[R] = Result;
-  return Result;
+  return Cache[R] = std::move(Out);
 }
 
 llvm::Value *CodeGen::emitLoad(llvm::Value *Addr, QualType T,
@@ -379,56 +436,6 @@ llvm::MDNode *CodeGen::scalarNode(QualType T) {
   return Node;
 }
 
-unsigned CodeGen::elementIndex(const RecordDecl *R, unsigned Field) {
-  unsigned Index = 0;
-  for (unsigned I = 0; I != Field; ++I)
-    Index += !R->getFields()[I]->takesNoRoom();
-  if (R->introducesVPtr() && Field >= R->getVPtrPosition())
-    ++Index;
-  return Index;
-}
-
-llvm::Value *CodeGen::vptrAddress(llvm::Value *Object, const RecordDecl *R) {
-  return vptrAddress(B, Object, R);
-}
-
-llvm::Value *CodeGen::vptrAddress(llvm::IRBuilder<> &IRB, llvm::Value *Object,
-                                  const RecordDecl *R) {
-  // The primary base is at the start of the object, so the pointer is
-  // where the first class in the chain that has one has it.
-  while (!R->introducesVPtr())
-    R = R->getPrimaryBase();
-  unsigned Index = 0;
-  for (unsigned I = 0; I != R->getVPtrPosition(); ++I)
-    Index += !R->getFields()[I]->takesNoRoom();
-  return IRB.CreateStructGEP(baseType(R), Object, Index, "vptr");
-}
-
-uint64_t CodeGen::offsetInTree(const SubobjectGraph &G, int N, int &Top) {
-  uint64_t Offset = 0;
-  while (G[N].Parent >= 0) {
-    Offset += fieldOffset(G[G[N].Parent].Class, G[N].Via->getIndex());
-    N = G[N].Parent;
-  }
-  Top = N;
-  return Offset;
-}
-
-uint64_t CodeGen::nodeOffset(const SubobjectGraph &G, int N) {
-  int Top;
-  uint64_t Offset = offsetInTree(G, N, Top);
-  if (Top == 0)
-    return Offset;
-  // A virtual base: an element of the whole object, after the class.
-  const RecordDecl *X = G.getClass();
-  llvm::SmallVector<const RecordDecl *, 4> Virtual;
-  X->getVirtualBases(Virtual);
-  unsigned K = llvm::find(Virtual, G[Top].Class) - Virtual.begin();
-  return Offset + M->getDataLayout()
-                      .getStructLayout(recordType(X))
-                      ->getElementOffset(1 + K);
-}
-
 llvm::Constant *CodeGen::getVTable(const RecordDecl *R, int Node) {
   SubobjectGraph G(R);
   return getTable(G, 0, G, Node);
@@ -447,8 +454,8 @@ llvm::Constant *CodeGen::getTable(const SubobjectGraph &X, int C,
   llvm::GlobalVariable *V = M->getGlobalVariable(Name, true);
   if (!V) {
     int At = mapSubobject(X, C, Sub, K);
-    int64_t Here = nodeOffset(X, At);
-    int64_t Start = nodeOffset(X, C);
+    int64_t Here = X.offset(At);
+    int64_t Start = X.offset(C);
     const RecordDecl *Cls = Sub[K].Class;
     // Before the functions: where each virtual base of the class is, the
     // last first, then how far the object starts before this pointer.
@@ -457,7 +464,7 @@ llvm::Constant *CodeGen::getTable(const SubobjectGraph &X, int C,
     llvm::SmallVector<llvm::Constant *, 4> VBases;
     for (const RecordDecl *Base : llvm::reverse(Order))
       VBases.push_back(B.getInt64(
-          int64_t(nodeOffset(X, X.virtualBase(Base))) - Here));
+          int64_t(X.offset(X.virtualBase(Base))) - Here));
     llvm::SmallVector<VTableSlot, 8> Table;
     getTableSlots(Sub, K, Table);
     llvm::SmallVector<llvm::Constant *, 8> Slots;
@@ -469,7 +476,7 @@ llvm::Constant *CodeGen::getTable(const SubobjectGraph &X, int C,
       // The function wants 'this' where its class is; a caller through
       // the slot may want the result as a base of what it returns.
       int64_t Delta =
-          int64_t(nodeOffset(X, mapSubobject(X, C, Sub, S.Final.Node))) - Here;
+          int64_t(X.offset(mapSubobject(X, C, Sub, S.Final.Node))) - Here;
       const RecordDecl *Ret = nullptr;
       if (!S.Final.Fn->isDestructor() &&
           returnNeedsAdjustment(S.Final.Fn->getReturnType(),
@@ -517,7 +524,7 @@ llvm::GlobalVariable *CodeGen::getVTT(const RecordDecl *X) {
   llvm::SmallVector<llvm::Constant *, 8> Tables;
   for (auto [N, K] : Entries) {
     SubobjectGraph Sub(G[N].Class);
-    Tables.push_back(getTable(G, N, Sub, K));
+    Tables.push_back(getTable(G, N, Sub, tableNode(G, N, Sub, K)));
   }
   auto *Ty = llvm::ArrayType::get(B.getPtrTy(), Tables.size());
   auto *V = new llvm::GlobalVariable(*M, Ty, /*isConstant=*/true,
@@ -546,7 +553,7 @@ llvm::Value *CodeGen::emitBaseConversion(llvm::IRBuilder<> &IRB,
     C->getVBaseTableOrder(Order);
     unsigned K = llvm::find(Order, RecordDecl::classOf(F)) - Order.begin();
     llvm::Value *Table =
-        IRB.CreateLoad(IRB.getPtrTy(), vptrAddress(IRB, P, C), "vtable");
+        IRB.CreateLoad(IRB.getPtrTy(), P, "vtable");
     llvm::Value *Offset = IRB.CreateLoad(
         IRB.getInt64Ty(),
         IRB.CreateConstInBoundsGEP1_64(IRB.getInt64Ty(), Table,
@@ -616,26 +623,18 @@ llvm::Function *CodeGen::getThunk(const FunctionDecl *Target, int64_t Delta,
 }
 
 uint64_t CodeGen::fieldOffset(const RecordDecl *R, unsigned Field) {
-  const llvm::StructLayout *Layout =
-      M->getDataLayout().getStructLayout(baseType(R));
-  // A member that takes no room is where the one after it starts.
-  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
-  while (Field != Fields.size() && Fields[Field]->takesNoRoom())
-    ++Field;
-  if (Field == Fields.size())
-    return isEmptyClass(R->getType()) ? 0 : Layout->getSizeInBytes();
-  return Layout->getElementOffset(elementIndex(R, Field));
+  return R->isUnion() ? 0 : getRecordLayout(R).FieldOffsets[Field];
 }
 
 llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
   auto Found = RecordNodes.find(R);
   if (Found != RecordNodes.end())
     return Found->second;
-  const llvm::StructLayout *Layout =
-      M->getDataLayout().getStructLayout(baseType(R));
   llvm::SmallVector<std::pair<llvm::MDNode *, uint64_t>, 8> Members;
   for (size_t I = 0; I != R->getFields().size(); ++I) {
-    if (R->getFields()[I]->takesNoRoom())
+    if (R->getFields()[I]->takesNoRoom() ||
+        (R->getFields()[I]->isBase() &&
+         isEmptyClass(R->getFields()[I]->getType())))
       continue;
     QualType T = R->getFields()[I]->getType();
     // What is in a union is not known: it may be anything.
@@ -648,7 +647,7 @@ llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
                                      ? byteNode()
                                      : recordNode(T->getRecordDecl());
     if (Member)
-      Members.push_back({Member, Layout->getElementOffset(elementIndex(R, I))});
+      Members.push_back({Member, fieldOffset(R, I)});
   }
   llvm::MDNode *Node =
       Members.empty() ? nullptr
@@ -696,35 +695,46 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
     G->setAlignment(llvm::Align(1));
     return G;
   }
-  case ConstValue::Aggregate: {
-    llvm::SmallVector<llvm::Constant *, 8> Members;
-    llvm::ArrayRef<FieldDecl *> Fields = T->getRecordDecl()->getFields();
-    for (size_t I = 0; I != Fields.size(); ++I) {
-      if (Fields[I]->takesNoRoom())
-        continue;
-      QualType FT = Fields[I]->getType();
-      if (!Fields[I]->isArray()) {
-        Members.push_back(constantOf(V->Members[I], FT));
-        continue;
-      }
-      // std::array's elements.
-      auto *Array =
-          llvm::ArrayType::get(memoryType(FT), Fields[I]->getCount());
-      const ConstValue *All = V->Members[I];
-      if (All->TheKind == ConstValue::Zero) {
-        Members.push_back(llvm::Constant::getNullValue(Array));
-        continue;
-      }
-      llvm::SmallVector<llvm::Constant *, 16> Elements;
-      for (const ConstValue *Element : All->Members)
-        Elements.push_back(constantOf(Element, FT));
-      Members.push_back(llvm::ConstantArray::get(Array, Elements));
-    }
-    return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(Ty),
-                                     Members);
-  }
+  case ConstValue::Aggregate:
+    return recordConstant(V, T->getRecordDecl(), false);
   }
   return llvm::Constant::getNullValue(Ty);
+}
+
+llvm::Constant *CodeGen::recordConstant(const ConstValue *V,
+                                        const RecordDecl *R, bool AsBase) {
+  const LoweredRecord &Lowered = lowerRecord(R, AsBase);
+  llvm::StructType *Ty = Lowered.Ty;
+  if (V->TheKind == ConstValue::Zero)
+    return llvm::Constant::getNullValue(Ty);
+  // The gaps are zero.
+  llvm::SmallVector<llvm::Constant *, 8> Elements;
+  for (llvm::Type *E : Ty->elements())
+    Elements.push_back(llvm::Constant::getNullValue(E));
+  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  for (size_t I = 0; I != Fields.size(); ++I) {
+    int E = Lowered.FieldElements[I];
+    if (E < 0)
+      continue;
+    const FieldDecl *F = Fields[I];
+    QualType FT = F->getType();
+    const ConstValue *Member = V->Members[I];
+    if (F->isBase() || (F->isNoUniqueAddress() && FT->isRecord() &&
+                        !F->isArray())) {
+      // Without its tail padding.
+      Elements[E] = recordConstant(Member, FT->getRecordDecl(), true);
+    } else if (!F->isArray()) {
+      Elements[E] = constantOf(Member, FT);
+    } else if (Member->TheKind != ConstValue::Zero) {
+      // std::array's elements.
+      llvm::SmallVector<llvm::Constant *, 16> Items;
+      for (const ConstValue *Item : Member->Members)
+        Items.push_back(constantOf(Item, FT));
+      Elements[E] = llvm::ConstantArray::get(
+          llvm::cast<llvm::ArrayType>(Ty->getElementType(E)), Items);
+    }
+  }
+  return llvm::ConstantStruct::get(Ty, Elements);
 }
 
 /// Whether an object of type T has a 'mutable' member, in it or in one of
@@ -963,10 +973,16 @@ void CodeGen::emitFunction(const kir::Function &F) {
       const kir::Inst &I = F.getInst({Id});
       if (I.Opcode != Op::Slot)
         continue;
-      Values[Id] = B.CreateAlloca(
-          memoryType(F.getType(I.Ty)),
+      QualType SlotTy = F.getType(I.Ty);
+      llvm::AllocaInst *Slot = B.CreateAlloca(
+          memoryType(SlotTy),
           I.B ? llvm::ConstantInt::get(B.getInt64Ty(), I.B) : nullptr,
           F.getString(I.A));
+      // A packed struct has no alignment of its own.
+      if (SlotTy && SlotTy->isRecord())
+        Slot->setAlignment(std::max(
+            Slot->getAlign(), llvm::Align(getLayout(SlotTy).Align)));
+      Values[Id] = Slot;
       if (I.Flags)
         ZeroedSlots.push_back(Values[Id]);
     }
@@ -1091,19 +1107,28 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     emitStore(A, Bv, T, I.B);
     return nullptr;
   case Op::Zero:
+  case Op::Copy: {
     // The one byte of a class without data is nobody's: for a member
     // that takes no room it belongs to whatever comes next.
-    if (!isEmptyClass(T))
-      B.CreateStore(llvm::Constant::getNullValue(memoryType(T)), A);
-    return nullptr;
-  case Op::Copy: {
     if (isEmptyClass(T))
       return nullptr;
-    const llvm::DataLayout &DL = M->getDataLayout();
-    llvm::Type *Ty = memoryType(T);
-    // memmove, not memcpy: "a = a" passes the same address twice.
-    B.CreateMemMove(A, DL.getABITypeAlign(Ty), Bv, DL.getABITypeAlign(Ty),
-                    DL.getTypeAllocSize(Ty));
+    // A class: its data only. The object may be a base, or a member that
+    // lends its tail padding, with members of the bigger object there.
+    uint64_t Size;
+    llvm::Align Align;
+    if (T->isRecord()) {
+      const RecordLayout &L = getRecordLayout(T->getRecordDecl());
+      Size = L.DataSize;
+      Align = llvm::Align(L.Align);
+    } else {
+      const llvm::DataLayout &DL = M->getDataLayout();
+      Size = DL.getTypeAllocSize(memoryType(T));
+      Align = DL.getABITypeAlign(memoryType(T));
+    }
+    if (I.Opcode == Op::Zero)
+      B.CreateMemSet(A, B.getInt8(0), Size, Align);
+    else // memmove, not memcpy: "a = a" passes the same address twice.
+      B.CreateMemMove(A, Align, Bv, Align, Size);
     return nullptr;
   }
   case Op::Field: {
@@ -1111,23 +1136,22 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     if (R->isUnion()) // every member is at the start
       return A;
     const FieldDecl *Field = R->getFields()[I.B];
-    if (Field->takesNoRoom()) {
-      // Where the next member is, or the end of the object.
+    int Element = lowerRecord(R, true).FieldElements[I.B];
+    if (Element < 0) {
+      // A member that takes no room: where the layout put it.
       uint64_t Offset = fieldOffset(R, I.B);
       return Offset == 0 ? A
                          : B.CreateInBoundsPtrAdd(A, B.getInt64(Offset),
                                                   Field->getName());
     }
-    return B.CreateStructGEP(baseType(R), A, elementIndex(R, I.B),
-                             Field->getName());
+    return B.CreateStructGEP(baseType(R), A, Element, Field->getName());
   }
   case Op::CompleteObject: {
     // The word before the first function of the table says how far the
-    // object starts before the pointer to the table.
-    const RecordDecl *R = T->getRecordDecl();
+    // object starts before the pointer to the table, at offset 0.
     llvm::Value *IsNull = B.CreateICmpEQ(
         A, llvm::ConstantPointerNull::get(B.getPtrTy()));
-    llvm::Value *Table = B.CreateLoad(B.getPtrTy(), vptrAddress(A, R), "vtable");
+    llvm::Value *Table = B.CreateLoad(B.getPtrTy(), A, "vtable");
     llvm::Value *Top = B.CreateLoad(
         B.getInt64Ty(), B.CreateConstInBoundsGEP1_64(B.getInt64Ty(), Table, -1),
         "offset.to.top");
@@ -1203,8 +1227,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
       // of the result, if there is one.
       llvm::Value *This = Args[signatureOf(Decl).Ret->isRecord() ? 1 : 0];
       llvm::Value *Table =
-          B.CreateLoad(B.getPtrTy(), vptrAddress(This, Decl->getParent()),
-                       "vtable");
+          B.CreateLoad(B.getPtrTy(), This, "vtable");
       llvm::Value *Slot = B.CreateConstInBoundsGEP1_64(
           B.getPtrTy(), Table, Decl->getVTableIndex());
       llvm::Value *Target = B.CreateLoad(B.getPtrTy(), Slot, "virtual");
@@ -1239,9 +1262,13 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     llvm::SmallVector<int, 4> VPtrs;
     G.vptrNodes(VPtrs);
     for (int N : VPtrs) {
-      uint64_t At = nodeOffset(G, N);
+      // A virtual base that shares the pointer of another base gets that
+      // one's table, which starts with its own.
+      if (tableNode(G, 0, G, N) != N)
+        continue;
+      uint64_t At = G.offset(N);
       llvm::Value *Base = At ? B.CreateInBoundsPtrAdd(A, B.getInt64(At)) : A;
-      B.CreateStore(getVTable(R, N), vptrAddress(Base, G[N].Class));
+      B.CreateStore(getVTable(R, N), Base);
     }
     return nullptr;
   }
@@ -1262,8 +1289,10 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
           "vtt.table");
       if (Idx == 0)
         Primary = Table;
-      int Top;
-      uint64_t At = offsetInTree(G, N, Top);
+      int Top = N;
+      while (G[Top].Parent >= 0)
+        Top = G[Top].Parent;
+      uint64_t At = G.offset(N) - G.offset(Top);
       llvm::Value *Base = A;
       if (Top != 0) {
         unsigned K = llvm::find(Order, G[Top].Class) - Order.begin();
@@ -1276,7 +1305,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
       }
       if (At)
         Base = B.CreateInBoundsPtrAdd(Base, B.getInt64(At));
-      B.CreateStore(Table, vptrAddress(Base, G[N].Class));
+      B.CreateStore(Table, Base);
     }
     return nullptr;
   }
@@ -1285,9 +1314,14 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return emitBaseConversion(B, A, R,
                               RecordDecl::classOf(R->getFields()[I.B]));
   }
-  case Op::VBaseAt:
-    return B.CreateStructGEP(recordType(T->getRecordDecl()), A, 1 + I.B,
-                             "vbase");
+  case Op::VBaseAt: {
+    // In a whole object of the class: where the layout put it.
+    const RecordDecl *R = T->getRecordDecl();
+    llvm::SmallVector<const RecordDecl *, 4> Virtual;
+    R->getVirtualBases(Virtual);
+    uint64_t Offset = getRecordLayout(R).getVBaseOffset(Virtual[I.B]);
+    return Offset ? B.CreateInBoundsPtrAdd(A, B.getInt64(Offset), "vbase") : A;
+  }
   case Op::VTT: {
     llvm::GlobalVariable *V = getVTT(T->getRecordDecl());
     return B.CreateConstInBoundsGEP2_64(V->getValueType(), V, 0, I.B, "vtt");
