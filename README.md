@@ -112,6 +112,8 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 
 还没有的：友元函数模板、`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`= default` 的 `operator<=>`、转换运算符模板、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`、`std::bit_cast`、结构化绑定。里程碑见 `docs/spec.md` §15。
 
+接下来：做完 `constexpr` 函数的其余几步（`docs/constexpr-plan.md`），然后对照 C++ 标准逐条审计（`docs/audit-plan.md`）。
+
 ## 目录
 
 | 目录 | 内容 |
