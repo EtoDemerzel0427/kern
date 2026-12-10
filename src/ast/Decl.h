@@ -518,6 +518,11 @@ public:
   /// "[[noreturn]]": a call of the function never comes back.
   bool isNoreturn() const { return Noreturn; }
   void setNoreturn(bool N = true) { Noreturn = N; }
+  /// "constexpr int f()": the function may be called where a constant is
+  /// needed (spec §10). Its body is kept in a module that is only read for
+  /// its declarations, since another module may run it.
+  bool isConstexpr() const { return IsConstexpr; }
+  void setConstexpr(bool C = true) { IsConstexpr = C; }
   /// "auto f()", "auto& f()", "const auto& f()": the return type is worked
   /// out from the return statements (spec §6). Until the body has been
   /// checked that far, the return type is a placeholder that contains
@@ -525,10 +530,11 @@ public:
   bool isReturnDeduced() const { return ReturnDeduced; }
   void setReturnDeduced() { ReturnDeduced = true; }
   bool hasPendingReturnType() const;
-  /// For such a function written by hand: the file it is in, where its
-  /// body is checked when another module needs the type first.
-  TranslationUnit *getDeducedFile() const { return DeducedFile; }
-  void setDeducedFile(TranslationUnit *TU) { DeducedFile = TU; }
+  /// For such a function written by hand, and for a constexpr one: the
+  /// file it is in, where its body is checked when another module needs
+  /// the type first, or runs the function while it is compiled.
+  TranslationUnit *getBodyFile() const { return BodyFile; }
+  void setBodyFile(TranslationUnit *TU) { BodyFile = TU; }
   void setConverting() { IsConverting = true; }
   /// "operator T()": a member function that turns the object into a T.
   /// Its name is "operator T" as written, which nothing looks up.
@@ -585,6 +591,7 @@ private:
   FunctionKind FnKind = FunctionKind::Function;
   bool IsDefaulted = false;
   bool IsDeleted = false;
+  bool IsConstexpr = false;
   bool VirtualWritten = false;
   bool OverrideWritten = false;
   bool Final = false;
@@ -600,7 +607,7 @@ private:
   bool Nodiscard = false;
   bool Noreturn = false;
   bool ReturnDeduced = false;
-  TranslationUnit *DeducedFile = nullptr;
+  TranslationUnit *BodyFile = nullptr;
   llvm::StringRef Qualifier;
   llvm::SMLoc QualifierLoc;
   const ParamDecl *PackPattern = nullptr;

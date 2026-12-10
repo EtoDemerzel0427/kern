@@ -1403,6 +1403,22 @@ void Sema::checkRedeclaredDeleted(FunctionDecl *F, const FunctionDecl *First) {
   }
 }
 
+void Sema::checkRedeclaredConstexpr(const FunctionDecl *F,
+                                    const FunctionDecl *First) {
+  // As in C++: every declaration says whether the function is constexpr,
+  // so that a reader of any of them knows.
+  if (F->isConstexpr() == First->isConstexpr())
+    return;
+  error(F->getNameLoc(),
+        "'" + F->getName() + "' is declared " +
+            (First->isConstexpr() ? "'constexpr' before; this declaration has "
+                                    "to say 'constexpr' too"
+                                  : "without 'constexpr' before; every "
+                                    "declaration of a constexpr function "
+                                    "says 'constexpr'"));
+  note(First->getNameLoc(), "the first declaration is here");
+}
+
 void Sema::rejectLaterDefaults(const FunctionDecl *F) {
   // C++ lets later declarations add default arguments, so that what a
   // call may leave out depends on where it is. In Kern they are part of
@@ -2349,8 +2365,11 @@ bool Sema::resolveSignature(FunctionDecl *F) {
     }
     F->setReturnDeduced();
     if (!F->isInstantiated())
-      F->setDeducedFile(CurFile);
+      F->setBodyFile(CurFile);
   }
+
+  if (F->isConstexpr() && !F->isInstantiated() && F->getBody())
+    F->setBodyFile(CurFile);
 
   // The parameters. A return type written behind them, "auto f(T a) ->
   // decltype(a + 1)", can name them, and in a member function the other
@@ -2796,6 +2815,9 @@ void Sema::declareFunction(FunctionDecl *F) {
     F->setReturnType({});
     return;
   }
+  if (F->isMain() && F->isConstexpr())
+    error(F->getLoc(), "'main' cannot be constexpr: it is where the program "
+                       "starts running");
   if (!checkOperatorDecl(F, nullptr))
     return;
 
@@ -2821,6 +2843,7 @@ void Sema::declareFunction(FunctionDecl *F) {
     } else {
       rejectLaterDefaults(F);
       checkRedeclaredDeleted(F, Prev);
+      checkRedeclaredConstexpr(F, Prev);
       F->setCanonical(Prev);
       // 'export' on any declaration of a function exports the function.
       if (F->isExported())
@@ -3192,6 +3215,7 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
   F->setAccess(Decl->getAccess());
   rejectLaterDefaults(F);
   checkRedeclaredDeleted(F, Decl);
+  checkRedeclaredConstexpr(F, Decl);
   F->setCanonical(Decl);
   // "static" is written on the declaration only, as in C++.
   if (Decl->isStatic())
@@ -3367,7 +3391,7 @@ bool Sema::requireReturnType(FunctionDecl *F, llvm::SMLoc Loc,
     // A function of another module: called by an instance of one of its
     // templates made here. Its body is checked here only for the type;
     // its code is made by its own module.
-    TranslationUnit *File = F->getDeducedFile();
+    TranslationUnit *File = F->getBodyFile();
     auto *Home = const_cast<ModuleDecl *>(
         F->getParent() ? F->getParent()->getModule() : F->getModule());
     if (!File || !Home) {

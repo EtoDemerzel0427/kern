@@ -156,6 +156,8 @@ private:
   void checkModuleDefaultArgs();
   /// '= delete' on a later declaration, or a body for a deleted function.
   void checkRedeclaredDeleted(FunctionDecl *F, const FunctionDecl *First);
+  void checkRedeclaredConstexpr(const FunctionDecl *F,
+                                const FunctionDecl *First);
   /// A default argument written on a declaration other than the first.
   void rejectLaterDefaults(const FunctionDecl *F);
   /// "static T x = e;" in a function, once its type is known: whether the

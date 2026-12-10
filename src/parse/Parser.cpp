@@ -895,6 +895,19 @@ std::optional<BuiltinTypeKind> kern::getBuiltinTypeKind(tok::TokenKind Kind) {
   }
 }
 
+bool Parser::declaresFunctionAhead() {
+  llvm::SaveAndRestore<size_t> Back(Index, Index);
+  while (cur().is(tok::kw_const))
+    ++Index;
+  unsigned Length = typeNameLength();
+  if (Length == 0)
+    return false;
+  while (peek(Length).isOneOf(tok::star, tok::amp, tok::ampamp, tok::kw_const))
+    ++Length;
+  return peek(Length).is(tok::kw_operator) ||
+         (peek(Length).is(tok::identifier) && peek(Length + 1).is(tok::l_paren));
+}
+
 bool Parser::isStartOfDeclaration() const {
   switch (cur().getKind()) {
   case tok::kw_const:
@@ -1957,13 +1970,14 @@ Decl *Parser::parseDeclAfterExport() {
                    "::name(...)'");
       return nullptr;
     }
-    if (IsExternC || IsConstexpr || IsConstinit) {
+    if (IsExternC || IsConstinit) {
       error(Start, llvm::Twine("a ") +
                        (IsDestructor ? "destructor" : "constructor") +
                        " cannot be " +
-                       (IsExternC ? "extern \"C\"" : "constexpr yet"));
+                       (IsExternC ? "extern \"C\"" : "'constinit'"));
       return nullptr;
     }
+    PendingConstexpr = IsConstexpr;
     FunctionDecl *F = parseConstructorOrDestructor(Start, consume(), IsDestructor,
                                                    /*OutOfClass=*/true);
     if (F)
@@ -2040,10 +2054,6 @@ Decl *Parser::parseDeclAfterExport() {
   }
 
   if (cur().is(tok::l_paren)) {
-    if (IsConstexpr) {
-      error(Start, "constexpr functions are not implemented yet");
-      return nullptr;
-    }
     if (IsConstinit) {
       error(ConstinitLoc, "'constinit' is for variables; a function cannot "
                           "be 'constinit'");
@@ -2058,6 +2068,7 @@ Decl *Parser::parseDeclAfterExport() {
     std::optional<ClassScope> InClass;
     if (IsQualified)
       InClass.emplace(*this, QualifierPath);
+    PendingConstexpr = IsConstexpr;
     FunctionDecl *F = parseFunctionAfterName(Start, Type, Name, IsExternC,
                                              /*IsMember=*/IsQualified,
                                              OperatorName,
@@ -2418,6 +2429,8 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   llvm::SMLoc ImplicitLoc;
   if (cur().is(tok::kw_implicit)) {
     ImplicitLoc = consume().getLocation();
+    if (tryConsume(tok::kw_constexpr))
+      PendingConstexpr = true;
     bool IsCtor = cur().is(tok::identifier) && cur().getText() == ClassName &&
                   peek().is(tok::l_paren);
     if (!IsCtor && cur().isNot(tok::kw_operator)) {
@@ -2462,7 +2475,15 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       return nullptr;
     }
     bool IsConstinit = tryConsume(tok::kw_constinit);
-    if (IsConstinit || tryConsume(tok::kw_constexpr)) {
+    // "constexpr static" or "static constexpr" in front of a function.
+    bool IsConstexpr = std::exchange(PendingConstexpr, false);
+    if (!IsConstinit)
+      IsConstexpr |= tryConsume(tok::kw_constexpr);
+    if (IsConstexpr && declaresFunctionAhead()) {
+      PendingConstexpr = true;
+      IsConstexpr = false;
+    }
+    if (IsConstinit || IsConstexpr) {
       // "static constexpr int32_t N = 4;": a constant of the class, global
       // like one at namespace scope (spec §3.3). "static constinit": a
       // variable of the class, whose first value is known the same way.
@@ -2476,10 +2497,8 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       }
       Token Name = consume();
       if (cur().is(tok::l_paren)) {
-        error(Start, IsConstinit ? "'constinit' is for variables; a function "
-                                   "cannot be 'constinit'"
-                                 : "constexpr functions are not implemented "
-                                   "yet");
+        error(Start, "'constinit' is for variables; a function cannot be "
+                     "'constinit'");
         return nullptr;
       }
       VarDecl *V = parseVarDeclAfterName(Start, /*IsConstexpr=*/!IsConstinit,
@@ -2526,6 +2545,27 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
              F->getRefQualifier() != FunctionDecl::RefQualifier::None)
       error(StaticLoc, "a static member function has no object, so it "
                        "cannot be 'const', '&' or '&&'");
+    return D;
+  }
+  case tok::kw_constexpr: {
+    // "constexpr int32_t size() const": a member function that can be
+    // called where a constant is needed (spec §10).
+    llvm::SMLoc ConstexprLoc = consume().getLocation();
+    if (cur().is(tok::kw_constexpr)) {
+      errorAtCur("'constexpr' is written twice");
+      return nullptr;
+    }
+    PendingConstexpr = true;
+    Decl *D = parseMember(Access, Index, ClassName);
+    // Taken by the function, if there was one.
+    PendingConstexpr = false;
+    if (llvm::isa_and_present<FieldDecl>(D))
+      error(ConstexprLoc, "a data member that is not static is part of each "
+                          "object and cannot be 'constexpr'; a constant of "
+                          "the class is 'static constexpr'");
+    else if (D && !llvm::isa<FunctionDecl, TemplateDecl, VarDecl>(D))
+      error(ConstexprLoc, "only a function or a static data member can be "
+                          "'constexpr'");
     return D;
   }
   case tok::kw_virtual: {
@@ -2867,6 +2907,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   NumLambdas = 0;
   bool Nodiscard = std::exchange(PendingNodiscard, false);
   bool Noreturn = std::exchange(PendingNoreturn, false);
+  bool IsConstexpr = std::exchange(PendingConstexpr, false);
   consume(); // '('
 
   llvm::SaveAndRestore<const char *> AutoParams(
@@ -2966,8 +3007,10 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
       llvm::dyn_cast_if_present<BuiltinTypeRepr>(Written);
   bool DeducesReturn = WrittenBuiltin &&
                        WrittenBuiltin->getBuiltinKind() == BuiltinTypeKind::Auto;
+  // So is that of a constexpr function: another module may run it.
   llvm::SaveAndRestore<bool> ParseBody(
-      SkipBodies, SkipBodies && InventedParams.empty() && !DeducesReturn);
+      SkipBodies, SkipBodies && InventedParams.empty() && !DeducesReturn &&
+                      !IsConstexpr);
   if (IsPure) {
     if (cur().is(tok::l_brace)) {
       errorAtCur("a pure virtual function has no body: '= 0' says the "
@@ -3005,6 +3048,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                      IsExternC, IsVariadic, rangeFrom(Start));
   F->setNodiscard(Nodiscard);
   F->setNoreturn(Noreturn);
+  F->setConstexpr(IsConstexpr);
   F->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   F->setNumLocals(NumLocals);
   F->setConst(IsConst);
@@ -3066,6 +3110,9 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
   auto ParamNames = lambdaScope();
   NumLambdas = 0;
   const char *What = IsDestructor ? "destructor" : "constructor";
+  bool IsConstexpr = std::exchange(PendingConstexpr, false);
+  // Another module may run the body of a constexpr one.
+  llvm::SaveAndRestore<bool> ParseBody(SkipBodies, SkipBodies && !IsConstexpr);
   consume(); // '('
   // "Box(const auto& v)" inside the class is a constructor template.
   llvm::SaveAndRestore<const char *> AutoParams(
@@ -3247,6 +3294,7 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
   F->setFunctionKind(IsDestructor ? FunctionDecl::FunctionKind::Destructor
                                   : FunctionDecl::FunctionKind::Constructor);
   F->setMemberInits(Ctx.copyArray<MemberInit>(Inits));
+  F->setConstexpr(IsConstexpr);
   if (IsOverride)
     F->setOverrideWritten();
   if (IsFinal)

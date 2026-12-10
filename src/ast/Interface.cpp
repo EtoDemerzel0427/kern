@@ -337,8 +337,9 @@ private:
   static void appendSignature(const FunctionDecl *F, std::string &Text) {
     llvm::SMRange Range = F->getRange();
     // "auto helper()": what a caller gets comes out of the body, which a
-    // template instance made in another module may call.
-    bool WholeBody = F->isReturnDeduced();
+    // template instance made in another module may call. A constexpr
+    // function: another module may run the body while it is compiled.
+    bool WholeBody = F->isReturnDeduced() || F->isConstexpr();
     appendCollapsed(textOf(Range.Start, F->getBody() && !WholeBody
                                             ? F->getBody()->getRange().Start
                                             : Range.End),
@@ -351,8 +352,9 @@ private:
     llvm::SmallVector<const FunctionDecl *, 16> Members;
     members(R, Members);
     llvm::SmallVector<llvm::SMRange, 16> Bodies;
+    // A constexpr function keeps its body: another module may run it.
     for (const FunctionDecl *F : Members)
-      if (F->getBody())
+      if (F->getBody() && !F->isConstexpr())
         Bodies.push_back(F->getBody()->getRange());
     std::sort(Bodies.begin(), Bodies.end(),
               [](llvm::SMRange A, llvm::SMRange B) {

@@ -149,6 +149,8 @@ void Dumper::dumpDecl(const Decl *D) {
       OS << " static";
     if (F->isFriend())
       OS << " friend";
+    if (F->isConstexpr())
+      OS << " constexpr";
     if (F->getRefQualifier() == FunctionDecl::RefQualifier::LValue)
       OS << " &";
     else if (F->getRefQualifier() == FunctionDecl::RefQualifier::RValue)

@@ -1754,7 +1754,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 
 ## 10. 编译期计算
 
-- `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。命名空间作用域的 `constexpr` 常量和 `constinit` 变量见 §3.3；`constexpr` 函数还没有实现。
+- `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。命名空间作用域的 `constexpr` 常量和 `constinit` 变量见 §3.3。`constexpr` 可以写在普通函数、成员函数（包括 `static`、`virtual` 的）、构造函数、析构函数、函数模板上；一个函数的每个声明都要写或者都不写 `constexpr`，`main` 不能是 `constexpr`。目前它们只能在运行时调用，编译期调用见下面。
 - 目前能在编译期算的：整数、`bool`、`char` 类型的表达式，由字面量、`sizeof`、`alignof`、类型 trait、局部的和命名空间作用域的 `constexpr` 变量，经过内建运算符和这几种类型之间的转换组成。运行时会终止程序的运算（除以零、移位超出位宽）在编译期没有值，用在需要常量的地方会报错。溢出按回绕算，和运行时一样。
 - `static_assert(条件);` 和 `static_assert(条件, "说明");` 目前只能写在函数体里，命名空间作用域和类里的还没有实现。
 - `if constexpr (条件)`：条件必须是常量，只有被选中的分支生成代码。在模板的实例化里，没被选中的分支不做语义检查，所以可以写对这组模板实参不成立的代码；在模板之外，两个分支都要检查。和 C++ 的差别：C++ 在模板里只对"依赖模板参数的条件"跳过检查，Kern 的模板在实例化之前本来就不检查（§8.6），所以实例化里一律跳过。判断"函数会不会不返回值就结束"（§6）时只看被选中的分支。

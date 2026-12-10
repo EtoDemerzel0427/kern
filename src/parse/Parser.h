@@ -453,6 +453,11 @@ private:
   /// parsed, and nothing has taken it yet.
   bool PendingNodiscard = false;
   bool PendingNoreturn = false;
+  /// "constexpr" was written in front of the function being parsed.
+  bool PendingConstexpr = false;
+  /// Whether the tokens from the cursor on, a type and then a name and
+  /// '(', declare a function; "static constexpr" can start either.
+  bool declaresFunctionAhead();
   bool PendingNoUniqueAddress = false;
   /// Parses "[[name]] [[name]]...". False after an error.
   bool parseAttributes(bool &Nodiscard, bool *Noreturn = nullptr,
