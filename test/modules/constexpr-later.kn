@@ -1,0 +1,26 @@
+// A constexpr function whose body is not where the module lists it: a
+// member defined outside its class (also of a nested class), and a
+// function declared first and defined later. The module that runs it while
+// compiling is compiled again when that body changes (spec §10).
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/constexpr-later/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// BOTH:      compiling calc
+// BOTH-NEXT: compiling (root)
+// FIRST: 5 10 11
+
+// RUN: cp %S/Inputs/constexpr-later/edits/calc-get.kn %t/src/calc/calc.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// SECOND: 104 10 11
+
+// RUN: cp %S/Inputs/constexpr-later/edits/calc-twice.kn %t/src/calc/calc.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// THIRD: 104 15 11
+
+// RUN: cp %S/Inputs/constexpr-later/edits/calc-later.kn %t/src/calc/calc.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=FOURTH
+// FOURTH: 104 15 21

@@ -1,0 +1,9 @@
+import calc;
+extern "C" int32_t printf(const char* fmt, ...);
+int32_t main() {
+  constexpr int32_t a = calc::Box{4}.get();
+  constexpr int32_t b = calc::Box::Inner{5}.twice();
+  constexpr int32_t c = calc::later(1);
+  printf(c"%d %d %d\n", a, b, c);
+  return 0;
+}

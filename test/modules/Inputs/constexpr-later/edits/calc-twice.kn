@@ -1,0 +1,14 @@
+export class Box {
+public:
+  class Inner {
+  public:
+    constexpr int32_t twice() const;
+    int32_t w;
+  };
+  constexpr int32_t get() const;
+  int32_t v;
+};
+constexpr int32_t Box::get() const { return v + 100; }
+constexpr int32_t Box::Inner::twice() const { return w * 3; }
+export constexpr int32_t later(int32_t x);
+constexpr int32_t later(int32_t x) { return x + 10; }

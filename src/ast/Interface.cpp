@@ -344,11 +344,40 @@ private:
                                             ? F->getBody()->getRange().Start
                                             : Range.End),
                     Text);
+    // Declared first and defined later: the module lists the declaration
+    // only, and the body is in the definition.
+    if (const FunctionDecl *Def = F->getDefinition();
+        WholeBody && Def && Def != F) {
+      Text += '\n';
+      appendCollapsed(textOf(Def->getRange().Start, Def->getRange().End),
+                      Text);
+    }
   }
 
   /// The source text of the class with the bodies of the member functions
-  /// defined in it cut out.
-  static void appendRecord(const RecordDecl *R, std::string &Text) {
+  /// defined in it cut out, followed by the constexpr member functions of
+  /// it and of the classes nested in it that are defined outside the class.
+  void appendRecord(const RecordDecl *R, std::string &Text) {
+    appendClassText(R, Text);
+    // Another module may run such a body while it is compiled, and it
+    // depends on the outermost class for that (Sema::noteRun).
+    for (const TranslationUnit *TU : M.getFiles())
+      for (const Decl *D : TU->getDecls()) {
+        const auto *F = dyn_cast<FunctionDecl>(D);
+        if (!F || F->getQualifier().empty() || !F->getBody() ||
+            !(F->isConstexpr() || F->getCanonical()->isConstexpr()))
+          continue;
+        const RecordDecl *Outer = F->getParent();
+        while (Outer && Outer->getParentClass())
+          Outer = Outer->getParentClass();
+        if (Outer != R)
+          continue;
+        appendCollapsed(textOf(F->getRange().Start, F->getRange().End), Text);
+        Text += '\n';
+      }
+  }
+
+  static void appendClassText(const RecordDecl *R, std::string &Text) {
     llvm::SmallVector<const FunctionDecl *, 16> Members;
     members(R, Members);
     llvm::SmallVector<llvm::SMRange, 16> Bodies;
