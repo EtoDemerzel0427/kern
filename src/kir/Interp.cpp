@@ -102,9 +102,16 @@ struct Cell {
   RValue V;
   /// The members of a class, the elements of an array.
   std::vector<Cell> Elems;
-  /// A class with virtual functions: the class the object is now (set
-  /// by SetVPtr), if this is the object that decides it.
-  const RecordDecl *Dynamic = nullptr;
+  /// Made as a base of a bigger object: it has no room for its virtual
+  /// bases, which the whole object holds after its own members.
+  bool Base = false;
+  /// A whole object of a class with virtual functions: for each node of
+  /// its subobject graph (Subobjects.h), the object whose class decides
+  /// virtual calls through that node now, as (node, class); null class
+  /// for none yet. SetVPtr and SetVPtrVTT set it for every node of their
+  /// class's graph, virtual bases included: while a base is constructed,
+  /// it decides for its part, as the construction tables do.
+  std::vector<std::pair<int, const RecordDecl *>> Owners;
   /// A union: the member that holds a value, or -1.
   int Active = -1;
 };
@@ -214,7 +221,8 @@ private:
 
   //===--- Memory -------------------------------------------------------===//
 
-  Cell makeCell(QualType T);
+  /// AsBase: made as a base of a bigger object (Cell::Base).
+  Cell makeCell(QualType T, bool AsBase = false);
   Cell makeArray(QualType Elem, uint64_t Count) {
     Cell A;
     A.K = Cell::Array;
@@ -261,6 +269,39 @@ private:
   /// P moved out through the bases it is in, to the object that is not a
   /// base of another; false after reporting why it cannot be.
   bool outermost(Pointer &P);
+  /// Whether step Index from record cell C goes to a base of it: a base
+  /// member, or a virtual base after the members of a whole object.
+  static bool isBaseStep(const Cell &C, uint32_t Index) {
+    if (C.K != Cell::Record)
+      return false;
+    llvm::ArrayRef<FieldDecl *> Fields = C.Ty->getRecordDecl()->getFields();
+    return Index >= Fields.size() || Fields[Index]->isBase();
+  }
+  /// The step from a whole object of class X to its virtual base V.
+  static uint32_t vbaseStep(const RecordDecl *X, const RecordDecl *V) {
+    llvm::SmallVector<const RecordDecl *, 4> Virtual;
+    X->getVirtualBases(Virtual);
+    auto It = llvm::find(Virtual, V);
+    assert(It != Virtual.end() && "not a virtual base of the class");
+    return uint32_t(X->getFields().size() + (It - Virtual.begin()));
+  }
+  /// The cell P points to, without checks; null if there is none.
+  Cell *cellAt(const Pointer &P);
+  /// Virtual base V of the object at P, which is in the whole object
+  /// around P; false after reporting why there is none.
+  bool vbaseOf(Pointer P, const RecordDecl *V, Pointer &Out);
+  /// The node of G, the graph of the whole object at Whole, that the
+  /// object at P (in it, through bases) is; -1 if none.
+  int nodeOf(const SubobjectGraph &G, const Pointer &Whole, const Pointer &P);
+  /// The address of node N of G in the whole object at Whole.
+  Pointer addressOf(const SubobjectGraph &G, const Pointer &Whole, int N);
+  /// The object at P is of class R from now on, for virtual calls through
+  /// it and the bases of R in it (SetVPtr, SetVPtrVTT).
+  bool setDynamic(const Pointer &P, const RecordDecl *R);
+  /// For Op::VTT: storage that stands for the VTT of class X. The
+  /// interpreter needs only the addresses: the tables it holds follow
+  /// from the classes (setDynamic).
+  llvm::DenseMap<const RecordDecl *, uint32_t> VTTs;
   /// For a pointer to an element of an array: the array and the index.
   Cell *arrayOf(const Pointer &P, uint32_t &Index);
   /// Whether P points one past the end of an object or an array.
@@ -330,9 +371,10 @@ private:
 // Memory
 //===----------------------------------------------------------------------===//
 
-Cell Interp::makeCell(QualType T) {
+Cell Interp::makeCell(QualType T, bool AsBase) {
   Cell C;
   C.Ty = T;
+  C.Base = AsBase;
   if (!T || !T->isRecord())
     return C;
   C.K = Cell::Record;
@@ -342,7 +384,22 @@ Cell Interp::makeCell(QualType T) {
       C.Elems.push_back(makeArray(F->getType(), F->getCount()));
       continue;
     }
-    C.Elems.push_back(makeCell(F->getType()));
+    // A virtual base is not where its member is: nothing goes there.
+    if (F->isVirtualBase()) {
+      Cell Unused;
+      Unused.K = Cell::Record;
+      Unused.Ty = F->getType();
+      C.Elems.push_back(std::move(Unused));
+      continue;
+    }
+    C.Elems.push_back(makeCell(F->getType(), F->isBase()));
+  }
+  // A whole object holds every virtual base once, after its members.
+  if (!AsBase && R->hasVirtualBases()) {
+    llvm::SmallVector<const RecordDecl *, 4> Virtual;
+    R->getVirtualBases(Virtual);
+    for (const RecordDecl *V : Virtual)
+      C.Elems.push_back(makeCell(V->getType(), /*AsBase=*/true));
   }
   return C;
 }
@@ -476,11 +533,98 @@ bool Interp::outermost(Pointer &P) {
     Cell *Outer = navigate(Up, false, "uses");
     if (!Outer)
       return false;
-    if (Outer->K != Cell::Record ||
-        !Outer->Ty->getRecordDecl()->getFields()[P.Path.back()]->isBase())
+    if (!isBaseStep(*Outer, P.Path.back()))
       break;
     P = Up;
   }
+  return true;
+}
+
+Cell *Interp::cellAt(const Pointer &P) {
+  if (P.Alloc == 0 || P.Fn || P.Alloc >= Allocs.size())
+    return nullptr;
+  Cell *C = &Allocs[P.Alloc].Root;
+  for (uint32_t Index : P.Path) {
+    if (C->K == Cell::Scalar || Index >= C->Elems.size())
+      return nullptr;
+    C = &C->Elems[Index];
+  }
+  return C;
+}
+
+bool Interp::vbaseOf(Pointer P, const RecordDecl *V, Pointer &Out) {
+  if (!outermost(P))
+    return false;
+  const Cell *Whole = cellAt(P);
+  if (!Whole || Whole->K != Cell::Record)
+    return fail("finds a virtual base of something that is not an object "
+                "(a bug in the compiler)");
+  P.Path.push_back(vbaseStep(Whole->Ty->getRecordDecl(), V));
+  Out = std::move(P);
+  return true;
+}
+
+int Interp::nodeOf(const SubobjectGraph &G, const Pointer &Whole,
+                   const Pointer &P) {
+  const Cell *C = cellAt(Whole);
+  int N = 0;
+  for (size_t K = Whole.Path.size(); K < P.Path.size() && C && N >= 0; ++K) {
+    uint32_t Index = P.Path[K];
+    if (C->K != Cell::Record || Index >= C->Elems.size())
+      return -1;
+    llvm::ArrayRef<FieldDecl *> Fields = C->Ty->getRecordDecl()->getFields();
+    if (Index >= Fields.size()) {
+      // A virtual base: only the whole object has these.
+      llvm::SmallVector<const RecordDecl *, 4> Virtual;
+      G.getClass()->getVirtualBases(Virtual);
+      N = G.virtualBase(Virtual[Index - Fields.size()]);
+    } else {
+      N = G.baseOf(N, Fields[Index]);
+    }
+    C = &C->Elems[Index];
+  }
+  return N;
+}
+
+Pointer Interp::addressOf(const SubobjectGraph &G, const Pointer &Whole,
+                          int N) {
+  llvm::SmallVector<const FieldDecl *, 4> Way;
+  G.pathTo(N, Way);
+  Pointer P = Whole;
+  for (const FieldDecl *F : Way) {
+    if (F->isVirtualBase()) {
+      P = Whole;
+      P.Path.push_back(vbaseStep(G.getClass(), RecordDecl::classOf(F)));
+    } else {
+      P.Path.push_back(F->getIndex());
+    }
+  }
+  return P;
+}
+
+bool Interp::setDynamic(const Pointer &P, const RecordDecl *R) {
+  Pointer Whole = P;
+  if (!outermost(Whole))
+    return false;
+  Cell *X = cellAt(Whole);
+  if (!X || X->K != Cell::Record)
+    return fail("sets the class of something that is not an object (a bug "
+                "in the compiler)");
+  SubobjectGraph G(X->Ty->getRecordDecl());
+  int S = nodeOf(G, Whole, P);
+  if (S < 0)
+    return fail("sets the class of an object it cannot place (a bug in the "
+                "compiler)");
+  if (X->Owners.empty())
+    X->Owners.assign(G.size(), {-1, nullptr});
+  if (S == 0 && R == G.getClass()) {
+    for (int K = 0; K != G.size(); ++K)
+      X->Owners[K] = {0, R};
+    return true;
+  }
+  SubobjectGraph Sub(R);
+  for (int K = 0; K != Sub.size(); ++K)
+    X->Owners[mapSubobject(G, S, Sub, K)] = {S, R};
   return true;
 }
 
@@ -777,6 +921,15 @@ const ConstValue *Interp::toConstValue(const Cell &C, QualType T,
     V->Members = Ctx.copyArray<const ConstValue *>({Held});
     return V;
   }
+  // Its bytes would hold pointers to tables, which a constant does not
+  // have yet (constexpr-plan step 3, "constants of any class").
+  if (C.K == Cell::Record && C.Ty->getRecordDecl()->hasVirtualBases()) {
+    fail("gives " + (Path.empty() ? std::string("an object") : "'" + Path + "'") +
+         " of class '" + describeType(C.Ty.withoutConst()) +
+         "', which has virtual bases; a constant of such a class is not "
+         "implemented yet");
+    return nullptr;
+  }
   llvm::SmallVector<const ConstValue *, 8> Members;
   for (size_t I = 0; I != C.Elems.size(); ++I) {
     const ConstValue *M;
@@ -1049,56 +1202,46 @@ static std::string nameOf(const FunctionDecl *F) {
 }
 
 bool Interp::dispatch(const FunctionDecl *&Callee, Pointer &This) {
-  // The class the object is now: that of the outermost object around it,
-  // through base members, whose SetVPtr says so (while a base is being
-  // constructed, the base).
+  // The class that decides calls through This now: the whole object
+  // around it records it for each of its parts (setDynamic).
   if (This.Alloc == 0 || This.Fn)
     return true;
-  Cell *C = &Allocs[This.Alloc].Root;
-  llvm::SmallVector<Cell *, 4> Chain{C};
-  for (uint32_t Index : This.Path) {
-    if (C->K == Cell::Scalar || Index >= C->Elems.size())
-      return true; // reading through This says what is wrong
-    C = &C->Elems[Index];
-    Chain.push_back(C);
-  }
-  size_t Top = Chain.size();
-  for (size_t I = Chain.size(); I-- > 0;) {
-    if (Chain[I]->Dynamic)
-      Top = I;
-    if (I == 0 || Chain[I - 1]->K != Cell::Record ||
-        !Chain[I - 1]->Ty->getRecordDecl()->getFields()[This.Path[I - 1]]
-             ->isBase())
-      break;
-  }
-  if (Top == Chain.size())
+  Pointer Whole = This;
+  if (!outermost(Whole))
+    return false;
+  const Cell *X = cellAt(Whole);
+  if (!X || X->K != Cell::Record || X->Owners.empty())
+    return true;
+  SubobjectGraph G(X->Ty->getRecordDecl());
+  int Here = nodeOf(G, Whole, This);
+  if (Here < 0)
+    return true;
+  auto [S, R] = X->Owners[Here];
+  if (!R)
     return true;
 
-  // Which base of that object This is, and what the tables of a compiled
+  // Which base of the class R This is, and what the tables of a compiled
   // program run for it (the same function, findFinalOverrider).
-  SubobjectGraph G(Chain[Top]->Dynamic);
-  int N = 0;
-  for (size_t K = Top; K != This.Path.size(); ++K)
-    N = G.baseOf(N, Chain[K]->Ty->getRecordDecl()->getFields()[This.Path[K]]);
+  bool Same = S == 0 && R == G.getClass();
+  SubobjectGraph Own(R);
+  auto ToWhole = [&](int K) { return Same ? K : mapSubobject(G, S, Own, K); };
+  int N = -1;
+  for (int K = 0; K != Own.size(); ++K)
+    if (ToWhole(K) == Here) {
+      N = K;
+      break;
+    }
   if (N < 0)
     return true;
-  if (!Callee->isDestructor() && G[N].Class != Callee->getParent())
-    N = G.primaryDescendant(N, Callee->getParent());
+  if (!Callee->isDestructor() && Own[N].Class != Callee->getParent())
+    N = Own.primaryDescendant(N, Callee->getParent());
   if (N < 0)
     return true;
-  Overrider O = findFinalOverrider(G, N, Callee);
+  Overrider O = findFinalOverrider(Own, N, Callee);
 
   // 'this' for it is the object of the class that declares it, as a thunk
   // makes it in a compiled program.
-  llvm::SmallVector<const FieldDecl *, 4> Way;
-  G.pathTo(O.Node, Way);
-  This.Path.resize(Top);
-  for (const FieldDecl *F : Way) {
-    if (F->isVirtualBase())
-      return fail("calls '" + nameOf(O.Fn) + "' on a virtual base, which "
-                  "running code while compiling does not support yet");
-    This.Path.push_back(F->getIndex());
-  }
+  This = addressOf(G, Whole, ToWhole(O.Node));
   Callee = O.Fn;
   return true;
 }
@@ -1116,9 +1259,13 @@ bool Interp::adjustCovariant(QualType Over, QualType Base, RValue &Result) {
       !O->getRecordDecl()->findBasePath(B->getRecordDecl(), Way))
     return true;
   for (const FieldDecl *F : Way) {
-    if (F->isVirtualBase())
-      return fail("converts the result to a virtual base, which running "
-                  "code while compiling does not support yet");
+    if (F->isVirtualBase()) {
+      Pointer In;
+      if (!vbaseOf(Result.P, RecordDecl::classOf(F), In))
+        return false;
+      Result.P = std::move(In);
+      continue;
+    }
     Result.P.Path.push_back(F->getIndex());
   }
   return true;
@@ -1183,7 +1330,7 @@ bool Interp::begin(const Pointer &At, QualType T) {
     return fail("creates " + describeType(T) + " in " + describe(At) +
                 ", which is storage for " + describeType(C->Ty));
   // Whatever was there ends without its destructor, as C++ allows.
-  *C = makeCell(C->Ty);
+  *C = makeCell(C->Ty, C->Base);
   return true;
 }
 
@@ -1195,6 +1342,7 @@ bool Interp::finish(Pointer At, QualType T) {
     return false;
   Cell Over;
   Over.Ty = C->Ty;
+  Over.Base = C->Base;
   Over.Life = Cell::Ended;
   *C = std::move(Over);
   return true;
@@ -1241,9 +1389,23 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
     noteAt(Callee->getNameLoc(), "'" + nameOf(Callee) + "' is declared here");
     return false;
   }
-  const Function *F = Host.getFunction(Callee);
+  InterpHost::Missing Why = InterpHost::Missing::NoBody;
+  const Function *F = Host.getFunction(Callee, Why);
   if (!F) {
-    fail("calls '" + nameOf(Callee) + "', which is declared but never defined");
+    switch (Why) {
+    case InterpHost::Missing::NoBody:
+      fail("calls '" + nameOf(Callee) +
+           "', which is declared but never defined");
+      break;
+    case InterpHost::Missing::Errors:
+      // Its body, or another part of the program, has been reported.
+      return fail("calls '" + nameOf(Callee) +
+                  "', whose code waits until the other errors are fixed");
+    case InterpHost::Missing::BeingChecked:
+      fail("calls '" + nameOf(Callee) + "' from inside its own body, "
+           "which is not compiled until it has been checked");
+      break;
+    }
     noteAt(Callee->getNameLoc(), "'" + nameOf(Callee) + "' is declared here");
     return false;
   }
@@ -1527,12 +1689,48 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     Out = RValue::pointer(P);
     return true;
   }
-  case Op::VBase:
-  case Op::VBaseAt:
-  case Op::VTT:
+  case Op::VBase: {
+    // Where the whole object around A has it: what the table of A says.
+    const Pointer &P = R[I.A].P;
+    if (P.isNull())
+      return fail("finds a virtual base through a null pointer");
+    if (!navigate(P, /*Write=*/false, "finds a virtual base of"))
+      return false;
+    Pointer In;
+    const FieldDecl *M = T->getRecordDecl()->getFields()[I.B];
+    if (!vbaseOf(P, RecordDecl::classOf(M), In))
+      return false;
+    Out = RValue::pointer(std::move(In));
+    return true;
+  }
+  case Op::VBaseAt: {
+    Pointer P = R[I.A].P;
+    P.Path.push_back(uint32_t(T->getRecordDecl()->getFields().size() + I.B));
+    Out = RValue::pointer(std::move(P));
+    return true;
+  }
+  case Op::VTT: {
+    const RecordDecl *X = T->getRecordDecl();
+    auto [It, New] = VTTs.try_emplace(X, 0);
+    if (New) {
+      llvm::SmallVector<std::pair<int, int>, 8> Entries;
+      getVTTEntries(SubobjectGraph(X), Entries);
+      Cell Root = makeArray(Ctx.getPointerType(Ctx.getVoidType()),
+                            Entries.size());
+      zeroCell(Root);
+      It->second = allocate(Allocation::Constant, std::move(Root),
+                            "the VTT of '" + X->getName().str() + "'",
+                            llvm::SMLoc());
+      Allocs[It->second].ReadOnly = true;
+    }
+    Pointer P;
+    P.Alloc = It->second;
+    P.Path.push_back(I.B);
+    Out = RValue::pointer(std::move(P));
+    return true;
+  }
   case Op::SetVPtrVTT:
-    return fail("uses a class with virtual bases, which the interpreter "
-                "does not handle yet");
+    return setDynamic(R[I.A].P, T->getRecordDecl());
   case Op::Offset: {
     Pointer P;
     if (!offset(R[I.A].P, R[I.B].I.getSExtValue(), P))
@@ -1686,28 +1884,8 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
       activateMember(*C, I.B);
     return true;
   }
-  case Op::SetVPtr: {
-    const Pointer &P = R[I.A].P;
-    Cell *C = navigate(P, /*Write=*/false, "uses");
-    if (!C)
-      return false;
-    C->Dynamic = T->getRecordDecl();
-    // The objects around it that it is a base of no longer decide.
-    Cell *Up = &Allocs[P.Alloc].Root;
-    llvm::SmallVector<Cell *, 4> Chain{Up};
-    for (uint32_t Index : P.Path) {
-      Up = &Up->Elems[Index];
-      Chain.push_back(Up);
-    }
-    for (size_t K = Chain.size() - 1; K-- > 0;) {
-      const Cell *Outer = Chain[K];
-      if (Outer->K != Cell::Record ||
-          !Outer->Ty->getRecordDecl()->getFields()[P.Path[K]]->isBase())
-        break;
-      Chain[K]->Dynamic = nullptr;
-    }
-    return true;
-  }
+  case Op::SetVPtr:
+    return setDynamic(R[I.A].P, T->getRecordDecl());
   case Op::StaticBegin:
   case Op::StaticDone:
   case Op::AtExit:

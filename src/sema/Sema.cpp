@@ -2117,7 +2117,7 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
               "of order; the virtual bases are initialized first, before the "
               "other bases and the members, in the order they are met "
               "going through the bases left to right, so it comes " +
-                  (Last ? "before '" + Last->getName() + "'"
+                  (Last ? "before " + describeField(Last)
                         : std::string("earlier")) +
                   " in the list");
       } else {

@@ -23,7 +23,10 @@ struct ND1 : virtual NoDefault { ND1() : NoDefault{1} {} };
 struct ND2 : ND1 { ND2() {} };
 // CHECK: virtual-bases.kn:[[@LINE-1]]:20: error: this constructor does not initialize the virtual base 'NoDefault', and it has no default constructor; the whole object makes its virtual bases, so add 'NoDefault{...}' to its member initializer list
 struct ND3 : ND1 { int32_t m = 0; ND3() : m{1}, NoDefault{2} {} };
-// CHECK: virtual-bases.kn:[[@LINE-1]]:49: error: the virtual base 'NoDefault' is initialized out of order; the virtual bases are initialized first, before the other bases and the members, in the order they are met going through the bases left to right, so it comes before 'm' in the list
+// CHECK: virtual-bases.kn:[[@LINE-1]]:49: error: the virtual base 'NoDefault' is initialized out of order; the virtual bases are initialized first, before the other bases and the members, in the order they are met going through the bases left to right, so it comes before member 'm' in the list
+// After a base that is not virtual: the message names the base.
+struct AfterBase : ND1 { AfterBase() : ND1{}, NoDefault{2} {} };
+// CHECK: virtual-bases.kn:[[@LINE-1]]:47: error: the virtual base 'NoDefault' is initialized out of order; the virtual bases are initialized first, before the other bases and the members, in the order they are met going through the bases left to right, so it comes before base class 'ND1' in the list
 struct ND4 : ND1 { ND4() : NoDefault{1}, NoDefault{2} {} };
 // CHECK: virtual-bases.kn:[[@LINE-1]]:42: error: the virtual base 'NoDefault' is initialized more than once
 // An abstract class never makes a whole object: it need not say.

@@ -7,6 +7,13 @@
 extern "C" int32_t puts(const char* s);
 int32_t plain(int32_t x) { return x; }
 // CHECK-DAG: :[[@LINE-1]]:9: note: 'plain' is declared here
+// Its own body is not compiled while it is being checked (clang: "undefined
+// function 'self' cannot be used in a constant expression").
+constexpr int32_t self(int32_t n) {
+  constexpr int32_t k = self(0);
+  // CHECK-DAG: :[[@LINE-1]]:25: error: the initializer of a constexpr variable has to be a constant, and computing it calls 'self' from inside its own body, which is not compiled until it has been checked
+  return n + k;
+}
 constexpr int32_t div(int32_t a, int32_t b) { return a / b; }
 // CHECK-DAG: :[[@LINE-1]]:54: note: the computation stops here
 constexpr int32_t viaPlain(int32_t x) { return plain(x) + 1; }

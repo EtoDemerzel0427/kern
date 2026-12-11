@@ -104,6 +104,9 @@ public:
   /// into KIR (OnBodyChecked) if the program has no errors. Returns the
   /// declaration with the body, or null if there is none.
   const FunctionDecl *prepareBody(const FunctionDecl *F);
+  /// Whether every error so far is harmless: the program can still be
+  /// turned into KIR and run.
+  bool isWhole() const;
   /// For RunConstant: F has been run. The code being checked has a value
   /// that comes out of F's body, so it depends on it as on a name it
   /// looked up (spec §2.4).
@@ -137,9 +140,6 @@ private:
     explicit HarmlessRAII(Sema &S) : Saved(S.ValueOnly, true) {}
     llvm::SaveAndRestore<bool> Saved;
   };
-  /// Whether every error so far is harmless: the program can still be
-  /// turned into KIR and run.
-  bool isWhole() const;
   /// The local constexpr variables whose values are known, innermost
   /// last, with their types. A function made from a template has its own
   /// values for the same variables; they come after those of a function

@@ -597,7 +597,8 @@ public:
            &KIR)
       : S(S), KIR(KIR) {}
 
-  const kir::Function *getFunction(const FunctionDecl *F) override {
+  const kir::Function *getFunction(const FunctionDecl *F,
+                                   Missing &Why) override {
     S.noteRun(F);
     const FunctionDecl *Def = F->getDefinition();
     if (!Def && F->isSynthesized())
@@ -608,10 +609,16 @@ public:
     // Not checked yet: a function declared further down, of a module that
     // was only read for its declarations, or made from a template.
     Def = S.prepareBody(F);
-    if (!Def)
+    if (!Def) {
+      Why = Missing::NoBody;
       return nullptr;
-    auto It = KIR.find(Def);
-    return It == KIR.end() ? nullptr : It->second.get();
+    }
+    if (auto It = KIR.find(Def); It != KIR.end())
+      return It->second.get();
+    // Checked, and still none: checking it found errors (or others came
+    // before), or it is the body being checked now.
+    Why = S.isWhole() ? Missing::BeingChecked : Missing::Errors;
+    return nullptr;
   }
 
   const ConstValue *getLocalConstant(const VarDecl *V,

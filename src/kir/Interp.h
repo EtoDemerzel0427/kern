@@ -19,10 +19,20 @@ namespace kir {
 class InterpHost {
 public:
   virtual ~InterpHost();
+  /// Why getFunction has no KIR for a function.
+  enum class Missing {
+    /// It has no body here.
+    NoBody,
+    /// The program has errors (its body may be the one), and code is
+    /// only lowered for a program without them.
+    Errors,
+    /// Its body is being checked right now: the call is in it.
+    BeingChecked,
+  };
   /// The KIR of F, whose body is checked and lowered first if that has not
-  /// happened yet. Null if there is none: F has no body here, or its body
-  /// has errors, or it is being checked right now.
-  virtual const Function *getFunction(const FunctionDecl *F) = 0;
+  /// happened yet. Null if there is none, and then Why says why.
+  virtual const Function *getFunction(const FunctionDecl *F,
+                                      Missing &Why) = 0;
   /// The value of local constexpr variable V of the code a constant
   /// expression is written in (Lowerer::lowerConstant), and its type.
   /// Null if unknown.

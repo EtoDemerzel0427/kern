@@ -1,0 +1,129 @@
+// Virtual bases while compiling (C++26 P3533, which gcc 16 implements in
+// part and clang 23 not yet): one shared virtual base, virtual calls
+// through it, the construction tables while a base is made (L's f runs
+// during L's constructor), covariant returns into a virtual base,
+// dynamic_cast<void*>, the compiler's copy, destruction order, virtual
+// bases of virtual bases, and std::destroy_at through a virtual base.
+// Every static_assert holds, and the same calls at run time print the
+// same values; the expected output is that of the same program built by
+// clang and by gcc, without constexpr.
+// RUN: %kernc --verify-kir %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+// Records what runs, in order, as digits.
+struct Log {
+  int64_t digits = 0;
+  constexpr void add(int32_t d) { digits = digits * 10 + int64_t(d); }
+};
+
+struct V {
+  int32_t v;
+  Log* log;
+  constexpr V(Log* l, int32_t x) : v(x), log(l) { log->add(1); }
+  constexpr virtual int32_t f() const { return 100 + v; }
+  constexpr virtual V* self() { return this; }
+  constexpr V(const V&) = default;
+  constexpr virtual ~V() { log->add(9); }
+};
+struct L : virtual V {
+  int32_t l = 2;
+  int32_t seen;
+  // While L is constructed, calls through V run L's f (construction table).
+  constexpr L(Log* g) : V(g, 5), seen(static_cast<V&>(*this).f()) { log->add(2); }
+  constexpr int32_t f() const override { return 200 + v + l; }
+  constexpr L(const L&) = default;
+  constexpr ~L() override { log->add(8); }
+};
+struct R : virtual V {
+  int32_t r = 3;
+  constexpr R(Log* g) : V(g, 6) { log->add(3); }
+  constexpr R(const R&) = default;
+  constexpr ~R() override { log->add(7); }
+};
+struct D : L, R {
+  int32_t d = 4;
+  constexpr D(Log* g) : V(g, 7), L(g), R(g) { log->add(4); }
+  constexpr D(const D&) = default;
+  constexpr int32_t f() const override { return 400 + v + d; }
+  constexpr D* self() override { return this; }
+  constexpr ~D() override { log->add(6); }
+};
+
+constexpr int32_t diamond() {
+  Log g;
+  D x{&g};
+  L& l = x;
+  R& r = x;
+  l.v = 11;          // one V, reached through L and through R
+  return r.v * 1000 + x.seen;
+}
+constexpr int32_t overrider() {
+  Log g;
+  D x{&g};
+  V& v = x;
+  return v.f();      // D's, through the virtual base
+}
+constexpr bool covariant() {
+  Log g;
+  D x{&g};
+  V& v = x;
+  V* s = v.self();   // D* from D::self, converted to the virtual base V
+  return s == &v && static_cast<void*>(dynamic_cast<void*>(s)) == static_cast<void*>(&x);
+}
+constexpr int32_t copied() {
+  Log g;
+  D x{&g};
+  x.v = 21;
+  D y = x;           // the compiler's copy: V first, then L, R, d
+  x.v = 0;
+  V& w = y;
+  return w.f() * 10 + y.seen % 10;
+}
+constexpr int64_t order() {
+  Log g;
+  { D x{&g}; }
+  return g.digits;   // 1 2 3 4 constructing, 6 7 8 9 destroying
+}
+// A virtual base that has virtual bases, inside another.
+struct W : virtual L {
+  int32_t w = 1;
+  constexpr W(Log* g) : V(g, 8), L(g) {}
+};
+struct Top : W, virtual R {
+  constexpr Top(Log* g) : V(g, 9), L(g), R(g), W(g) {}
+};
+constexpr int32_t nested() {
+  Log g;
+  Top t{&g};
+  V& v = t;
+  R& r = t;
+  return v.f() + r.v + t.w;
+}
+constexpr int32_t heap() {
+  Log g;
+  D* p = std::allocate<D>(1);
+  std::construct_at(p, &g);
+  V* v = p;
+  int32_t a = v->f();
+  std::destroy_at(v);  // virtual destructor: the whole D
+  std::deallocate(p, 1);
+  return a + int32_t(g.digits % 10000);
+}
+
+static_assert(diamond() == 11209);
+static_assert(overrider() == 411);
+static_assert(covariant());
+static_assert(copied() == 4259);
+static_assert(order() == 12346789);
+static_assert(nested() == 221);
+static_assert(heap() == 7200);
+
+int32_t main() {
+  printf(c"%d %d %d %d %lld %d %d\n", diamond(), overrider(),
+         int32_t(covariant()), copied(), order(), nested(), heap());
+  return 0;
+}
+// CHECK: 11209 411 1 4259 12346789 221 7200

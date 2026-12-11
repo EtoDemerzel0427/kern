@@ -1,0 +1,19 @@
+// A function whose body has errors is not compiled, so running it while
+// compiling waits until they are fixed; the message says so instead of
+// calling it undefined.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct Log {
+  int64_t d = 0;
+  constexpr void add(int32_t x) { d = d * 10 + x; }
+  // CHECK-DAG: :[[@LINE-1]]:46: error: the operands of '+' have different types, 'int64_t' and 'int32_t'
+};
+constexpr int64_t run() {
+  Log g;
+  g.add(1);
+  return g.d;
+}
+static_assert(run() == 1);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it calls 'Log::add', whose code waits until the other errors are fixed
+
+int32_t main() { return 0; }
