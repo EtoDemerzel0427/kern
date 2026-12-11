@@ -56,6 +56,8 @@ private:
     /// For each virtual base (RecordDecl::getVirtualBases): its element
     /// in the whole object, or -1.
     llvm::SmallVector<int, 2> VBaseElements;
+    /// The pointer to a table of the class's own, or -1.
+    int VPtrElement = -1;
   };
   const LoweredRecord &lowerRecord(const RecordDecl *R, bool AsBase);
   /// The type of a whole object of class R.
@@ -69,11 +71,25 @@ private:
   }
   /// How far into an object of R a member is.
   uint64_t fieldOffset(const RecordDecl *R, unsigned Field);
+  /// The pointers to tables of a whole object of class R (in a constant),
+  /// by where they are in it: what Op::SetVPtr stores.
+  using TablePointers = llvm::DenseMap<uint64_t, llvm::Constant *>;
+  TablePointers tablePointersOf(const RecordDecl *R);
+  /// Tables: those of the whole object the value is part of, At bytes
+  /// into it.
   llvm::Constant *recordConstant(const ConstValue *V, const RecordDecl *R,
-                                 bool AsBase);
+                                 bool AsBase,
+                                 const TablePointers *Tables = nullptr,
+                                 uint64_t At = 0);
   /// The value V of member F, as recordConstant puts it in the object.
   llvm::Constant *fieldConstant(const ConstValue *V, const FieldDecl *F,
-                                llvm::Type *Expected);
+                                llvm::Type *Expected,
+                                const TablePointers *Tables = nullptr,
+                                uint64_t At = 0);
+  /// How far into an object of type T the part Path leads to is
+  /// (ConstValue::Address); PastEnd: one past its end.
+  uint64_t offsetOfPath(QualType T, llvm::ArrayRef<uint32_t> Path,
+                        bool PastEnd);
   /// A constant of Size bytes with each of Parts at its offset and zero
   /// between them. Its type is a packed struct of its own: for a value
   /// whose LLVM type cannot be that of its type, as a union's (which
@@ -146,6 +162,9 @@ private:
   /// The constant a constexpr variable at namespace scope is. Every
   /// module that names it has a copy, and the linker keeps one.
   llvm::GlobalVariable *getGlobal(const VarDecl *V);
+  /// The temporary constant reference V is bound to, which lives as long
+  /// as the program; as V, in every module that names V.
+  llvm::GlobalVariable *getTemporary(const VarDecl *V);
   llvm::Constant *constantOf(const ConstValue *V, QualType T);
 
   //===--- Static local variables (spec §3.3) -----------------------------===//
@@ -155,10 +174,17 @@ private:
   /// has it, and the linker keeps one.
   llvm::GlobalValue::LinkageTypes staticLinkage(const StaticLocalRef &S);
   llvm::GlobalVariable *getStatic(const StaticLocalRef &S);
+  /// For Op::ConstObject: the value of a local constant, in read-only data
+  /// of this module.
+  llvm::GlobalVariable *getConstObject(const StaticLocalRef &C);
+  llvm::DenseMap<const ConstValue *, llvm::GlobalVariable *> ConstObjects;
   /// 0 until the variable is initialized, then 1; meanwhile, which thread
   /// is initializing it.
   llvm::GlobalVariable *getStaticGuard(const StaticLocalRef &S);
   llvm::Function *getStaticExit(const StaticLocalRef &S);
+  /// The module's exit registration function (kir::Module::ExitSymbol),
+  /// and a call to it at the start of main.
+  void emitExitRegistration(const kir::Module &Mod);
   /// The part of kir::Op::StaticBegin and StaticDone that is the same for
   /// every variable: functions that every module has, and the linker
   /// keeps one of. One lock for all variables, as in the C++ runtime
@@ -340,6 +366,7 @@ const CodeGen::LoweredRecord &CodeGen::lowerRecord(const RecordDecl *R,
       Elements.clear();
       Out.FieldElements.assign(Fields.size(), -1);
       Out.VBaseElements.assign(Virtual.size(), -1);
+      Out.VPtrElement = -1;
       uint64_t At = 0, MaxAlign = 1;
       auto Pad = [&](uint64_t N) {
         if (N)
@@ -361,6 +388,8 @@ const CodeGen::LoweredRecord &CodeGen::lowerRecord(const RecordDecl *R,
           Out.FieldElements[P.Field] = Elements.size();
         else if (P.VBase >= 0)
           Out.VBaseElements[P.VBase] = Elements.size();
+        else
+          Out.VPtrElement = Elements.size();
         Elements.push_back(P.Ty);
         At += DL.getTypeAllocSize(P.Ty);
         MaxAlign = std::max(MaxAlign, A);
@@ -709,12 +738,37 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
                                        Bytes, ".str");
     G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
     G->setAlignment(llvm::Align(1));
-    return G;
+    if (!V->Int64)
+      return G;
+    return llvm::ConstantExpr::getInBoundsGetElementPtr(
+        B.getInt8Ty(), G, B.getInt64(V->Int64));
   }
   case ConstValue::Function:
     return getFunction(V->Fn);
-  case ConstValue::Aggregate:
-    return recordConstant(V, T->getRecordDecl(), false);
+  case ConstValue::Address: {
+    llvm::Constant *Object;
+    QualType ObjectType;
+    if (const StaticLocalRef *S = V->Static) {
+      Object = getStatic(*S);
+      ObjectType = S->Object ? S->Object : S->Ty;
+    } else if (V->Temporary) {
+      Object = getTemporary(V->Var);
+      ObjectType = V->Var->getTemporaryType();
+    } else {
+      Object = getGlobal(V->Var);
+      ObjectType = V->Var->getType();
+    }
+    uint64_t Offset = offsetOfPath(ObjectType, V->Path, V->Int64 != 0);
+    if (!Offset)
+      return Object;
+    return llvm::ConstantExpr::getInBoundsGetElementPtr(
+        B.getInt8Ty(), Object, B.getInt64(Offset));
+  }
+  case ConstValue::Aggregate: {
+    const RecordDecl *R = T->getRecordDecl();
+    TablePointers Tables = tablePointersOf(R);
+    return recordConstant(V, R, false, &Tables);
+  }
   case ConstValue::Union: {
     // The member it holds at the start, then zero.
     const RecordDecl *R = T->getRecordDecl();
@@ -752,13 +806,68 @@ llvm::Constant *CodeGen::packConstant(
   return llvm::ConstantStruct::getAnon(Context, Elements, /*Packed=*/true);
 }
 
+CodeGen::TablePointers CodeGen::tablePointersOf(const RecordDecl *R) {
+  TablePointers Tables;
+  if (R->isUnion() || (!R->isPolymorphic() && !R->hasVirtualBases()))
+    return Tables;
+  SubobjectGraph G(R);
+  llvm::SmallVector<int, 4> VPtrs;
+  G.vptrNodes(VPtrs);
+  for (int N : VPtrs)
+    if (tableNode(G, 0, G, N) == N)
+      Tables[G.offset(N)] = getVTable(R, N);
+  return Tables;
+}
+
+uint64_t CodeGen::offsetOfPath(QualType T, llvm::ArrayRef<uint32_t> Path,
+                               bool PastEnd) {
+  uint64_t Offset = 0;
+  QualType Ty = T->isReference() ? T->getReferent() : T;
+  const FieldDecl *Array = nullptr; // the steps are in its elements
+  for (uint32_t Step : Path) {
+    if (Array) {
+      Offset += Step * getLayout(Array->getType()).Size;
+      Ty = Array->getType();
+      Array = nullptr;
+      continue;
+    }
+    const RecordDecl *R = Ty->getRecordDecl();
+    const RecordLayout &L = getRecordLayout(R);
+    llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+    if (Step >= Fields.size()) { // a virtual base of a whole object
+      llvm::SmallVector<const RecordDecl *, 4> Virtual;
+      R->getVirtualBases(Virtual);
+      const RecordDecl *V = Virtual[Step - Fields.size()];
+      Offset += L.getVBaseOffset(V);
+      Ty = V->getType();
+      continue;
+    }
+    if (!R->isUnion())
+      Offset += L.FieldOffsets[Step];
+    if (Fields[Step]->isArray())
+      Array = Fields[Step];
+    else
+      Ty = Fields[Step]->getType();
+  }
+  if (PastEnd)
+    Offset += Array ? Array->getCount() * getLayout(Array->getType()).Size
+                    : getLayout(Ty).Size;
+  return Offset;
+}
+
 llvm::Constant *CodeGen::fieldConstant(const ConstValue *V, const FieldDecl *F,
-                                       llvm::Type *Expected) {
+                                       llvm::Type *Expected,
+                                       const TablePointers *Tables,
+                                       uint64_t At) {
   QualType FT = F->getType();
-  if (F->isBase() || (F->isNoUniqueAddress() && FT->isRecord() &&
-                      !F->isArray()))
+  if (F->isBase())
     // Without its tail padding.
-    return recordConstant(V, FT->getRecordDecl(), true);
+    return recordConstant(V, FT->getRecordDecl(), true, Tables, At);
+  if (F->isNoUniqueAddress() && FT->isRecord() && !F->isArray()) {
+    // An object of its own, without its tail padding.
+    TablePointers Own = tablePointersOf(FT->getRecordDecl());
+    return recordConstant(V, FT->getRecordDecl(), true, &Own);
+  }
   if (!F->isArray())
     return constantOf(V, FT);
   // std::array's elements.
@@ -783,22 +892,43 @@ llvm::Constant *CodeGen::fieldConstant(const ConstValue *V, const FieldDecl *F,
 }
 
 llvm::Constant *CodeGen::recordConstant(const ConstValue *V,
-                                        const RecordDecl *R, bool AsBase) {
-  const LoweredRecord &Lowered = lowerRecord(R, AsBase);
+                                        const RecordDecl *R, bool AsBase,
+                                        const TablePointers *Tables,
+                                        uint64_t At) {
+  // Copy the element out: the calls below may grow the caches.
+  const LoweredRecord Lowered = lowerRecord(R, AsBase);
   llvm::StructType *Ty = Lowered.Ty;
-  if (V->TheKind == ConstValue::Zero)
-    return llvm::Constant::getNullValue(Ty);
   // The gaps are zero.
   llvm::SmallVector<llvm::Constant *, 8> Elements;
   for (llvm::Type *E : Ty->elements())
     Elements.push_back(llvm::Constant::getNullValue(E));
+  if (Lowered.VPtrElement >= 0 && Tables)
+    if (llvm::Constant *Table = Tables->lookup(At))
+      Elements[Lowered.VPtrElement] = Table;
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  if (V->TheKind == ConstValue::Zero)
+    return llvm::ConstantStruct::get(Ty, Elements);
+  const RecordLayout &L = getRecordLayout(R);
   bool Same = true;
   for (size_t I = 0; I != Fields.size(); ++I) {
     int E = Lowered.FieldElements[I];
     if (E < 0)
       continue;
-    Elements[E] = fieldConstant(V->Members[I], Fields[I], Ty->getElementType(E));
+    Elements[E] = fieldConstant(V->Members[I], Fields[I], Ty->getElementType(E),
+                                Tables, At + L.FieldOffsets[I]);
+    Same &= Elements[E]->getType() == Ty->getElementType(E);
+  }
+  // The virtual bases of a whole object, after its members in the value.
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  if (!AsBase)
+    R->getVirtualBases(Virtual);
+  for (size_t K = 0; K != Virtual.size(); ++K) {
+    int E = Lowered.VBaseElements[K];
+    if (E < 0 || Fields.size() + K >= V->Members.size())
+      continue;
+    Elements[E] = recordConstant(V->Members[Fields.size() + K], Virtual[K],
+                                 true, Tables,
+                                 At + L.getVBaseOffset(Virtual[K]));
     Same &= Elements[E]->getType() == Ty->getElementType(E);
   }
   if (Same)
@@ -822,6 +952,25 @@ static bool hasMutableMember(QualType T) {
   return false;
 }
 
+/// The variable Name of the type of its value Init: Placeholder, made
+/// first so that the value can hold the variable's own address, or one
+/// that takes its place.
+static llvm::GlobalVariable *settle(llvm::GlobalVariable *Placeholder,
+                                    llvm::Constant *Init) {
+  if (Init->getType() == Placeholder->getValueType()) {
+    Placeholder->setInitializer(Init);
+    return Placeholder;
+  }
+  auto *G = new llvm::GlobalVariable(
+      *Placeholder->getParent(), Init->getType(), Placeholder->isConstant(),
+      Placeholder->getLinkage(), Init, "", Placeholder);
+  G->takeName(Placeholder);
+  G->setAlignment(Placeholder->getAlign());
+  Placeholder->replaceAllUsesWith(G);
+  Placeholder->eraseFromParent();
+  return G;
+}
+
 llvm::GlobalVariable *CodeGen::getGlobal(const VarDecl *V) {
   std::string Name = getSymbolName(V);
   if (llvm::GlobalVariable *Existing = M->getNamedGlobal(Name))
@@ -830,15 +979,32 @@ llvm::GlobalVariable *CodeGen::getGlobal(const VarDecl *V) {
   // A constinit variable, and a constant whose class has a 'mutable'
   // member, can be changed, so they are not put in read-only memory.
   // Every module that uses one makes it, and the linker keeps one: the
-  // program has one object, as for a C++ inline variable.
-  // The initializer's type, which is the type's own unless the value is
-  // or holds a union (packConstant).
-  llvm::Constant *Init = constantOf(V->getValue(), T);
+  // program has one object, as for a C++ inline variable. A reference
+  // holds the address of the object it is bound to.
+  bool IsReference = T->isReference();
   auto *G = new llvm::GlobalVariable(
-      *M, Init->getType(), /*isConstant=*/V->isConstexpr() && !hasMutableMember(T),
-      llvm::GlobalValue::LinkOnceODRLinkage, Init, Name);
+      *M, IsReference ? B.getPtrTy() : memoryType(T),
+      /*isConstant=*/V->isConstexpr() && (IsReference || !hasMutableMember(T)),
+      llvm::GlobalValue::LinkOnceODRLinkage, nullptr, Name);
+  G->setAlignment(IsReference ? M->getDataLayout().getPointerABIAlignment(0)
+                              : llvm::Align(getLayout(T).Align));
+  // The initializer's type is the type's own unless the value is or holds
+  // a union (packConstant).
+  return settle(G, constantOf(V->getValue(), T));
+}
+
+llvm::GlobalVariable *CodeGen::getTemporary(const VarDecl *V) {
+  std::string Name = getSymbolName(V) + ".temp";
+  if (llvm::GlobalVariable *Existing = M->getNamedGlobal(Name))
+    return Existing;
+  QualType T = V->getTemporaryType();
+  // A const temporary cannot be changed (Sema::referenceValue).
+  bool IsConstant = T.isConst() && !hasMutableMember(T);
+  auto *G = new llvm::GlobalVariable(*M, memoryType(T), IsConstant,
+                                     llvm::GlobalValue::LinkOnceODRLinkage,
+                                     nullptr, Name);
   G->setAlignment(llvm::Align(getLayout(T).Align));
-  return G;
+  return settle(G, constantOf(V->getTemporaryValue(), T));
 }
 
 CodeGen::Signature CodeGen::signatureOf(const FunctionDecl *F,
@@ -1140,12 +1306,15 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     // A private constant array with a terminating NUL.
     return B.CreateGlobalString(F.getString(I.A), ".str");
   case Op::Global:
-    return getGlobal(F.getGlobal(I.A));
+    return I.Flags == kir::GlobalTemporary ? getTemporary(F.getGlobal(I.A))
+                                           : getGlobal(F.getGlobal(I.A));
   case Op::LocalConst:
     llvm_unreachable("a local constant outside a constant expression "
                      "(kir::verify)");
   case Op::Static:
     return getStatic(F.getStatic(I.A));
+  case Op::ConstObject:
+    return getConstObject(F.getConstant(I.A));
   case Op::StaticBegin:
     return emitStaticBegin(F.getStatic(I.A));
   case Op::StaticDone:
@@ -1478,13 +1647,27 @@ llvm::GlobalVariable *CodeGen::getStatic(const StaticLocalRef &S) {
   }
   // A first value the compiler worked out is there from the start; any
   // other is zero until the variable is initialized.
-  llvm::Constant *Init = S.Init ? constantOf(S.Init, S.Object)
+  llvm::Constant *Init = S.Init ? constantOf(S.Init, S.Object ? S.Object : S.Ty)
                                 : llvm::Constant::getNullValue(Ty);
   bool IsConstant =
       S.Init && S.Ty.isConst() && !hasMutableMember(S.Object);
   auto *G = new llvm::GlobalVariable(*M, Init->getType(), IsConstant,
                                      staticLinkage(S), Init, Name);
   G->setAlignment(Align);
+  return G;
+}
+
+llvm::GlobalVariable *CodeGen::getConstObject(const StaticLocalRef &C) {
+  llvm::GlobalVariable *&G = ConstObjects[C.Init];
+  if (G)
+    return G;
+  llvm::Constant *Init = constantOf(C.Init, C.Object);
+  G = new llvm::GlobalVariable(*M, Init->getType(), /*isConstant=*/true,
+                               llvm::GlobalValue::PrivateLinkage, Init,
+                               "__const." + getSymbolName(C.Owner) + "." +
+                                   C.Var->getName());
+  G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  G->setAlignment(llvm::Align(getLayout(C.Object).Align));
   return G;
 }
 
@@ -1501,12 +1684,74 @@ llvm::GlobalVariable *CodeGen::getStaticGuard(const StaticLocalRef &S) {
 }
 
 llvm::Function *CodeGen::getStaticExit(const StaticLocalRef &S) {
-  std::string Name = getSymbolName(S) + ".exit";
+  // With no function, the exit function of a constinit variable at
+  // namespace scope or of a class: only its module's exit registration
+  // function uses it.
+  std::string Name =
+      (S.Owner ? getSymbolName(S) : getSymbolName(S.Var)) + ".exit";
   if (llvm::Function *Existing = M->getFunction(Name))
     return Existing;
   return llvm::Function::Create(
       llvm::FunctionType::get(B.getVoidTy(), /*isVarArg=*/false),
-      staticLinkage(S), Name, M.get());
+      S.Owner ? staticLinkage(S) : llvm::GlobalValue::InternalLinkage, Name,
+      M.get());
+}
+
+void CodeGen::emitExitRegistration(const kir::Module &Mod) {
+  auto *VoidFn = llvm::FunctionType::get(B.getVoidTy(), /*isVarArg=*/false);
+  auto *Fn = llvm::Function::Create(VoidFn, llvm::GlobalValue::ExternalLinkage,
+                                    Mod.ExitSymbol, M.get());
+  Fn->setDoesNotThrow();
+  // Once, however many modules import this one.
+  auto *Done = new llvm::GlobalVariable(
+      *M, B.getInt1Ty(), /*isConstant=*/false,
+      llvm::GlobalValue::InternalLinkage, B.getFalse(), Mod.ExitSymbol + ".done");
+  auto *Entry = llvm::BasicBlock::Create(Context, "entry", Fn);
+  auto *Run = llvm::BasicBlock::Create(Context, "run", Fn);
+  auto *Return = llvm::BasicBlock::Create(Context, "return", Fn);
+  B.SetInsertPoint(Entry);
+  B.CreateCondBr(B.CreateLoad(B.getInt1Ty(), Done), Return, Run);
+  B.SetInsertPoint(Run);
+  B.CreateStore(B.getTrue(), Done);
+  // Registered first, the variables of the modules imported are destroyed
+  // last.
+  for (const std::string &Imported : Mod.ImportedExits)
+    B.CreateCall(M->getOrInsertFunction(Imported, VoidFn));
+  for (const kir::Module::Exit &Exit : Mod.Exits) {
+    const StaticLocalRef &S = *Exit.Fn->getExitOf();
+    llvm::BasicBlock *Next = nullptr;
+    if (Exit.Shared) {
+      // Every module that uses the variable has this flag, and the linker
+      // keeps one: the first module to get here registers it.
+      std::string Name = getSymbolName(S.Var) + ".registered";
+      llvm::GlobalVariable *Registered = M->getNamedGlobal(Name);
+      if (!Registered)
+        Registered = new llvm::GlobalVariable(
+            *M, B.getInt1Ty(), /*isConstant=*/false,
+            llvm::GlobalValue::LinkOnceODRLinkage, B.getFalse(), Name);
+      auto *Now = llvm::BasicBlock::Create(Context, "register", Fn, Return);
+      Next = llvm::BasicBlock::Create(Context, "next", Fn, Return);
+      B.CreateCondBr(B.CreateLoad(B.getInt1Ty(), Registered), Next, Now);
+      B.SetInsertPoint(Now);
+      B.CreateStore(B.getTrue(), Registered);
+    }
+    B.CreateCall(getLibC("atexit", B.getInt32Ty(), {B.getPtrTy()}),
+                 {getStaticExit(S)});
+    if (Next) {
+      B.CreateBr(Next);
+      B.SetInsertPoint(Next);
+    }
+  }
+  B.CreateBr(Return);
+  B.SetInsertPoint(Return);
+  B.CreateRetVoid();
+
+  // Before anything else, the program registers what its modules destroy.
+  if (llvm::Function *Main = M->getFunction("main");
+      Main && !Main->isDeclaration()) {
+    B.SetInsertPoint(&*Main->getEntryBlock().getFirstInsertionPt());
+    B.CreateCall(Fn);
+  }
 }
 
 llvm::FunctionCallee CodeGen::getLibC(llvm::StringRef Name, llvm::Type *Ret,
@@ -1844,6 +2089,7 @@ std::unique_ptr<llvm::Module> CodeGen::run(const kir::Module &Mod) {
       getFunction(F->getDecl());
   for (const auto &F : Mod.Functions)
     emitFunction(*F);
+  emitExitRegistration(Mod);
 
   // A failure here is a bug in the compiler, never in the user's program.
   if (llvm::verifyModule(*M, &llvm::errs()))

@@ -6,6 +6,7 @@
 namespace kern {
 
 class FunctionDecl;
+class ModuleDecl;
 class RecordDecl;
 class VarDecl;
 struct StaticLocalRef;
@@ -16,6 +17,10 @@ std::string getSymbolName(const FunctionDecl *F);
 std::string getSymbolName(const VarDecl *V);
 /// The symbol of a static local variable of a function.
 std::string getSymbolName(const StaticLocalRef &S);
+
+/// The symbol of a module's exit registration function
+/// (kir::Module::ExitSymbol). The dot keeps it from any symbol of a name.
+std::string getExitSymbol(const ModuleDecl *M);
 
 /// A class the way it is written in symbol names: unlike the name shown
 /// to people, different for any two classes.

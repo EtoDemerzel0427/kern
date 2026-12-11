@@ -1,0 +1,53 @@
+// constexpr and constinit references (spec §3.3), at namespace scope, of
+// a class, static and not in a function: bound to a constant, to a part
+// of one, to a constinit variable, or to a temporary, which lives as long
+// as the program then. A temporary bound whole to a reference to const is
+// const and its value a constant; bound through a member it is not, and
+// only its address is. A static local variable's address is a constant.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc %s -O2 -o %t2 && %t2 | FileCheck %s --match-full-lines
+// RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: @_K2RT.const.temp = linkonce_odr constant i32 5
+// IR-DAG: @_K2RM.const.temp = linkonce_odr global %Pair { i32 7, i32 8 }
+// IR-DAG: @_K2RM.const = linkonce_odr constant ptr getelementptr inbounds (i8, ptr @_K2RM.const.temp, i64 4)
+extern "C" int32_t printf(const char* fmt, ...);
+struct Pair { int32_t a; int32_t b; };
+struct Base { int32_t k = 4; constexpr virtual int32_t get() const { return k; } };
+struct Der : Base { int32_t m = 6; constexpr int32_t get() const override { return m; } };
+constexpr Pair P{1, 2};
+constexpr const Pair& RP = P;
+constexpr const int32_t& RB = P.b;
+constexpr const int32_t& RT = 5;
+constexpr const int32_t& RM = Pair{7, 8}.b;
+constexpr Der D{};
+constexpr const Base& RD = D;
+constexpr const Base& RDT = Der{};
+constinit int32_t G = 3;
+constexpr int32_t& RG = G;
+constinit int32_t& RG2 = G;
+struct S { static constexpr const int32_t& R = P.a; };
+static_assert(RP.b == 2 && RB == 2 && RT == 5 && RD.get() == 6 && RDT.get() == 6 && S::R == 1);
+static_assert(&RB == &P.b && &RG == &G);
+constexpr const int32_t* addr() { static constexpr int32_t k = 9; return &k; }
+constexpr const int32_t* PK = addr();
+static_assert(*PK == 9 && PK == addr());
+int32_t counter() {
+  static int32_t n = 0;
+  static constinit int32_t& rn = n;
+  constexpr int32_t* pn = &n;
+  static constexpr int32_t k = 2;
+  constexpr const int32_t& rk = k;
+  static constexpr const int32_t& rt = 11;
+  ++rn;
+  return *pn * 100 + rk * 10 + rt;
+}
+int32_t main() {
+  constexpr const Pair& lr = P;
+  RG = 30;
+  counter();
+  printf(c"%d %d %d %d %d %d %d %d %d %d %d\n", RP.a, RB, RT, RM, RD.get(), RDT.get(), G, RG2, S::R, *PK, lr.b);
+  printf(c"%d\n", counter());
+  return 0;
+}
+// CHECK: 1 2 5 8 6 6 30 30 1 9 2
+// CHECK-NEXT: 231

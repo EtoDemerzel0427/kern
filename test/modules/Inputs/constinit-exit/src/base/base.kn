@@ -1,0 +1,12 @@
+extern "C" int32_t printf(const char* fmt, ...);
+export struct Loud {
+  const char* name;
+  Loud* other = nullptr;
+  constexpr Loud(const char* n) : name(n) {}
+  constexpr Loud(const char* n, Loud* o) : name(n), other(o) {}
+  ~Loud() {
+    if (other != nullptr) printf(c"~%s (other %s)\n", name, other->name);
+    else printf(c"~%s\n", name);
+  }
+};
+export constinit Loud BaseVar{c"base"};

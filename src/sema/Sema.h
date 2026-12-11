@@ -95,13 +95,17 @@ public:
     std::string Message;
     llvm::SMLoc Loc;
     std::vector<std::pair<llvm::SMLoc, std::string>> Notes;
+    /// It went wrong destroying the value: "destroying it ...".
+    bool Destroying = false;
   };
   /// Runs E, checked into Info inside function Context (null outside
   /// every function), to a value of type T. Set by the driver, which has
   /// the KIR and the interpreter. Without it only what ConstantEval.cpp
-  /// computes on its own is a constant.
+  /// computes on its own is a constant. Destroy: T is a class that needs
+  /// destruction, and the value is of a constant, which is destroyed
+  /// while compiling.
   std::function<ConstantRun(const Expr *E, QualType T, const BodyInfo &Info,
-                            const FunctionDecl *Context)>
+                            const FunctionDecl *Context, bool Destroy)>
       RunConstant;
   /// For RunConstant: makes sure the body of F is checked, and so turned
   /// into KIR (OnBodyChecked) if the program has no errors. Returns the
@@ -122,8 +126,12 @@ private:
   /// Runs E for a value of type T with RunConstant. If there is none,
   /// reports why, as the value of What, unless Quiet. Remembered for the
   /// record E is checked into.
+  /// Of a constant, whose value a class that needs destruction has to be
+  /// able to destroy while compiling (ConstantRun::Destroying), unless
+  /// Constinit: the first value of a constinit variable.
   const ConstValue *runConstant(const Expr *E, QualType T,
-                                const llvm::Twine &What, bool Quiet = false);
+                                const llvm::Twine &What, bool Quiet = false,
+                                bool Constinit = false);
   llvm::DenseMap<std::pair<const BodyInfo *, const Expr *>, const ConstValue *>
       ConstantRuns;
   /// How many of the errors so far leave every tree whole: the value of
@@ -246,6 +254,21 @@ private:
   /// "static T x = e;" in a function, once its type is known: whether the
   /// compiler can work out its first value, which constinit requires.
   void checkStaticLocal(VarDecl *V, QualType Object);
+  /// What reference V, constexpr or constinit, is bound to, worked out
+  /// while compiling: the address of an object (V's value), or for one
+  /// bound to a temporary the temporary's value (Temporary), whose type
+  /// TempTy is not null then. Null after reporting why there is none.
+  /// Lasting: V lives as long as the program, and so does a temporary
+  /// bound to it.
+  const ConstValue *referenceValue(VarDecl *V, const llvm::Twine &What,
+                                   bool Lasting, QualType &TempTy);
+  /// Whether reference initializer E binds to temporary Temp itself, not
+  /// to a member of it.
+  static bool isBoundWhole(const Expr *E, const Expr *Temp);
+  /// The steps of ConstValue::Path from an object of class R to the part
+  /// Fields lead to, member by member (VarInfo::BoundPath).
+  llvm::ArrayRef<uint32_t>
+  pathOfFields(const RecordDecl *R, llvm::ArrayRef<const FieldDecl *> Fields);
   static bool containsDecltype(const TypeRepr *T);
   QualType resolveTypeOnly(const TypeRepr *T, bool AllowAuto);
   QualType resolveFunctionType(const FunctionTypeRepr *T);
@@ -493,6 +516,8 @@ private:
   /// The constinit variable E names, if it does: not a constant, which
   /// is said when a constant is asked for.
   const VarDecl *constinitNamedBy(const Expr *E) const;
+  /// Whether E names a constexpr or constinit reference.
+  bool namesReference(const Expr *E) const;
   /// A friend function, once its signature is known.
   void declareFriend(RecordDecl *R, FunctionDecl *F);
   QualType checkFunctionName(DeclRefExpr *E,
@@ -1105,6 +1130,12 @@ private:
   std::optional<llvm::APSInt> evaluate(const Expr *E);
   std::optional<llvm::APSInt> evaluateUnconverted(const Expr *E);
   const Expr *NotConstant = nullptr;
+  /// Set by evaluate: a constant at namespace scope that E names has no
+  /// value, either because its value is what is being worked out (it
+  /// depends on itself) or because working it out failed, which was
+  /// reported where it is declared.
+  const VarDecl *ValueMissing = nullptr;
+  const Expr *ValueMissingAt = nullptr;
   /// The same, reporting an error if there is no value. What names the
   /// expression: "the condition of 'if constexpr'".
   std::optional<llvm::APSInt> evaluateConstant(const Expr *E,

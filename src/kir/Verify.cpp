@@ -121,6 +121,7 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Global:
   case Op::LocalConst:
   case Op::Static:
+  case Op::ConstObject:
   case Op::Function:
   case Op::Slot:
   case Op::Field:
@@ -505,11 +506,21 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     else if (!F.getGlobal(I.A)->isGlobal())
       fail(Id) << "names local variable '" << F.getGlobal(I.A)->getName()
                << "' as a variable of the program\n";
+    else if (I.Flags == GlobalTemporary &&
+             !F.getGlobal(I.A)->getTemporaryType())
+      fail(Id) << "names the temporary of '" << F.getGlobal(I.A)->getName()
+               << "', which is bound to none\n";
     return;
   case Op::ConstInt:
   case Op::ConstFloat:
   case Op::ConstNull:
   case Op::String:
+    return;
+  case Op::ConstObject:
+    if (I.A >= F.getNumConstants() || !F.getConstant(I.A).Init ||
+        !F.getConstant(I.A).Object)
+      fail(Id) << "names local constant number " << I.A
+               << ", which does not exist\n";
     return;
   case Op::Function:
     if (I.A >= F.getCallees().size())

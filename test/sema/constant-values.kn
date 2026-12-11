@@ -1,0 +1,50 @@
+// Constants of classes and constant references (spec §3.3, §10): a
+// constant whose class needs destruction is destroyed while compiling,
+// and that has to work; an address that is a constant is of an object
+// that lives as long as the program; a temporary bound to a reference
+// through a member is not const, so only its address is a constant.
+// RUN: not %kernc %s 2>&1 | FileCheck %s
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Zeroing { int32_t v; constexpr Zeroing(int32_t x) : v(x) {} constexpr ~Zeroing() { v = 0; } };
+constexpr Zeroing fine{3};
+static_assert(fine.v == 3);
+
+constexpr int32_t k = 1;
+struct Writes { const int32_t* p; constexpr ~Writes() { *const_cast<int32_t*>(p) = 0; } };
+constexpr Writes writes{&k};
+// CHECK-DAG: constant-values.kn:[[@LINE-1]]:1: error: the value of 'writes' has to be a constant, and destroying it while compiling modifies 'k', which is a constant
+// CHECK-DAG: constant-values.kn:[[@LINE-3]]:57: note: the computation stops here
+// CHECK-DAG: constant-values.kn:[[@LINE-3]]:1: note: in the call 'Writes::~Writes()'
+struct Keeps {
+  int32_t* p;
+  constexpr Keeps() : p(std::allocate<int32_t>(1)) {}
+  constexpr ~Keeps() {}
+};
+constexpr Keeps keeps{};
+// CHECK-DAG: constant-values.kn:[[@LINE-1]]:1: error: the value of 'keeps' has to be a constant, and computing it allocates memory and does not free it
+struct Loud { int32_t v; ~Loud() { printf(c"bye\n"); } };
+constexpr Loud loud{1};
+// CHECK-DAG: constant-values.kn:[[@LINE-1]]:1: error: the value of 'loud' has to be a constant, and destroying it while compiling calls 'Loud::~Loud', which is not constexpr
+
+struct Pair { int32_t a; int32_t b; };
+constexpr const int32_t& part = Pair{7, 8}.b;
+constexpr const int32_t* partAddress = &part;
+static_assert(part == 8);
+// CHECK-DAG: constant-values.kn:[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it reads the temporary that 'part' is bound to, which is not const: the reference is bound to a part of it, so only its address is a constant
+
+int32_t f() {
+  int32_t a = 1;
+  constexpr int32_t& toLocal = a;
+  // CHECK-DAG: constant-values.kn:[[@LINE-1]]:32: error: the initializer of a constexpr variable has to be a constant, and computing it gives the address of 'a', a local variable: an address that is a constant has to be of an object that lives as long as the program; 'static' makes it one
+  constexpr const int32_t& localTemporary = 5;
+  // CHECK-DAG: constant-values.kn:[[@LINE-1]]:45: error: the initializer of a constexpr variable has to be a constant, and the temporary it is bound to is made each time the code runs; bind it to a constant outside every function, or make it 'static'
+  constexpr int32_t local = 2;
+  constexpr const int32_t* address = &local;
+  // CHECK-DAG: constant-values.kn:[[@LINE-1]]:38: error: the initializer of a constexpr variable has to be a constant, and computing it gives the address of 'local', a local variable: an address that is a constant has to be of an object that lives as long as the program; 'static' makes it one
+  static constexpr const int32_t& staticTemporary = 6;
+  static_assert(staticTemporary == 6);
+  return 0;
+}
+

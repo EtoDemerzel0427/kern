@@ -63,14 +63,20 @@ struct InterpFailure {
   /// 'f(3)'", and anything else worth saying, such as where a variable is
   /// declared.
   std::vector<std::pair<llvm::SMLoc, std::string>> Notes;
+  /// It stopped while destroying the value, not while computing it.
+  bool Destroying = false;
 };
 
 /// Runs a constant expression (Function::isConstantExpr). Returns its
 /// value, allocated in Ctx; or null, with Failure saying why. For a class
-/// the value is that of the object it built.
+/// the value is that of the object it built. Then Destroy, if given, a
+/// constant expression of the same type that destroys the object at its
+/// result address (Lowerer::lowerDestroy): the value of a constant has to
+/// be one that can be destroyed while compiling, as in C++.
 const ConstValue *interpret(const Function &F, ASTContext &Ctx,
                             InterpHost &Host, const InterpLimits &Limits,
-                            InterpFailure &Failure);
+                            InterpFailure &Failure,
+                            const Function *Destroy = nullptr);
 
 } // namespace kir
 } // namespace kern

@@ -181,11 +181,17 @@ private:
   ASTContext &Ctx;
   /// The KIR of every function body checked so far.
   llvm::DenseMap<const FunctionDecl *, std::unique_ptr<kir::Function>> KIR;
+  /// What destroys each constinit variable that needs it at exit
+  /// (Lowerer::lowerGlobalExit), made once its module has been checked.
+  llvm::DenseMap<const VarDecl *, std::unique_ptr<kir::Function>> GlobalExits;
+  /// How many of ASTContext::getAllInstantiations have had the exit
+  /// functions of their static members made.
+  size_t InstantiationsWithExits = 0;
   kir::InterpLimits Limits;
   /// Runs a constant expression for semantic analysis (Sema::RunConstant).
   Sema::ConstantRun runConstant(Sema &S, const Expr *E, QualType T,
                                 const BodyInfo &Info,
-                                const FunctionDecl *Context);
+                                const FunctionDecl *Context, bool Destroy);
   Lowerer Lower;
   Times Timings;
   /// Which names each module, and each instantiation, looked up.

@@ -1,0 +1,82 @@
+// Constants of any class (spec §10): with virtual functions, whose
+// pointers to their tables are in the constant's data; with virtual
+// bases; pointing to themselves, to each other, one past the end of an
+// object, and to constinit variables. A constant whose destructor is
+// constexpr is destroyed while compiling, never by the program. A class
+// constant that is a local variable is one object in read-only data,
+// copied into the variable, not built again each time; a static local
+// variable's address is a constant.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc %s -O2 -o %t2 && %t2 | FileCheck %s --match-full-lines
+// RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
+extern "C" int32_t printf(const char* fmt, ...);
+struct Shape {
+  int32_t id;
+  constexpr Shape(int32_t i) : id(i) {}
+  constexpr virtual int32_t area() const { return 0; }
+  constexpr virtual ~Shape() { id = -1; }
+};
+struct Sq : Shape {
+  int32_t s;
+  constexpr Sq(int32_t v) : Shape(1), s(v) {}
+  constexpr int32_t area() const override { return s * s; }
+};
+struct Named { const char* n; constexpr Named(const char* s) : n(s) {} constexpr virtual const char* name() const { return n; } };
+struct Both : Named, Sq {
+  constexpr Both() : Named(c"both"), Sq(4) {}
+  constexpr int32_t area() const override { return 100 + s; }
+  constexpr const char* name() const override { return c"Both"; }
+};
+constexpr Sq S{3};
+constexpr Both Bo{};
+static_assert(S.area() == 9 && Bo.area() == 104);
+constexpr const Shape* PS = &Bo;
+static_assert(PS->area() == 104);
+struct V { int32_t v; constexpr V(int32_t x) : v(x) {} constexpr virtual int32_t get() const { return v; } };
+struct L : virtual V { int32_t l = 1; constexpr L() : V(10) {} };
+struct R : virtual V { int32_t r = 2; constexpr R() : V(20) {} constexpr int32_t get() const override { return v + r; } };
+struct D : L, R { int32_t d = 3; constexpr D() : V(5) {} };
+constexpr D DD{};
+static_assert(DD.get() == 7 && DD.v == 5);
+constexpr const V* PV = &DD;
+constexpr const L* PL = &DD;
+static_assert(PV->get() == 7 && PL->v == 5);
+struct Node { int32_t v; const Node* next; };
+constexpr Node Self{3, &Self};
+constexpr Node A{1, &B};
+constexpr Node B{2, &A};
+static_assert(Self.next->v == 3 && A.next->next->v == 1);
+struct Pair { int32_t a; int32_t b; };
+constexpr Pair PP{1, 2};
+constexpr const int32_t* End = &PP.b + 1;
+static_assert(End - 1 == &PP.b);
+constinit Pair Var{7, 8};
+constexpr int32_t* PVar = &Var.b;
+// IR-DAG: @_K2Bo.const = linkonce_odr constant {{.*}}ptr getelementptr inbounds {{.*}}@_KTV4Both
+// IR-DAG: @__const.main.Local = private unnamed_addr constant %Sq { %Shape.base <{ ptr getelementptr inbounds ({{.*}}@_KTV2Sq
+
+struct Counter { int32_t n; };
+constexpr const int32_t* staticAddress() {
+  static constexpr int32_t k = 42;
+  return &k;
+}
+constexpr const int32_t* FromStatic = staticAddress();
+static_assert(*FromStatic == 42 && FromStatic == staticAddress());
+
+int32_t main() {
+  constexpr Sq Local{6};
+  const Shape& r = Bo;
+  const Named& n = Bo;
+  const V& v = DD;
+  printf(c"%d %d %d %s %d %d %d\n", S.area(), r.area(), PS->area(), n.name(), v.get(), PV->get(), PL->l);
+  printf(c"%d %d %d %d\n", Self.next->next->v, A.next->v, B.next->v, End[-1]);
+  *PVar = 9;
+  printf(c"%d %d\n", Var.b, DD.d);
+  const Shape& lr = Local;
+  printf(c"%d %d %d\n", lr.area(), Local.id, *FromStatic);
+  return 0;
+}
+// CHECK: 9 104 104 Both 7 7 1
+// CHECK-NEXT: 3 2 1 2
+// CHECK-NEXT: 9 3
+// CHECK-NEXT: 36 1 42

@@ -19,13 +19,11 @@ int32_t f(int32_t n) {
   // CHECK-DAG: :[[@LINE-1]]:20: error: a declaration is 'constexpr', a constant, or 'constinit', a variable, not both
   static std::initializer_list<int32_t> list = {1, 2};
   // CHECK-DAG: :[[@LINE-1]]:41: error: a static std::initializer_list is not implemented yet: its elements would have to live as long as the program; use a std::array
-  // A std::string is built by its constructor, not from the two members
-  // of the string_view a literal is.
+  // A std::string is built by its constructor, which runs while compiling
+  // only in a program without other errors.
   static constinit std::string text = "x";
-  // CHECK-DAG: :[[@LINE-1]]:32: error: a 'constinit' variable of a class that needs destruction is not implemented yet
+  // CHECK-DAG: :[[@LINE-1]]:32: error: the compiler cannot work out the first value of 'text': computing it runs code of the program, which waits until the other errors are fixed
   static int32_t& r = global;
-  static constinit int32_t& cr = global;
-  // CHECK-DAG: :[[@LINE-1]]:29: error: a 'constinit' reference is not implemented yet; write 'static' without 'constinit'
   static int32_t g = n;
   auto bad = [g] { return g; };
   // CHECK-DAG: :[[@LINE-1]]:15: error: 'g' is a static variable, one object for the whole program; a lambda uses it without capturing it

@@ -1,0 +1,2 @@
+import base;
+export constinit base::Loud RightVar{c"right"};

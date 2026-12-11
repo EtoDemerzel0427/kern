@@ -192,15 +192,32 @@ struct ConstValue {
     Zero,      // every byte zero: 0, false, nullptr, a class without values
     Int,       // an integer, bool, char or enum
     Float,     // the digits as written
-    String,    // the address of these bytes, with a 0 behind them
-    Aggregate, // a class: its members in order
+    String,    // the address of byte Int64 of these bytes, with a 0
+               // behind them
+    Aggregate, // a class: its members in order, then for a whole object
+               // its virtual bases (RecordDecl::getVirtualBases); the
+               // member that is a virtual base is Zero
     Union,     // a union: member Int64 holding Members[0]; no Members if
                // it holds none
     Function,  // the address of function Fn
+    Address,   // the address of a part of Var, an object that lives as
+               // long as the program. Path leads to the part as the
+               // interpreter's memory does: in a class, the index of a
+               // member, or of a virtual base counted after the members;
+               // in an array, of an element. Int64 is 1 for one past the
+               // end of the part.
   };
   Kind TheKind = Zero;
   uint64_t Int64 = 0;
   const class FunctionDecl *Fn = nullptr;
+  /// For an Address: a variable at namespace scope or of a class; with
+  /// Temporary, the temporary that the constant reference Var is bound to
+  /// (VarDecl::getTemporaryValue); or, with Var null, static local
+  /// variable Static.
+  const class VarDecl *Var = nullptr;
+  bool Temporary = false;
+  const struct StaticLocalRef *Static = nullptr;
+  llvm::ArrayRef<uint32_t> Path;
   /// The digits of a Float, the bytes of a String.
   llvm::StringRef Digits;
   llvm::ArrayRef<const ConstValue *> Members;
@@ -278,6 +295,15 @@ public:
   /// Null if it has no value the compiler could work out.
   const ConstValue *getValue() const { return Value; }
   void setValue(const ConstValue *V) { Value = V; }
+  /// "constexpr const T& r = T{...};": the temporary r is bound to lives
+  /// as long as the program, as in C++. Its type and value; r's value is
+  /// its address (ConstValue::Temporary). Null type for none.
+  QualType getTemporaryType() const { return TempTy; }
+  const ConstValue *getTemporaryValue() const { return TempValue; }
+  void setTemporary(QualType T, const ConstValue *V) {
+    TempTy = T;
+    TempValue = V;
+  }
   /// "static constexpr int32_t N = 4;" inside a class: the class. Such a
   /// constant is global like one at namespace scope, and named through
   /// its class. Null for every other variable.
@@ -303,6 +329,8 @@ private:
   TranslationUnit *File = nullptr;
   QualType Ty;
   const ConstValue *Value = nullptr;
+  QualType TempTy;
+  const ConstValue *TempValue = nullptr;
   const RecordDecl *ParentClass = nullptr;
   AccessSpecifier Access = AccessSpecifier::Public;
 };

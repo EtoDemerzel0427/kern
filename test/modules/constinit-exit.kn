@@ -1,0 +1,43 @@
+// constinit variables destroyed at exit across modules (spec §3.3): the
+// variables of a module before those of the modules it imports, each
+// module once however many import it; in a module, a variable before
+// those its value points to, otherwise the one written last first. A
+// static member of a class made from a template, in every module that
+// uses it, is destroyed once, with the first of them. The same with
+// modules from the cache and after one is compiled again.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/constinit-exit/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -o %t/a
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// FIRST:      main shared shared left.member
+// FIRST-NEXT: ~third (other base)
+// FIRST-NEXT: ~first (other second)
+// FIRST-NEXT: ~second
+// FIRST-NEXT: ~right
+// FIRST-NEXT: ~left.member
+// FIRST-NEXT: ~left
+// FIRST-NEXT: ~shared
+// FIRST-NEXT: ~base
+// FIRST-NOT: ~
+
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// WARM-DAG: up to date  base
+// WARM-DAG: up to date  left
+// WARM-DAG: up to date  right
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+
+// RUN: cp %S/Inputs/constinit-exit/edit-right.kn %t/src/right/right.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=EDIT
+// EDIT-DAG: up to date  base
+// EDIT-DAG: up to date  left
+// EDIT-DAG: compiling   right
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// SECOND:      main shared shared left.member
+// SECOND-NEXT: ~third (other base)
+// SECOND-NEXT: ~first (other second)
+// SECOND-NEXT: ~second
+// SECOND-NEXT: ~right, edited
+// SECOND-NEXT: ~left.member
+// SECOND-NEXT: ~left
+// SECOND-NEXT: ~shared
+// SECOND-NEXT: ~base

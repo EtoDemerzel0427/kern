@@ -44,6 +44,17 @@ public:
                                                const BodyInfo &Info,
                                                const FunctionDecl *Context,
                                                const Expr *&NotConstant);
+  /// For the value of a constant of class T, which C++ destroys while
+  /// compiling (kir::interpret): a constant expression of type T whose
+  /// body destroys the object at its result address. Loc: where the
+  /// constant is, for the call to the destructor.
+  std::unique_ptr<kir::Function> lowerDestroy(QualType T,
+                                              const FunctionDecl *Context,
+                                              llvm::SMLoc Loc);
+  /// What destroys constinit variable V, at namespace scope or of a class,
+  /// when the program exits: V's object, or for a reference the temporary
+  /// it is bound to. Null if there is nothing to destroy.
+  std::unique_ptr<kir::Function> lowerGlobalExit(const VarDecl *V);
 
 private:
   class Impl;

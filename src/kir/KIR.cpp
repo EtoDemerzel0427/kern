@@ -22,6 +22,7 @@ const char *kir::getName(Op O) {
   case Op::Global:      return "global";
   case Op::LocalConst:  return "localconst";
   case Op::Static:      return "static";
+  case Op::ConstObject: return "constobject";
   case Op::StaticBegin: return "static.begin";
   case Op::StaticDone:  return "static.done";
   case Op::AtExit:      return "atexit";
@@ -238,12 +239,13 @@ Value Builder::string(llvm::StringRef Bytes) {
   return append({Op::String, 0, 0, internString(Bytes), 0, 0});
 }
 
-Value Builder::global(const VarDecl *V) {
+Value Builder::global(const VarDecl *V, bool Temporary) {
   auto It = std::find(F->Globals.begin(), F->Globals.end(), V);
   uint32_t Index = It - F->Globals.begin();
   if (It == F->Globals.end())
     F->Globals.push_back(V);
-  return append({Op::Global, 0, 0, Index, 0, 0});
+  return append({Op::Global, uint8_t(Temporary ? GlobalTemporary : 0), 0,
+                 Index, 0, 0});
 }
 
 Value Builder::localConst(const VarDecl *V) {
@@ -264,6 +266,12 @@ uint32_t Builder::internStatic(const StaticLocalRef &S) {
 
 Value Builder::staticAddr(const StaticLocalRef &S) {
   return append({Op::Static, 0, 0, internStatic(S), 0, 0});
+}
+
+Value Builder::constObject(const StaticLocalRef &C) {
+  uint32_t Index = F->Constants.size();
+  F->Constants.push_back(C);
+  return append({Op::ConstObject, 0, 0, Index, 0, 0});
 }
 
 Value Builder::staticBegin(const StaticLocalRef &S) {
@@ -494,7 +502,9 @@ Convention Convention::of(const FunctionType *T) {
 // Blocks are numbered where two have the same name: "if.then.4".
 void Function::print(llvm::raw_ostream &OS) const {
   OS << "func "
-     << (IsExit   ? getSymbolName(ExitOf) + ".exit"
+     << (IsExit   ? (ExitOf.Owner ? getSymbolName(ExitOf)
+                                  : getSymbolName(ExitOf.Var)) +
+                        ".exit"
          : Decl ? getSymbolName(Decl)
                 : std::string("constant"))
      // The version of a constructor or destructor for a base of a bigger
@@ -537,6 +547,8 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       case Op::Global:
         OS << ' ' << getSymbolName(Globals[I.A]);
+        if (I.Flags == GlobalTemporary)
+          OS << " temporary";
         break;
       case Op::LocalConst:
         OS << ' ' << Globals[I.A]->getName();
@@ -546,6 +558,9 @@ void Function::print(llvm::raw_ostream &OS) const {
       case Op::StaticDone:
       case Op::AtExit:
         OS << ' ' << getSymbolName(Statics[I.A]);
+        break;
+      case Op::ConstObject:
+        OS << ' ' << Constants[I.A].Var->getName();
         break;
       case Op::Function:
         OS << ' ' << getSymbolName(Callees[I.A]);

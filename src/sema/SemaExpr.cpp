@@ -3056,6 +3056,18 @@ QualType Sema::checkInitList(InitListExpr *E) {
           checkExpr(Arg);
       return {};
     }
+    // Nor is one with virtual functions (spec §5.5), as in C++: its
+    // objects hold more than its members.
+    if (R->isPolymorphic() && !Args.empty()) {
+      error(E->getLoc(),
+            "'" + R->getName() + "' has virtual functions, so it is not "
+            "initialized member by member from a list; give it a "
+            "constructor");
+      for (Expr *Arg : Args)
+        if (!typeOf(Arg))
+          checkExpr(Arg);
+      return {};
+    }
     // The closure type of a lambda that captures something, as in C++:
     // only the lambda expression makes one, or a copy.
     if (R->isClosure() && !Fields.empty()) {

@@ -1,7 +1,5 @@
 // Virtual bases while compiling: finding one in an object outside its
-// lifetime is an error, as using the object is; a constant of a class
-// with virtual bases is not implemented yet (its bytes would hold
-// pointers to tables).
+// lifetime is an error, as using the object is.
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 import std;
@@ -45,15 +43,5 @@ constexpr int32_t callAfterDestroy() {
 }
 static_assert(callAfterDestroy() == 1);
 // CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it calls 'V::f' on 'x' after its lifetime ended
-
-struct Plain {
-  int32_t a = 0;
-};
-struct NoVirtual : virtual Plain {
-  int32_t b = 2;
-  constexpr NoVirtual() {}
-};
-constexpr NoVirtual NV{};
-// CHECK-DAG: :[[@LINE-1]]:1: error: the value of 'NV' has to be a constant, and computing it gives an object of class 'NoVirtual', which has virtual bases; a constant of such a class is not implemented yet
 
 int32_t main() { return 0; }

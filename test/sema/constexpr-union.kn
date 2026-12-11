@@ -66,8 +66,9 @@ constexpr int32_t readNothing() { Nothing n; return n.i; }
 static_assert(readNothing() == 0);
 // CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it reads member 'i' of a union that holds no member
 
-// A constant whose member was ended by std::destroy_at has a part without a
-// value; the error names it. clang: "subobject 'i' is not initialized".
+// A constant whose member was ended by std::destroy_at has a part outside
+// its lifetime; the error names it. clang: "subobject 'i' is not
+// initialized".
 union Held {
   int32_t i;
   // CHECK-DAG: :[[@LINE-1]]:11: note: 'i' is declared here
@@ -80,7 +81,7 @@ struct Outer {
   constexpr Outer() : a(1), h() { std::destroy_at(&h.i); }
 };
 constexpr Outer Ended{};
-// CHECK-DAG: :[[@LINE-1]]:1: error: the value of 'Ended' has to be a constant, and computing it leaves 'h.i' in the value without a value
+// CHECK-DAG: :[[@LINE-1]]:1: error: the value of 'Ended' has to be a constant, and computing it leaves 'h.i' in the value after its lifetime ended
 struct Base {
   int32_t k;
   // CHECK-DAG: :[[@LINE-1]]:11: note: 'k' is declared here
@@ -90,6 +91,6 @@ struct Derived : Base {
   constexpr Derived() : Base{1}, m(2) { std::destroy_at(&k); }
 };
 constexpr Derived EndedBase{};
-// CHECK-DAG: :[[@LINE-1]]:1: error: the value of 'EndedBase' has to be a constant, and computing it leaves 'Base.k' in the value without a value
+// CHECK-DAG: :[[@LINE-1]]:1: error: the value of 'EndedBase' has to be a constant, and computing it leaves 'Base.k' in the value after its lifetime ended
 
 int32_t main() { return 0; }

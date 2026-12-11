@@ -236,6 +236,12 @@ std::string kern::getSymbolName(const VarDecl *V) {
   return Name;
 }
 
+std::string kern::getExitSymbol(const ModuleDecl *M) {
+  std::string Name = "_K";
+  mangleModule(M, Name);
+  return Name + ".exit";
+}
+
 std::string kern::getSymbolName(const StaticLocalRef &S) {
   // As for an enum declared in a function: Z, the function's symbol with
   // its length in front, E, the variable's number in the function, '_',

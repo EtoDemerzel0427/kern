@@ -84,6 +84,10 @@ public:
                                                const BodyInfo &I,
                                                const FunctionDecl *Context,
                                                const Expr *&Culprit);
+  std::unique_ptr<kir::Function> lowerDestroy(QualType T,
+                                              const FunctionDecl *Context,
+                                              llvm::SMLoc Loc);
+  std::unique_ptr<kir::Function> lowerGlobalExit(const VarDecl *V);
 
 private:
   /// Lowering a constant expression: names that have no value while
@@ -352,6 +356,8 @@ private:
     else
       B.store(B.load(From, T), To, T);
   }
+  /// The object variable V at namespace scope or of a class names.
+  Value emitGlobalAddress(const VarDecl *V);
   Value emitMemberAddress(const MemberExpr *E);
   /// "u.m = x" and "u.s.k = x" make the union members on the left the ones
   /// their unions hold, when their types have a trivial default
@@ -636,11 +642,56 @@ Lowerer::Impl::lowerConstant(const Expr *E, QualType T, const BodyInfo &I,
     FullExpr Scope(*this);
     if (ResultAddr)
       emitAggregate(E, ResultAddr);
+    else if (T->isReference()) // the address of the object it is bound to
+      Result = emitReferenceBinding(E);
     else
       Result = emitRValue(E);
   }
   B.ret(Result);
   Culprit = NotConstant;
+  return Out;
+}
+
+std::unique_ptr<kir::Function>
+Lowerer::Impl::lowerDestroy(QualType T, const FunctionDecl *Context,
+                            llvm::SMLoc Loc) {
+  auto Out = std::make_unique<kir::Function>(T);
+  CurDecl = Context;
+  Info = nullptr;
+  B.reset(*Out);
+  BaseVariant = false;
+  resetFunctionState();
+  llvm::SaveAndRestore<bool> Constant(ConstantMode, true);
+  NotConstant = nullptr;
+  B.setInsertPoint(B.createBlock("entry"));
+  ThisValue = Value();
+  ResultAddr = B.param(0, {});
+  AtLoc Here(B, Loc);
+  emitDestroy(ResultAddr, T);
+  B.ret(Value());
+  return Out;
+}
+
+std::unique_ptr<kir::Function>
+Lowerer::Impl::lowerGlobalExit(const VarDecl *V) {
+  QualType T = V->getType();
+  bool IsReference = T && T->isReference();
+  QualType Object = IsReference ? V->getTemporaryType() : T;
+  if (!V->isConstinit() || !Object || !needsDestruction(Object))
+    return nullptr;
+  // An exit function with no function around it.
+  auto Out = std::make_unique<kir::Function>(
+      StaticLocalRef{V, nullptr, T, Object, V->getValue(), {}});
+  CurDecl = nullptr;
+  Info = nullptr;
+  B.reset(*Out);
+  BaseVariant = false;
+  resetFunctionState();
+  B.setInsertPoint(B.createBlock("entry"));
+  ThisValue = Value();
+  AtLoc Here(B, V->getNameLoc());
+  emitDestroy(B.global(V, /*Temporary=*/IsReference), Object);
+  B.ret();
   return Out;
 }
 
@@ -889,15 +940,18 @@ Value Lowerer::Impl::emitStaticAddress(const VarDecl *V) {
 
 void Lowerer::Impl::emitStaticLocal(const VarDecl *V) {
   StaticLocalRef S = staticRef(V);
-  // A value the compiler worked out is there when the program starts.
-  if (S.Init)
+  // A value the compiler worked out is there when the program starts. A
+  // constant is never destroyed (C++ destroys it while compiling); a
+  // variable is from the first time control gets here, as in C++.
+  bool Destroyed = S.Object && needsDestruction(S.Object) && !V->isConstexpr();
+  if (S.Init && !Destroyed)
     return;
   Block Init = B.createBlock("static.init");
   Block Done = B.createBlock("static.end");
   B.branch(B.staticBegin(S), Init, Done);
   B.setInsertPoint(Init);
   Value Addr = B.staticAddr(S);
-  {
+  if (!S.Init) {
     FullExpr Scope(*this, /*Keep=*/false);
     const VarInfo &Var = Info->var(V);
     if (S.Ty->isReference()) {
@@ -921,7 +975,7 @@ void Lowerer::Impl::emitStaticLocal(const VarDecl *V) {
   }
   // Registered once the object exists, so objects are destroyed in the
   // reverse order of their construction, as in C++.
-  if (S.Object && needsDestruction(S.Object)) {
+  if (Destroyed) {
     if (!llvm::any_of(ExitFunctions,
                       [&](const StaticLocalRef &E) { return E.Var == V; }))
       ExitFunctions.push_back(S);
@@ -998,6 +1052,18 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
       pushLocal(Slot, T, V);
       return;
     }
+    // Anything else, as clang does it: a copy of an object in read-only
+    // data. A constant is not destroyed when the program runs: C++
+    // destroys it while compiling (Sema::runConstant), and clang and gcc
+    // leave it there.
+    Value Object =
+        B.constObject({V, CurDecl, T, T.withoutConst(), C, {}});
+    if (isAggregate(T))
+      B.copy(Slot, Object, T.withoutConst());
+    else
+      B.store(B.load(Object, T.withoutConst()), Slot, T);
+    pushLocal(Slot, QualType(), V);
+    return;
   }
 
   {
@@ -1867,7 +1933,7 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     }
     // A constant at namespace scope is an object in the program's data.
     if (const auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal())
-      return B.global(V);
+      return emitGlobalAddress(V);
     if (const auto *V = dyn_cast<VarDecl>(D); V && V->isStaticLocal())
       return emitStaticAddress(V);
     // For a reference this is the address of the object it is bound to.
@@ -1878,13 +1944,17 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     // code has none yet.
     if (!ConstantMode)
       return Value();
-    if (const auto *V = dyn_cast<VarDecl>(D); V && V->isConstexpr())
+    if (const auto *V = dyn_cast<VarDecl>(D); V && V->isConstexpr()) {
+      QualType T = Info->var(V).Ty;
+      if (T && T->isReference())
+        return B.load(B.localConst(V), Ctx.getPointerType(T->getReferent()));
       return B.localConst(V);
+    }
     return notConstant(E);
   }
 
   case Expr::K_Enumerator: // "Shape::N", a constant of a class
-    return B.global(cast<VarDecl>(Info->get(E).Target));
+    return emitGlobalAddress(cast<VarDecl>(Info->get(E).Target));
 
   case Expr::K_Call: // a call returning T& or T&& gives the object's address
     return emitCall(cast<CallExpr>(E));
@@ -2000,6 +2070,13 @@ Value Lowerer::Impl::emitReferenceBinding(const Expr *E) {
   return Temp;
 }
 
+Value Lowerer::Impl::emitGlobalAddress(const VarDecl *V) {
+  // A reference holds the address of the object it is bound to.
+  if (V->getType() && V->getType()->isReference())
+    return B.load(B.global(V), Ctx.getPointerType(V->getType()->getReferent()));
+  return B.global(V);
+}
+
 Value Lowerer::Impl::emitMemberAddress(const MemberExpr *E) {
   // p->m starts from the pointer's value; o.m from o's address, which for a
   // temporary such as f().m means giving the temporary a stack slot first.
@@ -2007,7 +2084,7 @@ Value Lowerer::Impl::emitMemberAddress(const MemberExpr *E) {
   Value Object = E->isArrow() ? emitRValue(Base) : emitObjectAddress(Base);
   // "o.N", a constant of the class: o only for what evaluating it does.
   if (const auto *V = dyn_cast<VarDecl>(memberOf(E)))
-    return B.global(V);
+    return emitGlobalAddress(V);
   QualType ObjectTy =
       E->isArrow() ? typeOf(Base)->getPointee() : typeOf(Base);
   if (AssignedMembers.count(E))
@@ -3018,4 +3095,15 @@ kern::Lowerer::lowerConstant(const Expr *E, QualType T, const BodyInfo &Info,
                              const FunctionDecl *Context,
                              const Expr *&NotConstant) {
   return P->lowerConstant(E, T, Info, Context, NotConstant);
+}
+
+std::unique_ptr<kir::Function>
+kern::Lowerer::lowerDestroy(QualType T, const FunctionDecl *Context,
+                            llvm::SMLoc Loc) {
+  return P->lowerDestroy(T, Context, Loc);
+}
+
+std::unique_ptr<kir::Function>
+kern::Lowerer::lowerGlobalExit(const VarDecl *V) {
+  return P->lowerGlobalExit(V);
 }

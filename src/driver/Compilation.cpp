@@ -49,6 +49,24 @@ std::string dotted(llvm::StringRef Namespace) {
   return Name;
 }
 
+/// Calls Fn with every variable a module declares at namespace scope or
+/// as a static member of one of its classes, in the order written.
+template <typename FnT> void forEachGlobal(const ModuleDecl &M, FnT Fn) {
+  auto VisitClass = [&](auto &Self, const RecordDecl *R) -> void {
+    for (const VarDecl *V : R->getStaticVars())
+      Fn(V);
+    for (const RecordDecl *N : R->getNested())
+      Self(Self, N);
+  };
+  for (const TranslationUnit *TU : M.getFiles())
+    for (const Decl *D : TU->getDecls()) {
+      if (const auto *V = llvm::dyn_cast<VarDecl>(D))
+        Fn(V);
+      else if (const auto *R = llvm::dyn_cast<RecordDecl>(D))
+        VisitClass(VisitClass, R);
+    }
+}
+
 /// A short name for a piece of text: equal text, equal name.
 class Hasher {
 public:
@@ -445,8 +463,8 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
     KIR[F] = Lower.lower(F, Info);
   };
   S.RunConstant = [this, &S](const Expr *E, QualType T, const BodyInfo &Info,
-                             const FunctionDecl *Context) {
-    return runConstant(S, E, T, Info, Context);
+                             const FunctionDecl *Context, bool Destroy) {
+    return runConstant(S, E, T, Info, Context, Destroy);
   };
   {
     // Lowering runs inside checking; its share is taken out again.
@@ -458,6 +476,29 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
 
   // Step 5: what the module looks like from outside. An up-to-date module
   // has this in its stamp.
+  // What destroys the constinit variables at exit: the module's, and the
+  // static members of the classes made from templates meanwhile, which
+  // belong to every module that uses them.
+  if (!Diags.hasErrors()) {
+    auto MakeExit = [&](const VarDecl *V) {
+      if (!GlobalExits.count(V))
+        if (auto Exit = Lower.lowerGlobalExit(V))
+          GlobalExits[V] = std::move(Exit);
+    };
+    if (!InterfaceOnly)
+      forEachGlobal(*M, MakeExit);
+    const std::vector<Decl *> &Made = Ctx.getAllInstantiations();
+    auto VisitClass = [&](auto &Self, const RecordDecl *R) -> void {
+      for (const VarDecl *V : R->getStaticVars())
+        MakeExit(V);
+      for (const RecordDecl *N : R->getNested())
+        Self(Self, N);
+    };
+    for (; InstantiationsWithExits != Made.size(); ++InstantiationsWithExits)
+      if (const auto *R =
+              llvm::dyn_cast<RecordDecl>(Made[InstantiationsWithExits]))
+        VisitClass(VisitClass, R);
+  }
   if (InterfaceOnly || Diags.hasErrors())
     return;
   for (const TranslationUnit *TU : M->getFiles())
@@ -537,7 +578,9 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
       llvm::report_fatal_error(
           llvm::Twine("kernc: internal error: '") + getSymbolName(F) +
           "' is used" +
-          (User ? " by '" + getSymbolName(User->getDecl()) + "'" : std::string()) +
+          (User && User->getDecl()
+               ? " by '" + getSymbolName(User->getDecl()) + "'"
+               : std::string()) +
           " but its body was never checked");
     Out.Functions.push_back(It->second.get());
     if (const kir::Function *Base = It->second->getBaseVariant())
@@ -547,6 +590,35 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
       Out.Functions.push_back(Exit.get());
   };
   forEachDefinition(M, Add);
+
+  // What the module registers to run at exit (kir::Module::ExitSymbol).
+  Out.ExitSymbol = getExitSymbol(&M);
+  for (const TranslationUnit *TU : M.getFiles())
+    for (const ImportDecl &Import : TU->getImports())
+      if (Import.Target) {
+        std::string Symbol = getExitSymbol(Import.Target);
+        if (!llvm::is_contained(Out.ImportedExits, Symbol))
+          Out.ImportedExits.push_back(std::move(Symbol));
+      }
+  // The module's constinit variables that need destruction, and (found
+  // below) the static members of classes made from templates that it uses.
+  llvm::SmallVector<const VarDecl *, 8> Destroyed;
+  forEachGlobal(M, [&](const VarDecl *V) {
+    if (GlobalExits.count(V))
+      Destroyed.push_back(V);
+  });
+  for (const VarDecl *V : Destroyed)
+    Out.Functions.push_back(GlobalExits.find(V)->second.get());
+  llvm::SmallVector<const VarDecl *, 4> Shared;
+  auto UseShared = [&](const VarDecl *V) {
+    const RecordDecl *R = V->getParentClass();
+    if (R && R->isInstantiated() && GlobalExits.count(V) &&
+        !llvm::is_contained(Shared, V)) {
+      Shared.push_back(V);
+      Out.Functions.push_back(GlobalExits.find(V)->second.get());
+    }
+  };
+
   // An instantiation belongs to no module in particular: every module that
   // uses one has it (spec §8.1). One instantiation can call for more, so
   // the list grows while it is walked.
@@ -562,12 +634,22 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
   };
   // A constant the code names is copied into this module with its value,
   // and a pointer to a function in it needs the function, as a call does.
+  // The address of another constant copies that one too.
+  llvm::DenseSet<const ConstValue *> SeenValues;
   std::function<void(const ConstValue *, const kir::Function *)> UseValue =
       [&](const ConstValue *V, const kir::Function *By) {
-        if (!V)
+        if (!V || !SeenValues.insert(V).second)
           return;
         if (V->TheKind == ConstValue::Function)
           Use(V->Fn, By);
+        if (V->TheKind == ConstValue::Address && V->Static)
+          UseValue(V->Static->Init, By);
+        else if (V->TheKind == ConstValue::Address && V->Var) {
+          UseShared(V->Var);
+          UseValue(V->Temporary ? V->Var->getTemporaryValue()
+                                : V->Var->getValue(),
+                   By);
+        }
         for (const ConstValue *M : V->Members)
           UseValue(M, By);
       };
@@ -576,11 +658,62 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
     for (const FunctionDecl *Callee : F->getCallees())
       Use(Callee, F);
     for (size_t G = 0; G != F->getNumGlobals(); ++G)
-      if (F->getGlobal(G)->isGlobal())
+      if (F->getGlobal(G)->isGlobal()) {
+        UseShared(F->getGlobal(G));
         UseValue(F->getGlobal(G)->getValue(), F);
+      }
     for (size_t S = 0; S != F->getNumStatics(); ++S)
       UseValue(F->getStatic(S).Init, F);
+    for (size_t C = 0; C != F->getNumConstants(); ++C)
+      UseValue(F->getConstant(C).Init, F);
   }
+  // A variable is registered after the ones its value points to, through
+  // any number of others, so that it is destroyed before them; otherwise
+  // in the order written, so that the one written last is destroyed
+  // first. The static members of classes made from templates come first:
+  // what the module writes may point to them.
+  Destroyed.insert(Destroyed.begin(), Shared.begin(), Shared.end());
+  llvm::DenseMap<const VarDecl *, llvm::SmallVector<const VarDecl *, 2>>
+      PointsTo;
+  for (const VarDecl *V : Destroyed) {
+    llvm::DenseSet<const ConstValue *> Seen;
+    std::function<void(const ConstValue *)> Walk = [&](const ConstValue *C) {
+      if (!C || !Seen.insert(C).second)
+        return;
+      if (C->TheKind == ConstValue::Address && C->Static) {
+        Walk(C->Static->Init);
+      } else if (C->TheKind == ConstValue::Address && C->Var) {
+        // A variable of another module: that module's registration
+        // orders it.
+        if (C->Var != V && llvm::is_contained(Destroyed, C->Var) &&
+            !llvm::is_contained(PointsTo[V], C->Var))
+          PointsTo[V].push_back(C->Var);
+        Walk(C->Temporary ? C->Var->getTemporaryValue()
+                          : C->Var->getValue());
+      }
+      for (const ConstValue *Member : C->Members)
+        Walk(Member);
+    };
+    Walk(V->getValue());
+    Walk(V->getTemporaryValue());
+  }
+  llvm::DenseSet<const VarDecl *> Registered;
+  std::function<void(const VarDecl *)> Register = [&](const VarDecl *V) {
+    if (!Registered.insert(V).second)
+      return;
+    // In the order written: PointsTo follows the value, not the source.
+    llvm::SmallVector<const VarDecl *, 2> Targets = PointsTo.lookup(V);
+    llvm::sort(Targets, [&](const VarDecl *A, const VarDecl *B) {
+      return llvm::find(Destroyed, A) < llvm::find(Destroyed, B);
+    });
+    for (const VarDecl *Target : Targets)
+      Register(Target);
+    Out.Exits.push_back({GlobalExits.find(V)->second.get(),
+                         llvm::is_contained(Shared, V)});
+  };
+  for (const VarDecl *V : Destroyed)
+    Register(V);
+
   // Semantic analysis decided which functions no other module can call
   // (Sema::computeLinkage). If it was wrong the linker would say so, with
   // a symbol name and nothing else.
@@ -608,6 +741,7 @@ void Compilation::discardKIR(const ModuleDecl &M) {
         !F->isInClosure() && !F->isSynthesized())
       KIR.erase(F);
   });
+  forEachGlobal(M, [&](const VarDecl *V) { GlobalExits.erase(V); });
 }
 
 namespace {
@@ -658,22 +792,26 @@ private:
 
 Sema::ConstantRun Compilation::runConstant(Sema &S, const Expr *E, QualType T,
                                            const BodyInfo &Info,
-                                           const FunctionDecl *Context) {
+                                           const FunctionDecl *Context,
+                                           bool Destroy) {
   Sema::ConstantRun Run;
-  std::unique_ptr<kir::Function> F;
+  std::unique_ptr<kir::Function> F, D;
   {
     Timed Time(Timings.Lower);
     F = Lower.lowerConstant(E, T, Info, Context, Run.NotConstant);
+    if (Destroy)
+      D = Lower.lowerDestroy(T, Context, E->getLoc());
   }
   if (Run.NotConstant)
     return Run;
   Host H(S, KIR);
   kir::InterpFailure Failure;
-  Run.Value = kir::interpret(*F, Ctx, H, Limits, Failure);
+  Run.Value = kir::interpret(*F, Ctx, H, Limits, Failure, D.get());
   if (!Run.Value) {
     Run.Message = std::move(Failure.Message);
     Run.Loc = Failure.Loc;
     Run.Notes = std::move(Failure.Notes);
+    Run.Destroying = Failure.Destroying;
   }
   return Run;
 }

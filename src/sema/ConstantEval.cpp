@@ -87,8 +87,17 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
         NotConstant = E;
         return std::nullopt;
       }
+      // A reference's value is the address of what it is bound to, which
+      // only the interpreter follows.
+      if (V->getType() && V->getType()->isReference())
+        return std::nullopt;
       const ConstValue *Value = V->getValue();
-      if (!Value || !isIntegral(T))
+      if (!Value) {
+        ValueMissing = V;
+        ValueMissingAt = E;
+        return std::nullopt;
+      }
+      if (!isIntegral(T))
         return std::nullopt;
       return fromBits(Value->TheKind == ConstValue::Int ? Value->Int64 : 0, T);
     }
@@ -135,8 +144,17 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
         NotConstant = E;
         return std::nullopt;
       }
+      // A reference's value is the address of what it is bound to, which
+      // only the interpreter follows.
+      if (V->getType() && V->getType()->isReference())
+        return std::nullopt;
       const ConstValue *Value = V->getValue();
-      if (!Value || !isIntegral(T))
+      if (!Value) {
+        ValueMissing = V;
+        ValueMissingAt = E;
+        return std::nullopt;
+      }
+      if (!isIntegral(T))
         return std::nullopt;
       return fromBits(Value->TheKind == ConstValue::Int ? Value->Int64 : 0, T);
     }
@@ -296,6 +314,14 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
   }
 }
 
+bool Sema::namesReference(const Expr *E) const {
+  // Only running follows a reference to what it is bound to.
+  const auto *Ref = dyn_cast<DeclRefExpr>(E);
+  const auto *V =
+      Ref && Body ? llvm::dyn_cast_or_null<VarDecl>(Body->declOf(Ref)) : nullptr;
+  return V && V->getType() && V->getType()->isReference();
+}
+
 const VarDecl *Sema::constinitNamedBy(const Expr *E) const {
   while (const auto *P = llvm::dyn_cast_or_null<ParenExpr>(E))
     E = P->getInner();
@@ -317,8 +343,20 @@ std::optional<llvm::APSInt> Sema::evaluateConstant(const Expr *E,
   if (!Info.Ty)
     return std::nullopt;
   NotConstant = nullptr;
+  ValueMissing = nullptr;
   if (std::optional<llvm::APSInt> V = evaluate(E))
     return V;
+  // Running it would not find the value either.
+  if (const VarDecl *V = ValueMissing) {
+    if (V->getState() == VarDecl::Checking) {
+      llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
+      error(ValueMissingAt->getLoc(),
+            "the value of '" + V->getName() + "' depends on itself",
+            ValueMissingAt->getRange());
+      note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
+    }
+    return std::nullopt;
+  }
   // What is not computed here, such as a call, is run (spec §10).
   QualType T = (Info.Converted ? Info.Converted : Info.Ty).withoutConst();
   const ConstValue *Value = runConstant(E, T, What);
@@ -344,7 +382,8 @@ void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
 }
 
 const ConstValue *Sema::runConstant(const Expr *E, QualType T,
-                                    const llvm::Twine &What, bool Quiet) {
+                                    const llvm::Twine &What, bool Quiet,
+                                    bool Constinit) {
   auto Key = std::make_pair(static_cast<const BodyInfo *>(Body), E);
   if (const ConstValue *Known = ConstantRuns.lookup(Key))
     return Known;
@@ -352,7 +391,9 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
   // only what is certain is said: the errors may be why there is no
   // value.
   if (!RunConstant || !isWhole()) {
-    if (Quiet)
+    // What a reference is bound to is an address: the guesses below are
+    // about values.
+    if (Quiet || T->isReference())
       return nullptr;
     llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
     // The part to blame, as far as the evaluator here can tell.
@@ -371,13 +412,16 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
             Culprit->getRange());
       note(Callee->getNameLoc(),
            "'" + Callee->getName() + "' is declared here");
-    } else if (!RunConstant || isa<DeclRefExpr>(Culprit) ||
+    } else if (!RunConstant || (isa<DeclRefExpr>(Culprit) &&
+                                !namesReference(Culprit)) ||
                constinitNamedBy(Culprit)) {
       reportNotConstant(Culprit, What);
     }
     return nullptr;
   }
-  ConstantRun Run = RunConstant(E, T, *Body, CurFunction);
+  bool Destroy = !Constinit && T->isRecord() &&
+                 T->getRecordDecl()->needsDestruction();
+  ConstantRun Run = RunConstant(E, T, *Body, CurFunction, Destroy);
   if (Run.Value) {
     ConstantRuns[Key] = Run.Value;
     return Run.Value;
@@ -385,12 +429,44 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
   if (Quiet)
     return nullptr;
   if (Run.NotConstant) {
+    // Its address, not its value, is what the constant needs: a local
+    // variable has another one each time the function runs.
+    auto Strip = [](const Expr *X) {
+      while (const auto *P = llvm::dyn_cast_or_null<ParenExpr>(X))
+        X = P->getInner();
+      return X;
+    };
+    const Expr *Whole = Strip(E);
+    if (const auto *U = dyn_cast<UnaryExpr>(Whole);
+        U && U->getOp() == UnaryOp::AddrOf && T->isPointer())
+      Whole = Strip(U->getOperand());
+    else if (!T->isReference())
+      Whole = nullptr;
+    const auto *Ref = llvm::dyn_cast_or_null<DeclRefExpr>(Whole);
+    const auto *Local =
+        Ref == Run.NotConstant && Ref
+            ? llvm::dyn_cast_or_null<VarDecl>(Body->declOf(Ref))
+            : nullptr;
+    if (Local && !Local->isGlobal() && !Local->isStaticLocal()) {
+      llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
+      error(Ref->getLoc(),
+            What + " has to be a constant, and computing it gives the address of '" +
+                Local->getName() +
+                "', a local variable: an address that is a constant has to "
+                "be of an object that lives as long as the program; "
+                "'static' makes it one",
+            Ref->getRange());
+      note(Local->getNameLoc(), "'" + Local->getName() + "' is declared here");
+      return nullptr;
+    }
     reportNotConstant(Run.NotConstant, What);
     return nullptr;
   }
   llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
   error(E->getLoc(),
-        What + " has to be a constant, and computing it " + Run.Message,
+        What + " has to be a constant, and " +
+            (Run.Destroying ? "destroying it while compiling " : "computing it ") +
+            Run.Message,
         E->getRange());
   // Where it stops, unless that is where the expression is.
   if (Run.Loc.isValid() && Run.Loc != E->getLoc())

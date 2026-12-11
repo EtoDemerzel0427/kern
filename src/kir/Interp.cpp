@@ -28,6 +28,7 @@
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include <functional>
+#include <map>
 
 using namespace kern;
 using namespace kern::kir;
@@ -128,6 +129,21 @@ struct Allocation {
   llvm::SMLoc Loc;
   /// A variable whose value is not a constant: any use is an error.
   const VarDecl *NotConstant = nullptr;
+  /// The object of a variable that lives as long as the program, which a
+  /// constant can hold the address of (ConstValue::Address): one at
+  /// namespace scope or of a class, or with Temporary the temporary a
+  /// constant reference is bound to.
+  const VarDecl *Var = nullptr;
+  bool BoundTemporary = false;
+  /// Or the object of a static local variable.
+  const StaticLocalRef *Static = nullptr;
+  /// Var's value is being worked out: the computation is the one that
+  /// gives it. Its address can be taken, as in C++ ("constexpr Node n{&n};"),
+  /// but there is nothing to read yet.
+  bool Pending = false;
+  /// A local constexpr variable of the code a constant expression is in
+  /// (Op::LocalConst).
+  bool LocalConstant = false;
 };
 
 /// The KIR rules give every value the representation of its type: an
@@ -161,7 +177,7 @@ public:
     Allocs.emplace_back(); // 0 is null
   }
 
-  const ConstValue *run(const Function &F);
+  const ConstValue *run(const Function &F, const Function *Destroy);
 
 private:
   struct Frame {
@@ -311,7 +327,11 @@ private:
       return Index == A->Elems.size();
     return P.PastEnd;
   }
-  bool fromConstValue(const ConstValue *V, QualType T, Cell &Out);
+  /// AsBase: Out is a base of a bigger object (makeCell).
+  bool fromConstValue(const ConstValue *V, QualType T, Cell &Out,
+                      bool AsBase = false);
+  /// The members of class R in V, into record cell Out.
+  bool fromConstMembers(const ConstValue *V, const RecordDecl *R, Cell &Out);
   /// Path names the part of the result C is ("u.i", "[3].x"), for
   /// messages; Field is the member C is, if it is one.
   const ConstValue *toConstValue(const Cell &C, QualType T,
@@ -320,6 +340,15 @@ private:
   const ConstValue *toConstValue(const RValue &V, QualType T);
   uint32_t stringAlloc(llvm::StringRef Bytes);
   bool globalAlloc(const VarDecl *V, uint32_t &Id);
+  /// The temporary that constant reference V is bound to.
+  bool temporaryAlloc(const VarDecl *V, uint32_t &Id);
+  /// The object of static local variable S: one for the variable of each
+  /// function made from a template.
+  bool staticAlloc(const StaticLocalRef &S, uint32_t &Id);
+  std::map<std::pair<const VarDecl *, const FunctionDecl *>, uint32_t> Statics;
+  llvm::DenseMap<const VarDecl *, uint32_t> Temporaries;
+  /// For Op::ConstObject, by value.
+  llvm::DenseMap<const ConstValue *, uint32_t> ConstObjects;
   std::string describe(const Pointer &P);
   std::string describe(const RValue &V, QualType T);
 
@@ -454,11 +483,29 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
     return nullptr;
   }
   Allocation &A = Allocs[P.Alloc];
+  if (A.NotConstant &&
+      (A.BoundTemporary ||
+       (A.Static && A.Static->Ty->isReference() && A.Static->Object &&
+        A.Static->Var->isConstexpr()))) {
+    // The temporary it keeps alive (Sema::referenceValue).
+    fail(llvm::Twine(What) + " the temporary that '" +
+         A.NotConstant->getName() +
+         "' is bound to, which is not const: the reference is bound to a "
+         "part of it, so only its address is a constant");
+    noteAt(A.NotConstant->getNameLoc(),
+           "'" + A.NotConstant->getName() + "' is declared here");
+    return nullptr;
+  }
   if (A.NotConstant) {
     fail(llvm::Twine("uses '") + A.NotConstant->getName() +
          "', whose value is not a constant: the program can change it");
     noteAt(A.NotConstant->getNameLoc(),
            "'" + A.NotConstant->getName() + "' is declared here");
+    return nullptr;
+  }
+  if (A.Pending) {
+    fail(llvm::Twine(What) + " " + A.Name + ", whose value depends on itself");
+    noteOrigin(A);
     return nullptr;
   }
   if (!A.Alive) {
@@ -694,68 +741,25 @@ uint32_t Interp::stringAlloc(llvm::StringRef Bytes) {
   return Id;
 }
 
-bool Interp::fromConstValue(const ConstValue *V, QualType T, Cell &Out) {
-  Out = makeCell(T);
+bool Interp::fromConstValue(const ConstValue *V, QualType T, Cell &Out,
+                            bool AsBase) {
+  Out = makeCell(T, AsBase);
   if (!V)
     return false;
+  if (Out.K == Cell::Record) {
+    const RecordDecl *R = T->getRecordDecl();
+    if (V->TheKind == ConstValue::Zero)
+      zeroCell(Out);
+    else if (!fromConstMembers(V, R, Out))
+      return false;
+    // A constant is a whole object that has been constructed: its class
+    // decides every virtual call through it and its bases (setDynamic).
+    if (!AsBase && (R->isPolymorphic() || R->hasVirtualBases()))
+      Out.Owners.assign(SubobjectGraph(R).size(), {0, R});
+    return true;
+  }
   if (V->TheKind == ConstValue::Zero) {
     zeroCell(Out);
-    return true;
-  }
-  if (Out.K == Cell::Record && V->TheKind == ConstValue::Union) {
-    const RecordDecl *R = T->getRecordDecl();
-    if (!R->isUnion())
-      return false;
-    if (V->Members.empty())
-      return true;
-    if (V->Int64 >= R->getFields().size())
-      return false;
-    unsigned Index = unsigned(V->Int64);
-    activateMember(Out, Index);
-    Cell &M = Out.Elems[Index];
-    if (M.K != Cell::Array)
-      return fromConstValue(V->Members[0], R->getFields()[Index]->getType(), M);
-    const ConstValue *Elems = V->Members[0];
-    if (Elems->TheKind == ConstValue::Zero) {
-      zeroCell(M);
-      return true;
-    }
-    if (Elems->TheKind != ConstValue::Aggregate ||
-        Elems->Members.size() != M.Elems.size())
-      return false;
-    for (size_t K = 0; K != M.Elems.size(); ++K)
-      if (!fromConstValue(Elems->Members[K], M.Ty, M.Elems[K]))
-        return false;
-    return true;
-  }
-  if (Out.K == Cell::Record) {
-    if (V->TheKind != ConstValue::Aggregate)
-      return false;
-    const RecordDecl *R = T->getRecordDecl();
-    if (R->isUnion())
-      return false;
-    llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
-    if (V->Members.size() != Fields.size())
-      return false;
-    for (size_t I = 0; I != Fields.size(); ++I) {
-      Cell &M = Out.Elems[I];
-      if (M.K != Cell::Array) {
-        if (!fromConstValue(V->Members[I], Fields[I]->getType(), M))
-          return false;
-        continue;
-      }
-      const ConstValue *Elems = V->Members[I];
-      if (Elems->TheKind == ConstValue::Zero) {
-        zeroCell(M);
-        continue;
-      }
-      if (Elems->TheKind != ConstValue::Aggregate ||
-          Elems->Members.size() != M.Elems.size())
-        return false;
-      for (size_t K = 0; K != M.Elems.size(); ++K)
-        if (!fromConstValue(Elems->Members[K], M.Ty, M.Elems[K]))
-          return false;
-    }
     return true;
   }
   QualType R = repr(T);
@@ -779,11 +783,11 @@ bool Interp::fromConstValue(const ConstValue *V, QualType T, Cell &Out) {
     return true;
   }
   case ConstValue::String: {
-    if (!R->isPointer())
+    if (!R->isPointer() && !R->isReference())
       return false;
     Pointer P;
     P.Alloc = stringAlloc(V->Digits);
-    P.Path.push_back(0);
+    P.Path.push_back(uint32_t(V->Int64));
     Out.V = RValue::pointer(P);
     return true;
   }
@@ -795,18 +799,84 @@ bool Interp::fromConstValue(const ConstValue *V, QualType T, Cell &Out) {
     Out.V = RValue::pointer(P);
     return true;
   }
+  case ConstValue::Address: {
+    if ((!R->isPointer() && !R->isReference()) || (!V->Var && !V->Static))
+      return false;
+    Pointer P;
+    if (!(V->Static      ? staticAlloc(*V->Static, P.Alloc)
+          : V->Temporary ? temporaryAlloc(V->Var, P.Alloc)
+                         : globalAlloc(V->Var, P.Alloc)))
+      return false;
+    P.Path.assign(V->Path.begin(), V->Path.end());
+    P.PastEnd = V->Int64 != 0;
+    Out.V = RValue::pointer(P);
+    return true;
+  }
   default:
     return false;
   }
 }
 
+bool Interp::fromConstMembers(const ConstValue *V, const RecordDecl *R,
+                              Cell &Out) {
+  // The members of the elements of an array.
+  auto Elements = [&](const ConstValue *Elems, Cell &M) {
+    if (Elems->TheKind == ConstValue::Zero) {
+      zeroCell(M);
+      return true;
+    }
+    if (Elems->TheKind != ConstValue::Aggregate ||
+        Elems->Members.size() != M.Elems.size())
+      return false;
+    for (size_t K = 0; K != M.Elems.size(); ++K)
+      if (!fromConstValue(Elems->Members[K], M.Ty, M.Elems[K]))
+        return false;
+    return true;
+  };
+  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  if (V->TheKind == ConstValue::Union) {
+    if (!R->isUnion())
+      return false;
+    if (V->Members.empty())
+      return true;
+    if (V->Int64 >= Fields.size())
+      return false;
+    unsigned Index = unsigned(V->Int64);
+    activateMember(Out, Index);
+    Cell &M = Out.Elems[Index];
+    if (M.K == Cell::Array)
+      return Elements(V->Members[0], M);
+    return fromConstValue(V->Members[0], Fields[Index]->getType(), M);
+  }
+  if (V->TheKind != ConstValue::Aggregate || R->isUnion() ||
+      V->Members.size() != Out.Elems.size())
+    return false;
+  for (size_t I = 0; I != Out.Elems.size(); ++I) {
+    Cell &M = Out.Elems[I];
+    if (I >= Fields.size()) { // a virtual base of a whole object
+      if (!fromConstValue(V->Members[I], M.Ty, M, /*AsBase=*/true))
+        return false;
+      continue;
+    }
+    const FieldDecl *F = Fields[I];
+    if (F->isVirtualBase()) // nothing is there (makeCell)
+      continue;
+    if (M.K == Cell::Array) {
+      if (!Elements(V->Members[I], M))
+        return false;
+      continue;
+    }
+    if (!fromConstValue(V->Members[I], F->getType(), M, F->isBase()))
+      return false;
+  }
+  return true;
+}
+
 bool Interp::globalAlloc(const VarDecl *V, uint32_t &Id) {
-  auto [It, New] = Globals.try_emplace(V, 0);
-  if (!New) {
+  if (auto It = Globals.find(V); It != Globals.end()) {
     Id = It->second;
     return true;
   }
-  Cell C;
   std::string Name = "'" + V->getName().str() + "'";
   QualType T;
   const ConstValue *Value = nullptr;
@@ -818,23 +888,93 @@ bool Interp::globalAlloc(const VarDecl *V, uint32_t &Id) {
     // expression.
     Value = Host.getLocalConstant(V, T);
   }
-  if (V->isGlobal() && !V->isConstexpr()) {
-    // A constinit variable: an object, but the program can change it.
-    Id = allocate(Allocation::Constant, Cell(), Name, V->getNameLoc());
-    Allocs[Id].NotConstant = V;
-    It->second = Id;
-    return true;
+  // Made before its value is filled in, so that an address of the object
+  // in the value is of this allocation.
+  Id = allocate(Allocation::Constant, Cell(), Name, V->getNameLoc());
+  Globals[V] = Id;
+  Allocs[Id].LocalConstant = !V->isGlobal();
+  if (V->isGlobal()) {
+    Allocs[Id].Var = V;
+    if (!V->isConstexpr()) {
+      // A constinit variable: an object, but the program can change it.
+      Allocs[Id].NotConstant = V;
+      return true;
+    }
+    if (!Value && V->getState() == VarDecl::Checking && T) {
+      // This computation gives its value.
+      Allocs[Id].Pending = true;
+      return true;
+    }
   }
+  Cell C;
   if (!T || !fromConstValue(Value, T.withoutConst(), C)) {
-    fail("uses '" + V->getName() +
-         "', whose value the compiler could not work out");
-    noteAt(V->getNameLoc(), "'" + V->getName() + "' is declared here");
-    Globals.erase(V);
+    if (!Failed) {
+      fail("uses '" + V->getName() +
+           "', whose value the compiler could not work out");
+      noteAt(V->getNameLoc(), "'" + V->getName() + "' is declared here");
+    }
     return false;
   }
-  Id = allocate(Allocation::Constant, std::move(C), Name, V->getNameLoc());
+  Allocs[Id].Root = std::move(C);
   Allocs[Id].ReadOnly = true;
-  Globals[V] = Id;
+  return true;
+}
+
+bool Interp::staticAlloc(const StaticLocalRef &S, uint32_t &Id) {
+  auto [It, New] = Statics.try_emplace({S.Var, S.Owner}, 0);
+  if (!New) {
+    Id = It->second;
+    return true;
+  }
+  Id = allocate(Allocation::Constant, Cell(), "'" + S.Var->getName().str() + "'",
+                S.Var->getNameLoc());
+  It->second = Id;
+  // Kept for its address in a constant (ConstValue::Address).
+  Allocs[Id].Static = Ctx.create<StaticLocalRef>(S);
+  // A reference holds an address, unless it holds the temporary it is
+  // bound to (StaticLocalRef::Object).
+  QualType T = S.Object ? S.Object.withoutConst() : S.Ty;
+  Cell C;
+  // Only a constant has a value here: the program can change any other,
+  // and a temporary that is not const (staticAlloc).
+  if (!S.Var->isConstexpr() || !S.Init || !T ||
+      (S.Ty->isReference() && S.Object && !S.Object.isConst()) ||
+      !fromConstValue(S.Init, T, C)) {
+    Allocs[Id].NotConstant = S.Var;
+    return true;
+  }
+  Allocs[Id].Root = std::move(C);
+  Allocs[Id].ReadOnly = true;
+  return true;
+}
+
+bool Interp::temporaryAlloc(const VarDecl *V, uint32_t &Id) {
+  if (auto It = Temporaries.find(V); It != Temporaries.end()) {
+    Id = It->second;
+    return true;
+  }
+  Id = allocate(Allocation::Constant, Cell(),
+                "the temporary bound to '" + V->getName().str() + "'",
+                V->getNameLoc());
+  Temporaries[V] = Id;
+  Allocs[Id].Var = V;
+  Allocs[Id].BoundTemporary = true;
+  Cell C;
+  QualType T = V->getTemporaryType();
+  // Not const, it is not a constant: only its address is (C++
+  // [expr.const], "usable in constant expressions").
+  if (T && !T.isConst()) {
+    Allocs[Id].NotConstant = V;
+    return true;
+  }
+  if (!T || !fromConstValue(V->getTemporaryValue(), T.withoutConst(), C)) {
+    if (!Failed)
+      fail("uses '" + V->getName() +
+           "', whose value the compiler could not work out");
+    return false;
+  }
+  Allocs[Id].Root = std::move(C);
+  Allocs[Id].ReadOnly = true;
   return true;
 }
 
@@ -864,21 +1004,30 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
     C->Fn = V.P.Fn;
     return C;
   }
-  // A pointer to the start of a string literal.
+  // A pointer into a string literal.
   const Allocation &A = Allocs[V.P.Alloc];
-  if (!V.P.Fn && A.Kind == Allocation::String && V.P.Path.size() == 1 &&
-      V.P.Path[0] == 0) {
+  if (A.Kind == Allocation::String && V.P.Path.size() == 1) {
     std::string Bytes;
     for (size_t I = 0; I + 1 < A.Root.Elems.size(); ++I)
       Bytes += char(A.Root.Elems[I].V.I.getZExtValue());
     ConstValue *C = Make(ConstValue::String);
     C->Digits = Ctx.copyString(Bytes);
+    C->Int64 = V.P.Path[0];
+    return C;
+  }
+  // An object that lives as long as the program.
+  if (A.Var || A.Static) {
+    ConstValue *C = Make(ConstValue::Address);
+    C->Var = A.Var;
+    C->Temporary = A.BoundTemporary;
+    C->Static = A.Static;
+    C->Path = Ctx.copyArray(llvm::ArrayRef<uint32_t>(V.P.Path));
+    C->Int64 = V.P.PastEnd;
     return C;
   }
   // The objects of the computation itself are gone once it is over.
-  if (!V.P.Fn && (A.Kind == Allocation::Local ||
-                  A.Kind == Allocation::Temporary ||
-                  A.Kind == Allocation::Result)) {
+  if (A.Kind == Allocation::Local || A.Kind == Allocation::Temporary ||
+      A.Kind == Allocation::Result) {
     fail("gives the address of " + describe(V.P) +
          ", which does not outlive the computation");
     if (A.Loc.isValid())
@@ -886,11 +1035,19 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
                                                     : "it is declared here");
     return nullptr;
   }
-  if (!V.P.Fn && A.Kind == Allocation::Heap) {
+  if (A.Kind == Allocation::Heap) {
     fail("gives the address of memory from 'std::allocate', which is freed "
          "before the computation ends");
     if (A.Loc.isValid())
       noteAt(A.Loc, "it was allocated here");
+    return nullptr;
+  }
+  if (A.LocalConstant) {
+    fail("gives the address of " + A.Name +
+         ", a local variable: an address that is a constant has to be of "
+         "an object that lives as long as the program; 'static' makes it "
+         "one");
+    noteOrigin(A);
     return nullptr;
   }
   fail("gives a pointer to " + describe(V.P) +
@@ -907,6 +1064,16 @@ const ConstValue *Interp::toConstValue(const Cell &C, QualType T,
                                    : M->getName().str();
     return Path.empty() ? Name : Path + "." + Name;
   };
+  if (C.Life != Cell::Alive) {
+    std::string What =
+        Path.empty() ? std::string("the value") : "'" + Path + "' in the value";
+    fail(C.Life == Cell::Ended
+             ? "leaves " + What + " after its lifetime ended"
+             : "leaves " + What + " without an object in it");
+    if (Field)
+      noteAt(Field->getNameLoc(), "'" + Field->getName() + "' is declared here");
+    return nullptr;
+  }
   if (C.K == Cell::Scalar) {
     if (!C.Init) {
       if (Path.empty())
@@ -934,24 +1101,26 @@ const ConstValue *Interp::toConstValue(const Cell &C, QualType T,
     V->Members = Ctx.copyArray<const ConstValue *>({Held});
     return V;
   }
-  // Its bytes would hold pointers to tables, which a constant does not
-  // have yet (constexpr-plan step 3, "constants of any class").
-  if (C.K == Cell::Record && C.Ty->getRecordDecl()->hasVirtualBases()) {
-    fail("gives " + (Path.empty() ? std::string("an object") : "'" + Path + "'") +
-         " of class '" + describeType(C.Ty.withoutConst()) +
-         "', which has virtual bases; a constant of such a class is not "
-         "implemented yet");
-    return nullptr;
-  }
   llvm::SmallVector<const ConstValue *, 8> Members;
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  if (C.K == Cell::Record)
+    C.Ty->getRecordDecl()->getVirtualBases(Virtual);
   for (size_t I = 0; I != C.Elems.size(); ++I) {
     const ConstValue *M;
     if (C.K == Cell::Array) {
       M = toConstValue(C.Elems[I], C.Ty,
                        Path + "[" + std::to_string(I) + "]", nullptr);
+    } else if (llvm::ArrayRef<FieldDecl *> Fields =
+                   C.Ty->getRecordDecl()->getFields();
+               I >= Fields.size()) { // a virtual base of a whole object
+      QualType VT = Virtual[I - Fields.size()]->getType();
+      std::string Name = describeType(VT);
+      M = toConstValue(C.Elems[I], VT, Path.empty() ? Name : Path + "." + Name);
+    } else if (Fields[I]->isVirtualBase()) { // the whole object holds it
+      M = Ctx.create<ConstValue>();
     } else {
-      const FieldDecl *F = C.Ty->getRecordDecl()->getFields()[I];
-      M = toConstValue(C.Elems[I], F->getType(), Step(F), F);
+      M = toConstValue(C.Elems[I], Fields[I]->getType(), Step(Fields[I]),
+                       Fields[I]);
     }
     if (!M)
       return nullptr;
@@ -1544,37 +1713,43 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
   case Op::Global:
   case Op::LocalConst: {
     Pointer P;
-    if (!globalAlloc(F.getGlobal(I.A), P.Alloc))
+    if (!(I.Flags == GlobalTemporary ? temporaryAlloc(F.getGlobal(I.A), P.Alloc)
+                                     : globalAlloc(F.getGlobal(I.A), P.Alloc)))
       return false;
     Out = RValue::pointer(P);
     return true;
   }
   case Op::Static: {
-    const StaticLocalRef &S = F.getStatic(I.A);
-    auto [It, New] = Globals.try_emplace(S.Var, 0);
-    if (New) {
-      Cell C;
-      std::string Name = "'" + S.Var->getName().str() + "'";
-      if (S.Var->isConstexpr() && S.Init && S.Object &&
-          fromConstValue(S.Init, S.Object.withoutConst(), C)) {
-        It->second =
-            allocate(Allocation::Constant, std::move(C), Name,
-                     S.Var->getNameLoc());
-        Allocs[It->second].ReadOnly = true;
-      } else {
-        It->second = allocate(Allocation::Constant, Cell(), Name,
-                              S.Var->getNameLoc());
-        Allocs[It->second].NotConstant = S.Var;
-      }
-    }
     Pointer P;
-    P.Alloc = It->second;
+    if (!staticAlloc(F.getStatic(I.A), P.Alloc))
+      return false;
     Out = RValue::pointer(P);
     return true;
   }
   case Op::Function: {
     Pointer P;
     P.Fn = F.getCallee(I.A);
+    Out = RValue::pointer(P);
+    return true;
+  }
+  case Op::ConstObject: {
+    // One object for each value: a function made from a template has a
+    // value of its own for each set of arguments.
+    const StaticLocalRef &C = F.getConstant(I.A);
+    auto [It, New] = ConstObjects.try_emplace(C.Init, 0);
+    if (New) {
+      It->second = allocate(Allocation::Constant, Cell(),
+                            "'" + C.Var->getName().str() + "'",
+                            C.Var->getNameLoc());
+      Cell Value;
+      if (!fromConstValue(C.Init, C.Object.withoutConst(), Value))
+        return fail("uses '" + C.Var->getName() +
+                    "', whose value the compiler could not work out");
+      Allocs[It->second].Root = std::move(Value);
+      Allocs[It->second].ReadOnly = true;
+    }
+    Pointer P;
+    P.Alloc = It->second;
     Out = RValue::pointer(P);
     return true;
   }
@@ -1933,7 +2108,7 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
   return fail("runs an instruction the interpreter does not know");
 }
 
-const ConstValue *Interp::run(const Function &F) {
+const ConstValue *Interp::run(const Function &F, const Function *Destroy) {
   QualType T = F.getResultType();
   std::vector<RValue> Args;
   uint32_t ResultAlloc = 0;
@@ -1955,24 +2130,45 @@ const ConstValue *Interp::run(const Function &F) {
   if (!Ok)
     return nullptr;
   // What std::allocate gave has to be given back before the end (C++20).
-  for (const Allocation &A : Allocs)
-    if (A.Kind == Allocation::Heap && A.Alive) {
-      CurLoc = llvm::SMLoc();
-      fail("allocates memory and does not free it");
-      Failure.Notes.insert(Failure.Notes.begin(),
-                           {A.Loc, "the memory is allocated here"});
-      return nullptr;
-    }
+  auto Leaks = [&] {
+    for (const Allocation &A : Allocs)
+      if (A.Kind == Allocation::Heap && A.Alive) {
+        CurLoc = llvm::SMLoc();
+        fail("allocates memory and does not free it");
+        Failure.Notes.insert(Failure.Notes.begin(),
+                             {A.Loc, "the memory is allocated here"});
+        return true;
+      }
+    return false;
+  };
+  if (Leaks())
+    return nullptr;
   CurLoc = llvm::SMLoc();
-  if (ResultAlloc)
-    return toConstValue(Allocs[ResultAlloc].Root, T);
-  return toConstValue(Result, T);
+  const ConstValue *Value = ResultAlloc
+                                ? toConstValue(Allocs[ResultAlloc].Root, T)
+                                : toConstValue(Result, T);
+  if (!Value || !Destroy)
+    return Value;
+  // A constant is destroyed while compiling, as C++ requires ("constant
+  // destruction"); the program never destroys it.
+  Failure.Destroying = true;
+  Frame DFr;
+  DFr.F = Destroy;
+  DFr.Args = Args;
+  Stack.push_back(&DFr);
+  RValue Unused;
+  Ok = execute(DFr, Unused);
+  Stack.pop_back();
+  if (!Ok || Leaks())
+    return nullptr;
+  return Value;
 }
 
 } // namespace
 
 const ConstValue *kir::interpret(const Function &F, ASTContext &Ctx,
                                  InterpHost &Host, const InterpLimits &Limits,
-                                 InterpFailure &Failure) {
-  return Interp(Ctx, Host, Limits, Failure).run(F);
+                                 InterpFailure &Failure,
+                                 const Function *Destroy) {
+  return Interp(Ctx, Host, Limits, Failure).run(F, Destroy);
 }

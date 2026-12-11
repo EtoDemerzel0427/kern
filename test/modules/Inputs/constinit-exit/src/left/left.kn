@@ -1,0 +1,5 @@
+import base;
+export constinit base::Loud LeftVar{c"left"};
+export struct Holder { static constinit base::Loud member{c"left.member"}; };
+export template <typename T> struct Shared { static constinit base::Loud member{c"shared"}; };
+export const char* leftName() { return Shared<int32_t>::member.name; }

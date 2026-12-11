@@ -64,6 +64,6 @@ void g() {
     fine(a) = 2;
     make() = 2;
     // CHECK-DAG: references.kn:[[@LINE-1]]:12: error: cannot assign to a temporary value
-    constexpr int32_t& cr = a;
-    // CHECK-DAG: references.kn:[[@LINE-1]]:5: error: constexpr references are not implemented yet
+    static constexpr int32_t& toTemporary = 5;
+    // CHECK-DAG: references.kn:[[@LINE-1]]:45: error: cannot bind a reference of type 'int32_t&' to a temporary value
 }

@@ -1,0 +1,12 @@
+import base;
+import left;
+import right;
+extern "C" int32_t printf(const char* fmt, ...);
+constinit base::Loud First{c"first", &Second};
+constinit base::Loud Second{c"second"};
+constinit base::Loud Third{c"third", &base::BaseVar};
+int32_t main() {
+  printf(c"main %s %s %s\n", left::leftName(), left::Shared<int32_t>::member.name,
+         left::Holder::member.name);
+  return 0;
+}

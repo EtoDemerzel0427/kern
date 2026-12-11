@@ -4006,8 +4006,10 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
   // Another constant: the same value.
   if (const auto *Ref = llvm::dyn_cast_or_null<DeclRefExpr>(E)) {
     const auto *Other = llvm::dyn_cast_or_null<VarDecl>(Body->declOf(Ref));
-    // Not a constinit variable: what it holds can have changed.
-    return Other && Other->isGlobal() && Other->isConstexpr()
+    // Not a constinit variable: what it holds can have changed. Nor a
+    // reference, whose value is an address.
+    return Other && Other->isGlobal() && Other->isConstexpr() &&
+                   Other->getType() && !Other->getType()->isReference()
                ? Other->getValue()
                : nullptr;
   }
@@ -4083,6 +4085,10 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
     return false;
   }
   if (V->getState() == VarDecl::Checking) {
+    // Its type is known (checkLocalVar): what uses it is checked, and
+    // reading the value is an error when it is computed.
+    if (V->getType())
+      return true;
     error(Loc, "the value of '" + V->getName() + "' depends on itself");
     note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
     return false;
@@ -4142,20 +4148,38 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
         if (!Init && Args.size() == 1)
           Init = Args[0];
         const ConstValue *Value =
-            Init || Args.empty() ? constantValue(Init, Ty) : nullptr;
+            !Ty->isReference() && (Init || Args.empty())
+                ? constantValue(Init, Ty)
+                : nullptr;
+        if (Ty->isReference()) {
+          // The address of the object it is bound to, or of the temporary,
+          // which lives as long as the program does.
+          QualType TempTy;
+          Value = referenceValue(
+              V,
+              "the " + llvm::StringRef(V->isConstinit() ? "first " : "") +
+                  "value of '" + V->getName() + "'",
+              /*Lasting=*/true, TempTy);
+          if (Value && TempTy) {
+            V->setTemporary(TempTy, Value);
+            auto *Address = Ctx.create<ConstValue>();
+            Address->TheKind = ConstValue::Address;
+            Address->Var = V;
+            Address->Temporary = true;
+            if (TempTy->isRecord())
+              Address->Path = pathOfFields(TempTy->getRecordDecl(),
+                                           Body->var(V).BoundPath);
+            Value = Address;
+          }
+        }
         // What is not folded here is run (spec §10).
-        if (!Value && Init && Ty->isRecord() &&
-            Ty->getRecordDecl()->needsDestruction())
-          error(V->getNameLoc(),
-                "'" + V->getName() + "' cannot be of a class that needs "
-                "destruction: its value is made while compiling, and "
-                "nothing would destroy it");
-        else if (!Value && Init && !Ty->isReference())
+        if (!Value && Init && !Ty->isReference())
           Value = runConstant(Init, Ty,
                               "the " +
                                   llvm::StringRef(V->isConstinit() ? "first "
                                                                    : "") +
-                                  "value of '" + V->getName() + "'");
+                                  "value of '" + V->getName() + "'",
+                              /*Quiet=*/false, V->isConstinit());
         if (!Value) {
           llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
           // Unless running it said why.
@@ -4246,6 +4270,22 @@ void Sema::checkLocalVar(VarDecl *V) {
     return;
   llvm::ArrayRef<Expr *> Args = V->getInitArgs();
 
+  // A variable at namespace scope or of a class can be named in its own
+  // value, and in the values that one names, before its value is known,
+  // as in C++ ("constexpr Node n{&n, 1};"): its type is written. Reading
+  // its value there is an error, reported by whatever reads it.
+  if (V->isGlobal()) {
+    QualType Written = Declared->isReference() ? Declared->getReferent()
+                                               : Declared;
+    if (!Written->isBuiltin(BuiltinTypeKind::Auto) &&
+        !isa<DecltypeTypeRepr>(V->getTypeRepr()))
+      V->setType(Declared->isReference()
+                     ? Declared
+                 : V->isConstexpr() || Declared.isConst()
+                     ? Declared.withoutConst().withConst()
+                     : Declared.withoutConst());
+  }
+
   // "decltype(auto) x = e;": the type is decltype(e), and from there on
   // it is as if it were written.
   if (const auto *D = dyn_cast<DecltypeTypeRepr>(V->getTypeRepr());
@@ -4275,10 +4315,6 @@ void Sema::checkLocalVar(VarDecl *V) {
   // A reference is another name for an existing object, so there is nothing
   // to initialize: it is bound, once, to the object its initializer names.
   if (Declared->isReference()) {
-    if (V->isConstexpr()) {
-      error(V->getLoc(), "constexpr references are not implemented yet");
-      return;
-    }
     if (Args.size() != 1) {
       error(V->getNameLoc(), "reference '" + V->getName() +
                                  "' must be bound to an object where it is "
@@ -4338,8 +4374,25 @@ void Sema::checkLocalVar(VarDecl *V) {
     if (V->isStaticLocal()) {
       // Bound to a temporary, the reference keeps it as long as it
       // lives, to the end of the program; the storage holds it.
-      // Otherwise the storage holds the address of an object.
-      checkStaticLocal(V, Temp ? typeOf(Temp).withoutConst() : QualType());
+      // Otherwise the storage holds the address of an object. A
+      // temporary of a reference to const bound whole is const: a
+      // constant expression can read it (referenceValue).
+      QualType Object = Temp ? typeOf(Temp).withoutConst() : QualType();
+      if (Temp && (V->isConstexpr() || V->isConstinit()) &&
+          isBoundWhole(Args[0], Temp) && Declared->getReferent().isConst())
+        Object = Object.withConst();
+      checkStaticLocal(V, Object);
+    } else if (V->isConstexpr() && !V->isGlobal()) {
+      // What it is bound to has to be known while compiling, as in C++;
+      // the program binds it as any other reference.
+      HarmlessRAII Harmless(*this);
+      QualType TempTy;
+      if (const ConstValue *C =
+              referenceValue(V, "the initializer of a constexpr variable",
+                             /*Lasting=*/false, TempTy)) {
+        LocalConstants.push_back({V, C, Declared});
+        Body->var(V).Constant = C;
+      }
     }
     return;
   }
@@ -4510,13 +4563,6 @@ void Sema::checkLocalVar(VarDecl *V) {
       Body->var(V).Constant = C;
     }
   } else if (V->isConstexpr() && !V->isGlobal() && !V->isStaticLocal()) {
-    if (!Ty->isReference() && Ty->isRecord() && Ty->getRecordDecl()->needsDestruction()) {
-      error(V->getNameLoc(),
-            "a constant cannot be of a class that needs destruction: its "
-            "value is made while compiling, and nothing would destroy it",
-            V->getRange());
-      return;
-    }
     if (Ty->isReference()) {
       error(V->getNameLoc(), "a constexpr reference is not implemented yet");
       return;
@@ -4538,6 +4584,94 @@ void Sema::checkLocalVar(VarDecl *V) {
   Body->var(V).Ty = IsConst ? Ty.withConst() : Ty;
   if (V->isStaticLocal())
     checkStaticLocal(V, Ty);
+}
+
+const ConstValue *Sema::referenceValue(VarDecl *V, const llvm::Twine &What,
+                                       bool Lasting, QualType &TempTy) {
+  TempTy = {};
+  llvm::ArrayRef<Expr *> Args = V->getInitArgs();
+  if (Args.size() != 1)
+    return nullptr;
+  QualType RefTy = Body->var(V).Ty;
+  bool Constinit = !V->isConstexpr();
+  const Expr *Temp = Body->extendedTemporary(Args[0]);
+  if (!Temp) {
+    unsigned Before = Diags.getNumErrors();
+    const ConstValue *Value =
+        runConstant(Args[0], RefTy, What, /*Quiet=*/false, Constinit);
+    if (!Value && Diags.getNumErrors() == Before) {
+      llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
+      error(V->getNameLoc(), "the compiler cannot work out " + What +
+                                 llvm::StringRef(isWhole() ? "" : OtherErrors));
+    }
+    return Value;
+  }
+  llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
+  // As in C++ (clang: "reference to temporary is not a constant
+  // expression").
+  if (!Lasting) {
+    error(Temp->getLoc(),
+          What + " has to be a constant, and the temporary it is bound to "
+                 "is made each time the code runs; bind it to a constant "
+                 "outside every function, or make it 'static'",
+          Temp->getRange());
+    return nullptr;
+  }
+  if (V->isConstexpr() && !RefTy->getReferent().isConst()) {
+    error(Temp->getLoc(),
+          What + " has to be a constant, and the temporary it is bound to "
+                 "could be changed through it; write a reference to const",
+          Temp->getRange());
+    return nullptr;
+  }
+  TempTy = typeOf(Temp).withoutConst();
+  const ConstValue *Value = constantValue(Temp, TempTy);
+  if (!Value)
+    Value = runConstant(Temp, TempTy, What, /*Quiet=*/false, Constinit);
+  if (!Value) {
+    TempTy = {};
+    return nullptr;
+  }
+  // Bound to the reference itself, the temporary takes its 'const' (C++
+  // [dcl.init.ref]), and a constant expression can read it then; bound
+  // through a member ("f().m"), it is made before, without.
+  if (isBoundWhole(Args[0], Temp) && RefTy->getReferent().isConst())
+    TempTy = TempTy.withConst();
+  return Value;
+}
+
+bool Sema::isBoundWhole(const Expr *E, const Expr *Temp) {
+  while (const auto *P = llvm::dyn_cast_or_null<ParenExpr>(E))
+    E = P->getInner();
+  return E == Temp;
+}
+
+llvm::ArrayRef<uint32_t>
+Sema::pathOfFields(const RecordDecl *R,
+                   llvm::ArrayRef<const FieldDecl *> Fields) {
+  llvm::SmallVector<uint32_t, 4> Path;
+  // A virtual base is not in the base whose member it is but in the whole
+  // object, after its members: the innermost member of a class type (or
+  // the object itself), at step WholeAt.
+  const RecordDecl *Whole = R;
+  size_t WholeAt = 0;
+  for (const FieldDecl *F : Fields) {
+    if (F->isVirtualBase()) {
+      llvm::SmallVector<const RecordDecl *, 4> Virtual;
+      Whole->getVirtualBases(Virtual);
+      Path.resize(WholeAt);
+      Path.push_back(uint32_t(Whole->getFields().size() +
+                              (llvm::find(Virtual, RecordDecl::classOf(F)) -
+                               Virtual.begin())));
+    } else {
+      Path.push_back(F->getIndex());
+    }
+    if (!F->isBase() && F->getType()->isRecord()) {
+      Whole = F->getType()->getRecordDecl();
+      WholeAt = Path.size();
+    }
+  }
+  return Ctx.copyArray(llvm::ArrayRef<uint32_t>(Path));
 }
 
 void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
@@ -4566,26 +4700,33 @@ void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
   unsigned Before = Diags.getNumErrors();
   bool NeedsDestruction =
       Ty->isRecord() && Ty->getRecordDecl()->needsDestruction();
-  if (!Ty->isReference() && (Init || Args.empty())) {
+  if (Ty->isReference() && (V->isConstinit() || V->isConstexpr())) {
+    // The address of the object it is bound to; bound to a temporary,
+    // the temporary's value, which the storage holds (Object).
+    QualType TempTy;
+    Value = referenceValue(V, "the first value of '" + V->getName() + "'",
+                           /*Lasting=*/true, TempTy);
+    if (!Value) {
+      Var.Ty = {};
+      return;
+    }
+  } else if (!Ty->isReference() && (Init || Args.empty())) {
     llvm::SaveAndRestore<const Expr *> Quiet(NotConstant, nullptr);
     Value = constantValue(Init, Ty.withoutConst());
     // As in C++, a first value that can be worked out while compiling is
-    // (spec §10). A 'constinit' one has to be, and says why not.
-    if (!Value && Init && !NeedsDestruction)
+    // (spec §10). A 'constinit' one has to be, and says why not. Of a
+    // class that needs destruction, only one written so is: the first time
+    // control gets here then only registers its destruction, and the
+    // destructor may well do what the constructor did not.
+    if (!Value && Init &&
+        (!NeedsDestruction || V->isConstinit() || V->isConstexpr()))
       Value = runConstant(Init, Ty.withoutConst(),
                           "the first value of '" + V->getName() + "'",
-                          /*Quiet=*/!V->isConstinit());
+                          /*Quiet=*/!V->isConstinit() && !V->isConstexpr(),
+                          /*Constinit=*/!V->isConstexpr());
   }
   if (V->isConstinit() && !Value) {
-    if (Ty->isReference())
-      error(V->getNameLoc(), "a 'constinit' reference is not implemented "
-                             "yet; write 'static' without 'constinit'");
-    else if (NeedsDestruction)
-      error(V->getNameLoc(),
-            "a 'constinit' variable of a class that needs destruction is "
-            "not implemented yet; without 'constinit' its first value is "
-            "computed the first time control gets here");
-    else if (Diags.getNumErrors() == Before)
+    if (Diags.getNumErrors() == Before)
       error(V->getNameLoc(), "the compiler cannot work out the first value "
                              "of '" + V->getName() + "'" +
                                  llvm::StringRef(isWhole() ? "" : OtherErrors));
@@ -5055,30 +5196,44 @@ void Sema::keepFunctionsOfConstants(ModuleDecl &M) {
   // from this module alone. Nobody imports the root module.
   if (M.isRoot())
     return;
-  std::function<void(const ConstValue *)> Keep = [&](const ConstValue *V) {
-    if (!V)
+  // The flag is on the declaration (FunctionDecl::isInternal); the value
+  // only points at it.
+  auto KeepFunction = [&](const FunctionDecl *F) {
+    if (!F || F->isInstantiated())
       return;
-    // The flag is on the declaration (FunctionDecl::isInternal); the
-    // value only points at it.
-    if (V->TheKind == ConstValue::Function && V->Fn &&
-        !V->Fn->isInstantiated()) {
-      const FunctionDecl *C = V->Fn->getCanonical();
-      const ModuleDecl *Home =
-          C->getParent() ? C->getParent()->getModule() : C->getModule();
-      if (Home == &M)
-        const_cast<FunctionDecl *>(C)->setInternal(false);
+    const FunctionDecl *C = F->getCanonical();
+    const ModuleDecl *Home =
+        C->getParent() ? C->getParent()->getModule() : C->getModule();
+    if (Home == &M)
+      const_cast<FunctionDecl *>(C)->setInternal(false);
+  };
+  llvm::DenseSet<const ConstValue *> Seen;
+  std::function<void(const ConstValue *)> Keep = [&](const ConstValue *V) {
+    if (!V || !Seen.insert(V).second)
+      return;
+    if (V->TheKind == ConstValue::Function)
+      KeepFunction(V->Fn);
+    // A static local variable is the function's: shared with another
+    // module (CodeGen::staticLinkage) when the function is.
+    if (V->TheKind == ConstValue::Address && V->Static) {
+      KeepFunction(V->Static->Owner);
+      Keep(V->Static->Init);
     }
     for (const ConstValue *Member : V->Members)
       Keep(Member);
   };
+  // A constinit variable is copied the same way, with its first value;
+  // a constant reference with the temporary it is bound to.
+  auto KeepVar = [&](const VarDecl *V) {
+    Keep(V->getValue());
+    Keep(V->getTemporaryValue());
+  };
   forEachDecl([&](Decl *D) {
     if (auto *V = dyn_cast<VarDecl>(D)) {
-      if (V->isConstexpr())
-        Keep(V->getValue());
+      KeepVar(V);
     } else if (auto *R = dyn_cast<RecordDecl>(D)) {
       for (VarDecl *Static : R->getStaticVars())
-        if (Static->isConstexpr())
-          Keep(Static->getValue());
+        KeepVar(Static);
     }
   });
 }

@@ -302,9 +302,15 @@ C++ 对应：这样一来，不同翻译单元之间全局变量初始化顺序�
 **目前实现到哪里。** `constexpr` 常量、`constinit` 变量和函数里的 `static` 局部变量都有；类的 `static constexpr`、`static constinit` 数据成员和前两种是一回事（§5.1）。不写 `constexpr` 或 `constinit` 的 `int32_t x = 0;` 报错并说明该写哪个。
 
 - 常量是只读数据段里的一个对象：有地址（`&Origin` 是 `const Point*`），可以绑到 `const T&` 上，不能修改。
-- 值在编译时算出来，可以调用 `constexpr` 函数（§10）：`constexpr Point Q = make(5);`、`constexpr double Half = 1.0 / 2.0;`。结果可以是整数、`bool`、`char`、枚举、浮点数、`nullptr`、字符串字面量 `c"..."` 的起点、函数指针（§3.1）、lambda 的闭包对象（§6.1），以及**不需要析构的类**，它的每个成员又是这些值，没写的成员取默认值或者零。类可以有 `constexpr` 构造函数。需要析构的类不能做常量：值是编译时造出来的，没有人去析构它。还不支持的结果：指向别的对象的指针，以及 `std::optional` 这类库里的类（库函数还没标 `constexpr`，见 `docs/constexpr-plan.md` 第 4 步）。
+- 值在编译时算出来，可以调用 `constexpr` 函数（§10）：`constexpr Point Q = make(5);`、`constexpr double Half = 1.0 / 2.0;`。结果可以是整数、`bool`、`char`、枚举、浮点数、`nullptr`、函数指针（§3.1）、lambda 的闭包对象（§6.1），以及**任意的类**，它的每个成员又是这些值，没写的成员取默认值或者零。类可以有 `constexpr` 构造函数，可以有虚函数（常量的数据里就是指向虚函数表的指针，`const Shape& r = Sq;` 调用的是 `Sq` 的函数）和虚基类。
+- 值也可以是**地址**，只要指向的对象和程序活得一样长：别的常量和它们的成员、基类部分（包括自己：`constexpr Node n{1, &n};`，两个常量也可以互相指）、`constinit` 变量（`constexpr int32_t* p = &hits;`，能改的是变量，不是这个地址）、函数里的 `static` 变量、字符串字面量里的任一位置（`c"hello" + 1`），也可以是对象末尾之后的地址。指向局部变量的地址不行，报错并提示加 `static`。
+- **需要析构的类也可以做常量**，和 C++ 一样（[expr.const] 的 constant destruction）：编译器算出值以后，接着在编译时把它析构一次。析构函数要是 `constexpr` 的；析构时改常量、调用不是 `constexpr` 的函数、留下没释放的内存，都报错（"destroying it while compiling ..."）。程序运行时从不析构常量，函数里的 `constexpr` 局部变量也一样，和 clang、gcc 一样。
+- 还不支持的结果：`std::optional` 这类库里的类（库函数还没标 `constexpr`，见 `docs/constexpr-plan.md` 第 4 步）。
 - 常量之间可以互相引用，**和声明的先后无关**，也可以跨模块（`cfg::Count`，要 `export`）。编译器在第一次用到一个常量时才去算它；算的过程中又要用到自己，就报"依赖自身"。
 - 整数类的常量可以用在一切需要常量的地方：模板实参、`static_assert`、`case`、别的常量的初始值。
+- **引用**也可以是 `constexpr` 或 `constinit`，在命名空间作用域、类里、函数里的 `static`，和 C++ 一样：`constexpr const Pair& RP = P;`、`constexpr const int32_t& RB = P.b;`、`constinit int32_t& RG = hits;`。它的值是所绑对象的地址，规则和上面的地址一样；数据段里放的就是这个地址。
+  - 绑到临时对象上（`constexpr const int32_t& RT = 5;`）时，临时对象活到程序结束，放在数据段里（符号是引用的符号加 `.temp`）。整个绑到 `const T&` 上的临时对象是 `const` 的，它的值也是常量，`static_assert(RT == 5)` 可以读；经由成员绑定的（`= Pair{7, 8}.b`）不是 `const`，只有地址是常量，读它报错，和 C++ 一样（[expr.const] 的 "usable in constant expressions"，clang、gcc 都报）。`constexpr` 引用绑到临时对象上时必须是 `const T&`。
+  - 函数里不是 `static` 的 `constexpr` 引用可以绑到和程序活得一样长的对象上，不能绑到临时对象上：每次执行都是一个新的临时对象，clang 也报错。程序运行时它和普通引用一样绑定。
 - 实现：每个用到常量的模块都在自己的目标文件里放一份（LLVM 的 `linkonce_odr constant`），链接器留一份。用到常量的模块依赖它的声明：改了值，这些模块重编，没用到的不动（`test/modules/constants.kn`）。
 
 **`constinit` 变量。**
@@ -320,6 +326,13 @@ class Log { public: static constinit int32_t lines = 0; };
 - 整个程序只有一个对象：每个用到它的模块都放一份（`linkonce_odr global`，可写的数据段），链接器留一份，和 C++ 的 `inline` 变量一样。几个模块改的是同一个对象（`test/modules/constinit.kn`）。改了初始值，用到它的模块重编。
 - 不能用在普通的局部变量（函数里要写 `static constinit`，见下面）、非静态数据成员、函数上，`constexpr constinit` 也不行，都报错并说明。
 - 没有加锁：多个线程同时改它是数据竞争，和 C++ 一样。
+- **需要析构的类可以是 `constinit` 变量**，和 C++ 一样：它不在编译时析构，而在程序退出时（`main` 返回或调用 `exit` 之后）析构；`constinit` 引用绑定的、需要析构的临时对象也是。`std::panic` 不析构（§16 第 7 条）。顺序：
+  - 函数里的 `static` 变量先析构：它们在 `main` 开始之后才构造。
+  - 一个模块的变量在它 import 的模块的变量之前析构；每个模块只登记一次，不管被几个模块 import。
+  - 同一个模块里，一个变量在它的值指向的变量之前析构（经由任意多个别的常量间接指向的也算）；此外按写的顺序，后写的先析构。
+  - 类模板实例的 `static` 成员整个程序析构一次，和用到它的第一个模块（import 得最深的那个）一起，在这个模块自己的变量之后。
+  - 和 C++ 的差别：C++ 里不同翻译单元之间的顺序不确定，同一个翻译单元里严格按声明的逆序，不看谁指向谁。`constinit Loud First{"first", &Second};` 写在 `Second` 前面，gcc 先析构 `Second`，`First` 的析构函数再用它就是在用已经结束的对象；Kern 先析构 `First`。模板 `static` 成员的顺序 C++ 不规定，gcc 先析构它。另外，clang 23 还不支持 `constinit` 引用绑到需要析构的临时对象上（"not yet supported"），gcc 和 Kern 支持。
+  - 实现：KIR 里每个变量的析构是一个退出函数，和 `static` 局部变量的一样（`global` 指令带 `temporary` 标记时指引用绑定的临时对象）。后端给每个模块生成一个登记函数（`_KN<模块>_.exit`，根模块是 `_K.exit`）：一个标志保证只执行一次，先调用它 import 的模块的登记函数，再用 `atexit` 按上面的顺序登记自己的变量；`main` 一开始调用根模块的。每个模块都有登记函数，哪怕是空的，所以缓存里的目标文件和重新编译的可以混用。模板 `static` 成员由每个用到它的模块登记，一个 `linkonce_odr` 的标志（`<符号>.registered`）保证只登记一次（`test/codegen/run-constinit-exit.kn`、`test/modules/constinit-exit.kn`）。
 
 **函数里的 `static` 局部变量。**
 
@@ -334,13 +347,13 @@ const Config& config() {
 - 初始化是线程安全的，和 C++ 一样：几个线程同时第一次执行到这里，只有一个线程执行初始值，别的线程等它做完再往下走，看到的是初始化好的对象。初始化好以后，每次经过声明只多一次原子读（acquire）和一次比较。
 - 还没初始化完又执行到同一个声明（初始值直接或间接调用了这个函数自己），程序打印 `kern: a static local variable is used in its own initialization` 后停止。C++ 里这是未定义行为，常见的运行库在这里一直等下去，程序卡死。
 - 初始值是编译器算得出来的值（规则和 `constinit` 一样）时，程序开始时它就已经是这个值，声明处什么都不做，也没有守卫变量。`static constinit` 要求必须这样，算不出来报错。`static const` 和 `static constexpr` 的这种值放在只读数据段。
-- 需要析构的对象在程序退出时（`main` 返回之后）析构，按构造完成的逆序，用 C 库的 `atexit` 登记，和 C++ 一样。`std::panic` 直接终止程序，不析构（§16 第 7 条）。
-- 引用也可以：`static T& r = x;` 第一次执行到时绑定，存的是地址；绑定到临时对象（`static const T& r = T{1};`）时，临时对象活到程序结束。
+- 需要析构的对象在程序退出时（`main` 返回之后）析构，按构造完成的逆序，用 C 库的 `atexit` 登记，和 C++ 一样。`std::panic` 直接终止程序，不析构（§16 第 7 条）。`static constexpr` 的对象不析构：它在编译时已经析构过（§3.3）。
+- 引用也可以：`static T& r = x;` 第一次执行到时绑定，存的是地址；绑定到临时对象（`static const T& r = T{1};`）时，临时对象活到程序结束。`static constexpr` 和 `static constinit` 的引用在程序开始时就已绑好（常量引用，见上），没有守卫。
 - lambda 用外层函数的 `static` 变量不用捕获，和 C++ 一样；写进捕获列表报错。返回它的引用不报错，因为函数返回后它还在；`return x;` 是拷贝，不会被当成 `std::move(x)`。
 - `for (static int32_t i = 0; ...)` 可以写，和 C++ 一样；范围 for 的变量不能是 `static`。
 - 实现：对象和守卫变量都是全局变量。守卫是一个指针宽度的整数：0 是还没初始化，1 是初始化好了，别的值是正在初始化它的线程。符号名是函数的符号、变量在函数里的序号和名字（`_KZ4mainE0_4temp`，守卫是后面加 `.guard`）。只有本模块调用得到的函数（§2.7），它们是内部链接；函数模板的实例、lambda 和别的模块调用得到的函数里的是 `linkonce_odr`，每个用到的模块放一份，链接器留一份，几个模块用的是同一个对象（`test/modules/static-locals.kn`）。
 - 慢路径不用 C++ 运行库的 `__cxa_guard_acquire`，因为 Kern 程序不链接 C++ 运行库。每个目标文件里放一份 `linkonce_odr` 的 `__kern_static_begin` 和 `__kern_static_done`，用整个程序共用的一个 pthread 互斥量和一个条件变量，做法和 libc++abi 一样；锁只在初始化期间用。在 KIR 里是 `static`、`static.begin`、`static.done`、`atexit` 四条指令，析构放在函数附带的"退出函数"里（`test/kir/static-locals.kn`）。
-- 还没有：`static std::initializer_list`（元素在函数的栈上，活不到程序结束，报错）、`static constinit` 引用（报错）。引用总是在第一次执行到时绑定，哪怕它绑定的是全局对象；C++ 编译器会把这种情况做成静态初始化，Kern 这里多一次守卫检查。
+- 还没有：`static std::initializer_list`（元素在函数的栈上，活不到程序结束，报错）。不写 `constexpr`、`constinit` 的引用总是在第一次执行到时绑定，哪怕它绑定的是全局对象；C++ 编译器会把这种情况做成静态初始化，Kern 这里多一次守卫检查。
 
 ### 3.4 解析方式
 
@@ -967,7 +980,7 @@ C++ 对应：在 C++ 里，只声明析构函数时，拷贝操作仍然会自�
 - 没有用户声明的构造函数（构造函数模板也算）、所有非静态成员都是 public、没有基类和虚函数的类是**聚合类型**，可以用 `T{a, b}` 或 `T{.x = a, .y = b}` 初始化。
 - 成员可以有默认初始值：`double y = 0.0;` 或 `Point origin{1, 2};`。
 - `T{a, b}` 按声明顺序初始化成员。列表比成员少时，剩下的成员用自己的默认初始值，没有默认初始值的清零，和 C++ 一样。所以 `T{}` 总是合法的。
-- 没有构造函数、但有非 public 成员或者有基类的类不是聚合类型，不能列出值；`T{}` 仍然可以，意思同上（C++ 的值初始化）。
+- 没有构造函数、但有非 public 成员、有基类或者有虚函数的类不是聚合类型，不能列出值，报错并提示写构造函数；`T{}` 仍然可以，意思同上（C++ 的值初始化）。
 - `T{x}` 里的 `x` 本身就是 `T` 时，是拷贝（或移动）`x`，不是用 `x` 初始化第一个成员，和 C++ 一样。
 - `T x;`（不写初始值）要求每个成员都有默认初始值，否则报错。这是 §3.2"标量必须初始化"在类上的延伸：C++ 里 `Point p;` 会留下未初始化的成员。
 - 含有 `const` 成员的类不能赋值，和 C++ 一样。
@@ -1766,15 +1779,16 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - 生命期和 C++ 一样（[basic.life]）：局部变量到作用域结束为止，临时对象到完整表达式结束为止，绑到局部引用上的临时对象（包括 `const int32_t& r = 5;`、`const int32_t& m = make().b;`）和引用一样长。循环每转一圈，里面的变量都是新的对象。之后再经由留下来的地址去读写，报"reads 'x' after its lifetime ended"，并指出变量在哪里声明、临时对象在哪里创建。常量的值不能是指向这次计算里的局部变量的地址。比较"某个对象末尾之后的地址"和另一个对象的地址是否相等，C++ 没有规定结果，所以也报错（`test/sema/constexpr-lifetime.kn`）。
 - 一个常量出错不影响别的：算不出值的常量照样有类型，`static_assert` 失败也不破坏语法树，所以后面的常量照样计算、照样报错，一次能看到所有这类错误（`test/sema/constexpr-eval-errors.kn`）。别的错误（类型不对、名字找不到）之后就不再在编译期执行代码了，这时要调用函数的常量报"等其余错误改完再算"。clang 在有别的错误时也照样计算，Kern 做不到：解释器执行的是 KIR，有错误的函数体变不成 KIR。
 - 函数指针和 lambda 在编译期都能用：经由指针调用、比较、lambda 转成函数指针、捕获（引用捕获的是地址，变量结束后再用报错）、泛型和递归的 lambda；常量的值可以是函数指针（§3.1），可以在常量和 `static_assert` 里直接写 lambda（§6.1）。经由指针调用不是 `constexpr` 的函数、调用空指针，和 clang 一样报错（`test/codegen/run-constexpr-lambda.kn`、`test/sema/constexpr-lambda.kn`）。
-- 函数里的 `constexpr` 局部变量，值在编译时算出，运行时直接存这个值，不再调用一遍。目前只对标量（包括函数指针）做到了；类类型的局部常量运行时还会再算一遍（第 3 步解决）。
+- 函数里的 `constexpr` 局部变量，值在编译时算出，运行时直接存这个值，不再调用一遍。类类型的值在只读数据段里放一份（`__const.<函数>.<变量>`，和 clang 一样），执行到声明时拷贝进变量；变量不在运行时析构，它在编译时已经析构过。KIR 里这是 `constobject` 指令，函数模板的每个实例各有自己的值。
 - 增量编译：一个模块在编译期执行了别的模块的函数，就把这些函数（包括间接调用到的、没有 `export` 的）记进依赖。其中任何一个函数体变了，这个模块重编（`test/modules/constexpr.kn`）。
 - `static_assert(条件);` 和 `static_assert(条件, "说明");` 可以写在函数体里、命名空间作用域和类里，和 C++ 一样（`test/sema/static-assert-scopes.kn`）。和 C++ 的差别都来自"声明顺序无关"（§2）：
   - 命名空间作用域的在模块的常量都算完之后检查，所以可以用写在它后面的常量和函数。它不属于接口，`export static_assert` 报错；它查到的名字记进模块的依赖，别的模块里它用到的常量变了，这个模块重新编译（`test/modules/static-assert.kn`）。
   - 类里的在类完整之后检查，和默认成员初始值一起，所以可以写 `static_assert(sizeof(Point) == 8);`。C++ 里类在自己的定义里还不完整，这样写是错的。
   - 类模板里的，每个用到的实例化各检查一次，失败时注释指出是哪里用到的；没人用的模板不检查，和 C++ 一样。
 - `if constexpr (条件)`：条件必须是常量，只有被选中的分支生成代码。在模板的实例化里，没被选中的分支不做语义检查，所以可以写对这组模板实参不成立的代码；在模板之外，两个分支都要检查。和 C++ 的差别：C++ 在模板里只对"依赖模板参数的条件"跳过检查，Kern 的模板在实例化之前本来就不检查（§8.6），所以实例化里一律跳过。判断"函数会不会不返回值就结束"（§6）时只看被选中的分支。
-- 虚基类可以在编译期用，和 C++26 一样（P3533；gcc 16 实现了一部分，clang 23 还没有）：构造、析构、通过虚基类调用虚函数、构造期间按正在构造的类调用、转换、`destroy_at` 都和运行时的结果相同（`test/codegen/run-constexpr-virtual-bases.kn`）。有虚基类的类还不能做常量（`test/sema/constexpr-virtual-bases.kn`）。
-- 还没有实现的（方案见 `docs/constexpr-plan.md`）：常量的值是任意的类（有虚函数、虚基类的，指向别的常量的指针），以及标准库的 `constexpr`。
+- 虚基类可以在编译期用，和 C++26 一样（P3533；gcc 16 实现了一部分，clang 23 还没有）：构造、析构、通过虚基类调用虚函数、构造期间按正在构造的类调用、转换、`destroy_at` 都和运行时的结果相同（`test/codegen/run-constexpr-virtual-bases.kn`）。有虚基类的类也能做常量（§3.3），数据里的虚基类部分放在整个对象的末尾，位置和运行时构造的一样（`test/codegen/run-constant-values.kn`）。
+- 常量的值是任意的类和地址、常量引用、需要析构的常量和 `constinit` 变量，见 §3.3（`test/codegen/run-constant-values.kn`、`test/codegen/run-constant-references.kn`、`test/sema/constant-values.kn`）。
+- 还没有实现的（方案见 `docs/constexpr-plan.md`）：标准库的 `constexpr`。
 - 编译期执行的调用可以嵌套到 `-fconstexpr-depth` 允许的深度（`test/sema/constexpr-depth.kn`）。解释器每嵌套一层调用要用一段编译器自己的栈，用到一定量时换到一个新的 8 MB 栈上接着执行，和 clang 的做法一样。
 - 枚举的值还不能调用函数：`enum class Color { Red = square(3) };` 报"找不到 square"。Kern 的声明不分先后（§2.2），编译器分层处理：先定类和枚举，再定函数签名。枚举值在第一层就算了，那时函数还没有声明。要支持，得让枚举值在用到时才算。
 - 不提供 `consteval`。
@@ -1918,7 +1932,7 @@ if.then.5:
   - `-O1` 及以上，后端把 `slot` 和 `end` 变成 LLVM 的 `llvm.lifetime.start`/`end`（`zeroed` 的不加），生命期不重叠的对象可以共用栈空间，和 clang 一样（`test/codegen/ir-lifetime-markers.kn`）。LLVM 对这两个标记的要求正是上面的规则：对象结束后真的去读写它才是未定义行为。所以 Lower 如果在 `end` 之后还用了这块存储，`-O0` 下看不出来，优化后却可能生成错误的代码。
   - 查这种错误靠运行：隐藏的调试选项 `-fpoison-ended-objects` 让 `end` 把存储填成 0xAA（并且不生成 `lifetime` 标记），结束后还在读的地方输出就会变。`lit` 的 `--param kernc_flags="..."` 给每个测试的 `kernc` 加上参数，可以用 `-O2`、`-fpoison-ended-objects` 把整套测试跑一遍；测试里能运行的程序在 `-O0`/`-O1`/`-O2`/`-O3` 和加上这个选项之后输出都相同。
 
-- **调用约定只写一处。** 函数被调用时拿到的值的顺序（类类型结果的地址、`this`、基类版本的 VTT、参数）由 `kir::Convention` 给出，Lower、解释器、校验器、后端都从这里取，不各算各的。`call` 的标记有名字（`CallVirtual`、`CallBaseVariant`）。常量表达式里用到外层函数的局部 `constexpr` 变量是单独一条指令 `localconst`，只能出现在常量表达式里（校验器检查），`global` 只指程序的全局变量。
+- **调用约定只写一处。** 函数被调用时拿到的值的顺序（类类型结果的地址、`this`、基类版本的 VTT、参数）由 `kir::Convention` 给出，Lower、解释器、校验器、后端都从这里取，不各算各的。`call` 的标记有名字（`CallVirtual`、`CallBaseVariant`）。常量表达式里用到外层函数的局部 `constexpr` 变量是单独一条指令 `localconst`，只能出现在常量表达式里（校验器检查），`global` 只指程序的全局变量（带 `temporary` 标记时是常量引用绑定的临时对象）。类类型的局部常量是 `constobject`：一个只读对象的地址，值在函数附带的常量表里。
 
 **校验。** `src/kir/Verify.cpp` 检查一个函数是否守 KIR 的规则：每个基本块恰好以一条跳转、分支或返回结束；一条指令用到的值在到达它的每条路径上都已经算出来；操作数的种类和指令要求的一致；调用传的值和被调函数的签名对得上。违反规则一定是编译器自己的错，不是被编译程序的错。带断言的构建（测试用的就是）默认每个函数都校验，发布构建用 `--verify-kir` 打开。
 

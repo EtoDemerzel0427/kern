@@ -63,7 +63,9 @@ enum class Op : uint8_t {
   ConstNull,
   /// The address of the constant bytes of string A, with a 0 behind them.
   String,
-  /// The address of constant A (an index into Function::Globals).
+  /// The address of variable A (an index into Function::Globals) at
+  /// namespace scope or of a class; with Flags = GlobalTemporary, of the
+  /// temporary that reference A is bound to.
   Global,
   /// In a constant expression only: the address of the value of local
   /// constexpr variable A (an index into Function::Globals) of the code
@@ -76,6 +78,11 @@ enum class Op : uint8_t {
   /// value is known (StaticLocalRef::Init) holds it from the start; any
   /// other is zero until it is initialized.
   Static,
+  /// The address of a read-only object that holds the value of local
+  /// constexpr variable A (an index into Function::Constants), worked out
+  /// while compiling: the function copies it into the variable's own
+  /// storage, as clang does, rather than compute it again.
+  ConstObject,
   /// The address of function A (an index into Function::Callees): the
   /// value of a function pointer.
   Function,
@@ -244,6 +251,8 @@ inline bool isTerminator(Op O) { return O >= Op::Jump; }
 enum : uint8_t { SlotZeroed = 1, SlotTemporary = 2 };
 /// Inst::Flags of a Call: which function runs.
 enum : uint8_t { CallDirect = 0, CallVirtual = 1, CallBaseVariant = 2 };
+/// Inst::Flags of a Global.
+enum : uint8_t { GlobalTemporary = 1 };
 /// Inst::Flags of a Return.
 enum : uint8_t { ReturnVoid = 0, ReturnValue = 1 };
 
@@ -370,6 +379,12 @@ public:
     return Statics[Index];
   }
   size_t getNumStatics() const { return Statics.size(); }
+  /// For Op::ConstObject: the variable (Var, Owner), its type (Object)
+  /// and value (Init).
+  const StaticLocalRef &getConstant(uint32_t Index) const {
+    return Constants[Index];
+  }
+  size_t getNumConstants() const { return Constants.size(); }
   llvm::ArrayRef<const FunctionDecl *> getCallees() const { return Callees; }
   /// Count operands starting at index First: the arguments of a call, or
   /// the value and block of each edge into a phi.
@@ -404,6 +419,7 @@ private:
   std::vector<const FunctionDecl *> Callees;
   std::vector<const VarDecl *> Globals;
   std::vector<StaticLocalRef> Statics;
+  std::vector<StaticLocalRef> Constants;
   std::vector<uint32_t> Operands;
 };
 
@@ -412,6 +428,24 @@ private:
 /// is lowered once and is part of every module that uses it.
 struct Module {
   std::vector<const Function *> Functions;
+  /// What the module does when the program starts: its exit registration
+  /// function, ExitSymbol, first runs those of the modules it imports
+  /// (ImportedExits), then registers to run at exit the exit functions of
+  /// its constinit variables that need destruction (Exits, also among
+  /// Functions), in this order. Run at exit, the last registered first,
+  /// they destroy a module's variables before those of the modules it
+  /// imports, and a variable before those its value points to. The
+  /// function runs once, however many modules import the module; main
+  /// calls the one of its module first.
+  std::string ExitSymbol;
+  std::vector<std::string> ImportedExits;
+  struct Exit {
+    const Function *Fn;
+    /// A static member of a class made from a template, which is in every
+    /// module that uses it: registered by the first of them only.
+    bool Shared;
+  };
+  std::vector<Exit> Exits;
   void print(llvm::raw_ostream &OS) const;
 };
 
@@ -453,9 +487,10 @@ public:
   Value constFloat(QualType T, llvm::StringRef Digits);
   Value constNull();
   Value string(llvm::StringRef Bytes);
-  Value global(const VarDecl *V);
+  Value global(const VarDecl *V, bool Temporary = false);
   Value localConst(const VarDecl *V);
   Value staticAddr(const StaticLocalRef &S);
+  Value constObject(const StaticLocalRef &C);
   Value function(const FunctionDecl *F);
 
   Value slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry = false,
