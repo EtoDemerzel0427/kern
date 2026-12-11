@@ -194,6 +194,8 @@ struct ConstValue {
     Float,     // the digits as written
     String,    // the address of these bytes, with a 0 behind them
     Aggregate, // a class: its members in order
+    Union,     // a union: member Int64 holding Members[0]; no Members if
+               // it holds none
   };
   Kind TheKind = Zero;
   uint64_t Int64 = 0;

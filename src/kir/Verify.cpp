@@ -526,7 +526,8 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     return;
   case Op::Field:
   case Op::VBase:
-  case Op::Outer: {
+  case Op::Outer:
+  case Op::Activate: {
     Use(I.A, ValueKind::Address);
     QualType T = F.getType(I.Ty);
     if (!T || !T->isRecord())
@@ -535,6 +536,9 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
       fail(Id) << "takes member " << I.B << " of '" << toString(T)
                << "', which has "
                << T->getRecordDecl()->getFields().size() << "\n";
+    else if (I.Opcode == Op::Activate && !T->getRecordDecl()->isUnion())
+      fail(Id) << "makes a member of '" << toString(T)
+               << "' active, which is not a union\n";
     else if (I.Opcode == Op::Outer &&
              (!T->getRecordDecl()->getFields()[I.B]->isBase() ||
               T->getRecordDecl()->getFields()[I.B]->isVirtualBase()))

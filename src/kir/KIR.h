@@ -191,6 +191,12 @@ enum class Op : uint8_t {
   /// functions, the object it is a base of ends with it, as a virtual
   /// destructor destroys that one. Using it afterwards is an error.
   Finish,
+  /// Member B of the union of type Ty at address A becomes the member it
+  /// holds, if it is not already, without a value: what "u.m = x" does
+  /// before it stores, when m's type has a trivial default constructor
+  /// (C++ [class.union]/6). Otherwise only initializing a member
+  /// (Begin) changes which one the union holds.
+  Activate,
   /// The object at address A is from here on one of class Ty, which has
   /// virtual functions: calls through it run the functions of Ty. A
   /// constructor does this once the base is made, and a destructor before
@@ -440,6 +446,7 @@ public:
   void deallocate(Value Addr);
   void begin(Value Addr, QualType T);
   void finish(Value Addr, QualType T);
+  void activate(Value Union, QualType T, unsigned Index);
   Value staticBegin(const StaticLocalRef &S);
   void staticDone(const StaticLocalRef &S);
   void atExit(const StaticLocalRef &S);

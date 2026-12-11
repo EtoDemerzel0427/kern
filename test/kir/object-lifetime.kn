@@ -32,3 +32,22 @@ void f(P* p, int32_t* q) {
 // CHECK-NEXT:    %[[Q2:[0-9]+]] = load int32_t* %{{[0-9]+}}
 // CHECK-NEXT:    finish int32_t %[[Q2]]
 // CHECK-NEXT:    return
+
+// "u.f = x" makes f the member the union holds, once both sides are
+// computed (kir::Op::Activate); writing through an address does not.
+union N {
+  int32_t i;
+  float f;
+};
+void g(N* n, float* p) {
+  n->f = 1.0f;
+  *p = 2.0f;
+}
+// CHECK-LABEL: func _K1g.p1N.pf32 {
+// CHECK:         %[[N:[0-9]+]] = load N* %{{[0-9]+}}
+// CHECK-NEXT:    %[[F:[0-9]+]] = field N %[[N]], f
+// CHECK-NEXT:    %[[ONE:[0-9]+]] = float float 1.0
+// CHECK-NEXT:    activate N %[[N]], f
+// CHECK-NEXT:    store float %[[ONE]], %[[F]]
+// CHECK-NOT:     activate
+// CHECK:         return

@@ -11,6 +11,7 @@
 #include "ast/Type.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Twine.h"
@@ -339,6 +340,17 @@ private:
       B.store(B.load(From, T), To, T);
   }
   Value emitMemberAddress(const MemberExpr *E);
+  /// "u.m = x" and "u.s.k = x" make the union members on the left the ones
+  /// their unions hold, when their types have a trivial default
+  /// constructor (C++ [class.union]/6): the member accesses to watch for
+  /// while the left side is emitted, and what was found.
+  llvm::SmallPtrSet<const Expr *, 2> AssignedMembers;
+  llvm::SmallVector<std::tuple<Value, QualType, unsigned>, 2> Activations;
+  /// Emits the address of the left side of an assignment, noting the
+  /// union members it makes active; emitActivations then makes them so,
+  /// once the right side is computed too.
+  Value emitAssignedAddress(const Expr *LHS);
+  void emitActivations();
   /// The address a reference bound to E holds: the object E names, or a
   /// temporary made to hold E's value.
   Value emitReferenceBinding(const Expr *E);
@@ -1085,6 +1097,8 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
       if (MI.Field == F)
         Init = MI.Init;
     FullExpr Scope(*this);
+    if (R->isUnion()) // the member it holds from now on
+      B.begin(Addr, F->getType());
     if (Init)
       emitInit(Init, Addr, F->getType());
     else if (F->getDefaultInit())
@@ -1493,13 +1507,19 @@ void Lowerer::Impl::emitUnionInit(const RecordDecl *R, const Expr *Value0,
                                   Value Dest) {
   QualType T = R->getType();
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  // Initializing a member makes it the one the union holds (kir::Op::Begin).
   if (Value0) {
-    emitInit(Value0, B.field(Dest, T, 0), Fields[0]->getType());
+    Value Addr = B.field(Dest, T, 0);
+    B.begin(Addr, Fields[0]->getType());
+    emitInit(Value0, Addr, Fields[0]->getType());
     return;
   }
   B.zero(Dest, T);
-  if (const FieldDecl *F = R->getDefaultUnionMember())
-    emitDefaultMemberInit(R, F, B.field(Dest, T, F->getIndex()));
+  if (const FieldDecl *F = R->getDefaultUnionMember()) {
+    Value Addr = B.field(Dest, T, F->getIndex());
+    B.begin(Addr, F->getType());
+    emitDefaultMemberInit(R, F, Addr);
+  }
   else if (!Fields.empty() && isAggregate(Fields[0]->getType()))
     emitDefaultInit(B.field(Dest, T, 0), Fields[0]->getType());
 }
@@ -1791,10 +1811,15 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
       if (const ClosureInfo *C = R->getClosure()) {
         if (llvm::is_contained(R->getFields(), F))
           return emitCaptured(F);
-        return emitFieldOf(emitImplicitObject(), C->Owner, F);
+        Value Object = emitImplicitObject();
+        if (AssignedMembers.count(E))
+          Activations.push_back({Object, C->Owner->getType(), F->getIndex()});
+        return emitFieldOf(Object, C->Owner, F);
       }
       if (!ThisValue)
         return notConstant(E);
+      if (AssignedMembers.count(E)) // a union has no bases: 'this' is it
+        Activations.push_back({ThisValue, R->getType(), F->getIndex()});
       return emitFieldOf(ThisValue, R, F);
     }
     // A constant at namespace scope is an object in the program's data.
@@ -1942,8 +1967,88 @@ Value Lowerer::Impl::emitMemberAddress(const MemberExpr *E) {
     return B.global(V);
   QualType ObjectTy =
       E->isArrow() ? typeOf(Base)->getPointee() : typeOf(Base);
+  if (AssignedMembers.count(E))
+    Activations.push_back(
+        {Object, ObjectTy, cast<FieldDecl>(memberOf(E))->getIndex()});
   return emitFieldOf(Object, ObjectTy->getRecordDecl(),
                      cast<FieldDecl>(memberOf(E)), Info->get(E).NamingClass);
+}
+
+/// Whether creating an object of type T without a value runs nothing:
+/// C++'s trivial default constructor.
+static bool hasTrivialDefaultConstructor(QualType T) {
+  if (!T || T->isReference())
+    return false;
+  if (!T->isRecord())
+    return true;
+  const RecordDecl *R = T->getRecordDecl();
+  if (R->isPolymorphic() || R->hasVirtualBases())
+    return false;
+  if (R->hasConstructors()) {
+    const FunctionDecl *D = R->getDefaultConstructor();
+    if (!D || !D->isDefaulted())
+      return false;
+  }
+  for (const FieldDecl *F : R->getFields())
+    if (F->getDefaultInit() || !hasTrivialDefaultConstructor(F->getType()))
+      return false;
+  return true;
+}
+
+/// Whether assigning an object of class R copies its bytes and runs
+/// nothing: C++'s trivial copy and move assignment.
+static bool hasTrivialAssignment(const RecordDecl *R) {
+  if (R->isPolymorphic() || R->hasVirtualBases())
+    return false;
+  for (const FunctionDecl *Op : {R->getCopyAssignment(), R->getMoveAssignment()})
+    if (Op && !Op->isDefaulted() && !Op->isImplicit())
+      return false;
+  for (const FieldDecl *F : R->getFields())
+    if (F->getType() && F->getType()->isRecord() &&
+        !hasTrivialAssignment(F->getType()->getRecordDecl()))
+      return false;
+  return true;
+}
+
+Value Lowerer::Impl::emitAssignedAddress(const Expr *LHS) {
+  // The member accesses of the left side, "a.b.c" and "p->b.c" ("m" in
+  // a member function is "this->m"): p->b is (*p).b, so it is the first
+  // of them.
+  for (const Expr *E = LHS;;) {
+    if (const auto *P = dyn_cast<ParenExpr>(E)) {
+      E = P->getInner();
+      continue;
+    }
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+      if (const auto *F = dyn_cast<FieldDecl>(declOf(Ref));
+          F && F->getParent()->isUnion() &&
+          hasTrivialDefaultConstructor(F->getType()))
+        AssignedMembers.insert(Ref);
+      break;
+    }
+    const auto *M = dyn_cast<MemberExpr>(E);
+    if (!M)
+      break;
+    const auto *F = dyn_cast<FieldDecl>(memberOf(M));
+    if (!F)
+      break;
+    if (F->getParent()->isUnion() &&
+        hasTrivialDefaultConstructor(F->getType()))
+      AssignedMembers.insert(M);
+    if (M->isArrow())
+      break;
+    E = M->getBase();
+  }
+  Value Addr = emitLValue(LHS);
+  AssignedMembers.clear();
+  return Addr;
+}
+
+void Lowerer::Impl::emitActivations() {
+  // The outermost union first: its member holds the next one.
+  for (auto &[Union, T, Index] : Activations)
+    B.activate(Union, T, Index);
+  Activations.clear();
 }
 
 Value Lowerer::Impl::emitBaseAddress(Value Object, const RecordDecl *From,
@@ -2379,16 +2484,20 @@ Value Lowerer::Impl::emitAssignment(const BinaryExpr *E, bool WantAddress) {
 
   // Kern evaluates strictly left to right, so the destination is computed
   // before the value. (C++17 does it the other way round for assignments.)
-  Value Addr = emitLValue(E->getLHS());
+  bool Plain = E->getOp() == BinaryOp::Assign;
+  Value Addr = Plain ? emitAssignedAddress(E->getLHS()) : emitLValue(E->getLHS());
   if (isAggregate(T)) {
     // The right side is completed before the left side is overwritten, so
     // "p = Point{p.y, p.x}" reads the old members.
-    B.copy(Addr, emitObjectAddress(E->getRHS()), T);
+    Value Src = emitObjectAddress(E->getRHS());
+    emitActivations();
+    B.copy(Addr, Src, T);
     return Addr;
   }
   Value V;
-  if (E->getOp() == BinaryOp::Assign) {
+  if (Plain) {
     V = emitRValue(E->getRHS());
+    emitActivations();
   } else {
     Value Old = B.load(Addr, T);
     Value R = emitRValue(E->getRHS());
@@ -2648,9 +2757,12 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
   // The assignment operators the compiler provides are not functions:
   // they are expanded here, member by member.
   if (Decl->isDefaulted()) {
-    Value Addr = emitLValue(Operands[0]);
-    Value Source = emitReferenceBinding(Operands[1]);
     const RecordDecl *R = Decl->getParent();
+    // A trivial assignment makes a union member active as "=" does.
+    Value Addr = hasTrivialAssignment(R) ? emitAssignedAddress(Operands[0])
+                                         : emitLValue(Operands[0]);
+    Value Source = emitReferenceBinding(Operands[1]);
+    emitActivations();
     emitAssign(Addr, Source, R->getType(), Decl == R->getMoveAssignment());
     return Addr;
   }

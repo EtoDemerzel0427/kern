@@ -71,6 +71,16 @@ private:
   uint64_t fieldOffset(const RecordDecl *R, unsigned Field);
   llvm::Constant *recordConstant(const ConstValue *V, const RecordDecl *R,
                                  bool AsBase);
+  /// The value V of member F, as recordConstant puts it in the object.
+  llvm::Constant *fieldConstant(const ConstValue *V, const FieldDecl *F,
+                                llvm::Type *Expected);
+  /// A constant of Size bytes with each of Parts at its offset and zero
+  /// between them. Its type is a packed struct of its own: for a value
+  /// whose LLVM type cannot be that of its type, as a union's (which
+  /// only has the size).
+  llvm::Constant *packConstant(
+      llvm::ArrayRef<std::pair<uint64_t, llvm::Constant *>> Parts,
+      uint64_t Size);
 
   //===--- Virtual functions (spec §5.7) ----------------------------------===//
 
@@ -697,8 +707,71 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
   }
   case ConstValue::Aggregate:
     return recordConstant(V, T->getRecordDecl(), false);
+  case ConstValue::Union: {
+    // The member it holds at the start, then zero.
+    const RecordDecl *R = T->getRecordDecl();
+    if (V->Members.empty())
+      break;
+    const FieldDecl *F = R->getFields()[V->Int64];
+    llvm::Constant *Held = fieldConstant(V->Members[0], F, nullptr);
+    return packConstant({{0, Held}}, getRecordLayout(R).Size);
+  }
   }
   return llvm::Constant::getNullValue(Ty);
+}
+
+llvm::Constant *CodeGen::packConstant(
+    llvm::ArrayRef<std::pair<uint64_t, llvm::Constant *>> Parts,
+    uint64_t Size) {
+  const llvm::DataLayout &DL = M->getDataLayout();
+  llvm::SmallVector<llvm::Constant *, 8> Elements;
+  uint64_t At = 0;
+  auto Gap = [&](uint64_t To) {
+    if (To > At)
+      Elements.push_back(llvm::Constant::getNullValue(
+          llvm::ArrayType::get(B.getInt8Ty(), To - At)));
+    At = std::max(At, To);
+  };
+  for (auto [Offset, C] : Parts) {
+    uint64_t N = DL.getTypeAllocSize(C->getType());
+    if (N == 0)
+      continue;
+    Gap(Offset);
+    Elements.push_back(C);
+    At = Offset + N;
+  }
+  Gap(Size);
+  return llvm::ConstantStruct::getAnon(Context, Elements, /*Packed=*/true);
+}
+
+llvm::Constant *CodeGen::fieldConstant(const ConstValue *V, const FieldDecl *F,
+                                       llvm::Type *Expected) {
+  QualType FT = F->getType();
+  if (F->isBase() || (F->isNoUniqueAddress() && FT->isRecord() &&
+                      !F->isArray()))
+    // Without its tail padding.
+    return recordConstant(V, FT->getRecordDecl(), true);
+  if (!F->isArray())
+    return constantOf(V, FT);
+  // std::array's elements.
+  llvm::Type *ElemTy = memoryType(FT);
+  auto *ArrTy = llvm::ArrayType::get(ElemTy, F->getCount());
+  if (V->TheKind == ConstValue::Zero)
+    return llvm::Constant::getNullValue(Expected ? Expected : ArrTy);
+  llvm::SmallVector<llvm::Constant *, 16> Items;
+  bool Same = true;
+  for (const ConstValue *Item : V->Members) {
+    Items.push_back(constantOf(Item, FT));
+    Same &= Items.back()->getType() == ElemTy;
+  }
+  if (Same)
+    return llvm::ConstantArray::get(ArrTy, Items);
+  // Elements that are or hold unions: each at its place.
+  uint64_t Step = M->getDataLayout().getTypeAllocSize(ElemTy);
+  llvm::SmallVector<std::pair<uint64_t, llvm::Constant *>, 16> Parts;
+  for (size_t I = 0; I != Items.size(); ++I)
+    Parts.push_back({I * Step, Items[I]});
+  return packConstant(Parts, Step * Items.size());
 }
 
 llvm::Constant *CodeGen::recordConstant(const ConstValue *V,
@@ -712,29 +785,22 @@ llvm::Constant *CodeGen::recordConstant(const ConstValue *V,
   for (llvm::Type *E : Ty->elements())
     Elements.push_back(llvm::Constant::getNullValue(E));
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  bool Same = true;
   for (size_t I = 0; I != Fields.size(); ++I) {
     int E = Lowered.FieldElements[I];
     if (E < 0)
       continue;
-    const FieldDecl *F = Fields[I];
-    QualType FT = F->getType();
-    const ConstValue *Member = V->Members[I];
-    if (F->isBase() || (F->isNoUniqueAddress() && FT->isRecord() &&
-                        !F->isArray())) {
-      // Without its tail padding.
-      Elements[E] = recordConstant(Member, FT->getRecordDecl(), true);
-    } else if (!F->isArray()) {
-      Elements[E] = constantOf(Member, FT);
-    } else if (Member->TheKind != ConstValue::Zero) {
-      // std::array's elements.
-      llvm::SmallVector<llvm::Constant *, 16> Items;
-      for (const ConstValue *Item : Member->Members)
-        Items.push_back(constantOf(Item, FT));
-      Elements[E] = llvm::ConstantArray::get(
-          llvm::cast<llvm::ArrayType>(Ty->getElementType(E)), Items);
-    }
+    Elements[E] = fieldConstant(V->Members[I], Fields[I], Ty->getElementType(E));
+    Same &= Elements[E]->getType() == Ty->getElementType(E);
   }
-  return llvm::ConstantStruct::get(Ty, Elements);
+  if (Same)
+    return llvm::ConstantStruct::get(Ty, Elements);
+  // A member is or holds a union: each element at its place.
+  const llvm::StructLayout *SL = M->getDataLayout().getStructLayout(Ty);
+  llvm::SmallVector<std::pair<uint64_t, llvm::Constant *>, 8> Parts;
+  for (size_t E = 0; E != Elements.size(); ++E)
+    Parts.push_back({SL->getElementOffset(E), Elements[E]});
+  return packConstant(Parts, SL->getSizeInBytes());
 }
 
 /// Whether an object of type T has a 'mutable' member, in it or in one of
@@ -757,10 +823,12 @@ llvm::GlobalVariable *CodeGen::getGlobal(const VarDecl *V) {
   // member, can be changed, so they are not put in read-only memory.
   // Every module that uses one makes it, and the linker keeps one: the
   // program has one object, as for a C++ inline variable.
+  // The initializer's type, which is the type's own unless the value is
+  // or holds a union (packConstant).
+  llvm::Constant *Init = constantOf(V->getValue(), T);
   auto *G = new llvm::GlobalVariable(
-      *M, memoryType(T), /*isConstant=*/V->isConstexpr() && !hasMutableMember(T),
-      llvm::GlobalValue::LinkOnceODRLinkage, constantOf(V->getValue(), T),
-      Name);
+      *M, Init->getType(), /*isConstant=*/V->isConstexpr() && !hasMutableMember(T),
+      llvm::GlobalValue::LinkOnceODRLinkage, Init, Name);
   G->setAlignment(llvm::Align(getLayout(T).Align));
   return G;
 }
@@ -1351,6 +1419,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return nullptr;
   }
   case Op::Begin:
+  case Op::Activate:
     return nullptr;
   case Op::Finish: {
     // Nothing to do; with -fpoison-ended-objects, garbage, so that a read
@@ -1427,8 +1496,8 @@ llvm::GlobalVariable *CodeGen::getStatic(const StaticLocalRef &S) {
                                 : llvm::Constant::getNullValue(Ty);
   bool IsConstant =
       S.Init && S.Ty.isConst() && !hasMutableMember(S.Object);
-  auto *G = new llvm::GlobalVariable(*M, Ty, IsConstant, staticLinkage(S),
-                                     Init, Name);
+  auto *G = new llvm::GlobalVariable(*M, Init->getType(), IsConstant,
+                                     staticLinkage(S), Init, Name);
   G->setAlignment(Align);
   return G;
 }

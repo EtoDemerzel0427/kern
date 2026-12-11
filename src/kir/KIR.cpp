@@ -66,6 +66,7 @@ const char *kir::getName(Op O) {
   case Op::Deallocate:  return "deallocate";
   case Op::Begin:       return "begin";
   case Op::Finish:      return "finish";
+  case Op::Activate:    return "activate";
   case Op::SetVPtr:     return "setvptr";
   case Op::Jump:        return "jump";
   case Op::Branch:      return "branch";
@@ -417,6 +418,10 @@ void Builder::finish(Value Addr, QualType T) {
   append({Op::Finish, 0, internType(T), Addr.Id, 0, 0});
 }
 
+void Builder::activate(Value Union, QualType T, unsigned Index) {
+  append({Op::Activate, 0, internType(T), Union.Id, Index, 0});
+}
+
 void Builder::jump(Block Target) {
   append({Op::Jump, 0, 0, Target.Id, 0, 0});
 }
@@ -481,6 +486,7 @@ void Function::print(llvm::raw_ostream &OS) const {
                       I.Opcode != Op::Zero && I.Opcode != Op::Copy &&
                       I.Opcode != Op::Deallocate && I.Opcode != Op::End &&
                       I.Opcode != Op::Begin && I.Opcode != Op::Finish &&
+                      I.Opcode != Op::Activate &&
                       I.Opcode != Op::SetVPtr &&
                       I.Opcode != Op::SetVPtrVTT &&
                       I.Opcode != Op::StaticDone && I.Opcode != Op::AtExit;
@@ -569,7 +575,8 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       case Op::Field:
       case Op::VBase:
-      case Op::Outer: {
+      case Op::Outer:
+      case Op::Activate: {
         const RecordDecl *R = Types[I.Ty]->getRecordDecl();
         const FieldDecl *Member = R->getFields()[I.B];
         OS << ' ' << TypeName(I.Ty) << " %" << I.A << ", ";

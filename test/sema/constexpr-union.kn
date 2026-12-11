@@ -1,0 +1,56 @@
+// Which member a union holds while compiling (C++ [class.union]): reading
+// or writing another one is an error, as clang reports it. Initializing a
+// member, std::construct_at and "u.m = x" change it; "u.m = x" only when
+// m's type has a trivial default constructor, and only through member
+// accesses ("p->m" is "(*p).m", and "m" in a member function "this->m"),
+// not through an address kept from before.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct WithDefault {
+  int32_t x = 1;
+};
+struct Pair {
+  int32_t x;
+  int32_t y;
+};
+union U {
+  int32_t i;
+  float f;
+  Pair p;
+  WithDefault w;
+  constexpr void setF(float v) { f = v; }
+};
+
+constexpr int32_t throughPointer() { U u{1}; U* q = &u; q->f = 2.0f; return int32_t(u.f); }
+constexpr int32_t inMember() { U u{1}; u.setF(3.0f); return int32_t(u.f); }
+constexpr int32_t chain() { U u{1}; U* q = &u; q->p.y = 5; return u.p.y; }
+constexpr int32_t constructed() { U u{1}; std::construct_at(&u.w); return u.w.x; }
+static_assert(throughPointer() == 2);
+static_assert(inMember() == 3);
+static_assert(chain() == 5);
+static_assert(constructed() == 1);
+
+constexpr int32_t readOther() { U u{1}; return int32_t(u.f); }
+static_assert(readOther() == 0);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it reads member 'f' of a union whose active member is 'i'
+constexpr int32_t keptAddress() {
+  U u{1};
+  float* f = &u.f;
+  *f = 1.0f;
+  // CHECK-DAG: :[[@LINE-1]]:3: note: the computation stops here
+  return 0;
+}
+static_assert(keptAddress() == 0);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it writes member 'f' of a union whose active member is 'i'
+constexpr int32_t partOfOther() { U u{1}; Pair* p = &u.p; p->x = 1; return p->x; }
+static_assert(partOfOther() == 1);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it writes member 'p' of a union whose active member is 'i'
+// WithDefault's default constructor sets x: assigning does not create one.
+constexpr int32_t notTrivial() { U u{1}; u.w = WithDefault{}; return u.w.x; }
+static_assert(notTrivial() == 1);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it writes member 'w' of a union whose active member is 'i'
+constexpr int32_t compound() { U u{1}; u.f += 1.0f; return 0; }
+static_assert(compound() == 0);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it reads member 'f' of a union whose active member is 'i'
+
+int32_t main() { return 0; }

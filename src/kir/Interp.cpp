@@ -225,6 +225,14 @@ private:
   void zeroCell(Cell &C);
   uint32_t allocate(Allocation::Origin Kind, Cell Root, llvm::StringRef Name,
                     llvm::SMLoc Loc);
+  /// Member Index of union C is the one it holds now, without a value; the
+  /// lifetime of the one before is over.
+  void activateMember(Cell &C, unsigned Index) {
+    const FieldDecl *M = C.Ty->getRecordDecl()->getFields()[Index];
+    C.Active = Index;
+    C.Elems[Index] = M->isArray() ? makeArray(M->getType(), M->getCount())
+                                  : makeCell(M->getType());
+  }
   /// Where the storage of A comes from, for a message about it.
   void noteOrigin(const Allocation &A) {
     if (A.Loc.isValid())
@@ -429,7 +437,10 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
     if (C->K == Cell::Record && C->Ty->getRecordDecl()->isUnion() &&
         C->Active != int(Index)) {
       const RecordDecl *U = C->Ty->getRecordDecl();
-      if (!Write) {
+      // Only creating an object in a member changes which one the union
+      // holds (and "u.m = x", kir::Op::Activate); writing through an
+      // address does not (C++ [class.union]).
+      if (!Creating || K + 1 != P.Path.size()) {
         if (C->Active < 0)
           fail(llvm::Twine(What) + " member '" +
                U->getFields()[Index]->getName() + "' of a union that holds "
@@ -441,11 +452,7 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
                U->getFields()[C->Active]->getName() + "'");
         return nullptr;
       }
-      // Writing to a member starts its lifetime and ends the other's.
-      const FieldDecl *M = U->getFields()[Index];
-      C->Active = Index;
-      C->Elems[Index] = M->isArray() ? makeArray(M->getType(), M->getCount())
-                                     : makeCell(M->getType());
+      activateMember(*C, Index);
     }
     C = &C->Elems[Index];
   }
@@ -545,6 +552,32 @@ bool Interp::fromConstValue(const ConstValue *V, QualType T, Cell &Out) {
     return false;
   if (V->TheKind == ConstValue::Zero) {
     zeroCell(Out);
+    return true;
+  }
+  if (Out.K == Cell::Record && V->TheKind == ConstValue::Union) {
+    const RecordDecl *R = T->getRecordDecl();
+    if (!R->isUnion())
+      return false;
+    if (V->Members.empty())
+      return true;
+    if (V->Int64 >= R->getFields().size())
+      return false;
+    unsigned Index = unsigned(V->Int64);
+    activateMember(Out, Index);
+    Cell &M = Out.Elems[Index];
+    if (M.K != Cell::Array)
+      return fromConstValue(V->Members[0], R->getFields()[Index]->getType(), M);
+    const ConstValue *Elems = V->Members[0];
+    if (Elems->TheKind == ConstValue::Zero) {
+      zeroCell(M);
+      return true;
+    }
+    if (Elems->TheKind != ConstValue::Aggregate ||
+        Elems->Members.size() != M.Elems.size())
+      return false;
+    for (size_t K = 0; K != M.Elems.size(); ++K)
+      if (!fromConstValue(Elems->Members[K], M.Ty, M.Elems[K]))
+        return false;
     return true;
   }
   if (Out.K == Cell::Record) {
@@ -713,8 +746,17 @@ const ConstValue *Interp::toConstValue(const Cell &C, QualType T) {
     return toConstValue(C.V, T);
   }
   if (C.K == Cell::Record && C.Ty->getRecordDecl()->isUnion()) {
-    fail("gives a union, and a union constant is not implemented yet");
-    return nullptr;
+    auto *V = Ctx.create<ConstValue>();
+    V->TheKind = ConstValue::Union;
+    if (C.Active < 0)
+      return V;
+    const FieldDecl *M = C.Ty->getRecordDecl()->getFields()[C.Active];
+    const ConstValue *Held = toConstValue(C.Elems[C.Active], M->getType());
+    if (!Held)
+      return nullptr;
+    V->Int64 = uint64_t(C.Active);
+    V->Members = Ctx.copyArray<const ConstValue *>({Held});
+    return V;
   }
   llvm::SmallVector<const ConstValue *, 8> Members;
   for (size_t I = 0; I != C.Elems.size(); ++I) {
@@ -1599,6 +1641,17 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     return begin(R[I.A].P, T);
   case Op::Finish:
     return finish(R[I.A].P, T);
+  case Op::Activate: {
+    Cell *C = navigate(R[I.A].P, /*Write=*/true, "assigns to a member of");
+    if (!C)
+      return false;
+    if (C->K != Cell::Record || !C->Ty->getRecordDecl()->isUnion())
+      return fail("makes a member of something that is not a union active "
+                  "(a bug in the compiler)");
+    if (C->Active != int(I.B))
+      activateMember(*C, I.B);
+    return true;
+  }
   case Op::SetVPtr: {
     const Pointer &P = R[I.A].P;
     Cell *C = navigate(P, /*Write=*/false, "uses");

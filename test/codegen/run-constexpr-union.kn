@@ -1,0 +1,112 @@
+// Unions while compiling (C++ [class.union]): initializing a member, or
+// std::construct_at, makes it the one the union holds; so does "u.m = x"
+// when m's type has a trivial default constructor, through "u.s.k = x"
+// too. A constant can be a union, or hold one: its bytes are those of
+// the member it holds. The constants, read at run time, and the same
+// calls at run time agree; the expected output is clang's for the same
+// program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+
+import std;
+
+extern "C" int32_t printf(const char *, ...);
+
+union Number {
+  int32_t i;
+  double d;
+};
+struct Pair {
+  int32_t x;
+  int32_t y;
+};
+union Slot {
+  char tag;
+  Pair p;
+};
+struct Tagged {
+  bool isPair;
+  Slot s;
+  int64_t after;
+};
+
+struct Big {
+  int32_t v;
+  constexpr Big(int32_t a) : v(a) {}
+  constexpr ~Big() {}
+};
+union Storage {
+  char none;
+  Big value;
+  constexpr Storage() : none('\0') {}
+  constexpr ~Storage() {}
+};
+// What std::optional does.
+struct Maybe {
+  Storage s;
+  bool has = false;
+  constexpr Maybe() {}
+  constexpr Maybe(int32_t v) : has(true) { std::construct_at(&s.value, v); }
+  constexpr ~Maybe() {
+    if (has)
+      std::destroy_at(&s.value);
+  }
+  constexpr void reset() {
+    if (has)
+      std::destroy_at(&s.value);
+    has = false;
+  }
+  constexpr void set(int32_t v) {
+    reset();
+    std::construct_at(&s.value, v);
+    has = true;
+  }
+  constexpr int32_t get() const { return has ? s.value.v : -1; }
+};
+
+constexpr Tagged makeTagged(bool pair) {
+  Tagged t{false, Slot{'x'}, 99};
+  if (pair) {
+    t.s.p.x = 3; // makes p the member the union holds
+    t.s.p.y = 4;
+    t.isPair = true;
+  }
+  return t;
+}
+constexpr int32_t switching() {
+  Number n{1};
+  n.d = 2.5;
+  int32_t a = int32_t(n.d * 2.0);
+  n.i = a + 1;
+  return n.i;
+}
+constexpr int32_t optional() {
+  Maybe m;
+  int32_t r = m.get();
+  m.set(5);
+  r = r * 10 + m.get();
+  m.set(7);
+  return r * 10 + m.get();
+}
+
+constexpr Number N1{42};
+constexpr Tagged T1 = makeTagged(true);
+constexpr Tagged T2 = makeTagged(false);
+// Elements holding different members.
+constexpr std::array<Tagged, 2> Both = {makeTagged(false), makeTagged(true)};
+
+int32_t main() {
+  static_assert(T1.s.p.y == 4 && T2.s.tag == 'x');
+  constexpr int32_t S = switching();
+  constexpr int32_t O = optional();
+  printf(c"%d %d %d\n", N1.i, S, O);
+  printf(c"%d %d %d\n", N1.i, switching(), optional());
+  printf(c"%d %d,%d %lld %c %lld\n", int32_t(T1.isPair), T1.s.p.x, T1.s.p.y,
+         T1.after, T2.s.tag, T2.after);
+  printf(c"%c %d %zu\n", Both[0].s.tag, Both[1].s.p.y, sizeof(Tagged));
+  return 0;
+}
+// CHECK:      42 6 -43
+// CHECK-NEXT: 42 6 -43
+// CHECK-NEXT: 1 3,4 99 x 99
+// CHECK-NEXT: x 4 24
