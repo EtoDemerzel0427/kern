@@ -20,6 +20,7 @@ const char *kir::getName(Op O) {
   case Op::ConstNull:   return "null";
   case Op::String:      return "string";
   case Op::Global:      return "global";
+  case Op::LocalConst:  return "localconst";
   case Op::Static:      return "static";
   case Op::StaticBegin: return "static.begin";
   case Op::StaticDone:  return "static.done";
@@ -245,6 +246,14 @@ Value Builder::global(const VarDecl *V) {
   return append({Op::Global, 0, 0, Index, 0, 0});
 }
 
+Value Builder::localConst(const VarDecl *V) {
+  auto It = std::find(F->Globals.begin(), F->Globals.end(), V);
+  uint32_t Index = It - F->Globals.begin();
+  if (It == F->Globals.end())
+    F->Globals.push_back(V);
+  return append({Op::LocalConst, 0, 0, Index, 0, 0});
+}
+
 uint32_t Builder::internStatic(const StaticLocalRef &S) {
   for (uint32_t I = 0; I != F->Statics.size(); ++I)
     if (F->Statics[I].Var == S.Var && F->Statics[I].Owner == S.Owner)
@@ -343,11 +352,11 @@ Value Builder::phi(QualType T,
 }
 
 Value Builder::call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
-                    QualType Result, bool Virtual, bool BaseVariant) {
+                    QualType Result, uint8_t How) {
   uint32_t First = F->Operands.size();
   for (Value V : Args)
     F->Operands.push_back(V.Id);
-  return append({Op::Call, uint8_t(Virtual ? 1 : BaseVariant ? 2 : 0),
+  return append({Op::Call, How,
                  internType(Result),
                  internCallee(Callee), First,
                  static_cast<uint32_t>(Args.size())});
@@ -444,11 +453,33 @@ void Builder::switchOn(Value V, QualType T, Block Default,
 }
 
 void Builder::ret(Value V) {
-  append({Op::Return, static_cast<uint8_t>(V ? 1 : 0), 0, V.Id, 0, 0});
+  append({Op::Return, V ? ReturnValue : ReturnVoid, 0, V.Id, 0, 0});
 }
 
 void Builder::unreachable() { append({Op::Unreachable, 0, 0, 0, 0, 0}); }
 void Builder::trap() { append({Op::Trap, 0, 0, 0, 0, 0}); }
+
+//===----------------------------------------------------------------------===//
+// Calling convention
+//===----------------------------------------------------------------------===//
+
+Convention Convention::of(const FunctionDecl *F, bool BaseVariant) {
+  Convention C;
+  C.ResultAddr = passedByAddress(F->getReturnType());
+  C.This = F->isMethod();
+  C.VTT = BaseVariant;
+  C.NumParams = F->getParams().size();
+  C.Variadic = F->isVariadic();
+  return C;
+}
+
+Convention Convention::of(const FunctionType *T) {
+  Convention C;
+  C.ResultAddr = passedByAddress(T->getReturnType());
+  C.NumParams = T->getParams().size();
+  C.Variadic = T->isVariadic();
+  return C;
+}
 
 //===----------------------------------------------------------------------===//
 // Text
@@ -506,6 +537,9 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       case Op::Global:
         OS << ' ' << getSymbolName(Globals[I.A]);
+        break;
+      case Op::LocalConst:
+        OS << ' ' << Globals[I.A]->getName();
         break;
       case Op::Static:
       case Op::StaticBegin:
@@ -602,9 +636,9 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       }
       case Op::Call: {
-        if (I.Flags == 1)
+        if (I.Flags == CallVirtual)
           OS << " virtual";
-        else if (I.Flags == 2)
+        else if (I.Flags == CallBaseVariant)
           OS << " base";
         OS << ' ' << getSymbolName(Callees[I.A]) << '(';
         llvm::ArrayRef<uint32_t> Args = getOperands(I.B, I.C);
@@ -633,7 +667,7 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       }
       case Op::Return:
-        if (I.Flags)
+        if (I.Flags == ReturnValue)
           OS << " %" << I.A;
         break;
       default: // two operands of one type

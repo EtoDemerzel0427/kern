@@ -253,9 +253,19 @@ private:
     return emitRValue(E);
   }
 
+  /// What a call instruction to a function that returns Ret gives back:
+  /// nothing for a class, which is built at the address passed first, and
+  /// an address for a reference.
+  QualType callValueType(QualType Ret) const {
+    if (kir::passedByAddress(Ret))
+      return Ctx.getVoidType();
+    if (Ret->isReference())
+      return QualType();
+    return Ret;
+  }
   /// Whether F returns its result through an address the caller passes.
   static bool returnsIndirectly(const FunctionDecl *F) {
-    return isAggregate(F->getReturnType());
+    return kir::Convention::of(F).ResultAddr;
   }
   /// Jumps to Target unless the current block already ended in a return,
   /// break or continue.
@@ -620,7 +630,7 @@ Lowerer::Impl::lowerConstant(const Expr *E, QualType T, const BodyInfo &I,
   NotConstant = nullptr;
   B.setInsertPoint(B.createBlock("entry"));
   ThisValue = Value();
-  ResultAddr = isAggregate(T) ? B.param(0, {}) : Value();
+  ResultAddr = kir::passedByAddress(T) ? B.param(0, {}) : Value();
   Value Result;
   {
     FullExpr Scope(*this);
@@ -642,22 +652,13 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
 
   B.setInsertPoint(B.createBlock("entry"));
 
-  // What a function is called with (see kir::Op::Param).
-  //
-  // Kern's own convention for class types, used between Kern functions:
-  //  - a class argument is passed as the address of a copy the caller made;
-  //  - a class result is written through an address the caller passes
-  //    first, which points at storage the caller provides.
-  // extern "C" functions cannot take classes by value yet, so the C
-  // convention never comes into it.
-  //
-  // A member function is an ordinary function with one more parameter in
-  // front: 'this', the address of the object it was called on.
-  unsigned Index = 0;
-  ResultAddr = returnsIndirectly(F) ? B.param(Index++, {}) : Value();
-  ThisValue = F->isMethod() ? B.param(Index++, {}) : Value();
-  if (Base)
-    VTTValue = B.param(Index++, {});
+  // What a function is called with (kir::Convention).
+  kir::Convention Conv = kir::Convention::of(F, Base);
+  ResultAddr = Conv.ResultAddr ? B.param(Conv.resultIndex(), {}) : Value();
+  ThisValue = Conv.This ? B.param(Conv.thisIndex(), {}) : Value();
+  if (Conv.VTT)
+    VTTValue = B.param(Conv.vttIndex(), {});
+  unsigned Index = Conv.firstParam();
 
   // "operator R(*)(Args...)()" of a lambda that captures nothing: the
   // address of its static operator().
@@ -667,7 +668,7 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
   }
   for (const ParamDecl *P : F->getParams()) {
     QualType T = P->getType();
-    if (isAggregate(T) || T->isReference()) {
+    if (kir::passedByAddress(T) || T->isReference()) {
       // A class: the caller already made a copy just for this call and
       // passed its address, so that copy is the parameter.
       // A reference: the argument is the address of the object referred
@@ -1872,7 +1873,7 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     if (!ConstantMode)
       return Value();
     if (const auto *V = dyn_cast<VarDecl>(D); V && V->isConstexpr())
-      return B.global(V);
+      return B.localConst(V);
     return notConstant(E);
   }
 
@@ -2609,7 +2610,7 @@ Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Arg
   // here, after the others, in the caller, as part of its full
   // expression. Every way of calling a function comes through here: a
   // constructor run for "T x;" passes no arguments at all.
-  size_t Lead = (returnsIndirectly(F) ? 1 : 0) + (F->isMethod() ? 1 : 0);
+  size_t Lead = kir::Convention::of(F).firstParam();
   llvm::SmallVector<Value, 8> Full;
   if (Args.size() < Lead + F->getParams().size()) {
     Full.assign(Args.begin(), Args.end());
@@ -2625,14 +2626,7 @@ Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Arg
     }
     Args = Full;
   }
-  // What the call instruction itself gives back: nothing for a class,
-  // which is built at the address passed first, and an address for a
-  // reference.
-  QualType Result = F->getReturnType();
-  if (returnsIndirectly(F))
-    Result = Ctx.getVoidType();
-  else if (Result->isReference())
-    Result = QualType();
+  QualType Result = callValueType(F->getReturnType());
   // The constructor or destructor of a base with virtual bases: its
   // version for a base, with its part of the VTT after 'this'.
   if (VTT) {
@@ -2640,10 +2634,12 @@ Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Arg
            F->getParent()->hasVirtualBases() && !Args.empty() &&
            "a VTT for a function that takes none");
     llvm::SmallVector<Value, 8> WithVTT(Args.begin(), Args.end());
-    WithVTT.insert(WithVTT.begin() + 1, VTT);
-    return B.call(F, WithVTT, Result, /*Virtual=*/false, /*BaseVariant=*/true);
+    WithVTT.insert(WithVTT.begin() + kir::Convention::of(F, true).vttIndex(),
+                   VTT);
+    return B.call(F, WithVTT, Result, kir::CallBaseVariant);
   }
-  return B.call(F, Args, Result, Virtual && F->isVirtual());
+  return B.call(F, Args, Result,
+                Virtual && F->isVirtual() ? kir::CallVirtual : kir::CallDirect);
 }
 
 Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
@@ -2722,7 +2718,7 @@ Value Lowerer::Impl::emitIndirectCall(const CallExpr *E, Value Dest) {
   llvm::SmallVector<Value, 8> Args;
   QualType Ret = Fn->getReturnType();
   bool ResultIsTemporary = false;
-  if (Ret->isRecord()) {
+  if (kir::Convention::of(Fn).ResultAddr) {
     if (!Dest) {
       Dest = tempSlot(Ret, "tmp");
       ResultIsTemporary = true;
@@ -2730,12 +2726,7 @@ Value Lowerer::Impl::emitIndirectCall(const CallExpr *E, Value Dest) {
     Args.push_back(Dest);
   }
   emitCallArgs(Fn->getParams(), argsOf(E), Args);
-  QualType Result = Ret;
-  if (Ret->isRecord())
-    Result = Ctx.getVoidType();
-  else if (Ret->isReference())
-    Result = QualType();
-  Value Call = B.callIndirect(Target, QualType(Fn), Args, Result);
+  Value Call = B.callIndirect(Target, QualType(Fn), Args, callValueType(Ret));
   if (ResultIsTemporary)
     pushTemporary(Dest, Ret);
   return Call;

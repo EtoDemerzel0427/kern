@@ -52,10 +52,8 @@ enum class Op : uint8_t {
   Invalid,
 
   //===--- Values ---------------------------------------------------------===//
-  /// The A-th value the function was called with. For a function that
-  /// returns a class the first one is the address to build the result at;
-  /// then 'this' for a member function; then the parameters, a class or a
-  /// reference as the address of the object.
+  /// The A-th value the function was called with, in the order
+  /// Convention describes.
   Param,
   /// The integer A (an index into Function::Ints), of type Ty.
   ConstInt,
@@ -67,6 +65,12 @@ enum class Op : uint8_t {
   String,
   /// The address of constant A (an index into Function::Globals).
   Global,
+  /// In a constant expression only: the address of the value of local
+  /// constexpr variable A (an index into Function::Globals) of the code
+  /// around it, which the interpreter computed when it got to the
+  /// variable. A compiled function never has one: its local constants are
+  /// its own variables.
+  LocalConst,
   /// The address of the storage of static local variable A (an index into
   /// Function::Statics): one object for the whole program. One whose first
   /// value is known (StaticLocalRef::Init) holds it from the start; any
@@ -161,16 +165,17 @@ enum class Op : uint8_t {
   /// The B pairs (value, block) start at operand A.
   Phi,
   /// Calls function A (an index into Function::Callees) with the C values
-  /// starting at operand B, in the order Param describes. Ty is what the
-  /// function returns; void for a class, which is built at the address
-  /// passed first.
-  /// With Flags = 1, A is a virtual member function (spec §5.7), and what
-  /// runs is the function that overrides it in the class the object it
-  /// is called on really is; that object is the one passed as 'this'.
-  /// With Flags = 2, A is a constructor or destructor of a class with
-  /// virtual bases, and what runs is its version for a base of a bigger
-  /// object: it leaves the virtual bases alone and takes the part of the
-  /// VTT for it after 'this'.
+  /// starting at operand B, in the order Convention describes. Ty is what
+  /// the function returns; void for a class, which is built at the
+  /// address passed first.
+  /// With Flags = CallVirtual, A is a virtual member function (spec §5.7),
+  /// and what runs is the function that overrides it in the class the
+  /// object it is called on really is; that object is the one passed as
+  /// 'this'.
+  /// With Flags = CallBaseVariant, A is a constructor or destructor of a
+  /// class with virtual bases, and what runs is its version for a base of
+  /// a bigger object: it leaves the virtual bases alone and takes the part
+  /// of the VTT for it after 'this'.
   Call,
   /// Calls the function at the address that is the first of the C
   /// operands starting at B, with the others, as a function of type A (an
@@ -225,7 +230,7 @@ enum class Op : uint8_t {
   /// B: the default block, then C pairs (an index into Function::Ints,
   /// block), no value twice.
   Switch,
-  /// Returns, with value A if Flags = 1.
+  /// Returns, with value A if Flags = ReturnValue.
   Return,
   /// Control never gets here.
   Unreachable,
@@ -237,6 +242,44 @@ enum class Op : uint8_t {
 inline bool isTerminator(Op O) { return O >= Op::Jump; }
 /// The bits of Inst::Flags of a Slot.
 enum : uint8_t { SlotZeroed = 1, SlotTemporary = 2 };
+/// Inst::Flags of a Call: which function runs.
+enum : uint8_t { CallDirect = 0, CallVirtual = 1, CallBaseVariant = 2 };
+/// Inst::Flags of a Return.
+enum : uint8_t { ReturnVoid = 0, ReturnValue = 1 };
+
+/// Whether a value of type T travels as the address of an object: a class
+/// argument is the address of a copy the caller made just for the call,
+/// and a class result is built at an address the caller passes. (A
+/// reference is an address too, but that is its value.) No bytes of a
+/// class travel in registers, which is not the fastest choice for small
+/// classes, but is simple; extern "C" functions cannot take or return a
+/// class by value yet, so the C convention never comes into it.
+inline bool passedByAddress(QualType T) { return T && T->isRecord(); }
+
+/// The values a function is called with, in order (Op::Param, Op::Call,
+/// Op::CallIndirect): the address to build a class result at; 'this' for
+/// a member function; for the version of a constructor or destructor for
+/// a base (CallBaseVariant), its part of the VTT; then the parameters.
+/// Lowering, the interpreter, the verifier and the back end all take the
+/// order from here.
+struct Convention {
+  bool ResultAddr = false;
+  bool This = false;
+  bool VTT = false;
+  unsigned NumParams = 0;
+  bool Variadic = false;
+
+  static Convention of(const FunctionDecl *F, bool BaseVariant = false);
+  /// A call through a pointer: never a member function.
+  static Convention of(const FunctionType *T);
+
+  unsigned resultIndex() const { return 0; }
+  unsigned thisIndex() const { return ResultAddr ? 1 : 0; }
+  unsigned vttIndex() const { return thisIndex() + (This ? 1 : 0); }
+  unsigned firstParam() const { return vttIndex() + (VTT ? 1 : 0); }
+  /// How many values a call passes, not counting variadic arguments.
+  unsigned size() const { return firstParam() + NumParams; }
+};
 /// The spelling of an instruction in the textual form.
 const char *getName(Op O);
 
@@ -322,6 +365,7 @@ public:
   llvm::StringRef getString(uint32_t Index) const { return Strings[Index]; }
   const FunctionDecl *getCallee(uint32_t Index) const { return Callees[Index]; }
   const VarDecl *getGlobal(uint32_t Index) const { return Globals[Index]; }
+  size_t getNumGlobals() const { return Globals.size(); }
   const StaticLocalRef &getStatic(uint32_t Index) const {
     return Statics[Index];
   }
@@ -410,6 +454,7 @@ public:
   Value constNull();
   Value string(llvm::StringRef Bytes);
   Value global(const VarDecl *V);
+  Value localConst(const VarDecl *V);
   Value staticAddr(const StaticLocalRef &S);
   Value function(const FunctionDecl *F);
 
@@ -437,8 +482,9 @@ public:
   Value shift(Op O, Value L, Value R, QualType LT, QualType RT);
   Value convert(Value V, QualType From, QualType To);
   Value phi(QualType T, llvm::ArrayRef<std::pair<Value, Block>> Edges);
+  /// How is CallDirect, CallVirtual or CallBaseVariant.
   Value call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,
-             QualType Result, bool Virtual = false, bool BaseVariant = false);
+             QualType Result, uint8_t How = CallDirect);
   void setVPtr(Value Object, QualType Class);
   Value callIndirect(Value Callee, QualType FnType,
                      llvm::ArrayRef<Value> Args, QualType Result);

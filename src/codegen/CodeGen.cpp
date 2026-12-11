@@ -129,14 +129,20 @@ private:
   struct Signature {
     QualType Ret;
     llvm::SmallVector<QualType, 8> Params;
+    /// The class of 'this', for a member function.
     const RecordDecl *This = nullptr;
-    bool Variadic = false;
+    /// Where each value goes in the call.
+    kir::Convention Conv;
   };
-  static Signature signatureOf(const FunctionDecl *F);
+  static Signature signatureOf(const FunctionDecl *F, bool BaseVariant = false);
   static Signature signatureOf(const FunctionType *F);
   llvm::FunctionType *functionType(const Signature &Sig);
   llvm::AttributeList attributesOf(const Signature &Sig);
   llvm::Function *getFunction(const FunctionDecl *F);
+  /// Names the arguments of Fn, the function or base variant of F, after
+  /// what they are in the source.
+  void nameArgs(llvm::Function *Fn, const FunctionDecl *F,
+                const kir::Convention &Conv);
   /// The constant a constexpr variable at namespace scope is. Every
   /// module that names it has a copy, and the linker keeps one.
   llvm::GlobalVariable *getGlobal(const VarDecl *V);
@@ -592,7 +598,7 @@ llvm::Function *CodeGen::getThunk(const FunctionDecl *Target, int64_t Delta,
   for (llvm::Argument &A : Thunk->args())
     Args.push_back(&A);
   // 'this' comes after the address of the result, if there is one.
-  unsigned This = signatureOf(Target).Ret->isRecord() ? 1 : 0;
+  unsigned This = kir::Convention::of(Target).thisIndex();
   if (Delta)
     Args[This] = TB.CreatePtrAdd(Args[This], TB.getInt64(Delta), "this");
   llvm::CallInst *Call = TB.CreateCall(Fn, Args);
@@ -833,13 +839,14 @@ llvm::GlobalVariable *CodeGen::getGlobal(const VarDecl *V) {
   return G;
 }
 
-CodeGen::Signature CodeGen::signatureOf(const FunctionDecl *F) {
+CodeGen::Signature CodeGen::signatureOf(const FunctionDecl *F,
+                                        bool BaseVariant) {
   Signature Sig;
   Sig.Ret = F->getReturnType();
   for (const ParamDecl *P : F->getParams())
     Sig.Params.push_back(P->getType());
   Sig.This = F->isMethod() ? F->getParent() : nullptr;
-  Sig.Variadic = F->isVariadic();
+  Sig.Conv = kir::Convention::of(F, BaseVariant);
   return Sig;
 }
 
@@ -847,38 +854,31 @@ CodeGen::Signature CodeGen::signatureOf(const FunctionType *F) {
   Signature Sig;
   Sig.Ret = F->getReturnType();
   Sig.Params.append(F->getParams().begin(), F->getParams().end());
-  Sig.Variadic = F->isVariadic();
+  Sig.Conv = kir::Convention::of(F);
   return Sig;
 }
 
-// The values a function is called with are those kir::Op::Param lists:
-// the address for a class result, 'this', then the parameters, a class
-// as the address of the caller's copy. No bytes of a class travel in
-// registers, which is not the fastest choice for small classes but is
-// simple and correct.
+// The values a function is called with, in the order of kir::Convention.
 llvm::FunctionType *CodeGen::functionType(const Signature &Sig) {
-  bool Indirect = Sig.Ret->isRecord();
-  llvm::SmallVector<llvm::Type *, 8> ParamTypes;
-  if (Indirect)
-    ParamTypes.push_back(B.getPtrTy());
-  if (Sig.This)
-    ParamTypes.push_back(B.getPtrTy());
+  const kir::Convention &C = Sig.Conv;
+  llvm::SmallVector<llvm::Type *, 8> ParamTypes(C.firstParam(), B.getPtrTy());
   for (QualType P : Sig.Params)
-    ParamTypes.push_back(P->isRecord() ? B.getPtrTy() : valueType(P));
-  llvm::Type *RetTy = Indirect ? B.getVoidTy() : valueType(Sig.Ret);
-  return llvm::FunctionType::get(RetTy, ParamTypes, Sig.Variadic);
+    ParamTypes.push_back(kir::passedByAddress(P) ? B.getPtrTy() : valueType(P));
+  llvm::Type *RetTy = C.ResultAddr ? B.getVoidTy() : valueType(Sig.Ret);
+  return llvm::FunctionType::get(RetTy, ParamTypes, C.Variadic);
 }
 
 // The attributes are part of how a function is called, so a call through
 // a pointer repeats them as a direct call does.
 llvm::AttributeList CodeGen::attributesOf(const Signature &Sig) {
   llvm::AttributeList Attrs;
-  bool Indirect = Sig.Ret->isRecord();
-  if (Indirect) {
+  const kir::Convention &C = Sig.Conv;
+  if (C.ResultAddr) {
     Attrs = Attrs.addParamAttribute(
-        Context, 0,
+        Context, C.resultIndex(),
         llvm::Attribute::getWithStructRetType(Context, memoryType(Sig.Ret)));
-    Attrs = Attrs.addParamAttribute(Context, 0, llvm::Attribute::NoAlias);
+    Attrs = Attrs.addParamAttribute(Context, C.resultIndex(),
+                                    llvm::Attribute::NoAlias);
   }
   // Kern has no exceptions: no call ever unwinds.
   Attrs = Attrs.addFnAttribute(Context, llvm::Attribute::NoUnwind);
@@ -898,12 +898,11 @@ llvm::AttributeList CodeGen::attributesOf(const Signature &Sig) {
     Object.addAlignmentAttr(L.Align);
     return Object;
   };
-  unsigned FirstParam = Indirect ? 1 : 0;
-  if (Sig.This) {
-    Attrs = Attrs.addParamAttributes(Context, FirstParam,
+  // The VTT is the address of pointers, nothing to say about it.
+  if (Sig.This)
+    Attrs = Attrs.addParamAttributes(Context, C.thisIndex(),
                                      ObjectAttrs(Sig.This->getType()));
-    ++FirstParam;
-  }
+  unsigned FirstParam = C.firstParam();
   if (Sig.Ret->isReference())
     Attrs = Attrs.addRetAttributes(Context,
                                    ObjectAttrs(Sig.Ret->getReferent()));
@@ -948,21 +947,27 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
   // (spec §8.1).
   if (F->isMadeByUsers() && (F->getBody() || F->isSynthesized()))
     Fn->setLinkage(llvm::Function::LinkOnceODRLinkage);
-  if (Sig.Ret->isRecord())
-    Fn->getArg(0)->setName("result");
   if (F->isNoreturn()) {
     // std::panic and the like. Cold: the code that leads to a call is
     // moved out of the way of the code that does not.
     Fn->addFnAttr(llvm::Attribute::NoReturn);
     Fn->addFnAttr(llvm::Attribute::Cold);
   }
-  unsigned FirstParam = (Sig.Ret->isRecord() ? 1 : 0) + (Sig.This ? 1 : 0);
-  if (Sig.This)
-    Fn->getArg(FirstParam - 1)->setName("this");
+  nameArgs(Fn, F, Sig.Conv);
+  return Fn;
+}
+
+void CodeGen::nameArgs(llvm::Function *Fn, const FunctionDecl *F,
+                       const kir::Convention &C) {
+  if (C.ResultAddr)
+    Fn->getArg(C.resultIndex())->setName("result");
+  if (C.This)
+    Fn->getArg(C.thisIndex())->setName("this");
+  if (C.VTT)
+    Fn->getArg(C.vttIndex())->setName("vtt");
   for (unsigned I = 0; I != F->getParams().size(); ++I)
     if (!F->getParams()[I]->getName().empty())
-      Fn->getArg(FirstParam + I)->setName(F->getParams()[I]->getName());
-  return Fn;
+      Fn->getArg(C.firstParam() + I)->setName(F->getParams()[I]->getName());
 }
 
 llvm::Function *CodeGen::getBaseVariant(const FunctionDecl *F) {
@@ -970,30 +975,12 @@ llvm::Function *CodeGen::getBaseVariant(const FunctionDecl *F) {
   std::string Name = Whole->getName().str() + "$base";
   if (llvm::Function *Existing = M->getFunction(Name))
     return Existing;
-  // The same parameters, with the VTT after 'this'.
-  llvm::FunctionType *WholeTy = Whole->getFunctionType();
-  unsigned At = (WholeTy->getReturnType()->isVoidTy() &&
-                 signatureOf(F).Ret->isRecord())
-                    ? 2
-                    : 1;
-  llvm::SmallVector<llvm::Type *, 8> Params(WholeTy->params());
-  Params.insert(Params.begin() + At, B.getPtrTy());
-  auto *Fn = llvm::Function::Create(
-      llvm::FunctionType::get(WholeTy->getReturnType(), Params, false),
-      Whole->getLinkage(), Name, M.get());
-  llvm::AttributeList Attrs = Whole->getAttributes();
-  llvm::SmallVector<llvm::AttributeSet, 8> ParamAttrs;
-  for (unsigned I = 0; I != WholeTy->getNumParams(); ++I) {
-    if (I == At)
-      ParamAttrs.push_back(llvm::AttributeSet());
-    ParamAttrs.push_back(Attrs.getParamAttrs(I));
-  }
-  if (At == WholeTy->getNumParams())
-    ParamAttrs.push_back(llvm::AttributeSet());
-  Fn->setAttributes(llvm::AttributeList::get(Context, Attrs.getFnAttrs(),
-                                             Attrs.getRetAttrs(), ParamAttrs));
-  Fn->getArg(At - 1)->setName("this");
-  Fn->getArg(At)->setName("vtt");
+  // The same parameters, with the VTT after 'this' (kir::Convention).
+  Signature Sig = signatureOf(F, /*BaseVariant=*/true);
+  auto *Fn = llvm::Function::Create(functionType(Sig), Whole->getLinkage(),
+                                    Name, M.get());
+  Fn->setAttributes(attributesOf(Sig));
+  nameArgs(Fn, F, Sig.Conv);
   return Fn;
 }
 
@@ -1013,13 +1000,7 @@ void CodeGen::emitFunction(const kir::Function &F) {
       CurFn->setLinkage(llvm::Function::InternalLinkage);
 
     // The definition's parameter names win over the declaration's.
-    unsigned FirstParam = (Decl->getReturnType()->isRecord() ? 1 : 0) +
-                          (Decl->isMethod() ? 1 : 0) +
-                          (F.isBaseVariant() ? 1 : 0);
-    for (unsigned I = 0; I != Decl->getParams().size(); ++I)
-      if (!Decl->getParams()[I]->getName().empty())
-        CurFn->getArg(FirstParam + I)
-            ->setName(Decl->getParams()[I]->getName());
+    nameArgs(CurFn, Decl, kir::Convention::of(Decl, F.isBaseVariant()));
   }
 
   // Only the blocks control can reach, each after the blocks that lead to
@@ -1158,6 +1139,9 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return B.CreateGlobalString(F.getString(I.A), ".str");
   case Op::Global:
     return getGlobal(F.getGlobal(I.A));
+  case Op::LocalConst:
+    llvm_unreachable("a local constant outside a constant expression "
+                     "(kir::verify)");
   case Op::Static:
     return getStatic(F.getStatic(I.A));
   case Op::StaticBegin:
@@ -1290,14 +1274,14 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   case Op::Call: {
     const FunctionDecl *Decl = F.getCallee(I.A);
     llvm::Function *Callee =
-        I.Flags == 2 ? getBaseVariant(Decl) : getFunction(Decl);
+        I.Flags == kir::CallBaseVariant ? getBaseVariant(Decl)
+                                        : getFunction(Decl);
     llvm::SmallVector<llvm::Value *, 8> Args;
     for (uint32_t Arg : F.getOperands(I.B, I.C))
       Args.push_back(Values[Arg]);
-    if (I.Flags == 1) {
-      // Through the table of the object: 'this' comes after the address
-      // of the result, if there is one.
-      llvm::Value *This = Args[signatureOf(Decl).Ret->isRecord() ? 1 : 0];
+    if (I.Flags == kir::CallVirtual) {
+      // Through the table of the object.
+      llvm::Value *This = Args[kir::Convention::of(Decl).thisIndex()];
       llvm::Value *Table =
           B.CreateLoad(B.getPtrTy(), This, "vtable");
       llvm::Value *Slot = B.CreateConstInBoundsGEP1_64(
@@ -1437,7 +1421,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   }
 
   case Op::Return:
-    if (I.Flags)
+    if (I.Flags == kir::ReturnValue)
       B.CreateRet(A);
     else
       B.CreateRetVoid();

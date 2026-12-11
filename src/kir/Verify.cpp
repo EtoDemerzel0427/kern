@@ -119,6 +119,7 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::ConstNull:
   case Op::String:
   case Op::Global:
+  case Op::LocalConst:
   case Op::Static:
   case Op::Function:
   case Op::Slot:
@@ -330,7 +331,7 @@ void Verifier::checkCall(uint32_t Id, Block B, uint32_t Pos) {
   // What the callee takes and returns, and what to call it in a message.
   llvm::SmallVector<QualType, 8> Params;
   QualType Ret;
-  bool IsMethod = false, IsVariadic = false;
+  Convention Conv;
   std::string Name;
   // The values a function is called with, in the order Op::Param lists
   // them.
@@ -341,17 +342,17 @@ void Verifier::checkCall(uint32_t Id, Block B, uint32_t Pos) {
       return;
     }
     const FunctionDecl *Callee = F.getCallee(I.A);
-    if (I.Flags == 1 && !Callee->isVirtual())
+    if (I.Flags > CallBaseVariant)
+      fail(Id) << "calls with flags " << unsigned(I.Flags)
+               << ", which mean nothing\n";
+    if (I.Flags == CallVirtual && !Callee->isVirtual())
       fail(Id) << "calls '" << getSymbolName(Callee)
                << "' through the object, and it is not virtual\n";
     for (const ParamDecl *P : Callee->getParams())
       Params.push_back(P->getType());
     Ret = Callee->getReturnType();
-    IsMethod = Callee->isMethod();
     // The base version of a constructor or destructor takes the VTT.
-    if (I.Flags == 2 && !Args.empty())
-      Args.erase(Args.begin() + (Ret && Ret->isRecord() ? 2 : 1));
-    IsVariadic = Callee->isVariadic();
+    Conv = Convention::of(Callee, I.Flags == CallBaseVariant);
     Name = "'" + getSymbolName(Callee) + "'";
   } else {
     QualType FnTy = F.getType(I.A);
@@ -367,7 +368,7 @@ void Verifier::checkCall(uint32_t Id, Block B, uint32_t Pos) {
     }
     Params.append(Fn->getParams().begin(), Fn->getParams().end());
     Ret = Fn->getReturnType();
-    IsVariadic = Fn->isVariadic();
+    Conv = Convention::of(Fn);
     Name = "a function of type '" + toString(FnTy) + "'";
     uint32_t Callee = Args.front();
     if (Callee != 0 && Callee < F.getNumInsts() &&
@@ -378,13 +379,9 @@ void Verifier::checkCall(uint32_t Id, Block B, uint32_t Pos) {
   }
 
   size_t Fixed = Params.size();
-  size_t Leading = 0;
-  if (Ret->isRecord())
-    ++Leading;
-  if (IsMethod)
-    ++Leading;
-  if (Args.size() < Leading + Fixed ||
-      (Args.size() > Leading + Fixed && !IsVariadic)) {
+  // The result address, 'this' and the VTT: each the address of an object.
+  size_t Leading = Conv.firstParam();
+  if (Args.size() < Conv.size() || (Args.size() > Conv.size() && !Conv.Variadic)) {
     fail(Id) << "passes " << Args.size() << " values to " << Name
              << ", which takes " << Leading + Fixed << "\n";
     return;
@@ -479,12 +476,40 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   case Op::Invalid:
     fail(Id) << "is not an instruction\n";
     return;
-  case Op::Param:
+  case Op::Param: {
+    // What the function is called with (Convention).
+    unsigned Count;
+    if (F.getExitOf())
+      Count = 0;
+    else if (F.isConstantExpr())
+      Count = passedByAddress(F.getResultType()) ? 1 : 0;
+    else
+      Count = Convention::of(F.getDecl(), F.isBaseVariant()).size();
+    if (I.A >= Count)
+      fail(Id) << "reads value number " << I.A
+               << " the function is called with, and it takes " << Count
+               << "\n";
+    return;
+  }
+  case Op::LocalConst:
+    if (I.A >= F.getNumGlobals())
+      fail(Id) << "names constant number " << I.A
+               << ", which does not exist\n";
+    else if (!F.isConstantExpr())
+      fail(Id) << "names a local constant outside a constant expression\n";
+    return;
+  case Op::Global:
+    if (I.A >= F.getNumGlobals())
+      fail(Id) << "names constant number " << I.A
+               << ", which does not exist\n";
+    else if (!F.getGlobal(I.A)->isGlobal())
+      fail(Id) << "names local variable '" << F.getGlobal(I.A)->getName()
+               << "' as a variable of the program\n";
+    return;
   case Op::ConstInt:
   case Op::ConstFloat:
   case Op::ConstNull:
   case Op::String:
-  case Op::Global:
     return;
   case Op::Function:
     if (I.A >= F.getCallees().size())
@@ -656,12 +681,12 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
                        ? QualType()
                        : getRepresentation(F.getResultType());
     if (!Ret) {
-      if (I.Flags == 1)
+      if (I.Flags == ReturnValue)
         fail(Id) << "returns a value from an exit function\n";
       return;
     }
     bool HasValue = !Ret->isVoid() && !Ret->isRecord();
-    if (HasValue != (I.Flags == 1)) {
+    if (HasValue != (I.Flags == ReturnValue)) {
       fail(Id) << (HasValue ? "returns nothing from" : "returns a value from")
                << " a function returning '" << toString(Ret) << "'\n";
       return;

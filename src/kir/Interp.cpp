@@ -806,7 +806,8 @@ bool Interp::globalAlloc(const VarDecl *V, uint32_t &Id) {
     T = V->getType();
     Value = V->isConstexpr() ? V->getValue() : nullptr;
   } else {
-    // A local constexpr variable of the code around the expression.
+    // Op::LocalConst: a local constexpr variable of the code around the
+    // expression.
     Value = Host.getLocalConstant(V, T);
   }
   if (V->isGlobal() && !V->isConstexpr()) {
@@ -1294,10 +1295,7 @@ bool Interp::call(const FunctionDecl *Callee, const Function *F,
   // "f(3)": the parameters after the address of the result and 'this'.
   if (Callee) {
     std::string Text = nameOf(Callee) + "(";
-    size_t First = (Callee->getReturnType() &&
-                    Callee->getReturnType()->isRecord()) +
-                   (Callee->isMethod() ? 1 : 0) +
-                   (F->isBaseVariant() ? 1 : 0);
+    size_t First = Convention::of(Callee, F->isBaseVariant()).firstParam();
     llvm::ArrayRef<ParamDecl *> Params = Callee->getParams();
     for (size_t I = 0; I != Params.size(); ++I) {
       if (I)
@@ -1353,8 +1351,7 @@ bool Interp::checkThis(const FunctionDecl *Callee,
   // A member function needs its object (a constructor makes it).
   if (!Callee->isMethod() || Callee->isConstructor())
     return true;
-  QualType Ret = Callee->getReturnType();
-  size_t This = Ret && Ret->isRecord() ? 1 : 0;
+  size_t This = Convention::of(Callee).thisIndex();
   if (This >= Args.size() || Args[This].K != RValue::Ptr)
     return true;
   if (Args[This].P.isNull())
@@ -1373,10 +1370,9 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
   const FunctionDecl *Called = Callee;
   if (!checkThis(Callee, Args))
     return false;
-  if (I.Opcode == Op::Call && I.Flags == 1) {
+  if (I.Opcode == Op::Call && I.Flags == CallVirtual) {
     // Virtual: the function of the class the object is.
-    QualType Ret = Callee->getReturnType();
-    size_t This = Ret && Ret->isRecord() ? 1 : 0;
+    size_t This = Convention::of(Callee).thisIndex();
     if (This >= Args.size() || Args[This].K != RValue::Ptr)
       return fail("calls a virtual function without an object");
     if (Args[This].P.isNull())
@@ -1409,7 +1405,7 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
     noteAt(Callee->getNameLoc(), "'" + nameOf(Callee) + "' is declared here");
     return false;
   }
-  if (I.Opcode == Op::Call && I.Flags == 2) {
+  if (I.Opcode == Op::Call && I.Flags == CallBaseVariant) {
     F = F->getBaseVariant();
     if (!F)
       return fail("calls the version for a base of '" + nameOf(Callee) +
@@ -1533,7 +1529,8 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     Out = RValue::pointer(P);
     return true;
   }
-  case Op::Global: {
+  case Op::Global:
+  case Op::LocalConst: {
     Pointer P;
     if (!globalAlloc(F.getGlobal(I.A), P.Alloc))
       return false;
@@ -1911,7 +1908,7 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     return true;
   }
   case Op::Return:
-    if (I.Flags == 1)
+    if (I.Flags == ReturnValue)
       Result = R[I.A];
     Returned = true;
     return true;
