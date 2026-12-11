@@ -41,6 +41,29 @@ union Storage {
   constexpr Storage() : none('\0') {}
   constexpr ~Storage() {}
 };
+// A constructor that initializes no member makes a union holding none;
+// the constant's bytes are zero.
+union Raw {
+  int32_t i;
+  float f;
+  constexpr Raw() {}
+};
+struct Lite {
+  bool has = false;
+  Raw r;
+  constexpr Lite() {}
+  constexpr Lite(int32_t v) : has(true) { r.i = v; }
+  constexpr int32_t get() const { return has ? r.i : -1; }
+};
+constexpr Lite L0{};
+constexpr Lite L1{8};
+constexpr Raw R0{};
+constexpr int32_t fromNothing() {
+  Raw r;
+  r.f = 1.5f; // f is trivial: the assignment creates it
+  return int32_t(r.f * 4.0f);
+}
+
 // What std::optional does.
 struct Maybe {
   Storage s;
@@ -104,9 +127,14 @@ int32_t main() {
   printf(c"%d %d,%d %lld %c %lld\n", int32_t(T1.isPair), T1.s.p.x, T1.s.p.y,
          T1.after, T2.s.tag, T2.after);
   printf(c"%c %d %zu\n", Both[0].s.tag, Both[1].s.p.y, sizeof(Tagged));
+  constexpr int32_t F = fromNothing();
+  Raw copy = R0;
+  copy.i = 2;
+  printf(c"%d %d %d %d %d\n", L0.get(), L1.get(), F, fromNothing(), copy.i);
   return 0;
 }
 // CHECK:      42 6 -43
 // CHECK-NEXT: 42 6 -43
 // CHECK-NEXT: 1 3,4 99 x 99
 // CHECK-NEXT: x 4 24
+// CHECK-NEXT: -1 8 6 6 2

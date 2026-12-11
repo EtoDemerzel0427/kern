@@ -14,9 +14,8 @@ export constexpr nullopt_t nullopt{};
 // plain bytes and the compiler copies it itself.
 template <typename T>
 union optional_storage {
-    char none;
     T value;
-    optional_storage() : none{'\0'} {}
+    optional_storage() {} // holds nothing until optional makes a value
     ~optional_storage() requires (!std::is_trivially_destructible_v<T>) {}
 };
 

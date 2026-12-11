@@ -53,6 +53,19 @@ constexpr int32_t compound() { U u{1}; u.f += 1.0f; return 0; }
 static_assert(compound() == 0);
 // CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it reads member 'f' of a union whose active member is 'i'
 
+// A union whose constructor initializes no member holds none; reading any
+// member is an error. clang: "read of member 'i' of union with no active
+// member".
+union Nothing {
+  int32_t i;
+  float f;
+  constexpr Nothing() {}
+};
+constexpr int32_t readNothing() { Nothing n; return n.i; }
+// CHECK-DAG: :[[@LINE-1]]:53: note: the computation stops here
+static_assert(readNothing() == 0);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it reads member 'i' of a union that holds no member
+
 // A constant whose member was ended by std::destroy_at has a part without a
 // value; the error names it. clang: "subobject 'i' is not initialized".
 union Held {

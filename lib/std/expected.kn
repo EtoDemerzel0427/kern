@@ -18,10 +18,9 @@ private:
 // Room for a T or an E; has_ of expected says which one is there.
 template <typename T, typename E>
 union expected_storage {
-    char none;
     T value;
     E error;
-    expected_storage() : none{'\0'} {}
+    expected_storage() {} // holds nothing until expected makes one
     ~expected_storage()
         requires (!std::is_trivially_destructible_v<T> || !std::is_trivially_destructible_v<E>) {}
 };

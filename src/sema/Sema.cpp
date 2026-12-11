@@ -2258,17 +2258,12 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     }
   }
 
-  // A union: the constructor says which member the new object holds, or
-  // a default value does.
-  if (R->isUnion()) {
-    if (!Last && !R->getDefaultUnionMember() && !Fields.empty() &&
-        Ctor->getMemberInits().empty())
-      error(Ctor->getNameLoc(),
-            "this constructor does not say which member the union holds; "
-            "initialize one in its member initializer list, or give one "
-            "member a default value");
+  // A union: a constructor that initializes no member and has no member
+  // with a default value makes one that holds no member, as in C++
+  // ([class.union]/2); the next member made, by std::construct_at or by
+  // assignment, is the one it holds.
+  if (R->isUnion())
     return;
-  }
 
   // Every virtual base is made by the constructor of the whole object; an
   // abstract class has no whole objects, so it need not say how.
@@ -2615,7 +2610,7 @@ void Sema::buildVTable(RecordDecl *R) {
     return;
   R->setVTableBuilt();
   // The layout depends on the table: whether there is a pointer to one.
-  auto Done = llvm::make_scope_exit([R] { R->setLayoutFinal(); });
+  llvm::scope_exit Done([R] { R->setLayoutFinal(); });
   checkBases(R);
   if (R->isUnion()) {
     for (FunctionDecl *M : R->getMethods())

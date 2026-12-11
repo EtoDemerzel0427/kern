@@ -43,8 +43,7 @@ union Careful {
 union Ctor {
     int32_t i;
     float f;
-    Ctor() {}
-    // CHECK-DAG: :[[@LINE-1]]:5: error: this constructor does not say which member the union holds; initialize one in its member initializer list, or give one member a default value
+    Ctor() {} // holds no member, as in C++
     Ctor(int32_t i, float f) : i{i}, f{f} {}
     // CHECK-DAG: :[[@LINE-1]]:38: error: a union holds one member at a time: 'f' cannot be initialized as well as 'i'
     Ctor(float f) : f{f} {}
