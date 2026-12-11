@@ -1,0 +1,91 @@
+// Bases with virtual bases are made by the version of a constructor for a
+// base, which takes the part of the VTT for them (spec §5.7). A value of
+// the class made another way (a function's result, "?:", a conversion
+// operator) is a whole object, so it is made in a temporary and moved
+// in, as gcc and clang do (CWG2403). A class with virtual bases and no
+// destructor of its own destroys its members, then its virtual bases.
+// The expected output is clang's and gcc's for the same program.
+// RUN: %kernc --verify-kir %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct V {
+  int32_t v;
+  V() : v(1) {}
+  V(int32_t x) : v(x) {}
+  virtual int32_t who() const { return v; }
+};
+struct B : virtual V {
+  int32_t b;
+  B() : b(10) {}
+  B(int32_t x) : V(x), b(x * 10) {}
+  B(const B& o) : V(o.v), b(o.b + 1) {}
+  B(B&& o) : V(o.v), b(o.b + 2) {}
+  int32_t sum() const { return v + b; }
+};
+B makeB(int32_t x) { return B{x}; }
+struct Wrap {
+  int32_t x;
+  operator B() const { return B{x}; }
+};
+struct MoreB : B {
+  int32_t extra = 5;
+  MoreB() : B(6) {}
+};
+// A function's result is a whole B: made in a temporary and moved in.
+struct D1 : B { int32_t d; D1() : B(makeB(3)), d(7) {} };
+struct D2 : B { int32_t d; D2(bool c) : B(c ? B{4} : B{5}), d(8) {} };
+// Delegating, in the version for a base (E's base D3).
+struct D3 : B { int32_t d; D3() : D3(9) {} D3(int32_t x) : B{x}, d(x) {} };
+struct E : D3 { int32_t e = 2; };
+// From an object that exists, and a part of one.
+struct D4 : B { D4(const B& o) : B(o) {} };
+struct D5 : B { D5(const MoreB& o) : B(o) {} };
+struct D6 : B { D6(const Wrap& w) : B(w) {} };
+
+// A virtual base that has virtual bases of its own.
+struct VV : virtual V {
+  int32_t w;
+  VV(int32_t x) : V(x), w(x) {}
+  VV(VV&& o) : w(o.w + 100) {}
+};
+VV makeVV(int32_t x) { return VV{x}; }
+struct X : virtual VV { X() : VV(makeVV(4)) {} };
+
+// Destroying virtual bases of a class without a destructor of its own.
+struct Noisy {
+  int32_t id;
+  Noisy(int32_t i) : id(i) {}
+  ~Noisy() { printf(c"~%d ", id); }
+};
+struct NV { Noisy n{1}; };
+struct NB : virtual NV { Noisy m{2}; };
+struct NC : virtual NV { Noisy k{3}; };
+struct ND : NB, NC { Noisy d{4}; };
+
+int32_t main() {
+  D1 a{};
+  D2 b{true};
+  D3 c{};
+  E e{};
+  D3 c2 = c;
+  printf(c"%d %d %d %d %d %d %d\n", a.sum(), a.v, b.sum(), c.sum(), e.sum(),
+         c2.sum(), e.who());
+  B plain{7};
+  MoreB more{};
+  Wrap w{8};
+  D4 d4{plain};
+  D5 d5{more};
+  D6 d6{w};
+  X x{};
+  printf(c"%d %d %d %d %d\n", d4.sum(), d5.sum(), d6.sum(), x.v, x.w);
+  { NB nb; }
+  printf(c"| ");
+  { ND nd; }
+  printf(c"\n");
+  return 0;
+}
+// CHECK:      33 1 43 91 91 92 1
+// CHECK-NEXT: 72 62 83 1 104
+// CHECK-NEXT: ~2 ~1 | ~4 ~3 ~2 ~1

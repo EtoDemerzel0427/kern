@@ -32,6 +32,7 @@
 **A1. KIR 里没写明的约定。** 现状：参数的顺序（结果地址、`this`、VTT）在 Lower、解释器、后端各算一遍；`call` 的 `Flags` 是裸的 1 和 2（slot 的已经有名字）；常量模式下 `global` 指令里放的是**局部** `constexpr` 变量，解释器靠 `getLocalConstant` 认出来，后端遇到就会出错。做法：调用约定做成 KIR 的辅助函数；`Flags` 起名字；局部常量单独一条指令或在 Lower 里换成值。时间：第 3 步 lambda 和函数指针之前（那一步要动调用）。
 
 **A2. VTT 走旁路传递。** 现状：Lower 在 12 处设置 `PendingVTT`，只有在紧接着的调用的第一个参数恰好是那个地址时才用上，否则悄悄丢掉。做法：像 clang 的 `AggValueSlot` 一样，"作为基类子对象构造、用这个 VTT"跟着初始化的目标一起传。时间：第 3 步虚基类时。
+  **已完成。** 实际做法和上面略有不同：没有把"目标"对象穿过所有初始化函数，而是 VTT 作为显式参数交给 `emitCallTo`、`emitConstructorCall`、`emitCopyOrMove`、`emitDestroy`，有虚基类的基类统一由 `emitBaseInit` 初始化。理由：能用上 VTT 的只有构造函数调用，别的初始化写法（函数返回值、`?:` 等）得到的是完整对象，本来就必须先放临时对象再移动，把目标一路传进 `emitAggregate` 也只会到达这些必须物化的地方。原来悄悄丢掉 VTT 的情况是真 bug：`B(makeB())` 在基类的位置构造了一个完整的 `B`，写坏了虚基类，和 clang、gcc 的结果不同；没有析构函数的类析构虚基类时生成了不合法的 KIR。两处都修了（`test/codegen/run-virtual-base-init.kn`）。
 
 **A3. 常量求值有三套。** 现状：AST 上的折叠（`ConstantEval.cpp`）、`Sema::constantValue`（聚合、浮点字面量、`string_view` 特例）、KIR 解释器。折叠器认为 `INT_MIN / -1` 不是常量，注释写"终止程序（spec §4.2）"，而 spec §4.2 规定是回绕，解释器和后端也是回绕；现在靠"折叠失败就交给解释器"掩盖，lambda 和出错模式的路径不交给解释器。做法：折叠器只留查表（字面量、枚举值、模板参数）和出错时的恢复，算术和解释器共用一份。时间：第 5 步（那一步本来就要让有类型错误时也能执行）。
 

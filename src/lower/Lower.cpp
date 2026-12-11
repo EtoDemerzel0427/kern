@@ -99,7 +99,6 @@ private:
   }
   void resetFunctionState() {
     VTTValue = Value();
-    PendingVTT = {};
     Locals.clear();
     Cleanups.clear();
     Temporaries.clear();
@@ -175,7 +174,7 @@ private:
     Value Storage = Value();
     /// For a variable: where it is declared, which is where a message
     /// about destroying it at the end of its scope points.
-    llvm::SMLoc Loc;
+    llvm::SMLoc Loc = llvm::SMLoc();
   };
   static bool needsDestruction(QualType T) {
     return T->isRecord() && T->getRecordDecl()->needsDestruction();
@@ -330,12 +329,16 @@ private:
   /// or by moving from it: with the class's copy or move constructor if it
   /// wrote one, member by member if the constructor is the compiler's, or
   /// as plain bytes if nothing in the class needs more than that.
-  void emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMove);
+  /// VTT: for a base with virtual bases, the part of the VTT for it; the
+  /// version of the constructor for a base runs (spec §5.7).
+  void emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMove,
+                      Value VTT = Value());
   /// One member or element: a class with emitCopyOrMove, anything else
   /// by loading and storing it.
-  void copyOrMoveOne(Value To, Value From, QualType T, bool IsMove) {
+  void copyOrMoveOne(Value To, Value From, QualType T, bool IsMove,
+                     Value VTT = Value()) {
     if (isAggregate(T))
-      emitCopyOrMove(To, From, T, IsMove);
+      emitCopyOrMove(To, From, T, IsMove, VTT);
     else
       B.store(B.load(From, T), To, T);
   }
@@ -439,14 +442,22 @@ private:
     else
       B.setVPtr(Object, R->getType());
   }
-  /// Runs a constructor on the raw storage at Dest.
+  /// Runs a constructor on the raw storage at Dest; with VTT, its version
+  /// for a base (emitCallTo).
   void emitConstructorCall(const FunctionDecl *Ctor, Value Dest,
-                           llvm::ArrayRef<Expr *> Args);
+                           llvm::ArrayRef<Expr *> Args, Value VTT = Value());
   /// The call instruction itself. This is the one place a function is
   /// referred to, so it is also where a function made from a template is
-  /// found to be needed.
+  /// found to be needed. VTT is given for a constructor or destructor of
+  /// a class with virtual bases run on a base of a bigger object: the
+  /// part of the VTT for that base, and its version for a base runs.
   Value emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args,
-                   bool Virtual = false);
+                   bool Virtual = false, Value VTT = Value());
+  /// Initializes the base of class R at Addr, which has virtual bases,
+  /// from Init (its default constructor if null), with VTT, the part of
+  /// the VTT for it.
+  void emitBaseInit(const Expr *Init, Value Addr, const RecordDecl *R,
+                    Value VTT);
 
   /// The operation itself, once both operands are values.
   Value emitBinaryOp(BinaryOp Op, Value L, Value R, QualType LT, QualType RT);
@@ -507,28 +518,28 @@ private:
   /// (spec §5.7, Subobjects.h).
   bool BaseVariant = false;
   Value VTTValue;
-  /// The part of the VTT for the constructor call that builds the base
-  /// at Dest next (emitCallTo).
-  struct {
-    Value Dest;
-    Value VTT;
-  } PendingVTT;
-  /// The part of the VTT for base member F of the class of the current
-  /// constructor or destructor, which has virtual bases.
-  Value vttForBase(const FieldDecl *F) {
-    const RecordDecl *R = CurDecl->getParent();
-    if (BaseVariant)
-      return B.offset(VTTValue,
-                      B.constInt(Int64, getSubVTTIndex(R, F)),
+  /// The part of the VTT for base member F of class R, which has virtual
+  /// bases, in an object of class R that has VTT as its part (null for a
+  /// whole object of class R).
+  Value vttOfBase(const RecordDecl *R, Value VTT, const FieldDecl *F) {
+    if (VTT)
+      return B.offset(VTT, B.constInt(Int64, getSubVTTIndex(R, F)),
                       Ctx.getPointerType(Ctx.getVoidType()));
     SubobjectGraph G(R);
     return B.vtt(R->getType(), getVTTIndex(G, G.baseOf(0, F)));
   }
-  /// The same for virtual base V, in the version for a whole object.
-  Value vttForVirtualBase(const RecordDecl *V) {
-    const RecordDecl *R = CurDecl->getParent();
+  /// The same for virtual base V of a whole object of class R.
+  Value vttOfVirtualBase(const RecordDecl *R, const RecordDecl *V) {
     SubobjectGraph G(R);
     return B.vtt(R->getType(), getVTTIndex(G, G.virtualBase(V)));
+  }
+  /// The two for the class of the current constructor or destructor.
+  Value vttForBase(const FieldDecl *F) {
+    return vttOfBase(CurDecl->getParent(), BaseVariant ? VTTValue : Value(),
+                     F);
+  }
+  Value vttForVirtualBase(const RecordDecl *V) {
+    return vttOfVirtualBase(CurDecl->getParent(), V);
   }
   /// The address of base member F of class R in the object at Object.
   Value emitBaseField(Value Object, const RecordDecl *R, const FieldDecl *F) {
@@ -755,8 +766,10 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
 // Copying and assigning objects
 //===----------------------------------------------------------------------===//
 
-void Lowerer::Impl::emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMove) {
+void Lowerer::Impl::emitCopyOrMove(Value Dest, Value Src, QualType T,
+                                   bool IsMove, Value VTT) {
   const RecordDecl *R = T->getRecordDecl();
+  assert((!VTT || R->hasVirtualBases()) && "a VTT for a class without one");
   if (R->hasTrivialCopy()) {
     B.copy(Dest, Src, T);
     return;
@@ -768,7 +781,7 @@ void Lowerer::Impl::emitCopyOrMove(Value Dest, Value Src, QualType T, bool IsMov
     IsMove = false;
   }
   if (!Ctor->isDefaulted() || R->hasVirtualBases()) {
-    emitCallTo(Ctor, {Dest, Src});
+    emitCallTo(Ctor, {Dest, Src}, /*Virtual=*/false, VTT);
     return;
   }
   if (R->isUnion()) { // "= default" in a union: the bytes
@@ -1017,9 +1030,8 @@ void Lowerer::Impl::emitSynthesizedCopy(const FunctionDecl *Ctor,
   // The virtual bases of the other object are where its table says: it
   // may itself be a base of something bigger.
   emitVirtualBaseInits(R, [&](const RecordDecl *V, Value Addr) {
-    if (V->hasVirtualBases())
-      PendingVTT = {Addr, vttForVirtualBase(V)};
-    copyOrMoveOne(Addr, emitBaseAddress(Src, R, V), V->getType(), IsMove);
+    copyOrMoveOne(Addr, emitBaseAddress(Src, R, V), V->getType(), IsMove,
+                  V->hasVirtualBases() ? vttForVirtualBase(V) : Value());
   });
   for (const FieldDecl *F : R->getFields()) {
     emitVPtrBefore(R, ThisValue, F->getIndex());
@@ -1029,8 +1041,10 @@ void Lowerer::Impl::emitSynthesizedCopy(const FunctionDecl *Ctor,
     Value From = B.field(Src, R->getType(), F->getIndex());
     QualType FT = F->getType();
     if (const RecordDecl *Base = F->isBase() ? RecordDecl::classOf(F) : nullptr;
-        Base && Base->hasVirtualBases())
-      PendingVTT = {To, vttForBase(F)};
+        Base && Base->hasVirtualBases()) {
+      copyOrMoveOne(To, From, FT, IsMove, vttForBase(F));
+      continue;
+    }
     if (!F->isArray()) {
       copyOrMoveOne(To, From, FT, IsMove);
       continue;
@@ -1051,8 +1065,9 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
   if (Ctor->isDelegating()) {
     FullExpr Scope(*this);
     if (BaseVariant)
-      PendingVTT = {ThisValue, VTTValue};
-    emitInit(Info->getMemberInits()[0].Init, ThisValue, R->getType());
+      emitBaseInit(Info->getMemberInits()[0].Init, ThisValue, R, VTTValue);
+    else
+      emitInit(Info->getMemberInits()[0].Init, ThisValue, R->getType());
     return;
   }
   // The virtual bases first, by the object as a whole (spec §5.7).
@@ -1064,8 +1079,8 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
         Init = MI.Init;
     FullExpr Scope(*this);
     if (V->hasVirtualBases())
-      PendingVTT = {Addr, vttForVirtualBase(V)};
-    if (Init)
+      emitBaseInit(Init, Addr, V, vttForVirtualBase(V));
+    else if (Init)
       emitInit(Init, Addr, V->getType());
     else
       emitDefaultInit(Addr, V->getType());
@@ -1087,9 +1102,6 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
     if (F->isVirtualBase())
       continue;
     Value Addr = B.field(ThisValue, R->getType(), F->getIndex());
-    if (const RecordDecl *Base = F->isBase() ? RecordDecl::classOf(F) : nullptr;
-        Base && Base->hasVirtualBases())
-      PendingVTT = {Addr, vttForBase(F)};
     // The value comes from the member initializer list, else from the
     // member's default, else from its type's default constructor.
     const Expr *Init = nullptr;
@@ -1097,6 +1109,11 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
       if (MI.Field == F)
         Init = MI.Init;
     FullExpr Scope(*this);
+    if (const RecordDecl *Base = F->isBase() ? RecordDecl::classOf(F) : nullptr;
+        Base && Base->hasVirtualBases()) {
+      emitBaseInit(Init, Addr, Base, vttForBase(F));
+      continue;
+    }
     if (R->isUnion()) // the member it holds from now on
       B.begin(Addr, F->getType());
     if (Init)
@@ -1369,20 +1386,39 @@ void Lowerer::Impl::emitDestroy(Value Addr, QualType T, Value VTT) {
   const RecordDecl *R = T->getRecordDecl();
   if (const FunctionDecl *D = R->getDestructor()) {
     // The destructor function destroys the members itself after its body.
-    if (VTT)
-      PendingVTT = {Addr, VTT};
-    emitCallTo(D, {Addr});
+    emitCallTo(D, {Addr}, /*Virtual=*/false, VTT);
     return;
   }
   // No destructor of its own: only the members have something to do.
   // Those of a union are not destroyed by anybody but its destructor.
   if (R->isUnion())
     return;
+  // As a destructor does it: the members last first, then, for a whole
+  // object, the virtual bases last first (a base of a bigger object
+  // leaves them to that one).
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
-  for (size_t I = Fields.size(); I-- > 0;)
-    if (needsDestruction(Fields[I]->getType()))
-      forEachObjectOf(Fields[I], B.field(Addr, T, I), /*Reverse=*/true,
-                      [&](Value A) { emitDestroy(A, Fields[I]->getType()); });
+  for (size_t I = Fields.size(); I-- > 0;) {
+    const FieldDecl *F = Fields[I];
+    if (F->isVirtualBase() || !needsDestruction(F->getType()))
+      continue;
+    if (const RecordDecl *Base = F->isBase() ? RecordDecl::classOf(F) : nullptr;
+        Base && Base->hasVirtualBases()) {
+      emitDestroy(B.field(Addr, T, I), F->getType(), vttOfBase(R, VTT, F));
+      continue;
+    }
+    forEachObjectOf(F, B.field(Addr, T, I), /*Reverse=*/true,
+                    [&](Value A) { emitDestroy(A, F->getType()); });
+  }
+  if (VTT || !R->hasVirtualBases())
+    return;
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  R->getVirtualBases(Virtual);
+  for (size_t K = Virtual.size(); K-- > 0;)
+    if (needsDestruction(Virtual[K]->getType()))
+      emitDestroy(B.vbaseAt(Addr, T, K), Virtual[K]->getType(),
+                  Virtual[K]->hasVirtualBases()
+                      ? vttOfVirtualBase(R, Virtual[K])
+                      : Value());
 }
 
 void Lowerer::Impl::forEachElement(Value First, QualType Elem, uint64_t Count,
@@ -2568,7 +2604,7 @@ Value Lowerer::Impl::emitConditional(const ConditionalExpr *E) {
 //===----------------------------------------------------------------------===//
 
 Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args,
-                                bool Virtual) {
+                                bool Virtual, Value VTT) {
   // The arguments a call left out are the default arguments, evaluated
   // here, after the others, in the caller, as part of its full
   // expression. Every way of calling a function comes through here: a
@@ -2599,12 +2635,12 @@ Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Arg
     Result = QualType();
   // The constructor or destructor of a base with virtual bases: its
   // version for a base, with its part of the VTT after 'this'.
-  if (PendingVTT.Dest && (F->isConstructor() || F->isDestructor()) &&
-      F->getParent()->hasVirtualBases() && !Args.empty() &&
-      Args[0].Id == PendingVTT.Dest.Id) {
+  if (VTT) {
+    assert((F->isConstructor() || F->isDestructor()) &&
+           F->getParent()->hasVirtualBases() && !Args.empty() &&
+           "a VTT for a function that takes none");
     llvm::SmallVector<Value, 8> WithVTT(Args.begin(), Args.end());
-    WithVTT.insert(WithVTT.begin() + 1, PendingVTT.VTT);
-    PendingVTT = {};
+    WithVTT.insert(WithVTT.begin() + 1, VTT);
     return B.call(F, WithVTT, Result, /*Virtual=*/false, /*BaseVariant=*/true);
   }
   return B.call(F, Args, Result, Virtual && F->isVirtual());
@@ -2812,13 +2848,61 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
 }
 
 void Lowerer::Impl::emitConstructorCall(const FunctionDecl *Ctor, Value Dest,
-                                llvm::ArrayRef<Expr *> Args) {
+                                        llvm::ArrayRef<Expr *> Args,
+                                        Value VTT) {
   // A constructor is a member function called on storage that does not
   // hold an object yet.
   llvm::SmallVector<Value, 8> CallArgs;
   CallArgs.push_back(Dest);
   emitCallArgs(Ctor, Args, CallArgs);
-  emitCallTo(Ctor, CallArgs);
+  emitCallTo(Ctor, CallArgs, /*Virtual=*/false, VTT);
+}
+
+// Only a constructor can make a base with virtual bases, in its version
+// for a base: an object of the class made some other way (a function that
+// returns one, "c ? B{1} : B{2}") is a whole object, with the virtual bases
+// in it. So such a value is made in a temporary and moved in, as gcc and
+// clang do (CWG2403); C++17's "the value is built in place" cannot apply.
+void Lowerer::Impl::emitBaseInit(const Expr *Init, Value Addr,
+                                 const RecordDecl *R, Value VTT) {
+  QualType T = R->getType();
+  if (!Init) {
+    emitConstructorCall(R->getDefaultConstructor(), Addr, {}, VTT);
+    return;
+  }
+  AtLoc Here(B, Init->getLoc());
+  const Expr *E = Init;
+  while (const auto *P = dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  // "B(args)", "B{args}": the constructor, with the arguments as they are.
+  // A copy or move constructor binds its reference to the object, or to
+  // a temporary made from a value.
+  if (const auto *L = dyn_cast<InitListExpr>(E);
+      L && !Info->listInitOf(L) && !Info->userConversionOf(L)) {
+    if (const FunctionDecl *Ctor = constructorOf(L)) {
+      emitConstructorCall(Ctor, Addr, argsOf(L), VTT);
+      return;
+    }
+  }
+  QualType From = typeOf(E);
+  const RecordDecl *FromClass = From->getRecordDecl();
+  Value Src;
+  bool IsMove = true;
+  if (isGLValue(E) && !Info->userConversionOf(E)) {
+    Src = emitLValue(E);
+    IsMove = isXValue(E) && !From.isConst();
+  } else {
+    if (Info->userConversionOf(E)) {
+      From = T;
+      FromClass = R;
+    }
+    Src = tempSlot(From, "base.tmp");
+    emitAggregate(E, Src);
+    pushTemporary(Src, From);
+  }
+  if (FromClass != R)
+    Src = emitBaseAddress(Src, FromClass, R);
+  emitCopyOrMove(Addr, Src, T, IsMove, VTT);
 }
 
 //===----------------------------------------------------------------------===//
