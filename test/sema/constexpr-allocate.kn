@@ -88,8 +88,20 @@ constexpr int32_t leak() {
   std::construct_at(p, 3);
   return *p;
 }
+// C++ requires the count given to std::allocate ([allocator.members]); a
+// broken library precondition may or may not be reported ([expr.const]/5).
+// clang and gcc do not check it; Kern does.
+constexpr int32_t wrongCount() {
+  P* p = std::allocate<P>(4);
+  // CHECK-DAG: :[[@LINE-1]]:10: note: it was allocated here
+  std::deallocate(p, 3);
+  // CHECK-DAG: :[[@LINE-1]]:3: note: the computation stops here
+  return 0;
+}
 
 int32_t main() {
+  static_assert(wrongCount() == 0);
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it frees memory for 3 objects, but it was allocated for 4
   static_assert(readRaw() == 0);
   // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it reads a part of memory from 'std::allocate', where no object has been created ('std::construct_at' creates one)
   static_assert(writeRaw() == 3);

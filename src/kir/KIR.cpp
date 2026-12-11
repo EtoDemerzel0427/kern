@@ -406,8 +406,8 @@ void Builder::end(Value Slot) {
   append({Op::End, 0, 0, Slot.Id, 0, 0});
 }
 
-void Builder::deallocate(Value Addr) {
-  append({Op::Deallocate, 0, 0, Addr.Id, 0, 0});
+void Builder::deallocate(Value Addr, Value Count) {
+  append({Op::Deallocate, 0, 0, Addr.Id, Count.Id, 0});
 }
 
 void Builder::begin(Value Addr, QualType T) {
@@ -557,6 +557,8 @@ void Function::print(llvm::raw_ostream &OS) const {
         OS << ' ' << TypeName(I.Ty) << " %" << I.A;
         break;
       case Op::Deallocate:
+        OS << " %" << I.A << ", %" << I.B;
+        break;
       case Op::End:
         OS << " %" << I.A;
         break;

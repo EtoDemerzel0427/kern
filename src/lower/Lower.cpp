@@ -2208,8 +2208,8 @@ Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
     return B.allocate(emitRValue(argsOf(E)[0]), T);
   case BuiltinFn::Deallocate: {
     Value Ptr = emitRValue(argsOf(E)[0]);
-    emitRValue(argsOf(E)[1]); // evaluated for its side effects only
-    B.deallocate(Ptr);
+    Value Count = emitRValue(argsOf(E)[1]);
+    B.deallocate(Ptr, Count);
     return {};
   }
   case BuiltinFn::ConstructAt: {

@@ -53,4 +53,30 @@ constexpr int32_t compound() { U u{1}; u.f += 1.0f; return 0; }
 static_assert(compound() == 0);
 // CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it reads member 'f' of a union whose active member is 'i'
 
+// A constant whose member was ended by std::destroy_at has a part without a
+// value; the error names it. clang: "subobject 'i' is not initialized".
+union Held {
+  int32_t i;
+  // CHECK-DAG: :[[@LINE-1]]:11: note: 'i' is declared here
+  float f;
+  constexpr Held() : i(7) {}
+};
+struct Outer {
+  int32_t a;
+  Held h;
+  constexpr Outer() : a(1), h() { std::destroy_at(&h.i); }
+};
+constexpr Outer Ended{};
+// CHECK-DAG: :[[@LINE-1]]:1: error: the value of 'Ended' has to be a constant, and computing it leaves 'h.i' in the value without a value
+struct Base {
+  int32_t k;
+  // CHECK-DAG: :[[@LINE-1]]:11: note: 'k' is declared here
+};
+struct Derived : Base {
+  int32_t m;
+  constexpr Derived() : Base{1}, m(2) { std::destroy_at(&k); }
+};
+constexpr Derived EndedBase{};
+// CHECK-DAG: :[[@LINE-1]]:1: error: the value of 'EndedBase' has to be a constant, and computing it leaves 'Base.k' in the value without a value
+
 int32_t main() { return 0; }

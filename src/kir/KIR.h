@@ -443,7 +443,8 @@ public:
   Value callIndirect(Value Callee, QualType FnType,
                      llvm::ArrayRef<Value> Args, QualType Result);
   Value allocate(Value Count, QualType Elem);
-  void deallocate(Value Addr);
+  /// Count is the number of objects the caller says the memory holds.
+  void deallocate(Value Addr, Value Count);
   void begin(Value Addr, QualType T);
   void finish(Value Addr, QualType T);
   void activate(Value Union, QualType T, unsigned Index);

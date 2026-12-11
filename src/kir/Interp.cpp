@@ -271,7 +271,11 @@ private:
     return P.PastEnd;
   }
   bool fromConstValue(const ConstValue *V, QualType T, Cell &Out);
-  const ConstValue *toConstValue(const Cell &C, QualType T);
+  /// Path names the part of the result C is ("u.i", "[3].x"), for
+  /// messages; Field is the member C is, if it is one.
+  const ConstValue *toConstValue(const Cell &C, QualType T,
+                                 const std::string &Path = "",
+                                 const FieldDecl *Field = nullptr);
   const ConstValue *toConstValue(const RValue &V, QualType T);
   uint32_t stringAlloc(llvm::StringRef Bytes);
   bool globalAlloc(const VarDecl *V, uint32_t &Id);
@@ -737,10 +741,24 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
   return nullptr;
 }
 
-const ConstValue *Interp::toConstValue(const Cell &C, QualType T) {
+const ConstValue *Interp::toConstValue(const Cell &C, QualType T,
+                                      const std::string &Path,
+                                      const FieldDecl *Field) {
+  // The name of member I of a record, as part of a path.
+  auto Step = [&](const FieldDecl *M) {
+    std::string Name = M->isBase() ? describeType(M->getType())
+                                   : M->getName().str();
+    return Path.empty() ? Name : Path + "." + Name;
+  };
   if (C.K == Cell::Scalar) {
     if (!C.Init) {
-      fail("leaves a part of the value without a value");
+      if (Path.empty())
+        fail("leaves the value without a value");
+      else
+        fail("leaves '" + Path + "' in the value without a value");
+      if (Field)
+        noteAt(Field->getNameLoc(),
+               "'" + Field->getName() + "' is declared here");
       return nullptr;
     }
     return toConstValue(C.V, T);
@@ -751,7 +769,8 @@ const ConstValue *Interp::toConstValue(const Cell &C, QualType T) {
     if (C.Active < 0)
       return V;
     const FieldDecl *M = C.Ty->getRecordDecl()->getFields()[C.Active];
-    const ConstValue *Held = toConstValue(C.Elems[C.Active], M->getType());
+    const ConstValue *Held =
+        toConstValue(C.Elems[C.Active], M->getType(), Step(M), M);
     if (!Held)
       return nullptr;
     V->Int64 = uint64_t(C.Active);
@@ -760,10 +779,14 @@ const ConstValue *Interp::toConstValue(const Cell &C, QualType T) {
   }
   llvm::SmallVector<const ConstValue *, 8> Members;
   for (size_t I = 0; I != C.Elems.size(); ++I) {
-    QualType MT = C.K == Cell::Array
-                      ? C.Ty
-                      : C.Ty->getRecordDecl()->getFields()[I]->getType();
-    const ConstValue *M = toConstValue(C.Elems[I], MT);
+    const ConstValue *M;
+    if (C.K == Cell::Array) {
+      M = toConstValue(C.Elems[I], C.Ty,
+                       Path + "[" + std::to_string(I) + "]", nullptr);
+    } else {
+      const FieldDecl *F = C.Ty->getRecordDecl()->getFields()[I];
+      M = toConstValue(C.Elems[I], F->getType(), Step(F), F);
+    }
     if (!M)
       return nullptr;
     Members.push_back(M);
@@ -1632,9 +1655,20 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
         P.Path.size() != 1 || P.Path[0] != 0)
       return fail("frees " + describe(P) +
                   ", which is not the start of memory from 'std::allocate'");
-    if (!Allocs[P.Alloc].Alive)
+    Allocation &A = Allocs[P.Alloc];
+    if (!A.Alive)
       return fail("frees memory that was freed before");
-    Allocs[P.Alloc].Alive = false;
+    // C++ requires the count std::allocate was given ([allocator.members]).
+    uint64_t N = R[I.B].I.getZExtValue();
+    if (N != A.Root.Elems.size()) {
+      fail("frees memory for " + std::to_string(N) + " object" +
+           (N == 1 ? "" : "s") + ", but it was allocated for " +
+           std::to_string(A.Root.Elems.size()));
+      if (A.Loc.isValid())
+        noteAt(A.Loc, "it was allocated here");
+      return false;
+    }
+    A.Alive = false;
     return true;
   }
   case Op::Begin:

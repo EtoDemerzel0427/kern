@@ -681,7 +681,7 @@ union Storage {                                  // optional<T> 的存储
 - **所有成员从同一个地址开始**，大小是最大的成员（向上取到对齐的倍数），对齐是成员里最严的。默认访问权限是 `public`。可以有构造函数、析构函数、成员函数；可以是模板，可以特化；成员可以是成员包（`Ts... alts;`，每个元素都从头开始，这就是 `variant` 的存储）。
 - **编译器不记录现在放的是哪个成员。** 读一个不是最后写入的成员是 UB，编译器不检查。换成员用 `std::construct_at(&u.value, ...)` 和 `std::destroy_at(&u.value)`（§11）。
 - **编译期执行时（§10）记录**，规则和 C++ 一样，读写不是当前成员的成员都报错，和 clang 一样（`test/sema/constexpr-union.kn`）。换成员的只有三种：初始化一个成员（构造函数、`U{x}`）、`std::construct_at`、赋值 `u.m = x`。赋值只在 `m` 的类型有平凡的默认构造函数时才换（标量、没有构造函数和默认值的类），而且只看左边的成员访问：`u.s.k = x`、`p->m = x`（就是 `(*p).m`）、成员函数里的 `m = x`（就是 `this->m`）都换；先取了地址、再通过指针写（`float* f = &u.f; *f = 1;`）不换，报错。C++20 [class.union]/6。
-- 常量可以是 union，或者含有 union：值是它放着的成员的值，其余的字节是零（`test/codegen/run-constexpr-union.kn`）。
+- 常量可以是 union，或者含有 union：值是它放着的成员的值，其余的字节是零（`test/codegen/run-constexpr-union.kn`）。成员被 `std::destroy_at` 结束以后，这一部分没有值，不能做常量，报错指出是哪个成员（`h.i`），和 clang 一样。
 - **创建时放的是哪个成员**：
   - 没有构造函数的 union：`U{x}` 把 `x` 给第一个成员；`U{}` 先把所有字节清零，然后如果有成员写了默认值就用那个默认值，否则第一个成员按它的类型默认创建。`U{a, b}` 是错误。
   - 最多一个成员可以有默认值，有默认值的那个就是新对象里放的成员。
@@ -1794,7 +1794,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - 和 C++ 的差别：没有 `unique_ptr<T[]>`（需要偏特化，M7 有了，还没写；先用 `std::vector`）；`unique_ptr<void, D>` 写不出来（`void` 现在能做模板实参了，但成员都随类一起声明，`T& operator*()` 在 `T = void` 时声明不出来；C++ 用 `add_lvalue_reference_t<T>` 绕过）；没有 `<`（等 `operator<=>`）。
 - `std::swap(a, b)` 和 `std::exchange(obj, value)` 在 `lib/std/utility.kn`。`std::shared_ptr` 要等有了原子操作。
 - 对象生命周期的规则和 C++ 一样：`construct_at` 开始生命周期，`destroy_at` 结束生命周期。在未构造的内存上读取对象是 UB。
-- 编译期执行（§10）时这些规则都会检查，和 clang 一样：`allocate` 得到的内存里没有对象，`construct_at` 之前读写都报错，`int32_t` 也一样（`*p = 3;`）。C++20 在运行时让 `malloc` 来的内存自动有 `int` 这类对象（P0593），常量求值不适用，clang 也报错。`destroy_at` 之后读写、调用成员函数、再次析构都报错，作用域结束时析构一个已经 `destroy_at` 过的变量也是；存储还在，可以再 `construct_at`。对有虚函数的类，`destroy_at` 结束的是整个对象（析构函数是虚的）。没释放的内存报错并指出分配的位置（`test/sema/constexpr-allocate.kn`、`test/codegen/run-constexpr-allocate.kn`）。`deallocate(p, n)` 的 `n` 和分配时不同不检查，clang 也不检查。
+- 编译期执行（§10）时这些规则都会检查，和 clang 一样：`allocate` 得到的内存里没有对象，`construct_at` 之前读写都报错，`int32_t` 也一样（`*p = 3;`）。C++20 在运行时让 `malloc` 来的内存自动有 `int` 这类对象（P0593），常量求值不适用，clang 也报错。`destroy_at` 之后读写、调用成员函数、再次析构都报错，作用域结束时析构一个已经 `destroy_at` 过的变量也是；存储还在，可以再 `construct_at`。对有虚函数的类，`destroy_at` 结束的是整个对象（析构函数是虚的）。没释放的内存报错并指出分配的位置（`test/sema/constexpr-allocate.kn`、`test/codegen/run-constexpr-allocate.kn`）。`deallocate(p, n)` 的 `n` 和分配时不同也报错：C++ 要求 `n` 等于 `allocate` 时给的数（[allocator.members]），库函数的前提不满足时常量求值可以报也可以不报（[expr.const]/5），clang 和 gcc 不报，Kern 报。运行时不检查，和 C++ 一样。
 - **严格别名规则**，和 C++ 的一样：一块内存里放的是什么类型的对象，就只能按那个类型读写，否则是 UB。例外有三条：
   - `char`、`int8_t`、`uint8_t` 可以读写任何对象的字节。
   - 同样大小的有符号和无符号整数可以互相读写，比如通过 `uint32_t*` 读一个 `int32_t`。
