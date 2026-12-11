@@ -1,0 +1,32 @@
+// Pointers to functions and lambdas in the constants of another module
+// (spec §6.1, §10): a module that names a constant gets a copy of it, so
+// a function its value points to stays callable from there even when it
+// is not exported, a function made from a template and a lambda's
+// operator() are made where the copy is, and a constant computed by
+// running a function of the other module is computed again when that
+// function's body changes.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/constexpr-lambda %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling ops
+// COLD-DAG:  compiling (root)
+// FIRST:      6 15 4 6 8
+// FIRST-NEXT: 12 -3 10 4
+
+// Only the root changes: ops comes from the cache.
+// RUN: echo "// touched" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// WARM-NOT:  compiling ops
+// WARM:      compiling (root)
+
+// The body of a function that is not exported changes; the root ran it
+// for K.
+// RUN: cp %S/Inputs/constexpr-lambda-edits/ops-hidden.kn %t/src/ops/ops.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN-DAG:  compiling ops
+// AGAIN-DAG:  compiling (root)
+// SECOND:      60 150 4 60 8
+// SECOND-NEXT: 12 -3 10 4

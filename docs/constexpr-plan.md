@@ -72,7 +72,7 @@ spec 和 `KIR.h` 开头的注释本来就是这样设想的：每个函数体检
    - 第六节的依赖记录提前做了一部分：解释器每执行一个函数，就把它的名字记进当前代码的依赖，间接调用到的、别的模块没导出的都算。函数名的哈希本来就包含 `constexpr` 函数的整个函数体，所以函数体一改，执行过它的模块就重编。
    - 提交后修的 bug：函数体不在模块登记它的地方时，函数体没算进哈希，改了函数体，在编译期执行过它的模块不重编，用的还是旧值。有两种情况：类外定义的成员函数（包括嵌套类的），以及先声明、后定义的函数。现在前者算进最外层类的哈希，后者算进函数名的哈希（`test/modules/constexpr-later.kn`）。
    - 没做到的：枚举值不能调用函数。枚举值在函数签名之前算（`Sema::checkModule` 第 1 层），那时函数还没声明。`decltype` 已经有"先挂起，函数都登记好再解析"的机制，枚举值可以照着做，放到第 3 步。
-3. **对象**：类、构造/析构函数、数组、指针和生命期（加上 `end` 指令）、union、虚函数和虚基类、`std::allocate`/`construct_at`/`destroy_at`、lambda 和函数指针；常量和 `constinit` 的值可以是任何类，去掉 §3.3 那一条限制。按这个顺序做：指针和生命期 → `allocate`/`construct_at`/`destroy_at`（已完成）→ union（已完成） → 虚函数和基类（已完成） → lambda 和函数指针 → 常量的值 → 枚举值。
+3. **对象**：类、构造/析构函数、数组、指针和生命期（加上 `end` 指令）、union、虚函数和虚基类、`std::allocate`/`construct_at`/`destroy_at`、lambda 和函数指针；常量和 `constinit` 的值可以是任何类，去掉 §3.3 那一条限制。按这个顺序做：指针和生命期 → `allocate`/`construct_at`/`destroy_at`（已完成）→ union（已完成） → 虚函数和基类（已完成） → lambda 和函数指针（已完成） → 常量的值 → 枚举值。
    **指针和生命期：已完成。** 指针、越界、未初始化、空指针在第 2 步已经有了，这一块补上的是：
    - KIR 加了 `end` 指令，`slot` 加了 `temporary` 标记。Lower 在作用域结束、完整表达式结束时生成 `end`；解释器每次执行到 `slot` 都开始一个新对象，执行到 `end` 时结束它。
    - 绑到局部引用上的标量临时对象（`const int32_t& r = 5;`）也延长生命期，和类类型的一样。引用绑的是临时对象的成员或基类（`f().m`、`const Base& r = Derived{}`）时，活下来的是整个临时对象。最初提交时成员只是复制了一份，基类不在开头时地址也错了，审查代码结构时发现，已改正（`test/codegen/run-reference-temporaries.kn`）。
@@ -95,6 +95,14 @@ spec 和 `KIR.h` 开头的注释本来就是这样设想的：每个函数体检
    - 同时做了重构 A2（VTT 显式传递），找出并修了 Lower 里两个运行时的 bug（见 `docs/refactor-plan.md`）。
    - 顺带修了两处报错：虚基类初始化顺序不对时说"在 '' 之前"，现在说出基类的名字；编译期调用的函数体有错误时报"declared but never defined"，现在说"等其余错误改完再算"，在自己的函数体里调用自己时说明原因。
    - 有虚基类的类的常量（没有虚函数、不需要析构的才走到这一步）报"还没有实现"：常量的字节里要有表指针，和有虚函数的类的常量一起放到下面"常量的值"那一步。
+   **lambda 和函数指针：已完成。** 先做了重构 A1（`kir::Convention`，见 `docs/refactor-plan.md`）。动手前先做了实验：函数里经由指针调用、lambda 的捕获、泛型和递归的 lambda 原来就能算（解释器的指针本来就能指向函数）。缺的、这一块补上的是：
+   - lambda 转成函数指针在编译期报"declared but never defined"：转换运算符的函数体是编译器写的，解释器找它的 KIR 时没认出来。
+   - 常量的值可以是函数指针（`ConstValue` 加了 `Function`），单独的、类的成员、`constinit` 的、函数里的局部常量都行，后端生成函数的地址。跨模块时有两个缺口，都修了：别的模块拷贝常量时，指向的函数如果没导出原来是内部链接，链接失败（现在一个模块的常量指向的本模块函数都保留外部符号，只看本模块就能定）；指向模板实例的，拷贝所在的模块原来不生成那个函数，生成了不合法的 LLVM IR（现在汇总模块要生成的函数时，也沿着用到的常量的值找）。
+   - 别的模块的常量不能直接调用：`ops::Tripler(2)` 报"没有叫 Tripler 的函数"，现在和本模块的一样当成调用对象。
+   - 函数之外的 lambda：命名空间作用域和类的 `static` 成员的常量、`constinit` 变量的声明里，以及 `static_assert` 里。闭包类型按变量命名（`ClosureInfo::Variable`，和 Itanium C++ ABI 一样），`operator()` 在每个用到的模块生成一份。没有默认捕获、没有 `this`，和 C++ 一样。默认成员初始化、默认参数里的还没有（不是编译期的事）。这一项原计划没写明，`static_assert(apply([](int32_t v) { ... }, 4))` 这种写法是编译期 lambda 最常见的用处，所以放在这一步。
+   - lambda 上可以写 `constexpr`、`static`（C++17、C++23）。
+   - 顺带改的报错：整数常量在命名空间作用域出错时说"the initializer of a constexpr variable"，类的常量说"the value of 'X'"，统一成后者。
+   - 结果对照：同一个程序的 C++23 版本在 clang 和 gcc 下 `static_assert` 都通过、输出相同（`test/codegen/run-constexpr-lambda.kn`）；报错的情况 clang 也都报（`test/sema/constexpr-lambda.kn`、`test/sema/lambda-outside-functions.kn`）；跨模块、缓存和改函数体：`test/modules/constexpr-lambda.kn`。
    第 2 步留下的两件也在这一步做：
    - 枚举值能调用函数（见第 2 步"没做到的"）；要查出"函数签名用到枚举值、枚举值又调用这个函数"的循环。
    - 类类型的 `constexpr` 局部变量，运行时直接存编译期算出的值，不再调用一遍。

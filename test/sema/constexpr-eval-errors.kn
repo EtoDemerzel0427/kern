@@ -33,7 +33,7 @@ constexpr int32_t sum(int32_t n) {
 }
 
 constexpr int32_t Bad = div(2, 0);
-// CHECK-DAG: :[[@LINE-1]]:25: error: the initializer of a constexpr variable has to be a constant, and computing it divides by zero
+// CHECK-DAG: :[[@LINE-1]]:25: error: the value of 'Bad' has to be a constant, and computing it divides by zero
 // CHECK-DAG: :[[@LINE-2]]:25: note: in the call 'div(2, 0)'
 
 int32_t main() {

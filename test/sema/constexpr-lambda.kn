@@ -1,0 +1,44 @@
+// Lambdas and pointers to functions while compiling: what clang reports
+// for the same C++ code is reported (the rules for lambdas outside every
+// function are in lambda-outside-functions.kn).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+using Unary = int32_t(*)(int32_t);
+int32_t rt(int32_t x) { return x; }
+
+constexpr int32_t callRt() { Unary f = rt; return f(1); }
+static_assert(callRt() == 1);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it calls 'rt', which is not constexpr
+// CHECK-DAG: :[[@LINE-3]]:51: note: the computation stops here
+
+constexpr int32_t nullCall() { Unary f = nullptr; return f(1); }
+static_assert(nullCall() == 1);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it calls a null function pointer
+
+// A lambda that refers to a local variable of a function that returned.
+constexpr int32_t dangling() {
+  auto make = [](int32_t v) {
+    int32_t local = v;
+    auto l = [&local] { return local; };
+    return l;
+  };
+  auto l = make(3);
+  return l();
+}
+static_assert(dangling() == 3);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it reads 'local' after its lifetime ended
+// CHECK-DAG: :[[@LINE-9]]:13: note: it is declared here
+// CHECK-DAG: :[[@LINE-5]]:10: note: in the call 'lambda::operator()()'
+
+constexpr auto Divide = [](int32_t x) { return 10 / x; };
+static_assert(Divide(0) == 1);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it divides by zero
+// CHECK-DAG: :[[@LINE-3]]:48: note: the computation stops here
+// CHECK-DAG: :[[@LINE-3]]:15: note: in the call 'lambda::operator()(0)'
+
+// A pointer to a function that is not constexpr is a constant; calling
+// it while compiling is not.
+constexpr Unary Runtime = rt;
+constexpr int32_t Called = Runtime(2);
+// CHECK-DAG: :[[@LINE-1]]:28: error: the value of 'Called' has to be a constant, and computing it calls 'rt', which is not constexpr
+// CHECK-DAG: :7:9: note: 'rt' is declared here

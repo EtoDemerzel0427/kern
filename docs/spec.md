@@ -302,7 +302,7 @@ C++ 对应：这样一来，不同翻译单元之间全局变量初始化顺序�
 **目前实现到哪里。** `constexpr` 常量、`constinit` 变量和函数里的 `static` 局部变量都有；类的 `static constexpr`、`static constinit` 数据成员和前两种是一回事（§5.1）。不写 `constexpr` 或 `constinit` 的 `int32_t x = 0;` 报错并说明该写哪个。
 
 - 常量是只读数据段里的一个对象：有地址（`&Origin` 是 `const Point*`），可以绑到 `const T&` 上，不能修改。
-- 值在编译时算出来，可以调用 `constexpr` 函数（§10）：`constexpr Point Q = make(5);`、`constexpr double Half = 1.0 / 2.0;`。结果可以是整数、`bool`、`char`、枚举、浮点数、`nullptr`、字符串字面量 `c"..."` 的起点，以及**不需要析构的类**，它的每个成员又是这些值，没写的成员取默认值或者零。类可以有 `constexpr` 构造函数。需要析构的类不能做常量：值是编译时造出来的，没有人去析构它。还不支持的结果：指向别的对象的指针，以及 `std::optional` 这类库里的类（库函数还没标 `constexpr`，见 `docs/constexpr-plan.md` 第 4 步）。
+- 值在编译时算出来，可以调用 `constexpr` 函数（§10）：`constexpr Point Q = make(5);`、`constexpr double Half = 1.0 / 2.0;`。结果可以是整数、`bool`、`char`、枚举、浮点数、`nullptr`、字符串字面量 `c"..."` 的起点、函数指针（§3.1）、lambda 的闭包对象（§6.1），以及**不需要析构的类**，它的每个成员又是这些值，没写的成员取默认值或者零。类可以有 `constexpr` 构造函数。需要析构的类不能做常量：值是编译时造出来的，没有人去析构它。还不支持的结果：指向别的对象的指针，以及 `std::optional` 这类库里的类（库函数还没标 `constexpr`，见 `docs/constexpr-plan.md` 第 4 步）。
 - 常量之间可以互相引用，**和声明的先后无关**，也可以跨模块（`cfg::Count`，要 `export`）。编译器在第一次用到一个常量时才去算它；算的过程中又要用到自己，就报"依赖自身"。
 - 整数类的常量可以用在一切需要常量的地方：模板实参、`static_assert`、`case`、别的常量的初始值。
 - 实现：每个用到常量的模块都在自己的目标文件里放一份（LLVM 的 `linkonce_odr constant`），链接器留一份。用到常量的模块依赖它的声明：改了值，这些模块重编，没用到的不动（`test/modules/constants.kn`）。
@@ -417,7 +417,8 @@ qsort(v.data(), v.size(), 4, [](const void* a, const void* b) { ... });
 - **能做的运算**：调用、`==`、`!=`、和 `nullptr` 比较、赋值、拷贝。不能做算术、`++`、下标、`<` 这类比较（函数之间没有先后），不能转成 `void*`（`static_cast` 也不行；`reinterpret_cast` 可以，给 `dlsym` 这类 C 接口用）。条件里要写 `fp != nullptr`（§7.1）。
 - **没有捕获的 lambda 能隐式转成函数指针**（§6.1）。转换走的是 lambda 的转换运算符，和 C++ 一样算一次用户定义转换（§5.2）。
 - 函数指针类型可以导出、做模板实参、放进 `std::vector` 和 `std::optional`。指向没有导出的函数的指针可以交给别的模块调用。
-- **还没有**：成员函数当值用（C++ 的 `&C::f` 和指向成员的指针，Kern 没有这类类型；报错提示改用 `[this](...) { return f(...); }`）；函数模板当值用（`Unary p = ident<int32_t>;`、按目标类型推导）；泛型 lambda 转成函数指针；调用参数多于一个候选的函数时，重载名字按参数类型挑；函数指针做 `constexpr` 常量。
+- **函数指针可以做常量**（§3.3、§10）：`constexpr Unary P = square;`、`constinit Unary F = square;`、类的成员（`constexpr Entry E{c"sq", square};`），也可以是编译期调用函数算出来的、lambda 转成的。指向不是 `constexpr` 的函数也行，只是编译期不能经由它调用。别的模块用到一个常量时拿的是它的值的一份拷贝（§3.3），所以常量指向的函数即使没有导出也保留外部符号；指向模板实例或 lambda 的 `operator()` 时，那个函数在拷贝所在的模块生成，和模板代码一样。别的模块的常量能直接调用：`ops::table(3)`（`test/modules/constexpr-lambda.kn`）。
+- **还没有**：成员函数当值用（C++ 的 `&C::f` 和指向成员的指针，Kern 没有这类类型；报错提示改用 `[this](...) { return f(...); }`）；函数模板当值用（`Unary p = ident<int32_t>;`、按目标类型推导）；泛型 lambda 转成函数指针；调用参数多于一个候选的函数时，重载名字按参数类型挑。
 
 实现上，函数名当值是一条 KIR 指令 `function`（被指函数的地址），经过指针的调用是 `call.indirect`，带上函数类型；调用约定和按名字调用完全相同（§15 的类类型调用约定），所以两边的参数属性（窄整数的符号扩展等）也一样。测试：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`，跨模块和增量：`test/modules/function-pointer.kn`。
 
@@ -741,7 +742,7 @@ auto twice(int64_t x) -> decltype(x * 2) { return x * 2; }
 - lambda 里 `decltype(x)` 给的是被捕获的变量声明的类型，和 C++ 一样：按引用捕获的 `int32_t a` 给 `int32_t`，按值捕获的 `int32_t& r` 给 `int32_t&`，`&m = a` 给 `int32_t&`。
 - 操作数可以是 lambda（C++20）：每个 lambda 的类型都独一无二，`decltype([] {})` 和另一个 `decltype([] {})` 不同。没有捕获的闭包可以不给值直接造出来、可以赋值（C++20 也是这样），所以 `decltype([](int32_t v) { return v * 2; }) twice; twice(4);` 可以用；有捕获的闭包只能由 lambda 表达式造出来或者拷贝，`decltype(l){5}` 报错。
 - 和 C++ 的差别：
-  - lambda 当操作数只能写在函数体里。写在别名、类成员、函数签名里报错：闭包类型的符号名由它所在的函数决定（§6.1），函数体外的 lambda 没有所在的函数，要另起一套命名。
+  - lambda 当操作数只能写在函数体里和常量的声明里（§6.1）。写在别名、类成员、函数签名里报错：闭包类型的符号名由它所在的函数或常量决定，这些地方两者都没有，要另起一套命名。
   - `decltype(sizeof(T))` 写在 `T` 自己的成员类型里不报错（结果是 `size_t`，值不会算）；C++ 会说 `T` 还不完整。
 - 实现：`DecltypeTypeRepr` 存着表达式（`decltype(auto)` 时为空）；解析类型时在不求值的状态下检查它（和 `requires` 表达式用的是同一套），在函数体里时结果记在函数体的记录里，在签名里时记在一份临时记录里。挂起：解析成员类型和签名时允许挂起，碰到本模块的函数还没登记完就记下这条声明，期间的诊断先扣住，挂起了就丢掉（解析时会重新报）。名字查找、`Functions` 查找、表达式的类型是类（或者指向类）、类型名出现在不求值的表达式里，这几处会把挂起的东西当场解析。模块接口按源码文本记，改了 `decltype` 里调用的函数的返回类型，用到它的模块会重编（`test/modules/decltype.kn`）。
 
@@ -1113,23 +1114,24 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 
 ### 6.1 lambda（M7）
 
-写法和 C++ 一样：`[捕获](参数) mutable -> T { 函数体 }`。没有参数可以省掉 `()`；没写 `-> T` 时返回类型从函数体推导，规则同上面的 `auto f()`。参数里有 `auto`（`[](const auto& a, const auto& b)`）或者写了 `[]<typename T>(T x)` 就是泛型 lambda。
+写法和 C++ 一样：`[捕获](参数) mutable -> T { 函数体 }`。`mutable`、`constexpr`、`static` 可以按任意顺序写，各写一次（C++23）。`constexpr` 写不写都一样：lambda 本来就能在编译期调用（§10）。`static` 只能用在什么都没捕获、不是 `mutable` 的 lambda 上（和 C++ 一样，否则报错）；这样的 lambda 不写也是 `static` 的（见下面的实现），写了以后泛型的也是。没有参数可以省掉 `()`；没写 `-> T` 时返回类型从函数体推导，规则同上面的 `auto f()`。参数里有 `auto`（`[](const auto& a, const auto& b)`）或者写了 `[]<typename T>(T x)` 就是泛型 lambda。
 
 - **闭包类型**：每个 lambda 表达式是一个自己的类的对象。捕获的变量是它的成员；`operator()` 是 `const` 的，写了 `mutable` 才不是，所以不可变 lambda 里给按值捕获的变量赋值报错。泛型 lambda 的 `operator()` 是成员函数模板，调用时实例化。函数模板里的 lambda，每个实例化各有一个闭包类型。
 - **捕获**：`x`（拷贝）、`&x`（引用）、`x = e` 和 `&x = e`（用 `e` 初始化的成员，`x = std::move(p)` 把只能移动的对象放进去）、`this`、`*this`（对象的拷贝），开头可以写默认捕获 `[=]` 或 `[&]`，后面再跟单独的捕获。规则和 C++ 一样：同一个名字捕获两次、`[=, x]`、`[&, &x]` 报错；命名空间作用域的常量不用捕获；按值捕获不能拷贝的对象报错，提示改成引用或者 `x = std::move(x)`；lambda 里的 lambda 捕获的是外层 lambda 捕获的东西。
 - **`constexpr` 局部变量**（整数、`bool`、`char`、枚举）在 lambda 里直接当常量用，不用捕获，和 C++ 一样（用它的值不算 odr-use）。
 - **捕获了东西的闭包不能赋值**，可以拷贝、移动（成员都能的话），和 C++ 一样；什么都没捕获的可以赋值。
 - 模板里的 lambda，参数可以用外层的参数包：`[](void* p, Args... args)`，参数个数跟着包走。
-- **什么都没捕获的 lambda 能隐式转成函数指针**（§4.3），类型由 `operator()` 的参数和返回类型决定：`using Unary = int32_t(*)(int32_t);` 之后可以写 `Unary f = [](int32_t x) { return x + 1; };`。捕获了东西的、参数类型对不上的，报错时说明原因。
+- **什么都没捕获的 lambda 能隐式转成函数指针**（§4.3），类型由 `operator()` 的参数和返回类型决定：`using Unary = int32_t(*)(int32_t);` 之后可以写 `Unary f = [](int32_t x) { return x + 1; };`。捕获了东西的、参数类型对不上的，报错时说明原因。编译期也能转（§10）。
+- **函数之外的 lambda**：可以写在命名空间作用域和类的 `static` 成员的 `constexpr`、`constinit` 变量的声明里（`constexpr auto twice = [](int32_t x) { return x * 2; };`、`constexpr Unary P = [](int32_t x) { ... };`），以及命名空间作用域和类里的 `static_assert` 里，和 C++ 一样。周围没有局部变量，所以不能有默认捕获 `[=]`、`[&]`，不能捕获 `this`（C++ 也报错），常量不用捕获；初始化捕获 `[k = 5]` 可以，闭包对象就是一个有成员的类的常量。类模板的 `static` 成员里的，每个实例化各有一个闭包类型（`test/codegen/run-constexpr-lambda.kn`、`test/sema/lambda-outside-functions.kn`）。
 
 **和 C++ 不同的地方：**
 
 - **`[=]` 不隐式捕获 `this`**。C++ 里 `[=]` 看起来是"全拷贝"，实际只拷贝了 `this` 指针，对象死了 lambda 就悬空了；C++20 已经把这种用法标为废弃。Kern 里在 `[=]` 的 lambda 里用成员或 `this` 报错，提示写 `[=, this]`（指针）或 `[=, *this]`（拷贝对象）。`[&]` 照旧隐式捕获 `this`。
 - **直接返回按引用捕获了局部变量的 lambda 报错**：`return [&] { return local; };`、`return [&p] {...};`（`p` 是按值的参数）。函数返回后这些变量就没了，C++ 照样编译，调用时读的是死掉的对象。只查 `return` 后面直接写的 lambda（转成 `std::function` 返回的也查）；先放进变量再返回的查不出来。捕获的是引用变量（`int32_t& r`）不报错，它引用的东西可能还活着。
 - 隐式捕获哪些变量，是在检查函数体之前从函数体里出现的名字定下来的（泛型 lambda 的函数体要等调用时才检查，所以只能这样）。结果和 C++ 一样，只有一处会多捕获：名字只出现在 `requires` 表达式里（不求值）也会被捕获。
-- **还没有**：捕获参数包（`[args...]`、`[...xs = std::move(xs)]`）；`x{e}`、`x(e)` 形式的初始化捕获（写 `x = e`）；lambda 上的 `requires` 子句；函数体之外的 lambda（默认成员初始化、默认参数、命名空间作用域的常量）；`constexpr` lambda，写出来的 `static`；泛型 lambda 转成函数指针。
+- **还没有**：捕获参数包（`[args...]`、`[...xs = std::move(xs)]`）；`x{e}`、`x(e)` 形式的初始化捕获（写 `x = e`）；lambda 上的 `requires` 子句；默认成员初始化、默认参数里的 lambda；泛型 lambda 转成函数指针。
 
-实现上，lambda 每被检查一次就造一个闭包类型（类名 `lambda`）：先算出捕获，建好成员，再在 lambda 所在的地方检查 `operator()` 的函数体（泛型的除外），函数体只看得到外层函数外面的名字（模板参数等）和自己的成员，看不到外层的局部变量。按引用捕获的成员是指针，用的时候自动解引用。符号名是外层函数的符号加上 lambda 在其中的序号（`_KZ4mainE0_6lambdaocl...`，和函数里的枚举一样）。什么都没捕获的 lambda 的 `operator()` 是 `static` 的（C++23 允许 `static operator()`，Kern 对这种 lambda 自动这样做），调用时不传对象，函数指针直接指向它；转换运算符由编译器生成，函数体就是"返回 `operator()` 的地址"，不需要 C++ 实现里常见的转发函数。普通函数里的 lambda 的 `operator()` 是内部链接；模板代码里的（包括泛型 lambda 的实例化）每个用到的模块各生成一份，链接时留一份。别的模块的 `auto` 函数为了推导返回类型在本模块检查时，里面的 lambda 的 `operator()` 也在本模块生成。
+实现上，lambda 每被检查一次就造一个闭包类型（类名 `lambda`）：先算出捕获，建好成员，再在 lambda 所在的地方检查 `operator()` 的函数体（泛型的除外），函数体只看得到外层函数外面的名字（模板参数等）和自己的成员，看不到外层的局部变量。按引用捕获的成员是指针，用的时候自动解引用。符号名是外层函数的符号加上 lambda 在其中的序号（`_KZ4mainE0_6lambdaocl...`，和函数里的枚举一样）。什么都没捕获的 lambda 的 `operator()` 是 `static` 的（C++23 允许 `static operator()`，Kern 对这种 lambda 自动这样做），调用时不传对象，函数指针直接指向它；转换运算符由编译器生成，函数体就是"返回 `operator()` 的地址"，不需要 C++ 实现里常见的转发函数。普通函数里的 lambda 的 `operator()` 是内部链接；模板代码里的（包括泛型 lambda 的实例化）每个用到的模块各生成一份，链接时留一份。别的模块的 `auto` 函数为了推导返回类型在本模块检查时，里面的 lambda 的 `operator()` 也在本模块生成。函数之外的 lambda，符号名里换成常量的符号（`_KZ10_K1L.constE0_6lambdaocl...`，Itanium C++ ABI 也是按变量命名），`operator()` 和模板代码一样在每个用到它的模块生成一份：别的模块拷贝常量时也要用它。序号按声明数：每个顶层声明、类的每个成员从 0 开始。`static_assert` 里的 lambda 只在编译期执行，不进程序。
 
 测试：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`，`test/sema/lambda.kn`，`test/parse/lambda.kn`，跨模块和缓存：`test/modules/lambda.kn`。
 
@@ -1763,7 +1765,8 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - 怎么算：先把常量表达式变成 KIR，再由解释器执行（`src/kir/Interp.cpp`）。解释器里的内存是带类型的对象，所以读未初始化的值、越界、用生命周期已经结束的对象、读不是当前成员的联合体成员、用空指针、分配了不释放，都能查出来并报错。和 clang 一样有上限：`-fconstexpr-steps=N`（默认 1048576，按进入的基本块计数）、`-fconstexpr-depth=N`（调用深度，默认 512）。报错指出停在哪里，并列出所在的每一层调用（"in the call 'fib(3)'"），多于 `-fconstexpr-backtrace-limit=N`（默认 10，0 是全部）层时省略中间的。
 - 生命期和 C++ 一样（[basic.life]）：局部变量到作用域结束为止，临时对象到完整表达式结束为止，绑到局部引用上的临时对象（包括 `const int32_t& r = 5;`、`const int32_t& m = make().b;`）和引用一样长。循环每转一圈，里面的变量都是新的对象。之后再经由留下来的地址去读写，报"reads 'x' after its lifetime ended"，并指出变量在哪里声明、临时对象在哪里创建。常量的值不能是指向这次计算里的局部变量的地址。比较"某个对象末尾之后的地址"和另一个对象的地址是否相等，C++ 没有规定结果，所以也报错（`test/sema/constexpr-lifetime.kn`）。
 - 一个常量出错不影响别的：算不出值的常量照样有类型，`static_assert` 失败也不破坏语法树，所以后面的常量照样计算、照样报错，一次能看到所有这类错误（`test/sema/constexpr-eval-errors.kn`）。别的错误（类型不对、名字找不到）之后就不再在编译期执行代码了，这时要调用函数的常量报"等其余错误改完再算"。clang 在有别的错误时也照样计算，Kern 做不到：解释器执行的是 KIR，有错误的函数体变不成 KIR。
-- 函数里的 `constexpr` 局部变量，值在编译时算出，运行时直接存这个值，不再调用一遍。目前只对标量做到了；类类型的局部常量运行时还会再算一遍（第 3 步解决）。
+- 函数指针和 lambda 在编译期都能用：经由指针调用、比较、lambda 转成函数指针、捕获（引用捕获的是地址，变量结束后再用报错）、泛型和递归的 lambda；常量的值可以是函数指针（§3.1），可以在常量和 `static_assert` 里直接写 lambda（§6.1）。经由指针调用不是 `constexpr` 的函数、调用空指针，和 clang 一样报错（`test/codegen/run-constexpr-lambda.kn`、`test/sema/constexpr-lambda.kn`）。
+- 函数里的 `constexpr` 局部变量，值在编译时算出，运行时直接存这个值，不再调用一遍。目前只对标量（包括函数指针）做到了；类类型的局部常量运行时还会再算一遍（第 3 步解决）。
 - 增量编译：一个模块在编译期执行了别的模块的函数，就把这些函数（包括间接调用到的、没有 `export` 的）记进依赖。其中任何一个函数体变了，这个模块重编（`test/modules/constexpr.kn`）。
 - `static_assert(条件);` 和 `static_assert(条件, "说明");` 可以写在函数体里、命名空间作用域和类里，和 C++ 一样（`test/sema/static-assert-scopes.kn`）。和 C++ 的差别都来自"声明顺序无关"（§2）：
   - 命名空间作用域的在模块的常量都算完之后检查，所以可以用写在它后面的常量和函数。它不属于接口，`export static_assert` 报错；它查到的名字记进模块的依赖，别的模块里它用到的常量变了，这个模块重新编译（`test/modules/static-assert.kn`）。
@@ -1771,7 +1774,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
   - 类模板里的，每个用到的实例化各检查一次，失败时注释指出是哪里用到的；没人用的模板不检查，和 C++ 一样。
 - `if constexpr (条件)`：条件必须是常量，只有被选中的分支生成代码。在模板的实例化里，没被选中的分支不做语义检查，所以可以写对这组模板实参不成立的代码；在模板之外，两个分支都要检查。和 C++ 的差别：C++ 在模板里只对"依赖模板参数的条件"跳过检查，Kern 的模板在实例化之前本来就不检查（§8.6），所以实例化里一律跳过。判断"函数会不会不返回值就结束"（§6）时只看被选中的分支。
 - 虚基类可以在编译期用，和 C++26 一样（P3533；gcc 16 实现了一部分，clang 23 还没有）：构造、析构、通过虚基类调用虚函数、构造期间按正在构造的类调用、转换、`destroy_at` 都和运行时的结果相同（`test/codegen/run-constexpr-virtual-bases.kn`）。有虚基类的类还不能做常量（`test/sema/constexpr-virtual-bases.kn`）。
-- 还没有实现的（方案见 `docs/constexpr-plan.md`）：函数指针和 lambda，以及标准库的 `constexpr`。
+- 还没有实现的（方案见 `docs/constexpr-plan.md`）：常量的值是任意的类（有虚函数、虚基类的，指向别的常量的指针），以及标准库的 `constexpr`。
 - 编译期执行的调用可以嵌套到 `-fconstexpr-depth` 允许的深度（`test/sema/constexpr-depth.kn`）。解释器每嵌套一层调用要用一段编译器自己的栈，用到一定量时换到一个新的 8 MB 栈上接着执行，和 clang 的做法一样。
 - 枚举的值还不能调用函数：`enum class Color { Red = square(3) };` 报"找不到 square"。Kern 的声明不分先后（§2.2），编译器分层处理：先定类和枚举，再定函数签名。枚举值在第一层就算了，那时函数还没有声明。要支持，得让枚举值在用到时才算。
 - 不提供 `consteval`。

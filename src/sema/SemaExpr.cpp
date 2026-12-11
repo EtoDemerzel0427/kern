@@ -2172,7 +2172,12 @@ QualType Sema::checkCall(CallExpr *E) {
     const ModuleDecl *Mod;
     if (findModule(Qualified->getQualifier(), Qualified->getRange(), Mod)) {
       noteName(Mod, Qualified->getName());
-      if (!Mod->FunctionTemplates.count(Qualified->getName())) {
+      if (llvm::isa_and_present<VarDecl>(
+              Mod->Names.lookup(Qualified->getName()))) {
+        // "ops::table(x)": a constant of the module that is a pointer to
+        // a function or an object with an operator().
+        CallObject(checkExpr(CalleeExpr));
+      } else if (!Mod->FunctionTemplates.count(Qualified->getName())) {
         Found = lookupModuleFunctions(Mod, Qualified->getName(),
                                       Qualified->getRange(), Candidates);
       } else {

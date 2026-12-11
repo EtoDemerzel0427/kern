@@ -992,6 +992,12 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
       pushLocal(Slot, T, V);
       return;
     }
+    if (R->isPointer() && (C->TheKind == ConstValue::Function ||
+                           C->TheKind == ConstValue::Zero)) {
+      B.store(C->Fn ? B.function(C->Fn) : B.constNull(), Slot, T);
+      pushLocal(Slot, T, V);
+      return;
+    }
   }
 
   {

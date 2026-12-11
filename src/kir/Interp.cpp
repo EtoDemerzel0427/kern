@@ -787,6 +787,14 @@ bool Interp::fromConstValue(const ConstValue *V, QualType T, Cell &Out) {
     Out.V = RValue::pointer(P);
     return true;
   }
+  case ConstValue::Function: {
+    if (!R->isPointer() || !V->Fn)
+      return false;
+    Pointer P;
+    P.Fn = V->Fn;
+    Out.V = RValue::pointer(P);
+    return true;
+  }
   default:
     return false;
   }
@@ -851,6 +859,11 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
   }
   if (V.P.isNull())
     return Make(ConstValue::Zero);
+  if (V.P.Fn) {
+    ConstValue *C = Make(ConstValue::Function);
+    C->Fn = V.P.Fn;
+    return C;
+  }
   // A pointer to the start of a string literal.
   const Allocation &A = Allocs[V.P.Alloc];
   if (!V.P.Fn && A.Kind == Allocation::String && V.P.Path.size() == 1 &&
@@ -880,8 +893,7 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
       noteAt(A.Loc, "it was allocated here");
     return nullptr;
   }
-  fail("gives a pointer to " +
-       (V.P.Fn ? std::string("a function") : describe(V.P)) +
+  fail("gives a pointer to " + describe(V.P) +
        ", and a constant that holds such a pointer is not implemented yet");
   return nullptr;
 }

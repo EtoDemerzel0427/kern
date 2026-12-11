@@ -1301,7 +1301,34 @@ Expr *Parser::parseLambda() {
                "parameters");
     return nullptr;
   }
-  bool Mutable = tryConsume(tok::kw_mutable);
+  // The specifiers, in any order, each once (C++23). "constexpr" says
+  // what every lambda is already (spec §10); "static" what one that
+  // captures nothing is already, and makes a generic one so too.
+  bool Mutable = false, Static = false, Constexpr = false;
+  llvm::SMLoc StaticLoc;
+  while (cur().isOneOf(tok::kw_mutable, tok::kw_static, tok::kw_constexpr)) {
+    bool &Seen = cur().is(tok::kw_mutable)  ? Mutable
+                 : cur().is(tok::kw_static) ? Static
+                                            : Constexpr;
+    if (Seen) {
+      errorAtCur("'" + cur().getText() + "' is written twice");
+      return nullptr;
+    }
+    if (cur().is(tok::kw_static))
+      StaticLoc = cur().getLocation();
+    Seen = true;
+    consume();
+  }
+  if (Static && Mutable) {
+    error(StaticLoc, "a static lambda has no object for 'mutable' to "
+                     "change; write one of the two");
+    return nullptr;
+  }
+  if (Static && (!Captures.empty() || Default != LambdaExpr::Default::None)) {
+    error(StaticLoc, "a static lambda has no object to hold what it "
+                     "captures; leave out 'static' or the captures");
+    return nullptr;
+  }
   if (cur().is(tok::kw_const)) {
     errorAtCur("the operator() of a lambda is const unless the lambda is "
                "'mutable'; 'const' is not written");
@@ -1338,7 +1365,10 @@ Expr *Parser::parseLambda() {
   auto *Call = Ctx.create<FunctionDecl>(
       ReturnType, "operator()", Start, Ctx.copyArray<ParamDecl *>(CallParams),
       Body, /*IsExternC=*/false, /*IsVariadic=*/false, rangeFrom(Start));
-  Call->setConst(!Mutable);
+  // A static operator() has no object to be const.
+  Call->setConst(!Mutable && !Static);
+  if (Static)
+    Call->setStatic();
   Call->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   Call->setNumLocals(NumLocals);
   Decl *CallDecl = Call;

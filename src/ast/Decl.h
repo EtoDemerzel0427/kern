@@ -196,9 +196,11 @@ struct ConstValue {
     Aggregate, // a class: its members in order
     Union,     // a union: member Int64 holding Members[0]; no Members if
                // it holds none
+    Function,  // the address of function Fn
   };
   Kind TheKind = Zero;
   uint64_t Int64 = 0;
+  const class FunctionDecl *Fn = nullptr;
   /// The digits of a Float, the bytes of a String.
   llvm::StringRef Digits;
   llvm::ArrayRef<const ConstValue *> Members;
@@ -398,7 +400,8 @@ public:
   /// The operator() of a lambda's closure type, or an instance of it.
   bool isInClosure() const;
   /// Whether every module that uses the function makes it itself: one
-  /// made from a template, or the operator() of a lambda written in one.
+  /// made from a template, or the operator() of a lambda written in one
+  /// or in the value of a constant.
   bool isMadeByUsers() const;
   /// A constructor the compiler writes the body of: the default, copy or
   /// move constructor of a class with virtual bases that declares none,
@@ -788,6 +791,11 @@ struct ClosureInfo {
   /// The function the lambda is written in: another lambda's operator()
   /// for one inside another.
   const FunctionDecl *Enclosing = nullptr;
+  /// Outside every function: the constant or constinit variable at
+  /// namespace scope, or static one of a class, whose initializer the
+  /// lambda is in. With neither, it is in a static_assert, and its code
+  /// only ever runs while compiling.
+  const VarDecl *Variable = nullptr;
   /// The class whose member function the lambda is written in, through
   /// enclosing lambdas, or null. The body has its access to members, and
   /// names its members if 'this' is captured.

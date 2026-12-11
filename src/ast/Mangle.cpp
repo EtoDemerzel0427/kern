@@ -72,10 +72,14 @@ void mangleTemplateArgs(const Decl *D, std::string &Out) {
 void mangleName(const Decl *D, std::string &Out) {
   // The closure type of a lambda: Z, the symbol of the function the
   // lambda is written in with its length in front, E, the lambda's number
-  // in that function, '_', as for an enum declared in a function.
+  // in that function, '_', as for an enum declared in a function. Outside
+  // every function, the symbol of the variable instead, as the Itanium
+  // C++ ABI does; a lambda in a static_assert is never in the program.
   if (const auto *R = llvm::dyn_cast<RecordDecl>(D))
     if (const ClosureInfo *C = R->getClosure()) {
-      std::string Symbol = getSymbolName(C->Enclosing);
+      std::string Symbol = C->Enclosing  ? getSymbolName(C->Enclosing)
+                           : C->Variable ? getSymbolName(C->Variable)
+                                         : std::string("static_assert");
       Out += ("Z" + llvm::Twine(Symbol.size()) + Symbol + "E" +
               llvm::Twine(C->Lambda->getIndex()) + "_")
                  .str();

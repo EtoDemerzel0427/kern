@@ -218,13 +218,31 @@ bool Sema::findCaptureSource(llvm::StringRef Name, const Decl *&Source,
 QualType Sema::checkLambda(LambdaExpr *E) {
   if (QualType Done = typeOf(E))
     return Done;
-  if (!CurFunction || !Body || SignatureOf == CurFunction) {
+  // Outside every function: in the declaration of a constant or a
+  // constinit variable, which names its closure type, or in a
+  // static_assert (spec §6.1).
+  bool OutsideFunctions =
+      !CurFunction && Body &&
+      ((LambdaVariable && Body == LambdaVariable->getBodyInfo()) ||
+       Body == StaticAssertBody);
+  if (!OutsideFunctions &&
+      (!CurFunction || !Body || SignatureOf == CurFunction)) {
     error(E->getLoc(),
           Unevaluated
-              ? "a lambda in 'decltype' outside a function body is not "
-                "implemented yet: its closure type would need a name of its "
-                "own; write the lambda in a function, or use a named class"
-              : "a lambda can only be written inside a function body");
+              ? "a lambda in 'decltype' here is not implemented yet: its "
+                "closure type would need a name of its own; write the "
+                "lambda in a function or in the value of a constant, or use "
+                "a named class"
+              : "a lambda here is not implemented yet; one can be written "
+                "in a function body, in the value of a constant or a "
+                "constinit variable, or in a static_assert");
+    return {};
+  }
+  if (OutsideFunctions && E->getDefault() != LambdaExpr::Default::None) {
+    // C++ rejects it as well.
+    error(E->getDefaultLoc(),
+          "a lambda outside every function has no local variables to "
+          "capture, so it cannot have a default capture");
     return {};
   }
   const ClosureInfo *Enclosing = currentClosure();
@@ -236,6 +254,11 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   // 'this', as the enclosing code has it: the pointer of a member
   // function, or what an enclosing lambda captured.
   auto ThisType = [&](llvm::SMLoc Loc, llvm::SMRange Range) -> QualType {
+    if (OutsideFunctions) {
+      error(Loc, "there is no 'this' to capture outside every function",
+            Range);
+      return {};
+    }
     if (inStaticMember()) {
       error(Loc, noThisFunction() + " has no 'this' to capture", Range);
       return {};
@@ -555,6 +578,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   }
   Info->Lambda = E;
   Info->Enclosing = CurFunction;
+  Info->Variable = CurFunction ? nullptr : LambdaVariable;
   Info->Owner = Owner;
   Info->Captures = Ctx.copyArray<ClosureCapture>(Captures);
   // What the enclosing code's names mean that a body checked later still

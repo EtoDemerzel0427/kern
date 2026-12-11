@@ -64,6 +64,9 @@ public:
   /// Decides which functions of the module no other module can call
   /// (FunctionDecl::isInternal, spec §2.7).
   void computeLinkage(ModuleDecl &M);
+  /// Keeps the functions the constants of the module point to callable
+  /// from other modules, which copy the constants.
+  void keepFunctionsOfConstants(ModuleDecl &M);
 
   /// Where the names the code depends on are written down (spec §2.4).
   /// Null if nobody wants to know.
@@ -182,6 +185,13 @@ private:
   /// The function whose return type, written behind its parameters, is
   /// being worked out: CurFunction is it, but its body is not checked.
   const FunctionDecl *SignatureOf = nullptr;
+  /// Outside every function, where a lambda may be written
+  /// (ClosureInfo::Variable): the declaration of the constant or
+  /// constinit variable LambdaVariable, or a static_assert at namespace or
+  /// class scope, whose expressions StaticAssertBody holds. Each only
+  /// while Body is that one: not in a signature checked meanwhile.
+  const VarDecl *LambdaVariable = nullptr;
+  const BodyInfo *StaticAssertBody = nullptr;
   const FieldDecl *DeclaringField = nullptr;
 
   /// Calls Fn for every top-level declaration of the module, file by

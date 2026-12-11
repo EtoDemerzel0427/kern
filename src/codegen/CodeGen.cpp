@@ -711,6 +711,8 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
     G->setAlignment(llvm::Align(1));
     return G;
   }
+  case ConstValue::Function:
+    return getFunction(V->Fn);
   case ConstValue::Aggregate:
     return recordConstant(V, T->getRecordDecl(), false);
   case ConstValue::Union: {

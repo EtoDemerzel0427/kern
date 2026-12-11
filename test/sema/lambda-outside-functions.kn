@@ -1,0 +1,33 @@
+// Lambdas outside every function (spec §6.1), as C++ has them: nothing to
+// capture by default, no 'this'. 'static' leaves no object for captures
+// or 'mutable'. Lambdas in default arguments and default member
+// initializers are not implemented yet.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+constexpr int32_t g = 3;
+constexpr auto ByCopy = [=] { return g; };
+// CHECK-DAG: :[[@LINE-1]]:26: error: a lambda outside every function has no local variables to capture, so it cannot have a default capture
+constexpr auto ByRef = [&] { return g; };
+// CHECK-DAG: :[[@LINE-1]]:25: error: a lambda outside every function has no local variables to capture, so it cannot have a default capture
+constexpr auto Named = [g] { return g; };
+// CHECK-DAG: :[[@LINE-1]]:25: error: 'g' is a constant outside every function; a lambda uses it without capturing it
+
+struct Holder {
+  int32_t m = 1;
+  static constexpr auto This = [this] { return 1; };
+  // CHECK-DAG: :[[@LINE-1]]:33: error: there is no 'this' to capture outside every function
+  int32_t n = [] { return 2; }();
+  // CHECK-DAG: :[[@LINE-1]]:15: error: a lambda here is not implemented yet; one can be written in a function body, in the value of a constant or a constinit variable, or in a static_assert
+};
+int32_t withDefault(int32_t x = [] { return 1; }()) { return x; }
+// CHECK-DAG: :[[@LINE-1]]:33: error: a lambda here is not implemented yet; one can be written in a function body, in the value of a constant or a constinit variable, or in a static_assert
+
+void specifiers() {
+  int32_t k = 1;
+  auto a = [k] static { return k; };
+  // CHECK-DAG: :[[@LINE-1]]:16: error: a static lambda has no object to hold what it captures; leave out 'static' or the captures
+  auto b = [] static mutable { return 1; };
+  // CHECK-DAG: :[[@LINE-1]]:15: error: a static lambda has no object for 'mutable' to change; write one of the two
+  auto c = [] constexpr constexpr { return 1; };
+  // CHECK-DAG: :[[@LINE-1]]:25: error: 'constexpr' is written twice
+}

@@ -563,7 +563,14 @@ bool kern::FunctionDecl::isMadeByUsers() const {
   for (const FunctionDecl *F = this; F;) {
     if (F->isInstantiated())
       return true;
-    F = F->isInClosure() ? F->getParent()->getClosure()->Enclosing : nullptr;
+    if (!F->isInClosure())
+      return false;
+    // A lambda in the value of a constant: every module that copies the
+    // constant may need it (spec §6.1).
+    const ClosureInfo *C = F->getParent()->getClosure();
+    if (!C->Enclosing)
+      return C->Variable != nullptr;
+    F = C->Enclosing;
   }
   return false;
 }

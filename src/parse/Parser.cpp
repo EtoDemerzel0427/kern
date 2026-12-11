@@ -1210,6 +1210,8 @@ llvm::MutableArrayRef<ImportDecl> Parser::parseImports() {
 }
 
 Decl *Parser::parseTopLevelDecl() {
+  // The lambdas of a declaration are numbered on their own (ClosureInfo).
+  NumLambdas = 0;
   switch (cur().getKind()) {
   case tok::kw_import:
     errorAtCur("an import must come before every declaration in the file");
@@ -2460,6 +2462,10 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
 //   type name ('=' expression | '{' (expression (',' expression)*)? '}')? ';'
 Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
                           llvm::StringRef ClassName) {
+  // The lambdas of a member are numbered on their own (ClosureInfo): of
+  // its body for a member function, of its initializer for a constant.
+  // A class inside a function leaves the function's count as it was.
+  llvm::SaveAndRestore<unsigned> Lambdas(NumLambdas, 0);
   llvm::SMLoc Start = cur().getLocation();
   size_t StartIndex = this->Index;
   if (!parseDeclAttributes(/*InClassBody=*/true))

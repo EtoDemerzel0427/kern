@@ -1,0 +1,16 @@
+export using Unary = int32_t(*)(int32_t);
+// Not exported: other modules reach them only through the constants.
+constexpr int32_t hidden(int32_t x) { return x * 3; }
+int32_t hiddenRt(int32_t x) { return x - 1; }
+export constexpr Unary Tripler = hidden;
+export constexpr Unary Dec = hiddenRt;
+export struct Entry { Unary f; int32_t k; };
+export constexpr Entry Table{hidden, 2};
+export template <typename T> struct Box {
+    static T twice(T x) { return x * 2; }
+};
+export constexpr Unary Twice = Box<int32_t>::twice;
+export constexpr auto Quad = [](int32_t x) { return x * 4; };
+export constexpr Unary Neg = [](int32_t x) { return -x; };
+export constexpr auto Adder = [k = 7](int32_t x) { return x + k; };
+export int32_t useQuad(int32_t x) { return Quad(x) + Neg(0); }

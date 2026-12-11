@@ -24,7 +24,7 @@ auto pong() -> decltype(ping()) { return 0; }
 enum class E : decltype(f()) { A };
 // CHECK-DAG: :[[@LINE-1]]:16: error: 'decltype' cannot be used here: this type is worked out before the functions of the module are known, as the underlying type of an enum and the arguments of a specialization are
 using Tag = decltype([] { return 1; });
-// CHECK-DAG: :[[@LINE-1]]:22: error: a lambda in 'decltype' outside a function body is not implemented yet: its closure type would need a name of its own; write the lambda in a function, or use a named class
+// CHECK-DAG: :[[@LINE-1]]:22: error: a lambda in 'decltype' here is not implemented yet: its closure type would need a name of its own; write the lambda in a function or in the value of a constant, or use a named class
 decltype(auto)* bad_ptr() { return nullptr; }
 // CHECK-DAG: :[[@LINE-1]]:1: error: 'decltype(auto)' stands for the whole type; it cannot have 'const', '*' or '&' with it
 void param(decltype(auto) p) {}

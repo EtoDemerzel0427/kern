@@ -1062,6 +1062,7 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       for (VarDecl *Static : R->getStaticVars())
         checkGlobal(Static, Static->getNameLoc());
   });
+  keepFunctionsOfConstants(M);
   // The static_asserts at namespace scope, which may use any of those.
   // Only when the module is compiled: they change nothing another module
   // sees, and what they look up is recorded for the module.
@@ -1070,6 +1071,10 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       if (auto *A = dyn_cast<StaticAssertDecl>(D)) {
         llvm::SaveAndRestore<BodyInfo *> Own(
             Body, Ctx.createBodyInfo(A->getFirstExpr(), A->getNumExprs()));
+        llvm::SaveAndRestore<const BodyInfo *> InAssert(StaticAssertBody,
+                                                        Body);
+        llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase,
+                                               Scopes.size());
         checkStaticAssert(A->getAssert());
       }
     });
@@ -1523,7 +1528,12 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
     convertTo(Init, F->getType(), ConversionSite::Initialization);
   }
   // Checked once the class is complete, so they may ask for its size, and
-  // for a class made from a template, for each one, as in C++.
+  // for a class made from a template, for each one, as in C++. They are
+  // code of the class, also when it is completed for a function that
+  // uses it.
+  llvm::SaveAndRestore<FunctionDecl *> NoFunction(CurFunction, nullptr);
+  llvm::SaveAndRestore<const BodyInfo *> InAssert(StaticAssertBody, Body);
+  llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase, Scopes.size());
   for (StaticAssertStmt *A : R->getStaticAsserts())
     checkStaticAssert(A);
 }
@@ -4107,6 +4117,9 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
     llvm::SaveAndRestore<UseSet *> OwnUses(CurUses,
                                            Deps ? &Deps->of(V) : nullptr);
     llvm::SaveAndRestore<BodyInfo *> OwnBody(Body, V->getBodyInfo());
+    // A lambda in it is named after it (ClosureInfo::Variable).
+    llvm::SaveAndRestore<const VarDecl *> InVariable(LambdaVariable, V);
+    llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase, Scopes.size());
     unsigned Before = Diags.getNumErrors();
     if (!V->isConstexpr() && !V->isConstinit()) {
       // Spec §3.3: no code runs before main, so that the order in which
@@ -4481,9 +4494,14 @@ void Sema::checkLocalVar(VarDecl *V) {
   std::optional<HarmlessRAII> Harmless;
   if (V->isConstexpr())
     Harmless.emplace(*this);
+  // Named as checkGlobal names it, for one at namespace scope or of a
+  // class.
+  std::string What = V->isGlobal()
+                         ? "the value of '" + V->getName().str() + "'"
+                         : std::string("the initializer of a constexpr "
+                                       "variable");
   if (V->isConstexpr() && !Args.empty() && IsInt) {
-    std::optional<llvm::APSInt> Value =
-        evaluateConstant(Args[0], "the initializer of a constexpr variable");
+    std::optional<llvm::APSInt> Value = evaluateConstant(Args[0], What);
     if (Value && !V->isGlobal() && !V->isStaticLocal()) {
       auto *C = Ctx.create<ConstValue>();
       C->TheKind = ConstValue::Int;
@@ -4509,7 +4527,7 @@ void Sema::checkLocalVar(VarDecl *V) {
     const ConstValue *Value =
         Init || Args.empty() ? constantValue(Init, Ty) : nullptr;
     if (!Value && Init)
-      Value = runConstant(Init, Ty, "the initializer of a constexpr variable");
+      Value = runConstant(Init, Ty, What);
     if (Value) {
       LocalConstants.push_back({V, Value, Ty});
       Body->var(V).Constant = Value;
@@ -5025,6 +5043,42 @@ void Sema::computeLinkage(ModuleDecl &M) {
         Method->setInternal(Internal);
       for (FunctionDecl *Friend : R->getFriends())
         Friend->setInternal(Internal);
+    }
+  });
+}
+
+void Sema::keepFunctionsOfConstants(ModuleDecl &M) {
+  // Another module that names a constant gets a copy of it, value and
+  // all (spec §3.3), so a pointer to a function in the value is a use of
+  // the function from there, whatever computeLinkage decided. Every
+  // constant of the module counts: which ones others name is not known
+  // from this module alone. Nobody imports the root module.
+  if (M.isRoot())
+    return;
+  std::function<void(const ConstValue *)> Keep = [&](const ConstValue *V) {
+    if (!V)
+      return;
+    // The flag is on the declaration (FunctionDecl::isInternal); the
+    // value only points at it.
+    if (V->TheKind == ConstValue::Function && V->Fn &&
+        !V->Fn->isInstantiated()) {
+      const FunctionDecl *C = V->Fn->getCanonical();
+      const ModuleDecl *Home =
+          C->getParent() ? C->getParent()->getModule() : C->getModule();
+      if (Home == &M)
+        const_cast<FunctionDecl *>(C)->setInternal(false);
+    }
+    for (const ConstValue *Member : V->Members)
+      Keep(Member);
+  };
+  forEachDecl([&](Decl *D) {
+    if (auto *V = dyn_cast<VarDecl>(D)) {
+      if (V->isConstexpr())
+        Keep(V->getValue());
+    } else if (auto *R = dyn_cast<RecordDecl>(D)) {
+      for (VarDecl *Static : R->getStaticVars())
+        if (Static->isConstexpr())
+          Keep(Static->getValue());
     }
   });
 }

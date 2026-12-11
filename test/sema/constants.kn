@@ -13,7 +13,7 @@ constexpr int32_t A = B + 1;
 constexpr int32_t B = A + 1;
 // CHECK-DAG: :[[@LINE-1]]:23: error: the value of 'A' depends on itself
 constexpr int32_t Called = compute();
-// CHECK-DAG: :[[@LINE-1]]:28: error: the initializer of a constexpr variable has to be a constant, and computing it calls 'compute', which is not constexpr
+// CHECK-DAG: :[[@LINE-1]]:28: error: the value of 'Called' has to be a constant, and computing it calls 'compute', which is not constexpr
 // CHECK-DAG: :8:9: note: 'compute' is declared here
 constexpr Made Object{1};
 // CHECK-DAG: :[[@LINE-1]]:16: error: the compiler cannot work out the value of 'Object': computing it runs code of the program, which waits until the other errors are fixed

@@ -1,0 +1,12 @@
+import ops;
+extern "C" int32_t printf(const char* fmt, ...);
+// Runs hidden while compiling.
+constexpr int32_t K = ops::Tripler(2);
+static_assert(ops::Quad(2) == 8 && ops::Neg(2) == -2 && ops::Adder(1) == 8);
+int32_t main() {
+    printf(c"%d %d %d %d %d\n", K, ops::Tripler(5), ops::Dec(5),
+           ops::Table.f(ops::Table.k), ops::Twice(4));
+    printf(c"%d %d %d %d\n", ops::Quad(3), ops::Neg(3), ops::Adder(3),
+           ops::useQuad(1));
+    return 0;
+}

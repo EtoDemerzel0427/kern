@@ -18,6 +18,7 @@
 #include "llvm/Support/WithColor.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
+#include <functional>
 #include <optional>
 #include <tuple>
 
@@ -550,15 +551,36 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
   // uses one has it (spec §8.1). One instantiation can call for more, so
   // the list grows while it is walked.
   llvm::DenseSet<const FunctionDecl *> Seen;
-  for (size_t I = 0; I != Out.Functions.size(); ++I)
-    for (const FunctionDecl *Callee : Out.Functions[I]->getCallees())
-      if ((Callee->isInstantiated() || Callee->isInClosure()) &&
-          (Callee->getBody() || Callee->isClosureConversion() ||
-           Callee->isSynthesized()) &&
-          Seen.insert(Callee).second) {
-        User = Out.Functions[I];
-        Add(Callee);
-      }
+  auto Use = [&](const FunctionDecl *Callee, const kir::Function *By) {
+    if ((Callee->isInstantiated() || Callee->isInClosure()) &&
+        (Callee->getBody() || Callee->isClosureConversion() ||
+         Callee->isSynthesized()) &&
+        Seen.insert(Callee).second) {
+      User = By;
+      Add(Callee);
+    }
+  };
+  // A constant the code names is copied into this module with its value,
+  // and a pointer to a function in it needs the function, as a call does.
+  std::function<void(const ConstValue *, const kir::Function *)> UseValue =
+      [&](const ConstValue *V, const kir::Function *By) {
+        if (!V)
+          return;
+        if (V->TheKind == ConstValue::Function)
+          Use(V->Fn, By);
+        for (const ConstValue *M : V->Members)
+          UseValue(M, By);
+      };
+  for (size_t I = 0; I != Out.Functions.size(); ++I) {
+    const kir::Function *F = Out.Functions[I];
+    for (const FunctionDecl *Callee : F->getCallees())
+      Use(Callee, F);
+    for (size_t G = 0; G != F->getNumGlobals(); ++G)
+      if (F->getGlobal(G)->isGlobal())
+        UseValue(F->getGlobal(G)->getValue(), F);
+    for (size_t S = 0; S != F->getNumStatics(); ++S)
+      UseValue(F->getStatic(S).Init, F);
+  }
   // Semantic analysis decided which functions no other module can call
   // (Sema::computeLinkage). If it was wrong the linker would say so, with
   // a symbol name and nothing else.
@@ -600,8 +622,10 @@ public:
   const kir::Function *getFunction(const FunctionDecl *F,
                                    Missing &Why) override {
     S.noteRun(F);
+    // The compiler writes the code of some functions itself: a special
+    // member function, and a lambda's conversion to a function pointer.
     const FunctionDecl *Def = F->getDefinition();
-    if (!Def && F->isSynthesized())
+    if (!Def && (F->isSynthesized() || F->isClosureConversion()))
       Def = F;
     if (Def)
       if (auto It = KIR.find(Def); It != KIR.end())

@@ -1,0 +1,140 @@
+// Lambdas and pointers to functions while compiling (spec §6.1, §10):
+// calls through a pointer, a lambda converted to one, lambdas that
+// capture, generic and recursive ones; a pointer to a function as the
+// value of a constant, alone or as a member; lambdas outside every
+// function, in the value of a constant, a constinit variable, a static
+// member, a member of a class template and a static_assert; 'constexpr'
+// and 'static' written on a lambda. The same program in C++23 gives the
+// same output under clang and gcc.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      25 101 36 102 103 sq 49 101
+// CHECK-NEXT: 15 2 8 6 8 23 1001 2
+// CHECK-NEXT: 6 15
+// CHECK-NEXT: 6 1
+// CHECK-NEXT: 2 3 4 4 3
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+using Unary = int32_t(*)(int32_t);
+constexpr int32_t sq(int32_t x) { return x * x; }
+constexpr int32_t dbl(int32_t x) { return x * 2; }
+int32_t rt(int32_t x) { return x + 100; }
+
+// Inside constexpr functions.
+constexpr int32_t viaPtr(bool b, int32_t v) {
+  Unary f = b ? sq : dbl;
+  return f(v);
+}
+static_assert(viaPtr(true, 5) == 25 && viaPtr(false, 5) == 10);
+constexpr int32_t conv() {
+  Unary f = [](int32_t x) { return x - 1; };
+  return f(10);
+}
+static_assert(conv() == 9);
+constexpr bool compare() {
+  Unary f = sq;
+  Unary g = dbl;
+  Unary n = nullptr;
+  return f == sq && f != g && n == nullptr && f != nullptr && !(g == sq);
+}
+static_assert(compare());
+constexpr int32_t captures() {
+  int32_t base = 10;
+  auto f = [base](int32_t x) { return x + base; };
+  int32_t t = 0;
+  auto g = [&t](int32_t x) { t += x; };
+  g(3);
+  g(4);
+  int32_t c = 0;
+  auto count = [c]() mutable { return ++c; };
+  count();
+  return f(1) + t + count() * 100 + c;
+}
+static_assert(captures() == 218);
+constexpr int32_t fact() {
+  auto f = [](auto self, int32_t n) -> int32_t {
+    return n <= 1 ? 1 : n * self(self, n - 1);
+  };
+  return f(f, 5);
+}
+static_assert(fact() == 120);
+struct Op { Unary f; int32_t k; };
+constexpr int32_t member() {
+  Op o{sq, 3};
+  return o.f(o.k);
+}
+static_assert(member() == 9);
+constexpr int32_t localConst() {
+  constexpr auto f = [](int32_t x) { return x + 2; };
+  static_assert(f(1) == 3);
+  return f(5);
+}
+static_assert(localConst() == 7);
+struct Counter {
+  int32_t n = 4;
+  constexpr int32_t viaThis() const { return [this] { return n * 2; }(); }
+  constexpr int32_t viaCopy() const { return [*this] { return n * 3; }(); }
+};
+static_assert(Counter{}.viaThis() == 8 && Counter{}.viaCopy() == 12);
+template <typename F> constexpr int32_t apply(F f, int32_t v) { return f(v); }
+static_assert(apply([](int32_t v) { return v * 3; }, 4) == 12);
+
+// Pointers to functions as constants: a non-constexpr function too, as
+// long as nothing calls it while compiling.
+constexpr Unary P = sq;
+constexpr Unary Q = rt;
+constexpr Unary N = nullptr;
+static_assert(P(3) == 9 && P == sq && Q != P && N == nullptr);
+struct Entry { const char* name; Unary f; };
+constexpr Entry E{c"sq", sq};
+static_assert(E.f(4) == 16);
+constinit Unary C0 = sq;
+constexpr Unary pick(bool b) { return b ? sq : rt; }
+constexpr Unary R = pick(false);
+
+// Lambdas outside every function.
+constexpr auto L = [](int32_t x) { return x * 5; };
+constexpr Unary PL = [](int32_t x) { return x - 1; };
+constexpr auto CL = [k = 5](int32_t x) { return x + k; };
+constexpr auto G = [](auto x) { return x * 2; };
+constexpr auto NL = [](int32_t x) { return [x](int32_t y) { return x * 10 + y; }; };
+constinit Unary F = [](int32_t x) { return x + 1000; };
+constexpr int32_t Two = [](int32_t a) { return a + 1; }(1) + [] { return 0; }();
+struct S {
+  static constexpr auto f = [](int32_t x) { return x + 1; };
+  static_assert([] { return sizeof(int32_t) == 4; }());
+};
+template <typename T> struct TS {
+  static constexpr auto g = [](T x) { return x * 3; };
+};
+static_assert(L(2) == 10 && PL(2) == 1 && CL(1) == 6 && G(4) == 8 &&
+              NL(1)(2) == 12);
+static_assert(S::f(1) == 2 && TS<int32_t>::g(2) == 6 && Two == 2);
+
+// What is written on a lambda.
+constexpr auto A1 = [](int32_t x) constexpr { return x + 1; };
+constexpr auto B1 = [](int32_t x) static { return x + 2; };
+constexpr auto C1 = [](auto x) static constexpr { return x + 3; };
+constexpr auto D1 = []() constexpr mutable { return 4; };
+static_assert(A1(0) == 1 && B1(0) == 2 && C1(0) == 3);
+
+int32_t main() {
+  // Kept as the values worked out while compiling.
+  constexpr Unary Lc = sq;
+  constexpr Unary M = rt;
+  C0 = rt;
+  printf(c"%d %d %d %d %d %s %d %d\n", P(5), Q(1), Lc(6), M(2), C0(3), E.name,
+         E.f(7), R(1));
+  printf(c"%d %d %d %d %d %d %d %d\n", L(3), PL(3), CL(3), G(3),
+         int32_t(G(int64_t(4))), NL(2)(3), F(1), Two);
+  printf(c"%d %d\n", S::f(5), TS<int32_t>::g(5));
+  F = PL;
+  printf(c"%d %d\n", F(7), F == PL);
+  int32_t k = 1;
+  auto e = [k](int32_t x) mutable constexpr { k += x; return k; };
+  e(1);
+  printf(c"%d %d %d %d %d\n", A1(1), B1(1), C1(1), D1(), e(1));
+  return 0;
+}
