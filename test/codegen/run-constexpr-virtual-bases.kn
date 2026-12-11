@@ -113,6 +113,36 @@ constexpr int32_t heap() {
   return a + int32_t(g.digits % 10000);
 }
 
+// While a base is destroyed, calls through the virtual base run its
+// functions again: D's, then R's, then L's, then V's.
+struct DV {
+  Log* log;
+  constexpr DV(Log* l) : log(l) {}
+  constexpr virtual int32_t f() const { return 1; }
+  constexpr virtual ~DV() { log->add(f()); }
+};
+struct DL : virtual DV {
+  constexpr DL(Log* g) : DV(g) {}
+  constexpr int32_t f() const override { return 2; }
+  constexpr ~DL() override { log->add(static_cast<const DV&>(*this).f()); }
+};
+struct DR : virtual DV {
+  constexpr DR(Log* g) : DV(g) {}
+  constexpr int32_t f() const override { return 3; }
+  constexpr ~DR() override { log->add(static_cast<const DV&>(*this).f()); }
+};
+struct DD : DL, DR {
+  constexpr DD(Log* g) : DV(g), DL(g), DR(g) {}
+  constexpr int32_t f() const override { return 4; }
+  constexpr ~DD() override { log->add(static_cast<const DV&>(*this).f()); }
+};
+constexpr int64_t destroying() {
+  Log g;
+  { DD x{&g}; }
+  return g.digits;
+}
+static_assert(destroying() == 4321);
+
 static_assert(diamond() == 11209);
 static_assert(overrider() == 411);
 static_assert(covariant());
@@ -124,6 +154,8 @@ static_assert(heap() == 7200);
 int32_t main() {
   printf(c"%d %d %d %d %lld %d %d\n", diamond(), overrider(),
          int32_t(covariant()), copied(), order(), nested(), heap());
+  printf(c"%lld\n", destroying());
   return 0;
 }
-// CHECK: 11209 411 1 4259 12346789 221 7200
+// CHECK:      11209 411 1 4259 12346789 221 7200
+// CHECK-NEXT: 4321
