@@ -181,6 +181,16 @@ enum class Op : uint8_t {
   Allocate,
   /// Gives the storage at address A back.
   Deallocate,
+  /// An object of type Ty begins at address A, in storage that is there
+  /// already (std::construct_at): memory from Allocate holds no object
+  /// until then, and storage whose object ended (Finish) can hold a new
+  /// one. Its value is set after this, as for a Slot.
+  Begin,
+  /// The object of type Ty at address A ends, and its storage stays
+  /// (std::destroy_at, after the destructor). For a class with virtual
+  /// functions, the object it is a base of ends with it, as a virtual
+  /// destructor destroys that one. Using it afterwards is an error.
+  Finish,
   /// The object at address A is from here on one of class Ty, which has
   /// virtual functions: calls through it run the functions of Ty. A
   /// constructor does this once the base is made, and a destructor before
@@ -428,6 +438,8 @@ public:
                      llvm::ArrayRef<Value> Args, QualType Result);
   Value allocate(Value Count, QualType Elem);
   void deallocate(Value Addr);
+  void begin(Value Addr, QualType T);
+  void finish(Value Addr, QualType T);
   Value staticBegin(const StaticLocalRef &S);
   void staticDone(const StaticLocalRef &S);
   void atExit(const StaticLocalRef &S);

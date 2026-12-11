@@ -1,0 +1,10 @@
+// Calls while compiling can go as deep as -fconstexpr-depth says: past a
+// share of the machine's stack, the interpreter goes on on a new one.
+// RUN: %kernc -fconstexpr-depth=10000 %s -o %t
+// RUN: not %kernc -fconstexpr-depth=100 %s 2>&1 | FileCheck %s
+
+constexpr int32_t depth(int32_t n) { return n == 0 ? 0 : depth(n - 1) + 1; }
+static_assert(depth(9000) == 9000);
+// CHECK: error: the condition of a static_assert has to be a constant, and computing it calls functions more than 100 deep; -fconstexpr-depth=N raises the limit
+
+int32_t main() { return 0; }

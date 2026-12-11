@@ -24,6 +24,8 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/ProgramStack.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include <functional>
 
@@ -88,6 +90,11 @@ struct RValue {
 struct Cell {
   enum Kind : uint8_t { Scalar, Record, Array };
   Kind K = Scalar;
+  /// Whether an object is there. Memory from Allocate holds none until a
+  /// Begin; a Finish ends one and keeps the storage. A cell without an
+  /// object has no members or elements: Begin makes them.
+  enum State : uint8_t { Alive, NotCreated, Ended };
+  State Life = Alive;
   /// A scalar: whether it holds a value.
   bool Init = false;
   /// The type of a scalar or class; for an array, of its elements.
@@ -142,7 +149,8 @@ class Interp {
 public:
   Interp(ASTContext &Ctx, InterpHost &Host, const InterpLimits &Limits,
          InterpFailure &Failure)
-      : Ctx(Ctx), Host(Host), Limits(Limits), Failure(Failure) {
+      : Ctx(Ctx), Host(Host), Limits(Limits), Failure(Failure),
+        StackStart(llvm::getStackPointer()) {
     Allocs.emplace_back(); // 0 is null
   }
 
@@ -217,6 +225,20 @@ private:
   void zeroCell(Cell &C);
   uint32_t allocate(Allocation::Origin Kind, Cell Root, llvm::StringRef Name,
                     llvm::SMLoc Loc);
+  /// Where the storage of A comes from, for a message about it.
+  void noteOrigin(const Allocation &A) {
+    if (A.Loc.isValid())
+      noteAt(A.Loc, A.Kind == Allocation::Heap        ? "it was allocated here"
+                    : A.Kind == Allocation::Temporary ? "it is created here"
+                                                      : "it is declared here");
+  }
+  // Begin and Finish, out of step() so that its frame stays small: it is
+  // on the stack once for each call being run.
+  LLVM_ATTRIBUTE_NOINLINE bool begin(const Pointer &At, QualType T);
+  LLVM_ATTRIBUTE_NOINLINE bool finish(Pointer At, QualType T);
+  /// Whether 'this' of a call to member function Callee is an object.
+  LLVM_ATTRIBUTE_NOINLINE bool checkThis(const FunctionDecl *Callee,
+                                         llvm::ArrayRef<RValue> Args);
   /// The lifetime of the object in allocation Id is over.
   void kill(uint32_t Id) {
     Allocs[Id].Alive = false;
@@ -224,7 +246,13 @@ private:
   }
   /// The object P points to; null after reporting why there is none.
   /// Writing makes the member of a union on the way the active one.
-  Cell *navigate(const Pointer &P, bool Write, const char *What);
+  /// Creating: P is where an object is about to begin, so the object
+  /// itself may be missing (the objects around it may not).
+  Cell *navigate(const Pointer &P, bool Write, const llvm::Twine &What,
+                 bool Creating = false);
+  /// P moved out through the bases it is in, to the object that is not a
+  /// base of another; false after reporting why it cannot be.
+  bool outermost(Pointer &P);
   /// For a pointer to an element of an array: the array and the index.
   Cell *arrayOf(const Pointer &P, uint32_t &Index);
   /// Whether P points one past the end of an object or an array.
@@ -271,6 +299,14 @@ private:
   llvm::DenseMap<const VarDecl *, uint32_t> Globals;
   llvm::StringMap<uint32_t> Strings;
   std::vector<Frame *> Stack;
+  /// Each call being run takes some of the machine's stack. Past
+  /// StackRoom bytes from StackStart, the next call runs on a new stack,
+  /// so that how deep calls can go is up to -fconstexpr-depth alone. At
+  /// the start it is not known how much of the stack is free; a new one
+  /// has NewStack bytes.
+  uintptr_t StackStart;
+  size_t StackRoom = size_t(256) << 10;
+  static constexpr unsigned NewStack = 8u << 20;
   std::vector<std::pair<llvm::SMLoc, std::string>> PendingNotes;
   size_t NotesEnd = 0;
   uint64_t Steps = 0;
@@ -338,7 +374,8 @@ uint32_t Interp::allocate(Allocation::Origin Kind, Cell Root,
   return Allocs.size() - 1;
 }
 
-Cell *Interp::navigate(const Pointer &P, bool Write, const char *What) {
+Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
+                       bool Creating) {
   if (P.Fn) {
     fail(llvm::Twine(What) + " a function as if it were an object");
     return nullptr;
@@ -361,18 +398,30 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const char *What) {
     else
       fail(llvm::Twine(What) + " " + A.Name +
            " after its lifetime ended");
-    if (A.Loc.isValid())
-      noteAt(A.Loc, A.Kind == Allocation::Heap        ? "it was allocated here"
-                    : A.Kind == Allocation::Temporary ? "it is created here"
-                                                      : "it is declared here");
+    noteOrigin(A);
     return nullptr;
   }
   if (Write && A.ReadOnly) {
     fail("modifies " + A.Name + ", which is a constant");
     return nullptr;
   }
+  auto Living = [&](const Cell &X, bool Whole) {
+    if (X.Life == Cell::Alive)
+      return true;
+    std::string Object = Whole ? A.Name : "a part of " + A.Name;
+    if (X.Life == Cell::Ended)
+      fail(What + " " + Object + " after its lifetime ended");
+    else
+      fail(What + " " + Object + ", where no object has been created "
+                                  "('std::construct_at' creates one)");
+    noteOrigin(A);
+    return false;
+  };
   Cell *C = &A.Root;
-  for (uint32_t Index : P.Path) {
+  for (size_t K = 0; K != P.Path.size(); ++K) {
+    uint32_t Index = P.Path[K];
+    if (!Living(*C, K == 0))
+      return nullptr;
     if (C->K == Cell::Scalar || Index >= C->Elems.size()) {
       fail(llvm::Twine(What) + " past the end of an array");
       return nullptr;
@@ -404,7 +453,24 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const char *What) {
     fail(llvm::Twine(What) + " past the end of an object");
     return nullptr;
   }
+  if (!Creating && !Living(*C, P.Path.empty()))
+    return nullptr;
   return C;
+}
+
+bool Interp::outermost(Pointer &P) {
+  while (!P.Path.empty()) {
+    Pointer Up = P;
+    Up.Path.pop_back();
+    Cell *Outer = navigate(Up, false, "uses");
+    if (!Outer)
+      return false;
+    if (Outer->K != Cell::Record ||
+        !Outer->Ty->getRecordDecl()->getFields()[P.Path.back()]->isBase())
+      break;
+    P = Up;
+  }
+  return true;
 }
 
 Cell *Interp::arrayOf(const Pointer &P, uint32_t &Index) {
@@ -998,6 +1064,17 @@ bool Interp::call(const FunctionDecl *Callee, const Function *F,
   if (Stack.size() > Limits.Depth)
     return fail("calls functions more than " + std::to_string(Limits.Depth) +
                 " deep; -fconstexpr-depth=N raises the limit");
+  uintptr_t SP = llvm::getStackPointer();
+  if ((SP < StackStart ? StackStart - SP : SP - StackStart) > StackRoom) {
+    llvm::SaveAndRestore<uintptr_t> Start(StackStart);
+    llvm::SaveAndRestore<size_t> Room(StackRoom, NewStack - (1u << 20));
+    bool Ok = false;
+    llvm::runOnNewStack(NewStack, [&] {
+      StackStart = llvm::getStackPointer();
+      Ok = call(Callee, F, Args, Result);
+    });
+    return Ok;
+  }
   Frame Fr;
   Fr.F = F;
   Fr.Args = Args;
@@ -1032,12 +1109,57 @@ bool Interp::call(const FunctionDecl *Callee, const Function *F,
   return Ok;
 }
 
+bool Interp::begin(const Pointer &At, QualType T) {
+  Cell *C = navigate(At, /*Write=*/true, "creates an object in",
+                     /*Creating=*/true);
+  if (!C)
+    return false;
+  if (C->Ty.withoutConst() != T.withoutConst())
+    return fail("creates " + describeType(T) + " in " + describe(At) +
+                ", which is storage for " + describeType(C->Ty));
+  // Whatever was there ends without its destructor, as C++ allows.
+  *C = makeCell(C->Ty);
+  return true;
+}
+
+bool Interp::finish(Pointer At, QualType T) {
+  if (T->isRecord() && T->getRecordDecl()->isPolymorphic() && !outermost(At))
+    return false;
+  Cell *C = navigate(At, /*Write=*/false, "destroys");
+  if (!C)
+    return false;
+  Cell Over;
+  Over.Ty = C->Ty;
+  Over.Life = Cell::Ended;
+  *C = std::move(Over);
+  return true;
+}
+
+bool Interp::checkThis(const FunctionDecl *Callee,
+                       llvm::ArrayRef<RValue> Args) {
+  // A member function needs its object (a constructor makes it).
+  if (!Callee->isMethod() || Callee->isConstructor())
+    return true;
+  QualType Ret = Callee->getReturnType();
+  size_t This = Ret && Ret->isRecord() ? 1 : 0;
+  if (This >= Args.size() || Args[This].K != RValue::Ptr)
+    return true;
+  if (Args[This].P.isNull())
+    return fail("calls '" + nameOf(Callee) + "' through a null pointer");
+  std::string Act = Callee->isDestructor()
+                        ? std::string("destroys")
+                        : "calls '" + nameOf(Callee) + "' on";
+  return navigate(Args[This].P, /*Write=*/false, Act) != nullptr;
+}
+
 bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
                       llvm::ArrayRef<uint32_t> Operands, RValue &Out) {
   llvm::SmallVector<RValue, 8> Args;
   for (uint32_t Op : Operands)
     Args.push_back(Fr.Regs[Op]);
   const FunctionDecl *Called = Callee;
+  if (!checkThis(Callee, Args))
+    return false;
   if (I.Opcode == Op::Call && I.Flags == 1) {
     // Virtual: the function of the class the object is.
     QualType Ret = Callee->getReturnType();
@@ -1335,18 +1457,8 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
       Out = R[I.A];
       return true;
     }
-    // Out through the bases.
-    while (!P.Path.empty()) {
-      Pointer Up = P;
-      Up.Path.pop_back();
-      Cell *Outer = navigate(Up, false, "uses");
-      if (!Outer)
-        return false;
-      if (Outer->K != Cell::Record ||
-          !Outer->Ty->getRecordDecl()->getFields()[P.Path.back()]->isBase())
-        break;
-      P = Up;
-    }
+    if (!outermost(P))
+      return false;
     Out = RValue::pointer(P);
     return true;
   }
@@ -1455,7 +1567,14 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
       return fail("allocates " + std::to_string(N) +
                   " objects; the compiler allows at most " +
                   std::to_string(Max) + " in one allocation");
-    Cell C = makeArray(T, N);
+    // The elements begin at std::construct_at.
+    Cell C;
+    C.K = Cell::Array;
+    C.Ty = T;
+    Cell Empty;
+    Empty.Ty = T;
+    Empty.Life = Cell::NotCreated;
+    C.Elems.assign(N, Empty);
     Pointer P;
     P.Alloc = allocate(Allocation::Heap, std::move(C),
                        "memory from 'std::allocate'", CurLoc);
@@ -1476,6 +1595,10 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     Allocs[P.Alloc].Alive = false;
     return true;
   }
+  case Op::Begin:
+    return begin(R[I.A].P, T);
+  case Op::Finish:
+    return finish(R[I.A].P, T);
   case Op::SetVPtr: {
     const Pointer &P = R[I.A].P;
     Cell *C = navigate(P, /*Write=*/false, "uses");

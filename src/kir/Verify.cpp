@@ -612,6 +612,11 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   case Op::Deallocate:
     Use(I.A, ValueKind::Address);
     return;
+  case Op::Begin:
+  case Op::Finish:
+    NeedsObjectType();
+    Use(I.A, ValueKind::Address);
+    return;
   case Op::End:
     if (I.A == 0 || I.A >= F.getNumInsts() ||
         F.getInst({I.A}).Opcode != Op::Slot)

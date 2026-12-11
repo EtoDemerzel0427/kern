@@ -1350,6 +1350,22 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     B.CreateCall(Free, {A});
     return nullptr;
   }
+  case Op::Begin:
+    return nullptr;
+  case Op::Finish: {
+    // Nothing to do; with -fpoison-ended-objects, garbage, so that a read
+    // after std::destroy_at shows. Only the object's own bytes: as a base
+    // or a member, its tail padding may hold the next member.
+    QualType T = F.getType(I.Ty);
+    if (!Opts.PoisonEnded || T->isVoid() || isEmptyClass(T))
+      return nullptr;
+    TypeLayout L = T->isRecord() ? getBaseLayout(T->getRecordDecl())
+                                 : getLayout(T);
+    if (L.Size)
+      B.CreateMemSet(A, B.getInt8(0xAA), B.getInt64(L.Size),
+                     llvm::MaybeAlign(L.Align), /*isVolatile=*/true);
+    return nullptr;
+  }
 
   case Op::Return:
     if (I.Flags)

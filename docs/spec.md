@@ -1767,7 +1767,8 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
   - 类里的在类完整之后检查，和默认成员初始值一起，所以可以写 `static_assert(sizeof(Point) == 8);`。C++ 里类在自己的定义里还不完整，这样写是错的。
   - 类模板里的，每个用到的实例化各检查一次，失败时注释指出是哪里用到的；没人用的模板不检查，和 C++ 一样。
 - `if constexpr (条件)`：条件必须是常量，只有被选中的分支生成代码。在模板的实例化里，没被选中的分支不做语义检查，所以可以写对这组模板实参不成立的代码；在模板之外，两个分支都要检查。和 C++ 的差别：C++ 在模板里只对"依赖模板参数的条件"跳过检查，Kern 的模板在实例化之前本来就不检查（§8.6），所以实例化里一律跳过。判断"函数会不会不返回值就结束"（§6）时只看被选中的分支。
-- 还没有实现的（方案见 `docs/constexpr-plan.md`）：编译期的 `std::allocate`/`construct_at`、虚基类、函数指针和 lambda、联合体，以及标准库的 `constexpr`。
+- 还没有实现的（方案见 `docs/constexpr-plan.md`）：虚基类、函数指针和 lambda、联合体，以及标准库的 `constexpr`。
+- 编译期执行的调用可以嵌套到 `-fconstexpr-depth` 允许的深度（`test/sema/constexpr-depth.kn`）。解释器每嵌套一层调用要用一段编译器自己的栈，用到一定量时换到一个新的 8 MB 栈上接着执行，和 clang 的做法一样。
 - 枚举的值还不能调用函数：`enum class Color { Red = square(3) };` 报"找不到 square"。Kern 的声明不分先后（§2.2），编译器分层处理：先定类和枚举，再定函数签名。枚举值在第一层就算了，那时函数还没有声明。要支持，得让枚举值在用到时才算。
 - 不提供 `consteval`。
 
@@ -1791,6 +1792,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - 和 C++ 的差别：没有 `unique_ptr<T[]>`（需要偏特化，M7 有了，还没写；先用 `std::vector`）；`unique_ptr<void, D>` 写不出来（`void` 现在能做模板实参了，但成员都随类一起声明，`T& operator*()` 在 `T = void` 时声明不出来；C++ 用 `add_lvalue_reference_t<T>` 绕过）；没有 `<`（等 `operator<=>`）。
 - `std::swap(a, b)` 和 `std::exchange(obj, value)` 在 `lib/std/utility.kn`。`std::shared_ptr` 要等有了原子操作。
 - 对象生命周期的规则和 C++ 一样：`construct_at` 开始生命周期，`destroy_at` 结束生命周期。在未构造的内存上读取对象是 UB。
+- 编译期执行（§10）时这些规则都会检查，和 clang 一样：`allocate` 得到的内存里没有对象，`construct_at` 之前读写都报错，`int32_t` 也一样（`*p = 3;`）。C++20 在运行时让 `malloc` 来的内存自动有 `int` 这类对象（P0593），常量求值不适用，clang 也报错。`destroy_at` 之后读写、调用成员函数、再次析构都报错，作用域结束时析构一个已经 `destroy_at` 过的变量也是；存储还在，可以再 `construct_at`。对有虚函数的类，`destroy_at` 结束的是整个对象（析构函数是虚的）。没释放的内存报错并指出分配的位置（`test/sema/constexpr-allocate.kn`、`test/codegen/run-constexpr-allocate.kn`）。`deallocate(p, n)` 的 `n` 和分配时不同不检查，clang 也不检查。
 - **严格别名规则**，和 C++ 的一样：一块内存里放的是什么类型的对象，就只能按那个类型读写，否则是 UB。例外有三条：
   - `char`、`int8_t`、`uint8_t` 可以读写任何对象的字节。
   - 同样大小的有符号和无符号整数可以互相读写，比如通过 `uint32_t*` 读一个 `int32_t`。
@@ -1904,7 +1906,7 @@ if.then.5:
 - **指令的含义是语言规定的含义。** `div` 在除数为零时终止程序、`INT_MIN / -1` 回绕（§4.2）；`shl` 在移位数越界时终止；`allocate` 在字节数溢出时终止。怎样用目标机器的除法做出这个效果是后端的事。所以读 KIR 的任何程序（后端、以后的常量求值解释器）看到的是同一个程序。
 - **类型是 Kern 的类型。** `uint8_t` 和 `char` 在这里是两种类型，`bool` 在内存里占几位由后端决定。
 - **一个函数是几个连续数组**：指令、基本块、类型表、操作数表，互相用 32 位下标引用，不用指针。
-- **对象的生命期是指令。** `slot` 给出整个调用期间都在的存储，执行到它时其中的对象开始，执行到 `end` 时结束：变量在作用域结束时，临时对象在完整表达式结束时（`slot` 标着 `temporary`）。规则：一块存储只能在执行到它的 `slot` 之后、执行到它的 `end` 之前读写；`end` 之后要等再次执行到 `slot` 才能再用。这是程序运行时的规则，不是写法上的：校验器允许在函数的任何地方用一个 `slot`，因为一个指令有没有在 `end` 之后执行，要看走了哪条路。标着 `zeroed` 的 `slot`（析构标记等）从调用开始就在用，没有 `end`，不受这条规则约束。
+- **对象的生命期是指令。** `slot` 给出整个调用期间都在的存储，执行到它时其中的对象开始，执行到 `end` 时结束：变量在作用域结束时，临时对象在完整表达式结束时（`slot` 标着 `temporary`）。规则：一块存储只能在执行到它的 `slot` 之后、执行到它的 `end` 之前读写；`end` 之后要等再次执行到 `slot` 才能再用。这是程序运行时的规则，不是写法上的：校验器允许在函数的任何地方用一个 `slot`，因为一个指令有没有在 `end` 之后执行，要看走了哪条路。标着 `zeroed` 的 `slot`（析构标记等）从调用开始就在用，没有 `end`，不受这条规则约束。`begin` 和 `finish` 是已有存储里的对象的开始和结束（`construct_at`；`destroy_at` 在析构函数之后），存储不变（`test/kir/object-lifetime.kn`）。后端不为它们生成代码（不是 `alloca`，没有 `lifetime` 标记可用）；解释器用它们查出生命期之外的使用，`-fpoison-ended-objects` 下 `finish` 也把对象自己的字节填成 0xAA（不含尾部填充，那里可能放着外面对象的成员）。
   - 编译期的解释器按这条规则查出悬空的地址（§10）。
   - `-O1` 及以上，后端把 `slot` 和 `end` 变成 LLVM 的 `llvm.lifetime.start`/`end`（`zeroed` 的不加），生命期不重叠的对象可以共用栈空间，和 clang 一样（`test/codegen/ir-lifetime-markers.kn`）。LLVM 对这两个标记的要求正是上面的规则：对象结束后真的去读写它才是未定义行为。所以 Lower 如果在 `end` 之后还用了这块存储，`-O0` 下看不出来，优化后却可能生成错误的代码。
   - 查这种错误靠运行：隐藏的调试选项 `-fpoison-ended-objects` 让 `end` 把存储填成 0xAA（并且不生成 `lifetime` 标记），结束后还在读的地方输出就会变。`lit` 的 `--param kernc_flags="..."` 给每个测试的 `kernc` 加上参数，可以用 `-O2`、`-fpoison-ended-objects` 把整套测试跑一遍；测试里能运行的程序在 `-O0`/`-O1`/`-O2`/`-O3` 和加上这个选项之后输出都相同。

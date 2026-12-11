@@ -1,0 +1,87 @@
+// Memory from std::allocate while compiling: std::construct_at begins an
+// object, std::destroy_at ends it and keeps the storage, which can hold a
+// new object (C++ [basic.life]). The constants and the same calls at run
+// time agree; the expected output is clang's for the same program (with
+// "~D() override {}" written out: clang 23 says the implicit virtual
+// destructor of D is not defined when it runs it while compiling).
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 -fpoison-ended-objects %s -o %t.poison && %t.poison | FileCheck %s --match-full-lines
+
+extern "C" int32_t printf(const char *, ...);
+
+struct P {
+  int32_t x;
+  int32_t y;
+  constexpr P(int32_t a, int32_t b) : x(a), y(b) {}
+  constexpr ~P() {}
+};
+
+constexpr int32_t sum(int32_t n) {
+  P* p = std::allocate<P>(size_t(n));
+  for (int32_t i = 0; i < n; ++i)
+    std::construct_at(p + i, i, i * 2);
+  int32_t s = 0;
+  for (int32_t i = 0; i < n; ++i)
+    s += p[i].x + p[i].y;
+  for (int32_t i = n; i-- > 0;)
+    std::destroy_at(p + i);
+  std::deallocate(p, size_t(n));
+  return s;
+}
+
+// Storage whose object ended holds a new one; so does storage whose
+// object is still there (it ends without its destructor).
+constexpr int32_t reuse() {
+  P* p = std::allocate<P>(1);
+  std::construct_at(p, 1, 2);
+  std::destroy_at(p);
+  std::construct_at(p, 7, 0);
+  int32_t v = p->x;
+  std::construct_at(p, 40, 0);
+  v += p->x;
+  std::destroy_at(p);
+  std::deallocate(p, 1);
+  return v;
+}
+
+// The same for a local variable, a scalar and a class.
+constexpr int32_t locals() {
+  int32_t x = 1;
+  std::destroy_at(&x);
+  std::construct_at(&x, 5);
+  P q{1, 2};
+  std::destroy_at(&q);
+  std::construct_at(&q, 9, 0);
+  return x * 10 + q.x; // q is destroyed again at the end of its scope
+}
+
+// Only the elements that were made are objects.
+struct B {
+  int32_t b = 1;
+  constexpr virtual ~B() {}
+};
+struct D : B {
+  int32_t d = 2;
+};
+constexpr int32_t sparse() {
+  D* d = std::allocate<D>(3);
+  std::construct_at(d + 1);
+  int32_t v = d[1].d * 10 + d[1].b;
+  B* base = d + 1;
+  std::destroy_at(base); // the whole D, through its virtual destructor
+  std::deallocate(d, 3);
+  return v;
+}
+
+int32_t main() {
+  constexpr int32_t S = sum(4);
+  constexpr int32_t R = reuse();
+  constexpr int32_t L = locals();
+  constexpr int32_t Q = sparse();
+  printf(c"%d %d %d %d\n", S, R, L, Q);
+  printf(c"%d %d %d %d\n", sum(4), reuse(), locals(), sparse());
+  return 0;
+}
+// CHECK:      18 47 59 21
+// CHECK-NEXT: 18 47 59 21

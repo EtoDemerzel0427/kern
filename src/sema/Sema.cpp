@@ -2808,6 +2808,9 @@ FunctionDecl *Sema::createImplicitDestructor(RecordDecl *R) {
   Dtor->setReturnType(Ctx.getVoidType());
   Dtor->setImplicit();
   Dtor->setAccess(AccessSpecifier::Public);
+  // Running it while compiling may come before the class's functions are
+  // checked (prepareBody).
+  Dtor->setBodyFile(CurFile);
   R->setImplicitDestructor(Dtor);
   return Dtor;
 }

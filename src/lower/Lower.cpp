@@ -172,6 +172,9 @@ private:
     /// Addr for a variable or a temporary in a slot of its own. No value
     /// for a part of an object.
     Value Storage = Value();
+    /// For a variable: where it is declared, which is where a message
+    /// about destroying it at the end of its scope points.
+    llvm::SMLoc Loc;
   };
   static bool needsDestruction(QualType T) {
     return T->isRecord() && T->getRecordDecl()->needsDestruction();
@@ -210,10 +213,10 @@ private:
   /// Registers a temporary that was just created. With OwnsStorage, Addr
   /// is a slot of its own (tempSlot), whose object ends with it.
   void pushTemporary(Value Addr, QualType T, bool OwnsStorage = true);
-  /// Registers the end of a variable's object at the end of its scope,
-  /// after it is destroyed if it needs that.
-  void pushLocal(Value Slot, QualType T) {
-    Cleanups.push_back({Slot, T, {}, 0, 1, {}, Slot});
+  /// Registers the end of the object of variable V at the end of its
+  /// scope, after it is destroyed if it needs that.
+  void pushLocal(Value Slot, QualType T, const VarDecl *V) {
+    Cleanups.push_back({Slot, T, {}, 0, 1, {}, Slot, V->getNameLoc()});
   }
   /// Storage for variable V, which says where V is declared.
   Value varSlot(QualType T, const VarDecl *V) {
@@ -933,7 +936,7 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
           B.store(emitRValue(Temp), Slot, TempTy);
       }
       Locals[V] = emitPath(Slot, Var.BoundPath);
-      pushLocal(Slot, TempTy);
+      pushLocal(Slot, TempTy, V);
       return;
     }
     FullExpr Scope(*this, Keep);
@@ -955,12 +958,12 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
       B.store(B.constInt(T.withoutConst(),
                          C->TheKind == ConstValue::Int ? C->Int64 : 0),
               Slot, T);
-      pushLocal(Slot, T);
+      pushLocal(Slot, T, V);
       return;
     }
     if (R->isFloating() && C->TheKind == ConstValue::Float) {
       B.store(B.constFloat(T.withoutConst(), C->Digits), Slot, T);
-      pushLocal(Slot, T);
+      pushLocal(Slot, T, V);
       return;
     }
   }
@@ -979,7 +982,7 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
   }
   // Registered only now: the variable is destroyed only once its
   // initializer is done.
-  pushLocal(Slot, T);
+  pushLocal(Slot, T, V);
 }
 
 void Lowerer::Impl::emitVirtualBaseInits(
@@ -1399,6 +1402,7 @@ void Lowerer::Impl::forEachElement(Value First, QualType Elem, uint64_t Count,
 }
 
 void Lowerer::Impl::emitCleanup(const Cleanup &C) {
+  AtLoc Here(B, C.Loc);
   auto Destroy = [&] {
     if (C.Count == 1)
       emitDestroy(C.Addr, C.Ty, C.VTT);
@@ -2105,6 +2109,7 @@ Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
   }
   case BuiltinFn::ConstructAt: {
     Value Ptr = emitRValue(argsOf(E)[0]);
+    B.begin(Ptr, T);
     emitInit(Builtin.Init, Ptr, T);
     return Ptr;
   }
@@ -2116,6 +2121,7 @@ Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
       emitCallTo(T->getRecordDecl()->getDestructor(), {Ptr}, /*Virtual=*/true);
     else if (needsDestruction(T))
       emitDestroy(Ptr, T);
+    B.finish(Ptr, T);
     return {};
   }
   }

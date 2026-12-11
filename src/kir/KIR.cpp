@@ -64,6 +64,8 @@ const char *kir::getName(Op O) {
   case Op::CallIndirect: return "call.indirect";
   case Op::Allocate:    return "allocate";
   case Op::Deallocate:  return "deallocate";
+  case Op::Begin:       return "begin";
+  case Op::Finish:      return "finish";
   case Op::SetVPtr:     return "setvptr";
   case Op::Jump:        return "jump";
   case Op::Branch:      return "branch";
@@ -407,6 +409,14 @@ void Builder::deallocate(Value Addr) {
   append({Op::Deallocate, 0, 0, Addr.Id, 0, 0});
 }
 
+void Builder::begin(Value Addr, QualType T) {
+  append({Op::Begin, 0, internType(T), Addr.Id, 0, 0});
+}
+
+void Builder::finish(Value Addr, QualType T) {
+  append({Op::Finish, 0, internType(T), Addr.Id, 0, 0});
+}
+
 void Builder::jump(Block Target) {
   append({Op::Jump, 0, 0, Target.Id, 0, 0});
 }
@@ -470,6 +480,7 @@ void Function::print(llvm::raw_ostream &OS) const {
       bool HasValue = !isTerminator(I.Opcode) && I.Opcode != Op::Store &&
                       I.Opcode != Op::Zero && I.Opcode != Op::Copy &&
                       I.Opcode != Op::Deallocate && I.Opcode != Op::End &&
+                      I.Opcode != Op::Begin && I.Opcode != Op::Finish &&
                       I.Opcode != Op::SetVPtr &&
                       I.Opcode != Op::SetVPtrVTT &&
                       I.Opcode != Op::StaticDone && I.Opcode != Op::AtExit;
@@ -532,6 +543,8 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       case Op::Load:
       case Op::Zero:
+      case Op::Begin:
+      case Op::Finish:
       case Op::Neg:
       case Op::Not:
       case Op::Allocate:
