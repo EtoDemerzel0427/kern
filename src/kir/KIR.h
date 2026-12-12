@@ -48,6 +48,26 @@ class VarDecl;
 /// was built.
 namespace kir {
 
+/// For Op::Unknown: an object of the code around a constant expression,
+/// which the computation can name but whose value, and for a reference or
+/// 'this' which object it is, are only known when the program runs (C++23
+/// P2280).
+struct UnknownRef {
+  enum Kind : uint8_t {
+    /// A variable or parameter that is an object.
+    Object,
+    /// The object a reference variable or parameter is bound to.
+    Reference,
+    /// The object of the member function the expression is in.
+    This,
+  };
+  Kind TheKind = Object;
+  /// The variable (VarDecl) or parameter (ParamDecl); null for This.
+  const Decl *D = nullptr;
+  /// The type of the object; for This, its class.
+  QualType Ty;
+};
+
 enum class Op : uint8_t {
   Invalid,
 
@@ -76,6 +96,10 @@ enum class Op : uint8_t {
   /// variable. A compiled function never has one: its local constants are
   /// its own variables.
   LocalConst,
+  /// In a constant expression only: the address of unknown object A (an
+  /// index into Function::Unknowns) of the code around it. The same object
+  /// each time in one computation; it can be named, not read or written.
+  Unknown,
   /// The address of the storage of static local variable A (an index into
   /// Function::Statics): one object for the whole program. One whose first
   /// value is known (StaticLocalRef::Init) holds it from the start; any
@@ -121,6 +145,10 @@ enum class Op : uint8_t {
   /// class Ty with virtual functions, is part of; null for null
   /// (dynamic_cast<void*>, spec §5.7).
   CompleteObject,
+  /// Address A, unchanged: a reinterpret_cast between pointer types. In
+  /// the program it does nothing; a computation while compiling cannot
+  /// do one (C++ [expr.const]), and stops when it gets to it.
+  Reinterpret,
   /// The address of the virtual base that member B of class Ty names, in
   /// the object at address A: as far from A as the table of A says,
   /// since that depends on the class of the whole object (spec §5.7).
@@ -383,6 +411,10 @@ public:
   const FunctionDecl *getCallee(uint32_t Index) const { return Callees[Index]; }
   const VarDecl *getGlobal(uint32_t Index) const { return Globals[Index]; }
   size_t getNumGlobals() const { return Globals.size(); }
+  const UnknownRef &getUnknown(uint32_t Index) const {
+    return Unknowns[Index];
+  }
+  size_t getNumUnknowns() const { return Unknowns.size(); }
   const StaticLocalRef &getStatic(uint32_t Index) const {
     return Statics[Index];
   }
@@ -426,6 +458,7 @@ private:
   std::vector<std::string> Strings;
   std::vector<const FunctionDecl *> Callees;
   std::vector<const VarDecl *> Globals;
+  std::vector<UnknownRef> Unknowns;
   std::vector<StaticLocalRef> Statics;
   std::vector<StaticLocalRef> Constants;
   std::vector<uint32_t> Operands;
@@ -499,6 +532,7 @@ public:
   Value string(llvm::StringRef Bytes);
   Value global(const VarDecl *V, bool Temporary = false);
   Value localConst(const VarDecl *V);
+  Value unknown(const UnknownRef &U);
   Value staticAddr(const StaticLocalRef &S);
   Value constObject(const StaticLocalRef &C);
   Value function(const FunctionDecl *F);
@@ -519,6 +553,7 @@ public:
   /// Interns the functions the tables of Class name.
   void internTableFunctions(QualType Class);
   Value completeObject(Value Object, QualType Class);
+  Value reinterpret(Value Pointer);
   Value offset(Value Addr, Value Count, QualType Elem);
   Value ptrDiff(Value L, Value R, QualType Elem);
 

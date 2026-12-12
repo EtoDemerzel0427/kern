@@ -144,6 +144,19 @@ struct Allocation {
   /// A local constexpr variable of the code a constant expression is in
   /// (Op::LocalConst).
   bool LocalConstant = false;
+  /// An object of the code around the computation (Op::Unknown): it can
+  /// be named, not read or written; for a reference or 'this', which
+  /// object it is is not known either (C++23 P2280).
+  const UnknownRef *Unknown = nullptr;
+
+  /// Whether the computation may use the object only as an object: name
+  /// it, its members and bases, call member functions on it.
+  bool isOpaque() const { return NotConstant || Unknown; }
+  /// Whether which object it is is not known: it may be a part of a
+  /// bigger one, of a class derived from its type.
+  bool isUnknownIdentity() const {
+    return Unknown && Unknown->TheKind != UnknownRef::Object;
+  }
 };
 
 /// The KIR rules give every value the representation of its type: an
@@ -281,7 +294,20 @@ private:
   /// Creating: P is where an object is about to begin, so the object
   /// itself may be missing (the objects around it may not).
   Cell *navigate(const Pointer &P, bool Write, const llvm::Twine &What,
-                 bool Creating = false);
+                 bool Creating = false, bool OnlyUse = false);
+  /// The object P points to, when it is only used as an object
+  /// (Allocation::isOpaque): named, a member function called on it.
+  Cell *use(const Pointer &P, const llvm::Twine &What) {
+    return navigate(P, /*Write=*/false, What, /*Creating=*/false,
+                    /*OnlyUse=*/true);
+  }
+  /// For a message about an unknown object: why its value is not known,
+  /// to follow its name (", a parameter, which only exists ...").
+  static std::string whyUnknown(const UnknownRef &U);
+  /// Where the variable the opaque allocation A is of is declared.
+  void noteDeclared(const Allocation &A);
+  /// Op::Unknown: the allocation of each, made once in a computation.
+  std::map<std::pair<const Decl *, int>, uint32_t> Unknowns;
   /// P moved out through the bases it is in, to the object that is not a
   /// base of another; false after reporting why it cannot be.
   bool outermost(Pointer &P);
@@ -320,6 +346,11 @@ private:
   llvm::DenseMap<const RecordDecl *, uint32_t> VTTs;
   /// For a pointer to an element of an array: the array and the index.
   Cell *arrayOf(const Pointer &P, uint32_t &Index);
+  /// Whether L and R, different paths, are the same address: the starts
+  /// of two members of one union (or the first elements of arrays that
+  /// are). Other paths that could meet depend on the layout and are not
+  /// treated as one.
+  bool sameAddress(const Pointer &L, const Pointer &R);
   /// Whether P points one past the end of an object or an array.
   bool isPastEnd(const Pointer &P) {
     uint32_t Index;
@@ -484,8 +515,33 @@ uint32_t Interp::allocate(Allocation::Origin Kind, Cell Root,
   return Allocs.size() - 1;
 }
 
+std::string Interp::whyUnknown(const UnknownRef &U) {
+  bool Param = llvm::isa_and_present<ParamDecl>(U.D);
+  switch (U.TheKind) {
+  case UnknownRef::Object:
+    return Param ? ", a parameter, which only exists when the function is "
+                   "called"
+                 : ", a variable of the program, which only exists when it "
+                   "runs";
+  case UnknownRef::Reference:
+    return Param ? ", which is only known when the function is called"
+                 : ", which is only known when the program runs";
+  case UnknownRef::This:
+    break;
+  }
+  return ", which is only known when the function is called";
+}
+
+void Interp::noteDeclared(const Allocation &A) {
+  const Decl *D = A.NotConstant;
+  if (A.Unknown)
+    D = A.Unknown->D;
+  if (D)
+    noteAt(D->getNameLoc(), "'" + D->getName() + "' is declared here");
+}
+
 Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
-                       bool Creating) {
+                       bool Creating, bool OnlyUse) {
   if (P.Fn) {
     fail(llvm::Twine(What) + " a function as if it were an object");
     return nullptr;
@@ -495,6 +551,28 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
     return nullptr;
   }
   Allocation &A = Allocs[P.Alloc];
+  // Used only as an object: the objects in it are there, whatever value
+  // they hold and whichever member of a union is the one.
+  if (OnlyUse && A.isOpaque()) {
+    Cell *C = &A.Root;
+    for (uint32_t Index : P.Path) {
+      if (C->K == Cell::Scalar || Index >= C->Elems.size()) {
+        fail(llvm::Twine(What) + " past the end of an array");
+        return nullptr;
+      }
+      C = &C->Elems[Index];
+    }
+    if (P.PastEnd) {
+      fail(llvm::Twine(What) + " past the end of an object");
+      return nullptr;
+    }
+    return C;
+  }
+  if (A.Unknown) {
+    fail(llvm::Twine(What) + " " + describe(P) + whyUnknown(*A.Unknown));
+    noteDeclared(A);
+    return nullptr;
+  }
   if (A.NotConstant &&
       (A.BoundTemporary ||
        (A.Static && A.Static->Ty->isReference() && A.Static->Object &&
@@ -589,12 +667,22 @@ bool Interp::outermost(Pointer &P) {
   while (!P.Path.empty()) {
     Pointer Up = P;
     Up.Path.pop_back();
-    Cell *Outer = navigate(Up, false, "uses");
+    Cell *Outer = use(Up, "uses");
     if (!Outer)
       return false;
     if (!isBaseStep(*Outer, P.Path.back()))
       break;
     P = Up;
+  }
+  // What a reference or 'this' is bound to may be a base of an object of
+  // a class derived from its type.
+  if (P.Path.empty() && P.Alloc && !P.Fn &&
+      Allocs[P.Alloc].isUnknownIdentity()) {
+    fail("needs the class of the whole object " + Allocs[P.Alloc].Name +
+         " is a part of, and which object that is is not known while "
+         "compiling");
+    noteDeclared(Allocs[P.Alloc]);
+    return false;
   }
   return true;
 }
@@ -700,6 +788,34 @@ Cell *Interp::arrayOf(const Pointer &P, uint32_t &Index) {
     return nullptr;
   Index = P.Path.back();
   return C;
+}
+
+bool Interp::sameAddress(const Pointer &L, const Pointer &R) {
+  if (L.isNull() || R.isNull() || L.Fn || R.Fn || L.Alloc != R.Alloc ||
+      L.PastEnd || R.PastEnd)
+    return false;
+  size_t K = 0;
+  while (K < L.Path.size() && K < R.Path.size() && L.Path[K] == R.Path[K])
+    ++K;
+  if (K == L.Path.size() || K == R.Path.size())
+    return false;
+  Pointer Prefix = L;
+  Prefix.Path.resize(K);
+  const Cell *U = cellAt(Prefix);
+  if (!U || U->K != Cell::Record || !U->Ty->getRecordDecl()->isUnion())
+    return false;
+  // The rest: from the member into element 0 of arrays only.
+  auto AtStart = [&](const Pointer &P) {
+    const Cell *C = U;
+    for (size_t I = K; I != P.Path.size(); ++I) {
+      if (C->K == Cell::Scalar || P.Path[I] >= C->Elems.size() ||
+          (I != K && (C->K != Cell::Array || P.Path[I] != 0)))
+        return false;
+      C = &C->Elems[P.Path[I]];
+    }
+    return true;
+  };
+  return AtStart(L) && AtStart(R);
 }
 
 bool Interp::offset(const Pointer &P, int64_t N, Pointer &Out) {
@@ -910,6 +1026,7 @@ bool Interp::globalAlloc(const VarDecl *V, uint32_t &Id) {
     if (!V->isConstexpr()) {
       // A constinit variable: an object, but the program can change it.
       Allocs[Id].NotConstant = V;
+      Allocs[Id].Root = makeCell(T.withoutConst());
       return true;
     }
     if (!Value && V->getState() == VarDecl::Checking && T) {
@@ -953,6 +1070,7 @@ bool Interp::staticAlloc(const StaticLocalRef &S, uint32_t &Id) {
       (S.Ty->isReference() && S.Object && !S.Object.isConst()) ||
       !fromConstValue(S.Init, T, C)) {
     Allocs[Id].NotConstant = S.Var;
+    Allocs[Id].Root = makeCell(T);
     return true;
   }
   Allocs[Id].Root = std::move(C);
@@ -977,6 +1095,7 @@ bool Interp::temporaryAlloc(const VarDecl *V, uint32_t &Id) {
   // [expr.const], "usable in constant expressions").
   if (T && !T.isConst()) {
     Allocs[Id].NotConstant = V;
+    Allocs[Id].Root = makeCell(T);
     return true;
   }
   if (!T || !fromConstValue(V->getTemporaryValue(), T.withoutConst(), C)) {
@@ -1026,6 +1145,21 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
     C->Digits = Ctx.copyString(Bytes);
     C->Int64 = V.P.Path[0];
     return C;
+  }
+  if (A.Unknown && A.Unknown->TheKind == UnknownRef::Object) {
+    bool Param = llvm::isa<ParamDecl>(A.Unknown->D);
+    fail("gives the address of " + describe(V.P) +
+         (Param ? ", a parameter" : ", a local variable") +
+         ": an address that is a constant has to be of an object that lives "
+         "as long as the program" +
+         (Param ? "" : "; 'static' makes it one"));
+    noteDeclared(A);
+    return nullptr;
+  }
+  if (A.Unknown) {
+    fail("gives the address of " + describe(V.P) + whyUnknown(*A.Unknown));
+    noteDeclared(A);
+    return nullptr;
   }
   // An object that lives as long as the program.
   if (A.Var || A.Static) {
@@ -1297,6 +1431,20 @@ bool Interp::compare(Op O, const RValue &L, const RValue &R, QualType T,
     }
   } else if (L.K == RValue::Ptr) {
     if (O == Op::Eq || O == Op::Ne) {
+      // What a reference or 'this' is bound to may be any object, or a
+      // part of one.
+      auto Unknown = [&](const Pointer &P) {
+        return P.Alloc && !P.Fn && Allocs[P.Alloc].isUnknownIdentity();
+      };
+      if (L.P.Alloc != R.P.Alloc && (Unknown(L.P) || Unknown(R.P))) {
+        fail("compares the address of " + describe(L.P) + " with " +
+             (R.P.isNull() ? std::string("nullptr")
+                           : "the address of " + describe(R.P)) +
+             ", and whether they are the same object is not known while "
+             "compiling");
+        noteDeclared(Allocs[Unknown(L.P) ? L.P.Alloc : R.P.Alloc]);
+        return false;
+      }
       // One past the end of an object may or may not be where another
       // object starts: C++ leaves the answer open, so it is no constant.
       if (L.P.Alloc != R.P.Alloc && !L.P.isNull() && !R.P.isNull() &&
@@ -1309,19 +1457,55 @@ bool Interp::compare(Op O, const RValue &L, const RValue &R, QualType T,
                     " with the address of another object, and C++ leaves "
                     "open whether they are equal");
       }
-      Result = (L.P == R.P) == (O == Op::Eq);
+      Result = (L.P == R.P || sameAddress(L.P, R.P)) == (O == Op::Eq);
     } else {
-      // Only positions in one array are ordered.
-      uint32_t LI = 0, RI = 0;
-      Pointer LP = L.P, RP = R.P;
-      bool LArray = arrayOf(LP, LI), RArray = arrayOf(RP, RI);
-      LP.Path.pop_back_n(LArray ? 1 : 0);
-      RP.Path.pop_back_n(RArray ? 1 : 0);
-      if (L.P.isNull() || R.P.isNull() || LP.Alloc != RP.Alloc ||
-          LP.Path != RP.Path || LArray != RArray)
+      // Ordered as C++ [expr.rel] says: elements of one array by index;
+      // members of one object (not a union), and anything in them, by the
+      // order the members are declared in, unless a member takes no
+      // space; an object before one past its end. Anything else, bases
+      // included, has no order C++ promises.
+      auto Unordered = [&] {
         return fail("compares the order of pointers to different objects, "
                     "which is not known while compiling");
-      uint64_t A = LArray ? LI : L.P.PastEnd, B = RArray ? RI : R.P.PastEnd;
+      };
+      const Pointer &LP = L.P, &RP = R.P;
+      if (LP.isNull() || RP.isNull() || LP.Fn || RP.Fn ||
+          LP.Alloc != RP.Alloc)
+        return Unordered();
+      size_t K = 0;
+      while (K < LP.Path.size() && K < RP.Path.size() &&
+             LP.Path[K] == RP.Path[K])
+        ++K;
+      uint64_t A = 0, B = 0;
+      if (sameAddress(LP, RP)) {
+        // Equal: neither is before the other.
+      } else if (K == LP.Path.size() && K == RP.Path.size()) {
+        A = LP.PastEnd;
+        B = RP.PastEnd;
+      } else if (K < LP.Path.size() && K < RP.Path.size()) {
+        Pointer Prefix = LP;
+        Prefix.Path.resize(K);
+        Prefix.PastEnd = false;
+        const Cell *C = cellAt(Prefix);
+        if (!C || C->K == Cell::Scalar)
+          return Unordered();
+        A = LP.Path[K];
+        B = RP.Path[K];
+        if (C->K == Cell::Record) {
+          const RecordDecl *Rec = C->Ty->getRecordDecl();
+          llvm::ArrayRef<FieldDecl *> Fields = Rec->getFields();
+          auto IsMember = [&](uint64_t I) {
+            if (I >= Fields.size() || Fields[I]->isBase())
+              return false;
+            const FieldDecl *M = Fields[I];
+            return !(M->isNoUniqueAddress() && isEmptyClass(M->getType()));
+          };
+          if (Rec->isUnion() || !IsMember(A) || !IsMember(B))
+            return Unordered();
+        }
+      } else {
+        return Unordered();
+      }
       switch (O) {
       case Op::Lt: Result = A < B; break;
       case Op::Gt: Result = A > B; break;
@@ -1578,7 +1762,7 @@ bool Interp::checkThis(const FunctionDecl *Callee,
   std::string Act = Callee->isDestructor()
                         ? std::string("destroys")
                         : "calls '" + nameOf(Callee) + "' on";
-  return navigate(Args[This].P, /*Write=*/false, Act) != nullptr;
+  return use(Args[This].P, Act) != nullptr;
 }
 
 bool Interp::readText(Pointer P, std::optional<uint64_t> Length,
@@ -1613,7 +1797,7 @@ bool Interp::withinLifetime(const Pointer &P, bool &Within) {
     return fail("asks 'std::is_within_lifetime' about a null pointer");
   Allocation &A = Allocs[P.Alloc];
   // What a constant cannot use at all is an error, as for any use.
-  if (A.NotConstant || A.Pending)
+  if (A.isOpaque() || A.Pending)
     return navigate(P, /*Write=*/false, "asks about") != nullptr;
   if (!A.Alive)
     return true;
@@ -1681,6 +1865,15 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
       return fail("calls a virtual function without an object");
     if (Args[This].P.isNull())
       return fail("calls '" + nameOf(Callee) + "' through a null pointer");
+    // C++ [expr.const]: the class of an object the computation did not
+    // make is not known, whatever its type says.
+    if (!Args[This].P.Fn && Allocs[Args[This].P.Alloc].isOpaque()) {
+      fail("calls virtual function '" + nameOf(Callee) + "' on " +
+           describe(Args[This].P) +
+           ", and which class that object is is not known while compiling");
+      noteDeclared(Allocs[Args[This].P.Alloc]);
+      return false;
+    }
     if (!dispatch(Callee, Args[This].P))
       return false;
   }
@@ -1849,6 +2042,27 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     Out = RValue::pointer(P);
     return true;
   }
+  case Op::Unknown: {
+    const UnknownRef &U = F.getUnknown(I.A);
+    auto [It, New] = Unknowns.try_emplace({U.D, int(U.TheKind)}, 0);
+    if (New) {
+      std::string Name;
+      if (U.TheKind == UnknownRef::This)
+        Name = U.Ty->getRecordDecl()->getClosure() ? "the lambda's object"
+                                                   : "'*this'";
+      else if (U.TheKind == UnknownRef::Reference)
+        Name = "the object '" + U.D->getName().str() + "' refers to";
+      else
+        Name = "'" + U.D->getName().str() + "'";
+      It->second = allocate(Allocation::Constant, makeCell(U.Ty), Name,
+                            U.D ? U.D->getNameLoc() : llvm::SMLoc());
+      Allocs[It->second].Unknown = &U;
+    }
+    Pointer P;
+    P.Alloc = It->second;
+    Out = RValue::pointer(P);
+    return true;
+  }
   case Op::Static: {
     Pointer P;
     if (!staticAlloc(F.getStatic(I.A), P.Alloc))
@@ -1988,6 +2202,14 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
   }
   case Op::Outer: {
     Pointer P = R[I.A].P;
+    if (P.Path.empty() && P.Alloc && !P.Fn &&
+        Allocs[P.Alloc].isUnknownIdentity()) {
+      fail("casts " + Allocs[P.Alloc].Name + " to a class derived from its "
+           "type, and whether it is a part of an object of that class is "
+           "not known while compiling");
+      noteDeclared(Allocs[P.Alloc]);
+      return false;
+    }
     if (P.Path.empty() || P.Path.back() != I.B)
       return fail("casts a pointer to a base to the class around it, and "
                   "the object is not part of one");
@@ -1995,6 +2217,10 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     Out = RValue::pointer(P);
     return true;
   }
+  case Op::Reinterpret:
+    return fail("converts a pointer with 'reinterpret_cast', which code that "
+                "runs while compiling cannot do: the object it points to "
+                "would be used as one of another type");
   case Op::CompleteObject: {
     Pointer P = R[I.A].P;
     if (P.isNull()) {
@@ -2011,7 +2237,7 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     const Pointer &P = R[I.A].P;
     if (P.isNull())
       return fail("finds a virtual base through a null pointer");
-    if (!navigate(P, /*Write=*/false, "finds a virtual base of"))
+    if (!use(P, "finds a virtual base of"))
       return false;
     Pointer In;
     const FieldDecl *M = T->getRecordDecl()->getFields()[I.B];

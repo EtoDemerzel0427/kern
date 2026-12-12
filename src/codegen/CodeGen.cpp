@@ -1321,6 +1321,9 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   case Op::LocalConst:
     llvm_unreachable("a local constant outside a constant expression "
                      "(kir::verify)");
+  case Op::Unknown:
+    llvm_unreachable("an unknown object outside a constant expression "
+                     "(kir::verify)");
   case Op::Static:
     return getStatic(F.getStatic(I.A));
   case Op::ConstObject:
@@ -1388,6 +1391,8 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     }
     return B.CreateStructGEP(baseType(R), A, Element, Field->getName());
   }
+  case Op::Reinterpret: // pointers have no types in LLVM
+    return A;
   case Op::CompleteObject: {
     // The word before the first function of the table says how far the
     // object starts before the pointer to the table, at offset 0.

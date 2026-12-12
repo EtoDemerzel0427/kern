@@ -1,0 +1,54 @@
+// Objects of the code around a constant expression (spec §10, C++23
+// P2280): their values are not known while compiling, but their types,
+// members and member functions that do not read them are. Same output as
+// gcc 16; clang 23 does not yet allow 'this' in Grid::room (P2280 does).
+// Members are ordered as declared and members of a union start at the
+// same address, while compiling as in the program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK: 4 7 42 7
+// CHECK-NEXT: 1 1 1 1 0 0
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+struct Grid {
+    std::array<int32_t, 4> cells{};
+    int32_t used = 0;
+    consteval int32_t capacity() const { return 4; }
+    constexpr size_t width() const { return cells.size(); }
+    int32_t room() {
+        // 'this' as the object of member calls: only its type is used.
+        constexpr int32_t cap = capacity();
+        constexpr size_t w = width();
+        return cap - used + int32_t(w);
+    }
+};
+template <size_t N> struct Tag { static constexpr size_t value = N; };
+// The size of what a reference parameter is bound to, as a template argument.
+size_t tagged(const std::array<int32_t, 7>& a) { return Tag<a.size()>::value; }
+struct Pair { int32_t first; int32_t second; };
+union Bits { int32_t i; int32_t j; };
+int32_t main() {
+    Grid g;
+    g.used = 1;
+    // A consteval member function called on an object of the program.
+    int32_t cap = g.capacity();
+    int32_t base = 10;
+    base += 1;
+    // A lambda with captures, called while compiling: it does not read them.
+    auto twice = [base](int32_t x) { return x * 2; };
+    constexpr int32_t t = twice(21);
+    std::array<int32_t, 7> a{};
+    Pair p{1, 2};
+    // Members are ordered as they are declared; members of a union start
+    // at the same address. The same answers while compiling as when the
+    // program runs.
+    constexpr bool ordered = &p.first < &p.second;
+    Bits b{};
+    b.i = 1;
+    constexpr bool same = &b.i == &b.j;
+    constexpr bool before = &b.i < &b.j;
+    printf(c"%d %d %d %zu\n", cap, g.room(), t, tagged(a));
+    printf(c"%d %d %d %d %d %d\n", ordered, &p.first < &p.second, same,
+           &b.i == &b.j, before, &b.i < &b.j);
+    return 0;
+}

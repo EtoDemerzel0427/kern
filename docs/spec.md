@@ -325,7 +325,7 @@ class Log { public: static constinit int32_t lines = 0; };
 ```
 
 - 第一个值的规则和常量完全一样：编译时算出来，能写的值也一样。程序开始时它就已经是这个值，`main` 之前不运行任何代码，没有初始化顺序问题。必须有初始值，`constinit int32_t x{};` 是零。
-- 它是变量，不是常量，和 C++ 一样：类型不带 `const`，可以赋值、取地址、绑到 `T&` 上；**不能用在需要常量的地方**（`constexpr` 的初始值、`static_assert`、模板实参、另一个 `constinit` 的初始值），报错时指出是哪个 `constinit` 变量。编译器也不会把它当成已知值折叠，每次都从内存读。
+- 它是变量，不是常量，和 C++ 一样：类型不带 `const`，可以赋值、取地址、绑到 `T&` 上；**不能用在需要常量的地方**（`constexpr` 的初始值、`static_assert`、模板实参、另一个 `constinit` 的初始值），报错时指出是哪个 `constinit` 变量。在常量里可以用它的地址，可以在它上面调用不读它的成员函数（`g.capacity()`），读它、写它、通过它调用虚函数报错，和 C++ 一样（§10）。编译器也不会把它当成已知值折叠，每次都从内存读。
 - 整个程序只有一个对象：每个用到它的模块都放一份（`linkonce_odr global`，可写的数据段），链接器留一份，和 C++ 的 `inline` 变量一样。几个模块改的是同一个对象（`test/modules/constinit.kn`）。改了初始值，用到它的模块重编。
 - 不能用在普通的局部变量（函数里要写 `static constinit`，见下面）、非静态数据成员、函数上，`constexpr constinit` 也不行，都报错并说明。
 - 没有加锁：多个线程同时改它是数据竞争，和 C++ 一样。
@@ -1783,9 +1783,9 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 
 - `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。命名空间作用域的 `constexpr` 常量和 `constinit` 变量见 §3.3。`constexpr` 可以写在普通函数、成员函数（包括 `static`、`virtual` 的）、构造函数、析构函数、函数模板上；一个函数的每个声明都要写或者都不写 `constexpr`，`main` 不能是 `constexpr`。
 - 需要常量的地方（`static_assert`、`constexpr` 变量、`constinit` 变量的第一个值、模板实参、`case`、`if constexpr`）都可以调用 `constexpr` 函数：`static_assert(fib(10) == 55);`、`std::array<int32_t, square(4)>`。运行时会终止程序的运算（除以零、移位超出位宽）在编译期没有值，用在需要常量的地方会报错。溢出按回绕算，和运行时一样；浮点数转整数也和运行时一样饱和（NaN 是 0）。
-- 编译期调用：函数要写 `constexpr` 才能在常量里调用，和 C++ 一样。lambda、编译器生成的特殊成员函数和 `= default` 的不用写。函数体里能写什么一次放开：除了 I/O 和 `reinterpret_cast`，运行时能写的都能写，不需要像 C++ 那样每个标准版本放宽一点限制。**只看实际执行到的代码**（C++23 P2448 的做法）：`constexpr` 函数里有 `puts`，只要这次没执行到，就照样能在编译期算；执行到了才报错。
+- 编译期调用：函数要写 `constexpr` 才能在常量里调用，和 C++ 一样。lambda、编译器生成的特殊成员函数和 `= default` 的不用写。函数体里能写什么一次放开：除了 I/O 和指针之间的 `reinterpret_cast`（KIR 里是一条 `reinterpret` 指令，程序里什么都不做，解释器执行到它报错，和 clang 一样），运行时能写的都能写，不需要像 C++ 那样每个标准版本放宽一点限制。**只看实际执行到的代码**（C++23 P2448 的做法）：`constexpr` 函数里有 `puts`，只要这次没执行到，就照样能在编译期算；执行到了才报错。
 - 怎么算：先把常量表达式变成 KIR，再由解释器执行（`src/kir/Interp.cpp`）。解释器里的内存是带类型的对象，所以读未初始化的值、越界、用生命周期已经结束的对象、读不是当前成员的联合体成员、用空指针、分配了不释放，都能查出来并报错。和 clang 一样有上限：`-fconstexpr-steps=N`（默认 1048576，按进入的基本块计数）、`-fconstexpr-depth=N`（调用深度，默认 512）。报错指出停在哪里，并列出所在的每一层调用（"in the call 'fib(3)'"），多于 `-fconstexpr-backtrace-limit=N`（默认 10，0 是全部）层时省略中间的。
-- 生命期和 C++ 一样（[basic.life]）：局部变量到作用域结束为止，临时对象到完整表达式结束为止，绑到局部引用上的临时对象（包括 `const int32_t& r = 5;`、`const int32_t& m = make().b;`）和引用一样长。循环每转一圈，里面的变量都是新的对象。之后再经由留下来的地址去读写，报"reads 'x' after its lifetime ended"，并指出变量在哪里声明、临时对象在哪里创建。常量的值不能是指向这次计算里的局部变量的地址。比较"某个对象末尾之后的地址"和另一个对象的地址是否相等，C++ 没有规定结果，所以也报错（`test/sema/constexpr-lifetime.kn`）。
+- 生命期和 C++ 一样（[basic.life]）：局部变量到作用域结束为止，临时对象到完整表达式结束为止，绑到局部引用上的临时对象（包括 `const int32_t& r = 5;`、`const int32_t& m = make().b;`）和引用一样长。循环每转一圈，里面的变量都是新的对象。之后再经由留下来的地址去读写，报"reads 'x' after its lifetime ended"，并指出变量在哪里声明、临时对象在哪里创建。常量的值不能是指向这次计算里的局部变量的地址。比较"某个对象末尾之后的地址"和另一个对象的地址是否相等，C++ 没有规定结果，所以也报错（`test/sema/constexpr-lifetime.kn`）。指针的大小比较照 C++ [expr.rel]：同一个数组里按下标；同一个对象（不是 union）的成员和其中的东西按成员声明的先后，不占空间的成员除外；对象在它末尾之后的地址前面；别的（包括不同的基类、不同的对象）C++ 没有规定，报错。union 的成员从同一个地址开始，`&u.a == &u.b` 是 `true`，和运行时一样（`test/codegen/run-unknown-references.kn`）。
 - 一个常量出错不影响别的：算不出值的常量照样有类型，`static_assert` 失败也不破坏语法树，所以后面的常量照样计算、照样报错，一次能看到所有这类错误（`test/sema/constexpr-eval-errors.kn`）。程序里有别的错误（类型不对、名字找不到）时也照样计算，和 C++ 一样：没有错误的函数体照样变成 KIR、照样执行，`static_assert` 照样报失败，常量照样有值。不执行的只有"不完整"的代码：函数体自己有错误；解析器读不懂、丢掉了其中一部分的函数体；用到了被错误弄坏的东西，比如成员类型写错的类（解析器丢掉了那个成员，这个类就不是写出来的样子，不能布局也不能构造）、签名有错的函数。语义分析在报过一个错误之后不再为它引起的连带问题报错，所以这种代码自己可能没有错误，要单独认出来：表达式没有类型、类型里有坏掉的类、转换的目标是坏掉的类，都算；构造函数和析构函数还要看整个类，因为它们会经过默认成员初始值和成员的析构函数。执行到这样的函数时报 "calls 'f', which cannot run until the errors in it, or in what it uses, are fixed"。同样的程序，gcc 对这一处不报，clang 报"控制流到达了函数末尾"，指的是它替换进去的错误表达式（`test/sema/constexpr-other-errors.kn`、`test/sema/constexpr-body-errors.kn`）。
 - 函数指针和 lambda 在编译期都能用：经由指针调用、比较、lambda 转成函数指针、捕获（引用捕获的是地址，变量结束后再用报错）、泛型和递归的 lambda；常量的值可以是函数指针（§3.1），可以在常量、`static_assert` 和枚举的值里直接写 lambda（§6.1）。经由指针调用不是 `constexpr` 的函数、调用空指针，和 clang 一样报错（`test/codegen/run-constexpr-lambda.kn`、`test/sema/constexpr-lambda.kn`）。
 - 函数里的 `constexpr` 局部变量，值在编译时算出，运行时直接存这个值，不再调用一遍。类类型的值在只读数据段里放一份（`__const.<函数>.<变量>`，和 clang 一样），执行到声明时拷贝进变量；变量不在运行时析构，它在编译时已经析构过。KIR 里这是 `constobject` 指令，函数模板的每个实例各有自己的值。
@@ -1813,9 +1813,14 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
   - 生成代码时跳过立即函数。死掉的 `if consteval` 编译期分支里对它的调用生成 `llvm.trap`，取地址生成空指针，这些分支在程序里不会执行（`nm` 看不到立即函数）。
   - 跨模块：调用另一个模块的 `consteval` 函数，调用方在编译期执行它，依赖它的 `run:` 哈希（§2.4），改它的函数体或它用到的常量会重新编译调用方，只调用那个模块别的函数的模块不重新编译（`test/modules/consteval-run.kn`）。
   - 和 C++ 的差别：默认实参里的立即调用在函数声明处算一次，而不是在每个调用处。Kern 没有 `std::source_location`，所以值总是一样的，差别只在报错的位置（在声明处），以及没人调用的函数的默认实参也会检查。
-  - 弱点：Kern 还没有实现 P2280（C++23，编译期可以用不知道值的引用和 `this`，只要不读它的值）。所以在程序里的对象上调用非静态的 `consteval` 成员函数，或者调用带捕获的 lambda 变成的立即函数，Kern 报错，clang 接受（不读对象时）。静态成员函数通过对象调用（`obj.f()`）不算，Kern 不求对象的值。
   - 测试：`test/sema/consteval.kn`（和 clang 拒绝同样 14 处）、`test/codegen/run-consteval.kn`（格式串检查、隐式调用、P2564，-O0 和 -O2，生成的代码里没有立即函数）、`test/codegen/run-consteval-virtual.kn`、`test/sema/if-consteval.kn`、`test/modules/consteval-run.kn`。
-- 报"不是常量"时说出原因：参数和局部变量说 "'n' is a parameter, which only exists when the function is called"、"'x' is a variable of the program, which only exists when it runs"，并指出声明的地方，和 clang 的 "read of non-const variable" 相当。
+- **常量里可以用程序里的对象，只要不用它的值**，和 C++23 一样（P2280，C++ 当作缺陷修正，适用于所有版本）。函数里的常量表达式可以写参数、局部变量、引用绑定的对象和 `this`：取成员、在上面调用不读它的成员函数、取地址、绑引用都行，比如引用参数 `const std::array<int32_t, 7>& a` 的 `a.size()` 可以做模板实参，`consteval` 成员函数可以在程序里的对象上调用，带捕获的 lambda 只要不读捕获的值就能在编译期调用。解释器里它们是"不知道值的对象"（KIR 的 `unknown` 指令）：结构和类型都在，值不在。
+  - 报错，并说出是哪个对象、为什么不知道：读它（"computing it reads 'n', a parameter, which only exists when the function is called"；引用说 "the object 'r' refers to, which is only known when the function is called"；还有 `'*this'`）、写它、给出它的地址做常量的值、通过它调用虚函数（它真正是哪个类不知道，C++ 规定的；对 `final` 类和局部变量也一样，clang 同样报错，gcc 不报）、把引用或 `this` 绑定的对象转成派生类、找它的虚基类。
+  - 地址比较：同一个对象里的照常比较（`&s.v == &s.v`、`&s.v < &s.arr[0]`）；引用或 `this` 绑定的对象可能是任何一个对象，和别的对象、和 `nullptr` 比较报错。按值的参数和局部变量是确定的对象，可以和别的对象比较。这些和 clang 一致；gcc 更严，同一个对象里的比较也报错。
+  - 和 clang 的差别：在不是 `constexpr` 的成员函数里，常量表达式通过 `this` 调用成员函数（`constexpr int32_t c = capacity();`），P2280 允许，gcc 接受，Kern 接受；clang 23 还不接受。
+  - 指针参数不在 P2280 里：`p->k()` 要读 `p` 的值，报错，和 C++ 一样。
+  - 测试：`test/sema/unknown-references.kn`（除上面那一处，和 clang 拒绝同样的地方）、`test/codegen/run-unknown-references.kn`（输出和 gcc 相同，-O0 和 -O2）。
+- 报"不是常量"时说出原因：参数和局部变量说 "computing it reads 'n', a parameter, which only exists when the function is called"、"a variable of the program, which only exists when it runs"，并指出声明的地方，和 clang 的 "read of variable whose value is not known" 相当。
 
 ---
 

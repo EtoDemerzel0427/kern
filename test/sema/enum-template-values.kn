@@ -28,7 +28,7 @@ int32_t f(Color c) {
     Tagged<Color> d{1};
     // CHECK-DAG: :[[@LINE-1]]:12: error: template parameter 'C' of 'Tagged' is a value of type 'Color', but a type was given
     Tagged<c> e{1};
-    // CHECK-DAG: :[[@LINE-1]]:12: error: a template argument has to be a constant, and 'c' is a parameter, which only exists when the function is called
+    // CHECK-DAG: :[[@LINE-1]]:12: error: a template argument has to be a constant, and computing it reads 'c', a parameter, which only exists when the function is called
     Tagged<Color::Purple> g{1};
     // CHECK-DAG: :[[@LINE-1]]:19: error: 'Color' has no name 'Purple'
     Tagged<Color::Blue> other = ok;

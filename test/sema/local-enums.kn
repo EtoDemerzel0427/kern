@@ -21,7 +21,7 @@ int32_t f(Color c, int32_t n) {
     enum class Dup { X, X };
 // CHECK-DAG: :[[@LINE-1]]:25: error: 'Dup' has a name 'X' already
     enum class Own { P = n };
-// CHECK-DAG: :[[@LINE-1]]:26: error: the value of a name of an enum has to be a constant, and 'n' is a parameter, which only exists when the function is called
+// CHECK-DAG: :[[@LINE-1]]:26: error: the value of a name of an enum has to be a constant, and computing it reads 'n', a parameter, which only exists when the function is called
     Kind k = Kind::A;
     int32_t m = k;
 // CHECK-DAG: :[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'Kind'

@@ -56,30 +56,32 @@ int32_t main() { return 0; }
 // CHECK-DAG: {{.*}}consteval.kn:20:28: note: 'V::f' is declared here
 // CHECK-DAG: {{.*}}consteval.kn:24:19: error: 'later' is declared 'consteval' before; this declaration has to say 'consteval' too
 // CHECK-DAG: {{.*}}consteval.kn:23:19: note: the first declaration is here
-// CHECK-DAG: {{.*}}consteval.kn:5:20: error: the value of this call of consteval 'sq' has to be a constant, and 'n' is a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:5:17: error: the value of this call of consteval 'sq' has to be a constant, and computing it reads 'n', a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:5:20: note: the computation stops here
 // CHECK-DAG: {{.*}}consteval.kn:4:25: note: 'n' is declared here
-// CHECK-DAG: {{.*}}consteval.kn:5:17: note: in this call, which is computed while compiling
 // CHECK-DAG: {{.*}}consteval.kn:6:17: error: the value of this call of consteval 'sq' has to be a constant, and computing it uses 'g', whose value is not a constant: the program can change it
 // CHECK-DAG: {{.*}}consteval.kn:6:20: note: the computation stops here
 // CHECK-DAG: {{.*}}consteval.kn:2:19: note: 'g' is declared here
 // CHECK-DAG: {{.*}}consteval.kn:7:12: error: 'sq' is consteval: it has no code in the program, so outside code that runs while compiling it can only be called, and its address cannot be taken
 // CHECK-DAG: {{.*}}consteval.kn:1:19: note: 'sq' is declared consteval here
-// CHECK-DAG: {{.*}}consteval.kn:8:23: error: the value of this call of consteval 'sq' has to be a constant, and 'n' is a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:8:17: error: the value of this call of consteval 'sq' has to be a constant, and computing it reads 'n', a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:8:23: note: the computation stops here
 // CHECK-DAG: {{.*}}consteval.kn:4:25: note: 'n' is declared here
-// CHECK-DAG: {{.*}}consteval.kn:8:17: note: in this call, which is computed while compiling
-// CHECK-DAG: {{.*}}consteval.kn:12:48: error: the value of this call of consteval 'sq' has to be a constant, and 'x' is a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:12:45: error: the value of this call of consteval 'sq' has to be a constant, and computing it reads 'x', a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:12:48: note: the computation stops here
 // CHECK-DAG: {{.*}}consteval.kn:12:33: note: 'x' is declared here
-// CHECK-DAG: {{.*}}consteval.kn:12:45: note: in this call, which is computed while compiling
-// CHECK-DAG: {{.*}}consteval.kn:14:40: error: the value of this call of 'tw', an immediate function, has to be a constant, and 'n' is a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:14:37: error: the value of this call of 'tw', an immediate function, has to be a constant, and computing it reads 'n', a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:14:40: note: the computation stops here
 // CHECK-DAG: {{.*}}consteval.kn:14:25: note: 'n' is declared here
-// CHECK-DAG: {{.*}}consteval.kn:14:37: note: in this call, which is computed while compiling
 // CHECK-DAG: {{.*}}consteval.kn:13:52: note: 'tw' is an immediate function because of this: it needs 'sq' with what is only known when it is called (C++23 P2564)
 // CHECK-DAG: {{.*}}consteval.kn:1:19: note: 'sq' is declared consteval here
 // CHECK-DAG: {{.*}}consteval.kn:17:26: error: this call of consteval 'give' gives the address of 'sq', which is immediate: it has no code in the program, so its address cannot be used when the program runs
-// CHECK-DAG: {{.*}}consteval.kn:31:36: error: the value of this call of consteval 'Seed' has to be a constant, and 'n' is a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:31:31: error: the value of this call of consteval 'Seed' has to be a constant, and computing it reads 'n', a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:31:36: note: the computation stops here
 // CHECK-DAG: {{.*}}consteval.kn:31:19: note: 'n' is declared here
-// CHECK-DAG: {{.*}}consteval.kn:31:31: note: in this call, which is computed while compiling
-// CHECK-DAG: {{.*}}consteval.kn:40:31: error: the value of this copy by consteval 'Cp' has to be a constant, and 'c' is a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:40:31: error: the value of this copy by consteval 'Cp' has to be a constant, and computing it reads a part of 'c', a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:38:35: note: the computation stops here
 // CHECK-DAG: {{.*}}consteval.kn:40:19: note: 'c' is declared here
-// CHECK-DAG: {{.*}}consteval.kn:43:44: error: the value of this conversion by consteval 'Ip' has to be a constant, and 'n' is a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}consteval.kn:40:31: note: in the call 'Cp::Cp('c')'
+// CHECK-DAG: {{.*}}consteval.kn:43:44: error: the value of this conversion by consteval 'Ip' has to be a constant, and computing it reads 'n', a parameter, which only exists when the function is called
 // CHECK-DAG: {{.*}}consteval.kn:43:26: note: 'n' is declared here

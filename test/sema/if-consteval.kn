@@ -24,22 +24,19 @@ int32_t braces(int32_t x) {
 // call in code of the program is computed while compiling, and p has no
 // value then.
 bool in_program(int32_t* p) { return std::is_within_lifetime(p); }
-// CHECK-DAG: :[[@LINE-1]]:62: error: the value of this call of 'std::is_within_lifetime', which is consteval, has to be a constant, and 'p' is a parameter, which only exists when the function is called
-// CHECK-DAG: :[[@LINE-2]]:38: note: in this call, which is computed while compiling
+// CHECK-DAG: :[[@LINE-1]]:38: error: the value of this call of 'std::is_within_lifetime', which is consteval, has to be a constant, and computing it reads 'p', a parameter, which only exists when the function is called
 constexpr bool other_branch(int32_t* p) {
     if consteval {
         return true;
     } else {
         return std::is_within_lifetime(p);
-        // CHECK-DAG: :[[@LINE-1]]:40: error: the value of this call of 'std::is_within_lifetime', which is consteval, has to be a constant, and 'p' is a parameter, which only exists when the function is called
-        // CHECK-DAG: :[[@LINE-2]]:16: note: in this call, which is computed while compiling
+        // CHECK-DAG: :[[@LINE-1]]:16: error: the value of this call of 'std::is_within_lifetime', which is consteval, has to be a constant, and computing it reads 'p', a parameter, which only exists when the function is called
     }
 }
 constexpr bool negated(int32_t* p) {
     if !consteval {
         return std::is_within_lifetime(p);
-        // CHECK-DAG: :[[@LINE-1]]:40: error: the value of this call of 'std::is_within_lifetime', which is consteval, has to be a constant, and 'p' is a parameter, which only exists when the function is called
-        // CHECK-DAG: :[[@LINE-2]]:16: note: in this call, which is computed while compiling
+        // CHECK-DAG: :[[@LINE-1]]:16: error: the value of this call of 'std::is_within_lifetime', which is consteval, has to be a constant, and computing it reads 'p', a parameter, which only exists when the function is called
     }
     return false;
 }
@@ -59,9 +56,8 @@ bool lambda_in_program() {
     auto ask = [](int32_t* p) { return std::is_within_lifetime(p); };
     int32_t x = 0;
     return ask(&x);
-    // CHECK-DAG: :[[@LINE-1]]:17: error: the value of this call of the lambda's 'operator()', an immediate function, has to be a constant, and 'x' is a variable of the program, which only exists when it runs
-    // CHECK-DAG: :[[@LINE-2]]:12: note: in this call, which is computed while compiling
-    // CHECK-DAG: :[[@LINE-5]]:40: note: the lambda's 'operator()' is an immediate function because of this: it needs 'std::is_within_lifetime' with what is only known when it is called (C++23 P2564)
+    // CHECK-DAG: :[[@LINE-1]]:12: error: the value of this call of the lambda's 'operator()', an immediate function, has to be a constant, and computing it asks about 'x', a variable of the program, which only exists when it runs
+    // CHECK-DAG: :[[@LINE-4]]:40: note: the lambda's 'operator()' is an immediate function because of this: it needs 'std::is_within_lifetime' with what is only known when it is called (C++23 P2564)
 }
 constexpr bool not_a_pointer() {
     if consteval {

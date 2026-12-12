@@ -1,0 +1,123 @@
+import std;
+struct S {
+  int32_t v = 1;
+  std::array<int32_t, 3> arr{};
+  constexpr int32_t k() const { return 7; }
+  constexpr int32_t read() const { return v; }
+  constexpr const S* self() const { return this; }
+  virtual constexpr int32_t virt() const { return 2; }
+  consteval int32_t cm() const { return 3; }
+  static constexpr int32_t st() { return 4; }
+  int32_t f();
+  int32_t g() const;
+};
+struct D final : S { constexpr int32_t virt() const override { return 5; } };
+union U { int32_t a; float f; constexpr int32_t k() const { return 1; } };
+constinit S gs{};
+constexpr size_t size_of(const std::array<int32_t, 3>& a) { return a.size(); }
+constexpr int32_t set(S& s) { s.v = 3; return 1; }
+int32_t S::f() {
+  constexpr int32_t a = k();
+  return a;
+}
+int32_t S::g() const {
+  constexpr int32_t b = read();
+  return b;
+}
+void params(const std::array<int32_t, 3>& r, std::array<int32_t, 3> byval, S& s, S& t,
+            const S* p, int32_t& ir, int32_t& jr, int32_t i, const U& u) {
+  S local{};
+  static_assert(r.size() == 3);
+  static_assert(byval.size() == 3);
+  static_assert(size_of(r) == 3);
+  static_assert(s.k() == 7 && s.cm() == 3 && s.st() == 4);
+  int32_t n = s.cm();
+  static_assert(s.arr.size() == 3 && u.k() == 1 && gs.k() == 7);
+  static_assert(&ir == &ir && &s.v == &s.v && &local == &local);
+  static_assert(&s.v < &s.arr[0] && (&ir + 1) - &ir == 1);
+  constexpr int32_t a = s.read();
+  constexpr int32_t b = s.virt();
+  constexpr int32_t c = local.virt();
+  constexpr int32_t d = gs.virt();
+  constexpr int32_t e = p->k();
+  constexpr const S* f = s.self();
+  constexpr int32_t g = ir;
+  constexpr int32_t h = i;
+  constexpr int32_t j = local.v;
+  constexpr int32_t k = gs.v;
+  constexpr int32_t l = set(s);
+  constexpr int32_t m = static_cast<const D&>(s).k();
+  static_assert(&ir != &jr);
+  static_assert(&s != &t);
+  static_assert(&ir != nullptr);
+  static_assert(&gs != &s);
+  static_assert((&ir + 2) - &ir == 2);
+  constexpr int32_t* o = &i;
+}
+void lambdas(int32_t x) {
+  int32_t y = 1;
+  auto l1 = [&](int32_t a) { return a; };
+  auto l2 = [y](int32_t a) { return a; };
+  auto l3 = [y](int32_t a) consteval { return a; };
+  static_assert(l1(2) == 2 && l2(2) == 2);
+  int32_t c = l3(2);
+  auto l4 = [&y](int32_t a) { return a + y; };
+  constexpr int32_t d = l4(2);
+}
+int32_t main() { return 0; }
+
+// Objects of the code around a constant expression (spec §10, C++23
+// P2280): parameters, variables, what references are bound to and '*this'
+// can be named, their members used and member functions called on them,
+// as long as nothing reads or writes them, needs their dynamic type, or
+// compares the addresses of what references are bound to. The lines that
+// are errors are the ones clang 23 rejects, except S::f: P2280 allows
+// 'this' there, as gcc does; clang does not yet.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+// CHECK-DAG: {{.*}}unknown-references.kn:24:25: error: the initializer of a constexpr variable has to be a constant, and computing it reads a part of '*this', which is only known when the function is called
+// CHECK-DAG: {{.*}}unknown-references.kn:6:43: note: the computation stops here
+// CHECK-DAG: {{.*}}unknown-references.kn:24:25: note: in the call 'S::read()'
+// CHECK-DAG: {{.*}}unknown-references.kn:38:25: error: the initializer of a constexpr variable has to be a constant, and computing it reads a part of the object 's' refers to, which is only known when the function is called
+// CHECK-DAG: {{.*}}unknown-references.kn:6:43: note: the computation stops here
+// CHECK-DAG: {{.*}}unknown-references.kn:27:79: note: 's' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:38:25: note: in the call 'S::read()'
+// CHECK-DAG: {{.*}}unknown-references.kn:39:25: error: the initializer of a constexpr variable has to be a constant, and computing it calls virtual function 'S::virt' on the object 's' refers to, and which class that object is is not known while compiling
+// CHECK-DAG: {{.*}}unknown-references.kn:27:79: note: 's' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:40:25: error: the initializer of a constexpr variable has to be a constant, and computing it calls virtual function 'S::virt' on 'local', and which class that object is is not known while compiling
+// CHECK-DAG: {{.*}}unknown-references.kn:29:5: note: 'local' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:41:25: error: the initializer of a constexpr variable has to be a constant, and computing it calls virtual function 'S::virt' on 'gs', and which class that object is is not known while compiling
+// CHECK-DAG: {{.*}}unknown-references.kn:16:13: note: 'gs' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:42:25: error: the initializer of a constexpr variable has to be a constant, and computing it reads 'p', a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}unknown-references.kn:28:22: note: 'p' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:43:26: error: the initializer of a constexpr variable has to be a constant, and computing it gives the address of the object 's' refers to, which is only known when the function is called
+// CHECK-DAG: {{.*}}unknown-references.kn:27:79: note: 's' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:44:25: error: the initializer of a constexpr variable has to be a constant, and computing it reads the object 'ir' refers to, which is only known when the function is called
+// CHECK-DAG: {{.*}}unknown-references.kn:28:34: note: 'ir' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:45:25: error: the initializer of a constexpr variable has to be a constant, and computing it reads 'i', a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}unknown-references.kn:28:59: note: 'i' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:46:25: error: the initializer of a constexpr variable has to be a constant, and computing it reads a part of 'local', a variable of the program, which only exists when it runs
+// CHECK-DAG: {{.*}}unknown-references.kn:29:5: note: 'local' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:47:25: error: the initializer of a constexpr variable has to be a constant, and computing it uses 'gs', whose value is not a constant: the program can change it
+// CHECK-DAG: {{.*}}unknown-references.kn:16:13: note: 'gs' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:48:25: error: the initializer of a constexpr variable has to be a constant, and computing it writes a part of the object 's' refers to, which is only known when the function is called
+// CHECK-DAG: {{.*}}unknown-references.kn:18:31: note: the computation stops here
+// CHECK-DAG: {{.*}}unknown-references.kn:27:79: note: 's' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:48:25: note: in the call 'set(the object 's' refers to)'
+// CHECK-DAG: {{.*}}unknown-references.kn:49:25: error: the initializer of a constexpr variable has to be a constant, and computing it casts the object 's' refers to to a class derived from its type, and whether it is a part of an object of that class is not known while compiling
+// CHECK-DAG: {{.*}}unknown-references.kn:27:79: note: 's' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:50:17: error: the condition of a static_assert has to be a constant, and computing it compares the address of the object 'ir' refers to with the address of the object 'jr' refers to, and whether they are the same object is not known while compiling
+// CHECK-DAG: {{.*}}unknown-references.kn:28:34: note: 'ir' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:51:17: error: the condition of a static_assert has to be a constant, and computing it compares the address of the object 's' refers to with the address of the object 't' refers to, and whether they are the same object is not known while compiling
+// CHECK-DAG: {{.*}}unknown-references.kn:27:79: note: 's' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:52:17: error: the condition of a static_assert has to be a constant, and computing it compares the address of the object 'ir' refers to with nullptr, and whether they are the same object is not known while compiling
+// CHECK-DAG: {{.*}}unknown-references.kn:28:34: note: 'ir' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:53:17: error: the condition of a static_assert has to be a constant, and computing it compares the address of 'gs' with the address of the object 's' refers to, and whether they are the same object is not known while compiling
+// CHECK-DAG: {{.*}}unknown-references.kn:27:79: note: 's' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:54:17: error: the condition of a static_assert has to be a constant, and computing it moves a pointer to an object that is not in an array by 2
+// CHECK-DAG: {{.*}}unknown-references.kn:54:18: note: the computation stops here
+// CHECK-DAG: {{.*}}unknown-references.kn:55:26: error: the initializer of a constexpr variable has to be a constant, and computing it gives the address of 'i', a parameter: an address that is a constant has to be of an object that lives as long as the program
+// CHECK-DAG: {{.*}}unknown-references.kn:28:59: note: 'i' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:65:25: error: the initializer of a constexpr variable has to be a constant, and computing it reads a part of 'l4', a variable of the program, which only exists when it runs
+// CHECK-DAG: {{.*}}unknown-references.kn:64:42: note: the computation stops here
+// CHECK-DAG: {{.*}}unknown-references.kn:64:8: note: 'l4' is declared here
+// CHECK-DAG: {{.*}}unknown-references.kn:65:25: note: in the call 'lambda::operator()(2)'

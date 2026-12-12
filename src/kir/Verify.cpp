@@ -122,6 +122,7 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::String:
   case Op::Global:
   case Op::LocalConst:
+  case Op::Unknown:
   case Op::Static:
   case Op::ConstObject:
   case Op::Function:
@@ -129,6 +130,7 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Field:
   case Op::Outer:
   case Op::CompleteObject:
+  case Op::Reinterpret:
   case Op::VBase:
   case Op::VBaseAt:
   case Op::VTT:
@@ -501,6 +503,13 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     else if (!F.isConstantExpr())
       fail(Id) << "names a local constant outside a constant expression\n";
     return;
+  case Op::Unknown:
+    if (I.A >= F.getNumUnknowns())
+      fail(Id) << "names unknown object number " << I.A
+               << ", which does not exist\n";
+    else if (!F.isConstantExpr())
+      fail(Id) << "names an unknown object outside a constant expression\n";
+    return;
   case Op::Global:
     if (I.A >= F.getNumGlobals())
       fail(Id) << "names constant number " << I.A
@@ -668,6 +677,9 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     if (I.A == 0 || I.A >= F.getNumInsts() ||
         F.getInst({I.A}).Opcode != Op::Slot)
       fail(Id) << "ends the object of %" << I.A << ", which is not a slot\n";
+    return;
+  case Op::Reinterpret:
+    Use(I.A, ValueKind::Address);
     return;
   case Op::CompleteObject:
   case Op::SetVPtr: {

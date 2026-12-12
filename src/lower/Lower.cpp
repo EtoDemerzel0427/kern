@@ -104,6 +104,30 @@ private:
       NotConstant = E;
     return B.constNull();
   }
+  /// In a constant expression: the address of variable or parameter D of
+  /// the code around it, an object the computation can name but not read
+  /// (C++23 P2280); for a reference, the object it is bound to. Null if D
+  /// is neither.
+  Value emitUnknown(const Decl *D) {
+    QualType T;
+    if (const auto *P = dyn_cast<ParamDecl>(D))
+      T = P->getType();
+    else if (const auto *V = dyn_cast<VarDecl>(D))
+      T = Info->var(V).Ty;
+    if (!T)
+      return Value();
+    if (T->isReference())
+      return B.unknown(
+          {kir::UnknownRef::Reference, D, T->getReferent().withoutConst()});
+    return B.unknown({kir::UnknownRef::Object, D, T.withoutConst()});
+  }
+  /// The address of local variable or parameter D: its storage, or in a
+  /// constant expression an unknown object.
+  Value emitLocalAddress(const Decl *D) {
+    if (Value Addr = Locals.lookup(D))
+      return Addr;
+    return ConstantMode ? emitUnknown(D) : Value();
+  }
   void resetFunctionState() {
     VTTValue = Value();
     Locals.clear();
@@ -648,7 +672,12 @@ Lowerer::Impl::lowerConstant(const Expr *E, QualType T, const BodyInfo &I,
   llvm::SaveAndRestore<bool> Constant(ConstantMode, true);
   NotConstant = nullptr;
   B.setInsertPoint(B.createBlock("entry"));
+  // In a member function, the object it is called on: known only when it
+  // is called (C++23 P2280).
   ThisValue = Value();
+  if (Context && kir::Convention::of(Context).This)
+    ThisValue = B.unknown(
+        {kir::UnknownRef::This, nullptr, Context->getParent()->getType()});
   ResultAddr = kir::passedByAddress(T) ? B.param(0, {}) : Value();
   Value Result;
   {
@@ -1856,7 +1885,7 @@ void Lowerer::Impl::emitLambda(const LambdaExpr *E, Value Dest) {
   auto Source = [&](const Decl *D) {
     if (const auto *F = dyn_cast<FieldDecl>(D))
       return emitCaptured(F);
-    return Locals.lookup(D);
+    return emitLocalAddress(D);
   };
   unsigned Object = ++NumPartialObjects;
   bool AnyPartial = false;
@@ -2001,8 +2030,8 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     if (Value Addr = Locals.lookup(D))
       return Addr;
     // A constant expression: a local constexpr variable of the code
-    // around it has a value the interpreter knows; anything else of that
-    // code has none yet.
+    // around it has a value the interpreter knows; any other variable of
+    // that code is an object it can name but not read.
     if (!ConstantMode)
       return Value();
     if (const auto *V = dyn_cast<VarDecl>(D); V && V->isConstexpr()) {
@@ -2011,6 +2040,8 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
         return B.load(B.localConst(V), Ctx.getPointerType(T->getReferent()));
       return B.localConst(V);
     }
+    if (Value Addr = emitUnknown(D))
+      return Addr;
     return notConstant(E);
   }
 
@@ -2619,6 +2650,10 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
     if (cast<CastExpr>(E)->getCastKind() == CastKind::Dynamic)
       return B.completeObject(emitRValue(Operand),
                               typeOf(Operand)->getPointee().withoutConst());
+    // Between pointer types: marked, for a computation while compiling.
+    if (cast<CastExpr>(E)->getCastKind() == CastKind::Reinterpret &&
+        typeOf(Operand)->isPointer() && T->isPointer())
+      return B.reinterpret(emitRValue(Operand));
     return emitConversion(emitRValue(Operand), typeOf(Operand), T);
   }
   }
@@ -2834,20 +2869,13 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
     Args.push_back(Dest);
   }
   // A static member function does not get the object, but it is still
-  // evaluated, for what that does. Naming a variable does nothing: while
-  // compiling, a variable of the code around is not looked at, so that
-  // "l(6)" with l a lambda of the program can be computed.
-  auto JustAName = [&](const Expr *Object) {
-    while (const auto *P = dyn_cast<ParenExpr>(Object))
-      Object = P->getInner();
-    return ConstantMode && isa<DeclRefExpr>(Object);
-  };
+  // evaluated, for what that does.
   if (Decl->getOperatorSpelling() == "()") {
     // "o(a)": the callee is the object, whatever expression it is.
     if (Decl->isMethod())
       Args.push_back(emitThisFor(emitObjectAddress(CalleeExpr),
                                  typeOf(CalleeExpr)->getRecordDecl(), Decl));
-    else if (!JustAName(CalleeExpr))
+    else
       emitObjectAddress(CalleeExpr);
   } else if (Decl->isMethod()) {
     // The object comes first and is evaluated first: o.f(a) is f(&o, a).
@@ -2867,9 +2895,7 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
   } else if (const auto *Member = dyn_cast<MemberExpr>(CalleeExpr)) {
     // "o.make(a)" of a static member function: o is evaluated, for what
     // that does, and not passed (C++ [expr.ref]).
-    if (JustAName(Member->getBase()))
-      ;
-    else if (Member->isArrow())
+    if (Member->isArrow())
       emitRValue(Member->getBase());
     else
       emitObjectAddress(Member->getBase());

@@ -100,7 +100,7 @@ int32_t k(int32_t n) {
 // CHECK-DAG: {{.*}}:22:14: error: the case value 256 is not a value of type 'uint8_t'
 // CHECK-DAG: {{.*}}:24:14: error: the case value -1 is not a value of type 'uint8_t'
 // CHECK-DAG: {{.*}}:26:14: error: the value of a case has type 'char', but the switch is on a value of type 'uint8_t'
-// CHECK-DAG: {{.*}}:28:14: error: the value of a case has to be a constant, and 'n' is a parameter, which only exists when the function is called
+// CHECK-DAG: {{.*}}:28:14: error: the value of a case has to be a constant, and computing it reads 'n', a parameter, which only exists when the function is called
 // CHECK-DAG: {{.*}}:31:13: error: cannot switch on a value of type 'bool'; only on an integer, a char or an enum (spec §7.3); use 'if'
 // CHECK-DAG: {{.*}}:32:13: error: cannot switch on a value of type 'double'; only on an integer, a char or an enum (spec §7.3)
 // CHECK-DAG: {{.*}}:36:9: error: the last case of a switch has to end with 'break', 'return' or 'continue'

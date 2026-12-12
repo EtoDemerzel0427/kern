@@ -375,8 +375,8 @@ void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
     note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
     return;
   }
-  // A parameter, or a variable of the code around, has its value only
-  // when that code runs.
+  // A parameter or a variable of the code around: read as the
+  // interpreter says it (Interp::whyUnknown).
   const Decl *Named = nullptr;
   if (const auto *Ref = dyn_cast<DeclRefExpr>(Culprit))
     Named = Body->declOf(Ref);
@@ -384,14 +384,14 @@ void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
   if (llvm::isa_and_present<ParamDecl>(Named) ||
       (Var && !Var->isConstexpr() && !Var->isGlobal() &&
        !Var->isStaticLocal())) {
-    bool Param = isa<ParamDecl>(Named);
     error(Culprit->getLoc(),
-          What + " has to be a constant, and '" + Named->getName() +
-              "' is " +
-              (Param ? "a parameter, which only exists when the function "
-                       "is called"
-                     : "a variable of the program, which only exists when "
-                       "it runs"),
+          What + " has to be a constant, and computing it reads '" +
+              Named->getName() + "', " +
+              (isa<ParamDecl>(Named)
+                   ? "a parameter, which only exists when the function is "
+                     "called"
+                   : "a variable of the program, which only exists when it "
+                     "runs"),
           Culprit->getRange());
     note(Named->getNameLoc(), "'" + Named->getName() + "' is declared here");
     return;
@@ -459,36 +459,6 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
   if (Quiet)
     return nullptr;
   if (Run.NotConstant) {
-    // Its address, not its value, is what the constant needs: a local
-    // variable has another one each time the function runs.
-    auto Strip = [](const Expr *X) {
-      while (const auto *P = llvm::dyn_cast_or_null<ParenExpr>(X))
-        X = P->getInner();
-      return X;
-    };
-    const Expr *Whole = Strip(E);
-    if (const auto *U = dyn_cast<UnaryExpr>(Whole);
-        U && U->getOp() == UnaryOp::AddrOf && T->isPointer())
-      Whole = Strip(U->getOperand());
-    else if (!T->isReference())
-      Whole = nullptr;
-    const auto *Ref = llvm::dyn_cast_or_null<DeclRefExpr>(Whole);
-    const auto *Local =
-        Ref == Run.NotConstant && Ref
-            ? llvm::dyn_cast_or_null<VarDecl>(Body->declOf(Ref))
-            : nullptr;
-    if (Local && !Local->isGlobal() && !Local->isStaticLocal()) {
-      llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
-      error(Ref->getLoc(),
-            What + " has to be a constant, and computing it gives the address of '" +
-                Local->getName() +
-                "', a local variable: an address that is a constant has to "
-                "be of an object that lives as long as the program; "
-                "'static' makes it one",
-            Ref->getRange());
-      note(Local->getNameLoc(), "'" + Local->getName() + "' is declared here");
-      return nullptr;
-    }
     reportNotConstant(Run.NotConstant, What);
     return nullptr;
   }

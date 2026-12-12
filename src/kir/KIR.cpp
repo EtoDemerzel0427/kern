@@ -22,6 +22,7 @@ const char *kir::getName(Op O) {
   case Op::String:      return "string";
   case Op::Global:      return "global";
   case Op::LocalConst:  return "localconst";
+  case Op::Unknown:     return "unknown";
   case Op::Static:      return "static";
   case Op::ConstObject: return "constobject";
   case Op::StaticBegin: return "static.begin";
@@ -37,6 +38,7 @@ const char *kir::getName(Op O) {
   case Op::Field:       return "field";
   case Op::Outer:       return "outer";
   case Op::CompleteObject: return "complete";
+  case Op::Reinterpret: return "reinterpret";
   case Op::VBase:       return "vbase";
   case Op::VBaseAt:     return "vbase.at";
   case Op::VTT:         return "vtt";
@@ -262,6 +264,17 @@ Value Builder::localConst(const VarDecl *V) {
   return append({Op::LocalConst, 0, 0, Index, 0, 0});
 }
 
+Value Builder::unknown(const UnknownRef &U) {
+  auto It = std::find_if(F->Unknowns.begin(), F->Unknowns.end(),
+                         [&](const UnknownRef &X) {
+                           return X.TheKind == U.TheKind && X.D == U.D;
+                         });
+  uint32_t Index = It - F->Unknowns.begin();
+  if (It == F->Unknowns.end())
+    F->Unknowns.push_back(U);
+  return append({Op::Unknown, 0, 0, Index, 0, 0});
+}
+
 uint32_t Builder::internStatic(const StaticLocalRef &S) {
   for (uint32_t I = 0; I != F->Statics.size(); ++I)
     if (F->Statics[I].Var == S.Var && F->Statics[I].Owner == S.Owner)
@@ -319,6 +332,10 @@ void Builder::copy(Value Dest, Value Src, QualType T) {
 
 Value Builder::field(Value Object, QualType Class, unsigned Index) {
   return append({Op::Field, 0, internType(Class), Object.Id, Index, 0});
+}
+
+Value Builder::reinterpret(Value Pointer) {
+  return append({Op::Reinterpret, 0, 0, Pointer.Id, 0, 0});
 }
 
 Value Builder::completeObject(Value Object, QualType Class) {
@@ -563,6 +580,14 @@ void Function::print(llvm::raw_ostream &OS) const {
       case Op::LocalConst:
         OS << ' ' << Globals[I.A]->getName();
         break;
+      case Op::Unknown:
+        if (Unknowns[I.A].D)
+          OS << ' ' << Unknowns[I.A].D->getName();
+        else
+          OS << " this";
+        if (Unknowns[I.A].TheKind == UnknownRef::Reference)
+          OS << " referent";
+        break;
       case Op::Static:
       case Op::StaticBegin:
       case Op::StaticDone:
@@ -624,6 +649,7 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       case Op::End:
       case Op::IsWithinLifetime:
+      case Op::Reinterpret:
         OS << " %" << I.A;
         break;
       case Op::SetVPtr:

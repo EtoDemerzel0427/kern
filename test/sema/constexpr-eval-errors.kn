@@ -59,7 +59,7 @@ int32_t main() {
   static_assert(declared(1) == 0);
   // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it calls 'declared', which is declared but never defined
   static_assert(div(n, 1) == 3);
-  // CHECK-DAG: :[[@LINE-1]]:21: error: the condition of a static_assert has to be a constant, and 'n' is a variable of the program, which only exists when it runs
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it reads 'n', a variable of the program, which only exists when it runs
   static_assert(div(4, 2) == 3);
   // CHECK-DAG: :[[@LINE-1]]:3: error: static assertion failed
   constexpr int32_t k = div(5, 0);
@@ -69,3 +69,21 @@ int32_t main() {
   // STEPS: :[[@LINE-1]]:17: error: {{.*}}takes more than 100 steps; -fconstexpr-steps=N raises the limit
   return k;
 }
+// reinterpret_cast: an error when the computation gets to one, as in C++
+// [expr.const]; in a branch only the program runs, it is fine.
+constexpr uint32_t pun(const int32_t& x) {
+  return *reinterpret_cast<const uint32_t*>(&x);
+  // CHECK-DAG: :[[@LINE-1]]:11: note: the computation stops here
+}
+constexpr uint32_t pun_at_run_time(const int32_t& x) {
+  if consteval {
+    return uint32_t(x);
+  } else {
+    return *reinterpret_cast<const uint32_t*>(&x);
+  }
+}
+constexpr int32_t minus_one = -1;
+static_assert(pun(minus_one) == uint32_t(0xffffffff));
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it converts a pointer with 'reinterpret_cast', which code that runs while compiling cannot do: the object it points to would be used as one of another type
+// CHECK-DAG: :[[@LINE-2]]:15: note: in the call 'pun('minus_one')'
+static_assert(pun_at_run_time(minus_one) == uint32_t(0xffffffff));
