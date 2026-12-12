@@ -1,5 +1,6 @@
 #include "ast/ASTContext.h"
 #include "parse/Parser.h"
+#include "basic/Diagnostic.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/SmallVector.h"
 #include <optional>
@@ -1359,7 +1360,10 @@ Expr *Parser::parseLambda() {
   CompoundStmt *Body;
   {
     llvm::SaveAndRestore<bool> ParseBody(SkipBodies, false);
+    unsigned Before = Diags.getNumErrors();
     Body = parseCompoundStmt();
+    if (Body && Diags.getNumErrors() != Before)
+      Body->setParseErrors();
   }
   if (!Body)
     return nullptr;

@@ -1700,9 +1700,10 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
            "', which is declared but never defined");
       break;
     case InterpHost::Missing::Errors:
-      // Its body, or another part of the program, has been reported.
+      // Its body has errors, or uses something that has: reported there.
       return fail("calls '" + nameOf(Callee) +
-                  "', whose code waits until the other errors are fixed");
+                  "', which cannot run until the errors in it, or in what "
+                  "it uses, are fixed");
     case InterpHost::Missing::BeingChecked:
       fail("calls '" + nameOf(Callee) + "' from inside its own body, "
            "which is not compiled until it has been checked");

@@ -114,6 +114,13 @@ public:
   /// Whether every error so far is harmless: the program can still be
   /// turned into KIR and run.
   bool isWhole() const;
+  /// Whether F's body was checked and can be run: checking it found no
+  /// error, and nothing it uses is left broken by errors elsewhere. Only
+  /// such bodies become KIR, so a constant that runs nothing else can be
+  /// computed in a program with errors, as in C++.
+  bool isBodySound(const FunctionDecl *F) const {
+    return BodiesChecked.count(F) && !UnsoundBodies.count(F);
+  }
   /// For RunConstant: F has been run. The code being checked has a value
   /// that comes out of F's body, so it depends on it as on a name it
   /// looked up (spec §2.4).
@@ -139,6 +146,19 @@ private:
   /// static_assert fails. Code is still made and run after them, so that
   /// every such error of a program is reported at once.
   unsigned HarmlessErrors = 0;
+  /// Errors that are not harmless, without those of the function bodies
+  /// checked in the middle of other code (a constant runs one first):
+  /// they make that body unsound, not the code that asked for it.
+  unsigned realErrors() const;
+  unsigned ErrorsOfNestedBodies = 0;
+  /// Counts the uses, after an error, of something that error left
+  /// without a type or a layout: code that saw one cannot be run.
+  unsigned UnsoundUses = 0;
+  /// Checked bodies that cannot be run (isBodySound).
+  llvm::DenseSet<const FunctionDecl *> UnsoundBodies;
+  /// Whether an object of type T can be laid out: no class in it, by value
+  /// or behind a pointer, was left invalid by an error.
+  bool isSoundType(QualType T) const;
   /// Whether a missing value would leave the trees whole: while working
   /// out the value of a constant or the condition of a static_assert,
   /// not while checking some other code that needs.

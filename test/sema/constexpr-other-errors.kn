@@ -1,0 +1,66 @@
+// Errors in one part of a program do not keep the rest from being
+// computed while compiling (spec §10), as in C++: a static_assert still
+// fails with its values, a constant still gets its value. Only code that
+// has errors, or uses something that has, is not run. For the same
+// program in C++23, clang and gcc also say the static_assert fails; about
+// 'uses_bad', gcc says nothing, clang that control reaches the end of
+// 'bad_body'.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+import std;
+
+int32_t broken = c"not a number";
+// CHECK-DAG: :[[@LINE-1]]:9: error: a variable at namespace scope has its value worked out when the program is compiled
+
+constexpr int32_t sum(int32_t n) {
+    std::vector<int32_t> v;
+    for (int32_t i = 1; i <= n; ++i) {
+        v.push_back(i);
+    }
+    int32_t s = 0;
+    for (int32_t x : v) {
+        s += x;
+    }
+    return s;
+}
+static_assert(sum(4) == 10);
+static_assert(sum(4) == 11);
+// CHECK-DAG: :[[@LINE-1]]:1: error: static assertion failed
+
+// The parser leaves out a member it cannot read, so the class is not what
+// was written: code that makes one is not run, and what uses its value
+// ('static_assert' below) says nothing more.
+struct Broken {
+    Missing m;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: unknown type name 'Missing'
+};
+constexpr int32_t make_broken() {
+    Broken b{};
+    return 1;
+}
+constexpr int32_t from_broken = make_broken();
+// CHECK-DAG: :[[@LINE-1]]:33: error: the value of 'from_broken' has to be a constant, and computing it calls 'make_broken', which cannot run until the errors in it, or in what it uses, are fixed
+static_assert(from_broken == 1);
+
+constexpr int32_t bad_body() { return undefined_name; }
+// CHECK-DAG: :[[@LINE-1]]:39: error: use of undeclared name 'undefined_name'
+constexpr int32_t uses_bad = bad_body();
+// CHECK-DAG: :[[@LINE-1]]:30: error: the value of 'uses_bad' has to be a constant, and computing it calls 'bad_body', which cannot run until the errors in it, or in what it uses, are fixed
+
+// Neither is a body the parser could not read all of: a statement is
+// missing.
+constexpr int32_t half_read() {
+    int32_t x = 1;
+    x += $;
+    // CHECK-DAG: :[[@LINE-1]]:10: error: unexpected character '$'
+    // CHECK-DAG: :[[@LINE-2]]:11: error: expected an expression
+    return x;
+}
+constexpr int32_t from_half = half_read();
+// CHECK-DAG: :[[@LINE-1]]:31: error: the value of 'from_half' has to be a constant, and computing it calls 'half_read', which cannot run until the errors in it, or in what it uses, are fixed
+
+// Computed: it is fine.
+constexpr std::string greeting = std::string{"he"} + "llo";
+static_assert(greeting.size() == 5);
+
+int32_t main() { return sum(3); }

@@ -1,0 +1,3 @@
+import b;
+// Calls them only when the program runs.
+export int32_t at_runtime() { return b::f() + b::S{}.m() + b::S::In{}.n(); }

@@ -398,7 +398,7 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
   // Running needs the KIR of a program without errors. After errors,
   // only what is certain is said: the errors may be why there is no
   // value.
-  if (!RunConstant || !isWhole()) {
+  if (!RunConstant || Body->get(E).Unsound) {
     // What a reference is bound to is an address: the guesses below are
     // about values.
     if (Quiet || T->isReference())

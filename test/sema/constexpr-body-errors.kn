@@ -1,6 +1,7 @@
 // A function whose body has errors is not compiled, so running it while
 // compiling waits until they are fixed; the message says so instead of
-// calling it undefined.
+// calling it undefined. Other errors in the program do not stop the rest
+// from running (test/sema/constexpr-other-errors.kn).
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 struct Log {
@@ -14,6 +15,6 @@ constexpr int64_t run() {
   return g.d;
 }
 static_assert(run() == 1);
-// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it calls 'Log::add', whose code waits until the other errors are fixed
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it calls 'Log::add', which cannot run until the errors in it, or in what it uses, are fixed
 
 int32_t main() { return 0; }

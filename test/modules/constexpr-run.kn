@@ -1,0 +1,48 @@
+// What running a function while compiling depends on (spec §2.4, §10): a
+// module that runs a constexpr function depends on its body and on what
+// the body uses, constants included, also ones that are not exported; a
+// module that only calls it depends on its signature. So changing such a
+// body recompiles the modules that ran it, not those that only call it.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/constexpr-run %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -o %t/a && %t/a | FileCheck %s --check-prefix=V0
+// V0: 111 11 40 5 162
+
+// A constant of another module that the body reads.
+// RUN: sed -i.bak 's/K = 1/K = 2/' %t/src/a/a.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=K
+// RUN: %t/a | FileCheck %s --check-prefix=V1
+// K-DAG:  compiling a
+// K-DAG:  compiling b
+// K-DAG:  compiling (root)
+// K-NOT:  compiling c
+// V1: 112 11 40 5 163
+
+// A constant of its own module, not exported.
+// RUN: sed -i.bak 's/base = 10/base = 20/' %t/src/b/b.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=RAN
+// RUN: %t/a | FileCheck %s --check-prefix=V2
+// V2: 122 11 40 5 173
+
+// The body of a function it calls, not exported.
+// RUN: sed -i.bak 's/Box{100}/Box{300}/' %t/src/b/b.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=RAN
+// RUN: %t/a | FileCheck %s --check-prefix=V3
+// V3: 322 11 40 5 373
+
+// Member functions: one defined outside the class, one of a nested class.
+// RUN: sed -i.bak 's/x + 10/x + 20/; s/return 40;/return 50;/' %t/src/b/b.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=RAN
+// RUN: %t/a | FileCheck %s --check-prefix=V4
+// V4: 322 21 50 5 393
+// RAN-DAG:  compiling b
+// RAN-DAG:  compiling (root)
+// RAN-NOT:  compiling c
+
+// A function that is not constexpr: only its module.
+// RUN: sed -i.bak 's/return 5;/return 6;/' %t/src/b/b.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=PLAIN
+// RUN: %t/a | FileCheck %s --check-prefix=V5
+// PLAIN:     compiling b
+// PLAIN-NOT: compiling
+// V5: 322 21 50 6 393

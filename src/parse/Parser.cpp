@@ -2182,6 +2182,9 @@ Decl *Parser::parseDeclAfterExport() {
 //   field
 //   type name function-rest
 RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
+  // A member the parser could not read is left out: the class is not
+  // what was written, and cannot be laid out or made while compiling.
+  unsigned ErrorsBefore = Diags.getNumErrors();
   uint32_t FirstExpr = Ctx.getNextExprId();
   llvm::SMLoc Start = cur().getLocation();
   tok::TokenKind Keyword = consume().getKind();
@@ -2438,6 +2441,8 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   R->setNodiscard(Nodiscard);
   if (IsFinalClass)
     R->setFinal();
+  if (Diags.getNumErrors() != ErrorsBefore)
+    R->setInvalid();
   R->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   R->setEnums(Ctx.copyArray<EnumDecl *>(Enums));
   for (EnumDecl *E : Enums)
@@ -3376,8 +3381,13 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
 }
 
 CompoundStmt *Parser::parseFunctionBody() {
-  if (!SkipBodies)
-    return parseCompoundStmt();
+  if (!SkipBodies) {
+    unsigned Before = Diags.getNumErrors();
+    CompoundStmt *Body = parseCompoundStmt();
+    if (Body && Diags.getNumErrors() != Before)
+      Body->setParseErrors();
+    return Body;
+  }
   // The body was parsed and checked when the module was last compiled and
   // has not changed since, so its braces are known to balance.
   llvm::SMLoc Start = cur().getLocation();

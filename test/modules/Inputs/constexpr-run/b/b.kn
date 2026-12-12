@@ -1,0 +1,17 @@
+import a;
+// Not exported: only what is computed with them is seen outside.
+constexpr int32_t base = 10;
+struct Box {
+    int32_t v;
+};
+constexpr Box boxed() { return Box{100}; }
+export constexpr int32_t f() { return a::K + base + boxed().v; }
+export int32_t g() { return 5; }
+export struct S {
+    int32_t x = 1;
+    constexpr int32_t m() const;
+    struct In {
+        constexpr int32_t n() const { return 40; }
+    };
+};
+constexpr int32_t S::m() const { return x + 10; }

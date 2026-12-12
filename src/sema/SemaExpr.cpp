@@ -840,8 +840,12 @@ bool Sema::applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
     // "implicit T(int32_t v, int32_t base = 10)": the rest are defaults.
     if (!checkDefaultArgs(Fn, 1, E->getLoc()))
       return false;
-    if (!R->isValid())
+    if (!R->isValid()) {
+      // Reported where the class is: the conversion is left out, so the
+      // code around it cannot be run.
+      ++UnsoundUses;
       return false;
+    }
     Conv.Ty = To.withoutConst();
   } else {
     QualType Result = Fn->getReturnType();
@@ -1109,6 +1113,8 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
   if (Body->get(E).Failed)
     return {};
   unsigned Before = Diags.getNumErrors();
+  unsigned RealBefore = realErrors();
+  unsigned UnsoundBefore = UnsoundUses;
   UseLoc = E->getLoc();
   QualType Ty = checkExprOfKind(E, Hint);
   // Again: the operands have been checked in between.
@@ -1121,6 +1127,20 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
   // reported, and checking again is how they are.
   if (!Ty && !Trap && !Held && Diags.getNumErrors() != Before)
     Body->get(E).Failed = true;
+  // After an error, an expression without a type, or of a class that
+  // error left invalid, cannot be run; nor can the code around it.
+  if (!Trap && !Held && !isWhole()) {
+    bool Sound = Ty && isSoundType(Ty);
+    // A call makes the arguments as the parameters say.
+    if (const auto *Call = dyn_cast<CallExpr>(E); Sound && Call)
+      if (const FunctionDecl *Fn = Body->calleeOf(Call))
+        for (const ParamDecl *P : Fn->getParams())
+          Sound = Sound && isSoundType(P->getType());
+    if (!Sound)
+      ++UnsoundUses;
+  }
+  if (UnsoundUses != UnsoundBefore || realErrors() != RealBefore)
+    Body->get(E).Unsound = true;
   // An expression that creates an object of class type: wherever the
   // object ends up, it is destroyed in the end.
   if (Ty && Ty->isRecord() && !isGLValue(E))

@@ -773,9 +773,9 @@ public:
     }
     if (auto It = KIR.find(Def); It != KIR.end())
       return It->second.get();
-    // Checked, and still none: checking it found errors (or others came
-    // before), or it is the body being checked now.
-    Why = S.isWhole() ? Missing::BeingChecked : Missing::Errors;
+    // Checked, and still none: checking it found errors, or something it
+    // uses has them, or it is the body being checked now.
+    Why = S.isBodySound(Def) ? Missing::BeingChecked : Missing::Errors;
     return nullptr;
   }
 

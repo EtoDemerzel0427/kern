@@ -3300,6 +3300,51 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   llvm::SaveAndRestore<unsigned> Switches(SwitchDepth, 0);
   // Its code runs in the program too, whatever asked for it.
   llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
+  // A constexpr function may be run by another module while it is
+  // compiled, which then depends on what the body looked up; a caller
+  // depends only on the signature. So the body's lookups are kept apart,
+  // and they go to its module as well. That is also the module whose set
+  // they belong in when the body is checked because something else, a
+  // constant say, runs it first.
+  // Whether the body can be run: no error, and nothing broken used.
+  unsigned ErrorsAtStart = realErrors();
+  unsigned UnsoundAtStart = UnsoundUses;
+  auto Sound = [&] {
+    if (realErrors() != ErrorsAtStart || UnsoundUses != UnsoundAtStart ||
+        F->getBody()->hasParseErrors())
+      return false;
+    // What it returns, and its parameters, are made and destroyed here.
+    if (!isWhole()) {
+      if (!isSoundType(F->getReturnType()))
+        return false;
+      for (const ParamDecl *P : F->getParams())
+        if (!isSoundType(P->getType()))
+          return false;
+    }
+    // A constructor or destructor deals with every member, also through
+    // default member initializers and destructors not written here.
+    if (const RecordDecl *R = F->getParent();
+        R && !isWhole() && (F->isConstructor() || F->isDestructor()))
+      return isSoundType(R->getType());
+    return true;
+  };
+  // Afterwards, the body's own errors and broken uses are its own: the
+  // code around it, if any, only calls it.
+  llvm::scope_exit Contain([&] {
+    ErrorsOfNestedBodies += realErrors() - ErrorsAtStart;
+    UnsoundUses = UnsoundAtStart;
+  });
+  llvm::SaveAndRestore<UseSet *> BodyUses(CurUses);
+  if (Deps && !F->isInstantiated() && !F->isInClosure() &&
+      (F->isConstexpr() || F->getCanonical()->isConstexpr())) {
+    const RecordDecl *Outer = F->getParent();
+    while (Outer && Outer->getParentClass())
+      Outer = Outer->getParentClass();
+    const ModuleDecl *Home = Outer ? Outer->getModule() : F->getModule();
+    UseSet &Own = Deps->bodyOf(F);
+    Own.Also = Home ? &Deps->of(Home) : nullptr;
+    CurUses = &Own;
+  }
   auto OuterPacks = std::move(PackIndices);
   PackIndices.clear();
   llvm::scope_exit RestorePacks(
@@ -3358,6 +3403,7 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
                                                        : Ctx.getVoidType());
   }
   if (!F->getReturnType()) {
+    UnsoundBodies.insert(F);
     Body = Outer;
     return;
   }
@@ -3386,7 +3432,9 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   // the body was the first to name are checked before that: code that
   // creates such an object evaluates them.
   checkInstantiatedMemberInits();
-  if (OnBodyChecked && isWhole() && !OnlyForReturnType)
+  if (!Sound())
+    UnsoundBodies.insert(F);
+  else if (OnBodyChecked && !OnlyForReturnType)
     OnBodyChecked(F, Info);
 }
 
@@ -3414,7 +3462,10 @@ void Sema::checkSynthesizedBody(FunctionDecl *F) {
   // It evaluates the default member initializers, of a class made from a
   // template too.
   checkInstantiatedMemberInits();
-  if (OnBodyChecked && isWhole() && !OnlyForReturnType)
+  // Made from the members: it can be run if the class can be laid out.
+  if (!isWhole() && !isSoundType(R->getType()))
+    UnsoundBodies.insert(F);
+  else if (OnBodyChecked && !OnlyForReturnType)
     OnBodyChecked(F, *Info);
 }
 
@@ -3488,6 +3539,35 @@ void Sema::checkBodyElsewhere(FunctionDecl *F, ModuleDecl *Home,
 
 bool Sema::isWhole() const { return Diags.getNumErrors() == HarmlessErrors; }
 
+unsigned Sema::realErrors() const {
+  return Diags.getNumErrors() - HarmlessErrors - ErrorsOfNestedBodies;
+}
+
+bool Sema::isSoundType(QualType T) const {
+  llvm::SmallPtrSet<const RecordDecl *, 8> Seen;
+  auto Sound = [&](auto &Self, QualType T) -> bool {
+    if (!T)
+      return false;
+    while (T->isReference() || T->isPointer())
+      T = T->isReference() ? T->getReferent() : T->getPointee();
+    if (!T)
+      return false;
+    if (!T->isRecord())
+      return true;
+    const RecordDecl *R = T->getRecordDecl();
+    if (!Seen.insert(R).second)
+      return true;
+    if (!R->isValid())
+      return false;
+    // The bases are members too.
+    for (const FieldDecl *F : R->getFields())
+      if (!Self(Self, F->getType()))
+        return false;
+    return true;
+  };
+  return Sound(Sound, T);
+}
+
 const FunctionDecl *Sema::prepareBody(const FunctionDecl *Decl) {
   const FunctionDecl *Def = Decl->getDefinition();
   if (!Def && Decl->isSynthesized())
@@ -3540,8 +3620,13 @@ void Sema::noteRun(const FunctionDecl *F) {
   }
   const ModuleDecl *M = Named == F ? F->getModule()
                                    : cast<RecordDecl>(Named)->getModule();
-  if (M)
-    noteName(M, Named->getName());
+  if (!M)
+    return;
+  // Its declaration, and what running it depends on: its body and what
+  // the body looked up (see getInterface). A function it calls in turn is
+  // noted when that one runs.
+  noteName(M, Named->getName());
+  noteName(M, Deps->save((llvm::Twine("run:") + Named->getName()).str()));
 }
 
 const ConstValue *Sema::getLocalConstant(const VarDecl *V, QualType &T) const {
@@ -4305,6 +4390,13 @@ static void appendBoundPath(const BodyInfo &Body, const Expr *E,
 }
 
 void Sema::checkLocalVar(VarDecl *V) {
+  // After errors, a local left without a type, also silently because of
+  // an error reported before, or of a class an error left invalid, cannot
+  // be run, nor can the body it is in.
+  llvm::scope_exit NoteUnsound([&] {
+    if (!isWhole() && !isSoundType(Body->var(V).Ty))
+      ++UnsoundUses;
+  });
   // Whatever goes wrong, the name is declared at the end, so that later uses
   // do not each report "undeclared name" on top of the real error. A null
   // type tells those uses to stay quiet.

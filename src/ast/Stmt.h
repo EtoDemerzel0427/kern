@@ -53,10 +53,16 @@ public:
   CompoundStmt(llvm::ArrayRef<Stmt *> Body, llvm::SMRange Range)
       : Stmt(K_Compound, Range), Body(Body) {}
   llvm::ArrayRef<Stmt *> getBody() const { return Body; }
+  /// For the body of a function: the parser reported an error in it and
+  /// left out what it could not read, so the code is not what was
+  /// written, and is not run while compiling.
+  bool hasParseErrors() const { return ParseErrors; }
+  void setParseErrors() { ParseErrors = true; }
   static bool classof(const Stmt *S) { return S->getKind() == K_Compound; }
 
 private:
   llvm::ArrayRef<Stmt *> Body;
+  bool ParseErrors = false;
 };
 
 /// A local variable declaration used as a statement.

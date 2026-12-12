@@ -56,6 +56,11 @@ struct ExprInfo {
   /// Checking the expression reported an error. A null type alone does not
   /// say so: it is also the type of one not checked yet.
   bool Failed = false;
+  /// After errors elsewhere: checking it reported an error, or it uses
+  /// something whose own errors left it without a type or a layout. It
+  /// cannot be turned into KIR, and a constant it is the value of cannot
+  /// be run (Sema::isSoundType).
+  bool Unsound = false;
 };
 
 /// A conversion through a function of a class that nobody wrote out

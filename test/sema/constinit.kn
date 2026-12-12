@@ -5,9 +5,9 @@ int32_t make() { return 1; }
 constinit int32_t counter = 10;
 // CHECK-DAG: :[[@LINE-1]]:19: note: 'counter' is declared here
 constexpr int32_t a = counter;
-// CHECK-DAG: :[[@LINE-1]]:23: error: the value of 'a' has to be a constant, and 'counter' is a 'constinit' variable, which the program can change
+// CHECK-DAG: :[[@LINE-1]]:23: error: the value of 'a' has to be a constant, and computing it uses 'counter', whose value is not a constant: the program can change it
 constinit int32_t b = counter;
-// CHECK-DAG: :[[@LINE-1]]:23: error: the first value of 'b' has to be a constant, and 'counter' is a 'constinit' variable, which the program can change
+// CHECK-DAG: :[[@LINE-1]]:23: error: the first value of 'b' has to be a constant, and computing it uses 'counter', whose value is not a constant: the program can change it
 constinit int32_t c = make();
 // CHECK-DAG: :[[@LINE-1]]:23: error: the first value of 'c' has to be a constant, and computing it calls 'make', which is not constexpr
 // CHECK-DAG: :4:9: note: 'make' is declared here
@@ -29,7 +29,7 @@ int32_t main() {
   constinit int32_t local = 1;
   // CHECK-DAG: :[[@LINE-1]]:3: error: 'constinit' is for a variable that is not made each time its declaration runs: write 'static constinit' in a function
   static_assert(S::count == 0);
-  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and 'count' is a 'constinit' variable, which the program can change
+  // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it uses 'count', whose value is not a constant: the program can change it
   auto g = [counter] { return 1; };
   // CHECK-DAG: :[[@LINE-1]]:13: error: 'counter' is a variable outside every function; a lambda uses it without capturing it
   return counter;

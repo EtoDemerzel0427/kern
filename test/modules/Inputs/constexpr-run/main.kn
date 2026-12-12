@@ -1,0 +1,11 @@
+import b;
+import c;
+extern "C" int32_t printf(const char* fmt, ...);
+// Runs them while compiling.
+constexpr int32_t v = b::f();
+constexpr int32_t m = b::S{}.m();
+constexpr int32_t n = b::S::In{}.n();
+int32_t main() {
+    printf(c"%d %d %d %d %d\n", v, m, n, b::g(), c::at_runtime());
+    return 0;
+}

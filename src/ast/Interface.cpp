@@ -59,7 +59,21 @@ public:
     Interface Out;
     Out.Text = "module " + M.getName() + "\n";
     for (llvm::StringRef Name : Names) {
-      unsigned Root = nameNode(&M, Name);
+      addHash(nameNode(&M, Name), Name.str(), Out);
+      // Running it while compiling has a hash of its own, for a name with
+      // constexpr function bodies.
+      auto [Run, HasBodies] = runNode(Name);
+      if (HasBodies)
+        addHash(Run, "run:" + Name.str(), Out);
+    }
+    return Out;
+  }
+
+private:
+  /// The hash of everything that can be reached from Root, and its entry
+  /// in the interface text.
+  void addHash(unsigned Root, std::string Name, Interface &Out) {
+    {
       // Everything that can be reached, in an order that does not depend
       // on how it was reached.
       std::vector<unsigned> Reached = {Root};
@@ -86,17 +100,15 @@ public:
       }
       std::string Hex = llvm::toHex(Hash.final<16>(), /*LowerCase=*/true);
 
-      Out.Text += "[" + Name.str() + "] " + Hex + "\n" + Nodes[Root].Content;
+      Out.Text += "[" + Name + "] " + Hex + "\n" + Nodes[Root].Content;
       for (size_t I = 1; I != Reached.size(); ++I)
         Out.Text += (I == 1 ? "  needs: " : ", ") + Nodes[Reached[I]].Shown;
       if (Reached.size() > 1)
         Out.Text += '\n';
-      Out.Hashes.emplace_back(Name.str(), std::move(Hex));
+      Out.Hashes.emplace_back(std::move(Name), std::move(Hex));
     }
-    return Out;
   }
 
-private:
   struct Node {
     /// Tells nodes apart and sorts them.
     std::string Key;
@@ -129,6 +141,10 @@ private:
         Nodes[N].Content = Foreign(*Mod, Name);
       return N;
     }
+    // What running a function of the name depends on, noted by
+    // Sema::noteRun.
+    if (Name.starts_with("run:"))
+      return runNode(Name.drop_front(4)).first;
     auto [N, New] = getNode(("name " + Name).str(), Name.str());
     if (!New)
       return N;
@@ -173,7 +189,7 @@ private:
       appendCollapsed(textOf(C->getRange().Start, C->getRange().End), Text);
       Text += '\n';
     } else if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
-      appendRecord(R, Text);
+      appendRecord(R, Text, /*WithBody=*/false);
       addRecordEdges(R, Edges);
     } else if (const auto *E = llvm::dyn_cast_if_present<EnumDecl>(D)) {
       // All of it: the names, the values as written and what it is
@@ -189,7 +205,7 @@ private:
         AppendTemplate(T);
       for (const FunctionDecl *F : M.Functions.lookup(Name)) {
         Text += F->getCanonical()->isExported() ? "export " : "module ";
-        appendSignature(F, Text);
+        appendSignature(F, Text, /*WithBody=*/false);
         Text += '\n';
         addSignatureEdges(F, Edges);
       }
@@ -197,7 +213,7 @@ private:
     // The specializations that are found through this name.
     for (const RecordDecl *S : M.Specializations)
       if (S->getSpecOwner() == Name) {
-        appendRecord(S, Text);
+        appendRecord(S, Text, /*WithBody=*/false);
         addRecordEdges(S, Edges);
       }
     for (const TemplateDecl *S : M.PartialSpecializations)
@@ -209,6 +225,76 @@ private:
     Nodes[N].Content = std::move(Text);
     Nodes[N].Edges = std::move(Edges);
     return N;
+  }
+
+  /// What a module that runs a function of the name while it is compiled
+  /// depends on, beyond the name: the bodies of its constexpr functions,
+  /// or of the constexpr member functions of its class, and what those
+  /// bodies looked up. A module that only calls the function depends on
+  /// the name alone, so a change to such a body recompiles only the
+  /// modules that ran it. Whether there are any such bodies is the second
+  /// part.
+  std::pair<unsigned, bool> runNode(llvm::StringRef Name) {
+    auto [N, New] = getNode(("run " + Name).str(), ("run:" + Name).str());
+    if (!New)
+      return {N, !Nodes[N].Content.empty()};
+    std::string Text;
+    std::vector<unsigned> Edges = {nameNode(&M, Name)};
+    const Decl *D = M.Names.lookup(Name);
+    if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
+      if (hasConstexprBodies(R)) {
+        appendRecord(R, Text, /*WithBody=*/true);
+        addBodyEdges(R, Edges);
+      }
+    } else if (!llvm::isa_and_present<TemplateDecl>(D)) {
+      for (const FunctionDecl *F : M.Functions.lookup(Name))
+        if (F->isConstexpr() || F->getCanonical()->isConstexpr()) {
+          appendSignature(F, Text, /*WithBody=*/true);
+          Text += '\n';
+          addBodyEdges(F, Edges);
+        }
+    }
+    for (const RecordDecl *S : M.Specializations)
+      if (S->getSpecOwner() == Name && hasConstexprBodies(S)) {
+        appendRecord(S, Text, /*WithBody=*/true);
+        addBodyEdges(S, Edges);
+      }
+    Nodes[N].Content = std::move(Text);
+    Nodes[N].Edges = std::move(Edges);
+    return {N, !Nodes[N].Content.empty()};
+  }
+
+  static bool hasConstexprBodies(const RecordDecl *R) {
+    llvm::SmallVector<const FunctionDecl *, 16> Members;
+    members(R, Members);
+    for (const FunctionDecl *F : Members)
+      if (F->isConstexpr() && (F->getBody() || F->getDefinition()))
+        return true;
+    for (const RecordDecl *Nested : R->getNested())
+      if (hasConstexprBodies(Nested))
+        return true;
+    return false;
+  }
+
+  void addBodyEdges(const FunctionDecl *F, std::vector<unsigned> &Edges) {
+    const FunctionDecl *Def = F->getDefinition() ? F->getDefinition() : F;
+    const UseSet *Uses = Deps.findBody(Def);
+    if (!Uses)
+      return;
+    for (const UseSet::Name &Name : Uses->Names)
+      Edges.push_back(nameNode(Name.first, Name.second));
+    for (const Decl *Instance : Uses->Instances)
+      Edges.push_back(instanceNode(Instance));
+  }
+
+  void addBodyEdges(const RecordDecl *R, std::vector<unsigned> &Edges) {
+    llvm::SmallVector<const FunctionDecl *, 16> Members;
+    members(R, Members);
+    for (const FunctionDecl *F : Members)
+      if (F->isConstexpr())
+        addBodyEdges(F, Edges);
+    for (const RecordDecl *Nested : R->getNested())
+      addBodyEdges(Nested, Edges);
   }
 
   /// A class or function made from a template: the template, the
@@ -334,12 +420,16 @@ private:
 
   /// The declaration up to its body. For a constructor that includes the
   /// member initializer list, which is more than a caller depends on.
-  static void appendSignature(const FunctionDecl *F, std::string &Text) {
+  /// WithBody: also the body of a constexpr function, which another
+  /// module may run while it is compiled (runNode).
+  static void appendSignature(const FunctionDecl *F, std::string &Text,
+                              bool WithBody) {
     llvm::SMRange Range = F->getRange();
     // "auto helper()": what a caller gets comes out of the body, which a
-    // template instance made in another module may call. A constexpr
-    // function: another module may run the body while it is compiled.
-    bool WholeBody = F->isReturnDeduced() || F->isConstexpr();
+    // template instance made in another module may call.
+    bool WholeBody = F->isReturnDeduced() ||
+                     (WithBody && (F->isConstexpr() ||
+                                   F->getCanonical()->isConstexpr()));
     appendCollapsed(textOf(Range.Start, F->getBody() && !WholeBody
                                             ? F->getBody()->getRange().Start
                                             : Range.End),
@@ -355,10 +445,13 @@ private:
   }
 
   /// The source text of the class with the bodies of the member functions
-  /// defined in it cut out, followed by the constexpr member functions of
-  /// it and of the classes nested in it that are defined outside the class.
-  void appendRecord(const RecordDecl *R, std::string &Text) {
-    appendClassText(R, Text);
+  /// defined in it cut out. WithBody: those of the constexpr ones stay,
+  /// followed by the constexpr member functions of it and of the classes
+  /// nested in it that are defined outside the class.
+  void appendRecord(const RecordDecl *R, std::string &Text, bool WithBody) {
+    appendClassText(R, Text, WithBody);
+    if (!WithBody)
+      return;
     // Another module may run such a body while it is compiled, and it
     // depends on the outermost class for that (Sema::noteRun).
     for (const TranslationUnit *TU : M.getFiles())
@@ -377,13 +470,21 @@ private:
       }
   }
 
-  static void appendClassText(const RecordDecl *R, std::string &Text) {
+  static void appendClassText(const RecordDecl *R, std::string &Text,
+                              bool WithBody) {
+    // Those of the classes nested in it too: their text is part of it.
     llvm::SmallVector<const FunctionDecl *, 16> Members;
-    members(R, Members);
+    llvm::SmallVector<const RecordDecl *, 4> Classes = {R};
+    for (size_t I = 0; I != Classes.size(); ++I) {
+      members(Classes[I], Members);
+      Classes.append(Classes[I]->getNested().begin(),
+                     Classes[I]->getNested().end());
+    }
     llvm::SmallVector<llvm::SMRange, 16> Bodies;
-    // A constexpr function keeps its body: another module may run it.
+    // A deduced return type comes out of the body.
     for (const FunctionDecl *F : Members)
-      if (F->getBody() && !F->isConstexpr())
+      if (F->getBody() && !F->isReturnDeduced() &&
+          !(WithBody && F->isConstexpr()))
         Bodies.push_back(F->getBody()->getRange());
     std::sort(Bodies.begin(), Bodies.end(),
               [](llvm::SMRange A, llvm::SMRange B) {

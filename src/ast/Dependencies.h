@@ -33,10 +33,14 @@ struct UseSet {
   using Name = std::pair<const ModuleDecl *, llvm::StringRef>;
 
   void addName(const ModuleDecl *M, llvm::StringRef N) {
+    if (Also)
+      Also->addName(M, N);
     if (M != Self && Seen.insert({M, N}).second)
       Names.push_back({M, N});
   }
   void addInstance(const Decl *D) {
+    if (Also)
+      Also->addInstance(D);
     if (SeenInstances.insert(D).second)
       Instances.push_back(D);
   }
@@ -48,6 +52,9 @@ struct UseSet {
   /// For the code a module wrote itself: that module. Its own names are
   /// not dependencies, a change to them changes its source.
   const ModuleDecl *Self = nullptr;
+  /// A set that gets everything this one gets: the module of a body whose
+  /// lookups are also kept apart (Dependencies::bodyOf).
+  UseSet *Also = nullptr;
 
 private:
   llvm::DenseSet<Name> Seen;
@@ -85,6 +92,22 @@ public:
     return It == Decls.end() ? nullptr : It->second.get();
   }
 
+  /// What the body of a constexpr function that is not made from a
+  /// template looked up, names of its own module included. Another module
+  /// that runs the function while it is compiled depends on all of it;
+  /// one that only calls it, on its signature. The module of the function
+  /// gets every name too (UseSet::Also).
+  UseSet &bodyOf(const Decl *D) {
+    std::unique_ptr<UseSet> &Set = Bodies[D];
+    if (!Set)
+      Set = std::make_unique<UseSet>();
+    return *Set;
+  }
+  const UseSet *findBody(const Decl *D) const {
+    auto It = Bodies.find(D);
+    return It == Bodies.end() ? nullptr : It->second.get();
+  }
+
   /// Every name the code of a module depends on, through any number of
   /// instantiations, without the names of the module itself.
   std::vector<UseSet::Name> getAllNames(const ModuleDecl *M) const {
@@ -111,6 +134,7 @@ public:
 private:
   llvm::DenseMap<const ModuleDecl *, std::unique_ptr<UseSet>> Modules;
   llvm::DenseMap<const Decl *, std::unique_ptr<UseSet>> Decls;
+  llvm::DenseMap<const Decl *, std::unique_ptr<UseSet>> Bodies;
   llvm::BumpPtrAllocator Alloc;
   llvm::UniqueStringSaver Saver{Alloc};
 };

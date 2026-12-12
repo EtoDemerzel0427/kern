@@ -10,7 +10,7 @@ int32_t f(int32_t n) {
   static constinit int32_t a = n;
   // CHECK-DAG: :[[@LINE-1]]:32: error: the first value of 'a' has to be a constant, and this cannot be computed while compiling
   static constinit int32_t b = global;
-  // CHECK-DAG: :[[@LINE-1]]:32: error: the first value of 'b' has to be a constant, and 'global' is a 'constinit' variable, which the program can change
+  // CHECK-DAG: :[[@LINE-1]]:32: error: the first value of 'b' has to be a constant, and computing it uses 'global', whose value is not a constant: the program can change it
   // CHECK-DAG: :6:19: note: 'global' is declared here
   static constinit int32_t c = fixed * 2;
   constinit int32_t d = 1;
@@ -20,9 +20,8 @@ int32_t f(int32_t n) {
   static std::initializer_list<int32_t> list = {1, 2};
   // CHECK-DAG: :[[@LINE-1]]:41: error: a static std::initializer_list is not implemented yet: its elements would have to live as long as the program; use a std::array
   // A std::string is built by its constructor, which runs while compiling
-  // only in a program without other errors.
+  // also in a program with other errors, as in C++.
   static constinit std::string text = "x";
-  // CHECK-DAG: :[[@LINE-1]]:32: error: the compiler cannot work out the first value of 'text': computing it runs code of the program, which waits until the other errors are fixed
   static int32_t& r = global;
   static int32_t g = n;
   auto bad = [g] { return g; };
