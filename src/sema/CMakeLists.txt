@@ -3,6 +3,7 @@ add_library(kernSema
   SemaExpr.cpp
   SemaTemplate.cpp
   SemaLambda.cpp
+  SemaImmediate.cpp
   Literals.cpp
   ConstantEval.cpp)
 target_link_libraries(kernSema PUBLIC kernAST)

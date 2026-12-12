@@ -1,0 +1,13 @@
+// consteval virtual functions (spec §10): a call through the base is
+// computed while compiling; in the program their slots in the table are
+// null. Same output as clang.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// IR: @_KTV1B = {{.*}}[ptr @_K1BD, ptr null, ptr @_K1B2rtK]
+// IR: @_KTV1D = {{.*}}[ptr @_K1DD, ptr null, ptr @_K1D2rtK]
+// CHECK: 2 20
+extern "C" int32_t printf(const char* fmt, ...);
+struct B { virtual consteval int32_t id() const { return 1; } virtual int32_t rt() const { return 10; } };
+struct D : B { consteval int32_t id() const override { return 2; } int32_t rt() const override { return 20; } };
+consteval int32_t ask() { D d; const B& b = d; return b.id(); }
+int32_t main() { D d; const B& b = d; printf(c"%d %d\n", ask(), b.rt()); return 0; }

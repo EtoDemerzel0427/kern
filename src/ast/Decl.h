@@ -573,6 +573,29 @@ public:
   /// its declarations, since another module may run it.
   bool isConstexpr() const { return IsConstexpr; }
   void setConstexpr(bool C = true) { IsConstexpr = C; }
+  /// "consteval int f()": an immediate function (spec §10). Every call of
+  /// it outside code that runs only while compiling is computed while
+  /// compiling, and the program gets the value; it has no code of its
+  /// own. It is constexpr too.
+  bool isConsteval() const { return IsConsteval; }
+  void setConsteval() {
+    IsConsteval = true;
+    IsConstexpr = true;
+  }
+  /// Consteval, or became so (C++23 P2564): a function made from a
+  /// constexpr template, or the operator() of a lambda, whose body calls
+  /// an immediate function with a value that is not a constant, or names
+  /// one without calling it. Then it is an immediate function too, and
+  /// getEscalation says where.
+  bool isImmediate() const { return IsConsteval || Escalation.isValid(); }
+  void setEscalation(llvm::SMLoc Loc, const FunctionDecl *Because) {
+    Escalation = Loc;
+    EscalatedBy = Because;
+  }
+  /// Where the body does what made it immediate, and the immediate
+  /// function involved (null for std::is_within_lifetime).
+  llvm::SMLoc getEscalation() const { return Escalation; }
+  const FunctionDecl *getEscalatedBy() const { return EscalatedBy; }
   /// "auto f()", "auto& f()", "const auto& f()": the return type is worked
   /// out from the return statements (spec §6). Until the body has been
   /// checked that far, the return type is a placeholder that contains
@@ -643,6 +666,9 @@ private:
   bool IsDefaulted = false;
   bool IsDeleted = false;
   bool IsConstexpr = false;
+  bool IsConsteval = false;
+  llvm::SMLoc Escalation;
+  const FunctionDecl *EscalatedBy = nullptr;
   bool VirtualWritten = false;
   bool OverrideWritten = false;
   bool Final = false;

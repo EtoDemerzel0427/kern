@@ -23,7 +23,7 @@ template<size_t I, typename... Ts> Ts...[I] past(const tuple<Ts...>& t) { return
 template<typename... Ts> int32_t outside(const tuple<Ts...>& t) { return t.elems; }
 // CHECK-DAG: :[[@LINE-1]]:76: error: 'elems' is a member pack; it stands for several members and has to be expanded with '...', or one of them taken with '...[I]'
 template<typename... Ts> int32_t index(Ts... xs) { int32_t i = 0; return xs...[i]; }
-// CHECK-DAG: :[[@LINE-1]]:80: error: the index of a pack has to be a constant, and this cannot be computed while compiling
+// CHECK-DAG: :[[@LINE-1]]:80: error: the index of a pack has to be a constant, and 'i' is a variable of the program, which only exists when it runs
 template<typename... Ts> int32_t beyond(Ts... xs) { return xs...[5]; }
 // CHECK-DAG: :[[@LINE-1]]:66: error: the pack 'xs' has 2 elements here, so there is no element number 5; the first one is number 0
 template<typename... Ts> int32_t minus(Ts... xs) { return xs...[-1]; }

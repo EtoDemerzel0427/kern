@@ -59,7 +59,7 @@ int32_t main() {
   static_assert(declared(1) == 0);
   // CHECK-DAG: :[[@LINE-1]]:17: error: the condition of a static_assert has to be a constant, and computing it calls 'declared', which is declared but never defined
   static_assert(div(n, 1) == 3);
-  // CHECK-DAG: :[[@LINE-1]]:21: error: the condition of a static_assert has to be a constant, and this cannot be computed while compiling
+  // CHECK-DAG: :[[@LINE-1]]:21: error: the condition of a static_assert has to be a constant, and 'n' is a variable of the program, which only exists when it runs
   static_assert(div(4, 2) == 3);
   // CHECK-DAG: :[[@LINE-1]]:3: error: static assertion failed
   constexpr int32_t k = div(5, 0);

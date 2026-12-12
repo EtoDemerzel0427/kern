@@ -203,6 +203,9 @@ public:
     UserConvs.clear();
     Tries.clear();
     Lists.clear();
+    Immediates.clear();
+    ConvertedImmediates.clear();
+    DefaultValues.clear();
   }
 
   /// Whether the expression is written in the code this is about.
@@ -284,6 +287,38 @@ public:
     return It == Lists.end() ? nullptr : &It->second;
   }
   void setListInit(const Expr *E, const ListInit &L) { Lists[E->getId()] = L; }
+
+  //===--- Immediate invocations (spec §10) -------------------------------===//
+
+  /// E calls a consteval function outside code that only runs while
+  /// compiling: the value the call was computed to, which the program
+  /// uses instead of calling. For a call returning a reference, the
+  /// address of the object; for a void call, Zero. Null for any other E.
+  const ConstValue *immediateOf(const Expr *E) const {
+    return Immediates.empty() ? nullptr : Immediates.lookup(E);
+  }
+  void setImmediate(const Expr *E, const ConstValue *V) { Immediates[E] = V; }
+  /// The same for E's conversion function (userConversionOf), when it is
+  /// consteval: the value of the whole conversion, also converted to
+  /// UserConversion::Converted if that is set. Null while E is seen
+  /// before its conversion.
+  const ConstValue *convertedImmediateOf(const Expr *E) const {
+    if (ConvertedImmediates.empty() || E == Unconverted)
+      return nullptr;
+    return ConvertedImmediates.lookup(E);
+  }
+  void setConvertedImmediate(const Expr *E, const ConstValue *V) {
+    ConvertedImmediates[E] = V;
+  }
+  /// An object of class R made without a value, where that runs a
+  /// consteval constructor (Sema::defaultInitIsImmediate): the object the
+  /// code being checked gets each time.
+  const ConstValue *defaultValueOf(const RecordDecl *R) const {
+    return DefaultValues.empty() ? nullptr : DefaultValues.lookup(R);
+  }
+  void setDefaultValue(const RecordDecl *R, const ConstValue *V) {
+    DefaultValues[R] = V;
+  }
   const TryInfo &tryOf(const Expr *E) const {
     return Tries.find(E->getId())->second;
   }
@@ -454,6 +489,9 @@ private:
   llvm::DenseMap<uint32_t, UserConversion> UserConvs;
   llvm::DenseMap<uint32_t, TryInfo> Tries;
   llvm::DenseMap<uint32_t, ListInit> Lists;
+  llvm::DenseMap<const Expr *, const ConstValue *> Immediates;
+  llvm::DenseMap<const Expr *, const ConstValue *> ConvertedImmediates;
+  llvm::DenseMap<const RecordDecl *, const ConstValue *> DefaultValues;
   mutable const Expr *Unconverted = nullptr;
 };
 

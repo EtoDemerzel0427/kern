@@ -19,7 +19,7 @@ void f(int32_t n) {
     // CHECK: template-values.kn:[[@LINE-1]]:19: error: cannot pass a value of type 'int32_t' to a parameter of type 'size_t'
     size_t m = 4;
     Ring<int32_t, m> e;
-    // CHECK: template-values.kn:[[@LINE-1]]:19: error: a template argument has to be a constant, and this cannot be computed while compiling
+    // CHECK: template-values.kn:[[@LINE-1]]:19: error: a template argument has to be a constant, and 'm' is a variable of the program, which only exists when it runs
     Ring<int32_t, -1> g;
     // CHECK: template-values.kn:[[@LINE-1]]:20: error: literal -1 does not fit in 'size_t'
 

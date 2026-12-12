@@ -1440,8 +1440,19 @@ void Sema::checkRedeclaredConstexpr(const FunctionDecl *F,
                                     const FunctionDecl *First) {
   // As in C++: every declaration says whether the function is constexpr,
   // so that a reader of any of them knows.
-  if (F->isConstexpr() == First->isConstexpr())
+  if (F->isConstexpr() == First->isConstexpr()) {
+    if (F->isConsteval() != First->isConsteval()) {
+      error(F->getNameLoc(),
+            "'" + F->getName() + "' is declared " +
+                (First->isConsteval()
+                     ? "'consteval' before; this declaration has to say "
+                       "'consteval' too"
+                     : "'constexpr' before; every declaration of a "
+                       "consteval function says 'consteval'"));
+      note(First->getNameLoc(), "the first declaration is here");
+    }
     return;
+  }
   error(F->getNameLoc(),
         "'" + F->getName() + "' is declared " +
             (First->isConstexpr() ? "'constexpr' before; this declaration has "
@@ -1517,6 +1528,12 @@ void Sema::checkDefaultMemberInits(RecordDecl *R) {
 }
 
 void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
+  // Code of the class, run wherever an object is made: not part of the
+  // function or the value that may have asked for the class.
+  llvm::SaveAndRestore<FunctionDecl *> NoFunction(CurFunction, nullptr);
+  llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
+  unsigned ErrorsBefore = realErrors();
+  std::optional<ImmediateScope> Immediates(std::in_place, *this);
   for (FieldDecl *F : R->getFields()) {
     Expr *Init = F->getDefaultInit();
     if (!Init || !F->getType())
@@ -1535,11 +1552,16 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
     }
     convertTo(Init, F->getType(), ConversionSite::Initialization);
   }
+  finishImmediates(nullptr);
+  Immediates.reset();
+  // An initializer with an error leaves no way to make an object of the
+  // class: code that makes one cannot be turned into KIR or run.
+  if (realErrors() != ErrorsBefore)
+    R->setInvalid();
   // Checked once the class is complete, so they may ask for its size, and
   // for a class made from a template, for each one, as in C++. They are
   // code of the class, also when it is completed for a function that
   // uses it.
-  llvm::SaveAndRestore<FunctionDecl *> NoFunction(CurFunction, nullptr);
   llvm::SaveAndRestore<const BodyInfo *> InAssert(CompileTimeBody, Body);
   llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase, Scopes.size());
   for (StaticAssertStmt *A : R->getStaticAsserts())
@@ -2405,7 +2427,10 @@ bool Sema::resolveSignature(FunctionDecl *F) {
       F->setBodyFile(CurFile);
   }
 
-  if (F->isConstexpr() && !F->isInstantiated() && F->getBody())
+  // A constexpr function may be run while compiling, and so may one that
+  // is "= default", which C++ makes constexpr where it can be.
+  if ((F->isConstexpr() || F->isDefaulted()) && !F->isInstantiated() &&
+      F->getBody())
     F->setBodyFile(CurFile);
 
   // The parameters. A return type written behind them, "auto f(T a) ->
@@ -2689,6 +2714,17 @@ void Sema::buildVTable(RecordDecl *R) {
           note(Over->getNameLoc(), Name + " is declared here");
           Keyword = true; // once
         }
+        // A call through the base is computed while compiling or not,
+        // whichever function it ends up in ([class.virtual]).
+        if (M->isConsteval() != Over->isConsteval()) {
+          error(M->getNameLoc(),
+                "'" + M->getName() + "' overrides " + Name + ", and " +
+                    (M->isConsteval() ? "is consteval while that is not"
+                                      : "is not consteval while that is") +
+                    ": an override is consteval exactly when the function "
+                    "it overrides is");
+          note(Over->getNameLoc(), Name + " is declared here");
+        }
         if (!isCovariantReturn(M->getReturnType(), Over->getReturnType(),
                                M->getNameLoc())) {
           error(M->getNameLoc(),
@@ -2856,8 +2892,9 @@ void Sema::declareFunction(FunctionDecl *F) {
     return;
   }
   if (F->isMain() && F->isConstexpr())
-    error(F->getLoc(), "'main' cannot be constexpr: it is where the program "
-                       "starts running");
+    error(F->getLoc(), llvm::Twine("'main' cannot be ") +
+                           (F->isConsteval() ? "consteval" : "constexpr") +
+                           ": it is where the program starts running");
   if (!checkOperatorDecl(F, nullptr))
     return;
 
@@ -3385,6 +3422,10 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   if (const ParamDecl *Pack = F->getPackPattern())
     declare(Ctx.create<PackDecl>(Pack->getName(), Pack->getNameLoc(),
                                  Ctx.copyArray<Decl *>(PackElements)));
+  // Calls of immediate functions that cannot be computed wait for the
+  // end of the body: then F becomes immediate, if it can, or they are
+  // errors.
+  ImmediateScope Immediates(*this);
   // A constructor or destructor deals with every member of its class.
   if (const RecordDecl *R = F->getParent();
       R && (F->isConstructor() || F->isDestructor()))
@@ -3393,6 +3434,7 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   if (F->isConstructor())
     checkMemberInits(F); // they can use the parameters
   checkCompound(F->getBody(), /*NewScope=*/false);
+  finishImmediates(F);
   // No "return value;": "auto" is void. "auto&" has nothing to refer to.
   if (F->hasPendingReturnType()) {
     if (F->getReturnType()->isReference())
@@ -3441,24 +3483,35 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
 void Sema::checkSynthesizedBody(FunctionDecl *F) {
   if (!BodiesChecked.insert(F).second)
     return;
-  // What it does with each member and base, and with the virtual bases,
-  // which are its to make too.
-  markUsed(F);
-  const RecordDecl *R = F->getParent();
-  bool IsCopy = F == R->getCopyConstructor();
-  bool IsMove = F == R->getMoveConstructor();
-  llvm::SmallVector<const RecordDecl *, 4> Virtual;
-  R->getVirtualBases(Virtual);
-  for (const RecordDecl *V : Virtual)
-    if (IsCopy || IsMove)
-      markCopyOrMoveUsed(V, IsMove);
-    else
-      markDefaultInitUsed(V);
-  for (const FieldDecl *Field : R->getFields())
-    markDestroyUsed(Field->getType());
   BodyInfo *Info = Ctx.createBodyInfo(0, 0, 0);
   if (KeepBodyInfo)
     F->setBodyInfo(Info);
+  // What it does with each member and base, and with the virtual bases,
+  // which are its to make too. That is its own code: an object a
+  // consteval constructor makes is recorded with it.
+  {
+    llvm::SaveAndRestore<BodyInfo *> Own(Body, Info);
+    llvm::SaveAndRestore<FunctionDecl *> InFunction(CurFunction, F);
+    llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
+    ImmediateScope Immediates(*this);
+    markUsed(F);
+    const RecordDecl *R = F->getParent();
+    bool IsCopy = F == R->getCopyConstructor();
+    bool IsMove = F == R->getMoveConstructor();
+    llvm::SmallVector<const RecordDecl *, 4> Virtual;
+    R->getVirtualBases(Virtual);
+    for (const RecordDecl *V : Virtual)
+      if (IsCopy || IsMove)
+        markCopyOrMoveUsed(V, IsMove);
+      else
+        markDefaultInitUsed(V);
+    for (const FieldDecl *Field : R->getFields())
+      markDestroyUsed(Field->getType());
+    // A class with virtual bases has no constexpr constructors: this one
+    // cannot become immediate.
+    finishImmediates(nullptr);
+  }
+  const RecordDecl *R = F->getParent();
   // It evaluates the default member initializers, of a class made from a
   // template too.
   checkInstantiatedMemberInits();

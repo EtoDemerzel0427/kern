@@ -1,0 +1,29 @@
+// Calls of consteval functions of another module (spec §2.4, §10): each
+// is computed while compiling the caller, which so depends on the body of
+// the function and on what it uses, as for a constexpr function run there.
+// Changing it recompiles the caller; a module that only calls other
+// functions of that module is left alone. A consteval function has no
+// code in the program.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/consteval-run %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -o %t/a && %t/a | FileCheck %s --check-prefix=V0
+// RUN: llvm-nm %t/a | FileCheck %s --check-prefix=SYMS
+// V0: 19 28 11 5
+// SYMS-NOT: sq
+// SYMS-NOT: twice
+// SYMS-NOT: SeedC
+
+// The body of the consteval function.
+// RUN: sed -i.bak 's/x \* x + base/x * x + base + 1/' %t/src/b/b.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=RAN
+// RUN: %t/a | FileCheck %s --check-prefix=V1
+// V1: 20 30 12 5
+
+// A constant it uses, not exported.
+// RUN: sed -i.bak 's/base = 10/base = 20/' %t/src/b/b.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=RAN
+// RUN: %t/a | FileCheck %s --check-prefix=V2
+// V2: 30 50 22 5
+// RAN-DAG:  compiling b
+// RAN-DAG:  compiling (root)
+// RAN-NOT:  compiling c

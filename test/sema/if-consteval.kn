@@ -1,20 +1,13 @@
 // "if consteval" and std::is_within_lifetime (spec §10): the branches are
-// in braces, as in C++23; there are no consteval functions; asking
-// std::is_within_lifetime is for code that only runs while compiling, and
-// about a pointer to an object, as clang 23 reports for C++26. Each part
-// is a program of its own: after an error no code is run.
+// in braces, as in C++23; std::is_within_lifetime is consteval, as in
+// C++26, so a call of it in code of the program has to be a constant, and
+// it asks about a pointer to an object; as clang 23 reports for C++26.
+// Each part is a program of its own: after an error no code is run.
 // RUN: rm -rf %t && split-file --leading-lines %s %t
 // RUN: not %kernc %t/check.kn 2>&1 | FileCheck %s --implicit-check-not=error:
 // RUN: not %kernc %t/run.kn 2>&1 | FileCheck %s --check-prefix=EVAL --implicit-check-not=error:
 
 //--- check.kn
-consteval int32_t f() { return 1; }
-// CHECK-DAG: :[[@LINE-1]]:1: error: Kern has no 'consteval' functions (spec §10): write 'constexpr'; 'if consteval' picks the code that runs while compiling
-struct S {
-    consteval int32_t g() const { return 2; }
-    // CHECK-DAG: :[[@LINE-1]]:5: error: Kern has no 'consteval' functions (spec §10): write 'constexpr'; 'if consteval' picks the code that runs while compiling
-};
-
 int32_t braces(int32_t x) {
     if consteval (x) { return 1; }
     // CHECK-DAG: :[[@LINE-1]]:18: error: 'if consteval' has no condition: the first branch is what runs while compiling, in braces
@@ -27,33 +20,48 @@ int32_t braces(int32_t x) {
     return 0;
 }
 
-// The program cannot tell which objects exist; only the compiler can.
+// The program cannot tell which objects exist; only the compiler can. A
+// call in code of the program is computed while compiling, and p has no
+// value then.
 bool in_program(int32_t* p) { return std::is_within_lifetime(p); }
-// CHECK-DAG: :[[@LINE-1]]:38: error: 'std::is_within_lifetime' can only be asked while compiling: call it in the first branch of 'if consteval', or where a constant is computed (spec §10)
+// CHECK-DAG: :[[@LINE-1]]:62: error: the value of this call of 'std::is_within_lifetime', which is consteval, has to be a constant, and 'p' is a parameter, which only exists when the function is called
+// CHECK-DAG: :[[@LINE-2]]:38: note: in this call, which is computed while compiling
 constexpr bool other_branch(int32_t* p) {
     if consteval {
         return true;
     } else {
         return std::is_within_lifetime(p);
-        // CHECK-DAG: :[[@LINE-1]]:16: error: 'std::is_within_lifetime' can only be asked while compiling: call it in the first branch of 'if consteval', or where a constant is computed (spec §10)
+        // CHECK-DAG: :[[@LINE-1]]:40: error: the value of this call of 'std::is_within_lifetime', which is consteval, has to be a constant, and 'p' is a parameter, which only exists when the function is called
+        // CHECK-DAG: :[[@LINE-2]]:16: note: in this call, which is computed while compiling
     }
 }
 constexpr bool negated(int32_t* p) {
     if !consteval {
         return std::is_within_lifetime(p);
-        // CHECK-DAG: :[[@LINE-1]]:16: error: 'std::is_within_lifetime' can only be asked while compiling: call it in the first branch of 'if consteval', or where a constant is computed (spec §10)
+        // CHECK-DAG: :[[@LINE-1]]:40: error: the value of this call of 'std::is_within_lifetime', which is consteval, has to be a constant, and 'p' is a parameter, which only exists when the function is called
+        // CHECK-DAG: :[[@LINE-2]]:16: note: in this call, which is computed while compiling
     }
     return false;
 }
-// A lambda can be called later, in the program.
+// A lambda that asks becomes an immediate function (C++23 P2564): called
+// while compiling, that is fine; in the program, the call is computed
+// while compiling, and x is not known then.
 constexpr bool in_lambda() {
     if consteval {
         auto ask = [](int32_t* p) { return std::is_within_lifetime(p); };
-        // CHECK-DAG: :[[@LINE-1]]:44: error: 'std::is_within_lifetime' can only be asked while compiling: call it in the first branch of 'if consteval', or where a constant is computed (spec §10)
         int32_t x = 0;
         return ask(&x);
     }
     return false;
+}
+static_assert(in_lambda());
+bool lambda_in_program() {
+    auto ask = [](int32_t* p) { return std::is_within_lifetime(p); };
+    int32_t x = 0;
+    return ask(&x);
+    // CHECK-DAG: :[[@LINE-1]]:17: error: the value of this call of the lambda's 'operator()', an immediate function, has to be a constant, and 'x' is a variable of the program, which only exists when it runs
+    // CHECK-DAG: :[[@LINE-2]]:12: note: in this call, which is computed while compiling
+    // CHECK-DAG: :[[@LINE-5]]:40: note: the lambda's 'operator()' is an immediate function because of this: it needs 'std::is_within_lifetime' with what is only known when it is called (C++23 P2564)
 }
 constexpr bool not_a_pointer() {
     if consteval {

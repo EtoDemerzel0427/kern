@@ -1,0 +1,80 @@
+// consteval functions (spec §10): each call outside an immediate function
+// context is computed while compiling and its value is put in the program,
+// which has no code for any immediate function. Values checked with clang.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// IR-NOT: define {{.*}}sq
+// IR-NOT: define {{.*}}twice_sq
+// IR-NOT: define {{.*}}format_string{{[^.]*}}C
+// IR-NOT: define {{.*}}SeedC
+// IR-NOT: define {{.*}}CopyC.rk
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+void fail(const char* why) { printf(c"%s\n", why); }
+
+consteval int32_t sq(int32_t x) { return x * x; }
+
+// A format string checked while compiling: count the "{}" and compare.
+template <typename... Args>
+struct format_string {
+    std::string_view text;
+    implicit consteval format_string(std::string_view s) : text(s) {
+        size_t holes = 0;
+        for (size_t i = 0; i + 1 < s.size(); ++i)
+            if (s[i] == '{' && s[i + 1] == '}')
+                ++holes;
+        if (holes != sizeof...(Args))
+            fail(c"wrong number of arguments for the format string");
+    }
+};
+template <typename... Args>
+size_t holes(format_string<Args...> f, Args... args) { return f.text.size(); }
+
+struct Seed {
+    int32_t v;
+    consteval Seed() : v(sq(6)) {}
+};
+struct Holder { Seed s; int32_t w = sq(2); };
+
+struct Copy {
+    int32_t v = 1;
+    Copy() = default;
+    consteval Copy(const Copy& o) : v(o.v + 100) {}
+};
+constexpr Copy proto{};
+
+template <typename T> constexpr T twice_sq(T x) { return sq(x) * 2; }
+
+int32_t defaulted(int32_t x = sq(5)) { return x; }
+
+constexpr int32_t either(int32_t x) {
+    if consteval { return sq(3) + x; } else { return x; }
+}
+
+int32_t main() {
+    int32_t a = sq(7);
+    constexpr int32_t k = 4;
+    printf(c"%d %d\n", a, sq(k) + sq(sq(2)));
+    printf(c"%zu\n", holes<int32_t, int32_t>("{} and {}", 1, 2));
+    Seed s;
+    Holder h;
+    std::array<Holder, 2> hs;
+    printf(c"%d %d %d %d\n", s.v, h.s.v, h.w, hs[1].s.v);
+    Copy c = proto;
+    printf(c"%d\n", c.v);
+    auto l = [](int32_t x) { return twice_sq(x); };
+    printf(c"%d %d\n", l(3), twice_sq(10));
+    printf(c"%d\n", defaulted());
+    constexpr int32_t ce = either(1);
+    int32_t n = 5;
+    printf(c"%d %d\n", ce, either(n));
+    return 0;
+}
+// CHECK: 49 32
+// CHECK-NEXT: 9
+// CHECK-NEXT: 36 36 4 36
+// CHECK-NEXT: 101
+// CHECK-NEXT: 18 200
+// CHECK-NEXT: 25
+// CHECK-NEXT: 10 5

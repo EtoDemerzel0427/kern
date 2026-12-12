@@ -518,6 +518,13 @@ llvm::Constant *CodeGen::getTable(const SubobjectGraph &X, int C,
         Slots.push_back(getPureVirtual());
         continue;
       }
+      // An immediate function has no code: a call through the table is
+      // computed while compiling, from the compiler's own table.
+      if (S.Final.Fn->isImmediate() ||
+          S.Final.Fn->getCanonical()->isImmediate()) {
+        Slots.push_back(llvm::ConstantPointerNull::get(B.getPtrTy()));
+        continue;
+      }
       // The function wants 'this' where its class is; a caller through
       // the slot may want the result as a base of what it returns.
       int64_t Delta =
@@ -1329,6 +1336,11 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
                  {getStaticExit(F.getStatic(I.A))});
     return nullptr;
   case Op::Function:
+    // An immediate function has no code, and so no address: only code the
+    // program never gets to names it, the first branch of "if consteval".
+    if (const FunctionDecl *Fn = F.getCallee(I.A);
+        Fn->isImmediate() || Fn->getCanonical()->isImmediate())
+      return llvm::ConstantPointerNull::get(B.getPtrTy());
     return getFunction(F.getCallee(I.A));
 
   case Op::Load:
@@ -1447,6 +1459,15 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
 
   case Op::Call: {
     const FunctionDecl *Decl = F.getCallee(I.A);
+    // Every call of an immediate function the program gets to was computed
+    // while compiling (Sema::checkImmediateCall); what is left is in the
+    // first branch of "if consteval", which the program skips.
+    if (Decl->isImmediate() || Decl->getCanonical()->isImmediate()) {
+      B.CreateCall(llvm::Intrinsic::getOrInsertDeclaration(
+          M.get(), llvm::Intrinsic::trap));
+      return T && !T->isVoid() ? llvm::PoisonValue::get(valueType(T))
+                               : nullptr;
+    }
     llvm::Function *Callee =
         I.Flags == kir::CallBaseVariant ? getBaseVariant(Decl)
                                         : getFunction(Decl);
@@ -1669,10 +1690,12 @@ llvm::GlobalVariable *CodeGen::getConstObject(const StaticLocalRef &C) {
   if (G)
     return G;
   llvm::Constant *Init = constantOf(C.Init, C.Object);
-  G = new llvm::GlobalVariable(*M, Init->getType(), /*isConstant=*/true,
-                               llvm::GlobalValue::PrivateLinkage, Init,
-                               "__const." + getSymbolName(C.Owner) + "." +
-                                   C.Var->getName());
+  // Without a variable: the value of an immediate invocation.
+  G = new llvm::GlobalVariable(
+      *M, Init->getType(), /*isConstant=*/true,
+      llvm::GlobalValue::PrivateLinkage, Init,
+      "__const." + getSymbolName(C.Owner) + "." +
+          (C.Var ? C.Var->getName() : llvm::StringRef("immediate")));
   G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
   G->setAlignment(llvm::Align(getLayout(C.Object).Align));
   return G;

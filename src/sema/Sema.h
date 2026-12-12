@@ -135,10 +135,12 @@ private:
   /// record E is checked into.
   /// Of a constant, whose value a class that needs destruction has to be
   /// able to destroy while compiling (ConstantRun::Destroying), unless
-  /// Constinit: the first value of a constinit variable.
+  /// Constinit: the first value of a constinit variable. Not Cache:
+  /// E is run again, and its value not kept for it (an immediate
+  /// invocation, which may also be run for the value after a conversion).
   const ConstValue *runConstant(const Expr *E, QualType T,
                                 const llvm::Twine &What, bool Quiet = false,
-                                bool Constinit = false);
+                                bool Constinit = false, bool Cache = true);
   llvm::DenseMap<std::pair<const BodyInfo *, const Expr *>, const ConstValue *>
       ConstantRuns;
   /// How many of the errors so far leave every tree whole: the value of
@@ -1475,6 +1477,99 @@ private:
     return CompileTimeOnly ||
            (!CompileTimeBranches.empty() && CompileTimeBranches.back() == Body);
   }
+
+  //===--- Immediate functions (spec §10, SemaImmediate.cpp) ---------------===//
+  //
+  // A consteval function, and one that becomes immediate (C++23 P2564),
+  // has no code in the program. A call of one outside an immediate
+  // function context is an immediate invocation: it is computed while
+  // compiling, and the program gets the value (BodyInfo::immediateOf). A
+  // call that cannot be computed is an error, unless the function it is
+  // in can become immediate itself; whether it does is known once its
+  // body is checked, so the errors wait until then (PendingImmediate).
+
+  /// An immediate function context, where immediate functions are called
+  /// and named freely: code that only runs while compiling, the body of
+  /// an immediate function, and what is never evaluated.
+  bool inImmediateContext() const;
+  /// The functions that become immediate when their body needs one
+  /// (P2564): the operator() of a lambda, and a function made from a
+  /// constexpr template, which are not consteval already.
+  static bool canEscalate(const FunctionDecl *F);
+  /// Whether F is immediate. The body of one that can become so is
+  /// checked first, as clang makes such a function as soon as it is used.
+  bool isImmediateFunction(const FunctionDecl *F);
+  /// A call, operator or construction E of function F has been checked:
+  /// if F is immediate, the value of E, of type T (a reference type for
+  /// an lvalue), is computed here.
+  void checkImmediateCall(const Expr *E, const FunctionDecl *F, QualType T);
+  /// The same for E's conversion function (applyUserConversion).
+  void checkImmediateConversion(const Expr *E, const UserConversion &C);
+  /// E names immediate function F other than to call it: its address,
+  /// which only code that runs while compiling may have.
+  void checkImmediateName(const Expr *E, const FunctionDecl *F);
+  /// std::is_within_lifetime, which C++26 makes consteval: only the
+  /// compiler knows which objects exist.
+  void checkImmediateBuiltin(const Expr *E);
+  /// An object of class R is made without a value: if its default
+  /// constructor is immediate, the object is made while compiling, once
+  /// for the code being checked (BodyInfo::defaultValueOf).
+  void checkImmediateDefault(const RecordDecl *R);
+  /// An object of class R is copied or moved, or assigned (Assign), by
+  /// Fn: if Fn is immediate, outside an immediate function context that
+  /// cannot be done when the program runs.
+  void checkImmediateCopy(const FunctionDecl *Fn, bool Assign);
+  /// Object E is copied or moved to a new one of class T by Ctor: if Ctor
+  /// is immediate, the copy is computed here, and true is returned
+  /// (BodyInfo::convertedImmediateOf, as for a conversion).
+  bool checkImmediateCopyOf(const Expr *E, const FunctionDecl *Ctor,
+                            QualType T);
+  /// Set while that copy is marked used: it is not done by the program.
+  bool CopyComputed = false;
+
+  /// An immediate invocation whose value could not be computed, or the
+  /// name of an immediate function, waiting for the end of the code it
+  /// is in (ImmediateScope): an error then, unless an enclosing immediate
+  /// invocation covers it or the function it is in becomes immediate.
+  struct PendingImmediate {
+    llvm::SMLoc Loc;
+    llvm::SMRange Range;
+    /// The immediate function; null for std::is_within_lifetime.
+    const FunctionDecl *Callee = nullptr;
+    /// Why it cannot be computed. Empty for a name.
+    std::vector<HeldDiag> Diags;
+  };
+  std::vector<PendingImmediate> PendingImmediates;
+  /// For the code of a body, a default argument or a default member
+  /// initializer: what of it is pending, apart from the code around it.
+  class ImmediateScope {
+  public:
+    explicit ImmediateScope(Sema &S)
+        : S(S), Outer(std::move(S.PendingImmediates)) {
+      S.PendingImmediates.clear();
+    }
+    ~ImmediateScope() { S.PendingImmediates = std::move(Outer); }
+
+  private:
+    Sema &S;
+    std::vector<PendingImmediate> Outer;
+  };
+  /// At the end of the code: F, if it can, becomes immediate because of
+  /// what is pending; otherwise that is reported.
+  void finishImmediates(FunctionDecl *F);
+  /// Runs E, an immediate invocation, for a value of type T. Null if
+  /// there is none, with the reasons in Diags.
+  const ConstValue *runImmediate(const Expr *E, QualType T,
+                                 const llvm::Twine &What,
+                                 std::vector<HeldDiag> &Diags);
+  /// Leaves out what is pending inside Range: an immediate invocation
+  /// there covers it (its value is computed with it, or not at all).
+  void coverImmediates(llvm::SMRange Range);
+  void reportImmediate(PendingImmediate &P);
+  /// Why F is immediate, for a note: consteval, or what its body does.
+  void noteImmediate(const FunctionDecl *F);
+  /// "consteval 'sq'", "'tw', an immediate function,".
+  std::string describeImmediate(const FunctionDecl *F);
   /// Whether a value being checked has to wait for the functions of the
   /// module: they are not all declared yet, and the value is checked
   /// for this module. Sets Waited if what needs the value can wait, and

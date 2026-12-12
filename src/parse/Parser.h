@@ -464,6 +464,13 @@ private:
   bool PendingNoreturn = false;
   /// "constexpr" was written in front of the function being parsed.
   bool PendingConstexpr = false;
+  /// "consteval" was written: the function that follows is consteval
+  /// (PendingConstexpr is set too). Where, for the error when what
+  /// follows is a variable.
+  bool PendingConsteval = false;
+  llvm::SMLoc ConstevalLoc;
+  /// After the declaration of a variable: 'consteval' is for functions.
+  void rejectConstevalVariable();
   /// Whether the tokens from the cursor on, a type and then a name and
   /// '(', declare a function; "static constexpr" can start either.
   bool declaresFunctionAhead();

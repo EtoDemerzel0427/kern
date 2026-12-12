@@ -698,6 +698,12 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         !Call->hasPendingReturnType()) {
       if (QualType Fn = functionTypeOf(Call)) {
         ToPointer->setReturnType(Ctx.getPointerType(Fn));
+        // The pointer is to operator(): of an immediate one, only code
+        // that runs while compiling may have it.
+        if (Call->isConsteval())
+          ToPointer->setConsteval();
+        else if (Call->isImmediate())
+          ToPointer->setEscalation(Call->getEscalation(), Call);
         if (OnBodyChecked && isBodySound(Call))
           OnBodyChecked(ToPointer, *Body);
       }

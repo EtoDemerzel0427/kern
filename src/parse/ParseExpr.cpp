@@ -1307,12 +1307,15 @@ Expr *Parser::parseLambda() {
   // The specifiers, in any order, each once (C++23). "constexpr" says
   // what every lambda is already (spec §10); "static" what one that
   // captures nothing is already, and makes a generic one so too.
-  bool Mutable = false, Static = false, Constexpr = false;
+  // "consteval" makes its operator() an immediate function (C++20).
+  bool Mutable = false, Static = false, Constexpr = false, Consteval = false;
   llvm::SMLoc StaticLoc;
-  while (cur().isOneOf(tok::kw_mutable, tok::kw_static, tok::kw_constexpr)) {
-    bool &Seen = cur().is(tok::kw_mutable)  ? Mutable
-                 : cur().is(tok::kw_static) ? Static
-                                            : Constexpr;
+  while (cur().isOneOf(tok::kw_mutable, tok::kw_static, tok::kw_constexpr,
+                       tok::kw_consteval)) {
+    bool &Seen = cur().is(tok::kw_mutable)    ? Mutable
+                 : cur().is(tok::kw_static)   ? Static
+                 : cur().is(tok::kw_consteval) ? Consteval
+                                               : Constexpr;
     if (Seen) {
       errorAtCur("'" + cur().getText() + "' is written twice");
       return nullptr;
@@ -1320,7 +1323,12 @@ Expr *Parser::parseLambda() {
     if (cur().is(tok::kw_static))
       StaticLoc = cur().getLocation();
     Seen = true;
-    consume();
+    llvm::SMLoc At = consume().getLocation();
+    if (Constexpr && Consteval) {
+      error(At, "a consteval lambda is constexpr too: write one of "
+                "'consteval' and 'constexpr'");
+      return nullptr;
+    }
   }
   if (Static && Mutable) {
     error(StaticLoc, "a static lambda has no object for 'mutable' to "
@@ -1375,6 +1383,8 @@ Expr *Parser::parseLambda() {
   Call->setConst(!Mutable && !Static);
   if (Static)
     Call->setStatic();
+  if (Consteval)
+    Call->setConsteval();
   Call->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   Call->setNumLocals(NumLocals);
   Decl *CallDecl = Call;

@@ -8,7 +8,7 @@ constexpr int32_t fixed = 2;
 
 int32_t f(int32_t n) {
   static constinit int32_t a = n;
-  // CHECK-DAG: :[[@LINE-1]]:32: error: the first value of 'a' has to be a constant, and this cannot be computed while compiling
+  // CHECK-DAG: :[[@LINE-1]]:32: error: the first value of 'a' has to be a constant, and 'n' is a parameter, which only exists when the function is called
   static constinit int32_t b = global;
   // CHECK-DAG: :[[@LINE-1]]:32: error: the first value of 'b' has to be a constant, and computing it uses 'global', whose value is not a constant: the program can change it
   // CHECK-DAG: :6:19: note: 'global' is declared here

@@ -496,6 +496,12 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
     note(Ctor->getNameLoc(), "it is declared here");
     return false;
   }
+  // By a consteval constructor: the copy is computed here, from E.
+  if (checkImmediateCopyOf(E, Ctor, T.withoutConst())) {
+    llvm::SaveAndRestore<bool> Computed(CopyComputed, true);
+    markCopyOrMoveUsed(R, Source == InitSource::Move);
+    return true;
+  }
   markCopyOrMoveUsed(R, Source == InitSource::Move);
   return true;
 }
@@ -861,6 +867,7 @@ bool Sema::applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
   markUsed(Fn);
   markDestroyUsed(Conv.Ty);
   Body->setUserConversion(E, Conv);
+  checkImmediateConversion(E, Conv);
   return true;
 }
 
@@ -1494,6 +1501,7 @@ QualType Sema::checkFunctionName(Expr *E, llvm::StringRef Name,
   setTarget(E, F);
   QualType Ty = Ctx.getPointerType(Fn);
   setType(E, Ty);
+  checkImmediateName(E, F);
   return Ty;
 }
 
@@ -3036,6 +3044,9 @@ QualType Sema::checkInitList(InitListExpr *E) {
       if (!checkConstructorCall(E, R) || !R->isValid())
         return {};
       setType(E, Ty);
+      checkImmediateCall(E,
+                         llvm::dyn_cast_or_null<FunctionDecl>(Body->get(E).Target),
+                         Ty);
       return Ty;
     }
 
@@ -3827,6 +3838,8 @@ QualType Sema::setCallResult(Expr *E, const FunctionDecl *F) {
   } else {
     setType(E, Ret.withoutConst());
   }
+  // A consteval function: the call is computed here.
+  checkImmediateCall(E, F, Ret->isReference() ? Ret : typeOf(E));
   return typeOf(E);
 }
 
@@ -4012,6 +4025,8 @@ QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
     markUsed(Info.Ctor);
   Body->setListInit(E, Info);
   setType(E, Info.Ctor ? Ty : Info.ListTy);
+  if (Info.Ctor)
+    checkImmediateCall(E, Info.Ctor, Ty);
   return typeOf(E);
 }
 

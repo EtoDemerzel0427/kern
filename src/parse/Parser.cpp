@@ -928,11 +928,21 @@ bool Parser::declaresFunctionAhead() {
 bool Parser::tryConsumeConsteval() {
   if (cur().isNot(tok::kw_consteval))
     return false;
-  errorAtCur("Kern has no 'consteval' functions (spec §10): write "
-             "'constexpr'; 'if consteval' picks the code that runs while "
-             "compiling");
-  consume();
+  ConstevalLoc = consume().getLocation();
+  PendingConsteval = true;
+  if (cur().is(tok::kw_constexpr)) {
+    errorAtCur("a consteval function is constexpr too: write one of "
+               "'consteval' and 'constexpr'");
+    consume();
+  }
   return true;
+}
+
+void Parser::rejectConstevalVariable() {
+  if (!std::exchange(PendingConsteval, false))
+    return;
+  error(ConstevalLoc, "'consteval' is for functions, whose calls are all "
+                      "computed while compiling; a constant is 'constexpr'");
 }
 
 bool Parser::isStartOfDeclaration() const {
@@ -1980,6 +1990,11 @@ Decl *Parser::parseDeclAfterExport() {
     return nullptr;
   }
   bool IsConstexpr = tryConsume(tok::kw_constexpr) || tryConsumeConsteval();
+  if (IsConstexpr && !PendingConsteval && cur().is(tok::kw_consteval)) {
+    errorAtCur("a consteval function is constexpr too: write one of "
+               "'consteval' and 'constexpr'");
+    tryConsumeConsteval();
+  }
 
   // "C::C(...) { }" and "C::~C() { }": a constructor or destructor defined
   // outside its class. There is no return type in front, so the class name
@@ -2164,6 +2179,7 @@ Decl *Parser::parseDeclAfterExport() {
     error(Start, "extern \"C\" can only be applied to a function");
     return nullptr;
   }
+  rejectConstevalVariable();
   VarDecl *V = parseVarDeclAfterName(Start, IsConstexpr, Type, Name,
                                      /*InForInit=*/false);
   if (V) {
@@ -2499,7 +2515,7 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   llvm::SMLoc ImplicitLoc;
   if (cur().is(tok::kw_implicit)) {
     ImplicitLoc = consume().getLocation();
-    if (tryConsume(tok::kw_constexpr))
+    if (tryConsume(tok::kw_constexpr) || tryConsumeConsteval())
       PendingConstexpr = true;
     bool IsCtor = cur().is(tok::identifier) && cur().getText() == ClassName &&
                   peek().is(tok::l_paren);
@@ -2548,7 +2564,7 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     // "constexpr static" or "static constexpr" in front of a function.
     bool IsConstexpr = std::exchange(PendingConstexpr, false);
     if (!IsConstinit)
-      IsConstexpr |= tryConsume(tok::kw_constexpr);
+      IsConstexpr |= tryConsume(tok::kw_constexpr) || tryConsumeConsteval();
     if (IsConstexpr && declaresFunctionAhead()) {
       PendingConstexpr = true;
       IsConstexpr = false;
@@ -2571,6 +2587,7 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
                      "'constinit'");
         return nullptr;
       }
+      rejectConstevalVariable();
       VarDecl *V = parseVarDeclAfterName(Start, /*IsConstexpr=*/!IsConstinit,
                                          Type, Name, /*InForInit=*/false);
       if (!V)
@@ -2632,6 +2649,10 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     Decl *D = parseMember(Access, Index, ClassName);
     // Taken by the function, if there was one.
     PendingConstexpr = false;
+    if (llvm::isa_and_present<FieldDecl>(D))
+      PendingConsteval = false; // reported below
+    else
+      rejectConstevalVariable();
     if (llvm::isa_and_present<FieldDecl>(D))
       error(ConstexprLoc, "a data member that is not static is part of each "
                           "object and cannot be 'constexpr'; a constant of "
@@ -2981,6 +3002,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   bool Nodiscard = std::exchange(PendingNodiscard, false);
   bool Noreturn = std::exchange(PendingNoreturn, false);
   bool IsConstexpr = std::exchange(PendingConstexpr, false);
+  bool IsConsteval = std::exchange(PendingConsteval, false);
   consume(); // '('
 
   llvm::SaveAndRestore<const char *> AutoParams(
@@ -3122,6 +3144,8 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   F->setNodiscard(Nodiscard);
   F->setNoreturn(Noreturn);
   F->setConstexpr(IsConstexpr);
+  if (IsConsteval)
+    F->setConsteval();
   F->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   F->setNumLocals(NumLocals);
   F->setConst(IsConst);
@@ -3184,6 +3208,15 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
   NumLambdas = 0;
   const char *What = IsDestructor ? "destructor" : "constructor";
   bool IsConstexpr = std::exchange(PendingConstexpr, false);
+  bool IsConsteval = std::exchange(PendingConsteval, false);
+  // An object of the program is destroyed when the program runs, as C++
+  // says ([dcl.constexpr]).
+  if (IsConsteval && IsDestructor) {
+    error(ConstevalLoc, "a destructor cannot be consteval: objects of the "
+                        "program are destroyed when it runs; write "
+                        "'constexpr'");
+    IsConsteval = false;
+  }
   // Another module may run the body of a constexpr one.
   llvm::SaveAndRestore<bool> ParseBody(SkipBodies, SkipBodies && !IsConstexpr);
   consume(); // '('
@@ -3368,6 +3401,8 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
                                   : FunctionDecl::FunctionKind::Constructor);
   F->setMemberInits(Ctx.copyArray<MemberInit>(Inits));
   F->setConstexpr(IsConstexpr);
+  if (IsConsteval)
+    F->setConsteval();
   if (IsOverride)
     F->setOverrideWritten();
   if (IsFinal)
@@ -3562,6 +3597,7 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
     return nullptr;
   }
   bool IsConstexpr = tryConsume(tok::kw_constexpr) || tryConsumeConsteval();
+  rejectConstevalVariable();
 
   TypeRepr *Type = parseType();
   if (!Type)

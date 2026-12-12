@@ -1868,13 +1868,16 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     const StaticLocalRef &C = F.getConstant(I.A);
     auto [It, New] = ConstObjects.try_emplace(C.Init, 0);
     if (New) {
-      It->second = allocate(Allocation::Constant, Cell(),
-                            "'" + C.Var->getName().str() + "'",
-                            C.Var->getNameLoc());
+      // Without a variable: what a consteval function gave.
+      std::string Name = C.Var ? "'" + C.Var->getName().str() + "'"
+                               : std::string("a value computed while "
+                                             "compiling");
+      It->second = allocate(Allocation::Constant, Cell(), Name,
+                            C.Var ? C.Var->getNameLoc() : llvm::SMLoc());
       Cell Value;
       if (!fromConstValue(C.Init, C.Object.withoutConst(), Value))
-        return fail("uses '" + C.Var->getName() +
-                    "', whose value the compiler could not work out");
+        return fail("uses " + Name +
+                    ", whose value the compiler could not work out");
       Allocs[It->second].Root = std::move(Value);
       Allocs[It->second].ReadOnly = true;
     }

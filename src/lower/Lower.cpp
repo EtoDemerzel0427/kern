@@ -84,6 +84,9 @@ public:
                                                const BodyInfo &I,
                                                const FunctionDecl *Context,
                                                const Expr *&Culprit);
+  std::unique_ptr<kir::Function> lowerDefault(QualType T,
+                                              const FunctionDecl *Context,
+                                              llvm::SMLoc Loc);
   std::unique_ptr<kir::Function> lowerDestroy(QualType T,
                                               const FunctionDecl *Context,
                                               llvm::SMLoc Loc);
@@ -302,6 +305,16 @@ private:
   /// Gives the storage at Dest the value an object of type T has when no
   /// initializer is written for it.
   void emitDefaultInit(Value Dest, QualType T);
+  /// A value worked out while compiling: that of local constant V, or
+  /// with V null of an immediate invocation. As a value of type T, which
+  /// is not a class; nothing for void.
+  Value emitConstScalar(const ConstValue *C, QualType T, const VarDecl *V);
+  /// The same for a class: the object, in read-only data, as clang does
+  /// it. Its address.
+  Value emitConstObject(const ConstValue *C, QualType T, const VarDecl *V);
+  /// What an immediate invocation that gives a reference was computed
+  /// to: the address of an object that lives as long as the program.
+  Value emitConstAddress(const ConstValue *C, QualType Referent);
   void emitInitList(const InitListExpr *E, Value Dest);
   /// "T x = {1, 2, 3};" (spec §3.2 ③): the elements in an array on the
   /// stack, which dies with the full expression, a std::initializer_list
@@ -649,6 +662,29 @@ Lowerer::Impl::lowerConstant(const Expr *E, QualType T, const BodyInfo &I,
   }
   B.ret(Result);
   Culprit = NotConstant;
+  return Out;
+}
+
+std::unique_ptr<kir::Function>
+Lowerer::Impl::lowerDefault(QualType T, const FunctionDecl *Context,
+                            llvm::SMLoc Loc) {
+  auto Out = std::make_unique<kir::Function>(T);
+  CurDecl = Context;
+  Info = nullptr;
+  B.reset(*Out);
+  BaseVariant = false;
+  resetFunctionState();
+  llvm::SaveAndRestore<bool> Constant(ConstantMode, true);
+  NotConstant = nullptr;
+  B.setInsertPoint(B.createBlock("entry"));
+  ThisValue = Value();
+  ResultAddr = B.param(0, {});
+  AtLoc Here(B, Loc);
+  {
+    FullExpr Scope(*this);
+    emitDefaultInit(ResultAddr, T);
+  }
+  B.ret(Value());
   return Out;
 }
 
@@ -1027,41 +1063,14 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
   Locals[V] = Slot;
 
   // A constant whose value was worked out while compiling is not
-  // computed again.
+  // computed again. It is not destroyed when the program runs: C++
+  // destroys it while compiling (Sema::runConstant), and clang and gcc
+  // leave it there.
   if (const ConstValue *C = Var.Constant) {
-    QualType R = T.withoutConst();
-    if (R->isEnum())
-      R = R->getEnumDecl()->getUnderlyingType();
-    bool IsInt = R->isInteger() || R->isBool() || R->isChar();
-    if (IsInt && (C->TheKind == ConstValue::Int ||
-                  C->TheKind == ConstValue::Zero)) {
-      B.store(B.constInt(T.withoutConst(),
-                         C->TheKind == ConstValue::Int ? C->Int64 : 0),
-              Slot, T);
-      pushLocal(Slot, T, V);
-      return;
-    }
-    if (R->isFloating() && C->TheKind == ConstValue::Float) {
-      B.store(B.constFloat(T.withoutConst(), C->Digits), Slot, T);
-      pushLocal(Slot, T, V);
-      return;
-    }
-    if (R->isPointer() && (C->TheKind == ConstValue::Function ||
-                           C->TheKind == ConstValue::Zero)) {
-      B.store(C->Fn ? B.function(C->Fn) : B.constNull(), Slot, T);
-      pushLocal(Slot, T, V);
-      return;
-    }
-    // Anything else, as clang does it: a copy of an object in read-only
-    // data. A constant is not destroyed when the program runs: C++
-    // destroys it while compiling (Sema::runConstant), and clang and gcc
-    // leave it there.
-    Value Object =
-        B.constObject({V, CurDecl, T, T.withoutConst(), C, {}});
     if (isAggregate(T))
-      B.copy(Slot, Object, T.withoutConst());
+      B.copy(Slot, emitConstObject(C, T.withoutConst(), V), T.withoutConst());
     else
-      B.store(B.load(Object, T.withoutConst()), Slot, T);
+      B.store(emitConstScalar(C, T.withoutConst(), V), Slot, T);
     pushLocal(Slot, QualType(), V);
     return;
   }
@@ -1081,6 +1090,36 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
   // Registered only now: the variable is destroyed only once its
   // initializer is done.
   pushLocal(Slot, T, V);
+}
+
+Value Lowerer::Impl::emitConstScalar(const ConstValue *C, QualType T,
+                                      const VarDecl *V) {
+  if (T->isVoid())
+    return Value();
+  QualType R = T;
+  if (R->isEnum())
+    R = R->getEnumDecl()->getUnderlyingType();
+  bool IsInt = R->isInteger() || R->isBool() || R->isChar();
+  if (IsInt &&
+      (C->TheKind == ConstValue::Int || C->TheKind == ConstValue::Zero))
+    return B.constInt(T, C->TheKind == ConstValue::Int ? C->Int64 : 0);
+  if (R->isFloating() && C->TheKind == ConstValue::Float)
+    return B.constFloat(T, C->Digits);
+  if (R->isPointer() && (C->TheKind == ConstValue::Function ||
+                         C->TheKind == ConstValue::Zero))
+    return C->Fn ? B.function(C->Fn) : B.constNull();
+  // Anything else, as clang does it: loaded from an object in read-only
+  // data.
+  return B.load(emitConstObject(C, T, V), T);
+}
+
+Value Lowerer::Impl::emitConstObject(const ConstValue *C, QualType T,
+                                     const VarDecl *V) {
+  return B.constObject({V, CurDecl, T, T, C, {}});
+}
+
+Value Lowerer::Impl::emitConstAddress(const ConstValue *C, QualType Referent) {
+  return emitConstScalar(C, Ctx.getPointerType(Referent), nullptr);
 }
 
 void Lowerer::Impl::emitVirtualBaseInits(
@@ -1598,6 +1637,12 @@ void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T) {
     return;
   }
   const RecordDecl *R = T->getRecordDecl();
+  // Made by a consteval constructor: the object it made while compiling.
+  if (const ConstValue *C = Info ? Info->defaultValueOf(R) : nullptr) {
+    B.copy(Dest, emitConstObject(C, T.withoutConst(), nullptr),
+           T.withoutConst());
+    return;
+  }
   if (const FunctionDecl *Ctor = R->getDefaultConstructor()) {
     emitConstructorCall(Ctor, Dest, {});
     return;
@@ -1914,8 +1959,14 @@ Value Lowerer::Impl::emitUserConversion(const Expr *E, const UserConversion &C,
 Value Lowerer::Impl::emitLValue(const Expr *E) {
   AtLoc Here(B, E->getLoc());
   llvm::SaveAndRestore<const Expr *> InExpr(CurExpr, E);
-  if (const UserConversion *C = Info->userConversionOf(E))
+  if (const UserConversion *C = Info->userConversionOf(E)) {
+    if (const ConstValue *V = Info->convertedImmediateOf(E))
+      return emitConstAddress(V, C->Ty);
     return emitUserConversion(E, *C); // "operator T&()"
+  }
+  // A call computed while compiling: the object it refers to.
+  if (const ConstValue *V = Info->immediateOf(E); V && isGLValue(E))
+    return emitConstAddress(V, typeOf(E));
   // An operator function returning "T&": "v[i]", "a = b", "++it".
   if (operatorOf(E))
     return emitOverloadedOperator(E);
@@ -2245,12 +2296,27 @@ void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
   // A conversion through a constructor, or through a conversion operator
   // that returns an object, builds its result straight in Dest.
   if (const UserConversion *C = Info->userConversionOf(E); C && !C->LValue) {
-    emitUserConversion(E, *C, Dest);
+    // Through a consteval constructor: the object made while compiling.
+    if (const ConstValue *V = Info->convertedImmediateOf(E))
+      B.copy(Dest, emitConstObject(V, C->Ty, nullptr), C->Ty);
+    else
+      emitUserConversion(E, *C, Dest);
+    return;
+  }
+  if (const ConstValue *V = Info->immediateOf(E); V && !isGLValue(E)) {
+    QualType T = typeOf(E).withoutConst();
+    B.copy(Dest, emitConstObject(V, T, nullptr), T);
     return;
   }
   // An expression that names an existing object: the new object is a
   // copy of it, or, for std::move(x) and the like, takes over its value.
   if (isGLValue(E)) {
+    // By a consteval constructor: the copy made while compiling.
+    if (const ConstValue *V = Info->convertedImmediateOf(E)) {
+      QualType T = typeOf(E).withoutConst();
+      B.copy(Dest, emitConstObject(V, T, nullptr), T);
+      return;
+    }
     bool IsMove = isXValue(E) && !typeOf(E).isConst();
     emitCopyOrMove(Dest, emitLValue(E), typeOf(E), IsMove);
     return;
@@ -2377,6 +2443,12 @@ Value Lowerer::Impl::emitRValue(const Expr *E) {
   AtLoc Here(B, E->getLoc());
   llvm::SaveAndRestore<const Expr *> InExpr(CurExpr, E);
   if (const UserConversion *C = Info->userConversionOf(E)) {
+    // Through a consteval function: its value, converted already.
+    if (const ConstValue *V = Info->convertedImmediateOf(E))
+      return C->LValue ? B.load(emitConstAddress(V, C->Ty), C->Ty)
+                       : emitConstScalar(V, C->Converted ? C->Converted
+                                                         : C->Ty,
+                                         nullptr);
     Value V = emitUserConversion(E, *C);
     if (C->Fn->getReturnType()->isReference())
       V = B.load(V, C->Ty);
@@ -2393,6 +2465,11 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
   QualType T = Own.Ty;
   bool OwnGLValue = Own.LValue || Own.XValue;
   assert(!isAggregate(T) && "class values are built with emitAggregate");
+
+  // A call of a consteval function: what it was computed to.
+  if (const ConstValue *V = Info->immediateOf(E))
+    return OwnGLValue ? B.load(emitConstAddress(V, T), T)
+                      : emitConstScalar(V, T.withoutConst(), nullptr);
 
   if (operatorOf(E)) {
     Value V = emitOverloadedOperator(E);
@@ -2756,13 +2833,22 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
     }
     Args.push_back(Dest);
   }
+  // A static member function does not get the object, but it is still
+  // evaluated, for what that does. Naming a variable does nothing: while
+  // compiling, a variable of the code around is not looked at, so that
+  // "l(6)" with l a lambda of the program can be computed.
+  auto JustAName = [&](const Expr *Object) {
+    while (const auto *P = dyn_cast<ParenExpr>(Object))
+      Object = P->getInner();
+    return ConstantMode && isa<DeclRefExpr>(Object);
+  };
   if (Decl->getOperatorSpelling() == "()") {
-    // "o(a)": the callee is the object, whatever expression it is. A
-    // static operator() does not get it, but it is still evaluated.
-    Value Object = emitObjectAddress(CalleeExpr);
+    // "o(a)": the callee is the object, whatever expression it is.
     if (Decl->isMethod())
-      Args.push_back(emitThisFor(Object, typeOf(CalleeExpr)->getRecordDecl(),
-                                 Decl));
+      Args.push_back(emitThisFor(emitObjectAddress(CalleeExpr),
+                                 typeOf(CalleeExpr)->getRecordDecl(), Decl));
+    else if (!JustAName(CalleeExpr))
+      emitObjectAddress(CalleeExpr);
   } else if (Decl->isMethod()) {
     // The object comes first and is evaluated first: o.f(a) is f(&o, a).
     if (const auto *Member = dyn_cast<MemberExpr>(CalleeExpr)) {
@@ -2781,7 +2867,9 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
   } else if (const auto *Member = dyn_cast<MemberExpr>(CalleeExpr)) {
     // "o.make(a)" of a static member function: o is evaluated, for what
     // that does, and not passed (C++ [expr.ref]).
-    if (Member->isArrow())
+    if (JustAName(Member->getBase()))
+      ;
+    else if (Member->isArrow())
       emitRValue(Member->getBase());
     else
       emitObjectAddress(Member->getBase());
@@ -3107,6 +3195,12 @@ kern::Lowerer::lowerConstant(const Expr *E, QualType T, const BodyInfo &Info,
                              const FunctionDecl *Context,
                              const Expr *&NotConstant) {
   return P->lowerConstant(E, T, Info, Context, NotConstant);
+}
+
+std::unique_ptr<kir::Function>
+kern::Lowerer::lowerDefault(QualType T, const FunctionDecl *Context,
+                            llvm::SMLoc Loc) {
+  return P->lowerDefault(T, Context, Loc);
 }
 
 std::unique_ptr<kir::Function>

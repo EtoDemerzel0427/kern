@@ -570,7 +570,10 @@ void Function::print(llvm::raw_ostream &OS) const {
         OS << ' ' << getSymbolName(Statics[I.A]);
         break;
       case Op::ConstObject:
-        OS << ' ' << Constants[I.A].Var->getName();
+        // Without a variable: the value of an immediate invocation.
+        OS << ' '
+           << (Constants[I.A].Var ? Constants[I.A].Var->getName()
+                                  : llvm::StringRef("<immediate>"));
         break;
       case Op::Function:
         OS << ' ' << getSymbolName(Callees[I.A]);

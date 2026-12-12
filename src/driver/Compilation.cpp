@@ -571,6 +571,10 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
   kir::Module Out;
   const kir::Function *User = nullptr;
   auto Add = [&](const FunctionDecl *F) {
+    // An immediate function has no code in the program: its calls were
+    // computed while compiling (Sema::checkImmediateCall).
+    if (F->isImmediate() || F->getCanonical()->isImmediate())
+      return;
     auto It = KIR.find(F);
     // Every body the program uses was checked, and lowered right after.
     // Going on without one would fail at link time, far from the cause.
@@ -798,9 +802,16 @@ Sema::ConstantRun Compilation::runConstant(Sema &S, const Expr *E, QualType T,
   std::unique_ptr<kir::Function> F, D;
   {
     Timed Time(Timings.Lower);
-    F = Lower.lowerConstant(E, T, Info, Context, Run.NotConstant);
+    // Without an expression: an object of class T made without a value
+    // (Sema::checkImmediateDefault).
+    if (E)
+      F = Lower.lowerConstant(E, T, Info, Context, Run.NotConstant);
+    else
+      F = Lower.lowerDefault(T, Context, T->getRecordDecl()->getNameLoc());
     if (Destroy)
-      D = Lower.lowerDestroy(T, Context, E->getLoc());
+      D = Lower.lowerDestroy(T, Context,
+                             E ? E->getLoc()
+                               : T->getRecordDecl()->getNameLoc());
   }
   if (Run.NotConstant)
     return Run;

@@ -1,0 +1,8 @@
+import b;
+import c;
+extern "C" int32_t printf(const char* fmt, ...);
+int32_t main() {
+    b::Seed s;
+    printf(c"%d %d %d %d\n", b::sq(3), b::twice(2), s.v, c::other());
+    return 0;
+}

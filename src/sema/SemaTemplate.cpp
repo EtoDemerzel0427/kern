@@ -1573,6 +1573,8 @@ void Sema::markCopyOrMoveUsed(const RecordDecl *R, bool IsMove) {
     return;
   if (!Ctor->isDefaulted() || Ctor->isSynthesized()) {
     markUsed(Ctor);
+    if (!Unevaluated)
+      checkImmediateCopy(Ctor, /*Assign=*/false);
     // "T(const T&, int32_t n = 0)": every copy passes the default.
     checkDefaultArgs(Ctor, 1, Ctor->getNameLoc());
     return;
@@ -1594,6 +1596,8 @@ void Sema::markAssignUsed(const RecordDecl *R, bool IsMove) {
     return;
   if (!Op->isDefaulted()) {
     markUsed(Op);
+    if (!Unevaluated)
+      checkImmediateCopy(Op, /*Assign=*/true);
     // An operator= that returns an object leaves a temporary behind.
     if (Op->getReturnType())
       markDestroyUsed(Op->getReturnType());
@@ -1625,10 +1629,13 @@ bool Sema::checkDefaultArg(const FunctionDecl *F, ParamDecl *P,
   bool Valid = false;
   const RecordDecl *R = F->getParent();
   // Code of its own, not part of whatever is being checked: no local
-  // variables, no 'this' (C++ allows neither), its own record.
+  // variables, no 'this' (C++ allows neither), its own record. It runs in
+  // the program, whatever asked for it.
   auto Check = [&] {
     llvm::SaveAndRestore<BodyInfo *> In(Body, Info);
     llvm::SaveAndRestore<FunctionDecl *> NoFunction(CurFunction, nullptr);
+    llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
+    ImmediateScope Immediates(*this);
     llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
     llvm::SaveAndRestore<unsigned> Loops(LoopDepth, 0);
     llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);
@@ -1636,8 +1643,10 @@ bool Sema::checkDefaultArg(const FunctionDecl *F, ParamDecl *P,
     unsigned Before = Diags.getNumErrors();
     Expr *E = P->getDefaultArg();
     QualType T = P->getType();
-    Valid = checkExpr(E, T) && convertTo(E, T, ConversionSite::Argument) &&
-            Diags.getNumErrors() == Before;
+    bool Checked =
+        checkExpr(E, T) && convertTo(E, T, ConversionSite::Argument);
+    finishImmediates(nullptr);
+    Valid = Checked && Diags.getNumErrors() == Before;
   };
   if (F->getTemplate()) {
     // Made from a function template: with what its parameters stand for.
@@ -1672,6 +1681,8 @@ bool Sema::checkDefaultArg(const FunctionDecl *F, ParamDecl *P,
 
 void Sema::markDefaultInitUsed(const RecordDecl *R) {
   markDestroyUsed(R->getType());
+  if (!Unevaluated)
+    checkImmediateDefault(R);
   if (const FunctionDecl *Ctor = R->getDefaultConstructor()) {
     markUsed(Ctor);
     // "T(int32_t n = 0)": its default arguments, which the creation of
@@ -3156,16 +3167,6 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
             Args[0]->getRange());
       return {};
     }
-    // The program cannot tell: only the compiler knows which objects
-    // exist. C++ makes it consteval for the same reason.
-    if (!onlyWhileCompiling()) {
-      error(E->getLoc(),
-            "'std::is_within_lifetime' can only be asked while compiling: "
-            "call it in the first branch of 'if consteval', or where a "
-            "constant is computed (spec §10)",
-            E->getRange());
-      return {};
-    }
     setObjectType(E, Ty->getPointee());
     Result = Ctx.getBoolType();
     break;
@@ -3174,6 +3175,10 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
   if (!Valid)
     return {};
   setType(E, Result);
+  // The program cannot tell which objects exist; only the compiler knows,
+  // so C++26 makes is_within_lifetime consteval.
+  if (E->getFn() == BuiltinFn::IsWithinLifetime)
+    checkImmediateBuiltin(E);
   return Result;
 }
 

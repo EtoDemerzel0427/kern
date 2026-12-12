@@ -1,0 +1,10 @@
+// Not exported: only what is computed with it is seen outside.
+constexpr int32_t base = 10;
+export consteval int32_t sq(int32_t x) { return x * x + base; }
+// Immediate where it is made from the template: it calls sq with x.
+export template <typename T> constexpr T twice(T x) { return sq(x) * 2; }
+export struct Seed {
+    int32_t v;
+    consteval Seed() : v(sq(1)) {}
+};
+export int32_t plain() { return 5; }

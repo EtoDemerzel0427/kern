@@ -375,6 +375,27 @@ void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
     note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
     return;
   }
+  // A parameter, or a variable of the code around, has its value only
+  // when that code runs.
+  const Decl *Named = nullptr;
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(Culprit))
+    Named = Body->declOf(Ref);
+  const auto *Var = llvm::dyn_cast_or_null<VarDecl>(Named);
+  if (llvm::isa_and_present<ParamDecl>(Named) ||
+      (Var && !Var->isConstexpr() && !Var->isGlobal() &&
+       !Var->isStaticLocal())) {
+    bool Param = isa<ParamDecl>(Named);
+    error(Culprit->getLoc(),
+          What + " has to be a constant, and '" + Named->getName() +
+              "' is " +
+              (Param ? "a parameter, which only exists when the function "
+                       "is called"
+                     : "a variable of the program, which only exists when "
+                       "it runs"),
+          Culprit->getRange());
+    note(Named->getNameLoc(), "'" + Named->getName() + "' is declared here");
+    return;
+  }
   error(Culprit->getLoc(),
         What + " has to be a constant, and this cannot be computed while "
                "compiling",
@@ -383,9 +404,9 @@ void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
 
 const ConstValue *Sema::runConstant(const Expr *E, QualType T,
                                     const llvm::Twine &What, bool Quiet,
-                                    bool Constinit) {
+                                    bool Constinit, bool Cache) {
   auto Key = std::make_pair(static_cast<const BodyInfo *>(Body), E);
-  if (const ConstValue *Known = ConstantRuns.lookup(Key))
+  if (const ConstValue *Known = Cache ? ConstantRuns.lookup(Key) : nullptr)
     return Known;
   // Running code needs the functions of the module.
   if (beforeFunctions()) {
@@ -431,7 +452,8 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
                  T->getRecordDecl()->needsDestruction();
   ConstantRun Run = RunConstant(E, T, *Body, CurFunction, Destroy);
   if (Run.Value) {
-    ConstantRuns[Key] = Run.Value;
+    if (Cache)
+      ConstantRuns[Key] = Run.Value;
     return Run.Value;
   }
   if (Quiet)

@@ -46,12 +46,14 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
 
 每一步都是实现 → 测试 → 文档 → 单独提交，和之前一样。测试的期望值对照 clang（libc++）和 gcc（libstdc++）：同一个 C++ 程序输出相同；C++ 拒绝的，Kern 也拒绝，原因对得上。
 
-1. **`consteval` 函数**，照 C++23：
+1. **`consteval` 函数**，照 C++23（已完成，见 spec §10）：
    - 调用必须是常量表达式，除非是在另一个 `consteval` 函数里，或者在只在编译期执行的代码里（`if consteval` 的第一个分支、常量的初始值等）。
    - 不能取地址留到运行时。
    - P2564（C++23）：`constexpr` 函数和 lambda 里，在不是常量表达式的地方调用了 `consteval` 函数，它自己就变成 `consteval` 的，而不是报错。
    - `std::is_within_lifetime` 改成按 `consteval` 的规则检查，现在"只在编译期的代码里才能用"这条单独的规则并进去。上一步留下的限制（`static_assert` 里定义的 lambda 中不能用它）随之消失。
-   - KIR 和后端不用改：`consteval` 函数永远不生成代码。
+   - KIR 和后端不用改：`consteval` 函数永远不生成代码。实际做下来后端改了两处：死掉的 `if consteval` 分支里对立即函数的调用生成 `llvm.trap`、取地址生成空指针；`consteval` 虚函数在虚表里是空指针。
+   - 做的时候顺带修的：`= default` 的构造函数在编译期不能执行（"declared but never defined"）；默认成员初始值有错时程序仍被生成，会崩溃，现在这个类标为无效。
+   - 留下的：P2280（编译期用不知道值的引用和 `this`）没有实现，见 spec §10 的弱点，作为单独一步。
    - 跨模块：在别的模块的 `consteval` 函数，调用方在编译期执行它，依赖它的 `run:` 哈希（spec §2.4）。
 
 2. **`std::bit_cast` 和 `<bit>`**：

@@ -1,0 +1,3 @@
+import b;
+// Only calls a function of b that is not consteval.
+export int32_t other() { return b::plain(); }

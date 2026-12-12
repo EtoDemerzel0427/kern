@@ -715,6 +715,8 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
   New->setNodiscard(F->isNodiscard());
   New->setNoreturn(F->isNoreturn());
   New->setConstexpr(F->isConstexpr());
+  if (F->isConsteval())
+    New->setConsteval();
   if (F->isDefaulted())
     New->setDefaulted();
   if (F->isDeleted())
