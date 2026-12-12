@@ -11,6 +11,7 @@
 #include "ast/Type.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/APSInt.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -107,6 +108,13 @@ public:
   std::function<ConstantRun(const Expr *E, QualType T, const BodyInfo &Info,
                             const FunctionDecl *Context, bool Destroy)>
       RunConstant;
+  /// For RunConstant: the use of default code being computed (useDefault),
+  /// whose place std::source_location reports. Invalid outside one.
+  llvm::SMLoc useSiteLoc() const { return CurrentSite.Loc; }
+  const FunctionDecl *useSiteFunction() const { return CurrentSite.Function; }
+  const RecordDecl *useSiteImplicit() const {
+    return CurrentSite.ImplicitConstructorOf;
+  }
   /// For RunConstant: makes sure the body of F is checked, and so turned
   /// into KIR (OnBodyChecked) if the program has no errors. Returns the
   /// declaration with the body, or null if there is none.
@@ -267,6 +275,9 @@ private:
   /// checked when a call first leaves the argument out, as in C++. Loc is
   /// that call. False if it is not valid, which has been reported.
   bool checkDefaultArg(const FunctionDecl *F, ParamDecl *P, llvm::SMLoc Loc);
+  /// Runs Check in the scope of the default arguments of F: what they
+  /// look up, and no function around them.
+  void inDefaultArgScope(const FunctionDecl *F, llvm::function_ref<void()> Check);
   /// The default arguments a call of F with NumArgs arguments uses.
   bool checkDefaultArgs(const FunctionDecl *F, size_t NumArgs, llvm::SMLoc Loc);
   /// Layer 4: the default arguments of the functions of the module,
@@ -625,6 +636,9 @@ private:
   /// it in diagnostics.
   struct CallSite {
     llvm::SMLoc Loc;
+    /// Where the default arguments are used, if not Loc
+    /// (CallExpr::getSiteLoc).
+    llvm::SMLoc DefaultsAt;
     llvm::SMRange Range;
     /// The function's name, quoted: "'f'".
     std::string Name;
@@ -880,7 +894,10 @@ private:
   /// The same for assignment.
   void markAssignUsed(const RecordDecl *R, bool IsMove);
   /// An object of class R is created without an initializer.
-  void markDefaultInitUsed(const RecordDecl *R);
+  /// Loc: where the object is made; FromList: left out of "T{...}", whose
+  /// '}' Loc is, and so made as from "{}" (Lowerer's emitDefaultInit).
+  void markDefaultInitUsed(const RecordDecl *R, llvm::SMLoc Loc = {},
+                           bool FromList = false);
   /// An object of type T, if that is a class, comes into existence and so
   /// will be destroyed.
   void markDestroyUsed(QualType T);
@@ -1273,6 +1290,9 @@ private:
   /// it by name and by its two members, the address of the first
   /// character and how many there are. Null after an error: this file
   /// does not import std.
+  /// std::source_location, for __builtin_source_location E; null after an
+  /// error.
+  const RecordDecl *sourceLocationClass(const Expr *E);
   const RecordDecl *stringViewClass(const Expr *Literal);
   /// The module 'std' as this file sees it, or null.
   const ModuleDecl *importedStd() const;
@@ -1508,13 +1528,14 @@ private:
   /// E names immediate function F other than to call it: its address,
   /// which only code that runs while compiling may have.
   void checkImmediateName(const Expr *E, const FunctionDecl *F);
-  /// std::is_within_lifetime, which C++26 makes consteval: only the
-  /// compiler knows which objects exist.
-  void checkImmediateBuiltin(const Expr *E);
+  /// A builtin that is consteval, giving a T: std::is_within_lifetime,
+  /// which C++26 makes so because only the compiler knows which objects
+  /// exist, and __builtin_source_location.
+  void checkImmediateBuiltin(const Expr *E, QualType T, llvm::StringRef Name);
   /// An object of class R is made without a value: if its default
   /// constructor is immediate, the object is made while compiling, once
   /// for the code being checked (BodyInfo::defaultValueOf).
-  void checkImmediateDefault(const RecordDecl *R);
+  void checkImmediateDefault(const RecordDecl *R, llvm::SMLoc Loc);
   /// An object of class R is copied or moved, or assigned (Assign), by
   /// Fn: if Fn is immediate, outside an immediate function context that
   /// cannot be done when the program runs.
@@ -1538,6 +1559,9 @@ private:
     const FunctionDecl *Callee = nullptr;
     /// Why it cannot be computed. Empty for a name.
     std::vector<HeldDiag> Diags;
+    /// In default code, and Loc is where that is used (useDefault): Diags
+    /// say all there is to say.
+    bool AtUse = false;
   };
   std::vector<PendingImmediate> PendingImmediates;
   /// For the code of a body, a default argument or a default member
@@ -1557,6 +1581,107 @@ private:
   /// At the end of the code: F, if it can, becomes immediate because of
   /// what is pending; otherwise that is reported.
   void finishImmediates(FunctionDecl *F);
+
+  //===--- Default code, computed where it is used (CWG2631) -------------===//
+  //
+  // A default argument or default member initializer is checked where it
+  // is written, but its immediate invocations are computed where it is
+  // used: in C++ that is part of the call or the construction, so an
+  // error is reported there, an unused one is not computed at all, and
+  // std::source_location::current() gives the location of the use. Code
+  // that has them (isComputedPerUse) is checked again for each use into
+  // a record of its own, which the code using it keeps
+  // (BodyInfo::usedDefaultOf).
+
+  /// Set while default code of DeferOwner is checked where it is
+  /// written: what it computes is recorded in its BodyInfo (perUse), and
+  /// DeferredImmediate is set if there is anything.
+  unsigned DeferImmediates = 0;
+  bool DeferredImmediate = false;
+  const Decl *DeferOwner = nullptr;
+  class DeferScope {
+  public:
+    DeferScope(Sema &S, const Decl *Owner)
+        : S(S), Outer(S.DeferredImmediate), OuterOwner(S.DeferOwner) {
+      ++S.DeferImmediates;
+      S.DeferredImmediate = false;
+      S.DeferOwner = Owner;
+    }
+    ~DeferScope() {
+      --S.DeferImmediates;
+      S.DeferredImmediate = Outer;
+      S.DeferOwner = OuterOwner;
+    }
+    /// Whether the code has anything to compute where it is used.
+    bool found() const { return S.DeferredImmediate; }
+
+  private:
+    Sema &S;
+    bool Outer;
+    const Decl *OuterOwner;
+  };
+  /// For the checks of immediate invocations: true while deferring, and
+  /// then C is recorded if it is to be computed (C.Fn is immediate).
+  bool deferImmediate(UseComputation C);
+  /// What the checks of immediate invocations do outside an immediate
+  /// function context, for an invocation that is not covered by another:
+  /// compute it into Body, or leave it pending.
+  void computeImmediateCall(const Expr *E, const FunctionDecl *F, QualType T);
+  void computeImmediateConversion(const Expr *E, const FunctionDecl *Fn,
+                                  QualType T);
+  void computeImmediateBuiltin(const Expr *E, QualType T, llvm::StringRef Name);
+  void computeImmediateCopyOf(const Expr *E, const FunctionDecl *Ctor,
+                              QualType T);
+  void computeImmediateDefault(const RecordDecl *R, const FunctionDecl *Ctor,
+                               llvm::SMLoc Loc);
+  void pendImmediateCopy(const FunctionDecl *Fn, bool Assign, llvm::SMLoc Loc);
+  /// "'sq' is consteval: it has no code in the program, ...".
+  std::string immediateNameMessage(const FunctionDecl *F);
+
+  /// The use of default code that source_location reports: the outermost
+  /// one, since default code used by other default code is part of the
+  /// same use; a constructor starts a use of its own.
+  struct UseSite {
+    /// Invalid outside any use.
+    llvm::SMLoc Loc;
+    /// The function the use is in; for a constructor, itself.
+    const FunctionDecl *Function = nullptr;
+    /// Or: the constructor the compiler would write for this class, which
+    /// has no declaration (a class without constructors made without a
+    /// value).
+    const RecordDecl *ImplicitConstructorOf = nullptr;
+    /// The code that keeps the records of the use.
+    BodyInfo *Root = nullptr;
+  };
+  UseSite CurrentSite;
+  /// For code of its own, a function body: not part of default code that
+  /// is being checked or used.
+  struct OwnCodeScope {
+    explicit OwnCodeScope(Sema &S)
+        : Defer(S.DeferImmediates, 0), Found(S.DeferredImmediate, false),
+          Owner(S.DeferOwner, nullptr), Site(S.CurrentSite, UseSite()),
+          Elsewhere(S.DefaultUsesElsewhere, false) {}
+    llvm::SaveAndRestore<unsigned> Defer;
+    llvm::SaveAndRestore<bool> Found;
+    llvm::SaveAndRestore<const Decl *> Owner;
+    llvm::SaveAndRestore<UseSite> Site;
+    llvm::SaveAndRestore<bool> Elsewhere;
+  };
+  /// Set while what a constructor the compiler writes uses is marked used:
+  /// the default code it uses is computed with its own body.
+  bool DefaultUsesElsewhere = false;
+  /// Default code D, a parameter of F or a member of F's class, or of
+  /// class Implicit, is used at Loc. Fresh: the use is the start of a
+  /// constructor's own, whatever it is part of.
+  void useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
+                  bool Fresh = false, const RecordDecl *Implicit = nullptr);
+  /// The default member initializers of R that an object made at Loc
+  /// uses: those of the members that Given (if not empty) leaves out.
+  void useMemberDefaults(const RecordDecl *R, llvm::SMLoc Loc, bool Fresh,
+                         const FunctionDecl *Ctor,
+                         llvm::ArrayRef<bool> Given = {});
+  /// "in the default argument of 'a' of 'f', which this call uses".
+  std::string describeUse(const UseComputation &U);
   /// Runs E, an immediate invocation, for a value of type T. Null if
   /// there is none, with the reasons in Diags.
   const ConstValue *runImmediate(const Expr *E, QualType T,

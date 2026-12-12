@@ -165,6 +165,12 @@ public:
   /// in it that leaves the argument out would need it to be done.
   bool isCheckingDefault() const { return CheckingDefault; }
   void setCheckingDefault(bool B) { CheckingDefault = B; }
+  /// The default argument calls an immediate function, directly or
+  /// through the default arguments of a call in it: C++ (CWG2631) computes
+  /// that where the argument is used, once for each call that leaves it
+  /// out (Sema::checkDefaultAt).
+  bool isComputedPerUse() const { return ComputedPerUse; }
+  void setComputedPerUse() { ComputedPerUse = true; }
 
   /// For a parameter made from a pack: which element it is; -1 otherwise.
   int getPackIndex() const { return PackIndex; }
@@ -182,6 +188,7 @@ private:
   int PackIndex = -1;
   bool IsPack = false;
   bool CheckingDefault = false;
+  bool ComputedPerUse = false;
 };
 
 /// A variable, local or at namespace scope.
@@ -716,6 +723,11 @@ public:
   /// The "= value" written after the member, or null. It is used whenever
   /// an object is created without a value for this member.
   Expr *getDefaultInit() const { return DefaultInit; }
+  /// The default value calls an immediate function: as for a default
+  /// argument (ParamDecl::isComputedPerUse), that is computed for each
+  /// constructor and each aggregate initialization that uses it.
+  bool isComputedPerUse() const { return ComputedPerUse; }
+  void setComputedPerUse() { ComputedPerUse = true; }
   /// Position among the fields of the class, in declaration order. This is
   /// also the field's position in the object's layout.
   unsigned getIndex() const { return Index; }
@@ -785,6 +797,7 @@ private:
   const RecordDecl *Parent = nullptr;
   bool NoUniqueAddress = false;
   bool Mutable = false;
+  bool ComputedPerUse = false;
   bool IsBase = false;
   bool IsVirtualBase = false;
 };

@@ -1,0 +1,20 @@
+import std;
+
+// Where the calls of the root are.
+export struct Place {
+    uint32_t line;
+    uint32_t column;
+    const char* function;
+};
+export Place here(std::source_location at = std::source_location::current()) {
+    return Place{at.line(), at.column(), at.function_name()};
+}
+export struct Record {
+    std::source_location made = std::source_location::current();
+};
+export template <typename T>
+Place typed(T, std::source_location at = std::source_location::current()) {
+    return Place{at.line(), at.column(), at.function_name()};
+}
+/// Where this module's own code is.
+export Place inside() { return here(); }

@@ -4,6 +4,7 @@
 #include "ast/Type.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/SMLoc.h"
 #include <cstdint>
 #include <optional>
@@ -306,15 +307,24 @@ private:
 class CallExpr : public Expr {
 public:
   CallExpr(Expr *Callee, llvm::ArrayRef<Expr *> Args,
-           llvm::SMRange Range)
-      : Expr(K_Call, Range), Callee(Callee), Args(Args) {}
+           llvm::SMRange Range, llvm::SMLoc LParenLoc = {})
+      : Expr(K_Call, Range), Callee(Callee), Args(Args),
+        LParenLoc(LParenLoc) {}
   Expr *getCallee() const { return Callee; }
   llvm::ArrayRef<Expr *> getArgs() const { return Args; }
+  llvm::SMLoc getLParenLoc() const { return LParenLoc; }
+  /// Where the call is for the default arguments it uses
+  /// (std::source_location), as clang puts it: the '(' of "o(a)" that
+  /// calls the operator() of an object, the member name of "o.f(a)", or
+  /// else its start. Only operator() of the operators has default
+  /// arguments (spec §5).
+  llvm::SMLoc getSiteLoc(bool CallsObject) const;
   static bool classof(const Expr *E) { return E->getKind() == K_Call; }
 
 private:
   Expr *Callee;
   llvm::ArrayRef<Expr *> Args;
+  llvm::SMLoc LParenLoc;
 };
 
 /// base[index]
@@ -571,6 +581,14 @@ private:
   bool HasTemplateArgs = false;
 };
 
+inline llvm::SMLoc CallExpr::getSiteLoc(bool CallsObject) const {
+  if (CallsObject && LParenLoc.isValid())
+    return LParenLoc;
+  if (const auto *M = llvm::dyn_cast<MemberExpr>(Callee))
+    return M->getNameLoc();
+  return getLoc();
+}
+
 /// T{a, b}: a new value of type T built from a list. For a class this
 /// initializes the members in order; for a scalar the list holds at most
 /// one value, and T{} is zero.
@@ -647,7 +665,29 @@ enum class BuiltinFn : uint8_t {
   /// std::is_within_lifetime(p): whether an object at p is within its
   /// lifetime; only while compiling (spec §10).
   IsWithinLifetime,
+  /// __builtin_source_location(): a std::source_location for where it is,
+  /// or for the use of the default code it is in (spec §10). Consteval;
+  /// the default argument of std::source_location::current.
+  SourceLocation,
 };
+
+/// Where "T{a, b}" ends: its '}', which is where C++ says an aggregate
+/// initialization is (std::source_location of the default values it
+/// uses). For one the compiler made, from "T x{a, b};" or a member
+/// initializer, the '}' of what was written, or else the end of E.
+inline llvm::SMLoc closingBraceOf(const Expr *E) {
+  llvm::SMRange R = E->getRange();
+  if (!R.Start.isValid() || !R.End.isValid())
+    return E->getLoc();
+  const char *P = R.End.getPointer();
+  while (P > R.Start.getPointer() &&
+         (P[-1] == ' ' || P[-1] == '\t' || P[-1] == '\n' || P[-1] == '\r' ||
+          P[-1] == ';'))
+    --P;
+  if (P > R.Start.getPointer() && P[-1] == '}')
+    return llvm::SMLoc::getFromPointer(P - 1);
+  return R.End;
+}
 
 class BuiltinCallExpr : public Expr {
 public:

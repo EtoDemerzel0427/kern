@@ -1105,6 +1105,38 @@ const RecordDecl *Sema::stringViewClass(const Expr *Literal) {
   return View;
 }
 
+const RecordDecl *Sema::sourceLocationClass(const Expr *E) {
+  const ModuleDecl *Std = importedStd();
+  if (!Std) {
+    error(E->getLoc(),
+          "'__builtin_source_location' makes a 'std::source_location', and "
+          "this file does not import 'std'; add 'import std;' at the top of "
+          "the file",
+          E->getRange());
+    return nullptr;
+  }
+  noteName(Std, "source_location");
+  const auto *R = llvm::dyn_cast_if_present<RecordDecl>(
+      Std->Names.lookup("source_location"));
+  // The compiler fills in the members, in this order.
+  QualType Chars = Ctx.getPointerType(Ctx.getCharType().withConst());
+  auto IsUInt32 = [](const FieldDecl *F) {
+    return F->getType() && F->getType()->isBuiltin(BuiltinTypeKind::UInt32);
+  };
+  if (!R || R->isUnion() || R->getFields().size() != 4 ||
+      R->getFields()[0]->getType() != Chars ||
+      R->getFields()[1]->getType() != Chars || !IsUInt32(R->getFields()[2]) ||
+      !IsUInt32(R->getFields()[3])) {
+    error(E->getLoc(),
+          "the standard library's 'source_location' is not the class the "
+          "compiler expects: its members are two 'const char*' and two "
+          "'uint32_t'",
+          E->getRange());
+    return nullptr;
+  }
+  return R;
+}
+
 void Sema::checkStandalone(llvm::ArrayRef<Expr *> Exprs) {
   for (Expr *E : Exprs)
     if (auto *L = dyn_cast<InitListExpr>(E))
@@ -2134,6 +2166,7 @@ QualType Sema::checkCall(CallExpr *E) {
   bool Found = false;
   CallSite Site;
   Site.Loc = E->getLoc();
+  Site.DefaultsAt = E->getSiteLoc(/*CallsObject=*/false);
   Site.Range = E->getRange();
 
   // "o(x)" where o is an object of class type calls its operator(). The
@@ -2186,6 +2219,7 @@ QualType Sema::checkCall(CallExpr *E) {
       return;
     MemberOf = R;
     Site.HasObject = CallsObject = true;
+    Site.DefaultsAt = E->getSiteLoc(/*CallsObject=*/true);
     Site.ObjectIsConst = Object.isConst();
     Site.ObjectIsRValue = !isLValue(CalleeExpr);
     Found = true;
@@ -3157,6 +3191,15 @@ QualType Sema::checkInitList(InitListExpr *E) {
       if (!Converted)
         Valid = false;
     }
+    // The default values of the members left out, computed for this
+    // initialization. A union given a value holds its first member.
+    if (Valid && !Elements && !(R->isUnion() && !Args.empty())) {
+      llvm::SmallVector<bool, 8> Given(Fields.size(), false);
+      for (size_t I = 0; I < std::min(Args.size(), Fields.size()); ++I)
+        Given[I] = true;
+      useMemberDefaults(R, closingBraceOf(E), /*Fresh=*/false, nullptr,
+                        Given);
+    }
     // The members without a value are created from their defaults. In a
     // union that is one member: the one with a default value, or else
     // the first.
@@ -3186,7 +3229,7 @@ QualType Sema::checkInitList(InitListExpr *E) {
         note(F->getNameLoc(), "member '" + F->getName() + "' is declared here");
         Valid = false;
       } else {
-        markDefaultInitUsed(Member);
+        markDefaultInitUsed(Member, closingBraceOf(E), /*FromList=*/true);
       }
     }
     Valid &= R->isValid();
@@ -3308,7 +3351,9 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       note(F->getCanonical()->getNameLoc(), "it is deleted here");
       return nullptr;
     }
-    return checkDefaultArgs(F, Passed(F) + Site.MarkerParams, Site.Loc)
+    return checkDefaultArgs(F, Passed(F) + Site.MarkerParams,
+                            Site.DefaultsAt.isValid() ? Site.DefaultsAt
+                                                      : Site.Loc)
                ? F
                : nullptr;
   };

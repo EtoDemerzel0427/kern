@@ -1,0 +1,30 @@
+// std::source_location across modules (spec §10): a default argument or
+// member default value of another module that uses SL::current() names
+// the place in the module that uses it, so its value depends only on the
+// caller's own file. A change to the callee's module that moves its lines
+// compiles that module again and leaves the callers alone; its own uses
+// move with it.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/source-location %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD-DAG:  compiling log
+// COLD-DAG:  compiling (root)
+// FIRST:      9:10 main
+// FIRST-NEXT: 6:24 Widget::draw
+// FIRST-NEXT: 11:19 main
+// FIRST-NEXT: 13:10 main
+// FIRST-NEXT: 20:32 log::inside
+
+// A line added at the top of log: only log is compiled again, and only
+// what log itself uses moves.
+// RUN: sed -i.bak '1s/^/\/\/ one more line\n/' %t/src/log/log.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// AGAIN:      compiling log
+// AGAIN-NOT:  compiling (root)
+// SECOND:      9:10 main
+// SECOND-NEXT: 6:24 Widget::draw
+// SECOND-NEXT: 11:19 main
+// SECOND-NEXT: 13:10 main
+// SECOND-NEXT: 21:32 log::inside

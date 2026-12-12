@@ -1,0 +1,42 @@
+// std::source_location: a place in the source code - the file, the line,
+// the column and the function. It takes the place of __FILE__ and
+// __LINE__ (spec §2.5).
+//
+// "std::source_location::current()" is where it is written. As the
+// default argument of a parameter, it is where the call that leaves the
+// argument out is; as the default value of a member, the constructor or
+// the "T{...}" that uses it. That is what makes
+//
+//     void log(std::string_view text,
+//              std::source_location at = std::source_location::current());
+//
+// report its callers. current() is consteval: the place is worked out
+// while compiling, and the program only has the result (spec §10).
+//
+// The compiler fills in the members, in this order
+// (__builtin_source_location): the file as it was named to the compiler,
+// the function as Kern names it in messages ("geom::Shape::area"; empty
+// outside every function), and the line and column, counted from 1.
+
+export class source_location {
+public:
+    /// Nowhere: empty names, line and column 0.
+    constexpr source_location()
+        : file_{c""}, function_{c""}, line_{0}, column_{0} {}
+
+    static consteval source_location current(
+        source_location here = __builtin_source_location()) {
+        return here;
+    }
+
+    constexpr const char* file_name() const { return file_; }
+    constexpr const char* function_name() const { return function_; }
+    constexpr uint32_t line() const { return line_; }
+    constexpr uint32_t column() const { return column_; }
+
+private:
+    const char* file_;
+    const char* function_;
+    uint32_t line_;
+    uint32_t column_;
+};

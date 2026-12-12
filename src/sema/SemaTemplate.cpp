@@ -105,6 +105,8 @@ private:
   bool Unevaluated;
   bool CanDefer;
   std::vector<HeldDiag> *HeldDiags = S.Held;
+  // Code of its own, not part of default code being checked or used.
+  OwnCodeScope Own{S};
 };
 
 void Sema::bindTemplateParams(llvm::ArrayRef<TemplateParam> Params,
@@ -1513,6 +1515,9 @@ void Sema::markUsed(const FunctionDecl *F) {
     // and so on for the other special members.
     bool IsCopy = F == R->getCopyConstructor();
     bool IsMove = F == R->getMoveConstructor();
+    // Default code it uses is computed with its own body
+    // (checkSynthesizedBody), not with the code that uses it.
+    llvm::SaveAndRestore<bool> Elsewhere(DefaultUsesElsewhere, true);
     for (const FieldDecl *Field : R->getFields()) {
       const RecordDecl *M = getMemberClass(Field);
       if (!M)
@@ -1575,8 +1580,9 @@ void Sema::markCopyOrMoveUsed(const RecordDecl *R, bool IsMove) {
     markUsed(Ctor);
     if (!Unevaluated)
       checkImmediateCopy(Ctor, /*Assign=*/false);
-    // "T(const T&, int32_t n = 0)": every copy passes the default.
-    checkDefaultArgs(Ctor, 1, Ctor->getNameLoc());
+    // "T(const T&, int32_t n = 0)": every copy passes the default, at
+    // what is copied.
+    checkDefaultArgs(Ctor, 1, UseLoc);
     return;
   }
   for (const FieldDecl *F : R->getFields())
@@ -1608,6 +1614,47 @@ void Sema::markAssignUsed(const RecordDecl *R, bool IsMove) {
       markAssignUsed(M, IsMove);
 }
 
+void Sema::inDefaultArgScope(const FunctionDecl *F,
+                             llvm::function_ref<void()> Check) {
+  const RecordDecl *R = F->getParent();
+  // Code of its own, not part of whatever is being checked: no local
+  // variables, no 'this' (C++ allows neither), its own record. It runs in
+  // the program, whatever asked for it.
+  auto InOwnScope = [&] {
+    llvm::SaveAndRestore<FunctionDecl *> NoFunction(CurFunction, nullptr);
+    llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
+    llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
+    llvm::SaveAndRestore<unsigned> Loops(LoopDepth, 0);
+    llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);
+    llvm::SaveAndRestore<bool> Evaluated(Unevaluated, false);
+    Check();
+  };
+  if (F->getTemplate()) {
+    // Made from a function template: with what its parameters stand for.
+    unsigned ErrorsBefore = Diags.getNumErrors();
+    {
+      InstantiationScope Scope(*this, F, F);
+      InOwnScope();
+    }
+    noteInstantiation(F, ErrorsBefore);
+  } else if (R && R->isInstantiated()) {
+    // A member of a class made from a template: with the class's.
+    llvm::SaveAndRestore<UseSet *> Uses(CurUses, Deps ? &Deps->of(R)
+                                                      : CurUses);
+    inClassOf(R, InOwnScope);
+  } else {
+    // Looked up where any code of the module sees it, and part of the
+    // interface of the class or of the function's name: a call in
+    // another module evaluates it.
+    llvm::SaveAndRestore<UseSet *> Uses(
+        CurUses, Deps ? &Deps->of(R ? static_cast<const Decl *>(R) : F)
+                      : CurUses);
+    llvm::SaveAndRestore SavedScopes(Scopes);
+    Scopes.resize(std::min<size_t>(Scopes.size(), 1));
+    InOwnScope();
+  }
+}
+
 bool Sema::checkDefaultArg(const FunctionDecl *F, ParamDecl *P,
                            llvm::SMLoc Loc) {
   if (P->getBodyInfo())
@@ -1627,82 +1674,96 @@ bool Sema::checkDefaultArg(const FunctionDecl *F, ParamDecl *P,
   P->setCheckingDefault(true);
   BodyInfo *Info = Ctx.createBodyInfo(P->getFirstExpr(), P->getNumExprs());
   bool Valid = false;
-  const RecordDecl *R = F->getParent();
-  // Code of its own, not part of whatever is being checked: no local
-  // variables, no 'this' (C++ allows neither), its own record. It runs in
-  // the program, whatever asked for it.
-  auto Check = [&] {
+  bool PerUse = false;
+  inDefaultArgScope(F, [&] {
+    // Its immediate invocations are computed where it is used (CWG2631):
+    // here only whether there are any is found out.
     llvm::SaveAndRestore<BodyInfo *> In(Body, Info);
-    llvm::SaveAndRestore<FunctionDecl *> NoFunction(CurFunction, nullptr);
-    llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
-    ImmediateScope Immediates(*this);
-    llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
-    llvm::SaveAndRestore<unsigned> Loops(LoopDepth, 0);
-    llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);
-    llvm::SaveAndRestore<bool> Evaluated(Unevaluated, false);
+    DeferScope Defer(*this, P);
     unsigned Before = Diags.getNumErrors();
     Expr *E = P->getDefaultArg();
     QualType T = P->getType();
     bool Checked =
         checkExpr(E, T) && convertTo(E, T, ConversionSite::Argument);
-    finishImmediates(nullptr);
     Valid = Checked && Diags.getNumErrors() == Before;
-  };
-  if (F->getTemplate()) {
-    // Made from a function template: with what its parameters stand for.
-    unsigned ErrorsBefore = Diags.getNumErrors();
-    {
-      InstantiationScope Scope(*this, F, F);
-      Check();
-    }
-    noteInstantiation(F, ErrorsBefore);
-  } else if (R && R->isInstantiated()) {
-    // A member of a class made from a template: with the class's.
-    llvm::SaveAndRestore<UseSet *> Uses(CurUses, Deps ? &Deps->of(R)
-                                                      : CurUses);
-    inClassOf(R, Check);
-  } else {
-    // Looked up where any code of the module sees it, and part of the
-    // interface of the class or of the function's name: a call in
-    // another module evaluates it.
-    llvm::SaveAndRestore<UseSet *> Uses(
-        CurUses, Deps ? &Deps->of(R ? static_cast<const Decl *>(R) : F)
-                      : CurUses);
-    llvm::SaveAndRestore SavedScopes(Scopes);
-    Scopes.resize(std::min<size_t>(Scopes.size(), 1));
-    Check();
-  }
+    PerUse = Defer.found();
+  });
   P->setCheckingDefault(false);
   P->setLateChecked();
+  if (PerUse)
+    P->setComputedPerUse();
   if (Valid)
     P->setBodyInfo(Info);
   return Valid;
 }
 
-void Sema::markDefaultInitUsed(const RecordDecl *R) {
+void Sema::markDefaultInitUsed(const RecordDecl *R, llvm::SMLoc Loc,
+                               bool FromList) {
+  // Where the object is made: where the default arguments of its
+  // constructor, and of those of its members, are used.
+  if (!Loc.isValid())
+    Loc = UseLoc;
   markDestroyUsed(R->getType());
   if (!Unevaluated)
-    checkImmediateDefault(R);
+    checkImmediateDefault(R, Loc);
   if (const FunctionDecl *Ctor = R->getDefaultConstructor()) {
     markUsed(Ctor);
     // "T(int32_t n = 0)": its default arguments, which the creation of
     // every such object passes.
-    checkDefaultArgs(Ctor, 0, Ctor->getNameLoc());
+    checkDefaultArgs(Ctor, 0, Loc);
     return;
+  }
+  // Without a constructor, the members get their default values, and
+  // are made, as the constructor the compiler would write in C++ does:
+  // where that is, the class. The elements of a std::array are made where
+  // the array is, as those of a C array.
+  bool Elements = R->getFields().size() == 1 && R->getFields()[0]->isArray();
+  llvm::SaveAndRestore<UseSite> Implicit(CurrentSite);
+  // What the members cannot compute is in the constructor the compiler
+  // writes, at the class; it is reported where the object is made, as C++
+  // does, with a note at the class.
+  bool AtClass = !FromList && !Elements && !Unevaluated && !DeferImmediates;
+  llvm::SMLoc MadeAt = Loc;
+  size_t Before = PendingImmediates.size();
+  auto Blame = llvm::make_scope_exit([&] {
+    if (!AtClass)
+      return;
+    for (size_t I = Before; I < PendingImmediates.size(); ++I) {
+      PendingImmediate &P = PendingImmediates[I];
+      if (P.Diags.empty())
+        P.Diags.push_back(
+            {HeldDiag::Error, P.Loc, immediateNameMessage(P.Callee), {P.Range}});
+      P.Diags.push_back({HeldDiag::Note, MadeAt,
+                         "in the object of '" + R->getName().str() +
+                             "' made here without a value",
+                         {}});
+      P.AtUse = true;
+      P.Loc = MadeAt;
+      P.Range = llvm::SMRange(MadeAt, MadeAt);
+    }
+  });
+  // Left out of "T{...}", it is made as from "{}": its default values are
+  // part of that initialization, at its '}' (Loc).
+  if (!Unevaluated)
+    useMemberDefaults(R, FromList ? Loc : R->getNameLoc(),
+                      /*Fresh=*/!FromList, nullptr);
+  if (AtClass) {
+    CurrentSite = {R->getNameLoc(), nullptr, R, Body};
+    Loc = R->getNameLoc();
   }
   // A union holds one member: the one with a default value, or else the
   // first.
   if (R->isUnion()) {
     if (!R->getDefaultUnionMember() && !R->getFields().empty())
       if (const RecordDecl *M = getMemberClass(R->getFields()[0]))
-        markDefaultInitUsed(M);
+        markDefaultInitUsed(M, Loc, FromList);
     return;
   }
   // No constructor: the members are created from their defaults, whose
   // expressions were checked with the class.
   for (const FieldDecl *F : R->getFields())
     if (const RecordDecl *M = getMemberClass(F); M && !F->getDefaultInit())
-      markDefaultInitUsed(M);
+      markDefaultInitUsed(M, Loc, FromList);
 }
 
 void Sema::markDestroyUsed(QualType T) {
@@ -3058,7 +3119,8 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
   llvm::ArrayRef<Expr *> Args = argsOf(E);
   static const char *const Names[] = {"std::allocate", "std::deallocate",
                                       "std::construct_at", "std::destroy_at",
-                                      "std::is_within_lifetime"};
+                                      "std::is_within_lifetime",
+                                      "__builtin_source_location"};
   std::string Name = Names[static_cast<unsigned>(E->getFn())];
   bool Valid = true;
 
@@ -3171,14 +3233,23 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
     Result = Ctx.getBoolType();
     break;
   }
+  case BuiltinFn::SourceLocation: {
+    const RecordDecl *R = sourceLocationClass(E);
+    if (!R)
+      return {};
+    Result = R->getType();
+    break;
+  }
   }
   if (!Valid)
     return {};
   setType(E, Result);
   // The program cannot tell which objects exist; only the compiler knows,
-  // so C++26 makes is_within_lifetime consteval.
-  if (E->getFn() == BuiltinFn::IsWithinLifetime)
-    checkImmediateBuiltin(E);
+  // so C++26 makes is_within_lifetime consteval. A source location is
+  // for where the code that runs while compiling is used.
+  if (E->getFn() == BuiltinFn::IsWithinLifetime ||
+      E->getFn() == BuiltinFn::SourceLocation)
+    checkImmediateBuiltin(E, Result, Names[static_cast<unsigned>(E->getFn())]);
   return Result;
 }
 

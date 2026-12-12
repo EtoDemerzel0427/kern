@@ -1506,7 +1506,10 @@ bool Sema::checkDefaultArgs(const FunctionDecl *F, size_t NumArgs,
     ParamDecl *P = F->getDefaultParam(I);
     if (!P->getDefaultArg())
       break; // the elements of a pack, which can be none
-    Valid &= checkDefaultArg(F->getCanonical(), P, Loc);
+    if (checkDefaultArg(F->getCanonical(), P, Loc))
+      useDefault(P, F, Loc);
+    else
+      Valid = false;
   }
   return Valid;
 }
@@ -1538,7 +1541,13 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
     Expr *Init = F->getDefaultInit();
     if (!Init || !F->getType())
       continue;
-    if (!checkExpr(Init, F->getType()))
+    // Its immediate invocations are computed where it is used (CWG2631),
+    // by each constructor and aggregate initialization that uses it.
+    DeferScope Defer(*this, F);
+    bool Checked = !checkExpr(Init, F->getType()).isNull();
+    if (Defer.found())
+      F->setComputedPerUse();
+    if (!Checked)
       continue;
     // The elements of the list would die at the end of the constructor
     // that made the object, and leave the member pointing at nothing.
@@ -1551,6 +1560,8 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
       continue;
     }
     convertTo(Init, F->getType(), ConversionSite::Initialization);
+    if (Defer.found())
+      F->setComputedPerUse();
   }
   finishImmediates(nullptr);
   Immediates.reset();
@@ -2311,7 +2322,7 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     if (VirtualDone.count(V))
       continue;
     if (isDefaultConstructible(V)) {
-      markDefaultInitUsed(V);
+      markDefaultInitUsed(V, Ctor->getNameLoc());
       continue;
     }
     if (R->isAbstract())
@@ -2329,6 +2340,9 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
   }
 
+  // The members it leaves out get their default values, computed for
+  // this constructor.
+  useMemberDefaults(R, Ctor->getNameLoc(), /*Fresh=*/true, Ctor, Initialized);
   // Every member must end up with a value (spec §3.2).
   for (const FieldDecl *F : Fields) {
     if (F->isVirtualBase())
@@ -2337,7 +2351,7 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       continue;
     if (F->getType()->isRecord() &&
         isDefaultConstructible(F->getType()->getRecordDecl())) {
-      markDefaultInitUsed(F->getType()->getRecordDecl());
+      markDefaultInitUsed(F->getType()->getRecordDecl(), Ctor->getNameLoc());
       continue;
     }
     if (F->isBase()) {
@@ -3335,6 +3349,7 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   llvm::SaveAndRestore<FunctionDecl *> InFunction(CurFunction, F);
   llvm::SaveAndRestore<unsigned> Loops(LoopDepth, 0);
   llvm::SaveAndRestore<unsigned> Switches(SwitchDepth, 0);
+  OwnCodeScope Own(*this);
   // Its code runs in the program too, whatever asked for it.
   llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
   // A constexpr function may be run by another module while it is
@@ -3486,6 +3501,7 @@ void Sema::checkSynthesizedBody(FunctionDecl *F) {
   BodyInfo *Info = Ctx.createBodyInfo(0, 0, 0);
   if (KeepBodyInfo)
     F->setBodyInfo(Info);
+  OwnCodeScope Own(*this);
   // What it does with each member and base, and with the virtual bases,
   // which are its to make too. That is its own code: an object a
   // consteval constructor makes is recorded with it.
@@ -3504,9 +3520,21 @@ void Sema::checkSynthesizedBody(FunctionDecl *F) {
       if (IsCopy || IsMove)
         markCopyOrMoveUsed(V, IsMove);
       else
-        markDefaultInitUsed(V);
+        markDefaultInitUsed(V, F->getNameLoc());
     for (const FieldDecl *Field : R->getFields())
       markDestroyUsed(Field->getType());
+    // The default values of the members, computed for this constructor;
+    // and those of members of classes without constructors, which it
+    // makes inline.
+    if (!IsCopy && !IsMove && F == R->getDefaultConstructor()) {
+      useMemberDefaults(R, F->getNameLoc(), /*Fresh=*/true, F);
+      for (const FieldDecl *Field : R->getFields())
+        if (const RecordDecl *M = Field->getType() && Field->getType()->isRecord()
+                                      ? Field->getType()->getRecordDecl()
+                                      : nullptr;
+            M && !Field->getDefaultInit())
+          markDefaultInitUsed(M, F->getNameLoc());
+    }
     // A class with virtual bases has no constexpr constructors: this one
     // cannot become immediate.
     finishImmediates(nullptr);
@@ -4707,7 +4735,7 @@ void Sema::checkLocalVar(VarDecl *V) {
         note(F->getNameLoc(), "member '" + F->getName() + "' is declared here");
         return;
       }
-      markDefaultInitUsed(Ty->getRecordDecl());
+      markDefaultInitUsed(Ty->getRecordDecl(), V->getNameLoc());
       break;
     case VarDecl::InitStyle::Direct:
       if (Ty->isRecord()) {

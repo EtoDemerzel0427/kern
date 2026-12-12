@@ -243,12 +243,13 @@ Expr *Parser::parsePostfix(Expr *Base) {
   while (true) {
     switch (cur().getKind()) {
     case tok::l_paren: {
+      llvm::SMLoc LParen = cur().getLocation();
       consume();
       llvm::SmallVector<Expr *, 8> Args;
       if (!parseCallArgs(Args))
         return nullptr;
       Base = Ctx.create<CallExpr>(Base, Ctx.copyArray<Expr *>(Args),
-                                  rangeFrom(Start));
+                                  rangeFrom(Start), LParen);
       break;
     }
     case tok::l_square: {
@@ -838,6 +839,18 @@ Expr *Parser::parsePrimary() {
     return E;
   }
   case tok::identifier: {
+    // What std::source_location::current() is made with.
+    if (cur().getText() == "__builtin_source_location" &&
+        peek().is(tok::l_paren)) {
+      consume();
+      consume();
+      if (!expect(tok::r_paren, "after '__builtin_source_location(': it "
+                                "takes no arguments"))
+        return nullptr;
+      return Ctx.create<BuiltinCallExpr>(BuiltinFn::SourceLocation, nullptr,
+                                         llvm::ArrayRef<Expr *>(),
+                                         rangeFrom(Start));
+    }
     if (isTypeName(cur())) {
       // A class name in an expression starts a value of that class.
       llvm::StringRef TypeName = consume().getText();

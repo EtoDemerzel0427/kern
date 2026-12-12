@@ -107,7 +107,7 @@ bool writeFileAtomically(llvm::StringRef Path, llvm::StringRef Content) {
 
 Compilation::Compilation(llvm::SourceMgr &SM, DiagnosticEngine &Diags,
                          ASTContext &Ctx)
-    : SM(SM), Diags(Diags), Ctx(Ctx), Lower(Ctx) {}
+    : SM(SM), Diags(Diags), Ctx(Ctx), Lower(Ctx, SM) {}
 
 std::string Compilation::moduleDir(llvm::StringRef Namespace) const {
   // The standard library comes with the compiler; every other module is
@@ -802,6 +802,9 @@ Sema::ConstantRun Compilation::runConstant(Sema &S, const Expr *E, QualType T,
   std::unique_ptr<kir::Function> F, D;
   {
     Timed Time(Timings.Lower);
+    // Inside a use of default code: what std::source_location says.
+    Lower.setUseSite(S.useSiteLoc(), S.useSiteFunction(),
+                     S.useSiteImplicit());
     // Without an expression: an object of class T made without a value
     // (Sema::checkImmediateDefault).
     if (E)

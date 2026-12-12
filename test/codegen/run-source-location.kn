@@ -1,0 +1,117 @@
+// std::source_location (spec §10): SL::current() as the default of an
+// argument or of a member is computed at each use, the CWG2631 rule, so it
+// names the place that uses it. Lines and columns are those clang and gcc
+// give for the same program; function_name() is the name Kern writes.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+using SL = std::source_location;
+void put(const char* tag, SL l) { printf(c"%s %u:%u %s\n", tag, l.line(), l.column(), l.function_name()); }
+constexpr SL at(SL l = SL::current()) { return l; }
+SL outer(SL l = at()) { return l; }
+SL inner() { return at(); }
+template <typename T> SL typed(T, SL l = SL::current()) { return l; }
+struct V {
+    int32_t x = 0;
+    V operator+(const V& o) const { put(c"op", SL::current()); return V{x + o.x}; }
+    operator bool() const { put(c"conv", SL::current()); return x != 0; }
+    ~V() { if (x == 7) put(c"dtor", SL::current()); }
+};
+struct Plain { SL made = SL::current(); int32_t k = 0; };
+struct Wrap { Plain p; };
+struct Ctor {
+    SL w;
+    Ctor(SL l = SL::current()) : w{l} {}
+    Ctor(const Ctor& o, SL l = SL::current()) : w{l} {}
+};
+struct Owner {
+    SL member = SL::current();
+    SL other;
+    Owner() : other{SL::current()} {}
+};
+struct HasCtor { Ctor c; int32_t z = 0; };
+template <typename U> struct Box {
+    U u{};
+    SL made = SL::current();
+    SL where(SL l = SL::current()) const { return l; }
+};
+constexpr SL at_namespace = SL::current();
+static_assert(at_namespace.line() == 39);
+static_assert(at().line() == 41);
+constexpr uint32_t which(SL l = SL::current()) { return l.line(); }
+constexpr uint32_t branch() {
+    if consteval { return which(); } else { return which() + 1000; }
+}
+int32_t main() {
+    put(c"direct", SL::current());
+    put(c"default", at());
+    put(c"nested", outer());
+    put(c"body", inner());
+    put(c"template", typed(2.5));
+    V a{1};
+    V b = a + a;
+    if (b) {}
+    { V seven{7}; }
+    auto lam = [] { return [] { return SL::current(); }(); };
+    put(c"lambda", lam());
+    auto dflt = [](SL l = SL::current()) { return l; };
+    put(c"lambda-default", dflt());
+    Plain q;
+    put(c"implicit", q.made);
+    Plain q2{};
+    put(c"aggregate", q2.made);
+    Wrap w{};
+    put(c"left-out", w.p.made);
+    Owner o;
+    put(c"ctor-member", o.member);
+    put(c"ctor-init", o.other);
+    HasCtor h{};
+    put(c"left-out-ctor", h.c.w);
+    Ctor c1;
+    Ctor c2 = c1;
+    put(c"copy", c2.w);
+    std::array<Plain, 2> arr{};
+    put(c"array", arr[1].made);
+    std::vector<Ctor> v;
+    v.emplace_back();
+    put(c"emplace", v[0].w);
+    Box<int32_t> bx{};
+    put(c"box", bx.made);
+    put(c"box-method", bx.where());
+    put(c"namespace", at_namespace);
+    constexpr uint32_t k = branch();
+    printf(c"consteval-branch %u %u\n", k, branch());
+    SL none;
+    printf(c"empty [%s] [%s] %u %u\n", none.file_name(), none.function_name(), none.line(), none.column());
+    printf(c"file %d\n", static_cast<int32_t>(std::string_view{SL::current().file_name()}.ends_with(c"run-source-location.kn")));
+    return 0;
+}
+
+// Lines and columns as clang gives them; gcc agrees on the lines. The
+// emplace_back inside the library is at a line of its own.
+// CHECK: direct 47:20 main
+// CHECK-NEXT: default 48:21 main
+// CHECK-NEXT: nested 49:20 main
+// CHECK-NEXT: body 13:21 inner
+// CHECK-NEXT: template 51:22 main
+// CHECK-NEXT: op 17:48 V::operator+
+// CHECK-NEXT: conv 18:42 V::operator bool
+// CHECK-NEXT: dtor 19:37 V::~V
+// CHECK-NEXT: lambda 56:40 main::(lambda)::(lambda)
+// CHECK-NEXT: lambda-default 59:32 main
+// CHECK-NEXT: implicit 21:8 Plain::Plain
+// CHECK-NEXT: aggregate 62:14 main
+// CHECK-NEXT: left-out 64:12 main
+// CHECK-NEXT: ctor-member 31:5 Owner::Owner
+// CHECK-NEXT: ctor-init 31:21 Owner::Owner
+// CHECK-NEXT: left-out-ctor 69:15 main
+// CHECK-NEXT: copy 72:15 main
+// CHECK-NEXT: array 74:30 main
+// CHECK-NEXT: emplace {{[0-9]+:[0-9]+}} std::vector<Ctor>::emplace_back<>
+// CHECK-NEXT: box 79:21 main
+// CHECK-NEXT: box-method 81:27 main
+// CHECK-NEXT: namespace 39:29 
+// CHECK-NEXT: consteval-branch 44 1044
+// CHECK-NEXT: empty [] [] 0 0
+// CHECK-NEXT: file 1

@@ -1,0 +1,52 @@
+// Immediate calls in default arguments and default member values (spec
+// §10, CWG2631) are computed at each use: what cannot be computed is an
+// error at the use, once per use, with a note naming the default; one no
+// call uses is never computed. The same 10 places clang rejects.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+consteval int32_t fail(int32_t x) { return 10 / x; }
+consteval int32_t sq(int32_t x) { return x * x; }
+using Fn = int32_t (*)(int32_t);
+constinit int32_t n = 0;
+void unused(int32_t a = fail(0)) {}
+void used(int32_t a = fail(0)) {}
+void twice() { used(); used(); }
+struct Bad { int32_t m = fail(0); };
+struct Fine { int32_t m = fail(0); Fine(int32_t v) : m{v} {} };
+struct UsesBad { int32_t m = fail(0); UsesBad() {} };
+void make() { Bad b{}; Fine f{1}; }
+consteval int32_t ok(int32_t a = fail(0)) { return a; }
+int32_t apply(Fn p = sq) { return p(2); }
+int32_t unusedName(Fn p = sq) { return 0; }
+int32_t a1() { return apply(); }
+int32_t dflt(int32_t a = fail(n)) { return a; }
+int32_t d1() { return dflt(); }
+constexpr auto lam = [](int32_t x) { return dflt(); };
+int32_t e1() { return lam(1); }
+struct P { int32_t v; P(int32_t a = fail(0)) : v{a} {} };
+struct M { P p; };
+struct N { int32_t k = fail(0); };
+void f() { M m; }
+void g() { N k; }
+void immediate() { constexpr int32_t v = ok(); }
+int32_t main() { return 0; }
+
+// CHECK-DAG: {{.*}}default-immediate.kn:11:23: error: the value of this call of consteval 'fail' has to be a constant, and computing it divides by zero
+// CHECK-DAG: {{.*}}default-immediate.kn:12:16: note: in the default argument of 'a' of 'used', which this call uses
+// CHECK-DAG: {{.*}}default-immediate.kn:11:23: error: the value of this call of consteval 'fail' has to be a constant, and computing it divides by zero
+// CHECK-DAG: {{.*}}default-immediate.kn:12:24: note: in the default argument of 'a' of 'used', which this call uses
+// CHECK-DAG: {{.*}}default-immediate.kn:15:30: error: the value of this call of consteval 'fail' has to be a constant, and computing it divides by zero
+// CHECK-DAG: {{.*}}default-immediate.kn:15:39: note: in the default value of member 'm', which this constructor uses
+// CHECK-DAG: {{.*}}default-immediate.kn:13:26: error: the value of this call of consteval 'fail' has to be a constant, and computing it divides by zero
+// CHECK-DAG: {{.*}}default-immediate.kn:16:21: note: in the default value of member 'm', which this initialization uses
+// CHECK-DAG: {{.*}}default-immediate.kn:18:22: error: 'sq' is consteval: it has no code in the program, so outside code that runs while compiling it can only be called, and its address cannot be taken
+// CHECK-DAG: {{.*}}default-immediate.kn:20:23: note: in the default argument of 'p' of 'apply', which this call uses
+// CHECK-DAG: {{.*}}default-immediate.kn:21:26: error: the value of this call of consteval 'fail' has to be a constant, and computing it uses 'n', whose value is not a constant: the program can change it
+// CHECK-DAG: {{.*}}default-immediate.kn:22:23: note: in the default argument of 'a' of 'dflt', which this call uses
+// CHECK-DAG: {{.*}}default-immediate.kn:24:23: error: the value of this call of the lambda's 'operator()', an immediate function, has to be a constant, and computing it uses 'n', whose value is not a constant: the program can change it
+// CHECK-DAG: {{.*}}default-immediate.kn:25:37: error: the value of this call of consteval 'fail' has to be a constant, and computing it divides by zero
+// CHECK-DAG: {{.*}}default-immediate.kn:26:8: note: in the default argument of 'a' of 'P', which this call uses
+// CHECK-DAG: {{.*}}default-immediate.kn:28:14: note: in the object of 'M' made here without a value
+// CHECK-DAG: {{.*}}default-immediate.kn:27:24: error: the value of this call of consteval 'fail' has to be a constant, and computing it divides by zero
+// CHECK-DAG: {{.*}}default-immediate.kn:27:8: note: in the default value of member 'k', which the constructor the compiler writes for 'N' uses
+// CHECK-DAG: {{.*}}default-immediate.kn:29:14: note: in the object of 'N' made here without a value
+// CHECK-DAG: {{.*}}default-immediate.kn:30:42: error: the initializer of a constexpr variable has to be a constant, and computing it divides by zero

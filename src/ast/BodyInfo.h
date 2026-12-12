@@ -178,6 +178,37 @@ struct MemberInitInfo {
 ///
 /// Expressions are numbered as they are parsed, so those of one function
 /// have consecutive numbers and their records are a plain array.
+/// Something default code (a default argument, a default member
+/// initializer) computes where it is used, recorded where it is written
+/// (Sema::useDefault).
+struct UseComputation {
+  enum Kind : uint8_t {
+    Call,          // E calls immediate function Fn, for a value of type T
+    Conversion,    // E is converted by immediate function Fn, to a T
+    Builtin,       // E is a consteval builtin, BuiltinName, giving a T
+    CopyOf,        // E is copied to a T by immediate constructor Fn
+    DefaultObject, // an object of class R is made by its immediate
+                   // default constructor Fn
+    Copy,          // an object is copied or moved (Assign: assigned) by
+                   // immediate Fn, which cannot be done in the program
+    Name,          // E names immediate function Fn other than to call it
+    Default,       // default code Used, of function Fn or of class R, is
+                   // used at Loc by this code (Fresh: a constructor's own)
+  };
+  Kind TheKind = Call;
+  /// The parameter or member whose default code this is about.
+  const class Decl *Owner = nullptr;
+  const class Expr *E = nullptr;
+  const class FunctionDecl *Fn = nullptr;
+  QualType T;
+  const class RecordDecl *R = nullptr;
+  const class Decl *Used = nullptr;
+  llvm::SMLoc Loc;
+  bool Fresh = false;
+  bool Assign = false;
+  llvm::StringRef BuiltinName;
+};
+
 class BodyInfo {
 public:
   /// The expressions numbered First to First + Count - 1 are those written
@@ -206,6 +237,8 @@ public:
     Immediates.clear();
     ConvertedImmediates.clear();
     DefaultValues.clear();
+    UsedDefaults.clear();
+    PerUse.clear();
   }
 
   /// Whether the expression is written in the code this is about.
@@ -319,6 +352,34 @@ public:
   void setDefaultValue(const RecordDecl *R, const ConstValue *V) {
     DefaultValues[R] = V;
   }
+  /// A default argument (of ParamDecl D) or default member initializer
+  /// (of FieldDecl D) computed per use (isComputedPerUse), as used by this
+  /// code at Site: the outermost use, whose location std::source_location
+  /// reports (Sema::checkDefaultAt). Checked again there, with its own
+  /// record, which holds the values of its immediate invocations. A use
+  /// in another such default, at the same site, is recorded here too.
+  const BodyInfo *usedDefaultOf(llvm::SMLoc Site, const Decl *D) const {
+    return UsedDefaults.empty()
+               ? nullptr
+               : UsedDefaults.lookup({Site.getPointer(), D});
+  }
+  void setUsedDefault(llvm::SMLoc Site, const Decl *D, const BodyInfo *I) {
+    UsedDefaults[{Site.getPointer(), D}] = I;
+  }
+  /// For default code where it is written: what it computes where it is
+  /// used, in order.
+  llvm::ArrayRef<UseComputation> perUse() const { return PerUse; }
+  void addPerUse(const UseComputation &C) { PerUse.push_back(C); }
+  /// An immediate invocation of Owner's code spanning Range is computed as
+  /// a whole: what is inside it is part of that.
+  void coverPerUse(const Decl *Owner, llvm::SMRange Range) {
+    llvm::erase_if(PerUse, [&](const UseComputation &C) {
+      const char *At = C.Loc.getPointer();
+      return C.Owner == Owner && Range.Start.getPointer() <= At &&
+             At <= Range.End.getPointer();
+    });
+  }
+  void clearPerUse() { PerUse.clear(); }
   const TryInfo &tryOf(const Expr *E) const {
     return Tries.find(E->getId())->second;
   }
@@ -492,6 +553,9 @@ private:
   llvm::DenseMap<const Expr *, const ConstValue *> Immediates;
   llvm::DenseMap<const Expr *, const ConstValue *> ConvertedImmediates;
   llvm::DenseMap<const RecordDecl *, const ConstValue *> DefaultValues;
+  llvm::DenseMap<std::pair<const char *, const Decl *>, const BodyInfo *>
+      UsedDefaults;
+  std::vector<UseComputation> PerUse;
   mutable const Expr *Unconverted = nullptr;
 };
 

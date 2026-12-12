@@ -5,6 +5,7 @@
 #include "ast/RecordLayout.h"
 #include "ast/Subobjects.h"
 #include "llvm/Support/SaveAndRestore.h"
+#include "llvm/Support/SourceMgr.h"
 #include "ast/Decl.h"
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
@@ -74,9 +75,21 @@ struct AtLoc {
 
 class kern::Lowerer::Impl {
 public:
-  explicit Impl(ASTContext &Ctx)
-      : Ctx(Ctx), Bool(Ctx.getBoolType()), Int32(Ctx.getInt32Type()),
+  Impl(ASTContext &Ctx, const llvm::SourceMgr &SM)
+      : Ctx(Ctx), SM(SM), Bool(Ctx.getBoolType()), Int32(Ctx.getInt32Type()),
         Int64(Ctx.getBuiltinType(BuiltinTypeKind::Int64)) {}
+
+  /// The use of default code being lowered, as Sema::UseSite: where
+  /// std::source_location says it is, and the code whose record has what
+  /// the use computed (BodyInfo::usedDefaultOf).
+  struct UseSite {
+    llvm::SMLoc Loc;
+    const FunctionDecl *Fn = nullptr;
+    const RecordDecl *Implicit = nullptr;
+    const BodyInfo *Root = nullptr;
+  };
+  /// For the next constant (Lowerer::setUseSite).
+  UseSite NextSite;
 
   std::unique_ptr<kir::Function> lower(const FunctionDecl *F,
                                        const BodyInfo &FunctionInfo);
@@ -96,6 +109,58 @@ private:
   /// Lowering a constant expression: names that have no value while
   /// compiling are noted instead of lowered.
   bool ConstantMode = false;
+
+  //===--- Default code (Sema::useDefault) --------------------------------===//
+
+  UseSite CurSite;
+  /// Where the next emitCallTo is for the default arguments it uses, if
+  /// not at the builder's location (CallExpr::getSiteLoc).
+  llvm::SMLoc CallSiteLoc;
+  /// Inside code that only runs while compiling: the branch of "if
+  /// consteval" that does, or the default arguments of a call of an
+  /// immediate function.
+  unsigned CompileTimeBranch = 0;
+  /// While default code is lowered for a use at Loc. Default code inside
+  /// it is part of the same use; a constructor (Fresh) starts its own,
+  /// that of Fn, or of the one the compiler would write for Implicit.
+  struct SiteScope {
+    SiteScope(Impl &L, llvm::SMLoc Loc, bool Fresh = false,
+              const FunctionDecl *Fn = nullptr,
+              const RecordDecl *Implicit = nullptr)
+        : L(L), Saved(L.CurSite) {
+      if (Fresh || !L.CurSite.Loc.isValid())
+        L.CurSite = {Loc, Fresh ? Fn : L.CurDecl, Implicit, L.Info};
+    }
+    ~SiteScope() { L.CurSite = Saved; }
+    Impl &L;
+    UseSite Saved;
+  };
+  /// The record to lower default code D (a parameter or member), written
+  /// with record Written, by: that of this use, which has what it
+  /// computed, if there is one.
+  const BodyInfo *usedDefault(const Decl *D, const BodyInfo *Written) const {
+    if (CurSite.Root)
+      if (const BodyInfo *U = CurSite.Root->usedDefaultOf(CurSite.Loc, D))
+        return U;
+    // Sema computes every use in code that runs in the program; code
+    // that only runs while compiling computes it as it runs.
+    assert((ConstantMode || CompileTimeBranch ||
+            (CurDecl && (CurDecl->isImmediate() ||
+                         CurDecl->getCanonical()->isImmediate())) ||
+            !(llvm::isa<ParamDecl>(D)
+                  ? llvm::cast<ParamDecl>(D)->isComputedPerUse()
+                  : llvm::cast<FieldDecl>(D)->isComputedPerUse())) &&
+           "a use of default code that computes something was not computed");
+    return Written;
+  }
+  /// __builtin_source_location() at E: a std::source_location for the use
+  /// of default code it is in, or else for E.
+  void emitSourceLocation(const Expr *E, Value Dest);
+  /// How std::source_location::function_name names F: "geom::Shape::area"
+  /// (spec §10). The constructor the compiler would write for Implicit is
+  /// "Point::Point".
+  std::string sourceFunctionName(const FunctionDecl *F,
+                                 const RecordDecl *Implicit) const;
   const Expr *NotConstant = nullptr;
   /// The expression being lowered, innermost.
   const Expr *CurExpr = nullptr;
@@ -129,6 +194,8 @@ private:
     return ConstantMode ? emitUnknown(D) : Value();
   }
   void resetFunctionState() {
+    CurSite = UseSite();
+    CompileTimeBranch = 0;
     VTTValue = Value();
     Locals.clear();
     Cleanups.clear();
@@ -328,7 +395,11 @@ private:
   void emitInit(const Expr *E, Value Dest, QualType T);
   /// Gives the storage at Dest the value an object of type T has when no
   /// initializer is written for it.
-  void emitDefaultInit(Value Dest, QualType T);
+  /// FromList: an object "T{...}" leaves out, made as from "{}" there,
+  /// at its '}': the default values of a class without constructors are
+  /// then part of that initialization, not of the constructor the
+  /// compiler would write.
+  void emitDefaultInit(Value Dest, QualType T, llvm::SMLoc FromList = {});
   /// A value worked out while compiling: that of local constant V, or
   /// with V null of an immediate invocation. As a value of type T, which
   /// is not a class; nothing for void.
@@ -344,7 +415,10 @@ private:
   /// stack, which dies with the full expression, a std::initializer_list
   /// that views them, and the constructor called with it.
   void emitBracedList(const InitListExpr *E, const ListInit &L, Value Dest);
-  void emitUnionInit(const RecordDecl *R, const Expr *Value0, Value Dest);
+  /// Site and Fresh: for the default value of a member, as for
+  /// emitDefaultMemberInit.
+  void emitUnionInit(const RecordDecl *R, const Expr *Value0, Value Dest,
+                     llvm::SMLoc Site, bool Fresh);
   /// Initializes member F of an object of class R, at Addr, from the
   /// default written for it in the class.
   /// A lambda (spec §6): its closure object, built in Dest member by
@@ -374,8 +448,12 @@ private:
     // "[this]" holds the pointer, "[*this]" a copy of the object.
     return F->getType()->isPointer() ? B.load(Addr, F->getType()) : Addr;
   }
+  /// The default value of member F of R, at Addr, for the use of it at
+  /// Site: by constructor Ctor (Fresh), by the one the compiler would
+  /// write (Fresh without Ctor), or by an aggregate initialization.
   void emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *F,
-                             Value Addr);
+                             Value Addr, llvm::SMLoc Site, bool Fresh,
+                             const FunctionDecl *Ctor = nullptr);
   /// Initializes the raw storage at Dest as a copy of the object at Src,
   /// or by moving from it: with the class's copy or move constructor if it
   /// wrote one, member by member if the constructor is the compiler's, or
@@ -551,6 +629,7 @@ private:
   }
 
   ASTContext &Ctx;
+  const llvm::SourceMgr &SM;
   /// The record of the code the expression being lowered belongs to.
   const BodyInfo *Info = nullptr;
   kir::Builder B;
@@ -669,6 +748,8 @@ Lowerer::Impl::lowerConstant(const Expr *E, QualType T, const BodyInfo &I,
   B.reset(*Out);
   BaseVariant = false;
   resetFunctionState();
+  CurSite = NextSite;
+  NextSite = UseSite();
   llvm::SaveAndRestore<bool> Constant(ConstantMode, true);
   NotConstant = nullptr;
   B.setInsertPoint(B.createBlock("entry"));
@@ -703,6 +784,8 @@ Lowerer::Impl::lowerDefault(QualType T, const FunctionDecl *Context,
   B.reset(*Out);
   BaseVariant = false;
   resetFunctionState();
+  CurSite = NextSite;
+  NextSite = UseSite();
   llvm::SaveAndRestore<bool> Constant(ConstantMode, true);
   NotConstant = nullptr;
   B.setInsertPoint(B.createBlock("entry"));
@@ -1033,6 +1116,8 @@ void Lowerer::Impl::emitStaticLocal(const VarDecl *V) {
     } else if (!V->getInitArgs().empty()) {
       emitInit(V->getInitArgs()[0], Addr, S.Ty);
     } else if (V->getInitStyle() == VarDecl::InitStyle::None) {
+      // Default arguments of a constructor are used at the variable.
+      AtLoc Here(B, V->getNameLoc());
       emitDefaultInit(Addr, S.Ty);
     } else {
       B.zero(Addr, S.Ty);
@@ -1111,8 +1196,12 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
       emitInit(Var.Init, Slot, T);
     else if (!V->getInitArgs().empty())
       emitInit(V->getInitArgs()[0], Slot, T);
-    else if (V->getInitStyle() == VarDecl::InitStyle::None)
-      emitDefaultInit(Slot, T); // "T x;", a class whose members have defaults
+    else if (V->getInitStyle() == VarDecl::InitStyle::None) {
+      // "T x;", a class whose members have defaults. Default arguments of
+      // a constructor are used at the variable.
+      AtLoc Here(B, V->getNameLoc());
+      emitDefaultInit(Slot, T);
+    }
     else
       B.zero(Slot, T); // T x{};
   }
@@ -1200,6 +1289,9 @@ void Lowerer::Impl::emitSynthesizedCopy(const FunctionDecl *Ctor,
 
 void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
   const RecordDecl *R = Ctor->getParent();
+  // What it makes without a value is made here: the default arguments of
+  // the constructors that does are used at it (Sema::checkMemberInits).
+  AtLoc Here(B, Ctor->getNameLoc());
   // "T() : T{0} {}": the other constructor creates the whole object; the
   // body of this one runs on it afterwards. In the version for a base,
   // the other one's version for a base.
@@ -1260,7 +1352,8 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
     if (Init)
       emitInit(Init, Addr, F->getType());
     else if (F->getDefaultInit())
-      emitDefaultMemberInit(R, F, Addr);
+      emitDefaultMemberInit(R, F, Addr, Ctor->getNameLoc(), /*Fresh=*/true,
+                            Ctor);
     else
       forEachObjectOf(F, Addr, false,
                       [&](Value A) { emitDefaultInit(A, F->getType()); });
@@ -1384,12 +1477,20 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
       break;
     }
 
+    bool Consteval = If->getIfKind() == IfStmt::IfKind::Consteval;
+    bool NotConsteval = If->getIfKind() == IfStmt::IfKind::NotConsteval;
     B.setInsertPoint(Then);
-    emitScoped(If->getThen());
+    {
+      llvm::SaveAndRestore<unsigned> Branch(CompileTimeBranch,
+                                            CompileTimeBranch + Consteval);
+      emitScoped(If->getThen());
+    }
     branchTo(End);
 
     if (If->getElse()) {
       B.setInsertPoint(Else);
+      llvm::SaveAndRestore<unsigned> Branch(CompileTimeBranch,
+                                            CompileTimeBranch + NotConsteval);
       emitScoped(If->getElse());
       branchTo(End);
     }
@@ -1660,7 +1761,8 @@ void Lowerer::Impl::emitInit(const Expr *E, Value Dest, QualType T) {
     B.store(emitRValue(E), Dest, T);
 }
 
-void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T) {
+void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T,
+                                    llvm::SMLoc FromList) {
   if (!isAggregate(T)) {
     B.zero(Dest, T);
     return;
@@ -1676,18 +1778,31 @@ void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T) {
     emitConstructorCall(Ctor, Dest, {});
     return;
   }
+  // Without a constructor, the members get their default values as the
+  // constructor the compiler would write in C++ gives them.
+  bool List = FromList.isValid();
   if (R->isUnion()) {
-    emitUnionInit(R, nullptr, Dest);
+    emitUnionInit(R, nullptr, Dest, List ? FromList : R->getNameLoc(),
+                  /*Fresh=*/!List);
     return;
   }
+  // The members are made where the constructor the compiler would write
+  // is, the class (Sema::markDefaultInitUsed); the elements of a std::array
+  // where the array is.
+  std::optional<SiteScope> Implicit;
+  if (!List && !(R->getFields().size() == 1 && R->getFields()[0]->isArray()))
+    Implicit.emplace(*this, R->getNameLoc(), /*Fresh=*/true, nullptr, R);
+  AtLoc Here(B, Implicit ? R->getNameLoc() : FromList);
   for (const FieldDecl *F : R->getFields()) {
     emitVPtrBefore(R, Dest, F->getIndex());
     Value Addr = B.field(Dest, T, F->getIndex());
     if (F->getDefaultInit())
-      emitDefaultMemberInit(R, F, Addr);
+      emitDefaultMemberInit(R, F, Addr, List ? FromList : R->getNameLoc(),
+                            /*Fresh=*/!List);
     else
-      forEachObjectOf(F, Addr, false,
-                      [&](Value A) { emitDefaultInit(A, F->getType()); });
+      forEachObjectOf(F, Addr, false, [&](Value A) {
+        emitDefaultInit(A, F->getType(), FromList);
+      });
   }
   emitVPtrBefore(R, Dest, R->getFields().size());
 }
@@ -1697,7 +1812,7 @@ void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T) {
 // default value is given it, or else the first member is created the way
 // its type is without a value.
 void Lowerer::Impl::emitUnionInit(const RecordDecl *R, const Expr *Value0,
-                                  Value Dest) {
+                                  Value Dest, llvm::SMLoc Site, bool Fresh) {
   QualType T = R->getType();
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
   // Initializing a member makes it the one the union holds (kir::Op::Begin).
@@ -1711,18 +1826,22 @@ void Lowerer::Impl::emitUnionInit(const RecordDecl *R, const Expr *Value0,
   if (const FieldDecl *F = R->getDefaultUnionMember()) {
     Value Addr = B.field(Dest, T, F->getIndex());
     B.begin(Addr, F->getType());
-    emitDefaultMemberInit(R, F, Addr);
+    emitDefaultMemberInit(R, F, Addr, Site, Fresh);
   }
   else if (!Fields.empty() && isAggregate(Fields[0]->getType()))
-    emitDefaultInit(B.field(Dest, T, 0), Fields[0]->getType());
+    emitDefaultInit(B.field(Dest, T, 0), Fields[0]->getType(),
+                    Fresh ? llvm::SMLoc() : Site);
 }
 
-void Lowerer::Impl::emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *F,
-                                  Value Addr) {
+void Lowerer::Impl::emitDefaultMemberInit(const RecordDecl *R,
+                                          const FieldDecl *F, Value Addr,
+                                          llvm::SMLoc Site, bool Fresh,
+                                          const FunctionDecl *Ctor) {
+  SiteScope Use(*this, Site, Fresh, Ctor, Fresh && !Ctor ? R : nullptr);
   // The initializer was checked with its class, not with the function
   // that is being lowered: what is known about it is recorded there.
   const BodyInfo *Outer = Info;
-  Info = R->getBodyInfo();
+  Info = usedDefault(F, R->getBodyInfo());
   emitInit(F->getDefaultInit(), Addr, F->getType());
   Info = Outer;
 }
@@ -1821,7 +1940,8 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
     return;
   }
   if (R->isUnion()) {
-    emitUnionInit(R, Args.empty() ? nullptr : Args[0], Dest);
+    emitUnionInit(R, Args.empty() ? nullptr : Args[0], Dest,
+                  closingBraceOf(E), /*Fresh=*/false);
     return;
   }
   unsigned Object = ++NumPartialObjects;
@@ -1847,7 +1967,11 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
                        ? First
                        : B.offset(First, B.constInt(Int64, Args.size()), Elem);
       forEachElement(Rest, Elem, F->getCount() - Args.size(), false,
-                     [&](Value A) { emitDefaultInit(A, Elem); });
+                     [&](Value A) {
+                       // Made at the '}' (Sema::checkInitList).
+                       AtLoc Here(B, closingBraceOf(E));
+                       emitDefaultInit(A, Elem, closingBraceOf(E));
+                     });
     }
     if (AnyPartial)
       llvm::erase_if(Temporaries,
@@ -1860,9 +1984,12 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
     if (F->getIndex() < Args.size())
       emitInit(Args[F->getIndex()], Addr, F->getType());
     else if (F->getDefaultInit())
-      emitDefaultMemberInit(R, F, Addr);
-    else
-      emitDefaultInit(Addr, F->getType());
+      emitDefaultMemberInit(R, F, Addr, closingBraceOf(E), /*Fresh=*/false);
+    else {
+      // Made at the '}' (Sema::checkInitList).
+      AtLoc Here(B, closingBraceOf(E));
+      emitDefaultInit(Addr, F->getType(), closingBraceOf(E));
+    }
     // Until the last value is in, the members built so far are all there
     // is of the object.
     if (F->getIndex() + 1 < Args.size() && needsDestruction(F->getType())) {
@@ -2356,6 +2483,11 @@ void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
     emitOverloadedOperator(E, Dest);
     return;
   }
+  if (const auto *Call = dyn_cast<BuiltinCallExpr>(E);
+      Call && Call->getFn() == BuiltinFn::SourceLocation) {
+    emitSourceLocation(E, Dest);
+    return;
+  }
 
   switch (E->getKind()) {
   case Expr::K_Paren:
@@ -2458,6 +2590,8 @@ Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
   }
   case BuiltinFn::IsWithinLifetime:
     return B.isWithinLifetime(emitRValue(argsOf(E)[0]), Bool);
+  case BuiltinFn::SourceLocation:
+    llvm_unreachable("a std::source_location is built in place");
   }
   llvm_unreachable("unknown builtin");
 }
@@ -2808,6 +2942,63 @@ Value Lowerer::Impl::emitConditional(const ConditionalExpr *E) {
 }
 
 //===----------------------------------------------------------------------===//
+// std::source_location
+//===----------------------------------------------------------------------===//
+
+std::string Lowerer::Impl::sourceFunctionName(const FunctionDecl *F,
+                                              const RecordDecl *Implicit) const {
+  if (Implicit)
+    return Implicit->getQualifiedName() + "::" + Implicit->getName().str();
+  if (!F)
+    return "";
+  std::string Name;
+  if (const RecordDecl *R = F->getParent()) {
+    // A lambda is named after where it is written.
+    if (const ClosureInfo *C = R->getClosure()) {
+      std::string Outer =
+          C->Enclosing  ? sourceFunctionName(C->Enclosing, nullptr)
+          : C->Variable ? C->Variable->getName().str()
+                        : std::string();
+      return Outer.empty() ? "(lambda)" : Outer + "::(lambda)";
+    }
+    Name = R->getQualifiedName() + "::" + (F->isDestructor() ? "~" : "") +
+           F->getName().str();
+  } else {
+    Name = F->getName().str();
+    if (const ModuleDecl *M = F->getModule(); M && !M->isRoot())
+      Name = (M->getNamespace() + "::" + Name).str();
+  }
+  if (F->getTemplate()) {
+    Name += '<';
+    for (size_t I = 0; I != F->getTemplateArgs().size(); ++I)
+      Name += (I ? ", " : "") + toString(F->getTemplateArgs()[I]);
+    Name += '>';
+  }
+  return Name;
+}
+
+void Lowerer::Impl::emitSourceLocation(const Expr *E, Value Dest) {
+  // Inside default code: where it is used.
+  bool AtUse = CurSite.Loc.isValid();
+  llvm::SMLoc Loc = AtUse ? CurSite.Loc : E->getLoc();
+  std::string Function =
+      AtUse ? sourceFunctionName(CurSite.Fn, CurSite.Implicit)
+            : sourceFunctionName(CurDecl, nullptr);
+  unsigned Buffer = SM.FindBufferContainingLoc(Loc);
+  auto [Line, Column] = SM.getLineAndColumn(Loc, Buffer);
+  llvm::StringRef File = SM.getMemoryBuffer(Buffer)->getBufferIdentifier();
+  QualType T = typeOf(E).withoutConst();
+  llvm::ArrayRef<FieldDecl *> Fields = T->getRecordDecl()->getFields();
+  auto Store = [&](unsigned I, Value V) {
+    B.store(V, B.field(Dest, T, I), Fields[I]->getType());
+  };
+  Store(0, B.string(File));
+  Store(1, B.string(Function));
+  Store(2, B.constInt(Fields[2]->getType(), Line));
+  Store(3, B.constInt(Fields[3]->getType(), Column));
+}
+
+//===----------------------------------------------------------------------===//
 // Calls
 //===----------------------------------------------------------------------===//
 
@@ -2817,16 +3008,27 @@ Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Arg
   // here, after the others, in the caller, as part of its full
   // expression. Every way of calling a function comes through here: a
   // constructor run for "T x;" passes no arguments at all.
+  llvm::SMLoc Site = std::exchange(CallSiteLoc, llvm::SMLoc());
   size_t Lead = kir::Convention::of(F).firstParam();
   llvm::SmallVector<Value, 8> Full;
   if (Args.size() < Lead + F->getParams().size()) {
     Full.assign(Args.begin(), Args.end());
+    // A use of the default arguments: at this call, unless it is part of
+    // the use of other default code.
+    SiteScope Use(*this, Site.isValid() ? Site : B.getLoc());
+    // A call of an immediate function, with its default arguments, is
+    // computed while compiling (Sema::checkImmediateCall); it is lowered
+    // only in a program with errors that leave it.
+    llvm::SaveAndRestore<unsigned> Immediate(
+        CompileTimeBranch,
+        CompileTimeBranch +
+            (F->isImmediate() || F->getCanonical()->isImmediate()));
     for (size_t I = Args.size() - Lead; I != F->getParams().size(); ++I) {
       const ParamDecl *P = F->getDefaultParam(I);
       assert(P->getDefaultArg() && P->getBodyInfo() &&
              "a call left out an argument that has no default");
       const BodyInfo *Outer = Info;
-      Info = P->getBodyInfo();
+      Info = usedDefault(P, P->getBodyInfo());
       Expr *Default = P->getDefaultArg();
       emitCallArgs({F->getParams()[I]->getType()}, {Default}, Full);
       Info = Outer;
@@ -2909,6 +3111,10 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
                  Decl->getOperatorSpelling() == "()" ||
                  (isa<DeclRefExpr>(CalleeExpr) &&
                   cast<DeclRefExpr>(CalleeExpr)->getQualifier().empty());
+  // Where the call is for the default arguments it uses (Sema::checkCall).
+  QualType CalleeTy = typeOf(CalleeExpr);
+  CallSiteLoc = E->getSiteLoc(Decl->getOperatorSpelling() == "()" &&
+                              CalleeTy && CalleeTy->isRecord());
   Value Call = emitCallTo(Decl, Args, Virtual);
   if (ResultIsTemporary)
     pushTemporary(Dest, Decl->getReturnType());
@@ -3208,7 +3414,13 @@ Value Lowerer::Impl::emitConversion(Value V, QualType From, QualType To) {
   return B.convert(V, From, To);
 }
 
-kern::Lowerer::Lowerer(ASTContext &Ctx) : P(std::make_unique<Impl>(Ctx)) {}
+kern::Lowerer::Lowerer(ASTContext &Ctx, const llvm::SourceMgr &SM)
+    : P(std::make_unique<Impl>(Ctx, SM)) {}
+
+void kern::Lowerer::setUseSite(llvm::SMLoc Loc, const FunctionDecl *Fn,
+                               const RecordDecl *Implicit) {
+  P->NextSite = {Loc, Fn, Implicit, nullptr};
+}
 kern::Lowerer::~Lowerer() = default;
 
 std::unique_ptr<kir::Function> kern::Lowerer::lower(const FunctionDecl *F,

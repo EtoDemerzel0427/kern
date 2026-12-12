@@ -4,10 +4,15 @@
 #include "kir/KIR.h"
 #include <memory>
 
+namespace llvm {
+class SourceMgr;
+}
+
 namespace kern {
 
 class ASTContext;
 class BodyInfo;
+class RecordDecl;
 class Expr;
 class FunctionDecl;
 
@@ -25,8 +30,16 @@ class FunctionDecl;
 /// up to that point.
 class Lowerer {
 public:
-  explicit Lowerer(ASTContext &Ctx);
+  /// SM has the source files: std::source_location gives places in them.
+  Lowerer(ASTContext &Ctx, const llvm::SourceMgr &SM);
   ~Lowerer();
+
+  /// For the next lowerConstant or lowerDefault: the value is computed for
+  /// a use of default code at Loc, in function Fn (or the constructor the
+  /// compiler would write for class Implicit), which is what
+  /// std::source_location reports inside it (Sema::useDefault).
+  void setUseSite(llvm::SMLoc Loc, const FunctionDecl *Fn,
+                  const RecordDecl *Implicit);
 
   /// F has a body, and Info is what checking that body found out.
   std::unique_ptr<kir::Function> lower(const FunctionDecl *F,
