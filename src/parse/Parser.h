@@ -130,7 +130,7 @@ private:
         "move",       "forward",    "allocate",  "deallocate",
         "construct_at", "destroy_at", "is_trivially_copyable_v",
         "is_trivially_destructible_v", "is_same_v", "same_as",
-        "convertible_to", "is_polymorphic_v"};
+        "convertible_to", "is_polymorphic_v", "is_within_lifetime"};
     return llvm::is_contained(Names, Tok.getText());
   }
   bool isTypeName(const Token &Tok) const {
@@ -351,6 +351,10 @@ private:
   Stmt *parseStatement();
   CompoundStmt *parseCompoundStmt();
   Stmt *parseIfStmt();
+  Stmt *parseIfConsteval(llvm::SMLoc Start);
+  /// "consteval" where "constexpr" would go: an error, then taken as
+  /// "constexpr".
+  bool tryConsumeConsteval();
   Stmt *parseStaticAssert();
   /// Consumes '(' '[' or '{' and everything up to the bracket that closes
   /// it.

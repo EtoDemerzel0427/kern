@@ -427,10 +427,14 @@ void Dumper::dump(const Stmt *S) {
   case Stmt::K_If: {
     // Children: init, condition, then, else.
     const auto *If = cast<IfStmt>(S);
-    header("IfStmt", S->getLoc()) << (If->isConstexpr() ? " constexpr\n" : "\n");
+    static const char *const Kinds[] = {"", " constexpr", " consteval",
+                                        " !consteval"};
+    header("IfStmt", S->getLoc())
+        << Kinds[static_cast<unsigned>(If->getIfKind())] << '\n';
     Indent I(*this);
     dumpOrNull(If->getInit());
-    dump(If->getCond());
+    if (!If->isConsteval())
+      dump(If->getCond());
     dump(If->getThen());
     dumpOrNull(If->getElse());
     return;
@@ -824,7 +828,8 @@ void Dumper::dumpExpr(const Expr *E) {
   case Expr::K_BuiltinCall: {
     const auto *B = cast<BuiltinCallExpr>(E);
     static const char *const Names[] = {"allocate", "deallocate",
-                                        "construct_at", "destroy_at"};
+                                        "construct_at", "destroy_at",
+                                        "is_within_lifetime"};
     header("BuiltinCallExpr", E->getLoc())
         << " std::" << Names[static_cast<unsigned>(B->getFn())];
     exprType(E) << '\n';

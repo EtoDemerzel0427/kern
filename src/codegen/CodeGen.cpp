@@ -1302,6 +1302,9 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   }
   case Op::ConstNull:
     return llvm::ConstantPointerNull::get(B.getPtrTy());
+  case Op::Consteval:
+    // The program runs after it is compiled.
+    return B.getFalse();
   case Op::String:
     // A private constant array with a terminating NUL.
     return B.CreateGlobalString(F.getString(I.A), ".str");
@@ -1567,6 +1570,10 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
       B.CreateLifetimeEnd(Slot);
     return nullptr;
   }
+  case Op::IsWithinLifetime:
+    // Only in code that the program never gets to (Sema): the first
+    // branch of "if consteval", which it skips.
+    return B.getFalse();
   case Op::Deallocate: {
     llvm::FunctionCallee Free = M->getOrInsertFunction(
         "free", llvm::FunctionType::get(B.getVoidTy(), {B.getPtrTy()}, false));

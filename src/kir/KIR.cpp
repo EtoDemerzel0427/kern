@@ -18,6 +18,7 @@ const char *kir::getName(Op O) {
   case Op::ConstInt:    return "int";
   case Op::ConstFloat:  return "float";
   case Op::ConstNull:   return "null";
+  case Op::Consteval:   return "consteval";
   case Op::String:      return "string";
   case Op::Global:      return "global";
   case Op::LocalConst:  return "localconst";
@@ -66,6 +67,7 @@ const char *kir::getName(Op O) {
   case Op::CallIndirect: return "call.indirect";
   case Op::Allocate:    return "allocate";
   case Op::Deallocate:  return "deallocate";
+  case Op::IsWithinLifetime: return "within_lifetime";
   case Op::Begin:       return "begin";
   case Op::Finish:      return "finish";
   case Op::Activate:    return "activate";
@@ -234,6 +236,10 @@ Value Builder::constFloat(QualType T, llvm::StringRef Digits) {
 }
 
 Value Builder::constNull() { return append({Op::ConstNull, 0, 0, 0, 0, 0}); }
+
+Value Builder::whileCompiling(QualType Bool) {
+  return append({Op::Consteval, 0, internType(Bool), 0, 0, 0});
+}
 
 Value Builder::string(llvm::StringRef Bytes) {
   return append({Op::String, 0, 0, internString(Bytes), 0, 0});
@@ -427,6 +433,10 @@ void Builder::deallocate(Value Addr, Value Count) {
   append({Op::Deallocate, 0, 0, Addr.Id, Count.Id, 0});
 }
 
+Value Builder::isWithinLifetime(Value Addr, QualType Bool) {
+  return append({Op::IsWithinLifetime, 0, internType(Bool), Addr.Id, 0, 0});
+}
+
 void Builder::begin(Value Addr, QualType T) {
   append({Op::Begin, 0, internType(T), Addr.Id, 0, 0});
 }
@@ -577,6 +587,7 @@ void Function::print(llvm::raw_ostream &OS) const {
         OS << ' ' << TypeName(I.Ty) << ' ' << Strings[I.A];
         break;
       case Op::ConstNull:
+      case Op::Consteval:
       case Op::Unreachable:
       case Op::Trap:
         break;
@@ -609,6 +620,7 @@ void Function::print(llvm::raw_ostream &OS) const {
         OS << " %" << I.A << ", %" << I.B;
         break;
       case Op::End:
+      case Op::IsWithinLifetime:
         OS << " %" << I.A;
         break;
       case Op::SetVPtr:

@@ -1,58 +1,87 @@
 // Stopping a program that cannot go on. The message goes to standard
 // error and the program ends there: nothing is unwound, no destructor
 // runs (spec §9).
+//
+// While compiling (spec §10), a call of panic or fail is an error whose
+// text is the message, with the calls it was made in; their bodies only
+// run in the program. The other functions here format their message and
+// pass it to fail, so that the compiler sees it whole.
 
 [[noreturn]] extern "C" void abort();
 extern "C" int64_t write(int32_t fd, const char* buf, size_t count);
 
-void put(const char* text) {
-    size_t length = 0;
-    while (text[length] != '\0') {
-        length += 1;
+/// The room for a message of the library; the rest is left out.
+constexpr size_t message_room = 160;
+
+using message = array<char, message_room>;
+
+/// Puts text after the first "at" characters of buf; how many there are
+/// then.
+constexpr size_t append(message& buf, size_t at, const char* text) {
+    for (size_t i = 0; text[i] != '\0' && at < message_room; i += 1) {
+        buf.unchecked(at) = text[i];
+        at += 1;
     }
-    write(2, text, length);
+    return at;
 }
 
-void put_number(size_t n) {
-    if (n >= 10) {
-        put_number(n / 10);
+constexpr size_t append_number(message& buf, size_t at, size_t n) {
+    array<char, 20> digits{};
+    size_t count = 0;
+    do {
+        digits.unchecked(count) = char(uint8_t(48 + n % 10));
+        count += 1;
+        n /= 10;
+    } while (n != 0);
+    while (count != 0 && at < message_room) {
+        count -= 1;
+        buf.unchecked(at) = digits.unchecked(count);
+        at += 1;
     }
-    char digit = char(uint8_t(48 + n % 10));
-    write(2, &digit, 1);
+    return at;
 }
 
-// What the library itself stops with: "o.value()" of an empty optional.
-[[noreturn]] void fail(const char* msg, size_t length) {
+/// What the library itself stops with: "o.value()" of an empty optional.
+[[noreturn]] constexpr void fail(const char* msg, size_t length) {
     write(2, msg, length);
     abort();
 }
 
 // "std::vector: index 5 is out of range, the size is 3"
-[[noreturn]] void fail_index(const char* container, size_t index, size_t size) {
-    put(container);
-    put(c": index ");
-    put_number(index);
-    put(c" is out of range, the size is ");
-    put_number(size);
-    put(c"\n");
-    abort();
+[[noreturn]] constexpr void fail_index(const char* container, size_t index,
+                                       size_t size) {
+    message text{};
+    size_t n = append(text, 0, container);
+    n = append(text, n, c": index ");
+    n = append_number(text, n, index);
+    n = append(text, n, c" is out of range, the size is ");
+    n = append_number(text, n, size);
+    n = append(text, n, c"\n");
+    fail(text.data(), n);
 }
 
 // "std::vector: back() of an empty container"
-[[noreturn]] void fail_empty(const char* container, const char* member) {
-    put(container);
-    put(c": ");
-    put(member);
-    put(c"() of an empty container\n");
-    abort();
+[[noreturn]] constexpr void fail_empty(const char* container,
+                                       const char* member) {
+    message text{};
+    size_t n = append(text, 0, container);
+    n = append(text, n, c": ");
+    n = append(text, n, member);
+    n = append(text, n, c"() of an empty container\n");
+    fail(text.data(), n);
 }
 
 /// Stops the program with a message: "std::panic(c"the queue is full");"
 /// prints "panic: the queue is full". A call never comes back, so a
-/// function may end in one where it would have to return a value.
-export [[noreturn]] void panic(const char* msg) {
-    put(c"panic: ");
-    put(msg);
-    put(c"\n");
+/// function may end in one where it would have to return a value. While
+/// compiling, the call is an error with that message.
+export [[noreturn]] constexpr void panic(const char* msg) {
+    size_t length = 0;
+    while (msg[length] != '\0') {
+        length += 1;
+    }
+    write(2, c"panic: ", 7);
+    write(2, msg, length);
+    write(2, c"\n", 1);
     abort();
 }

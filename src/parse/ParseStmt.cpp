@@ -200,10 +200,15 @@ Stmt *Parser::parseStaticAssert() {
 // if-stmt:
 //   'if' 'constexpr'? '(' (var-decl)? expression ')' statement
 //   ('else' statement)?
+//   'if' '!'? 'consteval' compound-stmt ('else' compound-stmt)?
 Stmt *Parser::parseIfStmt() {
   llvm::SMLoc Start = cur().getLocation();
   auto Names = lambdaScope();
   consume(); // 'if'
+
+  if (cur().is(tok::kw_consteval) ||
+      (cur().is(tok::exclaim) && peek().is(tok::kw_consteval)))
+    return parseIfConsteval(Start);
 
   bool IsConstexpr = tryConsume(tok::kw_constexpr);
   if (!expect(tok::l_paren, IsConstexpr ? "after 'if constexpr'" : "after 'if'"))
@@ -236,7 +241,44 @@ Stmt *Parser::parseIfStmt() {
     if (!Else)
       return nullptr;
   }
-  return Ctx.create<IfStmt>(Init, Cond, Then, Else, IsConstexpr,
+  return Ctx.create<IfStmt>(
+      Init, Cond, Then, Else,
+      IsConstexpr ? IfStmt::IfKind::Constexpr : IfStmt::IfKind::Plain,
+      rangeFrom(Start));
+}
+
+// "if consteval { ... } else { ... }": braces around both branches, as in
+// C++23.
+Stmt *Parser::parseIfConsteval(llvm::SMLoc Start) {
+  bool Negated = tryConsume(tok::exclaim);
+  consume(); // 'consteval'
+  if (cur().is(tok::l_paren)) {
+    errorAtCur("'if consteval' has no condition: the first branch is what "
+               "runs while compiling, in braces");
+    return nullptr;
+  }
+  if (cur().isNot(tok::l_brace)) {
+    errorAtCur("expected '{' after 'if consteval': its branches are in "
+               "braces");
+    return nullptr;
+  }
+  Stmt *Then = parseStatement();
+  if (!Then)
+    return nullptr;
+  Stmt *Else = nullptr;
+  if (tryConsume(tok::kw_else)) {
+    if (cur().isNot(tok::l_brace)) {
+      errorAtCur("expected '{' after 'else' of 'if consteval': its "
+                 "branches are in braces");
+      return nullptr;
+    }
+    Else = parseStatement();
+    if (!Else)
+      return nullptr;
+  }
+  return Ctx.create<IfStmt>(nullptr, nullptr, Then, Else,
+                            Negated ? IfStmt::IfKind::NotConsteval
+                                    : IfStmt::IfKind::Consteval,
                             rangeFrom(Start));
 }
 

@@ -744,7 +744,8 @@ Expr *Parser::parseBuiltinCall(llvm::SMLoc Start) {
   BuiltinFn Fn = Name == "allocate"       ? BuiltinFn::Allocate
                  : Name == "deallocate"   ? BuiltinFn::Deallocate
                  : Name == "construct_at" ? BuiltinFn::ConstructAt
-                                          : BuiltinFn::DestroyAt;
+                 : Name == "destroy_at"   ? BuiltinFn::DestroyAt
+                                          : BuiltinFn::IsWithinLifetime;
   TypeRepr *TypeArg = nullptr;
   if (Fn == BuiltinFn::Allocate) {
     // What is allocated cannot be told from the arguments.
@@ -863,7 +864,8 @@ Expr *Parser::parsePrimary() {
       if (cur().is(tok::identifier) &&
           (cur().getText() == "allocate" || cur().getText() == "deallocate" ||
            cur().getText() == "construct_at" ||
-           cur().getText() == "destroy_at"))
+           cur().getText() == "destroy_at" ||
+           cur().getText() == "is_within_lifetime"))
         return parseBuiltinCall(Start);
       if (cur().is(tok::identifier) &&
           (cur().getText() == "is_trivially_copyable_v" ||

@@ -121,6 +121,22 @@ spec 和 `KIR.h` 开头的注释本来就是这样设想的：每个函数体检
    - 和 C++ 的差别都来自"声明顺序无关"：枚举的值可以调用写在后面的函数、可以调用同一个类的 `static` 成员函数（C++ 里类还不完整，clang、gcc 都报错）。结果对照：同一个程序按 C++ 的顺序写出来，clang、gcc 的输出相同（`test/codegen/run-enum-values-calling.kn`）；报错：`test/sema/enum-values-calling.kn`、`test/sema/values-before-functions.kn`；跨模块、缓存、改没导出的函数体后重算：`test/modules/enum-values-calling.kn`。
    - 限制：函数体只检查一次，枚举求值时调用的函数里读这个枚举后面的名字，哪怕那一处这次执行走不到，也报错。C++ 里写不出这样的程序（函数要在枚举之前定义，那时还没有这些名字），所以这不比 clang 差。
 4. **标准库**：给 `lib/std` 里的 `vector`、`string`、`array`、`span`、`optional`、`expected`、算法、`hash` 等加上 `constexpr`，范围和 C++20/23 一致；测试编译期排序、建表、字符串处理。
+   **已完成**（spec §4.5、§9、§10）。
+   - 范围：`array`、`vector`、`string`、`string_view`、`span`、`optional`、`expected`、`unique_ptr`、`pair`、`initializer_list`、比较、算法、`panic` 的函数都是 `constexpr`。`stable_sort` 也是（C++26 才是）。`function`、`hash`、`unordered_map` 不是：和原计划不同，原计划写了 `hash`，但 C++ 的 `std::hash` 不是 `constexpr`，按 C++ 来。
+   - 和原计划不同，多加了两样语言功能，动手前和用户商定：
+     - C++23 的 `if consteval`。只加语句，不加 `consteval` 函数，写了报错并提示。KIR 里是一条 `consteval` 指令，解释器给 `true`、后端给 `false`，一个函数只有一份 KIR。
+     - C++26 的 `std::is_within_lifetime`（P2641），只能在只在编译期执行的代码里用。
+   - 库在编译期和运行时走的路不同的地方，都用 `if consteval` 分开：
+     - `vector` 按字节搬元素（`memcpy`、`memmove`）只在运行时做，编译期一个一个搬。解释器的内存是带类型的对象，和 clang 一样不能按字节拷。
+     - `string` 的拷贝、移动、`points_into` 同样分开；`string_view` 的比较在运行时用 `memcmp`。
+   - `string` 改成 union（堆上的三个成员；`array<char, 24>`），布局和生成的代码不变（`-O2` 下 `size()`、`data()` 的 IR 和原来一样没有分支）。程序按最后一个字节区分短串和长串；编译期不能按字节读，用 `std::is_within_lifetime(&rep_.heap)` 问放的是哪个成员。这样编译期的短串也在对象里，不分配内存，可以做常量，和 libc++、libstdc++ 一样，Kern 最多 23 个字符。
+   - `std::panic` 和库自己停止程序的地方（`fail`），在解释器里变成报错，内容是运行时会打印的那句话。`panic.kn` 里拼消息的代码改成 `constexpr`，用 `std::array` 当缓冲区。clang、gcc 对同样的 C++ 只说调用了不是 `constexpr` 的函数。报错的调用链里，指向字符串字面量的实参显示成字面量本身（`fail_index(c"std::vector", 5, 3)`）。
+   - 测试时发现并修掉的：只读声明的模块（缓存里的模块）在编译期执行它的函数时，不检查类模板实例的默认成员初始值，生成代码时崩溃。缓存命中后，`import` 方在编译期执行 `words::backwards()` 时碰到了它。
+   - 速度：编译期给 3000 个数排序，Release 版 kernc 0.2～0.4 秒，clang 0.6～1.0 秒，gcc 1.0～1.3 秒。
+   - 结果对照：同一个程序的 C++23 版本在 clang 和 gcc 下输出相同（`test/codegen/run-constexpr-std.kn`、`test/codegen/run-if-consteval.kn`，`-O0`、`-O2`）。有两处差别写在测试里：那边的 `stable_sort` 不是 `constexpr`，短串分别只放得下 22 和 15 个字符。报错：`test/sema/constexpr-std-errors.kn`、`test/sema/if-consteval.kn`。KIR：`test/kir/if-consteval.kn`。跨模块、缓存、改没导出的函数体：`test/modules/constexpr-std.kn`。
+   - 限制：
+     - 对没有值的 `expected` 用 `*`，报的是"读 union 不在用的成员"，没有说是 `expected`。C++ 里这是 UB，clang 的报错也是这句（"read of member '__val_' of union with active member '__unex_'"）。
+     - `static_assert` 里定义的 lambda 中不能用 `std::is_within_lifetime`。C++26 的 P2564 让这种 lambda 自动成为 `consteval`，Kern 没有 `consteval` 函数，所以拒绝。
 5. **增量编译**（第六节）、跨模块测试、文档、收尾。第 2 步之后还剩：
    - 签名和函数体共用一个哈希，所以只在运行时调用 `constexpr` 函数的模块，在函数体变了时也会重编。应该拆成两个哈希，只有在编译期执行过它的模块依赖函数体那个。
    - 程序里有类型错误这类别的错误时，不再执行任何函数，需要调用函数的常量只报"等其余错误改完再算"，clang 这时照常执行。要给每个函数体记下有没有错，只生成、执行没错的函数，执行到有错的函数时再报。

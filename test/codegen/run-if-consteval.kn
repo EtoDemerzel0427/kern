@@ -1,0 +1,129 @@
+// "if consteval" and std::is_within_lifetime (spec §10): the first branch
+// runs while compiling and the other in the program, "if !consteval" the
+// other way around; std::is_within_lifetime tells, while compiling, which
+// member of a union holds a value, whether memory from std::allocate holds
+// an object yet, and whether one was destroyed. A bool that is either
+// true, false or empty in one byte, the motivating case of C++26's
+// is_within_lifetime (P2641), works in constants and in the program. The
+// same program in C++26 gives the same output under clang 23.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      1 2 10 20 300 4 5 6
+// CHECK-NEXT: 1 1 1 1
+// CHECK-NEXT: 1 0 2 1 0 2
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+constexpr int32_t where() {
+    if consteval {
+        return 1;
+    } else {
+        return 2;
+    }
+}
+
+constexpr int32_t not_where() {
+    int32_t r = 10;
+    if !consteval {
+        r = 20;
+    }
+    return r;
+}
+
+constexpr int32_t scaled(int32_t x) {
+    if consteval {
+        return x * 100;
+    } else {
+        return x > 0 ? x : -x;
+    }
+}
+
+static_assert(where() == 1 && not_where() == 10 && scaled(3) == 300);
+enum class Where { Here = where() };
+
+union Word {
+    int32_t number;
+    char letter;
+};
+
+constexpr bool members() {
+    Word w{7};
+    if consteval {
+        return std::is_within_lifetime(&w.number) &&
+               !std::is_within_lifetime(&w.letter);
+    } else {
+        return true;
+    }
+}
+
+constexpr bool lifetimes() {
+    if consteval {
+        int32_t* p = std::allocate<int32_t>(1);
+        bool before = std::is_within_lifetime(p);
+        std::construct_at(p, 1);
+        bool during = std::is_within_lifetime(p);
+        std::destroy_at(p);
+        bool after = std::is_within_lifetime(p);
+        std::deallocate(p, 1);
+        return !before && during && !after;
+    } else {
+        return true;
+    }
+}
+
+constexpr int32_t known = 4;
+static_assert(members() && lifetimes() && std::is_within_lifetime(&known));
+
+// true, false or nothing, in one byte: 2 means nothing. The program reads
+// the byte; while compiling, which member is there says it.
+union BoolOrNone {
+    bool value;
+    uint8_t none;
+};
+
+class OptionalBool {
+public:
+    constexpr OptionalBool() : u_{} { u_.none = 2; }
+    constexpr OptionalBool(bool b) : u_{b} {}
+    constexpr bool has_value() const {
+        if consteval {
+            return std::is_within_lifetime(&u_.value);
+        }
+        return *reinterpret_cast<const uint8_t*>(&u_) != 2;
+    }
+    constexpr bool operator*() const { return u_.value; }
+    // 0 false, 1 true, 2 nothing.
+    constexpr int32_t code() const { return has_value() ? int32_t(**this) : 2; }
+
+private:
+    BoolOrNone u_;
+};
+
+constexpr OptionalBool yes{true};
+constexpr OptionalBool no{false};
+constexpr OptionalBool nothing;
+static_assert(yes.code() == 1 && no.code() == 0 && nothing.code() == 2);
+static_assert(sizeof(OptionalBool) == 1);
+
+int32_t main() {
+    constexpr int32_t at_compile = where();
+    constexpr int32_t not_at_compile = not_where();
+    constexpr int32_t scaled_at_compile = scaled(3);
+    printf(c"%d %d %d %d %d %d %d %d\n", at_compile, where(), not_at_compile,
+           not_where(), scaled_at_compile, scaled(-4), int32_t(Where::Here) + 4,
+           [] {
+               if consteval {
+                   return 5;
+               } else {
+                   return 6;
+               }
+           }());
+    printf(c"%d %d %d %d\n", int32_t(members()), int32_t(lifetimes()),
+           int32_t(where() == 2), int32_t(sizeof(OptionalBool)));
+    OptionalBool t{true};
+    OptionalBool f{false};
+    OptionalBool n;
+    printf(c"%d %d %d %d %d %d\n", yes.code(), no.code(), nothing.code(), t.code(),
+           f.code(), n.code());
+    return 0;
+}

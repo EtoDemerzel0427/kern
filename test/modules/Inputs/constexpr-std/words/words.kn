@@ -1,0 +1,32 @@
+import std;
+// Not exported: other modules see only what is worked out with it.
+constexpr std::string_view separator() { return "-"; }
+/// The words of a text, last first, joined with the separator.
+export constexpr std::string backwards(std::string_view text) {
+    std::vector<std::string> words;
+    std::string word;
+    for (char c : text) {
+        if (c == ' ') {
+            if (!word.empty()) {
+                words.push_back(std::move(word));
+                word = std::string{};
+            }
+        } else {
+            word.push_back(c);
+        }
+    }
+    if (!word.empty()) {
+        words.push_back(std::move(word));
+    }
+    std::reverse(words);
+    std::string out;
+    for (const std::string& w : words) {
+        if (!out.empty()) {
+            out += separator();
+        }
+        out += w;
+    }
+    return out;
+}
+/// A string constant: short enough to be in the object.
+export constexpr std::string title = backwards("of words a list");

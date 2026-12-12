@@ -1442,6 +1442,19 @@ private:
   /// Before then, a call in it, or an error (perhaps a function that is
   /// not declared yet), makes what needs it wait.
   unsigned CheckingValue = 0;
+  /// Above zero while checking code that only runs while compiling: the
+  /// value of a constant, of a constexpr variable, of a name of an enum,
+  /// a template argument, a static_assert. A function body checked
+  /// meanwhile is not.
+  unsigned CompileTimeOnly = 0;
+  /// The bodies whose code being checked is in the first branch of an
+  /// "if consteval" (or the second of "if !consteval"), innermost last.
+  llvm::SmallVector<const BodyInfo *, 2> CompileTimeBranches;
+  /// Whether the code being checked only runs while compiling.
+  bool onlyWhileCompiling() const {
+    return CompileTimeOnly ||
+           (!CompileTimeBranches.empty() && CompileTimeBranches.back() == Body);
+  }
   /// Whether a value being checked has to wait for the functions of the
   /// module: they are not all declared yet, and the value is checked
   /// for this module. Sets Waited if what needs the value can wait, and

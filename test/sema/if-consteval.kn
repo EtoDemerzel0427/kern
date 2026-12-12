@@ -1,0 +1,103 @@
+// "if consteval" and std::is_within_lifetime (spec §10): the branches are
+// in braces, as in C++23; there are no consteval functions; asking
+// std::is_within_lifetime is for code that only runs while compiling, and
+// about a pointer to an object, as clang 23 reports for C++26. Each part
+// is a program of its own: after an error no code is run.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// RUN: not %kernc %t/check.kn 2>&1 | FileCheck %s --implicit-check-not=error:
+// RUN: not %kernc %t/run.kn 2>&1 | FileCheck %s --check-prefix=EVAL --implicit-check-not=error:
+
+//--- check.kn
+consteval int32_t f() { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:1: error: Kern has no 'consteval' functions (spec §10): write 'constexpr'; 'if consteval' picks the code that runs while compiling
+struct S {
+    consteval int32_t g() const { return 2; }
+    // CHECK-DAG: :[[@LINE-1]]:5: error: Kern has no 'consteval' functions (spec §10): write 'constexpr'; 'if consteval' picks the code that runs while compiling
+};
+
+int32_t braces(int32_t x) {
+    if consteval (x) { return 1; }
+    // CHECK-DAG: :[[@LINE-1]]:18: error: 'if consteval' has no condition: the first branch is what runs while compiling, in braces
+    if consteval return 2;
+    // CHECK-DAG: :[[@LINE-1]]:18: error: expected '{' after 'if consteval': its branches are in braces
+    if consteval { return 3; } else return 4;
+    // CHECK-DAG: :[[@LINE-1]]:37: error: expected '{' after 'else' of 'if consteval': its branches are in braces
+    if consteval { return 5; } else if (x > 0) { return 6; }
+    // CHECK-DAG: :[[@LINE-1]]:37: error: expected '{' after 'else' of 'if consteval': its branches are in braces
+    return 0;
+}
+
+// The program cannot tell which objects exist; only the compiler can.
+bool in_program(int32_t* p) { return std::is_within_lifetime(p); }
+// CHECK-DAG: :[[@LINE-1]]:38: error: 'std::is_within_lifetime' can only be asked while compiling: call it in the first branch of 'if consteval', or where a constant is computed (spec §10)
+constexpr bool other_branch(int32_t* p) {
+    if consteval {
+        return true;
+    } else {
+        return std::is_within_lifetime(p);
+        // CHECK-DAG: :[[@LINE-1]]:16: error: 'std::is_within_lifetime' can only be asked while compiling: call it in the first branch of 'if consteval', or where a constant is computed (spec §10)
+    }
+}
+constexpr bool negated(int32_t* p) {
+    if !consteval {
+        return std::is_within_lifetime(p);
+        // CHECK-DAG: :[[@LINE-1]]:16: error: 'std::is_within_lifetime' can only be asked while compiling: call it in the first branch of 'if consteval', or where a constant is computed (spec §10)
+    }
+    return false;
+}
+// A lambda can be called later, in the program.
+constexpr bool in_lambda() {
+    if consteval {
+        auto ask = [](int32_t* p) { return std::is_within_lifetime(p); };
+        // CHECK-DAG: :[[@LINE-1]]:44: error: 'std::is_within_lifetime' can only be asked while compiling: call it in the first branch of 'if consteval', or where a constant is computed (spec §10)
+        int32_t x = 0;
+        return ask(&x);
+    }
+    return false;
+}
+constexpr bool not_a_pointer() {
+    if consteval {
+        return std::is_within_lifetime(3);
+        // CHECK-DAG: :[[@LINE-1]]:40: error: the argument of 'std::is_within_lifetime' has to be a pointer to an object, not a 'int32_t'
+    }
+    return false;
+}
+void nothing();
+constexpr bool to_a_function() {
+    if consteval {
+        return std::is_within_lifetime(nothing);
+        // CHECK-DAG: :[[@LINE-1]]:40: error: the argument of 'std::is_within_lifetime' has to be a pointer to an object, not a 'void(*)()'
+    }
+    return false;
+}
+
+//--- run.kn
+// While compiling: null and past the end cannot be asked about, as in clang.
+constexpr bool null() {
+    int32_t* p = nullptr;
+    if consteval {
+        return std::is_within_lifetime(p);
+    }
+    return false;
+}
+static_assert(!null());
+// EVAL-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it asks 'std::is_within_lifetime' about a null pointer
+// EVAL-DAG: :[[@LINE-6]]:16: note: the computation stops here
+// EVAL-DAG: :[[@LINE-3]]:16: note: in the call 'null()'
+constexpr bool past_end() {
+    int32_t x = 0;
+    if consteval {
+        return std::is_within_lifetime(&x + 1);
+    }
+    return false;
+}
+static_assert(!past_end());
+// EVAL-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it asks 'std::is_within_lifetime' about the address past the end of an object
+// EVAL-DAG: :[[@LINE-6]]:16: note: the computation stops here
+// EVAL-DAG: :[[@LINE-3]]:16: note: in the call 'past_end()'
+constinit int32_t global = 1;
+static_assert(std::is_within_lifetime(&global));
+// EVAL-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it uses 'global', whose value is not a constant: the program can change it
+// EVAL-DAG: :[[@LINE-3]]:19: note: 'global' is declared here
+
+int32_t main() { return 0; }

@@ -644,6 +644,9 @@ enum class BuiltinFn : uint8_t {
   Deallocate,  // std::deallocate(p, n): gives that memory back
   ConstructAt, // std::construct_at(p, args...): creates a T(args...) at p
   DestroyAt,   // std::destroy_at(p): runs the destructor of *p
+  /// std::is_within_lifetime(p): whether an object at p is within its
+  /// lifetime; only while compiling (spec §10).
+  IsWithinLifetime,
 };
 
 class BuiltinCallExpr : public Expr {

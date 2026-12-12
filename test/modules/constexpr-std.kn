@@ -1,0 +1,27 @@
+// The standard library while compiling, across modules (spec §10): a
+// string constant of one module is used by another, which also works out
+// its own constants with a function of the first. They are worked out
+// again when the body of a function they run changes, also one that is
+// not exported.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/constexpr-std %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling words
+// COLD-DAG:  compiling (root)
+// FIRST: list-a-words-of|a-b-c|15|program-the-in
+
+// Only the root changes: words comes from the cache, with its constant.
+// RUN: echo "// touched" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// WARM-NOT:  compiling words
+// WARM:      compiling (root)
+
+// The body of the function that is not exported changes.
+// RUN: cp %S/Inputs/constexpr-std-edits/words.kn %t/src/words/words.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN-DAG:  compiling words
+// AGAIN-DAG:  compiling (root)
+// SECOND: list+a+words+of|a+b+c|15|program+the+in

@@ -30,10 +30,10 @@ public:
     using const_pointer = const T*;
     using iterator = T*;
     using const_iterator = const T*;
-    vector() {}
+    constexpr vector() {}
     /// "vector<int32_t> v{10};" is ten zeros: braces call a constructor,
     /// they are not a list of elements (spec §3.2).
-    vector(size_t count) requires default_initializable<T> {
+    constexpr vector(size_t count) requires default_initializable<T> {
         if (count != 0) {
             data_ = std::allocate<T>(count);
             capacity_ = count;
@@ -42,7 +42,7 @@ public:
             }
         }
     }
-    vector(size_t count, const T& value) requires copy_constructible<T> {
+    constexpr vector(size_t count, const T& value) requires copy_constructible<T> {
         if (count != 0) {
             data_ = std::allocate<T>(count);
             capacity_ = count;
@@ -53,7 +53,7 @@ public:
     }
     /// "vector<int32_t> v = {1, 2, 3};" (spec §3.2 ③). The elements of the
     /// list are const, so each is copied, as in C++.
-    vector(initializer_list<T> items) requires copy_constructible<T> {
+    constexpr vector(initializer_list<T> items) requires copy_constructible<T> {
         if (items.size() != 0) {
             data_ = std::allocate<T>(items.size());
             capacity_ = items.size();
@@ -63,7 +63,7 @@ public:
             }
         }
     }
-    vector(const vector& other) {
+    constexpr vector(const vector& other) {
         if (other.size_ != 0) {
             data_ = std::allocate<T>(other.size_);
             capacity_ = other.size_;
@@ -71,18 +71,18 @@ public:
             size_ = other.size_;
         }
     }
-    vector(vector&& other)
+    constexpr vector(vector&& other)
         : data_{other.data_}, size_{other.size_}, capacity_{other.capacity_} {
         other.data_ = nullptr;
         other.size_ = 0;
         other.capacity_ = 0;
     }
-    ~vector() {
+    constexpr ~vector() {
         destroy(data_, size_);
         release();
     }
 
-    vector& operator=(const vector& other) {
+    constexpr vector& operator=(const vector& other) {
         if (this == &other) {
             return *this;
         }
@@ -97,7 +97,7 @@ public:
             // The elements both have are assigned, so that each keeps
             // what it owns where it can; the rest is made or destroyed.
             size_t shared = size_ < other.size_ ? size_ : other.size_;
-            if constexpr (std::is_trivially_copyable_v<T>) {
+            if (as_bytes()) {
                 if (shared != 0) {
                     memcpy(data_, other.data_, shared * sizeof(T));
                 }
@@ -115,7 +115,7 @@ public:
         size_ = other.size_;
         return *this;
     }
-    vector& operator=(vector&& other) {
+    constexpr vector& operator=(vector&& other) {
         if (this != &other) {
             destroy(data_, size_);
             release();
@@ -129,20 +129,20 @@ public:
         return *this;
     }
 
-    size_t size() const { return size_; }
-    size_t capacity() const { return capacity_; }
-    bool empty() const { return size_ == 0; }
-    T* data() { return data_; }
-    const T* data() const { return data_; }
+    constexpr size_t size() const { return size_; }
+    constexpr size_t capacity() const { return capacity_; }
+    constexpr bool empty() const { return size_ == 0; }
+    constexpr T* data() { return data_; }
+    constexpr const T* data() const { return data_; }
 
     // Checked: an index that is not there stops the program.
-    T& operator[](size_t i) {
+    constexpr T& operator[](size_t i) {
         if (i >= size_) {
             fail_index(c"std::vector", i, size_);
         }
         return data_[i];
     }
-    const T& operator[](size_t i) const {
+    constexpr const T& operator[](size_t i) const {
         if (i >= size_) {
             fail_index(c"std::vector", i, size_);
         }
@@ -150,28 +150,28 @@ public:
     }
     /// The access that does not check: an index that is not there is
     /// undefined behaviour, as with a pointer.
-    T& unchecked(size_t i) { return data_[i]; }
-    const T& unchecked(size_t i) const { return data_[i]; }
+    constexpr T& unchecked(size_t i) { return data_[i]; }
+    constexpr const T& unchecked(size_t i) const { return data_[i]; }
 
-    T& front() {
+    constexpr T& front() {
         if (size_ == 0) {
             fail_empty(c"std::vector", c"front");
         }
         return data_[0];
     }
-    const T& front() const {
+    constexpr const T& front() const {
         if (size_ == 0) {
             fail_empty(c"std::vector", c"front");
         }
         return data_[0];
     }
-    T& back() {
+    constexpr T& back() {
         if (size_ == 0) {
             fail_empty(c"std::vector", c"back");
         }
         return data_[size_ - 1];
     }
-    const T& back() const {
+    constexpr const T& back() const {
         if (size_ == 0) {
             fail_empty(c"std::vector", c"back");
         }
@@ -180,12 +180,12 @@ public:
 
     // The iterators are pointers. Like pointers they are not checked, and
     // they are no good once the vector has grown.
-    T* begin() { return data_; }
-    T* end() { return data_ + size_; }
-    const T* begin() const { return data_; }
-    const T* end() const { return data_ + size_; }
+    constexpr T* begin() { return data_; }
+    constexpr T* end() { return data_ + size_; }
+    constexpr const T* begin() const { return data_; }
+    constexpr const T* end() const { return data_ + size_; }
 
-    void push_back(const T& value) requires copy_constructible<T> {
+    constexpr void push_back(const T& value) requires copy_constructible<T> {
         if (size_ == capacity_) {
             // "v.push_back(v[0])": value may be one of the elements, so
             // the new one is made before they move.
@@ -198,7 +198,7 @@ public:
         }
         size_ += 1;
     }
-    void push_back(T&& value) {
+    constexpr void push_back(T&& value) {
         if (size_ == capacity_) {
             size_t wider = grown(size_ + 1);
             T* fresh = std::allocate<T>(wider);
@@ -212,7 +212,7 @@ public:
     /// Makes a new last element from args where it is to live, without a
     /// temporary to move from. The answer is the new element.
     template <typename... Args>
-    T& emplace_back(Args&&... args) {
+    constexpr T& emplace_back(Args&&... args) {
         if (size_ == capacity_) {
             // The arguments may refer to elements, as in push_back.
             size_t wider = grown(size_ + 1);
@@ -225,7 +225,7 @@ public:
         size_ += 1;
         return data_[size_ - 1];
     }
-    void pop_back() {
+    constexpr void pop_back() {
         if (size_ == 0) {
             fail_empty(c"std::vector", c"pop_back");
         }
@@ -234,12 +234,12 @@ public:
     }
 
     /// Makes room for at least this many elements without changing them.
-    void reserve(size_t wanted) {
+    constexpr void reserve(size_t wanted) {
         if (wanted > capacity_) {
             adopt(std::allocate<T>(wanted), wanted);
         }
     }
-    void shrink_to_fit() {
+    constexpr void shrink_to_fit() {
         if (size_ == capacity_) {
             return;
         }
@@ -251,13 +251,13 @@ public:
             adopt(std::allocate<T>(size_), size_);
         }
     }
-    void clear() {
+    constexpr void clear() {
         destroy(data_, size_);
         size_ = 0;
     }
     /// Shorter: the elements at the end are destroyed. Longer: new ones
     /// are made as "T{}", zero for a number.
-    void resize(size_t count) requires default_initializable<T> {
+    constexpr void resize(size_t count) requires default_initializable<T> {
         if (count < size_) {
             destroy(data_ + count, size_ - count);
             size_ = count;
@@ -271,7 +271,7 @@ public:
             std::construct_at(data_ + size_);
         }
     }
-    void resize(size_t count, const T& value) requires copy_constructible<T> {
+    constexpr void resize(size_t count, const T& value) requires copy_constructible<T> {
         if (count < size_) {
             destroy(data_ + count, size_ - count);
             size_ = count;
@@ -296,7 +296,7 @@ public:
 
     /// Puts value in front of the element at position and returns where
     /// it is now. "v.insert(v.end(), x)" is push_back.
-    T* insert(const T* position, const T& value) requires copy_constructible<T> {
+    constexpr T* insert(const T* position, const T& value) requires copy_constructible<T> {
         // value may be one of the elements that are about to move.
         T held = value;
         T* slot = open(position);
@@ -304,7 +304,7 @@ public:
         size_ += 1;
         return slot;
     }
-    T* insert(const T* position, T&& value) {
+    constexpr T* insert(const T* position, T&& value) {
         T* slot = open(position);
         std::construct_at(slot, std::move(value));
         size_ += 1;
@@ -312,9 +312,9 @@ public:
     }
     /// Removes the element at position and returns where the one after it
     /// is now.
-    T* erase(const T* position) { return erase(position, position + 1); }
+    constexpr T* erase(const T* position) { return erase(position, position + 1); }
     /// Removes the elements from first up to, not including, last.
-    T* erase(const T* first, const T* last) {
+    constexpr T* erase(const T* first, const T* last) {
         size_t from = size_t(first - data_);
         size_t to = size_t(last - data_);
         if (to > size_ || from > to) {
@@ -324,7 +324,7 @@ public:
         if (removed == 0) {
             return data_ + from;
         }
-        if constexpr (std::is_trivially_copyable_v<T>) {
+        if (as_bytes()) {
             memmove(data_ + from, data_ + to, (size_ - to) * sizeof(T));
         } else {
             for (size_t i = to; i < size_; ++i) {
@@ -336,13 +336,13 @@ public:
         return data_ + from;
     }
 
-    void swap(vector& other) {
+    constexpr void swap(vector& other) {
         std::swap(data_, other.data_);
         std::swap(size_, other.size_);
         std::swap(capacity_, other.capacity_);
     }
 
-    bool operator==(const vector& other) const requires equality_comparable<T> {
+    constexpr bool operator==(const vector& other) const requires equality_comparable<T> {
         if (size_ != other.size_) {
             return false;
         }
@@ -358,13 +358,24 @@ private:
     // How much room to get when "needed" elements no longer fit: twice
     // what there is, so that n push_backs move each element about once
     // more on average, or what is needed if that is more.
-    size_t grown(size_t needed) const {
+    constexpr size_t grown(size_t needed) const {
         size_t doubled = capacity_ * 2;
         return doubled > needed ? doubled : needed;
     }
-    // New objects at "to", copies of the count objects at "from".
-    void copy_into(T* to, const T* from, size_t count) {
+    // Whether the elements are copied and moved as bytes: when T allows
+    // it, in the program. While compiling (spec §10) memory holds
+    // objects, not bytes, and they go one at a time.
+    static constexpr bool as_bytes() {
         if constexpr (std::is_trivially_copyable_v<T>) {
+            if !consteval {
+                return true;
+            }
+        }
+        return false;
+    }
+    // New objects at "to", copies of the count objects at "from".
+    constexpr void copy_into(T* to, const T* from, size_t count) {
+        if (as_bytes()) {
             if (count != 0) {
                 memcpy(to, from, count * sizeof(T));
             }
@@ -376,8 +387,8 @@ private:
     }
     // The count objects at "from" become objects at "to", which is
     // storage without objects, and are gone from where they were.
-    void relocate(T* to, T* from, size_t count) {
-        if constexpr (std::is_trivially_copyable_v<T>) {
+    constexpr void relocate(T* to, T* from, size_t count) {
+        if (as_bytes()) {
             if (count != 0) {
                 memcpy(to, from, count * sizeof(T));
             }
@@ -388,20 +399,20 @@ private:
             }
         }
     }
-    void destroy(T* first, size_t count) {
+    constexpr void destroy(T* first, size_t count) {
         if constexpr (!std::is_trivially_destructible_v<T>) {
             for (size_t i = 0; i < count; ++i) {
                 std::destroy_at(first + i);
             }
         }
     }
-    void release() {
+    constexpr void release() {
         if (data_ != nullptr) {
             std::deallocate(data_, capacity_);
         }
     }
     // Moves the elements into a new block and makes it the vector's.
-    void adopt(T* fresh, size_t room) {
+    constexpr void adopt(T* fresh, size_t room) {
         relocate(fresh, data_, size_);
         release();
         data_ = fresh;
@@ -410,7 +421,7 @@ private:
     // Makes room for one element in front of position, moving the ones
     // from there on up by one, and returns the storage for it. The size
     // is left as it was.
-    T* open(const T* position) {
+    constexpr T* open(const T* position) {
         size_t index = size_t(position - data_);
         if (index > size_) {
             fail_index(c"std::vector::insert", index, size_);
@@ -424,7 +435,7 @@ private:
             data_ = fresh;
             capacity_ = wider;
         } else {
-            if constexpr (std::is_trivially_copyable_v<T>) {
+            if (as_bytes()) {
                 memmove(data_ + index + 1, data_ + index, (size_ - index) * sizeof(T));
             } else {
                 for (size_t i = size_; i > index; --i) {

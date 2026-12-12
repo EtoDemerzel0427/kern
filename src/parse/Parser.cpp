@@ -925,10 +925,21 @@ bool Parser::declaresFunctionAhead() {
          (peek(Length).is(tok::identifier) && peek(Length + 1).is(tok::l_paren));
 }
 
+bool Parser::tryConsumeConsteval() {
+  if (cur().isNot(tok::kw_consteval))
+    return false;
+  errorAtCur("Kern has no 'consteval' functions (spec §10): write "
+             "'constexpr'; 'if consteval' picks the code that runs while "
+             "compiling");
+  consume();
+  return true;
+}
+
 bool Parser::isStartOfDeclaration() const {
   switch (cur().getKind()) {
   case tok::kw_const:
   case tok::kw_constexpr:
+  case tok::kw_consteval:
   case tok::kw_constinit:
   case tok::kw_static:
   case tok::kw_auto:
@@ -1968,7 +1979,7 @@ Decl *Parser::parseDeclAfterExport() {
                "variable, not both");
     return nullptr;
   }
-  bool IsConstexpr = tryConsume(tok::kw_constexpr);
+  bool IsConstexpr = tryConsume(tok::kw_constexpr) || tryConsumeConsteval();
 
   // "C::C(...) { }" and "C::~C() { }": a constructor or destructor defined
   // outside its class. There is no return type in front, so the class name
@@ -2601,10 +2612,13 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
                        "cannot be 'const', '&' or '&&'");
     return D;
   }
+  case tok::kw_consteval:
   case tok::kw_constexpr: {
     // "constexpr int32_t size() const": a member function that can be
     // called where a constant is needed (spec §10).
-    llvm::SMLoc ConstexprLoc = consume().getLocation();
+    llvm::SMLoc ConstexprLoc = cur().getLocation();
+    if (!tryConsumeConsteval())
+      consume();
     if (cur().is(tok::kw_constexpr)) {
       errorAtCur("'constexpr' is written twice");
       return nullptr;
@@ -3537,7 +3551,7 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
                "variable, not both");
     return nullptr;
   }
-  bool IsConstexpr = tryConsume(tok::kw_constexpr);
+  bool IsConstexpr = tryConsume(tok::kw_constexpr) || tryConsumeConsteval();
 
   TypeRepr *Type = parseType();
   if (!Type)

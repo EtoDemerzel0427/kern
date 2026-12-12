@@ -11,7 +11,7 @@ constexpr int32_t boom(int32_t x) {
     return x;
 }
 enum class Boom { A = boom(1), B = boom(5) };
-// CHECK-DAG: enum-values-calling.kn:[[@LINE-1]]:36: error: the value of a name of an enum has to be a constant, and computing it calls 'panic', which is not constexpr
+// CHECK-DAG: enum-values-calling.kn:[[@LINE-1]]:36: error: the value of a name of an enum has to be a constant, and computing it panics: too big
 // CHECK-DAG: enum-values-calling.kn:[[@LINE-5]]:9: note: the computation stops here
 // CHECK-DAG: enum-values-calling.kn:[[@LINE-3]]:36: note: in the call 'boom(5)'
 

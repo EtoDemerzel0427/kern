@@ -61,6 +61,9 @@ enum class Op : uint8_t {
   ConstFloat,
   /// The null pointer.
   ConstNull,
+  /// Whether the code runs while the program is compiled ("if consteval",
+  /// spec §10): true in the interpreter, false in the program. Ty is bool.
+  Consteval,
   /// The address of the constant bytes of string A, with a 0 behind them.
   String,
   /// The address of variable A (an index into Function::Globals) at
@@ -193,6 +196,11 @@ enum class Op : uint8_t {
   Allocate,
   /// Gives the storage at address A back.
   Deallocate,
+  /// Whether an object is within its lifetime at address A
+  /// (std::is_within_lifetime): only while compiling, as the program
+  /// never gets to one (Sema allows it in code that runs while compiling
+  /// only). Ty is bool.
+  IsWithinLifetime,
   /// An object of type Ty begins at address A, in storage that is there
   /// already (std::construct_at): memory from Allocate holds no object
   /// until then, and storage whose object ended (Finish) can hold a new
@@ -486,6 +494,8 @@ public:
   Value constInt(QualType T, uint64_t V);
   Value constFloat(QualType T, llvm::StringRef Digits);
   Value constNull();
+  /// True while compiling, false in the program (Op::Consteval).
+  Value whileCompiling(QualType Bool);
   Value string(llvm::StringRef Bytes);
   Value global(const VarDecl *V, bool Temporary = false);
   Value localConst(const VarDecl *V);
@@ -526,6 +536,7 @@ public:
   Value allocate(Value Count, QualType Elem);
   /// Count is the number of objects the caller says the memory holds.
   void deallocate(Value Addr, Value Count);
+  Value isWithinLifetime(Value Addr, QualType Bool);
   void begin(Value Addr, QualType T);
   void finish(Value Addr, QualType T);
   void activate(Value Union, QualType T, unsigned Index);

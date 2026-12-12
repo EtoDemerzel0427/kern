@@ -766,6 +766,7 @@ std::optional<uint64_t> Sema::checkValueArg(Expr *E, QualType ParamTy) {
     Body = &Own;
   std::optional<uint64_t> Result;
   llvm::SaveAndRestore<unsigned> Value(CheckingValue, CheckingValue + 1);
+  llvm::SaveAndRestore<unsigned> Compiling(CompileTimeOnly, CompileTimeOnly + 1);
   if (checkExpr(E, ParamTy))
     if (Expr *Converted = convertTo(E, ParamTy, ConversionSite::Argument))
       if (std::optional<llvm::APSInt> V =
@@ -1422,7 +1423,10 @@ FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
 }
 
 void Sema::checkInstantiatedMemberInits() {
-  if (InterfaceOnly)
+  // A module read for its declarations checks a body only for its return
+  // type, or to run it while compiling (prepareBody). Then it becomes
+  // code, which evaluates the initializers of the classes it creates.
+  if (InterfaceOnly && OnlyForReturnType)
     return;
   // Every instantiated class, not only those of this module: one may have
   // been created by a module that was only read for its declarations.
@@ -3042,7 +3046,8 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
   }
   llvm::ArrayRef<Expr *> Args = argsOf(E);
   static const char *const Names[] = {"std::allocate", "std::deallocate",
-                                      "std::construct_at", "std::destroy_at"};
+                                      "std::construct_at", "std::destroy_at",
+                                      "std::is_within_lifetime"};
   std::string Name = Names[static_cast<unsigned>(E->getFn())];
   bool Valid = true;
 
@@ -3135,6 +3140,34 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
     setObjectType(E, Pointee);
     markDestroyUsed(Pointee);
     Result = Ctx.getVoidType();
+    break;
+  }
+  case BuiltinFn::IsWithinLifetime: {
+    if (!RequireArgs(1, 1, "std::is_within_lifetime(pointer)"))
+      return {};
+    QualType Ty = checkExpr(Args[0]);
+    if (!Ty)
+      return {};
+    if (!Ty->isPointer() || Ty->getPointee()->isVoid() ||
+        Ty->getPointee()->isFunction()) {
+      error(Args[0]->getLoc(),
+            "the argument of 'std::is_within_lifetime' has to be a pointer "
+            "to an object, not a '" + toString(Ty) + "'",
+            Args[0]->getRange());
+      return {};
+    }
+    // The program cannot tell: only the compiler knows which objects
+    // exist. C++ makes it consteval for the same reason.
+    if (!onlyWhileCompiling()) {
+      error(E->getLoc(),
+            "'std::is_within_lifetime' can only be asked while compiling: "
+            "call it in the first branch of 'if consteval', or where a "
+            "constant is computed (spec §10)",
+            E->getRange());
+      return {};
+    }
+    setObjectType(E, Ty->getPointee());
+    Result = Ctx.getBoolType();
     break;
   }
   }
@@ -4233,6 +4266,7 @@ void Sema::completeEnumOrWait(EnumDecl *E) {
 void Sema::computeEnumValues(EnumDecl *E) {
   llvm::SaveAndRestore<const EnumDecl *> Valued(EnumBeingValued, E);
   llvm::SaveAndRestore<unsigned> Value(CheckingValue, CheckingValue + 1);
+  llvm::SaveAndRestore<unsigned> Compiling(CompileTimeOnly, CompileTimeOnly + 1);
   // Outside functions, a lambda in a value only ever runs while compiling,
   // as one in a static_assert; it is named after no variable.
   llvm::SaveAndRestore<const BodyInfo *> CompileTime(CompileTimeBody, Body);

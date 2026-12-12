@@ -15,12 +15,12 @@ export constexpr nullopt_t nullopt{};
 template <typename T>
 union optional_storage {
     T value;
-    optional_storage() {} // holds nothing until optional makes a value
-    ~optional_storage() requires (!std::is_trivially_destructible_v<T>) {}
+    constexpr optional_storage() {} // holds nothing until optional makes a value
+    constexpr ~optional_storage() requires (!std::is_trivially_destructible_v<T>) {}
 };
 
 template <typename U>
-void is_optional_(const optional<U>&) {}
+constexpr void is_optional_(const optional<U>&) {}
 
 // Whether U is a reference: what transform's function must not return,
 // since an optional holds an object (C++23 says the same).
@@ -50,22 +50,22 @@ public:
     // class (spec §8.7), the compiler provides its own, and optional<T>
     // is plain bytes as well: std::is_trivially_copyable_v says so, and a
     // vector moves its elements with memcpy.
-    optional() : has_{false} {}
-    implicit optional(nullopt_t none) : has_{false} {}
-    implicit optional(const T& value) : has_{true} {
+    constexpr optional() : has_{false} {}
+    implicit constexpr optional(nullopt_t none) : has_{false} {}
+    implicit constexpr optional(const T& value) : has_{true} {
         std::construct_at(&data_.value, value);
     }
-    implicit optional(T&& value) : has_{true} {
+    implicit constexpr optional(T&& value) : has_{true} {
         std::construct_at(&data_.value, std::move(value));
     }
     // From a value that converts to T: "return \"abc\";" in a function
     // returning optional<string>. The two above cannot take it, because
     // that would be two conversions, string_view to string to optional.
     template <typename U> requires std::convertible_to<U, T>
-    implicit optional(U&& value) : has_{true} {
+    implicit constexpr optional(U&& value) : has_{true} {
         std::construct_at(&data_.value, std::forward<U>(value));
     }
-    optional(const optional& other) requires (!std::is_trivially_copyable_v<T>)
+    constexpr optional(const optional& other) requires (!std::is_trivially_copyable_v<T>)
         : has_{other.has_} {
         if (has_) {
             std::construct_at(&data_.value, other.data_.value);
@@ -73,15 +73,15 @@ public:
     }
     // As in C++, the one moved from still has a value: the T that was
     // moved from.
-    optional(optional&& other) requires (!std::is_trivially_copyable_v<T>)
+    constexpr optional(optional&& other) requires (!std::is_trivially_copyable_v<T>)
         : has_{other.has_} {
         if (has_) {
             std::construct_at(&data_.value, std::move(other.data_.value));
         }
     }
-    ~optional() requires (!std::is_trivially_copyable_v<T>) { reset(); }
+    constexpr ~optional() requires (!std::is_trivially_copyable_v<T>) { reset(); }
 
-    optional& operator=(const optional& other) requires (!std::is_trivially_copyable_v<T>) {
+    constexpr optional& operator=(const optional& other) requires (!std::is_trivially_copyable_v<T>) {
         if (has_ && other.has_) {
             data_.value = other.data_.value;
         } else if (other.has_) {
@@ -92,7 +92,7 @@ public:
         }
         return *this;
     }
-    optional& operator=(optional&& other) requires (!std::is_trivially_copyable_v<T>) {
+    constexpr optional& operator=(optional&& other) requires (!std::is_trivially_copyable_v<T>) {
         if (has_ && other.has_) {
             data_.value = std::move(other.data_.value);
         } else if (other.has_) {
@@ -104,37 +104,37 @@ public:
         return *this;
     }
 
-    bool has_value() const { return has_; }
-    operator bool() const { return has_; }
+    constexpr bool has_value() const { return has_; }
+    constexpr operator bool() const { return has_; }
 
     // Like '*' on a pointer, these do not check: asking an empty optional
     // for its value this way is the caller's mistake.
-    T& operator*() { return data_.value; }
-    const T& operator*() const { return data_.value; }
-    T* operator->() { return &data_.value; }
-    const T* operator->() const { return &data_.value; }
+    constexpr T& operator*() { return data_.value; }
+    constexpr const T& operator*() const { return data_.value; }
+    constexpr T* operator->() { return &data_.value; }
+    constexpr const T* operator->() const { return &data_.value; }
 
     // These check, and stop the program if there is no value.
-    T& value() {
+    constexpr T& value() {
         if (!has_) {
             fail(c"std::optional: value() of an optional that is empty\n", 52);
         }
         return data_.value;
     }
-    const T& value() const {
+    constexpr const T& value() const {
         if (!has_) {
             fail(c"std::optional: value() of an optional that is empty\n", 52);
         }
         return data_.value;
     }
-    T value_or(const T& fallback) const {
+    constexpr T value_or(const T& fallback) const {
         if (has_) {
             return data_.value;
         }
         return fallback;
     }
 
-    void reset() {
+    constexpr void reset() {
         if (has_) {
             std::destroy_at(&data_.value);
             has_ = false;
@@ -143,14 +143,14 @@ public:
     /// Makes the value from args in place, after destroying the one there
     /// was. The answer is the new value.
     template <typename... Args>
-    T& emplace(Args&&... args) {
+    constexpr T& emplace(Args&&... args) {
         reset();
         std::construct_at(&data_.value, std::forward<Args>(args)...);
         has_ = true;
         return data_.value;
     }
 
-    bool operator==(const optional& other) const {
+    constexpr bool operator==(const optional& other) const {
         if (has_ != other.has_) {
             return false;
         }
@@ -167,7 +167,7 @@ public:
             f(v);
             requires !reference_<decltype(f(v))>;
         }
-    auto transform(F&& f) & {
+    constexpr auto transform(F&& f) & {
         if (has_) {
             return optional<decltype(f(data_.value))>{std::forward<F>(f)(data_.value)};
         }
@@ -178,7 +178,7 @@ public:
             f(v);
             requires !reference_<decltype(f(v))>;
         }
-    auto transform(F&& f) const& {
+    constexpr auto transform(F&& f) const& {
         if (has_) {
             return optional<decltype(f(data_.value))>{std::forward<F>(f)(data_.value)};
         }
@@ -189,7 +189,7 @@ public:
             f(std::move(v));
             requires !reference_<decltype(f(std::move(v)))>;
         }
-    auto transform(F&& f) && {
+    constexpr auto transform(F&& f) && {
         if (has_) {
             return optional<decltype(f(std::move(data_.value)))>{std::forward<F>(f)(std::move(data_.value))};
         }
@@ -199,7 +199,7 @@ public:
     /// type: steps that can each come up empty, one after another.
     template <typename F>
         requires requires(F& f, T& v) { { f(v) } -> optional_; }
-    auto and_then(F&& f) & {
+    constexpr auto and_then(F&& f) & {
         if (has_) {
             return std::forward<F>(f)(data_.value);
         }
@@ -207,7 +207,7 @@ public:
     }
     template <typename F>
         requires requires(F& f, const T& v) { { f(v) } -> optional_; }
-    auto and_then(F&& f) const& {
+    constexpr auto and_then(F&& f) const& {
         if (has_) {
             return std::forward<F>(f)(data_.value);
         }
@@ -215,7 +215,7 @@ public:
     }
     template <typename F>
         requires requires(F& f, T&& v) { { f(std::move(v)) } -> optional_; }
-    auto and_then(F&& f) && {
+    constexpr auto and_then(F&& f) && {
         if (has_) {
             return std::forward<F>(f)(std::move(data_.value));
         }
@@ -224,7 +224,7 @@ public:
     /// This optional if it has a value, f() otherwise.
     template <typename F>
         requires requires(F& f) { { f() } -> std::same_as<optional>; }
-    optional or_else(F&& f) const& {
+    constexpr optional or_else(F&& f) const& {
         if (has_) {
             return *this;
         }
@@ -232,7 +232,7 @@ public:
     }
     template <typename F>
         requires requires(F& f) { { f() } -> std::same_as<optional>; }
-    optional or_else(F&& f) && {
+    constexpr optional or_else(F&& f) && {
         if (has_) {
             return std::move(*this);
         }

@@ -517,7 +517,7 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 源码在 `lib/std/string_view.kn` 和 `lib/std/string.kn`。字符是 UTF-8 的字节，`size()` 是字节数。
 
 - **`string_view`**：一个指针加一个长度，16 字节，不拥有字符，末尾没有 `\0`。有 `size`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`、`==`、`<=>`（按字节的无符号值比，再比长度）、`substr`、`remove_prefix`、`remove_suffix`、`starts_with`、`ends_with`、`contains`、`find`、`rfind`。可以从 `const char*` 隐式转换过来（数到 `\0`）。
-- **`string`**：24 字节。不超过 23 个字符的串放在对象自己里面，更长的放在堆上；末尾总是留着一个 `\0`，所以 `c_str()` 不花时间。最后一个字节区分两种情况：在对象里时它是 `23 - size`（长度 23 时它正好是 `\0`），在堆上时它是容量的最高字节，最高位置 1。这是 folly `fbstring` 的布局。libc++ 同样是 24 字节，放 22 个字符；libstdc++ 是 32 字节，放 15 个字符，对象里总有一个指向字符的指针，`data()` 不用判断，代价是对象更大、移动时要修指针。
+- **`string`**：24 字节。不超过 23 个字符的串放在对象自己里面，更长的放在堆上；末尾总是留着一个 `\0`，所以 `c_str()` 不花时间。最后一个字节区分两种情况：在对象里时它是 `23 - size`（长度 23 时它正好是 `\0`），在堆上时它是容量的最高字节，最高位置 1。这是 folly `fbstring` 的布局。libc++ 同样是 24 字节，放 22 个字符；libstdc++ 是 32 字节，放 15 个字符，对象里总有一个指向字符的指针，`data()` 不用判断，代价是对象更大、移动时要修指针。两种情况是一个 union 的两个成员（堆上的三个成员；`std::array<char, 24>`）。程序通过 `char*` 读最后一个字节来区分；编译期执行（§10）时内存里是带类型的对象，不能按字节读，用 `std::is_within_lifetime` 问现在放的是哪个成员。所以编译期短串也放在对象里，可以做常量：`constexpr std::string name = "Kern";`，最多 23 个字符（libc++ 22 个，libstdc++ 15 个）。
   - **代价**：`data()`、`size()`、`[]` 每次都要先判断在不在堆上。只支持小端机器（Kern 目前只生成 arm64 和 x86-64）。
   - 有的成员：`string_view` 的那些，加上 `capacity`、`c_str`、`push_back`、`pop_back`、`append`、`+=`、`insert`、`erase`、`clear`、`reserve`、`resize`、`swap`、`substr`（返回 `string`），非成员的 `+`，以及 `std::to_string`（整数）。
   - `s.append(s)`、`s.insert(0, s)`、`s = std::string_view(s).substr(2)` 这种实参是自己的字符的调用是对的。
@@ -1729,7 +1729,7 @@ private:
 
 **目前实现到哪里（M5）**。`try`、`std::optional`、`std::expected`、`std::unexpected`、`std::nullopt`、`std::panic` 都已经实现。`optional` 和 `expected` 标了 `[[nodiscard]]`（§6）：调用一个返回 `expected` 的函数而不看结果会有警告，`void(f());` 表示有意不看。
 
-`std::panic(c"消息")` 往标准错误写 `panic: 消息` 然后 `abort()`。它是 `[[noreturn]]` 的，所以可以放在有返回值的函数的最后（§6）。越界访问、除以零这些现在还是各走各的（trap），没有统一到 `panic`。
+`std::panic(c"消息")` 往标准错误写 `panic: 消息` 然后 `abort()`。它是 `[[noreturn]]` 的，所以可以放在有返回值的函数的最后（§6）。越界访问、除以零这些现在还是各走各的（trap），没有统一到 `panic`。编译期执行（§10）时调用 `std::panic` 是一个错误，内容就是那条消息（"computing it panics: 消息"），并列出经过的调用；标准库自己停止程序的地方（越界、空的 `optional` 的 `value()`）也一样，报的是运行时会打印的那句话。
 
 `try`：
 
@@ -1794,10 +1794,14 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - `if constexpr (条件)`：条件必须是常量，只有被选中的分支生成代码。在模板的实例化里，没被选中的分支不做语义检查，所以可以写对这组模板实参不成立的代码；在模板之外，两个分支都要检查。和 C++ 的差别：C++ 在模板里只对"依赖模板参数的条件"跳过检查，Kern 的模板在实例化之前本来就不检查（§8.6），所以实例化里一律跳过。判断"函数会不会不返回值就结束"（§6）时只看被选中的分支。
 - 虚基类可以在编译期用，和 C++26 一样（P3533；gcc 16 实现了一部分，clang 23 还没有）：构造、析构、通过虚基类调用虚函数、构造期间按正在构造的类调用、转换、`destroy_at` 都和运行时的结果相同（`test/codegen/run-constexpr-virtual-bases.kn`）。有虚基类的类也能做常量（§3.3），数据里的虚基类部分放在整个对象的末尾，位置和运行时构造的一样（`test/codegen/run-constant-values.kn`）。
 - 常量的值是任意的类和地址、常量引用、需要析构的常量和 `constinit` 变量，见 §3.3（`test/codegen/run-constant-values.kn`、`test/codegen/run-constant-references.kn`、`test/sema/constant-values.kn`）。
-- 还没有实现的（方案见 `docs/constexpr-plan.md`）：标准库的 `constexpr`。
+- **标准库在编译期能用**，范围和 C++20/23 一样：`array`、`vector`、`string`、`string_view`、`span`、`optional`、`expected`、`unique_ptr`、`pair`、比较、算法（包括 `sort`；`stable_sort` 在 C++ 里要到 C++26 才是 `constexpr`，Kern 现在就是）。`function`、`hash`、`unordered_map` 不是，和 C++ 一样。可以在编译期建表、排序、拆分拼接字符串，结果放进常量；堆上的内存不能留到运行时（§3.3），所以 `constexpr std::vector<int32_t> v = {1, 2};` 报错，算出来的数、`std::array`、放得进对象的短字符串可以做常量（`test/codegen/run-constexpr-std.kn`、`test/sema/constexpr-std-errors.kn`，跨模块：`test/modules/constexpr-std.kn`）。
+  - 越界、空的 `optional` 的 `value()`、`std::panic`：报错内容是运行时会打印的那句话（§9），比如 "computing it stops the program: std::vector: index 5 is out of range, the size is 3"，再列出经过的调用。同样的 C++，clang、gcc 只说调用了不是 `constexpr` 的函数（`__throw_bad_optional_access`、`__glibcxx_assert_fail`），或者 clang 加 libc++ 说读了数组末尾之后的元素。
+  - 库在编译期和运行时走的路有几处不同，都靠 `if consteval`：`vector` 和 `string` 在运行时按字节搬可以平凡拷贝的元素（`memcpy`、`memmove`），编译期一个一个搬；`string_view` 的比较在运行时用 `memcmp`；`string` 在编译期用 `std::is_within_lifetime` 判断短串还是长串（§4.5）。
+- **`if consteval { ... } else { ... }`**，和 C++23 一样：第一个分支在编译期执行，另一个在程序里执行；`if !consteval` 反过来。两个分支都要写花括号，没有条件，`else` 后面也只能是花括号（不能 `else if`），这几条和 C++ 一样，写错了报错并说明。两个分支都做语义检查。KIR 里它是一条 `consteval` 指令，解释器里是 `true`，生成代码时是 `false`，所以一个函数只有一份 KIR；LLVM 把程序里用不到的分支删掉（`test/codegen/run-if-consteval.kn`、`test/sema/if-consteval.kn`、`test/kir/if-consteval.kn`）。
+- **`std::is_within_lifetime(p)`**（C++26，P2641）：`p` 处的对象是不是在生命期里。union 的成员只有放着的那个是；`std::allocate` 得到的内存在 `construct_at` 之前、`destroy_at` 之后都不是。只有编译器知道哪些对象存在，所以只能在只在编译期执行的代码里问：`if consteval` 的编译期分支、常量和 `constexpr` 变量的初始值、`static_assert`、模板实参、枚举的值。C++ 把它定为 `consteval` 函数，效果相同。这个分支里定义的 lambda 不算，它可能在程序里被调用。空指针、指向末尾之后的指针报错，和 clang 一样。用处是像 `string` 那样，在 union 里放两种表示、运行时按字节区分的类：`optional<bool>` 可以用一个字节，"没有值"是 2（`test/codegen/run-if-consteval.kn`）。不需要 `import std;`，和 `std::allocate` 一样是编译器认得的名字（§11）。
 - 编译期执行的调用可以嵌套到 `-fconstexpr-depth` 允许的深度（`test/sema/constexpr-depth.kn`）。解释器每嵌套一层调用要用一段编译器自己的栈，用到一定量时换到一个新的 8 MB 栈上接着执行，和 clang 的做法一样。
 - 枚举的值可以调用函数（§4.6）。Kern 的声明不分先后（§2），编译器分层处理：先定类和枚举，再定类成员的类型和函数签名，然后才登记好所有函数。枚举的值、常量、模板的值实参在用到时才算，用到它们的类成员类型、函数签名、别名在函数登记好之前就要定下来；值里有函数调用、要构造类的对象或者要执行代码时，这条声明先挂起，等函数登记好再算（§4.7），所以函数写在哪里都行，`struct Board { Grid<int32_t(Size::Medium)> g; };` 可以写在 `Size` 和它调用的函数前面。值在第一次用到时算，之后都用这个结果；它调用的函数的函数体在那时检查，只检查一次。不能挂起的地方是特化的模板实参，在那里用到这样的值报错，指出用到的地方。结果和 clang、gcc 按 C++ 的顺序写出来的同一个程序相同（`test/codegen/run-enum-values-calling.kn`、`test/sema/enum-values-calling.kn`、`test/sema/values-before-functions.kn`、`test/modules/enum-values-calling.kn`）。
-- 不提供 `consteval`。
+- 不提供 `consteval` 函数：写 `consteval int32_t f()` 报错，提示写 `constexpr`。区分编译期和运行时用 `if consteval`。
 
 ---
 

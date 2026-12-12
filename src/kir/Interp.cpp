@@ -360,6 +360,18 @@ private:
   bool step(Frame &Fr, Value V, Block &Next, bool &Returned, RValue &Result);
   bool callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
                 llvm::ArrayRef<uint32_t> Operands, RValue &Out);
+  /// A call of std::panic, or of std::fail, through which the library
+  /// stops the program: while compiling, what it would print is the error
+  /// (spec §10). Returns false after reporting it; true if Callee is
+  /// neither.
+  bool libraryStop(const FunctionDecl *Callee, llvm::ArrayRef<RValue> Args);
+  /// The characters at P: Length of them, or up to a '\0' if Length is
+  /// unset.
+  bool readText(Pointer P, std::optional<uint64_t> Length, std::string &Out);
+  /// std::is_within_lifetime(P): whether an object there is within its
+  /// lifetime, as Within. False after reporting a pointer that cannot be
+  /// asked about: null, past the end, or to what the constant cannot use.
+  bool withinLifetime(const Pointer &P, bool &Within);
   /// For a virtual call: the function that runs for the object at This,
   /// with This moved to the base whose function it is.
   bool dispatch(const FunctionDecl *&Callee, Pointer &This);
@@ -1161,10 +1173,36 @@ std::string Interp::describe(const RValue &V, QualType T) {
     V.F.toString(S);
     return S.str().str();
   }
-  case RValue::Ptr:
+  case RValue::Ptr: {
     if (V.P.isNull())
       return "nullptr";
+    // Into a string literal: the literal, as it is written, and how far
+    // into it: 'fail_index(c"std::vector", 5, 3)'.
+    const Allocation &A = Allocs[V.P.Alloc];
+    if (!V.P.Fn && A.Kind == Allocation::String && V.P.Path.size() == 1 &&
+        !V.P.PastEnd) {
+      std::string Text;
+      llvm::raw_string_ostream OS(Text);
+      OS << "c\"";
+      size_t Shown = 0;
+      for (const Cell &C : A.Root.Elems) {
+        uint64_t Ch = C.V.K == RValue::Int ? C.V.I.getZExtValue() : 0;
+        if (Ch == 0)
+          break;
+        if (++Shown > 40) {
+          OS << "...";
+          break;
+        }
+        char Byte = static_cast<char>(Ch);
+        OS.write_escaped(llvm::StringRef(&Byte, 1));
+      }
+      OS << '"';
+      if (V.P.Path[0] != 0)
+        OS << " + " << V.P.Path[0];
+      return Text;
+    }
     return "&" + describe(V.P);
+  }
   }
   return "...";
 }
@@ -1543,6 +1581,91 @@ bool Interp::checkThis(const FunctionDecl *Callee,
   return navigate(Args[This].P, /*Write=*/false, Act) != nullptr;
 }
 
+bool Interp::readText(Pointer P, std::optional<uint64_t> Length,
+                      std::string &Out) {
+  // More than a message would hold: the rest is left out.
+  constexpr size_t Most = 1000;
+  for (uint64_t N = 0; !Length || N != *Length; ++N) {
+    Cell *C = navigate(P, /*Write=*/false, "reads");
+    if (!C)
+      return false;
+    if (C->K != Cell::Scalar || C->V.K != RValue::Int || !C->Init)
+      return fail("reads " + describe(P) + ", which is not a character");
+    char Ch = static_cast<char>(C->V.I.getZExtValue());
+    if (!Length && Ch == 0)
+      break;
+    if (Out.size() == Most) {
+      Out += "...";
+      break;
+    }
+    Out += Ch;
+    if (!offset(P, 1, P))
+      return false;
+  }
+  return true;
+}
+
+bool Interp::withinLifetime(const Pointer &P, bool &Within) {
+  Within = false;
+  if (P.Fn)
+    return fail("asks 'std::is_within_lifetime' about a function");
+  if (P.Alloc == 0)
+    return fail("asks 'std::is_within_lifetime' about a null pointer");
+  Allocation &A = Allocs[P.Alloc];
+  // What a constant cannot use at all is an error, as for any use.
+  if (A.NotConstant || A.Pending)
+    return navigate(P, /*Write=*/false, "asks about") != nullptr;
+  if (!A.Alive)
+    return true;
+  const Cell *C = &A.Root;
+  for (size_t K = 0; K != P.Path.size(); ++K) {
+    uint32_t Index = P.Path[K];
+    if (C->Life != Cell::Alive)
+      return true;
+    if (C->K == Cell::Scalar || Index >= C->Elems.size())
+      return fail("asks 'std::is_within_lifetime' about the address past "
+                  "the end of an array");
+    // A member of a union is within its lifetime when it is the one the
+    // union holds.
+    if (C->K == Cell::Record && C->Ty->getRecordDecl()->isUnion() &&
+        C->Active != int(Index))
+      return true;
+    C = &C->Elems[Index];
+  }
+  if (P.PastEnd)
+    return fail("asks 'std::is_within_lifetime' about the address past the "
+                "end of an object");
+  Within = C->Life == Cell::Alive;
+  return true;
+}
+
+bool Interp::libraryStop(const FunctionDecl *Callee,
+                         llvm::ArrayRef<RValue> Args) {
+  const ModuleDecl *M = Callee->getModule();
+  if (!M || M->getNamespace() != "std" || Callee->getParent())
+    return true;
+  bool Panic = Callee->getName() == "panic";
+  if (!Panic && Callee->getName() != "fail")
+    return true;
+  if (Args.empty() || Args[0].K != RValue::Ptr)
+    return true;
+  std::optional<uint64_t> Length;
+  if (!Panic) {
+    if (Args.size() < 2 || Args[1].K != RValue::Int)
+      return true;
+    Length = Args[1].I.getZExtValue();
+  }
+  std::string Text;
+  if (Args[0].P.isNull())
+    Text = "(null)";
+  else if (!readText(Args[0].P, Length, Text))
+    return false;
+  // "panics: the queue is full", "stops the program: std::vector: index 5
+  // is out of range, the size is 3".
+  return fail((Panic ? "panics: " : "stops the program: ") +
+              llvm::StringRef(Text).rtrim("\n"));
+}
+
 bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
                       llvm::ArrayRef<uint32_t> Operands, RValue &Out) {
   llvm::SmallVector<RValue, 8> Args;
@@ -1561,6 +1684,8 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
     if (!dispatch(Callee, Args[This].P))
       return false;
   }
+  if (!libraryStop(Callee, Args))
+    return false;
   if (!mayRun(Callee)) {
     fail("calls '" + nameOf(Callee) + "', which is not constexpr");
     noteAt(Callee->getNameLoc(), "'" + nameOf(Callee) + "' is declared here");
@@ -1702,6 +1827,10 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
   }
   case Op::ConstNull:
     Out = RValue::pointer({});
+    return true;
+  case Op::Consteval:
+    // The interpreter is what runs code while compiling.
+    Out = RValue::integer(intOf(1, widthOf(T)));
     return true;
   case Op::String: {
     Pointer P;
@@ -2027,6 +2156,13 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
                        "memory from 'std::allocate'", CurLoc);
     P.Path.push_back(0);
     Out = RValue::pointer(P);
+    return true;
+  }
+  case Op::IsWithinLifetime: {
+    bool Within = false;
+    if (!withinLifetime(R[I.A].P, Within))
+      return false;
+    Out = RValue::integer(intOf(Within, widthOf(T)));
     return true;
   }
   case Op::Deallocate: {

@@ -117,11 +117,25 @@ private:
 /// these template arguments.
 class IfStmt : public Stmt {
 public:
-  IfStmt(Stmt *Init, Expr *Cond, Stmt *Then, Stmt *Else, bool IsConstexpr,
+  enum class IfKind : uint8_t {
+    Plain,
+    /// "if constexpr (cond)": one branch is part of the function.
+    Constexpr,
+    /// "if consteval { }": the first branch runs while compiling, the
+    /// other in the program (spec §10). No condition.
+    Consteval,
+    /// "if !consteval { }": the other way around.
+    NotConsteval,
+  };
+  IfStmt(Stmt *Init, Expr *Cond, Stmt *Then, Stmt *Else, IfKind Kind,
          llvm::SMRange Range)
       : Stmt(K_If, Range), Init(Init), Cond(Cond), Then(Then), Else(Else),
-        IsConstexpr(IsConstexpr) {}
-  bool isConstexpr() const { return IsConstexpr; }
+        Kind(Kind) {}
+  IfKind getIfKind() const { return Kind; }
+  bool isConstexpr() const { return Kind == IfKind::Constexpr; }
+  bool isConsteval() const {
+    return Kind == IfKind::Consteval || Kind == IfKind::NotConsteval;
+  }
   Stmt *getInit() const { return Init; }
   Expr *getCond() const { return Cond; }
   Stmt *getThen() const { return Then; }
@@ -133,7 +147,7 @@ private:
   Expr *Cond;
   Stmt *Then;
   Stmt *Else;
-  bool IsConstexpr;
+  IfKind Kind;
 };
 
 class WhileStmt : public Stmt {

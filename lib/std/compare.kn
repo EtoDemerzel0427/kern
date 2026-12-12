@@ -19,20 +19,20 @@ export enum class partial_ordering : int8_t {
     unordered = 2,
 };
 
-export bool is_eq(strong_ordering c) { return c == strong_ordering::equal; }
-export bool is_neq(strong_ordering c) { return c != strong_ordering::equal; }
-export bool is_lt(strong_ordering c) { return c == strong_ordering::less; }
-export bool is_lteq(strong_ordering c) { return c != strong_ordering::greater; }
-export bool is_gt(strong_ordering c) { return c == strong_ordering::greater; }
-export bool is_gteq(strong_ordering c) { return c != strong_ordering::less; }
+export constexpr bool is_eq(strong_ordering c) { return c == strong_ordering::equal; }
+export constexpr bool is_neq(strong_ordering c) { return c != strong_ordering::equal; }
+export constexpr bool is_lt(strong_ordering c) { return c == strong_ordering::less; }
+export constexpr bool is_lteq(strong_ordering c) { return c != strong_ordering::greater; }
+export constexpr bool is_gt(strong_ordering c) { return c == strong_ordering::greater; }
+export constexpr bool is_gteq(strong_ordering c) { return c != strong_ordering::less; }
 
-export bool is_eq(partial_ordering c) { return c == partial_ordering::equivalent; }
-export bool is_neq(partial_ordering c) { return c != partial_ordering::equivalent; }
-export bool is_lt(partial_ordering c) { return c == partial_ordering::less; }
-export bool is_lteq(partial_ordering c) {
+export constexpr bool is_eq(partial_ordering c) { return c == partial_ordering::equivalent; }
+export constexpr bool is_neq(partial_ordering c) { return c != partial_ordering::equivalent; }
+export constexpr bool is_lt(partial_ordering c) { return c == partial_ordering::less; }
+export constexpr bool is_lteq(partial_ordering c) {
     return c == partial_ordering::less || c == partial_ordering::equivalent;
 }
-export bool is_gt(partial_ordering c) { return c == partial_ordering::greater; }
-export bool is_gteq(partial_ordering c) {
+export constexpr bool is_gt(partial_ordering c) { return c == partial_ordering::greater; }
+export constexpr bool is_gteq(partial_ordering c) {
     return c == partial_ordering::greater || c == partial_ordering::equivalent;
 }

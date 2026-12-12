@@ -15,11 +15,11 @@ public:
     using size_type = size_t;
     using iterator = const E*;
     using const_iterator = const E*;
-    initializer_list() : first_{nullptr}, size_{0} {}
+    constexpr initializer_list() : first_{nullptr}, size_{0} {}
 
-    size_t size() const { return size_; }
-    const E* begin() const { return first_; }
-    const E* end() const { return first_ + size_; }
+    constexpr size_t size() const { return size_; }
+    constexpr const E* begin() const { return first_; }
+    constexpr const E* end() const { return first_ + size_; }
 
 private:
     const E* first_;

@@ -1,0 +1,39 @@
+// "if consteval" in KIR (spec §10): "consteval" is true in the interpreter
+// and false in the program, and the branch tests it, so one KIR function
+// serves both; "if !consteval" swaps the targets. "within_lifetime" is
+// std::is_within_lifetime, which Sema allows only where the program never
+// gets.
+// RUN: %kernc --dump-kir %s | FileCheck %s
+
+union Word {
+    int32_t number;
+    char letter;
+};
+
+constexpr bool holds_number(const Word& w) {
+    if consteval {
+        return std::is_within_lifetime(&w.number);
+    } else {
+        return true;
+    }
+}
+// CHECK-LABEL: func _K12holds_number.rk4Word {
+// CHECK: [[W:%.*]] = param ptr 0
+// CHECK-NEXT: [[C:%.*]] = consteval
+// CHECK-NEXT: branch [[C]], if.then.1, if.else.3
+// CHECK: if.then.1:
+// CHECK-NEXT: [[N:%.*]] = field Word [[W]], number
+// CHECK-NEXT: [[L:%.*]] = within_lifetime [[N]]
+// CHECK-NEXT: return [[L]]
+
+constexpr int32_t twice_in_program(int32_t x) {
+    if !consteval {
+        x *= 2;
+    }
+    return x;
+}
+// CHECK-LABEL: func _K16twice_in_program.i32 {
+// CHECK: [[C:%.*]] = consteval
+// CHECK-NEXT: branch [[C]], if.end.2, if.then.1
+// CHECK: if.then.1:
+// CHECK: mul int32_t

@@ -6,15 +6,15 @@
 /// reverse of std::make_unique.
 export template <typename T>
 struct default_delete {
-    default_delete() {}
+    constexpr default_delete() {}
     // The deleter of a derived class's unique_ptr becomes the base's. The
     // destructor of a class with virtual functions is virtual, so the
     // object is destroyed as what it really is.
     template <typename U>
         requires std::convertible_to<U*, T*>
-    implicit default_delete(const default_delete<U>& other) {}
+    implicit constexpr default_delete(const default_delete<U>& other) {}
 
-    void operator()(T* p) const {
+    constexpr void operator()(T* p) const {
         if constexpr (std::is_polymorphic_v<T>) {
             // The object may be of a class derived from T, with the T
             // elsewhere than at its start (an interface, spec §5.7): the
@@ -35,51 +35,51 @@ struct default_delete {
 export template <typename T, typename D = default_delete<T>>
 class unique_ptr {
 public:
-    unique_ptr() {}
-    implicit unique_ptr(nullptr_t none) {}
-    unique_ptr(T* p) : ptr_{p} {}
-    unique_ptr(T* p, D deleter) : ptr_{p}, deleter_{std::move(deleter)} {}
-    unique_ptr(unique_ptr&& other)
+    constexpr unique_ptr() {}
+    implicit constexpr unique_ptr(nullptr_t none) {}
+    constexpr unique_ptr(T* p) : ptr_{p} {}
+    constexpr unique_ptr(T* p, D deleter) : ptr_{p}, deleter_{std::move(deleter)} {}
+    constexpr unique_ptr(unique_ptr&& other)
         : ptr_{other.release()}, deleter_{std::move(other.deleter_)} {}
     // "unique_ptr<Shape> p = std::make_unique<Circle>(1);"
     template <typename U, typename E>
         requires std::convertible_to<U*, T*> && std::convertible_to<E, D>
-    implicit unique_ptr(unique_ptr<U, E>&& other)
+    implicit constexpr unique_ptr(unique_ptr<U, E>&& other)
         : ptr_{other.release()}, deleter_{std::move(other.get_deleter())} {}
-    ~unique_ptr() {
+    constexpr ~unique_ptr() {
         if (ptr_ != nullptr) {
             deleter_(ptr_);
         }
     }
 
-    unique_ptr& operator=(unique_ptr&& other) {
+    constexpr unique_ptr& operator=(unique_ptr&& other) {
         // "p = std::move(p);" releases and takes back the same pointer.
         reset(other.release());
         deleter_ = std::move(other.deleter_);
         return *this;
     }
-    unique_ptr& operator=(nullptr_t none) {
+    constexpr unique_ptr& operator=(nullptr_t none) {
         reset();
         return *this;
     }
 
     // As with a pointer, these do not check for null.
-    T& operator*() const { return *ptr_; }
-    T* operator->() const { return ptr_; }
+    constexpr T& operator*() const { return *ptr_; }
+    constexpr T* operator->() const { return ptr_; }
 
-    T* get() const { return ptr_; }
-    D& get_deleter() { return deleter_; }
-    const D& get_deleter() const { return deleter_; }
-    operator bool() const { return ptr_ != nullptr; }
+    constexpr T* get() const { return ptr_; }
+    constexpr D& get_deleter() { return deleter_; }
+    constexpr const D& get_deleter() const { return deleter_; }
+    constexpr operator bool() const { return ptr_ != nullptr; }
 
     /// Gives the object up without destroying it: the caller owns it now.
-    [[nodiscard]] T* release() {
+    [[nodiscard]] constexpr T* release() {
         T* p = ptr_;
         ptr_ = nullptr;
         return p;
     }
-    void reset() { reset(nullptr); }
-    void reset(T* p) {
+    constexpr void reset() { reset(nullptr); }
+    constexpr void reset(T* p) {
         // The new pointer is in place before the old object is destroyed,
         // in case its destructor gets back here.
         T* old = ptr_;
@@ -88,13 +88,13 @@ public:
             deleter_(old);
         }
     }
-    void swap(unique_ptr& other) {
+    constexpr void swap(unique_ptr& other) {
         std::swap(ptr_, other.ptr_);
         std::swap(deleter_, other.deleter_);
     }
 
-    bool operator==(const unique_ptr& other) const { return ptr_ == other.ptr_; }
-    bool operator==(nullptr_t none) const { return ptr_ == nullptr; }
+    constexpr bool operator==(const unique_ptr& other) const { return ptr_ == other.ptr_; }
+    constexpr bool operator==(nullptr_t none) const { return ptr_ == nullptr; }
 
 private:
     T* ptr_ = nullptr;
@@ -105,7 +105,7 @@ private:
 
 /// A new T on the heap, made from the arguments, and its owner.
 export template <typename T, typename... Args>
-unique_ptr<T> make_unique(Args&&... args) {
+constexpr unique_ptr<T> make_unique(Args&&... args) {
     T* p = std::allocate<T>(1);
     std::construct_at(p, std::forward<Args>(args)...);
     return unique_ptr<T>(p);

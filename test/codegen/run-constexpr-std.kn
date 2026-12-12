@@ -1,0 +1,234 @@
+// The standard library while compiling (spec §10), as in C++20/23: array,
+// vector, string, string_view, span, optional, expected, unique_ptr,
+// pair, the comparisons and the algorithms, sort and stable_sort included.
+// Tables are built and strings taken apart into constants, and the same
+// functions run in the program give the same results. A string that fits
+// in the object can be a constant, as in C++. The same program in C++23
+// gives the same output under clang and gcc, with two differences: there
+// stable_sort is constexpr only from C++26, and a string fits in the
+// object up to 22 characters (libc++) or 15 (libstdc++), not 23, so
+// 'joined' and 'longest' cannot be constants.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      168 997 168 997
+// CHECK-NEXT: 0 1 4 9 16 25 36 49 64 81
+// CHECK-NEXT: 3 20 34 37 41 | 3 20 34 37 41
+// CHECK-NEXT: 0:2 0:7 1:0 1:5 2:3 | 1
+// CHECK-NEXT: [tail-the-at-look] [tail-the-at-look] 16 kern 0 23
+// CHECK-NEXT: 120 -1 2 | 120 -1 2
+// CHECK-NEXT: 15 54321 1 1 1 1 14
+
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+// The primes below n, by the sieve of Eratosthenes.
+constexpr std::vector<int32_t> primes_below(int32_t n) {
+    std::vector<uint8_t> composite{size_t(n), uint8_t(0)};
+    std::vector<int32_t> found;
+    for (int32_t i = 2; i < n; ++i) {
+        if (composite[size_t(i)] == 0) {
+            found.push_back(i);
+            for (int32_t j = i * i; j < n; j += i) {
+                composite[size_t(j)] = 1;
+            }
+        }
+    }
+    return found;
+}
+// The vector itself cannot outlive the computation; what is taken from it
+// can.
+constexpr size_t prime_count = primes_below(1000).size();
+constexpr int32_t largest_prime = primes_below(1000).back();
+
+constexpr std::array<int32_t, 10> squares = [] {
+    std::array<int32_t, 10> t{};
+    for (size_t i = 0; i < t.size(); ++i) {
+        t[i] = int32_t(i * i);
+    }
+    return t;
+}();
+
+// The five smallest of some numbers.
+constexpr std::array<int32_t, 5> smallest() {
+    std::vector<int32_t> v;
+    uint32_t x = 7;
+    for (int32_t i = 0; i < 200; ++i) {
+        x = x * 1103515245 + 12345;
+        v.push_back(int32_t((x >> 16) % 1000));
+    }
+    std::sort(v);
+    std::array<int32_t, 5> out{};
+    for (size_t i = 0; i < out.size(); ++i) {
+        out[i] = v[i];
+    }
+    return out;
+}
+constexpr std::array<int32_t, 5> lowest = smallest();
+
+struct Entry {
+    int32_t key;
+    int32_t order;
+};
+// Sorted by key; equal keys keep their order.
+constexpr std::array<Entry, 5> by_key() {
+    std::vector<Entry> v = {Entry{2, 3}, Entry{0, 2}, Entry{1, 0}, Entry{0, 7}, Entry{1, 5}};
+    std::stable_sort(v, std::less{}, [](const Entry& e) { return e.key; });
+    std::array<Entry, 5> out{};
+    for (size_t i = 0; i < out.size(); ++i) {
+        out[i] = v[i];
+    }
+    return out;
+}
+constexpr std::array<Entry, 5> keyed = by_key();
+constexpr bool sorted_stably() {
+    std::vector<Entry> v;
+    for (int32_t i = 0; i < 60; ++i) {
+        v.push_back(Entry{(i * 7) % 4, i});
+    }
+    std::stable_sort(v, std::less{}, [](const Entry& e) { return e.key; });
+    for (size_t i = 1; i < v.size(); ++i) {
+        if (v[i - 1].key > v[i].key ||
+            (v[i - 1].key == v[i].key && v[i - 1].order > v[i].order)) {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(sorted_stably());
+
+// The words of a sentence, last first, joined with '-'.
+constexpr std::string reversed_words(std::string_view sentence) {
+    std::vector<std::string> words;
+    std::string word;
+    for (char c : sentence) {
+        if (c == ' ') {
+            if (!word.empty()) {
+                words.push_back(std::move(word));
+                word = std::string{};
+            }
+        } else {
+            word.push_back(c);
+        }
+    }
+    if (!word.empty()) {
+        words.push_back(std::move(word));
+    }
+    std::reverse(words);
+    std::string out;
+    for (const std::string& w : words) {
+        if (!out.empty()) {
+            out += '-';
+        }
+        out += w;
+    }
+    return out;
+}
+constexpr std::string_view sentence = "look  at the tail";
+// 16 characters: it fits in the object, so it can be a constant.
+constexpr std::string joined = reversed_words(sentence);
+constexpr std::string name = std::string{"ke"} + "rn";
+constexpr std::string nothing;
+constexpr std::string longest = "abcdefghijklmnopqrstuvw";
+
+// A number, or why not.
+constexpr std::expected<int32_t, std::string_view> parse(std::string_view text) {
+    if (text.empty()) {
+        return std::unexpected{std::string_view{"empty"}};
+    }
+    int32_t n = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') {
+            return std::unexpected{std::string_view{"not a digit"}};
+        }
+        n = n * 10 + (int32_t(c) - 48);
+    }
+    return n;
+}
+constexpr int32_t parsed(std::string_view text) {
+    std::expected<int32_t, std::string_view> r = parse(text);
+    if (r.has_value()) {
+        return *r;
+    }
+    return r.error() == std::string_view{"empty"} ? -2 : -1;
+}
+constexpr int32_t p1 = parsed("120");
+constexpr int32_t p2 = parsed("12x");
+constexpr std::optional<int32_t> p3 = parse("").error().size() == 5
+                                          ? std::optional<int32_t>{2}
+                                          : std::optional<int32_t>{};
+
+struct Node {
+    int32_t value;
+    std::unique_ptr<Node> next;
+};
+constexpr int32_t list_sum() {
+    std::unique_ptr<Node> head;
+    for (int32_t i = 1; i <= 5; ++i) {
+        head = std::make_unique<Node>(i, std::move(head));
+    }
+    int32_t sum = 0;
+    for (Node* p = head.get(); p != nullptr; p = p->next.get()) {
+        sum += p->value;
+    }
+    return sum;
+}
+constexpr int32_t digits_of_list() {
+    std::unique_ptr<Node> head;
+    for (int32_t i = 1; i <= 5; ++i) {
+        head = std::make_unique<Node>(i, std::move(head));
+    }
+    int32_t n = 0;
+    for (Node* p = head.get(); p != nullptr; p = p->next.get()) {
+        n = n * 10 + p->value;
+    }
+    return n;
+}
+
+constexpr bool compares() {
+    std::string a = "apple";
+    std::string b = "banana";
+    std::pair<int32_t, std::string_view> p = std::make_pair(1, std::string_view{"x"});
+    return (a <=> b) == std::strong_ordering::less && std::is_lt(a <=> b) &&
+           p.first == 1 && std::min(3, 4) == 3;
+}
+constexpr bool spans() {
+    std::vector<int32_t> v = {1, 2, 3, 4, 5, 6};
+    std::span<int32_t> s = v;
+    s.last(2)[0] = 50;
+    return std::fold_left(s.first(5), 0, [](int32_t x, int32_t y) { return x + y; }) == 60;
+}
+constexpr bool optionals() {
+    std::optional<std::string> o;
+    o.emplace("a string long enough to be on the heap");
+    std::optional<std::string> copy = o;
+    copy->append("!");
+    return copy->size() == o->size() + 1 &&
+           o.transform([](const std::string& s) { return s.size(); }).value() == 38;
+}
+constexpr std::vector<int32_t> empty_vector;
+
+int32_t main() {
+    printf(c"%d %d %d %d\n", int32_t(prime_count), largest_prime,
+           int32_t(primes_below(1000).size()), primes_below(1000).back());
+    for (size_t i = 0; i < squares.size(); ++i) {
+        printf(i == 0 ? c"%d" : c" %d", squares[i]);
+    }
+    printf(c"\n");
+    std::array<int32_t, 5> now = smallest();
+    printf(c"%d %d %d %d %d | %d %d %d %d %d\n", lowest[0], lowest[1], lowest[2],
+           lowest[3], lowest[4], now[0], now[1], now[2], now[3], now[4]);
+    for (const Entry& e : keyed) {
+        printf(c"%d:%d ", e.key, e.order);
+    }
+    printf(c"| %d\n", int32_t(sorted_stably()));
+    std::string again = reversed_words(sentence);
+    printf(c"[%s] [%s] %d %s %d %d\n", joined.c_str(), again.c_str(), int32_t(joined.size()),
+           name.c_str(), int32_t(nothing.size()), int32_t(longest.size()));
+    printf(c"%d %d %d | %d %d %d\n", p1, p2, *p3, parsed("120"), parsed("12x"),
+           parse("").error().size() == 5 ? 2 : 0);
+    printf(c"%d %d %d %d %d %d %d\n", list_sum(), digits_of_list(), int32_t(compares()),
+           int32_t(spans()), int32_t(optionals()), int32_t(empty_vector.empty()),
+           squares[1] + int32_t(joined.size()) - 3);
+    return 0;
+}

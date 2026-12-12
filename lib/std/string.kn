@@ -2,14 +2,15 @@
 // behind them so that c_str() costs nothing.
 //
 // An object is 24 bytes and holds strings of up to 23 characters in
-// itself; longer ones are in a block on the heap. Which of the two it is
-// is in the last byte, the top byte of the third member (this is for
-// little-endian machines, the only ones Kern compiles for):
+// itself; longer ones are in a block on the heap. The two forms are the
+// two members of a union, and which of them it is is in the last byte,
+// the top byte of the capacity (this is for little-endian machines, the
+// only ones Kern compiles for):
 //
-//   in the object   bytes 0..22  the characters and their '\0'
-//                   byte 23      23 - size; at size 23 it is the '\0'
-//   on the heap     data_, size_, and the capacity in cap_ with its top
-//                   bit set
+//   in the object   local[0..22]  the characters and their '\0'
+//                   local[23]     23 - size; at size 23 it is the '\0'
+//   on the heap     heap.data, heap.size, and the capacity in heap.cap
+//                   with its top bit set
 //
 // This is the layout of folly's fbstring. libc++ has the same 24 bytes
 // with room for 22 characters; libstdc++ keeps a pointer to the
@@ -17,11 +18,27 @@
 // and pays with 32 bytes, 15 characters and a move that has to patch the
 // pointer.
 //
-// The characters in the object are read and written through a char*,
-// which may overlap any object (spec §11).
+// The program reads that byte through a char*, which may overlap any
+// object (spec §11), whichever member is there. While compiling (spec
+// §10) memory holds objects, not bytes, and std::is_within_lifetime says
+// which member it is. So a short string is in the object then too, and
+// can be a constant: "constexpr std::string name = "Kern";".
 //
 // What differs from C++: operator[], front, back and pop_back check
 // (spec §4.5), and find gives an optional position instead of npos.
+
+// The two forms of a string (above).
+struct string_heap_ {
+    char* data;
+    size_t size;
+    size_t cap;
+};
+union string_rep_ {
+    string_heap_ heap;
+    array<char, 24> local;
+    /// The empty string in the object.
+    constexpr string_rep_() : local{} { local.unchecked(23) = char(23); }
+};
 
 export class string {
 public:
@@ -30,16 +47,16 @@ public:
     using size_type = size_t;
     using iterator = char*;
     using const_iterator = const char*;
-    string() {}
-    implicit string(string_view text) { build(text.data(), text.size()); }
+    constexpr string() {}
+    implicit constexpr string(string_view text) { build(text.data(), text.size()); }
     /// A C string, up to its '\0'.
-    implicit string(const char* text) {
+    implicit constexpr string(const char* text) {
         string_view all = text;
         build(all.data(), all.size());
     }
-    string(size_t count, char c) {
+    constexpr string(size_t count, char c) {
         if (count > 23) {
-            adopt(std::allocate<char>(count + 1), count, count);
+            adopt(new_block(count + 1), count, count);
         }
         char* to = data();
         for (size_t i = 0; i < count; i += 1) {
@@ -48,94 +65,93 @@ public:
         set_size(count);
     }
     /// "string s = {'a', 'b'};"
-    string(initializer_list<char> chars) { build(chars.begin(), chars.size()); }
-    string(const string& other) { build(other.data(), other.size()); }
-    string(string&& other)
-        : data_{other.data_}, size_{other.size_}, cap_{other.cap_} {
-        other.forget();
-    }
-    ~string() { release(); }
+    constexpr string(initializer_list<char> chars) { build(chars.begin(), chars.size()); }
+    constexpr string(const string& other) { build(other.data(), other.size()); }
+    constexpr string(string&& other) : rep_{other.rep_} { other.forget(); }
+    constexpr ~string() { release(); }
 
-    string& operator=(const string& other) {
+    constexpr string& operator=(const string& other) {
         if (this != &other) {
             assign(other.data(), other.size());
         }
         return *this;
     }
-    string& operator=(string&& other) {
+    constexpr string& operator=(string&& other) {
         if (this != &other) {
             release();
-            data_ = other.data_;
-            size_ = other.size_;
-            cap_ = other.cap_;
+            rep_ = other.rep_;
             other.forget();
         }
         return *this;
     }
     /// "s = "text";" without a string in between. The characters may be
     /// this string's own.
-    string& operator=(string_view text) {
+    constexpr string& operator=(string_view text) {
         assign(text.data(), text.size());
         return *this;
     }
 
-    size_t size() const { return is_long() ? size_ : 23 - (cap_ >> 56); }
-    size_t length() const { return size(); }
-    bool empty() const { return size() == 0; }
+    constexpr size_t size() const {
+        return is_long() ? rep_.heap.size : 23 - size_t(uint8_t(rep_.local.unchecked(23)));
+    }
+    constexpr size_t length() const { return size(); }
+    constexpr bool empty() const { return size() == 0; }
     /// How many characters fit before the next allocation.
-    size_t capacity() const { return is_long() ? cap_ & 0x7fffffffffffffff : 23; }
-    char* data() { return is_long() ? data_ : reinterpret_cast<char*>(this); }
-    const char* data() const {
-        return is_long() ? data_ : reinterpret_cast<const char*>(this);
+    constexpr size_t capacity() const {
+        return is_long() ? rep_.heap.cap & 0x7fffffffffffffff : 23;
+    }
+    constexpr char* data() { return is_long() ? rep_.heap.data : rep_.local.data(); }
+    constexpr const char* data() const {
+        return is_long() ? rep_.heap.data : rep_.local.data();
     }
     /// The characters with a '\0' behind them, for C.
-    const char* c_str() const { return data(); }
-    implicit operator string_view() const { return string_view{data(), size()}; }
+    constexpr const char* c_str() const { return data(); }
+    implicit constexpr operator string_view() const { return string_view{data(), size()}; }
 
-    char& operator[](size_t i) {
+    constexpr char& operator[](size_t i) {
         if (i >= size()) {
             fail_index(c"std::string", i, size());
         }
         return data()[i];
     }
-    const char& operator[](size_t i) const {
+    constexpr const char& operator[](size_t i) const {
         if (i >= size()) {
             fail_index(c"std::string", i, size());
         }
         return data()[i];
     }
-    char& unchecked(size_t i) { return data()[i]; }
-    const char& unchecked(size_t i) const { return data()[i]; }
-    char& front() {
+    constexpr char& unchecked(size_t i) { return data()[i]; }
+    constexpr const char& unchecked(size_t i) const { return data()[i]; }
+    constexpr char& front() {
         if (empty()) {
             fail_empty(c"std::string", c"front");
         }
         return data()[0];
     }
-    const char& front() const {
+    constexpr const char& front() const {
         if (empty()) {
             fail_empty(c"std::string", c"front");
         }
         return data()[0];
     }
-    char& back() {
+    constexpr char& back() {
         if (empty()) {
             fail_empty(c"std::string", c"back");
         }
         return data()[size() - 1];
     }
-    const char& back() const {
+    constexpr const char& back() const {
         if (empty()) {
             fail_empty(c"std::string", c"back");
         }
         return data()[size() - 1];
     }
-    char* begin() { return data(); }
-    char* end() { return data() + size(); }
-    const char* begin() const { return data(); }
-    const char* end() const { return data() + size(); }
+    constexpr char* begin() { return data(); }
+    constexpr char* end() { return data() + size(); }
+    constexpr const char* begin() const { return data(); }
+    constexpr const char* end() const { return data() + size(); }
 
-    void push_back(char c) {
+    constexpr void push_back(char c) {
         size_t old = size();
         if (old == capacity()) {
             regrow(grown(old + 1));
@@ -143,14 +159,14 @@ public:
         data()[old] = c;
         set_size(old + 1);
     }
-    void pop_back() {
+    constexpr void pop_back() {
         if (empty()) {
             fail_empty(c"std::string", c"pop_back");
         }
         set_size(size() - 1);
     }
     /// The characters may be this string's own: "s += s;".
-    string& append(string_view text) {
+    constexpr string& append(string_view text) {
         size_t old = size();
         size_t count = text.size();
         if (count == 0) {
@@ -159,30 +175,30 @@ public:
         if (old + count > capacity()) {
             // The new block is filled before the old one goes.
             size_t wider = grown(old + count);
-            char* fresh = std::allocate<char>(wider + 1);
-            memcpy(fresh, data(), old);
-            memcpy(fresh + old, text.data(), count);
+            char* fresh = new_block(wider + 1);
+            copy_chars(fresh, data(), old);
+            copy_chars(fresh + old, text.data(), count);
             release();
             adopt(fresh, old + count, wider);
         } else {
-            memmove(data() + old, text.data(), count);
+            move_chars(data() + old, text.data(), count);
         }
         set_size(old + count);
         return *this;
     }
-    string& operator+=(string_view text) { return append(text); }
-    string& operator+=(char c) {
+    constexpr string& operator+=(string_view text) { return append(text); }
+    constexpr string& operator+=(char c) {
         push_back(c);
         return *this;
     }
     /// Puts text in front of the character at pos; pos == size() appends.
-    string& insert(size_t pos, string_view text) {
+    constexpr string& insert(size_t pos, string_view text) {
         size_t old = size();
         if (pos > old) {
             fail_index(c"std::string::insert", pos, old);
         }
         // Moving the tail would move the characters to insert.
-        if (text.data() >= data() && text.data() <= data() + old) {
+        if (points_into(text.data(), data(), old)) {
             string copy = text;
             return insert(pos, string_view{copy.data(), copy.size()});
         }
@@ -191,15 +207,13 @@ public:
             regrow(grown(old + count));
         }
         char* at = data() + pos;
-        memmove(at + count, at, old - pos);
-        if (count != 0) {
-            memcpy(at, text.data(), count);
-        }
+        move_chars(at + count, at, old - pos);
+        copy_chars(at, text.data(), count);
         set_size(old + count);
         return *this;
     }
     /// Takes out count characters from pos on, or as many as there are.
-    string& erase(size_t pos, size_t count) {
+    constexpr string& erase(size_t pos, size_t count) {
         size_t old = size();
         if (pos > old) {
             fail_index(c"std::string::erase", pos, old);
@@ -207,18 +221,18 @@ public:
         if (count > old - pos) {
             count = old - pos;
         }
-        memmove(data() + pos, data() + pos + count, old - pos - count);
+        move_chars(data() + pos, data() + pos + count, old - pos - count);
         set_size(old - count);
         return *this;
     }
-    string& erase(size_t pos) { return erase(pos, size()); }
-    void clear() { set_size(0); }
-    void reserve(size_t wanted) {
+    constexpr string& erase(size_t pos) { return erase(pos, size()); }
+    constexpr void clear() { set_size(0); }
+    constexpr void reserve(size_t wanted) {
         if (wanted > capacity()) {
             regrow(wanted);
         }
     }
-    void resize(size_t count, char c) {
+    constexpr void resize(size_t count, char c) {
         size_t old = size();
         if (count > capacity()) {
             regrow(grown(count));
@@ -229,153 +243,206 @@ public:
         }
         set_size(count);
     }
-    void resize(size_t count) { resize(count, '\0'); }
-    void swap(string& other) {
+    constexpr void resize(size_t count) { resize(count, '\0'); }
+    constexpr void swap(string& other) {
         string held = std::move(other);
         other = std::move(*this);
         *this = std::move(held);
     }
 
-    string substr(size_t pos, size_t count) const {
+    constexpr string substr(size_t pos, size_t count) const {
         if (pos > size()) {
             fail_index(c"std::string::substr", pos, size());
         }
         return string{view().substr(pos, count)};
     }
-    string substr(size_t pos) const { return substr(pos, size()); }
+    constexpr string substr(size_t pos) const { return substr(pos, size()); }
 
-    bool starts_with(string_view prefix) const { return view().starts_with(prefix); }
-    bool ends_with(string_view suffix) const { return view().ends_with(suffix); }
-    bool contains(string_view what) const { return view().contains(what); }
-    bool contains(char c) const { return view().contains(c); }
-    optional<size_t> find(string_view what) const { return view().find(what); }
-    optional<size_t> find(string_view what, size_t from) const {
+    constexpr bool starts_with(string_view prefix) const { return view().starts_with(prefix); }
+    constexpr bool ends_with(string_view suffix) const { return view().ends_with(suffix); }
+    constexpr bool contains(string_view what) const { return view().contains(what); }
+    constexpr bool contains(char c) const { return view().contains(c); }
+    constexpr optional<size_t> find(string_view what) const { return view().find(what); }
+    constexpr optional<size_t> find(string_view what, size_t from) const {
         return view().find(what, from);
     }
-    optional<size_t> find(char c) const { return view().find(c); }
-    optional<size_t> find(char c, size_t from) const { return view().find(c, from); }
-    optional<size_t> rfind(char c) const { return view().rfind(c); }
+    constexpr optional<size_t> find(char c) const { return view().find(c); }
+    constexpr optional<size_t> find(char c, size_t from) const { return view().find(c, from); }
+    constexpr optional<size_t> rfind(char c) const { return view().rfind(c); }
 
     // Against a string_view, which a string and "text" both are or
     // become without copying a character.
-    bool operator==(string_view other) const { return view() == other; }
-    strong_ordering operator<=>(string_view other) const { return view() <=> other; }
+    constexpr bool operator==(string_view other) const { return view() == other; }
+    constexpr strong_ordering operator<=>(string_view other) const { return view() <=> other; }
 
 private:
-    bool is_long() const { return (cap_ >> 63) != 0; }
-    string_view view() const { return string_view{data(), size()}; }
+    constexpr bool is_long() const {
+        if consteval {
+            return std::is_within_lifetime(&rep_.heap);
+        }
+        return (uint8_t(reinterpret_cast<const char*>(this)[23]) & 0x80) != 0;
+    }
+    constexpr string_view view() const { return string_view{data(), size()}; }
 
     /// The size, and the '\0' behind the characters.
-    void set_size(size_t n) {
+    constexpr void set_size(size_t n) {
         if (is_long()) {
-            size_ = n;
+            rep_.heap.size = n;
         } else {
-            cap_ = (cap_ & 0x00ffffffffffffff) | ((23 - n) << 56);
+            rep_.local.unchecked(23) = char(uint8_t(23 - n));
         }
         data()[n] = '\0';
     }
     /// An empty string in the object, whatever the members held.
-    void forget() {
-        data_ = nullptr;
-        cap_ = size_t(23) << 56;
-    }
+    constexpr void forget() { rep_ = string_rep_{}; }
     /// Gives the block back, if there is one; the members are stale.
-    void release() {
+    constexpr void release() {
         if (is_long()) {
-            std::deallocate(data_, capacity() + 1);
+            std::deallocate(rep_.heap.data, capacity() + 1);
         }
     }
     /// A block of room + 1 characters, already filled.
-    void adopt(char* block, size_t count, size_t room) {
-        data_ = block;
-        size_ = count;
-        cap_ = room | (size_t(1) << 63);
+    constexpr void adopt(char* block, size_t count, size_t room) {
+        rep_.heap = string_heap_{block, count, room | (size_t(1) << 63)};
     }
     /// For a string that holds nothing yet.
-    void build(const char* from, size_t count) {
+    constexpr void build(const char* from, size_t count) {
         if (count > 23) {
-            adopt(std::allocate<char>(count + 1), count, count);
+            adopt(new_block(count + 1), count, count);
         }
-        if (count != 0) {
-            memcpy(data(), from, count);
-        }
+        copy_chars(data(), from, count);
         set_size(count);
     }
     /// The characters at 'from' may be this string's own.
-    void assign(const char* from, size_t count) {
+    constexpr void assign(const char* from, size_t count) {
         if (count > capacity()) {
-            char* fresh = std::allocate<char>(count + 1);
-            memcpy(fresh, from, count);
+            char* fresh = new_block(count + 1);
+            copy_chars(fresh, from, count);
             release();
             adopt(fresh, count, count);
-        } else if (count != 0) {
-            memmove(data(), from, count);
+        } else {
+            move_chars(data(), from, count);
         }
         set_size(count);
     }
-    size_t grown(size_t needed) const {
+    constexpr size_t grown(size_t needed) const {
         size_t twice = capacity() * 2;
         return twice > needed ? twice : needed;
     }
     /// Moves the characters to a block with room for more.
-    void regrow(size_t room) {
+    constexpr void regrow(size_t room) {
         size_t count = size();
-        char* fresh = std::allocate<char>(room + 1);
-        memcpy(fresh, data(), count + 1);
+        char* fresh = new_block(room + 1);
+        copy_chars(fresh, data(), count + 1);
         release();
         adopt(fresh, count, room);
     }
+    /// A block for n characters. While compiling, they are created, as
+    /// characters have to be before they are written (spec §10).
+    static constexpr char* new_block(size_t n) {
+        char* block = std::allocate<char>(n);
+        if consteval {
+            for (size_t i = 0; i < n; i += 1) {
+                std::construct_at(block + i, '\0');
+            }
+        }
+        return block;
+    }
 
-    char* data_ = nullptr;
-    size_t size_ = 0;
-    size_t cap_ = size_t(23) << 56;
+    string_rep_ rep_;
 };
+
+// memcpy and memmove of characters. While compiling they go one at a
+// time, and memmove through a block of its own: which of two addresses
+// is lower can only be asked of addresses in the same object then.
+constexpr void copy_chars(char* to, const char* from, size_t count) {
+    if consteval {
+        for (size_t i = 0; i < count; i += 1) {
+            to[i] = from[i];
+        }
+    } else {
+        if (count != 0) {
+            memcpy(to, from, count);
+        }
+    }
+}
+constexpr void move_chars(char* to, const char* from, size_t count) {
+    if (count == 0) {
+        return;
+    }
+    if consteval {
+        char* held = std::allocate<char>(count);
+        for (size_t i = 0; i < count; i += 1) {
+            std::construct_at(held + i, from[i]);
+        }
+        for (size_t i = 0; i < count; i += 1) {
+            to[i] = held[i];
+        }
+        std::deallocate(held, count);
+    } else {
+        memmove(to, from, count);
+    }
+}
+/// Whether p is one of the count + 1 addresses from first on. While
+/// compiling only == can be asked of addresses in different objects.
+constexpr bool points_into(const char* p, const char* first, size_t count) {
+    if consteval {
+        for (size_t i = 0; i <= count; i += 1) {
+            if (p == first + i) {
+                return true;
+            }
+        }
+        return false;
+    } else {
+        return p >= first && p <= first + count;
+    }
+}
 
 // "a + b" makes a new string; from a string that is going away it takes
 // the block over.
-export string operator+(const string& a, const string& b) {
+export constexpr string operator+(const string& a, const string& b) {
     string result;
     result.reserve(a.size() + b.size());
     result.append(a);
     result.append(b);
     return result;
 }
-export string operator+(const string& a, string_view b) {
+export constexpr string operator+(const string& a, string_view b) {
     string result;
     result.reserve(a.size() + b.size());
     result.append(a);
     result.append(b);
     return result;
 }
-export string operator+(string_view a, const string& b) {
+export constexpr string operator+(string_view a, const string& b) {
     string result;
     result.reserve(a.size() + b.size());
     result.append(a);
     result.append(b);
     return result;
 }
-export string operator+(const string& a, char b) {
+export constexpr string operator+(const string& a, char b) {
     string result;
     result.reserve(a.size() + 1);
     result.append(a);
     result.push_back(b);
     return result;
 }
-export string operator+(string&& a, const string& b) {
+export constexpr string operator+(string&& a, const string& b) {
     a.append(b);
     return std::move(a);
 }
-export string operator+(string&& a, string_view b) {
+export constexpr string operator+(string&& a, string_view b) {
     a.append(b);
     return std::move(a);
 }
-export string operator+(string&& a, char b) {
+export constexpr string operator+(string&& a, char b) {
     a.push_back(b);
     return std::move(a);
 }
 
 /// The number in decimal.
-export string to_string(uint64_t n) {
+export constexpr string to_string(uint64_t n) {
     string digits;
     while (true) {
         digits.push_back(char(uint8_t(48 + n % 10)));
@@ -393,7 +460,7 @@ export string to_string(uint64_t n) {
     }
     return digits;
 }
-export string to_string(int64_t n) {
+export constexpr string to_string(int64_t n) {
     if (n >= 0) {
         return to_string(uint64_t(n));
     }
@@ -402,6 +469,6 @@ export string to_string(int64_t n) {
     result.append(to_string(~uint64_t(n) + 1));
     return result;
 }
-export string to_string(int32_t n) { return to_string(int64_t(n)); }
-export string to_string(uint32_t n) { return to_string(uint64_t(n)); }
-export string to_string(size_t n) { return to_string(uint64_t(n)); }
+export constexpr string to_string(int32_t n) { return to_string(int64_t(n)); }
+export constexpr string to_string(uint32_t n) { return to_string(uint64_t(n)); }
+export constexpr string to_string(size_t n) { return to_string(uint64_t(n)); }

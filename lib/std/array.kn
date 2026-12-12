@@ -28,71 +28,71 @@ public:
     // Naming the member gives the first element (FieldDecl::isArray).
     T elems_[N];
 
-    size_t size() const { return N; }
-    bool empty() const { return N == 0; }
+    constexpr size_t size() const { return N; }
+    constexpr bool empty() const { return N == 0; }
 
-    T* data() { return &elems_; }
-    const T* data() const { return &elems_; }
+    constexpr T* data() { return &elems_; }
+    constexpr const T* data() const { return &elems_; }
 
-    T& operator[](size_t i) {
+    constexpr T& operator[](size_t i) {
         if (i >= N) {
             fail_index(c"std::array", i, N);
         }
         return data()[i];
     }
-    const T& operator[](size_t i) const {
+    constexpr const T& operator[](size_t i) const {
         if (i >= N) {
             fail_index(c"std::array", i, N);
         }
         return data()[i];
     }
-    T& unchecked(size_t i) { return data()[i]; }
-    const T& unchecked(size_t i) const { return data()[i]; }
+    constexpr T& unchecked(size_t i) { return data()[i]; }
+    constexpr const T& unchecked(size_t i) const { return data()[i]; }
 
-    T& front() {
+    constexpr T& front() {
         if (N == 0) {
             fail_empty(c"std::array", c"front");
         }
         return data()[0];
     }
-    const T& front() const {
+    constexpr const T& front() const {
         if (N == 0) {
             fail_empty(c"std::array", c"front");
         }
         return data()[0];
     }
-    T& back() {
+    constexpr T& back() {
         if (N == 0) {
             fail_empty(c"std::array", c"back");
         }
         return data()[N - 1];
     }
-    const T& back() const {
+    constexpr const T& back() const {
         if (N == 0) {
             fail_empty(c"std::array", c"back");
         }
         return data()[N - 1];
     }
 
-    T* begin() { return data(); }
-    T* end() { return data() + N; }
-    const T* begin() const { return data(); }
-    const T* end() const { return data() + N; }
+    constexpr T* begin() { return data(); }
+    constexpr T* end() { return data() + N; }
+    constexpr const T* begin() const { return data(); }
+    constexpr const T* end() const { return data() + N; }
 
     /// Every element becomes a copy of value.
-    void fill(const T& value) {
+    constexpr void fill(const T& value) {
         for (size_t i = 0; i < N; ++i) {
             data()[i] = value;
         }
     }
 
-    void swap(array& other) {
+    constexpr void swap(array& other) {
         for (size_t i = 0; i < N; ++i) {
             std::swap(data()[i], other.data()[i]);
         }
     }
 
-    bool operator==(const array& other) const requires equality_comparable<T> {
+    constexpr bool operator==(const array& other) const requires equality_comparable<T> {
         for (size_t i = 0; i < N; ++i) {
             if (!(data()[i] == other.data()[i])) {
                 return false;

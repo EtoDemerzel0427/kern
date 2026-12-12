@@ -1,0 +1,61 @@
+// The standard library while compiling (spec §10): where the program
+// would stop with a message (an index out of range, value() of an empty
+// optional, std::panic), the error is that message, with the calls it was
+// made in. For the same C++, clang and gcc say that a function that is not
+// constexpr was called (__throw_bad_optional_access,
+// __glibcxx_assert_fail), or clang with libc++ that an element past the
+// end was named. Memory from std::allocate cannot outlive the computation, so a
+// vector that holds elements, or a string too long to be in the object,
+// cannot be a constant, as in C++.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+import std;
+
+constexpr int32_t out_of_range() {
+    std::vector<int32_t> v = {1, 2, 3};
+    return v[5];
+}
+static_assert(out_of_range() == 0);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it stops the program: std::vector: index 5 is out of range, the size is 3
+// CHECK-DAG: vector.kn:{{[0-9]+}}:{{[0-9]+}}: note: in the call 'fail_index(c"std::vector", 5, 3)'
+// CHECK-DAG: :[[@LINE-5]]:12: note: in the call 'vector::operator[](5)'
+// CHECK-DAG: :[[@LINE-4]]:15: note: in the call 'out_of_range()'
+
+constexpr int32_t empty_value() {
+    std::optional<int32_t> o;
+    return o.value();
+}
+static_assert(empty_value() == 0);
+// CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it stops the program: std::optional: value() of an optional that is empty
+// CHECK-DAG: :[[@LINE-4]]:12: note: in the call 'optional::value()'
+
+constexpr char last() {
+    std::string s;
+    return s.back();
+}
+constexpr char no_last = last();
+// CHECK-DAG: :[[@LINE-1]]:26: error: the value of 'no_last' has to be a constant, and computing it stops the program: std::string: back() of an empty container
+// CHECK-DAG: :[[@LINE-4]]:12: note: in the call 'string::back()'
+
+constexpr int32_t checked(int32_t x) {
+    if (x < 0) {
+        std::panic(c"negative input");
+    }
+    return x;
+}
+enum class Level { Low = checked(1), Bad = checked(-1) };
+// CHECK-DAG: :[[@LINE-1]]:44: error: the value of a name of an enum has to be a constant, and computing it panics: negative input
+// CHECK-DAG: :[[@LINE-6]]:9: note: the computation stops here
+// CHECK-DAG: :[[@LINE-3]]:44: note: in the call 'checked(-1)'
+
+constexpr std::vector<int32_t> kept = {1, 2};
+// CHECK-DAG: :[[@LINE-1]]:39: error: the value of 'kept' has to be a constant, and computing it allocates memory and does not free it
+// CHECK-DAG: vector.kn:{{[0-9]+}}:{{[0-9]+}}: note: the memory is allocated here
+constexpr std::string too_long = "twenty-four characters!!";
+// CHECK-DAG: :[[@LINE-1]]:34: error: the value of 'too_long' has to be a constant, and computing it allocates memory and does not free it
+// CHECK-DAG: string.kn:{{[0-9]+}}:{{[0-9]+}}: note: the memory is allocated here
+// Up to 23 characters, it is in the object.
+constexpr std::string fits = "twenty-three characters";
+static_assert(fits.size() == 23);
+
+int32_t main() { return 0; }

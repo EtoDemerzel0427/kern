@@ -3298,6 +3298,8 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   llvm::SaveAndRestore<FunctionDecl *> InFunction(CurFunction, F);
   llvm::SaveAndRestore<unsigned> Loops(LoopDepth, 0);
   llvm::SaveAndRestore<unsigned> Switches(SwitchDepth, 0);
+  // Its code runs in the program too, whatever asked for it.
+  llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
   auto OuterPacks = std::move(PackIndices);
   PackIndices.clear();
   llvm::scope_exit RestorePacks(
@@ -4166,6 +4168,8 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
     llvm::SaveAndRestore<bool> Can(CanWait, CouldWait);
     llvm::SaveAndRestore<std::vector<HeldDiag> *> Hold(Held, OuterHeld);
     llvm::SaveAndRestore<unsigned> Value(CheckingValue, CheckingValue + 1);
+    llvm::SaveAndRestore<unsigned> Compiling(CompileTimeOnly,
+                                             CompileTimeOnly + 1);
     unsigned Before = Diags.getNumErrors();
     if (!V->isConstexpr() && !V->isConstinit()) {
       // Spec §3.3: no code runs before main, so that the order in which
@@ -4259,7 +4263,11 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
 
 void Sema::checkStaticAssert(StaticAssertStmt *A) {
   unsigned Before = Diags.getNumErrors();
-  checkCondition(A->getCond());
+  {
+    llvm::SaveAndRestore<unsigned> Compiling(CompileTimeOnly,
+                                             CompileTimeOnly + 1);
+    checkCondition(A->getCond());
+  }
   if (Diags.getNumErrors() != Before)
     return;
   HarmlessRAII Harmless(*this);
@@ -4305,6 +4313,9 @@ void Sema::checkLocalVar(VarDecl *V) {
     VarDecl *V;
     ~DeclareOnExit() { S.declare(V); }
   } DeclareLast{*this, V};
+  // A constexpr variable's value is computed while compiling.
+  llvm::SaveAndRestore<unsigned> Compiling(
+      CompileTimeOnly, CompileTimeOnly + (V->isConstexpr() ? 1 : 0));
   // The parser reported what is wrong with it; what it is initialized with
   // may have errors of its own.
   if (V->isInvalid()) {
@@ -4833,7 +4844,8 @@ void Sema::checkStmt(Stmt *S) {
     ScopeRAII IfScope(*this);
     if (If->getInit())
       checkStmt(If->getInit());
-    checkCondition(If->getCond());
+    if (!If->isConsteval())
+      checkCondition(If->getCond());
 
     // "if constexpr": the branch that is not taken is no part of the
     // function. In an instantiation it is not checked either, which is
@@ -4850,14 +4862,22 @@ void Sema::checkStmt(Stmt *S) {
           (Cond->getBoolValue() ? CheckElse : CheckThen) = false;
       }
     }
-    if (CheckThen) {
-      ScopeRAII ThenScope(*this);
-      checkStmt(If->getThen());
-    }
-    if (If->getElse() && CheckElse) {
-      ScopeRAII ElseScope(*this);
-      checkStmt(If->getElse());
-    }
+    // The branch of "if consteval" that runs while compiling.
+    auto Branch = [&](bool Then) {
+      bool Compiling =
+          (If->getIfKind() == IfStmt::IfKind::Consteval && Then) ||
+          (If->getIfKind() == IfStmt::IfKind::NotConsteval && !Then);
+      if (Compiling)
+        CompileTimeBranches.push_back(Body);
+      ScopeRAII BranchScope(*this);
+      checkStmt(Then ? If->getThen() : If->getElse());
+      if (Compiling)
+        CompileTimeBranches.pop_back();
+    };
+    if (CheckThen)
+      Branch(true);
+    if (If->getElse() && CheckElse)
+      Branch(false);
     return;
   }
 

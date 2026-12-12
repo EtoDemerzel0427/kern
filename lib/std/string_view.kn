@@ -9,6 +9,24 @@
 
 extern "C" int32_t memcmp(const void* a, const void* b, size_t n);
 
+/// memcmp of n characters: below zero, zero or above zero as the first
+/// that differs is lower in a, the same or higher, as unsigned bytes.
+/// While compiling (spec §10) the characters are compared one at a time.
+constexpr int32_t compare_chars(const char* a, const char* b, size_t n) {
+    if consteval {
+        for (size_t i = 0; i < n; i += 1) {
+            uint8_t x = uint8_t(a[i]);
+            uint8_t y = uint8_t(b[i]);
+            if (x != y) {
+                return x < y ? -1 : 1;
+            }
+        }
+        return 0;
+    } else {
+        return n == 0 ? 0 : memcmp(a, b, n);
+    }
+}
+
 export class string_view {
 public:
     /// The member types C++ code expects of it.
@@ -16,53 +34,53 @@ public:
     using size_type = size_t;
     using iterator = const char*;
     using const_iterator = const char*;
-    string_view() {}
-    string_view(const char* data, size_t size) : data_{data}, size_{size} {}
+    constexpr string_view() {}
+    constexpr string_view(const char* data, size_t size) : data_{data}, size_{size} {}
     /// A C string, up to its '\0': "std::string_view name = argv[1];".
-    implicit string_view(const char* text) : data_{text} {
+    implicit constexpr string_view(const char* text) : data_{text} {
         while (text[size_] != '\0') {
             size_ += 1;
         }
     }
 
-    size_t size() const { return size_; }
-    size_t length() const { return size_; }
-    bool empty() const { return size_ == 0; }
-    const char* data() const { return data_; }
+    constexpr size_t size() const { return size_; }
+    constexpr size_t length() const { return size_; }
+    constexpr bool empty() const { return size_ == 0; }
+    constexpr const char* data() const { return data_; }
 
     // Checked, like every operator[] of the library (spec §4.5).
-    const char& operator[](size_t i) const {
+    constexpr const char& operator[](size_t i) const {
         if (i >= size_) {
             fail_index(c"std::string_view", i, size_);
         }
         return data_[i];
     }
-    const char& unchecked(size_t i) const { return data_[i]; }
-    const char& front() const {
+    constexpr const char& unchecked(size_t i) const { return data_[i]; }
+    constexpr const char& front() const {
         if (size_ == 0) {
             fail_empty(c"std::string_view", c"front");
         }
         return data_[0];
     }
-    const char& back() const {
+    constexpr const char& back() const {
         if (size_ == 0) {
             fail_empty(c"std::string_view", c"back");
         }
         return data_[size_ - 1];
     }
-    const char* begin() const { return data_; }
-    const char* end() const { return data_ + size_; }
+    constexpr const char* begin() const { return data_; }
+    constexpr const char* end() const { return data_ + size_; }
 
-    bool operator==(const string_view& other) const {
+    constexpr bool operator==(const string_view& other) const {
         return size_ == other.size_ &&
-               (size_ == 0 || memcmp(data_, other.data_, size_) == 0);
+               compare_chars(data_, other.data_, size_) == 0;
     }
     /// By the bytes, as unsigned numbers, and then the shorter one first:
     /// the order of a dictionary for ASCII, and of code points for UTF-8.
-    strong_ordering operator<=>(const string_view& other) const {
+    constexpr strong_ordering operator<=>(const string_view& other) const {
         size_t common = size_ < other.size_ ? size_ : other.size_;
         if (common != 0) {
-            int32_t c = memcmp(data_, other.data_, common);
+            int32_t c = compare_chars(data_, other.data_, common);
             if (c != 0) {
                 return c < 0 ? strong_ordering::less : strong_ordering::greater;
             }
@@ -72,53 +90,53 @@ public:
 
     /// The count characters from pos on, or as many as there are. A pos
     /// behind the end stops the program.
-    string_view substr(size_t pos, size_t count) const {
+    constexpr string_view substr(size_t pos, size_t count) const {
         if (pos > size_) {
             fail_index(c"std::string_view::substr", pos, size_);
         }
         size_t rest = size_ - pos;
         return string_view{data_ + pos, count < rest ? count : rest};
     }
-    string_view substr(size_t pos) const { return substr(pos, size_); }
-    void remove_prefix(size_t n) {
+    constexpr string_view substr(size_t pos) const { return substr(pos, size_); }
+    constexpr void remove_prefix(size_t n) {
         if (n > size_) {
             fail_index(c"std::string_view::remove_prefix", n, size_);
         }
         data_ += n;
         size_ -= n;
     }
-    void remove_suffix(size_t n) {
+    constexpr void remove_suffix(size_t n) {
         if (n > size_) {
             fail_index(c"std::string_view::remove_suffix", n, size_);
         }
         size_ -= n;
     }
 
-    bool starts_with(string_view prefix) const {
+    constexpr bool starts_with(string_view prefix) const {
         return size_ >= prefix.size_ && substr(0, prefix.size_) == prefix;
     }
-    bool ends_with(string_view suffix) const {
+    constexpr bool ends_with(string_view suffix) const {
         return size_ >= suffix.size_ && substr(size_ - suffix.size_) == suffix;
     }
-    bool contains(string_view what) const { return find(what).has_value(); }
-    bool contains(char c) const { return find(c).has_value(); }
+    constexpr bool contains(string_view what) const { return find(what).has_value(); }
+    constexpr bool contains(char c) const { return find(c).has_value(); }
 
     /// Where 'what' first is at or after 'from', if anywhere. C++ answers
     /// with a position or the constant npos; forgetting to compare with
     /// npos is then an index far out of range.
-    optional<size_t> find(string_view what, size_t from) const {
+    constexpr optional<size_t> find(string_view what, size_t from) const {
         if (what.size_ > size_) {
             return nullopt;
         }
         for (size_t i = from; i <= size_ - what.size_; i += 1) {
-            if (what.size_ == 0 || memcmp(data_ + i, what.data_, what.size_) == 0) {
+            if (compare_chars(data_ + i, what.data_, what.size_) == 0) {
                 return i;
             }
         }
         return nullopt;
     }
-    optional<size_t> find(string_view what) const { return find(what, 0); }
-    optional<size_t> find(char c, size_t from) const {
+    constexpr optional<size_t> find(string_view what) const { return find(what, 0); }
+    constexpr optional<size_t> find(char c, size_t from) const {
         for (size_t i = from; i < size_; i += 1) {
             if (data_[i] == c) {
                 return i;
@@ -126,9 +144,9 @@ public:
         }
         return nullopt;
     }
-    optional<size_t> find(char c) const { return find(c, 0); }
+    constexpr optional<size_t> find(char c) const { return find(c, 0); }
     /// The last place 'c' is.
-    optional<size_t> rfind(char c) const {
+    constexpr optional<size_t> rfind(char c) const {
         for (size_t i = size_; i != 0; i -= 1) {
             if (data_[i - 1] == c) {
                 return i - 1;

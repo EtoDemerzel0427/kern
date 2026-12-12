@@ -1304,7 +1304,17 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
     Block Then = B.createBlock("if.then");
     Block End = B.createBlock("if.end");
     Block Else = If->getElse() ? B.createBlock("if.else") : End;
-    B.branch(emitCondition(If->getCond()), Then, Else);
+    switch (If->getIfKind()) {
+    case IfStmt::IfKind::Consteval:
+      B.branch(B.whileCompiling(Bool), Then, Else);
+      break;
+    case IfStmt::IfKind::NotConsteval:
+      B.branch(B.whileCompiling(Bool), Else, Then);
+      break;
+    default:
+      B.branch(emitCondition(If->getCond()), Then, Else);
+      break;
+    }
 
     B.setInsertPoint(Then);
     emitScoped(If->getThen());
@@ -2349,6 +2359,8 @@ Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
     B.finish(Ptr, T);
     return {};
   }
+  case BuiltinFn::IsWithinLifetime:
+    return B.isWithinLifetime(emitRValue(argsOf(E)[0]), Bool);
   }
   llvm_unreachable("unknown builtin");
 }

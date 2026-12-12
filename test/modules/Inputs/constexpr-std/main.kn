@@ -1,0 +1,11 @@
+import std;
+import words;
+extern "C" int32_t printf(const char* fmt, ...);
+// A constant of this module, worked out with a function of the other.
+constexpr std::string mine = words::backwards("c b a");
+constexpr size_t title_size = words::title.size();
+int32_t main() {
+    std::string now = words::backwards("in the program");
+    printf(c"%s|%s|%d|%s\n", words::title.c_str(), mine.c_str(), int32_t(title_size), now.c_str());
+    return 0;
+}

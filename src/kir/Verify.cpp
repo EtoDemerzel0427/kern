@@ -97,6 +97,8 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Param:
   case Op::ConstInt:
   case Op::ConstFloat:
+  case Op::Consteval:
+  case Op::IsWithinLifetime:
   case Op::Load:
   case Op::Neg:
   case Op::Not:
@@ -514,6 +516,7 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   case Op::ConstInt:
   case Op::ConstFloat:
   case Op::ConstNull:
+  case Op::Consteval:
   case Op::String:
     return;
   case Op::ConstObject:
@@ -652,6 +655,9 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   case Op::Deallocate:
     Use(I.A, ValueKind::Address);
     Use(I.B, ValueKind::Integer);
+    return;
+  case Op::IsWithinLifetime:
+    Use(I.A, ValueKind::Address);
     return;
   case Op::Begin:
   case Op::Finish:
