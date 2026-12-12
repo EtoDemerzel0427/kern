@@ -147,6 +147,10 @@ private:
   bool ReportingValue = false;
   /// Marks the code during its life as the working out of a value whose
   /// absence leaves the trees whole.
+  /// Why a constant is not worked out in a program with errors.
+  static constexpr const char *OtherErrors =
+      ": computing it runs code of the program, which waits until the "
+      "other errors are fixed";
   struct HarmlessRAII {
     explicit HarmlessRAII(Sema &S) : Saved(S.ValueOnly, true) {}
     llvm::SaveAndRestore<bool> Saved;
@@ -195,11 +199,12 @@ private:
   const FunctionDecl *SignatureOf = nullptr;
   /// Outside every function, where a lambda may be written
   /// (ClosureInfo::Variable): the declaration of the constant or
-  /// constinit variable LambdaVariable, or a static_assert at namespace or
-  /// class scope, whose expressions StaticAssertBody holds. Each only
+  /// constinit variable LambdaVariable, or code that only runs while
+  /// compiling, whose expressions CompileTimeBody holds: a static_assert
+  /// at namespace or class scope, the values of an enum. Each only
   /// while Body is that one: not in a signature checked meanwhile.
   const VarDecl *LambdaVariable = nullptr;
-  const BodyInfo *StaticAssertBody = nullptr;
+  const BodyInfo *CompileTimeBody = nullptr;
   const FieldDecl *DeclaringField = nullptr;
 
   /// Calls Fn for every top-level declaration of the module, file by
@@ -974,6 +979,9 @@ private:
   /// one is needed. A name may be given a value that uses the names
   /// before it, or another enum.
   void completeEnum(EnumDecl *E);
+  /// completeEnum where nothing asks for the values: before the functions
+  /// of the module are known, an enum whose values need them waits.
+  void completeEnumOrWait(EnumDecl *E);
   /// The part of it that does the work, in the scope it is called in.
   void computeEnumValues(EnumDecl *E);
   /// Looks at the type written after ':' of an enum.
@@ -1392,10 +1400,12 @@ private:
   /// "decltype(f())" in the type of a class member or in the signature
   /// of a function that is not a template asks about the functions of
   /// the module, which are not all known while those are worked out
-  /// (spec §2: in layers). Such a declaration waits: once every other
-  /// function is declared, it is resolved, and on the way whatever it
-  /// asks about that is waiting as well. A function is not visible in
-  /// its own signature, as in C++.
+  /// (spec §2: in layers). So does a value that calls one: "Arr<N>"
+  /// where "constexpr int32_t N = f();", or an enum whose values call
+  /// one. Such a declaration waits: once every other function is
+  /// declared, it is resolved, and on the way whatever it asks about
+  /// that is waiting as well. A function is not visible in its own
+  /// signature, as in C++.
   struct PendingDecl {
     enum Kind : uint8_t { Field, Constructor, Method, Function, OutOfClass };
     enum State : uint8_t { Waiting, Resolving, Done };
@@ -1421,10 +1431,37 @@ private:
   /// The operand of the decltype being worked out: a call there may
   /// return a class that is not complete, as in C++.
   const Expr *DecltypeOperand = nullptr;
-  /// Set while working out a type that may wait; set by resolveDecltype
-  /// when it does.
-  bool CanDeferDecltype = false;
-  bool DecltypeDeferred = false;
+  /// Set while working out a declaration that may wait; Waited is set
+  /// when it does: by resolveDecltype, or by a value that needs the
+  /// functions of the module (waitForFunctions).
+  bool CanWait = false;
+  bool Waited = false;
+  /// Nonzero while checking a value that is worked out where it is
+  /// needed, possibly before the functions of the module are known: the
+  /// value of a name of an enum, of a constant, or a template argument.
+  /// Before then, a call in it, or an error (perhaps a function that is
+  /// not declared yet), makes what needs it wait.
+  unsigned CheckingValue = 0;
+  /// Whether a value being checked has to wait for the functions of the
+  /// module: they are not all declared yet, and the value is checked
+  /// for this module. Sets Waited if what needs the value can wait, and
+  /// is then true.
+  bool waitForFunctions();
+  /// Before a call or the construction of a class E in a value: true if
+  /// the functions of the module are not known yet, so that E cannot be
+  /// checked now; then what needs the value waits, or this is an error.
+  bool stopBeforeFunctions(const Expr *E);
+  /// Runs Fn, which works out D, a constant or an enum of the module
+  /// Home named at Loc. Where nothing can wait and the functions are not
+  /// all known, false if D needs them: What says so at Loc.
+  bool valueUsableHere(const Decl *D, const std::string &What,
+                       const ModuleDecl *Home, llvm::SMLoc Loc,
+                       llvm::SMRange Range, llvm::function_ref<void()> Fn);
+  /// Whether the functions of the module are not all declared yet while
+  /// a value of this module is checked.
+  bool beforeFunctions() const {
+    return CheckingValue && !FunctionsDeclared && CurModule == CheckedModule;
+  }
   /// The classes whose waiting members are being resolved.
   llvm::SmallPtrSet<const RecordDecl *, 4> CompletingClasses;
   /// Classes whose special members wait for the type of a member.

@@ -15,12 +15,12 @@ struct T { decltype(T{}.n) m = 0; int32_t n = 0; };
 struct X { decltype(this) p; };
 // CHECK-DAG: :[[@LINE-1]]:21: error: 'this' can only be used inside a member function
 auto self(int32_t x) -> decltype(self(x)) { return 0; }
-// CHECK-DAG: :[[@LINE-1]]:34: error: the signature of 'self' depends on itself: its 'decltype' needs 'self', directly or through another function
+// CHECK-DAG: :[[@LINE-1]]:34: error: the signature of 'self' depends on itself: a 'decltype' or a value in it needs 'self', directly or through another function
 // CHECK-DAG: :[[@LINE-2]]:6: note: 'self' is declared here
 auto ping() -> decltype(pong()) { return 0; }
 // CHECK-DAG: :[[@LINE-1]]:6: note: 'ping' is declared here
 auto pong() -> decltype(ping()) { return 0; }
-// CHECK-DAG: :[[@LINE-1]]:25: error: the signature of 'ping' depends on itself: its 'decltype' needs 'ping', directly or through another function
+// CHECK-DAG: :[[@LINE-1]]:25: error: the signature of 'ping' depends on itself: a 'decltype' or a value in it needs 'ping', directly or through another function
 enum class E : decltype(f()) { A };
 // CHECK-DAG: :[[@LINE-1]]:16: error: 'decltype' cannot be used here: this type is worked out before the functions of the module are known, as the underlying type of an enum and the arguments of a specialization are
 using Tag = decltype([] { return 1; });

@@ -277,9 +277,9 @@ private:
   /// Looks at the tokens from Offset on. Returns false if they are not of
   /// the form "a::b::name".
   bool peekQualifiedName(QualifiedName &Out, unsigned Offset = 0) const;
-  /// The number of tokens of the type name at the cursor, "int32_t",
-  /// "Point" or "geom::Point"; 0 if there is none.
-  unsigned typeNameLength() const;
+  /// The number of tokens of the type name Offset tokens after the
+  /// cursor, "int32_t", "Point" or "geom::Point"; 0 if there is none.
+  unsigned typeNameLength(unsigned Offset = 0) const;
   /// Parses a value written as a type followed by its arguments, "T{...}"
   /// or "T(...)", once the type name has been consumed.
   Expr *parseValueOfType(TypeRepr *Type, llvm::SMLoc Start,

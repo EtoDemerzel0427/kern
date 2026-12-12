@@ -17,10 +17,10 @@ struct Holder {
   static constexpr auto This = [this] { return 1; };
   // CHECK-DAG: :[[@LINE-1]]:33: error: there is no 'this' to capture outside every function
   int32_t n = [] { return 2; }();
-  // CHECK-DAG: :[[@LINE-1]]:15: error: a lambda here is not implemented yet; one can be written in a function body, in the value of a constant or a constinit variable, or in a static_assert
+  // CHECK-DAG: :[[@LINE-1]]:15: error: a lambda here is not implemented yet; one can be written in a function body, in the value of a constant or a constinit variable, in a static_assert, or in the value of a name of an enum
 };
 int32_t withDefault(int32_t x = [] { return 1; }()) { return x; }
-// CHECK-DAG: :[[@LINE-1]]:33: error: a lambda here is not implemented yet; one can be written in a function body, in the value of a constant or a constinit variable, or in a static_assert
+// CHECK-DAG: :[[@LINE-1]]:33: error: a lambda here is not implemented yet; one can be written in a function body, in the value of a constant or a constinit variable, in a static_assert, or in the value of a name of an enum
 
 void specifiers() {
   int32_t k = 1;

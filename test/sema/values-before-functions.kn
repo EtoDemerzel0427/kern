@@ -1,0 +1,74 @@
+// Values that call functions, needed before the functions of the module
+// are declared (spec §2): in the type of a member or in a signature they
+// wait; what depends on itself that way is an error, and so is such a
+// value in the arguments of a specialization, which cannot wait. Each
+// part is a program of its own: after an error no code is run.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// RUN: not %kernc %t/check.kn 2>&1 | FileCheck %s --check-prefix=CHECKED
+// RUN: not %kernc %t/order.kn 2>&1 | FileCheck %s --check-prefix=ORDER
+// RUN: not %kernc %t/self.kn 2>&1 | FileCheck %s --check-prefix=SELF
+// RUN: not %kernc %t/own-type.kn 2>&1 | FileCheck %s --check-prefix=OWN
+
+//--- check.kn
+template <int32_t K> struct Arr { int32_t v = K; };
+
+// The signature of f needs Loop::A, whose value calls f.
+int32_t f(Arr<int32_t(Loop::A)> a) { return 1; }
+enum class Loop { A = f(Arr<0>{}) };
+// CHECKED-DAG: check.kn:[[@LINE-1]]:23: error: the signature of 'f' depends on itself: a 'decltype' or a value in it needs 'f', directly or through another function
+// CHECKED-DAG: check.kn:[[@LINE-3]]:9: note: 'f' is declared here
+
+// The same through a constant.
+constexpr int32_t size(Arr<N> a) { return 3; }
+constexpr int32_t N = size(Arr<3>{});
+// CHECKED-DAG: check.kn:[[@LINE-1]]:23: error: the signature of 'size' depends on itself: a 'decltype' or a value in it needs 'size', directly or through another function
+
+// The arguments of a specialization are worked out before the functions.
+template <int32_t K> struct Sp { int32_t v = 0; };
+constexpr int32_t three() { return 3; }
+constexpr int32_t M = three();
+enum class E { X = three() };
+template <> struct Sp<M> { int32_t w = 1; };
+// CHECKED-DAG: check.kn:[[@LINE-1]]:23: error: 'M' cannot be used here: its value calls a function of the module, and this is worked out before those are all declared, as the arguments of a specialization are (spec §2)
+// CHECKED-DAG: check.kn:[[@LINE-4]]:19: note: 'M' is declared here
+template <> struct Sp<int32_t(E::X) + 1> { int32_t w = 2; };
+// CHECKED-DAG: check.kn:[[@LINE-1]]:31: error: 'E::X' cannot be used here: the values of 'E' call a function of the module, and this is worked out before those are all declared, as the arguments of a specialization are (spec §2)
+// CHECKED-DAG: check.kn:[[@LINE-6]]:12: note: 'E' is declared here
+template <> struct Sp<three() + 2> { int32_t w = 3; };
+// CHECKED-DAG: check.kn:[[@LINE-1]]:23: error: the functions of the module cannot be used here: this value is worked out before they are all declared, as the arguments of a specialization are (spec §2)
+// Without a call they can be used.
+constexpr int32_t Plain = 4;
+enum class F { Y = Plain + 1 };
+template <> struct Sp<Plain + int32_t(F::Y)> { int32_t w = 4; };
+
+// A mistake in a value that waited is reported once.
+enum class Und { A = nosuch(1) + 1 };
+struct UseUnd { Arr<int32_t(Und::A)> a; };
+int32_t useUnd(Arr<int32_t(Und::A)> a) { return 0; }
+// CHECKED-DAG: check.kn:[[@LINE-3]]:22: error: use of undeclared name 'nosuch'
+// CHECKED-NOT: undeclared name 'nosuch'
+
+//--- order.kn
+// Working out Order::A calls later, which names Order::B.
+constexpr int32_t later() { return int32_t(Order::B); }
+enum class Order { A = later(), B };
+// ORDER: order.kn:[[@LINE-2]]:51: error: the value of 'B' is not known yet here: this code runs while the values of 'Order' are worked out, before that of 'B'
+
+//--- self.kn
+template <int32_t K> struct Arr { int32_t v = K; };
+// The type of a member needs a value that needs the size of the class.
+struct Self {
+  static constexpr int32_t k() { return int32_t(sizeof(Self)); }
+  enum class Kind : uint8_t { One = k() };
+  Arr<int32_t(Kind::One)> a;
+};
+// SELF: self.kn:[[@LINE-4]]:49: error: 'sizeof' asks about 'Self' while the types of its members are being worked out: the type of 'a' depends on it
+// SELF: self.kn:[[@LINE-3]]:27: note: 'a' is declared here
+
+//--- own-type.kn
+template <int32_t K> struct Arr { int32_t v = K; };
+// A constant whose type needs its own value.
+constexpr Arr<cyc()> C9{};
+constexpr int32_t cyc() { return C9.v; }
+// OWN: own-type.kn:[[@LINE-1]]:34: error: the value of 'C9' depends on itself
+// OWN: own-type.kn:[[@LINE-3]]:22: note: 'C9' is declared here

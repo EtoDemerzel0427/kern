@@ -1,0 +1,10 @@
+// Not exported: other modules see only the values.
+constexpr int32_t base() { return 10; }
+// The values are needed before the functions are declared.
+export struct Board { Grid<int32_t(Size::Medium)> g; };
+export template <int32_t K> struct Grid { int32_t cells = K * K; };
+export enum class Size : uint8_t { Small = base(), Medium, Large = base() * 3 };
+export constexpr int32_t total(Size s) {
+    return int32_t(s) + int32_t(Size::Large);
+}
+export enum class Next { X = [](int32_t v) { return v + 1; }(int32_t(Size::Small)) };

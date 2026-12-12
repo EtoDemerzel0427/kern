@@ -425,7 +425,7 @@ f(3); (*f)(3);                  // 两种调法都行
 qsort(v.data(), v.size(), 4, [](const void* a, const void* b) { ... });
 ```
 
-- **函数类型** `R(A, B)`、`R(A, ...)` 只能出现在三个地方：别名的右边、模板实参、`*` 前面（`using Sig = int32_t(int32_t); using P = Sig*;`）。变量、参数、返回值、类的成员都不能是函数类型，报错时给出对应的指针类型。参数类型最外层的 `const` 不算（`void(const int32_t)` 就是 `void(int32_t)`），参数名可以写也可以不写，`R(Args...)` 可以展开参数包。`R(void)` 不允许，没有参数写 `R()`。
+- **函数类型** `R(A, B)`、`R(A, ...)` 只能出现在三个地方：别名的右边、模板实参、`*` 前面（`using Sig = int32_t(int32_t); using P = Sig*;`）。变量、参数、返回值、类的成员都不能是函数类型，报错时给出对应的指针类型。参数类型最外层的 `const` 不算（`void(const int32_t)` 就是 `void(int32_t)`），参数名可以写也可以不写，`R(Args...)` 可以展开参数包。`R(void)` 不允许，没有参数写 `R()`。模板实参里 `int32_t(Color::Red)`、`int32_t(Grid<4>::Kind::X)` 是转换，不是函数类型：括号里的类型名后面跟着 `::` 和一个解析器不知道是类型的名字，就当作值，和 C++ 按名字查找区分的结果一样。
 - **函数名当值用**，得到指向它的指针，前面写不写 `&` 都一样；`*fp` 得到的还是这个指针，所以 `(*fp)(x)` 就是 `fp(x)`，和 C++ 一样。重载的名字按目标类型挑：初始化、赋值、`return`、传给只有一个候选的函数的参数时，挑类型和目标指针所指类型完全相同的那个；没有目标类型（`auto p = over;`）或者没有对得上的，报错并列出各个候选的类型。返回类型要推导的 `auto` 函数先检查函数体。
 - **能做的运算**：调用、`==`、`!=`、和 `nullptr` 比较、赋值、拷贝。不能做算术、`++`、下标、`<` 这类比较（函数之间没有先后），不能转成 `void*`（`static_cast` 也不行；`reinterpret_cast` 可以，给 `dlsym` 这类 C 接口用）。条件里要写 `fp != nullptr`（§7.1）。
 - **没有捕获的 lambda 能隐式转成函数指针**（§6.1）。转换走的是 lambda 的转换运算符，和 C++ 一样算一次用户定义转换（§5.2）。
@@ -617,6 +617,11 @@ Color d = Color(n);                // 反过来也是
 
 - **写法**。`enum class 名字 : 整数类型 { ... };`，`: 类型` 可以不写，默认是 `int32_t`。最后一个名字后面可以有逗号。可以写在命名空间作用域（可以 `export`）、类里面和函数里面。没有前置声明：命名空间作用域里本来就不讲声明顺序。
 - **值**。不写就是前一个加一，第一个是 0。写出来的值是整数常量表达式。花括号里面，前面的名字可以直接写，在那里它们是底层类型的整数，和 C++ 一样：`All = Read | Write | Exec`、`Next = All + 1`；写成 `Perm::Read` 也一样是整数。也可以用别的枚举、别的模块的枚举（要转成整数：`High = int8_t(Color::Blue) + 1`）。值必须是底层类型能表示的；"前一个加一"超出范围也报错，不回绕。两个名字可以是同一个值，名字不能重复。
+- **值可以调用函数**（§10）：`constexpr` 函数、成员函数、构造函数、函数模板、别的模块的函数，也可以直接写 lambda（`Cyan = [](int32_t x) { return x - 1; }(4)`，它只在编译时执行）。函数写在哪里都行，包括写在枚举后面、和枚举在同一个类里的 `static` 成员函数。值在第一次用到时才算；类成员的类型、函数签名在函数登记好之前就要用到它时，那条声明先挂起（§4.7）。和 C++ 的差别都来自"声明顺序无关"（§2）：C++ 要求函数在枚举之前定义好，类里的枚举不能调用这个类自己的函数（那时类还不完整，clang、gcc 都报错）。会报错的情况：
+  - 函数在执行时读同一个枚举里还没算出的名字（`A = later()`，`later` 读 `Order::B`），报在函数里读的地方。函数体只检查一次，所以即使那一处在这次执行里走不到也报错。
+  - 绕回自己：函数签名用到这个值，值又调用这个函数（"the signature of 'f' depends on itself"）；类成员的类型用到这个值，值又要这个类的 `sizeof`。
+  - 特化的模板实参里用到它（§8.3）：特化在函数登记之前就要定下来，不能挂起，报错指出用到的地方。
+  - 执行出错（除以零、调用不是 `constexpr` 的函数）和别的常量一样报出经过的调用，不影响别的值继续算。
 - **名字写在类型后面**：`Color::Red`，别的模块写 `gfx::Color::Red`。类型可以是别名，也可以是模板参数（`T::A`，实例化时 `T` 必须是枚举）。
 - **是一个独立的类型**。`f(Color)` 和 `f(uint8_t)` 是两个重载，符号名里是枚举的名字。`sizeof`、对齐、传参方式和底层类型一样。
 - **不和别的类型互相隐式转换**，包括它自己的底层类型。显式转换只有和整数之间的：`int32_t(c)`、`Color(n)`、`static_cast`。转成 `bool`、`char`、浮点要先转成整数。`Color{2}` 不行，花括号是初始化，不是转换。
@@ -634,7 +639,7 @@ Color d = Color(n);                // 反过来也是
 - **不能直接传给 C 的可变参数函数**（`printf`）：那边没有类型说明该按什么读，要先转成整数。
 - **`switch`**（§7.3）。`case` 的值必须是同一个枚举的。没有 `default` 时每个名字都要有 `case`，缺了报错并列出缺的名字；这样以后给枚举加名字，所有没写 `default` 的 `switch` 都会报错，而不是悄悄什么也不做。
 - **一个值不是任何名字时**（`Color(77)`，转换不检查）：有 `default` 的走 `default`；没有 `default` 的 `switch` 在那里停止程序（trap）。所以写全了的 `switch` 后面不需要再写 `return`，编译器知道走不到那里。C++ 里这种情况是从 `switch` 后面继续执行，函数没有返回值就是未定义行为，GCC 因此对写全了的 `switch` 也报"可能走到函数末尾"的警告。
-- **模块**。整个枚举都算进模块的接口：名字、写出来的值、底层类型，以及算值的时候用到的别的模块的名字。改一个值，用到它的模块都重编。
+- **模块**。整个枚举都算进模块的接口：名字、写出来的值、底层类型，以及算值的时候用到的别的模块的名字。改一个值，用到它的模块都重编。值调用的函数（包括没有 `export` 的）函数体变了，也一样（`test/modules/enum-values-calling.kn`）。
 - **可以做模板的值参数**：`template<Color C> struct Tagged`，用的时候写 `Tagged<Color::Red>`，细节见 §8.6。
 - **函数里的枚举**。写在函数体的任何一个块里，从声明处到块结束是一个类型，和局部变量一样先声明后使用；内层块可以再声明一个同名的。它的值可以用函数里前面的 `constexpr` 变量和模板参数（`enum class Width { Bytes = int32_t(sizeof(T)) }`）。函数模板里的枚举，每个实例化出来的函数各有一个，是不同的类型，值也可以不同。两个函数里同名的枚举也是不同的类型，作为模板实参时符号名里带着所在函数的符号和它在函数里的序号：`tag<Kind>` 是 `_K3tagIZ12_K5other.i32E0_4KindE...`。
 - **`using enum Color;`** 写在函数里：从这里到块结束，`Color` 的名字可以直接写（`Red`）。写在 `switch` 的花括号里、第一个 `case` 前面时，对所有 `case` 有效：
@@ -750,6 +755,7 @@ auto twice(int64_t x) -> decltype(x * 2) { return x * 2; }
   - 类的成员类型还没定完时，用这个类的对象（`struct T { decltype(T{}.n) m; int32_t n; };`）报错，相当于 C++ 里类还不完整。指针和 `decltype` 直接问的函数调用不算，这两样 C++ 也允许类不完整。
   - 一个类的成员类型挂起了，它的拷贝、移动、析构（§5.4）也等这些成员定下来再定；装着它的类同样。
   - 还不能挂起、只能报错的地方：`enum` 的底层类型、特化的模板实参。这些在更早的层里就要定下来。
+  - 调用函数的值也这样挂起（§10）：类成员的类型、函数签名、别名、基类里用到的常量、枚举的值、直接写的模板值实参（`Arr<square(5)>`），值里有函数调用、要构造类的对象、要执行代码，或者检查时出错（可能是还没登记的函数），用到它的声明就挂起，等函数登记好再算。约束（`Flag<Small<Point>>`，§8.7）同样。
 - `decltype(...)` 可以直接造值，和 `T{...}`、`T(...)` 一样：`decltype(x){}`、`decltype(x)(y)`、`decltype(c)::Green`。
 - `decltype(auto)`：类型按 `decltype` 的规则从初始值或者 `return` 的表达式推出来，和 C++ 一样。`decltype(auto) x = (a);` 是 `int32_t&`，`decltype(auto) f() { return g(); }` 把 `g()` 的引用原样转发出去。它必须是整个类型，不能加 `const`、`*`、`&`；变量要写成 `= 值`。返回对局部变量的引用照样报错。lambda 可以写 `-> decltype(auto)`。
 - lambda 里 `decltype(x)` 给的是被捕获的变量声明的类型，和 C++ 一样：按引用捕获的 `int32_t a` 给 `int32_t`，按值捕获的 `int32_t& r` 给 `int32_t&`，`&m = a` 给 `int32_t&`。
@@ -1135,7 +1141,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **捕获了东西的闭包不能赋值**，可以拷贝、移动（成员都能的话），和 C++ 一样；什么都没捕获的可以赋值。
 - 模板里的 lambda，参数可以用外层的参数包：`[](void* p, Args... args)`，参数个数跟着包走。
 - **什么都没捕获的 lambda 能隐式转成函数指针**（§4.3），类型由 `operator()` 的参数和返回类型决定：`using Unary = int32_t(*)(int32_t);` 之后可以写 `Unary f = [](int32_t x) { return x + 1; };`。捕获了东西的、参数类型对不上的，报错时说明原因。编译期也能转（§10）。
-- **函数之外的 lambda**：可以写在命名空间作用域和类的 `static` 成员的 `constexpr`、`constinit` 变量的声明里（`constexpr auto twice = [](int32_t x) { return x * 2; };`、`constexpr Unary P = [](int32_t x) { ... };`），以及命名空间作用域和类里的 `static_assert` 里，和 C++ 一样。周围没有局部变量，所以不能有默认捕获 `[=]`、`[&]`，不能捕获 `this`（C++ 也报错），常量不用捕获；初始化捕获 `[k = 5]` 可以，闭包对象就是一个有成员的类的常量。类模板的 `static` 成员里的，每个实例化各有一个闭包类型（`test/codegen/run-constexpr-lambda.kn`、`test/sema/lambda-outside-functions.kn`）。
+- **函数之外的 lambda**：可以写在命名空间作用域和类的 `static` 成员的 `constexpr`、`constinit` 变量的声明里（`constexpr auto twice = [](int32_t x) { return x * 2; };`、`constexpr Unary P = [](int32_t x) { ... };`），以及命名空间作用域和类里的 `static_assert` 里、枚举的值里（§4.6），和 C++ 一样。周围没有局部变量，所以不能有默认捕获 `[=]`、`[&]`，不能捕获 `this`（C++ 也报错），常量不用捕获；初始化捕获 `[k = 5]` 可以，闭包对象就是一个有成员的类的常量。类模板的 `static` 成员里的，每个实例化各有一个闭包类型（`test/codegen/run-constexpr-lambda.kn`、`test/sema/lambda-outside-functions.kn`）。
 
 **和 C++ 不同的地方：**
 
@@ -1144,7 +1150,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - 隐式捕获哪些变量，是在检查函数体之前从函数体里出现的名字定下来的（泛型 lambda 的函数体要等调用时才检查，所以只能这样）。结果和 C++ 一样，只有一处会多捕获：名字只出现在 `requires` 表达式里（不求值）也会被捕获。
 - **还没有**：捕获参数包（`[args...]`、`[...xs = std::move(xs)]`）；`x{e}`、`x(e)` 形式的初始化捕获（写 `x = e`）；lambda 上的 `requires` 子句；默认成员初始化、默认参数里的 lambda；泛型 lambda 转成函数指针。
 
-实现上，lambda 每被检查一次就造一个闭包类型（类名 `lambda`）：先算出捕获，建好成员，再在 lambda 所在的地方检查 `operator()` 的函数体（泛型的除外），函数体只看得到外层函数外面的名字（模板参数等）和自己的成员，看不到外层的局部变量。按引用捕获的成员是指针，用的时候自动解引用。符号名是外层函数的符号加上 lambda 在其中的序号（`_KZ4mainE0_6lambdaocl...`，和函数里的枚举一样）。什么都没捕获的 lambda 的 `operator()` 是 `static` 的（C++23 允许 `static operator()`，Kern 对这种 lambda 自动这样做），调用时不传对象，函数指针直接指向它；转换运算符由编译器生成，函数体就是"返回 `operator()` 的地址"，不需要 C++ 实现里常见的转发函数。普通函数里的 lambda 的 `operator()` 是内部链接；模板代码里的（包括泛型 lambda 的实例化）每个用到的模块各生成一份，链接时留一份。别的模块的 `auto` 函数为了推导返回类型在本模块检查时，里面的 lambda 的 `operator()` 也在本模块生成。函数之外的 lambda，符号名里换成常量的符号（`_KZ10_K1L.constE0_6lambdaocl...`，Itanium C++ ABI 也是按变量命名），`operator()` 和模板代码一样在每个用到它的模块生成一份：别的模块拷贝常量时也要用它。序号按声明数：每个顶层声明、类的每个成员从 0 开始。`static_assert` 里的 lambda 只在编译期执行，不进程序。
+实现上，lambda 每被检查一次就造一个闭包类型（类名 `lambda`）：先算出捕获，建好成员，再在 lambda 所在的地方检查 `operator()` 的函数体（泛型的除外），函数体只看得到外层函数外面的名字（模板参数等）和自己的成员，看不到外层的局部变量。按引用捕获的成员是指针，用的时候自动解引用。符号名是外层函数的符号加上 lambda 在其中的序号（`_KZ4mainE0_6lambdaocl...`，和函数里的枚举一样）。什么都没捕获的 lambda 的 `operator()` 是 `static` 的（C++23 允许 `static operator()`，Kern 对这种 lambda 自动这样做），调用时不传对象，函数指针直接指向它；转换运算符由编译器生成，函数体就是"返回 `operator()` 的地址"，不需要 C++ 实现里常见的转发函数。普通函数里的 lambda 的 `operator()` 是内部链接；模板代码里的（包括泛型 lambda 的实例化）每个用到的模块各生成一份，链接时留一份。别的模块的 `auto` 函数为了推导返回类型在本模块检查时，里面的 lambda 的 `operator()` 也在本模块生成。函数之外的 lambda，符号名里换成常量的符号（`_KZ10_K1L.constE0_6lambdaocl...`，Itanium C++ ABI 也是按变量命名），`operator()` 和模板代码一样在每个用到它的模块生成一份：别的模块拷贝常量时也要用它。序号按声明数：每个顶层声明、类的每个成员从 0 开始。`static_assert` 和枚举的值里的 lambda 只在编译期执行，不进程序。
 
 测试：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`，`test/sema/lambda.kn`，`test/parse/lambda.kn`，跨模块和缓存：`test/modules/lambda.kn`。
 
@@ -1622,7 +1628,7 @@ error: the constraint of 'same' is not satisfied: 'Opaque' does not satisfy 'Key
 
 - **定义处不检查。** C++ 也不检查（"concepts lite"）：模板体里用了约束没提到的操作，要到实例化才报错。Rust 的 trait 和 Swift 的 protocol 在定义处检查，换来的是模板体里只能用约束声明过的操作。这里选和 C++ 一样，原因是 §8.6 的实现方式：模板体是在"`T` 是某个具体类型"的作用域里检查的，没有"只知道 `T` 满足某个 concept"的类型。代价是约束写漏了不会被发现，直到有人用一个不满足的类型去实例化。
 - **不记住结果。** 同一个 `Key<Point>` 每问一次算一次。C++ 编译器会缓存，并且规定同一个约束在程序的不同位置结果不同是 ill-formed, no diagnostic required。这里不缓存有两个原因：结果确实可能随位置变（见下一条）；增量编译要知道每个模块的每次检查查找过哪些名字（§2.4），缓存会把这些查找记到第一个问的模块头上。代价是编译时间，约束嵌套很深的程序里会看得出来；等 `std` 写出来再量。
-- **类成员和函数签名的声明里不能问约束。** 约束成立与否取决于模块里有哪些函数（`a == b` 要找 `operator==`），而声明类成员、函数签名时，模块的函数还没有声明完。所以 `struct Early { Flag<Small<Point>> f; };` 是错误。成员的类型是受约束的类模板的实例（`struct Table { Slot<Point, int32_t> first; };`）没有问题：这个约束推迟到模块的函数都声明完再检查，全特化的也是。代价是这种情况下约束的错误排在别的声明错误后面。
+- **类成员和函数签名的声明里，约束等函数都登记好再问。** 约束成立与否取决于模块里有哪些函数（`a == b` 要找 `operator==`），而声明类成员、函数签名时，模块的函数还没有声明完。所以 `struct Early { Flag<Small<Point>> f; };` 这样的声明先挂起（§4.7），函数都登记好以后再解析；成员的类型要在带 `requires` 的偏特化里挑一个（`Pick<int32_t>`，`template<typename T> requires Small<T> struct Pick<T>`）时也一样。成员的类型是受约束的类模板的实例（`struct Table { Slot<Point, int32_t> first; };`）也没有问题：这个约束推迟到模块的函数都声明完再检查，全特化的也是。代价是这种情况下约束的错误排在别的声明错误后面。还是错误的：特化的模板实参里问约束（`template<> struct Flag<Small<Point>>`），特化在更早的层里就要定下来，不能挂起（`test/sema/concepts.kn`）。
 - **`std::same_as` 只有内建的这一个用法**（箭头后面，和表达式里的 `std::same_as<A, B>`）。
 
 **增量编译。** 检查约束时查找过的名字记在提问的代码头上，包括没找到的：`main` 问过 `Key<geom::Tag>`，结果是否定的，因为 `geom` 里没有 `Tag` 的 `operator==`；`geom` 加上它以后 `main` 要重编。类模板实例的约束只检查一次，查找过的名字记在这个实例上，每个用到它的模块都算依赖。`test/modules/concepts.kn`。
@@ -1778,7 +1784,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - 怎么算：先把常量表达式变成 KIR，再由解释器执行（`src/kir/Interp.cpp`）。解释器里的内存是带类型的对象，所以读未初始化的值、越界、用生命周期已经结束的对象、读不是当前成员的联合体成员、用空指针、分配了不释放，都能查出来并报错。和 clang 一样有上限：`-fconstexpr-steps=N`（默认 1048576，按进入的基本块计数）、`-fconstexpr-depth=N`（调用深度，默认 512）。报错指出停在哪里，并列出所在的每一层调用（"in the call 'fib(3)'"），多于 `-fconstexpr-backtrace-limit=N`（默认 10，0 是全部）层时省略中间的。
 - 生命期和 C++ 一样（[basic.life]）：局部变量到作用域结束为止，临时对象到完整表达式结束为止，绑到局部引用上的临时对象（包括 `const int32_t& r = 5;`、`const int32_t& m = make().b;`）和引用一样长。循环每转一圈，里面的变量都是新的对象。之后再经由留下来的地址去读写，报"reads 'x' after its lifetime ended"，并指出变量在哪里声明、临时对象在哪里创建。常量的值不能是指向这次计算里的局部变量的地址。比较"某个对象末尾之后的地址"和另一个对象的地址是否相等，C++ 没有规定结果，所以也报错（`test/sema/constexpr-lifetime.kn`）。
 - 一个常量出错不影响别的：算不出值的常量照样有类型，`static_assert` 失败也不破坏语法树，所以后面的常量照样计算、照样报错，一次能看到所有这类错误（`test/sema/constexpr-eval-errors.kn`）。别的错误（类型不对、名字找不到）之后就不再在编译期执行代码了，这时要调用函数的常量报"等其余错误改完再算"。clang 在有别的错误时也照样计算，Kern 做不到：解释器执行的是 KIR，有错误的函数体变不成 KIR。
-- 函数指针和 lambda 在编译期都能用：经由指针调用、比较、lambda 转成函数指针、捕获（引用捕获的是地址，变量结束后再用报错）、泛型和递归的 lambda；常量的值可以是函数指针（§3.1），可以在常量和 `static_assert` 里直接写 lambda（§6.1）。经由指针调用不是 `constexpr` 的函数、调用空指针，和 clang 一样报错（`test/codegen/run-constexpr-lambda.kn`、`test/sema/constexpr-lambda.kn`）。
+- 函数指针和 lambda 在编译期都能用：经由指针调用、比较、lambda 转成函数指针、捕获（引用捕获的是地址，变量结束后再用报错）、泛型和递归的 lambda；常量的值可以是函数指针（§3.1），可以在常量、`static_assert` 和枚举的值里直接写 lambda（§6.1）。经由指针调用不是 `constexpr` 的函数、调用空指针，和 clang 一样报错（`test/codegen/run-constexpr-lambda.kn`、`test/sema/constexpr-lambda.kn`）。
 - 函数里的 `constexpr` 局部变量，值在编译时算出，运行时直接存这个值，不再调用一遍。类类型的值在只读数据段里放一份（`__const.<函数>.<变量>`，和 clang 一样），执行到声明时拷贝进变量；变量不在运行时析构，它在编译时已经析构过。KIR 里这是 `constobject` 指令，函数模板的每个实例各有自己的值。
 - 增量编译：一个模块在编译期执行了别的模块的函数，就把这些函数（包括间接调用到的、没有 `export` 的）记进依赖。其中任何一个函数体变了，这个模块重编（`test/modules/constexpr.kn`）。
 - `static_assert(条件);` 和 `static_assert(条件, "说明");` 可以写在函数体里、命名空间作用域和类里，和 C++ 一样（`test/sema/static-assert-scopes.kn`）。和 C++ 的差别都来自"声明顺序无关"（§2）：
@@ -1790,7 +1796,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - 常量的值是任意的类和地址、常量引用、需要析构的常量和 `constinit` 变量，见 §3.3（`test/codegen/run-constant-values.kn`、`test/codegen/run-constant-references.kn`、`test/sema/constant-values.kn`）。
 - 还没有实现的（方案见 `docs/constexpr-plan.md`）：标准库的 `constexpr`。
 - 编译期执行的调用可以嵌套到 `-fconstexpr-depth` 允许的深度（`test/sema/constexpr-depth.kn`）。解释器每嵌套一层调用要用一段编译器自己的栈，用到一定量时换到一个新的 8 MB 栈上接着执行，和 clang 的做法一样。
-- 枚举的值还不能调用函数：`enum class Color { Red = square(3) };` 报"找不到 square"。Kern 的声明不分先后（§2.2），编译器分层处理：先定类和枚举，再定函数签名。枚举值在第一层就算了，那时函数还没有声明。要支持，得让枚举值在用到时才算。
+- 枚举的值可以调用函数（§4.6）。Kern 的声明不分先后（§2），编译器分层处理：先定类和枚举，再定类成员的类型和函数签名，然后才登记好所有函数。枚举的值、常量、模板的值实参在用到时才算，用到它们的类成员类型、函数签名、别名在函数登记好之前就要定下来；值里有函数调用、要构造类的对象或者要执行代码时，这条声明先挂起，等函数登记好再算（§4.7），所以函数写在哪里都行，`struct Board { Grid<int32_t(Size::Medium)> g; };` 可以写在 `Size` 和它调用的函数前面。值在第一次用到时算，之后都用这个结果；它调用的函数的函数体在那时检查，只检查一次。不能挂起的地方是特化的模板实参，在那里用到这样的值报错，指出用到的地方。结果和 clang、gcc 按 C++ 的顺序写出来的同一个程序相同（`test/codegen/run-enum-values-calling.kn`、`test/sema/enum-values-calling.kn`、`test/sema/values-before-functions.kn`、`test/modules/enum-values-calling.kn`）。
 - 不提供 `consteval`。
 
 ---
@@ -1891,7 +1897,8 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
                → 解析文件开头的 import，递归加载它们指向的模块
                → 解析（知道本模块和 import 进来的模块里哪些名字是类型、哪些是模板）
                → 语义分析（整个模块一起，分层：类名 → 类的成员 → 函数签名
-                           → 挂起的 decltype 声明（§4.7）→ 函数体 → 用到的模板函数体）
+                           → 挂起的声明（decltype、调用函数的值，§4.7）→ 函数体
+                           → 用到的模板函数体）
                  每检查完一个函数体，立刻生成它的 KIR（一个控制流图）
                → 每个名字的哈希，用到的外部名字（§2.4）
 对每个要生成代码的模块（前端全部做完之后，几个模块同时做）：

@@ -148,6 +148,16 @@ template <typename T> struct Graded {
 struct Table { Slot<Point> first; int32_t n = 0; };
 Slot<Point> first_of(const Table& t) { return t.first; }
 
+// The same for a partial specialization with a requires clause, and for
+// a concept asked about as a value, in the type of a member and in a
+// signature (spec §4.7): they wait until the functions are known. Key
+// needs Point's operator==.
+template <typename T> struct Pick { int32_t v = 0; };
+template <typename T> requires Small<T> struct Pick<T> { int32_t v = 1; };
+template <bool B> struct Flag { int32_t v = B ? 1 : 0; };
+struct Picks { Pick<int32_t> small; Pick<int64_t> large; Flag<Key<Point>> key; };
+int32_t picked(Pick<int8_t> p, Flag<Key<Opaque>> f) { return p.v * 10 + f.v; }
+
 int32_t main() {
     static_assert(Key<Point> && !Key<Opaque> && Key<int32_t>);
     static_assert(!Hashable<int64_t>);
@@ -191,5 +201,8 @@ int32_t main() {
     bool b = requires(Point q) { q.x; } && !requires(Point q) { q.y; };
     printf(c"%d\n", int32_t(b));
     // CHECK: 1
+    Picks ps;
+    printf(c"%d %d %d %d\n", ps.small.v, ps.large.v, ps.key.v, picked(Pick<int8_t>{}, Flag<Key<Opaque>>{}));
+    // CHECK: 1 0 1 10
     return 0;
 }

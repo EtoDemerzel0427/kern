@@ -27,11 +27,11 @@ public:
         LoopDepth(S.LoopDepth),
         Body(S.Body), Uses(S.CurUses), InInstantiation(S.InInstantiation),
         Depth(S.InstantiationDepth), Trap(S.Trap),
-        Unevaluated(S.Unevaluated), CanDefer(S.CanDeferDecltype) {
+        Unevaluated(S.Unevaluated), CanDefer(S.CanWait) {
     S.InInstantiation = true;
     // What waits is decided by each member of the instantiation, not by
     // whoever named it.
-    S.CanDeferDecltype = false;
+    S.CanWait = false;
     // An instantiation is made once: what it reports is reported now.
     S.Held = nullptr;
     // What is checked for an instantiation is checked for good: its
@@ -85,7 +85,7 @@ public:
     S.InstantiationDepth = Depth;
     S.Trap = Trap;
     S.Unevaluated = Unevaluated;
-    S.CanDeferDecltype = CanDefer;
+    S.CanWait = CanDefer;
     S.Held = HeldDiags;
   }
 
@@ -611,8 +611,10 @@ QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner) {
     Ty = {};
   }
   // The values are needed to tell the arguments apart and to print them.
+  // Ones that wait for the functions of the module are worked out by
+  // then: the arguments are worked out after the values they name.
   if (Ty && Ty->isEnum())
-    completeEnum(const_cast<EnumDecl *>(Ty->getEnumDecl()));
+    completeEnumOrWait(const_cast<EnumDecl *>(Ty->getEnumDecl()));
   ValueParamTypes[&P] = Ty;
   return Ty;
 }
@@ -763,6 +765,7 @@ std::optional<uint64_t> Sema::checkValueArg(Expr *E, QualType ParamTy) {
   if (!Body || !Body->contains(E))
     Body = &Own;
   std::optional<uint64_t> Result;
+  llvm::SaveAndRestore<unsigned> Value(CheckingValue, CheckingValue + 1);
   if (checkExpr(E, ParamTy))
     if (Expr *Converted = convertTo(E, ParamTy, ConversionSite::Argument))
       if (std::optional<llvm::APSInt> V =
@@ -1432,7 +1435,9 @@ void Sema::checkInstantiatedMemberInits() {
 }
 
 void Sema::checkInstantiatedMemberInits(RecordDecl *R) {
-  if (R->isLateChecked())
+  // Members whose types wait for the functions of the module: checked
+  // once they are known. A value that runs code can get here first.
+  if (R->isLateChecked() || hasPending(R))
     return;
   R->setLateChecked();
   unsigned ErrorsBefore = Diags.getNumErrors();
@@ -3193,10 +3198,17 @@ bool Sema::resolveConceptArgs(const ConceptDecl *C,
 bool Sema::constraintsUsable(llvm::SMLoc Loc, llvm::SMRange Range) {
   if (FunctionsDeclared)
     return true;
+  // In the type of a member or a signature, which can wait, it does:
+  // a value that asks, or a partial specialization with a requires
+  // clause chosen for a class named there.
+  if (CanWait) {
+    Waited = true;
+    return false;
+  }
   error(Loc,
-        "a constraint cannot be asked about in the declaration of a class "
-        "member or a function: whether it holds depends on the functions of "
-        "the module, which are not all declared at this point",
+        "a constraint cannot be asked about here: whether it holds depends "
+        "on the functions of the module, which are not all declared yet "
+        "where this is worked out (spec §2)",
         Range);
   return false;
 }
@@ -3889,8 +3901,8 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
   QualType Ty;
   // "using T = decltype(f());" named by a member's type: the alias waits
   // with it.
-  bool DeferredBefore = DecltypeDeferred;
-  DecltypeDeferred = false;
+  bool DeferredBefore = Waited;
+  Waited = false;
   if (const RecordDecl *Parent = A->getParentClass();
       Parent && Parent->isInstantiated()) {
     // A member of a class made from a template: the template parameters
@@ -3921,11 +3933,11 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
     Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
                      /*AllowFunction=*/true);
   }
-  if (DecltypeDeferred) {
+  if (Waited) {
     A->setUnresolved();
     return {};
   }
-  DecltypeDeferred = DeferredBefore;
+  Waited = DeferredBefore;
   // The module of the alias depends on the same things: what it tells
   // the modules that use the name changes with them.
   if (Deps) {
@@ -4147,16 +4159,38 @@ void Sema::completeEnum(EnumDecl *E) {
   // up belongs to the class.
   const RecordDecl *Class = E->getParentClass();
   const Decl *Owner = Class ? static_cast<const Decl *>(Class) : E;
+  // A value that calls a function of the module before those are known
+  // makes the enum wait, and whatever asked for it (waitForFunctions).
+  bool WaitedBefore = Waited;
+  Waited = false;
+  auto Wait = [&] {
+    if (!Waited) {
+      Waited = WaitedBefore;
+      return false;
+    }
+    // Worked out again when somebody asks once the functions are known.
+    E->setState(EnumDecl::Incomplete);
+    for (EnumeratorDecl *Name : E->getEnumerators())
+      Name->setValued(false);
+    return true;
+  };
   if (Class && Class->isInstantiated()) {
     // In a class made from a template the values can depend on the
     // template arguments. They are worked out when something asks for
     // them, so that a class whose enum cannot be given values for some
     // arguments is still usable for the rest, as in C++.
+    bool CouldWait = CanWait;
+    std::vector<HeldDiag> *OuterHeld = Held;
     InstantiationScope Scope(*this, Class);
-    BodyInfo Own;
-    llvm::SaveAndRestore<BodyInfo *> Exprs(Body, &Own);
+    // Unlike the rest of an instantiation, the values can wait as those
+    // of any enum do: nothing is kept from a try that waited.
+    llvm::SaveAndRestore<bool> Can(CanWait, CouldWait);
+    llvm::SaveAndRestore<std::vector<HeldDiag> *> Hold(Held, OuterHeld);
+    // Kept: a lambda in a value has its closure type checked here.
+    llvm::SaveAndRestore<BodyInfo *> Exprs(Body, Ctx.createBodyInfo());
     llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, Class);
     computeEnumValues(E);
+    Wait();
     return;
   }
   {
@@ -4169,8 +4203,11 @@ void Sema::completeEnum(EnumDecl *E) {
     llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
     llvm::SaveAndRestore InInst(InInstantiation, false);
     llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, Class);
+    llvm::SaveAndRestore<BodyInfo *> Exprs(Body, Ctx.createBodyInfo());
     computeEnumValues(E);
   }
+  if (Wait())
+    return;
 
   // The module of the enum depends on what its values looked up: what it
   // tells the modules that use the enum changes with them.
@@ -4184,8 +4221,22 @@ void Sema::completeEnum(EnumDecl *E) {
   }
 }
 
+void Sema::completeEnumOrWait(EnumDecl *E) {
+  // Once the functions are known nothing waits, and what is reported is
+  // reported at once: held back, it would be reported again.
+  if (FunctionsDeclared)
+    completeEnum(E);
+  else
+    deferring([&] { completeEnum(E); });
+}
+
 void Sema::computeEnumValues(EnumDecl *E) {
   llvm::SaveAndRestore<const EnumDecl *> Valued(EnumBeingValued, E);
+  llvm::SaveAndRestore<unsigned> Value(CheckingValue, CheckingValue + 1);
+  // Outside functions, a lambda in a value only ever runs while compiling,
+  // as one in a static_assert; it is named after no variable.
+  llvm::SaveAndRestore<const BodyInfo *> CompileTime(CompileTimeBody, Body);
+  llvm::SaveAndRestore<const VarDecl *> NoVariable(LambdaVariable, nullptr);
   QualType U = E->getUnderlyingType();
   unsigned Width = U->getIntegerWidth();
   bool Signed = U->isSignedInteger();
@@ -4216,7 +4267,20 @@ void Sema::computeEnumValues(EnumDecl *E) {
                   (Ty->isEnum() ? "; convert it, as in 'int32_t(...)'" : ""),
               Init->getRange());
       } else if (Ty) {
-        V = evaluateConstant(Init, "the value of a name of an enum");
+        // What goes wrong running it only means there is no value, as
+        // for a constant: the rest of the program is compiled on.
+        unsigned Before = Diags.getNumErrors();
+        {
+          HarmlessRAII Harmless(*this);
+          V = evaluateConstant(Init, "the value of a name of an enum");
+          if (!V && Diags.getNumErrors() == Before && !Waited) {
+            llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
+            error(Name->getNameLoc(),
+                  "the compiler cannot work out the value of '" +
+                      Name->getName() + "'" +
+                      llvm::StringRef(isWhole() ? "" : OtherErrors));
+          }
+        }
         bool Fits = !V || (Signed ? (V->isSigned()
                                          ? V->getSignificantBits() <= Width
                                          : V->getActiveBits() < Width)
@@ -4326,7 +4390,14 @@ QualType Sema::checkEnumerator(EnumeratorExpr *E, QualType Hint) {
     return {};
   }
   auto *D = const_cast<EnumDecl *>(T->getEnumDecl());
-  completeEnum(D);
+  if (!valueUsableHere(D,
+                       "'" + D->getName().str() + "::" + E->getName().str() +
+                           "' cannot be used here: the values of '" +
+                           D->getName().str() +
+                           "' call a function of the module",
+                       D->getModule(), E->getLoc(), E->getRange(),
+                       [&] { completeEnum(D); }))
+    return {};
   const EnumeratorDecl *Name = D->findEnumerator(E->getName());
   if (!Name) {
     error(E->getNameLoc(),
@@ -4337,7 +4408,16 @@ QualType Sema::checkEnumerator(EnumeratorExpr *E, QualType Hint) {
   }
   if (!Name->isValued()) {
     // Only while the enum is being completed: a name used for its own
-    // value, or for that of a name before it.
+    // value, or for that of a name before it; or in a function that
+    // working out one of those calls.
+    if (D != EnumBeingValued) {
+      error(E->getNameLoc(),
+            "the value of '" + E->getName() + "' is not known yet here: this "
+            "code runs while the values of '" + D->getName() + "' are worked "
+            "out, before that of '" + E->getName() + "'",
+            E->getRange());
+      return {};
+    }
     error(E->getNameLoc(),
           "the value of '" + E->getName() + "' is not known yet here; a name "
           "of an enum can use the names before it",
@@ -4357,15 +4437,54 @@ QualType Sema::checkEnumerator(EnumeratorExpr *E, QualType Hint) {
 // Declarations that wait for the functions of the module
 //===----------------------------------------------------------------------===//
 
+bool Sema::waitForFunctions() {
+  if (!beforeFunctions() || !CanWait)
+    return false;
+  Waited = true;
+  return true;
+}
+
+bool Sema::stopBeforeFunctions(const Expr *E) {
+  if (!beforeFunctions())
+    return false;
+  if (!waitForFunctions())
+    error(E->getLoc(),
+          "the functions of the module cannot be used here: this value is "
+          "worked out before they are all declared, as the arguments of a "
+          "specialization are (spec §2)",
+          E->getRange());
+  return true;
+}
+
+bool Sema::valueUsableHere(const Decl *D, const std::string &What,
+                           const ModuleDecl *Home, llvm::SMLoc Loc,
+                           llvm::SMRange Range,
+                           llvm::function_ref<void()> Fn) {
+  // Where something can wait, or the functions are known, D is worked
+  // out as usual, and what goes wrong is about D itself.
+  if (CanWait || FunctionsDeclared || Home != CheckedModule) {
+    Fn();
+    return true;
+  }
+  if (!deferring(Fn))
+    return true;
+  error(Loc,
+        What + ", and this is worked out before those are all declared, as "
+               "the arguments of a specialization are (spec §2)",
+        Range);
+  note(D->getNameLoc(), "'" + D->getName() + "' is declared here");
+  return false;
+}
+
 bool Sema::deferring(llvm::function_ref<void()> Fn) {
   std::vector<HeldDiag> Kept;
   bool Deferred;
   {
-    llvm::SaveAndRestore Can(CanDeferDecltype, true);
-    llvm::SaveAndRestore Flag(DecltypeDeferred, false);
+    llvm::SaveAndRestore Can(CanWait, true);
+    llvm::SaveAndRestore Flag(Waited, false);
     llvm::SaveAndRestore Hold(Held, &Kept);
     Fn();
-    Deferred = DecltypeDeferred;
+    Deferred = Waited;
   }
   if (Deferred)
     return true;
@@ -4550,9 +4669,9 @@ void Sema::resolvePendingFunctions(llvm::StringRef Name) {
   if (Own && CurModule->Functions.lookup(Name).empty() && UseLoc.isValid() &&
       !FailedPending.count(Name)) {
     // As in C++, where a function is declared once its signature ends.
-    error(UseLoc, "the signature of '" + Name + "' depends on itself: its "
-                  "'decltype' needs '" + Name + "', directly or through "
-                  "another function");
+    error(UseLoc, "the signature of '" + Name + "' depends on itself: a "
+                  "'decltype' or a value in it needs '" + Name +
+                      "', directly or through another function");
     note(Own->getNameLoc(), "'" + Name + "' is declared here");
     FailedPending.insert(Name);
   }

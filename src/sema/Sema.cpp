@@ -12,10 +12,6 @@
 
 using namespace kern;
 
-/// Why a constant is not worked out in a program with errors.
-static const char *const OtherErrors =
-    ": computing it runs code of the program, which waits until the other "
-    "errors are fixed";
 using llvm::cast;
 using llvm::dyn_cast;
 using llvm::isa;
@@ -24,6 +20,11 @@ Sema::Sema(ASTContext &Ctx, DiagnosticEngine &Diags) : Ctx(Ctx), Diags(Diags) {}
 
 void Sema::error(llvm::SMLoc Loc, const llvm::Twine &Msg,
                  llvm::ArrayRef<llvm::SMRange> Ranges) {
+  // In a value checked before the functions of the module are known,
+  // the error may be a function that is not declared yet: what needs the
+  // value waits, and it is checked again then. Also while only asking
+  // whether some code is valid, whose answer is not known yet either.
+  waitForFunctions();
   if (Trap) {
     if (Trap->Errors++ == 0)
       Trap->First = Msg.str();
@@ -711,11 +712,11 @@ QualType Sema::resolveDecltype(const DecltypeTypeRepr *T) {
       !Ref->hasTemplateArgs())
     if (const FieldDecl *F = CurRecord->findField(Ref->getName())) {
       // A member before it whose type waits: this one waits too.
-      if (!F->getType() && CanDeferDecltype &&
+      if (!F->getType() && CanWait &&
           llvm::any_of(Pending, [&](const PendingDecl &P) {
             return P.D == F && P.TheState != PendingDecl::Done;
           })) {
-        DecltypeDeferred = true;
+        Waited = true;
         return {};
       }
       if (!F->getType()) {
@@ -735,8 +736,8 @@ QualType Sema::resolveDecltype(const DecltypeTypeRepr *T) {
   if (!FunctionsDeclared && CurModule == CheckedModule) {
     // The type of a member or a signature: it waits until the functions
     // are known.
-    if (CanDeferDecltype) {
-      DecltypeDeferred = true;
+    if (CanWait) {
+      Waited = true;
       return {};
     }
     error(T->getRange().Start,
@@ -935,19 +936,23 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   // those nobody in the module uses, so that a mistake in one is reported.
   // An alias may name another one written further down; that one is
   // resolved on the way.
-  // One with "decltype(f())" waits until the functions are known.
+  // One with "decltype(f())", or a value that calls a function, waits
+  // until the functions are known.
   forEachDecl([&](Decl *D) {
-    if (auto *A = dyn_cast<AliasDecl>(D); A && !containsDecltype(A->getTarget()))
-      resolveAlias(A, A->getNameLoc());
+    if (auto *A = dyn_cast<AliasDecl>(D))
+      deferring([&] { resolveAlias(A, A->getNameLoc()); });
   });
   // The same for the values of the names of every enum.
-  forEachDecl([&](Decl *D) {
-    if (auto *E = dyn_cast<EnumDecl>(D))
-      completeEnum(E);
-    else if (auto *R = dyn_cast<RecordDecl>(D))
-      for (EnumDecl *E : R->getEnums())
-        completeEnum(E);
-  });
+  auto CompleteEnums = [&] {
+    forEachDecl([&](Decl *D) {
+      if (auto *E = dyn_cast<EnumDecl>(D))
+        completeEnumOrWait(E);
+      else if (auto *R = dyn_cast<RecordDecl>(D))
+        for (EnumDecl *E : R->getEnums())
+          completeEnumOrWait(E);
+    });
+  };
+  CompleteEnums();
 
   // Layer 2: class members, which may use any class.
   forEachDecl([&](Decl *D) {
@@ -1001,7 +1006,8 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
 
   // Every function is known: what the constrained class templates used
   // so far require can be checked. The declarations with "decltype"
-  // that waited for this are resolved, each one when something asks
+  // or a value that calls a function that waited for this are resolved,
+  // each one when something asks
   // about it or else in the order they are written.
   FunctionsDeclared = true;
   resolveAllPending();
@@ -1027,6 +1033,8 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
         resolveAlias(A, A->getNameLoc());
     });
   AwaitingAliases.clear();
+  // The enums whose values waited and that nobody has asked for since.
+  CompleteEnums();
   for (size_t I = 0; I != AwaitingConstraint.size(); ++I) {
     auto [R, Loc] = AwaitingConstraint[I];
     // What the check looks up belongs to the class, as it does when the
@@ -1071,7 +1079,7 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       if (auto *A = dyn_cast<StaticAssertDecl>(D)) {
         llvm::SaveAndRestore<BodyInfo *> Own(
             Body, Ctx.createBodyInfo(A->getFirstExpr(), A->getNumExprs()));
-        llvm::SaveAndRestore<const BodyInfo *> InAssert(StaticAssertBody,
+        llvm::SaveAndRestore<const BodyInfo *> InAssert(CompileTimeBody,
                                                         Body);
         llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase,
                                                Scopes.size());
@@ -1532,7 +1540,7 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
   // code of the class, also when it is completed for a function that
   // uses it.
   llvm::SaveAndRestore<FunctionDecl *> NoFunction(CurFunction, nullptr);
-  llvm::SaveAndRestore<const BodyInfo *> InAssert(StaticAssertBody, Body);
+  llvm::SaveAndRestore<const BodyInfo *> InAssert(CompileTimeBody, Body);
   llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase, Scopes.size());
   for (StaticAssertStmt *A : R->getStaticAsserts())
     checkStaticAssert(A);
@@ -3488,6 +3496,14 @@ const FunctionDecl *Sema::prepareBody(const FunctionDecl *Decl) {
   // What goes wrong in F's body is not a missing value.
   llvm::SaveAndRestore<bool> NotValue(ValueOnly, false);
   llvm::SaveAndRestore<bool> NotReporting(ReportingValue, false);
+  // The body is checked once, for good, also when a value that asked for
+  // it may wait: what it reports is reported now. Nothing in it waits;
+  // code only runs once the functions of the module are known.
+  llvm::SaveAndRestore<std::vector<HeldDiag> *> NotHeld(Held, nullptr);
+  llvm::SaveAndRestore<bool> NoWait(CanWait, false);
+  llvm::SaveAndRestore<unsigned> NoValue(CheckingValue, 0);
+  // Nor is it between the braces of an enum whose values call it.
+  llvm::SaveAndRestore<const EnumDecl *> NoEnum(EnumBeingValued, nullptr);
   if (F->isSynthesized()) {
     checkSynthesizedBody(F);
     return F;
@@ -4093,7 +4109,26 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
     note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
     return false;
   }
+  // Named where nothing can wait while the functions are not all known:
+  // if its value needs them, that is said here, and it is worked out
+  // when it is next asked for.
+  if (!CanWait && !FunctionsDeclared && V->getModule() == CheckedModule) {
+    bool Checked = false;
+    if (!valueUsableHere(V,
+                         "'" + V->getName().str() + "' cannot be used here: "
+                         "its value calls a function of the module",
+                         V->getModule(), Loc, {},
+                         [&] { Checked = checkGlobal(V, Loc); }))
+      return false;
+    return Checked;
+  }
   V->setState(VarDecl::Checking);
+  // A value that calls a function of the module before those are known
+  // makes the constant wait, and whatever asked for it (waitForFunctions).
+  bool WaitedBefore = Waited;
+  Waited = false;
+  bool CouldWait = CanWait;
+  std::vector<HeldDiag> *OuterHeld = Held;
   {
     // In the module and the file it is written in, whoever asks first,
     // and as code of its own: not part of the function that names it.
@@ -4126,6 +4161,11 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
     // A lambda in it is named after it (ClosureInfo::Variable).
     llvm::SaveAndRestore<const VarDecl *> InVariable(LambdaVariable, V);
     llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase, Scopes.size());
+    // In a class made from a template too: nothing is kept from a try
+    // that waited.
+    llvm::SaveAndRestore<bool> Can(CanWait, CouldWait);
+    llvm::SaveAndRestore<std::vector<HeldDiag> *> Hold(Held, OuterHeld);
+    llvm::SaveAndRestore<unsigned> Value(CheckingValue, CheckingValue + 1);
     unsigned Before = Diags.getNumErrors();
     if (!V->isConstexpr() && !V->isConstinit()) {
       // Spec §3.3: no code runs before main, so that the order in which
@@ -4196,6 +4236,14 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
     }
     });
   }
+  if (Waited) {
+    // Checked again when somebody asks once the functions are known.
+    V->setState(VarDecl::Unchecked);
+    V->setType({});
+    V->setValue(nullptr);
+    return false;
+  }
+  Waited = WaitedBefore;
   // The module of the constant depends on what working it out looked up.
   if (Deps) {
     const UseSet &Own = Deps->of(V);

@@ -1,0 +1,36 @@
+// The values of the names of an enum can call functions (spec §4.6,
+// §10): what goes wrong while running them is reported where the value
+// is, with the calls that led there, as for any constant, and does not
+// keep the other values from being worked out.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+
+constexpr int32_t boom(int32_t x) {
+    if (x > 2)
+        std::panic(c"too big");
+    return x;
+}
+enum class Boom { A = boom(1), B = boom(5) };
+// CHECK-DAG: enum-values-calling.kn:[[@LINE-1]]:36: error: the value of a name of an enum has to be a constant, and computing it calls 'panic', which is not constexpr
+// CHECK-DAG: enum-values-calling.kn:[[@LINE-5]]:9: note: the computation stops here
+// CHECK-DAG: enum-values-calling.kn:[[@LINE-3]]:36: note: in the call 'boom(5)'
+
+constexpr int32_t big() { return 300; }
+enum class Small : uint8_t { A = big() };
+// CHECK-DAG: enum-values-calling.kn:[[@LINE-1]]:34: error: the value 300 is not a value of type 'uint8_t', which 'Small' is stored as
+
+int32_t plain() { return 1; }
+enum class NotConstexpr { A = plain() };
+// CHECK-DAG: enum-values-calling.kn:[[@LINE-1]]:31: error: the value of a name of an enum has to be a constant, and computing it calls 'plain', which is not constexpr
+
+constexpr int32_t divide(int32_t a, int32_t b) { return a / b; }
+enum class Div { A = divide(4, 2), B = divide(1, int32_t(A) - 2) };
+// CHECK-DAG: enum-values-calling.kn:[[@LINE-1]]:40: error: the value of a name of an enum has to be a constant, and computing it divides by zero
+// CHECK-DAG: enum-values-calling.kn:[[@LINE-3]]:57: note: the computation stops here
+// CHECK-DAG: enum-values-calling.kn:[[@LINE-3]]:40: note: in the call 'divide(1, 0)'
+
+// Each value is reported once, also where it is needed before the
+// functions of the module are declared.
+template <int32_t K> struct Arr { int32_t v = K; };
+struct UsesDiv { Arr<int32_t(Div::B)> a; };
+int32_t takesDiv(Arr<int32_t(Div::B)> a) { return a.v; }

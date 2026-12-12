@@ -1,0 +1,27 @@
+// Enums whose values call functions, in another module (spec §4.6, §10):
+// the values are part of what the module tells the modules importing it,
+// and they are worked out again when the body of a function they call
+// changes, also one that is not exported. A module's own enum can call
+// a function of another module.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/enum-values-calling %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling shapes
+// COLD-DAG:  compiling (root)
+// FIRST: 10 11 30 121 40 11
+
+// Only the root changes: shapes comes from the cache.
+// RUN: echo "// touched" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// WARM-NOT:  compiling shapes
+// WARM:      compiling (root)
+
+// The body of the function that is not exported changes.
+// RUN: cp %S/Inputs/enum-values-calling-edits/shapes-base.kn %t/src/shapes/shapes.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN-DAG:  compiling shapes
+// AGAIN-DAG:  compiling (root)
+// SECOND: 20 21 60 441 80 21

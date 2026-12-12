@@ -52,6 +52,9 @@ public:
                            unsigned NumLocals = 0) {
     return &BodyInfos.emplace_back(First, Count, NumLocals);
   }
+  /// One for expressions that are not numbered together, such as the
+  /// values of the names of an enum.
+  BodyInfo *createBodyInfo() { return &BodyInfos.emplace_back(); }
 
   /// Copies a temporary list (typically a SmallVector built while parsing)
   /// into the arena so that a node can keep it.

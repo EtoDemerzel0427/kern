@@ -219,12 +219,12 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   if (QualType Done = typeOf(E))
     return Done;
   // Outside every function: in the declaration of a constant or a
-  // constinit variable, which names its closure type, or in a
-  // static_assert (spec §6.1).
+  // constinit variable, which names its closure type, or in code that
+  // only runs while compiling: a static_assert, an enum's values (spec §6.1).
   bool OutsideFunctions =
       !CurFunction && Body &&
       ((LambdaVariable && Body == LambdaVariable->getBodyInfo()) ||
-       Body == StaticAssertBody);
+       Body == CompileTimeBody);
   if (!OutsideFunctions &&
       (!CurFunction || !Body || SignatureOf == CurFunction)) {
     error(E->getLoc(),
@@ -235,7 +235,8 @@ QualType Sema::checkLambda(LambdaExpr *E) {
                 "a named class"
               : "a lambda here is not implemented yet; one can be written "
                 "in a function body, in the value of a constant or a "
-                "constinit variable, or in a static_assert");
+                "constinit variable, in a static_assert, or in the value of "
+                "a name of an enum");
     return {};
   }
   if (OutsideFunctions && E->getDefault() != LambdaExpr::Default::None) {

@@ -821,8 +821,8 @@ struct ClosureInfo {
   const FunctionDecl *Enclosing = nullptr;
   /// Outside every function: the constant or constinit variable at
   /// namespace scope, or static one of a class, whose initializer the
-  /// lambda is in. With neither, it is in a static_assert, and its code
-  /// only ever runs while compiling.
+  /// lambda is in. With neither, it is in a static_assert or in the value
+  /// of a name of an enum, and its code only ever runs while compiling.
   const VarDecl *Variable = nullptr;
   /// The class whose member function the lambda is written in, through
   /// enclosing lambdas, or null. The body has its access to members, and
@@ -1584,7 +1584,7 @@ public:
   void setValue(uint64_t V) { Value = V; }
   /// Whether the value has been worked out.
   bool isValued() const { return Valued; }
-  void setValued() { Valued = true; }
+  void setValued(bool V = true) { Valued = V; }
   static bool classof(const Decl *D) { return D->getKind() == K_Enumerator; }
 
 private:

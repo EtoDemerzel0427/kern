@@ -2089,6 +2089,8 @@ void Sema::forgetLiteralType(Expr *E) {
 }
 
 QualType Sema::checkCall(CallExpr *E) {
+  if (stopBeforeFunctions(E))
+    return {};
   if (!expandArgs(E, E->getArgs())) {
     for (Expr *Arg : argsOf(E))
       checkExpr(Arg);
@@ -2910,6 +2912,9 @@ QualType Sema::checkInitList(InitListExpr *E) {
     return {};
   }
   setType(E, {}); // stays null unless everything below succeeds
+  // Its constructors are not known yet, nor whether it has any.
+  if (Ty->isRecord() && stopBeforeFunctions(E))
+    return {};
 
   llvm::ArrayRef<Expr *> Args = argsOf(E);
   bool Valid = true;

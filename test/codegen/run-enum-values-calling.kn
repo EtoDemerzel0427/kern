@@ -1,0 +1,82 @@
+// The values of the names of an enum, and constants, can call functions
+// (spec §4.6, §10), also where they are needed before the functions of
+// the module are declared: in the type of a class member, in the
+// signature of a function, in an alias, in a base class, in the type of a
+// template parameter. What needs them waits until the functions are
+// known (spec §2), wherever the function is written.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc %s -O2 -o %t2 && %t2 | FileCheck %s --match-full-lines
+extern "C" int32_t printf(const char* fmt, ...);
+
+template <int32_t K> struct Arr { int32_t v = K; };
+
+// Used before the functions below are written.
+struct Holder : Arr<int32_t(Color::Blue)> {
+  Arr<int32_t(Color::Red)> red;
+  Arr<N> n;
+  Arr<int32_t(Inside::Kind::Two)> two;
+  Arr<Made<3>::Value> made;
+  Arr<int32_t(Made<4>::M::X)> mx;
+  Arr<square(5)> sq;
+};
+using Twice = Arr<int32_t(Color::Green) * 2>;
+int32_t take(Arr<int32_t(Color::Green)> a, Twice t) { return a.v + t.v; }
+
+enum class Color : uint8_t {
+  Red = twice(3),           // a function
+  Green,                    // one more than that
+  Blue = Box{40}.get() + 1, // a class, its constructor and a member function
+  Cyan = [](int32_t x) { return x - 1; }(int32_t(Red)), // a lambda
+  Gray = pick<int32_t>(7),                              // a function template
+  Pink = after(int32_t(Red)), // a function that reads an earlier name
+};
+constexpr int32_t N = twice(int32_t(Color::Gray));
+struct Inside {
+  static constexpr int32_t k() { return 9; }
+  enum class Kind { One = k(), Two = Inside::k() + 1 };
+};
+template <int32_t K> struct Made {
+  static constexpr int32_t Value = twice(K);
+  enum class M { X = square(K) };
+};
+template <Color C> struct Tagged { static constexpr int32_t v = int32_t(C); };
+
+constexpr int32_t twice(int32_t x) { return x * 2; }
+constexpr int32_t square(int32_t x) { return x * x; }
+template <typename T> constexpr T pick(T x) { return x + 100; }
+constexpr int32_t after(int32_t red) { return red + int32_t(Color::Green); }
+struct Box {
+  int32_t v;
+  constexpr Box(int32_t x) : v(x + 1) {}
+  constexpr int32_t get() const { return v; }
+};
+
+int32_t name(Color c) {
+  switch (c) {
+  case Color::Red: return 1;
+  case Color::Green: return 2;
+  case Color::Blue: return 3;
+  case Color::Cyan: return 4;
+  case Color::Gray: return 5;
+  case Color::Pink: return 6;
+  }
+}
+
+static_assert(int32_t(Color::Pink) == 13);
+static_assert(Tagged<Color::Blue>::v == 42);
+
+int32_t main() {
+  printf(c"%d %d %d %d %d %d\n", int32_t(Color::Red), int32_t(Color::Green),
+         int32_t(Color::Blue), int32_t(Color::Cyan), int32_t(Color::Gray),
+         int32_t(Color::Pink));
+  // CHECK: 6 7 42 5 107 13
+  Holder h{};
+  printf(c"%d %d %d %d %d %d %d\n", h.v, h.red.v, h.n.v, h.two.v, h.made.v,
+         h.mx.v, h.sq.v);
+  // CHECK-NEXT: 42 6 214 10 6 16 25
+  printf(c"%d %d\n", take(Arr<7>{}, Twice{}), name(Color::Pink));
+  // CHECK-NEXT: 21 6
+  printf(c"%d %d\n", int32_t(Inside::Kind::One), Tagged<Color::Cyan>::v);
+  // CHECK-NEXT: 9 5
+  return 0;
+}

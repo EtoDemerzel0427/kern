@@ -1,0 +1,11 @@
+import shapes;
+extern "C" int32_t printf(const char* fmt, ...);
+// Runs a function of the other module.
+enum class Local { A = shapes::total(shapes::Size::Small) };
+int32_t main() {
+    shapes::Board b{};
+    printf(c"%d %d %d %d %d %d\n", int32_t(shapes::Size::Small),
+           int32_t(shapes::Size::Medium), int32_t(shapes::Size::Large),
+           b.g.cells, int32_t(Local::A), int32_t(shapes::Next::X));
+    return 0;
+}

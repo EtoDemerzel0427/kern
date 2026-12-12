@@ -695,15 +695,15 @@ unsigned Parser::decltypeLength(unsigned Offset) const {
   return I + 1 - Offset;
 }
 
-unsigned Parser::typeNameLength() const {
+unsigned Parser::typeNameLength(unsigned Offset) const {
   // "typename T::Kind": the word says that what follows is a type, where
   // the parser cannot know: T is a template parameter, or an alias.
-  unsigned First = cur().is(tok::kw_typename) ? 1 : 0;
+  unsigned First = Offset + (peek(Offset).is(tok::kw_typename) ? 1 : 0);
   unsigned Length = 0;
   llvm::StringRef Qualifier, Name;
   QualifiedName Q;
-  if (First == 0 && cur().is(tok::kw_decltype))
-    return decltypeLength(0);
+  if (First == Offset && peek(Offset).is(tok::kw_decltype))
+    return decltypeLength(Offset);
   if (isTypeStart(peek(First))) {
     Length = 1;
     Name = peek(First).getText();
@@ -722,13 +722,13 @@ unsigned Parser::typeNameLength() const {
   std::string Path = Name.str();
   while (peek(Length).is(tok::coloncolon) &&
          peek(Length + 1).is(tok::identifier) &&
-         (First != 0 ||
+         (First != Offset ||
           isMemberTypeName(Qualifier, Path, peek(Length + 1).getText()))) {
     Name = peek(Length + 1).getText();
     Path += "::" + Name.str();
     Length += 2;
   }
-  return Length;
+  return Length - Offset;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1764,13 +1764,20 @@ Decl *Parser::parseAlias() {
 bool Parser::functionTypeFollows(unsigned Offset) const {
   const Token &Next = peek(Offset + 1);
   if (Next.isOneOf(tok::r_paren, tok::ellipsis, tok::kw_const,
-                   tok::kw_typename) ||
-      isTypeStart(Next))
+                   tok::kw_typename))
     return true;
   if (Next.is(tok::star))
     return peek(Offset + 2).isOneOf(tok::r_paren, tok::kw_const);
-  QualifiedName Q;
-  return peekQualifiedName(Q, Offset + 1) && Q.IsType;
+  unsigned Length = typeNameLength(Offset + 1);
+  if (Length == 0)
+    return false;
+  // "int32_t(Color::Red)", "int32_t(Made<4>::Kind::X)": a conversion of a
+  // name of an enum or of a static member. The type ends before "::" and
+  // a name that is not a type the parser knows of, which parseType would
+  // not take either.
+  const Token &After = peek(Offset + 1 + Length);
+  return !(After.is(tok::coloncolon) &&
+           peek(Offset + 2 + Length).is(tok::identifier));
 }
 
 // function-type:
