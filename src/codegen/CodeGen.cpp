@@ -177,7 +177,15 @@ private:
   /// For Op::ConstObject: the value of a local constant, in read-only data
   /// of this module.
   llvm::GlobalVariable *getConstObject(const StaticLocalRef &C);
+  /// The same for value Init of type T, named Name.
+  llvm::GlobalVariable *getConstObject(const ConstValue *Init, QualType T,
+                                       const llvm::Twine &Name);
   llvm::DenseMap<const ConstValue *, llvm::GlobalVariable *> ConstObjects;
+  /// The bytes of a string, with a 0 behind them, in read-only data: one
+  /// object for each text in the module, as clang makes them, so that the
+  /// file of every std::source_location is there once.
+  llvm::GlobalVariable *getString(llvm::StringRef Bytes);
+  llvm::StringMap<llvm::GlobalVariable *> Strings;
   /// 0 until the variable is initialized, then 1; meanwhile, which thread
   /// is initializing it.
   llvm::GlobalVariable *getStaticGuard(const StaticLocalRef &S);
@@ -737,14 +745,7 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
   case ConstValue::Float:
     return llvm::ConstantFP::get(Ty, V->Digits);
   case ConstValue::String: {
-    llvm::Constant *Bytes =
-        llvm::ConstantDataArray::getString(Context, V->Digits, /*AddNull=*/true);
-    auto *G = new llvm::GlobalVariable(*M, Bytes->getType(),
-                                       /*isConstant=*/true,
-                                       llvm::GlobalValue::PrivateLinkage,
-                                       Bytes, ".str");
-    G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-    G->setAlignment(llvm::Align(1));
+    llvm::GlobalVariable *G = getString(V->Digits);
     if (!V->Int64)
       return G;
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
@@ -770,6 +771,17 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
       return Object;
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
         B.getInt8Ty(), Object, B.getInt64(Offset));
+  }
+  case ConstValue::Object: {
+    // In read-only data, as clang puts the place of a source_location.
+    QualType Object = T->isPointer() ? T->getPointee() : T->getReferent();
+    llvm::Constant *G =
+        getConstObject(V->Members[0], Object.withoutConst(), "__const.object");
+    uint64_t Offset = offsetOfPath(Object, V->Path, V->Int64 != 0);
+    if (!Offset)
+      return G;
+    return llvm::ConstantExpr::getInBoundsGetElementPtr(B.getInt8Ty(), G,
+                                                        B.getInt64(Offset));
   }
   case ConstValue::Aggregate: {
     const RecordDecl *R = T->getRecordDecl();
@@ -1314,7 +1326,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return B.getFalse();
   case Op::String:
     // A private constant array with a terminating NUL.
-    return B.CreateGlobalString(F.getString(I.A), ".str");
+    return getString(F.getString(I.A));
   case Op::Global:
     return I.Flags == kir::GlobalTemporary ? getTemporary(F.getGlobal(I.A))
                                            : getGlobal(F.getGlobal(I.A));
@@ -1690,19 +1702,39 @@ llvm::GlobalVariable *CodeGen::getStatic(const StaticLocalRef &S) {
   return G;
 }
 
-llvm::GlobalVariable *CodeGen::getConstObject(const StaticLocalRef &C) {
-  llvm::GlobalVariable *&G = ConstObjects[C.Init];
+llvm::GlobalVariable *CodeGen::getString(llvm::StringRef Bytes) {
+  llvm::GlobalVariable *&G = Strings[Bytes];
   if (G)
     return G;
-  llvm::Constant *Init = constantOf(C.Init, C.Object);
+  llvm::Constant *Init =
+      llvm::ConstantDataArray::getString(Context, Bytes, /*AddNull=*/true);
+  G = new llvm::GlobalVariable(*M, Init->getType(), /*isConstant=*/true,
+                               llvm::GlobalValue::PrivateLinkage, Init, ".str");
+  G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  G->setAlignment(llvm::Align(1));
+  return G;
+}
+
+llvm::GlobalVariable *CodeGen::getConstObject(const StaticLocalRef &C) {
   // Without a variable: the value of an immediate invocation.
-  G = new llvm::GlobalVariable(
-      *M, Init->getType(), /*isConstant=*/true,
-      llvm::GlobalValue::PrivateLinkage, Init,
+  return getConstObject(
+      C.Init, C.Object,
       "__const." + getSymbolName(C.Owner) + "." +
           (C.Var ? C.Var->getName() : llvm::StringRef("immediate")));
+}
+
+llvm::GlobalVariable *CodeGen::getConstObject(const ConstValue *Value,
+                                              QualType T,
+                                              const llvm::Twine &Name) {
+  if (llvm::GlobalVariable *G = ConstObjects.lookup(Value))
+    return G;
+  llvm::Constant *Init = constantOf(Value, T);
+  auto *G = new llvm::GlobalVariable(*M, Init->getType(), /*isConstant=*/true,
+                                     llvm::GlobalValue::PrivateLinkage, Init,
+                                     Name);
   G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-  G->setAlignment(llvm::Align(getLayout(C.Object).Align));
+  G->setAlignment(llvm::Align(getLayout(T).Align));
+  ConstObjects[Value] = G;
   return G;
 }
 

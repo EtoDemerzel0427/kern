@@ -153,9 +153,10 @@ private:
            "a use of default code that computes something was not computed");
     return Written;
   }
-  /// __builtin_source_location() at E: a std::source_location for the use
-  /// of default code it is in, or else for E.
-  void emitSourceLocation(const Expr *E, Value Dest);
+  /// __builtin_source_location() at E: the address of a constant
+  /// std::source_place for the use of default code it is in, or else for
+  /// E.
+  Value emitSourceLocation(const Expr *E);
   /// How std::source_location::function_name names F: "geom::Shape::area"
   /// (spec §10). The constructor the compiler would write for Implicit is
   /// "Point::Point".
@@ -1226,6 +1227,12 @@ Value Lowerer::Impl::emitConstScalar(const ConstValue *C, QualType T,
   if (R->isPointer() && (C->TheKind == ConstValue::Function ||
                          C->TheKind == ConstValue::Zero))
     return C->Fn ? B.function(C->Fn) : B.constNull();
+  // The address of a whole object without a name: the object itself.
+  if (R->isPointer() && C->TheKind == ConstValue::Object && C->Path.empty() &&
+      !C->Int64) {
+    QualType Object = R->getPointee().withoutConst();
+    return B.constObject({nullptr, CurDecl, Object, Object, C->Members[0], {}});
+  }
   // Anything else, as clang does it: loaded from an object in read-only
   // data.
   return B.load(emitConstObject(C, T, V), T);
@@ -2483,11 +2490,6 @@ void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
     emitOverloadedOperator(E, Dest);
     return;
   }
-  if (const auto *Call = dyn_cast<BuiltinCallExpr>(E);
-      Call && Call->getFn() == BuiltinFn::SourceLocation) {
-    emitSourceLocation(E, Dest);
-    return;
-  }
 
   switch (E->getKind()) {
   case Expr::K_Paren:
@@ -2591,7 +2593,7 @@ Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
   case BuiltinFn::IsWithinLifetime:
     return B.isWithinLifetime(emitRValue(argsOf(E)[0]), Bool);
   case BuiltinFn::SourceLocation:
-    llvm_unreachable("a std::source_location is built in place");
+    return emitSourceLocation(E);
   }
   llvm_unreachable("unknown builtin");
 }
@@ -2977,7 +2979,7 @@ std::string Lowerer::Impl::sourceFunctionName(const FunctionDecl *F,
   return Name;
 }
 
-void Lowerer::Impl::emitSourceLocation(const Expr *E, Value Dest) {
+Value Lowerer::Impl::emitSourceLocation(const Expr *E) {
   // Inside default code: where it is used.
   bool AtUse = CurSite.Loc.isValid();
   llvm::SMLoc Loc = AtUse ? CurSite.Loc : E->getLoc();
@@ -2987,15 +2989,28 @@ void Lowerer::Impl::emitSourceLocation(const Expr *E, Value Dest) {
   unsigned Buffer = SM.FindBufferContainingLoc(Loc);
   auto [Line, Column] = SM.getLineAndColumn(Loc, Buffer);
   llvm::StringRef File = SM.getMemoryBuffer(Buffer)->getBufferIdentifier();
-  QualType T = typeOf(E).withoutConst();
-  llvm::ArrayRef<FieldDecl *> Fields = T->getRecordDecl()->getFields();
-  auto Store = [&](unsigned I, Value V) {
-    B.store(V, B.field(Dest, T, I), Fields[I]->getType());
+  // The place, a constant object without a name (ConstValue::Object).
+  auto Make = [&](ConstValue::Kind K) {
+    auto *C = Ctx.create<ConstValue>();
+    C->TheKind = K;
+    return C;
   };
-  Store(0, B.string(File));
-  Store(1, B.string(Function));
-  Store(2, B.constInt(Fields[2]->getType(), Line));
-  Store(3, B.constInt(Fields[3]->getType(), Column));
+  auto Text = [&](llvm::StringRef S) {
+    ConstValue *C = Make(ConstValue::String);
+    C->Digits = Ctx.copyString(S);
+    return C;
+  };
+  auto Number = [&](uint64_t N) {
+    ConstValue *C = Make(ConstValue::Int);
+    C->Int64 = N;
+    return C;
+  };
+  ConstValue *Place = Make(ConstValue::Aggregate);
+  const ConstValue *Members[] = {Text(File), Text(Function), Number(Line),
+                                 Number(Column)};
+  Place->Members = Ctx.copyArray(llvm::ArrayRef<const ConstValue *>(Members));
+  QualType T = typeOf(E)->getPointee().withoutConst();
+  return B.constObject({nullptr, CurDecl, T, T, Place, {}});
 }
 
 //===----------------------------------------------------------------------===//
@@ -3231,6 +3246,9 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
     Args.push_back(B.constInt(Int32, 0));
 
   // A virtual operator function is chosen by the class of the object.
+  // "o[i]" is at its '[' for the default arguments (Sema::checkSubscript).
+  if (const auto *Sub = dyn_cast<SubscriptExpr>(E))
+    CallSiteLoc = Sub->getLBracketLoc();
   Value Call = emitCallTo(Decl, Args, /*Virtual=*/Decl->isMethod());
   if (ResultIsTemporary)
     pushTemporary(Dest, Decl->getReturnType());

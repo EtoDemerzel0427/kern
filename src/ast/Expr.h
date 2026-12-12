@@ -316,8 +316,7 @@ public:
   /// Where the call is for the default arguments it uses
   /// (std::source_location), as clang puts it: the '(' of "o(a)" that
   /// calls the operator() of an object, the member name of "o.f(a)", or
-  /// else its start. Only operator() of the operators has default
-  /// arguments (spec §5).
+  /// else its start. "o[i]" is at its '[' (SubscriptExpr).
   llvm::SMLoc getSiteLoc(bool CallsObject) const;
   static bool classof(const Expr *E) { return E->getKind() == K_Call; }
 
@@ -330,15 +329,23 @@ private:
 /// base[index]
 class SubscriptExpr : public Expr {
 public:
-  SubscriptExpr(Expr *Base, Expr *Index, llvm::SMRange Range)
-      : Expr(K_Subscript, Range), Base(Base), Index(Index) {}
+  SubscriptExpr(Expr *Base, Expr *Index, llvm::SMRange Range,
+                llvm::SMLoc LBracketLoc = {})
+      : Expr(K_Subscript, Range), Base(Base), Index(Index),
+        LBracketLoc(LBracketLoc) {}
   Expr *getBase() const { return Base; }
   Expr *getIndex() const { return Index; }
+  /// The '[': where a call of operator[] is, as clang puts it, for its
+  /// errors and the default arguments it uses (std::source_location).
+  llvm::SMLoc getLBracketLoc() const {
+    return LBracketLoc.isValid() ? LBracketLoc : getLoc();
+  }
   static bool classof(const Expr *E) { return E->getKind() == K_Subscript; }
 
 private:
   Expr *Base;
   Expr *Index;
+  llvm::SMLoc LBracketLoc;
 };
 
 /// An explicit conversion. Kern has no C-style casts (spec §4.3).

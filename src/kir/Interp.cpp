@@ -137,6 +137,9 @@ struct Allocation {
   bool BoundTemporary = false;
   /// Or the object of a static local variable.
   const StaticLocalRef *Static = nullptr;
+  /// Or a constant object without a name made from this value
+  /// (Op::ConstObject, ConstValue::Object).
+  const ConstValue *Unnamed = nullptr;
   /// Var's value is being worked out: the computation is the one that
   /// gives it. Its address can be taken, as in C++ ("constexpr Node n{&n};"),
   /// but there is nothing to read yet.
@@ -376,6 +379,16 @@ private:
   /// The object of static local variable S: one for the variable of each
   /// function made from a template.
   bool staticAlloc(const StaticLocalRef &S, uint32_t &Id);
+  /// The read-only object made from Init, of type T: the value of local
+  /// constant Var (Op::ConstObject), or without one an object without a
+  /// name (ConstValue::Object). One object for each value: a function
+  /// made from a template has a value of its own for each set of
+  /// arguments.
+  bool constObjectAlloc(const ConstValue *Init, QualType T,
+                        const VarDecl *Var, uint32_t &Id);
+  bool unnamedAlloc(const ConstValue *Init, QualType T, uint32_t &Id) {
+    return constObjectAlloc(Init, T, nullptr, Id);
+  }
   std::map<std::pair<const VarDecl *, const FunctionDecl *>, uint32_t> Statics;
   llvm::DenseMap<const VarDecl *, uint32_t> Temporaries;
   /// For Op::ConstObject, by value.
@@ -940,6 +953,18 @@ bool Interp::fromConstValue(const ConstValue *V, QualType T, Cell &Out,
     Out.V = RValue::pointer(P);
     return true;
   }
+  case ConstValue::Object: {
+    if ((!R->isPointer() && !R->isReference()) || V->Members.size() != 1)
+      return false;
+    QualType Object = R->isPointer() ? R->getPointee() : R->getReferent();
+    Pointer P;
+    if (!unnamedAlloc(V->Members[0], Object.withoutConst(), P.Alloc))
+      return false;
+    P.Path.assign(V->Path.begin(), V->Path.end());
+    P.PastEnd = V->Int64 != 0;
+    Out.V = RValue::pointer(P);
+    return true;
+  }
   default:
     return false;
   }
@@ -1109,6 +1134,28 @@ bool Interp::temporaryAlloc(const VarDecl *V, uint32_t &Id) {
   return true;
 }
 
+bool Interp::constObjectAlloc(const ConstValue *Init, QualType T,
+                              const VarDecl *Var, uint32_t &Id) {
+  auto [It, New] = ConstObjects.try_emplace(Init, 0);
+  if (New) {
+    // Without a variable: what a consteval function gave.
+    std::string Name = Var ? "'" + Var->getName().str() + "'"
+                           : std::string("a value computed while compiling");
+    It->second = allocate(Allocation::Constant, Cell(), Name,
+                          Var ? Var->getNameLoc() : llvm::SMLoc());
+    Cell Value;
+    if (!fromConstValue(Init, T, Value))
+      return fail("uses " + Name +
+                  ", whose value the compiler could not work out");
+    Allocs[It->second].Root = std::move(Value);
+    Allocs[It->second].ReadOnly = true;
+    if (!Var)
+      Allocs[It->second].Unnamed = Init;
+  }
+  Id = It->second;
+  return true;
+}
+
 const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
   auto Make = [&](ConstValue::Kind K) {
     auto *C = Ctx.create<ConstValue>();
@@ -1160,6 +1207,14 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
     fail("gives the address of " + describe(V.P) + whyUnknown(*A.Unknown));
     noteDeclared(A);
     return nullptr;
+  }
+  // A constant object without a name, such as a place in the source.
+  if (A.Unnamed) {
+    ConstValue *C = Make(ConstValue::Object);
+    C->Members = Ctx.copyArray(llvm::ArrayRef<const ConstValue *>(A.Unnamed));
+    C->Path = Ctx.copyArray(llvm::ArrayRef<uint32_t>(V.P.Path));
+    C->Int64 = V.P.PastEnd;
+    return C;
   }
   // An object that lives as long as the program.
   if (A.Var || A.Static) {
@@ -1700,10 +1755,22 @@ bool Interp::call(const FunctionDecl *Callee, const Function *F,
     std::string Text = nameOf(Callee) + "(";
     size_t First = Convention::of(Callee, F->isBaseVariant()).firstParam();
     llvm::ArrayRef<ParamDecl *> Params = Callee->getParams();
+    // A std::source_location is the caller's place, which the note is at:
+    // "vector::operator[](5)", as written.
+    auto IsPlace = [](QualType T) {
+      const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
+      const ModuleDecl *M = R ? R->getModule() : nullptr;
+      return M && M->getNamespace() == "std" &&
+             R->getName() == "source_location";
+    };
+    bool Comma = false;
     for (size_t I = 0; I != Params.size(); ++I) {
-      if (I)
-        Text += ", ";
       QualType PT = Params[I]->getType();
+      if (IsPlace(PT))
+        continue;
+      if (Comma)
+        Text += ", ";
+      Comma = true;
       if (First + I >= Args.size() || PT->isRecord() || PT->isReference())
         Text += First + I < Args.size() && PT->isReference()
                     ? describe(Args[First + I].P)
@@ -2077,26 +2144,10 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     return true;
   }
   case Op::ConstObject: {
-    // One object for each value: a function made from a template has a
-    // value of its own for each set of arguments.
     const StaticLocalRef &C = F.getConstant(I.A);
-    auto [It, New] = ConstObjects.try_emplace(C.Init, 0);
-    if (New) {
-      // Without a variable: what a consteval function gave.
-      std::string Name = C.Var ? "'" + C.Var->getName().str() + "'"
-                               : std::string("a value computed while "
-                                             "compiling");
-      It->second = allocate(Allocation::Constant, Cell(), Name,
-                            C.Var ? C.Var->getNameLoc() : llvm::SMLoc());
-      Cell Value;
-      if (!fromConstValue(C.Init, C.Object.withoutConst(), Value))
-        return fail("uses " + Name +
-                    ", whose value the compiler could not work out");
-      Allocs[It->second].Root = std::move(Value);
-      Allocs[It->second].ReadOnly = true;
-    }
     Pointer P;
-    P.Alloc = It->second;
+    if (!constObjectAlloc(C.Init, C.Object.withoutConst(), C.Var, P.Alloc))
+      return false;
     Out = RValue::pointer(P);
     return true;
   }

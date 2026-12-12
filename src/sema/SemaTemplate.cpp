@@ -1725,7 +1725,7 @@ void Sema::markDefaultInitUsed(const RecordDecl *R, llvm::SMLoc Loc,
   bool AtClass = !FromList && !Elements && !Unevaluated && !DeferImmediates;
   llvm::SMLoc MadeAt = Loc;
   size_t Before = PendingImmediates.size();
-  auto Blame = llvm::make_scope_exit([&] {
+  llvm::scope_exit Blame([&] {
     if (!AtClass)
       return;
     for (size_t I = Before; I < PendingImmediates.size(); ++I) {
@@ -3234,10 +3234,11 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
     break;
   }
   case BuiltinFn::SourceLocation: {
+    // The address of the place, a constant in read-only data.
     const RecordDecl *R = sourceLocationClass(E);
     if (!R)
       return {};
-    Result = R->getType();
+    Result = Ctx.getPointerType(R->getType().withConst());
     break;
   }
   }

@@ -503,7 +503,7 @@ int32_t b = v.unchecked(1);    // 不检查，越界是 UB
 for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 ```
 
-- `array`、`span`、`vector`、`string`、`string_view` 的 `operator[]` **总是检查边界**，越界就 panic（§9）。`front()`、`back()` 在容器为空时同样 panic。
+- `array`、`span`、`vector`、`string`、`string_view` 的 `operator[]` **总是检查边界**，越界就 panic（§9），报告写 `v[i]` 的位置。`front()`、`back()` 在容器为空时同样 panic。
 - **不检查的版本是 `unchecked(i)` 成员函数**，生成的代码和裸指针下标完全一样，越界是 UB。用一个有名字的函数，是为了让"这里有意不检查"在代码里看得见，也方便用 grep 找出所有这样的地方。
 - **没有全局关闭检查的开关**：没有编译选项，也没有宏。否则同一份代码，越界在 debug 下是 panic、在 release 下是 UB，这正是 C++ 现在的问题。要去掉某处检查的开销，就在那里写 `unchecked`。
 - 指针下标 `p[i]` 和迭代器解引用不检查，和 C++ 一样。
@@ -1115,7 +1115,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   - 有默认值的参数后面的参数也都要有默认值（参数包除外，参数包本身不能有默认值）。
   - **默认值只写在第一个声明上**：先声明后定义时、成员函数在类外定义时，定义上再写默认值报错。C++ 允许后面的声明再补默认值，同一个函数在不同位置能省略的实参就不一样，Kern 不这样做。
   - 所有参数都有默认值的构造函数也是默认构造函数，`T x;`、`std::array<T, N>`、成员的默认初始化都会用它。
-  - 只有 `operator()` 可以有默认参数，其他运算符总是拿到全部操作数，和 C++ 一样。
+  - 只有 `operator()` 和 `operator[]` 可以有默认参数，其他运算符总是拿到全部操作数，和 C++23 一样。`o[i]` 只有一个下标（C++23 的多下标 `o[i, j]` 还没有），所以 `operator[]` 下标之后的参数都要有默认参数，用处是标准库的检查带上调用处的 `std::source_location`（§10）。
   - `T(const T&, int32_t n = 0)` 也是拷贝构造函数（移动构造同理），和 C++ 一样：每次拷贝，包括成员逐个拷贝和容器里的拷贝，都传入默认值。`= default` 的拷贝/移动构造函数不能有多余的参数。
   - 默认参数不属于函数类型：经过函数指针调用要给全部实参。模板实参不从默认值推导（`template<typename T> T pick(T a, T b = T{})`，`pick(3)` 里 `T` 从 `a` 推出）。
   - 函数模板的实例（包括类模板的成员）在调用第一次省略某个实参时才检查那个默认值，所以对某些类型无效的默认值，只要不省略就不报错，和 C++ 一样。普通函数的默认值和函数一起检查。默认值调用自己（`int32_t f(int32_t n = f())`）报错。
@@ -1732,7 +1732,13 @@ private:
 
 **目前实现到哪里（M5）**。`try`、`std::optional`、`std::expected`、`std::unexpected`、`std::nullopt`、`std::panic` 都已经实现。`optional` 和 `expected` 标了 `[[nodiscard]]`（§6）：调用一个返回 `expected` 的函数而不看结果会有警告，`void(f());` 表示有意不看。
 
-`std::panic(c"消息")` 往标准错误写 `panic: 消息` 然后 `abort()`。它是 `[[noreturn]]` 的，所以可以放在有返回值的函数的最后（§6）。越界访问、除以零这些现在还是各走各的（trap），没有统一到 `panic`。编译期执行（§10）时调用 `std::panic` 是一个错误，内容就是那条消息（"computing it panics: 消息"），并列出经过的调用；标准库自己停止程序的地方（越界、空的 `optional` 的 `value()`）也一样，报的是运行时会打印的那句话。
+`std::panic(c"消息")` 往标准错误写 `main.kn:12:5: panic: 消息` 然后 `abort()`，前面是调用它的位置。它是 `[[noreturn]]` 的，所以可以放在有返回值的函数的最后（§6）。越界访问、除以零这些现在还是各走各的（trap），没有统一到 `panic`。编译期执行（§10）时调用 `std::panic` 是一个错误，内容就是那条消息（"computing it panics: 消息"），并列出经过的调用；标准库自己停止程序的地方（越界、空的 `optional` 的 `value()`）也一样，报的是运行时会打印的那句话。
+
+位置：标准库的检查和 `std::panic` 在运行时报告的位置是调用方的，比如 `main.kn:12:10: std::vector: index 5 is out of range, the size is 3`，`12:10` 是写 `v[i]` 的地方，不是库里检查的那一行。做法是这些函数多一个参数 `std::source_location at = std::source_location::current()`（§10），在每个调用处算，和 Rust 的 `#[track_caller]` 一样。程序自己的函数也可以这样接一个位置再传下去：`void must(bool ok, const char* why, std::source_location at = std::source_location::current()) { if (!ok) std::panic(why, at); }` 报的是 `must` 的调用方。传 `std::source_location{}` 不报位置。编译期执行时报错本来就指出调用的地方，消息里不再加位置，"in the call" 的注释里也不列这个参数。
+- 带位置的：`array`、`span`、`vector`、`string`、`string_view` 的 `[]`、`front`、`back`，`span` 的 `first`、`last`、`subspan`，`string`、`string_view` 的 `substr`、`insert`、`erase`、`remove_prefix`、`remove_suffix`、`pop_back`，`vector` 的 `pop_back`、`insert`、`erase`，`optional`、`expected` 的 `value()`，`unordered_map` 的 `at`，`std::panic`。
+- 不带位置的：调用空的 `std::function`。位置参数要写在参数包 `Args...` 后面，Kern 还不支持参数包后面再有参数（C++ 可以，因为这里的 `Args` 是类的模板参数，不用推导）。
+- 代价：-O2 下检查是内联的，位置只出现在越界的分支里，循环照样向量化，生成的代码不变。-O0 下每个调用多传一个参数；Kern 现在的调用约定里类对象都经内存传递，所以是一次 8 字节的拷贝加一个指针。编译时每个调用处要算一次位置，在调试版的编译器上，3000 个 `v[i]` 的函数从 0.63 秒变成 0.91 秒。
+
 
 `try`：
 
@@ -1813,9 +1819,10 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
   - 生成代码时跳过立即函数。死掉的 `if consteval` 编译期分支里对它的调用生成 `llvm.trap`，取地址生成空指针，这些分支在程序里不会执行（`nm` 看不到立即函数）。
   - 跨模块：调用另一个模块的 `consteval` 函数，调用方在编译期执行它，依赖它的 `run:` 哈希（§2.4），改它的函数体或它用到的常量会重新编译调用方，只调用那个模块别的函数的模块不重新编译（`test/modules/consteval-run.kn`）。
   - **默认实参和默认成员初始值里的立即调用在每次使用时算**，和 C++ 一样（CWG2631，C++23 按缺陷修正处理）：声明处只检查，不算；每个用到默认实参的调用、每个用到默认成员初始值的构造各算一次。算不出来时错误报在使用处，注释说是哪个默认实参或成员（"in the default argument of 'a' of 'f', which this call uses"），每处使用报一次；没有调用用到的默认实参不算，也不报错。clang、gcc 也是这样。
-    - "使用处"和 clang 一致。调用：`o.f()` 是成员名的位置，调用对象的 `o()` 是左括号，别的是调用表达式的开头。默认实参里又用到别的默认实参，仍然算外层那个调用的；函数体里的代码属于函数自己。默认成员初始值：经过用户写的构造函数，是构造函数名的位置；没有构造函数的类默认构造，是类名的位置（C++ 里那是编译器写的构造函数），错误报在创建对象的地方，注释指向类；`T{...}` 里没给值的成员是右花括号的位置；`std::array` 的元素在数组的位置。
+    - "使用处"和 clang 一致。调用：`o.f()` 是成员名的位置，调用对象的 `o()` 是左括号，`o[i]` 是左方括号，别的是调用表达式的开头。默认实参里又用到别的默认实参，仍然算外层那个调用的；函数体里的代码属于函数自己。默认成员初始值：经过用户写的构造函数，是构造函数名的位置；没有构造函数的类默认构造，是类名的位置（C++ 里那是编译器写的构造函数），错误报在创建对象的地方，注释指向类；`T{...}` 里没给值的成员是右花括号的位置；`std::array` 的元素在数组的位置。
     - 实现：声明处检查默认代码时，把要在使用处算的东西记下来（`BodyInfo` 的 per-use 记录）。每次使用，把声明处的记录复制一份，按使用处重新算，存进使用它的函数的记录里，键是（使用处的位置，参数或成员）；生成代码时按同样的位置取出来。两边算出的位置必须相同，调试版里取不到会断言失败。
-- **`std::source_location`**（C++20）：`std::source_location::current()` 是 `consteval` 函数，它的默认实参是编译器内建的 `__builtin_source_location()`，和 libc++、libstdc++ 的写法一样。成员有 `file_name()`、`function_name()`、`line()`、`column()`，默认构造的对象是空串和 0。写在默认实参或默认成员初始值里时，按上一条得到使用处的位置，常见用法是日志函数 `void log(std::string_view msg, std::source_location at = std::source_location::current())`。
+- **`std::source_location`**（C++20）：`std::source_location::current()` 是 `consteval` 函数，它的默认实参是编译器内建的 `__builtin_source_location()`，和 libc++、libstdc++ 的写法一样。成员有 `file_name()`、`function_name()`、`line()`、`column()`，默认构造的对象是空串和 0。写在默认实参或默认成员初始值里时，按上一条得到使用处的位置，常见用法是日志函数 `void log(std::string_view msg, std::source_location at = std::source_location::current())`；标准库的检查也这样报告调用处（§9）。
+  - 表示：和 libc++、libstdc++ 一样，`source_location` 只有一个指针，指向编译器在只读数据里放的常量 `{文件, 函数, 行, 列}`（`std::source_place`），所以传它只传一个指针。这个常量是"没有名字的常量对象"（`ConstValue::Object`）：编译期执行时它是解释器里的只读对象，可以放进常量（`constexpr std::source_location here = ...;`）；生成代码时每处位置一个私有常量，文件名的字符串在一个模块里只放一份。
   - 行和列与 clang 相同；gcc 的行相同，列的取法不一样。`function_name()` 用 Kern 报错时的名字：`b::S::m`、`twice<int32_t>`、`V::operator+`、`V::~V`、`main::(lambda)`，编译器写的构造函数是 `Point::Point`，命名空间作用域里是空串。clang、gcc 给出完整签名（`int main()`），C++ 标准没有规定格式。
   - 跨模块：值只取决于使用它的文件。别的模块里的默认实参用的是调用方的位置，不增加依赖；被调用的模块改了、行号变了，只重新编译它自己（`test/modules/source-location.kn`）。
   - 测试：`test/codegen/run-source-location.kn`（和 clang 编译同一程序对照行列，-O0 和 -O2）、`test/sema/default-immediate.kn`（和 clang 拒绝同样 10 处）。

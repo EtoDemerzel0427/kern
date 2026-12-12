@@ -115,15 +115,15 @@ public:
     constexpr const T* operator->() const { return &data_.value; }
 
     // These check, and stop the program if there is no value.
-    constexpr T& value() {
+    constexpr T& value(source_location at = source_location::current()) {
         if (!has_) {
-            fail(c"std::optional: value() of an optional that is empty\n", 52);
+            fail(c"std::optional: value() of an optional that is empty\n", 52, at);
         }
         return data_.value;
     }
-    constexpr const T& value() const {
+    constexpr const T& value(source_location at = source_location::current()) const {
         if (!has_) {
-            fail(c"std::optional: value() of an optional that is empty\n", 52);
+            fail(c"std::optional: value() of an optional that is empty\n", 52, at);
         }
         return data_.value;
     }

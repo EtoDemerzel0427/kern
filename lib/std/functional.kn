@@ -147,8 +147,10 @@ public:
     }
 
     R operator()(Args... args) const {
+        // Without the caller's place: it would be a parameter after the
+        // pack, which Kern does not have yet (spec §10).
         if (invoker_ == nullptr) {
-            std::panic(c"std::function: called while empty");
+            fail(c"std::function: called while empty\n", 34, source_location{});
         }
         return invoker_(storage(), std::forward<Args>(args)...);
     }

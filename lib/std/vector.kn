@@ -136,15 +136,16 @@ public:
     constexpr const T* data() const { return data_; }
 
     // Checked: an index that is not there stops the program.
-    constexpr T& operator[](size_t i) {
+    constexpr T& operator[](size_t i, source_location at = source_location::current()) {
         if (i >= size_) {
-            fail_index(c"std::vector", i, size_);
+            fail_index(c"std::vector", i, size_, at);
         }
         return data_[i];
     }
-    constexpr const T& operator[](size_t i) const {
+    constexpr const T& operator[](size_t i,
+            source_location at = source_location::current()) const {
         if (i >= size_) {
-            fail_index(c"std::vector", i, size_);
+            fail_index(c"std::vector", i, size_, at);
         }
         return data_[i];
     }
@@ -153,27 +154,27 @@ public:
     constexpr T& unchecked(size_t i) { return data_[i]; }
     constexpr const T& unchecked(size_t i) const { return data_[i]; }
 
-    constexpr T& front() {
+    constexpr T& front(source_location at = source_location::current()) {
         if (size_ == 0) {
-            fail_empty(c"std::vector", c"front");
+            fail_empty(c"std::vector", c"front", at);
         }
         return data_[0];
     }
-    constexpr const T& front() const {
+    constexpr const T& front(source_location at = source_location::current()) const {
         if (size_ == 0) {
-            fail_empty(c"std::vector", c"front");
+            fail_empty(c"std::vector", c"front", at);
         }
         return data_[0];
     }
-    constexpr T& back() {
+    constexpr T& back(source_location at = source_location::current()) {
         if (size_ == 0) {
-            fail_empty(c"std::vector", c"back");
+            fail_empty(c"std::vector", c"back", at);
         }
         return data_[size_ - 1];
     }
-    constexpr const T& back() const {
+    constexpr const T& back(source_location at = source_location::current()) const {
         if (size_ == 0) {
-            fail_empty(c"std::vector", c"back");
+            fail_empty(c"std::vector", c"back", at);
         }
         return data_[size_ - 1];
     }
@@ -225,9 +226,9 @@ public:
         size_ += 1;
         return data_[size_ - 1];
     }
-    constexpr void pop_back() {
+    constexpr void pop_back(source_location at = source_location::current()) {
         if (size_ == 0) {
-            fail_empty(c"std::vector", c"pop_back");
+            fail_empty(c"std::vector", c"pop_back", at);
         }
         size_ -= 1;
         std::destroy_at(data_ + size_);
@@ -296,29 +297,36 @@ public:
 
     /// Puts value in front of the element at position and returns where
     /// it is now. "v.insert(v.end(), x)" is push_back.
-    constexpr T* insert(const T* position, const T& value) requires copy_constructible<T> {
+    constexpr T* insert(const T* position, const T& value,
+            source_location at = source_location::current())
+        requires copy_constructible<T> {
         // value may be one of the elements that are about to move.
         T held = value;
-        T* slot = open(position);
+        T* slot = open(position, at);
         std::construct_at(slot, std::move(held));
         size_ += 1;
         return slot;
     }
-    constexpr T* insert(const T* position, T&& value) {
-        T* slot = open(position);
+    constexpr T* insert(const T* position, T&& value,
+            source_location at = source_location::current()) {
+        T* slot = open(position, at);
         std::construct_at(slot, std::move(value));
         size_ += 1;
         return slot;
     }
     /// Removes the element at position and returns where the one after it
     /// is now.
-    constexpr T* erase(const T* position) { return erase(position, position + 1); }
+    constexpr T* erase(const T* position,
+            source_location at = source_location::current()) {
+        return erase(position, position + 1, at);
+    }
     /// Removes the elements from first up to, not including, last.
-    constexpr T* erase(const T* first, const T* last) {
+    constexpr T* erase(const T* first, const T* last,
+            source_location at = source_location::current()) {
         size_t from = size_t(first - data_);
         size_t to = size_t(last - data_);
         if (to > size_ || from > to) {
-            fail_index(c"std::vector::erase", from > to ? from : to, size_);
+            fail_index(c"std::vector::erase", from > to ? from : to, size_, at);
         }
         size_t removed = to - from;
         if (removed == 0) {
@@ -420,11 +428,12 @@ private:
     }
     // Makes room for one element in front of position, moving the ones
     // from there on up by one, and returns the storage for it. The size
-    // is left as it was.
-    constexpr T* open(const T* position) {
+    // is left as it was. A position that is not in the vector stops the
+    // program, reported at, the caller's place.
+    constexpr T* open(const T* position, source_location at) {
         size_t index = size_t(position - data_);
         if (index > size_) {
-            fail_index(c"std::vector::insert", index, size_);
+            fail_index(c"std::vector::insert", index, size_, at);
         }
         if (size_ == capacity_) {
             size_t wider = grown(size_ + 1);

@@ -1290,8 +1290,8 @@ private:
   /// it by name and by its two members, the address of the first
   /// character and how many there are. Null after an error: this file
   /// does not import std.
-  /// std::source_location, for __builtin_source_location E; null after an
-  /// error.
+  /// std::source_place, what __builtin_source_location E gives the address
+  /// of; null after an error.
   const RecordDecl *sourceLocationClass(const Expr *E);
   const RecordDecl *stringViewClass(const Expr *Literal);
   /// The module 'std' as this file sees it, or null.

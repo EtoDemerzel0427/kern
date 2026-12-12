@@ -10,33 +10,49 @@
 //     void log(std::string_view text,
 //              std::source_location at = std::source_location::current());
 //
-// report its callers. current() is consteval: the place is worked out
-// while compiling, and the program only has the result (spec §10).
+// report its callers, and the library's own checks ("std::vector: index 5
+// is out of range") say where the index was used. current() is
+// consteval: the place is worked out while compiling, and the program
+// only has the result (spec §10).
 //
-// The compiler fills in the members, in this order
-// (__builtin_source_location): the file as it was named to the compiler,
-// the function as Kern names it in messages ("geom::Shape::area"; empty
-// outside every function), and the line and column, counted from 1.
+// As in libc++ and libstdc++, a source_location is the address of the
+// place, a constant the compiler makes in read-only data
+// (__builtin_source_location), so that passing one costs a pointer.
+
+/// What the compiler fills in, in this order: the file as it was named to
+/// the compiler, the function as Kern names it in messages
+/// ("geom::Shape::area"; empty outside every function), and the line and
+/// column, counted from 1.
+struct source_place {
+    const char* file;
+    const char* function;
+    uint32_t line;
+    uint32_t column;
+};
 
 export class source_location {
 public:
     /// Nowhere: empty names, line and column 0.
-    constexpr source_location()
-        : file_{c""}, function_{c""}, line_{0}, column_{0} {}
+    constexpr source_location() : at_{nullptr} {}
 
     static consteval source_location current(
-        source_location here = __builtin_source_location()) {
-        return here;
+        const source_place* here = __builtin_source_location()) {
+        source_location l;
+        l.at_ = here;
+        return l;
     }
 
-    constexpr const char* file_name() const { return file_; }
-    constexpr const char* function_name() const { return function_; }
-    constexpr uint32_t line() const { return line_; }
-    constexpr uint32_t column() const { return column_; }
+    constexpr const char* file_name() const {
+        return at_ != nullptr ? at_->file : c"";
+    }
+    constexpr const char* function_name() const {
+        return at_ != nullptr ? at_->function : c"";
+    }
+    constexpr uint32_t line() const { return at_ != nullptr ? at_->line : 0; }
+    constexpr uint32_t column() const {
+        return at_ != nullptr ? at_->column : 0;
+    }
 
 private:
-    const char* file_;
-    const char* function_;
-    uint32_t line_;
-    uint32_t column_;
+    const source_place* at_;
 };

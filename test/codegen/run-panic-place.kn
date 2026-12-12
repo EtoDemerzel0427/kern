@@ -1,0 +1,43 @@
+// The place a library check or std::panic reports (spec §9, §10): the
+// caller's, through a std::source_location parameter that defaults to
+// it. A function of the program can take one the same way and pass it on,
+// so that its callers are reported; a source_location that is nowhere
+// gives no place. The same at -O2, where the checks are inlined.
+// RUN: %kernc %s -o %t
+// RUN: %kernc -O2 %s -o %t2
+// RUN: not --crash %t 2>&1 | FileCheck %s --check-prefix=MUST
+// RUN: not --crash %t2 2>&1 | FileCheck %s --check-prefix=MUST
+// MUST: {{.*}}run-panic-place.kn:36:13: panic: the count is negative
+// RUN: not --crash %t 2 2>&1 | FileCheck %s --check-prefix=NOWHERE
+// NOWHERE: {{^}}panic: from nowhere
+// RUN: not --crash %t 2 3 2>&1 | FileCheck %s --check-prefix=SPAN
+// RUN: not --crash %t2 2 3 2>&1 | FileCheck %s --check-prefix=SPAN
+// SPAN: {{.*}}run-panic-place.kn:38:50: std::span::first: index 9 is out of range, the size is 3
+// RUN: not --crash %t 2 3 4 2>&1 | FileCheck %s --check-prefix=EXPECTED
+// EXPECTED: {{.*}}run-panic-place.kn:39:22: std::expected: value() of an expected that holds an error
+// RUN: not --crash %t 2 3 4 5 2>&1 | FileCheck %s --check-prefix=SUBSCRIPT
+// RUN: not --crash %t2 2 3 4 5 2>&1 | FileCheck %s --check-prefix=SUBSCRIPT
+// SUBSCRIPT: {{.*}}run-panic-place.kn:40:21: std::array: index 7 is out of range, the size is 3
+
+import std;
+
+void must(bool ok, const char* why,
+          std::source_location at = std::source_location::current()) {
+    if (!ok) {
+        std::panic(why, at);
+    }
+}
+
+int32_t main(int32_t argc, char** argv) {
+    std::array<int32_t, 3> a{1, 2, 3};
+    std::expected<int32_t, int32_t> e = std::unexpected{5};
+    // The cases.
+    switch (argc) {
+    case 1: must(argc < 0, c"the count is negative"); break;
+    case 2: std::panic(c"from nowhere", std::source_location{});
+    case 3: return int32_t(std::span<int32_t>{a}.first(9).size());
+    case 4: return e.value();
+    case 5: return a[size_t(argc) + 2];
+    }
+    return 0;
+}

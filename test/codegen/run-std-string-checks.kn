@@ -2,17 +2,17 @@
 // program with a message (spec §4.5).
 // RUN: %kernc %s -o %t
 // RUN: not --crash %t 2>&1 | FileCheck %s --check-prefix=INDEX
-// INDEX: std::string: index 3 is out of range, the size is 3
+// INDEX: {{.*}}run-std-string-checks.kn:24:23: std::string: index 3 is out of range, the size is 3
 // RUN: not --crash %t 2 2>&1 | FileCheck %s --check-prefix=POP
-// POP: std::string: pop_back() of an empty container
+// POP: {{.*}}run-std-string-checks.kn:25:35: std::string: pop_back() of an empty container
 // RUN: not --crash %t 2 3 2>&1 | FileCheck %s --check-prefix=INSERT
-// INSERT: std::string::insert: index 4 is out of range, the size is 3
+// INSERT: {{.*}}run-std-string-checks.kn:26:24: std::string::insert: index 4 is out of range, the size is 3
 // RUN: not --crash %t 2 3 4 2>&1 | FileCheck %s --check-prefix=VIEW
-// VIEW: std::string_view: index 7 is out of range, the size is 3
+// VIEW: {{.*}}run-std-string-checks.kn:27:38: std::string_view: index 7 is out of range, the size is 3
 // RUN: not --crash %t 2 3 4 5 2>&1 | FileCheck %s --check-prefix=PREFIX
-// PREFIX: std::string_view::remove_prefix: index 4 is out of range, the size is 3
+// PREFIX: {{.*}}run-std-string-checks.kn:28:24: std::string_view::remove_prefix: index 4 is out of range, the size is 3
 // RUN: not --crash %t 2 3 4 5 6 2>&1 | FileCheck %s --check-prefix=BACK
-// BACK: std::string: back() of an empty container
+// BACK: {{.*}}run-std-string-checks.kn:29:50: std::string: back() of an empty container
 
 import std;
 extern "C" int32_t puts(const char* s);

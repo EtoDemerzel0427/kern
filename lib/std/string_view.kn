@@ -49,22 +49,23 @@ public:
     constexpr const char* data() const { return data_; }
 
     // Checked, like every operator[] of the library (spec §4.5).
-    constexpr const char& operator[](size_t i) const {
+    constexpr const char& operator[](size_t i,
+            source_location at = source_location::current()) const {
         if (i >= size_) {
-            fail_index(c"std::string_view", i, size_);
+            fail_index(c"std::string_view", i, size_, at);
         }
         return data_[i];
     }
     constexpr const char& unchecked(size_t i) const { return data_[i]; }
-    constexpr const char& front() const {
+    constexpr const char& front(source_location at = source_location::current()) const {
         if (size_ == 0) {
-            fail_empty(c"std::string_view", c"front");
+            fail_empty(c"std::string_view", c"front", at);
         }
         return data_[0];
     }
-    constexpr const char& back() const {
+    constexpr const char& back(source_location at = source_location::current()) const {
         if (size_ == 0) {
-            fail_empty(c"std::string_view", c"back");
+            fail_empty(c"std::string_view", c"back", at);
         }
         return data_[size_ - 1];
     }
@@ -90,24 +91,30 @@ public:
 
     /// The count characters from pos on, or as many as there are. A pos
     /// behind the end stops the program.
-    constexpr string_view substr(size_t pos, size_t count) const {
+    constexpr string_view substr(size_t pos, size_t count,
+            source_location at = source_location::current()) const {
         if (pos > size_) {
-            fail_index(c"std::string_view::substr", pos, size_);
+            fail_index(c"std::string_view::substr", pos, size_, at);
         }
         size_t rest = size_ - pos;
         return string_view{data_ + pos, count < rest ? count : rest};
     }
-    constexpr string_view substr(size_t pos) const { return substr(pos, size_); }
-    constexpr void remove_prefix(size_t n) {
+    constexpr string_view substr(size_t pos,
+            source_location at = source_location::current()) const {
+        return substr(pos, size_, at);
+    }
+    constexpr void remove_prefix(size_t n,
+            source_location at = source_location::current()) {
         if (n > size_) {
-            fail_index(c"std::string_view::remove_prefix", n, size_);
+            fail_index(c"std::string_view::remove_prefix", n, size_, at);
         }
         data_ += n;
         size_ -= n;
     }
-    constexpr void remove_suffix(size_t n) {
+    constexpr void remove_suffix(size_t n,
+            source_location at = source_location::current()) {
         if (n > size_) {
-            fail_index(c"std::string_view::remove_suffix", n, size_);
+            fail_index(c"std::string_view::remove_suffix", n, size_, at);
         }
         size_ -= n;
     }

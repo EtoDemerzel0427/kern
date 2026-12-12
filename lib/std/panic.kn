@@ -1,6 +1,9 @@
 // Stopping a program that cannot go on. The message goes to standard
 // error and the program ends there: nothing is unwound, no destructor
-// runs (spec §9).
+// runs (spec §9). It starts with the place that asked for what cannot be
+// done, "main.kn:12:10: std::vector: index 5 is out of range, the size is
+// 3": the caller's, given by a std::source_location parameter that
+// defaults to it (spec §10), as Rust's #[track_caller] does.
 //
 // While compiling (spec §10), a call of panic or fail is an error whose
 // text is the message, with the calls it was made in; their bodies only
@@ -41,15 +44,42 @@ constexpr size_t append_number(message& buf, size_t at, size_t n) {
     return at;
 }
 
-/// What the library itself stops with: "o.value()" of an empty optional.
-[[noreturn]] constexpr void fail(const char* msg, size_t length) {
+constexpr size_t length_of(const char* text) {
+    size_t length = 0;
+    while (text[length] != '\0') {
+        length += 1;
+    }
+    return length;
+}
+
+/// "main.kn:12:10: ", or nothing for a source_location that is nowhere.
+constexpr void write_place(source_location where) {
+    if (where.line() == 0) {
+        return;
+    }
+    const char* file = where.file_name();
+    write(2, file, length_of(file));
+    message text{};
+    size_t n = append(text, 0, c":");
+    n = append_number(text, n, where.line());
+    n = append(text, n, c":");
+    n = append_number(text, n, where.column());
+    n = append(text, n, c": ");
+    write(2, text.data(), n);
+}
+
+/// What the library itself stops with: "o.value()" of an empty optional,
+/// asked for at where.
+[[noreturn]] constexpr void fail(const char* msg, size_t length,
+                                 source_location where) {
+    write_place(where);
     write(2, msg, length);
     abort();
 }
 
 // "std::vector: index 5 is out of range, the size is 3"
 [[noreturn]] constexpr void fail_index(const char* container, size_t index,
-                                       size_t size) {
+                                       size_t size, source_location where) {
     message text{};
     size_t n = append(text, 0, container);
     n = append(text, n, c": index ");
@@ -57,31 +87,31 @@ constexpr size_t append_number(message& buf, size_t at, size_t n) {
     n = append(text, n, c" is out of range, the size is ");
     n = append_number(text, n, size);
     n = append(text, n, c"\n");
-    fail(text.data(), n);
+    fail(text.data(), n, where);
 }
 
 // "std::vector: back() of an empty container"
 [[noreturn]] constexpr void fail_empty(const char* container,
-                                       const char* member) {
+                                       const char* member,
+                                       source_location where) {
     message text{};
     size_t n = append(text, 0, container);
     n = append(text, n, c": ");
     n = append(text, n, member);
     n = append(text, n, c"() of an empty container\n");
-    fail(text.data(), n);
+    fail(text.data(), n, where);
 }
 
 /// Stops the program with a message: "std::panic(c"the queue is full");"
-/// prints "panic: the queue is full". A call never comes back, so a
-/// function may end in one where it would have to return a value. While
-/// compiling, the call is an error with that message.
-export [[noreturn]] constexpr void panic(const char* msg) {
-    size_t length = 0;
-    while (msg[length] != '\0') {
-        length += 1;
-    }
+/// prints "main.kn:12:5: panic: the queue is full", the place being the
+/// call's, or the one given. A call never comes back, so a function may
+/// end in one where it would have to return a value. While compiling, the
+/// call is an error with that message.
+export [[noreturn]] constexpr void panic(
+    const char* msg, source_location at = source_location::current()) {
+    write_place(at);
     write(2, c"panic: ", 7);
-    write(2, msg, length);
+    write(2, msg, length_of(msg));
     write(2, c"\n", 1);
     abort();
 }

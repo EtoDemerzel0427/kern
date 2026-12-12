@@ -108,41 +108,43 @@ public:
     constexpr const char* c_str() const { return data(); }
     implicit constexpr operator string_view() const { return string_view{data(), size()}; }
 
-    constexpr char& operator[](size_t i) {
+    constexpr char& operator[](size_t i,
+            source_location at = source_location::current()) {
         if (i >= size()) {
-            fail_index(c"std::string", i, size());
+            fail_index(c"std::string", i, size(), at);
         }
         return data()[i];
     }
-    constexpr const char& operator[](size_t i) const {
+    constexpr const char& operator[](size_t i,
+            source_location at = source_location::current()) const {
         if (i >= size()) {
-            fail_index(c"std::string", i, size());
+            fail_index(c"std::string", i, size(), at);
         }
         return data()[i];
     }
     constexpr char& unchecked(size_t i) { return data()[i]; }
     constexpr const char& unchecked(size_t i) const { return data()[i]; }
-    constexpr char& front() {
+    constexpr char& front(source_location at = source_location::current()) {
         if (empty()) {
-            fail_empty(c"std::string", c"front");
+            fail_empty(c"std::string", c"front", at);
         }
         return data()[0];
     }
-    constexpr const char& front() const {
+    constexpr const char& front(source_location at = source_location::current()) const {
         if (empty()) {
-            fail_empty(c"std::string", c"front");
+            fail_empty(c"std::string", c"front", at);
         }
         return data()[0];
     }
-    constexpr char& back() {
+    constexpr char& back(source_location at = source_location::current()) {
         if (empty()) {
-            fail_empty(c"std::string", c"back");
+            fail_empty(c"std::string", c"back", at);
         }
         return data()[size() - 1];
     }
-    constexpr const char& back() const {
+    constexpr const char& back(source_location at = source_location::current()) const {
         if (empty()) {
-            fail_empty(c"std::string", c"back");
+            fail_empty(c"std::string", c"back", at);
         }
         return data()[size() - 1];
     }
@@ -159,9 +161,9 @@ public:
         data()[old] = c;
         set_size(old + 1);
     }
-    constexpr void pop_back() {
+    constexpr void pop_back(source_location at = source_location::current()) {
         if (empty()) {
-            fail_empty(c"std::string", c"pop_back");
+            fail_empty(c"std::string", c"pop_back", at);
         }
         set_size(size() - 1);
     }
@@ -192,31 +194,33 @@ public:
         return *this;
     }
     /// Puts text in front of the character at pos; pos == size() appends.
-    constexpr string& insert(size_t pos, string_view text) {
+    constexpr string& insert(size_t pos, string_view text,
+            source_location at = source_location::current()) {
         size_t old = size();
         if (pos > old) {
-            fail_index(c"std::string::insert", pos, old);
+            fail_index(c"std::string::insert", pos, old, at);
         }
         // Moving the tail would move the characters to insert.
         if (points_into(text.data(), data(), old)) {
             string copy = text;
-            return insert(pos, string_view{copy.data(), copy.size()});
+            return insert(pos, string_view{copy.data(), copy.size()}, at);
         }
         size_t count = text.size();
         if (old + count > capacity()) {
             regrow(grown(old + count));
         }
-        char* at = data() + pos;
-        move_chars(at + count, at, old - pos);
-        copy_chars(at, text.data(), count);
+        char* gap = data() + pos;
+        move_chars(gap + count, gap, old - pos);
+        copy_chars(gap, text.data(), count);
         set_size(old + count);
         return *this;
     }
     /// Takes out count characters from pos on, or as many as there are.
-    constexpr string& erase(size_t pos, size_t count) {
+    constexpr string& erase(size_t pos, size_t count,
+            source_location at = source_location::current()) {
         size_t old = size();
         if (pos > old) {
-            fail_index(c"std::string::erase", pos, old);
+            fail_index(c"std::string::erase", pos, old, at);
         }
         if (count > old - pos) {
             count = old - pos;
@@ -225,7 +229,9 @@ public:
         set_size(old - count);
         return *this;
     }
-    constexpr string& erase(size_t pos) { return erase(pos, size()); }
+    constexpr string& erase(size_t pos, source_location at = source_location::current()) {
+        return erase(pos, size(), at);
+    }
     constexpr void clear() { set_size(0); }
     constexpr void reserve(size_t wanted) {
         if (wanted > capacity()) {
@@ -250,13 +256,17 @@ public:
         *this = std::move(held);
     }
 
-    constexpr string substr(size_t pos, size_t count) const {
+    constexpr string substr(size_t pos, size_t count,
+            source_location at = source_location::current()) const {
         if (pos > size()) {
-            fail_index(c"std::string::substr", pos, size());
+            fail_index(c"std::string::substr", pos, size(), at);
         }
         return string{view().substr(pos, count)};
     }
-    constexpr string substr(size_t pos) const { return substr(pos, size()); }
+    constexpr string substr(size_t pos,
+            source_location at = source_location::current()) const {
+        return substr(pos, size(), at);
+    }
 
     constexpr bool starts_with(string_view prefix) const { return view().starts_with(prefix); }
     constexpr bool ends_with(string_view suffix) const { return view().ends_with(suffix); }

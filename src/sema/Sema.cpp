@@ -3073,13 +3073,18 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
     F->setReturnType({});
     return false;
   }
-  // "a + b" always has its operands: only a call "o(...)" can leave
-  // arguments out, as in C++.
-  if (F->isOperator() && F->getOperatorSpelling() != "()")
+  // "a + b" always has its operands: only a call "o(...)" and, since
+  // C++23, a subscript "o[i]" can leave arguments out. "o[i]" has one
+  // index (C++23's "o[i, j]" is not part of Kern yet), so the parameters
+  // after it need default arguments, such as the std::source_location
+  // the library's checks take.
+  bool Subscript = F->getOperatorSpelling() == "[]";
+  if (F->isOperator() && F->getOperatorSpelling() != "()" && !Subscript)
     for (const ParamDecl *P : F->getParams())
       if (P->getDefaultArg())
-        return Fail("only 'operator()' can have default arguments: an "
-                    "operator is always given all its operands");
+        return Fail("only 'operator()' and 'operator[]' can have default "
+                    "arguments: an operator is always given all its "
+                    "operands");
   if (F->isConversion()) {
     if (!IsPattern && F->getReturnType()->isVoid())
       return Fail("a conversion operator cannot convert to 'void'");
@@ -3114,7 +3119,15 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
     return true;
 
   // The number of operands, counting the object of a member function.
+  // Those of "o[i]" with default arguments are not operands.
   size_t Operands = Params.size() + (R ? 1 : 0);
+  if (Op == "[]" && Params.size() > 1) {
+    if (Params[0]->getDefaultArg() || !Params[1]->getDefaultArg())
+      return Fail("'operator[]' takes one index: 'o[i]'; the parameters "
+                  "after it need default arguments (C++23's 'o[i, j]' is "
+                  "not part of Kern)");
+    Operands = 1 + (R ? 1 : 0);
+  }
   bool Unary = Op == "+" || Op == "-" || Op == "*" || Op == "!" || Op == "~";
   bool Binary = Op != "!" && Op != "~";
   if (Op == "++" || Op == "--") {

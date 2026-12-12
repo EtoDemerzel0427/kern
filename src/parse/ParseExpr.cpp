@@ -253,13 +253,15 @@ Expr *Parser::parsePostfix(Expr *Base) {
       break;
     }
     case tok::l_square: {
+      llvm::SMLoc LBracket = cur().getLocation();
       consume();
       Expr *Index = parseExpression();
       if (!Index)
         return nullptr;
       if (!expect(tok::r_square, "to close the subscript"))
         return nullptr;
-      Base = Ctx.create<SubscriptExpr>(Base, Index, rangeFrom(Start));
+      Base = Ctx.create<SubscriptExpr>(Base, Index, rangeFrom(Start),
+                                       LBracket);
       break;
     }
     case tok::plusplus:

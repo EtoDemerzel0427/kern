@@ -12,7 +12,7 @@ int32_t twice(int32_t a, int32_t b = 2) { return a * b; }
 struct S {
   int32_t m(int32_t a = 1);
   bool operator==(const S& o = S{}) const;
-  // CHECK-DAG: :[[@LINE-1]]:8: error: only 'operator()' can have default arguments: an operator is always given all its operands
+  // CHECK-DAG: :[[@LINE-1]]:8: error: only 'operator()' and 'operator[]' can have default arguments: an operator is always given all its operands
   S() {}
   S(S&& o, int32_t n = 0) = default;
   // CHECK-DAG: :[[@LINE-1]]:3: error: a '= default' copy or move constructor takes only the object to copy or move from
@@ -54,3 +54,17 @@ int32_t main() {
   // CHECK-DAG: :[[@LINE-1]]:15: error: a function of type 'int32_t(int32_t, int32_t)' takes 2 arguments, but 1 was given
   return 0;
 }
+
+// C++23: operator[] can have default arguments; "o[i]" has one index.
+struct Sub {
+  int32_t operator[](int32_t i, int32_t j = 0) const { return i + j; }
+};
+struct SubTwo {
+  int32_t operator[](int32_t i, int32_t j) const { return i + j; }
+  // CHECK-DAG: :[[@LINE-1]]:11: error: 'operator[]' takes one index: 'o[i]'; the parameters after it need default arguments (C++23's 'o[i, j]' is not part of Kern)
+};
+struct SubDefaultIndex {
+  int32_t operator[](int32_t i = 0, int32_t j = 0) const { return i + j; }
+  // CHECK-DAG: :[[@LINE-1]]:11: error: 'operator[]' takes one index: 'o[i]'; the parameters after it need default arguments (C++23's 'o[i, j]' is not part of Kern)
+};
+int32_t useSub(const Sub& s) { return s[1]; }

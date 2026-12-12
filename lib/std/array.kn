@@ -34,42 +34,43 @@ public:
     constexpr T* data() { return &elems_; }
     constexpr const T* data() const { return &elems_; }
 
-    constexpr T& operator[](size_t i) {
+    constexpr T& operator[](size_t i, source_location at = source_location::current()) {
         if (i >= N) {
-            fail_index(c"std::array", i, N);
+            fail_index(c"std::array", i, N, at);
         }
         return data()[i];
     }
-    constexpr const T& operator[](size_t i) const {
+    constexpr const T& operator[](size_t i,
+            source_location at = source_location::current()) const {
         if (i >= N) {
-            fail_index(c"std::array", i, N);
+            fail_index(c"std::array", i, N, at);
         }
         return data()[i];
     }
     constexpr T& unchecked(size_t i) { return data()[i]; }
     constexpr const T& unchecked(size_t i) const { return data()[i]; }
 
-    constexpr T& front() {
+    constexpr T& front(source_location at = source_location::current()) {
         if (N == 0) {
-            fail_empty(c"std::array", c"front");
+            fail_empty(c"std::array", c"front", at);
         }
         return data()[0];
     }
-    constexpr const T& front() const {
+    constexpr const T& front(source_location at = source_location::current()) const {
         if (N == 0) {
-            fail_empty(c"std::array", c"front");
+            fail_empty(c"std::array", c"front", at);
         }
         return data()[0];
     }
-    constexpr T& back() {
+    constexpr T& back(source_location at = source_location::current()) {
         if (N == 0) {
-            fail_empty(c"std::array", c"back");
+            fail_empty(c"std::array", c"back", at);
         }
         return data()[N - 1];
     }
-    constexpr const T& back() const {
+    constexpr const T& back(source_location at = source_location::current()) const {
         if (N == 0) {
-            fail_empty(c"std::array", c"back");
+            fail_empty(c"std::array", c"back", at);
         }
         return data()[N - 1];
     }

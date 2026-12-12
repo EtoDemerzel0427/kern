@@ -2,9 +2,9 @@
 // (spec §4.5).
 // RUN: %kernc %s -o %t
 // RUN: not --crash %t 2>&1 | FileCheck %s --check-prefix=INDEX
-// INDEX: std::array: index 3 is out of range, the size is 3
+// INDEX: {{.*}}run-std-array-checks.kn:19:21: std::array: index 3 is out of range, the size is 3
 // RUN: not --crash %t 2 2>&1 | FileCheck %s --check-prefix=FRONT
-// FRONT: std::array: front() of an empty container
+// FRONT: {{.*}}run-std-array-checks.kn:20:25: std::array: front() of an empty container
 // RUN: %t 2 3 | FileCheck %s --check-prefix=UNCHECKED
 // UNCHECKED: 7
 

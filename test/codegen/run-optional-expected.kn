@@ -36,7 +36,7 @@
 // CHECK-NEXT:   drop 2001
 // CHECK-NEXT:   drop 0
 // RUN: not --crash %t x 2>&1 | FileCheck %s --check-prefix=PANIC
-// PANIC: std::optional: value() of an optional that is empty
+// PANIC: {{.*}}run-optional-expected.kn:132:21: std::optional: value() of an optional that is empty
 
 import std;
 

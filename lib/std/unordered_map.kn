@@ -145,17 +145,19 @@ public:
     }
     /// The value for key, which has to be there: otherwise the program
     /// stops.
-    V& at(const K& key) {
+    V& at(const K& key,
+          source_location place = source_location::current()) {
         size_t where = locate(key, mixed(key));
         if (where == capacity_) {
-            panic(c"std::unordered_map::at: the key is not in the map");
+            fail(c"std::unordered_map::at: the key is not in the map\n", 50, place);
         }
         return entries_[where].second;
     }
-    const V& at(const K& key) const {
+    const V& at(const K& key,
+          source_location place = source_location::current()) const {
         size_t where = locate(key, mixed(key));
         if (where == capacity_) {
-            panic(c"std::unordered_map::at: the key is not in the map");
+            fail(c"std::unordered_map::at: the key is not in the map\n", 50, place);
         }
         return entries_[where].second;
     }

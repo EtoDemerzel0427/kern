@@ -1,7 +1,7 @@
 // "at" of a key that is not in the map stops the program.
 // RUN: %kernc %s -o %t
 // RUN: not --crash %t 2>&1 | FileCheck %s
-// CHECK: panic: std::unordered_map::at: the key is not in the map
+// CHECK: {{.*}}run-unordered-map-at.kn:10:17: std::unordered_map::at: the key is not in the map
 
 import std;
 int32_t main() {

@@ -1115,9 +1115,9 @@ const RecordDecl *Sema::sourceLocationClass(const Expr *E) {
           E->getRange());
     return nullptr;
   }
-  noteName(Std, "source_location");
+  noteName(Std, "source_place");
   const auto *R = llvm::dyn_cast_if_present<RecordDecl>(
-      Std->Names.lookup("source_location"));
+      Std->Names.lookup("source_place"));
   // The compiler fills in the members, in this order.
   QualType Chars = Ctx.getPointerType(Ctx.getCharType().withConst());
   auto IsUInt32 = [](const FieldDecl *F) {
@@ -1128,7 +1128,7 @@ const RecordDecl *Sema::sourceLocationClass(const Expr *E) {
       R->getFields()[1]->getType() != Chars || !IsUInt32(R->getFields()[2]) ||
       !IsUInt32(R->getFields()[3])) {
     error(E->getLoc(),
-          "the standard library's 'source_location' is not the class the "
+          "the standard library's 'source_place' is not the class the "
           "compiler expects: its members are two 'const char*' and two "
           "'uint32_t'",
           E->getRange());
@@ -2555,7 +2555,7 @@ QualType Sema::checkSubscript(SubscriptExpr *E) {
     Expr *Operands[] = {E->getBase(), E->getIndex()};
     const FunctionDecl *F = resolveOperator(
         "[]", Operands,
-        E->getBase()->getLoc(), E->getRange());
+        E->getLBracketLoc(), E->getRange());
     if (!F)
       return {};
     setTarget(E, F);

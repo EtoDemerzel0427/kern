@@ -213,6 +213,12 @@ struct ConstValue {
                // member, or of a virtual base counted after the members;
                // in an array, of an element. Int64 is 1 for one past the
                // end of the part.
+    Object,    // the address of a part of a constant object without a
+               // name that lives as long as the program, as a String is:
+               // its value is Members[0], its type the one the address
+               // is of; Path and Int64 as for an Address. What a
+               // consteval function can give, such as the place
+               // __builtin_source_location() makes.
   };
   Kind TheKind = Zero;
   uint64_t Int64 = 0;

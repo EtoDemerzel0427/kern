@@ -2,7 +2,7 @@
 // std::bad_function_call).
 // RUN: %kernc %s -o %t
 // RUN: not --crash %t 2>&1 | FileCheck %s
-// CHECK: panic: std::function: called while empty
+// CHECK: {{^}}std::function: called while empty
 
 import std;
 int32_t main() {

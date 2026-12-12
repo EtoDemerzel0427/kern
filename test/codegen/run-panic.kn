@@ -8,7 +8,7 @@
 // OUT-NEXT: stopping
 // OUT-NOT:  not reached
 // RUN: not --crash %t please 2>&1 | FileCheck %s --check-prefix=PANIC
-// PANIC: panic: asked to
+// PANIC: {{.*}}run-panic.kn:43:9: panic: asked to
 
 import std;
 

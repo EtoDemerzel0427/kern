@@ -47,22 +47,23 @@ public:
     constexpr bool empty() const { return size_ == 0; }
     constexpr T* data() const { return data_; }
 
-    constexpr T& operator[](size_t i) const {
+    constexpr T& operator[](size_t i,
+            source_location at = source_location::current()) const {
         if (i >= size_) {
-            fail_index(c"std::span", i, size_);
+            fail_index(c"std::span", i, size_, at);
         }
         return data_[i];
     }
     constexpr T& unchecked(size_t i) const { return data_[i]; }
-    constexpr T& front() const {
+    constexpr T& front(source_location at = source_location::current()) const {
         if (size_ == 0) {
-            fail_empty(c"std::span", c"front");
+            fail_empty(c"std::span", c"front", at);
         }
         return data_[0];
     }
-    constexpr T& back() const {
+    constexpr T& back(source_location at = source_location::current()) const {
         if (size_ == 0) {
-            fail_empty(c"std::span", c"back");
+            fail_empty(c"std::span", c"back", at);
         }
         return data_[size_ - 1];
     }
@@ -70,31 +71,35 @@ public:
     constexpr T* end() const { return data_ + size_; }
 
     /// The first count elements.
-    constexpr span first(size_t count) const {
+    constexpr span first(size_t count,
+            source_location at = source_location::current()) const {
         if (count > size_) {
-            fail_index(c"std::span::first", count, size_);
+            fail_index(c"std::span::first", count, size_, at);
         }
         return span{data_, count};
     }
     /// The last count elements.
-    constexpr span last(size_t count) const {
+    constexpr span last(size_t count,
+            source_location at = source_location::current()) const {
         if (count > size_) {
-            fail_index(c"std::span::last", count, size_);
+            fail_index(c"std::span::last", count, size_, at);
         }
         return span{data_ + (size_ - count), count};
     }
     /// From offset to the end.
-    constexpr span subspan(size_t offset) const {
+    constexpr span subspan(size_t offset,
+            source_location at = source_location::current()) const {
         if (offset > size_) {
-            fail_index(c"std::span::subspan", offset, size_);
+            fail_index(c"std::span::subspan", offset, size_, at);
         }
         return span{data_ + offset, size_ - offset};
     }
     /// count elements from offset.
-    constexpr span subspan(size_t offset, size_t count) const {
+    constexpr span subspan(size_t offset, size_t count,
+            source_location at = source_location::current()) const {
         if (offset > size_ || count > size_ - offset) {
             fail_index(c"std::span::subspan", offset > size_ ? offset : offset + count,
-                       size_);
+                       size_, at);
         }
         return span{data_ + offset, count};
     }
