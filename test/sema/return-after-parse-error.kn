@@ -1,0 +1,19 @@
+// A statement the parser could not read is left out of the function, so
+// whether control reaches the end without a return is not known: that is
+// not reported on top of the parse error.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+int32_t f() { return 1 + ; }
+// CHECK: return-after-parse-error.kn:[[@LINE-1]]:26: error: expected an expression
+
+int32_t* g() { return std::allocate(1); }
+// CHECK: return-after-parse-error.kn:[[@LINE-1]]:36: error: expected '<' after 'std::allocate'
+
+[[noreturn]] void h() { while (true) { ( } }
+// CHECK: return-after-parse-error.kn:[[@LINE-1]]:42: error: expected an expression
+
+// Without a parse error, it is reported.
+int32_t k(bool b) { if (b) { return 1; } }
+// CHECK: return-after-parse-error.kn:[[@LINE-1]]:43: error: control can reach the end of 'k' without returning a value
+
+int32_t main() { return 0; }

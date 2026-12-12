@@ -102,6 +102,10 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Load:
   case Op::Neg:
   case Op::Not:
+  case Op::PopCount:
+  case Op::CountLeadingZeros:
+  case Op::CountTrailingZeros:
+  case Op::ByteSwap:
   case Op::Add:
   case Op::Sub:
   case Op::Mul:
@@ -569,6 +573,7 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     Use(I.A, ValueKind::Address);
     return;
   case Op::Copy:
+  case Op::BitCast:
     Use(I.A, ValueKind::Address);
     Use(I.B, ValueKind::Address);
     return;
@@ -621,7 +626,13 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     return;
   case Op::Neg:
   case Op::Not:
+  case Op::ByteSwap:
     UseTyped(I.A, I.Ty);
+    return;
+  case Op::PopCount:
+  case Op::CountLeadingZeros:
+  case Op::CountTrailingZeros:
+    UseTyped(I.A, I.B);
     return;
   case Op::Shl:
   case Op::Shr:

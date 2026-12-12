@@ -6,13 +6,58 @@
 #include "ast/Subobjects.h"
 #include "ast/Expr.h"
 #include "ast/TypeRepr.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace kern {
+
+std::string getFloatDigits(const llvm::APFloat &F) {
+  if (F.isNaN()) {
+    llvm::APInt Bits = F.bitcastToAPInt();
+    return "nan:0x" + llvm::toString(Bits, 16, /*Signed=*/false);
+  }
+  if (F.isInfinity())
+    return F.isNegative() ? "-inf" : "inf";
+  llvm::SmallString<32> Digits;
+  F.toString(Digits, /*FormatPrecision=*/0, /*FormatMaxPadding=*/0);
+  return Digits.str().str();
+}
+
+llvm::APFloat parseFloatDigits(const llvm::fltSemantics &S,
+                               llvm::StringRef Digits) {
+  if (Digits.consume_front("nan:0x"))
+    return llvm::APFloat(S, llvm::APInt(llvm::APFloat::getSizeInBits(S),
+                                        Digits, 16));
+  if (Digits == "inf" || Digits == "-inf")
+    return llvm::APFloat::getInf(S, Digits[0] == '-');
+  llvm::APFloat Value(S);
+  llvm::consumeError(
+      Value.convertFromString(Digits, llvm::APFloat::rmNearestTiesToEven)
+          .takeError());
+  return Value;
+}
+
+const char *getBuiltinName(BuiltinFn Fn) {
+  switch (Fn) {
+  case BuiltinFn::Allocate: return "std::allocate";
+  case BuiltinFn::Deallocate: return "std::deallocate";
+  case BuiltinFn::ConstructAt: return "std::construct_at";
+  case BuiltinFn::DestroyAt: return "std::destroy_at";
+  case BuiltinFn::IsWithinLifetime: return "std::is_within_lifetime";
+  case BuiltinFn::SourceLocation: return "__builtin_source_location";
+  case BuiltinFn::BitCast: return "std::bit_cast";
+  case BuiltinFn::PopCount: return "__builtin_popcountg";
+  case BuiltinFn::CountLeadingZeros: return "__builtin_clzg";
+  case BuiltinFn::CountTrailingZeros: return "__builtin_ctzg";
+  case BuiltinFn::ByteSwap: return "__builtin_bswapg";
+  }
+  llvm_unreachable("unknown builtin");
+}
 
 const char *getBuiltinTypeName(BuiltinTypeKind Kind) {
   switch (Kind) {

@@ -241,6 +241,9 @@ struct TypeLayout {
 /// The layout of an object type. That of a class is the one clang gives
 /// it (RecordLayout, spec §5.7). Only 64-bit targets are supported.
 TypeLayout getLayout(QualType T);
+/// Whether the layout of T can be computed: no member, at any depth,
+/// failed to get a type.
+bool hasLayout(QualType T);
 /// The room R takes as a base: without its virtual bases and without the
 /// tail padding that may hold members of the class derived from it.
 TypeLayout getBaseLayout(const RecordDecl *R);

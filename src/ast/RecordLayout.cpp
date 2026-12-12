@@ -671,6 +671,20 @@ kern::TypeLayout kern::getLayout(QualType T) {
   return getScalarLayout(T);
 }
 
+bool kern::hasLayout(QualType T) {
+  if (!T)
+    return false;
+  if (!T->isRecord())
+    return true;
+  const RecordDecl *R = T->getRecordDecl();
+  if (!R->isValid())
+    return false;
+  for (const FieldDecl *F : R->getFields())
+    if (!hasLayout(F->getType()))
+      return false;
+  return true;
+}
+
 kern::TypeLayout kern::getBaseLayout(const RecordDecl *R) {
   const RecordLayout &L = getRecordLayout(R);
   return {L.NVSize, L.NVAlign};

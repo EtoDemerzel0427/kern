@@ -676,7 +676,24 @@ enum class BuiltinFn : uint8_t {
   /// or for the use of the default code it is in (spec §10). Consteval;
   /// the default argument of std::source_location::current.
   SourceLocation,
+  /// std::bit_cast<To>(from): an object of type To with the bytes of from
+  /// (spec §4.2). Both types are trivially copyable and of one size.
+  BitCast,
+  /// __builtin_popcountg(x), __builtin_clzg(x), __builtin_ctzg(x): how
+  /// many bits of x, an unsigned integer, are 1; how many 0 bits come
+  /// before the highest 1, after the lowest 1. An int32_t; for x == 0 the
+  /// counts of zeros are the width of x (clang's forms with one argument
+  /// leave that undefined). What <bit> is made with.
+  PopCount,
+  CountLeadingZeros,
+  CountTrailingZeros,
+  /// __builtin_bswapg(x): x, an integer, with its bytes in reverse order.
+  ByteSwap,
 };
+
+/// The name of builtin Fn as it is written: "std::bit_cast",
+/// "__builtin_popcountg".
+const char *getBuiltinName(BuiltinFn Fn);
 
 /// Where "T{a, b}" ends: its '}', which is where C++ says an aggregate
 /// initialization is (std::source_location of the default values it

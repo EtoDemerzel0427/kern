@@ -3117,11 +3117,7 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
     return {};
   }
   llvm::ArrayRef<Expr *> Args = argsOf(E);
-  static const char *const Names[] = {"std::allocate", "std::deallocate",
-                                      "std::construct_at", "std::destroy_at",
-                                      "std::is_within_lifetime",
-                                      "__builtin_source_location"};
-  std::string Name = Names[static_cast<unsigned>(E->getFn())];
+  std::string Name = getBuiltinName(E->getFn());
   bool Valid = true;
 
   auto RequireArgs = [&](size_t Min, size_t Max, const char *Usage) {
@@ -3233,6 +3229,85 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
     Result = Ctx.getBoolType();
     break;
   }
+  case BuiltinFn::BitCast: {
+    QualType To = resolveType(E->getTypeArg());
+    if (!RequireArgs(1, 1, "std::bit_cast<To>(from)"))
+      return {};
+    QualType From = checkExpr(Args[0]);
+    if (!To || !From)
+      return {};
+    From = From.withoutConst();
+    // The object's bytes are copied: each type has to be one whose
+    // objects are nothing but their bytes, and the sizes have to match.
+    auto Copyable = [&](QualType T, const char *Role) {
+      if (T->isVoid() || T->isReference() || T->isFunction()) {
+        error(Role[0] == 'm' ? E->getTypeArg()->getRange().Start
+                             : Args[0]->getLoc(),
+              "'std::bit_cast' " + llvm::Twine(Role) + " objects, not a '" +
+                  toString(T) + "'",
+              Role[0] == 'm' ? E->getTypeArg()->getRange()
+                             : Args[0]->getRange());
+        return false;
+      }
+      if (!requireComplete(T, E) || !hasLayout(T))
+        return false;
+      const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
+      if (R && !settleSpecialMembers(R, E))
+        return false;
+      if (R && !R->isTriviallyCopyable()) {
+        error(Role[0] == 'm' ? E->getTypeArg()->getRange().Start
+                             : Args[0]->getLoc(),
+              "'std::bit_cast' copies bytes, so it " + llvm::Twine(Role) +
+                  " trivially copyable types only, and '" + toString(T) +
+                  "' is not: copying one runs code (spec §5.4)",
+              Role[0] == 'm' ? E->getTypeArg()->getRange()
+                             : Args[0]->getRange());
+        note(R->getNameLoc(), "'" + R->getName() + "' is declared here");
+        return false;
+      }
+      return true;
+    };
+    if (!Copyable(To.withoutConst(), "makes") || !Copyable(From, "reads"))
+      return {};
+    uint64_t ToSize = getLayout(To).Size, FromSize = getLayout(From).Size;
+    if (ToSize != FromSize) {
+      error(E->getLoc(),
+            "'std::bit_cast' makes a '" + toString(To) + "' (" +
+                llvm::Twine(ToSize) + " bytes) from a '" + toString(From) +
+                "' (" + llvm::Twine(FromSize) + " bytes): the two have to "
+                "be of one size",
+            E->getRange());
+      return {};
+    }
+    setObjectType(E, From);
+    Result = To.withoutConst();
+    break;
+  }
+  case BuiltinFn::PopCount:
+  case BuiltinFn::CountLeadingZeros:
+  case BuiltinFn::CountTrailingZeros:
+  case BuiltinFn::ByteSwap: {
+    bool Swap = E->getFn() == BuiltinFn::ByteSwap;
+    if (!RequireArgs(1, 1, (Name + "(x)").c_str()))
+      return {};
+    QualType Ty = checkExpr(Args[0]);
+    if (!Ty)
+      return {};
+    Ty = Ty.withoutConst();
+    // Counting bits asks for an unsigned integer, as <bit> does; reversing
+    // bytes takes any integer, as std::byteswap does.
+    if (!Ty->isInteger() || (!Swap && Ty->isSignedInteger())) {
+      error(Args[0]->getLoc(),
+            "'" + Name + "' takes " +
+                (Swap ? "an integer" : "an unsigned integer") + ", not a '" +
+                toString(Ty) + "'",
+            Args[0]->getRange());
+      return {};
+    }
+    setObjectType(E, Ty);
+    Result = Swap ? Ty : Ctx.getBuiltinType(BuiltinTypeKind::Int32);
+    break;
+  }
   case BuiltinFn::SourceLocation: {
     // The address of the place, a constant in read-only data.
     const RecordDecl *R = sourceLocationClass(E);
@@ -3250,7 +3325,7 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
   // for where the code that runs while compiling is used.
   if (E->getFn() == BuiltinFn::IsWithinLifetime ||
       E->getFn() == BuiltinFn::SourceLocation)
-    checkImmediateBuiltin(E, Result, Names[static_cast<unsigned>(E->getFn())]);
+    checkImmediateBuiltin(E, Result, getBuiltinName(E->getFn()));
   return Result;
 }
 

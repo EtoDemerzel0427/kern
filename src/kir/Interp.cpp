@@ -13,6 +13,7 @@
 #include "ast/ASTContext.h"
 #include "ast/Decl.h"
 #include "ast/Mangle.h"
+#include "ast/RecordLayout.h"
 #include "ast/Subobjects.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
@@ -255,6 +256,32 @@ private:
 
   /// AsBase: made as a base of a bigger object (Cell::Base).
   Cell makeCell(QualType T, bool AsBase = false);
+
+  //===--- std::bit_cast ------------------------------------------------===//
+
+  /// A byte of an object taken apart: its value, if it has one (not
+  /// padding, not part of a value never set).
+  struct Byte {
+    uint8_t V = 0;
+    bool Known = false;
+  };
+  /// Why an object of type T cannot be taken apart into bytes or put
+  /// together from them while compiling, or empty. Path names the member
+  /// of T at fault ("p", "inner.p").
+  std::string unBitCastable(QualType T, std::string &Path);
+  /// Puts the bytes of the value in C, of type T, at Offset of Out.
+  void bytesOf(const Cell &C, QualType T, uint64_t Offset,
+               llvm::MutableArrayRef<Byte> Out);
+  /// Gives C, of type T, the value of the bytes at Offset of In. False
+  /// after a failure: a value would be made of bytes without one, or a
+  /// bool of a byte other than 0 and 1. Path names C as a member of the
+  /// object of type To being made ("" for that object), and the bytes are
+  /// those of a From, for that.
+  bool fromBytes(Cell &C, QualType T, uint64_t Offset,
+                 llvm::ArrayRef<Byte> In, QualType To, QualType From,
+                 const std::string &Path);
+  bool bitCast(QualType To, QualType From, const Pointer &Dest,
+               const Pointer &Src);
   Cell makeArray(QualType Elem, uint64_t Count) {
     Cell A;
     A.K = Cell::Array;
@@ -487,6 +514,159 @@ Cell Interp::makeCell(QualType T, bool AsBase) {
       C.Elems.push_back(makeCell(V->getType(), /*AsBase=*/true));
   }
   return C;
+}
+
+std::string Interp::unBitCastable(QualType T, std::string &Path) {
+  QualType Rep = repr(T);
+  if (Rep->isFloating() || isIntLike(Rep))
+    return {};
+  if (!Rep->isRecord())
+    return "is a pointer, and the address an object will have is not known "
+           "while compiling";
+  const RecordDecl *R = Rep->getRecordDecl();
+  if (R->isUnion())
+    return "is a union, whose bytes C++ does not let code that runs while "
+           "compiling take apart or put together";
+  for (const FieldDecl *F : R->getFields()) {
+    std::string Inner;
+    std::string Why = unBitCastable(F->getType(), Inner);
+    if (Why.empty())
+      continue;
+    // A base is not named: its members are, as if they were T's.
+    Path = F->isBase() ? Inner
+                       : F->getName().str() + (Inner.empty() ? "" : ".") +
+                             Inner;
+    return Why;
+  }
+  return {};
+}
+
+void Interp::bytesOf(const Cell &C, QualType T, uint64_t Offset,
+                     llvm::MutableArrayRef<Byte> Out) {
+  if (C.K == Cell::Scalar) {
+    if (!C.Init || C.Life != Cell::Alive)
+      return;
+    uint64_t Size = getLayout(T).Size;
+    APInt Bits = C.V.K == RValue::Float ? C.V.F.bitcastToAPInt() : C.V.I;
+    Bits = Bits.zextOrTrunc(Size * 8);
+    // The targets are little-endian: the lowest byte comes first.
+    for (uint64_t B = 0; B != Size; ++B)
+      Out[Offset + B] = {uint8_t(Bits.extractBitsAsZExtValue(8, B * 8)),
+                         true};
+    return;
+  }
+  if (C.Life != Cell::Alive)
+    return;
+  const RecordDecl *R = repr(T)->getRecordDecl();
+  const RecordLayout &L = getRecordLayout(R);
+  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  for (size_t I = 0; I != Fields.size(); ++I) {
+    const FieldDecl *F = Fields[I];
+    if (F->takesNoRoom())
+      continue;
+    uint64_t At = Offset + L.FieldOffsets[I];
+    if (!F->isArray()) {
+      bytesOf(C.Elems[I], F->getType(), At, Out);
+      continue;
+    }
+    uint64_t Step = getLayout(F->getType()).Size;
+    for (size_t E = 0; E != C.Elems[I].Elems.size(); ++E)
+      bytesOf(C.Elems[I].Elems[E], F->getType(), At + E * Step, Out);
+  }
+}
+
+bool Interp::fromBytes(Cell &C, QualType T, uint64_t Offset,
+                       llvm::ArrayRef<Byte> In, QualType To, QualType From,
+                       const std::string &Path) {
+  if (C.K == Cell::Scalar) {
+    std::string What = Path.empty() ? "a '" + describeType(T) + "'"
+                                    : "member '" + Path + "' of a '" +
+                                          describeType(To) + "'";
+    if (!Path.empty() && repr(T)->isBool())
+      What += ", a bool,";
+    QualType Rep = repr(T);
+    uint64_t Size = getLayout(T).Size;
+    APInt Bits(Size * 8, 0);
+    for (uint64_t B = 0; B != Size; ++B) {
+      const Byte &Got = In[Offset + B];
+      if (!Got.Known) {
+        // A byte that holds no value may go to a byte, as C++ allows.
+        if (Rep->isBuiltin(BuiltinTypeKind::UInt8)) {
+          C.Init = false;
+          return true;
+        }
+        return fail("makes " + What + " with 'std::bit_cast' from byte " +
+                    llvm::Twine(Offset + B) + " of a '" +
+                    describeType(From) + "', which holds no value: it is "
+                    "padding, or a part of a member never given one. Only "
+                    "a 'uint8_t' can be made from such a byte");
+      }
+      Bits.insertBits(Got.V, B * 8, 8);
+    }
+    if (Rep->isBool() && Bits.ugt(1))
+      return fail("makes " + What + " with 'std::bit_cast' from "
+                  "the byte " + llvm::toString(Bits, 10, false) +
+                  ": a bool is 0 or 1");
+    C.Init = true;
+    if (Rep->isFloating())
+      C.V = RValue::floating(APFloat(semanticsOf(T), Bits));
+    else
+      C.V = RValue::integer(Bits.trunc(widthOf(T)));
+    return true;
+  }
+  const RecordDecl *R = repr(T)->getRecordDecl();
+  const RecordLayout &L = getRecordLayout(R);
+  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  for (size_t I = 0; I != Fields.size(); ++I) {
+    const FieldDecl *F = Fields[I];
+    if (F->takesNoRoom())
+      continue;
+    uint64_t At = Offset + L.FieldOffsets[I];
+    std::string Inner =
+        F->isBase() ? Path
+                    : (Path.empty() ? "" : Path + ".") + F->getName().str();
+    if (!F->isArray()) {
+      if (!fromBytes(C.Elems[I], F->getType(), At, In, To, From, Inner))
+        return false;
+      continue;
+    }
+    uint64_t Step = getLayout(F->getType()).Size;
+    for (size_t E = 0; E != C.Elems[I].Elems.size(); ++E)
+      if (!fromBytes(C.Elems[I].Elems[E], F->getType(), At + E * Step, In,
+                     To, From, Inner + "[" + std::to_string(E) + "]"))
+        return false;
+  }
+  return true;
+}
+
+bool Interp::bitCast(QualType To, QualType From, const Pointer &Dest,
+                     const Pointer &Src) {
+  for (QualType T : {From, To}) {
+    std::string Path;
+    std::string Why = unBitCastable(T, Path);
+    if (Why.empty())
+      continue;
+    return fail("uses 'std::bit_cast' " + llvm::Twine(T == From ? "on" : "to "
+                "make") + " a '" + describeType(T) + "', which code that "
+                "runs while compiling cannot do: " +
+                (Path.empty() ? std::string("it")
+                              : "its member '" + Path + "'") +
+                " " + Why);
+  }
+  const Cell *S = navigate(Src, /*Write=*/false, "reads");
+  if (!S)
+    return false;
+  std::vector<Byte> Bytes(getLayout(From).Size);
+  bytesOf(*S, From, 0, Bytes);
+  Cell New = makeCell(To);
+  if (!fromBytes(New, To, 0, Bytes, To, From, ""))
+    return false;
+  Cell *D = navigate(Dest, /*Write=*/true, "writes");
+  if (!D)
+    return false;
+  New.Base = D->Base;
+  *D = std::move(New);
+  return true;
 }
 
 void Interp::zeroCell(Cell &C) {
@@ -914,13 +1094,7 @@ bool Interp::fromConstValue(const ConstValue *V, QualType T, Cell &Out,
   case ConstValue::Float: {
     if (!R->isFloating())
       return false;
-    APFloat F(semanticsOf(R));
-    auto Status = F.convertFromString(V->Digits, APFloat::rmNearestTiesToEven);
-    if (!Status) {
-      llvm::consumeError(Status.takeError());
-      return false;
-    }
-    Out.V = RValue::floating(F);
+    Out.V = RValue::floating(parseFloatDigits(semanticsOf(R), V->Digits));
     return true;
   }
   case ConstValue::String: {
@@ -1169,10 +1343,8 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
     return C;
   }
   if (R->isFloating()) {
-    llvm::SmallString<32> Digits;
-    V.F.toString(Digits, /*FormatPrecision=*/0, /*FormatMaxPadding=*/0);
     ConstValue *C = Make(ConstValue::Float);
-    C->Digits = Ctx.copyString(Digits);
+    C->Digits = Ctx.copyString(getFloatDigits(V.F));
     return C;
   }
   if (V.P.isNull())
@@ -2079,11 +2251,7 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     Out = RValue::integer(intOf(F.getInt(I.A), widthOf(T)));
     return true;
   case Op::ConstFloat: {
-    APFloat Value(semanticsOf(T));
-    llvm::consumeError(
-        Value.convertFromString(F.getString(I.A), APFloat::rmNearestTiesToEven)
-            .takeError());
-    Out = RValue::floating(Value);
+    Out = RValue::floating(parseFloatDigits(semanticsOf(T), F.getString(I.A)));
     return true;
   }
   case Op::ConstNull:
@@ -2237,6 +2405,8 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     *Dest = std::move(Copy);
     return true;
   }
+  case Op::BitCast:
+    return bitCast(T, F.getType(I.C), R[I.A].P, R[I.B].P);
   case Op::Field: {
     // Only the address: whether the member can be read or written is up
     // to what is done with it (a member of a union is named before it is
@@ -2365,6 +2535,21 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
   case Op::Not:
     Out = RValue::integer(~R[I.A].I);
     return true;
+  case Op::PopCount:
+  case Op::CountLeadingZeros:
+  case Op::CountTrailingZeros: {
+    const APInt &X = R[I.A].I;
+    unsigned N = I.Opcode == Op::PopCount            ? X.popcount()
+                 : I.Opcode == Op::CountLeadingZeros ? X.countl_zero()
+                                                     : X.countr_zero();
+    Out = RValue::integer(APInt(widthOf(T), N));
+    return true;
+  }
+  case Op::ByteSwap: {
+    const APInt &X = R[I.A].I;
+    Out = RValue::integer(X.getBitWidth() == 8 ? X : X.byteSwap());
+    return true;
+  }
   case Op::Add:
   case Op::Sub:
   case Op::Mul:

@@ -73,10 +73,13 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
    - 留下的：程序里已经有不是"无害"的错误时，后面的默认构造立即调用不再计算，所以一次可能看不到全部这类错误（第 1 步就是这样，没有变）。
    - 跨模块：在别的模块的 `consteval` 函数，调用方在编译期执行它，依赖它的 `run:` 哈希（spec §2.4）。
 
-2. **`std::bit_cast` 和 `<bit>`**：
+2. **`std::bit_cast` 和 `<bit>`**（已完成，见 spec §4.2、§10）：
    - `bit_cast` 由编译器内建，和 `std::allocate` 一样。编译期执行时，解释器把带类型的对象拆成字节、再按目标类型组装；含指针、引用、union 的类型在编译期不能 `bit_cast`，和 clang 一样报错。
    - `popcount`、`countl_zero`、`countr_zero`、`bit_width`、`bit_ceil`、`bit_floor`、`has_single_bit`、`rotl`、`rotr`、`byteswap`：运行时用 LLVM 的内建函数（`ctpop`、`ctlz`、`cttz`、`bswap`），编译期由解释器算。
    - 顺带把 spec 里几处"用 `std::bit_cast`（还没有实现）"改掉。
+   - 做下来的样子：库里的 `<bit>`（`lib/std/bit.kn`）用四个内建函数 `__builtin_popcountg` 等，名字和 clang 的一样；还加了 `countl_one`、`countr_one`、`std::endian`。`rotl`、`rotr` 用"和位宽 − 1 按位与"的写法，-O2 下是一条 `fshl`，没有 Kern 移位检查留下的分支。`bit_ceil` 放不下时停止程序并报告调用处，C++ 里是 UB。
+   - 测试：`<bit>` 的每个函数在 8/16/32/64 位上各取约 10 个值、10 个移位量，和 clang、gcc 的结果逐个相同（运行时 -O0、-O2，以及编译期 1216 个 `static_assert`）；`bit_cast` 在随机生成的 240 对结构（带基类、嵌套类、`std::array`、浮点数）之间，编译期常量和运行时结果都和 clang 相同。
+   - 做的时候顺带修的：浮点数常量原来存成 `APFloat::toString` 的文字，NaN 变成 "NaN"，丢了符号和载荷（`bit_cast` 是第一个能做出这种 NaN 的办法），现在 NaN 存全部位；解析器丢掉一条语句后，再报"走到函数末尾没有返回值"的连带错误，现在不报；AST 打印 `__builtin_source_location` 时越界读名字表。
 
 3. **`std::to_chars`**：
    - 整数：任意进制，编译期也能用（C++23 里整数的 `to_chars` 是 `constexpr`）。

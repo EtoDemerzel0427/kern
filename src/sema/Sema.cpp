@@ -3481,14 +3481,16 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   // Running off the end of a function that returns a value is undefined
   // behavior in C++. Kern rejects it at compile time (spec §6). 'main' keeps
   // its C++ special case: reaching the end means "return 0".
-  if (!F->getReturnType()->isVoid() && !F->isMain() &&
+  // Not after a parse error: the statements left out may have returned.
+  bool Whole = !F->getBody()->hasParseErrors();
+  if (Whole && !F->getReturnType()->isVoid() && !F->isMain() &&
       !neverFallsThrough(F->getBody()))
     error(F->getBody()->getRange().End,
           "control can reach the end of '" + F->getName() +
               "' without returning a value");
   // What callers are told has to be true: they have no code for the
   // function coming back.
-  if (F->isNoreturn() && !neverFallsThrough(F->getBody()))
+  if (Whole && F->isNoreturn() && !neverFallsThrough(F->getBody()))
     error(F->getBody()->getRange().End,
           "'" + F->getName() + "' is marked '[[noreturn]]', and control "
           "can reach its end; it has to end in a call of a function that "

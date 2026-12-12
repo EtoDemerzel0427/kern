@@ -1,0 +1,73 @@
+// std::bit_cast and the builtins of <bit> (spec §4.2, §10): what can be
+// cast, and what cannot be while compiling. The same cases clang rejects.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+
+struct Ptr { int32_t* p; };
+union U { uint32_t a; float b; };
+struct HasU { uint16_t x; U u; };
+struct Padded { uint8_t a; uint32_t b; };
+struct Flags { bool on; uint8_t level; };
+struct Copy { uint32_t v; Copy(const Copy& o) : v{o.v} {} };
+
+// A parse error first: it is reported before anything is checked.
+uint32_t deduced() { return std::bit_cast(1); }
+// CHECK: bit-cast.kn:[[@LINE-1]]:42: error: expected '<' after 'std::bit_cast': the type to make, as in 'std::bit_cast<uint64_t>(x)'
+
+// While compiling: no pointers, no unions, no value from padding, a bool
+// is 0 or 1.
+constexpr uint64_t pointer() {
+    int32_t x = 0;
+    return std::bit_cast<uint64_t>(Ptr{&x});
+}
+constexpr Ptr toPointer() { return std::bit_cast<Ptr>(uint64_t(0)); }
+constexpr uint32_t onUnion() { return std::bit_cast<uint32_t>(U{1}); }
+constexpr uint64_t unionMember() { return std::bit_cast<uint64_t>(HasU{1, U{2}}); }
+constexpr uint64_t padding() { return std::bit_cast<uint64_t>(Padded{1, 2}); }
+constexpr bool notBool() { return std::bit_cast<bool>(uint8_t(2)); }
+constexpr Flags notBoolMember() { return std::bit_cast<Flags>(uint16_t(0x0302)); }
+// Padding may go to a byte, but that byte holds no value.
+constexpr std::array<uint8_t, 8> paddingBytes =
+    std::bit_cast<std::array<uint8_t, 8>>(Padded{1, 2});
+// CHECK: bit-cast.kn:[[@LINE-1]]:5: error: the value of 'paddingBytes' has to be a constant, and computing it leaves 'elems_[1]' in the value without a value
+
+constexpr uint64_t a1 = pointer();
+// CHECK: bit-cast.kn:[[@LINE-1]]:25: error: the value of 'a1' has to be a constant, and computing it uses 'std::bit_cast' on a 'Ptr', which code that runs while compiling cannot do: its member 'p' is a pointer, and the address an object will have is not known while compiling
+// CHECK: note: the computation stops here
+// CHECK: note: in the call 'pointer()'
+constexpr Ptr a2 = toPointer();
+// CHECK: bit-cast.kn:[[@LINE-1]]:20: error: {{.*}}uses 'std::bit_cast' to make a 'Ptr', which code that runs while compiling cannot do: its member 'p' is a pointer
+constexpr uint32_t a3 = onUnion();
+// CHECK: bit-cast.kn:[[@LINE-1]]:25: error: {{.*}}uses 'std::bit_cast' on a 'U', which code that runs while compiling cannot do: it is a union, whose bytes C++ does not let code that runs while compiling take apart or put together
+constexpr uint64_t a4 = unionMember();
+// CHECK: bit-cast.kn:[[@LINE-1]]:25: error: {{.*}}on a 'HasU', {{.*}}: its member 'u' is a union
+constexpr uint64_t a5 = padding();
+// CHECK: bit-cast.kn:[[@LINE-1]]:25: error: {{.*}}makes a 'uint64_t' with 'std::bit_cast' from byte 1 of a 'Padded', which holds no value: it is padding, or a part of a member never given one. Only a 'uint8_t' can be made from such a byte
+constexpr bool a6 = notBool();
+// CHECK: bit-cast.kn:[[@LINE-1]]:21: error: {{.*}}makes a 'bool' with 'std::bit_cast' from the byte 2: a bool is 0 or 1
+constexpr Flags a7 = notBoolMember();
+// CHECK: bit-cast.kn:[[@LINE-1]]:22: error: {{.*}}makes member 'on' of a 'Flags', a bool, with 'std::bit_cast' from the byte 2: a bool is 0 or 1
+
+// Sizes, trivially copyable types, objects.
+uint32_t size(double d) { return std::bit_cast<uint32_t>(d); }
+// CHECK: bit-cast.kn:[[@LINE-1]]:34: error: 'std::bit_cast' makes a 'uint32_t' (4 bytes) from a 'double' (8 bytes): the two have to be of one size
+uint32_t copies(Copy c) { return std::bit_cast<uint32_t>(c); }
+// CHECK: bit-cast.kn:[[@LINE-1]]:58: error: 'std::bit_cast' copies bytes, so it reads trivially copyable types only, and 'Copy' is not: copying one runs code (spec §5.4)
+// CHECK: bit-cast.kn:11:8: note: 'Copy' is declared here
+Copy makes(uint32_t v) { return std::bit_cast<Copy>(v); }
+// CHECK: bit-cast.kn:[[@LINE-1]]:47: error: 'std::bit_cast' copies bytes, so it makes trivially copyable types only, and 'Copy' is not
+int32_t& reference(int32_t x) { return std::bit_cast<int32_t&>(x); }
+// CHECK: bit-cast.kn:[[@LINE-1]]:54: error: 'std::bit_cast' makes objects, not a 'int32_t&'
+uint32_t none() { return std::bit_cast<uint32_t>(); }
+// CHECK: bit-cast.kn:[[@LINE-1]]:26: error: 'std::bit_cast' is called as 'std::bit_cast<To>(from)'
+int32_t signedCount(int32_t x) { return __builtin_popcountg(x); }
+// CHECK: bit-cast.kn:[[@LINE-1]]:61: error: '__builtin_popcountg' takes an unsigned integer, not a 'int32_t'
+bool boolSwap(bool b) { return __builtin_bswapg(b); }
+// CHECK: bit-cast.kn:[[@LINE-1]]:49: error: '__builtin_bswapg' takes an integer, not a 'bool'
+int32_t twoArgs(uint32_t x) { return __builtin_clzg(x, 32); }
+// CHECK: bit-cast.kn:[[@LINE-1]]:38: error: '__builtin_clzg' is called as '__builtin_clzg(x)'
+int32_t notUnsigned(int32_t x) { return std::popcount(x); }
+// CHECK: bit-cast.kn:[[@LINE-1]]:41: error: the constraint of 'popcount' is not satisfied: 'int32_t' does not satisfy 'unsigned_integer'
+// CHECK: bit.kn:{{[0-9]+}}:{{[0-9]+}}: note: 'popcount' is declared here
+
+int32_t main() { return 0; }

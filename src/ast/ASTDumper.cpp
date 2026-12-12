@@ -827,11 +827,8 @@ void Dumper::dumpExpr(const Expr *E) {
   }
   case Expr::K_BuiltinCall: {
     const auto *B = cast<BuiltinCallExpr>(E);
-    static const char *const Names[] = {"allocate", "deallocate",
-                                        "construct_at", "destroy_at",
-                                        "is_within_lifetime"};
     header("BuiltinCallExpr", E->getLoc())
-        << " std::" << Names[static_cast<unsigned>(B->getFn())];
+        << ' ' << getBuiltinName(B->getFn());
     exprType(E) << '\n';
     Indent I(*this);
     // Once checked, the values a new object is created from are the

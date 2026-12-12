@@ -1,0 +1,100 @@
+// <bit> and std::bit_cast (spec §4.2): the same values as clang and
+// libc++, in the program at -O0 and -O2 and while compiling. Each count
+// is one LLVM operation, a rotate is a funnel shift, and a bit_cast
+// between scalars is an LLVM bitcast.
+// RUN: %kernc %s -o %t
+// RUN: %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2
+// RUN: %t2 | FileCheck %s --match-full-lines
+// CHECK:      4 7 0 7 4 25 16777216 33554432 0 01010101
+// CHECK-NEXT: 10101010 10101010 3fc00000 3ff0000000000000
+// CHECK-NEXT: 7788 5566 11223344 0
+// CHECK-NEXT: fff0000000000123 fff0000000000123 7f800001 fff0000000000000
+// RUN: not --crash %t 1 2 2>&1 | FileCheck %s --check-prefix=CEIL
+// RUN: not --crash %t2 1 2 2>&1 | FileCheck %s --check-prefix=CEIL
+// CEIL: {{.*}}run-bit.kn:66:24: std::bit_ceil: the power of 2 at or above 2147483649 does not fit in the type
+// RUN: %kernc -O2 --emit-llvm %s | FileCheck %s --check-prefix=IR
+// IR-LABEL: define {{.*}} @_K4bits.f64(double %d)
+// IR-NEXT:  entry:
+// IR-NEXT:    %0 = bitcast double %d to i64
+// IR-NEXT:    ret i64 %0
+// IR-LABEL: define {{.*}} @_K3pop.u64(i64 %x)
+// IR:         @llvm.ctpop.i64(i64 %x)
+// IR-LABEL: define {{.*}} @_K4lead.u32(i32 %x)
+// IR:         @llvm.ctlz.i32(i32 %x, i1 false)
+// IR-LABEL: define {{.*}} @_K3rot.u32.i32(i32 %x, i32 %s)
+// IR-NEXT:  entry:
+// IR-NEXT:    %0 = tail call i32 @llvm.fshl.i32(i32 %x, i32 %x, i32 %s)
+// IR-NEXT:    ret i32 %0
+// IR-LABEL: define {{.*}} @_K4swap.u64(i64 %x)
+// IR:         @llvm.bswap.i64(i64 %x)
+
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Base { uint16_t b; };
+struct Derived : Base { uint16_t d; uint32_t e; };
+struct Padded { uint8_t a; uint32_t b; };
+
+// While compiling.
+static_assert(std::bit_cast<uint64_t>(1.0) == uint64_t(0x3ff0000000000000));
+static_assert(std::bit_cast<double>(uint64_t(0x4000000000000000)) == 2.0);
+constexpr Derived made = std::bit_cast<Derived>(uint64_t(0x1122334455667788));
+static_assert(made.b == 0x7788 && made.d == 0x5566 && made.e == 0x11223344);
+constexpr std::array<uint8_t, 4> parts = std::bit_cast<std::array<uint8_t, 4>>(1.0f);
+static_assert(parts[3] == 0x3f && parts[2] == 0x80 && parts[0] == 0);
+constexpr int32_t padded() {
+    // Bytes may be made from padding, as long as they are not read.
+    std::array<uint8_t, 8> raw = std::bit_cast<std::array<uint8_t, 8>>(Padded{1, 2});
+    return int32_t(raw[0]) + int32_t(raw[4]);
+}
+static_assert(padded() == 3);
+static_assert(std::popcount(uint8_t(0xff)) == 8 && std::countl_zero(uint16_t(0)) == 16);
+static_assert(std::countr_zero(uint64_t(0)) == 64 && std::countl_one(uint8_t(0xf0)) == 4);
+static_assert(std::bit_width(uint32_t(5)) == 3 && std::bit_floor(uint32_t(100)) == 64);
+static_assert(std::bit_ceil(uint32_t(100)) == 128 && std::bit_ceil(uint8_t(0)) == 1);
+static_assert(std::has_single_bit(uint32_t(64)) && !std::has_single_bit(uint32_t(0)));
+static_assert(std::rotl(uint8_t(0x81), 1) == 0x03 && std::rotr(uint8_t(0x81), -1) == 0x03);
+static_assert(std::rotl(uint32_t(1), -1) == uint32_t(0x80000000));
+static_assert(std::byteswap(uint32_t(0x11223344)) == 0x44332211);
+static_assert(std::byteswap(int16_t(0x0102)) == 0x0201);
+static_assert(std::endian::native == std::endian::little);
+
+int32_t main(int32_t argc, char** argv) {
+    if (argc == 3) {
+        return int32_t(std::bit_ceil(uint32_t(0x80000001)));
+    }
+    uint32_t x = uint32_t(argc) * 0x01010101;
+    printf(c"%d %d %d %d %d %d %u %u %u %08x\n", std::popcount(x),
+           std::countl_zero(x), std::countr_zero(x), std::countl_one(~x),
+           std::countr_one(uint32_t(15)), std::bit_width(x), std::bit_floor(x),
+           std::bit_ceil(x), uint32_t(std::has_single_bit(x)), std::byteswap(x));
+    printf(c"%08x %08x %08x %016llx\n", std::rotl(x, 4), std::rotr(x, -4),
+           std::bit_cast<uint32_t>(1.5f), std::bit_cast<uint64_t>(double(argc)));
+    Derived d = std::bit_cast<Derived>(uint64_t(0x1122334455667788) * uint64_t(argc));
+    Padded p = std::bit_cast<Padded>(uint64_t(argc - 1));
+    printf(c"%x %x %x %x\n", d.b, d.d, d.e, p.b);
+    printNaNs();
+    return 0;
+}
+
+export uint64_t bits(double d) { return std::bit_cast<uint64_t>(d); }
+export int32_t pop(uint64_t x) { return std::popcount(x); }
+export int32_t lead(uint32_t x) { return std::countl_zero(x); }
+export uint32_t rot(uint32_t x, int32_t s) { return std::rotl(x, s); }
+export uint64_t swap(uint64_t x) { return std::byteswap(x); }
+
+// A NaN made by bit_cast keeps its sign and payload in a constant, and so
+// does an infinity.
+constexpr double nan = std::bit_cast<double>(uint64_t(0xfff0000000000123));
+constexpr float nanf = std::bit_cast<float>(uint32_t(0x7f800001));
+constexpr double minusInf = std::bit_cast<double>(uint64_t(0xfff0000000000000));
+static_assert(std::bit_cast<uint64_t>(nan) == uint64_t(0xfff0000000000123));
+static_assert(std::bit_cast<uint32_t>(nanf) == uint32_t(0x7f800001));
+void printNaNs() {
+    double copy = nan;
+    printf(c"%llx %llx %x %llx\n", std::bit_cast<uint64_t>(nan),
+           std::bit_cast<uint64_t>(copy), std::bit_cast<uint32_t>(nanf),
+           std::bit_cast<uint64_t>(minusInf));
+}

@@ -743,7 +743,8 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
   case ConstValue::Int:
     return llvm::ConstantInt::get(Ty, V->Int64);
   case ConstValue::Float:
-    return llvm::ConstantFP::get(Ty, V->Digits);
+    return llvm::ConstantFP::get(
+        Ty->getContext(), parseFloatDigits(Ty->getFltSemantics(), V->Digits));
   case ConstValue::String: {
     llvm::GlobalVariable *G = getString(V->Digits);
     if (!V->Int64)
@@ -1312,12 +1313,9 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return llvm::ConstantInt::get(valueType(T), F.getInt(I.A));
   case Op::ConstFloat: {
     // Parse the digits straight into the target format.
-    llvm::APFloat Value(valueType(T)->getFltSemantics());
-    llvm::consumeError(Value
-                           .convertFromString(F.getString(I.A),
-                                              llvm::APFloat::rmNearestTiesToEven)
-                           .takeError());
-    return llvm::ConstantFP::get(valueType(T), Value);
+    return llvm::ConstantFP::get(
+        valueType(T), parseFloatDigits(valueType(T)->getFltSemantics(),
+                                       F.getString(I.A)));
   }
   case Op::ConstNull:
     return llvm::ConstantPointerNull::get(B.getPtrTy());
@@ -1388,6 +1386,25 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
       B.CreateMemMove(A, Align, Bv, Align, Size);
     return nullptr;
   }
+  case Op::BitCast: {
+    // The bytes of the value, padding and all, as memcpy copies them.
+    // Into a class, as far as its data goes: what comes after may belong
+    // to the object it is a member of.
+    if (isEmptyClass(T))
+      return nullptr;
+    const llvm::DataLayout &DL = M->getDataLayout();
+    QualType From = F.getType(I.C);
+    auto AlignOf = [&](QualType Ty) {
+      return Ty->isRecord()
+                 ? llvm::Align(getRecordLayout(Ty->getRecordDecl()).Align)
+                 : DL.getABITypeAlign(memoryType(Ty));
+    };
+    uint64_t Size = T->isRecord()
+                        ? getRecordLayout(T->getRecordDecl()).DataSize
+                        : DL.getTypeAllocSize(memoryType(T)).getFixedValue();
+    B.CreateMemCpy(A, AlignOf(T), Bv, AlignOf(From), Size);
+    return nullptr;
+  }
   case Op::Field: {
     const RecordDecl *R = T->getRecordDecl();
     if (R->isUnion()) // every member is at the start
@@ -1444,6 +1461,23 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return IsFloat ? B.CreateFNeg(A) : B.CreateNeg(A);
   case Op::Not:
     return B.CreateNot(A);
+  // Zero is not poison for the counts: the answer is the width.
+  case Op::PopCount:
+  case Op::CountLeadingZeros:
+  case Op::CountTrailingZeros: {
+    llvm::Value *N =
+        I.Opcode == Op::PopCount
+            ? B.CreateUnaryIntrinsic(llvm::Intrinsic::ctpop, A)
+            : B.CreateBinaryIntrinsic(I.Opcode == Op::CountLeadingZeros
+                                          ? llvm::Intrinsic::ctlz
+                                          : llvm::Intrinsic::cttz,
+                                      A, B.getFalse());
+    return B.CreateZExtOrTrunc(N, valueType(T));
+  }
+  case Op::ByteSwap: // one byte is its own reverse
+    return A->getType()->getIntegerBitWidth() == 8
+               ? A
+               : B.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, A);
   case Op::Add:
     return IsFloat ? B.CreateFAdd(A, Bv) : B.CreateAdd(A, Bv);
   case Op::Sub:

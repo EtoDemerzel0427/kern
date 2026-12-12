@@ -130,7 +130,8 @@ private:
         "move",       "forward",    "allocate",  "deallocate",
         "construct_at", "destroy_at", "is_trivially_copyable_v",
         "is_trivially_destructible_v", "is_same_v", "same_as",
-        "convertible_to", "is_polymorphic_v", "is_within_lifetime"};
+        "convertible_to", "is_polymorphic_v", "is_within_lifetime",
+        "bit_cast"};
     return llvm::is_contained(Names, Tok.getText());
   }
   bool isTypeName(const Token &Tok) const {

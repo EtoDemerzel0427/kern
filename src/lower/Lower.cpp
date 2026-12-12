@@ -502,6 +502,8 @@ private:
   /// value for every other call.
   Value emitCall(const CallExpr *E, Value Dest = {});
   Value emitBuiltinCall(const BuiltinCallExpr *E);
+  /// std::bit_cast E: its result, made in the storage at Dest.
+  void emitBitCast(const BuiltinCallExpr *E, Value Dest);
   /// Evaluates the arguments of a call to F, left to right, and appends
   /// them to Out.
   /// "fp(x)": a call through a function pointer.
@@ -2530,6 +2532,9 @@ void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
   case Expr::K_Cast: // a cast to the operand's own type
     emitAggregate(cast<CastExpr>(E)->getOperand(), Dest);
     return;
+  case Expr::K_BuiltinCall: // std::bit_cast<Class>(x)
+    emitBitCast(cast<BuiltinCallExpr>(E), Dest);
+    return;
   case Expr::K_Move: // std::move of a temporary: nothing to move from
     emitAggregate(cast<MoveExpr>(E)->getOperand(), Dest);
     return;
@@ -2594,8 +2599,33 @@ Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
     return B.isWithinLifetime(emitRValue(argsOf(E)[0]), Bool);
   case BuiltinFn::SourceLocation:
     return emitSourceLocation(E);
+  case BuiltinFn::BitCast: {
+    QualType To = typeOf(E);
+    Value Dest = tempSlot(To, "bit_cast");
+    emitBitCast(E, Dest);
+    pushTemporary(Dest, To);
+    return B.load(Dest, To);
+  }
+  case BuiltinFn::PopCount:
+    return B.countBits(Op::PopCount, emitRValue(argsOf(E)[0]), T, typeOf(E));
+  case BuiltinFn::CountLeadingZeros:
+    return B.countBits(Op::CountLeadingZeros, emitRValue(argsOf(E)[0]), T,
+                       typeOf(E));
+  case BuiltinFn::CountTrailingZeros:
+    return B.countBits(Op::CountTrailingZeros, emitRValue(argsOf(E)[0]), T,
+                       typeOf(E));
+  case BuiltinFn::ByteSwap:
+    return B.unary(Op::ByteSwap, emitRValue(argsOf(E)[0]), T);
   }
   llvm_unreachable("unknown builtin");
+}
+
+void Lowerer::Impl::emitBitCast(const BuiltinCallExpr *E, Value Dest) {
+  // The bytes are read from an object: the one the argument names, or a
+  // temporary that holds its value, as for a "const From&" bound to it.
+  QualType From = Info->builtinOf(E).ObjectTy;
+  Value Src = emitReferenceBinding(argsOf(E)[0]);
+  B.bitCast(Dest, typeOf(E), Src, From);
 }
 
 Value Lowerer::Impl::emitZeroValue(QualType T) {

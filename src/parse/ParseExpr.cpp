@@ -749,12 +749,17 @@ Expr *Parser::parseBuiltinCall(llvm::SMLoc Start) {
                  : Name == "deallocate"   ? BuiltinFn::Deallocate
                  : Name == "construct_at" ? BuiltinFn::ConstructAt
                  : Name == "destroy_at"   ? BuiltinFn::DestroyAt
+                 : Name == "bit_cast"     ? BuiltinFn::BitCast
                                           : BuiltinFn::IsWithinLifetime;
   TypeRepr *TypeArg = nullptr;
-  if (Fn == BuiltinFn::Allocate) {
-    // What is allocated cannot be told from the arguments.
-    if (!expect(tok::less, "after 'std::allocate': the type to allocate "
-                           "memory for, as in 'std::allocate<T>(n)'"))
+  if (Fn == BuiltinFn::Allocate || Fn == BuiltinFn::BitCast) {
+    // What is allocated, or made, cannot be told from the arguments.
+    if (!expect(tok::less,
+                Fn == BuiltinFn::Allocate
+                    ? "after 'std::allocate': the type to allocate memory "
+                      "for, as in 'std::allocate<T>(n)'"
+                    : "after 'std::bit_cast': the type to make, as in "
+                      "'std::bit_cast<uint64_t>(x)'"))
       return nullptr;
     TypeArg = parseType();
     if (!TypeArg || !consumeTemplateClose("after the type"))
@@ -842,6 +847,28 @@ Expr *Parser::parsePrimary() {
   }
   case tok::identifier: {
     // What std::source_location::current() is made with.
+    // What <bit> is made with: one integer argument.
+    if (peek().is(tok::l_paren)) {
+      llvm::StringRef Text = cur().getText();
+      std::optional<BuiltinFn> Fn;
+      if (Text == "__builtin_popcountg")
+        Fn = BuiltinFn::PopCount;
+      else if (Text == "__builtin_clzg")
+        Fn = BuiltinFn::CountLeadingZeros;
+      else if (Text == "__builtin_ctzg")
+        Fn = BuiltinFn::CountTrailingZeros;
+      else if (Text == "__builtin_bswapg")
+        Fn = BuiltinFn::ByteSwap;
+      if (Fn) {
+        consume();
+        consume();
+        llvm::SmallVector<Expr *, 1> Args;
+        if (!parseCallArgs(Args))
+          return nullptr;
+        return Ctx.create<BuiltinCallExpr>(
+            *Fn, nullptr, Ctx.copyArray<Expr *>(Args), rangeFrom(Start));
+      }
+    }
     if (cur().getText() == "__builtin_source_location" &&
         peek().is(tok::l_paren)) {
       consume();
@@ -881,7 +908,8 @@ Expr *Parser::parsePrimary() {
           (cur().getText() == "allocate" || cur().getText() == "deallocate" ||
            cur().getText() == "construct_at" ||
            cur().getText() == "destroy_at" ||
-           cur().getText() == "is_within_lifetime"))
+           cur().getText() == "is_within_lifetime" ||
+           cur().getText() == "bit_cast"))
         return parseBuiltinCall(Start);
       if (cur().is(tok::identifier) &&
           (cur().getText() == "is_trivially_copyable_v" ||

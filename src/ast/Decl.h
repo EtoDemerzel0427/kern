@@ -2,6 +2,7 @@
 #define KERN_AST_DECL_H
 
 #include "ast/Type.h"
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -198,7 +199,7 @@ struct ConstValue {
   enum Kind : uint8_t {
     Zero,      // every byte zero: 0, false, nullptr, a class without values
     Int,       // an integer, bool, char or enum
-    Float,     // the digits as written
+    Float,     // the digits as written (getFloatDigits)
     String,    // the address of byte Int64 of these bytes, with a 0
                // behind them
     Aggregate, // a class: its members in order, then for a whole object
@@ -235,6 +236,15 @@ struct ConstValue {
   llvm::StringRef Digits;
   llvm::ArrayRef<const ConstValue *> Members;
 };
+
+/// The digits of a Float constant that read back as exactly F: the
+/// shortest decimal that does for a number, "inf" or "-inf", and for a NaN
+/// its bits, "nan:0x7ff8000000000001", so that its sign and payload are
+/// kept (std::bit_cast can make any NaN).
+std::string getFloatDigits(const llvm::APFloat &F);
+/// The value of such digits, or of those of a literal, in format S.
+llvm::APFloat parseFloatDigits(const llvm::fltSemantics &S,
+                               llvm::StringRef Digits);
 
 class VarDecl : public Decl {
 public:

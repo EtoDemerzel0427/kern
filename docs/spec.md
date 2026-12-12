@@ -406,13 +406,20 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
 - 除以零、移位量 ≥ 位宽（包括负的移位量）：运行时 trap。
 - `INT_MIN / -1` 按回绕处理，结果是 `INT_MIN`；`INT_MIN % -1` 是 `0`。在 C++ 里这两个都是 UB。
 - **浮点转整数是饱和的**：超出目标范围的值取目标类型的最大或最小值，NaN 转成 `0`。在 C++ 里超出范围是 UB。
+- **`std::bit_cast<To>(from)`**（C++20）：做一个 `To`，字节和 `from` 的一样，比如 `std::bit_cast<uint64_t>(1.0)` 是 `0x3ff0000000000000`。两个类型都要能平凡拷贝（§5.4），大小要相同，否则报错，报错里写出两边各几个字节。它是编译器认得的名字，不需要 `import std;`，和 `std::allocate` 一样（§11）。运行时就是 `memcpy`，-O2 下两个标量之间是一条 LLVM `bitcast`。编译期执行时的规则见 §10。
+- **`<bit>`**（C++20、C++23）：`popcount`、`countl_zero`、`countr_zero`、`countl_one`、`countr_one`、`bit_width`、`bit_floor`、`bit_ceil`、`has_single_bit`、`rotl`、`rotr`、`byteswap`，还有 `std::endian`。结果和 libc++、libstdc++ 逐个相同。
+  - 和 C++ 一样只接受无符号整数类型（`uint8_t` 到 `uint64_t`、`size_t`），`byteswap` 接受所有整数类型。Kern 的 `bool`、`char` 不是整数类型，所以都不接受。
+  - 计数用编译器的内建函数 `__builtin_popcountg`、`__builtin_clzg`、`__builtin_ctzg`、`__builtin_bswapg`，名字和 clang 的一样，生成一条 LLVM 指令（`ctpop`、`ctlz`、`cttz`、`bswap`）。和 clang 不同的是，0 的前导零、末尾零个数是位宽；clang 只有一个参数的形式对 0 没有定义。
+  - `rotl`、`rotr` 移动的位数可以是负数或者超过位宽，生成一条循环移位指令（LLVM `fshl`）。写法是先把位数和"位宽 − 1"按位与，这样两个移位都小于位宽，Kern 的移位检查（上面"移位量 ≥ 位宽"那条）在 -O2 下就去掉了。
+  - `bit_ceil` 的结果放不下（`bit_ceil(uint32_t(0x80000001))`）时停止程序，报告调用的位置（§9），C++ 里这是 UB。
+  - `std::endian::native` 是 `little`：Kern 支持的目标都是小端的。
 
 ### 4.3 指针
 
 - `T*`、`const T*`，空指针只有 `nullptr`，`0` 不能当空指针用。
 - 指针算术和 `p[i]` 和 C++ 一样，**不做检查**。
 - 没有 C 风格转换 `(T)x`。要转换就用 `static_cast`、`reinterpret_cast`、`const_cast`，或者 `std::bit_cast`。
-- `reinterpret_cast` 只改指针的类型，不改那块内存里放的是什么。通过转换出来的指针读写，要守严格别名规则（§11），否则是 UB。想把一个值的各个字节当成另一种类型来看，用 `std::bit_cast`（还没有实现）。
+- `reinterpret_cast` 只改指针的类型，不改那块内存里放的是什么。通过转换出来的指针读写，要守严格别名规则（§11），否则是 UB。想把一个值的各个字节当成另一种类型来看，用 `std::bit_cast`（§4.2）。
 - `T(x)` 这种函数式写法，对数值类型表示显式数值转换，对类类型表示调用构造函数。
 
 **指向函数的指针**（M7）：
@@ -1123,7 +1130,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   - 默认值里不能写 lambda（§6.1）。
 - **`= delete`** 和 C++ 一样，可以写在任何函数上，包括普通函数、成员函数、构造函数、运算符和函数模板：被删除的函数照常参加重载决议，选中它就报错，并指向声明。典型用法是 `int32_t half(double) = delete;` 挡住会隐式转换的调用，以及删掉拷贝操作（§5.4）。取被删除函数的地址也报错。`= delete` 只能写在第一个声明上，被删除的函数不能有函数体。析构函数不能 `= delete`：Kern 的对象生命周期结束时总要析构。
 - 没有 C 风格变参，`extern "C"` 声明除外。传给 `...` 的实参按 C 的调用约定提升：比 32 位窄的整数、`bool`、`char` 提升为 `int32_t`，`float` 提升为 `double`。
-- **有返回值的函数，每条执行路径都必须以 `return` 结束**，否则是编译错误。在 C++ 里走到函数末尾是 UB。检查只看语句结构，不看条件的值，例外有两个：`while (true)` 和 `for (;;)` 里面没有 `break` 就认为不会结束；调用 `[[noreturn]]` 函数的语句（`std::panic(...);`）之后也不会继续。`main` 保留 C++ 的特例，走到末尾等于 `return 0`。
+- **有返回值的函数，每条执行路径都必须以 `return` 结束**，否则是编译错误。在 C++ 里走到函数末尾是 UB。检查只看语句结构，不看条件的值，例外有两个：`while (true)` 和 `for (;;)` 里面没有 `break` 就认为不会结束；调用 `[[noreturn]]` 函数的语句（`std::panic(...);`）之后也不会继续。`main` 保留 C++ 的特例，走到末尾等于 `return 0`。函数体里有解析器读不懂、丢掉的语句时不做这个检查，`[[noreturn]]` 函数的检查也一样：丢掉的可能正是 `return`，再报一个"走到末尾"只是重复同一个错误。
 - 没有 `inline` 关键字。模块内没有 ODR 问题，跨模块的内联由编译器决定（还没有做：现在函数体不出模块，见 §2.4）。
 - 命名空间作用域的 `static`（内部链接）去掉了，因为不 `export` 就已经是模块私有的。
 - 保留属性 `[[nodiscard]]`、`[[noreturn]]`、`[[no_unique_address]]`、`[[maybe_unused]]`、`[[fallthrough]]`、`[[deprecated]]`。已经实现的是前两个、`[[no_unique_address]]`（§5.1）和 `[[fallthrough]]`（§7.3）：
@@ -1821,6 +1828,11 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
   - **默认实参和默认成员初始值里的立即调用在每次使用时算**，和 C++ 一样（CWG2631，C++23 按缺陷修正处理）：声明处只检查，不算；每个用到默认实参的调用、每个用到默认成员初始值的构造各算一次。算不出来时错误报在使用处，注释说是哪个默认实参或成员（"in the default argument of 'a' of 'f', which this call uses"），每处使用报一次；没有调用用到的默认实参不算，也不报错。clang、gcc 也是这样。
     - "使用处"和 clang 一致。调用：`o.f()` 是成员名的位置，调用对象的 `o()` 是左括号，`o[i]` 是左方括号，别的是调用表达式的开头。默认实参里又用到别的默认实参，仍然算外层那个调用的；函数体里的代码属于函数自己。默认成员初始值：经过用户写的构造函数，是构造函数名的位置；没有构造函数的类默认构造，是类名的位置（C++ 里那是编译器写的构造函数），错误报在创建对象的地方，注释指向类；`T{...}` 里没给值的成员是右花括号的位置；`std::array` 的元素在数组的位置。
     - 实现：声明处检查默认代码时，把要在使用处算的东西记下来（`BodyInfo` 的 per-use 记录）。每次使用，把声明处的记录复制一份，按使用处重新算，存进使用它的函数的记录里，键是（使用处的位置，参数或成员）；生成代码时按同样的位置取出来。两边算出的位置必须相同，调试版里取不到会断言失败。
+- **`std::bit_cast` 在编译期**：解释器里的对象带类型，不是字节（见上面 `string` 那条），所以 `bit_cast` 先把值按 `From` 的布局拆成字节（小端），再按 `To` 的布局组装。规则和 C++ 的 [bit.cast] 一样，报错的情况和 clang 一样：
+  - 两边的类型里有指针或者 union（成员里有也算），报错，说出是哪个成员。地址在编译期还不知道；union 的字节 C++ 不允许在编译期拆。
+  - 目标里的一个值要用到填充字节，或者来源里没有值的成员的字节，报错，说出是来源的第几个字节。只有 `uint8_t` 可以从这样的字节得到，得到的这个字节也没有值，读它才报错（C++ 允许 `unsigned char` 和 `std::byte`）。
+  - `bool` 只能从 0 和 1 得到。
+  - 结果可以做常量。浮点数常量在编译器里存成能读回原值的文字，NaN 存它的全部位，`bit_cast` 得到的 NaN 的符号和载荷在常量里、在生成的代码里都不变（`test/codegen/run-bit.kn`）。
 - **`std::source_location`**（C++20）：`std::source_location::current()` 是 `consteval` 函数，它的默认实参是编译器内建的 `__builtin_source_location()`，和 libc++、libstdc++ 的写法一样。成员有 `file_name()`、`function_name()`、`line()`、`column()`，默认构造的对象是空串和 0。写在默认实参或默认成员初始值里时，按上一条得到使用处的位置，常见用法是日志函数 `void log(std::string_view msg, std::source_location at = std::source_location::current())`；标准库的检查也这样报告调用处（§9）。
   - 表示：和 libc++、libstdc++ 一样，`source_location` 只有一个指针，指向编译器在只读数据里放的常量 `{文件, 函数, 行, 列}`（`std::source_place`），所以传它只传一个指针。这个常量是"没有名字的常量对象"（`ConstValue::Object`）：编译期执行时它是解释器里的只读对象，可以放进常量（`constexpr std::source_location here = ...;`）；生成代码时每处位置一个私有常量，文件名的字符串在一个模块里只放一份。
   - 行和列与 clang 相同；gcc 的行相同，列的取法不一样。`function_name()` 用 Kern 报错时的名字：`b::S::m`、`twice<int32_t>`、`V::operator+`、`V::~V`、`main::(lambda)`，编译器写的构造函数是 `Point::Point`，命名空间作用域里是空串。clang、gcc 给出完整签名（`int main()`），C++ 标准没有规定格式。

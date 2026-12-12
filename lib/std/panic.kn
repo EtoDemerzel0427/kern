@@ -90,6 +90,15 @@ constexpr void write_place(source_location where) {
     fail(text.data(), n, where);
 }
 
+// "std::bit_ceil: the power of 2 at or above 200 does not fit in the type"
+[[noreturn]] constexpr void fail_bit_ceil(size_t value, source_location where) {
+    message text{};
+    size_t n = append(text, 0, c"std::bit_ceil: the power of 2 at or above ");
+    n = append_number(text, n, value);
+    n = append(text, n, c" does not fit in the type\n");
+    fail(text.data(), n, where);
+}
+
 // "std::vector: back() of an empty container"
 [[noreturn]] constexpr void fail_empty(const char* container,
                                        const char* member,

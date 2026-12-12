@@ -139,6 +139,12 @@ enum class Op : uint8_t {
   /// Copies the bytes of the object of type Ty at address B to address A.
   /// The two may be the same object.
   Copy,
+  /// std::bit_cast: the bytes of the object of type C at address B become
+  /// an object of type Ty, of the same size, at address A. While
+  /// compiling, each value is taken apart into its bytes and the new one
+  /// is put together from them; a pointer or a union cannot be, nor can
+  /// bytes that are padding or hold no value end up in a value.
+  BitCast,
   /// The address of member B of the object at address A, whose class is Ty.
   Field,
   /// The address of the whole object that the object at address A, of a
@@ -177,6 +183,14 @@ enum class Op : uint8_t {
   Neg,
   /// Flips every bit; for a bool, true and false.
   Not,
+  /// How many bits of A, an unsigned integer of type B, are 1; how many 0
+  /// bits come before its highest 1, and after its lowest 1 (its width,
+  /// for 0). Ty is int32_t.
+  PopCount,
+  CountLeadingZeros,
+  CountTrailingZeros,
+  /// A with its bytes in reverse order.
+  ByteSwap,
   Add,
   Sub,
   Mul,
@@ -544,6 +558,9 @@ public:
   void store(Value V, Value Addr, QualType T);
   void zero(Value Addr, QualType T);
   void copy(Value Dest, Value Src, QualType T);
+  void bitCast(Value Dest, QualType To, Value Src, QualType From);
+  /// PopCount, CountLeadingZeros or CountTrailingZeros of V, of type T.
+  Value countBits(Op O, Value V, QualType T, QualType Int32);
   Value field(Value Object, QualType Class, unsigned Index);
   Value outer(Value Base, QualType Class, unsigned Index);
   Value vbase(Value Object, QualType Class, unsigned Index);

@@ -35,6 +35,7 @@ const char *kir::getName(Op O) {
   case Op::Store:       return "store";
   case Op::Zero:        return "zero";
   case Op::Copy:        return "copy";
+  case Op::BitCast:     return "bit_cast";
   case Op::Field:       return "field";
   case Op::Outer:       return "outer";
   case Op::CompleteObject: return "complete";
@@ -47,6 +48,10 @@ const char *kir::getName(Op O) {
   case Op::PtrDiff:     return "ptrdiff";
   case Op::Neg:         return "neg";
   case Op::Not:         return "not";
+  case Op::PopCount:    return "popcount";
+  case Op::CountLeadingZeros: return "clz";
+  case Op::CountTrailingZeros: return "ctz";
+  case Op::ByteSwap:    return "bswap";
   case Op::Add:         return "add";
   case Op::Sub:         return "sub";
   case Op::Mul:         return "mul";
@@ -354,6 +359,14 @@ Value Builder::ptrDiff(Value L, Value R, QualType Elem) {
   return append({Op::PtrDiff, 0, internType(Elem), L.Id, R.Id, 0});
 }
 
+void Builder::bitCast(Value Dest, QualType To, Value Src, QualType From) {
+  append({Op::BitCast, 0, internType(To), Dest.Id, Src.Id, internType(From)});
+}
+
+Value Builder::countBits(Op O, Value V, QualType T, QualType Int32) {
+  return append({O, 0, internType(Int32), V.Id, internType(T), 0});
+}
+
 Value Builder::unary(Op O, Value V, QualType T) {
   return append({O, 0, internType(T), V.Id, 0, 0});
 }
@@ -552,6 +565,7 @@ void Function::print(llvm::raw_ostream &OS) const {
       OS << "  ";
       bool HasValue = !isTerminator(I.Opcode) && I.Opcode != Op::Store &&
                       I.Opcode != Op::Zero && I.Opcode != Op::Copy &&
+                      I.Opcode != Op::BitCast &&
                       I.Opcode != Op::Deallocate && I.Opcode != Op::End &&
                       I.Opcode != Op::Begin && I.Opcode != Op::Finish &&
                       I.Opcode != Op::Activate &&
@@ -641,6 +655,7 @@ void Function::print(llvm::raw_ostream &OS) const {
       case Op::Finish:
       case Op::Neg:
       case Op::Not:
+      case Op::ByteSwap:
       case Op::Allocate:
         OS << ' ' << TypeName(I.Ty) << " %" << I.A;
         break;
@@ -682,6 +697,15 @@ void Function::print(llvm::raw_ostream &OS) const {
       }
       case Op::Convert:
         OS << ' ' << TypeName(I.B) << " %" << I.A << " to " << TypeName(I.Ty);
+        break;
+      case Op::PopCount:
+      case Op::CountLeadingZeros:
+      case Op::CountTrailingZeros:
+        OS << ' ' << TypeName(I.B) << " %" << I.A;
+        break;
+      case Op::BitCast:
+        OS << ' ' << TypeName(I.Ty) << " %" << I.A << ", " << TypeName(I.C)
+           << " %" << I.B;
         break;
       case Op::Phi: {
         OS << ' ' << TypeName(I.Ty);
