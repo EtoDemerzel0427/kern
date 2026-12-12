@@ -1,0 +1,116 @@
+# 标准库补全（M9）：方案
+
+## 为什么现在做
+
+`lib/std` 现在有容器（`vector`、`string`、`array`、`span`、`unordered_map`）、`optional`、`expected`、`unique_ptr`、`function`、算法，但没有格式化输出：打印一个数只能写 `printf`。这样的库写不了真正的程序。审计（`docs/audit-plan.md`）的标准库部分只审 `lib/std` 里有的组件，所以先补齐再审。
+
+顺序（2026-12-11 和用户商定）：constexpr 计划做完（已完成）→ 本计划 → `docs/refactor-plan.md` 的 B 部分 → 审计。
+
+## 范围
+
+用户指定的：
+
+- `std::format`、`std::print`、`std::println`，格式串在编译期检查，和 C++20/23 一样。
+- 有序的映射和集合只做 flat 的版本，用 C++23 的名字：`std::flat_map`、`std::flat_set`（以及 `flat_multimap`、`flat_multiset`）。
+- 无序集合 `std::unordered_set`，和现有的 `unordered_map` 一样是开放寻址的表。
+
+一起做的（用户选定）：
+
+- `std::bit_cast` 和 `<bit>`。
+- `std::variant` 和 `std::visit`。
+
+为了上面这些必须补的：
+
+- 语言：`consteval` 函数。
+- 库：`std::to_chars`，整数和浮点数转成字符串，`format` 要用。
+
+不在这个里程碑里的：`from_chars`、`deque`、`list`、ranges 的 views、`chrono`、线程和原子操作、随机数、数学函数。
+
+## 已经定下的设计
+
+### 名字：`flat_map`，不是 `map`
+
+flat 的有序映射是排好序的连续数组。查找是二分，比红黑树快，内存也省；代价是插入和删除要挪动后面的元素，是 O(n)，不是 O(log n)。C++ 程序里一个一个插入大量的键，用 `std::map` 是 O(n log n)，换成 flat 的就是 O(n²)。
+
+如果沿用 `std::map` 这个名字，这样的代码搬过来能编译，但会悄悄变慢。所以用 C++23 的名字 `std::flat_map`，行为和 C++23 一致；写 `std::map`、`std::set` 报错，提示改用 `flat_map`、`flat_set`，并说明插入的代价，以及先收集、排序、再一次建表（`sorted_unique`）的写法。
+
+`unordered_map` 和 `unordered_set` 沿用 C++ 的名字：开放寻址的表插入仍然是均摊 O(1)，和 C++ 的差别只在于表变大以后引用失效（spec §4.5 已写明）。
+
+### 格式串检查：加 `consteval` 函数
+
+C++20 的 `std::format("{:d}", "text")` 在编译期报错，靠的是 `std::format_string<Args...>` 的构造函数是 `consteval` 的：用一个字符串字面量构造它时必须在编译期算，构造函数里检查格式串，检查失败就不是常量，于是报错。
+
+Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，因为用户商定的方案是让库自己用 Kern 写出这个检查，和 C++ 一样，用户的代码也能用同样的办法。另外两种做法：一是编译器特殊处理 `std::format_string`，那是只给标准库开的口子；二是只在运行时检查，比 C++ 差。
+
+## 分步
+
+每一步都是实现 → 测试 → 文档 → 单独提交，和之前一样。测试的期望值对照 clang（libc++）和 gcc（libstdc++）：同一个 C++ 程序输出相同；C++ 拒绝的，Kern 也拒绝，原因对得上。
+
+1. **`consteval` 函数**，照 C++23：
+   - 调用必须是常量表达式，除非是在另一个 `consteval` 函数里，或者在只在编译期执行的代码里（`if consteval` 的第一个分支、常量的初始值等）。
+   - 不能取地址留到运行时。
+   - P2564（C++23）：`constexpr` 函数和 lambda 里，在不是常量表达式的地方调用了 `consteval` 函数，它自己就变成 `consteval` 的，而不是报错。
+   - `std::is_within_lifetime` 改成按 `consteval` 的规则检查，现在"只在编译期的代码里才能用"这条单独的规则并进去。上一步留下的限制（`static_assert` 里定义的 lambda 中不能用它）随之消失。
+   - KIR 和后端不用改：`consteval` 函数永远不生成代码。
+   - 跨模块：在别的模块的 `consteval` 函数，调用方在编译期执行它，依赖它的 `run:` 哈希（spec §2.4）。
+
+2. **`std::bit_cast` 和 `<bit>`**：
+   - `bit_cast` 由编译器内建，和 `std::allocate` 一样。编译期执行时，解释器把带类型的对象拆成字节、再按目标类型组装；含指针、引用、union 的类型在编译期不能 `bit_cast`，和 clang 一样报错。
+   - `popcount`、`countl_zero`、`countr_zero`、`bit_width`、`bit_ceil`、`bit_floor`、`has_single_bit`、`rotl`、`rotr`、`byteswap`：运行时用 LLVM 的内建函数（`ctpop`、`ctlz`、`cttz`、`bswap`），编译期由解释器算。
+   - 顺带把 spec 里几处"用 `std::bit_cast`（还没有实现）"改掉。
+
+3. **`std::to_chars`**：
+   - 整数：任意进制，编译期也能用（C++23 里整数的 `to_chars` 是 `constexpr`）。
+   - 浮点数的最短表示：能精确读回原值的最短数字串，和 libc++、libstdc++、MSVC 的输出逐字节相同。算法用 Ryu 或 Dragonbox，动手前比较两者的表的大小和速度再定。两者都要 64 位乘 64 位的高半部分，Kern 没有 128 位整数，要么加一个内建函数，要么用 32 位拆开算，也在动手前定。
+   - 带精度的 `fixed`、`scientific`、`general`（`{:.3f}`）：要精确的十进制展开。先用大整数算法，结果正确但慢；需要的话以后再换成 Ryu printf 的表。
+   - 测试：随机抽取大量 `double` 和 `float`，和 libc++ 的输出逐个比较；最短表示要能读回原值。
+
+4. **`std::format`、`std::print`、`std::println`**：
+   - `format_string<Args...>` 的 `consteval` 构造函数检查格式串：
+     - `{}` 和参数的个数；
+     - 自动编号和手动编号不能混用；
+     - 每个参数的格式说明，包括填充、对齐、符号、`#`、`0`、宽度、精度、类型，以及用参数给宽度、精度（`{:{}}`）。
+     - 报错说出是第几个 `{}`、哪个字符不对。
+   - 运行时的部分用类型擦除（`format_args`），避免每个参数类型组合生成一份格式化代码，和 libc++、libstdc++ 一样。
+   - 支持的类型：
+     - 整数、`bool`、`char`、浮点数；
+     - 字符串（`string`、`string_view`、`const char*`）；
+     - 指针；
+     - C++23 的范围格式（`vector` 打印成 `[1, 2, 3]`、`{:n}` 等）；
+     - `pair` 和 `tuple`；
+     - 用户类型：特化 `std::formatter<T>`，写 `parse` 和 `format`。
+   - 宽度按 C++23 的规则估算显示宽度：东亚宽字符算 2 列，按字素簇计。照标准附的表实现。
+   - `format_to` 写到 `std::string` 或输出迭代器；`formatted_size`。
+   - `print`、`println` 写标准输出，另有写标准错误的重载。不经过 `printf`。
+   - 编译期：整数和字符串的格式化在编译期也能用，浮点数等第 3 步的结果再定。
+
+5. **`std::variant` 和 `std::visit`**：
+   - 存储是 union 加成员包（spec §4.6 已经能写）。
+   - 接口：`index()`、`get`、`get_if`、`holds_alternative`、`emplace`、比较。
+   - `visit` 可以接受多个 `variant`。分派用函数指针表或 `switch`，看哪个生成的代码更好。
+   - Kern 没有异常，所以没有 C++ 的 `valueless_by_exception` 状态，spec 写明这个差别。
+   - 编译期能用。
+
+6. **`std::unordered_set`**：
+   - 和 `unordered_map` 共用一个开放寻址的表的实现。
+   - 现在的表少了 absl 和 Rust 那一步"一次比较一组控制字节"。这次补上，用不依赖 SIMD 指令的 8 字节一组的位运算（absl 的 portable 实现），两个容器都受益。
+   - 和 libc++ 的 `unordered_set`、`unordered_map` 做性能对照，计数和计时分开，每个数都重跑。
+
+7. **`std::flat_map`、`std::flat_set`、`flat_multimap`、`flat_multiset`**：
+   - 照 C++23：键和值分别放在两个容器里（默认 `vector`），查找只扫键。
+   - 接口：
+     - `sorted_unique` / `sorted_equivalent` 标签；
+     - `extract()`、`replace()`；
+     - 透明比较器的异构查找（`find(string_view)`）。
+   - 写 `std::map`、`std::set` 时报错并提示（见上）。
+   - 和 libc++ 的 `std::map`、`std::flat_map` 做性能对照。
+
+8. **收尾**：
+   - spec 的路线图加上 M9。
+   - §10 改写 `consteval` 那一条。
+   - 审计计划的标准库范围随之扩大。
+
+## 风险
+
+- 第 3 步的工作量最难估计：最短表示和带精度的格式都要和三家标准库逐字节一致。
+- 第 4 步检查格式串的代码量不小，而且每次编译都要在编译期执行它。要量一下包含大量 `format` 调用的程序的编译时间，和 clang 加 libc++ 比。
