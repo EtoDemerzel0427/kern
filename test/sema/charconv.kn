@@ -1,0 +1,32 @@
+// std::to_chars and __builtin_mul_high (spec §4.5, §4.2): what they do
+// not take. A bad base stops a computation while compiling with the
+// library's message; bool and char are not integers in Kern, so there is
+// no to_chars for them (C++ deletes the one for bool, and has char).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+
+constexpr bool bad_base() {
+    std::array<char, 8> b{};
+    std::to_chars(b.data(), b.data() + 8, int32_t(1), 1);
+    return true;
+}
+static_assert(bad_base());
+// CHECK: charconv.kn:[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it stops the program: std::to_chars: base 1 is not from 2 to 36
+
+void f() {
+    std::array<char, 8> b{};
+    std::to_chars(b.data(), b.data() + 8, true);
+    // CHECK: charconv.kn:[[@LINE-1]]:5: error: no overload of 'std::to_chars' accepts these arguments
+    // CHECK: note: this template is not a candidate: the constraint of 'to_chars' is not satisfied: 'bool' does not satisfy 'integer'
+    std::to_chars(b.data(), b.data() + 8, 'a');
+    // CHECK: charconv.kn:[[@LINE-1]]:5: error: no overload of 'std::to_chars' accepts these arguments
+    // CHECK: note: this template is not a candidate: the constraint of 'to_chars' is not satisfied: 'char' does not satisfy 'integer'
+    uint64_t x = __builtin_mul_high(int64_t(1), int64_t(2));
+    // CHECK: charconv.kn:[[@LINE-1]]:37: error: '__builtin_mul_high' takes unsigned integers, not a 'int64_t'
+    uint64_t y = __builtin_mul_high(uint32_t(1), uint64_t(2));
+    // CHECK: charconv.kn:[[@LINE-1]]:18: error: '__builtin_mul_high' takes two unsigned integers of one type, not a 'uint32_t' and a 'uint64_t'
+    uint64_t z = __builtin_mul_high(uint64_t(1));
+    // CHECK: charconv.kn:[[@LINE-1]]:18: error: '__builtin_mul_high' is called as '__builtin_mul_high(a, b)'
+}
+
+int32_t main() { return 0; }

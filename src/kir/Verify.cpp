@@ -109,6 +109,7 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Add:
   case Op::Sub:
   case Op::Mul:
+  case Op::MulHigh:
   case Op::Div:
   case Op::Rem:
   case Op::Shl:
@@ -642,6 +643,7 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   case Op::Add:
   case Op::Sub:
   case Op::Mul:
+  case Op::MulHigh:
   case Op::Div:
   case Op::Rem:
   case Op::And:

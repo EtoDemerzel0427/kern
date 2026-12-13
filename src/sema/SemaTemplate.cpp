@@ -3308,6 +3308,37 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
     Result = Swap ? Ty : Ctx.getBuiltinType(BuiltinTypeKind::Int32);
     break;
   }
+  case BuiltinFn::MulHigh: {
+    if (!RequireArgs(2, 2, (Name + "(a, b)").c_str()))
+      return {};
+    QualType L = checkExpr(Args[0]);
+    QualType R = checkExpr(Args[1], L ? L.withoutConst() : QualType());
+    if (!L || !R)
+      return {};
+    L = L.withoutConst();
+    R = R.withoutConst();
+    // Both of one unsigned type, as for a binary operator (spec §4.2).
+    for (size_t I = 0; I != 2; ++I) {
+      QualType Ty = I == 0 ? L : R;
+      if (!Ty->isInteger() || Ty->isSignedInteger()) {
+        error(Args[I]->getLoc(),
+              "'" + Name + "' takes unsigned integers, not a '" +
+                  toString(Ty) + "'",
+              Args[I]->getRange());
+        return {};
+      }
+    }
+    if (L != R) {
+      error(E->getLoc(),
+            "'" + Name + "' takes two unsigned integers of one type, not a '" +
+                toString(L) + "' and a '" + toString(R) + "'",
+            E->getRange());
+      return {};
+    }
+    setObjectType(E, L);
+    Result = L;
+    break;
+  }
   case BuiltinFn::SourceLocation: {
     // The address of the place, a constant in read-only data.
     const RecordDecl *R = sourceLocationClass(E);

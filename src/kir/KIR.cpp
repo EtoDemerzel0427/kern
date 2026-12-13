@@ -55,6 +55,7 @@ const char *kir::getName(Op O) {
   case Op::Add:         return "add";
   case Op::Sub:         return "sub";
   case Op::Mul:         return "mul";
+  case Op::MulHigh:     return "mul.high";
   case Op::Div:         return "div";
   case Op::Rem:         return "rem";
   case Op::Shl:         return "shl";

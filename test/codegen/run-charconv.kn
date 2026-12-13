@@ -1,0 +1,232 @@
+// std::to_chars (spec §4.5): integers in any base, and floating-point
+// numbers, shortest or with a precision. The text is what libc++ writes
+// (clang 23), at -O0 and -O2, apart from a NaN, which is written as
+// libstdc++ writes it ("-nan", where libc++ writes "-nan(ind)"). The
+// subnormal hex lines are libc++'s; libstdc++ writes "1p-1074" there.
+// Bad arguments stop the program with the caller's place.
+// RUN: %kernc %s -o %t
+// RUN: %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2
+// RUN: %t2 | FileCheck %s --match-full-lines
+// RUN: not --crash %t 1 2>&1 | FileCheck %s --check-prefix=BASE
+// RUN: not --crash %t2 1 2>&1 | FileCheck %s --check-prefix=BASE
+// BASE: {{.*}}run-charconv.kn:166:9: std::to_chars: base 37 is not from 2 to 36
+// RUN: not --crash %t 1 2 2>&1 | FileCheck %s --check-prefix=FORMAT
+// FORMAT: {{.*}}run-charconv.kn:169:9: std::to_chars: 8 is not a std::chars_format
+// RUN: %kernc -O2 --emit-llvm %s | FileCheck %s --check-prefix=IR
+// IR-LABEL: define {{.*}}@_K8mul_high.u64.u64(
+// IR-NEXT: entry:
+// IR-NEXT:   {{.*}} = zext i64 %a to i128
+// IR:        {{.*}} = mul nuw i128
+// IR:      lshr i128 %{{.*}}, 64
+// CHECK:      int 0: 0
+// CHECK-NEXT: int -12345: -12345
+// CHECK-NEXT: int8 -128 base 2: -10000000
+// CHECK-NEXT: uint64 max base 36: 3w5e11264sgsf
+// CHECK-NEXT: int64 min: -9223372036854775808
+// CHECK-NEXT: uint8 255 base 16: ff
+// CHECK-NEXT: uint16 7 base 3: 21
+// CHECK-NEXT: size_t 1000000 base 8: 3641100
+// CHECK-NEXT: 0.1: 0.1
+// CHECK-NEXT: 1e23: 1e+23
+// CHECK-NEXT: 5e-324: 5e-324
+// CHECK-NEXT: max: 1.7976931348623157e+308
+// CHECK-NEXT: -0: -0
+// CHECK-NEXT: 123456: 123456
+// CHECK-NEXT: 1234567: 1234567
+// CHECK-NEXT: 1e-5: 1e-05
+// CHECK-NEXT: 1e16: 1e+16
+// CHECK-NEXT: float 0.3: 0.3
+// CHECK-NEXT: float max: 3.4028235e+38
+// CHECK-NEXT: float 1e-45: 1e-45
+// CHECK-NEXT: 1e23 fixed: 99999999999999991611392
+// CHECK-NEXT: 0.0001 fixed: 0.0001
+// CHECK-NEXT: 123 scientific: 1.23e+02
+// CHECK-NEXT: 1234567 general: 1.234567e+06
+// CHECK-NEXT: 0.0001 general: 0.0001
+// CHECK-NEXT: 1e-5 general: 1e-05
+// CHECK-NEXT: 1.5 hex: 1.8p+0
+// CHECK-NEXT: 5e-324 hex: 0.0000000000001p-1022
+// CHECK-NEXT: float 1e-45 hex: 0.000002p-126
+// CHECK-NEXT: 0.125 fixed 2: 0.12
+// CHECK-NEXT: 0.375 fixed 2: 0.38
+// CHECK-NEXT: 2.5 fixed 0: 2
+// CHECK-NEXT: 9.995 fixed 2: 9.99
+// CHECK-NEXT: 0.1 scientific 30: 1.000000000000000055511151231258e-01
+// CHECK-NEXT: 1e23 fixed 0: 99999999999999991611392
+// CHECK-NEXT: 5e-324 general 17: 4.9406564584124654e-324
+// CHECK-NEXT: 1e-300 fixed 3: 0.000
+// CHECK-NEXT: 0.0005 fixed 3: 0.001
+// CHECK-NEXT: 999.9996 fixed 3: 1000.000
+// CHECK-NEXT: 123456789 general 3: 1.23e+08
+// CHECK-NEXT: 100 general 3: 100
+// CHECK-NEXT: 0.0001 general 1: 0.0001
+// CHECK-NEXT: 0 scientific 3: 0.000e+00
+// CHECK-NEXT: -0 general 0: -0
+// CHECK-NEXT: 1.5 hex 0: 2p+0
+// CHECK-NEXT: 2.5 hex 0: 1p+1
+// CHECK-NEXT: max hex 0: 2p+1023
+// CHECK-NEXT: 5e-324 hex 3: 0.000p-1022
+// CHECK-NEXT: 0.1 fixed -1: 0.100000
+// CHECK-NEXT: float 0.1 fixed 12: 0.100000001490
+// CHECK-NEXT: float 1e-45 hex 2: 0.00p-126
+// CHECK-NEXT: inf: inf
+// CHECK-NEXT: -inf: -inf
+// CHECK-NEXT: nan: nan
+// CHECK-NEXT: -nan: -nan
+// CHECK-NEXT: -inf fixed 3: -inf
+// CHECK-NEXT: too small int: too large: 1, ptr is last: 1
+// CHECK-NEXT: too small double: too large: 1, ptr is last: 1
+// CHECK-NEXT: too small fixed: too large: 1, ptr is last: 1
+// CHECK-NEXT: 121fa00ad77d7422
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+constexpr std::chars_format FIXED = std::chars_format::fixed;
+constexpr std::chars_format SCI = std::chars_format::scientific;
+constexpr std::chars_format GENERAL = std::chars_format::general;
+constexpr std::chars_format HEX = std::chars_format::hex;
+constexpr double INF = std::bit_cast<double>(uint64_t(0x7ff0000000000000));
+constexpr double NAN_ = std::bit_cast<double>(uint64_t(0x7ff8000000000000));
+constexpr double NEG_NAN = std::bit_cast<double>(uint64_t(0xfff8000000000000));
+
+constinit std::array<char, 400> buf{};
+
+void out(const char* label, std::to_chars_result r) {
+    if (!r) {
+        printf(c"%s: too large, ptr is last: %d\n", label, int32_t(r.ptr == buf.data() + 400));
+        return;
+    }
+    printf(c"%s: %.*s\n", label, int32_t(r.ptr - buf.data()), buf.data());
+}
+template <typename V>
+void I(const char* l, V v, int32_t base) { out(l, std::to_chars(buf.data(), buf.data() + 400, v, base)); }
+template <typename V>
+void S(const char* l, V v) { out(l, std::to_chars(buf.data(), buf.data() + 400, v)); }
+template <typename V>
+void F(const char* l, V v, std::chars_format f) { out(l, std::to_chars(buf.data(), buf.data() + 400, v, f)); }
+template <typename V>
+void P(const char* l, V v, std::chars_format f, int32_t p) {
+    out(l, std::to_chars(buf.data(), buf.data() + 400, v, f, p));
+}
+void report(const char* l, std::to_chars_result r, int32_t n) {
+    printf(c"%s: too large: %d, ptr is last: %d\n", l, int32_t(r.ec == std::errc::value_too_large),
+           int32_t(r.ptr == buf.data() + n));
+}
+template <typename V>
+void T(const char* l, V v, int32_t n) { report(l, std::to_chars(buf.data(), buf.data() + n, v), n); }
+template <typename V>
+void T(const char* l, V v, std::chars_format f, int32_t n) {
+    report(l, std::to_chars(buf.data(), buf.data() + n, v, f), n);
+}
+
+/// Whether to_chars, run while compiling, writes want.
+template <typename V>
+constexpr bool writes(V v, std::chars_format f, int32_t precision, const char* want) {
+    std::array<char, 64> b{};
+    std::to_chars_result r = precision == -2 ? std::to_chars(b.data(), b.data() + 64, v, f)
+                                             : std::to_chars(b.data(), b.data() + 64, v, f, precision);
+    size_t i = 0;
+    for (; b.data() + i < r.ptr; i += 1) {
+        if (want[i] != b[i]) {
+            return false;
+        }
+    }
+    return want[i] == '\0';
+}
+constexpr bool writes_int(int64_t v, int32_t base, const char* want) {
+    std::array<char, 64> b{};
+    std::to_chars_result r = std::to_chars(b.data(), b.data() + 64, v, base);
+    size_t i = 0;
+    for (; b.data() + i < r.ptr; i += 1) {
+        if (want[i] != b[i]) {
+            return false;
+        }
+    }
+    return want[i] == '\0';
+}
+static_assert(writes(0.1, GENERAL, -2, c"0.1"));
+static_assert(writes(1e23, FIXED, -2, c"99999999999999991611392"));
+static_assert(writes(5e-324, SCI, -2, c"5e-324"));
+static_assert(writes(0.3f, GENERAL, -2, c"0.3"));
+static_assert(writes(0.125, FIXED, 2, c"0.12"));
+static_assert(writes(0.1, SCI, 20, c"1.00000000000000005551e-01"));
+static_assert(writes(1.5, HEX, 0, c"2p+0"));
+static_assert(writes_int(-255, 16, c"-ff"));
+static_assert(writes_int(0, 2, c"0"));
+static_assert(__builtin_mul_high(uint64_t(0xffffffffffffffff), uint64_t(0xffffffffffffffff)) ==
+              0xfffffffffffffffe);
+static_assert(__builtin_mul_high(uint8_t(200), uint8_t(200)) == uint8_t(156));
+
+export uint64_t mul_high(uint64_t a, uint64_t b) { return __builtin_mul_high(a, b); }
+
+int32_t main(int32_t argc, char** argv) {
+    if (argc == 2) {
+        std::to_chars(buf.data(), buf.data() + 400, int32_t(5), 37);
+    }
+    if (argc == 3) {
+        std::to_chars(buf.data(), buf.data() + 400, 1.0, std::chars_format(8));
+    }
+    I(c"int 0", int32_t(0), 10);
+    I(c"int -12345", int32_t(-12345), 10);
+    I(c"int8 -128 base 2", int8_t(-128), 2);
+    I(c"uint64 max base 36", uint64_t(0xffffffffffffffff), 36);
+    I(c"int64 min", int64_t(-9223372036854775807 - 1), 10);
+    I(c"uint8 255 base 16", uint8_t(255), 16);
+    I(c"uint16 7 base 3", uint16_t(7), 3);
+    I(c"size_t 1000000 base 8", size_t(1000000), 8);
+    S(c"0.1", 0.1);
+    S(c"1e23", 1e23);
+    S(c"5e-324", 5e-324);
+    S(c"max", 1.7976931348623157e308);
+    S(c"-0", -0.0);
+    S(c"123456", 123456.0);
+    S(c"1234567", 1234567.0);
+    S(c"1e-5", 1e-5);
+    S(c"1e16", 1e16);
+    S(c"float 0.3", 0.3f);
+    S(c"float max", 3.4028235e38f);
+    S(c"float 1e-45", 1e-45f);
+    F(c"1e23 fixed", 1e23, FIXED);
+    F(c"0.0001 fixed", 0.0001, FIXED);
+    F(c"123 scientific", 123.0, SCI);
+    F(c"1234567 general", 1234567.0, GENERAL);
+    F(c"0.0001 general", 0.0001, GENERAL);
+    F(c"1e-5 general", 1e-5, GENERAL);
+    F(c"1.5 hex", 1.5, HEX);
+    F(c"5e-324 hex", 5e-324, HEX);
+    F(c"float 1e-45 hex", 1e-45f, HEX);
+    P(c"0.125 fixed 2", 0.125, FIXED, 2);
+    P(c"0.375 fixed 2", 0.375, FIXED, 2);
+    P(c"2.5 fixed 0", 2.5, FIXED, 0);
+    P(c"9.995 fixed 2", 9.995, FIXED, 2);
+    P(c"0.1 scientific 30", 0.1, SCI, 30);
+    P(c"1e23 fixed 0", 1e23, FIXED, 0);
+    P(c"5e-324 general 17", 5e-324, GENERAL, 17);
+    P(c"1e-300 fixed 3", 1e-300, FIXED, 3);
+    P(c"0.0005 fixed 3", 0.0005, FIXED, 3);
+    P(c"999.9996 fixed 3", 999.9996, FIXED, 3);
+    P(c"123456789 general 3", 123456789.0, GENERAL, 3);
+    P(c"100 general 3", 100.0, GENERAL, 3);
+    P(c"0.0001 general 1", 0.0001, GENERAL, 1);
+    P(c"0 scientific 3", 0.0, SCI, 3);
+    P(c"-0 general 0", -0.0, GENERAL, 0);
+    P(c"1.5 hex 0", 1.5, HEX, 0);
+    P(c"2.5 hex 0", 2.5, HEX, 0);
+    P(c"max hex 0", 1.7976931348623157e308, HEX, 0);
+    P(c"5e-324 hex 3", 5e-324, HEX, 3);
+    P(c"0.1 fixed -1", 0.1, FIXED, -1);
+    P(c"float 0.1 fixed 12", 0.1f, FIXED, 12);
+    P(c"float 1e-45 hex 2", 1e-45f, HEX, 2);
+    S(c"inf", INF);
+    S(c"-inf", -INF);
+    S(c"nan", NAN_);
+    S(c"-nan", NEG_NAN);
+    P(c"-inf fixed 3", -INF, FIXED, 3);
+    T(c"too small int", int32_t(12345), 4);
+    T(c"too small double", 0.1, 2);
+    T(c"too small fixed", 1e23, FIXED, 22);
+    printf(c"%llx\n", mul_high(0x123456789abcdef0, 0xfedcba9876543210));
+    return 0;
+}

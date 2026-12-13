@@ -2616,6 +2616,10 @@ Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
                        typeOf(E));
   case BuiltinFn::ByteSwap:
     return B.unary(Op::ByteSwap, emitRValue(argsOf(E)[0]), T);
+  case BuiltinFn::MulHigh: {
+    Value L = emitRValue(argsOf(E)[0]);
+    return B.binary(Op::MulHigh, L, emitRValue(argsOf(E)[1]), T);
+  }
   }
   llvm_unreachable("unknown builtin");
 }

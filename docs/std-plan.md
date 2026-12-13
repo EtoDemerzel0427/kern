@@ -81,11 +81,32 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
    - 测试：`<bit>` 的每个函数在 8/16/32/64 位上各取约 10 个值、10 个移位量，和 clang、gcc 的结果逐个相同（运行时 -O0、-O2，以及编译期 1216 个 `static_assert`）；`bit_cast` 在随机生成的 240 对结构（带基类、嵌套类、`std::array`、浮点数）之间，编译期常量和运行时结果都和 clang 相同。
    - 做的时候顺带修的：浮点数常量原来存成 `APFloat::toString` 的文字，NaN 变成 "NaN"，丢了符号和载荷（`bit_cast` 是第一个能做出这种 NaN 的办法），现在 NaN 存全部位；解析器丢掉一条语句后，再报"走到函数末尾没有返回值"的连带错误，现在不报；AST 打印 `__builtin_source_location` 时越界读名字表。
 
-3. **`std::to_chars`**：
+3. **`std::to_chars`**（已完成，见 spec §4.5）：
    - 整数：任意进制，编译期也能用（C++23 里整数的 `to_chars` 是 `constexpr`）。
    - 浮点数的最短表示：能精确读回原值的最短数字串，和 libc++、libstdc++、MSVC 的输出逐字节相同。算法用 Ryu 或 Dragonbox，动手前比较两者的表的大小和速度再定。两者都要 64 位乘 64 位的高半部分，Kern 没有 128 位整数，要么加一个内建函数，要么用 32 位拆开算，也在动手前定。
    - 带精度的 `fixed`、`scientific`、`general`（`{:.3f}`）：要精确的十进制展开。先用大整数算法，结果正确但慢；需要的话以后再换成 Ryu printf 的表。
    - 测试：随机抽取大量 `double` 和 `float`，和 libc++ 的输出逐个比较；最短表示要能读回原值。
+   - 定下的两件事：
+     - 算法用 Dragonbox。两者的表一样大（`double` 约 10 KB）。按发表的测量它更快，实际做下来最短形式比 libc++ 的 Ryu 慢 10% 到 20%，见 spec §4.5 的速度表。
+     - 高半部分加内建函数 `__builtin_mul_high`（spec §4.2）：一条 i128 乘法，arm64 上是一条 `umulh`；用 32 位拆开算要四次乘法。
+   - 做下来的样子：
+     - 库是 `lib/std/charconv.kn`，`hex` 格式也做了。所有形式都是 `constexpr`，浮点数在编译期也能用（spec §10），所以第 4 步编译期的 `format` 也能格式化浮点数。
+     - 精度用大整数算：小数部分用 64 位一段的数乘 10^18，一次出 18 位。`fixed` 一边算一边定小数点的位置；需要的位数少时用 40 字节的缓冲区，不用 800 字节的。
+   - 和计划不同的地方：
+     - libc++ 和 libstdc++ 有三处输出不一致（NaN、非规格化数的 `hex`、负精度的 `hex`），没法和两家都一样，各选了一家，写在 spec §4.5。
+     - `errc` 只有 `value_too_large`。
+     - 进制和 `chars_format` 不对时停止程序并报告调用处，C++ 里是 UB。
+   - 测试：
+     - 全部 2^32 个 `float` 的最短形式和 `general` 形式，和 libc++ 比，只有 NaN 不同（上面选的）。
+     - 随机和特殊的 `double`、`float`，每个数测全部格式和 11 种精度，约 90 万行，三方比较，-O0 和 -O2。
+     - 整数：8 种类型、35 种进制。
+     - 每个结果用正好够的缓冲区和少一个字节的缓冲区各写一次。
+     - lit：`test/codegen/run-charconv.kn`、`test/sema/charconv.kn`。
+   - 做的时候发现、当场修的：解释器里新加的 `mul.high` 一开始放错了 `switch` 的位置，编译期的加减法都算成了它（lit 有 23 个失败，修好后全过）。
+   - 留下的：
+     - 最短形式比 libc++ 慢 10% 到 20%，原因没有完全查清。
+     - 带精度的形式要 libc++ 的 1.6 到 1.9 倍时间，要快需要 Ryu printf 的表（约 100 KB）。
+     - 冷编译 `std` 多约 45 ms（缓存以后没有）。量的时候还发现词法分析本来就慢：`lib/std` 的 4200 行要 33 ms，和这一步无关。
 
 4. **`std::format`、`std::print`、`std::println`**：
    - `format_string<Args...>` 的 `consteval` 构造函数检查格式串：
@@ -104,7 +125,7 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
    - 宽度按 C++23 的规则估算显示宽度：东亚宽字符算 2 列，按字素簇计。照标准附的表实现。
    - `format_to` 写到 `std::string` 或输出迭代器；`formatted_size`。
    - `print`、`println` 写标准输出，另有写标准错误的重载。不经过 `printf`。
-   - 编译期：整数和字符串的格式化在编译期也能用，浮点数等第 3 步的结果再定。
+   - 编译期：整数、字符串和浮点数的格式化在编译期都能用（第 3 步的 `to_chars` 都是 `constexpr`）。
 
 5. **`std::variant` 和 `std::visit`**：
    - 存储是 union 加成员包（spec §4.6 已经能写）。

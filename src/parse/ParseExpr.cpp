@@ -859,6 +859,8 @@ Expr *Parser::parsePrimary() {
         Fn = BuiltinFn::CountTrailingZeros;
       else if (Text == "__builtin_bswapg")
         Fn = BuiltinFn::ByteSwap;
+      else if (Text == "__builtin_mul_high")
+        Fn = BuiltinFn::MulHigh;
       if (Fn) {
         consume();
         consume();

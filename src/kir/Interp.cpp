@@ -2550,6 +2550,12 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     Out = RValue::integer(X.getBitWidth() == 8 ? X : X.byteSwap());
     return true;
   }
+  case Op::MulHigh: {
+    const APInt &A = R[I.A].I, &B = R[I.B].I;
+    unsigned W = A.getBitWidth();
+    Out = RValue::integer((A.zext(2 * W) * B.zext(2 * W)).lshr(W).trunc(W));
+    return true;
+  }
   case Op::Add:
   case Op::Sub:
   case Op::Mul:

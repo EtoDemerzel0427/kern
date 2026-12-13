@@ -194,6 +194,9 @@ enum class Op : uint8_t {
   Add,
   Sub,
   Mul,
+  /// The high half of the product of A and B, unsigned integers, taken
+  /// at twice their width.
+  MulHigh,
   /// Stops the program if B is zero (integers).
   Div,
   Rem,

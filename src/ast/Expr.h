@@ -689,6 +689,11 @@ enum class BuiltinFn : uint8_t {
   CountTrailingZeros,
   /// __builtin_bswapg(x): x, an integer, with its bytes in reverse order.
   ByteSwap,
+  /// __builtin_mul_high(a, b): the high half of the product of a and b,
+  /// unsigned integers of one type, taken at twice their width: for
+  /// uint64_t, the top 64 bits of the 128-bit product. Kern has no 128-bit
+  /// integer type; std::to_chars is made with this.
+  MulHigh,
 };
 
 /// The name of builtin Fn as it is written: "std::bit_cast",

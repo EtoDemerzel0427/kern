@@ -413,6 +413,7 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
   - `rotl`、`rotr` 移动的位数可以是负数或者超过位宽，生成一条循环移位指令（LLVM `fshl`）。写法是先把位数和"位宽 − 1"按位与，这样两个移位都小于位宽，Kern 的移位检查（上面"移位量 ≥ 位宽"那条）在 -O2 下就去掉了。
   - `bit_ceil` 的结果放不下（`bit_ceil(uint32_t(0x80000001))`）时停止程序，报告调用的位置（§9），C++ 里这是 UB。
   - `std::endian::native` 是 `little`：Kern 支持的目标都是小端的。
+- **`__builtin_mul_high(a, b)`**：两个同类型的无符号整数相乘，取两倍宽的积的高一半，`uint64_t` 就是 128 位积的高 64 位。Kern 没有 128 位整数类型，`std::to_chars`（§4.5）用它。生成一条 i128 乘法，arm64 上是一条 `umulh`，编译期也能算。参数有符号或者类型不同时报错。
 
 ### 4.3 指针
 
@@ -536,6 +537,49 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 - **`find` 返回 `std::optional<size_t>`**，不是 C++ 的"位置或者 `npos`"。C++ 里忘了和 `npos` 比较，拿到的是一个极大的下标；这里不解开 `optional` 就拿不到位置。
 - `[]`、`front`、`back`、`pop_back` 检查，`substr`、`insert`、`erase`、`remove_prefix`、`remove_suffix` 的位置也检查，失败时的处理和 `vector` 一样。
 - 和 C++ 的差别：没有 `basic_string` 模板、`wstring`、`u8string`、分配器和 `char_traits`；没有 `npos`；没有 `replace`、`find_first_of` 这一族、`compare`、`rfind(string_view)`、流的 `<<`；`to_string` 没有浮点数的版本；没有 `"..."s` 和 `"..."sv` 后缀。
+
+#### `std::to_chars`（M9）
+
+源码在 `lib/std/charconv.kn`。接口和 C++17、C++23 的 `<charconv>` 一样：`std::to_chars(first, last, value, ...)` 把数写进 `[first, last)`，返回 `to_chars_result{ptr, ec}`；放不下时返回 `{last, errc::value_too_large}`，`[first, last)` 里的内容不确定。每个形式都是 `constexpr`，编译期也能用（C++23 只有整数的是，见 §10）。
+
+- **整数**：所有整数类型，进制 2 到 36，9 以后的数字用 `a` 到 `z`，负数前面加 `-`。进制不在这个范围时停止程序，报告调用处（§9），C++ 里这是 UB。`bool` 和 `char` 在 Kern 里不是整数（§4.1），没有 `to_chars`；C++ 删掉了 `bool` 的，有 `char` 的。
+- **浮点数**（`float`、`double`），不带精度：写能精确读回原值的最短数字串。同样短的有几个时，取离原值最近的；一样近时，取末位是偶数的。
+  - 不给格式时，在 `fixed` 和 `scientific` 里取短的，一样长取 `fixed`。`general` 在指数是 -4 到 5 时用 `fixed`：C 的 `%g` 不给精度时，精度是 6。
+  - `fixed` 下，数字串在小数点前以 0 结尾时，写的是这个数的精确值，这是 C++ 的规定：`1e23` 写成 `99999999999999991611392`。
+  - 算法是 Dragonbox（Junekey Jeon，2020）。它得到的数字和 Ryu（libc++、libstdc++、MSVC 用的）相同，表一样大，`double` 约 10 KB。
+- **浮点数，带精度**：和 `printf` 的 `%.*e`、`%.*f`、`%.*g`、`%.*a`（不带 `0x`）一样，从精确的十进制值舍入，正好一半时取偶数：`0.125` 保留两位是 `0.12`。
+  - 精度是负数时当作没给，和 `printf` 一样：保留 6 位，`hex` 写最短的。
+  - 精确值用大整数算，结果是对的，但比 libc++ 用的 Ryu printf 的表慢（见下面的速度）。
+  - `chars_format` 不是四个值之一时停止程序，报告调用处。
+- **和 libc++、libstdc++ 逐字节相同**，测试确认的范围：
+  - 全部 2^32 个 `float` 的最短形式和 `general` 形式，和 libc++ 比；
+  - 随机的和特殊的 `double`、`float`（非规格化数、2 的幂、正好一半的值、很大和很小的数），每个数测全部格式和 11 种精度，共约 90 万行，-O0 和 -O2 都比；
+  - 整数：8 种类型、35 种进制，各取约 3000 个值；
+  - 每个结果用正好够的缓冲区写一次、少一个字节再写一次。
+- **libc++ 和 libstdc++ 不一致的三处**，Kern 各选了一家：
+  - NaN 写 `nan`、`-nan`，和 libstdc++ 一样；libc++ 照 MSVC 写 `nan(snan)`、`-nan(ind)`。
+  - 非规格化数不带精度的 `hex` 写 `0.0000000000001p-1022`，和 libc++ 一样，也和两家带精度时的写法一样；libstdc++ 不带精度时写 `1p-1074`。
+  - `hex` 的精度是负数时写最短的，和 libstdc++、和 C 对 `printf` 的规定一样；libc++ 补满 13 位。
+  - 后两条合在一起，非规格化数在负精度的 `hex` 下写出的和两家都不同。
+- **`errc` 只有 `value_too_large`**，`errc{}` 是没有错。C++ 的 `std::errc` 在 `<system_error>` 里，值是平台的 errno。`to_chars_result` 有 `==`，还有 C++26 的 `operator bool`。
+- **速度**（-O2，Apple M 系列，每次调用的纳秒数，同一组输入，取三次里最快的）：
+
+  | | libc++ | libstdc++ | Kern |
+  |---|---|---|---|
+  | `double` 最短（随机的位） | 32.3 | 31.7 | 37.3 |
+  | `double` 最短（[0, 1) 里的数） | 22.7 | 29.6 | 26.7 |
+  | `float` 最短（随机的位） | 30.1 | 28.8 | 33.6 |
+  | `fixed`，精度 2（0 到 10 万，两位小数） | 36.4 | 36.7 | 60.2 |
+  | `scientific`，精度 17 | 40.1 | 42.6 | 76.3 |
+  | `general`，精度 6 | 29.1 | 31.6 | 48.0 |
+  | `uint64_t`，十进制 | 12.0 | 12.7 | 14.2 |
+  | `int32_t`，十进制 | 7.9 | 11.8 | 10.2 |
+  | `uint64_t`，十六进制 | 9.5 | 8.6 | 10.0 |
+
+  - 最短形式比 libc++ 慢 10% 到 20%。同一个数反复转换（分支全部预测对）时 Kern 20 ns、libc++ 16 ns，所以不只是随机数据上的分支预测失误。
+  - 已经去掉的开销：移位检查（移位量和 63 按位与）、`float` 和 `double` 共用一份代码时的分支（改成模板）、中间缓冲区和符号的分支。
+  - 剩下的差距没有找到单一原因。Kern 把类对象经内存返回（§15，`to_chars_result` 和内部的 `decimal` 都是），试过让 `decimal` 走寄存器，没有可测的差别。
+  - 带精度的形式要 libc++ 的 1.6 到 1.9 倍时间，因为用的是大整数。std-plan 第 3 步原定先这样做，需要时再换成 Ryu printf 的表；表约 100 KB。
 
 #### `std::hash` 和 `std::unordered_map<K, V, H>`（M6）
 
@@ -1833,6 +1877,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
   - 目标里的一个值要用到填充字节，或者来源里没有值的成员的字节，报错，说出是来源的第几个字节。只有 `uint8_t` 可以从这样的字节得到，得到的这个字节也没有值，读它才报错（C++ 允许 `unsigned char` 和 `std::byte`）。
   - `bool` 只能从 0 和 1 得到。
   - 结果可以做常量。浮点数常量在编译器里存成能读回原值的文字，NaN 存它的全部位，`bit_cast` 得到的 NaN 的符号和载荷在常量里、在生成的代码里都不变（`test/codegen/run-bit.kn`）。
+- **`std::to_chars` 在编译期**（§4.5）：整数和浮点数的每个形式都能在编译期执行，C++23 只允许整数的。`std::bit_cast` 和 `__builtin_mul_high` 解释器都能算。步数很少：`0.1` 的最短形式约 270 步，保留 17 位的 `scientific` 约 1500 步，默认上限是 1048576 步。
 - **`std::source_location`**（C++20）：`std::source_location::current()` 是 `consteval` 函数，它的默认实参是编译器内建的 `__builtin_source_location()`，和 libc++、libstdc++ 的写法一样。成员有 `file_name()`、`function_name()`、`line()`、`column()`，默认构造的对象是空串和 0。写在默认实参或默认成员初始值里时，按上一条得到使用处的位置，常见用法是日志函数 `void log(std::string_view msg, std::source_location at = std::source_location::current())`；标准库的检查也这样报告调用处（§9）。
   - 表示：和 libc++、libstdc++ 一样，`source_location` 只有一个指针，指向编译器在只读数据里放的常量 `{文件, 函数, 行, 列}`（`std::source_place`），所以传它只传一个指针。这个常量是"没有名字的常量对象"（`ConstValue::Object`）：编译期执行时它是解释器里的只读对象，可以放进常量（`constexpr std::source_location here = ...;`）；生成代码时每处位置一个私有常量，文件名的字符串在一个模块里只放一份。
   - 行和列与 clang 相同；gcc 的行相同，列的取法不一样。`function_name()` 用 Kern 报错时的名字：`b::S::m`、`twice<int32_t>`、`V::operator+`、`V::~V`、`main::(lambda)`，编译器写的构造函数是 `Point::Point`，命名空间作用域里是空串。clang、gcc 给出完整签名（`int main()`），C++ 标准没有规定格式。

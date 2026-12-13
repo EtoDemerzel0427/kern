@@ -99,6 +99,30 @@ constexpr void write_place(source_location where) {
     fail(text.data(), n, where);
 }
 
+// "std::to_chars: base 37 is not from 2 to 36"
+[[noreturn]] constexpr void fail_to_chars_base(int32_t base, source_location where) {
+    message text{};
+    size_t n = append(text, 0, c"std::to_chars: base ");
+    if (base < 0) {
+        n = append(text, n, c"-");
+    }
+    n = append_number(text, n, size_t(base < 0 ? -int64_t(base) : int64_t(base)));
+    n = append(text, n, c" is not from 2 to 36\n");
+    fail(text.data(), n, where);
+}
+
+// "std::to_chars: 8 is not a std::chars_format"
+[[noreturn]] constexpr void fail_chars_format(int32_t format, source_location where) {
+    message text{};
+    size_t n = append(text, 0, c"std::to_chars: ");
+    if (format < 0) {
+        n = append(text, n, c"-");
+    }
+    n = append_number(text, n, size_t(format < 0 ? -int64_t(format) : int64_t(format)));
+    n = append(text, n, c" is not a std::chars_format\n");
+    fail(text.data(), n, where);
+}
+
 // "std::vector: back() of an empty container"
 [[noreturn]] constexpr void fail_empty(const char* container,
                                        const char* member,

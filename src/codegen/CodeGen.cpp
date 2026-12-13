@@ -1484,6 +1484,14 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return IsFloat ? B.CreateFSub(A, Bv) : B.CreateSub(A, Bv);
   case Op::Mul:
     return IsFloat ? B.CreateFMul(A, Bv) : B.CreateMul(A, Bv);
+  case Op::MulHigh: {
+    // One multiplication at twice the width; a single umulh on arm64, one
+    // mul on x86-64.
+    auto *Ty = llvm::cast<llvm::IntegerType>(A->getType());
+    auto *Wide = llvm::IntegerType::get(Context, 2 * Ty->getBitWidth());
+    llvm::Value *P = B.CreateMul(B.CreateZExt(A, Wide), B.CreateZExt(Bv, Wide));
+    return B.CreateTrunc(B.CreateLShr(P, Ty->getBitWidth()), Ty);
+  }
   case Op::Div:
     return IsFloat ? B.CreateFDiv(A, Bv) : emitDivRem(/*IsDiv=*/true, A, Bv, T);
   case Op::Rem:
