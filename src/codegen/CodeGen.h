@@ -9,6 +9,7 @@ namespace llvm {
 class LLVMContext;
 class Module;
 class TargetMachine;
+class Triple;
 } // namespace llvm
 
 namespace kern {
@@ -52,6 +53,18 @@ generateIR(const kir::Module &Mod, llvm::LLVMContext &Context,
 
 /// Creates the description of the machine this compiler runs on. Returns
 /// null and fills Error if LLVM has no backend for it.
+/// The processor code is made for, and the one it is tuned for (empty:
+/// the same).
+struct TargetCPU {
+  llvm::StringRef CPU;
+  llvm::StringRef Tune;
+};
+
+/// clang's defaults for the target: without them LLVM assumes a generic
+/// processor, keeps branches that clang turns into conditional selects,
+/// and schedules for no machine in particular.
+TargetCPU defaultTargetCPU(const llvm::Triple &TT);
+
 std::unique_ptr<llvm::TargetMachine> createHostTargetMachine(unsigned OptLevel,
                                                             std::string &Error);
 

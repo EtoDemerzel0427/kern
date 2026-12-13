@@ -10,9 +10,9 @@
 // RUN: %t2 | FileCheck %s --match-full-lines
 // RUN: not --crash %t 1 2>&1 | FileCheck %s --check-prefix=BASE
 // RUN: not --crash %t2 1 2>&1 | FileCheck %s --check-prefix=BASE
-// BASE: {{.*}}run-charconv.kn:166:9: std::to_chars: base 37 is not from 2 to 36
+// BASE: {{.*}}run-charconv.kn:179:9: std::to_chars: base 37 is not from 2 to 36
 // RUN: not --crash %t 1 2 2>&1 | FileCheck %s --check-prefix=FORMAT
-// FORMAT: {{.*}}run-charconv.kn:169:9: std::to_chars: 8 is not a std::chars_format
+// FORMAT: {{.*}}run-charconv.kn:182:9: std::to_chars: 8 is not a std::chars_format
 // RUN: %kernc -O2 --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR-LABEL: define {{.*}}@_K8mul_high.u64.u64(
 // IR-NEXT: entry:
@@ -63,6 +63,16 @@
 // CHECK-NEXT: 0.0001 general 1: 0.0001
 // CHECK-NEXT: 0 scientific 3: 0.000e+00
 // CHECK-NEXT: -0 general 0: -0
+// CHECK-NEXT: 0.5 scientific 0: 5e-01
+// CHECK-NEXT: 9.5 scientific 0: 1e+01
+// CHECK-NEXT: 0.95 general 1: 0.9
+// CHECK-NEXT: 1.5 general 1: 2
+// CHECK-NEXT: 999999.5 general 6: 1e+06
+// CHECK-NEXT: 0.0009765625 general 3: 0.000977
+// CHECK-NEXT: 123.456 fixed 1: 123.5
+// CHECK-NEXT: -1.25 scientific 1: -1.2e+00
+// CHECK-NEXT: 120000 general 6: 120000
+// CHECK-NEXT: 0.00012 general 2: 0.00012
 // CHECK-NEXT: 1.5 hex 0: 2p+0
 // CHECK-NEXT: 2.5 hex 0: 1p+1
 // CHECK-NEXT: max hex 0: 2p+1023
@@ -152,6 +162,9 @@ static_assert(writes(5e-324, SCI, -2, c"5e-324"));
 static_assert(writes(0.3f, GENERAL, -2, c"0.3"));
 static_assert(writes(0.125, FIXED, 2, c"0.12"));
 static_assert(writes(0.1, SCI, 20, c"1.00000000000000005551e-01"));
+static_assert(writes(9.5, SCI, 0, c"1e+01"));
+static_assert(writes(999999.5, GENERAL, 6, c"1e+06"));
+static_assert(writes(123.456, FIXED, 1, c"123.5"));
 static_assert(writes(1.5, HEX, 0, c"2p+0"));
 static_assert(writes_int(-255, 16, c"-ff"));
 static_assert(writes_int(0, 2, c"0"));
@@ -212,6 +225,16 @@ int32_t main(int32_t argc, char** argv) {
     P(c"0.0001 general 1", 0.0001, GENERAL, 1);
     P(c"0 scientific 3", 0.0, SCI, 3);
     P(c"-0 general 0", -0.0, GENERAL, 0);
+    P(c"0.5 scientific 0", 0.5, SCI, 0);
+    P(c"9.5 scientific 0", 9.5, SCI, 0);
+    P(c"0.95 general 1", 0.95, GENERAL, 1);
+    P(c"1.5 general 1", 1.5, GENERAL, 1);
+    P(c"999999.5 general 6", 999999.5, GENERAL, 6);
+    P(c"0.0009765625 general 3", 0.0009765625, GENERAL, 3);
+    P(c"123.456 fixed 1", 123.456, FIXED, 1);
+    P(c"-1.25 scientific 1", -1.25, SCI, 1);
+    P(c"120000 general 6", 120000.0, GENERAL, 6);
+    P(c"0.00012 general 2", 0.00012, GENERAL, 2);
     P(c"1.5 hex 0", 1.5, HEX, 0);
     P(c"2.5 hex 0", 2.5, HEX, 0);
     P(c"max hex 0", 1.7976931348623157e308, HEX, 0);

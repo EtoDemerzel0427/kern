@@ -1,0 +1,15 @@
+// RUN: %kernc --emit-llvm %s -o - | FileCheck %s
+// RUN: %kernc -O2 --emit-llvm %s -o - | FileCheck %s
+//
+// Every function says which processor it is made for, as clang's do: the
+// optimizer and the backend ask each function, and without it LLVM
+// assumes a generic processor (spec §15).
+
+// CHECK: define {{.*}}@_K4pick.i32.i32({{.*}} #[[ATTRS:[0-9]+]]
+export int64_t pick(int32_t point, int32_t count) {
+    return point >= count ? int64_t(point) : point > 0 ? int64_t(count + 1) : int64_t(count + 2 - point);
+}
+
+int32_t main() { return int32_t(pick(1, 2)); }
+
+// CHECK: attributes #[[ATTRS]] = { {{.*}}"target-cpu"=

@@ -2200,6 +2200,18 @@ std::unique_ptr<llvm::Module> CodeGen::run(const kir::Module &Mod) {
     emitFunction(*F);
   emitExitRegistration(Mod);
 
+  // Every function says which processor it is for, as clang's do: the
+  // optimizer asks each function's subtarget (costs for inlining and
+  // vectorizing), and the tuning is only read from the attribute.
+  TargetCPU Target = defaultTargetCPU(M->getTargetTriple());
+  for (llvm::Function &F : *M) {
+    if (F.isDeclaration())
+      continue;
+    F.addFnAttr("target-cpu", Target.CPU);
+    if (!Target.Tune.empty())
+      F.addFnAttr("tune-cpu", Target.Tune);
+  }
+
   // A failure here is a bug in the compiler, never in the user's program.
   if (llvm::verifyModule(*M, &llvm::errs()))
     llvm::report_fatal_error("kernc generated invalid LLVM IR");

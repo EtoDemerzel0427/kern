@@ -1,0 +1,11 @@
+// REQUIRES: apple-arm64
+// RUN: %kernc --emit-llvm %s -o - | FileCheck %s
+//
+// On arm64 macOS the processor is the one clang picks without -march or
+// -mtune: code for the Apple M1, which every Apple silicon Mac runs,
+// tuned for current ones (spec §15).
+
+// CHECK: define {{.*}}@main({{.*}} #[[ATTRS:[0-9]+]]
+int32_t main() { return 0; }
+
+// CHECK: attributes #[[ATTRS]] = { {{.*}}"target-cpu"="apple-m1" "tune-cpu"="apple-m5"

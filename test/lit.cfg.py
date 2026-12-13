@@ -1,6 +1,7 @@
 # lit configuration for Kern. Each test is a .kn file whose // RUN: and
 # // CHECK: lines live in comments.
 import os
+import platform
 
 import lit.formats
 
@@ -32,3 +33,8 @@ config.substitutions.append(
 config.environment["PATH"] = os.pathsep.join(
     [config.kern_tools_dir, config.llvm_tools_dir, config.environment.get("PATH", "")]
 )
+
+# The host, for tests of what the compiler picks for it: kernc only makes
+# code for the machine it runs on.
+if platform.system() == "Darwin" and platform.machine() == "arm64":
+    config.available_features.add("apple-arm64")

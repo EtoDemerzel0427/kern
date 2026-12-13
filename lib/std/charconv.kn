@@ -11,9 +11,10 @@
 // gives the same digits as Ryu, which libc++, libstdc++ and MSVC use, and
 // is faster; its tables are the same size, about 10 KB for double.
 //
-// With a precision: the exact decimal value, rounded half to even, worked
-// out with big integers. Correct for every precision, but slower than the
-// tables of Ryu printf that the C++ libraries use.
+// With a precision: the exact decimal value, rounded half to even. Most
+// numbers and precisions take one 64 × 64-bit product (write_precise_short);
+// the rest are worked out with big integers, correct for every precision
+// but slower than the tables of Ryu printf that the C++ libraries use.
 
 /// What went wrong in a conversion. C++'s std::errc, from <system_error>,
 /// has the errno values of the platform; Kern's has what <charconv> needs,
@@ -1109,65 +1110,72 @@ struct exact_digits {
     int32_t limit = 0;
 };
 
-template <size_t N>
-constexpr void push_digit(exact_digits<N>& x, char c) {
-    if (x.count < x.limit) {
-        x.digits.unchecked(size_t(x.count)) = c;
-        x.count += 1;
-    } else if (c != '0') {
-        x.more = true;
+/// Writes the last length decimal digits of n, zeros in front included,
+/// so that they end just before end; n has no more digits than that.
+constexpr void write_padded(char* end, uint64_t n, int32_t length) {
+    while (length >= 8) {
+        uint32_t low = uint32_t(n % 100000000);
+        n /= 100000000;
+        uint32_t high4 = low / 10000;
+        uint32_t low4 = low % 10000;
+        end -= 8;
+        write_pair(end, high4 / 100);
+        write_pair(end + 2, high4 % 100);
+        write_pair(end + 4, low4 / 100);
+        write_pair(end + 6, low4 % 100);
+        length -= 8;
     }
+    uint32_t m = uint32_t(n);
+    while (length >= 2) {
+        end -= 2;
+        write_pair(end, m % 100);
+        m /= 100;
+        length -= 2;
+    }
+    if (length == 1) {
+        end[-1] = char(uint8_t(48 + m));
+    }
+}
+
+/// Pushes the length digits of n (zeros in front included), as many as
+/// the limit lets in; the ones past it only say whether one is not 0.
+template <size_t N>
+constexpr void push_digits(exact_digits<N>& x, uint64_t n, int32_t length) {
+    int32_t room = x.limit - x.count;
+    if (room <= 0) {
+        x.more = x.more || n != 0;
+        return;
+    }
+    if (room < length) {
+        uint64_t scale = powers_of_10.unchecked(size_t(length - room));
+        x.more = x.more || n % scale != 0;
+        n /= scale;
+        length = room;
+    }
+    write_padded(x.digits.data() + x.count + length, n, length);
+    x.count += length;
 }
 
 /// Pushes the 18 digits of n, without the zeros in front unless padded;
 /// how many zeros it left out.
 template <size_t N>
 constexpr int32_t push_18(exact_digits<N>& x, uint64_t n, bool padded) {
-    array<char, 18> text{};
-    uint64_t high = n / 1000000000;
-    uint64_t low = n % 1000000000;
-    for (int32_t i = 17; i >= 9; i -= 1) {
-        text.unchecked(size_t(i)) = char(uint8_t(48 + low % 10));
-        low /= 10;
-    }
-    for (int32_t i = 8; i >= 0; i -= 1) {
-        text.unchecked(size_t(i)) = char(uint8_t(48 + high % 10));
-        high /= 10;
-    }
-    int32_t start = 0;
-    if (!padded) {
-        while (start < 17 && text.unchecked(size_t(start)) == '0') {
-            start += 1;
-        }
-    }
-    for (int32_t i = start; i < 18; i += 1) {
-        push_digit(x, text.unchecked(size_t(i)));
-    }
-    return start;
+    int32_t length = padded ? 18 : decimal_length(n);
+    push_digits(x, n, length);
+    return 18 - length;
 }
 
 /// Pushes the 9 digits of n, the zeros in front too.
 template <size_t N>
 constexpr void push_9(exact_digits<N>& x, uint32_t n) {
-    array<char, 9> text{};
-    for (int32_t i = 8; i >= 0; i -= 1) {
-        text.unchecked(size_t(i)) = char(uint8_t(48 + n % 10));
-        n /= 10;
-    }
-    for (int32_t i = 0; i < 9; i += 1) {
-        push_digit(x, text.unchecked(size_t(i)));
-    }
+    push_digits(x, uint64_t(n), 9);
 }
 
 /// Pushes the digits of n, which is not 0, and puts the point after them.
 template <size_t N>
 constexpr void push_integer(exact_digits<N>& x, uint64_t n) {
     int32_t length = decimal_length(n);
-    array<char, 20> text{};
-    write_decimal(text.data() + length, n);
-    for (int32_t i = 0; i < length; i += 1) {
-        push_digit(x, text.unchecked(size_t(i)));
-    }
+    push_digits(x, n, length);
     x.point = length;
 }
 
@@ -1197,7 +1205,7 @@ struct big_fraction {
     array<uint64_t, 18> limbs{};
 };
 
-/// The digits of m × 2^e, m not 0. For scientific and general, limit is
+/// The digits of m × 2^e; none for 0. For scientific and general, limit is
 /// how many to keep; for fixed (precision 0 or more), as many as reach
 /// the precision-th digit after the point and one more, which rounding
 /// looks at. x.point is right however many are kept; a fixed number that
@@ -1206,6 +1214,9 @@ template <size_t N>
 constexpr exact_digits<N> exact_digits_of(uint64_t m, int32_t e, int32_t limit,
                                           int32_t fixed_precision) {
     exact_digits<N> x{};
+    if (m == 0) {
+        return x;
+    }
     // Fixed keeps every digit in front of the point.
     x.limit = fixed_precision >= 0 ? int32_t(N) : limit;
     if (e >= 0 && e < 64 && e <= __builtin_clzg(m)) {
@@ -1479,22 +1490,24 @@ constexpr to_chars_result write_special(char* first, char* last, const binary_pa
 /// The exact digits of the whole number p, which is finite and not 0, in
 /// fixed notation: what fixed writes when the shortest digits end in
 /// zeros before the point, as C++ wants (1e23 is 99999999999999991611392).
-constexpr to_chars_result write_exact_integer(char* first, char* last,
-                                              const binary_parts& p) {
-    exact_digits<320> x = exact_digits_of<320>(p.m, p.e, 0, 0);
-    return write_fixed(first, last, p.negative, x.digits.data(), x.count, x.point, 0);
+constexpr to_chars_result write_exact_integer(char* first, char* last, bool negative,
+                                              uint64_t m, int32_t e) {
+    exact_digits<320> x = exact_digits_of<320>(m, e, 0, 0);
+    return write_fixed(first, last, negative, x.digits.data(), x.count, x.point, 0);
 }
 
 /// The shortest form of a finite p, in fmt (0 for the shorter of fixed
-/// and scientific). The digits go straight to where they are shown.
+/// and scientific). The digits go straight to where they are shown. The
+/// parts come one by one, not as a binary_parts: in registers, rather
+/// than stored by the caller and loaded back here.
 template <typename T>
-constexpr to_chars_result write_shortest(char* first, char* last,
-                                         const binary_parts& p, int32_t fmt) {
+constexpr to_chars_result write_shortest(char* first, char* last, bool negative,
+                                         uint64_t m, int32_t e, int32_t fmt) {
     uint64_t significand = 0;
     int32_t count = 1;
     int32_t point = 1;
-    if (p.m != 0) {
-        decimal d = shortest_decimal<T>(p.m, p.e);
+    if (m != 0) {
+        decimal d = shortest_decimal<T>(m, e);
         significand = d.significand;
         count = decimal_length(significand);
         point = count + d.exponent;
@@ -1514,7 +1527,7 @@ constexpr to_chars_result write_shortest(char* first, char* last,
         fixed = exponent >= -4 && exponent < 6;
     }
     if (fixed && point > count) {
-        return write_exact_integer(first, last, p);
+        return write_exact_integer(first, last, negative, m, e);
     }
     // The sign without a branch: '-' is written in any case and kept for
     // a negative number. A branch on the sign of random numbers is
@@ -1524,7 +1537,7 @@ constexpr to_chars_result write_shortest(char* first, char* last,
         return too_large(last);
     }
     *first = '-';
-    ptrdiff_t sign = ptrdiff_t(p.negative);
+    ptrdiff_t sign = ptrdiff_t(negative);
     char* out = first + sign;
     room -= sign;
     if (!fixed) {
@@ -1578,54 +1591,227 @@ constexpr to_chars_result write_shortest(char* first, char* last,
     return to_chars_result{out + count + 1, errc{}};
 }
 
-/// fmt (1 scientific, 2 fixed, 3 general), precision 0 or more; N is the
-/// room for the digits.
-template <size_t N>
-constexpr to_chars_result write_precise(char* first, char* last, const binary_parts& p,
+/// Writes a number rounded to its digits in fmt (1 scientific, 2 fixed, 3
+/// general): it is 0.d0 d1 ... × 10^point with digits[0, count), and 0
+/// when count is 0. keep is the number of significant digits general
+/// asks for.
+constexpr to_chars_result write_rounded(char* first, char* last, bool negative,
+                                        const char* digits, int32_t count, int32_t point,
                                         int32_t fmt, int32_t precision, ptrdiff_t keep) {
-    exact_digits<N> x{};
-    if (p.m != 0) {
-        if (fmt == 2) {
-            x = exact_digits_of<N>(p.m, p.e, 0, precision);
-            keep = ptrdiff_t(x.point) + ptrdiff_t(precision);
-        } else {
-            x = exact_digits_of<N>(p.m, p.e, int32_t(keep + 1 < ptrdiff_t(N) ? keep + 1 : ptrdiff_t(N)), -1);
-        }
-        round_to(x, keep);
+    if (count == 0) {
+        point = 1;
     }
-    if (x.count == 0) {
-        x.point = 1;
-    }
-    int32_t exponent = x.count == 0 ? 0 : x.point - 1;
+    int32_t exponent = count == 0 ? 0 : point - 1;
     if (fmt == 1) {
-        return write_scientific(first, last, p.negative, x.digits.data(), x.count,
-                                exponent, ptrdiff_t(precision));
+        return write_scientific(first, last, negative, digits, count, exponent,
+                                ptrdiff_t(precision));
     }
     if (fmt == 2) {
-        return write_fixed(first, last, p.negative, x.digits.data(), x.count, x.point,
-                           ptrdiff_t(precision));
+        return write_fixed(first, last, negative, digits, count, point, ptrdiff_t(precision));
     }
     // general: P significant digits, fixed when the exponent is from -4 to
     // P - 1, and no zeros at the end of the fraction.
-    int32_t count = x.count;
-    while (count > 0 && x.digits.unchecked(size_t(count - 1)) == '0') {
+    while (count > 0 && digits[count - 1] == '0') {
         count -= 1;
     }
     if (exponent >= -4 && ptrdiff_t(exponent) < keep) {
-        int32_t fraction = count > x.point ? count - x.point : 0;
-        return write_fixed(first, last, p.negative, x.digits.data(), count, x.point,
-                           ptrdiff_t(fraction));
+        int32_t fraction = count > point ? count - point : 0;
+        return write_fixed(first, last, negative, digits, count, point, ptrdiff_t(fraction));
     }
-    return write_scientific(first, last, p.negative, x.digits.data(), count, exponent,
+    return write_scientific(first, last, negative, digits, count, exponent,
                             ptrdiff_t(count > 1 ? count - 1 : 0));
+}
+
+/// The exact digits, rounded: precision 0 or more; N is the room for the
+/// digits.
+template <size_t N>
+constexpr to_chars_result write_precise(char* first, char* last, bool negative, uint64_t m,
+                                        int32_t e, int32_t fmt, int32_t precision,
+                                        ptrdiff_t keep) {
+    // One call, whose result is made in x itself: copying it would read
+    // in large pieces what was just written a few bytes at a time, which
+    // the processor cannot forward from its stores and waits for.
+    bool fixed = fmt == 2;
+    int32_t limit = fixed ? 0 : int32_t(keep + 1 < ptrdiff_t(N) ? keep + 1 : ptrdiff_t(N));
+    exact_digits<N> x = exact_digits_of<N>(m, e, limit, fixed ? precision : -1);
+    if (fixed) {
+        keep = ptrdiff_t(x.point) + ptrdiff_t(precision);
+    }
+    if (m != 0) {
+        round_to(x, keep);
+    }
+    return write_rounded(first, last, negative, x.digits.data(), x.count, x.point, fmt,
+                         precision, keep);
+}
+
+/// How long write_point's text is.
+constexpr ptrdiff_t point_length(int32_t count, int32_t point) {
+    return point <= 0      ? ptrdiff_t(count + 2 - point)
+           : point >= count ? ptrdiff_t(point)
+                            : ptrdiff_t(count + 1);
+}
+
+/// Writes 0.d × 10^point, d of count digits, in fixed notation with no
+/// more digits than d's: "0.00123", "12300", "12.3". Returns the end.
+constexpr char* write_point(char* out, uint64_t d, int32_t count, int32_t point) {
+    if (point <= 0) {
+        out[0] = '0';
+        out[1] = '.';
+        for (int32_t i = 0; i < -point; i += 1) {
+            out[2 + i] = '0';
+        }
+        char* end = out + (count + 2 - point);
+        write_decimal(end, d);
+        return end;
+    }
+    if (point >= count) {
+        write_decimal(out + count, d);
+        for (int32_t i = count; i < point; i += 1) {
+            out[i] = '0';
+        }
+        return out + point;
+    }
+    // The digits one place to the right, then the ones in front of the
+    // point move back.
+    write_decimal(out + count + 1, d);
+    for (int32_t i = 0; i < point; i += 1) {
+        out[i] = out[i + 1];
+    }
+    out[point] = '.';
+    return out + count + 1;
+}
+
+/// Writes d, of count digits, as "1.234e+05" with the exponent given.
+/// Returns the end.
+constexpr char* write_exponent_form(char* out, uint64_t d, int32_t count, int32_t exponent) {
+    // The digits one place to the right, then the first one moves in front
+    // of the point.
+    write_decimal(out + 1 + count, d);
+    out[0] = out[1];
+    char* p = out + 1;
+    if (count > 1) {
+        out[1] = '.';
+        p = out + count + 1;
+    }
+    return write_exponent(p, exponent);
+}
+
+/// The few digits most precisions want of a number below 2^64 whose
+/// fraction has at most 64 bits, in 64-bit arithmetic: value × 10^j for
+/// the j that makes its integer part q 17 or 18 digits long is
+/// q + rem / 2^64 exactly, so q rounded to keep digits, with rem
+/// breaking the ties, is the exact rounding. Writing the digits out one
+/// by one and rounding them as text, as the general way does, costs more
+/// than the arithmetic when there are few. found is false, and nothing
+/// written, when the number or the precision is outside this.
+constexpr to_chars_result write_precise_short(char* first, char* last, bool negative,
+                                              uint64_t m, int32_t e, int32_t fmt,
+                                              int32_t precision, ptrdiff_t keep,
+                                              bool& found) {
+    found = false;
+    uint64_t n = m;
+    int32_t k = 0;
+    if (e >= 0) {
+        if (e >= 64 || e > __builtin_clzg(m)) {
+            return to_chars_result{first, errc{}};
+        }
+        n = m << e;
+    } else if (e >= -64) {
+        k = -e;
+    } else {
+        return to_chars_result{first, errc{}};
+    }
+    // value < 2^(width - k) <= 10^(t + 1), and at least half of 2^(width - k).
+    int32_t width = 64 - __builtin_clzg(n);
+    int32_t j = 17 - floor_log10_pow2(width - k);
+    if (j < 0 || j > 19) {
+        return to_chars_result{first, errc{}};
+    }
+    uint64_t scale10 = powers_of_10.unchecked(size_t(j));
+    uint64_t high = __builtin_mul_high(n, scale10);
+    uint64_t low = n * scale10;
+    uint64_t q = low;
+    uint64_t rem = 0;
+    if (k == 64) {
+        q = high;
+        rem = low;
+    } else if (k > 0) {
+        q = (high << ((64 - k) & 63)) | (low >> (k & 63));
+        rem = low << ((64 - k) & 63);
+    }
+    int32_t length = decimal_length(q);
+    int32_t point = length - j;
+    if (fmt == 2) {
+        keep = ptrdiff_t(point) + ptrdiff_t(precision);
+    }
+    if (keep < 1 || keep > ptrdiff_t(length)) {
+        return to_chars_result{first, errc{}};
+    }
+    // q / 10^cut, rounded half to even on q % 10^cut + rem / 2^64.
+    int32_t cut = length - int32_t(keep);
+    uint64_t scale = powers_of_10.unchecked(size_t(cut));
+    uint64_t d = q / scale;
+    uint64_t r = q - d * scale;
+    bool up = false;
+    if (cut == 0) {
+        uint64_t half = uint64_t(1) << 63;
+        up = rem > half || (rem == half && (d & 1) != 0);
+    } else {
+        uint64_t half = scale / 2;
+        up = r > half || (r == half && (rem != 0 || (d & 1) != 0));
+    }
+    if (up) {
+        d += 1;
+        if (d == powers_of_10.unchecked(size_t(keep))) {
+            // 9.99 to 10.0: one more digit in front of the point, which
+            // fixed keeps and the others do not.
+            point += 1;
+            if (fmt == 2) {
+                keep += 1;
+            } else {
+                d = powers_of_10.unchecked(size_t(keep - 1));
+            }
+        }
+    }
+    found = true;
+    // d has count digits, and is not 0. The digits go straight to where
+    // they are shown, as in write_shortest.
+    int32_t count = int32_t(keep);
+    int32_t exponent = point - 1;
+    bool scientific = fmt == 1;
+    if (fmt == 3) {
+        // general: no zeros at the end of the fraction.
+        count -= remove_trailing_zeros(d);
+        scientific = exponent < -4 || ptrdiff_t(exponent) >= keep;
+    }
+    ptrdiff_t room = last - first;
+    if (room == 0) {
+        return too_large(last);
+    }
+    *first = '-';
+    ptrdiff_t sign = ptrdiff_t(negative);
+    char* out = first + sign;
+    room -= sign;
+    if (scientific) {
+        ptrdiff_t length = ptrdiff_t(count > 1 ? count + 1 : count) + 2 + exponent_length(exponent);
+        if (room < length) {
+            return too_large(last);
+        }
+        return to_chars_result{write_exponent_form(out, d, count, exponent), errc{}};
+    }
+    if (room < point_length(count, point)) {
+        return too_large(last);
+    }
+    return to_chars_result{write_point(out, d, count, point), errc{}};
 }
 
 /// The digits needed for most precisions fit in a small buffer, which is
 /// cheaper to set up than the one for the 767 digits a double can have.
 constexpr ptrdiff_t small_room = 40;
 
-constexpr to_chars_result write_precise(char* first, char* last, const binary_parts& p,
-                                        int32_t fmt, int32_t precision) {
+/// The parts come one by one, in registers, as for write_shortest.
+constexpr to_chars_result write_precise(char* first, char* last, bool negative, uint64_t m,
+                                        int32_t e, int32_t fmt, int32_t precision) {
     ptrdiff_t keep = 0;
     ptrdiff_t needed = 0;
     if (fmt == 1) {
@@ -1634,16 +1820,24 @@ constexpr to_chars_result write_precise(char* first, char* last, const binary_pa
     } else if (fmt == 3) {
         keep = precision == 0 ? 1 : ptrdiff_t(precision);
         needed = keep + 1;
-    } else if (p.m != 0) {
+    } else if (m != 0) {
         // The digits in front of the point are at most
         // floor(log10(2^(e + width of m))) + 1.
-        int32_t width = 64 - __builtin_clzg(p.m);
-        needed = ptrdiff_t(floor_log10_pow2(p.e + width)) + 2 + ptrdiff_t(precision);
+        int32_t width = 64 - __builtin_clzg(m);
+        needed = ptrdiff_t(floor_log10_pow2(e + width)) + 2 + ptrdiff_t(precision);
+    }
+    if (m != 0) {
+        bool found = false;
+        to_chars_result r =
+            write_precise_short(first, last, negative, m, e, fmt, precision, keep, found);
+        if (found) {
+            return r;
+        }
     }
     if (needed <= small_room) {
-        return write_precise<40>(first, last, p, fmt, precision, keep);
+        return write_precise<40>(first, last, negative, m, e, fmt, precision, keep);
     }
-    return write_precise<800>(first, last, p, fmt, precision, keep);
+    return write_precise<800>(first, last, negative, m, e, fmt, precision, keep);
 }
 
 /// "1.8p+0": hexadecimal, as C's %a without "0x". A precision below 0
@@ -1737,7 +1931,7 @@ constexpr to_chars_result float_to_chars(char* first, char* last, T value, int32
     if (fmt == 4) {
         return write_hex(first, last, p, -1);
     }
-    return write_shortest<T>(first, last, p, fmt);
+    return write_shortest<T>(first, last, p.negative, p.m, p.e, fmt);
 }
 
 constexpr to_chars_result float_to_chars(char* first, char* last, const binary_parts& p,
@@ -1749,7 +1943,7 @@ constexpr to_chars_result float_to_chars(char* first, char* last, const binary_p
         return write_hex(first, last, p, precision);
     }
     // A precision below 0 is taken as none was given, which is 6 in C.
-    return write_precise(first, last, p, fmt, precision < 0 ? 6 : precision);
+    return write_precise(first, last, p.negative, p.m, p.e, fmt, precision < 0 ? 6 : precision);
 }
 
 /// The shortest text that reads back as value: "0.1", "1e+23"; fixed or
