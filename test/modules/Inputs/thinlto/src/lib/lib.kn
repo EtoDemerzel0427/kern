@@ -1,0 +1,5 @@
+// Not exported, so internal to lib (spec §2.7): ThinLTO has to make it
+// visible to main when it imports scale.
+int32_t factor() { return 2; }
+
+export int32_t scale(int32_t x) { return x * factor(); }

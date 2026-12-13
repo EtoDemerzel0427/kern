@@ -139,12 +139,20 @@ std::error_code Compilation::createCacheDir() const {
   return llvm::sys::fs::create_directories(Dir);
 }
 
+std::string Compilation::ltoCacheDir() const {
+  if (!UseCache)
+    return std::string();
+  llvm::SmallString<128> Dir(CacheDir);
+  llvm::sys::path::append(Dir, CacheConfig, "lto");
+  return std::string(Dir);
+}
+
 std::vector<Compilation::Unit> Compilation::getUnits() const {
   std::vector<Unit> Units;
   for (const std::string &Namespace : Order) {
     const ModuleState &State = Modules.find(Namespace)->second;
     Units.push_back({State.Decl.get(),
-                     State.Cached ? cachePath(Namespace, ".o") : std::string(),
+                     State.Cached ? cachePath(Namespace, ObjectExtension) : std::string(),
                      State.UpToDate});
   }
   return Units;
@@ -198,7 +206,7 @@ std::string Compilation::hashOf(llvm::StringRef Namespace,
 bool Compilation::isUpToDate(llvm::StringRef Namespace) {
   ModuleState &State = Modules[Namespace];
   auto Stamp = llvm::MemoryBuffer::getFile(cachePath(Namespace, ".stamp"));
-  if (!Stamp || !llvm::sys::fs::exists(cachePath(Namespace, ".o")))
+  if (!Stamp || !llvm::sys::fs::exists(cachePath(Namespace, ObjectExtension)))
     return false;
 
   llvm::SmallVector<llvm::StringRef, 16> Lines;

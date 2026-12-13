@@ -1,0 +1,55 @@
+// An optimized program is linked with ThinLTO (spec §15): a function of
+// one module is inlined into another, and the build cache stays right
+// when the function changes.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/thinlto/src %t/src
+
+// lib::scale, and factor inside it, are inlined into main: main calls
+// nothing but atoi and printf. (scale itself stays in the program: lib
+// exports it, and lib's code is made without knowing every call to it was
+// inlined. factor, which only scale called, is gone.)
+// RUN: %kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=TWICE
+// RUN: llvm-objdump -d --disassemble-symbols=_main,main %t/a | FileCheck %s --check-prefix=INLINED
+// RUN: llvm-nm %t/a | FileCheck %s --check-prefix=SYMBOLS
+// COLD:      compiling lib
+// COLD-NEXT: compiling (root)
+// TWICE: scaled 42
+// INLINED: main
+// INLINED-NOT: scale
+// INLINED-NOT: factor
+// SYMBOLS-NOT: factor
+
+// What is cached is bitcode, which ThinLTO reads.
+// RUN: ls %t/cache/O2 | FileCheck %s --check-prefix=FILES
+// FILES: _root.bc
+// FILES: lib.bc
+// FILES: lto
+
+// The body of factor changes. Only lib is compiled again, but main holds
+// a copy of the old body: ThinLTO sees that what main imported changed
+// and makes main's code again.
+// RUN: cp %S/Inputs/thinlto/edits/lib-body.kn %t/src/lib/lib.kn
+// RUN: %kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=THRICE
+// BODY:      compiling lib
+// BODY-NEXT: up to date (root)
+// THRICE: scaled 63
+
+// Nothing changed: the result is the same, from the cache.
+// RUN: %kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a 5 | FileCheck %s --check-prefix=FIVE
+// WARM:      up to date lib
+// WARM-NEXT: up to date (root)
+// FIVE: scaled 15
+
+// Without the cache, and with -fno-lto, which keeps the call.
+// RUN: %kernc -O2 %t/src --no-cache -o %t/b && %t/b | FileCheck %s --check-prefix=THRICE
+// RUN: %kernc -O2 -fno-lto %t/src --cache-dir %t/cache -o %t/c
+// RUN: %t/c | FileCheck %s --check-prefix=THRICE
+// RUN: llvm-objdump -d --disassemble-symbols=_main,main %t/c | FileCheck %s --check-prefix=CALLED
+// RUN: ls %t/cache/O2-no-lto | FileCheck %s --check-prefix=OBJECTS
+// CALLED: main
+// CALLED: scale
+// OBJECTS: _root.o
+// OBJECTS: lib.o

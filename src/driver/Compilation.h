@@ -52,19 +52,22 @@ public:
   /// under the package root. Config tells apart builds whose object files
   /// are not interchangeable (the optimization level); each gets its own
   /// subdirectory. CompilerID changes whenever the compiler does, which
-  /// invalidates everything.
+  /// invalidates everything. Bitcode: each module is kept as LLVM bitcode
+  /// for ThinLTO (a .bc file) rather than as an object file (.o).
   void enableCache(llvm::StringRef Dir, llvm::StringRef Config,
-                   llvm::StringRef CompilerID) {
+                   llvm::StringRef CompilerID, bool Bitcode) {
     UseCache = true;
     CacheDir = Dir.str();
     CacheConfig = Config.str();
     this->CompilerID = CompilerID.str();
+    ObjectExtension = Bitcode ? ".bc" : ".o";
   }
 
   /// One module as the back end sees it.
   struct Unit {
     ModuleDecl *Module;
-    /// The object file in the cache; empty if the module is not cached.
+    /// The object file in the cache (bitcode, for ThinLTO); empty if the
+    /// module is not cached.
     std::string Object;
     /// Whether Object is still good. The module may then have no syntax
     /// tree at all.
@@ -113,6 +116,9 @@ public:
   /// The cache appears on disk only once there is something to put in it:
   /// compiling a single file leaves nothing behind.
   std::error_code createCacheDir() const;
+  /// Where ThinLTO keeps the object file of each module between builds;
+  /// empty if there is no cache.
+  std::string ltoCacheDir() const;
   /// The directory of the standard library, the module std.
   void setStdDir(llvm::StringRef Dir) { StdDir = Dir.str(); }
   /// How far running code while compiling may go (spec §10).
@@ -205,6 +211,8 @@ private:
   /// Such a root is not cached: a directory may hold many of them.
   bool RootIsFile = false;
   std::string CacheDir, CacheConfig, CompilerID;
+  /// What a module's compiled form is called in the cache.
+  const char *ObjectExtension = ".o";
   /// By namespace: "net::http". The root module is "".
   llvm::StringMap<ModuleState> Modules;
   /// By namespace, each module after the modules it imports.

@@ -1,6 +1,13 @@
 #include "codegen/CodeGen.h"
 
+#include "llvm/ADT/StringSet.h"
 #include "llvm/IR/LegacyPassManager.h"
+#include "llvm/LTO/LTO.h"
+#include "llvm/Support/CachePruning.h"
+#include "llvm/Support/Caching.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Threading.h"
+#include "llvm/Transforms/IPO/ThinLTOBitcodeWriter.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -55,12 +62,12 @@ kern::createHostTargetMachine(unsigned OptLevel, std::string &Error) {
   // Position-independent code, which is what linkers expect by default on
   // both macOS and current Linux distributions.
   return std::unique_ptr<llvm::TargetMachine>(T->createTargetMachine(
-      TT, defaultTargetCPU(TT).CPU, "", llvm::TargetOptions(), llvm::Reloc::PIC_, std::nullopt,
-      Level));
+      TT, defaultTargetCPU(TT).CPU, "", llvm::TargetOptions(),
+      llvm::Reloc::PIC_, std::nullopt, Level));
 }
 
 void kern::optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,
-                          unsigned OptLevel) {
+                          unsigned OptLevel, llvm::raw_ostream *Bitcode) {
   if (OptLevel == 0)
     return;
 
@@ -80,7 +87,133 @@ void kern::optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,
   llvm::OptimizationLevel Level = OptLevel == 1   ? llvm::OptimizationLevel::O1
                                   : OptLevel == 2 ? llvm::OptimizationLevel::O2
                                                   : llvm::OptimizationLevel::O3;
-  PB.buildPerModuleDefaultPipeline(Level).run(M, MAM);
+  if (!Bitcode) {
+    PB.buildPerModuleDefaultPipeline(Level).run(M, MAM);
+    return;
+  }
+  // What clang does for -flto=thin: the pipeline before linking leaves
+  // out what is better done once functions from other modules are in
+  // (most inlining, unrolling, vectorizing), and the writer adds the
+  // summary.
+  llvm::ModulePassManager MPM = PB.buildThinLTOPreLinkDefaultPipeline(Level);
+  MPM.addPass(llvm::ThinLTOBitcodeWriterPass(*Bitcode, nullptr));
+  MPM.run(M, MAM);
+}
+
+bool kern::thinLink(llvm::ArrayRef<std::string> Bitcode, unsigned OptLevel,
+                    unsigned Jobs, llvm::StringRef CacheDir,
+                    std::vector<std::string> &Objects, std::string &Error) {
+  llvm::Triple TT(llvm::sys::getDefaultTargetTriple());
+  llvm::lto::Config Conf;
+  Conf.CPU = defaultTargetCPU(TT).CPU.str();
+  Conf.DefaultTriple = TT.str();
+  Conf.RelocModel = llvm::Reloc::PIC_;
+  Conf.OptLevel = OptLevel;
+  Conf.CGOptLevel = OptLevel == 1   ? llvm::CodeGenOptLevel::Less
+                    : OptLevel == 2 ? llvm::CodeGenOptLevel::Default
+                                    : llvm::CodeGenOptLevel::Aggressive;
+  llvm::lto::LTO LTO(std::move(Conf),
+                     llvm::lto::createInProcessThinBackend(
+                         llvm::hardware_concurrency(Jobs)));
+
+  // What the linker would tell LTO about each symbol. The whole program is
+  // here except the C library, so the first definition of a name is the
+  // one kept (a template instantiation is in every module that uses it),
+  // and nothing is replaced at run time. Kern's own names, which start
+  // with _K (spec §15), are seen by nothing outside, and LTO may make
+  // them internal and drop the ones no longer called; main and extern "C"
+  // functions may be called from C.
+  std::vector<std::unique_ptr<llvm::MemoryBuffer>> Buffers;
+  llvm::StringSet<> Defined;
+  for (const std::string &Path : Bitcode) {
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> Buffer =
+        llvm::MemoryBuffer::getFile(Path);
+    if (!Buffer) {
+      Error = Path + ": " + Buffer.getError().message();
+      return false;
+    }
+    llvm::Expected<std::unique_ptr<llvm::lto::InputFile>> Input =
+        llvm::lto::InputFile::create((*Buffer)->getMemBufferRef());
+    if (!Input) {
+      Error = Path + ": " + llvm::toString(Input.takeError());
+      return false;
+    }
+    std::vector<llvm::lto::SymbolResolution> Resolutions;
+    for (const llvm::lto::InputFile::Symbol &Sym : (*Input)->symbols()) {
+      llvm::lto::SymbolResolution R;
+      if (!Sym.isUndefined()) {
+        R.Prevailing = Defined.insert(Sym.getName()).second;
+        R.FinalDefinitionInLinkageUnit = true;
+      }
+      R.VisibleToRegularObj = !Sym.getIRName().starts_with("_K");
+      Resolutions.push_back(R);
+    }
+    if (llvm::Error E = LTO.add(std::move(*Input), Resolutions)) {
+      Error = Path + ": " + llvm::toString(std::move(E));
+      return false;
+    }
+    Buffers.push_back(std::move(*Buffer));
+  }
+
+  // Each module's object file, by task; a task with no module has none.
+  std::vector<std::string> Files(LTO.getMaxTasks());
+  std::mutex FilesLock;
+  auto NewFile = [&](unsigned Task) -> llvm::Expected<int> {
+    llvm::SmallString<128> Path;
+    int FD = -1;
+    if (std::error_code EC =
+            llvm::sys::fs::createTemporaryFile("kernc-lto", "o", FD, Path))
+      return llvm::errorCodeToError(EC);
+    std::lock_guard<std::mutex> Lock(FilesLock);
+    Files[Task] = std::string(Path);
+    return FD;
+  };
+  llvm::AddStreamFn AddStream =
+      [&](unsigned Task, const llvm::Twine &)
+      -> llvm::Expected<std::unique_ptr<llvm::CachedFileStream>> {
+    llvm::Expected<int> FD = NewFile(Task);
+    if (!FD)
+      return FD.takeError();
+    return std::make_unique<llvm::CachedFileStream>(
+        std::make_unique<llvm::raw_fd_ostream>(*FD, /*shouldClose=*/true));
+  };
+  llvm::FileCache Cache;
+  if (!CacheDir.empty()) {
+    // A module found in the cache comes as a buffer, written out here.
+    llvm::Expected<llvm::FileCache> Local = llvm::localCache(
+        "ThinLTO", "kernc-lto", CacheDir,
+        [&](unsigned Task, const llvm::Twine &,
+            std::unique_ptr<llvm::MemoryBuffer> Object) {
+          llvm::Expected<int> FD = NewFile(Task);
+          if (!FD) {
+            llvm::consumeError(FD.takeError());
+            return;
+          }
+          llvm::raw_fd_ostream Out(*FD, /*shouldClose=*/true);
+          Out << Object->getBuffer();
+        });
+    if (!Local) {
+      Error = llvm::toString(Local.takeError());
+      return false;
+    }
+    Cache = std::move(*Local);
+  }
+  llvm::Error E = LTO.run(AddStream, Cache);
+  for (std::string &File : Files)
+    if (!File.empty())
+      Objects.push_back(std::move(File));
+  if (E) {
+    Error = llvm::toString(std::move(E));
+    return false;
+  }
+  // Keeps the cache from growing without end; a failure to prune is no
+  // reason to fail the build.
+  if (!CacheDir.empty())
+    if (llvm::Expected<bool> Pruned =
+            llvm::pruneCache(CacheDir, llvm::CachePruningPolicy());
+        !Pruned)
+      llvm::consumeError(Pruned.takeError());
+  return true;
 }
 
 bool kern::emitObjectFile(llvm::Module &M, llvm::TargetMachine &TM,

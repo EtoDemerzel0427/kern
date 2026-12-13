@@ -1,0 +1,11 @@
+import lib;
+
+extern "C" int32_t printf(const char* fmt, ...);
+extern "C" int32_t atoi(const char* s);
+
+int32_t main(int32_t argc, char** argv) {
+    // From the command line, so that the optimizer cannot compute it.
+    int32_t x = argc > 1 ? atoi(argv[1]) : 21;
+    printf(c"scaled %d\n", lib::scale(x));
+    return 0;
+}

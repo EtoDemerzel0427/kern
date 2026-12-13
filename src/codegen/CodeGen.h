@@ -1,15 +1,18 @@
 #ifndef KERN_CODEGEN_CODEGEN_H
 #define KERN_CODEGEN_CODEGEN_H
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace llvm {
 class LLVMContext;
 class Module;
 class TargetMachine;
 class Triple;
+class raw_ostream;
 } // namespace llvm
 
 namespace kern {
@@ -51,8 +54,6 @@ generateIR(const kir::Module &Mod, llvm::LLVMContext &Context,
 
 //===--- Backend.cpp: everything after the IR exists ------------------------===//
 
-/// Creates the description of the machine this compiler runs on. Returns
-/// null and fills Error if LLVM has no backend for it.
 /// The processor code is made for, and the one it is tuned for (empty:
 /// the same).
 struct TargetCPU {
@@ -65,12 +66,30 @@ struct TargetCPU {
 /// and schedules for no machine in particular.
 TargetCPU defaultTargetCPU(const llvm::Triple &TT);
 
+/// Creates the description of the machine this compiler runs on. Returns
+/// null and fills Error if LLVM has no backend for it.
 std::unique_ptr<llvm::TargetMachine> createHostTargetMachine(unsigned OptLevel,
                                                             std::string &Error);
 
-/// Runs LLVM's standard optimization pipeline for -O1 to -O3.
+/// Runs LLVM's standard optimization pipeline for -O1 to -O3. With
+/// Bitcode, M is for ThinLTO: it gets the pipeline that comes before the
+/// program is linked, and is written to Bitcode with the summary that
+/// thinLink reads (what it defines, what it calls); the rest of the
+/// optimization happens in thinLink, with the functions of other modules
+/// that it imports.
 void optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,
-                    unsigned OptLevel);
+                    unsigned OptLevel, llvm::raw_ostream *Bitcode = nullptr);
+
+/// Joins the modules of a program, each a bitcode file from
+/// optimizeModule, with ThinLTO (spec §15): every module imports the
+/// functions of the others that are worth inlining into it, is optimized
+/// again and becomes a native object file, the modules several at a time.
+/// Objects gets the object files, temporary files the caller removes.
+/// CacheDir, if not empty, keeps each module's result between builds:
+/// it is used again while the module and what it imported are unchanged.
+bool thinLink(llvm::ArrayRef<std::string> Bitcode, unsigned OptLevel,
+              unsigned Jobs, llvm::StringRef CacheDir,
+              std::vector<std::string> &Objects, std::string &Error);
 
 /// Writes M as a native object file. Returns false and fills Error on
 /// failure.

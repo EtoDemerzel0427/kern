@@ -9,7 +9,9 @@
 // A program is made of modules, one per directory. The front end runs on a
 // module after the modules it imports; when it is done with all of them,
 // the back end runs on the modules separately, several at a time, and the
-// linker joins the object files.
+// linker joins the object files. From -O1 on, the back end stops at
+// bitcode, and ThinLTO makes the object files: each module first imports
+// the functions of other modules worth inlining into it (spec §15).
 //
 // A --dump-* or --emit-* option stops the pipeline early and prints what
 // that stage produced.
@@ -109,6 +111,10 @@ llvm::cl::opt<unsigned> ConstexprBacktraceLimit(
                    "all"),
     llvm::cl::init(10));
 
+llvm::cl::opt<bool>
+    NoLTO("fno-lto",
+          llvm::cl::desc("Optimize each module alone: no function of one "
+                         "module is inlined into another"));
 llvm::cl::opt<bool> NoStrictAliasing(
     "fno-strict-aliasing",
     llvm::cl::desc("Do not optimize on the rule that an object is only "
@@ -239,8 +245,10 @@ int main(int argc, char **argv) {
     Program.enableCache(CacheDir,
                         "O" + std::to_string(OptLevel) +
                             (NoStrictAliasing ? "-no-strict-aliasing" : "") +
-                            (PoisonEnded ? "-poison-ended" : ""),
-                        getCompilerID(argv[0]));
+                            (PoisonEnded ? "-poison-ended" : "") +
+                            (NoLTO && OptLevel > 0 ? "-no-lto" : ""),
+                        getCompilerID(argv[0]),
+                        /*Bitcode=*/OptLevel > 0 && !NoLTO);
   if (StdDir.empty()) {
     llvm::SmallString<128> Dir(
         llvm::sys::fs::getMainExecutable(argv[0], (void *)(intptr_t)&fail));
@@ -323,6 +331,10 @@ int main(int argc, char **argv) {
       llvm::sys::fs::remove(Object);
   };
   bool WritesObjects = !DumpKIR && !EmitLLVM;
+  // An optimized program is linked with ThinLTO (spec §15), so that a
+  // function of one module can be inlined into another. -c makes one
+  // object file and has nothing to link.
+  bool ThinLTO = WritesObjects && !CompileOnly && OptLevel > 0 && !NoLTO;
   for (const kern::Compilation::Unit &Unit : Units) {
     const kern::ModuleDecl *Mod = Unit.Module;
     std::string Name = Mod->isRoot() ? "(root)" : Mod->getName();
@@ -403,6 +415,19 @@ int main(int argc, char **argv) {
     }
     J.IRTime = Now() - Start;
     Start = Now();
+    if (ThinLTO) {
+      // The object file is made later, in thinLink, when the functions of
+      // other modules can be imported.
+      std::error_code EC;
+      llvm::raw_fd_ostream Out(J.Object, EC, llvm::sys::fs::OF_None);
+      if (EC) {
+        J.Error = J.Object + ": " + EC.message();
+        return;
+      }
+      kern::optimizeModule(*M, *TM, OptLevel, &Out);
+      J.OptTime = Now() - Start;
+      return;
+    }
     kern::optimizeModule(*M, *TM, OptLevel);
     J.OptTime = Now() - Start;
     Start = Now();
@@ -427,6 +452,7 @@ int main(int argc, char **argv) {
 
   auto BackEndTime = std::chrono::steady_clock::now() - BackEndStart;
   auto LinkStart = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::duration ThinLinkTime{};
   // The stages of the back end run on several threads at once: their
   // times are added up over the modules, and the line after them is how
   // long the whole back end took on the clock.
@@ -454,10 +480,16 @@ int main(int argc, char **argv) {
     Line("interface hashes", T.Interface);
     Line("KIR to LLVM IR (all jobs)", IR);
     Line("optimize (all jobs)", Opt);
-    Line("emit object (all jobs)", Emit);
+    // With ThinLTO the jobs write bitcode, and the object files are made
+    // by ThinLTO, after importing.
+    if (!ThinLTO)
+      Line("emit object (all jobs)", Emit);
     Line("back end, on the clock", BackEndTime);
+    if (Linked && ThinLTO)
+      Line("ThinLTO, on the clock", ThinLinkTime);
     if (Linked)
-      Line("link", std::chrono::steady_clock::now() - LinkStart);
+      Line("link", std::chrono::steady_clock::now() - LinkStart -
+                       ThinLinkTime);
   };
   // What the jobs made is put together in the order of the modules, so the
   // output does not depend on which job finished first.
@@ -502,6 +534,22 @@ int main(int argc, char **argv) {
     Objects.push_back(Unit.Object);
   }
 
+  if (ThinLTO) {
+    auto ThinStart = std::chrono::steady_clock::now();
+    std::vector<std::string> Native;
+    std::string LTOCache = Program.ltoCacheDir();
+    std::string Error;
+    bool Ok = kern::thinLink(Objects, OptLevel, NumJobs, LTOCache, Native,
+                             Error);
+    for (std::string &Object : Native)
+      Temporaries.push_back(Object);
+    ThinLinkTime = std::chrono::steady_clock::now() - ThinStart;
+    if (!Ok) {
+      RemoveTemporaries();
+      return fail("ThinLTO: " + Error);
+    }
+    Objects = std::move(Native);
+  }
   int Result = linkExecutable(
       Objects, OutputFile.empty() ? llvm::StringRef("a.out")
                                   : llvm::StringRef(OutputFile));

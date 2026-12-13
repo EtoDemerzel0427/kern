@@ -122,33 +122,36 @@ constexpr to_chars_result too_large(char* last) {
     return to_chars_result{last, errc::value_too_large};
 }
 
-constexpr to_chars_result unsigned_to_chars(char* first, char* last,
-                                            uint64_t n, int32_t base) {
-    ptrdiff_t room = last - first;
-    if (base == 10) {
-        int32_t length = decimal_length(n);
-        if (room < ptrdiff_t(length)) {
-            return too_large(last);
-        }
-        write_decimal(first + length, n);
-        return to_chars_result{first + length, errc{}};
+constexpr to_chars_result decimal_to_chars(char* first, char* last,
+                                           uint64_t n) {
+    int32_t length = decimal_length(n);
+    if (last - first < ptrdiff_t(length)) {
+        return too_large(last);
     }
-    if (has_single_bit(uint32_t(base))) {
-        // 2, 4, 8, 16, 32: each digit is the next few bits.
-        int32_t shift = countr_zero(uint32_t(base));
-        int32_t length = (bit_width(n | 1) + shift - 1) / shift;
-        if (room < ptrdiff_t(length)) {
-            return too_large(last);
-        }
-        uint64_t mask = uint64_t(base - 1);
-        char* p = first + length;
-        do {
-            p -= 1;
-            *p = digit_chars[n & mask];
-            n >>= shift;
-        } while (n != 0);
-        return to_chars_result{first + length, errc{}};
+    write_decimal(first + length, n);
+    return to_chars_result{first + length, errc{}};
+}
+
+/// 2, 4, 8, 16, 32: each digit is the next few bits.
+constexpr to_chars_result bits_to_chars(char* first, char* last, uint64_t n,
+                                        int32_t base) {
+    int32_t shift = countr_zero(uint32_t(base));
+    int32_t length = (bit_width(n | 1) + shift - 1) / shift;
+    if (last - first < ptrdiff_t(length)) {
+        return too_large(last);
     }
+    uint64_t mask = uint64_t(base - 1);
+    char* p = first + length;
+    do {
+        p -= 1;
+        *p = digit_chars[n & mask];
+        n >>= shift;
+    } while (n != 0);
+    return to_chars_result{first + length, errc{}};
+}
+
+constexpr to_chars_result divided_to_chars(char* first, char* last,
+                                           uint64_t n, int32_t base) {
     // The digits come last first; 41 of them at most (base 3).
     array<char, 64> digits{};
     int32_t count = 0;
@@ -158,7 +161,7 @@ constexpr to_chars_result unsigned_to_chars(char* first, char* last,
         n /= b;
         count += 1;
     } while (n != 0);
-    if (room < ptrdiff_t(count)) {
+    if (last - first < ptrdiff_t(count)) {
         return too_large(last);
     }
     for (int32_t i = 0; i < count; i += 1) {
@@ -191,7 +194,17 @@ constexpr to_chars_result to_chars(char* first, char* last, T value,
     // -value, which the smallest value of T does not have.
     uint64_t n = uint64_t(value);
     n = negative ? ~n + 1 : n;
-    return unsigned_to_chars(first, last, n, base);
+    // The choice of base is made here, in the module that calls to_chars,
+    // where the base is usually the constant 10: what is left is a call
+    // to a function small enough for ThinLTO to import and inline (spec
+    // §15).
+    if (base == 10) {
+        return decimal_to_chars(first, last, n);
+    }
+    if (has_single_bit(uint32_t(base))) {
+        return bits_to_chars(first, last, n, base);
+    }
+    return divided_to_chars(first, last, n, base);
 }
 
 //===--- Floating-point numbers: the parts ---------------------------------===//

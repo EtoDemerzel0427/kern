@@ -1,5 +1,6 @@
 // --time-report says where the time went, stage by stage.
-// RUN: %kernc %s --time-report -o %t 2>&1 | FileCheck %s
+// RUN: %kernc -O0 %s --time-report -o %t 2>&1 | FileCheck %s
+// RUN: %kernc -O2 %s --time-report -o %t 2>&1 | FileCheck %s --check-prefix=LTO
 // CHECK:      kernc: time report
 // CHECK-NEXT: read and hash source {{.*}} ms
 // CHECK-NEXT: lex
@@ -12,5 +13,12 @@
 // CHECK-NEXT: emit object (all jobs)
 // CHECK-NEXT: back end, on the clock
 // CHECK-NEXT: link
+
+// An optimized program is linked with ThinLTO (spec §15), which makes the
+// object files.
+// LTO:      optimize (all jobs)
+// LTO-NEXT: back end, on the clock
+// LTO-NEXT: ThinLTO, on the clock
+// LTO-NEXT: link
 
 int32_t main() { return 0; }
