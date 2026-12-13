@@ -39,3 +39,12 @@ struct remove_cvref {
 };
 export template <typename T>
 using remove_cvref_t = typename remove_cvref<T>::type;
+
+/// T itself: a parameter of type type_identity_t<T> does not take part in
+/// deducing T.
+export template <typename T>
+struct type_identity {
+    using type = T;
+};
+export template <typename T>
+using type_identity_t = typename type_identity<T>::type;

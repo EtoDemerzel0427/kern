@@ -1,0 +1,42 @@
+// What std::format cannot check while compiling (spec §4.5): a width or
+// precision from an argument, and the value of a 'c' field. The program
+// stops with the place of the format string, where C++ throws
+// std::format_error. Nothing of the failing call is written.
+// RUN: %kernc %s -o %t
+// RUN: %t | FileCheck %s --check-prefix=OK --match-full-lines --strict-whitespace
+// RUN: not --crash %t 1 2>&1 | FileCheck %s --check-prefix=WIDTH
+// RUN: not --crash %t 1 2 2>&1 | FileCheck %s --check-prefix=CHAR
+// RUN: not --crash %t 1 2 3 2>&1 | FileCheck %s --check-prefix=PRECISION
+// RUN: not --crash %t 1 2 3 4 2>&1 | FileCheck %s --check-prefix=LARGE
+// RUN: %kernc -O2 %s -o %t2
+// RUN: not --crash %t2 1 2>&1 | FileCheck %s --check-prefix=WIDTH
+// RUN: not --crash %t2 1 2 3 4 2>&1 | FileCheck %s --check-prefix=LARGE
+
+import std;
+
+int32_t main(int32_t argc, char** argv) {
+    int32_t w = 3 - argc * 2;
+    if (argc == 1) {
+        std::println("[{:{}}]", 7, w + 2);
+        // OK:[  7]
+    }
+    if (argc == 2) {
+        std::println("[{:{}}]", 7, w);
+        // WIDTH: run-format-fail.kn:[[@LINE-1]]:22: std::format: the width from argument 1 is not from 0 to 2147483647
+    }
+    if (argc == 3) {
+        std::println("[{:c}]", w + 400);
+        // CHAR: run-format-fail.kn:[[@LINE-1]]:22: std::format: the value of a 'c' field is not from 0 to 255
+    }
+    if (argc == 4) {
+        std::println("[{:.{}}]", "abc", uint64_t(w));
+        // PRECISION: run-format-fail.kn:[[@LINE-1]]:22: std::format: the precision from argument 1 is not from 0 to 2147483647
+    }
+    if (argc == 5) {
+        std::println("ab{}{:{}}", 1, 2, int64_t(1) << 40);
+        // LARGE-NOT: ab1
+        // LARGE: run-format-fail.kn:[[@LINE-2]]:22: std::format: the width from argument 2 is not from 0 to 2147483647
+        // LARGE-NOT: ab1
+    }
+    return 0;
+}

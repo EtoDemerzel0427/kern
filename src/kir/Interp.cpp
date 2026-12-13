@@ -222,24 +222,46 @@ private:
     for (const auto &[Loc, Text] : PendingNotes)
       Failure.Notes.push_back({Loc, Text});
     NotesEnd = Failure.Notes.size();
-    // The calls it happened in, innermost first.
-    size_t Calls = Stack.size() - 1;
+    // The calls it happened in, innermost first: Stack[I] was called from
+    // code of Stack[I - 1]. When the standard library stopped the
+    // computation (libraryStop), the calls made inside the library say
+    // nothing the user can act on: only those from other code are listed,
+    // and the place it stopped is left out if it is in the library too.
+    // (std::panic called from the user's code stops there.)
+    std::vector<size_t> Shown;
+    for (size_t I = Stack.size(); I-- > 1;)
+      if (!LibraryStopping || !inStd(*Stack[I - 1]))
+        Shown.push_back(I);
+    if (LibraryStopping && inStd(*Stack.back()))
+      Failure.Loc = llvm::SMLoc();
+    size_t Calls = Shown.size();
     size_t Limit = Limits.BacktraceLimit;
-    for (size_t I = Stack.size(); I-- > 1;) {
-      size_t Depth = Stack.size() - 1 - I; // 0 for the innermost
+    for (size_t Depth = 0; Depth != Calls; ++Depth) { // 0: the innermost
+      const Frame &Fr = *Stack[Shown[Depth]];
       if (Limit && Calls > Limit && Depth >= Limit / 2 &&
           Depth < Calls - (Limit - Limit / 2)) {
         if (Depth == Limit / 2)
           Failure.Notes.push_back(
-              {Stack[I]->CallLoc, "(" + std::to_string(Calls - Limit) +
-                                  " calls not shown; "
-                                  "-fconstexpr-backtrace-limit=0 shows all)"});
+              {Fr.CallLoc, "(" + std::to_string(Calls - Limit) +
+                               " calls not shown; "
+                               "-fconstexpr-backtrace-limit=0 shows all)"});
         continue;
       }
       Failure.Notes.push_back(
-          {Stack[I]->CallLoc, "in the call '" + Stack[I]->CallText + "'"});
+          {Fr.CallLoc, "in the call '" + Fr.CallText + "'"});
     }
     return false;
+  }
+  /// Whether Fr runs code written in the module std: a function of it, a
+  /// member of one of its classes, or a function made from one of its
+  /// templates.
+  static bool inStd(const Frame &Fr) {
+    const FunctionDecl *D = Fr.F ? Fr.F->getDecl() : nullptr;
+    if (!D)
+      return false;
+    const ModuleDecl *M = D->getTemplate() ? D->getTemplate()->getModule()
+                                           : D->getOwningModule();
+    return M && M->getNamespace() == "std";
   }
   /// A note about the failure, before or right after fail(); it comes
   /// before the calls.
@@ -476,6 +498,9 @@ private:
   size_t NotesEnd = 0;
   uint64_t Steps = 0;
   bool Failed = false;
+  /// The standard library is stopping the computation: std::fail or
+  /// std::panic was called.
+  bool LibraryStopping = false;
   llvm::SMLoc CurLoc;
 };
 
@@ -2085,6 +2110,7 @@ bool Interp::libraryStop(const FunctionDecl *Callee,
     return false;
   // "panics: the queue is full", "stops the program: std::vector: index 5
   // is out of range, the size is 3".
+  LibraryStopping = true;
   return fail((Panic ? "panics: " : "stops the program: ") +
               llvm::StringRef(Text).rtrim("\n"));
 }

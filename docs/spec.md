@@ -589,6 +589,52 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
     - 带精度的数字先一位一位地算成字符，再在字符上舍入，位数少的时候这些开销是主要的。现在有上面的快路径。
   - 都是同一份代码用 clang 编译做对照查出来的：把 Kern 的代码照搬成 C++，clang 编出来的快多少，就是 Kern 的代码生成差多少，剩下的是算法本身。
 
+#### `std::format`、`std::print`、`std::println`（M9）
+
+源码在 `lib/std/format.kn`。接口和 C++23 一样：`std::format(fmt, args...)` 返回 `std::string`，`std::print`、`std::println` 写标准输出，还有类型擦除的 `vformat`、`vprint` 和 `make_format_args`。`format` 是 `constexpr` 的，编译期也能用（`static_assert(std::format("{:>5}", 42) == "   42")`），C++ 里不行。
+
+```
+std::println("{:>8}|{:#x}|{}", name, flags, ok);     // "   kern|0x1f|true"
+std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
+```
+
+- **格式串在编译期检查**，和 C++20 一样靠 `consteval`：参数的类型是 `std::format_string<Args...>`，它的 `consteval` 构造函数读格式串，调用每个参数的 `formatter<T>::parse`，第一个错误就是编译错误。查的东西和 libc++、libstdc++ 一样：`{}` 和参数的个数、自动编号和手动编号不能混用、每个参数的格式说明（填充、对齐、符号、`#`、`0`、宽度、精度、类型、`L`），以及给宽度、精度的参数（`{:{}}`）是不是整数。报错说出是第几个 `{}`、错在哪里：
+
+  ```
+  main.kn:5:18: error: ... std::format: replacement field 1: 'd' is not a type for a string
+      std::println("{:d}", s);
+                   ^~~~~~
+  main.kn:5:18: note: in the call 'basic_format_string::basic_format_string(...)'
+  ```
+
+  只有一条 note，因为停在库里的错误不列库内部的调用（§10）。没有 `formatter` 的类型不满足 `std::formattable`，报在调用处：`'Point' does not satisfy 'formattable'`。
+  - 代价：位置是整个格式串，不是串里出错的那个字符。clang、gcc 也是这样。
+  - 编译时间：1000 个 `format` 调用的文件（每个 1 到 4 个参数），发布版 kernc -O0 编译 0.61 s，同样的 C++ 用 clang 加 libc++ 1.42 s；不用 `format` 的同样大小的程序 Kern 是 0.09 s，所以每个调用约 0.5 ms。
+- **运行时只有格式串检查不了的错误**：用参数给的宽度、精度不在 0 到 2147483647 之间，`c` 格式的整数不在 0 到 255 之间。Kern 没有异常，这时停止程序，报告格式串的位置（`main.kn:5:18: std::format: the width from argument 1 is not from 0 to 2147483647`），C++ 抛 `std::format_error`。出错的那次调用一个字符也不写，和 C++ 一样。
+- **类型**：所有整数类型（包括 `size_t`、`ptrdiff_t`）、`bool`、`char`、字符串（`string_view`、`string`、`const char*`、`char*`）。浮点数、指针、范围、`pair`/`tuple`、用户写的 `formatter<T>` 是后面的步骤（`docs/std-plan.md` 第 4 步）。
+- **实现**：
+  - 参数擦除成 `format_arg`（种类加一个 16 字节的 union：整数、`bool`、`char`、`string_view`，或者其他类型的地址加格式化它的函数），走格式串的代码只有一份，不随参数类型的组合重复生成，和 libc++、libstdc++ 一样。
+  - 输出经过对象里 256 字节的缓冲，满了才交出去，虚函数调用每 256 字节一次，不是每个字符一次。`format` 交给 `std::string`；`print` 用 `printf("%.*s")` 写 C 的 stdout，`\0` 用 `putchar`，所以和程序里的 `printf` 顺序不乱。
+  - 计划里写的是 `print` 不经过 `printf`。改成经过它，是因为 Kern 程序普遍直接用 `printf`，两者混用时必须共用 C 的 stdout 缓冲才能保持顺序；Kern 现在写不出 C 的 `FILE*` 和 `stdout` 变量，`printf` 是能用的那一个入口。代价是多一次格式解析，几纳秒。写标准错误的 `print` 等能写 `FILE*` 时再加。
+- **和 C++ 不同的地方**：
+  - `c` 格式的整数取 0 到 255，和平台无关，因为 Kern 的 `char` 没有符号（§4.1）。macOS 上的 libc++ 取 -128 到 127，它的 `char` 有符号。
+  - `c` 格式配符号、`#`、`0` 是错误。标准允许，libstdc++ 忽略它们，libc++ 报错；对字符它们没有意义，所以和 libc++ 一样。
+  - `L` 对数、`bool`、`char` 接受，什么也不变：Kern 没有 locale，C++ 默认的 "C" locale 下它也什么都不变。对字符串是错误，和两家标准库一样。
+  - 宽度暂时按码点数算，每个 1 列；调试格式 `?` 还没有。东亚宽字符、字素簇和 `?` 在第 4.3 步。
+- **和 libc++ 逐条对照**：随机生成格式说明（填充、对齐、符号、`#`、`0`、宽度、精度、类型、`L`、用参数给宽度精度、各种参数类型），同一批在 Kern 和 clang + libc++ 里编译、运行，比较接受与否和输出。4 批合法格式各 4000 条（-O0、-O2 都有），接受与否 0 处不同，输出的 1 万 2 千多条 0 处不同；混入错误格式的批次里，不同只有上面列出的几处。libc++ 和 libstdc++ 不一致的 17 条里，Kern 有 15 条和 libc++ 一样（都是 `c` 配符号、`#`、`0`）；2 条和 libstdc++ 一样：`bool` 配 `{:0>0L}`，标准不允许 `bool` 用 `0`，libc++ 在有对齐时放过了；另一条带 `?`，Kern 还没做。
+- **速度**（ns 每次调用，发布版，-O2，一百万次，三轮取最快；数越小越好）：
+
+  | | libc++ | libstdc++ | Kern |
+  |---|---|---|---|
+  | `"{}"`，`int32_t` | 32.1 | 25.2 | 32.9 |
+  | `"{:>12}\|{:#x}"` | 105.5 | 120.0 | 78.6 |
+  | `"user {} has {} items, ok={}"` | 121.7 | 139.2 | 113.5 |
+  | `"{:<16}"`，字符串 | 45.4 | 160.9 | 41.9 |
+
+  - 单个 `{}` 和 libc++ 持平，比 libstdc++ 慢 7 ns：libstdc++ 对整个格式串就是 `"{}"` 的情况走专门的快路径。
+  - 第一版慢得多（`"{}"` 56 ns）：每个字符经过一次虚函数调用，`format_arg` 给每种值各留一个字段，没有宽度也要数一遍码点。改成上面的缓冲、union 和没有宽度就直接写。
+- 测试：`test/codegen/run-format.kn`（期望的输出是 libc++ 和 libstdc++ 对同一段 C++ 的输出，两家一致；编译期的 `format`；和 `printf` 的顺序；-O0 和 -O2）、`test/codegen/run-format-fail.kn`（运行时的错误）、`test/sema/format-errors.kn`（每种错误一条，没有库内部的 note）。
+
 #### `std::hash` 和 `std::unordered_map<K, V, H>`（M6）
 
 源码在 `lib/std/hash.kn` 和 `lib/std/unordered_map.kn`。
@@ -1684,6 +1730,8 @@ error: the constraint of 'same' is not satisfied: 'Opaque' does not satisfy 'Key
 
 一个名字的几个模板都因为约束被排除时，每个模板一条 note，各说各的原因。
 
+折叠表达式的约束 `(C<Args> && ...)`、`(sizeof(Ts) == 4 && ...)` 一个元素一个元素地查，和折叠一样短路，原因说出第一个不成立的元素：`'Point' does not satisfy 'formattable', because ...`；不是 concept 的写法后面加上是哪个元素，`'sizeof(Ts) == 4' is false, for 'Ts' = 'double'`。`||` 的折叠没有一个成立时说 `no element of '(...)' holds`。clang 也说出是哪个元素（`test/sema/variadic.kn`）。
+
 **名字在哪里找。** concept 里的名字按 concept 所在的模块查找：`ds` 模块写的 `Hashable` 里的 `hash<T>` 是 `ds::hash`，不管是谁在问。运算符按操作数的类型找（§5.6），特化按实参的类找（§8.3），所以别的模块给自己的类型写的 `operator==` 和 `hash` 特化都能被看到，不需要 ADL。模板要求的 concept 不必导出：`export` 的模板可以用模块内部的 concept 做约束。
 
 **和 C++ 不同的地方：**
@@ -1850,6 +1898,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - 需要常量的地方（`static_assert`、`constexpr` 变量、`constinit` 变量的第一个值、模板实参、`case`、`if constexpr`）都可以调用 `constexpr` 函数：`static_assert(fib(10) == 55);`、`std::array<int32_t, square(4)>`。运行时会终止程序的运算（除以零、移位超出位宽）在编译期没有值，用在需要常量的地方会报错。溢出按回绕算，和运行时一样；浮点数转整数也和运行时一样饱和（NaN 是 0）。
 - 编译期调用：函数要写 `constexpr` 才能在常量里调用，和 C++ 一样。lambda、编译器生成的特殊成员函数和 `= default` 的不用写。函数体里能写什么一次放开：除了 I/O 和指针之间的 `reinterpret_cast`（KIR 里是一条 `reinterpret` 指令，程序里什么都不做，解释器执行到它报错，和 clang 一样），运行时能写的都能写，不需要像 C++ 那样每个标准版本放宽一点限制。**只看实际执行到的代码**（C++23 P2448 的做法）：`constexpr` 函数里有 `puts`，只要这次没执行到，就照样能在编译期算；执行到了才报错。
 - 怎么算：先把常量表达式变成 KIR，再由解释器执行（`src/kir/Interp.cpp`）。解释器里的内存是带类型的对象，所以读未初始化的值、越界、用生命周期已经结束的对象、读不是当前成员的联合体成员、用空指针、分配了不释放，都能查出来并报错。和 clang 一样有上限：`-fconstexpr-steps=N`（默认 1048576，按进入的基本块计数）、`-fconstexpr-depth=N`（调用深度，默认 512）。报错指出停在哪里，并列出所在的每一层调用（"in the call 'fib(3)'"），多于 `-fconstexpr-backtrace-limit=N`（默认 10，0 是全部）层时省略中间的。
+  - 停在标准库报的错（`std` 的 `fail`，比如 `vector` 越界、格式串不对）上时，消息已经说清楚了，不再指出库里停在哪一行，也不列 std 内部互相调用的那几层，只列调用方不在 std 里的调用，通常就是用户代码里调用库的那一处。`std::format("{:d}", "x")` 因此是一个错误加一条 "in the call 'basic_format_string::basic_format_string(...)'"。clang、gcc 列出库内部的每一层（libc++ 的格式串错误是 5 条 note，消息在最里面一条的源码行里）。用户代码自己调用 `std::panic` 时照样指出停在哪里（`test/sema/constexpr-std-errors.kn`）。
 - 生命期和 C++ 一样（[basic.life]）：局部变量到作用域结束为止，临时对象到完整表达式结束为止，绑到局部引用上的临时对象（包括 `const int32_t& r = 5;`、`const int32_t& m = make().b;`）和引用一样长。循环每转一圈，里面的变量都是新的对象。之后再经由留下来的地址去读写，报"reads 'x' after its lifetime ended"，并指出变量在哪里声明、临时对象在哪里创建。常量的值不能是指向这次计算里的局部变量的地址。比较"某个对象末尾之后的地址"和另一个对象的地址是否相等，C++ 没有规定结果，所以也报错（`test/sema/constexpr-lifetime.kn`）。指针的大小比较照 C++ [expr.rel]：同一个数组里按下标；同一个对象（不是 union）的成员和其中的东西按成员声明的先后，不占空间的成员除外；对象在它末尾之后的地址前面；别的（包括不同的基类、不同的对象）C++ 没有规定，报错。union 的成员从同一个地址开始，`&u.a == &u.b` 是 `true`，和运行时一样（`test/codegen/run-unknown-references.kn`）。
 - 一个常量出错不影响别的：算不出值的常量照样有类型，`static_assert` 失败也不破坏语法树，所以后面的常量照样计算、照样报错，一次能看到所有这类错误（`test/sema/constexpr-eval-errors.kn`）。程序里有别的错误（类型不对、名字找不到）时也照样计算，和 C++ 一样：没有错误的函数体照样变成 KIR、照样执行，`static_assert` 照样报失败，常量照样有值。不执行的只有"不完整"的代码：函数体自己有错误；解析器读不懂、丢掉了其中一部分的函数体；用到了被错误弄坏的东西，比如成员类型写错的类（解析器丢掉了那个成员，这个类就不是写出来的样子，不能布局也不能构造）、签名有错的函数。语义分析在报过一个错误之后不再为它引起的连带问题报错，所以这种代码自己可能没有错误，要单独认出来：表达式没有类型、类型里有坏掉的类、转换的目标是坏掉的类，都算；构造函数和析构函数还要看整个类，因为它们会经过默认成员初始值和成员的析构函数。执行到这样的函数时报 "calls 'f', which cannot run until the errors in it, or in what it uses, are fixed"。同样的程序，gcc 对这一处不报，clang 报"控制流到达了函数末尾"，指的是它替换进去的错误表达式（`test/sema/constexpr-other-errors.kn`、`test/sema/constexpr-body-errors.kn`）。
 - 函数指针和 lambda 在编译期都能用：经由指针调用、比较、lambda 转成函数指针、捕获（引用捕获的是地址，变量结束后再用报错）、泛型和递归的 lambda；常量的值可以是函数指针（§3.1），可以在常量、`static_assert` 和枚举的值里直接写 lambda（§6.1）。经由指针调用不是 `constexpr` 的函数、调用空指针，和 clang 一样报错（`test/codegen/run-constexpr-lambda.kn`、`test/sema/constexpr-lambda.kn`）。

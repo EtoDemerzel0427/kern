@@ -1,0 +1,101 @@
+// std::format strings are checked while compiling (spec §4.5): each
+// mistake is one error at the string, with one note at the call, and no
+// notes from inside std. libc++ and libstdc++ reject the same strings.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error: --implicit-check-not=note:
+
+import std;
+
+struct Point { int32_t x; };
+
+void f(int32_t n, std::string_view s, bool b, char c) {
+    // A type with no formatter: reported before the strings are checked.
+    std::println("{}", Point{1});
+    // CHECK: :[[@LINE-1]]:5: error: the constraint of 'println' is not satisfied: 'Point' does not satisfy 'formattable', because 'f.parse(ctx)' is not valid: 'formatter' has no member function 'parse'
+    // CHECK: note: 'println' is declared here
+    std::string t = std::format("{}", Point{1});
+    // CHECK: :[[@LINE-1]]:21: error: the constraint of 'format' is not satisfied: 'Point' does not satisfy 'formattable'
+    // CHECK: note: 'format' is declared here
+
+    std::println("{} {}", n);
+    // CHECK: :[[@LINE-1]]:18: error: the value of this conversion by consteval 'basic_format_string' has to be a constant, and computing it stops the program: std::format: replacement field 2: there is no argument 1; the arguments are 0 to 0
+    // CHECK-NEXT: std::println
+    // CHECK-NEXT: ^~~
+    // CHECK-NEXT: :[[@LINE-4]]:18: note: in the call 'basic_format_string::basic_format_string(...)'
+    std::println("{}");
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: std::format: replacement field 1: there is no argument 0; there are no arguments
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{0} {}", n, n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 2: a field without an argument number after fields with one
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{} {0}", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 2: a field with an argument number after fields without one
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{01}", n, n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: an argument number cannot start with 0
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{x}", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: a field has to start with an argument number, ':' or '}'
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+
+    // Braces.
+    std::println("{:x", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: the format string ends inside a field
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{");
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: the format string ends inside a field
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("}");
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: std::format: a '}' that is not part of a field has to be written '}}'
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+
+    // The spec, for the type of its argument.
+    std::println("{:d}", s);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 'd' is not a type for a string
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:s}", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 's' is not a type for an integer
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:+}", s);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: a sign is only for numbers, not for a string
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:#}", c);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: '#' is only for numbers, not for a char written as a character
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:0}", b);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: '0' is only for numbers, not for a bool written as text
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    // An integer written as a character takes no sign, '#' or '0' either:
+    // libc++ rejects them, libstdc++ ignores them.
+    std::println("{:+c}", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: a sign is only for numbers, not for an integer written as a character
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:.3}", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: a precision is not allowed for an integer
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:L}", s);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 'L' is only for numbers, bool and char, not for a string
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:5d?}", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: '?' is not expected here in the format spec
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:{<5}", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: '{' cannot be a fill character
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:.}", s);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: a '.' has to be followed by a precision
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:99999999999}", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: a number in the field is too large
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+
+    // A width or precision from an argument.
+    std::println("{:{}}", n, s);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: argument 1 gives a width or a precision, so it has to be an integer
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:{}}", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: there is no argument 1; the arguments are 0 to 0
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+
+}
+
+int32_t main() { return 0; }

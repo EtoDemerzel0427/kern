@@ -3639,6 +3639,53 @@ bool Sema::isSatisfied(Expr *E, std::string *Why) {
   }
   if (auto *R = dyn_cast<RequiresExpr>(Inner))
     return checkRequirements(R, Why);
+  // "(formattable<Args> && ...)": one element at a time, so that the
+  // reason names the element that fails and what it fails, as clang does,
+  // not only that the whole fold is false. Short-circuits like the fold.
+  if (auto *F = dyn_cast<FoldExpr>(Inner);
+      F && !F->isSideOpen() && !F->getInit() && F->getOp() &&
+      (*F->getOp() == BinaryOp::LogicalAnd ||
+       *F->getOp() == BinaryOp::LogicalOr)) {
+    llvm::SmallVector<const PackDecl *, 2> Packs;
+    unsigned Size = 0;
+    if (!findPacks(F->getPacks(), F->getCandidates(), F->getOpLoc(), Packs,
+                   Size)) {
+      if (Why)
+        *Why = "'" + sourceText(F->getRange()) + "' is not valid";
+      return false;
+    }
+    bool And = *F->getOp() == BinaryOp::LogicalAnd;
+    for (unsigned K = 0; K != Size; ++K) {
+      PackElementScope Element(*this, Packs, K);
+      // What is found out about the pattern is kept per element.
+      llvm::SaveAndRestore<BodyInfo *> In(Body, Ctx.createBodyInfo());
+      bool Holds = isSatisfied(F->getPattern(), And ? Why : nullptr);
+      if (Holds == And)
+        continue;
+      // A concept's reason names its arguments already; anything else
+      // says which element it was false for: "for 'Ts' = 'double'".
+      auto *Ref = dyn_cast<DeclRefExpr>(withoutParens(F->getPattern()));
+      if (Why && !(Ref && Ref->hasTemplateArgs())) {
+        const char *Lead = ", for '";
+        for (const PackDecl *Pack : Packs) {
+          const Decl *D = Pack->getElements()[K];
+          std::string Value;
+          if (auto *A = dyn_cast<TypeAliasDecl>(D))
+            Value = toString(A->getType());
+          else if (auto *C = dyn_cast<ConstantDecl>(D))
+            Value = toString(TemplateArg::value(C->getType(), C->getValue()));
+          else
+            continue;
+          *Why += Lead + Pack->getName().str() + "' = '" + Value + "'";
+          Lead = ", '";
+        }
+      }
+      return Holds;
+    }
+    if (!And && Why)
+      *Why = "no element of '" + sourceText(F->getRange()) + "' holds";
+    return And;
+  }
   if (auto *Ref = dyn_cast<DeclRefExpr>(Inner); Ref && Ref->hasTemplateArgs()) {
     bool Hidden = false;
     const ConceptDecl *C = findConcept(Ref->getQualifier(), Ref->getName(),

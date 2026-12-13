@@ -1,0 +1,1158 @@
+// std::format, std::print and std::println, as in C++23 (spec §4.5).
+//
+// A format string is checked while compiling, as in C++20: the parameter
+// is a basic_format_string<Args...>, whose consteval constructor reads
+// the string and stops at the first mistake. The mistake is one error at
+// the string in the caller's code, saying which replacement field and
+// what is wrong with it, and one note at the call. clang and gcc show the
+// library's message too, but inside a note in the library, under the
+// chain of library functions that led to it.
+//
+// Each type is formatted by its formatter<T>: parse reads the part of a
+// replacement field after the ':', format writes a value. The check while
+// compiling and the formatting in the program call the same parse, so the
+// two cannot disagree. A type without a formatter is not formattable, and
+// format, print and println require formattable arguments.
+//
+// The arguments are passed to the formatting code as format_args, an
+// array of format_arg: the value, or its address, and what kind it is.
+// The code that walks the format string is then the same for every list
+// of argument types, as in libc++ and libstdc++, not made again for each.
+// The text goes through a 256-byte buffer, handed on when it is full: a
+// result of up to 256 bytes goes into the string in one piece, and
+// print makes no string at all.
+//
+// Kern has no exceptions: a mistake found while the program runs (a width
+// or precision from an argument that is out of range, the value of a 'c'
+// field) stops the program with the message and the place of the format
+// string, where C++ throws std::format_error. Nothing of that call has
+// been written then, as in C++.
+//
+// Differences from C++:
+// - 'L' is accepted for numbers, bool and char and changes nothing: Kern
+//   has no locales, and in C++'s default locale "C" it changes nothing
+//   either. For strings it is an error, as in libc++ and libstdc++.
+// - An integer written as a character ('c') takes values 0 to 255 on
+//   every machine, as a Kern char has no sign. libc++ on macOS takes -128
+//   to 127, as its char is signed.
+// - A sign, '#' or '0' with 'c' is an error. The standard allows them
+//   and libstdc++ ignores them; libc++ rejects them, and they mean
+//   nothing for a character.
+// - The width of text is counted in code points, each 1 column wide, and
+//   the debug format '?' is not there yet. Wide characters, grapheme
+//   clusters and '?' come in a later step.
+
+extern "C" int32_t printf(const char* fmt, ...);
+extern "C" int32_t putchar(int32_t c);
+
+//===--- Errors -------------------------------------------------------------===//
+
+/// "std::format: replacement field 2: 'd' is not a type for a string".
+/// While compiling it is the error; in the program it stops the program,
+/// with the place of the format string in front.
+[[noreturn]] constexpr void fail_format(source_location where, size_t field,
+                                        const char* what, const char* detail) {
+    message text{};
+    size_t n = append(text, 0, c"std::format: ");
+    if (field != 0) {
+        n = append(text, n, c"replacement field ");
+        n = append_number(text, n, field);
+        n = append(text, n, c": ");
+    }
+    n = append(text, n, what);
+    n = append(text, n, detail);
+    n = append(text, n, c"\n");
+    fail(text.data(), n, where);
+}
+
+/// "'x'" for a character of the format string, as the messages quote it.
+constexpr array<char, 8> quoted(char c) {
+    array<char, 8> q{};
+    q.unchecked(0) = '\'';
+    q.unchecked(1) = c;
+    q.unchecked(2) = '\'';
+    return q;
+}
+
+//===--- What a format string holds -----------------------------------------===//
+
+/// What an argument is, as far as the format string is concerned.
+export enum class format_arg_kind : uint8_t {
+    none,
+    boolean,
+    character,
+    signed_integer,
+    unsigned_integer,
+    string,
+    custom,
+};
+
+/// The parse context: the part of a replacement field after the ':', and
+/// the numbering of the arguments. formatter<T>::parse reads the spec from
+/// begin() and returns where it stopped, which must be the '}'.
+export class format_parse_context {
+    const char* begin_;
+    const char* end_;
+    // 0: no field numbered yet; 1: automatic; 2: manual.
+    int32_t numbering_ = 0;
+    size_t next_arg_ = 0;
+    size_t arg_count_;
+    // The kind of each argument, to check a width or a precision taken
+    // from one; null where nothing is known.
+    const format_arg_kind* kinds_;
+    // Which replacement field this is, counted from 1, for messages.
+    size_t field_ = 0;
+    // Where the format string is written, for messages in the program.
+    source_location where_;
+
+  public:
+    constexpr format_parse_context(string_view text, size_t arg_count,
+                                   const format_arg_kind* kinds,
+                                   source_location where)
+        : begin_(text.begin()), end_(text.end()), arg_count_(arg_count),
+          kinds_(kinds), where_(where) {}
+
+    constexpr const char* begin() const { return begin_; }
+    constexpr const char* end() const { return end_; }
+    constexpr void advance_to(const char* it) { begin_ = it; }
+
+    /// The number of the next argument, for a field with no number.
+    constexpr size_t next_arg_id() {
+        if (numbering_ == 2) {
+            fail_format(where_, field_, c"a field without an argument number after ",
+                        c"fields with one");
+        }
+        numbering_ = 1;
+        if (next_arg_ >= arg_count_) {
+            too_few_arguments(next_arg_);
+        }
+        next_arg_ += 1;
+        return next_arg_ - 1;
+    }
+
+    /// A field that names its argument.
+    constexpr void check_arg_id(size_t id) {
+        if (numbering_ == 1) {
+            fail_format(where_, field_, c"a field with an argument number after ",
+                        c"fields without one");
+        }
+        numbering_ = 2;
+        if (id >= arg_count_) {
+            too_few_arguments(id);
+        }
+    }
+
+    /// A width or a precision taken from argument id: it has to be an
+    /// integer (C++26 names this; C++23 checks it only while formatting).
+    constexpr void check_dynamic_spec_integral(size_t id) {
+        if (kinds_ == nullptr) {
+            return;
+        }
+        format_arg_kind kind = kinds_[id];
+        if (kind != format_arg_kind::signed_integer &&
+            kind != format_arg_kind::unsigned_integer) {
+            message text{};
+            size_t n = append(text, 0, c"argument ");
+            n = append_number(text, n, id);
+            n = append(text, n, c" gives a width or a precision, so it has to be an integer");
+            text.unchecked(n) = '\0';
+            fail_format(where_, field_, text.data(), c"");
+        }
+    }
+
+    // For the code that walks the format string.
+    constexpr void start_field(size_t field, string_view spec) {
+        field_ = field;
+        begin_ = spec.begin();
+        end_ = spec.end();
+    }
+    constexpr size_t field() const { return field_; }
+    constexpr source_location where() const { return where_; }
+
+  private:
+    [[noreturn]] constexpr void too_few_arguments(size_t id) const {
+        message text{};
+        size_t n = append(text, 0, c"there is no argument ");
+        n = append_number(text, n, id);
+        if (arg_count_ == 0) {
+            n = append(text, n, c"; there are no arguments");
+        } else {
+            n = append(text, n, c"; the arguments are 0 to ");
+            n = append_number(text, n, arg_count_ - 1);
+        }
+        text.unchecked(n) = '\0';
+        fail_format(where_, field_, text.data(), c"");
+    }
+};
+
+/// Reads "123" at it; the number, and where it stopped. Width, precision
+/// and argument numbers are at most 2^31 - 1, as in libc++.
+constexpr size_t parse_number(format_parse_context& ctx, const char*& it) {
+    size_t n = 0;
+    while (it != ctx.end() && *it >= '0' && *it <= '9') {
+        n = n * 10 + size_t(uint8_t(*it) - uint8_t(48));
+        if (n > 2147483647) {
+            fail_format(ctx.where(), ctx.field(), c"a number in the field is too large",
+                        c"");
+        }
+        it += 1;
+    }
+    return n;
+}
+
+//===--- The standard format spec -------------------------------------------===//
+
+export enum class format_align : uint8_t { none, left, right, center };
+export enum class format_sign : uint8_t { none, plus, minus, space };
+
+/// [[fill]align][sign][#][0][width][.precision][L][type], read.
+export struct format_spec {
+    /// The fill character, one code point in UTF-8.
+    array<char, 4> fill{' ', '\0', '\0', '\0'};
+    uint8_t fill_size = 1;
+    format_align align = format_align::none;
+    format_sign sign = format_sign::none;
+    bool alternate = false;
+    bool zero = false;
+    bool locale = false;
+    /// -1: none.
+    int32_t width = -1;
+    int32_t precision = -1;
+    /// Taken from an argument: its number.
+    bool width_from_arg = false;
+    bool precision_from_arg = false;
+    size_t width_arg = 0;
+    size_t precision_arg = 0;
+    /// '\0': none.
+    char type = '\0';
+};
+
+/// How many bytes the UTF-8 sequence that starts with lead takes.
+constexpr int32_t utf8_length(char lead) {
+    uint8_t b = uint8_t(lead);
+    return b < 0x80 ? 1 : b < 0xe0 ? 2 : b < 0xf0 ? 3 : 4;
+}
+
+constexpr format_align align_of(char c) {
+    return c == '<'   ? format_align::left
+           : c == '>' ? format_align::right
+           : c == '^' ? format_align::center
+                      : format_align::none;
+}
+
+/// "{}" or "{3}" inside a spec: a width or a precision from an argument.
+constexpr size_t parse_arg_ref(format_parse_context& ctx, const char*& it) {
+    it += 1;
+    size_t id = 0;
+    if (it != ctx.end() && *it == '}') {
+        id = ctx.next_arg_id();
+    } else if (it != ctx.end() && *it >= '0' && *it <= '9') {
+        id = parse_number(ctx, it);
+        ctx.check_arg_id(id);
+    } else {
+        fail_format(ctx.where(), ctx.field(),
+                    c"a width or precision in braces has to be {} or an argument number",
+                    c"");
+    }
+    if (it == ctx.end() || *it != '}') {
+        fail_format(ctx.where(), ctx.field(), c"a '}' has to close the argument number of ",
+                    c"a width or precision");
+    }
+    it += 1;
+    ctx.check_dynamic_spec_integral(id);
+    return id;
+}
+
+/// Reads the standard spec at ctx.begin(), up to the '}' that ends the
+/// field; leaves ctx at it. Which parts the type allows is checked by its
+/// formatter afterwards.
+constexpr format_spec parse_format_spec(format_parse_context& ctx) {
+    format_spec spec{};
+    const char* it = ctx.begin();
+    const char* end = ctx.end();
+    if (it == end || *it == '}') {
+        return spec;
+    }
+    // Fill and align: a fill is any code point but '{' and '}', and only
+    // counts as one when an align comes after it.
+    int32_t lead = utf8_length(*it);
+    if (end - it > ptrdiff_t(lead) &&
+        align_of(it[lead]) != format_align::none) {
+        if (*it == '{' || *it == '}') {
+            fail_format(ctx.where(), ctx.field(), quoted(*it).data(),
+                        c" cannot be a fill character");
+        }
+        for (int32_t i = 0; i < 4; i += 1) {
+            spec.fill.unchecked(size_t(i)) = i < lead ? it[i] : '\0';
+        }
+        spec.fill_size = uint8_t(lead);
+        spec.align = align_of(it[lead]);
+        it += lead + 1;
+    } else if (align_of(*it) != format_align::none) {
+        spec.align = align_of(*it);
+        it += 1;
+    }
+    if (it != end && (*it == '+' || *it == '-' || *it == ' ')) {
+        spec.sign = *it == '+'   ? format_sign::plus
+                    : *it == '-' ? format_sign::minus
+                                 : format_sign::space;
+        it += 1;
+    }
+    if (it != end && *it == '#') {
+        spec.alternate = true;
+        it += 1;
+    }
+    if (it != end && *it == '0') {
+        spec.zero = true;
+        it += 1;
+    }
+    if (it != end && *it == '{') {
+        spec.width_from_arg = true;
+        spec.width_arg = parse_arg_ref(ctx, it);
+    } else if (it != end && *it >= '1' && *it <= '9') {
+        spec.width = int32_t(parse_number(ctx, it));
+    }
+    if (it != end && *it == '.') {
+        it += 1;
+        if (it != end && *it == '{') {
+            spec.precision_from_arg = true;
+            spec.precision_arg = parse_arg_ref(ctx, it);
+        } else if (it != end && *it >= '0' && *it <= '9') {
+            spec.precision = int32_t(parse_number(ctx, it));
+        } else {
+            fail_format(ctx.where(), ctx.field(), c"a '.' has to be followed by a ",
+                        c"precision");
+        }
+    }
+    if (it != end && *it == 'L') {
+        spec.locale = true;
+        it += 1;
+    }
+    if (it != end && *it != '}') {
+        spec.type = *it;
+        it += 1;
+    }
+    if (it != end && *it != '}') {
+        fail_format(ctx.where(), ctx.field(), quoted(*it).data(),
+                    c" is not expected here in the format spec");
+    }
+    ctx.advance_to(it);
+    return spec;
+}
+
+/// The checks every formatter makes on what it was given: what it is
+/// (for messages: "a string") and which parts it allows.
+constexpr void reject_type(const format_parse_context& ctx, char type,
+                           const char* what) {
+    message text{};
+    array<char, 8> q = quoted(type);
+    size_t n = append(text, 0, q.data());
+    n = append(text, n, c" is not a type for ");
+    n = append(text, n, what);
+    text.unchecked(n) = '\0';
+    fail_format(ctx.where(), ctx.field(), text.data(), c"");
+}
+
+constexpr void reject_numeric_parts(const format_parse_context& ctx,
+                                    const format_spec& spec,
+                                    const char* what) {
+    const char* part = spec.sign != format_sign::none ? c"a sign"
+                       : spec.alternate               ? c"'#'"
+                       : spec.zero                    ? c"'0'"
+                                                      : nullptr;
+    if (part != nullptr) {
+        message text{};
+        size_t n = append(text, 0, part);
+        n = append(text, n, c" is only for numbers, not for ");
+        n = append(text, n, what);
+        text.unchecked(n) = '\0';
+        fail_format(ctx.where(), ctx.field(), text.data(), c"");
+    }
+}
+
+constexpr void reject_precision(const format_parse_context& ctx,
+                                const format_spec& spec, const char* what) {
+    if (spec.precision >= 0 || spec.precision_from_arg) {
+        message text{};
+        size_t n = append(text, 0, c"a precision is not allowed for ");
+        n = append(text, n, what);
+        text.unchecked(n) = '\0';
+        fail_format(ctx.where(), ctx.field(), text.data(), c"");
+    }
+}
+
+constexpr bool is_integer_type(char t) {
+    return t == 'b' || t == 'B' || t == 'd' || t == 'o' || t == 'x' ||
+           t == 'X';
+}
+
+//===--- Where the text goes --------------------------------------------------===//
+
+/// Where formatted text is written: a buffer in the object, handed on in
+/// pieces when it is full and at the end. format hands them to a
+/// std::string, print to standard output. As in libc++, a short result
+/// costs no allocation until the string is made, and the virtual call is
+/// once per buffer, not per character.
+class format_output_ {
+  public:
+    array<char, 256> buffer{};
+    size_t used = 0;
+    /// Takes the buffer's contents; it is then empty.
+    virtual constexpr void flush() = 0;
+
+    constexpr void put(char c) {
+        if (used == 256) {
+            flush();
+            used = 0;
+        }
+        buffer.unchecked(used) = c;
+        used += 1;
+    }
+    /// n copies of c.
+    constexpr void fill_n(char c, size_t n) {
+        while (n != 0) {
+            if (used == 256) {
+                flush();
+                used = 0;
+            }
+            size_t k = 256 - used < n ? 256 - used : n;
+            for (size_t i = 0; i < k; i += 1) {
+                buffer.unchecked(used + i) = c;
+            }
+            used += k;
+            n -= k;
+        }
+    }
+    constexpr void write(string_view text) {
+        const char* p = text.data();
+        size_t left = text.size();
+        while (left != 0) {
+            if (used == 256) {
+                flush();
+                used = 0;
+            }
+            size_t n = 256 - used < left ? 256 - used : left;
+            for (size_t i = 0; i < n; i += 1) {
+                buffer.unchecked(used + i) = p[i];
+            }
+            used += n;
+            p += n;
+            left -= n;
+        }
+    }
+};
+
+class string_output_ : public format_output_ {
+    string* text_;
+
+  public:
+    constexpr string_output_(string& text) : text_(&text) {}
+    constexpr void flush() override {
+        text_->append(string_view(buffer.data(), used));
+    }
+    /// Hands on what is left.
+    constexpr void finish() {
+        flush();
+        used = 0;
+    }
+};
+
+/// Standard output, through C's stdout so that the order with printf is
+/// kept: printf("%.*s") for the text, putchar for a '\0' in it.
+class stdout_output_ : public format_output_ {
+  public:
+    constexpr void flush() override {
+        const char* p = buffer.data();
+        const char* end = p + used;
+        while (p != end) {
+            const char* q = p;
+            while (q != end && *q != '\0') {
+                q += 1;
+            }
+            if (q != p) {
+                printf(c"%.*s", int32_t(q - p), p);
+            }
+            if (q != end) {
+                putchar(0);
+                q += 1;
+            }
+            p = q;
+        }
+    }
+    void finish() {
+        flush();
+        used = 0;
+    }
+};
+
+//===--- The arguments ------------------------------------------------------===//
+
+/// How a T is formatted: a specialization with parse and format. This
+/// one, for the types that have none, has neither, as in C++.
+export template <typename T>
+struct formatter {};
+
+/// A type format can take: there is a formatter for it (C++23).
+export template <typename T>
+concept formattable = requires(formatter<remove_cvref_t<T>>& f,
+                               format_parse_context& ctx) { f.parse(ctx); };
+
+using custom_format_fn_ = void(format_parse_context&, format_context&,
+                               const void*);
+
+/// The address of an argument of any other type, and what formats it.
+struct custom_value_ {
+    const void* object;
+    custom_format_fn_* format;
+};
+
+/// One argument's value: 16 bytes whatever it is.
+union format_value_ {
+    bool boolean;
+    char character;
+    int64_t signed_integer;
+    uint64_t unsigned_integer;
+    string_view text;
+    custom_value_ custom;
+
+    constexpr format_value_() : boolean(false) {}
+    constexpr format_value_(bool v) : boolean(v) {}
+    constexpr format_value_(char v) : character(v) {}
+    constexpr format_value_(int64_t v) : signed_integer(v) {}
+    constexpr format_value_(uint64_t v) : unsigned_integer(v) {}
+    constexpr format_value_(string_view v) : text(v) {}
+    constexpr format_value_(custom_value_ v) : custom(v) {}
+};
+
+/// One argument, with what it is erased to: a builtin kind holds the
+/// value, any other type its address and the function that formats it.
+export class format_arg {
+  public:
+    format_arg_kind kind = format_arg_kind::none;
+    format_value_ value{};
+};
+
+/// The arguments of one call, as the formatting code sees them.
+export class format_args {
+    const format_arg* args_;
+    size_t size_;
+
+  public:
+    constexpr format_args(const format_arg* args, size_t size)
+        : args_(args), size_(size) {}
+    constexpr size_t size() const { return size_; }
+    constexpr const format_arg& get(size_t i) const { return args_[i]; }
+};
+
+/// Where a formatter writes, and the arguments, for a width or a
+/// precision taken from one.
+export class format_context {
+    format_output_* out_;
+    format_args args_;
+    source_location where_;
+
+  public:
+    constexpr format_context(format_output_& out, format_args args,
+                             source_location where)
+        : out_(&out), args_(args), where_(where) {}
+
+    constexpr format_args args() const { return args_; }
+    constexpr source_location where() const { return where_; }
+
+    constexpr void put(char c) { out_->put(c); }
+    constexpr void fill_zeros(size_t n) { out_->fill_n('0', n); }
+    constexpr void write(string_view text) { out_->write(text); }
+    constexpr void fill(const format_spec& spec, size_t count) {
+        if (spec.fill_size == 1) {
+            out_->fill_n(spec.fill.unchecked(0), count);
+            return;
+        }
+        for (size_t i = 0; i < count; i += 1) {
+            for (uint8_t j = 0; j < spec.fill_size; j += 1) {
+                put(spec.fill.unchecked(size_t(j)));
+            }
+        }
+    }
+};
+
+/// What kind of argument a T is.
+template <typename T>
+constexpr format_arg_kind arg_kind_of() {
+    if constexpr (std::same_as<T, bool>) {
+        return format_arg_kind::boolean;
+    } else if constexpr (std::same_as<T, char>) {
+        return format_arg_kind::character;
+    } else if constexpr (integer<T> && !unsigned_integer<T>) {
+        return format_arg_kind::signed_integer;
+    } else if constexpr (unsigned_integer<T>) {
+        return format_arg_kind::unsigned_integer;
+    } else if constexpr (std::same_as<T, string_view> ||
+                         std::same_as<T, string> ||
+                         std::same_as<T, const char*> ||
+                         std::same_as<T, char*>) {
+        return format_arg_kind::string;
+    } else {
+        return format_arg_kind::custom;
+    }
+}
+
+template <typename T>
+void format_custom_arg(format_parse_context& parse, format_context& ctx,
+                       const void* object) {
+    formatter<T> f{};
+    parse.advance_to(f.parse(parse));
+    f.format(*static_cast<const T*>(object), ctx);
+}
+
+template <typename T>
+constexpr format_value_ value_of(const T& value) {
+    if constexpr (std::same_as<T, bool> || std::same_as<T, char>) {
+        return format_value_{value};
+    } else if constexpr (integer<T> && !unsigned_integer<T>) {
+        return format_value_{int64_t(value)};
+    } else if constexpr (unsigned_integer<T>) {
+        return format_value_{uint64_t(value)};
+    } else if constexpr (std::same_as<T, string_view> ||
+                         std::same_as<T, string> ||
+                         std::same_as<T, const char*> ||
+                         std::same_as<T, char*>) {
+        return format_value_{string_view(value)};
+    } else {
+        return format_value_{custom_value_{
+            &value, [](format_parse_context& parse, format_context& ctx,
+                       const void* object) {
+                format_custom_arg<T>(parse, ctx, object);
+            }}};
+    }
+}
+
+template <typename T>
+constexpr format_arg make_format_arg(const T& value) {
+    return format_arg{arg_kind_of<T>(), value_of<T>(value)};
+}
+
+/// The arguments of a call, kept while it formats.
+export template <size_t N>
+struct format_arg_store {
+    array<format_arg, (N == 0 ? 1 : N)> args{};
+    constexpr format_args get() const { return format_args{args.data(), N}; }
+};
+
+export template <typename... Args>
+constexpr format_arg_store<sizeof...(Args)> make_format_args(
+    const Args&... values) {
+    return format_arg_store<sizeof...(Args)>{
+        array<format_arg, (sizeof...(Args) == 0 ? 1 : sizeof...(Args))>{
+            make_format_arg<remove_cvref_t<Args>>(values)...}};
+}
+
+//===--- Walking a format string ---------------------------------------------===//
+
+/// Calls on.text(part) for each run of plain text (with "{{" and "}}"
+/// made single) and on.field(id, ctx) for each replacement field, with
+/// ctx at the spec after the ':'. on.field leaves ctx at the '}'.
+template <typename Handler>
+constexpr void walk_format(string_view fmt, format_parse_context& ctx,
+                           Handler& on) {
+    const char* it = fmt.begin();
+    const char* end = fmt.end();
+    size_t field = 0;
+    while (it != end) {
+        const char* text = it;
+        while (it != end && *it != '{' && *it != '}') {
+            it += 1;
+        }
+        if (it != text) {
+            on.text(string_view(text, size_t(it - text)));
+        }
+        if (it == end) {
+            break;
+        }
+        if (*it == '}') {
+            if (end - it < 2 || it[1] != '}') {
+                fail_format(ctx.where(), 0, c"a '}' that is not part of a field has ",
+                            c"to be written '}}'");
+            }
+            on.text(string_view(it, 1));
+            it += 2;
+            continue;
+        }
+        if (end - it >= 2 && it[1] == '{') {
+            on.text(string_view(it, 1));
+            it += 2;
+            continue;
+        }
+        // A replacement field: '{' [arg-id] [':' spec] '}'.
+        field += 1;
+        it += 1;
+        ctx.start_field(field, string_view(it, size_t(end - it)));
+        size_t id = 0;
+        if (it != end && *it >= '0' && *it <= '9') {
+            if (*it == '0' && end - it >= 2 && it[1] >= '0' && it[1] <= '9') {
+                fail_format(ctx.where(), field, c"an argument number cannot start ",
+                            c"with 0");
+            }
+            id = parse_number(ctx, it);
+            ctx.check_arg_id(id);
+        } else if (it != end && (*it == ':' || *it == '}')) {
+            id = ctx.next_arg_id();
+        } else {
+            fail_format(ctx.where(), field,
+                        it == end ? c"the format string ends inside a field"
+                                  : c"a field has to start with an argument number, ':' or '}'",
+                        c"");
+        }
+        if (it == end) {
+            fail_format(ctx.where(), field, c"the format string ends inside a field", c"");
+        }
+        if (*it == ':') {
+            it += 1;
+        }
+        ctx.start_field(field, string_view(it, size_t(end - it)));
+        on.field(id, ctx);
+        it = ctx.begin();
+        if (it == end || *it != '}') {
+            fail_format(ctx.where(), field, c"the format string ends inside a field", c"");
+        }
+        it += 1;
+    }
+}
+
+//===--- The formatters of the builtin types ---------------------------------===//
+
+/// What a width or a precision taken from an argument is, in the program.
+constexpr int32_t dynamic_value(const format_context& ctx, size_t id,
+                                const char* what) {
+    const format_arg& a = ctx.args().get(id);
+    int64_t v = 0;
+    if (a.kind == format_arg_kind::signed_integer) {
+        v = a.value.signed_integer;
+    } else if (a.kind == format_arg_kind::unsigned_integer) {
+        v = a.value.unsigned_integer > 2147483647
+                ? int64_t(2147483648)
+                : int64_t(a.value.unsigned_integer);
+    }
+    if (v < 0 || v > 2147483647) {
+        message text{};
+        size_t n = append(text, 0, c"the ");
+        n = append(text, n, what);
+        n = append(text, n, c" from argument ");
+        n = append_number(text, n, id);
+        n = append(text, n, c" is not from 0 to 2147483647");
+        text.unchecked(n) = '\0';
+        fail_format(ctx.where(), 0, text.data(), c"");
+    }
+    return int32_t(v);
+}
+
+constexpr int32_t width_of(const format_spec& spec, const format_context& ctx) {
+    return spec.width_from_arg ? dynamic_value(ctx, spec.width_arg, c"width")
+                               : spec.width;
+}
+
+constexpr int32_t precision_of(const format_spec& spec,
+                               const format_context& ctx) {
+    return spec.precision_from_arg
+               ? dynamic_value(ctx, spec.precision_arg, c"precision")
+               : spec.precision;
+}
+
+/// The columns text takes: one per code point, for now.
+constexpr size_t columns_of(string_view text) {
+    size_t n = 0;
+    for (char c : text) {
+        n += size_t((uint8_t(c) & 0xc0) != 0x80);
+    }
+    return n;
+}
+
+/// The first bytes of text that take at most limit columns.
+constexpr string_view truncated(string_view text, size_t limit) {
+    size_t n = 0;
+    size_t i = 0;
+    while (i < text.size()) {
+        if (n == limit) {
+            break;
+        }
+        i += size_t(utf8_length(text.unchecked(i)));
+        n += 1;
+    }
+    return string_view(text.data(), i < text.size() ? i : text.size());
+}
+
+/// Writes text padded to the width, aligned as the spec says or as
+/// otherwise.
+constexpr void write_padded(format_context& ctx, const format_spec& spec,
+                            string_view text, format_align otherwise) {
+    int32_t width = width_of(spec, ctx);
+    if (width <= 0) {
+        ctx.write(text);
+        return;
+    }
+    size_t columns = columns_of(text);
+    size_t pad = width > 0 && size_t(width) > columns
+                     ? size_t(width) - columns
+                     : 0;
+    format_align align =
+        spec.align == format_align::none ? otherwise : spec.align;
+    size_t before = align == format_align::left    ? 0
+                    : align == format_align::right ? pad
+                                                   : pad / 2;
+    ctx.fill(spec, before);
+    ctx.write(text);
+    ctx.fill(spec, pad - before);
+}
+
+/// An integer, as the spec says: magnitude and sign apart.
+constexpr void write_integer(format_context& ctx, const format_spec& spec,
+                             uint64_t magnitude, bool negative) {
+    char type = spec.type == '\0' ? 'd' : spec.type;
+    array<char, 72> buf{};
+    char* p = buf.data();
+    if (negative) {
+        *p = '-';
+        p += 1;
+    } else if (spec.sign == format_sign::plus) {
+        *p = '+';
+        p += 1;
+    } else if (spec.sign == format_sign::space) {
+        *p = ' ';
+        p += 1;
+    }
+    int32_t base = type == 'b' || type == 'B'   ? 2
+                   : type == 'o'                ? 8
+                   : type == 'x' || type == 'X' ? 16
+                                                : 10;
+    if (spec.alternate && base != 10) {
+        if (base == 8) {
+            if (magnitude != 0) {
+                *p = '0';
+                p += 1;
+            }
+        } else {
+            *p = '0';
+            p[1] = type;
+            p += 2;
+        }
+    }
+    char* digits = p;
+    p = to_chars(p, buf.data() + 72, magnitude, base).ptr;
+    if (type == 'X') {
+        for (char* q = digits; q != p; q += 1) {
+            if (*q >= 'a' && *q <= 'f') {
+                *q = char(uint8_t(*q) - uint8_t(32));
+            }
+        }
+    }
+    string_view all{buf.data(), size_t(p - buf.data())};
+    int32_t width = width_of(spec, ctx);
+    if (spec.zero && spec.align == format_align::none &&
+        width > int32_t(all.size())) {
+        // Zeros between the sign and prefix and the digits.
+        ctx.write(string_view(buf.data(), size_t(digits - buf.data())));
+        ctx.fill_zeros(size_t(width) - all.size());
+        ctx.write(string_view(digits, size_t(p - digits)));
+        return;
+    }
+    write_padded(ctx, spec, all, format_align::right);
+}
+
+/// An integer as a character, for the 'c' type: the value has to be a
+/// char's bits read as a uint8_t, from 0 to 255. A Kern char has no sign
+/// (spec §4.1), so this does not depend on the machine; C++ takes the
+/// range of its char, -128 to 127 where char is signed (macOS on arm64,
+/// x86-64), 0 to 255 where it is not (Linux on arm64).
+constexpr void write_char_of(format_context& ctx, const format_spec& spec,
+                             int64_t value) {
+    if (value < 0 || value > 255) {
+        fail_format(ctx.where(), 0,
+                    c"the value of a 'c' field is not from 0 to 255", c"");
+    }
+    char c = char(uint8_t(value));
+    write_padded(ctx, spec, string_view(&c, 1), format_align::left);
+}
+
+/// The part every integer formatter shares.
+template <typename T>
+struct integer_formatter_ {
+    format_spec spec{};
+
+    constexpr const char* parse(format_parse_context& ctx) {
+        spec = parse_format_spec(ctx);
+        if (spec.type != '\0' && spec.type != 'c' &&
+            !is_integer_type(spec.type)) {
+            reject_type(ctx, spec.type, c"an integer");
+        }
+        if (spec.type == 'c') {
+            reject_numeric_parts(ctx, spec, c"an integer written as a character");
+        }
+        reject_precision(ctx, spec, c"an integer");
+        return ctx.begin();
+    }
+
+    constexpr void format(T value, format_context& ctx) const {
+        if (spec.type == 'c') {
+            write_char_of(ctx, spec, int64_t(value));
+            return;
+        }
+        bool negative = value < T(0);
+        uint64_t magnitude = uint64_t(value);
+        magnitude = negative ? ~magnitude + 1 : magnitude;
+        write_integer(ctx, spec, magnitude, negative);
+    }
+};
+
+export template <> struct formatter<int8_t> : integer_formatter_<int8_t> {};
+export template <> struct formatter<int16_t> : integer_formatter_<int16_t> {};
+export template <> struct formatter<int32_t> : integer_formatter_<int32_t> {};
+export template <> struct formatter<int64_t> : integer_formatter_<int64_t> {};
+export template <> struct formatter<uint8_t> : integer_formatter_<uint8_t> {};
+export template <> struct formatter<uint16_t> : integer_formatter_<uint16_t> {};
+export template <> struct formatter<uint32_t> : integer_formatter_<uint32_t> {};
+export template <> struct formatter<uint64_t> : integer_formatter_<uint64_t> {};
+export template <> struct formatter<size_t> : integer_formatter_<size_t> {};
+export template <> struct formatter<ptrdiff_t> : integer_formatter_<ptrdiff_t> {};
+
+export template <>
+struct formatter<char> {
+    format_spec spec{};
+
+    constexpr const char* parse(format_parse_context& ctx) {
+        spec = parse_format_spec(ctx);
+        if (spec.type != '\0' && spec.type != 'c' &&
+            !is_integer_type(spec.type)) {
+            reject_type(ctx, spec.type, c"a char");
+        }
+        if (spec.type == '\0' || spec.type == 'c') {
+            reject_numeric_parts(ctx, spec, c"a char written as a character");
+        }
+        reject_precision(ctx, spec, c"a char");
+        return ctx.begin();
+    }
+
+    constexpr void format(char value, format_context& ctx) const {
+        if (spec.type == '\0' || spec.type == 'c') {
+            write_padded(ctx, spec, string_view(&value, 1),
+                         format_align::left);
+            return;
+        }
+        // As an integer: the char's bits as an unsigned char (C++23,
+        // P2909).
+        write_integer(ctx, spec, uint64_t(uint8_t(value)), false);
+    }
+};
+
+export template <>
+struct formatter<bool> {
+    format_spec spec{};
+
+    constexpr const char* parse(format_parse_context& ctx) {
+        spec = parse_format_spec(ctx);
+        if (spec.type != '\0' && spec.type != 's' &&
+            !is_integer_type(spec.type)) {
+            reject_type(ctx, spec.type, c"a bool");
+        }
+        if (spec.type == '\0' || spec.type == 's') {
+            reject_numeric_parts(ctx, spec, c"a bool written as text");
+        }
+        reject_precision(ctx, spec, c"a bool");
+        return ctx.begin();
+    }
+
+    constexpr void format(bool value, format_context& ctx) const {
+        if (spec.type == '\0' || spec.type == 's') {
+            write_padded(ctx, spec, value ? "true" : "false",
+                         format_align::left);
+            return;
+        }
+        write_integer(ctx, spec, uint64_t(value ? 1 : 0), false);
+    }
+};
+
+/// Strings: string_view, string, const char*.
+struct string_formatter_ {
+    format_spec spec{};
+
+    constexpr const char* parse(format_parse_context& ctx) {
+        spec = parse_format_spec(ctx);
+        if (spec.type != '\0' && spec.type != 's') {
+            reject_type(ctx, spec.type, c"a string");
+        }
+        reject_numeric_parts(ctx, spec, c"a string");
+        if (spec.locale) {
+            fail_format(ctx.where(), ctx.field(), c"'L' is only for numbers, bool and char, not for a string", c"");
+        }
+        return ctx.begin();
+    }
+
+    constexpr void format(string_view value, format_context& ctx) const {
+        int32_t precision = precision_of(spec, ctx);
+        if (precision >= 0) {
+            value = truncated(value, size_t(precision));
+        }
+        write_padded(ctx, spec, value, format_align::left);
+    }
+};
+
+export template <> struct formatter<string_view> : string_formatter_ {};
+export template <> struct formatter<string> : string_formatter_ {};
+export template <> struct formatter<const char*> : string_formatter_ {};
+export template <> struct formatter<char*> : string_formatter_ {};
+
+//===--- Checking a format string while compiling -----------------------------===//
+
+template <typename T>
+constexpr void parse_arg_spec(format_parse_context& ctx) {
+    formatter<T> f{};
+    ctx.advance_to(f.parse(ctx));
+}
+
+/// Parses the spec of argument id, of type First for 0, Rest for the others.
+template <typename First, typename... Rest>
+constexpr void parse_nth_spec(size_t id, format_parse_context& ctx) {
+    if (id == 0) {
+        parse_arg_spec<First>(ctx);
+        return;
+    }
+    if constexpr (sizeof...(Rest) > 0) {
+        parse_nth_spec<Rest...>(id - 1, ctx);
+    }
+}
+
+template <typename... Args>
+struct format_checker_ {
+    constexpr void text(string_view) {}
+    constexpr void field(size_t id, format_parse_context& ctx) {
+        if constexpr (sizeof...(Args) > 0) {
+            parse_nth_spec<Args...>(id, ctx);
+        }
+    }
+};
+
+/// The format string of a call with arguments of types Args: checked when
+/// it is made, which is while compiling.
+export template <typename... Args>
+struct basic_format_string {
+    string_view text;
+    /// Where it is written: a mistake found in the program (a width from
+    /// an argument that is negative) is reported there.
+    source_location where;
+
+    implicit consteval basic_format_string(
+        string_view s, source_location at = source_location::current())
+        : text(s), where(at) {
+        array<format_arg_kind, (sizeof...(Args) == 0 ? 1 : sizeof...(Args))>
+            kinds{arg_kind_of<Args>()...};
+        format_parse_context ctx{s, sizeof...(Args), kinds.data(), at};
+        format_checker_<Args...> checker{};
+        walk_format(s, ctx, checker);
+    }
+
+    constexpr string_view get() const { return text; }
+};
+
+export template <typename... Args>
+using format_string = basic_format_string<type_identity_t<remove_cvref_t<Args>>...>;
+
+//===--- Formatting --------------------------------------------------------===//
+
+struct format_writer_ {
+    format_context* out;
+
+    constexpr void text(string_view part) { out->write(part); }
+
+    constexpr void field(size_t id, format_parse_context& parse) {
+        format_context& ctx = *out;
+        const format_arg& a = ctx.args().get(id);
+        switch (a.kind) {
+        case format_arg_kind::boolean: {
+            formatter<bool> f{};
+            parse.advance_to(f.parse(parse));
+            f.format(a.value.boolean, ctx);
+            break;
+        }
+        case format_arg_kind::character: {
+            formatter<char> f{};
+            parse.advance_to(f.parse(parse));
+            f.format(a.value.character, ctx);
+            break;
+        }
+        case format_arg_kind::signed_integer: {
+            formatter<int64_t> f{};
+            parse.advance_to(f.parse(parse));
+            f.format(a.value.signed_integer, ctx);
+            break;
+        }
+        case format_arg_kind::unsigned_integer: {
+            formatter<uint64_t> f{};
+            parse.advance_to(f.parse(parse));
+            f.format(a.value.unsigned_integer, ctx);
+            break;
+        }
+        case format_arg_kind::string: {
+            formatter<string_view> f{};
+            parse.advance_to(f.parse(parse));
+            f.format(a.value.text, ctx);
+            break;
+        }
+        case format_arg_kind::custom:
+            a.value.custom.format(parse, ctx, a.value.custom.object);
+            break;
+        case format_arg_kind::none:
+            break;
+        }
+    }
+};
+
+/// Formats into ctx; the format string may be one made in the program.
+constexpr void vformat_into(format_context& ctx, string_view fmt) {
+    format_parse_context parse{fmt, ctx.args().size(), nullptr, ctx.where()};
+    format_writer_ writer{&ctx};
+    walk_format(fmt, parse, writer);
+}
+
+/// A format string made in the program is checked as it is used: a
+/// mistake in it stops the program, reported at the call.
+export constexpr string vformat(
+    string_view fmt, format_args args,
+    source_location at = source_location::current()) {
+    string out;
+    string_output_ sink{out};
+    format_context ctx{sink, args, at};
+    vformat_into(ctx, fmt);
+    sink.finish();
+    return out;
+}
+
+export template <typename... Args>
+    requires (formattable<Args> && ...)
+constexpr string format(format_string<Args...> fmt, Args&&... args) {
+    auto store = make_format_args(args...);
+    return vformat(fmt.get(), store.get(), fmt.where);
+}
+
+export void vprint(string_view fmt, format_args args,
+                   source_location at = source_location::current()) {
+    stdout_output_ sink{};
+    format_context ctx{sink, args, at};
+    vformat_into(ctx, fmt);
+    sink.finish();
+}
+
+export template <typename... Args>
+    requires (formattable<Args> && ...)
+void print(format_string<Args...> fmt, Args&&... args) {
+    auto store = make_format_args(args...);
+    vprint(fmt.get(), store.get(), fmt.where);
+}
+
+export template <typename... Args>
+    requires (formattable<Args> && ...)
+void println(format_string<Args...> fmt, Args&&... args) {
+    auto store = make_format_args(args...);
+    stdout_output_ sink{};
+    format_context ctx{sink, store.get(), fmt.where};
+    vformat_into(ctx, fmt.get());
+    ctx.put('\n');
+    sink.finish();
+}

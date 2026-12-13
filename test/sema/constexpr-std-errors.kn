@@ -8,6 +8,15 @@
 // vector that holds elements, or a string too long to be in the object,
 // cannot be a constant, as in C++.
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+//
+// The calls made inside the library, down to where it stops, are not
+// listed: only the calls from the user's code. (The memory notes below
+// point into vector.kn, but they come before the calls.)
+// RUN: not %kernc %s 2>&1 | FileCheck %s --check-prefix=CALLS
+// CALLS-NOT: vector.kn:{{.*}}: note: in the call
+// CALLS-NOT: optional.kn:{{.*}}: note: in the call
+// CALLS-NOT: string.kn:{{.*}}: note: in the call
+// CALLS-NOT: panic.kn
 
 import std;
 
@@ -17,9 +26,8 @@ constexpr int32_t out_of_range() {
 }
 static_assert(out_of_range() == 0);
 // CHECK-DAG: :[[@LINE-1]]:15: error: the condition of a static_assert has to be a constant, and computing it stops the program: std::vector: index 5 is out of range, the size is 3
-// CHECK-DAG: vector.kn:{{[0-9]+}}:{{[0-9]+}}: note: in the call 'fail_index(c"std::vector", 5, 3)'
-// CHECK-DAG: :[[@LINE-5]]:12: note: in the call 'vector::operator[](5)'
-// CHECK-DAG: :[[@LINE-4]]:15: note: in the call 'out_of_range()'
+// CHECK-DAG: :[[@LINE-4]]:12: note: in the call 'vector::operator[](5)'
+// CHECK-DAG: :[[@LINE-3]]:15: note: in the call 'out_of_range()'
 
 constexpr int32_t empty_value() {
     std::optional<int32_t> o;

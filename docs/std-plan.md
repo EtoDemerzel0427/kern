@@ -135,6 +135,15 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
    - `format_to` 写到 `std::string` 或输出迭代器；`formatted_size`。
    - `print`、`println` 写标准输出，另有写标准错误的重载。不经过 `printf`。
    - 编译期：整数、字符串和浮点数的格式化在编译期都能用（第 3 步的 `to_chars` 都是 `constexpr`）。
+   - 分 5 步做：
+     1. 格式串的检查，整数、`bool`、`char`、字符串，`format`、`print`、`println`。**做完了**，见 spec §4.5。和计划不同的地方：
+        - `print` 经过 `printf("%.*s")` 写 C 的 stdout，不是不经过 `printf`：Kern 程序普遍直接用 `printf`，两者要共用一个缓冲才能保持顺序，而 Kern 写不出 C 的 `FILE*`。写标准错误的重载等能写 `FILE*` 时再做。
+        - 报错说出第几个 `{}` 和错在哪里，但位置是整个格式串，不是出错的那个字符。
+        - 编译期报错不再列 std 内部的调用（spec §10），折叠表达式的约束说出是哪个元素不成立（spec §8.7），都是通用的改动。
+     2. 浮点数和指针。
+     3. 显示宽度（东亚宽字符、字素簇）和调试格式 `?`。
+     4. 范围、`pair`、`tuple`。
+     5. 用户的 `formatter<T>`、`format_to`、`formatted_size`。
 
 5. **`std::variant` 和 `std::visit`**：
    - 存储是 union 加成员包（spec §4.6 已经能写）。
@@ -165,4 +174,4 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
 ## 风险
 
 - 第 3 步的工作量最难估计：最短表示和带精度的格式都要和三家标准库逐字节一致。
-- 第 4 步检查格式串的代码量不小，而且每次编译都要在编译期执行它。要量一下包含大量 `format` 调用的程序的编译时间，和 clang 加 libc++ 比。
+- 第 4 步检查格式串的代码量不小，而且每次编译都要在编译期执行它。要量一下包含大量 `format` 调用的程序的编译时间，和 clang 加 libc++ 比。量过了：1000 个调用的文件 Kern 0.61 s，clang 加 libc++ 1.42 s，每个调用约 0.5 ms（spec §4.5）。

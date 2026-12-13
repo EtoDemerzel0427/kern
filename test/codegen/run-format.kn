@@ -1,0 +1,122 @@
+// std::format, std::print and std::println (spec §4.5). The expected
+// lines are what libc++ and libstdc++ print for the same C++.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines --strict-whitespace
+
+import std;
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+// Formatting while compiling.
+static_assert(std::format("{:>5}|{:#x}|{}|{:^7}", 42, 255, true, "ab") == "   42|0xff|true|  ab   ");
+static_assert(std::format("{0}-{0}-{1:+}", std::string_view("kern"), 3) == "kern-kern-+3");
+static_assert(std::format("{{}} {}}}", 1) == "{} 1}");
+static_assert(std::format("{:{}.{}}", "abcdef", 5, 2) == "ab   ");
+static_assert(std::format("{0:{1}}|{1}", 7, 4) == "   7|4");
+// A Kern char has no sign: 'c' takes 0 to 255 on every machine. (libc++
+// on macOS takes -128 to 127, as its char is signed.)
+static_assert(std::format("{:c}", uint8_t(200)) == std::string(size_t(1), char(uint8_t(200))));
+// A '\0' is a character like any other.
+static_assert(std::format("a{}b", '\0').size() == 3);
+// More than 256 characters: the buffer is handed on in pieces.
+static_assert(std::format("{:x>600}", 1).size() == 600);
+
+int32_t main() {
+    std::println("[{}]", int32_t(42));
+    // CHECK:[42]
+    std::println("[{:d}]", int32_t(-42));
+    // CHECK-NEXT:[-42]
+    std::println("[{:+}]", int32_t(7));
+    // CHECK-NEXT:[+7]
+    std::println("[{: }]", int32_t(7));
+    // CHECK-NEXT:[ 7]
+    std::println("[{:+}]", int32_t(-7));
+    // CHECK-NEXT:[-7]
+    std::println("[{:#b}]", uint8_t(5));
+    // CHECK-NEXT:[0b101]
+    std::println("[{:#B}]", uint8_t(5));
+    // CHECK-NEXT:[0B101]
+    std::println("[{:#o}]", int32_t(8));
+    // CHECK-NEXT:[010]
+    std::println("[{:#o}]", int32_t(0));
+    // CHECK-NEXT:[0]
+    std::println("[{:#x}]", uint32_t(255));
+    // CHECK-NEXT:[0xff]
+    std::println("[{:#X}]", uint32_t(255));
+    // CHECK-NEXT:[0XFF]
+    std::println("[{:x}]", int64_t(-255));
+    // CHECK-NEXT:[-ff]
+    std::println("[{:08}]", int32_t(-42));
+    // CHECK-NEXT:[-0000042]
+    std::println("[{:#010x}]", uint32_t(255));
+    // CHECK-NEXT:[0x000000ff]
+    std::println("[{:>08}]", int32_t(42));
+    // CHECK-NEXT:[      42]
+    std::println("[{:*^9}]", int32_t(42));
+    // CHECK-NEXT:[***42****]
+    std::println("[{:<6}]", int32_t(42));
+    // CHECK-NEXT:[42    ]
+    std::println("[{:6}]", int32_t(42));
+    // CHECK-NEXT:[    42]
+    std::println("[{}]", int64_t(-9223372036854775807 - 1));
+    // CHECK-NEXT:[-9223372036854775808]
+    std::println("[{}]", uint64_t(18446744073709551615));
+    // CHECK-NEXT:[18446744073709551615]
+    std::println("[{:c}]", int32_t(65));
+    // CHECK-NEXT:[A]
+    std::println("[{}]", 'x');
+    // CHECK-NEXT:[x]
+    std::println("[{:>3}]", 'x');
+    // CHECK-NEXT:[  x]
+    std::println("[{:d}]", 'A');
+    // CHECK-NEXT:[65]
+    std::println("[{:#x}]", char(uint8_t(200)));
+    // CHECK-NEXT:[0xc8]
+    std::println("[{}]", true);
+    // CHECK-NEXT:[true]
+    std::println("[{:>6}]", false);
+    // CHECK-NEXT:[ false]
+    std::println("[{:d}]", true);
+    // CHECK-NEXT:[1]
+    std::println("[{:#b}]", true);
+    // CHECK-NEXT:[0b1]
+    std::println("[{}]", "text");
+    // CHECK-NEXT:[text]
+    std::println("[{:>8}]", "text");
+    // CHECK-NEXT:[    text]
+    std::println("[{:^8}]", "text");
+    // CHECK-NEXT:[  text  ]
+    std::println("[{:.2}]", "text");
+    // CHECK-NEXT:[te]
+    std::println("[{:*<7.3}]", "text");
+    // CHECK-NEXT:[tex****]
+    std::println("[{:.0}]", "text");
+    // CHECK-NEXT:[]
+    std::println("[{:中^7}]", "ab");
+    // CHECK-NEXT:[中中ab中中中]
+    std::println("[{:.2}]", "héllo");
+    // CHECK-NEXT:[hé]
+    std::println("[{:>6}]", "héllo");
+    // CHECK-NEXT:[ héllo]
+    std::println("[{}]", c"c string");
+    // CHECK-NEXT:[c string]
+    std::println("[{:s}]", std::string("owned"));
+    // CHECK-NEXT:[owned]
+
+    // print and printf write to the same stdout, in order.
+    printf(c"a\n");
+    std::print("b{}", 1);
+    printf(c"c\n");
+    std::println("{}", std::format("{:*^9}", "mid"));
+    // CHECK-NEXT:a
+    // CHECK-NEXT:b1c
+    // CHECK-NEXT:***mid***
+
+    // A long line and arguments of every kind at once.
+    std::string s = std::format("{:-^300}", "");
+    std::println("{} {} {}", s.size(), s[size_t(299)], std::string_view(s).substr(size_t(0), size_t(3)));
+    // CHECK-NEXT:300 - ---
+    std::println("{3} {2} {1} {0}", 1, 'b', "c", true);
+    // CHECK-NEXT:true c b 1
+    return 0;
+}
