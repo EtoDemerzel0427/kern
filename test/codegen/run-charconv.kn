@@ -91,7 +91,7 @@
 // CHECK-NEXT: 121fa00ad77d7422
 import std;
 
-extern "C" int32_t printf(const char* fmt, ...);
+
 
 constexpr std::chars_format FIXED = std::chars_format::fixed;
 constexpr std::chars_format SCI = std::chars_format::scientific;
@@ -105,10 +105,10 @@ constinit std::array<char, 400> buf{};
 
 void out(const char* label, std::to_chars_result r) {
     if (!r) {
-        printf(c"%s: too large, ptr is last: %d\n", label, int32_t(r.ptr == buf.data() + 400));
+        std::println("{}: too large, ptr is last: {}", label, int32_t(r.ptr == buf.data() + 400));
         return;
     }
-    printf(c"%s: %.*s\n", label, int32_t(r.ptr - buf.data()), buf.data());
+    std::println("{}: {}", label, std::string_view(buf.data(), size_t(r.ptr - buf.data())));
 }
 template <typename V>
 void I(const char* l, V v, int32_t base) { out(l, std::to_chars(buf.data(), buf.data() + 400, v, base)); }
@@ -121,7 +121,7 @@ void P(const char* l, V v, std::chars_format f, int32_t p) {
     out(l, std::to_chars(buf.data(), buf.data() + 400, v, f, p));
 }
 void report(const char* l, std::to_chars_result r, int32_t n) {
-    printf(c"%s: too large: %d, ptr is last: %d\n", l, int32_t(r.ec == std::errc::value_too_large),
+    std::println("{}: too large: {}, ptr is last: {}", l, int32_t(r.ec == std::errc::value_too_large),
            int32_t(r.ptr == buf.data() + n));
 }
 template <typename V>
@@ -250,6 +250,6 @@ int32_t main(int32_t argc, char** argv) {
     T(c"too small int", int32_t(12345), 4);
     T(c"too small double", 0.1, 2);
     T(c"too small fixed", 1e23, FIXED, 22);
-    printf(c"%llx\n", mul_high(0x123456789abcdef0, 0xfedcba9876543210));
+    std::println("{:x}", mul_high(0x123456789abcdef0, 0xfedcba9876543210));
     return 0;
 }

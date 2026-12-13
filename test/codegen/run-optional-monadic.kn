@@ -2,7 +2,6 @@
 // transform_error, or_else of expected (spec §9), as in C++23.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 enum class Err { bad, worse };
 std::optional<int32_t> half(int32_t x) {
   if (x % 2 != 0) return std::nullopt;
@@ -17,11 +16,11 @@ int32_t main() {
   std::optional<int32_t> none;
   auto d = a.transform([](int32_t x) { return double(x) * 0.5; });
   // CHECK: 4 0
-  printf(c"%g %d\n", *d, int32_t(none.transform([](int32_t x) { return x; }).has_value()));
+  std::println("{:g} {}", *d, int32_t(none.transform([](int32_t x) { return x; }).has_value()));
   auto h = a.and_then(half).and_then(half).and_then(half);
   auto h2 = a.and_then(half).and_then(half).and_then(half).and_then(half);
   // CHECK-NEXT: 1 0 7 8
-  printf(c"%d %d %d %d\n", *h, int32_t(h2.has_value()),
+  std::println("{} {} {} {}", *h, int32_t(h2.has_value()),
          none.or_else([] { return std::optional<int32_t>{7}; }).value(),
          a.or_else([] { return std::optional<int32_t>{7}; }).value());
   // Through an rvalue the value is moved into the function.
@@ -31,13 +30,13 @@ int32_t main() {
     return mine.size();
   });
   // CHECK-NEXT: 4 0
-  printf(c"%d %d\n", int32_t(*len), int32_t(s->size()));
+  std::println("{} {}", int32_t(*len), int32_t(s->size()));
   std::expected<int32_t, Err> e = check(5);
   auto e2 = e.transform([](int32_t x) { return x * 10; });
   auto e3 = check(-1).and_then(check).transform_error([](Err x) { return int32_t(x) + 100; });
   auto e4 = check(-1).or_else([](Err) { return std::expected<int32_t, Err>{0}; });
   auto e5 = check(3).and_then([](int32_t x) { return check(x - 10); });
   // CHECK-NEXT: 50 100 0 0
-  printf(c"%d %d %d %d\n", *e2, e3.error(), *e4, int32_t(e5.has_value()));
+  std::println("{} {} {} {}", *e2, e3.error(), *e4, int32_t(e5.has_value()));
   return 0;
 }

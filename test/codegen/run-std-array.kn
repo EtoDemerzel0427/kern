@@ -31,14 +31,13 @@
 // CHECK-NEXT: gone 1
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct Loud {
     int32_t v = 0;
-    Loud() { printf(c"default\n"); }
-    Loud(int32_t x) : v{x} { printf(c"make %d\n", x); }
-    Loud(const Loud& o) : v{o.v} { printf(c"copy %d\n", v); }
-    ~Loud() { printf(c"gone %d\n", v); }
+    Loud() { std::println("default"); }
+    Loud(int32_t x) : v{x} { std::println("make {}", x); }
+    Loud(const Loud& o) : v{o.v} { std::println("copy {}", v); }
+    ~Loud() { std::println("gone {}", v); }
 };
 
 std::array<int32_t, 3> make(int32_t base) {
@@ -56,33 +55,33 @@ int32_t main() {
     std::array<int32_t, 3> a = {1, 2, 3};
     std::array<int32_t, 5> z{};
     std::array<int32_t, 4> part{7, 8};
-    printf(c"%d %d %d %d %d\n", a[0], a[2], int32_t(a.size()), z[4], part[3]);
+    std::println("{} {} {} {} {}", a[0], a[2], int32_t(a.size()), z[4], part[3]);
     std::array<int32_t, 3> b = a;
     b[0] = 100;
-    printf(c"%d %d %d\n", a[0], b[0], int32_t(a == b));
+    std::println("{} {} {}", a[0], b[0], int32_t(a == b));
     b = a;
-    printf(c"%d\n", int32_t(a == b));
+    std::println("{}", int32_t(a == b));
     int32_t sum = 0;
     for (int32_t x : make(5))
         sum += x;
-    printf(c"%d %d\n", sum, int32_t(count(a)));
+    std::println("{} {}", sum, int32_t(count(a)));
     std::array c = {1.5, 2.5};
-    printf(c"%g %d\n", c[1], int32_t(c.size()));
-    printf(c"%d %d\n", table[3], int32_t(sizeof(std::array<int64_t, 3>)));
+    std::println("{:g} {}", c[1], int32_t(c.size()));
+    std::println("{} {}", table[3], int32_t(sizeof(std::array<int64_t, 3>)));
     std::array<std::string, 2> names = {"ab", "cd"};
-    printf(c"%s %s\n", names[0].c_str(), names.back().c_str());
+    std::println("{} {}", names[0].c_str(), names.back().c_str());
     std::array<std::array<int32_t, 2>, 2> grid = {{1, 2}, {3, 4}};
-    printf(c"%d\n", grid[1][0]);
+    std::println("{}", grid[1][0]);
     std::array<int32_t, 0> none{};
-    printf(c"%d %d\n", int32_t(none.empty()), int32_t(sizeof(std::array<int32_t, 0>)));
+    std::println("{} {}", int32_t(none.empty()), int32_t(sizeof(std::array<int32_t, 0>)));
     a.fill(9);
-    printf(c"%d\n", a[1]);
+    std::println("{}", a[1]);
     std::vector<std::array<int32_t, 2>> pts;
-    pts.push_back(std::array<int32_t, 2>{1, 2}); printf(c"%d\n", pts[0][1]);
+    pts.push_back(std::array<int32_t, 2>{1, 2}); std::println("{}", pts[0][1]);
     {
         std::array<Loud, 3> l{Loud{1}, Loud{2}};
         std::array<Loud, 3> m = l;
-        printf(c"copied\n");
+        std::println("copied");
     }
     return 0;
 }

@@ -137,10 +137,13 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
    - 编译期：整数、字符串和浮点数的格式化在编译期都能用（第 3 步的 `to_chars` 都是 `constexpr`）。
    - 分 5 步做：
      1. 格式串的检查，整数、`bool`、`char`、字符串，`format`、`print`、`println`。**做完了**，见 spec §4.5。和计划不同的地方：
-        - `print` 不经过 C 的 stdio，std 自己管标准输出的缓冲（spec §4.5）：终端上每次调用写一次，管道和文件攒满 4 KB。写标准错误是 `std::print(std::stderr, ...)`，`std::stderr` 是 std 自己的对象。和 `printf` 混用不保证先后，所以用 std 的测试都改成了 `std::println`（打印浮点数的 11 个等第 2 步）；没有 import std 的语言测试照旧用 `printf`。
+        - `print` 不经过 C 的 stdio，std 自己管标准输出的缓冲（spec §4.5）：终端上每次调用写一次，管道和文件攒满 4 KB。写标准错误是 `std::print(std::stderr, ...)`，`std::stderr` 是 std 自己的对象。和 `printf` 混用不保证先后，所以用 std 的测试都改成了 `std::println`（打印浮点数的 11 个在第 2 步改完）；没有 import std 的语言测试照旧用 `printf`。
         - 报错说出第几个 `{}` 和错在哪里，但位置是整个格式串，不是出错的那个字符。
         - 编译期报错不再列 std 内部的调用（spec §10），折叠表达式的约束说出是哪个元素不成立（spec §8.7），没有候选能接受时每个候选说出原因（spec §6），都是通用的改动。
-     2. 浮点数和指针。
+     2. 浮点数和指针。**做完了**，见 spec §4.5。和计划不同的地方：
+        - 指针按 C++26 支持 `P` 和 `0`。`int32_t*` 这样的指针和 C++ 一样不能格式化，报错说要转成 `const void*`。
+        - `{:#.3g}` 这类格式 libc++ 有错（把小数点后前面的 0 算成有效数字），Kern 和标准、libstdc++ 一样。
+        - `to_chars` 的 `fixed` 加了一条快路径：结果一定是 0 的小数不算数字（spec §4.5）。大数的 `fixed`、范围很宽的 `scientific` 仍然比 libc++ 慢，这是第 3 步就记下的大整数路径，没有动。
      3. 显示宽度（东亚宽字符、字素簇）和调试格式 `?`。
      4. 范围、`pair`、`tuple`。
      5. 用户的 `formatter<T>`、`format_to`、`formatted_size`。

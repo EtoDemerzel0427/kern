@@ -18,6 +18,10 @@ static_assert(std::format("{:c}", uint8_t(200)) == std::string(size_t(1), char(u
 static_assert(std::format("a{}b", '\0').size() == 3);
 // More than 256 characters: the buffer is handed on in pieces.
 static_assert(std::format("{:x>600}", 1).size() == 600);
+// Floating-point numbers while compiling, and a null pointer.
+static_assert(std::format("{} {:.3f} {:e} {:a} {:g}", 0.1, 2.0 / 3.0, 1e100, 0.5, 1e-5) ==
+              "0.1 0.667 1.000000e+100 1p-1 1e-05");
+static_assert(std::format("{} {:>6}", nullptr, static_cast<const void*>(nullptr)) == "0x0    0x0");
 
 int32_t main() {
     std::println("[{}]", int32_t(42));
@@ -100,6 +104,132 @@ int32_t main() {
     // CHECK-NEXT:[c string]
     std::println("[{:s}]", std::string("owned"));
     // CHECK-NEXT:[owned]
+
+    // Floating-point numbers and pointers.
+    double inf = std::bit_cast<double>(uint64_t(0x7ff0000000000000));
+    double nan = std::bit_cast<double>(uint64_t(0x7ff8000000000000));
+    std::println("[{}]", 1.0);
+    // CHECK-NEXT:[1]
+    std::println("[{}]", 1e20);
+    // CHECK-NEXT:[1e+20]
+    std::println("[{}]", 1e-5);
+    // CHECK-NEXT:[1e-05]
+    std::println("[{}]", 0.1f);
+    // CHECK-NEXT:[0.1]
+    std::println("[{}]", -0.0);
+    // CHECK-NEXT:[-0]
+    std::println("[{}]", 5e-324);
+    // CHECK-NEXT:[5e-324]
+    std::println("[{}]", 1.7976931348623157e308);
+    // CHECK-NEXT:[1.7976931348623157e+308]
+    std::println("[{}]", 3.4028235e38f);
+    // CHECK-NEXT:[3.4028235e+38]
+    std::println("[{:.3}]", 3.14159);
+    // CHECK-NEXT:[3.14]
+    std::println("[{:.0}]", 0.5);
+    // CHECK-NEXT:[0.5]
+    std::println("[{:#}]", 1.0);
+    // CHECK-NEXT:[1.]
+    std::println("[{:#.3}]", 1.0);
+    // CHECK-NEXT:[1.]
+    std::println("[{:#g}]", 1.0);
+    // CHECK-NEXT:[1.00000]
+    std::println("[{:#.0f}]", 1.0);
+    // CHECK-NEXT:[1.]
+    std::println("[{:#.0e}]", 1.0);
+    // CHECK-NEXT:[1.e+00]
+    std::println("[{:#a}]", 1.0);
+    // CHECK-NEXT:[1.p+0]
+    std::println("[{:a}]", 1.0);
+    // CHECK-NEXT:[1p+0]
+    std::println("[{:A}]", 255.5);
+    // CHECK-NEXT:[1.FFP+7]
+    std::println("[{:.2a}]", 1.0);
+    // CHECK-NEXT:[1.00p+0]
+    std::println("[{:e}]", 1234.5);
+    // CHECK-NEXT:[1.234500e+03]
+    std::println("[{:E}]", 1234.5);
+    // CHECK-NEXT:[1.234500E+03]
+    std::println("[{:f}]", 1e-7);
+    // CHECK-NEXT:[0.000000]
+    std::println("[{:.2f}]", 2.25);
+    // CHECK-NEXT:[2.25]
+    std::println("[{:.2f}]", 2.35);
+    // CHECK-NEXT:[2.35]
+    std::println("[{:.20f}]", 0.1);
+    // CHECK-NEXT:[0.10000000000000000555]
+    std::println("[{:g}]", 1e-5);
+    // CHECK-NEXT:[1e-05]
+    std::println("[{:g}]", 123456789.0);
+    // CHECK-NEXT:[1.23457e+08]
+    std::println("[{:G}]", 1e-10);
+    // CHECK-NEXT:[1E-10]
+    std::println("[{:.0g}]", 25.0);
+    // CHECK-NEXT:[2e+01]
+    std::println("[{:#.0g}]", 0.0);
+    // CHECK-NEXT:[0.]
+    std::println("[{:#e}]", 0.0);
+    // CHECK-NEXT:[0.000000e+00]
+    std::println("[{:+08.2f}]", -1.5);
+    // CHECK-NEXT:[-0001.50]
+    std::println("[{:08.2f}]", 1.5);
+    // CHECK-NEXT:[00001.50]
+    std::println("[{:015a}]", -1.0);
+    // CHECK-NEXT:[-00000000001p+0]
+    std::println("[{:08}]", 1e20);
+    // CHECK-NEXT:[0001e+20]
+    std::println("[{: }]", 1.5);
+    // CHECK-NEXT:[ 1.5]
+    std::println("[{:+.3}]", 0.0);
+    // CHECK-NEXT:[+0]
+    std::println("[{:<08}]", 1.5);
+    // CHECK-NEXT:[1.5     ]
+    std::println("[{:^9}]", -1.5);
+    // CHECK-NEXT:[  -1.5   ]
+    std::println("[{:*>9.1f}]", 2.25);
+    // CHECK-NEXT:[******2.2]
+    std::println("[{:L}]", 1234.5);
+    // CHECK-NEXT:[1234.5]
+    std::println("[{:{}.{}f}]", 3.14159, 10, 3);
+    // CHECK-NEXT:[     3.142]
+    std::println("[{:.40e}]", 1.0/3.0);
+    // CHECK-NEXT:[3.3333333333333331482961625624739099293947e-01]
+    std::println("[{:.120f}]", 1e-100);
+    // CHECK-NEXT:[0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000001999]
+    std::println("[{:f}]", 1e300);
+    // CHECK-NEXT:[1000000000000000052504760255204420248704468581108159154915854115511802457988908195786371375080447864043704443832883878176942523235360430575644792184786706982848387200926575803737830233794788090059368953234970799945081119038967640880074652742780142494579258788820056842838115669472196386865459400540160.000000]
+    std::println("[{:08}]", inf);
+    // CHECK-NEXT:[     inf]
+    std::println("[{:08}]", -nan);
+    // CHECK-NEXT:[    -nan]
+    std::println("[{:+}]", nan);
+    // CHECK-NEXT:[+nan]
+    std::println("[{:F}]", inf);
+    // CHECK-NEXT:[INF]
+    std::println("[{:G}]", -nan);
+    // CHECK-NEXT:[-NAN]
+    std::println("[{}]", -inf);
+    // CHECK-NEXT:[-inf]
+    std::println("[{:e}]", nan);
+    // CHECK-NEXT:[nan]
+    std::println("[{}]", std::bit_cast<const void*>(size_t(0x1234)));
+    // CHECK-NEXT:[0x1234]
+    std::println("[{:>10}]", static_cast<void*>(nullptr));
+    // CHECK-NEXT:[       0x0]
+    std::println("[{}]", nullptr);
+    // CHECK-NEXT:[0x0]
+    std::println("[{:p}]", std::bit_cast<const void*>(size_t(0xab)));
+    // CHECK-NEXT:[0xab]
+    std::println("[{:010}]", std::bit_cast<void*>(size_t(0x1234)));
+    // CHECK-NEXT:[0x00001234]
+    std::println("[{:P}]", std::bit_cast<void*>(size_t(0xab)));
+    // CHECK-NEXT:[0XAB]
+    std::println("[{:*<8}]", nullptr);
+    // CHECK-NEXT:[0x0*****]
+    // libc++ writes [0.0001]: it counts the leading zero as significant.
+    // The standard (as C's %#.3g, and libstdc++) keeps 3 significant digits.
+    std::println("[{:#.3g}]", 0.0001);
+    // CHECK-NEXT:[0.000100]
 
     // print and println, and the text of a format as an argument.
     std::print("a");

@@ -1841,6 +1841,34 @@ constexpr to_chars_result write_precise(char* first, char* last, bool negative, 
         int32_t width = 64 - __builtin_clzg(m);
         needed = ptrdiff_t(floor_log10_pow2(e + width)) + 2 + ptrdiff_t(precision);
     }
+    if (fmt == 2 && m != 0) {
+        // Below 10^-(precision + 1), so below half of the last digit
+        // shown: all zeros ("0.00" or "-0.00"), with no digits to work out.
+        int32_t width = 64 - __builtin_clzg(m);
+        if (floor_log10_pow2(e + width) + 1 <= -precision - 1) {
+            ptrdiff_t length = ptrdiff_t(negative) + 1 +
+                               (precision > 0 ? ptrdiff_t(precision) + 1 : 0);
+            if (last - first < length) {
+                return too_large(last);
+            }
+            char* out = first;
+            if (negative) {
+                *out = '-';
+                out += 1;
+            }
+            *out = '0';
+            out += 1;
+            if (precision > 0) {
+                *out = '.';
+                out += 1;
+                for (int32_t i = 0; i < precision; i += 1) {
+                    out[i] = '0';
+                }
+                out += precision;
+            }
+            return to_chars_result{out, errc{}};
+        }
+    }
     if (m != 0) {
         bool found = false;
         to_chars_result r =

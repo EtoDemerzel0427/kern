@@ -82,7 +82,10 @@ export enum class format_arg_kind : uint8_t {
     character,
     signed_integer,
     unsigned_integer,
+    floating32,
+    floating,
     string,
+    pointer,
     custom,
 };
 
@@ -503,7 +506,10 @@ union format_value_ {
     char character;
     int64_t signed_integer;
     uint64_t unsigned_integer;
+    float floating32;
+    double floating;
     string_view text;
+    const void* pointer;
     custom_value_ custom;
 
     constexpr format_value_() : boolean(false) {}
@@ -511,6 +517,9 @@ union format_value_ {
     constexpr format_value_(char v) : character(v) {}
     constexpr format_value_(int64_t v) : signed_integer(v) {}
     constexpr format_value_(uint64_t v) : unsigned_integer(v) {}
+    constexpr format_value_(float v) : floating32(v) {}
+    constexpr format_value_(double v) : floating(v) {}
+    constexpr format_value_(const void* v) : pointer(v) {}
     constexpr format_value_(string_view v) : text(v) {}
     constexpr format_value_(custom_value_ v) : custom(v) {}
 };
@@ -566,6 +575,12 @@ export class format_context {
     }
 };
 
+/// The pointers format takes, as in C++: void*, const void* and
+/// nullptr_t. Other pointers are written with a cast to const void*.
+template <typename T>
+concept pointer_like_ = std::same_as<T, void*> || std::same_as<T, const void*> ||
+                        std::same_as<T, nullptr_t>;
+
 /// What kind of argument a T is.
 template <typename T>
 constexpr format_arg_kind arg_kind_of() {
@@ -577,6 +592,12 @@ constexpr format_arg_kind arg_kind_of() {
         return format_arg_kind::signed_integer;
     } else if constexpr (unsigned_integer<T>) {
         return format_arg_kind::unsigned_integer;
+    } else if constexpr (std::same_as<T, float>) {
+        return format_arg_kind::floating32;
+    } else if constexpr (std::same_as<T, double>) {
+        return format_arg_kind::floating;
+    } else if constexpr (pointer_like_<T>) {
+        return format_arg_kind::pointer;
     } else if constexpr (std::same_as<T, string_view> ||
                          std::same_as<T, string> ||
                          std::same_as<T, const char*> ||
@@ -603,6 +624,10 @@ constexpr format_value_ value_of(const T& value) {
         return format_value_{int64_t(value)};
     } else if constexpr (unsigned_integer<T>) {
         return format_value_{uint64_t(value)};
+    } else if constexpr (std::same_as<T, float> || std::same_as<T, double>) {
+        return format_value_{value};
+    } else if constexpr (pointer_like_<T>) {
+        return format_value_{static_cast<const void*>(value)};
     } else if constexpr (std::same_as<T, string_view> ||
                          std::same_as<T, string> ||
                          std::same_as<T, const char*> ||
@@ -990,6 +1015,249 @@ export template <> struct formatter<string> : string_formatter_ {};
 export template <> struct formatter<const char*> : string_formatter_ {};
 export template <> struct formatter<char*> : string_formatter_ {};
 
+//===--- Floating-point numbers and pointers -----------------------------===//
+
+constexpr bool is_float_type(char t) {
+    return t == 'a' || t == 'A' || t == 'e' || t == 'E' || t == 'f' ||
+           t == 'F' || t == 'g' || t == 'G';
+}
+
+/// The text of a floating-point number, before padding: what to_chars
+/// writes for the type and precision, with the alternate form and
+/// upper case applied. [first, last) has room for it.
+template <typename T>
+constexpr char* float_text(char* first, char* last, T value, char type,
+                           int32_t precision, bool alternate) {
+    char lower = type >= 'A' && type <= 'Z' ? char(uint8_t(type) + 32) : type;
+    to_chars_result r{};
+    if (lower == '\0') {
+        // Shortest, or general with a precision.
+        r = precision < 0 ? to_chars(first, last, value)
+                          : to_chars(first, last, value, chars_format::general,
+                                     precision);
+    } else if (lower == 'a') {
+        r = precision < 0 ? to_chars(first, last, value, chars_format::hex)
+                          : to_chars(first, last, value, chars_format::hex,
+                                     precision);
+    } else {
+        chars_format f = lower == 'e'   ? chars_format::scientific
+                         : lower == 'f' ? chars_format::fixed
+                                        : chars_format::general;
+        r = to_chars(first, last, value, f, precision < 0 ? 6 : precision);
+    }
+    char* end = r.ptr;
+    char* digits = *first == '-' ? first + 1 : first;
+    bool finite = *digits >= '0' && *digits <= '9';
+    if (alternate && finite) {
+        // Always a decimal point; for g, the trailing zeros as well, up
+        // to the precision in significant digits ([format.string.std]).
+        char* exponent = digits;
+        while (exponent != end && *exponent != 'e' && *exponent != 'p') {
+            exponent += 1;
+        }
+        bool point = false;
+        size_t count = 0;   // digits in the mantissa
+        size_t leading = 0; // zeros before the first other digit
+        bool nonzero = false;
+        for (char* q = digits; q != exponent; q += 1) {
+            if (*q == '.') {
+                point = true;
+            } else {
+                count += 1;
+                if (*q != '0') {
+                    nonzero = true;
+                } else if (!nonzero) {
+                    leading += 1;
+                }
+            }
+        }
+        size_t zeros = 0;
+        if (lower == 'g') {
+            size_t wanted = precision < 0 ? 6 : precision == 0 ? 1 : size_t(precision);
+            size_t significant = nonzero ? count - leading : count;
+            zeros = wanted > significant ? wanted - significant : 0;
+        }
+        size_t insert = (point ? 0 : 1) + zeros;
+        if (insert != 0) {
+            for (char* q = end; q != exponent;) {
+                q -= 1;
+                q[insert] = *q;
+            }
+            char* q = exponent;
+            if (!point) {
+                *q = '.';
+                q += 1;
+            }
+            for (size_t i = 0; i < zeros; i += 1) {
+                q[i] = '0';
+            }
+            end += insert;
+        }
+    }
+    if (type >= 'A' && type <= 'Z') {
+        for (char* q = first; q != end; q += 1) {
+            if (*q >= 'a' && *q <= 'z') {
+                *q = char(uint8_t(*q) - 32);
+            }
+        }
+    }
+    return end;
+}
+
+/// Writes number text with its sign, padded: zeros go between the sign
+/// and the digits when the spec says '0' and no align, and the number is
+/// finite (inf and nan are padded with the fill).
+constexpr void write_number_text(format_context& ctx, const format_spec& spec,
+                                 string_view text, size_t sign_size,
+                                 bool zero_pad) {
+    int32_t width = width_of(spec, ctx);
+    if (zero_pad && spec.zero && spec.align == format_align::none &&
+        width > int32_t(text.size())) {
+        ctx.write(text.substr(0, sign_size));
+        ctx.fill_zeros(size_t(width) - text.size());
+        ctx.write(text.substr(sign_size));
+        return;
+    }
+    write_padded(ctx, spec, text, format_align::right);
+}
+
+/// Bytes enough for the text of value: a sign in front, the digits, the
+/// point, the alternate form's zeros, an exponent.
+template <typename T>
+constexpr size_t float_room(T value, char type, int32_t precision) {
+    size_t p = size_t(precision < 0 ? 6 : precision);
+    if (type != 'f' && type != 'F') {
+        // Shortest takes at most 24; with a precision, the digits and
+        // as many zeros again for '#' with g.
+        return 2 * p + 40;
+    }
+    // Fixed: the digits before the point, from the binary exponent
+    // (log10(2) < 0.30103), then the precision.
+    int32_t exponent = 0;
+    if constexpr (std::same_as<T, double>) {
+        exponent = int32_t((std::bit_cast<uint64_t>(value) >> 52) & 0x7ff) - 1023;
+    } else {
+        exponent = int32_t((std::bit_cast<uint32_t>(value) >> 23) & 0xff) - 127;
+    }
+    size_t whole = exponent > 0 ? size_t(exponent) * 30103 / 100000 + 2 : 1;
+    return whole + p + 8;
+}
+
+template <typename T>
+struct float_formatter_ {
+    format_spec spec{};
+
+    constexpr const char* parse(format_parse_context& ctx) {
+        spec = parse_format_spec(ctx);
+        if (spec.type != '\0' && !is_float_type(spec.type)) {
+            reject_type(ctx, spec.type, c"a floating-point number");
+        }
+        return ctx.begin();
+    }
+
+    constexpr void format(T value, format_context& ctx) const {
+        int32_t precision = precision_of(spec, ctx);
+        size_t room = float_room(value, spec.type, precision);
+        // Most numbers fit in 64 bytes; zeroing more each time costs.
+        array<char, 64> local{};
+        string heap;
+        char* first = local.data();
+        size_t size = 64;
+        if (room > 64) {
+            heap.resize(room);
+            first = heap.data();
+            size = room;
+        }
+        // The sign goes in front of what to_chars writes.
+        char* text = first + 1;
+        char* end = float_text(text, first + size, value,
+                               spec.type, precision, spec.alternate);
+        bool negative = *text == '-';
+        if (!negative && spec.sign == format_sign::plus) {
+            text -= 1;
+            *text = '+';
+        } else if (!negative && spec.sign == format_sign::space) {
+            text -= 1;
+            *text = ' ';
+        }
+        size_t sign_size = text[0] == '-' || text[0] == '+' || text[0] == ' ' ? 1 : 0;
+        char lead = text[sign_size];
+        bool finite = lead >= '0' && lead <= '9';
+        write_number_text(ctx, spec, string_view(text, size_t(end - text)),
+                          sign_size, finite);
+    }
+};
+
+export template <> struct formatter<float> : float_formatter_<float> {};
+export template <> struct formatter<double> : float_formatter_<double> {};
+
+/// void*, const void* and nullptr_t: "0x" and the address in hex; 'P'
+/// (C++26) in upper case. '0' pads after the "0x" (C++26).
+struct pointer_formatter_ {
+    format_spec spec{};
+
+    constexpr const char* parse(format_parse_context& ctx) {
+        spec = parse_format_spec(ctx);
+        if (spec.type != '\0' && spec.type != 'p' && spec.type != 'P') {
+            reject_type(ctx, spec.type, c"a pointer");
+        }
+        if (spec.sign != format_sign::none || spec.alternate) {
+            fail_format(ctx.where(), ctx.field(),
+                        spec.alternate ? c"'#'" : c"a sign",
+                        c" is not allowed for a pointer");
+        }
+        reject_precision(ctx, spec, c"a pointer");
+        if (spec.locale) {
+            fail_format(ctx.where(), ctx.field(), c"'L' is not allowed for a pointer", c"");
+        }
+        return ctx.begin();
+    }
+
+    constexpr void format(const void* value, format_context& ctx) const {
+        size_t address = 0;
+        if (value != nullptr) {
+            if consteval {
+                fail_format(ctx.where(), 0,
+                            c"a pointer other than null cannot be formatted while ",
+                            c"compiling: its address is not known yet");
+            }
+            address = std::bit_cast<size_t>(value);
+        }
+        array<char, 24> buf{};
+        buf.unchecked(0) = '0';
+        buf.unchecked(1) = spec.type == 'P' ? 'X' : 'x';
+        char* end = to_chars(buf.data() + 2, buf.data() + 24, address, 16).ptr;
+        if (spec.type == 'P') {
+            for (char* q = buf.data() + 2; q != end; q += 1) {
+                if (*q >= 'a' && *q <= 'f') {
+                    *q = char(uint8_t(*q) - 32);
+                }
+            }
+        }
+        write_number_text(ctx, spec, string_view(buf.data(), size_t(end - buf.data())),
+                          2, true);
+    }
+    constexpr void format(nullptr_t, format_context& ctx) const {
+        format(static_cast<const void*>(nullptr), ctx);
+    }
+};
+
+/// Other pointers are not formatted, as in C++, but say what to write.
+export template <typename T>
+struct formatter<T*> {
+    constexpr const char* parse(format_parse_context& ctx) {
+        fail_format(ctx.where(), ctx.field(),
+                    c"only void* is formatted as an address, as in C++; ",
+                    c"write static_cast<const void*>(p)");
+        return ctx.begin();
+    }
+    constexpr void format(T*, format_context&) const {}
+};
+
+export template <> struct formatter<const void*> : pointer_formatter_ {};
+export template <> struct formatter<void*> : pointer_formatter_ {};
+export template <> struct formatter<nullptr_t> : pointer_formatter_ {};
+
 //===--- Checking a format string while compiling -----------------------------===//
 
 template <typename T>
@@ -1078,6 +1346,24 @@ struct format_writer_ {
             formatter<uint64_t> f{};
             parse.advance_to(f.parse(parse));
             f.format(a.value.unsigned_integer, ctx);
+            break;
+        }
+        case format_arg_kind::floating32: {
+            formatter<float> f{};
+            parse.advance_to(f.parse(parse));
+            f.format(a.value.floating32, ctx);
+            break;
+        }
+        case format_arg_kind::floating: {
+            formatter<double> f{};
+            parse.advance_to(f.parse(parse));
+            f.format(a.value.floating, ctx);
+            break;
+        }
+        case format_arg_kind::pointer: {
+            formatter<const void*> f{};
+            parse.advance_to(f.parse(parse));
+            f.format(a.value.pointer, ctx);
             break;
         }
         case format_arg_kind::string: {

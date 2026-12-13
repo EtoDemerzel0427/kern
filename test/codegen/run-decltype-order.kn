@@ -8,7 +8,6 @@
 // type.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct Pair {
   decltype(make_first()) first = 0;
@@ -65,10 +64,10 @@ int32_t main() {
   Outer o;
   Node n;
   n.self().n = 5;
-  printf(c"%lld %.1f %zu %lld %.2f %zu\n", sum(p), h2.b.v, Node{}.size(),
+  std::println("{} {:.1f} {} {} {:.2f} {}", sum(p), h2.b.v, Node{}.size(),
          w.get(), o.d, n.size());
   // CHECK: 6 1.5 3 40 1.25 5
-  printf(c"%d %d %d\n", over(1.0), add(1, 2), call(three, 1, 2, 3));
+  std::println("{} {} {}", over(1.0), add(1, 2), call(three, 1, 2, 3));
   // CHECK-NEXT: 2 3 6
 
   int32_t a = 1;
@@ -87,7 +86,7 @@ int32_t main() {
     };
     return inner() + k + m;
   };
-  printf(c"%d\n", l());
+  std::println("{}", l());
   // CHECK-NEXT: 4
   return 0;
 }

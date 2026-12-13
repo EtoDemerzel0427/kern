@@ -13,7 +13,6 @@
 // KIR-NOT:  call _K3fib
 // KIR:      }
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 constexpr int32_t fib(int32_t n) {
   if (n < 2) return n;
@@ -59,8 +58,8 @@ int32_t main() {
   constexpr int32_t k = fib(12);
   constexpr int32_t k2 = square(k % 10);
   static_assert(k2 == 16);
-  if constexpr (isPrime(13)) printf(c"%d\n", static_cast<int32_t>(a.size()));
-  printf(c"%d %d %llu %g %d %d\n", k, Later, Big, H, counter, Wrap);
-  printf(c"%d %d %d\n", classify(4), classify(8), get<fib(9)>());
+  if constexpr (isPrime(13)) std::println("{}", static_cast<int32_t>(a.size()));
+  std::println("{} {} {} {:g} {} {}", k, Later, Big, H, counter, Wrap);
+  std::println("{} {} {}", classify(4), classify(8), get<fib(9)>());
   return 0;
 }

@@ -5,7 +5,6 @@
 // the template parameters and the names of the class around it.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 class Shape {
 public:
@@ -88,7 +87,7 @@ int32_t main() {
   Shape::Size z{5, 5};
   Shape::Size::Unit u;
   static_assert(std::is_same_v<Shape::Size::Unit::rep, int64_t>);
-  printf(c"%d %d %d %d %d %lld\n", s.size.area(), z.area(),
+  std::println("{} {} {} {} {} {}", s.size.area(), z.area(),
          int32_t(z.guess()), s.hits(), Shape::Peek{}.read(s), u.scale);
   // CHECK: 12 25 1 7 16 10
 
@@ -104,13 +103,13 @@ int32_t main() {
   List<double>::iterator it = d.begin();
   it.apply([](double& v) { v *= 2.0; });
   static_assert(!std::is_same_v<List<int32_t>::iterator, List<double>::iterator>);
-  printf(c"%d %.1f %d %d %d\n", sum, *it, first(l), int32_t(it.mine(d)),
+  std::println("{} {:.1f} {} {} {}", sum, *it, first(l), int32_t(it.mine(d)),
          int32_t(l.begin().mine(l)));
   // CHECK-NEXT: 6 3.0 3 1 1
 
   Wrapper<int32_t>::Inner wi;
   Wrapper<bool>::Inner wb;
-  printf(c"%d %d %d\n", wi.v, wb.special, int32_t(sizeof(Shape::Size)));
+  std::println("{} {} {}", wi.v, wb.special, int32_t(sizeof(Shape::Size)));
   // CHECK-NEXT: 0 42 8
   return 0;
 }

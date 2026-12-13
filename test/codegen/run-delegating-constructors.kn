@@ -5,12 +5,11 @@
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct Tracer {
   int32_t id;
-  Tracer(int32_t i) : id(i) { printf(c"tracer %d\n", id); }
-  ~Tracer() { printf(c"~tracer %d\n", id); }
+  Tracer(int32_t i) : id(i) { std::println("tracer {}", id); }
+  ~Tracer() { std::println("~tracer {}", id); }
 };
 
 struct Range {
@@ -18,12 +17,12 @@ struct Range {
   int32_t hi;
   Tracer t{0};
   Range(int32_t l, int32_t h) : lo(l), hi(h) {
-    printf(c"target %d %d\n", lo, hi);
+    std::println("target {} {}", lo, hi);
   }
   // Both spellings; a chain of two.
-  Range(int32_t h) : Range{0, h} { printf(c"one %d\n", hi); }
-  Range() : Range(10) { printf(c"none\n"); }
-  ~Range() { printf(c"~range %d %d\n", lo, hi); }
+  Range(int32_t h) : Range{0, h} { std::println("one {}", hi); }
+  Range() : Range(10) { std::println("none"); }
+  ~Range() { std::println("~range {} {}", lo, hi); }
 };
 
 // Defined outside the class, and to a constructor with default arguments.
@@ -50,7 +49,7 @@ struct Pair {
 int32_t main() {
   {
     Range r;
-    printf(c"%d %d\n", r.lo, r.hi);
+    std::println("{} {}", r.lo, r.hi);
   }
   // CHECK: tracer 0
   // CHECK-NEXT: target 0 10
@@ -60,11 +59,11 @@ int32_t main() {
   // CHECK-NEXT: ~range 0 10
   // CHECK-NEXT: ~tracer 0
   Name n{'x'};
-  printf(c"%s\n", n.text.c_str());
+  std::println("{}", n.text.c_str());
   // CHECK-NEXT: xxx
   Pair<int32_t> p{7};
   Pair<double> q;
-  printf(c"%d %d %.1f\n", p.a, p.b, q.b);
+  std::println("{} {} {:.1f}", p.a, p.b, q.b);
   // CHECK-NEXT: 7 7 0.0
   return 0;
 }

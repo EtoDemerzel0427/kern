@@ -5,9 +5,17 @@
 
 import std;
 
+// An address is not known while compiling; null is.
+constinit int32_t g = 1;
+static_assert(std::format("{}", static_cast<const void*>(&g)) == "");
+// CHECK: :[[@LINE-1]]:15: error: {{.*}}std::format: a pointer other than null cannot be formatted while compiling: its address is not known yet
+// CHECK: :[[@LINE-2]]:15: note: in the call 'format(..., a temporary object)'
+static_assert(std::format("{}", static_cast<const void*>(nullptr)) == "0x0");
+
 struct Point { int32_t x; };
 
-void f(int32_t n, std::string_view s, bool b, char c) {
+void f(int32_t n, std::string_view s, bool b, char c, double d, const void* p,
+       int32_t* ip) {
     // A type with no formatter: reported before the strings are checked.
     std::println("{}", Point{1});
     // CHECK: :[[@LINE-1]]:5: error: no overload of 'std::println' accepts these arguments
@@ -111,6 +119,27 @@ void f(int32_t n, std::string_view s, bool b, char c) {
     std::println(std::stderr, "{:d}", "x");
     // CHECK: :[[@LINE-1]]:31: error: {{.*}}: replacement field 1: 'd' is not a type for a string
     // CHECK: :[[@LINE-2]]:31: note: in the call
+
+    // Floating-point numbers and pointers.
+    std::println("{:d}", d);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 'd' is not a type for a floating-point number
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:f}", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 'f' is not a type for an integer
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:#}", p);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: '#' is not allowed for a pointer
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:.3}", p);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: a precision is not allowed for a pointer
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:x}", p);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 'x' is not a type for a pointer
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    // Pointers other than void* are not formatted, as in C++.
+    std::println("{}", ip);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: only void* is formatted as an address, as in C++; write static_cast<const void*>(p)
+    // CHECK: :[[@LINE-2]]:18: note: in the call
 }
 
 int32_t main() { return 0; }

@@ -4,7 +4,6 @@
 // the member types of the standard containers.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct Meters {
   using rep = int64_t;
@@ -43,7 +42,7 @@ int32_t main() {
   static_assert(std::is_same_v<decltype(first(b)), double>);
   static_assert(std::is_same_v<remove_ref_t<int32_t&>, int32_t>);
   static_assert(std::is_same_v<remove_ref_t<int32_t>, int32_t>);
-  printf(c"%lld %lld %lld %.1f\n", r, m.twice(), *p, first(b));
+  std::println("{} {} {} {:.1f}", r, m.twice(), *p, first(b));
   // CHECK: 5 6 3 3.5
 
   static_assert(std::is_same_v<std::remove_cvref_t<const int32_t&>, int32_t>);
@@ -62,7 +61,7 @@ int32_t main() {
   std::vector<int32_t>::iterator it = v.begin();
   std::unordered_map<int32_t, int32_t> map = {{1, 10}};
   std::unordered_map<int32_t, int32_t>::iterator mi = map.begin();
-  printf(c"%d %.1f %d %d\n", sum(v), sum(a), *it, (*mi).second);
+  std::println("{} {:.1f} {} {}", sum(v), sum(a), *it, (*mi).second);
   // CHECK-NEXT: 6 4.0 1 10
   return 0;
 }
