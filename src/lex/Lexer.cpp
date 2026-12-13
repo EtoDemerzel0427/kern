@@ -2,7 +2,7 @@
 
 #include "basic/Diagnostic.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/ADT/StringSwitch.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/Support/MemoryBuffer.h"
 
 using namespace kern;
@@ -127,27 +127,52 @@ void Lexer::skipBlockComment() {
 // Identifiers and keywords
 //===----------------------------------------------------------------------===//
 
+namespace {
+/// What an identifier-like spelling means: a keyword, or a C++ keyword that
+/// Kern dropped (Kind is identifier and Hint says what to write instead).
+struct KeywordInfo {
+  tok::TokenKind Kind;
+  const char *Hint;
+};
+} // namespace
+
+// Every identifier is looked up here, so this is one hash and one compare
+// rather than a comparison against each keyword in turn. The table is built
+// once per process; initializing a function-local static is thread-safe, and
+// after that it is only read.
+static const llvm::StringMap<KeywordInfo> &keywordTable() {
+  static const llvm::StringMap<KeywordInfo> Table = [] {
+    llvm::StringMap<KeywordInfo> T;
+    // Removed keywords go in first, so that they win if a spelling were
+    // listed both ways.
+#define REMOVED_KEYWORD(Spelling, Hint)                                        \
+  T.try_emplace(#Spelling, KeywordInfo{tok::identifier, Hint});
+#include "basic/TokenKinds.def"
+#define KEYWORD(Spelling)                                                      \
+  T.try_emplace(#Spelling, KeywordInfo{tok::kw_##Spelling, nullptr});
+#include "basic/TokenKinds.def"
+    return T;
+  }();
+  return Table;
+}
+
 Token Lexer::lexIdentifierOrKeyword(const char *Start) {
   while (isIdentContinue(*Cur))
     ++Cur;
   llvm::StringRef Text(Start, Cur - Start);
 
+  const auto &Table = keywordTable();
+  auto It = Table.find(Text);
+  if (It == Table.end())
+    return Token(tok::identifier, Text);
+
   // A C++ keyword that Kern dropped: report it with what to write instead,
   // then carry on as if it were an identifier to avoid a cascade of errors.
-  const char *Hint = llvm::StringSwitch<const char *>(Text)
-#define REMOVED_KEYWORD(Spelling, Hint) .Case(#Spelling, Hint)
-#include "basic/TokenKinds.def"
-                         .Default(nullptr);
-  if (Hint) {
+  if (const char *Hint = It->second.Hint) {
     error(Start, "'" + Text + "' is not part of Kern; " + Hint);
     return Token(tok::identifier, Text);
   }
-
-  tok::TokenKind Kind = llvm::StringSwitch<tok::TokenKind>(Text)
-#define KEYWORD(Spelling) .Case(#Spelling, tok::kw_##Spelling)
-#include "basic/TokenKinds.def"
-                            .Default(tok::identifier);
-  return Token(Kind, Text);
+  return Token(It->second.Kind, Text);
 }
 
 //===----------------------------------------------------------------------===//

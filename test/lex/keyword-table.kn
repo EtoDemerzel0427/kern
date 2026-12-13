@@ -1,0 +1,135 @@
+// Every keyword and every removed C++ keyword, each looked up on its own,
+// and names close to a keyword that must stay identifiers.
+// RUN: not %kernc --dump-tokens %s 2>&1 >/dev/null | FileCheck --check-prefix=ERR %s
+// RUN: not %kernc --dump-tokens %s 2>/dev/null | FileCheck %s
+// ERR-NOT: error:
+
+void bool char int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t size_t ptrdiff_t nullptr_t float double auto true false nullptr this class struct union enum using namespace template typename decltype concept requires operator import export extern static const constexpr consteval constinit mutable virtual implicit friend public private protected default delete static_assert if else while do for switch case break continue return try sizeof alignof static_cast reinterpret_cast const_cast dynamic_cast
+
+// CHECK:      kw_void 'void'
+// CHECK-NEXT: kw_bool 'bool'
+// CHECK-NEXT: kw_char 'char'
+// CHECK-NEXT: kw_int8_t 'int8_t'
+// CHECK-NEXT: kw_int16_t 'int16_t'
+// CHECK-NEXT: kw_int32_t 'int32_t'
+// CHECK-NEXT: kw_int64_t 'int64_t'
+// CHECK-NEXT: kw_uint8_t 'uint8_t'
+// CHECK-NEXT: kw_uint16_t 'uint16_t'
+// CHECK-NEXT: kw_uint32_t 'uint32_t'
+// CHECK-NEXT: kw_uint64_t 'uint64_t'
+// CHECK-NEXT: kw_size_t 'size_t'
+// CHECK-NEXT: kw_ptrdiff_t 'ptrdiff_t'
+// CHECK-NEXT: kw_nullptr_t 'nullptr_t'
+// CHECK-NEXT: kw_float 'float'
+// CHECK-NEXT: kw_double 'double'
+// CHECK-NEXT: kw_auto 'auto'
+// CHECK-NEXT: kw_true 'true'
+// CHECK-NEXT: kw_false 'false'
+// CHECK-NEXT: kw_nullptr 'nullptr'
+// CHECK-NEXT: kw_this 'this'
+// CHECK-NEXT: kw_class 'class'
+// CHECK-NEXT: kw_struct 'struct'
+// CHECK-NEXT: kw_union 'union'
+// CHECK-NEXT: kw_enum 'enum'
+// CHECK-NEXT: kw_using 'using'
+// CHECK-NEXT: kw_namespace 'namespace'
+// CHECK-NEXT: kw_template 'template'
+// CHECK-NEXT: kw_typename 'typename'
+// CHECK-NEXT: kw_decltype 'decltype'
+// CHECK-NEXT: kw_concept 'concept'
+// CHECK-NEXT: kw_requires 'requires'
+// CHECK-NEXT: kw_operator 'operator'
+// CHECK-NEXT: kw_import 'import'
+// CHECK-NEXT: kw_export 'export'
+// CHECK-NEXT: kw_extern 'extern'
+// CHECK-NEXT: kw_static 'static'
+// CHECK-NEXT: kw_const 'const'
+// CHECK-NEXT: kw_constexpr 'constexpr'
+// CHECK-NEXT: kw_consteval 'consteval'
+// CHECK-NEXT: kw_constinit 'constinit'
+// CHECK-NEXT: kw_mutable 'mutable'
+// CHECK-NEXT: kw_virtual 'virtual'
+// CHECK-NEXT: kw_implicit 'implicit'
+// CHECK-NEXT: kw_friend 'friend'
+// CHECK-NEXT: kw_public 'public'
+// CHECK-NEXT: kw_private 'private'
+// CHECK-NEXT: kw_protected 'protected'
+// CHECK-NEXT: kw_default 'default'
+// CHECK-NEXT: kw_delete 'delete'
+// CHECK-NEXT: kw_static_assert 'static_assert'
+// CHECK-NEXT: kw_if 'if'
+// CHECK-NEXT: kw_else 'else'
+// CHECK-NEXT: kw_while 'while'
+// CHECK-NEXT: kw_do 'do'
+// CHECK-NEXT: kw_for 'for'
+// CHECK-NEXT: kw_switch 'switch'
+// CHECK-NEXT: kw_case 'case'
+// CHECK-NEXT: kw_break 'break'
+// CHECK-NEXT: kw_continue 'continue'
+// CHECK-NEXT: kw_return 'return'
+// CHECK-NEXT: kw_try 'try'
+// CHECK-NEXT: kw_sizeof 'sizeof'
+// CHECK-NEXT: kw_alignof 'alignof'
+// CHECK-NEXT: kw_static_cast 'static_cast'
+// CHECK-NEXT: kw_reinterpret_cast 'reinterpret_cast'
+// CHECK-NEXT: kw_const_cast 'const_cast'
+// CHECK-NEXT: kw_dynamic_cast 'dynamic_cast'
+
+int long short signed unsigned wchar_t char8_t char16_t char32_t goto register volatile typedef throw catch noexcept typeid inline explicit new NULL
+
+// ERR:      error: 'int' is not part of Kern; use 'int32_t'
+// ERR:      error: 'long' is not part of Kern; use 'int64_t'
+// ERR:      error: 'short' is not part of Kern; use 'int16_t'
+// ERR:      error: 'signed' is not part of Kern; use a fixed-width type such as 'int32_t'
+// ERR:      error: 'unsigned' is not part of Kern; use a fixed-width type such as 'uint32_t'
+// ERR:      error: 'wchar_t' is not part of Kern; use 'char' and UTF-8
+// ERR:      error: 'char8_t' is not part of Kern; 'char' is already a UTF-8 code unit
+// ERR:      error: 'char16_t' is not part of Kern; use 'char' and UTF-8
+// ERR:      error: 'char32_t' is not part of Kern; use 'char' and UTF-8
+// ERR:      error: 'goto' is not part of Kern; use structured control flow
+// ERR:      error: 'register' is not part of Kern; it has no effect; remove it
+// ERR:      error: 'volatile' is not part of Kern; use 'std::volatile_load' and 'std::volatile_store'
+// ERR:      error: 'typedef' is not part of Kern; use a 'using' alias
+// ERR:      error: 'throw' is not part of Kern; Kern has no exceptions; return 'std::unexpected' or call 'std::panic'
+// ERR:      error: 'catch' is not part of Kern; Kern has no exceptions; use 'std::expected' and 'try'
+// ERR:      error: 'noexcept' is not part of Kern; no function can throw; remove it
+// ERR:      error: 'typeid' is not part of Kern; Kern has no RTTI
+// ERR:      error: 'inline' is not part of Kern; the compiler decides inlining; remove it
+// ERR:      error: 'explicit' is not part of Kern; constructors are explicit by default; remove it
+// ERR:      error: 'new' is not part of Kern; use 'std::make_unique' or 'std::construct_at'
+// ERR:      error: 'NULL' is not part of Kern; use 'nullptr'
+// ERR-NOT: error:
+// CHECK-NEXT: identifier 'int'
+// CHECK-NEXT: identifier 'long'
+// CHECK-NEXT: identifier 'short'
+// CHECK-NEXT: identifier 'signed'
+// CHECK-NEXT: identifier 'unsigned'
+// CHECK-NEXT: identifier 'wchar_t'
+// CHECK-NEXT: identifier 'char8_t'
+// CHECK-NEXT: identifier 'char16_t'
+// CHECK-NEXT: identifier 'char32_t'
+// CHECK-NEXT: identifier 'goto'
+// CHECK-NEXT: identifier 'register'
+// CHECK-NEXT: identifier 'volatile'
+// CHECK-NEXT: identifier 'typedef'
+// CHECK-NEXT: identifier 'throw'
+// CHECK-NEXT: identifier 'catch'
+// CHECK-NEXT: identifier 'noexcept'
+// CHECK-NEXT: identifier 'typeid'
+// CHECK-NEXT: identifier 'inline'
+// CHECK-NEXT: identifier 'explicit'
+// CHECK-NEXT: identifier 'new'
+// CHECK-NEXT: identifier 'NULL'
+
+int32 int32_tt Class classes _this NULLPTR Null news inline_
+
+// CHECK-NEXT: identifier 'int32'
+// CHECK-NEXT: identifier 'int32_tt'
+// CHECK-NEXT: identifier 'Class'
+// CHECK-NEXT: identifier 'classes'
+// CHECK-NEXT: identifier '_this'
+// CHECK-NEXT: identifier 'NULLPTR'
+// CHECK-NEXT: identifier 'Null'
+// CHECK-NEXT: identifier 'news'
+// CHECK-NEXT: identifier 'inline_'
+// CHECK-NEXT: eof

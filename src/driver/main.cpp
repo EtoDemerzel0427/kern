@@ -490,6 +490,13 @@ int main(int argc, char **argv) {
     if (Linked)
       Line("link", std::chrono::steady_clock::now() - LinkStart -
                        ThinLinkTime);
+#ifndef NDEBUG
+    // Unoptimized code is slow unevenly: the lexer ran 40 times slower at
+    // -O0 and the parser 7 times, so these numbers do not even show where a
+    // release build spends its time.
+    llvm::errs() << "  note: this kernc is a debug build; time a release "
+                    "build instead\n";
+#endif
   };
   // What the jobs made is put together in the order of the modules, so the
   // output does not depend on which job finished first.
