@@ -8,16 +8,15 @@
 // RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
 // RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct Noisy {
   int32_t id;
-  Noisy(int32_t i) : id(i) { printf(c"make %d\n", id); }
-  ~Noisy() { printf(c"destroy %d\n", id); }
+  Noisy(int32_t i) : id(i) { std::println("make {}", id); }
+  ~Noisy() { std::println("destroy {}", id); }
 };
 
 int32_t compute(int32_t x) {
-  printf(c"compute %d\n", x);
+  std::println("compute {}", x);
   return x * 10;
 }
 
@@ -106,7 +105,7 @@ int32_t viaLambdas() {
     return ++calls;
   };
   own();
-  printf(c"own %d\n", own());
+  std::println("own {}", own());
   return hits;
 }
 
@@ -127,52 +126,52 @@ int32_t resume() {
 int32_t main() {
   next();
   next();
-  printf(c"next %d limit %d\n", next(), limit());
+  std::println("next {} limit {}", next(), limit());
   // CHECK: next 3 limit 21
   int32_t a = firstArg(1);
   int32_t b = firstArg(2);
-  printf(c"first %d %d\n", a, b);
+  std::println("first {} {}", a, b);
   // CHECK-NEXT: compute 1
   // CHECK-NEXT: first 10 10
   noisy(7);
-  printf(c"noisy %d\n", noisy(8).id);
+  std::println("noisy {}", noisy(8).id);
   // CHECK-NEXT: make 7
   // CHECK-NEXT: noisy 7
   counterRef() += 5;
-  printf(c"ref %d\n", counterRef());
+  std::println("ref {}", counterRef());
   // CHECK-NEXT: ref 105
   perType<int32_t>();
   int32_t i32 = perType<int32_t>();
   int32_t i64 = perType<int64_t>();
-  printf(c"per %d %d\n", i32, i64);
+  std::println("per {} {}", i32, i64);
   // CHECK-NEXT: per 2 1
   Widget w1;
   Widget w2;
   Widget::created();
   w1.serial();
   int32_t s = w2.serial();
-  printf(c"widget %d %d\n", Widget::created(), s);
+  std::println("widget {} {}", Widget::created(), s);
   // CHECK-NEXT: widget 2 2
   twoBlocks(true);
   int32_t t1 = twoBlocks(true);
   int32_t t2 = twoBlocks(false);
-  printf(c"blocks %d %d\n", t1, t2);
+  std::println("blocks {} {}", t1, t2);
   // CHECK-NEXT: blocks 3 101
-  printf(c"lambdas %d\n", viaLambdas());
+  std::println("lambdas {}", viaLambdas());
   // CHECK-NEXT: own 2
   // CHECK-NEXT: lambdas 111
   int32_t r1 = resume();
   int32_t r2 = resume();
-  printf(c"for %d %d\n", r1, r2);
+  std::println("for {} {}", r1, r2);
   // CHECK-NEXT: for 3 0
   std::string l1 = label();
   std::string l2 = label();
-  printf(c"label %s %s\n", l1.c_str(), l2.c_str());
+  std::println("label {} {}", l1.c_str(), l2.c_str());
   // CHECK-NEXT: label static static
   // Bound to a temporary, which lives until the program exits.
   static const Noisy& temp = Noisy{3};
   static std::string text = "kept";
-  printf(c"temp %d %s\n", temp.id, text.c_str());
+  std::println("temp {} {}", temp.id, text.c_str());
   // CHECK-NEXT: make 3
   // CHECK-NEXT: temp 3 kept
   return 0;

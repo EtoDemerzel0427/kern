@@ -1,12 +1,11 @@
 import std;
 import cfg;
 
-extern "C" int32_t printf(const char* fmt, ...);
 
 int32_t main() {
     cfg::Grid g;
     cfg::Grid h{2};
-    printf(c"%d %d %d %d %d %d\n", cfg::parse("11"), cfg::parse("11", 2),
+    std::println("{} {} {} {} {} {}", cfg::parse("11"), cfg::parse("11", 2),
            g.cells(), h.cells(5), cfg::bump(1), cfg::bump(1, 1));
     return 0;
 }

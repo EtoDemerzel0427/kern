@@ -1,12 +1,11 @@
 import std;
 import geo;
-extern "C" int32_t printf(const char* fmt, ...);
 
 int32_t main() {
     geo::Grid g{};
     g.cells.back() = 7;
     std::array<int64_t, 3> t = geo::triple(2);
-    printf(c"%d %d %lld\n", int32_t(g.cells.size()), g.cells[g.cells.size() - 1],
+    std::println("{} {} {}", int32_t(g.cells.size()), g.cells[g.cells.size() - 1],
            geo::total(t));
     return 0;
 }

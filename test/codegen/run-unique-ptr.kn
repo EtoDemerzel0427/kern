@@ -23,21 +23,20 @@
 
 import std;
 
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct Node {
     int32_t id;
     std::unique_ptr<Node> next;
     Node(int32_t id) : id{id} {}
     Node(int32_t id, std::unique_ptr<Node> next) : id{id}, next{std::move(next)} {}
-    ~Node() { printf(c"~Node %d\n", id); }
+    ~Node() { std::println("~Node {}", id); }
 };
 
 // A deleter with nothing in it: the unique_ptr stays one pointer wide.
 struct Handle { int32_t fd; };
 struct Close {
     void operator()(Handle* h) const {
-        printf(c"closing %d\n", h->fd);
+        std::println("closing {}", h->fd);
         std::deallocate(h, 1);
     }
 };
@@ -72,48 +71,48 @@ int32_t main() {
     static_assert(!std::is_trivially_copyable_v<std::unique_ptr<Node>>, "it owns something");
 
     std::unique_ptr<Node> list = chain(3);
-    printf(c"sum %d, first %d, second %d\n", sum(list), list->id, (*list->next).id);
+    std::println("sum {}, first {}, second {}", sum(list), list->id, (*list->next).id);
 
     // Moving hands the object over; the source is null afterwards.
     std::unique_ptr<Node> other = std::move(list);
-    printf(c"moved: %d %d\n", int32_t(list == nullptr), int32_t(bool(other)));
+    std::println("moved: {} {}", int32_t(list == nullptr), int32_t(bool(other)));
 
     // reset destroys what was owned, the rest of the list with it.
     other.reset(std::make_unique<Node>(9).release());
-    printf(c"after reset: %d\n", other->id);
+    std::println("after reset: {}", other->id);
 
     std::unique_ptr<Node> a = std::make_unique<Node>(10);
     std::unique_ptr<Node> b = std::make_unique<Node>(20);
     a.swap(b);
     std::swap(a, b);
     a.swap(b);
-    printf(c"swapped: %d %d\n", a->id, b->id);
+    std::println("swapped: {} {}", a->id, b->id);
     a = nullptr;
-    printf(c"a is null: %d\n", int32_t(!a));
+    std::println("a is null: {}", int32_t(!a));
     a = std::move(a);
 
     Node* raw = b.release();
-    printf(c"released %d, b null: %d\n", raw->id, int32_t(b == nullptr));
+    std::println("released {}, b null: {}", raw->id, int32_t(b == nullptr));
     b = std::unique_ptr<Node>(raw);
     std::unique_ptr<Node> old = std::exchange(b, nullptr);
-    printf(c"exchanged: %d %d\n", old->id, int32_t(b == nullptr));
+    std::println("exchanged: {} {}", old->id, int32_t(b == nullptr));
 
     int32_t count = 0;
     {
         std::unique_ptr<int32_t, Counting> p{std::allocate<int32_t>(1), Counting{&count}};
         *p = 5;
         std::unique_ptr<int32_t, Counting> q = std::move(p);
-        printf(c"counted value %d\n", *q);
+        std::println("counted value {}", *q);
         q.reset(std::allocate<int32_t>(1));
     }
-    printf(c"deleter ran %d times\n", count);
+    std::println("deleter ran {} times", count);
 
     {
         Handle* h = std::allocate<Handle>(1);
         h->fd = 3;
         std::unique_ptr<Handle, Close> file{h};
-        printf(c"open: %d, size %d\n", int32_t(bool(file)), int32_t(sizeof(std::unique_ptr<Handle, Close>)));
+        std::println("open: {}, size {}", int32_t(bool(file)), int32_t(sizeof(std::unique_ptr<Handle, Close>)));
     }
-    printf(c"end of main\n");
+    std::println("end of main");
     return 0;
 }

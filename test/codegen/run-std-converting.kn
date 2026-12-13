@@ -9,7 +9,6 @@
 // CHECK-NEXT: abc
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 std::optional<std::string> name(bool ok) {
     if (!ok)
         return std::nullopt;
@@ -29,12 +28,12 @@ std::expected<std::string, int32_t> twice(int32_t n) {
 int32_t main() {
     std::optional<std::string> a = name(true);
     std::optional<std::string> b = name(false);
-    printf(c"%d %s %d\n", int32_t(a->size()), a->c_str(), int32_t(b.has_value()));
-    printf(c"%s %d\n", load(1)->c_str(), load(-3).error());
-    printf(c"%lld %d\n", *wide(-5), int32_t(*small()));
-    printf(c"%s\n", twice(2)->c_str());
+    std::println("{} {} {}", int32_t(a->size()), a->c_str(), int32_t(b.has_value()));
+    std::println("{} {}", load(1)->c_str(), load(-3).error());
+    std::println("{} {}", *wide(-5), int32_t(*small()));
+    std::println("{}", twice(2)->c_str());
     std::optional<std::string> c = a;
     std::optional<std::string> d = std::move(c);
-    printf(c"%s\n", d->c_str());
+    std::println("{}", d->c_str());
     return 0;
 }

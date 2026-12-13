@@ -7,9 +7,8 @@
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
 // CHECK: 4 7 42 7
-// CHECK-NEXT: 1 1 1 1 0 0
+// CHECK-NEXT: true true true true false false
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 struct Grid {
     std::array<int32_t, 4> cells{};
     int32_t used = 0;
@@ -47,8 +46,8 @@ int32_t main() {
     b.i = 1;
     constexpr bool same = &b.i == &b.j;
     constexpr bool before = &b.i < &b.j;
-    printf(c"%d %d %d %zu\n", cap, g.room(), t, tagged(a));
-    printf(c"%d %d %d %d %d %d\n", ordered, &p.first < &p.second, same,
+    std::println("{} {} {} {}", cap, g.room(), t, tagged(a));
+    std::println("{} {} {} {} {} {}", ordered, &p.first < &p.second, same,
            &b.i == &b.j, before, &b.i < &b.j);
     return 0;
 }

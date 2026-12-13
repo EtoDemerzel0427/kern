@@ -27,13 +27,12 @@
 // CHECK-NEXT: 3
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct Loud {
     int32_t v;
-    Loud(int32_t x) : v{x} { printf(c"make %d\n", x); }
-    Loud(const Loud& o) : v{o.v} { printf(c"copy %d\n", v); }
-    ~Loud() { printf(c"gone %d\n", v); }
+    Loud(int32_t x) : v{x} { std::println("make {}", x); }
+    Loud(const Loud& o) : v{o.v} { std::println("copy {}", v); }
+    ~Loud() { std::println("gone {}", v); }
 };
 
 // Of two list constructors, the one whose element type fits the worst
@@ -59,15 +58,15 @@ int32_t main() {
     // A variable that is the list keeps its elements as long as it lives.
     {
         std::initializer_list<Loud> l = {{1}, {2}};
-        printf(c"in scope %d\n", l.begin()[1].v);
+        std::println("in scope {}", l.begin()[1].v);
     }
-    printf(c"after\n");
+    std::println("after");
 
     Two a = {1, 2};
     Two b = {0.5, 2.5};
-    printf(c"%d %d\n", a.k, b.k);
+    std::println("{} {}", a.k, b.k);
 
-    printf(c"%d\n", int32_t(build(false).has_value()));
-    printf(c"%d\n", *build(true));
+    std::println("{}", int32_t(build(false).has_value()));
+    std::println("{}", *build(true));
     return 0;
 }

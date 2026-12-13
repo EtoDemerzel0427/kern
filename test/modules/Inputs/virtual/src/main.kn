@@ -1,6 +1,5 @@
 import geom;
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct Square : geom::Shape {
     int32_t side;
@@ -12,6 +11,6 @@ struct Square : geom::Shape {
 int32_t main() {
     Square sq{3};
     std::unique_ptr<geom::Shape> c = geom::circle(2);
-    printf(c"%d %d %d\n", geom::describe(sq), geom::describe(*c), c->sides());
+    std::println("{} {} {}", geom::describe(sq), geom::describe(*c), c->sides());
     return 0;
 }

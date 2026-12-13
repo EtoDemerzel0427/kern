@@ -12,13 +12,13 @@
 
 import std;
 
-extern "C" int32_t printf(const char* fmt, ...);
+
 [[noreturn]] extern "C" void exit(int32_t code);
 
 enum class Kind { Small, Large };
 
 [[noreturn]] void stop(int32_t code) {
-    printf(c"stopping\n");
+    std::println("stopping");
     exit(code);
 }
 
@@ -38,11 +38,11 @@ int32_t checked(int32_t x) {
 }
 
 int32_t main(int32_t argc, char** argv) {
-    printf(c"%d %d %d\n", size(Kind::Small), size(Kind::Large), checked(5));
+    std::println("{} {} {}", size(Kind::Small), size(Kind::Large), checked(5));
     if (argc > 1) {
         std::panic(c"asked to");
     }
     checked(-1);
-    printf(c"not reached\n");
+    std::println("not reached");
     return 0;
 }

@@ -83,6 +83,7 @@ struct IntOnly { int32_t n = 0; void operator=(const char* s) { } };
 void g(V a, const V c, V* p) {
     a * a;
     // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: no 'operator*' accepts these operands
+    // CHECK-DAG: operators.kn:23:7: note: candidate: 'operator*(const char*) const': operand 2 has type 'V', which does not convert to 'const char*'
     a * 1;
     // CHECK-DAG: operators.kn:[[@LINE-1]]:9: error: cannot pass a value of type 'int32_t' to a parameter of type 'bool'
     a - a;

@@ -1,7 +1,7 @@
 import std;
 import log;
-extern "C" int32_t printf(const char* fmt, ...);
-void show(log::Place p) { printf(c"%u:%u %s\n", p.line, p.column, p.function); }
+
+void show(log::Place p) { std::println("{}:{} {}", p.line, p.column, p.function); }
 struct Widget {
     void draw() { show(log::here()); }
 };
@@ -9,7 +9,7 @@ int32_t main() {
     show(log::here());
     Widget{}.draw();
     log::Record r{};
-    printf(c"%u:%u %s\n", r.made.line(), r.made.column(), r.made.function_name());
+    std::println("{}:{} {}", r.made.line(), r.made.column(), r.made.function_name());
     show(log::typed(1.5));
     show(log::inside());
     return 0;

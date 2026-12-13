@@ -8,7 +8,6 @@
 // RUN: not --crash %t recursive 2>&1 | FileCheck %s --check-prefix=AGAIN
 // AGAIN: kern: a static local variable is used in its own initialization
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 extern "C" int32_t usleep(uint32_t us);
 using Start = uint8_t* (*)(uint8_t*);
 extern "C" int32_t pthread_create(uint64_t* thread, const uint8_t* attr,
@@ -50,7 +49,7 @@ int32_t main(int32_t argc, const char** argv) {
   int32_t total = 0;
   for (size_t i = 0; i < 8; ++i)
     total += sizes[i];
-  printf(c"%d %d %s\n", inits, total, shared().c_str());
+  std::println("{} {} {}", inits, total, shared().c_str());
   // CHECK: 1 40 ready
   return 0;
 }

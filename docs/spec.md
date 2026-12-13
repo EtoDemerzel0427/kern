@@ -591,7 +591,7 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 
 #### `std::format`、`std::print`、`std::println`（M9）
 
-源码在 `lib/std/format.kn`。接口和 C++23 一样：`std::format(fmt, args...)` 返回 `std::string`，`std::print`、`std::println` 写标准输出，还有类型擦除的 `vformat`、`vprint` 和 `make_format_args`。`format` 是 `constexpr` 的，编译期也能用（`static_assert(std::format("{:>5}", 42) == "   42")`），C++ 里不行。
+源码在 `lib/std/format.kn`。接口和 C++23 一样：`std::format(fmt, args...)` 返回 `std::string`，`std::print`、`std::println` 写标准输出，`std::print(std::stderr, ...)` 写标准错误，还有类型擦除的 `vformat`、`vprint` 和 `make_format_args`。`format` 是 `constexpr` 的，编译期也能用（`static_assert(std::format("{:>5}", 42) == "   42")`），C++ 里不行。
 
 ```
 std::println("{:>8}|{:#x}|{}", name, flags, ok);     // "   kern|0x1f|true"
@@ -614,8 +614,26 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
 - **类型**：所有整数类型（包括 `size_t`、`ptrdiff_t`）、`bool`、`char`、字符串（`string_view`、`string`、`const char*`、`char*`）。浮点数、指针、范围、`pair`/`tuple`、用户写的 `formatter<T>` 是后面的步骤（`docs/std-plan.md` 第 4 步）。
 - **实现**：
   - 参数擦除成 `format_arg`（种类加一个 16 字节的 union：整数、`bool`、`char`、`string_view`，或者其他类型的地址加格式化它的函数），走格式串的代码只有一份，不随参数类型的组合重复生成，和 libc++、libstdc++ 一样。
-  - 输出经过对象里 256 字节的缓冲，满了才交出去，虚函数调用每 256 字节一次，不是每个字符一次。`format` 交给 `std::string`；`print` 用 `printf("%.*s")` 写 C 的 stdout，`\0` 用 `putchar`，所以和程序里的 `printf` 顺序不乱。
-  - 计划里写的是 `print` 不经过 `printf`。改成经过它，是因为 Kern 程序普遍直接用 `printf`，两者混用时必须共用 C 的 stdout 缓冲才能保持顺序；Kern 现在写不出 C 的 `FILE*` 和 `stdout` 变量，`printf` 是能用的那一个入口。代价是多一次格式解析，几纳秒。写标准错误的 `print` 等能写 `FILE*` 时再加。
+  - `format` 的文字先进对象里 256 字节的缓冲，满了才交给 `std::string`，虚函数调用每 256 字节一次，不是每个字符一次。
+
+- **输出**（`lib/std/io.kn`）：std 自己管标准输出的缓冲，用系统调用 `write` 写出去，不经过 C 的 stdio。
+  - 输出到终端时，每次 `print` 调用写一次：不带换行的提示（`print("name: ")`）马上就能看到，不用手动刷；终端显示本来就慢，多出来的系统调用看不出来。
+  - 输出到管道或文件时，攒在 4 KB 的缓冲里，满了才写。另外三个时候也写：程序退出时（`atexit`，`main` 返回或调用 `exit`）；标准库停止程序之前（越界、`std::panic`、格式错误），先写出已经打印的内容，再写错误信息；调用 `std::stdout.flush()` 时。
+  - 一次调用的文字先在调用自己的缓冲里做好（长的放进一个 `std::string`），再加锁整段放进标准输出的缓冲。所以几个线程同时打印，每次调用的文字不会被拆开；格式化时不拿着锁，格式化代码里再调用 `print` 也不会死锁。锁是 pthread 互斥量，每次调用一次，C 的 `printf` 每次也要锁一次 `FILE`。
+  - 标准错误不攒，每次调用写一次。
+  - 退出时写完缓冲以后，改成每次调用直接写，所以之后才运行的析构函数打印的东西也不会丢。标准输出的对象从不析构。
+  - `std::stdout`、`std::stderr` 是 std 自己的对象，不是 C 的 `FILE*`；写法和 C++23 的 `std::print(stderr, ...)` 一样。C++26 的 `std::println()` 打印一个空行。
+  - **和 C 的 `printf` 混用时不保证先后**：两边各有各的缓冲。和 Rust 一样，用 std 的程序都用 `std::print`。`printf` 只是普通的 C 函数（§12）。
+  - 和别的做法比：C++ 的 `print` 写进 C 的 stdio；Rust 也自己管缓冲，但输出到管道时也每行写一次，打印多的时候慢；Go 每次调用写一次，不攒。
+  - 写失败（比如磁盘满）时剩下的丢掉，和 C 的 stdio 一样；被信号打断的 `write` 不重试，C 的 stdio 也不重试。
+  - 速度（一千万次 `println` 写到文件，-O2，5 轮交错取最快，机器上有别的负载；秒）：
+
+    | | libc++ | libstdc++ | C `printf` | Kern |
+    |---|---|---|---|---|
+    | `println("{}", i)` | 0.595 | 0.576 | 0.632 | 0.345 |
+    | `println("item {:>8} has {} ok={}", ...)` | 2.027 | 2.365 | 1.557 | 1.193 |
+
+    libc++ 每次调用先格式化成一个 `std::string`，再交给 C 的 `fwrite`（`<print>`），多一次分配和一次复制，还要锁 `FILE`。
 - **和 C++ 不同的地方**：
   - `c` 格式的整数取 0 到 255，和平台无关，因为 Kern 的 `char` 没有符号（§4.1）。macOS 上的 libc++ 取 -128 到 127，它的 `char` 有符号。
   - `c` 格式配符号、`#`、`0` 是错误。标准允许，libstdc++ 忽略它们，libc++ 报错；对字符它们没有意义，所以和 libc++ 一样。
@@ -633,7 +651,7 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
 
   - 单个 `{}` 和 libc++ 持平，比 libstdc++ 慢 7 ns：libstdc++ 对整个格式串就是 `"{}"` 的情况走专门的快路径。
   - 第一版慢得多（`"{}"` 56 ns）：每个字符经过一次虚函数调用，`format_arg` 给每种值各留一个字段，没有宽度也要数一遍码点。改成上面的缓冲、union 和没有宽度就直接写。
-- 测试：`test/codegen/run-format.kn`（期望的输出是 libc++ 和 libstdc++ 对同一段 C++ 的输出，两家一致；编译期的 `format`；和 `printf` 的顺序；-O0 和 -O2）、`test/codegen/run-format-fail.kn`（运行时的错误）、`test/sema/format-errors.kn`（每种错误一条，没有库内部的 note）。
+- 测试：`test/codegen/run-format.kn`（期望的输出是 libc++ 和 libstdc++ 对同一段 C++ 的输出，两家一致；编译期的 `format`；-O0 和 -O2）、`test/codegen/run-print.kn`（缓冲、退出时写出、停止程序前写出、标准错误、超过缓冲的一次调用、4 个线程各 2000 行没有一行被拆开）、`test/codegen/run-format-fail.kn`（运行时的错误）、`test/sema/format-errors.kn`（每种错误一条，没有库内部的 note）。
 
 #### `std::hash` 和 `std::unordered_map<K, V, H>`（M6）
 
@@ -1210,6 +1228,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   3. 一次 `implicit` 用户定义转换。
 
   最佳候选的判定和 C++ 一样：每个参数都不比其他候选差，并且至少有一个参数更好。找不到就报歧义错误。
+- 没有候选能接受时，每个候选一条 note，说出原因：参数个数不对时说它接受几个（"candidate: 'h(int32_t)': it takes 1 argument"），否则说哪个实参转换不过去（"argument 1 has type 'const char*', which does not convert to 'int32_t'"，运算符说 operand），因为约束不成立而不是候选的模板说是哪个约束。clang 也是每个候选说一个原因。有模板因为约束被排除时，错误不说"没有接受 N 个实参的重载"，因为那些模板可能正好接受 N 个（`test/sema/overloads.kn`、`operators.kn`）。
 - 同为精确匹配时，有三条决胜规则，都和 C++ 一样：对象不是 `const` 时，`T&` 参数优先于 `const T&`；实参是右值时，`T&&` 优先于 `const T&`（移动就是这样胜过拷贝的）；在非 `const` 对象上调用成员函数时，非 `const` 的版本优先。`const` 对象只能调用 `const` 成员函数。
 - 实参要先转换（数值变宽，或者经过 `implicit` 的构造函数、转换运算符）才能绑定到引用时，绑定的是转换出来的临时对象。这时 `T&&` 也优先于 `const T&`，和 C++ 一样（[over.ics.rank]/3.2.3）：`void f(const string&); void f(string&&);`，`f("text")` 调用第二个。
 - 整数字面量本身没有类型（§1），在重载里它只可能传给数值类型的参数。这样筛完只剩一个候选，或者所有候选在这个位置的参数类型相同时，字面量取这个类型；否则按 `int32_t` 参加比较。
@@ -1842,6 +1861,8 @@ private:
 `std::panic(c"消息")` 往标准错误写 `main.kn:12:5: panic: 消息` 然后 `abort()`，前面是调用它的位置。它是 `[[noreturn]]` 的，所以可以放在有返回值的函数的最后（§6）。越界访问、除以零这些现在还是各走各的（trap），没有统一到 `panic`。编译期执行（§10）时调用 `std::panic` 是一个错误，内容就是那条消息（"computing it panics: 消息"），并列出经过的调用；标准库自己停止程序的地方（越界、空的 `optional` 的 `value()`）也一样，报的是运行时会打印的那句话。
 
 位置：标准库的检查和 `std::panic` 在运行时报告的位置是调用方的，比如 `main.kn:12:10: std::vector: index 5 is out of range, the size is 3`，`12:10` 是写 `v[i]` 的地方，不是库里检查的那一行。做法是这些函数多一个参数 `std::source_location at = std::source_location::current()`（§10），在每个调用处算，和 Rust 的 `#[track_caller]` 一样。程序自己的函数也可以这样接一个位置再传下去：`void must(bool ok, const char* why, std::source_location at = std::source_location::current()) { if (!ok) std::panic(why, at); }` 报的是 `must` 的调用方。传 `std::source_location{}` 不报位置。编译期执行时报错本来就指出调用的地方，消息里不再加位置，"in the call" 的注释里也不列这个参数。
+
+停止程序之前，标准库先把 `std::print` 攒着的标准输出写出去，再写错误信息，所以输出到文件或管道时，已经打印的内容排在错误之前，不会丢（§4.5）。C 的 `printf` 的缓冲不归 std 管：macOS 的 `abort` 会写出它，glibc 的不会。
 - 带位置的：`array`、`span`、`vector`、`string`、`string_view` 的 `[]`、`front`、`back`，`span` 的 `first`、`last`、`subspan`，`string`、`string_view` 的 `substr`、`insert`、`erase`、`remove_prefix`、`remove_suffix`、`pop_back`，`vector` 的 `pop_back`、`insert`、`erase`，`optional`、`expected` 的 `value()`，`unordered_map` 的 `at`，`std::panic`。
 - 不带位置的：调用空的 `std::function`。位置参数要写在参数包 `Args...` 后面，Kern 还不支持参数包后面再有参数（C++ 可以，因为这里的 `Args` 是类的模板参数，不用推导）。
 - 代价：-O2 下检查是内联的，位置只出现在越界的分支里，循环照样向量化，生成的代码不变。-O0 下每个调用多传一个参数；Kern 现在的调用约定里类对象都经内存传递，所以是一次 8 字节的拷贝加一个指针。编译时每个调用处要算一次位置，在调试版的编译器上，3000 个 `v[i]` 的函数从 0.63 秒变成 0.91 秒。

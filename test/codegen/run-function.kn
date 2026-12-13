@@ -19,7 +19,6 @@
 // CHECK-NEXT: 32 1
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 using Unary = int32_t(*)(int32_t);
 int32_t twice(int32_t x) { return 2 * x; }
@@ -38,41 +37,41 @@ int32_t main() {
   std::function<int32_t(int32_t)> f = twice;
   std::function<int32_t(int32_t)> g = adder(10);
   std::function<int32_t(int32_t)> h = Big{};
-  printf(c"%d %d %d\n", f(4), g(4), h(4));
+  std::println("{} {} {}", f(4), g(4), h(4));
   std::function<int32_t(int32_t)> e;
   std::function<int32_t(int32_t)> n = nullptr;
-  printf(c"%d %d %d %d\n", int32_t(bool(e)), int32_t(e == nullptr), int32_t(bool(n)), int32_t(bool(f)));
+  std::println("{} {} {} {}", int32_t(bool(e)), int32_t(e == nullptr), int32_t(bool(n)), int32_t(bool(f)));
   f.swap(h);
-  printf(c"%d %d\n", f(1), h(1));
+  std::println("{} {}", f(1), h(1));
   std::function<int32_t(int32_t)> c = f;
   f = nullptr;
-  printf(c"%d %d\n", c(0), int32_t(bool(f)));
+  std::println("{} {}", c(0), int32_t(bool(f)));
   int32_t total = 0;
   std::function<void(int32_t)> acc = [&total](int32_t x) { total += x; };
   acc(3); acc(4);
-  std::function<void()> m = [n = 0]() mutable { ++n; printf(c"call %d\n", n); };
+  std::function<void()> m = [n = 0]() mutable { ++n; std::println("call {}", n); };
   m(); m();
-  printf(c"%d\n", total);
+  std::println("{}", total);
   int32_t live = 0;
   {
     std::function<void()> a = Counted{&live};
     std::function<void()> b = a;
     std::function<void()> d = std::move(a);
-    printf(c"live %d\n", live);
+    std::println("live {}", live);
     b = d;
-    printf(c"live %d\n", live);
+    std::println("live {}", live);
   }
-  printf(c"live %d\n", live);
+  std::println("live {}", live);
   std::vector<std::function<int32_t(int32_t)>> fs;
   for (int32_t i = 0; i < 3; ++i) fs.push_back([i](int32_t x) { return x * 10 + i; });
-  for (auto& q : fs) printf(c"%d ", q(1));
-  printf(c"\n");
+  for (auto& q : fs) std::print("{} ", q(1));
+  std::println();
   std::function<int64_t(int32_t)> widen = twice;
-  printf(c"%d\n", int32_t(widen(21)));
+  std::println("{}", int32_t(widen(21)));
   // A null pointer to a function gives an empty one, as in C++.
   Unary none = nullptr;
   std::function<int32_t(int32_t)> empty_fp = none;
   // Kept inside: two words for the object, two pointers to functions.
-  printf(c"%d %d\n", int32_t(sizeof(std::function<int32_t(int32_t)>)), int32_t(empty_fp == nullptr));
+  std::println("{} {}", int32_t(sizeof(std::function<int32_t(int32_t)>)), int32_t(empty_fp == nullptr));
   return 0;
 }

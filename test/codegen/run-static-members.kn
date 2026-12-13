@@ -5,7 +5,6 @@
 // class made from it.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 class Counter {
 public:
@@ -53,15 +52,15 @@ int32_t main() {
   int32_t t = side(n).twice(5); // side(n) runs
   int32_t k = side(n).limit;    // and here
   auto g = [] { return Counter::limit * Counter::twice(2); };
-  printf(c"%d %d %d %d %d %d %d %d\n", c.value(), Counter::limit, f(1), t, k,
+  std::println("{} {} {} {} {} {} {} {}", c.value(), Counter::limit, f(1), t, k,
          n, g(), Counter::Helper{}.use());
   // CHECK: 5 3 1 10 3 2 12 6
-  printf(c"%d %d %d\n", Counter::pick(4), c.pick(true), Counter::secret());
+  std::println("{} {} {}", Counter::pick(4), c.pick(true), Counter::secret());
   // CHECK-NEXT: 4 3 42
 
   static_assert(Buf<int32_t, 4>::extent == 4);
   std::array<int32_t, Buf<int32_t, 3>::extent> a{};
-  printf(c"%d %d %d %d\n", int32_t(Buf<int32_t, 4>::extent),
+  std::println("{} {} {} {}", int32_t(Buf<int32_t, 4>::extent),
          Buf<int32_t, 2>::filled(9).first, Buf<int32_t, 2>::zero,
          int32_t(a.size()));
   // CHECK-NEXT: 4 9 0 3

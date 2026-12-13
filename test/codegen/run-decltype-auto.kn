@@ -2,7 +2,6 @@
 // as the operand of decltype (spec §4.7).
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct G { int32_t g = 10; };
 int32_t& ref_g(G& s) { return s.g; }
@@ -39,7 +38,7 @@ int32_t main() {
   pass(ref_g, s) += 1;
   auto r = [&a]() -> decltype(auto) { return (a); };
   r() += 1;
-  printf(c"%d %d %d %d\n", a, s.g, x, z);
+  std::println("{} {} {} {}", a, s.g, x, z);
   // CHECK: 8 21 1 2
 
   // A value of the type: "decltype(x){...}", "decltype(x)(y)".
@@ -51,8 +50,8 @@ int32_t main() {
   Color col = Color::Red;
   auto g = decltype(col)::Green;
   static_assert(std::is_same_v<decltype(zero), int64_t>);
-  printf(c"%lld %lld %d %d %d\n", zero, seven, q.x, q.y, g == Color::Green);
-  // CHECK-NEXT: 0 7 3 4 1
+  std::println("{} {} {} {} {}", zero, seven, q.x, q.y, g == Color::Green);
+  // CHECK-NEXT: 0 7 3 4 true
 
   // Each lambda has a type of its own. One that captures nothing can be
   // made without a value, and called.
@@ -61,7 +60,7 @@ int32_t main() {
   decltype([](int32_t v) { return v * 2; }) twice;
   auto copy = twice;
   decltype([](auto v) { return v + 1; }) next;
-  printf(c"%d %d %lld\n", twice(4), copy(1), next(int64_t(9)));
+  std::println("{} {} {}", twice(4), copy(1), next(int64_t(9)));
   // CHECK-NEXT: 8 2 10
   return 0;
 }

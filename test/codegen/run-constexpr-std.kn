@@ -20,7 +20,6 @@
 
 import std;
 
-extern "C" int32_t printf(const char* fmt, ...);
 
 // The primes below n, by the sieve of Eratosthenes.
 constexpr std::vector<int32_t> primes_below(int32_t n) {
@@ -209,25 +208,25 @@ constexpr bool optionals() {
 constexpr std::vector<int32_t> empty_vector;
 
 int32_t main() {
-    printf(c"%d %d %d %d\n", int32_t(prime_count), largest_prime,
+    std::println("{} {} {} {}", int32_t(prime_count), largest_prime,
            int32_t(primes_below(1000).size()), primes_below(1000).back());
     for (size_t i = 0; i < squares.size(); ++i) {
-        printf(i == 0 ? c"%d" : c" %d", squares[i]);
+        std::print("{}{}", i == 0 ? "" : " ", squares[i]);
     }
-    printf(c"\n");
+    std::println();
     std::array<int32_t, 5> now = smallest();
-    printf(c"%d %d %d %d %d | %d %d %d %d %d\n", lowest[0], lowest[1], lowest[2],
+    std::println("{} {} {} {} {} | {} {} {} {} {}", lowest[0], lowest[1], lowest[2],
            lowest[3], lowest[4], now[0], now[1], now[2], now[3], now[4]);
     for (const Entry& e : keyed) {
-        printf(c"%d:%d ", e.key, e.order);
+        std::print("{}:{} ", e.key, e.order);
     }
-    printf(c"| %d\n", int32_t(sorted_stably()));
+    std::println("| {}", int32_t(sorted_stably()));
     std::string again = reversed_words(sentence);
-    printf(c"[%s] [%s] %d %s %d %d\n", joined.c_str(), again.c_str(), int32_t(joined.size()),
+    std::println("[{}] [{}] {} {} {} {}", joined.c_str(), again.c_str(), int32_t(joined.size()),
            name.c_str(), int32_t(nothing.size()), int32_t(longest.size()));
-    printf(c"%d %d %d | %d %d %d\n", p1, p2, *p3, parsed("120"), parsed("12x"),
+    std::println("{} {} {} | {} {} {}", p1, p2, *p3, parsed("120"), parsed("12x"),
            parse("").error().size() == 5 ? 2 : 0);
-    printf(c"%d %d %d %d %d %d %d\n", list_sum(), digits_of_list(), int32_t(compares()),
+    std::println("{} {} {} {} {} {} {}", list_sum(), digits_of_list(), int32_t(compares()),
            int32_t(spans()), int32_t(optionals()), int32_t(empty_vector.empty()),
            squares[1] + int32_t(joined.size()) - 3);
     return 0;

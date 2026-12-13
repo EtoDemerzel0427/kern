@@ -1,14 +1,13 @@
 import std;
 import algo;
-extern "C" int32_t printf(const char* fmt, ...);
 
 int32_t main() {
     std::vector<int32_t> v = {1, 5, 9, 12};
     int32_t lo = 4;
-    printf(c"%d %d %d\n", algo::count_if(v, [lo](int32_t x) { return x > lo; }),
+    std::println("{} {} {}", algo::count_if(v, [lo](int32_t x) { return x > lo; }),
            algo::count_above(v, 8), algo::count_if(v, [](auto x) { return x % 2 == 0; }));
     auto s = algo::make_scaler(3);
-    printf(c"%d %lld %d\n", s(2), algo::make_scaler(int64_t(3))(int64_t(5)), algo::local_use());
-    printf(c"%d\n", algo::via_helper(int64_t(5)));
+    std::println("{} {} {}", s(2), algo::make_scaler(int64_t(3))(int64_t(5)), algo::local_use());
+    std::println("{}", algo::via_helper(int64_t(5)));
     return 0;
 }

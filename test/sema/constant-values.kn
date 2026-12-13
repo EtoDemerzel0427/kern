@@ -5,7 +5,6 @@
 // through a member is not const, so only its address is a constant.
 // RUN: not %kernc %s 2>&1 | FileCheck %s
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct Zeroing { int32_t v; constexpr Zeroing(int32_t x) : v(x) {} constexpr ~Zeroing() { v = 0; } };
 constexpr Zeroing fine{3};
@@ -24,7 +23,7 @@ struct Keeps {
 };
 constexpr Keeps keeps{};
 // CHECK-DAG: constant-values.kn:[[@LINE-1]]:1: error: the value of 'keeps' has to be a constant, and computing it allocates memory and does not free it
-struct Loud { int32_t v; ~Loud() { printf(c"bye\n"); } };
+struct Loud { int32_t v; ~Loud() { std::println("bye"); } };
 constexpr Loud loud{1};
 // CHECK-DAG: constant-values.kn:[[@LINE-1]]:1: error: the value of 'loud' has to be a constant, and destroying it while compiling calls 'Loud::~Loud', which is not constexpr
 

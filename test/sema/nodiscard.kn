@@ -7,7 +7,6 @@
 
 import std;
 
-extern "C" int32_t printf(const char* fmt, ...);
 
 enum class Err { Bad };
 struct [[nodiscard]] Status { int32_t code; };
@@ -74,6 +73,6 @@ int32_t main() {
     std::optional<int32_t> o = find(2);
     o = find(3);
     int32_t n = count() + b.get();
-    printf(c"%d %d %d\n", n, s.code, int32_t(chain(5).has_value()));
+    std::println("{} {} {}", n, s.code, int32_t(chain(5).has_value()));
     return 0;
 }

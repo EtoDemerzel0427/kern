@@ -23,15 +23,14 @@
 // CHECK-NEXT: -- end
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct Loud {
     int32_t v;
-    Loud(int32_t x) : v{x} { printf(c"make %d\n", x); }
-    Loud(const Loud& o) : v{o.v} { printf(c"copy %d\n", v); }
-    Loud(Loud&& o) : v{o.v} { printf(c"move %d\n", v); o.v = -1; }
-    Loud& operator=(const Loud& o) { v = o.v; printf(c"assign %d\n", v); return *this; }
-    ~Loud() { printf(c"gone %d\n", v); }
+    Loud(int32_t x) : v{x} { std::println("make {}", x); }
+    Loud(const Loud& o) : v{o.v} { std::println("copy {}", v); }
+    Loud(Loud&& o) : v{o.v} { std::println("move {}", v); o.v = -1; }
+    Loud& operator=(const Loud& o) { v = o.v; std::println("assign {}", v); return *this; }
+    ~Loud() { std::println("gone {}", v); }
 };
 
 std::optional<int32_t> get(bool ok) {
@@ -52,15 +51,15 @@ std::array<Loud, 2> pair_of(int32_t x) {
 }
 
 int32_t main() {
-    printf(c"%d\n", int32_t(build(false).has_value()));
-    printf(c"-- move\n");
+    std::println("{}", int32_t(build(false).has_value()));
+    std::println("-- move");
     {
         std::array<Loud, 2> p = pair_of(10);
         std::array<Loud, 2> q = std::move(p);
-        printf(c"%d %d\n", p[0].v, q[1].v);
-        printf(c"-- assign\n");
+        std::println("{} {}", p[0].v, q[1].v);
+        std::println("-- assign");
         p = q;
     }
-    printf(c"-- end\n");
+    std::println("-- end");
     return 0;
 }

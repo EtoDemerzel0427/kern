@@ -1,11 +1,10 @@
 import lib;
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 int32_t main() {
     lib::Holder h;
     const lib::Holder& c = h;
-    printf(c"%d %d %d %d %d %d %d %d\n", int32_t(sizeof(lib::Num)), h.get(), c.get(),
+    std::println("{} {} {} {} {} {} {} {}", int32_t(sizeof(lib::Num)), h.get(), c.get(),
            std::move(h).get(), lib::lift([](int32_t x) { return x * 2; }, 4),
            int32_t(sizeof(lib::Pair)), int32_t(lib::twice(5)),
            int32_t(sizeof(lib::Pair::rep)));

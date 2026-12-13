@@ -3392,12 +3392,34 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
             Site.Range);
       note(F->getNameLoc(), Site.Name + " is declared here");
     } else {
-      error(Site.Loc,
-            "no overload of " + Site.Name + " takes " +
-                llvm::Twine(Args.size()) +
-                (Args.size() == 1 ? " argument" : " arguments"),
-            Site.Range);
-      NoteCandidates(Usable);
+      // Templates left out (by a constraint, or for what their arguments
+      // are) may take this many: then the count is not what is wrong.
+      if (Site.Notes.empty())
+        error(Site.Loc,
+              "no overload of " + Site.Name + " takes " +
+                  llvm::Twine(Args.size()) +
+                  (Args.size() == 1 ? " argument" : " arguments"),
+              Site.Range);
+      else
+        error(Site.Loc, "no overload of " + Site.Name + " accepts these arguments",
+              Site.Range);
+      for (const FunctionDecl *F : Usable) {
+        size_t NumParams = F->getParams().size() - Site.MarkerParams;
+        size_t Needed = MinArgs(F);
+        std::string Count =
+            F->isVariadic() ? "at least " + std::to_string(Needed)
+            : Needed != NumParams
+                ? std::to_string(Needed) + " to " + std::to_string(NumParams)
+                : std::to_string(NumParams);
+        note(F->getNameLoc(),
+             "candidate: '" + describeFunction(F) + "': it takes " + Count +
+                 (Count == "1" ? " argument" : " arguments"));
+      }
+      for (const auto &[F, Why] : Refused)
+        note(F->getNameLoc(), "this member function is not a candidate: its "
+                              "constraint is not satisfied: " + Why);
+      for (const auto &[Loc, Message] : Site.Notes)
+        note(Loc, Message);
     }
     return CheckArgsOnly();
   }
@@ -3571,6 +3593,9 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
   // conversion, so that "v.push_back("text")" moves the string it makes.
   llvm::SmallVector<llvm::SmallVector<int, 4>, 4> Refs;
   llvm::SmallVector<llvm::SmallVector<int, 4>, 4> Ups;
+  // For each candidate that does not fit, the first argument that does
+  // not convert, for the notes: (parameter index, argument).
+  llvm::SmallVector<std::pair<size_t, Expr *>, 4> Misfits;
   for (FunctionDecl *F : Fitting) {
     llvm::SmallVector<int, 4> Rank, Ref, Up;
     bool Ok = true;
@@ -3598,11 +3623,13 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       Ref.push_back(ObjectRef());
       Up.push_back(0);
     }
+    size_t Misfit = 0;
     for (size_t I = 0; I != ArgParams(F) && Ok; ++I) {
       QualType Param = F->getParams()[I]->getType();
       Up.push_back(upcastDistance(Args[First + I], Param));
       Rank.push_back(conversionRank(Args[First + I], Param));
       Ok = Rank.back() >= 0;
+      Misfit = I;
       Ref.push_back(Rank.back() < 2 || !Param->isReference()
                         ? 0
                         : Param->isRValueReference() ? 1 : 2);
@@ -3618,11 +3645,36 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       Ranks.push_back(std::move(Rank));
       Refs.push_back(std::move(Ref));
       Ups.push_back(std::move(Up));
+    } else {
+      Misfits.push_back({Misfit, Args[First + Misfit]});
     }
   }
   if (Viable.empty()) {
+    // Each candidate with the argument it does not take, as clang says:
+    // "candidate: 'f(int32_t)': argument 1 has type 'Point', which does
+    // not convert to 'int32_t'".
     error(Site.Loc, Site.NoMatch, Site.Range);
-    NoteCandidates(Fitting);
+    for (size_t I = 0; I != Fitting.size(); ++I) {
+      const FunctionDecl *F = Fitting[I];
+      auto [Param, Arg] = Misfits[I];
+      size_t Shown = Param + 1 + (Site.HasObject && !Site.OperatorCall ? 0
+                                                                  : ObjectArgs(F));
+      std::string Given =
+          isIntegerLiteralForm(Arg) || !typeOf(Arg)
+              ? std::string("is an integer literal")
+              : "has type '" + toString(typeOf(Arg).withoutConst()) + "'";
+      note(F->getNameLoc(),
+           "candidate: '" + describeFunction(F) + "': " +
+               (Site.OperatorCall ? "operand " : "argument ") +
+               llvm::Twine(Shown).str() + " " + Given +
+               ", which does not convert to '" +
+               toString(F->getParams()[Param]->getType()) + "'");
+    }
+    for (const auto &[F, Why] : Refused)
+      note(F->getNameLoc(), "this member function is not a candidate: its "
+                            "constraint is not satisfied: " + Why);
+    for (const auto &[Loc, Message] : Site.Notes)
+      note(Loc, Message);
     return nullptr;
   }
   // The best candidate is at least as good as every other one on every

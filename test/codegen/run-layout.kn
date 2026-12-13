@@ -32,7 +32,6 @@
 // CHECK-NEXT: U14 24 16
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 int64_t off(const void* whole, const void* part) {
   return reinterpret_cast<int64_t>(part) - reinterpret_cast<int64_t>(whole);
 }
@@ -77,26 +76,26 @@ struct G13 : E { Arr a; };
 struct U14 { A2 a; int8_t c; };
 
 int32_t main() {
-  { B1 v{}; printf(c"B1 %d %d %d\n", int32_t(sizeof(B1)), int32_t(alignof(B1)), int32_t(off(&v, &v.z))); }
-  { B2 v{}; printf(c"B2 %d %d %d\n", int32_t(sizeof(B2)), int32_t(alignof(B2)), int32_t(off(&v, &v.z))); }
-  { B3 v{}; printf(c"B3 %d %d %d\n", int32_t(sizeof(B3)), int32_t(alignof(B3)), int32_t(off(&v, &v.z))); }
-  { B4 v{}; printf(c"B4 %d %d %d\n", int32_t(sizeof(B4)), int32_t(alignof(B4)), int32_t(off(&v, &v.z))); }
-  { F7 v{}; printf(c"F7 %d %d %d\n", int32_t(sizeof(F7)), int32_t(off(&v, &v.e)), int32_t(off(&v, &v.x))); }
-  { F8 v{}; printf(c"F8 %d %d %d\n", int32_t(sizeof(F8)), int32_t(off(&v, &v.e)), int32_t(off(&v, &v.x))); }
-  { P8 v{}; printf(c"P8 %d %d %d\n", int32_t(sizeof(P8)), int32_t(off(&v, &v.x)), int32_t(off(&v, static_cast<I*>(&v)))); }
-  { R8 v{}; printf(c"R8 %d %d %d %d %d\n", int32_t(sizeof(R8)), int32_t(off(&v, static_cast<Q8*>(&v))), int32_t(off(&v, &v.z)), int32_t(off(&v, static_cast<I*>(&v))), v.f()); }
-  { C9 v{}; printf(c"C9 %d %d %d\n", int32_t(sizeof(C9)), int32_t(off(&v, static_cast<D9*>(&v))), int32_t(off(&v, &v.c))); }
-  { N10 v{}; printf(c"N10 %d %d\n", int32_t(sizeof(N10)), int32_t(off(&v, &v.z))); }
-  { N11 v{}; printf(c"N11 %d %d %d\n", int32_t(sizeof(N11)), int32_t(off(&v, &v.e)), int32_t(off(&v, &v.z))); }
-  { S12 v{}; printf(c"S12 %d %d %d\n", int32_t(sizeof(S12)), int32_t(off(&v, static_cast<E*>(&v))), int32_t(off(&v, &v.w))); }
-  { Square v{}; printf(c"Square %d %d %d %d\n", int32_t(sizeof(Square)), int32_t(off(&v, static_cast<Data*>(&v))), int32_t(off(&v, static_cast<IShape*>(&v))), int32_t(off(&v, &v.s))); }
-  { V2 v{}; printf(c"V2 %d %d %d\n", int32_t(sizeof(V2)), int32_t(off(&v, static_cast<V1*>(&v))), int32_t(off(&v, static_cast<E*>(&v)))); }
-  { M v{}; printf(c"M %d %d %d\n", int32_t(sizeof(M)), int32_t(off(&v, static_cast<V2*>(&v))), int32_t(off(&v, static_cast<V1*>(&v)))); }
-  { Top v{}; printf(c"Top %d %d %d %d %d\n", int32_t(sizeof(Top)), int32_t(off(&v, static_cast<M*>(&v))), int32_t(off(&v, static_cast<V2*>(&v))), int32_t(off(&v, static_cast<V1*>(static_cast<V2*>(&v)))), int32_t(off(&v, &v.t))); }
-  { W2 v{}; printf(c"W2 %d %d %d %d %d\n", int32_t(sizeof(W2)), int32_t(off(&v, static_cast<W1*>(&v))), int32_t(off(&v, static_cast<I*>(&v))), int32_t(off(&v, &v.w)), v.f()); }
-  { Dia v{}; printf(c"Dia %d %d %d %d\n", int32_t(sizeof(Dia)), int32_t(off(&v, static_cast<Dia2*>(&v))), int32_t(off(&v, static_cast<A1*>(&v))), int32_t(off(&v, &v.r))); }
-  { EV2 v{}; printf(c"EV2 %d %d %d %d\n", int32_t(sizeof(EV2)), int32_t(off(&v, static_cast<E2*>(&v))), int32_t(off(&v, static_cast<E*>(static_cast<EV*>(&v)))), int32_t(off(&v, &v.d))); }
-  { G13 v{}; printf(c"G13 %d %d\n", int32_t(sizeof(G13)), int32_t(off(&v, &v.a))); }
-  { U14 v{}; printf(c"U14 %d %d\n", int32_t(sizeof(U14)), int32_t(off(&v, &v.c))); }
+  { B1 v{}; std::println("B1 {} {} {}", int32_t(sizeof(B1)), int32_t(alignof(B1)), int32_t(off(&v, &v.z))); }
+  { B2 v{}; std::println("B2 {} {} {}", int32_t(sizeof(B2)), int32_t(alignof(B2)), int32_t(off(&v, &v.z))); }
+  { B3 v{}; std::println("B3 {} {} {}", int32_t(sizeof(B3)), int32_t(alignof(B3)), int32_t(off(&v, &v.z))); }
+  { B4 v{}; std::println("B4 {} {} {}", int32_t(sizeof(B4)), int32_t(alignof(B4)), int32_t(off(&v, &v.z))); }
+  { F7 v{}; std::println("F7 {} {} {}", int32_t(sizeof(F7)), int32_t(off(&v, &v.e)), int32_t(off(&v, &v.x))); }
+  { F8 v{}; std::println("F8 {} {} {}", int32_t(sizeof(F8)), int32_t(off(&v, &v.e)), int32_t(off(&v, &v.x))); }
+  { P8 v{}; std::println("P8 {} {} {}", int32_t(sizeof(P8)), int32_t(off(&v, &v.x)), int32_t(off(&v, static_cast<I*>(&v)))); }
+  { R8 v{}; std::println("R8 {} {} {} {} {}", int32_t(sizeof(R8)), int32_t(off(&v, static_cast<Q8*>(&v))), int32_t(off(&v, &v.z)), int32_t(off(&v, static_cast<I*>(&v))), v.f()); }
+  { C9 v{}; std::println("C9 {} {} {}", int32_t(sizeof(C9)), int32_t(off(&v, static_cast<D9*>(&v))), int32_t(off(&v, &v.c))); }
+  { N10 v{}; std::println("N10 {} {}", int32_t(sizeof(N10)), int32_t(off(&v, &v.z))); }
+  { N11 v{}; std::println("N11 {} {} {}", int32_t(sizeof(N11)), int32_t(off(&v, &v.e)), int32_t(off(&v, &v.z))); }
+  { S12 v{}; std::println("S12 {} {} {}", int32_t(sizeof(S12)), int32_t(off(&v, static_cast<E*>(&v))), int32_t(off(&v, &v.w))); }
+  { Square v{}; std::println("Square {} {} {} {}", int32_t(sizeof(Square)), int32_t(off(&v, static_cast<Data*>(&v))), int32_t(off(&v, static_cast<IShape*>(&v))), int32_t(off(&v, &v.s))); }
+  { V2 v{}; std::println("V2 {} {} {}", int32_t(sizeof(V2)), int32_t(off(&v, static_cast<V1*>(&v))), int32_t(off(&v, static_cast<E*>(&v)))); }
+  { M v{}; std::println("M {} {} {}", int32_t(sizeof(M)), int32_t(off(&v, static_cast<V2*>(&v))), int32_t(off(&v, static_cast<V1*>(&v)))); }
+  { Top v{}; std::println("Top {} {} {} {} {}", int32_t(sizeof(Top)), int32_t(off(&v, static_cast<M*>(&v))), int32_t(off(&v, static_cast<V2*>(&v))), int32_t(off(&v, static_cast<V1*>(static_cast<V2*>(&v)))), int32_t(off(&v, &v.t))); }
+  { W2 v{}; std::println("W2 {} {} {} {} {}", int32_t(sizeof(W2)), int32_t(off(&v, static_cast<W1*>(&v))), int32_t(off(&v, static_cast<I*>(&v))), int32_t(off(&v, &v.w)), v.f()); }
+  { Dia v{}; std::println("Dia {} {} {} {}", int32_t(sizeof(Dia)), int32_t(off(&v, static_cast<Dia2*>(&v))), int32_t(off(&v, static_cast<A1*>(&v))), int32_t(off(&v, &v.r))); }
+  { EV2 v{}; std::println("EV2 {} {} {} {}", int32_t(sizeof(EV2)), int32_t(off(&v, static_cast<E2*>(&v))), int32_t(off(&v, static_cast<E*>(static_cast<EV*>(&v)))), int32_t(off(&v, &v.d))); }
+  { G13 v{}; std::println("G13 {} {}", int32_t(sizeof(G13)), int32_t(off(&v, &v.a))); }
+  { U14 v{}; std::println("U14 {} {}", int32_t(sizeof(U14)), int32_t(off(&v, &v.c))); }
   return 0;
 }

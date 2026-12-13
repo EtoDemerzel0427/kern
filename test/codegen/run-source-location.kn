@@ -5,9 +5,9 @@
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
+
 using SL = std::source_location;
-void put(const char* tag, SL l) { printf(c"%s %u:%u %s\n", tag, l.line(), l.column(), l.function_name()); }
+void put(const char* tag, SL l) { std::println("{} {}:{} {}", tag, l.line(), l.column(), l.function_name()); }
 constexpr SL at(SL l = SL::current()) { return l; }
 SL outer(SL l = at()) { return l; }
 SL inner() { return at(); }
@@ -81,10 +81,10 @@ int32_t main() {
     put(c"box-method", bx.where());
     put(c"namespace", at_namespace);
     constexpr uint32_t k = branch();
-    printf(c"consteval-branch %u %u\n", k, branch());
+    std::println("consteval-branch {} {}", k, branch());
     SL none;
-    printf(c"empty [%s] [%s] %u %u\n", none.file_name(), none.function_name(), none.line(), none.column());
-    printf(c"file %d\n", static_cast<int32_t>(std::string_view{SL::current().file_name()}.ends_with(c"run-source-location.kn")));
+    std::println("empty [{}] [{}] {} {}", none.file_name(), none.function_name(), none.line(), none.column());
+    std::println("file {}", static_cast<int32_t>(std::string_view{SL::current().file_name()}.ends_with(c"run-source-location.kn")));
     return 0;
 }
 

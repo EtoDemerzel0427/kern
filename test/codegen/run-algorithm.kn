@@ -4,12 +4,11 @@
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 struct Person { int32_t age; int32_t id; };
 struct Item { int32_t key; int32_t pos; };
 void show(const std::vector<int32_t>& v) {
-  for (int32_t x : v) printf(c"%d ", x);
-  printf(c"\n");
+  for (int32_t x : v) std::print("{} ", x);
+  std::println();
 }
 bool sorted(const std::vector<int32_t>& v) {
   for (size_t i = 1; i < v.size(); ++i)
@@ -42,23 +41,23 @@ int32_t main() {
   std::sort(v, [](const auto& a, const auto& b) { return a > b; });
   show(v);
   // CHECK-NEXT: 2 1 0 1 1
-  printf(c"%d %d %d %d %d\n", int32_t(std::count(v, 3)),
+  std::println("{} {} {} {} {}", int32_t(std::count(v, 3)),
          int32_t(std::any_of(v, [](int32_t x) { return x > 8; })),
          int32_t(std::all_of(v, [](int32_t x) { return x > 1; })),
          int32_t(std::none_of(v, [](int32_t x) { return x > 9; })),
          int32_t(std::contains(v, 9)));
   // CHECK-NEXT: 2 9 1 4 10
   int32_t* f = std::find(v, 7);
-  printf(c"%d %d %d %d %d\n", int32_t(f - v.begin()), *std::max_element(v),
+  std::println("{} {} {} {} {}", int32_t(f - v.begin()), *std::max_element(v),
          *std::min_element(v), int32_t(std::count_if(v, [](int32_t x) { return x % 2 == 0; })),
          int32_t(std::find_if(v, [](int32_t x) { return x > 100; }) - v.begin()));
   // CHECK-NEXT: 2 4 0 1
   std::sort(v);
-  printf(c"%d %d %d %d\n", int32_t(std::lower_bound(v, 3) - v.begin()),
+  std::println("{} {} {} {}", int32_t(std::lower_bound(v, 3) - v.begin()),
          int32_t(std::upper_bound(v, 3) - v.begin()),
          int32_t(std::binary_search(v, 10)), int32_t(std::binary_search(v, 9)));
   // CHECK-NEXT: 48 3 9
-  printf(c"%d %d %d\n", std::fold_left(v, 0, [](int32_t a, int32_t b) { return a + b; }),
+  std::println("{} {} {}", std::fold_left(v, 0, [](int32_t a, int32_t b) { return a + b; }),
          std::min(3, 4), std::max(3, 9));
   // CHECK-NEXT: 9 8 7 6 5 4 3 3 2 1
   std::reverse(v);
@@ -69,20 +68,20 @@ int32_t main() {
   show(v);
   // CHECK-NEXT: 0 0 0
   std::fill(std::span<int32_t>{v.data(), 3}, 0);
-  printf(c"%d %d %d\n", v[0], v[1], v[2]);
+  std::println("{} {} {}", v[0], v[1], v[2]);
   // CHECK-NEXT: 1 0
   std::vector<int32_t> same = {9, 8, 7};
-  printf(c"%d %d\n", int32_t(std::equal(std::span<int32_t>{same.data(), 3}, same)),
+  std::println("{} {}", int32_t(std::equal(std::span<int32_t>{same.data(), 3}, same)),
          int32_t(std::equal(same, v)));
 
   // A comparison and a projection; stable keeps the order of equal ages.
   // CHECK-NEXT: 10:5 20:2 20:4 30:1 30:3
   std::vector<Person> ps = {{30, 1}, {20, 2}, {30, 3}, {20, 4}, {10, 5}};
   std::stable_sort(ps, std::less{}, [](const Person& p) { return p.age; });
-  for (const auto& p : ps) printf(c"%d:%d ", p.age, p.id);
-  printf(c"\n");
+  for (const auto& p : ps) std::print("{}:{} ", p.age, p.id);
+  std::println();
   // CHECK-NEXT: 5 1
-  printf(c"%d %d\n", std::max_element(ps, std::less{}, [](const Person& p) { return p.id; })->id,
+  std::println("{} {}", std::max_element(ps, std::less{}, [](const Person& p) { return p.id; })->id,
          std::min_element(ps, [](const Person& a, const Person& b) { return a.id < b.id; })->id);
 
   // Every pattern, every size around the thresholds, both sorts, the
@@ -109,13 +108,13 @@ int32_t main() {
     ok = ok && (items[i - 1].key < items[i].key ||
                 (items[i - 1].key == items[i].key && items[i - 1].pos < items[i].pos));
   // CHECK-NEXT: ok 1
-  printf(c"ok %d\n", int32_t(ok));
+  std::println("ok {}", int32_t(ok));
 
   // Elements that own memory are moved, never lost or doubled.
   // CHECK-NEXT: apple kiwi pear
   std::vector<std::string> words = {"pear", "apple", "kiwi"};
   std::sort(words);
-  for (const auto& w : words) printf(c"%s ", w.c_str());
-  printf(c"\n");
+  for (const auto& w : words) std::print("{} ", w.c_str());
+  std::println();
   return 0;
 }

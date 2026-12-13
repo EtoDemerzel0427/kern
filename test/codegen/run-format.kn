@@ -5,8 +5,6 @@
 
 import std;
 
-extern "C" int32_t printf(const char* fmt, ...);
-
 // Formatting while compiling.
 static_assert(std::format("{:>5}|{:#x}|{}|{:^7}", 42, 255, true, "ab") == "   42|0xff|true|  ab   ");
 static_assert(std::format("{0}-{0}-{1:+}", std::string_view("kern"), 3) == "kern-kern-+3");
@@ -103,13 +101,12 @@ int32_t main() {
     std::println("[{:s}]", std::string("owned"));
     // CHECK-NEXT:[owned]
 
-    // print and printf write to the same stdout, in order.
-    printf(c"a\n");
+    // print and println, and the text of a format as an argument.
+    std::print("a");
     std::print("b{}", 1);
-    printf(c"c\n");
+    std::println("c");
     std::println("{}", std::format("{:*^9}", "mid"));
-    // CHECK-NEXT:a
-    // CHECK-NEXT:b1c
+    // CHECK-NEXT:ab1c
     // CHECK-NEXT:***mid***
 
     // A long line and arguments of every kind at once.

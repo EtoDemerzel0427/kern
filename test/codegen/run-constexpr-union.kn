@@ -10,7 +10,6 @@
 
 import std;
 
-extern "C" int32_t printf(const char *, ...);
 
 union Number {
   int32_t i;
@@ -122,15 +121,15 @@ int32_t main() {
   static_assert(T1.s.p.y == 4 && T2.s.tag == 'x');
   constexpr int32_t S = switching();
   constexpr int32_t O = optional();
-  printf(c"%d %d %d\n", N1.i, S, O);
-  printf(c"%d %d %d\n", N1.i, switching(), optional());
-  printf(c"%d %d,%d %lld %c %lld\n", int32_t(T1.isPair), T1.s.p.x, T1.s.p.y,
+  std::println("{} {} {}", N1.i, S, O);
+  std::println("{} {} {}", N1.i, switching(), optional());
+  std::println("{} {},{} {} {:c} {}", int32_t(T1.isPair), T1.s.p.x, T1.s.p.y,
          T1.after, T2.s.tag, T2.after);
-  printf(c"%c %d %zu\n", Both[0].s.tag, Both[1].s.p.y, sizeof(Tagged));
+  std::println("{:c} {} {}", Both[0].s.tag, Both[1].s.p.y, sizeof(Tagged));
   constexpr int32_t F = fromNothing();
   Raw copy = R0;
   copy.i = 2;
-  printf(c"%d %d %d %d %d\n", L0.get(), L1.get(), F, fromNothing(), copy.i);
+  std::println("{} {} {} {} {}", L0.get(), L1.get(), F, fromNothing(), copy.i);
   return 0;
 }
 // CHECK:      42 6 -43

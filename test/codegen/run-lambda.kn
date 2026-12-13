@@ -14,12 +14,11 @@
 // CHECK-NEXT: 8
 // CHECK-NEXT: 15
 // CHECK-NEXT: 16 345
-// CHECK-NEXT: -6 1
+// CHECK-NEXT: -6 true
 // CHECK-NEXT: -1 0 1
 // CHECK-NEXT: 12
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 template <typename F>
 int32_t apply(F f, int32_t v) { return f(v); }
@@ -44,46 +43,46 @@ enum class Color : uint8_t { Red, Green };
 int32_t main() {
     int32_t base = 5;
     auto add = [base](int32_t x) { return x + base; };
-    printf(c"%d\n", add(1));
+    std::println("{}", add(1));
     int32_t total = 0;
     auto acc = [&total](int32_t x) { total += x; };
     acc(3);
     acc(4);
-    printf(c"%d\n", total);
+    std::println("{}", total);
     auto all = [&] { total += base; return total; };
-    printf(c"%d\n", all());
+    std::println("{}", all());
     // [=] copies when the lambda is made.
     std::string s = "hello";
     auto len = [=] { return s.size(); };
     s = "x";
-    printf(c"%zu\n", len());
-    printf(c"%d\n", apply([base](int32_t v) { return v * base; }, 3));
+    std::println("{}", len());
+    std::println("{}", apply([base](int32_t v) { return v * base; }, 3));
     // mutable: the lambda's own copy changes, the variable does not.
     int32_t c = 0;
     auto count = [c]() mutable { return ++c; };
     count();
-    printf(c"%d %d\n", count(), c);
+    std::println("{} {}", count(), c);
     // Init captures: a move-only object moved in, a reference.
     auto moved = [p = std::make_unique<int32_t>(42)] { return *p; };
-    printf(c"%d\n", moved());
+    std::println("{}", moved());
     std::vector<int32_t> v = {1, 2};
     auto push = [&w = v](int32_t x) { w.push_back(x); };
     push(3);
-    printf(c"%zu\n", v.size());
+    std::println("{}", v.size());
     // An inner lambda captures what the outer one captured.
     auto outer = [&](int32_t a) { return [&, a](int32_t b) { return a + b + base; }; };
-    printf(c"%d\n", outer(1)(2));
+    std::println("{}", outer(1)(2));
     Counter k;
-    printf(c"%d\n", k.bump(5));
+    std::println("{}", k.bump(5));
     auto f = k.adder();
     k.bump(100);
-    printf(c"%d %d\n", f(1), k.nested());
+    std::println("{} {}", f(1), k.nested());
     // constexpr variables of built-in types are used without a capture.
     constexpr int32_t N = -3;
     constexpr Color C = Color::Green;
     auto cn = [] { return N * 2; };
     auto cc = [] { return C == Color::Green; };
-    printf(c"%d %d\n", cn(), cc());
+    std::println("{} {}", cn(), cc());
     // Several returns of the same type.
     auto sign = [](int32_t x) {
         if (x < 0)
@@ -92,8 +91,8 @@ int32_t main() {
             return 0;
         return 1;
     };
-    printf(c"%d %d %d\n", sign(-7), sign(0), sign(7));
+    std::println("{} {} {}", sign(-7), sign(0), sign(7));
     auto explicit_ret = [](int32_t x) -> int64_t { return int64_t(x) * 3; };
-    printf(c"%lld\n", explicit_ret(4));
+    std::println("{}", explicit_ret(4));
     return 0;
 }

@@ -11,7 +11,6 @@
 // RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 // Records what runs, in order, as digits.
 struct Log {
@@ -152,9 +151,9 @@ static_assert(nested() == 221);
 static_assert(heap() == 7200);
 
 int32_t main() {
-  printf(c"%d %d %d %d %lld %d %d\n", diamond(), overrider(),
+  std::println("{} {} {} {} {} {} {}", diamond(), overrider(),
          int32_t(covariant()), copied(), order(), nested(), heap());
-  printf(c"%lld\n", destroying());
+  std::println("{}", destroying());
   return 0;
 }
 // CHECK:      11209 411 1 4259 12346789 221 7200

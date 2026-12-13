@@ -1,0 +1,122 @@
+// Standard output and standard error, written by std itself (spec §4.5):
+// std::print and std::println put text here, and it goes to the system
+// with write. C's stdio is not used; printf has a buffer of its own, and
+// the order of the two in one program is not kept (as in Rust).
+//
+// Standard output:
+// - To a terminal, each call is written at once, so that a prompt with
+//   no newline shows without a flush, and a line shows when it is done.
+// - To a pipe or a file, text is kept in a 4 KB buffer and written when
+//   it is full, when the program ends (atexit), when the library stops
+//   the program (before the message, so the output comes first), and on
+//   std::stdout.flush().
+// - The text of one call is made first, in the call's own buffer, and
+//   then put in whole under a lock: calls from several threads do not
+//   mix, and no lock is held while values are formatted.
+// Standard error is written at once, one write for each call.
+//
+// The stream is never destroyed: after the flush at exit, what is still
+// printed (by destructors that run later) is written at once.
+
+extern "C" int32_t isatty(int32_t fd);
+using exit_fn_ = void();
+extern "C" int32_t atexit(exit_fn_* f);
+// pthread_mutex_t is 64 bytes on Darwin, 40 on glibc; 64 hold either.
+extern "C" int32_t pthread_mutex_init(uint64_t* mutex, const uint8_t* attr);
+extern "C" int32_t pthread_mutex_lock(uint64_t* mutex);
+extern "C" int32_t pthread_mutex_unlock(uint64_t* mutex);
+
+/// All of text to fd. A failed write ends it, as in C's stdio: the rest
+/// is lost.
+void write_all_(int32_t fd, const char* text, size_t size) {
+    while (size != 0) {
+        int64_t n = write(fd, text, size);
+        if (n <= 0) {
+            return;
+        }
+        text += size_t(n);
+        size -= size_t(n);
+    }
+}
+
+/// Standard output's buffer. Made the first time it is used.
+class stdout_stream_ {
+    array<uint64_t, 8> mutex_{};
+    array<char, 4096> buffer_{};
+    size_t used_ = 0;
+    /// Each call is written at once: to a terminal, and after the exit.
+    bool direct_ = false;
+
+    void write_buffer() {
+        write_all_(1, buffer_.data(), used_);
+        used_ = 0;
+    }
+
+  public:
+    stdout_stream_() {
+        pthread_mutex_init(mutex_.data(), nullptr);
+        direct_ = isatty(1) != 0;
+        stdout_stream_made_ = this;
+        atexit([]() { stdout_stream_made_->finish(); });
+    }
+
+    /// The whole text of one call.
+    void put(const char* text, size_t size) {
+        pthread_mutex_lock(mutex_.data());
+        if (direct_) {
+            write_all_(1, text, size);
+        } else {
+            if (size > 4096 - used_) {
+                write_buffer();
+            }
+            if (size >= 4096) {
+                write_all_(1, text, size);
+            } else {
+                for (size_t i = 0; i != size; i += 1) {
+                    buffer_.unchecked(used_ + i) = text[i];
+                }
+                used_ += size;
+            }
+        }
+        pthread_mutex_unlock(mutex_.data());
+    }
+
+    void flush() {
+        pthread_mutex_lock(mutex_.data());
+        write_buffer();
+        pthread_mutex_unlock(mutex_.data());
+    }
+
+    /// At the exit: what is kept goes out, and from now on each call.
+    void finish() {
+        pthread_mutex_lock(mutex_.data());
+        write_buffer();
+        direct_ = true;
+        pthread_mutex_unlock(mutex_.data());
+    }
+};
+
+/// The stream once it is made, for the library to flush before it stops
+/// the program; null while nothing has been printed.
+constinit stdout_stream_* stdout_stream_made_ = nullptr;
+
+stdout_stream_& standard_output_() {
+    static stdout_stream_ stream{};
+    return stream;
+}
+
+/// Before the library stops the program: what was printed comes first.
+void flush_before_stop_() {
+    if (stdout_stream_made_ != nullptr) {
+        stdout_stream_made_->flush();
+    }
+}
+
+/// std::stdout and std::stderr: where print writes. Not C's FILE*.
+export struct stdout_t {
+    /// Writes what is kept in the buffer.
+    void flush() const { standard_output_().flush(); }
+};
+export struct stderr_t {};
+export constexpr stdout_t stdout{};
+export constexpr stderr_t stderr{};

@@ -40,16 +40,16 @@
 
 import std;
 
-extern "C" int32_t printf(const char* fmt, ...);
+
 
 struct Res {
     int32_t id;
-    Res(int32_t id) : id{id} { printf(c"  make %d\n", id); }
-    Res(const Res& o) : id{o.id + 100} { printf(c"  copy %d\n", o.id); }
-    Res(Res&& o) : id{o.id + 1000} { printf(c"  move %d\n", o.id); o.id = 0; }
-    ~Res() { printf(c"  drop %d\n", id); }
-    Res& operator=(const Res& o) { printf(c"  assign %d = %d\n", id, o.id); id = o.id; return *this; }
-    Res& operator=(Res&& o) { printf(c"  move-assign %d = %d\n", id, o.id); id = o.id; o.id = 0; return *this; }
+    Res(int32_t id) : id{id} { std::println("  make {}", id); }
+    Res(const Res& o) : id{o.id + 100} { std::println("  copy {}", o.id); }
+    Res(Res&& o) : id{o.id + 1000} { std::println("  move {}", o.id); o.id = 0; }
+    ~Res() { std::println("  drop {}", id); }
+    Res& operator=(const Res& o) { std::println("  assign {} = {}", id, o.id); id = o.id; return *this; }
+    Res& operator=(Res&& o) { std::println("  move-assign {} = {}", id, o.id); id = o.id; o.id = 0; return *this; }
     bool operator==(const Res& o) const { return id == o.id; }
 };
 
@@ -67,24 +67,24 @@ std::optional<uint8_t> small() { return 200; }
 void optionals() {
     std::optional<int32_t> none;
     std::optional<int32_t> five = 5;
-    printf(c"%d %d %d %d\n", int32_t(none.has_value()), int32_t(bool(five)),
+    std::println("{} {} {} {}", int32_t(none.has_value()), int32_t(bool(five)),
            *five, none.value_or(-1));
     none = five;
     *none += 1;
-    printf(c"%d %d %d\n", none.value(), int32_t(none == five),
+    std::println("{} {} {}", none.value(), int32_t(none == five),
            int32_t(none == std::optional<int32_t>{6}));
     none.reset();
-    printf(c"%d %d\n", int32_t(none == five), int32_t(none == std::optional<int32_t>{}));
-    if (!none) { printf(c"empty\n"); }
+    std::println("{} {}", int32_t(none == five), int32_t(none == std::optional<int32_t>{}));
+    if (!none) { std::println("empty"); }
 
     std::optional<Point> p = origin(true);
-    if (p) { printf(c"%d %d\n", p->x, (*p).y); }
+    if (p) { std::println("{} {}", p->x, (*p).y); }
     p->x = 9;
     const std::optional<Point> cp = p;
-    printf(c"%d %d %d\n", cp->x, cp.value().y, int32_t(small().value()));
-    printf(c"%d\n", int32_t(origin(false).has_value()));
+    std::println("{} {} {}", cp->x, cp.value().y, int32_t(small().value()));
+    std::println("{}", int32_t(origin(false).has_value()));
 
-    printf(c"optional<Res>\n");
+    std::println("optional<Res>");
     std::optional<Res> a = Res{1};
     std::optional<Res> b;
     b = a;
@@ -92,7 +92,7 @@ void optionals() {
     b = c;
     c = std::optional<Res>{};
     b = std::move(c);
-    printf(c" end %d %d %d\n", int32_t(a.has_value()), int32_t(b.has_value()),
+    std::println(" end {} {} {}", int32_t(a.has_value()), int32_t(b.has_value()),
            int32_t(c.has_value()));
 }
 
@@ -106,20 +106,20 @@ std::expected<Res, Why> make(int32_t id) {
 }
 
 void expecteds() {
-    printf(c"expected<Res, Why>\n");
+    std::println("expected<Res, Why>");
     std::expected<Res, Why> a = make(1);
     std::expected<Res, Why> bad = make(0);
-    printf(c" %d %d %d %d\n", a->id, int32_t(bad.has_value()),
+    std::println(" {} {} {} {}", a->id, int32_t(bad.has_value()),
            int32_t(bad.error() == Why::Empty), int32_t(a == bad));
     std::expected<Res, Why> b = a;
-    printf(c" %d\n", int32_t(a == b));
+    std::println(" {}", int32_t(a == b));
     b = bad;
     bad = std::move(a);
-    printf(c" %d %d %d\n", int32_t(bool(b)), bad.value().id, int32_t(b == bad));
+    std::println(" {} {} {}", int32_t(bool(b)), bad.value().id, int32_t(b == bad));
     std::expected<int32_t, Why> n = 7;
     std::expected<int32_t, Why> e = std::unexpected<Why>{Why::Bad};
-    printf(c" %d %d %d\n", n.value_or(0), e.value_or(-1), int32_t(e.error()));
-    printf(c" sizes %d %d %d\n", int32_t(sizeof(std::optional<int32_t>)),
+    std::println(" {} {} {}", n.value_or(0), e.value_or(-1), int32_t(e.error()));
+    std::println(" sizes {} {} {}", int32_t(sizeof(std::optional<int32_t>)),
            int32_t(sizeof(std::optional<char>)),
            int32_t(sizeof(std::expected<int64_t, char>)));
 }

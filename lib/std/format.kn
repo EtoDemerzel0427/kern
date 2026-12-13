@@ -19,8 +19,9 @@
 // The code that walks the format string is then the same for every list
 // of argument types, as in libc++ and libstdc++, not made again for each.
 // The text goes through a 256-byte buffer, handed on when it is full: a
-// result of up to 256 bytes goes into the string in one piece, and
-// print makes no string at all.
+// result of up to 256 bytes goes into the string in one piece, and a
+// print call that short makes no string at all. print and println write
+// to std's own standard output (io.kn).
 //
 // Kern has no exceptions: a mistake found while the program runs (a width
 // or precision from an argument that is out of range, the value of a 'c'
@@ -42,8 +43,6 @@
 //   the debug format '?' is not there yet. Wide characters, grapheme
 //   clusters and '?' come in a later step.
 
-extern "C" int32_t printf(const char* fmt, ...);
-extern "C" int32_t putchar(int32_t c);
 
 //===--- Errors -------------------------------------------------------------===//
 
@@ -457,31 +456,23 @@ class string_output_ : public format_output_ {
     }
 };
 
-/// Standard output, through C's stdout so that the order with printf is
-/// kept: printf("%.*s") for the text, putchar for a '\0' in it.
-class stdout_output_ : public format_output_ {
+/// The text of one print call: kept in the object, and in a string when
+/// it is longer than the buffer. The stream takes it whole (io.kn).
+class call_output_ : public format_output_ {
+    string spill_;
+
   public:
-    constexpr void flush() override {
-        const char* p = buffer.data();
-        const char* end = p + used;
-        while (p != end) {
-            const char* q = p;
-            while (q != end && *q != '\0') {
-                q += 1;
-            }
-            if (q != p) {
-                printf(c"%.*s", int32_t(q - p), p);
-            }
-            if (q != end) {
-                putchar(0);
-                q += 1;
-            }
-            p = q;
-        }
+    void flush() override {
+        spill_.append(string_view(buffer.data(), used));
     }
-    void finish() {
+    /// The whole text.
+    string_view text() {
+        if (spill_.empty()) {
+            return string_view(buffer.data(), used);
+        }
         flush();
         used = 0;
+        return spill_;
     }
 };
 
@@ -1131,28 +1122,79 @@ constexpr string format(format_string<Args...> fmt, Args&&... args) {
     return vformat(fmt.get(), store.get(), fmt.where);
 }
 
-export void vprint(string_view fmt, format_args args,
-                   source_location at = source_location::current()) {
-    stdout_output_ sink{};
+/// The text of a print call, with a newline after it for println.
+void print_text_(call_output_& sink, string_view fmt, format_args args,
+                 source_location at, bool newline) {
     format_context ctx{sink, args, at};
     vformat_into(ctx, fmt);
-    sink.finish();
+    if (newline) {
+        ctx.put('\n');
+    }
+}
+
+void vprint_to_(int32_t fd, string_view fmt, format_args args,
+                source_location at, bool newline) {
+    call_output_ sink{};
+    print_text_(sink, fmt, args, at, newline);
+    string_view text = sink.text();
+    if (fd == 1) {
+        standard_output_().put(text.data(), text.size());
+    } else {
+        write_all_(fd, text.data(), text.size());
+    }
+}
+
+export void vprint(string_view fmt, format_args args,
+                   source_location at = source_location::current()) {
+    vprint_to_(1, fmt, args, at, false);
+}
+export void vprint(stdout_t, string_view fmt, format_args args,
+                   source_location at = source_location::current()) {
+    vprint_to_(1, fmt, args, at, false);
+}
+export void vprint(stderr_t, string_view fmt, format_args args,
+                   source_location at = source_location::current()) {
+    vprint_to_(2, fmt, args, at, false);
 }
 
 export template <typename... Args>
     requires (formattable<Args> && ...)
 void print(format_string<Args...> fmt, Args&&... args) {
     auto store = make_format_args(args...);
-    vprint(fmt.get(), store.get(), fmt.where);
+    vprint_to_(1, fmt.get(), store.get(), fmt.where, false);
+}
+export template <typename... Args>
+    requires (formattable<Args> && ...)
+void print(stdout_t, format_string<Args...> fmt, Args&&... args) {
+    auto store = make_format_args(args...);
+    vprint_to_(1, fmt.get(), store.get(), fmt.where, false);
+}
+export template <typename... Args>
+    requires (formattable<Args> && ...)
+void print(stderr_t, format_string<Args...> fmt, Args&&... args) {
+    auto store = make_format_args(args...);
+    vprint_to_(2, fmt.get(), store.get(), fmt.where, false);
 }
 
 export template <typename... Args>
     requires (formattable<Args> && ...)
 void println(format_string<Args...> fmt, Args&&... args) {
     auto store = make_format_args(args...);
-    stdout_output_ sink{};
-    format_context ctx{sink, store.get(), fmt.where};
-    vformat_into(ctx, fmt.get());
-    ctx.put('\n');
-    sink.finish();
+    vprint_to_(1, fmt.get(), store.get(), fmt.where, true);
 }
+export template <typename... Args>
+    requires (formattable<Args> && ...)
+void println(stdout_t, format_string<Args...> fmt, Args&&... args) {
+    auto store = make_format_args(args...);
+    vprint_to_(1, fmt.get(), store.get(), fmt.where, true);
+}
+export template <typename... Args>
+    requires (formattable<Args> && ...)
+void println(stderr_t, format_string<Args...> fmt, Args&&... args) {
+    auto store = make_format_args(args...);
+    vprint_to_(2, fmt.get(), store.get(), fmt.where, true);
+}
+/// An empty line (C++26).
+export void println() { standard_output_().put(c"\n", 1); }
+export void println(stdout_t) { standard_output_().put(c"\n", 1); }
+export void println(stderr_t) { write_all_(2, c"\n", 1); }

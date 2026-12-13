@@ -14,8 +14,7 @@
 // CHECK-NEXT: [hi there] 8
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
-void show(std::string_view s) { printf(c"[%.*s] %d\n", int32_t(s.size()), s.data(), int32_t(s.size())); }
+void show(std::string_view s) { std::println("[{}] {}", s, int32_t(s.size())); }
 std::string_view pick(bool b) { return b ? "yes" : "no"; }
 constexpr std::string_view Greeting = "hi there";
 struct Named { std::string_view name = "unnamed"; int32_t id = 0; };
@@ -29,10 +28,10 @@ int32_t main() {
     Named n; Named m{"given", 2};
     show(n.name); show(m.name);
     std::string_view a = "abc";
-    printf(c"%d %d %d %c\n", int32_t(a == "abc"), int32_t(a == "abd"), int32_t("x" != "y"), a[1]);
+    std::println("{} {} {} {:c}", int32_t(a == "abc"), int32_t(a == "abd"), int32_t("x" != "y"), a[1]);
     int32_t count = 0;
     for (char ch : "a\0b") { count += 1; }
-    printf(c"%d %d\n", count, int32_t(sizeof(std::string_view)));
+    std::println("{} {}", count, int32_t(sizeof(std::string_view)));
     show(Greeting);
     return 0;
 }

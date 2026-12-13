@@ -4,7 +4,6 @@
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 class Cache {
 public:
@@ -52,17 +51,17 @@ int32_t main() {
   int32_t a = c.get(3);
   int32_t b = c.get(3);
   int32_t d = c.get(4);
-  printf(c"%d %d %d %d %d\n", a, b, d, c.hits, int32_t(c.log.size()));
+  std::println("{} {} {} {} {}", a, b, d, c.hits, int32_t(c.log.size()));
   // CHECK: 9 9 16 3 2
   const Box x;
   auto f = [&x] { return x.c.get(2); };
   int32_t u = use(x);
   int32_t v = f();
-  printf(c"%d %d %d\n", u, v, x.c.hits);
+  std::println("{} {} {}", u, v, x.c.hits);
   // CHECK-NEXT: 9 4 102
   g.seen += 2;
   h.s.seen = 7;
-  printf(c"%d %d %d %d\n", g.seen, h.s.seen, g.limit, plain);
+  std::println("{} {} {} {}", g.seen, h.s.seen, g.limit, plain);
   // CHECK-NEXT: 2 7 5 4
   return 0;
 }

@@ -7,11 +7,10 @@
 // RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 struct Base {
   int32_t id = 0;
   virtual int32_t kind() const { return 0; }
-  virtual ~Base() { printf(c"~Base %d\n", id); }
+  virtual ~Base() { std::println("~Base {}", id); }
 };
 template<typename T>
 struct Holder : virtual Base {
@@ -35,8 +34,8 @@ struct CB : PH<double>, PT<double> { int32_t kind() const override { return 2 + 
 struct Named {
   int32_t n;
   Named(int32_t i) : n{i} {}
-  Named(const Named& o) : n{o.n + 100} { printf(c"copy Named\n"); }
-  Named& operator=(const Named& o) { n = o.n + 1000; printf(c"assign Named\n"); return *this; }
+  Named(const Named& o) : n{o.n + 100} { std::println("copy Named"); }
+  Named& operator=(const Named& o) { n = o.n + 1000; std::println("assign Named"); return *this; }
 };
 struct VN : virtual Named { VN() : Named{1} {} };
 struct WN : virtual Named { WN() : Named{2} {} };
@@ -46,21 +45,21 @@ int32_t main() {
   {
     std::unique_ptr<Base> p = std::make_unique<Both<int64_t>>();
     p->id = 42;
-    printf(c"kind %d\n", p->kind());
+    std::println("kind {}", p->kind());
   }
   CB b;
   CB c = b;
   c.value = 2.5;
   c.tag = 9;
   b = c;
-  printf(c"%d %d %d\n", int32_t(b.value * 2.0), b.kind(), b.tag);
+  std::println("{} {} {}", int32_t(b.value * 2.0), b.kind(), b.tag);
   XN x;
   XN y = x;
-  printf(c"y %d\n", y.n);
+  std::println("y {}", y.n);
   y = x;
-  printf(c"y %d\n", y.n);
+  std::println("y {}", y.n);
   std::array<Both<int32_t>, 2> arr;
-  printf(c"arr %d\n", arr[1].kind());
+  std::println("arr {}", arr[1].kind());
   return 0;
 }
 

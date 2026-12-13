@@ -9,7 +9,6 @@
 // CHECK-NEXT: 1 6
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 int64_t sum(std::span<const int32_t> xs) {
     int64_t s = 0;
@@ -27,15 +26,15 @@ int32_t main() {
     std::vector<int32_t> v = {1, 2, 3, 4};
     std::array<int32_t, 3> a = {10, 20, 30};
     const std::array<int32_t, 2> c = {5, 6};
-    printf(c"%lld %lld %lld\n", sum(v), sum(a), sum(c));
+    std::println("{} {} {}", sum(v), sum(a), sum(c));
     twice(v);
     twice(a);
-    printf(c"%d %d\n", v[3], a[0]);
+    std::println("{} {}", v[3], a[0]);
     std::span<int32_t> s = v;
     std::span<const int32_t> r = s;
-    printf(c"%d %d %d\n", int32_t(r.size()), r.back(), int32_t(s.size_bytes()));
-    printf(c"%lld %lld %lld\n", sum(s.first(2)), sum(s.last(1)), sum(s.subspan(1, 2)));
+    std::println("{} {} {}", int32_t(r.size()), r.back(), int32_t(s.size_bytes()));
+    std::println("{} {} {}", sum(s.first(2)), sum(s.last(1)), sum(s.subspan(1, 2)));
     std::span<int32_t> e;
-    printf(c"%d %lld\n", int32_t(e.empty()), sum(std::span<const int32_t>{v.data(), 2}));
+    std::println("{} {}", int32_t(e.empty()), sum(std::span<const int32_t>{v.data(), 2}));
     return 0;
 }

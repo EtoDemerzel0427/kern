@@ -45,13 +45,12 @@
 // CHECK-NEXT: 33
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 void show(const std::string& s) {
-    printf(c"[%s] size %d cap %d\n", s.c_str(), int32_t(s.size()), int32_t(s.capacity()));
+    std::println("[{}] size {} cap {}", s.c_str(), int32_t(s.size()), int32_t(s.capacity()));
 }
 std::string greet(std::string_view who) { return "hello, " + std::string{who} + '!'; }
 int32_t main() {
-    printf(c"%d\n", int32_t(sizeof(std::string)));
+    std::println("{}", int32_t(sizeof(std::string)));
     std::string e;
     show(e);
     std::string s = "abc";
@@ -91,17 +90,17 @@ int32_t main() {
     show(e); show(copy);
     show(greet("kern"));
     std::string a = "apple"; std::string b = "banana";
-    printf(c"%d %d %d %d %d\n", int32_t(a == b), int32_t(a != "apple"), int32_t(a < b), int32_t("cherry" > b), int32_t(a + b == "applebanana"));
+    std::println("{} {} {} {} {}", int32_t(a == b), int32_t(a != "apple"), int32_t(a < b), int32_t("cherry" > b), int32_t(a + b == "applebanana"));
     show(a + b + " and " + a);
     show(a.substr(1, 3));
-    printf(c"%d %d %d\n", int32_t(*a.find("pl")), int32_t(a.starts_with("app")), int32_t(a.contains('z')));
+    std::println("{} {} {}", int32_t(*a.find("pl")), int32_t(a.starts_with("app")), int32_t(a.contains('z')));
     a.resize(8, '.'); show(a);
     a.resize(2); show(a);
     a.pop_back(); a.clear(); show(a);
     a.swap(b); show(a); show(b);
     int32_t n = 0;
     for (char c : a) { if (c == 'a') { n += 1; } }
-    printf(c"%d\n", n);
+    std::println("{}", n);
     show(std::to_string(0)); show(std::to_string(-12345)); show(std::to_string(uint64_t(18446744073709551615)));
     int64_t least = -9223372036854775807 - 1;
     show(std::to_string(least));
@@ -109,6 +108,6 @@ int32_t main() {
     words.push_back("one"); words.push_back("a much longer second element here"); words.push_back(a);
     for (const std::string& w : words) { show(w); }
     std::string_view v = words[1];
-    printf(c"%d\n", int32_t(v.size()));
+    std::println("{}", int32_t(v.size()));
     return 0;
 }

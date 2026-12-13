@@ -7,7 +7,6 @@
 // CHECK-NEXT: 2 8 120 9 hi 42 3 7
 
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct Point { int32_t x; int32_t y; };
 
@@ -20,7 +19,7 @@ auto fact(int64_t n) {
 }
 auto& first(std::vector<int32_t>& v) { return v[0]; }
 const auto& name(const std::string& s) { return s; }
-auto nothing() { printf(c"nothing\n"); }
+auto nothing() { std::println("nothing"); }
 auto later() { return early() + 1; }
 auto early() { return 41; }
 
@@ -38,7 +37,7 @@ int32_t main() {
     first(v) = 9;
     std::string s = "hi";
     nothing();
-    printf(c"%d %d %lld %d %s %d %d %d\n", p.y, twice(4), fact(5), v[0],
+    std::println("{} {} {} {} {} {} {} {}", p.y, twice(4), fact(5), v[0],
            name(s).c_str(), later(), Box{}.get(), *wrap(7));
     return 0;
 }

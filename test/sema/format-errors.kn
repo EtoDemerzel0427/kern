@@ -10,8 +10,18 @@ struct Point { int32_t x; };
 void f(int32_t n, std::string_view s, bool b, char c) {
     // A type with no formatter: reported before the strings are checked.
     std::println("{}", Point{1});
-    // CHECK: :[[@LINE-1]]:5: error: the constraint of 'println' is not satisfied: 'Point' does not satisfy 'formattable', because 'f.parse(ctx)' is not valid: 'formatter' has no member function 'parse'
-    // CHECK: note: 'println' is declared here
+    // CHECK: :[[@LINE-1]]:5: error: no overload of 'std::println' accepts these arguments
+    // CHECK: note: candidate: 'println(std::stdout_t, std::basic_format_string<>)': argument 1 has type 'std::string_view', which does not convert to 'std::stdout_t'
+    // CHECK: note: candidate: 'println(std::stderr_t, std::basic_format_string<>)': argument 1 has type 'std::string_view', which does not convert to 'std::stderr_t'
+    // CHECK: note: this template is not a candidate: the constraint of 'println' is not satisfied: 'Point' does not satisfy 'formattable', because 'f.parse(ctx)' is not valid: 'formatter' has no member function 'parse'
+    std::println(std::stderr, "{}", Point{1});
+    // CHECK: :[[@LINE-1]]:5: error: no overload of 'std::println' accepts these arguments
+    // CHECK: note: candidate: 'println()': it takes 0 arguments
+    // CHECK: note: candidate: 'println(std::stdout_t)': it takes 1 argument
+    // CHECK: note: candidate: 'println(std::stderr_t)': it takes 1 argument
+    // CHECK: note: this template is not a candidate: the constraint of 'println' is not satisfied: 'Point' does not satisfy 'formattable'
+    // CHECK: note: this template is not a candidate: the constraint of 'println' is not satisfied: 'Point' does not satisfy 'formattable'
+    // CHECK: note: this template is not a candidate: the constraint of 'println' is not satisfied: 'Point' does not satisfy 'formattable'
     std::string t = std::format("{}", Point{1});
     // CHECK: :[[@LINE-1]]:21: error: the constraint of 'format' is not satisfied: 'Point' does not satisfy 'formattable'
     // CHECK: note: 'format' is declared here
@@ -96,6 +106,11 @@ void f(int32_t n, std::string_view s, bool b, char c) {
     // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: there is no argument 1; the arguments are 0 to 0
     // CHECK: :[[@LINE-2]]:18: note: in the call
 
+
+    // The same check for standard error.
+    std::println(std::stderr, "{:d}", "x");
+    // CHECK: :[[@LINE-1]]:31: error: {{.*}}: replacement field 1: 'd' is not a type for a string
+    // CHECK: :[[@LINE-2]]:31: note: in the call
 }
 
 int32_t main() { return 0; }

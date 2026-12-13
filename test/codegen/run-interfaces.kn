@@ -5,7 +5,6 @@
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 
 struct IReader {
   virtual ~IReader() {}
@@ -28,8 +27,8 @@ struct ICloseable {
 
 struct Resource {
   int32_t id;
-  Resource(int32_t i) : id{i} { printf(c"Resource(%d)\n", id); }
-  virtual ~Resource() { printf(c"~Resource(%d)\n", id); }
+  Resource(int32_t i) : id{i} { std::println("Resource({})", id); }
+  virtual ~Resource() { std::println("~Resource({})", id); }
 };
 
 // Data in the first base; two interfaces after it, one of them with two
@@ -38,7 +37,7 @@ struct Pipe : Resource, IStream, ICloseable {
   std::vector<int32_t> items;
   bool open = true;
   Pipe(int32_t i) : Resource{i} {}
-  ~Pipe() override { printf(c"~Pipe(%d)\n", id); }
+  ~Pipe() override { std::println("~Pipe({})", id); }
   int32_t read() override {
     int32_t v = items.front();
     items.erase(items.begin());
@@ -56,7 +55,7 @@ struct Pipe : Resource, IStream, ICloseable {
 struct LoggedPipe : Pipe {
   LoggedPipe(int32_t i) : Pipe{i} {}
   void write(int32_t v) override {
-    printf(c"log %d\n", v);
+    std::println("log {}", v);
     Pipe::write(v);
   }
 };
@@ -82,7 +81,7 @@ int32_t main() {
     IStream& s = p;
     IReader& r = p;
     // CHECK-NEXT: 1 12 1 pipe pipe pipe
-    printf(c"%d %d %d %s %s %s\n", int32_t(s.good()), r.readTwo(),
+    std::println("{} {} {} {} {} {}", int32_t(s.good()), r.readTwo(),
            int32_t(s.good()), static_cast<IWriter&>(s).name(),
            static_cast<ICloseable*>(&p)->name(), p.name());
     // The interface pointers are elsewhere than the object, and convert
@@ -90,14 +89,14 @@ int32_t main() {
     ICloseable* c = &p;
     IWriter* w = &p;
     // CHECK-NEXT: 1 1 1 1
-    printf(c"%d %d %d %d\n", int32_t(static_cast<void*>(c) != &p),
+    std::println("{} {} {} {}", int32_t(static_cast<void*>(c) != &p),
            int32_t(static_cast<Pipe*>(c) == &p),
            int32_t(static_cast<Pipe*>(w) == &p),
            int32_t(dynamic_cast<void*>(w) == &p));
     c->close();
     s.write(9);
     // CHECK-NEXT: 0
-    printf(c"%d\n", int32_t(s.good()));
+    std::println("{}", int32_t(s.good()));
     // CHECK-NEXT: ~Pipe(1)
     // CHECK-NEXT: ~Resource(1)
   }
@@ -114,11 +113,11 @@ int32_t main() {
     w->write(4);
     w->write(5);
     // CHECK-NEXT: 45 77
-    printf(c"%d %d\n", readers[0]->readTwo(), readers[1]->readTwo());
+    std::println("{} {}", readers[0]->readTwo(), readers[1]->readTwo());
     // CHECK-NEXT: ~Pipe(2)
     // CHECK-NEXT: ~Resource(2)
   }
   // CHECK-NEXT: 72 72
-  printf(c"%d %d\n", int32_t(sizeof(Pipe)), int32_t(sizeof(LoggedPipe)));
+  std::println("{} {}", int32_t(sizeof(Pipe)), int32_t(sizeof(LoggedPipe)));
   return 0;
 }

@@ -9,7 +9,6 @@
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc %s -O2 -o %t2 && %t2 | FileCheck %s --match-full-lines
 import std;
-extern "C" int32_t printf(const char* fmt, ...);
 extern "C" void exit(int32_t code);
 
 struct Loud {
@@ -19,9 +18,9 @@ struct Loud {
   constexpr Loud(const char* n, Loud* o) : name(n), other(o) {}
   ~Loud() {
     if (other != nullptr)
-      printf(c"~%s (uses %s)\n", name, other->name);
+      std::println("~{} (uses {})", name, other->name);
     else
-      printf(c"~%s\n", name);
+      std::println("~{}", name);
   }
 };
 struct Quiet {
@@ -42,7 +41,7 @@ void local() { static Loud inside{c"static local"}; }
 
 int32_t main() {
   local();
-  printf(c"main %s %d\n", Holder<int32_t>::member.name, Never.v);
+  std::println("main {} {}", Holder<int32_t>::member.name, Never.v);
   exit(0);
 }
 // CHECK:      main member 1

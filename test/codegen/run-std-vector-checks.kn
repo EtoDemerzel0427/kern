@@ -18,12 +18,12 @@
 
 import std;
 
-extern "C" int32_t printf(const char* fmt, ...);
+
 
 int32_t main(int32_t argc, char** argv) {
     std::vector<int32_t> v{3, 7};
     std::vector<int32_t> none;
-    printf(c"start\n");
+    std::println("start");
     switch (argc) {
     case 1: return v[3];
     case 2: return none.back();

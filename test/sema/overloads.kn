@@ -35,8 +35,12 @@ void t(const S& cs) {
     // CHECK-DAG: overloads.kn:[[@LINE-1]]:5: error: this call to 'g' is ambiguous: more than one overload fits equally well
     h(c"x");
     // CHECK-DAG: overloads.kn:[[@LINE-1]]:5: error: no overload of 'h' accepts these arguments
+    // Each candidate says which argument it does not take.
+    // CHECK-DAG: overloads.kn:15:9: note: candidate: 'h(int32_t)': argument 1 has type 'const char*', which does not convert to 'int32_t'
+    // CHECK-DAG: overloads.kn:16:9: note: candidate: 'h(int64_t)': argument 1 has type 'const char*', which does not convert to 'int64_t'
     h(1, 2);
     // CHECK-DAG: overloads.kn:[[@LINE-1]]:5: error: no overload of 'h' takes 2 arguments
+    // CHECK-DAG: overloads.kn:15:9: note: candidate: 'h(int32_t)': it takes 1 argument
     uint8_t u = 1;
     h(u);
     // CHECK-DAG: overloads.kn:[[@LINE-1]]:5: error: this call to 'h' is ambiguous: more than one overload fits equally well

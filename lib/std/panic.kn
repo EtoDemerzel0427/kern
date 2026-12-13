@@ -72,6 +72,7 @@ constexpr void write_place(source_location where) {
 /// asked for at where.
 [[noreturn]] constexpr void fail(const char* msg, size_t length,
                                  source_location where) {
+    flush_before_stop_();
     write_place(where);
     write(2, msg, length);
     abort();
@@ -142,6 +143,7 @@ constexpr void write_place(source_location where) {
 /// call is an error with that message.
 export [[noreturn]] constexpr void panic(
     const char* msg, source_location at = source_location::current()) {
+    flush_before_stop_();
     write_place(at);
     write(2, c"panic: ", 7);
     write(2, msg, length_of(msg));
