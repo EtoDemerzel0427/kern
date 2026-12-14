@@ -82,7 +82,6 @@ export enum class format_arg_kind : uint8_t {
     character,
     signed_integer,
     unsigned_integer,
-    floating32,
     floating,
     string,
     pointer,
@@ -494,6 +493,16 @@ concept formattable = requires(formatter<remove_cvref_t<T>>& f,
 using custom_format_fn_ = void(format_parse_context&, format_context&,
                                const void*);
 
+/// A float or double, held as a double (a float converts back exactly),
+/// and what formats it. Through a pointer rather than a case of its own
+/// in the writer, so that a program that formats no floating-point
+/// number does not take in their code and the 102 KB of to_chars tables.
+using floating_format_fn_ = void(format_parse_context&, format_context&, double);
+struct floating_value_ {
+    double value;
+    floating_format_fn_* format;
+};
+
 /// The address of an argument of any other type, and what formats it.
 struct custom_value_ {
     const void* object;
@@ -506,8 +515,7 @@ union format_value_ {
     char character;
     int64_t signed_integer;
     uint64_t unsigned_integer;
-    float floating32;
-    double floating;
+    floating_value_ floating;
     string_view text;
     const void* pointer;
     custom_value_ custom;
@@ -517,8 +525,7 @@ union format_value_ {
     constexpr format_value_(char v) : character(v) {}
     constexpr format_value_(int64_t v) : signed_integer(v) {}
     constexpr format_value_(uint64_t v) : unsigned_integer(v) {}
-    constexpr format_value_(float v) : floating32(v) {}
-    constexpr format_value_(double v) : floating(v) {}
+    constexpr format_value_(floating_value_ v) : floating(v) {}
     constexpr format_value_(const void* v) : pointer(v) {}
     constexpr format_value_(string_view v) : text(v) {}
     constexpr format_value_(custom_value_ v) : custom(v) {}
@@ -592,9 +599,7 @@ constexpr format_arg_kind arg_kind_of() {
         return format_arg_kind::signed_integer;
     } else if constexpr (unsigned_integer<T>) {
         return format_arg_kind::unsigned_integer;
-    } else if constexpr (std::same_as<T, float>) {
-        return format_arg_kind::floating32;
-    } else if constexpr (std::same_as<T, double>) {
+    } else if constexpr (std::same_as<T, float> || std::same_as<T, double>) {
         return format_arg_kind::floating;
     } else if constexpr (pointer_like_<T>) {
         return format_arg_kind::pointer;
@@ -625,7 +630,12 @@ constexpr format_value_ value_of(const T& value) {
     } else if constexpr (unsigned_integer<T>) {
         return format_value_{uint64_t(value)};
     } else if constexpr (std::same_as<T, float> || std::same_as<T, double>) {
-        return format_value_{value};
+        return format_value_{floating_value_{
+            double(value), [](format_parse_context& parse, format_context& ctx, double v) {
+                formatter<T> f{};
+                parse.advance_to(f.parse(parse));
+                f.format(T(v), ctx);
+            }}};
     } else if constexpr (pointer_like_<T>) {
         return format_value_{static_cast<const void*>(value)};
     } else if constexpr (std::same_as<T, string_view> ||
@@ -1348,18 +1358,9 @@ struct format_writer_ {
             f.format(a.value.unsigned_integer, ctx);
             break;
         }
-        case format_arg_kind::floating32: {
-            formatter<float> f{};
-            parse.advance_to(f.parse(parse));
-            f.format(a.value.floating32, ctx);
+        case format_arg_kind::floating:
+            a.value.floating.format(parse, ctx, a.value.floating.value);
             break;
-        }
-        case format_arg_kind::floating: {
-            formatter<double> f{};
-            parse.advance_to(f.parse(parse));
-            f.format(a.value.floating, ctx);
-            break;
-        }
         case format_arg_kind::pointer: {
             formatter<const void*> f{};
             parse.advance_to(f.parse(parse));

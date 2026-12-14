@@ -59,11 +59,18 @@ kern::createHostTargetMachine(unsigned OptLevel, std::string &Error) {
       : OptLevel == 2 ? llvm::CodeGenOptLevel::Default
                       : llvm::CodeGenOptLevel::Aggressive;
 
+  // On ELF each function and global goes in a section of its own, so that
+  // the linker's --gc-sections can drop the ones nothing uses (§15);
+  // Mach-O's -dead_strip works per symbol without this.
+  llvm::TargetOptions Options;
+  Options.FunctionSections = TT.isOSBinFormatELF();
+  Options.DataSections = TT.isOSBinFormatELF();
+
   // Position-independent code, which is what linkers expect by default on
   // both macOS and current Linux distributions.
-  return std::unique_ptr<llvm::TargetMachine>(T->createTargetMachine(
-      TT, defaultTargetCPU(TT).CPU, "", llvm::TargetOptions(),
-      llvm::Reloc::PIC_, std::nullopt, Level));
+  return std::unique_ptr<llvm::TargetMachine>(
+      T->createTargetMachine(TT, defaultTargetCPU(TT).CPU, "", Options,
+                             llvm::Reloc::PIC_, std::nullopt, Level));
 }
 
 void kern::optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,

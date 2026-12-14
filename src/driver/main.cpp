@@ -45,6 +45,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/TargetParser/Host.h"
+#include "llvm/TargetParser/Triple.h"
 #include <chrono>
 #include <mutex>
 
@@ -186,6 +187,14 @@ int linkExecutable(llvm::ArrayRef<std::string> Objects,
                 "the object file");
   llvm::SmallVector<llvm::StringRef, 8> Args = {*CC};
   Args.append(Objects.begin(), Objects.end());
+  // Functions and data nothing uses are left out of the program: an
+  // exported function every caller inlined, or the parts of std a program
+  // does not call, such as to_chars's tables.
+  llvm::Triple Host(llvm::sys::getDefaultTargetTriple());
+  if (Host.isOSDarwin())
+    Args.push_back("-Wl,-dead_strip");
+  else if (Host.isOSBinFormatELF())
+    Args.push_back("-Wl,--gc-sections");
   Args.push_back("-o");
   Args.push_back(Output);
   std::string Error;

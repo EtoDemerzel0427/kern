@@ -1,0 +1,21 @@
+// Parts of std a program does not use are left out of it, at -O0 too:
+// the linker drops what nothing refers to (-dead_strip, --gc-sections).
+// Formatting floating-point numbers goes through a pointer set only for
+// a float or double argument, so a program that prints none has no
+// to_chars tables (102 KB); one that prints a double has them
+// (link-dead-strip-float.kn).
+// RUN: %kernc %s -o %t
+// RUN: llvm-nm %t | FileCheck %s --check-prefix=NONE
+// RUN: %kernc -O2 %s -o %t2
+// RUN: llvm-nm %t2 | FileCheck %s --check-prefix=NONE
+// NONE-NOT: ryu_split
+// NONE-NOT: double_cache
+// NONE: _main
+// NONE-NOT: ryu_split
+// NONE-NOT: double_cache
+import std;
+
+int32_t main() {
+    std::println("{} {:>5}", 42, "text");
+    return 0;
+}

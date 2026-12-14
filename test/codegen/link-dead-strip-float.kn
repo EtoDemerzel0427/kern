@@ -1,0 +1,16 @@
+// A program that prints a double has the to_chars tables, which
+// link-dead-strip.kn checks are left out when no float is printed.
+// RUN: %kernc %s -o %t
+// RUN: llvm-nm %t | FileCheck %s
+// RUN: %t | FileCheck %s --check-prefix=OUT
+// RUN: %kernc -O2 %s -o %t2
+// RUN: llvm-nm %t2 | FileCheck %s
+// CHECK-DAG: ryu_split
+// CHECK-DAG: double_cache
+// OUT: 1.5 1e+70
+import std;
+
+int32_t main() {
+    std::println("{} {:.0e}", 1.5, 1e70);
+    return 0;
+}

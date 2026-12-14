@@ -10,9 +10,7 @@
 // RUN: %t2 | FileCheck %s --match-full-lines
 // RUN: not --crash %t 1 2>&1 | FileCheck %s --check-prefix=BASE
 // RUN: not --crash %t2 1 2>&1 | FileCheck %s --check-prefix=BASE
-// BASE: {{.*}}run-charconv.kn:179:9: std::to_chars: base 37 is not from 2 to 36
 // RUN: not --crash %t 1 2 2>&1 | FileCheck %s --check-prefix=FORMAT
-// FORMAT: {{.*}}run-charconv.kn:182:9: std::to_chars: 8 is not a std::chars_format
 // RUN: %kernc -O2 --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR-LABEL: define {{.*}}@_K8mul_high.u64.u64(
 // IR-NEXT: entry:
@@ -88,6 +86,32 @@
 // CHECK-NEXT: too small int: too large: 1, ptr is last: 1
 // CHECK-NEXT: too small double: too large: 1, ptr is last: 1
 // CHECK-NEXT: too small fixed: too large: 1, ptr is last: 1
+// Ryu printf: numbers past the short way, long precisions, exact ties.
+// CHECK-NEXT: 1e70 fixed 2: 10000000000000000725314363815292351261583744096465219555182101554790400.00
+// CHECK-NEXT: -1e300 scientific 3: -1.000e+300
+// CHECK-NEXT: 2^70 fixed 0: 1180591620717411303424
+// CHECK-NEXT: 1e23 scientific 3: 1.000e+23
+// CHECK-NEXT: 1e-320 scientific 5: 9.99989e-321
+// CHECK-NEXT: 5e-324 fixed 330: 0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004940656
+// CHECK-NEXT: 2^-60 scientific 40: 8.6736173798840354720596224069595336914062e-19
+// CHECK-NEXT: 2^-60 scientific 38: 8.67361737988403547205962240695953369141e-19
+// CHECK-NEXT: 2^-60 scientific 39: 8.673617379884035472059622406959533691406e-19
+// CHECK-NEXT: 2^-60 fixed 60: 0.000000000000000000867361737988403547205962240695953369140625
+// CHECK-NEXT: 2^-60 fixed 59: 0.00000000000000000086736173798840354720596224069595336914062
+// CHECK-NEXT: 2^-61 fixed 60: 0.000000000000000000433680868994201773602981120347976684570312
+// CHECK-NEXT: 9.99999e-21 fixed 20: 0.00000000000000000001
+// CHECK-NEXT: 1e-30 general 30: 1.00000000000000008333642060759e-30
+// CHECK-NEXT: 2^80 general 40: 1208925819614629174706176
+// CHECK-NEXT: 1e-5 general 25: 1.000000000000000081803054e-05
+// CHECK-NEXT: 1e300 general 3: 1e+300
+// CHECK-NEXT: float 1e-40 scientific 20: 9.99994610111475958153e-41
+// CHECK-NEXT: float 3e38 fixed 1: 300000000549775575777803994281145270272.0
+// CHECK-NEXT: too small 1e70 fixed 2: too large: 1, ptr is last: 1
+// CHECK-NEXT: fits 1e70 fixed 2: too large: 0, ptr is last: 1
+// CHECK-NEXT: too small 1e-320 scientific 5: too large: 1, ptr is last: 1
+// CHECK-NEXT: fits 1e-320 scientific 5: too large: 0, ptr is last: 1
+// CHECK-NEXT: too small 1e-30 general 30: too large: 1, ptr is last: 1
+// CHECK-NEXT: fits 1e-30 general 30: too large: 0, ptr is last: 1
 // CHECK-NEXT: 121fa00ad77d7422
 import std;
 
@@ -131,6 +155,11 @@ void T(const char* l, V v, std::chars_format f, int32_t n) {
     report(l, std::to_chars(buf.data(), buf.data() + n, v, f), n);
 }
 
+template <typename V>
+void TP(const char* l, V v, std::chars_format f, int32_t p, int32_t n) {
+    report(l, std::to_chars(buf.data(), buf.data() + n, v, f, p), n);
+}
+
 /// Whether to_chars, run while compiling, writes want.
 template <typename V>
 constexpr bool writes(V v, std::chars_format f, int32_t precision, const char* want) {
@@ -165,6 +194,10 @@ static_assert(writes(0.1, SCI, 20, c"1.00000000000000005551e-01"));
 static_assert(writes(9.5, SCI, 0, c"1e+01"));
 static_assert(writes(999999.5, GENERAL, 6, c"1e+06"));
 static_assert(writes(123.456, FIXED, 1, c"123.5"));
+static_assert(writes(1e23, SCI, 3, c"1.000e+23"));
+static_assert(writes(8.67361737988403547205962240695953369140625e-19, FIXED, 59,
+                     c"0.00000000000000000086736173798840354720596224069595336914062"));
+static_assert(writes(1e-30, GENERAL, 30, c"1.00000000000000008333642060759e-30"));
 static_assert(writes(1.5, HEX, 0, c"2p+0"));
 static_assert(writes_int(-255, 16, c"-ff"));
 static_assert(writes_int(0, 2, c"0"));
@@ -177,9 +210,11 @@ export uint64_t mul_high(uint64_t a, uint64_t b) { return __builtin_mul_high(a, 
 int32_t main(int32_t argc, char** argv) {
     if (argc == 2) {
         std::to_chars(buf.data(), buf.data() + 400, int32_t(5), 37);
+        // BASE: {{.*}}run-charconv.kn:[[@LINE-1]]:9: std::to_chars: base 37 is not from 2 to 36
     }
     if (argc == 3) {
         std::to_chars(buf.data(), buf.data() + 400, 1.0, std::chars_format(8));
+        // FORMAT: {{.*}}run-charconv.kn:[[@LINE-1]]:9: std::to_chars: 8 is not a std::chars_format
     }
     I(c"int 0", int32_t(0), 10);
     I(c"int -12345", int32_t(-12345), 10);
@@ -250,6 +285,31 @@ int32_t main(int32_t argc, char** argv) {
     T(c"too small int", int32_t(12345), 4);
     T(c"too small double", 0.1, 2);
     T(c"too small fixed", 1e23, FIXED, 22);
+    P(c"1e70 fixed 2", 1e70, FIXED, 2);
+    P(c"-1e300 scientific 3", -1e300, SCI, 3);
+    P(c"2^70 fixed 0", 1180591620717411303424.0, FIXED, 0);
+    P(c"1e23 scientific 3", 1e23, SCI, 3);
+    P(c"1e-320 scientific 5", 1e-320, SCI, 5);
+    P(c"5e-324 fixed 330", 5e-324, FIXED, 330);
+    P(c"2^-60 scientific 40", 8.67361737988403547205962240695953369140625e-19, SCI, 40);
+    P(c"2^-60 scientific 38", 8.67361737988403547205962240695953369140625e-19, SCI, 38);
+    P(c"2^-60 scientific 39", 8.67361737988403547205962240695953369140625e-19, SCI, 39);
+    P(c"2^-60 fixed 60", 8.67361737988403547205962240695953369140625e-19, FIXED, 60);
+    P(c"2^-60 fixed 59", 8.67361737988403547205962240695953369140625e-19, FIXED, 59);
+    P(c"2^-61 fixed 60", 4.336808689942017736029811203479766845703125e-19, FIXED, 60);
+    P(c"9.99999e-21 fixed 20", 9.99999e-21, FIXED, 20);
+    P(c"1e-30 general 30", 1e-30, GENERAL, 30);
+    P(c"2^80 general 40", 1208925819614629174706176.0, GENERAL, 40);
+    P(c"1e-5 general 25", 1e-5, GENERAL, 25);
+    P(c"1e300 general 3", 1e300, GENERAL, 3);
+    P(c"float 1e-40 scientific 20", 1e-40f, SCI, 20);
+    P(c"float 3e38 fixed 1", 3e38f, FIXED, 1);
+    TP(c"too small 1e70 fixed 2", 1e70, FIXED, 2, 73);
+    TP(c"fits 1e70 fixed 2", 1e70, FIXED, 2, 74);
+    TP(c"too small 1e-320 scientific 5", 1e-320, SCI, 5, 11);
+    TP(c"fits 1e-320 scientific 5", 1e-320, SCI, 5, 12);
+    TP(c"too small 1e-30 general 30", 1e-30, GENERAL, 30, 34);
+    TP(c"fits 1e-30 general 30", 1e-30, GENERAL, 30, 35);
     std::println("{:x}", mul_high(0x123456789abcdef0, 0xfedcba9876543210));
     return 0;
 }
