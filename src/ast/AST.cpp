@@ -731,11 +731,12 @@ void copyParsedParts(Decl *To, const Decl *From) {
 }
 
 FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
-                            ASTContext &Ctx, unsigned PackSize) {
+                            ASTContext &Ctx, const PackSizes &Sizes) {
   llvm::SmallVector<ParamDecl *, 8> Params;
   for (const ParamDecl *P : F->getParams()) {
     // "Ts... args": one parameter for each element, all called args.
-    for (unsigned I = 0, N = P->isPack() ? PackSize : 1; I != N; ++I) {
+    for (unsigned I = 0, N = P->isPack() ? Sizes.of(P->getPacks()) : 1;
+         I != N; ++I) {
       Params.push_back(Ctx.create<ParamDecl>(P->getTypeRepr(), P->getName(),
                                              P->getNameLoc(), P->getRange()));
       if (P->getDefaultArg()) {
@@ -805,16 +806,16 @@ kern::EnumDecl *kern::cloneEnum(const EnumDecl *Pattern, ASTContext &Ctx) {
 }
 
 kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
-                                 unsigned PackSize) {
+                                 const PackSizes &Sizes) {
   if (const auto *F = llvm::dyn_cast<FunctionDecl>(Pattern))
-    return cloneFunction(F, nullptr, Ctx, PackSize);
+    return cloneFunction(F, nullptr, Ctx, Sizes);
 
   const auto *R = llvm::cast<RecordDecl>(Pattern);
   llvm::SmallVector<FieldDecl *, 8> Fields;
   llvm::SmallVector<PackDecl *, 1> FieldPacks;
   for (const FieldDecl *F : R->getFields()) {
     // "Ts... elems;" becomes a member for each element of the pack.
-    unsigned Count = F->isPack() ? PackSize : 1;
+    unsigned Count = F->isPack() ? Sizes.of(F->getPacks()) : 1;
     size_t First = Fields.size();
     for (unsigned K = 0; K != Count; ++K) {
       Fields.push_back(Ctx.create<FieldDecl>(
@@ -843,9 +844,9 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
   // one below, because the class is made from the lists of its members.
   llvm::SmallVector<FunctionDecl *, 8> Methods, Constructors;
   for (const FunctionDecl *M : R->getMethods())
-    Methods.push_back(cloneFunction(M, nullptr, Ctx, PackSize));
+    Methods.push_back(cloneFunction(M, nullptr, Ctx, Sizes));
   for (const FunctionDecl *C : R->getConstructors())
-    Constructors.push_back(cloneFunction(C, nullptr, Ctx, PackSize));
+    Constructors.push_back(cloneFunction(C, nullptr, Ctx, Sizes));
   FunctionDecl *Destructor =
       R->getDestructor() ? cloneFunction(R->getDestructor(), nullptr, Ctx, 0)
                          : nullptr;
@@ -882,7 +883,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
   // And classes of its own: list<int32_t>::node holds an int32_t.
   llvm::SmallVector<RecordDecl *, 2> Nested;
   for (const RecordDecl *N : R->getNested()) {
-    auto *Copy = llvm::cast<RecordDecl>(cloneSignature(N, Ctx, PackSize));
+    auto *Copy = llvm::cast<RecordDecl>(cloneSignature(N, Ctx, Sizes));
     Copy->setAccess(N->getAccess());
     Copy->setParentClass(New);
     Nested.push_back(Copy);
@@ -891,7 +892,8 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
   // "using Ts::operator()...;" becomes one for each element of the pack.
   llvm::SmallVector<UsingMember *, 2> Usings;
   for (const UsingMember *U : R->getUsings())
-    for (unsigned K = 0, N = U->Packs.empty() ? 1 : PackSize; K != N; ++K) {
+    for (unsigned K = 0, N = U->Packs.empty() ? 1 : Sizes.of(U->Packs);
+         K != N; ++K) {
       auto *Copy = Ctx.create<UsingMember>(*U);
       Copy->Class = nullptr;
       if (!U->Packs.empty())
@@ -923,7 +925,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
   // Box&)" is a function for each class made from the template.
   llvm::SmallVector<FunctionDecl *, 2> Friends;
   for (const FunctionDecl *F : R->getFriends())
-    Friends.push_back(cloneFunction(F, New, Ctx, PackSize));
+    Friends.push_back(cloneFunction(F, New, Ctx, Sizes));
   New->setFriends(Ctx.copyArray<FunctionDecl *>(Friends));
   New->setFriendTypes(R->getFriendTypes());
   New->setFriendTemplateNames(R->getFriendTemplateNames());

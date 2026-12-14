@@ -1,0 +1,29 @@
+// Partial specializations with several packs (spec §8.6): each pack has to
+// be worked out from the arguments, so not from a '...' that other
+// arguments follow, as in C++. Anywhere else a pack is the last
+// parameter. Unlike C++, also in a function template, where C++ allows
+// "template<typename... As, typename B> void f(B b, As... as)".
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <typename... Ts> struct list {};
+template <typename A> struct one;
+template <typename... As, typename... Bs>
+struct one<list<As..., Bs...>> {};
+template <typename A, typename B> struct two;
+template <typename... As, typename... Bs>
+struct two<list<As...>, list<As...>> {};
+template <typename... As, typename... Bs>
+struct list2 {};
+template <typename... As, typename B>
+void f(B b, As... as) {}
+template <typename... As, typename... Bs>
+constexpr size_t n_v = 0;
+int32_t main() {
+    return 0;
+}
+
+// CHECK-DAG: 15:1: error: the parameter pack 'As' must be the last template parameter
+// CHECK-DAG: 17:1: error: the parameter pack 'As' must be the last template parameter
+// CHECK-DAG: 19:1: error: the parameter pack 'As' must be the last template parameter
+// CHECK-DAG: 11:8: error: 'As' cannot be worked out from the arguments of 'one<list<As..., Bs...>>': every template parameter of a partial specialization has to appear in them, and not in a '...' that other arguments follow
+// CHECK-DAG: 14:8: error: 'Bs' cannot be worked out from the arguments of 'two<list<As...>, list<As...>>': every template parameter of a partial specialization has to appear in them

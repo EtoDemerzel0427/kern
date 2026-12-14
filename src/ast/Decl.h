@@ -1780,10 +1780,34 @@ EnumDecl *cloneEnum(const EnumDecl *Pattern, ASTContext &Ctx);
 /// instantiation: the type expressions as written, the function bodies and
 /// the default member initializers. What those mean for one instantiation
 /// is recorded in its BodyInfo.
-/// PackSize: how many elements the parameter packs of the template have
-/// for this instantiation; a parameter that is a pack becomes that many.
+/// How many elements the parameter packs of a template have for one
+/// instantiation. A template has one pack, except a partial
+/// specialization, which can have several ("template<typename... As,
+/// typename... Bs> struct concat<list<As...>, list<Bs...>>"): those are
+/// told apart by name.
+class PackSizes {
+public:
+  PackSizes(unsigned Size = 0) : Size(Size) {}
+  void set(llvm::StringRef Pack, unsigned N) { Named.push_back({Pack, N}); }
+  /// The size of a declaration expanded over Packs: "Ts... elems;".
+  /// Packs expanded together have the same size.
+  unsigned of(llvm::ArrayRef<llvm::StringRef> Packs) const {
+    for (llvm::StringRef P : Packs)
+      for (const auto &[Name, N] : Named)
+        if (Name == P)
+          return N;
+    return Size;
+  }
+
+private:
+  unsigned Size;
+  llvm::SmallVector<std::pair<llvm::StringRef, unsigned>, 2> Named;
+};
+
+/// Sizes: how many elements the parameter packs of the template have for
+/// this instantiation; a parameter that is a pack becomes that many.
 Decl *cloneSignature(const Decl *Pattern, ASTContext &Ctx,
-                     unsigned PackSize = 0);
+                     const PackSizes &Sizes = {});
 
 /// A module: all source files in one directory (spec §2.1). It is the unit
 /// of compilation, and its name is also the namespace its declarations

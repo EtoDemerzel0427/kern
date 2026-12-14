@@ -119,17 +119,18 @@ void Sema::bindTemplateParams(llvm::ArrayRef<TemplateParam> Params,
       return Ctx.create<ConstantDecl>(Name, Loc, Arg.Ty, Arg.Value);
     return Ctx.create<TypeAliasDecl>(Name, Loc, Arg.Ty);
   };
+  auto ByParam = argsByParam(Params, Args);
   for (size_t I = 0; I != Params.size(); ++I) {
     llvm::StringRef Name = Params[I].Name;
     if (!Params[I].IsPack) {
-      Scopes.back()[Name] = Make(Name, Args[I]);
+      // Fewer arguments: a default being worked out names the ones before.
+      if (!ByParam[I].empty())
+        Scopes.back()[Name] = Make(Name, ByParam[I][0]);
       continue;
     }
-    // A pack is the last parameter: the arguments from here on are its
-    // elements.
     llvm::SmallVector<Decl *, 4> Elements;
-    for (size_t J = I; J < Args.size(); ++J)
-      Elements.push_back(Make(Name, Args[J]));
+    for (const TemplateArg &Arg : ByParam[I])
+      Elements.push_back(Make(Name, Arg));
     Scopes.back()[Name] =
         Ctx.create<PackDecl>(Name, Loc, Ctx.copyArray<Decl *>(Elements));
   }
@@ -513,12 +514,41 @@ QualType Sema::checkFold(FoldExpr *E) {
   return typeOf(E);
 }
 
+llvm::SmallVector<llvm::ArrayRef<TemplateArg>, 4>
+Sema::argsByParam(llvm::ArrayRef<TemplateParam> Params,
+                  llvm::ArrayRef<TemplateArg> Args) {
+  llvm::SmallVector<llvm::ArrayRef<TemplateArg>, 4> Out;
+  size_t J = 0;
+  for (size_t I = 0; I != Params.size(); ++I) {
+    size_t N = 1;
+    if (Params[I].IsPack && I + 1 == Params.size())
+      N = Args.size() - std::min(J, Args.size());
+    else if (Params[I].IsPack)
+      N = J < Args.size() ? Args[J++].Value : 0;
+    N = std::min(N, Args.size() - std::min(J, Args.size()));
+    Out.push_back(Args.slice(std::min(J, Args.size()), N));
+    J += N;
+  }
+  return Out;
+}
+
+PackSizes Sema::packSizes(const TemplateDecl *T,
+                          llvm::ArrayRef<TemplateArg> Args) {
+  llvm::ArrayRef<TemplateParam> Params = T->getParams();
+  PackSizes Sizes(packSize(T, Args));
+  auto ByParam = argsByParam(Params, Args);
+  for (size_t I = 0; I != Params.size(); ++I)
+    if (Params[I].IsPack)
+      Sizes.set(Params[I].Name, ByParam[I].size());
+  return Sizes;
+}
+
 unsigned Sema::packSize(const TemplateDecl *T,
                         llvm::ArrayRef<TemplateArg> Args) {
   llvm::ArrayRef<TemplateParam> Params = T->getParams();
   if (Params.empty() || !Params.back().IsPack)
     return 0;
-  return Args.size() - (Params.size() - 1);
+  return argsByParam(Params, Args).back().size();
 }
 
 /// Where a constraint is checked: in the module and file it is written
@@ -881,7 +911,7 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
   if (!R) {
     llvm::ArrayRef<TemplateArg> FromArgs = Partial ? PartialArgs : Args;
     R = cast<RecordDecl>(
-        cloneSignature(From->getPattern(), Ctx, packSize(From, FromArgs)));
+        cloneSignature(From->getPattern(), Ctx, packSizes(From, FromArgs)));
     R->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
     if (Partial)
       R->setPartialSpecialization(Partial,
@@ -955,7 +985,9 @@ bool Sema::matchPartialSpecialization(const TemplateDecl *PS,
   if (Tail ? Args.size() < Head : Args.size() != Written.size())
     return false;
   size_t N = PS->getParams().size();
-  bool HasPack = N && PS->getParams().back().IsPack;
+  bool HasPack = llvm::any_of(PS->getParams(), [](const TemplateParam &P) {
+    return P.IsPack;
+  });
   llvm::SmallVector<TemplateArg, 4> Deduced(N);
   PackDeduction Whole;
   unsigned Conflict;
@@ -963,16 +995,23 @@ bool Sema::matchPartialSpecialization(const TemplateDecl *PS,
   if (!deduceArgList(PS, Written, Args, Deduced, Conflict, Other,
                      HasPack ? &Whole : nullptr))
     return false;
+  // In the order of the parameters, a pack before the last parameter
+  // with its length in front (argsByParam).
   Own.clear();
-  for (size_t I = 0; I != N - HasPack; ++I) {
-    if (Deduced[I].isNull())
+  for (size_t I = 0; I != N; ++I) {
+    if (!PS->getParams()[I].IsPack) {
+      if (Deduced[I].isNull())
+        return false;
+      Own.push_back(Deduced[I]);
+      continue;
+    }
+    const PackDeduction &Pack = Whole.of(PS, I);
+    if (!Pack.Found)
       return false;
-    Own.push_back(Deduced[I]);
-  }
-  if (HasPack) {
-    if (!Whole.Found)
-      return false;
-    Own.append(Whole.Elements.begin(), Whole.Elements.end());
+    if (I + 1 != N)
+      Own.push_back(TemplateArg::value(Ctx.getBuiltinType(BuiltinTypeKind::Size),
+                                       Pack.Elements.size()));
+    Own.append(Pack.Elements.begin(), Pack.Elements.end());
   }
 
   llvm::SmallVector<TemplateArg, 4> Substituted;
@@ -1055,17 +1094,36 @@ bool Sema::choosePartialSpecialization(const TemplateDecl *T,
 /// tell what it stands for (deduceTemplateArgs).
 static void forEachNameIn(const TypeRepr *T,
                           llvm::function_ref<void(const NamedTypeRepr *)> Type,
-                          llvm::function_ref<void(llvm::StringRef)> Value) {
+                          llvm::function_ref<void(llvm::StringRef)> Value,
+                          bool Everywhere = false);
+
+/// The same for a list of arguments or parameters. An expansion that is
+/// not the last of them is not looked at by deduction ("list<As...,
+/// Bs...>" says nothing about As), as in C++ ([temp.deduct.type]/9),
+/// unless Everywhere.
+static void forEachNameInList(
+    llvm::ArrayRef<TypeRepr *> List,
+    llvm::function_ref<void(const NamedTypeRepr *)> Type,
+    llvm::function_ref<void(llvm::StringRef)> Value, bool Everywhere = false) {
+  for (size_t I = 0; I != List.size(); ++I)
+    if (Everywhere || I + 1 == List.size() ||
+        !isa<PackExpansionTypeRepr>(List[I]))
+      forEachNameIn(List[I], Type, Value, Everywhere);
+}
+
+static void forEachNameIn(const TypeRepr *T,
+                          llvm::function_ref<void(const NamedTypeRepr *)> Type,
+                          llvm::function_ref<void(llvm::StringRef)> Value,
+                          bool Everywhere) {
   if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(T))
-    return forEachNameIn(Ref->getReferent(), Type, Value);
+    return forEachNameIn(Ref->getReferent(), Type, Value, Everywhere);
   if (const auto *Ptr = dyn_cast<PointerTypeRepr>(T))
-    return forEachNameIn(Ptr->getPointee(), Type, Value);
+    return forEachNameIn(Ptr->getPointee(), Type, Value, Everywhere);
   if (const auto *Exp = dyn_cast<PackExpansionTypeRepr>(T))
-    return forEachNameIn(Exp->getPattern(), Type, Value);
+    return forEachNameIn(Exp->getPattern(), Type, Value, Everywhere);
   if (const auto *Fn = dyn_cast<FunctionTypeRepr>(T)) {
-    forEachNameIn(Fn->getReturnType(), Type, Value);
-    for (const TypeRepr *P : Fn->getParams())
-      forEachNameIn(P, Type, Value);
+    forEachNameIn(Fn->getReturnType(), Type, Value, Everywhere);
+    forEachNameInList(Fn->getParams(), Type, Value, Everywhere);
     return;
   }
   if (const auto *V = dyn_cast<ValueTypeRepr>(T)) {
@@ -1078,8 +1136,7 @@ static void forEachNameIn(const TypeRepr *T,
   if (!Named || Named->getOuter())
     return;
   Type(Named);
-  for (const TypeRepr *Arg : Named->getTemplateArgs())
-    forEachNameIn(Arg, Type, Value);
+  forEachNameInList(Named->getTemplateArgs(), Type, Value, Everywhere);
 }
 
 void Sema::declarePartialSpecialization(TemplateDecl *PS) {
@@ -1155,22 +1212,27 @@ void Sema::declarePartialSpecialization(TemplateDecl *PS) {
 
   // Each parameter is worked out from the arguments, so each has to be
   // written among them where deduction looks (C++ [temp.class.spec]/8).
-  llvm::StringSet<> Seen;
-  for (const TypeRepr *Arg : Args)
-    forEachNameIn(
-        Arg,
+  llvm::StringSet<> Seen, Anywhere;
+  for (bool Everywhere : {false, true}) {
+    llvm::StringSet<> &Set = Everywhere ? Anywhere : Seen;
+    forEachNameInList(
+        Args,
         [&](const NamedTypeRepr *N) {
           if (N->getQualifier().empty() && !N->hasTemplateArgs())
-            Seen.insert(N->getName());
+            Set.insert(N->getName());
         },
-        [&](llvm::StringRef Name) { Seen.insert(Name); });
+        [&](llvm::StringRef Name) { Set.insert(Name); }, Everywhere);
+  }
   for (const TemplateParam &P : PS->getParams()) {
     if (Seen.contains(P.Name))
       continue;
     error(PS->getNameLoc(),
           "'" + P.Name + "' cannot be worked out from the arguments of '" +
               Written + "': every template parameter of a partial "
-              "specialization has to appear in them",
+              "specialization has to appear in them" +
+              (Anywhere.contains(P.Name)
+                   ? ", and not in a '...' that other arguments follow"
+                   : ""),
           NameRange);
     return;
   }
@@ -1477,7 +1539,8 @@ FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
         Pack && Outer && Outer->getTemplate() &&
         (T->getParams().empty() || !T->getParams().back().IsPack ||
          !llvm::is_contained(Pack->getPacks(), T->getParams().back().Name)))
-      PackSize = packSize(Outer->getPatternTemplate(), Outer->getPatternArgs());
+      PackSize = packSizes(Outer->getPatternTemplate(), Outer->getPatternArgs())
+                     .of(Pack->getPacks());
     F = cast<FunctionDecl>(cloneSignature(Pattern, Ctx, PackSize));
     F->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
     F->setModule(T->getModule());
@@ -2157,6 +2220,27 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
   return instantiateClass(T, Found[0], Loc);
 }
 
+Sema::PackDeduction &Sema::PackDeduction::of(const TemplateDecl *T,
+                                             unsigned Param) {
+  if (Param + 1 == T->getParams().size())
+    return *this;
+  for (size_t I = 0; I != EarlierParams.size(); ++I)
+    if (EarlierParams[I] == Param)
+      return Earlier[I];
+  EarlierParams.push_back(Param);
+  return Earlier.emplace_back();
+}
+
+llvm::SmallVector<unsigned, 2>
+Sema::packsExpanded(const TemplateDecl *T, const PackExpansionTypeRepr *X) {
+  llvm::SmallVector<unsigned, 2> Out;
+  for (size_t I = 0; I != T->getParams().size(); ++I)
+    if (T->getParams()[I].IsPack &&
+        llvm::is_contained(X->getPacks(), T->getParams()[I].Name))
+      Out.push_back(I);
+  return Out;
+}
+
 bool Sema::deduceArgList(const TemplateDecl *T,
                          llvm::ArrayRef<TypeRepr *> WrittenArgs,
                          llvm::ArrayRef<TemplateArg> Actual,
@@ -2185,26 +2269,39 @@ bool Sema::deduceArgList(const TemplateDecl *T,
           ? nullptr
           : dyn_cast<PackExpansionTypeRepr>(WrittenArgs.back());
   size_t Head = WrittenArgs.size() - (Tail ? 1 : 0);
-  // The place of the pack among the arguments is where one element at a
-  // time is worked out; what it held is put back afterwards.
-  size_t Slot = T->getParams().size() - 1;
-  TemplateArg Kept = Tail ? Deduced[Slot] : TemplateArg();
-  llvm::SmallVector<TemplateArg, 4> Elements;
+  // The places of the packs among the arguments are where one element at
+  // a time is worked out; what they held is put back afterwards. Several
+  // packs expanded together ("pair<As, Bs>...") get one element each
+  // time.
+  llvm::SmallVector<unsigned, 2> Slots;
+  if (Tail) {
+    Slots = packsExpanded(T, Tail);
+    if (Slots.empty())
+      Slots.push_back(T->getParams().size() - 1);
+  }
+  llvm::SmallVector<TemplateArg, 2> Kept;
+  for (unsigned Slot : Slots)
+    Kept.push_back(Deduced[Slot]);
+  llvm::SmallVector<llvm::SmallVector<TemplateArg, 4>, 2> Elements(
+      Slots.size());
   bool AllFound = true;
   llvm::scope_exit PutBack([&] {
-    if (Tail)
-      Deduced[Slot] = Kept;
+    for (size_t K = 0; K != Slots.size(); ++K)
+      Deduced[Slots[K]] = Kept[K];
   });
   for (size_t I = 0; I != Actual.size(); ++I) {
     const TypeRepr *Written =
         I < Head ? WrittenArgs[I] : Tail->getPattern();
     if (I >= Head)
-      Deduced[Slot] = {};
+      for (unsigned Slot : Slots)
+        Deduced[Slot] = {};
     llvm::scope_exit Collect([&] {
       if (I < Head)
         return;
-      AllFound &= !Deduced[Slot].isNull();
-      Elements.push_back(Deduced[Slot]);
+      for (size_t K = 0; K != Slots.size(); ++K) {
+        AllFound &= !Deduced[Slots[K]].isNull();
+        Elements[K].push_back(Deduced[Slots[K]]);
+      }
     });
     const TemplateArg &Arg = Actual[I];
     const auto *Value = dyn_cast<ValueTypeRepr>(Written);
@@ -2236,13 +2333,16 @@ bool Sema::deduceArgList(const TemplateDecl *T,
       return false;
   }
   if (Tail && AllFound) {
-    if (!Whole->Found) {
-      Whole->Found = true;
-      Whole->Elements = Elements;
-    } else if (Whole->Elements != Elements) {
-      Whole->Conflict = true;
-      Whole->Other = Elements;
-      return false;
+    for (size_t K = 0; K != Slots.size(); ++K) {
+      PackDeduction &W = Whole->of(T, Slots[K]);
+      if (!W.Found) {
+        W.Found = true;
+        W.Elements = Elements[K];
+      } else if (W.Elements != Elements[K]) {
+        W.Conflict = true;
+        W.Other = Elements[K];
+        return false;
+      }
     }
   }
   return true;
@@ -2309,7 +2409,7 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
                            ? nullptr
                            : dyn_cast<PackExpansionTypeRepr>(Written.back());
     size_t Head = Written.size() - (Tail ? 1 : 0);
-    bool HasPack = !T->getParams().empty() && T->getParams().back().IsPack;
+    bool HasPack = Tail && !packsExpanded(T, Tail).empty();
     if (Tail ? !HasPack || !Whole || G->getParams().size() < Head
              : G->getParams().size() != Written.size())
       return true;
@@ -2364,7 +2464,7 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
             ? nullptr
             : dyn_cast<PackExpansionTypeRepr>(WrittenArgs.back());
     size_t Head = WrittenArgs.size() - (Tail ? 1 : 0);
-    bool HasPack = !T->getParams().empty() && T->getParams().back().IsPack;
+    bool HasPack = Tail && !packsExpanded(T, Tail).empty();
     if (!R || !R->getTemplate() || R->getTemplate()->getName() != Named->getName() ||
         (Tail ? !HasPack || !Whole || R->getTemplateArgs().size() < Head
               : R->getTemplateArgs().size() != WrittenArgs.size()))
@@ -2524,7 +2624,9 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
        !llvm::is_contained(ParamPack->getPacks(), T->getParams().back().Name))) {
     const RecordDecl *Outer = T->getOuterClass();
     ClassPack = Outer && Outer->getTemplate()
-                    ? packSize(Outer->getPatternTemplate(), Outer->getPatternArgs())
+                    ? packSizes(Outer->getPatternTemplate(),
+                                Outer->getPatternArgs())
+                          .of(ParamPack->getPacks())
                     : 0;
   }
   if (ParamPack)
@@ -3056,19 +3158,29 @@ public:
           return false;
       return true;
     }
-    if (AHead < PHead || P->getParams().empty() || !P->getParams().back().IsPack)
+    // The packs of P that the expansion is of; each element of A stands
+    // for one element of each.
+    llvm::SmallVector<unsigned, 2> Packs;
+    for (size_t I = 0; I != P->getParams().size(); ++I)
+      if (P->getParams()[I].IsPack &&
+          llvm::is_contained(PTail->getPacks(), P->getParams()[I].Name))
+        Packs.push_back(I);
+    if (AHead < PHead || Packs.empty())
       return false;
     for (size_t I = 0; I != PHead; ++I)
       if (!match(PL[I], AL[I], false))
         return false;
-    unsigned Pack = P->getParams().size() - 1;
+    auto Unbind = [&] {
+      for (unsigned Pack : Packs)
+        unbind(Pack);
+    };
     for (size_t I = PHead; I != AHead; ++I) {
-      unbind(Pack);
+      Unbind();
       if (!match(PTail->getPattern(), AL[I], false))
         return false;
     }
     if (ATail) {
-      unbind(Pack);
+      Unbind();
       return match(PTail->getPattern(), ATail->getPattern(), false);
     }
     return true;

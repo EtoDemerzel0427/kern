@@ -196,10 +196,14 @@ private:
   Decl *parseTemplateDecl();
   /// "<typename T, size_t N>" after 'template<': the parameters, as type
   /// names from where each is written. False after an error.
+  /// ManyPacks: a pack need not be last, which the caller checks with
+  /// checkPacksLast once it knows the declaration is not a partial
+  /// specialization.
   bool parseTemplateParams(llvm::SMLoc Start,
                            llvm::SmallVectorImpl<TemplateParam> &Params,
                            llvm::SmallVectorImpl<llvm::StringRef> &TypeParams,
-                           Expr *&ParamConstraints);
+                           Expr *&ParamConstraints, bool ManyPacks = false);
+  bool checkPacksLast(llvm::SMLoc Start, llvm::ArrayRef<TemplateParam> Params);
   /// "template<...> R f(...)" inside a class. ReadToEnd tells, after an
   /// error, whether the declaration was still read to its end.
   TemplateDecl *parseMemberTemplate(AccessSpecifier Access, unsigned Index,

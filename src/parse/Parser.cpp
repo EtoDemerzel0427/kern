@@ -572,8 +572,9 @@ bool Parser::consumeTemplateClose(const llvm::Twine &Context) {
 
 bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
   consume(); // '<'
-  // "tuple<>": a parameter pack can be given nothing.
-  if (cur().is(tok::greater))
+  // "tuple<>": a parameter pack can be given nothing. Also inside other
+  // arguments: "list<list<>>".
+  if (cur().isOneOf(tok::greater, tok::greatergreater))
     return consumeTemplateClose("to close the template arguments");
   do {
     // What does not start a type is a value. It ends at the first '>'
@@ -1418,7 +1419,7 @@ Decl *Parser::parseTopLevelDecl() {
 bool Parser::parseTemplateParams(
     llvm::SMLoc Start, llvm::SmallVectorImpl<TemplateParam> &Params,
     llvm::SmallVectorImpl<llvm::StringRef> &TypeParams,
-    Expr *&ParamConstraints) {
+    Expr *&ParamConstraints, bool ManyPacks) {
   // A parameter is a type name from where it is written: the concept of
   // a later one can name it, "template<typename T, ConvertibleTo<T> U>".
   // The caller puts TemplateParams and PackNames back afterwards.
@@ -1530,6 +1531,11 @@ bool Parser::parseTemplateParams(
                        "' before it has one");
       return false;
     }
+  return ManyPacks || checkPacksLast(Start, Params);
+}
+
+bool Parser::checkPacksLast(llvm::SMLoc Start,
+                            llvm::ArrayRef<TemplateParam> Params) {
   for (size_t I = 0; I + 1 < Params.size(); ++I)
     if (Params[I].IsPack) {
       error(Start, "the parameter pack '" + Params[I].Name +
@@ -1585,7 +1591,10 @@ Decl *Parser::parseTemplateDecl() {
     PackNames.clear();
     PackUses.clear();
   });
-  if (!parseTemplateParams(Start, Params, TypeParams, ParamConstraints))
+  // A partial specialization can have several packs; what it is is known
+  // after the declaration.
+  if (!parseTemplateParams(Start, Params, TypeParams, ParamConstraints,
+                           /*ManyPacks=*/true))
     return nullptr;
 
   // Inside the declaration the parameters are type names. The bodies are
@@ -1627,6 +1636,15 @@ Decl *Parser::parseTemplateDecl() {
   }
   // The declaration has been parsed to its end, so after these errors the
   // parser carries on with the next one as usual.
+  // "template<typename... As, typename... Bs> struct S<L<As...>,
+  // L<Bs...>>": each pack is worked out from the arguments. Anywhere else
+  // the arguments are given in order, and a pack takes the rest.
+  const auto *Partial = llvm::dyn_cast<RecordDecl>(Pattern);
+  if ((!Partial || !Partial->isSpecialization()) &&
+      !checkPacksLast(Start, Params)) {
+    RejectedWhole = true;
+    return nullptr;
+  }
   if (const auto *F = llvm::dyn_cast<FunctionDecl>(Pattern)) {
     if (!F->getQualifier().empty())
       error(Start, "the member functions of a class template have to be "

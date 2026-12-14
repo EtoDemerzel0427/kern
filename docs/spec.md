@@ -1829,6 +1829,9 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - 函数模板的实参推导：从 `T`、`const T&`、`T&&`、`T*`、`Box<T>` 这些形状的参数类型推出 `T`。同一个 `T` 推出两个不同的类型时报错。可以只写前几个实参，剩下的推导。
   - 参数类型是类模板的实例（`const Box<T>&`）、实参是从一个 `Box` 派生的类时，从那个基类推导，和 C++ 一样（[temp.deduct.call]/4.3）。有两个不同的 `Box` 基类时推不出来，和 C++ 一样。
   - 实参是一个类，它和它的基类都不是 `Box` 的实例时，推导失败，这个模板不算候选，和 C++ 一样：`get<0>(pair)` 不会去试 `get(tuple<Ts...>&)`，那个模板的返回类型也不会被生成出来。只有这一个候选时报 "'unbox' takes a 'Box<...>' here, and 'Other<int32_t>' is not one and has no base class that is one"。参数里用到的模板参数都是写出来的（`unbox<int32_t>(x)`）时不推导，实参照常转换，也和 C++ 一样。写出来的参数包在 Kern 里是定下来的，不再往后加元素（C++ 会接着推导），这时也照常转换。
+- **偏特化可以有几个参数包**，和 C++ 一样，每个包从自己的实参推出来：`template<typename... As, typename... Bs> struct concat<list<As...>, list<Bs...>>`。包后面还可以有别的参数（`template<typename... As, typename C> struct S<list<As...>, C>`）；几个包也可以一起展开（`list<pair_<As, Bs>...>`，元素一一对应）；变量模板的偏特化也一样。包不能从后面还有实参的 `...` 推出来（`S<list<As..., Bs...>>` 报错），和 C++ 一样。主模板、别名模板、函数模板的包仍然只能是最后一个参数。
+  - 实现：偏特化自己的实参还是一个平铺的列表，不在最后的包在元素前面多放一个长度（`Sema::argsByParam`），只有一个包的模板布局不变。实例化时按名字给每个包算长度（`PackSizes`），所以 `As... as; Bs... bs;` 这样的成员也对。比较哪个偏特化更特殊时，每个包按名字分别对应。
+  - 测试：`test/codegen/run-partial-spec-packs.kn`（输出和 clang、GCC 一样，C++ 没有的包成员那一行除外）、`test/sema/partial-spec-packs.kn`。
 - **函数模板可以重载**：一个名字可以同时有几个函数模板和几个普通函数，调用时在它们中间选。
   - 每个模板先按实参推导；推导不出来的不算候选。推导出来的，用它的实例和普通函数一起按 §6 的规则比较。
   - 实参对两个候选一样合适时，再比两条，和 C++ 一样：普通函数优先于模板的实例；两个都是模板的实例时，选**更特殊**的那个模板。模板 A 比 B 更特殊，是指能传给 A 的实参都能传给 B，反过来不行：`f(T*)` 比 `f(const T&)` 特殊，`f(const vector<T>&)` 比 `f(const T&)` 特殊，`f(T, T)` 比 `f(T, U)` 特殊，`f(const T&)` 比 `f(T&)` 特殊。分不出来就报二义。
@@ -1859,7 +1862,7 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 
 - concepts 已经有了，见 §8.7。
 - 别名模板见 §4.7，成员函数模板见本节末尾。
-- 偏特化的实参里只能有一个包，并且在最后：`template<typename... As, typename... Bs> struct S<L<As...>, L<Bs...>>` 报 "pack must be the last template parameter"。C++ 可以，因为两个包分别从两个实参推出来。`variant` 里本来要这样写的地方改成了一个包加 `alternative_at_<I, L>`。
+- 函数模板的参数包要是最后一个模板参数。C++ 允许后面还有能推导的参数（`template<typename... As, typename B> void f(B b, As... as)`），这里报 "the parameter pack 'As' must be the last template parameter"（`test/sema/partial-spec-packs.kn`）。
 - 函数模板不能是友元（`template<...> friend void f(...)`）；友元类模板可以（`template<...> friend class X`）。`variant` 用一个友元类 `variant_access_` 的静态成员函数代替。
 - 类模板的实例**一写出来就做出来**（成员的类型、别名、成员函数的声明），C++ 等到要用完整类型时才做。多数时候看不出差别；看得出的一处是成员别名：`template<size_t... Is> struct seq { using doubled = seq<Is..., (sizeof...(Is) + Is)...>; };` 里，按"写出来就做"，`seq<0, 1>` 要做出 `seq<0, 1, 2, 3>`，后者又要做出 8 个的，长度每层翻倍，编译器停不下来。现在只被成员别名写到的类不解析自己的别名，等别名被用到时才解析，和 C++ 一样（`test/codegen/run-member-alias-growth.kn`）。别的地方（成员的类型、函数签名）仍然是写出来就做。
 - §8.3 的全特化已经有了。

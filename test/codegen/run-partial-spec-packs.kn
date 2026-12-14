@@ -1,0 +1,104 @@
+// Partial specializations with more than one parameter pack (spec §8.6):
+// two lists joined, of types and of values; a pack before a parameter
+// that is not one; a class with members from both packs; two packs
+// expanded together ("pair_<As, Bs>..."); the more specialized of two;
+// a variable template. Also "list<list<>>", where the empty argument
+// list ends in '>>'. The output is the same as clang's, except the third
+// line, whose class has data members that are packs ("As... as;"), which
+// C++ does not have: there 24 is the size of int8_t, int64_t, int16_t,
+// 54 = 2 + 2 + 10 + 40 and 5 = 2 + 3.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      5 0 12
+// CHECK-NEXT: 108 11 24
+// CHECK-NEXT: 54 2 10 5
+// CHECK-NEXT: 0 1 2
+// CHECK-NEXT: 21 1
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template <typename... Ts>
+struct list {
+    static constexpr size_t size = sizeof...(Ts);
+};
+template <size_t... Is>
+struct nums {};
+
+// Two lists joined: two packs, each from its own argument.
+template <typename A, typename B>
+struct concat;
+template <typename... As, typename... Bs>
+struct concat<list<As...>, list<Bs...>> {
+    using type = list<As..., Bs...>;
+};
+template <size_t... Is, size_t... Js>
+struct concat<nums<Is...>, nums<Js...>> {
+    using type = nums<Is..., (sizeof...(Is) + Js)...>;
+};
+
+// A pack before a parameter that is not one, and one class with members
+// from both packs.
+template <typename A, typename B, typename C>
+struct zip3;
+template <typename... As, typename... Bs, typename C>
+struct zip3<list<As...>, list<Bs...>, C> {
+    static constexpr size_t value = sizeof...(As) * 100 + sizeof...(Bs) * 10 + sizeof(C);
+};
+template <typename A, typename B>
+struct both;
+template <typename... As, typename... Bs>
+struct both<list<As...>, list<Bs...>> {
+    As... as;
+    Bs... bs;
+    static constexpr size_t total() { return (0 + ... + sizeof(As)) + (0 + ... + sizeof(Bs)); }
+    size_t f(int32_t mid, As... xs) { return sizeof...(xs) + size_t(mid) + (0 + ... + size_t(xs)); }
+};
+
+// Two packs expanded together: pairs.
+template <typename A, typename B>
+struct pair_ {};
+template <typename L>
+struct firsts;
+template <typename... As, typename... Bs>
+struct firsts<list<pair_<As, Bs>...>> {
+    using type = list<As...>;
+    static constexpr size_t value = (0 + ... + sizeof(Bs));
+};
+
+// The more specialized one of two with two packs.
+template <typename A, typename B>
+struct pick {
+    static constexpr int32_t value = 0;
+};
+template <typename... As, typename... Bs>
+struct pick<list<As...>, list<Bs...>> {
+    static constexpr int32_t value = 1;
+};
+template <typename... As, typename... Bs>
+struct pick<list<int32_t, As...>, list<Bs...>> {
+    static constexpr int32_t value = 2;
+};
+
+template <size_t... Is>
+size_t sum(nums<Is...>) { return (0 + ... + Is); }
+
+template <typename A, typename B>
+constexpr size_t joined_v = 0;
+template <typename... As, typename... Bs>
+constexpr size_t joined_v<list<As...>, list<Bs...>> = sizeof...(As) * 10 + sizeof...(Bs);
+
+using L = typename concat<list<int32_t, double>, list<bool, char, int16_t>>::type;
+using E = typename concat<list<>, list<>>::type;
+using N = typename concat<nums<1, 2>, nums<0, 1, 2>>::type;
+using B = both<list<int8_t, int64_t>, list<int16_t>>;
+
+int32_t main() {
+    printf(c"%zu %zu %zu\n", L::size, E::size, sum(N{}));
+    printf(c"%zu %zu %zu\n", zip3<list<int32_t>, list<>, double>::value, B::total(), sizeof(B));
+    B b{int8_t(1), int64_t(2), int16_t(3)};
+    printf(c"%zu %zu %zu %d\n", b.f(2, int8_t(10), int64_t(40)), firsts<list<pair_<int32_t, double>, pair_<bool, int16_t>>>::type::size,
+           firsts<list<pair_<int32_t, double>, pair_<bool, int16_t>>>::value, int32_t(b.as...[1]) + int32_t(b.bs...[0]));
+    printf(c"%d %d %d\n", pick<int32_t, int32_t>::value, pick<list<double>, list<>>::value, pick<list<int32_t, bool>, list<char>>::value);
+    printf(c"%zu %zu\n", joined_v<list<int32_t, bool>, list<double>> + joined_v<int32_t, bool>, list<list<>>::size);
+    return 0;
+}

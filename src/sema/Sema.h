@@ -988,7 +988,19 @@ private:
     /// Two arguments gave two different lists.
     bool Conflict = false;
     llvm::SmallVector<TemplateArg, 4> Elements, Other;
+    /// The above is for the last parameter. A partial specialization can
+    /// have packs before it ("struct concat<list<As...>, list<Bs...>>"):
+    /// theirs, by the index of the parameter.
+    std::vector<PackDeduction> Earlier;
+    llvm::SmallVector<unsigned, 2> EarlierParams;
+    /// What was found for the pack that is parameter Param of T.
+    PackDeduction &of(const TemplateDecl *T, unsigned Param);
   };
+  /// Which parameters of T are packs that X expands ("Ts..." or
+  /// "pair<As, Bs>..."). Empty if none is; X then expands a pack of the
+  /// code around.
+  static llvm::SmallVector<unsigned, 2>
+  packsExpanded(const TemplateDecl *T, const PackExpansionTypeRepr *X);
   /// Whether P is "T&&" with T a type parameter of T itself: a parameter
   /// that takes objects still in use as well as values given up.
   static bool isForwardingReference(const TemplateDecl *T, const TypeRepr *P);
@@ -1347,8 +1359,18 @@ private:
   std::optional<unsigned> checkPackIndexValue(Expr *Index, const PackDecl *Pack,
                                               llvm::SMLoc Loc);
   QualType checkPackIndex(PackIndexExpr *E);
-  /// How many arguments the parameter pack of T has among Args; 0 if T
-  /// has no pack.
+  /// The arguments of each parameter of a template among Args, which are
+  /// in the order of the parameters, the elements of a pack in its place.
+  /// A pack that is not the last parameter, which only a partial
+  /// specialization has, has its length in front of its elements.
+  static llvm::SmallVector<llvm::ArrayRef<TemplateArg>, 4>
+  argsByParam(llvm::ArrayRef<TemplateParam> Params,
+              llvm::ArrayRef<TemplateArg> Args);
+  /// The sizes of all the packs of T among Args, by name.
+  static PackSizes packSizes(const TemplateDecl *T,
+                             llvm::ArrayRef<TemplateArg> Args);
+  /// How many arguments the last parameter of T has among Args if it is a
+  /// pack; 0 if it is not.
   static unsigned packSize(const TemplateDecl *T,
                            llvm::ArrayRef<TemplateArg> Args);
   /// The arguments of a call or of T{...} with every "pattern..."
