@@ -1,0 +1,173 @@
+// Formatting ranges, pairs and tuples (spec §4.5): every line is what
+// libc++ and libstdc++ print for the same C++ (they agree on all of
+// these). The containers are built the Kern way.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines --strict-whitespace
+import std;
+int32_t main() {
+    std::vector<int32_t> vi = {1, -2, 30};
+    std::vector<int32_t> ve{};
+    std::vector<std::string> vs = {"a", "b\tc", "中文"};
+    std::vector<char> vc = {'x', '\n', '\''};
+    std::array<char, 3> ac = {'h', 'i', '!'};
+    std::vector<double> vd = {1.5, -0.25, 1e20};
+    std::vector<bool> vb = {true, false};
+    std::vector<std::pair<int32_t, std::string>> vp = {{1, "one"}, {2, "two"}};
+    std::vector<std::tuple<int32_t, char>> vt = {std::make_tuple(1, 'a'), std::make_tuple(2, 'b')};
+    std::vector<std::vector<int32_t>> vv{}; { std::vector<int32_t> a = {1, 2}; vv.push_back(a); vv.push_back(std::vector<int32_t>{}); std::vector<int32_t> b = {3}; vv.push_back(b); }
+    std::vector<const char*> vcs = {c"p", c"q"};
+    std::unordered_map<std::string, int32_t> m1 = {{"k", 7}};
+    std::unordered_map<int32_t, std::vector<int32_t>> m2{}; { std::vector<int32_t> a = {4, 5}; m2.insert(3, a); }
+    std::unordered_map<int32_t, int32_t> me{};
+    std::pair<int32_t, std::string> p1{42, "x y"};
+    std::pair<char, double> p2{'c', 0.5};
+    std::tuple<> t0{};
+    std::tuple<int32_t> t1{5};
+    std::tuple<std::string, bool, double> t3{"s", true, 2.5};
+    std::tuple<std::pair<int32_t, int32_t>, std::vector<int32_t>> tp{}; { std::get<0>(tp) = std::pair<int32_t, int32_t>{1, 2}; std::get<1>(tp).push_back(9); }
+    std::span<const int32_t> sp{vi.data(), vi.size()};
+    int32_t w = 14;
+    std::println("0|{}|", vi);
+    std::println("1|{:n}|", vi);
+    std::println("2|{::#x}|", vi);
+    std::println("3|{:*^20}|", vi);
+    std::println("4|{:>15}|", vi);
+    std::println("5|{:<15:>4}|", vi);
+    std::println("6|{:n:+}|", vi);
+    std::println("7|{:{}}|", vi, w);
+    std::println("8|{}|", ve);
+    std::println("9|{:n}|", ve);
+    std::println("10|{}|", vs);
+    std::println("11|{::}|", vs);
+    std::println("12|{::?}|", vs);
+    std::println("13|{::>4}|", vs);
+    std::println("14|{:>20}|", vs);
+    std::println("15|{:n::^5}|", vs);
+    std::println("16|{}|", vc);
+    std::println("17|{:s}|", vc);
+    std::println("18|{:?s}|", vc);
+    std::println("19|{:>8?s}|", vc);
+    std::println("20|{::d}|", vc);
+    std::println("21|{}|", ac);
+    std::println("22|{:s}|", ac);
+    std::println("23|{:*^9s}|", ac);
+    std::println("24|{}|", vd);
+    std::println("25|{::.2f}|", vd);
+    std::println("26|{::e}|", vd);
+    std::println("27|{}|", vb);
+    std::println("28|{::d}|", vb);
+    std::println("29|{}|", vp);
+    std::println("30|{:m}|", vp);
+    std::println("31|{:nm}|", vp);
+    std::println("32|{:n}|", vp);
+    std::println("33|{::n}|", vp);
+    std::println("34|{::m}|", vp);
+    std::println("35|{}|", vt);
+    std::println("36|{:m}|", vt);
+    std::println("37|{}|", vv);
+    std::println("38|{:n}|", vv);
+    std::println("39|{::n}|", vv);
+    std::println("40|{:::x}|", vv);
+    std::println("41|{}|", vcs);
+    std::println("42|{}|", m1);
+    std::println("43|{:n}|", m1);
+    std::println("44|{:m}|", m1);
+    std::println("45|{}|", m2);
+    std::println("46|{:>18}|", m2);
+    std::println("47|{}|", me);
+    std::println("48|{}|", p1);
+    std::println("49|{:n}|", p1);
+    std::println("50|{:m}|", p1);
+    std::println("51|{:>15}|", p1);
+    std::println("52|{:*<14n}|", p1);
+    std::println("53|{}|", p2);
+    std::println("54|{:m}|", p2);
+    std::println("55|{}|", t0);
+    std::println("56|{:n}|", t0);
+    std::println("57|{:>4}|", t0);
+    std::println("58|{}|", t1);
+    std::println("59|{}|", t3);
+    std::println("60|{:n}|", t3);
+    std::println("61|{:^30}|", t3);
+    std::println("62|{}|", tp);
+    std::println("63|{}|", sp);
+    std::println("64|{:n}|", sp);
+    std::println("65|{:{}}|", p1, w);
+    // libstdc++ rejects 'm' with a spec for the elements, which the
+    // standard allows ([format.range.formatter]); libc++ takes it.
+    static_assert(std::format("{:m:>9}", std::array<std::pair<int32_t, std::string_view>, 1>{std::pair<int32_t, std::string_view>{1, "one"}}) == "{ 1: \"one\"}");
+    // A precision of 2 columns keeps the quote of "中文" alone: 中 would
+    // make it 3. libstdc++ keeps "中; libc++ does as here.
+    static_assert(std::format("{::.2?}", std::array<std::string_view, 1>{"中文"}) == "[\"]");
+    // While compiling, too.
+    static_assert(std::format("{}|{:n}|{:m}", std::array<int32_t, 2>{1, 2}, std::make_tuple(1, 'c'), std::make_pair(1, 2)) == "[1, 2]|1, 'c'|1: 2");
+    return 0;
+}
+
+// CHECK:0|[1, -2, 30]|
+// CHECK-NEXT:1|1, -2, 30|
+// CHECK-NEXT:2|[0x1, -0x2, 0x1e]|
+// CHECK-NEXT:3|****[1, -2, 30]*****|
+// CHECK-NEXT:4|    [1, -2, 30]|
+// CHECK-NEXT:5|[   1,   -2,   30]|
+// CHECK-NEXT:6|+1, -2, +30|
+// CHECK-NEXT:7|[1, -2, 30]   |
+// CHECK-NEXT:8|[]|
+// CHECK-NEXT:9||
+// CHECK-NEXT:10|["a", "b\tc", "中文"]|
+// CHECK-NEXT:11|[a, b	c, 中文]|
+// CHECK-NEXT:12|["a", "b\tc", "中文"]|
+// CHECK-NEXT:13|[   a,  b	c, 中文]|
+// CHECK-NEXT:14|["a", "b\tc", "中文"]|
+// CHECK-NEXT:15|::a::, :b	c:, 中文:|
+// CHECK-NEXT:16|['x', '\n', '\'']|
+// CHECK-NEXT:17|x
+// CHECK-NEXT:'|
+// CHECK-NEXT:18|"x\n'"|
+// CHECK-NEXT:19|  "x\n'"|
+// CHECK-NEXT:20|[120, 10, 39]|
+// CHECK-NEXT:21|['h', 'i', '!']|
+// CHECK-NEXT:22|hi!|
+// CHECK-NEXT:23|***hi!***|
+// CHECK-NEXT:24|[1.5, -0.25, 1e+20]|
+// CHECK-NEXT:25|[1.50, -0.25, 100000000000000000000.00]|
+// CHECK-NEXT:26|[1.500000e+00, -2.500000e-01, 1.000000e+20]|
+// CHECK-NEXT:27|[true, false]|
+// CHECK-NEXT:28|[1, 0]|
+// CHECK-NEXT:29|[(1, "one"), (2, "two")]|
+// CHECK-NEXT:30|{1: "one", 2: "two"}|
+// CHECK-NEXT:31|1: "one", 2: "two"|
+// CHECK-NEXT:32|(1, "one"), (2, "two")|
+// CHECK-NEXT:33|[1, "one", 2, "two"]|
+// CHECK-NEXT:34|[1: "one", 2: "two"]|
+// CHECK-NEXT:35|[(1, 'a'), (2, 'b')]|
+// CHECK-NEXT:36|{1: 'a', 2: 'b'}|
+// CHECK-NEXT:37|{{\[\[}}1, 2], [], [3]]|
+// CHECK-NEXT:38|[1, 2], [], [3]|
+// CHECK-NEXT:39|[1, 2, , 3]|
+// CHECK-NEXT:40|{{\[\[}}1, 2], [], [3]]|
+// CHECK-NEXT:41|["p", "q"]|
+// CHECK-NEXT:42|{"k": 7}|
+// CHECK-NEXT:43|"k": 7|
+// CHECK-NEXT:44|{"k": 7}|
+// CHECK-NEXT:45|{3: [4, 5]}|
+// CHECK-NEXT:46|       {3: [4, 5]}|
+// CHECK-NEXT:47|{}|
+// CHECK-NEXT:48|(42, "x y")|
+// CHECK-NEXT:49|42, "x y"|
+// CHECK-NEXT:50|42: "x y"|
+// CHECK-NEXT:51|    (42, "x y")|
+// CHECK-NEXT:52|42, "x y"*****|
+// CHECK-NEXT:53|('c', 0.5)|
+// CHECK-NEXT:54|'c': 0.5|
+// CHECK-NEXT:55|()|
+// CHECK-NEXT:56||
+// CHECK-NEXT:57|  ()|
+// CHECK-NEXT:58|(5)|
+// CHECK-NEXT:59|("s", true, 2.5)|
+// CHECK-NEXT:60|"s", true, 2.5|
+// CHECK-NEXT:61|       ("s", true, 2.5)       |
+// CHECK-NEXT:62|((1, 2), [9])|
+// CHECK-NEXT:63|[1, -2, 30]|
+// CHECK-NEXT:64|1, -2, 30|
+// CHECK-NEXT:65|(42, "x y")   |

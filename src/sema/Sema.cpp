@@ -2303,7 +2303,7 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       llvm::SmallVector<Expr *, 2> Args;
       for (Expr *Arg : MI.Args)
         Args.push_back(Ctx.create<PackElementExpr>(Arg, Kept, K,
-                                                   Ctx.createBodyInfo(0, 0)));
+                                                   elementInfo()));
       InitOne(MI, cast<FieldDecl>(Pack->getElements()[K]),
               Ctx.copyArray<Expr *>(Args));
     }

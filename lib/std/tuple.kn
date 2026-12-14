@@ -1,0 +1,174 @@
+// std::tuple<Ts...>: a fixed number of values of any types, side by side
+// (spec §4.5).
+//
+// The elements are a member pack, "Ts... elems;" (spec §8.5): the class
+// has one member per type, laid out one after the other, and is an
+// aggregate, so "tuple<int32_t, string>{1, "a"}" puts each value straight
+// into its member, as pair does. elems is public, as pair's first and
+// second are, since an aggregate's members are: get<I>(t), outside the
+// class as in C++, reads them.
+//
+// Differences from C++:
+// - No std::tie and std::forward_as_tuple: their tuples hold references,
+//   and a member cannot be a reference in Kern (spec §4.4).
+// - No structured bindings ("auto [a, b] = t;"): the language does not
+//   have them yet (spec §8.5).
+// - No constructors from other tuple types or from a pair, and no
+//   tuple_cat: an aggregate has no constructors, and adding them would
+//   lose building the elements in place.
+// - Elements compare with '<=>' only: C++ falls back to '<' for a type
+//   without '<=>', but in Kern '<' comes from '<=>' (spec §5.6).
+
+/// The number of elements of a tuple-like type: tuple_size<T>::value.
+export template <typename T>
+struct tuple_size;
+export template <typename... Ts>
+struct tuple_size<tuple<Ts...>> {
+    static constexpr size_t value = sizeof...(Ts);
+};
+export template <typename A, typename B>
+struct tuple_size<pair<A, B>> {
+    static constexpr size_t value = 2;
+};
+export template <typename T>
+struct tuple_size<const T> {
+    static constexpr size_t value = tuple_size<T>::value;
+};
+
+/// The type of element I of a tuple-like type.
+export template <size_t I, typename T>
+struct tuple_element;
+export template <size_t I, typename... Ts>
+struct tuple_element<I, tuple<Ts...>> {
+    using type = Ts...[I];
+};
+export template <typename A, typename B>
+struct tuple_element<0, pair<A, B>> {
+    using type = A;
+};
+export template <typename A, typename B>
+struct tuple_element<1, pair<A, B>> {
+    using type = B;
+};
+export template <size_t I, typename T>
+using tuple_element_t = typename tuple_element<I, T>::type;
+
+export template <typename... Ts>
+struct tuple {
+    Ts... elems;
+
+    constexpr bool operator==(const tuple& other) const
+        requires (equality_comparable<Ts> && ...) {
+        return ((elems == other.elems) && ...);
+    }
+    /// Element by element, up to the first two that differ.
+    constexpr members_ordering_<Ts...> operator<=>(const tuple& other) const
+        requires (three_way_comparable<Ts> && ...) {
+        members_ordering_<Ts...> r{};
+        (compare_member_(r, elems, other.elems) && ...);
+        return r;
+    }
+};
+
+/// A tuple of the values, by value.
+export template <typename... Ts>
+constexpr tuple<Ts...> make_tuple(Ts... values) {
+    return tuple<Ts...>{std::move(values)...};
+}
+
+//===--- get ------------------------------------------------------------------===//
+
+/// Element I. An I past the end is an error at the call.
+export template <size_t I, typename... Ts>
+constexpr Ts...[I]& get(tuple<Ts...>& t) {
+    return t.elems...[I];
+}
+export template <size_t I, typename... Ts>
+constexpr const Ts...[I]& get(const tuple<Ts...>& t) {
+    return t.elems...[I];
+}
+export template <size_t I, typename... Ts>
+constexpr Ts...[I]&& get(tuple<Ts...>&& t) {
+    return std::move(t.elems...[I]);
+}
+
+/// How many of Ts are T, and where the last one is.
+template <typename T, typename... Ts>
+constexpr size_t count_of_() {
+    return (size_t(0) + ... + size_t(std::same_as<T, Ts> ? 1 : 0));
+}
+template <typename T, typename... Ts>
+constexpr size_t index_of_() {
+    array<bool, sizeof...(Ts)> same{std::same_as<T, Ts>...};
+    size_t found = 0;
+    for (size_t i = 0; i < sizeof...(Ts); i += 1) {
+        if (same.unchecked(i)) {
+            found = i;
+        }
+    }
+    return found;
+}
+
+/// T is one of Ts, once: get<T> can only take such a T.
+template <typename T, typename... Ts>
+concept once_among_ = count_of_<T, Ts...>() == 1;
+
+/// The element of type T, which has to be in Ts once.
+export template <typename T, typename... Ts>
+    requires once_among_<T, Ts...>
+constexpr T& get(tuple<Ts...>& t) {
+    return t.elems...[index_of_<T, Ts...>()];
+}
+export template <typename T, typename... Ts>
+    requires once_among_<T, Ts...>
+constexpr const T& get(const tuple<Ts...>& t) {
+    return t.elems...[index_of_<T, Ts...>()];
+}
+export template <typename T, typename... Ts>
+    requires once_among_<T, Ts...>
+constexpr T&& get(tuple<Ts...>&& t) {
+    return std::move(t.elems...[index_of_<T, Ts...>()]);
+}
+
+/// first and second, as elements 0 and 1.
+export template <size_t I, typename A, typename B>
+    requires (I < 2)
+constexpr tuple_element_t<I, pair<A, B>>& get(pair<A, B>& p) {
+    if constexpr (I == 0) {
+        return p.first;
+    } else {
+        return p.second;
+    }
+}
+export template <size_t I, typename A, typename B>
+    requires (I < 2)
+constexpr const tuple_element_t<I, pair<A, B>>& get(const pair<A, B>& p) {
+    if constexpr (I == 0) {
+        return p.first;
+    } else {
+        return p.second;
+    }
+}
+export template <size_t I, typename A, typename B>
+    requires (I < 2)
+constexpr tuple_element_t<I, pair<A, B>>&& get(pair<A, B>&& p) {
+    if constexpr (I == 0) {
+        return std::move(p.first);
+    } else {
+        return std::move(p.second);
+    }
+}
+
+/// f called with the elements of t.
+export template <typename F, typename... Ts>
+constexpr decltype(auto) apply(F&& f, tuple<Ts...>& t) {
+    return std::forward<F>(f)(t.elems...);
+}
+export template <typename F, typename... Ts>
+constexpr decltype(auto) apply(F&& f, const tuple<Ts...>& t) {
+    return std::forward<F>(f)(t.elems...);
+}
+export template <typename F, typename... Ts>
+constexpr decltype(auto) apply(F&& f, tuple<Ts...>&& t) {
+    return std::forward<F>(f)(std::move(t.elems)...);
+}

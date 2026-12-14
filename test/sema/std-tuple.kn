@@ -1,0 +1,29 @@
+// std::tuple (spec §4.5): get by a type that is not in the tuple once, a
+// number past the end, a pair's element 2, and == on elements without it.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+import std;
+
+struct NoEq { int32_t x; };
+
+int32_t main() {
+    std::tuple<int32_t, int32_t, char> t{1, 2, 'c'};
+    int32_t a = std::get<int32_t>(t);
+    // CHECK: std-tuple.kn:[[@LINE-1]]:17: error: no overload of 'std::get' accepts these arguments
+    // CHECK: note: this template is not a candidate: the constraint of 'get' is not satisfied: 'once_among_<int32_t, int32_t, int32_t, char>' does not hold
+    double d = std::get<double>(t);
+    // CHECK: std-tuple.kn:[[@LINE-1]]:16: error: no overload of 'std::get' accepts these arguments
+    // CHECK: note: this template is not a candidate: the constraint of 'get' is not satisfied: 'once_among_<double, int32_t, int32_t, char>' does not hold
+    std::pair<int32_t, char> p{1, 'c'};
+    char e = std::get<2>(p);
+    // CHECK: std-tuple.kn:[[@LINE-1]]:14: error: no overload of 'std::get' accepts these arguments
+    // CHECK: note: this template is not a candidate: 'get' takes a 'tuple<...>' here, and 'std::pair<int32_t, char>' is not one and has no base class that is one
+    // CHECK: note: this template is not a candidate: the constraint of 'get' is not satisfied: '(I < 2)' is false
+    std::tuple<NoEq> n{};
+    bool b = n == n;
+    // CHECK: std-tuple.kn:[[@LINE-1]]:16: error: 'operator==' cannot be called: its constraint is not satisfied: 'NoEq' does not satisfy 'equality_comparable'
+    char c = std::get<3>(t);
+    // CHECK: tuple.kn:{{[0-9]+}}:{{[0-9]+}}: error: the pack 'Ts' has 3 elements here, so there is no element number 3; the first one is number 0
+    // CHECK: std-tuple.kn:[[@LINE-2]]:14: note: in the instantiation of 'get<3, int32_t, int32_t, char>' requested here
+    return a + int32_t(d) + int32_t(e) + int32_t(b) + int32_t(c);
+}

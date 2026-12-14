@@ -1,0 +1,56 @@
+// A pack expansion whose pattern names a local variable of the function
+// around it (spec §8.5): each element is checked with a record of its own,
+// but the variable is the function's, read and written through by every
+// element. The compiler used to crash on these.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      2 3 9
+// CHECK-NEXT: 6 1
+// CHECK-NEXT: 4 1
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+constexpr bool keep(int32_t& last, int32_t v) {
+    last = v;
+    return v < 3;
+}
+
+// Stops at the first element that is not less than 3, as && does.
+template <typename... Ts>
+constexpr int32_t first_big(Ts... vs) {
+    int32_t last = 0;
+    (keep(last, vs) && ...);
+    return last;
+}
+
+// A local read in an operator fold and in a call's arguments.
+template <typename... Ts>
+constexpr int32_t shifted(Ts... vs) {
+    int32_t k = 1;
+    return (... + (vs + k));
+}
+void two(int32_t a, int32_t b) { printf(c"%d %d\n", a, b); }
+template <typename... Ts>
+void spread(Ts... vs) {
+    int32_t base = 3;
+    two(vs + base...);
+}
+
+// A comma fold that changes a local each time.
+template <typename... Ts>
+constexpr int32_t count_odd(Ts... vs) {
+    int32_t n = 0;
+    ((n += vs % 2), ...);
+    return n;
+}
+
+static_assert(first_big(1, 2, 5, 7) == 5);
+static_assert(shifted(1, 2, 3) == 9);
+static_assert(count_odd(1, 2, 3, 5) == 3);
+
+int32_t main() {
+    printf(c"%d %d %d\n", first_big(1, 2), first_big(3, 1), shifted(1, 2, 3));
+    printf(c"%d %d\n", first_big(1, 2, 6, 8), count_odd(1, 2));
+    spread(1, -2);
+    return 0;
+}

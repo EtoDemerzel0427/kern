@@ -149,7 +149,12 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
         - 几处和两家库的结果不同，都是库没照标准或 UAX #29 做，Kern 照标准：libc++ 的 CR LF 算 2 列、拆开控制字符后面的国旗、转义 `'` 和空格后面的组合符号；libstdc++ 拆开韩文音节和后面的组合符号；两家都拆开 Prepend 和后面的国旗，都转义转义后面的肤色修饰符（标准说的是 Grapheme_Extend，肤色修饰符没有这个属性）。
         - 不合法的 UTF-8 按"最大的不合法片段"各算一个 U+FFFD，和 libstdc++ 一样；libc++ 逐个字节算。
         - Kern 的字符串字面量没有 `\u{…}`，`?` 的输出贴不回源码。要不要加是语言的事，另外决定。
-     4. 范围、`pair`、`tuple`。
+     4. 范围、`pair`、`tuple`。**做完了**，见 spec §4.5。和计划不同的地方：
+        - std 原来没有 `tuple`，用户同意在这一步加上（`lib/std/tuple.kn`，spec §4.5）：成员包的聚合，`get`、`make_tuple`、`apply`、`tuple_size`、`tuple_element`、`==`、`<=>`。没有 `tie`、`forward_as_tuple`（成员不能是引用）、结构化绑定、转换构造函数和 `tuple_cat`。`pair` 也补上了 `<=>`、`get`、`tuple_size`。
+        - 写 `tuple` 时找到并修了编译器的三个问题（spec §8.5、§8.6）：包展开的模式里用外面的局部变量时编译器崩溃；编译期值的缓存按记录的地址记，同一个模板的第二个实例读到第一个实例的值；实参不是参数里那个类模板的实例时推导没有失败（`get<0>(pair)` 试 `get(tuple<Ts...>&)`，推出空包，返回类型报硬错误）。顺带补上了从基类推导。
+        - 没有 `format_kind` 和 `range_format`：它们是变量模板，Kern 没有变量模板。种类按 `key_type`、`mapped_type` 看出来。
+        - 和两家库对照时发现第 4.1 步的一处：整数的 `c` 在给了对齐时配 `0`，两家都接受，Kern 报错。改成接受。
+        - `format_custom_arg` 改成 `constexpr`，范围和 `tuple` 在编译期也能格式化。
      5. 用户的 `formatter<T>`、`format_to`、`formatted_size`。
 
 5. **`std::variant` 和 `std::visit`**：

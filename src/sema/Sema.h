@@ -149,7 +149,10 @@ private:
   const ConstValue *runConstant(const Expr *E, QualType T,
                                 const llvm::Twine &What, bool Quiet = false,
                                 bool Constinit = false, bool Cache = true);
-  llvm::DenseMap<std::pair<const BodyInfo *, const Expr *>, const ConstValue *>
+  /// By the serial number of the record (BodyInfo::serial), not its
+  /// address: a record is used again for another body, and the
+  /// instances of a template share their expressions.
+  llvm::DenseMap<std::pair<uint64_t, const Expr *>, const ConstValue *>
       ConstantRuns;
   /// How many of the errors so far leave every tree whole: the value of
   /// a constant cannot be worked out, but its type is known, or a
@@ -1052,6 +1055,9 @@ private:
   /// whose parameter it is.
   const TypeRepr *expandAliasRepr(const NamedTypeRepr *Written,
                                   const TemplateDecl *Where);
+  /// Whether Written, as a type in template Where, names a class template.
+  bool namesClassTemplate(const NamedTypeRepr *Written,
+                          const TemplateDecl *Where);
   llvm::DenseMap<const NamedTypeRepr *, const TypeRepr *> ExpandedAliases;
   class AliasExpander;
   /// How many alias templates are being written out inside one another.
@@ -1231,6 +1237,9 @@ private:
   /// Inside an expansion: which element each pack being expanded stands
   /// for. A name of one of these packs then means that element (lookup).
   llvm::SmallVector<std::pair<const PackDecl *, unsigned>, 4> PackIndices;
+  /// A record for one element of a pack expansion in the code being
+  /// checked; its variables are those of the code around it.
+  BodyInfo *elementInfo();
   class PackElementScope;
   /// The parameter pack of that name, also where an expansion around the
   /// code being checked makes the name stand for one element.

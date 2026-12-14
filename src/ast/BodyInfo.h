@@ -8,6 +8,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/Casting.h"
+#include <atomic>
 #include <vector>
 
 namespace kern {
@@ -216,16 +217,21 @@ public:
   /// analysis creates a few expressions of its own.
   /// NumLocals is the number of local variables declared in it.
   BodyInfo(uint32_t First, uint32_t Count, unsigned NumLocals = 0)
-      : First(First), Dense(Count), Vars(NumLocals) {}
+      : First(First), Serial(nextSerial()), Dense(Count), Vars(NumLocals) {}
 
-  BodyInfo() : First(0) {}
+  BodyInfo() : First(0), Serial(nextSerial()) {}
+  /// A number no other record, and no other use of this one (reset), has:
+  /// what is kept about the code it records is kept by this number.
+  uint64_t serial() const { return Serial; }
   /// Empties the record and makes it ready for another piece of code. The
   /// memory is kept: semantic analysis uses one record for all function
   /// bodies, one after the other.
   void reset(uint32_t FirstExpr, uint32_t Count, unsigned NumLocals) {
     First = FirstExpr;
+    Serial = nextSerial();
     Dense.assign(Count, ExprInfo());
     Vars.assign(NumLocals, VarInfo());
+    Enclosing = nullptr;
     Extra.clear();
     Strings.clear();
     Builtins.clear();
@@ -520,8 +526,16 @@ public:
 
   //===--- Declarations inside the code -----------------------------------===//
 
-  VarInfo &var(const VarDecl *V) { return Vars[V->getIndex()]; }
-  const VarInfo &var(const VarDecl *V) const { return Vars[V->getIndex()]; }
+  VarInfo &var(const VarDecl *V) {
+    return Enclosing ? Enclosing->var(V) : Vars[V->getIndex()];
+  }
+  const VarInfo &var(const VarDecl *V) const {
+    return Enclosing ? Enclosing->var(V) : Vars[V->getIndex()];
+  }
+  /// The record of one element of a pack expansion keeps what is found
+  /// out about its expressions, but the variables are those of the code
+  /// around the expansion: their records are in Outer.
+  void setEnclosing(BodyInfo *Outer) { Enclosing = Outer; }
   /// A constant at namespace scope is not a variable of this code: its
   /// type is kept with it.
   QualType typeOf(const VarDecl *V) const {
@@ -537,9 +551,16 @@ public:
 
 private:
   uint32_t First;
+  uint64_t Serial;
+  // Modules are checked on several threads at once.
+  static uint64_t nextSerial() {
+    static std::atomic<uint64_t> Last{0};
+    return Last.fetch_add(1, std::memory_order_relaxed) + 1;
+  }
   std::vector<ExprInfo> Dense;
   llvm::DenseMap<uint32_t, ExprInfo> Extra;
   std::vector<VarInfo> Vars;
+  BodyInfo *Enclosing = nullptr;
   std::vector<MemberInitInfo> MemberInits;
   // Kept apart because few expressions are of these kinds.
   llvm::DenseMap<uint32_t, llvm::StringRef> Strings;

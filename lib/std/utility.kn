@@ -26,6 +26,13 @@ struct pair {
         requires equality_comparable<A> && equality_comparable<B> {
         return first == other.first && second == other.second;
     }
+    /// first, then second.
+    constexpr members_ordering_<A, B> operator<=>(const pair& other) const
+        requires three_way_comparable<A> && three_way_comparable<B> {
+        members_ordering_<A, B> r{};
+        compare_member_(r, first, other.first) && compare_member_(r, second, other.second);
+        return r;
+    }
 };
 
 export template <typename A, typename B>

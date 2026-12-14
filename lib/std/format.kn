@@ -36,9 +36,10 @@
 // - An integer written as a character ('c') takes values 0 to 255 on
 //   every machine, as a Kern char has no sign. libc++ on macOS takes -128
 //   to 127, as its char is signed.
-// - A sign, '#' or '0' with 'c' is an error. The standard allows them
-//   and libstdc++ ignores them; libc++ rejects them, and they mean
-//   nothing for a character.
+// - A sign, '#' or '0' with 'c' on an integer is an error. The standard
+//   allows them and libstdc++ ignores them; libc++ rejects them, and they
+//   mean nothing for a character. With an alignment '0' does nothing and
+//   both libraries accept it, so Kern does too.
 // - Text is measured and escaped with Unicode 17.0 (unicode.kn); libc++
 //   and libstdc++ have older versions. Where the three differ besides
 //   that (CR LF, ill-formed UTF-8, an emoji skin tone after an escape),
@@ -615,8 +616,8 @@ constexpr format_arg_kind arg_kind_of() {
 }
 
 template <typename T>
-void format_custom_arg(format_parse_context& parse, format_context& ctx,
-                       const void* object) {
+constexpr void format_custom_arg(format_parse_context& parse, format_context& ctx,
+                                 const void* object) {
     formatter<T> f{};
     parse.advance_to(f.parse(parse));
     f.format(*static_cast<const T*>(object), ctx);
@@ -963,7 +964,13 @@ struct integer_formatter_ {
             reject_type(ctx, spec.type, c"an integer");
         }
         if (spec.type == 'c') {
-            reject_numeric_parts(ctx, spec, c"an integer written as a character");
+            // With an alignment, '0' does nothing, so it is not an error
+            // here: libc++ and libstdc++ both accept "{:^0c}".
+            format_spec checked = spec;
+            if (checked.align != format_align::none) {
+                checked.zero = false;
+            }
+            reject_numeric_parts(ctx, checked, c"an integer written as a character");
         }
         reject_precision(ctx, spec, c"an integer");
         return ctx.begin();

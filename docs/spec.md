@@ -623,7 +623,7 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
   - 代价：位置是整个格式串，不是串里出错的那个字符。clang、gcc 也是这样。
   - 编译时间：1000 个 `format` 调用的文件（每个 1 到 4 个参数），发布版 kernc -O0 编译 0.61 s，同样的 C++ 用 clang 加 libc++ 1.42 s；不用 `format` 的同样大小的程序 Kern 是 0.09 s，所以每个调用约 0.5 ms。
 - **运行时只有格式串检查不了的错误**：用参数给的宽度、精度不在 0 到 2147483647 之间，`c` 格式的整数不在 0 到 255 之间。Kern 没有异常，这时停止程序，报告格式串的位置（`main.kn:5:18: std::format: the width from argument 1 is not from 0 to 2147483647`），C++ 抛 `std::format_error`。出错的那次调用一个字符也不写，和 C++ 一样。
-- **类型**：所有整数类型（包括 `size_t`、`ptrdiff_t`）、`bool`、`char`、字符串（`string_view`、`string`、`const char*`、`char*`）、`float`、`double`、指针（`void*`、`const void*`、`nullptr_t`）。范围、`pair`/`tuple`、用户写的 `formatter<T>` 是后面的步骤（`docs/std-plan.md` 第 4 步）。
+- **类型**：所有整数类型（包括 `size_t`、`ptrdiff_t`）、`bool`、`char`、字符串（`string_view`、`string`、`const char*`、`char*`）、`float`、`double`、指针（`void*`、`const void*`、`nullptr_t`）。范围、`pair`、`tuple`（第 4.4 步，下面一条）。用户写的 `formatter<T>` 是后面的步骤（`docs/std-plan.md` 第 4 步）。
 - **浮点数**：类型 `a A e E f F g G`，或者不写。数字由 `to_chars` 写（上面一节），所以和 libc++、libstdc++ 逐字节相同。
   - 不写类型也不写精度时是最短形式（`1e+20`、`0.1`）；不写类型、写了精度时是那个精度的 `general`（`{:.3}` 写 `3.14`）。`e`、`f`、`g` 不写精度时精度是 6；`a` 不写精度时写最短的十六进制，不带 `0x`（`{:a}` 的 1.0 是 `1p+0`）。大写的类型连 `INF`、`NAN`、`P`、`E` 一起大写。
   - `#` 总加小数点（`{:#}` 的 1.0 是 `1.`，`{:#.0e}` 是 `1.e+00`）；只有明写 `g`/`G` 时还补 0 到精度个有效数字（`{:#g}` 是 `1.00000`），不写类型时不补（`{:#.3}` 是 `1.`）。有效数字从第一个不是 0 的数字算起：`{:#.3g}` 的 0.0001 是 `0.000100`，和 C 的 `%#.3g`、libstdc++ 一样。libc++ 写 `0.0001`，把前面的 0 也算进去了，是它的错误。
@@ -655,7 +655,7 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
     libc++ 每次调用先格式化成一个 `std::string`，再交给 C 的 `fwrite`（`<print>`），多一次分配和一次复制，还要锁 `FILE`。
 - **和 C++ 不同的地方**：
   - `c` 格式的整数取 0 到 255，和平台无关，因为 Kern 的 `char` 没有符号（§4.1）。macOS 上的 libc++ 取 -128 到 127，它的 `char` 有符号。
-  - `c` 格式配符号、`#`、`0` 是错误。标准允许，libstdc++ 忽略它们，libc++ 报错；对字符它们没有意义，所以和 libc++ 一样。
+  - 整数的 `c` 格式配符号、`#`、`0` 是错误。标准允许，libstdc++ 忽略它们，libc++ 报错；对字符它们没有意义，所以和 libc++ 一样。给了对齐时 `0` 本来就不起作用，两家都接受 `{:^05c}`，Kern 也接受。`char` 配 `0` 标准就不允许，总是错误，和 libstdc++ 一样（libc++ 在给了对齐时接受）。
   - `L` 对数、`bool`、`char` 接受，什么也不变：Kern 没有 locale，C++ 默认的 "C" locale 下它也什么都不变。对字符串是错误，和两家标准库一样。
   - 文字的宽度、截断和 `?` 按标准的规则、用 Unicode 17.0 的数据做（下面一条）。libc++ 和 libstdc++ 的数据版本旧，规则的实现也各有几处错误，所以有些字符串上三家结果不同，下面列出。
 - **文字的宽度、精度和调试格式 `?`**（`lib/std/unicode.kn`，第 4.3 步）：
@@ -693,6 +693,45 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
     - 用 `format` 的程序都带着这 18 KB 的表，只格式化整数也带：格式化的代码类型擦除以后只有一份，字符串的分支总在里面。两家标准库一样：只打印一个 `int` 的程序，libc++ 的只读数据有 12.9 KB，libstdc++ 有 19.3 KB，Kern 是 18.4 KB（代码段 Kern 28.7 KB，libc++ 47.4 KB，libstdc++ 61.9 KB）。不用 `format` 的程序链接时去掉。
     - 冷编译 `std` 多约 20%（调试版 kernc，-O0 从 0.27 s 到 0.32 s，-O2 从 0.53 s 到 0.70 s），主要是表的源码有 59 KB；有缓存时 `std` 只编一次。
     - Kern 的字符串字面量没有 `\u{…}` 转义，而 `?` 的输出用 `\u{…}`，所以 `?` 的结果不能原样贴回 Kern 的源码。
+- **范围、`pair`、`tuple`**（`lib/std/format_ranges.kn`，第 4.4 步）：照 C++23 的 [format.range]、[format.tuple]。
+
+  ```cpp
+  std::vector<int32_t> v = {1, 2, 3};
+  std::println("{}", v);              // [1, 2, 3]
+  std::println("{::#x}", v);          // [0x1, 0x2, 0x3]，第二个 ':' 后面是元素的格式
+  std::println("{:*^15n}", v);        // ****1, 2, 3****，n 去掉括号
+  std::vector<std::string> s = {"a", "b\t"};
+  std::println("{}", s);              // ["a", "b\t"]，元素默认用调试格式
+  std::vector<char> c = {'h', 'i'};
+  std::println("{:s} {:?s}", c, c);   // hi "hi"
+  std::unordered_map<std::string, int32_t> m = {{"k", 7}};
+  std::println("{}", m);              // {"k": 7}
+  std::println("{} {:m}", std::make_tuple(1, 'c'), std::make_pair(1, 2));  // (1, 'c') 1: 2
+  ```
+
+  - 能格式化的范围：`const R` 是范围（有 `begin`、`end`），元素能格式化。有 `key_type` 和 `mapped_type`、元素是两个元素的 `pair`/`tuple` 的写成 `{k: v, ...}`；只有 `key_type` 的写成 `{a, b}`；别的写成 `[a, b]`。数组、`span`、`vector`、`string_view` 以外的自己写的容器都可以。字符串类型本身仍然按字符串格式化。
+  - 范围的格式：`[[填充]对齐][宽度][n][m|s|?s][:元素的格式]`。填充不能是 `{`、`}`、`:`。`m` 只对元素是 `pair` 或两个元素的 `tuple` 的范围，写成 `{k: v}`。`s`、`?s` 只对 `char` 的范围，不能和 `n` 或元素的格式一起用。宽度量的是整段文字，先格式化到一个 `string` 里再按列数补齐；不给宽度时直接写，没有这个 `string`。
+  - `pair`、`tuple` 的格式：`[[填充]对齐][宽度][n|m]`，`m` 只对两个元素。元素没有格式，能用调试格式的都用。
+  - 都在编译期检查，报错和标量一样：`'s' is only for a range of char`、`'m' is only for a pair or a tuple of 2 elements, written as "k: v"`、`'n' and 'm' cannot go together for a pair or tuple`、`'.' is not expected here in the format spec of a range`、元素格式的错误（`{::d}` 对字符串：`'d' is not a type for a string`）。元素没有 `formatter` 的范围不满足 `formattable`，报在调用处。编译期能格式化（`static_assert(std::format("{}", std::array<int32_t, 2>{1, 2}) == "[1, 2]")`）。
+  - 和 C++ 的差别：
+    - 没有 `format_kind<R>` 和 `range_format`（让用户把自己的范围定成 map、set、字符串或者不能格式化）：`format_kind` 是变量模板，Kern 没有变量模板（§8.6）。种类只按上面的规则看出来。元素就是自己的范围（比如一个路径类型的元素还是路径）不当作范围格式化。
+    - 有元素格式时 `m` 照标准接受（`{:m:>9}`）。libstdc++ 报错，libc++ 接受。
+    - 字符串元素截断到精度时照第 4.3 步的规则（`{::.2?}` 的 `"中文"` 是 `"`，`"中` 占 3 列），libstdc++ 写 `"中`，libc++ 和 Kern 一样。
+  - **核对**：66 条手写的输出（各种元素、嵌套、map、`span`、动态宽度），三家逐字节相同。45 条边界格式，接受与否和两家相同，只有 `{:{}}` 的宽度参数是 `vector` 时 Kern 在编译期报错，C++23 到运行时才报（和标量的规则一样，见上面"用参数给的宽度"）。随机生成的范围、`pair`、`tuple` 格式 8000 条（填充含汉字和 `:`、`{`，宽度、`n`、`m`、`s`、`?s`、嵌套的元素格式），Kern 一批用 -O0、两批用 -O2：输出和两家都相同的 7911 条；只有 Kern 不同的 5 条，全是上面列出的 `c` 的取值范围（0 到 255）；其余 84 条是两家互相不同，Kern 每条都和其中一家相同。这一轮核对发现对齐时 `0` 配整数的 `c` 被 Kern 拒绝而两家都接受，已经改掉（上面"和 C++ 不同的地方"）。
+  - **速度**（ns 每次 `format`，-O2，一百万次，九轮取最快）：
+
+    | | libc++ | libstdc++ | Kern |
+    |---|---|---|---|
+    | `"{}"`，10 个 `int32_t` | 214.0 | 216.7 | 161.5 |
+    | `"{::#x}"`，10 个 `int32_t` | 236.8 | 234.0 | 164.6 |
+    | `"{:>60}"`，10 个 `int32_t` | 254.4 | 986.0 | 224.2 |
+    | `"{}"`，5 个 `string` | 549.6 | 265.7 | 125.9 |
+    | `"{}"`，5 个 `double` | 467.8 | 326.0 | 189.1 |
+    | `"{}"`，`pair<int32_t, string>` | 142.8 | 80.0 | 62.5 |
+    | `"{}"`，`tuple<int32_t, char, bool>` | 85.1 | 83.4 | 80.0 |
+    | `"{}"`，一个条目的 `unordered_map` | 104.4 | 75.9 | 74.9 |
+
+  - 代码大小：只打印一个 `vector<int32_t>` 的程序比只打印一个 `int32_t` 的多 4.1 KB `__text`，libc++ 多 11.6 KB。libstdc++ 的格式化代码大半在共享库里，可执行文件里的数不能比。
 - **和 libc++ 逐条对照**：随机生成格式说明（填充、对齐、符号、`#`、`0`、宽度、精度、类型、`L`、用参数给宽度精度、各种参数类型），同一批在 Kern 和 clang + libc++ 里编译、运行，比较接受与否和输出。4 批合法格式各 4000 条（-O0、-O2 都有），接受与否 0 处不同，输出的 1 万 2 千多条 0 处不同；混入错误格式的批次里，不同只有上面列出的几处。libc++ 和 libstdc++ 不一致的 17 条里，Kern 有 15 条和 libc++ 一样（都是 `c` 配符号、`#`、`0`）；2 条和 libstdc++ 一样：`bool` 配 `{:0>0L}`，标准不允许 `bool` 用 `0`，libc++ 在有对齐时放过了；另一条带 `?`，当时 Kern 还没有 `?`。
   - 浮点数和指针（第 4.2 步）：又跑了 4 批合法格式各 5000 条（-O0、-O2），加上浮点数（正负 0、非规格化数、最大值、inf、nan、`float`）和指针，精度到 120。接受与否 0 处不同；输出和 libc++ 不同的 15 到 30 条，全部是上面说的 `#g` 的有效数字，每条都和 libstdc++ 相同。混入错误格式的一批 5000 条里，不同只有已经列出的 `c` 的取值范围。
 - **速度**（ns 每次调用，发布版，-O2，一百万次，三轮取最快；数越小越好）：
@@ -740,7 +779,32 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
 - 元素里的键是 `const` 的：`for (auto& e : m) { e.first = 3; }` 报错。表自己在重建时要把键移到新位置，这一处用了 `const_cast`，移完紧接着就销毁旧元素。
 - `emplace(args...)` 先用实参造出一个条目 `pair<const K, V>{args...}`，再看键在不在，所以键已经在的时候也造了一次，和 C++ 一样。`try_emplace(key, args...)` 先查键，键不在时才用 `args` 造值，值直接造在表里，不经过临时对象的移动；键在的时候什么也不造，`args` 原样留着。值写成 `V{args...}`，所以聚合也能这样放进去。
 - 和 C++ 的差别（除了上面的）：没有第四个模板参数 `KeyEqual` 和分配器；没有用另一种类型查找（`m.find("abc")` 对 `string` 键会先造一个 `string`）；没有 `unordered_set`、`unordered_multimap`；没有 `==`；没有结构化绑定，遍历时写 `e.first`、`e.second`。
-- `std::pair<A, B>`（`lib/std/utility.kn`）：两个公开成员 `first`、`second`，`==`，`std::make_pair`。没有 `<=>`、没有从别的 `pair` 类型转换。后者现在写得出来（构造函数模板），但没有写：`pair` 是聚合，`pair<const K, V>{key, V{args...}}` 把值直接造在成员里，`try_emplace` 靠这一点做到不移动；加了构造函数它就不是聚合了，值要先造成临时对象再移进去。C++ 的 `pair` 不是聚合，`try_emplace` 用 `piecewise_construct` 绕过去。
+- `std::pair<A, B>`（`lib/std/utility.kn`）：两个公开成员 `first`、`second`，`==`，`<=>`（先比 `first`，再比 `second`），`std::make_pair`，`std::get<0>`、`std::get<1>`，`tuple_size`、`tuple_element`（下一节）。没有从别的 `pair` 类型转换。后者现在写得出来（构造函数模板），但没有写：`pair` 是聚合，`pair<const K, V>{key, V{args...}}` 把值直接造在成员里，`try_emplace` 靠这一点做到不移动；加了构造函数它就不是聚合了，值要先造成临时对象再移进去。C++ 的 `pair` 不是聚合，`try_emplace` 用 `piecewise_construct` 绕过去。
+
+#### `std::tuple<Ts...>`（M9）
+
+源码在 `lib/std/tuple.kn`。格式化（`std::format`）要格式化 `tuple`，所以第 4.4 步把它加上了。
+
+```cpp
+std::tuple<int32_t, double, std::string> t{1, 2.5, "x"};
+auto u = std::make_tuple(1, 2.5, std::string{"y"});
+std::get<0>(t) = 4;
+std::get<std::string>(t) += "z";
+bool less = t < u;                                  // 逐个元素比
+int32_t sum = std::apply([](int32_t a, double b, const std::string& c) { ... }, t);
+```
+
+- 元素是一个成员包 `Ts... elems;`（§8.5），依次排列，`tuple<int32_t, double>` 的布局就是 `{ i32, double }`，没有 C++ 实现里的递归继承和空基类。它是聚合，和 `pair` 一样：`tuple<int32_t, string>{1, "a"}` 把每个值直接造在成员里。`elems` 因此是公开的，读元素写 `std::get<I>(t)`。
+- 有的：`get<I>`、`get<T>`（`T` 在元素类型里正好出现一次，不然报错说 `'once_among_<int32_t, int32_t, int32_t, char>' does not hold`），左值、`const` 左值、右值各一个（右值的 `get` 把元素移出来）；`make_tuple`；`apply`；`tuple_size<T>::value`、`tuple_element_t<I, T>`，对 `tuple` 和 `pair` 都有；`==`；`<=>`。`get<I>` 的 `I` 越界时报 "the pack 'Ts' has 3 elements here, so there is no element number 3"，指向调用处。
+- `<=>` 逐个元素比，碰到第一个不相等的就停。结果是 `strong_ordering`，有一个元素的 `<=>` 是 `partial_ordering`（`double`）时是 `partial_ordering`，和 C++ 的 `common_comparison_category` 一样（Kern 只有这两种）。`pair` 的 `<=>` 也是这样。
+- 编译期能用。
+- 和 C++ 的差别：
+  - 没有 `std::tie`、`std::forward_as_tuple`：它们的 `tuple` 存引用，Kern 的类成员不能是引用（§4.4）。
+  - 没有结构化绑定（`auto [a, b] = t;`），语言还没有（§8.5）。
+  - 没有从别的 `tuple` 类型、从 `pair` 转换的构造函数，没有 `tuple_cat`：聚合没有构造函数，加上就失去了把元素直接造在成员里，理由和 `pair` 一样。
+  - 元素只用 `<=>` 比。C++ 对没有 `<=>` 的类型退回去用 `<`；Kern 的 `<` 本来就由 `<=>` 生成（§5.6）。
+  - `tuple_size_v` 这样的变量模板没有：Kern 没有变量模板（§8.6），写 `tuple_size<T>::value`。
+- 测试：`test/codegen/run-std-tuple.kn`、`test/sema/std-tuple.kn`。
 
 #### `std::vector<T>`（M6）
 
@@ -1619,7 +1683,11 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - `take(n...)` 这样 `...` 前面根本没有包的写法，以前在解析时就报错，现在只有前面连名字和成员访问都没有时（`take(1...)`）才在解析时报，其余的要到实例化时才报。
 - 一个成员访问的对象部分会被多看一遍（静默地，只为了知道类型）。对象部分本身用到了正在展开的包时（`ts.elems`，`ts` 是包），这一遍看不出类型，于是不当作成员包；所以"一组 tuple 各自的成员包"不能一次展开两层，要写成对每个 `ts` 取下标（`(ts.elems...[0] + ...)`）或者分两个函数。
 
-没有做的：成员包的默认值；结构化绑定。成员函数模板（§8.6 末尾）有了以后，`get` 可以写成成员 `t.get<I>()`，成员包就可以是 `private`；上面的例子还是非成员的 `get<I>(t)`。
+没有做的：成员包的默认值；结构化绑定。成员函数模板（§8.6 末尾）有了以后，`get` 可以写成成员 `t.get<I>()`，成员包就可以是 `private`；上面的例子还是非成员的 `get<I>(t)`。标准库的 `std::tuple`（§4.5）也是这样写的。
+
+包展开的模式里可以用外面函数的局部变量（`(keep(last, vs) && ...)` 里的 `last`），每个元素读写的都是同一个变量。每个元素有自己的一份检查记录，变量的记录在外面的函数里；以前元素的记录里找不到变量，编译器会崩溃（`test/codegen/run-pack-locals.kn`）。
+
+编译期算出的值（包下标、`constexpr` 变量的初始值）按"哪一份检查记录、哪个表达式"记下来，算过的不再算。同一个模板的几个实例共用模板的表达式，只检查不生成代码的实例又共用一份记录，以前第二个实例会读到第一个实例算出的值（`t.elems...[slot(sizeof(T))]` 对 `T = double` 取到了 `T = char` 的那个元素）。现在每份记录每次使用都有自己的编号，按编号记（`test/codegen/run-deduce-class-args.kn`）。
 
 ### 8.6 目前实现到哪里（M4a）
 
@@ -1632,6 +1700,8 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - 实例化的嵌套深度上限是 512。超过时报错，通常是模板用不断变化的实参实例化自己（C++ 编译器也有这个上限，默认 900 到 1024）。
 - 显式实参 `max<int32_t>(1, 2)`、`Box<Point>`、`vector<vector<int32_t>>`（`>>` 会被拆成两个 `>`）。
 - 函数模板的实参推导：从 `T`、`const T&`、`T&&`、`T*`、`Box<T>` 这些形状的参数类型推出 `T`。同一个 `T` 推出两个不同的类型时报错。可以只写前几个实参，剩下的推导。
+  - 参数类型是类模板的实例（`const Box<T>&`）、实参是从一个 `Box` 派生的类时，从那个基类推导，和 C++ 一样（[temp.deduct.call]/4.3）。有两个不同的 `Box` 基类时推不出来，和 C++ 一样。
+  - 实参是一个类，它和它的基类都不是 `Box` 的实例时，推导失败，这个模板不算候选，和 C++ 一样：`get<0>(pair)` 不会去试 `get(tuple<Ts...>&)`，那个模板的返回类型也不会被生成出来。只有这一个候选时报 "'unbox' takes a 'Box<...>' here, and 'Other<int32_t>' is not one and has no base class that is one"。参数里用到的模板参数都是写出来的（`unbox<int32_t>(x)`）时不推导，实参照常转换，也和 C++ 一样。写出来的参数包在 Kern 里是定下来的，不再往后加元素（C++ 会接着推导），这时也照常转换。
 - **函数模板可以重载**：一个名字可以同时有几个函数模板和几个普通函数，调用时在它们中间选。
   - 每个模板先按实参推导；推导不出来的不算候选。推导出来的，用它的实例和普通函数一起按 §6 的规则比较。
   - 实参对两个候选一样合适时，再比两条，和 C++ 一样：普通函数优先于模板的实例；两个都是模板的实例时，选**更特殊**的那个模板。模板 A 比 B 更特殊，是指能传给 A 的实参都能传给 B，反过来不行：`f(T*)` 比 `f(const T&)` 特殊，`f(const vector<T>&)` 比 `f(const T&)` 特殊，`f(T, T)` 比 `f(T, U)` 特殊，`f(const T&)` 比 `f(T&)` 特殊。分不出来就报二义。

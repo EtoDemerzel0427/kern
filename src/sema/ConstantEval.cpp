@@ -389,7 +389,7 @@ void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
 const ConstValue *Sema::runConstant(const Expr *E, QualType T,
                                     const llvm::Twine &What, bool Quiet,
                                     bool Constinit, bool Cache) {
-  auto Key = std::make_pair(static_cast<const BodyInfo *>(Body), E);
+  auto Key = std::make_pair(Body->serial(), E);
   if (const ConstValue *Known = Cache ? ConstantRuns.lookup(Key) : nullptr)
     return Known;
   // Running code needs the functions of the module.

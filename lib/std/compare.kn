@@ -36,3 +36,45 @@ export constexpr bool is_gt(partial_ordering c) { return c == partial_ordering::
 export constexpr bool is_gteq(partial_ordering c) {
     return c == partial_ordering::greater || c == partial_ordering::equivalent;
 }
+
+/// 'a <=> b' is valid for two T (C++20).
+export template <typename T>
+concept three_way_comparable = requires(const T& a, const T& b) { a <=> b; };
+
+/// What 'a <=> b' gives for a class made of members of types Ts, compared
+/// one after the other: strong_ordering when each member's is, otherwise
+/// partial_ordering (C++'s common_comparison_category, for the two
+/// orderings Kern has).
+template <typename T>
+concept strongly_ordered_ = requires(const T& a, const T& b) {
+    { a <=> b } -> std::same_as<strong_ordering>;
+};
+template <bool Strong>
+struct ordering_of_ {
+    using type = partial_ordering;
+};
+template <>
+struct ordering_of_<true> {
+    using type = strong_ordering;
+};
+template <typename... Ts>
+using members_ordering_ = typename ordering_of_<(strongly_ordered_<Ts> && ...)>::type;
+
+constexpr partial_ordering as_partial_(strong_ordering c) {
+    return c == strong_ordering::less    ? partial_ordering::less
+           : c == strong_ordering::equal ? partial_ordering::equivalent
+                                         : partial_ordering::greater;
+}
+constexpr partial_ordering as_partial_(partial_ordering c) { return c; }
+
+/// One step of comparing member by member: r is how a and b compare, and
+/// the comparison goes on while they are equal.
+template <typename R, typename T>
+constexpr bool compare_member_(R& r, const T& a, const T& b) {
+    if constexpr (std::same_as<R, strong_ordering>) {
+        r = a <=> b;
+    } else {
+        r = as_partial_(a <=> b);
+    }
+    return is_eq(r);
+}

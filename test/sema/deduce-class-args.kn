@@ -1,0 +1,18 @@
+// Deducing from a parameter of class template type (spec §8.6): an
+// argument that is no such class, and one with two such bases.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <typename T> struct Box { T v; };
+template <typename T> struct Other { T v; };
+struct Both : Box<int32_t>, Box<char> { };
+template <typename T> T unbox(const Box<T>& b) { return b.v; }
+
+int32_t main() {
+    Other<int32_t> o{1};
+    int32_t a = unbox(o);
+    // CHECK: deduce-class-args.kn:[[@LINE-1]]:23: error: 'unbox' takes a 'Box<...>' here, and 'Other<int32_t>' is not one and has no base class that is one
+    Both b{};
+    int32_t c = unbox(b);
+    // CHECK: deduce-class-args.kn:[[@LINE-1]]:17: error: template parameter 'T' of 'unbox' cannot be worked out from the arguments; write it: 'unbox<...>(...)'
+    return a + c;
+}

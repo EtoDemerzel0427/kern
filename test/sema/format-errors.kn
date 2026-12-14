@@ -97,6 +97,11 @@ void f(int32_t n, std::string_view s, bool b, char c, double d, const void* p,
     std::println("{:+c}", n);
     // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: a sign is only for numbers, not for an integer written as a character
     // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:05c}", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: '0' is only for numbers, not for an integer written as a character
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    // With an alignment '0' does nothing; both libraries accept it.
+    std::println("{:^05c}", n);
     std::println("{:.3}", n);
     // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: a precision is not allowed for an integer
     // CHECK: :[[@LINE-2]]:18: note: in the call
@@ -149,6 +154,43 @@ void f(int32_t n, std::string_view s, bool b, char c, double d, const void* p,
     // Pointers other than void* are not formatted, as in C++.
     std::println("{}", ip);
     // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: only void* is formatted as an address, as in C++; write static_cast<const void*>(p)
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+}
+
+void ranges(const std::vector<int32_t>& v, const std::vector<char>& c,
+            const std::vector<std::string>& vs, const std::pair<int32_t, char>& pr,
+            const std::tuple<int32_t, char, bool>& t, const std::vector<Point>& pts) {
+    // A range of something with no formatter is not formattable.
+    std::println("{}", pts);
+    // CHECK: :[[@LINE-1]]:5: error: no overload of 'std::println' accepts these arguments
+    // CHECK: note: candidate: 'println(std::stdout_t, std::basic_format_string<>)': argument 1 has type 'std::string_view', which does not convert to 'std::stdout_t'
+    // CHECK: note: candidate: 'println(std::stderr_t, std::basic_format_string<>)': argument 1 has type 'std::string_view', which does not convert to 'std::stderr_t'
+    // CHECK: note: this template is not a candidate: the constraint of 'println' is not satisfied: 'const std::vector<Point>&' does not satisfy 'formattable'
+    // Ranges, pairs and tuples (format_ranges.kn).
+    std::println("{:s}", v);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 's' is only for a range of char
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:m}", v);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 'm' is only for a range of pairs or of tuples of 2 elements
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:ns}", c);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 'n' cannot go with 's'
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:s:}", c);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: a range written as a string cannot have a spec for its elements
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:.3}", v);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: '.' is not expected here in the format spec of a range
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:m}", t);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 'm' is only for a pair or a tuple of 2 elements, written as "k: v"
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:nm}", pr);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 'n' and 'm' cannot go together for a pair or tuple
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    // The spec after the second ':' is the elements'.
+    std::println("{::d}", vs);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 'd' is not a type for a string
     // CHECK: :[[@LINE-2]]:18: note: in the call
 }
 

@@ -1,0 +1,46 @@
+// Deducing from a parameter of class template type (spec §8.6), and
+// constants computed in the instances of one template.
+// - "Box<T>&" takes a class derived from one Box, as in C++.
+// - A class that is no Box and has none for a base takes the template out
+//   of the overload set, so another overload is chosen; the template's
+//   signature is not made for it.
+// - A pack index computed by a call is computed for each instance: the
+//   instances share the template's expressions, and a value kept for one
+//   used to be read for another.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      5 z 3
+// CHECK-NEXT: 1 2
+// CHECK-NEXT: c 2.5 7
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template <typename T> struct Box { T v; };
+template <typename T> struct Wrapped : Box<T> { int32_t extra = 0; };
+struct Plain : Box<char> { };
+template <typename T> T unbox(const Box<T>& b) { return b.v; }
+template <typename T> T& peek(Box<T>& b) { return b.v; }
+
+template <typename... Ts> struct row { Ts... elems; };
+template <typename A, typename B> struct two { A a; B b; };
+// Its return type cannot be made for a 'two': that is not an error, the
+// template is not looked at.
+template <size_t I, typename... Ts> Ts...[I] at(const row<Ts...>& r) { return r.elems...[I]; }
+template <size_t I, typename A, typename B> int32_t at(const two<A, B>& t) { return int32_t(I) + 1; }
+
+constexpr size_t slot(size_t bytes) { return bytes == 8 ? 1 : bytes == 1 ? 0 : 2; }
+template <typename T, typename... Ts> T& pick(row<Ts...>& r) { return r.elems...[slot(sizeof(T))]; }
+
+int32_t main() {
+    Wrapped<int32_t> w{};
+    w.v = 4;
+    Plain p{};
+    p.v = 'z';
+    peek(w) += 1;
+    printf(c"%d %c %d\n", unbox(w), unbox(p), unbox<int32_t>(Box<int32_t>{3}));
+    two<int32_t, char> t{1, 'c'};
+    printf(c"%d %d\n", at<0>(t), at<1>(t));
+    row<char, double, int32_t> r{'c', 2.5, 7};
+    printf(c"%c %.1f %d\n", pick<char>(r), pick<double>(r), pick<int32_t>(r));
+    return 0;
+}

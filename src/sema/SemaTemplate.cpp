@@ -391,10 +391,16 @@ bool Sema::expandArgs(const Expr *Owner, llvm::ArrayRef<Expr *> Written) {
         Ctx.copyArray<const PackDecl *>(Packs);
     for (unsigned K = 0; K != Size; ++K)
       Out.push_back(Ctx.create<PackElementExpr>(X->getPattern(), Kept, K,
-                                                Ctx.createBodyInfo(0, 0)));
+                                                elementInfo()));
   }
   Body->setExpansion(Owner, Ctx.copyArray<Expr *>(Out));
   return Valid;
+}
+
+BodyInfo *Sema::elementInfo() {
+  BodyInfo *Info = Ctx.createBodyInfo(0, 0);
+  Info->setEnclosing(Body);
+  return Info;
 }
 
 QualType Sema::checkPackElement(PackElementExpr *E, QualType Expected) {
@@ -455,7 +461,7 @@ QualType Sema::checkFold(FoldExpr *E) {
   llvm::SmallVector<Expr *, 8> Elements;
   for (unsigned K = 0; K != Size; ++K)
     Elements.push_back(Ctx.create<PackElementExpr>(Pattern, Kept, K,
-                                                   Ctx.createBodyInfo(0, 0)));
+                                                   elementInfo()));
 
   if (!E->getOp()) {
     // "(f(args), ...)": each element in turn, for what it does.
@@ -2194,8 +2200,30 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
     if (const TypeRepr *Expanded = expandAliasRepr(Named, T))
       return deduceTemplateArgs(T, Expanded, A, Deduced, Conflict, Other,
                                 Whole);
-    // "vector<T>" matched against "vector<int32_t>".
+    // "vector<T>" matched against "vector<int32_t>", or against a class
+    // derived from one, as in C++ ([temp.deduct.call]/4.3): the base of
+    // that template, if there is one; more than one say nothing.
     const RecordDecl *R = A->isRecord() ? A->getRecordDecl() : nullptr;
+    if (R && !(R->getTemplate() &&
+               R->getTemplate()->getName() == Named->getName())) {
+      llvm::SmallVector<const RecordDecl *, 2> Found;
+      llvm::SmallVector<const RecordDecl *, 4> Work{R};
+      while (!Work.empty()) {
+        const RecordDecl *C = Work.pop_back_val();
+        for (const FieldDecl *Base : C->getBaseFields()) {
+          if (!Base->getType()->isRecord())
+            continue;
+          const RecordDecl *B = Base->getType()->getRecordDecl();
+          if (B->getTemplate() && B->getTemplate()->getName() == Named->getName()) {
+            if (!llvm::is_contained(Found, B))
+              Found.push_back(B);
+          } else {
+            Work.push_back(B);
+          }
+        }
+      }
+      R = Found.size() == 1 ? Found[0] : nullptr;
+    }
     // "tuple<Ts...>" matched against "tuple<int32_t, bool>": the pattern
     // before the "..." against each of the remaining arguments, which
     // gives the elements of the pack one at a time.
@@ -2247,6 +2275,60 @@ Sema::TemplateCall::TemplateCall(llvm::ArrayRef<TypeRepr *> Written,
                                  const CallExpr *E, llvm::ArrayRef<Expr *> Args)
     : Written(Written), NameLoc(NameLoc), NameRange(NameRange), Args(Args),
       Loc(E->getLoc()), Range(E->getRange()) {}
+
+/// Whether a type written in template T names one of T's parameters
+/// for which Open holds somewhere, so that deduction looks at it.
+static bool mentionsParam(const TypeRepr *R, const TemplateDecl *T,
+                          llvm::function_ref<bool(size_t)> Open) {
+  auto IsParam = [&](llvm::StringRef Name) {
+    for (size_t I = 0; I != T->getParams().size(); ++I)
+      if (T->getParams()[I].Name == Name)
+        return Open(I);
+    return false;
+  };
+  if (!R)
+    return false;
+  if (const auto *Named = dyn_cast<NamedTypeRepr>(R)) {
+    if (Named->getQualifier().empty() && !Named->getOuter() &&
+        IsParam(Named->getName()))
+      return true;
+    return mentionsParam(Named->getOuter(), T, Open) ||
+           llvm::any_of(Named->getTemplateArgs(), [&](const TypeRepr *A) {
+             return mentionsParam(A, T, Open);
+           });
+  }
+  if (const auto *Value = dyn_cast<ValueTypeRepr>(R)) {
+    const auto *Ref = dyn_cast<DeclRefExpr>(Value->getValue());
+    return Ref && Ref->getQualifier().empty() && IsParam(Ref->getName());
+  }
+  if (const auto *X = dyn_cast<PackExpansionTypeRepr>(R))
+    return mentionsParam(X->getPattern(), T, Open);
+  if (const auto *I = dyn_cast<PackIndexTypeRepr>(R))
+    return IsParam(I->getName());
+  if (const auto *Ptr = dyn_cast<PointerTypeRepr>(R))
+    return mentionsParam(Ptr->getPointee(), T, Open);
+  if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(R))
+    return mentionsParam(Ref->getReferent(), T, Open);
+  if (const auto *Fn = dyn_cast<FunctionTypeRepr>(R))
+    return mentionsParam(Fn->getReturnType(), T, Open) ||
+           llvm::any_of(Fn->getParams(), [&](const TypeRepr *P) {
+             return mentionsParam(P, T, Open);
+           });
+  return false;
+}
+
+/// Whether class R, or one of its bases, is made from the class template
+/// named Name.
+static bool isMadeFrom(const RecordDecl *R, llvm::StringRef Name) {
+  if (R->getTemplate() && R->getTemplate()->getName() == Name)
+    return true;
+  for (const FieldDecl *Base : R->getBaseFields()) {
+    QualType B = Base->getType();
+    if (B->isRecord() && isMadeFrom(B->getRecordDecl(), Name))
+      return true;
+  }
+  return false;
+}
 
 bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                                 bool Quiet,
@@ -2372,6 +2454,11 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
 
   PackDeduction Whole;
   bool WholeUsed = false;
+  // Which parameters were written, not worked out from the arguments.
+  llvm::SmallVector<bool, 4> WrittenArg(Fixed);
+  for (size_t I = 0; I != Fixed; ++I)
+    WrittenArg[I] = !Args[I].isNull();
+  bool WrittenPack = !PackArgs.empty();
   for (size_t I = 0; I != NumArgs; ++I) {
     const Expr *Arg = Call.Args[I];
     bool InPack = I >= Params.size();
@@ -2401,6 +2488,26 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
       }
     } else if (!Ref || Ref->isRValue()) {
       A = A.withoutConst();
+    }
+    // "tuple<Ts...>&" against a pair: as in C++, deduction fails, so this
+    // template does not take part, unless the class is derived from a
+    // tuple. Conversions are not looked for: the parameter's type is not
+    // known yet. When what it names was written ("f<int32_t>(x)"), the
+    // argument is converted instead.
+    auto Open = [&](size_t I) {
+      return I < Fixed ? !WrittenArg[I] : !WrittenPack;
+    };
+    if (const auto *Named = dyn_cast<NamedTypeRepr>(Ref ? Ref->getReferent() : P);
+        Named && Named->hasTemplateArgs() && !Named->getOuter() &&
+        mentionsParam(Named, T, Open) && namesClassTemplate(Named, T)) {
+      QualType Object = A->isReference() ? A->getReferent() : A;
+      if (Object->isRecord() &&
+          !isMadeFrom(Object->getRecordDecl(), Named->getName()))
+        return Fail(Arg->getLoc(), Arg->getRange(),
+                    "'" + T->getName().str() + "' takes a '" +
+                        Named->getName().str() + "<...>' here, and '" +
+                        toString(Object.withoutConst()) +
+                        "' is not one and has no base class that is one");
     }
     unsigned Conflict;
     TemplateArg Other;
@@ -4273,20 +4380,7 @@ public:
     if (auto It = S.ExpandedAliases.find(Written);
         It != S.ExpandedAliases.end())
       return It->second;
-    const Decl *D = nullptr;
-    {
-      ConstraintScope Scope(S, Mod, File, {}, {}, Written->getRange().Start);
-      DiagTrap Quiet;
-      llvm::SaveAndRestore<DiagTrap *> Trapped(S.Trap, &Quiet);
-      if (Written->getQualifier().empty()) {
-        D = S.lookup(Written->getName());
-      } else if (const ModuleDecl *Other;
-                 S.findModule(Written->getQualifier(), Written->getRange(),
-                              Other)) {
-        S.noteName(Other, Written->getName());
-        D = Other->Names.lookup(Written->getName());
-      }
-    }
+    const Decl *D = find(S, Written, Mod, File);
     const TypeRepr *Expanded = nullptr;
     const auto *Alias = llvm::dyn_cast_if_present<TemplateDecl>(D);
     if (Alias && Alias->isAliasTemplate() &&
@@ -4299,6 +4393,23 @@ public:
     }
     S.ExpandedAliases[Written] = Expanded;
     return Expanded;
+  }
+
+  /// What the name of Written is, where it is written; quietly null if
+  /// nothing.
+  static const Decl *find(Sema &S, const NamedTypeRepr *Written,
+                          const ModuleDecl *Mod, TranslationUnit *File) {
+    ConstraintScope Scope(S, Mod, File, {}, {}, Written->getRange().Start);
+    DiagTrap Quiet;
+    llvm::SaveAndRestore<DiagTrap *> Trapped(S.Trap, &Quiet);
+    if (Written->getQualifier().empty())
+      return S.lookup(Written->getName());
+    if (const ModuleDecl *Other; S.findModule(
+            Written->getQualifier(), Written->getRange(), Other)) {
+      S.noteName(Other, Written->getName());
+      return Other->Names.lookup(Written->getName());
+    }
+    return nullptr;
   }
 
 private:
@@ -4407,6 +4518,13 @@ const TypeRepr *Sema::expandAliasRepr(const NamedTypeRepr *Written,
                                       const TemplateDecl *Where) {
   return AliasExpander(*this).expand(Written, Where->getModule(),
                                      Where->getFile());
+}
+
+bool Sema::namesClassTemplate(const NamedTypeRepr *Written,
+                              const TemplateDecl *Where) {
+  const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(AliasExpander::find(
+      *this, Written, Where->getModule(), Where->getFile()));
+  return T && !T->isAliasTemplate() && isa<RecordDecl>(T->getPattern());
 }
 
 //===----------------------------------------------------------------------===//
