@@ -73,6 +73,16 @@ void f(int32_t n, std::string_view s, bool b, char c, double d, const void* p,
     std::println("{:s}", n);
     // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: 's' is not a type for an integer
     // CHECK: :[[@LINE-2]]:18: note: in the call
+    // The debug format is for strings and chars only.
+    std::println("{:?}", n);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: '?' is not a type for an integer
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:?}", b);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: '?' is not a type for a bool
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    std::println("{:+?}", c);
+    // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: a sign is only for numbers, not for a char written as a character
+    // CHECK: :[[@LINE-2]]:18: note: in the call
     std::println("{:+}", s);
     // CHECK: :[[@LINE-1]]:18: error: {{.*}}: replacement field 1: a sign is only for numbers, not for a string
     // CHECK: :[[@LINE-2]]:18: note: in the call

@@ -39,9 +39,10 @@
 // - A sign, '#' or '0' with 'c' is an error. The standard allows them
 //   and libstdc++ ignores them; libc++ rejects them, and they mean
 //   nothing for a character.
-// - The width of text is counted in code points, each 1 column wide, and
-//   the debug format '?' is not there yet. Wide characters, grapheme
-//   clusters and '?' come in a later step.
+// - Text is measured and escaped with Unicode 17.0 (unicode.kn); libc++
+//   and libstdc++ have older versions. Where the three differ besides
+//   that (CR LF, ill-formed UTF-8, an emoji skin tone after an escape),
+//   Kern does as the standard says; see unicode.kn.
 
 
 //===--- Errors -------------------------------------------------------------===//
@@ -783,50 +784,101 @@ constexpr int32_t precision_of(const format_spec& spec,
                : spec.precision;
 }
 
-/// The columns text takes: one per code point, for now.
-constexpr size_t columns_of(string_view text) {
-    size_t n = 0;
-    for (char c : text) {
-        n += size_t((uint8_t(c) & 0xc0) != 0x80);
-    }
-    return n;
+/// The fill before and after text that takes columns, for the width.
+struct padding_ {
+    size_t before;
+    size_t after;
+};
+
+constexpr padding_ padding_of(const format_spec& spec, int32_t width, size_t columns,
+                              format_align otherwise) {
+    size_t pad = width > 0 && size_t(width) > columns ? size_t(width) - columns : 0;
+    format_align align = spec.align == format_align::none ? otherwise : spec.align;
+    size_t before = align == format_align::left    ? 0
+                    : align == format_align::right ? pad
+                                                   : pad / 2;
+    return padding_{before, pad - before};
 }
 
-/// The first bytes of text that take at most limit columns.
-constexpr string_view truncated(string_view text, size_t limit) {
-    size_t n = 0;
-    size_t i = 0;
-    while (i < text.size()) {
-        if (n == limit) {
-            break;
-        }
-        i += size_t(utf8_length(text.unchecked(i)));
-        n += 1;
-    }
-    return string_view(text.data(), i < text.size() ? i : text.size());
-}
-
-/// Writes text padded to the width, aligned as the spec says or as
-/// otherwise.
-constexpr void write_padded(format_context& ctx, const format_spec& spec,
-                            string_view text, format_align otherwise) {
-    int32_t width = width_of(spec, ctx);
+/// Writes text, which takes columns, padded to the width, aligned as the
+/// spec says or as otherwise.
+constexpr void write_padded_columns(format_context& ctx, const format_spec& spec,
+                                    int32_t width, string_view text, size_t columns,
+                                    format_align otherwise) {
     if (width <= 0) {
         ctx.write(text);
         return;
     }
-    size_t columns = columns_of(text);
-    size_t pad = width > 0 && size_t(width) > columns
-                     ? size_t(width) - columns
-                     : 0;
-    format_align align =
-        spec.align == format_align::none ? otherwise : spec.align;
-    size_t before = align == format_align::left    ? 0
-                    : align == format_align::right ? pad
-                                                   : pad / 2;
-    ctx.fill(spec, before);
+    padding_ pad = padding_of(spec, width, columns, otherwise);
+    ctx.fill(spec, pad.before);
     ctx.write(text);
-    ctx.fill(spec, pad - before);
+    ctx.fill(spec, pad.after);
+}
+
+/// write_padded_columns for ASCII text without CR: each byte is a
+/// grapheme cluster 1 column wide (numbers, true and false).
+constexpr void write_padded(format_context& ctx, const format_spec& spec,
+                            string_view text, format_align otherwise) {
+    write_padded_columns(ctx, spec, width_of(spec, ctx), text, text.size(), otherwise);
+}
+
+/// Text, any UTF-8, cut to the precision (the clusters that take at most
+/// that many columns, when it is not negative) and padded to the width
+/// ([format.string.std]).
+constexpr void write_text(format_context& ctx, const format_spec& spec,
+                          string_view text) {
+    int32_t width = width_of(spec, ctx);
+    int32_t precision = precision_of(spec, ctx);
+    if (width <= 0 && precision < 0) {
+        ctx.write(text);
+        return;
+    }
+    column_counter counter{};
+    if (precision >= 0) {
+        counter.limit = size_t(precision);
+    }
+    counter.write(text);
+    write_padded_columns(ctx, spec, width, string_view(text.data(), counter.bytes),
+                         counter.columns, format_align::left);
+}
+
+/// Writes at most limit bytes of what it is given to ctx.
+struct cut_writer_ {
+    format_context* ctx;
+    size_t limit;
+
+    constexpr void write(string_view text) {
+        size_t n = text.size() < limit ? text.size() : limit;
+        ctx->write(string_view(text.data(), n));
+        limit -= n;
+    }
+};
+
+/// Text in the debug format ('?', [format.string.escaped]), in quote, cut
+/// to the precision and padded to the width: both are about the escaped
+/// text, which is measured first when there is a width or precision.
+constexpr void write_debug_text(format_context& ctx, const format_spec& spec,
+                                string_view text, char quote) {
+    int32_t width = width_of(spec, ctx);
+    int32_t precision = precision_of(spec, ctx);
+    if (width <= 0 && precision < 0) {
+        write_escaped(ctx, text, quote);
+        return;
+    }
+    column_counter counter{};
+    if (precision >= 0) {
+        counter.limit = size_t(precision);
+    }
+    write_escaped(counter, text, quote);
+    padding_ pad = padding_of(spec, width, counter.columns, format_align::left);
+    ctx.fill(spec, pad.before);
+    if (counter.full) {
+        cut_writer_ cut{&ctx, counter.bytes};
+        write_escaped(cut, text, quote);
+    } else {
+        write_escaped(ctx, text, quote);
+    }
+    ctx.fill(spec, pad.after);
 }
 
 /// An integer, as the spec says: magnitude and sign apart.
@@ -894,6 +946,7 @@ constexpr void write_char_of(format_context& ctx, const format_spec& spec,
         fail_format(ctx.where(), 0,
                     c"the value of a 'c' field is not from 0 to 255", c"");
     }
+    // One byte is one column: ASCII, or an ill-formed subpart.
     char c = char(uint8_t(value));
     write_padded(ctx, spec, string_view(&c, 1), format_align::left);
 }
@@ -945,21 +998,29 @@ struct formatter<char> {
 
     constexpr const char* parse(format_parse_context& ctx) {
         spec = parse_format_spec(ctx);
-        if (spec.type != '\0' && spec.type != 'c' &&
+        if (spec.type != '\0' && spec.type != 'c' && spec.type != '?' &&
             !is_integer_type(spec.type)) {
             reject_type(ctx, spec.type, c"a char");
         }
-        if (spec.type == '\0' || spec.type == 'c') {
+        if (spec.type == '\0' || spec.type == 'c' || spec.type == '?') {
             reject_numeric_parts(ctx, spec, c"a char written as a character");
         }
         reject_precision(ctx, spec, c"a char");
         return ctx.begin();
     }
 
+    /// As '?' (C++23): how a range formatter writes its chars.
+    constexpr void set_debug_format() { spec.type = '?'; }
+
     constexpr void format(char value, format_context& ctx) const {
         if (spec.type == '\0' || spec.type == 'c') {
+            // One byte is one column: ASCII, or an ill-formed subpart.
             write_padded(ctx, spec, string_view(&value, 1),
                          format_align::left);
+            return;
+        }
+        if (spec.type == '?') {
+            write_debug_text(ctx, spec, string_view(&value, 1), '\'');
             return;
         }
         // As an integer: the char's bits as an unsigned char (C++23,
@@ -1001,7 +1062,7 @@ struct string_formatter_ {
 
     constexpr const char* parse(format_parse_context& ctx) {
         spec = parse_format_spec(ctx);
-        if (spec.type != '\0' && spec.type != 's') {
+        if (spec.type != '\0' && spec.type != 's' && spec.type != '?') {
             reject_type(ctx, spec.type, c"a string");
         }
         reject_numeric_parts(ctx, spec, c"a string");
@@ -1011,12 +1072,15 @@ struct string_formatter_ {
         return ctx.begin();
     }
 
+    /// As '?' (C++23): how a range formatter writes its strings.
+    constexpr void set_debug_format() { spec.type = '?'; }
+
     constexpr void format(string_view value, format_context& ctx) const {
-        int32_t precision = precision_of(spec, ctx);
-        if (precision >= 0) {
-            value = truncated(value, size_t(precision));
+        if (spec.type == '?') {
+            write_debug_text(ctx, spec, value, '"');
+            return;
         }
-        write_padded(ctx, spec, value, format_align::left);
+        write_text(ctx, spec, value);
     }
 };
 

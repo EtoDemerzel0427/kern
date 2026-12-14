@@ -1,0 +1,111 @@
+// Width, precision and the debug format '?' of std::format with Unicode
+// text (spec §4.5): extended grapheme clusters (UAX #29), the widths of
+// [format.string.std] and the escapes of [format.string.escaped], with
+// Unicode 17.0. Every line of main is what libstdc++ prints for the same
+// C++; libc++ differs on ill-formed UTF-8 (see unicode.kn). Results with
+// ill-formed UTF-8 are printed with '?'. The static_asserts at the top are
+// cases in which a library does not do what the standard says.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines --strict-whitespace
+
+import std;
+
+// While compiling, too.
+static_assert(std::format("{:>6}|{:.3}|{:?}", "中文", "中文字", "a\t\x{cc}\x{81}") == "  中文|中|\"a\\t\\u{301}\"");
+static_assert(std::format("{:>5}", "a\r\nb") == "  a\r\nb"); // CR LF is one cluster
+
+// libc++ counts CR LF as 2 columns (it counts the bytes of ASCII text).
+static_assert(std::format("{:>4}", "\r\n") == "   \r\n");
+// libstdc++ breaks a Hangul syllable from a combining mark after it (its
+// rules GB6 to GB8 decide without GB9): 3 columns for "가" and U+0301.
+static_assert(std::format("{:>3}", "가\x{cc}\x{81}") == " 가\x{cc}\x{81}");
+// Both break a Prepend (U+0600) from a flag after it (GB9b, GB12): one
+// cluster, 1 column, as ICU and Python say.
+static_assert(std::format("{:>2}", "\x{d8}\x{80}🇨🇳") == " \x{d8}\x{80}🇨🇳");
+// libc++ breaks a flag after a control character (GB12): one cluster.
+static_assert(std::format("{:>3}", "\x{1}🇨🇳") == " \x{1}🇨🇳");
+// libc++ escapes a combining mark after a ' or a space, which are not
+// escapes.
+static_assert(std::format("{:?}", "'\x{cc}\x{81} \x{cc}\x{81}") == "\"'\x{cc}\x{81} \x{cc}\x{81}\"");
+// Both escape an emoji skin tone (Emoji_Modifier) after an escape: they
+// take Grapheme_Cluster_Break=Extend for Grapheme_Extend, which it does
+// not have.
+static_assert(std::format("{:?}", "\t🏽") == "\"\\t🏽\"");
+
+int32_t main() {
+    std::println("[{:>6}]", "中文");
+    // CHECK:[  中文]
+    std::println("[{:>4}]", "e\x{cc}\x{81}x");
+    // CHECK-NEXT:[  éx]
+    std::println("[{:>4}]", "👨‍👩");
+    // CHECK-NEXT:[  👨‍👩]
+    std::println("[{:>4}]", "🇨🇳🇺");
+    // CHECK-NEXT:[  🇨🇳🇺]
+    std::println("[{:>3}]", "क्ष");
+    // CHECK-NEXT:[  क्ष]
+    std::println("[{:>4}]", "䷀");
+    // CHECK-NEXT:[  ䷀]
+    std::println("[{:>4}]", "🌀😀");
+    // CHECK-NEXT:[🌀😀]
+    std::println("{:?}", std::format("[{:>4}]", "\x{e4}\x{b8}"));
+    // CHECK-NEXT:"[   \x{e4}\x{b8}]"
+    std::println("{:?}", std::format("[{:>5}]", "\x{ed}\x{a0}\x{80}"));
+    // CHECK-NEXT:"[  \x{ed}\x{a0}\x{80}]"
+    std::println("[{:.3}]", "中文字");
+    // CHECK-NEXT:[中]
+    std::println("[{:.1}]", "e\x{cc}\x{81}x");
+    // CHECK-NEXT:[é]
+    std::println("{:?}", std::format("[{:.1}]", "\x{e4}\x{b8}z"));
+    // CHECK-NEXT:"[\x{e4}\x{b8}]"
+    std::println("[{:.1}]", "中");
+    // CHECK-NEXT:[]
+    std::println("[{:>5.3}]", "中文字");
+    // CHECK-NEXT:[   中]
+    std::println("[{:^7.4}]", "ab中文");
+    // CHECK-NEXT:[ ab中  ]
+    std::println("[{:?}]", "a\t\"'\\\n\r\x{1}\x{7f} é");
+    // CHECK-NEXT:["a\t\"'\\\n\r\u{1}\u{7f} é"]
+    std::println("[{:?}]", "\x{cc}\x{81}a\t\x{cc}\x{81}é");
+    // CHECK-NEXT:["\u{301}a\t\u{301}é"]
+    std::println("[{:?}]", "a\x{e4}\x{b8}z\x{ff}\x{ed}\x{a0}\x{80}");
+    // CHECK-NEXT:["a\x{e4}\x{b8}z\x{ff}\x{ed}\x{a0}\x{80}"]
+    std::println("[{:?}]", "\x{ff}\x{cc}\x{81}");
+    // CHECK-NEXT:["\x{ff}\u{301}"]
+    std::println("[{:?}]", "\x{ef}\x{bf}\x{bd}");
+    // CHECK-NEXT:["�"]
+    std::println("[{:?}]", "\x{c2}\x{a0}\x{e2}\x{80}\x{a8}\x{c2}\x{ad}\x{e2}\x{80}\x{8b}\x{ee}\x{80}\x{80}\x{f3}\x{a0}\x{80}\x{81}");
+    // CHECK-NEXT:["\u{a0}\u{2028}\u{ad}\u{200b}\u{e000}\u{e0001}"]
+    std::println("[{:?}]", "\x{cd}\x{b8}\x{f4}\x{8f}\x{bf}\x{bf}");
+    // CHECK-NEXT:["\u{378}\u{10ffff}"]
+    std::println("[{:?}]", "it's");
+    // CHECK-NEXT:["it's"]
+    std::println("[{:?}]", "x\0y");
+    // CHECK-NEXT:["x\u{0}y"]
+    std::println("[{:?}]", "中文👨‍👩");
+    // CHECK-NEXT:["中文👨\u{200d}👩"]
+    std::println("[{:.4?}]", "a\tbcd");
+    // CHECK-NEXT:["a\t]
+    std::println("[{:.2?}]", "\t");
+    // CHECK-NEXT:["\]
+    std::println("[{:>10?}]", "中\t");
+    // CHECK-NEXT:[    "中\t"]
+    std::println("[{:*<8?}]", "é");
+    // CHECK-NEXT:["é"*****]
+    std::println("[{:?}]", '\'');
+    // CHECK-NEXT:['\'']
+    std::println("[{:?}]", '"');
+    // CHECK-NEXT:['"']
+    std::println("[{:?}]", '\t');
+    // CHECK-NEXT:['\t']
+    std::println("[{:?}]", '\0');
+    // CHECK-NEXT:['\u{0}']
+    std::println("[{:?}]", 'a');
+    // CHECK-NEXT:['a']
+    std::println("[{:>6?}]", '\n');
+    // CHECK-NEXT:[  '\n']
+    std::println("[{:^7?}]", char(uint8_t(0xe4)));
+    // CHECK-NEXT:['\x{e4}']
+    std::println("[{:?}]", "\x{f0}\x{9f}\x{91}\x{8b}\x{f0}\x{9f}\x{8f}\x{bd}");
+    // CHECK-NEXT:["👋🏽"]
+    return 0;
+}
