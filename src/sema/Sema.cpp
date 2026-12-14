@@ -352,6 +352,15 @@ void Sema::noteHiddenFriend(llvm::StringRef Name) {
                  "class finds it");
         return true;
       }
+    for (const TemplateDecl *T : R->getFriendFunctionTemplates())
+      if (T->getName() == Name &&
+          cast<FunctionDecl>(T->getPattern())->getBody()) {
+        note(T->getNameLoc(),
+             "'" + Name + "' is a friend function template defined in '" +
+                 R->getName() + "'; only a call with an argument of that "
+                 "class finds it");
+        return true;
+      }
     for (const RecordDecl *N : R->getNested())
       if (Self(Self, N))
         return true;
@@ -5918,6 +5927,62 @@ void Sema::resolveFriendFunctions(RecordDecl *R) {
     Granted.push_back(Match->getCanonical());
   }
   R->setFriendFunctions(Ctx.copyArray<const FunctionDecl *>(Granted));
+
+  // "template <typename T> friend void f(T);": the function template at
+  // namespace scope that is the same template.
+  llvm::SmallVector<const TemplateDecl *, 2> GrantedTemplates;
+  for (TemplateDecl *T : R->getFriendFunctionTemplates()) {
+    if (!M)
+      break;
+    const TemplateDecl *Match = nullptr;
+    if (auto It = M->FunctionTemplates.find(T->getName());
+        It != M->FunctionTemplates.end())
+      for (const TemplateDecl *G : It->second)
+        if (isSameFunctionTemplate(G, T)) {
+          Match = G;
+          break;
+        }
+    if (cast<FunctionDecl>(T->getPattern())->getBody()) {
+      // As for a function: C++ would take the two for one template
+      // defined twice.
+      if (Match) {
+        error(T->getNameLoc(),
+              "'" + T->getName() + "' with these parameters is also a "
+              "function template at namespace scope; a friend function "
+              "template defined in a class is a template of its own, so "
+              "define it in one of the two places");
+        note(Match->getNameLoc(), "the other declaration is here");
+      }
+      continue;
+    }
+    if (!Match) {
+      error(T->getNameLoc(),
+            "'" + T->getName() + "' is declared a friend of '" +
+                R->getName() + "', but its module has no function template '" +
+                T->getName() +
+                "' with these template parameters, function parameters and "
+                "return type at namespace scope; declare one there, or define "
+                "it here in the class");
+      // One that differs only in what it returns.
+      if (auto It = M->FunctionTemplates.find(T->getName());
+          It != M->FunctionTemplates.end())
+        for (const TemplateDecl *G : It->second) {
+          const TypeRepr *Ret =
+              cast<FunctionDecl>(G->getPattern())->getReturnTypeRepr();
+          if (!Ret || !haveSameSignature(G, T))
+            continue;
+          std::string Text;
+          llvm::raw_string_ostream OS(Text);
+          printTypeRepr(Ret, OS);
+          note(G->getNameLoc(), "this one returns '" + Text + "'");
+          break;
+        }
+      continue;
+    }
+    GrantedTemplates.push_back(Match);
+  }
+  R->setGrantedFriendTemplates(
+      Ctx.copyArray<const TemplateDecl *>(GrantedTemplates));
 }
 
 bool Sema::isFriendHere(const RecordDecl *R) const {
@@ -5926,6 +5991,10 @@ bool Sema::isFriendHere(const RecordDecl *R) const {
   if (F && !F->getParent()) {
     const FunctionDecl *Own = F->getCanonical();
     if (llvm::is_contained(R->getFriendFunctions(), Own))
+      return true;
+    // "template <typename T> friend void f(T);": every instance of f.
+    if (const TemplateDecl *T = F->getTemplate();
+        T && llvm::is_contained(R->getGrantedFriendTemplates(), T))
       return true;
   }
   // "friend class X;": the member functions of X, and what is declared
@@ -5945,7 +6014,9 @@ bool Sema::isFriendHere(const RecordDecl *R) const {
 
 void Sema::collectHiddenFriends(llvm::StringRef Name,
                                 llvm::ArrayRef<Expr *> Args,
-                                llvm::SmallVectorImpl<FunctionDecl *> &Out) {
+                                llvm::SmallVectorImpl<FunctionDecl *> &Out,
+                                llvm::SmallVectorImpl<TemplateDecl *> *Templates,
+                                bool TemplatesOnly) {
   // The classes an argument is associated with, as in C++.
   llvm::SmallVector<const RecordDecl *, 4> Classes;
   auto AddType = [&](auto &&Self, QualType T) -> void {
@@ -5980,7 +6051,13 @@ void Sema::collectHiddenFriends(llvm::StringRef Name,
     AddType(AddType, T);
   }
   for (const RecordDecl *C : Classes) {
-    if (C->getFriends().empty())
+    if (Templates)
+      for (TemplateDecl *T : C->getFriendFunctionTemplates())
+        if (T->getName() == Name &&
+            cast<FunctionDecl>(T->getPattern())->getBody() &&
+            !llvm::is_contained(*Templates, T))
+          Templates->push_back(T);
+    if (C->getFriends().empty() || TemplatesOnly)
       continue;
     resolvePendingMethods(C, Name);
     for (FunctionDecl *F : C->getFriends())

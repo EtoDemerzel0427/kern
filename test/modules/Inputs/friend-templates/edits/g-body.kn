@@ -1,0 +1,23 @@
+/// A length with its number kept private.
+export class Meter {
+    int32_t v_;
+public:
+    Meter(int32_t v) : v_(v) {}
+    /// Found through the argument of a call, in any module.
+    template <typename T>
+    friend T scaled(const Meter& m, T k) { return T(m.v_) * k + T(1); }
+    /// The function template below, every instance of it.
+    template <typename T>
+    friend T raw(const Meter& m, T base);
+};
+
+export template <typename T>
+T raw(const Meter& m, T base) { return base + T(m.v_); }
+
+export template <typename T>
+class Wrap {
+    T v_;
+public:
+    Wrap(T v) : v_(v) {}
+    friend T doubled(const Wrap& w, auto k) { return w.v_ * T(2) * T(k); }
+};

@@ -305,6 +305,9 @@ private:
                     llvm::SmallVectorImpl<TypeRepr *> &Types);
   /// Whether the 'template' here begins "template <...> friend ...".
   bool isTemplateFriend() const;
+  /// What a friend function cannot be: a member of another class, static,
+  /// const, '= default'. Marks F a friend.
+  bool checkFriendFunction(llvm::SMLoc FriendLoc, FunctionDecl *F);
   void parseTemplateFriend(
       llvm::SmallVectorImpl<RecordDecl::FriendTemplateName> &Out);
   Decl *parseMember(AccessSpecifier Access, unsigned Index,

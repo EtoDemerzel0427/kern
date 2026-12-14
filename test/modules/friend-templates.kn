@@ -1,0 +1,18 @@
+// Friend function templates across modules (spec §5.1): one defined in an
+// exported class is found through the arguments of a call in another
+// module; one declared there gives access to the exported function
+// template at namespace scope; one in a class template is made with each
+// class. A template's body is compiled by the modules that use it, so
+// changing it compiles them again.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/friend-templates/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling geo
+// COLD-NEXT: compiling (root)
+// FIRST: 12 20 14 20
+
+// RUN: cp %S/Inputs/friend-templates/edits/g-body.kn %t/src/geo/g.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// SECOND: 13 21 14 20

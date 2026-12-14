@@ -2349,6 +2349,9 @@ QualType Sema::checkCall(CallExpr *E) {
       return {};
     auto *F = llvm::dyn_cast_if_present<FunctionDecl>(D);
     auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
+    // The friend function templates defined in the classes of the
+    // arguments (collectHiddenFriends).
+    llvm::SmallVector<TemplateDecl *, 2> FriendTemplates;
     // A member function by its bare name. Without 'this' of its class -
     // in a static member function, in a class declared inside that one,
     // or in a lambda that did not capture 'this' - only the static ones
@@ -2406,17 +2409,29 @@ QualType Sema::checkCall(CallExpr *E) {
       Site.ObjectIsConst = implicitObjectType().isConst();
       Found = true;
     } else if (Template && isa<FunctionDecl>(Template->getPattern())) {
-      // The functions and the function templates of the name together.
-      if (!collectCallCandidates(CurModule, Callee, E, Candidates, Site))
+      // The functions and the function templates of the name together,
+      // with the friends defined in the classes of the arguments.
+      collectHiddenFriends(Callee->getName(), argsOf(E), Candidates,
+                           &FriendTemplates, Callee->hasTemplateArgs());
+      if (!collectCallCandidates(CurModule, Callee, E, Candidates, Site,
+                                 FriendTemplates))
         return {};
-      if (!Callee->hasTemplateArgs())
-        collectHiddenFriends(Callee->getName(), argsOf(E), Candidates);
       Found = true;
-    } else if (!D && !Callee->hasTemplateArgs() &&
-               (collectHiddenFriends(Callee->getName(), argsOf(E), Candidates),
-                !Candidates.empty())) {
+    } else if (!D &&
+               (collectHiddenFriends(Callee->getName(), argsOf(E), Candidates,
+                                     &FriendTemplates,
+                                     Callee->hasTemplateArgs()),
+                !Candidates.empty() || !FriendTemplates.empty())) {
       // A friend function defined in the class of an argument, which only
       // a call with such an argument finds, as in C++.
+      if (!FriendTemplates.empty()) {
+        llvm::SmallVector<FunctionDecl *, 2> Friends(Candidates.begin(),
+                                                     Candidates.end());
+        Candidates.clear();
+        if (!chooseCallCandidates(FriendTemplates, Friends,
+                                  {Callee, E, argsOf(E)}, Candidates, Site))
+          return {};
+      }
       Found = true;
     } else if (!D) {
       // A function whose signature waited and failed: reported there.
@@ -2436,7 +2451,16 @@ QualType Sema::checkCall(CallExpr *E) {
       resolvePendingFunctions(Callee->getName());
       Candidates = CurModule->Functions.lookup(Callee->getName());
       if (!Callee->hasTemplateArgs())
-        collectHiddenFriends(Callee->getName(), argsOf(E), Candidates);
+        collectHiddenFriends(Callee->getName(), argsOf(E), Candidates,
+                             &FriendTemplates);
+      if (!FriendTemplates.empty()) {
+        llvm::SmallVector<FunctionDecl *, 4> Functions(Candidates.begin(),
+                                                       Candidates.end());
+        Candidates.clear();
+        if (!chooseCallCandidates(FriendTemplates, Functions,
+                                  {Callee, E, argsOf(E)}, Candidates, Site))
+          return {};
+      }
       Found = true;
     }
   } else if (auto *Callee = dyn_cast<MemberExpr>(CalleeExpr)) {
@@ -3975,8 +3999,12 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
     }
   }
   // "friend bool operator==(const P&, const P&) { ... }" in the class of
-  // an operand.
-  collectHiddenFriends(Name, Operands, Candidates);
+  // an operand, and the friend templates defined there.
+  llvm::SmallVector<TemplateDecl *, 2> FriendTemplates;
+  collectHiddenFriends(Name, Operands, Candidates, &FriendTemplates);
+  for (const TemplateDecl *T : FriendTemplates)
+    if (!TryTemplate(T, Operands))
+      return nullptr;
   }
 
   if (Candidates.empty()) {

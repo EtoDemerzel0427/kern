@@ -1562,8 +1562,10 @@ FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
       InstantiationScope Scope(*this, F);
       llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, Outer);
       // The rules of an operator that depend on the types.
+      // A friend is not a member: it takes every operand.
       if (resolveSignature(F) && F->isOperator())
-        checkOperatorDecl(F, const_cast<RecordDecl *>(Outer));
+        checkOperatorDecl(F, F->isFriend() ? nullptr
+                                           : const_cast<RecordDecl *>(Outer));
     }
     noteInstantiation(F, ErrorsBefore);
   }
@@ -2891,7 +2893,8 @@ FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
 bool Sema::collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
                                  CallExpr *E,
                                  llvm::SmallVectorImpl<FunctionDecl *> &Out,
-                                 CallSite &Site) {
+                                 CallSite &Site,
+                                 llvm::ArrayRef<TemplateDecl *> FriendTemplates) {
   llvm::StringRef Name = Callee->getName();
   auto Visible = [&](const Decl *D) {
     return Mod == CurModule || D->isExported();
@@ -2900,6 +2903,19 @@ bool Sema::collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
   for (TemplateDecl *T : Mod->FunctionTemplates.lookup(Name))
     if (Visible(T))
       Templates.push_back(T);
+  // Those defined in the classes of the arguments (collectHiddenFriends),
+  // already in Out if they are functions.
+  if (!FriendTemplates.empty() || !Out.empty()) {
+    Templates.append(FriendTemplates.begin(), FriendTemplates.end());
+    llvm::SmallVector<FunctionDecl *, 2> Friends(Out.begin(), Out.end());
+    Out.clear();
+    if (!Callee->hasTemplateArgs())
+      for (FunctionDecl *F : Mod->Functions.lookup(Name))
+        if (Visible(F->getCanonical()))
+          Friends.push_back(F);
+    return chooseCallCandidates(Templates, Friends, {Callee, E, argsOf(E)},
+                                Out, Site);
+  }
   // "f<int32_t>(x)" can only mean a template.
   llvm::SmallVector<FunctionDecl *, 2> Functions;
   if (!Callee->hasTemplateArgs())
@@ -3025,6 +3041,8 @@ bool Sema::chooseCallCandidates(llvm::ArrayRef<TemplateDecl *> Templates,
 // Which of two function templates is more specialized (spec §8.6)
 //===----------------------------------------------------------------------===//
 
+static std::string sourceText(llvm::SMRange Range);
+
 namespace {
 
 std::string textOf(const TypeRepr *T, bool WithConst) {
@@ -3080,6 +3098,25 @@ public:
       if (I >= 0 && P->getParams()[I].ValueType)
         return isa<ValueTypeRepr>(Ar) && bind(I, textOf(Ar, true));
       return textOf(Pr, true) == textOf(Ar, true);
+    }
+    if (const auto *Index = dyn_cast<PackIndexTypeRepr>(Pr)) {
+      // "Ts...[I]" against "Us...[J]": the pack as a parameter of its own,
+      // and the index as a value is.
+      const auto *Other = dyn_cast<PackIndexTypeRepr>(Ar);
+      if (!Other || PConst != AConst)
+        return false;
+      int Pack = find(P, Index->getName());
+      if (Pack < 0 ? Index->getName() != Other->getName()
+                   : !bind(unsigned(Pack), Other->getName().str()))
+        return false;
+      const auto *Ref = dyn_cast<DeclRefExpr>(Index->getIndex());
+      int I = Ref && Ref->getQualifier().empty() && !Ref->hasTemplateArgs()
+                  ? find(P, Ref->getName())
+                  : -1;
+      std::string AIndex = sourceText(Other->getIndex()->getRange());
+      if (I >= 0 && P->getParams()[I].ValueType)
+        return bind(unsigned(I), AIndex);
+      return sourceText(Index->getIndex()->getRange()) == AIndex;
     }
     if (isa<DecltypeTypeRepr>(Pr))
       // Compared as it is written, as a value is.
@@ -3217,7 +3254,8 @@ const TypeRepr *withoutReference(const TypeRepr *T) {
 /// accepted by B's. Exact: references and const count; otherwise they are
 /// left out of the comparison, as they are when a call is matched.
 bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
-                            bool Exact, AliasExpandFn Expand = {}) {
+                            bool Exact, AliasExpandFn Expand = {},
+                            bool WithReturnType = false) {
   const auto *AF = cast<FunctionDecl>(A->getPattern());
   const auto *BF = cast<FunctionDecl>(B->getPattern());
   llvm::ArrayRef<ParamDecl *> AP = AF->getParams(), BP = BF->getParams();
@@ -3246,6 +3284,14 @@ bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
     }
     if (!Matcher.match(Pr, Ar, /*IgnoreConst=*/!Exact))
       return false;
+  }
+  // The same function type: the return types too, with what the
+  // parameters stand for found above.
+  if (WithReturnType) {
+    const TypeRepr *Pr = BF->getReturnTypeRepr(), *Ar = AF->getReturnTypeRepr();
+    if (!Pr || !Ar)
+      return !Pr && !Ar;
+    return Matcher.match(Pr, Ar, /*IgnoreConst=*/false);
   }
   return true;
 }
@@ -3396,6 +3442,22 @@ bool Sema::haveSameSignature(const TemplateDecl *A, const TemplateDecl *B) {
          isAtLeastAsSpecialized(B, A, /*Exact=*/true);
 }
 
+bool Sema::isSameFunctionTemplate(const TemplateDecl *A,
+                                  const TemplateDecl *B) {
+  llvm::ArrayRef<TemplateParam> AP = A->getParams(), BP = B->getParams();
+  if (AP.size() != BP.size())
+    return false;
+  for (size_t I = 0; I != AP.size(); ++I)
+    if (AP[I].IsPack != BP[I].IsPack)
+      return false;
+  return haveSameSignature(A, B) &&
+         isAtLeastAsSpecialized(A, B, /*Exact=*/true, aliasExpander(),
+                                /*WithReturnType=*/true) &&
+         isAtLeastAsSpecialized(B, A, /*Exact=*/true, aliasExpander(),
+                                /*WithReturnType=*/true) &&
+         sameConstraint(A->getRequiresClause(), B->getRequiresClause());
+}
+
 void Sema::declareFunctionTemplate(TemplateDecl *T) {
   auto &List = CurModule->FunctionTemplates[T->getName()];
   if (List.empty()) {
@@ -3503,6 +3565,35 @@ void Sema::declareMemberTemplates(RecordDecl *R, TranslationUnit *File) {
     }
     if (F->isOperator())
       checkOperatorDecl(F, R, /*IsPattern=*/true);
+  }
+
+  // "template <typename T> friend void f(T) { ... }": a template of its
+  // own, which the module of the class owns.
+  llvm::ArrayRef<TemplateDecl *> Friends = R->getFriendFunctionTemplates();
+  for (size_t I = 0; I != Friends.size(); ++I) {
+    TemplateDecl *T = Friends[I];
+    T->setModule(R->getModule());
+    T->setFile(File);
+    T->setExported(R->isExported());
+    if (!CheckedMemberTemplates.insert(T->getPattern()).second)
+      continue;
+    auto *F = cast<FunctionDecl>(T->getPattern());
+    if (F->isOperator())
+      checkOperatorDecl(F, nullptr, /*IsPattern=*/true);
+    if (!F->getBody())
+      continue;
+    for (size_t J = 0; J != I; ++J) {
+      const TemplateDecl *Prev = Friends[J];
+      if (Prev->getName() != T->getName() ||
+          !cast<FunctionDecl>(Prev->getPattern())->getBody() ||
+          !isSameFunctionTemplate(Prev, T))
+        continue;
+      error(T->getNameLoc(), "'" + R->getName() + "' already defines a "
+                             "friend function template '" + T->getName() +
+                                 "' with these parameters");
+      note(Prev->getNameLoc(), "previous definition is here");
+      break;
+    }
   }
 }
 

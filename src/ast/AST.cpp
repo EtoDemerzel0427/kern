@@ -948,6 +948,8 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     return Ctx.copyArray<TemplateDecl *>(Copies);
   };
   New->setMemberTemplates(CopyTemplates(R->getMemberTemplates()));
+  New->setFriendFunctionTemplates(
+      CopyTemplates(R->getFriendFunctionTemplates()));
   New->setConstructorTemplates(CopyTemplates(R->getConstructorTemplates()));
   for (FunctionDecl *M : Methods)
     M->setParent(New);

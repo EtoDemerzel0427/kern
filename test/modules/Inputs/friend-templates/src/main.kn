@@ -1,0 +1,9 @@
+import geo;
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    geo::Meter m{4};
+    geo::Wrap<int64_t> w{5};
+    printf(c"%d %lld %d %lld\n", scaled(m, 3), scaled(m, int64_t(5)), geo::raw(m, 10), doubled(w, 2));
+    return 0;
+}

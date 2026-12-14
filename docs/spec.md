@@ -1198,7 +1198,11 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
   - **类里定义的友元函数**（C++ 叫 hidden friend）是一个独立的非成员函数：没有 `this`，在里面用非静态成员、`this` 或捕获 `this` 都报错并说明；能直接用类里的名字（成员类型、静态成员）。它**只能通过调用的实参找到**，和 C++ 的 ADL 对 hidden friend 的规则一样：实参的类、这些类所在的外层类、类模板实参里的类，它们的友元都是候选，和同名的命名空间函数一起做重载决议。运算符按操作数找（§5.6），所以 `a == b` 也能找到它。直接写名字（`auto f = sum;`）或者实参里没有这个类，报"未声明"并附一条说明它是哪个类的友元。类模板里的友元函数，每个实例各有一个（非模板）函数，由用到它的模块生成。
   - **只有声明的友元函数** `friend R f(...);` 给同一模块命名空间作用域里参数和返回类型都相同的 `f` 访问权。找不到就报错（C++ 要到链接才报）；类里定义的友元和命名空间作用域里同参数的函数并存也报错（C++ 会把它们当成同一个函数定义了两次）。
   - **友元类** `friend class X;`、`friend X;`：`X` 的成员函数、默认成员初始化、成员类型，以及 `X` 里声明的类都有访问权（C++11 起）。它在类的成员类型、别名解析之前就确定，所以 `X` 的数据成员可以是授权类的私有成员类型。`template <typename U> friend class X;` 让由类模板 `X` 造出来的所有类都是友元。
-  - 还没有实现：友元函数模板（`template <typename T> friend void f(T);`、`friend void f(auto)`）、别的类的成员函数作为友元（`friend void Other::f();`）、`= default` 的友元比较运算符。都报错并说明。
+  - **友元函数模板**，两种都和 C++ 一样：
+    - 只声明的 `template <size_t I, typename... Us> friend Us...[I]& get(variant<Us...>& v);`（以及 `friend R f(auto x);`）给同一模块命名空间作用域里**同一个**函数模板访问权，它的每个实例都是友元。同一个指模板参数（种类、个数、包）、函数参数、返回类型、`requires` 子句都相同，参数叫什么名字不管；比较的是写出来的类型，`decltype(...)` 和 `requires` 子句按写出来的文字比较（判断两个模板是不是同一个也是这样）。找不到报错（C++ 要到用的时候才报访问错误），返回类型不同时附一条说明指出那个模板。
+    - 类里定义的 `template <typename U> friend bool operator==(const Box& a, const U& b) { ... }`、`friend T twice(const Box& b, auto k) { ... }` 和非模板的类里定义的友元一样，只能通过调用的实参找到（运算符按操作数），写模板实参的 `convert<double>(b)` 也行（C++20）。类模板里的，每个实例各有一个模板。函数体由调用它的模块生成，和别的模板一样（`test/modules/friend-templates.kn`）。和命名空间作用域里同一个模板并存、同一个类里定义两次，都报错。
+    - 测试：`test/codegen/run-friend-templates.kn`（除去用了成员包的一行，输出和 clang、GCC 一样）、`test/sema/friend-templates.kn`。
+  - 还没有实现：别的类的成员函数作为友元（`friend void Other::f();`）、`= default` 的友元比较运算符。都报错并说明。
   - 符号名：类里定义的友元跟在类后面，加 `F` 和同名的静态成员函数区分。
 - **`mutable` 数据成员**：和 C++ 一样，const 对象的 `mutable` 成员仍然能改，`const` 成员函数里也一样，常用来做缓存和计数。只能用在非静态数据成员上，不能同时是 `const`（报错并说明）。类里有 `mutable` 成员（包括成员的成员）的 `constexpr` 常量不放进只读内存，和 clang 一样，否则改它会崩。
 - **静态成员**：
@@ -1865,7 +1869,6 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - concepts 已经有了，见 §8.7。
 - 别名模板见 §4.7，成员函数模板见本节末尾。
 - 函数模板的参数包要是最后一个模板参数。C++ 允许后面还有能推导的参数（`template<typename... As, typename B> void f(B b, As... as)`），这里报 "the parameter pack 'As' must be the last template parameter"（`test/sema/partial-spec-packs.kn`）。
-- 函数模板不能是友元（`template<...> friend void f(...)`）；友元类模板可以（`template<...> friend class X`）。`variant` 用一个友元类 `variant_access_` 的静态成员函数代替。
 - 类模板的实例**一写出来就做出来**（成员的类型、别名、成员函数的声明），C++ 等到要用完整类型时才做。多数时候看不出差别；看得出的一处是成员别名：`template<size_t... Is> struct seq { using doubled = seq<Is..., (sizeof...(Is) + Is)...>; };` 里，按"写出来就做"，`seq<0, 1>` 要做出 `seq<0, 1, 2, 3>`，后者又要做出 8 个的，长度每层翻倍，编译器停不下来。现在只被成员别名写到的类不解析自己的别名，等别名被用到时才解析，和 C++ 一样（`test/codegen/run-member-alias-growth.kn`）。别的地方（成员的类型、函数签名）仍然是写出来就做。
 - §8.3 的全特化已经有了。
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。

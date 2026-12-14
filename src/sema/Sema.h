@@ -599,9 +599,15 @@ private:
   /// The friend functions with that name defined in the classes of Args
   /// (C++'s "hidden friends"): those classes, the classes they are
   /// declared in, and the classes of their template arguments. Added to
-  /// Out, each once.
+  /// Out, each once. The friend function templates defined there go to
+  /// Templates, if given: their instances are candidates when the
+  /// arguments fit them. With TemplatesOnly ("f<0>(v)") the functions are
+  /// left out.
   void collectHiddenFriends(llvm::StringRef Name, llvm::ArrayRef<Expr *> Args,
-                            llvm::SmallVectorImpl<FunctionDecl *> &Out);
+                            llvm::SmallVectorImpl<FunctionDecl *> &Out,
+                            llvm::SmallVectorImpl<TemplateDecl *> *Templates =
+                                nullptr,
+                            bool TemplatesOnly = false);
   /// After "use of undeclared name": a friend function of that name
   /// defined in a class of the module, which a call only finds through
   /// its arguments.
@@ -1188,6 +1194,9 @@ private:
   /// Whether two function templates have the same template parameters
   /// and the same function parameters, whatever they are called.
   static bool haveSameSignature(const TemplateDecl *A, const TemplateDecl *B);
+  /// Whether two function templates are one: the same parameters, whatever
+  /// they are called, the same function type and the same requirements.
+  bool isSameFunctionTemplate(const TemplateDecl *A, const TemplateDecl *B);
   class ConstraintOrder;
   /// The concept a name with template arguments refers to, null if it is
   /// something else. One of another module that is not exported is not
@@ -1229,7 +1238,8 @@ private:
   bool collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
                              CallExpr *E,
                              llvm::SmallVectorImpl<FunctionDecl *> &Out,
-                             CallSite &Site);
+                             CallSite &Site,
+                             llvm::ArrayRef<TemplateDecl *> FriendTemplates = {});
   /// The same for "o.f(...)" or "f(...)" inside a member function, f
   /// being a member of R: its member functions of that name, and what its
   /// member templates of that name make for these arguments.

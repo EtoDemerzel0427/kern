@@ -22,11 +22,11 @@ public:
   friend int32_t;
   // CHECK-DAG: :[[@LINE-1]]:10: error: a friend is a class or a function; 'int32_t' is neither
   template <typename U> friend void tf(U u);
-  // CHECK-DAG: :[[@LINE-1]]:3: error: a friend function template is not implemented yet; declare a friend class, or a friend function for each type
+  // CHECK-DAG: :[[@LINE-1]]:37: error: 'tf' is declared a friend of 'Safe', but its module has no function template 'tf' with these template parameters, function parameters and return type at namespace scope; declare one there, or define it here in the class
   template <typename U> friend class NotATemplate;
   // CHECK-DAG: :[[@LINE-1]]:38: error: use of undeclared name 'NotATemplate'
   friend void g(auto x);
-  // CHECK-DAG: :[[@LINE-1]]:3: error: a friend function template is not implemented yet; declare a friend function for each type
+  // CHECK-DAG: :[[@LINE-1]]:15: error: 'g' is declared a friend of 'Safe', but its module has no function template 'g' with these template parameters, function parameters and return type at namespace scope; declare one there, or define it here in the class
   friend int32_t k(const Safe& s) const;
   // CHECK-DAG: :[[@LINE-1]]:3: error: a friend function is not a member and has no object, so it cannot be 'const', '&' or '&&'
   friend static void st();

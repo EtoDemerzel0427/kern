@@ -1107,6 +1107,24 @@ public:
   /// FunctionDecl::isFriend).
   llvm::ArrayRef<FunctionDecl *> getFriends() const { return Friends; }
   void setFriends(llvm::ArrayRef<FunctionDecl *> F) { Friends = F; }
+  /// "template <typename U> friend void f(U);" and "friend void f(auto);".
+  /// Defined in the class, each is a template of its own, found only by
+  /// the arguments of a call, as a friend function defined in the class
+  /// is; only declared, it names a function template at namespace scope.
+  llvm::ArrayRef<TemplateDecl *> getFriendFunctionTemplates() const {
+    return FriendFunctionTemplates;
+  }
+  void setFriendFunctionTemplates(llvm::ArrayRef<TemplateDecl *> T) {
+    FriendFunctionTemplates = T;
+  }
+  /// The namespace-scope function templates the declared ones name, set by
+  /// semantic analysis: every instance of each is a friend.
+  llvm::ArrayRef<const TemplateDecl *> getGrantedFriendTemplates() const {
+    return GrantedFriendTemplates;
+  }
+  void setGrantedFriendTemplates(llvm::ArrayRef<const TemplateDecl *> T) {
+    GrantedFriendTemplates = T;
+  }
   /// "friend class X;" and "friend X;": the types as written.
   llvm::ArrayRef<TypeRepr *> getFriendTypes() const { return FriendTypes; }
   void setFriendTypes(llvm::ArrayRef<TypeRepr *> T) { FriendTypes = T; }
@@ -1382,6 +1400,8 @@ private:
   llvm::ArrayRef<StaticAssertStmt *> StaticAsserts;
   llvm::ArrayRef<FunctionDecl *> Friends;
   llvm::ArrayRef<TypeRepr *> FriendTypes;
+  llvm::ArrayRef<TemplateDecl *> FriendFunctionTemplates;
+  llvm::ArrayRef<const TemplateDecl *> GrantedFriendTemplates;
   llvm::ArrayRef<FriendTemplateName> FriendTemplateNames;
   llvm::ArrayRef<const RecordDecl *> FriendClasses;
   llvm::ArrayRef<const TemplateDecl *> FriendClassTemplates;

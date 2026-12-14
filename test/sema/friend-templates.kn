@@ -1,0 +1,53 @@
+// Friend function templates (spec §5.1): what is turned down.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+class Safe {
+    int32_t secret_ = 1;
+    template <typename T>
+    friend T missing(const Safe& s, T x);
+    template <typename T>
+    friend T wrong_return(const Safe& s, T x);
+    template <typename T>
+    friend T granted(const Safe& s, T x);
+    template <typename T>
+    friend T twice_defined(const Safe& s, T x) { return x; }
+    template <typename U>
+    friend U twice_defined(const Safe& s, U y) { return y; }
+    template <typename T>
+    friend T also_outside(const Safe& s, T x) { return x; }
+    template <typename T>
+    friend T hidden(const Safe& s, T x) { return T(s.secret_) + x; }
+    template <typename T>
+    friend static void st(T x);
+    template <typename T>
+    friend void cst(T x) const;
+};
+int64_t wrong_return(const Safe& s, int64_t x) { return x; }
+template <typename T>
+int32_t wrong_return(const Safe& s, T x) { return 0; }
+template <typename T>
+T granted(const Safe& s, T x) { return T(s.secret_) + x; }
+template <typename T>
+T not_granted(const Safe& s, T x) { return T(s.secret_) + x; }
+template <typename T>
+T also_outside(const Safe& s, T x) { return x; }
+int32_t main() {
+    Safe s;
+    auto f = hidden<int32_t>;
+    return granted(s, 1) + not_granted(s, 2);
+}
+
+// CHECK-DAG: 21:5: error: a friend function is not a member, so it cannot be 'static'
+// CHECK-DAG: 23:5: error: a friend function is not a member and has no object, so it cannot be 'const', '&' or '&&'
+// CHECK-DAG: 15:14: error: 'Safe' already defines a friend function template 'twice_defined' with these parameters
+// CHECK-DAG: 13:14: note: previous definition is here
+// CHECK-DAG: 7:14: error: 'missing' is declared a friend of 'Safe', but its module has no function template 'missing' with these template parameters, function parameters and return type at namespace scope; declare one there, or define it here in the class
+// CHECK-DAG: 9:14: error: 'wrong_return' is declared a friend of 'Safe', but its module has no function template 'wrong_return' with these template parameters, function parameters and return type at namespace scope; declare one there, or define it here in the class
+// CHECK-DAG: 27:9: note: this one returns 'int32_t'
+// CHECK-DAG: 17:14: error: 'also_outside' with these parameters is also a function template at namespace scope; a friend function template defined in a class is a template of its own, so define it in one of the two places
+// CHECK-DAG: 33:3: note: the other declaration is here
+// CHECK-DAG: 36:14: error: use of undeclared name 'hidden'
+// CHECK-DAG: 19:14: note: 'hidden' is a friend function template defined in 'Safe'; only a call with an argument of that class finds it
+// CHECK-DAG: 31:48: error: 'secret_' is a private member of 'Safe'
+// CHECK-DAG: 5:13: note: 'secret_' is declared here
+// CHECK-DAG: 37:28: note: in the instantiation of 'not_granted<int32_t>' requested here

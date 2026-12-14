@@ -1,0 +1,86 @@
+// Friend function templates (spec §5.1). Declared in a class, one gives
+// access to every instance of the function template at namespace scope
+// with the same template parameters, parameters and return type,
+// whatever its parameters are called ("get<I>" of a class template over
+// a pack included). Defined in the class, it is found through the
+// arguments of a call ("convert<double>(b)" too, as in C++20), and an
+// operator template is found by its operands. The first three lines are
+// the same as clang's and GCC's; the last uses member packs ("Ts...
+// alts_;"), which C++ does not have.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      6 1 1 0
+// CHECK-NEXT: 36 12 12
+// CHECK-NEXT: 8 9 10
+// CHECK-NEXT: 4 2.5 1 40
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template <typename T>
+class Box {
+    T value_;
+public:
+    Box(T v) : value_(v) {}
+    // Function templates at namespace scope: each of their instances.
+    template <size_t I, typename U>
+    friend U& get(Box<U>& b);
+    template <typename A, typename B>
+    friend bool same(const Box<A>& a, const Box<B>& b);
+    // Defined here: found through the arguments of a call.
+    template <typename U>
+    friend bool operator==(const Box& a, const U& b) { return U(a.value_) == b; }
+    friend T twice(const Box& b, auto k) { return b.value_ * 2 * k; }
+    template <typename U>
+    friend U convert(const Box& b) { return U(b.value_); }
+};
+
+template <size_t I, typename T>
+T& get(Box<T>& b) { return b.value_; }
+template <typename T, typename U>
+bool same(const Box<T>& a, const Box<U>& b) { return int64_t(a.value_) == int64_t(b.value_); }
+
+class Plain {
+    int32_t secret_ = 7;
+    template <typename T>
+    friend T peek(const Plain& p, T extra);
+    friend int32_t look(const Plain& p, auto extra) { return p.secret_ + int32_t(extra); }
+};
+template <typename T>
+T peek(const Plain& p, T extra) { return T(p.secret_) + extra; }
+
+template <typename... Ts>
+class Var {
+    int32_t index_ = 0;
+    Ts... alts_;
+public:
+    Var(int32_t i) : index_(i), alts_{}... {}
+    template <size_t I, typename... Us>
+    friend Us...[I]& get(Var<Us...>& v);
+    template <typename... Us>
+    friend int32_t index_of(const Var<Us...>& v);
+    template <typename F, typename... Us>
+    friend auto visit_first(F f, Var<Us...>& v) -> decltype(f(v.alts_...[0]));
+};
+
+template <size_t I, typename... Ts>
+Ts...[I]& get(Var<Ts...>& v) { return v.alts_...[I]; }
+template <typename... Ts>
+int32_t index_of(const Var<Ts...>& v) { return v.index_; }
+template <typename F, typename... Ts>
+auto visit_first(F f, Var<Ts...>& v) -> decltype(f(v.alts_...[0])) { return f(v.alts_...[0]); }
+
+int32_t main() {
+    Box<int32_t> b{5};
+    get<0>(b) += 1;
+    Box<int64_t> c{6};
+    int64_t seven = 7;
+    printf(c"%d %d %d %d\n", get<0>(b), int32_t(same(b, c)), int32_t(b == 6), int32_t(b == seven));
+    printf(c"%d %lld %d\n", twice(b, 3), twice(c, int64_t(1)), int32_t(convert<double>(b) * 2.0));
+    Plain p;
+    printf(c"%d %lld %d\n", peek(p, 1), peek(p, int64_t(2)), look(p, 3));
+    Var<int32_t, double> v{1};
+    get<0>(v) = 4;
+    get<1>(v) = 2.5;
+    printf(c"%d %g %d %d\n", get<0>(v), get<1>(v), index_of(v), visit_first([](int32_t x) { return x * 10; }, v));
+    return 0;
+}
