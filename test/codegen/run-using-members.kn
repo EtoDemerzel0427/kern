@@ -1,0 +1,156 @@
+// Using-declarations in classes, packs of bases, aggregates with bases
+// and their deduction (spec §5.7, §8.8): what std::visit's overloaded
+// idiom needs.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+// using Base::f: the base's overloads join the class's own; its own with
+// the same parameters hide the base's.
+struct Printer {
+  void put(int32_t x) const { printf(c"Printer::put(int32_t %d)\n", x); }
+  void put(double x) const { printf(c"Printer::put(double %.1f)\n", x); }
+  void put(std::string_view s) const { printf(c"Printer::put(string_view %.*s)\n", int32_t(s.size()), s.data()); }
+};
+struct Loud : Printer {
+  using Printer::put;
+  void put(double x) const { printf(c"Loud::put(double %.1f)\n", x); }
+  void put(bool b) const { printf(c"Loud::put(bool %d)\n", int32_t(b)); }
+};
+// Without the using-declaration Loud2's put hides all of Printer's.
+struct Loud2 : Printer {
+  void put(int64_t x) const { printf(c"Loud2::put(int64_t %lld)\n", x); }
+};
+
+// Access: a using-declaration gives the name its own access.
+class Guarded {
+protected:
+  int32_t secret() const { return 42; }
+public:
+  int32_t open() const { return 1; }
+};
+struct Exposed : Guarded {
+  using Guarded::secret;
+};
+
+// Operators come along too.
+struct Num {
+  int32_t v;
+  Num operator+(const Num& o) const { return Num{v + o.v}; }
+  bool operator==(const Num& o) const { return v == o.v; }
+};
+struct Tagged : Num {
+  using Num::operator+;
+  Tagged operator+(int32_t n) const { return Tagged{Num{v + n}, tag}; }
+  int32_t tag;
+};
+
+// The idiom: a base for each lambda, and all their operator()s.
+template <typename... Ts>
+struct overloaded : Ts... {
+  using Ts::operator()...;
+};
+
+// A member template of the class hides one of the base with the same
+// parameters, as a member function does.
+struct Generic {
+  template <typename T> int32_t pick(T) const { return 1; }
+  template <typename T> int32_t pick(T, int32_t) const { return 2; }
+};
+struct Picky : Generic {
+  using Generic::pick;
+  template <typename U> int32_t pick(U) const { return 3; }
+};
+
+// A base for each type, each named with its arguments.
+template <typename T> struct Box { T v; T get() const { return v; } };
+template <typename... Ts> struct Boxes : Box<Ts>... {};
+
+// An aggregate with bases: the values go to the bases, then the members.
+struct Point { int32_t x; int32_t y; };
+struct Label { std::string text = "none"; };
+struct Pin : Point, Label { int32_t z = 9; };
+
+template <typename H, typename... Ts>
+struct Row { H head; Ts... rest; };
+
+constexpr int32_t at_compile_time() {
+  auto o = overloaded{
+    [](int32_t x) { return x * 2; },
+    [](const auto& s) { return int32_t(s.size()); },
+  };
+  Pin p{Point{1, 2}, Label{"pin"}, 3};
+  return o(5) + o(std::string_view("abc")) + p.x + p.y + p.z + int32_t(p.text.size());
+}
+static_assert(at_compile_time() == 22);
+
+int32_t main() {
+  Loud l{};
+  l.put(int32_t(1));
+  l.put(2.5);
+  l.put(std::string_view("hi"));
+  l.put(true);
+  Loud2 l2{};
+  l2.put(int32_t(3));
+
+  Exposed e{};
+  printf(c"%d %d\n", e.secret(), e.open());
+
+  Tagged t{Num{1}, 7};
+  Num n = t + Num{2};
+  Tagged u = t + 10;
+  printf(c"%d %d %d\n", n.v, u.v, u.tag);
+
+  int32_t calls = 0;
+  auto o = overloaded{
+    [&calls](int32_t x) { calls += 1; return x + 100; },
+    [](double d) { return d / 2.0; },
+    [](const std::string& s) { return s + "!"; },
+    [](const auto& v) { return v.size(); },
+  };
+  std::vector<int32_t> three = {1, 2, 3};
+  printf(c"%d %.2f %s %zu %d\n", o(1), o(3.0), o(std::string("go")).c_str(),
+         o(three), calls);
+  printf(c"%zu\n", sizeof(overloaded<decltype([] {}), decltype([](int32_t) {})>));
+
+  Picky pk{};
+  printf(c"%d %d\n", pk.pick(1), pk.pick(1, 2));
+  Boxes<int32_t, double> bx{Box<int32_t>{1}, Box<double>{2.5}};
+  printf(c"%d %.1f\n", bx.Box<int32_t>::get(), bx.Box<double>::get());
+
+  Pin p{Point{4, 5}};
+  printf(c"%d %d %s %d\n", p.x, p.y, p.text.c_str(), p.z);
+  Pin q{Point{6, 7}, Label{"q"}, 8};
+  printf(c"%d %d %s %d\n", q.x, q.y, q.text.c_str(), q.z);
+  Pin r{};
+  printf(c"%d %d %s %d\n", r.x, r.y, r.text.c_str(), r.z);
+
+  Row row{1, 2.5, std::string("three")};
+  printf(c"%d %.1f %s\n", row.head, row.rest...[0], row.rest...[1].c_str());
+  Row one{int64_t(4)};
+  printf(c"%lld\n", one.head);
+  std::tuple tu{1, std::string("x"), 2.5};
+  printf(c"%d %s %.1f\n", std::get<0>(tu), std::get<1>(tu).c_str(), std::get<2>(tu));
+  return 0;
+}
+
+// The output of the same program in C++ (Row printed by hand), with
+// libc++ and libstdc++:
+// CHECK: Printer::put(int32_t 1)
+// CHECK-NEXT: Loud::put(double 2.5)
+// CHECK-NEXT: Printer::put(string_view hi)
+// CHECK-NEXT: Loud::put(bool 1)
+// CHECK-NEXT: Loud2::put(int64_t 3)
+// CHECK-NEXT: 42 1
+// CHECK-NEXT: 3 11 7
+// CHECK-NEXT: 101 1.50 go! 3 1
+// CHECK-NEXT: 1
+// CHECK-NEXT: 3 2
+// CHECK-NEXT: 1 2.5
+// CHECK-NEXT: 4 5 none 9
+// CHECK-NEXT: 6 7 q 8
+// CHECK-NEXT: 0 0 none 9
+// CHECK-NEXT: 1 2.5 three
+// CHECK-NEXT: 4
+// CHECK-NEXT: 1 x 2.5

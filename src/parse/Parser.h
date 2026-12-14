@@ -344,6 +344,11 @@ private:
                                  bool IsStatic = false);
   /// AfterTypename: the 'typename' in front has been consumed already.
   TypeRepr *parseType(bool AfterTypename = false);
+  /// Set while reading the class in "using Base::f;": the type ends
+  /// before "::f", which is a member that is not a type.
+  bool TypeBeforeMember = false;
+  /// "using Base::f;" in a class, at 'using'.
+  UsingMember *parseMemberUsing(AccessSpecifier Access);
   /// Set by 'typename' in an expression until the type behind it is read.
   bool ExprTypename = false;
 

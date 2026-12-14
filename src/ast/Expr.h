@@ -574,9 +574,14 @@ public:
     Qualifier = Q;
     QualifierLoc = Loc;
   }
+  /// "b.Box<int32_t>::get()": the qualifier with template arguments, as a
+  /// type, when it has them; null otherwise.
+  TypeRepr *getQualifierType() const { return QualifierType; }
+  void setQualifierType(TypeRepr *T) { QualifierType = T; }
   static bool classof(const Expr *E) { return E->getKind() == K_Member; }
 
 private:
+  TypeRepr *QualifierType = nullptr;
   Expr *Base;
   llvm::StringRef Qualifier;
   llvm::SMLoc QualifierLoc;

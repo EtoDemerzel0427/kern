@@ -888,6 +888,17 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     Nested.push_back(Copy);
   }
   New->setNested(Ctx.copyArray<RecordDecl *>(Nested));
+  // "using Ts::operator()...;" becomes one for each element of the pack.
+  llvm::SmallVector<UsingMember *, 2> Usings;
+  for (const UsingMember *U : R->getUsings())
+    for (unsigned K = 0, N = U->Packs.empty() ? 1 : PackSize; K != N; ++K) {
+      auto *Copy = Ctx.create<UsingMember>(*U);
+      Copy->Class = nullptr;
+      if (!U->Packs.empty())
+        Copy->PackIndex = int(K);
+      Usings.push_back(Copy);
+    }
+  New->setUsings(Ctx.copyArray<UsingMember *>(Usings));
   // And constants of its own: "static constexpr size_t extent = N;".
   llvm::SmallVector<VarDecl *, 2> Statics;
   for (const VarDecl *V : R->getStaticVars()) {

@@ -287,7 +287,24 @@ Expr *Parser::parsePostfix(Expr *Base) {
       }
       Token Name = consume();
       // "s.Shape::area()": a member of the named class of the object.
+      // "b.Box<int32_t>::get()": of the base made from a template with
+      // these arguments.
       Token Qualifier;
+      TypeRepr *QualifierType = nullptr;
+      if (!SaysTemplate && cur().is(tok::less) &&
+          isTemplateName({}, Name.getText())) {
+        unsigned Length = templateArgsLength(0);
+        if (Length && peek(Length).is(tok::coloncolon) &&
+            peek(Length + 1).is(tok::identifier)) {
+          llvm::SmallVector<TypeRepr *, 2> QualArgs;
+          if (!parseTemplateArgs(QualArgs))
+            return nullptr;
+          QualifierType = Ctx.create<NamedTypeRepr>(
+              Name.getText(), /*IsConst=*/false, rangeFrom(Name.getLocation()),
+              llvm::StringRef(), Ctx.copyArray<TypeRepr *>(QualArgs),
+              /*HasTemplateArgs=*/true, nullptr);
+        }
+      }
       bool IsQualified = !SaysTemplate && cur().is(tok::coloncolon) &&
                          peek().is(tok::identifier);
       if (IsQualified) {
@@ -318,6 +335,7 @@ Expr *Parser::parsePostfix(Expr *Base) {
                                 rangeFrom(Name.getLocation()));
       if (IsQualified)
         Member->setQualifier(Qualifier.getText(), Qualifier.getLocation());
+      Member->setQualifierType(QualifierType);
       Base = Member;
       // "t.elems" can be a member pack.
       PackUses.push_back({llvm::StringRef(), Base});
@@ -428,7 +446,8 @@ bool Parser::parseInitListArgs(llvm::SmallVectorImpl<Expr *> &Args,
       if (!Arg)
         return Fail();
       Args.push_back(Arg);
-    } while (tryConsume(tok::comma));
+      // "{a, b,}": a comma may end the list, as in C++.
+    } while (tryConsume(tok::comma) && cur().isNot(tok::r_brace));
   }
   if (!expect(tok::r_brace, "to close the initializer list"))
     return Fail();

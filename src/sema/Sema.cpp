@@ -117,7 +117,7 @@ void Sema::declare(Decl *D) {
 }
 
 bool Sema::declaresMember(const RecordDecl *R, llvm::StringRef Name) {
-  return R->findField(Name) || R->findFieldPack(Name) ||
+  return R->findField(Name) || R->findFieldPack(Name) || R->hasUsing(Name) ||
          R->findMethod(Name) || R->findMemberTemplate(Name) ||
          R->findStaticVar(Name) || R->findEnum(Name) || R->findAlias(Name) ||
          R->findNested(Name);
@@ -180,7 +180,7 @@ LookupSet lookupMember(const SubobjectGraph &G,
 /// member or a member function that is not static.
 bool isPerObject(const RecordDecl *C, llvm::StringRef Name) {
   if (C->findField(Name) || C->findFieldPack(Name) ||
-      C->findMemberTemplate(Name))
+      C->findMemberTemplate(Name) || C->hasUsing(Name))
     return true;
   for (const FunctionDecl *M : C->getMethods())
     if (M->getName() == Name && !M->isStatic())
@@ -239,12 +239,14 @@ bool Sema::checkUnambiguousMember(const RecordDecl *R, llvm::StringRef Name,
     note(C->getNameLoc(), "'" + C->getName() + "' is declared here");
     return false;
   }
-  // C++ reports the same: neither base hides the other's member.
-  error(Loc, "'" + Name + "' is ambiguous: bases '" + C->getName() +
-                 "' and '" + Other->getName() + "' of '" + R->getName() +
+  // C++ reports the same: neither base hides the other's member. Two
+  // bases made from one template are told apart by their arguments.
+  std::string First = toString(C->getType()), Second = toString(Other->getType());
+  error(Loc, "'" + Name + "' is ambiguous: bases '" + First + "' and '" +
+                 Second + "' of '" + R->getName() +
                  "' both have a member of that name; name one, as in '" +
-                 C->getName() + "::" + Name + "', or declare '" + Name +
-                 "' in '" + R->getName() + "'");
+                 First + "::" + Name + "', or declare '" + Name + "' in '" +
+                 R->getName() + "'");
   note(C->getNameLoc(), "'" + C->getName() + "' is declared here");
   note(Other->getNameLoc(), "'" + Other->getName() + "' is declared here");
   return false;
@@ -286,7 +288,15 @@ const Decl *Sema::findObjectMember(const RecordDecl *R, llvm::StringRef Name) {
     return P;
   if (const FunctionDecl *F = C->findMethod(Name))
     return F;
-  return C->findMemberTemplate(Name);
+  if (const TemplateDecl *T = C->findMemberTemplate(Name))
+    return T;
+  // Only through a using-declaration.
+  llvm::SmallVector<FunctionDecl *, 4> Methods;
+  llvm::SmallVector<TemplateDecl *, 2> Templates;
+  memberOverloads(C, Name, &Methods, &Templates);
+  if (!Methods.empty())
+    return Methods[0];
+  return Templates.empty() ? nullptr : Templates[0];
 }
 
 void Sema::noteOuterMember(llvm::StringRef Name) {
@@ -365,10 +375,8 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
     if (const FieldDecl *F = Class->findField(Name))
       return const_cast<FieldDecl *>(F);
     const_cast<Sema *>(this)->resolvePendingMethods(Class, Name);
-    if (FunctionDecl *M = Class->findMethod(Name))
+    if (Decl *M = firstMemberFunction(Class, Name))
       return M;
-    if (TemplateDecl *T = Class->findMemberTemplate(Name))
-      return T;
     // Inside a lambda: the members of the class whose member function it
     // is written in. They are used through 'this', which the lambda has
     // to capture; whoever uses one checks that.
@@ -377,10 +385,8 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
           const_cast<Sema *>(this)->memberScope(C->Owner, Name);
       if (const FieldDecl *F = Owner->findField(Name))
         return const_cast<FieldDecl *>(F);
-      if (FunctionDecl *M = Owner->findMethod(Name))
+      if (Decl *M = firstMemberFunction(Owner, Name))
         return M;
-      if (TemplateDecl *T = Owner->findMemberTemplate(Name))
-        return T;
       Types = C->Owner;
     }
   }
@@ -402,10 +408,8 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
     // an object for them (checkCall).
     if (Outer != Types || R != Class) {
       const_cast<Sema *>(this)->resolvePendingMethods(R, Name);
-      if (FunctionDecl *M = R->findMethod(Name))
+      if (Decl *M = firstMemberFunction(R, Name))
         return M;
-      if (TemplateDecl *T = R->findMemberTemplate(Name))
-        return T;
     }
     // A data member of the class around this one, which needs an object
     // of that class: C++ finds it, and the use is an error (see
@@ -956,8 +960,10 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
 
   // Layer 2: class members, which may use any class.
   forEachDecl([&](Decl *D) {
-    if (auto *R = dyn_cast<RecordDecl>(D))
+    if (auto *R = dyn_cast<RecordDecl>(D)) {
       checkRecordFields(R);
+      resolveUsings(R);
+    }
   });
   forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D))
@@ -1199,7 +1205,7 @@ void Sema::setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty) {
   if (Ty && F->isBase()) {
     // "struct Circle : Shape": Shape is a class, and not a union.
     const RecordDecl *B = Ty->isRecord() ? Ty->getRecordDecl() : nullptr;
-    if (!B || B->isUnion() || B->isClosure()) {
+    if (!B || B->isUnion()) {
       error(F->getLoc(),
             "'" + toString(Ty.withoutConst()) + "' cannot be a base class: " +
                 (B && B->isUnion() ? "it is a union" : "it is not a class"),
@@ -1248,6 +1254,72 @@ void Sema::setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty) {
       else
         R->setInvalid();
     }
+  }
+}
+
+void Sema::resolveUsings(RecordDecl *R) {
+  llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
+  for (const FieldDecl *F : R->getBaseFields())
+    if (!F->getType() && R->isValid()) {
+      // The bases are not known yet; completeClass comes back.
+      WaitingUsings.insert(R);
+      return;
+    }
+  WaitingUsings.erase(R);
+  for (UsingMember *U : R->getUsings()) {
+    if (U->Class || (!U->Packs.empty() && U->PackIndex < 0))
+      continue;
+    llvm::SmallVector<const PackDecl *, 2> Packs;
+    if (U->PackIndex >= 0)
+      for (llvm::StringRef Name : U->Packs)
+        if (const PackDecl *Pack = findPack(Name))
+          Packs.push_back(Pack);
+    size_t OuterPacks = PackIndices.size();
+    for (const PackDecl *Pack : Packs)
+      PackIndices.push_back({Pack, unsigned(U->PackIndex)});
+    QualType Ty = resolveType(U->Base);
+    PackIndices.resize(OuterPacks);
+    if (!Ty)
+      continue;
+    const RecordDecl *B = Ty->isRecord() ? Ty->getRecordDecl() : nullptr;
+    if (!B || B == R || !R->derivesFrom(B)) {
+      error(U->Base->getRange().Start,
+            "'" + toString(Ty.withoutConst()) + "' is not a base of '" +
+                R->getName() + "'; a using-declaration in a class names "
+                "members of one of its bases",
+            U->Base->getRange());
+      continue;
+    }
+    if (U->Name == B->getName()) {
+      error(U->NameLoc, "inheriting constructors ('using " + B->getName() +
+                            "::" + B->getName() + ";') are not in Kern yet; "
+                            "write the constructors of '" + R->getName() +
+                            "'");
+      continue;
+    }
+    const RecordDecl *D = memberScope(B, U->Name);
+    if (!hasMemberFunction(D, U->Name)) {
+      if (declaresMember(D, U->Name))
+        error(U->NameLoc, "'" + U->Name + "' is not a member function of '" +
+                              D->getName() + "'; a using-declaration in a "
+                              "class names member functions in Kern");
+      else
+        error(U->NameLoc, "'" + B->getName() + "' has no member named '" +
+                              U->Name + "'");
+      continue;
+    }
+    if (const Decl *Own = R->findField(U->Name) ? (const Decl *)R->findField(U->Name)
+                          : R->findFieldPack(U->Name) ? (const Decl *)R->findFieldPack(U->Name)
+                          : R->findStaticVar(U->Name) ? (const Decl *)R->findStaticVar(U->Name)
+                          : R->findAlias(U->Name) ? (const Decl *)R->findAlias(U->Name)
+                          : R->findEnum(U->Name) ? (const Decl *)R->findEnum(U->Name)
+                          : (const Decl *)R->findNested(U->Name)) {
+      error(U->NameLoc, "'" + U->Name + "' is already a member of '" +
+                            R->getName() + "' that is not a function");
+      note(Own->getNameLoc(), "'" + U->Name + "' is declared here");
+      continue;
+    }
+    U->Class = B;
   }
 }
 
@@ -2897,9 +2969,176 @@ void Sema::collectMethods(const RecordDecl *R, llvm::StringRef Name,
   const RecordDecl *C = Name == "operator=" ? R : declaringClass(R, Name);
   if (!C || !declaresMember(C, Name))
     return;
-  for (FunctionDecl *M : C->getMethods())
-    if (M->getName() == Name)
-      Out.push_back(M);
+  if (Name == "operator=") {
+    for (FunctionDecl *M : C->getMethods())
+      if (M->getName() == Name)
+        Out.push_back(M);
+    return;
+  }
+  memberOverloads(C, Name, &Out, nullptr);
+}
+
+namespace {
+/// The text of Range, one space between tokens, with each template
+/// parameter of T written as its position: two declarations of a template
+/// are the same in C++ when their tokens are, whatever the parameters are
+/// called ([temp.over.link]).
+std::string templateText(llvm::SMRange Range, const TemplateDecl *T) {
+  llvm::StringRef Text(Range.Start.getPointer(),
+                       Range.End.getPointer() - Range.Start.getPointer());
+  std::string Out;
+  auto IsIdent = [](char C) {
+    return llvm::isAlnum(C) || C == '_';
+  };
+  for (size_t I = 0; I < Text.size();) {
+    char C = Text[I];
+    if (llvm::isSpace(C)) {
+      ++I;
+      continue;
+    }
+    if (!Out.empty())
+      Out += ' ';
+    if (!IsIdent(C)) {
+      Out += C;
+      ++I;
+      continue;
+    }
+    size_t End = I;
+    while (End < Text.size() && IsIdent(Text[End]))
+      ++End;
+    llvm::StringRef Word = Text.slice(I, End);
+    std::string Written = Word.str();
+    for (size_t K = 0; K != T->getParams().size(); ++K)
+      if (T->getParams()[K].Name == Word)
+        Written = "#" + std::to_string(K);
+    Out += Written;
+    I = End;
+  }
+  return Out;
+}
+
+/// Whether member function templates A and B are declared the same way:
+/// template parameters, function parameters, const, ref-qualifier and
+/// requires-clause. A derived class's hides the base's then.
+bool sameTemplateSignature(const TemplateDecl *A, const TemplateDecl *B) {
+  if (A->getParams().size() != B->getParams().size())
+    return false;
+  for (size_t I = 0; I != A->getParams().size(); ++I) {
+    const TemplateParam &P = A->getParams()[I], &Q = B->getParams()[I];
+    if (P.IsPack != Q.IsPack || !P.ValueType != !Q.ValueType ||
+        (P.ValueType && templateText(P.ValueType->getRange(), A) !=
+                            templateText(Q.ValueType->getRange(), B)))
+      return false;
+  }
+  const auto *F = llvm::cast<FunctionDecl>(A->getPattern());
+  const auto *G = llvm::cast<FunctionDecl>(B->getPattern());
+  if (F->getParams().size() != G->getParams().size() ||
+      F->isConst() != G->isConst() ||
+      F->getRefQualifier() != G->getRefQualifier())
+    return false;
+  for (size_t I = 0; I != F->getParams().size(); ++I) {
+    const ParamDecl *P = F->getParams()[I], *Q = G->getParams()[I];
+    if (P->isPack() != Q->isPack() ||
+        templateText(P->getTypeRepr()->getRange(), A) !=
+            templateText(Q->getTypeRepr()->getRange(), B))
+      return false;
+  }
+  const Expr *RA = A->getRequiresClause(), *RB = B->getRequiresClause();
+  if (!RA != !RB)
+    return false;
+  return !RA ||
+         templateText(RA->getRange(), A) == templateText(RB->getRange(), B);
+}
+} // namespace
+
+void Sema::memberOverloads(const RecordDecl *C, llvm::StringRef Name,
+                           llvm::SmallVectorImpl<FunctionDecl *> *Methods,
+                           llvm::SmallVectorImpl<TemplateDecl *> *Templates) {
+  size_t OwnBegin = Methods ? Methods->size() : 0;
+  if (Methods)
+    for (FunctionDecl *M : C->getMethods())
+      if (M->getName() == Name)
+        Methods->push_back(M);
+  size_t OwnEnd = Methods ? Methods->size() : 0;
+  size_t OwnTemplatesBegin = Templates ? Templates->size() : 0;
+  if (Templates)
+    for (TemplateDecl *T : C->getMemberTemplates())
+      if (T->getName() == Name)
+        Templates->push_back(T);
+  size_t OwnTemplatesEnd = Templates ? Templates->size() : 0;
+  for (const UsingMember *U : C->getUsings()) {
+    if (U->Name != Name || !U->Class)
+      continue;
+    const RecordDecl *B = declaringClass(U->Class, Name);
+    if (!B)
+      continue;
+    llvm::SmallVector<FunctionDecl *, 4> FromBase;
+    llvm::SmallVector<TemplateDecl *, 2> TemplatesFromBase;
+    memberOverloads(B, Name, Methods ? &FromBase : nullptr,
+                    Templates ? &TemplatesFromBase : nullptr);
+    for (FunctionDecl *M : FromBase) {
+      // "using A::f; int64_t f(int64_t);": the class's own f hides an f
+      // of the base with the same parameters, as it would override it.
+      bool Hidden = false;
+      for (size_t I = OwnBegin; I != OwnEnd && !Hidden; ++I) {
+        const FunctionDecl *Own = (*Methods)[I];
+        Hidden = haveSameParams(Own, M) && Own->isConst() == M->isConst() &&
+                 Own->getRefQualifier() == M->getRefQualifier();
+      }
+      if (!Hidden && !llvm::is_contained(*Methods, M))
+        Methods->push_back(M);
+    }
+    for (TemplateDecl *T : TemplatesFromBase) {
+      bool Hidden = false;
+      for (size_t I = OwnTemplatesBegin; I != OwnTemplatesEnd && !Hidden; ++I)
+        Hidden = sameTemplateSignature((*Templates)[I], T);
+      if (!Hidden && !llvm::is_contained(*Templates, T))
+        Templates->push_back(T);
+    }
+  }
+}
+
+Decl *Sema::firstMemberFunction(const RecordDecl *C, llvm::StringRef Name) {
+  if (FunctionDecl *M = C->findMethod(Name))
+    return M;
+  if (TemplateDecl *T = C->findMemberTemplate(Name))
+    return T;
+  if (!C->hasUsing(Name))
+    return nullptr;
+  llvm::SmallVector<FunctionDecl *, 4> Methods;
+  llvm::SmallVector<TemplateDecl *, 2> Templates;
+  memberOverloads(C, Name, &Methods, &Templates);
+  if (!Methods.empty())
+    return Methods[0];
+  return Templates.empty() ? nullptr : Templates[0];
+}
+
+bool Sema::hasMemberFunction(const RecordDecl *C, llvm::StringRef Name) {
+  llvm::SmallVector<FunctionDecl *, 4> Methods;
+  llvm::SmallVector<TemplateDecl *, 2> Templates;
+  memberOverloads(C, Name, &Methods, &Templates);
+  return !Methods.empty() || !Templates.empty();
+}
+
+Sema::MemberAccess Sema::accessViaUsing(const RecordDecl *Naming, const FunctionDecl *F,
+                     const RecordDecl *Declaring) {
+  // The class lookup stopped at, if it is not F's: F is there through a
+  // using-declaration, which gives the name its access in that class.
+  if (Naming && F->getParent() && !F->isInClosure()) {
+    const RecordDecl *C = declaringClass(Naming, F->getName());
+    for (; C && C != F->getParent();) {
+      const UsingMember *Via = nullptr;
+      for (const UsingMember *U : C->getUsings())
+        if (U->Name == F->getName() && U->Class &&
+            (U->Class == F->getParent() ||
+             U->Class->derivesFrom(F->getParent())))
+          Via = U;
+      if (!Via)
+        break;
+      return {C, Via->Access, Via};
+    }
+  }
+  return {Declaring, F->getAccess()};
 }
 
 void Sema::declareFunction(FunctionDecl *F) {
@@ -5148,7 +5387,9 @@ void Sema::checkStmt(Stmt *S) {
     const RecordDecl *Class =
         RangeTy->isRecord() ? RangeTy->getRecordDecl() : nullptr;
     auto Has = [&](llvm::StringRef Name) {
-      return memberScope(Class, Name)->findMethod(Name) != nullptr;
+      llvm::SmallVector<FunctionDecl *, 2> Methods;
+      memberOverloads(memberScope(Class, Name), Name, &Methods, nullptr);
+      return !Methods.empty();
     };
     if (!Class || !Has("begin") || !Has("end")) {
       const Expr *Range = F->getRangeExpr();

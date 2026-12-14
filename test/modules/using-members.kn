@@ -1,0 +1,36 @@
+// "using Base::f;" across modules (spec §5.7, §8.3): the overloads the
+// declaration brings are part of what a call in another module chose from,
+// so changing them there compiles the caller again.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/using-members/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling a
+// COLD-DAG:  compiling b
+// COLD-DAG:  compiling (root)
+// FIRST:     2 20 3 0.5 5
+
+// Base::f now takes an int16_t: d.f(int32_t(1)) goes to Derived's f.
+// RUN: cp %S/Inputs/using-members/edits/a-int16.kn %t/src/a/a.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=SIG
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// SIG-DAG:   compiling a
+// SIG-DAG:   compiling b
+// SIG-DAG:   compiling (root)
+// SECOND:    10 20 3 0.5 5
+
+// Only a body changes: only its module is compiled again.
+// RUN: cp %S/Inputs/using-members/edits/a-body.kn %t/src/a/a.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// BODY-DAG:  compiling a
+// BODY-DAG:  up to date b
+// BODY-DAG:  up to date (root)
+// THIRD:     10 20 3 0.5 6
+
+// The using-declaration is part of b's interface.
+// RUN: cp %S/Inputs/using-members/edits/b-no-using.kn %t/src/b/b.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=USING
+// USING-DAG: up to date a
+// USING-DAG: compiling b
+// USING-DAG: compiling (root)

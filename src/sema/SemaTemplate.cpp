@@ -868,6 +868,7 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
       resolveFriendClasses(C);
       resolveMemberEnumTypes(C);
       checkRecordFields(C);
+      resolveUsings(C);
       declareMemberTemplates(C, From->getFile());
     });
     noteInstantiation(R, ErrorsBefore);
@@ -1992,6 +1993,50 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
             std::pair{I, TemplateArg::value(CountTy, Args.size())});
       }
     }
+  } else if (!List && !Pattern->hasConstructors() && !Pattern->isUnion() &&
+             HasPack) {
+    // "overloaded{f, g}", "tuple{1, 2.5}": an aggregate whose last member
+    // (or base) is a pack takes the values left after the others, each
+    // against its type, as C++20 does. A pack anywhere else, or a second
+    // one, says nothing.
+    llvm::ArrayRef<FieldDecl *> Fields = Pattern->getFields();
+    llvm::StringRef PackName = T->getParams().back().Name;
+    size_t Head = Fields.size() - (Fields.empty() ? 0 : 1);
+    bool Shape = !Fields.empty() && Fields.back()->isPack() &&
+                 Fields.back()->getPacks().size() == 1 &&
+                 Fields.back()->getPacks()[0] == PackName &&
+                 Args.size() >= Head &&
+                 llvm::none_of(Fields.drop_back(), [](const FieldDecl *F) {
+                   return F->isPack();
+                 });
+    llvm::SmallVector<TemplateArg, 4> Deduced(NumParams);
+    llvm::SmallVector<TemplateArg, 4> Elements;
+    size_t Slot = NumParams - 1;
+    unsigned Conflict;
+    TemplateArg Other;
+    for (size_t I = 0; Shape && I != Args.size(); ++I) {
+      // Each value is passed by value, so its const is dropped.
+      QualType A = typeOf(Args[I]).withoutConst();
+      if (I < Head) {
+        Shape = deduceTemplateArgs(T, Fields[I]->getTypeRepr(), A, Deduced,
+                                   Conflict, Other);
+        continue;
+      }
+      Deduced[Slot] = {};
+      Shape = deduceTemplateArgs(T, Fields.back()->getTypeRepr(), A, Deduced,
+                                 Conflict, Other) &&
+              !Deduced[Slot].isNull();
+      if (Shape)
+        Elements.push_back(Deduced[Slot]);
+    }
+    for (size_t I = 0; Shape && I != Slot; ++I)
+      Shape = !Deduced[I].isNull();
+    if (Shape) {
+      llvm::SmallVector<TemplateArg, 4> ClassArgs(Deduced.begin(),
+                                                  Deduced.begin() + Slot);
+      ClassArgs.append(Elements.begin(), Elements.end());
+      Found.push_back(std::move(ClassArgs));
+    }
   } else if (!List && !Pattern->hasConstructors() && !Pattern->isUnion()) {
     // The first members, one for each value.
     Params.clear();
@@ -2663,9 +2708,7 @@ bool Sema::collectMemberCandidates(const RecordDecl *R, llvm::StringRef Name,
   // The nearest class, R or a base, that has a member of the name.
   R = memberScope(R, Name);
   llvm::SmallVector<TemplateDecl *, 2> Templates;
-  for (TemplateDecl *T : R->getMemberTemplates())
-    if (T->getName() == Name)
-      Templates.push_back(T);
+  memberOverloads(R, Name, nullptr, &Templates);
   // "o.f<int32_t>(x)" can only mean a template.
   llvm::SmallVector<FunctionDecl *, 2> Functions;
   if (!HasTemplateArgs)
@@ -4726,7 +4769,7 @@ QualType Sema::checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
     return Ty;
   }
   resolvePendingMethods(R, E->getName());
-  if (R->findMethod(E->getName()) || R->findMemberTemplate(E->getName())) {
+  if (hasMemberFunction(R, E->getName())) {
     llvm::SmallVector<FunctionDecl *, 2> Static =
         staticMethods(R, E->getName());
     if (Static.empty()) {
@@ -5012,6 +5055,14 @@ void Sema::completeClass(const RecordDecl *CR) {
       HadFields = true;
       resolvePending(I);
     }
+  if (WaitingUsings.count(R)) {
+    if (R->isInstantiated()) {
+      InstantiationScope Scope(*this, R);
+      resolveUsings(R);
+    } else {
+      resolveUsings(R);
+    }
+  }
   for (size_t I = 0; I != Pending.size(); ++I)
     if (Pending[I].Record == R &&
         (Pending[I].TheKind == PendingDecl::Constructor ||

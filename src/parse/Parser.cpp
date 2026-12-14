@@ -1083,7 +1083,7 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
   // "Token::Missing x", "T::Kind x": the parser reads types without
   // knowing what a class contains, except for the classes whose members
   // it has seen written out.
-  if (!BK && !Typename && cur().is(tok::coloncolon) &&
+  if (!BK && !Typename && !TypeBeforeMember && cur().is(tok::coloncolon) &&
       peek().is(tok::identifier)) {
     std::string Whole = (Name + "::" + peek().getText()).str();
     error(peek().getLocation(),
@@ -1128,6 +1128,71 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
                                   Ctx.copyArray<TypeRepr *>(TemplateArgs),
                                   HasTemplateArgs, Outer);
   return parseTypeSuffix(T, Start);
+}
+
+UsingMember *Parser::parseMemberUsing(AccessSpecifier Access) {
+  llvm::SMLoc Start = consume().getLocation(); // 'using'
+  if (cur().is(tok::kw_typename)) {
+    errorAtCur("a using-declaration in a class names member functions of a "
+               "base; for a member type write 'using Name = "
+               "typename Base::Name;'");
+    return nullptr;
+  }
+  size_t PackMark = PackUses.size();
+  const char *BaseBegin = cur().getLocation().getPointer();
+  TypeRepr *Base;
+  {
+    llvm::SaveAndRestore<bool> Before(TypeBeforeMember, true);
+    Base = parseType();
+  }
+  if (!Base)
+    return nullptr;
+  std::string BaseText(BaseBegin, PrevEnd.getPointer() - BaseBegin);
+  if (cur().isNot(tok::coloncolon)) {
+    errorAtCur("expected '::' and a member of the base, as in 'using " +
+               BaseText + "::name;'");
+    return nullptr;
+  }
+  consume();
+  Token Name = cur();
+  llvm::StringRef Text;
+  if (cur().is(tok::kw_operator)) {
+    Text = parseOperatorName();
+    if (Text.empty())
+      return nullptr;
+  } else if (cur().is(tok::identifier)) {
+    Text = consume().getText();
+  } else {
+    errorAtCur("expected the name of a member of the base after '::'");
+    return nullptr;
+  }
+  auto *U = Ctx.create<UsingMember>();
+  U->Base = Base;
+  U->Name = Text;
+  U->NameLoc = Name.getLocation();
+  U->Access = Access;
+  // "using Ts::operator()...;": one for each element of the pack.
+  if (cur().is(tok::ellipsis)) {
+    llvm::SMLoc Ellipsis = consume().getLocation();
+    U->Packs = takePackUses(PackMark);
+    if (U->Packs.empty()) {
+      error(Ellipsis, "'...' expands a pack, and '" + BaseText +
+                          "' names none");
+      return nullptr;
+    }
+  } else {
+    // A pack named without '...' is a mistake the class reports when it
+    // is made, as for a member.
+    PackUses.resize(PackMark);
+  }
+  U->Range = rangeFrom(Start);
+  if (cur().is(tok::comma)) {
+    errorAtCur("write a separate using-declaration for each member");
+    return nullptr;
+  }
+  if (!expect(tok::semi, "after the using-declaration"))
+    return nullptr;
+  return U;
 }
 
 TypeRepr *Parser::parseTypeSuffix(TypeRepr *T, llvm::SMLoc Start) {
@@ -2308,9 +2373,22 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
         return nullptr;
       }
       llvm::SMLoc TypeLoc = cur().getLocation();
+      size_t PackMark = PackUses.size();
       TypeRepr *BaseType = parseType();
       if (!BaseType)
         return nullptr;
+      // "struct overloaded : Ts...": a base for each element of the pack.
+      llvm::ArrayRef<llvm::StringRef> BasePacks;
+      if (cur().is(tok::ellipsis)) {
+        llvm::SMLoc Ellipsis = consume().getLocation();
+        BasePacks = takePackUses(PackMark);
+        if (BasePacks.empty()) {
+          error(Ellipsis, "'...' expands a pack, and this base names none");
+          return nullptr;
+        }
+      } else {
+        PackUses.resize(PackMark);
+      }
       // C++ makes "class D : B" private inheritance, which Kern does not
       // have; taking it as public would change what the code means.
       if (!Public && Tag == TagKind::Class) {
@@ -2323,6 +2401,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
                                          AccessSpecifier::Public, nullptr,
                                          Bases.size(), rangeFrom(TypeLoc));
       Base->setBase();
+      Base->setPack(BasePacks);
       if (Virtual)
         Base->setVirtualBase();
       // An empty base takes no room, as in C++.
@@ -2345,6 +2424,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
 
   llvm::SmallVector<EnumDecl *, 2> Enums;
   llvm::SmallVector<AliasDecl *, 2> Aliases;
+  llvm::SmallVector<UsingMember *, 2> Usings;
   llvm::SmallVector<RecordDecl *, 2> Nested;
   llvm::SmallVector<VarDecl *, 2> StaticVars;
   llvm::SmallVector<StaticAssertStmt *, 1> StaticAsserts;
@@ -2381,6 +2461,14 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
                    "class it would make the names of the enum members of "
                    "the class, which is not implemented");
         skipToStmtEnd();
+        continue;
+      }
+      // "using Shape::area;": the base's member functions of that name.
+      if (!(peek().is(tok::identifier) && peek(2).is(tok::equal))) {
+        if (UsingMember *U = parseMemberUsing(Access))
+          Usings.push_back(U);
+        else
+          skipToStmtEnd();
         continue;
       }
       // "using value_type = T;": a member type.
@@ -2464,6 +2552,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   for (EnumDecl *E : Enums)
     E->setParentClass(R);
   R->setAliases(Ctx.copyArray<AliasDecl *>(Aliases));
+  R->setUsings(Ctx.copyArray<UsingMember *>(Usings));
   for (AliasDecl *A : Aliases)
     A->setParentClass(R);
   R->setNested(Ctx.copyArray<RecordDecl *>(Nested));

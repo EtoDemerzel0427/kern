@@ -1,0 +1,10 @@
+import a;
+import b;
+extern "C" int32_t printf(const char* fmt, ...);
+
+int32_t main() {
+    b::Derived d{};
+    auto o = a::overloaded{[](int32_t x) { return x; }, [](double y) { return y; }};
+    printf(c"%d %lld %d %.1f %d\n", d.f(int32_t(1)), d.f(int64_t(2)), o(3), o(0.5), d.g());
+    return 0;
+}

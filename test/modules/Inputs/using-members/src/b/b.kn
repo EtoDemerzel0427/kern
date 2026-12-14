@@ -1,0 +1,6 @@
+import a;
+
+export struct Derived : a::Base {
+    using a::Base::f;
+    int64_t f(int64_t x) const { return x * 10; }
+};

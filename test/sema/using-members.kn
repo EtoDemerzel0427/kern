@@ -1,0 +1,72 @@
+// Using-declarations in classes, packs of bases and aggregates with bases
+// (spec §5.7, §8.8): what is rejected.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct A { int32_t f(int32_t x) const { return x; } int32_t m = 0; };
+struct B { int32_t f(int32_t x) const { return x + 1; } };
+struct Other { void g() {} };
+
+struct D1 : A { using Other::g; };
+// CHECK: using-members.kn:[[@LINE-1]]:23: error: 'Other' is not a base of 'D1'; a using-declaration in a class names members of one of its bases
+struct D2 : A { using A::A; };
+// CHECK: using-members.kn:[[@LINE-1]]:26: error: inheriting constructors ('using A::A;') are not in Kern yet; write the constructors of 'D2'
+struct D3 : A { using A::m; };
+// CHECK: using-members.kn:[[@LINE-1]]:26: error: 'm' is not a member function of 'A'; a using-declaration in a class names member functions in Kern
+struct D4 : A { using A::nope; };
+// CHECK: using-members.kn:[[@LINE-1]]:26: error: 'A' has no member named 'nope'
+struct D5 : A { int32_t f = 0; using A::f; };
+// CHECK: using-members.kn:[[@LINE-1]]:41: error: 'f' is already a member of 'D5' that is not a function
+// CHECK: using-members.kn:[[@LINE-2]]:25: note: 'f' is declared here
+
+// Two bases with the same overload: as in C++, ambiguous.
+template <typename... Ts>
+struct both : Ts... { using Ts::f...; };
+
+// A using-declaration gives the name its own access.
+class Hide : public A {
+private:
+  using A::f;
+};
+
+// A pack named without '...'.
+template <typename... Ts>
+struct One : Ts... { using Ts::f; };
+
+// Bases made from one template are told apart by their arguments.
+template <typename T> struct Box { T v; T get() const { return v; } };
+template <typename... Ts> struct Boxes : Box<Ts>... {};
+
+// The aggregate's pack has to be last for its arguments to be worked out,
+// as in C++.
+template <typename... Ts> struct Last : Ts... { int32_t x; };
+struct NoDefault { NoDefault(int32_t v) : v{v} {} int32_t v; };
+struct Holder : NoDefault { int32_t w; };
+
+int32_t main() {
+  both<A, B> o{};
+  int32_t a = o.f(1);
+  // CHECK: using-members.kn:[[@LINE-1]]:15: error: this call to 'f' is ambiguous: more than one overload fits equally well
+  // CHECK: using-members.kn:5:20: note: candidate: 'f(int32_t) const'
+  // CHECK: using-members.kn:6:20: note: candidate: 'f(int32_t) const'
+  Hide h{};
+  int32_t b = h.f(1);
+  // CHECK: using-members.kn:[[@LINE-1]]:17: error: 'f' is a private member of 'Hide'
+  // CHECK: using-members.kn:28:12: note: the using-declaration that makes it a member of 'Hide' is here
+  One<A> one{};
+  // CHECK: using-members.kn:33:28: error: 'Ts' is a parameter pack; it stands for several types and has to be expanded with '...'
+  // CHECK: using-members.kn:[[@LINE-2]]:3: note: in the instantiation of 'One<A>' requested here
+  Boxes<int32_t, double> bx{Box<int32_t>{1}, Box<double>{2.5}};
+  int64_t c = bx.Box<int64_t>::get();
+  // CHECK: using-members.kn:[[@LINE-1]]:18: error: 'Box<int64_t>' is not 'Boxes' or a base class of it, so it has no member of the object
+  int32_t d = bx.get();
+  // CHECK: using-members.kn:[[@LINE-1]]:18: error: 'get' is ambiguous: bases 'Box<int32_t>' and 'Box<double>' of 'Boxes' both have a member of that name; name one, as in 'Box<int32_t>::get', or declare 'get' in 'Boxes'
+  auto f = [](int32_t) {};
+  Last l{f, 1};
+  // CHECK: using-members.kn:[[@LINE-1]]:3: error: the template arguments of 'Last' cannot be worked out from these values; write them: 'Last<...>'
+  Holder g{};
+  // CHECK: using-members.kn:[[@LINE-1]]:3: error: no value is given for the base 'NoDefault' of 'Holder', and 'NoDefault' has no default constructor
+  // CHECK: using-members.kn:43:17: note: the base is named here
+  Holder too{NoDefault{1}, 2, 3};
+  // CHECK: using-members.kn:[[@LINE-1]]:31: error: too many values for 'Holder', which has 1 base and 1 member
+  return 0;
+}

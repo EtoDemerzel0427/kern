@@ -1,0 +1,17 @@
+// Using-declarations in classes and packs of bases (spec §5.7): what the
+// parser turns down.
+// RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct A { void f() {} void g() {} using T = int32_t; };
+struct D1 : A { using typename A::T; };
+// CHECK: using-members.kn:[[@LINE-1]]:23: error: a using-declaration in a class names member functions of a base; for a member type write 'using Name = typename Base::Name;'
+struct D2 : A { using A; };
+// CHECK: using-members.kn:[[@LINE-1]]:24: error: expected '::' and a member of the base, as in 'using A::name;'
+struct D3 : A { using A::f, A::g; };
+// CHECK: using-members.kn:[[@LINE-1]]:27: error: write a separate using-declaration for each member
+struct D4 : A { using A::f...; };
+// CHECK: using-members.kn:[[@LINE-1]]:27: error: '...' expands a pack, and 'A' names none
+struct D5 : A... {};
+// CHECK: using-members.kn:[[@LINE-1]]:14: error: '...' expands a pack, and this base names none
+struct D6 : A { using A::42; };
+// CHECK: using-members.kn:[[@LINE-1]]:26: error: expected the name of a member of the base after '::'

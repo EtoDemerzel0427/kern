@@ -351,6 +351,8 @@ private:
   void checkRecordCycles(RecordDecl *R);
   /// The members it reported.
   std::vector<FieldDecl *> CircularFields;
+  /// Classes whose using-declarations wait for the types of their bases.
+  llvm::SmallPtrSet<RecordDecl *, 4> WaitingUsings;
   void checkDefaultMemberInits(RecordDecl *R);
   void checkDefaultMemberInitsImpl(RecordDecl *R);
   void checkStaticAssert(StaticAssertStmt *A);
@@ -377,6 +379,32 @@ private:
   /// Every member function of R with the given name.
   static void collectMethods(const RecordDecl *R, llvm::StringRef Name,
                              llvm::SmallVectorImpl<FunctionDecl *> &Out);
+  /// The member functions and member function templates called Name that
+  /// C declares, C being the class lookup stops at (memberScope): its own,
+  /// and those its using-declarations bring from bases, less the ones its
+  /// own hide (same parameters, const and ref-qualifier). Either list
+  /// may be null.
+  static void memberOverloads(const RecordDecl *C, llvm::StringRef Name,
+                              llvm::SmallVectorImpl<FunctionDecl *> *Methods,
+                              llvm::SmallVectorImpl<TemplateDecl *> *Templates);
+  /// One of what memberOverloads finds, or null: what a name in a member
+  /// function stands for until a call collects them all.
+  static Decl *firstMemberFunction(const RecordDecl *C, llvm::StringRef Name);
+  /// Whether memberOverloads finds anything.
+  static bool hasMemberFunction(const RecordDecl *C, llvm::StringRef Name);
+  /// For F, chosen for a call that names it in Naming: the class and the
+  /// access its name has there. A using-declaration on the way gives its
+  /// own (spec §5.7); otherwise F's class and F's access.
+  struct MemberAccess {
+    const RecordDecl *Class;
+    AccessSpecifier Access;
+    const UsingMember *Via = nullptr;
+  };
+  static MemberAccess accessViaUsing(const RecordDecl *Naming,
+                                     const FunctionDecl *F,
+                                     const RecordDecl *Declaring);
+  /// Checks the using-declarations of R and finds their bases.
+  void resolveUsings(RecordDecl *R);
   /// Resolves the signature and enters the function into namespace scope,
   /// so that bodies can call functions declared later in the file
   /// (spec §2: declaration order does not matter).
@@ -625,9 +653,12 @@ private:
   /// the given access. R declares the member; Naming is the class of the
   /// object it is used on, if any, which for a protected member has to
   /// be the class using it or one derived from that.
+  /// Via: the using-declaration that gives Member this access in R, if
+  /// that is how it is a member of R (accessViaUsing).
   bool checkMemberAccess(const RecordDecl *R, const Decl *Member,
                          AccessSpecifier Access, llvm::SMLoc UseLoc,
-                         const RecordDecl *Naming = nullptr);
+                         const RecordDecl *Naming = nullptr,
+                         const UsingMember *Via = nullptr);
   QualType checkInitList(InitListExpr *E);
   /// "T x = {1, 2, 3};": Hint is T, the type the list creates (spec §3.2
   /// ③). Only a constructor that takes a std::initializer_list is called.

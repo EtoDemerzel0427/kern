@@ -1,0 +1,10 @@
+export struct Base {
+    int32_t f(int32_t x) const { return x + 1; }
+    int32_t g() const { return 5; }
+};
+
+// The idiom, for other modules' lambdas.
+export template <typename... Ts>
+struct overloaded : Ts... {
+    using Ts::operator()...;
+};

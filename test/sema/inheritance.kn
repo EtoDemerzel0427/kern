@@ -76,7 +76,7 @@ int32_t main() {
   a2 = b;
   // CHECK: inheritance.kn:[[@LINE-1]]:8: error: a 'B' is not converted to its base class 'A' implicitly
   B b2{1, 2};
-  // CHECK: inheritance.kn:[[@LINE-1]]:3: error: 'B' has a base class, so it is not initialized member by member from a list; give it a constructor
+  // CHECK: inheritance.kn:[[@LINE-1]]:11: error: too many values for 'B', which has 1 base and no members
   Poly poly{1};
   // CHECK: inheritance.kn:[[@LINE-1]]:3: error: 'Poly' has virtual functions, so it is not initialized member by member from a list; give it a constructor
   b.p;

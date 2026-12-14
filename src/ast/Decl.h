@@ -909,6 +909,27 @@ struct ClosureInfo {
   }
 };
 
+/// "using Shape::area;" in a class: the member functions called area in
+/// the base are members of this class too, beside its own, with the
+/// access of the using-declaration (spec §5.7). Those of its own with the
+/// same parameters hide them. "using Ts::operator()...;" is one for each
+/// element of the pack.
+struct UsingMember {
+  /// What is written before the last "::": a base class.
+  TypeRepr *Base = nullptr;
+  llvm::StringRef Name;
+  llvm::SMLoc NameLoc;
+  llvm::SMRange Range;
+  AccessSpecifier Access = AccessSpecifier::Public;
+  /// For "using Ts::operator()...;": the packs Base names, and in a class
+  /// made from the template, which element this one is (-1 otherwise).
+  llvm::ArrayRef<llvm::StringRef> Packs;
+  int PackIndex = -1;
+  /// The base, once semantic analysis has checked the declaration; null
+  /// before, or if it is wrong.
+  const RecordDecl *Class = nullptr;
+};
+
 /// A class, struct or union definition.
 class RecordDecl : public Decl {
 public:
@@ -1125,6 +1146,15 @@ public:
   /// "struct Node { ... };" written inside the class, in order.
   llvm::ArrayRef<RecordDecl *> getNested() const { return Nested; }
   void setNested(llvm::ArrayRef<RecordDecl *> N) { Nested = N; }
+  /// "using Base::f;" (UsingMember).
+  llvm::ArrayRef<UsingMember *> getUsings() const { return Usings; }
+  void setUsings(llvm::ArrayRef<UsingMember *> U) { Usings = U; }
+  bool hasUsing(llvm::StringRef Name) const {
+    for (const UsingMember *U : Usings)
+      if (U->Name == Name)
+        return true;
+    return false;
+  }
   RecordDecl *findNested(llvm::StringRef Name) const;
   /// For a class declared inside another one: that class. Null for one at
   /// namespace scope.
@@ -1335,6 +1365,7 @@ private:
   llvm::ArrayRef<EnumDecl *> Enums;
   llvm::ArrayRef<AliasDecl *> Aliases;
   llvm::ArrayRef<RecordDecl *> Nested;
+  llvm::ArrayRef<UsingMember *> Usings;
   llvm::ArrayRef<VarDecl *> StaticVars;
   llvm::ArrayRef<StaticAssertStmt *> StaticAsserts;
   llvm::ArrayRef<FunctionDecl *> Friends;

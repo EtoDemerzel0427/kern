@@ -1590,7 +1590,8 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
   // "!o" asks for a bool, like a condition, unless the class says what
   // '!' means for it.
   if (Op == UnaryOp::LogicalNot && Ty->isRecord() &&
-      !memberScope(Ty->getRecordDecl(), "operator!")->findMethod("operator!") &&
+      !hasMemberFunction(memberScope(Ty->getRecordDecl(), "operator!"),
+                         "operator!") &&
       convertToBool(Operand)) {
     setType(E, Ctx.getBoolType());
     return Ctx.getBoolType();
@@ -2199,7 +2200,7 @@ QualType Sema::checkCall(CallExpr *E) {
     }
     NamingClass = Object->getRecordDecl();
     const RecordDecl *R = memberScope(Object->getRecordDecl(), "operator()");
-    if (!R->findMethod("operator()") && !R->findMemberTemplate("operator()")) {
+    if (!hasMemberFunction(R, "operator()")) {
       error(CalleeExpr->getLoc(),
             "an object of type '" + toString(Object.withoutConst()) +
                 "' cannot be called: '" + R->getName() +
@@ -2359,8 +2360,7 @@ QualType Sema::checkCall(CallExpr *E) {
       R = qualifiedMemberScope(Callee, R);
       if (!R)
         return {};
-      bool IsFunction = R->findMethod(Callee->getName()) ||
-                        R->findMemberTemplate(Callee->getName());
+      bool IsFunction = hasMemberFunction(R, Callee->getName());
       if (!IsFunction && R->findField(Callee->getName()) &&
           !Callee->hasTemplateArgs()) {
         // "o.fn(x)" where fn is a data member: the member is called.
@@ -2434,14 +2434,17 @@ QualType Sema::checkCall(CallExpr *E) {
   const RecordDecl *Declaring =
       F->getParent() && !F->isInClosure() && !F->isFriend() ? F->getParent()
                                                              : MemberOf;
+  // Through "using Base::f;" the name has the access of that declaration.
+  MemberAccess Named = accessViaUsing(NamingClass, F, Declaring);
+  Declaring = Named.Class;
   if (CallsObject) {
-    if (!checkMemberAccess(Declaring, F, F->getAccess(), CalleeExpr->getLoc(),
-                           NamingClass))
+    if (!checkMemberAccess(Declaring, F, Named.Access, CalleeExpr->getLoc(),
+                           NamingClass, Named.Via))
       return {};
   } else if (Declaring) {
     llvm::SMLoc NameLoc = Site.NameLoc;
-    if (!checkMemberAccess(Declaring, F, F->getAccess(), NameLoc,
-                           NamingClass))
+    if (!checkMemberAccess(Declaring, F, Named.Access, NameLoc, NamingClass,
+                           Named.Via))
       return {};
     setTarget(CalleeExpr, F);
   } else {
@@ -2506,7 +2509,7 @@ bool Sema::namesMemberFunction(EnumeratorExpr *E) {
   if (!T || !T->isRecord())
     return false;
   const RecordDecl *R = memberScope(T->getRecordDecl(), E->getName());
-  return R->findMethod(E->getName()) || R->findMemberTemplate(E->getName());
+  return hasMemberFunction(R, E->getName());
 }
 
 QualType Sema::checkIndirectCall(CallExpr *E, QualType Callee) {
@@ -2816,7 +2819,8 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
 
 bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
                              AccessSpecifier Access, llvm::SMLoc UseLoc,
-                             const RecordDecl *Naming) {
+                             const RecordDecl *Naming,
+                             const UsingMember *Via) {
   // Private and protected members are for the class's own member
   // functions.
   // CurRecord: where the members of R are declared, outside of a body.
@@ -2846,7 +2850,11 @@ bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
                     (Access == AccessSpecifier::Private ? "private"
                                                         : "protected") +
                     " member of '" + R->getName() + "'");
-  note(Member->getNameLoc(), "'" + Member->getName() + "' is declared here");
+  if (Via)
+    note(Via->NameLoc, "the using-declaration that makes it a member of '" +
+                           R->getName() + "' is here");
+  else
+    note(Member->getNameLoc(), "'" + Member->getName() + "' is declared here");
   return false;
 }
 
@@ -2859,8 +2867,20 @@ const RecordDecl *Sema::qualifiedMemberScope(const MemberExpr *E,
   // The name of a base is a name in the derived class, as in C++: written
   // without template arguments, it is the base made from its template.
   const RecordDecl *Named = nullptr;
+  // "b.Box<int32_t>::get()": that class, which is R or one of its bases.
+  const RecordDecl *Wanted = nullptr;
+  if (const TypeRepr *T = E->getQualifierType()) {
+    QualType Ty = resolveType(T);
+    if (!Ty)
+      return nullptr;
+    Wanted = Ty->isRecord() ? Ty->getRecordDecl() : nullptr;
+    if (!Wanted) {
+      error(E->getQualifierLoc(), "'" + toString(Ty) + "' is not a class");
+      return nullptr;
+    }
+  }
   auto Find = [&](auto &Self, const RecordDecl *C) -> void {
-    if (C->getName() == E->getQualifier() && !Named)
+    if (!Named && (Wanted ? C == Wanted : C->getName() == E->getQualifier()))
       Named = C;
     for (const FieldDecl *F : C->getBaseFields())
       if (const RecordDecl *Base = RecordDecl::classOf(F))
@@ -2876,7 +2896,8 @@ const RecordDecl *Sema::qualifiedMemberScope(const MemberExpr *E,
                ? memberScope(Named, E->getName())
                : nullptr;
   error(E->getQualifierLoc(),
-        "'" + E->getQualifier() + "' is not '" + R->getName() +
+        "'" + (Wanted ? Wanted->getQualifiedName() : E->getQualifier().str()) +
+            "' is not '" + R->getName() +
             "' or a base class of it, so it has no member of the object");
   return nullptr;
 }
@@ -2920,7 +2941,7 @@ QualType Sema::checkMember(MemberExpr *E) {
   if (!F) {
     // checkCall handles "o.f(x)" itself, so a member function that gets
     // here is being used as a value.
-    if (R->findMethod(E->getName()) || R->findMemberTemplate(E->getName()))
+    if (hasMemberFunction(R, E->getName()))
       error(E->getNameLoc(), "'" + E->getName() +
                                  "' is a member function; it can only be "
                                  "called");
@@ -3113,19 +3134,10 @@ QualType Sema::checkInitList(InitListExpr *E) {
       return {};
     }
 
-    // A class with a base is not an aggregate (spec §5.5): "Circle{1, 2}"
-    // would leave open which values are the Shape's. "Circle{}" gives
-    // every member, the base too, its default.
-    if (R->getBaseField() && !Args.empty()) {
-      error(E->getLoc(),
-            "'" + R->getName() + "' has a base class, so it is not "
-            "initialized member by member from a list; give it a "
-            "constructor");
-      for (Expr *Arg : Args)
-        if (!typeOf(Arg))
-          checkExpr(Arg);
-      return {};
-    }
+    // A class with bases is an aggregate too, as in C++17: the values go
+    // to the bases first, in order, then to the members (the bases are
+    // the first members, FieldDecl::isBase). "Circle{}" gives every
+    // member, the bases too, its default.
     // Nor is one with virtual functions (spec §5.5), as in C++: its
     // objects hold more than its members.
     if (R->isPolymorphic() && !Args.empty()) {
@@ -3165,12 +3177,21 @@ QualType Sema::checkInitList(InitListExpr *E) {
       note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
       Valid = false;
     } else if (Valid && Args.size() > Slots) {
+      // The bases take values too, before the members.
+      size_t Bases = Elements ? 0 : R->getBaseFields().size();
+      size_t Members = Slots - Bases;
+      auto Count = [](size_t N, const char *One, const char *Many) {
+        return (N == 0 ? std::string("no ") + Many
+                       : std::to_string(N) + " " + (N == 1 ? One : Many));
+      };
       error(Args[Slots]->getLoc(),
             "too many values for '" +
                 (Elements ? toString(Ty) : R->getName().str()) +
-                "', which has " + llvm::Twine(Slots) +
-                (Elements ? (Slots == 1 ? " element" : " elements")
-                          : (Slots == 1 ? " member" : " members")));
+                "', which has " +
+                (Elements ? Count(Slots, "element", "elements")
+                 : Bases  ? Count(Bases, "base", "bases") + " and " +
+                               Count(Members, "member", "members")
+                          : Count(Members, "member", "members")));
       note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
       Valid = false;
     }
@@ -3223,10 +3244,20 @@ QualType Sema::checkInitList(InitListExpr *E) {
                   "does not have");
         Valid = false;
       } else if (Member->hasConstructors() && !findDefaultConstructor(Member)) {
-        error(E->getLoc(), "no value is given for member '" + F->getName() +
-                               "', and '" + Member->getName() +
-                               "' has no default constructor");
-        note(F->getNameLoc(), "member '" + F->getName() + "' is declared here");
+        if (F->isBase()) {
+          error(E->getLoc(), "no value is given for the base '" +
+                                 toString(F->getType()) + "' of '" +
+                                 R->getName() + "', and '" +
+                                 Member->getName() +
+                                 "' has no default constructor");
+          note(F->getLoc(), "the base is named here");
+        } else {
+          error(E->getLoc(), "no value is given for member '" + F->getName() +
+                                 "', and '" + Member->getName() +
+                                 "' has no default constructor");
+          note(F->getNameLoc(),
+               "member '" + F->getName() + "' is declared here");
+        }
         Valid = false;
       } else {
         markDefaultInitUsed(Member, closingBraceOf(E), /*FromList=*/true);
@@ -3755,8 +3786,11 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
     collectMethods(R, Name, Candidates);
   // A member template, "template<typename U> bool operator==(const U&)",
   // takes the operands after the first, which is its object.
-  const bool HasMemberTemplate =
-      R && memberScope(R, Name)->findMemberTemplate(Name);
+  // Also a base's, as for the member functions above.
+  llvm::SmallVector<TemplateDecl *, 2> MemberTemplates;
+  if (R)
+    memberOverloads(memberScope(R, Name), Name, nullptr, &MemberTemplates);
+  const bool HasMemberTemplate = !MemberTemplates.empty();
   // The non-member ones are found through the operands, not through the
   // module the expression is written in: an operator function is written
   // in the module of a class that its parameters are made of, so those
@@ -3817,10 +3851,9 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
     Candidates.push_back(F);
     return true;
   };
-  if (HasMemberTemplate)
-    for (const TemplateDecl *T : R->getMemberTemplates())
-      if (T->getName() == Name && !TryTemplate(T, Operands.drop_front()))
-        return nullptr;
+  for (const TemplateDecl *T : MemberTemplates)
+    if (!TryTemplate(T, Operands.drop_front()))
+      return nullptr;
   for (const ModuleDecl *Mod : Modules) {
     // Also when there is none: one declared later would be a candidate.
     if (Deps)
@@ -3914,9 +3947,12 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
   FunctionDecl *F = resolveOverload(Candidates, Operands, Site);
   if (!F)
     return nullptr;
-  if (F->isMethod() &&
-      !checkMemberAccess(F->getParent(), F, F->getAccess(), OpLoc))
-    return nullptr;
+  if (F->isMethod()) {
+    MemberAccess Named = accessViaUsing(R, F, F->getParent());
+    if (!checkMemberAccess(Named.Class, F, Named.Access, OpLoc, nullptr,
+                           Named.Via))
+      return nullptr;
+  }
   return F;
 }
 
