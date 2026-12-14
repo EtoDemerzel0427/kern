@@ -1,0 +1,16 @@
+import std;
+
+/// How heavy a T is; other modules specialize it for their classes.
+export template <typename T>
+constexpr size_t weight_v = sizeof(T) * 2;
+export template <typename T>
+constexpr size_t weight_v<T*> = 1;
+
+/// How often each kind of thing was counted, across all modules.
+export template <typename T>
+constinit int32_t counted = 0;
+
+export int32_t count_int() {
+    counted<int32_t> += 2;
+    return counted<int32_t>;
+}

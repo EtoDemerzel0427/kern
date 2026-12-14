@@ -29,7 +29,7 @@ template <typename T> using Loop = Loop<T*>;
 // CHECK-DAG: :[[@LINE-1]]:29: error: the alias template 'Loop' is more than 512 aliases deep; it probably leads to itself
 template <Small T> using SmallBox = box<T>;
 template <> using Spec = int32_t;
-// CHECK-DAG: :[[@LINE-1]]:13: error: only a class template can be specialized (spec §8.3); for a function, write an overload
+// CHECK-DAG: :[[@LINE-1]]:13: error: only a class template or a variable template can be specialized (spec §8.3); for a function, write an overload
 template <> struct Boxed<int32_t> { };
 // CHECK-DAG: :[[@LINE-1]]:20: error: 'Boxed' is not a class template, so there is nothing to specialize
 

@@ -1,0 +1,11 @@
+import std;
+import a;
+import b;
+
+int32_t main() {
+    a::count_int();
+    size_t t = b::total();
+    a::counted<double> = 5;
+    std::println("{} {} {} {}", t, a::weight_v<b::Pt>, a::count_int(), a::counted<double>);
+    return 0;
+}

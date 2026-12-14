@@ -18,7 +18,9 @@ using llvm::dyn_cast;
 using llvm::isa;
 
 Sema::Sema(ASTContext &Ctx, DiagnosticEngine &Diags)
-    : Ctx(Ctx), Diags(Diags), StackStart(llvm::getStackPointer()) {}
+    : Ctx(Ctx), Diags(Diags) {
+  StackStart = llvm::getStackPointer();
+}
 
 bool Sema::needsNewStack() const {
   uintptr_t SP = llvm::getStackPointer();
@@ -631,6 +633,16 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
         return {};
       // "const Ptr<T>" where Ptr<T> is "T*" is a const pointer.
       return N->isConst() ? Result.withConst() : Result;
+    }
+    // The class a variable template is kept as is not a type
+    // (checkVariableTemplateId makes it without naming it).
+    if (Template && Template->isClassTemplate() &&
+        cast<RecordDecl>(Template->getPattern())->isVariableTemplate()) {
+      error(T->getRange().Start,
+            "'" + N->getName() + "' is a variable template, not a type; '" +
+                N->getName() + "<...>' is a value",
+            T->getRange());
+      return {};
     }
     if (Template && Template->isClassTemplate()) {
       // Inside a specialization the name of the template is the class

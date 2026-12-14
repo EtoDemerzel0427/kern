@@ -67,8 +67,10 @@ public:
     S.bindOuterClass(T->getOuterClass());
     S.bindTemplateParams(T->getParams(), Args, T->getNameLoc());
     // Inside "template<typename T> class vector", "vector" on its own is
-    // the class being instantiated.
-    if (const auto *R = dyn_cast<RecordDecl>(Instance))
+    // the class being instantiated. Not for a variable template: there
+    // "fact<N - 1>" is the template, and "fact" the variable.
+    if (const auto *R = dyn_cast<RecordDecl>(Instance);
+        R && !R->isVariableTemplate())
       S.Scopes[1][T->getName()] = S.Ctx.create<TypeAliasDecl>(
           T->getName(), T->getNameLoc(), R->getType());
   }
@@ -1298,6 +1300,19 @@ void Sema::declareSpecialization(RecordDecl *R) {
           "'" + R->getName() + "' is not exported from module '" +
               Mod->getName() + "'; only declarations marked 'export' can be "
               "used from another module");
+    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+    return;
+  }
+  // A class template is specialized with a class, a variable template
+  // with a variable.
+  if (cast<RecordDecl>(T->getPattern())->isVariableTemplate() !=
+      R->isVariableTemplate()) {
+    error(R->getNameLoc(),
+          R->isVariableTemplate()
+              ? "'" + R->getName() + "' is a class template; it is "
+                    "specialized with a class, not a variable"
+              : "'" + R->getName() + "' is a variable template; it is "
+                    "specialized with a variable, not a class");
     note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
     return;
   }

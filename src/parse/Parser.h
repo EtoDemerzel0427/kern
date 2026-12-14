@@ -309,6 +309,11 @@ private:
   Decl *parseTopLevelDecl();
   /// A top-level declaration after its optional 'export'.
   Decl *parseDeclAfterExport();
+  /// The class a variable template is kept as (RecordDecl::
+  /// isVariableTemplate), around the variable V.
+  RecordDecl *wrapVariableTemplate(VarDecl *V, llvm::StringRef Qualifier,
+                                   llvm::ArrayRef<TypeRepr *> SpecArgs,
+                                   bool IsSpecialization);
   /// IsMember allows the 'const' qualifier after the parameter list. For an
   /// operator function Name is the 'operator' keyword, which gives the
   /// location, and OperatorName is the name of the function.
@@ -426,6 +431,12 @@ private:
   std::string ClassPath;
   /// Whether the declaration being parsed is what a template describes.
   bool InTemplate = false;
+  /// After "template<>" in front of a variable: the specialization of a
+  /// variable template.
+  bool InVariableSpecialization = false;
+  /// Set when a declaration was read to its end but is rejected, so that
+  /// there is nothing left of it to skip.
+  bool ReadToEnd = false;
   /// Whether it is the function a member template describes: its 'auto'
   /// parameters go to that template.
   bool InMemberTemplate = false;

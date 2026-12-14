@@ -382,7 +382,30 @@ void Parser::collectTemplateNames(llvm::ArrayRef<Token> Tokens,
         SkipBalanced(tok::l_paren, tok::r_paren);
         continue;
       }
+      // "constexpr bool x_v = ...;": a variable template, also a partial
+      // specialization of one, "x_v<T*> = ...". Not "operator=".
+      if (Tokens[J].is(tok::equal) && Tokens[J - 1].isNot(tok::kw_operator))
+        break;
       ++J;
+    }
+    // A variable has no '(' before its '=' or its '{'; a function has.
+    if (J < Tokens.size() && Tokens[J].isOneOf(tok::equal, tok::l_brace) &&
+        Tokens[J - 1].isNot(tok::kw_operator)) {
+      size_t K = J - 1;
+      if (Tokens[K].isOneOf(tok::greater, tok::greatergreater)) {
+        int Depth = 0;
+        for (; K > 0; --K) {
+          if (Tokens[K].is(tok::greater))
+            ++Depth;
+          else if (Tokens[K].is(tok::greatergreater))
+            Depth += 2;
+          else if (Tokens[K].is(tok::less) && --Depth == 0)
+            break;
+        }
+        --K;
+      }
+      if (Tokens[K].is(tok::identifier))
+        Names.insert(Tokens[K].getText());
     }
   }
 
@@ -1073,7 +1096,12 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
     for (unsigned I = 1; I != Q.NumTokens; ++I)
       consume(); // the last token is consumed below
   } else if (!BK) {
-    if (cur().is(tok::identifier))
+    if (cur().is(tok::identifier) && peek(1).is(tok::less) &&
+        isTemplateName("", cur().getText()))
+      // A variable template or a function template.
+      errorAtCur("'" + cur().getText() + "' names a variable template or a "
+                 "function template, not a type");
+    else if (cur().is(tok::identifier))
       errorAtCur("unknown type name '" + cur().getText() + "'");
     else
       errorAtCur("expected a type");
@@ -1258,9 +1286,10 @@ TranslationUnit *Parser::parseTranslationUnit() {
     // A stray ';' at file scope is harmless, as in C++.
     if (tryConsume(tok::semi))
       continue;
+    ReadToEnd = false;
     if (Decl *D = parseTopLevelDecl())
       Decls.push_back(D);
-    else
+    else if (!ReadToEnd)
       skipToNextTopLevelDecl();
   }
   std::sort(TravellingNames.begin(), TravellingNames.end());
@@ -1525,12 +1554,20 @@ Decl *Parser::parseTemplateDecl() {
   }
   // "template<> struct hash<Point> { ... };"
   if (tryConsume(tok::greater)) {
-    if (!cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
-      errorAtCur("only a class template can be specialized (spec §8.3); "
-                 "for a function, write an overload");
+    if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union))
+      return parseRecordDecl(/*IsSpecialization=*/true);
+    // "template<> constexpr bool x_v<int32_t> = true;"
+    llvm::SaveAndRestore<bool> Variable(InVariableSpecialization, true);
+    llvm::SMLoc DeclLoc = cur().getLocation();
+    Decl *D = parseDeclAfterExport();
+    if (D && !llvm::isa<RecordDecl>(D)) {
+      error(DeclLoc, "only a class template or a variable template can be "
+                     "specialized (spec §8.3); for a function, write an "
+                     "overload");
+      ReadToEnd = true;
       return nullptr;
     }
-    return parseRecordDecl(/*IsSpecialization=*/true);
+    return D;
   }
   if (!TemplateParams.empty()) {
     error(Start, "a template inside a template is not implemented yet");
@@ -1595,7 +1632,8 @@ Decl *Parser::parseTemplateDecl() {
       error(Start, "an extern \"C\" function cannot be a template");
   } else if (!llvm::isa<RecordDecl>(Pattern) &&
              !llvm::isa<AliasDecl>(Pattern)) {
-    error(Start, "only classes, functions and type aliases can be templates");
+    error(Start, "only classes, functions, variables and type aliases can be "
+                 "templates");
     return nullptr;
   }
   // In the order of C++: the template parameters, the requires-clause,
@@ -2171,12 +2209,62 @@ Decl *Parser::parseDeclAfterExport() {
   } else {
     consume();
   }
+  // "template<> constexpr bool Box<int32_t> = true;"
+  if (InVariableSpecialization && cur().is(tok::less) &&
+      isTemplateName("", Name.getText()) && isTypeName(Name)) {
+    error(Name.getLocation(),
+          "'" + Name.getText() + "' is a class template; it is specialized "
+          "with a class, not a variable");
+    return nullptr;
+  }
   // "template<typename T> T Box<T>::get() { }"
   if (cur().is(tok::less) && isTemplateName("", Name.getText()) &&
       isTypeName(Name)) {
     error(Start, "the member functions of a class template have to be "
                  "defined inside the class for now");
     return nullptr;
+  }
+
+  // "template<typename T> constexpr bool x_v<T*> = true;" and
+  // "template<> constexpr range_format std::format_kind<Grid> = ...;": a
+  // specialization of a variable template, maybe of another module's.
+  llvm::StringRef VarQualifier;
+  llvm::SmallVector<TypeRepr *, 2> VarSpecArgs;
+  bool IsVarSpecialization = false;
+  if ((InTemplate || InVariableSpecialization) && OperatorName.empty()) {
+    unsigned Length = 0;
+    std::string Path;
+    if (cur().is(tok::coloncolon)) {
+      Path = Name.getText().str();
+      while (peek(Length).is(tok::coloncolon) &&
+             peek(Length + 1).is(tok::identifier)) {
+        if (peek(Length + 2).is(tok::coloncolon))
+          Path += "::" + peek(Length + 1).getText().str();
+        Length += 2;
+      }
+    }
+    Token Last = Length ? peek(Length - 1) : Name;
+    llvm::StringRef Qual = Length ? llvm::StringRef(Path) : llvm::StringRef();
+    if (peek(Length).is(tok::less) && isTemplateName(Qual, Last.getText()) &&
+        !isTypeName(Last)) {
+      VarQualifier = Ctx.copyString(Qual);
+      for (unsigned I = 0; I != Length; ++I)
+        consume();
+      Name = Last;
+      if (!parseTemplateArgs(VarSpecArgs))
+        return nullptr;
+      IsVarSpecialization = true;
+    } else if (InVariableSpecialization && peek(Length).is(tok::less)) {
+      error(Last.getLocation(),
+            "'" + (Length ? Path + "::" : std::string()) + Last.getText() +
+                "' is not a variable template, so there is nothing to "
+                "specialize");
+      return nullptr;
+    } else if (InVariableSpecialization) {
+      errorAtCur("expected the template arguments this specialization is for "
+                 "after '" + Name.getText() + "'");
+      return nullptr;
+    }
   }
 
   // "T C::f(...) { }" defines, outside the class, a member function that
@@ -2284,7 +2372,36 @@ Decl *Parser::parseDeclAfterExport() {
       V->setConstinit();
     V->setExprRange(FirstGlobalExpr, Ctx.getNextExprId() - FirstGlobalExpr);
   }
+  if (V && (InTemplate || IsVarSpecialization))
+    return wrapVariableTemplate(V, VarQualifier, VarSpecArgs,
+                                IsVarSpecialization);
   return V;
+}
+
+RecordDecl *Parser::wrapVariableTemplate(VarDecl *V, llvm::StringRef Qualifier,
+                                         llvm::ArrayRef<TypeRepr *> SpecArgs,
+                                         bool IsSpecialization) {
+  auto *R = Ctx.create<RecordDecl>(
+      V->getName(), V->getNameLoc(), TagKind::Struct,
+      llvm::ArrayRef<FieldDecl *>(), llvm::ArrayRef<FunctionDecl *>(),
+      llvm::ArrayRef<FunctionDecl *>(), nullptr, V->getRange());
+  R->setVariableTemplate();
+  R->setExprRange(V->getFirstExpr(), V->getNumExprs());
+  R->setStaticVars(Ctx.copyArray<VarDecl *>({V}));
+  V->setParentClass(R);
+  // Said once here rather than for each variable made from it.
+  if (!V->isInvalid() && !V->isConstexpr() && !V->isConstinit()) {
+    error(V->getNameLoc(),
+          "a variable at namespace scope has its value worked out when the "
+          "program is compiled, so that no code runs before 'main': write "
+          "'constinit' for a variable, 'constexpr' for a constant");
+    V->setInvalid();
+  }
+  if (V->isInvalid())
+    R->setInvalid();
+  if (IsSpecialization)
+    R->setSpecialization(Qualifier, Ctx.copyArray<TypeRepr *>(SpecArgs));
+  return R;
 }
 
 // record-decl:

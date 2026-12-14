@@ -914,6 +914,8 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     Statics.push_back(Copy);
   }
   New->setStaticVars(Ctx.copyArray<VarDecl *>(Statics));
+  if (R->isVariableTemplate())
+    New->setVariableTemplate();
   // What a static_assert means for these arguments is in the BodyInfo of
   // the new class; the condition as written is shared.
   New->setStaticAsserts(R->getStaticAsserts());

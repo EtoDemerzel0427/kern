@@ -1837,6 +1837,13 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
   - 跨模块：`lib::show(x)` 在 `lib` 导出的函数和函数模板里选。
 - 类模板的成员函数只在用到时才实例化，和 C++ 一样。`vector<Unique>` 的 `Unique` 不能拷贝，只要不调用需要拷贝的成员就能用。
 - 跨模块使用（§2.6）。同一个实例化在几个模块里各有一份，链接时合并（`linkonce_odr`）。
+- **变量模板**，和 C++ 一样写在命名空间作用域：`template<typename T> constexpr bool is_ptr_v = false;`，用的时候写实参，`is_ptr_v<int32_t*>`。
+  - 和别的命名空间作用域变量一样要写 `constexpr` 或 `constinit`（§3.3），在模板上就报，不等到用。`constinit` 的变量模板每组实参是整个程序里的一个对象，几个模块改的是同一个（`test/modules/variable-templates.kn`）。
+  - 偏特化和全特化：`template<typename T> constexpr bool is_ptr_v<T*> = true;`、`template<> constexpr size_t a::weight_v<Pt> = 100;`。写在哪里的规则和类模板的特化一样（§8.3）：模板所在的模块，或者实参里的类所在的模块。类模板只能用类特化，变量模板只能用变量特化，写反了报错。
+  - 初始化式里可以用自己的别的实例（`template<size_t N> constexpr size_t fact = N * fact<N - 1>;`，加一个 `fact<0>` 的全特化），也可以带 `requires`、默认实参、参数包。值可以是类的对象、lambda（`twice<int32_t>(21)` 调用它的 `operator()`）、引用。
+  - 实现：一个变量模板是一个隐藏的类模板，里面只有一个静态数据成员，就是这个变量。`x_v<Args>` 先找到（或做出）类 `x_v<Args>`，再取这个成员。实例化、特化的匹配、跨模块、增量编译、`constinit` 变量的析构都直接用类模板和静态成员已有的做法，不另写一套。C++ 编译器把变量模板当成单独的一种模板；结果一样。
+  - 没有的：类里的变量模板（`template<typename T> static constexpr bool m = ...;`）。
+  - 验收：`test/codegen/run-variable-templates.kn`，输出和 clang、GCC 一样。
 - 验收程序：`test/codegen/run-vector.kn`，一个手写的 `vector<T>`，扩容时移动元素，析构次数对得上。
 
 实现方式和 clang 不同，这里记下来：
@@ -1849,7 +1856,7 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 还没有的：
 
 - concepts 已经有了，见 §8.7。
-- 变量模板。别名模板见 §4.7，成员函数模板见本节末尾。
+- 别名模板见 §4.7，成员函数模板见本节末尾。
 - 值参数的类型不能是前面的类型参数（`template<typename T, T v>`、`template<typename T, T... Is>`，还没有实现）。所以没有 `integer_sequence`，只有 `index_sequence`（§4.5）。
 - 偏特化的实参里只能有一个包，并且在最后：`template<typename... As, typename... Bs> struct S<L<As...>, L<Bs...>>` 报 "pack must be the last template parameter"。C++ 可以，因为两个包分别从两个实参推出来。`variant` 里本来要这样写的地方改成了一个包加 `alternative_at_<I, L>`。
 - 函数模板不能是友元（`template<...> friend void f(...)`）；友元类模板可以（`template<...> friend class X`）。`variant` 用一个友元类 `variant_access_` 的静态成员函数代替。

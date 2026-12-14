@@ -543,6 +543,12 @@ private:
 
   QualType checkIntegerLiteral(IntegerLiteral *L, QualType Hint, bool Negated);
   QualType checkDeclRef(DeclRefExpr *E, QualType Hint = {});
+  /// "x_v<int32_t>", "std::x_v<T>": the variable of a variable template
+  /// (RecordDecl::isVariableTemplate). Null type if E names none.
+  QualType checkVariableTemplateId(DeclRefExpr *E, bool &IsOne);
+  /// Whether D is a variable template, or the variable of one named
+  /// inside its own initializer.
+  static bool isVariableTemplate(const Decl *D);
   /// A function named as a value, "f" or "geom::area": a pointer to it.
   /// Among overloads, the one whose type Hint, a function pointer type,
   /// points to (spec §3.1).

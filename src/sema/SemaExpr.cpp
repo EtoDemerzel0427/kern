@@ -1311,6 +1311,89 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
   llvm_unreachable("unknown expression kind");
 }
 
+bool Sema::isVariableTemplate(const Decl *D) {
+  if (const auto *V = llvm::dyn_cast_if_present<VarDecl>(D))
+    return V->getParentClass() && V->getParentClass()->isVariableTemplate();
+  const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
+  return T && T->isClassTemplate() &&
+         cast<RecordDecl>(T->getPattern())->isVariableTemplate();
+}
+
+QualType Sema::checkVariableTemplateId(DeclRefExpr *E, bool &IsOne) {
+  IsOne = false;
+  const Decl *D = nullptr;
+  const ModuleDecl *Mod = CurModule;
+  if (E->getQualifier().empty()) {
+    D = lookup(E->getName());
+  } else if (E->getQualifier() == CurModule->getNamespace()) {
+    D = CurModule->Names.lookup(E->getName());
+  } else {
+    // A module the file does not import is reported by checkDeclRef.
+    Mod = nullptr;
+    for (const ImportDecl &Import : CurFile->getImports())
+      if (Import.Namespace == E->getQualifier() && Import.Target) {
+        Mod = Import.Target;
+        D = Mod->Names.lookup(E->getName());
+      }
+  }
+  // Inside its own initializer the name is the variable of the class
+  // being checked; as in C++ it means the template there.
+  if (const auto *Self = llvm::dyn_cast_if_present<VarDecl>(D);
+      Self && Self->getParentClass() &&
+      Self->getParentClass()->isVariableTemplate())
+    D = Self->getParentClass()->getTemplate();
+  const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
+  if (!T || !T->isClassTemplate() ||
+      !cast<RecordDecl>(T->getPattern())->isVariableTemplate())
+    return {};
+  IsOne = true;
+  if (Mod)
+    noteName(Mod, E->getName());
+  if (Mod && Mod != CurModule && !T->isExported()) {
+    error(E->getLoc(),
+          "'" + E->getName() + "' is not exported from module '" +
+              Mod->getName() + "'; only declarations marked 'export' can be "
+              "used from another module",
+          E->getRange());
+    note(T->getNameLoc(), "'" + E->getName() + "' is declared here");
+    return {};
+  }
+  // Reported where it is written.
+  if (cast<RecordDecl>(T->getPattern())->getTemplateVariable()->isInvalid())
+    return {};
+  if (!E->hasTemplateArgs()) {
+    error(E->getLoc(),
+          "'" + E->getName() + "' is a variable template; say which "
+          "variable: '" + E->getName() + "<...>'",
+          E->getRange());
+    return {};
+  }
+  // The class it is kept as: made from the template, or a specialization.
+  llvm::SmallVector<TemplateArg, 2> Args;
+  if (!resolveTemplateArgs(T, E->getTemplateArgs(), E->getRange(), Args))
+    return {};
+  QualType Ty = instantiateClass(T, Args, E->getLoc());
+  if (!Ty)
+    return {};
+  const RecordDecl *R = Ty->getRecordDecl();
+  VarDecl *V = R->getTemplateVariable();
+  if (!V) {
+    // "template<> struct x_v<int32_t> { };"
+    error(E->getLoc(),
+          "'" + toString(Ty) + "' is written as a class, so it is not a "
+          "variable of the variable template '" + E->getName() + "'",
+          E->getRange());
+    note(R->getNameLoc(), "it is written here");
+    return {};
+  }
+  if (!checkGlobal(V, E->getLoc()))
+    return {};
+  setTarget(E, V);
+  Ty = V->getType().getNonReferenceType();
+  setType(E, Ty, /*IsLValue=*/true);
+  return Ty;
+}
+
 QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
   // "Hashable<T>": whether the concept holds, a bool.
   bool Hidden = false;
@@ -1319,6 +1402,11 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
     return checkConceptId(E, C);
   if (Hidden)
     return {};
+  // "x_v<int32_t>": a variable made from a template.
+  bool IsVariableTemplate;
+  QualType Variable = checkVariableTemplateId(E, IsVariableTemplate);
+  if (IsVariableTemplate)
+    return Variable;
   // "geom::area" outside a call. Functions are all a module has at
   // namespace scope besides classes, and a function can only be called.
   if (!E->getQualifier().empty()) {
@@ -2238,7 +2326,8 @@ QualType Sema::checkCall(CallExpr *E) {
     if (findModule(Qualified->getQualifier(), Qualified->getRange(), Mod)) {
       noteName(Mod, Qualified->getName());
       if (llvm::isa_and_present<VarDecl>(
-              Mod->Names.lookup(Qualified->getName()))) {
+              Mod->Names.lookup(Qualified->getName())) ||
+          isVariableTemplate(Mod->Names.lookup(Qualified->getName()))) {
         // "ops::table(x)": a constant of the module that is a pointer to
         // a function or an object with an operator().
         CallObject(checkExpr(CalleeExpr));
@@ -2278,7 +2367,10 @@ QualType Sema::checkCall(CallExpr *E) {
           return true;
       return false;
     };
-    if (Owner && !hasThisOf(Owner) &&
+    if (isVariableTemplate(D)) {
+      // "twice<int32_t>(21)": a variable made from a template, called.
+      CallObject(checkExpr(CalleeExpr));
+    } else if (Owner && !hasThisOf(Owner) &&
         (inStaticMember() || !implicitObjectClass() ||
          !implicitObjectClass()->derivesFrom(Owner) || HasStatic())) {
       Site.NoObject = true;

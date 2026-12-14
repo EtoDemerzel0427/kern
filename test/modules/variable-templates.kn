@@ -1,0 +1,38 @@
+// A variable template exported by one module (spec §8.6): another module
+// specializes it for its own class and changes a constinit one, and the
+// program sees one object for each set of arguments. A new value of the
+// template compiles the modules that use it again; a change to a body
+// only compiles that module; a new value of the specialization compiles
+// its module and the ones that use it.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/variable-templates/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling a
+// COLD-DAG:  compiling b
+// COLD-DAG:  compiling (root)
+// FIRST:     109 100 12 5
+
+// RUN: cp %S/Inputs/variable-templates/edits/a-value.kn %t/src/a/a.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=VALUE
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// VALUE-DAG: compiling a
+// VALUE-DAG: compiling b
+// VALUE-DAG: compiling (root)
+// SECOND:    117 100 12 5
+
+// RUN: cp %S/Inputs/variable-templates/edits/a-body.kn %t/src/a/a.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// BODY-DAG:  compiling a
+// BODY-DAG:  up to date b
+// BODY-DAG:  up to date (root)
+// THIRD:     117 100 14 5
+
+// RUN: cp %S/Inputs/variable-templates/edits/b-special.kn %t/src/b/b.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=SPECIAL
+// RUN: %t/a | FileCheck %s --check-prefix=FOURTH
+// SPECIAL-DAG: up to date a
+// SPECIAL-DAG: compiling b
+// SPECIAL-DAG: compiling (root)
+// FOURTH:      217 200 14 5

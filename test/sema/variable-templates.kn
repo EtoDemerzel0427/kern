@@ -1,0 +1,56 @@
+// Mistakes with variable templates (spec §8.6), and the uses in
+// test/codegen/run-variable-templates.kn.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <typename T>
+constexpr bool small_v = sizeof(T) <= 4;
+template <typename T>
+    requires (sizeof(T) <= 4)
+constexpr size_t bits_v = sizeof(T) * 8;
+template <typename T>
+bool plain_v = true;
+template <typename T>
+constexpr int32_t shape_v = 0;
+template <>
+struct shape_v<double> {};
+template <typename T>
+struct Cls {};
+template <>
+constexpr bool Cls<int32_t> = true;
+template <>
+constexpr int32_t nothing_v<int32_t> = 1;
+template <>
+constexpr size_t bits_v<double> = 1;
+template <>
+constexpr bool small_v<int32_t> = false;
+template <>
+constexpr bool small_v<int32_t> = true;
+using S = small_v<int32_t>;
+
+int32_t main() {
+    bool a = small_v;
+    size_t b = bits_v<int64_t>;
+    bool d = plain_v<int32_t>;
+    bool e = small_v<int32_t, int32_t>;
+    int32_t f = shape_v<double>;
+    small_v<int64_t> = true;
+    return 0;
+}
+
+// CHECK: 11:6: error: a variable at namespace scope has its value worked out when the program is compiled, so that no code runs before 'main': write 'constinit' for a variable, 'constexpr' for a constant
+// CHECK: 19:16: error: 'Cls' is a class template; it is specialized with a class, not a variable
+// CHECK: 21:19: error: 'nothing_v' is not a variable template, so there is nothing to specialize
+// CHECK: 28:11: error: 'small_v' names a variable template or a function template, not a type
+// CHECK: 35:17: error: 'shape_v' is a type, not a value; to create one write 'shape_v{...}'
+// CHECK: 15:8: error: 'shape_v' is a variable template; it is specialized with a variable, not a class
+// CHECK: 13:19: note: 'shape_v' is declared here
+// CHECK: 27:16: error: 'small_v<int32_t>' is specialized twice
+// CHECK: 25:16: note: the other specialization is here
+// CHECK: 23:18: error: 'bits_v<double>' cannot be specialized: the constraint of 'bits_v' is not satisfied: '(sizeof(T) <= 4)' is false
+// CHECK: 9:18: note: 'bits_v' is declared here
+// CHECK: 31:14: error: 'small_v' is a variable template; say which variable: 'small_v<...>'
+// CHECK: 32:16: error: 'bits_v<int64_t>' cannot be used: the constraint of 'bits_v' is not satisfied: '(sizeof(T) <= 4)' is false
+// CHECK: 9:18: note: 'bits_v' is declared here
+// CHECK: 34:14: error: 'small_v' takes 1 template argument, but 2 were given
+// CHECK: 6:16: note: 'small_v' is declared here
+// CHECK: 36:22: error: cannot assign to a const object

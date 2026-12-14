@@ -1330,6 +1330,18 @@ public:
   const ClosureInfo *getClosure() const { return Closure; }
   void setClosure(const ClosureInfo *C) { Closure = C; }
   bool isClosure() const { return Closure != nullptr; }
+  /// "template<typename T> constexpr bool x_v = ...;" (spec §8.6): a
+  /// variable template is kept as a class template whose classes have
+  /// one static member, the variable, with the template's name. So its
+  /// instances, specializations and partial specializations are those of
+  /// a class template, and x_v<int32_t> names the member of
+  /// x_v<int32_t>. The class cannot be named as a type.
+  bool isVariableTemplate() const { return IsVariableTemplate; }
+  void setVariableTemplate() { IsVariableTemplate = true; }
+  /// The variable of such a class.
+  VarDecl *getTemplateVariable() const {
+    return IsVariableTemplate && !StaticVars.empty() ? StaticVars[0] : nullptr;
+  }
 
   /// For a class made from a partial specialization (spec §8.3):
   /// getTemplate and getTemplateArgs say which class it is,
@@ -1386,6 +1398,7 @@ private:
   TagKind Tag;
   bool IsDefined = true;
   bool IsSpecialization = false;
+  bool IsVariableTemplate = false;
   llvm::StringRef SpecQualifier;
   llvm::ArrayRef<TypeRepr *> SpecArgs;
   llvm::StringRef SpecOwner;

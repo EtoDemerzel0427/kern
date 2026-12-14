@@ -1,0 +1,15 @@
+import std;
+import a;
+
+export struct Pt {
+    int32_t x;
+    int32_t y;
+};
+
+template <>
+constexpr size_t a::weight_v<Pt> = 100;
+
+export size_t total() {
+    a::counted<int32_t> += 10;
+    return a::weight_v<Pt> + a::weight_v<int64_t> + a::weight_v<Pt*>;
+}
