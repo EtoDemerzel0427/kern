@@ -1,0 +1,27 @@
+// Mistakes with template parameters whose type is a parameter before
+// them (spec §8.6), and their uses in
+// test/codegen/run-template-value-types.kn.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <typename T, T... Is>
+struct seq {};
+template <typename T, T V>
+struct constant {};
+struct Pt { int32_t x; };
+template <typename T, T... Is>
+int32_t first(seq<int64_t, Is...>, T) { return 0; }
+
+int32_t main() {
+    constant<double, 1> a;
+    constant<int8_t, 300> b;
+    constant<Pt, 1> c;
+    seq<int32_t, 1, 2> d;
+    int32_t e = first(seq<int64_t, 1>{}, int32_t(5));
+    int64_t f = first(seq<int64_t, 1>{}, int64_t(5));
+    return 0;
+}
+
+// CHECK: 15:22: error: template parameter 'V' of 'constant' would be a value of type 'double'; a template parameter that is a value has an integer type, 'bool', 'char' or an enum
+// CHECK: 16:22: error: literal 300 does not fit in 'int8_t'
+// CHECK: 17:18: error: template parameter 'V' of 'constant' would be a value of type 'Pt'; a template parameter that is a value has an integer type, 'bool', 'char' or an enum
+// CHECK: 19:17: error: template parameter 'Is' of 'first' is a value of type 'int32_t' here, and the value worked out for it is of type 'int64_t'

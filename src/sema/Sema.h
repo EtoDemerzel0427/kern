@@ -39,16 +39,24 @@ class DiagnosticEngine;
 ///   Sema.cpp      declarations, statements, scopes, type resolution
 ///   SemaExpr.cpp  expressions and conversions
 ///   Literals.cpp  values of integer, character and string literals
+/// What a type written in a template stands for if it names an alias
+/// template (Sema::expandAliasRepr); null if it does not.
+using AliasExpandFn = llvm::function_ref<const TypeRepr *(
+    const NamedTypeRepr *, const TemplateDecl *)>;
 /// Which of two function templates is more specialized: negative if A,
 /// positive if B, zero if neither. A is more specialized if whatever
 /// fits its parameters also fits B's, and not the other way around.
-int compareSpecialization(const TemplateDecl *A, const TemplateDecl *B);
+/// Alias templates are compared as what they stand for, with Expand.
+int compareSpecialization(const TemplateDecl *A, const TemplateDecl *B,
+                          AliasExpandFn Expand = {});
 /// The same for two partial specializations of one class template (spec
 /// §8.3), by their arguments as written.
-int comparePartialSpecialization(const TemplateDecl *A, const TemplateDecl *B);
+int comparePartialSpecialization(const TemplateDecl *A, const TemplateDecl *B,
+                                 AliasExpandFn Expand = {});
 /// Whether every list of arguments A is for is one B is for.
 bool isPartialAtLeastAsSpecialized(const TemplateDecl *A,
-                                   const TemplateDecl *B);
+                                   const TemplateDecl *B,
+                                   AliasExpandFn Expand = {});
 
 class Sema {
 public:
@@ -869,7 +877,21 @@ private:
   /// The type of a template parameter that is a value: an integer type,
   /// bool, char or an enum. What is written names it in the module of
   /// the template or concept, Owner. Null after an error.
-  QualType valueParamType(const TemplateParam &P, const Decl *Owner);
+  ///
+  /// One whose type names a parameter before it ("T... Is") has a type
+  /// only with the arguments of those, Earlier; null without them. Its
+  /// type is not checked here: the argument that makes it wrong is
+  /// (resolveArgsFor).
+  QualType valueParamType(const TemplateParam &P, const Decl *Owner,
+                          llvm::ArrayRef<TemplateArg> Earlier = {});
+  /// Whether a template parameter that is a value can have type Ty.
+  static bool isValueParamType(QualType Ty);
+  /// Whether the values deduced for parameters like "T... Is" have the
+  /// type the deduced T gives them, as C++ requires. If not, Why says
+  /// which does not.
+  bool deducedValuesHaveTheirTypes(const TemplateDecl *T,
+                                   llvm::ArrayRef<TemplateArg> Args,
+                                   std::string &Why);
   llvm::DenseMap<const TemplateParam *, QualType> ValueParamTypes;
   /// The default of the parameter after those that have an argument in
   /// Args, appended to Args. It is resolved where the template is
@@ -1100,6 +1122,16 @@ private:
   /// parameters of the alias, so that T can be deduced through it. Null
   /// if Written does not name an alias template. Where is the template
   /// whose parameter it is.
+  /// expandAliasRepr, for comparing templates (compareSpecialization).
+  /// A member, so that the function_ref to it stays valid.
+  struct AliasExpandCall {
+    Sema *S;
+    const TypeRepr *operator()(const NamedTypeRepr *N,
+                               const TemplateDecl *T) const {
+      return S->expandAliasRepr(N, T);
+    }
+  } AliasExpand{this};
+  AliasExpandFn aliasExpander() { return AliasExpand; }
   const TypeRepr *expandAliasRepr(const NamedTypeRepr *Written,
                                   const TemplateDecl *Where);
   /// Whether Written, as a type in template Where, names a class template.

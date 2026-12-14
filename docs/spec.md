@@ -888,11 +888,12 @@ std::get<1>(s);                                     // 不是 Rect 时程序停�
   - 选项只用 `<=>` 比，和 `tuple` 一样。
 - 测试：`test/codegen/run-std-variant.kn`（`-O0` 和 `-O2`，输出和 libc++、libstdc++ 编出的同一个程序一样）、`run-std-variant-get.kn`、`test/sema/std-variant.kn`，跨模块和增量：`test/modules/std-variant.kn`。
 
-#### `std::index_sequence` 和 `in_place`（M9）
+#### `std::integer_sequence` 和 `in_place`（M9）
 
 `lib/std/utility.kn` 里加了 `variant` 要用的几个：
 
-- `index_sequence<Is...>`、`make_index_sequence<N>`、`index_sequence_for<Ts...>`，`size()`。`make_index_sequence<N>` 每次把长度翻倍，递归 log N 层，`make_index_sequence<5000>` 也只有十几层。C++ 的 `index_sequence` 是 `integer_sequence<size_t, Is...>` 的别名；Kern 没有 `integer_sequence`，因为还不能写 `template<typename T, T... Is>`（值参数的类型是另一个模板参数）。
+- `integer_sequence<T, Is...>`（`value_type`、`size()`），和 C++ 一样 `index_sequence<Is...>` 是 `integer_sequence<size_t, Is...>` 的别名；`make_integer_sequence<T, N>`、`make_index_sequence<N>`、`index_sequence_for<Ts...>`。`f(std::index_sequence<Is...>)` 穿过别名推导（§4.7）。`make_integer_sequence` 每次把长度翻倍，递归 log N 层，`make_index_sequence<5000>` 也只有十几层。测试：`test/codegen/run-std-integer-sequence.kn`，输出和 libc++ 一样。
+  - 和 C++ 不同的一处（不是这里特有的）：在模板外面写别名模板的成员类型也要加 `typename`，`typename std::make_integer_sequence<int16_t, 3>::value_type`。解析器只知道类里写出来的成员类型，不知道别名模板代表哪个类。
 - `in_place_t`、`in_place`、`in_place_type_t<T>`、`in_place_index_t<I>`。
 
 #### `std::vector<T>`（M6）
@@ -1121,7 +1122,7 @@ template <Small T>    using SmallBox = box<T>;          // 可以有约束（§8
 - 和命名空间作用域的其他声明一样，不分先后：`using Later = Earlier;` 可以写在 `Earlier` 前面。别名绕回自己是错误。
 - 可以 `export`。不导出的别名在别的模块里不能用。
 - 别名前面的 `const` 作用在整个类型上：`Ptr<T>` 是 `T*` 时，`const Ptr<Point>` 是 `Point* const`，不是 `const Point*`。和 C++ 一样。
-- **别名模板**带上实参就代表那个类型，不产生任何东西。函数模板的参数类型写成别名模板时，模板实参能穿过它推导出来：`template<typename T> T first(const Twin<T>& p)` 用 `pair<int32_t, int32_t>` 调用，推出 `T = int32_t`。别名模板不能特化，和 C++ 一样。
+- **别名模板**带上实参就代表那个类型，不产生任何东西。函数模板的参数类型写成别名模板时，模板实参能穿过它推导出来：`template<typename T> T first(const Twin<T>& p)` 用 `pair<int32_t, int32_t>` 调用，推出 `T = int32_t`。偏特化的实参也一样。别名模板的包可以接几个实参：`template<size_t... Is> using index_sequence = integer_sequence<size_t, Is...>;` 下，`index_sequence<I, Is...>` 是 `integer_sequence<size_t, I, Is...>`。包在别名里只能原样展开（`Is...`），写成 `(Is + 1)...` 时推不出来。别名模板不能特化，和 C++ 一样。
 - 没有被使用的别名也会检查它代表的类型；别名模板和其他模板一样，用到才检查。
 
 实现上两种别名不一样。不是模板的别名只解析一次，结果记在声明上；解析时查找过的名字既算这个别名的依赖，也算它所在模块的依赖，所以 `core::Thing` 变了以后，写了 `using Item = core::Thing;` 的模块和用到 `Item` 的模块都会重编，后者不需要导入 `core`（§2.4）。别名模板每用一次就把它代表的类型重新解析一次，不留记录，查找算在使用者头上。类模板的实例本身是有缓存的，所以重复的只有名字查找。
@@ -1821,6 +1822,7 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - 类模板和函数模板。参数是类型（`typename T` 或 `class T`），或者是值（`size_t N`、`bool Flag`）：值的类型只能是整数类型、`bool`、`char` 或 `enum class`。
 - 值实参是常量表达式（§10）：`Ring<int32_t, 4>`、`Ring<int32_t, two * 4>`。和 C++ 一样，实参在第一个不在括号里的 `>`、`>>`、`>=` 处结束（[temp.names]/4），这三个要加括号：`Ring<int32_t, (16 >> 2)>`、`g_<(N > 3)>`。别的运算符都不用：`g_<N % 2 == 1>`、`g_<N != 0 && N < 10>`、`n_<N == 0 ? 5 : N << 1>`，默认值 `bool B = N < 4 || N == 9` 也一样。`N < 4` 里的 `<` 是小于号，因为 `N` 是值参数（模板参数表里写在内建类型后面的名字）；整数字面量和 `)` 后面的 `<` 也是小于号。以前实参只读到二元运算的一部分，`==`、`&&`、`?:` 都要加括号（`test/codegen/run-template-arg-values.kn`）。值相同的实参得到同一个类，不管是怎么写出来的。实参要能隐式转换成参数的类型，`Ring<int32_t, -1>` 在参数是 `size_t` 时报错。
 - **值参数的类型可以是 `enum class`**：`template<Color C> struct Tagged`、`template<gfx::Color C> ...`，也可以写成别名。实参是这个枚举的常量表达式：一个名字（`Tagged<Color::Red>`），或者转换过来的整数（`Tagged<Color(6)>`，值不要求是某个名字）。和别处一样没有隐式转换，`Tagged<1>` 报错。值相同就是同一个类，`Tagged<Color(5)>` 和 `Tagged<Color::Green>` 在 `Green` 是 5 时是同一个。模板里 `C` 是这个枚举的常量，可以用在 `switch`、`if constexpr` 和 `case` 里。符号名里是枚举的名字加上存储的数：`6TaggedIL5Color5EE`。报错信息里写名字（`Tagged<Color::Green>`），没有对应名字的值写成 `Tagged<Color(7)>`。参数的类型按模板所在的模块解释，使用它的模块不需要 import 那个枚举所在的模块。类类型的值参数没有。
+- **值参数的类型可以是它前面的类型参数**：`template<typename T, T V>`、`template<typename T, T... Is>`（`std::integer_sequence`，§4.5）。类型要等前面的实参定下来才知道，所以在用的地方检查：`constant<double, 1>` 报 "template parameter 'V' of 'constant' would be a value of type 'double'"。推导时和 C++ 一样，从 `seq<T, Is...>` 同时推出 `T` 和 `Is`，推出来的值的类型要和推出来的 `T` 一致，`template<typename T, T... Is> f(seq<int64_t, Is...>, T)` 用 `int32_t` 调用时不算候选。测试：`test/codegen/run-template-value-types.kn`（输出和 clang、GCC 一样）、`test/sema/template-value-types.kn`。
 - 值参数也能从实参推导：`template<typename T, size_t N> size_t bytes(const Ring<T, N>& r)`。和 C++ 一样，只有直接写参数名（`N`）的位置参与推导，`N + 1` 不参与；参数的类型要和被匹配的那个值的类型相同。
 - 实例化的嵌套深度上限是 512。超过时报错，通常是模板用不断变化的实参实例化自己（C++ 编译器也有这个上限，默认 900 到 1024）。嵌套很深时（每层都经过别名模板、成员函数），编译器自己的栈可能先用完：剩下不到 1 MB 时，实例化换到一块新的 8 MB 栈上接着做（`llvm::runOnNewStack`，常量求值器已经这样做），所以 512 层到得了，不会崩溃（`test/sema/instantiation-depth.kn`）。clang 的做法相同。
 - 显式实参 `max<int32_t>(1, 2)`、`Box<Point>`、`vector<vector<int32_t>>`（`>>` 会被拆成两个 `>`）。
@@ -1833,7 +1835,7 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
   - 整数字面量在推导时按它自己的类型算（`f(5)` 推出 `T = int32_t`），传给普通函数时仍然取参数的类型（§6）：`g(size_t)` 和 `g(T*)` 并存时 `g(5)` 调用前者。
   - 写了显式实参的调用（`f<int32_t>(x)`）只在模板里选，实参的个数或者种类（类型还是值）对不上的模板不算候选。
   - 两个模板的模板参数表和函数参数表除了名字以外完全一样，是重复定义。只有返回类型不同也是。
-  - 和 C++ 不同的两处。**没有 SFINAE**（§8.2）：推导成功以后，签名里的类型如果不成立，是错误，不是"少一个候选"。**"更特殊"比的是写法**，不是解析之后的类型：同一个类型在两个模板里一个写别名、一个写原名（`IntVec` 和 `vector<int32_t>`）时，C++ 能认出它们相同，这里认不出，分不出来就报二义，不会选错。
+  - 和 C++ 不同的两处。**没有 SFINAE**（§8.2）：推导成功以后，签名里的类型如果不成立，是错误，不是"少一个候选"。**"更特殊"比的是写法**，不是解析之后的类型：同一个类型在两个模板里一个写别名、一个写原名（`IntVec` 和 `vector<int32_t>`）时，C++ 能认出它们相同，这里认不出，分不出来就报二义，不会选错。别名模板例外：比较前先展开成它代表的写法，`front_list<int32_t, Ts...>` 和 `list<Ts...>` 比的是 `list<int32_t, Ts...>` 和 `list<Ts...>`，偏特化也一样。
   - 跨模块：`lib::show(x)` 在 `lib` 导出的函数和函数模板里选。
 - 类模板的成员函数只在用到时才实例化，和 C++ 一样。`vector<Unique>` 的 `Unique` 不能拷贝，只要不调用需要拷贝的成员就能用。
 - 跨模块使用（§2.6）。同一个实例化在几个模块里各有一份，链接时合并（`linkonce_odr`）。
@@ -1857,7 +1859,6 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 
 - concepts 已经有了，见 §8.7。
 - 别名模板见 §4.7，成员函数模板见本节末尾。
-- 值参数的类型不能是前面的类型参数（`template<typename T, T v>`、`template<typename T, T... Is>`，还没有实现）。所以没有 `integer_sequence`，只有 `index_sequence`（§4.5）。
 - 偏特化的实参里只能有一个包，并且在最后：`template<typename... As, typename... Bs> struct S<L<As...>, L<Bs...>>` 报 "pack must be the last template parameter"。C++ 可以，因为两个包分别从两个实参推出来。`variant` 里本来要这样写的地方改成了一个包加 `alternative_at_<I, L>`。
 - 函数模板不能是友元（`template<...> friend void f(...)`）；友元类模板可以（`template<...> friend class X`）。`variant` 用一个友元类 `variant_access_` 的静态成员函数代替。
 - 类模板的实例**一写出来就做出来**（成员的类型、别名、成员函数的声明），C++ 等到要用完整类型时才做。多数时候看不出差别；看得出的一处是成员别名：`template<size_t... Is> struct seq { using doubled = seq<Is..., (sizeof...(Is) + Is)...>; };` 里，按"写出来就做"，`seq<0, 1>` 要做出 `seq<0, 1, 2, 3>`，后者又要做出 8 个的，长度每层翻倍，编译器停不下来。现在只被成员别名写到的类不解析自己的别名，等别名被用到时才解析，和 C++ 一样（`test/codegen/run-member-alias-growth.kn`）。别的地方（成员的类型、函数签名）仍然是写出来就做。

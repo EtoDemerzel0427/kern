@@ -1,0 +1,100 @@
+// Template parameters that are values of the type of a parameter before
+// them (spec §8.6): "template<typename T, T V>" and "T... Is", deduced
+// from a class in a partial specialization and in a call, with a
+// variable template; and alias templates whose pack takes several
+// arguments ("index_sequence<I, Is...>"), deduced through and compared
+// as what they stand for when choosing a partial specialization. The
+// output is the same as clang's.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      -4 5000000000 1 2
+// CHECK-NEXT: 6 30 0
+// CHECK-NEXT: 15 2 3 0
+// CHECK-NEXT: 42 144
+// CHECK-NEXT: 6 9 7 6 3 1 101 2
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+enum class Color { Red, Green, Blue };
+
+template <typename T, T... Is>
+struct seq {
+    using value_type = T;
+    static constexpr size_t size() { return sizeof...(Is); }
+};
+
+template <typename T, T V>
+struct constant {
+    static constexpr T value = V;
+};
+
+// Partial specialization that deduces both T and the values.
+template <typename S>
+struct sum_of;
+template <typename T, T... Is>
+struct sum_of<seq<T, Is...>> {
+    static constexpr T value = (T(0) + ... + Is);
+};
+
+// Function template deducing T and the pack from an argument.
+template <typename T, T... Is>
+T total(seq<T, Is...>) {
+    return (T(0) + ... + Is);
+}
+template <typename T, T... Is>
+size_t count(seq<T, Is...>) {
+    return sizeof...(Is);
+}
+
+// A variable template over a value of the type before it.
+template <typename T, T V>
+constexpr T twice_v = V + V;
+
+template <size_t... Is>
+using index_seq = seq<size_t, Is...>;
+template <typename... Ts>
+struct list {};
+template <typename T, typename... Ts>
+using front_list = list<T, Ts...>;
+
+template <size_t... Ks>
+size_t sum(index_seq<Ks...>) {
+    return (0 + ... + Ks);
+}
+template <size_t I, size_t... Is>
+size_t head(index_seq<I, Is...>) {
+    return I;
+}
+template <typename A, typename... Bs>
+size_t n(front_list<A, Bs...>) {
+    return 1 + sizeof...(Bs);
+}
+template <typename S>
+struct len_;
+template <typename... Ts>
+struct len_<front_list<int32_t, Ts...>> {
+    static constexpr size_t value = 100 + sizeof...(Ts);
+};
+template <typename... Ts>
+struct len_<list<Ts...>> {
+    static constexpr size_t value = sizeof...(Ts);
+};
+template <size_t I, size_t... Is>
+struct len_<index_seq<I, Is...>> {
+    static constexpr size_t value = I;
+};
+
+int32_t main() {
+    static_assert(seq<int32_t, 1, 2, 3>::size() == 3);
+    printf(c"%d %lld %d %d\n", constant<int32_t, -4>::value, int64_t(constant<int64_t, 5000000000>::value),
+           int32_t(constant<bool, true>::value), int32_t(constant<Color, Color::Blue>::value));
+    printf(c"%d %llu %d\n", sum_of<seq<int32_t, 1, 2, 3>>::value, uint64_t(sum_of<seq<uint64_t, 10, 20>>::value),
+           int32_t(sum_of<seq<int16_t>>::value));
+    printf(c"%d %zu %lld %zu\n", total(seq<int32_t, 4, 5, 6>{}), count(seq<char, 'a', 'b'>{}),
+           int64_t(total(seq<int64_t, 1, 2>{})), count(seq<int32_t>{}));
+    printf(c"%d %d\n", twice_v<int32_t, 21>, int32_t(twice_v<uint8_t, 200>));
+    printf(c"%zu %zu %zu %zu %zu %zu %zu %zu\n", sum(index_seq<1, 2, 3>{}), sum(seq<size_t, 4, 5>{}),
+           head(index_seq<7, 8>{}), len_<index_seq<6, 0>>::value, n(list<int32_t, double, bool>{}),
+           n(front_list<bool>{}), len_<list<int32_t, bool>>::value, len_<list<double, bool>>::value);
+    return 0;
+}

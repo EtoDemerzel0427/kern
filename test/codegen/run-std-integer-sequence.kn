@@ -1,0 +1,31 @@
+// std::integer_sequence, std::index_sequence (an alias of it, as in C++),
+// make_integer_sequence, make_index_sequence and index_sequence_for
+// (spec §4.5), also 1000 long. The output is the same as with libc++.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      45 10 299 3 499500
+// CHECK-NEXT: 2
+
+import std;
+
+template <typename T, T... Is>
+T sum(std::integer_sequence<T, Is...>) {
+    return (T(0) + ... + Is);
+}
+template <size_t... Is>
+size_t last(std::index_sequence<Is...>) {
+    return (0 + ... + (Is == sizeof...(Is) - 1 ? Is : 0));
+}
+template <typename... Ts>
+size_t count(Ts... xs) {
+    return std::index_sequence_for<Ts...>::size();
+}
+
+int32_t main() {
+    static_assert(std::make_index_sequence<0>::size() == 0);
+    static_assert(std::make_integer_sequence<int32_t, 7>::size() == 7);
+    std::println("{} {} {} {} {}", sum(std::make_integer_sequence<int32_t, 10>{}), sum(std::make_integer_sequence<uint8_t, 5>{}),
+                 last(std::make_index_sequence<300>{}), count(1, 2.5, true), sum(std::make_index_sequence<1000>{}));
+    std::println("{}", sizeof(typename std::make_integer_sequence<int16_t, 3>::value_type));
+    return 0;
+}

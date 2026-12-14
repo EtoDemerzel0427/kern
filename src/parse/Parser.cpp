@@ -1286,10 +1286,10 @@ TranslationUnit *Parser::parseTranslationUnit() {
     // A stray ';' at file scope is harmless, as in C++.
     if (tryConsume(tok::semi))
       continue;
-    ReadToEnd = false;
+    RejectedWhole = false;
     if (Decl *D = parseTopLevelDecl())
       Decls.push_back(D);
-    else if (!ReadToEnd)
+    else if (!RejectedWhole)
       skipToNextTopLevelDecl();
   }
   std::sort(TravellingNames.begin(), TravellingNames.end());
@@ -1442,17 +1442,19 @@ bool Parser::parseTemplateParams(
     TypeRepr *ValueType = nullptr;
     // "template<Color C>", "template<gfx::Color C>": a value, of a type
     // that is not built in. Semantic analysis finds out which type.
+    // "template<typename T, T... Is>": of the type of a parameter before
+    // it, known with the arguments.
     if (unsigned Length = typeNameLength();
         Length != 0 && !getBuiltinTypeKind(cur().getKind()) &&
-        peek(Length).is(tok::identifier)) {
-      if (llvm::is_contained(TypeParams, cur().getText())) {
-        errorAtCur("a template parameter whose type is another template "
-                   "parameter is not implemented yet");
-        return false;
-      }
+        peek(Length).isOneOf(tok::identifier, tok::ellipsis)) {
+      unsigned TypeStart = Index;
       ValueType = parseType();
       if (!ValueType)
         return false;
+      bool NamesParam = false;
+      for (unsigned I = TypeStart; I != Index; ++I)
+        NamesParam |= Tokens[I].is(tok::identifier) &&
+                      llvm::is_contained(TypeParams, Tokens[I].getText());
       bool IsPack = tryConsume(tok::ellipsis);
       if (cur().isNot(tok::identifier)) {
         errorAtCur("expected the name of the template parameter");
@@ -1463,6 +1465,7 @@ bool Parser::parseTemplateParams(
       if (IsPack)
         PackNames.push_back(cur().getText());
       Params.push_back({consume().getText(), ValueType, IsPack});
+      Params.back().TypeNamesParam = NamesParam;
       if (!parseTemplateParamDefault(Params.back()))
         return false;
       continue;
@@ -1564,7 +1567,7 @@ Decl *Parser::parseTemplateDecl() {
       error(DeclLoc, "only a class template or a variable template can be "
                      "specialized (spec §8.3); for a function, write an "
                      "overload");
-      ReadToEnd = true;
+      RejectedWhole = true;
       return nullptr;
     }
     return D;

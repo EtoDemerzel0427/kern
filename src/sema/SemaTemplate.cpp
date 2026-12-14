@@ -593,9 +593,34 @@ bool Sema::resolveTemplateArgs(const TemplateDecl *T,
       Written, Range, Args);
 }
 
-QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner) {
+bool Sema::isValueParamType(QualType Ty) {
+  return Ty->isInteger() || Ty->isBool() || Ty->isChar() || Ty->isEnum();
+}
+
+QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner,
+                              llvm::ArrayRef<TemplateArg> Earlier) {
   if (const auto *Builtin = dyn_cast<BuiltinTypeRepr>(P.ValueType))
     return Ctx.getBuiltinType(Builtin->getBuiltinKind());
+  if (P.TypeNamesParam) {
+    const auto *T = dyn_cast<TemplateDecl>(Owner);
+    llvm::ArrayRef<TemplateParam> Params =
+        T ? T->getParams() : cast<ConceptDecl>(Owner)->getParams();
+    size_t Index = &P - Params.begin();
+    if (Earlier.size() < Index ||
+        llvm::any_of(Earlier.take_front(Index),
+                     [](const TemplateArg &A) { return A.isNull(); }))
+      return {};
+    // The pack before it is not a parameter whose type can be named.
+    ConstraintScope Scope(*this, Owner->getModule(),
+                          T ? T->getFile() : cast<ConceptDecl>(Owner)->getFile(),
+                          Params.take_front(Index), Earlier.take_front(Index),
+                          Owner->getNameLoc());
+    if (T)
+      bindOuterClass(T->getOuterClass());
+    llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
+    QualType Ty = resolveType(P.ValueType);
+    return Ty ? Ty.withoutConst() : Ty;
+  }
   if (auto It = ValueParamTypes.find(&P); It != ValueParamTypes.end())
     return It->second;
   // In case it leads back here: "template<Tag<A> V>" with A = V's type.
@@ -612,8 +637,7 @@ QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner) {
     llvm::SaveAndRestore InInst(InInstantiation, false);
     Ty = resolveType(P.ValueType).withoutConst();
   }
-  if (Ty && !Ty->isInteger() && !Ty->isBool() && !Ty->isChar() &&
-      !Ty->isEnum()) {
+  if (Ty && !isValueParamType(Ty)) {
     error(P.ValueType->getRange().Start,
           "a template parameter that is a value has an integer type, 'bool', "
           "'char' or an enum, not '" + toString(Ty) + "'",
@@ -680,10 +704,18 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
       // One of them is a value: then both have to be.
       TemplateArg Arg;
       QualType ParamTy = Param.ValueType
-                             ? valueParamType(Param, Head.Owner)
+                             ? valueParamType(Param, Head.Owner, Args)
                              : QualType();
       if (Param.ValueType && !ParamTy)
-        ; // the template is wrong, which has been reported
+        ; // the template, or an argument before, is wrong: reported
+      else if (Param.TypeNamesParam && !isValueParamType(ParamTy))
+        // "template<typename T, T V>" with T = double.
+        error(Repr->getRange().Start,
+              "template parameter '" + Param.Name + "' of '" + Head.Name +
+                  "' would be a value of type '" + toString(ParamTy) +
+                  "'; a template parameter that is a value has an integer "
+                  "type, 'bool', 'char' or an enum",
+              Repr->getRange());
       else if (!Value || !Param.ValueType)
         error(Repr->getRange().Start,
               "template parameter '" + Param.Name + "' of '" + Head.Name +
@@ -989,9 +1021,9 @@ bool Sema::choosePartialSpecialization(const TemplateDecl *T,
   // are for as well. Of two that are for the same arguments, the one
   // whose constraint says more.
   auto Better = [&](const TemplateDecl *A, const TemplateDecl *B) {
-    int C = comparePartialSpecialization(A, B);
-    if (C == 0 && isPartialAtLeastAsSpecialized(A, B) &&
-        isPartialAtLeastAsSpecialized(B, A))
+    int C = comparePartialSpecialization(A, B, aliasExpander());
+    if (C == 0 && isPartialAtLeastAsSpecialized(A, B, aliasExpander()) &&
+        isPartialAtLeastAsSpecialized(B, A, aliasExpander()))
       C = compareConstraints(A, B);
     return C < 0;
   };
@@ -1211,8 +1243,8 @@ void Sema::declarePartialSpecialization(TemplateDecl *PS) {
 
   // Two for the same arguments, with the same constraint.
   for (const TemplateDecl *Other : Ctx.getPartialSpecializations(T)) {
-    if (!isPartialAtLeastAsSpecialized(PS, Other) ||
-        !isPartialAtLeastAsSpecialized(Other, PS) ||
+    if (!isPartialAtLeastAsSpecialized(PS, Other, aliasExpander()) ||
+        !isPartialAtLeastAsSpecialized(Other, PS, aliasExpander()) ||
         !sameConstraint(PS->getRequiresClause(), Other->getRequiresClause()))
       continue;
     error(PS->getNameLoc(), "'" + Written + "' is partially specialized twice",
@@ -2030,7 +2062,7 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
     const auto *Bound = dyn_cast<DeclRefExpr>(Elements->getBound());
     for (unsigned I = 0; Bound && I != NumParams; ++I) {
       const TemplateParam &P = T->getParams()[I];
-      if (P.Name != Bound->getName() || !P.ValueType)
+      if (P.Name != Bound->getName() || !P.ValueType || P.TypeNamesParam)
         continue;
       if (QualType CountTy = valueParamType(P, T); CountTy && !Args.empty()) {
         Params.assign(Args.size(), Elements->getTypeRepr());
@@ -2193,7 +2225,12 @@ bool Sema::deduceArgList(const TemplateDecl *T,
     if (!Ref || !Ref->getQualifier().empty() || Ref->hasTemplateArgs())
       continue;
     const TemplateParam *Param = FindParam(Ref->getName());
-    if (!Param || !Param->ValueType || valueParamType(*Param, T) != Arg.Ty)
+    if (!Param || !Param->ValueType)
+      continue;
+    // "T... Is" before T is known: whether the types agree is checked when
+    // everything has been deduced (deducedValuesHaveTheirTypes).
+    if (QualType Ty = valueParamType(*Param, T, Deduced);
+        (Ty || !Param->TypeNamesParam) && Ty != Arg.Ty)
       continue;
     if (!Record(Param - T->getParams().begin(), Arg))
       return false;
@@ -2503,7 +2540,11 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   // With the arguments known: what the template requires of them.
   auto Constrained = [&] {
     Finish();
+    // "template<typename T, T... Is> f(seq<long, Is...>, T)" called with
+    // T = int32_t.
     std::string Why;
+    if (!deducedValuesHaveTheirTypes(T, Args, Why))
+      return Fail(Call.NameLoc, Call.NameRange, Why);
     if (checkTemplateConstraint(T, Args, &Why))
       return true;
     return Fail(Call.Loc, Call.Range,
@@ -2671,6 +2712,31 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                       T->getName().str() + "<...>(...)'");
   }
   return Constrained();
+}
+
+bool Sema::deducedValuesHaveTheirTypes(const TemplateDecl *T,
+                                       llvm::ArrayRef<TemplateArg> Args,
+                                       std::string &Why) {
+  llvm::ArrayRef<TemplateParam> Params = T->getParams();
+  for (size_t I = 0; I != Params.size() && I < Args.size(); ++I) {
+    if (!Params[I].TypeNamesParam)
+      continue;
+    QualType Ty = valueParamType(Params[I], T, Args.take_front(I));
+    // A pack: each of its elements.
+    size_t End = Params[I].IsPack ? Args.size() : I + 1;
+    for (size_t K = I; K != End; ++K) {
+      if (Ty && Args[K].IsValue && Args[K].Ty == Ty)
+        continue;
+      Why = "template parameter '" + Params[I].Name.str() + "' of '" +
+            T->getName().str() + "' is a value of type '" +
+            (Ty ? toString(Ty) : std::string("?")) +
+            "' here, and the value worked out for it is " +
+            (Args[K].IsValue ? "of type '" + toString(Args[K].Ty) + "'"
+                             : std::string("a type"));
+      return false;
+    }
+  }
+  return true;
 }
 
 FunctionDecl *Sema::resolveTemplateCall(const TemplateDecl *T,
@@ -2875,10 +2941,23 @@ std::string textOf(const TypeRepr *T, bool WithConst) {
 /// then not ordered, and a call that fits both is reported as ambiguous.
 class ReprMatcher {
 public:
-  ReprMatcher(const TemplateDecl *P, const TemplateDecl *A)
-      : P(P), A(A), Bound(P->getParams().size()) {}
+  ReprMatcher(const TemplateDecl *P, const TemplateDecl *A,
+              AliasExpandFn Expand)
+      : P(P), A(A), Expand(Expand), Bound(P->getParams().size()) {}
 
   bool match(const TypeRepr *Pr, const TypeRepr *Ar, bool IgnoreConst) {
+    // "index_sequence<I, Is...>" is "integer_sequence<size_t, I, Is...>".
+    if (Expand) {
+      auto Expanded = [&](const TypeRepr *R, const TemplateDecl *Where) {
+        const auto *N = dyn_cast<NamedTypeRepr>(R);
+        return N && N->hasTemplateArgs() && !N->isConst() ? Expand(N, Where)
+                                                          : nullptr;
+      };
+      if (const TypeRepr *E = Expanded(Pr, P))
+        return match(E, Ar, IgnoreConst);
+      if (const TypeRepr *E = Expanded(Ar, A))
+        return match(Pr, E, IgnoreConst);
+    }
     bool PConst = !IgnoreConst && Pr->isConst();
     bool AConst = !IgnoreConst && Ar->isConst();
     if (const auto *Value = dyn_cast<ValueTypeRepr>(Pr)) {
@@ -2933,17 +3012,15 @@ public:
                match(Named->getOuter(), Other->getOuter(), false);
       if (!Other || PConst != AConst || Named->getName() != Other->getName() ||
           Named->getQualifier() != Other->getQualifier() ||
-          Named->getTemplateArgs().size() != Other->getTemplateArgs().size())
+          Named->hasTemplateArgs() != Other->hasTemplateArgs())
         return false;
       // A parameter of A is a type of its own, whatever it is called.
       if (Other->getQualifier().empty() && !Other->hasTemplateArgs() &&
           find(A, Other->getName()) >= 0)
         return false;
-      for (size_t I = 0; I != Named->getTemplateArgs().size(); ++I)
-        if (!match(Named->getTemplateArgs()[I], Other->getTemplateArgs()[I],
-                   false))
-          return false;
-      return true;
+      // "list<Ts...>" against "list<int32_t, Us...>": the pack takes the
+      // rest, as at the top.
+      return matchList(Named->getTemplateArgs(), Other->getTemplateArgs());
     }
     return isa<BuiltinTypeRepr>(Ar) && PConst == AConst &&
            textOf(Pr, false) == textOf(Ar, false);
@@ -3007,6 +3084,7 @@ private:
   }
 
   const TemplateDecl *P, *A;
+  AliasExpandFn Expand;
   std::vector<std::string> Bound;
 };
 
@@ -3019,7 +3097,7 @@ const TypeRepr *withoutReference(const TypeRepr *T) {
 /// accepted by B's. Exact: references and const count; otherwise they are
 /// left out of the comparison, as they are when a call is matched.
 bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
-                            bool Exact) {
+                            bool Exact, AliasExpandFn Expand = {}) {
   const auto *AF = cast<FunctionDecl>(A->getPattern());
   const auto *BF = cast<FunctionDecl>(B->getPattern());
   llvm::ArrayRef<ParamDecl *> AP = AF->getParams(), BP = BF->getParams();
@@ -3033,7 +3111,7 @@ bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
   if (APack ? !BPack || AFixed < BFixed
             : BPack ? AFixed < BFixed : AFixed != BFixed)
     return false;
-  ReprMatcher Matcher(B, A);
+  ReprMatcher Matcher(B, A, Expand);
   for (size_t I = 0; I != AP.size(); ++I) {
     // Position I of B: its own parameter, or one more element of its
     // pack, which stands for a type of its own each time.
@@ -3055,24 +3133,27 @@ bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
 } // namespace
 
 bool kern::isPartialAtLeastAsSpecialized(const TemplateDecl *A,
-                                         const TemplateDecl *B) {
+                                         const TemplateDecl *B,
+                                         AliasExpandFn Expand) {
   // B's arguments, with B's parameters standing for anything, can be
   // made into A's, with A's standing for types nothing is known about.
-  ReprMatcher Matcher(B, A);
+  ReprMatcher Matcher(B, A, Expand);
   return Matcher.matchList(cast<RecordDecl>(B->getPattern())->getSpecArgs(),
                            cast<RecordDecl>(A->getPattern())->getSpecArgs());
 }
 
 int kern::comparePartialSpecialization(const TemplateDecl *A,
-                                       const TemplateDecl *B) {
-  bool AB = isPartialAtLeastAsSpecialized(A, B);
-  bool BA = isPartialAtLeastAsSpecialized(B, A);
+                                       const TemplateDecl *B,
+                                       AliasExpandFn Expand) {
+  bool AB = isPartialAtLeastAsSpecialized(A, B, Expand);
+  bool BA = isPartialAtLeastAsSpecialized(B, A, Expand);
   return AB == BA ? 0 : AB ? -1 : 1;
 }
 
-int kern::compareSpecialization(const TemplateDecl *A, const TemplateDecl *B) {
-  bool AB = isAtLeastAsSpecialized(A, B, /*Exact=*/false);
-  bool BA = isAtLeastAsSpecialized(B, A, /*Exact=*/false);
+int kern::compareSpecialization(const TemplateDecl *A, const TemplateDecl *B,
+                                AliasExpandFn Expand) {
+  bool AB = isAtLeastAsSpecialized(A, B, /*Exact=*/false, Expand);
+  bool BA = isAtLeastAsSpecialized(B, A, /*Exact=*/false, Expand);
   if (AB != BA)
     return AB ? -1 : 1;
   if (!AB)
@@ -4483,7 +4564,7 @@ public:
     const TypeRepr *Expanded = nullptr;
     const auto *Alias = llvm::dyn_cast_if_present<TemplateDecl>(D);
     if (Alias && Alias->isAliasTemplate() &&
-        Alias->getParams().size() == Written->getTemplateArgs().size() &&
+        fitsParams(Alias, Written->getTemplateArgs()) &&
         Depth < MaxInstantiationDepth) {
       ++Depth;
       Expanded = substitute(cast<AliasDecl>(Alias->getPattern())->getTarget(),
@@ -4512,28 +4593,64 @@ public:
   }
 
 private:
+  /// Whether the arguments written go one to one with the parameters of
+  /// the alias, those for a pack at the end ("index_sequence<I, Is...>"
+  /// for "template<size_t... Is>") all going to it.
+  static bool fitsParams(const TemplateDecl *Alias,
+                         llvm::ArrayRef<TypeRepr *> Args) {
+    llvm::ArrayRef<TemplateParam> Params = Alias->getParams();
+    bool HasPack = !Params.empty() && Params.back().IsPack;
+    size_t Fixed = Params.size() - (HasPack ? 1 : 0);
+    if (HasPack ? Args.size() < Fixed : Args.size() != Params.size())
+      return false;
+    // An expansion before the pack would have to be split up.
+    return !HasPack ||
+           llvm::none_of(Args.take_front(Fixed), [](const TypeRepr *A) {
+             return isa<PackExpansionTypeRepr>(A);
+           });
+  }
+
   /// Target, written in the alias template Alias, with the parameters of
   /// the alias replaced by what they were given. Null if a parameter is
-  /// used in a way that cannot be written out: inside a value expression.
+  /// used in a way that cannot be written out: inside a value expression,
+  /// or the pack of the alias other than as "Ts..." among template
+  /// arguments.
   const TypeRepr *substitute(const TypeRepr *Target, const TemplateDecl *Alias,
                              llvm::ArrayRef<TypeRepr *> Args) {
     llvm::ArrayRef<TemplateParam> Params = Alias->getParams();
+    bool HasPack = !Params.empty() && Params.back().IsPack;
+    size_t Fixed = Params.size() - (HasPack ? 1 : 0);
+    llvm::StringRef PackName = HasPack ? Params.back().Name : "";
+    bool PackAlone = false;
     auto Find = [&](llvm::StringRef Name) -> const TypeRepr * {
-      for (size_t I = 0; I != Params.size(); ++I)
+      for (size_t I = 0; I != Fixed; ++I)
         if (Params[I].Name == Name)
           return Args[I];
+      PackAlone |= HasPack && Name == PackName;
       return nullptr;
     };
+    const TypeRepr *Result = substituteIn(Target, Alias, Args, Find);
+    return PackAlone ? nullptr : Result;
+  }
+
+  template <typename FindFn>
+  const TypeRepr *substituteIn(const TypeRepr *Target,
+                               const TemplateDecl *Alias,
+                               llvm::ArrayRef<TypeRepr *> Args,
+                               FindFn &Find) {
+    llvm::ArrayRef<TemplateParam> Params = Alias->getParams();
+    bool HasPack = !Params.empty() && Params.back().IsPack;
+    size_t Fixed = Params.size() - (HasPack ? 1 : 0);
     ASTContext &Ctx = S.Ctx;
     if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(Target)) {
-      const TypeRepr *Inner = substitute(Ref->getReferent(), Alias, Args);
+      const TypeRepr *Inner = substituteIn(Ref->getReferent(), Alias, Args, Find);
       return Inner ? Ctx.create<ReferenceTypeRepr>(
                          const_cast<TypeRepr *>(Inner), Ref->isRValue(),
                          Target->getRange())
                    : nullptr;
     }
     if (const auto *Ptr = dyn_cast<PointerTypeRepr>(Target)) {
-      const TypeRepr *Inner = substitute(Ptr->getPointee(), Alias, Args);
+      const TypeRepr *Inner = substituteIn(Ptr->getPointee(), Alias, Args, Find);
       return Inner ? Ctx.create<PointerTypeRepr>(const_cast<TypeRepr *>(Inner),
                                                  Target->isConst(),
                                                  Target->getRange())
@@ -4558,7 +4675,7 @@ private:
       return Target; // a built-in type
     if (Named->getOuter()) {
       // "typename T::Kind": the member of what T stands for.
-      const TypeRepr *Outer = substitute(Named->getOuter(), Alias, Args);
+      const TypeRepr *Outer = substituteIn(Named->getOuter(), Alias, Args, Find);
       return Outer ? made(Ctx.create<NamedTypeRepr>(
                          Named->getName(), Named->isConst(), Named->getRange(),
                          llvm::StringRef(), llvm::ArrayRef<TypeRepr *>(),
@@ -4589,10 +4706,34 @@ private:
     // outer one is written, then in terms of the outer one's arguments.
     if (const TypeRepr *Inner =
             expand(Named, Alias->getModule(), Alias->getFile()))
-      return substitute(Inner, Alias, Args);
+      return substituteIn(Inner, Alias, Args, Find);
     llvm::SmallVector<TypeRepr *, 2> NewArgs;
     for (const TypeRepr *Arg : Named->getTemplateArgs()) {
-      const TypeRepr *New = substitute(Arg, Alias, Args);
+      if (const auto *X = dyn_cast<PackExpansionTypeRepr>(Arg)) {
+        // "Ts..." with Ts the pack of the alias: what was given for it.
+        if (HasPack &&
+            llvm::is_contained(X->getPacks(), Params.back().Name)) {
+          if (namesOnly(X->getPattern()) != Params.back().Name)
+            return nullptr;
+          for (TypeRepr *Given : Args.drop_front(Fixed))
+            NewArgs.push_back(Given);
+          continue;
+        }
+        // An expansion of another pack, whose pattern may name the
+        // other parameters of the alias.
+        const TypeRepr *Pattern = substituteIn(X->getPattern(), Alias, Args,
+                                               Find);
+        if (!Pattern)
+          return nullptr;
+        NewArgs.push_back(
+            Pattern == X->getPattern()
+                ? const_cast<TypeRepr *>(Arg)
+                : Ctx.create<PackExpansionTypeRepr>(
+                      const_cast<TypeRepr *>(Pattern), X->getPacks(),
+                      X->getRange()));
+        continue;
+      }
+      const TypeRepr *New = substituteIn(Arg, Alias, Args, Find);
       if (!New)
         return nullptr;
       NewArgs.push_back(const_cast<TypeRepr *>(New));
@@ -4600,6 +4741,21 @@ private:
     return made(Ctx.create<NamedTypeRepr>(
         Named->getName(), Named->isConst(), Named->getRange(),
         Named->getQualifier(), Ctx.copyArray<TypeRepr *>(NewArgs), true));
+  }
+
+  /// The name R is, if it is nothing but a name: "Ts" or the value "Is".
+  static llvm::StringRef namesOnly(const TypeRepr *R) {
+    if (const auto *Named = dyn_cast<NamedTypeRepr>(R))
+      return Named->getQualifier().empty() && !Named->hasTemplateArgs() &&
+                     !Named->getOuter() && !Named->isConst()
+                 ? Named->getName()
+                 : llvm::StringRef();
+    if (const auto *Value = dyn_cast<ValueTypeRepr>(R))
+      if (const auto *Ref = dyn_cast<DeclRefExpr>(Value->getValue()))
+        return Ref->getQualifier().empty() && !Ref->hasTemplateArgs()
+                   ? Ref->getName()
+                   : llvm::StringRef();
+    return {};
   }
 
   /// What is made here is not looked up again: its name was looked up

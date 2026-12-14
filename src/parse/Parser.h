@@ -436,7 +436,7 @@ private:
   bool InVariableSpecialization = false;
   /// Set when a declaration was read to its end but is rejected, so that
   /// there is nothing left of it to skip.
-  bool ReadToEnd = false;
+  bool RejectedWhole = false;
   /// Whether it is the function a member template describes: its 'auto'
   /// parameters go to that template.
   bool InMemberTemplate = false;

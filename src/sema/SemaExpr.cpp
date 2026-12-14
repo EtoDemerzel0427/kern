@@ -819,7 +819,7 @@ const FunctionDecl *Sema::findUserConversion(const Expr *E, QualType To,
     if (!TA)
       return TB != nullptr;
     return TB && TA != TB &&
-           (compareSpecialization(TA, TB) < 0 ||
+           (compareSpecialization(TA, TB, S.aliasExpander()) < 0 ||
             (haveSameSignature(TA, TB) && S.compareConstraints(TA, TB) < 0));
   };
   for (const FunctionDecl *F : Best)
@@ -3835,7 +3835,7 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
         const TemplateDecl *TI = Viable[I]->getTemplate();
         const TemplateDecl *TJ = Viable[J]->getTemplate();
         if (TI && TJ && TI != TJ)
-          OnceBetter = compareSpecialization(TI, TJ) < 0 ||
+          OnceBetter = compareSpecialization(TI, TJ, aliasExpander()) < 0 ||
                        (haveSameSignature(TI, TJ) &&
                         compareConstraints(TI, TJ) < 0);
         else if (!TI && !TJ)

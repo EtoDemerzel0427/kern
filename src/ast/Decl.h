@@ -1508,6 +1508,10 @@ struct TemplateParam {
   /// none is written. It can name the parameters before it. A value is a
   /// ValueTypeRepr, as among written arguments.
   TypeRepr *Default = nullptr;
+  /// "template<typename T, T... Is>": the type of the value names a
+  /// parameter before it, so it is known only with the arguments
+  /// (Sema::valueParamType).
+  bool TypeNamesParam = false;
 };
 
 /// "template<typename T> ..." in front of a class or a function (spec §8).

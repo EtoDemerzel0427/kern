@@ -177,7 +177,7 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
    - 和计划不同的地方：
      - 从值构造选哪个选项，原以为会和 C++ 不同（Kern 的转换规则），对照后一样：C++20 去掉了会丢信息的转换（P0608），Kern 本来就没有这种隐式转换。
      - `std::in_place_type<T>`、`std::in_place_index<I>` 是变量模板，没有；写 `in_place_index_t<1>{}`。没有 `initializer_list` 版本的构造函数。
-     - `utility.kn` 加了 `index_sequence`、`make_index_sequence`（每次翻倍，递归 log N 层）、`index_sequence_for`、`in_place_t`。没有 `integer_sequence`（语言不支持 `template<typename T, T... Is>`）。
+     - `utility.kn` 加了 `index_sequence`、`make_index_sequence`（每次翻倍，递归 log N 层）、`index_sequence_for`、`in_place_t`。后来语言支持了 `template<typename T, T... Is>`，`index_sequence` 改成了 `integer_sequence<size_t, Is...>` 的别名，和 C++ 一样，加了 `make_integer_sequence`。
    - 修了编译器的这些问题（spec §6、§8.5–§8.7、§4.3、§4.4）：
      - 模板实参里的值和 C++ 一样读到第一个不在括号里的 `>`，`==`、`&&`、`?:`、`<<` 和值参数后面的 `<` 不用再加括号。
      - `S::f<3>(x)`：带类名的静态成员函数模板调用可以写模板实参。

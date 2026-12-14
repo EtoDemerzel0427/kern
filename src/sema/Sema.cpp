@@ -929,7 +929,7 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
     else if (const auto *C = dyn_cast<ConceptDecl>(D))
       Params = C->getParams();
     for (const TemplateParam &P : Params)
-      if (P.ValueType)
+      if (P.ValueType && !P.TypeNamesParam)
         valueParamType(P, D);
   });
 
@@ -1773,7 +1773,8 @@ const FunctionDecl *Sema::findDefaultConstructor(const RecordDecl *R) {
   for (FunctionDecl *F : Found)
     if (llvm::all_of(Found, [&](const FunctionDecl *Other) {
           const TemplateDecl *A = F->getTemplate(), *B = Other->getTemplate();
-          return Other == F || compareSpecialization(A, B) < 0 ||
+          return Other == F ||
+                 compareSpecialization(A, B, aliasExpander()) < 0 ||
                  (haveSameSignature(A, B) && compareConstraints(A, B) < 0);
         })) {
       const_cast<RecordDecl *>(R)->setDefaultFromTemplate(F);

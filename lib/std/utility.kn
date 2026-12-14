@@ -62,15 +62,16 @@ struct in_place_type_t {};
 export template <size_t I>
 struct in_place_index_t {};
 
-/// A list of indexes as a type, for a function template to take apart:
-/// "template <size_t... Is> f(std::index_sequence<Is...>)". C++ has it
-/// as integer_sequence<size_t, Is...>; Kern's index_sequence is its own
-/// template, since a value parameter cannot have a type that is a
-/// template parameter yet, which integer_sequence<T, T... Is> needs.
-export template <size_t... Is>
-struct index_sequence {
+/// A list of integers as a type, for a function template to take apart:
+/// "template <size_t... Is> f(std::index_sequence<Is...>)".
+export template <typename T, T... Is>
+struct integer_sequence {
+    using value_type = T;
     static constexpr size_t size() { return sizeof...(Is); }
 };
+/// The one of indexes, which is the one nearly always used.
+export template <size_t... Is>
+using index_sequence = integer_sequence<size_t, Is...>;
 
 // 0, 1, ..., N - 1. Each step doubles the list made for N / 2, so the
 // templates are about log2(N) deep, not N: one step per index would stop
@@ -78,26 +79,29 @@ struct index_sequence {
 // standard libraries take, with a compiler builtin.
 template <typename Half, bool Odd>
 struct grow_sequence_;
-template <size_t... Is>
-struct grow_sequence_<index_sequence<Is...>, false> {
-    using type = index_sequence<Is..., (sizeof...(Is) + Is)...>;
+template <typename T, T... Is>
+struct grow_sequence_<integer_sequence<T, Is...>, false> {
+    using type = integer_sequence<T, Is..., T(sizeof...(Is) + size_t(Is))...>;
 };
-template <size_t... Is>
-struct grow_sequence_<index_sequence<Is...>, true> {
-    using type = index_sequence<Is..., (sizeof...(Is) + Is)..., 2 * sizeof...(Is)>;
+template <typename T, T... Is>
+struct grow_sequence_<integer_sequence<T, Is...>, true> {
+    using type = integer_sequence<T, Is..., T(sizeof...(Is) + size_t(Is))..., T(2 * sizeof...(Is))>;
 };
-template <size_t N>
+template <typename T, size_t N>
 struct make_sequence_ {
-    using type = typename grow_sequence_<typename make_sequence_<N / 2>::type, N % 2 == 1>::type;
+    using type = typename grow_sequence_<typename make_sequence_<T, N / 2>::type, N % 2 == 1>::type;
 };
-template <>
-struct make_sequence_<0> {
-    using type = index_sequence<>;
+template <typename T>
+struct make_sequence_<T, 0> {
+    using type = integer_sequence<T>;
 };
 
+/// integer_sequence<T, 0, 1, ..., N - 1>.
+export template <typename T, T N>
+using make_integer_sequence = typename make_sequence_<T, size_t(N)>::type;
 /// index_sequence<0, 1, ..., N - 1>.
 export template <size_t N>
-using make_index_sequence = typename make_sequence_<N>::type;
+using make_index_sequence = make_integer_sequence<size_t, N>;
 /// One index per type of Ts.
 export template <typename... Ts>
 using index_sequence_for = make_index_sequence<sizeof...(Ts)>;
