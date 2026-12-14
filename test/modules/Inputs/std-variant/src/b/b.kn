@@ -1,0 +1,21 @@
+import std;
+import a;
+
+template <typename... Fs>
+struct overloaded : Fs... {
+    using Fs::operator()...;
+};
+
+/// The area of any of a's shapes: a circle by pi r squared, a rectangle
+/// by its sides, anything else by a square of its side.
+export double area(const a::Shape& s) {
+    return std::visit(overloaded{
+        [](const a::Circle& c) { return 3.0 * c.r * c.r; },
+        [](const a::Rect& r) { return r.w * r.h; },
+        [](const auto& other) { return other.side * other.side; },
+    }, s);
+}
+
+export size_t alternatives() {
+    return std::variant_size<a::Shape>::value;
+}

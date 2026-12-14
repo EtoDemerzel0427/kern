@@ -124,6 +124,17 @@ constexpr void write_place(source_location where) {
     fail(text.data(), n, where);
 }
 
+// "std::get: the variant holds alternative 2, not 0"
+[[noreturn]] constexpr void fail_variant(size_t asked, size_t held, source_location where) {
+    message text{};
+    size_t n = append(text, 0, c"std::get: the variant holds alternative ");
+    n = append_number(text, n, held);
+    n = append(text, n, c", not ");
+    n = append_number(text, n, asked);
+    n = append(text, n, c"\n");
+    fail(text.data(), n, where);
+}
+
 // "std::vector: back() of an empty container"
 [[noreturn]] constexpr void fail_empty(const char* container,
                                        const char* member,

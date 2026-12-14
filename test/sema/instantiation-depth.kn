@@ -1,0 +1,20 @@
+// Instantiation 512 levels deep is reported, not a crash (spec §8): each
+// level takes some of the compiler's stack, and from some depth on the
+// next level runs on a new stack, as the interpreter does with calls.
+// Through an alias template a level took enough for the compiler to run
+// out of stack before the limit.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <size_t... Is> struct seq { static constexpr size_t size() { return sizeof...(Is); } };
+template <size_t N, size_t... Is>
+struct make_seq_ { using type = typename make_seq_<N - 1, N - 1, Is...>::type; };
+// CHECK: instantiation-depth.kn:[[@LINE-1]]:42: error: instantiating 'make_seq_' here is more than 512 instantiations deep; a template probably leads to itself with new arguments each time
+template <size_t... Is>
+struct make_seq_<0, Is...> { using type = seq<Is...>; };
+template <size_t N>
+using make_index_sequence = typename make_seq_<N>::type;
+
+// 500 levels are fine, through the alias too.
+static_assert(make_index_sequence<500>::size() == 500);
+
+int32_t main() { return int32_t(make_index_sequence<1000>::size()); }

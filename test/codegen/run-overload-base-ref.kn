@@ -1,0 +1,41 @@
+// Overloads that take a base class by reference (C++ [over.ics.rank]):
+// the nearer base wins first, then between "B&" and "const B&" the less
+// const one, as for the class itself; "B&&" over "const B&" for an
+// rvalue. Deduction of "V<T>&" and "const V<T>&" from a derived class
+// follows the same rule. And a function may return a reference to a
+// variable outside every function. The output is clang's for the same
+// program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// CHECK: 1 2 1 1 1 2 1 4
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+struct Shape { int32_t x; };
+struct Circle : Shape { int32_t y; };
+struct Square : Circle { int32_t z; };
+template <typename T> struct V { T v; };
+struct DV : V<int32_t> {};
+int32_t f(Shape& b) { return 1; }
+int32_t f(const Shape& b) { return 2; }
+int32_t g(const Circle& c) { return 1; }
+int32_t g(Shape& s) { return 2; }
+int32_t h(const Circle& c) { return 1; }
+int32_t h(Shape&& s) { return 2; }
+int32_t k(Shape&& s) { return 1; }
+int32_t k(const Shape& s) { return 2; }
+template <typename T> int32_t t(V<T>& v) { return 1; }
+template <typename T> int32_t t(const V<T>& v) { return 2; }
+
+constinit int32_t counter = 3;
+int32_t& the_counter() { return counter; }
+
+int32_t main() {
+    Square sq{};
+    const Square csq{};
+    DV dv{};
+    auto bump = []() -> int32_t& { return counter; };
+    bump() += 1;
+    printf(c"%d %d %d %d %d %d %d %d\n", f(sq), f(csq), g(sq), h(Square{}), k(Square{}), k(sq), t(dv),
+           the_counter());
+    return 0;
+}

@@ -376,12 +376,22 @@ public:
   TypeRepr *getTypeRepr() const { return Type; }
   llvm::StringRef getName() const { return Name; }
   llvm::SMLoc getNameLoc() const { return NameLoc; }
+  /// "Box::make<int32_t>(x)": a static member function template, with
+  /// arguments for its parameters.
+  bool hasTemplateArgs() const { return HasTemplateArgs; }
+  llvm::ArrayRef<TypeRepr *> getTemplateArgs() const { return TemplateArgs; }
+  void setTemplateArgs(llvm::ArrayRef<TypeRepr *> Args) {
+    TemplateArgs = Args;
+    HasTemplateArgs = true;
+  }
   static bool classof(const Expr *E) { return E->getKind() == K_Enumerator; }
 
 private:
   TypeRepr *Type;
   llvm::StringRef Name;
   llvm::SMLoc NameLoc;
+  llvm::ArrayRef<TypeRepr *> TemplateArgs;
+  bool HasTemplateArgs = false;
 };
 
 /// "f(args)..." in a list of arguments: the pattern once for each element

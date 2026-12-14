@@ -1,0 +1,23 @@
+import std;
+
+export struct Circle {
+    double r;
+};
+export struct Rect {
+    double w;
+    double h;
+};
+export struct Square {
+    double side;
+};
+export using Shape = std::variant<Circle, Rect, Square>;
+
+export Shape make(int32_t k) {
+    if (k == 0) {
+        return Circle{2.0};
+    }
+    if (k == 2) {
+        return Square{3.0};
+    }
+    return Rect{2.0, double(k)};
+}

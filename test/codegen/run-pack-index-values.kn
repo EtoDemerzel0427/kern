@@ -1,0 +1,28 @@
+// "Ts...[I]{}" and "Ts...[I](x)" in an expression make a value of one
+// element of a pack of types (C++26, P2662), next to expansions of the
+// whole pack in the same function. The output is clang's for the same
+// program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// CHECK: 15 3 2.5
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template <typename... Ts>
+int32_t first_default() {
+    auto a = Ts...[0]{};
+    auto b = Ts...[1](7);
+    return a + int32_t(b) + int32_t(sizeof(Ts...[1]));
+}
+
+template <typename... Ts>
+double last_of(Ts... values) {
+    // One element by index, the whole pack expanded.
+    double total = (0.0 + ... + double(Ts{}));
+    return total + double(Ts...[sizeof...(Ts) - 1](values...[sizeof...(Ts) - 1]));
+}
+
+int32_t main() {
+    printf(c"%d %d %.1f\n", first_default<int32_t, int64_t>(), 3,
+           last_of(1, 2.5));
+    return 0;
+}

@@ -1,0 +1,34 @@
+// An error in a function made from a template is followed by where each
+// function on the way to it is first used, as clang says it: the member
+// name of "o.f()", the '(' of "o()", the start of any other call. The
+// checking of a template the call needs does not move that place.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <size_t I> struct ic { static constexpr size_t value = I; };
+template <typename T>
+struct Call {
+    template <size_t I>
+    int32_t operator()(ic<I> i) const {
+        return inner(i, 5);
+    }
+    template <size_t I>
+    int32_t inner(ic<I> i, int32_t k) const {
+        static_assert(I == 0, "boom");
+        return k;
+    }
+};
+template <size_t N, typename F>
+int32_t with(const F& f) {
+    return f(ic<N - 1>{});
+}
+template <typename T>
+int32_t top(T x) {
+    Call<T> c{};
+    return with<2>(c);
+}
+int32_t main() { return top(1); }
+// CHECK:      used-here.kn:16:9: error: static assertion failed: boom
+// CHECK:      used-here.kn:12:16: note: 'Call<int32_t>::inner' is used here
+// CHECK:      used-here.kn:22:13: note: 'Call<int32_t>::operator()' is used here
+// CHECK:      used-here.kn:27:12: note: 'with' is used here
+// CHECK:      used-here.kn:29:25: note: 'top' is used here

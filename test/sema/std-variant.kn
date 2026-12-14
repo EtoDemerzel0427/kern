@@ -1,0 +1,28 @@
+// Mistakes with std::variant and std::visit (spec §4.5), and get of the
+// wrong alternative while compiling (in the program:
+// test/codegen/run-std-variant-get.kn).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+import std;
+
+constexpr int32_t wrong() {
+    std::variant<int32_t, std::string> v = std::string{"x"};
+    return std::get<0>(v);
+}
+constexpr int32_t x = wrong();
+// CHECK-DAG: std-variant.kn:[[@LINE-1]]:23: error: the value of 'x' has to be a constant, and computing it stops the program: std::get: the variant holds alternative 1, not 0
+
+int32_t main() {
+    std::variant<int32_t, std::string> v = 1;
+    // Each call has to give the same type.
+    int64_t r = std::visit([](const auto& x) { return x; }, v);
+    // CHECK-DAG: variant.kn:{{[0-9]+}}:{{[0-9]+}}: error: static assertion failed: std::visit: every call of the function has to return the same type, or write std::visit<R> for an R they all convert to
+    // CHECK-DAG: std-variant.kn:[[@LINE-2]]:17: note: in the instantiation of 'visit<lambda, std::variant<int32_t, std::string>&>' requested here
+    // Two alternatives fit 5 equally well.
+    std::variant<int32_t, int32_t> twice = 5;
+    // CHECK-DAG: std-variant.kn:[[@LINE-1]]:44: error: cannot initialize a variable of type 'std::variant<int32_t, int32_t>' with a value of type 'int32_t'
+    // No such alternative.
+    bool b = std::holds_alternative<double>(v);
+    // CHECK-DAG: std-variant.kn:[[@LINE-1]]:14: error: the constraint of 'holds_alternative' is not satisfied: 'once_among_<double, int32_t, std::string>' does not hold, because 'count_of_<T, Ts...>() == 1' is false
+    return 0;
+}

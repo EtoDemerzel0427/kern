@@ -419,7 +419,7 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
 
 - `T*`、`const T*`，空指针只有 `nullptr`，`0` 不能当空指针用。
 - 指针算术和 `p[i]` 和 C++ 一样，**不做检查**。
-- 没有 C 风格转换 `(T)x`。要转换就用 `static_cast`、`reinterpret_cast`、`const_cast`，或者 `std::bit_cast`。
+- 没有 C 风格转换 `(T)x`。要转换就用 `static_cast`、`reinterpret_cast`、`const_cast`，或者 `std::bit_cast`。写了会报错；解析器只在括号里**整个**是一个类型（可以带 `*`、`&`、`&&`、`const`）、紧接着 `)` 时才当成这种转换，所以 `(sz<T>::value * ... * 1)`、`(Box<T>{x}).v` 这些以类型名开头的括号仍然是值。
 - `reinterpret_cast` 只改指针的类型，不改那块内存里放的是什么。通过转换出来的指针读写，要守严格别名规则（§11），否则是 UB。想把一个值的各个字节当成另一种类型来看，用 `std::bit_cast`（§4.2）。
 - `T(x)` 这种函数式写法，对数值类型表示显式数值转换，对类类型表示调用构造函数。
 
@@ -451,7 +451,7 @@ qsort(v.data(), v.size(), 4, [](const void* a, const void* b) { ... });
 - `T&`、`const T&`、`T&&`，规则和 C++ 一样。
 - 引用在声明处绑定一次，之后不能改绑。`T&` 只能绑定到类型相同、且不是 `const` 的对象；`const T&` 还可以绑定到临时值，或者能无损转换成 `T` 的值，这时值先放进一个临时对象，引用指向这个临时对象。所以 `const int64_t& r = x;`（`x` 是 `int32_t`）里的 `r` 指向的是 `x` 的一份拷贝，不是 `x` 本身，这一点和 C++ 相同。
 - `auto&` 按初始值的类型推导，保留 `const`；`const auto&` 再加上 `const`。
-- **不能返回指向临时值、局部变量或按值参数的引用**，报错。C++ 接受这种写法（最多给个警告），调用方拿到的是悬垂引用。这只拦住能直接看出来的情况，经过别的引用或指针转一手的悬垂仍然是 UB（§0）。
+- **不能返回指向临时值、局部变量或按值参数的引用**，报错。C++ 接受这种写法（最多给个警告），调用方拿到的是悬垂引用。这只拦住能直接看出来的情况，经过别的引用或指针转一手的悬垂仍然是 UB（§0）。函数外的变量（`constinit` 全局变量）不是局部变量，返回它的引用是对的；以前在 lambda 里这样写会被误报。
 - 值类别只分**左值和右值**两种：C++ 的 prvalue 和 xvalue 在规范里统一称为右值，`std::move(x)` 产生右值。
 - `T&&` 只能绑定到右值：临时值，或者 `std::move(x)`。把一个有名字的对象传给 `T&&` 报错，提示写 `std::move`。和 C++ 一样，有名字的 `T&&` 变量本身是左值，要再传下去得再写一次 `std::move`。
 - `std::move` 目前是编译器内建的（标准库在 M6），用法和 C++ 相同。对 `const` 对象 `std::move` 得到的仍然是 `const`，所以之后发生的是拷贝，和 C++ 一样。
@@ -855,6 +855,45 @@ int32_t sum = std::apply([](int32_t a, double b, const std::string& c) { ... }, 
   - 元素只用 `<=>` 比。C++ 对没有 `<=>` 的类型退回去用 `<`；Kern 的 `<` 本来就由 `<=>` 生成（§5.6）。
   - `tuple_size_v` 这样的变量模板没有：Kern 没有变量模板（§8.6），写 `tuple_size<T>::value`。
 - 测试：`test/codegen/run-std-tuple.kn`、`test/sema/std-tuple.kn`。
+
+#### `std::variant<Ts...>` 和 `std::visit`（M9）
+
+源码在 `lib/std/variant.kn`，接口是 C++26 的（成员 `visit` 是 C++26 加的）。
+
+```cpp
+using Shape = std::variant<Circle, Rect, std::string>;
+Shape s = Rect{2.0, 3.0};
+s = std::string{"none"};                            // 先析构 Rect，再造 string
+double a = std::visit(overloaded{
+    [](const Circle& c) { return 3.14 * c.r * c.r; },
+    [](const Rect& r) { return r.w * r.h; },
+    [](const std::string&) { return 0.0; },
+}, s);
+if (const Rect* r = std::get_if<Rect>(&s)) { ... }
+std::get<1>(s);                                     // 不是 Rect 时程序停止
+```
+
+- 值放在一个带成员包的 union 里（`Ts... alts;`，§4.6），后面跟着下标：256 个选项以内一个字节，所以 `variant<char, uint8_t>` 是 2 字节，和 libstdc++ 一样；macOS 上的 libc++ 为了 ABI 稳定用 4 字节的下标，是 8 字节。
+- 有的：默认构造（第一个选项能默认构造时）、从值构造和赋值、`in_place_index_t<I>{}` 和 `in_place_type_t<T>{}` 构造、`emplace<I>`、`emplace<T>`、拷贝、移动、`index`、`valueless_by_exception`、`swap`、`get<I>`/`get<T>`（左值、`const`、右值）、`get_if`、`holds_alternative`、`variant_size`、`variant_alternative_t`、`variant_npos`、`==`、`<=>`、`hash`、`monostate`（和它的 `hash`）、`visit`（任意多个 variant）、`visit<R>`、成员 `v.visit(f)`。编译期都能用。
+- **从值构造选哪个选项**：在每个选项 `T` 一个 `F(T)` 的重载里做重载决议，选中哪个就是哪个，和 C++ 一样。C++20 另加一条：会丢信息的转换（narrowing）不算（P0608）；Kern 本来就不做会丢信息的隐式转换，结果一样：`variant<int64_t, double> v = 5` 是 `int64_t`，`variant<float, double> v = 1.0` 是 `double`，`variant<string, bool> v = "abc"` 是 `string`，`variant<int16_t, int64_t>` 用 `uint8_t` 初始化是歧义，三家都报错。两个选项一样合适（`variant<int32_t, int32_t> v = 5`）时报 "cannot initialize"，note 说是哪条约束没满足。
+- **拷贝、移动、析构按选项决定**：所有选项都可平凡拷贝时，这些函数都不写（`requires` 上的 fold，§8.7），`variant<int32_t, double>` 是可平凡拷贝的，拷贝就是拷贝字节；否则按当前的选项调用它自己的。选项不能拷贝（`unique_ptr`）时，拷贝 variant 在用到的地方报错。赋值时两边是同一个选项就直接赋值，不是就先析构旧的再造新的。
+- **`visit` 怎么分发**：几个 variant 的下标先合成一个数（`i0 * n1 + i1`，以此类推），一共 N 种组合。N ≤ 16 时写成 `switch`（每个 `case` 是一次直接调用，可以内联）；更多时是一张编译期造好的函数指针表，按下标取一个调用。选这个分界是量出来的（Apple M2 Pro，`-O2`）：表在 5–8 项时 LLVM 会把它变回 `switch`，12 项以上就一直是间接调用；`switch` 到 12–16 项都能全部内联。libc++ 从 11 项起用间接调用，libstdc++ 12 项起用表。
+  - 量过（200 万个随机的 variant，每次一个分支预测会失败的分发，取 9 次里最快的，ns/次）：3 个选项 Kern 0.55、libc++ 0.62、libstdc++ 4.1（前两家变成了不分支的选择）；5、8 个选项 Kern 5.8、6.9，libc++ 6.7、8.8，libstdc++ 5.6、6.4；12 到 32 个选项三家都在 6.4–6.9。两个 4 选项的 variant（16 种组合）Kern 7.8，libc++ 8.5，libstdc++ 7.0。最后这一项比 libstdc++ 慢的 0.5–0.8 ns 不在分发上：把 Kern 的这 16 种改成走表，时间不变。
+- 每种组合调用的返回类型必须一样，不然报一条 static_assert："every call of the function has to return the same type, or write std::visit<R> for an R they all convert to"，后面的 note 指回调用 `visit` 的地方。`visit<R>` 把每个结果转成 `R`，`R` 是 `void` 时丢掉结果。
+- 和 C++ 的差别：
+  - **总有一个值**。C++ 的 `valueless_by_exception` 状态是造新值时抛了异常、旧值已经析构剩下的；Kern 没有异常（§9），没有这个状态：`valueless_by_exception()` 总是 `false`，`index()` 不会是 `variant_npos`。
+  - `get` 的选项不对时程序停止，往标准错误写 "std::get: the variant holds alternative 1, not 0"，指向调用处；编译期求值时是编译错误，说的是同一句话。C++ 抛 `std::bad_variant_access`。
+  - 没有 `std::in_place_type<T>`、`std::in_place_index<I>` 这两个对象：它们是变量模板（§8.6）。写成类型的对象，`std::in_place_index_t<1>{}`。`std::in_place` 有。
+  - 没有第一个参数是 `initializer_list` 的构造函数和 `emplace`：花括号列表不能做实参（§3.2）。
+  - 选项只用 `<=>` 比，和 `tuple` 一样。
+- 测试：`test/codegen/run-std-variant.kn`（`-O0` 和 `-O2`，输出和 libc++、libstdc++ 编出的同一个程序一样）、`run-std-variant-get.kn`、`test/sema/std-variant.kn`，跨模块和增量：`test/modules/std-variant.kn`。
+
+#### `std::index_sequence` 和 `in_place`（M9）
+
+`lib/std/utility.kn` 里加了 `variant` 要用的几个：
+
+- `index_sequence<Is...>`、`make_index_sequence<N>`、`index_sequence_for<Ts...>`，`size()`。`make_index_sequence<N>` 每次把长度翻倍，递归 log N 层，`make_index_sequence<5000>` 也只有十几层。C++ 的 `index_sequence` 是 `integer_sequence<size_t, Is...>` 的别名；Kern 没有 `integer_sequence`，因为还不能写 `template<typename T, T... Is>`（值参数的类型是另一个模板参数）。
+- `in_place_t`、`in_place`、`in_place_type_t<T>`、`in_place_index_t<I>`。
 
 #### `std::vector<T>`（M6）
 
@@ -1424,6 +1463,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   最佳候选的判定和 C++ 一样：每个参数都不比其他候选差，并且至少有一个参数更好。找不到就报歧义错误。
 - 没有候选能接受时，每个候选一条 note，说出原因：参数个数不对时说它接受几个（"candidate: 'h(int32_t)': it takes 1 argument"），否则说哪个实参转换不过去（"argument 1 has type 'const char*', which does not convert to 'int32_t'"，运算符说 operand），因为约束不成立而不是候选的模板说是哪个约束。clang 也是每个候选说一个原因。有模板因为约束被排除时，错误不说"没有接受 N 个实参的重载"，因为那些模板可能正好接受 N 个（`test/sema/overloads.kn`、`operators.kn`）。
 - 同为精确匹配时，有三条决胜规则，都和 C++ 一样：对象不是 `const` 时，`T&` 参数优先于 `const T&`；实参是右值时，`T&&` 优先于 `const T&`（移动就是这样胜过拷贝的）；在非 `const` 对象上调用成员函数时，非 `const` 的版本优先。`const` 对象只能调用 `const` 成员函数。
+- 实参是派生类、参数是基类的引用时，先比基类远近，再比引用的种类，和 C++ 的先后一样（[over.ics.rank]/4.4 在 3.2.6 之前）：`g(const Circle&)` 和 `g(Shape&)` 用一个非 `const` 的 `Square`（派生自 `Circle`）调用，选前者，因为 `Circle` 更近，虽然后者少一个 `const`。基类一样近时，`Shape&` 优先于 `const Shape&`，右值时 `Shape&&` 优先于 `const Shape&`，和实参就是 `Shape` 时一样。从派生类推导 `V<T>&` 和 `const V<T>&` 的两个模板也这样选（`test/codegen/run-overload-base-ref.kn`）。以前派生类实参在 `Shape&` 和 `const Shape&` 之间报歧义。
 - 实参要先转换（数值变宽，或者经过 `implicit` 的构造函数、转换运算符）才能绑定到引用时，绑定的是转换出来的临时对象。这时 `T&&` 也优先于 `const T&`，和 C++ 一样（[over.ics.rank]/3.2.3）：`void f(const string&); void f(string&&);`，`f("text")` 调用第二个。
 - 整数字面量本身没有类型（§1），在重载里它只可能传给数值类型的参数。这样筛完只剩一个候选，或者所有候选在这个位置的参数类型相同时，字面量取这个类型；否则按 `int32_t` 参加比较。
 - 同名函数的参数表必须不同（成员函数还可以只差一个 `const`）。只有返回类型不同是错误。`extern "C"` 函数不能重载。
@@ -1750,7 +1790,7 @@ int64_t apply(F f, const tuple<Ts...>& t) { return f(t.elems...); }
 
 C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继承 `tuple<Ts...>`），`get<I>` 靠递归模板一层层剥。Kern 写 `tuple` 时没有偏特化（M7 才加上，§8.3），也没有继承，所以用两个更直接的东西：
 
-- **包下标** `pack...[I]`：取包的第 `I` 个元素，`I` 是常量表达式（任何整数类型，不能是负数），越界报错。类型包、函数参数包、值包、成员包都能用：`Ts...[0]`、`args...[1]`、`Ns...[sizeof...(Ns) - 1]`、`t.elems...[I]`。这是 C++26 的写法（P2662），含义相同。`Ts...[I]` 是类型，可以出现在任何写类型的地方。
+- **包下标** `pack...[I]`：取包的第 `I` 个元素，`I` 是常量表达式（任何整数类型，不能是负数），越界报错。类型包、函数参数包、值包、成员包都能用：`Ts...[0]`、`args...[1]`、`Ns...[sizeof...(Ns) - 1]`、`t.elems...[I]`。这是 C++26 的写法（P2662），含义相同。`Ts...[I]` 是类型，可以出现在任何写类型的地方，也可以在式子里造值：`Ts...[0]{}`、`Ts...[1](x)`（`test/codegen/run-pack-index-values.kn`）。
 - **成员包** `Ts... elems;`：类模板里的一个声明，实例化时变成和包一样多的成员，依次排列，`tuple<int32_t, double, const char*>` 的布局就是 `{ i32, double, ptr }`。**这不是标准 C++**：C++26 没有成员包，只有提案（P3115）。这是 Kern 唯一超出 C++ 的地方，理由是不这样就得为了 `tuple` 把偏特化加回来。
 
 成员包的规则：
@@ -1779,10 +1819,10 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 已经有的：
 
 - 类模板和函数模板。参数是类型（`typename T` 或 `class T`），或者是值（`size_t N`、`bool Flag`）：值的类型只能是整数类型、`bool`、`char` 或 `enum class`。
-- 值实参是常量表达式（§10）：`Ring<int32_t, 4>`、`Ring<int32_t, two * 4>`。和 C++ 一样，实参在第一个 `>` 处结束，比较和移位要加括号：`Ring<int32_t, (16 >> 2)>`。值相同的实参得到同一个类，不管是怎么写出来的。实参要能隐式转换成参数的类型，`Ring<int32_t, -1>` 在参数是 `size_t` 时报错。
+- 值实参是常量表达式（§10）：`Ring<int32_t, 4>`、`Ring<int32_t, two * 4>`。和 C++ 一样，实参在第一个不在括号里的 `>`、`>>`、`>=` 处结束（[temp.names]/4），这三个要加括号：`Ring<int32_t, (16 >> 2)>`、`g_<(N > 3)>`。别的运算符都不用：`g_<N % 2 == 1>`、`g_<N != 0 && N < 10>`、`n_<N == 0 ? 5 : N << 1>`，默认值 `bool B = N < 4 || N == 9` 也一样。`N < 4` 里的 `<` 是小于号，因为 `N` 是值参数（模板参数表里写在内建类型后面的名字）；整数字面量和 `)` 后面的 `<` 也是小于号。以前实参只读到二元运算的一部分，`==`、`&&`、`?:` 都要加括号（`test/codegen/run-template-arg-values.kn`）。值相同的实参得到同一个类，不管是怎么写出来的。实参要能隐式转换成参数的类型，`Ring<int32_t, -1>` 在参数是 `size_t` 时报错。
 - **值参数的类型可以是 `enum class`**：`template<Color C> struct Tagged`、`template<gfx::Color C> ...`，也可以写成别名。实参是这个枚举的常量表达式：一个名字（`Tagged<Color::Red>`），或者转换过来的整数（`Tagged<Color(6)>`，值不要求是某个名字）。和别处一样没有隐式转换，`Tagged<1>` 报错。值相同就是同一个类，`Tagged<Color(5)>` 和 `Tagged<Color::Green>` 在 `Green` 是 5 时是同一个。模板里 `C` 是这个枚举的常量，可以用在 `switch`、`if constexpr` 和 `case` 里。符号名里是枚举的名字加上存储的数：`6TaggedIL5Color5EE`。报错信息里写名字（`Tagged<Color::Green>`），没有对应名字的值写成 `Tagged<Color(7)>`。参数的类型按模板所在的模块解释，使用它的模块不需要 import 那个枚举所在的模块。类类型的值参数没有。
 - 值参数也能从实参推导：`template<typename T, size_t N> size_t bytes(const Ring<T, N>& r)`。和 C++ 一样，只有直接写参数名（`N`）的位置参与推导，`N + 1` 不参与；参数的类型要和被匹配的那个值的类型相同。
-- 实例化的嵌套深度上限是 512。超过时报错，通常是模板用不断变化的实参实例化自己（C++ 编译器也有这个上限，默认 900 到 1024）。
+- 实例化的嵌套深度上限是 512。超过时报错，通常是模板用不断变化的实参实例化自己（C++ 编译器也有这个上限，默认 900 到 1024）。嵌套很深时（每层都经过别名模板、成员函数），编译器自己的栈可能先用完：剩下不到 1 MB 时，实例化换到一块新的 8 MB 栈上接着做（`llvm::runOnNewStack`，常量求值器已经这样做），所以 512 层到得了，不会崩溃（`test/sema/instantiation-depth.kn`）。clang 的做法相同。
 - 显式实参 `max<int32_t>(1, 2)`、`Box<Point>`、`vector<vector<int32_t>>`（`>>` 会被拆成两个 `>`）。
 - 函数模板的实参推导：从 `T`、`const T&`、`T&&`、`T*`、`Box<T>` 这些形状的参数类型推出 `T`。同一个 `T` 推出两个不同的类型时报错。可以只写前几个实参，剩下的推导。
   - 参数类型是类模板的实例（`const Box<T>&`）、实参是从一个 `Box` 派生的类时，从那个基类推导，和 C++ 一样（[temp.deduct.call]/4.3）。有两个不同的 `Box` 基类时推不出来，和 C++ 一样。
@@ -1810,13 +1850,16 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 
 - concepts 已经有了，见 §8.7。
 - 变量模板。别名模板见 §4.7，成员函数模板见本节末尾。
-- 值参数的类型不能是前面的类型参数（`template<typename T, T v>`，还没有实现）。
+- 值参数的类型不能是前面的类型参数（`template<typename T, T v>`、`template<typename T, T... Is>`，还没有实现）。所以没有 `integer_sequence`，只有 `index_sequence`（§4.5）。
+- 偏特化的实参里只能有一个包，并且在最后：`template<typename... As, typename... Bs> struct S<L<As...>, L<Bs...>>` 报 "pack must be the last template parameter"。C++ 可以，因为两个包分别从两个实参推出来。`variant` 里本来要这样写的地方改成了一个包加 `alternative_at_<I, L>`。
+- 函数模板不能是友元（`template<...> friend void f(...)`）；友元类模板可以（`template<...> friend class X`）。`variant` 用一个友元类 `variant_access_` 的静态成员函数代替。
+- 类模板的实例**一写出来就做出来**（成员的类型、别名、成员函数的声明），C++ 等到要用完整类型时才做。多数时候看不出差别；看得出的一处是成员别名：`template<size_t... Is> struct seq { using doubled = seq<Is..., (sizeof...(Is) + Is)...>; };` 里，按"写出来就做"，`seq<0, 1>` 要做出 `seq<0, 1, 2, 3>`，后者又要做出 8 个的，长度每层翻倍，编译器停不下来。现在只被成员别名写到的类不解析自己的别名，等别名被用到时才解析，和 C++ 一样（`test/codegen/run-member-alias-growth.kn`）。别的地方（成员的类型、函数签名）仍然是写出来就做。
 - §8.3 的全特化已经有了。
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。
 - 类模板实参推导（CTAD）：`Box b{1};` 不行，要写 `Box<int32_t> b{1};`。
 - 依赖名字的 `typename`：成员类型是类里的枚举和别名，写法见 §4.6（`typename T::Kind`、`typename C::value_type`）。`o.template f<T>(x)` 可以写，但不需要（§8.6 末尾）。
 - 有些报错消息里实例化出来的类只写了模板名（`'Box' has no member`）。
-- 类模板的成员函数体出错时，后面的 note 指向用到这个成员函数的地方（`'Box<S>::doubled' is used here`）。那个地方如果又在另一个模板函数体里，就接着往外指，直到不是模板的代码，最多 8 层。所以 `std::vector` 内部的报错能一路指回用户写的那一行。函数模板仍然是 "in the instantiation of ... requested here"。
+- 类模板的成员函数体出错时，后面的 note 指向用到这个成员函数的地方（`'Box<S>::doubled' is used here`）。位置和 clang 一样是调用的名字：`o.f(x)` 指 `f`，`o(x)` 指 `(`，其他调用指开头。以前这个位置是"最后检查的那个式子"：调用的实参检查完、或者调用途中要实例化另一个模板之后，它指到实参上，甚至指回自己的参数，note 链因此会绕圈（`test/sema/used-here.kn`）。那个地方如果又在另一个模板函数体里，就接着往外指，直到不是模板的代码，最多 8 层。所以 `std::vector` 内部的报错能一路指回用户写的那一行。函数模板仍然是 "in the instantiation of ... requested here"。
 - `--dump-typed-ast` 只打印模块自己的声明，不打印实例化出来的类和函数。
 
 #### 成员函数模板（M6b）
@@ -1844,7 +1887,7 @@ h.get<int8_t>();                          // 写出模板实参
 - 在类模板里，成员模板既能用自己的参数，也能用类的参数：签名、函数体、默认模板实参、`requires` 子句里都可以写 `T`（`template<typename U = T> requires Small<U>`）。`Args&&` 里 `Args` 是成员模板自己的参数，所以是转发引用；写成 `T&&` 而 `T` 是类的参数时只收右值，和 C++ 一样。参数包可以是成员模板自己的（`Args&&... args`），也可以是类的（`template<typename F> int32_t call(F f, Ts... rest)`），后者的长度由类决定，不从实参推导。
 - 成员模板的参数不能和类的参数同名（C++ 也不允许）。
 - 调用：`o.f(x)`、`p->f(x)`，在成员函数里直接写 `f(x)`。同名的普通成员函数和成员模板一起参加重载决议，规则和函数模板一样：每个模板先推导，推导不出来的不算候选；实参对两个候选一样合适时普通函数优先，两个都是模板时选更特殊的。运算符和 `operator()` 也可以是成员模板，`a == b` 和 `f(x)` 照常找得到它们。
-- 写出模板实参：`o.f<int32_t>(x)`。解析器不知道 `o` 的类型，所以按名字决定 `.f` 后面的 `<` 是不是模板实参：`f` 是本文件或者导入的模块里某个模板的名字，后面又读得成模板实参，就是；否则是小于号。C++ 在 `o` 的类型依赖模板参数时要求写 `o.template f<int32_t>(x)`，Kern 不要求，写了也可以。代价：数据成员和某个模板同名时，`o.x < a > (b)` 这样连着比较的写法会被读成调用；Kern 里 `bool` 不能和数比大小，这种写法几乎不会是有意的。给不是模板的成员函数写模板实参报错。
+- 写出模板实参：`o.f<int32_t>(x)`；静态成员函数模板写 `S::f<3>(x)`、`Box<T>::make<U>(x)`。解析器不知道 `o` 的类型，所以按名字决定 `.f` 后面的 `<` 是不是模板实参：`f` 是本文件或者导入的模块里某个模板的名字，后面又读得成模板实参，就是；否则是小于号。C++ 在 `o` 的类型依赖模板参数时要求写 `o.template f<int32_t>(x)`，Kern 不要求，写了也可以。代价：数据成员和某个模板同名时，`o.x < a > (b)` 这样连着比较的写法会被读成调用；Kern 里 `bool` 不能和数比大小，这种写法几乎不会是有意的。给不是模板的成员函数写模板实参报错。
 - 实例化和函数模板一样：在调用它的模块里做，符号是 `linkonce_odr`。类模板的每个实例各有一份成员模板（`vector<int32_t>::emplace_back` 和 `vector<string>::emplace_back` 的实例分开记），语法树共用。符号名依次是类、名字、模板实参、参数：`ds::Slot<Point>::emplace<int32_t, int32_t>(int32_t&&, int32_t&&)` 是 `_KN2ds_4SlotI5PointE7emplaceIJi32i32EE.xi32.xi32`。成员模板的函数体里调用的私有成员函数、没有导出的函数，别的模块因此也要调用得到，它们的符号保留（§2.7，`test/modules/member-templates.kn`）。
 - 增量编译（§2.4）：成员模板的函数体由调用它的模块编译，所以算类的接口：改它会让用到这个类的模块重编，不是模板的类也一样。普通成员函数的函数体不算。
 - 函数体里的错误后面跟着 "'Log::add' is used here"，一路指回调用的地方，和类模板的成员函数一样。
@@ -2020,7 +2063,7 @@ optional(const optional& other) requires (!std::is_trivially_copyable_v<T>) { ..
 
 于是 `optional<int32_t>` 没有自己的拷贝构造函数和析构函数，是可平凡拷贝的，拷贝就是拷贝字节，放进 `vector` 可以走 `memcpy`；`optional<string>` 有。C++20 达到同样的效果靠的是"同一个特殊成员函数声明多个、带不同约束、选最受约束的那个"，Kern 一个类里每种特殊成员函数只能有一个，所以规则是"不成立就没有"。
 
-限制：这里的条件**只能由类型 trait、`sizeof`、字面量和运算符组成**，不能出现 concept、函数调用或别的名字。原因是 Kern 在声明任何函数之前就要定下每个类怎么拷贝、要不要析构（类的布局和调用约定都取决于它），那时候还不能做重载决议，而 concept 里的 `requires` 表达式需要。C++ 没有这个限制。另外条件不能问这个类自己能不能拷贝（那正是它在决定的事），这样写会报错。
+限制：这里的条件**只能由类型 trait、`sizeof`、字面量、运算符和它们的 fold 组成**（`requires (!(std::is_trivially_destructible_v<Ts> && ...))`，`variant` 这样写），不能出现 concept、函数调用或别的名字。原因是 Kern 在声明任何函数之前就要定下每个类怎么拷贝、要不要析构（类的布局和调用约定都取决于它），那时候还不能做重载决议，而 concept 里的 `requires` 表达式需要。C++ 没有这个限制。另外条件不能问这个类自己能不能拷贝（那正是它在决定的事），这样写会报错。
 
 ### 8.8 类模板实参推导
 

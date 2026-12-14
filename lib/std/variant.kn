@@ -1,0 +1,630 @@
+// std::variant<Ts...>: one value, of one of the types Ts, and which one
+// it is (spec §4.5). The interface of C++26 as far as Kern has the
+// language for it.
+//
+// The value lives in a union with a member pack, "Ts... alts;" (spec
+// §4.6, §8.5): it is as large as the largest alternative, and a variant
+// adds the index, one byte up to 256 alternatives. A union never creates
+// or destroys a member itself; the variant does, for the one the index
+// names, as optional does for its one member.
+//
+// Differences from C++:
+// - A variant always holds a value. C++'s "valueless_by_exception" state
+//   is what is left when making the new value throws after the old one
+//   is destroyed; Kern has no exceptions (spec §9), so there is no such
+//   state: valueless_by_exception() is always false, and index() is never
+//   variant_npos.
+// - get with the wrong alternative stops the program (spec §9) with a
+//   message that says which alternative it holds; C++ throws
+//   std::bad_variant_access.
+// - (Not a difference.) The constructor from a value picks the
+//   alternative by overload resolution among F(T) for each T, with
+//   Kern's conversions (spec §5.2). Kern never converts implicitly in a
+//   way that loses information, which is what C++20's rule against
+//   narrowing here (P0608) removes, so the choices come out the same:
+//   int32_t into <int64_t, double> takes int64_t, double into
+//   <float, double> takes double, "abc" into <string, bool> takes string.
+// - No std::in_place_type<T> and std::in_place_index<I>: they are
+//   variable templates, which Kern has none of (spec §8.6). Write the
+//   tag as an object of its type, std::in_place_index_t<1>{}.
+// - No constructors and emplace that take a std::initializer_list
+//   first: a braced list cannot be an argument in Kern (spec §3.2).
+// - Alternatives compare with '<=>' only, as in tuple: in Kern '<' comes
+//   from '<=>' (spec §5.6).
+
+/// The number of alternatives of a variant type: variant_size<V>::value.
+export template <typename V>
+struct variant_size;
+export template <typename... Ts>
+struct variant_size<variant<Ts...>> {
+    static constexpr size_t value = sizeof...(Ts);
+};
+export template <typename V>
+struct variant_size<const V> {
+    static constexpr size_t value = variant_size<V>::value;
+};
+
+/// The type of alternative I of a variant type.
+export template <size_t I, typename V>
+struct variant_alternative;
+export template <size_t I, typename... Ts>
+struct variant_alternative<I, variant<Ts...>> {
+    using type = Ts...[I];
+};
+export template <size_t I, typename V>
+struct variant_alternative<I, const V> {
+    using type = const typename variant_alternative<I, V>::type;
+};
+export template <size_t I, typename V>
+using variant_alternative_t = typename variant_alternative<I, V>::type;
+
+/// What index() would be for a variant without a value. A Kern variant
+/// always has one (see the top of this file); C++ code compares with it.
+export constexpr size_t variant_npos = ~size_t(0);
+
+// Room for one of Ts. The destructor is only there to say that the
+// variant takes care of an alternative that needs destroying; without
+// it, when every alternative is plain bytes, so is the union.
+template <typename... Ts>
+union variant_storage_ {
+    Ts... alts;
+    constexpr variant_storage_() {} // holds nothing until variant makes a value
+    constexpr ~variant_storage_() requires (!(std::is_trivially_destructible_v<Ts> && ...)) {}
+};
+
+// The smallest unsigned type for an index below N.
+template <bool Byte, bool Short>
+struct variant_index_type_ {
+    using type = uint32_t;
+};
+template <bool Short>
+struct variant_index_type_<true, Short> {
+    using type = uint8_t;
+};
+template <>
+struct variant_index_type_<false, true> {
+    using type = uint16_t;
+};
+template <size_t N>
+using variant_index_ = typename variant_index_type_<(N <= 256), (N <= 65536)>::type;
+
+/// The value I as a type: what with_index_ calls its function with.
+template <size_t I>
+struct index_constant_ {
+    static constexpr size_t value = I;
+};
+
+// One function of the table with_index_ uses for many values: f called
+// with index_constant_<I>.
+template <typename R, typename F, size_t I>
+struct index_thunk_ {
+    static constexpr R call(const F& f) { return f(index_constant_<I>{}); }
+};
+template <typename R, typename F, typename Seq>
+struct index_table_;
+template <typename R, typename F, size_t... Is>
+struct index_table_<R, F, index_sequence<Is...>> {
+    using function = R (*)(const F&);
+    static constexpr array<function, sizeof...(Is)> functions{index_thunk_<R, F, Is>::call...};
+};
+
+/// f(index_constant_<I>{}) for the I that is 'index', which is below N.
+///
+/// Up to 16 values it is a switch with a case for each, written out: the
+/// calls are in this function, so the compiler can inline each one and
+/// fold the switch as it would one written by hand. Past that, an array
+/// of one function per value, indexed: a single indirect call whatever
+/// N is, which the compiler cannot inline. In the measurements for spec
+/// §4.5 a table of 5 to 8 functions also became a switch, but not one of
+/// 12; libstdc++ makes the same choice with the line at 11, and libc++
+/// always uses a table.
+template <typename R, size_t N, typename F>
+constexpr R with_index_(size_t index, const F& f) {
+    if constexpr (N <= 16) {
+        switch (index) {
+        case 0: if constexpr (0 < N - 1) { return f(index_constant_<0>{}); } break;
+        case 1: if constexpr (1 < N - 1) { return f(index_constant_<1>{}); } break;
+        case 2: if constexpr (2 < N - 1) { return f(index_constant_<2>{}); } break;
+        case 3: if constexpr (3 < N - 1) { return f(index_constant_<3>{}); } break;
+        case 4: if constexpr (4 < N - 1) { return f(index_constant_<4>{}); } break;
+        case 5: if constexpr (5 < N - 1) { return f(index_constant_<5>{}); } break;
+        case 6: if constexpr (6 < N - 1) { return f(index_constant_<6>{}); } break;
+        case 7: if constexpr (7 < N - 1) { return f(index_constant_<7>{}); } break;
+        case 8: if constexpr (8 < N - 1) { return f(index_constant_<8>{}); } break;
+        case 9: if constexpr (9 < N - 1) { return f(index_constant_<9>{}); } break;
+        case 10: if constexpr (10 < N - 1) { return f(index_constant_<10>{}); } break;
+        case 11: if constexpr (11 < N - 1) { return f(index_constant_<11>{}); } break;
+        case 12: if constexpr (12 < N - 1) { return f(index_constant_<12>{}); } break;
+        case 13: if constexpr (13 < N - 1) { return f(index_constant_<13>{}); } break;
+        case 14: if constexpr (14 < N - 1) { return f(index_constant_<14>{}); } break;
+        default: break;
+        }
+        // The last value is what is left: no case and no check for it.
+        return f(index_constant_<N - 1>{});
+    } else {
+        return index_table_<R, F, make_index_sequence<N>>::functions.unchecked(index)(f);
+    }
+}
+
+/// How the functions outside the class reach the alternatives.
+struct variant_access_ {
+    template <size_t I, typename... Ts>
+    static constexpr Ts...[I]& get(variant<Ts...>& v) {
+        return v.data_.alts...[I];
+    }
+    template <size_t I, typename... Ts>
+    static constexpr const Ts...[I]& get(const variant<Ts...>& v) {
+        return v.data_.alts...[I];
+    }
+    template <size_t I, typename... Ts>
+    static constexpr Ts...[I]&& get(variant<Ts...>&& v) {
+        return std::move(v.data_.alts...[I]);
+    }
+};
+
+// The alternative a value converts to: overload resolution among
+// F(T_i) for each alternative T_i, as C++ (P0608) does. One base class
+// per alternative, each with its operator(), and a using-declaration
+// that brings them together (spec §8.5): F(T_i) returns the index i as
+// a type. When no overload fits or two fit equally well, there is no
+// choice, and the constructor does not take the value.
+template <size_t I, typename T>
+struct alternative_function_ {
+    constexpr index_constant_<I> operator()(T) const { return index_constant_<I>{}; }
+};
+template <typename... Ts>
+struct alternative_list_ {};
+template <size_t I, typename List>
+struct alternative_at_;
+template <size_t I, typename... Ts>
+struct alternative_at_<I, alternative_list_<Ts...>> {
+    using type = Ts...[I];
+};
+template <typename List, size_t... Is>
+struct alternative_functions_
+    : alternative_function_<Is, typename alternative_at_<Is, List>::type>... {
+    using alternative_function_<Is, typename alternative_at_<Is, List>::type>::operator()...;
+};
+template <typename List, typename Seq>
+struct alternative_set_;
+template <typename List, size_t... Is>
+struct alternative_set_<List, index_sequence<Is...>> {
+    using type = alternative_functions_<List, Is...>;
+};
+template <typename U, typename... Ts>
+using chosen_alternative_ = decltype(typename alternative_set_<alternative_list_<Ts...>,
+    make_index_sequence<sizeof...(Ts)>>::type{}(declval_<U>()));
+/// A value of type U makes a variant<Ts...>: one alternative is the best
+/// one for it.
+template <typename U, typename... Ts>
+concept has_alternative_for_ = requires { chosen_alternative_<U, Ts...>::value; };
+
+// The tags of the in-place constructors, which the constructor from a
+// value does not take.
+template <typename U>
+struct in_place_tag_ {};
+template <typename T>
+struct in_place_tag_<in_place_type_t<T>> {
+    bool is_tag = true;
+};
+template <size_t I>
+struct in_place_tag_<in_place_index_t<I>> {
+    bool is_tag = true;
+};
+template <typename U>
+concept in_place_tagged_ = requires(in_place_tag_<remove_cvref_t<U>> t) { t.is_tag; };
+
+export template <typename... Ts>
+    requires (sizeof...(Ts) > 0)
+class variant {
+    friend struct variant_access_;
+
+public:
+    // The five members below that copy, move and destroy are for
+    // alternatives that need them. When every alternative is plain bytes
+    // they are not part of the class (spec §8.7), the compiler provides
+    // its own, and the variant is plain bytes as well.
+
+    /// The first alternative, made with no arguments.
+    constexpr variant() requires default_initializable<Ts...[0]> : index_{0} {
+        std::construct_at(&data_.alts...[0]);
+    }
+
+    /// The alternative that fits value best: "std::variant<int64_t,
+    /// string> v = "abc";" holds a string.
+    template <typename U>
+        requires (!std::same_as<remove_cvref_t<U>, variant>) && (!in_place_tagged_<U>) &&
+                 has_alternative_for_<U, Ts...>
+    implicit constexpr variant(U&& value)
+        : index_{index_type(chosen_alternative_<U, Ts...>::value)} {
+        std::construct_at(&data_.alts...[chosen_alternative_<U, Ts...>::value],
+                          std::forward<U>(value));
+    }
+
+    /// Alternative I, made from the arguments.
+    template <size_t I, typename... Args>
+        requires (I < sizeof...(Ts))
+    constexpr variant(in_place_index_t<I> tag, Args&&... args) : index_{index_type(I)} {
+        std::construct_at(&data_.alts...[I], std::forward<Args>(args)...);
+    }
+    /// The alternative of type T, which has to be among Ts once.
+    template <typename T, typename... Args>
+        requires once_among_<T, Ts...>
+    constexpr variant(in_place_type_t<T> tag, Args&&... args)
+        : index_{index_type(index_of_<T, Ts...>())} {
+        std::construct_at(&data_.alts...[index_of_<T, Ts...>()], std::forward<Args>(args)...);
+    }
+
+    constexpr variant(const variant& other)
+        requires (!(std::is_trivially_copyable_v<Ts> && ...))
+        : index_{other.index_} {
+        with_index_<void, sizeof...(Ts)>(index_, [&](auto i) {
+            std::construct_at(&data_.alts...[decltype(i)::value],
+                              other.data_.alts...[decltype(i)::value]);
+        });
+    }
+    constexpr variant(variant&& other)
+        requires (!(std::is_trivially_copyable_v<Ts> && ...))
+        : index_{other.index_} {
+        with_index_<void, sizeof...(Ts)>(index_, [&](auto i) {
+            std::construct_at(&data_.alts...[decltype(i)::value],
+                              std::move(other.data_.alts...[decltype(i)::value]));
+        });
+    }
+    constexpr ~variant() requires (!(std::is_trivially_copyable_v<Ts> && ...)) {
+        destroy_();
+    }
+
+    // Assignment keeps the alternative when it is the same, and assigns
+    // to it; otherwise the old one is destroyed and the new one made.
+    constexpr variant& operator=(const variant& other)
+        requires (!(std::is_trivially_copyable_v<Ts> && ...)) {
+        if (index_ == other.index_) {
+            with_index_<void, sizeof...(Ts)>(index_, [&](auto i) {
+                data_.alts...[decltype(i)::value] = other.data_.alts...[decltype(i)::value];
+            });
+        } else {
+            destroy_();
+            with_index_<void, sizeof...(Ts)>(other.index_, [&](auto i) {
+                std::construct_at(&data_.alts...[decltype(i)::value],
+                                  other.data_.alts...[decltype(i)::value]);
+            });
+            index_ = other.index_;
+        }
+        return *this;
+    }
+    constexpr variant& operator=(variant&& other)
+        requires (!(std::is_trivially_copyable_v<Ts> && ...)) {
+        if (index_ == other.index_) {
+            with_index_<void, sizeof...(Ts)>(index_, [&](auto i) {
+                data_.alts...[decltype(i)::value] = std::move(other.data_.alts...[decltype(i)::value]);
+            });
+        } else {
+            destroy_();
+            with_index_<void, sizeof...(Ts)>(other.index_, [&](auto i) {
+                std::construct_at(&data_.alts...[decltype(i)::value],
+                                  std::move(other.data_.alts...[decltype(i)::value]));
+            });
+            index_ = other.index_;
+        }
+        return *this;
+    }
+    /// The alternative that fits value best, as the constructor chooses:
+    /// assigned to when the variant holds it, made anew otherwise.
+    template <typename U>
+        requires (!std::same_as<remove_cvref_t<U>, variant>) &&
+                 has_alternative_for_<U, Ts...>
+    constexpr variant& operator=(U&& value) {
+        constexpr size_t J = chosen_alternative_<U, Ts...>::value;
+        if (index() == J) {
+            data_.alts...[J] = std::forward<U>(value);
+        } else {
+            emplace<J>(std::forward<U>(value));
+        }
+        return *this;
+    }
+
+    /// Which alternative it holds: 0 for the first of Ts.
+    constexpr size_t index() const { return index_; }
+    /// Always false: see the top of the file.
+    constexpr bool valueless_by_exception() const { return false; }
+
+    /// Destroys the value it holds and makes alternative I from the
+    /// arguments.
+    template <size_t I, typename... Args>
+        requires (I < sizeof...(Ts))
+    constexpr Ts...[I]& emplace(Args&&... args) {
+        destroy_();
+        std::construct_at(&data_.alts...[I], std::forward<Args>(args)...);
+        index_ = index_type(I);
+        return data_.alts...[I];
+    }
+    /// The same for the alternative of type T, which has to be among Ts
+    /// once.
+    template <typename T, typename... Args>
+        requires once_among_<T, Ts...>
+    constexpr T& emplace(Args&&... args) {
+        return emplace<index_of_<T, Ts...>()>(std::forward<Args>(args)...);
+    }
+
+    /// Exchanges the values, and so the alternatives, of two variants.
+    constexpr void swap(variant& other) {
+        if (index_ == other.index_) {
+            with_index_<void, sizeof...(Ts)>(index_, [&](auto i) {
+                std::swap(data_.alts...[decltype(i)::value], other.data_.alts...[decltype(i)::value]);
+            });
+        } else {
+            variant held = std::move(other);
+            other = std::move(*this);
+            *this = std::move(held);
+        }
+    }
+
+    /// f called with the value it holds (C++26): v.visit(f) is
+    /// std::visit(f, v).
+    template <typename F>
+    constexpr decltype(auto) visit(F&& f) & {
+        return std::visit(std::forward<F>(f), *this);
+    }
+    template <typename F>
+    constexpr decltype(auto) visit(F&& f) const& {
+        return std::visit(std::forward<F>(f), *this);
+    }
+    template <typename F>
+    constexpr decltype(auto) visit(F&& f) && {
+        return std::visit(std::forward<F>(f), std::move(*this));
+    }
+    /// The same with the result converted to R.
+    template <typename R, typename F>
+    constexpr R visit(F&& f) & {
+        return std::visit<R>(std::forward<F>(f), *this);
+    }
+    template <typename R, typename F>
+    constexpr R visit(F&& f) const& {
+        return std::visit<R>(std::forward<F>(f), *this);
+    }
+    template <typename R, typename F>
+    constexpr R visit(F&& f) && {
+        return std::visit<R>(std::forward<F>(f), std::move(*this));
+    }
+
+    /// Equal when they hold the same alternative, with equal values.
+    constexpr bool operator==(const variant& other) const
+        requires (equality_comparable<Ts> && ...) {
+        if (index_ != other.index_) {
+            return false;
+        }
+        return with_index_<bool, sizeof...(Ts)>(index_, [&](auto i) {
+            return bool(data_.alts...[decltype(i)::value] == other.data_.alts...[decltype(i)::value]);
+        });
+    }
+    /// By the index first, then by the values: an earlier alternative is
+    /// less than any value of a later one.
+    constexpr members_ordering_<Ts...> operator<=>(const variant& other) const
+        requires (three_way_comparable<Ts> && ...) {
+        members_ordering_<Ts...> r{};
+        if (!compare_member_(r, index_, other.index_)) {
+            return r;
+        }
+        return with_index_<members_ordering_<Ts...>, sizeof...(Ts)>(index_, [&](auto i) {
+            members_ordering_<Ts...> by_value{};
+            compare_member_(by_value, data_.alts...[decltype(i)::value],
+                            other.data_.alts...[decltype(i)::value]);
+            return by_value;
+        });
+    }
+
+private:
+    using index_type = variant_index_<sizeof...(Ts)>;
+
+    constexpr void destroy_() {
+        if constexpr (!(std::is_trivially_destructible_v<Ts> && ...)) {
+            with_index_<void, sizeof...(Ts)>(index_, [&](auto i) {
+                std::destroy_at(&data_.alts...[decltype(i)::value]);
+            });
+        }
+    }
+
+    variant_storage_<Ts...> data_;
+    index_type index_;
+};
+
+/// Whether v holds the alternative of type T, which has to be among Ts
+/// once.
+export template <typename T, typename... Ts>
+    requires once_among_<T, Ts...>
+constexpr bool holds_alternative(const variant<Ts...>& v) {
+    return v.index() == index_of_<T, Ts...>();
+}
+
+/// Alternative I of v. It stops the program if v holds another one.
+export template <size_t I, typename... Ts>
+    requires (I < sizeof...(Ts))
+constexpr Ts...[I]& get(variant<Ts...>& v, source_location at = source_location::current()) {
+    if (v.index() != I) {
+        fail_variant(I, v.index(), at);
+    }
+    return variant_access_::get<I>(v);
+}
+export template <size_t I, typename... Ts>
+    requires (I < sizeof...(Ts))
+constexpr const Ts...[I]& get(const variant<Ts...>& v,
+                              source_location at = source_location::current()) {
+    if (v.index() != I) {
+        fail_variant(I, v.index(), at);
+    }
+    return variant_access_::get<I>(v);
+}
+export template <size_t I, typename... Ts>
+    requires (I < sizeof...(Ts))
+constexpr Ts...[I]&& get(variant<Ts...>&& v, source_location at = source_location::current()) {
+    if (v.index() != I) {
+        fail_variant(I, v.index(), at);
+    }
+    return variant_access_::get<I>(std::move(v));
+}
+/// The alternative of type T, which has to be among Ts once.
+export template <typename T, typename... Ts>
+    requires once_among_<T, Ts...>
+constexpr T& get(variant<Ts...>& v, source_location at = source_location::current()) {
+    return std::get<index_of_<T, Ts...>()>(v, at);
+}
+export template <typename T, typename... Ts>
+    requires once_among_<T, Ts...>
+constexpr const T& get(const variant<Ts...>& v, source_location at = source_location::current()) {
+    return std::get<index_of_<T, Ts...>()>(v, at);
+}
+export template <typename T, typename... Ts>
+    requires once_among_<T, Ts...>
+constexpr T&& get(variant<Ts...>&& v, source_location at = source_location::current()) {
+    return std::get<index_of_<T, Ts...>()>(std::move(v), at);
+}
+
+/// A pointer to alternative I of *v, or null if v is null or holds
+/// another one.
+export template <size_t I, typename... Ts>
+    requires (I < sizeof...(Ts))
+constexpr Ts...[I]* get_if(variant<Ts...>* v) {
+    if (v == nullptr || v->index() != I) {
+        return nullptr;
+    }
+    return &variant_access_::get<I>(*v);
+}
+export template <size_t I, typename... Ts>
+    requires (I < sizeof...(Ts))
+constexpr const Ts...[I]* get_if(const variant<Ts...>* v) {
+    if (v == nullptr || v->index() != I) {
+        return nullptr;
+    }
+    return &variant_access_::get<I>(*v);
+}
+export template <typename T, typename... Ts>
+    requires once_among_<T, Ts...>
+constexpr T* get_if(variant<Ts...>* v) {
+    return std::get_if<index_of_<T, Ts...>()>(v);
+}
+export template <typename T, typename... Ts>
+    requires once_among_<T, Ts...>
+constexpr const T* get_if(const variant<Ts...>* v) {
+    return std::get_if<index_of_<T, Ts...>()>(v);
+}
+
+// The variant a visited argument is: a variant, or since C++23 an object
+// of a class derived from one, which is visited as that variant.
+template <typename... Ts>
+constexpr variant<Ts...>& as_variant_(variant<Ts...>& v) {
+    return v;
+}
+template <typename... Ts>
+constexpr const variant<Ts...>& as_variant_(const variant<Ts...>& v) {
+    return v;
+}
+template <typename... Ts>
+constexpr variant<Ts...>&& as_variant_(variant<Ts...>&& v) {
+    return std::move(v);
+}
+/// V is, or is derived from, a variant.
+template <typename V>
+concept visitable_ = requires(V&& v) { as_variant_(std::forward<V>(v)); };
+/// The variant type of V, with the const and the reference of V.
+template <typename V>
+using as_variant_t_ = decltype(as_variant_(declval_<V>()));
+
+// For the visit of several variants their indexes make one number,
+// written in a mixed base: the first variant's index is the most
+// significant digit, the last one's the least. Digit k of 'flat', for
+// variants with 'sizes' alternatives.
+template <size_t N>
+constexpr size_t alternative_digit_(size_t flat, size_t k, const array<size_t, N>& sizes) {
+    for (size_t j = N; j > k + 1; j -= 1) {
+        flat /= sizes.unchecked(j - 1);
+    }
+    return flat % sizes.unchecked(k);
+}
+
+// The function with_index_ calls for visit: f with the alternatives that
+// value I of the indexes stands for. R is the type of the result; Exact
+// says that each call must give exactly R, as std::visit without an R
+// requires (C++ [variant.visit]/5).
+template <typename R, bool Exact, typename F, typename... Vs>
+struct visit_call_ {
+    static constexpr array<size_t, sizeof...(Vs)> sizes{
+        variant_size<remove_cvref_t<as_variant_t_<Vs>>>::value...};
+
+    remove_reference_t<F>* f;
+    remove_reference_t<Vs>*... vs;
+
+    template <size_t I>
+    constexpr R operator()(index_constant_<I> flat) const {
+        return call_(flat, index_sequence_for<Vs...>{});
+    }
+    template <size_t I, size_t... Ks>
+    constexpr R call_(index_constant_<I> flat, index_sequence<Ks...> positions) const {
+        if constexpr (Exact && !std::same_as<decltype(std::forward<F>(*f)(
+                                     variant_access_::get<alternative_digit_(I, Ks, sizes)>(
+                                         as_variant_(std::forward<Vs>(*vs)))...)), R>) {
+            static_assert(!Exact, "std::visit: every call of the function has to return the same type, or write std::visit<R> for an R they all convert to");
+            // Only the assertion is reported, not a return of the wrong type.
+            std::panic(c"std::visit");
+        } else if constexpr (std::same_as<R, void>) {
+            std::forward<F>(*f)(variant_access_::get<alternative_digit_(I, Ks, sizes)>(
+                as_variant_(std::forward<Vs>(*vs)))...);
+        } else {
+            return std::forward<F>(*f)(variant_access_::get<alternative_digit_(I, Ks, sizes)>(
+                as_variant_(std::forward<Vs>(*vs)))...);
+        }
+    }
+};
+
+/// What f returns for the first alternatives of each of Vs.
+template <typename F, typename... Vs>
+using visit_result_ = decltype(declval_<F>()(
+    variant_access_::get<0>(as_variant_(declval_<Vs>()))...));
+
+// The indexes of vs as one number (see alternative_digit_).
+template <typename... Vs>
+constexpr size_t flat_index_(const Vs&... vs) {
+    size_t flat = 0;
+    ((flat = flat * variant_size<remove_cvref_t<as_variant_t_<const Vs&>>>::value +
+             as_variant_(vs).index()), ...);
+    return flat;
+}
+
+/// f called with the values the variants hold: one call, of the
+/// overload of f for those alternatives. Every call has to return the
+/// same type. "std::visit(f, a, b)" with a of 3 alternatives and b of 4
+/// can make any of 12 calls; which one is chosen as with_index_ does.
+export template <typename F, typename... Vs>
+    requires (visitable_<Vs> && ...)
+constexpr visit_result_<F, Vs...> visit(F&& f, Vs&&... vs) {
+    constexpr size_t calls = (variant_size<remove_cvref_t<as_variant_t_<Vs>>>::value * ... * 1);
+    visit_call_<visit_result_<F, Vs...>, true, F, Vs...> call{&f, &vs...};
+    return with_index_<visit_result_<F, Vs...>, calls>(flat_index_(vs...), call);
+}
+/// The same with the result of each call converted to R; when R is void
+/// the results are dropped.
+export template <typename R, typename F, typename... Vs>
+    requires (visitable_<Vs> && ...)
+constexpr R visit(F&& f, Vs&&... vs) {
+    constexpr size_t calls = (variant_size<remove_cvref_t<as_variant_t_<Vs>>>::value * ... * 1);
+    visit_call_<R, false, F, Vs...> call{&f, &vs...};
+    return with_index_<R, calls>(flat_index_(vs...), call);
+}
+
+/// hash of the alternative's value, mixed with the index: a variant of
+/// int32_t and int64_t holding 0 hashes differently as each.
+template <typename T>
+concept hashable_ = requires(const T& value) { hash<T>{}(value); };
+export template <typename... Ts>
+struct hash<variant<Ts...>> {
+    size_t operator()(const variant<Ts...>& v) const
+        requires (hashable_<Ts> && ...) {
+        return hash_combine(v.index(), std::visit([](const auto& value) {
+            return hash<remove_cvref_t<decltype(value)>>{}(value);
+        }, v));
+    }
+};
+export template <>
+struct hash<monostate> {
+    size_t operator()(const monostate&) const { return 0x6d6f6e6f; }
+};

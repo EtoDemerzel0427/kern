@@ -2396,9 +2396,9 @@ QualType Sema::checkCall(CallExpr *E) {
     Site.ObjectRange = Qualified->getRange();
     if (!collectMemberCandidates(
             R, Qualified->getName(),
-            TemplateCall({}, Qualified->getNameLoc(), Qualified->getRange(), E,
-                         argsOf(E)),
-            /*HasTemplateArgs=*/false, Candidates, Site))
+            TemplateCall(Qualified->getTemplateArgs(), Qualified->getNameLoc(),
+                         Qualified->getRange(), E, argsOf(E)),
+            Qualified->hasTemplateArgs(), Candidates, Site))
       return {};
     if (hasThisOf(R)) {
       Site.HasObject = Site.ImplicitThis = true;
@@ -3661,9 +3661,13 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       Rank.push_back(conversionRank(Args[First + I], Param));
       Ok = Rank.back() >= 0;
       Misfit = I;
-      Ref.push_back(Rank.back() < 2 || !Param->isReference()
-                        ? 0
-                        : Param->isRValueReference() ? 1 : 2);
+      // A "T&" here binds to a base of an lvalue: against a "const B&"
+      // it is the better fit, as for a T itself (C++ [over.ics.rank]
+      // 3.2.6). It never competes with a "T&&", which takes rvalues.
+      Ref.push_back(Rank.back() < 2 || !Param->isReference() ? 0
+                    : Param->isRValueReference() || !Param->getReferent().isConst()
+                        ? 1
+                        : 2);
     }
     // The object a member function is called on counts as an argument:
     // on an object that is not const, the non-const overload fits better.
@@ -3718,14 +3722,15 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       bool NeverWorse = true, OnceBetter = false;
       for (size_t K = 0; K != Ranks[I].size(); ++K) {
         int Mine = Ranks[I][K], Other = Ranks[J][K];
-        if (Mine == Other && Refs[I][K] && Refs[J][K]) {
-          Mine = Refs[I][K];
-          Other = Refs[J][K];
-        }
-        // To the nearer base: f(Circle&) over f(Shape&) for a Square.
-        if (Mine == Other && Ups[I][K] && Ups[J][K]) {
+        // To the nearer base: f(Circle&) over f(Shape&) for a Square. This
+        // comes before what the references are (C++ [over.ics.rank]/4.4
+        // before 3.2.3 and 3.2.6): f(const Circle&) over f(Shape&&).
+        if (Mine == Other && Ups[I][K] && Ups[J][K] && Ups[I][K] != Ups[J][K]) {
           Mine = Ups[I][K];
           Other = Ups[J][K];
+        } else if (Mine == Other && Refs[I][K] && Refs[J][K]) {
+          Mine = Refs[I][K];
+          Other = Refs[J][K];
         }
         NeverWorse &= Mine <= Other;
         OnceBetter |= Mine < Other;
@@ -3790,7 +3795,6 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
   llvm::SmallVector<TemplateDecl *, 2> MemberTemplates;
   if (R)
     memberOverloads(memberScope(R, Name), Name, nullptr, &MemberTemplates);
-  const bool HasMemberTemplate = !MemberTemplates.empty();
   // The non-member ones are found through the operands, not through the
   // module the expression is written in: an operator function is written
   // in the module of a class that its parameters are made of, so those
@@ -3961,6 +3965,14 @@ QualType Sema::setCallResult(Expr *E, const FunctionDecl *F) {
   if (!requireReturnType(const_cast<FunctionDecl *>(F), E->getLoc(),
                          E->getRange()))
     return {};
+  // The function is used where the call is, as clang says (spec §10):
+  // the member name of "o.f()", the '(' of "o()", the start of the rest.
+  // The arguments were checked after that place.
+  if (auto *Call = dyn_cast<CallExpr>(E)) {
+    QualType CalleeTy = typeOf(ignoreParens(Call->getCallee()));
+    UseLoc = Call->getSiteLoc(F->getOperatorSpelling() == "()" && CalleeTy &&
+                              CalleeTy->isRecord());
+  }
   markUsed(F);
   // A call to a function returning "T&" names the object referred to.
   QualType Ret = F->getReturnType();

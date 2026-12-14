@@ -31,12 +31,12 @@ int32_t main() {
     a.doubled();
     a.reset();
     // CHECK: template-bodies.kn:16:28: error: cannot assign a value of type 'nullptr_t' to an object of type 'int32_t'
-    // CHECK: template-bodies.kn:[[@LINE-2]]:5: note: 'Box<int32_t>::reset' is used here
+    // CHECK: template-bodies.kn:[[@LINE-2]]:7: note: 'Box<int32_t>::reset' is used here
 
     Box<S> b;
     b.doubled();
     // CHECK: template-bodies.kn:15:38: error: operator '+' cannot be applied to 'S' and 'S': no 'operator+' is declared for them
-    // CHECK: template-bodies.kn:[[@LINE-2]]:5: note: 'Box<S>::doubled' is used here
+    // CHECK: template-bodies.kn:[[@LINE-2]]:7: note: 'Box<S>::doubled' is used here
 
     twice(3);
     S s;

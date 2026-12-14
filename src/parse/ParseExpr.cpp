@@ -138,7 +138,28 @@ static std::optional<BuiltinTypeKind> getCastableBuiltin(tok::TokenKind Kind) {
   return BK;
 }
 
-Expr *Parser::parseExpression() { return parseAssignment(); }
+Expr *Parser::parseExpression() {
+  llvm::SaveAndRestore<bool> Nested(GreaterEndsValue, false);
+  return parseAssignment();
+}
+
+Expr *Parser::parseTemplateValue() {
+  llvm::SaveAndRestore<bool> Ends(GreaterEndsValue, true);
+  Expr *Cond = parseBinary(LowestBinaryPrec);
+  if (!Cond || cur().isNot(tok::question))
+    return Cond;
+  // "N > 0 ? 1 : 2" is not one, but "N != 0 ? 1 : 2" is: a '?:' is a
+  // constant expression, assignment is not.
+  llvm::SMLoc Start = Cond->getRange().Start;
+  consume();
+  Expr *Then = parseTemplateValue();
+  if (!Then || !expect(tok::colon, "in conditional expression"))
+    return nullptr;
+  Expr *Else = parseTemplateValue();
+  if (!Else)
+    return nullptr;
+  return Ctx.create<ConditionalExpr>(Cond, Then, Else, rangeFrom(Start));
+}
 
 // Assignment and ?: are right-associative and share the lowest precedence.
 // As in C++, "a ? b : c = d" parses as "a ? b : (c = d)".
@@ -189,6 +210,9 @@ Expr *Parser::parseBinary(unsigned MinPrec) {
   while (true) {
     std::optional<BinaryOpInfo> Info = getBinaryOpInfo(cur().getKind());
     if (!Info || Info->Prec < MinPrec)
+      return LHS;
+    if (GreaterEndsValue &&
+        cur().isOneOf(tok::greater, tok::greatergreater, tok::greaterequal))
       return LHS;
     // "(args + ...)": the operator belongs to the fold.
     if (peek().is(tok::ellipsis))
@@ -535,8 +559,19 @@ Expr *Parser::parseEnumerator(TypeRepr *Type, llvm::SMLoc Start) {
     return nullptr;
   }
   Token Name = consume();
-  return Ctx.create<EnumeratorExpr>(Type, Name.getText(), Name.getLocation(),
-                                    rangeFrom(Start));
+  // "Box::make<int32_t>(x)": '<' after the name of a member function
+  // template starts its arguments.
+  llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
+  bool HasTemplateArgs =
+      cur().is(tok::less) && isMemberTemplateName(Name.getText()) &&
+      templateArgsLength(0) != 0 && peek(templateArgsLength(0)).is(tok::l_paren);
+  if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
+    return nullptr;
+  auto *E = Ctx.create<EnumeratorExpr>(Type, Name.getText(),
+                                       Name.getLocation(), rangeFrom(Start));
+  if (HasTemplateArgs)
+    E->setTemplateArgs(Ctx.copyArray<TypeRepr *>(TemplateArgs));
+  return E;
 }
 
 // type-trait:
@@ -799,6 +834,9 @@ Expr *Parser::parseBuiltinCall(llvm::SMLoc Start) {
 
 Expr *Parser::parsePrimary() {
   llvm::SMLoc Start = cur().getLocation();
+  // What a primary expression has inside it, "(a > b)", "[&] { ... }",
+  // "{a > b}", is nested: '>' is an operator there.
+  llvm::SaveAndRestore<bool> Nested(GreaterEndsValue, false);
 
   switch (cur().getKind()) {
   case tok::integer_literal: {
@@ -904,6 +942,22 @@ Expr *Parser::parsePrimary() {
     if (isTypeName(cur())) {
       // A class name in an expression starts a value of that class.
       llvm::StringRef TypeName = consume().getText();
+      // "Ts...[I]{}", "Ts...[I](x)": a value of one element of a pack of
+      // types, as in C++26.
+      if (cur().is(tok::ellipsis) && peek().is(tok::l_square) &&
+          llvm::is_contained(PackNames, TypeName)) {
+        if (!PackUses.empty() && !PackUses.back().Candidate &&
+            PackUses.back().Name == TypeName)
+          PackUses.pop_back();
+        consume();
+        consume();
+        Expr *Index = parseExpression();
+        if (!Index || !expect(tok::r_square, "to close the index of the pack"))
+          return nullptr;
+        TypeRepr *Type = Ctx.create<PackIndexTypeRepr>(
+            TypeName, /*IsConst=*/false, Index, rangeFrom(Start));
+        return parseValueOfType(Type, Start, TypeName + "...[...]");
+      }
       // "vector<int32_t>{}"
       llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
       bool HasTemplateArgs =
@@ -1042,10 +1096,17 @@ Expr *Parser::parsePrimary() {
   case tok::l_paren: {
     // "(int32_t)x" is a C-style cast, which Kern does not have (spec §4.3).
     // "(int32_t(x))" is fine: parentheses around a functional cast.
-    bool IsCStyleCast =
-        peek().is(tok::kw_const) ||
-        ((getCastableBuiltin(peek().getKind()) || isTypeName(peek())) &&
-         peek(2).isNot(tok::l_paren) && peek(2).isNot(tok::l_brace));
+    // It is one when the type is all there is before the ')':
+    // "(Box<T>{})", "(sz<T>::value * ... * 1)" and "(T::k + 1)" start
+    // with a type, but are values.
+    bool IsCStyleCast = peek().is(tok::kw_const);
+    if (!IsCStyleCast &&
+        (getCastableBuiltin(peek().getKind()) || isTypeName(peek()))) {
+      unsigned End = 1 + std::max(1u, typeNameLength(1));
+      while (peek(End).isOneOf(tok::star, tok::amp, tok::ampamp, tok::kw_const))
+        ++End;
+      IsCStyleCast = peek(End).is(tok::r_paren);
+    }
     if (IsCStyleCast) {
       errorAtCur("C-style casts are not part of Kern; write "
                  "'static_cast<T>(x)' or 'T(x)'");

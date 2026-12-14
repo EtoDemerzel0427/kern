@@ -1,0 +1,9 @@
+import std;
+import a;
+import b;
+
+int32_t main() {
+    std::println("{} {} {} {} {}", b::area(a::make(0)), b::area(a::make(1)), b::area(a::make(2)),
+                 a::make(2).index(), b::alternatives());
+    return 0;
+}

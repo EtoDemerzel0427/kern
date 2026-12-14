@@ -6,6 +6,7 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/ProgramStack.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
@@ -16,7 +17,22 @@ using llvm::cast;
 using llvm::dyn_cast;
 using llvm::isa;
 
-Sema::Sema(ASTContext &Ctx, DiagnosticEngine &Diags) : Ctx(Ctx), Diags(Diags) {}
+Sema::Sema(ASTContext &Ctx, DiagnosticEngine &Diags)
+    : Ctx(Ctx), Diags(Diags), StackStart(llvm::getStackPointer()) {}
+
+bool Sema::needsNewStack() const {
+  uintptr_t SP = llvm::getStackPointer();
+  return (SP < StackStart ? StackStart - SP : SP - StackStart) > StackRoom;
+}
+
+void Sema::onNewStack(llvm::function_ref<void()> Fn) {
+  llvm::SaveAndRestore<uintptr_t> Start(StackStart);
+  llvm::SaveAndRestore<size_t> Room(StackRoom, NewStackSize - (1u << 20));
+  llvm::runOnNewStack(NewStackSize, [&] {
+    StackStart = llvm::getStackPointer();
+    Fn();
+  });
+}
 
 void Sema::error(llvm::SMLoc Loc, const llvm::Twine &Msg,
                  llvm::ArrayRef<llvm::SMRange> Ranges) {
@@ -5549,8 +5565,9 @@ void Sema::checkStmt(Stmt *S) {
     if (const auto *Ref = dyn_cast<DeclRefExpr>(Named)) {
       const Decl *D = declOf(Ref);
       QualType Ty;
-      // A static one lives on.
-      if (const auto *V = dyn_cast<VarDecl>(D); V && !V->isStaticLocal())
+      // A static one lives on, and so does one outside every function.
+      if (const auto *V = dyn_cast<VarDecl>(D);
+          V && !V->isStaticLocal() && !V->isGlobal())
         Ty = Body->typeOf(V);
       else if (const auto *P = dyn_cast<ParamDecl>(D))
         Ty = P->getType();

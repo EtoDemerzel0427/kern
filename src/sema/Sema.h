@@ -405,6 +405,16 @@ private:
                                      const RecordDecl *Declaring);
   /// Checks the using-declarations of R and finds their bases.
   void resolveUsings(RecordDecl *R);
+
+  /// Instantiation can go 512 levels deep (MaxInstantiationDepth), and a
+  /// level takes more of the stack than a thread has for that. When more
+  /// than StackRoom bytes are in use since StackStart, the next level
+  /// runs on a new stack of NewStackSize bytes, as Interp::call does.
+  bool needsNewStack() const;
+  void onNewStack(llvm::function_ref<void()> Fn);
+  uintptr_t StackStart;
+  size_t StackRoom = size_t(1) << 20;
+  static constexpr unsigned NewStackSize = 8u << 20;
   /// Resolves the signature and enters the function into namespace scope,
   /// so that bodies can call functions declared later in the file
   /// (spec §2: declaration order does not matter).
@@ -1472,6 +1482,12 @@ private:
   /// Classes made from templates before the functions of the module were
   /// declared, whose aliases are resolved then.
   std::vector<RecordDecl *> AwaitingAliases;
+  /// While a member alias of a class made from a template is resolved:
+  /// a class it names is only named, as in C++, where that does not
+  /// instantiate it, so its own aliases are not resolved with it. Else
+  /// "using doubled = seq<Is..., (N + Is)...>;" inside seq would make
+  /// seq of twice the length, then of four times, and so on.
+  bool NamedByMemberAlias = false;
   /// Whether every function of the module has been declared. A constraint
   /// asks whether expressions are valid, which depends on the functions
   /// there are, so none is checked before. The classes that were made

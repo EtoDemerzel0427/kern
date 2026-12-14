@@ -1,0 +1,28 @@
+// A std::variant made in one module and visited in another (spec §4.5,
+// §8.3): adding an alternative changes the class, so the module that
+// visits it is compiled again with one more call; a change to a body only
+// compiles that module.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/std-variant/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling a
+// COLD-DAG:  compiling b
+// COLD-DAG:  compiling (root)
+// FIRST:     3 2 4 1 2
+
+// RUN: cp %S/Inputs/std-variant/edits/a-square.kn %t/src/a/a.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=ALT
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// ALT-DAG:   compiling a
+// ALT-DAG:   compiling b
+// ALT-DAG:   compiling (root)
+// SECOND:    3 2 9 2 3
+
+// RUN: cp %S/Inputs/std-variant/edits/a-body.kn %t/src/a/a.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// BODY-DAG:  compiling a
+// BODY-DAG:  up to date b
+// BODY-DAG:  up to date (root)
+// THIRD:     12 2 9 2 3

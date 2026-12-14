@@ -40,8 +40,14 @@ static size_t endOfTemplateParams(llvm::ArrayRef<Token> Tokens, size_t Open) {
   int Angles = 0;
   unsigned Parens = 0;
   size_t I = Open;
+  // The value parameters declared so far, "size_t N": after one, '<' is
+  // less-than, as in "bool B = N < 4".
+  llvm::SmallVector<llvm::StringRef, 4> Values;
   for (; I + 1 < Tokens.size(); ++I) {
     const Token &Tok = Tokens[I];
+    if (Tok.is(tok::identifier) && I > Open && Angles == 1 &&
+        getBuiltinTypeKind(Tokens[I - 1].getKind()))
+      Values.push_back(Tok.getText());
     if (Tok.isOneOf(tok::l_paren, tok::l_square))
       ++Parens;
     else if (Tok.isOneOf(tok::r_paren, tok::r_square) && Parens != 0)
@@ -50,6 +56,11 @@ static size_t endOfTemplateParams(llvm::ArrayRef<Token> Tokens, size_t Open) {
       continue;
     else if (Tok.isOneOf(tok::semi, tok::l_brace, tok::eof))
       break; // not a parameter list; the parser reports it
+    else if (Tok.is(tok::less) && I > Open &&
+             (Tokens[I - 1].isOneOf(tok::integer_literal, tok::r_paren) ||
+              (Tokens[I - 1].is(tok::identifier) &&
+               llvm::is_contained(Values, Tokens[I - 1].getText()))))
+      continue;
     else if (Tok.is(tok::less))
       ++Angles;
     else if (Tok.is(tok::greater))
@@ -483,9 +494,10 @@ bool Parser::isMemberTemplateName(llvm::StringRef Name) const {
 unsigned Parser::templateArgsLength(unsigned Offset) const {
   if (peek(Offset).isNot(tok::less))
     return 0;
-  // Only what can be part of a type, or of a value written without
-  // comparisons and shifts, may stand between the brackets. Inside
-  // parentheses a value can be any expression.
+  // Only what can be part of a type, or of a value up to the first '>',
+  // may stand between the brackets. Inside parentheses a value can be
+  // any expression. A '<' opens arguments after the name of a template,
+  // and is less-than after anything else: "Box<N < 4>".
   int Depth = 0;
   unsigned Parens = 0;
   for (unsigned I = Offset;; ++I) {
@@ -501,7 +513,8 @@ unsigned Parser::templateArgsLength(unsigned Offset) const {
       continue;
     }
     if (Tok.is(tok::less))
-      ++Depth;
+      Depth += I == Offset || (peek(I - 1).is(tok::identifier) &&
+                               isMemberTemplateName(peek(I - 1).getText()));
     else if (Tok.is(tok::greater))
       --Depth;
     else if (Tok.is(tok::greatergreater))
@@ -513,6 +526,10 @@ unsigned Parser::templateArgsLength(unsigned Offset) const {
                           tok::kw_true, tok::kw_false, tok::plus, tok::minus,
                           tok::slash, tok::percent, tok::kw_sizeof,
                           tok::kw_alignof) &&
+             !Tok.isOneOf(tok::equalequal, tok::exclaimequal, tok::exclaim,
+                          tok::pipepipe, tok::pipe, tok::caret, tok::tilde,
+                          tok::lessequal, tok::lessless, tok::question,
+                          tok::colon, tok::period) &&
              !getBuiltinTypeKind(Tok.getKind()))
       return 0;
     if (Depth <= 0)
@@ -536,8 +553,9 @@ bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
   if (cur().is(tok::greater))
     return consumeTemplateClose("to close the template arguments");
   do {
-    // What does not start a type is a value. It ends at the first '>',
-    // so a comparison or a shift has to be put in parentheses. A type
+    // What does not start a type is a value. It ends at the first '>'
+    // (or '>>', '>='), as in C++: "N > 0" has to be put in parentheses,
+    // "N % 2 == 1" and "A && B" do not. A type
     // followed by "::" or "(" is a value too: "Color::Red", a name of an
     // enum, and "Color(2)", a conversion.
     size_t Mark = PackUses.size();
@@ -573,7 +591,7 @@ TypeRepr *Parser::parseTemplateArg() {
     return Type;
   }
   llvm::SMLoc Start = cur().getLocation();
-  Expr *Value = parseBinary(/*MinPrec=*/10); // '+' and tighter
+  Expr *Value = parseTemplateValue();
   return Value ? Ctx.create<ValueTypeRepr>(Value, rangeFrom(Start)) : nullptr;
 }
 
@@ -715,6 +733,19 @@ unsigned Parser::typeNameLength(unsigned Offset) const {
   if (Length == 0)
     return 0;
   Length += First;
+  // "Ts...[I]": a type picked from a pack by index.
+  if (Length == First + 1 && peek(Length).is(tok::ellipsis) &&
+      peek(Length + 1).is(tok::l_square)) {
+    unsigned Depth = 0;
+    for (unsigned I = Length + 1;; ++I) {
+      if (peek(I).isOneOf(tok::eof, tok::semi, tok::l_brace, tok::r_brace))
+        return 0;
+      if (peek(I).is(tok::l_square))
+        ++Depth;
+      else if (peek(I).is(tok::r_square) && --Depth == 0)
+        return I + 1 - Offset;
+    }
+  }
   // "vector<int32_t>": the arguments belong to the name.
   if (peek(Length).is(tok::less) && isTemplateName(Qualifier, Name))
     Length += templateArgsLength(Length);
@@ -2672,8 +2703,12 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       }
       Token Name = consume();
       if (cur().is(tok::l_paren)) {
-        error(Start, "'constinit' is for variables; a function cannot be "
-                     "'constinit'");
+        if (IsConstinit)
+          error(Start, "'constinit' is for variables; a function cannot be "
+                       "'constinit'");
+        else
+          errorAtCur("expected '=' or '{' after the name of a constant; a "
+                     "member function cannot be read here");
         return nullptr;
       }
       rejectConstevalVariable();

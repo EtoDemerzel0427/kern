@@ -1,0 +1,250 @@
+// std::variant and std::visit (spec §4.5): the alternative a value
+// chooses, in-place construction, emplace, copying, moving and assigning
+// between alternatives with the destructors that run, get, get_if,
+// holds_alternative, == and <=>, swap, hash, visit of one variant and of
+// several, through the switch (up to 16 calls) and through the table
+// (more), visit<R>, the member visit, visiting a class derived from a
+// variant, and all of it while compiling too. The output is the same as
+// the C++ program made from this file with libc++ and libstdc++ (the
+// lines marked "Kern only" are left out there).
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      0 0 7
+// CHECK-NEXT: 1 2.5
+// CHECK-NEXT: 2 abc
+// CHECK-NEXT: 1 xxx 1 hi
+// CHECK-NEXT: 0 9 true false
+// CHECK-NEXT: live 2
+// CHECK-NEXT: live 2 made 4 gone 2
+// CHECK-NEXT: live 0 made 4 gone 4
+// CHECK-NEXT: 1 true false 7
+// CHECK-NEXT: null 3.5 null
+// CHECK-NEXT: true false true true false
+// CHECK-NEXT: less less greater unordered
+// CHECK-NEXT: 1 x 0 4
+// CHECK-NEXT: int 3 | double 1.5 | string hey
+// CHECK-NEXT: 6 hey!
+// CHECK-NEXT: i+d=5.5 s+i=hey3 d+d=3.0
+// CHECK-NEXT: 3 2 1 6
+// CHECK-NEXT: 17 289 19 20
+// CHECK-NEXT: 10 int
+// CHECK-NEXT: moved: 5 0
+// CHECK-NEXT: derived 8
+// CHECK-NEXT: true true
+// CHECK-NEXT: 16 4 true false
+
+import std;
+
+// The alternative a value goes to, as in C++20 (P0608): no conversion
+// that loses information.
+static_assert(std::variant<int64_t, double>{5}.index() == 0);
+static_assert(std::variant<float, double>{1.0}.index() == 1);
+static_assert(std::variant<std::string, bool>{"abc"}.index() == 0);
+// Kern only: the index takes one byte, as in libstdc++; libc++ on macOS
+// keeps a 4-byte index for its ABI, and is 8 bytes here.
+static_assert(sizeof(std::variant<char, uint8_t>) == 2);
+
+// How many objects of Tracked there are, and have been.
+constinit int32_t live = 0;
+constinit int32_t made = 0;
+constinit int32_t gone = 0;
+struct Tracked {
+    int32_t id;
+    Tracked(int32_t i) : id{i} { live += 1; made += 1; }
+    Tracked(const Tracked& o) : id{o.id} { live += 1; made += 1; }
+    Tracked(Tracked&& o) : id{o.id} { live += 1; made += 1; }
+    Tracked& operator=(const Tracked& o) { id = o.id; return *this; }
+    Tracked& operator=(Tracked&& o) { id = o.id; return *this; }
+    ~Tracked() { live -= 1; gone += 1; }
+};
+
+template <typename... Fs>
+struct overloaded : Fs... {
+    using Fs::operator()...;
+};
+
+// Seventeen types: visiting one of these goes through the table.
+template <size_t K>
+struct Tag {
+    int64_t v;
+};
+template <size_t... Ks>
+std::variant<Tag<Ks>...> make_wide(std::index_sequence<Ks...>);
+using Wide = decltype(make_wide(std::make_index_sequence<17>{}));
+
+struct Derived : std::variant<int32_t, double> {
+    int32_t extra;
+};
+
+// While compiling: a string alternative, assignment between
+// alternatives, visit through the switch and through the table.
+constexpr size_t compile_time() {
+    std::variant<int32_t, std::string> v = std::string{"abcd"};
+    size_t n = std::visit([](const auto& x) -> size_t {
+        if constexpr (std::same_as<std::remove_cvref_t<decltype(x)>, std::string>) {
+            return x.size();
+        } else {
+            return size_t(x);
+        }
+    }, v);
+    v = 10;
+    n += size_t(std::get<0>(v));
+    Wide w{std::in_place_index_t<16>{}, 100};
+    n += size_t(std::visit([](auto t) { return t.v; }, w));
+    return n;
+}
+static_assert(compile_time() == 114);
+static_assert(std::variant<int32_t, char>{'c'} < std::variant<int32_t, char>{1} == false);
+static_assert(std::holds_alternative<char>(std::variant<int32_t, char>{'c'}));
+
+int32_t main() {
+    // The constructor picks the alternative.
+    std::variant<int32_t, double, std::string> a;
+    std::variant<std::monostate, int32_t> m;
+    std::variant<int64_t, std::string> b = int64_t(7);
+    std::println("{} {} {}", a.index(), m.index(), std::get<int64_t>(b));
+    a = 2.5;
+    std::println("{} {}", a.index(), std::get<1>(a));
+    a = std::string{"abc"};
+    std::println("{} {}", a.index(), std::get<std::string>(a));
+
+    // In place, and emplace.
+    std::variant<int32_t, std::string> c{std::in_place_index_t<1>{}, size_t(3), 'x'};
+    std::variant<int32_t, std::string> d{std::in_place_type_t<std::string>{}, "hi"};
+    std::string& s = d.emplace<1>("hi");
+    std::println("{} {} {} {}", c.index(), std::get<1>(c), d.index(), s);
+    int32_t& k = c.emplace<int32_t>(9);
+    std::println("{} {} {} {}", c.index(), k, std::holds_alternative<int32_t>(c),
+                 c.valueless_by_exception());
+
+    // Which constructors and destructors run.
+    {
+        std::variant<int32_t, Tracked> t{std::in_place_index_t<1>{}, 1};
+        std::variant<int32_t, Tracked> u = t; // copy: a second Tracked
+        std::println("live {}", live);
+        u = 5;     // the Tracked in u is destroyed
+        t = u;     // so is the one in t
+        u = t;     // int to int: nothing made or destroyed
+        u.emplace<1>(2);
+        t = std::move(u); // int to Tracked: made by moving
+        std::println("live {} made {} gone {}", live, made, gone);
+    }
+    std::println("live {} made {} gone {}", live, made, gone);
+
+    // get_if, holds_alternative.
+    std::variant<int32_t, double> e = 3.5;
+    std::variant<int32_t, double>* none = nullptr;
+    std::println("{} {} {} {}", e.index(), std::holds_alternative<double>(e),
+                 std::holds_alternative<int32_t>(e), std::get<double>(e) * 2.0);
+    double* pd = std::get_if<double>(&e);
+    std::println("{} {} {}", std::get_if<0>(&e) == nullptr ? "null" : "int", *pd,
+                 std::get_if<1>(none) == nullptr ? "null" : "value");
+
+    // Comparisons: by the index first, then by the value.
+    std::variant<int32_t, double> f1 = 1;
+    std::variant<int32_t, double> f2 = 1;
+    std::variant<int32_t, double> g = 0.5;
+    std::variant<int32_t, double> nan = 0.0 / 0.0;
+    std::println("{} {} {} {} {}", f1 == f2, f1 == g, f1 != g, f1 < g, g < f1);
+    auto name = [](std::partial_ordering o) {
+        return o == std::partial_ordering::less      ? "less"
+               : o == std::partial_ordering::greater ? "greater"
+               : o == std::partial_ordering::equivalent ? "equivalent"
+                                                       : "unordered";
+    };
+    std::variant<int32_t, double> f3 = 2;
+    std::println("{} {} {} {}", name(f1 <=> g), name(f1 <=> f3), name(g <=> f3), name(nan <=> nan));
+
+    // swap, of the same and of different alternatives.
+    std::variant<int32_t, std::string> p = 1;
+    std::variant<int32_t, std::string> q = std::string{"x"};
+    p.swap(q);
+    std::variant<int32_t, std::string> r = 0;
+    std::variant<int32_t, std::string> r2 = 4;
+    std::swap(r, r2);
+    std::println("{} {} {} {}", p.index(), std::get<1>(p), q.index(), std::get<0>(r));
+
+    // visit with overloaded lambdas, one call per alternative.
+    auto show = overloaded{
+        [](int32_t x) { return std::format("int {}", x); },
+        [](double x) { return std::format("double {}", x); },
+        [](const std::string& x) { return std::format("string {}", x); },
+    };
+    std::variant<int32_t, double, std::string> v1 = 3;
+    std::variant<int32_t, double, std::string> v2 = 1.5;
+    std::variant<int32_t, double, std::string> v3 = std::string{"hey"};
+    std::println("{} | {} | {}", std::visit(show, v1), std::visit(show, v2), std::visit(show, v3));
+    // The function gets the alternative itself and can change it.
+    std::visit([](auto& x) { x += x; }, v1);
+    std::visit(overloaded{[](std::string& x) { x += "!"; }, [](auto&) {}}, v3);
+    std::println("{} {}", std::get<0>(v1), std::get<2>(v3));
+
+    // Several variants: one call for the pair of alternatives they hold.
+    auto add = overloaded{
+        [](int32_t x, double y) { return std::format("i+d={}", double(x) + y); },
+        [](const std::string& x, int32_t y) { return std::format("s+i={}{}", x, y); },
+        [](double x, double y) { return std::format("d+d={:.1f}", x + y); },
+        [](const auto&, const auto&) { return std::string{"other"}; },
+    };
+    std::variant<int32_t, double, std::string> w1 = 4;
+    std::variant<int32_t, double> w2 = 1.5;
+    std::variant<int32_t, double> w4 = 3;
+    std::variant<double, int32_t> w5 = 1.5;
+    std::println("{} {} {}", std::visit(add, w1, w2),
+                 std::visit(add, std::variant<std::string, int32_t>{std::string{"hey"}}, w4),
+                 std::visit(add, w5, w2));
+    // visit<R> converts each result; the indexes of three variants.
+    int64_t three = std::visit<int64_t>([](auto x, auto y, auto z) { return int64_t(x) * 100 + int64_t(y) * 10 + int64_t(z); },
+                                        std::variant<int32_t, int16_t>{int16_t(3)},
+                                        std::variant<int64_t, int32_t>{2},
+                                        std::variant<int32_t, int8_t>{int8_t(1)});
+    std::println("{} {} {} {}", three / 100, three / 10 % 10, three % 10,
+                 std::visit<int64_t>([](auto x) { return x; }, std::variant<int32_t, int16_t>{6}));
+
+    // Through the table: 17 alternatives, and 5 by 5 = 25 calls.
+    Wide wide{std::in_place_index_t<16>{}, 1};
+    int64_t from_table = std::visit([](auto t) { return t.v * 17; }, wide);
+    std::variant<int32_t, int64_t, int16_t, int8_t, uint8_t> x5 = int8_t(17);
+    std::variant<int32_t, int64_t, int16_t, int8_t, uint8_t> y5 = uint8_t(2);
+    std::println("{} {} {} {}", from_table,
+                 std::visit([](auto x, auto y) { return int64_t(x) * int64_t(x); }, x5, y5),
+                 std::visit([](auto x, auto y) { return int64_t(x) + int64_t(y); }, x5, y5),
+                 std::visit([](auto x, auto y) { return int64_t(x) + int64_t(y) + 1; }, x5, y5) + 0);
+
+    // The member visit (C++26), and a reference as the result.
+    std::variant<int32_t, std::string> mv = 10;
+    int32_t& got = mv.visit(overloaded{[](int32_t& x) -> int32_t& { return x; },
+                                       [](std::string&) -> int32_t& { return live; }});
+    std::println("{} {}", got, mv.visit<std::string>([](const auto&) { return "int"; }));
+
+    // An rvalue variant gives the function rvalues: the string moves out.
+    std::variant<int32_t, std::string> owner = std::string{"hello"};
+    std::string taken = std::visit([](auto&& x) -> std::string {
+        if constexpr (std::same_as<std::remove_cvref_t<decltype(x)>, std::string>) {
+            return std::move(x);
+        } else {
+            return "";
+        }
+    }, std::move(owner));
+    std::println("moved: {} {}", taken.size(), std::get<1>(owner).size());
+
+    // A class derived from a variant is visited as that variant (C++23).
+    Derived der{};
+    der = Derived{std::variant<int32_t, double>{8}, 0};
+    std::println("derived {}", std::visit([](auto x) { return int32_t(x); }, der));
+
+    // hash: the index takes part.
+    std::variant<int32_t, int64_t> h1 = 0;
+    std::variant<int32_t, int64_t> h2 = int64_t(0);
+    std::variant<int32_t, int64_t> h3 = 0;
+    std::println("{} {}", std::hash<std::variant<int32_t, int64_t>>{}(h1) != std::hash<std::variant<int32_t, int64_t>>{}(h2),
+                 std::hash<std::variant<int32_t, int64_t>>{}(h1) == std::hash<std::variant<int32_t, int64_t>>{}(h3));
+
+    // The size: the largest alternative and an index of one byte; plain
+    // bytes when every alternative is.
+    std::println("{} {} {} {}", sizeof(std::variant<int32_t, double>),
+                 std::variant_size<std::variant<int32_t, char, double, int8_t>>::value,
+                 std::is_trivially_copyable_v<std::variant<int32_t, double>>,
+                 std::is_trivially_copyable_v<std::variant<int32_t, std::string>>);
+    return 0;
+}

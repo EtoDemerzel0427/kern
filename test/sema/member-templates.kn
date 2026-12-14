@@ -49,7 +49,7 @@ void Plain::put(auto v) {}
 void use() {
     Plain p;
     p.set(5);
-    // CHECK-DAG: :[[@LINE-1]]:11: note: 'Plain::set' is used here
+    // CHECK-DAG: :[[@LINE-1]]:7: note: 'Plain::set' is used here
     p.only_small(2.5);
     // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'only_small' is not satisfied: 'double' does not satisfy 'Small', because 'sizeof(T) <= 4' is false
     auto f = p.set<int32_t>;
@@ -58,7 +58,7 @@ void use() {
     // CHECK-DAG: :[[@LINE-1]]:7: error: 'put' is a member function; it can only be called
     Box<bool> b;
     b.over(1.5);
-    // CHECK-DAG: :[[@LINE-1]]:12: note: 'Box<bool>::over' is used here
+    // CHECK-DAG: :[[@LINE-1]]:7: note: 'Box<bool>::over' is used here
     b.needs_two(1, true);
     // CHECK-DAG: :[[@LINE-1]]:20: error: template parameter 'U' of 'needs_two' would be 'int32_t' for an earlier argument and 'bool' for this one; say which: 'needs_two<...>(...)'
     b.needs_two(1);

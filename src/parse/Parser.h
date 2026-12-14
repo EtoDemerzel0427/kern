@@ -347,6 +347,10 @@ private:
   /// Set while reading the class in "using Base::f;": the type ends
   /// before "::f", which is a member that is not a type.
   bool TypeBeforeMember = false;
+  /// In a template argument: '>' (and '>>', '>=') ends the value instead
+  /// of being an operator, as in C++ ([temp.names]/4). Parentheses,
+  /// brackets and braces start an expression where it is one again.
+  bool GreaterEndsValue = false;
   /// "using Base::f;" in a class, at 'using'.
   UsingMember *parseMemberUsing(AccessSpecifier Access);
   /// Set by 'typename' in an expression until the type behind it is read.
@@ -382,6 +386,8 @@ private:
   Expr *parseExpression();
   Expr *parseAssignment();
   Expr *parseBinary(unsigned MinPrec);
+  /// A conditional expression whose '>' ends it: a template argument.
+  Expr *parseTemplateValue();
   Expr *parseUnary();
   Expr *parsePostfix(Expr *Base);
   Expr *parsePrimary();

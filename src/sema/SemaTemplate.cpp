@@ -787,6 +787,17 @@ std::optional<uint64_t> Sema::checkValueArg(Expr *E, QualType ParamTy) {
 QualType Sema::instantiateClass(const TemplateDecl *T,
                                 llvm::ArrayRef<TemplateArg> Args,
                                 llvm::SMLoc Loc) {
+  // Checking the template's code moves UseLoc; what is used next by the
+  // code that asked for this is used where that code is.
+  llvm::SaveAndRestore<llvm::SMLoc> KeepUse(UseLoc);
+  if (needsNewStack()) {
+    QualType Result;
+    onNewStack([&] { Result = instantiateClass(T, Args, Loc); });
+    return Result;
+  }
+  // Only for this class: what its members name is used by them.
+  bool OnlyNamed = NamedByMemberAlias;
+  llvm::SaveAndRestore<bool> Members(NamedByMemberAlias, false);
   RecordDecl *R = nullptr;
   auto Find = [&] {
     for (const ASTContext::Instantiation &I : Ctx.getInstantiations(T))
@@ -874,8 +885,12 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     noteInstantiation(R, ErrorsBefore);
     // Its aliases, as C++ makes them with the class: a mistake in one is
     // reported for these arguments. One may ask decltype about the
-    // functions of the module, so they wait for those.
-    if (FunctionsDeclared || T->getModule() != CheckedModule)
+    // functions of the module, so they wait for those. A class only named
+    // by a member alias is not made in C++: its aliases are resolved when
+    // they are used.
+    if (OnlyNamed)
+      ;
+    else if (FunctionsDeclared || T->getModule() != CheckedModule)
       forEachClassInside(R, [&](RecordDecl *C) {
         for (AliasDecl *A : C->getAliases())
           resolveAlias(A, Loc);
@@ -1391,6 +1406,14 @@ void Sema::declareInstantiatedMembers(RecordDecl *R) {
 FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
                                         llvm::ArrayRef<TemplateArg> Args,
                                         llvm::SMLoc Loc) {
+  // Checking the template's code moves UseLoc; what is used next by the
+  // code that asked for this is used where that code is.
+  llvm::SaveAndRestore<llvm::SMLoc> KeepUse(UseLoc);
+  if (needsNewStack()) {
+    FunctionDecl *Result = nullptr;
+    onNewStack([&] { Result = instantiateFunction(T, Args, Loc); });
+    return Result;
+  }
   FunctionDecl *F = nullptr;
   for (const ASTContext::Instantiation &I : Ctx.getInstantiations(T))
     if (llvm::ArrayRef<TemplateArg>(I.Args) == Args)
@@ -1464,8 +1487,15 @@ void Sema::checkInstantiatedMemberInits(RecordDecl *R) {
 }
 
 void Sema::checkInstantiatedBody(FunctionDecl *F) {
+  // Checking the template's code moves UseLoc; what is used next by the
+  // code that asked for this is used where that code is.
+  llvm::SaveAndRestore<llvm::SMLoc> KeepUse(UseLoc);
   if (F->isLateChecked())
     return;
+  if (needsNewStack()) {
+    onNewStack([&] { checkInstantiatedBody(F); });
+    return;
+  }
   F->setLateChecked();
   // An instance's code is made by the module that uses it, also when it
   // is first used inside a body checked only for its return type (one of
@@ -3618,6 +3648,12 @@ static bool isMadeOfTypeTraits(const Expr *E) {
   if (const auto *B = dyn_cast<BinaryExpr>(E))
     return !isAssignment(B->getOp()) && isMadeOfTypeTraits(B->getLHS()) &&
            isMadeOfTypeTraits(B->getRHS());
+  // "(std::is_trivially_destructible_v<Ts> && ...)": one trait per type
+  // of a pack.
+  if (const auto *F = dyn_cast<FoldExpr>(E))
+    return F->getOp() && !isAssignment(*F->getOp()) && !F->isSideOpen() &&
+           isMadeOfTypeTraits(F->getPattern()) &&
+           (!F->getInit() || isMadeOfTypeTraits(F->getInit()));
   return isa<TypeTraitExpr>(E) || isa<BoolLiteral>(E) ||
          isa<IntegerLiteral>(E);
 }
@@ -4328,6 +4364,7 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
     {
       InstantiationScope Scope(*this, Parent);
       llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, Parent);
+      llvm::SaveAndRestore<bool> Named(NamedByMemberAlias, true);
       Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
                        /*AllowFunction=*/true);
     }

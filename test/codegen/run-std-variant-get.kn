@@ -1,0 +1,15 @@
+// std::get of an alternative the variant does not hold stops the program
+// with a message that says which one it holds (spec §4.5, §9); C++
+// throws std::bad_variant_access.
+// RUN: %kernc %s -o %t
+// RUN: not --crash %t 2>&1 | FileCheck %s
+// RUN: %kernc -O2 %s -o %t2
+// RUN: not --crash %t2 2>&1 | FileCheck %s
+
+import std;
+
+int32_t main() {
+    std::variant<int32_t, std::string> v = std::string{"x"};
+    return std::get<int32_t>(v);
+    // CHECK: run-std-variant-get.kn:[[@LINE-1]]:12: std::get: the variant holds alternative 1, not 0
+}

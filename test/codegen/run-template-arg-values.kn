@@ -1,0 +1,52 @@
+// What a template argument that is a value can be: as in C++ it ends at
+// the first '>' (or '>>', '>=') that is not in parentheses, so "==",
+// "&&", "<<", "?:" and "N < 4" need none ([temp.names]/4). Also
+// "Type::f<args>(...)", a static member function template with
+// arguments, one returning "Ts...[I]", and parentheses that start with a
+// type but hold a value. The output is clang's for the same program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// CHECK:      1 1 14 1 3
+// CHECK-NEXT: 0 0 5 0 14 1
+// CHECK-NEXT: 10 7 2.5
+// CHECK-NEXT: 6 3
+
+extern "C" int32_t printf(const char* fmt, ...);
+
+template <bool B> struct g_ { static constexpr int32_t value = B ? 1 : 0; };
+template <size_t N> struct n_ { static constexpr size_t value = N; };
+template <size_t N>
+struct m_ {
+    static constexpr int32_t odd = g_<N % 2 == 1>::value;
+    static constexpr int32_t both = g_<N != 0 && N < 10>::value;
+    static constexpr size_t pick = n_<N == 0 ? 5 : N << 1>::value;
+    static constexpr int32_t gt = g_<(N > 3)>::value;
+    static constexpr size_t sh = n_<(N >> 1)>::value;
+};
+// '<' after a value parameter is less-than, also in a default.
+template <size_t N, bool B = N < 4 || N == 9> struct d_ { static constexpr bool value = B; };
+
+template <typename... Ts> struct L {};
+struct S {
+    template <size_t I, typename... Ts>
+    static constexpr int32_t index(L<Ts...> l) { return int32_t(I) * 5; }
+    template <size_t I, typename... Ts>
+    static constexpr Ts...[I] pick(L<Ts...> l, Ts... values) { return values...[I]; }
+};
+
+template <typename T> struct sz { static constexpr size_t value = sizeof(T); };
+// Folds and values in parentheses that start with a type.
+template <typename... Ts> constexpr size_t product() { return (sz<Ts>::value * ... * 1); }
+template <typename T> constexpr size_t one_more() { return (sz<T>::value + 1); }
+template <typename T> struct Box { T v; };
+template <typename T> constexpr T unbox() { return (Box<T>{T(3)}).v; }
+
+int32_t main() {
+    printf(c"%d %d %zu %d %zu\n", m_<7>::odd, m_<7>::both, m_<7>::pick, m_<7>::gt, m_<7>::sh);
+    printf(c"%d %d %zu %d %zu %d\n", m_<0>::odd, m_<0>::both, m_<0>::pick, m_<0>::gt,
+           n_<2 + 3 * 4>::value, int32_t(d_<9>::value));
+    printf(c"%d %d %.1f\n", S::index<2>(L<int32_t>{}),
+           S::pick<0>(L<int32_t, double>{}, 7, 1.5) + 0,
+           S::pick<1>(L<int32_t, double>{}, 7, 2.5));
+    printf(c"%zu %zu\n", product<int16_t, int8_t, uint8_t, int8_t, int8_t, int8_t, int8_t>() * unbox<size_t>(), one_more<int16_t>());
+    return 0;
+}
