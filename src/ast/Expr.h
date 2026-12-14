@@ -811,6 +811,8 @@ struct LambdaCapture {
     This,     ///< "this": the object, by its address
     CopyThis, ///< "*this": a copy of the object
   };
+  LambdaCapture(Kind TheKind, llvm::StringRef Name, llvm::SMRange Range)
+      : TheKind(TheKind), Name(Name), Range(Range) {}
   Kind TheKind;
   /// Empty for this and *this.
   llvm::StringRef Name;
@@ -818,6 +820,11 @@ struct LambdaCapture {
   /// "x = e": a member of the closure made from e rather than a copy of
   /// (or reference to) a variable of the enclosing code.
   Expr *Init = nullptr;
+  /// "xs..." and "...ys = e": a pack, a member for each element. For the
+  /// second, e is the pattern, expanded over Packs.
+  bool IsPack = false;
+  llvm::ArrayRef<llvm::StringRef> Packs;
+  llvm::ArrayRef<Expr *> Candidates;
 };
 
 /// A name a lambda's body uses that is not declared inside the lambda,

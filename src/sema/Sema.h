@@ -665,6 +665,13 @@ private:
   /// lambda, and the type of the object. False if Name is none of these.
   bool findCaptureSource(llvm::StringRef Name, const Decl *&Source,
                          QualType &Type);
+  /// The same for what a name was found to be.
+  bool captureSourceOf(Decl *D, const Decl *&Source, QualType &Type);
+  /// A parameter pack a lambda being made can capture: one of the
+  /// enclosing function's, or one an enclosing lambda captured. Null for
+  /// a pack of types and for a member pack of the class ("Ts... elems;"),
+  /// which is used through 'this'.
+  const PackDecl *localPack(llvm::StringRef Name) const;
   /// Where the scopes of the function being checked start in Scopes; the
   /// ones in front belong to the namespace and the template parameters.
   size_t FunctionScopeBase = 1;

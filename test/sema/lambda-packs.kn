@@ -1,0 +1,46 @@
+// Lambdas and parameter packs (spec §6.1): what is turned down.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <typename... Ts>
+int32_t none(Ts... xs) {
+    auto f = [] { return (0 + ... + xs); };
+// CHECK-DAG: :[[@LINE-1]]:37: error: 'xs' is a parameter pack of the enclosing code, and the lambda does not capture it; add 'xs...' to the capture list to copy it, or '&xs...' to refer to it
+// CHECK-DAG: :[[@LINE-2]]:14: note: the capture list is here
+    return f();
+}
+template <typename... Ts>
+int32_t whole(Ts... xs) {
+    auto f = [&xs] { return 0; };
+// CHECK-DAG: :[[@LINE-1]]:15: error: 'xs' is a parameter pack; capture all of it with '&xs...'
+    return f();
+}
+template <typename... Ts>
+int32_t twice(Ts... xs) {
+    auto f = [xs..., &xs...] { return 0; };
+// CHECK-DAG: :[[@LINE-1]]:22: error: 'xs' is captured twice
+    return f();
+}
+template <typename... Ts>
+int32_t types(Ts... xs) {
+    auto f = [Ts...] { return 0; };
+// CHECK-DAG: :[[@LINE-1]]:15: error: 'Ts' is a pack of types, so it cannot be captured with '...'
+    return f();
+}
+template <typename... Ts>
+int32_t again(Ts... xs) {
+    auto f = [=, xs...] { return 0; };
+// CHECK-DAG: :[[@LINE-1]]:18: error: 'xs' is already captured by copy by '=' at the start of the capture list
+    return f();
+}
+template <typename... Ts>
+struct Holder {
+    Ts... elems;
+    int32_t a() const { auto f = [] { return (0 + ... + elems); }; return f(); }
+// CHECK-DAG: :[[@LINE-1]]:57: error: 'elems' is a member of 'Holder', used through 'this', and the lambda does not capture 'this'; add 'this' to its capture list
+};
+int32_t main() {
+    Holder<int32_t> h{1};
+    return none(1, 2) + whole(1) + twice(1) + types(1) + again(1) + h.a();
+}
+// CHECK-DAG: note: in the instantiation of
+// CHECK-DAG: note: 'Holder<int32_t>::a' is used here

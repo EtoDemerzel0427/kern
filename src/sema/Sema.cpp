@@ -401,6 +401,10 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
     if (const ClosureInfo *C = Class->getClosure(); C && C->Owner) {
       const RecordDecl *Owner =
           const_cast<Sema *>(this)->memberScope(C->Owner, Name);
+      if (const PackDecl *Pack = Owner->findFieldPack(Name)) {
+        Decl *Element = currentElement(Pack);
+        return Element ? Element : const_cast<PackDecl *>(Pack);
+      }
       if (const FieldDecl *F = Owner->findField(Name))
         return const_cast<FieldDecl *>(F);
       if (Decl *M = firstMemberFunction(Owner, Name))

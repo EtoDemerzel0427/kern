@@ -1296,18 +1296,59 @@ bool Parser::parseLambdaCapture(
     return true;
   }
   bool ByRef = tryConsume(tok::amp);
+  // "...ys = std::move(xs)": a pack made from a pack (C++20).
+  llvm::SMLoc InitPack;
+  if (cur().is(tok::ellipsis))
+    InitPack = consume().getLocation();
   if (cur().isNot(tok::identifier)) {
     errorAtCur("expected a capture: a variable's name, '&' and a name, "
                "'this' or '*this'");
     return false;
   }
+  size_t Mark = PackUses.size();
   Token Name = consume();
-  if (cur().is(tok::ellipsis)) {
-    errorAtCur("capturing a parameter pack is not implemented yet");
-    return false;
-  }
   LambdaCapture C{ByRef ? LambdaCapture::Ref : LambdaCapture::Copy,
                   Name.getText(), Name.getRange()};
+  // "xs...", "&xs...": a parameter pack, each element captured.
+  if (cur().is(tok::ellipsis)) {
+    llvm::SMLoc Ellipsis = consume().getLocation();
+    PackUses.resize(std::min(Mark, PackUses.size()));
+    if (InitPack.isValid() || !llvm::is_contained(PackNames, Name.getText())) {
+      error(Ellipsis, InitPack.isValid()
+                          ? llvm::Twine("'...' is written once, in front of "
+                                        "the name: '...") +
+                                Name.getText() + " = ...'"
+                          : "'" + Name.getText() +
+                                "' is not a parameter pack, so '...' cannot "
+                                "follow it");
+      return false;
+    }
+    C.IsPack = true;
+    noteNameUse(Name.getText(), Name.getRange());
+    C.Range = rangeFrom(Start);
+    Captures.push_back(C);
+    return true;
+  }
+  // "[x]" with x a pack: one element, inside an expansion of the pack
+  // around the lambda, so the use stays for that expansion.
+  if (InitPack.isValid()) {
+    PackUses.resize(std::min(Mark, PackUses.size()));
+    if (!expect(tok::equal, "after the name of a pack made in the capture "
+                            "list: '..." + Name.getText().str() + " = ...'"))
+      return false;
+    Mark = PackUses.size();
+    C.Init = parseAssignment();
+    if (!C.Init)
+      return false;
+    C.Packs = takePackUses(Mark);
+    C.Candidates = TakenCandidates;
+    if (!checkNamesPack(C.Packs, InitPack))
+      return false;
+    C.IsPack = true;
+    C.Range = rangeFrom(Start);
+    Captures.push_back(C);
+    return true;
+  }
   if (tryConsume(tok::equal)) {
     // "x = e": e belongs to the enclosing code.
     C.Init = parseAssignment();
@@ -1369,9 +1410,16 @@ Expr *Parser::parseLambda() {
     LambdaLocals.truncate(OpenLambdas.back().LocalsBase);
     OpenLambdas.pop_back();
   });
-  for (const LambdaCapture &C : Captures)
+  // A pack made in the capture list is a pack in the body: "ys...".
+  size_t OuterPackNames = PackNames.size();
+  llvm::scope_exit DropPacks(
+      [this, OuterPackNames] { PackNames.truncate(OuterPackNames); });
+  for (const LambdaCapture &C : Captures) {
     if (C.Init)
       noteLocalName(C.Name);
+    if (C.Init && C.IsPack)
+      PackNames.push_back(C.Name);
+  }
   unsigned Index = NumLambdas++;
   uint32_t FirstExpr = Ctx.getNextExprId();
   llvm::SaveAndRestore<unsigned> Locals(NumLocals, 0);

@@ -182,13 +182,30 @@ struct Wanted {
   const Decl *Source = nullptr;
   const Expr *Init = nullptr;
   QualType FieldType = {};
+  /// Of "xs..." or "...ys = e": which element of the pack this member is.
+  int PackIndex = -1;
 };
 } // namespace
 
 bool Sema::findCaptureSource(llvm::StringRef Name, const Decl *&Source,
                              QualType &Type) {
+  return captureSourceOf(lookup(Name), Source, Type);
+}
+
+const PackDecl *Sema::localPack(llvm::StringRef Name) const {
+  // Only the function's parameter packs are among its own scopes; the
+  // packs of types are in the template's, in front of them.
+  for (size_t I = Scopes.size(); I-- > FunctionScopeBase;)
+    if (auto It = Scopes[I].find(Name); It != Scopes[I].end())
+      return dyn_cast<PackDecl>(It->second);
+  if (currentClosure())
+    if (const RecordDecl *Closure = currentClass())
+      return Closure->findFieldPack(Name);
+  return nullptr;
+}
+
+bool Sema::captureSourceOf(Decl *D, const Decl *&Source, QualType &Type) {
   Source = nullptr;
-  Decl *D = lookup(Name);
   if (!D)
     return false;
   // A static local variable is one object for the whole program: the
@@ -277,11 +294,13 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     }
     return implicitObjectType();
   };
-  auto Captured = [&](llvm::StringRef Name) -> Wanted * {
-    for (Wanted &W : Wants)
-      if (W.Name == Name)
-        return &W;
-    return nullptr;
+  // The packs captured, "xs..." or "...ys = e", in order: each becomes a
+  // member pack of the closure type.
+  llvm::SmallVector<llvm::StringRef, 2> PackCaptures;
+  // Also a pack with no elements, which has no member.
+  auto Captured = [&](llvm::StringRef Name) -> bool {
+    return llvm::is_contained(PackCaptures, Name) ||
+           llvm::any_of(Wants, [&](const Wanted &W) { return W.Name == Name; });
   };
   auto CapturesThis = [&] {
     return llvm::any_of(Wants, [](const Wanted &W) {
@@ -318,6 +337,56 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       W.FieldType = Type;
     }
     Wants.push_back(W);
+    return true;
+  };
+
+  // "x = e" and "&x = e": a member made from e, as "auto x = e;" and
+  // "auto& x = e;" would make a variable.
+  auto InitCapture = [&](llvm::StringRef Name, llvm::SMRange Range,
+                         Expr *Init, bool ByRef) -> bool {
+    QualType T = checkExpr(Init);
+    if (!T)
+      return false;
+    Wanted W{ByRef ? ClosureCapture::Ref : ClosureCapture::Copy, Name,
+             Range};
+    W.Init = Init;
+    if (T->isVoid() || T->isNullPtr()) {
+      error(Init->getLoc(),
+            "cannot work out the type of '" + Name + "' from a value of "
+            "type '" + toString(T) + "'",
+            Init->getRange());
+      return false;
+    }
+    if (ByRef) {
+      if (!isLValue(Init)) {
+        error(Init->getLoc(),
+              "'&" + Name + " = ...' refers to an object, and this is a "
+              "temporary value; capture it by copy: '" + Name + " = ...'",
+              Init->getRange());
+        return false;
+      }
+      W.FieldType = Ctx.getPointerType(T);
+    } else {
+      W.FieldType = T.withoutConst();
+      if (!convertTo(Init, W.FieldType, ConversionSite::Initialization))
+        return false;
+      markDestroyUsed(W.FieldType);
+    }
+    Wants.push_back(W);
+    return true;
+  };
+  // Each element of the pack, as the variable it is.
+  auto CapturePack = [&](ClosureCapture::Kind Kind, const PackDecl *Pack,
+                         llvm::SMRange Range) -> bool {
+    PackCaptures.push_back(Pack->getName());
+    for (size_t K = 0; K != Pack->getElements().size(); ++K) {
+      const Decl *Source;
+      QualType Type;
+      if (!captureSourceOf(Pack->getElements()[K], Source, Type) ||
+          !CaptureVariable(Kind, Pack->getName(), Range, Source, Type))
+        return false;
+      Wants.back().PackIndex = int(K);
+    }
     return true;
   };
 
@@ -366,44 +435,32 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       Valid = false;
       continue;
     }
+    if (C.Init && C.IsPack) {
+      // "...ys = std::move(xs)": a member for each element, made from the
+      // element of the expansion.
+      llvm::SmallVector<const PackDecl *, 2> Packs;
+      unsigned Size = 0;
+      if (!findPacks(C.Packs, C.Candidates, Loc, Packs, Size)) {
+        Valid = false;
+        continue;
+      }
+      llvm::ArrayRef<const PackDecl *> Kept =
+          Ctx.copyArray<const PackDecl *>(Packs);
+      PackCaptures.push_back(C.Name);
+      for (unsigned K = 0; K != Size; ++K) {
+        auto *Element =
+            Ctx.create<PackElementExpr>(C.Init, Kept, K, elementInfo());
+        if (!InitCapture(C.Name, C.Range, Element, ByRef)) {
+          Valid = false;
+          break;
+        }
+        Wants.back().PackIndex = int(K);
+      }
+      continue;
+    }
     if (C.Init) {
-      // "x = e" and "&x = e": a member made from e, as "auto x = e;" and
-      // "auto& x = e;" would make a variable.
-      QualType T = checkExpr(C.Init);
-      if (!T) {
+      if (!InitCapture(C.Name, C.Range, C.Init, ByRef))
         Valid = false;
-        continue;
-      }
-      Wanted W{ByRef ? ClosureCapture::Ref : ClosureCapture::Copy, C.Name,
-               C.Range};
-      W.Init = C.Init;
-      if (T->isVoid() || T->isNullPtr()) {
-        error(C.Init->getLoc(),
-              "cannot work out the type of '" + C.Name + "' from a value of "
-              "type '" + toString(T) + "'",
-              C.Init->getRange());
-        Valid = false;
-        continue;
-      }
-      if (ByRef) {
-        if (!isLValue(C.Init)) {
-          error(C.Init->getLoc(),
-                "'&" + C.Name + " = ...' refers to an object, and this is a "
-                "temporary value; capture it by copy: '" + C.Name + " = ...'",
-                C.Init->getRange());
-          Valid = false;
-          continue;
-        }
-        W.FieldType = Ctx.getPointerType(T);
-      } else {
-        W.FieldType = T.withoutConst();
-        if (!convertTo(C.Init, W.FieldType, ConversionSite::Initialization)) {
-          Valid = false;
-          continue;
-        }
-        markDestroyUsed(W.FieldType);
-      }
-      Wants.push_back(W);
       continue;
     }
     // "[=, x]" says twice that x is copied; C++ rejects it as well.
@@ -417,14 +474,38 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       Valid = false;
       continue;
     }
+    if (C.IsPack) {
+      // "xs..." and "&xs...".
+      const PackDecl *Pack = localPack(C.Name);
+      if (!Pack) {
+        const PackDecl *Other = findPack(C.Name);
+        error(Loc,
+              "'" + C.Name + "' is " +
+                  (!Other ? "not a parameter pack of the enclosing code"
+                   : currentClass() &&
+                           currentClass()->findFieldPack(C.Name) == Other
+                       ? "a member pack of the class, used through 'this'"
+                       : "a pack of types") +
+                  ", so it cannot be captured with '...'",
+              C.Range);
+        Valid = false;
+        continue;
+      }
+      if (!CapturePack(ByRef ? ClosureCapture::Ref : ClosureCapture::Copy,
+                       Pack, C.Range))
+        Valid = false;
+      continue;
+    }
     const Decl *Source;
     QualType Type;
     if (!findCaptureSource(C.Name, Source, Type)) {
       Decl *D = lookup(C.Name);
       if (!D)
         error(Loc, "use of undeclared name '" + C.Name + "'", C.Range);
-      else if (isa<PackDecl>(D))
-        error(Loc, "capturing a parameter pack is not implemented yet",
+      else if (isa<PackDecl>(D) && localPack(C.Name) == D)
+        error(Loc,
+              "'" + C.Name + "' is a parameter pack; capture all of it "
+              "with '" + (ByRef ? "&" : "") + C.Name + "...'",
               C.Range);
       else if (isa<FieldDecl>(D))
         error(Loc,
@@ -496,6 +577,26 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       }
       continue;
     }
+    // A pack the body expands: all of it, as "xs..." would.
+    if (const PackDecl *Pack = localPack(U.Name);
+        Pack && lookup(U.Name) == Pack) {
+      if (Default == LambdaExpr::Default::None) {
+        error(U.Range.Start,
+              "'" + U.Name + "' is a parameter pack of the enclosing code, "
+              "and the lambda does not capture it; add '" + U.Name +
+                  "...' to the capture list to copy it, or '&" + U.Name +
+                  "...' to refer to it",
+              U.Range);
+        note(E->getLoc(), "the capture list is here");
+        Valid = false;
+      } else if (!CapturePack(Default == LambdaExpr::Default::Ref
+                                  ? ClosureCapture::Ref
+                                  : ClosureCapture::Copy,
+                              Pack, U.Range)) {
+        Valid = false;
+      }
+      continue;
+    }
     const Decl *Source;
     QualType Type;
     if (!findCaptureSource(U.Name, Source, Type))
@@ -531,7 +632,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       // A member of the class rather than a capture of an enclosing
       // lambda.
       Decl *D = lookup(U.Name);
-      UsesThis = D && ((isa<FieldDecl>(D) &&
+      UsesThis = D && ((isa<PackDecl>(D) &&
+                        memberScope(Owner, U.Name)->findFieldPack(U.Name) ==
+                            D) ||
+                       (isa<FieldDecl>(D) &&
                         !(Enclosing &&
                           llvm::is_contained(currentClass()->getFields(),
                                              cast<FieldDecl>(D)))) ||
@@ -556,6 +660,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
                                     AccessSpecifier::Private, nullptr,
                                     unsigned(Fields.size()), W.Range);
     F->setType(W.FieldType);
+    if (W.PackIndex >= 0) {
+      F->setPack(Ctx.copyArray<llvm::StringRef>({W.Name}));
+      F->setPackIndex(unsigned(W.PackIndex));
+    }
     Fields.push_back(F);
     QualType Declared;
     if (const auto *V = llvm::dyn_cast_if_present<VarDecl>(W.Source))
@@ -589,6 +697,22 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   for (size_t I = 1; I < FunctionScopeBase && I < Scopes.size(); ++I)
     for (auto &Entry : Scopes[I])
       Outer.push_back(Entry.second);
+  // The packs of the enclosing code the lambda does not capture: the body
+  // can still say how many elements they have, "sizeof...(xs)", which does
+  // not use them, as in C++. Every other use of one is a capture.
+  llvm::StringMap<Decl *> Sizes;
+  if (const ClosureInfo *C = currentClosure(); C && currentClass())
+    for (PackDecl *P : currentClass()->getFieldPacks())
+      Sizes[P->getName()] = P;
+  for (size_t I = FunctionScopeBase; I < Scopes.size(); ++I)
+    for (auto &Entry : Scopes[I])
+      if (isa<PackDecl>(Entry.second))
+        Sizes[Entry.first()] = Entry.second;
+  llvm::SmallVector<Decl *, 2> SizeOnly;
+  for (auto &Entry : Sizes)
+    if (!Captured(Entry.first())) // "[xs]" in an expansion: an element
+      SizeOnly.push_back(Entry.second);
+  Outer.append(SizeOnly.begin(), SizeOnly.end());
   Outer.append(Constants.begin(), Constants.end());
   for (const StaticLocalRef &S : Statics)
     Outer.push_back(const_cast<VarDecl *>(S.Var));
@@ -653,6 +777,19 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     TemplateDecl *Templates[] = {Generic};
     R->setMemberTemplates(Ctx.copyArray<TemplateDecl *>(Templates));
   }
+  // "xs..." in the body: the members its elements became.
+  if (!PackCaptures.empty()) {
+    llvm::SmallVector<PackDecl *, 2> FieldPacks;
+    for (llvm::StringRef Name : PackCaptures) {
+      llvm::SmallVector<Decl *, 4> Elements;
+      for (FieldDecl *F : Fields)
+        if (F->isPack() && F->getName() == Name)
+          Elements.push_back(F);
+      FieldPacks.push_back(Ctx.create<PackDecl>(
+          Name, E->getLoc(), Ctx.copyArray<Decl *>(Elements)));
+    }
+    R->setFieldPacks(Ctx.copyArray<PackDecl *>(FieldPacks));
+  }
   declareSpecialMembers(R);
   // A closure type that captures something cannot be assigned, as in C++.
   if (!Fields.empty()) {
@@ -674,8 +811,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         std::make_move_iterator(Scopes.begin() + FunctionScopeBase),
         std::make_move_iterator(Scopes.end()));
     Scopes.resize(FunctionScopeBase);
-    if (!Constants.empty() || !Statics.empty()) {
+    if (!Constants.empty() || !Statics.empty() || !SizeOnly.empty()) {
       Scopes.emplace_back();
+      for (Decl *P : SizeOnly)
+        Scopes.back()[P->getName()] = P;
       for (Decl *C : Constants)
         Scopes.back()[C->getName()] = C;
       for (const StaticLocalRef &S : Statics)

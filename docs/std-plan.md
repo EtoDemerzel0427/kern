@@ -189,7 +189,7 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
      - 经过别名模板很深的实例化把编译器的栈用完（崩溃），改成栈快用完时换一块新栈，和常量求值器一样。
      - 成员别名用更长的实参写自己的模板时，编译器停不下来（类模板一写出来就做，长度每层翻倍）。改成只被成员别名写到的类不解析自己的别名，等用到再解析。
      - "is used here" 的位置会指到实参或者参数上，note 链绕圈；改成和 clang 一样指调用的名字。
-   - 找到、没有补的语言部分（spec §6.1、§8.6）：lambda 捕获参数包；偏特化里有两个包；`template<typename T, T... Is>`；友元函数模板。`variant` 都绕开了，写法和效率不受影响。
+   - 找到、当时没有补的语言部分（spec §6.1、§8.6）：lambda 捕获参数包；偏特化里有两个包；`template<typename T, T... Is>`；友元函数模板。前三个和变量模板后来补上了。`variant` 都绕开了，写法和效率不受影响。
    - 测试：`test/codegen/run-std-variant.kn`（输出和 libc++、libstdc++ 编出的同一个程序一样）、`run-std-variant-get.kn`、`test/sema/std-variant.kn`、`test/modules/std-variant.kn`；编译器的修改：`run-template-arg-values.kn`、`run-overload-base-ref.kn`、`run-pack-index-values.kn`、`run-member-alias-growth.kn`、`test/sema/used-here.kn`、`instantiation-depth.kn`。
 
 6. **`std::unordered_set`**：

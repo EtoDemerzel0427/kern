@@ -1,0 +1,126 @@
+// Lambdas that capture parameter packs (spec §6.1), as in C++20: "[xs...]",
+// "[&xs...]", "[...ys = std::move(xs)]", "[=]" and "[&]" when the body
+// expands a pack, "[xs]" inside an expansion (one element), a capture of
+// a capture, "sizeof...(xs)" without a capture, compile-time calls,
+// generic and mutable lambdas, and a class's member pack used through
+// 'this'. The output is the same as clang's and GCC's.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      6 2 3 24
+// CHECK-NEXT: 2 5
+// CHECK-NEXT: 12 15 8
+// CHECK-NEXT: 123 0 2
+// CHECK-NEXT: 6 6 103 43 7 37
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+
+template <typename... Ts>
+int32_t sum_copy(Ts... xs) {
+    auto f = [xs...] { return (0 + ... + xs); };
+    return f();
+}
+template <typename... Ts>
+void bump_ref(Ts&... xs) {
+    auto f = [&xs...] { ((xs += 1), ...); };
+    f();
+}
+template <typename... Ts>
+int32_t implicit_copy(Ts... xs) {
+    auto f = [=] { return (xs * ... * 1); };
+    return f();
+}
+template <typename... Ts>
+size_t implicit_ref(Ts&... xs) {
+    auto f = [&] { return sizeof...(xs); };
+    return f();
+}
+template <typename... Ts>
+size_t moved(Ts... xs) {
+    auto f = [...ys = std::move(xs)] { return (ys.size() + ... + 0); };
+    return f();
+}
+template <typename... Ts>
+int32_t nested(Ts... xs) {
+    auto f = [xs...] {
+        auto g = [xs...] { return (xs + ...); };
+        return g() * 2;
+    };
+    return f();
+}
+template <typename... Ts>
+int32_t each(Ts... xs) {
+    int32_t total = 0;
+    ([&total, xs] { total += xs; }(), ...);
+    return total;
+}
+template <typename... Ts>
+int32_t with_index(Ts... xs) {
+    auto f = [xs...] { return xs...[1]; };
+    return f();
+}
+template <typename F, typename... Ts>
+auto bind_front_(F f, Ts... xs) {
+    return [f, xs...]<typename... Us>(Us... ys) { return f(xs..., ys...); };
+}
+int32_t add3(int32_t a, int32_t b, int32_t c) { return a * 100 + b * 10 + c; }
+template <typename... Ts>
+size_t empty_pack(Ts... xs) {
+    auto f = [xs...] { return sizeof...(xs); };
+    return f();
+}
+template <typename... Ts>
+size_t size_only(Ts... xs) {
+    auto f = [] { return sizeof...(xs); };
+    return f();
+}
+template <typename... Ts>
+constexpr int32_t sum_constexpr(Ts... xs) {
+    auto f = [xs...] { return (0 + ... + xs); };
+    return f();
+}
+template <typename... Ts>
+constexpr int32_t made(Ts... xs) {
+    auto f = [...ys = xs * 2] { return (0 + ... + ys); };
+    return f();
+}
+template <typename... Ts>
+int32_t generic(Ts... xs) {
+    auto f = [xs...](auto y) { return (y + ... + xs); };
+    return f(100);
+}
+template <typename... Ts>
+int32_t counter(Ts... xs) {
+    auto f = [xs...]() mutable { ((xs += 10), ...); return (0 + ... + xs); };
+    f();
+    return f();
+}
+template <typename... Ts>
+struct Holder {
+    Ts... elems;
+    int32_t total() const {
+        auto f = [this] { return (0 + ... + elems); };
+        return f();
+    }
+    template <typename... Us>
+    int32_t plus(Us... us) const {
+        auto f = [&, us...] { return (0 + ... + elems) + (0 + ... + us); };
+        return f();
+    }
+};
+constexpr int32_t C1 = sum_constexpr(1, 2, 3);
+constexpr int32_t C2 = made(1, 2);
+static_assert(C1 == 6 && C2 == 6);
+
+int32_t main() {
+    int32_t a = 1;
+    int32_t b = 2;
+    bump_ref(a, b);
+    printf(c"%d %d %d %d\n", sum_copy(1, 2, 3), a, b, implicit_copy(2, 3, 4));
+    printf(c"%zu %zu\n", implicit_ref(a, b), moved(std::string("abc"), std::string("de")));
+    printf(c"%d %d %d\n", nested(1, 2, 3), each(4, 5, 6), with_index(7, 8, 9));
+    printf(c"%d %zu %zu\n", bind_front_(add3, 1, 2)(3), empty_pack(), size_only(1, 2));
+    Holder<int32_t, int32_t> h{3, 4};
+    printf(c"%d %d %d %d %d %d\n", C1, C2, generic(1, 2), counter(1, 2), h.total(), h.plus(10, 20));
+    return 0;
+}

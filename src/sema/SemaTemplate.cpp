@@ -213,9 +213,17 @@ const PackDecl *Sema::findPack(llvm::StringRef Name) const {
   for (size_t I = Scopes.size(); I-- > 1;)
     if (auto It = Scopes[I].find(Name); It != Scopes[I].end())
       return dyn_cast<PackDecl>(It->second);
-  // "Ts... elems;" of the class this code is in.
-  if (const RecordDecl *Class = currentClass())
-    return Class->findFieldPack(Name);
+  // "Ts... elems;" of the class this code is in, or in a lambda, of the
+  // class whose member function it is written in.
+  const RecordDecl *Class = currentClass();
+  if (!Class)
+    return nullptr;
+  if (const PackDecl *Pack = Class->findFieldPack(Name))
+    return Pack;
+  if (const ClosureInfo *C = Class->getClosure(); C && C->Owner)
+    return const_cast<Sema *>(this)
+        ->memberScope(C->Owner, Name)
+        ->findFieldPack(Name);
   return nullptr;
 }
 
