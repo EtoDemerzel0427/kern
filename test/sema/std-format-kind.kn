@@ -1,0 +1,21 @@
+// std::format_kind (spec §4.5): only for ranges, and string or
+// debug_string only for a range of char, as in C++.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+
+struct Numbers {
+    std::vector<int32_t> items;
+    auto begin() const { return items.begin(); }
+    auto end() const { return items.end(); }
+};
+template <>
+constexpr std::range_format std::format_kind<Numbers> = std::range_format::string;
+
+int32_t main() {
+    constexpr std::range_format k = std::format_kind<int32_t>;
+    Numbers n;
+    std::println("{}", n);
+    return 0;
+}
+// CHECK-DAG: error: static assertion failed: std::format_kind is only for ranges, types with begin() and end()
+// CHECK-DAG: error: static assertion failed: std::format_kind is string or debug_string only for a range of char

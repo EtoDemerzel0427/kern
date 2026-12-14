@@ -16,8 +16,9 @@
 // - No constructors from other tuple types or from a pair, and no
 //   tuple_cat: an aggregate has no constructors, and adding them would
 //   lose building the elements in place.
-// - Elements compare with '<=>' only: C++ falls back to '<' for a type
-//   without '<=>', but in Kern '<' comes from '<=>' (spec §5.6).
+// - (Not a difference.) Elements compare with '<=>': C++ falls back to
+//   '<' for a type without '<=>', and in Kern every type with '<' has it
+//   from '<=>' (spec §5.6), so the results are the same.
 
 /// The number of elements of a tuple-like type: tuple_size<T>::value.
 export template <typename T>
@@ -34,6 +35,8 @@ export template <typename T>
 struct tuple_size<const T> {
     static constexpr size_t value = tuple_size<T>::value;
 };
+export template <typename T>
+constexpr size_t tuple_size_v = tuple_size<T>::value;
 
 /// The type of element I of a tuple-like type.
 export template <size_t I, typename T>

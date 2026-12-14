@@ -709,12 +709,12 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
   std::println("{} {:m}", std::make_tuple(1, 'c'), std::make_pair(1, 2));  // (1, 'c') 1: 2
   ```
 
-  - 能格式化的范围：`const R` 是范围（有 `begin`、`end`），元素能格式化。有 `key_type` 和 `mapped_type`、元素是两个元素的 `pair`/`tuple` 的写成 `{k: v, ...}`；只有 `key_type` 的写成 `{a, b}`；别的写成 `[a, b]`。数组、`span`、`vector`、`string_view` 以外的自己写的容器都可以。字符串类型本身仍然按字符串格式化。
+  - 能格式化的范围：`const R` 是范围（有 `begin`、`end`），元素能格式化。有 `key_type` 和 `mapped_type`、元素是两个元素的 `pair`/`tuple` 的写成 `{k: v, ...}`；只有 `key_type` 的写成 `{a, b}`；别的写成 `[a, b]`。数组、`span`、`vector`、`string_view` 以外的自己写的容器都可以。字符串类型本身仍然按字符串格式化。元素就是自己的范围（比如一个路径类型的元素还是路径）不当作范围格式化。
+  - 种类是 `std::format_kind<R>`（`std::range_format` 的一个值），和 C++23 一样：默认按上面的规则看出来，程序可以给自己的范围类型特化它，`template <> constexpr std::range_format std::format_kind<Word> = std::range_format::string;`。`string` 把 `char` 的范围当字符串写（格式是字符串的格式），`debug_string` 总是加引号（[format.range.fmtstr] 在读完格式后才设调试格式）；`disabled` 不能格式化。`format_kind` 用在不是范围的类型上、`string`/`debug_string` 用在元素不是 `char` 的范围上，报 static_assert，和 C++ 的要求一样（`test/codegen/run-std-variable-templates.kn`，输出和 libc++、libstdc++ 一样；`test/sema/std-format-kind.kn`）。
   - 范围的格式：`[[填充]对齐][宽度][n][m|s|?s][:元素的格式]`。填充不能是 `{`、`}`、`:`。`m` 只对元素是 `pair` 或两个元素的 `tuple` 的范围，写成 `{k: v}`。`s`、`?s` 只对 `char` 的范围，不能和 `n` 或元素的格式一起用。宽度量的是整段文字，先格式化到一个 `string` 里再按列数补齐；不给宽度时直接写，没有这个 `string`。
   - `pair`、`tuple` 的格式：`[[填充]对齐][宽度][n|m]`，`m` 只对两个元素。元素没有格式，能用调试格式的都用。
   - 都在编译期检查，报错和标量一样：`'s' is only for a range of char`、`'m' is only for a pair or a tuple of 2 elements, written as "k: v"`、`'n' and 'm' cannot go together for a pair or tuple`、`'.' is not expected here in the format spec of a range`、元素格式的错误（`{::d}` 对字符串：`'d' is not a type for a string`）。元素没有 `formatter` 的范围不满足 `formattable`，报在调用处。编译期能格式化（`static_assert(std::format("{}", std::array<int32_t, 2>{1, 2}) == "[1, 2]")`）。
   - 和 C++ 的差别：
-    - 没有 `format_kind<R>` 和 `range_format`（让用户把自己的范围定成 map、set、字符串或者不能格式化）：`format_kind` 是变量模板，Kern 没有变量模板（§8.6）。种类只按上面的规则看出来。元素就是自己的范围（比如一个路径类型的元素还是路径）不当作范围格式化。
     - 有元素格式时 `m` 照标准接受（`{:m:>9}`）。libstdc++ 报错，libc++ 接受。
     - 字符串元素截断到精度时照第 4.3 步的规则（`{::.2?}` 的 `"中文"` 是 `"`，`"中` 占 3 列），libstdc++ 写 `"中`，libc++ 和 Kern 一样。
   - **核对**：66 条手写的输出（各种元素、嵌套、map、`span`、动态宽度），三家逐字节相同。45 条边界格式，接受与否和两家相同，只有 `{:{}}` 的宽度参数是 `vector` 时 Kern 在编译期报错，C++23 到运行时才报（和标量的规则一样，见上面"用参数给的宽度"）。随机生成的范围、`pair`、`tuple` 格式 8000 条（填充含汉字和 `:`、`{`，宽度、`n`、`m`、`s`、`?s`、嵌套的元素格式），Kern 一批用 -O0、两批用 -O2：输出和两家都相同的 7911 条；只有 Kern 不同的 5 条，全是上面列出的 `c` 的取值范围（0 到 255）；其余 84 条是两家互相不同，Kern 每条都和其中一家相同。这一轮核对发现对齐时 `0` 配整数的 `c` 被 Kern 拒绝而两家都接受，已经改掉（上面"和 C++ 不同的地方"）。
@@ -845,15 +845,13 @@ int32_t sum = std::apply([](int32_t a, double b, const std::string& c) { ... }, 
 ```
 
 - 元素是一个成员包 `Ts... elems;`（§8.5），依次排列，`tuple<int32_t, double>` 的布局就是 `{ i32, double }`，没有 C++ 实现里的递归继承和空基类。它是聚合，和 `pair` 一样：`tuple<int32_t, string>{1, "a"}` 把每个值直接造在成员里。`elems` 因此是公开的，读元素写 `std::get<I>(t)`。实参可以推出来：`std::tuple t{1, std::string("a")}` 是 `tuple<int32_t, string>`（聚合推导，§8.8），C++ 靠推导指引。
-- 有的：`get<I>`、`get<T>`（`T` 在元素类型里正好出现一次，不然报错说 `'once_among_<int32_t, int32_t, int32_t, char>' does not hold`），左值、`const` 左值、右值各一个（右值的 `get` 把元素移出来）；`make_tuple`；`apply`；`tuple_size<T>::value`、`tuple_element_t<I, T>`，对 `tuple` 和 `pair` 都有；`==`；`<=>`。`get<I>` 的 `I` 越界时报 "the pack 'Ts' has 3 elements here, so there is no element number 3"，指向调用处。
-- `<=>` 逐个元素比，碰到第一个不相等的就停。结果是 `strong_ordering`，有一个元素的 `<=>` 是 `partial_ordering`（`double`）时是 `partial_ordering`，和 C++ 的 `common_comparison_category` 一样（Kern 只有这两种）。`pair` 的 `<=>` 也是这样。
+- 有的：`get<I>`、`get<T>`（`T` 在元素类型里正好出现一次，不然报错说 `'once_among_<int32_t, int32_t, int32_t, char>' does not hold`），左值、`const` 左值、右值各一个（右值的 `get` 把元素移出来）；`make_tuple`；`apply`；`tuple_size<T>::value`、`tuple_size_v<T>`、`tuple_element_t<I, T>`，对 `tuple` 和 `pair` 都有；`==`；`<=>`。`get<I>` 的 `I` 越界时报 "the pack 'Ts' has 3 elements here, so there is no element number 3"，指向调用处。
+- `<=>` 逐个元素比，碰到第一个不相等的就停。结果是 `strong_ordering`，有一个元素的 `<=>` 是 `partial_ordering`（`double`）时是 `partial_ordering`，和 C++ 的 `common_comparison_category` 一样（Kern 只有这两种）。`pair` 的 `<=>` 也是这样。元素用 `<=>` 比；C++ 对没有 `<=>` 的元素类型退回去用 `<`，而 Kern 里有 `<` 的类型都是从 `<=>` 得到的（§5.6），没有只有 `<` 的类型，所以结果和 C++ 一样，不是差别。
 - 编译期能用。
 - 和 C++ 的差别：
   - 没有 `std::tie`、`std::forward_as_tuple`：它们的 `tuple` 存引用，Kern 的类成员不能是引用（§4.4）。
   - 没有结构化绑定（`auto [a, b] = t;`），语言还没有（§8.5）。
   - 没有从别的 `tuple` 类型、从 `pair` 转换的构造函数，没有 `tuple_cat`：聚合没有构造函数，加上就失去了把元素直接造在成员里，理由和 `pair` 一样。
-  - 元素只用 `<=>` 比。C++ 对没有 `<=>` 的类型退回去用 `<`；Kern 的 `<` 本来就由 `<=>` 生成（§5.6）。
-  - `tuple_size_v` 这样的变量模板没有：Kern 没有变量模板（§8.6），写 `tuple_size<T>::value`。
 - 测试：`test/codegen/run-std-tuple.kn`、`test/sema/std-tuple.kn`。
 
 #### `std::variant<Ts...>` 和 `std::visit`（M9）
@@ -874,7 +872,7 @@ std::get<1>(s);                                     // 不是 Rect 时程序停�
 ```
 
 - 值放在一个带成员包的 union 里（`Ts... alts;`，§4.6），后面跟着下标：256 个选项以内一个字节，所以 `variant<char, uint8_t>` 是 2 字节，和 libstdc++ 一样；macOS 上的 libc++ 为了 ABI 稳定用 4 字节的下标，是 8 字节。
-- 有的：默认构造（第一个选项能默认构造时）、从值构造和赋值、`in_place_index_t<I>{}` 和 `in_place_type_t<T>{}` 构造、`emplace<I>`、`emplace<T>`、拷贝、移动、`index`、`valueless_by_exception`、`swap`、`get<I>`/`get<T>`（左值、`const`、右值）、`get_if`、`holds_alternative`、`variant_size`、`variant_alternative_t`、`variant_npos`、`==`、`<=>`、`hash`、`monostate`（和它的 `hash`）、`visit`（任意多个 variant）、`visit<R>`、成员 `v.visit(f)`。编译期都能用。
+- 有的：默认构造（第一个选项能默认构造时）、从值构造和赋值、`in_place_index<I>` 和 `in_place_type<T>` 构造、`emplace<I>`、`emplace<T>`、拷贝、移动、`index`、`valueless_by_exception`、`swap`、`get<I>`/`get<T>`（左值、`const`、右值）、`get_if`、`holds_alternative`、`variant_size`、`variant_size_v`、`variant_alternative_t`、`variant_npos`、`==`、`<=>`、`hash`、`monostate`（和它的 `hash`）、`visit`（任意多个 variant）、`visit<R>`、成员 `v.visit(f)`。编译期都能用。比较：`==` 和 `<=>`（先比下标，再比值），`<` 这四个由 `<=>` 得到（§5.6）。C++ 的 `variant` 另有自己的 `<` 等四个，用的是选项的 `<`；Kern 里有 `<` 的类型都是从 `<=>` 得到的，所以结果一样，不是差别。
 - **从值构造选哪个选项**：在每个选项 `T` 一个 `F(T)` 的重载里做重载决议，选中哪个就是哪个，和 C++ 一样。C++20 另加一条：会丢信息的转换（narrowing）不算（P0608）；Kern 本来就不做会丢信息的隐式转换，结果一样：`variant<int64_t, double> v = 5` 是 `int64_t`，`variant<float, double> v = 1.0` 是 `double`，`variant<string, bool> v = "abc"` 是 `string`，`variant<int16_t, int64_t>` 用 `uint8_t` 初始化是歧义，三家都报错。两个选项一样合适（`variant<int32_t, int32_t> v = 5`）时报 "cannot initialize"，note 说是哪条约束没满足。
 - **拷贝、移动、析构按选项决定**：所有选项都可平凡拷贝时，这些函数都不写（`requires` 上的 fold，§8.7），`variant<int32_t, double>` 是可平凡拷贝的，拷贝就是拷贝字节；否则按当前的选项调用它自己的。选项不能拷贝（`unique_ptr`）时，拷贝 variant 在用到的地方报错。赋值时两边是同一个选项就直接赋值，不是就先析构旧的再造新的。
 - **`visit` 怎么分发**：几个 variant 的下标先合成一个数（`i0 * n1 + i1`，以此类推），一共 N 种组合。N ≤ 16 时写成 `switch`（每个 `case` 是一次直接调用，可以内联）；更多时是一张编译期造好的函数指针表，按下标取一个调用。选这个分界是量出来的（Apple M2 Pro，`-O2`）：表在 5–8 项时 LLVM 会把它变回 `switch`，12 项以上就一直是间接调用；`switch` 到 12–16 项都能全部内联。libc++ 从 11 项起用间接调用，libstdc++ 12 项起用表。
@@ -883,9 +881,7 @@ std::get<1>(s);                                     // 不是 Rect 时程序停�
 - 和 C++ 的差别：
   - **总有一个值**。C++ 的 `valueless_by_exception` 状态是造新值时抛了异常、旧值已经析构剩下的；Kern 没有异常（§9），没有这个状态：`valueless_by_exception()` 总是 `false`，`index()` 不会是 `variant_npos`。
   - `get` 的选项不对时程序停止，往标准错误写 "std::get: the variant holds alternative 1, not 0"，指向调用处；编译期求值时是编译错误，说的是同一句话。C++ 抛 `std::bad_variant_access`。
-  - 没有 `std::in_place_type<T>`、`std::in_place_index<I>` 这两个对象：它们是变量模板（§8.6）。写成类型的对象，`std::in_place_index_t<1>{}`。`std::in_place` 有。
   - 没有第一个参数是 `initializer_list` 的构造函数和 `emplace`：花括号列表不能做实参（§3.2）。
-  - 选项只用 `<=>` 比，和 `tuple` 一样。
 - 测试：`test/codegen/run-std-variant.kn`（`-O0` 和 `-O2`，输出和 libc++、libstdc++ 编出的同一个程序一样）、`run-std-variant-get.kn`、`test/sema/std-variant.kn`，跨模块和增量：`test/modules/std-variant.kn`。
 
 #### `std::integer_sequence` 和 `in_place`（M9）
@@ -894,7 +890,7 @@ std::get<1>(s);                                     // 不是 Rect 时程序停�
 
 - `integer_sequence<T, Is...>`（`value_type`、`size()`），和 C++ 一样 `index_sequence<Is...>` 是 `integer_sequence<size_t, Is...>` 的别名；`make_integer_sequence<T, N>`、`make_index_sequence<N>`、`index_sequence_for<Ts...>`。`f(std::index_sequence<Is...>)` 穿过别名推导（§4.7）。`make_integer_sequence` 每次把长度翻倍，递归 log N 层，`make_index_sequence<5000>` 也只有十几层。测试：`test/codegen/run-std-integer-sequence.kn`，输出和 libc++ 一样。
   - 和 C++ 不同的一处（不是这里特有的）：在模板外面写别名模板的成员类型也要加 `typename`，`typename std::make_integer_sequence<int16_t, 3>::value_type`。解析器只知道类里写出来的成员类型，不知道别名模板代表哪个类。
-- `in_place_t`、`in_place`、`in_place_type_t<T>`、`in_place_index_t<I>`。
+- `in_place_t`、`in_place`、`in_place_type_t<T>`、`in_place_index_t<I>`，以及变量模板 `in_place_type<T>`、`in_place_index<I>`（§8.6）。
 
 #### `std::vector<T>`（M6）
 

@@ -152,7 +152,7 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
      4. 范围、`pair`、`tuple`。**做完了**，见 spec §4.5。和计划不同的地方：
         - std 原来没有 `tuple`，用户同意在这一步加上（`lib/std/tuple.kn`，spec §4.5）：成员包的聚合，`get`、`make_tuple`、`apply`、`tuple_size`、`tuple_element`、`==`、`<=>`。没有 `tie`、`forward_as_tuple`（成员不能是引用）、结构化绑定、转换构造函数和 `tuple_cat`。`pair` 也补上了 `<=>`、`get`、`tuple_size`。
         - 写 `tuple` 时找到并修了编译器的三个问题（spec §8.5、§8.6）：包展开的模式里用外面的局部变量时编译器崩溃；编译期值的缓存按记录的地址记，同一个模板的第二个实例读到第一个实例的值；实参不是参数里那个类模板的实例时推导没有失败（`get<0>(pair)` 试 `get(tuple<Ts...>&)`，推出空包，返回类型报硬错误）。顺带补上了从基类推导。
-        - 没有 `format_kind` 和 `range_format`：它们是变量模板，Kern 没有变量模板。种类按 `key_type`、`mapped_type` 看出来。
+        - 当时没有 `format_kind`（变量模板），种类只按 `key_type`、`mapped_type` 看出来。语言有了变量模板后补上了，程序可以特化它，也有了 `string`、`debug_string` 两种。
         - 和两家库对照时发现第 4.1 步的一处：整数的 `c` 在给了对齐时配 `0`，两家都接受，Kern 报错。改成接受。
         - `format_custom_arg` 改成 `constexpr`，范围和 `tuple` 在编译期也能格式化。
      5. 用户的 `formatter<T>`、`format_to`、`formatted_size`。**做完了**，见 spec §4.5。和计划不同的地方：
@@ -176,7 +176,7 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
    - 分派量过以后定的：组合数 ≤ 16 写成 `switch`，更多用编译期的函数指针表。表在 12 项以上 LLVM 不再变回 `switch`，`switch` 到 16 项都能内联。和两家库对照（随机数据），1 个 variant 的各种选项数和 libc++、libstdc++ 在同一档；3 个选项比 libstdc++ 快很多（0.55 对 4.1 ns）；两个 4 选项的 variant 比 libstdc++ 慢 0.5–0.8 ns、比 libc++ 快，差在分派以外的代码（16 种改走表时间不变）。
    - 和计划不同的地方：
      - 从值构造选哪个选项，原以为会和 C++ 不同（Kern 的转换规则），对照后一样：C++20 去掉了会丢信息的转换（P0608），Kern 本来就没有这种隐式转换。
-     - `std::in_place_type<T>`、`std::in_place_index<I>` 是变量模板，没有；写 `in_place_index_t<1>{}`。没有 `initializer_list` 版本的构造函数。
+     - `std::in_place_type<T>`、`std::in_place_index<I>` 是变量模板，当时没有，后来补上了（还有 `variant_size_v`、`tuple_size_v`）。没有 `initializer_list` 版本的构造函数。
      - `utility.kn` 加了 `index_sequence`、`make_index_sequence`（每次翻倍，递归 log N 层）、`index_sequence_for`、`in_place_t`。后来语言支持了 `template<typename T, T... Is>`，`index_sequence` 改成了 `integer_sequence<size_t, Is...>` 的别名，和 C++ 一样，加了 `make_integer_sequence`。
    - 修了编译器的这些问题（spec §6、§8.5–§8.7、§4.3、§4.4）：
      - 模板实参里的值和 C++ 一样读到第一个不在括号里的 `>`，`==`、`&&`、`?:`、`<<` 和值参数后面的 `<` 不用再加括号。
@@ -189,7 +189,7 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
      - 经过别名模板很深的实例化把编译器的栈用完（崩溃），改成栈快用完时换一块新栈，和常量求值器一样。
      - 成员别名用更长的实参写自己的模板时，编译器停不下来（类模板一写出来就做，长度每层翻倍）。改成只被成员别名写到的类不解析自己的别名，等用到再解析。
      - "is used here" 的位置会指到实参或者参数上，note 链绕圈；改成和 clang 一样指调用的名字。
-   - 找到、当时没有补的语言部分（spec §6.1、§8.6）：lambda 捕获参数包；偏特化里有两个包；`template<typename T, T... Is>`；友元函数模板。前三个和变量模板后来补上了。`variant` 都绕开了，写法和效率不受影响。
+   - 找到、当时没有补的语言部分（spec §6.1、§8.6）：lambda 捕获参数包；偏特化里有两个包；`template<typename T, T... Is>`；友元函数模板。这四个和变量模板后来都补上了，`variant` 随后改成了直接的写法。`variant` 都绕开了，写法和效率不受影响。
    - 测试：`test/codegen/run-std-variant.kn`（输出和 libc++、libstdc++ 编出的同一个程序一样）、`run-std-variant-get.kn`、`test/sema/std-variant.kn`、`test/modules/std-variant.kn`；编译器的修改：`run-template-arg-values.kn`、`run-overload-base-ref.kn`、`run-pack-index-values.kn`、`run-member-alias-growth.kn`、`test/sema/used-here.kn`、`instantiation-depth.kn`。
 
 6. **`std::unordered_set`**：

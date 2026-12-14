@@ -11,8 +11,10 @@
 // - any other range: "[a, b]";
 // - a range whose elements are the range itself, which would never end:
 //   not formattable.
-// C++ lets a program change that by specializing the variable template
-// format_kind; Kern has no variable templates, so it cannot.
+// A program changes that for its own range type by specializing the
+// variable template format_kind, as in C++; range_format::string and
+// debug_string, which only a specialization chooses, write a range of
+// char as a string, the second one quoted.
 //
 // The spec of a range is [[fill]align][width][n][type][:element spec]:
 // n leaves the brackets out; type m writes pairs as "k: v" in braces, s
@@ -233,8 +235,8 @@ T&& declval_();
 template <typename R>
 using range_element_ = remove_cvref_t<decltype(*declval_<const R&>().begin())>;
 
-/// How a range is written (C++'s range_format; string and debug_string
-/// are only chosen by specializing format_kind, which Kern cannot).
+/// How a range is written (C++'s range_format). string and debug_string
+/// are only chosen by specializing format_kind.
 export enum class range_format : uint8_t {
     disabled,
     map,
@@ -249,7 +251,7 @@ export enum class range_format : uint8_t {
 template <typename T>
 concept pair_like_ = requires { tuple_size<T>::value; } && tuple_size<T>::value == 2;
 
-/// C++'s format_kind<R>, for the ranges this file formats.
+/// The kind of a range as its type shows it (the top of this file).
 template <typename R>
 constexpr range_format range_kind_() {
     if constexpr (std::same_as<range_element_<R>, R>) {
@@ -265,6 +267,22 @@ constexpr range_format range_kind_() {
         return range_format::sequence;
     }
 }
+
+template <typename R>
+constexpr range_format format_kind_of_() {
+    if constexpr (!range<const R>) {
+        static_assert(range<const R>, "std::format_kind is only for ranges, types with begin() and end()");
+        return range_format::disabled;
+    } else {
+        return range_kind_<R>();
+    }
+}
+
+/// How a range R is written. A program specializes it for its own range
+/// type: "template <> constexpr std::range_format
+/// std::format_kind<Path> = std::range_format::disabled;".
+export template <typename R>
+constexpr range_format format_kind = format_kind_of_<R>();
 
 /// Formats ranges whose elements are T ([format.range.formatter]); the
 /// formatter of a range is one of these, set up for its kind.
@@ -367,16 +385,17 @@ class range_formatter {
 /// brackets of its kind (C++'s range-default-formatter).
 export template <typename R>
     requires range<const R> && formattable<range_element_<R>> &&
-             (range_kind_<R>() != range_format::disabled)
+             (format_kind<R> == range_format::map || format_kind<R> == range_format::set ||
+              format_kind<R> == range_format::sequence)
 struct formatter<R> {
     range_formatter<range_element_<R>> formatter_{};
 
     constexpr formatter() {
-        if constexpr (range_kind_<R>() == range_format::map) {
+        if constexpr (format_kind<R> == range_format::map) {
             formatter_.set_brackets("{", "}");
             formatter_.underlying().set_brackets("", "");
             formatter_.underlying().set_separator(": ");
-        } else if constexpr (range_kind_<R>() == range_format::set) {
+        } else if constexpr (format_kind<R> == range_format::set) {
             formatter_.set_brackets("{", "}");
         }
     }
@@ -388,4 +407,34 @@ struct formatter<R> {
     }
     constexpr const char* parse(format_parse_context& ctx) { return formatter_.parse(ctx); }
     constexpr format_context::iterator format(const R& r, format_context& ctx) const { return formatter_.format(r, ctx); }
+};
+
+/// A range of char that format_kind says is a string: written as the
+/// string its elements make, with the spec of a string; debug_string
+/// always quotes it, as '?' does ([format.range.fmtstr]).
+export template <typename R>
+    requires range<const R> &&
+             (format_kind<R> == range_format::string || format_kind<R> == range_format::debug_string)
+struct formatter<R> {
+    static_assert(std::same_as<range_element_<R>, char>,
+                  "std::format_kind is string or debug_string only for a range of char");
+    string_formatter_ underlying_{};
+
+    constexpr const char* parse(format_parse_context& ctx) {
+        const char* end = underlying_.parse(ctx);
+        if constexpr (format_kind<R> == range_format::debug_string) {
+            underlying_.set_debug_format();
+        }
+        return end;
+    }
+    constexpr format_context::iterator format(const R& r, format_context& ctx) const {
+        string text;
+        // Only the assertion above is reported for other elements.
+        if constexpr (std::same_as<range_element_<R>, char>) {
+            for (char c : r) {
+                text.push_back(c);
+            }
+        }
+        return underlying_.format(text, ctx);
+    }
 };

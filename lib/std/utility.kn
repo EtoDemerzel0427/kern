@@ -51,16 +51,17 @@ export struct monostate {
 };
 
 /// Tags that say what a constructor builds in place, from the arguments
-/// after the tag: "std::variant<int32_t, string> v{std::in_place_index_t<1>{}, 3, 'x'};".
-/// C++ also has std::in_place_type<T> and std::in_place_index<I>, which
-/// are variable templates; Kern has none (spec §8.6), so the tag is
-/// written as an object of its type.
+/// after the tag: "std::variant<int32_t, string> v{std::in_place_index<1>, 3, 'x'};".
 export struct in_place_t {};
 export constexpr in_place_t in_place{};
 export template <typename T>
 struct in_place_type_t {};
+export template <typename T>
+constexpr in_place_type_t<T> in_place_type{};
 export template <size_t I>
 struct in_place_index_t {};
+export template <size_t I>
+constexpr in_place_index_t<I> in_place_index{};
 
 /// A list of integers as a type, for a function template to take apart:
 /// "template <size_t... Is> f(std::index_sequence<Is...>)".

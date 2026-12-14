@@ -24,13 +24,12 @@
 //   narrowing here (P0608) removes, so the choices come out the same:
 //   int32_t into <int64_t, double> takes int64_t, double into
 //   <float, double> takes double, "abc" into <string, bool> takes string.
-// - No std::in_place_type<T> and std::in_place_index<I>: they are
-//   variable templates, which Kern has none of (spec §8.6). Write the
-//   tag as an object of its type, std::in_place_index_t<1>{}.
 // - No constructors and emplace that take a std::initializer_list
 //   first: a braced list cannot be an argument in Kern (spec §3.2).
-// - Alternatives compare with '<=>' only, as in tuple: in Kern '<' comes
-//   from '<=>' (spec §5.6).
+// - (Not a difference.) Alternatives compare with '<=>', and '<' on a
+//   variant comes from its '<=>'. C++'s variant has its own '<' that uses
+//   the alternatives' '<'; in Kern every type with '<' has it from '<=>'
+//   (spec §5.6), so the results are the same.
 
 /// The number of alternatives of a variant type: variant_size<V>::value.
 export template <typename V>
@@ -43,6 +42,8 @@ export template <typename V>
 struct variant_size<const V> {
     static constexpr size_t value = variant_size<V>::value;
 };
+export template <typename V>
+constexpr size_t variant_size_v = variant_size<V>::value;
 
 /// The type of alternative I of a variant type.
 export template <size_t I, typename V>
@@ -146,21 +147,20 @@ constexpr R with_index_(size_t index, const F& f) {
     }
 }
 
-/// How the functions outside the class reach the alternatives.
-struct variant_access_ {
-    template <size_t I, typename... Ts>
-    static constexpr Ts...[I]& get(variant<Ts...>& v) {
-        return v.data_.alts...[I];
-    }
-    template <size_t I, typename... Ts>
-    static constexpr const Ts...[I]& get(const variant<Ts...>& v) {
-        return v.data_.alts...[I];
-    }
-    template <size_t I, typename... Ts>
-    static constexpr Ts...[I]&& get(variant<Ts...>&& v) {
-        return std::move(v.data_.alts...[I]);
-    }
-};
+/// Alternative I of v, whichever it holds: how get, get_if and visit
+/// reach it. Friends of variant.
+template <size_t I, typename... Ts>
+constexpr Ts...[I]& variant_alt_(variant<Ts...>& v) {
+    return v.data_.alts...[I];
+}
+template <size_t I, typename... Ts>
+constexpr const Ts...[I]& variant_alt_(const variant<Ts...>& v) {
+    return v.data_.alts...[I];
+}
+template <size_t I, typename... Ts>
+constexpr Ts...[I]&& variant_alt_(variant<Ts...>&& v) {
+    return std::move(v.data_.alts...[I]);
+}
 
 // The alternative a value converts to: overload resolution among
 // F(T_i) for each alternative T_i, as C++ (P0608) does. One base class
@@ -174,26 +174,16 @@ struct alternative_function_ {
 };
 template <typename... Ts>
 struct alternative_list_ {};
-template <size_t I, typename List>
-struct alternative_at_;
-template <size_t I, typename... Ts>
-struct alternative_at_<I, alternative_list_<Ts...>> {
-    using type = Ts...[I];
-};
-template <typename List, size_t... Is>
-struct alternative_functions_
-    : alternative_function_<Is, typename alternative_at_<Is, List>::type>... {
-    using alternative_function_<Is, typename alternative_at_<Is, List>::type>::operator()...;
-};
 template <typename List, typename Seq>
 struct alternative_set_;
-template <typename List, size_t... Is>
-struct alternative_set_<List, index_sequence<Is...>> {
-    using type = alternative_functions_<List, Is...>;
+template <typename... Ts, size_t... Is>
+struct alternative_set_<alternative_list_<Ts...>, index_sequence<Is...>>
+    : alternative_function_<Is, Ts>... {
+    using alternative_function_<Is, Ts>::operator()...;
 };
 template <typename U, typename... Ts>
-using chosen_alternative_ = decltype(typename alternative_set_<alternative_list_<Ts...>,
-    make_index_sequence<sizeof...(Ts)>>::type{}(declval_<U>()));
+using chosen_alternative_ = decltype(alternative_set_<alternative_list_<Ts...>,
+    make_index_sequence<sizeof...(Ts)>>{}(declval_<U>()));
 /// A value of type U makes a variant<Ts...>: one alternative is the best
 /// one for it.
 template <typename U, typename... Ts>
@@ -217,7 +207,12 @@ concept in_place_tagged_ = requires(in_place_tag_<remove_cvref_t<U>> t) { t.is_t
 export template <typename... Ts>
     requires (sizeof...(Ts) > 0)
 class variant {
-    friend struct variant_access_;
+    template <size_t I, typename... Us>
+    friend constexpr Us...[I]& variant_alt_(variant<Us...>& v);
+    template <size_t I, typename... Us>
+    friend constexpr const Us...[I]& variant_alt_(const variant<Us...>& v);
+    template <size_t I, typename... Us>
+    friend constexpr Us...[I]&& variant_alt_(variant<Us...>&& v);
 
 public:
     // The five members below that copy, move and destroy are for
@@ -444,7 +439,7 @@ constexpr Ts...[I]& get(variant<Ts...>& v, source_location at = source_location:
     if (v.index() != I) {
         fail_variant(I, v.index(), at);
     }
-    return variant_access_::get<I>(v);
+    return variant_alt_<I>(v);
 }
 export template <size_t I, typename... Ts>
     requires (I < sizeof...(Ts))
@@ -453,7 +448,7 @@ constexpr const Ts...[I]& get(const variant<Ts...>& v,
     if (v.index() != I) {
         fail_variant(I, v.index(), at);
     }
-    return variant_access_::get<I>(v);
+    return variant_alt_<I>(v);
 }
 export template <size_t I, typename... Ts>
     requires (I < sizeof...(Ts))
@@ -461,7 +456,7 @@ constexpr Ts...[I]&& get(variant<Ts...>&& v, source_location at = source_locatio
     if (v.index() != I) {
         fail_variant(I, v.index(), at);
     }
-    return variant_access_::get<I>(std::move(v));
+    return variant_alt_<I>(std::move(v));
 }
 /// The alternative of type T, which has to be among Ts once.
 export template <typename T, typename... Ts>
@@ -488,7 +483,7 @@ constexpr Ts...[I]* get_if(variant<Ts...>* v) {
     if (v == nullptr || v->index() != I) {
         return nullptr;
     }
-    return &variant_access_::get<I>(*v);
+    return &variant_alt_<I>(*v);
 }
 export template <size_t I, typename... Ts>
     requires (I < sizeof...(Ts))
@@ -496,7 +491,7 @@ constexpr const Ts...[I]* get_if(const variant<Ts...>* v) {
     if (v == nullptr || v->index() != I) {
         return nullptr;
     }
-    return &variant_access_::get<I>(*v);
+    return &variant_alt_<I>(*v);
 }
 export template <typename T, typename... Ts>
     requires once_among_<T, Ts...>
@@ -561,16 +556,16 @@ struct visit_call_ {
     template <size_t I, size_t... Ks>
     constexpr R call_(index_constant_<I> flat, index_sequence<Ks...> positions) const {
         if constexpr (Exact && !std::same_as<decltype(std::forward<F>(*f)(
-                                     variant_access_::get<alternative_digit_(I, Ks, sizes)>(
+                                     variant_alt_<alternative_digit_(I, Ks, sizes)>(
                                          as_variant_(std::forward<Vs>(*vs)))...)), R>) {
             static_assert(!Exact, "std::visit: every call of the function has to return the same type, or write std::visit<R> for an R they all convert to");
             // Only the assertion is reported, not a return of the wrong type.
             std::panic(c"std::visit");
         } else if constexpr (std::same_as<R, void>) {
-            std::forward<F>(*f)(variant_access_::get<alternative_digit_(I, Ks, sizes)>(
+            std::forward<F>(*f)(variant_alt_<alternative_digit_(I, Ks, sizes)>(
                 as_variant_(std::forward<Vs>(*vs)))...);
         } else {
-            return std::forward<F>(*f)(variant_access_::get<alternative_digit_(I, Ks, sizes)>(
+            return std::forward<F>(*f)(variant_alt_<alternative_digit_(I, Ks, sizes)>(
                 as_variant_(std::forward<Vs>(*vs)))...);
         }
     }
@@ -579,7 +574,7 @@ struct visit_call_ {
 /// What f returns for the first alternatives of each of Vs.
 template <typename F, typename... Vs>
 using visit_result_ = decltype(declval_<F>()(
-    variant_access_::get<0>(as_variant_(declval_<Vs>()))...));
+    variant_alt_<0>(as_variant_(declval_<Vs>()))...));
 
 // The indexes of vs as one number (see alternative_digit_).
 template <typename... Vs>

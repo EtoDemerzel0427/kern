@@ -1,0 +1,65 @@
+// The variable templates of std (spec §4.5): in_place_index<I> and
+// in_place_type<T> as tags, variant_size_v, tuple_size_v, and format_kind,
+// which a program specializes for its own range types: string and
+// debug_string write a range of char as text, set writes braces. The
+// output is the same as libc++'s and libstdc++'s.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// CHECK:      xxx 7 3 1
+// CHECK-NEXT: 2 2
+// CHECK-NEXT: hi [  hi] "ok" "ok" {3, 1}
+// CHECK-NEXT: 1 1 1
+
+import std;
+
+/// Its elements are of its own type, so it is not a range to format.
+struct Self {
+    const Self* begin() const { return this; }
+    const Self* end() const { return this; }
+};
+/// Letters kept in a vector.
+struct Word {
+    std::vector<char> letters;
+    auto begin() const { return letters.begin(); }
+    auto end() const { return letters.end(); }
+};
+struct Quoted {
+    std::vector<char> letters;
+    auto begin() const { return letters.begin(); }
+    auto end() const { return letters.end(); }
+};
+/// Numbers without duplicates, but no key_type.
+struct Bag {
+    std::vector<int32_t> items;
+    auto begin() const { return items.begin(); }
+    auto end() const { return items.end(); }
+};
+template <>
+constexpr std::range_format std::format_kind<Word> = std::range_format::string;
+template <>
+constexpr std::range_format std::format_kind<Quoted> = std::range_format::debug_string;
+template <>
+constexpr std::range_format std::format_kind<Bag> = std::range_format::set;
+
+int32_t main() {
+    std::variant<int32_t, std::string> a{std::in_place_index<1>, size_t(3), 'x'};
+    std::variant<int32_t, std::string> b{std::in_place_type<int32_t>, 7};
+    std::println("{} {} {} {}", std::get<1>(a), std::get<0>(b),
+                 std::variant_size_v<std::variant<int32_t, double, char>>,
+                 std::variant_size_v<const std::variant<int32_t>>);
+    std::println("{} {}", std::tuple_size_v<std::tuple<int32_t, char>>,
+                 std::tuple_size_v<const std::pair<int32_t, double>>);
+    Word w;
+    w.letters.push_back('h');
+    w.letters.push_back('i');
+    Quoted q;
+    q.letters.push_back('o');
+    q.letters.push_back('k');
+    Bag g;
+    g.items.push_back(3);
+    g.items.push_back(1);
+    std::println("{} [{:>4}] {} {:s} {}", w, w, q, q, g);
+    std::println("{} {} {}", int32_t(std::format_kind<std::vector<int32_t>> == std::range_format::sequence),
+                 int32_t(std::format_kind<std::unordered_map<int32_t, int32_t>> == std::range_format::map),
+                 int32_t(std::format_kind<Self> == std::range_format::disabled));
+    return 0;
+}
