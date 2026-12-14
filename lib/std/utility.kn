@@ -39,3 +39,13 @@ export template <typename A, typename B>
 constexpr pair<A, B> make_pair(A first, B second) {
     return pair<A, B>{std::move(first), std::move(second)};
 }
+
+/// A type with one value (C++26 has it in <utility>): what an empty
+/// format_arg is visited with, and a variant's first alternative when
+/// nothing else can be made empty.
+export struct monostate {
+    constexpr bool operator==(const monostate&) const { return true; }
+    constexpr strong_ordering operator<=>(const monostate&) const {
+        return strong_ordering::equal;
+    }
+};

@@ -1,0 +1,166 @@
+// User formatters (spec §4.5): a specialization of std::formatter that
+// reuses a library formatter, one with its own spec, one that takes a
+// width from an argument through ctx.arg(id).visit; and format_to,
+// format_to_n, formatted_size. Every line is what libc++ prints for the
+// same C++ (libstdc++ too, except format_to_n with a negative n, where it
+// writes the whole text and the standard says nothing).
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines --strict-whitespace
+
+import std;
+struct Point { int32_t x; int32_t y; };
+template <>
+struct std::formatter<Point> : std::formatter<int32_t> {
+    constexpr auto format(const Point& p, std::format_context& ctx) const {
+        auto out = std::format_to(ctx.out(), "(");
+        std::formatter<int32_t>::format(p.x, ctx);
+        out = std::format_to(ctx.out(), ", ");
+        std::formatter<int32_t>::format(p.y, ctx);
+        *out++ = ')';
+        return out;
+    }
+};
+enum class Color { red, green, blue };
+template <>
+struct std::formatter<Color> : std::formatter<std::string_view> {
+    constexpr auto format(Color c, std::format_context& ctx) const {
+        std::string_view name = c == Color::red ? "red" : c == Color::green ? "green" : "blue";
+        return std::formatter<std::string_view>::format(name, ctx);
+    }
+};
+struct Name { std::string first; std::string last; };
+template <>
+struct std::formatter<Name> {
+    bool reversed = false;
+    constexpr auto parse(std::format_parse_context& ctx) {
+        auto it = ctx.begin();
+        if (it != ctx.end() && *it == 'r') { reversed = true; ++it; }
+        return it;
+    }
+    constexpr auto format(const Name& n, std::format_context& ctx) const {
+        if (reversed) {
+            return std::format_to(ctx.out(), "{}, {}", n.last, n.first);
+        }
+        return std::format_to(ctx.out(), "{} {}", n.first, n.last);
+    }
+};
+// A bar of n '#', as wide as the spec says, or an argument ({:{}}).
+struct Bar { int32_t n; };
+template <>
+struct std::formatter<Bar> {
+    int32_t width = 0;
+    size_t width_arg = 0;
+    bool from_arg = false;
+    constexpr const char* parse(std::format_parse_context& ctx) {
+        const char* it = ctx.begin();
+        if (it != ctx.end() && *it == '{') {
+            ++it;
+            if (it == ctx.end() || *it != '}') {
+                ctx.error("write the width as {}");
+            }
+            ++it;
+            width_arg = ctx.next_arg_id();
+            ctx.check_dynamic_spec_integral(width_arg);
+            from_arg = true;
+        } else {
+            while (it != ctx.end() && *it >= '0' && *it <= '9') {
+                width = width * 10 + (int32_t(uint8_t(*it)) - 48);
+                ++it;
+            }
+        }
+        return it;
+    }
+    constexpr std::format_context::iterator format(const Bar& b, std::format_context& ctx) const {
+        int64_t w = width;
+        if (from_arg) {
+            w = ctx.arg(width_arg).visit([&](auto v) -> int64_t {
+                if constexpr (std::same_as<decltype(v), int64_t> ||
+                              std::same_as<decltype(v), uint64_t>) {
+                    return int64_t(v);
+                } else {
+                    ctx.error("the width is not an integer");
+                }
+            });
+        }
+        auto out = ctx.out();
+        for (int32_t i = 0; i < b.n; i += 1) {
+            *out++ = '#';
+        }
+        for (int64_t i = b.n; i < w; i += 1) {
+            *out++ = '.';
+        }
+        return out;
+    }
+};
+
+// Not constexpr, with a return type worked out from the body, and asked
+// about by a constraint before its body comes up: the body is checked
+// then, and its code is still made.
+struct Late { int32_t v; };
+template <>
+struct std::formatter<Late> {
+    constexpr const char* parse(std::format_parse_context& ctx) { return ctx.begin(); }
+    auto format(const Late& l, std::format_context& ctx) const {
+        return std::format_to(ctx.out(), "late {}", l.v);
+    }
+};
+constexpr bool late_formattable = std::formattable<Late>;
+
+constexpr std::string made_while_compiling() {
+    std::string s;
+    std::format_to(std::back_inserter(s), "{:>3}|{:r}", Point{1, 2}, Name{"A", "B"});
+    std::array<char, 4> b{};
+    auto r = std::format_to_n(b.data(), 4, "{}", Bar{6});
+    s.append(std::string_view(b.data(), size_t(r.out - b.data())));
+    return s;
+}
+static_assert(made_while_compiling() == "(  1,   2)|B, A####");
+static_assert(std::formatted_size("{:{}} {}", Bar{2}, 5, Color::green) == 11);
+static_assert(std::format("[{:6}] [{:{}}]", Bar{2}, Bar{1}, 4) == "[##....] [#...]");
+static_assert(late_formattable);
+
+int32_t main() {
+    Point p{3, -4};
+    Name n{"Ada", "Lovelace"};
+    std::vector<Point> ps = {Point{1, 2}, Point{30, 40}};
+    std::println("{} {:+} {:#x} {:>4} {:*^5}", p, p, p, p, p);
+    std::println("{} {:>7}|{:<7}|{:^9}| {:?}", Color::red, Color::green, Color::blue, Color::red, Color::green);
+    std::println("{} {:r} {:>3}", n, n, ps);
+    std::println("{} {::+} {:n:>3}", ps, ps, ps);
+    std::string s = "pre:";
+    std::format_to(std::back_inserter(s), "{}|{:r}|{:08.3f}", p, n, 3.14159);
+    std::println("{} {}", s, s.size());
+    std::vector<char> v{};
+    std::format_to(std::back_inserter(v), "{:^12}", Color::blue);
+    std::println("[{}] {}", std::string_view(v.data(), v.size()), v.size());
+    std::array<char, 32> buf{};
+    char* end = std::format_to(buf.data(), "{}-{}", 7, Color::green);
+    std::println("{}", std::string_view(buf.data(), size_t(end - buf.data())));
+    for (int32_t k = -1; k < 12; k += 4) {
+        std::array<char, 32> b{};
+        auto r = std::format_to_n(b.data(), k, "{:r}", n);
+        std::println("{} {} [{}]", k, r.size, std::string_view(b.data(), size_t(r.out - b.data())));
+    }
+    std::println("{} {} {} {}", std::formatted_size("{}", p), std::formatted_size("{:>40}", Color::blue),
+                 std::formatted_size("{} {}", ps, Color::red), std::formatted_size(""));
+    std::string big;
+    std::format_to(std::back_inserter(big), "{:->1000}|{}", p, ps);
+    std::println("{} {}", big.size(), big.substr(990));
+    std::println("[{:{}}] {}", Bar{3}, uint32_t(7), Late{9});
+    return 0;
+}
+
+// CHECK:(3, -4) (+3, -4) (0x3, -0x4) (   3,   -4) (**3**, *-4**)
+// CHECK-NEXT:red   green|blue   |   red   | "green"
+// CHECK-NEXT:Ada Lovelace Lovelace, Ada [(1, 2), (30, 40)]
+// CHECK-NEXT:[(1, 2), (30, 40)] [(+1, +2), (+30, +40)] (  1,   2), ( 30,  40)
+// CHECK-NEXT:pre:(3, -4)|Lovelace, Ada|0003.142 34
+// CHECK-NEXT:[    blue    ] 12
+// CHECK-NEXT:7-green
+// CHECK-NEXT:-1 13 []
+// CHECK-NEXT:3 13 [Lov]
+// CHECK-NEXT:7 13 [Lovelac]
+// CHECK-NEXT:11 13 [Lovelace, A]
+// CHECK-NEXT:7 40 22 0
+// CHECK-NEXT:2023 ----------3, ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------4)|[(1, 2), (30, 40)]
+// CHECK-NEXT:[###....] late 9

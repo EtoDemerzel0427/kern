@@ -114,7 +114,7 @@ constexpr void write_padded_with(format_context& ctx, const format_spec& spec,
     }
     string text;
     string_output_ sink{text};
-    format_context inner{sink, ctx.args(), ctx.where()};
+    format_context inner{sink, ctx.args(), ctx.where(), ctx.field()};
     write(inner);
     sink.finish();
     write_padded_columns(ctx, spec, width, text, columns_of(text), format_align::left);
@@ -175,7 +175,7 @@ struct tuple_formatter_ {
         }
         string text;
         string_output_ sink{text};
-        format_context inner{sink, ctx.args(), ctx.where()};
+        format_context inner{sink, ctx.args(), ctx.where(), ctx.field()};
         write_items_(inner, values...);
         sink.finish();
         write_padded_columns(ctx, spec_, width, text, columns_of(text), format_align::left);
@@ -209,16 +209,18 @@ struct tuple_formatter_ {
 export template <typename A, typename B>
     requires formattable<A> && formattable<B>
 struct formatter<pair<A, B>> : tuple_formatter_<A, B> {
-    constexpr void format(const pair<A, B>& p, format_context& ctx) const {
+    constexpr format_context::iterator format(const pair<A, B>& p, format_context& ctx) const {
         this->write(ctx, p.first, p.second);
+        return ctx.out();
     }
 };
 
 export template <typename... Ts>
     requires (formattable<Ts> && ...)
 struct formatter<tuple<Ts...>> : tuple_formatter_<Ts...> {
-    constexpr void format(const tuple<Ts...>& t, format_context& ctx) const {
+    constexpr format_context::iterator format(const tuple<Ts...>& t, format_context& ctx) const {
         this->write(ctx, t.elems...);
+        return ctx.out();
     }
 };
 
@@ -330,7 +332,7 @@ class range_formatter {
     }
 
     template <typename R>
-    constexpr void format(const R& r, format_context& ctx) const {
+    constexpr format_context::iterator format(const R& r, format_context& ctx) const {
         if constexpr (std::same_as<T, char>) {
             if (type_ == 's' || type_ == '?') {
                 string text;
@@ -342,7 +344,7 @@ class range_formatter {
                 string_formatter_ f{};
                 f.spec = spec;
                 f.format(text, ctx);
-                return;
+                return ctx.out();
             }
         }
         write_padded_with(ctx, spec_, [&](format_context& out) {
@@ -357,6 +359,7 @@ class range_formatter {
             }
             out.write(closing_);
         });
+        return ctx.out();
     }
 };
 
@@ -384,5 +387,5 @@ struct formatter<R> {
         formatter_.set_brackets(opening, closing);
     }
     constexpr const char* parse(format_parse_context& ctx) { return formatter_.parse(ctx); }
-    constexpr void format(const R& r, format_context& ctx) const { formatter_.format(r, ctx); }
+    constexpr format_context::iterator format(const R& r, format_context& ctx) const { return formatter_.format(r, ctx); }
 };

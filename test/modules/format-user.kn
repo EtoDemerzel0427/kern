@@ -1,0 +1,24 @@
+// A formatter of a type of another module (spec §4.5): the module that
+// defines the type writes its std::formatter specialization, and other
+// modules format the type, while compiling too.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/format-user/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling geom
+// COLD-DAG:  compiling (root)
+// FIRST:     (1, 2) <5|6> [(3, 4)]
+
+// The root's format strings are checked by running geom's parse, so a
+// change to it compiles the root again and checks them: 'p' is no longer
+// taken. (The run of parse is noted under "Point", the name the
+// specialization is written with; under "formatter" the root stayed up
+// to date and the program stopped when run.)
+// RUN: cp %S/Inputs/format-user/edits/point-q.kn %t/src/geom/point.kn
+// RUN: not %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=EDIT
+// EDIT:      main.kn:8:18: error: {{.*}}std::format: replacement field 2: a Point takes only 'p'
+
+// In a module that can be imported, a specialization is exported with
+// its template: its members' return types are written out.
+// RUN: not %kernc %S/Inputs/format-user/bad --no-cache 2>&1 | FileCheck %s --check-prefix=BAD
+// BAD: point.kn:11:15: error: 'parse' is exported, so its return type is written out

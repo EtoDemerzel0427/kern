@@ -1,0 +1,47 @@
+// Output iterators, as far as std::format_to needs them (C++'s
+// <iterator>): the concept, and back_inserter.
+//
+// Differences from C++: output_iterator asks only for what writing needs,
+// *it = value and ++it (and *it++ = value); C++'s also asks for
+// difference_type and the rest of weakly_incrementable. There is no
+// front_inserter or inserter.
+
+/// It writes Ts: *it = value, then ++it.
+export template <typename It, typename T>
+concept output_iterator = requires(It it, T&& value) {
+    *it = static_cast<T&&>(value);
+    ++it;
+    *it++ = static_cast<T&&>(value);
+};
+
+/// Writing to it is c.push_back(value).
+export template <typename C>
+class back_insert_iterator {
+    C* container_;
+
+  public:
+    using container_type = C;
+    using difference_type = ptrdiff_t;
+
+    constexpr back_insert_iterator(C& c) : container_(&c) {}
+
+    constexpr back_insert_iterator& operator=(const typename C::value_type& value) {
+        container_->push_back(value);
+        return *this;
+    }
+    constexpr back_insert_iterator& operator=(typename C::value_type&& value) {
+        container_->push_back(std::move(value));
+        return *this;
+    }
+    constexpr back_insert_iterator& operator*() { return *this; }
+    constexpr back_insert_iterator& operator++() { return *this; }
+    constexpr back_insert_iterator operator++(int32_t) { return *this; }
+
+    /// The container, for code that can append many at once.
+    constexpr C& container() const { return *container_; }
+};
+
+export template <typename C>
+constexpr back_insert_iterator<C> back_inserter(C& c) {
+    return back_insert_iterator<C>{c};
+}

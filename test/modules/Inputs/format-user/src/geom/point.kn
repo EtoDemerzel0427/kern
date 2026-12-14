@@ -1,0 +1,30 @@
+import std;
+
+export struct Point {
+    int32_t x;
+    int32_t y;
+};
+
+// The formatter of Point is written with Point. Its members have their
+// return types written out: other modules call them.
+export template <>
+struct std::formatter<Point> {
+    bool polar = false;
+    constexpr const char* parse(std::format_parse_context& ctx) {
+        const char* it = ctx.begin();
+        if (it != ctx.end() && *it == 'p') {
+            polar = true;
+            ++it;
+        }
+        if (it != ctx.end() && *it != '}') {
+            ctx.error("a Point takes only 'p'");
+        }
+        return it;
+    }
+    constexpr std::format_context::iterator format(const Point& p, std::format_context& ctx) const {
+        if (polar) {
+            return std::format_to(ctx.out(), "<{}|{}>", p.x, p.y);
+        }
+        return std::format_to(ctx.out(), "({}, {})", p.x, p.y);
+    }
+};

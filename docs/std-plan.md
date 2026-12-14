@@ -155,7 +155,12 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
         - 没有 `format_kind` 和 `range_format`：它们是变量模板，Kern 没有变量模板。种类按 `key_type`、`mapped_type` 看出来。
         - 和两家库对照时发现第 4.1 步的一处：整数的 `c` 在给了对齐时配 `0`，两家都接受，Kern 报错。改成接受。
         - `format_custom_arg` 改成 `constexpr`，范围和 `tuple` 在编译期也能格式化。
-     5. 用户的 `formatter<T>`、`format_to`、`formatted_size`。
+     5. 用户的 `formatter<T>`、`format_to`、`formatted_size`。**做完了**，见 spec §4.5。和计划不同的地方：
+        - 报错写 `ctx.error("...")`（用户定的）：`format_parse_context`、`format_context` 的 `[[noreturn]]` 成员，消息和库自己的检查一样带字段号和格式串位置。C++ 是 `throw std::format_error`。
+        - `format` 和 C++ 一样返回 `format_context::iterator`（用户定的），库里的 formatter 都改了；`formattable` 也检查 `format`。
+        - 另外加了：`format_to_n`、`vformat_to`、`format_context::arg` 和 `format_arg::visit`（C++26）、`std::monostate`、`iterator.kn`（`back_inserter`、`output_iterator`）。
+        - 修了编译器的三个问题：根模块里的特化不能写 `auto` 返回类型（C++ 的 formatter 例子都这样写）；约束问到返回类型时检查的函数体里，用到的模板实例不生成代码，编译期调用它们报错；别的模块在编译时运行特化的成员函数，依赖记错了名字，改 `parse` 不重编用它的模块。
+        - 格式串检查补了一条消息：`parse` 停在 `}` 以外的字符上时，说是哪个字符，原来说"格式串在字段里结束"。
 
 5. **`std::variant` 和 `std::visit`**：
    - 存储是 union 加成员包（spec §4.6 已经能写）。

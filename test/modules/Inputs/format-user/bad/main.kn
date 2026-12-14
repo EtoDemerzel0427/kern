@@ -1,0 +1,10 @@
+import std;
+import geom;
+
+static_assert(std::format("{}", geom::Point{1, 2}) == "(1, 2)");
+
+int32_t main() {
+    std::vector<geom::Point> ps = {geom::Point{3, 4}};
+    std::println("{} {:p} {}", geom::Point{1, 2}, geom::Point{5, 6}, ps);
+    return 0;
+}

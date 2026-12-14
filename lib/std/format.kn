@@ -27,7 +27,15 @@
 // or precision from an argument that is out of range, the value of a 'c'
 // field) stops the program with the message and the place of the format
 // string, where C++ throws std::format_error. Nothing of that call has
-// been written then, as in C++.
+// been written then, as in C++ (format_to may have handed on whole
+// 256-byte pieces already).
+//
+// A formatter of the program's own reports a mistake with ctx.error, on
+// the parse context or the format context, where C++ throws
+// std::format_error: the same message as the library's own checks, while
+// compiling or in the program. format returns format_context::iterator,
+// as in C++; it writes through to the context's output, so it says
+// nothing new.
 //
 // Differences from C++:
 // - 'L' is accepted for numbers, bool and char and changes nothing: Kern
@@ -64,6 +72,24 @@
     n = append(text, n, detail);
     n = append(text, n, c"\n");
     fail(text.data(), n, where);
+}
+
+/// The same for a message of any length: what a formatter outside std
+/// reports through ctx.error.
+[[noreturn]] constexpr void fail_format_text(source_location where, size_t field,
+                                             string_view what) {
+    message head{};
+    size_t n = append(head, 0, c"std::format: ");
+    if (field != 0) {
+        n = append(head, n, c"replacement field ");
+        n = append_number(head, n, field);
+        n = append(head, n, c": ");
+    }
+    string text{};
+    text.append(string_view(head.data(), n));
+    text.append(what);
+    text.push_back('\n');
+    fail(text.data(), text.size(), where);
 }
 
 /// "'x'" for a character of the format string, as the messages quote it.
@@ -109,6 +135,9 @@ export class format_parse_context {
     source_location where_;
 
   public:
+    using iterator = const char*;
+    using const_iterator = const char*;
+
     constexpr format_parse_context(string_view text, size_t arg_count,
                                    const format_arg_kind* kinds,
                                    source_location where)
@@ -171,6 +200,13 @@ export class format_parse_context {
     }
     constexpr size_t field() const { return field_; }
     constexpr source_location where() const { return where_; }
+
+    /// Stops at a mistake in the spec, as C++'s throw format_error does:
+    /// "std::format: replacement field 2: <what>", an error at the format
+    /// string while compiling, the end of the program in it.
+    [[noreturn]] constexpr void error(string_view what) const {
+        fail_format_text(where_, field_, what);
+    }
 
   private:
     [[noreturn]] constexpr void too_few_arguments(size_t id) const {
@@ -487,10 +523,16 @@ class call_output_ : public format_output_ {
 export template <typename T>
 struct formatter {};
 
-/// A type format can take: there is a formatter for it (C++23).
+/// A type format can take (C++23): its formatter parses a spec, and a
+/// const one writes a value and gives back where it stopped.
 export template <typename T>
 concept formattable = requires(formatter<remove_cvref_t<T>>& f,
-                               format_parse_context& ctx) { f.parse(ctx); };
+                               const formatter<remove_cvref_t<T>>& cf,
+                               format_parse_context& ctx,
+                               format_context& out, const remove_cvref_t<T>& value) {
+    { f.parse(ctx) } -> std::same_as<const char*>;
+    { cf.format(value, out) } -> std::same_as<format_context::iterator>;
+};
 
 using custom_format_fn_ = void(format_parse_context&, format_context&,
                                const void*);
@@ -539,6 +581,47 @@ export class format_arg {
   public:
     format_arg_kind kind = format_arg_kind::none;
     format_value_ value{};
+
+    /// An argument of a type with its own formatter: it can only be
+    /// formatted, with the spec where ctx stands.
+    class handle {
+        custom_value_ custom_;
+
+      public:
+        constexpr handle(custom_value_ custom) : custom_(custom) {}
+        constexpr void format(format_parse_context& parse, format_context& ctx) const {
+            custom_.format(parse, ctx, custom_.object);
+        }
+    };
+
+    /// Calls vis with the value (C++26): monostate for no argument, bool,
+    /// char, int64_t, uint64_t, double, string_view, const void*, or a
+    /// handle. Integers come as 64 bits and float as double: that is how
+    /// they are kept.
+    template <typename V>
+    constexpr decltype(auto) visit(V&& vis) const {
+        switch (kind) {
+        case format_arg_kind::boolean:
+            return vis(value.boolean);
+        case format_arg_kind::character:
+            return vis(value.character);
+        case format_arg_kind::signed_integer:
+            return vis(value.signed_integer);
+        case format_arg_kind::unsigned_integer:
+            return vis(value.unsigned_integer);
+        case format_arg_kind::floating:
+            return vis(value.floating.value);
+        case format_arg_kind::pointer:
+            return vis(value.pointer);
+        case format_arg_kind::string:
+            return vis(value.text);
+        case format_arg_kind::custom:
+            return vis(handle{value.custom});
+        case format_arg_kind::none:
+            break;
+        }
+        return vis(monostate{});
+    }
 };
 
 /// The arguments of one call, as the formatting code sees them.
@@ -559,14 +642,55 @@ export class format_context {
     format_output_* out_;
     format_args args_;
     source_location where_;
+    // Which replacement field is being written, for messages.
+    size_t field_;
 
   public:
+    /// Where format writes, as in C++: *it = c, then ++it. It writes
+    /// through to the context's output, so copies of it write to the
+    /// same place and the one format returns says nothing new.
+    class iterator {
+        format_output_* out_;
+
+      public:
+        using difference_type = ptrdiff_t;
+        constexpr iterator(format_output_* out) : out_(out) {}
+        constexpr iterator& operator*() { return *this; }
+        constexpr iterator& operator=(char c) {
+            out_->put(c);
+            return *this;
+        }
+        constexpr iterator& operator++() { return *this; }
+        constexpr iterator operator++(int32_t) { return *this; }
+        /// For format_to(ctx.out(), ...): write straight into it.
+        constexpr format_output_& output() const { return *out_; }
+    };
+
     constexpr format_context(format_output_& out, format_args args,
-                             source_location where)
-        : out_(&out), args_(args), where_(where) {}
+                             source_location where, size_t field = 0)
+        : out_(&out), args_(args), where_(where), field_(field) {}
 
     constexpr format_args args() const { return args_; }
     constexpr source_location where() const { return where_; }
+    constexpr size_t field() const { return field_; }
+    constexpr void set_field(size_t field) { field_ = field; }
+
+    constexpr iterator out() const { return iterator{out_}; }
+    /// Nothing to do: every iterator of the context writes to one place.
+    constexpr void advance_to(iterator) {}
+    /// Argument id, for a width or a precision taken from it.
+    constexpr format_arg arg(size_t id) const {
+        if (id >= args_.size()) {
+            return format_arg{};
+        }
+        return args_.get(id);
+    }
+
+    /// Stops at a mistake found while writing, as C++'s throw
+    /// format_error does, with the place of the format string.
+    [[noreturn]] constexpr void error(string_view what) const {
+        fail_format_text(where_, field_, what);
+    }
 
     constexpr void put(char c) { out_->put(c); }
     constexpr void fill_zeros(size_t n) { out_->fill_n('0', n); }
@@ -739,8 +863,14 @@ constexpr void walk_format(string_view fmt, format_parse_context& ctx,
         ctx.start_field(field, string_view(it, size_t(end - it)));
         on.field(id, ctx);
         it = ctx.begin();
-        if (it == end || *it != '}') {
+        if (it == end) {
             fail_format(ctx.where(), field, c"the format string ends inside a field", c"");
+        }
+        if (*it != '}') {
+            // A formatter outside std that stopped before the end of its
+            // spec: the rest is not something it takes.
+            fail_format(ctx.where(), field, quoted(*it).data(),
+                        c" is not expected here: the formatter of the argument stops before it");
         }
         it += 1;
     }
@@ -976,15 +1106,16 @@ struct integer_formatter_ {
         return ctx.begin();
     }
 
-    constexpr void format(T value, format_context& ctx) const {
+    constexpr format_context::iterator format(T value, format_context& ctx) const {
         if (spec.type == 'c') {
             write_char_of(ctx, spec, int64_t(value));
-            return;
+            return ctx.out();
         }
         bool negative = value < T(0);
         uint64_t magnitude = uint64_t(value);
         magnitude = negative ? ~magnitude + 1 : magnitude;
         write_integer(ctx, spec, magnitude, negative);
+        return ctx.out();
     }
 };
 
@@ -1019,20 +1150,21 @@ struct formatter<char> {
     /// As '?' (C++23): how a range formatter writes its chars.
     constexpr void set_debug_format() { spec.type = '?'; }
 
-    constexpr void format(char value, format_context& ctx) const {
+    constexpr format_context::iterator format(char value, format_context& ctx) const {
         if (spec.type == '\0' || spec.type == 'c') {
             // One byte is one column: ASCII, or an ill-formed subpart.
             write_padded(ctx, spec, string_view(&value, 1),
                          format_align::left);
-            return;
+            return ctx.out();
         }
         if (spec.type == '?') {
             write_debug_text(ctx, spec, string_view(&value, 1), '\'');
-            return;
+            return ctx.out();
         }
         // As an integer: the char's bits as an unsigned char (C++23,
         // P2909).
         write_integer(ctx, spec, uint64_t(uint8_t(value)), false);
+        return ctx.out();
     }
 };
 
@@ -1053,13 +1185,14 @@ struct formatter<bool> {
         return ctx.begin();
     }
 
-    constexpr void format(bool value, format_context& ctx) const {
+    constexpr format_context::iterator format(bool value, format_context& ctx) const {
         if (spec.type == '\0' || spec.type == 's') {
             write_padded(ctx, spec, value ? "true" : "false",
                          format_align::left);
-            return;
+            return ctx.out();
         }
         write_integer(ctx, spec, uint64_t(value ? 1 : 0), false);
+        return ctx.out();
     }
 };
 
@@ -1082,12 +1215,13 @@ struct string_formatter_ {
     /// As '?' (C++23): how a range formatter writes its strings.
     constexpr void set_debug_format() { spec.type = '?'; }
 
-    constexpr void format(string_view value, format_context& ctx) const {
+    constexpr format_context::iterator format(string_view value, format_context& ctx) const {
         if (spec.type == '?') {
             write_debug_text(ctx, spec, value, '"');
-            return;
+            return ctx.out();
         }
         write_text(ctx, spec, value);
+        return ctx.out();
     }
 };
 
@@ -1236,7 +1370,7 @@ struct float_formatter_ {
         return ctx.begin();
     }
 
-    constexpr void format(T value, format_context& ctx) const {
+    constexpr format_context::iterator format(T value, format_context& ctx) const {
         int32_t precision = precision_of(spec, ctx);
         size_t room = float_room(value, spec.type, precision);
         // Most numbers fit in 64 bytes; zeroing more each time costs.
@@ -1266,6 +1400,7 @@ struct float_formatter_ {
         bool finite = lead >= '0' && lead <= '9';
         write_number_text(ctx, spec, string_view(text, size_t(end - text)),
                           sign_size, finite);
+        return ctx.out();
     }
 };
 
@@ -1294,7 +1429,7 @@ struct pointer_formatter_ {
         return ctx.begin();
     }
 
-    constexpr void format(const void* value, format_context& ctx) const {
+    constexpr format_context::iterator format(const void* value, format_context& ctx) const {
         size_t address = 0;
         if (value != nullptr) {
             if consteval {
@@ -1317,9 +1452,11 @@ struct pointer_formatter_ {
         }
         write_number_text(ctx, spec, string_view(buf.data(), size_t(end - buf.data())),
                           2, true);
+        return ctx.out();
     }
-    constexpr void format(nullptr_t, format_context& ctx) const {
+    constexpr format_context::iterator format(nullptr_t, format_context& ctx) const {
         format(static_cast<const void*>(nullptr), ctx);
+        return ctx.out();
     }
 };
 
@@ -1332,7 +1469,7 @@ struct formatter<T*> {
                     c"write static_cast<const void*>(p)");
         return ctx.begin();
     }
-    constexpr void format(T*, format_context&) const {}
+    constexpr format_context::iterator format(T*, format_context& ctx) const { return ctx.out(); }
 };
 
 export template <> struct formatter<const void*> : pointer_formatter_ {};
@@ -1403,6 +1540,7 @@ struct format_writer_ {
 
     constexpr void field(size_t id, format_parse_context& parse) {
         format_context& ctx = *out;
+        ctx.set_field(parse.field());
         const format_arg& a = ctx.args().get(id);
         switch (a.kind) {
         case format_arg_kind::boolean: {
@@ -1478,6 +1616,143 @@ export template <typename... Args>
 constexpr string format(format_string<Args...> fmt, Args&&... args) {
     auto store = make_format_args(args...);
     return vformat(fmt.get(), store.get(), fmt.where);
+}
+
+//===--- format_to, format_to_n, formatted_size -------------------------===//
+
+/// Hands the buffer to an output iterator. A string or a vector<char>
+/// behind back_inserter takes each piece whole; anything else a char at a
+/// time.
+template <typename It>
+class iterator_output_ : public format_output_ {
+  public:
+    It out;
+
+    constexpr iterator_output_(It o) : out(o) {}
+    constexpr void flush() override {
+        if constexpr (std::same_as<It, back_insert_iterator<string>>) {
+            out.container().append(string_view(buffer.data(), used));
+        } else if constexpr (std::same_as<It, back_insert_iterator<vector<char>>>) {
+            vector<char>& v = out.container();
+            v.reserve(v.size() + used);
+            for (size_t i = 0; i < used; i += 1) {
+                v.push_back(buffer.unchecked(i));
+            }
+        } else if constexpr (std::same_as<It, char*>) {
+            // Through a local pointer, which the copy can be made of in
+            // one piece.
+            char* to = out;
+            const char* from = buffer.data();
+            for (size_t i = 0; i < used; i += 1) {
+                to[i] = from[i];
+            }
+            out = to + used;
+        } else {
+            for (size_t i = 0; i < used; i += 1) {
+                *out = buffer.unchecked(i);
+                ++out;
+            }
+        }
+    }
+    /// Hands on what is left.
+    constexpr void finish() {
+        flush();
+        used = 0;
+    }
+};
+
+/// Writes at most limit chars to an output iterator and counts them all.
+template <typename It>
+class limited_output_ : public format_output_ {
+  public:
+    It out;
+    size_t left;
+    size_t total = 0;
+
+    constexpr limited_output_(It o, size_t limit) : out(o), left(limit) {}
+    constexpr void flush() override {
+        total += used;
+        size_t n = used < left ? used : left;
+        for (size_t i = 0; i < n; i += 1) {
+            *out = buffer.unchecked(i);
+            ++out;
+        }
+        left -= n;
+    }
+    constexpr void finish() {
+        flush();
+        used = 0;
+    }
+};
+
+/// Only counts.
+class counting_output_ : public format_output_ {
+  public:
+    size_t total = 0;
+    constexpr void flush() override { total += used; }
+    constexpr void finish() {
+        flush();
+        used = 0;
+    }
+};
+
+/// Formats to out; where it stopped. Into ctx.out() (from a formatter's
+/// format) the text goes straight into that context's output.
+export template <typename Out>
+    requires output_iterator<Out, const char&>
+constexpr Out vformat_to(Out out, string_view fmt, format_args args,
+                         source_location at = source_location::current()) {
+    if constexpr (std::same_as<Out, format_context::iterator>) {
+        format_context ctx{out.output(), args, at};
+        vformat_into(ctx, fmt);
+        return out;
+    } else {
+        iterator_output_<Out> sink{out};
+        format_context ctx{sink, args, at};
+        vformat_into(ctx, fmt);
+        sink.finish();
+        return sink.out;
+    }
+}
+
+export template <typename Out, typename... Args>
+    requires output_iterator<Out, const char&> && (formattable<Args> && ...)
+constexpr Out format_to(Out out, format_string<Args...> fmt, Args&&... args) {
+    auto store = make_format_args(args...);
+    return vformat_to(out, fmt.get(), store.get(), fmt.where);
+}
+
+/// What format_to_n wrote to, and how long the whole text is.
+export template <typename Out>
+struct format_to_n_result {
+    Out out;
+    ptrdiff_t size;
+};
+
+/// Writes at most n chars of the text (none if n is negative).
+export template <typename Out, typename... Args>
+    requires output_iterator<Out, const char&> && (formattable<Args> && ...)
+constexpr format_to_n_result<Out> format_to_n(Out out, ptrdiff_t n,
+                                              format_string<Args...> fmt,
+                                              Args&&... args) {
+    auto store = make_format_args(args...);
+    limited_output_<Out> sink{out, n < 0 ? size_t(0) : size_t(n)};
+    format_context ctx{sink, store.get(), fmt.where};
+    vformat_into(ctx, fmt.get());
+    sink.finish();
+    return format_to_n_result<Out>{sink.out, ptrdiff_t(sink.total)};
+}
+
+/// How many chars format would make, without making them.
+export template <typename... Args>
+    requires (formattable<Args> && ...)
+constexpr size_t formatted_size(format_string<Args...> fmt, Args&&... args) {
+    auto store = make_format_args(args...);
+    counting_output_ sink{};
+    format_context ctx{sink, store.get(), fmt.where};
+    vformat_into(ctx, fmt.get());
+    sink.finish();
+    return sink.total;
 }
 
 /// The text of a print call, with a newline after it for println.

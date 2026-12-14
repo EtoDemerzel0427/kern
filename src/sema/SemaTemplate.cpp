@@ -1466,6 +1466,10 @@ void Sema::checkInstantiatedBody(FunctionDecl *F) {
   if (F->isLateChecked())
     return;
   F->setLateChecked();
+  // An instance's code is made by the module that uses it, also when it
+  // is first used inside a body checked only for its return type (one of
+  // another module, or of this one asked for by a constraint).
+  llvm::SaveAndRestore<bool> MakeCode(OnlyForReturnType, false);
   // A member function is checked with the template arguments of its class.
   const Decl *Instance = F->getTemplate() ? static_cast<const Decl *>(F)
                                           : F->getParent();

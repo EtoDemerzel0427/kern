@@ -2410,10 +2410,16 @@ bool Sema::resolveSignature(FunctionDecl *F) {
     llvm::SMLoc Loc = RetRepr->getRange().Start;
     // What other modules see of a function is its declaration; a return
     // type that comes out of the body would make the body part of it.
-    // A template is compiled by its users anyway.
-    bool Exported = !F->isInstantiated() &&
-                    (F->getParent() ? F->getParent()->isExported()
-                                    : F->isExported());
+    // A template is compiled by its users anyway. A specialization in the
+    // root module (formatter<Point> in a program) is exported only
+    // because its template is, and nothing imports the root module, so
+    // the reason does not hold for it.
+    const RecordDecl *Parent = F->getParent();
+    bool RootSpecialization = Parent && Parent->isSpecialization() &&
+                              Parent->getModule() &&
+                              Parent->getModule()->isRoot();
+    bool Exported = !F->isInstantiated() && !RootSpecialization &&
+                    (Parent ? Parent->isExported() : F->isExported());
     if (Exported) {
       error(Loc, Name + " is exported, so its return type is written out: "
                  "other modules see only its declaration, and a type worked "
@@ -3513,6 +3519,9 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
 void Sema::checkSynthesizedBody(FunctionDecl *F) {
   if (!BodiesChecked.insert(F).second)
     return;
+  // Its code is made by the module that uses it, also when that happens
+  // inside a body checked only for its return type.
+  llvm::SaveAndRestore<bool> MakeCode(OnlyForReturnType, false);
   BodyInfo *Info = Ctx.createBodyInfo(0, 0, 0);
   if (KeepBodyInfo)
     F->setBodyInfo(Info);
@@ -3599,9 +3608,13 @@ bool Sema::requireReturnType(FunctionDecl *F, llvm::SMLoc Loc,
     }
     // A constexpr one is made into KIR all the same: it may be run while
     // compiling (spec §10).
+    // Whose code it is goes by the module being compiled, not CurModule:
+    // that is another module's while one of its templates is used (a
+    // constraint of std::format asking for the return type of this
+    // module's formatter<Point>::format).
     checkBodyElsewhere(F, Home, File,
                        OnlyForReturnType ||
-                           ((Home != CurModule || InterfaceOnly) &&
+                           ((Home != CheckedModule || InterfaceOnly) &&
                             !F->isConstexpr()));
   }
   if (F->hasPendingReturnType() || !F->getReturnType())
@@ -3718,11 +3731,17 @@ void Sema::noteRun(const FunctionDecl *F) {
                                    : cast<RecordDecl>(Named)->getModule();
   if (!M)
     return;
+  // A specialization's bodies are part of the name that lets it be
+  // written in its module ("Point" for formatter<Point>), not of its own
+  // name, which is the template's (getInterface).
+  llvm::StringRef Key = Named->getName();
+  if (const auto *R = dyn_cast<RecordDecl>(Named); R && R->isSpecialization())
+    Key = R->getSpecOwner();
   // Its declaration, and what running it depends on: its body and what
   // the body looked up (see getInterface). A function it calls in turn is
   // noted when that one runs.
-  noteName(M, Named->getName());
-  noteName(M, Deps->save((llvm::Twine("run:") + Named->getName()).str()));
+  noteName(M, Key);
+  noteName(M, Deps->save((llvm::Twine("run:") + Key).str()));
 }
 
 const ConstValue *Sema::getLocalConstant(const VarDecl *V, QualType &T) const {

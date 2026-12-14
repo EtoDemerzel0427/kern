@@ -1,0 +1,15 @@
+import std;
+
+export struct Point {
+    int32_t x;
+};
+
+// Other modules see only the declarations of these members, so their
+// return types are written out, also in a specialization.
+export template <>
+struct std::formatter<Point> {
+    constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
+    constexpr std::format_context::iterator format(const Point& p, std::format_context& ctx) const {
+        return std::format_to(ctx.out(), "{}", p.x);
+    }
+};

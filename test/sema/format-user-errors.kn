@@ -1,0 +1,96 @@
+// User formatters (spec §4.5): ctx.error reports like the library's own
+// checks, at the format string; a formatter that is not one, or that
+// stops early, is reported at the call; a format that is not constexpr
+// is named when the formatting is wanted while compiling.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error: --implicit-check-not=note:
+
+import std;
+
+struct Point { int32_t x; int32_t y; };
+template <>
+struct std::formatter<Point> {
+    bool polar = false;
+    constexpr auto parse(std::format_parse_context& ctx) {
+        auto it = ctx.begin();
+        if (it != ctx.end() && *it == 'p') {
+            polar = true;
+            ++it;
+        }
+        if (it != ctx.end() && *it == '!') {
+            ctx.error("Point takes only 'p', as in {:p}");
+        }
+        return it;
+    }
+    constexpr auto format(const Point& p, std::format_context& ctx) const {
+        if (polar && p.x == 0 && p.y == 0) {
+            ctx.error("the origin has no angle");
+        }
+        return std::format_to(ctx.out(), "({}, {})", p.x, p.y);
+    }
+};
+
+// format returns nothing: not a formatter, as in C++.
+struct Old { int32_t v; };
+template <>
+struct std::formatter<Old> {
+    constexpr const char* parse(std::format_parse_context& ctx) { return ctx.begin(); }
+    constexpr void format(const Old&, std::format_context&) const {}
+};
+
+// format is not const: not a formatter either.
+struct Mutable { int32_t v; };
+template <>
+struct std::formatter<Mutable> {
+    constexpr const char* parse(std::format_parse_context& ctx) { return ctx.begin(); }
+    constexpr std::format_context::iterator format(const Mutable&, std::format_context& ctx) {
+        return ctx.out();
+    }
+};
+
+// Not constexpr, and its return type comes from the body.
+struct Plain { int32_t v; };
+template <>
+struct std::formatter<Plain> {
+    constexpr const char* parse(std::format_parse_context& ctx) { return ctx.begin(); }
+    auto format(const Plain& p, std::format_context& ctx) const {
+        return std::format_to(ctx.out(), "{}", p.v);
+    }
+};
+
+static_assert(std::format("{:p}", Point{0, 0}) == "");
+// CHECK: format-user-errors.kn:[[@LINE-1]]:15: error: {{.*}}: replacement field 1: the origin has no angle
+// CHECK: :[[@LINE-2]]:15: note: in the call 'format(..., a temporary object)'
+static_assert(std::format("{}", Plain{1}) == "1");
+// CHECK: format-user-errors.kn:[[@LINE-1]]:15: error: {{.*}} calls 'formatter::format', which is not constexpr
+// CHECK: note: the computation stops here
+// CHECK: format-user-errors.kn:55:10: note: 'formatter::format' is declared here
+// The calls inside std are listed, as for any function that cannot run
+// while compiling and is called from std.
+// CHECK-COUNT-6: format.kn:{{[0-9]+}}:{{[0-9]+}}: note: in the call
+// CHECK: format-user-errors.kn:[[@LINE-7]]:15: note: in the call 'format(..., a temporary object)'
+
+// Not formatters: reported at the call, with the reason.
+void g(Old o, Mutable m) {
+    std::println("{}", o);
+    // CHECK: format-user-errors.kn:[[@LINE-1]]:5: error: no overload of 'std::println' accepts these arguments
+    // CHECK: note: candidate: 'println(std::stdout_t, std::basic_format_string<>)'
+    // CHECK: note: candidate: 'println(std::stderr_t, std::basic_format_string<>)'
+    // CHECK: note: this template is not a candidate: the constraint of 'println' is not satisfied: 'Old&' does not satisfy 'formattable', because 'cf.format(value, out)' has type 'void', which is not 'std::format_context::iterator'
+    std::println("{}", m);
+    // CHECK: format-user-errors.kn:[[@LINE-1]]:5: error: no overload of 'std::println' accepts these arguments
+    // CHECK: note: candidate: 'println(std::stdout_t, std::basic_format_string<>)'
+    // CHECK: note: candidate: 'println(std::stderr_t, std::basic_format_string<>)'
+    // CHECK: note: this template is not a candidate: the constraint of 'println' is not satisfied: 'Mutable&' does not satisfy 'formattable', because 'cf.format(value, out)' is not valid: cannot call 'format' on a const object
+}
+
+void f(Point p) {
+    std::println("{} {:p!}", 1, p);
+    // CHECK: format-user-errors.kn:[[@LINE-1]]:18: error: {{.*}}: replacement field 2: Point takes only 'p', as in {:p}
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+    // Whatever parse does not take is an error, as in C++.
+    std::println("{:p>4}", p);
+    // CHECK: format-user-errors.kn:[[@LINE-1]]:18: error: {{.*}}: replacement field 1: '>' is not expected here: the formatter of the argument stops before it
+    // CHECK: :[[@LINE-2]]:18: note: in the call
+}
+
+int32_t main() { return 0; }

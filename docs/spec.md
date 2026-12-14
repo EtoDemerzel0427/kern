@@ -623,7 +623,7 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
   - 代价：位置是整个格式串，不是串里出错的那个字符。clang、gcc 也是这样。
   - 编译时间：1000 个 `format` 调用的文件（每个 1 到 4 个参数），发布版 kernc -O0 编译 0.61 s，同样的 C++ 用 clang 加 libc++ 1.42 s；不用 `format` 的同样大小的程序 Kern 是 0.09 s，所以每个调用约 0.5 ms。
 - **运行时只有格式串检查不了的错误**：用参数给的宽度、精度不在 0 到 2147483647 之间，`c` 格式的整数不在 0 到 255 之间。Kern 没有异常，这时停止程序，报告格式串的位置（`main.kn:5:18: std::format: the width from argument 1 is not from 0 to 2147483647`），C++ 抛 `std::format_error`。出错的那次调用一个字符也不写，和 C++ 一样。
-- **类型**：所有整数类型（包括 `size_t`、`ptrdiff_t`）、`bool`、`char`、字符串（`string_view`、`string`、`const char*`、`char*`）、`float`、`double`、指针（`void*`、`const void*`、`nullptr_t`）。范围、`pair`、`tuple`（第 4.4 步，下面一条）。用户写的 `formatter<T>` 是后面的步骤（`docs/std-plan.md` 第 4 步）。
+- **类型**：所有整数类型（包括 `size_t`、`ptrdiff_t`）、`bool`、`char`、字符串（`string_view`、`string`、`const char*`、`char*`）、`float`、`double`、指针（`void*`、`const void*`、`nullptr_t`）。范围、`pair`、`tuple`（第 4.4 步）、用户写的 `formatter<T>`（第 4.5 步），见下面两条。
 - **浮点数**：类型 `a A e E f F g G`，或者不写。数字由 `to_chars` 写（上面一节），所以和 libc++、libstdc++ 逐字节相同。
   - 不写类型也不写精度时是最短形式（`1e+20`、`0.1`）；不写类型、写了精度时是那个精度的 `general`（`{:.3}` 写 `3.14`）。`e`、`f`、`g` 不写精度时精度是 6；`a` 不写精度时写最短的十六进制，不带 `0x`（`{:a}` 的 1.0 是 `1p+0`）。大写的类型连 `INF`、`NAN`、`P`、`E` 一起大写。
   - `#` 总加小数点（`{:#}` 的 1.0 是 `1.`，`{:#.0e}` 是 `1.e+00`）；只有明写 `g`/`G` 时还补 0 到精度个有效数字（`{:#g}` 是 `1.00000`），不写类型时不补（`{:#.3}` 是 `1.`）。有效数字从第一个不是 0 的数字算起：`{:#.3g}` 的 0.0001 是 `0.000100`，和 C 的 `%#.3g`、libstdc++ 一样。libc++ 写 `0.0001`，把前面的 0 也算进去了，是它的错误。
@@ -732,6 +732,56 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
     | `"{}"`，一个条目的 `unordered_map` | 104.4 | 75.9 | 74.9 |
 
   - 代码大小：只打印一个 `vector<int32_t>` 的程序比只打印一个 `int32_t` 的多 4.1 KB `__text`，libc++ 多 11.6 KB。libstdc++ 的格式化代码大半在共享库里，可执行文件里的数不能比。
+- **用户的 `formatter<T>`、`format_to`、`formatted_size`**（第 4.5 步）：照 C++20/23，写法和 C++ 一样。
+
+  ```cpp
+  struct Point { int32_t x; int32_t y; };
+  template <>
+  struct std::formatter<Point> {
+      bool polar = false;
+      constexpr auto parse(std::format_parse_context& ctx) {
+          auto it = ctx.begin();
+          if (it != ctx.end() && *it == 'p') { polar = true; ++it; }
+          if (it != ctx.end() && *it != '}') {
+              ctx.error("a Point takes only 'p'");   // C++: throw std::format_error(...)
+          }
+          return it;
+      }
+      constexpr auto format(const Point& p, std::format_context& ctx) const {
+          return std::format_to(ctx.out(), "({}, {})", p.x, p.y);
+      }
+  };
+  std::println("{} {:p}", Point{1, 2}, Point{3, 4});
+  ```
+
+  - 一个类型能格式化（`std::formattable<T>`），是指 `formatter<T>` 有 `parse(format_parse_context&)`，返回 `const char*`，并且 `const` 的 `formatter<T>` 有 `format(const T&, format_context&)`，返回 `format_context::iterator`，和 C++ 的 BasicFormatter 一样。不满足时报在调用处，说出是哪一条：`'Old' does not satisfy 'formattable', because 'cf.format(value, out)' has type 'void', which is not 'std::format_context::iterator'`。
+  - 库里的 formatter 都可以继承：`struct std::formatter<Point> : std::formatter<int32_t>`，`parse` 用继承的，`format` 里对每个成员调用 `std::formatter<int32_t>::format(p.x, ctx)`，于是 `{:#x}`、`{:>4}` 作用在每个成员上。`formatter<string_view>` 同样，枚举常这样写。
+  - `ctx.out()` 是输出迭代器（`*it = c`、`++it`、`*it++ = c`）。它直接写到 `format` 正在写的输出里，所以它的副本写到同一个地方，`format` 返回的那个不带新的信息；`ctx.advance_to(it)` 什么也不做。`std::format_to(ctx.out(), ...)` 直接写进外层的输出，不经过别的缓冲。
+  - 编译期能用，条件是 `parse` 和 `format` 都是 `constexpr`（C++ 的 `format` 在编译期不能用）。
+  - **报错：`ctx.error(message)`**。Kern 没有异常，C++ 里 `throw std::format_error(...)` 的地方写 `ctx.error(...)`。`format_parse_context` 和 `format_context` 都有，`[[noreturn]]`。消息和库自己的检查一样：编译期是格式串上的一个错误 `std::format: replacement field 2: a Point takes only 'p'`，加一条调用处的 note（格式串写在代码里时 `parse` 在编译时运行）；运行时（`vformat` 的格式串、`format` 里才发现的错误）停止程序，前面是格式串的位置。消息不限长度。C++ 的 clang、gcc 报的是"不是常量表达式"，用户的消息在 note 里。
+  - `parse` 停在 `}` 以外的字符上（没有吃掉整个格式）是错误，和 C++ 一样：`'>' is not expected here: the formatter of the argument stops before it`。
+  - 从参数取宽度（`{:{}}`）：`ctx.next_arg_id()` 和 `ctx.check_dynamic_spec_integral(id)`（C++26）在 `parse` 里，`ctx.arg(id).visit(vis)`（C++26 的 `basic_format_arg::visit`）在 `format` 里。`vis` 拿到 `monostate`（没有这个参数）、`bool`、`char`、`int64_t`、`uint64_t`、`double`、`string_view`、`const void*`，或者一个 `format_arg::handle`（有自己 formatter 的类型，只能 `h.format(parse_ctx, ctx)`）。和 C++ 不同：整数总是 64 位，`float` 是 `double`，`const char*` 是 `string_view`，这是参数存放的样子。`std::monostate` 在 `lib/std/utility.kn`（C++26 也放在 `<utility>`）。
+  - `std::format_to(out, fmt, args...)` 写到任何字符的输出迭代器，返回写完的位置；`std::format_to_n(out, n, fmt, args...)` 最多写 `n` 个（负数当 0），返回 `{out, size}`，`size` 是整段文字的长度；`std::formatted_size(fmt, args...)` 只数长度，不生成文字；`std::vformat_to(out, fmt, args)` 用程序里的格式串。`std::back_inserter`、`std::back_insert_iterator`、`std::output_iterator` 在 `lib/std/iterator.kn`；`output_iterator` 只要求 `*it = v`、`++it`、`*it++ = v`，比 C++ 的少了 `difference_type` 那些。
+  - 实现：文字先进 256 字节的缓冲，满了交给输出。`back_inserter` 后面是 `string` 时整段 `append`，是 `vector<char>` 时先 `reserve`；输出是 `char*` 时整段复制；别的迭代器一个字符一个字符写。第一版 `char*` 也是一个一个写，比写进 `string` 还慢（310 ns 对 231 ns），改了以后是下表。
+  - 和 C++ 的差别：
+    - 只有一种 `format_context`。C++ 的 `formattable` 用一个不指明的迭代器类型去试 `format`，libstdc++ 真的用了另一种，所以在 C++ 里只接受 `std::format_context&` 的 `format` 在 libstdc++ 下不算 formattable（`vector<Point>` 不能格式化），可移植的写法是把 `format` 写成以上下文为参数的模板。Kern 里写 `std::format_context&` 就行，写成模板也可以。
+    - 报错是 `ctx.error`，不是 `throw`。
+    - `format_to_n` 的 `n` 和返回的 `size` 是 `ptrdiff_t`，C++ 是 `iter_difference_t<Out>`（对这些迭代器也是 `ptrdiff_t`）。
+    - 没有 `std::integral` 这样的概念，`visit` 里分辨整数用 `std::same_as<decltype(v), int64_t>`。
+  - 程序自己的文件（根模块）里写的特化，成员可以写 `auto` 返回类型，比如 `auto parse(...)`，C++ 的例子大多这样写：没有模块 import 根模块，§6 那条规则的理由不成立。能被 import 的模块里还要写出来（`test/modules/format-user.kn`）。
+  - **核对**：同一组用户 formatter（继承 `formatter<int32_t>` 和 `formatter<string_view>`、自己的格式、嵌套 `format_to(ctx.out())`、`vector<Point>`）和 `format_to`（`string`、`vector<char>`、`char*`）、`format_to_n`（`n` 是 -1、3、7、11）、`formatted_size`，在 Kern（-O0、-O2）、libc++、libstdc++ 里输出逐字节比较：Kern 和 libc++ 完全相同；libstdc++ 只有一处不同，`format_to_n` 的 `n` 是负数时它写出了整段，标准说写 `max(0, n)` 个，也就是不写。
+  - **速度**（ns 每次调用，-O2，一百万次，九轮取最快；机器上有 iCloud 同步的负载，两组结果相差 3% 以内，下面是后一组）：
+
+    | | libc++ | libstdc++ | Kern |
+    |---|---|---|---|
+    | `format_to(back_inserter(string), "{} {:>8} {}", ...)` | 169.9 | 209.2 | 98.8 |
+    | `format_to(back_inserter(vector<char>), ...)` | 164.5 | 229.9 | 101.4 |
+    | `format_to(char*, ...)` | 159.6 | 191.0 | 94.2 |
+    | `format_to_n(char*, 8, ...)` | 136.8 | 198.1 | 93.8 |
+    | `formatted_size(...)` | 122.2 | 194.1 | 91.8 |
+    | `format("{:>4}", Point)`，继承 `formatter<int32_t>` | 59.6 | 88.2 | 53.3 |
+
+  - 测试：`test/codegen/run-format-user.kn`、`test/sema/format-user-errors.kn`、`test/codegen/run-format-fail.kn`（运行时的 `ctx.error`）、`test/modules/format-user.kn`。
 - **和 libc++ 逐条对照**：随机生成格式说明（填充、对齐、符号、`#`、`0`、宽度、精度、类型、`L`、用参数给宽度精度、各种参数类型），同一批在 Kern 和 clang + libc++ 里编译、运行，比较接受与否和输出。4 批合法格式各 4000 条（-O0、-O2 都有），接受与否 0 处不同，输出的 1 万 2 千多条 0 处不同；混入错误格式的批次里，不同只有上面列出的几处。libc++ 和 libstdc++ 不一致的 17 条里，Kern 有 15 条和 libc++ 一样（都是 `c` 配符号、`#`、`0`）；2 条和 libstdc++ 一样：`bool` 配 `{:0>0L}`，标准不允许 `bool` 用 `0`，libc++ 在有对齐时放过了；另一条带 `?`，当时 Kern 还没有 `?`。
   - 浮点数和指针（第 4.2 步）：又跑了 4 批合法格式各 5000 条（-O0、-O2），加上浮点数（正负 0、非规格化数、最大值、inf、nan、`float`）和指针，精度到 120。接受与否 0 处不同；输出和 libc++ 不同的 15 到 30 条，全部是上面说的 `#g` 的有效数字，每条都和 libstdc++ 相同。混入错误格式的一批 5000 条里，不同只有已经列出的 `c` 的取值范围。
 - **速度**（ns 每次调用，发布版，-O2，一百万次，三轮取最快；数越小越好）：
@@ -1343,7 +1393,8 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - 写法和 C++ 一样：返回类型写在前面，或者用尾置返回类型。
 - **返回类型可以从函数体推导**（M7）：`auto f()`、`auto& f()`、`const auto& f()`，规则和 C++14 一样。第一条带值的 `return` 定下类型（`auto` 去掉 `const` 和引用；`auto&` 保留 `const`），以后每条 `return` 推出的类型都必须相同，否则报错；没有带值的 `return` 时是 `void`。函数可以在推出类型之后递归调用自己，之前调用报错。`return nullptr;` 推不出类型。
   - 调用的地方需要知道类型时，被调用的函数体会被提前检查，所以函数写在调用之后也可以（Kern 的声明本来就不分先后）。
-  - **导出的普通函数、导出的类的成员函数不能这样写**，要写出返回类型：别的模块只看声明，类型来自函数体，就等于把函数体变成了接口的一部分，改函数体就要重编所有用户。模板（包括类模板的成员、成员函数模板）、没导出的函数、lambda 可以。和 C++ 不同的地方只有这一条。
+  - **导出的普通函数、导出的类的成员函数不能这样写**，要写出返回类型：别的模块只看声明，类型来自函数体，就等于把函数体变成了接口的一部分，改函数体就要重编所有用户。模板（包括类模板的成员、成员函数模板）、没导出的函数、lambda 可以。和 C++ 不同的地方只有这一条。导出的模板的特化随模板导出，规则一样；只有根模块里的特化例外（`std::formatter<Point>` 写在程序里时 `auto parse(...)` 可以），因为没有模块 import 根模块。
+  - 函数体是在别的时候才检查的（约束问到它的返回类型时，比如 `std::format` 的 `formattable` 问用户 `format` 的返回类型），这时用到的模板实例和编译器写的成员照常生成代码：以前它们被当成"只为返回类型检查"的那部分，不生成代码，又不会再检查一次，编译期调用它们时报"在自己的函数体里调用自己"。
   - 没导出的 `auto` 函数可以被导出模板的函数体调用；模板在别的模块里实例化时，在那里检查这个函数体以得到类型（不生成代码），它的函数体也算进模块的接口哈希，改了函数体用户会重编（`test/modules/deduced-return.kn`）。
   - 推导返回类型的成员函数要在类里定义；`auto&&` 返回还没有做。
 - 支持默认参数（见下面）和函数重载。
@@ -1540,7 +1591,7 @@ template<> struct std::hash<Point> {
 - 同一个模块里特化的先后顺序没有影响：一个特化的实参用到了另一个特化的类（`hash<box<Point>>` 和 `box<Point>`），后者写在后面也可以。
 - 特化是它所在模块的一个普通的类：成员函数在那个模块里编译一次，别的模块调用它们。名字仍然按模板算，`geom` 里写的那个特化叫 `core::hash<geom::Point>`。
 - 在特化内部，模板的名字单独写就是这个类自己（`hash* next;`），和 C++ 一样。
-- 增量编译：特化算作"让它能写在这里"的那个名字的一部分，上例里是 `geom` 的 `Point`（写在主模板的模块里时是模板的名字；实参里有本模块的几个类时取第一个）。用到这个特化的代码本来就依赖实参里的每个名字。改特化的成员函数体，只重编它所在的模块；改它的成员或者成员函数的签名，用到这个名字的模块重编。
+- 增量编译：特化算作"让它能写在这里"的那个名字的一部分，上例里是 `geom` 的 `Point`（写在主模板的模块里时是模板的名字；实参里有本模块的几个类时取第一个）。用到这个特化的代码本来就依赖实参里的每个名字。改特化的成员函数体，只重编它所在的模块；改它的成员或者成员函数的签名，用到这个名字的模块重编。特化的 `constexpr` 成员函数在别的模块编译时被运行（`formatter<geom::Point>::parse` 检查根模块的格式串）时，那个模块还依赖这些函数体，改了就重编它；这个依赖也记在 `Point` 下面，以前记在特化自己的名字（`formatter`）下面，对不上，改 `parse` 不重编根模块，错误的格式串要到运行时才发现（`test/modules/format-user.kn`）。
 
 C++ 对应：在 C++ 里，两个翻译单元写出不同的特化，或者有的看到了特化、有的没看到，都是 ODR 违规，属于不要求诊断的 UB。
 

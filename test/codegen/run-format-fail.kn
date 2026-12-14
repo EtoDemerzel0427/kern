@@ -8,11 +8,38 @@
 // RUN: not --crash %t 1 2 2>&1 | FileCheck %s --check-prefix=CHAR
 // RUN: not --crash %t 1 2 3 2>&1 | FileCheck %s --check-prefix=PRECISION
 // RUN: not --crash %t 1 2 3 4 2>&1 | FileCheck %s --check-prefix=LARGE
+// RUN: not --crash %t 1 2 3 4 5 2>&1 | FileCheck %s --check-prefix=USER-FORMAT
+// RUN: not --crash %t 1 2 3 4 5 6 2>&1 | FileCheck %s --check-prefix=USER-PARSE
 // RUN: %kernc -O2 %s -o %t2
 // RUN: not --crash %t2 1 2>&1 | FileCheck %s --check-prefix=WIDTH
 // RUN: not --crash %t2 1 2 3 4 2>&1 | FileCheck %s --check-prefix=LARGE
 
 import std;
+
+// A formatter of the program's own: its ctx.error stops the program the
+// same way, at the format string.
+struct Angle { int32_t degrees; };
+template <>
+struct std::formatter<Angle> {
+    bool radians = false;
+    constexpr auto parse(std::format_parse_context& ctx) {
+        auto it = ctx.begin();
+        if (it != ctx.end() && *it == 'r') {
+            radians = true;
+            ++it;
+        }
+        if (it != ctx.end() && *it != '}') {
+            ctx.error("an angle takes only 'r'");
+        }
+        return it;
+    }
+    constexpr auto format(const Angle& a, std::format_context& ctx) const {
+        if (a.degrees < 0 || a.degrees >= 360) {
+            ctx.error("an angle is from 0 to 359 degrees");
+        }
+        return std::format_to(ctx.out(), "{}deg", a.degrees);
+    }
+};
 
 int32_t main(int32_t argc, char** argv) {
     int32_t w = 3 - argc * 2;
@@ -37,6 +64,18 @@ int32_t main(int32_t argc, char** argv) {
         // LARGE-NOT: ab1
         // LARGE: run-format-fail.kn:[[@LINE-2]]:22: std::format: the width from argument 2 is not from 0 to 2147483647
         // LARGE-NOT: ab1
+    }
+    if (argc == 6) {
+        std::println("{} {}", Angle{90}, Angle{w + 400});
+        // USER-FORMAT-NOT: 90deg
+        // USER-FORMAT: run-format-fail.kn:[[@LINE-2]]:22: std::format: replacement field 2: an angle is from 0 to 359 degrees
+    }
+    if (argc == 7) {
+        std::string fmt = "{:";
+        fmt.push_back(argv[0][0] == 'x' ? 'r' : 'x');
+        fmt.push_back('}');
+        std::println("{}", std::vformat(fmt, std::make_format_args(Angle{1}).get()));
+        // USER-PARSE: run-format-fail.kn:[[@LINE-1]]:28: std::format: replacement field 1: an angle takes only 'r'
     }
     return 0;
 }
