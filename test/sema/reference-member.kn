@@ -1,0 +1,67 @@
+// What a reference member (spec §4.4) does not allow.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+struct S { int32_t x = 0; };
+S make() { return S{}; }
+struct R { S& r; };
+struct CR { const S& r; };
+struct Deep { CR c; };
+struct RR { S&& r; };
+struct Def { const S& r = S{}; };
+// CHECK-DAG: :[[@LINE-1]]:27: error: reference member 'r' would be bound to a temporary value, which is destroyed before the object can be used; make the member an object, or bind it to one that lives longer
+union U { int32_t& a; int32_t b; };
+// CHECK-DAG: :[[@LINE-1]]:11: error: a member of a union cannot be a reference; use a pointer
+struct Mut { mutable int32_t& m; };
+// CHECK-DAG: :[[@LINE-1]]:22: error: a 'mutable' member cannot be a reference: it can never be bound again, and what it refers to is not const in a const object anyway
+class C1 { public: C1() {} private: int32_t& r; };
+// CHECK-DAG: :[[@LINE-1]]:20: error: this constructor does not initialize member 'r'; add 'r{...}' to its member initializer list, or give the member a default value
+class C2 { public: C2() : r{S{}} {} private: const S& r; };
+// CHECK-DAG: :[[@LINE-1]]:29: error: reference member 'r' would be bound to a temporary value, which is destroyed before the object can be used; make the member an object, or bind it to one that lives longer
+class C3 { public: C3(S& a, S& b) : r{a, b} {} private: S& r; };
+// CHECK-DAG: :[[@LINE-1]]:37: error: member 'r' is a reference; it is bound to one object, as in 'r{x}'
+class C4 { public: C4(S& a) : r{a} {} C4& operator=(const C4&) = default; private: S& r; };
+// CHECK-DAG: :[[@LINE-1]]:43: error: the copy assignment operator of 'C4' cannot be '= default' because its member 'r' is a reference
+CR f1() { return CR{make()}; }
+// CHECK-DAG: :[[@LINE-1]]:21: error: reference member 'r' of the object returned is bound to a temporary value, which is destroyed when the function returns
+CR f2() { S local; return CR{local}; }
+// CHECK-DAG: :[[@LINE-1]]:30: error: reference member 'r' of the object returned is bound to 'local', which is destroyed when the function returns
+CR f3(S s) { return CR{s}; }
+// CHECK-DAG: :[[@LINE-1]]:24: error: reference member 'r' of the object returned is bound to 's', which is destroyed when the function returns
+Deep f4() { return Deep{CR{make()}}; }
+// CHECK-DAG: :[[@LINE-1]]:28: error: reference member 'r' of the object returned is bound to a temporary value, which is destroyed when the function returns
+CR f5(const S& s) { return CR{s}; }
+R f6() { static S s; return R{s}; }
+int32_t main() {
+    S a;
+    S b;
+    const S k;
+    R r{a};
+    R r2{b};
+    r = r2;
+    // CHECK-DAG: :[[@LINE-1]]:7: error: cannot assign to an object of type 'R' because its member 'r' is a reference, which cannot be bound again (a pointer can be changed)
+    R r3{};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: reference member 'r' of 'R' is not bound to an object; give it one
+    R r4{k};
+    // CHECK-DAG: :[[@LINE-1]]:10: error: cannot bind a reference of type 'S&' to a const object; that would allow modifying it
+    R r5{make()};
+    // CHECK-DAG: :[[@LINE-1]]:10: error: cannot bind a reference of type 'S&' to a temporary value; it needs an object to refer to. Use 'const S&' to accept temporaries
+    Deep d{};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: reference member 'r' of 'CR' is not bound to an object; give it one
+    Deep d2;
+    // CHECK-DAG: :[[@LINE-1]]:10: error: variable 'd2' must be initialized: reference member 'r' has to be bound to an object
+    std::array<CR, 2> arr{};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: reference member 'r' of 'CR' is not bound to an object; give it one
+    RR m{a};
+    // CHECK-DAG: :[[@LINE-1]]:10: error: cannot bind a reference of type 'S&&' to an object that is still in use; write 'std::move(...)' to give its value up
+    RR m2{std::move(a)};
+    RR m3 = m2;
+    // CHECK-DAG: :[[@LINE-1]]:13: error: cannot copy an object of type 'RR' because its member 'r' is an rvalue reference: a copy would share an object that is there to be moved from
+    const R cr{a};
+    cr.r.x = 4;
+    CR c{a};
+    c.r.x = 5;
+    // CHECK-DAG: :[[@LINE-1]]:11: error: cannot assign to a const object
+    static CR st{S{}};
+    // CHECK-DAG: :[[@LINE-1]]:18: error: a static variable whose reference member is bound to a temporary value is not implemented yet: the temporary would have to live as long as the program; store it in a static variable first
+    return 0;
+}

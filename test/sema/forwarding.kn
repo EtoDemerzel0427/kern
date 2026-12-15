@@ -46,8 +46,7 @@ int32_t main() {
   boxed(b);
   // CHECK-DAG: :[[@LINE-1]]:9: error: cannot bind a reference of type 'Box<Res>&&' to an object that is still in use; write 'std::move(...)' to give its value up
   Box<Res&> br;
-  // CHECK-DAG: :5:35: error: a class member cannot be a reference; use a pointer
-  // CHECK-DAG: :[[@LINE-2]]:3: note: in the instantiation of 'Box<Res&>' requested here
+  // CHECK-DAG: :[[@LINE-1]]:13: error: variable 'br' must be initialized: reference member 'v' has to be bound to an object
   int32_t n = 1;
   plain(std::forward<int32_t&>(n));
   // CHECK-DAG: :[[@LINE-1]]:9: error: cannot bind a reference of type 'int32_t&&' to an object that is still in use; write 'std::move(...)' to give its value up

@@ -373,6 +373,18 @@ private:
   const FieldDecl *findUninitializedField(const RecordDecl *R) const;
   /// The first const member, looking into members of class type too. A
   /// class with one cannot be assigned to.
+  /// "r{x}" in a constructor's list, with r a reference member: what it is
+  /// bound to, or null after an error.
+  Expr *checkReferenceMemberInit(const FieldDecl *Field, const MemberInit &MI,
+                                 llvm::ArrayRef<Expr *> Args);
+  /// Reports reference member Field bound by its class to a temporary.
+  bool checkBoundMember(const FieldDecl *Field, const Expr *Init);
+  /// "T{}" of a class without constructors would leave a reference unbound:
+  /// the member, of R or of a member of it. Null if there is none.
+  const FieldDecl *findUnboundReference(const RecordDecl *R) const;
+  /// "return T{x};" with a reference member of T bound to a temporary or to
+  /// an object that dies as the function returns.
+  void checkReturnedReferences(const Expr *Value);
   const FieldDecl *findConstField(const RecordDecl *R) const;
 
   /// Resolves the return and parameter types of F. On failure the return

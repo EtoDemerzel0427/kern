@@ -5,7 +5,7 @@ struct Bad {
   mutable const int32_t c = 0;
   // CHECK-DAG: :[[@LINE-1]]:11: error: a 'mutable' member cannot be const: 'mutable' is what lets it change in a const object
   mutable int32_t& r;
-  // CHECK-DAG: :[[@LINE-1]]:11: error: a class member cannot be a reference; use a pointer
+  // CHECK-DAG: :[[@LINE-1]]:11: error: a 'mutable' member cannot be a reference: it can never be bound again, and what it refers to is not const in a const object anyway
   mutable void f();
   // CHECK-DAG: :[[@LINE-1]]:3: error: only a data member that is not static can be 'mutable'; a member function that changes a const object's 'mutable' members is 'const'
   mutable mutable int32_t twice;

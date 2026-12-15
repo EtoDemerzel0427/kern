@@ -467,6 +467,12 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
         }
     } else {
       for (const FieldDecl *F : R->getFields()) {
+        if (F->getType() && F->getType()->isReference() &&
+            F->getType()->isRValueReference() && Source == InitSource::Copy) {
+          Why = "its " + describeField(F) + " is an rvalue reference: a copy "
+                "would share an object that is there to be moved from";
+          break;
+        }
         if (!F->getType() || !F->getType()->isRecord())
           continue;
         const RecordDecl *M = F->getType()->getRecordDecl();
@@ -2045,7 +2051,11 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
     // Say what stands in the way.
     std::string Why;
     if (const FieldDecl *F = findConstField(R)) {
-      Why = "its " + describeField(F) + " is const";
+      Why = "its " + describeField(F) +
+            (F->getType()->isReference()
+                 ? " is a reference, which cannot be bound again (a pointer "
+                   "can be changed)"
+                 : " is const");
     } else if (R->hasUserSpecialMember()) {
       Why = "'" + R->getName().str() +
             "' declares a destructor or a copy or move operation, and then "
@@ -2871,26 +2881,49 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
   if (E->isArrow()) {
     // "p->m" for an object with "operator->": the operator gives the
     // pointer. It is recorded as a conversion of p.
-    if (Base->isRecord()) {
+    // An operator that gives another object has that one asked in turn, as
+    // in C++; these calls after the first are recorded with E.
+    llvm::SmallVector<const FunctionDecl *, 2> Chain;
+    llvm::SmallPtrSet<const FunctionDecl *, 4> Asked;
+    bool ValueIsLValue = isLValue(E->getBase());
+    while (Base->isRecord()) {
+      const RecordDecl *R = Base->getRecordDecl();
+      requireComplete(Base, nullptr);
       const FunctionDecl *Arrow = nullptr;
-      for (FunctionDecl *M : Base->getRecordDecl()->getMethods()) {
+      for (FunctionDecl *M : R->getMethods()) {
         if (M->getOperatorSpelling() != "->" || !M->getReturnType() ||
-            !M->acceptsObject(Base.isConst(), !isLValue(E->getBase())))
+            !M->acceptsObject(Base.isConst(), !ValueIsLValue))
           continue;
         // An object that is not const prefers the one that is not.
         if (!Arrow || (!Base.isConst() && Arrow->isConst()))
           Arrow = M;
       }
-      if (Arrow) {
-        if (!checkMemberAccess(Base->getRecordDecl(), Arrow,
-                               Arrow->getAccess(), E->getNameLoc()))
-          return nullptr;
-        markUsed(Arrow);
-        Body->setUserConversion(E->getBase(),
-                                {Arrow, Arrow->getReturnType(), {}, false});
-        Base = Arrow->getReturnType();
+      if (!Arrow)
+        break;
+      if (!Asked.insert(Arrow).second) {
+        error(E->getNameLoc(),
+              "'->' never gets to a pointer: the 'operator->' of '" +
+                  toString(Base.withoutConst()) + "' leads back to it",
+              E->getBase()->getRange());
+        return nullptr;
       }
+      if (!checkMemberAccess(R, Arrow, Arrow->getAccess(), E->getNameLoc()))
+        return nullptr;
+      markUsed(Arrow);
+      QualType Ret = Arrow->getReturnType();
+      ValueIsLValue = Ret->isReference() && !Ret->isRValueReference();
+      QualType Next = Ret.getNonReferenceType();
+      if (Asked.size() == 1)
+        Body->setUserConversion(E->getBase(),
+                                {Arrow, Next, {}, ValueIsLValue});
+      else
+        Chain.push_back(Arrow);
+      if (Next->isRecord())
+        markDestroyUsed(Ret);
+      Base = Next;
     }
+    if (!Chain.empty())
+      Body->setArrowChain(E, Ctx.copyArray<const FunctionDecl *>(Chain));
     if (!Base->isPointer()) {
       bool HasArrow = false;
       if (Base->isRecord())
@@ -2901,6 +2934,12 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
               "cannot use '->' on a const object of type '" +
                   toString(Base.withoutConst()) +
                   "' because its 'operator->' is not a const member function",
+              E->getBase()->getRange());
+      else if (!Asked.empty())
+        error(E->getNameLoc(),
+              "'operator->' gives an object of type '" +
+                  toString(Base.withoutConst()) +
+                  "', which has no 'operator->' of its own",
               E->getBase()->getRange());
       else
         error(E->getNameLoc(),
@@ -3082,6 +3121,13 @@ QualType Sema::checkMember(MemberExpr *E) {
   if (!F->getType())
     return {};
 
+  // A reference member names the object it is bound to, which has nothing
+  // to do with this one being const or a temporary ([expr.ref]/6).
+  if (F->getType()->isReference()) {
+    QualType Ty = F->getType()->getReferent();
+    setType(E, Ty, /*IsLValue=*/true);
+    return Ty;
+  }
   // A member of a const object is const, unless it is 'mutable', and a
   // member of a temporary is a temporary.
   QualType Ty = Object.isConst() && !F->isMutable() ? F->getType().withConst()
@@ -3346,7 +3392,23 @@ QualType Sema::checkInitList(InitListExpr *E) {
         break; // the same for each element
       if (R->isUnion() && (I != 0 || R->getDefaultUnionMember()))
         break;
-      if (F->getDefaultInit() || !F->getType() || !F->getType()->isRecord())
+      if (F->getDefaultInit() || !F->getType())
+        continue;
+      const FieldDecl *Unbound =
+          F->getType()->isReference() ? F
+          : F->getType()->isRecord()
+              ? findUnboundReference(F->getType()->getRecordDecl())
+              : nullptr;
+      if (Unbound) {
+        error(E->getLoc(), "reference member '" + Unbound->getName() +
+                               "' of '" + Unbound->getParent()->getName() +
+                               "' is not bound to an object; give it one");
+        note(Unbound->getNameLoc(),
+             "member '" + Unbound->getName() + "' is declared here");
+        Valid = false;
+        break;
+      }
+      if (!F->getType()->isRecord())
         continue;
       const RecordDecl *Member = F->getType()->getRecordDecl();
       if (Member->hasConstructors() && !findDefaultConstructor(Member) &&

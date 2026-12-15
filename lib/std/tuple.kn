@@ -9,8 +9,8 @@
 // class as in C++, reads them.
 //
 // Differences from C++:
-// - No std::tie and std::forward_as_tuple: their tuples hold references,
-//   and a member cannot be a reference in Kern (spec §4.4).
+// - No std::tie and std::forward_as_tuple yet. tie also needs assignment
+//   from another tuple type, which writes through the references.
 // - No structured bindings ("auto [a, b] = t;"): the language does not
 //   have them yet (spec §8.5).
 // - No constructors from other tuple types or from a pair, and no

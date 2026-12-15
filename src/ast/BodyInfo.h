@@ -240,6 +240,7 @@ public:
     UserConvs.clear();
     Tries.clear();
     Lists.clear();
+    ArrowChains.clear();
     Immediates.clear();
     ConvertedImmediates.clear();
     DefaultValues.clear();
@@ -303,11 +304,23 @@ public:
   const Expr *extendedTemporary(const Expr *E) const {
     if (const auto *M = llvm::dyn_cast<MemberExpr>(E);
         M && !M->isArrow() && !get(E).Converted && !userConversionOf(E) &&
-        llvm::isa_and_nonnull<FieldDecl>(get(E).Target))
+        llvm::isa_and_nonnull<FieldDecl>(get(E).Target)) {
+      // What a reference member is bound to is not part of the object.
+      QualType Member = llvm::cast<FieldDecl>(get(E).Target)->getType();
+      if (Member && Member->isReference())
+        return nullptr;
       if (const Expr *Temp = extendedTemporary(M->getBase()))
         return Temp;
+    }
     return isGLValue(E) ? nullptr : E;
   }
+  /// "S s{f()};" where f() gives a temporary that a reference member of s,
+  /// or of a member of s, is bound to: the temporary lives as long as s
+  /// does ([class.temporary]/6). Calls Found with each expression that
+  /// makes such a temporary in E, the initializer of an object. Only a
+  /// list that gives the members their values does this, not a constructor.
+  void forEachExtendedByMember(
+      const Expr *E, llvm::function_ref<void(const Expr *)> Found) const;
 
   //===--- Conversions through a function ---------------------------------===//
 
@@ -326,6 +339,16 @@ public:
     return It == Lists.end() ? nullptr : &It->second;
   }
   void setListInit(const Expr *E, const ListInit &L) { Lists[E->getId()] = L; }
+  /// "p->m" where the 'operator->' of p gives not a pointer but another
+  /// object with one: the operators to call after the first, which is
+  /// recorded as a conversion of p. The last gives a pointer.
+  llvm::ArrayRef<const FunctionDecl *> arrowChainOf(const MemberExpr *E) const {
+    return ArrowChains.lookup(E->getId());
+  }
+  void setArrowChain(const MemberExpr *E,
+                     llvm::ArrayRef<const FunctionDecl *> Chain) {
+    ArrowChains[E->getId()] = Chain;
+  }
 
   //===--- Immediate invocations (spec §10) -------------------------------===//
 
@@ -571,6 +594,7 @@ private:
   llvm::DenseMap<uint32_t, UserConversion> UserConvs;
   llvm::DenseMap<uint32_t, TryInfo> Tries;
   llvm::DenseMap<uint32_t, ListInit> Lists;
+  llvm::DenseMap<uint32_t, llvm::ArrayRef<const FunctionDecl *>> ArrowChains;
   llvm::DenseMap<const Expr *, const ConstValue *> Immediates;
   llvm::DenseMap<const Expr *, const ConstValue *> ConvertedImmediates;
   llvm::DenseMap<const RecordDecl *, const ConstValue *> DefaultValues;

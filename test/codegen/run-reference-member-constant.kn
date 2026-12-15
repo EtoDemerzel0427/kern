@@ -1,0 +1,48 @@
+// Reference members while compiling, of globals and static variables, and
+// std::pair of references.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+import std;
+struct Ref { int32_t& r; };
+struct CRef { const int32_t& r; int32_t k; };
+constexpr int32_t sum(int32_t n) {
+    int32_t s = 0;
+    Ref r{s};
+    for (int32_t i = 1; i <= n; ++i) { r.r += i; }
+    Ref q = r;
+    CRef c{q.r, 2};
+    return c.r * c.k;
+}
+static_assert(sum(10) == 110);
+constexpr int32_t tmp() { CRef c{7, 1}; return c.r + c.k; }
+static_assert(tmp() == 8);
+constinit int32_t g = 3;
+constinit Ref gr{g};
+constexpr int32_t K = 9;
+constexpr CRef gc{K, 1};
+static_assert(gc.r == 9);
+struct Pair { const std::string& a; std::string& b; };
+void f(const Pair& p) { p.b += p.a; }
+int32_t main() {
+    gr.r += 1;
+    std::println("{} {} {}", g, gr.r, gc.r);
+    static Ref sr{g};
+    sr.r += 1;
+    std::println("{} {}", sum(4), g);
+    std::string x = "x";
+    std::string y = "y";
+    f(Pair{x, y});
+    std::pair<const std::string&, std::string&> p{x, y};
+    p.second += "!";
+    std::println("{} {}", p.first, y);
+    std::println("{} {}", p, p == p);
+    std::pair<int32_t&, int32_t&> z{g, g};
+    std::println("{}", z);
+    return 0;
+}
+
+// CHECK: 4 4 9
+// CHECK-NEXT: 20 5
+// CHECK-NEXT: x yx!
+// CHECK-NEXT: ("x", "yx!") true
+// CHECK-NEXT: (5, 5)

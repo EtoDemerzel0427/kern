@@ -150,7 +150,7 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
         - 不合法的 UTF-8 按"最大的不合法片段"各算一个 U+FFFD，和 libstdc++ 一样；libc++ 逐个字节算。
         - Kern 的字符串字面量没有 `\u{…}`，`?` 的输出贴不回源码。要不要加是语言的事，另外决定。
      4. 范围、`pair`、`tuple`。**做完了**，见 spec §4.5。和计划不同的地方：
-        - std 原来没有 `tuple`，用户同意在这一步加上（`lib/std/tuple.kn`，spec §4.5）：成员包的聚合，`get`、`make_tuple`、`apply`、`tuple_size`、`tuple_element`、`==`、`<=>`。没有 `tie`、`forward_as_tuple`（成员不能是引用）、结构化绑定、转换构造函数和 `tuple_cat`。`pair` 也补上了 `<=>`、`get`、`tuple_size`。
+        - std 原来没有 `tuple`，用户同意在这一步加上（`lib/std/tuple.kn`，spec §4.5）：成员包的聚合，`get`、`make_tuple`、`apply`、`tuple_size`、`tuple_element`、`==`、`<=>`。没有 `tie`、`forward_as_tuple`（当时成员不能是引用，第 7 步放开了）、结构化绑定、转换构造函数和 `tuple_cat`。`pair` 也补上了 `<=>`、`get`、`tuple_size`。
         - 写 `tuple` 时找到并修了编译器的三个问题（spec §8.5、§8.6）：包展开的模式里用外面的局部变量时编译器崩溃；编译期值的缓存按记录的地址记，同一个模板的第二个实例读到第一个实例的值；实参不是参数里那个类模板的实例时推导没有失败（`get<0>(pair)` 试 `get(tuple<Ts...>&)`，推出空包，返回类型报硬错误）。顺带补上了从基类推导。
         - 当时没有 `format_kind`（变量模板），种类只按 `key_type`、`mapped_type` 看出来。语言有了变量模板后补上了，程序可以特化它，也有了 `string`、`debug_string` 两种。
         - 和两家库对照时发现第 4.1 步的一处：整数的 `c` 在给了对齐时配 `0`，两家都接受，Kern 报错。改成接受。

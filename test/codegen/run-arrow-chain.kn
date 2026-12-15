@@ -1,0 +1,35 @@
+// "p->m" where 'operator->' gives another object with one, by value or by
+// reference: that is asked next, until one gives a pointer (spec §5.6). The
+// objects on the way live to the end of the full expression.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+import std;
+struct Loud { int32_t id; Loud(int32_t i) : id{i} {} ~Loud() { std::println("~{}", id); } int32_t twice() const { return 2 * id; } static int32_t s() { return 8; } };
+struct A { Loud* p; Loud* operator->() const { return p; } A(Loud* q) : p{q} {} A(const A& o) : p{o.p} {} ~A() { std::println("~A"); } };
+struct B { A a; const A& operator->() const { return a; } };
+struct C { B b; B operator->() const { return B{b}; } };
+struct D { Loud* p; Loud*& operator->() { return p; } };
+struct E1 { D d; D& operator->() { return d; } };
+int32_t main() {
+    Loud l{4};
+    C c{B{A{&l}}};
+    std::println("{}", c->id);
+    std::println("{} {}", c->twice(), c->s());
+    c->id = 9;
+    std::println("{}", l.id);
+    E1 e{D{&l}};
+    e->id += 1;
+    std::println("{}", e->twice());
+    return 0;
+}
+
+// CHECK: 4
+// CHECK-NEXT: ~A
+// CHECK-NEXT: 8 8
+// CHECK-NEXT: ~A
+// CHECK-NEXT: ~A
+// CHECK-NEXT: ~A
+// CHECK-NEXT: 9
+// CHECK-NEXT: 20
+// CHECK-NEXT: ~A
+// CHECK-NEXT: ~10

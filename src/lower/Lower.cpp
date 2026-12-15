@@ -467,6 +467,10 @@ private:
   /// by loading and storing it.
   void copyOrMoveOne(Value To, Value From, QualType T, bool IsMove,
                      Value VTT = Value()) {
+    // Of a reference member, the address it holds is copied: the new one
+    // is bound to the same object.
+    if (T->isReference())
+      T = Ctx.getPointerType(T->getReferent());
     if (isAggregate(T))
       emitCopyOrMove(To, From, T, IsMove, VTT);
     else
@@ -475,6 +479,14 @@ private:
   /// The object variable V at namespace scope or of a class names.
   Value emitGlobalAddress(const VarDecl *V);
   Value emitMemberAddress(const MemberExpr *E);
+  /// "p->m": the pointer to the object, and its type.
+  Value emitArrow(const MemberExpr *E);
+  QualType arrowType(const MemberExpr *E) const {
+    llvm::ArrayRef<const FunctionDecl *> Chain = Info->arrowChainOf(E);
+    return Chain.empty()
+               ? typeOf(E->getBase())
+               : Chain.back()->getReturnType().getNonReferenceType();
+  }
   /// "u.m = x" and "u.s.k = x" make the union members on the left the ones
   /// their unions hold, when their types have a trivial default
   /// constructor (C++ [class.union]/6): the member accesses to watch for
@@ -486,6 +498,18 @@ private:
   /// once the right side is computed too.
   Value emitAssignedAddress(const Expr *LHS);
   void emitActivations();
+  /// "S s{f()};" where f() gives a temporary that a reference member of s is
+  /// bound to: it lives as long as s ([class.temporary]/6), not just to
+  /// the end of the full expression. These are the expressions that make
+  /// such temporaries in the initializer being emitted.
+  llvm::SmallPtrSet<const Expr *, 2> ExtendedTemporaries;
+  void findExtendedTemporaries(const Expr *E) {
+    Info->forEachExtendedByMember(
+        E, [&](const Expr *Temp) { ExtendedTemporaries.insert(Temp); });
+  }
+  /// Has the temporary that E made at Temp destroyed when its time comes:
+  /// with the locals of the scope if it is one of those above.
+  void ownTemporary(const Expr *E, Value Temp);
   /// The address a reference bound to E holds: the object E names, or a
   /// temporary made to hold E's value.
   Value emitReferenceBinding(const Expr *E);
@@ -1195,6 +1219,10 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
   {
     // "std::initializer_list<T> l = {...};" keeps its elements.
     FullExpr Scope(*this, Keep);
+    if (Var.Init)
+      findExtendedTemporaries(Var.Init);
+    else if (!V->getInitArgs().empty())
+      findExtendedTemporaries(V->getInitArgs()[0]);
     if (Var.Init) // "T x{a, b};" for a class
       emitInit(Var.Init, Slot, T);
     else if (!V->getInitArgs().empty())
@@ -1764,7 +1792,9 @@ void Lowerer::Impl::pushTemporary(Value Addr, QualType T, bool OwnsStorage) {
 
 void Lowerer::Impl::emitInit(const Expr *E, Value Dest, QualType T) {
   AtLoc Here(B, E->getLoc());
-  if (isAggregate(T))
+  if (T->isReference()) // a member: bound, for good
+    B.store(emitReferenceBinding(E), Dest, Ctx.getPointerType(T->getReferent()));
+  else if (isAggregate(T))
     emitAggregate(E, Dest); // built in place, no temporary and no copy
   else
     B.store(emitRValue(E), Dest, T);
@@ -2279,8 +2309,15 @@ Value Lowerer::Impl::emitObjectAddress(const Expr *E) {
     return emitLValue(E);
   Value Temp = tempSlot(typeOf(E), "tmp");
   emitAggregate(E, Temp);
-  pushTemporary(Temp, typeOf(E));
+  ownTemporary(E, Temp);
   return Temp;
+}
+
+void Lowerer::Impl::ownTemporary(const Expr *E, Value Temp) {
+  if (ExtendedTemporaries.erase(E))
+    Cleanups.push_back({Temp, typeOf(E), {}, 0, 1, {}, Temp});
+  else
+    pushTemporary(Temp, typeOf(E));
 }
 
 Value Lowerer::Impl::emitReferenceBinding(const Expr *E) {
@@ -2294,7 +2331,7 @@ Value Lowerer::Impl::emitReferenceBinding(const Expr *E) {
   // "const int32_t& r = 5": the value needs an object to live in.
   Value Temp = tempSlot(typeOf(E), "ref.tmp");
   B.store(emitRValue(E), Temp, typeOf(E));
-  pushTemporary(Temp, typeOf(E));
+  ownTemporary(E, Temp);
   return Temp;
 }
 
@@ -2305,16 +2342,47 @@ Value Lowerer::Impl::emitGlobalAddress(const VarDecl *V) {
   return B.global(V);
 }
 
+Value Lowerer::Impl::emitArrow(const MemberExpr *E) {
+  llvm::ArrayRef<const FunctionDecl *> Chain = Info->arrowChainOf(E);
+  if (Chain.empty())
+    return emitRValue(E->getBase());
+  // Every object an operator gives on the way is a temporary of the full
+  // expression, so what it points into lives as long.
+  Value Object = emitObjectAddress(E->getBase());
+  QualType Ty = typeOf(E->getBase());
+  Value Result;
+  for (const FunctionDecl *Fn : Chain) {
+    QualType Ret = Fn->getReturnType();
+    Value Dest;
+    llvm::SmallVector<Value, 2> Args;
+    if (returnsIndirectly(Fn)) {
+      Dest = tempSlot(Ret, "tmp");
+      Args.push_back(Dest);
+    }
+    Args.push_back(emitThisFor(Object, Ty->getRecordDecl(), Fn));
+    Result = emitCallTo(Fn, Args);
+    if (Dest) {
+      pushTemporary(Dest, Ret);
+      Result = Dest;
+    }
+    Object = Result;
+    Ty = Ret.getNonReferenceType();
+  }
+  // "T*& operator->()": the pointer is where the reference says.
+  return Chain.back()->getReturnType()->isReference() ? B.load(Result, Ty)
+                                                      : Result;
+}
+
 Value Lowerer::Impl::emitMemberAddress(const MemberExpr *E) {
   // p->m starts from the pointer's value; o.m from o's address, which for a
   // temporary such as f().m means giving the temporary a stack slot first.
   const Expr *Base = E->getBase();
-  Value Object = E->isArrow() ? emitRValue(Base) : emitObjectAddress(Base);
+  Value Object = E->isArrow() ? emitArrow(E) : emitObjectAddress(Base);
   // "o.N", a constant of the class: o only for what evaluating it does.
   if (const auto *V = dyn_cast<VarDecl>(memberOf(E)))
     return emitGlobalAddress(V);
   QualType ObjectTy =
-      E->isArrow() ? typeOf(Base)->getPointee() : typeOf(Base);
+      E->isArrow() ? arrowType(E)->getPointee() : typeOf(Base);
   if (AssignedMembers.count(E))
     Activations.push_back(
         {Object, ObjectTy, cast<FieldDecl>(memberOf(E))->getIndex()});
@@ -2455,7 +2523,11 @@ Value Lowerer::Impl::emitFieldOf(Value Object, const RecordDecl *R,
   }
   const RecordDecl *Owner = F->getParent() ? F->getParent() : R;
   Value Addr = emitBaseAddress(Object, R, Owner);
-  return B.field(Addr, Owner->getType(), F->getIndex());
+  Value Member = B.field(Addr, Owner->getType(), F->getIndex());
+  // A reference member holds the address of the object it is bound to.
+  if (F->getType()->isReference())
+    return B.load(Member, Ctx.getPointerType(F->getType()->getReferent()));
+  return Member;
 }
 
 void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
@@ -3132,9 +3204,9 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
     // The object comes first and is evaluated first: o.f(a) is f(&o, a).
     if (const auto *Member = dyn_cast<MemberExpr>(CalleeExpr)) {
       const Expr *Base = Member->getBase();
-      QualType ObjectTy = Member->isArrow() ? typeOf(Base)->getPointee()
+      QualType ObjectTy = Member->isArrow() ? arrowType(Member)->getPointee()
                                             : typeOf(Base);
-      Value Object = Member->isArrow() ? emitRValue(Base)
+      Value Object = Member->isArrow() ? emitArrow(Member)
                                        : emitObjectAddress(Base);
       Args.push_back(emitThisFor(Object, ObjectTy->getRecordDecl(), Decl,
                                  Info->get(Member).NamingClass));
@@ -3147,7 +3219,7 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
     // "o.make(a)" of a static member function: o is evaluated, for what
     // that does, and not passed (C++ [expr.ref]).
     if (Member->isArrow())
-      emitRValue(Member->getBase());
+      emitArrow(Member);
     else
       emitObjectAddress(Member->getBase());
   }

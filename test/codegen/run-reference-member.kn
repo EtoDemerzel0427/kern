@@ -1,0 +1,94 @@
+// Reference members (spec §4.4): bound by a list or by a constructor, not
+// const in a const object, copied and moved with the object, and keeping a
+// temporary alive as long as the object, as g++ does it (clang destroys
+// the one of "Outer{CRef{f()}}" too early).
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+import std;
+struct Loud {
+    int32_t id = 0;
+    Loud(int32_t i) : id{i} { std::println("make {}", id); }
+    Loud(const Loud& o) : id{o.id} { std::println("copy {}", id); }
+    ~Loud() { std::println("destroy {}", id); }
+};
+Loud make(int32_t i) { return Loud{i}; }
+struct Ref { int32_t& r; };
+struct CRef { const Loud& r; int32_t n = 0; };
+struct Outer { CRef in; int32_t k; };
+struct Both { const std::string& k; std::string v; };
+class Holder {
+public:
+    Holder(int32_t& x) : x_{x}, twice_{x * 2} {}
+    void bump() const { x_ += 1; }
+    int32_t get() const { return x_; }
+    int32_t* where() const { return &x_; }
+private:
+    int32_t& x_;
+    int32_t twice_;
+};
+template <typename... Ts> struct Refs { Ts... e; Refs(Ts... x) : e{std::forward<Ts>(x)}... {} };
+struct Move { std::string&& s; };
+struct Node { Node& next; int32_t v; };
+int32_t use(const CRef& c) { return c.r.id; }
+int32_t main() {
+    int32_t a = 1;
+    Ref p{a};
+    p.r = 5;
+    const Ref q = p;
+    q.r += 1;
+    std::println("{} {} {}", a, p.r, &q.r == &a);
+    static_assert(sizeof(Ref) == 8);
+    static_assert(std::is_same_v<decltype(p.r), int32_t&>);
+    Holder h{a};
+    h.bump();
+    std::println("{} {} {}", a, h.get(), h.where() == &a);
+    {
+        CRef c{make(1)};
+        std::println("body {}", c.r.id);
+    }
+    {
+    }
+    {
+        Outer o{CRef{make(2), 7}, 3};
+        std::println("body {} {} {}", o.in.r.id, o.in.n, o.k);
+    }
+    std::println("{}", use(CRef{make(3)}));
+    std::string k = "a key that is long enough to allocate";
+    Both b{k, "value"};
+    Both b2 = b;
+    b2.v += "!";
+    Both b3 = std::move(b2);
+    k += ".";
+    std::println("{} {} {}", b3.k, b3.v, b.v);
+    Move m{std::move(k)};
+    Move m2 = std::move(m);
+    std::string taken = std::move(m2.s);
+    std::println("{} [{}]", taken, k);
+    auto f = [&p]() { p.r += 10; };
+    auto g = [p]() { p.r += 100; };
+    f();
+    g();
+    std::println("{}", a);
+    Refs<int32_t&, std::string&> t{a, k};
+    std::println("{}", &t.e...[0] == &a && &t.e...[1] == &k);
+    Ref{a}.r += 1;
+    std::println("{}", a);
+    return 0;
+}
+
+// CHECK: 6 6 true
+// CHECK-NEXT: 7 7 true
+// CHECK-NEXT: make 1
+// CHECK-NEXT: body 1
+// CHECK-NEXT: destroy 1
+// CHECK-NEXT: make 2
+// CHECK-NEXT: body 2 7 3
+// CHECK-NEXT: destroy 2
+// CHECK-NEXT: make 3
+// CHECK-NEXT: 3
+// CHECK-NEXT: destroy 3
+// CHECK-NEXT: a key that is long enough to allocate. value! value
+// CHECK-NEXT: a key that is long enough to allocate. []
+// CHECK-NEXT: 117
+// CHECK-NEXT: true
+// CHECK-NEXT: 118

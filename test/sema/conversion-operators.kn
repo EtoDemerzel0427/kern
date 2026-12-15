@@ -9,7 +9,7 @@ struct Bad {
     operator int32_t(int32_t scale) const { return scale; }
     // CHECK-DAG: :[[@LINE-1]]:5: error: a conversion operator takes no parameters: it converts the object it is called on
     int32_t operator->() { return 0; }
-    // CHECK-DAG: :[[@LINE-1]]:13: error: 'operator->' returns a pointer to the object whose members 'p->m' names, not 'int32_t'
+    // CHECK-DAG: :[[@LINE-1]]:13: error: 'operator->' returns a pointer to the object whose members 'p->m' names, or an object with an 'operator->', not 'int32_t'
     Point* operator->(int32_t i) { return nullptr; }
     // CHECK-DAG: :[[@LINE-1]]:12: error: 'operator->' is a member function without parameters
 };

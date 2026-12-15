@@ -1,0 +1,24 @@
+// 'operator->' that gives another object (spec §5.6) and never a pointer.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+struct Item { int32_t id = 0; };
+struct NC { Item* p; Item* operator->() { return p; } };
+struct X { NC n; const NC& operator->() const { return n; } };
+struct Y { Item l; Item& operator->() { return l; } };
+struct Z { Item* p; Z operator->() const { return Z{p}; } };
+struct Both { Item* p; const Both& operator->() { return *this; } Item* operator->() const { return p; } };
+int32_t main() {
+    Item l;
+    X x{NC{&l}};
+    x->id = 1;
+    // CHECK-DAG: :[[@LINE-1]]:8: error: cannot use '->' on a const object of type 'NC' because its 'operator->' is not a const member function
+    Y y{Item{1}};
+    y->id = 2;
+    // CHECK-DAG: :[[@LINE-1]]:8: error: 'operator->' gives an object of type 'Item', which has no 'operator->' of its own
+    Z z{&l};
+    z->id = 3;
+    // CHECK-DAG: :[[@LINE-1]]:8: error: '->' never gets to a pointer: the 'operator->' of 'Z' leads back to it
+    Both b{&l};
+    b->id = 4;
+    return 0;
+}

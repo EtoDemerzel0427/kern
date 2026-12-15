@@ -1,5 +1,6 @@
 // Names of operators and built-in types, and the type printer.
 
+#include "ast/BodyInfo.h"
 #include "ast/ASTContext.h"
 #include "ast/Decl.h"
 #include "ast/RecordLayout.h"
@@ -962,4 +963,32 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
   if (Destructor)
     Destructor->setParent(New);
   return New;
+}
+
+void kern::BodyInfo::forEachExtendedByMember(
+    const Expr *E, llvm::function_ref<void(const Expr *)> Found) const {
+  while (const auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  const auto *List = llvm::dyn_cast<InitListExpr>(E);
+  QualType T = List ? ownTypeOf(List) : QualType();
+  if (!T || !T->isRecord() || userConversionOf(E) || immediateOf(E) ||
+      isCopy(List) || constructorOf(List))
+    return;
+  const RecordDecl *R = T->getRecordDecl();
+  if (R->isUnion() || R->hasConstructors())
+    return;
+  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  bool Elements = Fields.size() == 1 && Fields[0]->isArray();
+  llvm::ArrayRef<Expr *> Args = argsOf(List, List->getArgs());
+  for (size_t I = 0; I != Args.size(); ++I) {
+    if (Elements || !Fields[I]->getType()->isReference()) {
+      forEachExtendedByMember(Args[I], Found);
+      continue;
+    }
+    if (const Expr *Temp = extendedTemporary(Args[I])) {
+      Found(Temp);
+      // "S{T{f()}}": what the temporary itself is bound to lives on too.
+      forEachExtendedByMember(Temp, Found);
+    }
+  }
 }

@@ -168,6 +168,8 @@ QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
   // "this->member". In a const member function *this is const, and so
   // are its members, except the 'mutable' ones.
   QualType Ty = F->getType();
+  if (Ty && Ty->isReference()) // the object it is bound to, as it is
+    return Ty->getReferent();
   if (Ty && !F->isMutable() && implicitObjectType().isConst())
     Ty = Ty.withConst();
   return Ty;
@@ -885,5 +887,63 @@ void Sema::checkReturnedLambda(const Expr *Value) {
               "returned; capture it by copy",
           C.Field->getRange());
     return;
+  }
+}
+
+void Sema::checkReturnedReferences(const Expr *Value) {
+  while (const auto *P = dyn_cast<ParenExpr>(Value))
+    Value = P->getInner();
+  // Only a list that binds the members itself: what a constructor does
+  // with its arguments cannot be seen from here.
+  const auto *List = dyn_cast<InitListExpr>(Value);
+  QualType T = List ? Body->ownTypeOf(List) : QualType();
+  if (!T || !T->isRecord() || Body->isCopy(List) ||
+      Body->constructorOf(List))
+    return;
+  const RecordDecl *R = T->getRecordDecl();
+  if (R->isUnion() || R->hasConstructors())
+    return;
+  llvm::ArrayRef<Expr *> Args = argsOf(List);
+  for (const FieldDecl *F : R->getFields()) {
+    if (F->isArray() || F->getIndex() >= Args.size() || !F->getType())
+      continue;
+    const Expr *Arg = Args[F->getIndex()];
+    if (!F->getType()->isReference()) {
+      checkReturnedReferences(Arg);
+      continue;
+    }
+    if (const Expr *Temp = Body->extendedTemporary(Arg)) {
+      error(Temp->getLoc(),
+            "reference member '" + F->getName() + "' of the object returned "
+            "is bound to a temporary value, which is destroyed when the "
+            "function returns",
+            Temp->getRange());
+      continue;
+    }
+    const Expr *Named = Arg;
+    while (true) {
+      if (const auto *P = dyn_cast<ParenExpr>(Named))
+        Named = P->getInner();
+      else if (const auto *M = dyn_cast<MoveExpr>(Named))
+        Named = M->getOperand();
+      else
+        break;
+    }
+    const auto *Ref = dyn_cast<DeclRefExpr>(Named);
+    if (!Ref || Body->userConversionOf(Named))
+      continue;
+    const Decl *D = declOf(Ref);
+    QualType Ty;
+    if (const auto *V = llvm::dyn_cast_or_null<VarDecl>(D);
+        V && !V->isStaticLocal() && !V->isGlobal())
+      Ty = Body->typeOf(V);
+    else if (const auto *P = llvm::dyn_cast_or_null<ParamDecl>(D))
+      Ty = P->getType();
+    if (Ty && !Ty->isReference())
+      error(Arg->getLoc(),
+            "reference member '" + F->getName() + "' of the object returned "
+            "is bound to '" + Ref->getName() +
+                "', which is destroyed when the function returns",
+            Arg->getRange());
   }
 }

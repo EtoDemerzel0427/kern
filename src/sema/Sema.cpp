@@ -1260,10 +1260,21 @@ void Sema::setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty) {
     error(F->getLoc(), "a member cannot have type 'void'");
     Ty = {};
   }
-  // A reference member would make the class impossible to assign
-  // (spec §4.4).
-  if (Ty && Ty->isReference()) {
-    error(F->getLoc(), "a class member cannot be a reference; use a pointer");
+  // A reference member (spec §4.4) is bound when the object is made. As in
+  // C++, a union has none: nothing binds it when another member was there
+  // before. Nor are there arrays of references.
+  if (Ty && Ty->isReference() && (R->isUnion() || F->isArray())) {
+    error(F->getLoc(), R->isUnion()
+                           ? "a member of a union cannot be a reference; "
+                             "use a pointer"
+                           : "the elements of an array cannot be references; "
+                             "use pointers");
+    Ty = {};
+  }
+  if (Ty && F->isMutable() && Ty->isReference()) {
+    error(F->getLoc(), "a 'mutable' member cannot be a reference: it can "
+                       "never be bound again, and what it refers to is not "
+                       "const in a const object anyway");
     Ty = {};
   }
   if (Ty && F->isMutable() && Ty.isConst()) {
@@ -1672,7 +1683,10 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
             Init->getRange());
       continue;
     }
-    convertTo(Init, F->getType(), ConversionSite::Initialization);
+    if (Expr *Value =
+            convertTo(Init, F->getType(), ConversionSite::Initialization);
+        Value && F->getType()->isReference())
+      checkBoundMember(F, Value);
     if (Defer.found())
       F->setComputedPerUse();
   }
@@ -1929,11 +1943,20 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
   // otherwise, so "can be moved" includes "can be copied".
   auto CanMove = [](const RecordDecl *M) { return M->canMove(); };
   auto CanMoveAssign = [](const RecordDecl *M) { return M->canMoveAssign(); };
-  // Assignment writes to every member, so a const member rules it out.
-  const FieldDecl *ConstField = nullptr;
-  for (const FieldDecl *F : R->getFields())
-    if (F->getType() && F->getType().isConst() && !ConstField)
+  // Assignment writes to every member, so a const member rules it out, and
+  // so does a reference, which cannot be bound again. An object with a
+  // "T&&" member is not copied either: the copy would give up, through its
+  // member, an object it was only shown ([class.copy.ctor]).
+  const FieldDecl *ConstField = nullptr, *RValueRefField = nullptr;
+  for (const FieldDecl *F : R->getFields()) {
+    if (!F->getType())
+      continue;
+    if ((F->getType().isConst() || F->getType()->isReference()) && !ConstField)
       ConstField = F;
+    if (F->getType()->isReference() && F->getType()->isRValueReference() &&
+        !RValueRefField)
+      RValueRefField = F;
+  }
 
   dropUnsatisfiedSpecialMembers(R);
   if (R->isUnion()) {
@@ -1975,6 +1998,14 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
     // The class manages itself: it gets nothing it did not declare. What
     // it declared "= default" works member by member, so the members have
     // to support it.
+    if (FunctionDecl *Copy = R->getCopyConstructor();
+        RValueRefField && Copy && Copy->isDefaulted()) {
+      error(Copy->getNameLoc(),
+            "the copy constructor of '" + R->getName() + "' cannot be "
+            "'= default' because its " + describeField(RValueRefField) +
+                " is an rvalue reference");
+      R->setCopyConstructor(nullptr);
+    }
     for (auto [Field, Member] : Members) {
       FunctionDecl *Copy = R->getCopyConstructor();
       if (Copy && Copy->isDefaulted() && !Member->getCopyConstructor()) {
@@ -2012,8 +2043,9 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
                 " assignment operator of '" + R->getName() +
                 "' cannot be '= default' because its member '" +
                 Culprit->getName() +
-                (Culprit == ConstField ? "' is const"
-                                       : "' cannot be assigned to"));
+                (Culprit != ConstField             ? "' cannot be assigned to"
+                 : Culprit->getType()->isReference() ? "' is a reference"
+                                                     : "' is const"));
       Op->setReturnType({});
       if (IsMove)
         R->setMoveAssignment(nullptr);
@@ -2025,7 +2057,7 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
 
   // Rule of zero: the compiler declares both, each working member by
   // member, provided every member supports it.
-  bool Copyable = true, Movable = true;
+  bool Copyable = !RValueRefField, Movable = true;
   for (auto [Field, Member] : Members) {
     Copyable &= Member->getCopyConstructor() != nullptr;
     Movable &= CanMove(Member);
@@ -2332,6 +2364,12 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       Body->addMemberInit(Valid ? Field : nullptr, nullptr, Written);
       return;
     }
+    // "r{x}" binds a reference member to x.
+    if (Field->getType()->isReference()) {
+      Body->addMemberInit(Field, checkReferenceMemberInit(Field, MI, Args),
+                          Written);
+      return;
+    }
     // "m{a, b}" initializes the member the way "T m{a, b};" initializes a
     // variable, and is checked as the same expression: T{a, b}.
     auto *List = Ctx.create<InitListExpr>(
@@ -2492,11 +2530,62 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
   }
 }
 
+Expr *Sema::checkReferenceMemberInit(const FieldDecl *Field,
+                                     const MemberInit &MI,
+                                     llvm::ArrayRef<Expr *> Args) {
+  if (Args.size() != 1) {
+    for (Expr *Arg : Args)
+      checkExpr(Arg);
+    error(MI.NameLoc, "member '" + Field->getName() +
+                          "' is a reference; it is bound to one object, as in '" +
+                          Field->getName() + "{x}'");
+    return nullptr;
+  }
+  if (!checkExpr(Args[0], Field->getType()->getReferent()))
+    return nullptr;
+  Expr *Init =
+      convertTo(Args[0], Field->getType(), ConversionSite::Initialization);
+  if (!Init || !checkBoundMember(Field, Init))
+    return nullptr;
+  return Init;
+}
+
+bool Sema::checkBoundMember(const FieldDecl *Field, const Expr *Init) {
+  // The temporary would be destroyed at the end of the constructor's
+  // initializer, before anyone can use the object ([class.base.init]/8).
+  const Expr *Temp = Body->extendedTemporary(Init);
+  if (!Temp)
+    return true;
+  error(Temp->getLoc(),
+        "reference member '" + Field->getName() +
+            "' would be bound to a temporary value, which is destroyed "
+            "before the object can be used; make the member an object, or "
+            "bind it to one that lives longer",
+        Temp->getRange());
+  return false;
+}
+
+const FieldDecl *Sema::findUnboundReference(const RecordDecl *R) const {
+  if (R->hasConstructors() || R->isUnion())
+    return nullptr;
+  for (const FieldDecl *F : R->getFields()) {
+    if (F->getDefaultInit() || !F->getType())
+      continue;
+    if (F->getType()->isReference())
+      return F;
+    if (F->getType()->isRecord() && !(F->isArray() && F->getCount() == 0))
+      if (const FieldDecl *Inner =
+              findUnboundReference(F->getType()->getRecordDecl()))
+        return Inner;
+  }
+  return nullptr;
+}
+
 const FieldDecl *Sema::findConstField(const RecordDecl *R) const {
   for (const FieldDecl *F : R->getFields()) {
     if (!F->getType())
       continue;
-    if (F->getType().isConst())
+    if (F->getType().isConst() || F->getType()->isReference())
       return F;
     if (F->getType()->isRecord())
       if (const FieldDecl *Inner =
@@ -3376,10 +3465,14 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
     // object is.
     if (!R || !F->getParams().empty() || F->isVariadic())
       return Fail("'operator->' is a member function without parameters");
-    if (!IsPattern && !F->getReturnType()->isPointer())
+    // Or where to ask next: an object with an 'operator->' of its own,
+    // which is checked where it is used, when its class is complete.
+    QualType Ret = IsPattern ? QualType()
+                             : F->getReturnType().getNonReferenceType();
+    if (Ret && !Ret->isPointer() && !Ret->isRecord())
       return Fail("'operator->' returns a pointer to the object whose "
-                  "members 'p->m' names, not '" +
-                  toString(F->getReturnType()) + "'");
+                  "members 'p->m' names, or an object with an 'operator->', "
+                  "not '" + toString(F->getReturnType()) + "'");
     return true;
   }
   if (Op.empty()) {
@@ -5032,6 +5125,15 @@ void Sema::checkLocalVar(VarDecl *V) {
                   describeField(F) + " has no default constructor");
         note(F->getNameLoc(), "the base class is named here");
         return;
+      } else if (const FieldDecl *Ref =
+                     F ? findUnboundReference(Ty->getRecordDecl()) : nullptr) {
+        error(V->getNameLoc(),
+              "variable '" + V->getName() + "' must be initialized: "
+              "reference member '" + Ref->getName() +
+                  "' has to be bound to an object");
+        note(Ref->getNameLoc(),
+             "member '" + Ref->getName() + "' is declared here");
+        return;
       } else if (F) {
         error(V->getNameLoc(),
               "variable '" + V->getName() + "' must be initialized: member '" +
@@ -5233,6 +5335,22 @@ void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
   const Expr *Init = Var.Init;
   if (!Init && Args.size() == 1)
     Init = Args[0];
+  // Nor is there storage for what its reference members would keep alive.
+  const Expr *Bound = nullptr;
+  if (Init && Ty->isRecord())
+    Body->forEachExtendedByMember(Init, [&](const Expr *Temp) {
+      if (!Bound)
+        Bound = Temp;
+    });
+  if (Bound) {
+    error(Bound->getLoc(),
+          "a static variable whose reference member is bound to a temporary "
+          "value is not implemented yet: the temporary would have to live as "
+          "long as the program; store it in a static variable first",
+          Bound->getRange());
+    Var.Ty = {};
+    return;
+  }
   const ConstValue *Value = nullptr;
   unsigned Before = Diags.getNumErrors();
   bool NeedsDestruction =
@@ -5554,6 +5672,7 @@ void Sema::checkStmt(Stmt *S) {
     if (!Value)
       return;
     checkReturnedLambda(Value);
+    checkReturnedReferences(Value);
     if (!RetTy->isReference())
       return;
     // The object a returned reference names must outlive the call. Two

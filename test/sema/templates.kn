@@ -68,8 +68,7 @@ void types() {
     // CHECK: templates.kn:11:5: error: a member cannot have type 'void'
     // CHECK: templates.kn:[[@LINE-2]]:5: note: in the instantiation of 'Box<void>' requested here
     Box<int32_t&> r;
-    // CHECK: templates.kn:11:5: error: a class member cannot be a reference; use a pointer
-    // CHECK: templates.kn:[[@LINE-2]]:5: note: in the instantiation of 'Box<int32_t&>' requested here
+    // CHECK: templates.kn:[[@LINE-1]]:19: error: variable 'r' must be initialized: reference member 'value' has to be bound to an object
     int32_t n = add;
     // CHECK: templates.kn:[[@LINE-1]]:17: error: 'add' is a function template; using one as a value is not implemented yet, so wrap the call in a lambda
 
