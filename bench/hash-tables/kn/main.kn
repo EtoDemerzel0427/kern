@@ -1,0 +1,151 @@
+// The Kern side of bench/hash-tables/run.py: std::unordered_set and
+// unordered_map, and bytewise::set (the same table probed one control
+// byte at a time). Arguments: table (0 std, 1 bytewise), job, n, reps.
+// Prints the job, the seconds the timed part took, and a checksum.
+import std;
+import bytewise;
+extern "C" int32_t printf(const char* fmt, ...);
+extern "C" int32_t atoi(const char* s);
+struct Timespec { int64_t sec = 0; int64_t nsec = 0; };
+extern "C" int32_t clock_gettime(int32_t id, Timespec* t);
+double now() {
+    Timespec t;
+    clock_gettime(6, &t); // CLOCK_MONOTONIC on macOS
+    return double(t.sec) + double(t.nsec) / 1000000000.0;
+}
+/// The i-th key: splitmix64, so that keys are spread and distinct.
+uint64_t key(uint64_t i) {
+    uint64_t z = i * 0x9e3779b97f4a7c15 + 0x9e3779b97f4a7c15;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb;
+    return z ^ (z >> 31);
+}
+
+/// A key that counts how often two of them are compared.
+constinit int64_t compares = 0;
+struct Counted {
+    uint64_t v;
+    bool operator==(const Counted& o) const {
+        compares += 1;
+        return v == o.v;
+    }
+};
+template <> struct std::hash<Counted> {
+    size_t operator()(const Counted& c) const { return size_t(c.v); }
+};
+
+template <typename S>
+bool put(S& s, uint64_t k) {
+    return s.insert(k).second;
+}
+bool put(bytewise::set<uint64_t>& s, uint64_t k) {
+    return s.insert(k);
+}
+template <typename S>
+uint64_t total(const S& s) {
+    uint64_t sum = 0;
+    for (uint64_t k : s) { sum += k; }
+    return sum;
+}
+uint64_t total(const bytewise::set<uint64_t>& s) {
+    uint64_t sum = 0;
+    s.each([&](uint64_t k) { sum += k; });
+    return sum;
+}
+
+/// Jobs 0 to 4 on one kind of set.
+template <typename S>
+double run(int32_t job, uint64_t n, int32_t reps, uint64_t& check) {
+    if (job == 0) { // n inserts into an empty table, which grows
+        double spent = 0.0;
+        for (int32_t r = 0; r < reps; r += 1) {
+            S s;
+            double start = now();
+            for (uint64_t i = 0; i < n; i += 1) { check += put(s, key(i)) ? 1 : 0; }
+            spent += now() - start;
+        }
+        return spent;
+    }
+    S s;
+    for (uint64_t i = 0; i < n; i += 1) { put(s, key(i)); }
+    std::vector<uint64_t> probe{size_t(n)};
+    for (uint64_t i = 0; i < n; i += 1) { probe[size_t(i)] = key(job == 2 ? n + i : i); }
+    double start = now();
+    if (job == 1 || job == 2) { // lookups that find, and that do not
+        for (int32_t r = 0; r < reps; r += 1) {
+            for (uint64_t i = 0; i < n; i += 1) { check += s.contains(probe[size_t(i)]) ? 1 : 0; }
+        }
+    }
+    if (job == 3) { // a window of n keys moves on: erase the oldest, insert a new one
+        uint64_t oldest = 0;
+        for (int32_t r = 0; r < reps; r += 1) {
+            for (uint64_t i = 0; i < n; i += 1) {
+                check += uint64_t(s.erase(key(oldest)));
+                check += put(s, key(oldest + n)) ? 1 : 0;
+                oldest += 1;
+            }
+        }
+    }
+    if (job == 4) { // visiting every key
+        for (int32_t r = 0; r < reps; r += 1) { check += total(s); }
+    }
+    return now() - start;
+}
+
+/// Counting, not timing: key comparisons per lookup that finds, and per
+/// lookup that does not, with n keys in the table.
+template <typename S>
+void count(uint64_t n) {
+    S s;
+    for (uint64_t i = 0; i < n; i += 1) { s.insert(Counted{key(i)}); }
+    compares = 0;
+    for (uint64_t i = 0; i < n; i += 1) { s.contains(Counted{key(i)}); }
+    double hit = double(compares) / double(n);
+    compares = 0;
+    for (uint64_t i = 0; i < n; i += 1) { s.contains(Counted{key(n + i)}); }
+    printf(c"%.4f %.4f\n", hit, double(compares) / double(n));
+}
+
+int32_t main(int32_t argc, char** argv) {
+    int32_t table = atoi(argv[1]);
+    int32_t job = atoi(argv[2]);
+    uint64_t n = uint64_t(atoi(argv[3]));
+    int32_t reps = atoi(argv[4]);
+    if (job == 9) {
+        if (table == 0) { count<std::unordered_set<Counted>>(n); }
+        if (table == 1) { count<bytewise::set<Counted>>(n); }
+        return 0;
+    }
+    uint64_t check = 0;
+    double seconds = 0.0;
+    if (job <= 4) {
+        if (table == 0) { seconds = run<std::unordered_set<uint64_t>>(job, n, reps, check); }
+        if (table == 1) { seconds = run<bytewise::set<uint64_t>>(job, n, reps, check); }
+    }
+    if (job == 5) { // counting how often each of n / 4 keys comes up in n
+        std::unordered_map<uint64_t, uint64_t> m;
+        double start = now();
+        for (int32_t r = 0; r < reps; r += 1) {
+            m.clear();
+            for (uint64_t i = 0; i < n; i += 1) { m[key(i % (n / 4))] += 1; }
+        }
+        seconds = now() - start;
+        check = uint64_t(m.size()) + m[key(0)];
+    }
+    if (job == 6) { // lookups that find, with strings of 10 to 16 bytes as keys
+        std::unordered_set<std::string> s;
+        std::vector<std::string> probe;
+        for (uint64_t i = 0; i < n; i += 1) {
+            std::string k = std::format("key-{}", key(i) % 1000000000000);
+            s.insert(k);
+            probe.push_back(k);
+        }
+        double start = now();
+        for (int32_t r = 0; r < reps; r += 1) {
+            for (const std::string& k : probe) { check += s.contains(k) ? 1 : 0; }
+        }
+        seconds = now() - start;
+    }
+    printf(c"%d %.6f %llu\n", job, seconds, check);
+    return 0;
+}

@@ -1,0 +1,120 @@
+// std::unordered_set<K, H>: keys, found through a hash.
+//
+// The same open-addressing table as std::unordered_map (hash_table.kn),
+// with the keys themselves as the entries, and the same difference from
+// C++: a reference, pointer or iterator to a key is no good once the
+// table has grown, which an insert can cause, and there is no bucket
+// interface.
+
+/// The entries of an unordered_set, for hash_table.
+export template <typename K>
+struct set_policy {
+    using key_type = K;
+    using entry_type = K;
+    static const K& key(const K& e) { return e; }
+    static void relocate(K* to, K* from) {
+        std::construct_at(to, std::move(*from));
+        std::destroy_at(from);
+    }
+};
+
+export template <typename K, typename H = hash<K>>
+    requires equality_comparable<K>
+class unordered_set {
+public:
+    /// The member types C++ code expects of it. A key cannot be changed
+    /// in place, as in C++: both iterators give const ones.
+    using key_type = K;
+    using value_type = K;
+    using size_type = size_t;
+    using hasher = H;
+    using iterator = table_iterator<const K>;
+    using const_iterator = table_iterator<const K>;
+    unordered_set() {}
+    /// "unordered_set<string> s = {"a", "b"};". Of two equal keys the
+    /// first is kept, as in C++.
+    unordered_set(initializer_list<K> keys) requires copy_constructible<K> {
+        table_.reserve(keys.size());
+        for (const K& key : keys) {
+            size_t h = table_.mixed(key);
+            if (table_.locate(key, h) == table_.capacity()) {
+                size_t at = table_.claim(h); // can move entries() elsewhere
+                std::construct_at(table_.entries() + at, key);
+            }
+        }
+    }
+
+    size_t size() const { return table_.size(); }
+    bool empty() const { return table_.size() == 0; }
+
+    table_iterator<const K> begin() const { return table_.at(0); }
+    table_iterator<const K> end() const { return table_.at(table_.capacity()); }
+
+    bool contains(const K& key) const {
+        return table_.locate(key, table_.mixed(key)) != table_.capacity();
+    }
+    size_t count(const K& key) const { return contains(key) ? 1 : 0; }
+    /// Where key is, or end().
+    table_iterator<const K> find(const K& key) const {
+        return table_.at(table_.locate(key, table_.mixed(key)));
+    }
+
+    /// Puts key in unless it is there already. The answer is where key
+    /// is, and whether this call put it there.
+    pair<table_iterator<const K>, bool> insert(K key) {
+        size_t h = table_.mixed(key);
+        size_t at = table_.locate(key, h);
+        bool fresh = at == table_.capacity();
+        if (fresh) {
+            at = table_.claim(h);
+            std::construct_at(table_.entries() + at, std::move(key));
+        }
+        const hash_table<set_policy<K>, H>& table = table_;
+        return pair<table_iterator<const K>, bool>{table.at(at), fresh};
+    }
+    /// Makes a key from args, as in "K{args...}", and puts it in unless
+    /// it is there already. The key is made before it can be looked for,
+    /// as in C++.
+    template <typename... Args>
+    pair<table_iterator<const K>, bool> emplace(Args&&... args) {
+        return insert(K{std::forward<Args>(args)...});
+    }
+
+    /// Takes key out; the answer is how many keys that was, 0 or 1.
+    size_t erase(const K& key) {
+        size_t at = table_.locate(key, table_.mixed(key));
+        if (at == table_.capacity()) {
+            return 0;
+        }
+        table_.vacate(at);
+        return 1;
+    }
+    /// Takes out the key at position, which has to be one; the answer is
+    /// the place of the next key.
+    table_iterator<const K> erase(table_iterator<const K> position) {
+        size_t at = size_t(&*position - table_.entries());
+        table_.vacate(at);
+        const hash_table<set_policy<K>, H>& table = table_;
+        return table.at(at);
+    }
+    void clear() { table_.clear(); }
+    /// Room for count keys without growing.
+    void reserve(size_t count) { table_.reserve(count); }
+    void swap(unordered_set& other) { table_.swap(other.table_); }
+
+    /// The same keys, in whatever order.
+    bool operator==(const unordered_set& other) const {
+        if (size() != other.size()) {
+            return false;
+        }
+        for (const K& key : *this) {
+            if (!other.contains(key)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+private:
+    hash_table<set_policy<K>, H> table_;
+};

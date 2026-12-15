@@ -1,0 +1,106 @@
+// std::unordered_set (lib/std/unordered_set.kn) and the table it shares
+// with std::unordered_map (lib/std/hash_table.kn): random inserts, erases
+// and lookups over a small range of keys, so that many places are deleted
+// and reused, erasing through iterators, copies, ==, strings and a class
+// of this file as keys, emplace, and maps with the same churn. The output
+// is the same as that of the same program with libc++ and libstdc++.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      0 true
+// CHECK-NEXT: 2565 481758525 195675 6447389
+// CHECK-NEXT: 2565 0 false 2565
+// CHECK-NEXT: true true
+// CHECK-NEXT: apple fig pear zzz 4 true
+// CHECK-NEXT: 100 true false
+// CHECK-NEXT: true 18
+// CHECK-NEXT: 1522 4623072 true
+// CHECK-NEXT: false
+// CHECK-NEXT: false
+// CHECK-NEXT: 0 true
+// CHECK-NEXT: {7} {"x"} 7
+// CHECK-NEXT: {}
+// CHECK-NEXT: 0 0 1 1 0 1
+
+import std;
+struct Point {
+    int32_t x; int32_t y;
+    bool operator==(const Point& o) const { return x == o.x && y == o.y; }
+};
+template <> struct std::hash<Point> {
+    size_t operator()(const Point& p) const { return size_t(p.x) * 31 + size_t(p.y); }
+};
+constinit uint64_t state = 12345;
+uint64_t next_rand() { state = state * uint64_t(6364136223846793005) + uint64_t(1442695040888963407); return state >> 33; }
+int32_t main() {
+    std::unordered_set<int32_t> s;
+    std::println("{} {}", s.size(), s.empty());
+    // Random inserts and erases over a small key range: many deleted places.
+    int64_t sizes = 0;
+    int64_t found = 0;
+    for (int32_t round = 0; round < 200000; round += 1) {
+        int32_t k = int32_t(next_rand() % 5000);
+        uint64_t op = next_rand() % 3;
+        if (op == 0) { found += s.insert(k).second ? 1 : 0; }
+        else if (op == 1) { found += int64_t(s.erase(k)) * 2; }
+        else { found += s.contains(k) ? 3 : 0; }
+        sizes += int64_t(s.size());
+    }
+    int64_t sum = 0;
+    for (int32_t k : s) { sum += k; }
+    std::println("{} {} {} {}", s.size(), sizes, found, sum);
+    // Erase everything through iterators.
+    std::unordered_set<int32_t> t = s;
+    int32_t n = 0;
+    for (auto it = t.begin(); it != t.end();) { it = t.erase(it); n += 1; }
+    std::println("{} {} {} {}", n, t.size(), s == t, s.size());
+    t = s;
+    std::println("{} {}", s == t, t.count(int32_t(next_rand() % 5000)) <= 1);
+    std::unordered_set<std::string> w = {std::string("apple"), std::string("pear"), std::string("apple"), std::string("fig")};
+    w.emplace(size_t(3), 'z');
+    w.insert(std::string("pear"));
+    std::vector<std::string> sorted;
+    for (const std::string& x : w) { sorted.push_back(x); }
+    std::sort(sorted);
+    for (const std::string& x : sorted) { std::print("{} ", x); }
+    std::println("{} {}", w.size(), w.contains(std::string("fig")));
+    std::unordered_set<Point> ps;
+    for (int32_t i = 0; i < 100; i += 1) { ps.insert(Point{i % 10, i / 10}); ps.insert(Point{i % 10, i / 10}); }
+    std::println("{} {} {}", ps.size(), ps.contains(Point{3, 4}), ps.contains(Point{10, 0}));
+    auto f = ps.find(Point{9, 9});
+    std::println("{} {}", f != ps.end(), f->x + f->y);
+    // Maps: the same churn, and ==.
+    std::unordered_map<int32_t, int64_t> m;
+    std::unordered_map<int32_t, int64_t> m2;
+    for (int32_t round = 0; round < 100000; round += 1) {
+        int32_t k = int32_t(next_rand() % 3000);
+        if (next_rand() % 2 == 0) { m[k] += int64_t(k); } else { m.erase(k); }
+    }
+    for (auto& e : m) { m2.insert(e.first, e.second); }
+    int64_t msum = 0;
+    for (auto& e : m) { msum += e.second; }
+    std::println("{} {} {}", m.size(), msum, m == m2);
+    m2[1 << 20] = 1;
+    std::println("{}", m == m2);
+    m2.erase(1 << 20);
+    for (auto& e : m2) { e.second += 1; break; }
+    std::println("{}", m == m2);
+    s.clear();
+    s.reserve(1000);
+    std::println("{} {}", s.size(), s.empty());
+    // Formatted as a set, as in C++.
+    std::unordered_set<int32_t> one = {7};
+    std::unordered_set<std::string> words = {std::string("x")};
+    std::println("{} {} {:n}", one, words, one);
+    std::unordered_set<int32_t> none;
+    std::println("{}", none);
+    // Clearing, copying and reserving nothing, in a table that never had
+    // anything; then using it.
+    none.clear();
+    std::unordered_set<int32_t> copy = none;
+    copy.reserve(0);
+    std::unordered_map<int32_t, int32_t> empty_map;
+    empty_map.clear();
+    std::println("{} {} {} {} {} {}", none.size(), copy.size(), int32_t(copy.insert(5).second),
+                 int32_t(none.insert(6).second), int32_t(empty_map.size()), empty_map[1] + 1);
+    return 0;
+}

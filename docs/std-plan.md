@@ -192,10 +192,10 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
    - 找到、当时没有补的语言部分（spec §6.1、§8.6）：lambda 捕获参数包；偏特化里有两个包；`template<typename T, T... Is>`；友元函数模板。这四个和变量模板后来都补上了，`variant` 随后改成了直接的写法。`variant` 都绕开了，写法和效率不受影响。
    - 测试：`test/codegen/run-std-variant.kn`（输出和 libc++、libstdc++ 编出的同一个程序一样）、`run-std-variant-get.kn`、`test/sema/std-variant.kn`、`test/modules/std-variant.kn`；编译器的修改：`run-template-arg-values.kn`、`run-overload-base-ref.kn`、`run-pack-index-values.kn`、`run-member-alias-growth.kn`、`test/sema/used-here.kn`、`instantiation-depth.kn`。
 
-6. **`std::unordered_set`**：
+6. **`std::unordered_set`**。**做完了**，见 spec §4.5（`lib/std/hash_table.kn`、`lib/std/unordered_set.kn`）：
    - 和 `unordered_map` 共用一个开放寻址的表的实现。
    - 现在的表少了 absl 和 Rust 那一步"一次比较一组控制字节"。这次补上，用不依赖 SIMD 指令的 8 字节一组的位运算（absl 的 portable 实现），两个容器都受益。
-   - 和 libc++ 的 `unordered_set`、`unordered_map` 做性能对照，计数和计时分开，每个数都重跑。
+   - 和 libc++ 的 `unordered_set`、`unordered_map` 做性能对照，计数和计时分开，每个数都重跑。结果在 spec §4.5（`bench/hash-tables/`）：除了表在缓存里时的查找（找到的慢 0.26 ns、找不到的慢 0.12 ns，比的是 libstdc++），各项都比 libc++、libstdc++ 快。
 
 7. **`std::flat_map`、`std::flat_set`、`flat_multimap`、`flat_multiset`**：
    - 照 C++23：键和值分别放在两个容器里（默认 `vector`），查找只扫键。

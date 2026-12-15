@@ -1,0 +1,337 @@
+// The table under std::unordered_map and std::unordered_set: open
+// addressing, as absl::flat_hash_map and Rust's HashMap do it.
+//
+// The entries are next to each other in one block. Beside it is one
+// control byte for each place: empty (0x80), deleted (0xfe), or the top
+// seven bits of the hash of the key that is there (0 to 0x7f). The
+// capacity is a power of two, at least 8, and the table is at most 7/8
+// full.
+//
+// A lookup looks at eight control bytes at a time, read as one 64-bit
+// word, and finds the places among them whose seven bits agree with a few
+// operations on the word (the portable version of absl's Group, without
+// SSE2 or NEON). Only there is a key compared. A group with an empty
+// place in it ends the lookup: nothing was ever put further on. The next
+// group is 8, 16, 24, ... places further, so every group is reached.
+// The first seven control bytes are copied behind the last one, so the
+// eight bytes from any place can be read in one go.
+//
+// Policy says what an entry is: Policy::key_type, Policy::entry_type,
+// Policy::key(entry), and Policy::relocate(to, from), which makes an
+// entry at to out of the one at from, and destroys that one.
+
+/// Places in a table. E is the entry, const in a table that is.
+///
+/// It goes through the table eight places at a time, in the groups that
+/// start at multiples of eight (the capacity is a power of two, at least
+/// 8, so they cover it exactly), as hashbrown's iterator does. It keeps
+/// the places of the group that hold entries and are still ahead as bits
+/// of full_; ++ clears the lowest. Where the next group starts does not
+/// depend on what is in this one, so the processor can read ahead,
+/// which it could not if every step worked out from the control bytes
+/// where the next entry is.
+export template <typename E>
+class table_iterator {
+public:
+    /// At place i of a table of capacity places, or at its end when i is
+    /// capacity.
+    table_iterator(const uint8_t* state, size_t capacity, E* entries, size_t i)
+        : group_{state + (i & ~size_t(7))}, stop_{state + capacity},
+          entries_{entries + (i & ~size_t(7))}, full_{0} {
+        if (group_ != stop_) {
+            // Only the places from i on.
+            full_ = full_places(group_) & (~uint64_t(0) << ((i & 7) * 8));
+            settle();
+        }
+    }
+    E& operator*() const { return entries_[place()]; }
+    E* operator->() const { return entries_ + place(); }
+    table_iterator& operator++() {
+        full_ &= full_ - 1;
+        settle();
+        return *this;
+    }
+    bool operator==(const table_iterator& other) const {
+        return group_ == other.group_ && full_ == other.full_;
+    }
+
+private:
+    /// Bit 8 * j + 7 set for each place j of the group at p that holds an
+    /// entry.
+    static uint64_t full_places(const uint8_t* p) {
+        uint64_t word = 0;
+        memcpy(&word, p, 8);
+        return ~word & 0x8080808080808080;
+    }
+    size_t place() const { return size_t(countr_zero(full_)) >> 3; }
+    /// On to the group of the next entry, or to the end.
+    void settle() {
+        while (full_ == 0) {
+            group_ += 8;
+            entries_ += 8;
+            if (group_ == stop_) {
+                return;
+            }
+            full_ = full_places(group_);
+        }
+    }
+    const uint8_t* group_;
+    const uint8_t* stop_;
+    E* entries_; // the entry of the first place of the group
+    uint64_t full_;
+};
+
+/// Eight control bytes, the first in the lowest byte. The masks have bit
+/// 8 * i + 7 set for each place i that answers the question.
+struct table_group {
+    uint64_t word;
+
+    static constexpr uint64_t lsbs = 0x0101010101010101;
+    static constexpr uint64_t msbs = 0x8080808080808080;
+
+    /// The places whose byte is mark, a full one. A place right after one
+    /// that matches can match falsely when its byte differs from mark
+    /// only in the lowest bit (absl's note); the key comparison sorts it
+    /// out.
+    uint64_t match(uint8_t mark) const {
+        uint64_t x = word ^ (lsbs * uint64_t(mark));
+        return (x - lsbs) & ~x & msbs;
+    }
+    /// The empty places: 0x80 is the only byte with bit 7 set and bit 1
+    /// clear (deleted is 0xfe).
+    uint64_t empty() const { return word & ~(word << 6) & msbs; }
+    /// The places that are empty or deleted: bit 7 set.
+    uint64_t open() const { return word & msbs; }
+};
+
+/// Which place of a group the lowest bit of mask is.
+size_t lowest_place(uint64_t mask) { return size_t(countr_zero(mask)) >> 3; }
+
+export template <typename Policy, typename H>
+class hash_table {
+public:
+    using K = typename Policy::key_type;
+    using E = typename Policy::entry_type;
+
+    hash_table() {}
+    hash_table(const hash_table& other) : hasher_{other.hasher_} {
+        reserve(other.size_);
+        for (size_t i = 0; i < other.capacity_; i += 1) {
+            if (other.state_[i] < 0x80) {
+                // claim first: it can move entries_ elsewhere.
+                size_t at = claim(mixed(Policy::key(other.entries_[i])));
+                std::construct_at(entries_ + at, other.entries_[i]);
+            }
+        }
+    }
+    hash_table(hash_table&& other)
+        : state_{other.state_}, entries_{other.entries_}, capacity_{other.capacity_},
+          size_{other.size_}, deleted_{other.deleted_}, hasher_{other.hasher_} {
+        other.forget();
+    }
+    ~hash_table() { release(); }
+    hash_table& operator=(const hash_table& other) {
+        if (this != &other) {
+            hash_table copy = other;
+            swap(copy);
+        }
+        return *this;
+    }
+    hash_table& operator=(hash_table&& other) {
+        if (this != &other) {
+            release();
+            state_ = other.state_;
+            entries_ = other.entries_;
+            capacity_ = other.capacity_;
+            size_ = other.size_;
+            deleted_ = other.deleted_;
+            other.forget();
+        }
+        return *this;
+    }
+
+    size_t size() const { return size_; }
+    size_t capacity() const { return capacity_; }
+    E* entries() const { return entries_; }
+
+    table_iterator<E> at(size_t i) { return table_iterator<E>{state_, capacity_, entries_, i}; }
+    table_iterator<const E> at(size_t i) const {
+        return table_iterator<const E>{state_, capacity_, entries_, i};
+    }
+
+    /// The hash of key with its bits spread: the low ones choose the
+    /// place, the top seven are kept in the control byte.
+    size_t mixed(const K& key) const {
+        size_t h = hasher_(key) * 0x9e3779b97f4a7c15;
+        return h ^ (h >> 32);
+    }
+    /// Where key is, or capacity().
+    size_t locate(const K& key, size_t h) const {
+        if (capacity_ == 0) {
+            return 0;
+        }
+        uint8_t mark = uint8_t(h >> 57);
+        size_t mask = capacity_ - 1;
+        size_t at = h & mask;
+        size_t step = 0;
+        while (true) {
+            table_group g = group(at);
+            uint64_t candidates = g.match(mark);
+            while (candidates != 0) {
+                size_t i = (at + lowest_place(candidates)) & mask;
+                if (Policy::key(entries_[i]) == key) {
+                    return i;
+                }
+                candidates &= candidates - 1;
+            }
+            if (g.empty() != 0) {
+                return capacity_;
+            }
+            step += 8;
+            at = (at + step) & mask;
+        }
+    }
+    /// A free place for a key with hash h that is not in the table, now
+    /// marked as holding it; the caller makes the entry there. Grows the
+    /// table first if it is full enough.
+    size_t claim(size_t h) {
+        if ((size_ + deleted_ + 1) * 8 > capacity_ * 7) {
+            // Mostly deleted entries: the same size without them will do.
+            rebuild(capacity_ == 0 ? 8 : size_ * 2 < capacity_ ? capacity_ : capacity_ * 2);
+        }
+        size_t mask = capacity_ - 1;
+        size_t at = h & mask;
+        size_t step = 0;
+        uint64_t open = group(at).open();
+        while (open == 0) {
+            step += 8;
+            at = (at + step) & mask;
+            open = group(at).open();
+        }
+        size_t i = (at + lowest_place(open)) & mask;
+        if (state_[i] == 0xfe) {
+            deleted_ -= 1;
+        }
+        set_state(i, uint8_t(h >> 57));
+        size_ += 1;
+        return i;
+    }
+    /// Destroys the entry at i. The place becomes empty again if no
+    /// lookup can have walked past it: the group of eight a lookup would
+    /// have seen it in had an empty place either way. Otherwise it is
+    /// marked deleted, until the next rebuild.
+    void vacate(size_t i) {
+        std::destroy_at(entries_ + i);
+        size_t mask = capacity_ - 1;
+        uint64_t after = group(i).empty();
+        uint64_t before = group((i - 8) & mask).empty();
+        // How many places from i on, and right before i, are not empty:
+        // fewer than eight together, and no group was ever all full.
+        bool never_full = after != 0 && before != 0 &&
+                          size_t(countr_zero(after) >> 3) + size_t(countl_zero(before) >> 3) < 8;
+        if (never_full) {
+            set_state(i, 0x80);
+        } else {
+            set_state(i, 0xfe);
+            deleted_ += 1;
+        }
+        size_ -= 1;
+    }
+    void clear() {
+        if (capacity_ == 0) { // nothing allocated, not even the control bytes
+            return;
+        }
+        for (size_t i = 0; i < capacity_; i += 1) {
+            if (state_[i] < 0x80) {
+                std::destroy_at(entries_ + i);
+            }
+        }
+        for (size_t i = 0; i < capacity_ + 8; i += 1) {
+            state_[i] = 0x80;
+        }
+        size_ = 0;
+        deleted_ = 0;
+    }
+    /// Room for count entries without growing.
+    void reserve(size_t count) {
+        if (count == 0) { // nothing to make room for: no allocation either
+            return;
+        }
+        size_t wanted = 8;
+        while (wanted * 7 < count * 8) {
+            wanted *= 2;
+        }
+        if (wanted > capacity_) {
+            rebuild(wanted);
+        }
+    }
+    void swap(hash_table& other) {
+        std::swap(state_, other.state_);
+        std::swap(entries_, other.entries_);
+        std::swap(capacity_, other.capacity_);
+        std::swap(size_, other.size_);
+        std::swap(deleted_, other.deleted_);
+    }
+
+private:
+    /// The eight control bytes from place i on.
+    table_group group(size_t i) const {
+        table_group g{0};
+        memcpy(&g.word, state_ + i, 8);
+        return g;
+    }
+    /// Sets the control byte of place i, and its copy behind the end.
+    void set_state(size_t i, uint8_t value) {
+        state_[i] = value;
+        if (i < 7) {
+            state_[capacity_ + i] = value;
+        }
+    }
+    /// Moves every entry to a new table of room places.
+    void rebuild(size_t room) {
+        uint8_t* old_state = state_;
+        E* old_entries = entries_;
+        size_t old_capacity = capacity_;
+        // Seven copies of the first bytes, and one more so that the
+        // group read at the last place stays in the block.
+        state_ = std::allocate<uint8_t>(room + 8);
+        entries_ = std::allocate<E>(room);
+        capacity_ = room;
+        size_ = 0;
+        deleted_ = 0;
+        for (size_t i = 0; i < room + 8; i += 1) {
+            state_[i] = 0x80;
+        }
+        for (size_t i = 0; i < old_capacity; i += 1) {
+            if (old_state[i] < 0x80) {
+                size_t at = claim(mixed(Policy::key(old_entries[i])));
+                Policy::relocate(entries_ + at, old_entries + i);
+            }
+        }
+        if (old_capacity != 0) {
+            std::deallocate(old_state, old_capacity + 8);
+            std::deallocate(old_entries, old_capacity);
+        }
+    }
+    void release() {
+        if (capacity_ != 0) {
+            clear();
+            std::deallocate(state_, capacity_ + 8);
+            std::deallocate(entries_, capacity_);
+        }
+    }
+    void forget() {
+        state_ = nullptr;
+        entries_ = nullptr;
+        capacity_ = 0;
+        size_ = 0;
+        deleted_ = 0;
+    }
+
+    uint8_t* state_ = nullptr;
+    E* entries_ = nullptr;
+    size_t capacity_ = 0; // a power of two, or 0
+    size_t size_ = 0;
+    size_t deleted_ = 0;
+    [[no_unique_address]] H hasher_;
+};
