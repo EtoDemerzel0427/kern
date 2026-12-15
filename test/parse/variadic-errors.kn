@@ -3,8 +3,6 @@
 
 template<typename... Ts, typename U> void a() {}
 // CHECK-DAG: :[[@LINE-1]]:1: error: template parameter 'U' comes after the parameter pack 'Ts', so it cannot be written in a call; it has to be worked out from the arguments, and no parameter of 'a' says what it is; give it a default or move it before the pack
-template<typename... Ts> void b(Ts... xs, int32_t n) {}
-// CHECK-DAG: :[[@LINE-1]]:39: error: a parameter pack must be the last parameter
 void c(int32_t... xs) {}
 // CHECK-DAG: :[[@LINE-1]]:15: error: a parameter pack has a type that names a template parameter pack, as in 'template<typename... Ts>' and 'Ts... args'
 template<typename T> void d(T... xs) {}

@@ -406,16 +406,26 @@ public:
   bool isExternC() const { return IsExternC; }
   /// Whether the parameter list ends in "...".
   bool isVariadic() const { return IsVariadic; }
-  /// In a template: the parameter that is a pack, or null. A pack is the
-  /// last parameter.
+  /// In a template: the last parameter if it is a pack, or null. A call's
+  /// arguments for it give the elements of its packs; a pack before
+  /// other parameters ("Ts... xs, int32_t n") takes as many as its packs
+  /// have, and nothing is worked out from them.
   const ParamDecl *getParamPack() const {
     return !Params.empty() && Params.back()->isPack() ? Params.back() : nullptr;
   }
-  /// For a function made from a template with a parameter pack: the pack
-  /// as written. The function's own parameters do not show it when the
-  /// pack is empty.
-  const ParamDecl *getPackPattern() const { return PackPattern; }
-  void setPackPattern(const ParamDecl *P) { PackPattern = P; }
+  /// Whether a parameter is a pack, wherever it is.
+  bool hasParamPacks() const {
+    return llvm::any_of(Params, [](const ParamDecl *P) { return P->isPack(); });
+  }
+  /// For a function made from a template with parameter packs: the packs
+  /// as written. The function's own parameters do not show one that is
+  /// empty.
+  llvm::ArrayRef<const ParamDecl *> getPackPatterns() const {
+    return PackPatterns;
+  }
+  void setPackPatterns(llvm::ArrayRef<const ParamDecl *> P) {
+    PackPatterns = P;
+  }
 
   //===--- Member functions -----------------------------------------------===//
 
@@ -710,7 +720,7 @@ private:
   TranslationUnit *BodyFile = nullptr;
   llvm::StringRef Qualifier;
   llvm::SMLoc QualifierLoc;
-  const ParamDecl *PackPattern = nullptr;
+  llvm::ArrayRef<const ParamDecl *> PackPatterns;
   bool IsExternC;
   bool IsVariadic;
   bool IsConst = false;
@@ -1809,6 +1819,10 @@ class PackSizes {
 public:
   PackSizes(unsigned Size = 0) : Size(Size) {}
   void set(llvm::StringRef Pack, unsigned N) { Named.push_back({Pack, N}); }
+  /// Those of Other as well: a member template's and its class's.
+  void append(const PackSizes &Other) {
+    Named.append(Other.Named.begin(), Other.Named.end());
+  }
   /// The size of a declaration expanded over Packs: "Ts... elems;".
   /// Packs expanded together have the same size.
   unsigned of(llvm::ArrayRef<llvm::StringRef> Packs) const {

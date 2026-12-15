@@ -1,0 +1,40 @@
+// Function parameter packs before other parameters (spec §8.5): what a
+// call cannot do with them. The arguments of such a pack are not worked
+// out from, so its length is what is known when the call gets to it.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <typename... Ts> struct list {};
+template <typename A, typename B> struct pair { A a; B b; };
+template <typename... Ts>
+int32_t k(Ts... ts, int32_t last) { return last; }
+template <typename... Ts>
+int32_t after(Ts... xs, list<Ts...>) { return 0; }
+template <typename... Ts>
+int32_t same(Ts... a, Ts... b) { return 0; }
+template <typename... As, typename... Bs>
+int32_t zipped(pair<As, Bs>... ps, int32_t n) { return n; }
+template <typename T> int32_t b(T*) { return 1; }
+template <typename... Ts, typename T> int32_t b(Ts..., T) { return 2; }
+template <typename... Ts> int32_t d(Ts..., int32_t) { return 1; }
+template <typename... Ts> int32_t d(Ts...) { return 2; }
+int32_t main() {
+    int32_t x = 0;
+    k(1, 2);
+// CHECK-DAG: :[[@LINE-1]]:5: error: 'k' takes 1 argument here, but 2 were given; a parameter pack before other parameters takes only as many as its packs have, and they are not worked out from the arguments: write them, 'k<...>(...)'
+    // xs comes before the list, so Ts is empty there.
+    after(1, list<int32_t>{});
+// CHECK-DAG: :[[@LINE-1]]:5: error: 'after' takes 1 argument here, but 2 were given
+    same(1);
+// CHECK-DAG: :[[@LINE-1]]:10: error: the parameter pack 'Ts' of 'same' is <> where a parameter pack before other parameters expands it, so this argument is one too many for 'b'
+    zipped<int32_t, char>(1);
+// CHECK-DAG: :[[@LINE-1]]:5: error: the parameter pack 'ps' of 'zipped' expands packs of different lengths here: 'As' is <int32_t, char> and 'Bs' is <>
+    // As with clang and GCC: neither is more specialized.
+    b(&x);
+// CHECK-DAG: :[[@LINE-1]]:5: error: this call to 'b' is ambiguous
+    d(1);
+// CHECK-DAG: :[[@LINE-1]]:5: error: this call to 'd' is ambiguous
+    // As with GCC; clang takes the first.
+    d<int32_t>(1, 2);
+// CHECK-DAG: :[[@LINE-1]]:5: error: this call to 'd' is ambiguous
+    return 0;
+}

@@ -3878,10 +3878,6 @@ ParamDecl *Parser::parseParam() {
   if (cur().is(tok::identifier))
     Name = consume().getText();
   PackUses.resize(std::min(Mark, PackUses.size()));
-  if (IsPack && cur().is(tok::comma)) {
-    error(NameLoc, "a parameter pack must be the last parameter");
-    return nullptr;
-  }
 
   if (cur().is(tok::l_square)) {
     errorAtCur("C array parameters are not part of Kern; pass a pointer or a "

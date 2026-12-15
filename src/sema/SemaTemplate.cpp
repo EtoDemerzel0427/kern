@@ -1579,13 +1579,9 @@ FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
     // or, in a member template, for one of its class:
     // "template<typename U> void f(U u, Ts... rest)".
     PackSizes Sizes = packSizes(T, Args);
-    if (const ParamDecl *Pack = Pattern->getParamPack();
-        Pack && Outer && Outer->getTemplate() &&
-        llvm::none_of(T->getParams(), [&](const TemplateParam &P) {
-          return P.IsPack && llvm::is_contained(Pack->getPacks(), P.Name);
-        }))
-      Sizes = packSizes(Outer->getPatternTemplate(), Outer->getPatternArgs())
-                  .of(Pack->getPacks());
+    if (Outer && Outer->getTemplate())
+      Sizes.append(
+          packSizes(Outer->getPatternTemplate(), Outer->getPatternArgs()));
     F = cast<FunctionDecl>(cloneSignature(Pattern, Ctx, Sizes));
     F->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
     F->setModule(T->getModule());
@@ -2133,7 +2129,7 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
       }
       continue;
     }
-    if (Ctor->getParamPack())
+    if (Ctor->hasParamPacks())
       continue;
     Params.clear();
     for (const ParamDecl *P : Ctor->getParams())
@@ -2142,7 +2138,7 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
   }
   for (const TemplateDecl *CT : Pattern->getConstructorTemplates()) {
     const auto *Ctor = cast<FunctionDecl>(CT->getPattern());
-    if (List || Ctor->getParamPack())
+    if (List || Ctor->hasParamPacks())
       continue;
     TemplateDecl *&Guide = DeductionGuides[CT];
     if (!Guide) {
@@ -2728,6 +2724,11 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   if (Complete && !Quiet)
     return Constrained();
   size_t NumArgs = Call.Args.size();
+  // "Ts... xs, int32_t n": a parameter pack before other parameters.
+  // Which parameter each argument is for depends on its length, known
+  // only on the way (Place below), and so is how many there are.
+  bool Interior = llvm::any_of(
+      Params, [](const ParamDecl *P) { return P->isPack(); });
   size_t Needed = Params.size() + ClassPack.value_or(0);
   bool AtLeast = ParamPack && !ClassPack;
   // Default arguments: a call may leave out the parameters from the
@@ -2742,8 +2743,8 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
         break;
       }
   NumArgs += Call.MarkerParams;
-  bool Fits = AtLeast ? NumArgs >= MinNeeded
-                      : NumArgs >= MinNeeded && NumArgs <= Needed;
+  bool Fits = Interior || (AtLeast ? NumArgs >= MinNeeded
+                                   : NumArgs >= MinNeeded && NumArgs <= Needed);
   NumArgs -= Call.MarkerParams;
   if (!Fits)
     return Fail(Call.Loc, Call.Range,
@@ -2757,7 +2758,7 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                     llvm::utostr(NumArgs) +
                     (NumArgs == 1 ? " was" : " were") + " given",
                 /*NoteDecl=*/true);
-  if (Complete)
+  if (Complete && !Interior)
     return Constrained();
 
   PackDeduction Whole;
@@ -2766,24 +2767,105 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   llvm::SmallVector<bool, 4> WrittenArg(NumParams);
   for (size_t I = 0; I != NumParams; ++I)
     WrittenArg[I] = TParams[I].IsPack ? !Packs[I].empty() : !Args[I].isNull();
+  // A pack of the template that a parameter pack before other parameters
+  // expands has the length it had there; nothing makes it longer.
+  llvm::SmallVector<bool, 4> Fixed(NumParams);
+  auto List = [&](llvm::ArrayRef<TemplateArg> Elements) {
+    std::string Out = "<";
+    for (const TemplateArg &Element : Elements)
+      Out += (Out.size() > 1 ? ", " : "") + toString(Element);
+    return Out + ">";
+  };
+  // How many arguments the parameter pack Params[J], which other
+  // parameters follow, takes. As in C++ it is a context that nothing is
+  // worked out from ([temp.deduct.call]/1): what is known of its packs
+  // when the call gets to it, written or from "list<Ts...>" before it,
+  // and otherwise none ([temp.arg.explicit]/4).
+  bool Unwritten = false;
+  auto InteriorLength = [&](size_t J) -> std::optional<size_t> {
+    const ParamDecl *Pack = Params[J];
+    std::optional<size_t> Length;
+    size_t First = 0;
+    for (size_t Q = 0; Q != NumParams; ++Q) {
+      if (!TParams[Q].IsPack ||
+          !llvm::is_contained(Pack->getPacks(), TParams[Q].Name))
+        continue;
+      if (Length && *Length != Packs[Q].size()) {
+        Fail(Call.Loc, Call.Range,
+             "the parameter pack '" + Pack->getName().str() + "' of '" +
+                 T->getName().str() + "' expands packs of different lengths "
+                 "here: '" + TParams[First].Name.str() + "' is " +
+                 List(Packs[First]) + " and '" + TParams[Q].Name.str() +
+                 "' is " + List(Packs[Q]),
+             /*NoteDecl=*/true);
+        return std::nullopt;
+      }
+      if (!Length)
+        First = Q;
+      Length = Packs[Q].size();
+      Fixed[Q] = true;
+      Unwritten |= Packs[Q].empty();
+    }
+    if (Length)
+      return *Length;
+    // "Ts... xs" with Ts a pack of the class.
+    const RecordDecl *Outer = T->getOuterClass();
+    return Outer && Outer->getTemplate()
+               ? packSizes(Outer->getPatternTemplate(), Outer->getPatternArgs())
+                     .of(Pack->getPacks())
+               : 0;
+  };
+  // Where the next argument goes: Params[J] (element K of it if it is a
+  // pack), or past them, the pack at the end (element TK).
+  size_t J = 0, K = 0, TK = 0;
+  std::optional<size_t> Length;
+  bool Overflow = false;
+  auto Place = [&]() {
+    while (J < Params.size() && Params[J]->isPack()) {
+      if (!Length && !(Length = InteriorLength(J)))
+        return false;
+      if (K < *Length)
+        return true;
+      ++J;
+      K = 0;
+      Length.reset();
+    }
+    return true;
+  };
   for (size_t I = 0; I != NumArgs; ++I) {
     const Expr *Arg = Call.Args[I];
-    bool InPack = I >= Params.size();
+    if (!Place())
+      return false;
+    bool InPack = J >= Params.size();
+    if (InPack && !ParamPack) {
+      Overflow = true;
+      break;
+    }
     if (InPack && ClassPack)
       break;
+    // An element of a pack before other parameters: converted to its
+    // type once that is known.
+    if (!InPack && Params[J]->isPack()) {
+      ++K;
+      continue;
+    }
+    size_t Index = InPack ? 0 : J++;
+    // All was written; only where the arguments go is looked at.
+    if (Complete)
+      continue;
     // Which element of the packs this argument is.
-    size_t K = InPack ? I - Params.size() : 0;
+    size_t E = InPack ? TK++ : 0;
     if (InPack) {
       // An element that is known, written, "f<int32_t, bool>(a, b)", or
       // from "tuple<Ts...>", is not worked out again.
       if (llvm::all_of(Expanded,
-                       [&](unsigned Q) { return K < Packs[Q].size(); }))
+                       [&](unsigned Q) { return E < Packs[Q].size(); }))
         continue;
       for (unsigned Q : Expanded)
-        Args[Q] = K < Packs[Q].size() ? Packs[Q][K] : TemplateArg();
+        Args[Q] = E < Packs[Q].size() ? Packs[Q][E] : TemplateArg();
     }
     const TypeRepr *P =
-        InPack ? ParamPack->getTypeRepr() : Params[I]->getTypeRepr();
+        InPack ? ParamPack->getTypeRepr() : Params[Index]->getTypeRepr();
     // Passing by value or to "const T&" or "X<T>&&" drops the argument's
     // own const; "T&" refers to the argument as it is.
     QualType A = typeOf(Arg);
@@ -2830,11 +2912,12 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
       if (!TParams[Q].IsPack)
         continue;
       PackDeduction &W = Whole.of(T, Q);
-      bool OnlyWritten = !WholeUsed[Q] && WrittenArg[Q];
+      bool OnlyWritten = !WholeUsed[Q] && WrittenArg[Q] && !Fixed[Q];
       if (W.Found && !W.Conflict && !WholeUsed[Q]) {
         WholeUsed[Q] = true;
         llvm::ArrayRef<TemplateArg> Known = Packs[Q];
-        if (OnlyWritten
+        if (Fixed[Q] ? Known == llvm::ArrayRef<TemplateArg>(W.Elements)
+            : OnlyWritten
                 ? llvm::ArrayRef<TemplateArg>(W.Elements).take_front(
                       Known.size()) == Known
                 : Known.empty() ||
@@ -2848,12 +2931,13 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
       }
       if (!W.Conflict)
         continue;
-      auto List = [&](llvm::ArrayRef<TemplateArg> Elements) {
-        std::string Out = "<";
-        for (const TemplateArg &Element : Elements)
-          Out += (Out.size() > 1 ? ", " : "") + toString(Element);
-        return Out + ">";
-      };
+      if (Fixed[Q])
+        return Fail(Arg->getLoc(), Arg->getRange(),
+                    "the parameter pack '" + TParams[Q].Name.str() +
+                        "' of '" + T->getName().str() + "' is " +
+                        List(W.Elements) + " where a parameter pack before "
+                        "other parameters expands it, and this argument "
+                        "makes it " + List(W.Other));
       if (OnlyWritten)
         return Fail(Arg->getLoc(), Arg->getRange(),
                     "the parameter pack '" + TParams[Q].Name.str() +
@@ -2877,8 +2961,16 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
     if (!InPack)
       continue;
     for (unsigned Q : Expanded) {
-      if (K < Packs[Q].size())
+      if (E < Packs[Q].size())
         continue;
+      if (Fixed[Q])
+        return Fail(Arg->getLoc(), Arg->getRange(),
+                    "the parameter pack '" + TParams[Q].Name.str() +
+                        "' of '" + T->getName().str() + "' is " +
+                        List(Packs[Q]) + " where a parameter pack before "
+                        "other parameters expands it, so this argument is "
+                        "one too many for '" + ParamPack->getName().str() +
+                        "'");
       if (Args[Q].isNull())
         return Fail(Arg->getLoc(), Arg->getRange(),
                     "an element of the parameter pack '" +
@@ -2887,6 +2979,50 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                         "' cannot be worked out from this argument");
       Packs[Q].push_back(Args[Q]);
     }
+  }
+  if (Interior) {
+    // The parameters the arguments did not get to: those with a default
+    // can go without, the others are missing.
+    size_t Taken = NumArgs, Missing = 0;
+    if (Overflow) {
+      Taken = 0;
+      for (size_t I = 0; I != Params.size(); ++I)
+        Taken += Params[I]->isPack()
+                     ? *InteriorLength(I) // known: the call got past it
+                     : 1;
+    } else {
+      if (!Place())
+        return false;
+      for (; J < Params.size(); ++J) {
+        if (Params[J]->isPack()) {
+          if (!Length && !(Length = InteriorLength(J)))
+            return false;
+          Missing += *Length - K;
+          K = 0;
+          Length.reset();
+        } else if (!Params[J]->getDefaultArg()) {
+          ++Missing;
+        }
+      }
+    }
+    if (Overflow || Missing) {
+      size_t N = Overflow ? Taken : NumArgs + Missing;
+      return Fail(Call.Loc, Call.Range,
+                  "'" + T->getName().str() + "' takes " +
+                      (ParamPack && !ClassPack ? "at least " : "") +
+                      llvm::utostr(N) + " argument" + (N == 1 ? "" : "s") +
+                      " here, but " + llvm::utostr(NumArgs) +
+                      (NumArgs == 1 ? " was" : " were") + " given" +
+                      (Unwritten
+                           ? "; a parameter pack before other parameters "
+                             "takes only as many as its packs have, and they "
+                             "are not worked out from the arguments: write "
+                             "them, '" + T->getName().str() + "<...>(...)'"
+                           : std::string()),
+                  /*NoteDecl=*/true);
+    }
+    if (Complete)
+      return Constrained();
   }
   // A pack nothing says anything about is empty, as in C++
   // ([temp.arg.explicit]/4).
@@ -3368,6 +3504,87 @@ bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
   // with a pack of its own that starts no later. Without a pack A's
   // lists have one length, which B accepts with as many parameters, or
   // with a pack for those it has not got.
+  // The return types of the same function type, with what the
+  // parameters stand for found.
+  auto SameReturn = [&](ReprMatcher &Matcher) {
+    if (!WithReturnType)
+      return true;
+    const TypeRepr *Pr = BF->getReturnTypeRepr(), *Ar = AF->getReturnTypeRepr();
+    if (!Pr || !Ar)
+      return !Pr && !Ar;
+    return Matcher.match(Pr, Ar, /*IgnoreConst=*/false);
+  };
+  auto FirstPack = [](llvm::ArrayRef<ParamDecl *> Ps) {
+    return size_t(llvm::find_if(Ps, [](const ParamDecl *P) {
+                    return P->isPack();
+                  }) -
+                  Ps.begin());
+  };
+  size_t AK = FirstPack(AP), BK = FirstPack(BP);
+  if (AK + 1 < AP.size() || BK + 1 < BP.size()) {
+    // A parameter pack before other parameters.
+    ReprMatcher Matcher(B, A, Expand);
+    auto Match = [&](const ParamDecl *Bp, const ParamDecl *Ap) {
+      const TypeRepr *Pr = Bp->getTypeRepr(), *Ar = Ap->getTypeRepr();
+      if (!Exact) {
+        Pr = withoutReference(Pr);
+        Ar = withoutReference(Ar);
+      }
+      return Matcher.match(Pr, Ar, /*IgnoreConst=*/!Exact);
+    };
+    // B's pack stands for something else in each place it is matched.
+    auto Unbind = [&](const ParamDecl *Pack) {
+      for (size_t K = 0; K != B->getParams().size(); ++K)
+        if (B->getParams()[K].IsPack &&
+            llvm::is_contained(Pack->getPacks(), B->getParams()[K].Name))
+          Matcher.unbind(K);
+    };
+    if (Exact) {
+      // The same parameters: the packs in the same places.
+      if (AP.size() != BP.size())
+        return false;
+      for (size_t I = 0; I != AP.size(); ++I) {
+        if (AP[I]->isPack() != BP[I]->isPack())
+          return false;
+        if (BP[I]->isPack())
+          Unbind(BP[I]);
+        if (!Match(BP[I], AP[I]))
+          return false;
+      }
+      return SameReturn(Matcher);
+    }
+    // For a call: which parameter an argument is for is known up to the
+    // first pack, so the parameters to there are compared, as clang
+    // does ([temp.deduct.partial]/3). B's pack takes the rest of A's
+    // ones; without a pack B takes as many as A has.
+    size_t AN = std::min(AK + 1, AP.size()), BN = std::min(BK + 1, BP.size());
+    bool BEndsInPack = BK < BP.size();
+    size_t BHead = BEndsInPack ? BK : BN;
+    if (BEndsInPack ? AN < BHead : AN != BN)
+      return false;
+    for (size_t I = 0; I != BHead; ++I)
+      if (AP[I]->isPack() || !Match(BP[I], AP[I]))
+        return false;
+    for (size_t I = BHead; I != AN; ++I) {
+      Unbind(BP[BK]);
+      if (!Match(BP[BK], AP[I]))
+        return false;
+    }
+    // A parameter of B named only after its pack stands for nothing
+    // here, and B does not take A's arguments ("template<typename...
+    // Ts, typename T> void b(Ts..., T)" against "b(T*)").
+    for (size_t Q = 0; Q != B->getParams().size(); ++Q) {
+      auto Names = [&](llvm::ArrayRef<ParamDecl *> Ps) {
+        return llvm::any_of(Ps, [&](const ParamDecl *P) {
+          return mentionsParam(P->getTypeRepr(), B,
+                               [&](size_t I) { return I == Q; });
+        });
+      };
+      if (Names(BP.drop_front(BN)) && !Names(BP.take_front(BN)))
+        return false;
+    }
+    return true;
+  }
   bool APack = AF->getParamPack(), BPack = BF->getParamPack();
   size_t AFixed = AP.size() - APack, BFixed = BP.size() - BPack;
   if (APack ? !BPack || AFixed < BFixed
@@ -3394,13 +3611,7 @@ bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
   }
   // The same function type: the return types too, with what the
   // parameters stand for found above.
-  if (WithReturnType) {
-    const TypeRepr *Pr = BF->getReturnTypeRepr(), *Ar = AF->getReturnTypeRepr();
-    if (!Pr || !Ar)
-      return !Pr && !Ar;
-    return Matcher.match(Pr, Ar, /*IgnoreConst=*/false);
-  }
-  return true;
+  return SameReturn(Matcher);
 }
 
 } // namespace

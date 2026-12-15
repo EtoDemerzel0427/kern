@@ -2606,19 +2606,12 @@ bool Sema::resolveSignature(FunctionDecl *F) {
     Ret = resolveType(RetRepr, /*AllowAuto=*/true);
   } else if (Trailing) {
     ScopeRAII Params(*this);
-    llvm::SmallVector<Decl *, 4> PackElements;
-    for (ParamDecl *P : F->getParams()) {
-      if (P->getName().empty())
-        continue;
-      if (P->getPackIndex() >= 0)
-        PackElements.push_back(P);
-      else
+    for (ParamDecl *P : F->getParams())
+      if (!P->getName().empty() && P->getPackIndex() < 0)
         Scopes.back()[P->getName()] = P;
-    }
-    if (const ParamDecl *Pack = F->getPackPattern())
-      Scopes.back()[Pack->getName()] = Ctx.create<PackDecl>(
-          Pack->getName(), Pack->getNameLoc(),
-          Ctx.copyArray<Decl *>(PackElements));
+    for (const ParamDecl *Pack : F->getPackPatterns())
+      if (!Pack->getName().empty())
+        Scopes.back()[Pack->getName()] = packOfParams(F, Pack);
     llvm::SaveAndRestore<FunctionDecl *> In(CurFunction, F);
     llvm::SaveAndRestore<BodyInfo *> NoBody(Body, nullptr);
     llvm::SaveAndRestore<const FunctionDecl *> Sig(SignatureOf, F);
@@ -3721,11 +3714,8 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   // so a local variable cannot reuse a parameter's name, as in C++.
   llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase, Scopes.size());
   ScopeRAII FunctionScope(*this);
-  llvm::SmallVector<Decl *, 4> PackElements;
   for (ParamDecl *P : F->getParams()) {
-    if (P->getPackIndex() >= 0)
-      PackElements.push_back(P);
-    else
+    if (P->getPackIndex() < 0)
       declare(P);
     markDestroyUsed(P->getType()); // a parameter passed by value
     requireConcrete(P->getType(), P->getLoc());
@@ -3734,9 +3724,9 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
     requireConcrete(F->getReturnType(), F->getNameLoc());
   // "Ts... args": the name stands for all of them, also when there are
   // none.
-  if (const ParamDecl *Pack = F->getPackPattern())
-    declare(Ctx.create<PackDecl>(Pack->getName(), Pack->getNameLoc(),
-                                 Ctx.copyArray<Decl *>(PackElements)));
+  for (const ParamDecl *Pack : F->getPackPatterns())
+    if (!Pack->getName().empty())
+      declare(packOfParams(F, Pack));
   // Calls of immediate functions that cannot be computed wait for the
   // end of the body: then F becomes immediate, if it can, or they are
   // errors.
@@ -6065,4 +6055,14 @@ void Sema::collectHiddenFriends(llvm::StringRef Name,
           !llvm::is_contained(Out, F))
         Out.push_back(F);
   }
+}
+
+PackDecl *Sema::packOfParams(const FunctionDecl *F, const ParamDecl *Pack) {
+  // Its elements are the parameters made from it: they have its name.
+  llvm::SmallVector<Decl *, 4> Elements;
+  for (ParamDecl *P : F->getParams())
+    if (P->getPackIndex() >= 0 && P->getName() == Pack->getName())
+      Elements.push_back(P);
+  return Ctx.create<PackDecl>(Pack->getName(), Pack->getNameLoc(),
+                              Ctx.copyArray<Decl *>(Elements));
 }

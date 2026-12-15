@@ -1712,6 +1712,10 @@ int64_t sum(Ts... xs) { return (int64_t(xs) + ... + 0); }
 - **`sizeof...(Ts)`**、`sizeof...(args)`：包里有几个元素，类型是 `size_t`，是常量表达式。
 - **fold 表达式**，四种写法和 C++ 一样，括号不能省：`(args + ...)`、`(... + args)`、`(args + ... + init)`、`(init + ... + args)`。哪一边写了包的名字，哪一边就是被展开的。`(f(args), ...)` 是逗号 fold，按顺序对每个元素求值，整个式子的类型是 `void`；Kern 没有逗号运算符，逗号只能这样用。空包时只有 `&&`（得到 `true`）和 `||`（得到 `false`）有值，其余要写初值，否则在实例化时报错。fold 也可以写在 `requires` 子句里：`requires (Small<Ts> && ...)`。
 - **推导**：函数参数包从它对应的那些实参推导，一个实参一个元素；包前面的参数照常推导。显式实参可以只给包的前几个，剩下的推导：`conv<int64_t, int32_t>(7, 8)`。`Box<Ts>... bs` 这样的写法逐个实参匹配。
+- **函数参数包可以不在最后**，一个函数也可以有几个函数参数包，和 C++ 一样：`template<typename... Ts> int32_t k(Ts... ts, int32_t last)`。后面还有参数的包不参与推导（[temp.deduct.call]/1），它拿几个实参，看调用走到它时它的包已经知道有几个元素：写出来的（`k<int32_t, char>(1, 'c', 7)`）、前面的参数推出来的（`f(list<Ts...>, Ts... xs, int32_t n)`），都没有就是空的（`k(5)`）。它的实参照常转换成元素的类型。`two(As... as, Bs... bs)` 调用 `two(1, 2, 3)` 时 as 为空，三个都给 bs，和 C++ 一样。类模板的成员 `f(Ts... xs, int32_t n)`（Ts 是类的包）、构造函数模板、带模板参数的 lambda、包后面带默认值的参数（`f(Ts... xs, int32_t n = 5)`）都一样（`test/codegen/run-param-packs-not-last.kn`，输出和 clang 一样）。
+  - 包的长度在走到它时就定了，后面的实参不能再改它：`f(Ts... xs, list<Ts...>)` 调用 `f(1, list<int32_t>{})` 时 Ts 在 xs 处是空的，报 "'f' takes 1 argument here, but 2 were given; a parameter pack before other parameters takes only as many as its packs have, ..."，clang 和 GCC 也不接受（`test/sema/param-packs-not-last.kn`）。
+  - 和 clang、GCC 不同：它们其实也从这种包的实参推导，`conv(list<int64_t>{}, 1, 2)`（`conv(list<Ts...>, Ts... xs, int32_t n)`）在它们那里 Ts 一边是 `int64_t`、一边是 `int`，报冲突；Kern 照标准不从 1 推导，把它转换成 `int64_t`。GCC 还不接受 `fromlist(list<int32_t, char>{}, 1, 'c', 2)` 这种包的长度从前面的参数推出来的写法，clang 和 Kern 接受。
+  - 重载时比较哪个更特殊：一个调用的实参对应哪个参数，只在第一个包之前是确定的，所以只比较到第一个包为止，包吞掉对方剩下的参数；只在包后面出现的模板参数在比较里没有值，这一方就不算更特殊。`a(T)` 比 `a(Ts..., int32_t)` 更特殊，`b(T*)` 和 `b(Ts..., T)`、`d(Ts..., int32_t)` 和 `d(Ts...)` 一样特殊，调用有歧义，这些和 clang、GCC 都一样。两者结果不一样的地方 Kern 和 GCC 一样：`c(T, int32_t)` 对 `c(Ts..., int32_t, int32_t)` 调用 `c(1, 2)` 选前者（clang 报歧义），`d<int32_t>(1, 2)` 报歧义（clang 选 `d(Ts..., int32_t)`）。
 - **选候选**：两个函数模板都能用时，没有包的那个更特化，和 C++ 一样。`pick(T)` 和 `pick(T, Ts...)` 对 `pick(1)` 选前者。
 - 类模板带包时可以全特化（`template<> struct Count<bool>`），规则同 §8.3。
 - **基类列表里的展开** `struct overloaded : Ts... {}`、`struct Boxes : Box<Ts>... {}`：每个元素一个基类，按顺序，和 C++ 一样。**类里的 `using` 声明的展开** `using Ts::operator()...;`：每个基类一条（§5.7）。两个合起来就是 `std::visit` 常用的写法：
@@ -1746,7 +1750,7 @@ int32_t zip(pair<As, Bs>... ps); // 每个实参给 As、Bs 各一个元素
 
 **限制**（都在解析时报错）：
 
-- 类模板、别名模板、变量模板的主模板只能有一个包，并且必须是最后一个模板参数（偏特化见 §8.6），和 C++ 一样。函数参数包必须是最后一个函数参数；C++ 允许它不在最后（`template<typename... Ts> void k(Ts..., int32_t)`，这时它不参与推导，只能写出来或者是空的），很少用，Kern 还不支持。
+- 类模板、别名模板、变量模板的主模板只能有一个包，并且必须是最后一个模板参数（偏特化见 §8.6），和 C++ 一样。
 - 函数模板里包后面的参数，如果既没有默认值，函数参数里也没有能推出它的地方（只出现在 `typename B::type`、`decltype` 里不算），在声明处就报错："template parameter 'B' comes after the parameter pack 'As', so it cannot be written in a call; ..."（`test/sema/packs-anywhere.kn`）。C++ 规定这种模板不合法（[temp.param]/14），clang 和 GCC 收下声明，到每次调用时才失败。
 - `auto... args` 还没有，要写成 `template<typename... Ts>` 加 `Ts... args`。
 - 带约束的包（`template<Small... Ts>`）还没有，约束写成 `requires (Small<Ts> && ...)`。

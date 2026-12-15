@@ -735,14 +735,18 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     // "[](Args... args)" in a template: a parameter for each element of
     // a pack of the code around.
     const auto *Written = cast<FunctionDecl>(E->getCall());
-    unsigned PackSize = 0;
-    if (const ParamDecl *Pack = Written->getParamPack()) {
+    PackSizes Sizes;
+    for (const ParamDecl *Pack : Written->getParams()) {
+      if (!Pack->isPack())
+        continue;
       llvm::SmallVector<const PackDecl *, 2> Packs;
-      if (!findPacks(Pack->getPacks(), {}, Pack->getNameLoc(), Packs,
-                     PackSize))
+      unsigned Size = 0;
+      if (!findPacks(Pack->getPacks(), {}, Pack->getNameLoc(), Packs, Size))
         return {};
+      for (llvm::StringRef Name : Pack->getPacks())
+        Sizes.set(Name, Size);
     }
-    Call = cast<FunctionDecl>(cloneSignature(Written, Ctx, PackSize));
+    Call = cast<FunctionDecl>(cloneSignature(Written, Ctx, Sizes));
     Call->setModule(CurModule);
     Methods.push_back(Call);
   }

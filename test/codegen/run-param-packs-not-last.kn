@@ -1,0 +1,71 @@
+// Function parameter packs before other parameters (spec §8.5), as in C++:
+// "Ts... xs, int32_t n" takes as many arguments as Ts has, from what is
+// written or from "list<Ts...>" before it, and none otherwise; nothing is
+// worked out from those arguments. Two packs in one function, members of
+// class templates with the class's pack, constructor templates, lambdas,
+// default arguments after the pack, and partial ordering against a
+// template without a pack. The output is the same as clang's; GCC rejects
+// the "fromlist" line, which clang and Kern take. The last line, "conv",
+// both reject: they work Ts out from the 1 as well and find int against
+// int64_t; Kern works out nothing from it, as [temp.deduct.call]/1 says,
+// and converts it. "c", clang finds ambiguous; Kern compares only up to
+// the first pack, which makes "c(T, int32_t)" more specialized, as GCC
+// finds.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      k 5 207
+// CHECK-NEXT: two 3 12 21
+// CHECK-NEXT: fromlist 1002 0
+// CHECK-NEXT: S 24 18 3
+// CHECK-NEXT: order 1 2
+// CHECK-NEXT: sum 33 15
+// CHECK-NEXT: lambda 1 4
+// CHECK-NEXT: conv 12
+// CHECK-NEXT: c 1
+
+extern "C" int32_t printf(const char* fmt, ...);
+template <typename... Ts> struct list {};
+template <typename... Ts>
+int32_t k(Ts... ts, int32_t last) { return static_cast<int32_t>(sizeof...(ts)) * 100 + last; }
+template <typename... As, typename... Bs>
+int32_t two(As... as, Bs... bs) { return static_cast<int32_t>(sizeof...(as) * 10 + sizeof...(bs)); }
+template <typename... Ts>
+int32_t fromlist(list<Ts...>, Ts... xs, int32_t n) { return (0 + ... + static_cast<int32_t>(xs)) * 10 + n; }
+template <typename... Ts>
+int32_t after(Ts... xs, list<Ts...>) { return static_cast<int32_t>(sizeof...(xs)); }
+template <typename... Ts>
+struct S {
+    static int32_t f(Ts... xs, int32_t n) { return static_cast<int32_t>(sizeof...(xs)) * 10 + n; }
+    template <typename U>
+    static int32_t g(Ts... xs, U u) { return (0 + ... + static_cast<int32_t>(xs)) * 10 + static_cast<int32_t>(sizeof(U)); }
+};
+template <typename T> int32_t a(T) { return 1; }
+template <typename... Ts> int32_t a(Ts..., int32_t) { return 2; }
+template <typename... Ts> int32_t w(Ts..., int32_t) { return 1; }
+int32_t w(int32_t) { return 2; }
+template <typename... Ts>
+int32_t sum_then(Ts... xs, int32_t scale, int32_t bias) { return (0 + ... + static_cast<int32_t>(xs)) * scale + bias; }
+template <typename... Ts>
+int32_t defaulted(Ts... xs, int32_t n = 5) { return static_cast<int32_t>(sizeof...(xs)) * 10 + n; }
+template <typename... Ts>
+int32_t conv(list<Ts...>, Ts... xs, int32_t n) { return (0 + ... + static_cast<int32_t>(xs)) * 10 + n; }
+template <typename T> int32_t c(T, int32_t) { return 1; }
+template <typename... Ts> int32_t c(Ts..., int32_t, int32_t) { return 2; }
+struct Box {
+    int32_t v;
+    template <typename... Ts>
+    Box(Ts... xs, int32_t n) : v(static_cast<int32_t>(sizeof...(xs)) * 10 + n) {}
+};
+int32_t main() {
+    printf(c"k %d %d\n", k(5), k<int32_t, char>(1, 'c', 7));
+    printf(c"two %d %d %d\n", two(1, 2, 3), two<int32_t>(1, 2, 3), two<int32_t, int32_t>(1, 2, 3));
+    printf(c"fromlist %d %d\n", fromlist(list<int32_t, char>{}, 1, 'c', 2), after(list<>{}));
+    printf(c"S %d %d %d\n", S<int32_t, char>::f(1, 'c', 4), S<int32_t>::g(1, 2.0), S<>::f(3));
+    printf(c"order %d %d\n", a(1), w(1));
+    printf(c"sum %d %d\n", sum_then<int32_t, int32_t>(1, 2, 10, 3), defaulted<int32_t>(1));
+    auto l = []<typename... Ts>(Ts... xs, int32_t n) { return static_cast<int32_t>(sizeof...(xs)) * 10 + n; };
+    Box b1{4};
+    printf(c"lambda %d %d\n", l(1), b1.v);
+    printf(c"conv %d\n", conv(list<int64_t>{}, 1, 2));
+    printf(c"c %d\n", c(1, 2));
+}

@@ -777,7 +777,11 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
   if (F->isPure())
     New->setPure();
   New->setRequiresClause(F->getRequiresClause());
-  New->setPackPattern(F->getParamPack());
+  llvm::SmallVector<const ParamDecl *, 2> Packs;
+  for (const ParamDecl *P : F->getParams())
+    if (P->isPack())
+      Packs.push_back(P);
+  New->setPackPatterns(Ctx.copyArray<const ParamDecl *>(Packs));
   if (F->isConverting())
     New->setConverting();
   if (F->isConversion())

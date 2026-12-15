@@ -1024,6 +1024,9 @@ private:
   /// Which parameters of T are packs that X expands ("Ts..." or
   /// "pair<As, Bs>..."). Empty if none is; X then expands a pack of the
   /// code around.
+  /// "Ts... args" of F, made from a template: the pack of the parameters
+  /// it became.
+  PackDecl *packOfParams(const FunctionDecl *F, const ParamDecl *Pack);
   static llvm::SmallVector<unsigned, 2>
   packsExpanded(const TemplateDecl *T, const PackExpansionTypeRepr *X);
   /// Whether P is "T&&" with T a type parameter of T itself: a parameter
