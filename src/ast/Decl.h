@@ -1824,6 +1824,13 @@ private:
   llvm::SmallVector<std::pair<llvm::StringRef, unsigned>, 2> Named;
 };
 
+/// The arguments of each of Params, from Args as an instance keeps them:
+/// in the order of the parameters, a pack as its elements, and a pack
+/// that is not the last parameter with its length in front of them.
+llvm::SmallVector<llvm::ArrayRef<TemplateArg>, 4>
+argsByParam(llvm::ArrayRef<TemplateParam> Params,
+            llvm::ArrayRef<TemplateArg> Args);
+
 /// Sizes: how many elements the parameter packs of the template have for
 /// this instantiation; a parameter that is a pack becomes that many.
 Decl *cloneSignature(const Decl *Pattern, ASTContext &Ctx,

@@ -1731,12 +1731,26 @@ int64_t sum(Ts... xs) { return (int64_t(xs) + ... + 0); }
 
   `overloaded{...}` 是一个有基类的聚合（§5.5），模板实参从 lambda 推出来（§8.8）。不写 `...` 就用了包（`using Ts::f;`）在实例化时报错。和 C++ 一样，空基类不占空间：全是不捕获的 lambda 时 `sizeof` 是 1。
 
+**函数模板的包可以不在最后**，一个函数模板也可以有几个包，和 C++ 一样：
+
+```cpp
+template <typename... As, typename B>
+void f(B b, As... as);           // f(1, 2.5, 'c')：B = int32_t，As = <double, char>
+template <typename... As, typename... Bs>
+size_t two(list<As...>, list<Bs...>);
+template <typename... As, typename... Bs>
+int32_t zip(pair<As, Bs>... ps); // 每个实参给 As、Bs 各一个元素
+```
+
+调用里写出来的模板实参按顺序给参数，遇到第一个包以后全归这个包：`f<int32_t, char>(7, 1, 'c')` 里 As 是 `<int32_t, char>`，B 从 7 推出来。写出来的包元素不够时，调用的实参接着往后推：`f<int32_t>(8, 1, 'c')` 的 As 也是 `<int32_t, char>`。包后面的参数没法写，只能从实参推出来或者用默认值（`template<typename... As, typename B = int32_t>`）；什么都没说到的包是空的（`template<int32_t... Is, typename T> T h(T)` 调用 `h(6)` 时 Is 为空）。成员函数模板、带模板参数的 lambda、`auto` 参数排在包后面（`template<typename... Ts> size_t q(auto x, Ts... ts)`）都一样（`test/codegen/run-packs-anywhere.kn`，输出和 clang、GCC 一样）。
+
 **限制**（都在解析时报错）：
 
-- 一个模板只能有一个包，并且必须是最后一个模板参数；函数参数包必须是最后一个函数参数。C++ 允许函数模板的包后面还有能推导出来的参数，以及函数参数包不在最后（这时它不参与推导），这两种都很少用，Kern 不支持。
+- 类模板、别名模板、变量模板的主模板只能有一个包，并且必须是最后一个模板参数（偏特化见 §8.6），和 C++ 一样。函数参数包必须是最后一个函数参数；C++ 允许它不在最后（`template<typename... Ts> void k(Ts..., int32_t)`，这时它不参与推导，只能写出来或者是空的），很少用，Kern 还不支持。
+- 函数模板里包后面的参数，如果既没有默认值，函数参数里也没有能推出它的地方（只出现在 `typename B::type`、`decltype` 里不算），在声明处就报错："template parameter 'B' comes after the parameter pack 'As', so it cannot be written in a call; ..."（`test/sema/packs-anywhere.kn`）。C++ 规定这种模板不合法（[temp.param]/14），clang 和 GCC 收下声明，到每次调用时才失败。
 - `auto... args` 还没有，要写成 `template<typename... Ts>` 加 `Ts... args`。
 - 带约束的包（`template<Small... Ts>`）还没有，约束写成 `requires (Small<Ts> && ...)`。
-- 展开只能出现在上面三个地方，外加成员包的初始化（`elems{vs}...`，见下面）、基类列表和类里的 `using` 声明（见下面）。lambda 捕获里的展开还没有（§6.1）。
+- 展开只能出现在上面三个地方，外加成员包的初始化（`elems{vs}...`，见下面）、基类列表和类里的 `using` 声明（见下面），以及 lambda 的捕获（§6.1）。
 
 **和 C++ 不同的地方：**
 
@@ -1830,8 +1844,8 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - 显式实参 `max<int32_t>(1, 2)`、`Box<Point>`、`vector<vector<int32_t>>`（`>>` 会被拆成两个 `>`）。
 - 函数模板的实参推导：从 `T`、`const T&`、`T&&`、`T*`、`Box<T>` 这些形状的参数类型推出 `T`。同一个 `T` 推出两个不同的类型时报错。可以只写前几个实参，剩下的推导。
   - 参数类型是类模板的实例（`const Box<T>&`）、实参是从一个 `Box` 派生的类时，从那个基类推导，和 C++ 一样（[temp.deduct.call]/4.3）。有两个不同的 `Box` 基类时推不出来，和 C++ 一样。
-  - 实参是一个类，它和它的基类都不是 `Box` 的实例时，推导失败，这个模板不算候选，和 C++ 一样：`get<0>(pair)` 不会去试 `get(tuple<Ts...>&)`，那个模板的返回类型也不会被生成出来。只有这一个候选时报 "'unbox' takes a 'Box<...>' here, and 'Other<int32_t>' is not one and has no base class that is one"。参数里用到的模板参数都是写出来的（`unbox<int32_t>(x)`）时不推导，实参照常转换，也和 C++ 一样。写出来的参数包在 Kern 里是定下来的，不再往后加元素（C++ 会接着推导），这时也照常转换。
-- **偏特化可以有几个参数包**，和 C++ 一样，每个包从自己的实参推出来：`template<typename... As, typename... Bs> struct concat<list<As...>, list<Bs...>>`。包后面还可以有别的参数（`template<typename... As, typename C> struct S<list<As...>, C>`）；几个包也可以一起展开（`list<pair_<As, Bs>...>`，元素一一对应）；变量模板的偏特化也一样。包不能从后面还有实参的 `...` 推出来（`S<list<As..., Bs...>>` 报错），和 C++ 一样。主模板、别名模板、函数模板的包仍然只能是最后一个参数。
+  - 实参是一个类，它和它的基类都不是 `Box` 的实例时，推导失败，这个模板不算候选，和 C++ 一样：`get<0>(pair)` 不会去试 `get(tuple<Ts...>&)`，那个模板的返回类型也不会被生成出来。只有这一个候选时报 "'unbox' takes a 'Box<...>' here, and 'Other<int32_t>' is not one and has no base class that is one"。参数里用到的模板参数都是写出来的（`unbox<int32_t>(x)`）时不推导，实参照常转换，也和 C++ 一样。写出来的包元素只是包的开头，推导接着往后加，和 C++ 一样（[temp.arg.explicit]/9）：`template<typename... Ts> size_t n(list<Ts...>)` 调用 `n<int32_t>(list<int32_t, char>{})` 时 Ts 是 `<int32_t, char>`；实参和写出来的开头对不上（`n<int64_t>(...)`）时报 "the parameter pack 'Ts' of 'n' starts with <int64_t> as written, and this argument makes it <int32_t, char>"。
+- **偏特化可以有几个参数包**，和 C++ 一样，每个包从自己的实参推出来：`template<typename... As, typename... Bs> struct concat<list<As...>, list<Bs...>>`。包后面还可以有别的参数（`template<typename... As, typename C> struct S<list<As...>, C>`）；几个包也可以一起展开（`list<pair_<As, Bs>...>`，元素一一对应）；变量模板的偏特化也一样。包不能从后面还有实参的 `...` 推出来（`S<list<As..., Bs...>>` 报错），和 C++ 一样。主模板、别名模板的包仍然只能是最后一个参数；函数模板见 §8.5。
   - 实现：偏特化自己的实参还是一个平铺的列表，不在最后的包在元素前面多放一个长度（`Sema::argsByParam`），只有一个包的模板布局不变。实例化时按名字给每个包算长度（`PackSizes`），所以 `As... as; Bs... bs;` 这样的成员也对。比较哪个偏特化更特殊时，每个包按名字分别对应。
   - 测试：`test/codegen/run-partial-spec-packs.kn`（输出和 clang、GCC 一样，C++ 没有的包成员那一行除外）、`test/sema/partial-spec-packs.kn`。
 - **函数模板可以重载**：一个名字可以同时有几个函数模板和几个普通函数，调用时在它们中间选。
@@ -1864,7 +1878,6 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 
 - concepts 已经有了，见 §8.7。
 - 别名模板见 §4.7，成员函数模板见本节末尾。
-- 函数模板的参数包要是最后一个模板参数。C++ 允许后面还有能推导的参数（`template<typename... As, typename B> void f(B b, As... as)`），这里报 "the parameter pack 'As' must be the last template parameter"（`test/sema/partial-spec-packs.kn`）。
 - 类模板的实例**一写出来就做出来**（成员的类型、别名、成员函数的声明），C++ 等到要用完整类型时才做。多数时候看不出差别；看得出的一处是成员别名：`template<size_t... Is> struct seq { using doubled = seq<Is..., (sizeof...(Is) + Is)...>; };` 里，按"写出来就做"，`seq<0, 1>` 要做出 `seq<0, 1, 2, 3>`，后者又要做出 8 个的，长度每层翻倍，编译器停不下来。现在只被成员别名写到的类不解析自己的别名，等别名被用到时才解析，和 C++ 一样（`test/codegen/run-member-alias-growth.kn`）。别的地方（成员的类型、函数签名）仍然是写出来就做。
 - §8.3 的全特化已经有了。
 - 类模板的成员函数只能在类内定义，不能写 `template<typename T> T Box<T>::get() { ... }`。

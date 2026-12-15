@@ -886,13 +886,20 @@ private:
     bool Exact;
     /// The template or the concept itself.
     const Decl *Owner;
+    /// Set when what is resolved is the default of this one parameter,
+    /// which comes after a pack; Slots then are the arguments before it,
+    /// one per parameter, for the type of a value (valueParamType).
+    std::optional<unsigned> Only = {};
+    llvm::ArrayRef<TemplateArg> Slots = {};
   };
   /// The type of a template parameter that is a value: an integer type,
   /// bool, char or an enum. What is written names it in the module of
   /// the template or concept, Owner. Null after an error.
   ///
   /// One whose type names a parameter before it ("T... Is") has a type
-  /// only with the arguments of those, Earlier; null without them. Its
+  /// only with the arguments of those, Earlier, one per parameter (what
+  /// is in the place of a pack is not looked at: a pack is no type); null
+  /// without them. Its
   /// type is not checked here: the argument that makes it wrong is
   /// (resolveArgsFor).
   QualType valueParamType(const TemplateParam &P, const Decl *Owner,
@@ -909,9 +916,14 @@ private:
   /// The default of the parameter after those that have an argument in
   /// Args, appended to Args. It is resolved where the template is
   /// written, with the earlier parameters standing for their arguments.
+  /// After a pack, Index is the parameter, Args are laid out as an
+  /// instance keeps them (argsByParam), and Slots has them one per
+  /// parameter.
   bool appendDefaultArg(const TemplateHead &Head,
                         llvm::SmallVectorImpl<TemplateArg> &Args,
-                        llvm::SMRange Range);
+                        llvm::SMRange Range,
+                        std::optional<unsigned> Index = {},
+                        llvm::ArrayRef<TemplateArg> Slots = {});
   /// Written are the arguments for the parameters after those that have
   /// one in Args already.
   bool resolveArgsFor(const TemplateHead &Head,

@@ -1442,7 +1442,9 @@ Expr *Parser::parseLambda() {
   if (cur().is(tok::less)) {
     llvm::SMLoc Less = consume().getLocation();
     llvm::SmallVector<llvm::StringRef, 2> TypeParams;
-    if (!parseTemplateParams(Less, Params, TypeParams, Requires))
+    // Packs anywhere, as for a function template; checked below.
+    if (!parseTemplateParams(Less, Params, TypeParams, Requires,
+                             /*ManyPacks=*/true))
       return nullptr;
     TemplateParams.append(TypeParams.begin(), TypeParams.end());
     for (const TemplateParam &P : Params)
@@ -1561,6 +1563,8 @@ Expr *Parser::parseLambda() {
   Call->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   Call->setNumLocals(NumLocals);
   Decl *CallDecl = Call;
+  if (Explicit && !checkPacksDeducible(Start, Params, Call, /*Lambda=*/true))
+    return nullptr;
   if (Explicit || InventedParams.size() != FirstInvented)
     CallDecl = wrapInventedParams(Call, Params, Requires, FirstInvented, Start);
 

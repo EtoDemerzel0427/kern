@@ -1,0 +1,95 @@
+// Function templates with parameter packs before other template
+// parameters, and with several packs (spec §8.5), as in C++: what is
+// written in a call goes to the first pack, and what comes after it is
+// worked out from the arguments or is its default, which can name the
+// pack. Explicit pack elements that deduction extends, also from
+// "list<Ts...>"; value packs; 'auto' parameters after a pack;
+// "pair<As, Bs>..."; partial ordering; member templates; lambdas; and a
+// class's pack beside the function's own. The output is the same as
+// clang's and GCC's.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      f 1 2 101
+// CHECK-NEXT: f 7 2 100
+// CHECK-NEXT: f 8 2 100
+// CHECK-NEXT: g 4 2
+// CHECK-NEXT: g 4 2
+// CHECK-NEXT: h 311 6
+// CHECK-NEXT: two 21 0
+// CHECK-NEXT: zip 34
+// CHECK-NEXT: addv 4 6
+// CHECK-NEXT: which 2 1
+// CHECK-NEXT: q 70 12
+// CHECK-NEXT: sq 31 50
+// CHECK-NEXT: prefix 2 22
+// CHECK-NEXT: defaults 101 1 6
+// CHECK-NEXT: pick 13 12
+// CHECK-NEXT: lambda 43 50
+// CHECK-NEXT: holder 32
+
+import std;
+extern "C" int32_t printf(const char* fmt, ...);
+template <typename A, typename B> struct pair { A a; B b; };
+template <typename... Ts> struct list {};
+
+template <typename... As, typename B>
+void f(B b, As... as) { printf(c"f %d %zu %d\n", static_cast<int32_t>(b), sizeof...(as), (0 + ... + static_cast<int32_t>(as))); }
+template <typename... As, typename B = int32_t>
+void g(As... as) { printf(c"g %zu %zu\n", sizeof(B), sizeof...(as)); }
+template <int32_t... Is, typename T>
+T h(T t) { return t + (0 + ... + Is) + static_cast<T>(sizeof...(Is)) * 100; }
+template <typename... As, typename... Bs>
+size_t two(list<As...>, list<Bs...>) { return sizeof...(As) * 10 + sizeof...(Bs); }
+template <typename... As, typename... Bs>
+int32_t zip(pair<As, Bs>... ps) { return (0 + ... + (static_cast<int32_t>(ps.a) * static_cast<int32_t>(ps.b))) + static_cast<int32_t>(sizeof(pair<As...[0], Bs...[0]>)); }
+template <typename T, typename... Ts, T V = 3>
+T addv(T t, Ts... ts) { return t + V + static_cast<T>(sizeof...(ts)); }
+template <typename... As, typename B>
+int32_t which(B, As...) { return 1; }
+template <typename B>
+int32_t which(B) { return 2; }
+template <typename... Ts>
+size_t q(auto x, Ts... ts) { return static_cast<size_t>(x) * 10 + sizeof...(ts); }
+template <typename T, T... Vs> struct seq {};
+template <typename... Ts, typename T, T... Is>
+T sq(seq<T, Is...>, Ts... ts) { return (T(0) + ... + Is) * static_cast<T>(10) + static_cast<T>(sizeof...(ts)); }
+template <typename... Ts>
+size_t n(list<Ts...>) { return sizeof...(Ts); }
+template <typename... Ts>
+size_t m(list<Ts...>, Ts... xs) { return sizeof...(Ts) * 10 + sizeof...(xs); }
+template <typename... Ts, typename B = Ts...[0]>
+B first(Ts... ts) { return static_cast<B>((0 + ... + static_cast<int32_t>(ts))); }
+template <typename... Ts, size_t N = sizeof...(Ts) * 2>
+size_t twice(Ts... ts) { return N; }
+struct S {
+    int32_t base;
+    template <typename... As, typename B>
+    B pick(B b, As... as) const { return b + static_cast<B>(base) + static_cast<B>(sizeof...(as)); }
+};
+template <typename... Ts>
+struct holder {
+    template <typename... Us, typename F>
+    static size_t call(F f, Us... us) { return f(sizeof...(Ts), sizeof...(Us)); }
+};
+
+int32_t main() {
+    f(1, 2.5, 'c');
+    f<int32_t, char>(7, 1, 'c');
+    f<int32_t>(8, 1, 'c');
+    g(1, 2);
+    g<int32_t, double>(1, 2.0);
+    printf(c"h %d %d\n", h<1, 2, 3>(5), h(6));
+    printf(c"two %zu %zu\n", two(list<int32_t, char>{}, list<double>{}), two(list<>{}, list<>{}));
+    printf(c"zip %d\n", zip(pair<int32_t, char>{2, char(3)}, pair<int64_t, int16_t>{4, int16_t(5)}));
+    printf(c"addv %d %d\n", addv(1), addv<int32_t, char, char>(1, 'a', 'b'));
+    printf(c"which %d %d\n", which(1), which(1, 2));
+    printf(c"q %zu %zu\n", q(7), q(1, 2, 3));
+    printf(c"sq %d %lld\n", sq(seq<int32_t, 1, 2>{}, 'a'), sq(seq<int64_t, 5>{}));
+    printf(c"prefix %zu %zu\n", n<int32_t>(list<int32_t, char>{}), m<int32_t>(list<int32_t, char>{}, 1, 'c'));
+    printf(c"defaults %lld %zu %zu\n", first(static_cast<int64_t>(4), 'a'), sizeof(decltype(first('a', 1))), twice(1, 2, 3));
+    S s{10};
+    printf(c"pick %d %lld\n", s.pick(1, 'x', 'y'), s.pick(static_cast<int64_t>(2)));
+    auto l = []<typename... As, typename B>(B b, As... as) { return b * 10 + static_cast<B>(sizeof...(as)); };
+    printf(c"lambda %d %lld\n", l(4, 1, 2, 3), l(static_cast<int64_t>(5)));
+    printf(c"holder %zu\n", holder<int32_t, int32_t, int32_t>::call([](size_t a, size_t b) { return a * 10 + b; }, 1, 2));
+}

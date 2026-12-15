@@ -1,8 +1,8 @@
 // Variadic templates (spec §8.5): what the parser turns down.
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
-template<typename... Ts, typename U> void a(U u) {}
-// CHECK-DAG: :[[@LINE-1]]:1: error: the parameter pack 'Ts' must be the last template parameter
+template<typename... Ts, typename U> void a() {}
+// CHECK-DAG: :[[@LINE-1]]:1: error: template parameter 'U' comes after the parameter pack 'Ts', so it cannot be written in a call; it has to be worked out from the arguments, and no parameter of 'a' says what it is; give it a default or move it before the pack
 template<typename... Ts> void b(Ts... xs, int32_t n) {}
 // CHECK-DAG: :[[@LINE-1]]:39: error: a parameter pack must be the last parameter
 void c(int32_t... xs) {}
@@ -13,7 +13,7 @@ template<typename... Ts> void e(auto... xs) {}
 // CHECK-DAG: :[[@LINE-1]]:37: error: 'auto...' is not implemented yet; name the pack: 'template<typename... Ts>' and 'Ts... args'
 template<typename... Ts> int32_t f(Ts... xs) { return (xs + ... - 1); }
 // CHECK-DAG: :[[@LINE-1]]:65: error: the operator on both sides of '...' in a fold must be the same
-template<typename... Ts, typename... Us> void g() {}
+template<typename... Ts, typename U> struct g {};
 // CHECK-DAG: :[[@LINE-1]]:1: error: the parameter pack 'Ts' must be the last template parameter
 void take(int32_t a, int32_t b) {}
 template<typename... Ts> void h(Ts... xs) { take(1...); }

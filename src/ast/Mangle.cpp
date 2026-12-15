@@ -28,6 +28,7 @@ void mangleModule(const ModuleDecl *Mod, std::string &Out) {
 }
 
 void mangleType(QualType T, std::string &Out);
+void mangleTemplateArg(const TemplateArg &Arg, std::string &Out);
 
 /// The name of a class or function is <length><identifier>. An
 /// instantiation of a template has its arguments behind it, between I and
@@ -43,30 +44,36 @@ void mangleTemplateArgs(const Decl *D, std::string &Out) {
     return;
   Out += 'I';
   llvm::ArrayRef<TemplateParam> Params = D->getTemplate()->getParams();
-  bool HasPack = !Params.empty() && Params.back().IsPack;
-  size_t Index = 0;
-  for (const TemplateArg &Arg : D->getTemplateArgs()) {
-    if (HasPack && Index++ == Params.size() - 1)
+  // Each pack between J and E, wherever it is among the parameters;
+  // the length an instance keeps in front of one is not mangled.
+  auto ByParam = argsByParam(Params, D->getTemplateArgs());
+  for (size_t I = 0; I != Params.size(); ++I) {
+    if (Params[I].IsPack)
       Out += 'J';
-    if (!Arg.IsValue) {
-      mangleType(Arg.Ty, Out);
-      continue;
-    }
-    Out += 'L';
-    mangleType(Arg.Ty, Out);
-    QualType Stored = getRepresentation(Arg.Ty);
-    std::string Number =
-        Stored->isSignedInteger()
-            ? std::to_string(
-                  llvm::SignExtend64(Arg.Value, Stored->getIntegerWidth()))
-            : std::to_string(Arg.Value);
-    if (Number[0] == '-')
-      Number[0] = 'n';
-    Out += Number + 'E';
+    for (const TemplateArg &Arg : ByParam[I])
+      mangleTemplateArg(Arg, Out);
+    if (Params[I].IsPack)
+      Out += 'E';
   }
-  if (HasPack)
-    Out += D->getTemplateArgs().size() < Params.size() ? "JE" : "E";
   Out += 'E';
+}
+
+void mangleTemplateArg(const TemplateArg &Arg, std::string &Out) {
+  if (!Arg.IsValue) {
+    mangleType(Arg.Ty, Out);
+    return;
+  }
+  Out += 'L';
+  mangleType(Arg.Ty, Out);
+  QualType Stored = getRepresentation(Arg.Ty);
+  std::string Number =
+      Stored->isSignedInteger()
+          ? std::to_string(
+                llvm::SignExtend64(Arg.Value, Stored->getIntegerWidth()))
+          : std::to_string(Arg.Value);
+  if (Number[0] == '-')
+    Number[0] = 'n';
+  Out += Number + 'E';
 }
 
 void mangleName(const Decl *D, std::string &Out) {

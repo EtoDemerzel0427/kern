@@ -1,0 +1,50 @@
+// Parameter packs before other template parameters (spec §8.5). In a
+// function template a parameter after a pack cannot be written in a call,
+// so it has to be worked out from the function's parameters or have a
+// default; Kern says so at the template, where clang and GCC take it and
+// fail at every call. Anywhere else a pack is the last parameter, as in
+// C++.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <typename... Ts> struct list {};
+template <typename T> struct box { using type = T; };
+
+template <typename... As, typename B>
+void bad(As... as) {}
+// CHECK-DAG: :[[@LINE-2]]:1: error: template parameter 'B' comes after the parameter pack 'As', so it cannot be written in a call; it has to be worked out from the arguments, and no parameter of 'bad' says what it is; give it a default or move it before the pack
+template <typename... As, typename B>
+void nested(typename B::type b, As... as) {}
+// CHECK-DAG: :[[@LINE-2]]:1: error: template parameter 'B' comes after the parameter pack 'As', so it cannot be written in a call; it has to be worked out from the arguments, and no parameter of 'nested' says what it is; give it a default or move it before the pack
+template <typename... As, typename B = int32_t>
+void fine(As... as) {}
+struct S {
+    template <typename... As, typename B>
+    void m(As... as) {}
+// CHECK-DAG: :[[@LINE-2]]:5: error: template parameter 'B' comes after the parameter pack 'As', so it cannot be written in a call; it has to be worked out from the arguments, and no parameter of 'm' says what it is; give it a default or move it before the pack
+};
+template <typename... Ts, typename U> struct C {};
+// CHECK-DAG: :[[@LINE-1]]:1: error: the parameter pack 'Ts' must be the last template parameter
+template <typename... Ts, typename U> using A = list<Ts...>;
+// CHECK-DAG: :[[@LINE-1]]:1: error: the parameter pack 'Ts' must be the last template parameter
+template <typename... Ts, typename U> constexpr size_t v = 0;
+// CHECK-DAG: :[[@LINE-1]]:1: error: the parameter pack 'Ts' must be the last template parameter
+template <typename... As, typename... Bs>
+void same(list<As...>, list<As...>, list<Bs...>) {}
+template <typename... As, typename B>
+void wrote(B b, As... as) {}
+template <typename... Ts>
+size_t n(list<Ts...>) { return sizeof...(Ts); }
+int32_t main() {
+    auto l = []<typename... As, typename B>(As... as) { return 0; };
+// CHECK-DAG: :[[@LINE-1]]:14: error: template parameter 'B' comes after the parameter pack 'As', so it cannot be written in a call; it has to be worked out from the arguments, and no parameter of the lambda says what it is; give it a default or move it before the pack
+    same(list<int32_t>{}, list<char>{}, list<>{});
+// CHECK-DAG: :[[@LINE-1]]:27: error: the parameter pack 'As' of 'same' would be <int32_t> for an earlier argument and <char> for this one
+    // What is written all goes to the pack; B still needs an argument.
+    wrote<int32_t, char>();
+// CHECK-DAG: :[[@LINE-1]]:5: error: 'wrote' takes at least 1 argument, but 0 were given
+    // What is written starts the pack; the argument has to go on from it.
+    n<int64_t>(list<int32_t, char>{});
+// CHECK-DAG: :[[@LINE-1]]:16: error: the parameter pack 'Ts' of 'n' starts with <int64_t> as written, and this argument makes it <int32_t, char>
+    fine(1, 2);
+    return 0;
+}

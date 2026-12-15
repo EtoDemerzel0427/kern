@@ -1534,6 +1534,74 @@ bool Parser::parseTemplateParams(
   return ManyPacks || checkPacksLast(Start, Params);
 }
 
+/// Whether Name, a template parameter, is in a part of R that a call's
+/// argument fills in: not under "typename X::", "decltype" or "...[I]",
+/// which say nothing about it, as in C++ ([temp.deduct.type]/5).
+static bool namesDeducibly(const TypeRepr *R, llvm::StringRef Name) {
+  if (!R)
+    return false;
+  if (const auto *Named = llvm::dyn_cast<NamedTypeRepr>(R)) {
+    if (Named->getOuter())
+      return false;
+    if (Named->getQualifier().empty() && !Named->hasTemplateArgs() &&
+        Named->getName() == Name)
+      return true;
+    return llvm::any_of(Named->getTemplateArgs(), [&](const TypeRepr *A) {
+      return namesDeducibly(A, Name);
+    });
+  }
+  if (const auto *Value = llvm::dyn_cast<ValueTypeRepr>(R)) {
+    const auto *Ref = llvm::dyn_cast<DeclRefExpr>(Value->getValue());
+    return Ref && Ref->getQualifier().empty() && !Ref->hasTemplateArgs() &&
+           Ref->getName() == Name;
+  }
+  if (const auto *X = llvm::dyn_cast<PackExpansionTypeRepr>(R))
+    return namesDeducibly(X->getPattern(), Name);
+  if (const auto *Ptr = llvm::dyn_cast<PointerTypeRepr>(R))
+    return namesDeducibly(Ptr->getPointee(), Name);
+  if (const auto *Ref = llvm::dyn_cast<ReferenceTypeRepr>(R))
+    return namesDeducibly(Ref->getReferent(), Name);
+  if (const auto *Fn = llvm::dyn_cast<FunctionTypeRepr>(R))
+    return namesDeducibly(Fn->getReturnType(), Name) ||
+           llvm::any_of(Fn->getParams(), [&](const TypeRepr *P) {
+             return namesDeducibly(P, Name);
+           });
+  return false;
+}
+
+bool Parser::checkPacksDeducible(llvm::SMLoc Start,
+                                 llvm::ArrayRef<TemplateParam> Params,
+                                 const FunctionDecl *F, bool Lambda) {
+  // The arguments written in a call, "f<int32_t, bool>(...)", go to the
+  // first pack and all the rest to it, so a parameter after a pack is
+  // never written: it is worked out from the arguments of the call, or
+  // it has a default ([temp.param]/14). Unlike clang and GCC, which take
+  // such a template and fail at every call, this is said here.
+  const TemplateParam *Pack = nullptr;
+  for (const TemplateParam &P : Params) {
+    if (!Pack) {
+      if (P.IsPack)
+        Pack = &P;
+      continue;
+    }
+    if (P.Default || P.IsPack ||
+        llvm::any_of(F->getParams(), [&](const ParamDecl *Q) {
+          return namesDeducibly(Q->getTypeRepr(), P.Name);
+        }))
+      continue;
+    error(Start, "template parameter '" + P.Name +
+                     "' comes after the parameter pack '" + Pack->Name +
+                     "', so it cannot be written in a call; it has to be "
+                     "worked out from the arguments, and no parameter of " +
+                     (Lambda ? std::string("the lambda")
+                             : "'" + F->getName().str() + "'") +
+                     " says what it is; give it a default or move it before "
+                     "the pack");
+    return false;
+  }
+  return true;
+}
+
 bool Parser::checkPacksLast(llvm::SMLoc Start,
                             llvm::ArrayRef<TemplateParam> Params) {
   for (size_t I = 0; I + 1 < Params.size(); ++I)
@@ -1639,9 +1707,13 @@ Decl *Parser::parseTemplateDecl() {
   // "template<typename... As, typename... Bs> struct S<L<As...>,
   // L<Bs...>>": each pack is worked out from the arguments. Anywhere else
   // the arguments are given in order, and a pack takes the rest.
+  // A function template can have packs anywhere: what comes after one is
+  // worked out from the arguments of a call.
   const auto *Partial = llvm::dyn_cast<RecordDecl>(Pattern);
-  if ((!Partial || !Partial->isSpecialization()) &&
-      !checkPacksLast(Start, Params)) {
+  const auto *Fn = llvm::dyn_cast<FunctionDecl>(Pattern);
+  if (Fn ? !checkPacksDeducible(Start, Params, Fn)
+         : (!Partial || !Partial->isSpecialization()) &&
+               !checkPacksLast(Start, Params)) {
     RejectedWhole = true;
     return nullptr;
   }
@@ -1736,7 +1808,10 @@ TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
   llvm::SmallVector<TemplateParam, 2> Params;
   llvm::SmallVector<llvm::StringRef, 2> TypeParams;
   Expr *Requires = nullptr;
-  if (!parseTemplateParams(Start, Params, TypeParams, Requires))
+  // Packs anywhere, as for a function template at namespace scope; this
+  // is checked once the function is read.
+  if (!parseTemplateParams(Start, Params, TypeParams, Requires,
+                           /*ManyPacks=*/true))
     return nullptr;
   TemplateParams.assign(OuterTypeNames.begin(), OuterTypeNames.end());
   TemplateParams.append(TypeParams.begin(), TypeParams.end());
@@ -1774,6 +1849,8 @@ TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
     return nullptr;
   }
   if (FriendLoc.isValid() && !checkFriendFunction(FriendLoc, F))
+    return nullptr;
+  if (!checkPacksDeducible(Start, Params, F))
     return nullptr;
   if (F->isDestructor() || F->isConversion()) {
     error(Start, F->isDestructor() ? "a destructor cannot be a template"

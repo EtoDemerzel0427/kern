@@ -196,14 +196,19 @@ private:
   Decl *parseTemplateDecl();
   /// "<typename T, size_t N>" after 'template<': the parameters, as type
   /// names from where each is written. False after an error.
-  /// ManyPacks: a pack need not be last, which the caller checks with
-  /// checkPacksLast once it knows the declaration is not a partial
-  /// specialization.
+  /// ManyPacks: a pack need not be last, which the caller checks once it
+  /// knows what is declared: checkPacksDeducible for a function,
+  /// checkPacksLast for anything but a partial specialization.
   bool parseTemplateParams(llvm::SMLoc Start,
                            llvm::SmallVectorImpl<TemplateParam> &Params,
                            llvm::SmallVectorImpl<llvm::StringRef> &TypeParams,
                            Expr *&ParamConstraints, bool ManyPacks = false);
   bool checkPacksLast(llvm::SMLoc Start, llvm::ArrayRef<TemplateParam> Params);
+  /// For a function template F: every parameter after a pack can be
+  /// worked out from F's parameters or has a default.
+  bool checkPacksDeducible(llvm::SMLoc Start,
+                           llvm::ArrayRef<TemplateParam> Params,
+                           const FunctionDecl *F, bool Lambda = false);
   /// "template<...> R f(...)" inside a class. ReadToEnd tells, after an
   /// error, whether the declaration was still read to its end.
   TemplateDecl *parseMemberTemplate(AccessSpecifier Access, unsigned Index,
