@@ -1,9 +1,8 @@
 // decltype in the types of class members and in the signatures of
 // functions that are not templates, asking about functions written
-// anywhere in the module (spec §2, §4.7): such a declaration waits until
-// the functions are declared, and is then resolved, along with whatever
-// else it asks about that waits. A return type behind the parameters
-// sees the parameters, and in a member function the members and 'this'.
+// anywhere in the module (spec §2, §4.7). A return type behind the
+// parameters sees the parameters, and in a member function the members
+// and 'this'.
 // In a lambda, decltype of a captured name is the variable's declared
 // type.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
@@ -32,11 +31,11 @@ struct Node {
 };
 size_t count_of(const Node& n) { return size_t(n.n); }
 
-// A member function that waits, defined outside its class.
+// Such a member function, defined outside its class.
 struct W { decltype(make_first()) get() const; };
 decltype(make_first()) W::get() const { return 40; }
 
-// An overload that waits sees the others, not itself, as in C++.
+// Such an overload sees the others, not itself, as in C++.
 int32_t over(int32_t x) { return x; }
 auto over(double d) -> decltype(over(1)) { return 2; }
 

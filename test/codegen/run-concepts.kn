@@ -150,7 +150,7 @@ Slot<Point> first_of(const Table& t) { return t.first; }
 
 // The same for a partial specialization with a requires clause, and for
 // a concept asked about as a value, in the type of a member and in a
-// signature (spec §4.7): they wait until the functions are known. Key
+// signature (spec §4.7). Key
 // needs Point's operator==.
 template <typename T> struct Pick { int32_t v = 0; };
 template <typename T> requires Small<T> struct Pick<T> { int32_t v = 1; };

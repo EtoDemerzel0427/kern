@@ -332,12 +332,10 @@ std::optional<llvm::APSInt> Sema::evaluateConstant(const Expr *E,
     return V;
   // Running it would not find the value either.
   if (const VarDecl *V = ValueMissing) {
-    if (V->getState() == VarDecl::Checking) {
+    if (V->isAsked(Property::Value)) {
       llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
-      error(ValueMissingAt->getLoc(),
-            "the value of '" + V->getName() + "' depends on itself",
-            ValueMissingAt->getRange());
-      note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
+      reportCycle(V, Property::Value, ValueMissingAt->getLoc(),
+                  ValueMissingAt->getRange());
     }
     return std::nullopt;
   }
@@ -400,14 +398,6 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
   auto Key = std::make_pair(Body->serial(), E);
   if (const ConstValue *Known = Cache ? ConstantRuns.lookup(Key) : nullptr)
     return Known;
-  // Running code needs the functions of the module.
-  if (beforeFunctions()) {
-    if (Quiet)
-      waitForFunctions();
-    else
-      stopBeforeFunctions(E);
-    return nullptr;
-  }
   // Running needs the KIR of a program without errors. After errors,
   // only what is certain is said: the errors may be why there is no
   // value.
@@ -479,27 +469,9 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
   QualType T = Types[0];
   const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
   bool IsObject = !T->isVoid() && !T->isReference();
-  // The answer depends on the members: those whose types wait for the
-  // functions of the module are worked out first, unless that is what
-  // is being done, and the type of one depends on this.
-  if (const RecordDecl *C = T.getNonReferenceType()->isRecord()
-                                ? T.getNonReferenceType()->getRecordDecl()
-                                : nullptr;
-      C && CompletingClasses.count(C))
-    for (const PendingDecl &P : Pending)
-      if (P.Record == C && P.TheKind == PendingDecl::Field &&
-          P.TheState != PendingDecl::Done) {
-        auto *F = cast<FieldDecl>(P.D);
-        error(E->getLoc(),
-              llvm::Twine("'") + getSpelling(E->getTrait()) + "' asks about '" +
-                  toString(T.withoutConst()) + "' while the types of its "
-                  "members are being worked out: the type of '" +
-                  F->getName() + "' depends on it",
-              E->getRange());
-        note(F->getNameLoc(), "'" + F->getName() + "' is declared here");
-        return {};
-      }
-  requireComplete(T, nullptr);
+  // The answer depends on the members.
+  if (!requireComplete(T, E, getSpelling(E->getTrait())))
+    return {};
 
   uint64_t Value = 0;
   BuiltinTypeKind Result = BuiltinTypeKind::Bool;

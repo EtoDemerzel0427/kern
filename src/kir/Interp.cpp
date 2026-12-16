@@ -1253,7 +1253,7 @@ bool Interp::globalAlloc(const VarDecl *V, uint32_t &Id) {
       Allocs[Id].Root = makeCell(T.withoutConst());
       return true;
     }
-    if (!Value && V->getState() == VarDecl::Checking && T) {
+    if (!Value && V->isAsked(Property::Value) && T) {
       // This computation gives its value.
       Allocs[Id].Pending = true;
       return true;

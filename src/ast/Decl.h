@@ -30,6 +30,37 @@ class TemplateDecl;
 class TranslationUnit;
 class TypeRepr;
 
+/// What is worked out about a declaration when something first asks for it
+/// (Sema::ask). Each is worked out once; asked for again meanwhile, it
+/// depends on itself.
+enum class Property : uint8_t {
+  /// What an alias stands for, the type of a data member, the signature of
+  /// a function, the type an enum is stored as.
+  Type,
+  /// The value of a constant and its type, the values of the names of an
+  /// enum, the default argument of a parameter, the default member
+  /// initializers of a class.
+  Value,
+  /// Of a specialization, also a partial one: which template it is for,
+  /// and which arguments.
+  Specialized,
+  /// Of a class: the types of its data members and the signatures of its
+  /// member functions.
+  Members,
+  /// Of a class: whether it would contain itself.
+  Contents,
+  /// Of a class: the classes its using-declarations name.
+  Usings,
+  /// Of a class: how its objects are copied, moved and destroyed, and its
+  /// table of virtual functions.
+  SpecialMembers,
+  /// Of a class: the classes and functions it gives access to.
+  FriendClasses,
+  FriendFunctions,
+  /// Of a function made from a template: its body, once the program uses it.
+  Body,
+};
+
 /// Base class of everything that introduces a name.
 class Decl {
 public:
@@ -76,16 +107,20 @@ public:
     Template = T;
     TemplateArgs = Args;
   }
-  /// For an instantiation: whether the part that is checked late has
-  /// been. For a function that is its body, which is checked when the
-  /// program uses the function; for a class, its default member
-  /// initializers.
-  bool isLateChecked() const { return LateChecked; }
   /// "struct [[nodiscard]] Name": a value of the class that a call
   /// returns should not be thrown away.
   bool isNodiscard() const { return Nodiscard; }
   void setNodiscard(bool N = true) { Nodiscard = N; }
-  void setLateChecked() { LateChecked = true; }
+
+  /// Whether P has been worked out, or is being worked out right now.
+  bool isKnown(Property P) const { return Known & (1u << unsigned(P)); }
+  bool isAsked(Property P) const { return Asked & (1u << unsigned(P)); }
+  void setAsked(Property P) { Asked |= 1u << unsigned(P); }
+  void setKnown(Property P) {
+    Asked &= ~(1u << unsigned(P));
+    Known |= 1u << unsigned(P);
+  }
+
   /// For a function made from a template: whether the program uses it,
   /// which is what gets its body checked and its code generated.
   bool isUsed() const { return Used; }
@@ -117,9 +152,11 @@ protected:
 private:
   Kind TheKind;
   bool Exported = false;
-  bool LateChecked = false;
   bool Nodiscard = false;
   bool Used = false;
+  /// One bit for each Property.
+  uint16_t Known = 0;
+  uint16_t Asked = 0;
   uint32_t FirstExpr = 0;
   uint32_t NumExprs = 0;
   unsigned NumLocals = 0;
@@ -174,10 +211,6 @@ public:
   /// leaves the argument out.
   Expr *getDefaultArg() const { return DefaultArg; }
   void setDefaultArg(Expr *E) { DefaultArg = E; }
-  /// While the default argument is being checked; a call to the function
-  /// in it that leaves the argument out would need it to be done.
-  bool isCheckingDefault() const { return CheckingDefault; }
-  void setCheckingDefault(bool B) { CheckingDefault = B; }
   /// The default argument calls an immediate function, directly or
   /// through the default arguments of a call in it: C++ (CWG2631) computes
   /// that where the argument is used, once for each call that leaves it
@@ -200,7 +233,6 @@ private:
   llvm::ArrayRef<llvm::StringRef> Packs;
   int PackIndex = -1;
   bool IsPack = false;
-  bool CheckingDefault = false;
   bool ComputedPerUse = false;
 };
 
@@ -321,9 +353,6 @@ public:
   }
   TranslationUnit *getFile() const { return File; }
   void setFile(TranslationUnit *TU) { File = TU; }
-  enum State : uint8_t { Unchecked, Checking, Checked };
-  State getState() const { return TheState; }
-  void setState(State S) { TheState = S; }
   /// Null if the declaration is ill-formed.
   QualType getType() const { return Ty; }
   void setType(QualType T) { Ty = T; }
@@ -360,7 +389,6 @@ private:
   bool IsStaticLocal = false;
   bool KeepsTemporaries = false;
   bool IsGlobal = false;
-  State TheState = Unchecked;
   TranslationUnit *File = nullptr;
   QualType Ty;
   const ConstValue *Value = nullptr;
@@ -1311,10 +1339,6 @@ public:
   void setSpecOwner(llvm::StringRef Name) { SpecOwner = Name; }
   /// False if a field could not be resolved; such a class is not laid out.
   bool isValid() const { return Valid; }
-  /// Whether semantic analysis has settled which copy and move
-  /// operations the class has. A class is used by many modules, and this
-  /// is done once.
-  bool areSpecialMembersDeclared() const { return SpecialMembersDeclared; }
 
   /// Virtual functions (spec §5.7). The table has, for each slot, the
   /// function a call through that slot runs for an object of this class:
@@ -1355,11 +1379,6 @@ public:
   /// For a class with virtual functions that declares no destructor: the
   /// one the compiler makes, which the table needs.
   void setImplicitDestructor(FunctionDecl *D) { Destructor = D; }
-  void setSpecialMembersDeclared() { SpecialMembersDeclared = true; }
-  /// True while that is being settled: nothing can be said yet about how
-  /// objects of the class are copied or destroyed.
-  bool areSpecialMembersBeingDeclared() const { return DeclaringSpecialMembers; }
-  void setDeclaringSpecialMembers(bool V) { DeclaringSpecialMembers = V; }
   /// Takes a constructor, destructor or assignment operator out of the
   /// class: one whose requires clause does not hold for this class made
   /// from a template is not a member of it (spec §8.7).
@@ -1445,13 +1464,11 @@ private:
   llvm::ArrayRef<TypeRepr *> SpecArgs;
   llvm::StringRef SpecOwner;
   bool Valid = true;
-  bool SpecialMembersDeclared = false;
   bool VTableBuilt = false;
   bool LayoutFinal = false;
   bool Final = false;
   llvm::ArrayRef<const FunctionDecl *> VTable;
   const FunctionDecl *PureFunction = nullptr;
-  bool DeclaringSpecialMembers = false;
 };
 
 /// "import net.http;" at the top of a file.
@@ -1683,16 +1700,7 @@ public:
   /// The type, for an alias that is not a template. Null until it has
   /// been resolved, and if it could not be.
   QualType getType() const { return Ty; }
-  void setType(QualType T) {
-    Ty = T;
-    TheState = Resolved;
-  }
-  enum State { Unresolved, Resolving, Resolved };
-  State getState() const { return TheState; }
-  void setResolving() { TheState = Resolving; }
-  /// Back to not resolved: its target waits for the functions of the
-  /// module ("decltype(f())").
-  void setUnresolved() { TheState = Unresolved; }
+  void setType(QualType T) { Ty = T; }
   /// For an alias declared inside a class ("using value_type = T;"):
   /// the class, and who may name it.
   const RecordDecl *getParentClass() const { return ParentClass; }
@@ -1706,7 +1714,6 @@ private:
   TypeRepr *Target;
   TranslationUnit *File = nullptr;
   QualType Ty;
-  State TheState = Unresolved;
   const RecordDecl *ParentClass = nullptr;
   AccessSpecifier Access = AccessSpecifier::Public;
 };
@@ -1761,16 +1768,10 @@ public:
 
   QualType getType() const { return Ty; }
   void setType(QualType T) { Ty = T; }
-  /// The integer type the values are stored as. int32_t until the enum
-  /// is completed, and if what is written is not usable.
+  /// The integer type the values are stored as. int32_t until what is
+  /// written has been looked at, and if it is not usable.
   QualType getUnderlyingType() const { return Underlying; }
   void setUnderlyingType(QualType T) { Underlying = T; }
-
-  /// The underlying type and the values of the names are worked out the
-  /// first time something needs them (Sema::completeEnum).
-  enum State { Incomplete, Completing, Complete };
-  State getState() const { return TheState; }
-  void setState(State S) { TheState = S; }
 
   /// "geom::Color"; just the name in the root module.
   std::string getQualifiedName() const;
@@ -1800,7 +1801,6 @@ private:
   TranslationUnit *File = nullptr;
   QualType Ty;
   QualType Underlying;
-  State TheState = Incomplete;
   const FunctionDecl *LocalFunction = nullptr;
   unsigned LocalIndex = 0;
   const RecordDecl *ParentClass = nullptr;

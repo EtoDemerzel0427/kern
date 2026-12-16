@@ -42,6 +42,14 @@
 审计（`docs/audit-plan.md`）会逐条改规则。一条规则有几份副本，每改一条就要改几处，漏一处就是新的不一致，所以这些放在审计之前。
 
 **B1. 按需检查和循环检测写了好几套。** 现状：`checkModule` 分层检查，层次之外的情况靠 7 个以上的等待队列（`PendingSpecializations`、`AwaitingMembers`、`AwaitingAliases`、`AwaitingConstraint`、`AwaitingFriendFunctions`、`WaitingSpecialMembers`……），`decltype` 另有一套"先试算、再重放诊断"；"正在算/有循环"的标记至少 7 个（`VarDecl::Checking`、别名的 `Resolving`、`CompletingClasses` 等），各自报各自的循环错误。代价：每个新的声明种类都要选一层、选一个队列。做法：一个请求引擎（类似 Swift 的 Evaluator、rustc 的 query）：每个属性是一个请求，状态和循环报错只有一套；分层变成"按源码顺序把所有请求都要一遍"。
+  **已完成（2026-12-16）。**
+  - 引擎是 `Sema::ask(声明, 性质, 怎么算)`，在 `src/sema/SemaRequests.cpp`（机制见 `docs/spec.md` "声明按需定下来"）。状态是声明上每种性质两个位，循环报错在 `reportCycle`。
+  - 挂起之所以存在，只是因为函数到第 3 层才按名字登记。现在名字先全部进表，签名按需定，就没有需要等的东西了：全部等待队列、"先试算、再重放诊断"、`CanWait` 和 `Waited`、各自的"正在算"标记都删掉了，没有换成另一种队列。
+  - **行为有变化，不是纯整理。** 原来只因为分层才报错的写法现在能用，C++ 也都接受：枚举的底层类型里的 `decltype`；特化的模板实参里调用函数、用到由函数算出的常量和枚举值、问约束。另外修好了几处原来的错误：提前执行的代码用到有默认成员初始化式的类时编译器崩溃；签名里有 `decltype` 的虚函数找不到被覆盖的函数；提前执行的友元函数读不到私有成员；默认成员初始化式绕回自己时崩溃；成员 `sizeof` 装着自己的类时不报错（`test/codegen/run-declaration-order.kn`、`test/sema/values-before-functions.kn`）。
+  - 查漏的办法：临时让 `checkModule` 先按随机顺序问一遍所有性质，再跑测试。合法程序在每种顺序下结果都必须相同，有错的程序报的错误也必须相同（两处互相冲突时报在哪一处可以不同）。这样查出一批顺序依赖：用到类之前没有先定下它的构造函数、类包含自己的检查会被跳过、`decltype(后面的成员)` 有时被接受等。这段代码没有留在编译器里。
+  - 除了上面说的变化，全部测试的 LLVM IR 与整理前逐字节相同，诊断只多了几条"由哪里实例化"的 note。编译时间多约 2%（`run-flat-map.kn` 0.47 秒到 0.48 秒）。
+  - 没有换成请求的：`BodiesChecked`（一个 `Sema` 检查过哪些函数体）和 `ValueParamTypes`（模板值形参的类型，模板形参不是声明）。它们是结果的缓存，没有各自的循环报错。
+  - 留下的一个队列是 `EarlyClasses`：声明都定下来之前实例化的类模板，它们的成员和约束最后检查。约束问的可能正是还没定完的类，当场检查会把合法的程序当成循环。
 
 **B2. 检查的上下文是 30 个左右的零散字段。** 现状：`sema/` 里 136 处 `SaveAndRestore`，每个切换上下文的地方各存一部分：`checkBodyElsewhere` 存 6 个，`checkGlobal` 存 11 个，`resolvePending` 存 13 个。做法：合成一个上下文对象，整体切换。和 B1 一起做。
   **已完成（2026-12-16）。** 动手前 `SaveAndRestore` 已经从 136 处涨到约 190 处。

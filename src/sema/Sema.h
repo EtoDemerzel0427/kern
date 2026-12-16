@@ -301,6 +301,7 @@ private:
   /// checked when a call first leaves the argument out, as in C++. Loc is
   /// that call. False if it is not valid, which has been reported.
   bool checkDefaultArg(const FunctionDecl *F, ParamDecl *P, llvm::SMLoc Loc);
+  void workOutDefaultArg(const FunctionDecl *F, ParamDecl *P);
   /// Runs Check in the scope of the default arguments of F: what they
   /// look up, and no function around them.
   void inDefaultArgScope(const FunctionDecl *F, llvm::function_ref<void()> Check);
@@ -333,7 +334,6 @@ private:
   /// Fields lead to, member by member (VarInfo::BoundPath).
   llvm::ArrayRef<uint32_t>
   pathOfFields(const RecordDecl *R, llvm::ArrayRef<const FieldDecl *> Fields);
-  static bool containsDecltype(const TypeRepr *T);
   QualType resolveTypeOnly(const TypeRepr *T, bool AllowAuto);
   QualType resolveFunctionType(const FunctionTypeRepr *T);
 
@@ -341,20 +341,9 @@ private:
   /// Finds the template and the arguments of a specialization and puts
   /// it in place of the instantiation (spec §8.3).
   void declareSpecialization(RecordDecl *R);
-  /// The specializations of the module being checked that are not
-  /// declared yet, each with the file it is written in.
-  std::vector<std::pair<RecordDecl *, TranslationUnit *>>
-      PendingSpecializations;
-  /// Declares the pending ones that are written for a template called
-  /// Name. A class is about to be made from that template, and it must
-  /// not be made if one of them is for the same arguments, whichever of
-  /// the two comes first in the source.
-  void declarePendingSpecializations(llvm::StringRef Name);
   /// "template<typename R, typename... Args> class function<R(Args...)>"
   /// (spec §8.3): checks it and enters it with its primary template.
   void declarePartialSpecialization(TemplateDecl *T);
-  std::vector<std::pair<TemplateDecl *, TranslationUnit *>>
-      PendingPartialSpecializations;
   /// Whether a partial specialization is for these arguments of its
   /// primary template, and if so what its own parameters stand for.
   bool matchPartialSpecialization(const TemplateDecl *T,
@@ -374,8 +363,9 @@ private:
   void checkRecordCycles(RecordDecl *R);
   /// The members it reported.
   std::vector<FieldDecl *> CircularFields;
-  /// Classes whose using-declarations wait for the types of their bases.
-  llvm::SmallPtrSet<RecordDecl *, 4> WaitingUsings;
+  /// Takes the type away from them, which breaks the circle for everything
+  /// that walks the members of a class.
+  void breakRecordCycles();
   void checkDefaultMemberInits(RecordDecl *R);
   void checkDefaultMemberInitsImpl(RecordDecl *R);
   void checkStaticAssert(StaticAssertStmt *A);
@@ -455,17 +445,16 @@ private:
   /// (spec §2: declaration order does not matter).
   void declareFunction(FunctionDecl *F);
   /// The same for a function declared inside class R.
-  void declareMethod(RecordDecl *R, FunctionDecl *M, bool Late = false);
-  void declareConstructor(RecordDecl *R, FunctionDecl *C, bool Late = false);
+  void declareMethod(RecordDecl *R, FunctionDecl *M);
+  void declareConstructor(RecordDecl *R, FunctionDecl *C);
   /// The type of a member, packs taken care of, and the checks on it.
   QualType resolveFieldType(FieldDecl *F);
   void setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty);
-  /// Resolves the constructors and the destructor of R.
-  void declareConstructors(RecordDecl *R);
   /// Declares the copy and move operations the compiler provides for a
   /// class that declares no special member of its own (spec §5.4), and
   /// checks the ones written "= default".
   void declareSpecialMembers(RecordDecl *R);
+  void workOutSpecialMembers(RecordDecl *R);
   /// The part of it for a union.
   void declareUnionSpecialMembers(RecordDecl *R);
   FunctionDecl *createImplicitMember(RecordDecl *R,
@@ -616,11 +605,8 @@ private:
   /// class can use the access they give.
   void resolveFriendClasses(RecordDecl *R);
   /// What "friend R f(...);" names: a function at namespace scope of R's
-  /// module, which therefore waits until those are declared.
-  void resolveFriendFunctions(RecordDecl *R);
-  /// The classes whose friend functions wait for the functions of the
   /// module.
-  std::vector<RecordDecl *> AwaitingFriendFunctions;
+  void resolveFriendFunctions(RecordDecl *R);
   /// Whether the code being checked is a friend of R.
   bool isFriendHere(const RecordDecl *R) const;
   /// The friend functions with that name defined in the classes of Args
@@ -723,10 +709,10 @@ private:
                         const RecordDecl *Naming) const;
   /// The same for the functions the compiler writes for the class that F
   /// is a member or base of, using a special member of F's class.
-  static bool isAccessibleFromOwner(const FieldDecl *F,
-                                    const FunctionDecl *Special);
-  static bool isAccessibleFromClass(const RecordDecl *R, bool IsBase,
-                                    const FunctionDecl *Special);
+  bool isAccessibleFromOwner(const FieldDecl *F,
+                             const FunctionDecl *Special) const;
+  bool isAccessibleFromClass(const RecordDecl *R, bool IsBase,
+                             const FunctionDecl *Special) const;
   /// The default constructor of the class of F, if the class F is in may
   /// not use it.
   const FunctionDecl *findBlockedDefault(const FieldDecl *F) const;
@@ -738,7 +724,7 @@ private:
   /// may be used here.
   bool checkEmptyInit(const RecordDecl *R, const Expr *E);
   /// Whether M declares C, or the template C is made from, its friend.
-  static bool isFriendClassOf(const RecordDecl *C, const RecordDecl *M);
+  bool isFriendClassOf(const RecordDecl *C, const RecordDecl *M) const;
   bool checkMemberAccess(const RecordDecl *R, const Decl *Member,
                          AccessSpecifier Access, llvm::SMLoc UseLoc,
                          const RecordDecl *Naming = nullptr,
@@ -994,11 +980,8 @@ private:
   FunctionDecl *instantiateFunction(const TemplateDecl *T,
                                     llvm::ArrayRef<TemplateArg> Args,
                                     llvm::SMLoc Loc);
-  /// Declares the constructors, member functions and special members of
-  /// an instantiated class.
-  void declareInstantiatedMembers(RecordDecl *R);
   /// Checks the default member initializers of the classes instantiated
-  /// so far. They wait until every function of the module is declared.
+  /// so far.
   void checkInstantiatedMemberInits();
   void checkInstantiatedMemberInits(RecordDecl *R);
   /// Checks the body of a function that comes from a template: a function
@@ -1006,6 +989,7 @@ private:
   /// class. Any module's Sema can do this: an instantiation is checked in
   /// the context of its template.
   void checkInstantiatedBody(FunctionDecl *F);
+  void workOutInstantiatedBody(FunctionDecl *F);
   /// Checks the bodies of the instantiated functions the program uses,
   /// and those that they use in turn, until none is left.
   void checkUsedInstantiations();
@@ -1171,13 +1155,12 @@ private:
   /// out once, in the module the alias is written in, the first time
   /// somebody asks. Null if it could not be, which has been reported.
   QualType resolveAlias(AliasDecl *A, llvm::SMLoc Loc);
+  void workOutAlias(AliasDecl *A);
   /// Works out the values of the names of an enum, once, the first time
   /// one is needed. A name may be given a value that uses the names
   /// before it, or another enum.
   void completeEnum(EnumDecl *E);
-  /// completeEnum where nothing asks for the values: before the functions
-  /// of the module are known, an enum whose values need them waits.
-  void completeEnumOrWait(EnumDecl *E);
+  void workOutEnumValues(EnumDecl *E);
   /// The part of it that does the work, in the scope it is called in.
   void computeEnumValues(EnumDecl *E);
   /// Looks at the type written after ':' of an enum.
@@ -1186,7 +1169,6 @@ private:
   /// File. What they are stored as and their values come later.
   void declareMemberEnums(RecordDecl *R, TranslationUnit *File);
   /// What the enums declared inside R are stored as.
-  void resolveMemberEnumTypes(RecordDecl *R);
   /// "Color::Red", or "Shape::N" and "Shape::make", a static member.
   QualType checkEnumerator(EnumeratorExpr *E, QualType Hint = {});
   QualType checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
@@ -1229,14 +1211,13 @@ private:
   /// What a member function of a class made from a template requires of
   /// the template arguments of its class: "void sort() requires
   /// Ordered<T>". One whose requirement does not hold cannot be called.
-  bool checkMemberConstraint(const FunctionDecl *F, std::string *Why,
-                             bool BeforeFunctions = false);
+  bool checkMemberConstraint(const FunctionDecl *F, std::string *Why);
   /// Takes out of R, a class made from a template, the special members
   /// whose requires clause does not hold: R is then a class that does
   /// not declare them, and gets the compiler's if it declares none.
   void dropUnsatisfiedSpecialMembers(RecordDecl *R);
   llvm::DenseSet<const Expr *> ReportedClauses;
-  /// Set by settleSpecialMembers when it has to refuse.
+  /// Set when a question about it has to be refused (reportCycle).
   const RecordDecl *AskedWhileSettling = nullptr;
   /// Before a type trait says how objects of R are copied or destroyed:
   /// makes sure that is settled. False, after an error, if it is being
@@ -1344,7 +1325,7 @@ private:
   // What can be computed while compiling, for now: integers, bool and char,
   // from literals, sizeof, alignof, the type traits and local constexpr
   // variables, with the built-in operators and conversions between these
-  // types. Calling functions waits for the KIR interpreter (spec §10).
+  // types. What calls functions runs in the KIR interpreter (spec §10).
 
   /// The value of a checked expression, converted the way the code around
   /// it uses it. Empty if it cannot be computed; NotConstant then names
@@ -1456,6 +1437,7 @@ private:
   /// ill-formed, or if its value is being worked out right now and so
   /// depends on itself; Loc is where it was asked for.
   bool checkGlobal(VarDecl *V, llvm::SMLoc Loc);
+  void workOutGlobal(VarDecl *V);
   /// The value of an expression, or of a variable written without one,
   /// for a constant of type T. Null if it is not something the compiler
   /// can work out.
@@ -1501,10 +1483,6 @@ private:
   }
   /// Whether only declarations are being checked (see checkModule).
   bool InterfaceOnly = false;
-  /// Whether the member functions of the module's classes have been
-  /// declared, so that those of a new instantiation can be as well.
-  bool MembersDeclared = false;
-  std::vector<RecordDecl *> AwaitingMembers;
   /// Fn as code written inside the class R, which may be null: it sees
   /// the names of R and, if R is made from a template, what the template
   /// parameters stand for.
@@ -1591,40 +1569,118 @@ private:
   /// After "undeclared name": if a class around the current one has a
   /// member of that name, says why it cannot be used here.
   void noteOuterMember(llvm::StringRef Name);
-  /// Classes made from templates before the functions of the module were
-  /// declared, whose aliases are resolved then.
-  std::vector<RecordDecl *> AwaitingAliases;
-  /// Whether every function of the module has been declared. A constraint
-  /// asks whether expressions are valid, which depends on the functions
-  /// there are, so none is checked before. The classes that were made
-  /// from a constrained template, or that specialize one, before that
-  /// point wait here, with the place that asked for them.
-  bool FunctionsDeclared = false;
 
-  /// "decltype(f())" in the type of a class member or in the signature
-  /// of a function that is not a template asks about the functions of
-  /// the module, which are not all known while those are worked out
-  /// (spec §2: in layers). So does a value that calls one: "Arr<N>"
-  /// where "constexpr int32_t N = f();", or an enum whose values call
-  /// one. Such a declaration waits: once every other function is
-  /// declared, it is resolved, and on the way whatever it asks about
-  /// that is waiting as well. A function is not visible in its own
-  /// signature, as in C++.
-  struct PendingDecl {
-    enum Kind : uint8_t { Field, Constructor, Method, Function, OutOfClass };
-    enum State : uint8_t { Waiting, Resolving, Done };
-    Kind TheKind;
-    State TheState = Waiting;
-    Decl *D;
-    RecordDecl *Record;
-    TranslationUnit *File;
+  //===--- Declarations, when something asks (SemaRequests.cpp) -----------===//
+  //
+  // Nothing at namespace scope depends on the order of declarations (spec
+  // §2). Once the names of the module are in their tables, what each
+  // declaration means is worked out the first time something asks.
+
+  /// Works out P of D with WorkOut, unless that is done. False if it is
+  /// being worked out right now, so that D depends on itself: an error at
+  /// Loc, if that is valid.
+  bool ask(Decl *D, Property P, llvm::function_ref<void()> WorkOut,
+           llvm::SMLoc Loc = {});
+  /// Reports that working out P of D leads back to it, at Loc. Of: the
+  /// function that parameter D belongs to.
+  void reportCycle(const Decl *D, Property P, llvm::SMLoc Loc,
+                   llvm::SMRange Range = {}, const FunctionDecl *Of = nullptr);
+  /// The functions for which that was reported.
+  llvm::SmallPtrSet<const Decl *, 4> ReportedCycles;
+  /// WorkOut as code of D, a class or a declaration at namespace scope of
+  /// the module being checked, or a class made from a template: where it
+  /// is written, whoever asks, and with none of what the code that asks
+  /// wants to know.
+  void whereWritten(const Decl *D, llvm::function_ref<void()> WorkOut);
+  /// The files that the functions, classes and templates of the module
+  /// are in.
+  llvm::DenseMap<const Decl *, TranslationUnit *> WrittenIn;
+
+  /// The functions of the module, the members defined outside their class
+  /// and the specializations, by name, from before their signatures and
+  /// arguments are known.
+  llvm::StringMap<llvm::SmallVector<FunctionDecl *, 2>> FunctionsByName;
+  llvm::StringMap<llvm::SmallVector<FunctionDecl *, 2>> DefinitionsByName;
+  llvm::StringMap<llvm::SmallVector<Decl *, 2>> SpecializationsByName;
+  /// Fills the tables of the module: every name is known after this, and
+  /// nothing about what it stands for.
+  void declareNames(ModuleDecl &M);
+
+  /// The signature of F: worked out where F is written, and F is entered
+  /// with the functions of that name, or checked against the others of
+  /// its class.
+  void askSignature(FunctionDecl *F);
+  /// The same, in the place F is written in.
+  void declareSignature(FunctionDecl *F);
+  /// Before the functions of Mod called Name are looked up, the member
+  /// functions and friends of R, or the definition of the member function
+  /// F that is written outside its class.
+  void askFunctions(const ModuleDecl *Mod, llvm::StringRef Name);
+  void askMethods(const RecordDecl *R, llvm::StringRef Name);
+  void askDefinition(const FunctionDecl *F);
+  /// The type of member F of R.
+  void askField(RecordDecl *R, FieldDecl *F);
+  void declareField(RecordDecl *R, FieldDecl *F);
+  /// The same before code that names F uses its type: the class may not be
+  /// complete, behind a pointer. False, after an error at Loc, if that type
+  /// is what the code is being checked for.
+  bool askNamedField(const FieldDecl *F, llvm::SMLoc Loc);
+  /// The classes R derives from, before a name is looked up in them.
+  void askBases(const RecordDecl *R);
+  /// The types of the data members and the signatures of the member
+  /// functions of R.
+  void askMembers(RecordDecl *R);
+  static void
+  forEachMemberFunction(const RecordDecl *R,
+                        llvm::function_ref<void(FunctionDecl *)> Fn);
+  /// Everything about the objects of R: its members, and how it is
+  /// copied, moved and destroyed (declareSpecialMembers).
+  void completeClass(const RecordDecl *R);
+  /// The default member initializers of R, before an object that uses them
+  /// is made.
+  void askDefaultMemberInits(const RecordDecl *R);
+  /// A member whose type is not known yet, of R or of a class it holds.
+  const FieldDecl *findUnknownField(const RecordDecl *R) const;
+  /// Before an expression of type R (or pointing to one) is used: R is
+  /// complete. False, after an error, if R is being completed and the
+  /// members it needs are not known yet. Asks: the type trait that wants
+  /// to know, if it is one.
+  bool requireComplete(QualType Ty, const Expr *E, llvm::StringRef Asks = {});
+  /// Before a class is made from a template called Name: those written out
+  /// for some arguments. The class must not be made if one of them is for
+  /// the same, whichever of the two comes first in the source.
+  void askSpecializations(llvm::StringRef Name);
+  void askSpecialization(Decl *D);
+  /// The one askSpecialization is at.
+  const Decl *SpecializationAsked = nullptr;
+  /// Before it is checked whether something may use what is private in R.
+  void askFriendClasses(const RecordDecl *R) const;
+  void askFriendFunctions(const RecordDecl *R) const;
+  /// The type enum E is stored as. False if that depends on itself.
+  bool askUnderlyingType(EnumDecl *E, llvm::SMLoc Loc);
+
+  /// Whether the module has been asked about every class and signature. A
+  /// class made from a template before that may be named in the middle of
+  /// what it needs: "box<Node>* next;" in Node. Only its data members are
+  /// looked at then, as in C++, where naming a class does not instantiate
+  /// it. The rest is done when something asks, or at the end
+  /// (finishEarlyClasses), and so is the check of its constraint and that
+  /// of a specialization.
+  bool Declared = false;
+  struct EarlyClass {
+    RecordDecl *R;
+    /// What first named it.
+    llvm::SMLoc Loc;
+    /// Only a member alias names it (NamedByMemberAlias).
+    bool OnlyNamed;
+    bool CheckConstraint;
   };
-  std::vector<PendingDecl> Pending;
+  std::vector<EarlyClass> EarlyClasses;
+  void finishEarlyClasses();
+  void finishClass(const EarlyClass &E);
+
   /// Whether E is DecltypeOperand, parentheses aside, and a call.
   bool isDecltypeCall(const Expr *E) const;
-  /// Set when a declaration that may wait (CanWait) does: an answer to
-  /// whoever asked for it.
-  bool Waited = false;
   /// Whether the code being checked only runs while compiling.
   bool onlyWhileCompiling() const {
     return CompileTimeOnly ||
@@ -1788,71 +1844,15 @@ private:
   void noteImmediate(const FunctionDecl *F);
   /// "consteval 'sq'", "'tw', an immediate function,".
   std::string describeImmediate(const FunctionDecl *F);
-  /// Whether a value being checked has to wait for the functions of the
-  /// module: they are not all declared yet, and the value is checked
-  /// for this module. Sets Waited if what needs the value can wait, and
-  /// is then true.
-  bool waitForFunctions();
-  /// Before a call or the construction of a class E in a value: true if
-  /// the functions of the module are not known yet, so that E cannot be
-  /// checked now; then what needs the value waits, or this is an error.
-  bool stopBeforeFunctions(const Expr *E);
-  /// Runs Fn, which works out D, a constant or an enum of the module
-  /// Home named at Loc. Where nothing can wait and the functions are not
-  /// all known, false if D needs them: What says so at Loc.
-  bool valueUsableHere(const Decl *D, const std::string &What,
-                       const ModuleDecl *Home, llvm::SMLoc Loc,
-                       llvm::SMRange Range, llvm::function_ref<void()> Fn);
-  /// Whether the functions of the module are not all declared yet while
-  /// a value of this module is checked.
-  bool beforeFunctions() const {
-    return CheckingValue && !FunctionsDeclared && CurModule == CheckedModule;
-  }
-  /// The classes whose waiting members are being resolved.
-  llvm::SmallPtrSet<const RecordDecl *, 4> CompletingClasses;
-  /// Classes whose special members wait for the type of a member.
-  std::vector<RecordDecl *> WaitingSpecialMembers;
-  /// Functions of the module whose signature waited and could not be
-  /// worked out: that has been reported, not what uses them.
-  llvm::StringSet<> FailedPending;
-  /// Runs Fn, letting decltype wait. True if it did: what Fn worked out
-  /// is then not valid, and nothing was reported.
-  bool deferring(llvm::function_ref<void()> Fn);
-  /// resolveSignature, or false and F waits.
-  bool resolveSignatureOrDefer(FunctionDecl *F, PendingDecl::Kind K,
-                               RecordDecl *R);
-  void addPending(PendingDecl::Kind K, Decl *D, RecordDecl *R);
-  void resolvePending(size_t I);
-  /// Resolves what waits of the class: the types of its members, then
-  /// its constructors and member functions; then declares its special
-  /// members.
-  void completeClass(const RecordDecl *R);
-  bool hasPending(const RecordDecl *R) const;
-  /// Whether the special members of R depend on the type of a member
-  /// that waits, of R or of a class it holds.
-  bool waitsForMembers(const RecordDecl *R) const;
-  /// The functions of the module with this name, and the member
-  /// functions of R, that wait.
-  void resolvePendingFunctions(llvm::StringRef Name);
-  void resolvePendingMethods(const RecordDecl *R, llvm::StringRef Name);
-  /// Before an expression of type R (or pointing to one) is used: R is
-  /// complete. False, after an error, if R is being completed and the
-  /// members it needs are not known yet.
-  bool requireComplete(QualType Ty, const Expr *E);
-  /// Everything that waits, in the order it was written.
-  void resolveAllPending();
   /// The module checkModule was given; templates of other modules are
   /// instantiated with CurModule set to theirs.
   const ModuleDecl *CheckedModule = nullptr;
-  std::vector<std::pair<RecordDecl *, llvm::SMLoc>> AwaitingConstraint;
   /// Reports that the arguments of the class R, an instantiation or a
   /// specialization, do not satisfy the constraint of its template.
   /// False if they do not.
   bool checkClassConstraint(const TemplateDecl *T,
                             llvm::ArrayRef<TemplateArg> Args, llvm::SMLoc Loc,
                             bool IsSpecialization);
-  /// Reports a constraint that is asked about too early. False if so.
-  bool constraintsUsable(llvm::SMLoc Loc, llvm::SMRange Range);
   /// The classes markDestroyUsed has dealt with.
   llvm::DenseSet<const RecordDecl *> DestroyMarked;
   /// What findBlockedDestructor found, for classes that are complete.

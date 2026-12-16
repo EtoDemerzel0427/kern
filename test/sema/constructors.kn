@@ -1,6 +1,6 @@
 // Errors in constructors and destructors: declarations, member initializer
 // lists, choosing a constructor, and objects that cannot be copied. Sema
-// checks a file in layers, so the diagnostics are matched in any order.
+// goes over a file several times, so the diagnostics are matched in any order.
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 struct Res {

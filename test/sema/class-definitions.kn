@@ -1,6 +1,7 @@
-// Errors in class definitions. Sema checks a file in layers (all member
-// types, then cycles, then default values), so the diagnostics do not come
-// in source order and are matched in any order.
+// Errors in class definitions. Sema asks about every declaration one
+// question at a time (all member types, then cycles, then default values),
+// so the diagnostics do not come in source order and are matched in any
+// order.
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 struct Point { int32_t x; int32_t y = 0; };

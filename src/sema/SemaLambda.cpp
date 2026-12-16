@@ -70,7 +70,7 @@ bool Sema::hasThisOf(const RecordDecl *R) const {
 
 llvm::SmallVector<FunctionDecl *, 2>
 Sema::staticMethods(const RecordDecl *R, llvm::StringRef Name) {
-  const_cast<Sema *>(this)->resolvePendingMethods(R, Name);
+  askMethods(R, Name);
   llvm::SmallVector<FunctionDecl *, 2> Found;
   for (FunctionDecl *M : R->getMethods())
     if (M->getName() == Name && M->isStatic())
@@ -167,6 +167,8 @@ QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
   // A member named on its own inside a member function means
   // "this->member". In a const member function *this is const, and so
   // are its members, except the 'mutable' ones.
+  if (!askNamedField(F, Loc))
+    return {};
   QualType Ty = F->getType();
   if (Ty && Ty->isReference()) // the object it is bound to, as it is
     return Ty->getReferent();
@@ -336,7 +338,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     } else {
       if (Type->isRecord()) {
         const RecordDecl *R = Type->getRecordDecl();
-        declareSpecialMembers(const_cast<RecordDecl *>(R));
+        completeClass(R);
         if (!R->getCopyConstructor()) {
           error(Range.Start,
                 "'" + Name + "' is captured by copy, and an object of type '" +
@@ -432,7 +434,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         // A copy of the object, made like any other.
         QualType T = Object.withoutConst();
         const RecordDecl *R = T->getRecordDecl();
-        declareSpecialMembers(const_cast<RecordDecl *>(R));
+        completeClass(R);
         if (!R->getCopyConstructor()) {
           error(Loc, "'*this' is a copy of the object, and an object of type '" +
                          toString(T) + "' cannot be copied",
@@ -818,6 +820,16 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     }
     R->setFieldPacks(Ctx.copyArray<PackDecl *>(FieldPacks));
   }
+  // What is known of it is all there is.
+  R->setKnown(Property::Members);
+  R->setKnown(Property::Usings);
+  for (FieldDecl *F : Fields)
+    F->setKnown(Property::Type);
+  for (FunctionDecl *M : Methods)
+    M->setKnown(Property::Type);
+  R->setKnown(Property::Value);
+  R->setKnown(Property::FriendClasses);
+  R->setKnown(Property::FriendFunctions);
   declareSpecialMembers(R);
   // A closure type that captures something cannot be assigned, as in C++.
   if (!Fields.empty()) {

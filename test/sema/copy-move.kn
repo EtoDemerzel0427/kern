@@ -1,6 +1,6 @@
 // Copying and moving (spec §5.4): rvalue references, std::move, and which
 // classes can be copied or moved at all. A class that declares any special
-// member gets only the ones it declares. Sema checks a file in layers, so
+// member gets only the ones it declares. Sema goes over a file several times, so
 // the diagnostics are matched in any order.
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
 

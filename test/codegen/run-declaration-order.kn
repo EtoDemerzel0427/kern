@@ -1,0 +1,96 @@
+// What a declaration needs is worked out when it is needed, wherever it
+// is written (spec §2): values that run code decide types, specializations,
+// how enums are stored, and what is inherited.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+import std;
+
+// The arguments of a specialization, by a call, a constant, an enum.
+template <int32_t K> struct Sp { int32_t v = 0; };
+template <> struct Sp<three()> { int32_t v = 33; };
+constexpr int32_t M = three() + 1;
+template <> struct Sp<M> { int32_t v = 44; };
+enum class E { X = three() + 2 };
+template <> struct Sp<int32_t(E::X)> { int32_t v = 55; };
+constexpr int32_t three() { return 3; }
+uint8_t small() { return 1; }
+enum class Stored : decltype(small()) { A = 200 };
+
+// A concept that asks about a function, where the answer picks a class.
+template <typename T> concept HasF = requires(T t) { f(t); };
+struct S { int32_t x = 0; };
+template <HasF T> constexpr int32_t h(T t) { return 7; }
+constexpr int32_t f(S s) { return s.x; }
+template <> struct Sp<h(S{})> { int32_t v = 77; };
+template <bool B> struct Flag { int32_t v = 1; };
+template <> struct Flag<HasF<S>> { int32_t v = 2; };
+
+// Default values of members, a friend that reads a private member, and a
+// member function defined outside its class, all run for an enum that the
+// type of a member needs.
+struct P {
+  int32_t x = 3;
+  int32_t y = twice(4);
+  static constexpr int32_t twice(int32_t n) { return n * 2; }
+};
+constexpr int32_t sum() { P p; return p.x + p.y; }
+struct Secret {
+  constexpr Secret(int32_t a) : p{a} {}
+  friend constexpr int32_t get(const Secret& s);
+private:
+  int32_t p;
+};
+constexpr int32_t get(const Secret& s) { return s.p; }
+struct Outside { static constexpr int32_t g(); };
+constexpr int32_t Outside::g() { return 9; }
+struct Base { using T = int32_t; int32_t k = 3; };
+struct Derived : Base { T x = 4; decltype(k) y = 5; Derived* next = nullptr; };
+constexpr int32_t chain() {
+  Derived d{};
+  Derived e{};
+  e.next = &d;
+  return e.next->y + e.x + e.next->k;
+}
+enum class Early { A = sum(), B = get(Secret{7}), C = Outside::g(), D = chain() };
+template <int32_t N> struct Arr { int32_t v = N; };
+struct Holder {
+  Arr<int32_t(Early::A)> a;
+  Arr<int32_t(Early::B)> b;
+  Arr<int32_t(Early::C)> c;
+  Arr<int32_t(Early::D)> d;
+};
+
+// What overrides what, when a signature asks about a function.
+int64_t wide() { return 1; }
+struct Shape { virtual ~Shape() = default; virtual decltype(wide()) id() const { return 1; } };
+struct Round : Shape { int64_t id() const override { return 2; } };
+
+// A library container of the class being defined, run early.
+template <typename T> struct Tree {
+  T v{};
+  std::vector<Tree<T>> kids;
+  constexpr size_t count() const {
+    size_t n = 1;
+    for (const Tree& k : kids) { n += k.count(); }
+    return n;
+  }
+};
+constexpr size_t nodes() {
+  Tree<int32_t> t{};
+  t.kids.push_back(Tree<int32_t>{});
+  return t.count();
+}
+struct Use { std::array<char, nodes()> room{}; };
+
+int32_t main() {
+  // CHECK: 33 44 55 77 0 1 2
+  std::println("{} {} {} {} {} {} {}", Sp<3>{}.v, Sp<4>{}.v, Sp<5>{}.v, Sp<7>{}.v,
+               Sp<6>{}.v, sizeof(Stored), Flag<true>{}.v);
+  Holder o{};
+  // CHECK-NEXT: 11 7 9 12
+  std::println("{} {} {} {}", o.a.v, o.b.v, o.c.v, o.d.v);
+  Round d{};
+  const Shape& s = d;
+  // CHECK-NEXT: 2 2
+  std::println("{} {}", s.id(), sizeof(Use));
+  return 0;
+}

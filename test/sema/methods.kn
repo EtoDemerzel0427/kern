@@ -1,5 +1,5 @@
 // Errors in member functions: declarations, definitions outside the class,
-// const, access. Sema checks a file in layers, so the diagnostics are matched
+// const, access. Sema goes over a file several times, so the diagnostics are matched
 // in any order.
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
 

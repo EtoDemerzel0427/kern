@@ -82,7 +82,7 @@ void picks() {
 }
 
 // A class template: checked where the class is first asked for, which can
-// be before the functions of the module are known.
+// be before anything asked about its functions.
 template <typename K> requires Both<K>
 struct Slot { K key; };
 struct Table { Slot<Opaque> first; };
@@ -123,14 +123,6 @@ void misuse() {
     bool s = requires(Point q) { { q.x } -> std::derived_from<Point>; };
     // CHECK-DAG: :[[@LINE-1]]:45: error: after '->' the compiler knows 'std::same_as<T>' and 'std::convertible_to<T>' from the standard library
 }
-
-// Whether a constraint holds depends on the functions of the module. In
-// the type of a member it waits until they are declared, like a call;
-// the arguments of a specialization are worked out before that.
-template <bool B> struct Flag { bool b = B; };
-struct Early { Flag<Small<Point>> s; };
-template <> struct Flag<SmallField<Point>> { int32_t n = 0; };
-// CHECK-DAG: :[[@LINE-1]]:25: error: a constraint cannot be asked about here: whether it holds depends on the functions of the module, which are not all declared yet where this is worked out (spec §2)
 
 // The shorter ways to write a requires-clause report like one.
 template <Equal T> bool equal(const T& a, const T& b) { return a == b; }

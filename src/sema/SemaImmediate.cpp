@@ -568,11 +568,9 @@ void Sema::useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
 void Sema::useMemberDefaults(const RecordDecl *R, llvm::SMLoc Loc, bool Fresh,
                              const FunctionDecl *Ctor,
                              llvm::ArrayRef<bool> Given) {
-  // Those of a class made from a template are checked once it is
-  // complete, usually after the code that first names it: that has to be
-  // now, to know what they compute.
-  if (R->isInstantiated() && !R->isLateChecked() && !hasPending(R))
-    checkInstantiatedMemberInits(const_cast<RecordDecl *>(R));
+  // They are checked once the class is complete, usually after the code
+  // that first names it: that has to be now, to know what they compute.
+  askDefaultMemberInits(R);
   if (!R->getBodyInfo())
     return;
   const RecordDecl *Implicit = Fresh && !Ctor ? R : nullptr;

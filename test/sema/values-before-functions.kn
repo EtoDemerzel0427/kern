@@ -1,12 +1,14 @@
-// Values that call functions, needed before the functions of the module
-// are declared (spec §2): in the type of a member or in a signature they
-// wait; what depends on itself that way is an error, and so is such a
-// value in the arguments of a specialization, which cannot wait. Each
-// part is a program of its own: after an error no code is run.
+// Values that call functions, needed to work out types, signatures and
+// other values (spec §2). The order of the declarations does not matter;
+// what depends on itself is an error. Each part is a program of its own:
+// after an error no code is run. What works is in
+// codegen/run-declaration-order.kn.
 // RUN: rm -rf %t && split-file --leading-lines %s %t
 // RUN: not %kernc %t/check.kn 2>&1 | FileCheck %s --check-prefix=CHECKED
 // RUN: not %kernc %t/order.kn 2>&1 | FileCheck %s --check-prefix=ORDER
 // RUN: not %kernc %t/self.kn 2>&1 | FileCheck %s --check-prefix=SELF
+// RUN: not %kernc %t/classes.kn 2>&1 | FileCheck %s --check-prefix=CLASSES --implicit-check-not=error:
+// RUN: not %kernc %t/runs-itself.kn 2>&1 | FileCheck %s --check-prefix=RUNS
 // RUN: not %kernc %t/own-type.kn 2>&1 | FileCheck %s --check-prefix=OWN
 
 //--- check.kn
@@ -23,25 +25,7 @@ constexpr int32_t size(Arr<N> a) { return 3; }
 constexpr int32_t N = size(Arr<3>{});
 // CHECKED-DAG: check.kn:[[@LINE-1]]:23: error: the signature of 'size' depends on itself: a 'decltype' or a value in it needs 'size', directly or through another function
 
-// The arguments of a specialization are worked out before the functions.
-template <int32_t K> struct Sp { int32_t v = 0; };
-constexpr int32_t three() { return 3; }
-constexpr int32_t M = three();
-enum class E { X = three() };
-template <> struct Sp<M> { int32_t w = 1; };
-// CHECKED-DAG: check.kn:[[@LINE-1]]:23: error: 'M' cannot be used here: its value calls a function of the module, and this is worked out before those are all declared, as the arguments of a specialization are (spec §2)
-// CHECKED-DAG: check.kn:[[@LINE-4]]:19: note: 'M' is declared here
-template <> struct Sp<int32_t(E::X) + 1> { int32_t w = 2; };
-// CHECKED-DAG: check.kn:[[@LINE-1]]:31: error: 'E::X' cannot be used here: the values of 'E' call a function of the module, and this is worked out before those are all declared, as the arguments of a specialization are (spec §2)
-// CHECKED-DAG: check.kn:[[@LINE-6]]:12: note: 'E' is declared here
-template <> struct Sp<three() + 2> { int32_t w = 3; };
-// CHECKED-DAG: check.kn:[[@LINE-1]]:23: error: the functions of the module cannot be used here: this value is worked out before they are all declared, as the arguments of a specialization are (spec §2)
-// Without a call they can be used.
-constexpr int32_t Plain = 4;
-enum class F { Y = Plain + 1 };
-template <> struct Sp<Plain + int32_t(F::Y)> { int32_t w = 4; };
-
-// A mistake in a value that waited is reported once.
+// A mistake in a value needed several times is reported once.
 enum class Und { A = nosuch(1) + 1 };
 struct UseUnd { Arr<int32_t(Und::A)> a; };
 int32_t useUnd(Arr<int32_t(Und::A)> a) { return 0; }
@@ -64,6 +48,31 @@ struct Self {
 };
 // SELF: self.kn:[[@LINE-4]]:49: error: 'sizeof' asks about 'Self' while the types of its members are being worked out: the type of 'a' depends on it
 // SELF: self.kn:[[@LINE-3]]:27: note: 'a' is declared here
+
+//--- classes.kn
+// How a type is stored, and what a class holds, can depend on itself too.
+enum class Stored : decltype(Stored::A) { A };
+// CLASSES-DAG: classes.kn:[[@LINE-1]]:30: error: the type that 'Stored' is stored as depends on itself
+template <size_t N> struct Room { int32_t v = 0; };
+struct Inner { Room<sizeof(Outer)> x; };
+struct Outer { Inner b; };
+// CLASSES-DAG: classes.kn:[[@LINE-2]]:21: error: 'sizeof' asks about 'Outer' while the types of its members are being worked out: the type of 'x' depends on it
+template <typename T> struct List { T v; List<T> next; };
+List<int32_t> head() { return List<int32_t>{}; }
+// CLASSES-DAG: classes.kn:[[@LINE-2]]:50: error: member 'next' makes 'List' contain itself, so it would have infinite size
+// Which of these overrides what depends on the signature of 'of'.
+struct Shape {
+  virtual int32_t of(Room<sizeof(Shape)> r) { return 1; }
+};
+// CLASSES-DAG: classes.kn:[[@LINE-2]]:27: error: the signature of 'of' depends on itself
+
+//--- runs-itself.kn
+// The default value of a member runs the code it is needed for.
+template <int32_t K> struct Arr { int32_t v = K; };
+struct S { int32_t a = size(); };
+constexpr int32_t size() { S s{}; return s.a; }
+struct H { Arr<size()> arr; };
+// RUNS: runs-itself.kn:[[@LINE-1]]:16: error: a template argument has to be a constant, and computing it calls functions more than 512 deep
 
 //--- own-type.kn
 template <int32_t K> struct Arr { int32_t v = K; };

@@ -632,10 +632,8 @@ QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner,
     Ty = {};
   }
   // The values are needed to tell the arguments apart and to print them.
-  // Ones that wait for the functions of the module are worked out by
-  // then: the arguments are worked out after the values they name.
   if (Ty && Ty->isEnum())
-    completeEnumOrWait(const_cast<EnumDecl *>(Ty->getEnumDecl()));
+    completeEnum(const_cast<EnumDecl *>(Ty->getEnumDecl()));
   ValueParamTypes[&P] = Ty;
   return Ty;
 }
@@ -820,7 +818,6 @@ std::optional<uint64_t> Sema::checkValueArg(Expr *E, QualType ParamTy) {
   if (!Body || !Body->contains(E))
     Body = &Own;
   std::optional<uint64_t> Result;
-  llvm::SaveAndRestore<unsigned> Value(CheckingValue, CheckingValue + 1);
   llvm::SaveAndRestore<unsigned> Compiling(CompileTimeOnly, CompileTimeOnly + 1);
   if (checkExpr(E, ParamTy))
     if (Expr *Converted = convertTo(E, ParamTy, ConversionSite::Argument))
@@ -852,8 +849,8 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
         R = cast<RecordDecl>(I.D);
   };
   Find();
-  if (!R && !PendingSpecializations.empty()) {
-    declarePendingSpecializations(T->getName());
+  if (!R && !Declared) {
+    askSpecializations(T->getName());
     Find();
   }
   // Not written out for these arguments: it is made from the partial
@@ -868,8 +865,13 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
   // What the check of the constraint looks up belongs to the class that
   // is made: it is checked once, and every module that uses the class
   // depends on how the check came out.
+  // One that is named in the middle of a declaration may be about the class
+  // being declared, "set<Node>* children;": it is checked later, unless
+  // the question is whether naming the class is valid.
   UseSet ConstraintUses;
-  if (!R && T->getRequiresClause() && FunctionsDeclared) {
+  bool CheckLater = !Declared && !Trap && T->getModule() &&
+                    T->getRequiresClause();
+  if (!R && T->getRequiresClause() && !CheckLater) {
     llvm::SaveAndRestore<UseSet *> Uses(CurUses,
                                         Deps ? &ConstraintUses : nullptr);
     if (!checkClassConstraint(T, Args, Loc, /*IsSpecialization=*/false))
@@ -909,8 +911,6 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     // Entered before its members are looked at: they may name the class
     // itself, as in "vector<T>* next".
     Ctx.addInstantiation(T, Args, R, Loc);
-    if (T->getRequiresClause() && !FunctionsDeclared)
-      AwaitingConstraint.push_back({R, Loc});
     if (Deps) {
       UseSet &Own = Deps->of(R);
       for (const UseSet::Name &N : ConstraintUses.Names)
@@ -923,31 +923,21 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     // be an object of one, as in C++, where they are complete by then.
     forEachClassInside(R, [&](RecordDecl *C) {
       InstantiationScope Scope(*this, C);
-      resolveFriendClasses(C);
-      resolveMemberEnumTypes(C);
+      ask(C, Property::FriendClasses, [&] { resolveFriendClasses(C); });
+      for (EnumDecl *E : C->getEnums())
+        ask(E, Property::Type, [&] { resolveUnderlyingType(E); });
       checkRecordFields(C);
-      resolveUsings(C);
+      ask(C, Property::Usings, [&] { resolveUsings(C); });
       declareMemberTemplates(C, From->getFile());
     });
     noteInstantiation(R, ErrorsBefore);
-    // Its aliases, as C++ makes them with the class: a mistake in one is
-    // reported for these arguments. One may ask decltype about the
-    // functions of the module, so they wait for those. A class only named
-    // by a member alias is not made in C++: its aliases are resolved when
-    // they are used.
-    if (OnlyNamed)
-      ;
-    else if (FunctionsDeclared || T->getModule() != CheckedModule)
-      forEachClassInside(R, [&](RecordDecl *C) {
-        for (AliasDecl *A : C->getAliases())
-          resolveAlias(A, Loc);
-      });
-    else
-      AwaitingAliases.push_back(R);
-    if (MembersDeclared)
-      declareInstantiatedMembers(R);
-    else
-      AwaitingMembers.push_back(R);
+    EarlyClass Rest{R, Loc, OnlyNamed, CheckLater};
+    if (Declared) {
+      forEachClassInside(R, [&](RecordDecl *C) { completeClass(C); });
+      finishClass(Rest);
+    } else {
+      EarlyClasses.push_back(Rest);
+    }
   }
   noteInstance(R);
   return R->getType();
@@ -1029,8 +1019,6 @@ bool Sema::choosePartialSpecialization(const TemplateDecl *T,
     // One whose requires clause does not hold is not for these arguments
     // (spec §8.7).
     if (PS->getRequiresClause()) {
-      if (!constraintsUsable(Loc, {}))
-        return false;
       if (!checkTemplateConstraint(PS, F.Args, nullptr))
         continue;
     }
@@ -1308,30 +1296,6 @@ void Sema::declarePartialSpecialization(TemplateDecl *PS) {
   CurModule->PartialSpecializations.push_back(PS);
 }
 
-void Sema::declarePendingSpecializations(llvm::StringRef Name) {
-  std::vector<std::pair<RecordDecl *, TranslationUnit *>> Now;
-  llvm::erase_if(PendingSpecializations, [&](const auto &P) {
-    if (P.first->getName() != Name)
-      return false;
-    Now.push_back(P);
-    return true;
-  });
-  if (Now.empty())
-    return;
-  // The class may be asked for in the middle of an instantiation; the
-  // specializations are declared the way they are at the top of their
-  // module.
-  const ModuleDecl *Mod = Now.front().first->getModule();
-  ContextSwitch Switch(*this);
-  CurModule = const_cast<ModuleDecl *>(Mod);
-  CurUses = Deps ? &Deps->of(Mod) : nullptr;
-  Scopes.resize(1);
-  for (auto [R, File] : Now) {
-    CurFile = File;
-    declareSpecialization(R);
-  }
-}
-
 /// The name of a class, class template or enum of module M that T is
 /// made of (forEachUserTypeIn). Empty if there is none.
 static llvm::StringRef findUserTypeOf(QualType T, const ModuleDecl *M) {
@@ -1433,10 +1397,11 @@ void Sema::declareSpecialization(RecordDecl *R) {
   R->setExported(T->isExported());
   R->setSpecOwner(Owner);
   Ctx.addSpecialization(T, Args, R);
-  // A specialization is for arguments the template accepts. Whether it
-  // is can only be told when the functions of the module are known.
+  // A specialization is for arguments the template accepts, which may
+  // depend on the class being declared.
   if (T->getRequiresClause())
-    AwaitingConstraint.push_back({R, R->getNameLoc()});
+    EarlyClasses.push_back({R, R->getNameLoc(), /*OnlyNamed=*/false,
+                            /*CheckConstraint=*/true});
   CurModule->Specializations.push_back(R);
 }
 
@@ -1464,24 +1429,6 @@ void Sema::forEachClassInside(RecordDecl *R,
   for (RecordDecl *N : R->getNested())
     forEachClassInside(N, Fn);
   Fn(R);
-}
-
-void Sema::declareInstantiatedMembers(RecordDecl *R) {
-  unsigned ErrorsBefore = Diags.getNumErrors();
-  forEachClassInside(R, [&](RecordDecl *C) {
-    InstantiationScope Scope(*this, C);
-    declareConstructors(C);
-    for (FunctionDecl *Method : C->getMethods())
-      declareMethod(C, Method);
-    for (FunctionDecl *Friend : C->getFriends())
-      declareMethod(C, Friend);
-    if (FunctionsDeclared || C->getModule() != CheckedModule)
-      resolveFriendFunctions(C);
-    else
-      AwaitingFriendFunctions.push_back(C);
-    declareSpecialMembers(C);
-  });
-  noteInstantiation(R, ErrorsBefore);
 }
 
 FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
@@ -1552,32 +1499,19 @@ void Sema::checkInstantiatedMemberInits() {
 }
 
 void Sema::checkInstantiatedMemberInits(RecordDecl *R) {
-  // Members whose types wait for the functions of the module: checked
-  // once they are known. A value that runs code can get here first.
-  if (R->isLateChecked() || hasPending(R))
-    return;
-  R->setLateChecked();
-  unsigned ErrorsBefore = Diags.getNumErrors();
-  {
-    InstantiationScope Scope(*this, R);
-    checkDefaultMemberInits(R);
-  }
-  noteInstantiation(R->getInstantiation(), ErrorsBefore);
+  askDefaultMemberInits(R);
   for (RecordDecl *N : R->getNested())
-    checkInstantiatedMemberInits(N);
+    askDefaultMemberInits(N);
 }
 
 void Sema::checkInstantiatedBody(FunctionDecl *F) {
   // Checking the template's code moves UseLoc; what is used next by the
   // code that asked for this is used where that code is.
   llvm::SaveAndRestore<llvm::SMLoc> KeepUse(UseLoc);
-  if (F->isLateChecked())
-    return;
-  if (needsNewStack()) {
-    onNewStack([&] { checkInstantiatedBody(F); });
-    return;
-  }
-  F->setLateChecked();
+  ask(F, Property::Body, [&] { workOutInstantiatedBody(F); });
+}
+
+void Sema::workOutInstantiatedBody(FunctionDecl *F) {
   // An instance's code is made by the module that uses it, also when it
   // is first used inside a body checked only for its return type (one of
   // another module, or of this one asked for by a constraint): that is
@@ -1778,19 +1712,17 @@ bool Sema::checkDefaultArg(const FunctionDecl *F, ParamDecl *P,
                            llvm::SMLoc Loc) {
   if (P->getBodyInfo())
     return true;
-  if (P->isLateChecked())
-    return false; // reported when it was checked
-  if (P->isCheckingDefault()) {
-    // "void f(int32_t n = f())": the call needs the value being worked out.
-    error(Loc,
-          "the default argument of parameter '" + P->getName() + "' of '" +
-              F->getName() + "' is needed to work out itself");
-    note(P->getDefaultArg()->getLoc(), "the default argument is here");
-    return false;
-  }
   if (!P->getType())
     return false;
-  P->setCheckingDefault(true);
+  if (P->isAsked(Property::Value)) {
+    reportCycle(P, Property::Value, Loc, {}, F);
+    return false;
+  }
+  ask(P, Property::Value, [&] { workOutDefaultArg(F, P); });
+  return P->getBodyInfo();
+}
+
+void Sema::workOutDefaultArg(const FunctionDecl *F, ParamDecl *P) {
   BodyInfo *Info = Ctx.createBodyInfo(P->getFirstExpr(), P->getNumExprs());
   bool Valid = false;
   bool PerUse = false;
@@ -1807,13 +1739,10 @@ bool Sema::checkDefaultArg(const FunctionDecl *F, ParamDecl *P,
     Valid = Checked && Diags.getNumErrors() == Before;
     PerUse = Defer.found();
   });
-  P->setCheckingDefault(false);
-  P->setLateChecked();
   if (PerUse)
     P->setComputedPerUse();
   if (Valid)
     P->setBodyInfo(Info);
-  return Valid;
 }
 
 void Sema::markDefaultInitUsed(const RecordDecl *R, llvm::SMLoc Loc,
@@ -4146,24 +4075,6 @@ bool Sema::resolveConceptArgs(const ConceptDecl *C,
       Written, Range, Args);
 }
 
-bool Sema::constraintsUsable(llvm::SMLoc Loc, llvm::SMRange Range) {
-  if (FunctionsDeclared)
-    return true;
-  // In the type of a member or a signature, which can wait, it does:
-  // a value that asks, or a partial specialization with a requires
-  // clause chosen for a class named there.
-  if (CanWait) {
-    Waited = true;
-    return false;
-  }
-  error(Loc,
-        "a constraint cannot be asked about here: whether it holds depends "
-        "on the functions of the module, which are not all declared yet "
-        "where this is worked out (spec §2)",
-        Range);
-  return false;
-}
-
 bool Sema::checkClassConstraint(const TemplateDecl *T,
                                 llvm::ArrayRef<TemplateArg> Args,
                                 llvm::SMLoc Loc, bool IsSpecialization) {
@@ -4234,7 +4145,7 @@ void Sema::dropUnsatisfiedSpecialMembers(RecordDecl *R) {
       continue;
     }
     AskedWhileSettling = nullptr;
-    bool Holds = checkMemberConstraint(F, nullptr, /*BeforeFunctions=*/true);
+    bool Holds = checkMemberConstraint(F, nullptr);
     // Errors inside a constraint only make it false; this one must not
     // be lost, or the class would quietly be something else.
     if (AskedWhileSettling) {
@@ -4251,32 +4162,11 @@ void Sema::dropUnsatisfiedSpecialMembers(RecordDecl *R) {
   }
 }
 
-bool Sema::settleSpecialMembers(const RecordDecl *R, const Expr *E) {
-  if (R->areSpecialMembersBeingDeclared()) {
-    AskedWhileSettling = R;
-    error(E->getLoc(),
-          "how objects of '" + toString(R->getType()) + "' are copied and "
-          "destroyed is asked here while it is being worked out: the "
-          "answer would depend on itself",
-          E->getRange());
-    return false;
-  }
-  if (MembersDeclared)
-    declareSpecialMembers(const_cast<RecordDecl *>(R));
-  return true;
-}
-
-bool Sema::checkMemberConstraint(const FunctionDecl *F, std::string *Why,
-                                 bool BeforeFunctions) {
+bool Sema::checkMemberConstraint(const FunctionDecl *F, std::string *Why) {
   if (!F->getRequiresClause())
     return true;
   const RecordDecl *R = F->getParent();
   const TemplateDecl *T = R->getPatternTemplate();
-  if (!BeforeFunctions && !constraintsUsable(F->getNameLoc(), {})) {
-    if (Why)
-      *Why = "it cannot be checked here";
-    return false;
-  }
   ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
                         R->getPatternArgs(), F->getNameLoc());
   CurRecord = R;
@@ -4297,11 +4187,6 @@ bool Sema::checkTemplateConstraint(const TemplateDecl *T,
                                    std::string *Why) {
   if (!T->getRequiresClause())
     return true;
-  if (!constraintsUsable(T->getNameLoc(), {})) {
-    if (Why)
-      *Why = "it cannot be checked here";
-    return false;
-  }
   ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
                         Args, T->getNameLoc());
   bindOuterClass(T->getOuterClass());
@@ -4637,8 +4522,6 @@ bool Sema::checkRequirements(RequiresExpr *E, std::string *Why) {
 }
 
 QualType Sema::checkRequiresExpr(RequiresExpr *E) {
-  if (!constraintsUsable(E->getLoc(), E->getRange()))
-    return {};
   bool Holds = checkRequirements(E, nullptr);
   setType(E, Ctx.getBoolType());
   setValue(E, Holds);
@@ -4655,8 +4538,7 @@ QualType Sema::checkConceptId(DeclRefExpr *E, const ConceptDecl *C) {
     return {};
   }
   llvm::SmallVector<TemplateArg, 2> Args;
-  if (!constraintsUsable(E->getLoc(), E->getRange()) ||
-      !resolveConceptArgs(C, E->getTemplateArgs(), E->getRange(), Args))
+  if (!resolveConceptArgs(C, E->getTemplateArgs(), E->getRange(), Args))
     return {};
   bool Holds = isConceptSatisfied(C, Args, nullptr);
   setType(E, Ctx.getBoolType());
@@ -4900,19 +4782,13 @@ int Sema::compareConstraints(const FunctionDecl *A, const FunctionDecl *B) {
 //===----------------------------------------------------------------------===//
 
 QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
-  if (A->getState() == AliasDecl::Resolved)
-    return A->getType();
-  if (A->getState() == AliasDecl::Resolving) {
-    error(Loc, "the alias '" + A->getName() + "' stands for itself");
-    note(A->getNameLoc(), "'" + A->getName() + "' is declared here");
+  if (!ask(A, Property::Type, [&] { workOutAlias(A); }, Loc))
     return {};
-  }
-  A->setResolving();
+  return A->getType();
+}
+
+void Sema::workOutAlias(AliasDecl *A) {
   QualType Ty;
-  // "using T = decltype(f());" named by a member's type: the alias waits
-  // with it.
-  bool DeferredBefore = Waited;
-  Waited = false;
   if (const RecordDecl *Parent = A->getParentClass();
       Parent && Parent->isInstantiated()) {
     // A member of a class made from a template: the template parameters
@@ -4943,11 +4819,6 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
     Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
                      /*AllowFunction=*/true);
   }
-  if (Waited) {
-    A->setUnresolved();
-    return {};
-  }
-  Waited = DeferredBefore;
   // The module of the alias depends on the same things: what it tells
   // the modules that use the name changes with them.
   if (Deps) {
@@ -4959,7 +4830,6 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
       Module.addInstance(D);
   }
   A->setType(Ty);
-  return Ty;
 }
 
 QualType Sema::resolveAliasTemplate(const TemplateDecl *T,
@@ -5247,46 +5117,27 @@ bool Sema::namesClassTemplate(const NamedTypeRepr *Written,
 //===----------------------------------------------------------------------===//
 
 void Sema::completeEnum(EnumDecl *E) {
-  if (E->getState() != EnumDecl::Incomplete)
-    return;
-  E->setState(EnumDecl::Completing);
+  askUnderlyingType(E, E->getNameLoc());
+  // Asked by one of its own values, those before it are known.
+  ask(E, Property::Value, [&] { workOutEnumValues(E); });
+}
+
+void Sema::workOutEnumValues(EnumDecl *E) {
   // One declared inside a class is part of the class: the other types
   // declared there can be named in its values, and what the values look
   // up belongs to the class.
   const RecordDecl *Class = E->getParentClass();
   const Decl *Owner = Class ? static_cast<const Decl *>(Class) : E;
-  // A value that calls a function of the module before those are known
-  // makes the enum wait, and whatever asked for it (waitForFunctions).
-  bool WaitedBefore = Waited;
-  Waited = false;
-  auto Wait = [&] {
-    if (!Waited) {
-      Waited = WaitedBefore;
-      return false;
-    }
-    // Worked out again when somebody asks once the functions are known.
-    E->setState(EnumDecl::Incomplete);
-    for (EnumeratorDecl *Name : E->getEnumerators())
-      Name->setValued(false);
-    return true;
-  };
   if (Class && Class->isInstantiated()) {
     // In a class made from a template the values can depend on the
     // template arguments. They are worked out when something asks for
     // them, so that a class whose enum cannot be given values for some
     // arguments is still usable for the rest, as in C++.
-    bool CouldWait = CanWait;
-    std::vector<HeldDiag> *OuterHeld = Held;
     InstantiationScope Scope(*this, Class);
-    // Unlike the rest of an instantiation, the values can wait as those
-    // of any enum do: nothing is kept from a try that waited.
-    CanWait = CouldWait;
-    Held = OuterHeld;
     // Kept: a lambda in a value has its closure type checked here.
     Body = Ctx.createBodyInfo();
     CurRecord = Class;
     computeEnumValues(E);
-    Wait();
     return;
   }
   {
@@ -5302,9 +5153,6 @@ void Sema::completeEnum(EnumDecl *E) {
     Body = Ctx.createBodyInfo();
     computeEnumValues(E);
   }
-  if (Wait())
-    return;
-
   // The module of the enum depends on what its values looked up: what it
   // tells the modules that use the enum changes with them.
   if (Deps) {
@@ -5317,18 +5165,8 @@ void Sema::completeEnum(EnumDecl *E) {
   }
 }
 
-void Sema::completeEnumOrWait(EnumDecl *E) {
-  // Once the functions are known nothing waits, and what is reported is
-  // reported at once: held back, it would be reported again.
-  if (FunctionsDeclared)
-    completeEnum(E);
-  else
-    deferring([&] { completeEnum(E); });
-}
-
 void Sema::computeEnumValues(EnumDecl *E) {
   llvm::SaveAndRestore<const EnumDecl *> Valued(EnumBeingValued, E);
-  llvm::SaveAndRestore<unsigned> Value(CheckingValue, CheckingValue + 1);
   llvm::SaveAndRestore<unsigned> Compiling(CompileTimeOnly, CompileTimeOnly + 1);
   // Outside functions, a lambda in a value only ever runs while compiling,
   // as one in a static_assert; it is named after no variable.
@@ -5371,7 +5209,7 @@ void Sema::computeEnumValues(EnumDecl *E) {
         {
           HarmlessRAII Harmless(*this);
           V = evaluateConstant(Init, "the value of a name of an enum");
-          if (!V && Diags.getNumErrors() == Before && !Waited) {
+          if (!V && Diags.getNumErrors() == Before) {
             llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
             error(Name->getNameLoc(),
                   "the compiler cannot work out the value of '" +
@@ -5420,7 +5258,6 @@ void Sema::computeEnumValues(EnumDecl *E) {
       Next = llvm::APSInt(*V + llvm::APSInt(llvm::APInt(Width, 1), !Signed),
                           !Signed);
   }
-  E->setState(EnumDecl::Complete);
 }
 
 QualType Sema::checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
@@ -5437,7 +5274,7 @@ QualType Sema::checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
     setType(E, Ty, /*IsLValue=*/true);
     return Ty;
   }
-  resolvePendingMethods(R, E->getName());
+  askMethods(R, E->getName());
   if (hasMemberFunction(R, E->getName())) {
     llvm::SmallVector<FunctionDecl *, 2> Static =
         staticMethods(R, E->getName());
@@ -5488,14 +5325,7 @@ QualType Sema::checkEnumerator(EnumeratorExpr *E, QualType Hint) {
     return {};
   }
   auto *D = const_cast<EnumDecl *>(T->getEnumDecl());
-  if (!valueUsableHere(D,
-                       "'" + D->getName().str() + "::" + E->getName().str() +
-                           "' cannot be used here: the values of '" +
-                           D->getName().str() +
-                           "' call a function of the module",
-                       D->getModule(), E->getLoc(), E->getRange(),
-                       [&] { completeEnum(D); }))
-    return {};
+  completeEnum(D);
   const EnumeratorDecl *Name = D->findEnumerator(E->getName());
   if (!Name) {
     error(E->getNameLoc(),
@@ -5529,308 +5359,4 @@ QualType Sema::checkEnumerator(EnumeratorExpr *E, QualType Hint) {
     T = D->getUnderlyingType();
   setType(E, T);
   return T;
-}
-
-//===----------------------------------------------------------------------===//
-// Declarations that wait for the functions of the module
-//===----------------------------------------------------------------------===//
-
-bool Sema::waitForFunctions() {
-  if (!beforeFunctions() || !CanWait)
-    return false;
-  Waited = true;
-  return true;
-}
-
-bool Sema::stopBeforeFunctions(const Expr *E) {
-  if (!beforeFunctions())
-    return false;
-  if (!waitForFunctions())
-    error(E->getLoc(),
-          "the functions of the module cannot be used here: this value is "
-          "worked out before they are all declared, as the arguments of a "
-          "specialization are (spec §2)",
-          E->getRange());
-  return true;
-}
-
-bool Sema::valueUsableHere(const Decl *D, const std::string &What,
-                           const ModuleDecl *Home, llvm::SMLoc Loc,
-                           llvm::SMRange Range,
-                           llvm::function_ref<void()> Fn) {
-  // Where something can wait, or the functions are known, D is worked
-  // out as usual, and what goes wrong is about D itself.
-  if (CanWait || FunctionsDeclared || Home != CheckedModule) {
-    Fn();
-    return true;
-  }
-  if (!deferring(Fn))
-    return true;
-  error(Loc,
-        What + ", and this is worked out before those are all declared, as "
-               "the arguments of a specialization are (spec §2)",
-        Range);
-  note(D->getNameLoc(), "'" + D->getName() + "' is declared here");
-  return false;
-}
-
-bool Sema::deferring(llvm::function_ref<void()> Fn) {
-  std::vector<HeldDiag> Kept;
-  bool Deferred;
-  {
-    llvm::SaveAndRestore Can(CanWait, true);
-    llvm::SaveAndRestore Flag(Waited, false);
-    llvm::SaveAndRestore Hold(Held, &Kept);
-    Fn();
-    Deferred = Waited;
-  }
-  if (Deferred)
-    return true;
-  for (HeldDiag &D : Kept)
-    switch (D.TheKind) {
-    case HeldDiag::Error: {
-      llvm::SaveAndRestore<bool> Value(ValueOnly, D.Harmless);
-      llvm::SaveAndRestore<bool> Reporting(ReportingValue, D.Harmless);
-      error(D.Loc, D.Msg, D.Ranges);
-      break;
-    }
-    case HeldDiag::Warning:
-      warning(D.Loc, D.Msg, D.Ranges);
-      break;
-    case HeldDiag::Note:
-      note(D.Loc, D.Msg);
-      break;
-    }
-  return false;
-}
-
-bool Sema::resolveSignatureOrDefer(FunctionDecl *F, PendingDecl::Kind K,
-                                   RecordDecl *R) {
-  bool Resolved = false;
-  if (deferring([&] { Resolved = resolveSignature(F); })) {
-    F->setReturnType({});
-    addPending(K, F, R);
-    return false;
-  }
-  return Resolved;
-}
-
-void Sema::addPending(PendingDecl::Kind K, Decl *D, RecordDecl *R) {
-  Pending.push_back({K, PendingDecl::Waiting, D, R, CurFile});
-}
-
-bool Sema::hasPending(const RecordDecl *R) const {
-  return llvm::any_of(Pending, [&](const PendingDecl &P) {
-    return P.Record == R && P.TheKind != PendingDecl::OutOfClass &&
-           P.TheState != PendingDecl::Done;
-  });
-}
-
-bool Sema::waitsForMembers(const RecordDecl *R) const {
-  if (Pending.empty())
-    return false;
-  llvm::SmallPtrSet<const RecordDecl *, 8> Seen;
-  auto Visit = [&](auto &&Self, const RecordDecl *C) -> bool {
-    if (!Seen.insert(C).second)
-      return false;
-    for (const PendingDecl &P : Pending)
-      if (P.Record == C && P.TheKind == PendingDecl::Field &&
-          P.TheState != PendingDecl::Done)
-        return true;
-    for (const FieldDecl *F : C->getFields())
-      if (F->getType() && F->getType()->isRecord() &&
-          Self(Self, F->getType()->getRecordDecl()))
-        return true;
-    return false;
-  };
-  return Visit(Visit, R);
-}
-
-void Sema::resolvePending(size_t I) {
-  if (Pending[I].TheState != PendingDecl::Waiting)
-    return;
-  Pending[I].TheState = PendingDecl::Resolving;
-  PendingDecl P = Pending[I];
-  auto Resolve = [&] {
-    switch (P.TheKind) {
-    case PendingDecl::Field: {
-      llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, P.Record);
-      auto *F = cast<FieldDecl>(P.D);
-      setFieldType(P.Record, F, resolveFieldType(F));
-      break;
-    }
-    case PendingDecl::Constructor:
-      declareConstructor(P.Record, cast<FunctionDecl>(P.D), /*Late=*/true);
-      break;
-    case PendingDecl::Method:
-      declareMethod(P.Record, cast<FunctionDecl>(P.D), /*Late=*/true);
-      break;
-    case PendingDecl::Function: {
-      auto *F = cast<FunctionDecl>(P.D);
-      declareFunction(F);
-      if (!F->getReturnType() &&
-          CheckedModule->Functions.lookup(F->getName()).empty())
-        FailedPending.insert(F->getName());
-      break;
-    }
-    case PendingDecl::OutOfClass:
-      checkOutOfClassDefinition(cast<FunctionDecl>(P.D));
-      break;
-    }
-  };
-  // Whoever asked, it is worked out where it is written.
-  if (P.Record && P.Record->isInstantiated()) {
-    unsigned ErrorsBefore = Diags.getNumErrors();
-    {
-      InstantiationScope Scope(*this, P.Record);
-      Resolve();
-    }
-    noteInstantiation(P.Record, ErrorsBefore);
-  } else {
-    ContextSwitch Switch(*this);
-    Scopes.resize(1);
-    CurModule = const_cast<ModuleDecl *>(CheckedModule);
-    CurFile = P.File;
-    CurUses = Deps ? &Deps->of(CheckedModule) : nullptr;
-    Resolve();
-  }
-  Pending[I].TheState = PendingDecl::Done;
-}
-
-void Sema::completeClass(const RecordDecl *CR) {
-  auto *R = const_cast<RecordDecl *>(CR);
-  if (!FunctionsDeclared || CompletingClasses.count(R))
-    return;
-  CompletingClasses.insert(R);
-  bool HadFields = false;
-  // The members first, in order: one may ask about those before it.
-  for (size_t I = 0; I != Pending.size(); ++I)
-    if (Pending[I].Record == R && Pending[I].TheKind == PendingDecl::Field) {
-      HadFields = true;
-      resolvePending(I);
-    }
-  if (WaitingUsings.count(R)) {
-    if (R->isInstantiated()) {
-      InstantiationScope Scope(*this, R);
-      resolveUsings(R);
-    } else {
-      resolveUsings(R);
-    }
-  }
-  for (size_t I = 0; I != Pending.size(); ++I)
-    if (Pending[I].Record == R &&
-        (Pending[I].TheKind == PendingDecl::Constructor ||
-         Pending[I].TheKind == PendingDecl::Method))
-      resolvePending(I);
-  // The classes it holds, whose special members its own depend on.
-  for (const FieldDecl *F : R->getFields())
-    if (F->getType() && F->getType()->isRecord())
-      completeClass(F->getType()->getRecordDecl());
-  if (HadFields) {
-    checkRecordCycles(R);
-    for (FieldDecl *F : CircularFields)
-      F->setType({});
-    CircularFields.clear();
-  }
-  CompletingClasses.erase(R);
-  if (MembersDeclared && !R->areSpecialMembersDeclared()) {
-    if (waitsForMembers(R))
-      WaitingSpecialMembers.push_back(R); // on a class being completed
-    else
-      declareSpecialMembers(R);
-  }
-}
-
-void Sema::resolvePendingFunctions(llvm::StringRef Name) {
-  if (!FunctionsDeclared || Pending.empty() || CurModule != CheckedModule)
-    return;
-  const FunctionDecl *Own = nullptr;
-  for (size_t I = 0; I != Pending.size(); ++I) {
-    if (Pending[I].TheKind != PendingDecl::Function)
-      continue;
-    auto *F = cast<FunctionDecl>(Pending[I].D);
-    if (F->getName() != Name)
-      continue;
-    // Not visible in its own signature, as in C++.
-    if (Pending[I].TheState == PendingDecl::Resolving)
-      Own = F;
-    else
-      resolvePending(I);
-  }
-  if (Own && CurModule->Functions.lookup(Name).empty() && UseLoc.isValid() &&
-      !FailedPending.count(Name)) {
-    // As in C++, where a function is declared once its signature ends.
-    error(UseLoc, "the signature of '" + Name + "' depends on itself: a "
-                  "'decltype' or a value in it needs '" + Name +
-                      "', directly or through another function");
-    note(Own->getNameLoc(), "'" + Name + "' is declared here");
-    FailedPending.insert(Name);
-  }
-}
-
-void Sema::resolvePendingMethods(const RecordDecl *R, llvm::StringRef Name) {
-  if (!FunctionsDeclared || Pending.empty())
-    return;
-  for (size_t I = 0; I != Pending.size(); ++I)
-    if (Pending[I].Record == R &&
-        Pending[I].TheKind == PendingDecl::Method &&
-        cast<FunctionDecl>(Pending[I].D)->getName() == Name)
-      resolvePending(I);
-}
-
-bool Sema::requireComplete(QualType Ty, const Expr *E) {
-  if (!Ty || !FunctionsDeclared ||
-      (Pending.empty() && WaitingSpecialMembers.empty()))
-    return true;
-  QualType T = Ty.getNonReferenceType();
-  bool Pointer = false;
-  if (T->isPointer()) {
-    T = T->getPointee();
-    Pointer = true;
-  }
-  if (!T || !T->isRecord())
-    return true;
-  const RecordDecl *R = T->getRecordDecl();
-  if (CompletingClasses.count(R)) {
-    // The class whose members are being worked out: an object of it
-    // needs them all, as in C++, where it is not complete yet. A pointer
-    // does not, nor does a call that decltype asks about.
-    if (Pointer || !E || E == DecltypeOperand)
-      return true;
-    for (const PendingDecl &P : Pending)
-      if (P.Record == R && P.TheKind == PendingDecl::Field &&
-          P.TheState != PendingDecl::Done) {
-        auto *F = cast<FieldDecl>(P.D);
-        error(E->getLoc(),
-              "an object of '" + toString(T.withoutConst()) + "' is used "
-              "here while the types of its members are being worked out: "
-              "the type of '" + F->getName() + "' depends on it",
-              E->getRange());
-        note(F->getNameLoc(), "'" + F->getName() + "' is declared here");
-        return false;
-      }
-    return true;
-  }
-  if (hasPending(R) || (MembersDeclared && !R->areSpecialMembersDeclared() &&
-                        waitsForMembers(R)))
-    completeClass(R);
-  return true;
-}
-
-void Sema::resolveAllPending() {
-  for (size_t I = 0; I != Pending.size(); ++I) {
-    if (Pending[I].TheState != PendingDecl::Waiting ||
-        Pending[I].TheKind == PendingDecl::OutOfClass)
-      continue;
-    if (Pending[I].Record)
-      completeClass(Pending[I].Record);
-    else
-      resolvePending(I);
-  }
-  for (size_t I = 0; I != Pending.size(); ++I)
-    resolvePending(I);
-  for (size_t I = 0; I != WaitingSpecialMembers.size(); ++I)
-    declareSpecialMembers(WaitingSpecialMembers[I]);
-  WaitingSpecialMembers.clear();
-  Pending.clear();
 }

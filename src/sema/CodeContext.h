@@ -40,9 +40,8 @@ struct QuestionContext {
     std::string First;
   };
   DiagTrap *Trap = nullptr;
-  /// What is reported while working out something that may wait: kept
-  /// back until it is known whether it does, and dropped if so (it is
-  /// worked out, and reported, again).
+  /// What is reported while computing an immediate invocation: whoever
+  /// asked for its value decides whether it is said (Sema::runImmediate).
   struct HeldDiag {
     enum Kind : uint8_t { Error, Warning, Note };
     Kind TheKind;
@@ -55,16 +54,6 @@ struct QuestionContext {
   /// The code being checked is never run: what it calls does not count as
   /// used, so nothing is compiled because of it.
   bool Unevaluated = false;
-  /// Set while working out a declaration that may wait; Sema::Waited is
-  /// set when it does: by resolveDecltype, or by a value that needs the
-  /// functions of the module (waitForFunctions).
-  bool CanWait = false;
-  /// Nonzero while checking a value that is worked out where it is
-  /// needed, possibly before the functions of the module are known: the
-  /// value of a name of an enum, of a constant, or a template argument.
-  /// Before then, a call in it, or an error (perhaps a function that is
-  /// not declared yet), makes what needs it wait.
-  unsigned CheckingValue = 0;
   /// Whether a missing value would leave the trees whole: while working
   /// out the value of a constant or the condition of a static_assert,
   /// not while checking some other code that needs.

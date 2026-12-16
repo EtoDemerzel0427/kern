@@ -766,6 +766,7 @@ bool Sema::convertToBool(Expr *E) {
 QualType Sema::literalHint(QualType Hint) const {
   if (!Hint || !Hint->isRecord())
     return Hint;
+  const_cast<Sema *>(this)->completeClass(Hint->getRecordDecl());
   QualType Found;
   for (const FunctionDecl *Ctor : Hint->getRecordDecl()->getConstructors()) {
     if (!Ctor->isConverting() || !Ctor->getReturnType())
@@ -788,6 +789,8 @@ const FunctionDecl *Sema::findUserConversion(const Expr *E, QualType To,
   QualType From = typeOf(E);
   if (!From || !To || To->isReference() || From.getType() == To.getType())
     return nullptr;
+  const_cast<Sema *>(this)->requireComplete(From, nullptr);
+  const_cast<Sema *>(this)->requireComplete(To, nullptr);
   llvm::SmallVector<const FunctionDecl *, 2> Best;
   int BestRank = -1;
   auto Consider = [&](const FunctionDecl *F, int Rank) {
@@ -1195,8 +1198,7 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
   QualType Ty = checkExprOfKind(E, Hint);
   // Again: the operands have been checked in between.
   UseLoc = E->getLoc();
-  // A class whose members wait for the functions of the module is
-  // completed before anything uses an object of it.
+  // A class is complete before anything uses an object of it.
   if (Ty && !requireComplete(Ty, E))
     Ty = {};
   // An expression that creates an object of class type: wherever the
@@ -1490,7 +1492,7 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
   if (D && !isMemberNameUnambiguous(D, E->getName(), E->getLoc()))
     return {};
   if (!D) {
-    if (!FailedPending.count(E->getName())) {
+    if (!FunctionsByName.count(E->getName())) {
       error(E->getLoc(), "use of undeclared name '" + E->getName() + "'",
             E->getRange());
       noteOuterMember(E->getName());
@@ -1579,7 +1581,7 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
   } else {
     // checkCall handles a function name in callee position itself.
     noteName(CurModule, E->getName());
-    resolvePendingFunctions(E->getName());
+    askFunctions(CurModule, E->getName());
     return checkFunctionName(E, CurModule->Functions.lookup(E->getName()),
                              Hint);
   }
@@ -2290,8 +2292,6 @@ void Sema::forgetLiteralType(Expr *E) {
 }
 
 QualType Sema::checkCall(CallExpr *E) {
-  if (stopBeforeFunctions(E))
-    return {};
   if (!expandArgs(E, E->getArgs())) {
     for (Expr *Arg : argsOf(E))
       checkExpr(Arg);
@@ -2486,8 +2486,8 @@ QualType Sema::checkCall(CallExpr *E) {
       }
       Found = true;
     } else if (!D) {
-      // A function whose signature waited and failed: reported there.
-      if (!FailedPending.count(Callee->getName())) {
+      // What is wrong with the signature of a function is reported there.
+      if (!FunctionsByName.count(Callee->getName())) {
         error(Callee->getLoc(),
               "use of undeclared name '" + Callee->getName() + "'",
               Callee->getRange());
@@ -2500,7 +2500,7 @@ QualType Sema::checkCall(CallExpr *E) {
             Callee->getRange());
     } else {
       noteName(CurModule, Callee->getName());
-      resolvePendingFunctions(Callee->getName());
+      askFunctions(CurModule, Callee->getName());
       Candidates = CurModule->Functions.lookup(Callee->getName());
       if (!Callee->hasTemplateArgs())
         collectHiddenFriends(Callee->getName(), argsOf(E), Candidates,
@@ -3047,7 +3047,7 @@ bool Sema::isAccessibleHere(const RecordDecl *R, AccessSpecifier Access,
 }
 
 bool Sema::isAccessibleFromClass(const RecordDecl *R, bool IsBase,
-                                 const FunctionDecl *Special) {
+                                 const FunctionDecl *Special) const {
   const RecordDecl *M = Special->getParent();
   // A lambda's copies are checked where it captures: its closure type is
   // a class of the function it is written in.
@@ -3061,7 +3061,7 @@ bool Sema::isAccessibleFromClass(const RecordDecl *R, bool IsBase,
 }
 
 bool Sema::isAccessibleFromOwner(const FieldDecl *F,
-                                 const FunctionDecl *Special) {
+                                 const FunctionDecl *Special) const {
   return isAccessibleFromClass(F->getParent(), F->isBase(), Special);
 }
 
@@ -3136,7 +3136,7 @@ const FunctionDecl *Sema::findBlockedDestructor(const RecordDecl *R,
       Where = findVirtualBaseField(R, V);
       Found = D;
     }
-  if (R->areSpecialMembersDeclared() && !R->areSpecialMembersBeingDeclared())
+  if (R->isKnown(Property::SpecialMembers))
     BlockedDestructors[R] = {Found, Found ? Where : nullptr};
   return Found;
 }
@@ -3252,6 +3252,9 @@ QualType Sema::checkMember(MemberExpr *E) {
     return {};
 
   const FieldDecl *F = R->findField(E->getName());
+  // The class may not be complete, behind a pointer.
+  if (F && !askNamedField(F, E->getLoc()))
+    return {};
   if (const PackDecl *Pack = F ? nullptr : R->findFieldPack(E->getName())) {
     // "t.elems": inside an expansion, the member that is its element.
     F = llvm::cast_if_present<FieldDecl>(currentElement(Pack));
@@ -3339,8 +3342,8 @@ QualType Sema::checkInitList(InitListExpr *E) {
     return {};
   }
   setType(E, {}); // stays null unless everything below succeeds
-  // Its constructors are not known yet, nor whether it has any.
-  if (Ty->isRecord() && stopBeforeFunctions(E))
+  // Whether it has constructors, and which.
+  if (!requireComplete(Ty, E))
     return {};
 
   llvm::ArrayRef<Expr *> Args = argsOf(E);
@@ -4234,6 +4237,7 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
     // Also when there is none: one declared later would be a candidate.
     if (Deps)
       noteName(Mod, Deps->save(Name));
+    askFunctions(Mod, Name);
     if (auto It = Mod->Functions.find(Name); It != Mod->Functions.end())
       for (FunctionDecl *F : It->second) {
         if (Mod == CurModule || F->getCanonical()->isExported())
@@ -4402,6 +4406,7 @@ QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
           E->getRange());
     return Fail();
   }
+  requireComplete(Ty, nullptr);
 
   // "std::array<int32_t, 3> a = {1, 2, 3};" gives the elements their
   // values, as "a{1, 2, 3}" does (spec §3.2 ③). An element written
