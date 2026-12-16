@@ -14,6 +14,7 @@
 // CHECK-NEXT: {4: 2}
 // CHECK-NEXT: true
 // CHECK-NEXT: 3 10 4 7
+// CHECK-NEXT: 0
 import std;
 constinit int32_t copies = 0;
 struct Key {
@@ -68,6 +69,41 @@ struct Sum {
     }
 };
 
+/// Every operation that looks for a key, with strings in both orders and at
+/// every size up to 60, against a plain vector.
+template <typename C>
+int32_t wrong_answers() {
+    std::flat_map<std::string, int32_t, C> m;
+    std::flat_set<std::string, C> s;
+    std::vector<int32_t> in;
+    in.resize(60);
+    int32_t wrong = 0;
+    uint32_t state = 12345;
+    for (int32_t i = 1; i < 6000; ++i) {
+        state = std::rotl(state, 5) ^ uint32_t(i) ^ (state >> 3);
+        int32_t k = int32_t(state % 60);
+        bool there = in[size_t(k)] != 0;
+        std::string key = std::format("{:02}", k);
+        std::string_view view = key;
+        wrong += m.contains(key) != there || s.contains(view) != there ? 1 : 0;
+        wrong += (m.count(view) == 1) != there || (m.find(key) != m.end()) != there ? 1 : 0;
+        wrong += there && (m.at(view) != in[size_t(k)] || *s.find(key) != key) ? 1 : 0;
+        if (i % 3 == 0) {
+            wrong += (m.erase(view) == 1) != there || (s.erase(key) == 1) != there ? 1 : 0;
+            in[size_t(k)] = 0;
+        } else {
+            m[key] = i;
+            wrong += s.insert(key).second == there || m.try_emplace(key, 0).second ? 1 : 0;
+            in[size_t(k)] = i;
+        }
+        wrong += m.keys().size() != s.size() ? 1 : 0;
+    }
+    for (size_t i = 1; i < m.size(); ++i) {
+        wrong += C{}(m.keys()[i - 1], m.keys()[i]) ? 0 : 1;
+    }
+    return wrong;
+}
+
 int32_t main() {
     std::vector<Key> k5 = keys(15);
     std::flat_set<Key> s{std::move(k5)};
@@ -91,5 +127,6 @@ int32_t main() {
     Sum none = {};
     Sum one = {3};
     std::println("{} {} {} {}", d.get(), a.v, none.v, one.v);
+    std::println("{}", wrong_answers<std::less>() + wrong_answers<std::greater>());
     return 0;
 }

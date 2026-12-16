@@ -96,8 +96,8 @@ struct flat_map_containers {
 };
 
 /// What both have that does not depend on whether equivalent keys are
-/// kept.
-export template <typename K, typename V, typename C, typename KS, typename VS>
+/// kept; Unique says which it is, as looking for a key is simpler without.
+export template <typename K, typename V, typename C, typename KS, typename VS, bool Unique>
 class flat_map_base {
 public:
     /// The member types C++ code expects of it.
@@ -157,9 +157,9 @@ public:
     constexpr bool contains(const K& key) const { return locate(key) != size(); }
     template <typename Q> requires looks_up<Q, C, K>
     constexpr bool contains(const Q& key) const { return locate(key) != size(); }
-    constexpr size_t count(const K& key) const { return up_to(key) - before(key); }
+    constexpr size_t count(const K& key) const { return count_(key); }
     template <typename Q> requires looks_up<Q, C, K>
-    constexpr size_t count(const Q& key) const { return up_to(key) - before(key); }
+    constexpr size_t count(const Q& key) const { return count_(key); }
 
     /// Takes out the entry at position, which has to be one; the answer is
     /// where the next one is now.
@@ -217,8 +217,24 @@ protected:
     /// The place of key, or size().
     template <typename Q>
     constexpr size_t locate(const Q& key) const {
-        size_t at = before(key);
-        return at != size() && !comp_(key, keys_.begin()[at]) ? at : size();
+        if constexpr (Unique) {
+            key_place place = search(key);
+            return place.found ? place.at : size();
+        } else {
+            size_t at = before(key);
+            return at != size() && !comp_(key, keys_.begin()[at]) ? at : size();
+        }
+    }
+    constexpr key_place search(const auto& key) const requires Unique {
+        return find_key(keys_.begin(), size(), key, comp_);
+    }
+    template <typename Q>
+    constexpr size_t count_(const Q& key) const {
+        if constexpr (Unique) {
+            return search(key).found ? 1 : 0;
+        } else {
+            return up_to(key) - before(key);
+        }
     }
     constexpr iterator put(size_t at, K&& key, V&& value) {
         keys_.insert(keys_.begin() + at, std::move(key));
@@ -232,8 +248,16 @@ protected:
     }
     template <typename Q>
     constexpr size_t erase_(const Q& key) {
-        size_t from = before(key);
-        size_t to = up_to(key);
+        size_t from = 0;
+        size_t to = 0;
+        if constexpr (Unique) {
+            key_place place = search(key);
+            from = place.at;
+            to = place.at + (place.found ? 1 : 0);
+        } else {
+            from = before(key);
+            to = up_to(key);
+        }
         if (from != to) {
             cut(from, to);
         }
@@ -270,8 +294,8 @@ protected:
 export template <typename K, typename V, typename C = less, typename KS = vector<K>,
                  typename VS = vector<V>>
     requires key_order<C, K> && flat_storage<KS, K> && flat_storage<VS, V>
-class flat_map : public flat_map_base<K, V, C, KS, VS> {
-    using Base = flat_map_base<K, V, C, KS, VS>;
+class flat_map : public flat_map_base<K, V, C, KS, VS, true> {
+    using Base = flat_map_base<K, V, C, KS, VS, true>;
 public:
     using iterator = flat_map_iterator<K, V>;
     using const_iterator = flat_map_iterator<K, const V>;
@@ -307,15 +331,17 @@ public:
     /// The value for key; a key that is not there is put in with V{}.
     constexpr V& operator[](const K& key)
         requires default_initializable<V> && copy_constructible<K> {
-        size_t at = this->before(key);
-        if (at == this->size() || this->comp_(key, this->keys_.begin()[at])) {
+        key_place place = this->search(key);
+        size_t at = place.at;
+        if (!place.found) {
             this->put(at, K{key}, V{});
         }
         return this->values_.begin()[at];
     }
     constexpr V& operator[](K&& key) requires default_initializable<V> {
-        size_t at = this->before(key);
-        if (at == this->size() || this->comp_(key, this->keys_.begin()[at])) {
+        key_place place = this->search(key);
+        size_t at = place.at;
+        if (!place.found) {
             this->put(at, std::move(key), V{});
         }
         return this->values_.begin()[at];
@@ -342,8 +368,9 @@ public:
     /// Puts key and value in unless key is there already. The answer is
     /// where key is, and whether this call put it there.
     constexpr pair<iterator, bool> insert(K key, V value) {
-        size_t at = this->before(key);
-        if (at != this->size() && !this->comp_(key, this->keys_.begin()[at])) {
+        key_place place = this->search(key);
+        size_t at = place.at;
+        if (place.found) {
             return pair<iterator, bool>{this->place(at), false};
         }
         return pair<iterator, bool>{this->put(at, std::move(key), std::move(value)), true};
@@ -377,16 +404,18 @@ public:
     /// already: then nothing is made, and args are left as they are.
     template <typename... Args>
     constexpr pair<iterator, bool> try_emplace(const K& key, Args&&... args) {
-        size_t at = this->before(key);
-        if (at != this->size() && !this->comp_(key, this->keys_.begin()[at])) {
+        key_place place = this->search(key);
+        size_t at = place.at;
+        if (place.found) {
             return pair<iterator, bool>{this->place(at), false};
         }
         return pair<iterator, bool>{this->put(at, K{key}, V{std::forward<Args>(args)...}), true};
     }
     template <typename... Args>
     constexpr pair<iterator, bool> try_emplace(K&& key, Args&&... args) {
-        size_t at = this->before(key);
-        if (at != this->size() && !this->comp_(key, this->keys_.begin()[at])) {
+        key_place place = this->search(key);
+        size_t at = place.at;
+        if (place.found) {
             return pair<iterator, bool>{this->place(at), false};
         }
         return pair<iterator, bool>{
@@ -394,8 +423,9 @@ public:
     }
     /// Puts key and value in, over the value key had if it was there.
     constexpr pair<iterator, bool> insert_or_assign(K key, V value) {
-        size_t at = this->before(key);
-        if (at != this->size() && !this->comp_(key, this->keys_.begin()[at])) {
+        key_place place = this->search(key);
+        size_t at = place.at;
+        if (place.found) {
             this->values_.begin()[at] = std::move(value);
             return pair<iterator, bool>{this->place(at), false};
         }
@@ -454,8 +484,8 @@ private:
 export template <typename K, typename V, typename C = less, typename KS = vector<K>,
                  typename VS = vector<V>>
     requires key_order<C, K> && flat_storage<KS, K> && flat_storage<VS, V>
-class flat_multimap : public flat_map_base<K, V, C, KS, VS> {
-    using Base = flat_map_base<K, V, C, KS, VS>;
+class flat_multimap : public flat_map_base<K, V, C, KS, VS, false> {
+    using Base = flat_map_base<K, V, C, KS, VS, false>;
 public:
     using iterator = flat_map_iterator<K, V>;
     using const_iterator = flat_map_iterator<K, const V>;

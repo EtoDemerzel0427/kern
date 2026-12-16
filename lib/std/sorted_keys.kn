@@ -59,6 +59,53 @@ constexpr size_t keys_up_to(const K* first, size_t n, const Q& q, const C& comp)
     return halve<K>(first, n, [&](const K& k) -> bool { return !comp(q, k); });
 }
 
+/// Where a key is, or where it would go if it is not there.
+struct key_place {
+    size_t at;
+    bool found;
+};
+
+/// C orders a K and a Q as "<=>" does, or the other way around, and a
+/// comparison is worth saving.
+template <typename K, typename Q, typename C>
+concept worth_three_ways = !compares_fast<K> &&
+    (std::is_same_v<C, less> || std::is_same_v<C, greater>) &&
+    requires(const K& k, const Q& q) {
+        { k <=> q } -> std::same_as<strong_ordering>;
+    };
+
+/// Looks for q among n keys no two of which are equivalent. One "<=>" says
+/// as much as "<" both ways: the search is over as soon as it meets q, and
+/// where it ends without, no comparison is needed to see that.
+template <typename K, typename Q, typename C>
+constexpr key_place find_key(const K* first, size_t n, const Q& q, const C& comp) {
+    if constexpr (worth_three_ways<K, Q, C>) {
+        const K* base = first;
+        while (n > 0) {
+            size_t half = n / 2;
+            auto order = base[half] <=> q;
+            if (order == (std::is_same_v<C, less> ? strong_ordering::less : strong_ordering::greater)) {
+                if !consteval {
+                    __kern_keep_branch();
+                }
+                base += half + 1;
+                n -= half + 1;
+            } else if (order != strong_ordering::equal) {
+                if !consteval {
+                    __kern_keep_branch();
+                }
+                n = half;
+            } else {
+                return key_place{size_t(base - first) + half, true};
+            }
+        }
+        return key_place{size_t(base - first), false};
+    } else {
+        size_t at = keys_before(first, n, q, comp);
+        return key_place{at, at != n && !comp(q, first[at])};
+    }
+}
+
 /// Whether the keys are in order, and with Unique no two equivalent.
 template <bool Unique, typename K, typename C>
 constexpr bool in_order(const K* first, size_t n, const C& comp) {

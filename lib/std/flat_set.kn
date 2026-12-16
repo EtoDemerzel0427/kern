@@ -15,8 +15,8 @@
 // rbegin and rend, as in the other containers.
 
 /// What both have that does not depend on whether equivalent keys are
-/// kept.
-export template <typename K, typename C, typename S>
+/// kept; Unique says which it is, as looking for a key is simpler without.
+export template <typename K, typename C, typename S, bool Unique>
 class flat_set_base {
 public:
     /// The member types C++ code expects of it. A key cannot be changed in
@@ -63,9 +63,9 @@ public:
     constexpr bool contains(const K& key) const { return find_(key) != end(); }
     template <typename Q> requires looks_up<Q, C, K>
     constexpr bool contains(const Q& key) const { return find_(key) != end(); }
-    constexpr size_t count(const K& key) const { return up_to(key) - before(key); }
+    constexpr size_t count(const K& key) const { return count_(key); }
     template <typename Q> requires looks_up<Q, C, K>
-    constexpr size_t count(const Q& key) const { return up_to(key) - before(key); }
+    constexpr size_t count(const Q& key) const { return count_(key); }
 
     /// Takes out the key at position, which has to be one; the answer is
     /// where the next one is now.
@@ -96,13 +96,37 @@ protected:
     constexpr size_t up_to(const Q& key) const { return keys_up_to(begin(), size(), key, comp_); }
     template <typename Q>
     constexpr const K* find_(const Q& key) const {
-        const K* at = begin() + before(key);
-        return at != end() && !comp_(key, *at) ? at : end();
+        if constexpr (Unique) {
+            key_place place = search(key);
+            return place.found ? begin() + place.at : end();
+        } else {
+            const K* at = begin() + before(key);
+            return at != end() && !comp_(key, *at) ? at : end();
+        }
+    }
+    constexpr key_place search(const auto& key) const requires Unique {
+        return find_key(begin(), size(), key, comp_);
+    }
+    template <typename Q>
+    constexpr size_t count_(const Q& key) const {
+        if constexpr (Unique) {
+            return search(key).found ? 1 : 0;
+        } else {
+            return up_to(key) - before(key);
+        }
     }
     template <typename Q>
     constexpr size_t erase_(const Q& key) {
-        size_t from = before(key);
-        size_t to = up_to(key);
+        size_t from = 0;
+        size_t to = 0;
+        if constexpr (Unique) {
+            key_place place = search(key);
+            from = place.at;
+            to = place.at + (place.found ? 1 : 0);
+        } else {
+            from = before(key);
+            to = up_to(key);
+        }
         if (from != to) {
             keys_.erase(begin() + from, begin() + to);
         }
@@ -116,8 +140,8 @@ protected:
 /// Keys in order, no two of them equivalent.
 export template <typename K, typename C = less, typename S = vector<K>>
     requires key_order<C, K> && flat_storage<S, K>
-class flat_set : public flat_set_base<K, C, S> {
-    using Base = flat_set_base<K, C, S>;
+class flat_set : public flat_set_base<K, C, S, true> {
+    using Base = flat_set_base<K, C, S, true>;
 public:
     constexpr flat_set() requires default_initializable<C> {}
     constexpr flat_set(C comp) : Base{S{}, std::move(comp)} {}
@@ -141,15 +165,17 @@ public:
     /// Puts key in unless an equivalent one is there. The answer is where
     /// it is, and whether this call put it there.
     constexpr pair<const K*, bool> insert(const K& key) requires copy_constructible<K> {
-        size_t at = this->before(key);
-        if (at != this->size() && !this->comp_(key, this->begin()[at])) {
+        key_place place = this->search(key);
+        size_t at = place.at;
+        if (place.found) {
             return pair<const K*, bool>{this->begin() + at, false};
         }
         return pair<const K*, bool>{this->keys_.insert(this->begin() + at, K{key}), true};
     }
     constexpr pair<const K*, bool> insert(K&& key) {
-        size_t at = this->before(key);
-        if (at != this->size() && !this->comp_(key, this->begin()[at])) {
+        key_place place = this->search(key);
+        size_t at = place.at;
+        if (place.found) {
             return pair<const K*, bool>{this->begin() + at, false};
         }
         return pair<const K*, bool>{this->keys_.insert(this->begin() + at, std::move(key)), true};
@@ -210,8 +236,8 @@ public:
 /// Keys in order; equivalent ones stay in the order they were put in.
 export template <typename K, typename C = less, typename S = vector<K>>
     requires key_order<C, K> && flat_storage<S, K>
-class flat_multiset : public flat_set_base<K, C, S> {
-    using Base = flat_set_base<K, C, S>;
+class flat_multiset : public flat_set_base<K, C, S, false> {
+    using Base = flat_set_base<K, C, S, false>;
 public:
     constexpr flat_multiset() requires default_initializable<C> {}
     constexpr flat_multiset(C comp) : Base{S{}, std::move(comp)} {}
