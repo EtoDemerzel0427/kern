@@ -207,10 +207,20 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
    - 和 libc++ 的 `std::map`、`std::flat_map` 做性能对照。结果在 spec §4.5（`bench/sorted-maps/`）。
    - 为它改了语言：类的成员可以是引用（§4.4），`operator->` 可以接着调下一个（§5.6）。顺带修了两个编译器的错：派生类的初始化列表调不了基类的 protected 构造函数；`= {...}` 调用的构造函数带默认参数时编译器崩溃。
 
-8. **收尾**：
-   - spec 的路线图加上 M9。
-   - §10 改写 `consteval` 那一条。
-   - 审计计划的标准库范围随之扩大。
+8. **收尾**。**做完了**：
+   - spec 的路线图里 M9 标成已完成，补上计划之外加的部分（`tuple`、`source_location`、P2280、几处语言功能）。
+   - §10 的 `consteval` 那一条在第 1 步时已经改写；这次核对了一遍，更新了"标准库哪些在编译期能用"。
+   - 审计计划的标准库范围列成了表（`docs/audit-plan.md`）。
+
+## 留下的
+
+都不影响这个里程碑，写在 spec 各节的"没有"里：
+
+- `std::tie`、`std::forward_as_tuple`：类可以有引用成员以后能写了，还要 `tuple` 能从别的 `tuple` 赋值。
+- 树形的有序容器：频繁插入又要按顺序遍历的程序，`flat_map` 和 `unordered_map` 都不合适。
+- 范围里排除的那些：`from_chars`、`deque`、`list`、ranges 的 views、`chrono`、线程和原子操作、随机数、数学函数。
+
+下一步是 `docs/refactor-plan.md` 的 B 部分，然后审计。
 
 ## 风险
 

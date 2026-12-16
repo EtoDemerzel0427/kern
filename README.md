@@ -102,7 +102,7 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 - 嵌套类：类里的 `struct`/`class`/`union`，`Outer::Inner`，类模板里的 `Node`/`iterator` 每个实例各一份，可访问外层私有成员，类外定义 `Outer::Inner::f`（`run-nested-class.kn`，`test/sema/nested-class.kn`，`test/modules/nested-classes.kn`）。
 - 静态成员：`static` 成员函数（`C::f()`、`o.f()`、函数指针、类外定义、模板），`static constexpr` 数据成员（`run-static-members.kn`，`test/sema/static-members.kn`，`test/modules/static-members.kn`）。
 - `mutable` 数据成员：const 对象和 `const` 成员函数里也能改；含 `mutable` 成员的常量不放只读内存（`run-mutable.kn`，`test/sema/mutable.kn`）。
-- `friend`：类里定义的友元函数（按实参和操作数找到，类模板每个实例一个）、命名空间函数、友元类、类模板的所有实例；友元函数模板还没有（`run-friends.kn`，`test/sema/friends.kn`，`test/modules/friends.kn`）。
+- `friend`：类里定义的友元函数（按实参和操作数找到，类模板每个实例一个）、命名空间函数、友元类、类模板的所有实例（`run-friends.kn`，`test/sema/friends.kn`，`test/modules/friends.kn`）。
 - `constinit` 变量：命名空间作用域和 `static constinit` 数据成员，编译时算出第一个值，整个程序一个对象（`run-constinit.kn`，`test/sema/constinit.kn`，`test/modules/constinit.kn`）。
 - 函数里的 `static` 局部变量：第一次执行到时初始化，线程安全（不依赖 C++ 运行库，用 pthread），初始化中又执行到自己时报错停止；初始值算得出来时不用守卫；程序退出时逆序析构；lambda 不捕获直接用（`run-static-locals.kn`、`run-static-local-threads.kn`，`test/sema/static-locals.kn`，`test/kir/static-locals.kn`，`test/modules/static-locals.kn`）。
 - 默认参数：每次省略都在调用处重新求值，只写在第一个声明上，全有默认值的构造函数就是默认构造函数，模板实例用到才检查，跨模块可以用没导出的名字（`run-default-args.kn`，`test/sema/default-args.kn`，`test/modules/default-args.kn`）。
@@ -110,9 +110,11 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 - M8 继承和虚函数：public 基类，多重继承和 C++ 一样，每个基类都可以有数据（`struct Pipe : Resource, IReader, IWriter`，通过任何一个基类的指针调用、析构、`unique_ptr<IReader>` 释放都对；`test/codegen/run-interfaces.kn`、`run-multiple-bases.kn`）；同一个类出现多次时按 C++ 的规则报歧义（`test/sema/virtual-bases.kn`）；虚继承：菱形里共用一个虚基类，由整个对象的构造函数构造，构造期间的虚调用、拷贝、赋值、模板、跨模块都和 clang 输出一致（`run-virtual-bases*.kn`，`test/kir/virtual-bases.kn`，`test/modules/virtual-bases.kn`）；协变返回可以经过任何基类（`run-covariant.kn`）；类的布局和 clang 完全相同：表指针在偏移 0，主基类共用它，非 POD 基类末尾的填充放派生类的成员，空基类不占空间，`sizeof` 和各个偏移都一样（`run-layout.kn`、`run-layout-virtual.kn`）；基类成员可见、同名隐藏、protected 只能经派生类对象访问；`Base{...}` 写在初始化列表最前面，类模板基类只写模板名；`Derived*`/`Derived&` 隐式转成基类，近的基类优先；`static_cast` 向下转换（指针和引用）；`dynamic_cast<void*>`；按值切片报错，要切片写 `Base{d}`（`run-inheritance.kn`，`test/sema/inheritance.kn`，`test/parse/class-errors.kn`，`test/modules/inheritance.kn`）。虚函数：覆盖必须写 `override`，析构函数自动是虚的，抽象类不能有对象，构造/析构期间按当前类分派，`s.Shape::f()` 不经过虚函数表，`unique_ptr<Derived>` 转 `unique_ptr<Base>`（`run-virtual.kn`，`run-pure-virtual.kn`，`test/sema/virtual.kn`，`test/parse/virtual-errors.kn`，`test/kir/virtual.kn`，`test/modules/virtual.kn`）。
 - 编译期执行 `constexpr` 函数（方案和进度见 `docs/constexpr-plan.md`）：语法和声明检查（`test/sema/constexpr-functions.kn`、`test/codegen/run-constexpr-functions.kn`）；KIR 解释器，`static_assert(fib(10) == 55)`、`std::array<int32_t, square(4)>`、常量和 `constinit` 的值、`case`、模板实参都能调用 `constexpr` 函数，报错带调用栈（`test/codegen/run-constexpr-eval.kn`，`test/sema/constexpr-eval-errors.kn`，跨模块和增量 `test/modules/constexpr.kn`）。
 
-还没有的：友元函数模板、`export import`、命名空间别名、`using a::b`、类和函数里面的 `using`、`= default` 的 `operator<=>`、转换运算符模板、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`、`std::bit_cast`、结构化绑定。里程碑见 `docs/spec.md` §15。
+- M9 标准库补全（方案和进度见 `docs/std-plan.md`）：`consteval` 函数、`std::source_location`；`std::bit_cast` 和 `<bit>`；`to_chars`；`format`、`print`、`println`，格式串在编译期检查；`tuple`、`variant` 和 `visit`；`unordered_set`；`flat_map`、`flat_set` 和 multi 版本。和 libc++、libstdc++ 的速度对照在 `docs/spec.md` §4.5。
 
-接下来：做完 `constexpr` 函数的其余几步（`docs/constexpr-plan.md`），整理代码结构（`docs/refactor-plan.md`），然后对照 C++ 标准逐条审计（`docs/audit-plan.md`）。
+还没有的：`export import`、命名空间别名、`using a::b`、函数里面的 `using`、`= default` 的 `operator<=>`、转换运算符模板、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`、结构化绑定。里程碑见 `docs/spec.md` §15。
+
+接下来：整理代码结构（`docs/refactor-plan.md` 的 B 部分），然后对照 C++ 标准逐条审计（`docs/audit-plan.md`）。
 
 ## 目录
 

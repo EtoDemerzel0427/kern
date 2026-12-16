@@ -11,8 +11,35 @@
 ## 范围
 
 - **核心语言**：C++23 标准（N4950）从 [lex] 到 [except]、[temp]，加上 [cpp] 里 Kern 保留的部分。
-- **标准库**：只审 `lib/std` 里有的组件，对照标准里相应的条款。
+- **标准库**：只审 `lib/std` 里有的组件，对照标准里相应的条款。M9 之后有哪些见下面的表。
 - **Kern 自己的规则**：模块、增量编译、链接这些标准里没有的部分，审的是 Kern 自己定下的规则。比如"能改变编译结果的输入都要进哈希"：把所有输入逐个列出来，每一个都要能说出它进了哪个哈希。上面那个 bug 就属于这一类，只对照标准是查不出来的。
+
+### 标准库的组件
+
+`lib/std` 里有、要审的（2026-12-16，M9 做完时）。标了"M9"的是标准库补全时加的。条款名照 N4950；C++26 的部分对照加它的提案。没有实现的函数不审，只核对 spec 里有没有写明。
+
+| 组件 | 条款 | spec |
+|---|---|---|
+| `string`、`string_view` | [basic.string]、[string.view] | §4.5 |
+| `vector`、`array`、`span` | [vector]、[array]、[views.span] | §4.5 |
+| `unordered_map`、`unordered_set`（M9） | [unord.map]、[unord.set]、[unord.req]、[unord.hash] | §4.5 |
+| `flat_map`、`flat_set`、`flat_multimap`、`flat_multiset`（M9） | [flat.map]、[flat.set]、[flat.multimap]、[flat.multiset] | §4.5 |
+| `pair`、`tuple`（M9）、`integer_sequence`（M9） | [pairs]、[tuple]、[intseq] | §4.5 |
+| `optional`、`expected` | [optional]、[expected] | §9 |
+| `variant`、`visit`（M9） | [variant]，成员 `visit` 照 P2637 | §4.5 |
+| `unique_ptr` | [unique.ptr] | §11 |
+| `function`、`less`、`greater`、`identity` | [func.wrap.func]、[range.cmp]、[func.identity] | §6.1、§4.5 |
+| 算法 | [algorithms]，`std::ranges` 的版本 | §4.5 |
+| 比较的结果类型 | [cmp] | §5.6 |
+| concepts、类型特征 | [concepts]、[type.traits] | §8.7、§4.7 |
+| `initializer_list` | [support.initlist] | §3.2 |
+| `bit_cast`、`<bit>`（M9） | [bit] | §4.2、§10 |
+| `to_chars`（M9） | [charconv] | §4.5 |
+| `format`、`print`（M9），包括范围和 `tuple` 的格式 | [format]、[print.fun] | §4.5 |
+| `source_location`（M9） | [support.srcloc] | §10 |
+| `is_within_lifetime`（M9 改成 `consteval`） | P2641 | §10 |
+
+M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那是照着想到的情况写的，没有逐条过标准，所以仍然要审。核心语言里 M9 动过的也一样：[dcl.constexpr] 和 [expr.const] 里 `consteval` 的规则、P2564、P2280，以及引用成员（[class.mem]、[class.temporary]）和 `operator->`（[over.ref]）。
 
 ## 做法
 

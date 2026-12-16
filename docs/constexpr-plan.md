@@ -136,7 +136,7 @@ spec 和 `KIR.h` 开头的注释本来就是这样设想的：每个函数体检
    - 结果对照：同一个程序的 C++23 版本在 clang 和 gcc 下输出相同（`test/codegen/run-constexpr-std.kn`、`test/codegen/run-if-consteval.kn`，`-O0`、`-O2`）。有两处差别写在测试里：那边的 `stable_sort` 不是 `constexpr`，短串分别只放得下 22 和 15 个字符。报错：`test/sema/constexpr-std-errors.kn`、`test/sema/if-consteval.kn`。KIR：`test/kir/if-consteval.kn`。跨模块、缓存、改没导出的函数体：`test/modules/constexpr-std.kn`。
    - 限制：
      - 对没有值的 `expected` 用 `*`，报的是"读 union 不在用的成员"，没有说是 `expected`。C++ 里这是 UB，clang 的报错也是这句（"read of member '__val_' of union with active member '__unex_'"）。
-     - `static_assert` 里定义的 lambda 中不能用 `std::is_within_lifetime`。C++26 的 P2564 让这种 lambda 自动成为 `consteval`，Kern 没有 `consteval` 函数，所以拒绝。
+     - `static_assert` 里定义的 lambda 中不能用 `std::is_within_lifetime`。C++26 的 P2564 让这种 lambda 自动成为 `consteval`，Kern 当时没有 `consteval` 函数，所以拒绝。M9 第 1 步加了以后可以用了（spec §10）。
 5. **增量编译**（第六节）、跨模块测试、文档、收尾。第 2 步之后还剩：
    - 签名和函数体共用一个哈希，所以只在运行时调用 `constexpr` 函数的模块，在函数体变了时也会重编。应该拆成两个哈希，只有在编译期执行过它的模块依赖函数体那个。
    - 程序里有类型错误这类别的错误时，不再执行任何函数，需要调用函数的常量只报"等其余错误改完再算"，clang 这时照常执行。要给每个函数体记下有没有错，只生成、执行没错的函数，执行到有错的函数时再报。
