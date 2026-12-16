@@ -310,6 +310,20 @@ QualType Sema::checkLambda(LambdaExpr *E) {
              W.Kind == ClosureCapture::CopyThis;
     });
   };
+  // Whether an object can be copied into the closure, and destroyed there,
+  // by the code the lambda is in.
+  auto CheckCapture = [&](QualType T, llvm::SMLoc Loc) -> bool {
+    const RecordDecl *R = T->getRecordDecl();
+    const FunctionDecl *Copy = R->getCopyConstructor();
+    if (!isAccessibleHere(R, Copy->getAccess(), R)) {
+      error(Loc, "an object of type '" + toString(T.withoutConst()) +
+                     "' cannot be captured by copy: its copy constructor is " +
+                     getSpelling(Copy->getAccess()));
+      note(Copy->getNameLoc(), "it is declared here");
+      return false;
+    }
+    return checkDestroy(T, Loc);
+  };
   // A variable of the enclosing code, captured by copy or by reference.
   auto CaptureVariable = [&](ClosureCapture::Kind Kind, llvm::StringRef Name,
                              llvm::SMRange Range, const Decl *Source,
@@ -333,6 +347,8 @@ QualType Sema::checkLambda(LambdaExpr *E) {
                 Range);
           return false;
         }
+        if (!CheckCapture(Type, Range.Start))
+          return false;
         markCopyOrMoveUsed(R, /*IsMove=*/false);
       }
       markDestroyUsed(Type);
@@ -371,6 +387,8 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     } else {
       W.FieldType = T.withoutConst();
       if (!convertTo(Init, W.FieldType, ConversionSite::Initialization))
+        return false;
+      if (!checkDestroy(W.FieldType, Init->getLoc(), Init->getRange()))
         return false;
       markDestroyUsed(W.FieldType);
     }
@@ -419,6 +437,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
           error(Loc, "'*this' is a copy of the object, and an object of type '" +
                          toString(T) + "' cannot be copied",
                 C.Range);
+          Valid = false;
+          continue;
+        }
+        if (!CheckCapture(T, Loc)) {
           Valid = false;
           continue;
         }

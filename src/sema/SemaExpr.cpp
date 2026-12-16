@@ -482,6 +482,18 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
                 Operation;
           break;
         }
+        // It can be, though not by the functions of R.
+        const FunctionDecl *Use =
+            Source == InitSource::Copy ? nullptr : M->getMoveConstructor();
+        if (!Use)
+          Use = M->getCopyConstructor();
+        if (!isAccessibleFromOwner(F, Use)) {
+          Why = "the " +
+                std::string(Use == M->getMoveConstructor() ? "move" : "copy") +
+                " constructor of its " + describeField(F) + " is " +
+                getSpelling(Use->getAccess());
+          break;
+        }
       }
     }
     error(E->getLoc(),
@@ -490,7 +502,7 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
           E->getRange());
     return false;
   }
-  if (Ctor->getAccess() != AccessSpecifier::Public && !isInsideClass(R)) {
+  if (!isAccessibleHere(R, Ctor->getAccess(), R)) {
     error(E->getLoc(),
           llvm::Twine("cannot ") + Action + " an object of type '" +
               toString(T.withoutConst()) + "' because its " +
@@ -502,6 +514,11 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
     note(Ctor->getNameLoc(), "it is declared here");
     return false;
   }
+  // What a variable or a member is made as is destroyed with that, which
+  // is asked there.
+  if (Site != ConversionSite::Initialization &&
+      !checkDestroy(T, E->getLoc(), E->getRange()))
+    return false;
   // By a consteval constructor: the copy is computed here, from E.
   if (checkImmediateCopyOf(E, Ctor, T.withoutConst())) {
     llvm::SaveAndRestore<bool> Computed(CopyComputed, true);
@@ -870,6 +887,9 @@ bool Sema::applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
       Conv.LValue = false;
     }
   }
+  if ((Fn->isConstructor() || !Fn->getReturnType()->isReference()) &&
+      !checkDestroy(Conv.Ty, E->getLoc(), E->getRange()))
+    return false;
   markUsed(Fn);
   markDestroyUsed(Conv.Ty);
   Body->setUserConversion(E, Conv);
@@ -1151,6 +1171,17 @@ void Sema::checkStandalone(llvm::ArrayRef<Expr *> Exprs) {
       checkExpr(E);
 }
 
+bool Sema::isDecltypeCall(const Expr *E) const {
+  // "decltype((f()))" is the same.
+  const Expr *Operand = DecltypeOperand;
+  bool Found = Operand == E;
+  while (const auto *P = llvm::dyn_cast_or_null<ParenExpr>(Operand)) {
+    Operand = P->getInner();
+    Found |= Operand == E;
+  }
+  return Found && !isa<InitListExpr>(Operand);
+}
+
 QualType Sema::checkExpr(Expr *E, QualType Hint) {
   // One whose errors have been reported is not checked again (an argument
   // checked against a parameter, and then on its own): they would be
@@ -1167,6 +1198,13 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
   // A class whose members wait for the functions of the module is
   // completed before anything uses an object of it.
   if (Ty && !requireComplete(Ty, E))
+    Ty = {};
+  // An expression that creates an object of class type: wherever the
+  // object ends up, it is destroyed in the end. Only the call that is all
+  // of a decltype makes no object ([dcl.type.decltype]).
+  bool Creates = Ty && Ty->isRecord() && !isGLValue(E);
+  if (Creates && !isDecltypeCall(E) &&
+      !checkDestroy(Ty, E->getLoc(), E->getRange()))
     Ty = {};
   // Not while errors are only counted or held back: then they may not be
   // reported, and checking again is how they are.
@@ -1186,9 +1224,7 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
   }
   if (UnsoundUses != UnsoundBefore || realErrors() != RealBefore)
     Body->get(E).Unsound = true;
-  // An expression that creates an object of class type: wherever the
-  // object ends up, it is destroyed in the end.
-  if (Ty && Ty->isRecord() && !isGLValue(E))
+  if (Ty && Creates)
     markDestroyUsed(Ty);
   return Ty;
 }
@@ -2072,12 +2108,18 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
           break;
         }
     } else {
-      for (const FieldDecl *F : R->getFields())
-        if (F->getType() && F->getType()->isRecord() &&
-            !F->getType()->getRecordDecl()->getCopyAssignment()) {
-          Why = "its " + describeField(F) + " cannot be assigned to";
-          break;
-        }
+      for (const FieldDecl *F : R->getFields()) {
+        if (!F->getType() || !F->getType()->isRecord())
+          continue;
+        const FunctionDecl *Op =
+            F->getType()->getRecordDecl()->getCopyAssignment();
+        if (Op && isAccessibleFromOwner(F, Op))
+          continue;
+        Why = Op ? "the assignment operator of its " + describeField(F) +
+                       " is " + getSpelling(Op->getAccess())
+                 : "its " + describeField(F) + " cannot be assigned to";
+        break;
+      }
     }
     error(E->getOpLoc(),
           "cannot assign to an object of type '" + toString(L) +
@@ -2918,6 +2960,8 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
                                 {Arrow, Next, {}, ValueIsLValue});
       else
         Chain.push_back(Arrow);
+      if (!Ret->isReference() && !checkDestroy(Ret, E->getNameLoc()))
+        return nullptr;
       if (Next->isRecord())
         markDestroyUsed(Ret);
       Base = Next;
@@ -2972,10 +3016,8 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
   return Object->getRecordDecl();
 }
 
-bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
-                             AccessSpecifier Access, llvm::SMLoc UseLoc,
-                             const RecordDecl *Naming,
-                             const UsingMember *Via) {
+bool Sema::isAccessibleHere(const RecordDecl *R, AccessSpecifier Access,
+                            const RecordDecl *Naming) const {
   // Private and protected members are for the class's own member
   // functions.
   // CurRecord: where the members of R are declared, outside of a body.
@@ -3001,6 +3043,146 @@ bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
         (Closure && Derives(Closure->Owner)))
       return true;
   }
+  return false;
+}
+
+bool Sema::isAccessibleFromClass(const RecordDecl *R, bool IsBase,
+                                 const FunctionDecl *Special) {
+  const RecordDecl *M = Special->getParent();
+  // A lambda's copies are checked where it captures: its closure type is
+  // a class of the function it is written in.
+  if (Special->getAccess() == AccessSpecifier::Public || R->isClosure() ||
+      (IsBase && Special->getAccess() == AccessSpecifier::Protected))
+    return true;
+  for (const RecordDecl *C = R; C; C = C->getParentClass())
+    if (C == M || isFriendClassOf(C, M))
+      return true;
+  return false;
+}
+
+bool Sema::isAccessibleFromOwner(const FieldDecl *F,
+                                 const FunctionDecl *Special) {
+  return isAccessibleFromClass(F->getParent(), F->isBase(), Special);
+}
+
+const FunctionDecl *Sema::findBlockedDefault(const FieldDecl *F) const {
+  if (!F->getType() || !F->getType()->isRecord() || F->getDefaultInit())
+    return nullptr;
+  const RecordDecl *M = F->getType()->getRecordDecl();
+  if (!M->hasConstructors())
+    return nullptr;
+  const FunctionDecl *Ctor =
+      const_cast<Sema *>(this)->findDefaultConstructor(M);
+  return Ctor && !isAccessibleFromOwner(F, Ctor) ? Ctor : nullptr;
+}
+
+bool Sema::checkEmptyInit(const RecordDecl *R, const Expr *E) {
+  if (R->hasConstructors()) {
+    const FunctionDecl *Ctor = findDefaultConstructor(R);
+    if (!Ctor || isAccessibleHere(R, Ctor->getAccess(), R))
+      return true;
+    error(E->getLoc(),
+          "what this leaves out is made with the default constructor of '" +
+              R->getName() + "', which is " + getSpelling(Ctor->getAccess()),
+          E->getRange());
+    note(Ctor->getNameLoc(), "it is declared here");
+    return false;
+  }
+  if (R->isUnion() || R->isClosure())
+    return true;
+  for (const FieldDecl *F : R->getFields())
+    if (!F->getDefaultInit() && F->getType() && F->getType()->isRecord() &&
+        !checkEmptyInit(F->getType()->getRecordDecl(), E))
+      return false;
+  return true;
+}
+
+const FunctionDecl *Sema::findBlockedDestructor(const RecordDecl *R,
+                                                const FieldDecl *&Where) {
+  // The captures of a lambda are checked where it is written, and the
+  // members of a union are left alone. A destructor with a body of its own
+  // answers for the members itself (checkFunctionBody).
+  const FunctionDecl *Own = R->getDestructor();
+  if (R->isClosure() || R->isUnion() ||
+      (Own && !Own->isImplicit() && !Own->isDefaulted()))
+    return nullptr;
+  if (auto It = BlockedDestructors.find(R); It != BlockedDestructors.end()) {
+    Where = It->second.second;
+    return It->second.first;
+  }
+  const FunctionDecl *Found = nullptr;
+  for (const FieldDecl *F : R->getFields()) {
+    if (!F->getType() || !F->getType()->isRecord())
+      continue;
+    const RecordDecl *M = F->getType()->getRecordDecl();
+    if (const FunctionDecl *D = M->getDestructor();
+        D && !isAccessibleFromOwner(F, D)) {
+      Where = F;
+      Found = D;
+    } else {
+      Found = findBlockedDestructor(M, Where);
+    }
+    if (Found)
+      break;
+  }
+  // The virtual bases further up are destroyed by the whole object too; an
+  // abstract class has none.
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  if (!Found && !R->isAbstract())
+    R->getVirtualBases(Virtual);
+  for (const RecordDecl *V : Virtual)
+    if (const FunctionDecl *D = V->getDestructor();
+        !Found && D && !isAccessibleFromClass(R, /*IsBase=*/true, D)) {
+      Where = findVirtualBaseField(R, V);
+      Found = D;
+    }
+  if (R->areSpecialMembersDeclared() && !R->areSpecialMembersBeingDeclared())
+    BlockedDestructors[R] = {Found, Found ? Where : nullptr};
+  return Found;
+}
+
+bool Sema::checkDestroy(QualType T, llvm::SMLoc Loc, llvm::SMRange Range) {
+  if (!T || !T->isRecord())
+    return true;
+  const RecordDecl *R = T->getRecordDecl();
+  const FunctionDecl *Dtor = R->getDestructor();
+  if (Dtor && !isAccessibleHere(R, Dtor->getAccess(), R)) {
+    error(Loc,
+          "an object of type '" + toString(T.withoutConst()) +
+              "' cannot be destroyed here: its destructor is " +
+              getSpelling(Dtor->getAccess()),
+          Range);
+    note(Dtor->getNameLoc(), "the destructor is declared here");
+    return false;
+  }
+  const FieldDecl *Where = nullptr;
+  Dtor = findBlockedDestructor(R, Where);
+  if (!Dtor)
+    return true;
+  error(Loc,
+        "an object of type '" + toString(T.withoutConst()) +
+            "' cannot be destroyed: the destructor of " +
+            describeFieldOf(R, Where) + " is " + getSpelling(Dtor->getAccess()),
+        Range);
+  note(Dtor->getNameLoc(), "the destructor is declared here");
+  return false;
+}
+
+bool Sema::isDestructibleAnywhere(QualType T) {
+  if (!T || !T->isRecord())
+    return true;
+  const RecordDecl *R = T->getRecordDecl();
+  const FunctionDecl *Dtor = R->getDestructor();
+  const FieldDecl *Where = nullptr;
+  return (!Dtor || Dtor->getAccess() == AccessSpecifier::Public) &&
+         !findBlockedDestructor(R, Where);
+}
+
+bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
+                             AccessSpecifier Access, llvm::SMLoc UseLoc,
+                             const RecordDecl *Naming, const UsingMember *Via) {
+  if (isAccessibleHere(R, Access, Naming))
+    return true;
   error(UseLoc, "'" + Member->getName() + "' is a " +
                     (Access == AccessSpecifier::Private ? "private"
                                                         : "protected") +
@@ -3437,10 +3619,22 @@ QualType Sema::checkInitList(InitListExpr *E) {
                "member '" + F->getName() + "' is declared here");
         }
         Valid = false;
+      } else if (!checkEmptyInit(Member, E)) {
+        Valid = false;
       } else {
         markDefaultInitUsed(Member, closingBraceOf(E), /*FromList=*/true);
       }
     }
+    // Whoever initializes the members one by one has to be able to
+    // destroy them, as in C++ ([dcl.init.aggr]).
+    if (Valid && !R->isUnion())
+      for (const FieldDecl *F : Fields)
+        if (!checkDestroy(F->getType(), E->getLoc(), E->getRange())) {
+          note(F->isBase() ? F->getLoc() : F->getNameLoc(),
+               "it is the " + describeField(F) + " of '" + R->getName() + "'");
+          Valid = false;
+          break;
+        }
     Valid &= R->isValid();
   }
 
@@ -4350,6 +4544,8 @@ QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
   // "T(std::initializer_list<U> l, C c = C{})": the rest are defaults.
   if (Info.Ctor && !checkDefaultArgs(Info.Ctor, 1, E->getLoc()))
     return {};
+  if (!checkDestroy(Info.ElemTy, E->getLoc(), E->getRange()))
+    return {};
   markDestroyUsed(Info.ElemTy);
   if (Info.Ctor)
     markUsed(Info.Ctor);
@@ -4455,7 +4651,7 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
 
   // A protected one is for making the R in an object of a derived class:
   // the initializer list of its constructor, not "R r{...}" in its body.
-  if (Best->getAccess() != AccessSpecifier::Public && !isInsideClass(R) &&
+  if (!isAccessibleHere(R, Best->getAccess(), R) &&
       !(Best->getAccess() == AccessSpecifier::Protected && E == BaseInit)) {
     error(E->getLoc(),
           llvm::Twine("this constructor of '") + R->getName() + "' is " +

@@ -704,6 +704,29 @@ private:
   /// be the class using it or one derived from that.
   /// Via: the using-declaration that gives Member this access in R, if
   /// that is how it is a member of R (accessViaUsing).
+  /// Whether the code being checked may use a member of R declared with
+  /// this access. Naming: the class of the object it is used on, if that
+  /// matters (protected).
+  bool isAccessibleHere(const RecordDecl *R, AccessSpecifier Access,
+                        const RecordDecl *Naming) const;
+  /// The same for the functions the compiler writes for the class that F
+  /// is a member or base of, using a special member of F's class.
+  static bool isAccessibleFromOwner(const FieldDecl *F,
+                                    const FunctionDecl *Special);
+  static bool isAccessibleFromClass(const RecordDecl *R, bool IsBase,
+                                    const FunctionDecl *Special);
+  /// The default constructor of the class of F, if the class F is in may
+  /// not use it.
+  const FunctionDecl *findBlockedDefault(const FieldDecl *F) const;
+  /// The same for V, a virtual base of R at any depth: a whole R makes it.
+  const FunctionDecl *findBlockedVirtualDefault(const RecordDecl *R,
+                                                const RecordDecl *V) const;
+  /// Whether making the members and bases of an R from "{}", as an
+  /// initialization that leaves them out does, uses only constructors that
+  /// may be used here.
+  bool checkEmptyInit(const RecordDecl *R, const Expr *E);
+  /// Whether M declares C, or the template C is made from, its friend.
+  static bool isFriendClassOf(const RecordDecl *C, const RecordDecl *M);
   bool checkMemberAccess(const RecordDecl *R, const Decl *Member,
                          AccessSpecifier Access, llvm::SMLoc UseLoc,
                          const RecordDecl *Naming = nullptr,
@@ -1010,6 +1033,19 @@ private:
   /// An object of type T, if that is a class, comes into existence and so
   /// will be destroyed.
   void markDestroyUsed(QualType T);
+  /// Whether the code being checked may destroy an object of type T that
+  /// is not part of another one; reports an error at Loc otherwise. As in
+  /// C++, that is asked wherever such an object is made.
+  bool checkDestroy(QualType T, llvm::SMLoc Loc, llvm::SMRange Range = {});
+  /// The destructor that the one the compiler writes for R would have to
+  /// call and may not, or null. Where is then the member or base it is of.
+  const FunctionDecl *findBlockedDestructor(const RecordDecl *R,
+                                            const FieldDecl *&Where);
+  /// Whether any code at all may destroy a T: std::is_destructible.
+  bool isDestructibleAnywhere(QualType T);
+  /// A constructor or destructor F has to be able to destroy the members
+  /// and bases of its class; reports those it may not.
+  void checkMembersDestroy(const FunctionDecl *F);
   /// Adds "in the instantiation of ... requested here" if checking an
   /// instantiation has reported errors.
   void noteInstantiation(const Decl *D, unsigned ErrorsBefore);
@@ -1544,6 +1580,8 @@ private:
   /// "member 'x'", or "base class 'Shape'" for the member that holds the
   /// base.
   std::string describeField(const FieldDecl *F);
+  /// The same for one found somewhere in R: whose it is.
+  std::string describeFieldOf(const RecordDecl *R, const FieldDecl *F);
   /// "Circle() : Shape{1} {}": the member holding the base, if the type
   /// written is the base of R; reports an error otherwise.
   const FieldDecl *checkBaseInit(const RecordDecl *R, const MemberInit &MI);
@@ -1633,6 +1671,8 @@ private:
   /// The operand of the decltype being worked out: a call there may
   /// return a class that is not complete, as in C++.
   const Expr *DecltypeOperand = nullptr;
+  /// Whether E is that operand, parentheses aside, and a call.
+  bool isDecltypeCall(const Expr *E) const;
   /// Set while working out a declaration that may wait; Waited is set
   /// when it does: by resolveDecltype, or by a value that needs the
   /// functions of the module (waitForFunctions).
@@ -1922,6 +1962,10 @@ private:
   bool constraintsUsable(llvm::SMLoc Loc, llvm::SMRange Range);
   /// The classes markDestroyUsed has dealt with.
   llvm::DenseSet<const RecordDecl *> DestroyMarked;
+  /// What findBlockedDestructor found, for classes that are complete.
+  llvm::DenseMap<const RecordDecl *,
+                 std::pair<const FunctionDecl *, const FieldDecl *>>
+      BlockedDestructors;
   /// In-class declarations that already have an out-of-class definition.
   llvm::DenseSet<const FunctionDecl *> DefinedOutOfClass;
   /// How many loops enclose the current statement.

@@ -134,6 +134,18 @@ private:
 
 enum class AccessSpecifier : uint8_t { Public, Protected, Private };
 
+inline const char *getSpelling(AccessSpecifier Access) {
+  switch (Access) {
+  case AccessSpecifier::Public:
+    return "public";
+  case AccessSpecifier::Protected:
+    return "protected";
+  case AccessSpecifier::Private:
+    return "private";
+  }
+  llvm_unreachable("unknown access specifier");
+}
+
 class ParamDecl : public Decl {
 public:
   ParamDecl(TypeRepr *Type, llvm::StringRef Name, llvm::SMLoc NameLoc,

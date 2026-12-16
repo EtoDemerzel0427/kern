@@ -525,7 +525,9 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
   case TypeTrait::IsTriviallyDestructible:
     if (R && !settleSpecialMembers(R, E))
       return {};
-    Value = !T->isVoid() && (!R || !R->needsDestruction());
+    // Not one whose destructor only some code may call, as in C++.
+    Value = !T->isVoid() &&
+            (!R || (!R->needsDestruction() && isDestructibleAnywhere(T)));
     break;
   case TypeTrait::IsSame:
     Value = Types[0] == Types[1];

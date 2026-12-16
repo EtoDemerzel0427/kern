@@ -1727,10 +1727,21 @@ const FieldDecl *Sema::findUninitializedField(const RecordDecl *R) const {
     // A member of class type is fine if that class can be created without
     // an initializer in turn.
     if (!F->getType()->isRecord() ||
-        !isDefaultConstructible(F->getType()->getRecordDecl()))
+        !isDefaultConstructible(F->getType()->getRecordDecl()) ||
+        findBlockedDefault(F))
       return F;
   }
   return nullptr;
+}
+
+const FunctionDecl *Sema::findBlockedVirtualDefault(const RecordDecl *R,
+                                                    const RecordDecl *V) const {
+  if (!V->hasConstructors())
+    return nullptr;
+  const FunctionDecl *Ctor =
+      const_cast<Sema *>(this)->findDefaultConstructor(V);
+  return Ctor && !isAccessibleFromClass(R, /*IsBase=*/true, Ctor) ? Ctor
+                                                                  : nullptr;
 }
 
 std::string Sema::describeField(const FieldDecl *F) {
@@ -1740,6 +1751,14 @@ std::string Sema::describeField(const FieldDecl *F) {
   return "member '" + F->getName().str() + "'";
 }
 
+std::string Sema::describeFieldOf(const RecordDecl *R, const FieldDecl *F) {
+  // "its member 'x'", or "'B's member 'x'" for one further inside.
+  std::string Whose = F->getParent() == R
+                          ? std::string("its ")
+                          : "'" + F->getParent()->getName().str() + "'s ";
+  return Whose + (F->isArray() ? "elements" : describeField(F));
+}
+
 void Sema::reportNoDefaultConstructor(const RecordDecl *R, llvm::SMLoc Loc,
                                       llvm::SMRange Range) {
   // What stops the compiler from writing one.
@@ -1747,15 +1766,22 @@ void Sema::reportNoDefaultConstructor(const RecordDecl *R, llvm::SMLoc Loc,
   llvm::SmallVector<const RecordDecl *, 4> Virtual;
   R->getVirtualBases(Virtual);
   for (const RecordDecl *V : Virtual)
-    if (Why.empty() && !isDefaultConstructible(V))
+    if (const FunctionDecl *Ctor = findBlockedVirtualDefault(R, V);
+        Ctor && Why.empty())
+      Why = "the default constructor of its virtual base '" +
+            V->getName().str() + "' is " + getSpelling(Ctor->getAccess());
+    else if (Why.empty() && !isDefaultConstructible(V))
       Why = "its virtual base '" + V->getName().str() +
             "' cannot be made without arguments";
   for (const FieldDecl *F : R->getFields())
     if (Why.empty() && !F->isVirtualBase() && !F->getDefaultInit() &&
         F->getType() &&
         (!F->getType()->isRecord() ||
-         !isDefaultConstructible(F->getType()->getRecordDecl())))
-      Why = describeField(F) + " has no default value";
+         !isDefaultConstructible(F->getType()->getRecordDecl()) ||
+         findBlockedDefault(F)))
+      Why = describeField(F) +
+            (findBlockedDefault(F) ? " has a default constructor it may not use"
+                                   : " has no default value");
   error(Loc,
         "cannot create an object of '" + R->getName() + "' without "
         "arguments: it has a virtual base, so only a constructor makes its "
@@ -1937,12 +1963,60 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
       if (!F->isBase())
         requireConcrete(Member, F->getLoc());
     }
+  // The virtual bases of the bases are copied by R as well.
+  llvm::SmallVector<const RecordDecl *, 4> VirtualBases;
+  R->getVirtualBases(VirtualBases);
+  for (const RecordDecl *V : VirtualBases)
+    if (llvm::none_of(Members, [V](auto &M) {
+          return M.second == V && M.first->isVirtualBase();
+        }))
+      Members.push_back(
+          {findVirtualBaseField(R, V), const_cast<RecordDecl *>(V)});
   // The base has its table of virtual functions now.
   buildVTable(R);
+  // A virtual destructor is called through the base, so it has to exist,
+  // also where no object of R is made.
+  if (const FunctionDecl *Dtor = R->getDestructor();
+      Dtor && Dtor->isVirtual() &&
+      llvm::any_of(R->getBaseFields(), [](const FieldDecl *F) {
+        const RecordDecl *B = RecordDecl::classOf(F);
+        return B && B->isPolymorphic();
+      })) {
+    const FieldDecl *Where = nullptr;
+    if (const FunctionDecl *Blocked = findBlockedDestructor(R, Where)) {
+      error(
+          R->getNameLoc(),
+          "'" + R->getName() +
+              "' needs a destructor, which overrides the "
+              "virtual one of its base, and the compiler cannot write it: the "
+              "destructor of " +
+              describeFieldOf(R, Where) + " is " +
+              getSpelling(Blocked->getAccess()));
+      note(Blocked->getNameLoc(), "the destructor is declared here");
+    }
+  }
   // An object is moved with its move constructor if it has one and copied
   // otherwise, so "can be moved" includes "can be copied".
-  auto CanMove = [](const RecordDecl *M) { return M->canMove(); };
-  auto CanMoveAssign = [](const RecordDecl *M) { return M->canMoveAssign(); };
+  // What the members have counts where the functions of R may use it.
+  auto CanUse = [R](const FieldDecl *F, const FunctionDecl *Special) {
+    return Special && isAccessibleFromClass(R, F->isBase(), Special);
+  };
+  auto CanCopy = [&](const FieldDecl *F, const RecordDecl *M) {
+    return CanUse(F, M->getCopyConstructor());
+  };
+  auto CanCopyAssign = [&](const FieldDecl *F, const RecordDecl *M) {
+    return CanUse(F, M->getCopyAssignment());
+  };
+  auto CanMove = [&](const FieldDecl *F, const RecordDecl *M) {
+    return M->canMove() &&
+           CanUse(F, M->getMoveConstructor() ? M->getMoveConstructor()
+                                             : M->getCopyConstructor());
+  };
+  auto CanMoveAssign = [&](const FieldDecl *F, const RecordDecl *M) {
+    return M->canMoveAssign() &&
+           CanUse(F, M->getMoveAssignment() ? M->getMoveAssignment()
+                                            : M->getCopyAssignment());
+  };
   // Assignment writes to every member, so a const member rules it out, and
   // so does a reference, which cannot be bound again. An object with a
   // "T&&" member is not copied either: the copy would give up, through its
@@ -1972,12 +2046,13 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
     for (const FieldDecl *F : R->getFields())
       if (!F->getDefaultInit() && F->getType() &&
           (!F->getType()->isRecord() ||
-           !isDefaultConstructible(F->getType()->getRecordDecl())))
+           !isDefaultConstructible(F->getType()->getRecordDecl()) ||
+           findBlockedDefault(F)))
         Possible = false;
     llvm::SmallVector<const RecordDecl *, 4> Virtual;
     R->getVirtualBases(Virtual);
     for (const RecordDecl *V : Virtual)
-      Possible &= isDefaultConstructible(V);
+      Possible &= isDefaultConstructible(V) && !findBlockedVirtualDefault(R, V);
     if (Possible) {
       auto *F = Ctx.create<FunctionDecl>(
           nullptr, R->getName(), R->getNameLoc(),
@@ -2008,7 +2083,7 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
     }
     for (auto [Field, Member] : Members) {
       FunctionDecl *Copy = R->getCopyConstructor();
-      if (Copy && Copy->isDefaulted() && !Member->getCopyConstructor()) {
+      if (Copy && Copy->isDefaulted() && !CanCopy(Field, Member)) {
         error(Copy->getNameLoc(),
               "the copy constructor of '" + R->getName() + "' cannot be "
               "'= default' because its " + describeField(Field) +
@@ -2016,7 +2091,7 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
         R->setCopyConstructor(nullptr);
       }
       FunctionDecl *Move = R->getMoveConstructor();
-      if (Move && Move->isDefaulted() && !CanMove(Member)) {
+      if (Move && Move->isDefaulted() && !CanMove(Field, Member)) {
         error(Move->getNameLoc(),
               "the move constructor of '" + R->getName() + "' cannot be "
               "'= default' because its " + describeField(Field) +
@@ -2032,9 +2107,8 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
         continue;
       const FieldDecl *Culprit = ConstField;
       for (auto [Field, Member] : Members)
-        if (!Culprit &&
-            !(IsMove ? CanMoveAssign(Member)
-                     : Member->getCopyAssignment() != nullptr))
+        if (!Culprit && !(IsMove ? CanMoveAssign(Field, Member)
+                                 : CanCopyAssign(Field, Member)))
           Culprit = Field;
       if (!Culprit)
         continue;
@@ -2059,8 +2133,8 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
   // member, provided every member supports it.
   bool Copyable = !RValueRefField, Movable = true;
   for (auto [Field, Member] : Members) {
-    Copyable &= Member->getCopyConstructor() != nullptr;
-    Movable &= CanMove(Member);
+    Copyable &= CanCopy(Field, Member);
+    Movable &= CanMove(Field, Member);
   }
   QualType Self = R->getType();
   if (Copyable)
@@ -2074,8 +2148,8 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
 
   bool CopyAssignable = !ConstField, MoveAssignable = !ConstField;
   for (auto [Field, Member] : Members) {
-    CopyAssignable &= Member->getCopyAssignment() != nullptr;
-    MoveAssignable &= CanMoveAssign(Member);
+    CopyAssignable &= CanCopyAssign(Field, Member);
+    MoveAssignable &= CanMoveAssign(Field, Member);
   }
   QualType SelfRef = Ctx.getReferenceType(Self);
   if (CopyAssignable)
@@ -2473,6 +2547,15 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
   for (const RecordDecl *V : Virtual) {
     if (VirtualDone.count(V))
       continue;
+    if (const FunctionDecl *Blocked = findBlockedVirtualDefault(R, V);
+        Blocked && !R->isAbstract()) {
+      error(Ctor->getNameLoc(),
+            "this constructor does not initialize the virtual base '" +
+                V->getName() + "', and its default constructor is " +
+                getSpelling(Blocked->getAccess()));
+      note(Blocked->getNameLoc(), "it is declared here");
+      continue;
+    }
     if (isDefaultConstructible(V)) {
       markDefaultInitUsed(V, Ctor->getNameLoc());
       continue;
@@ -2501,6 +2584,15 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       continue;
     if (Initialized[F->getIndex()] || F->getDefaultInit() || !F->getType())
       continue;
+    if (const FunctionDecl *Blocked = findBlockedDefault(F)) {
+      error(Ctor->getNameLoc(), "this constructor does not initialize the " +
+                                    describeField(F) +
+                                    ", and the default constructor of '" +
+                                    Blocked->getParent()->getName() + "' is " +
+                                    getSpelling(Blocked->getAccess()));
+      note(Blocked->getNameLoc(), "it is declared here");
+      continue;
+    }
     if (F->getType()->isRecord() &&
         isDefaultConstructible(F->getType()->getRecordDecl())) {
       markDefaultInitUsed(F->getType()->getRecordDecl(), Ctor->getNameLoc());
@@ -3829,6 +3921,7 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
       R && (F->isConstructor() || F->isDestructor()))
     for (const FieldDecl *Field : R->getFields())
       markDestroyUsed(Field->getType());
+  checkMembersDestroy(F);
   if (F->isConstructor())
     checkMemberInits(F); // they can use the parameters
   checkCompound(F->getBody(), /*NewScope=*/false);
@@ -3878,6 +3971,47 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
     UnsoundBodies.insert(F);
   else if (OnBodyChecked && !OnlyForReturnType)
     OnBodyChecked(F, Info);
+}
+
+void Sema::checkMembersDestroy(const FunctionDecl *F) {
+  const RecordDecl *R = F->getParent();
+  if (!R || (!F->isConstructor() && !F->isDestructor()))
+    return;
+  // "~T() = default;" is the compiler's: asked for where it is used
+  // (findBlockedDestructor).
+  if (R->isUnion() ||
+      (F->isDestructor() && (F->isDefaulted() || F->isImplicit())))
+    return;
+  // The constructor too, as in C++.
+  auto Check = [&](const FieldDecl *Field, bool Virtual) {
+    if (!Field->getType() || !Field->getType()->isRecord())
+      return;
+    const RecordDecl *M = Field->getType()->getRecordDecl();
+    const FunctionDecl *Dtor = M->getDestructor();
+    const FieldDecl *Where = nullptr;
+    if (!Dtor || isAccessibleFromClass(R, Field->isBase(), Dtor))
+      Dtor = Virtual ? nullptr : findBlockedDestructor(M, Where);
+    if (!Dtor)
+      return;
+    error(F->getNameLoc(),
+          "this " +
+              llvm::Twine(F->isConstructor() ? "constructor" : "destructor") +
+              " has to be able to destroy the " + describeField(Field) +
+              " of '" + R->getName() + "', and the destructor of '" +
+              Dtor->getParent()->getName() + "' is " +
+              getSpelling(Dtor->getAccess()));
+    note(Dtor->getNameLoc(), "the destructor is declared here");
+  };
+  for (const FieldDecl *Field : R->getFields())
+    Check(Field, /*Virtual=*/false);
+  // The virtual bases further up, which it destroys in a whole object.
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  if (!R->isAbstract())
+    R->getVirtualBases(Virtual);
+  for (const RecordDecl *V : Virtual)
+    if (const FieldDecl *Field = findVirtualBaseField(R, V);
+        Field && Field->getParent() != R)
+      Check(Field, /*Virtual=*/true);
 }
 
 void Sema::checkSynthesizedBody(FunctionDecl *F) {
@@ -5119,6 +5253,15 @@ void Sema::checkLocalVar(VarDecl *V) {
               "closure type of a lambda that captures variables has no "
               "default constructor; copy another object of it");
         return;
+      } else if (const FunctionDecl *Blocked =
+                     F ? findBlockedDefault(F) : nullptr) {
+        error(V->getNameLoc(), "variable '" + V->getName() +
+                                   "' must be initialized: the "
+                                   "default constructor of " +
+                                   describeFieldOf(Ty->getRecordDecl(), F) +
+                                   " is " + getSpelling(Blocked->getAccess()));
+        note(Blocked->getNameLoc(), "it is declared here");
+        return;
       } else if (F && F->isBase()) {
         error(V->getNameLoc(),
               "variable '" + V->getName() + "' must be initialized: its " +
@@ -5176,6 +5319,8 @@ void Sema::checkLocalVar(VarDecl *V) {
     }
   }
 
+  if (!checkDestroy(Ty, V->getNameLoc()))
+    return;
   markDestroyUsed(Ty);
 
   // The value of a constant is worked out here (ConstantEval.cpp, or by
@@ -6094,6 +6239,12 @@ void Sema::resolveFriendFunctions(RecordDecl *R) {
       Ctx.copyArray<const TemplateDecl *>(GrantedTemplates));
 }
 
+bool Sema::isFriendClassOf(const RecordDecl *C, const RecordDecl *M) {
+  return llvm::is_contained(M->getFriendClasses(), C) ||
+         (C->getTemplate() && !C->isSpecialization() &&
+          llvm::is_contained(M->getFriendClassTemplates(), C->getTemplate()));
+}
+
 bool Sema::isFriendHere(const RecordDecl *R) const {
   const FunctionDecl *F = outermostFunction();
   // "friend void f(Box&);": the function at namespace scope.
@@ -6109,13 +6260,9 @@ bool Sema::isFriendHere(const RecordDecl *R) const {
   // "friend class X;": the member functions of X, and what is declared
   // in it, the classes in it included.
   auto IsFriendClass = [R](const RecordDecl *C) {
-    for (; C; C = C->getParentClass()) {
-      if (llvm::is_contained(R->getFriendClasses(), C))
+    for (; C; C = C->getParentClass())
+      if (isFriendClassOf(C, R))
         return true;
-      if (C->getTemplate() && !C->isSpecialization() &&
-          llvm::is_contained(R->getFriendClassTemplates(), C->getTemplate()))
-        return true;
-    }
     return false;
   };
   return (F && IsFriendClass(F->getParent())) || IsFriendClass(CurRecord);

@@ -1,0 +1,119 @@
+// Access to destructors, constructors and assignment operators (spec §5.2,
+// §5.3): asked for by the code that makes the object, and for members and
+// bases by their class. clang and gcc reject the same lines, except that
+// clang takes "return p;" and gcc "Derived d{};", both against the standard.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+
+class P {
+  ~P() {}
+public:
+  P() {}
+  P(const P& o) {}
+  int32_t v = 0;
+  friend void take(P p);
+};
+void take(P p) {} // the caller is asked, not the function
+P make();
+struct Conv { implicit operator P() const; };
+void ref(const P& p) {}
+
+void local() { P p; }
+// CHECK-DAG: :[[@LINE-1]]:18: error: an object of type 'P' cannot be destroyed here: its destructor is private
+void braces() { P p{}; }
+// CHECK-DAG: :[[@LINE-1]]:19: error: an object of type 'P' cannot be destroyed here: its destructor is private
+void static_local() { static P p; }
+// CHECK-DAG: :[[@LINE-1]]:32: error: an object of type 'P' cannot be destroyed here: its destructor is private
+void temporary() { P{}; }
+// CHECK-DAG: :[[@LINE-1]]:20: error: an object of type 'P' cannot be destroyed here: its destructor is private
+int32_t result() { return make().v; }
+// CHECK-DAG: :[[@LINE-1]]:27: error: an object of type 'P' cannot be destroyed here: its destructor is private
+void argument(const P& p) { take(p); }
+// CHECK-DAG: :[[@LINE-1]]:34: error: an object of type 'P' cannot be destroyed here: its destructor is private
+void converted(Conv c) { ref(c); }
+// CHECK-DAG: :[[@LINE-1]]:30: error: an object of type 'P' cannot be destroyed here: its destructor is private
+void bound() { const P& r = P{}; }
+// CHECK-DAG: :[[@LINE-1]]:29: error: an object of type 'P' cannot be destroyed here: its destructor is private
+P returned(const P& p) { return p; }
+// CHECK-DAG: :[[@LINE-1]]:33: error: an object of type 'P' cannot be destroyed here: its destructor is private
+void captured(P& p) { auto l = [p] {}; }
+// CHECK-DAG: :[[@LINE-1]]:33: error: an object of type 'P' cannot be destroyed here: its destructor is private
+void by_hand(P* p) { std::destroy_at(p); }
+// CHECK-DAG: :[[@LINE-1]]:22: error: an object of type 'P' cannot be destroyed here: its destructor is private
+void elements() { std::array<P, 2> a; }
+// CHECK-DAG: :[[@LINE-1]]:36: error: an object of type 'std::array<P, 2>' cannot be destroyed: the destructor of its elements is private
+using Made = decltype(P{});
+// CHECK-DAG: :[[@LINE-1]]:23: error: an object of type 'P' cannot be destroyed here: its destructor is private
+// No object is made.
+using Called = decltype((make()));
+void pointer(P* p) { P& r = *p; }
+
+// A destructor the compiler writes: asked for where an object is made.
+struct Holder { P p; };
+struct Outer { Holder h; };
+struct Defaulted { P p; ~Defaulted() = default; };
+void holder() { Holder h; }
+// CHECK-DAG: :[[@LINE-1]]:24: error: an object of type 'Holder' cannot be destroyed: the destructor of its member 'p' is private
+void outer() { Outer o; }
+// CHECK-DAG: :[[@LINE-1]]:22: error: an object of type 'Outer' cannot be destroyed: the destructor of 'Holder's member 'p' is private
+void defaulted() { Defaulted d; }
+// CHECK-DAG: :[[@LINE-1]]:30: error: an object of type 'Defaulted' cannot be destroyed: the destructor of its member 'p' is private
+struct Written { P p; Written() {} ~Written() {} };
+// CHECK-DAG: :[[@LINE-1]]:23: error: this constructor has to be able to destroy the member 'p' of 'Written', and the destructor of 'P' is private
+// CHECK-DAG: :[[@LINE-2]]:37: error: this destructor has to be able to destroy the member 'p' of 'Written', and the destructor of 'P' is private
+
+// Protected: for the part of an object of a derived class only.
+struct Base {
+  int32_t v = 0;
+protected:
+  ~Base() {}
+};
+struct Derived : Base {
+  void other() { Base b; }
+  // CHECK-DAG: :[[@LINE-1]]:23: error: an object of type 'Base' cannot be destroyed here: its destructor is protected
+};
+void derived() { Derived d; }
+void base() { Base b; }
+// CHECK-DAG: :[[@LINE-1]]:20: error: an object of type 'Base' cannot be destroyed here: its destructor is protected
+// Initialized member by member, by code that is not Derived's.
+void aggregate() { Derived d{}; }
+// CHECK-DAG: :[[@LINE-1]]:20: error: an object of type 'Base' cannot be destroyed here: its destructor is protected
+
+class Hidden { virtual ~Hidden() {} };
+struct Shown : Hidden {};
+// CHECK-DAG: :[[@LINE-1]]:8: error: 'Shown' needs a destructor, which overrides the virtual one of its base, and the compiler cannot write it: the destructor of its base class 'Hidden' is private
+
+// A virtual base is the whole object's to make and destroy.
+class V { V() {} ~V() {} friend struct Mid; };
+struct Mid : virtual V { Mid() {} ~Mid() {} };
+struct End : Mid { End() {} };
+// CHECK-DAG: :[[@LINE-1]]:20: error: this constructor has to be able to destroy the base class 'V' of 'End', and the destructor of 'V' is private
+// CHECK-DAG: :[[@LINE-2]]:20: error: this constructor does not initialize the virtual base 'V', and its default constructor is private
+
+// Constructors and assignment the compiler writes.
+class NoDefault { NoDefault() {} };
+struct D1 { NoDefault m; };
+struct D2 { NoDefault m; D2() {} };
+// CHECK-DAG: :[[@LINE-1]]:26: error: this constructor does not initialize the member 'm', and the default constructor of 'NoDefault' is private
+void d1() { D1 d; }
+// CHECK-DAG: :[[@LINE-1]]:16: error: variable 'd' must be initialized: the default constructor of its member 'm' is private
+void d2() { D1 d{}; }
+// CHECK-DAG: :[[@LINE-1]]:13: error: what this leaves out is made with the default constructor of 'NoDefault', which is private
+
+class NoCopy {
+  NoCopy(const NoCopy& o) {}
+  NoCopy& operator=(const NoCopy& o) { return *this; }
+public:
+  NoCopy() {}
+};
+struct C1 { NoCopy m; };
+void c1(C1& a, C1& b) {
+  C1 c = a;
+  // CHECK-DAG: :[[@LINE-1]]:10: error: cannot copy an object of type 'C1' because the copy constructor of its member 'm' is private
+  a = b;
+  // CHECK-DAG: :[[@LINE-1]]:5: error: cannot assign to an object of type 'C1' because the assignment operator of its member 'm' is private
+}
+void c2(NoCopy& n) { auto l = [n] {}; }
+// CHECK-DAG: :[[@LINE-1]]:32: error: an object of type 'NoCopy' cannot be captured by copy: its copy constructor is private
+
+int32_t main() { return 0; }

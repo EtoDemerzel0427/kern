@@ -1,0 +1,121 @@
+// Who may use private and protected constructors and destructors (spec
+// §5.2, §5.3): friends, the class itself, and derived classes for the part
+// of them that is the base. The output is that of the same C++ program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s
+import std;
+
+class Key {
+  int32_t v;
+  Key(int32_t v) : v{v} {}
+  Key(const Key& o) : v{o.v + 1} {}
+  ~Key() { std::println("~Key {}", v); }
+  static int32_t own() { Key k{3}; return k.v; }
+  friend int32_t open();
+  friend struct Ring;
+  template<typename T> friend struct Box;
+};
+
+// A function that makes, copies and captures one.
+int32_t open() {
+  Key a{10};
+  Key b = a;
+  auto l = [a] { return a.v; };
+  return b.v + l() + Key{100}.v + Key::own();
+}
+
+struct Ring {
+  Key k;
+  Ring() : k{20} {}
+  int32_t value() const { return k.v; }
+};
+
+template<typename T>
+struct Box {
+  Key k;
+  Box(int32_t v) : k{v} {}
+};
+
+// As a base that is never an object of its own.
+class Counted {
+protected:
+  Counted() { std::println("Counted"); }
+  Counted(const Counted& o) { std::println("Counted copied"); }
+  Counted& operator=(const Counted& o) { return *this; }
+  ~Counted() { std::println("~Counted"); }
+};
+struct Plain : Counted { int32_t n = 1; };
+struct Written : Counted {
+  Written() {}
+  Written(const Written& o) : Counted(o) {}
+  ~Written() {}
+};
+
+// A virtual base, made and destroyed by the whole object.
+struct Root {
+protected:
+  Root() { std::println("Root"); }
+  ~Root() { std::println("~Root"); }
+};
+struct Left : virtual Root {};
+struct Right : virtual Root {};
+struct Both : Left, Right {};
+
+// One object, which the program never destroys from outside.
+class Single {
+  Single() {}
+  ~Single() { std::println("~Single"); }
+public:
+  int32_t n = 7;
+  static Single& get() { static Single s; return s; }
+};
+
+template<typename T> concept makes = requires { T{}; };
+template<typename T> concept copies = requires(const T& t) { T{t}; };
+class Shut { ~Shut() = default; };
+struct HasShut { Shut s; };
+static_assert(!makes<Shut> && !makes<HasShut> && !makes<Single> && !copies<Key>);
+static_assert(makes<Written> && copies<Plain> && copies<Written>);
+static_assert(!std::is_trivially_destructible_v<Shut>);
+static_assert(!std::is_trivially_destructible_v<HasShut>);
+
+int32_t main() {
+  std::println("{}", open());
+  // CHECK: ~Key 3
+  // CHECK: ~Key 100
+  // CHECK: ~Key 11
+  // CHECK: ~Key 11
+  // CHECK: ~Key 10
+  // CHECK: 125
+  {
+    Ring r;
+    Box<int32_t> b{30};
+    std::println("{}", r.value());
+    // CHECK: 20
+    // CHECK: ~Key 30
+    // CHECK: ~Key 20
+  }
+  {
+    Plain p;
+    Plain q = p;
+    p = q;
+    Written w;
+    Written x = w;
+    std::println("{}", q.n);
+    // CHECK: Counted
+    // CHECK: Counted copied
+    // CHECK: Counted
+    // CHECK: Counted copied
+    // CHECK: 1
+    // CHECK-COUNT-4: ~Counted
+  }
+  {
+    Both b;
+    // CHECK: Root
+    // CHECK: ~Root
+  }
+  std::println("{}", Single::get().n);
+  // CHECK: 7
+  // CHECK: ~Single
+  return 0;
+}

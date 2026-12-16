@@ -4016,6 +4016,7 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
     QualType Pointee = CheckPointer(/*NeedsObjectType=*/true);
     Valid = !Pointee.isNull();
     setObjectType(E, Pointee);
+    Valid = Valid && checkDestroy(Pointee, E->getLoc(), E->getRange());
     markDestroyUsed(Pointee);
     Result = Ctx.getVoidType();
     break;

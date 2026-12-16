@@ -1,0 +1,10 @@
+// Making the destructor of a member's class private is seen by a module
+// that names only the class with the member.
+// RUN: rm -rf %t %t.cache && mkdir -p %t/a %t/b
+// RUN: echo "export class P { public: ~P() {} P() {} int32_t v = 0; };" > %t/a/a.kn
+// RUN: printf "import a;\nexport struct H { a::P p; };\n" > %t/b/b.kn
+// RUN: printf "import b;\nint32_t main() { b::H h; return h.p.v; }\n" > %t/main.kn
+// RUN: %kernc %t --cache-dir %t.cache -o %t.out && %t.out
+// RUN: echo "export class P { ~P() {} public: P() {} int32_t v = 0; };" > %t/a/a.kn
+// RUN: not %kernc %t --cache-dir %t.cache -o %t.out 2>&1 | FileCheck %s
+// CHECK: main.kn:2:23: error: an object of type 'b::H' cannot be destroyed: the destructor of its member 'p' is private
