@@ -96,8 +96,10 @@ void Sema::bindOuterClass(const RecordDecl *R) {
   if (const ClosureInfo *C = R ? R->getClosure() : nullptr) {
     for (Decl *D : C->Outer)
       Scopes.back()[D->getName()] = D;
+    CurRecord = C->Owner;
     return;
   }
+  CurRecord = R;
   // For a class declared inside one made from a template: that one.
   if (R)
     R = R->getInstantiation();
@@ -577,8 +579,11 @@ QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner,
                               llvm::ArrayRef<TemplateArg> Earlier) {
   if (const auto *Builtin = dyn_cast<BuiltinTypeRepr>(P.ValueType))
     return Ctx.getBuiltinType(Builtin->getBuiltinKind());
-  if (P.TypeNamesParam) {
-    const auto *T = dyn_cast<TemplateDecl>(Owner);
+  const auto *T = dyn_cast<TemplateDecl>(Owner);
+  // In a member of a class made from a template it can be a type of that
+  // class, which is another one in the next such class.
+  const RecordDecl *Outer = T ? T->getOuterClass() : nullptr;
+  if (P.TypeNamesParam || (Outer && Outer->isInstantiated())) {
     llvm::ArrayRef<TemplateParam> Params =
         T ? T->getParams() : cast<ConceptDecl>(Owner)->getParams();
     size_t Index = &P - Params.begin();
@@ -609,12 +614,12 @@ QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner,
   ValueParamTypes[&P] = {};
   QualType Ty;
   {
-    // In the module and the file the template is written in, whoever
-    // asks.
-    const auto *T = dyn_cast<TemplateDecl>(Owner);
+    // In the module, the file and the class the template is written in,
+    // whoever asks.
     ConstraintScope Scope(*this, Owner->getModule(),
                           T ? T->getFile() : cast<ConceptDecl>(Owner)->getFile(),
                           {}, {}, Owner->getNameLoc());
+    CurRecord = Outer;
     Trap = nullptr;
     InInstantiation = false;
     Ty = resolveType(P.ValueType).withoutConst();
@@ -4274,6 +4279,8 @@ bool Sema::checkMemberConstraint(const FunctionDecl *F, std::string *Why,
   }
   ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
                         R->getPatternArgs(), F->getNameLoc());
+  CurRecord = R;
+  UnevaluatedClass = R;
   // As in the class: its name alone is the class made from the template.
   Scopes.back()[T->getName()] =
       Ctx.create<TypeAliasDecl>(T->getName(), T->getNameLoc(), R->getType());
@@ -4298,6 +4305,10 @@ bool Sema::checkTemplateConstraint(const TemplateDecl *T,
   ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
                         Args, T->getNameLoc());
   bindOuterClass(T->getOuterClass());
+  // Its expressions are not evaluated, so they can name the data members
+  // of the class without an object, as in C++.
+  if (T->getOuterClass() && !T->getOuterClass()->isClosure())
+    UnevaluatedClass = T->getOuterClass();
   // What is written after the parameters of a function can name them.
   // One whose type does not exist for these arguments has no name here;
   // the type is reported when the function is made.
@@ -5329,8 +5340,9 @@ void Sema::computeEnumValues(EnumDecl *E) {
 
   // Between the braces the names before the one being given a value can
   // be written on their own, and are integers there, as in C++:
-  // "All = Read | Write".
+  // "All = Read | Write". A lambda in a value sees them as well.
   ScopeRAII Names(*this);
+  llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase, Scopes.size());
 
   llvm::StringMap<const EnumeratorDecl *> Seen;
   // The value the next name gets if none is written; empty after the

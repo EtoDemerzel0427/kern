@@ -380,6 +380,14 @@ void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
     note(Named->getNameLoc(), "'" + Named->getName() + "' is declared here");
     return;
   }
+  if (llvm::isa_and_present<FieldDecl>(Named) && !CurFunction) {
+    error(Culprit->getLoc(),
+          What + " has to be a constant, and '" + Named->getName() +
+              "' is a member of an object, and there is no object here",
+          Culprit->getRange());
+    note(Named->getNameLoc(), "'" + Named->getName() + "' is declared here");
+    return;
+  }
   error(Culprit->getLoc(),
         What + " has to be a constant, and this cannot be computed while "
                "compiling",

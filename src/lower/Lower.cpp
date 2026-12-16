@@ -2172,6 +2172,10 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     // A data member named inside a member function: this->m. Inside a
     // lambda: a capture, or a member of the object it captured.
     if (const auto *F = dyn_cast<FieldDecl>(D)) {
+      // In a constant outside every function, as in the type of another
+      // member: there is no object.
+      if (!ThisValue)
+        return notConstant(E);
       const RecordDecl *R = CurDecl->getParent();
       if (const ClosureInfo *C = R->getClosure()) {
         if (llvm::is_contained(R->getFields(), F))
@@ -2181,8 +2185,6 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
           Activations.push_back({Object, C->Owner->getType(), F->getIndex()});
         return emitFieldOf(Object, C->Owner, F);
       }
-      if (!ThisValue)
-        return notConstant(E);
       if (AssignedMembers.count(E)) // a union has no bases: 'this' is it
         Activations.push_back({ThisValue, R->getType(), F->getIndex()});
       return emitFieldOf(ThisValue, R, F);

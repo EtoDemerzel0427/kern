@@ -1327,9 +1327,10 @@ private:
   /// For class template argument deduction: a constructor template with
   /// the parameters of its class in front of its own.
   llvm::DenseMap<const TemplateDecl *, TemplateDecl *> DeductionGuides;
-  /// Inside a member template of a class made from a template: the
-  /// template parameters of the class stand for its arguments, and the
-  /// name of the template for the class.
+  /// Inside a member template of class R, which may be null: the types
+  /// and constants of the class are seen. If it is made from a template,
+  /// the template parameters of the class stand for its arguments, and
+  /// the name of the template for the class.
   void bindOuterClass(const RecordDecl *R);
   /// An integer literal ("1", "-1", "(1)") that was checked on its own
   /// goes back to having no type, so that it can take the type of the

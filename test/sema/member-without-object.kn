@@ -1,0 +1,23 @@
+// A data member where a constant is needed and there is no object: an
+// error, as in C++. The compiler used to crash.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template<int32_t N> struct Arr { int32_t v = N; };
+
+struct InType {
+  int32_t limit;
+  // CHECK: member-without-object.kn:[[@LINE+1]]:16: error: a template argument has to be a constant, and 'limit' is a member of an object, and there is no object here
+  decltype(Arr<limit>{}) y;
+};
+
+struct InConstraint {
+  int32_t n;
+  // CHECK: member-without-object.kn:[[@LINE+1]]:34: error: a constraint has to be a constant, and 'n' is a member of an object, and there is no object here
+  template<typename T> requires (n > 0) int32_t f(T x) { return 1; }
+};
+
+int32_t main() {
+  InConstraint c{1};
+  return c.f(1);
+}
+// CHECK: error: {{.*}}constraint of 'f' is not satisfied

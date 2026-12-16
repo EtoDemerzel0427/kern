@@ -1,0 +1,52 @@
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+
+// What belongs to a member template is part of its class: its constraint,
+// the types of its parameters and their defaults see the types, constants
+// and data members of the class (spec §8.3), here in the place of names of
+// the namespace.
+
+import std;
+
+constexpr size_t width = 1;
+
+struct Base { static constexpr size_t width = 4; };
+
+struct Plain : Base {
+  int32_t n;
+  using Value = int32_t;
+  enum class Mode : int32_t { Slow = 4, Fast };
+  template<typename T> requires (sizeof(T) == width) int32_t pick(T x) { return 1; }
+  template<typename T> requires (sizeof(T) != width) int32_t pick(T x) { return 2; }
+  template<typename T> requires std::same_as<T, Value> int32_t same(T x) { return 3; }
+  // The data members, which are not evaluated there.
+  template<typename T> requires requires(T t) { t + n; } int32_t adds(T x) { return 4; }
+  template<typename T, Mode M = Mode::Fast> int32_t mode(T x) { return int32_t(M); }
+  template<Value V, size_t N = width> int32_t value() { return V + int32_t(N); }
+};
+
+// The same in a class made from a template, where each has its own.
+template<typename U> struct Made {
+  U n;
+  using Value = U;
+  static constexpr size_t width = sizeof(U);
+  template<typename T> requires (sizeof(T) == width) int32_t pick(T x) { return 1; }
+  template<typename T> requires (sizeof(T) != width) int32_t pick(T x) { return 2; }
+  int32_t narrow() requires (width == 1) { return 3; }
+  int32_t narrow() requires (width != 1) { return 4; }
+  template<Value V> int32_t value() { return int32_t(V) + int32_t(width); }
+};
+
+int32_t main() {
+  Plain p{};
+  p.n = 1;
+  // CHECK: 1 2 3 4 5 6
+  std::println("{} {} {} {} {} {}", p.pick(1), p.pick('a'), p.same(1),
+               p.adds(1), p.mode(1), p.value<2>());
+  Made<int32_t> i{1};
+  Made<char> c{'c'};
+  // CHECK-NEXT: 1 2 4 7
+  std::println("{} {} {} {}", i.pick(1), i.pick('a'), i.narrow(), i.value<3>());
+  // CHECK-NEXT: 2 1 3 98
+  std::println("{} {} {} {}", c.pick(1), c.pick('a'), c.narrow(), c.value<'a'>());
+  return 0;
+}

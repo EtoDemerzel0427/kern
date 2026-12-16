@@ -62,6 +62,18 @@ int32_t name(Color c) {
   }
 }
 
+// A lambda in a value sees the names before it, as integers, also one in
+// another lambda and in an enum of a class template or a function.
+enum class Flag : int32_t {
+  A = 1,
+  B = 2,
+  Both = [](auto x) { return x | A | B; }(4),
+  Next = [] { return [] { return Both + 1; }(); }()
+};
+template<typename T> struct Sized {
+  enum class Size : int32_t { One = int32_t(sizeof(T)), Two = [] { return One * 2; }() };
+};
+
 static_assert(int32_t(Color::Pink) == 13);
 static_assert(Tagged<Color::Blue>::v == 42);
 
@@ -78,5 +90,9 @@ int32_t main() {
   // CHECK-NEXT: 21 6
   printf(c"%d %d\n", int32_t(Inside::Kind::One), Tagged<Color::Cyan>::v);
   // CHECK-NEXT: 9 5
+  enum class Local : int32_t { X = 3, Y = [] { return X + 1; }() };
+  printf(c"%d %d %d %d\n", int32_t(Flag::Both), int32_t(Flag::Next),
+         int32_t(Sized<int32_t>::Size::Two), int32_t(Local::Y));
+  // CHECK-NEXT: 7 8 8 4
   return 0;
 }
