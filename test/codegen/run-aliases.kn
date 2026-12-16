@@ -3,7 +3,7 @@
 // overload resolution, in template argument deduction, in the symbols.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
-// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
 // RUN: %kernc --dump-ast %s | FileCheck %s --check-prefix=AST
 
 extern "C" int32_t printf(const char* fmt, ...);

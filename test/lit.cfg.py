@@ -20,6 +20,9 @@ config.test_exec_root = os.path.join(config.kern_obj_root, "test")
 # --param kernc_flags="..." puts more flags before each test's own, to run
 # the whole suite another way: -O2, or -fpoison-ended-objects to show reads
 # of storage after the end of its object. A test's own -O still wins.
+# The whole suite passes with either. What a test says about the compiler's
+# own output, the LLVM IR or the files of the cache, is about one way of
+# running it: such a command is %plain_kernc, without these flags.
 config.substitutions.append(
     (
         "%kernc",
@@ -27,6 +30,10 @@ config.substitutions.append(
         + " --no-cache "
         + lit_config.params.get("kernc_flags", ""),
     )
+)
+
+config.substitutions.append(
+    ("%plain_kernc", os.path.join(config.kern_tools_dir, "kernc") + " --no-cache")
 )
 
 # FileCheck, not and friends come from LLVM's bin directory.

@@ -1,5 +1,5 @@
 // How template instantiations look in LLVM IR.
-// RUN: %kernc --emit-llvm %s | FileCheck %s
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s
 
 template<typename T>
 struct Box {

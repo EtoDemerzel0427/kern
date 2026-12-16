@@ -10,7 +10,7 @@
 
 // One made from a template has its template arguments in its symbol: a
 // function written out with the same parameters is another function.
-// RUN: %kernc %S/Inputs/operator-templates --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %S/Inputs/operator-templates --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
 // IR-DAG: define void @_KN4geom_opl.rkN2ds_5pair2IN4geom_5PointE.rkN2ds_5pair2IN4geom_5PointE(
 // IR-DAG: define linkonce_odr void @_KN2ds_oplIi32E.rkN2ds_5pair2Ii32E.rkN2ds_5pair2Ii32E(
 // IR-DAG: define linkonce_odr void @_KN2ds_oppIi32E.rN2ds_5pair2Ii32E.i32(

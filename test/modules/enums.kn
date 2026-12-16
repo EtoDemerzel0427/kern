@@ -14,7 +14,7 @@
 
 // The symbol of a function says which enum it takes, not what the enum
 // is stored as.
-// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
 // IR: define i32 @_KN2ui_4code.N3gfx_5Color(i8 zeroext %c)
 
 // A value changes. ui has a switch on the enum and computes a value of

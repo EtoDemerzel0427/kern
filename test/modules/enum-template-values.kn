@@ -13,7 +13,7 @@
 // FIRST:      60 50 100 1
 // FIRST-NEXT: 105
 
-// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
 // IR-DAG: @_KN3gfx_3TagILN3gfx_5Color6EE4codeK(
 // IR-DAG: @_KN2ui_6weightILN3gfx_5Color5Ei32E.i32(
 

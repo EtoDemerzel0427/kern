@@ -22,6 +22,18 @@ cmake -G Ninja -S . -B build
 ninja -C build check-kern
 ```
 
+改了编译器以后，再用这两种方式各跑一遍，也应该全部通过：`-O2`，以及 `-fpoison-ended-objects`（对象结束后把存储填成 0xAA，用来发现结束后还在读的错误）。
+
+```bash
+.venv/bin/lit --param kernc_flags=-O2 build/test
+```
+
+```bash
+.venv/bin/lit --param kernc_flags=-fpoison-ended-objects build/test
+```
+
+核对 LLVM IR 或者缓存文件的命令在测试里写 `%plain_kernc`，它不带这些选项；其余写 `%kernc`。
+
 LLVM 不在 Homebrew 默认路径时，配置时加上 `-DLLVM_DIR=<prefix>/lib/cmake/llvm`。
 
 ## 用法

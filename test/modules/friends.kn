@@ -12,7 +12,7 @@
 // COLD-NEXT: compiling (root)
 // FIRST: 1 6 2 3 0 5
 
-// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
 // IR-DAG: define i32 @_KN3geo_5ShapeF4area.rkN3geo_5Shape(
 // IR-DAG: define linkonce_odr i32 @_KN3geo_3BoxIi32EF6unwrap.rkN3geo_3BoxIi32E(
 

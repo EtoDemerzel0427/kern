@@ -3,7 +3,7 @@
 // objects of another type alone.
 // RUN: %kernc -O1 --emit-llvm %s | FileCheck %s
 // RUN: %kernc -O1 -fno-strict-aliasing --emit-llvm %s | FileCheck %s --check-prefix=OFF
-// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=OFF
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=OFF
 // OFF-NOT: !tbaa
 
 struct Inner { int32_t a = 0; int64_t b = 0; };

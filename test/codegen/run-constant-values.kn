@@ -8,7 +8,7 @@
 // variable's address is a constant.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc %s -O2 -o %t2 && %t2 | FileCheck %s --match-full-lines
-// RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
 extern "C" int32_t printf(const char* fmt, ...);
 struct Shape {
   int32_t id;

@@ -14,7 +14,7 @@
 // arguments, the parameters. A private member function and a function
 // that is not exported, which the instances call, stay callable from
 // other modules.
-// RUN: %kernc %t/src --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %t/src --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
 // IR-DAG: define i64 @_KN2ds_5twice.i64(
 // IR-DAG: define void @_KN2ds_3Log5write.i64(
 // IR-DAG: define linkonce_odr void @_KN2ds_3Log3addIi32E.rki32(

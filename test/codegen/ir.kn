@@ -1,5 +1,5 @@
 // The shape of the generated IR for the rules where Kern differs from C++.
-// RUN: %kernc --emit-llvm %s | FileCheck %s
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s
 
 // Signed arithmetic wraps: no "nsw" flag, so LLVM may not assume overflow
 // never happens.

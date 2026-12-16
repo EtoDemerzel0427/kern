@@ -1,7 +1,7 @@
 // Classes of the same name in different modules are different types, and a
 // function can be overloaded on them: the module is part of the symbol.
 // RUN: %kernc %S/Inputs/overload -o %t && %t | FileCheck %s
-// RUN: %kernc %S/Inputs/overload --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %S/Inputs/overload --emit-llvm | FileCheck %s --check-prefix=IR
 
 // CHECK: 0 1 2
 

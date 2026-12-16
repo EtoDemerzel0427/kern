@@ -3,7 +3,7 @@
 // the left operand as 'this'. Assignment is a memmove for a class that is
 // copied bit by bit, a call for a class that wrote its own operator=, and
 // one assignment per member for a class that left it to the compiler.
-// RUN: %kernc --emit-llvm %s -o - | FileCheck %s
+// RUN: %plain_kernc --emit-llvm %s -o - | FileCheck %s
 
 struct Vec {
     int32_t x;

@@ -3,9 +3,9 @@
 // not overlap share stack space, as with clang. Without optimization
 // nothing is gained, so there are none. -fpoison-ended-objects fills the
 // storage at the end instead, for finding reads after it.
-// RUN: %kernc -O1 --emit-llvm %s | FileCheck %s --check-prefix=O1
-// RUN: %kernc -O0 --emit-llvm %s | FileCheck %s --check-prefix=O0
-// RUN: %kernc -O0 -fpoison-ended-objects --emit-llvm %s | FileCheck %s --check-prefix=POISON
+// RUN: %plain_kernc -O1 --emit-llvm %s | FileCheck %s --check-prefix=O1
+// RUN: %plain_kernc -O0 --emit-llvm %s | FileCheck %s --check-prefix=O0
+// RUN: %plain_kernc -O0 -fpoison-ended-objects --emit-llvm %s | FileCheck %s --check-prefix=POISON
 
 struct Big { int64_t a; int64_t b; int64_t c; int64_t d; int64_t e; int64_t f; int64_t g; int64_t h; };
 extern "C" void use(Big *p);

@@ -11,7 +11,7 @@
 // COLD-NEXT: compiling (root)
 // FIRST: 12 30 6 8
 
-// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
 // IR-DAG: %geo.Shape.Size = type { i32, i32 }
 // IR-DAG: %"geo.Stack<int32_t>.cursor" = type { ptr }
 // IR-DAG: define i32 @_KN3geo_5Shape4Size4areaK(

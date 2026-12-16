@@ -12,7 +12,7 @@
 // FIRST:      5 3 50
 // FIRST-NEXT: 16 8 3
 
-// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
 // IR-DAG: define i32 @_KN5parse_6weight.MN3lex_5Token4Kind(i8 zeroext %k)
 // IR-DAG: define internal i32 @_K5width.MN3lex_3BoxIi16E4Size(i32 %s)
 // IR-DAG: define linkonce_odr i32 @_KN5parse_4codeIN3lex_5TokenE.MN3lex_5Token4Kind(i8 zeroext %k)

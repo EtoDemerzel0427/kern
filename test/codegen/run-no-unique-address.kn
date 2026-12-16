@@ -9,7 +9,7 @@
 // CHECK-NEXT: 5 7
 // CHECK-NEXT: ~Loud
 // CHECK-NEXT: ~Loud
-// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR-DAG: %Packed = type { ptr }
 // IR-DAG: %Mixed = type { i32, i64 }
 // IR-DAG: %Empty = type { i8 }

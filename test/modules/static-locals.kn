@@ -6,7 +6,7 @@
 // RUN: %kernc %t/src -o %t/a && %t/a | FileCheck %s --match-full-lines
 // CHECK: 2 3 20 20 7 15 15
 
-// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
 // IR-DAG: @_KZ19_KN3geo_5tallyIi32EE0_5count = linkonce_odr global i32 0
 // IR-DAG: @_KZ21_KN3geo_7counterIi32EE0_4made = linkonce_odr global i32 0
 // IR-DAG: @_KZ21_KN3geo_8computed.i32E0_5value = linkonce_odr global i32 0

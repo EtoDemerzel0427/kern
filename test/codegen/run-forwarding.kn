@@ -19,7 +19,7 @@
 // "T&&" that became "Res&" is marked with an x of its own, so that the
 // instance of over(T&&) for T = "Res&" and the one of over(const T&) are
 // two symbols.
-// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR-DAG: define linkonce_odr i32 @_K4overIr3ResE.xr3Res(ptr {{[^,]*}}%x)
 // IR-DAG: define linkonce_odr i32 @_K4overIr3ResE.r3Res(ptr {{[^,]*}}%x)
 // IR-DAG: define linkonce_odr i32 @_K4overI3ResE.x3Res(ptr {{[^,]*}}%x)

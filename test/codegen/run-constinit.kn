@@ -4,7 +4,7 @@
 // variables: assigned, passed by reference, pointed to, used in lambdas
 // without being captured. They are in writable memory.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
-// RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
 extern "C" int32_t printf(const char* fmt, ...);
 
 struct Stats {

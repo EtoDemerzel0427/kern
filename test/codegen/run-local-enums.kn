@@ -15,7 +15,7 @@
 //
 // Two enums of the same name are told apart by the function they are in
 // and their position in it.
-// RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
 // IR-DAG: define linkonce_odr i32 @_K3tagIZ12_K5other.i32E1_4KindE.Z12_K5other.i32E1_4Kind(i32 %v)
 // IR-DAG: define linkonce_odr i32 @_K3tagIZ12_K5other.i32E0_4KindE.Z12_K5other.i32E0_4Kind(i16 signext %v)
 // IR-DAG: define linkonce_odr i32 @_K3tagIZ15_K5sizedIu8E.u8E0_5WidthE.Z15_K5sizedIu8E.u8E0_5Width(i32 %v)

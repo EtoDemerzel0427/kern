@@ -6,7 +6,7 @@
 // computed once, behind a guard. Lambdas use them without capturing them.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
-// RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
 import std;
 
 struct Noisy {

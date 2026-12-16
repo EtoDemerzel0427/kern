@@ -9,21 +9,21 @@
 // stands for once the function returns it. 'module' marks what importers
 // cannot name. Private and helper() are only used inside function bodies:
 // they have entries of their own, and no other name needs them.
-// RUN: FileCheck %s --check-prefix=REACH --input-file %t/O0/reach.kni
+// RUN: FileCheck %s --check-prefix=REACH --input-file %t/O*/reach.kni
 // REACH:      module reach
 // REACH:      [make] {{[0-9a-f]+}}
 // REACH-NEXT: export Token make()
 // REACH-NEXT:   needs: Token
 // REACH-NOT:  needs: {{.*}}Private
 // REACH-NOT:  needs: {{.*}}helper
-// RUN: FileCheck %s --check-prefix=USES --input-file %t/O0/_root.stamp
+// RUN: FileCheck %s --check-prefix=USES --input-file %t/O*/_root.stamp
 // USES:     use {{[0-9a-f]+}} init Config
 // USES-NEXT: use {{[0-9a-f]+}} reach make
 // USES-NOT: use
 
 // A default member initializer runs in the module that creates the
 // object, so what it calls is part of what the class stands for.
-// RUN: FileCheck %s --check-prefix=INIT --input-file %t/O0/init.kni
+// RUN: FileCheck %s --check-prefix=INIT --input-file %t/O*/init.kni
 // INIT:      module init
 // INIT-NEXT: [Config] {{[0-9a-f]+}}
 // INIT-NEXT: export struct Config { int32_t n = seed(); };

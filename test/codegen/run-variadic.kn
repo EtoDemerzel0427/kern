@@ -12,7 +12,7 @@
 
 // The elements of a pack are part of the symbol, between J and E, so
 // that print<int32_t, bool> with and without a pack are two symbols.
-// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR-DAG: define internal void @_K5print()
 // IR-DAG: define linkonce_odr void @_K5printIi32Jf64pkcbEE.i32.f64.pkc.b(i32 %first, double %rest, ptr {{[^,]*}}%rest3, i1 zeroext %rest4)
 // IR-DAG: define linkonce_odr void @_K5printIbJEE.b(i1 zeroext %first)

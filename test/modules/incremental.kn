@@ -7,7 +7,7 @@
 // RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/incremental/src %t/src
 
 // A first build compiles everything, each module after its imports.
-// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
 // RUN: %t/a | FileCheck %s --check-prefix=FIRST
 // COLD:      compiling base
 // COLD-NEXT: compiling mid
@@ -16,7 +16,7 @@
 // FIRST: weight 26
 
 // Nothing changed: nothing is compiled, or even parsed.
-// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
 // RUN: %t/a | FileCheck %s --check-prefix=FIRST
 // WARM:      up to date base
 // WARM-NEXT: up to date mid
@@ -26,7 +26,7 @@
 // A function body in base changes. base is compiled; its interface is the
 // same, so nothing that imports it is.
 // RUN: cp %S/Inputs/incremental/edits/base-body.kn %t/src/base/base.kn
-// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
 // RUN: %t/a | FileCheck %s --check-prefix=DOUBLED
 // BODY:      compiling base
 // BODY-NEXT: up to date mid
@@ -36,7 +36,7 @@
 
 // A function that is not exported is added to base: the same.
 // RUN: cp %S/Inputs/incremental/edits/base-private.kn %t/src/base/base.kn
-// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
 // RUN: %t/a | FileCheck %s --check-prefix=DOUBLED
 
 // base::Vec gets a member in front. mid imports base and is compiled. The
@@ -45,7 +45,7 @@
 // The program still computes the same value, which it would not if the
 // root module kept the old layout.
 // RUN: cp %S/Inputs/incremental/edits/base-layout.kn %t/src/base/base.kn
-// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=LAYOUT
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=LAYOUT
 // RUN: %t/a | FileCheck %s --check-prefix=DOUBLED
 // LAYOUT:      compiling base
 // LAYOUT-NEXT: compiling mid
@@ -55,7 +55,7 @@
 // leaf exports one more function. The root imports leaf, but the only
 // name it uses is leaf::one, which is what it was.
 // RUN: cp %S/Inputs/incremental/edits/leaf-export.kn %t/src/leaf/leaf.kn
-// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=EXPORT
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=EXPORT
 // RUN: %t/a | FileCheck %s --check-prefix=DOUBLED
 // EXPORT:      up to date base
 // EXPORT-NEXT: up to date mid
@@ -65,7 +65,7 @@
 // leaf::one gets an overload: a call of leaf::one now chooses among two
 // functions, so the root is compiled.
 // RUN: cp %S/Inputs/incremental/edits/leaf-overload.kn %t/src/leaf/leaf.kn
-// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=OVERLOAD
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=OVERLOAD
 // RUN: %t/a | FileCheck %s --check-prefix=DOUBLED
 // OVERLOAD:      up to date base
 // OVERLOAD-NEXT: up to date mid
@@ -75,20 +75,20 @@
 // An error in mid is reported with its place in the source, and the
 // modules mid needs are read from the cache without being compiled.
 // RUN: cp %S/Inputs/incremental/edits/mid-error.kn %t/src/mid/mid.kn
-// RUN: not %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=ERROR
+// RUN: not %plain_kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=ERROR
 // ERROR: mid.kn:10:70: error: 'Box' has no member named 'nope'
 // ERROR-NOT: compiling
 
 // With the error fixed, mid is the text it was when it was last compiled.
 // RUN: cp %S/Inputs/incremental/src/mid/mid.kn %t/src/mid/mid.kn
-// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=FIXED
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=FIXED
 // RUN: %t/a | FileCheck %s --check-prefix=DOUBLED
 // FIXED-NOT: compiling
 
 // Another optimization level has its own object files.
-// RUN: %kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=O2
+// RUN: %plain_kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=O2
 // RUN: %t/a | FileCheck %s --check-prefix=DOUBLED
-// RUN: %kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=FIXED
+// RUN: %plain_kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=FIXED
 // O2:      compiling base
 // O2-NEXT: compiling mid
 // O2-NEXT: compiling leaf

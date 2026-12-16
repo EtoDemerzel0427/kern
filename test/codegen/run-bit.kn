@@ -13,7 +13,7 @@
 // RUN: not --crash %t 1 2 2>&1 | FileCheck %s --check-prefix=CEIL
 // RUN: not --crash %t2 1 2 2>&1 | FileCheck %s --check-prefix=CEIL
 // CEIL: {{.*}}run-bit.kn:66:24: std::bit_ceil: the power of 2 at or above 2147483649 does not fit in the type
-// RUN: %kernc -O2 --emit-llvm %s | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc -O2 --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR-LABEL: define {{.*}} @_K4bits.f64(double %d)
 // IR-NEXT:  entry:
 // IR-NEXT:    %0 = bitcast double %d to i64

@@ -8,7 +8,7 @@
 // nothing but atoi and printf. (scale itself stays in the program: lib
 // exports it, and lib's code is made without knowing every call to it was
 // inlined. factor, which only scale called, is gone.)
-// RUN: %kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %plain_kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
 // RUN: %t/a | FileCheck %s --check-prefix=TWICE
 // RUN: llvm-objdump -d --disassemble-symbols=_main,main %t/a | FileCheck %s --check-prefix=INLINED
 // RUN: llvm-nm %t/a | FileCheck %s --check-prefix=SYMBOLS
@@ -30,22 +30,22 @@
 // a copy of the old body: ThinLTO sees that what main imported changed
 // and makes main's code again.
 // RUN: cp %S/Inputs/thinlto/edits/lib-body.kn %t/src/lib/lib.kn
-// RUN: %kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %plain_kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
 // RUN: %t/a | FileCheck %s --check-prefix=THRICE
 // BODY:      compiling lib
 // BODY-NEXT: up to date (root)
 // THRICE: scaled 63
 
 // Nothing changed: the result is the same, from the cache.
-// RUN: %kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %plain_kernc -O2 %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
 // RUN: %t/a 5 | FileCheck %s --check-prefix=FIVE
 // WARM:      up to date lib
 // WARM-NEXT: up to date (root)
 // FIVE: scaled 15
 
 // Without the cache, and with -fno-lto, which keeps the call.
-// RUN: %kernc -O2 %t/src --no-cache -o %t/b && %t/b | FileCheck %s --check-prefix=THRICE
-// RUN: %kernc -O2 -fno-lto %t/src --cache-dir %t/cache -o %t/c
+// RUN: %plain_kernc -O2 %t/src --no-cache -o %t/b && %t/b | FileCheck %s --check-prefix=THRICE
+// RUN: %plain_kernc -O2 -fno-lto %t/src --cache-dir %t/cache -o %t/c
 // RUN: %t/c | FileCheck %s --check-prefix=THRICE
 // RUN: llvm-objdump -d --disassemble-symbols=_main,main %t/c | FileCheck %s --check-prefix=CALLED
 // RUN: ls %t/cache/O2-no-lto | FileCheck %s --check-prefix=OBJECTS

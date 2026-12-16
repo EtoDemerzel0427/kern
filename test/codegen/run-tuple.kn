@@ -11,7 +11,7 @@
 // CHECK-NEXT: 0 0
 
 // A class made from the template has plain members, one after the other.
-// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR-DAG: %"tuple<int32_t, double, const char*>" = type { i32, double, ptr }
 // IR-DAG: %"tuple<>" = type { i8 }
 // IR-DAG: define linkonce_odr {{.*}}ptr @_K3getILuz0EJi32f64pkcEE.r5tupleIJi32f64pkcEE(ptr {{[^,]*}}%t)

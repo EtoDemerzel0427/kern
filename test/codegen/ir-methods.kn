@@ -1,5 +1,5 @@
 // How member functions and references are lowered.
-// RUN: %kernc --emit-llvm %s | FileCheck %s
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s
 
 struct Vec {
     int32_t x;

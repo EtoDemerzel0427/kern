@@ -2,7 +2,7 @@
 // reference and a lambda capturing a const object by reference can change
 // them, and a constant whose class has one is not put in read-only memory.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
-// RUN: %kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
 import std;
 
 class Cache {

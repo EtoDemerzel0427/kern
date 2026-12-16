@@ -12,7 +12,7 @@
 // members of a class that never leaves the module are internal. What a
 // template or a default member initializer names is not, nor are the
 // members of the classes reached through those.
-// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
 // IR-DAG: define internal i32 @_KN3lib_6helper.i32(
 // IR-DAG: define i32 @_KN3lib_3api.i32(
 // IR-DAG: define internal i32 @_KN3lib_6unused.i32(
@@ -42,5 +42,5 @@
 // AGAIN:      compiling lib
 // AGAIN-NEXT: compiling (root)
 // EDITED: 3 10 40 8
-// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR2
+// RUN: %plain_kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR2
 // IR2: define i32 @_KN3lib_6helper.i32(

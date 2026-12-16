@@ -7,7 +7,7 @@
 // The output is what clang++ prints for the same program.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
-// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR-DAG: %A2.base = type <{ i64, i32 }>
 // IR-DAG: %B2 = type { %A2.base, i32 }
 // IR-DAG: %N10 = type { %A2.base, i32 }

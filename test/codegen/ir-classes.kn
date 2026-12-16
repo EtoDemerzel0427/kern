@@ -1,5 +1,5 @@
 // How class types are lowered.
-// RUN: %kernc --emit-llvm %s | FileCheck %s
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s
 
 // One LLVM struct per class, members in declaration order. bool takes a
 // byte in memory.

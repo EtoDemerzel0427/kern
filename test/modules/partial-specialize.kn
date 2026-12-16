@@ -19,7 +19,7 @@
 // WARM:      up to date core
 // WARM-NEXT: up to date geom
 // WARM-NEXT: compiling (root)
-// RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O0/geom.kni
+// RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O*/geom.kni
 // KNI: export template <typename T> struct core::hash<Box<T>> {
 
 // A class made from a partial specialization is compiled where it is

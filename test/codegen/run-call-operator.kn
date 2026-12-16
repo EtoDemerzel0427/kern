@@ -3,7 +3,7 @@
 // it is given without knowing whether it is a function or an object.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
-// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR: define {{.*}} @_K3AddoclK.i32(
 
 extern "C" int32_t printf(const char* fmt, ...);

@@ -10,7 +10,7 @@
 // CHECK-NEXT: 1 2 3 7 1 0.5
 // CHECK-NEXT: 16 17 10 20000 7
 // CHECK-NEXT: three
-// RUN: %kernc --emit-llvm %s -o - | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc --emit-llvm %s -o - | FileCheck %s --check-prefix=IR
 // IR-DAG: @_K4Edge.const = linkonce_odr constant %Line { %Point { i32 1, i32 2 }, %Point { i32 3, i32 7 }, i8 1, double 5.000000e-01 }, align 8
 // IR-DAG: @_K5Twice.const = linkonce_odr constant i32 35, align 4
 

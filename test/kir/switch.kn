@@ -1,7 +1,7 @@
 // A switch is one instruction in KIR and one in LLVM, which chooses between a
 // jump table, a search and a chain of comparisons.
 // RUN: %kernc --dump-kir %s | FileCheck %s
-// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
 
 export int32_t f(int8_t n) {
     switch (n) {

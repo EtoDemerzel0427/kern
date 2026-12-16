@@ -3,7 +3,7 @@
 // a member of a union may overlap with any other access, so it is tagged
 // as a byte access; the members of the struct around it keep their types.
 // RUN: %kernc -O1 --emit-llvm %s | FileCheck %s
-// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=TYPES
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=TYPES
 
 template <typename T>
 union Cell {

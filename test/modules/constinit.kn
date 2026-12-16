@@ -11,7 +11,7 @@
 // COLD-NEXT: compiling (root)
 // FIRST: 12 7 2 2 101
 
-// RUN: %kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %t/src --emit-llvm | FileCheck %s --check-prefix=IR
 // IR-DAG: @_KN3geo_4hits.var = linkonce_odr global i32 0
 // IR-DAG: @_KN3geo_3Log5lines.var = linkonce_odr global i32 0
 

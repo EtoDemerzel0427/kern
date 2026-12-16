@@ -12,7 +12,7 @@
 
 // A specialization is a class of the module it is written in: its member
 // functions are compiled there, once, and other modules call them.
-// RUN: %kernc %t/src --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc %t/src --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
 // IR:     define i64 @_KN4core_4hashIN4geom_5PointEoclK.rkN4geom_5Point(
 // IR-NOT: define {{.*}}4hashIN4geom_5PointEoclK
 // IR:     declare i64 @_KN4core_4hashIN4geom_5PointEoclK.rkN4geom_5Point(
@@ -37,7 +37,7 @@
 // MEMBER-NEXT: compiling (root)
 // THIRD: 163 3 55
 
-// RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O0/geom.kni
+// RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O*/geom.kni
 // KNI:      [Point]
 // KNI-NEXT: export struct Point { int32_t x = 0; int32_t y = 0; };
 // KNI-NEXT: export struct core::hash<Point> { uint64_t seed = 8; hash(); uint64_t operator()(const Point& p) const; };

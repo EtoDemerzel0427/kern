@@ -4,7 +4,7 @@
 // compiles each module to its own object file and links them.
 // RUN: %kernc %S/Inputs/shapes -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
 // RUN: %kernc -O2 %S/Inputs/shapes -o %t.opt && %t.opt | FileCheck %s --match-full-lines --strict-whitespace
-// RUN: %kernc --emit-llvm %S/Inputs/shapes | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc --emit-llvm %S/Inputs/shapes | FileCheck %s --check-prefix=IR
 
 // CHECK:p 3 4, q 4 5, equal 0
 // CHECK-NEXT:length^2 25

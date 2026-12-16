@@ -2,7 +2,7 @@
 // computed while compiling; in the program their slots in the table are
 // null. Same output as clang.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
-// RUN: %kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR: @_KTV1B = {{.*}}[ptr @_K1BD, ptr null, ptr @_K1B2rtK]
 // IR: @_KTV1D = {{.*}}[ptr @_K1DD, ptr null, ptr @_K1D2rtK]
 // CHECK: 2 20
