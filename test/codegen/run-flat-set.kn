@@ -1,0 +1,192 @@
+// std::flat_set and std::flat_multiset (lib/std/flat_set.kn): the whole
+// interface, and a long run of inserts and erases checked against a plain
+// vector. The output is the same as that of the same program with libc++
+// and libstdc++.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      init: 1 3 4 5 (4)
+// CHECK-NEXT: 2 true 1
+// CHECK-NEXT: 4 false 3
+// CHECK-NEXT: 7 7
+// CHECK-NEXT: true 0
+// CHECK-NEXT: inserted: 0 1 2 3 4 5 6 7 9 (9)
+// CHECK-NEXT: 9 4 true
+// CHECK-NEXT: true false 1 0
+// CHECK-NEXT: 4 5 true
+// CHECK-NEXT: 1 0
+// CHECK-NEXT: 1
+// CHECK-NEXT: 5
+// CHECK-NEXT: erased: 1 5 6 7 9 (5)
+// CHECK-NEXT: 4
+// CHECK-NEXT: insert_range: -1 3 6 8 (4)
+// CHECK-NEXT: [-1, 3, 6, 8, 10, 11] 0
+// CHECK-NEXT: replaced: -1 3 6 8 10 11 99 (7)
+// CHECK-NEXT: false false 2 7
+// CHECK-NEXT: true false true
+// CHECK-NEXT: true true
+// CHECK-NEXT: true true false true
+// CHECK-NEXT: sorted_unique: 1 5 7 (3)
+// CHECK-NEXT: greater: 9 6 4 (3)
+// CHECK-NEXT: 4 true
+// CHECK-NEXT: ByTens: 7 12 31 (3)
+// CHECK-NEXT: Mod: 5 11 7 (3)
+// CHECK-NEXT: from_range: 3 4 5 (3)
+// CHECK-NEXT: {"bb", "cc"} true
+// CHECK-NEXT: 3
+// CHECK-NEXT: 4
+// CHECK-NEXT: 1
+// CHECK-NEXT: 1
+// CHECK-NEXT: multi: 7 5 18 12 19 11 33 31 35 (9)
+// CHECK-NEXT: 4 false 33
+// CHECK-NEXT: multi: 7 5 2 18 12 19 11 17 33 31 35 38 40 (13)
+// CHECK-NEXT: 5 3
+// CHECK-NEXT: multi: 7 5 2 33 31 (5)
+// CHECK-NEXT: 2 2
+// CHECK-NEXT: [1, 1, 1, 2]
+// CHECK-NEXT: 0 95 179 5392486220392924677
+import std;
+template <typename T, typename... Ts>
+std::vector<T> vec(Ts... values) {
+    std::vector<T> out;
+    (out.push_back(values), ...);
+    return out;
+}
+struct ByTens {
+    bool operator()(int32_t a, int32_t b) const { return a / 10 < b / 10; }
+};
+struct Mod {
+    int32_t m;
+    bool operator()(int32_t a, int32_t b) const { return a % m < b % m; }
+};
+template <typename S>
+void show(std::string_view name, const S& s) {
+    std::print("{}:", name);
+    for (auto&& k : s) { std::print(" {}", k); }
+    std::println(" ({})", s.size());
+}
+
+void sets() {
+    std::flat_set<int32_t> s = {5, 1, 4, 1, 3};
+    show("init", s);
+    auto r = s.insert(2);
+    std::println("{} {} {}", *r.first, r.second, r.first - s.begin());
+    r = s.insert(4);
+    std::println("{} {} {}", *r.first, r.second, r.first - s.begin());
+    std::println("{} {}", *s.insert(s.end(), 9), *s.insert(s.begin(), 7)); // a good and a bad hint
+    std::println("{} {}", s.emplace(6).second, *s.emplace_hint(s.begin(), 0));
+    show("inserted", s);
+    std::println("{} {} {}", *s.lower_bound(8), *s.upper_bound(3), s.lower_bound(10) == s.end());
+    std::println("{} {} {} {}", s.contains(6), s.contains(8), s.count(6), s.count(8));
+    auto range = s.equal_range(4);
+    std::println("{} {} {}", range.first - s.begin(), range.second - s.begin(), s.find(8) == s.end());
+    std::println("{} {}", s.erase(4), s.erase(4));
+    std::println("{}", *s.erase(s.begin()));
+    std::println("{}", *s.erase(s.begin() + 1, s.begin() + 3));
+    show("erased", s);
+    std::println("{}", std::erase_if(s, [](int32_t k) -> bool { return k % 2 == 1; }));
+    std::vector<int32_t> more = {8, 3, 8, 6, -1};
+    s.insert_range(more);
+    show("insert_range", s);
+    std::vector<int32_t> tail = {10, 11};
+    s.insert_range(std::sorted_unique, tail);
+    std::vector<int32_t> keys = std::move(s).extract();
+    std::println("{} {}", keys, s.size());
+    keys.push_back(99);
+    s.replace(std::move(keys));
+    show("replaced", s);
+    std::flat_set<int32_t> t = {1, 2};
+    t.swap(s);
+    std::println("{} {} {} {}", s == t, s < t, s.size(), t.size());
+    std::flat_set<int32_t> u = {1, 2, 3};
+    std::println("{} {} {}", s < u, u < s, s != u);
+    u.erase(3);
+    std::println("{} {}", s == u, (s <=> u) == std::strong_ordering::equal);
+    u.clear();
+    std::println("{} {} {} {}", u.empty(), u < s, u.contains(1), u.find(1) == u.end());
+    std::flat_set<int32_t> sorted{std::sorted_unique, vec<int32_t>(1, 5, 7)};
+    show("sorted_unique", sorted);
+    std::flat_set<int32_t, std::greater> down{vec<int32_t>(4, 9, 4, 6)};
+    show("greater", down);
+    std::println("{} {}", *down.lower_bound(5), down.contains(9));
+    // The order can be one with equivalent keys, and have a state.
+    std::flat_set<int32_t, ByTens> tens = {31, 12, 35, 19, 7};
+    show("ByTens", tens);
+    std::flat_set<int32_t, Mod> mod{Mod{5}};
+    mod.insert(7); mod.insert(11); mod.insert(2); mod.insert(5);
+    show("Mod", mod);
+    std::flat_set<int32_t> from{std::from_range, vec<int32_t>(4, 3, 5, 3)};
+    show("from_range", from);
+    // Keys of the set itself as arguments.
+    std::flat_set<std::string> words = {"bb", "aa", "cc"};
+    words.insert(*words.begin());
+    words.erase(*words.begin());
+    words.insert_range(words);
+    std::println("{} {}", words, words.contains("bb"));
+}
+
+void multisets() {
+    std::flat_multiset<int32_t, ByTens> m = {31, 12, 35, 19, 7};
+    std::println("{}", m.insert(11) - m.begin()); // behind the equivalent ones
+    std::println("{}", m.insert(m.begin(), 33) - m.begin());
+    std::println("{}", m.insert(m.begin() + 1, 18) - m.begin());
+    std::println("{}", m.insert(m.end(), 5) - m.begin());
+    show("multi", m);
+    std::println("{} {} {}", m.count(10), m.contains(40), *m.find(30));
+    std::vector<int32_t> more = {17, 38, 40, 2};
+    m.insert_range(more);
+    show("multi", m);
+    std::println("{} {}", m.erase(10), std::erase_if(m, [](int32_t k) -> bool { return k > 34; }));
+    show("multi", m);
+    std::flat_multiset<int32_t> e{std::sorted_equivalent, vec<int32_t>(1, 1, 2)};
+    auto r = e.equal_range(1);
+    std::println("{} {}", r.second - r.first, e.emplace(1) - e.begin());
+    std::println("{}", std::move(e).extract());
+}
+
+/// Checked against a plain vector, at every size up to 200.
+constinit uint64_t state = 88172645463325252;
+uint64_t next() {
+    state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+    return state;
+}
+void long_run() {
+    std::flat_set<int32_t> s;
+    std::flat_multiset<int32_t> ms;
+    std::flat_set<std::string> text;
+    std::vector<bool> in;
+    in.resize(200);
+    uint64_t sum = 0;
+    size_t wrong = 0;
+    for (int32_t i = 0; i < 20000; ++i) {
+        int32_t k = int32_t(next() % 200);
+        std::string name = std::format("{:03}", k);
+        if (next() % 2 == 0) {
+            wrong += s.insert(k).second == in[size_t(k)] ? 1 : 0;
+            ms.insert(k);
+            text.insert(name);
+            in[size_t(k)] = true;
+        } else {
+            wrong += (s.erase(k) == 1) != in[size_t(k)] ? 1 : 0;
+            ms.erase(k);
+            text.erase(name);
+            in[size_t(k)] = false;
+        }
+        int32_t q = int32_t(next() % 200);
+        auto lb = s.lower_bound(q);
+        int32_t want = q;
+        while (want < 200 && !in[size_t(want)]) { ++want; }
+        wrong += (lb == s.end() ? 200 : *lb) != want ? 1 : 0;
+        std::string qname = std::format("{:03}", q);
+        wrong += text.lower_bound(qname) - text.begin() != lb - s.begin() ? 1 : 0;
+        wrong += text.contains(qname) != in[size_t(q)] ? 1 : 0;
+        sum = sum * 31 + uint64_t(ms.count(q));
+    }
+    std::println("{} {} {} {}", wrong, s.size(), ms.size(), sum);
+}
+
+int32_t main() {
+    sets();
+    multisets();
+    long_run();
+    return 0;
+}

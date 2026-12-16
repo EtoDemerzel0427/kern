@@ -197,14 +197,15 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
    - 现在的表少了 absl 和 Rust 那一步"一次比较一组控制字节"。这次补上，用不依赖 SIMD 指令的 8 字节一组的位运算（absl 的 portable 实现），两个容器都受益。
    - 和 libc++ 的 `unordered_set`、`unordered_map` 做性能对照，计数和计时分开，每个数都重跑。结果在 spec §4.5（`bench/hash-tables/`）：除了表在缓存里时的查找（找到的慢 0.26 ns、找不到的慢 0.12 ns，比的是 libstdc++），各项都比 libc++、libstdc++ 快。
 
-7. **`std::flat_map`、`std::flat_set`、`flat_multimap`、`flat_multiset`**：
+7. **`std::flat_map`、`std::flat_set`、`flat_multimap`、`flat_multiset`**。**做完了**，见 spec §4.5（`lib/std/flat_map.kn`、`flat_set.kn`、`sorted_keys.kn`）：
    - 照 C++23：键和值分别放在两个容器里（默认 `vector`），查找只扫键。
    - 接口：
      - `sorted_unique` / `sorted_equivalent` 标签；
      - `extract()`、`replace()`；
      - 透明比较器的异构查找（`find(string_view)`）。
    - 写 `std::map`、`std::set` 时报错并提示（见上）。
-   - 和 libc++ 的 `std::map`、`std::flat_map` 做性能对照。
+   - 和 libc++ 的 `std::map`、`std::flat_map` 做性能对照。结果在 spec §4.5（`bench/sorted-maps/`）。
+   - 为它改了语言：类的成员可以是引用（§4.4），`operator->` 可以接着调下一个（§5.6）。顺带修了两个编译器的错：派生类的初始化列表调不了基类的 protected 构造函数；`= {...}` 调用的构造函数带默认参数时编译器崩溃。
 
 8. **收尾**：
    - spec 的路线图加上 M9。

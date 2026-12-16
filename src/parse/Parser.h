@@ -287,6 +287,8 @@ private:
   /// Looks at the tokens from Offset on. Returns false if they are not of
   /// the form "a::b::name".
   bool peekQualifiedName(QualifiedName &Out, unsigned Offset = 0) const;
+  /// Reports that the module of Q, which is known, has no type Q.Name.
+  void reportNotAType(const QualifiedName &Q);
   /// The number of tokens of the type name Offset tokens after the
   /// cursor, "int32_t", "Point" or "geom::Point"; 0 if there is none.
   unsigned typeNameLength(unsigned Offset = 0) const;

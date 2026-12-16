@@ -1,0 +1,589 @@
+// std::flat_map<K, V, C, KS, VS> and std::flat_multimap (C++23): values
+// found by key, in the order of the keys. The keys are in one container
+// and the values in another, at the same places, so a search goes through
+// keys alone. What they share with the flat sets is in sorted_keys.kn,
+// and what is said of those in flat_set.kn goes for these.
+//
+// There is no pair in memory for an iterator to point at: "*it" is a
+// pair<const K&, V&> made on the spot, and "it->second" works through
+// another small object (spec §5.6). So a loop is "for (auto&& e : m)" or
+// "for (auto e : m)", and both can change e.second in the map; "auto& e"
+// is an error, as in C++.
+
+/// What "it->" of a flat map goes through: it holds the pair of
+/// references for as long as the expression takes.
+export template <typename R>
+struct arrow_proxy {
+    R entry;
+    constexpr R* operator->() { return &entry; }
+};
+
+/// A place in a flat map: one in its keys and the same one in its values.
+/// V is const in a map that is.
+export template <typename K, typename V>
+class flat_map_iterator {
+public:
+    using value_type = pair<K, remove_const_t<V>>;
+    using reference = pair<const K&, V&>;
+    using difference_type = ptrdiff_t;
+    constexpr flat_map_iterator() {}
+    constexpr flat_map_iterator(const K* key, V* value) : key_{key}, value_{value} {}
+    /// An iterator is also one that cannot change the values.
+    implicit constexpr operator flat_map_iterator<K, const V>() const
+        requires (!std::is_same_v<V, const V>) {
+        return flat_map_iterator<K, const V>{key_, value_};
+    }
+
+    constexpr reference operator*() const { return reference{*key_, *value_}; }
+    constexpr arrow_proxy<reference> operator->() const {
+        return arrow_proxy<reference>{reference{*key_, *value_}};
+    }
+    constexpr reference operator[](ptrdiff_t n) const { return reference{key_[n], value_[n]}; }
+    constexpr flat_map_iterator& operator++() {
+        ++key_;
+        ++value_;
+        return *this;
+    }
+    constexpr flat_map_iterator operator++(int32_t) {
+        flat_map_iterator old = *this;
+        ++*this;
+        return old;
+    }
+    constexpr flat_map_iterator& operator--() {
+        --key_;
+        --value_;
+        return *this;
+    }
+    constexpr flat_map_iterator operator--(int32_t) {
+        flat_map_iterator old = *this;
+        --*this;
+        return old;
+    }
+    constexpr flat_map_iterator& operator+=(ptrdiff_t n) {
+        key_ += n;
+        value_ += n;
+        return *this;
+    }
+    constexpr flat_map_iterator& operator-=(ptrdiff_t n) {
+        key_ -= n;
+        value_ -= n;
+        return *this;
+    }
+    constexpr flat_map_iterator operator+(ptrdiff_t n) const {
+        return flat_map_iterator{key_ + n, value_ + n};
+    }
+    constexpr flat_map_iterator operator-(ptrdiff_t n) const {
+        return flat_map_iterator{key_ - n, value_ - n};
+    }
+    constexpr ptrdiff_t operator-(const flat_map_iterator& other) const {
+        return key_ - other.key_;
+    }
+    constexpr bool operator==(const flat_map_iterator& other) const { return key_ == other.key_; }
+    constexpr strong_ordering operator<=>(const flat_map_iterator& other) const {
+        return key_ <=> other.key_;
+    }
+
+private:
+    const K* key_ = nullptr;
+    V* value_ = nullptr;
+};
+
+/// What extract() of a flat map hands over, and replace() takes back.
+export template <typename KS, typename VS>
+struct flat_map_containers {
+    KS keys;
+    VS values;
+};
+
+/// What both have that does not depend on whether equivalent keys are
+/// kept.
+export template <typename K, typename V, typename C, typename KS, typename VS>
+class flat_map_base {
+public:
+    /// The member types C++ code expects of it.
+    using key_type = K;
+    using mapped_type = V;
+    using value_type = pair<K, V>;
+    using key_compare = C;
+    using reference = pair<const K&, V&>;
+    using const_reference = pair<const K&, const V&>;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using iterator = flat_map_iterator<K, V>;
+    using const_iterator = flat_map_iterator<K, const V>;
+    using key_container_type = KS;
+    using mapped_container_type = VS;
+    using containers = flat_map_containers<KS, VS>;
+
+    constexpr size_t size() const { return size_t(keys_.end() - keys_.begin()); }
+    constexpr bool empty() const { return size() == 0; }
+    constexpr iterator begin() { return place(0); }
+    constexpr iterator end() { return place(size()); }
+    constexpr const_iterator begin() const { return place(0); }
+    constexpr const_iterator end() const { return place(size()); }
+    constexpr C key_comp() const { return comp_; }
+    /// The keys and the values on their own, in the same order.
+    constexpr const KS& keys() const { return keys_; }
+    constexpr const VS& values() const { return values_; }
+
+    /// The first entry whose key does not come before key, or end().
+    constexpr iterator lower_bound(const K& key) { return place(before(key)); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr iterator lower_bound(const Q& key) { return place(before(key)); }
+    constexpr const_iterator lower_bound(const K& key) const { return place(before(key)); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr const_iterator lower_bound(const Q& key) const { return place(before(key)); }
+    /// The first entry whose key comes after key, or end().
+    constexpr iterator upper_bound(const K& key) { return place(up_to(key)); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr iterator upper_bound(const Q& key) { return place(up_to(key)); }
+    constexpr const_iterator upper_bound(const K& key) const { return place(up_to(key)); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr const_iterator upper_bound(const Q& key) const { return place(up_to(key)); }
+    /// Where the entries with key start and end.
+    constexpr pair<iterator, iterator> equal_range(const K& key) { return pair<iterator, iterator>{place(before(key)), place(up_to(key))}; }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr pair<iterator, iterator> equal_range(const Q& key) { return pair<iterator, iterator>{place(before(key)), place(up_to(key))}; }
+    constexpr pair<const_iterator, const_iterator> equal_range(const K& key) const { return pair<const_iterator, const_iterator>{place(before(key)), place(up_to(key))}; }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr pair<const_iterator, const_iterator> equal_range(const Q& key) const { return pair<const_iterator, const_iterator>{place(before(key)), place(up_to(key))}; }
+    /// Where key is, the first if there are several, or end().
+    constexpr iterator find(const K& key) { return place(locate(key)); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr iterator find(const Q& key) { return place(locate(key)); }
+    constexpr const_iterator find(const K& key) const { return place(locate(key)); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr const_iterator find(const Q& key) const { return place(locate(key)); }
+    constexpr bool contains(const K& key) const { return locate(key) != size(); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr bool contains(const Q& key) const { return locate(key) != size(); }
+    constexpr size_t count(const K& key) const { return up_to(key) - before(key); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr size_t count(const Q& key) const { return up_to(key) - before(key); }
+
+    /// Takes out the entry at position, which has to be one; the answer is
+    /// where the next one is now.
+    constexpr iterator erase(const_iterator position) { return cut(at_(position), at_(position) + 1); }
+    constexpr iterator erase(const_iterator first, const_iterator last) {
+        return cut(at_(first), at_(last));
+    }
+    /// Takes out the entries with key; the answer is how many.
+    constexpr size_t erase(const K& key) { return erase_(key); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr size_t erase(const Q& key) { return erase_(key); }
+    constexpr void clear() {
+        keys_.clear();
+        values_.clear();
+    }
+
+    /// Hands over the keys and the values; the map is empty after that.
+    constexpr containers extract() && {
+        containers out{std::move(keys_), std::move(values_)};
+        clear();
+        return out;
+    }
+    /// Has these in place of its own: keys in order, for a flat_map no two
+    /// equivalent, and as many values.
+    constexpr void replace(KS&& keys, VS&& values,
+                           source_location where = source_location::current()) {
+        keys_ = std::move(keys);
+        values_ = std::move(values);
+        check_sizes(where);
+    }
+
+protected:
+    constexpr flat_map_base() : keys_{}, values_{}, comp_{} {}
+    constexpr flat_map_base(KS keys, VS values, C comp)
+        : keys_{std::move(keys)}, values_{std::move(values)}, comp_{std::move(comp)} {}
+
+    constexpr iterator place(size_t i) {
+        return iterator{keys_.begin() + i, values_.begin() + i};
+    }
+    constexpr const_iterator place(size_t i) const {
+        return const_iterator{keys_.begin() + i, values_.begin() + i};
+    }
+    constexpr size_t at_(const_iterator position) const {
+        const flat_map_base& self = *this;
+        return size_t(position - self.begin());
+    }
+    template <typename Q>
+    constexpr size_t before(const Q& key) const {
+        return keys_before(keys_.begin(), size(), key, comp_);
+    }
+    template <typename Q>
+    constexpr size_t up_to(const Q& key) const {
+        return keys_up_to(keys_.begin(), size(), key, comp_);
+    }
+    /// The place of key, or size().
+    template <typename Q>
+    constexpr size_t locate(const Q& key) const {
+        size_t at = before(key);
+        return at != size() && !comp_(key, keys_.begin()[at]) ? at : size();
+    }
+    constexpr iterator put(size_t at, K&& key, V&& value) {
+        keys_.insert(keys_.begin() + at, std::move(key));
+        values_.insert(values_.begin() + at, std::move(value));
+        return place(at);
+    }
+    constexpr iterator cut(size_t from, size_t to) {
+        keys_.erase(keys_.begin() + from, keys_.begin() + to);
+        values_.erase(values_.begin() + from, values_.begin() + to);
+        return place(from);
+    }
+    template <typename Q>
+    constexpr size_t erase_(const Q& key) {
+        size_t from = before(key);
+        size_t to = up_to(key);
+        if (from != to) {
+            cut(from, to);
+        }
+        return to - from;
+    }
+    constexpr void check_sizes(source_location where) const {
+        if (size() != size_t(values_.end() - values_.begin())) {
+            fail(c"std::flat_map: not as many values as keys\n", 42, where);
+        }
+    }
+    constexpr bool same(const flat_map_base& other) const {
+        return std::equal(keys_, other.keys_) && std::equal(values_, other.values_);
+    }
+    constexpr members_ordering_<K, V> compare(const flat_map_base& other) const {
+        members_ordering_<K, V> r{};
+        size_t n = size();
+        size_t m = other.size();
+        for (size_t i = 0; i < n && i < m; ++i) {
+            if (!compare_member_(r, keys_.begin()[i], other.keys_.begin()[i]) ||
+                !compare_member_(r, values_.begin()[i], other.values_.begin()[i])) {
+                return r;
+            }
+        }
+        compare_member_(r, n, m); // the shorter one first
+        return r;
+    }
+
+    KS keys_;
+    VS values_;
+    [[no_unique_address]] C comp_;
+};
+
+/// Values by key, one for each.
+export template <typename K, typename V, typename C = less, typename KS = vector<K>,
+                 typename VS = vector<V>>
+    requires key_order<C, K> && flat_storage<KS, K> && flat_storage<VS, V>
+class flat_map : public flat_map_base<K, V, C, KS, VS> {
+    using Base = flat_map_base<K, V, C, KS, VS>;
+public:
+    using iterator = flat_map_iterator<K, V>;
+    using const_iterator = flat_map_iterator<K, const V>;
+    constexpr flat_map() requires default_initializable<C> {}
+    constexpr flat_map(C comp) : Base{KS{}, VS{}, std::move(comp)} {}
+    /// From keys in any order and the value of each, in the same order.
+    /// Of entries with equivalent keys the first is kept.
+    constexpr flat_map(KS keys, VS values, C comp = C{},
+                       source_location where = source_location::current())
+        : Base{std::move(keys), std::move(values), std::move(comp)} {
+        this->check_sizes(where);
+        sort_keys_and_values<true>(this->keys_, this->values_, this->comp_);
+    }
+    /// From keys that are in order already, no two of them equivalent.
+    constexpr flat_map(sorted_unique_t tag, KS keys, VS values, C comp = C{},
+                       source_location where = source_location::current())
+        : Base{std::move(keys), std::move(values), std::move(comp)} {
+        this->check_sizes(where);
+    }
+    /// "flat_map<string, int32_t> m = {{"b", 2}, {"a", 1}};"
+    constexpr flat_map(initializer_list<pair<K, V>> entries, C comp = C{})
+        requires copy_constructible<K> && copy_constructible<V>
+        : Base{KS{}, VS{}, std::move(comp)} {
+        insert_range(entries);
+    }
+    /// From a range of pairs.
+    template <typename R> requires range<R>
+    constexpr flat_map(from_range_t tag, R&& entries, C comp = C{})
+        : Base{KS{}, VS{}, std::move(comp)} {
+        insert_range(std::forward<R>(entries));
+    }
+
+    /// The value for key; a key that is not there is put in with V{}.
+    constexpr V& operator[](const K& key)
+        requires default_initializable<V> && copy_constructible<K> {
+        size_t at = this->before(key);
+        if (at == this->size() || this->comp_(key, this->keys_.begin()[at])) {
+            this->put(at, K{key}, V{});
+        }
+        return this->values_.begin()[at];
+    }
+    constexpr V& operator[](K&& key) requires default_initializable<V> {
+        size_t at = this->before(key);
+        if (at == this->size() || this->comp_(key, this->keys_.begin()[at])) {
+            this->put(at, std::move(key), V{});
+        }
+        return this->values_.begin()[at];
+    }
+    /// The value for key, which has to be there: otherwise the program
+    /// stops.
+    constexpr V& at(const K& key, source_location where = source_location::current()) {
+        return this->values_.begin()[require(key, where)];
+    }
+    constexpr const V& at(const K& key,
+                          source_location where = source_location::current()) const {
+        return this->values_.begin()[require(key, where)];
+    }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr V& at(const Q& key, source_location where = source_location::current()) {
+        return this->values_.begin()[require(key, where)];
+    }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr const V& at(const Q& key,
+                          source_location where = source_location::current()) const {
+        return this->values_.begin()[require(key, where)];
+    }
+
+    /// Puts key and value in unless key is there already. The answer is
+    /// where key is, and whether this call put it there.
+    constexpr pair<iterator, bool> insert(K key, V value) {
+        size_t at = this->before(key);
+        if (at != this->size() && !this->comp_(key, this->keys_.begin()[at])) {
+            return pair<iterator, bool>{this->place(at), false};
+        }
+        return pair<iterator, bool>{this->put(at, std::move(key), std::move(value)), true};
+    }
+    constexpr pair<iterator, bool> insert(pair<K, V> entry) {
+        return insert(std::move(entry.first), std::move(entry.second));
+    }
+    /// The same with a guess where key goes: right in front of hint. With a
+    /// good one there is no search.
+    constexpr iterator insert(const_iterator hint, pair<K, V> entry) {
+        size_t at = this->at_(hint);
+        const K* keys = this->keys().begin();
+        if ((at == 0 || this->comp_(keys[at - 1], entry.first)) &&
+            (at == this->size() || this->comp_(entry.first, keys[at]))) {
+            return this->put(at, std::move(entry.first), std::move(entry.second));
+        }
+        return insert(std::move(entry)).first;
+    }
+    /// Makes an entry from args, as in "pair<K, V>{args...}", and puts it
+    /// in unless its key is there. It is made before the key can be looked
+    /// for, also when it is not put in; try_emplace does not do that.
+    template <typename... Args>
+    constexpr pair<iterator, bool> emplace(Args&&... args) {
+        return insert(pair<K, V>{std::forward<Args>(args)...});
+    }
+    template <typename... Args>
+    constexpr iterator emplace_hint(const_iterator hint, Args&&... args) {
+        return insert(hint, pair<K, V>{std::forward<Args>(args)...});
+    }
+    /// Puts key in with a value made from args, unless key is there
+    /// already: then nothing is made, and args are left as they are.
+    template <typename... Args>
+    constexpr pair<iterator, bool> try_emplace(const K& key, Args&&... args) {
+        size_t at = this->before(key);
+        if (at != this->size() && !this->comp_(key, this->keys_.begin()[at])) {
+            return pair<iterator, bool>{this->place(at), false};
+        }
+        return pair<iterator, bool>{this->put(at, K{key}, V{std::forward<Args>(args)...}), true};
+    }
+    template <typename... Args>
+    constexpr pair<iterator, bool> try_emplace(K&& key, Args&&... args) {
+        size_t at = this->before(key);
+        if (at != this->size() && !this->comp_(key, this->keys_.begin()[at])) {
+            return pair<iterator, bool>{this->place(at), false};
+        }
+        return pair<iterator, bool>{
+            this->put(at, std::move(key), V{std::forward<Args>(args)...}), true};
+    }
+    /// Puts key and value in, over the value key had if it was there.
+    constexpr pair<iterator, bool> insert_or_assign(K key, V value) {
+        size_t at = this->before(key);
+        if (at != this->size() && !this->comp_(key, this->keys_.begin()[at])) {
+            this->values_.begin()[at] = std::move(value);
+            return pair<iterator, bool>{this->place(at), false};
+        }
+        return pair<iterator, bool>{this->put(at, std::move(key), std::move(value)), true};
+    }
+    /// Puts in all the entries of a range of pairs, in any order, at once.
+    template <typename R> requires range<R>
+    constexpr void insert_range(R&& entries) {
+        KS more;
+        VS more_values;
+        for (auto&& e : entries) {
+            more.push_back(K{e.first});
+            more_values.push_back(V{e.second});
+        }
+        sort_keys_and_values<true>(more, more_values, this->comp_);
+        merge_keys_and_values<true>(this->keys_, this->values_, more, more_values, this->comp_);
+    }
+    template <typename R> requires range<R>
+    constexpr void insert_range(sorted_unique_t tag, R&& entries) {
+        KS more;
+        VS more_values;
+        for (auto&& e : entries) {
+            more.push_back(K{e.first});
+            more_values.push_back(V{e.second});
+        }
+        merge_keys_and_values<true>(this->keys_, this->values_, more, more_values, this->comp_);
+    }
+    constexpr void swap(flat_map& other) {
+        std::swap(this->keys_, other.keys_);
+        std::swap(this->values_, other.values_);
+        std::swap(this->comp_, other.comp_);
+    }
+
+    constexpr bool operator==(const flat_map& other) const
+        requires equality_comparable<K> && equality_comparable<V> {
+        return this->same(other);
+    }
+    /// Entry by entry, the key and then the value.
+    constexpr members_ordering_<K, V> operator<=>(const flat_map& other) const
+        requires three_way_comparable<K> && three_way_comparable<V> {
+        return this->compare(other);
+    }
+
+private:
+    template <typename Q>
+    constexpr size_t require(const Q& key, source_location where) const {
+        size_t at = this->locate(key);
+        if (at == this->size()) {
+            fail(c"std::flat_map::at: the key is not in the map\n", 45, where);
+        }
+        return at;
+    }
+};
+
+/// Values by key, any number for each, in the order they were put in.
+export template <typename K, typename V, typename C = less, typename KS = vector<K>,
+                 typename VS = vector<V>>
+    requires key_order<C, K> && flat_storage<KS, K> && flat_storage<VS, V>
+class flat_multimap : public flat_map_base<K, V, C, KS, VS> {
+    using Base = flat_map_base<K, V, C, KS, VS>;
+public:
+    using iterator = flat_map_iterator<K, V>;
+    using const_iterator = flat_map_iterator<K, const V>;
+    constexpr flat_multimap() requires default_initializable<C> {}
+    constexpr flat_multimap(C comp) : Base{KS{}, VS{}, std::move(comp)} {}
+    /// From keys in any order and the value of each, in the same order.
+    /// Entries with equivalent keys keep their order.
+    constexpr flat_multimap(KS keys, VS values, C comp = C{},
+                       source_location where = source_location::current())
+        : Base{std::move(keys), std::move(values), std::move(comp)} {
+        this->check_sizes(where);
+        sort_keys_and_values<false>(this->keys_, this->values_, this->comp_);
+    }
+    /// From keys that are in order already.
+    constexpr flat_multimap(sorted_equivalent_t tag, KS keys, VS values, C comp = C{},
+                       source_location where = source_location::current())
+        : Base{std::move(keys), std::move(values), std::move(comp)} {
+        this->check_sizes(where);
+    }
+    /// "flat_multimap<string, int32_t> m = {{"b", 2}, {"a", 1}};"
+    constexpr flat_multimap(initializer_list<pair<K, V>> entries, C comp = C{})
+        requires copy_constructible<K> && copy_constructible<V>
+        : Base{KS{}, VS{}, std::move(comp)} {
+        insert_range(entries);
+    }
+    /// From a range of pairs.
+    template <typename R> requires range<R>
+    constexpr flat_multimap(from_range_t tag, R&& entries, C comp = C{})
+        : Base{KS{}, VS{}, std::move(comp)} {
+        insert_range(std::forward<R>(entries));
+    }
+
+    /// Puts key and value in, behind the entries with an equivalent key.
+    /// The answer is where they are.
+    constexpr iterator insert(K key, V value) {
+        size_t at = this->up_to(key);
+        return this->put(at, std::move(key), std::move(value));
+    }
+    constexpr iterator insert(pair<K, V> entry) {
+        return insert(std::move(entry.first), std::move(entry.second));
+    }
+    /// The same as near to the place in front of hint as the order allows.
+    constexpr iterator insert(const_iterator hint, pair<K, V> entry) {
+        size_t at = this->at_(hint);
+        const K* keys = this->keys().begin();
+        if (at != 0 && this->comp_(entry.first, keys[at - 1])) { // it goes before
+            at = this->up_to(entry.first);
+        } else if (at != this->size() && this->comp_(keys[at], entry.first)) { // after
+            at = this->before(entry.first);
+        }
+        return this->put(at, std::move(entry.first), std::move(entry.second));
+    }
+    /// Makes an entry from args, as in "pair<K, V>{args...}".
+    template <typename... Args>
+    constexpr iterator emplace(Args&&... args) {
+        return insert(pair<K, V>{std::forward<Args>(args)...});
+    }
+    template <typename... Args>
+    constexpr iterator emplace_hint(const_iterator hint, Args&&... args) {
+        return insert(hint, pair<K, V>{std::forward<Args>(args)...});
+    }
+    /// Puts in all the entries of a range of pairs, in any order, at once.
+    template <typename R> requires range<R>
+    constexpr void insert_range(R&& entries) {
+        KS more;
+        VS more_values;
+        for (auto&& e : entries) {
+            more.push_back(K{e.first});
+            more_values.push_back(V{e.second});
+        }
+        sort_keys_and_values<false>(more, more_values, this->comp_);
+        merge_keys_and_values<false>(this->keys_, this->values_, more, more_values, this->comp_);
+    }
+    template <typename R> requires range<R>
+    constexpr void insert_range(sorted_equivalent_t tag, R&& entries) {
+        KS more;
+        VS more_values;
+        for (auto&& e : entries) {
+            more.push_back(K{e.first});
+            more_values.push_back(V{e.second});
+        }
+        merge_keys_and_values<false>(this->keys_, this->values_, more, more_values, this->comp_);
+    }
+    constexpr void swap(flat_multimap& other) {
+        std::swap(this->keys_, other.keys_);
+        std::swap(this->values_, other.values_);
+        std::swap(this->comp_, other.comp_);
+    }
+
+    constexpr bool operator==(const flat_multimap& other) const
+        requires equality_comparable<K> && equality_comparable<V> {
+        return this->same(other);
+    }
+    /// Entry by entry, the key and then the value.
+    constexpr members_ordering_<K, V> operator<=>(const flat_multimap& other) const
+        requires three_way_comparable<K> && three_way_comparable<V> {
+        return this->compare(other);
+    }
+};
+
+/// Takes out the entries pred holds for; the answer is how many. pred gets
+/// a pair<const K&, const V&>.
+template <typename M, typename F>
+constexpr size_t erase_entries_if(M& map, F& pred) {
+    auto all = std::move(map).extract();
+    size_t n = size_t(all.keys.end() - all.keys.begin());
+    size_t kept = 0;
+    auto keys = all.keys.begin();
+    auto values = all.values.begin();
+    for (size_t i = 0; i < n; ++i) {
+        if (!pred(typename M::const_reference{keys[i], values[i]})) {
+            if (kept != i) {
+                keys[kept] = std::move(keys[i]);
+                values[kept] = std::move(values[i]);
+            }
+            ++kept;
+        }
+    }
+    all.keys.erase(keys + kept, keys + n);
+    all.values.erase(values + kept, values + n);
+    map.replace(std::move(all.keys), std::move(all.values));
+    return n - kept;
+}
+export template <typename K, typename V, typename C, typename KS, typename VS, typename F>
+constexpr size_t erase_if(flat_map<K, V, C, KS, VS>& map, F pred) {
+    return erase_entries_if(map, pred);
+}
+export template <typename K, typename V, typename C, typename KS, typename VS, typename F>
+constexpr size_t erase_if(flat_multimap<K, V, C, KS, VS>& map, F pred) {
+    return erase_entries_if(map, pred);
+}

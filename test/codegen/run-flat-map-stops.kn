@@ -1,0 +1,16 @@
+// "at" of a key that is not in the map stops the program, and so does a
+// map made from more keys than values.
+// RUN: %kernc %s -o %t
+// RUN: not --crash %t 2>&1 | FileCheck %s --check-prefix=AT
+// RUN: not --crash %t sizes 2>&1 | FileCheck %s --check-prefix=SIZES
+// AT: {{.*}}run-flat-map-stops.kn:[[#]]:17: std::flat_map::at: the key is not in the map
+// SIZES: {{.*}}run-flat-map-stops.kn:[[#]]:9: std::flat_map: not as many values as keys
+import std;
+int32_t main(int32_t argc, char** argv) {
+    std::flat_map<std::string, int32_t> ages;
+    ages["ann"] = 30;
+    if (argc > 1) {
+        std::flat_map<std::string, int32_t> bad{ages.keys(), std::vector<int32_t>{}};
+    }
+    return ages.at("bob");
+}

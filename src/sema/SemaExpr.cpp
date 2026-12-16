@@ -4347,6 +4347,9 @@ QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
   }
   if (!Valid)
     return {};
+  // "T(std::initializer_list<U> l, C c = C{})": the rest are defaults.
+  if (Info.Ctor && !checkDefaultArgs(Info.Ctor, 1, E->getLoc()))
+    return {};
   markDestroyUsed(Info.ElemTy);
   if (Info.Ctor)
     markUsed(Info.Ctor);
@@ -4450,7 +4453,10 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
   if (!Best)
     return false;
 
-  if (Best->getAccess() != AccessSpecifier::Public && !isInsideClass(R)) {
+  // A protected one is for making the R in an object of a derived class:
+  // the initializer list of its constructor, not "R r{...}" in its body.
+  if (Best->getAccess() != AccessSpecifier::Public && !isInsideClass(R) &&
+      !(Best->getAccess() == AccessSpecifier::Protected && E == BaseInit)) {
     error(E->getLoc(),
           llvm::Twine("this constructor of '") + R->getName() + "' is " +
               (Best->getAccess() == AccessSpecifier::Private ? "private"

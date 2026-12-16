@@ -28,12 +28,26 @@ concept random_access_range = range<R> && requires(R& r) {
 /// algorithms use unless told otherwise. Like C++'s std::ranges::less it
 /// is constrained, so "std::sort" of elements without "<" says so.
 export struct less {
+    /// It compares keys of a container with other types as they are.
+    using is_transparent = void;
     template <typename A, typename B>
         requires requires(const A& a, const B& b) {
             { a < b } -> std::convertible_to<bool>;
         }
     constexpr bool operator()(const A& a, const B& b) const {
         return a < b;
+    }
+};
+
+/// "a > b" in the same way: the largest first.
+export struct greater {
+    using is_transparent = void;
+    template <typename A, typename B>
+        requires requires(const A& a, const B& b) {
+            { a > b } -> std::convertible_to<bool>;
+        }
+    constexpr bool operator()(const A& a, const B& b) const {
+        return a > b;
     }
 };
 
@@ -323,22 +337,61 @@ constexpr const T& max(const T& a, const T& b, C comp) {
 
 //===--- Sorted ranges -------------------------------------------------===//
 
+/// Known to the compiler: the "if" it is in stays a branch.
+extern "C" void __kern_keep_branch();
+
+/// Numbers and pointers: comparing two takes a cycle or so.
+template <typename K>
+constexpr bool compares_fast = integer<K> ||
+    std::is_same_v<K, char> || std::is_same_v<K, float> || std::is_same_v<K, double>;
+
+/// How many of the n elements at first are before the place looked for,
+/// when goes_before(e) says whether e is: the ones it holds for are in
+/// front. K is what is compared.
+///
+/// Two ways to halve. For a K that compares fast there is no branch on the
+/// answer, since the predictor would get half of them wrong. Then each
+/// step waits for the one before it, though. Where a comparison takes long
+/// (a string, behind a pointer and not in the cache) that costs more than
+/// the wrong guesses, as a right one has the next key on its way already.
+template <typename K, typename It, typename F>
+constexpr size_t halve(It first, size_t n, F goes_before) {
+    It base = first;
+    if constexpr (compares_fast<K>) {
+        if (n == 0) {
+            return 0;
+        }
+        while (n > 1) {
+            size_t half = n / 2;
+            base = goes_before(base[half - 1]) ? base + half : base;
+            n -= half;
+        }
+        return size_t(base - first) + (goes_before(*base) ? 1 : 0);
+    } else {
+        while (n > 0) {
+            size_t half = n / 2;
+            if (goes_before(base[half])) {
+                if !consteval {
+                    __kern_keep_branch(); // LLVM would do without one here too
+                }
+                base += half + 1;
+                n -= half + 1;
+            } else {
+                n = half;
+            }
+        }
+        return size_t(base - first);
+    }
+}
+
 /// The first element that is not before value, in a range sorted by comp.
 export template <typename R, typename T, typename C, typename P>
     requires random_access_range<R>
 constexpr auto lower_bound(R& r, const T& value, C comp, P proj) {
     auto first = r.begin();
     size_t n = size_t(r.end() - first);
-    while (n > 0) {
-        size_t half = n / 2;
-        if (comp(proj(first[half]), value)) {
-            first = first + (half + 1);
-            n -= half + 1;
-        } else {
-            n = half;
-        }
-    }
-    return first;
+    return first + ptrdiff_t(halve<remove_cvref_t<decltype(proj(first[0]))>>(
+                       first, n, [&](const auto& e) -> bool { return comp(proj(e), value); }));
 }
 export template <typename R, typename T, typename C>
     requires random_access_range<R>
@@ -357,16 +410,8 @@ export template <typename R, typename T, typename C, typename P>
 constexpr auto upper_bound(R& r, const T& value, C comp, P proj) {
     auto first = r.begin();
     size_t n = size_t(r.end() - first);
-    while (n > 0) {
-        size_t half = n / 2;
-        if (!comp(value, proj(first[half]))) {
-            first = first + (half + 1);
-            n -= half + 1;
-        } else {
-            n = half;
-        }
-    }
-    return first;
+    return first + ptrdiff_t(halve<remove_cvref_t<decltype(proj(first[0]))>>(
+                       first, n, [&](const auto& e) -> bool { return !comp(value, proj(e)); }));
 }
 export template <typename R, typename T, typename C>
     requires random_access_range<R>

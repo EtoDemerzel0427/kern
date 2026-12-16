@@ -1,0 +1,33 @@
+// Keys cannot be changed in place, the values of a const map neither, and
+// what an iterator gives is made on the spot. A protected constructor is
+// for the initializer list of a derived class only.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+struct P { int32_t x; };
+class Guarded {
+protected:
+    Guarded(int32_t x) {}
+};
+class Open : public Guarded {
+public:
+    Open() : Guarded{1} { Guarded g{2}; }
+    // CHECK-DAG: :[[@LINE-1]]:27: error: this constructor of 'Guarded' is protected
+};
+int32_t main() {
+    std::flat_map<int32_t, int32_t> m = {{1, 2}};
+    const std::flat_map<int32_t, int32_t> c = m;
+    std::flat_set<int32_t> s = {1};
+    for (auto& e : m) { e.second = 1; }
+    // CHECK-DAG: :[[@LINE-1]]:16: error: cannot bind a reference of type 'std::pair<const int32_t&, int32_t&>&' to a temporary value
+    c.begin()->second = 3;
+    // CHECK-DAG: :[[@LINE-1]]:23: error: cannot assign to a const object
+    m.begin()->first = 3;
+    // CHECK-DAG: :[[@LINE-1]]:22: error: cannot assign to a const object
+    *s.begin() = 3;
+    // CHECK-DAG: :[[@LINE-1]]:16: error: cannot assign to a const object
+    c[1];
+    // CHECK-DAG: :[[@LINE-1]]:6: error: cannot call 'operator[]' on a const object
+    std::flat_set<P> p;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'flat_set<P, std::less, std::vector<P>>' cannot be used: the constraint of 'flat_set' is not satisfied
+    return 0;
+}

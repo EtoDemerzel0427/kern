@@ -1,0 +1,18 @@
+// What the flat containers do not allow, and what is said of std::map and
+// std::set, which Kern does not have.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+std::map<int32_t, int32_t> g();
+// CHECK: :[[@LINE-1]]:6: error: Kern has no 'std::map'; use 'std::flat_map' for keys in order, or 'std::unordered_map' if the order does not matter
+// CHECK: note: 'std::flat_map' keeps the keys in a sorted array, so each insert and erase moves every key after it: O(n), not O(log n). To put in many at once, hand a container of them to the constructor or to 'insert_range', which sort them
+void h(const std::multiset<int32_t>& s) {}
+// CHECK: :[[@LINE-1]]:19: error: Kern has no 'std::multiset'; use 'std::flat_multiset'{{$}}
+int32_t main() {
+    auto m1 = std::map<int32_t, int32_t>{};
+    // CHECK: :[[@LINE-1]]:20: error: Kern has no 'std::map'
+    std::set<std::string> s1;
+    // CHECK: :[[@LINE-1]]:10: error: Kern has no 'std::set'; use 'std::flat_set' for keys in order
+    std::nothing<int32_t> n;
+    // CHECK: :[[@LINE-1]]:10: error: 'nothing' is not a type in 'std'
+    return 0;
+}

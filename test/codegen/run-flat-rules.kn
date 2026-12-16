@@ -1,0 +1,95 @@
+// What std's flat containers promise here and C++ leaves open: of
+// equivalent keys the first one put in stays, and the multi versions keep
+// the order they came in; nothing is copied to sort them. They also work
+// while compiling. And two things they need of the compiler: a derived
+// class can call a protected constructor of its base, and a constructor
+// called by "= {...}" can have parameters with defaults.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      0/0 1/3 2/1 3/4 4/2 copies 0
+// CHECK-NEXT: 0/0 0/5 0/10 1/3 1/8 1/13 2/1 2/6 2/11 3/4 3/9 3/14 4/2 4/7 4/12 copies 0
+// CHECK-NEXT: 1=a 2=c
+// CHECK-NEXT: 1=a 1=b 2=c 2=d
+// CHECK-NEXT: 511334
+// CHECK-NEXT: {4: 2}
+// CHECK-NEXT: true
+// CHECK-NEXT: 3 10 4 7
+import std;
+constinit int32_t copies = 0;
+struct Key {
+    int32_t k;
+    int32_t tag;
+    Key(int32_t a, int32_t b) : k{a}, tag{b} {}
+    Key(const Key& o) : k{o.k}, tag{o.tag} { ++copies; }
+    Key(Key&& o) : k{o.k}, tag{o.tag} {}
+    Key& operator=(const Key& o) { k = o.k; tag = o.tag; ++copies; return *this; }
+    Key& operator=(Key&& o) { k = o.k; tag = o.tag; return *this; }
+    std::strong_ordering operator<=>(const Key& o) const { return k <=> o.k; }
+};
+std::vector<Key> keys(int32_t n) {
+    std::vector<Key> out;
+    for (int32_t i = 0; i < n; ++i) { out.push_back(Key{i * 7 % 5, i}); }
+    return out;
+}
+template <typename S>
+void show(const S& s) {
+    for (auto&& k : s) { std::print("{}/{} ", k.k, k.tag); }
+    std::println("copies {}", copies);
+}
+constexpr int32_t sum() {
+    std::flat_map<int32_t, int32_t> m = {{3, 30}, {1, 10}, {2, 20}};
+    m[0] = 5;
+    m.erase(2);
+    std::flat_set<int32_t> s = {3, 1, 2};
+    s.insert_range(m.keys());
+    int32_t r = 0;
+    for (auto&& e : m) { r = r * 100 + e.first + e.second; }
+    return r * 10 + int32_t(s.size());
+}
+constexpr int32_t total = sum();
+constinit std::flat_map<int32_t, int32_t> counts{};
+
+class Base {
+public:
+    int32_t get() const { return value_; }
+protected:
+    Base(int32_t v) : value_{v} {}
+    int32_t value_;
+};
+class Derived : public Base {
+public:
+    Derived(int32_t v) : Base{v} {}
+};
+struct Sum {
+    int32_t v = 0;
+    Sum(std::initializer_list<int32_t> list, int32_t start = 4) {
+        v = start;
+        for (int32_t i : list) { v += i; }
+    }
+};
+
+int32_t main() {
+    std::vector<Key> k5 = keys(15);
+    std::flat_set<Key> s{std::move(k5)};
+    show(s);
+    std::vector<Key> again = keys(15);
+    std::flat_multiset<Key> ms{std::move(again)};
+    show(ms);
+    std::vector<std::pair<int32_t, char>> entries = {{2, 'c'}, {1, 'a'}, {2, 'd'}, {1, 'b'}};
+    std::flat_map<int32_t, char> m{std::from_range, entries};
+    std::flat_multimap<int32_t, char> mm{std::from_range, entries};
+    std::println("{}={} {}={}", m.begin()->first, m.begin()->second, m.begin()[1].first, m.begin()[1].second);
+    std::println("{}={} {}={} {}={} {}={}", mm.begin()[0].first, mm.begin()[0].second,
+                 mm.begin()[1].first, mm.begin()[1].second, mm.begin()[2].first,
+                 mm.begin()[2].second, mm.begin()[3].first, mm.begin()[3].second);
+    std::println("{}", total);
+    counts[4] += 2;
+    std::println("{}", counts);
+    std::println("{}", sizeof(std::flat_set<int32_t>) == sizeof(std::vector<int32_t>));
+    Derived d{3};
+    Sum a = {1, 2, 3};
+    Sum none = {};
+    Sum one = {3};
+    std::println("{} {} {} {}", d.get(), a.v, none.v, one.v);
+    return 0;
+}

@@ -1037,6 +1037,18 @@ Expr *Parser::parsePrimary() {
                    "the file");
         return nullptr;
       }
+      // "std::map<int32_t, bool> m;" where the module has no such
+      // template: what follows the '<' is a type, so this is no comparison.
+      if (!Q.IsType && peek(Q.NumTokens).is(tok::less) &&
+          !isTemplateName(Q.Qualifier, Q.Name.getText()))
+        if (unsigned Length = typeNameLength(Q.NumTokens + 1);
+            Length != 0 &&
+            peek(Q.NumTokens + 1 + Length)
+                .isOneOf(tok::comma, tok::greater, tok::greatergreater,
+                         tok::star, tok::amp)) {
+          reportNotAType(Q);
+          return nullptr;
+        }
       for (unsigned I = 0; I != Q.NumTokens; ++I)
         consume();
       llvm::StringRef Qualifier = Ctx.copyString(Q.Qualifier);

@@ -1,0 +1,307 @@
+// std::flat_set<K, C, S> and std::flat_multiset (C++23): keys in order, in
+// an array that is searched by halving. What they share with the flat maps
+// is in sorted_keys.kn.
+//
+// Against C++'s std::set, a tree with a node for each key: the keys are
+// next to each other, so searching and going through them touch less
+// memory, and the set takes no more room than the keys. Putting a key in
+// or taking one out moves every key after it, though, and any insert or
+// erase makes the iterators and references to the keys no good. Many keys
+// are put in at once by the constructor from a container, or insert_range:
+// those sort them, instead of making room n times.
+//
+// Differences from C++23: the algorithms here take ranges, so there are no
+// constructors or inserts from a pair of iterators; no allocators; no
+// rbegin and rend, as in the other containers.
+
+/// What both have that does not depend on whether equivalent keys are
+/// kept.
+export template <typename K, typename C, typename S>
+class flat_set_base {
+public:
+    /// The member types C++ code expects of it. A key cannot be changed in
+    /// place: both iterators are pointers to const keys.
+    using key_type = K;
+    using value_type = K;
+    using key_compare = C;
+    using value_compare = C;
+    using reference = K&;
+    using const_reference = const K&;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using iterator = const K*;
+    using const_iterator = const K*;
+    using container_type = S;
+
+    constexpr size_t size() const { return size_t(keys_.end() - keys_.begin()); }
+    constexpr bool empty() const { return size() == 0; }
+    constexpr const K* begin() const { return keys_.begin(); }
+    constexpr const K* end() const { return keys_.end(); }
+    constexpr C key_comp() const { return comp_; }
+    constexpr C value_comp() const { return comp_; }
+
+    /// The first key that does not come before key, or end().
+    constexpr const K* lower_bound(const K& key) const { return begin() + before(key); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr const K* lower_bound(const Q& key) const { return begin() + before(key); }
+    /// The first key that comes after key, or end().
+    constexpr const K* upper_bound(const K& key) const { return begin() + up_to(key); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr const K* upper_bound(const Q& key) const { return begin() + up_to(key); }
+    /// Where the keys equivalent to key start and end.
+    constexpr pair<const K*, const K*> equal_range(const K& key) const {
+        return pair<const K*, const K*>{lower_bound(key), upper_bound(key)};
+    }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr pair<const K*, const K*> equal_range(const Q& key) const {
+        return pair<const K*, const K*>{lower_bound(key), upper_bound(key)};
+    }
+    /// Where key is, the first of them if there are several, or end().
+    constexpr const K* find(const K& key) const { return find_(key); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr const K* find(const Q& key) const { return find_(key); }
+    constexpr bool contains(const K& key) const { return find_(key) != end(); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr bool contains(const Q& key) const { return find_(key) != end(); }
+    constexpr size_t count(const K& key) const { return up_to(key) - before(key); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr size_t count(const Q& key) const { return up_to(key) - before(key); }
+
+    /// Takes out the key at position, which has to be one; the answer is
+    /// where the next one is now.
+    constexpr const K* erase(const K* position) {
+        return keys_.erase(position, position + 1);
+    }
+    constexpr const K* erase(const K* first, const K* last) { return keys_.erase(first, last); }
+    /// Takes out the keys equivalent to key; the answer is how many.
+    constexpr size_t erase(const K& key) { return erase_(key); }
+    template <typename Q> requires looks_up<Q, C, K>
+    constexpr size_t erase(const Q& key) { return erase_(key); }
+    constexpr void clear() { keys_.clear(); }
+
+    /// Hands over the keys; the set is empty after that.
+    constexpr S extract() && {
+        S out = std::move(keys_);
+        keys_.clear();
+        return out;
+    }
+
+protected:
+    constexpr flat_set_base() : keys_{}, comp_{} {}
+    constexpr flat_set_base(S keys, C comp) : keys_{std::move(keys)}, comp_{std::move(comp)} {}
+
+    template <typename Q>
+    constexpr size_t before(const Q& key) const { return keys_before(begin(), size(), key, comp_); }
+    template <typename Q>
+    constexpr size_t up_to(const Q& key) const { return keys_up_to(begin(), size(), key, comp_); }
+    template <typename Q>
+    constexpr const K* find_(const Q& key) const {
+        const K* at = begin() + before(key);
+        return at != end() && !comp_(key, *at) ? at : end();
+    }
+    template <typename Q>
+    constexpr size_t erase_(const Q& key) {
+        size_t from = before(key);
+        size_t to = up_to(key);
+        if (from != to) {
+            keys_.erase(begin() + from, begin() + to);
+        }
+        return to - from;
+    }
+
+    S keys_;
+    [[no_unique_address]] C comp_;
+};
+
+/// Keys in order, no two of them equivalent.
+export template <typename K, typename C = less, typename S = vector<K>>
+    requires key_order<C, K> && flat_storage<S, K>
+class flat_set : public flat_set_base<K, C, S> {
+    using Base = flat_set_base<K, C, S>;
+public:
+    constexpr flat_set() requires default_initializable<C> {}
+    constexpr flat_set(C comp) : Base{S{}, std::move(comp)} {}
+    /// From keys in any order. Of equivalent ones the first is kept.
+    constexpr flat_set(S keys, C comp = C{}) : Base{std::move(keys), std::move(comp)} {
+        sort_keys<true>(this->keys_, this->comp_);
+    }
+    /// From keys that are in order already, no two of them equivalent.
+    constexpr flat_set(sorted_unique_t tag, S keys, C comp = C{})
+        : Base{std::move(keys), std::move(comp)} {}
+    /// "flat_set<string> s = {"b", "a"};"
+    constexpr flat_set(initializer_list<K> keys, C comp = C{}) requires copy_constructible<K>
+        : Base{S{}, std::move(comp)} {
+        insert_range(keys);
+    }
+    template <typename R> requires range<R>
+    constexpr flat_set(from_range_t tag, R&& keys, C comp = C{}) : Base{S{}, std::move(comp)} {
+        insert_range(std::forward<R>(keys));
+    }
+
+    /// Puts key in unless an equivalent one is there. The answer is where
+    /// it is, and whether this call put it there.
+    constexpr pair<const K*, bool> insert(const K& key) requires copy_constructible<K> {
+        size_t at = this->before(key);
+        if (at != this->size() && !this->comp_(key, this->begin()[at])) {
+            return pair<const K*, bool>{this->begin() + at, false};
+        }
+        return pair<const K*, bool>{this->keys_.insert(this->begin() + at, K{key}), true};
+    }
+    constexpr pair<const K*, bool> insert(K&& key) {
+        size_t at = this->before(key);
+        if (at != this->size() && !this->comp_(key, this->begin()[at])) {
+            return pair<const K*, bool>{this->begin() + at, false};
+        }
+        return pair<const K*, bool>{this->keys_.insert(this->begin() + at, std::move(key)), true};
+    }
+    /// The same with a guess where key goes: right in front of hint. With a
+    /// good one there is no search.
+    constexpr const K* insert(const K* hint, K key) {
+        if ((hint == this->begin() || this->comp_(hint[-1], key)) &&
+            (hint == this->end() || this->comp_(key, *hint))) {
+            return this->keys_.insert(hint, std::move(key));
+        }
+        return insert(std::move(key)).first;
+    }
+    /// Makes the key from args, as in "K{args...}", and puts it in.
+    template <typename... Args>
+    constexpr pair<const K*, bool> emplace(Args&&... args) {
+        return insert(K{std::forward<Args>(args)...});
+    }
+    template <typename... Args>
+    constexpr const K* emplace_hint(const K* hint, Args&&... args) {
+        return insert(hint, K{std::forward<Args>(args)...});
+    }
+    /// Puts in all the keys of a range, in any order, at once.
+    template <typename R> requires range<R>
+    constexpr void insert_range(R&& keys) {
+        S more;
+        for (auto&& key : keys) {
+            more.push_back(K{key});
+        }
+        sort_keys<true>(more, this->comp_);
+        merge_keys<true>(this->keys_, more, this->comp_);
+    }
+    template <typename R> requires range<R>
+    constexpr void insert_range(sorted_unique_t tag, R&& keys) {
+        S more;
+        for (auto&& key : keys) {
+            more.push_back(K{key});
+        }
+        merge_keys<true>(this->keys_, more, this->comp_);
+    }
+    /// Has keys, in order and no two equivalent, in place of its own.
+    constexpr void replace(S&& keys) { this->keys_ = std::move(keys); }
+    constexpr void swap(flat_set& other) {
+        std::swap(this->keys_, other.keys_);
+        std::swap(this->comp_, other.comp_);
+    }
+
+    constexpr bool operator==(const flat_set& other) const requires equality_comparable<K> {
+        return std::equal(*this, other);
+    }
+    /// Key by key, as words in a dictionary.
+    constexpr members_ordering_<K> operator<=>(const flat_set& other) const
+        requires three_way_comparable<K> {
+        return compare_keys(this->begin(), this->end(), other.begin(), other.end());
+    }
+};
+
+/// Keys in order; equivalent ones stay in the order they were put in.
+export template <typename K, typename C = less, typename S = vector<K>>
+    requires key_order<C, K> && flat_storage<S, K>
+class flat_multiset : public flat_set_base<K, C, S> {
+    using Base = flat_set_base<K, C, S>;
+public:
+    constexpr flat_multiset() requires default_initializable<C> {}
+    constexpr flat_multiset(C comp) : Base{S{}, std::move(comp)} {}
+    constexpr flat_multiset(S keys, C comp = C{}) : Base{std::move(keys), std::move(comp)} {
+        sort_keys<false>(this->keys_, this->comp_);
+    }
+    constexpr flat_multiset(sorted_equivalent_t tag, S keys, C comp = C{})
+        : Base{std::move(keys), std::move(comp)} {}
+    constexpr flat_multiset(initializer_list<K> keys, C comp = C{}) requires copy_constructible<K>
+        : Base{S{}, std::move(comp)} {
+        insert_range(keys);
+    }
+    template <typename R> requires range<R>
+    constexpr flat_multiset(from_range_t tag, R&& keys, C comp = C{})
+        : Base{S{}, std::move(comp)} {
+        insert_range(std::forward<R>(keys));
+    }
+
+    /// Puts key in, behind the equivalent ones. The answer is where it is.
+    constexpr const K* insert(K key) {
+        return this->keys_.insert(this->begin() + this->up_to(key), std::move(key));
+    }
+    /// The same as near to the place in front of hint as the order allows.
+    constexpr const K* insert(const K* hint, K key) {
+        if (hint != this->begin() && this->comp_(key, hint[-1])) { // it goes before
+            return insert(std::move(key));
+        }
+        if (hint != this->end() && this->comp_(*hint, key)) { // it goes after
+            return this->keys_.insert(this->begin() + this->before(key), std::move(key));
+        }
+        return this->keys_.insert(hint, std::move(key));
+    }
+    template <typename... Args>
+    constexpr const K* emplace(Args&&... args) {
+        return insert(K{std::forward<Args>(args)...});
+    }
+    template <typename... Args>
+    constexpr const K* emplace_hint(const K* hint, Args&&... args) {
+        return insert(hint, K{std::forward<Args>(args)...});
+    }
+    template <typename R> requires range<R>
+    constexpr void insert_range(R&& keys) {
+        S more;
+        for (auto&& key : keys) {
+            more.push_back(K{key});
+        }
+        sort_keys<false>(more, this->comp_);
+        merge_keys<false>(this->keys_, more, this->comp_);
+    }
+    template <typename R> requires range<R>
+    constexpr void insert_range(sorted_equivalent_t tag, R&& keys) {
+        S more;
+        for (auto&& key : keys) {
+            more.push_back(K{key});
+        }
+        merge_keys<false>(this->keys_, more, this->comp_);
+    }
+    constexpr void replace(S&& keys) { this->keys_ = std::move(keys); }
+    constexpr void swap(flat_multiset& other) {
+        std::swap(this->keys_, other.keys_);
+        std::swap(this->comp_, other.comp_);
+    }
+
+    constexpr bool operator==(const flat_multiset& other) const requires equality_comparable<K> {
+        return std::equal(*this, other);
+    }
+    constexpr members_ordering_<K> operator<=>(const flat_multiset& other) const
+        requires three_way_comparable<K> {
+        return compare_keys(this->begin(), this->end(), other.begin(), other.end());
+    }
+};
+
+/// Takes out the keys pred holds for; the answer is how many.
+export template <typename K, typename C, typename S, typename F>
+constexpr size_t erase_if(flat_set<K, C, S>& set, F pred) {
+    S keys = std::move(set).extract();
+    size_t n = size_t(keys.end() - keys.begin());
+    auto at = std::remove_if(keys, [&pred](const K& key) -> bool { return pred(key); });
+    keys.erase(at, keys.end());
+    size_t left = size_t(keys.end() - keys.begin());
+    set.replace(std::move(keys));
+    return n - left;
+}
+export template <typename K, typename C, typename S, typename F>
+constexpr size_t erase_if(flat_multiset<K, C, S>& set, F pred) {
+    S keys = std::move(set).extract();
+    size_t n = size_t(keys.end() - keys.begin());
+    auto at = std::remove_if(keys, [&pred](const K& key) -> bool { return pred(key); });
+    keys.erase(at, keys.end());
+    size_t left = size_t(keys.end() - keys.begin());
+    set.replace(std::move(keys));
+    return n - left;
+}

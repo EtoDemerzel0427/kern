@@ -33,6 +33,13 @@ struct pair {
         compare_member_(r, first, other.first) && compare_member_(r, second, other.second);
         return r;
     }
+    /// A pair of references, what an iterator of a flat_map gives, where
+    /// a pair of values is wanted: copies of the two.
+    implicit constexpr operator pair<remove_cvref_t<A>, remove_cvref_t<B>>() const
+        requires (!(std::is_same_v<A, remove_cvref_t<A>> && std::is_same_v<B, remove_cvref_t<B>>)) &&
+                 copy_constructible<remove_cvref_t<A>> && copy_constructible<remove_cvref_t<B>> {
+        return pair<remove_cvref_t<A>, remove_cvref_t<B>>{first, second};
+    }
 };
 
 export template <typename A, typename B>

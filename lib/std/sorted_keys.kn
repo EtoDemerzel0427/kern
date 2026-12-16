@@ -1,0 +1,294 @@
+// What std::flat_set and std::flat_map and their multi versions share: a
+// container of keys in order, how one is searched, and how many keys are
+// put in order at once.
+//
+// The keys are next to each other, so a search touches nothing else, and
+// going through them in order is going through an array. What that costs is
+// that putting one in or taking one out moves every key after it.
+
+/// Says that what is handed over is in order already, with no two keys
+/// equivalent; a program that says so and is wrong gets wrong answers.
+export struct sorted_unique_t {};
+export constexpr sorted_unique_t sorted_unique{};
+/// The same where equivalent keys are allowed.
+export struct sorted_equivalent_t {};
+export constexpr sorted_equivalent_t sorted_equivalent{};
+/// In front of a range that a container is made from.
+export struct from_range_t {};
+export constexpr from_range_t from_range{};
+
+/// C puts Ks in order: "c(a, b)" says whether a comes before b.
+export template <typename C, typename K>
+concept key_order = requires(const C& c, const K& a, const K& b) {
+    { c(a, b) } -> std::convertible_to<bool>;
+};
+
+/// A container can hold the keys or the values: elements next to each
+/// other, with begin() and end() that are pointers, insert and erase at a
+/// place, and push_back. std::vector is one.
+export template <typename S, typename T>
+concept flat_storage = std::same_as<typename S::value_type, T> &&
+    requires(S& s, const S& c, const T* at, T&& value) {
+        { c.begin() } -> std::same_as<const T*>;
+        { c.end() } -> std::same_as<const T*>;
+        s.insert(at, static_cast<T&&>(value));
+        s.erase(at, at);
+        s.push_back(static_cast<T&&>(value));
+        s.clear();
+    };
+
+/// A Q can be looked for among Ks ordered by C without making a K of it:
+/// C says it compares different types, with a member type is_transparent
+/// (std::less and std::greater do), and it can compare these two.
+export template <typename Q, typename C, typename K>
+concept looks_up = requires { typename C::is_transparent; } &&
+    requires(const C& c, const K& k, const Q& q) {
+        { c(k, q) } -> std::convertible_to<bool>;
+        { c(q, k) } -> std::convertible_to<bool>;
+    };
+
+/// How many of the n keys at first come before q: the place of the first
+/// one that does not.
+template <typename K, typename Q, typename C>
+constexpr size_t keys_before(const K* first, size_t n, const Q& q, const C& comp) {
+    return halve<K>(first, n, [&](const K& k) -> bool { return comp(k, q); });
+}
+/// How many of them do not come after q: the place of the first that does.
+template <typename K, typename Q, typename C>
+constexpr size_t keys_up_to(const K* first, size_t n, const Q& q, const C& comp) {
+    return halve<K>(first, n, [&](const K& k) -> bool { return !comp(q, k); });
+}
+
+/// Whether the keys are in order, and with Unique no two equivalent.
+template <bool Unique, typename K, typename C>
+constexpr bool in_order(const K* first, size_t n, const C& comp) {
+    for (size_t i = 1; i < n; ++i) {
+        if (Unique ? !comp(first[i - 1], first[i]) : comp(first[i], first[i - 1])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <typename S>
+constexpr void make_room(S& s, size_t n) {
+    if constexpr (requires { s.reserve(n); }) {
+        s.reserve(n);
+    }
+}
+
+/// Whether keys that are equivalent are the same in every way, and
+/// comparing them is cheap and has no effects.
+template <typename K, typename C>
+concept plain_order = (integer<K> || std::is_same_v<K, char>) &&
+    (std::is_same_v<C, less> || std::is_same_v<C, greater>);
+
+/// Puts keys in order. Of equivalent ones the first stays first, and with
+/// Unique it is the only one kept.
+template <bool Unique, typename S, typename C>
+constexpr void sort_keys(S& keys, const C& comp) {
+    size_t n = size_t(keys.end() - keys.begin());
+    if (in_order<Unique>(keys.begin(), n, comp)) {
+        return;
+    }
+    if constexpr (plain_order<typename S::value_type, C>) {
+        std::sort(keys, comp);
+    } else {
+        std::stable_sort(keys, comp);
+    }
+    if constexpr (Unique) {
+        auto all = keys.begin();
+        size_t kept = 1;
+        for (size_t i = 1; i < n; ++i) {
+            if (comp(all[kept - 1], all[i])) {
+                if (kept != i) {
+                    all[kept] = std::move(all[i]);
+                }
+                ++kept;
+            }
+        }
+        keys.erase(keys.begin() + kept, keys.end());
+    }
+}
+
+/// A key and the place it had before sorting.
+template <typename K>
+struct placed_key {
+    K key;
+    size_t place;
+};
+
+/// The same for a map: the values go along with their keys. What is sorted
+/// is the keys with their places, so a value is moved once, however large.
+template <bool Unique, typename KS, typename VS, typename C>
+constexpr void sort_keys_and_values(KS& keys, VS& values, const C& comp) {
+    size_t n = size_t(keys.end() - keys.begin());
+    if (in_order<Unique>(keys.begin(), n, comp)) {
+        return;
+    }
+    vector<placed_key<typename KS::value_type>> order;
+    order.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        order.push_back(placed_key<typename KS::value_type>{std::move(keys.begin()[i]), i});
+    }
+    // No two are equivalent with the place compared too, so the order is
+    // that of a stable sort without its buffer.
+    if constexpr (plain_order<typename KS::value_type, C>) {
+        auto before = [&comp](const placed_key<typename KS::value_type>& a, const placed_key<typename KS::value_type>& b) -> bool {
+            return a.key == b.key ? a.place < b.place : comp(a.key, b.key);
+        };
+        size_t bad_allowed = 0;
+        for (size_t k = n; k > 1; k /= 2) {
+            ++bad_allowed;
+        }
+        pdqsort_<true>(order.data(), order.data() + n, before, bad_allowed, true);
+    } else {
+        std::sort(order, [&comp](const placed_key<typename KS::value_type>& a, const placed_key<typename KS::value_type>& b) -> bool {
+            return comp(a.key, b.key) || (!comp(b.key, a.key) && a.place < b.place);
+        });
+    }
+    VS fresh;
+    make_room(fresh, n);
+    auto from = values.begin();
+    size_t kept = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if constexpr (Unique) {
+            if (kept != 0 && !comp(keys.begin()[kept - 1], order.unchecked(i).key)) {
+                continue;
+            }
+        }
+        keys.begin()[kept] = std::move(order.unchecked(i).key);
+        fresh.push_back(std::move(from[order.unchecked(i).place]));
+        ++kept;
+    }
+    keys.erase(keys.begin() + kept, keys.end());
+    values = std::move(fresh);
+}
+
+/// Puts the sorted keys of more among those of keys, behind the equivalent
+/// ones there, or with Unique not at all if there is one. more is left
+/// moved from. Takes a new container, unless all of more goes at the end.
+template <bool Unique, typename S, typename C>
+constexpr void merge_keys(S& keys, S& more, const C& comp) {
+    size_t n = size_t(keys.end() - keys.begin());
+    size_t m = size_t(more.end() - more.begin());
+    if (m == 0) {
+        return;
+    }
+    if (n == 0) {
+        keys = std::move(more);
+        return;
+    }
+    auto b = more.begin();
+    auto b_end = more.end();
+    if (Unique ? comp(keys.begin()[n - 1], *b) : !comp(*b, keys.begin()[n - 1])) {
+        for (; b != b_end; ++b) {
+            keys.push_back(std::move(*b));
+        }
+        return;
+    }
+    S fresh;
+    make_room(fresh, n + m);
+    auto a = keys.begin();
+    auto a_end = keys.end();
+    while (a != a_end && b != b_end) {
+        if (comp(*b, *a)) {
+            fresh.push_back(std::move(*b));
+            ++b;
+        } else {
+            if constexpr (Unique) {
+                if (!comp(*a, *b)) { // equivalent: the old one stays
+                    ++b;
+                    continue;
+                }
+            }
+            fresh.push_back(std::move(*a));
+            ++a;
+        }
+    }
+    for (; a != a_end; ++a) {
+        fresh.push_back(std::move(*a));
+    }
+    for (; b != b_end; ++b) {
+        fresh.push_back(std::move(*b));
+    }
+    keys = std::move(fresh);
+}
+
+/// The same for a map.
+template <bool Unique, typename KS, typename VS, typename C>
+constexpr void merge_keys_and_values(KS& keys, VS& values, KS& more, VS& more_values,
+                                     const C& comp) {
+    size_t n = size_t(keys.end() - keys.begin());
+    size_t m = size_t(more.end() - more.begin());
+    if (m == 0) {
+        return;
+    }
+    if (n == 0) {
+        keys = std::move(more);
+        values = std::move(more_values);
+        return;
+    }
+    auto b = more.begin();
+    auto bv = more_values.begin();
+    size_t j = 0;
+    if (Unique ? comp(keys.begin()[n - 1], *b) : !comp(*b, keys.begin()[n - 1])) {
+        for (; j < m; ++j) {
+            keys.push_back(std::move(b[j]));
+            values.push_back(std::move(bv[j]));
+        }
+        return;
+    }
+    KS fresh;
+    VS fresh_values;
+    make_room(fresh, n + m);
+    make_room(fresh_values, n + m);
+    auto a = keys.begin();
+    auto av = values.begin();
+    size_t i = 0;
+    while (i < n && j < m) {
+        if (comp(b[j], a[i])) {
+            fresh.push_back(std::move(b[j]));
+            fresh_values.push_back(std::move(bv[j]));
+            ++j;
+        } else {
+            if constexpr (Unique) {
+                if (!comp(a[i], b[j])) {
+                    ++j;
+                    continue;
+                }
+            }
+            fresh.push_back(std::move(a[i]));
+            fresh_values.push_back(std::move(av[i]));
+            ++i;
+        }
+    }
+    for (; i < n; ++i) {
+        fresh.push_back(std::move(a[i]));
+        fresh_values.push_back(std::move(av[i]));
+    }
+    for (; j < m; ++j) {
+        fresh.push_back(std::move(b[j]));
+        fresh_values.push_back(std::move(bv[j]));
+    }
+    keys = std::move(fresh);
+    values = std::move(fresh_values);
+}
+
+/// How two sorted runs of keys compare, key by key.
+template <typename K>
+constexpr members_ordering_<K> compare_keys(const K* a, const K* a_end,
+                                            const K* b, const K* b_end) {
+    members_ordering_<K> r{};
+    for (; a != a_end && b != b_end; ++a) {
+        if (!compare_member_(r, *a, *b)) {
+            return r;
+        }
+        ++b;
+    }
+    if (a == a_end && b == b_end) {
+        return r;
+    }
+    compare_member_(r, a == a_end ? 0 : 1, b == b_end ? 0 : 1); // the shorter one first
+    return r;
+}

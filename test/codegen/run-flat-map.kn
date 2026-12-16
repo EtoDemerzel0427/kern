@@ -1,0 +1,152 @@
+// std::flat_map and std::flat_multimap (lib/std/flat_map.kn): the whole
+// interface, iterators that give a pair of references, and values that can
+// only be moved. The output is the same as that of the same program with
+// libc++ and libstdc++.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      init: apple=1 fig=2 pear=3 (3)
+// CHECK-NEXT: 0
+// CHECK-NEXT: fig 2 false
+// CHECK-NEXT: fig 100 false
+// CHECK-NEXT: grape 50 true
+// CHECK-NEXT: false true
+// CHECK-NEXT: true false
+// CHECK-NEXT: changed: a string that is too long to be kept inside=3 apple=23 fig=201 grape=101 kiwi=15 lime=11 melon=13 pear=7 (8)
+// CHECK-NEXT: 201 true
+// CHECK-NEXT: kiwi 15
+// CHECK-NEXT: 4 lime pear
+// CHECK-NEXT: grape 0 true true 1
+// CHECK-NEXT: kiwi 15
+// CHECK-NEXT: grape
+// CHECK-NEXT: 0 1
+// CHECK-NEXT: 1
+// CHECK-NEXT: ["a string that is too long to be kept inside", "apple", "kiwi", "lime", "melon"] [3, 23, 15, 11, 13]
+// CHECK-NEXT: {"a string that is too long to be kept inside": 3, "apple": 23, "kiwi": 15, "lime": 11, "melon": 13}
+// CHECK-NEXT: true false
+// CHECK-NEXT: false true
+// CHECK-NEXT: 5 [3, 23, 14, 11, 13] true
+// CHECK-NEXT: 14 15
+// CHECK-NEXT: kiwi lime
+// CHECK-NEXT: true 1 1
+// CHECK-NEXT: two: 1=a 2=b 3=c (3)
+// CHECK-NEXT: insert_range: 0=w 1=x 2=y 5=r (4)
+// CHECK-NEXT: hints: 0=w 1=x 2=y 5=r 8=m 9=n (6)
+// CHECK-NEXT: multimap: 1=a 1=e 1=last 2=first! 2=b! 2=c! 2=d! (7)
+// CHECK-NEXT: 3 first! false
+// CHECK-NEXT: 3
+// CHECK-NEXT: [2, 2, 2, 2, 2, 3, 3] ["first!", "b!", "c!", "d!", "y", "x", "z"]
+// CHECK-NEXT: false 7
+// CHECK-NEXT: 1:10 2:20 3:30 1
+// CHECK-NEXT: {"a": [1], "b": [2, 3]}
+import std;
+template <typename T, typename... Ts>
+std::vector<T> vec(Ts... values) {
+    std::vector<T> out;
+    (out.push_back(values), ...);
+    return out;
+}
+template <typename M>
+void show(std::string_view name, const M& m) {
+    std::print("{}:", name);
+    for (auto&& e : m) { std::print(" {}={}", e.first, e.second); }
+    std::println(" ({})", m.size());
+}
+
+void maps() {
+    std::flat_map<std::string, int32_t> m = {{"pear", 3}, {"apple", 1}, {"fig", 2}, {"fig", 9}};
+    show("init", m);
+    m["kiwi"] = 7;
+    m["apple"] += 10;
+    std::string moved = "a string that is too long to be kept inside";
+    m[std::move(moved)] = 1;
+    std::println("{}", moved.size());
+    auto r = m.insert(std::pair<std::string, int32_t>{"fig", 100});
+    std::println("{} {} {}", r.first->first, r.first->second, r.second);
+    r = m.insert_or_assign("fig", 100);
+    std::println("{} {} {}", r.first->first, r.first->second, r.second);
+    r = m.insert_or_assign("grape", 50);
+    std::println("{} {} {}", r.first->first, r.first->second, r.second);
+    std::println("{} {}", m.try_emplace("grape", 1).second, m.try_emplace("lime", 5).second);
+    std::println("{} {}", m.emplace("melon", 6).second, m.emplace("melon", 7).second);
+    for (auto&& e : m) { e.second *= 2; }
+    for (auto e : m) { e.second += 1; } // the references are copied, not the values
+    show("changed", m);
+    std::println("{} {}", m.at("fig"), m.find("nothing") == m.end());
+    auto it = m.find("grape");
+    it->second = 0;
+    ++it;
+    std::println("{} {}", it->first, (*it).second);
+    std::println("{} {} {}", it - m.begin(), it[1].first, (m.end() - 1)->first);
+    const auto& c = m;
+    auto ci = c.find("grape");
+    std::flat_map<std::string, int32_t>::const_iterator cj = it;
+    std::println("{} {} {} {} {}", ci->first, ci->second, cj == it, ci < cj, cj - ci);
+    std::pair<std::string, int32_t> copy = *it;
+    std::println("{} {}", copy.first, copy.second);
+    std::println("{}", m.erase(m.find("fig"))->first);
+    std::println("{} {}", m.erase("fig"), m.erase("pear"));
+    std::println("{}", std::erase_if(m, [](auto&& e) -> bool { return e.second == 0; }));
+    std::println("{} {}", m.keys(), m.values());
+    std::println("{}", m);
+    std::flat_map<std::string, int32_t> n = m;
+    std::println("{} {}", n == m, n < m);
+    n["kiwi"] -= 1;
+    std::println("{} {}", n == m, n < m);
+    auto all = std::move(n).extract();
+    std::println("{} {} {}", all.keys.size(), all.values, n.empty());
+    n.replace(std::move(all.keys), std::move(all.values));
+    n.swap(m);
+    std::println("{} {}", m.at("kiwi"), n.at("kiwi"));
+    std::println("{} {}", m.lower_bound("b")->first, m.upper_bound("kiwi")->first);
+    std::string_view key = "lime"; // no string is made of it
+    std::println("{} {} {}", m.contains(key), m.count(key), m.erase(key));
+    std::flat_map<int32_t, char> two{vec<int32_t>(3, 1, 2), vec<char>('c', 'a', 'b')};
+    show("two", two);
+    std::flat_map<int32_t, char> tagged{std::sorted_unique, vec<int32_t>(1, 2), vec<char>('x', 'y')};
+    std::vector<std::pair<int32_t, char>> entries = {{2, 'q'}, {0, 'w'}, {5, 'r'}};
+    tagged.insert_range(entries);
+    show("insert_range", tagged);
+    tagged.insert(tagged.end(), std::pair<int32_t, char>{9, 'n'});
+    tagged.insert(tagged.begin(), std::pair<int32_t, char>{8, 'm'});
+    tagged.emplace_hint(tagged.begin(), 8, 'l');
+    show("hints", tagged);
+}
+
+void multimaps() {
+    std::flat_multimap<int32_t, std::string> m = {{2, "b"}, {1, "a"}, {2, "c"}};
+    m.insert(std::pair<int32_t, std::string>{2, "d"});
+    m.emplace(1, "e");
+    m.insert(m.begin(), std::pair<int32_t, std::string>{2, "first"});
+    m.insert(m.end(), std::pair<int32_t, std::string>{1, "last"});
+    auto r = m.equal_range(2);
+    for (auto it = r.first; it != r.second; ++it) { it->second += "!"; }
+    show("multimap", m);
+    std::println("{} {} {}", m.count(1), m.find(2)->second, m.contains(3));
+    std::println("{}", m.erase(1));
+    std::vector<std::pair<int32_t, std::string>> more = {{3, "x"}, {2, "y"}, {3, "z"}};
+    m.insert_range(more);
+    auto all = std::move(m).extract();
+    std::println("{} {}", all.keys, all.values);
+}
+
+/// Values that can only be moved, and containers as values.
+void values() {
+    std::flat_map<int32_t, std::unique_ptr<int32_t>> owners;
+    owners.try_emplace(2, std::make_unique<int32_t>(20));
+    owners.try_emplace(1, std::make_unique<int32_t>(10));
+    owners[3] = std::make_unique<int32_t>(30);
+    auto kept = std::make_unique<int32_t>(7);
+    std::println("{} {}", owners.try_emplace(2, std::move(kept)).second, *kept); // left as it is
+    for (auto&& e : owners) { std::print("{}:{} ", e.first, *e.second); }
+    std::println("{}", owners.erase(2));
+    std::flat_map<std::string, std::vector<int32_t>> groups;
+    groups["b"].push_back(2); groups["a"].push_back(1); groups["b"].push_back(3);
+    std::println("{}", groups);
+}
+
+int32_t main() {
+    maps();
+    multimaps();
+    values();
+    return 0;
+}

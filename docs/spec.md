@@ -860,6 +860,45 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
   - 键不能就地修改：`iterator` 和 `const_iterator` 是同一个类型，都给出 `const K&`，和 C++ 一样；`*s.find(1) = 4;` 报错。
   - 对 `K` 的要求、扩容后迭代器失效、没有桶接口、没有用另一种类型查找，都和上面的 `unordered_map` 一样。
 - 测试：`test/codegen/run-unordered-map.kn`、`run-unordered-map-at.kn`、`test/sema/unordered-map.kn`；`test/codegen/run-unordered-set.kn`（在 5000 个键的范围里随机插入、删除、查找 20 万次，让大量位置被删除又重用，再加上用迭代器删光、拷贝、`==`、字符串和自定义类型做键、`unordered_map` 的同样操作；输出和 libc++、libstdc++ 编出的同一个程序一样，-O0 和 -O2）、`test/sema/unordered-set.kn`。
+
+#### `std::flat_map`、`std::flat_set`、`flat_multimap`、`flat_multiset`（M9）
+
+源码在 `lib/std/flat_map.kn`、`lib/std/flat_set.kn`，共用的排序、合并、查找在 `lib/std/sorted_keys.kn`。接口照 C++23。
+
+- **键按顺序放在一个数组里，值放在另一个数组的同一位置**（默认都是 `vector`，可以换成别的连续容器）。查找对半找，只扫键。C++ 的 `std::map` 是每个元素一个节点的树。
+- **代价是逐个插入和删除**：后面的键都要挪，每次 O(n)，逐个插入 n 个是 O(n²)；插入或删除后，所有迭代器和引用都失效。一次放进很多键，用从容器构造（`flat_map m{keys, values};`）或 `insert_range`，它们先排序再合并。已经排好的用 `sorted_unique`（multi 版本是 `sorted_equivalent`）标签省掉排序；标签说了假话，查找结果就是错的，不检查。
+- **Kern 没有 `std::map`、`std::set`**，写了报错，指出对应的 `flat_` 版本和 `unordered_` 版本，并说明上面的代价。不做成别名：照 `std::map` 的习惯逐个插入的代码会照样编译，然后悄悄变成平方级。需要大量交替插入和按序遍历的程序，这两种容器都不合适，这是现在的缺口。
+- `flat_map` 的 `*it` 是临时造出来的 `pair<const K&, V&>`（所以类的成员可以是引用，§4.4），`it->second` 经过一个小对象（§5.6）。循环写 `for (auto&& e : m)` 或 `for (auto e : m)`，两种都能改 map 里的 `e.second`；`auto& e` 报错，和 C++ 一样。`pair<const K&, V&>` 可以转成 `pair<K, V>`，是两个值的拷贝。
+- 默认的比较器是 `std::less`，它在 Kern 里能比较不同类型，所以 `flat_map<string, V>` 直接就能用 `string_view` 查找，不造 `string`。C++ 的默认比较器不行，要写 `std::less<>`。自己写的比较器要有成员类型 `is_transparent` 才这样用。新增 `std::greater`。
+- **比 C++ 多保证的**：从容器构造和 `insert_range` 时，等价的键留下最先的一个，multi 版本保持放入的顺序。标准没有规定，libc++ 和 libstdc++ 的结果互相也不同。带值一起排序时每个值只移动一次。
+- 能在编译期用（C++ 要到 C++26）。`flat_map<K, bool>` 能用（Kern 的 `vector<bool>` 是普通的 `vector`），C++ 要换容器。
+- `at` 的键不在、键和值的个数不一样，程序停止并报位置。
+- 和 C++ 的差别：没有接受一对迭代器的构造和插入，没有分配器、`rbegin`，没有从容器推导模板参数（`std::flat_set s{v};`）。多一个 `flat_map::insert(key, value)`，和 `unordered_map` 一样。
+- **查找有两种写法**，`std::lower_bound`、`upper_bound` 用的是同一段。整数和浮点数的键不用分支：比较只要一个周期，而分支预测一半会错。其他的键（比如 `string`）留着分支：比较慢，猜对了就能提前去读下一个键。LLVM 会把这个分支合成 `select`，因为它做这一步时还看不见别的模块里的 `string` 比较，所以编译器认得标准库内部的一个名字 `__kern_keep_branch`，生成一条空的内联汇编把分支留住。十万个字符串键时快约 20%。
+- **速度**（`bench/sorted-maps/run.py`，`-O2`，键和值都是 `uint64_t`，每次操作的纳秒数，7 轮交替运行取最快；每轮用不同的键，查找的位置随机）：
+
+  | | n | Kern `flat_map` | libc++ `flat_map` | libstdc++ `flat_map` | libc++ `map` | libstdc++ `map` |
+  |---|---|---|---|---|---|---|
+  | 一次建好，每个键 | 1000 | 19.6 | 25.4 | 26.8 | 63.9 | 68.9 |
+  | | 100 万 | 34.6 | 52.8 | 53.4 | 351 | 363 |
+  | 逐个插入 | 100 | 36.5 | 39.5 | 40.3 | 51.4 | 54.4 |
+  | | 1000 | 82.1 | 82.1 | 90.3 | 64.1 | 68.2 |
+  | | 1 万 | 559 | 553 | 568 | 82.8 | 88.6 |
+  | | 10 万 | 7965 | 7659 | 7745 | 127 | 132 |
+  | 查找，找到 | 1000 | 8.6 | 11.8 | 36.4 | 30.7 | 35.6 |
+  | | 10 万 | 23.1 | 40.1 | 73.1 | 89.7 | 96.8 |
+  | | 100 万 | 40.2 | 53.7 | 98.7 | 266 | 331 |
+  | 查找，找不到 | 10 万 | 22.3 | 39.2 | 72.9 | 107 | 103 |
+  | 遍历 | 10 万 | 0.18 | 0.18 | 0.46 | 9.45 | 10.2 |
+  | 删一个、插一个，每次 | 1000 | 135 | 131 | 144 | 62.1 | 66.5 |
+  | | 1 万 | 1170 | 1158 | 1174 | 94.9 | 97.9 |
+  | 查找，10 到 16 字节的 `string` 键 | 1000 | 86.3 | 84.7 | 79.1 | 68.2 | 75.8 |
+  | | 10 万 | 169 | 163 | 179 | 156 | 199 |
+
+  - `string` 键的查找比 libc++ 的 `flat_map` 慢 2% 到 3%，也不如它的 `map`：时间主要花在比较上，键放在一起省不下多少。
+  - 逐个插入在几百个键以内比 `std::map` 快，1000 个时已经慢了，10 万个时慢 60 倍。
+  - 删、插和两家的 `flat_map` 差不多，时间都花在挪内存上。
+- 测试：`test/codegen/run-flat-set.kn`、`run-flat-map.kn`（输出和 libc++、libstdc++ 编出的同一个程序一样）、`run-flat-rules.kn`、`run-flat-map-stops.kn`、`test/sema/flat-containers.kn`、`flat-containers-uses.kn`。
 - `std::pair<A, B>`（`lib/std/utility.kn`）：两个公开成员 `first`、`second`，`==`，`<=>`（先比 `first`，再比 `second`），`std::make_pair`，`std::get<0>`、`std::get<1>`，`tuple_size`、`tuple_element`（下一节）。没有从别的 `pair` 类型转换。后者现在写得出来（构造函数模板），但没有写：`pair` 是聚合，`pair<const K, V>{key, V{args...}}` 把值直接造在成员里，`try_emplace` 靠这一点做到不移动；加了构造函数它就不是聚合了，值要先造成临时对象再移进去。C++ 的 `pair` 不是聚合，`try_emplace` 用 `piecewise_construct` 绕过去。
 
 #### `std::tuple<Ts...>`（M9）

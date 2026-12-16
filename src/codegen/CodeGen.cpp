@@ -9,6 +9,7 @@
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/MDBuilder.h"
@@ -1517,6 +1518,18 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return emitConversion(A, F.getType(I.B), T);
 
   case Op::Call: {
+    // std's way to keep a branch a branch: an empty piece of assembly in
+    // one arm, which LLVM can neither move nor run when the arm is not
+    // taken. Otherwise "if (c) x += n;" becomes a select, which has to wait
+    // for c; a branch lets the processor go ahead on a guess. (spec §4.5,
+    // flat_map)
+    if (const FunctionDecl *Keep = F.getCallee(I.A);
+        Keep->getName() == "__kern_keep_branch") {
+      B.CreateCall(llvm::InlineAsm::get(
+          llvm::FunctionType::get(B.getVoidTy(), false), "", "",
+          /*hasSideEffects=*/true));
+      return nullptr;
+    }
     const FunctionDecl *Decl = F.getCallee(I.A);
     // Every call of an immediate function the program gets to was computed
     // while compiling (Sema::checkImmediateCall); what is left is in the

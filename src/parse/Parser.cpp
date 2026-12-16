@@ -682,6 +682,33 @@ bool Parser::peekQualifiedName(QualifiedName &Out, unsigned Offset) const {
   return true;
 }
 
+void Parser::reportNotAType(const QualifiedName &Q) {
+  llvm::StringRef Name = Q.Name.getText();
+  // The ordered containers of C++ that are trees (spec §4.5). Kern has the
+  // flat ones under their own names only: code that fills a std::map one
+  // key at a time would compile with a flat one and quietly take O(n^2).
+  bool IsMap = Name == "map" || Name == "multimap";
+  if (Q.Qualifier != "std" ||
+      !(IsMap || Name == "set" || Name == "multiset")) {
+    error(Q.Name.getLocation(),
+          "'" + Name + "' is not a type in '" + Q.Qualifier + "'");
+    return;
+  }
+  bool Multi = Name.starts_with("multi");
+  std::string Flat = ("std::flat_" + Name).str();
+  error(Q.Name.getLocation(),
+        "Kern has no 'std::" + Name + "'; use '" + Flat + "'" +
+            (Multi ? std::string()
+                   : (" for keys in order, or 'std::unordered_" + Name +
+                      "' if the order does not matter")
+                         .str()));
+  Diags.note(Q.Name.getLocation(),
+       "'" + Flat + "' keeps the keys in a sorted array, so each insert and "
+       "erase moves every key after it: O(n), not O(log n). To put in many "
+       "at once, hand a container of them to the constructor or to "
+       "'insert_range', which sort them");
+}
+
 bool Parser::isMemberTypeName(llvm::StringRef Qualifier, llvm::StringRef Class,
                               llvm::StringRef Member) const {
   const llvm::StringSet<> *Names = &TypeNames;
@@ -1085,9 +1112,7 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
     // "geom::Point": a class of another module.
     if (!Q.IsType) {
       if (Q.ModuleKnown)
-        error(Q.Name.getLocation(), "'" + Q.Name.getText() +
-                                        "' is not a type in '" + Q.Qualifier +
-                                        "'");
+        reportNotAType(Q);
       else
         errorAtCur("'" + Q.Qualifier + "' is not a module this file imports");
       return nullptr;
