@@ -1,0 +1,14 @@
+// An instantiation first asked for by a constraint is checked for good, so
+// a mistake in it is an error; the note that says what asked for it goes
+// with the error, also when the constraint keeps its own errors quiet.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template<typename T> auto g(T t) { return t.nope; }
+// CHECK: instantiation-note.kn:[[@LINE-1]]:45: error: type 'int32_t' has no members
+template<typename T> concept has = requires(T t) { g(t); };
+// CHECK: instantiation-note.kn:[[@LINE-1]]:52: note: in the instantiation of 'g<int32_t>' requested here
+int32_t main() {
+  if constexpr (has<int32_t>)
+    return 1;
+  return 0;
+}

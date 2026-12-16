@@ -18,3 +18,6 @@ using make_index_sequence = typename make_seq_<N>::type;
 static_assert(make_index_sequence<500>::size() == 500);
 
 int32_t main() { return int32_t(make_index_sequence<1000>::size()); }
+// What led to it, though the error is reported from inside an alias.
+// CHECK: instantiation-depth.kn:15:38: note: in the instantiation of 'make_seq_<1000>' requested here
+// CHECK: instantiation-depth.kn:[[@LINE-3]]:33: note: in 'make_index_sequence<1000>', named here

@@ -3,6 +3,7 @@
 
 #include "ast/Dependencies.h"
 #include "ast/BodyInfo.h"
+#include "sema/CodeContext.h"
 #include <optional>
 #include <functional>
 #include "ast/Decl.h"
@@ -58,7 +59,7 @@ bool isPartialAtLeastAsSpecialized(const TemplateDecl *A,
                                    const TemplateDecl *B,
                                    AliasExpandFn Expand = {});
 
-class Sema {
+class Sema : private CodeContext {
 public:
   Sema(ASTContext &Ctx, DiagnosticEngine &Diags);
 
@@ -180,12 +181,6 @@ private:
   /// Whether an object of type T can be laid out: no class in it, by value
   /// or behind a pointer, was left invalid by an error.
   bool isSoundType(QualType T) const;
-  /// Whether a missing value would leave the trees whole: while working
-  /// out the value of a constant or the condition of a static_assert,
-  /// not while checking some other code that needs.
-  bool ValueOnly = false;
-  /// Whether the error being reported is about a missing value.
-  bool ReportingValue = false;
   /// Marks the code during its life as the working out of a value whose
   /// absence leaves the trees whole.
   /// Why a constant is not worked out in a program with errors.
@@ -208,11 +203,47 @@ private:
   void checkBodyElsewhere(FunctionDecl *F, ModuleDecl *Home,
                           TranslationUnit *File, bool OnlyType);
 
-  //===--- Scopes ---------------------------------------------------------===//
+  //===--- The code being checked (CodeContext.h) ------------------------===//
 
-  /// One map per nested block; Scopes[0] is namespace scope. A lookup walks
-  /// from the innermost scope outwards, which is all C++ shadowing needs.
-  std::vector<llvm::StringMap<Decl *>> Scopes;
+  /// Replaces the context by an empty one while code written elsewhere is
+  /// checked: the caller sets what the new code has, and takes over what
+  /// it shares with the code that asked from outer().
+  class ContextSwitch {
+  public:
+    explicit ContextSwitch(Sema &S)
+        : S(S), Outer(std::exchange(context(S), CodeContext())) {}
+    ~ContextSwitch() { context(S) = std::move(Outer); }
+    ContextSwitch(const ContextSwitch &) = delete;
+    ContextSwitch &operator=(const ContextSwitch &) = delete;
+
+    const CodeContext &outer() const { return Outer; }
+    /// The new code is part of what was asked.
+    void keepQuestion() {
+      static_cast<QuestionContext &>(context(S)) = Outer;
+    }
+
+  private:
+    static CodeContext &context(Sema &S) { return S; }
+    Sema &S;
+    CodeContext Outer;
+  };
+  /// Only the piece of code is another one: it is in the same place and
+  /// checked on the same terms.
+  class PieceSwitch {
+  public:
+    explicit PieceSwitch(Sema &S)
+        : S(S), Outer(std::exchange(context(S), PieceContext())) {}
+    ~PieceSwitch() { context(S) = std::move(Outer); }
+    PieceSwitch(const PieceSwitch &) = delete;
+    PieceSwitch &operator=(const PieceSwitch &) = delete;
+
+  private:
+    static PieceContext &context(Sema &S) { return S; }
+    Sema &S;
+    PieceContext Outer;
+  };
+
+  //===--- Scopes ---------------------------------------------------------===//
 
   struct ScopeRAII {
     explicit ScopeRAII(Sema &S) : S(S) { S.Scopes.emplace_back(); }
@@ -231,22 +262,6 @@ private:
   const RecordDecl *currentClass() const {
     return CurFunction ? CurFunction->getParent() : UnevaluatedClass;
   }
-  /// "decltype(a + 1)" in the type of a member: the members of the class
-  /// can be named, as in C++, though there is no object. The member whose
-  /// type it is: only those before it can.
-  const RecordDecl *UnevaluatedClass = nullptr;
-  /// The function whose return type, written behind its parameters, is
-  /// being worked out: CurFunction is it, but its body is not checked.
-  const FunctionDecl *SignatureOf = nullptr;
-  /// Outside every function, where a lambda may be written
-  /// (ClosureInfo::Variable): the declaration of the constant or
-  /// constinit variable LambdaVariable, or code that only runs while
-  /// compiling, whose expressions CompileTimeBody holds: a static_assert
-  /// at namespace or class scope, the values of an enum. Each only
-  /// while Body is that one: not in a signature checked meanwhile.
-  const VarDecl *LambdaVariable = nullptr;
-  const BodyInfo *CompileTimeBody = nullptr;
-  const FieldDecl *DeclaringField = nullptr;
 
   /// Calls Fn for every top-level declaration of the module, file by
   /// file, with CurFile set: which modules a name may come from depends
@@ -690,9 +705,6 @@ private:
   /// a pack of types and for a member pack of the class ("Ts... elems;"),
   /// which is used through 'this'.
   const PackDecl *localPack(llvm::StringRef Name) const;
-  /// Where the scopes of the function being checked start in Scopes; the
-  /// ones in front belong to the namespace and the template parameters.
-  size_t FunctionScopeBase = 1;
   /// Checks the left side of "o.m" or "p->m". Returns the class of the
   /// object and says whether the object is const and whether it is an
   /// lvalue; returns null after reporting an error.
@@ -1091,10 +1103,6 @@ private:
   QualType deduceClassTemplate(const TemplateDecl *T,
                                llvm::ArrayRef<Expr *> Args,
                                const TypeRepr *Written);
-  /// Set while resolveOrDeduceType resolves BareFor: a class template
-  /// named without arguments there is handed back, not reported.
-  const TypeRepr *BareFor = nullptr;
-  const TemplateDecl *BareTemplate = nullptr;
   bool deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P, QualType A,
                           llvm::MutableArrayRef<TemplateArg> Deduced,
                           unsigned &Conflict, TemplateArg &Other,
@@ -1136,17 +1144,6 @@ private:
   };
   //===--- Constraints (spec §8.7) ----------------------------------------===//
 
-  /// While one is set, errors are counted in it and not reported: the
-  /// question is only whether some code is valid.
-  struct DiagTrap {
-    unsigned Errors = 0;
-    /// The first error, to say why the code is not valid.
-    std::string First;
-  };
-  DiagTrap *Trap = nullptr;
-  /// The code being checked is never run: what it calls does not count as
-  /// used, so nothing is compiled because of it.
-  bool Unevaluated = false;
   unsigned ConstraintDepth = 0;
   class ConstraintScope;
   /// Makes the names of template parameters stand for the arguments, in
@@ -1389,25 +1386,14 @@ private:
 
   ASTContext &Ctx;
   DiagnosticEngine &Diags;
-  ModuleDecl *CurModule = nullptr;
-  /// The file the declaration being checked is in.
-  TranslationUnit *CurFile = nullptr;
-  /// The record of the code being checked: a function body, or the
-  /// default member initializers of a class.
-  BodyInfo *Body = nullptr;
   /// The record all function bodies are checked into, one after another,
   /// unless they are kept.
   BodyInfo ScratchBody;
-  /// The function whose body is being checked.
-  FunctionDecl *CurFunction = nullptr;
-  /// The class whose member types and member function signatures are
-  /// being resolved, outside of any function body.
-  const RecordDecl *CurRecord = nullptr;
+  /// Whether a body is being checked into it: another one checked
+  /// meanwhile needs a record of its own.
+  bool ScratchInUse = false;
   //===--- Parameter packs (spec §8.5) ------------------------------------===//
 
-  /// Inside an expansion: which element each pack being expanded stands
-  /// for. A name of one of these packs then means that element (lookup).
-  llvm::SmallVector<std::pair<const PackDecl *, unsigned>, 4> PackIndices;
   /// A record for one element of a pack expansion in the code being
   /// checked; its variables are those of the code around it.
   BodyInfo *elementInfo();
@@ -1494,28 +1480,14 @@ private:
   bool isOrderingType(QualType T) const;
   QualType checkFold(FoldExpr *E);
 
-  /// The enum whose values are being worked out: between its braces its
-  /// names are integers, also when written "Flags::A".
-  const EnumDecl *EnumBeingValued = nullptr;
-  /// Set while the return type of a member function defined outside its
-  /// class is resolved: it is written before "Token::", so a plain name
-  /// in it is not looked up among the members.
-  bool BeforeClassName = false;
-  /// Whether the code being checked is an instantiation of a template.
-  bool InInstantiation = false;
-  /// How many instantiations led to the code being checked, each asked
-  /// for by the one before; and that number for every instantiation. A
+  /// For every instantiation, how many led to it (InstantiationDepth). A
   /// template that asks for itself with ever new arguments would go on
   /// until memory runs out, so there is a limit (C++ has one too).
-  unsigned InstantiationDepth = 0;
   llvm::DenseMap<const Decl *, unsigned> InstantiationDepths;
   static constexpr unsigned MaxInstantiationDepth = 512;
   /// Counts a new instantiation; false, with an error, at the limit.
   bool enterInstantiation(const TemplateDecl *T, const Decl *D,
                           llvm::SMLoc Loc);
-  /// The use set of the code being checked: that of the module, or of
-  /// the instantiation or class the code belongs to.
-  UseSet *CurUses = nullptr;
   /// Writes down that the code being checked looked Name up at the
   /// namespace scope of M. Name must outlive the compilation.
   void noteName(const ModuleDecl *M, llvm::StringRef Name) const {
@@ -1556,9 +1528,6 @@ private:
   FunctionDecl *createImplicitDestructor(RecordDecl *R);
   /// Reports an error if an object of R would be created: R has a pure
   /// virtual function that nothing overrides.
-  /// The list that initializes the base in the member initializer list
-  /// being checked: the one place an abstract class is created.
-  const InitListExpr *BaseInit = nullptr;
   /// Where the member E names is looked up, R being the class of the
   /// object: as memberScope, or from the class "o.Base::m" names. Null
   /// after an error.
@@ -1624,12 +1593,6 @@ private:
   /// Classes made from templates before the functions of the module were
   /// declared, whose aliases are resolved then.
   std::vector<RecordDecl *> AwaitingAliases;
-  /// While a member alias of a class made from a template is resolved:
-  /// a class it names is only named, as in C++, where that does not
-  /// instantiate it, so its own aliases are not resolved with it. Else
-  /// "using doubled = seq<Is..., (N + Is)...>;" inside seq would make
-  /// seq of twice the length, then of four times, and so on.
-  bool NamedByMemberAlias = false;
   /// Whether every function of the module has been declared. A constraint
   /// asks whether expressions are valid, which depends on the functions
   /// there are, so none is checked before. The classes that were made
@@ -1656,42 +1619,11 @@ private:
     TranslationUnit *File;
   };
   std::vector<PendingDecl> Pending;
-  /// What is reported while working out something that may wait: kept
-  /// back until it is known whether it does, and dropped if so (it is
-  /// worked out, and reported, again).
-  struct HeldDiag {
-    enum Kind : uint8_t { Error, Warning, Note };
-    Kind TheKind;
-    llvm::SMLoc Loc;
-    std::string Msg;
-    std::vector<llvm::SMRange> Ranges;
-    bool Harmless = false;
-  };
-  std::vector<HeldDiag> *Held = nullptr;
-  /// The operand of the decltype being worked out: a call there may
-  /// return a class that is not complete, as in C++.
-  const Expr *DecltypeOperand = nullptr;
-  /// Whether E is that operand, parentheses aside, and a call.
+  /// Whether E is DecltypeOperand, parentheses aside, and a call.
   bool isDecltypeCall(const Expr *E) const;
-  /// Set while working out a declaration that may wait; Waited is set
-  /// when it does: by resolveDecltype, or by a value that needs the
-  /// functions of the module (waitForFunctions).
-  bool CanWait = false;
+  /// Set when a declaration that may wait (CanWait) does: an answer to
+  /// whoever asked for it.
   bool Waited = false;
-  /// Nonzero while checking a value that is worked out where it is
-  /// needed, possibly before the functions of the module are known: the
-  /// value of a name of an enum, of a constant, or a template argument.
-  /// Before then, a call in it, or an error (perhaps a function that is
-  /// not declared yet), makes what needs it wait.
-  unsigned CheckingValue = 0;
-  /// Above zero while checking code that only runs while compiling: the
-  /// value of a constant, of a constexpr variable, of a name of an enum,
-  /// a template argument, a static_assert. A function body checked
-  /// meanwhile is not.
-  unsigned CompileTimeOnly = 0;
-  /// The bodies whose code being checked is in the first branch of an
-  /// "if consteval" (or the second of "if !consteval"), innermost last.
-  llvm::SmallVector<const BodyInfo *, 2> CompileTimeBranches;
   /// Whether the code being checked only runs while compiling.
   bool onlyWhileCompiling() const {
     return CompileTimeOnly ||
@@ -1745,8 +1677,6 @@ private:
   /// (BodyInfo::convertedImmediateOf, as for a conversion).
   bool checkImmediateCopyOf(const Expr *E, const FunctionDecl *Ctor,
                             QualType T);
-  /// Set while that copy is marked used: it is not done by the program.
-  bool CopyComputed = false;
 
   /// An immediate invocation whose value could not be computed, or the
   /// name of an immediate function, waiting for the end of the code it
@@ -1793,12 +1723,6 @@ private:
   // a record of its own, which the code using it keeps
   // (BodyInfo::usedDefaultOf).
 
-  /// Set while default code of DeferOwner is checked where it is
-  /// written: what it computes is recorded in its BodyInfo (perUse), and
-  /// DeferredImmediate is set if there is anything.
-  unsigned DeferImmediates = 0;
-  bool DeferredImmediate = false;
-  const Decl *DeferOwner = nullptr;
   class DeferScope {
   public:
     DeferScope(Sema &S, const Decl *Owner)
@@ -1838,38 +1762,6 @@ private:
   /// "'sq' is consteval: it has no code in the program, ...".
   std::string immediateNameMessage(const FunctionDecl *F);
 
-  /// The use of default code that source_location reports: the outermost
-  /// one, since default code used by other default code is part of the
-  /// same use; a constructor starts a use of its own.
-  struct UseSite {
-    /// Invalid outside any use.
-    llvm::SMLoc Loc;
-    /// The function the use is in; for a constructor, itself.
-    const FunctionDecl *Function = nullptr;
-    /// Or: the constructor the compiler would write for this class, which
-    /// has no declaration (a class without constructors made without a
-    /// value).
-    const RecordDecl *ImplicitConstructorOf = nullptr;
-    /// The code that keeps the records of the use.
-    BodyInfo *Root = nullptr;
-  };
-  UseSite CurrentSite;
-  /// For code of its own, a function body: not part of default code that
-  /// is being checked or used.
-  struct OwnCodeScope {
-    explicit OwnCodeScope(Sema &S)
-        : Defer(S.DeferImmediates, 0), Found(S.DeferredImmediate, false),
-          Owner(S.DeferOwner, nullptr), Site(S.CurrentSite, UseSite()),
-          Elsewhere(S.DefaultUsesElsewhere, false) {}
-    llvm::SaveAndRestore<unsigned> Defer;
-    llvm::SaveAndRestore<bool> Found;
-    llvm::SaveAndRestore<const Decl *> Owner;
-    llvm::SaveAndRestore<UseSite> Site;
-    llvm::SaveAndRestore<bool> Elsewhere;
-  };
-  /// Set while what a constructor the compiler writes uses is marked used:
-  /// the default code it uses is computed with its own body.
-  bool DefaultUsesElsewhere = false;
   /// Default code D, a parameter of F or a member of F's class, or of
   /// class Implicit, is used at Loc. Fresh: the use is the start of a
   /// constructor's own, whatever it is part of.
@@ -1968,16 +1860,9 @@ private:
       BlockedDestructors;
   /// In-class declarations that already have an out-of-class definition.
   llvm::DenseSet<const FunctionDecl *> DefinedOutOfClass;
-  /// How many loops enclose the current statement.
-  unsigned LoopDepth = 0;
-  /// How many switch statements the statement being checked is inside of.
-  unsigned SwitchDepth = 0;
   /// The bodies checked so far, so that one checked early for its return
   /// type (requireReturnType) is not checked again in its turn.
   llvm::DenseSet<const FunctionDecl *> BodiesChecked;
-  /// Checking the body of a function of another module only for its
-  /// return type: its code is that module's, not made here.
-  bool OnlyForReturnType = false;
   /// The [[fallthrough]] statements that are where one may be: the last
   /// statement of a case that is not the last.
   llvm::SmallPtrSet<const Stmt *, 4> Fallthroughs;

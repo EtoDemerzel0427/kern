@@ -44,6 +44,14 @@
 **B1. 按需检查和循环检测写了好几套。** 现状：`checkModule` 分层检查，层次之外的情况靠 7 个以上的等待队列（`PendingSpecializations`、`AwaitingMembers`、`AwaitingAliases`、`AwaitingConstraint`、`AwaitingFriendFunctions`、`WaitingSpecialMembers`……），`decltype` 另有一套"先试算、再重放诊断"；"正在算/有循环"的标记至少 7 个（`VarDecl::Checking`、别名的 `Resolving`、`CompletingClasses` 等），各自报各自的循环错误。代价：每个新的声明种类都要选一层、选一个队列。做法：一个请求引擎（类似 Swift 的 Evaluator、rustc 的 query）：每个属性是一个请求，状态和循环报错只有一套；分层变成"按源码顺序把所有请求都要一遍"。
 
 **B2. 检查的上下文是 30 个左右的零散字段。** 现状：`sema/` 里 136 处 `SaveAndRestore`，每个切换上下文的地方各存一部分：`checkBodyElsewhere` 存 6 个，`checkGlobal` 存 11 个，`resolvePending` 存 13 个。做法：合成一个上下文对象，整体切换。和 B1 一起做。
+  **已完成（2026-12-16）。** 动手前 `SaveAndRestore` 已经从 136 处涨到约 190 处。
+  - 字段收进 `src/sema/CodeContext.h`，分三部分：提问者的要求（`QuestionContext`：`Trap`、`Held`、`CanWait`……）、代码写在哪里（`PlaceContext`：作用域、模块、文件、类）、正在检查的这一段代码（`PieceContext`：`Body`、函数、循环层数、默认代码的状态……）。`Sema` 私有继承它，名字不变。
+  - 切换整体进行：`ContextSwitch` 换成一份默认值，离开时换回，调用处只写新代码有什么、从外面带来什么；`PieceSwitch` 只换第三部分（嵌在别的代码里的 lambda、默认实参、默认成员初始化式）。`InstantiationScope`、`ConstraintScope`、`checkGlobal`、`resolvePending`、`checkBodyElsewhere` 都建在它上面。新加的字段不用再去每个切换处补一遍。
+  - 剩下约 100 处 `SaveAndRestore` 是同一段代码里临时改一两个字段（进了 `decltype`、开了 `Trap`），不是切换。
+  - `Waited`、`ConstraintDepth`、`AliasDepth` 没有收进去：前一个是回给提问者的答案，后两个数的是穿过切换的层数。等待队列属于 B1。
+  - 没有和 B1 一起做：它不依赖 B1，而 B1 的"一个请求"正好需要一个能整体切换的上下文。
+  - 整理时发现原来确实漏存：类成员类型里的 `decltype` 会让别处的代码看到这个类的成员（`constexpr int32_t limit`，类里也有 `limit`，`decltype(f())` 的默认实参、约束、别名模板、常量都找错名字），合法的程序报错或编译器崩溃；`test/codegen/run-code-context.kn`。另外，约束里第一次用到的实例出错时，"由哪里实例化"的 note 会丢；`test/sema/instantiation-note.kn`。
+  - 除这两处外，全部测试的 LLVM IR 和诊断与整理前逐字节相同，编译时间不变。
 
 **B3. 隐式转换的"排名"和"执行"分开写。** 现状：`standardRank` 把 `bindReference` 的引用绑定规则又写了一遍；转换运算符的排名写死成 0 和 2；`literalHint` 不看构造函数模板而 `findUserConversion` 看；平手规则有三份（`resolveOverload`、`findUserConversion` 的 `Beats`、`findDefaultConstructor`）；BodyInfo 只记转换后的类型，Lower 再推一遍是哪种转换。审查还指出 `RecordDecl::getDefaultConstructor` 取第一个无参构造函数、不看约束，可能和 `T x;` 实际选中的不一致，待核实。做法：一个"隐式转换序列"对象，算一次，既用来排名也用来执行，种类记进 BodyInfo；一个"选最佳可行函数"的例程，"能不能"的问题也用它、不报错地跑。
 

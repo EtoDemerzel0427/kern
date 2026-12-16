@@ -1,0 +1,66 @@
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+
+// What is checked because other code asked for it is checked where it is
+// written: none of the names of the code that asked are seen there. Here
+// that is a class with a member 'limit', whose other members have types
+// that ask about code using the 'limit' of the namespace.
+
+import std;
+
+constexpr int32_t limit = 7;
+
+// A constraint.
+template<typename T> concept small = int32_t(sizeof(T)) < limit;
+template<typename T> requires small<T> int32_t pick(T x) { return 1; }
+struct InConcept { char limit; decltype(pick(limit)) y; };
+
+// The constant of a class, and a constant of the namespace.
+template<typename T> struct Big { static constexpr int32_t v = limit; };
+struct InStatic { int32_t limit; decltype(Big<int32_t>::v + limit) y; };
+constexpr int32_t twice = limit * 2;
+struct InConstant { char limit; decltype(twice) y; };
+
+// An alias template.
+template<int32_t N> struct Arr { int32_t v = N; };
+template<typename T> using Lim = Arr<limit>;
+struct InAlias { int32_t limit; decltype(Lim<int32_t>{}.v) y; };
+
+// Default arguments, and default member initializers.
+int32_t f(int32_t x = limit) { return x; }
+struct InDefault { char limit; decltype(f()) y; };
+struct Init { int32_t q = limit; };
+struct InInit { char limit; decltype(Init{}.q) y; };
+template<typename T> struct Holder {
+  T v = T(limit);
+  int32_t get(int32_t k = limit) { return k + int32_t(v); }
+};
+struct InHolder { char limit; decltype(Holder<int32_t>{}.get()) y; };
+
+// Function bodies.
+template<typename T> auto add(T x) { return x + limit; }
+auto plain(int32_t x) { return x + limit; }
+struct InBody { int64_t limit; decltype(add(1)) y; decltype(plain(1)) z; };
+
+// The values of an enum.
+enum class Level : int32_t { Top = limit };
+struct InEnum { char limit; decltype(int32_t(Level::Top)) y; };
+
+int32_t main() {
+  InConcept a{'a', 1};
+  InStatic b{1, 2};
+  InConstant c{'c', 3};
+  InAlias d{1, 4};
+  InDefault e{'e', 5};
+  InInit g{'g', 6};
+  InHolder h{'h', 7};
+  InBody i{1, 8, 9};
+  InEnum j{'j', 10};
+  // CHECK: 1 2 3 4 5 6 7 8 9 10
+  std::println("{} {} {} {} {} {} {} {} {} {}", a.y, b.y, c.y, d.y, e.y, g.y,
+               h.y, i.y, i.z, j.y);
+  // CHECK-NEXT: 1 7 14 7 7 7 14 8 8 7
+  std::println("{} {} {} {} {} {} {} {} {} {}", pick('x'), Big<int32_t>::v,
+               twice, Lim<int32_t>{}.v, f(), Init{}.q, Holder<int32_t>{}.get(),
+               add(1), plain(1), int32_t(Level::Top));
+  return 0;
+}

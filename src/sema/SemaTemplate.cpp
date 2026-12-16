@@ -22,23 +22,12 @@ public:
   /// looks up is written down for Code: the same, or a member function
   /// of the class Instance whose body is being checked.
   InstantiationScope(Sema &S, const Decl *Instance, const Decl *Code = nullptr)
-      : S(S), Scopes(std::move(S.Scopes)), Module(S.CurModule),
-        File(S.CurFile), Function(S.CurFunction), Record(S.CurRecord),
-        LoopDepth(S.LoopDepth),
-        Body(S.Body), Uses(S.CurUses), InInstantiation(S.InInstantiation),
-        Depth(S.InstantiationDepth), Trap(S.Trap),
-        Unevaluated(S.Unevaluated), CanDefer(S.CanWait) {
+      : Switch(S) {
+    // Nothing of the code that asked: what is checked for an
+    // instantiation is checked for good, once, and its errors are errors
+    // even if it was first named where the question was only whether some
+    // code is valid. What waits is decided by each member of it.
     S.InInstantiation = true;
-    // What waits is decided by each member of the instantiation, not by
-    // whoever named it.
-    S.CanWait = false;
-    // An instantiation is made once: what it reports is reported now.
-    S.Held = nullptr;
-    // What is checked for an instantiation is checked for good: its
-    // errors are errors even if it was first named where the question
-    // was only whether some code is valid.
-    S.Trap = nullptr;
-    S.Unevaluated = false;
     // A class declared inside one made from a template has the arguments
     // of that one.
     const auto *Class = dyn_cast<RecordDecl>(Instance);
@@ -54,14 +43,11 @@ public:
       S.CurUses = &S.Deps->of(Code ? Code : Instance);
     S.CurModule = const_cast<ModuleDecl *>(T->getModule());
     S.CurFile = T->getFile();
-    S.CurFunction = nullptr;
-    S.CurRecord = nullptr;
-    S.LoopDepth = 0;
 
     // Scope 0 is namespace scope, which lives in the module. Scope 1 holds
     // what the template parameters stand for. Local scopes come on top.
-    S.Scopes.clear();
     S.Scopes.resize(2);
+    S.FunctionScopeBase = 2;
     // A member template of a class made from a template sees the
     // arguments of its class as well.
     S.bindOuterClass(T->getOuterClass());
@@ -74,41 +60,9 @@ public:
       S.Scopes[1][T->getName()] = S.Ctx.create<TypeAliasDecl>(
           T->getName(), T->getNameLoc(), R->getType());
   }
-  ~InstantiationScope() {
-    S.Scopes = std::move(Scopes);
-    S.CurModule = Module;
-    S.CurFile = File;
-    S.CurFunction = Function;
-    S.CurRecord = Record;
-    S.LoopDepth = LoopDepth;
-    S.Body = Body;
-    S.CurUses = Uses;
-    S.InInstantiation = InInstantiation;
-    S.InstantiationDepth = Depth;
-    S.Trap = Trap;
-    S.Unevaluated = Unevaluated;
-    S.CanWait = CanDefer;
-    S.Held = HeldDiags;
-  }
 
 private:
-  Sema &S;
-  std::vector<llvm::StringMap<Decl *>> Scopes;
-  ModuleDecl *Module;
-  TranslationUnit *File;
-  FunctionDecl *Function;
-  const RecordDecl *Record;
-  unsigned LoopDepth;
-  BodyInfo *Body;
-  UseSet *Uses;
-  bool InInstantiation;
-  unsigned Depth;
-  DiagTrap *Trap;
-  bool Unevaluated;
-  bool CanDefer;
-  std::vector<HeldDiag> *HeldDiags = S.Held;
-  // Code of its own, not part of default code being checked or used.
-  OwnCodeScope Own{S};
+  ContextSwitch Switch;
 };
 
 void Sema::bindTemplateParams(llvm::ArrayRef<TemplateParam> Params,
@@ -573,44 +527,22 @@ public:
   ConstraintScope(Sema &S, const ModuleDecl *Module, TranslationUnit *File,
                   llvm::ArrayRef<TemplateParam> Params,
                   llvm::ArrayRef<TemplateArg> Args, llvm::SMLoc Loc)
-      : S(S), Scopes(std::move(S.Scopes)), Module(S.CurModule),
-        File(S.CurFile), Function(S.CurFunction), Record(S.CurRecord),
-        LoopDepth(S.LoopDepth), Body(S.Body),
-        InInstantiation(S.InInstantiation) {
+      : S(S), Switch(S) {
+    Switch.keepQuestion();
     S.CurModule = const_cast<ModuleDecl *>(Module);
     S.CurFile = File;
-    S.CurFunction = nullptr;
-    S.CurRecord = nullptr;
-    S.LoopDepth = 0;
     S.Body = &Own;
     S.InInstantiation = true;
-    S.Scopes.clear();
     S.Scopes.resize(2);
+    S.FunctionScopeBase = 2;
     S.bindTemplateParams(Params, Args, Loc);
     ++S.ConstraintDepth;
   }
-  ~ConstraintScope() {
-    --S.ConstraintDepth;
-    S.Scopes = std::move(Scopes);
-    S.CurModule = Module;
-    S.CurFile = File;
-    S.CurFunction = Function;
-    S.CurRecord = Record;
-    S.LoopDepth = LoopDepth;
-    S.Body = Body;
-    S.InInstantiation = InInstantiation;
-  }
+  ~ConstraintScope() { --S.ConstraintDepth; }
 
 private:
   Sema &S;
-  std::vector<llvm::StringMap<Decl *>> Scopes;
-  ModuleDecl *Module;
-  TranslationUnit *File;
-  FunctionDecl *Function;
-  const RecordDecl *Record;
-  unsigned LoopDepth;
-  BodyInfo *Body;
-  bool InInstantiation;
+  ContextSwitch Switch;
   BodyInfo Own;
 };
 
@@ -667,7 +599,7 @@ QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner,
                           Named, Values, Owner->getNameLoc());
     if (T)
       bindOuterClass(T->getOuterClass());
-    llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
+    Trap = nullptr;
     QualType Ty = resolveType(P.ValueType);
     return Ty ? Ty.withoutConst() : Ty;
   }
@@ -683,8 +615,8 @@ QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner,
     ConstraintScope Scope(*this, Owner->getModule(),
                           T ? T->getFile() : cast<ConceptDecl>(Owner)->getFile(),
                           {}, {}, Owner->getNameLoc());
-    llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
-    llvm::SaveAndRestore InInst(InInstantiation, false);
+    Trap = nullptr;
+    InInstantiation = false;
     Ty = resolveType(P.ValueType).withoutConst();
   }
   if (Ty && !isValueParamType(Ty)) {
@@ -869,7 +801,9 @@ void Sema::noteInstantiation(const Decl *D, unsigned ErrorsBefore) {
       }
     Name += ">";
   }
-  note(Loc, "in the instantiation of '" + Name + "' requested here");
+  // The error has been reported, whatever the code that asked does with
+  // its own (Trap, Held): this goes with it.
+  Diags.note(Loc, "in the instantiation of '" + Name + "' requested here");
 }
 
 std::optional<uint64_t> Sema::checkValueArg(Expr *E, QualType ParamTy) {
@@ -1383,20 +1317,9 @@ void Sema::declarePendingSpecializations(llvm::StringRef Name) {
   // specializations are declared the way they are at the top of their
   // module.
   const ModuleDecl *Mod = Now.front().first->getModule();
-  llvm::SaveAndRestore SavedScopes(Scopes);
-  llvm::SaveAndRestore SavedModule(CurModule, const_cast<ModuleDecl *>(Mod));
-  llvm::SaveAndRestore SavedFile(CurFile);
-  llvm::SaveAndRestore<FunctionDecl *> SavedFunction(CurFunction, nullptr);
-  llvm::SaveAndRestore<const RecordDecl *> SavedRecord(CurRecord, nullptr);
-  llvm::SaveAndRestore<BodyInfo *> SavedBody(Body, nullptr);
-  llvm::SaveAndRestore SavedLoops(LoopDepth, 0u);
-  llvm::SaveAndRestore SavedIn(InInstantiation, false);
-  llvm::SaveAndRestore SavedDepth(InstantiationDepth, 0u);
-  llvm::SaveAndRestore<UseSet *> SavedUses(CurUses,
-                                           Deps ? &Deps->of(Mod) : nullptr);
-  llvm::SaveAndRestore<DiagTrap *> SavedTrap(Trap, nullptr);
-  llvm::SaveAndRestore SavedUnevaluated(Unevaluated, false);
-  Scopes.clear();
+  ContextSwitch Switch(*this);
+  CurModule = const_cast<ModuleDecl *>(Mod);
+  CurUses = Deps ? &Deps->of(Mod) : nullptr;
   Scopes.resize(1);
   for (auto [R, File] : Now) {
     CurFile = File;
@@ -1652,8 +1575,8 @@ void Sema::checkInstantiatedBody(FunctionDecl *F) {
   F->setLateChecked();
   // An instance's code is made by the module that uses it, also when it
   // is first used inside a body checked only for its return type (one of
-  // another module, or of this one asked for by a constraint).
-  llvm::SaveAndRestore<bool> MakeCode(OnlyForReturnType, false);
+  // another module, or of this one asked for by a constraint): that is
+  // not passed on (InstantiationScope).
   // A member function is checked with the template arguments of its class.
   const Decl *Instance = F->getTemplate() ? static_cast<const Decl *>(F)
                                           : F->getParent();
@@ -1748,12 +1671,14 @@ void Sema::noteUses(const FunctionDecl *F) {
       return;
     const RecordDecl *R = F->getParent();
     if (R && (F->isConstructor() || F->isDestructor()))
-      note(Use.Loc, llvm::Twine("the ") +
-                        (F->isConstructor() ? "constructor" : "destructor") +
-                        " of '" + R->getQualifiedName() + "' is used here");
+      Diags.note(Use.Loc,
+                 llvm::Twine("the ") +
+                     (F->isConstructor() ? "constructor" : "destructor") +
+                     " of '" + R->getQualifiedName() + "' is used here");
     else
-      note(Use.Loc, "'" + (R ? R->getQualifiedName() + "::" : std::string()) +
-                        F->getName() + "' is used here");
+      Diags.note(Use.Loc,
+                 "'" + (R ? R->getQualifiedName() + "::" : std::string()) +
+                     F->getName() + "' is used here");
     F = Use.In;
   }
 }
@@ -1815,12 +1740,8 @@ void Sema::inDefaultArgScope(const FunctionDecl *F,
   // variables, no 'this' (C++ allows neither), its own record. It runs in
   // the program, whatever asked for it.
   auto InOwnScope = [&] {
-    llvm::SaveAndRestore<FunctionDecl *> NoFunction(CurFunction, nullptr);
-    llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
-    llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
-    llvm::SaveAndRestore<unsigned> Loops(LoopDepth, 0);
-    llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);
-    llvm::SaveAndRestore<bool> Evaluated(Unevaluated, false);
+    FunctionScopeBase = Scopes.size();
+    CurRecord = R;
     Check();
   };
   if (F->getTemplate()) {
@@ -1833,18 +1754,17 @@ void Sema::inDefaultArgScope(const FunctionDecl *F,
     noteInstantiation(F, ErrorsBefore);
   } else if (R && R->isInstantiated()) {
     // A member of a class made from a template: with the class's.
-    llvm::SaveAndRestore<UseSet *> Uses(CurUses, Deps ? &Deps->of(R)
-                                                      : CurUses);
     inClassOf(R, InOwnScope);
   } else {
     // Looked up where any code of the module sees it, and part of the
     // interface of the class or of the function's name: a call in
     // another module evaluates it.
-    llvm::SaveAndRestore<UseSet *> Uses(
-        CurUses, Deps ? &Deps->of(R ? static_cast<const Decl *>(R) : F)
-                      : CurUses);
-    llvm::SaveAndRestore SavedScopes(Scopes);
-    Scopes.resize(std::min<size_t>(Scopes.size(), 1));
+    ContextSwitch Switch(*this);
+    CurModule = const_cast<ModuleDecl *>(R ? R->getModule() : F->getModule());
+    CurFile = F->getBodyFile() ? F->getBodyFile() : Switch.outer().CurFile;
+    CurUses = Deps ? &Deps->of(R ? static_cast<const Decl *>(R) : F) : nullptr;
+    InstantiationDepth = Switch.outer().InstantiationDepth;
+    Scopes.resize(1);
     InOwnScope();
   }
 }
@@ -4989,8 +4909,8 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
     unsigned ErrorsBefore = Diags.getNumErrors();
     {
       InstantiationScope Scope(*this, Parent);
-      llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, Parent);
-      llvm::SaveAndRestore<bool> Named(NamedByMemberAlias, true);
+      CurRecord = Parent;
+      NamedByMemberAlias = true;
       Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
                        /*AllowFunction=*/true);
     }
@@ -5002,14 +4922,13 @@ QualType Sema::resolveAlias(AliasDecl *A, llvm::SMLoc Loc) {
     // that uses the name depends on it.
     ConstraintScope Scope(*this, A->getModule(), A->getFile(), {}, {},
                           A->getNameLoc());
-    llvm::SaveAndRestore<UseSet *> Uses(CurUses,
-                                        Deps ? &Deps->of(A) : nullptr);
+    CurUses = Deps ? &Deps->of(A) : nullptr;
     // A mistake in it is a mistake, also when the first to ask is a
     // requires-expression.
-    llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
-    llvm::SaveAndRestore InInst(InInstantiation, false);
-    llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord,
-                                                     A->getParentClass());
+    Trap = nullptr;
+    Unevaluated = false;
+    InInstantiation = false;
+    CurRecord = A->getParentClass();
     Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
                      /*AllowFunction=*/true);
   }
@@ -5073,7 +4992,7 @@ QualType Sema::resolveAliasTemplate(const TemplateDecl *T,
   }
   // The mistake is in what the alias stands for; this is who named it.
   if (!Ty && Diags.getNumErrors() != Before && AliasDepth == 0)
-    note(Loc, "in '" + Name() + "', named here");
+    Diags.note(Loc, "in '" + Name() + "', named here");
   return Ty;
 }
 
@@ -5350,11 +5269,11 @@ void Sema::completeEnum(EnumDecl *E) {
     InstantiationScope Scope(*this, Class);
     // Unlike the rest of an instantiation, the values can wait as those
     // of any enum do: nothing is kept from a try that waited.
-    llvm::SaveAndRestore<bool> Can(CanWait, CouldWait);
-    llvm::SaveAndRestore<std::vector<HeldDiag> *> Hold(Held, OuterHeld);
+    CanWait = CouldWait;
+    Held = OuterHeld;
     // Kept: a lambda in a value has its closure type checked here.
-    llvm::SaveAndRestore<BodyInfo *> Exprs(Body, Ctx.createBodyInfo());
-    llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, Class);
+    Body = Ctx.createBodyInfo();
+    CurRecord = Class;
     computeEnumValues(E);
     Wait();
     return;
@@ -5364,12 +5283,12 @@ void Sema::completeEnum(EnumDecl *E) {
     // What the values look up belongs to the enum.
     ConstraintScope Scope(*this, E->getModule(), E->getFile(), {}, {},
                           E->getNameLoc());
-    llvm::SaveAndRestore<UseSet *> Uses(CurUses,
-                                        Deps ? &Deps->of(Owner) : nullptr);
-    llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
-    llvm::SaveAndRestore InInst(InInstantiation, false);
-    llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, Class);
-    llvm::SaveAndRestore<BodyInfo *> Exprs(Body, Ctx.createBodyInfo());
+    CurUses = Deps ? &Deps->of(Owner) : nullptr;
+    Trap = nullptr;
+    Unevaluated = false;
+    InInstantiation = false;
+    CurRecord = Class;
+    Body = Ctx.createBodyInfo();
     computeEnumValues(E);
   }
   if (Wait())
@@ -5756,27 +5675,12 @@ void Sema::resolvePending(size_t I) {
     }
     noteInstantiation(P.Record, ErrorsBefore);
   } else {
-    std::vector<llvm::StringMap<Decl *>> OuterScopes = std::move(Scopes);
-    Scopes.clear();
+    ContextSwitch Switch(*this);
     Scopes.resize(1);
-    llvm::SaveAndRestore M(CurModule, const_cast<ModuleDecl *>(CheckedModule));
-    llvm::SaveAndRestore File(CurFile, P.File);
-    llvm::SaveAndRestore<FunctionDecl *> Fn(CurFunction, nullptr);
-    llvm::SaveAndRestore<const RecordDecl *> Rec(CurRecord, nullptr);
-    llvm::SaveAndRestore Loops(LoopDepth, 0u);
-    llvm::SaveAndRestore<BodyInfo *> B(Body, nullptr);
-    llvm::SaveAndRestore<UseSet *> Uses(
-        CurUses, Deps ? &Deps->of(CheckedModule) : nullptr);
-    llvm::SaveAndRestore Inst(InInstantiation, false);
-    llvm::SaveAndRestore<DiagTrap *> Loud(Trap, nullptr);
-    llvm::SaveAndRestore<std::vector<HeldDiag> *> NotHeld(Held, nullptr);
-    llvm::SaveAndRestore Uneval(Unevaluated, false);
-    llvm::SaveAndRestore<const Expr *> Operand(DecltypeOperand, nullptr);
-    auto OuterPacks = std::move(PackIndices);
-    PackIndices.clear();
+    CurModule = const_cast<ModuleDecl *>(CheckedModule);
+    CurFile = P.File;
+    CurUses = Deps ? &Deps->of(CheckedModule) : nullptr;
     Resolve();
-    PackIndices = std::move(OuterPacks);
-    Scopes = std::move(OuterScopes);
   }
   Pending[I].TheState = PendingDecl::Done;
 }

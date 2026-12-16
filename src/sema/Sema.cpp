@@ -1124,12 +1124,10 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   if (!InterfaceOnly)
     forEachDecl([&](Decl *D) {
       if (auto *A = dyn_cast<StaticAssertDecl>(D)) {
-        llvm::SaveAndRestore<BodyInfo *> Own(
-            Body, Ctx.createBodyInfo(A->getFirstExpr(), A->getNumExprs()));
-        llvm::SaveAndRestore<const BodyInfo *> InAssert(CompileTimeBody,
-                                                        Body);
-        llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase,
-                                               Scopes.size());
+        PieceSwitch Own(*this);
+        Body = Ctx.createBodyInfo(A->getFirstExpr(), A->getNumExprs());
+        CompileTimeBody = Body;
+        FunctionScopeBase = Scopes.size();
         checkStaticAssert(A->getAssert());
       }
     });
@@ -1642,23 +1640,16 @@ void Sema::checkDefaultMemberInits(RecordDecl *R) {
   // What is found out about the initializers is recorded with the class.
   // So is what they look up: an initializer is evaluated wherever an
   // object of the class is created, in any module.
-  BodyInfo *Outer = Body;
-  UseSet *OuterUses = CurUses;
-  Body = Ctx.createBodyInfo(R->getFirstExpr(), R->getNumExprs());
-  R->setBodyInfo(Body);
-  if (Deps)
-    CurUses = &Deps->of(R);
+  PieceSwitch Own(*this);
+  llvm::SaveAndRestore<UseSet *> Uses(CurUses, Deps ? &Deps->of(R) : CurUses);
   llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
+  Body = Ctx.createBodyInfo(R->getFirstExpr(), R->getNumExprs());
+  FunctionScopeBase = Scopes.size();
+  R->setBodyInfo(Body);
   checkDefaultMemberInitsImpl(R);
-  Body = Outer;
-  CurUses = OuterUses;
 }
 
 void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
-  // Code of the class, run wherever an object is made: not part of the
-  // function or the value that may have asked for the class.
-  llvm::SaveAndRestore<FunctionDecl *> NoFunction(CurFunction, nullptr);
-  llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
   unsigned ErrorsBefore = realErrors();
   std::optional<ImmediateScope> Immediates(std::in_place, *this);
   for (FieldDecl *F : R->getFields()) {
@@ -1701,7 +1692,6 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
   // code of the class, also when it is completed for a function that
   // uses it.
   llvm::SaveAndRestore<const BodyInfo *> InAssert(CompileTimeBody, Body);
-  llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase, Scopes.size());
   for (StaticAssertStmt *A : R->getStaticAsserts())
     checkStaticAssert(A);
 }
@@ -3824,12 +3814,9 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
       [&] { LocalConstants.resize(OuterConstants); });
   // Another body may be in the middle of being checked: one that calls
   // F, whose return type is worked out from its body.
-  llvm::SaveAndRestore<FunctionDecl *> InFunction(CurFunction, F);
-  llvm::SaveAndRestore<unsigned> Loops(LoopDepth, 0);
-  llvm::SaveAndRestore<unsigned> Switches(SwitchDepth, 0);
-  OwnCodeScope Own(*this);
   // Its code runs in the program too, whatever asked for it.
-  llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
+  std::optional<PieceSwitch> Own(std::in_place, *this);
+  CurFunction = F;
   // A constexpr function may be run by another module while it is
   // compiled, which then depends on what the body looked up; a caller
   // depends only on the signature. So the body's lookups are kept apart,
@@ -3871,34 +3858,32 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
     while (Outer && Outer->getParentClass())
       Outer = Outer->getParentClass();
     const ModuleDecl *Home = Outer ? Outer->getModule() : F->getModule();
-    UseSet &Own = Deps->bodyOf(F);
-    Own.Also = Home ? &Deps->of(Home) : nullptr;
-    CurUses = &Own;
+    UseSet &Uses = Deps->bodyOf(F);
+    Uses.Also = Home ? &Deps->of(Home) : nullptr;
+    CurUses = &Uses;
   }
-  auto OuterPacks = std::move(PackIndices);
-  PackIndices.clear();
-  llvm::scope_exit RestorePacks(
-      [&] { PackIndices = std::move(OuterPacks); });
   // What is found out about the body is recorded with the function.
-  BodyInfo *Outer = Body;
+  llvm::SaveAndRestore<bool> Scratch(ScratchInUse);
   std::unique_ptr<BodyInfo> Nested;
   if (KeepBodyInfo) {
     Body = Ctx.createBodyInfo(F->getFirstExpr(), F->getNumExprs(),
                               F->getNumLocals());
     F->setBodyInfo(Body);
-  } else if (Outer) {
+  } else if (ScratchInUse) {
     Nested = std::make_unique<BodyInfo>();
     Nested->reset(F->getFirstExpr(), F->getNumExprs(), F->getNumLocals());
     Body = Nested.get();
   } else {
     ScratchBody.reset(F->getFirstExpr(), F->getNumExprs(), F->getNumLocals());
     Body = &ScratchBody;
+    ScratchInUse = true;
   }
 
   // Parameters live in the same scope as the outermost block of the body,
   // so a local variable cannot reuse a parameter's name, as in C++.
-  llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase, Scopes.size());
-  ScopeRAII FunctionScope(*this);
+  FunctionScopeBase = Scopes.size();
+  Scopes.emplace_back();
+  llvm::scope_exit PopScope([&] { Scopes.pop_back(); });
   for (ParamDecl *P : F->getParams()) {
     if (P->getPackIndex() < 0)
       declare(P);
@@ -3937,7 +3922,6 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   }
   if (!F->getReturnType()) {
     UnsoundBodies.insert(F);
-    Body = Outer;
     return;
   }
 
@@ -3960,7 +3944,7 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
           "does not return, or loop forever");
 
   const BodyInfo &Info = *Body;
-  Body = Outer;
+  Own.reset();
 
   // The body goes on to the next stage at once, while what was found out
   // about it is at hand. The default member initializers of classes that
@@ -4017,20 +4001,23 @@ void Sema::checkMembersDestroy(const FunctionDecl *F) {
 void Sema::checkSynthesizedBody(FunctionDecl *F) {
   if (!BodiesChecked.insert(F).second)
     return;
-  // Its code is made by the module that uses it, also when that happens
-  // inside a body checked only for its return type.
-  llvm::SaveAndRestore<bool> MakeCode(OnlyForReturnType, false);
+  // Made once, for good, whoever asks. Its code is made by the module
+  // that uses it, also when that happens inside a body checked only for
+  // its return type.
+  llvm::SaveAndRestore<QuestionContext> Asked(*this);
+  static_cast<QuestionContext &>(*this) = {};
+  InstantiationDepth = Asked.get().InstantiationDepth;
+  CurUses = Asked.get().CurUses;
   BodyInfo *Info = Ctx.createBodyInfo(0, 0, 0);
   if (KeepBodyInfo)
     F->setBodyInfo(Info);
-  OwnCodeScope Own(*this);
   // What it does with each member and base, and with the virtual bases,
   // which are its to make too. That is its own code: an object a
   // consteval constructor makes is recorded with it.
   {
-    llvm::SaveAndRestore<BodyInfo *> Own(Body, Info);
-    llvm::SaveAndRestore<FunctionDecl *> InFunction(CurFunction, F);
-    llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
+    PieceSwitch Own(*this);
+    Body = Info;
+    CurFunction = F;
     ImmediateScope Immediates(*this);
     markUsed(F);
     const RecordDecl *R = F->getParent();
@@ -4122,26 +4109,16 @@ bool Sema::requireReturnType(FunctionDecl *F, llvm::SMLoc Loc,
 
 void Sema::checkBodyElsewhere(FunctionDecl *F, ModuleDecl *Home,
                               TranslationUnit *File, bool OnlyType) {
-  llvm::SaveAndRestore<ModuleDecl *> InModule(CurModule, Home);
-  llvm::SaveAndRestore<bool> TypeOnly(OnlyForReturnType, OnlyType);
-  // Nothing of the body being checked is in scope in F's: scope 0 is
-  // namespace scope, the rest belongs to the other body. F's errors are
-  // errors, also when the call that asked was only a question of whether
-  // some code is valid.
-  std::vector<llvm::StringMap<Decl *>> Hidden(
-      std::make_move_iterator(Scopes.begin() + 1),
-      std::make_move_iterator(Scopes.end()));
+  // F's errors are errors, also when the call that asked was only a
+  // question of whether some code is valid.
+  ContextSwitch Switch(*this);
   Scopes.resize(1);
-  {
-    llvm::SaveAndRestore<TranslationUnit *> InFile(CurFile, File);
-    llvm::SaveAndRestore<const RecordDecl *> InRecord(CurRecord, nullptr);
-    llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);
-    llvm::SaveAndRestore<bool> Evaluated(Unevaluated, false);
-    checkFunctionBody(F);
-  }
-  Scopes.resize(1);
-  for (auto &Scope : Hidden)
-    Scopes.push_back(std::move(Scope));
+  CurModule = Home;
+  CurFile = File;
+  CurUses = Switch.outer().CurUses;
+  InstantiationDepth = Switch.outer().InstantiationDepth;
+  OnlyForReturnType = OnlyType;
+  checkFunctionBody(F);
 }
 
 bool Sema::isWhole() const { return Diags.getNumErrors() == HarmlessErrors; }
@@ -4182,17 +4159,8 @@ const FunctionDecl *Sema::prepareBody(const FunctionDecl *Decl) {
   if (!Def)
     return nullptr;
   auto *F = const_cast<FunctionDecl *>(Def);
-  // What goes wrong in F's body is not a missing value.
-  llvm::SaveAndRestore<bool> NotValue(ValueOnly, false);
-  llvm::SaveAndRestore<bool> NotReporting(ReportingValue, false);
   // The body is checked once, for good, also when a value that asked for
-  // it may wait: what it reports is reported now. Nothing in it waits;
-  // code only runs once the functions of the module are known.
-  llvm::SaveAndRestore<std::vector<HeldDiag> *> NotHeld(Held, nullptr);
-  llvm::SaveAndRestore<bool> NoWait(CanWait, false);
-  llvm::SaveAndRestore<unsigned> NoValue(CheckingValue, 0);
-  // Nor is it between the braces of an enum whose values call it.
-  llvm::SaveAndRestore<const EnumDecl *> NoEnum(EnumBeingValued, nullptr);
+  // it may wait: nothing of the question is passed on to it.
   if (F->isSynthesized()) {
     checkSynthesizedBody(F);
     return F;
@@ -4832,24 +4800,15 @@ bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
   {
     // In the module and the file it is written in, whoever asks first,
     // and as code of its own: not part of the function that names it.
-    llvm::SaveAndRestore SavedScopes(Scopes);
-    llvm::SaveAndRestore SavedModule(
-        CurModule, const_cast<ModuleDecl *>(V->getModule()));
-    llvm::SaveAndRestore SavedFile(CurFile, V->getFile());
-    llvm::SaveAndRestore<FunctionDecl *> SavedFunction(CurFunction, nullptr);
-    llvm::SaveAndRestore<const RecordDecl *> SavedRecord(CurRecord, nullptr);
-    llvm::SaveAndRestore<BodyInfo *> SavedBody(
-        Body, Ctx.createBodyInfo(V->getFirstExpr(), V->getNumExprs(), 1));
-    llvm::SaveAndRestore SavedLoops(LoopDepth, 0u);
-    llvm::SaveAndRestore SavedIn(InInstantiation, false);
-    llvm::SaveAndRestore<UseSet *> SavedUses(CurUses,
-                                             Deps ? &Deps->of(V) : nullptr);
-    llvm::SaveAndRestore<DiagTrap *> SavedTrap(Trap, nullptr);
-    llvm::SaveAndRestore SavedUnevaluated(Unevaluated, false);
+    ContextSwitch Switch(*this);
+    CurModule = const_cast<ModuleDecl *>(V->getModule());
+    CurFile = V->getFile();
+    Body = Ctx.createBodyInfo(V->getFirstExpr(), V->getNumExprs(), 1);
+    CurUses = Deps ? &Deps->of(V) : nullptr;
+    InstantiationDepth = Switch.outer().InstantiationDepth;
     V->setBodyInfo(Body);
     // The scope the variable is declared in while it is checked; at
     // namespace scope it has been declared.
-    Scopes.clear();
     Scopes.resize(2);
 
     // A constant of a class sees the names of the class, and in one made
