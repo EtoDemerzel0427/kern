@@ -4098,28 +4098,6 @@ bool Sema::sameConstraint(const Expr *A, const Expr *B) {
   return sourceText(A->getRange()) == sourceText(B->getRange());
 }
 
-/// Whether a requires clause is made of type traits, literals and
-/// operators only: no names, so nothing in it depends on the functions
-/// and concepts of the program, and it means the same before and after
-/// they are declared.
-static bool isMadeOfTypeTraits(const Expr *E) {
-  if (const auto *P = dyn_cast<ParenExpr>(E))
-    return isMadeOfTypeTraits(P->getInner());
-  if (const auto *U = dyn_cast<UnaryExpr>(E))
-    return isMadeOfTypeTraits(U->getOperand());
-  if (const auto *B = dyn_cast<BinaryExpr>(E))
-    return !isAssignment(B->getOp()) && isMadeOfTypeTraits(B->getLHS()) &&
-           isMadeOfTypeTraits(B->getRHS());
-  // "(std::is_trivially_destructible_v<Ts> && ...)": one trait per type
-  // of a pack.
-  if (const auto *F = dyn_cast<FoldExpr>(E))
-    return F->getOp() && !isAssignment(*F->getOp()) && !F->isSideOpen() &&
-           isMadeOfTypeTraits(F->getPattern()) &&
-           (!F->getInit() || isMadeOfTypeTraits(F->getInit()));
-  return isa<TypeTraitExpr>(E) || isa<BoolLiteral>(E) ||
-         isa<IntegerLiteral>(E);
-}
-
 void Sema::dropUnsatisfiedSpecialMembers(RecordDecl *R) {
   if (!R->isInstantiated())
     return;
@@ -4129,32 +4107,24 @@ void Sema::dropUnsatisfiedSpecialMembers(RecordDecl *R) {
         R->getCopyAssignment(), R->getMoveAssignment()}) {
     if (!F || !F->getRequiresClause())
       continue;
-    // Which of these a class has decides how its objects are copied and
-    // destroyed, and that is settled before any function is declared.
-    if (!isMadeOfTypeTraits(F->getRequiresClause())) {
-      // Once for the template, not for every class made from it.
-      if (ReportedClauses.insert(F->getRequiresClause()).second)
-        error(F->getRequiresClause()->getLoc(),
-              "the requires clause of a destructor, a copy or move "
-              "constructor or an assignment operator can only be made of "
-              "type traits such as 'std::is_trivially_copyable_v<T>' and "
-              "'sizeof(T)', literals and operators: it decides how objects "
-              "of the class are copied and destroyed, and that is settled "
-              "before the concepts and functions of the program are known",
-              F->getRequiresClause()->getRange());
-      continue;
-    }
-    AskedWhileSettling = nullptr;
+    const RecordDecl *Outer = std::exchange(AskedWhileSettling, nullptr);
     bool Holds = checkMemberConstraint(F, nullptr);
+    const RecordDecl *Asked = std::exchange(AskedWhileSettling, Outer);
     // Errors inside a constraint only make it false; this one must not
     // be lost, or the class would quietly be something else.
-    if (AskedWhileSettling) {
+    if (Asked == R) {
       error(F->getRequiresClause()->getLoc(),
-            "this requires clause asks how objects of '" +
-                toString(AskedWhileSettling->getType()) + "' are copied or "
-                "destroyed, which is what it is deciding: '" +
-                toString(R->getType()) + "' holds one, or is one",
+            "this requires clause decides how objects of '" +
+                toString(R->getType()) +
+                "' are copied or destroyed, and its answer depends on just "
+                "that: it needs an object of the class, or of one that "
+                "holds it",
             F->getRequiresClause()->getRange());
+      continue;
+    }
+    // It is part of the clause of another class, which reports it.
+    if (Asked) {
+      AskedWhileSettling = Asked;
       continue;
     }
     if (!Holds)
@@ -4162,9 +4132,70 @@ void Sema::dropUnsatisfiedSpecialMembers(RecordDecl *R) {
   }
 }
 
+/// Whether F decides how objects of its class are copied or destroyed.
+static bool isSpecial(const FunctionDecl *F) {
+  const RecordDecl *R = F->getParent();
+  return R && (F == R->getDestructor() || F == R->getCopyConstructor() ||
+               F == R->getMoveConstructor() || F == R->getCopyAssignment() ||
+               F == R->getMoveAssignment());
+}
+
+bool Sema::checkConstraintOf(const Decl *D, llvm::ArrayRef<TemplateArg> Args,
+                             const Expr *Clause, std::string *Why,
+                             llvm::function_ref<bool()> Check) {
+  if (needsNewStack()) {
+    bool Holds = false;
+    onNewStack([&] { Holds = checkConstraintOf(D, Args, Clause, Why, Check); });
+    return Holds;
+  }
+  bool Again = llvm::any_of(OpenConstraints, [&](const OpenConstraint &C) {
+    return C.D == D && C.Args == Args;
+  });
+  // A special member whose clause is being checked is called by it.
+  if (const auto *F = dyn_cast<FunctionDecl>(D); Again && F && isSpecial(F))
+    return checkSettled(F->getParent(), Clause->getLoc());
+  if (Again || ConstraintDepth >= MaxInstantiationDepth) {
+    ConstraintLedToItself = true;
+    std::string Name = "'" + D->getName().str() + "'";
+    if (ReportedCycles.insert(D).second) {
+      llvm::SaveAndRestore<DiagTrap *> Aloud(Trap, nullptr);
+      error(Clause->getLoc(),
+            Again ? "whether this constraint of " + Name +
+                        " holds depends on itself: checking it asks whether " +
+                        Name + " can be used with the same types"
+                  : "checking this constraint of " + Name + " is more than " +
+                        std::to_string(MaxInstantiationDepth) +
+                        " constraints deep; it probably leads to itself",
+            Clause->getRange());
+    }
+    return false;
+  }
+  OpenConstraints.push_back({D, Args});
+  bool Holds = Check();
+  OpenConstraints.pop_back();
+  // Not the whole way there, which can be hundreds of steps.
+  if (!Holds && ConstraintLedToItself && Why)
+    *Why = "it leads to itself";
+  if (OpenConstraints.empty())
+    ConstraintLedToItself = false;
+  return Holds;
+}
+
 bool Sema::checkMemberConstraint(const FunctionDecl *F, std::string *Why) {
   if (!F->getRequiresClause())
     return true;
+  // The class was settled with this one in it: its clause holds, or it has
+  // been reported.
+  const RecordDecl *R = F->getParent();
+  if (isSpecial(F) && R->isKnown(Property::SpecialMembers))
+    return true;
+  return checkConstraintOf(F, {}, F->getRequiresClause(), Why, [&] {
+    return isMemberConstraintSatisfied(F, Why);
+  });
+}
+
+bool Sema::isMemberConstraintSatisfied(const FunctionDecl *F,
+                                       std::string *Why) {
   const RecordDecl *R = F->getParent();
   const TemplateDecl *T = R->getPatternTemplate();
   ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
@@ -4187,6 +4218,14 @@ bool Sema::checkTemplateConstraint(const TemplateDecl *T,
                                    std::string *Why) {
   if (!T->getRequiresClause())
     return true;
+  return checkConstraintOf(T, Args, T->getRequiresClause(), Why, [&] {
+    return isTemplateConstraintSatisfied(T, Args, Why);
+  });
+}
+
+bool Sema::isTemplateConstraintSatisfied(const TemplateDecl *T,
+                                         llvm::ArrayRef<TemplateArg> Args,
+                                         std::string *Why) {
   ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
                         Args, T->getNameLoc());
   bindOuterClass(T->getOuterClass());
@@ -4360,6 +4399,9 @@ bool Sema::isSatisfied(Expr *E, std::string *Why) {
     llvm::SaveAndRestore InUnevaluated(Unevaluated, true);
     Ty = checkExpr(E, Ctx.getBoolType());
   }
+  // As a name that is not a concept: "not satisfied" would hide it.
+  if (Quiet.Undeclared)
+    error(E->getLoc(), Quiet.First, E->getRange());
   if (Quiet.Errors || !Ty) {
     if (Why)
       *Why = "'" + sourceText(E->getRange()) + "' is not valid: " + Quiet.First;

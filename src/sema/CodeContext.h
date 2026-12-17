@@ -38,6 +38,9 @@ struct QuestionContext {
     unsigned Errors = 0;
     /// The first error, to say why the code is not valid.
     std::string First;
+    /// The first error is a name that nothing in the program has: a
+    /// mistake, whatever the template arguments are.
+    bool Undeclared = false;
   };
   DiagTrap *Trap = nullptr;
   /// What is reported while computing an immediate invocation: whoever

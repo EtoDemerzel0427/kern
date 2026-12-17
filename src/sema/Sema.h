@@ -1147,6 +1147,9 @@ private:
   bool checkTemplateConstraint(const TemplateDecl *T,
                                llvm::ArrayRef<TemplateArg> Args,
                                std::string *Why);
+  bool isTemplateConstraintSatisfied(const TemplateDecl *T,
+                                     llvm::ArrayRef<TemplateArg> Args,
+                                     std::string *Why);
   bool checkRequirements(RequiresExpr *E, std::string *Why);
 
   //===--- Type aliases (spec §4.7) ---------------------------------------===//
@@ -1212,13 +1215,35 @@ private:
   /// the template arguments of its class: "void sort() requires
   /// Ordered<T>". One whose requirement does not hold cannot be called.
   bool checkMemberConstraint(const FunctionDecl *F, std::string *Why);
+  bool isMemberConstraintSatisfied(const FunctionDecl *F, std::string *Why);
   /// Takes out of R, a class made from a template, the special members
   /// whose requires clause does not hold: R is then a class that does
   /// not declare them, and gets the compiler's if it declares none.
   void dropUnsatisfiedSpecialMembers(RecordDecl *R);
-  llvm::DenseSet<const Expr *> ReportedClauses;
-  /// Set when a question about it has to be refused (reportCycle).
+  /// The classes whose special members are being worked out, up to where
+  /// the requires clauses on them have been checked, and the one among them
+  /// that was asked about in the middle of that. Such a question has no answer yet, and the class whose clause led
+  /// to it reports it.
+  llvm::SmallPtrSet<const RecordDecl *, 4> Settling;
   const RecordDecl *AskedWhileSettling = nullptr;
+  /// Before objects of R are copied, moved, assigned or destroyed: whether
+  /// that is known. False, after an error, while the requires clauses
+  /// that decide it are being checked.
+  bool checkSettled(const RecordDecl *R, llvm::SMLoc Loc,
+                    llvm::SMRange Range = {});
+  /// Checks the constraint of D, a template with Args or a member function
+  /// of a class made from one. One that leads to itself is an error, also
+  /// where code that is not valid only makes a constraint false: both
+  /// answers would be as good.
+  bool checkConstraintOf(const Decl *D, llvm::ArrayRef<TemplateArg> Args,
+                         const Expr *Clause, std::string *Why,
+                         llvm::function_ref<bool()> Check);
+  struct OpenConstraint {
+    const Decl *D;
+    llvm::ArrayRef<TemplateArg> Args;
+  };
+  llvm::SmallVector<OpenConstraint, 4> OpenConstraints;
+  bool ConstraintLedToItself = false;
   /// Before a type trait says how objects of R are copied or destroyed:
   /// makes sure that is settled. False, after an error, if it is being
   /// settled right now, so that the answer would depend on itself.

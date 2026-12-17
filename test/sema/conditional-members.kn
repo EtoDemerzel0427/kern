@@ -1,23 +1,102 @@
-// Requires clauses on special members (spec §8.7): what they may be made
-// of, and that they cannot ask about the class they are deciding.
+// Requires clauses on special members (spec §8.7): they cannot ask about
+// the class they are deciding, and a mistake in one is reported.
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 template <typename T>
-concept Small = sizeof(T) <= 4;
+concept Copies = requires(const T& t) { T{t}; };
 
 template <typename T>
-struct ByConcept {
+concept Assigns = requires(T& t, const T& u) { t = u; };
+
+// A misspelled name is not a condition that does not hold: the class would
+// lose its destructor without a word.
+template <typename T>
+struct Misspelled {
     T v;
-    ~ByConcept() requires Small<T> {}
-    // CHECK-DAG: :[[@LINE-1]]:27: error: the requires clause of a destructor, a copy or move constructor or an assignment operator can only be made of type traits such as 'std::is_trivially_copyable_v<T>' and 'sizeof(T)', literals and operators: it decides how objects of the class are copied and destroyed, and that is settled before the concepts and functions of the program are known
+    ~Misspelled() requires (smal(1)) {}
+    // CHECK-DAG: :[[@LINE-1]]:28: error: use of undeclared name 'smal'
 };
 
 template <typename T>
 struct Self {
     T v;
     Self(const Self& o) requires (!std::is_trivially_copyable_v<Self<T>>) : v{o.v} {}
-    // CHECK-DAG: :[[@LINE-1]]:34: error: this requires clause asks how objects of 'Self<int32_t>' are copied or destroyed, which is what it is deciding: 'Self<int32_t>' holds one, or is one
+    // CHECK-DAG: :[[@LINE-1]]:34: error: this requires clause decides how objects of 'Self<int32_t>' are copied or destroyed, and its answer depends on just that: it needs an object of the class, or of one that holds it
 };
+
+// The same through a concept, and for each way to need an object.
+template <typename T>
+struct Copied {
+    T v;
+    Copied(T v) : v{v} {}
+    Copied(const Copied& o) requires Copies<Copied> : v{o.v} {}
+    // CHECK-DAG: :[[@LINE-1]]:38: error: this requires clause decides how objects of 'Copied<int32_t>' are copied or destroyed
+};
+
+template <typename T>
+struct Assigned {
+    T v;
+    Assigned& operator=(const Assigned& o) requires Assigns<Assigned> { return *this; }
+    // CHECK-DAG: :[[@LINE-1]]:53: error: this requires clause decides how objects of 'Assigned<int32_t>' are copied or destroyed
+};
+
+template <typename T>
+using Give = T (*)();
+
+template <typename T>
+struct Returned {
+    T v;
+    ~Returned() requires requires(Give<Returned> g) { g(); } {}
+    // CHECK-DAG: :[[@LINE-1]]:26: error: this requires clause decides how objects of 'Returned<int32_t>' are copied or destroyed
+};
+
+// Through a class that holds one.
+template <typename T>
+struct Box { T v; };
+
+template <typename T>
+struct Held {
+    T v;
+    ~Held() requires Copies<Box<Held<T>>> {}
+    // CHECK-DAG: :[[@LINE-1]]:22: error: this requires clause decides how objects of 'Held<int32_t>' are copied or destroyed
+};
+
+// Through a member, which is complete before Node is.
+template <typename T>
+struct Link {
+    T* p;
+    ~Link() requires Copies<T> {}
+    // CHECK-DAG: :[[@LINE-1]]:22: error: this requires clause decides how objects of 'Link<Node>' are copied or destroyed
+};
+
+struct Node {
+    int32_t v;
+    Link<Node> next;
+};
+
+// Two that ask about each other: the first one asked is reported.
+template <typename T>
+struct Ping {
+    T v;
+    ~Ping() requires (!Copies<Pong<T>>) {}
+    // CHECK-DAG: :[[@LINE-1]]:22: error: this requires clause decides how objects of 'Ping<int32_t>' are copied or destroyed
+};
+
+template <typename T>
+struct Pong {
+    T v;
+    ~Pong() requires (!Copies<Ping<T>>) {}
+};
+
+// Where the question is only whether code is valid, it is an error too.
+template <typename T>
+struct Quiet {
+    T v;
+    Quiet(const Quiet& o) requires Copies<Quiet> : v{o.v} {}
+    // CHECK-DAG: :[[@LINE-1]]:36: error: this requires clause decides how objects of 'Quiet<int32_t>' are copied or destroyed
+};
+
+constexpr bool kQuiet = Copies<Quiet<int32_t>>;
 
 struct Plain {
     int32_t v;
@@ -35,8 +114,13 @@ struct Gone {
 };
 
 int32_t main() {
-    ByConcept<int32_t> a{1};
+    Misspelled<int32_t> a{1};
     Self<int32_t>* s = nullptr;
+    Copied<int32_t> c{1};
+    Assigned<int32_t> d{1};
+    Returned<int32_t> r{1};
+    Held<int32_t> e{1};
+    Ping<int32_t> p{1};
     Gone<int32_t> g{1};
     Gone<int32_t> h = g;
     h = g;

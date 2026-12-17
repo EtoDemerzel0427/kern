@@ -310,6 +310,14 @@ bool Sema::requireComplete(QualType Ty, const Expr *E, llvm::StringRef Asks) {
   return false;
 }
 
+bool Sema::checkSettled(const RecordDecl *R, llvm::SMLoc Loc,
+                        llvm::SMRange Range) {
+  if (!Settling.contains(R))
+    return true;
+  reportCycle(R, Property::SpecialMembers, Loc, Range);
+  return false;
+}
+
 bool Sema::settleSpecialMembers(const RecordDecl *R, const Expr *E) {
   if (R->isAsked(Property::SpecialMembers)) {
     reportCycle(R, Property::SpecialMembers, E->getLoc(), E->getRange());

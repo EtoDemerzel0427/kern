@@ -1,0 +1,44 @@
+// A constraint that leads to itself (spec §8.7). It is an error also inside a
+// requires-expression, where code that is not valid only means "no": both
+// answers would be as good.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template <typename T>
+struct A {
+    T v;
+    void f() requires requires(A& a) { a.f(); } {}
+    // CHECK-DAG: :[[@LINE-1]]:23: error: whether this constraint of 'f' holds depends on itself: checking it asks whether 'f' can be used with the same types
+};
+
+template <typename T>
+    requires requires(T t) { g(t); }
+// CHECK-DAG: :[[@LINE-1]]:14: error: whether this constraint of 'g' holds depends on itself
+void g(T t) {}
+
+// With new arguments each time.
+template <typename T>
+    requires requires(T* t) { h(t); }
+// CHECK-DAG: :[[@LINE-1]]:14: error: checking this constraint of 'h' is more than 512 constraints deep; it probably leads to itself
+void h(T t) {}
+
+// Not the same question: for a pointer, then for what it points to.
+template <typename T>
+concept Shown = requires(const T& t) { show(t); };
+void show(const int32_t& v) {}
+template <typename T>
+    requires Shown<T>
+void show(T* const& p) {}
+
+int32_t main() {
+    A<int32_t> a{1};
+    a.f();
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'f' cannot be called: its constraint is not satisfied: it leads to itself
+    g(1);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'g' is not satisfied: it leads to itself
+    h(1);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'h' is not satisfied: it leads to itself
+    int32_t n = 1;
+    int32_t* p = &n;
+    show(&p);
+    return 0;
+}

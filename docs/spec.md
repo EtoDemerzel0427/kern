@@ -2169,7 +2169,20 @@ optional(const optional& other) requires (!std::is_trivially_copyable_v<T>) { ..
 
 于是 `optional<int32_t>` 没有自己的拷贝构造函数和析构函数，是可平凡拷贝的，拷贝就是拷贝字节，放进 `vector` 可以走 `memcpy`；`optional<string>` 有。C++20 达到同样的效果靠的是"同一个特殊成员函数声明多个、带不同约束、选最受约束的那个"，Kern 一个类里每种特殊成员函数只能有一个，所以规则是"不成立就没有"。
 
-限制：这里的条件**只能由类型 trait、`sizeof`、字面量、运算符和它们的 fold 组成**（`requires (!(std::is_trivially_destructible_v<Ts> && ...))`，`variant` 这样写），不能出现 concept、函数调用或别的名字。原因是 Kern 在声明任何函数之前就要定下每个类怎么拷贝、要不要析构（类的布局和调用约定都取决于它），那时候还不能做重载决议，而 concept 里的 `requires` 表达式需要。C++ 没有这个限制。另外条件不能问这个类自己能不能拷贝（那正是它在决定的事），这样写会报错。
+条件里能写什么，和别的约束一样：concept、`requires` 表达式、类型 trait、`constexpr` 函数的调用、常量、这个类自己的 `static constexpr` 成员，都可以声明在后面。
+
+```cpp
+~Guard() requires HasClose<T> { v.close(); }
+```
+
+**条件不能问它自己正在决定的事**，也就是这个类的对象怎么拷贝、赋值、析构。凡是要用到这个类的对象，或者装着它的类的对象，都算：`A` 的拷贝构造函数写 `requires Copyable<A>`，`~A() requires Copyable<Box<A>>`，两个类的条件互相问，都报错，错误指在条件上，写在 `requires` 表达式里也一样。只用 `A&`、`A*`，调用它的成员函数，没有问题。
+
+这一条有两处比 C++ 严：
+
+- 成员的类先于外层的类定下来。`struct Node { Link<Node> next; };` 里，`Link<T>` 的析构函数写 `requires Copyable<T>`，问到 `Node` 时它还没有定下来。C++ 这时 `Node` 是不完整类型，concept 悄悄地不成立；Kern 报错，因为 `Node` 定下来以后答案可能相反。
+- 条件里写了整个程序都没有的名字，报错，不当作"不成立"：否则拼错一个字母，类就悄悄少了析构函数。这对所有约束都成立。C++ 里，名字出现在依赖模板参数的调用中（`nope(T{})`）时算不成立，别的情况也报错。
+
+**约束绕回自己是错误。** `template<typename T> requires requires(T t) { g(t); } void g(T t)`：能不能调用 `g(int32_t)` 取决于能不能调用 `g(int32_t)`，两个答案都说得通，所以直接报错，也不因为写在 `requires` 表达式里就当作"不成立"。每次换一组新的实参绕下去的，超过 512 层时报错。
 
 ### 8.8 类模板实参推导
 

@@ -409,6 +409,8 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
   if (Source == InitSource::InPlace)
     return true;
   const RecordDecl *R = T->getRecordDecl();
+  if (!checkSettled(R, E->getLoc(), E->getRange()))
+    return false;
   static const char *const CopyActions[] = {"copy", "copy", "pass a copy of",
                                             "return a copy of"};
   const char *Action = Source == InitSource::Move
@@ -1493,6 +1495,8 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
     return {};
   if (!D) {
     if (!FunctionsByName.count(E->getName())) {
+      if (Trap && !Trap->Errors)
+        Trap->Undeclared = true;
       error(E->getLoc(), "use of undeclared name '" + E->getName() + "'",
             E->getRange());
       noteOuterMember(E->getName());
@@ -2076,6 +2080,8 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
     checkExpr(RHS, L);
     return {};
   }
+  if (!checkSettled(R, E->getOpLoc(), E->getRange()))
+    return {};
   llvm::SmallVector<FunctionDecl *, 4> Declared;
   collectMethods(R, "operator=", Declared);
   // The assignment operators the compiler declared (spec §5.4) are not
@@ -2488,6 +2494,8 @@ QualType Sema::checkCall(CallExpr *E) {
     } else if (!D) {
       // What is wrong with the signature of a function is reported there.
       if (!FunctionsByName.count(Callee->getName())) {
+        if (Trap && !Trap->Errors)
+          Trap->Undeclared = true;
         error(Callee->getLoc(),
               "use of undeclared name '" + Callee->getName() + "'",
               Callee->getRange());
@@ -3145,6 +3153,8 @@ bool Sema::checkDestroy(QualType T, llvm::SMLoc Loc, llvm::SMRange Range) {
   if (!T || !T->isRecord())
     return true;
   const RecordDecl *R = T->getRecordDecl();
+  if (!checkSettled(R, Loc, Range))
+    return false;
   const FunctionDecl *Dtor = R->getDestructor();
   if (Dtor && !isAccessibleHere(R, Dtor->getAccess(), R)) {
     error(Loc,
@@ -4572,6 +4582,8 @@ static bool isOwnClassParam(const FunctionDecl *F, const RecordDecl *R) {
 
 bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
   llvm::ArrayRef<Expr *> Args = argsOf(E);
+  if (!checkSettled(R, E->getLoc(), E->getRange()))
+    return false;
   llvm::ArrayRef<FunctionDecl *> Ctors = R->getConstructors();
   llvm::ArrayRef<TemplateDecl *> Templates = R->getConstructorTemplates();
 

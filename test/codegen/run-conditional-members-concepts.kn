@@ -1,0 +1,116 @@
+// The requires clause of a special member can be made of anything that a
+// constraint can be made of (spec §8.7): concepts, calls that are resolved
+// among overloads, constants and members of the class, also declared further
+// down. The output is what clang and gcc give, with an unconstrained
+// "= default" next to each one, which Kern does not need.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      sock 3
+// CHECK-NEXT: close 1
+// CHECK-NEXT: call
+// CHECK-NEXT: copy big
+// CHECK-NEXT: 7
+// CHECK-NEXT: drop big
+// CHECK-NEXT: drop big
+// CHECK-NEXT: 1 0
+// CHECK-NEXT: own copy
+// CHECK-NEXT: 20
+// CHECK-NEXT: close 8
+// CHECK-NEXT: 0 1 1 1
+// CHECK-NEXT: many copy
+// CHECK-NEXT: many drop
+// CHECK-NEXT: 2
+// CHECK-NEXT: base drop
+// CHECK-NEXT: arr copy
+// CHECK-NEXT: 5 6
+// CHECK-NEXT: asg
+// CHECK-NEXT: move asg
+// CHECK-NEXT: asg
+// CHECK-NEXT: 7 8
+
+import std;
+
+extern "C" int32_t printf(const char* f, ...);
+template <typename T> concept Small = sizeof(T) <= 4;
+template <typename T> concept HasClose = requires(T& t) { t.close(); };
+template <typename T> constexpr bool managed(T* p) { return false; }
+constexpr int32_t kLimit = 6 + 2;
+constexpr bool managed(File* p) { return true; }
+struct File { int32_t fd; void close() { printf(c"close %d\n", fd); } };
+struct Sock { int32_t fd; void close() { printf(c"sock %d\n", fd); } };
+constexpr int32_t weight(int32_t n) { int32_t s = 0; for (int32_t i = 0; i < n; ++i) s += i; return s; }
+
+template <typename T>
+struct Guard {
+    T v;
+    Guard(const T& t) : v{t} {}
+    ~Guard() requires HasClose<T> { v.close(); }
+};
+template <typename T>
+struct ByCall {
+    T v;
+    ByCall(const T& t) : v{t} {}
+    ~ByCall() requires (managed(static_cast<T*>(nullptr))) { printf(c"call\n"); }
+};
+template <typename T>
+struct ByConst {
+    static constexpr bool kBig = sizeof(T) >= size_t(kLimit);
+    T v;
+    ByConst(const T& t) : v{t} {}
+    ByConst(const ByConst& o) requires (kBig) : v{o.v} { printf(c"copy big\n"); }
+    ~ByConst() requires (!Small<T> && weight(4) == 6) { printf(c"drop big\n"); }
+};
+template <typename T>
+struct Wrap { Guard<T> g; };
+template <typename T>
+concept Copies = requires(const T& t) { T{t}; };
+struct NoCopy { int32_t v; NoCopy(int32_t v) : v{v} {} NoCopy(const NoCopy& o) = delete; NoCopy(NoCopy&& o) : v{o.v} {} };
+template <typename T>
+struct Own {
+    T v;
+    Own(T&& t) : v{static_cast<T&&>(t)} {}
+    Own(const Own& o) requires Copies<T> : v{o.v} { printf(c"own copy\n"); }
+    Own(Own&& o) : v{static_cast<T&&>(o.v)} {}
+};
+int32_t take(Wrap<File> w) { return w.g.v.fd; }
+int32_t take2(Wrap<int32_t> w) { return w.g.v; }
+
+template <typename T> concept Assigns = requires(T& t, const T& u) { t = u; };
+template <typename... Ts> struct Many {
+    int32_t n;
+    Many(int32_t n) : n{n} {}
+    Many(const Many& o) requires (Copies<Ts> && ...) : n{o.n} { printf(c"many copy\n"); }
+    ~Many() requires (!(Copies<Ts> && ...)) { printf(c"many drop\n"); }
+};
+struct Only { int32_t v; Only(int32_t v) : v{v} {} Only(Only&& o) : v{o.v} {} Only& operator=(Only&& o) { v = o.v; return *this; } };
+template <typename T> struct Base { virtual int32_t id() { return 1; } ~Base() requires Copies<T> { printf(c"base drop\n"); } };
+struct Derived : Base<int32_t> { int32_t id() override { return 2; } };
+template <typename T, int32_t N> struct Arr {
+    std::array<T, size_t(N)> a{};
+    constexpr int32_t size() const { return N; }
+    static constexpr bool kOdd = N % 2 == 1;
+    Arr(const T& t) { for (int32_t i = 0; i < N; ++i) a[size_t(i)] = t; }
+    Arr(const Arr& o) requires (kOdd && Assigns<T>) : Arr{o.a[0]} { printf(c"arr copy\n"); }
+};
+template <typename T> struct Asg {
+    T v;
+    Asg(const T& v) : v{v} {}
+    Asg& operator=(const Asg& o) requires Assigns<T> { v = o.v; printf(c"asg\n"); return *this; }
+    Asg& operator=(Asg&& o) requires (Assigns<T> && sizeof(T) == 4) { v = o.v; printf(c"move asg\n"); return *this; }
+    Asg(const Asg& o) : v{o.v} {}
+};
+constexpr bool usable() { Arr<int32_t, 2> a{4}; Arr<int32_t, 2> b = a; return b.a[1] == 4; }
+int32_t main() {
+    { Guard<File> a{File{1}}; Guard<int32_t> b{2}; Wrap<Sock> w{Guard<Sock>{Sock{3}}}; }
+    { ByCall<File> a{File{4}}; ByCall<Sock> b{Sock{5}}; }
+    { ByConst<int64_t> a{6}; ByConst<int64_t> b = a; ByConst<int32_t> c{7}; ByConst<int32_t> d = c; printf(c"%d\n", d.v); }
+    printf(c"%d %d\n", int32_t(Copies<Own<int32_t>>), int32_t(Copies<Own<NoCopy>>));
+    Own<int32_t> o{3}; Own<int32_t> p = o;
+    printf(c"%d\n", p.v + take(Wrap<File>{Guard<File>{File{8}}}) + take2(Wrap<int32_t>{Guard<int32_t>{9}}));
+    printf(c"%d %d %d %d\n", int32_t(std::is_trivially_destructible_v<Guard<File>>), int32_t(std::is_trivially_destructible_v<Guard<int32_t>>), int32_t(std::is_trivially_copyable_v<Wrap<int32_t>>), int32_t(std::is_trivially_copyable_v<ByConst<int32_t>>));
+    { Many<int32_t, double> a{1}; Many<int32_t, double> b = a; Many<int32_t, Only> c{3}; }
+    { Derived d; Base<int32_t>& b = d; printf(c"%d\n", b.id()); }
+    { Arr<int32_t, 3> a{5}; Arr<int32_t, 3> b = a; Arr<int32_t, 4> c{6}; Arr<int32_t, 4> d = c; printf(c"%d %d\n", b.a[2], d.a[3]); }
+    { Asg<int32_t> a{1}; Asg<int32_t> b{2}; a = b; a = Asg<int32_t>{7}; Asg<int64_t> c{1}; c = Asg<int64_t>{8}; printf(c"%d %d\n", a.v, int32_t(c.v)); }
+    return 0;
+}

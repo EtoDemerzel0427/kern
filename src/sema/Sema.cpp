@@ -1841,12 +1841,17 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
 void Sema::workOutSpecialMembers(RecordDecl *R) {
   // What a class can do depends on what its members can do, so they go
   // first. A class cannot contain itself, so this ends.
+  Settling.insert(R);
   llvm::SmallVector<std::pair<const FieldDecl *, RecordDecl *>, 8> Members;
   for (const FieldDecl *F : R->getFields())
     if (F->getType() && F->getType()->isRecord()) {
       auto *Member = const_cast<RecordDecl *>(F->getType()->getRecordDecl());
       completeClass(Member);
       Members.push_back({F, Member});
+      // A requires clause on a special member of Member asked about R. What
+      // is worked out here is of no use then, and that clause is reported.
+      if (Settling.contains(Member))
+        AskedWhileSettling = Member;
       // The base of R is only part of an object: it may be abstract.
       if (!F->isBase())
         requireConcrete(Member, F->getLoc());
@@ -1921,6 +1926,7 @@ void Sema::workOutSpecialMembers(RecordDecl *R) {
   }
 
   dropUnsatisfiedSpecialMembers(R);
+  Settling.erase(R);
   if (R->isUnion()) {
     declareUnionSpecialMembers(R);
     return;
