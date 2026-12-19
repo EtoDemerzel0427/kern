@@ -1,0 +1,65 @@
+// How an argument becomes a parameter is worked out once, and the same
+// answer ranks the candidates and converts the argument (spec §6). The
+// output is what clang and gcc give for the same program.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      rvalue 1
+// CHECK-NEXT: rvalue 2
+// CHECK-NEXT: S&& 3
+// CHECK-NEXT: not const 4
+// CHECK-NEXT: 4
+// CHECK-NEXT: const 5
+// CHECK-NEXT: 5
+// CHECK-NEXT: template 7
+// CHECK-NEXT: base 8
+
+import std;
+
+// A named object of another type makes a temporary, which a "T&&" takes,
+// and takes in preference to a "const T&".
+void wide(int64_t&& v) { std::println("rvalue {}", v); }
+void either(const int64_t& v) { std::println("const& {}", v); }
+void either(int64_t&& v) { std::println("rvalue {}", v); }
+
+struct S {
+    int32_t v;
+    implicit S(int64_t v) : v{int32_t(v)} {}
+};
+void take(const S& s) { std::println("const S& {}", s.v); }
+void take(S&& s) { std::println("S&& {}", s.v); }
+
+// On an object that is not const, the conversion operator that is not
+// const fits better, as any member function does.
+struct Count {
+    int32_t n;
+    implicit operator int32_t() const { std::println("const {}", n); return n; }
+    implicit operator int32_t() { std::println("not const {}", n); return n; }
+};
+
+// A constructor that can be called without arguments wins over a template
+// that can, also when it is reached through a member.
+struct Made {
+    int32_t v;
+    template <typename... Ts>
+    Made(Ts... ts) : v{7} { std::println("template {}", v); }
+    Made(int32_t v = 8) : v{v} { std::println("base {}", v); }
+};
+struct Holder { Made m; };
+
+int32_t main() {
+    int32_t one = 1;
+    wide(one);
+    int32_t two = 2;
+    either(two);
+    int32_t three = 3;
+    take(three);
+    Count c{4};
+    int32_t four = c;
+    std::println("{}", four);
+    const Count k{5};
+    int32_t five = k;
+    std::println("{}", five);
+    Made m{1, 2};
+    Holder h{};
+    return m.v + h.m.v == 15 ? 0 : 1;
+}

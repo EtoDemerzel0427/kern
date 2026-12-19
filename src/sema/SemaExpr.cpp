@@ -165,22 +165,6 @@ int Sema::baseDistance(QualType From, QualType To) {
   return Path.size();
 }
 
-int Sema::upcastDistance(const Expr *E, QualType To) const {
-  QualType From = typeOf(E);
-  if (!From || !To)
-    return 0;
-  if (To->isReference())
-    return std::max(baseDistance(From, To->getReferent()), 0);
-  if (From->isPointer() && To->isPointer()) {
-    QualType TP = To->getPointee();
-    // A class pointer to void* is worse than to any of its bases.
-    if (TP->isVoid() && From->getPointee()->isRecord())
-      return 1 << 20;
-    return std::max(baseDistance(From->getPointee(), TP), 0);
-  }
-  return 0;
-}
-
 bool Sema::isSlicing(QualType From, QualType To) const {
   return baseDistance(From, To) > 0;
 }
@@ -216,7 +200,8 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
           E->getRange());
     return nullptr;
   }
-  if (isImplicitlyConvertible(From, To)) {
+  ImplicitConversion C = findConversion(E, To);
+  if (C.Kind == ImplicitConversion::Value) {
     // Initializing a class object from an existing one copies or moves it.
     if (To->isRecord() && Site != ConversionSite::Assignment &&
         !requireCopyOrMove(To, E, Site))
@@ -224,10 +209,9 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
     return implicitCast(E, To);
   }
   // A constructor or conversion operator marked 'implicit' (spec §5.2).
-  bool Ambiguous = false;
-  if (const FunctionDecl *Fn = findUserConversion(E, To, Ambiguous))
-    return applyUserConversion(E, Fn, To, Site) ? E : nullptr;
-  if (Ambiguous) {
+  if (C.Kind == ImplicitConversion::User)
+    return applyUserConversion(E, C.Fn, To, Site) ? E : nullptr;
+  if (C.Kind == ImplicitConversion::Ambiguous) {
     error(E->getLoc(),
           "converting '" + toString(From.withoutConst()) + "' to '" +
               toString(To.withoutConst()) + "' is ambiguous: more than one "
@@ -287,7 +271,8 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
     auto Takes = [&](const FunctionDecl *Ctor) {
       return Ctor && !Ctor->isConverting() && Ctor->takesOneArgument() &&
              Ctor->getReturnType() &&
-             standardRank(E, Ctor->getParams()[0]->getType()) >= 0;
+             findConversion(E, Ctor->getParams()[0]->getType(),
+                            /*User=*/false);
     };
     bool Found = llvm::any_of(R->getConstructors(), Takes);
     for (const TemplateDecl *T : R->getConstructorTemplates())
@@ -768,9 +753,12 @@ bool Sema::convertToBool(Expr *E) {
 QualType Sema::literalHint(QualType Hint) const {
   if (!Hint || !Hint->isRecord())
     return Hint;
-  const_cast<Sema *>(this)->completeClass(Hint->getRecordDecl());
+  const RecordDecl *R = Hint->getRecordDecl();
+  const_cast<Sema *>(this)->completeClass(R);
+  // Constructor templates are not asked: they take the literal as
+  // whatever type it is given, so they have no type to give it.
   QualType Found;
-  for (const FunctionDecl *Ctor : Hint->getRecordDecl()->getConstructors()) {
+  for (const FunctionDecl *Ctor : R->getConstructors()) {
     if (!Ctor->isConverting() || !Ctor->getReturnType())
       continue;
     QualType P =
@@ -793,31 +781,34 @@ const FunctionDecl *Sema::findUserConversion(const Expr *E, QualType To,
     return nullptr;
   const_cast<Sema *>(this)->requireComplete(From, nullptr);
   const_cast<Sema *>(this)->requireComplete(To, nullptr);
-  llvm::SmallVector<const FunctionDecl *, 2> Best;
-  int BestRank = -1;
-  auto Consider = [&](const FunctionDecl *F, int Rank) {
-    if (Rank < 0 || !F->getReturnType() ||
-        !const_cast<Sema *>(this)->checkMemberConstraint(F, nullptr))
-      return;
-    if (Best.empty() || Rank < BestRank) {
-      Best.assign({F});
-      BestRank = Rank;
-    } else if (Rank == BestRank) {
-      Best.push_back(F);
-    }
+  Sema &S = *const_cast<Sema *>(this);
+  // Each candidate with how well E fits it: for a constructor, how well E
+  // fits its parameter; for a conversion operator, how well E fits the
+  // object it is called on, and then how well what it gives fits To.
+  struct Candidate {
+    const FunctionDecl *Fn;
+    int Object, Rank;
+  };
+  llvm::SmallVector<Candidate, 4> Found;
+  auto Consider = [&](const FunctionDecl *F, int Object, int Rank) {
+    if (Rank >= 0 && F->getReturnType() && S.checkMemberConstraint(F, nullptr))
+      Found.push_back({F, Object, Rank});
   };
   // Only one conversion of this kind happens at a time (spec §5.2), so
   // the argument has to fit the parameter without another one.
+  auto ArgRank = [&](const FunctionDecl *Ctor) {
+    return findConversion(E, Ctor->getParams()[0]->getType(), /*User=*/false)
+        .Rank;
+  };
   if (To->isRecord()) {
     const RecordDecl *R = To->getRecordDecl();
     for (const FunctionDecl *Ctor : R->getConstructors())
       if (Ctor->isConverting())
-        Consider(Ctor, standardRank(E, Ctor->getParams()[0]->getType()));
+        Consider(Ctor, 0, ArgRank(Ctor));
     for (const TemplateDecl *T : R->getConstructorTemplates())
       if (cast<FunctionDecl>(T->getPattern())->isConverting())
-        if (const FunctionDecl *Ctor =
-                const_cast<Sema *>(this)->deduceConversion(T, E))
-          Consider(Ctor, standardRank(E, Ctor->getParams()[0]->getType()));
+        if (const FunctionDecl *Ctor = S.deduceConversion(T, E))
+          Consider(Ctor, 0, ArgRank(Ctor));
   }
   if (From->isRecord())
     for (const FunctionDecl *M : From->getRecordDecl()->getMethods()) {
@@ -828,34 +819,32 @@ const FunctionDecl *Sema::findUserConversion(const Expr *E, QualType To,
       QualType Result = M->getReturnType();
       if (!Result)
         continue;
+      // On an object that is not const, the operator that is not const
+      // fits better, as for any member function (spec §6).
+      int Object = !From.isConst() && M->isConst() ? 1 : 0;
       // What it gives is what is wanted, or converts to it as a number
       // or pointer does.
       QualType Value = Result.getNonReferenceType();
       if (Value.getType() == To.getType())
-        Consider(M, 0);
+        Consider(M, Object, 0);
       else if (!To->isRecord() && isImplicitlyConvertible(Value, To))
-        Consider(M, 2);
+        Consider(M, Object, 2);
     }
-  // Two constructors that take the argument equally well: as in overload
-  // resolution, one that is not made from a template wins over one that
-  // is, and of two templates the more specialized (spec §8.6).
-  Sema &S = *const_cast<Sema *>(this);
-  auto Beats = [&S](const FunctionDecl *A, const FunctionDecl *B) {
-    if (!A->isConstructor() || !B->isConstructor())
-      return false;
-    const TemplateDecl *TA = A->getTemplate(), *TB = B->getTemplate();
-    if (!TA)
-      return TB != nullptr;
-    return TB && TA != TB &&
-           (compareSpecialization(TA, TB, S.aliasExpander()) < 0 ||
-            (haveSameSignature(TA, TB) && S.compareConstraints(TA, TB) < 0));
+  // The object first, as C++ compares the arguments of two candidates
+  // before what their results become ([over.match.best]).
+  auto Beats = [&](const Candidate &A, const Candidate &B) {
+    if (A.Fn->isConversion() && B.Fn->isConversion() && A.Object != B.Object)
+      return A.Object < B.Object;
+    if (A.Rank != B.Rank)
+      return A.Rank < B.Rank;
+    return S.winsTie(A.Fn, B.Fn);
   };
-  for (const FunctionDecl *F : Best)
-    if (llvm::all_of(Best, [&](const FunctionDecl *Other) {
-          return Other == F || Beats(F, Other);
+  for (const Candidate &C : Found)
+    if (llvm::all_of(Found, [&](const Candidate &Other) {
+          return &Other == &C || Beats(C, Other);
         }))
-      return F;
-  Ambiguous = Best.size() > 1;
+      return C.Fn;
+  Ambiguous = !Found.empty();
   return nullptr;
 }
 
@@ -902,121 +891,129 @@ bool Sema::applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
   return true;
 }
 
-int Sema::conversionRank(const Expr *E, QualType To) const {
-  int Rank = standardRank(E, To);
-  if (Rank >= 0)
-    return Rank;
-  // A conversion through a function loses to every other (level 3). A
-  // reference that can refer to a temporary takes its result.
-  QualType Target = To;
-  if (To->isReference()) {
-    if (!To->isRValueReference() && !To->getReferent().isConst())
-      return -1;
-    Target = To->getReferent().withoutConst();
-  }
-  bool Ambiguous = false;
-  return findUserConversion(E, Target, Ambiguous) || Ambiguous ? 3 : -1;
-}
-
-int Sema::standardRank(const Expr *E, QualType To) const {
+Sema::ImplicitConversion Sema::findConversion(const Expr *E, QualType To,
+                                              bool User) const {
+  using Kind = ImplicitConversion::KindTy;
+  ImplicitConversion C;
   QualType From = typeOf(E);
-  // 0 and 1 are both exact matches (spec §6, level 1); 1 is the one that
-  // loses a tie: "f(T&)" is preferred over "f(const T&)" for an object
-  // that is not const. 2 is a lossless widening (level 2).
-  if (To->isReference()) {
-    QualType Referent = To->getReferent();
-    bool SameType = From.getType() == Referent.getType();
-    bool ConstOk = Referent.isConst() || !From.isConst();
-    // "T&&" takes rvalues only, and takes them in preference to
-    // "const T&": that is how a move is chosen over a copy.
-    // A Shape& refers to the Shape in a Circle: a conversion (level 2).
-    bool Upcast = baseDistance(From, Referent) > 0;
-    if (To->isRValueReference()) {
-      if (isLValue(E))
-        return -1;
-      if (SameType && ConstOk)
-        return 0;
-      if (Upcast)
-        return ConstOk ? 2 : -1;
-      return isImplicitlyConvertible(From, Referent) ? 2 : -1;
+  if (!From || !To)
+    return C;
+  auto Set = [&](Kind K, int Rank) {
+    C.Kind = K;
+    C.Rank = Rank;
+  };
+  // A conversion through a function loses to every other (level 3).
+  auto Through = [&](QualType Target, Kind K) {
+    if (!User)
+      return;
+    bool Ambiguous = false;
+    C.Fn = findUserConversion(E, Target, Ambiguous);
+    if (C.Fn)
+      Set(K, 3);
+    else if (Ambiguous)
+      Set(Kind::Ambiguous, 3);
+  };
+
+  if (!To->isReference()) {
+    if (From->isPointer() && To->isPointer()) {
+      QualType TP = To->getPointee();
+      // A class pointer to void* is worse than to any of its bases.
+      C.Up = TP->isVoid() && From->getPointee()->isRecord()
+                 ? 1 << 20
+                 : std::max(baseDistance(From->getPointee(), TP), 0);
     }
-    if (isLValue(E) && SameType && ConstOk)
-      return Referent.isConst() && !From.isConst() ? 1 : 0;
-    if (Upcast && ConstOk && (isLValue(E) || Referent.isConst()))
-      return 2;
-    if (Referent.isConst() && isImplicitlyConvertible(From, Referent))
-      return SameType ? 1 : 2;
-    return -1;
+    if (isImplicitlyConvertible(From, To))
+      Set(Kind::Value, From.getType() == To.getType() ? 0 : 2);
+    else
+      Through(To, Kind::User);
+    return C;
   }
-  if (!isImplicitlyConvertible(From, To))
-    return -1;
-  return From.getType() == To.getType() ? 0 : 2;
+
+  // The rules of C++ for initializing a reference ([dcl.init.ref]). A
+  // reference to E itself, or to the base of its class in it (level 2).
+  QualType Referent = To->getReferent();
+  bool RValueRef = To->isRValueReference();
+  bool Same = From.getType() == Referent.getType();
+  int Base = baseDistance(From, Referent);
+  C.Up = std::max(Base, 0);
+  bool ConstOk = Referent.isConst() || !From.isConst();
+  bool LValue = isLValue(E);
+  if (Same || Base > 0) {
+    int Rank = Same ? 0 : 2;
+    // Never to less constness than the object has. "T&&" takes what is
+    // given up or temporary, which is how a move is chosen over a copy;
+    // "T&" takes an object with a name; "const T&" takes either, and
+    // loses a tie to "T&" for an object that is not const.
+    if (!ConstOk)
+      return C;
+    if (RValueRef ? LValue : !Referent.isConst() && !LValue)
+      return C;
+    if (Same && Referent.isConst() && !RValueRef)
+      Rank = LValue && From.isConst() ? 0 : 1;
+    Set(Kind::Bind, Rank);
+  } else if (RValueRef || Referent.isConst()) {
+    // A reference to a temporary made from E: the value widened, or what
+    // a function makes of it.
+    if (isImplicitlyConvertible(From, Referent))
+      Set(Kind::BindTemporary, 2);
+    else
+      Through(Referent.withoutConst(), Kind::BindTemporary);
+  }
+  // A temporary made first is bound better by a "T&&", as one that needs
+  // no conversion is ([over.ics.rank]/3.2.3), so that
+  // "v.push_back("text")" moves the string it makes. Against a "const B&",
+  // a "T&" bound to a base of an lvalue is the better fit, as for a T
+  // itself (3.2.6); it never competes with a "T&&", which takes rvalues.
+  if (C.Rank >= 2)
+    C.Ref = RValueRef || !Referent.isConst() ? 1 : 2;
+  return C;
 }
 
 Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
   QualType Referent = RefTy->getReferent();
   QualType From = typeOf(E);
-  // "Shape& s = circle;": the reference refers to the Shape at the start
-  // of the Circle, the same address, so it binds as to its own type.
-  bool SameType = From.getType() == Referent.getType() ||
-                  baseDistance(From, Referent) > 0;
-  if (From.getType() != Referent.getType() && SameType) {
-    Body->get(E).BoundBase = Referent->getRecordDecl();
-    if (!checkUnambiguousBase(From->getRecordDecl(), Referent->getRecordDecl(),
-                              E->getLoc()))
-      return nullptr;
-  }
-
-  bool ConstOk = Referent.isConst() || !From.isConst();
-
-  // "T&&" binds to rvalues only: to an object given up with std::move, or
-  // to a temporary, which is put in storage of its own first.
-  if (RefTy->isRValueReference()) {
-    if (isLValue(E)) {
-      error(E->getLoc(),
-            "cannot bind a reference of type '" + toString(RefTy) +
-                "' to an object that is still in use; write "
-                "'std::move(...)' to give its value up",
-            E->getRange());
-      return nullptr;
+  // Through a function is left to convertTo, which says why not.
+  ImplicitConversion C = findConversion(E, RefTy, /*User=*/false);
+  bool Same = From.getType() == Referent.getType();
+  bool Related = Same || baseDistance(From, Referent) > 0;
+  switch (C.Kind) {
+  case ImplicitConversion::Bind:
+    // "Shape& s = circle;": the reference refers to the Shape in the
+    // Circle. A temporary of a derived class lives as long as the
+    // reference does, all of it.
+    if (!Same) {
+      Body->get(E).BoundBase = Referent->getRecordDecl();
+      if (!checkUnambiguousBase(From->getRecordDecl(),
+                                Referent->getRecordDecl(), E->getLoc()))
+        return nullptr;
     }
-    if (SameType && ConstOk)
-      return E;
-    if (isImplicitlyConvertible(From, Referent))
-      return implicitCast(E, Referent);
-    return convertTo(E, Referent.withoutConst(), Site);
-  }
-  // A temporary of a derived class: the reference refers to the base in
-  // it, and the whole temporary lives as long as the reference does.
-  if (SameType && ConstOk && Referent.isConst())
     return E;
-
-  // The normal case: the reference becomes another name for the object E
-  // names. The reference may promise more constness than the object has,
-  // never less. "const T&" can also name an object that was moved.
-  if (SameType && ConstOk && (isLValue(E) || (isXValue(E) && Referent.isConst())))
-    return E;
-
-  // "const T&" also accepts a value that is not an object yet: a temporary,
-  // or something that first has to be converted to T. The value is put in
-  // a temporary object and the reference refers to that. The result of
-  // this function is then an rvalue, which is how code generation knows.
-  if (Referent.isConst()) {
-    if (isImplicitlyConvertible(From, Referent))
-      return implicitCast(E, Referent);
-    // Fall back to the message for an ordinary conversion to T.
-    return convertTo(E, Referent.withoutConst(), Site);
+  case ImplicitConversion::BindTemporary:
+    // The value is put in a temporary object and the reference refers to
+    // that. The result is then an rvalue, which is how code generation
+    // knows.
+    return implicitCast(E, Referent);
+  default:
+    break;
   }
+  if (!Related && (RefTy->isRValueReference() || Referent.isConst()))
+    return convertTo(E, Referent.withoutConst(), Site);
 
   std::string Ref = "'" + toString(RefTy) + "'";
-  if (!isLValue(E))
+  if (RefTy->isRValueReference() && isLValue(E))
+    error(E->getLoc(),
+          "cannot bind a reference of type " + Ref +
+              " to an object that is still in use; write "
+              "'std::move(...)' to give its value up",
+          E->getRange());
+  else if (!RefTy->isRValueReference() && !isLValue(E))
     error(E->getLoc(),
           "cannot bind a reference of type " + Ref +
               " to a temporary value; it needs an object to refer to. Use '" +
               toString(Ctx.getReferenceType(Referent.withConst())) +
               "' to accept temporaries",
           E->getRange());
-  else if (SameType)
+  else if (Related)
     error(E->getLoc(),
           "cannot bind a reference of type " + Ref +
               " to a const object; that would allow modifying it",
@@ -3613,21 +3610,23 @@ QualType Sema::checkInitList(InitListExpr *E) {
                   " elements and " + llvm::Twine(Args.size()) +
                   (Args.size() == 1 ? " value is" : " values are") +
                   " given; the others would be made with the default "
-                  "constructor of '" + Member->getName() + "', which it "
-                  "does not have");
+                  "constructor of '" + Member->getName() + "', " +
+                  (Member->hasAmbiguousDefault()
+                       ? "and it " + lacksDefault(Member)
+                       : "which it does not have"));
         Valid = false;
       } else if (Member->hasConstructors() && !findDefaultConstructor(Member)) {
         if (F->isBase()) {
           error(E->getLoc(), "no value is given for the base '" +
                                  toString(F->getType()) + "' of '" +
                                  R->getName() + "', and '" +
-                                 Member->getName() +
-                                 "' has no default constructor");
+                                 Member->getName() + "' " +
+                                 lacksDefault(Member));
           note(F->getLoc(), "the base is named here");
         } else {
           error(E->getLoc(), "no value is given for member '" + F->getName() +
-                                 "', and '" + Member->getName() +
-                                 "' has no default constructor");
+                                 "', and '" + Member->getName() + "' " +
+                                 lacksDefault(Member));
           note(F->getNameLoc(),
                "member '" + F->getName() + "' is declared here");
         }
@@ -4042,17 +4041,12 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     size_t Misfit = 0;
     for (size_t I = 0; I != ArgParams(F) && Ok; ++I) {
       QualType Param = F->getParams()[I]->getType();
-      Up.push_back(upcastDistance(Args[First + I], Param));
-      Rank.push_back(conversionRank(Args[First + I], Param));
-      Ok = Rank.back() >= 0;
+      ImplicitConversion C = findConversion(Args[First + I], Param);
+      Up.push_back(C.Up);
+      Rank.push_back(C.Rank);
+      Ref.push_back(C.Ref);
+      Ok = bool(C);
       Misfit = I;
-      // A "T&" here binds to a base of an lvalue: against a "const B&"
-      // it is the better fit, as for a T itself (C++ [over.ics.rank]
-      // 3.2.6). It never competes with a "T&&", which takes rvalues.
-      Ref.push_back(Rank.back() < 2 || !Param->isReference() ? 0
-                    : Param->isRValueReference() || !Param->getReferent().isConst()
-                        ? 1
-                        : 2);
     }
     // The object a member function is called on counts as an argument:
     // on an object that is not const, the non-const overload fits better.
@@ -4120,26 +4114,8 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
         NeverWorse &= Mine <= Other;
         OnceBetter |= Mine < Other;
       }
-      // The arguments fit both equally well. Then a function wins over
-      // one made from a template, and of two made from templates the one
-      // from the more specialized template (spec §8.6). If the two take
-      // the same arguments, the one that requires more (spec §8.7).
-      if (NeverWorse && !OnceBetter) {
-        const TemplateDecl *TI = Viable[I]->getTemplate();
-        const TemplateDecl *TJ = Viable[J]->getTemplate();
-        if (TI && TJ && TI != TJ)
-          OnceBetter = compareSpecialization(TI, TJ, aliasExpander()) < 0 ||
-                       (haveSameSignature(TI, TJ) &&
-                        compareConstraints(TI, TJ) < 0);
-        else if (!TI && !TJ)
-          OnceBetter = haveSameParams(Viable[I], Viable[J]) &&
-                       Viable[I]->isConst() == Viable[J]->isConst() &&
-                       Viable[I]->getRefQualifier() ==
-                           Viable[J]->getRefQualifier() &&
-                       compareConstraints(Viable[I], Viable[J]) < 0;
-        else
-          OnceBetter = TJ && !TI;
-      }
+      if (NeverWorse && !OnceBetter)
+        OnceBetter = winsTie(Viable[I], Viable[J]);
       BeatsAll = NeverWorse && OnceBetter;
     }
     if (BeatsAll)
@@ -4159,6 +4135,18 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       return nullptr;
   }
   return WithDefaults(Best);
+}
+
+bool Sema::winsTie(const FunctionDecl *A, const FunctionDecl *B) {
+  const TemplateDecl *TA = A->getTemplate(), *TB = B->getTemplate();
+  if (TA && TB && TA != TB)
+    return compareSpecialization(TA, TB, aliasExpander()) < 0 ||
+           (haveSameSignature(TA, TB) && compareConstraints(TA, TB) < 0);
+  if (!TA && !TB)
+    return haveSameParams(A, B) && A->isConst() == B->isConst() &&
+           A->getRefQualifier() == B->getRefQualifier() &&
+           compareConstraints(A, B) < 0;
+  return TB && !TA;
 }
 
 const FunctionDecl *

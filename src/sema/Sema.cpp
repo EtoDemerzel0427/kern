@@ -1675,8 +1675,20 @@ bool Sema::isDefaultConstructible(const RecordDecl *R) const {
   return findUninitializedField(R) == nullptr;
 }
 
+std::string Sema::lacksDefault(const RecordDecl *R) {
+  if (R->hasAmbiguousDefault())
+    return "has more than one constructor that can be called without "
+           "arguments, and none fits better than the others";
+  return "has no default constructor";
+}
+
 const FunctionDecl *Sema::findDefaultConstructor(const RecordDecl *R) {
   completeClass(R);
+  // A function wins over a template, also one that is deleted or ties
+  // with another, which leave R without one.
+  if (llvm::any_of(R->getConstructors(),
+                   [](const FunctionDecl *C) { return C->getMinArgs() == 0; }))
+    return R->getDefaultConstructor();
   if (const FunctionDecl *Ctor = R->getDefaultConstructor())
     return Ctor;
   // A constructor template that can be called without arguments: one
@@ -1701,10 +1713,7 @@ const FunctionDecl *Sema::findDefaultConstructor(const RecordDecl *R) {
   }
   for (FunctionDecl *F : Found)
     if (llvm::all_of(Found, [&](const FunctionDecl *Other) {
-          const TemplateDecl *A = F->getTemplate(), *B = Other->getTemplate();
-          return Other == F ||
-                 compareSpecialization(A, B, aliasExpander()) < 0 ||
-                 (haveSameSignature(A, B) && compareConstraints(A, B) < 0);
+          return Other == F || winsTie(F, Other);
         })) {
       const_cast<RecordDecl *>(R)->setDefaultFromTemplate(F);
       return F;
@@ -2460,7 +2469,7 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
           "this constructor does not initialize the virtual base '" +
               V->getName() + "', and " +
               (V->hasConstructors()
-                   ? std::string("it has no default constructor")
+                   ? "it " + lacksDefault(V)
                    : "its member '" +
                          findUninitializedField(V)->getName().str() +
                          "' has no default value") +
@@ -2496,7 +2505,7 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       const RecordDecl *B = F->getType()->getRecordDecl();
       std::string Why =
           B->hasConstructors()
-              ? "it has no default constructor"
+              ? "it " + lacksDefault(B)
               : "its member '" + findUninitializedField(B)->getName().str() +
                     "' has no default value";
       error(Ctor->getNameLoc(),
@@ -2506,9 +2515,16 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       note(F->getNameLoc(), "the base class is named here");
       continue;
     }
+    // Its class has constructors, and two of them fit no arguments.
+    const RecordDecl *M =
+        F->getType()->isRecord() ? F->getType()->getRecordDecl() : nullptr;
+    std::string Why = M && M->hasAmbiguousDefault()
+                          ? ", and '" + M->getName().str() + "' " +
+                                lacksDefault(M)
+                          : std::string();
     error(Ctor->getNameLoc(),
           "this constructor does not initialize member '" + F->getName() +
-              "'; add '" + F->getName() +
+              "'" + Why + "; add '" + F->getName() +
               (F->isPack() ? "{...}...' to its member initializer list"
                            : "{...}' to its member initializer list, or give "
                              "the member a default value"));
@@ -5086,7 +5102,8 @@ void Sema::checkLocalVar(VarDecl *V) {
       } else if (F && F->isBase()) {
         error(V->getNameLoc(),
               "variable '" + V->getName() + "' must be initialized: its " +
-                  describeField(F) + " has no default constructor");
+                  describeField(F) + " " +
+                  lacksDefault(F->getType()->getRecordDecl()));
         note(F->getNameLoc(), "the base class is named here");
         return;
       } else if (const FieldDecl *Ref =

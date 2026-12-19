@@ -1122,12 +1122,28 @@ public:
   /// declared, what a constructor template makes for no arguments
   /// ("template<typename... A> T(A... a)"), once semantic analysis has
   /// looked for it (Sema::findDefaultConstructor).
+  /// Of two that can be called without arguments, neither is: the call
+  /// is ambiguous, as in C++. Nor is one that is deleted.
   FunctionDecl *getDefaultConstructor() const {
-    // One whose parameters all have default arguments counts.
+    // One whose parameters all have default arguments counts. A function
+    // wins over a template, and two functions that take no argument
+    // never tie (Sema::winsTie).
+    FunctionDecl *Found = nullptr;
     for (FunctionDecl *C : Constructors)
-      if (C->getMinArgs() == 0 && !C->isDeleted())
-        return C;
+      if (C->getMinArgs() == 0) {
+        if (Found)
+          return nullptr;
+        Found = C;
+      }
+    if (Found)
+      return Found->isDeleted() ? nullptr : Found;
     return DefaultFromTemplate;
+  }
+  /// Whether more than one constructor can be called without arguments.
+  bool hasAmbiguousDefault() const {
+    return llvm::count_if(Constructors, [](const FunctionDecl *C) {
+             return C->getMinArgs() == 0;
+           }) > 1;
   }
   void setDefaultFromTemplate(FunctionDecl *F) { DefaultFromTemplate = F; }
   /// The destructor the class declares, or null.

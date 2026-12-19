@@ -62,6 +62,16 @@
   - 除这两处外，全部测试的 LLVM IR 和诊断与整理前逐字节相同，编译时间不变。
 
 **B3. 隐式转换的"排名"和"执行"分开写。** 现状：`standardRank` 把 `bindReference` 的引用绑定规则又写了一遍；转换运算符的排名写死成 0 和 2；`literalHint` 不看构造函数模板而 `findUserConversion` 看；平手规则有三份（`resolveOverload`、`findUserConversion` 的 `Beats`、`findDefaultConstructor`）；BodyInfo 只记转换后的类型，Lower 再推一遍是哪种转换。审查还指出 `RecordDecl::getDefaultConstructor` 取第一个无参构造函数、不看约束，可能和 `T x;` 实际选中的不一致，待核实。做法：一个"隐式转换序列"对象，算一次，既用来排名也用来执行，种类记进 BodyInfo；一个"选最佳可行函数"的例程，"能不能"的问题也用它、不报错地跑。
+  **已完成（2026-12-18）。**
+  - 一个实参怎样变成一个参数，由 `Sema::findConversion` 算一次，得到 `ImplicitConversion`：种类（值、绑定、绑定到临时对象、经过函数、二义、不行）、等级、`T&&`/`const T&` 的决胜位、到基类的距离、经过的函数。重载决议用它排名，`convertTo` 和 `bindReference` 按它执行，引用绑定的规则只剩这一份。`standardRank`、`conversionRank` 原来的实现、`upcastDistance` 删掉了。
+  - 平手规则只有一条 `Sema::winsTie`，重载决议、`findUserConversion`、`findDefaultConstructor` 都用它。
+  - **行为有变化**，都改成和 C++ 一样（clang、gcc 对比过，`test/codegen/run-conversion-sequences.kn`、`test/sema/conversion-sequences.kn`）。原因都是两份规则不一致：
+    - `T&&` 能绑到 `const` 对象上：`f(P&&)` 传 `std::move(常量)` 时排名说能，绑定时悄悄拷贝一份临时对象。现在报错。
+    - 有名字的对象转换后绑到 `T&&` 上：排名说不行，所以 `f(const int64_t&)` 和 `f(int64_t&&)` 传 `int32_t` 变量选了前者，只有 `f(int64_t&&)` 时报错。spec §5.2 本来就说可以。现在选后者。
+    - 两个转换运算符只差 `const` 时报二义：排名写死成 0 和 2，没有看对象。现在先比对象。
+    - `RecordDecl::getDefaultConstructor` 取第一个能不带参数调用的构造函数：`A()` 和 `A(int32_t x = 0)` 都有时，`A a;` 报二义，作为成员默认初始化时却悄悄用第一个。现在都报二义，报错说明原因。
+  - 除了新加的测试，全部测试的 LLVM IR 和诊断与整理前逐字节相同。编译时间不变。
+  - **和计划不同的两处。** BodyInfo 没有记转换的种类：Lower 的 `emitConversion` 只是按类型挑机器指令（同一个表示、类指针换基类、数值转换），这本来就是它该做的事；Sema 定下的东西（转换后的类型、`BoundBase`、`UserConversion`）原来就记着，不需要再推。`literalHint` 不看构造函数模板也不是不一致：Kern 的整数字面量从参数取类型（§5.2），模板什么类型都接，给不出类型；让它看模板会让 `optional<uint8_t> f() { return 200; }` 失败。
 
 **B4. 模板按写法比较。** 现状：偏序比较打印出来的文本，还要手工删掉 `"const "`（`SemaTemplate.cpp` 的 `textOf`），别名和它代表的类型因此不相等；`sameConstraint` 比较约束的源码文本，用于重复声明的匹配，而排序又用结构化的 `subsumes`，参数改名、多一对括号时两者结论不同。做法：模板参数按（深度、序号）引用，结构化比较。
 

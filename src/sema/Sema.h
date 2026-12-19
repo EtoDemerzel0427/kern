@@ -494,6 +494,9 @@ private:
   /// one declared, or else what a constructor template makes for none.
   /// Null if there is neither.
   const FunctionDecl *findDefaultConstructor(const RecordDecl *R);
+  /// Why R, a class with constructors, has none for no arguments: "has no
+  /// default constructor", or that two fit equally well.
+  static std::string lacksDefault(const RecordDecl *R);
   llvm::DenseSet<const RecordDecl *> LookedForDefault;
   /// "T C::f() { }": matches the definition to the declaration inside C.
   void checkOutOfClassDefinition(FunctionDecl *F);
@@ -788,12 +791,50 @@ private:
   /// The part of checkInitList for a class with constructors: picks the
   /// constructor the values are passed to and converts them.
   bool checkConstructorCall(InitListExpr *E, const RecordDecl *R);
-  /// How well E fits a parameter of type To; lower is better, and -1
-  /// means it cannot be passed (spec §6).
-  int conversionRank(const Expr *E, QualType To) const;
-  /// The same without the conversions through an 'implicit' constructor
-  /// or conversion operator.
-  int standardRank(const Expr *E, QualType To) const;
+  /// How E becomes a To where nothing asks for it: an argument, an
+  /// initializer, a return value (spec §4.2, §5.2, §6). Worked out once by
+  /// findConversion, it says both how well E fits, for overload resolution,
+  /// and what convertTo does.
+  struct ImplicitConversion {
+    enum KindTy : uint8_t {
+      None,          // E does not become a To
+      Ambiguous,     // through a function, but two fit equally well
+      Value,         // a value of type To: E itself, or widened
+      Bind,          // a reference to E itself, or to a base in it
+      BindTemporary, // a reference to a temporary made from E
+      User,          // through Fn, an 'implicit' constructor or operator
+    };
+    KindTy Kind = None;
+    /// Spec §6: 0 and 1 are exact matches, 1 the one that loses a tie
+    /// ("const T&" for an object that is not const); 2 a widening or a
+    /// conversion to a base; 3 a conversion through a function. -1 for
+    /// None.
+    int Rank = -1;
+    /// For a reference bound to a converted value: 1 if it is a "T&&",
+    /// which fits better, 2 if a "const T&". 0 otherwise.
+    int Ref = 0;
+    /// How many steps up to the base, Derived* to Base* or a Base& bound
+    /// to a Derived: the nearer base fits better, as in C++.
+    int Up = 0;
+    /// For User, and for BindTemporary through a function.
+    const FunctionDecl *Fn = nullptr;
+    explicit operator bool() const { return Rank >= 0; }
+  };
+  /// Without User, only what needs no function: what the argument of an
+  /// 'implicit' constructor may need, since one such conversion happens
+  /// at a time (spec §5.2).
+  ImplicitConversion findConversion(const Expr *E, QualType To,
+                                    bool User = true) const;
+  int conversionRank(const Expr *E, QualType To) const {
+    return findConversion(E, To).Rank;
+  }
+  /// Of two candidates that the arguments fit equally well: whether A wins
+  /// over B. A function wins over one made from a template, and of two
+  /// made from templates the one from the more specialized template (spec
+  /// §8.6); of two that take the same arguments, the one that requires
+  /// more (spec §8.7). One rule for calls, conversions and the default
+  /// constructor.
+  bool winsTie(const FunctionDecl *A, const FunctionDecl *B);
   /// The function that converts E to the class or from the class it is
   /// not: an 'implicit' constructor of To taking what E is, or an
   /// 'implicit' conversion operator of E's class giving a To. With
@@ -871,11 +912,6 @@ private:
   /// one Base in it.
   bool checkUnambiguousBase(const RecordDecl *Derived, const RecordDecl *Base,
                             llvm::SMLoc Loc);
-  /// For overload resolution, of two conversions of the same rank: how
-  /// far a conversion to a base class goes, Derived* to Base* or a
-  /// Base& bound to a Derived. The nearer base fits better, as in C++;
-  /// 0 for any other conversion.
-  int upcastDistance(const Expr *E, QualType To) const;
   /// "Shape s = circle;": a value of a derived class where one of its
   /// base is wanted, which would copy only the base part. Kern asks for
   /// that to be written out (spec §5.7).

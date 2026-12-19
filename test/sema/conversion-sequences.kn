@@ -1,0 +1,56 @@
+// What a reference parameter or a default constructor accepts is decided
+// by one rule, for choosing among overloads and for converting (spec §6).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+struct P { int32_t v; };
+struct D : P {};
+
+void moved(P&& p) {}
+void movedInt(int32_t&& v) {}
+
+// Two constructors that can be called without arguments: which one makes
+// an object without arguments is ambiguous, wherever that is asked.
+struct Two {
+    int32_t v;
+    Two() : v{1} {}
+    Two(int32_t x = 2) : v{x} {}
+};
+struct HoldsTwo { Two t; };
+struct FromTwo : Two {
+    int32_t w;
+    FromTwo(int32_t w) : w{w} {}
+    // CHECK-DAG: :[[@LINE-1]]:5: error: this constructor does not initialize the base class 'Two', and it has more than one constructor that can be called without arguments, and none fits better than the others; add 'Two{...}' to its member initializer list
+};
+struct MemberTwo {
+    Two t;
+    MemberTwo() {}
+    // CHECK-DAG: :[[@LINE-1]]:5: error: this constructor does not initialize member 't', and 'Two' has more than one constructor that can be called without arguments, and none fits better than the others; add 't{...}' to its member initializer list, or give the member a default value
+};
+
+// A deleted one is chosen as well, and then the call is an error.
+struct Deleted {
+    int32_t v;
+    Deleted() = delete;
+    Deleted(int32_t x = 2) : v{x} {}
+};
+
+int32_t main() {
+    // A "T&&" does not take a const object: it could not move from it.
+    const P p{1};
+    moved(std::move(p));
+    // CHECK-DAG: :[[@LINE-1]]:11: error: cannot bind a reference of type 'P&&' to a const object; that would allow modifying it
+    const int32_t n = 1;
+    movedInt(std::move(n));
+    // CHECK-DAG: :[[@LINE-1]]:14: error: cannot bind a reference of type 'int32_t&&' to a const object; that would allow modifying it
+    const D d{};
+    moved(std::move(d));
+    // CHECK-DAG: :[[@LINE-1]]:11: error: cannot bind a reference of type 'P&&' to a const object; that would allow modifying it
+
+    Two a;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: this call to a constructor of 'Two' is ambiguous: more than one fits equally well
+    HoldsTwo h{};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: no value is given for member 't', and 'Two' has more than one constructor that can be called without arguments, and none fits better than the others
+    Deleted e;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: this call to a constructor of 'Deleted' is ambiguous: more than one fits equally well
+    return 0;
+}
