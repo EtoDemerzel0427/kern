@@ -226,6 +226,12 @@ std::string kern::getClassSymbol(const RecordDecl *R) {
   return Name;
 }
 
+std::string kern::getTypeSymbol(QualType T) {
+  std::string Out;
+  mangleType(T, Out);
+  return Out;
+}
+
 std::string kern::getSymbolName(const VarDecl *V) {
   // A name at namespace scope is a class, a constant or functions, never
   // two of them, and a function's symbol goes on with its parameters.

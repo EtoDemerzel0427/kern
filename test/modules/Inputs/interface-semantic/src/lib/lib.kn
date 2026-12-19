@@ -1,0 +1,10 @@
+export struct Shape {
+    struct Size { int32_t w = 1; };
+    Size s;
+};
+
+export template <typename T> T twice(T x) { return x * 2; }
+
+export constexpr int32_t seven() { return 7; }
+
+export int32_t add(int32_t a, int32_t b) { return a + b; }

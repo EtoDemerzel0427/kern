@@ -10,7 +10,9 @@
 // FIRST: 11223344 7 5 1 4
 
 // RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O*/mem.kni
-// KNI: export union Word { uint32_t whole = 0x11223344; uint16_t half; };
+// KNI:      export union mem::Word
+// KNI-NEXT:   public uint32_t whole = 0x11223344
+// KNI-NEXT:   public uint16_t half
 
 // The body of a member function of the template changes: the root
 // module made a Storage<Res> from it and is compiled again.

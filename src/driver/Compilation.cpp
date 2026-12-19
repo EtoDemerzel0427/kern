@@ -523,8 +523,20 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
 
   Timed InterfaceTime(Timings.Interface);
   Interface I = getInterface(
-      *M, Deps, [&](const ModuleDecl &Other, llvm::StringRef Name) {
+      *M, Deps,
+      [&](const ModuleDecl &Other, llvm::StringRef Name) {
         return hashOf(Other.getNamespace(), Name);
+      },
+      [&](const FunctionDecl *F, std::string &Text,
+          std::vector<const FunctionDecl *> &Callees) {
+        auto It = KIR.find(F);
+        if (It == KIR.end())
+          return false;
+        llvm::raw_string_ostream OS(Text);
+        It->second->print(OS);
+        Callees.assign(It->second->getCallees().begin(),
+                       It->second->getCallees().end());
+        return true;
       });
   State.InterfaceText = std::move(I.Text);
   for (auto &[Name, Hash] : I.Hashes)

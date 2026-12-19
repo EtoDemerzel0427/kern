@@ -12,7 +12,7 @@
 // RUN: FileCheck %s --check-prefix=REACH --input-file %t/O*/reach.kni
 // REACH:      module reach
 // REACH:      [make] {{[0-9a-f]+}}
-// REACH-NEXT: export Token make()
+// REACH-NEXT: export reach::Token make()
 // REACH-NEXT:   needs: Token
 // REACH-NOT:  needs: {{.*}}Private
 // REACH-NOT:  needs: {{.*}}helper
@@ -26,7 +26,9 @@
 // RUN: FileCheck %s --check-prefix=INIT --input-file %t/O*/init.kni
 // INIT:      module init
 // INIT-NEXT: [Config] {{[0-9a-f]+}}
-// INIT-NEXT: export struct Config { int32_t n = seed(); };
+// INIT-NEXT: export struct init::Config
+// INIT-NEXT:   public int32_t n = seed ( )
+// INIT-NEXT:   special trivially-copyable trivial-copy
 // INIT-NEXT:   needs: seed
 // INIT-NEXT: [seed] {{[0-9a-f]+}}
 // INIT-NEXT: module int32_t seed()

@@ -12,6 +12,7 @@ class raw_ostream;
 
 namespace kern {
 
+class Decl;
 class EnumDecl;
 class ModuleDecl;
 class RecordDecl;
@@ -267,6 +268,14 @@ bool forEachUserTypeIn(
     QualType T,
     llvm::function_ref<bool(const ModuleDecl *Home, llvm::StringRef Name)>
         Visit);
+
+/// The same walk with the declarations themselves: Visit gets each class
+/// or enum T is made of that is not declared inside a class, and for one
+/// that is, the outermost class around it instead. A class made from a
+/// template comes with its own declaration, then those of its template
+/// arguments.
+bool forEachTypeDeclIn(QualType T,
+                       llvm::function_ref<bool(const Decl *D)> Visit);
 
 /// Prints the type the way it is written in source: "const char*".
 void printType(QualType T, llvm::raw_ostream &OS);

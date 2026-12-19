@@ -39,8 +39,14 @@
 
 // RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O*/geom.kni
 // KNI:      [Point]
-// KNI-NEXT: export struct Point { int32_t x = 0; int32_t y = 0; };
-// KNI-NEXT: export struct core::hash<Point> { uint64_t seed = 8; hash(); uint64_t operator()(const Point& p) const; };
+// KNI-NEXT: export struct geom::Point
+// KNI-NEXT:   public int32_t x = 0
+// KNI-NEXT:   public int32_t y = 0
+// KNI-NEXT:   special trivially-copyable trivial-copy
+// KNI-NEXT: export struct core::hash<geom::Point>
+// KNI-NEXT:   public uint64_t seed = 8
+// KNI-NEXT:   public hash()
+// KNI-NEXT:   public uint64_t operator()(const geom::Point&) const
 
 // The arguments may be made of the class in any way, and the order of the
 // specializations in a module does not matter.

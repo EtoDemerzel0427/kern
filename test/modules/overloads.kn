@@ -20,10 +20,10 @@
 
 // RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O*/lib.kni
 // KNI:      [show]
-// KNI-NEXT: export template <typename T> int32_t show(const T& v) { return 1; }
-// KNI-NEXT: export template <typename T> int32_t show(T* v) { return 2; }
-// KNI-NEXT: export int32_t show(int64_t v)
-// KNI-NEXT: module int32_t show(bool v)
+// KNI-NEXT: export template < typename T > int32_t show ( const T & v ) { return 1 ; }
+// KNI-NEXT: export template < typename T > int32_t show ( T * v ) { return 2 ; }
+// KNI-NEXT: export int32_t show(int64_t)
+// KNI-NEXT: module int32_t show(bool)
 
 // RUN: cp %S/Inputs/overloads/bad.kn %t/src/bad.kn
 // RUN: not %kernc %t/src --no-cache 2>&1 | FileCheck %S/Inputs/overloads/bad.kn --implicit-check-not=error:

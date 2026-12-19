@@ -5,6 +5,7 @@
 
 namespace kern {
 
+class QualType;
 class FunctionDecl;
 class ModuleDecl;
 class RecordDecl;
@@ -25,6 +26,11 @@ std::string getExitSymbol(const ModuleDecl *M);
 /// A class the way it is written in symbol names: unlike the name shown
 /// to people, different for any two classes.
 std::string getClassSymbol(const RecordDecl *R);
+
+/// A type the way it is written in symbol names: different for any two
+/// types, also for two enums or lambdas of the same name declared in
+/// different functions.
+std::string getTypeSymbol(QualType T);
 
 /// The name of a class in generated code: "Point", or "geom.Point" for a
 /// class of module geom.

@@ -1,0 +1,39 @@
+// What a name stands for is what semantic analysis made of it (spec
+// §2.4), not how its source is written: a change that leaves that alone
+// compiles only the module itself.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/interface-semantic/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD-DAG:  compiling lib
+// COLD-DAG:  compiling (root)
+// FIRST:     1 6 7 3
+
+// A class called Size at namespace scope is not Shape::Size, which is
+// part of Shape.
+// RUN: cp %S/Inputs/interface-semantic/edits/lib-size.kn %t/src/lib/lib.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=SAME
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// SAME:      compiling lib
+// SAME-NOT:  compiling (root)
+
+// Comments and line breaks: in a template, in a constexpr function the
+// root ran for K, and in a signature.
+// RUN: cp %S/Inputs/interface-semantic/edits/lib-layout.kn %t/src/lib/lib.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=SAME
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+
+// The default value of a member of the class inside Shape: the root
+// creates a Shape.
+// RUN: cp %S/Inputs/interface-semantic/edits/lib-member.kn %t/src/lib/lib.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// BOTH-DAG:  compiling lib
+// BOTH-DAG:  compiling (root)
+// SECOND:    2 6 7 3
+
+// The code of a function the root ran.
+// RUN: cp %S/Inputs/interface-semantic/edits/lib-run.kn %t/src/lib/lib.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// THIRD:     2 6 8 3

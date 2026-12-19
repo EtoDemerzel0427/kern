@@ -1,0 +1,8 @@
+// Not exported, so its return type may come out of its body. An instance
+// of "use" made in another module calls it all the same.
+auto helper(int32_t v) { return int64_t(v) + 20; }
+
+export template <typename T>
+int32_t use(T v) { return int32_t(helper(int32_t(v))); }
+
+export int32_t direct() { return int32_t(helper(1)); }

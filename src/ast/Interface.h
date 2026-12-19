@@ -10,6 +10,7 @@
 namespace kern {
 
 class Dependencies;
+class FunctionDecl;
 class ModuleDecl;
 
 /// What a checked module looks like to the code that uses it (spec §2.4),
@@ -28,23 +29,38 @@ struct Interface {
 using ForeignHashFn =
     llvm::function_ref<std::string(const ModuleDecl &, llvm::StringRef)>;
 
+/// The code of a function with a body, as text (kir::Function::print),
+/// and the functions it calls. False if it was not turned into code.
+using CodeFn = llvm::function_ref<bool(
+    const FunctionDecl *, std::string &Text,
+    std::vector<const FunctionDecl *> &Callees)>;
+
 /// Works out the interface of a module that has been checked.
 ///
-/// What a name stands for is its declarations without the function
-/// bodies - the functions of that name, or the class, or the template
-/// with its bodies, which are compiled by whoever instantiates it - and
-/// everything those lead to: the classes in a signature or in a member,
-/// exported or not, since a caller needs the layout and the members of a
-/// class it receives by value; and the names that the default member
-/// initializers of such a class look up, since they run in the module
-/// that creates the object. A name of another module that is reached
-/// this way counts with its hash there.
+/// What a name stands for is what semantic analysis made of its
+/// declarations, written out in one canonical form: the types of a
+/// function's parameters and its return type as they were resolved; the
+/// members of a class, its bases and its virtual function table; the
+/// values of an enum and of a constant. A template, a concept, a default
+/// argument and a default member initializer are checked where they are
+/// used, so for those it is their tokens, and the names they look up
+/// there are dependencies of the code that uses them. Function bodies are
+/// not part of it, except the code of those another module may run while
+/// it is compiled (a constexpr function: the "run:" names) or that it
+/// makes itself (a lambda's).
+///
+/// Then everything that leads to: the classes in a signature or in a
+/// member, exported or not, since a caller needs the layout and the
+/// members of a class it receives by value; and the names that the
+/// default arguments and default member initializers look up, since they
+/// run in the module that calls or creates the object. A name of another
+/// module that is reached this way counts with its hash there.
 ///
 /// So an edit to a function body changes nothing here, an edit to one
 /// function's signature changes the hash of that name alone, and an edit
 /// to a class changes the hash of every name that leads to it.
 Interface getInterface(const ModuleDecl &M, const Dependencies &Deps,
-                       ForeignHashFn Foreign);
+                       ForeignHashFn Foreign, CodeFn Code);
 
 } // namespace kern
 

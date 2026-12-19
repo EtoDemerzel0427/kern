@@ -1,7 +1,8 @@
 // A function whose return type is worked out from its body (spec §6),
 // called by the instance of a template made in another module. The body
-// is checked there for the type, from the cache too, and a change to it
-// compiles the users again.
+// is checked there for the type, from the cache too, and a change to the
+// type it gives compiles the users again; a change to the body alone does
+// not.
 
 // RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/deduced-return %t/src
 // RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
@@ -25,3 +26,12 @@
 // AGAIN-DAG:  compiling lib
 // AGAIN-DAG:  compiling (root)
 // SECOND:     11 12
+
+// The body changes and the type stays: the root calls helper the same
+// way, so only lib is compiled.
+// RUN: cp %S/Inputs/deduced-return-edits/lib-same-type.kn %t/src/lib/lib.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// BODY:      compiling lib
+// BODY-NOT:  compiling (root)
+// THIRD:     21 22

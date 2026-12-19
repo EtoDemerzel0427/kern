@@ -6,12 +6,18 @@
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
 #include "ast/Type.h"
+#include "basic/Diagnostic.h"
+#include "lex/Lexer.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/BLAKE3.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 
 using namespace kern;
@@ -20,26 +26,6 @@ using llvm::isa;
 
 namespace {
 
-llvm::StringRef textOf(llvm::SMLoc Start, llvm::SMLoc End) {
-  return llvm::StringRef(Start.getPointer(), End.getPointer() - Start.getPointer());
-}
-
-/// Appends Text with every run of white space turned into one space, so
-/// that re-indenting a declaration does not change the interface.
-void appendCollapsed(llvm::StringRef Text, std::string &Out) {
-  bool Space = false;
-  for (char C : Text) {
-    if (llvm::isSpace(C)) {
-      Space = true;
-      continue;
-    }
-    if (Space && !Out.empty() && Out.back() != '\n')
-      Out += ' ';
-    Space = false;
-    Out += C;
-  }
-}
-
 /// The interface of a module as a graph. A node is something a module
 /// that uses this one can depend on; an edge says that depending on one
 /// node means depending on another, the way a function that returns a
@@ -47,8 +33,8 @@ void appendCollapsed(llvm::StringRef Text, std::string &Out) {
 class InterfaceWriter {
 public:
   InterfaceWriter(const ModuleDecl &M, const Dependencies &Deps,
-                  ForeignHashFn Foreign)
-      : M(M), Deps(Deps), Foreign(Foreign) {}
+                  ForeignHashFn Foreign, CodeFn Code)
+      : M(M), Deps(Deps), Foreign(Foreign), Code(Code) {}
 
   Interface run() {
     std::vector<llvm::StringRef> Names;
@@ -73,40 +59,38 @@ private:
   /// The hash of everything that can be reached from Root, and its entry
   /// in the interface text.
   void addHash(unsigned Root, std::string Name, Interface &Out) {
-    {
-      // Everything that can be reached, in an order that does not depend
-      // on how it was reached.
-      std::vector<unsigned> Reached = {Root};
-      llvm::DenseSet<unsigned> Seen = {Root};
-      for (size_t I = 0; I != Reached.size(); ++I)
-        for (unsigned To : Nodes[Reached[I]].Edges)
-          if (Seen.insert(To).second)
-            Reached.push_back(To);
-      std::sort(Reached.begin() + 1, Reached.end(), [&](unsigned A, unsigned B) {
-        return Nodes[A].Key < Nodes[B].Key;
-      });
+    // Everything that can be reached, in an order that does not depend
+    // on how it was reached.
+    std::vector<unsigned> Reached = {Root};
+    llvm::DenseSet<unsigned> Seen = {Root};
+    for (size_t I = 0; I != Reached.size(); ++I)
+      for (unsigned To : Nodes[Reached[I]].Edges)
+        if (Seen.insert(To).second)
+          Reached.push_back(To);
+    std::sort(Reached.begin() + 1, Reached.end(), [&](unsigned A, unsigned B) {
+      return Nodes[A].Key < Nodes[B].Key;
+    });
 
-      llvm::BLAKE3 Hash;
-      auto Add = [&](llvm::StringRef Text) {
-        // The length keeps "ab" + "c" apart from "a" + "bc".
-        uint64_t Size = Text.size();
-        Hash.update(llvm::ArrayRef<uint8_t>(
-            reinterpret_cast<const uint8_t *>(&Size), sizeof(Size)));
-        Hash.update(Text);
-      };
-      for (unsigned N : Reached) {
-        Add(Nodes[N].Key);
-        Add(Nodes[N].Content);
-      }
-      std::string Hex = llvm::toHex(Hash.final<16>(), /*LowerCase=*/true);
-
-      Out.Text += "[" + Name + "] " + Hex + "\n" + Nodes[Root].Content;
-      for (size_t I = 1; I != Reached.size(); ++I)
-        Out.Text += (I == 1 ? "  needs: " : ", ") + Nodes[Reached[I]].Shown;
-      if (Reached.size() > 1)
-        Out.Text += '\n';
-      Out.Hashes.emplace_back(std::move(Name), std::move(Hex));
+    llvm::BLAKE3 Hash;
+    auto Add = [&](llvm::StringRef Text) {
+      // The length keeps "ab" + "c" apart from "a" + "bc".
+      uint64_t Size = Text.size();
+      Hash.update(llvm::ArrayRef<uint8_t>(
+          reinterpret_cast<const uint8_t *>(&Size), sizeof(Size)));
+      Hash.update(Text);
+    };
+    for (unsigned N : Reached) {
+      Add(Nodes[N].Key);
+      Add(Nodes[N].Content);
     }
+    std::string Hex = llvm::toHex(Hash.final<16>(), /*LowerCase=*/true);
+
+    Out.Text += "[" + Name + "] " + Hex + "\n" + Nodes[Root].Content;
+    for (size_t I = 1; I != Reached.size(); ++I)
+      Out.Text += (I == 1 ? "  needs: " : ", ") + Nodes[Reached[I]].Shown;
+    if (Reached.size() > 1)
+      Out.Text += '\n';
+    Out.Hashes.emplace_back(std::move(Name), std::move(Hex));
   }
 
   struct Node {
@@ -114,8 +98,9 @@ private:
     std::string Key;
     /// The key as the interface text shows it.
     std::string Shown;
-    /// What the node itself says: source text, or the hash of a name of
-    /// another module.
+    /// What the node itself says (InterfaceWriter's description of a
+    /// declaration, or the hash of a name of another module), one line per
+    /// part, the parts of a class indented.
     std::string Content;
     std::vector<unsigned> Edges;
   };
@@ -152,73 +137,39 @@ private:
     std::string Text;
     std::vector<unsigned> Edges;
     const Decl *D = M.Names.lookup(Name);
-    auto AppendTemplate = [&](const TemplateDecl *T) {
-      // A template is instantiated, and its code generated, in the modules
-      // that use it, so all of its text counts, bodies included. What the
-      // bodies look up is known once they are instantiated, and is then a
-      // dependency of whoever uses the instantiation.
-      Text += T->isExported() ? "export " : "module ";
-      appendCollapsed(textOf(T->getRange().Start, T->getRange().End), Text);
-      Text += '\n';
-    };
     if (const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
         T && (T->isClassTemplate() || T->isAliasTemplate())) {
-      AppendTemplate(T);
+      describeTemplate(T, Text, 0);
     } else if (const auto *A = llvm::dyn_cast_if_present<AliasDecl>(D)) {
-      // The name stands for the type: whoever uses it depends on what the
-      // type is, and on what naming it looked up.
-      Text += A->isExported() ? "export " : "module ";
-      appendCollapsed(textOf(A->getRange().Start, A->getRange().End), Text);
-      Text += '\n';
-      addType(A->getType(), Edges);
-      addUses(A, Edges);
+      describeAlias(A, Text, Edges, 0);
     } else if (const auto *V = llvm::dyn_cast_if_present<VarDecl>(D)) {
-      // A constant: its value is used where it is named, so all of the
-      // declaration counts, and so does what working it out looked up.
-      Text += V->isExported() ? "export " : "module ";
-      appendCollapsed(textOf(V->getRange().Start, V->getRange().End), Text);
-      Text += '\n';
-      if (V->getType())
-        addType(V->getType(), Edges);
-      addUses(V, Edges);
+      describeVar(V, Text, Edges, 0);
     } else if (const auto *C = llvm::dyn_cast_if_present<ConceptDecl>(D)) {
-      // All of it, like a template: whoever asks whether it holds depends
-      // on how it is defined. What checking it looks up is a dependency
-      // of the code that asked.
+      // A concept is checked where it is used: whoever asks whether it
+      // holds depends on how it is written, and what checking it looks
+      // up is a dependency of the code that asked.
       Text += C->isExported() ? "export " : "module ";
-      appendCollapsed(textOf(C->getRange().Start, C->getRange().End), Text);
+      appendTokens(C->getRange(), Text);
       Text += '\n';
     } else if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
-      appendRecord(R, Text, /*WithBody=*/false);
-      addRecordEdges(R, Edges);
+      describeRecord(R, Text, Edges, 0);
     } else if (const auto *E = llvm::dyn_cast_if_present<EnumDecl>(D)) {
-      // All of it: the names, the values as written and what it is
-      // stored as. A value may be computed from names of other modules.
-      Text += E->isExported() ? "export " : "module ";
-      appendCollapsed(textOf(E->getRange().Start, E->getRange().End), Text);
-      Text += '\n';
-      addUses(E, Edges);
+      describeEnum(E, Text, 0);
     } else {
       // Every function and function template of the name: a call chooses
       // among all of them.
       for (const TemplateDecl *T : M.FunctionTemplates.lookup(Name))
-        AppendTemplate(T);
-      for (const FunctionDecl *F : M.Functions.lookup(Name)) {
-        Text += F->getCanonical()->isExported() ? "export " : "module ";
-        appendSignature(F, Text, /*WithBody=*/false);
-        Text += '\n';
-        addSignatureEdges(F, Edges);
-      }
+        describeTemplate(T, Text, 0);
+      for (const FunctionDecl *F : M.Functions.lookup(Name))
+        describeFunction(F, Text, Edges, 0);
     }
     // The specializations that are found through this name.
     for (const RecordDecl *S : M.Specializations)
-      if (S->getSpecOwner() == Name) {
-        appendRecord(S, Text, /*WithBody=*/false);
-        addRecordEdges(S, Edges);
-      }
+      if (S->getSpecOwner() == Name)
+        describeRecord(S, Text, Edges, 0);
     for (const TemplateDecl *S : M.PartialSpecializations)
       if (llvm::cast<RecordDecl>(S->getPattern())->getSpecOwner() == Name)
-        AppendTemplate(S);
+        describeTemplate(S, Text, 0);
     // Nothing of that name: declaring one later is a change.
     if (Text.empty())
       Text = "(none)\n";
@@ -228,8 +179,8 @@ private:
   }
 
   /// What a module that runs a function of the name while it is compiled
-  /// depends on, beyond the name: the bodies of its constexpr functions,
-  /// or of the constexpr member functions of its class, and what those
+  /// depends on, beyond the name: the code of its constexpr functions, or
+  /// of the constexpr member functions of its class, and what their
   /// bodies looked up. A module that only calls the function depends on
   /// the name alone, so a change to such a body recompiles only the
   /// modules that ran it. Whether there are any such bodies is the second
@@ -242,59 +193,89 @@ private:
     std::vector<unsigned> Edges = {nameNode(&M, Name)};
     const Decl *D = M.Names.lookup(Name);
     if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
-      if (hasConstexprBodies(R)) {
-        appendRecord(R, Text, /*WithBody=*/true);
-        addBodyEdges(R, Edges);
-      }
+      addConstexprCode(R, Text, Edges);
     } else if (!llvm::isa_and_present<TemplateDecl>(D)) {
       for (const FunctionDecl *F : M.Functions.lookup(Name))
-        if (F->isConstexpr() || F->getCanonical()->isConstexpr()) {
-          appendSignature(F, Text, /*WithBody=*/true);
-          Text += '\n';
-          addBodyEdges(F, Edges);
-        }
+        if (F->isConstexpr() || F->getCanonical()->isConstexpr())
+          addCode(F, Text, Edges);
     }
     for (const RecordDecl *S : M.Specializations)
-      if (S->getSpecOwner() == Name && hasConstexprBodies(S)) {
-        appendRecord(S, Text, /*WithBody=*/true);
-        addBodyEdges(S, Edges);
-      }
+      if (S->getSpecOwner() == Name)
+        addConstexprCode(S, Text, Edges);
     Nodes[N].Content = std::move(Text);
     Nodes[N].Edges = std::move(Edges);
     return {N, !Nodes[N].Content.empty()};
   }
 
-  static bool hasConstexprBodies(const RecordDecl *R) {
+  /// The code of the constexpr member functions of a class and of the
+  /// classes nested in it, wherever they are defined.
+  void addConstexprCode(const RecordDecl *R, std::string &Text,
+                        std::vector<unsigned> &Edges) {
     llvm::SmallVector<const FunctionDecl *, 16> Members;
     members(R, Members);
     for (const FunctionDecl *F : Members)
       if (F->isConstexpr() && (F->getBody() || F->getDefinition()))
-        return true;
+        addCode(F, Text, Edges);
     for (const RecordDecl *Nested : R->getNested())
-      if (hasConstexprBodies(Nested))
-        return true;
-    return false;
+      addConstexprCode(Nested, Text, Edges);
   }
 
-  void addBodyEdges(const FunctionDecl *F, std::vector<unsigned> &Edges) {
+  /// The code of function F, which has a body here or in a definition
+  /// elsewhere, and what that body looked up; the lambdas it makes or
+  /// calls have their code in their own nodes (localNode).
+  void addCode(const FunctionDecl *F, std::string &Text,
+               std::vector<unsigned> &Edges) {
     const FunctionDecl *Def = F->getDefinition() ? F->getDefinition() : F;
-    const UseSet *Uses = Deps.findBody(Def);
-    if (!Uses)
+    if (!Def->getBody())
       return;
-    for (const UseSet::Name &Name : Uses->Names)
-      Edges.push_back(nameNode(Name.first, Name.second));
-    for (const Decl *Instance : Uses->Instances)
-      Edges.push_back(instanceNode(Instance));
+    std::string KIR;
+    std::vector<const FunctionDecl *> Callees;
+    if (!Code(Def, KIR, Callees))
+      llvm::report_fatal_error(llvm::Twine("kernc: internal error: '") +
+                               getSymbolName(Def) +
+                               "' has a body but no code");
+    // The code itself is long; its hash stands for it.
+    Text += "code " + getSymbolName(Def) + " " +
+            llvm::toHex(llvm::BLAKE3::hash<16>(llvm::arrayRefFromStringRef(KIR)),
+                        /*LowerCase=*/true) +
+            "\n";
+    for (const FunctionDecl *Callee : Callees)
+      if (const RecordDecl *Closure = Callee->getParent();
+          Closure && Closure->isClosure())
+        Edges.push_back(localNode(Closure));
+    if (const UseSet *Uses = Deps.findBody(Def)) {
+      for (const UseSet::Name &Name : Uses->Names)
+        Edges.push_back(nameNode(Name.first, Name.second));
+      for (const Decl *Instance : Uses->Instances)
+        Edges.push_back(instanceNode(Instance));
+    }
   }
 
-  void addBodyEdges(const RecordDecl *R, std::vector<unsigned> &Edges) {
-    llvm::SmallVector<const FunctionDecl *, 16> Members;
-    members(R, Members);
-    for (const FunctionDecl *F : Members)
-      if (F->isConstexpr())
-        addBodyEdges(F, Edges);
-    for (const RecordDecl *Nested : R->getNested())
-      addBodyEdges(Nested, Edges);
+  /// A type that has no name another module could look up: a lambda's
+  /// class or an enum declared in a function, reached through the type of
+  /// a constant or a deduced return type. A lambda's operator() is made in
+  /// every module that has the constant (spec §6.1), so its code counts.
+  unsigned localNode(const Decl *D) {
+    QualType T = llvm::isa<RecordDecl>(D)
+                     ? llvm::cast<RecordDecl>(D)->getType()
+                     : llvm::cast<EnumDecl>(D)->getType();
+    auto [N, New] = getNode("local " + getTypeSymbol(T), typeText(T));
+    if (!New)
+      return N;
+    std::string Text;
+    std::vector<unsigned> Edges;
+    if (const auto *R = llvm::dyn_cast<RecordDecl>(D)) {
+      describeRecord(R, Text, Edges, 0);
+      llvm::SmallVector<const FunctionDecl *, 16> Members;
+      members(R, Members);
+      for (const FunctionDecl *F : Members)
+        addCode(F, Text, Edges);
+    } else {
+      describeEnum(llvm::cast<EnumDecl>(D), Text, 0);
+    }
+    Nodes[N].Content = std::move(Text);
+    Nodes[N].Edges = std::move(Edges);
+    return N;
   }
 
   /// A class or function made from a template: the template, the
@@ -345,32 +326,26 @@ private:
     return N;
   }
 
+  /// What a module that uses type T depends on: the classes and enums it
+  /// is made of (forEachTypeDeclIn).
   void addType(QualType T, std::vector<unsigned> &Edges) {
-    while (T) {
-      if (T->isReference())
-        T = T->getReferent();
-      else if (T->isPointer())
-        T = T->getPointee();
-      else
-        break;
-    }
-    if (T && T->isEnum()) {
-      const EnumDecl *E = T->getEnumDecl();
-      // One declared inside a class is part of the class.
-      if (const RecordDecl *Parent = E->getParentClass())
-        return addType(Parent->getType(), Edges);
-      // One declared inside a function is part of that function.
-      if (E->getModule() && !E->getLocalFunction())
-        Edges.push_back(nameNode(E->getModule(), E->getName()));
-      return;
-    }
-    if (!T || !T->isRecord())
-      return;
-    const RecordDecl *R = T->getRecordDecl();
-    if (R->getTemplate())
-      Edges.push_back(instanceNode(R));
-    else if (R->getModule())
-      Edges.push_back(nameNode(R->getModule(), R->getName()));
+    forEachTypeDeclIn(T, [&](const Decl *D) {
+      if (const auto *E = dyn_cast<EnumDecl>(D)) {
+        if (E->getLocalFunction())
+          Edges.push_back(localNode(E));
+        else if (E->getModule())
+          Edges.push_back(nameNode(E->getModule(), E->getName()));
+        return false;
+      }
+      const auto *R = llvm::cast<RecordDecl>(D);
+      if (R->isClosure())
+        Edges.push_back(localNode(R));
+      else if (R->getTemplate() || R->isSpecialization())
+        Edges.push_back(instanceNode(R));
+      else if (R->getModule())
+        Edges.push_back(nameNode(R->getModule(), R->getName()));
+      return false;
+    });
   }
 
   void addUses(const Decl *D, std::vector<unsigned> &Edges) {
@@ -393,10 +368,7 @@ private:
   static void members(const RecordDecl *R,
                       llvm::SmallVectorImpl<const FunctionDecl *> &Out) {
     Out.append(R->getConstructors().begin(), R->getConstructors().end());
-    // Not the destructor the compiler made for a class with virtual
-    // functions: the class's own text says all there is about it.
-    if (const FunctionDecl *Dtor = R->getDestructor();
-        Dtor && !Dtor->isImplicit())
+    if (const FunctionDecl *Dtor = R->getDestructor())
       Out.push_back(Dtor);
     Out.append(R->getMethods().begin(), R->getMethods().end());
     Out.append(R->getFriends().begin(), R->getFriends().end());
@@ -404,7 +376,8 @@ private:
 
   /// A caller needs the layout of a class it receives by value, the
   /// signatures of its members, and whatever its default member
-  /// initializers use: they run where the object is created.
+  /// initializers use: they run where the object is created. The same
+  /// for the classes declared inside it.
   void addRecordEdges(const RecordDecl *R, std::vector<unsigned> &Edges) {
     for (const FieldDecl *Field : R->getFields())
       addType(Field->getType(), Edges);
@@ -415,100 +388,371 @@ private:
       for (const ParamDecl *P : F->getParams())
         addType(P->getType(), Edges);
     }
+    for (const VarDecl *V : R->getStaticVars())
+      addType(V->getType(), Edges);
+    for (const AliasDecl *A : R->getAliases())
+      addType(A->getType(), Edges);
     addUses(R, Edges);
+    for (const RecordDecl *Nested : R->getNested())
+      addRecordEdges(Nested, Edges);
   }
 
-  /// The declaration up to its body. For a constructor that includes the
-  /// member initializer list, which is more than a caller depends on.
-  /// WithBody: also the body of a constexpr function, which another
-  /// module may run while it is compiled (runNode).
-  static void appendSignature(const FunctionDecl *F, std::string &Text,
-                              bool WithBody) {
-    llvm::SMRange Range = F->getRange();
-    // "auto helper()": what a caller gets comes out of the body, which a
-    // template instance made in another module may call.
-    bool WholeBody = F->isReturnDeduced() ||
-                     (WithBody && (F->isConstexpr() ||
-                                   F->getCanonical()->isConstexpr()));
-    appendCollapsed(textOf(Range.Start, F->getBody() && !WholeBody
-                                            ? F->getBody()->getRange().Start
-                                            : Range.End),
-                    Text);
-    // Declared first and defined later: the module lists the declaration
-    // only, and the body is in the definition.
-    if (const FunctionDecl *Def = F->getDefinition();
-        WholeBody && Def && Def != F) {
-      Text += '\n';
-      appendCollapsed(textOf(Def->getRange().Start, Def->getRange().End),
-                      Text);
-    }
-  }
+  // The descriptions. Each writes one line per part at the given indent,
+  // a member with its access, and adds the edges of what it writes.
 
-  /// The source text of the class with the bodies of the member functions
-  /// defined in it cut out. WithBody: those of the constexpr ones stay,
-  /// followed by the constexpr member functions of it and of the classes
-  /// nested in it that are defined outside the class.
-  void appendRecord(const RecordDecl *R, std::string &Text, bool WithBody) {
-    appendClassText(R, Text, WithBody);
-    if (!WithBody)
+  /// The tokens of a piece of source, one space apart: what it says, not
+  /// how it is laid out or commented.
+  void appendTokens(llvm::SMRange Range, std::string &Text) {
+    if (!Range.Start.isValid() || !Range.End.isValid()) {
+      Text += "(implicit)";
       return;
-    // Another module may run such a body while it is compiled, and it
-    // depends on the outermost class for that (Sema::noteRun).
-    for (const TranslationUnit *TU : M.getFiles())
-      for (const Decl *D : TU->getDecls()) {
-        const auto *F = dyn_cast<FunctionDecl>(D);
-        if (!F || F->getQualifier().empty() || !F->getBody() ||
-            !(F->isConstexpr() || F->getCanonical()->isConstexpr()))
-          continue;
-        const RecordDecl *Outer = F->getParent();
-        while (Outer && Outer->getParentClass())
-          Outer = Outer->getParentClass();
-        if (Outer != R)
-          continue;
-        appendCollapsed(textOf(F->getRange().Start, F->getRange().End), Text);
-        Text += '\n';
-      }
+    }
+    std::unique_ptr<llvm::MemoryBuffer> Buffer =
+        llvm::MemoryBuffer::getMemBufferCopy(llvm::StringRef(
+            Range.Start.getPointer(),
+            Range.End.getPointer() - Range.Start.getPointer()));
+    Lexer L(*Buffer, LexDiags);
+    bool First = true;
+    for (const Token &T : L.lexAll()) {
+      if (T.is(tok::eof))
+        break;
+      if (!First)
+        Text += ' ';
+      First = false;
+      Text += T.getText();
+    }
   }
 
-  static void appendClassText(const RecordDecl *R, std::string &Text,
-                              bool WithBody) {
-    // Those of the classes nested in it too: their text is part of it.
-    llvm::SmallVector<const FunctionDecl *, 16> Members;
-    llvm::SmallVector<const RecordDecl *, 4> Classes = {R};
-    for (size_t I = 0; I != Classes.size(); ++I) {
-      members(Classes[I], Members);
-      Classes.append(Classes[I]->getNested().begin(),
-                     Classes[I]->getNested().end());
-    }
-    llvm::SmallVector<llvm::SMRange, 16> Bodies;
-    // A deduced return type comes out of the body.
-    for (const FunctionDecl *F : Members)
-      if (F->getBody() && !F->isReturnDeduced() &&
-          !(WithBody && F->isConstexpr()))
-        Bodies.push_back(F->getBody()->getRange());
-    std::sort(Bodies.begin(), Bodies.end(),
-              [](llvm::SMRange A, llvm::SMRange B) {
-                return A.Start.getPointer() < B.Start.getPointer();
-              });
+  static void appendHead(const Decl *D, AccessSpecifier Access,
+                         std::string &Text, unsigned Indent) {
+    Text.append(Indent, ' ');
+    if (Indent)
+      Text += getSpelling(Access) + std::string(" ");
+    else
+      Text += D->isExported() ? "export " : "module ";
+  }
 
-    Text += R->isExported() ? "export " : "module ";
-    llvm::SMLoc At = R->getRange().Start;
-    for (llvm::SMRange Body : Bodies) {
-      // A member function defined outside the class has its body there.
-      if (Body.Start.getPointer() < At.getPointer() ||
-          Body.End.getPointer() > R->getRange().End.getPointer())
-        continue;
-      appendCollapsed(textOf(At, Body.Start), Text);
-      Text += ';';
-      At = Body.End;
-    }
-    appendCollapsed(textOf(At, R->getRange().End), Text);
+  /// A template, whose code is made in the modules that use it: all of
+  /// it, bodies included. What the bodies look up is known once they are
+  /// instantiated, and is then a dependency of whoever uses the instance.
+  void describeTemplate(const TemplateDecl *T, std::string &Text,
+                        unsigned Indent) {
+    AccessSpecifier Access = AccessSpecifier::Public;
+    if (const auto *F = dyn_cast<FunctionDecl>(T->getPattern()))
+      Access = F->getAccess();
+    else if (const auto *R = dyn_cast<RecordDecl>(T->getPattern()))
+      Access = R->getAccess();
+    else if (const auto *A = dyn_cast<AliasDecl>(T->getPattern()))
+      Access = A->getAccess();
+    appendHead(T, Access, Text, Indent);
+    appendTokens(T->getRange(), Text);
     Text += '\n';
+  }
+
+  /// A type as it was resolved; one with no name of its own (localNode)
+  /// with its symbol, which tells it apart.
+  static std::string typeText(QualType T) {
+    std::string Text = toString(T);
+    bool Local = forEachTypeDeclIn(T, [](const Decl *D) {
+      if (const auto *R = dyn_cast<RecordDecl>(D))
+        return R->isClosure();
+      return llvm::cast<EnumDecl>(D)->getLocalFunction() != nullptr;
+    });
+    if (Local)
+      Text += " [" + getTypeSymbol(T) + "]";
+    return Text;
+  }
+
+  void describeAlias(const AliasDecl *A, std::string &Text,
+                     std::vector<unsigned> &Edges, unsigned Indent) {
+    appendHead(A, A->getAccess(), Text, Indent);
+    Text += "using " + A->getName().str() + " = " + typeText(A->getType()) +
+            "\n";
+    addType(A->getType(), Edges);
+  }
+
+  void describeEnum(const EnumDecl *E, std::string &Text, unsigned Indent) {
+    if (E->getLocalFunction())
+      Text.append(Indent, ' ');
+    else
+      appendHead(E, E->getAccess(), Text, Indent);
+    Text += "enum class " + E->getQualifiedName() + " : " +
+            toString(E->getUnderlyingType()) + " {";
+    for (const EnumeratorDecl *Value : E->getEnumerators())
+      Text += (Value == E->getEnumerators().front() ? " " : ", ") +
+              Value->getName().str() + " = " +
+              std::to_string(Value->getValue());
+    Text += " }\n";
+  }
+
+  /// A constant's value as the program's data has it (ConstValue).
+  void appendValue(const ConstValue *V, std::string &Text,
+                   std::vector<unsigned> &Edges) {
+    auto Path = [&] {
+      for (uint32_t Step : V->Path)
+        Text += "." + std::to_string(Step);
+      if (V->Int64)
+        Text += "+end";
+    };
+    switch (V->TheKind) {
+    case ConstValue::Zero:
+      Text += "zero";
+      return;
+    case ConstValue::Int:
+      Text += std::to_string(V->Int64);
+      return;
+    case ConstValue::Float:
+      Text += "float " + V->Digits.str();
+      return;
+    case ConstValue::String: {
+      llvm::raw_string_ostream OS(Text);
+      OS << '"';
+      llvm::printEscapedString(V->Digits, OS);
+      OS << "\"+" << V->Int64;
+      return;
+    }
+    case ConstValue::Aggregate:
+    case ConstValue::Union:
+      if (V->TheKind == ConstValue::Union)
+        Text += "member " + std::to_string(V->Int64) + " ";
+      Text += '{';
+      for (size_t I = 0; I != V->Members.size(); ++I) {
+        if (I)
+          Text += ", ";
+        appendValue(V->Members[I], Text, Edges);
+      }
+      Text += '}';
+      return;
+    case ConstValue::Function:
+      Text += "&" + getSymbolName(V->Fn);
+      // A lambda's operator() is made where the constant is.
+      if (const RecordDecl *Closure = V->Fn->getParent();
+          Closure && Closure->isClosure())
+        Edges.push_back(localNode(Closure));
+      return;
+    case ConstValue::Address:
+      Text += "&" + (V->Var ? getSymbolName(V->Var) +
+                                  (V->Temporary ? ".temporary" : "")
+                            : getSymbolName(*V->Static));
+      Path();
+      return;
+    case ConstValue::Object:
+      Text += "&(";
+      appendValue(V->Members[0], Text, Edges);
+      Text += ')';
+      Path();
+      return;
+    }
+  }
+
+  void describeVar(const VarDecl *V, std::string &Text,
+                   std::vector<unsigned> &Edges, unsigned Indent) {
+    appendHead(V, V->getAccess(), Text, Indent);
+    if (Indent)
+      Text += "static ";
+    if (V->isConstexpr())
+      Text += "constexpr ";
+    if (V->isConstinit())
+      Text += "constinit ";
+    Text += typeText(V->getType()) + " " + V->getName().str();
+    addType(V->getType(), Edges);
+    if (const ConstValue *Value = V->getValue()) {
+      Text += " = ";
+      appendValue(Value, Text, Edges);
+    }
+    // A reference bound to a temporary: the temporary's value.
+    if (const ConstValue *Value = V->getTemporaryValue()) {
+      Text += ", temporary " + typeText(V->getTemporaryType()) + " = ";
+      addType(V->getTemporaryType(), Edges);
+      appendValue(Value, Text, Edges);
+    }
+    Text += '\n';
+    // What working the value out looked up: a lambda in it calls what its
+    // body names.
+    addUses(V, Edges);
+  }
+
+  /// A function's declaration as a caller sees it: no parameter names,
+  /// no body, and for a deduced return type the type it came to.
+  void describeFunction(const FunctionDecl *F, std::string &Text,
+                        std::vector<unsigned> &Edges, unsigned Indent) {
+    const FunctionDecl *Canon = F->getCanonical();
+    if (F->isFriend()) {
+      Text.append(Indent, ' ');
+      Text += Canon->isExported() ? "export friend " : "module friend ";
+    } else {
+      appendHead(Canon, F->getAccess(), Text, Indent);
+    }
+    if (F->isImplicit())
+      Text += "compiler-made ";
+    if (F->isExternC())
+      Text += "extern \"C\" ";
+    if (F->isStatic())
+      Text += "static ";
+    if (F->isVirtual())
+      Text += "virtual ";
+    // Kern's spelling: a constructor or conversion function converts
+    // only when written 'implicit'.
+    if (F->isConverting())
+      Text += "implicit ";
+    if (F->isImmediate() || Canon->isImmediate())
+      Text += "consteval ";
+    else if (F->isConstexpr() || Canon->isConstexpr())
+      Text += "constexpr ";
+    if (F->isNodiscard())
+      Text += "[[nodiscard]] ";
+    if (F->isNoreturn())
+      Text += "[[noreturn]] ";
+    if (!F->isConstructor() && !F->isDestructor()) {
+      if (F->isReturnDeduced())
+        Text += "auto(" + typeText(F->getReturnType()) + ") ";
+      else
+        Text += typeText(F->getReturnType()) + " ";
+    }
+    if (F->isDestructor() && !F->getName().starts_with("~"))
+      Text += '~';
+    Text += F->getName();
+    Text += '(';
+    for (const ParamDecl *P : F->getParams()) {
+      if (P != F->getParams().front())
+        Text += ", ";
+      Text += typeText(P->getType());
+      if (const Expr *Default = P->getDefaultArg()) {
+        Text += " = ";
+        appendTokens(Default->getRange(), Text);
+      }
+    }
+    if (F->isVariadic())
+      Text += F->getParams().empty() ? "..." : ", ...";
+    Text += ')';
+    if (F->isConst())
+      Text += " const";
+    if (F->getRefQualifier() == FunctionDecl::RefQualifier::LValue)
+      Text += " &";
+    else if (F->getRefQualifier() == FunctionDecl::RefQualifier::RValue)
+      Text += " &&";
+    if (const Expr *Requires = F->getRequiresClause()) {
+      Text += " requires ";
+      appendTokens(Requires->getRange(), Text);
+    }
+    if (F->isFinal())
+      Text += " final";
+    if (F->isPure())
+      Text += " = 0";
+    if (F->isDeleted())
+      Text += " = delete";
+    else if (F->isDefaulted())
+      Text += " = default";
+    if (F->isVirtual())
+      Text += " [vtable " + std::to_string(F->getVTableIndex()) + "]";
+    Text += '\n';
+    addSignatureEdges(F, Edges);
+  }
+
+  /// A class: its bases and members in order, which is its layout; the
+  /// signatures of its member functions; its virtual function table; what
+  /// the compiler worked out about copying and destroying it; and the
+  /// classes, enums and aliases declared inside it.
+  void describeRecord(const RecordDecl *R, std::string &Text,
+                      std::vector<unsigned> &Edges, unsigned Indent) {
+    std::string In(Indent + 2, ' ');
+    if (R->isClosure())
+      Text.append(Indent, ' ');
+    else
+      appendHead(R, R->getAccess(), Text, Indent);
+    Text += std::string(R->isClosure() ? "lambda" : R->getTagName()) + " " +
+            R->getQualifiedName();
+    if (R->isFinal())
+      Text += " final";
+    Text += '\n';
+    if (!Indent)
+      addRecordEdges(R, Edges);
+
+    for (const FieldDecl *Field : R->getFields()) {
+      Text += In + getSpelling(Field->getAccess()) + " ";
+      if (Field->isBase()) {
+        Text += Field->isVirtualBase() ? "virtual base " : "base ";
+        Text += typeText(Field->getType()) + "\n";
+        continue;
+      }
+      if (Field->isMutable())
+        Text += "mutable ";
+      if (Field->isNoUniqueAddress())
+        Text += "[[no_unique_address]] ";
+      Text += typeText(Field->getType()) + " " + Field->getName().str();
+      if (Field->isArray())
+        Text += "[" + std::to_string(Field->getCount()) + "]";
+      if (const Expr *Init = Field->getDefaultInit()) {
+        Text += " = ";
+        appendTokens(Init->getRange(), Text);
+      }
+      Text += '\n';
+    }
+    llvm::SmallVector<const FunctionDecl *, 16> Members;
+    members(R, Members);
+    for (const FunctionDecl *F : Members)
+      describeFunction(F, Text, Edges, Indent + 2);
+    for (const TemplateDecl *T : R->getConstructorTemplates())
+      describeTemplate(T, Text, Indent + 2);
+    for (const TemplateDecl *T : R->getMemberTemplates())
+      describeTemplate(T, Text, Indent + 2);
+    for (const TemplateDecl *T : R->getFriendFunctionTemplates())
+      describeTemplate(T, Text, Indent + 2);
+    for (const VarDecl *V : R->getStaticVars())
+      describeVar(V, Text, Edges, Indent + 2);
+    for (const UsingMember *U : R->getUsings())
+      Text += In + getSpelling(U->Access) + " using " +
+              (U->Class ? U->Class->getQualifiedName() : std::string("?")) +
+              "::" + U->Name.str() + "\n";
+    for (const RecordDecl *C : R->getFriendClasses())
+      Text += In + "friend " + C->getQualifiedName() + "\n";
+    for (const TemplateDecl *T : R->getFriendClassTemplates())
+      Text += In + "friend " + T->getModule()->getNamespace().str() +
+              "::" + T->getName().str() + "<>\n";
+    for (const TemplateDecl *T : R->getGrantedFriendTemplates())
+      Text += In + "friend " + T->getModule()->getNamespace().str() +
+              "::" + T->getName().str() + "<>()\n";
+    for (const FunctionDecl *F : R->getFriendFunctions())
+      Text += In + "friend " + getSymbolName(F) + "\n";
+    if (R->isPolymorphic()) {
+      Text += In + "vtable";
+      for (const FunctionDecl *F : R->getVTable())
+        Text += " " + getSymbolName(F);
+      Text += '\n';
+    }
+    Text += In + "special";
+    if (R->isDeleted(RecordDecl::SM_CopyCtor))
+      Text += " no-copy";
+    if (R->isDeleted(RecordDecl::SM_MoveCtor))
+      Text += " no-move";
+    if (R->isDeleted(RecordDecl::SM_CopyAssign))
+      Text += " no-copy-assign";
+    if (R->isDeleted(RecordDecl::SM_MoveAssign))
+      Text += " no-move-assign";
+    if (R->isTriviallyCopyable())
+      Text += " trivially-copyable";
+    if (R->hasTrivialCopy())
+      Text += " trivial-copy";
+    if (R->needsDestruction())
+      Text += " destroyed";
+    if (R->isAbstract())
+      Text += " abstract";
+    Text += '\n';
+    for (const EnumDecl *E : R->getEnums())
+      describeEnum(E, Text, Indent + 2);
+    for (const AliasDecl *A : R->getAliases())
+      describeAlias(A, Text, Edges, Indent + 2);
+    for (const RecordDecl *Nested : R->getNested())
+      describeRecord(Nested, Text, Edges, Indent + 2);
   }
 
   const ModuleDecl &M;
   const Dependencies &Deps;
   ForeignHashFn Foreign;
+  CodeFn Code;
+  /// For appendTokens: the text was lexed before, without errors.
+  llvm::SourceMgr LexSources;
+  DiagnosticEngine LexDiags{LexSources, llvm::nulls()};
   std::vector<Node> Nodes;
   llvm::StringMap<unsigned> Index;
 };
@@ -516,6 +760,6 @@ private:
 } // namespace
 
 Interface kern::getInterface(const ModuleDecl &M, const Dependencies &Deps,
-                             ForeignHashFn Foreign) {
-  return InterfaceWriter(M, Deps, Foreign).run();
+                             ForeignHashFn Foreign, CodeFn Code) {
+  return InterfaceWriter(M, Deps, Foreign, Code).run();
 }

@@ -1,0 +1,10 @@
+import std;
+import lib;
+
+constexpr int32_t K = lib::seven();
+
+int32_t main() {
+    lib::Shape s;
+    std::println("{} {} {} {}", s.s.w, lib::twice(3), K, lib::add(1, 2));
+    return 0;
+}

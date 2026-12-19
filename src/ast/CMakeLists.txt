@@ -6,5 +6,5 @@ add_library(kernAST
   Interface.cpp
   Mangle.cpp
   Type.cpp)
-target_link_libraries(kernAST PUBLIC kernBasic)
+target_link_libraries(kernAST PUBLIC kernBasic kernLex)
 kern_link_llvm(kernAST support)

@@ -98,10 +98,13 @@
 // RUN: FileCheck %s --check-prefix=KNI --input-file %t/cache/O0/mid.kni
 // KNI:      module mid
 // KNI-NEXT: [Box] {{[0-9a-f]+}}
-// KNI-NEXT: export struct Box { base::Vec v; int32_t tag = 0; };
+// KNI-NEXT: export struct mid::Box
+// KNI-NEXT:   public base::Vec v
+// KNI-NEXT:   public int32_t tag = 0
+// KNI-NEXT:   special trivially-copyable trivial-copy
 // KNI-NEXT:   needs: base::Vec
 // KNI-NEXT: [weight] {{[0-9a-f]+}}
-// KNI-NEXT: export int32_t weight(const Box& b)
+// KNI-NEXT: export int32_t weight(const mid::Box&)
 // KNI-NEXT:   needs: base::Vec, Box
 
 // What the root module was compiled against.

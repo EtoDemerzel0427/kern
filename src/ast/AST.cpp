@@ -552,41 +552,51 @@ const kern::ModuleDecl *kern::FunctionDecl::getOwningModule() const {
   return Parent ? Parent->getNamingModule() : getModule();
 }
 
-bool kern::forEachUserTypeIn(
-    QualType T,
-    llvm::function_ref<bool(const ModuleDecl *, llvm::StringRef)> Visit) {
+bool kern::forEachTypeDeclIn(QualType T,
+                             llvm::function_ref<bool(const Decl *)> Visit) {
   while (!T.isNull() && (T->isPointer() || T->isReference()))
     T = T->isPointer() ? T->getPointee() : T->getReferent();
   if (T.isNull())
     return false;
   if (const auto *F = llvm::dyn_cast<FunctionType>(T.getType())) {
-    if (forEachUserTypeIn(F->getReturnType(), Visit))
+    if (forEachTypeDeclIn(F->getReturnType(), Visit))
       return true;
     for (QualType P : F->getParams())
-      if (forEachUserTypeIn(P, Visit))
+      if (forEachTypeDeclIn(P, Visit))
         return true;
     return false;
   }
   if (T->isEnum()) {
-    // One declared inside a class is named through the class.
     if (const RecordDecl *Parent = T->getEnumDecl()->getParentClass())
-      return forEachUserTypeIn(Parent->getType(), Visit);
-    return Visit(T->getEnumDecl()->getModule(), T->getEnumDecl()->getName());
+      return forEachTypeDeclIn(Parent->getType(), Visit);
+    return Visit(T->getEnumDecl());
   }
   if (!T->isRecord())
     return false;
   const RecordDecl *Class = T->getRecordDecl();
-  // One declared inside a class is named through the class.
   if (const RecordDecl *Parent = Class->getParentClass())
-    return forEachUserTypeIn(Parent->getType(), Visit);
-  if (Visit(Class->getNamingModule(), Class->getTemplate()
-                                          ? Class->getTemplate()->getName()
-                                          : Class->getName()))
+    return forEachTypeDeclIn(Parent->getType(), Visit);
+  if (Visit(Class))
     return true;
   for (const TemplateArg &Arg : Class->getTemplateArgs())
-    if (forEachUserTypeIn(Arg.Ty, Visit))
+    if (forEachTypeDeclIn(Arg.Ty, Visit))
       return true;
   return false;
+}
+
+bool kern::forEachUserTypeIn(
+    QualType T,
+    llvm::function_ref<bool(const ModuleDecl *, llvm::StringRef)> Visit) {
+  // One declared inside a class is named through the class; a class made
+  // from a template, after the template.
+  return forEachTypeDeclIn(T, [&](const Decl *D) {
+    if (const auto *E = llvm::dyn_cast<EnumDecl>(D))
+      return Visit(E->getModule(), E->getName());
+    const auto *Class = llvm::cast<RecordDecl>(D);
+    return Visit(Class->getNamingModule(), Class->getTemplate()
+                                               ? Class->getTemplate()->getName()
+                                               : Class->getName());
+  });
 }
 
 const kern::ModuleDecl *kern::RecordDecl::getNamingModule() const {
