@@ -74,6 +74,17 @@
   - **和计划不同的两处。** BodyInfo 没有记转换的种类：Lower 的 `emitConversion` 只是按类型挑机器指令（同一个表示、类指针换基类、数值转换），这本来就是它该做的事；Sema 定下的东西（转换后的类型、`BoundBase`、`UserConversion`）原来就记着，不需要再推。`literalHint` 不看构造函数模板也不是不一致：Kern 的整数字面量从参数取类型（§5.2），模板什么类型都接，给不出类型；让它看模板会让 `optional<uint8_t> f() { return 200; }` 失败。
 
 **B4. 模板按写法比较。** 现状：偏序比较打印出来的文本，还要手工删掉 `"const "`（`SemaTemplate.cpp` 的 `textOf`），别名和它代表的类型因此不相等；`sameConstraint` 比较约束的源码文本，用于重复声明的匹配，而排序又用结构化的 `subsumes`，参数改名、多一对括号时两者结论不同。做法：模板参数按（深度、序号）引用，结构化比较。
+  **已完成（2026-12-19）。**
+  - 模板里写的类型先变成 `Shape`（`src/sema/TemplateShape.cpp`）：模板参数是它的位置；名字是它在写的地方指的声明；别名和别名模板换成它代表的类型，在别名自己的模块里展开；值实参里的表达式是它的记号，参数换成位置。`Shape` 是驻留的，说的一样就是同一个对象，比较是指针比较。偏序（`ShapeMatcher`，原来的 `ReprMatcher`）、"是不是同一个模板"（`haveSameSignature`、`isSameFunctionTemplate`）、偏特化、`sameConstraint`、`subsumes` 的参数映射都用它。`textOf`、手工删 `"const "`、`AliasExpandFn` 一路传参都删掉了；`expandAliasRepr` 只剩模板实参推导在用。
+  - `sameConstraint` 和 `subsumes` 的结论一致了：约束按 `&&`、`||` 的结构比，条件按记号比，参数按位置，外面的括号不算。
+  - **行为有变化**，都和 gcc 一样，除括号一条外也和 clang 一样（`test/sema/template-sameness.kn`、`test/codegen/run-template-ordering-aliases.kn`）：
+    - 参数改了名的约束（`Small<T>` 和 `Small<U>`）、一边写别名一边写原名（`f(T, I)` 和 `f(T, int32_t)`，`f(Ptr<T>)` 和 `f(U*)`）、值实参改了名（`buf<N + 1>` 和 `buf<M + 1>`）、成员模板同样：原来当成两个模板，调用时报二义；现在是重复定义。
+    - 约束只差括号或空白（`requires (Small<T>)` 和 `requires Small<T>`）：现在是重复定义，和 gcc 一样；clang 当成两个模板。
+    - `template<typename T, typename U>` 的 `f(T, U)` 和 `f(U, T)`：原来被当成重复定义（匹配时允许参数交换着对应），现在是两个模板。这是旧 bug，旧编译器同样报错。
+    - 偏序里非模板的别名等于它代表的类型：`w(vector<T>, vector<int32_t>)` 和 `w(T, VI)` 原来报二义，现在选前者。
+    - 名字按声明比较，不再按拼写：两个模块里同名的类不再相等。约束的子句各自在自己的模块里拆，`compareConstraints` 不再要求两个模板在同一模块（目前碰不到：不同模块的模板进不了同一个重载集）。
+  - 除了新加的测试，全部测试的 LLVM IR 和诊断与整理前逐字节相同；编译时间不变（负载下测的，差别在 ±3% 以内）。
+  - **和计划不同的一处。** 参数只记位置，不记深度：成员模板只在实例化后的类里比较，外层类的参数那时已经换成了实参，所以深度总是 0。另外，偏特化"写了两次"仍然用双向匹配判断（两个偏特化接受同样的实参列表），不是逐位置相等，这和原来一样。
 
 **B5. 解析器里还有一个解析器。** 现状：`collectTypeNames`（136 行）和 `collectTemplateNames`（100 行）按 token 扫一遍，自己跟踪花括号作用域、拼 `Outer::Inner`、从基类继承成员类型名；解析器还跟踪局部变量遮蔽、写死标准库的名字（`isBuiltinStdName`）。代价：每种新的声明写法都要教两份，不一致时是解析错，不是诊断。做法：先做一遍只读声明、跳过函数体的骨架解析，从那棵树上得到类型名和模板名。
 

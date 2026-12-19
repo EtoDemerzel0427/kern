@@ -4,6 +4,7 @@
 #include "ast/Dependencies.h"
 #include "ast/BodyInfo.h"
 #include "sema/CodeContext.h"
+#include "sema/TemplateShape.h"
 #include <optional>
 #include <functional>
 #include "ast/Decl.h"
@@ -40,24 +41,6 @@ class DiagnosticEngine;
 ///   Sema.cpp      declarations, statements, scopes, type resolution
 ///   SemaExpr.cpp  expressions and conversions
 ///   Literals.cpp  values of integer, character and string literals
-/// What a type written in a template stands for if it names an alias
-/// template (Sema::expandAliasRepr); null if it does not.
-using AliasExpandFn = llvm::function_ref<const TypeRepr *(
-    const NamedTypeRepr *, const TemplateDecl *)>;
-/// Which of two function templates is more specialized: negative if A,
-/// positive if B, zero if neither. A is more specialized if whatever
-/// fits its parameters also fits B's, and not the other way around.
-/// Alias templates are compared as what they stand for, with Expand.
-int compareSpecialization(const TemplateDecl *A, const TemplateDecl *B,
-                          AliasExpandFn Expand = {});
-/// The same for two partial specializations of one class template (spec
-/// §8.3), by their arguments as written.
-int comparePartialSpecialization(const TemplateDecl *A, const TemplateDecl *B,
-                                 AliasExpandFn Expand = {});
-/// Whether every list of arguments A is for is one B is for.
-bool isPartialAtLeastAsSpecialized(const TemplateDecl *A,
-                                   const TemplateDecl *B,
-                                   AliasExpandFn Expand = {});
 
 class Sema : private CodeContext {
 public:
@@ -1228,16 +1211,6 @@ private:
   /// parameters of the alias, so that T can be deduced through it. Null
   /// if Written does not name an alias template. Where is the template
   /// whose parameter it is.
-  /// expandAliasRepr, for comparing templates (compareSpecialization).
-  /// A member, so that the function_ref to it stays valid.
-  struct AliasExpandCall {
-    Sema *S;
-    const TypeRepr *operator()(const NamedTypeRepr *N,
-                               const TemplateDecl *T) const {
-      return S->expandAliasRepr(N, T);
-    }
-  } AliasExpand{this};
-  AliasExpandFn aliasExpander() { return AliasExpand; }
   const TypeRepr *expandAliasRepr(const NamedTypeRepr *Written,
                                   const TemplateDecl *Where);
   /// Whether Written, as a type in template Where, names a class template.
@@ -1284,9 +1257,12 @@ private:
   /// makes sure that is settled. False, after an error, if it is being
   /// settled right now, so that the answer would depend on itself.
   bool settleSpecialMembers(const RecordDecl *R, const Expr *E);
-  /// Whether two requires-clauses, either of which may be missing, are
-  /// written the same way.
-  static bool sameConstraint(const Expr *A, const Expr *B);
+  /// Whether two requires-clauses, either of which may be missing, say
+  /// the same (ShapeBuilder::sameConstraint): those of two templates,
+  /// whatever their parameters are called, or of two member functions of
+  /// one class.
+  bool sameConstraint(const TemplateDecl *A, const TemplateDecl *B);
+  bool sameConstraint(const Expr *A, const Expr *B);
   /// Which of two function templates that take the same arguments
   /// requires more (spec §8.7): negative if A does, positive if B does,
   /// zero if neither requires everything the other one does and more.
@@ -1295,7 +1271,23 @@ private:
   int compareConstraints(const FunctionDecl *A, const FunctionDecl *B);
   /// Whether two function templates have the same template parameters
   /// and the same function parameters, whatever they are called.
-  static bool haveSameSignature(const TemplateDecl *A, const TemplateDecl *B);
+  bool haveSameSignature(const TemplateDecl *A, const TemplateDecl *B);
+  /// Which of two function templates is more specialized (spec §8.6):
+  /// negative if A, positive if B, zero if neither. A is more specialized
+  /// if whatever fits its parameters also fits B's, and not the other way
+  /// around.
+  int compareSpecialization(const TemplateDecl *A, const TemplateDecl *B);
+  /// The same for two partial specializations of one class template (spec
+  /// §8.3), by their arguments.
+  int comparePartialSpecialization(const TemplateDecl *A,
+                                   const TemplateDecl *B);
+  /// Whether every list of arguments A is for is one B is for.
+  bool isPartialAtLeastAsSpecialized(const TemplateDecl *A,
+                                     const TemplateDecl *B);
+  /// Whether every list of arguments A's parameters accept is also
+  /// accepted by B's, references and const left out, as they are when a
+  /// call is matched.
+  bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B);
   /// Whether two function templates are one: the same parameters, whatever
   /// they are called, the same function type and the same requirements.
   bool isSameFunctionTemplate(const TemplateDecl *A, const TemplateDecl *B);
@@ -1429,6 +1421,17 @@ private:
 
   ASTContext &Ctx;
   DiagnosticEngine &Diags;
+  /// Types and values written in templates, in the form they are compared
+  /// in (TemplateShape.h).
+  ShapeBuilder Shapes{Diags, [this](const NamedTypeRepr *N,
+                                    const ModuleDecl *Mod,
+                                    TranslationUnit *File) {
+                        return findWritten(N, Mod, File);
+                      }};
+  /// What the name of a type written in Mod and File refers to there;
+  /// quietly null if nothing.
+  const Decl *findWritten(const NamedTypeRepr *N, const ModuleDecl *Mod,
+                          TranslationUnit *File);
   /// The record all function bodies are checked into, one after another,
   /// unless they are kept.
   BodyInfo ScratchBody;

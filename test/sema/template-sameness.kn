@@ -1,0 +1,57 @@
+// Two declarations are one template when they say the same, however they
+// are written (spec §8.6, §8.7): the parameters by position, an alias as what
+// it stands for, a requires-clause by its conditions and how they are joined.
+// Those that are not the same are in codegen/run-template-ordering-aliases.kn.
+// gcc gives the same errors; clang does not count parentheses around a
+// condition as the same ('b' and 'c').
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+import std;
+
+template <typename T> concept Small = sizeof(T) <= 4;
+using I = int32_t;
+template <typename T> using Ptr = T*;
+template <typename... Ts> struct list {};
+template <typename... Ts> using L = list<int32_t, Ts...>;
+template <size_t N> struct buf {};
+
+template <typename T> requires Small<T> void a(T) {}
+template <typename U> requires Small<U> void a(U) {}
+// CHECK-DAG: :[[@LINE-1]]:46: error: redefinition of 'a': there is already a template of this name with the same parameters
+
+template <typename T> requires (Small<T>) void b(T) {}
+template <typename T> requires Small<T> void b(T) {}
+// CHECK-DAG: :[[@LINE-1]]:46: error: redefinition of 'b'
+
+template <typename T> requires Small<T> && (sizeof(T) > 1) void c(T) {}
+template <typename U> requires (Small<U>&&(sizeof(U)>1)) void c(U) {}
+// CHECK-DAG: :[[@LINE-1]]:63: error: redefinition of 'c'
+
+template <typename T> void d(T, I) {}
+template <typename T> void d(T, int32_t) {}
+// CHECK-DAG: :[[@LINE-1]]:28: error: redefinition of 'd'
+
+template <typename T> void e(Ptr<T>) {}
+template <typename U> void e(U*) {}
+// CHECK-DAG: :[[@LINE-1]]:28: error: redefinition of 'e'
+
+template <typename... Ts> void f(L<Ts...>) {}
+template <typename... Us> void f(list<int32_t, Us...>) {}
+// CHECK-DAG: :[[@LINE-1]]:32: error: redefinition of 'f'
+
+template <size_t N> void g(buf<N + 1>) {}
+template <size_t M> void g(buf<M + 1>) {}
+// CHECK-DAG: :[[@LINE-1]]:26: error: redefinition of 'g'
+
+template <typename T> struct P {};
+template <typename T> struct P<Ptr<T>> {};
+template <typename U> struct P<U*> {};
+// CHECK-DAG: :[[@LINE-1]]:30: error: 'P<U*>' is partially specialized twice
+
+struct S {
+    template <typename T> requires Small<T> void m(T) {}
+    template <typename U> requires Small<U> void m(U) {}
+    // CHECK-DAG: :[[@LINE-1]]:50: error: redefinition of 'm': 'S' already has a member template of this name with the same parameters
+};
+
+int32_t main() { return 0; }

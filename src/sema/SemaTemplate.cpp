@@ -1031,9 +1031,9 @@ bool Sema::choosePartialSpecialization(const TemplateDecl *T,
   // are for as well. Of two that are for the same arguments, the one
   // whose constraint says more.
   auto Better = [&](const TemplateDecl *A, const TemplateDecl *B) {
-    int C = comparePartialSpecialization(A, B, aliasExpander());
-    if (C == 0 && isPartialAtLeastAsSpecialized(A, B, aliasExpander()) &&
-        isPartialAtLeastAsSpecialized(B, A, aliasExpander()))
+    int C = comparePartialSpecialization(A, B);
+    if (C == 0 && isPartialAtLeastAsSpecialized(A, B) &&
+        isPartialAtLeastAsSpecialized(B, A))
       C = compareConstraints(A, B);
     return C < 0;
   };
@@ -1276,9 +1276,9 @@ void Sema::declarePartialSpecialization(TemplateDecl *PS) {
 
   // Two for the same arguments, with the same constraint.
   for (const TemplateDecl *Other : Ctx.getPartialSpecializations(T)) {
-    if (!isPartialAtLeastAsSpecialized(PS, Other, aliasExpander()) ||
-        !isPartialAtLeastAsSpecialized(Other, PS, aliasExpander()) ||
-        !sameConstraint(PS->getRequiresClause(), Other->getRequiresClause()))
+    if (!isPartialAtLeastAsSpecialized(PS, Other) ||
+        !isPartialAtLeastAsSpecialized(Other, PS) ||
+        !sameConstraint(PS, Other))
       continue;
     error(PS->getNameLoc(), "'" + Written + "' is partially specialized twice",
           NameRange);
@@ -3135,158 +3135,89 @@ bool Sema::chooseCallCandidates(llvm::ArrayRef<TemplateDecl *> Templates,
 // Which of two function templates is more specialized (spec §8.6)
 //===----------------------------------------------------------------------===//
 
-static std::string sourceText(llvm::SMRange Range);
-
 namespace {
-
-std::string textOf(const TypeRepr *T, bool WithConst) {
-  std::string Text;
-  llvm::raw_string_ostream OS(Text);
-  printTypeRepr(T, OS);
-  if (T->isConst() && !WithConst) {
-    // "const X" in front, or " const" after a pointer.
-    if (isa<PointerTypeRepr>(T))
-      Text.resize(Text.size() - 6);
-    else
-      Text.erase(0, 6);
-  }
-  return Text;
-}
 
 /// Matches the types written in one template, P, against those written in
 /// another, A: finds what the parameters of P would have to stand for so
 /// that P's type becomes A's. The parameters of A stand for themselves,
 /// as types nothing else is known about.
 ///
-/// The comparison is of what is written. Two spellings of one type, such
-/// as an alias and what it stands for, do not match; the templates are
-/// then not ordered, and a call that fits both is reported as ambiguous.
-class ReprMatcher {
+/// Both are compared as what they say (TemplateShape.h): an alias is what
+/// it stands for, a parameter its position. A value other than a
+/// parameter on its own is compared by its tokens.
+class ShapeMatcher {
 public:
-  ReprMatcher(const TemplateDecl *P, const TemplateDecl *A,
-              AliasExpandFn Expand)
-      : P(P), A(A), Expand(Expand), Bound(P->getParams().size()) {}
+  ShapeMatcher(ShapeBuilder &Shapes, const TemplateDecl *P)
+      : Shapes(Shapes), Bound(P->getParams().size()) {}
 
-  bool match(const TypeRepr *Pr, const TypeRepr *Ar, bool IgnoreConst) {
-    // "index_sequence<I, Is...>" is "integer_sequence<size_t, I, Is...>".
-    if (Expand) {
-      auto Expanded = [&](const TypeRepr *R, const TemplateDecl *Where) {
-        const auto *N = dyn_cast<NamedTypeRepr>(R);
-        return N && N->hasTemplateArgs() && !N->isConst() ? Expand(N, Where)
-                                                          : nullptr;
-      };
-      if (const TypeRepr *E = Expanded(Pr, P))
-        return match(E, Ar, IgnoreConst);
-      if (const TypeRepr *E = Expanded(Ar, A))
-        return match(Pr, E, IgnoreConst);
+  bool match(const Shape *Pr, const Shape *Ar, bool IgnoreConst) {
+    bool PConst = !IgnoreConst && Pr->Const;
+    bool AConst = !IgnoreConst && Ar->Const;
+    if (Pr->K == Shape::Param) {
+      if (Pr->Flag)
+        return Ar->isValue() && bind(Pr->Index, Ar);
+      // "const T" against "const X" gives T = X; against a type that is
+      // not const it gives nothing.
+      if (Ar->isValue() || (PConst && !AConst))
+        return false;
+      return bind(Pr->Index,
+                  AConst && !PConst ? Ar : Shapes.withConst(Ar, false));
     }
-    bool PConst = !IgnoreConst && Pr->isConst();
-    bool AConst = !IgnoreConst && Ar->isConst();
-    if (const auto *Value = dyn_cast<ValueTypeRepr>(Pr)) {
-      // "N" on its own is a parameter; any other expression is compared
-      // as it is written.
-      const auto *Ref = dyn_cast<DeclRefExpr>(Value->getValue());
-      int I = Ref && Ref->getQualifier().empty() && !Ref->hasTemplateArgs()
-                  ? find(P, Ref->getName())
-                  : -1;
-      if (I >= 0 && P->getParams()[I].ValueType)
-        return isa<ValueTypeRepr>(Ar) && bind(I, textOf(Ar, true));
-      return textOf(Pr, true) == textOf(Ar, true);
-    }
-    if (const auto *Index = dyn_cast<PackIndexTypeRepr>(Pr)) {
+    if (Pr->K != Ar->K || PConst != AConst || Pr->Flag != Ar->Flag)
+      return false;
+    switch (Pr->K) {
+    case Shape::Builtin:
+      return Pr->Index == Ar->Index;
+    case Shape::Value:
+    case Shape::Decltype:
+      return Pr->Text == Ar->Text;
+    case Shape::Pointer:
+    case Shape::Reference:
+      return match(Pr->Kids[0], Ar->Kids[0], false);
+    case Shape::Function:
+      return match(Pr->Kids[0], Ar->Kids[0], false) &&
+             matchList(llvm::ArrayRef(Pr->Kids).drop_front(),
+                       llvm::ArrayRef(Ar->Kids).drop_front());
+    case Shape::PackIndex:
       // "Ts...[I]" against "Us...[J]": the pack as a parameter of its own,
       // and the index as a value is.
-      const auto *Other = dyn_cast<PackIndexTypeRepr>(Ar);
-      if (!Other || PConst != AConst)
-        return false;
-      int Pack = find(P, Index->getName());
-      if (Pack < 0 ? Index->getName() != Other->getName()
-                   : !bind(unsigned(Pack), Other->getName().str()))
-        return false;
-      const auto *Ref = dyn_cast<DeclRefExpr>(Index->getIndex());
-      int I = Ref && Ref->getQualifier().empty() && !Ref->hasTemplateArgs()
-                  ? find(P, Ref->getName())
-                  : -1;
-      std::string AIndex = sourceText(Other->getIndex()->getRange());
-      if (I >= 0 && P->getParams()[I].ValueType)
-        return bind(unsigned(I), AIndex);
-      return sourceText(Index->getIndex()->getRange()) == AIndex;
-    }
-    if (isa<DecltypeTypeRepr>(Pr))
-      // Compared as it is written, as a value is.
-      return isa<DecltypeTypeRepr>(Ar) && PConst == AConst &&
-             textOf(Pr, true) == textOf(Ar, true);
-    if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(Pr)) {
-      const auto *Other = dyn_cast<ReferenceTypeRepr>(Ar);
-      return Other && Ref->isRValue() == Other->isRValue() &&
-             match(Ref->getReferent(), Other->getReferent(), false);
-    }
-    if (const auto *Fn = dyn_cast<FunctionTypeRepr>(Pr)) {
-      const auto *Other = dyn_cast<FunctionTypeRepr>(Ar);
-      return Other && Fn->isVariadic() == Other->isVariadic() &&
-             match(Fn->getReturnType(), Other->getReturnType(), false) &&
-             matchList(Fn->getParams(), Other->getParams());
-    }
-    if (const auto *Ptr = dyn_cast<PointerTypeRepr>(Pr)) {
-      const auto *Other = dyn_cast<PointerTypeRepr>(Ar);
-      return Other && PConst == AConst &&
-             match(Ptr->getPointee(), Other->getPointee(), false);
-    }
-    if (const auto *Named = dyn_cast<NamedTypeRepr>(Pr)) {
-      if (Named->getQualifier().empty() && !Named->hasTemplateArgs()) {
-        int I = find(P, Named->getName());
-        if (I >= 0 && !P->getParams()[I].ValueType) {
-          // "const T" against "const X" gives T = X; against a type that
-          // is not const it gives nothing.
-          if (isa<ValueTypeRepr>(Ar) || (PConst && !AConst))
-            return false;
-          return bind(I, (AConst && !PConst ? "const " : "") +
-                             textOf(Ar, false));
-        }
-      }
-      const auto *Other = dyn_cast<NamedTypeRepr>(Ar);
+      return match(Pr->Kids[0], Ar->Kids[0], false) &&
+             match(Pr->Kids[1], Ar->Kids[1], false);
+    case Shape::Member:
       // "T::Kind" against "U::Kind": the same member of what T and U
       // match as.
-      if (Other && (Named->getOuter() || Other->getOuter()))
-        return Named->getOuter() && Other->getOuter() && PConst == AConst &&
-               Named->getName() == Other->getName() &&
-               match(Named->getOuter(), Other->getOuter(), false);
-      if (!Other || PConst != AConst || Named->getName() != Other->getName() ||
-          Named->getQualifier() != Other->getQualifier() ||
-          Named->hasTemplateArgs() != Other->hasTemplateArgs())
-        return false;
-      // A parameter of A is a type of its own, whatever it is called.
-      if (Other->getQualifier().empty() && !Other->hasTemplateArgs() &&
-          find(A, Other->getName()) >= 0)
-        return false;
+      return Pr->Text == Ar->Text &&
+             match(Pr->Kids[0], Ar->Kids[0], false) &&
+             matchList(llvm::ArrayRef(Pr->Kids).drop_front(),
+                       llvm::ArrayRef(Ar->Kids).drop_front());
+    case Shape::Named:
+    case Shape::Unresolved:
       // "list<Ts...>" against "list<int32_t, Us...>": the pack takes the
       // rest, as at the top.
-      return matchList(Named->getTemplateArgs(), Other->getTemplateArgs());
+      return Pr->D == Ar->D && Pr->Text == Ar->Text &&
+             matchList(Pr->Kids, Ar->Kids);
+    case Shape::PackExpansion:
+      return Pr == Ar;
+    case Shape::Param:
+      break;
     }
-    return isa<BuiltinTypeRepr>(Ar) && PConst == AConst &&
-           textOf(Pr, false) == textOf(Ar, false);
+    return false;
   }
 
-private:
-  static int find(const TemplateDecl *T, llvm::StringRef Name) {
-    for (size_t I = 0; I != T->getParams().size(); ++I)
-      if (T->getParams()[I].Name == Name)
-        return int(I);
-    return -1;
-  }
-public:
   /// Forgets what parameter I was found to stand for: a pack stands for
   /// something else in each position.
-  void unbind(unsigned I) { Bound[I].clear(); }
+  void unbind(unsigned I) { Bound[I] = nullptr; }
 
   /// Lists of template arguments or of parameter types. The last one of
   /// P may be a pack expansion, which takes the rest of A's, one at a
   /// time; A's own expansion only matches it.
-  bool matchList(llvm::ArrayRef<TypeRepr *> PL, llvm::ArrayRef<TypeRepr *> AL) {
-    auto TailOf = [](llvm::ArrayRef<TypeRepr *> L) {
-      return L.empty() ? nullptr : dyn_cast<PackExpansionTypeRepr>(L.back());
+  bool matchList(llvm::ArrayRef<const Shape *> PL,
+                 llvm::ArrayRef<const Shape *> AL) {
+    auto TailOf = [](llvm::ArrayRef<const Shape *> L) -> const Shape * {
+      return !L.empty() && L.back()->K == Shape::PackExpansion ? L.back()
+                                                               : nullptr;
     };
-    const PackExpansionTypeRepr *PTail = TailOf(PL), *ATail = TailOf(AL);
+    const Shape *PTail = TailOf(PL), *ATail = TailOf(AL);
     size_t PHead = PL.size() - (PTail ? 1 : 0);
     size_t AHead = AL.size() - (ATail ? 1 : 0);
     if (!PTail) {
@@ -3299,57 +3230,48 @@ public:
     }
     // The packs of P that the expansion is of; each element of A stands
     // for one element of each.
-    llvm::SmallVector<unsigned, 2> Packs;
-    for (size_t I = 0; I != P->getParams().size(); ++I)
-      if (P->getParams()[I].IsPack &&
-          llvm::is_contained(PTail->getPacks(), P->getParams()[I].Name))
-        Packs.push_back(I);
-    if (AHead < PHead || Packs.empty())
+    if (AHead < PHead || PTail->Packs.empty())
       return false;
     for (size_t I = 0; I != PHead; ++I)
       if (!match(PL[I], AL[I], false))
         return false;
     auto Unbind = [&] {
-      for (unsigned Pack : Packs)
+      for (unsigned Pack : PTail->Packs)
         unbind(Pack);
     };
     for (size_t I = PHead; I != AHead; ++I) {
       Unbind();
-      if (!match(PTail->getPattern(), AL[I], false))
+      if (!match(PTail->Kids[0], AL[I], false))
         return false;
     }
     if (ATail) {
       Unbind();
-      return match(PTail->getPattern(), ATail->getPattern(), false);
+      return match(PTail->Kids[0], ATail->Kids[0], false);
     }
     return true;
   }
 
 private:
-  bool bind(unsigned I, std::string Text) {
-    if (Bound[I].empty()) {
-      Bound[I] = std::move(Text);
+  bool bind(unsigned I, const Shape *S) {
+    if (!Bound[I]) {
+      Bound[I] = S;
       return true;
     }
-    return Bound[I] == Text;
+    return Bound[I] == S;
   }
 
-  const TemplateDecl *P, *A;
-  AliasExpandFn Expand;
-  std::vector<std::string> Bound;
+  ShapeBuilder &Shapes;
+  std::vector<const Shape *> Bound;
 };
 
-const TypeRepr *withoutReference(const TypeRepr *T) {
-  const auto *Ref = dyn_cast<ReferenceTypeRepr>(T);
-  return Ref ? Ref->getReferent() : T;
+const Shape *withoutReference(const Shape *S) {
+  return S->K == Shape::Reference ? S->Kids[0] : S;
 }
 
-/// Whether every list of arguments that A's parameters accept is also
-/// accepted by B's. Exact: references and const count; otherwise they are
-/// left out of the comparison, as they are when a call is matched.
-bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
-                            bool Exact, AliasExpandFn Expand = {},
-                            bool WithReturnType = false) {
+} // namespace
+
+bool Sema::isAtLeastAsSpecialized(const TemplateDecl *A,
+                                  const TemplateDecl *B) {
   const auto *AF = cast<FunctionDecl>(A->getPattern());
   const auto *BF = cast<FunctionDecl>(B->getPattern());
   llvm::ArrayRef<ParamDecl *> AP = AF->getParams(), BP = BF->getParams();
@@ -3358,15 +3280,20 @@ bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
   // with a pack of its own that starts no later. Without a pack A's
   // lists have one length, which B accepts with as many parameters, or
   // with a pack for those it has not got.
-  // The return types of the same function type, with what the
-  // parameters stand for found.
-  auto SameReturn = [&](ReprMatcher &Matcher) {
-    if (!WithReturnType)
-      return true;
-    const TypeRepr *Pr = BF->getReturnTypeRepr(), *Ar = AF->getReturnTypeRepr();
-    if (!Pr || !Ar)
-      return !Pr && !Ar;
-    return Matcher.match(Pr, Ar, /*IgnoreConst=*/false);
+  // References and const are left out, as they are when a call is
+  // matched.
+  auto Match = [&](ShapeMatcher &Matcher, const ParamDecl *Bp,
+                   const ParamDecl *Ap) {
+    return Matcher.match(withoutReference(Shapes.of(Bp->getTypeRepr(), B)),
+                         withoutReference(Shapes.of(Ap->getTypeRepr(), A)),
+                         /*IgnoreConst=*/true);
+  };
+  // B's pack stands for something else in each place it is matched.
+  auto Unbind = [&](ShapeMatcher &Matcher, const ParamDecl *Pack) {
+    for (size_t K = 0; K != B->getParams().size(); ++K)
+      if (B->getParams()[K].IsPack &&
+          llvm::is_contained(Pack->getPacks(), B->getParams()[K].Name))
+        Matcher.unbind(K);
   };
   auto FirstPack = [](llvm::ArrayRef<ParamDecl *> Ps) {
     return size_t(llvm::find_if(Ps, [](const ParamDecl *P) {
@@ -3375,39 +3302,9 @@ bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
                   Ps.begin());
   };
   size_t AK = FirstPack(AP), BK = FirstPack(BP);
+  ShapeMatcher Matcher(Shapes, B);
   if (AK + 1 < AP.size() || BK + 1 < BP.size()) {
-    // A parameter pack before other parameters.
-    ReprMatcher Matcher(B, A, Expand);
-    auto Match = [&](const ParamDecl *Bp, const ParamDecl *Ap) {
-      const TypeRepr *Pr = Bp->getTypeRepr(), *Ar = Ap->getTypeRepr();
-      if (!Exact) {
-        Pr = withoutReference(Pr);
-        Ar = withoutReference(Ar);
-      }
-      return Matcher.match(Pr, Ar, /*IgnoreConst=*/!Exact);
-    };
-    // B's pack stands for something else in each place it is matched.
-    auto Unbind = [&](const ParamDecl *Pack) {
-      for (size_t K = 0; K != B->getParams().size(); ++K)
-        if (B->getParams()[K].IsPack &&
-            llvm::is_contained(Pack->getPacks(), B->getParams()[K].Name))
-          Matcher.unbind(K);
-    };
-    if (Exact) {
-      // The same parameters: the packs in the same places.
-      if (AP.size() != BP.size())
-        return false;
-      for (size_t I = 0; I != AP.size(); ++I) {
-        if (AP[I]->isPack() != BP[I]->isPack())
-          return false;
-        if (BP[I]->isPack())
-          Unbind(BP[I]);
-        if (!Match(BP[I], AP[I]))
-          return false;
-      }
-      return SameReturn(Matcher);
-    }
-    // For a call: which parameter an argument is for is known up to the
+    // A parameter pack before other parameters. For a call: which parameter an argument is for is known up to the
     // first pack, so the parameters to there are compared, as clang
     // does ([temp.deduct.partial]/3). B's pack takes the rest of A's
     // ones; without a pack B takes as many as A has.
@@ -3417,11 +3314,11 @@ bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
     if (BEndsInPack ? AN < BHead : AN != BN)
       return false;
     for (size_t I = 0; I != BHead; ++I)
-      if (AP[I]->isPack() || !Match(BP[I], AP[I]))
+      if (AP[I]->isPack() || !Match(Matcher, BP[I], AP[I]))
         return false;
     for (size_t I = BHead; I != AN; ++I) {
-      Unbind(BP[BK]);
-      if (!Match(BP[BK], AP[I]))
+      Unbind(Matcher, BP[BK]);
+      if (!Match(Matcher, BP[BK], AP[I]))
         return false;
     }
     // A parameter of B named only after its pack stands for nothing
@@ -3444,54 +3341,42 @@ bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
   if (APack ? !BPack || AFixed < BFixed
             : BPack ? AFixed < BFixed : AFixed != BFixed)
     return false;
-  ReprMatcher Matcher(B, A, Expand);
   for (size_t I = 0; I != AP.size(); ++I) {
     // Position I of B: its own parameter, or one more element of its
     // pack, which stands for a type of its own each time.
     bool InBPack = I >= BFixed;
     if (InBPack)
-      for (size_t K = 0; K != B->getParams().size(); ++K)
-        if (B->getParams()[K].IsPack &&
-            llvm::is_contained(BP.back()->getPacks(), B->getParams()[K].Name))
-          Matcher.unbind(K);
-    const TypeRepr *Pr = BP[InBPack ? BFixed : I]->getTypeRepr(),
-                   *Ar = AP[I]->getTypeRepr();
-    if (!Exact) {
-      Pr = withoutReference(Pr);
-      Ar = withoutReference(Ar);
-    }
-    if (!Matcher.match(Pr, Ar, /*IgnoreConst=*/!Exact))
+      Unbind(Matcher, BP.back());
+    if (!Match(Matcher, BP[InBPack ? BFixed : I], AP[I]))
       return false;
   }
-  // The same function type: the return types too, with what the
-  // parameters stand for found above.
-  return SameReturn(Matcher);
+  return true;
 }
 
-} // namespace
-
-bool kern::isPartialAtLeastAsSpecialized(const TemplateDecl *A,
-                                         const TemplateDecl *B,
-                                         AliasExpandFn Expand) {
+bool Sema::isPartialAtLeastAsSpecialized(const TemplateDecl *A,
+                                         const TemplateDecl *B) {
   // B's arguments, with B's parameters standing for anything, can be
   // made into A's, with A's standing for types nothing is known about.
-  ReprMatcher Matcher(B, A, Expand);
-  return Matcher.matchList(cast<RecordDecl>(B->getPattern())->getSpecArgs(),
-                           cast<RecordDecl>(A->getPattern())->getSpecArgs());
+  auto ShapesOf = [&](const TemplateDecl *T) {
+    llvm::SmallVector<const Shape *, 4> Out;
+    for (const TypeRepr *Arg : cast<RecordDecl>(T->getPattern())->getSpecArgs())
+      Out.push_back(Shapes.of(Arg, T));
+    return Out;
+  };
+  ShapeMatcher Matcher(Shapes, B);
+  return Matcher.matchList(ShapesOf(B), ShapesOf(A));
 }
 
-int kern::comparePartialSpecialization(const TemplateDecl *A,
-                                       const TemplateDecl *B,
-                                       AliasExpandFn Expand) {
-  bool AB = isPartialAtLeastAsSpecialized(A, B, Expand);
-  bool BA = isPartialAtLeastAsSpecialized(B, A, Expand);
+int Sema::comparePartialSpecialization(const TemplateDecl *A,
+                                       const TemplateDecl *B) {
+  bool AB = isPartialAtLeastAsSpecialized(A, B);
+  bool BA = isPartialAtLeastAsSpecialized(B, A);
   return AB == BA ? 0 : AB ? -1 : 1;
 }
 
-int kern::compareSpecialization(const TemplateDecl *A, const TemplateDecl *B,
-                                AliasExpandFn Expand) {
-  bool AB = isAtLeastAsSpecialized(A, B, /*Exact=*/false, Expand);
-  bool BA = isAtLeastAsSpecialized(B, A, /*Exact=*/false, Expand);
+int Sema::compareSpecialization(const TemplateDecl *A, const TemplateDecl *B) {
+  bool AB = isAtLeastAsSpecialized(A, B);
+  bool BA = isAtLeastAsSpecialized(B, A);
   if (AB != BA)
     return AB ? -1 : 1;
   if (!AB)
@@ -3504,15 +3389,15 @@ int kern::compareSpecialization(const TemplateDecl *A, const TemplateDecl *B,
   llvm::ArrayRef<ParamDecl *> BP = cast<FunctionDecl>(B->getPattern())->getParams();
   bool ABetter = false, BBetter = false;
   for (size_t I = 0; I != std::min(AP.size(), BP.size()); ++I) {
-    const auto *AR = dyn_cast<ReferenceTypeRepr>(AP[I]->getTypeRepr());
-    const auto *BR = dyn_cast<ReferenceTypeRepr>(BP[I]->getTypeRepr());
-    if (!AR || !BR)
+    const Shape *AR = Shapes.of(AP[I]->getTypeRepr(), A);
+    const Shape *BR = Shapes.of(BP[I]->getTypeRepr(), B);
+    if (AR->K != Shape::Reference || BR->K != Shape::Reference)
       continue;
-    if (AR->isRValue() != BR->isRValue()) {
-      (AR->isRValue() ? BBetter : ABetter) = true;
+    if (AR->Flag != BR->Flag) {
+      (AR->Flag ? BBetter : ABetter) = true;
       continue;
     }
-    bool AC = AR->getReferent()->isConst(), BC = BR->getReferent()->isConst();
+    bool AC = AR->Kids[0]->Const, BC = BR->Kids[0]->Const;
     ABetter |= AC && !BC;
     BBetter |= BC && !AC;
   }
@@ -3608,10 +3493,19 @@ bool Sema::haveSameSignature(const TemplateDecl *A, const TemplateDecl *B) {
   for (size_t I = 0; I != AP.size(); ++I)
     if ((AP[I].ValueType != nullptr) != (BP[I].ValueType != nullptr) ||
         (AP[I].ValueType &&
-         textOf(AP[I].ValueType, true) != textOf(BP[I].ValueType, true)))
+         Shapes.of(AP[I].ValueType, A) != Shapes.of(BP[I].ValueType, B)))
       return false;
-  return isAtLeastAsSpecialized(A, B, /*Exact=*/true) &&
-         isAtLeastAsSpecialized(B, A, /*Exact=*/true);
+  // The parameters are their positions, so the same types are the same
+  // shapes: "f(T, U)" and "f(U, T)" are two templates.
+  llvm::ArrayRef<ParamDecl *> AF = cast<FunctionDecl>(A->getPattern())->getParams();
+  llvm::ArrayRef<ParamDecl *> BF = cast<FunctionDecl>(B->getPattern())->getParams();
+  if (AF.size() != BF.size())
+    return false;
+  for (size_t I = 0; I != AF.size(); ++I)
+    if (AF[I]->isPack() != BF[I]->isPack() ||
+        Shapes.of(AF[I]->getTypeRepr(), A) != Shapes.of(BF[I]->getTypeRepr(), B))
+      return false;
+  return true;
 }
 
 bool Sema::isSameFunctionTemplate(const TemplateDecl *A,
@@ -3622,12 +3516,11 @@ bool Sema::isSameFunctionTemplate(const TemplateDecl *A,
   for (size_t I = 0; I != AP.size(); ++I)
     if (AP[I].IsPack != BP[I].IsPack)
       return false;
+  const TypeRepr *AR = cast<FunctionDecl>(A->getPattern())->getReturnTypeRepr();
+  const TypeRepr *BR = cast<FunctionDecl>(B->getPattern())->getReturnTypeRepr();
   return haveSameSignature(A, B) &&
-         isAtLeastAsSpecialized(A, B, /*Exact=*/true, aliasExpander(),
-                                /*WithReturnType=*/true) &&
-         isAtLeastAsSpecialized(B, A, /*Exact=*/true, aliasExpander(),
-                                /*WithReturnType=*/true) &&
-         sameConstraint(A->getRequiresClause(), B->getRequiresClause());
+         (AR && BR ? Shapes.of(AR, A) == Shapes.of(BR, B) : !AR && !BR) &&
+         sameConstraint(A, B);
 }
 
 void Sema::declareFunctionTemplate(TemplateDecl *T) {
@@ -3643,7 +3536,7 @@ void Sema::declareFunctionTemplate(TemplateDecl *T) {
     if (!haveSameSignature(Prev, T))
       continue;
     // Templates that require different things are different templates.
-    if (!sameConstraint(Prev->getRequiresClause(), T->getRequiresClause()))
+    if (!sameConstraint(Prev, T))
       continue;
     error(T->getNameLoc(), "redefinition of '" + T->getName() +
                                "': there is already a template of this name "
@@ -3684,7 +3577,7 @@ void Sema::declareMemberTemplates(RecordDecl *R, TranslationUnit *File) {
     for (size_t J = 0; J != I; ++J) {
       const TemplateDecl *Prev = Ctors[J];
       if (!haveSameSignature(Prev, T) ||
-          !sameConstraint(Prev->getRequiresClause(), T->getRequiresClause()))
+          !sameConstraint(Prev, T))
         continue;
       error(T->getNameLoc(), "redefinition of a constructor template of '" +
                                  R->getName() + "' with the same parameters");
@@ -3726,7 +3619,7 @@ void Sema::declareMemberTemplates(RecordDecl *R, TranslationUnit *File) {
           cast<FunctionDecl>(Prev->getPattern())->getRefQualifier() !=
               F->getRefQualifier() ||
           !haveSameSignature(Prev, T) ||
-          !sameConstraint(Prev->getRequiresClause(), T->getRequiresClause()))
+          !sameConstraint(Prev, T))
         continue;
       error(T->getNameLoc(), "redefinition of '" + T->getName() +
                                  "': '" + R->getName() + "' already has a "
@@ -4092,11 +3985,15 @@ bool Sema::checkClassConstraint(const TemplateDecl *T,
   return false;
 }
 
-bool Sema::sameConstraint(const Expr *A, const Expr *B) {
-  if (!A || !B)
-    return A == B;
-  return sourceText(A->getRange()) == sourceText(B->getRange());
+bool Sema::sameConstraint(const TemplateDecl *A, const TemplateDecl *B) {
+  return Shapes.sameConstraint(A->getRequiresClause(), Shapes.paramsOf(A),
+                               B->getRequiresClause(), Shapes.paramsOf(B));
 }
+
+bool Sema::sameConstraint(const Expr *A, const Expr *B) {
+  return Shapes.sameConstraint(A, {}, B, {});
+}
+
 
 void Sema::dropUnsatisfiedSpecialMembers(RecordDecl *R) {
   if (!R->isInstantiated())
@@ -4609,31 +4506,26 @@ class Sema::ConstraintOrder {
 public:
   explicit ConstraintOrder(Sema &S) : S(S) {}
 
-  /// What a template parameter name stands for: "$0" for the first
-  /// parameter of the template the constraint belongs to, or what a
-  /// concept was asked about, written in those terms.
-  using Env = llvm::StringMap<std::string>;
+  /// What a template parameter name stands for: its position in the
+  /// template the constraint belongs to, or what a concept was asked
+  /// about, in those terms.
+  using Env = ShapeBuilder::Env;
 
-  static Env paramsOf(const TemplateDecl *T) {
-    Env Out;
-    for (size_t I = 0; I != T->getParams().size(); ++I)
-      Out[T->getParams()[I].Name] = "$" + std::to_string(I);
-    return Out;
-  }
-
-  /// Whether P, written in module M, requires everything Q does.
-  bool subsumes(Expr *P, const Env &PEnv, Expr *Q, const Env &QEnv,
-                const TemplateDecl *Where) {
+  /// Whether P, written in template PWhere, requires everything Q,
+  /// written in QWhere, does. The names in each mean what they mean where
+  /// it is written.
+  bool subsumes(Expr *P, const Env &PEnv, const TemplateDecl *PWhere,
+                Expr *Q, const Env &QEnv, const TemplateDecl *QWhere) {
     Clauses PWays, QNeeds;
     bool Ok = true;
     // Nothing required: holds in one way, in which nothing is known.
     if (P)
-      PWays = normalForm(P, PEnv, Where->getModule(), Where->getFile(),
+      PWays = normalForm(P, PEnv, PWhere->getModule(), PWhere->getFile(),
                          /*Disjunctive=*/true, 0, Ok);
     else
       PWays.emplace_back();
     if (Q)
-      QNeeds = normalForm(Q, QEnv, Where->getModule(), Where->getFile(),
+      QNeeds = normalForm(Q, QEnv, QWhere->getModule(), QWhere->getFile(),
                           /*Disjunctive=*/false, 0, Ok);
     if (!Ok)
       return false;
@@ -4653,80 +4545,22 @@ private:
   /// More clauses than this and the constraints are not compared.
   static constexpr size_t MaxClauses = 4096;
 
-  unsigned atom(const Expr *E, const Env &Params) {
+  unsigned atom(const Expr *E, const Env &Params, const ModuleDecl *Mod,
+                TranslationUnit *File) {
     // Only the parameters the condition names make it what it is:
     // "Small<T>" in "concept Both<T, U>" is the same condition whatever U
-    // is.
-    std::string Text = sourceText(E->getRange());
-    std::vector<std::string> Used;
-    for (size_t I = 0; I != Text.size();) {
-      if (!isalpha(static_cast<unsigned char>(Text[I])) && Text[I] != '_') {
-        ++I;
-        continue;
-      }
-      size_t End = I;
-      while (End != Text.size() &&
-             (isalnum(static_cast<unsigned char>(Text[End])) ||
-              Text[End] == '_'))
-        ++End;
-      // "auto:1": the name of a parameter written as 'auto'.
-      if (auto It = Params.find(Text.substr(I, End - I)); It != Params.end())
-        Used.push_back(It->getKey().str() + "=" + It->second);
-      I = End;
-    }
+    // is. Its tokens have them replaced by what they stand for.
+    std::string Key = S.Shapes.tokens(E, Params);
     // The condition a shorthand stands for has no text of its own that
     // names the parameter: "Key auto x".
     if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
       for (const TypeRepr *Arg : Ref->getTemplateArgs())
-        Used.push_back("<" + canonical(Arg, Params));
-    llvm::sort(Used);
-    Used.erase(std::unique(Used.begin(), Used.end()), Used.end());
-    std::string Key = llvm::join(Used, ";");
+        Key += " <" + ShapeBuilder::keyOf(S.Shapes.of(Arg, Params, Mod, File));
     for (size_t I = 0; I != Atoms.size(); ++I)
       if (Atoms[I].first == E && Atoms[I].second == Key)
         return I;
     Atoms.push_back({E, std::move(Key)});
     return Atoms.size() - 1;
-  }
-
-  /// A type as it is written, with the template parameters replaced by
-  /// what they stand for.
-  std::string canonical(const TypeRepr *T, const Env &Params) {
-    std::string Const = T->isConst() ? "const " : "";
-    if (const auto *N = dyn_cast<NamedTypeRepr>(T)) {
-      if (N->getOuter())
-        return Const + canonical(N->getOuter(), Params) +
-               "::" + N->getName().str();
-      if (N->getQualifier().empty() && !N->hasTemplateArgs())
-        if (auto It = Params.find(N->getName()); It != Params.end())
-          return Const + It->second;
-      std::string Out = Const;
-      if (!N->getQualifier().empty())
-        Out += N->getQualifier().str() + "::";
-      Out += N->getName();
-      if (N->hasTemplateArgs()) {
-        Out += "<";
-        for (const TypeRepr *Arg : N->getTemplateArgs())
-          Out += canonical(Arg, Params) + ",";
-        Out += ">";
-      }
-      return Out;
-    }
-    if (const auto *P = dyn_cast<PointerTypeRepr>(T))
-      return canonical(P->getPointee(), Params) + (T->isConst() ? "*const" : "*");
-    if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(T))
-      return canonical(Ref->getReferent(), Params) + (Ref->isRValue() ? "&&" : "&");
-    if (const auto *B = dyn_cast<BuiltinTypeRepr>(T))
-      return Const + getBuiltinTypeName(B->getBuiltinKind());
-    // A value. A template parameter on its own is what it stands for; any
-    // other expression is only ever the same as itself.
-    const Expr *Value = withoutParens(cast<ValueTypeRepr>(T)->getValue());
-    if (const auto *Ref = dyn_cast<DeclRefExpr>(Value);
-        Ref && Ref->getQualifier().empty() && !Ref->hasTemplateArgs())
-      if (auto It = Params.find(Ref->getName()); It != Params.end())
-        return It->second;
-    return "(" + sourceText(Value->getRange()) + "@" +
-           std::to_string(reinterpret_cast<uintptr_t>(Value)) + ")";
   }
 
   /// The constraint as a list of clauses. Disjunctive: the ways it can
@@ -4776,13 +4610,13 @@ private:
       if (C && C->getParams().size() == Ref->getTemplateArgs().size()) {
         Env Inside;
         for (size_t I = 0; I != C->getParams().size(); ++I)
-          Inside[C->getParams()[I].Name] =
-              canonical(Ref->getTemplateArgs()[I], Params);
+          Inside[C->getParams()[I].Name].Shapes.push_back(
+              S.Shapes.of(Ref->getTemplateArgs()[I], Params, Mod, File));
         return normalForm(C->getConstraint(), Inside, C->getModule(),
                           C->getFile(), Disjunctive, Depth + 1, Ok);
       }
     }
-    return {Clause{atom(Inner, Params)}};
+    return {Clause{atom(Inner, Params, Mod, File)}};
   }
 
   Sema &S;
@@ -4790,17 +4624,14 @@ private:
 };
 
 int Sema::compareConstraints(const TemplateDecl *A, const TemplateDecl *B) {
-  // The names in the arguments of a concept mean what they mean in the
-  // module they are written in.
-  if (A->getModule() != B->getModule() ||
-      (!A->getRequiresClause() && !B->getRequiresClause()))
+  if (!A->getRequiresClause() && !B->getRequiresClause())
     return 0;
   ConstraintOrder Order(*this);
-  ConstraintOrder::Env AEnv = ConstraintOrder::paramsOf(A);
-  ConstraintOrder::Env BEnv = ConstraintOrder::paramsOf(B);
-  bool AB = Order.subsumes(A->getRequiresClause(), AEnv,
-                           B->getRequiresClause(), BEnv, A);
-  bool BA = Order.subsumes(B->getRequiresClause(), BEnv,
+  const ConstraintOrder::Env &AEnv = Shapes.paramsOf(A);
+  const ConstraintOrder::Env &BEnv = Shapes.paramsOf(B);
+  bool AB = Order.subsumes(A->getRequiresClause(), AEnv, A,
+                           B->getRequiresClause(), BEnv, B);
+  bool BA = Order.subsumes(B->getRequiresClause(), BEnv, B,
                            A->getRequiresClause(), AEnv, A);
   return AB == BA ? 0 : AB ? -1 : 1;
 }
@@ -4811,10 +4642,10 @@ int Sema::compareConstraints(const FunctionDecl *A, const FunctionDecl *B) {
     return 0;
   const TemplateDecl *T = A->getParent()->getTemplate();
   ConstraintOrder Order(*this);
-  ConstraintOrder::Env Params = ConstraintOrder::paramsOf(T);
-  bool AB = Order.subsumes(A->getRequiresClause(), Params,
+  const ConstraintOrder::Env &Params = Shapes.paramsOf(T);
+  bool AB = Order.subsumes(A->getRequiresClause(), Params, T,
                            B->getRequiresClause(), Params, T);
-  bool BA = Order.subsumes(B->getRequiresClause(), Params,
+  bool BA = Order.subsumes(B->getRequiresClause(), Params, T,
                            A->getRequiresClause(), Params, T);
   return AB == BA ? 0 : AB ? -1 : 1;
 }
@@ -5140,6 +4971,11 @@ private:
   Sema &S;
   unsigned Depth = 0;
 };
+
+const Decl *Sema::findWritten(const NamedTypeRepr *N, const ModuleDecl *Mod,
+                              TranslationUnit *File) {
+  return AliasExpander::find(*this, N, Mod, File);
+}
 
 const TypeRepr *Sema::expandAliasRepr(const NamedTypeRepr *Written,
                                       const TemplateDecl *Where) {

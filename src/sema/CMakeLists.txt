@@ -6,6 +6,7 @@ add_library(kernSema
   SemaRequests.cpp
   SemaImmediate.cpp
   Literals.cpp
-  ConstantEval.cpp)
-target_link_libraries(kernSema PUBLIC kernAST)
+  ConstantEval.cpp
+  TemplateShape.cpp)
+target_link_libraries(kernSema PUBLIC kernAST kernLex)
 kern_link_llvm(kernSema support)

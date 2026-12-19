@@ -1,0 +1,54 @@
+// Which of two templates is more specialized is decided by what their
+// parameters say: an alias is what it stands for, alias templates and others
+// alike (spec §8.3, §8.6). Templates that say different things are different
+// templates, however alike they are written. The output is what clang and gcc
+// give.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK:      1 1 1
+// CHECK-NEXT: 1 2 3 4
+// CHECK-NEXT: 2 1 2
+
+import std;
+
+using I = int32_t;
+using VI = std::vector<int32_t>;
+template <typename T> using Ptr = T*;
+template <typename... Ts> struct list {};
+template <typename... Ts> using L = list<int32_t, Ts...>;
+
+template <typename T> int32_t w(std::vector<T>, std::vector<int32_t>) { return 1; }
+template <typename T> int32_t w(T, VI) { return 2; }
+
+template <typename T> int32_t v(T*, int32_t) { return 1; }
+template <typename T> int32_t v(T, I) { return 2; }
+
+template <typename T> int32_t u(L<T>) { return 1; }
+template <typename... Ts> int32_t u(list<Ts...>) { return 2; }
+
+template <typename T> struct S { static constexpr int32_t k = 0; };
+template <typename T> struct S<Ptr<T>> { static constexpr int32_t k = 1; };
+template <typename T> struct S<const T*> { static constexpr int32_t k = 2; };
+template <typename T> struct S<L<T>> { static constexpr int32_t k = 3; };
+template <> struct S<list<int32_t, I>> { static constexpr int32_t k = 4; };
+
+template <typename T> concept Small = sizeof(T) <= 4;
+template <size_t N> struct buf {};
+
+// Other conditions, joined otherwise; another value; the parameters in
+// other places.
+template <typename T> requires Small<T> || (sizeof(T) > 1) int32_t h(T) { return 1; }
+template <typename T> requires Small<T> && (sizeof(T) > 1) int32_t h(T) { return 2; }
+template <size_t N> int32_t k(buf<N + 1>) { return 1; }
+template <size_t N> int32_t k(buf<N + 2>) { return 2; }
+template <typename T, typename U> int32_t n(T, U*) { return 1; }
+template <typename T, typename U> int32_t n(U, T*) { return 2; }
+
+int32_t main() {
+    int32_t x = 0;
+    std::println("{} {} {}", w(VI{}, VI{}), v(&x, 1), u(list<int32_t, int64_t>{}));
+    std::println("{} {} {} {}", S<int32_t*>::k, S<const int32_t*>::k,
+                 S<list<int32_t, bool>>::k, S<list<int32_t, int32_t>>::k);
+    std::println("{} {} {}", h(1), k<2>(buf<3>{}), n<int32_t, bool>(true, &x));
+    return 0;
+}

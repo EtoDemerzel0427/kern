@@ -4140,7 +4140,7 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
 bool Sema::winsTie(const FunctionDecl *A, const FunctionDecl *B) {
   const TemplateDecl *TA = A->getTemplate(), *TB = B->getTemplate();
   if (TA && TB && TA != TB)
-    return compareSpecialization(TA, TB, aliasExpander()) < 0 ||
+    return compareSpecialization(TA, TB) < 0 ||
            (haveSameSignature(TA, TB) && compareConstraints(TA, TB) < 0);
   if (!TA && !TB)
     return haveSameParams(A, B) && A->isConst() == B->isConst() &&
