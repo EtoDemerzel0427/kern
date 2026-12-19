@@ -416,11 +416,16 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   // to be known before any of its files is parsed, since a file may use a
   // class that another file defines.
   std::vector<std::vector<Token>> Tokens;
-  for (unsigned ID : State.Buffers) {
-    Timed T(Timings.Lex);
-    Tokens.push_back(Lexer(*SM.getMemoryBuffer(ID), Diags).lexAll());
-    Parser::collectTypeNames(Tokens.back(), State.TypeNames);
-    Parser::collectTemplateNames(Tokens.back(), State.TemplateNames);
+  {
+    Parser::DeclSkeleton Skeleton;
+    for (unsigned ID : State.Buffers) {
+      Timed T(Timings.Lex);
+      Tokens.push_back(Lexer(*SM.getMemoryBuffer(ID), Diags).lexAll());
+      Parser::skimDeclarations(Tokens.back(), Skeleton);
+    }
+    // Once all are read: a class gets the member types of a base that
+    // another file declares.
+    Parser::namesOf(Skeleton, State.TypeNames, State.TemplateNames);
   }
 
   // Step 2: the imports of every file, and the modules they name. Those

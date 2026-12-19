@@ -51,7 +51,7 @@ Stmt *Parser::parseStatement() {
                "declare it at namespace scope or in a class");
     return nullptr;
   case tok::kw_enum: {
-    auto *E = llvm::cast_or_null<EnumDecl>(parseEnum());
+    auto *E = llvm::cast_or_null<EnumDecl>(parseEnum(/*Local=*/true));
     if (!E)
       return nullptr;
     // A type from here to the end of the block.

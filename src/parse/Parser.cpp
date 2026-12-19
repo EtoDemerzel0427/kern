@@ -73,26 +73,115 @@ static size_t endOfTemplateParams(llvm::ArrayRef<Token> Tokens, size_t Open) {
   return I;
 }
 
-// "struct Name" and "class Name" are the only ways to introduce a type so
-// far, and both announce themselves with a keyword, so one linear pass over
-// the tokens finds them all without parsing anything.
-void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
-                              llvm::StringSet<> &Names) {
+// After "template<...>": the name the template declares, or an empty
+// string for a specialization of another module's template. J is the
+// first token after the parameters.
+static llvm::StringRef templateHeadName(llvm::ArrayRef<Token> Tokens,
+                                        size_t J) {
+  // "concept Name = ...;"
+  if (J + 1 < Tokens.size() && Tokens[J].is(tok::kw_concept))
+    return Tokens[J + 1].is(tok::identifier) ? Tokens[J + 1].getText()
+                                             : llvm::StringRef();
+  // "using Name = ...;" with or without a requires-clause in front.
+  for (size_t K = J; K + 1 < Tokens.size() &&
+                     !Tokens[K].isOneOf(tok::semi, tok::l_brace, tok::eof,
+                                        tok::kw_struct, tok::kw_class,
+                                        tok::kw_union);
+       ++K)
+    if (Tokens[K].is(tok::kw_using))
+      return Tokens[K + 1].is(tok::identifier) ? Tokens[K + 1].getText()
+                                               : llvm::StringRef();
+  auto SkipBalanced = [&](tok::TokenKind Open, tok::TokenKind Close) {
+    unsigned Depth = 0;
+    for (; J < Tokens.size() && Tokens[J].isNot(tok::eof); ++J) {
+      if (Tokens[J].is(Open))
+        ++Depth;
+      else if (Tokens[J].is(Close) && --Depth == 0) {
+        ++J;
+        return;
+      }
+    }
+  };
+  // Up to the body or the ';'. A requires-clause may come first, and has
+  // parentheses and braces of its own: "requires (A<T> || B<T>)",
+  // "requires requires(T x) { x.f(); }".
+  while (J < Tokens.size() &&
+         !Tokens[J].isOneOf(tok::semi, tok::l_brace, tok::eof)) {
+    if (Tokens[J].is(tok::kw_requires)) {
+      ++J;
+      if (J < Tokens.size() && Tokens[J].is(tok::l_paren))
+        SkipBalanced(tok::l_paren, tok::r_paren);
+      if (J < Tokens.size() && Tokens[J].is(tok::l_brace))
+        SkipBalanced(tok::l_brace, tok::r_brace);
+      continue;
+    }
+    if (Tokens[J].isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
+      size_t Name = afterAttributes(Tokens, J + 1);
+      if (Name >= Tokens.size() || Tokens[Name].isNot(tok::identifier))
+        return {};
+      // "struct std::hash<Box<T>>" is a template of another module.
+      if (Name + 1 < Tokens.size() && Tokens[Name + 1].is(tok::coloncolon))
+        return {};
+      return Tokens[Name].getText();
+    }
+    if (Tokens[J].is(tok::l_paren)) {
+      // The parameter list of a function comes after its name.
+      if (Tokens[J - 1].is(tok::identifier))
+        return Tokens[J - 1].getText();
+      SkipBalanced(tok::l_paren, tok::r_paren);
+      continue;
+    }
+    // "constexpr bool x_v = ...;": a variable template, also a partial
+    // specialization of one, "x_v<T*> = ...". Not "operator=".
+    if (Tokens[J].is(tok::equal) && Tokens[J - 1].isNot(tok::kw_operator))
+      break;
+    ++J;
+  }
+  // A variable has no '(' before its '=' or its '{'; a function has.
+  if (J >= Tokens.size() || !Tokens[J].isOneOf(tok::equal, tok::l_brace) ||
+      Tokens[J - 1].is(tok::kw_operator))
+    return {};
+  size_t K = J - 1;
+  if (Tokens[K].isOneOf(tok::greater, tok::greatergreater)) {
+    int Depth = 0;
+    for (; K > 0; --K) {
+      if (Tokens[K].is(tok::greater))
+        ++Depth;
+      else if (Tokens[K].is(tok::greatergreater))
+        Depth += 2;
+      else if (Tokens[K].is(tok::less) && --Depth == 0)
+        break;
+    }
+    --K;
+  }
+  return Tokens[K].is(tok::identifier) ? Tokens[K].getText()
+                                       : llvm::StringRef();
+}
+
+// One pass over the tokens, keeping track of which class body each brace
+// opens. A declaration that brings in a name announces itself with a
+// keyword ("struct", "enum class", "using", "template", "concept"), so only
+// those are read; everything else, function bodies included, is stepped
+// over. Nothing here needs to know what a name is, so '<' is only ever
+// read in "template<...>", where it can only open the parameters.
+void Parser::skimDeclarations(llvm::ArrayRef<Token> Tokens,
+                              DeclSkeleton &Out) {
   // What each open brace belongs to: the path of the class for the body
   // of a class ("Outer::Inner"), nothing for every other brace.
   llvm::SmallVector<std::string, 8> Braces;
   // The class whose "struct Name" has been seen and whose '{' has not.
   std::string Opening;
-  // Directly inside the body of a class.
+  // Where a declaration names something: at namespace scope, or directly
+  // inside the body of a class. Inside a function a type is a name of the
+  // block it is in, which the parser learns when it gets there.
   auto InClass = [&] { return !Braces.empty() && !Braces.back().empty(); };
-  // "struct Circle : Shape": the types declared in Shape are types of
-  // Circle too. Each entry is the path of the class, the path of the
-  // class it is declared in, and the name of the base.
-  struct Derived {
-    std::string Path, Scope;
-    llvm::StringRef Base;
+  auto Scope = [&] { return InClass() ? Braces.back() : std::string(); };
+  auto AddType = [&](llvm::StringRef Name) {
+    if (Braces.empty())
+      Out.Types.push_back(Name.str());
+    else if (InClass())
+      Out.Types.push_back(Braces.back() + "::" + Name.str());
   };
-  llvm::SmallVector<Derived, 4> Bases;
   for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
     if (Tokens[I].is(tok::l_brace)) {
       Braces.push_back(Opening);
@@ -103,21 +192,21 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
       Opening = {};
     }
     if (Tokens[I].is(tok::kw_enum) && Tokens[I + 1].is(tok::kw_class)) {
-      // At namespace scope a name of the module; directly inside a class
-      // "Class::Name". Inside a function it is a name of the block it is
-      // in, which the parser learns when it gets there.
-      if (I + 2 < Tokens.size() && Tokens[I + 2].is(tok::identifier)) {
-        if (Braces.empty())
-          Names.insert(Tokens[I + 2].getText());
-        else if (InClass())
-          Names.insert(Braces.back() + "::" + Tokens[I + 2].getText().str());
-      }
+      if (I + 2 < Tokens.size() && Tokens[I + 2].is(tok::identifier))
+        AddType(Tokens[I + 2].getText());
       ++I;
       continue;
     }
-    // "template<class T>" does not define a class named T.
+    // "template<class T>" does not define a class named T. What follows
+    // the parameters is read on from there.
     if (Tokens[I].is(tok::kw_template) && Tokens[I + 1].is(tok::less)) {
+      bool Explicit = I + 2 < Tokens.size() && Tokens[I + 2].is(tok::greater);
       I = endOfTemplateParams(Tokens, I + 1);
+      // "template<>": a specialization of a template declared elsewhere.
+      if (!Explicit)
+        if (llvm::StringRef Name = templateHeadName(Tokens, I + 1);
+            !Name.empty())
+          Out.Templates.push_back(Name.str());
       continue;
     }
     // "friend class X;" names a class declared elsewhere.
@@ -132,28 +221,57 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
       while (Last + 2 < Tokens.size() && Tokens[Last + 1].is(tok::coloncolon) &&
              Tokens[Last + 2].is(tok::identifier))
         Last += 2;
+      std::string Around = Scope();
       if (Last != Name)
         Opening = Tokens[Last].getText().str();
-      else if (Braces.empty())
-        Names.insert(Opening = Tokens[Name].getText().str());
-      else if (InClass())
+      else if (Braces.empty() || InClass())
         // "struct Node" inside a class: "List::Node".
-        Names.insert(Opening = Braces.back() + "::" +
-                               Tokens[Name].getText().str());
+        Opening = Around.empty() ? Tokens[Name].getText().str()
+                                 : Around + "::" + Tokens[Name].getText().str();
       else
         Opening = {}; // inside a function
-      // The bases that are classes of this module named on their own.
-      size_t Colon = Last + 1;
-      if (!Opening.empty() && Colon + 1 < Tokens.size() &&
-          Tokens[Colon].is(tok::colon)) {
-        size_t B = Colon + 1;
+      if (Last == Name && !Opening.empty())
+        Out.Types.push_back(Opening);
+      // The bases: "Shape", "Outer::Inner", "Box<T>". Those that are
+      // classes of this module bring their member types along.
+      size_t B = Last + 1;
+      // Past "<...>" of a specialization, which names no base.
+      if (B < Tokens.size() && Tokens[B].is(tok::less)) {
+        int Depth = 0;
+        for (; B < Tokens.size() && !Tokens[B].isOneOf(tok::l_brace,
+                                                       tok::semi, tok::eof);
+             ++B) {
+          Depth += Tokens[B].is(tok::less) - Tokens[B].is(tok::greater) -
+                   2 * Tokens[B].is(tok::greatergreater);
+          if (Depth <= 0) {
+            ++B;
+            break;
+          }
+        }
+      }
+      if (B < Tokens.size() && Tokens[B].is(tok::identifier) &&
+          Tokens[B].getText() == "final")
+        ++B;
+      if (!Opening.empty() && B + 1 < Tokens.size() &&
+          Tokens[B].is(tok::colon)) {
+        ++B;
         while (B + 1 < Tokens.size()) {
           while (Tokens[B].isOneOf(tok::kw_public, tok::kw_virtual))
             ++B;
-          if (B + 1 < Tokens.size() && Tokens[B].is(tok::identifier) &&
-              Tokens[B + 1].isNot(tok::coloncolon))
-            Bases.push_back({Opening, InClass() ? Braces.back() : "",
-                             Tokens[B].getText()});
+          std::string Base;
+          while (B < Tokens.size() && Tokens[B].is(tok::identifier)) {
+            Base += Tokens[B].getText();
+            if (B + 2 < Tokens.size() && Tokens[B + 1].is(tok::coloncolon) &&
+                Tokens[B + 2].is(tok::identifier)) {
+              Base += "::";
+              B += 2;
+              continue;
+            }
+            ++B;
+            break;
+          }
+          if (!Base.empty())
+            Out.Bases.push_back({Opening, Around, std::move(Base)});
           // On to the ',' before the next base, past template arguments.
           int Depth = 0;
           while (B < Tokens.size() && Tokens[B].isNot(tok::l_brace) &&
@@ -171,25 +289,48 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
     // "using Id = uint64_t;", also after "template<...>". Directly
     // inside a class, "Class::Id".
     if (Tokens[I].is(tok::kw_using) && Tokens[I + 1].is(tok::identifier) &&
-        I + 2 < Tokens.size() && Tokens[I + 2].is(tok::equal)) {
-      if (Braces.empty())
-        Names.insert(Tokens[I + 1].getText());
-      else if (InClass())
-        Names.insert(Braces.back() + "::" + Tokens[I + 1].getText().str());
+        I + 2 < Tokens.size() && Tokens[I + 2].is(tok::equal))
+      AddType(Tokens[I + 1].getText());
+    // "void show(const Printable auto& v)": a function at namespace scope
+    // with 'auto' among its parameters is a template too.
+    if (Braces.empty() && Tokens[I].is(tok::identifier) &&
+        Tokens[I + 1].is(tok::l_paren)) {
+      unsigned Parens = 0;
+      for (size_t J = I + 1; J < Tokens.size(); ++J) {
+        if (Tokens[J].is(tok::l_paren))
+          ++Parens;
+        else if (Tokens[J].is(tok::r_paren) && --Parens == 0)
+          break;
+        else if (Tokens[J].isOneOf(tok::eof, tok::semi, tok::l_brace))
+          break;
+        else if (Tokens[J].is(tok::kw_auto) && Parens == 1) {
+          Out.Templates.push_back(Tokens[I].getText().str());
+          break;
+        }
+      }
     }
   }
+}
+
+void Parser::namesOf(const DeclSkeleton &S, llvm::StringSet<> &Types,
+                     llvm::StringSet<> &Templates) {
+  for (const std::string &Name : S.Types)
+    Types.insert(Name);
+  for (const std::string &Name : S.Templates)
+    Templates.insert(Name);
   // Copy the member types of each base into the class derived from it,
-  // until nothing changes: the base may itself have one.
+  // until nothing changes: the base may itself have one. The bases of the
+  // whole module are known by now, whichever file declares them.
   for (bool Changed = true; Changed;) {
     Changed = false;
-    for (const Derived &D : Bases) {
+    for (const DeclSkeleton::Base &D : S.Bases) {
       // The base is looked for as the name is: in the classes around the
       // derived one, innermost first, then at namespace scope.
       std::string BasePath;
-      for (llvm::StringRef Scope = D.Scope;; ) {
+      for (llvm::StringRef Scope = D.Scope;;) {
         std::string Try =
-            Scope.empty() ? D.Base.str() : (Scope + "::" + D.Base).str();
-        if (Names.contains(Try)) {
+            Scope.empty() ? D.Name : (Scope + "::" + D.Name).str();
+        if (Types.contains(Try)) {
           BasePath = Try;
           break;
         }
@@ -199,16 +340,16 @@ void Parser::collectTypeNames(llvm::ArrayRef<Token> Tokens,
         Scope = At == llvm::StringRef::npos ? llvm::StringRef()
                                             : Scope.take_front(At);
       }
-      if (BasePath.empty() || BasePath == D.Path)
+      if (BasePath.empty() || BasePath == D.Derived)
         continue;
       std::string Prefix = BasePath + "::";
       llvm::SmallVector<std::string, 4> Add;
-      for (const auto &Entry : Names)
+      for (const auto &Entry : Types)
         if (Entry.getKey().starts_with(Prefix))
-          Add.push_back(D.Path + "::" +
+          Add.push_back(D.Derived + "::" +
                         Entry.getKey().substr(Prefix.size()).str());
       for (const std::string &Name : Add)
-        Changed |= Names.insert(Name).second;
+        Changed |= Types.insert(Name).second;
     }
   }
 }
@@ -309,136 +450,23 @@ bool Parser::parseDeclAttributes(bool InClassBody) {
   return true;
 }
 
-// A template announces itself with a keyword too. The name is what follows
-// "struct" or "class" after the parameter list, or, for a function, the
-// identifier in front of the first '('.
-void Parser::collectTemplateNames(llvm::ArrayRef<Token> Tokens,
-                                  llvm::StringSet<> &Names) {
-  for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
-    if (Tokens[I].isNot(tok::kw_template) || Tokens[I + 1].isNot(tok::less))
-      continue;
-    // "template<>": a specialization of a template declared elsewhere.
-    if (I + 2 < Tokens.size() && Tokens[I + 2].is(tok::greater))
-      continue;
-    I = endOfTemplateParams(Tokens, I + 1);
-    size_t J = I + 1;
-    // "concept Name = ...;"
-    if (J + 1 < Tokens.size() && Tokens[J].is(tok::kw_concept)) {
-      if (Tokens[J + 1].is(tok::identifier))
-        Names.insert(Tokens[J + 1].getText());
-      continue;
-    }
-    // "using Name = ...;" with or without a requires-clause in front.
-    bool IsAlias = false;
-    for (size_t K = J; K + 1 < Tokens.size() &&
-                       !Tokens[K].isOneOf(tok::semi, tok::l_brace, tok::eof,
-                                          tok::kw_struct, tok::kw_class,
-                                          tok::kw_union);
-         ++K)
-      if (Tokens[K].is(tok::kw_using)) {
-        if (Tokens[K + 1].is(tok::identifier))
-          Names.insert(Tokens[K + 1].getText());
-        IsAlias = true;
-        break;
-      }
-    if (IsAlias)
-      continue;
-    auto SkipBalanced = [&](tok::TokenKind Open, tok::TokenKind Close) {
-      unsigned Depth = 0;
-      for (; J < Tokens.size() && Tokens[J].isNot(tok::eof); ++J) {
-        if (Tokens[J].is(Open))
-          ++Depth;
-        else if (Tokens[J].is(Close) && --Depth == 0) {
-          ++J;
-          return;
-        }
-      }
-    };
-    // Up to the body or the ';'. A requires-clause may come first, and
-    // has parentheses and braces of its own: "requires (A<T> || B<T>)",
-    // "requires requires(T x) { x.f(); }".
-    while (J < Tokens.size() &&
-           !Tokens[J].isOneOf(tok::semi, tok::l_brace, tok::eof)) {
-      if (Tokens[J].is(tok::kw_requires)) {
-        ++J;
-        if (J < Tokens.size() && Tokens[J].is(tok::l_paren))
-          SkipBalanced(tok::l_paren, tok::r_paren);
-        if (J < Tokens.size() && Tokens[J].is(tok::l_brace))
-          SkipBalanced(tok::l_brace, tok::r_brace);
-        continue;
-      }
-      if (Tokens[J].isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
-        size_t Name = afterAttributes(Tokens, J + 1);
-        if (Name < Tokens.size() && Tokens[Name].is(tok::identifier))
-          Names.insert(Tokens[Name].getText());
-        break;
-      }
-      if (Tokens[J].is(tok::l_paren)) {
-        // The parameter list of a function comes after its name.
-        if (Tokens[J - 1].is(tok::identifier)) {
-          Names.insert(Tokens[J - 1].getText());
-          break;
-        }
-        SkipBalanced(tok::l_paren, tok::r_paren);
-        continue;
-      }
-      // "constexpr bool x_v = ...;": a variable template, also a partial
-      // specialization of one, "x_v<T*> = ...". Not "operator=".
-      if (Tokens[J].is(tok::equal) && Tokens[J - 1].isNot(tok::kw_operator))
-        break;
-      ++J;
-    }
-    // A variable has no '(' before its '=' or its '{'; a function has.
-    if (J < Tokens.size() && Tokens[J].isOneOf(tok::equal, tok::l_brace) &&
-        Tokens[J - 1].isNot(tok::kw_operator)) {
-      size_t K = J - 1;
-      if (Tokens[K].isOneOf(tok::greater, tok::greatergreater)) {
-        int Depth = 0;
-        for (; K > 0; --K) {
-          if (Tokens[K].is(tok::greater))
-            ++Depth;
-          else if (Tokens[K].is(tok::greatergreater))
-            Depth += 2;
-          else if (Tokens[K].is(tok::less) && --Depth == 0)
-            break;
-        }
-        --K;
-      }
-      if (Tokens[K].is(tok::identifier))
-        Names.insert(Tokens[K].getText());
-    }
-  }
-
-  // "void show(const Printable auto& v)": a function at namespace scope
-  // with 'auto' among its parameters is a template too.
-  unsigned Braces = 0;
-  for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
-    if (Tokens[I].is(tok::l_brace))
-      ++Braces;
-    else if (Tokens[I].is(tok::r_brace) && Braces != 0)
-      --Braces;
-    if (Braces != 0 || Tokens[I].isNot(tok::identifier) ||
-        Tokens[I + 1].isNot(tok::l_paren))
-      continue;
-    unsigned Parens = 0;
-    for (size_t J = I + 1; J < Tokens.size(); ++J) {
-      if (Tokens[J].is(tok::l_paren))
-        ++Parens;
-      else if (Tokens[J].is(tok::r_paren) && --Parens == 0)
-        break;
-      else if (Tokens[J].isOneOf(tok::eof, tok::semi, tok::l_brace))
-        break;
-      else if (Tokens[J].is(tok::kw_auto) && Parens == 1) {
-        Names.insert(Tokens[I].getText());
-        break;
-      }
-    }
-  }
+void Parser::checkSkimmed(llvm::SMLoc Loc, llvm::StringRef Name,
+                          bool Template) {
+  std::string Key = !Template && !ClassPath.empty()
+                        ? ClassPath + "::" + Name.str()
+                        : Name.str();
+  if (Template ? TemplateNames.contains(Key) : TypeNames.contains(Key))
+    return;
+  error(Loc, "internal compiler error: '" + Key +
+                 "' was not found when the declarations were read ahead of "
+                 "parsing, so a use of it above this point may have been "
+                 "misread; please report this");
 }
 
 void Parser::prescanTypeNames() {
-  collectTypeNames(Tokens, TypeNames);
-  collectTemplateNames(Tokens, TemplateNames);
+  DeclSkeleton Own;
+  skimDeclarations(Tokens, Own);
+  namesOf(Own, TypeNames, TemplateNames);
 }
 
 unsigned Parser::conceptNameLength(unsigned Offset) const {
@@ -1717,6 +1745,18 @@ Decl *Parser::parseTemplateDecl() {
   InTemplate = false;
   TemplateParams.clear();
   SkipBodies = SavedSkipBodies;
+  // A template's name is known before parsing, as a type's is.
+  if (Concept)
+    checkSkimmed(Concept->getNameLoc(), Concept->getName(), /*Template=*/true);
+  if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(Pattern);
+      R && !R->isSpecialization())
+    checkSkimmed(R->getNameLoc(), R->getName(), /*Template=*/true);
+  if (const auto *A = llvm::dyn_cast_if_present<AliasDecl>(Pattern))
+    checkSkimmed(A->getNameLoc(), A->getName(), /*Template=*/true);
+  if (const auto *F = llvm::dyn_cast_if_present<FunctionDecl>(Pattern);
+      F && !F->getName().starts_with("operator") &&
+      !F->getName().starts_with("~"))
+    checkSkimmed(F->getNameLoc(), F->getName(), /*Template=*/true);
   if (Concept) {
     if (ParamConstraints)
       error(Start, "the parameters of a concept are written with 'typename'; "
@@ -2027,6 +2067,7 @@ Decl *Parser::parseAlias() {
   }
   Token Name = consume();
   consume(); // '='
+  checkSkimmed(Name.getLocation(), Name.getText(), /*Template=*/false);
   // What follows '=' can only be a type, so "T::Kind" needs no 'typename'
   // here, as in C++20. Writing it is allowed.
   tryConsume(tok::kw_typename);
@@ -2126,7 +2167,7 @@ TypeRepr *Parser::parseFunctionTypeSuffix(TypeRepr *Return,
 //   enumerator (',' enumerator)* ','?
 // enumerator:
 //   identifier ('=' expression)?
-Decl *Parser::parseEnum() {
+Decl *Parser::parseEnum(bool Local) {
   llvm::SMLoc Start = consume().getLocation(); // 'enum'
   if (cur().is(tok::kw_struct)) {
     errorAtCur("write 'enum class'; 'enum struct' means the same in C++ and "
@@ -2144,6 +2185,8 @@ Decl *Parser::parseEnum() {
     return nullptr;
   }
   Token Name = consume();
+  if (!Local)
+    checkSkimmed(Name.getLocation(), Name.getText(), /*Template=*/false);
   TypeRepr *Underlying = nullptr;
   if (tryConsume(tok::colon)) {
     Underlying = parseType();
@@ -2579,6 +2622,8 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     return nullptr;
   }
   Token Name = consume();
+  if (Qualifier.empty())
+    checkSkimmed(Name.getLocation(), Name.getText(), /*Template=*/false);
 
   llvm::SmallVector<TypeRepr *, 2> SpecArgs;
   // "template<typename R, typename... Args> class function<R(Args...)>":

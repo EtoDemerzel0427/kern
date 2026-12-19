@@ -1,0 +1,41 @@
+// The member types of a base can be written on their own in the derived
+// class, as in C++, however the base is written: a class nested in another
+// one, after 'final', in a specialization. The output is what clang and gcc
+// give.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// CHECK: 1 2 3
+
+import std;
+
+struct Outer {
+    struct Inner {
+        enum class K { A, B };
+    };
+};
+struct D : Outer::Inner {
+    K k = K::B;
+};
+
+struct Shape {
+    using Size = int32_t;
+};
+struct Square final : Shape {
+    Size side = 2;
+};
+
+template <typename T> struct Tag {};
+struct Base {
+    enum class Kind { None, One, Two, Three };
+};
+template <typename T> struct Pick {};
+template <typename T> struct Pick<Tag<T>> : Base {
+    Kind kind = Kind::Three;
+};
+
+int32_t main() {
+    D d;
+    Square s;
+    Pick<Tag<int32_t>> p;
+    std::println("{} {} {}", int32_t(d.k), s.side, int32_t(p.kind));
+    return 0;
+}

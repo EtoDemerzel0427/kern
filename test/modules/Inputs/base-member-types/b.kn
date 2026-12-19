@@ -1,0 +1,3 @@
+struct B {
+    enum class K { X, Y };
+};

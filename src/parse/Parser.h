@@ -41,18 +41,37 @@ public:
   Parser(llvm::ArrayRef<Token> Tokens, ASTContext &Ctx,
          DiagnosticEngine &Diags);
 
-  /// The names of the classes a token array defines. The parser collects
-  /// those of its own file itself; a module made of several files passes
-  /// the names from the other files in with addTypeNames.
-  static void collectTypeNames(llvm::ArrayRef<Token> Tokens,
-                               llvm::StringSet<> &Names);
+  /// What a file declares, read before it is parsed: Kern has no order
+  /// of declaration, so a type or a template may be used above where it is
+  /// declared, and the parser has to know what the name is by then (spec
+  /// §3.4). Each declaration is filed under the class it is in.
+  struct DeclSkeleton {
+    /// "Point", "List::Node": classes, enums and aliases.
+    std::vector<std::string> Types;
+    /// The names declared with "template<...>" in front, and functions
+    /// with 'auto' among their parameters. The parser has to know them to
+    /// read the '<' after one as the start of template arguments rather
+    /// than as "less than". A class template is among the types as well.
+    std::vector<std::string> Templates;
+    /// "struct Circle : Shape": the types declared in Shape are types of
+    /// Circle too. Derived is the path of the class, Scope the path of the
+    /// class it is declared in, Name the base as written.
+    struct Base {
+      std::string Derived, Scope, Name;
+    };
+    std::vector<Base> Bases;
+  };
+  /// Adds what Tokens declare to Out. A module made of several files skims
+  /// them all into one skeleton.
+  static void skimDeclarations(llvm::ArrayRef<Token> Tokens,
+                               DeclSkeleton &Out);
+  /// The type names and template names of a skeleton: those declared,
+  /// and the member types each class gets from its bases.
+  static void namesOf(const DeclSkeleton &S, llvm::StringSet<> &Types,
+                      llvm::StringSet<> &Templates);
+  /// The parser skims its own file; a module made of several files passes
+  /// the names of all of them in.
   void addTypeNames(const llvm::StringSet<> &Names);
-  /// The same for templates: the names declared with "template<...>" in
-  /// front. The parser has to know them to read the '<' after one as the
-  /// start of template arguments rather than as "less than" (spec §3.4).
-  /// A class template is among the type names as well.
-  static void collectTemplateNames(llvm::ArrayRef<Token> Tokens,
-                                   llvm::StringSet<> &Names);
   void addTemplateNames(const llvm::StringSet<> &Names);
   void addModuleTemplateNames(llvm::StringRef Namespace,
                               const llvm::StringSet<> *Names) {
@@ -121,6 +140,11 @@ private:
   /// Declaration order does not matter in Kern, so a type may be used above
   /// its definition, and the parser has to know it is a type by then.
   void prescanTypeNames();
+  /// A declaration that brings in Name, at namespace scope or in the class
+  /// being parsed: the names read ahead of parsing have to include it, as
+  /// a type or a template. One they do not is a mistake of the compiler,
+  /// reported as such rather than as a confusing parse error elsewhere.
+  void checkSkimmed(llvm::SMLoc Loc, llvm::StringRef Name, bool Template);
   /// The names after "std::" that the compiler itself provides, with or
   /// without "import std;". Every other one is a name of the module std.
   static bool isBuiltinStdName(const Token &Tok) {
@@ -534,7 +558,8 @@ private:
   };
   /// "using Name = type;", at 'using'.
   Decl *parseAlias();
-  Decl *parseEnum();
+  /// Local: in a function, where it is a name of the block.
+  Decl *parseEnum(bool Local = false);
   /// After a type in an expression: "::Name" makes it a name of an enum.
   Expr *parseEnumerator(TypeRepr *Type, llvm::SMLoc Start);
   /// How many tokens at Offset name a concept: "Key", "ds::Key",

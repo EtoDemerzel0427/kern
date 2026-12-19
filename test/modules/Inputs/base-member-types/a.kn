@@ -1,0 +1,8 @@
+import std;
+// The base is declared in b.kn, which is read after this file.
+struct D : B { K k = K::Y; };
+int32_t main() {
+    D d;
+    std::println("{}", int32_t(d.k));
+    return 0;
+}

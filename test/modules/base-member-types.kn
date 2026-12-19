@@ -1,0 +1,6 @@
+// A class has the member types of its base also when another file of the
+// module declares the base, read after the file of the class: the names of
+// the whole module are worked out once all its files are read (spec §3.4).
+// RUN: rm -rf %t && mkdir %t
+// RUN: %kernc %S/Inputs/base-member-types --cache-dir %t -o %t/a && %t/a | FileCheck %s --match-full-lines
+// CHECK: 1
