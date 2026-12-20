@@ -700,6 +700,13 @@ private:
   Value vttForVirtualBase(const RecordDecl *V) {
     return vttOfVirtualBase(CurDecl->getParent(), V);
   }
+  /// For member F of the current constructor's class: vttForBase if F is
+  /// a base with virtual bases of its own, which is built with the VTT;
+  /// nothing otherwise.
+  Value vttIfNeeded(const FieldDecl *F) {
+    const RecordDecl *Base = F->isBase() ? RecordDecl::classOf(F) : nullptr;
+    return Base && Base->hasVirtualBases() ? vttForBase(F) : Value();
+  }
   /// The address of base member F of class R in the object at Object.
   Value emitBaseField(Value Object, const RecordDecl *R, const FieldDecl *F) {
     return F->isVirtualBase() ? B.vbase(Object, R->getType(), F->getIndex())
@@ -716,6 +723,48 @@ private:
   void emitVirtualBaseInits(const RecordDecl *R,
                             llvm::function_ref<void(const RecordDecl *V,
                                                     Value Addr)> Init);
+  /// Builds the parts of an object of class R, of type T, at Object in
+  /// the order C++ constructs them, which every way of making one follows
+  /// (a constructor's member initializers, a copy or move the compiler
+  /// writes, a braced list): with VirtualBase, the virtual bases first
+  /// (emitVirtualBaseInits); then each base and member that Builds lets
+  /// through, at its address, except the virtual bases. The pointer to the
+  /// virtual function table is set where the class needs it, before a
+  /// member or after the last (emitVPtrBefore). Assignment is not this:
+  /// it sets no such pointer, and assigns a virtual base through each
+  /// base that has it (emitAssign).
+  void buildParts(
+      const RecordDecl *R, QualType T, Value Object,
+      llvm::function_ref<void(const RecordDecl *V, Value Addr)> VirtualBase,
+      llvm::function_ref<void(const FieldDecl *F, Value Addr)> Member,
+      llvm::function_ref<bool(const FieldDecl *F)> Builds = nullptr) {
+    if (VirtualBase)
+      emitVirtualBaseInits(R, VirtualBase);
+    for (const FieldDecl *F : R->getFields()) {
+      if (Builds && !Builds(F))
+        continue;
+      emitVPtrBefore(R, Object, F->getIndex());
+      if (F->isVirtualBase())
+        continue;
+      Member(F, B.field(Object, T, F->getIndex()));
+    }
+    emitVPtrBefore(R, Object, R->getFields().size());
+  }
+  /// Member F of an object being copied or moved into To from From, both
+  /// of its class: element by element for an array.
+  void copyOrMoveMember(const FieldDecl *F, Value To, Value From,
+                        bool IsMove, Value VTT = Value()) {
+    QualType FT = F->getType();
+    if (!F->isArray()) {
+      copyOrMoveOne(To, From, FT, IsMove, VTT);
+      return;
+    }
+    // std::array: the elements in the same places in both objects.
+    forEachElement(To, FT, F->getCount(), false, [&](Value Elem) {
+      Value Distance = B.ptrDiff(Elem, To, FT);
+      copyOrMoveOne(Elem, B.offset(From, Distance, FT), FT, IsMove);
+    });
+  }
   /// The body of a constructor the compiler writes for a class with
   /// virtual bases: copying or moving each base and member.
   void emitSynthesizedCopy(const FunctionDecl *Ctor, bool IsMove);
@@ -951,13 +1000,10 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
           !needsDestruction(Field->getType()) ||
           (Field->isArray() && Field->getCount() == 0))
         continue;
-      const RecordDecl *Base = Field->isBase() ? RecordDecl::classOf(Field)
-                                               : nullptr;
       Cleanups.push_back(
           {B.field(ThisValue, R->getType(), Field->getIndex()),
            Field->getType(), {}, 0,
-           Field->isArray() ? Field->getCount() : 1,
-           Base && Base->hasVirtualBases() ? vttForBase(Field) : Value()});
+           Field->isArray() ? Field->getCount() : 1, vttIfNeeded(Field)});
     }
   }
 
@@ -1016,23 +1062,11 @@ void Lowerer::Impl::emitCopyOrMove(Value Dest, Value Src, QualType T,
     return;
   }
   // The compiler's version: each member is copied or moved in turn. The
-  // new object is of class T, whatever the one it copies is.
-  for (const FieldDecl *F : R->getFields()) {
-    emitVPtrBefore(R, Dest, F->getIndex());
-    Value To = B.field(Dest, T, F->getIndex());
-    Value From = B.field(Src, T, F->getIndex());
-    QualType FT = F->getType();
-    if (!F->isArray()) {
-      copyOrMoveOne(To, From, FT, IsMove);
-      continue;
-    }
-    // std::array: the elements in the same places in both objects.
-    forEachElement(To, FT, F->getCount(), false, [&](Value Elem) {
-      Value Distance = B.ptrDiff(Elem, To, FT);
-      copyOrMoveOne(Elem, B.offset(From, Distance, FT), FT, IsMove);
-    });
-  }
-  emitVPtrBefore(R, Dest, R->getFields().size());
+  // new object is of class T, whatever the one it copies is. A class with
+  // virtual bases has a function for it (above).
+  buildParts(R, T, Dest, nullptr, [&](const FieldDecl *F, Value To) {
+    copyOrMoveMember(F, To, B.field(Src, T, F->getIndex()), IsMove);
+  });
 }
 
 void Lowerer::Impl::emitAssign(Value Dest, Value Src, QualType T, bool IsMove) {
@@ -1296,32 +1330,16 @@ void Lowerer::Impl::emitSynthesizedCopy(const FunctionDecl *Ctor,
   Value Src = Locals[Ctor->getParams()[0]];
   // The virtual bases of the other object are where its table says: it
   // may itself be a base of something bigger.
-  emitVirtualBaseInits(R, [&](const RecordDecl *V, Value Addr) {
-    copyOrMoveOne(Addr, emitBaseAddress(Src, R, V), V->getType(), IsMove,
-                  V->hasVirtualBases() ? vttForVirtualBase(V) : Value());
-  });
-  for (const FieldDecl *F : R->getFields()) {
-    emitVPtrBefore(R, ThisValue, F->getIndex());
-    if (F->isVirtualBase())
-      continue;
-    Value To = B.field(ThisValue, R->getType(), F->getIndex());
-    Value From = B.field(Src, R->getType(), F->getIndex());
-    QualType FT = F->getType();
-    if (const RecordDecl *Base = F->isBase() ? RecordDecl::classOf(F) : nullptr;
-        Base && Base->hasVirtualBases()) {
-      copyOrMoveOne(To, From, FT, IsMove, vttForBase(F));
-      continue;
-    }
-    if (!F->isArray()) {
-      copyOrMoveOne(To, From, FT, IsMove);
-      continue;
-    }
-    forEachElement(To, FT, F->getCount(), false, [&](Value Elem) {
-      Value Distance = B.ptrDiff(Elem, To, FT);
-      copyOrMoveOne(Elem, B.offset(From, Distance, FT), FT, IsMove);
-    });
-  }
-  emitVPtrBefore(R, ThisValue, R->getFields().size());
+  buildParts(
+      R, R->getType(), ThisValue,
+      [&](const RecordDecl *V, Value Addr) {
+        copyOrMoveOne(Addr, emitBaseAddress(Src, R, V), V->getType(), IsMove,
+                      V->hasVirtualBases() ? vttForVirtualBase(V) : Value());
+      },
+      [&](const FieldDecl *F, Value To) {
+        Value From = B.field(Src, R->getType(), F->getIndex());
+        copyOrMoveMember(F, To, From, IsMove, vttIfNeeded(F));
+      });
 }
 
 void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
@@ -1340,21 +1358,6 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
       emitInit(Info->getMemberInits()[0].Init, ThisValue, R->getType());
     return;
   }
-  // The virtual bases first, by the object as a whole (spec §5.7).
-  emitVirtualBaseInits(R, [&](const RecordDecl *V, Value Addr) {
-    const Expr *Init = nullptr;
-    for (const MemberInitInfo &MI : Info->getMemberInits())
-      if (MI.Field && MI.Field->isVirtualBase() &&
-          RecordDecl::classOf(MI.Field) == V)
-        Init = MI.Init;
-    FullExpr Scope(*this);
-    if (V->hasVirtualBases())
-      emitBaseInit(Init, Addr, V, vttForVirtualBase(V));
-    else if (Init)
-      emitInit(Init, Addr, V->getType());
-    else
-      emitDefaultInit(Addr, V->getType());
-  });
   // A union holds one member: the one the constructor names, or else the
   // one with a default value.
   const FieldDecl *Held = nullptr;
@@ -1365,37 +1368,47 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
     if (!Held)
       Held = R->getDefaultUnionMember();
   }
-  for (const FieldDecl *F : R->getFields()) {
-    if (R->isUnion() && F != Held)
-      continue;
-    emitVPtrBefore(R, ThisValue, F->getIndex());
-    if (F->isVirtualBase())
-      continue;
-    Value Addr = B.field(ThisValue, R->getType(), F->getIndex());
-    // The value comes from the member initializer list, else from the
-    // member's default, else from its type's default constructor.
-    const Expr *Init = nullptr;
-    for (const MemberInitInfo &MI : Info->getMemberInits())
-      if (MI.Field == F)
-        Init = MI.Init;
-    FullExpr Scope(*this);
-    if (const RecordDecl *Base = F->isBase() ? RecordDecl::classOf(F) : nullptr;
-        Base && Base->hasVirtualBases()) {
-      emitBaseInit(Init, Addr, Base, vttForBase(F));
-      continue;
-    }
-    if (R->isUnion()) // the member it holds from now on
-      B.begin(Addr, F->getType());
-    if (Init)
-      emitInit(Init, Addr, F->getType());
-    else if (F->getDefaultInit())
-      emitDefaultMemberInit(R, F, Addr, Ctor->getNameLoc(), /*Fresh=*/true,
-                            Ctor);
-    else
-      forEachObjectOf(F, Addr, false,
-                      [&](Value A) { emitDefaultInit(A, F->getType()); });
-  }
-  emitVPtrBefore(R, ThisValue, R->getFields().size());
+  buildParts(
+      R, R->getType(), ThisValue,
+      // The virtual bases first, by the object as a whole (spec §5.7).
+      [&](const RecordDecl *V, Value Addr) {
+        const Expr *Init = nullptr;
+        for (const MemberInitInfo &MI : Info->getMemberInits())
+          if (MI.Field && MI.Field->isVirtualBase() &&
+              RecordDecl::classOf(MI.Field) == V)
+            Init = MI.Init;
+        FullExpr Scope(*this);
+        if (V->hasVirtualBases())
+          emitBaseInit(Init, Addr, V, vttForVirtualBase(V));
+        else if (Init)
+          emitInit(Init, Addr, V->getType());
+        else
+          emitDefaultInit(Addr, V->getType());
+      },
+      [&](const FieldDecl *F, Value Addr) {
+        // The value comes from the member initializer list, else from the
+        // member's default, else from its type's default constructor.
+        const Expr *Init = nullptr;
+        for (const MemberInitInfo &MI : Info->getMemberInits())
+          if (MI.Field == F)
+            Init = MI.Init;
+        FullExpr Scope(*this);
+        if (Value VTT = vttIfNeeded(F)) {
+          emitBaseInit(Init, Addr, RecordDecl::classOf(F), VTT);
+          return;
+        }
+        if (R->isUnion()) // the member it holds from now on
+          B.begin(Addr, F->getType());
+        if (Init)
+          emitInit(Init, Addr, F->getType());
+        else if (F->getDefaultInit())
+          emitDefaultMemberInit(R, F, Addr, Ctor->getNameLoc(),
+                                /*Fresh=*/true, Ctor);
+        else
+          forEachObjectOf(F, Addr, false,
+                          [&](Value A) { emitDefaultInit(A, F->getType()); });
+      },
+      [&](const FieldDecl *F) { return !R->isUnion() || F == Held; });
 }
 
 void Lowerer::Impl::emitStmt(const Stmt *S) {
@@ -2017,9 +2030,7 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
                      [&](const Cleanup &C) { return C.Partial == Object; });
     return;
   }
-  for (const FieldDecl *F : R->getFields()) {
-    emitVPtrBefore(R, Dest, F->getIndex());
-    Value Addr = B.field(Dest, typeOf(E), F->getIndex());
+  buildParts(R, typeOf(E), Dest, nullptr, [&](const FieldDecl *F, Value Addr) {
     if (F->getIndex() < Args.size())
       emitInit(Args[F->getIndex()], Addr, F->getType());
     else if (F->getDefaultInit())
@@ -2035,8 +2046,7 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
       Temporaries.push_back({Addr, F->getType(), {}, Object});
       AnyPartial = true;
     }
-  }
-  emitVPtrBefore(R, Dest, R->getFields().size());
+  });
   if (AnyPartial)
     llvm::erase_if(Temporaries,
                    [&](const Cleanup &C) { return C.Partial == Object; });

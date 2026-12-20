@@ -1694,9 +1694,6 @@ private:
   /// The types of the data members and the signatures of the member
   /// functions of R.
   void askMembers(RecordDecl *R);
-  static void
-  forEachMemberFunction(const RecordDecl *R,
-                        llvm::function_ref<void(FunctionDecl *)> Fn);
   /// Everything about the objects of R: its members, and how it is
   /// copied, moved and destroyed (declareSpecialMembers).
   void completeClass(const RecordDecl *R);

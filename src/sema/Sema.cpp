@@ -1021,24 +1021,11 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
     return;
   forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D)) {
-      for (FunctionDecl *C : R->getConstructors())
-        if (C->getBody() && C->getReturnType())
-          checkFunctionBody(C);
-        else if (C->isSynthesized())
-          checkSynthesizedBody(C);
-      for (FunctionDecl *C :
-           {R->getCopyConstructor(), R->getMoveConstructor()})
-        if (C && C->isImplicit() && C->isSynthesized())
-          checkSynthesizedBody(C);
-      if (FunctionDecl *Dtor = R->getDestructor();
-          Dtor && Dtor->getBody() && Dtor->getReturnType())
-        checkFunctionBody(Dtor);
-      for (FunctionDecl *Method : R->getMethods())
-        if (Method->getBody() && Method->getReturnType())
-          checkFunctionBody(Method);
-      for (FunctionDecl *Friend : R->getFriends())
-        if (Friend->getBody() && Friend->getReturnType())
-          checkFunctionBody(Friend);
+      for (FunctionDecl *F : R->getMemberFunctions(/*WithCompilerCopies=*/true))
+        if (F->getBody() && F->getReturnType())
+          checkFunctionBody(F);
+        else if (F->isConstructor() && F->isSynthesized())
+          checkSynthesizedBody(F);
     } else if (auto *F = dyn_cast<FunctionDecl>(D)) {
       if (F->getBody() && F->getReturnType())
         checkFunctionBody(F);
@@ -1491,12 +1478,8 @@ void Sema::checkModuleDefaultArgs() {
   forEachDecl([&](Decl *D) {
     if (auto *R = dyn_cast<RecordDecl>(D)) {
       // A class made from a template has its own, checked on use.
-      for (FunctionDecl *C : R->getConstructors())
-        CheckAll(C);
-      for (FunctionDecl *M : R->getMethods())
-        CheckAll(M);
-      for (FunctionDecl *Friend : R->getFriends())
-        CheckAll(Friend);
+      for (FunctionDecl *F : R->getMemberFunctions())
+        CheckAll(F);
     } else if (auto *F = dyn_cast<FunctionDecl>(D)) {
       // One defined outside its class was checked with the class.
       if (F->getQualifier().empty())
@@ -1825,9 +1808,10 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
     // For the signature of a member function, then. The others that this
     // depends on are asked first: every one that can be virtual.
     bool AnyVirtual = !R->getBaseFields().empty();
-    forEachMemberFunction(
-        R, [&](FunctionDecl *F) { AnyVirtual |= F->isVirtualWritten(); });
-    forEachMemberFunction(R, [&](FunctionDecl *F) {
+    llvm::SmallVector<FunctionDecl *, 16> Members = R->getMemberFunctions();
+    for (FunctionDecl *F : Members)
+      AnyVirtual |= F->isVirtualWritten();
+    for (FunctionDecl *F : Members) {
       bool Virtual = AnyVirtual && !F->isConstructor() && !F->isFriend();
       if (Virtual && F->isAsked(Property::Type) && UseLoc.isValid() &&
           ReportedCycles.insert(F).second)
@@ -1835,7 +1819,7 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
       if (Virtual || F->isConstructor() || F->isDestructor() ||
           F->getName() == "operator=")
         askSignature(F);
-    });
+    }
   }
   auto Declare = [&] {
     ask(R, Property::SpecialMembers, [&] { workOutSpecialMembers(R); });
@@ -3634,10 +3618,9 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
   if (!resolveSignature(F))
     return;
   // Those of the class it can be.
-  forEachMemberFunction(R, [&](FunctionDecl *M) {
+  for (FunctionDecl *M : R->getMemberFunctions())
     if (M->getName() == F->getName() || F->isConstructor())
       askSignature(M);
-  });
   FunctionDecl *Decl = nullptr;
   if (F->isConstructor()) {
     for (FunctionDecl *C : R->getConstructors())
@@ -5813,12 +5796,8 @@ void Sema::computeLinkage(ModuleDecl &M) {
     const RecordDecl *R = Work.pop_back_val();
     for (const FieldDecl *F : R->getFields())
       ReachType(F->getType());
-    for (const FunctionDecl *C : R->getConstructors())
-      ReachSignature(C);
-    for (const FunctionDecl *Method : R->getMethods())
-      ReachSignature(Method);
-    for (const FunctionDecl *Friend : R->getFriends())
-      ReachSignature(Friend);
+    for (const FunctionDecl *F : R->getMemberFunctions())
+      ReachSignature(F);
   }
 
   forEachDecl([&](Decl *D) {
@@ -5827,14 +5806,8 @@ void Sema::computeLinkage(ModuleDecl &M) {
         F->setInternal(!IsCallable(F));
     } else if (auto *R = dyn_cast<RecordDecl>(D)) {
       bool Internal = !Reached.count(R);
-      for (FunctionDecl *C : R->getConstructors())
-        C->setInternal(Internal);
-      if (FunctionDecl *Dtor = R->getDestructor())
-        Dtor->setInternal(Internal);
-      for (FunctionDecl *Method : R->getMethods())
-        Method->setInternal(Internal);
-      for (FunctionDecl *Friend : R->getFriends())
-        Friend->setInternal(Internal);
+      for (FunctionDecl *F : R->getMemberFunctions(/*WithCompilerCopies=*/true))
+        F->setInternal(Internal);
     }
   });
 }

@@ -567,19 +567,11 @@ template <typename FnT> static void forEachDefinition(const ModuleDecl &M, FnT F
   };
   // A class's own members, then those of the classes declared inside it.
   auto VisitClass = [&](auto &Self, const RecordDecl *R) -> void {
-    for (const FunctionDecl *C : R->getConstructors())
-      Visit(C);
     // The copy and move constructors of a class with virtual bases are
     // functions even when the compiler makes them (spec §5.7).
-    for (const FunctionDecl *C :
-         {R->getCopyConstructor(), R->getMoveConstructor()})
-      if (C && C->isImplicit())
-        Visit(C);
-    Visit(R->getDestructor());
-    for (const FunctionDecl *Friend : R->getFriends())
-      Visit(Friend);
-    for (const FunctionDecl *Method : R->getMethods())
-      Visit(Method);
+    for (const FunctionDecl *F :
+         R->getMemberFunctions(/*WithCompilerCopies=*/true))
+      Visit(F);
     for (const RecordDecl *N : R->getNested())
       Self(Self, N);
   };

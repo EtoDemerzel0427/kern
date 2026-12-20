@@ -1172,6 +1172,13 @@ public:
   /// The friend functions declared in the class, in order (see
   /// FunctionDecl::isFriend).
   llvm::ArrayRef<FunctionDecl *> getFriends() const { return Friends; }
+  /// The member functions of the class: its constructors, destructor,
+  /// other member functions and the friend functions declared in it, in
+  /// the order they are written, then those the compiler declared.
+  /// WithCompilerCopies: also the copy and move constructors the compiler
+  /// declared, which are kept apart from the others (getCopyConstructor).
+  llvm::SmallVector<FunctionDecl *, 16>
+  getMemberFunctions(bool WithCompilerCopies = false) const;
   void setFriends(llvm::ArrayRef<FunctionDecl *> F) { Friends = F; }
   /// "template <typename U> friend void f(U);" and "friend void f(auto);".
   /// Defined in the class, each is a template of its own, found only by

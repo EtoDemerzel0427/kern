@@ -367,11 +367,8 @@ private:
 
   static void members(const RecordDecl *R,
                       llvm::SmallVectorImpl<const FunctionDecl *> &Out) {
-    Out.append(R->getConstructors().begin(), R->getConstructors().end());
-    if (const FunctionDecl *Dtor = R->getDestructor())
-      Out.push_back(Dtor);
-    Out.append(R->getMethods().begin(), R->getMethods().end());
-    Out.append(R->getFriends().begin(), R->getFriends().end());
+    for (const FunctionDecl *F : R->getMemberFunctions())
+      Out.push_back(F);
   }
 
   /// A caller needs the layout of a class it receives by value, the

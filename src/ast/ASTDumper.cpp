@@ -217,16 +217,10 @@ void Dumper::dumpDecl(const Decl *D) {
       dump(V);
     for (const StaticAssertStmt *A : R->getStaticAsserts())
       dump(A);
-    for (const FunctionDecl *F : R->getFriends())
-      dump(F);
     for (const FieldDecl *F : R->getFields())
       dump(F);
-    for (const FunctionDecl *C : R->getConstructors())
-      dump(C);
-    if (R->getDestructor())
-      dump(R->getDestructor());
-    for (const FunctionDecl *M : R->getMethods())
-      dump(M);
+    for (const FunctionDecl *F : R->getMemberFunctions())
+      dump(F);
     return;
   }
   case Decl::K_Field: {

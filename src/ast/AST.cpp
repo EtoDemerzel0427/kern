@@ -14,6 +14,7 @@
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/raw_ostream.h"
+#include <algorithm>
 
 namespace kern {
 
@@ -597,6 +598,31 @@ bool kern::forEachUserTypeIn(
                                                ? Class->getTemplate()->getName()
                                                : Class->getName());
   });
+}
+
+llvm::SmallVector<kern::FunctionDecl *, 16>
+kern::RecordDecl::getMemberFunctions(bool WithCompilerCopies) const {
+  llvm::SmallVector<FunctionDecl *, 16> Out(Constructors.begin(),
+                                            Constructors.end());
+  if (Destructor)
+    Out.push_back(Destructor);
+  Out.append(Methods.begin(), Methods.end());
+  Out.append(Friends.begin(), Friends.end());
+  // A member of one class is written in one file, so the places compare.
+  auto Written = [](const FunctionDecl *F) {
+    return !F->isImplicit() && F->getNameLoc().isValid();
+  };
+  auto Implicit = std::stable_partition(Out.begin(), Out.end(), Written);
+  std::stable_sort(Out.begin(), Implicit,
+                   [](const FunctionDecl *A, const FunctionDecl *B) {
+                     return A->getNameLoc().getPointer() <
+                            B->getNameLoc().getPointer();
+                   });
+  if (WithCompilerCopies)
+    for (FunctionDecl *C : {CopyCtor, MoveCtor})
+      if (C && C->isImplicit() && !llvm::is_contained(Out, C))
+        Out.push_back(C);
+  return Out;
 }
 
 const kern::ModuleDecl *kern::RecordDecl::getNamingModule() const {

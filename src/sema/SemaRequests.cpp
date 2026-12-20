@@ -219,23 +219,10 @@ void Sema::askMembers(RecordDecl *R) {
       // Before anything asks how large an object is.
       ask(R, Property::Contents, [&] { checkRecordCycles(R); });
       breakRecordCycles();
-      forEachMemberFunction(R, [&](FunctionDecl *F) {
+      for (FunctionDecl *F : R->getMemberFunctions())
         ask(F, Property::Type, [&] { declareSignature(F); });
-      });
     });
   });
-}
-
-void Sema::forEachMemberFunction(const RecordDecl *R,
-                                 llvm::function_ref<void(FunctionDecl *)> Fn) {
-  for (FunctionDecl *C : R->getConstructors())
-    Fn(C);
-  if (FunctionDecl *D = R->getDestructor())
-    Fn(D);
-  for (FunctionDecl *M : R->getMethods())
-    Fn(M);
-  for (FunctionDecl *F : R->getFriends())
-    Fn(F);
 }
 
 void Sema::askDefaultMemberInits(const RecordDecl *CR) {
