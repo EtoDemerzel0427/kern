@@ -676,9 +676,10 @@ private:
         Text += "mutable ";
       if (Field->isNoUniqueAddress())
         Text += "[[no_unique_address]] ";
-      Text += typeText(Field->getType()) + " " + Field->getName().str();
-      if (Field->isArray())
-        Text += "[" + std::to_string(Field->getCount()) + "]";
+      QualType FT = Field->getType();
+      Text += typeText(getBaseElementType(FT)) + " " + Field->getName().str();
+      if (FT && FT->isArray())
+        Text += "[" + std::to_string(FT->getArraySize()) + "]";
       if (const Expr *Init = Field->getDefaultInit()) {
         Text += " = ";
         appendTokens(Init->getRange(), Text);

@@ -89,6 +89,7 @@ public:
   QualType getReferenceType(QualType Referent, bool IsRValue = false);
   QualType getFunctionType(QualType Return, llvm::ArrayRef<QualType> Params,
                            bool IsVariadic = false);
+  QualType getArrayType(QualType Element, uint64_t Size);
   /// Called once per class definition; the result is stored in the
   /// RecordDecl, which is what keeps record types unique.
   QualType createRecordType(const RecordDecl *D);
@@ -204,6 +205,7 @@ private:
   llvm::DenseMap<uintptr_t, const PointerType *> PointerTypes;
   llvm::DenseMap<uintptr_t, const ReferenceType *> ReferenceTypes;
   std::map<std::vector<uintptr_t>, const FunctionType *> FunctionTypes;
+  std::map<std::pair<uintptr_t, uint64_t>, const ArrayType *> ArrayTypes;
 };
 
 } // namespace kern

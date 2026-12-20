@@ -314,8 +314,7 @@ bool kern::RecordDecl::needsDestruction() const {
   if (isUnion())
     return false;
   for (const FieldDecl *F : Fields)
-    if (F->getType() && F->getType()->isRecord() &&
-        F->getType()->getRecordDecl()->needsDestruction())
+    if (const RecordDecl *M = classOf(F); M && M->needsDestruction())
       return true;
   return false;
 }
@@ -352,7 +351,7 @@ bool kern::FunctionDecl::hasPendingReturnType() const {
 
 bool kern::FieldDecl::takesNoRoom() const {
   // "T elems_[0]": std::array<T, 0>.
-  if (Bound && Count == 0)
+  if (Ty && Ty->isArray() && Ty->getArraySize() == 0)
     return true;
   // A virtual base is elsewhere (isVirtualBase).
   return IsVirtualBase || (NoUniqueAddress && isEmptyClass(Ty));
@@ -380,9 +379,8 @@ void kern::RecordDecl::dropSpecialMember(FunctionDecl *F) {
 }
 
 const kern::RecordDecl *kern::RecordDecl::classOf(const FieldDecl *F) {
-  return F && F->getType() && F->getType()->isRecord()
-             ? F->getType()->getRecordDecl()
-             : nullptr;
+  QualType T = F ? getBaseElementType(F->getType()) : QualType();
+  return T && T->isRecord() ? T->getRecordDecl() : nullptr;
 }
 
 const kern::RecordDecl *kern::RecordDecl::getBase() const {
@@ -509,8 +507,7 @@ bool kern::RecordDecl::isTriviallyCopyable() const {
   if (!Any)
     return false;
   for (const FieldDecl *F : Fields)
-    if (F->getType() && F->getType()->isRecord() &&
-        !F->getType()->getRecordDecl()->isTriviallyCopyable())
+    if (const RecordDecl *M = classOf(F); M && !M->isTriviallyCopyable())
       return false;
   return true;
 }
@@ -522,8 +519,7 @@ bool kern::RecordDecl::hasTrivialCopy() const {
   if (hasUserSpecialMember() || isDynamic())
     return false;
   for (const FieldDecl *F : Fields)
-    if (F->getType() && F->getType()->isRecord() &&
-        !F->getType()->getRecordDecl()->hasTrivialCopy())
+    if (const RecordDecl *M = classOf(F); M && !M->hasTrivialCopy())
       return false;
   return true;
 }
@@ -555,8 +551,10 @@ const kern::ModuleDecl *kern::FunctionDecl::getOwningModule() const {
 
 bool kern::forEachTypeDeclIn(QualType T,
                              llvm::function_ref<bool(const Decl *)> Visit) {
-  while (!T.isNull() && (T->isPointer() || T->isReference()))
-    T = T->isPointer() ? T->getPointee() : T->getReferent();
+  while (!T.isNull() && (T->isPointer() || T->isReference() || T->isArray()))
+    T = T->isPointer()   ? T->getPointee()
+        : T->isArray()   ? T->getElementType()
+                         : T->getReferent();
   if (T.isNull())
     return false;
   if (const auto *F = llvm::dyn_cast<FunctionType>(T.getType())) {
@@ -1014,7 +1012,7 @@ void kern::BodyInfo::forEachExtendedByMember(
   if (R->isUnion() || R->hasConstructors())
     return;
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
-  bool Elements = Fields.size() == 1 && Fields[0]->isArray();
+  bool Elements = R->getArrayStorage();
   llvm::ArrayRef<Expr *> Args = argsOf(List, List->getArgs());
   for (size_t I = 0; I != Args.size(); ++I) {
     if (Elements || !Fields[I]->getType()->isReference()) {

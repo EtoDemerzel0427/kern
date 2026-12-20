@@ -84,7 +84,6 @@ private:
                                  uint64_t At = 0);
   /// The value V of member F, as recordConstant puts it in the object.
   llvm::Constant *fieldConstant(const ConstValue *V, const FieldDecl *F,
-                                llvm::Type *Expected,
                                 const TablePointers *Tables = nullptr,
                                 uint64_t At = 0);
   /// How far into an object of type T the part Path leads to is
@@ -167,6 +166,8 @@ private:
   /// as the program; as V, in every module that names V.
   llvm::GlobalVariable *getTemporary(const VarDecl *V);
   llvm::Constant *constantOf(const ConstValue *V, QualType T);
+  /// The elements of an array, each of type T's elements.
+  llvm::Constant *arrayConstant(const ConstValue *V, QualType T);
 
   //===--- Static local variables (spec §3.3) -----------------------------===//
 
@@ -301,6 +302,9 @@ llvm::Type *CodeGen::valueType(QualType T) {
 llvm::Type *CodeGen::memoryType(QualType T) {
   if (T && T->isRecord())
     return recordType(T->getRecordDecl());
+  if (T && T->isArray())
+    return llvm::ArrayType::get(memoryType(T->getElementType()),
+                                T->getArraySize());
   return T && T->isBool() ? B.getInt8Ty() : valueType(T);
 }
 
@@ -352,8 +356,6 @@ const CodeGen::LoweredRecord &CodeGen::lowerRecord(const RecordDecl *R,
         if (!C || isEmptyClass(F->getType()))
           continue;
         Ty = baseType(C);
-      } else if (F->isArray()) { // std::array's elements
-        Ty = llvm::ArrayType::get(memoryType(F->getType()), F->getCount());
       } else if (F->isNoUniqueAddress() && C) {
         Ty = baseType(C); // what comes after may be in its tail padding
       } else {
@@ -697,7 +699,8 @@ llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
         (R->getFields()[I]->isBase() &&
          isEmptyClass(R->getFields()[I]->getType())))
       continue;
-    QualType T = R->getFields()[I]->getType();
+    // An array is described by its first element, as clang does.
+    QualType T = getBaseElementType(R->getFields()[I]->getType());
     // What is in a union is not known: it may be anything.
     // So is a class with virtual functions: its pointer to the table is
     // not among the members.
@@ -786,6 +789,8 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
                                                         B.getInt64(Offset));
   }
   case ConstValue::Aggregate: {
+    if (T->isArray())
+      return arrayConstant(V, T);
     const RecordDecl *R = T->getRecordDecl();
     TablePointers Tables = tablePointersOf(R);
     return recordConstant(V, R, false, &Tables);
@@ -796,7 +801,7 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
     if (V->Members.empty())
       break;
     const FieldDecl *F = R->getFields()[V->Int64];
-    llvm::Constant *Held = fieldConstant(V->Members[0], F, nullptr);
+    llvm::Constant *Held = fieldConstant(V->Members[0], F);
     return packConstant({{0, Held}}, getRecordLayout(R).Size);
   }
   }
@@ -844,12 +849,10 @@ uint64_t CodeGen::offsetOfPath(QualType T, llvm::ArrayRef<uint32_t> Path,
                                bool PastEnd) {
   uint64_t Offset = 0;
   QualType Ty = T->isReference() ? T->getReferent() : T;
-  const FieldDecl *Array = nullptr; // the steps are in its elements
   for (uint32_t Step : Path) {
-    if (Array) {
-      Offset += Step * getLayout(Array->getType()).Size;
-      Ty = Array->getType();
-      Array = nullptr;
+    if (Ty->isArray()) {
+      Ty = Ty->getElementType();
+      Offset += Step * getLayout(Ty).Size;
       continue;
     }
     const RecordDecl *R = Ty->getRecordDecl();
@@ -865,41 +868,36 @@ uint64_t CodeGen::offsetOfPath(QualType T, llvm::ArrayRef<uint32_t> Path,
     }
     if (!R->isUnion())
       Offset += L.FieldOffsets[Step];
-    if (Fields[Step]->isArray())
-      Array = Fields[Step];
-    else
-      Ty = Fields[Step]->getType();
+    Ty = Fields[Step]->getType();
   }
   if (PastEnd)
-    Offset += Array ? Array->getCount() * getLayout(Array->getType()).Size
-                    : getLayout(Ty).Size;
+    Offset += getLayout(Ty).Size;
   return Offset;
 }
 
 llvm::Constant *CodeGen::fieldConstant(const ConstValue *V, const FieldDecl *F,
-                                       llvm::Type *Expected,
                                        const TablePointers *Tables,
                                        uint64_t At) {
   QualType FT = F->getType();
   if (F->isBase())
     // Without its tail padding.
     return recordConstant(V, FT->getRecordDecl(), true, Tables, At);
-  if (F->isNoUniqueAddress() && FT->isRecord() && !F->isArray()) {
+  if (F->isNoUniqueAddress() && FT->isRecord()) {
     // An object of its own, without its tail padding.
     TablePointers Own = tablePointersOf(FT->getRecordDecl());
     return recordConstant(V, FT->getRecordDecl(), true, &Own);
   }
-  if (!F->isArray())
-    return constantOf(V, FT);
-  // std::array's elements.
-  llvm::Type *ElemTy = memoryType(FT);
-  auto *ArrTy = llvm::ArrayType::get(ElemTy, F->getCount());
-  if (V->TheKind == ConstValue::Zero)
-    return llvm::Constant::getNullValue(Expected ? Expected : ArrTy);
+  return constantOf(V, FT);
+}
+
+llvm::Constant *CodeGen::arrayConstant(const ConstValue *V, QualType T) {
+  QualType Elem = T->getElementType();
+  llvm::Type *ElemTy = memoryType(Elem);
+  auto *ArrTy = llvm::ArrayType::get(ElemTy, T->getArraySize());
   llvm::SmallVector<llvm::Constant *, 16> Items;
   bool Same = true;
   for (const ConstValue *Item : V->Members) {
-    Items.push_back(constantOf(Item, FT));
+    Items.push_back(constantOf(Item, Elem));
     Same &= Items.back()->getType() == ElemTy;
   }
   if (Same)
@@ -935,8 +933,8 @@ llvm::Constant *CodeGen::recordConstant(const ConstValue *V,
     int E = Lowered.FieldElements[I];
     if (E < 0)
       continue;
-    Elements[E] = fieldConstant(V->Members[I], Fields[I], Ty->getElementType(E),
-                                Tables, At + L.FieldOffsets[I]);
+    Elements[E] = fieldConstant(V->Members[I], Fields[I], Tables,
+                                At + L.FieldOffsets[I]);
     Same &= Elements[E]->getType() == Ty->getElementType(E);
   }
   // The virtual bases of a whole object, after its members in the value.
@@ -1212,10 +1210,8 @@ void CodeGen::emitFunction(const kir::Function &F) {
       if (I.Opcode != Op::Slot)
         continue;
       QualType SlotTy = F.getType(I.Ty);
-      llvm::AllocaInst *Slot = B.CreateAlloca(
-          memoryType(SlotTy),
-          I.B ? llvm::ConstantInt::get(B.getInt64Ty(), I.B) : nullptr,
-          F.getString(I.A));
+      llvm::AllocaInst *Slot =
+          B.CreateAlloca(memoryType(SlotTy), nullptr, F.getString(I.A));
       // A packed struct has no alignment of its own.
       if (SlotTy && SlotTy->isRecord())
         Slot->setAlignment(std::max(
@@ -1270,6 +1266,8 @@ void CodeGen::emitFunction(const kir::Function &F) {
       }
       default:
         Values[Id] = emitInst(F, I);
+        if (I.Opcode == Op::Decay)
+          Paths[Id] = Paths[I.A]; // the same place
         if (I.Opcode == Op::Field) {
           // The member of a member continues the path of the outer one.
           const RecordDecl *R = F.getType(I.Ty)->getRecordDecl();
@@ -1422,6 +1420,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return B.CreateStructGEP(baseType(R), A, Element, Field->getName());
   }
   case Op::Reinterpret: // pointers have no types in LLVM
+  case Op::Decay:       // an array starts with its first element
     return A;
   case Op::CompleteObject: {
     // The word before the first function of the table says how far the

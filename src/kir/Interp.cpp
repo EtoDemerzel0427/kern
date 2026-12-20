@@ -319,8 +319,7 @@ private:
   void activateMember(Cell &C, unsigned Index) {
     const FieldDecl *M = C.Ty->getRecordDecl()->getFields()[Index];
     C.Active = Index;
-    C.Elems[Index] = M->isArray() ? makeArray(M->getType(), M->getCount())
-                                  : makeCell(M->getType());
+    C.Elems[Index] = makeCell(M->getType());
   }
   /// Where the storage of A comes from, for a message about it.
   void noteOrigin(const Allocation &A) {
@@ -509,6 +508,8 @@ private:
 //===----------------------------------------------------------------------===//
 
 Cell Interp::makeCell(QualType T, bool AsBase) {
+  if (T && T->isArray())
+    return makeArray(T->getElementType(), T->getArraySize());
   Cell C;
   C.Ty = T;
   C.Base = AsBase;
@@ -517,10 +518,6 @@ Cell Interp::makeCell(QualType T, bool AsBase) {
   C.K = Cell::Record;
   const RecordDecl *R = T->getRecordDecl();
   for (const FieldDecl *F : R->getFields()) {
-    if (F->isArray()) {
-      C.Elems.push_back(makeArray(F->getType(), F->getCount()));
-      continue;
-    }
     // A virtual base is not where its member is: nothing goes there.
     if (F->isVirtualBase()) {
       Cell Unused;
@@ -545,6 +542,8 @@ std::string Interp::unBitCastable(QualType T, std::string &Path) {
   QualType Rep = repr(T);
   if (Rep->isFloating() || isIntLike(Rep))
     return {};
+  if (Rep->isArray())
+    return unBitCastable(Rep->getElementType(), Path);
   if (!Rep->isRecord())
     return "is a pointer, and the address an object will have is not known "
            "while compiling";
@@ -580,6 +579,12 @@ void Interp::bytesOf(const Cell &C, QualType T, uint64_t Offset,
                          true};
     return;
   }
+  if (C.K == Cell::Array) {
+    uint64_t Step = getLayout(C.Ty).Size;
+    for (size_t E = 0; E != C.Elems.size(); ++E)
+      bytesOf(C.Elems[E], C.Ty, Offset + E * Step, Out);
+    return;
+  }
   if (C.Life != Cell::Alive)
     return;
   const RecordDecl *R = repr(T)->getRecordDecl();
@@ -589,14 +594,7 @@ void Interp::bytesOf(const Cell &C, QualType T, uint64_t Offset,
     const FieldDecl *F = Fields[I];
     if (F->takesNoRoom())
       continue;
-    uint64_t At = Offset + L.FieldOffsets[I];
-    if (!F->isArray()) {
-      bytesOf(C.Elems[I], F->getType(), At, Out);
-      continue;
-    }
-    uint64_t Step = getLayout(F->getType()).Size;
-    for (size_t E = 0; E != C.Elems[I].Elems.size(); ++E)
-      bytesOf(C.Elems[I].Elems[E], F->getType(), At + E * Step, Out);
+    bytesOf(C.Elems[I], F->getType(), Offset + L.FieldOffsets[I], Out);
   }
 }
 
@@ -639,6 +637,14 @@ bool Interp::fromBytes(Cell &C, QualType T, uint64_t Offset,
       C.V = RValue::integer(Bits.trunc(widthOf(T)));
     return true;
   }
+  if (C.K == Cell::Array) {
+    uint64_t Step = getLayout(C.Ty).Size;
+    for (size_t E = 0; E != C.Elems.size(); ++E)
+      if (!fromBytes(C.Elems[E], C.Ty, Offset + E * Step, In, To, From,
+                     Path + "[" + std::to_string(E) + "]"))
+        return false;
+    return true;
+  }
   const RecordDecl *R = repr(T)->getRecordDecl();
   const RecordLayout &L = getRecordLayout(R);
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
@@ -650,16 +656,8 @@ bool Interp::fromBytes(Cell &C, QualType T, uint64_t Offset,
     std::string Inner =
         F->isBase() ? Path
                     : (Path.empty() ? "" : Path + ".") + F->getName().str();
-    if (!F->isArray()) {
-      if (!fromBytes(C.Elems[I], F->getType(), At, In, To, From, Inner))
-        return false;
-      continue;
-    }
-    uint64_t Step = getLayout(F->getType()).Size;
-    for (size_t E = 0; E != C.Elems[I].Elems.size(); ++E)
-      if (!fromBytes(C.Elems[I].Elems[E], F->getType(), At + E * Step, In,
-                     To, From, Inner + "[" + std::to_string(E) + "]"))
-        return false;
+    if (!fromBytes(C.Elems[I], F->getType(), At, In, To, From, Inner))
+      return false;
   }
   return true;
 }
@@ -2196,16 +2194,13 @@ bool Interp::execute(Frame &Fr, RValue &Result) {
     const Inst &I = F.getInst({Id});
     if (I.Opcode != Op::Slot || !(I.Flags & SlotZeroed))
       continue;
-    QualType T = F.getType(I.Ty);
-    Cell C = I.B > 1 ? makeArray(T, I.B) : makeCell(T);
+    Cell C = makeCell(F.getType(I.Ty));
     zeroCell(C);
     uint32_t A = allocate(Allocation::Local, std::move(C),
                           "'" + F.getString(I.A).str() + "'", F.getLoc({Id}));
     Fr.Slots[Id] = A;
     Pointer P;
     P.Alloc = A;
-    if (I.B > 1)
-      P.Path.push_back(0);
     Fr.Regs[Id] = RValue::pointer(P);
   }
   Block Cur{0}, Prev;
@@ -2348,7 +2343,7 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
 
   //===--- Memory -------------------------------------------------------===//
   case Op::Slot: {
-    Cell C = I.B > 1 ? makeArray(T, I.B) : makeCell(T);
+    Cell C = makeCell(T);
     if (I.Flags & SlotZeroed) {
       // Made when the frame started (execute); zero again.
       zeroCell(C);
@@ -2368,8 +2363,6 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
                           std::move(C), Name, CurLoc);
     Pointer P;
     P.Alloc = It->second;
-    if (I.B > 1)
-      P.Path.push_back(0);
     Out = RValue::pointer(P);
     return true;
   }
@@ -2441,9 +2434,14 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     if (P.isNull())
       return fail("uses a member through a null pointer");
     P.Path.push_back(I.B);
-    const RecordDecl *Rec = T->getRecordDecl();
-    if (I.B < Rec->getFields().size() && Rec->getFields()[I.B]->isArray())
-      P.Path.push_back(0); // the address of an array is its first element
+    Out = RValue::pointer(P);
+    return true;
+  }
+  case Op::Decay: {
+    Pointer P = R[I.A].P;
+    if (P.isNull())
+      return fail("uses an array through a null pointer");
+    P.Path.push_back(0);
     Out = RValue::pointer(P);
     return true;
   }

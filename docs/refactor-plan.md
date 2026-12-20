@@ -108,17 +108,23 @@
   **已完成（2026-12-19），范围按核实结果缩小。**
   - **没有加 `children()`。** 核实下来，Dumper、Sema、Lower 里按节点种类的 `switch` 都是分派：每种节点做的事不同（打印、检查、生成代码），不是同一个遍历写了几遍。只做遍历的只有 Sema 里 3 个语句级的查找（找 `break`/`continue`、会不会落到下一个 `case`），各有自己的规则（比如不进循环找 `break`），换成通用接口省不掉什么。没有调用者的接口不加。
   - **成员函数：`RecordDecl::getMemberFunctions`。** 构造函数、析构函数、其余成员函数、类里声明的友元函数，按源码顺序，编译器声明的排在后面；编译器声明的拷贝/移动构造函数（不在 `getConstructors` 里）由参数 `WithCompilerCopies` 明确要不要。替换了 8 处手写的拼接：检查函数体、检查默认实参、算链接时找可达的签名和设置内部链接、`askMembers`、类外定义找声明、`forEachDefinition`、接口、AST 打印；`Sema::forEachMemberFunction` 删掉。按名字查找成员（只看 `getMethods`/`getFriends`）的地方本来就该只看那些，没有动。
-  - **Lower：`buildParts`。** 构造一个对象的各部分的统一顺序：先虚基类，再按顺序每个基类和成员（跳过虚基类字段），虚表指针在需要的地方写。`emitMemberInits`、`emitSynthesizedCopy`、`emitCopyOrMove` 的逐成员部分、`emitInitList` 的聚合部分都改用它；数组成员逐元素拷贝/移动的代码合成 `copyOrMoveMember`，"有虚基类的基类要传 VTT"合成 `vttIfNeeded`。`emitAssign` 不并进来：赋值不写虚表指针，虚基类会经由每个含它的基类各赋一次。这一步生成的 KIR 和之前逐条相同。
+  - **Lower：`buildParts`。** 构造一个对象的各部分的统一顺序：先虚基类，再按顺序每个基类和成员（跳过虚基类字段），虚表指针在需要的地方写。`emitMemberInits`、`emitSynthesizedCopy`、`emitCopyOrMove` 的逐成员部分、`emitInitList` 的聚合部分都改用它；数组成员逐元素拷贝/移动的代码合成 `copyOrMoveMember`（B8 以后由 `copyOrMoveOne` 按类型处理），"有虚基类的基类要传 VTT"合成 `vttIfNeeded`。`emitAssign` 不并进来：赋值不写虚表指针，虚基类会经由每个含它的基类各赋一次。这一步生成的 KIR 和之前逐条相同。
   - **行为有变化（都已核对）：**
     - 成员函数按源码顺序处理，所以同一个类里几处报错的先后跟源码一样（原来按"构造函数、成员函数、友元"分组），和 clang 一致；生成的 IR 里函数的排列也随之变了。和整理前对比的 161 个差异里，147 个排序后逐行相同。
     - 有虚基类的类，编译器生成的拷贝/移动构造函数原来漏在"设置内部链接"之外，类不对外可见时其他成员函数是 `internal`、它们却是外部链接；现在一致。排序后剩下的差异里，9 个只差这些函数的 `internal`，另外 5 个是 B3–B5 已知的。
 
 **B8. 数组不是类型。** 现状：数组是字段上的一个标记（`FieldDecl::isArray`，`Decl.h`），只有 `std::array` 的存储用得到。KIR 的 `field` 因此有两种意思（指向成员，或指向数组的第一个元素），布局、后端、解释器（给路径补元素 0）、Lower（7 处、`Cleanup::Count`、`std::array` 的分支）各自特殊处理，共约 30 处。做法：加数组类型，KIR 里显式写出"数组退化成指向首元素的指针"。原来放在 A 部分，理由是"`allocate<T>(n)` 返回的就是数组，`construct_at` 每加一处都要再特殊处理"；做 `allocate` 那一步前先做了实验，编译期的 `allocate`/`construct_at` 原来就能用（解释器的堆内存本来就是元素的数组），这个理由不成立，所以挪到这里，只作为清理。
+  **已完成（2026-12-20）。**
+  - **AST：`ArrayType`（`T[N]`）。** 存储成员 `T elems_[N]` 的类型定下来以后就是 `T[N]`，和 clang 一样；元素是 `const` 的数组也是 `const` 的。只有这个成员和 `{...}` 后面的数组有这种类型，表达式没有：在类里或经由对象写 `elems_`，得到第一个元素（`T` 的左值）。`FieldDecl::isArray` 只剩"写的时候带了 `[N]`"的意思，用在 Sema 里关于这种写法的规则上（谁能写、报错的说法）；`FieldDecl::getCount` 删掉，个数从类型来。
+  - **"成员的类"看穿数组。** `RecordDecl::classOf(F)` 给出成员里的对象的类，数组给元素的类。Sema、布局、`RecordDecl` 自己的性质（要不要析构、能不能平凡拷贝、默认构造、标准布局、会不会包含自己）原来写 `F->getType()->isRecord() ? ...getRecordDecl()`，统一改成它，数组不用再单独想。剥指针、引用的类型遍历（`forEachTypeDeclIn`、`isSoundType`、找可达的类型）也剥数组；`markDestroyUsed`、`checkDestroy` 看元素类型。"这个类的唯一成员是存储"写了 7 遍，合成 `RecordDecl::getArrayStorage`。
+  - **KIR：`field` 只有一个意思，新加 `decay`。** `field` 给出成员本身的地址，数组也一样；要元素先 `decay T[N] %a`，即 C++ 的数组到指针转换。`slot` 去掉了"个数"操作数，`{...}` 后面的数组就是一个 `T[N]` 的 `slot`。解释器里 `decay` 在路径后补元素 0，`field` 不再看成员是不是数组；后端的 `decay` 就是原地址。
+  - **各处按类型处理。** 布局 `getLayout(T[N])`、后端 `memoryType`、常量（`arrayConstant`）、路径算偏移、TBAA（数组按元素描述，和 clang 一样）、解释器建对象和逐字节转换（`std::bit_cast`）都只看类型。Lower 里 `emitDestroy`、`emitDefaultInit`、`copyOrMoveOne`、`needsDestruction` 自己处理数组，`Cleanup::Count`、`forEachObjectOf`、`copyOrMoveMember` 删掉；逐元素的循环是 `forEachElementOf`、`forEachElementPair`。后端、解释器、布局、Lower 里不再有 `FieldDecl::isArray`。
+  - **行为有变化（都已核对）：** `{...}` 后面的数组在 LLVM IR 里从 `alloca T, i64 N` 变成 `alloca [N x T]`（clang 的写法；只有一个元素时原来是 `alloca T`）。和 B7 相比新增的 19 个内容差异都只是这一处；诊断没有变化。KIR 多了 `decay` 指令，所以 `run:` 节点的哈希会变，一次。和 C++ 的小差别：类里 `decltype(elems_)` 是 `T`，C++ 是 `T[N]`，只有标准库能写，标准库没有这样写。
 
 ### C. 小的，碰到时顺手做
 
 - `main()` 303 行，混着选项、后端任务、线程池、临时文件清理（7 处）、缓存提交、链接；缓存提交的协议分在 `Compilation` 和 `main` 两处。拆成一个后端构建类，用 RAII 清理。
-- Lower 的 `Cleanup` 有 5 个可选字段，按位置初始化（`{Slot, T, {}, 0, 1, {}, Slot}`），改成有名字的构造函数。
+- Lower 的 `Cleanup` 有 4 个可选字段，按位置初始化（`{Slot, T, {}, 0, {}, Slot}`），改成有名字的构造函数。
 - 布局是第一次用到时算、写进 `mutable` 字段，多线程读时靠 `atomic_ref`。语义分析结束时一次算完、冻结。
 - spec 的 KIR 一节说后端"约 590 行"、不懂语言规则；现在 1790 行，其中 Itanium 的虚函数表、VTT、thunk 属于 ABI，放在后端是对的，改正这句话。（已改，和 A1 一起。）
 

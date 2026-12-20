@@ -37,6 +37,7 @@ const char *kir::getName(Op O) {
   case Op::Copy:        return "copy";
   case Op::BitCast:     return "bit_cast";
   case Op::Field:       return "field";
+  case Op::Decay:       return "decay";
   case Op::Outer:       return "outer";
   case Op::CompleteObject: return "complete";
   case Op::Reinterpret: return "reinterpret";
@@ -312,12 +313,10 @@ void Builder::atExit(const StaticLocalRef &S) {
 }
 
 Value Builder::slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry,
-                   uint32_t Count, bool Temporary) {
+                   bool Temporary) {
   uint8_t Flags = (ZeroOnEntry ? SlotZeroed : 0) |
                   (Temporary ? SlotTemporary : 0);
-  return append({Op::Slot, Flags,
-                 internType(T), internString(Name), Count > 1 ? Count : 0,
-                 0});
+  return append({Op::Slot, Flags, internType(T), internString(Name), 0, 0});
 }
 
 Value Builder::load(Value Addr, QualType T) {
@@ -338,6 +337,10 @@ void Builder::copy(Value Dest, Value Src, QualType T) {
 
 Value Builder::field(Value Object, QualType Class, unsigned Index) {
   return append({Op::Field, 0, internType(Class), Object.Id, Index, 0});
+}
+
+Value Builder::decay(Value Array, QualType ArrayTy) {
+  return append({Op::Decay, 0, internType(ArrayTy), Array.Id, 0, 0});
 }
 
 Value Builder::reinterpret(Value Pointer) {
@@ -641,8 +644,6 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       case Op::Slot:
         OS << ' ' << TypeName(I.Ty);
-        if (I.B)
-          OS << " x " << I.B;
         if (!Strings[I.A].empty())
           OS << " '" << Strings[I.A] << "'";
         if (I.Flags & SlotTemporary)
@@ -670,6 +671,7 @@ void Function::print(llvm::raw_ostream &OS) const {
         break;
       case Op::SetVPtr:
       case Op::CompleteObject:
+      case Op::Decay:
         OS << ' ' << TypeName(I.Ty) << " %" << I.A;
         break;
       case Op::SetVPtrVTT:

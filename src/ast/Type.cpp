@@ -71,6 +71,18 @@ unsigned Type::getIntegerWidth() const {
 
 QualType Type::getPointee() const { return cast<PointerType>(this)->getPointee(); }
 
+QualType Type::getElementType() const {
+  return cast<ArrayType>(this)->getElementType();
+}
+
+uint64_t Type::getArraySize() const { return cast<ArrayType>(this)->getSize(); }
+
+QualType kern::getBaseElementType(QualType T) {
+  while (T && T->isArray())
+    T = T->getElementType();
+  return T;
+}
+
 bool Type::isRValueReference() const {
   const auto *R = dyn_cast<ReferenceType>(this);
   return R && R->isRValue();
@@ -160,6 +172,11 @@ void kern::printType(QualType T, llvm::raw_ostream &OS) {
     OS << '*';
     if (T.isConst())
       OS << " const";
+    return;
+  }
+  if (const auto *A = dyn_cast<ArrayType>(T.getType())) {
+    printType(A->getElementType(), OS);
+    OS << '[' << A->getSize() << ']';
     return;
   }
   if (T.isConst())
@@ -253,6 +270,16 @@ QualType ASTContext::getFunctionType(QualType Return,
         Return, llvm::ArrayRef<QualType>(Copy, Params.size()), IsVariadic);
   }
   return QualType(Slot);
+}
+
+QualType ASTContext::getArrayType(QualType Element, uint64_t Size) {
+  uintptr_t Key = reinterpret_cast<uintptr_t>(Element.getType()) |
+                  (Element.isConst() ? 1 : 0);
+  const ArrayType *&Slot = ArrayTypes[{Key, Size}];
+  if (!Slot)
+    Slot = new (Allocator.Allocate<ArrayType>()) ArrayType(Element, Size);
+  // An array of const elements is const, as in C++ ([basic.type.qualifier]).
+  return QualType(Slot, Element.isConst());
 }
 
 QualType ASTContext::getPointerType(QualType Pointee) {

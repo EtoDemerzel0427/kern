@@ -28,9 +28,7 @@ static bool isEmpty(const RecordDecl *R) { return isEmptyClass(R->getType()); }
 /// The class of the objects a member holds: its type, or the element type
 /// of std::array's elements.
 static const RecordDecl *memberClass(const FieldDecl *F) {
-  return F->getType() && F->getType()->isRecord()
-             ? F->getType()->getRecordDecl()
-             : nullptr;
+  return RecordDecl::classOf(F);
 }
 
 /// Whether the constructor that takes no arguments does nothing: the
@@ -400,7 +398,7 @@ bool Builder::canPlaceMember(const FieldDecl *F, uint64_t Offset) const {
   const RecordDecl *M = memberClass(F);
   if (!M || !AnyEmpty || Offset > MaxEmptyOffset || !hasEmptyInside(M))
     return true;
-  uint64_t Count = F->isArray() ? F->getCount() : 1;
+  uint64_t Count = F->getType()->isArray() ? F->getType()->getArraySize() : 1;
   uint64_t Stride = getRecordLayout(M).Size;
   for (uint64_t I = 0; I != Count && Offset + I * Stride <= MaxEmptyOffset; ++I)
     if (!canPlaceObject(M, M, Offset + I * Stride))
@@ -412,7 +410,7 @@ void Builder::addMember(const FieldDecl *F, uint64_t Offset) {
   const RecordDecl *M = memberClass(F);
   if (!M || !hasEmptyInside(M))
     return;
-  uint64_t Count = F->isArray() ? F->getCount() : 1;
+  uint64_t Count = F->getType()->isArray() ? F->getType()->getArraySize() : 1;
   uint64_t Stride = getRecordLayout(M).Size;
   for (uint64_t I = 0; I != Count; ++I)
     addObject(M, M, Offset + I * Stride);
@@ -547,11 +545,11 @@ void Builder::layoutNonVirtualBases() {
 void Builder::layoutField(const FieldDecl *F) {
   const RecordDecl *M = memberClass(F);
   TypeLayout T = F->getType() ? getLayout(F->getType()) : TypeLayout{0, 1};
-  uint64_t FieldSize = F->isArray() ? T.Size * F->getCount() : T.Size;
+  uint64_t FieldSize = T.Size;
   uint64_t FieldAlign = T.Align;
   // [[no_unique_address]]: what comes after may go in its tail padding;
   // an empty one takes no room.
-  bool Overlapping = F->isNoUniqueAddress() && M && !F->isArray();
+  bool Overlapping = F->isNoUniqueAddress() && M && !F->getType()->isArray();
   bool OverlappingEmpty = Overlapping && isEmpty(M);
   uint64_t Effective = FieldSize;
   if (Overlapping)
@@ -668,12 +666,18 @@ kern::TypeLayout kern::getLayout(QualType T) {
     const RecordLayout &L = getRecordLayout(T->getRecordDecl());
     return {L.Size, L.Align};
   }
+  if (T->isArray()) {
+    TypeLayout E = getLayout(T->getElementType());
+    return {E.Size * T->getArraySize(), E.Align};
+  }
   return getScalarLayout(T);
 }
 
 bool kern::hasLayout(QualType T) {
   if (!T)
     return false;
+  if (T->isArray())
+    return hasLayout(T->getElementType());
   if (!T->isRecord())
     return true;
   const RecordDecl *R = T->getRecordDecl();

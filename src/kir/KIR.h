@@ -115,9 +115,9 @@ enum class Op : uint8_t {
   Function,
 
   //===--- Memory ---------------------------------------------------------===//
-  /// The address of storage on the stack for one object of type Ty, named
-  /// string A; with B > 1, for an array of B of them (the elements of
-  /// "{1, 2, 3}" behind a std::initializer_list). One slot per
+  /// The address of storage on the stack for an object of type Ty, named
+  /// string A (an array for the elements of "{1, 2, 3}" behind a
+  /// std::initializer_list). One slot per
   /// instruction, however often it is reached. Flags is a set of bits:
   /// SlotZeroed, the storage holds zero when the function starts;
   /// SlotTemporary, it holds a temporary object rather than a variable.
@@ -147,6 +147,10 @@ enum class Op : uint8_t {
   BitCast,
   /// The address of member B of the object at address A, whose class is Ty.
   Field,
+  /// The address of the first element of the array of type Ty at address
+  /// A. In the program it is the same address; while compiling, the
+  /// array and its first element are two objects (C++ [conv.array]).
+  Decay,
   /// The address of the whole object that the object at address A, of a
   /// class Ty with virtual functions, is part of; null for null
   /// (dynamic_cast<void*>, spec §5.7).
@@ -555,7 +559,7 @@ public:
   Value function(const FunctionDecl *F);
 
   Value slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry = false,
-             uint32_t Count = 1, bool Temporary = false);
+             bool Temporary = false);
   void end(Value Slot);
   Value load(Value Addr, QualType T);
   void store(Value V, Value Addr, QualType T);
@@ -565,6 +569,7 @@ public:
   /// PopCount, CountLeadingZeros or CountTrailingZeros of V, of type T.
   Value countBits(Op O, Value V, QualType T, QualType Int32);
   Value field(Value Object, QualType Class, unsigned Index);
+  Value decay(Value Array, QualType ArrayTy);
   Value outer(Value Base, QualType Class, unsigned Index);
   Value vbase(Value Object, QualType Class, unsigned Index);
   Value vbaseAt(Value Object, QualType Class, unsigned Index);

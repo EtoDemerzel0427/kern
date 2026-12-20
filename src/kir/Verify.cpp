@@ -133,6 +133,7 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Function:
   case Op::Slot:
   case Op::Field:
+  case Op::Decay:
   case Op::Outer:
   case Op::CompleteObject:
   case Op::Reinterpret:
@@ -610,6 +611,12 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   }
   case Op::VBaseAt:
     Use(I.A, ValueKind::Address);
+    return;
+  case Op::Decay:
+    Use(I.A, ValueKind::Address);
+    if (!F.getType(I.Ty) || !F.getType(I.Ty)->isArray())
+      fail(Id) << "takes the first element of something that is not an "
+                  "array\n";
     return;
   case Op::VTT:
     return;

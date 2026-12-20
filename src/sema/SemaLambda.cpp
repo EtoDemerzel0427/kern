@@ -169,7 +169,8 @@ QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
   // are its members, except the 'mutable' ones.
   if (!askNamedField(F, Loc))
     return {};
-  QualType Ty = F->getType();
+  // The storage of std::array names its first element.
+  QualType Ty = getBaseElementType(F->getType());
   if (Ty && Ty->isReference()) // the object it is bound to, as it is
     return Ty->getReferent();
   if (Ty && !F->isMutable() && implicitObjectType().isConst())

@@ -106,6 +106,12 @@ void mangleClassPath(const RecordDecl *R, std::string &Out) {
 
 /// Appends the encoding of a parameter type to a symbol name.
 void mangleType(QualType T, std::string &Out) {
+  // "T[N]": A, N, '_' and T, which holds the const of the elements.
+  if (T->isArray()) {
+    Out += ("A" + llvm::Twine(T->getArraySize()) + "_").str();
+    mangleType(T->getElementType(), Out);
+    return;
+  }
   if (T.isConst())
     Out += 'k';
   // F, the return type, '.' and a parameter type for each parameter, z

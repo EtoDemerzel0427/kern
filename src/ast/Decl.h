@@ -812,14 +812,12 @@ public:
 
   /// "T elems_[N];", which only the standard library may write: N objects
   /// of type T one after the other, the storage of std::array (spec
-  /// §4.5). Naming the member gives the first of them. The compiler
-  /// creates, copies and destroys them one at a time, as it does members.
+  /// §4.5). Once resolved, the member's type is the array type "T[N]".
+  /// Naming the member gives the first element. The compiler creates,
+  /// copies and destroys the elements one at a time, as it does members.
   bool isArray() const { return Bound; }
   Expr *getBound() const { return Bound; }
   void setBound(Expr *E) { Bound = E; }
-  /// N, known once the type is resolved.
-  uint64_t getCount() const { return Count; }
-  void setCount(uint64_t N) { Count = N; }
 
   /// "[[no_unique_address]] D deleter;"
   bool isNoUniqueAddress() const { return NoUniqueAddress; }
@@ -859,7 +857,6 @@ private:
   llvm::ArrayRef<llvm::StringRef> Packs;
   int PackIndex = -1;
   Expr *Bound = nullptr;
-  uint64_t Count = 0;
   const RecordDecl *Parent = nullptr;
   bool NoUniqueAddress = false;
   bool Mutable = false;
@@ -1049,8 +1046,16 @@ public:
   /// Whether an object has a pointer to a table: for virtual functions,
   /// or to find its virtual bases.
   bool isDynamic() const { return isPolymorphic() || hasVirtualBases(); }
-  /// The class a base member holds, null before it is resolved.
-  static const RecordDecl *classOf(const FieldDecl *Base);
+  /// "T elems_[N]" when it is the class's only member (std::array, spec
+  /// §4.5): the class's values are then its elements. Null otherwise.
+  const FieldDecl *getArrayStorage() const {
+    return Fields.size() == 1 && Fields[0]->isArray() ? Fields[0] : nullptr;
+  }
+  /// The class of the objects member F is made of: the class a base
+  /// holds, the class of a member, or that of the elements of an array
+  /// (std::array's storage). Null for anything else, and before F's type
+  /// is resolved.
+  static const RecordDecl *classOf(const FieldDecl *F);
   /// Whether B is this class or one it derives from, at any depth.
   bool derivesFrom(const RecordDecl *B) const;
   /// The base members to go through, outermost first, from an object of

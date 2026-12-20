@@ -1,0 +1,25 @@
+// The storage of std::array, "T elems_[N]", has the type T[N], and so do
+// the elements behind a std::initializer_list. 'field' gives the address
+// of the array; its first element is 'decay' of it, as in C++'s
+// array-to-pointer conversion (kir::Op::Decay).
+// RUN: %kernc --dump-kir %s | FileCheck %s
+import std;
+
+int32_t* first(std::array<int32_t, 3>& a) { return a.data(); }
+
+size_t count() {
+  std::initializer_list<int32_t> l = {4, 5};
+  return l.size();
+}
+
+// CHECK-LABEL: func _K5count {
+// CHECK:         [[LIST:%[0-9]+]] = slot int32_t[2] 'list' temporary
+// CHECK-NEXT:    [[FIRST:%[0-9]+]] = decay int32_t[2] [[LIST]]
+// CHECK:         store int32_t %{{[0-9]+}}, [[FIRST]]
+// CHECK:         offset int32_t [[FIRST]],
+// CHECK:         end [[LIST]]
+
+// CHECK-LABEL: func _KN3std_5arrayIi32Luz3EE4data {
+// CHECK:         [[STORAGE:%[0-9]+]] = field std::array<int32_t, 3> %1, elems_
+// CHECK-NEXT:    [[ELEM:%[0-9]+]] = decay int32_t[3] [[STORAGE]]
+// CHECK-NEXT:    return [[ELEM]]

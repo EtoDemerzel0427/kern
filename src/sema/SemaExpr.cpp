@@ -444,8 +444,8 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
             " constructor";
     } else if (R->isUnion()) {
       for (const FieldDecl *F : R->getFields())
-        if (F->getType() && F->getType()->isRecord() &&
-            !F->getType()->getRecordDecl()->hasTrivialCopy()) {
+        if (RecordDecl::classOf(F) &&
+            !RecordDecl::classOf(F)->hasTrivialCopy()) {
           Why = "'" + R->getName().str() + "' is a union and its member '" +
                 F->getName().str() + "' cannot be " + Operation +
                 " as bytes; a union with such a member has only the "
@@ -460,9 +460,9 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
                 "would share an object that is there to be moved from";
           break;
         }
-        if (!F->getType() || !F->getType()->isRecord())
+        if (!RecordDecl::classOf(F))
           continue;
-        const RecordDecl *M = F->getType()->getRecordDecl();
+        const RecordDecl *M = RecordDecl::classOf(F);
         if (Source == InitSource::Copy ? !M->getCopyConstructor()
                                        : !M->canMove()) {
           Why = "its " + describeField(F) + " cannot be " +
@@ -2104,8 +2104,8 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
             "assignment operator";
     } else if (R->isUnion()) {
       for (const FieldDecl *F : R->getFields())
-        if (F->getType() && F->getType()->isRecord() &&
-            !F->getType()->getRecordDecl()->hasTrivialCopy()) {
+        if (RecordDecl::classOf(F) &&
+            !RecordDecl::classOf(F)->hasTrivialCopy()) {
           Why = "'" + R->getName().str() + "' is a union and its member '" +
                 F->getName().str() + "' cannot be assigned as bytes; a "
                 "union with such a member has only the operations it "
@@ -2114,10 +2114,10 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
         }
     } else {
       for (const FieldDecl *F : R->getFields()) {
-        if (!F->getType() || !F->getType()->isRecord())
+        if (!RecordDecl::classOf(F))
           continue;
         const FunctionDecl *Op =
-            F->getType()->getRecordDecl()->getCopyAssignment();
+            RecordDecl::classOf(F)->getCopyAssignment();
         if (Op && isAccessibleFromOwner(F, Op))
           continue;
         Why = Op ? "the assignment operator of its " + describeField(F) +
@@ -3071,9 +3071,9 @@ bool Sema::isAccessibleFromOwner(const FieldDecl *F,
 }
 
 const FunctionDecl *Sema::findBlockedDefault(const FieldDecl *F) const {
-  if (!F->getType() || !F->getType()->isRecord() || F->getDefaultInit())
+  if (!RecordDecl::classOf(F) || F->getDefaultInit())
     return nullptr;
-  const RecordDecl *M = F->getType()->getRecordDecl();
+  const RecordDecl *M = RecordDecl::classOf(F);
   if (!M->hasConstructors())
     return nullptr;
   const FunctionDecl *Ctor =
@@ -3096,8 +3096,8 @@ bool Sema::checkEmptyInit(const RecordDecl *R, const Expr *E) {
   if (R->isUnion() || R->isClosure())
     return true;
   for (const FieldDecl *F : R->getFields())
-    if (!F->getDefaultInit() && F->getType() && F->getType()->isRecord() &&
-        !checkEmptyInit(F->getType()->getRecordDecl(), E))
+    if (!F->getDefaultInit() && RecordDecl::classOf(F) &&
+        !checkEmptyInit(RecordDecl::classOf(F), E))
       return false;
   return true;
 }
@@ -3117,9 +3117,9 @@ const FunctionDecl *Sema::findBlockedDestructor(const RecordDecl *R,
   }
   const FunctionDecl *Found = nullptr;
   for (const FieldDecl *F : R->getFields()) {
-    if (!F->getType() || !F->getType()->isRecord())
+    if (!RecordDecl::classOf(F))
       continue;
-    const RecordDecl *M = F->getType()->getRecordDecl();
+    const RecordDecl *M = RecordDecl::classOf(F);
     if (const FunctionDecl *D = M->getDestructor();
         D && !isAccessibleFromOwner(F, D)) {
       Where = F;
@@ -3147,6 +3147,7 @@ const FunctionDecl *Sema::findBlockedDestructor(const RecordDecl *R,
 }
 
 bool Sema::checkDestroy(QualType T, llvm::SMLoc Loc, llvm::SMRange Range) {
+  T = getBaseElementType(T);
   if (!T || !T->isRecord())
     return true;
   const RecordDecl *R = T->getRecordDecl();
@@ -3322,8 +3323,9 @@ QualType Sema::checkMember(MemberExpr *E) {
   }
   // A member of a const object is const, unless it is 'mutable', and a
   // member of a temporary is a temporary.
-  QualType Ty = Object.isConst() && !F->isMutable() ? F->getType().withConst()
-                                                     : F->getType();
+  // Naming the storage of std::array gives its first element.
+  QualType FT = getBaseElementType(F->getType());
+  QualType Ty = Object.isConst() && !F->isMutable() ? FT.withConst() : FT;
   setType(E, Ty, ObjectIsLValue);
   // A class-type member of a temporary is part of an object that already
   // exists, so using it as a value moves it out.
@@ -3402,10 +3404,17 @@ QualType Sema::checkInitList(InitListExpr *E) {
     llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
     // std::array: the values are its elements, each of which is like a
     // member here.
-    const FieldDecl *Elements =
-        Fields.size() == 1 && Fields[0]->isArray() ? Fields[0] : nullptr;
-    size_t Slots = Elements ? Elements->getCount() : Fields.size();
+    const FieldDecl *Elements = R->getArrayStorage();
+    QualType ArrayTy = Elements ? Elements->getType() : QualType();
+    size_t Slots = !Elements ? Fields.size()
+                   : ArrayTy ? ArrayTy->getArraySize()
+                             : 0;
     auto SlotField = [&](size_t I) { return Elements ? Elements : Fields[I]; };
+    // The type of the value slot I takes: an element, or a member.
+    auto SlotType = [&](size_t I) {
+      return Elements ? (ArrayTy ? ArrayTy->getElementType() : QualType())
+                      : Fields[I]->getType();
+    };
 
     // "Meters(f)" where the class of f has a conversion operator to
     // Meters: the type is written out, so the operator need not be
@@ -3418,9 +3427,8 @@ QualType Sema::checkInitList(InitListExpr *E) {
       ArgTy = ArgTy.withoutConst();
       auto Direct = [&] {
         if (!R->hasConstructors())
-          return !Fields.empty() && Fields[0]->getType() &&
-                 isImplicitlyConvertible(
-                     ArgTy, Fields[0]->getType().withoutConst());
+          return !Fields.empty() && SlotType(0) &&
+                 isImplicitlyConvertible(ArgTy, SlotType(0).withoutConst());
         // A constructor template takes the argument as it is, if its
         // template arguments can be worked out from it.
         for (const TemplateDecl *T : R->getConstructorTemplates())
@@ -3466,8 +3474,7 @@ QualType Sema::checkInitList(InitListExpr *E) {
       QualType ArgTy =
           typeOf(Args[0])
               ? typeOf(Args[0])
-              : checkExpr(Args[0],
-                          Fields.empty() ? QualType() : Fields[0]->getType());
+              : checkExpr(Args[0], Fields.empty() ? QualType() : SlotType(0));
       FirstChecked = true;
       // "Shape{circle}" copies the Shape part of the circle, which is
       // how that is asked for.
@@ -3550,8 +3557,7 @@ QualType Sema::checkInitList(InitListExpr *E) {
       Valid = false;
     }
     for (unsigned I = 0; I != Args.size(); ++I) {
-      QualType FieldTy =
-          Valid && I < Slots ? SlotField(I)->getType() : QualType();
+      QualType FieldTy = Valid && I < Slots ? SlotType(I) : QualType();
       Expr *Converted = nullptr;
       // (Checked already as well: the values a template's arguments
       // were worked out from.)
@@ -3588,8 +3594,8 @@ QualType Sema::checkInitList(InitListExpr *E) {
         continue;
       const FieldDecl *Unbound =
           F->getType()->isReference() ? F
-          : F->getType()->isRecord()
-              ? findUnboundReference(F->getType()->getRecordDecl())
+          : RecordDecl::classOf(F)
+              ? findUnboundReference(RecordDecl::classOf(F))
               : nullptr;
       if (Unbound) {
         error(E->getLoc(), "reference member '" + Unbound->getName() +
@@ -3600,9 +3606,9 @@ QualType Sema::checkInitList(InitListExpr *E) {
         Valid = false;
         break;
       }
-      if (!F->getType()->isRecord())
+      const RecordDecl *Member = RecordDecl::classOf(F);
+      if (!Member)
         continue;
-      const RecordDecl *Member = F->getType()->getRecordDecl();
       if (Member->hasConstructors() && !findDefaultConstructor(Member) &&
           Elements) {
         error(E->getLoc(),
@@ -4410,9 +4416,8 @@ QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
   // values, as "a{1, 2, 3}" does (spec §3.2 ③). An element written
   // "{...}" is "E{...}", as in a list.
   if (const RecordDecl *R = Ty->isRecord() ? Ty->getRecordDecl() : nullptr;
-      R && !R->hasConstructors() && R->getFields().size() == 1 &&
-      R->getFields()[0]->isArray()) {
-    QualType Elem = R->getFields()[0]->getType();
+      R && !R->hasConstructors() && R->getArrayStorage()) {
+    QualType Elem = getBaseElementType(R->getArrayStorage()->getType());
     for (Expr *Arg : Elems)
       if (auto *Inner = dyn_cast<InitListExpr>(Arg);
           Inner && Inner->isBracedList()) {

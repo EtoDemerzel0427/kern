@@ -1550,9 +1550,7 @@ void Sema::checkUsedInstantiations() {
 
 /// The class of a member of class type, null for any other member.
 static const RecordDecl *getMemberClass(const FieldDecl *F) {
-  return F->getType() && F->getType()->isRecord()
-             ? F->getType()->getRecordDecl()
-             : nullptr;
+  return RecordDecl::classOf(F);
 }
 
 void Sema::markUsed(const FunctionDecl *F) {
@@ -1765,7 +1763,7 @@ void Sema::markDefaultInitUsed(const RecordDecl *R, llvm::SMLoc Loc,
   // are made, as the constructor the compiler would write in C++ does:
   // where that is, the class. The elements of a std::array are made where
   // the array is, as those of a C array.
-  bool Elements = R->getFields().size() == 1 && R->getFields()[0]->isArray();
+  bool Elements = R->getArrayStorage();
   llvm::SaveAndRestore<UseSite> Implicit(CurrentSite);
   // What the members cannot compute is in the constructor the compiler
   // writes, at the class; it is reported where the object is made, as C++
@@ -1816,7 +1814,8 @@ void Sema::markDefaultInitUsed(const RecordDecl *R, llvm::SMLoc Loc,
 
 void Sema::markDestroyUsed(QualType T) {
   // In a requires-clause nothing is used (markUsed), and the class must
-  // not be remembered as done.
+  // not be remembered as done. Each element of an array is destroyed.
+  T = getBaseElementType(T);
   if (!T || !T->isRecord() || Unevaluated)
     return;
   const RecordDecl *R = T->getRecordDecl();
@@ -2014,10 +2013,7 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
   // "std::array a{1, 2, 3}", "std::array a = {1, 2, 3}": each value
   // against the type of the elements, and N is how many there are, as
   // C++'s deduction guide for std::array says.
-  const FieldDecl *Elements =
-      Pattern->getFields().size() == 1 && Pattern->getFields()[0]->isArray()
-          ? Pattern->getFields()[0]
-          : nullptr;
+  const FieldDecl *Elements = Pattern->getArrayStorage();
   if (Elements && !Pattern->hasConstructors()) {
     const auto *Bound = dyn_cast<DeclRefExpr>(Elements->getBound());
     for (unsigned I = 0; Bound && I != NumParams; ++I) {

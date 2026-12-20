@@ -189,8 +189,8 @@ void Sema::askBases(const RecordDecl *R) {
     return;
   for (FieldDecl *F : R->getBaseFields()) {
     askField(const_cast<RecordDecl *>(R), F);
-    if (F->getType() && F->getType()->isRecord())
-      askBases(F->getType()->getRecordDecl());
+    if (RecordDecl::classOf(F))
+      askBases(RecordDecl::classOf(F));
   }
 }
 
@@ -253,9 +253,9 @@ const FieldDecl *Sema::findUnknownField(const RecordDecl *R) const {
     for (const FieldDecl *F : C->getFields()) {
       if (!F->isKnown(Property::Type))
         return F;
-      if (F->getType() && F->getType()->isRecord())
+      if (RecordDecl::classOf(F))
         if (const FieldDecl *Found =
-                Self(Self, F->getType()->getRecordDecl()))
+                Self(Self, RecordDecl::classOf(F)))
           return Found;
     }
     return nullptr;

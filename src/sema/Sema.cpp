@@ -754,7 +754,8 @@ QualType Sema::resolveDecltype(const DecltypeTypeRepr *T) {
                 E->getRange());
         return {};
       }
-      QualType Result = F->getType();
+      // Naming the storage of std::array gives its first element.
+      QualType Result = getBaseElementType(F->getType());
       return T->isConst() && !Result->isReference() ? Result.withConst()
                                                     : Result;
     }
@@ -1177,7 +1178,7 @@ void Sema::setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty) {
       std::optional<uint64_t> N = checkValueArg(
           F->getBound(), Ctx.getBuiltinType(BuiltinTypeKind::Size));
       if (N)
-        F->setCount(*N);
+        F->setType(Ctx.getArrayType(Ty, *N));
       else
         R->setInvalid();
     }
@@ -1380,9 +1381,9 @@ void Sema::checkRecordCycles(RecordDecl *Root) {
     for (const FieldDecl *F : R->getFields()) {
       if (Reported)
         break;
-      if (!F->getType() || !F->getType()->isRecord())
+      const RecordDecl *Member = RecordDecl::classOf(F);
+      if (!Member)
         continue;
-      const RecordDecl *Member = F->getType()->getRecordDecl();
       if (Member == Root) {
         if (F->isBase())
           error(F->getNameLoc(), "'" + Root->getName() + "' would derive "
@@ -1583,8 +1584,8 @@ const FieldDecl *Sema::findUninitializedField(const RecordDecl *R) const {
     }
     // A member of class type is fine if that class can be created without
     // an initializer in turn.
-    if (!F->getType()->isRecord() ||
-        !isDefaultConstructible(F->getType()->getRecordDecl()) ||
+    if (!RecordDecl::classOf(F) ||
+        !isDefaultConstructible(RecordDecl::classOf(F)) ||
         findBlockedDefault(F))
       return F;
   }
@@ -1633,8 +1634,8 @@ void Sema::reportNoDefaultConstructor(const RecordDecl *R, llvm::SMLoc Loc,
   for (const FieldDecl *F : R->getFields())
     if (Why.empty() && !F->isVirtualBase() && !F->getDefaultInit() &&
         F->getType() &&
-        (!F->getType()->isRecord() ||
-         !isDefaultConstructible(F->getType()->getRecordDecl()) ||
+        (!RecordDecl::classOf(F) ||
+         !isDefaultConstructible(RecordDecl::classOf(F)) ||
          findBlockedDefault(F)))
       Why = describeField(F) +
             (findBlockedDefault(F) ? " has a default constructor it may not use"
@@ -1798,8 +1799,8 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
   askMembers(R);
   if (R->isKnown(Property::Members))
     for (const FieldDecl *F : R->getFields())
-      if (F->getType() && F->getType()->isRecord())
-        completeClass(F->getType()->getRecordDecl());
+      if (const RecordDecl *M = RecordDecl::classOf(F))
+        completeClass(const_cast<RecordDecl *>(M));
   // R is being completed, and a member needs this: too early if it is the
   // type of a data member. They are declared when the members are known.
   if (findUnknownField(R))
@@ -1837,8 +1838,8 @@ void Sema::workOutSpecialMembers(RecordDecl *R) {
   Settling.insert(R);
   llvm::SmallVector<std::pair<const FieldDecl *, RecordDecl *>, 8> Members;
   for (const FieldDecl *F : R->getFields())
-    if (F->getType() && F->getType()->isRecord()) {
-      auto *Member = const_cast<RecordDecl *>(F->getType()->getRecordDecl());
+    if (RecordDecl::classOf(F)) {
+      auto *Member = const_cast<RecordDecl *>(RecordDecl::classOf(F));
       completeClass(Member);
       Members.push_back({F, Member});
       // A requires clause on a special member of Member asked about R. What
@@ -1932,8 +1933,8 @@ void Sema::workOutSpecialMembers(RecordDecl *R) {
     bool Possible = true;
     for (const FieldDecl *F : R->getFields())
       if (!F->getDefaultInit() && F->getType() &&
-          (!F->getType()->isRecord() ||
-           !isDefaultConstructible(F->getType()->getRecordDecl()) ||
+          (!RecordDecl::classOf(F) ||
+           !isDefaultConstructible(RecordDecl::classOf(F)) ||
            findBlockedDefault(F)))
         Possible = false;
     llvm::SmallVector<const RecordDecl *, 4> Virtual;
@@ -2057,9 +2058,9 @@ void Sema::workOutSpecialMembers(RecordDecl *R) {
 void Sema::declareUnionSpecialMembers(RecordDecl *R) {
   const FieldDecl *NeedsCare = nullptr, *NeedsDestruction = nullptr;
   for (const FieldDecl *F : R->getFields()) {
-    if (!F->getType() || !F->getType()->isRecord())
+    const RecordDecl *M = RecordDecl::classOf(F);
+    if (!M)
       continue;
-    const RecordDecl *M = F->getType()->getRecordDecl();
     if (!NeedsCare && !M->hasTrivialCopy())
       NeedsCare = F;
     if (!NeedsDestruction && M->needsDestruction())
@@ -2480,9 +2481,9 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       note(Blocked->getNameLoc(), "it is declared here");
       continue;
     }
-    if (F->getType()->isRecord() &&
-        isDefaultConstructible(F->getType()->getRecordDecl())) {
-      markDefaultInitUsed(F->getType()->getRecordDecl(), Ctor->getNameLoc());
+    if (const RecordDecl *M = RecordDecl::classOf(F);
+        M && isDefaultConstructible(M)) {
+      markDefaultInitUsed(M, Ctor->getNameLoc());
       continue;
     }
     if (F->isBase()) {
@@ -2500,8 +2501,7 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       continue;
     }
     // Its class has constructors, and two of them fit no arguments.
-    const RecordDecl *M =
-        F->getType()->isRecord() ? F->getType()->getRecordDecl() : nullptr;
+    const RecordDecl *M = RecordDecl::classOf(F);
     std::string Why = M && M->hasAmbiguousDefault()
                           ? ", and '" + M->getName().str() + "' " +
                                 lacksDefault(M)
@@ -2559,9 +2559,10 @@ const FieldDecl *Sema::findUnboundReference(const RecordDecl *R) const {
       continue;
     if (F->getType()->isReference())
       return F;
-    if (F->getType()->isRecord() && !(F->isArray() && F->getCount() == 0))
-      if (const FieldDecl *Inner =
-              findUnboundReference(F->getType()->getRecordDecl()))
+    // Not std::array<T, 0>, which holds no T.
+    if (const RecordDecl *M = RecordDecl::classOf(F);
+        M && !(F->getType()->isArray() && F->getType()->getArraySize() == 0))
+      if (const FieldDecl *Inner = findUnboundReference(M))
         return Inner;
   }
   return nullptr;
@@ -2573,9 +2574,8 @@ const FieldDecl *Sema::findConstField(const RecordDecl *R) const {
       continue;
     if (F->getType().isConst() || F->getType()->isReference())
       return F;
-    if (F->getType()->isRecord())
-      if (const FieldDecl *Inner =
-              findConstField(F->getType()->getRecordDecl()))
+    if (const RecordDecl *M = RecordDecl::classOf(F))
+      if (const FieldDecl *Inner = findConstField(M))
         return Inner;
   }
   return nullptr;
@@ -3871,9 +3871,9 @@ void Sema::checkMembersDestroy(const FunctionDecl *F) {
     return;
   // The constructor too, as in C++.
   auto Check = [&](const FieldDecl *Field, bool Virtual) {
-    if (!Field->getType() || !Field->getType()->isRecord())
+    const RecordDecl *M = RecordDecl::classOf(Field);
+    if (!M)
       return;
-    const RecordDecl *M = Field->getType()->getRecordDecl();
     const FunctionDecl *Dtor = M->getDestructor();
     const FieldDecl *Where = nullptr;
     if (!Dtor || isAccessibleFromClass(R, Field->isBase(), Dtor))
@@ -3941,9 +3941,7 @@ void Sema::checkSynthesizedBody(FunctionDecl *F) {
     if (!IsCopy && !IsMove && F == R->getDefaultConstructor()) {
       useMemberDefaults(R, F->getNameLoc(), /*Fresh=*/true, F);
       for (const FieldDecl *Field : R->getFields())
-        if (const RecordDecl *M = Field->getType() && Field->getType()->isRecord()
-                                      ? Field->getType()->getRecordDecl()
-                                      : nullptr;
+        if (const RecordDecl *M = RecordDecl::classOf(Field);
             M && !Field->getDefaultInit())
           markDefaultInitUsed(M, F->getNameLoc());
     }
@@ -4037,8 +4035,10 @@ bool Sema::isSoundType(QualType T) const {
   auto Sound = [&](auto &Self, QualType T) -> bool {
     if (!T)
       return false;
-    while (T->isReference() || T->isPointer())
-      T = T->isReference() ? T->getReferent() : T->getPointee();
+    while (T->isReference() || T->isPointer() || T->isArray())
+      T = T->isReference() ? T->getReferent()
+          : T->isArray()   ? T->getElementType()
+                           : T->getPointee();
     if (!T)
       return false;
     if (!T->isRecord())
@@ -4615,17 +4615,18 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
   llvm::SmallVector<const ConstValue *, 8> Members;
   for (const FieldDecl *F : R->getFields()) {
     const ConstValue *Member;
-    if (F->isArray()) {
+    if (QualType FT = F->getType(); FT->isArray()) {
       // std::array: an Aggregate of its elements, the values and then
       // what an element is without one; all zero is Zero.
+      QualType Elem = FT->getElementType();
       const ConstValue *Rest = nullptr;
-      if (Args.size() < F->getCount() &&
-          !(Rest = constantValue(nullptr, F->getType())))
+      if (Args.size() < FT->getArraySize() &&
+          !(Rest = constantValue(nullptr, Elem)))
         return nullptr;
       llvm::SmallVector<const ConstValue *, 16> Elements;
       bool AllZero = !Rest || Rest->TheKind == ConstValue::Zero;
       for (Expr *Arg : Args) {
-        const ConstValue *Element = constantValue(Arg, F->getType());
+        const ConstValue *Element = constantValue(Arg, Elem);
         if (!Element)
           return nullptr;
         AllZero &= Element->TheKind == ConstValue::Zero;
@@ -4635,7 +4636,7 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
         Members.push_back(Make(ConstValue::Zero));
         continue;
       }
-      Elements.resize(F->getCount(), Rest);
+      Elements.resize(FT->getArraySize(), Rest);
       ConstValue *All = Make(ConstValue::Aggregate);
       All->Members = Ctx.copyArray<const ConstValue *>(Elements);
       Members.push_back(All);
@@ -5742,8 +5743,10 @@ void Sema::computeLinkage(ModuleDecl &M) {
   llvm::DenseSet<const RecordDecl *> Reached;
   llvm::SmallVector<const RecordDecl *, 16> Work;
   std::function<void(QualType)> ReachType = [&](QualType T) {
-    while (T && (T->isPointer() || T->isReference()))
-      T = T->isPointer() ? T->getPointee() : T->getReferent();
+    while (T && (T->isPointer() || T->isReference() || T->isArray()))
+      T = T->isPointer()   ? T->getPointee()
+          : T->isArray()   ? T->getElementType()
+                           : T->getReferent();
     if (!T || !T->isRecord())
       return;
     const RecordDecl *R = T->getRecordDecl();

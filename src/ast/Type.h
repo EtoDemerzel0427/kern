@@ -68,7 +68,8 @@ public:
     K_Reference,
     K_Record,
     K_Enum,
-    K_Function
+    K_Function,
+    K_Array
   };
 
   Kind getKind() const { return TheKind; }
@@ -97,6 +98,10 @@ public:
   bool isFunction() const { return TheKind == K_Function; }
   /// A pointer to a function.
   bool isFunctionPointer() const;
+  /// "T[N]": N objects of type T one after the other. Only the storage of
+  /// std::array has this type (FieldDecl::isArray), and no expression
+  /// does: naming that member gives its first element (spec §4.5).
+  bool isArray() const { return TheKind == K_Array; }
 
   /// Width in bits of an integer, bool or char type, or of the integers
   /// an enum is stored as.
@@ -116,6 +121,9 @@ public:
   const RecordDecl *getRecordDecl() const;
   /// For an enum type, its definition.
   const EnumDecl *getEnumDecl() const;
+  /// For an array type, the type of its elements and how many there are.
+  QualType getElementType() const;
+  uint64_t getArraySize() const;
 
 protected:
   explicit Type(Kind K) : TheKind(K) {}
@@ -157,6 +165,20 @@ public:
 private:
   QualType Referent;
   bool IsRValue;
+};
+
+/// "T[N]".
+class ArrayType : public Type {
+public:
+  ArrayType(QualType Element, uint64_t Size)
+      : Type(K_Array), Element(Element), Size(Size) {}
+  QualType getElementType() const { return Element; }
+  uint64_t getSize() const { return Size; }
+  static bool classof(const Type *T) { return T->getKind() == K_Array; }
+
+private:
+  QualType Element;
+  uint64_t Size;
 };
 
 /// The type of a class or struct. There is one per definition, created
@@ -201,6 +223,9 @@ private:
   llvm::ArrayRef<QualType> Params;
   bool IsVariadic;
 };
+
+/// T without the arrays around it: the type of each object in it.
+QualType getBaseElementType(QualType T);
 
 /// The type whose values are what a value of T is made of: the
 /// underlying integer type for an enum, T itself for everything else.
