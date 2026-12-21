@@ -39,7 +39,7 @@ struct Box {
     void bad(T v) {}
     template<typename U>
     void over(U u) { take(u); }
-    // CHECK-DAG: :[[@LINE-1]]:27: error: cannot pass a value of type 'double' to a parameter of type 'int32_t'; only conversions that keep every value happen implicitly, so write this one out: 'int32_t(...)'
+    // CHECK-DAG: :[[@LINE-1]]:27: error: cannot pass a value of type 'double' to a parameter of type 'int32_t'; integers and floating-point numbers never convert implicitly, so write this one out: 'int32_t(...)'
     void take(int32_t v) {}
     template<typename U>
     void needs_two(U a, U b) {}

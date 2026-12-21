@@ -85,7 +85,7 @@ int32_t main() {
     // CHECK-DAG: :[[@LINE-1]]:16: error: a union holds one member at a time: 'Plain{value}' gives its first member, 'i', a value
     Plain ok{3};
     Plain wrong{2.5};
-    // CHECK-DAG: :[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'double'; only conversions that keep every value happen implicitly, so write this one out: 'int32_t(...)'
+    // CHECK-DAG: :[[@LINE-1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'double'; integers and floating-point numbers never convert implicitly, so write this one out: 'int32_t(...)'
     Managed m;
     Managed n = m;
     // CHECK-DAG: :[[@LINE-1]]:17: error: cannot copy an object of type 'Managed' because 'Managed' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4); it declares no copy constructor

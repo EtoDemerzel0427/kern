@@ -361,7 +361,15 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
       To->getPointee()->isChar())
     Msg += "; a string literal is a 'std::string_view', whose characters "
            "do not end with a '\\0'; write c\"...\" for a C string";
-  if (isNumericLike(From) && isNumericLike(To))
+  // "double d = n;": an int32_t fits, but the rule is by kind (§4.2).
+  if ((From->isInteger() && To->isFloating()) ||
+      (From->isFloating() && To->isInteger()))
+    Msg += std::string("; integers and floating-point numbers never "
+                       "convert implicitly") +
+           (From->isInteger() ? ", even where every value fits" : "") +
+           ", so write this one out: '" + toString(To.withoutConst()) +
+           "(...)'";
+  else if (isNumericLike(From) && isNumericLike(To))
     Msg += "; only conversions that keep every value happen implicitly, so "
            "write this one out: '" +
            toString(To.withoutConst()) + "(...)'";
@@ -2149,7 +2157,11 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
     return setCallResult(E, F);
   }
 
-  if (!requireModifiableLValue(LHS, E->getOpLoc(), "assign to")) {
+  // A temporary object can be assigned to, as in C++: its operator= is a
+  // member function like any other ("proxy(v, i) = x"). A class keeps
+  // that out with "operator=(...) &".
+  if (isLValue(LHS) &&
+      !requireModifiableLValue(LHS, E->getOpLoc(), "assign to")) {
     checkExpr(RHS, L);
     return {};
   }

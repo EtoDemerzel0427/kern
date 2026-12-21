@@ -1,0 +1,392 @@
+// Audit of N4950 7.1-7.4, [expr.pre] to [expr.arith.conv]: what an
+// expression is, value categories, standard conversions and the usual
+// arithmetic conversions; docs/audit/expr.conv.md. test/audit/Inputs/
+// expr-conv.cpp has the same programs in C++; utils/audit.py --cxx checks
+// that clang does the same.
+// RUN: %audit %s
+
+//--- pre4-division-by-zero-in-constant.kn
+// [expr.pre]/4, [expr.const]: a result that is not mathematically defined
+// is not a constant.
+constexpr int32_t zero = 0;
+constexpr int32_t q = 1 / zero; // expect-error: by zero
+int32_t main() { return 0; }
+
+//--- pre4-division-by-zero-at-run-time.kn
+// [expr.pre]/4: dividing by zero is undefined in C++; Kern stops the
+// program.
+import std;
+int32_t divide(int32_t a, int32_t b) { return a / b; }
+int32_t main() { std::println("{}", divide(1, 0)); return 0; }
+// exit-code: -5
+// differs: §4.2 integer division by zero traps; on arm64 the C++ program
+// prints 0
+
+//--- pre4-float-to-int-out-of-range.kn
+// [expr.pre]/4, [conv.fpint]/1: a value out of the integer's range is
+// undefined in C++, so not a constant.
+import std;
+constexpr int32_t big = int32_t(3.0e10);
+int32_t main() { std::println("{}", big); return 0; }
+//> 2147483647
+// differs: §4.2 the conversion saturates
+
+//--- lval-categories-of-built-in-operators.kn
+// [basic.lval]/1, [expr.pre.incr], [expr.ass]/1, [expr.cond]/4: '++x', an
+// assignment and a conditional of two lvalues are lvalues.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    ++x = 5;
+    int32_t& r = (x = 7);
+    int32_t y = 0;
+    (true ? x : y) = 9;
+    std::println("{} {}", x, r);
+    return 0;
+}
+//> 9 9
+
+//--- lval-function-returning-reference.kn
+// [basic.lval]/4: a call of a function that returns an lvalue reference is
+// an lvalue.
+import std;
+constinit int32_t store = 0;
+int32_t& slot() { return store; }
+int32_t main() { slot() = 4; std::println("{}", store); return 0; }
+//> 4
+
+//--- lval-scalar-prvalue-not-assignable.kn
+// [basic.lval]/10, [expr.ass]/1: the left operand of a built-in assignment
+// is a modifiable lvalue.
+int32_t f() { return 1; }
+int32_t main() {
+    f() = 2; // expect-error: temporary
+    return 0;
+}
+
+//--- lval-address-of-xvalue.kn
+// [basic.lval]/4, [expr.unary.op]/3: '&' needs an lvalue; std::move gives
+// an xvalue.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &std::move(x); // expect-error: temporary
+    return 0;
+}
+
+//--- lval-class-prvalue-assignable.kn
+// [basic.lval]/7, [over.match.oper]: a temporary of class type can be
+// assigned to; its operator= is a member function ("proxy = value").
+import std;
+struct S { int32_t x = 0; };
+S make() { std::println("make"); return S{1}; }
+struct T { int32_t x = 0; T& operator=(const T& o) { std::println("assign {}", o.x); x = o.x; return *this; } };
+struct Ref {
+    int32_t* p;
+    Ref& operator=(int32_t v) { *p = v; return *this; }
+};
+Ref at(std::array<int32_t, 2>& a, size_t i) { return Ref{&a[i]}; }
+int32_t main() {
+    S s{3};
+    make() = s;
+    S{5} = s;
+    T t{4};
+    T{} = t;
+    std::array<int32_t, 2> a{};
+    at(a, 1) = 7;
+    std::println("{}", a[1]);
+    return 0;
+}
+//> make
+//> assign 4
+//> 7
+
+//--- lval-ref-qualified-assignment.kn
+// [over.match.funcs]/4: an operator= declared '&' cannot be called on a
+// temporary.
+struct Only { int32_t v = 0; Only& operator=(const Only& o) & { v = o.v; return *this; } };
+Only make() { return Only{}; }
+int32_t main() {
+    Only o;
+    make() = o; // expect-error: declared '&'
+    return 0;
+}
+
+//--- lval-member-of-temporary.kn
+// [conv.rval], [basic.lval]/7: a member of a temporary is read after the
+// temporary is materialized.
+import std;
+struct P { int32_t a = 3; int32_t b = 4; };
+int32_t main() { std::println("{}", P{}.b); return 0; }
+//> 4
+
+//--- type3-composite-pointer-type.kn
+// [expr.type]/3: the composite pointer type of the operands of '?:' and
+// '==': the base class, the more const pointee, void*.
+import std;
+struct B { int32_t b = 1; };
+struct D : B { int32_t d = 2; };
+int32_t main() {
+    D d;
+    B b;
+    bool c = true;
+    B* p = c ? &d : &b;
+    const int32_t x = 1;
+    int32_t y = 2;
+    const int32_t* q = c ? &x : &y;
+    void* v = &y;
+    void* r = c ? &y : v;
+    std::println("{} {} {} {} {}", p->b, *q, r == v, v == &y, &d == p);
+    return 0;
+}
+//> 1 1 true true true
+
+//--- context1-unevaluated-operand.kn
+// [expr.context]/1: an unevaluated operand is not evaluated.
+import std;
+int32_t f() { std::println("called"); return 1; }
+int32_t main() {
+    decltype(f()) x = 2;
+    std::println("{}", x);
+    return 0;
+}
+//> 2
+
+//--- context1-sizeof-expression.kn
+// [expr.context]/1, [expr.sizeof]: sizeof of an expression.
+int32_t main() {
+    int32_t x = 1;
+    size_t n = sizeof(x); // expect-error: not implemented
+    return 0;
+}
+// differs: §7.1 'sizeof' takes a type for now
+
+//--- conv4-contextual-conversion-to-bool.kn
+// [conv.general]/4, [stmt.pre]/4: a condition is contextually converted to
+// bool, so an integer or a pointer is one.
+int32_t main() {
+    int32_t n = 1;
+    int32_t* p = &n;
+    if (n) {} // expect-error: must have type 'bool'
+    if (p) {} // expect-error: must have type 'bool'
+    return 0;
+}
+// differs: §7.1 a condition is a bool
+
+//--- conv-array-string-literal-to-pointer.kn
+// [conv.array], [lex.string]: a string literal is an array of const char,
+// which converts to const char*.
+int32_t main() {
+    const char* s = "abc"; // expect-error: c"..."
+    return 0;
+}
+// differs: §1 a string literal is a std::string_view; c"abc" is a C string
+
+//--- prom1-small-integers-are-not-promoted.kn
+// [conv.prom]/1, [expr.arith.conv]: int8_t operands are promoted to int, so
+// 100 + 100 is 200.
+import std;
+int32_t main() {
+    int8_t a = 100;
+    int8_t b = 100;
+    std::println("{}", a + b);
+    return 0;
+}
+//> -56
+// differs: §4.2 no integer promotion; int8_t + int8_t is int8_t and wraps
+
+//--- fpprom-float-to-double.kn
+// [conv.fpprom]: float converts to double, and the value is kept.
+import std;
+int32_t main() {
+    float f = 0.5f;
+    double d = f;
+    std::println("{}", d);
+    return 0;
+}
+//> 0.5
+
+//--- integral-implicit-narrowing.kn
+// [conv.integral]/1, /3: any integer converts to any other implicitly.
+int32_t main() {
+    int64_t big = 5;
+    int32_t small = 6;
+    int32_t n = big; // expect-error: keep every value
+    uint32_t u = small; // expect-error: keep every value
+    return 0;
+}
+// differs: §4.2 only conversions that keep every value are implicit
+
+//--- integral-explicit-is-modulo.kn
+// [conv.integral]/3: the result is congruent modulo 2^N.
+import std;
+int32_t main() {
+    int32_t m = 300;
+    int32_t neg = -1;
+    std::println("{} {} {}", int8_t(m), uint32_t(neg), uint8_t(uint32_t(511)));
+    return 0;
+}
+//> 44 4294967295 255
+
+//--- integral-explicit-of-literal.kn
+// [conv.integral]/3: 'uint32_t(-1)' is the largest uint32_t.
+import std;
+int32_t main() {
+    std::println("{}", uint32_t(-1)); // expect-error: does not fit
+    return 0;
+}
+// differs: §1 an integer literal takes the type it converts to, and has to
+// fit; '~uint32_t(0)' is all ones
+
+//--- double-implicit-narrowing.kn
+// [conv.double]/1, /2: double converts to float implicitly, rounded.
+int32_t main() {
+    double d = 0.1;
+    float f = d; // expect-error: keep every value
+    return 0;
+}
+// differs: §4.2 only conversions that keep every value are implicit
+
+//--- double-explicit-rounds.kn
+// [conv.double]/2: the value is rounded to a nearby float.
+import std;
+int32_t main() {
+    double d = 0.1;
+    std::println("{} {}", float(d), double(float(d)) == d);
+    return 0;
+}
+//> 0.1 false
+
+//--- fpint-truncates.kn
+// [conv.fpint]/1, /2: truncation toward zero; int to floating is rounded
+// when the value does not fit exactly.
+import std;
+int32_t main() {
+    double d = -2.7;
+    int32_t n = 16777217;
+    std::println("{} {} {}", int32_t(d), uint8_t(3.9), float(n));
+    return 0;
+}
+//> -2 3 16777216
+
+//--- fpint-implicit.kn
+// [conv.fpint]: integers and floating-point numbers convert implicitly.
+int32_t main() {
+    int32_t n = 3;
+    double x = 1.5;
+    double d = n; // expect-error: even where every value fits
+    int32_t back = x; // expect-error: never convert implicitly
+    return 0;
+}
+// differs: §4.2 integers and floating-point numbers convert only
+// explicitly
+
+//--- ptr1-zero-as-null-pointer.kn
+// [conv.ptr]/1: the literal 0 is a null pointer constant.
+int32_t main() {
+    int32_t* p = 0; // expect-error: 'int32_t*'
+    return 0;
+}
+// differs: §4.3 only nullptr is a null pointer
+
+//--- ptr1-nullptr.kn
+// [conv.ptr]/1: nullptr converts to any pointer type, as the null pointer
+// value.
+import std;
+int32_t main() {
+    int32_t* p = nullptr;
+    const char* s = nullptr;
+    std::println("{} {}", p == nullptr, s == nullptr);
+    return 0;
+}
+//> true true
+
+//--- ptr2-to-void-pointer-and-back.kn
+// [conv.ptr]/2, [expr.static.cast]/14: an object pointer converts to void*
+// implicitly, and back only explicitly.
+int32_t main() {
+    int32_t y = 1;
+    void* v = &y;
+    int32_t* p = v; // expect-error: 'void*'
+    return 0;
+}
+
+//--- ptr3-derived-to-base.kn
+// [conv.ptr]/3: a pointer to a derived class converts to a pointer to its
+// base.
+import std;
+struct B { int32_t b = 1; };
+struct M { int32_t m = 2; };
+struct D : B, M { int32_t d = 3; };
+int32_t main() {
+    D d;
+    M* m = &d;
+    std::println("{}", m->m);
+    return 0;
+}
+//> 2
+
+//--- ptr3-ambiguous-base.kn
+// [conv.ptr]/3: the base has to be unambiguous.
+struct A { int32_t a = 0; };
+struct L : A {};
+struct R : A {};
+struct D : L, R {};
+int32_t main() {
+    D d;
+    A* p = &d; // expect-error: more than one
+    return 0;
+}
+
+//--- ptr3-private-base.kn
+// [conv.ptr]/3, [class.access.base]: the base has to be accessible.
+struct B { int32_t b = 0; };
+struct D : private B {}; // expect-error: only public inheritance
+int32_t main() {
+    D d;
+    return 0;
+}
+// differs: §5.7 only public inheritance
+
+//--- bool-implicit-conversion.kn
+// [conv.bool]: integers and pointers convert to bool implicitly.
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    bool b = p; // expect-error: 'bool'
+    bool c = x; // expect-error: 'bool'
+    return 0;
+}
+// differs: §4.2 compare with 0 or nullptr
+
+//--- arith-different-floating-types.kn
+// [expr.arith.conv]/1.3: float + double is double.
+int32_t main() {
+    float f = 1.0f;
+    double d = 2.0;
+    double r = f + d; // expect-error: different types
+    return 0;
+}
+// differs: §4.2 both operands have the same type
+
+//--- arith-same-type-stays.kn
+// [expr.arith.conv]/1.4: two operands of the same type need no conversion
+// (from int up).
+import std;
+int32_t main() {
+    int32_t a = 2147483647;
+    int64_t b = 2147483647;
+    std::println("{} {}", a * 2, b * 2);
+    return 0;
+}
+//> -2 4294967294
+// The C++ product of two ints overflows: undefined, and -2 with clang.
+
+//--- arith-scoped-enumeration.kn
+// [expr.arith.conv]/1.1: a scoped enumeration is not converted.
+enum class E { A, B };
+int32_t main() {
+    E e = E::A;
+    int32_t n = e + 1; // expect-error: 'operator+'
+    return 0;
+}

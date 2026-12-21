@@ -146,6 +146,6 @@ void g(V a, const V c, V* p) {
     // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: cannot assign to a const object
     a += a;
     // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: operator '+=' cannot be applied to 'V' and 'V': no 'operator+=' is declared for them
+    // A temporary can be assigned to, as in C++ (test/audit/expr-conv.kn).
     V{1} = a;
-    // CHECK-DAG: operators.kn:[[@LINE-1]]:10: error: cannot assign to a temporary value
 }

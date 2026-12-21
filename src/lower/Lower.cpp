@@ -3043,8 +3043,10 @@ Value Lowerer::Impl::emitAssignment(const BinaryExpr *E, bool WantAddress) {
     // The right side is completed before the left side is overwritten, so
     // "p = Point{p.y, p.x}" reads the old members.
     Value Src = emitObjectAddress(E->getRHS());
-    Value Addr = Plain ? emitAssignedAddress(E->getLHS())
-                       : emitLValue(E->getLHS());
+    // "make() = s": the temporary is made and then assigned to.
+    Value Addr = !isGLValue(E->getLHS()) ? emitObjectAddress(E->getLHS())
+                 : Plain                 ? emitAssignedAddress(E->getLHS())
+                                         : emitLValue(E->getLHS());
     emitActivations();
     B.copy(Addr, Src, T);
     return Addr;
@@ -3395,8 +3397,10 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
     // The right operand first, as for "=" (emitAssignment). A trivial
     // assignment makes a union member active as "=" does.
     Value Source = emitReferenceBinding(Operands[1]);
-    Value Addr = hasTrivialAssignment(R) ? emitAssignedAddress(Operands[0])
-                                         : emitLValue(Operands[0]);
+    // "make() = s": the temporary is made and then assigned to.
+    Value Addr = !isGLValue(Operands[0])     ? emitObjectAddress(Operands[0])
+                 : hasTrivialAssignment(R) ? emitAssignedAddress(Operands[0])
+                                           : emitLValue(Operands[0]);
     emitActivations();
     emitAssign(Addr, Source, R->getType(), Decl == R->getMoveAssignment());
     return Addr;

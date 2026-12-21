@@ -2757,19 +2757,23 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       return nullptr;
     }
     do {
-      if (cur().isOneOf(tok::kw_private, tok::kw_protected)) {
+      // After the error the base goes on as public, so that the class
+      // and its uses are checked without more errors.
+      bool Public = false;
+      auto rejectNonPublic = [&] {
+        if (!cur().isOneOf(tok::kw_private, tok::kw_protected))
+          return;
         errorAtCur("only public inheritance exists in Kern; write 'public'");
-        return nullptr;
-      }
+        consume();
+        Public = true;
+      };
+      rejectNonPublic();
       // "virtual public B" or "public virtual B" (spec §5.7).
       bool Virtual = tryConsume(tok::kw_virtual);
-      bool Public = tryConsume(tok::kw_public);
+      Public = tryConsume(tok::kw_public) || Public;
       if (!Virtual)
         Virtual = tryConsume(tok::kw_virtual);
-      if (cur().isOneOf(tok::kw_private, tok::kw_protected)) {
-        errorAtCur("only public inheritance exists in Kern; write 'public'");
-        return nullptr;
-      }
+      rejectNonPublic();
       llvm::SMLoc TypeLoc = cur().getLocation();
       size_t PackMark = PackUses.size();
       TypeRepr *BaseType = parseType();
@@ -2793,7 +2797,6 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
         error(TypeLoc, "in a 'class' the base is private unless it says "
                        "otherwise, and Kern has only public inheritance; "
                        "write 'public' in front of it");
-        return nullptr;
       }
       auto *Base = Ctx.create<FieldDecl>(BaseType, "", TypeLoc,
                                          AccessSpecifier::Public, nullptr,
