@@ -99,10 +99,8 @@ int32_t main() {
     a[f()] = g();
     return 0;
 }
-//> f
 //> g
-// differs: §7.1 evaluation is left to right, assignment too; C++ prints g
-// before f
+//> f
 
 //--- exec-assignment-sees-size-before-insert.kn
 // [expr.ass]/1, [over.match.oper]/2 (C++17): in 'm[k] = m.size()' the size
@@ -114,9 +112,76 @@ int32_t main() {
     std::println("{}", m[7]);
     return 0;
 }
-//> 1
-// differs: §7.1 left to right: 'm[7]' inserts first, so the size is 1; C++
-// prints 0
+//> 0
+
+//--- exec-compound-assignment-right-first.kn
+// [expr.ass]/1, /6 (C++17): in 'x += f()' f runs first, and the old value
+// of x is read after it.
+import std;
+constinit int32_t x = 0;
+int32_t bump() { x = 10; return 1; }
+size_t f() { std::println("f"); return 0; }
+int32_t g() { std::println("g"); return 5; }
+int32_t main() {
+    x += bump();
+    std::array<int32_t, 1> a{};
+    a[f()] += g();
+    std::println("{} {}", x, a[0]);
+    return 0;
+}
+//> g
+//> f
+//> 11 5
+
+//--- exec-overloaded-assignment-right-first.kn
+// [over.match.oper]/2: an operator function's operands are evaluated in
+// the order of the built-in operator, so the right one of '=' and '+='
+// first; for the compiler's own assignment too.
+import std;
+struct V {
+    int32_t v = 0;
+    V& operator=(const V& o) { std::println("assign"); v = o.v; return *this; }
+    V& operator+=(int32_t x) { v += x; return *this; }
+};
+struct P { int32_t a; int32_t b; };
+V& pick(std::array<V, 1>& a) { std::println("pick"); return a[0]; }
+V make() { std::println("make"); return V{7}; }
+int32_t g() { std::println("g"); return 5; }
+P& pickP(std::array<P, 1>& a) { std::println("pickP"); return a[0]; }
+P makeP() { std::println("makeP"); return P{1, 2}; }
+int32_t main() {
+    std::array<V, 1> vs{};
+    pick(vs) = make();
+    pick(vs) += g();
+    std::array<P, 1> ps{};
+    pickP(ps) = makeP();
+    std::println("{} {}", vs[0].v, ps[0].b);
+    return 0;
+}
+//> make
+//> pick
+//> assign
+//> g
+//> pick
+//> makeP
+//> pickP
+//> 12 2
+
+//--- exec-assignment-order-at-compile-time.kn
+// [expr.ass]/1, [expr.const]: the same order when the program is
+// evaluated at compile time.
+import std;
+constexpr int32_t order() {
+    std::array<int32_t, 2> a{};
+    size_t i = 0;
+    a[i] = int32_t(i = 1);
+    int32_t y = 0;
+    y += (y = 5);
+    return a[1] * 100 + y;
+}
+static_assert(order() == 110);
+int32_t main() { std::println("{}", order()); return 0; }
+//> 110
 
 //--- main1-only-one-entry.kn
 // [basic.start.main]/1: functions, classes and members in other scopes

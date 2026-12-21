@@ -3034,25 +3034,30 @@ Value Lowerer::Impl::emitBinary(const BinaryExpr *E) {
 Value Lowerer::Impl::emitAssignment(const BinaryExpr *E, bool WantAddress) {
   QualType T = typeOf(E->getLHS());
 
-  // Kern evaluates strictly left to right, so the destination is computed
-  // before the value. (C++17 does it the other way round for assignments.)
+  // The right operand is evaluated before the left one, as in C++17
+  // ([expr.ass]/1, spec §7.1): "a[f()] = g()" calls g first, and
+  // "m[k] = m.size()" takes the size before m[k] inserts. Every other
+  // operator goes left to right.
   bool Plain = E->getOp() == BinaryOp::Assign;
-  Value Addr = Plain ? emitAssignedAddress(E->getLHS()) : emitLValue(E->getLHS());
   if (isAggregate(T)) {
     // The right side is completed before the left side is overwritten, so
     // "p = Point{p.y, p.x}" reads the old members.
     Value Src = emitObjectAddress(E->getRHS());
+    Value Addr = Plain ? emitAssignedAddress(E->getLHS())
+                       : emitLValue(E->getLHS());
     emitActivations();
     B.copy(Addr, Src, T);
     return Addr;
   }
+  Value R = emitRValue(E->getRHS());
+  Value Addr = Plain ? emitAssignedAddress(E->getLHS()) : emitLValue(E->getLHS());
   Value V;
   if (Plain) {
-    V = emitRValue(E->getRHS());
+    V = R;
     emitActivations();
   } else {
+    // "x += f()": the old value is read after f, which may change x.
     Value Old = B.load(Addr, T);
-    Value R = emitRValue(E->getRHS());
     V = emitBinaryOp(getUnderlyingOp(E->getOp()), Old, R, T,
                      typeOf(E->getRHS()));
   }
@@ -3387,10 +3392,11 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
   // they are expanded here, member by member.
   if (Decl->isDefaulted()) {
     const RecordDecl *R = Decl->getParent();
-    // A trivial assignment makes a union member active as "=" does.
+    // The right operand first, as for "=" (emitAssignment). A trivial
+    // assignment makes a union member active as "=" does.
+    Value Source = emitReferenceBinding(Operands[1]);
     Value Addr = hasTrivialAssignment(R) ? emitAssignedAddress(Operands[0])
                                          : emitLValue(Operands[0]);
-    Value Source = emitReferenceBinding(Operands[1]);
     emitActivations();
     emitAssign(Addr, Source, R->getType(), Decl == R->getMoveAssignment());
     return Addr;
@@ -3405,15 +3411,35 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
     }
     Args.push_back(Dest);
   }
-  // A member function is called on the first operand; the operands are
-  // evaluated left to right either way.
+  // A member function is called on the first operand. The operands are
+  // evaluated left to right, but for an assignment operator ("=", "+=")
+  // the right one first, as for the built-in ones ([over.match.oper]/2).
+  bool RightFirst = isa<BinaryExpr>(E) &&
+                    isAssignment(cast<BinaryExpr>(E)->getOp());
   llvm::ArrayRef<Expr *> Rest = Operands;
-  if (Decl->isMethod()) {
-    Args.push_back(emitThisFor(emitObjectAddress(Operands[0]),
-                               typeOf(Operands[0])->getRecordDecl(), Decl));
-    Rest = Rest.drop_front();
+  if (RightFirst) {
+    llvm::SmallVector<QualType, 2> Params;
+    for (const ParamDecl *P : Decl->getParams())
+      Params.push_back(P->getType());
+    llvm::ArrayRef<QualType> RightParam =
+        llvm::ArrayRef<QualType>(Params).take_back(1);
+    llvm::SmallVector<Value, 1> Right;
+    emitCallArgs(RightParam, {Operands[1]}, Right);
+    if (Decl->isMethod())
+      Args.push_back(emitThisFor(emitObjectAddress(Operands[0]),
+                                 typeOf(Operands[0])->getRecordDecl(), Decl));
+    else
+      emitCallArgs(llvm::ArrayRef<QualType>(Params).take_front(1),
+                   {Operands[0]}, Args);
+    Args.append(Right.begin(), Right.end());
+  } else {
+    if (Decl->isMethod()) {
+      Args.push_back(emitThisFor(emitObjectAddress(Operands[0]),
+                                 typeOf(Operands[0])->getRecordDecl(), Decl));
+      Rest = Rest.drop_front();
+    }
+    emitCallArgs(Decl, Rest, Args);
   }
-  emitCallArgs(Decl, Rest, Args);
   if (IsPostfix) // the parameter that only marks "a++"
     Args.push_back(B.constInt(Int32, 0));
 

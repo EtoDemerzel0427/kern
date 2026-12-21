@@ -70,6 +70,59 @@ int main() {
     std::println("{}", m[7]);
 }
 
+//--- exec-compound-assignment-right-first.cpp
+#include <array>
+#include <cstddef>
+#include <print>
+constinit int x = 0;
+int bump() { x = 10; return 1; }
+std::size_t f() { std::println("f"); return 0; }
+int g() { std::println("g"); return 5; }
+int main() {
+    x += bump();
+    std::array<int, 1> a{};
+    a[f()] += g();
+    std::println("{} {}", x, a[0]);
+}
+
+//--- exec-overloaded-assignment-right-first.cpp
+#include <array>
+#include <print>
+struct V {
+    int v = 0;
+    V& operator=(const V& o) { std::println("assign"); v = o.v; return *this; }
+    V& operator+=(int x) { v += x; return *this; }
+};
+struct P { int a; int b; };
+V& pick(std::array<V, 1>& a) { std::println("pick"); return a[0]; }
+V make() { std::println("make"); return V{7}; }
+int g() { std::println("g"); return 5; }
+P& pickP(std::array<P, 1>& a) { std::println("pickP"); return a[0]; }
+P makeP() { std::println("makeP"); return P{1, 2}; }
+int main() {
+    std::array<V, 1> vs{};
+    pick(vs) = make();
+    pick(vs) += g();
+    std::array<P, 1> ps{};
+    pickP(ps) = makeP();
+    std::println("{} {}", vs[0].v, ps[0].b);
+}
+
+//--- exec-assignment-order-at-compile-time.cpp
+#include <array>
+#include <cstddef>
+#include <print>
+constexpr int order() {
+    std::array<int, 2> a{};
+    std::size_t i = 0;
+    a[i] = int(i = 1);
+    int y = 0;
+    y += (y = 5);
+    return a[1] * 100 + y;
+}
+static_assert(order() == 110);
+int main() { std::println("{}", order()); }
+
 //--- main1-only-one-entry.cpp
 #include <print>
 struct S { int main() const { return 4; } };

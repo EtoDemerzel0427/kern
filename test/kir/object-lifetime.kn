@@ -43,10 +43,11 @@ void g(N* n, float* p) {
   n->f = 1.0f;
   *p = 2.0f;
 }
+// The right side is computed first (spec §7.1).
 // CHECK-LABEL: func _K1g.p1N.pf32 {
-// CHECK:         %[[N:[0-9]+]] = load N* %{{[0-9]+}}
+// CHECK:         %[[ONE:[0-9]+]] = float float 1.0
+// CHECK-NEXT:    %[[N:[0-9]+]] = load N* %{{[0-9]+}}
 // CHECK-NEXT:    %[[F:[0-9]+]] = field N %[[N]], f
-// CHECK-NEXT:    %[[ONE:[0-9]+]] = float float 1.0
 // CHECK-NEXT:    activate N %[[N]], f
 // CHECK-NEXT:    store float %[[ONE]], %[[F]]
 // CHECK-NOT:     activate

@@ -8,7 +8,7 @@
 python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=c++23" test/audit/basic-exec.kn
 ```
 
-结果：29 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。两个 clang-differs 的例子：标准不允许，clang 和 gcc 默认都接受，用 g++ 16 核实过。
+结果：32 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。两个 clang-differs 的例子：标准不允许，clang 和 gcc 默认都接受，用 g++ 16 核实过。
 
 为了测 `std::exit` 和 `std::abort`，`utils/audit.py` 加了一个标记 `// exit-code: N`：程序要以 N 退出（负数是结束它的信号，`-6` 是 `SIGABRT`），C++ 的程序也要一样。
 
@@ -45,7 +45,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /10 | 运算符的操作数之间没有先后；改一个变量又读它是 UB | 异（规定了） | exec10-operands-left-to-right、exec10-modified-and-read-in-one-expression：一律从左到右（§7.1）。结果和 clang 相同 |
 | /11 | 实参先于函数体；被调用的函数整个先于或后于调用方的其他求值，不交错 | 同；实参的顺序 Kern 规定从左到右 | exec11-arguments-before-the-body；被调用的表达式和成员调用的对象先算（C++17）：exec11-callee-before-arguments |
 | [expr.shift]/4（相关） | `<<` 左边先算 | 同 | exec-shift-left-to-right |
-| [expr.ass]/1（相关） | 赋值先算右边 | 异 | exec-assignment-right-first、exec-assignment-sees-size-before-insert（§7.1、§5.6）。C++ 代码搬过来不报错，结果不同，见下面"留下的问题" |
+| [expr.ass]/1、[over.match.oper]/2（相关） | 赋值先算右边，运算符函数也是 | 同 | exec-assignment-right-first、exec-assignment-sees-size-before-insert、exec-compound-assignment-right-first、exec-overloaded-assignment-right-first、exec-assignment-order-at-compile-time（§7.1、§5.6）。审计后改的，见下面 |
 | /12 | `std::raise` 调用的信号处理函数 | 不适用 | 没有 `<csignal>` |
 
 ### [intro.multithread]
@@ -93,6 +93,6 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /6 | 信号处理函数里不能用的库函数 | 不适用 | 没有 `<csignal>` |
 | /7 | `std::abort` 不析构、不调用 `atexit` 登记的函数 | 同 | term7-abort-runs-no-destructors；`std::panic` 也一样，先写出错误信息（§9） |
 
-## 留下的问题
+## 审计之后改的：赋值的求值顺序
 
-**赋值的求值顺序。** spec 早就选了"全部从左到右"（§7.1），并写明了 C++17 赋值先算右边（§5.6）。这次对照显出它的代价：`m[k] = m.size();`、`v[i] = f(v);` 这类 C++17 里有确定结果的代码，搬到 Kern 不报错，结果却不同，和这次改成报错的 `int32_t x = x;` 是同一类问题。改成 C++17 的规则（`=`、`+=` 先算右边，运算符函数也是），C++ 代码的意思就不变了；Rust 对 `=` 也是先算右边。这是改语言规则，没有在这一块里改，等决定。
+spec 原来规定"全部从左到右"，连赋值也是（§7.1），并写明了和 C++17 不同（§5.6）。这次对照显出它的代价：`m[k] = m.size();`、`a[f()] = g();` 这类在 C++17 里结果确定的代码，搬到 Kern 不报错，结果却不同，和审计（一）里改成报错的 `int32_t x = x;` 是同一类问题。所以改成了 C++17 的规则：`=` 和 `+=` 这类赋值先算右边，再算左边；运算符函数（`operator=`、`operator+=`）和编译器生成的赋值也一样；复合赋值在右边算完之后才读左边的旧值。代码生成和编译期求值用同一份 KIR，一处改动两边都变了。对照：exec-assignment-right-first、exec-assignment-sees-size-before-insert、exec-compound-assignment-right-first、exec-overloaded-assignment-right-first、exec-assignment-order-at-compile-time，-O0 和 -O2 下都和 clang 相同。
