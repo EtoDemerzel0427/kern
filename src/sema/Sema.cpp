@@ -3577,16 +3577,14 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
     F->setReturnType({});
     return false;
   };
-  // Reported by the parser: only "static operator()" exists so far.
-  if (F->isStatic() && F->isOperator() && F->getOperatorSpelling() != "()") {
+  // Reported by the parser: only these two can be static ([over.oper]/7).
+  if (F->isStatic() && F->isOperator() && F->getOperatorSpelling() != "()" &&
+      F->getOperatorSpelling() != "[]") {
     F->setReturnType({});
     return false;
   }
   // "a + b" always has its operands: only a call "o(...)" and, since
-  // C++23, a subscript "o[i]" can leave arguments out. "o[i]" has one
-  // index (C++23's "o[i, j]" is not part of Kern yet), so the parameters
-  // after it need default arguments, such as the std::source_location
-  // the library's checks take.
+  // C++23, a subscript "o[i]" can leave arguments out.
   bool Subscript = F->getOperatorSpelling() == "[]";
   if (F->isOperator() && F->getOperatorSpelling() != "()" && !Subscript)
     for (const ParamDecl *P : F->getParams())
@@ -3627,20 +3625,13 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
     return Fail("an operator function cannot be variadic");
   if (!R && (Op == "=" || Op == "[]" || Op == "()"))
     return Fail(Name + " must be a member function");
-  // Calling an object takes whatever the operator is declared with.
-  if (Op == "()")
+  // Calling an object and, since C++23, indexing it take whatever the
+  // operator is declared with.
+  if (Op == "()" || Op == "[]")
     return true;
 
   // The number of operands, counting the object of a member function.
-  // Those of "o[i]" with default arguments are not operands.
   size_t Operands = Params.size() + (R ? 1 : 0);
-  if (Op == "[]" && Params.size() > 1) {
-    if (Params[0]->getDefaultArg() || !Params[1]->getDefaultArg())
-      return Fail("'operator[]' takes one index: 'o[i]'; the parameters "
-                  "after it need default arguments (C++23's 'o[i, j]' is "
-                  "not part of Kern)");
-    Operands = 1 + (R ? 1 : 0);
-  }
   bool Unary = Op == "+" || Op == "-" || Op == "*" || Op == "!" || Op == "~";
   bool Binary = Op != "!" && Op != "~";
   if (Op == "++" || Op == "--") {
@@ -4971,6 +4962,15 @@ static void appendBoundPath(const BodyInfo &Body, const Expr *E,
                             llvm::SmallVectorImpl<const FieldDecl *> &Path) {
   if (E == Temp)
     return;
+  if (const auto *C = dyn_cast<CastExpr>(E)) {
+    // "static_cast<Base&&>(Derived{})": on to the base.
+    const Expr *Operand = C->getOperand();
+    appendBoundPath(Body, Operand, Temp, Path);
+    if (QualType From = Body.typeOf(Operand); From->isRecord())
+      From->getRecordDecl()->findBasePath(Body.typeOf(C)->getRecordDecl(),
+                                          Path);
+    return;
+  }
   const auto *M = cast<MemberExpr>(E);
   appendBoundPath(Body, M->getBase(), Temp, Path);
   // As Lowerer's emitFieldOf: "d.B::x" through the B first, then to the
@@ -5477,8 +5477,12 @@ void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
     Init = Args[0];
   // Nor is there storage for what its reference members would keep alive.
   const Expr *Bound = nullptr;
-  if (Init && Ty->isRecord())
-    Body->forEachExtendedByMember(Init, [&](const Expr *Temp) {
+  // "static const Ref& r = Ref{f()};": nor those of the temporary a
+  // reference keeps.
+  const Expr *Kept =
+      Init && Ty->isReference() ? Body->extendedTemporary(Init) : Init;
+  if (Kept)
+    Body->forEachExtendedByMember(Kept, [&](const Expr *Temp) {
       if (!Bound)
         Bound = Temp;
     });
@@ -5849,8 +5853,23 @@ void Sema::checkStmt(Stmt *S) {
         Named = P->getInner();
       else if (const auto *M = dyn_cast<MoveExpr>(Named))
         Named = M->getOperand();
+      else if (const auto *C = dyn_cast<CastExpr>(Named); C && isGLValue(C))
+        Named = C->getOperand(); // "static_cast<T&&>(local)"
+      else if (const auto *M = dyn_cast<MemberExpr>(Named);
+               M && !M->isArrow() && !Body->get(M).Converted &&
+               !Body->userConversionOf(M) &&
+               llvm::isa_and_nonnull<FieldDecl>(Body->get(M).Target) &&
+               !cast<FieldDecl>(Body->get(M).Target)->getType()->isReference())
+        Named = M->getBase(); // "local.x" goes with the object it is in
       else
         break;
+    }
+    if (!isGLValue(Named)) {
+      error(Value->getLoc(),
+            "cannot return a reference to a temporary value; it is destroyed "
+            "when '" + CurFunction->getName() + "' returns",
+            Value->getRange());
+      return;
     }
     if (const auto *Ref = dyn_cast<DeclRefExpr>(Named)) {
       const Decl *D = declOf(Ref);

@@ -298,16 +298,33 @@ int32_t main() {
 //> ~2
 //> ~1
 
-//--- temp6-extended-through-cast.kn
-// [class.temporary]/6.6: a temporary converted by static_cast to a
-// reference lives as long as the reference.
-struct Noisy { int32_t n; ~Noisy() {} };
+//--- temp6-static-reference-to-object-with-reference-member.kn
+// [class.temporary]/6: the 4 lives as long as the program, in C++.
+struct Ref { const int32_t& m; };
+int32_t four() { return 4; }
 int32_t main() {
-    const Noisy& r = static_cast<const Noisy&>(Noisy{1}); // expect-error: an object that exists
+    static const Ref& r = Ref{four()}; // expect-error: is not implemented yet
+    return r.m;
+}
+// differs: not implemented yet: a static variable has no storage for them
+
+//--- temp6-extended-through-cast.kn
+// [class.temporary]/6.6: a temporary converted by static_cast or const_cast
+// to a reference lives as long as the reference.
+import std;
+struct Noisy { int32_t n = 3; ~Noisy() { std::println("~{}", n); } };
+struct Derived : Noisy {};
+int32_t main() {
+    const Noisy& r = static_cast<const Noisy&>(Noisy{1});
+    Noisy&& c = const_cast<Noisy&&>(Noisy{2});
+    Noisy&& b = static_cast<Noisy&&>(Derived{});
+    std::println("use {} {} {}", r.n, c.n, b.n);
     return 0;
 }
-// differs: §5.7 a static_cast to a reference needs an object that exists;
-// bind the temporary to the reference directly
+//> use 1 2 3
+//> ~3
+//> ~2
+//> ~1
 
 //--- temp6-reference-parameter-until-end-of-call.kn
 // [class.temporary]/6.9: a temporary bound to a reference parameter lives

@@ -342,15 +342,17 @@ private:
   llvm::SMLoc LParenLoc;
 };
 
-/// base[index]
+/// base[index], or "o[]", "o[i, j]" for a class with such an operator[]
+/// (C++23).
 class SubscriptExpr : public Expr {
 public:
-  SubscriptExpr(Expr *Base, Expr *Index, llvm::SMRange Range,
+  SubscriptExpr(Expr *Base, llvm::ArrayRef<Expr *> Args, llvm::SMRange Range,
                 llvm::SMLoc LBracketLoc = {})
-      : Expr(K_Subscript, Range), Base(Base), Index(Index),
+      : Expr(K_Subscript, Range), Base(Base), Args(Args),
         LBracketLoc(LBracketLoc) {}
   Expr *getBase() const { return Base; }
-  Expr *getIndex() const { return Index; }
+  /// As written: a pack is expanded by BodyInfo::argsOf.
+  llvm::ArrayRef<Expr *> getArgs() const { return Args; }
   /// The '[': where a call of operator[] is, as clang puts it, for its
   /// errors and the default arguments it uses (std::source_location).
   llvm::SMLoc getLBracketLoc() const {
@@ -360,7 +362,7 @@ public:
 
 private:
   Expr *Base;
-  Expr *Index;
+  llvm::ArrayRef<Expr *> Args;
   llvm::SMLoc LBracketLoc;
 };
 

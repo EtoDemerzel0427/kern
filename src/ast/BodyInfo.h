@@ -312,6 +312,9 @@ public:
       if (const Expr *Temp = extendedTemporary(M->getBase()))
         return Temp;
     }
+    // "static_cast<T&&>(f())" names the temporary, or a base of it.
+    if (const auto *C = llvm::dyn_cast<CastExpr>(E); C && isGLValue(E))
+      return extendedTemporary(C->getOperand());
     return isGLValue(E) ? nullptr : E;
   }
   /// "S s{f()};" where f() gives a temporary that a reference member of s,
@@ -543,6 +546,11 @@ public:
     return Expansions.lookup(E);
   }
   bool hasExpansion(const Expr *E) const { return Expansions.count(E); }
+  /// What a cast converts: the operand, or, for "static_cast<S>(x)" with S a
+  /// class, the "S(x)" it stands for.
+  const Expr *operandOf(const CastExpr *E) const {
+    return hasExpansion(E) ? expansionOf(E)[0] : E->getOperand();
+  }
   void setExpansion(const Expr *E, llvm::ArrayRef<Expr *> Elements) {
     Expansions[E] = Elements;
   }

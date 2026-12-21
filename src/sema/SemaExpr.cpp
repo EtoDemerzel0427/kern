@@ -92,7 +92,31 @@ bool isNumericLike(QualType T) {
 bool isCastable(QualType From, QualType To) {
   return (isNumericLike(From) && isNumericLike(To)) ||
          (From->isEnum() && To->isInteger()) ||
-         (From->isInteger() && To->isEnum());
+         (From->isInteger() && To->isEnum()) ||
+         // Whether it is not null, asked for ([conv.bool]).
+         ((From->isPointer() || From->isNullPtr()) && To->isBool());
+}
+
+/// Whether the types differ in nothing but the 'const' at each level of
+/// pointers ([conv.qual]/2, "similar").
+bool isSimilar(QualType A, QualType B) {
+  while (A->isPointer() && B->isPointer()) {
+    A = A->getPointee();
+    B = B->getPointee();
+  }
+  return A.getType() == B.getType();
+}
+
+/// Whether From has a 'const' below its first pointer that To does not
+/// have there: only a const_cast may do that ([expr.const.cast]/7).
+bool castsAwayConst(QualType From, QualType To) {
+  while (From->isPointer() && To->isPointer()) {
+    From = From->getPointee();
+    To = To->getPointee();
+    if (From.isConst() && !To.isConst())
+      return true;
+  }
+  return false;
 }
 
 } // namespace
@@ -403,7 +427,7 @@ Sema::InitSource Sema::classifyInit(const Expr *E) {
       return classifyInit(Body->expansionOf(E)[0]);
     return InitSource::InPlace;
   case Expr::K_Cast:
-    return classifyInit(cast<CastExpr>(E)->getOperand());
+    return classifyInit(Body->operandOf(cast<CastExpr>(E)));
   case Expr::K_Move: // std::move of a temporary changes nothing
     return classifyInit(cast<MoveExpr>(E)->getOperand());
   case Expr::K_Conditional: {
@@ -2816,9 +2840,17 @@ QualType Sema::checkIndirectCall(CallExpr *E, QualType Callee) {
 
 QualType Sema::checkSubscript(SubscriptExpr *E) {
   QualType Object = checkExpr(E->getBase());
+  bool Expanded = expandArgs(E, E->getArgs());
+  llvm::ArrayRef<Expr *> Args = argsOf(E);
+  if (!Object || !Expanded) {
+    for (Expr *Arg : Args)
+      checkExpr(Arg);
+    return {};
+  }
   // "o[i]" on an object of class type calls its operator[].
-  if (Object && Object->isRecord()) {
-    Expr *Operands[] = {E->getBase(), E->getIndex()};
+  if (Object->isRecord()) {
+    llvm::SmallVector<Expr *, 4> Operands = {E->getBase()};
+    Operands.append(Args.begin(), Args.end());
     const FunctionDecl *F = resolveOperator(
         "[]", Operands,
         E->getLBracketLoc(), E->getRange());
@@ -2828,8 +2860,10 @@ QualType Sema::checkSubscript(SubscriptExpr *E) {
     return setCallResult(E, F);
   }
   QualType Base = Object.withoutConst();
-  QualType Index = checkExpr(E->getIndex()).withoutConst();
-  if (!Base || !Index)
+  bool Valid = true;
+  for (Expr *Arg : Args)
+    Valid &= !checkExpr(Arg).isNull();
+  if (!Valid)
     return {};
 
   // Only pointers can be indexed so far, and that is unchecked (spec §4.3).
@@ -2840,10 +2874,19 @@ QualType Sema::checkSubscript(SubscriptExpr *E) {
           E->getBase()->getRange());
     return {};
   }
+  if (Args.size() != 1) {
+    error(E->getLBracketLoc(),
+          "a pointer takes one index, but " + llvm::Twine(Args.size()) +
+              " were given; only a class with such an 'operator[]' takes "
+              "another number",
+          E->getRange());
+    return {};
+  }
+  QualType Index = typeOf(Args[0]).withoutConst();
   if (!Index->isInteger()) {
-    error(E->getIndex()->getLoc(),
+    error(Args[0]->getLoc(),
           "an index must be an integer, not '" + toString(Index) + "'",
-          E->getIndex()->getRange());
+          Args[0]->getRange());
     return {};
   }
   setType(E, Base->getPointee(), /*IsLValue=*/true);
@@ -2851,33 +2894,83 @@ QualType Sema::checkSubscript(SubscriptExpr *E) {
 }
 
 QualType Sema::checkReferenceCast(CastExpr *E, QualType To) {
-  QualType From = checkExpr(E->getOperand());
+  QualType Referent = To->getReferent();
+  Expr *Operand = E->getOperand();
+  QualType From = checkExpr(Operand, getRepresentation(Referent));
   if (!From)
     return {};
-  QualType Referent = To->getReferent();
-  // "static_cast<Circle&>(shape)", "static_cast<Shape&>(circle)": the
-  // same object, seen as another class of its chain. The address changes
-  // for a base other than the first (spec §5.7).
-  bool Related =
-      From.getType() == Referent.getType() ||
-      (From->isRecord() && Referent->isRecord() &&
-       (From->getRecordDecl()->derivesFrom(Referent->getRecordDecl()) ||
-        Referent->getRecordDecl()->derivesFrom(From->getRecordDecl())));
-  bool Ok = E->getCastKind() == CastKind::Static && Related &&
-            (Referent.isConst() || !From.isConst()) &&
-            (isLValue(E->getOperand()) || To->isRValueReference() ||
-             isXValue(E->getOperand()));
+  CastKind Kind = E->getCastKind();
+  bool IsStatic = Kind == CastKind::Static;
+  bool SameType = From.getType() == Referent.getType();
+  bool BothRecords = From->isRecord() && Referent->isRecord();
+  bool Up = BothRecords && !SameType &&
+            From->getRecordDecl()->derivesFrom(Referent->getRecordDecl());
+  bool Down = BothRecords && !SameType &&
+              Referent->getRecordDecl()->derivesFrom(From->getRecordDecl());
+  bool DropsConst = From.isConst() && !Referent.isConst();
+  // What the reference may name: "T&" an lvalue, "T&&" an xvalue too.
+  bool Exists = isLValue(Operand) ||
+                (To->isRValueReference() && isXValue(Operand));
+  bool Ok = false;
+  switch (Kind) {
+  case CastKind::Static:
+    // "static_cast<Circle&>(shape)", "static_cast<Shape&>(circle)": the
+    // same object, seen as another class of its chain. The address changes
+    // for a base other than the first (spec §5.7).
+    Ok = Exists && !DropsConst && (SameType || Up || Down);
+    if (!Ok && !DropsConst && !isLValue(Operand) &&
+        (To->isRValueReference() || Referent.isConst()))
+      // A temporary, which the reference is bound to as a variable of that
+      // type would be. It is not cast to a class derived from its own.
+      Ok = SameType || Up;
+    // "static_cast<const double&>(f)": likewise, to the converted value.
+    if (!Ok && !SameType && !BothRecords &&
+        (To->isRValueReference() || Referent.isConst()) &&
+        isImplicitlyConvertible(From.withoutConst(),
+                                Referent.withoutConst())) {
+      Operand = convertTo(Operand, Referent.withoutConst(),
+                          ConversionSite::Initialization);
+      Ok = Operand != nullptr;
+    }
+    break;
+  case CastKind::Const:
+    // The same object; what changes is the 'const' ([expr.const.cast]/4).
+    // A temporary is one for the cast only if it is of a class.
+    Ok = isSimilar(From, Referent) &&
+         (Exists || (To->isRValueReference() && From->isRecord()));
+    break;
+  case CastKind::Reinterpret:
+    // "*reinterpret_cast<T*>(&x)" ([expr.reinterpret.cast]/11).
+    Ok = Exists && !DropsConst && !castsAwayConst(From, Referent);
+    break;
+  case CastKind::Dynamic:
+  case CastKind::Functional:
+    break;
+  }
   if (!Ok) {
-    error(E->getLoc(),
-          "cannot convert '" + toString(From) + "' to '" + toString(To) +
-              "' with " + getCastKindName(E->getCastKind()) +
-              ": a cast to a reference is a static_cast between a class "
-              "and one derived from it, or to the same type, of an object "
-              "that exists; it may add 'const', never remove it",
-          E->getOperand()->getRange());
+    std::string Msg = "cannot convert '" + toString(From) + "' to '" +
+                      toString(To) + "' with " +
+                      (Kind == CastKind::Functional
+                           ? std::string("a function-style cast")
+                           : std::string(getCastKindName(Kind)));
+    if (Kind == CastKind::Dynamic)
+      Msg += ": Kern has no RTTI, and dynamic_cast only gives a 'void*' "
+             "(spec §5.7)";
+    else if (DropsConst && Kind != CastKind::Const &&
+             (SameType || Up || Down || Kind == CastKind::Reinterpret))
+      Msg += "; removing 'const' takes a const_cast";
+    else if (!Exists && !To->isRValueReference())
+      Msg += ": the operand is a temporary value, and '" + toString(To) +
+             "' names an object that lives on";
+    else if (Kind == CastKind::Const)
+      Msg += ", which only adds or removes 'const'";
+    else if (IsStatic)
+      Msg += ": it goes between a class and one derived from it, or to the "
+             "same type";
+    error(E->getLoc(), Msg, E->getOperand()->getRange());
     return {};
   }
-  if (From->isRecord() && Referent->isRecord() &&
+  if (IsStatic && BothRecords &&
       !checkClassCast(From->getRecordDecl(), Referent->getRecordDecl(), E))
     return {};
   setType(E, Referent, /*IsLValue=*/!To->isRValueReference());
@@ -2914,6 +3007,20 @@ QualType Sema::checkCast(CastExpr *E) {
   QualType To = resolveType(E->getTypeRepr()).withoutConst();
   if (To && To->isReference())
     return checkReferenceCast(E, To);
+  // "static_cast<S>(x)" creates an S as "S(x)" does ([expr.static.cast]/4):
+  // that is what is checked, and what the cast hands on.
+  if (To && To->isRecord() && E->getCastKind() == CastKind::Static) {
+    Expr *Operand = E->getOperand();
+    auto *List = Ctx.create<InitListExpr>(
+        E->getTypeRepr(), Ctx.copyArray<Expr *>(Operand), E->getRange());
+    List->setParenthesized();
+    Expr *Made[] = {List};
+    Body->setExpansion(E, Ctx.copyArray<Expr *>(Made));
+    if (!checkExpr(List))
+      return {};
+    setType(E, To);
+    return To;
+  }
   // A literal operand takes the target type directly, so uint8_t(300) is
   // reported as a literal that does not fit.
   QualType From =
@@ -2922,8 +3029,7 @@ QualType Sema::checkCast(CastExpr *E) {
     return {};
 
   bool BothPointers = From->isPointer() && To->isPointer();
-  bool DropsConst = BothPointers && From->getPointee().isConst() &&
-                    !To->getPointee().isConst();
+  bool DropsConst = BothPointers && castsAwayConst(From, To);
   bool Ok = false;
 
   switch (E->getCastKind()) {
@@ -2961,12 +3067,14 @@ QualType Sema::checkCast(CastExpr *E) {
     };
     Ok = (BothPointers && !DropsConst) ||
          (From->isPointer() && IsAddressSized(To)) ||
-         (IsAddressSized(From) && To->isPointer());
+         (IsAddressSized(From) && To->isPointer()) ||
+         // To its own type: the same value ([expr.reinterpret.cast]/2).
+         (From.getType() == To.getType() &&
+          (To->isInteger() || To->isBool() || To->isChar() || To->isEnum()));
     break;
   }
   case CastKind::Const:
-    Ok = BothPointers &&
-         From->getPointee().getType() == To->getPointee().getType();
+    Ok = BothPointers && !To->isFunctionPointer() && isSimilar(From, To);
     break;
   case CastKind::Dynamic:
     // The one dynamic_cast that needs no RTTI: where the whole object
@@ -3419,9 +3527,10 @@ QualType Sema::checkMember(MemberExpr *E) {
   QualType FT = getBaseElementType(F->getType());
   QualType Ty = Object.isConst() && !F->isMutable() ? FT.withConst() : FT;
   setType(E, Ty, ObjectIsLValue);
-  // A class-type member of a temporary is part of an object that already
-  // exists, so using it as a value moves it out.
-  if (!ObjectIsLValue && Ty->isRecord())
+  // A member of a temporary is part of an object that already exists: an
+  // xvalue ([expr.ref]/6.2), and one of a class is moved from when it is
+  // used as a value.
+  if (!ObjectIsLValue)
     setXValue(E);
   return Ty;
 }
@@ -3437,9 +3546,22 @@ QualType Sema::checkInitList(InitListExpr *E) {
   const RecordDecl *Aggregate = nullptr;
   size_t DefaultsBefore = 0;
   // A list that Sema built for "T x{...}" already carries its type.
-  QualType Ty = E->getTypeRepr()
-                    ? resolveOrDeduceType(E->getTypeRepr(), argsOf(E))
-                    : typeOf(E);
+  QualType Ty;
+  if (const auto *B = llvm::dyn_cast_or_null<BuiltinTypeRepr>(E->getTypeRepr());
+      B && B->getBuiltinKind() == BuiltinTypeKind::Auto) {
+    // "auto(x)": of the type "auto y = x;" would have.
+    if (argsOf(E).size() != 1)
+      error(E->getLoc(), "'auto(x)' makes a copy of one value, but " +
+                             llvm::Twine(argsOf(E).size()) + " were given",
+            E->getRange());
+    else if (Ty = checkExpr(argsOf(E)[0]); Ty && Ty->isVoid()) {
+      error(E->getLoc(), "cannot create a value of type 'void'");
+      return {};
+    }
+  } else {
+    Ty = E->getTypeRepr() ? resolveOrDeduceType(E->getTypeRepr(), argsOf(E))
+                          : typeOf(E);
+  }
   Ty = Ty.withoutConst();
   if (!Ty) {
     for (Expr *Arg : argsOf(E))
@@ -3456,7 +3578,8 @@ QualType Sema::checkInitList(InitListExpr *E) {
 
   if (!Ty->isRecord()) {
     // int32_t{} is zero and int32_t{x} is x converted as by initialization.
-    if (Ty->isVoid()) {
+    // "void()" does nothing ([expr.type.conv]/2).
+    if (Ty->isVoid() && !Args.empty()) {
       error(E->getLoc(), "cannot create a value of type 'void'");
       Valid = false;
     } else if (Args.size() > 1) {
@@ -3521,6 +3644,16 @@ QualType Sema::checkInitList(InitListExpr *E) {
       if (!ArgTy)
         return {};
       ArgTy = ArgTy.withoutConst();
+      // "T(T(x))", "T(make())": the value is the object, made in its place
+      // with nothing copied ([dcl.init.general]/16.6.1). Not for a base,
+      // whose object is not a whole one.
+      if (E != BaseInit && ArgTy.getType() == Ty.getType() &&
+          !Body->userConversionOf(Args[0]) &&
+          classifyInit(Args[0]) == InitSource::InPlace) {
+        Body->setCopy(E);
+        setType(E, Ty);
+        return Ty;
+      }
       auto Direct = [&] {
         if (!R->hasConstructors())
           return !Fields.empty() && SlotType(0) &&
@@ -3841,13 +3974,14 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
 
   // For an operator, a member candidate is called on the first operand,
   // so its parameters start at the second one.
+  // So is a static operator[], which does not get it.
   auto ObjectArgs = [&](const FunctionDecl *F) -> size_t {
-    return Site.OperatorCall && F->isMethod() ? 1 : 0;
+    return Site.OperatorCall && (F->isMethod() || F->isStatic()) ? 1 : 0;
   };
   // A static member function is not called on the object, which is only
   // evaluated.
   auto HasObject = [&](const FunctionDecl *F) {
-    return (Site.HasObject && !F->isStatic()) || ObjectArgs(F) != 0;
+    return !F->isStatic() && (Site.HasObject || ObjectArgs(F) != 0);
   };
   // The parameters that receive an argument.
   // Of those, the ones the call passes an argument to; the rest take
@@ -4437,7 +4571,7 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
   FunctionDecl *F = resolveOverload(Candidates, Operands, Site);
   if (!F)
     return nullptr;
-  if (F->isMethod()) {
+  if (F->isMethod() || F->isStatic()) {
     MemberAccess Named = accessViaUsing(R, F, F->getParent());
     if (!checkMemberAccess(Named.Class, F, Named.Access, OpLoc, nullptr,
                            Named.Via))

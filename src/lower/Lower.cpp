@@ -1230,6 +1230,8 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
       Value Slot = varSlot(TempTy, V);
       {
         FullExpr Scope(*this, Keep);
+        // "const Ref& r = Ref{4};": the 4 as well.
+        findExtendedTemporaries(Temp);
         if (isAggregate(TempTy))
           emitAggregate(Temp, Slot);
         else
@@ -2257,8 +2259,13 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
   case Expr::K_Cast: {
     // "static_cast<Base&>(d)": the same object, maybe a base inside it or
     // the object around it.
-    const Expr *Operand = cast<CastExpr>(E)->getOperand();
-    Value Object = emitLValue(Operand);
+    // Of a temporary, "static_cast<T&&>(f())": the object it is made in.
+    const Expr *Operand = Info->operandOf(cast<CastExpr>(E));
+    Value Object = emitReferenceBinding(Operand);
+    if (cast<CastExpr>(E)->getCastKind() == CastKind::Reinterpret)
+      return typeOf(Operand).getType() == typeOf(E).getType()
+                 ? Object
+                 : B.reinterpret(Object);
     const RecordDecl *From = typeOf(Operand)->isRecord()
                                  ? typeOf(Operand)->getRecordDecl()
                                  : nullptr;
@@ -2322,9 +2329,10 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     // p[i] is *(p + i).
     const auto *Sub = cast<SubscriptExpr>(E);
     Value Base = emitRValue(Sub->getBase());
-    Value Index = emitRValue(Sub->getIndex());
-    return emitPointerOffset(Base, typeOf(Sub->getBase()), Index,
-                             typeOf(Sub->getIndex()), /*Negate=*/false);
+    const Expr *At = argsOf(Sub)[0];
+    Value Index = emitRValue(At);
+    return emitPointerOffset(Base, typeOf(Sub->getBase()), Index, typeOf(At),
+                             /*Negate=*/false);
   }
 
   case Expr::K_Binary:
@@ -2652,8 +2660,8 @@ void Lowerer::Impl::emitAggregate(const Expr *E, Value Dest) {
   case Expr::K_Call:
     emitCall(cast<CallExpr>(E), Dest);
     return;
-  case Expr::K_Cast: // a cast to the operand's own type
-    emitAggregate(cast<CastExpr>(E)->getOperand(), Dest);
+  case Expr::K_Cast: // to the operand's own type, or "S(x)" (operandOf)
+    emitAggregate(Info->operandOf(cast<CastExpr>(E)), Dest);
     return;
   case Expr::K_BuiltinCall: // std::bit_cast<Class>(x)
     emitBitCast(cast<BuiltinCallExpr>(E), Dest);
@@ -2850,6 +2858,8 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
   case Expr::K_InitList: {
     // A scalar: int32_t{} is zero, int32_t{x} is x.
     const auto *L = cast<InitListExpr>(E);
+    if (T->isVoid()) // "void()"
+      return {};
     if (argsOf(L).empty())
       return emitZeroValue(T);
     return emitRValue(argsOf(L)[0]);
@@ -2926,7 +2936,7 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
     return emitImplicitObject();
 
   case Expr::K_Cast: {
-    const Expr *Operand = cast<CastExpr>(E)->getOperand();
+    const Expr *Operand = Info->operandOf(cast<CastExpr>(E));
     if (OwnGLValue) // a cast to a reference
       return B.load(emitLValue(E), T);
     // "void(f())": for what evaluating it does.
@@ -2937,9 +2947,20 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
         emitRValue(Operand);
       return {};
     }
-    if (cast<CastExpr>(E)->getCastKind() == CastKind::Dynamic)
-      return B.completeObject(emitRValue(Operand),
-                              typeOf(Operand)->getPointee().withoutConst());
+    if (cast<CastExpr>(E)->getCastKind() == CastKind::Dynamic) {
+      // Null stays null; there is no table to read then.
+      Value P = emitRValue(Operand);
+      Block NotNull = B.createBlock("cast.notnull");
+      Block Done = B.createBlock("cast.end");
+      Block Before = B.getInsertBlock();
+      B.branch(B.binary(Op::Eq, P, B.constNull(), QualType()), Done, NotNull);
+      B.setInsertPoint(NotNull);
+      Value Whole = B.completeObject(
+          P, typeOf(Operand)->getPointee().withoutConst());
+      B.jump(Done);
+      B.setInsertPoint(Done);
+      return B.phi({}, {{P, Before}, {Whole, NotNull}});
+    }
     // Between pointer types: marked, for a computation while compiling.
     if (cast<CastExpr>(E)->getCastKind() == CastKind::Reinterpret &&
         typeOf(Operand)->isPointer() && T->isPointer())
@@ -3399,7 +3420,8 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
       Relation = Bin->getOp();
   } else {
     const auto *Sub = cast<SubscriptExpr>(E);
-    Operands = {Sub->getBase(), Sub->getIndex()};
+    Operands = {Sub->getBase()};
+    Operands.append(argsOf(Sub).begin(), argsOf(Sub).end());
   }
 
   // The assignment operators the compiler provides are not functions:
@@ -3452,6 +3474,10 @@ Value Lowerer::Impl::emitOverloadedOperator(const Expr *E, Value Dest) {
     if (Decl->isMethod()) {
       Args.push_back(emitThisFor(emitObjectAddress(Operands[0]),
                                  typeOf(Operands[0])->getRecordDecl(), Decl));
+      Rest = Rest.drop_front();
+    } else if (Decl->isStatic()) {
+      // "static operator[]": the object is only evaluated.
+      emitObjectAddress(Operands[0]);
       Rest = Rest.drop_front();
     }
     emitCallArgs(Decl, Rest, Args);
@@ -3643,6 +3669,8 @@ Value Lowerer::Impl::emitConversion(Value V, QualType From, QualType To) {
                                       To->getPointee()->getRecordDecl());
   if ((From->isPointer() || From->isNullPtr()) && To->isPointer())
     return V;
+  if ((From->isPointer() || From->isNullPtr()) && To->isBool())
+    return B.binary(Op::Ne, V, B.constNull(), QualType());
   return B.convert(V, From, To);
 }
 

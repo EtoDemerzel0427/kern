@@ -59,6 +59,6 @@ int32_t main() {
   void* plain = dynamic_cast<void*>(&b.x);
   // CHECK: interfaces.kn:[[@LINE-1]]:17: error: Kern has no RTTI: dynamic_cast only converts a pointer to an object of a class with virtual functions to 'void*', which points to the whole object it is part of (spec §5.7)
   ILabel& l = static_cast<ILabel&>(*p);
-  // CHECK: interfaces.kn:[[@LINE-1]]:15: error: cannot convert 'IName' to 'ILabel&' with static_cast: a cast to a reference is a static_cast between a class and one derived from it, or to the same type, of an object that exists; it may add 'const', never remove it
+  // CHECK: interfaces.kn:[[@LINE-1]]:15: error: cannot convert 'IName' to 'ILabel&' with static_cast: it goes between a class and one derived from it, or to the same type
   return 0;
 }

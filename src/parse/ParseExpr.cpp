@@ -289,13 +289,18 @@ Expr *Parser::parsePostfix(Expr *Base) {
     case tok::l_square: {
       llvm::SMLoc LBracket = cur().getLocation();
       consume();
-      Expr *Index = parseExpression();
-      if (!Index)
-        return nullptr;
+      llvm::SmallVector<Expr *, 2> Args;
+      if (cur().isNot(tok::r_square))
+        do {
+          Expr *Arg = parseArgument();
+          if (!Arg)
+            return nullptr;
+          Args.push_back(Arg);
+        } while (tryConsume(tok::comma));
       if (!expect(tok::r_square, "to close the subscript"))
         return nullptr;
-      Base = Ctx.create<SubscriptExpr>(Base, Index, rangeFrom(Start),
-                                       LBracket);
+      Base = Ctx.create<SubscriptExpr>(Base, Ctx.copyArray<Expr *>(Args),
+                                       rangeFrom(Start), LBracket);
       break;
     }
     case tok::plusplus:
@@ -1356,13 +1361,26 @@ Expr *Parser::parsePrimary() {
                                   "'; a type in an expression must be a cast "
                                   "such as '" + TypeName + "(x)'"))
       return nullptr;
-    Expr *Operand = parseExpression();
-    if (!Operand)
+    llvm::SmallVector<Expr *, 1> Args;
+    if (!parseCallArgs(Args))
       return nullptr;
-    if (!expect(tok::r_paren, "to close the cast"))
-      return nullptr;
-    return Ctx.create<CastExpr>(CastKind::Functional, Type, Operand,
-                                rangeFrom(Start));
+    if (Args.size() == 1 && !llvm::isa<PackExpansionExpr>(Args[0]))
+      return Ctx.create<CastExpr>(CastKind::Functional, Type, Args[0],
+                                  rangeFrom(Start));
+    // "int32_t()" is zero, as "int32_t{}" is.
+    auto *List = Ctx.create<InitListExpr>(Type, Ctx.copyArray<Expr *>(Args),
+                                          rangeFrom(Start));
+    List->setParenthesized();
+    return List;
+  }
+
+  // "auto(x)", "auto{x}": a copy of x, of its type without const and
+  // reference (C++23).
+  if (cur().is(tok::kw_auto) && peek().isOneOf(tok::l_paren, tok::l_brace)) {
+    consume();
+    TypeRepr *Type = Ctx.create<BuiltinTypeRepr>(
+        BuiltinTypeKind::Auto, /*IsConst=*/false, rangeFrom(Start));
+    return parseValueOfType(Type, Start, "auto");
   }
 
   // "operator+(a, b)": the operator function named, as any function is.

@@ -8,7 +8,7 @@
 python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=c++23" test/audit/basic-types.kn
 ```
 
-结果：62 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。
+结果：63 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。
 
 类别：**同** = 和 C++ 一样；**异** = 有意不同，spec 里写明了；**无** = 还没实现；**不适用** = Kern 没有这个语言特性。
 
@@ -83,7 +83,8 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /6.1、6.2、6.4、6.7 | 绑定到引用的临时对象活到引用结束，经过括号、成员访问、条件表达式 | 同 | temp6-reference-extends-lifetime、temp6-member-of-temporary-extends-whole、temp6-extended-through-parentheses-and-conditional |
 | /6 注 6 | 引用成员绑定的临时对象一起延长 | 同 | temp6-extended-through-parentheses-and-conditional；嵌套的情况 Kern 和 gcc 一样延长（§4.4） |
 | /6.3、6.5、6.8 | 经过内建数组下标、`.*`、逗号 | 不适用 | 没有 C 数组、成员指针、逗号运算符 |
-| /6.6 | 经过 `static_cast` 等转换 | 异 | temp6-extended-through-cast（§5.7：引用的 `static_cast` 要求对象已经存在） |
+| /6 | `static` 引用绑到的临时对象，它的引用成员又绑到临时值 | 无 | temp6-static-reference-to-object-with-reference-member：报错（审 [expr.post] 时改的，以前不报错，读到已经结束的值） |
+| /6.6 | 经过 `static_cast` 等转换 | 同 | temp6-extended-through-cast（审 [expr.post] 时改的） |
 | /6.9 | 绑定到引用参数的临时对象活到调用所在的完整表达式结束 | 同 | temp6-reference-parameter-until-end-of-call |
 | /6.10 | `return` 里绑定到返回的引用的临时对象不延长 | 异 | temp6-returned-temporary-not-extended：Kern 报错（§4.4），C++26 也改成了错误（P2748） |
 | /6.11 | `new` 的初始值里的临时对象 | 不适用 | 没有 `new` |

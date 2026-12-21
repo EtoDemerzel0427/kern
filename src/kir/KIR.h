@@ -154,8 +154,8 @@ enum class Op : uint8_t {
   /// array and its first element are two objects (C++ [conv.array]).
   Decay,
   /// The address of the whole object that the object at address A, of a
-  /// class Ty with virtual functions, is part of; null for null
-  /// (dynamic_cast<void*>, spec §5.7).
+  /// class Ty with virtual functions, is part of (dynamic_cast<void*>, spec
+  /// §5.7). A is not null: the table is read through it.
   CompleteObject,
   /// Address A, unchanged: a reinterpret_cast between pointer types. In
   /// the program it does nothing; a computation while compiling cannot

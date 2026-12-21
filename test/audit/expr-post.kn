@@ -1,0 +1,837 @@
+// Audit of N4950 7.6.1, [expr.post]: subscripts, calls, conversions written
+// T(x), member access, x++, and the four named casts;
+// docs/audit/expr.post.md. test/audit/Inputs/expr-post.cpp has the same
+// programs in C++; utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- sub2-pointer.kn
+// [expr.sub]/2: "p[i]" is *(p + i), an lvalue; i of any integer type,
+// negative too.
+import std;
+int32_t main() {
+    std::array<int32_t, 3> a{1, 2, 3};
+    int32_t* p = a.data() + 1;
+    p[0] = 5;
+    std::println("{} {} {}", p[int8_t(-1)], p[0], p[uint64_t(1)]);
+    std::println("{}", std::same_as<decltype((p[0])), int32_t&>);
+    return 0;
+}
+//> 1 5 3
+//> true
+
+//--- sub2-index-on-the-left.kn
+// [expr.sub]/2: C++ takes the pointer on either side.
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    return 0[p]; // expect-error: cannot index a value of type 'int32_t'
+}
+// differs: §4.3 the pointer is written before the '['
+
+//--- sub2-pointer-one-index.kn
+// [expr.sub]/2: the built-in operator takes exactly one.
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    p[]; // expect-error: a pointer takes one index
+    void* v = p;
+    v[0]; // expect-error: cannot index
+    return 0;
+}
+
+//--- sub1-any-number-of-indices.kn
+// [expr.sub]/1, [over.sub]: an operator[] of a class takes any number of
+// arguments, a pack among them, and is overloaded on them.
+import std;
+struct Grid {
+    int32_t operator[]() const { return 0; }
+    int32_t operator[](int32_t i) const { return i; }
+    int32_t operator[](int32_t i, int32_t j) const { return i * 10 + j; }
+};
+struct Sum {
+    template<typename... T> int32_t operator[](T... xs) const { return (0 + ... + xs); }
+};
+template<typename... T> int32_t at(T... i) { return Grid{}[i...]; }
+int32_t main() {
+    Grid g;
+    std::println("{} {} {} {}", g[], g[7], g[1, 2], at(3, 4));
+    std::println("{} {}", Sum{}[], Sum{}[1, 2, 3]);
+    return 0;
+}
+//> 0 7 12 34
+//> 0 6
+
+//--- sub1-default-arguments.kn
+// [over.sub]/1: operator[] can have default arguments.
+import std;
+struct S { int32_t operator[](int32_t i = 1, int32_t j = 5) const { return i * 10 + j; } };
+int32_t main() {
+    S s;
+    std::println("{} {} {}", s[], s[2], s[2, 3]);
+    return 0;
+}
+//> 15 25 23
+
+//--- sub1-static-operator.kn
+// [over.oper.general]/7: operator[] can be static. The object is still
+// evaluated.
+import std;
+struct S { static int32_t operator[](int32_t i, int32_t j) { return i + j; } };
+S make() { std::println("make"); return S{}; }
+int32_t main() {
+    S s;
+    std::println("{} {}", s[1, 2], S::operator[](3, 4));
+    std::println("{}", make()[5, 6]);
+    return 0;
+}
+//> 3 7
+//> make
+//> 11
+
+//--- sub1-wrong-number.kn
+struct S { int32_t operator[](int32_t i, int32_t j) const { return i + j; } };
+int32_t main() {
+    S s;
+    return s[1]; // expect-error: no 'operator[]' accepts these operands
+}
+
+//--- sub1-braced-argument.kn
+// [expr.sub]/1, [expr.call]/1: an argument can be a braced list.
+struct P { int32_t x = 0; int32_t y = 0; };
+int32_t sum(P p) { return p.x + p.y; }
+int32_t main() {
+    return sum({1, 2}); // expect-error: expected an expression
+}
+// differs: §3.2 '{...}' is not an argument
+
+//--- sub1-order.kn
+// [expr.sub]/1: the object is evaluated before the indices.
+import std;
+int32_t say(int32_t i) { std::print("{} ", i); return i; }
+struct S {
+    int32_t v = 1;
+    int32_t operator[](int32_t i, int32_t j) const { return v; }
+};
+S make() { std::print("object "); return S{}; }
+int32_t main() {
+    std::println("{}", make()[say(1), say(2)]);
+    return 0;
+}
+//> object 1 2 1
+
+//--- call1-pointer-to-function.kn
+// [expr.call]/1: the callee is a function or a pointer to one.
+import std;
+using F = int32_t (*)(int32_t);
+int32_t twice(int32_t x) { return 2 * x; }
+int32_t main() {
+    F f = twice;
+    std::println("{} {} {}", f(1), (*f)(2), (&twice)(3));
+    return 0;
+}
+//> 2 4 6
+
+//--- call2-virtual.kn
+// [expr.call]/2: the final overrider, unless the name is qualified.
+import std;
+struct A { virtual int32_t f() { return 1; } };
+struct B : A { int32_t f() override { return 2; } };
+int32_t main() {
+    B b;
+    A& a = b;
+    std::println("{} {}", a.f(), a.A::f());
+    return 0;
+}
+//> 2 1
+
+//--- call3-undeclared.kn
+// [expr.call]/3: nothing is declared by being called.
+int32_t main() {
+    return nothing(3); // expect-error: undeclared
+}
+
+//--- call4-covariant-result.kn
+// [expr.call]/4: the type is that of the function named, not of the
+// overrider called.
+import std;
+struct A { int32_t a = 1; virtual A* self() { return this; } };
+struct M { int32_t m = 5; virtual void unused() {} };
+struct B : M, A { int32_t b = 2; B* self() override { return this; } };
+int32_t main() {
+    B b;
+    A* a = &b;
+    std::println("{} {}", a->self()->a, b.self()->b);
+    std::println("{}", std::same_as<decltype(a->self()), A*>);
+    return 0;
+}
+//> 1 2
+//> true
+
+//--- call6-by-value-and-by-reference.kn
+// [expr.call]/6, /9: a parameter is initialized with its argument; writing
+// to it changes the argument only through a reference.
+import std;
+void f(int32_t x, int32_t& y) { x = 9; y = 9; }
+int32_t main() {
+    int32_t a = 1;
+    int32_t b = 1;
+    f(a, b);
+    std::println("{} {}", a, b);
+    return 0;
+}
+//> 1 9
+
+//--- call7-callee-first.kn
+// [expr.call]/7: the callee is evaluated before the arguments. In what
+// order those are is for the compiler to say; Kern goes left to right.
+import std;
+using F = void (*)(int32_t);
+void f(int32_t a) { std::println("call {}", a); }
+F pick() { std::print("pick "); return f; }
+int32_t say(int32_t i) { std::print("arg "); return i; }
+int32_t main() {
+    pick()(say(1));
+    return 0;
+}
+//> pick arg call 1
+
+//--- call10-number-of-arguments.kn
+// [expr.call]/10
+int32_t f(int32_t a, int32_t b = 2) { return a + b; }
+int32_t main() {
+    f(); // expect-error: argument
+    f(1, 2, 3); // expect-error: argument
+    return f(1);
+}
+
+//--- call11-c-variadic.kn
+// [expr.call]/11: float is passed as double, small integers as int.
+import std;
+extern "C" int32_t snprintf(char* to, size_t n, const char* format, ...);
+int32_t main() {
+    std::array<char, 32> buf{};
+    snprintf(buf.data(), 32, c"%.1f %d %d", 1.5f, int8_t(3), true);
+    std::println("{} {} {}", buf[0], buf[4], buf[6]);
+    return 0;
+}
+//> 1 3 1
+
+//--- call13-main.kn
+// [expr.call]/12: main cannot be called.
+int32_t main() {
+    return main(); // expect-error: 'main' cannot be used
+}
+// clang-differs: a warning, only with -Wpedantic
+
+//--- call14-value-category.kn
+// [expr.call]/13: T& gives an lvalue, T&& an xvalue, T a prvalue.
+import std;
+int32_t value() { return 0; }
+int32_t& left(int32_t& r) { return r; }
+int32_t&& right(int32_t& r) { return std::move(r); }
+int32_t main() {
+    int32_t x = 0;
+    std::println("{} {} {}", std::same_as<decltype((value())), int32_t>,
+                 std::same_as<decltype((left(x))), int32_t&>,
+                 std::same_as<decltype((right(x))), int32_t&&>);
+    return 0;
+}
+//> true true true
+
+//--- type-conv2-empty.kn
+// [expr.type.conv]/2: "T()" and "T{}" are value-initialized; "void()" does
+// nothing.
+import std;
+struct P { int32_t x = 4; };
+template<typename T> T make() { return T(); }
+void nothing() { return void(); }
+int32_t main() {
+    std::println("{} {} {} {}", int32_t(), double{}, bool(), P().x);
+    std::println("{} {}", make<int32_t>(), make<P>().x);
+    make<void>();
+    nothing();
+    void{};
+    return 0;
+}
+//> 0 0 false 4
+//> 0 4
+
+//--- type-conv1-auto.kn
+// [expr.type.conv]/1: "auto(x)", "auto{x}": a copy of the type deduced
+// (C++23).
+import std;
+struct Counted {
+    int32_t copies = 0;
+    Counted() {}
+    Counted(const Counted& o) : copies(o.copies + 1) {}
+};
+int32_t main() {
+    const Counted c;
+    const int32_t n = 3;
+    const int32_t& r = n;
+    std::println("{} {}", auto(c).copies, auto{c}.copies);
+    std::println("{} {}", auto(r), std::same_as<decltype(auto(r)), int32_t>);
+    std::println("{}", auto(Counted()).copies);
+    return 0;
+}
+//> 1 1
+//> 3 true
+//> 0
+
+//--- type-conv1-auto-one-value.kn
+int32_t main() {
+    return auto(1, 2); // expect-error: one value
+}
+
+//--- type-conv2-cast-and-braces.kn
+// [expr.type.conv]/2: with one value in parentheses it is a cast; braces
+// initialize, and do not narrow.
+import std;
+int32_t main() {
+    double d = 2.9;
+    std::println("{}", int32_t(d));
+    int32_t n = int32_t{d}; // expect-error: never convert implicitly
+    return 0;
+}
+
+//--- type-conv2-more-than-one-value.kn
+int32_t main() {
+    return int32_t(1, 2); // expect-error: a single value
+}
+
+//--- ref2-dot-and-arrow.kn
+// [expr.ref]/2: '.' on an object, '->' on a pointer.
+struct S { int32_t a = 1; };
+int32_t main() {
+    S s;
+    S* p = &s;
+    int32_t x = s->a; // expect-error: use '.'
+    return p.a; // expect-error: use '->'
+}
+
+//--- ref4-class-type.kn
+int32_t main() {
+    int32_t x = 1;
+    return x.y; // expect-error: has no members
+}
+
+//--- ref6-value-category.kn
+// [expr.ref]/6: a reference member gives an lvalue, a static one too;
+// otherwise the category and the const of the object, but for 'mutable'.
+import std;
+struct S {
+    int32_t& r;
+    int32_t n = 0;
+    mutable int32_t m = 2;
+    static constexpr int32_t k = 7;
+};
+S make(int32_t& x) { return S{x}; }
+int32_t main() {
+    int32_t x = 5;
+    const S s{x};
+    s.r = 6;
+    s.m = 9;
+    std::println("{} {} {}", x, s.m, s.k);
+    std::println("{} {} {}", std::same_as<decltype((make(x).r)), int32_t&>,
+                 std::same_as<decltype((make(x).n)), int32_t&&>,
+                 std::same_as<decltype((make(x).k)), const int32_t&>);
+    std::println("{} {}", std::same_as<decltype((s.n)), const int32_t&>,
+                 std::same_as<decltype((s.m)), int32_t&>);
+    return 0;
+}
+//> 6 9 7
+//> true true true
+//> true true
+
+//--- ref1-object-is-evaluated-for-a-static-member.kn
+// [expr.ref]/1: the object expression is evaluated also when the member is
+// static.
+import std;
+struct S { static int32_t f() { return 8; } static constexpr int32_t k = 3; };
+S make() { std::print("make "); return S{}; }
+int32_t main() {
+    std::println("{}", make().f());
+    std::println("{}", make().k);
+    return 0;
+}
+//> make 8
+//> make 3
+
+//--- ref7-ambiguous-base.kn
+// [expr.ref]/7
+struct A { int32_t a = 1; };
+struct B : A {};
+struct C : A {};
+struct D : B, C {};
+int32_t main() {
+    D d;
+    return d.a; // expect-error: 'a' is ambiguous
+}
+
+//--- ref1-template-keyword.kn
+// [expr.ref]/1: "x.template f<T>()".
+import std;
+struct S { template<typename T> T get() { return T(3); } };
+template<typename X> int32_t f(X x) { return x.template get<int32_t>(); }
+int32_t main() {
+    std::println("{}", f(S{}));
+    return 0;
+}
+//> 3
+
+//--- incr1-value-is-the-old-one.kn
+// [expr.post.incr]/1: a prvalue, the value before.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    int32_t old = x++;
+    int32_t older = x--;
+    std::println("{} {} {}", x, old, older);
+    double d = 1.5;
+    d++;
+    std::array<int32_t, 2> a{4, 5};
+    int32_t* p = a.data();
+    int32_t first = *p++;
+    std::println("{} {} {}", d, first, *p);
+    std::println("{}", std::same_as<decltype(x++), int32_t>);
+    return 0;
+}
+//> 1 1 2
+//> 2.5 4 5
+//> true
+
+//--- incr1-operand.kn
+// [expr.post.incr]/1: a modifiable lvalue of an arithmetic type other than
+// bool, or a pointer to an object.
+using F = void (*)();
+void f() {}
+int32_t main() {
+    const int32_t c = 1;
+    c++; // expect-error: const
+    bool b = true;
+    b++; // expect-error: needs a number
+    int32_t x = 1;
+    x++++; // expect-error: temporary value
+    F p = f;
+    p++; // expect-error: needs a number or an object pointer
+    return 0;
+}
+
+//--- dyn7-to-void-pointer.kn
+// [expr.dynamic.cast]/7, /6: to the most derived object; null stays null.
+import std;
+struct A { int32_t a = 1; virtual ~A() {} };
+struct I { int32_t i = 1; virtual ~I() {} };
+struct B : A, I { int32_t b = 2; };
+int32_t main() {
+    B b;
+    I* p = &b;
+    I* null = nullptr;
+    std::println("{} {}", dynamic_cast<void*>(p) == &b,
+                 dynamic_cast<const void*>(p) == &b);
+    std::println("{}", dynamic_cast<void*>(null) == nullptr);
+    return 0;
+}
+//> true true
+//> true
+
+//--- dyn4-up-and-down.kn
+// [expr.dynamic.cast]/3, /4, /8
+struct A { virtual ~A() {} };
+struct B : A {};
+int32_t main() {
+    B b;
+    A* a = &b;
+    A* up = dynamic_cast<A*>(&b); // expect-error: no RTTI
+    B* back = dynamic_cast<B*>(a); // expect-error: no RTTI
+    return 0;
+}
+// differs: §5.7 only to 'void*'; up is implicit, and down needs RTTI
+
+//--- typeid1.kn
+import std;
+int32_t main() {
+    int32_t x = 1;
+    typeid(x); // expect-error: typeid
+    return 0;
+}
+// differs: §5.7 no RTTI
+
+//--- static1-to-reference.kn
+// [expr.static.cast]/1: T& gives an lvalue, T&& an xvalue.
+import std;
+int32_t which(int32_t& r) { return 1; }
+int32_t which(int32_t&& r) { return 2; }
+int32_t main() {
+    int32_t x = 3;
+    std::println("{} {}", which(static_cast<int32_t&>(x)), which(static_cast<int32_t&&>(x)));
+    const int32_t& c = static_cast<const int32_t&>(x);
+    std::println("{}", &c == &x);
+    return 0;
+}
+//> 1 2
+//> true
+
+//--- static2-down-to-derived.kn
+// [expr.static.cast]/2, /12: base to derived, reference and pointer; the
+// address is adjusted, null stays null.
+import std;
+struct A { int32_t a = 1; };
+struct M { int32_t m = 5; };
+struct D : A, M { int32_t d = 2; };
+int32_t main() {
+    D d;
+    M& m = d;
+    M* p = &d;
+    M* null = nullptr;
+    std::println("{} {} {}", static_cast<D&>(m).d, static_cast<D*>(p)->d,
+                 static_cast<D*>(null) == nullptr);
+    return 0;
+}
+//> 2 2 true
+
+//--- static2-not-down.kn
+// [expr.static.cast]/2, /12: not from a virtual base, not dropping const,
+// not a temporary.
+struct A { int32_t a = 1; };
+struct V : virtual A {};
+struct D : A {};
+int32_t main() {
+    V v;
+    A* a = &v;
+    V* back = static_cast<V*>(a); // expect-error: virtual base
+    const A* c = a;
+    D* d = static_cast<D*>(c); // expect-error: removing 'const' takes a const_cast
+    D&& t = static_cast<D&&>(A{}); // expect-error: cannot convert 'A' to 'D&&'
+    return 0;
+}
+
+//--- static4-to-reference-of-a-temporary.kn
+// [expr.static.cast]/4: as "T t(E);" for T a reference: the temporary, or
+// one of the converted value, lives as long as what is bound to it.
+import std;
+struct S { std::string s = "a string long enough to be on the heap"; };
+int32_t main() {
+    std::println("{}", static_cast<S&&>(S{}).s);
+    const double& d = static_cast<const double&>(2.5f);
+    int32_t&& n = static_cast<int32_t&&>(7);
+    n += 1;
+    std::println("{} {}", d, n);
+    int32_t& bad = static_cast<int32_t&>(3); // expect-error: a temporary value
+    return 0;
+}
+
+//--- static4-to-reference-of-a-temporary-runs.kn
+import std;
+struct S { std::string s = "a string long enough to be on the heap"; };
+int32_t main() {
+    std::println("{}", static_cast<S&&>(S{}).s);
+    const double& d = static_cast<const double&>(2.5f);
+    int32_t&& n = static_cast<int32_t&&>(7);
+    n += 1;
+    std::println("{} {}", d, n);
+    return 0;
+}
+//> a string long enough to be on the heap
+//> 2.5 8
+
+//--- static4-explicit-constructor.kn
+// [expr.static.cast]/4: "T t(E);" also takes a constructor that does not
+// convert implicitly, a template among them, and makes a base of a derived
+// object or a copy. A temporary of the type itself is not copied.
+import std;
+struct S { int64_t v; S(uint8_t x) : v(x) {} };
+struct T { int32_t v; template<typename U> T(U x) : v(int32_t(x) + 1) {} };
+struct A { int32_t a = 1; };
+struct D : A { D() { a = 6; } };
+struct Pinned { int32_t v; Pinned(int32_t x) : v(x) {} Pinned(const Pinned&) = delete; };
+template<typename To, typename From> To convert(const From& f) { return static_cast<To>(f); }
+constexpr int64_t f() { return static_cast<int64_t>(convert<A>(D{}).a); }
+int32_t main() {
+    std::println("{} {}", static_cast<S>(3).v, static_cast<T>(2.5).v);
+    std::println("{} {}", f(), static_cast<Pinned>(Pinned(4)).v);
+    std::string s = "text";
+    std::string moved = static_cast<std::string>(std::move(s));
+    std::println("[{}] [{}] {}", s, moved, convert<std::string>(moved).size());
+    return 0;
+}
+//> 3 3
+//> 6 4
+//> [] [text] 4
+
+//--- static4-no-constructor.kn
+struct S { int32_t v; S(int32_t x, int32_t y) : v(x) {} };
+int32_t main() {
+    return static_cast<S>(3).v; // expect-error: constructor
+}
+
+//--- static4-overloaded-function.kn
+// [over.over]/1: the cast says which of the overloads.
+import std;
+int32_t f(int32_t x) { return 1; }
+int32_t f(double x) { return 2; }
+using D = int32_t (*)(double);
+int32_t main() {
+    std::println("{}", static_cast<D>(f)(1.0));
+    return 0;
+}
+//> 2
+
+//--- static6-to-void.kn
+// [expr.static.cast]/6
+import std;
+int32_t f() { std::println("f"); return 1; }
+int32_t main() {
+    static_cast<void>(f());
+    return 0;
+}
+//> f
+
+//--- static7-numbers.kn
+// [expr.static.cast]/7, /11: the inverse of the standard conversions.
+import std;
+int32_t main() {
+    int32_t x = 300;
+    double d = -2.9;
+    int64_t n = -1;
+    std::println("{} {} {} {}", static_cast<uint8_t>(x), static_cast<int32_t>(d),
+                 static_cast<uint32_t>(n), static_cast<bool>(d));
+    std::println("{}", static_cast<float>(0.1) == 0.1f);
+    return 0;
+}
+//> 44 -2 4294967295 true
+//> true
+
+//--- static4-pointer-to-bool.kn
+// [conv.bool], asked for by [expr.static.cast]/4: whether it is not null.
+import std;
+using F = void (*)();
+void f() {}
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    int32_t* null = nullptr;
+    F fp = f;
+    std::println("{} {} {}", static_cast<bool>(p), bool(null), bool(fp));
+    return 0;
+}
+//> true false true
+
+//--- static9-enums-and-integers.kn
+// [expr.static.cast]/9, /10
+import std;
+enum class E : uint8_t { A, B, C };
+int32_t main() {
+    std::println("{} {}", static_cast<int32_t>(E::C), static_cast<E>(1) == E::B);
+    return 0;
+}
+//> 2 true
+
+//--- static10-enums-and-others.kn
+// [expr.static.cast]/9, /10: C++ also goes to and from floating point and
+// other enums.
+enum class E { A, B };
+enum class F { X, Y };
+int32_t main() {
+    double d = static_cast<double>(E::B); // expect-error: cannot convert 'E' to 'double'
+    E e = static_cast<E>(1.9); // expect-error: cannot convert 'double' to 'E'
+    F f = static_cast<F>(E::B); // expect-error: cannot convert 'E' to 'F'
+    return 0;
+}
+// differs: §4.6 only to and from integers
+
+//--- static14-void-pointer.kn
+// [expr.static.cast]/14
+import std;
+int32_t main() {
+    int32_t x = 1;
+    void* v = &x;
+    const void* c = v;
+    std::println("{} {}", *static_cast<int32_t*>(v), *static_cast<const int32_t*>(c));
+    return 0;
+}
+//> 1 1
+
+//--- static14-void-pointer-const.kn
+int32_t main() {
+    int32_t x = 1;
+    const void* c = &x;
+    int32_t* p = static_cast<int32_t*>(c); // expect-error: removing 'const' takes a const_cast
+    return 0;
+}
+
+//--- static5-nothing-else.kn
+// [expr.static.cast]/5
+int32_t main() {
+    int32_t x = 1;
+    float* f = static_cast<float*>(&x); // expect-error: cannot convert
+    int64_t n = static_cast<int64_t>(&x); // expect-error: cannot convert
+    int64_t& r = static_cast<int64_t&>(x); // expect-error: cannot convert
+    return 0;
+}
+
+//--- reinterpret4-pointer-and-integer.kn
+// [expr.reinterpret.cast]/4, /5: there and back is the same pointer.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    uint64_t n = reinterpret_cast<uint64_t>(p);
+    std::println("{}", reinterpret_cast<int32_t*>(n) == p);
+    int32_t small = reinterpret_cast<int32_t>(p); // expect-error: cannot convert
+    return 0;
+}
+
+//--- reinterpret4-round-trip.kn
+import std;
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    uint64_t n = reinterpret_cast<uint64_t>(p);
+    std::println("{}", reinterpret_cast<int32_t*>(n) == p);
+    return 0;
+}
+//> true
+
+//--- reinterpret2-own-type.kn
+// [expr.reinterpret.cast]/2: to its own type, the same value.
+import std;
+enum class E { A, B };
+int32_t main() {
+    int32_t x = 4;
+    E e = E::B;
+    std::println("{} {}", reinterpret_cast<int32_t>(x), reinterpret_cast<E>(e) == E::B);
+    return 0;
+}
+//> 4 true
+
+//--- reinterpret6-functions.kn
+// [expr.reinterpret.cast]/6, /8
+import std;
+int32_t f(int32_t x) { return x + 1; }
+using F = int32_t (*)(int32_t);
+using G = void (*)();
+int32_t main() {
+    G g = reinterpret_cast<G>(f);
+    void* v = reinterpret_cast<void*>(f);
+    std::println("{} {}", reinterpret_cast<F>(g)(1), reinterpret_cast<F>(v)(2));
+    return 0;
+}
+//> 2 3
+
+//--- reinterpret11-reference.kn
+// [expr.reinterpret.cast]/11: the same object, as another type.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    uint32_t& u = reinterpret_cast<uint32_t&>(x);
+    u = 7;
+    std::println("{} {}", x, reinterpret_cast<uint32_t&&>(x));
+    std::println("{}", reinterpret_cast<uint8_t*>(&x) == &reinterpret_cast<uint8_t&>(x));
+    return 0;
+}
+//> 7 7
+//> true
+
+//--- reinterpret2-not.kn
+// [expr.reinterpret.cast]/2, /9, /11: not away from const at any level,
+// not between numbers, not nullptr, not a temporary.
+int32_t main() {
+    const int32_t x = 1;
+    uint8_t* p = reinterpret_cast<uint8_t*>(&x); // expect-error: removing 'const' takes a const_cast
+    uint32_t& u = reinterpret_cast<uint32_t&>(x); // expect-error: removing 'const' takes a const_cast
+    const int32_t* q = &x;
+    uint8_t** pp = reinterpret_cast<uint8_t**>(&q); // expect-error: removing 'const' takes a const_cast
+    double d = 1.0;
+    int64_t n = reinterpret_cast<int64_t>(d); // expect-error: cannot convert
+    int32_t* z = reinterpret_cast<int32_t*>(nullptr); // expect-error: cannot convert
+    uint32_t&& t = reinterpret_cast<uint32_t&&>(5); // expect-error: cannot convert
+    return 0;
+}
+
+//--- const3-pointers.kn
+// [expr.const.cast]/3: 'const' at any level of pointers.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    const int32_t* p = &x;
+    *const_cast<int32_t*>(p) = 2;
+    int32_t* q = &x;
+    const int32_t* const* pp = const_cast<const int32_t* const*>(&q);
+    std::println("{} {}", x, **const_cast<int32_t**>(pp));
+    return 0;
+}
+//> 2 2
+
+//--- const4-references.kn
+// [expr.const.cast]/4: T& of an lvalue, T&& of any object, a temporary of a
+// class too.
+import std;
+struct S { int32_t v = 3; };
+int32_t main() {
+    std::string s = "text";
+    const std::string& c = s;
+    const_cast<std::string&>(c) += "!";
+    std::string taken = const_cast<std::string&&>(c);
+    std::println("[{}] [{}] {}", s, taken, const_cast<S&&>(S{}).v);
+    return 0;
+}
+//> [] [text!] 3
+
+//--- const3-nothing-else.kn
+// [expr.const.cast]/3, /4
+int32_t main() {
+    const int32_t x = 1;
+    float* p = const_cast<float*>(&x); // expect-error: cannot convert
+    int32_t n = const_cast<int32_t>(x); // expect-error: cannot convert
+    int32_t& r = const_cast<int32_t&>(3); // expect-error: temporary value
+    int32_t&& t = const_cast<int32_t&&>(3); // expect-error: cannot convert
+    return 0;
+}
+
+//--- casts-compile-time.kn
+// [expr.const]/5: all of these but reinterpret_cast.
+import std;
+struct S { int32_t v = 3; constexpr int32_t operator[](int32_t a, int32_t b) const { return a * b + v; } };
+struct A { virtual ~A() {} };
+constexpr int32_t f() {
+    int32_t x = 4;
+    const int32_t& c = x;
+    const_cast<int32_t&>(c) = 6;
+    int32_t&& t = static_cast<int32_t&&>(2);
+    A* null = nullptr;
+    return S{}[2, x] + auto(t) + int32_t() + (bool(&x) ? 100 : 0)
+        + (dynamic_cast<void*>(null) == nullptr ? 1000 : 0);
+}
+static_assert(f() == 1117);
+int32_t main() {
+    std::println("{}", f());
+    return 0;
+}
+//> 1117
+
+//--- static4-returned-cast-of-a-local.kn
+// [class.temporary]/6.10: a cast does not make what it names live on.
+import std;
+std::string&& f() {
+    std::string s = "a";
+    return static_cast<std::string&&>(s); // expect-error: it is destroyed when 'f' returns
+}
+const std::string& g() {
+    return static_cast<const std::string&>(std::string("x")); // expect-error: temporary value
+}
+int32_t main() { return 0; }
+// differs: §4.4 a returned reference to a local is an error, in C++ a warning
+
+//--- ref6-returned-member-of-a-local.kn
+// A member goes with the object it is in.
+struct S { int32_t n = 3; };
+int32_t& f() {
+    S s;
+    return s.n; // expect-error: it is destroyed when 'f' returns
+}
+int32_t&& g() {
+    return S{}.n; // expect-error: temporary value
+}
+int32_t main() { return 0; }
+// differs: §4.4 a returned reference to a local is an error, in C++ a warning

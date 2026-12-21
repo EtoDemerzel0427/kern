@@ -674,7 +674,9 @@ void Dumper::dumpExpr(const Expr *E) {
     exprType(E) << '\n';
     Indent I(*this);
     dump(Sub->getBase());
-    dump(Sub->getIndex());
+    for (const Expr *Arg :
+         Info ? Info->argsOf(Sub, Sub->getArgs()) : Sub->getArgs())
+      dump(Arg);
     return;
   }
   case Expr::K_Cast: {

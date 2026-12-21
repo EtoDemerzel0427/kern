@@ -179,10 +179,23 @@ int main() {
     std::println("use {} {} {}", a.n, b.n, r.m);
 }
 
+//--- temp6-static-reference-to-object-with-reference-member.cpp
+struct Ref { const int& m; };
+int four() { return 4; }
+int main() {
+    static const Ref& r = Ref{four()};
+    return r.m;
+}
+
 //--- temp6-extended-through-cast.cpp
-struct Noisy { int n; ~Noisy() {} };
+#include <print>
+struct Noisy { int n = 3; ~Noisy() { std::println("~{}", n); } };
+struct Derived : Noisy {};
 int main() {
     const Noisy& r = static_cast<const Noisy&>(Noisy{1});
+    Noisy&& c = const_cast<Noisy&&>(Noisy{2});
+    Noisy&& b = static_cast<Noisy&&>(Derived{});
+    std::println("use {} {} {}", r.n, c.n, b.n);
 }
 
 //--- temp6-reference-parameter-until-end-of-call.cpp

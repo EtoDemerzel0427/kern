@@ -3194,9 +3194,9 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     // Kept static after an error, so that what follows is not reported
     // as if it were not.
     F->setStatic();
-    if (F->isOperator() && F->getOperatorSpelling() != "()")
-      error(StaticLoc, "a static operator function other than "
-                       "'operator()' is not implemented yet");
+    if (F->isOperator() && F->getOperatorSpelling() != "()" &&
+        F->getOperatorSpelling() != "[]")
+      error(StaticLoc, "only 'operator()' and 'operator[]' can be static");
     else if (F->isConst() ||
              F->getRefQualifier() != FunctionDecl::RefQualifier::None)
       error(StaticLoc, "a static member function has no object, so it "

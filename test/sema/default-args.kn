@@ -55,16 +55,16 @@ int32_t main() {
   return 0;
 }
 
-// C++23: operator[] can have default arguments; "o[i]" has one index.
+// C++23: operator[] can have default arguments and any number of indices.
 struct Sub {
   int32_t operator[](int32_t i, int32_t j = 0) const { return i + j; }
 };
 struct SubTwo {
   int32_t operator[](int32_t i, int32_t j) const { return i + j; }
-  // CHECK-DAG: :[[@LINE-1]]:11: error: 'operator[]' takes one index: 'o[i]'; the parameters after it need default arguments (C++23's 'o[i, j]' is not part of Kern)
 };
 struct SubDefaultIndex {
   int32_t operator[](int32_t i = 0, int32_t j = 0) const { return i + j; }
-  // CHECK-DAG: :[[@LINE-1]]:11: error: 'operator[]' takes one index: 'o[i]'; the parameters after it need default arguments (C++23's 'o[i, j]' is not part of Kern)
 };
-int32_t useSub(const Sub& s) { return s[1]; }
+int32_t useSub(const Sub& s) { return s[1] + s[1, 2]; }
+int32_t useSubTwo(const SubTwo& s) { return s[1, 2]; }
+int32_t useSubDefault(const SubDefaultIndex& s) { return s[] + s[1]; }

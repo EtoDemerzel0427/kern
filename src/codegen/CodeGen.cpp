@@ -1417,16 +1417,11 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   case Op::CompleteObject: {
     // The word before the first function of the table says how far the
     // object starts before the pointer to the table, at offset 0.
-    llvm::Value *IsNull = B.CreateICmpEQ(
-        A, llvm::ConstantPointerNull::get(B.getPtrTy()));
     llvm::Value *Table = B.CreateLoad(B.getPtrTy(), A, "vtable");
     llvm::Value *Top = B.CreateLoad(
         B.getInt64Ty(), B.CreateConstInBoundsGEP1_64(B.getInt64Ty(), Table, -1),
         "offset.to.top");
-    // The object at A is inside the whole one, so A + Top is in bounds
-    // when A is not null.
-    llvm::Value *Whole = B.CreatePtrAdd(A, Top, "complete");
-    return B.CreateSelect(IsNull, A, Whole);
+    return B.CreatePtrAdd(A, Top, "complete");
   }
   case Op::Outer: {
     // The base is inside the object, so the object starts before it.

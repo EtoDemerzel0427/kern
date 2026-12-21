@@ -23,7 +23,7 @@ struct S {
   static int32_t c() const;
   // CHECK-DAG: :[[@LINE-1]]:3: error: a static member function has no object, so it cannot be 'const', '&' or '&&'
   static bool operator==(const S&, const S&);
-  // CHECK-DAG: :[[@LINE-1]]:3: error: a static operator function other than 'operator()' is not implemented yet
+  // CHECK-DAG: :[[@LINE-1]]:3: error: only 'operator()' and 'operator[]' can be static
   static int32_t twice(int32_t v) { return 2 * v; }
   int32_t twice(int32_t v) const { return v; }
   // CHECK-DAG: :[[@LINE-1]]:11: error: 'twice' with these parameters is declared both static and not static; a call on an object could not choose between them
