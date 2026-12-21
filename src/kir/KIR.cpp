@@ -79,6 +79,7 @@ const char *kir::getName(Op O) {
   case Op::IsWithinLifetime: return "within_lifetime";
   case Op::Begin:       return "begin";
   case Op::Finish:      return "finish";
+  case Op::Alive:       return "alive";
   case Op::Activate:    return "activate";
   case Op::SetVPtr:     return "setvptr";
   case Op::Jump:        return "jump";
@@ -315,7 +316,8 @@ void Builder::atExit(const StaticLocalRef &S) {
 Value Builder::slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry,
                    bool Temporary) {
   uint8_t Flags = (ZeroOnEntry ? SlotZeroed : 0) |
-                  (Temporary ? SlotTemporary : 0);
+                  (Temporary ? SlotTemporary : 0) |
+                  (T && T.isConst() && !Temporary ? SlotConst : 0);
   return append({Op::Slot, Flags, internType(T), internString(Name), 0, 0});
 }
 
@@ -335,8 +337,10 @@ void Builder::copy(Value Dest, Value Src, QualType T) {
   append({Op::Copy, 0, internType(T), Dest.Id, Src.Id, 0});
 }
 
-Value Builder::field(Value Object, QualType Class, unsigned Index) {
-  return append({Op::Field, 0, internType(Class), Object.Id, Index, 0});
+Value Builder::field(Value Object, QualType Class, unsigned Index,
+                     bool KeepsNull) {
+  return append({Op::Field, uint8_t(KeepsNull ? BaseKeepsNull : 0),
+                 internType(Class), Object.Id, Index, 0});
 }
 
 Value Builder::decay(Value Array, QualType ArrayTy) {
@@ -351,8 +355,10 @@ Value Builder::completeObject(Value Object, QualType Class) {
   return append({Op::CompleteObject, 0, internType(Class), Object.Id, 0, 0});
 }
 
-Value Builder::outer(Value Base, QualType Class, unsigned Index) {
-  return append({Op::Outer, 0, internType(Class), Base.Id, Index, 0});
+Value Builder::outer(Value Base, QualType Class, unsigned Index,
+                     bool KeepsNull) {
+  return append({Op::Outer, uint8_t(KeepsNull ? BaseKeepsNull : 0),
+                 internType(Class), Base.Id, Index, 0});
 }
 
 Value Builder::offset(Value Addr, Value Count, QualType Elem) {
@@ -479,6 +485,11 @@ void Builder::finish(Value Addr, QualType T) {
   append({Op::Finish, 0, internType(T), Addr.Id, 0, 0});
 }
 
+void Builder::alive(Value Addr, QualType T, bool OrNotMade) {
+  append({Op::Alive, uint8_t(OrNotMade ? AliveOrNotMade : 0), internType(T),
+          Addr.Id, 0, 0});
+}
+
 void Builder::activate(Value Union, QualType T, unsigned Index) {
   append({Op::Activate, 0, internType(T), Union.Id, Index, 0});
 }
@@ -572,6 +583,7 @@ void Function::print(llvm::raw_ostream &OS) const {
                       I.Opcode != Op::BitCast &&
                       I.Opcode != Op::Deallocate && I.Opcode != Op::End &&
                       I.Opcode != Op::Begin && I.Opcode != Op::Finish &&
+                      I.Opcode != Op::Alive &&
                       I.Opcode != Op::Activate &&
                       I.Opcode != Op::SetVPtr &&
                       I.Opcode != Op::SetVPtrVTT &&
@@ -650,9 +662,16 @@ void Function::print(llvm::raw_ostream &OS) const {
           OS << " temporary";
         if (I.Flags & SlotZeroed)
           OS << " zeroed";
+        if (I.Flags & SlotConst)
+          OS << " const";
         break;
       case Op::Load:
       case Op::Zero:
+      case Op::Alive:
+        OS << ' ' << TypeName(I.Ty) << " %" << I.A;
+        if (I.Flags & AliveOrNotMade)
+          OS << " ornotmade";
+        break;
       case Op::Begin:
       case Op::Finish:
       case Op::Neg:
@@ -696,6 +715,9 @@ void Function::print(llvm::raw_ostream &OS) const {
           OS << "base." << Member->getIndex();
         else
           OS << Member->getName();
+        if ((I.Opcode == Op::Field || I.Opcode == Op::Outer) &&
+            (I.Flags & BaseKeepsNull))
+          OS << " keepsnull";
         break;
       }
       case Op::Convert:

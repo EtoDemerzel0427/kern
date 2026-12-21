@@ -1,0 +1,38 @@
+// What KIR keeps for the lifetime rules checked while compiling
+// ([basic.life], docs/audit/basic.life.md): "alive" before a static_cast
+// of a pointer to another class, and before one from void* ("ornotmade":
+// storage where no object is made yet is allowed); "const" on the slot of
+// a const variable, in whose storage no new object may be made. The back
+// end makes nothing of either. A base at offset 0 is still a step in KIR
+// ("keepsnull": null stays null, and the address does not change).
+// RUN: %kernc --dump-kir %s | FileCheck %s
+
+struct B { int32_t b = 0; };
+struct D : B { int32_t d = 0; };
+
+B* up(D* p) { return static_cast<B*>(p); }
+// CHECK-LABEL: func _K2up.p1D {
+// CHECK: alive D [[P:%.*]]
+// CHECK-NEXT: [[U:%.*]] = field D [[P]], base keepsnull
+// CHECK-NEXT: return [[U]]
+
+B* implicitly(D* p) { return p; }
+// CHECK-LABEL: func _K10implicitly.p1D {
+// CHECK-NOT: alive
+// CHECK: field D {{%.*}}, base keepsnull
+
+D* down(B* p) { return static_cast<D*>(p); }
+// CHECK-LABEL: func _K4down.p1B {
+// CHECK: alive B [[Q:%.*]]
+// CHECK-NEXT: outer D [[Q]], base keepsnull
+
+int32_t* from_void(void* p) { return static_cast<int32_t*>(p); }
+// CHECK-LABEL: func _K9from_void.pv {
+// CHECK: alive int32_t {{%.*}} ornotmade
+
+int32_t read() {
+    const B b;
+    return b.b;
+}
+// CHECK-LABEL: func _K4read {
+// CHECK: slot B 'b' const

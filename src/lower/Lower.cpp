@@ -2526,12 +2526,23 @@ Value Lowerer::Impl::emitClassPointerConversion(Value P, const RecordDecl *From,
   bool Up = From->findBasePath(To, Path);
   if (!Up && !To->findBasePath(From, Path))
     return P; // not related: a reinterpret_cast
-  // Through bases at offset 0 only: the same address.
+  // Through bases at offset 0 only: the same address, null or not, so no
+  // test for null. While compiling it is still the base, or the object
+  // around it (Op::Field, Op::Outer with BaseKeepsNull).
   if (llvm::all_of(Path, [](const FieldDecl *F) {
         return !F->isVirtualBase() &&
                getRecordLayout(F->getParent()).FieldOffsets[F->getIndex()] == 0;
-      }))
+      })) {
+    if (Up)
+      for (const FieldDecl *F : Path)
+        P = B.field(P, F->getParent()->getType(), F->getIndex(),
+                    /*KeepsNull=*/true);
+    else
+      for (const FieldDecl *F : llvm::reverse(Path))
+        P = B.outer(P, F->getParent()->getType(), F->getIndex(),
+                    /*KeepsNull=*/true);
     return P;
+  }
   Block Adjust = B.createBlock("cast.notnull");
   Block Done = B.createBlock("cast.end");
   Block Before = B.getInsertBlock();
@@ -2931,7 +2942,28 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
     if (cast<CastExpr>(E)->getCastKind() == CastKind::Reinterpret &&
         typeOf(Operand)->isPointer() && T->isPointer())
       return B.reinterpret(emitRValue(Operand));
-    return emitConversion(emitRValue(Operand), typeOf(Operand), T);
+    // A static_cast of a pointer to an object outside its lifetime to
+    // another class is undefined (C++ [basic.life]/6.4); an implicit
+    // conversion to a base that is not virtual is not.
+    QualType From = typeOf(Operand);
+    if (cast<CastExpr>(E)->getCastKind() == CastKind::Static &&
+        From->isPointer() && T->isPointer() &&
+        From->getPointee()->isRecord() && T->getPointee()->isRecord() &&
+        From->getPointee()->getRecordDecl() !=
+            T->getPointee()->getRecordDecl()) {
+      Value P = emitRValue(Operand);
+      B.alive(P, From->getPointee().withoutConst());
+      return emitConversion(P, From, T);
+    }
+    // From void*, to an object that has ended.
+    if (cast<CastExpr>(E)->getCastKind() == CastKind::Static &&
+        From->isPointer() && From->getPointee()->isVoid() && T->isPointer() &&
+        !T->getPointee()->isVoid() && !T->getPointee()->isFunction()) {
+      Value P = emitRValue(Operand);
+      B.alive(P, T->getPointee().withoutConst(), /*OrNotMade=*/true);
+      return emitConversion(P, From, T);
+    }
+    return emitConversion(emitRValue(Operand), From, T);
   }
   }
   llvm_unreachable("unknown expression kind");

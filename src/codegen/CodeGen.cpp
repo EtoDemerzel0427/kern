@@ -1394,6 +1394,9 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return nullptr;
   }
   case Op::Field: {
+    // A base at offset 0, null or not: the same address.
+    if (I.Flags & kir::BaseKeepsNull)
+      return A;
     const RecordDecl *R = T->getRecordDecl();
     if (R->isUnion()) // every member is at the start
       return A;
@@ -1663,6 +1666,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   }
   case Op::Begin:
   case Op::Activate:
+  case Op::Alive:
     return nullptr;
   case Op::Finish: {
     // Nothing to do; with -fpoison-ended-objects, garbage, so that a read

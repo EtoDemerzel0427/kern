@@ -1,0 +1,523 @@
+// Audit of [basic.life] (N4950 6.7.3), docs/audit/basic.life.md. The
+// undefined cases are run while compiling, where a constant expression
+// cannot have undefined behavior ([expr.const]/5.8): Kern and C++ have to
+// reject them alike. test/audit/Inputs/basic-life.cpp has the same programs
+// in C++, with std::allocator for std::allocate; utils/audit.py --cxx checks
+// that clang does the same.
+// RUN: %audit %s
+
+//--- p1-allocated-no-object.kn
+// [basic.life]/1.1-1.2: storage alone holds no object; reading it is an error
+// while compiling (no implicit objects there, [intro.object]).
+constexpr int32_t f() {
+    int32_t* p = std::allocate<int32_t>(1);
+    int32_t v = *p;
+    std::deallocate(p, 1);
+    return v;
+}
+static_assert(f() == 0); // expect-error: f
+
+//--- p1-construct-begins.kn
+// [basic.life]/1.2: the lifetime begins once the initialization is done.
+import std;
+struct T { int32_t v; constexpr T(int32_t x) : v(x) {} };
+constexpr int32_t f() {
+    T* p = std::allocate<T>(1);
+    std::construct_at(p, 7);
+    int32_t v = p->v;
+    std::destroy_at(p);
+    std::deallocate(p, 1);
+    return v;
+}
+static_assert(f() == 7);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 7
+
+//--- p1-own-initializer.kn
+// [basic.life]/1.2: a variable read in its own initializer.
+constexpr int32_t f() {
+    int32_t x = x + 1; // expect-error: x
+    return x;
+}
+int32_t main() { return 0; }
+
+//--- p1.3-scalar-destroyed.kn
+// [basic.life]/1.3: an int ends when it is destroyed (std::destroy_at).
+constexpr int32_t f() {
+    int32_t i = 1;
+    std::destroy_at(&i);
+    return i;
+}
+static_assert(f() == 1); // expect-error: f
+
+//--- p1.4-destroyed.kn
+// [basic.life]/1.4: an object of a class ends when its destructor is called.
+struct T { int32_t v; constexpr T(int32_t x) : v(x) {} constexpr ~T() {} };
+constexpr int32_t f() {
+    T* p = std::allocate<T>(1);
+    std::construct_at(p, 7);
+    std::destroy_at(p);
+    int32_t v = p->v;
+    std::deallocate(p, 1);
+    return v;
+}
+static_assert(f() == 7); // expect-error: f
+
+//--- p1.4-in-destructor.kn
+// [basic.life]/1.4, [class.cdtor]: its destructor still uses its members.
+import std;
+struct T {
+    int32_t v;
+    int32_t* out;
+    constexpr T(int32_t x, int32_t* o) : v(x), out(o) {}
+    constexpr ~T() { *out = v * 2; }
+};
+constexpr int32_t f() {
+    int32_t r = 0;
+    { T t{4, &r}; }
+    return r;
+}
+static_assert(f() == 8);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 8
+
+//--- p1.5-released.kn
+// [basic.life]/1.5: it ends when its storage is released.
+constexpr int32_t f() {
+    int32_t* p = std::allocate<int32_t>(1);
+    std::construct_at(p, 3);
+    std::deallocate(p, 1);
+    return *p;
+}
+static_assert(f() == 3); // expect-error: f
+
+//--- p1-union-member.kn
+// [basic.life]/1: a member of a union lives only while it is the one the
+// union holds; std::construct_at switches it.
+union U { int32_t a; int32_t b; };
+constexpr int32_t f() {
+    U u{1};
+    std::construct_at(&u.b, 2);
+    return u.a;
+}
+static_assert(f() == 1); // expect-error: f
+
+//--- p1-union-member-ok.kn
+// [basic.life]/1, [class.union]: the member made by std::construct_at.
+import std;
+union U { int32_t a; int32_t b; };
+constexpr int32_t f() {
+    U u{1};
+    std::construct_at(&u.b, 2);
+    return u.b;
+}
+static_assert(f() == 2);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 2
+
+//--- p2-reference-to-ended.kn
+// [basic.life]/2, /7.1: a reference to an object whose lifetime ended.
+struct T { int32_t v; constexpr T(int32_t x) : v(x) {} constexpr ~T() {} };
+constexpr int32_t f() {
+    T* p = std::allocate<T>(1);
+    std::construct_at(p, 7);
+    const int32_t& r = p->v;
+    std::destroy_at(p);
+    int32_t v = r;
+    std::deallocate(p, 1);
+    return v;
+}
+static_assert(f() == 7); // expect-error: f
+
+//--- p5-reuse-without-destructor.kn
+// [basic.life]/5: reusing the storage ends the object without its destructor.
+import std;
+struct T {
+    int32_t v;
+    int32_t* count;
+    constexpr T(int32_t x, int32_t* c) : v(x), count(c) {}
+    constexpr ~T() { ++*count; }
+};
+constexpr int32_t f() {
+    int32_t count = 0;
+    T* p = std::allocate<T>(1);
+    std::construct_at(p, 1, &count);
+    std::construct_at(p, 2, &count);
+    int32_t v = p->v;
+    std::destroy_at(p);
+    std::deallocate(p, 1);
+    return v * 10 + count;
+}
+static_assert(f() == 21);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 21
+
+//--- p5-release-without-destructor.kn
+// [basic.life]/5: so does releasing it.
+import std;
+struct T {
+    int32_t v;
+    constexpr T(int32_t x) : v(x) {}
+    constexpr ~T() {}
+};
+constexpr int32_t f() {
+    T* p = std::allocate<T>(1);
+    std::construct_at(p, 5);
+    int32_t v = p->v;
+    std::deallocate(p, 1);
+    return v;
+}
+static_assert(f() == 5);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 5
+
+//--- p6-void-pointer-ok.kn
+// [basic.life]/6: a pointer to an ended object can be used as a void*.
+import std;
+struct T { int32_t v; constexpr T(int32_t x) : v(x) {} constexpr ~T() {} };
+constexpr bool f() {
+    T* p = std::allocate<T>(1);
+    std::construct_at(p, 7);
+    std::destroy_at(p);
+    void* q = p;
+    void* r = static_cast<void*>(p);
+    bool same = q == r;
+    std::deallocate(p, 1);
+    return same;
+}
+static_assert(f());
+int32_t main() { std::println("{}", f()); return 0; }
+//> true
+
+//--- p6.2-member-call.kn
+// [basic.life]/6.2: not to call a member function.
+struct T {
+    int32_t v;
+    constexpr T(int32_t x) : v(x) {}
+    constexpr ~T() {}
+    constexpr int32_t get() const { return 1; }
+};
+constexpr int32_t f() {
+    T* p = std::allocate<T>(1);
+    std::construct_at(p, 7);
+    std::destroy_at(p);
+    int32_t v = p->get();
+    std::deallocate(p, 1);
+    return v;
+}
+static_assert(f() == 1); // expect-error: f
+
+//--- p6.2-member-write.kn
+// [basic.life]/6.2: nor to write a member.
+struct T { int32_t v; constexpr T(int32_t x) : v(x) {} constexpr ~T() {} };
+constexpr int32_t f() {
+    T* p = std::allocate<T>(1);
+    std::construct_at(p, 7);
+    std::destroy_at(p);
+    p->v = 3;
+    std::deallocate(p, 1);
+    return 0;
+}
+static_assert(f() == 0); // expect-error: f
+
+//--- p6.4-static-cast-derived.kn
+// [basic.life]/6.4: nor in a static_cast to a derived class.
+// clang-differs: clang 23 and gcc 16 accept it; the standard makes it undefined
+// ([basic.life]/6.4), which a constant expression cannot have ([expr.const]/5.8).
+struct B { int32_t b; constexpr B(int32_t x) : b(x) {} constexpr virtual ~B() {} };
+struct D : B { int32_t d; constexpr D(int32_t x) : B(x), d(x) {} };
+constexpr int32_t f() {
+    D* p = std::allocate<D>(1);
+    std::construct_at(p, 7);
+    B* b = p;
+    std::destroy_at(p);
+    D* back = static_cast<D*>(b);
+    std::deallocate(p, 1);
+    return back == p ? 1 : 0;
+}
+static_assert(f() == 1); // expect-error: f
+
+//--- p6.4-static-cast-base.kn
+// [basic.life]/6.4: nor to a base.
+// clang-differs: clang 23 and gcc 16 accept it; the standard makes it undefined
+// ([basic.life]/6.4), which a constant expression cannot have ([expr.const]/5.8).
+struct B { int32_t b; constexpr B(int32_t x) : b(x) {} constexpr virtual ~B() {} };
+struct C { int32_t c = 0; };
+struct D : C, B { constexpr D(int32_t x) : B(x) {} };
+constexpr int32_t f() {
+    D* p = std::allocate<D>(1);
+    std::construct_at(p, 7);
+    std::destroy_at(p);
+    B* b = static_cast<B*>(p);
+    std::deallocate(p, 1);
+    return b != nullptr ? 1 : 0;
+}
+static_assert(f() == 1); // expect-error: f
+
+//--- p6.5-dynamic-cast.kn
+// [basic.life]/6.5: nor a dynamic_cast (Kern has only dynamic_cast<void*>).
+struct B { int32_t b; constexpr B(int32_t x) : b(x) {} constexpr virtual ~B() {} };
+struct D : B { constexpr D(int32_t x) : B(x) {} };
+constexpr int32_t f() {
+    D* p = std::allocate<D>(1);
+    std::construct_at(p, 7);
+    B* b = p;
+    std::destroy_at(p);
+    void* d = dynamic_cast<void*>(b);
+    std::deallocate(p, 1);
+    return d != nullptr ? 1 : 0;
+}
+static_assert(f() == 1); // expect-error: f
+
+//--- p6.3-virtual-base.kn
+// [basic.life]/6.3: nor an implicit conversion to a virtual base.
+// kern-only: a virtual base while compiling is C++26 (P3533); clang 23 has none.
+struct V { int32_t v = 1; constexpr virtual ~V() {} };
+struct D : virtual V { constexpr D() {} };
+constexpr int32_t f() {
+    D* p = std::allocate<D>(1);
+    std::construct_at(p);
+    std::destroy_at(p);
+    V* v = p;
+    std::deallocate(p, 1);
+    return v != nullptr ? 1 : 0;
+}
+static_assert(f() == 1); // expect-error: f
+
+//--- p7.1-reference-access.kn
+// [basic.life]/7.1: a glvalue of an ended object cannot be used to access it.
+struct T { int32_t v; constexpr T(int32_t x) : v(x) {} constexpr ~T() {} };
+constexpr int32_t f() {
+    T* p = std::allocate<T>(1);
+    std::construct_at(p, 7);
+    T& r = *p;
+    std::destroy_at(p);
+    int32_t v = r.v;
+    std::deallocate(p, 1);
+    return v;
+}
+static_assert(f() == 7); // expect-error: f
+
+//--- p7-reference-address-ok.kn
+// [basic.life]/7: its address can be taken.
+import std;
+struct T { int32_t v; constexpr T(int32_t x) : v(x) {} constexpr ~T() {} };
+constexpr bool f() {
+    T* p = std::allocate<T>(1);
+    std::construct_at(p, 7);
+    T& r = *p;
+    std::destroy_at(p);
+    bool same = &r == p;
+    std::deallocate(p, 1);
+    return same;
+}
+static_assert(f());
+int32_t main() { std::println("{}", f()); return 0; }
+//> true
+
+//--- p8-example.kn
+// [basic.life]/8, example 2: an object replaced by one of the same type is
+// what the old name and pointers refer to.
+import std;
+struct C {
+    int32_t i;
+    constexpr C(int32_t x) : i(x) {}
+    constexpr C(const C& o) : i(o.i + 100) {}
+    constexpr int32_t f() const { return i; }
+    constexpr C& operator=(const C& other) {
+        if (this != &other) {
+            std::destroy_at(this);
+            std::construct_at(this, other);
+            f();
+        }
+        return *this;
+    }
+};
+constexpr int32_t g() {
+    C c1{1};
+    C c2{2};
+    c1 = c2;
+    return c1.f();
+}
+static_assert(g() == 102);
+int32_t main() {
+    C c1{1};
+    C c2{2};
+    c1 = c2;
+    std::println("{} {}", c1.f(), g());
+    return 0;
+}
+//> 102 102
+
+//--- p8-pointer-to-new.kn
+// [basic.life]/8: a pointer to the old object refers to the new one.
+import std;
+struct T { int32_t v; constexpr T(int32_t x) : v(x) {} constexpr ~T() {} };
+constexpr int32_t f() {
+    T t{1};
+    T* old = &t;
+    std::destroy_at(&t);
+    std::construct_at(&t, 2);
+    return old->v * 10 + t.v;
+}
+static_assert(f() == 22);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 22
+
+//--- p8-member-replaced.kn
+// [basic.life]/8.5: so does a member, of the same object around it.
+import std;
+struct In { int32_t v; constexpr In(int32_t x) : v(x) {} constexpr ~In() {} };
+struct Out { In a; In b; };
+constexpr int32_t f() {
+    Out o{In{1}, In{2}};
+    std::destroy_at(&o.a);
+    std::construct_at(&o.a, 5);
+    return o.a.v * 10 + o.b.v;
+}
+static_assert(f() == 52);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 52
+
+//--- p9-not-restored.kn
+// [basic.life]/9, example 3: a variable whose object ended and was not
+// replaced is destroyed at the end of its scope.
+struct B { int32_t v = 1; constexpr ~B() {} };
+constexpr int32_t f() {
+    B b;
+    std::destroy_at(&b);
+    return 0;
+}
+static_assert(f() == 0); // expect-error: f
+
+//--- p9-restored.kn
+// [basic.life]/9: replaced, it is fine.
+import std;
+struct B { int32_t v = 1; constexpr ~B() {} };
+constexpr int32_t f() {
+    B b;
+    std::destroy_at(&b);
+    std::construct_at(&b);
+    return b.v;
+}
+static_assert(f() == 1);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 1
+
+//--- p10-const-object.kn
+// [basic.life]/10, example 4: no new object in the storage of a const
+// variable.
+struct B { int32_t v = 1; constexpr ~B() {} };
+constexpr int32_t f() {
+    const B b;
+    std::destroy_at(const_cast<B*>(&b));
+    std::construct_at(const_cast<B*>(&b));
+    return b.v;
+}
+static_assert(f() == 1); // expect-error: f
+//--- p10-destroy-const.kn
+// [basic.life]/10: std::destroy_at of a const object.
+// differs: spec §11 — std::destroy_at takes no pointer to a const object.
+struct B { int32_t v = 1; constexpr ~B() {} };
+constexpr int32_t f() {
+    B* p = std::allocate<B>(1);
+    std::construct_at(p);
+    const B* c = p;
+    std::destroy_at(c); // expect-error: const
+    std::deallocate(p, 1);
+    return 0;
+}
+int32_t main() { return f(); }
+
+//--- p6-implicit-base-ok.kn
+// [basic.life]/6.3: an implicit conversion to a base that is not virtual is
+// allowed.
+import std;
+struct B { int32_t b; constexpr B(int32_t x) : b(x) {} constexpr virtual ~B() {} };
+struct C { int32_t c = 0; };
+struct D : C, B { constexpr D(int32_t x) : B(x) {} };
+constexpr bool f() {
+    D* p = std::allocate<D>(1);
+    std::construct_at(p, 7);
+    std::destroy_at(p);
+    B* b = p;
+    bool ok = b != nullptr;
+    std::deallocate(p, 1);
+    return ok;
+}
+static_assert(f());
+int32_t main() { std::println("{}", f()); return 0; }
+//> true
+
+//--- p6-static-cast-during-construction.kn
+// [basic.life]/6, [class.cdtor]/3: during construction, a static_cast of
+// this is allowed.
+import std;
+struct B {
+    int32_t b;
+    constexpr B(int32_t x);
+};
+struct D : B {
+    int32_t d = 5;
+    constexpr D() : B(1) {}
+};
+constexpr B::B(int32_t x) : b(x) { D* self = static_cast<D*>(this); b = self == nullptr ? 0 : x; }
+constexpr int32_t f() { D d; return d.b * 10 + d.d; }
+static_assert(f() == 15);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 15
+
+//--- p6.4-static-cast-from-void.kn
+// [basic.life]/6.4: a static_cast from void* to an object whose lifetime
+// has ended. (clang 23 rejects every cast from void* before C++26, [expr.const]/5.14.)
+struct T { int32_t v; constexpr T(int32_t x) : v(x) {} constexpr ~T() {} };
+constexpr int32_t f() {
+    T* p = std::allocate<T>(1);
+    std::construct_at(p, 7);
+    void* q = p;
+    std::destroy_at(p);
+    T* back = static_cast<T*>(q);
+    std::deallocate(p, 1);
+    return back == p ? 1 : 0;
+}
+static_assert(f() == 1); // expect-error: f
+
+//--- p6.4-static-cast-from-void-not-made.kn
+// kern-only: a cast from void* to storage where no object has been made
+// yet, as memory from an allocator is used: allowed, as clang and gcc
+// allow it in C++26 (P2738); clang 23 rejects every cast from void* in C++23.
+import std;
+struct T { int32_t v; constexpr T(int32_t x) : v(x) {} };
+constexpr int32_t f() {
+    T* p = std::allocate<T>(1);
+    void* raw = p;
+    T* q = static_cast<T*>(raw);
+    std::construct_at(q, 4);
+    int32_t v = q->v;
+    std::destroy_at(q);
+    std::deallocate(p, 1);
+    return v;
+}
+static_assert(f() == 4);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 4
+
+//--- p8.4-base-replaced.kn
+// [basic.life]/8.4: a base is potentially overlapping, so a new object made
+// in it is not transparently replaceable, and "o.b" is undefined in C++
+// (std::launder does not help either). clang 23 and gcc 16 give the new
+// value; Kern defines it so (spec §11: no std::launder, every replacement
+// is seen through the old names).
+import std;
+struct B { int32_t b; constexpr B(int32_t x) : b(x) {} };
+struct D : B { int32_t d; constexpr D() : B(1), d(2) {} };
+constexpr int32_t f() {
+    D o;
+    B* base = &o;
+    std::destroy_at(base);
+    std::construct_at(base, 5);
+    return o.b * 10 + o.d;
+}
+static_assert(f() == 52);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 52

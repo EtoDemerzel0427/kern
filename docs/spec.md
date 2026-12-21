@@ -2384,6 +2384,9 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - `std::swap(a, b)` 和 `std::exchange(obj, value)` 在 `lib/std/utility.kn`。`std::shared_ptr` 要等有了原子操作。
 - 对象生命周期的规则和 C++ 一样：`construct_at` 开始生命周期，`destroy_at` 结束生命周期。在未构造的内存上读取对象是 UB。
 - 编译期执行（§10）时这些规则都会检查，和 clang 一样：`allocate` 得到的内存里没有对象，`construct_at` 之前读写都报错，`int32_t` 也一样（`*p = 3;`）。C++20 在运行时让 `malloc` 来的内存自动有 `int` 这类对象（P0593），常量求值不适用，clang 也报错。`destroy_at` 之后读写、调用成员函数、再次析构都报错，作用域结束时析构一个已经 `destroy_at` 过的变量也是；存储还在，可以再 `construct_at`。对有虚函数的类，`destroy_at` 结束的是整个对象（析构函数是虚的）。没释放的内存报错并指出分配的位置（`test/sema/constexpr-allocate.kn`、`test/codegen/run-constexpr-allocate.kn`）。`deallocate(p, n)` 的 `n` 和分配时不同也报错：C++ 要求 `n` 等于 `allocate` 时给的数（[allocator.members]），库函数的前提不满足时常量求值可以报也可以不报（[expr.const]/5），clang 和 gcc 不报，Kern 报。运行时不检查，和 C++ 一样。
+- 生命期之外的指针和引用（[basic.life]/6、/7），编译期也都报错：经由它读写成员、调用成员函数（上一条），对它做 `dynamic_cast<void*>`，用 `static_cast` 把它转成别的类的指针（基类或派生类），从指向已结束对象的 `void*` 用 `static_cast` 转成 `T*`。后两条 clang 和 gcc 都不报，标准里是未定义行为，Kern 按标准报错。可以做的和 C++ 一样：当作 `void*` 用、取地址、隐式转成不是虚基类的基类指针。从 `void*` 转到还没有对象的存储可以，分配器就是这样用内存的，clang 和 gcc 在 C++26 里也接受。
+- 在 const 变量的存储里 `construct_at` 一个新对象，编译期报错（[basic.life]/10）：程序可能一直用着它原来的值。`destroy_at` 本身就不接受指向 const 对象的指针（`const T*`），要写 `const_cast`；C++ 接受，Kern 不接受，因为析构之后能做的只有在原处再构造，而这正是 /10 禁止的。
+- **没有 `std::launder`，也不需要。** `construct_at` 在一个对象原来的存储里创建同类型的新对象之后，原来的名字、指针、引用都指向新对象，包括 C++ 里不行的情况：换掉的是基类部分或 `[[no_unique_address]]` 成员（[basic.life]/8.4），C++ 里这会结束外层对象的生命期，原来的名字不再能用，`std::launder` 也只能给出新的那部分。后端不对对象做"不会变"的假设（不用 LLVM 的 `invariant.group`、`invariant.load`），所以运行时也成立。const 的变量本身除外（上一条）。clang 和 gcc 在常量求值里对基类部分也给出新值（`test/audit/basic-life.kn` 的 p8.4）。
 - **严格别名规则**，和 C++ 的一样：一块内存里放的是什么类型的对象，就只能按那个类型读写，否则是 UB。例外有三条：
   - `char`、`int8_t`、`uint8_t` 可以读写任何对象的字节。
   - 同样大小的有符号和无符号整数可以互相读写，比如通过 `uint32_t*` 读一个 `int32_t`。
@@ -2513,6 +2516,7 @@ if.then.5:
   - 编译期的解释器按这条规则查出悬空的地址（§10）。
   - `-O1` 及以上，后端把 `slot` 和 `end` 变成 LLVM 的 `llvm.lifetime.start`/`end`（`zeroed` 的不加），生命期不重叠的对象可以共用栈空间，和 clang 一样（`test/codegen/ir-lifetime-markers.kn`）。LLVM 对这两个标记的要求正是上面的规则：对象结束后真的去读写它才是未定义行为。所以 Lower 如果在 `end` 之后还用了这块存储，`-O0` 下看不出来，优化后却可能生成错误的代码。
   - 查这种错误靠运行：隐藏的调试选项 `-fpoison-ended-objects` 让 `end` 把存储填成 0xAA（并且不生成 `lifetime` 标记），结束后还在读的地方输出就会变。`lit` 的 `--param kernc_flags="..."` 给每个测试的 `kernc` 加上参数，可以用 `-O2`、`-fpoison-ended-objects` 把整套测试跑一遍；测试里能运行的程序在 `-O0`/`-O1`/`-O2`/`-O3` 和加上这个选项之后输出都相同。
+  - 只给编译期的解释器看的：`alive` 要求地址处的对象在生命期里（`static_cast` 转换类指针之前，从 `void*` 转换时带 `ornotmade`，见 §11）；`slot` 带 `const` 的是 const 变量，它的存储里不能再创建对象。指针在类和偏移为 0 的基类之间转换时，`field`、`outer` 带 `keepsnull`：程序里地址不变、不判断空指针，解释器里仍然是走进基类、走出到外层对象，空指针保持为空。后端对这三样都不生成代码（`test/kir/lifetime-checks.kn`）。
 
 - **调用约定只写一处。** 函数被调用时拿到的值的顺序（类类型结果的地址、`this`、基类版本的 VTT、参数）由 `kir::Convention` 给出，Lower、解释器、校验器、后端都从这里取，不各算各的。`call` 的标记有名字（`CallVirtual`、`CallBaseVariant`）。常量表达式里用到外层函数的局部 `constexpr` 变量是单独一条指令 `localconst`，只能出现在常量表达式里（校验器检查），`global` 只指程序的全局变量（带 `temporary` 标记时是常量引用绑定的临时对象）。类类型的局部常量是 `constobject`：一个只读对象的地址，值在函数附带的常量表里。
 

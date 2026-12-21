@@ -690,6 +690,7 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     return;
   case Op::Begin:
   case Op::Finish:
+  case Op::Alive:
     NeedsObjectType();
     Use(I.A, ValueKind::Address);
     return;

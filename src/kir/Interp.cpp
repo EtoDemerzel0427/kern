@@ -125,6 +125,10 @@ struct Allocation {
   Cell Root;
   bool Alive = true;
   bool ReadOnly = false;
+  /// A const variable, in whose storage no other object may be created
+  /// (C++ [basic.life]/10). Not ReadOnly: its value is not a constant,
+  /// and it is still written while it is made.
+  bool Const = false;
   /// For messages: what it is ("'x'") and where it was made.
   std::string Name;
   llvm::SMLoc Loc;
@@ -2139,6 +2143,16 @@ bool Interp::begin(const Pointer &At, QualType T) {
   if (C->Ty.withoutConst() != T.withoutConst())
     return fail("creates " + describeType(T) + " in " + describe(At) +
                 ", which is storage for " + describeType(C->Ty));
+  // In the storage of a const variable, a new object is undefined (C++
+  // [basic.life]/10): the program may keep using the value it had. Not
+  // in a const member, which a new object of the class around replaces.
+  const Allocation &A = Allocs[At.Alloc];
+  if (At.Path.empty() && A.Const) {
+    fail("creates an object in the storage of " + A.Name +
+         ", which is const: the program may go on using its old value");
+    noteOrigin(A);
+    return false;
+  }
   // Whatever was there ends without its destructor, as C++ allows.
   *C = makeCell(C->Ty, C->Base);
   return true;
@@ -2508,6 +2522,7 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
       kill(It->second);
     It->second = allocate(Temp ? Allocation::Temporary : Allocation::Local,
                           std::move(C), Name, CurLoc);
+    Allocs[It->second].Const = I.Flags & SlotConst;
     Pointer P;
     P.Alloc = It->second;
     Out = RValue::pointer(P);
@@ -2578,6 +2593,10 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     // to what is done with it (a member of a union is named before it is
     // written to and made active).
     Pointer P = R[I.A].P;
+    if (P.isNull() && (I.Flags & BaseKeepsNull)) {
+      Out = R[I.A];
+      return true;
+    }
     if (P.isNull())
       return fail("uses a member through a null pointer");
     P.Path.push_back(I.B);
@@ -2594,6 +2613,10 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
   }
   case Op::Outer: {
     Pointer P = R[I.A].P;
+    if (P.isNull() && (I.Flags & BaseKeepsNull)) {
+      Out = R[I.A];
+      return true;
+    }
     if (P.Path.empty() && P.Alloc && !P.Fn &&
         Allocs[P.Alloc].isUnknownIdentity()) {
       fail("casts " + Allocs[P.Alloc].Name + " to a class derived from its "
@@ -2619,6 +2642,9 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
       Out = R[I.A];
       return true;
     }
+    // Outside its lifetime it is undefined (C++ [basic.life]/6.5).
+    if (!use(P, "uses dynamic_cast on"))
+      return false;
     if (!outermost(P))
       return false;
     Out = RValue::pointer(P);
@@ -2836,6 +2862,19 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     return begin(R[I.A].P, T);
   case Op::Finish:
     return finish(R[I.A].P, T);
+  case Op::Alive: {
+    const Pointer &P = R[I.A].P;
+    if (P.isNull())
+      return true;
+    if (I.Flags & AliveOrNotMade) {
+      const Cell *C = P.Alloc < Allocs.size() && Allocs[P.Alloc].Alive
+                          ? cellAt(P)
+                          : nullptr;
+      if (C && C->Life != Cell::Ended)
+        return true;
+    }
+    return use(P, "static_casts a pointer to") != nullptr;
+  }
   case Op::Activate: {
     Cell *C = navigate(R[I.A].P, /*Write=*/true, "assigns to a member of");
     if (!C)

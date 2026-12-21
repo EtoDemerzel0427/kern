@@ -120,7 +120,9 @@ enum class Op : uint8_t {
   /// std::initializer_list). One slot per
   /// instruction, however often it is reached. Flags is a set of bits:
   /// SlotZeroed, the storage holds zero when the function starts;
-  /// SlotTemporary, it holds a temporary object rather than a variable.
+  /// SlotTemporary, it holds a temporary object rather than a variable;
+  /// SlotConst, the variable is const, and no other object may take its
+  /// place (C++ [basic.life]/10).
   /// The storage exists for the whole call. The object in it begins each
   /// time control gets here, and ends at an End, or when the function
   /// returns.
@@ -260,6 +262,14 @@ enum class Op : uint8_t {
   /// functions, the object it is a base of ends with it, as a virtual
   /// destructor destroys that one. Using it afterwards is an error.
   Finish,
+  /// Nothing in the program. While compiling, the object of type Ty at
+  /// address A, unless A is null, has to be within its lifetime: a
+  /// static_cast of a pointer to it to another class is undefined
+  /// otherwise (C++ [basic.life]/6.4). With Flags = AliveOrNotMade, only
+  /// an object whose lifetime has ended is an error: a cast from void*
+  /// to storage where none has been made yet is how memory from an
+  /// allocator is used.
+  Alive,
   /// Member B of the union of type Ty at address A becomes the member it
   /// holds, if it is not already, without a value: what "u.m = x" does
   /// before it stores, when m's type has a trivial default constructor
@@ -305,9 +315,15 @@ enum class Op : uint8_t {
 
 inline bool isTerminator(Op O) { return O >= Op::Jump; }
 /// The bits of Inst::Flags of a Slot.
-enum : uint8_t { SlotZeroed = 1, SlotTemporary = 2 };
+enum : uint8_t { SlotZeroed = 1, SlotTemporary = 2, SlotConst = 4 };
 /// Inst::Flags of a Call: which function runs.
 enum : uint8_t { CallDirect = 0, CallVirtual = 1, CallBaseVariant = 2 };
+/// Inst::Flags of an Alive.
+enum : uint8_t { AliveOrNotMade = 1 };
+/// Inst::Flags of a Field or an Outer of a base at offset 0: a pointer
+/// conversion, in which null stays null. In the program the address does
+/// not change; while compiling it is the base (or the object around it).
+enum : uint8_t { BaseKeepsNull = 1 };
 /// Inst::Flags of a Global.
 enum : uint8_t { GlobalTemporary = 1 };
 /// Inst::Flags of a Return.
@@ -568,9 +584,11 @@ public:
   void bitCast(Value Dest, QualType To, Value Src, QualType From);
   /// PopCount, CountLeadingZeros or CountTrailingZeros of V, of type T.
   Value countBits(Op O, Value V, QualType T, QualType Int32);
-  Value field(Value Object, QualType Class, unsigned Index);
+  Value field(Value Object, QualType Class, unsigned Index,
+              bool KeepsNull = false);
   Value decay(Value Array, QualType ArrayTy);
-  Value outer(Value Base, QualType Class, unsigned Index);
+  Value outer(Value Base, QualType Class, unsigned Index,
+              bool KeepsNull = false);
   Value vbase(Value Object, QualType Class, unsigned Index);
   Value vbaseAt(Value Object, QualType Class, unsigned Index);
   Value vtt(QualType Class, unsigned Index);
@@ -599,6 +617,7 @@ public:
   Value isWithinLifetime(Value Addr, QualType Bool);
   void begin(Value Addr, QualType T);
   void finish(Value Addr, QualType T);
+  void alive(Value Addr, QualType T, bool OrNotMade = false);
   void activate(Value Union, QualType T, unsigned Index);
   Value staticBegin(const StaticLocalRef &S);
   void staticDone(const StaticLocalRef &S);

@@ -1,0 +1,56 @@
+// Pointers converted between a class and its bases, while compiling and
+// in the program alike. A base at offset 0 has the address of the object,
+// and the conversion makes no code; while compiling it was once left as
+// the object itself, so reading a member through it was "a bug in the
+// compiler". Null stays null both ways.
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+
+import std;
+
+struct B { int32_t b; constexpr B(int32_t x) : b(x) {} };
+struct C { int32_t c = 7; };
+struct D : B { int32_t d; constexpr D() : B(1), d(2) {} };
+struct E : C, B { constexpr E() : B(3) {} };
+struct V { int32_t v = 4; constexpr virtual ~V() {} };
+struct W : V { int32_t w = 5; };
+
+constexpr int32_t first_base() {
+    D o;
+    B* up = &o;
+    D* down = static_cast<D*>(up);
+    return up->b * 10 + down->d;
+}
+constexpr int32_t second_base() {
+    E o;
+    B* up = &o;
+    E* down = static_cast<E*>(up);
+    return up->b * 10 + down->c;
+}
+constexpr bool nulls() {
+    D* d = nullptr;
+    B* up = d;
+    D* down = static_cast<D*>(up);
+    E* e = nullptr;
+    B* up2 = e;
+    return up == nullptr && down == nullptr && up2 == nullptr;
+}
+constexpr int32_t with_table() {
+    W o;
+    V* up = &o;
+    return up->v * 10 + static_cast<W*>(up)->w;
+}
+static_assert(first_base() == 12);
+static_assert(second_base() == 37);
+static_assert(nulls());
+static_assert(with_table() == 45);
+
+int32_t main(int32_t argc, char**) {
+    // Called here, the functions run in the program.
+    D local;
+    D* d = argc > 5 ? &local : nullptr;
+    B* up = d;
+    std::println("{} {} {} {} {}", first_base(), second_base(), nulls(),
+                 with_table(), up == nullptr);
+    // CHECK: 12 37 true 45 true
+    return 0;
+}
