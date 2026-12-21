@@ -1,0 +1,1 @@
+export int32_t area() { return ::helper(); }

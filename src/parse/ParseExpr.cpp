@@ -842,6 +842,64 @@ Expr *Parser::parseBuiltinCall(llvm::SMLoc Start) {
                                      rangeFrom(Start));
 }
 
+/// "geom::area(s)", "geom::Point{1, 2}", "::f()": a name with the module it
+/// is in. Q is what peekQualifiedName read at the cursor.
+Expr *Parser::parseQualifiedPrimary(const QualifiedName &Q, llvm::SMLoc Start) {
+  // Without the module nothing says whether the name is a type or a
+  // template, and so what the tokens after it mean.
+  if (!Q.ModuleKnown && Q.Qualifier == "::") {
+    // Only the root module is in the global namespace, and no module can
+    // import it.
+    errorAtCur("a name starting with '::' is one of the root module's, and "
+               "only the root module can use them");
+    return nullptr;
+  }
+  if (!Q.ModuleKnown) {
+    std::string Dotted = Q.Qualifier;
+    for (size_t At; (At = Dotted.find("::")) != std::string::npos;)
+      Dotted.replace(At, 2, ".");
+    errorAtCur("'" + Q.Qualifier + "' is not a module this file "
+               "imports; add 'import " + Dotted + ";' at the top of "
+               "the file");
+    return nullptr;
+  }
+  // "std::map<int32_t, bool> m;" where the module has no such
+  // template: what follows the '<' is a type, so this is no comparison.
+  if (!Q.IsType && peek(Q.NumTokens).is(tok::less) &&
+      !isTemplateName(Q.Qualifier, Q.Name.getText()))
+    if (unsigned Length = typeNameLength(Q.NumTokens + 1);
+        Length != 0 &&
+        peek(Q.NumTokens + 1 + Length)
+            .isOneOf(tok::comma, tok::greater, tok::greatergreater,
+                     tok::star, tok::amp)) {
+      reportNotAType(Q);
+      return nullptr;
+    }
+  for (unsigned I = 0; I != Q.NumTokens; ++I)
+    consume();
+  llvm::StringRef Qualifier = Ctx.copyString(Q.Qualifier);
+  // "geom::max<int32_t>(a, b)" and "geom::Pair<int32_t>{1, 2}"
+  llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
+  bool HasTemplateArgs =
+      cur().is(tok::less) && isTemplateName(Qualifier, Q.Name.getText());
+  if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
+    return nullptr;
+  if (!Q.IsType)
+    return Ctx.create<DeclRefExpr>(Q.Name.getText(), rangeFrom(Start),
+                                   Qualifier,
+                                   Ctx.copyArray<TypeRepr *>(TemplateArgs),
+                                   HasTemplateArgs);
+  TypeRepr *Type = Ctx.create<NamedTypeRepr>(
+      Q.Name.getText(), /*IsConst=*/false, rangeFrom(Start), Qualifier,
+      Ctx.copyArray<TypeRepr *>(TemplateArgs), HasTemplateArgs);
+  Type = parseMemberTypes(Type, Qualifier, Q.Name.getText(), Start);
+  if (cur().is(tok::coloncolon))
+    return parseEnumerator(Type, Start);
+  return parseValueOfType(
+      Type, Start,
+      (Q.Qualifier == "::" ? "" : Q.Qualifier) + "::" + Q.Name.getText());
+}
+
 Expr *Parser::parsePrimary() {
   llvm::SMLoc Start = cur().getLocation();
   // What a primary expression has inside it, "(a > b)", "[&] { ... }",
@@ -918,6 +976,18 @@ Expr *Parser::parsePrimary() {
     Expr *E = parsePrimary();
     ExprTypename = false;
     return E;
+  }
+  case tok::coloncolon: {
+    // "::std::move(x)": the same as without the "::", as for every module.
+    if (peek().is(tok::identifier) && peek().getText() == "std" &&
+        peek(2).is(tok::coloncolon) && isBuiltinStdName(peek(3))) {
+      consume();
+      return parsePrimary();
+    }
+    if (QualifiedName Q; peekQualifiedName(Q))
+      return parseQualifiedPrimary(Q, Start);
+    errorAtCur("expected a name after '::'");
+    return nullptr;
   }
   case tok::identifier: {
     // What std::source_location::current() is made with.
@@ -1042,53 +1112,8 @@ Expr *Parser::parsePrimary() {
     }
     // "geom::area(s)" and "geom::Point{1, 2}": a name from another
     // module.
-    if (QualifiedName Q; peekQualifiedName(Q)) {
-      // Without the module nothing says whether the name is a type or a
-      // template, and so what the tokens after it mean.
-      if (!Q.ModuleKnown) {
-        std::string Dotted = Q.Qualifier;
-        for (size_t At; (At = Dotted.find("::")) != std::string::npos;)
-          Dotted.replace(At, 2, ".");
-        errorAtCur("'" + Q.Qualifier + "' is not a module this file "
-                   "imports; add 'import " + Dotted + ";' at the top of "
-                   "the file");
-        return nullptr;
-      }
-      // "std::map<int32_t, bool> m;" where the module has no such
-      // template: what follows the '<' is a type, so this is no comparison.
-      if (!Q.IsType && peek(Q.NumTokens).is(tok::less) &&
-          !isTemplateName(Q.Qualifier, Q.Name.getText()))
-        if (unsigned Length = typeNameLength(Q.NumTokens + 1);
-            Length != 0 &&
-            peek(Q.NumTokens + 1 + Length)
-                .isOneOf(tok::comma, tok::greater, tok::greatergreater,
-                         tok::star, tok::amp)) {
-          reportNotAType(Q);
-          return nullptr;
-        }
-      for (unsigned I = 0; I != Q.NumTokens; ++I)
-        consume();
-      llvm::StringRef Qualifier = Ctx.copyString(Q.Qualifier);
-      // "geom::max<int32_t>(a, b)" and "geom::Pair<int32_t>{1, 2}"
-      llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
-      bool HasTemplateArgs =
-          cur().is(tok::less) && isTemplateName(Qualifier, Q.Name.getText());
-      if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
-        return nullptr;
-      if (!Q.IsType)
-        return Ctx.create<DeclRefExpr>(Q.Name.getText(), rangeFrom(Start),
-                                       Qualifier,
-                                       Ctx.copyArray<TypeRepr *>(TemplateArgs),
-                                       HasTemplateArgs);
-      TypeRepr *Type = Ctx.create<NamedTypeRepr>(
-          Q.Name.getText(), /*IsConst=*/false, rangeFrom(Start), Qualifier,
-          Ctx.copyArray<TypeRepr *>(TemplateArgs), HasTemplateArgs);
-      Type = parseMemberTypes(Type, Qualifier, Q.Name.getText(), Start);
-      if (cur().is(tok::coloncolon))
-        return parseEnumerator(Type, Start);
-      return parseValueOfType(Type, Start,
-                              Q.Qualifier + "::" + Q.Name.getText());
-    }
+    if (QualifiedName Q; peekQualifiedName(Q))
+      return parseQualifiedPrimary(Q, Start);
     llvm::StringRef Name = consume().getText();
     // "max<int32_t>(a, b)": the name of a function template followed by
     // '<' always starts template arguments.
@@ -1270,10 +1295,7 @@ Expr *Parser::parsePrimary() {
                                 rangeFrom(Start));
   }
 
-  if (cur().is(tok::coloncolon))
-    errorAtCur("a name starting with '::', in the global namespace, is not "
-               "implemented; leave out the '::'");
-  else if (tok::isKeyword(cur().getKind()))
+  if (tok::isKeyword(cur().getKind()))
     errorAtCur("expected an expression; '" + cur().getText() +
                "' is a keyword in Kern, not a name");
   else

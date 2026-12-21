@@ -1253,8 +1253,7 @@ void Sema::declarePartialSpecialization(TemplateDecl *PS) {
         Arg,
         [&](const NamedTypeRepr *N) {
           if (!Owner.empty() || IsParam(N->getName()) ||
-              (!N->getQualifier().empty() &&
-               N->getQualifier() != CurModule->getNamespace()))
+              (!N->getQualifier().empty() && !isOwnQualifier(N->getQualifier())))
             return;
           const Decl *D = CurModule->Names.lookup(N->getName());
           const auto *Class = llvm::dyn_cast_if_present<TemplateDecl>(D);

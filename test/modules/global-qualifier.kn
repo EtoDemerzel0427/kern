@@ -1,0 +1,10 @@
+// A name starting with '::' is in the global namespace, which is the root
+// module (spec §2.1, §7.1), as 'geom::' names module geom. It reaches a
+// name that a member or a local hides. A module's path means the same with
+// '::' in front. No other module sees the root's names.
+// RUN: rm -rf %t && mkdir %t
+// RUN: %kernc %S/Inputs/global-qualifier --cache-dir %t/a -o %t/run && %t/run | FileCheck %s --match-full-lines
+// CHECK: 10 33 8 4 6 10 true
+// CHECK-NEXT: 9 2 ok 1
+// RUN: not %kernc %S/Inputs/global-qualifier-other --cache-dir %t/b -o %t/other 2>&1 | FileCheck %s --check-prefix=OTHER
+// OTHER: geom.kn:1:32: error: a name starting with '::' is one of the root module's, and only the root module can use them

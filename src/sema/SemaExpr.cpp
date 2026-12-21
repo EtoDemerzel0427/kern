@@ -1412,7 +1412,7 @@ QualType Sema::checkVariableTemplateId(DeclRefExpr *E, bool &IsOne) {
   const ModuleDecl *Mod = CurModule;
   if (E->getQualifier().empty()) {
     D = lookup(E->getName());
-  } else if (E->getQualifier() == CurModule->getNamespace()) {
+  } else if (isOwnQualifier(E->getQualifier())) {
     D = CurModule->Names.lookup(E->getName());
   } else {
     // A module the file does not import is reported by checkDeclRef.

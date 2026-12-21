@@ -1039,9 +1039,14 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   checkUsedInstantiations();
 }
 
+bool Sema::isOwnQualifier(llvm::StringRef Qualifier) const {
+  return Qualifier == CurModule->getNamespace() ||
+         (Qualifier == "::" && CurModule->isRoot());
+}
+
 bool Sema::findModule(llvm::StringRef Namespace, llvm::SMRange Range,
                       const ModuleDecl *&Result) {
-  if (Namespace == CurModule->getNamespace()) {
+  if (isOwnQualifier(Namespace)) {
     Result = CurModule;
     return true;
   }

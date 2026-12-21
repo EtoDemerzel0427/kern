@@ -44,7 +44,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - 名字里的 `$`（clang、gcc 允许，标准不允许）。
 - `10u` 以前多报一条"整数太大"，`'ab'` 以前多报一条，都去掉了。
 - Kern 的关键字用作名字（`int32_t import = 0;`），以前报"需要变量名"、"需要表达式"，现在说明它是 Kern 的关键字。
-- 以 `::` 开头的名字（`::f()`），以前报"需要表达式"，现在说明这还没有实现。这属于后面的 [expr.prim.id.qual]，spec §7.1 记为还没有的。
+- 以 `::` 开头的名字（`::f()`）以前不支持，报"需要表达式"。审计后补上了（单独一次提交）：全局命名空间就是根模块，`::f` 是根模块的 `f`，见 spec §2.1。
 
 ## 规则表
 
@@ -64,7 +64,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [lex.charset] | 基本字符集之外的字符只能出现在字面量、注释里 | 同 | 标识符见 [lex.name] |
 | [lex.pptoken]/3 | 最长匹配 | 同 | pptoken-maximal-munch、pptoken-munch-ok |
 | [lex.pptoken]/3.1 | 原始字符串 | 无 | string-raw |
-| [lex.pptoken]/3.2 | `<::` 是 `<` 和 `::` | 同 | 词法上相同（`test/lex/cxx-spellings.kn`）；以 `::` 开头的名字还没有，pptoken-less-colons |
+| [lex.pptoken]/3.2 | `<::` 是 `<` 和 `::` | 同 | pptoken-less-colons、`test/lex/cxx-spellings.kn` |
 | [lex.pptoken]/3.3、4 | `<` 后面的头文件名，`import`、`module` 指令 | 不适用 | 没有预处理器 |
 | [lex.digraph] | 双字符组、替代记号 | 异 | digraph-alternative-tokens、digraph-punctuators（§1） |
 | [lex.key]/2 | 替代记号是保留字 | 同 | digraph-reserved |

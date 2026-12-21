@@ -91,15 +91,14 @@ int32_t main() {
 
 //--- pptoken-less-colons.kn
 // [lex.pptoken]/3.2: <:: is < followed by :: unless :: is followed by : or >.
-// differs: spec §7.1 — Kern lexes it so, but a name starting with :: is not
-// implemented.
 import std;
 struct S { int32_t v = 4; };
 template <typename T> int32_t get() { return T{}.v; }
 int32_t main() {
-    std::println("{}", get<::S>()); // expect-error: '::'
+    std::println("{}", get<::S>());
     return 0;
 }
+//> 4
 
 //--- digraph-alternative-tokens.kn
 // [lex.digraph]/2: and, or, not are &&, ||, !.

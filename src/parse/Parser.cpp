@@ -683,25 +683,35 @@ bool Parser::isTypeStart(const Token &Tok) const {
 }
 
 bool Parser::peekQualifiedName(QualifiedName &Out, unsigned Offset) const {
-  if (peek(Offset).isNot(tok::identifier) ||
-      peek(Offset + 1).isNot(tok::coloncolon) ||
-      peek(Offset + 2).isNot(tok::identifier))
+  // "::f", "::Point", "::geom::area": from the global namespace, which is
+  // the root module (spec §2.1). Its qualifier is "::"; a module's path is
+  // the same with or without the "::" in front, since it always starts
+  // there.
+  bool Global = peek(Offset).is(tok::coloncolon);
+  unsigned I = Offset + (Global ? 1 : 0);
+  if (peek(I).isNot(tok::identifier) ||
+      (!Global && (peek(I + 1).isNot(tok::coloncolon) ||
+                   peek(I + 2).isNot(tok::identifier))))
     return false;
   // Everything up to the last "::" names the module.
-  unsigned I = Offset;
-  Out.Qualifier.clear();
+  Out.Qualifier = Global ? "::" : "";
+  auto Key = [&]() -> llvm::StringRef {
+    llvm::StringRef Q = Out.Qualifier;
+    return Q.size() > 2 && Q.starts_with("::") ? Q.drop_front(2) : Q;
+  };
   while (peek(I + 1).is(tok::coloncolon) && peek(I + 2).is(tok::identifier)) {
     // "gfx::Color::Red": the name ends at the type, and what follows is a
     // name of that enum.
-    if (auto Module = ModuleTypeNames.find(Out.Qualifier);
+    if (auto Module = ModuleTypeNames.find(Key());
         !Out.Qualifier.empty() && Module != ModuleTypeNames.end() &&
         Module->second && Module->second->contains(peek(I).getText()))
       break;
-    if (!Out.Qualifier.empty())
+    if (!Out.Qualifier.empty() && Out.Qualifier != "::")
       Out.Qualifier += "::";
     Out.Qualifier += peek(I).getText();
     I += 2;
   }
+  Out.Qualifier = Key().str();
   Out.Name = peek(I);
   Out.NumTokens = I + 1 - Offset;
   auto Module = ModuleTypeNames.find(Out.Qualifier);
@@ -720,7 +730,9 @@ void Parser::reportNotAType(const QualifiedName &Q) {
   if (Q.Qualifier != "std" ||
       !(IsMap || Name == "set" || Name == "multiset")) {
     error(Q.Name.getLocation(),
-          "'" + Name + "' is not a type in '" + Q.Qualifier + "'");
+          "'" + Name + "' is not a type in " +
+              (Q.Qualifier == "::" ? std::string("the root module")
+                                   : "'" + Q.Qualifier + "'"));
     return;
   }
   bool Multi = Name.starts_with("multi");
@@ -1154,6 +1166,9 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
     if (!Q.IsType) {
       if (Q.ModuleKnown)
         reportNotAType(Q);
+      else if (Q.Qualifier == "::")
+        errorAtCur("a name starting with '::' is one of the root module's, "
+                   "and only the root module can use them");
       else
         errorAtCur("'" + Q.Qualifier + "' is not a module this file imports");
       return nullptr;

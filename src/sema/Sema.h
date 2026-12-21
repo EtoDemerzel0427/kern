@@ -268,6 +268,9 @@ private:
   /// Finds the module a qualified name such as "net::http::get" refers
   /// to: one the current file imports, or the current module itself.
   /// Returns false if there is none; the error has been reported.
+  /// Whether a qualifier names the module being checked: its namespace,
+  /// or "::" in the root module.
+  bool isOwnQualifier(llvm::StringRef Qualifier) const;
   bool findModule(llvm::StringRef Namespace, llvm::SMRange Range,
                   const ModuleDecl *&Result);
   /// The functions named Name that the current file can use from Mod.

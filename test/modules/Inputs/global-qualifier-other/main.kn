@@ -1,0 +1,3 @@
+import geom;
+int32_t helper() { return 1; }
+int32_t main() { return geom::area(); }

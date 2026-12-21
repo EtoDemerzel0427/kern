@@ -442,10 +442,11 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   for (std::unique_ptr<Parser> &P : Parsers) {
     P->addTypeNames(State.TypeNames);
     P->addTemplateNames(State.TemplateNames);
-    if (!Namespace.empty()) {
-      P->addModuleTypeNames(Namespace, &State.TypeNames);
-      P->addModuleTemplateNames(Namespace, &State.TemplateNames);
-    }
+    // "::Point" in the root module: its own names, from the global
+    // namespace. No other module can see the root's.
+    llvm::StringRef Own = Namespace.empty() ? "::" : Namespace;
+    P->addModuleTypeNames(Own, &State.TypeNames);
+    P->addModuleTemplateNames(Own, &State.TemplateNames);
     for (const ImportDecl &Import : P->parseImports()) {
       // All class names, exported or not: the parser only needs to know
       // that a name is a type. Using one that is not exported is an

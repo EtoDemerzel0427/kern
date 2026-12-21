@@ -437,6 +437,7 @@ private:
   Expr *parseUnary();
   Expr *parsePostfix(Expr *Base);
   Expr *parsePrimary();
+  Expr *parseQualifiedPrimary(const QualifiedName &Q, llvm::SMLoc Start);
   Expr *parseNamedCast(CastKind Kind);
   /// Parses "a, b, ...}" after the opening brace of an initializer list.
   /// InBracedList: the elements of "= {...}", which can be "{...}" too.

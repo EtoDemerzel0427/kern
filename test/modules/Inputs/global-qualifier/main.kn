@@ -1,0 +1,30 @@
+import std;
+import geom;
+
+struct S { int32_t v = 4; static int32_t make() { return 6; } };
+enum class E { A, B };
+int32_t size(int32_t x) { return x * 10; }
+template <typename T> T twice(T x) { return x * 2; }
+template <typename T> int32_t get() { return T{}.v; }
+
+struct Box {
+    int32_t n = 3;
+    int32_t size() const { return n; }
+    // The member hides the function of the module; "::" reaches it.
+    int32_t total() const { return size() + ::size(n); }
+};
+
+int32_t main() {
+    int32_t size = 1; // a local hides it too
+    ::S s{};
+    std::vector<::S> v;
+    v.push_back(s);
+    Box b{};
+    std::println("{} {} {} {} {} {} {}", ::size(size), b.total(), s.v + v[0].v,
+                 get<::S>(), ::S::make(), ::twice<int32_t>(5), ::E::B == E::B);
+    // A module's path is the same with "::" in front.
+    ::geom::Point p{};
+    ::std::string_view text = "ok";
+    std::println("{} {} {} {}", ::geom::area(), p.x, text, ::std::move(size));
+    return 0;
+}
