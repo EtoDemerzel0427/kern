@@ -1,0 +1,18 @@
+// The rules of the main function ([basic.start.main], docs/audit/
+// basic.exec.md); test/audit/basic-exec.kn compares them with C++.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+int32_t main() { return 0; }
+int32_t main(int32_t argc, char** argv) { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:9: error: 'main' cannot be overloaded: the program has one place where it starts
+
+int32_t again() { return main(); }
+// CHECK-DAG: :[[@LINE-1]]:26: error: 'main' cannot be used in the program
+int32_t address() { auto p = main; return 0; }
+// CHECK-DAG: :[[@LINE-1]]:30: error: 'main' cannot be used in the program
+// Not evaluated: not a use.
+using R = decltype(main());
+
+// Member functions can be called main.
+struct S { int32_t main() const { return 4; } };
+int32_t member(const S& s) { return s.main(); }

@@ -1,0 +1,314 @@
+// Audit of N4950 6.9, [basic.exec]: order of evaluation, threads, the main
+// function, initialization and termination; docs/audit/basic.exec.md.
+// test/audit/Inputs/basic-exec.cpp has the same programs in C++;
+// utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- exec9-full-expression-before-the-next.kn
+// [intro.execution]/9: everything of one full expression, the destruction
+// of its temporaries included, comes before the next one.
+import std;
+struct Noisy { int32_t n; ~Noisy() { std::println("~{}", n); } };
+int32_t value(const Noisy& a) { return a.n; }
+int32_t main() {
+    int32_t a = value(Noisy{1});
+    std::println("next {}", a);
+    return 0;
+}
+//> ~1
+//> next 1
+
+//--- exec10-operands-left-to-right.kn
+// [intro.execution]/10: the operands of '+' are unsequenced in C++; Kern
+// evaluates them left to right (clang does too, gcc not always).
+import std;
+int32_t f() { std::println("f"); return 1; }
+int32_t g() { std::println("g"); return 2; }
+int32_t main() { std::println("{}", f() + g()); return 0; }
+//> f
+//> g
+//> 3
+
+//--- exec10-modified-and-read-in-one-expression.kn
+// [intro.execution]/10: modifying a variable and reading it again in one
+// expression, unsequenced, is undefined in C++; Kern defines it left to
+// right (§7.1).
+import std;
+int32_t main() {
+    int32_t i = 1;
+    int32_t r = i++ * 10 + i;
+    std::println("{}", r);
+    return 0;
+}
+//> 12
+
+//--- exec11-arguments-before-the-body.kn
+// [intro.execution]/11: the arguments are evaluated before the body;
+// Kern evaluates them left to right ([expr.call]/7 leaves the order open).
+import std;
+int32_t f() { std::println("f"); return 1; }
+int32_t g() { std::println("g"); return 2; }
+int32_t sum(int32_t a, int32_t b) { std::println("body"); return a + b; }
+int32_t main() { std::println("{}", sum(f(), g())); return 0; }
+//> f
+//> g
+//> body
+//> 3
+
+//--- exec11-callee-before-arguments.kn
+// [expr.call]/7 (C++17): the function to call is evaluated before the
+// arguments; so is the object of a member call.
+import std;
+using Fn = int32_t(*)(int32_t);
+int32_t twice(int32_t x) { return x * 2; }
+Fn pick() { std::println("pick"); return twice; }
+int32_t arg() { std::println("arg"); return 4; }
+struct S { int32_t add(int32_t x) const { return x + 1; } };
+S object() { std::println("object"); return S{}; }
+int32_t main() {
+    std::println("{}", pick()(arg()));
+    std::println("{}", object().add(arg()));
+    return 0;
+}
+//> pick
+//> arg
+//> 8
+//> object
+//> arg
+//> 5
+
+//--- exec-shift-left-to-right.kn
+// [expr.shift]/4 (C++17): the left operand of '<<' is sequenced before the
+// right one.
+import std;
+uint32_t f() { std::println("f"); return 1; }
+uint32_t g() { std::println("g"); return 2; }
+int32_t main() { std::println("{}", f() << g()); return 0; }
+//> f
+//> g
+//> 4
+
+//--- exec-assignment-right-first.kn
+// [expr.ass]/1 (C++17): the right operand of '=' is sequenced before the
+// left one.
+import std;
+size_t f() { std::println("f"); return 0; }
+int32_t g() { std::println("g"); return 5; }
+int32_t main() {
+    std::array<int32_t, 2> a{};
+    a[f()] = g();
+    return 0;
+}
+//> f
+//> g
+// differs: §7.1 evaluation is left to right, assignment too; C++ prints g
+// before f
+
+//--- exec-assignment-sees-size-before-insert.kn
+// [expr.ass]/1, [over.match.oper]/2 (C++17): in 'm[k] = m.size()' the size
+// is taken before 'm[k]' inserts the key.
+import std;
+int32_t main() {
+    std::unordered_map<int32_t, size_t> m;
+    m[7] = m.size();
+    std::println("{}", m[7]);
+    return 0;
+}
+//> 1
+// differs: §7.1 left to right: 'm[7]' inserts first, so the size is 1; C++
+// prints 0
+
+//--- main1-only-one-entry.kn
+// [basic.start.main]/1: functions, classes and members in other scopes
+// can be called main.
+import std;
+struct S { int32_t main() const { return 4; } };
+int32_t main() { S s; std::println("{}", s.main()); return 0; }
+//> 4
+
+//--- main2-program-arguments.kn
+// [basic.start.main]/2: argc counts the arguments, the program's name
+// first; argv[argc] is null.
+import std;
+int32_t main(int32_t argc, char** argv) {
+    std::println("{} {}", argc, argv[argc] == nullptr);
+    return 0;
+}
+//> 1 true
+
+//--- main2-environment-parameter.kn
+// [basic.start.main]/2: further parameters after argv are allowed; the
+// environment is a common one.
+import std;
+int32_t main(int32_t argc, const char** argv, char** envp) {
+    std::println("{}", argc);
+    return 0;
+}
+//> 1
+
+//--- main2-wrong-parameter.kn
+// [basic.start.main]/2: the parameters are () or (int, char**).
+int32_t main(double d) { // expect-error: 'main' takes no parameters
+    return 0;
+}
+
+//--- main2-returns-int.kn
+// [basic.start.main]/2: main returns int.
+void main() {} // expect-error: must return 'int32_t'
+
+//--- main2-overloaded.kn
+// [basic.start.main]/2, /3: one main, with one type.
+int32_t main() { return 0; }
+int32_t main(int32_t argc, char** argv) { return 1; } // expect-error: cannot be overloaded
+
+//--- main3-used.kn
+// [basic.start.main]/3: main cannot be used in the program.
+int32_t again() { return main(); } // expect-error: 'main' cannot be used
+int32_t main() { return 0; }
+// clang-differs: clang and gcc accept the call, warning only with
+// -pedantic; the standard forbids it
+
+//--- main3-deleted.kn
+// [basic.start.main]/3: main cannot be deleted.
+int32_t main() = delete; // expect-error: cannot be deleted
+
+//--- main3-constexpr.kn
+// [basic.start.main]/3: main cannot be constexpr or consteval.
+constexpr int32_t main() { return 0; } // expect-error: cannot be constexpr
+
+//--- main3-template.kn
+// [basic.start.main]/3.3: a function template named main.
+template <typename T>
+int32_t main() { return 0; } // expect-error: cannot be a template
+int32_t main() { return 0; }
+
+//--- main3-variable.kn
+// [basic.start.main]/3.1: a variable named main in the global scope.
+constexpr int32_t main = 1; // expect-error: cannot be named 'main'
+
+//--- main3-c-linkage.kn
+// [basic.start.main]/3: main cannot have a linkage specification.
+extern "C" int32_t main() { return 0; } // expect-error: cannot be 'extern "C"'
+// clang-differs: gcc accepts it, clang warns only with -pedantic; the
+// standard forbids it
+
+//--- main4-exit-skips-automatic-objects.kn
+// [basic.start.main]/4, [basic.start.term]/1: std::exit destroys static
+// objects, not those of the functions still running.
+import std;
+struct Noisy { int32_t n; constexpr Noisy(int32_t n) : n{n} {} ~Noisy() { std::println("~{}", n); } };
+constinit Noisy global{9};
+int32_t main() {
+    Noisy local{1};
+    std::println("exit");
+    std::exit(3);
+}
+//> exit
+//> ~9
+// exit-code: 3
+
+//--- main5-return-then-exit.kn
+// [basic.start.main]/5: returning from main destroys its objects, then
+// exits with the value, which destroys static objects.
+import std;
+struct Noisy { int32_t n; constexpr Noisy(int32_t n) : n{n} {} ~Noisy() { std::println("~{}", n); } };
+constinit Noisy global{9};
+int32_t main() {
+    Noisy local{1};
+    return 4;
+}
+//> ~1
+//> ~9
+// exit-code: 4
+
+//--- main5-flowing-off-the-end.kn
+// [basic.start.main]/5: flowing off the end of main returns 0.
+import std;
+int32_t main() {
+    std::println("done");
+}
+//> done
+
+//--- static2-constant-initialization.kn
+// [basic.start.static]/2: a variable whose value is a constant is
+// initialized before anything runs.
+import std;
+constexpr int32_t square(int32_t x) { return x * x; }
+constinit int32_t table_size = square(6);
+int32_t main() { std::println("{}", table_size); return 0; }
+//> 36
+
+//--- dynamic1-initialization-at-run-time.kn
+// [basic.start.dynamic]: a variable at namespace scope whose value is
+// computed when the program runs.
+import std;
+int32_t read_config() { return 4; }
+int32_t setting = read_config(); // expect-error: no code runs before 'main'
+int32_t main() { return setting; }
+// differs: §3.3 constant initialization only; a static local in a
+// function for a value computed at run time
+
+//--- dynamic-static-local-instead.kn
+// [stmt.dcl]/3: a static local is initialized the first time control
+// passes through it, Kern's way to compute a global value at run time.
+import std;
+int32_t read_config() { std::println("read"); return 4; }
+int32_t setting() {
+    static int32_t value = read_config();
+    return value;
+}
+int32_t main() {
+    std::println("start");
+    std::println("{} {}", setting(), setting());
+    return 0;
+}
+//> start
+//> read
+//> 4 4
+
+//--- term3-reverse-order-of-construction.kn
+// [basic.start.term]/1, /3: static objects are destroyed after main
+// returns, in the reverse order of their construction; static locals are
+// constructed later, so they go first.
+import std;
+struct Noisy { int32_t n; constexpr Noisy(int32_t n) : n{n} {} ~Noisy() { std::println("~{}", n); } };
+constinit Noisy a{1};
+constinit Noisy b{2};
+Noisy& local() { static Noisy s{3}; return s; }
+int32_t main() {
+    Noisy m{4};
+    local();
+    return 0;
+}
+//> ~4
+//> ~3
+//> ~2
+//> ~1
+
+//--- term5-atexit-after-construction.kn
+// [basic.start.term]/5: a function registered with std::atexit after an
+// object is constructed is called before the object is destroyed.
+import std;
+struct Noisy { int32_t n; constexpr Noisy(int32_t n) : n{n} {} ~Noisy() { std::println("~{}", n); } };
+constinit Noisy global{9};
+void bye() { std::println("bye"); }
+int32_t main() {
+    std::atexit(bye);
+    return 0;
+}
+//> bye
+//> ~9
+
+//--- term7-abort-runs-no-destructors.kn
+// [basic.start.term]/7: std::abort ends the program without destroying
+// anything and without the std::atexit functions.
+import std;
+struct Noisy { int32_t n; constexpr Noisy(int32_t n) : n{n} {} ~Noisy() { std::println("~{}", n); } };
+constinit Noisy global{9};
+void bye() { std::println("bye"); }
+int32_t main() {
+    std::atexit(bye);
+    Noisy local{1};
+    std::abort();
+}
+// exit-code: -6

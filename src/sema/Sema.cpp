@@ -959,8 +959,12 @@ void Sema::declareNames(ModuleDecl &M) {
         SpecializationsByName[T->getName()].push_back(T);
       else if (T->isClassTemplate() || T->isAliasTemplate())
         declare(T);
-      else
+      else {
+        if (T->getName() == "main" && CurModule->isRoot())
+          error(T->getNameLoc(), "'main' cannot be a template: the program "
+                                 "starts running in one function");
         declareFunctionTemplate(T);
+      }
     } else if (auto *C = dyn_cast<ConceptDecl>(D)) {
       C->setFile(CurFile);
       declare(C);
@@ -969,6 +973,10 @@ void Sema::declareNames(ModuleDecl &M) {
       declare(A);
     } else if (auto *V = dyn_cast<VarDecl>(D)) {
       V->setFile(CurFile);
+      if (V->getName() == "main" && CurModule->isRoot())
+        error(V->getNameLoc(), "a variable cannot be named 'main' at the "
+                               "root of the program, where 'main' is the "
+                               "function the program starts in");
       declare(V);
     } else if (auto *E = dyn_cast<EnumDecl>(D)) {
       E->setFile(CurFile);
@@ -3352,6 +3360,42 @@ Sema::MemberAccess Sema::accessViaUsing(const RecordDecl *Naming, const Function
   return {Declaring, F->getAccess()};
 }
 
+// [basic.start.main]/2, /3: main takes nothing, or the arguments of the
+// program; it is not deleted and not overloaded.
+bool Sema::checkMainSignature(FunctionDecl *F) {
+  if (F->isDeleted()) {
+    error(F->getNameLoc(), "'main' cannot be deleted: the program starts "
+                           "running there");
+    return false;
+  }
+  // char**, const char**, char* const*, const char* const*.
+  auto isArgv = [](QualType T) {
+    return T && T->isPointer() && T->getPointee()->isPointer() &&
+           T->getPointee()->getPointee()->isBuiltin(BuiltinTypeKind::Char);
+  };
+  llvm::ArrayRef<ParamDecl *> Ps = F->getParams();
+  bool Ok = Ps.empty() ||
+            ((Ps.size() == 2 || Ps.size() == 3) &&
+             Ps[0]->getType().getType() == Ctx.getInt32Type().getType() &&
+             isArgv(Ps[1]->getType()) &&
+             (Ps.size() == 2 || isArgv(Ps[2]->getType())));
+  if (!Ok) {
+    error(F->getNameLoc(),
+          "'main' takes no parameters, or the program's arguments: "
+          "'int32_t main(int32_t argc, char** argv)', optionally with "
+          "the environment after them ('char** envp')");
+    return false;
+  }
+  for (FunctionDecl *Prev : CurModule->Functions.lookup("main"))
+    if (Prev != F && !haveSameParams(Prev, F)) {
+      error(F->getNameLoc(), "'main' cannot be overloaded: the program has "
+                             "one place where it starts");
+      note(Prev->getNameLoc(), "the other 'main' is declared here");
+      return false;
+    }
+  return true;
+}
+
 void Sema::declareFunction(FunctionDecl *F) {
   if (!resolveSignature(F))
     return;
@@ -3365,6 +3409,15 @@ void Sema::declareFunction(FunctionDecl *F) {
     error(F->getLoc(), llvm::Twine("'main' cannot be ") +
                            (F->isConsteval() ? "consteval" : "constexpr") +
                            ": it is where the program starts running");
+  if (F->isMain() && !checkMainSignature(F))
+    return;
+  // [basic.start.main]/3.4: the C name 'main' is the program's entry.
+  if (F->getName() == "main" && F->isExternC()) {
+    error(F->getNameLoc(), "'main' cannot be 'extern \"C\"': the program's "
+                           "'main' is written without it, and no other "
+                           "function with C linkage can take its name");
+    return;
+  }
   if (!checkOperatorDecl(F, nullptr))
     return;
 

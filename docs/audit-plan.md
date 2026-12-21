@@ -70,3 +70,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [lex] | `docs/audit/lex.md` | `test/audit/lex.kn`，C++ 的在 `test/audit/Inputs/lex.cpp` | 2026-12-21 |
 | [basic] 6.1～6.6（名字、声明、ODR、作用域、查找、链接） | `docs/audit/basic.names.md` | `test/audit/basic-names.kn`，C++ 的在 `test/audit/Inputs/basic-names.cpp` | 2026-12-21 |
 | [basic] 6.7～6.8（内存、对象、存储期、对齐、临时对象、类型） | `docs/audit/basic.types.md` | `test/audit/basic-types.kn`，C++ 的在 `test/audit/Inputs/basic-types.cpp` | 2026-12-21 |
+| [basic] 6.9（程序的执行、开始和结束） | `docs/audit/basic.exec.md` | `test/audit/basic-exec.kn`，C++ 的在 `test/audit/Inputs/basic-exec.cpp` | 2026-12-21 |

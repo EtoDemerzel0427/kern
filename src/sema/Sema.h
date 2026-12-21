@@ -476,6 +476,7 @@ private:
   /// so that bodies can call functions declared later in the file
   /// (spec §2: declaration order does not matter).
   void declareFunction(FunctionDecl *F);
+  bool checkMainSignature(FunctionDecl *F);
   /// The same for a function declared inside class R.
   void declareMethod(RecordDecl *R, FunctionDecl *M);
   void declareConstructor(RecordDecl *R, FunctionDecl *C);

@@ -1555,6 +1555,13 @@ static const RecordDecl *getMemberClass(const FieldDecl *F) {
 void Sema::markUsed(const FunctionDecl *F) {
   if (!F || Unevaluated)
     return;
+  // [basic.start.main]/3: the program runs main once, from the start.
+  if (F->isMain()) {
+    error(UseLoc, "'main' cannot be used in the program: it is where the "
+                  "program starts, and returning from it ends the program; "
+                  "move the code into another function and call that");
+    return;
+  }
   const RecordDecl *R = F->getParent();
   // Whether it is defined is known once its module has been checked.
   if (!F->getDefinition() && !F->isExternC() && !F->isDeleted() &&

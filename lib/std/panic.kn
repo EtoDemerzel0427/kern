@@ -10,7 +10,12 @@
 // run in the program. The other functions here format their message and
 // pass it to fail, so that the compiler sees it whole.
 
-[[noreturn]] extern "C" void abort();
+// [support.start.term]: the C library's, as in C++. abort ends the program
+// at once; exit runs what atexit registered (among them the flush of
+// standard output, io.kn) and the destructors of static objects, but not
+// those of the objects of the functions still running ([basic.start.main]/4).
+export [[noreturn]] extern "C" void abort();
+export [[noreturn]] extern "C" void exit(int32_t status);
 extern "C" int64_t write(int32_t fd, const char* buf, size_t count);
 
 /// The room for a message of the library; the rest is left out.

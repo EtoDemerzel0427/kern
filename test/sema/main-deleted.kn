@@ -1,0 +1,7 @@
+// main cannot be deleted or a template ([basic.start.main]/3).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+int32_t main() = delete;
+// CHECK-DAG: :[[@LINE-1]]:9: error: 'main' cannot be deleted
+template <typename T>
+int32_t main() { return 0; }
+// CHECK-DAG: :[[@LINE-1]]:9: error: 'main' cannot be a template

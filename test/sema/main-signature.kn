@@ -1,0 +1,4 @@
+// main takes nothing or the program's arguments ([basic.start.main]/2).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+int32_t main(int32_t argc, uint8_t** argv) { return 0; }
+// CHECK: :[[@LINE-1]]:9: error: 'main' takes no parameters, or the program's arguments: 'int32_t main(int32_t argc, char** argv)', optionally with the environment after them ('char** envp')

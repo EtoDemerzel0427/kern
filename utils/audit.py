@@ -8,6 +8,9 @@ program says what Kern does with it:
   //> text                 a line the program prints, in order; a program
                            without 'expect-error' must compile, run, exit 0
                            and print exactly these lines.
+  // exit-code: N          the program exits with N instead of 0; a
+                           negative N is the signal that ends it (-6 is
+                           SIGABRT). The C++ twin has to do the same.
   // expect-error: text    an error on this line whose message contains
                            text; every error of the program must be one of
                            these, and each of these must be reported.
@@ -91,12 +94,17 @@ def run(cmd, timeout=60):
     return p.returncode, p.stdout, p.stderr
 
 
-def compile_and_run(compile_cmd, exe):
+def exit_code(text):
+    m = re.search(r"// exit-code: (-?\d+)", text)
+    return int(m.group(1)) if m else 0
+
+
+def compile_and_run(compile_cmd, exe, want_code=0):
     code, _, err = run(compile_cmd)
     if code != 0:
         return False, None, err
     code, out, err2 = run([exe])
-    if code != 0:
+    if code != want_code:
         return True, None, f"exit code {code}\n{out}{err2}"
     return True, out.splitlines(), ""
 
@@ -110,7 +118,8 @@ def check_kern(kernc, name, text, tmp):
     with open(src, "w", encoding="utf-8") as f:
         f.write(text)
     want_out, want_errors, _, _ = expectations(text)
-    ok, out, err = compile_and_run(kernc + [src, "-o", exe], exe)
+    ok, out, err = compile_and_run(kernc + [src, "-o", exe], exe,
+                                   exit_code(text))
     problems = []
     if want_errors:
         if ok:
@@ -135,12 +144,13 @@ def check_kern(kernc, name, text, tmp):
     return True, problems
 
 
-def check_cxx(cxx, name, text, kern_accepts, want_out, differs, tmp):
+def check_cxx(cxx, name, text, kern_accepts, want_out, differs, tmp,
+              want_code=0):
     src = os.path.join(tmp, name + ".cpp")
     exe = os.path.join(tmp, name + ".cxx")
     with open(src, "w", encoding="utf-8") as f:
         f.write(text)
-    ok, out, err = compile_and_run(cxx + [src, "-o", exe], exe)
+    ok, out, err = compile_and_run(cxx + [src, "-o", exe], exe, want_code)
     if not ok:
         same = not kern_accepts
         detail = "C++ rejects it" + ("" if same else ":\n" + err)
@@ -187,7 +197,8 @@ def main():
                     if kern_only:
                         problems.append("marked 'kern-only' but has a C++ twin")
                     problems += check_cxx(shlex.split(args.cxx), name, twins[name][1],
-                                          accepts, want_out, differs, tmp)
+                                          accepts, want_out, differs, tmp,
+                                          exit_code(text))
                 elif not kern_only:
                     problems.append("no C++ twin")
         return name, start, problems
