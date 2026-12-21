@@ -74,7 +74,7 @@
 
 **Kern 的关键字在 C++ 里是名字的**（`import`、`implicit`，以及 `int32_t` 这些类型名）不能做名字，报错时说明它是关键字。
 
-**相对 C++ 删掉的关键字：** `goto`、`register`、`volatile`、`typedef`、`throw`、`catch`、`noexcept`、`typeid`、`inline`、`explicit`、`new`、`int`、`long`、`short`、`signed`、`unsigned`、`wchar_t`、`char16_t`、`char32_t`、`char8_t`、`NULL`（本来就不是关键字，这里一并列出）。编译器遇到这些词会报错，并提示对应的 Kern 写法。完整的关键字表见 `src/basic/TokenKinds.def`。
+**相对 C++ 删掉的关键字：** `goto`、`register`、`volatile`、`typedef`、`throw`、`catch`、`noexcept`、`typeid`、`inline`、`explicit`、`new`、`int`、`long`、`short`、`signed`、`unsigned`、`wchar_t`、`char16_t`、`char32_t`、`char8_t`、`NULL`（本来就不是关键字，这里一并列出）。编译器遇到这些词会报错，并提示对应的 Kern 写法。完整的关键字表见 `src/basic/TokenKinds.def`。其中只修饰声明的几个（`inline`、`register`、`explicit`、`volatile`、`thread_local`）报错以后当作没写，声明照常检查，不连带报错。
 
 `volatile` 的唯一正当用途是内存映射 I/O，改成内建函数 `std::volatile_load(p)` / `std::volatile_store(p, v)`。
 
@@ -272,6 +272,8 @@ constexpr size_t N = 16;
 - **不能把声明符括起来**，比如 `int32_t (x) = 1;` 和 `T(x);`。所以 `T(x);` 总是表达式。
 - **函数指针类型只能用 `using` 起别名**：`using Callback = void(*)(int32_t);`。不能直接写在变量或参数声明里。函数类型 `R(Args...)` 还可以做模板实参（`std::function<int32_t(int32_t)>`）。见 §4.3。
 - C 风格的数组声明符 `int32_t a[10];` 不存在，用 `std::array<int32_t, 10>`（§4.5）。
+- **函数只在命名空间作用域和类里声明**。C++ 把函数体里的 `int32_t g(int32_t);`、`P p();` 读成函数声明（[basic.link]/6），Kern 报错说明这一点，后面用到这个名字不再报错。
+- **还没有结构化绑定**（`auto [a, b] = p;`）：报一条错，几个名字照样声明，后面用到它们不再报错。
 
 ### 3.2 初始化：三种写法，各管一件事
 
@@ -306,6 +308,8 @@ struct Bag { std::vector<int32_t> items = {4, 5, 6}; };
 - 和 C++ 不同：C++ 让编译器可以把全是常量的数组放进只读数据段；Kern 现在总是在栈上造。`T x = {};` 在 C++ 里优先调用默认构造函数，在 Kern 里调用列表构造函数，传一个空列表（对标准库的容器结果一样）。`{...}` 不能写在函数实参、`return` 和赋值里（C++ 可以，比如 `f({1, 2})`）。列表构造函数不能是构造函数模板。
 
 **必须初始化：** 标量（整数、浮点、bool、char、指针、枚举）声明时必须有初始值。类类型可以不写初始值，此时调用默认构造函数；如果没有默认构造函数就报错。
+
+**函数里的变量不能在自己的初始值里出现。** C++ 里名字从声明符结束处就有效（[basic.scope.pdecl]/1），`int32_t x = x;` 读的是还没有值的新 `x`，外面有同名的 `x` 也一样，是未定义行为。Kern 的局部变量在初始值检查完以后才声明，同样的代码会悄悄读外面那个，意思就和 C++ 不同了，所以报错。声明前面的类型不算（`std::array<int32_t, n> n{};` 里的 `n` 是外面的常量，和 C++ 一样），初始值里 lambda 的同名参数也不算。代价：C++ 允许的 `Node head{&head, &head};`（只取地址）在函数里也报错，要写在命名空间作用域，或者先造好再赋值。命名空间作用域和类里的变量不受影响，它们本来就可以提到自己（`constexpr Node n{1, &n};`）。
 
 C++ 对应：C++26 把读取未初始化变量改成了"错误行为"（erroneous behavior），Kern 更进一步，在编译期直接禁止。
 
@@ -382,7 +386,7 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
    - 正式解析时，每个类、枚举、别名、模板的声明都要在预扫描的结果里；不在就报内部错误（编译器的 bug），而不是在前面某个用到它的地方报一个看不懂的解析错。
 2. **正式解析**：遇到 `a * b;` 或 `a < b > c` 这类写法，查 `a` 是不是类型或模板，再决定怎么解析。
 3. 依赖名字的类型和 C++ 一样，必须写 `typename`。`template` 消歧义可以写但不需要：成员后面的 `<`（`o.f<T>(x)`）也按名字判断，`f` 是某个看得见的模板的名字就是模板实参（§8.6 末尾）。
-4. **参数和局部变量遮住同名的类型和模板**，和 C++ 一样：函数有个参数叫 `count`，`count < n` 就是比较，哪怕 `std::count` 是看得见的函数模板；有个局部变量叫 `less`，`less(a, b)` 调用的是这个变量，不是创建 `std::less`。解析器记着当前作用域里的参数和局部变量名，出了作用域就忘掉。类的数据成员还没有这样处理：成员和某个模板同名时，成员函数里的 `name < x` 仍然当成模板实参，要写 `this->name < x`。
+4. **参数和局部变量遮住同名的类型和模板**，和 C++ 一样：函数有个参数叫 `count`，`count < n` 就是比较，哪怕 `std::count` 是看得见的函数模板；有个局部变量叫 `less`，`less(a, b)` 调用的是这个变量，不是创建 `std::less`。解析器记着当前作用域里的参数和局部变量名，出了作用域就忘掉。类的数据成员还没有这样处理：成员和某个模板同名时，成员函数里的 `name < x` 仍然当成模板实参，要写 `this->name < x`。`::` 前面的名字只按类型和模块找（[basic.lookup.qual.general]/1），所以局部变量 `S` 遮不住 `S::make()` 里的类 `S`，和 C++ 一样。
 
 再加上 §3.1 的限制，C++ 里最麻烦的那几种歧义（most vexing parse、`T(x);`、C 风格转换 `(T)x` 和 `(a) - b`）都不存在了。剩下的情况要靠试探解析处理，可以参考 clang 的 `lib/Parse/ParseTentative.cpp`。
 
@@ -1224,7 +1228,7 @@ std::vector<int32_t>::iterator it = v.begin();
 ```
 
 - 类里、类外的成员函数里可以只写名字；类外写 `Class::Name`，模板参数后面写 `typename T::Name`（§4.6 的规则）。受访问控制：`private` 的别名在类外不能用。
-- 名字不能和类的其他成员相同，也不能和类同名。和命名空间作用域的别名一样不分先后，绕回自己报错，没被用到的也检查。
+- 名字不能和类的其他成员相同，也不能和类同名。和命名空间作用域的别名一样不分先后，绕回自己报错，没被用到的也检查。C++ 里成员声明（函数体、默认实参、默认成员初始值之外）只看得见前面声明的成员，所以 `using A = B; using B = int32_t;` 在 C++ 里是错的，Kern 接受。一种情况报错：类外面也有这个名字的类型，类里在成员别名（或嵌套的类、枚举）声明之前就用到了它。C++ 在那里找到的是外面的类型，之后才是成员，同一个名字在类里有两个意思（[class.member.lookup]/6，不要求报错，g++ 报，clang 不报），Kern 一律是成员，结果会和 clang 不同。
 - 类模板的每个实例各有一份，`Box<int32_t>::value_type` 和 `Box<bool>::value_type` 是不同的类型；别名里的错误在实例化时针对这组实参报告，和 C++ 一样。右边可以用 `decltype`（§4.7）。
 - 有了它，类型特征就能照 C++ 的写法写：`std::remove_reference_t`、`std::remove_const_t`、`std::remove_cvref_t`（`lib/std/type_traits.kn`，主模板加偏特化，`type` 成员）。标准库容器有 C++ 的成员类型：`value_type`、`size_type`、`reference`、`pointer`、`iterator`、`const_iterator` 等，`unordered_map` 有 `key_type`、`mapped_type`，`expected` 有 `error_type`。
 - 还没有的：类里的别名模板（`template<class U> using rebind = ...;`）；函数里的 `using`；`using a::b;` 和 `using namespace`。
@@ -1304,7 +1308,7 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
 
   - 静态成员函数没有 `this`，和 C++ 一样：`C::f(...)`、`o.f(...)`（`o` 照样求值，只是不传进去）、类里直接写 `f(...)`。在它里面用非静态成员、`this`，或在 lambda 里捕获 `this`，都报错并说明原因；没有对象的地方调用非静态成员函数也一样（静态成员函数里、嵌套类里、`C::f()` 写在没有 `C` 的 `this` 的地方）。有 `this` 的地方写 `C::g()` 调用非静态的 `g`，和 C++ 一样作用在 `*this` 上。
   - 可以在类外定义（`static` 只写在类里的声明上），可以是模板，可以和非静态的同名重载；参数相同的一个静态、一个非静态报错（C++ 也不允许）。不能是构造函数、析构函数、转换运算符，不能带 `const`、`&`、`&&`。运算符只有 `static operator()`（C++23）；别的静态运算符还没有实现。
-  - **静态数据成员是 `static constexpr`（常量）或 `static constinit`（变量）**。它和命名空间作用域的变量是一回事，§3.3 的规则照样适用：值在编译时算出，常量放在只读数据里，`constinit` 变量放在可写数据里、整个程序一个对象。只写 `static int32_t count;` 报错并说明该写哪个。用法：`C::N`、类里直接写 `N`、`o.N`（`o` 照样求值）；常量能用在常量表达式里（`std::array<int32_t, C::N>`、`static_assert`），`constinit` 变量不能。
+  - **静态数据成员是 `static constexpr`（常量）或 `static constinit`（变量）**。它和命名空间作用域的变量是一回事，§3.3 的规则照样适用：值在编译时算出，常量放在只读数据里，`constinit` 变量放在可写数据里、整个程序一个对象。只写 `static int32_t count;` 报错并说明该写哪个，之后按 `static constinit` 继续检查，用到它不再报错。C++ 里在类外定义（`int32_t C::count = 3;`）的写法也报错，说明值写在类里的声明上。用法：`C::N`、类里直接写 `N`、`o.N`（`o` 照样求值）；常量能用在常量表达式里（`std::array<int32_t, C::N>`、`static_assert`），`constinit` 变量不能。
   - 访问控制照常。嵌套类里可以直接用外层类的静态成员。类模板的每个实例各有一份：`Buf<int32_t, 4>::extent` 是 4。
   - 符号名：静态成员函数和成员函数一样跟在类后面，只是没有 `this` 参数；常量是类后面加名字和 `.const`，`linkonce_odr`。
 - **嵌套类**：类里可以写 `struct`/`class`/`union`，和 C++ 一样。
@@ -1554,6 +1558,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   - 没导出的 `auto` 函数可以被导出模板的函数体调用；模板在别的模块里实例化时，在那里检查这个函数体以得到类型（不生成代码），推导出来的类型算进模块的接口哈希：改了函数体、类型跟着变了，用户会重编；类型没变就不重编（`test/modules/deduced-return.kn`）。
   - 推导返回类型的成员函数要在类里定义；`auto&&` 返回还没有做。
 - 支持默认参数（见下面）和函数重载。
+- **声明了、用到了、却没有定义的函数，编译时报错**，不留给链接器（[basic.def.odr]/11，C++ 不要求报错，链接时才失败）。函数只能定义在声明它的模块里，所以检查完一个模块就知道：本模块的，以及别的模块导出的（定义在那个模块的哪个文件都行）。不是纯虚函数的虚函数没有定义，也报错：类的虚函数表要用它。没用到的声明、`extern "C"` 函数、只出现在 `decltype` 里的不报。
 - **重载决议简化为三个等级**：
   1. 精确匹配（包括加 `const`、引用绑定）；
   2. 无损拓宽，或者派生类指针/引用转成基类；
@@ -1605,6 +1610,8 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **什么都没捕获的 lambda 能隐式转成函数指针**（§4.3），类型由 `operator()` 的参数和返回类型决定：`using Unary = int32_t(*)(int32_t);` 之后可以写 `Unary f = [](int32_t x) { return x + 1; };`。捕获了东西的、参数类型对不上的，报错时说明原因。编译期也能转（§10）。
 - **函数之外的 lambda**：可以写在命名空间作用域和类的 `static` 成员的 `constexpr`、`constinit` 变量的声明里（`constexpr auto twice = [](int32_t x) { return x * 2; };`、`constexpr Unary P = [](int32_t x) { ... };`），以及命名空间作用域和类里的 `static_assert` 里、枚举的值里（§4.6），和 C++ 一样。周围没有局部变量，所以不能有默认捕获 `[=]`、`[&]`，不能捕获 `this`（C++ 也报错），常量不用捕获；初始化捕获 `[k = 5]` 可以，闭包对象就是一个有成员的类的常量。类模板的 `static` 成员里的，每个实例化各有一个闭包类型（`test/codegen/run-constexpr-lambda.kn`、`test/sema/lambda-outside-functions.kn`）。
 
+- 捕获和参数不能同名（`[x](int32_t x)`），和 C++ 一样报错。
+
 **和 C++ 不同的地方：**
 
 - **`[=]` 不隐式捕获 `this`**。C++ 里 `[=]` 看起来是"全拷贝"，实际只拷贝了 `this` 指针，对象死了 lambda 就悬空了；C++20 已经把这种用法标为废弃。Kern 里在 `[=]` 的 lambda 里用成员或 `this` 报错，提示写 `[=, this]`（指针）或 `[=, *this]`（拷贝对象）。`[&]` 照旧隐式捕获 `this`。
@@ -1637,6 +1644,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **求值顺序全部从左到右**，包括函数参数和二元运算的两个操作数。
 - **条件必须是 `bool`**：`if (p)`、`while (n)` 都不允许，要写 `if (p != nullptr)`、`while (n != 0)`。`!` 也只能作用于 `bool`，`!p`（`p` 是指针）不允许。
 - **赋值不能直接作为条件**：`if (a = b)` 报错。其他地方赋值仍然是表达式，`a = b = c` 可以用。
+- **条件里不能声明变量**：`if (bool b = f())`、`while (T x = next())` 报错。C++ 这种写法多半靠指针或整数隐式转成 `bool`，Kern 没有这种转换，剩下 `bool` 的情况用 `if (bool b = f(); b)`；`while` 写成 `while (true) { ... if (!b) break; ... }`。报错以后变量照样声明，循环体、分支里用到它不再报错。
 - `sizeof(T)`、`alignof(T)` 和 C++ 一样，类型是 `size_t`，类的布局和 clang 给的相同（§5.7）；没有成员的类占 1 个字节。目前只能写类型，`sizeof(表达式)` 还没有实现。
 - `c ? a : b` 的两个分支必须是同一类型（指针和 `nullptr` 除外）。两个分支都是同一类型的左值时结果是左值，否则是右值，和 C++ 一样。`const T& max(const T& a, const T& b) { return a < b ? b : a; }` 靠的就是这一条：结果如果是右值，返回的就是临时对象的引用。
 - `T(x)` 在 `T` 不是类类型时是显式转换，等于 `static_cast<T>(x)`。模板里写 `T(1)`，`T` 是 `double` 或者是一个有构造函数的类都能用。
@@ -1644,6 +1652,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 ### 7.2 控制流
 
 - `if`、`if (init; cond)`、`if constexpr`、`while`、`do-while`、C 风格 `for`、range-for `for (auto& x : v)`，都和 C++ 一样。
+- `for` 的循环体、range-for 的循环体、`if` 的分支不能再声明这条语句自己的变量（`for (int32_t i = 0; ...) { int32_t i = 5; }`），和 C++ 一样报重定义（[basic.scope.block]/2）；里面再套一层块就可以。`while`、`do` 的循环体可以遮住外面的名字，和普通的块一样。
 - 返回 `void` 的函数里可以写 `return g();`，只要 `g()` 也是 `void`，和 C++ 一样。泛型代码靠它把调用的结果原样交出去，不用区分有没有返回值。
 - **range-for** 的含义和 C++ 的定义一样，就是下面这段代码，编译器也是照这样展开的（`--dump-ast` 能看到）：
 
@@ -1718,6 +1727,7 @@ void f(Ordered auto x);
 - `if constexpr`、`static_assert`。
 - 依赖名字的 `typename` 和 `template` 消歧义符。
 - **任何类型都能做模板实参**，包括 `void`、引用和函数类型，和 C++ 一样。模板拿它做了不允许的事（`T v;` 而 `T = void`），在模板里那一行报错，再加一条注释指出这个实例化是在哪里用到的。`std::vector<void>` 因此会报一串错（每个用到 `T&` 的成员各一条），这和 clang 差不多；C++ 标准库靠 concepts 先挡住，Kern 的 `std` 目前没有这样挡。
+- 模板里的声明（成员、参数、局部变量）不能和模板参数同名，和 C++ 一样报错（[temp.local]/6）。
 - **默认模板实参**：`template<typename T, typename D = default_delete<T>>`、`template<typename T, size_t N = 16>`。默认值可以用它前面的参数；有默认值的参数后面的参数也都要有（参数包除外，参数包不能有默认值）。类模板和别名模板少写的实参取默认值，`unique_ptr<Node>` 和 `unique_ptr<Node, default_delete<Node>>` 是同一个类。函数模板里，从实参推不出来的参数取默认值：`template<typename T, typename U = T> T exchange(T& obj, U&& value)` 用 `exchange(p, nullptr)` 调用时 `U` 是 `T`。默认值在模板所在的模块里解析，和使用的地方 import 了什么无关。全部参数都有默认值时仍然要写 `<>`：`buf<> b;`。
 - 实现方式是单态化。相同的实例化在不同模块里会合并（LLVM 的 `linkonce_odr`）。
 
@@ -2177,6 +2187,8 @@ rank(point);   // Point 又小又是 Key：三个都成立，调用 (2)
 
 concept 的实参里出现的类型按 §8.6 的规则比较（别名是它代表的类型，名字是它指的声明）；每个模板的约束在它自己的模块里拆。拆出来的子句超过 4096 条时（`||` 很多的约束会指数增长）也当作分不出来。
 
+concept 的名字在它的定义（`;`）之后才有，所以定义里用到自己（`concept C = ... && C<T>;`）在定义处报错，和 C++ 一样；之后它按 `true` 处理，用到它的地方不连带报错。几个 concept 绕成一圈的，在检查到的时候报"超过 512 层"。
+
 **还没有的：**
 
 - 普通构造函数后面的 `requires`（"`T` 满足某个条件时才有这个构造函数"）。析构函数、拷贝和移动操作后面的已经有了，见下面。
@@ -2437,6 +2449,8 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 | `#include`、`#define`、`#ifdef` | 预处理器 | §2.5 |
 | `T x(args);` | most vexing parse | `T x{args};` |
 | `T(x);` 当声明 | 和函数式转换有歧义 | 本来就是声明的话，写 `T x;` |
+| 函数里的 `int32_t g(int32_t);`、`P p();` | 块作用域的函数声明，most vexing parse 的来源 | 函数声明写在命名空间作用域；要一个值写 `P p{};` |
+| `if (bool b = f())`、`while (T x = next())` | 条件里的声明，多半靠隐式转成 `bool` | `if (bool b = f(); b)`；`while (true) { ... }` 里判断后 `break` |
 | `int32_t a, *b;` | 声明符语法 | 一条声明只写一个名字 |
 | `struct S { ... } s;` | 声明符语法：一条声明既定义类又声明变量 | `struct S { ... };` 之后另写 `S s{...};` |
 | `void (*f)(int32_t);` | 声明符语法 | `using F = void(*)(int32_t); F f = ...;` |

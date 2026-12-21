@@ -158,7 +158,7 @@ private:
         "bit_cast"};
     return llvm::is_contained(Names, Tok.getText());
   }
-  bool isTypeName(const Token &Tok) const {
+  bool isTypeName(const Token &Tok, bool IgnoreLocals = false) const {
     if (Tok.isNot(tok::identifier))
       return false;
     llvm::StringRef Name = Tok.getText();
@@ -169,7 +169,13 @@ private:
     // C++: "bool less(...)" inside a function that has a parameter "less".
     return (TypeNames.contains(Name) ||
             llvm::is_contained(ClassTypeNames, Name)) &&
-           !isLocalName(Name);
+           (!isLocalName(Name) || IgnoreLocals);
+  }
+  /// The same for a name followed by "::", before which only types and
+  /// namespaces count ([basic.lookup.qual.general]/1): a local variable S
+  /// does not hide the class in "S::make()".
+  bool isTypeNameBeforeColons(const Token &Tok, const Token &Next) const {
+    return Next.is(tok::coloncolon) && isTypeName(Tok, /*IgnoreLocals=*/true);
   }
   /// Whether "Class::Member" is a type: an enum declared inside the
   /// class Class of the module Qualifier, or of this one if that is empty.
@@ -418,6 +424,11 @@ private:
   /// V, marked as a declaration the parser reported an error in.
   VarDecl *invalidVar(VarDecl *V);
   Stmt *parseWhileStmt();
+  /// "if (bool b = f())", "while (T x = next())": a variable declared in
+  /// the condition, which Kern does not have. Reports it and returns the
+  /// variable (invalid, so its uses are quiet), with the tokens up to the
+  /// ')' consumed; null, consuming nothing, if this is no such thing.
+  VarDecl *parseConditionDeclaration(llvm::StringRef Keyword);
   Stmt *parseSwitchStmt();
   Stmt *parseUsingEnum();
   Stmt *parseDoStmt();
@@ -485,6 +496,13 @@ private:
   /// The parameters of the class template whose members are being parsed:
   /// a member template cannot reuse their names.
   llvm::ArrayRef<TemplateParam> EnclosingParams;
+  /// Statements one statement turned into besides itself: the second and
+  /// later names of a structured binding. The block it is in takes them.
+  llvm::SmallVector<Stmt *, 2> PendingStmts;
+  /// Reports a declaration inside a template that reuses the name of one
+  /// of its parameters: "template<typename T> struct S { int32_t T; };",
+  /// as C++ does ([temp.local]/6).
+  void rejectTemplateParamName(llvm::StringRef Name, llvm::SMLoc Loc);
   /// The parameter packs of the template being parsed: "typename... Ts"
   /// and the function parameters "Ts... args".
   llvm::SmallVector<llvm::StringRef, 2> PackNames;
@@ -543,6 +561,9 @@ private:
   /// Whether the tokens from the cursor on, a type and then a name and
   /// '(', declare a function; "static constexpr" can start either.
   bool declaresFunctionAhead();
+  /// Whether a data member follows: a type and a name, then '=', '{' or
+  /// ';'.
+  bool declaresDataMemberAhead();
   bool PendingNoUniqueAddress = false;
   /// Parses "[[name]] [[name]]...". False after an error.
   bool parseAttributes(bool &Nodiscard, bool *Noreturn = nullptr,

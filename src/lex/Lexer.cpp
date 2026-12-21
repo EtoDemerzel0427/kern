@@ -327,9 +327,15 @@ Token Lexer::lexIdentifierOrKeyword(const char *Start) {
     const char *Next = Cur;
     while (*Next == ' ' || *Next == '\t')
       ++Next;
-    if (llvm::is_contained(";,)]{}", *Next) ||
-        (*Next == '=' && Next[1] != '='))
+    bool NameGoesHere = llvm::is_contained(";,)]{}", *Next) ||
+                        (*Next == '=' && Next[1] != '=');
+    if (NameGoesHere)
       Alt = tok::identifier;
+    // A word that only qualifies a declaration ("static inline int32_t
+    // n", "explicit S(int32_t)") goes on as if it were not written.
+    else if (Text == "inline" || Text == "register" || Text == "explicit" ||
+             Text == "volatile" || Text == "thread_local")
+      return lex();
     return Token(Alt, Text);
   }
   return Token(It->second.Kind, Text);

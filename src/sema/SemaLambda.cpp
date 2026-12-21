@@ -416,6 +416,26 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     return true;
   };
 
+  // A parameter cannot have the name of a capture, as in C++
+  // ([expr.prim.lambda.capture]/5): in the body the name could mean
+  // either.
+  {
+    const FunctionDecl *Call = nullptr;
+    if (auto *F = dyn_cast<FunctionDecl>(E->getCall()))
+      Call = F;
+    else if (auto *T = dyn_cast<TemplateDecl>(E->getCall()))
+      Call = dyn_cast<FunctionDecl>(T->getPattern());
+    for (const LambdaCapture &C : E->getCaptures())
+      for (const ParamDecl *P : Call ? Call->getParams()
+                                     : llvm::ArrayRef<ParamDecl *>())
+        if (!C.Name.empty() && P->getName() == C.Name) {
+          error(P->getNameLoc(),
+                "'" + C.Name + "' is both a capture and a parameter of the "
+                "lambda; rename one of them");
+          note(C.Range.Start, "it is captured here");
+        }
+  }
+
   // The capture list as written.
   for (const LambdaCapture &C : E->getCaptures()) {
     llvm::SMLoc Loc = C.Range.Start;

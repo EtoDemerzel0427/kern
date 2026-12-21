@@ -814,7 +814,8 @@ unsigned Parser::typeNameLength(unsigned Offset) const {
   QualifiedName Q;
   if (First == Offset && peek(Offset).is(tok::kw_decltype))
     return decltypeLength(Offset);
-  if (isTypeStart(peek(First))) {
+  if (isTypeStart(peek(First)) ||
+      isTypeNameBeforeColons(peek(First), peek(First + 1))) {
     Length = 1;
     Name = peek(First).getText();
   } else if (peekQualifiedName(Q, First) && Q.IsType) {
@@ -1048,6 +1049,19 @@ bool Parser::declaresFunctionAhead() {
          (peek(Length).is(tok::identifier) && peek(Length + 1).is(tok::l_paren));
 }
 
+bool Parser::declaresDataMemberAhead() {
+  llvm::SaveAndRestore<size_t> Back(Index, Index);
+  while (cur().is(tok::kw_const))
+    ++Index;
+  unsigned Length = typeNameLength();
+  if (Length == 0)
+    return false;
+  while (peek(Length).isOneOf(tok::star, tok::amp, tok::ampamp, tok::kw_const))
+    ++Length;
+  return peek(Length).is(tok::identifier) &&
+         peek(Length + 1).isOneOf(tok::equal, tok::l_brace, tok::semi);
+}
+
 bool Parser::tryConsumeConsteval() {
   if (cur().isNot(tok::kw_consteval))
     return false;
@@ -1159,7 +1173,7 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
     errorAtCur("'typename' goes in front of a type declared inside another "
                "one, as in 'typename T::Kind'");
     return nullptr;
-  } else if (isTypeName(cur())) {
+  } else if (isTypeName(cur()) || isTypeNameBeforeColons(cur(), peek())) {
     Name = cur().getText();
   } else if (!BK && peekQualifiedName(Q)) {
     // "geom::Point": a class of another module.
@@ -2269,9 +2283,26 @@ Decl *Parser::parseConcept(llvm::SMLoc Start,
   if (!expect(tok::equal, "after the name of the concept: a concept is "
                           "defined as 'concept Name = condition;'"))
     return nullptr;
+  size_t First = Index;
   Expr *Constraint = parseBinary(1); // up to '||'
   if (!Constraint || !expect(tok::semi, "after the definition of a concept"))
     return nullptr;
+  // The concept's name is in scope only after its definition
+  // ([basic.scope.pdecl]/13): a concept cannot use itself. Without this
+  // the mistake would surface only where the concept is checked, as a
+  // recursion that never ends.
+  for (size_t I = First; I + 1 < Index; ++I)
+    if (Tokens[I].is(tok::identifier) &&
+        Tokens[I].getText() == Name.getText() &&
+        (I == First ||
+         !Tokens[I - 1].isOneOf(tok::coloncolon, tok::period, tok::arrow))) {
+      error(Tokens[I].getLocation(),
+            "a concept cannot use its own name in its definition; the name "
+            "only exists after the ';'");
+      // Its uses are then checked against "true", without an error each.
+      Constraint = Ctx.create<BoolLiteral>(true, Constraint->getRange());
+      break;
+    }
   return Ctx.create<ConceptDecl>(Name.getText(), Name.getLocation(),
                                  Ctx.copyArray<TemplateParam>(Params),
                                  Constraint, rangeFrom(Start));
@@ -2311,7 +2342,8 @@ Decl *Parser::parseDeclAfterExport() {
   if (cur().is(tok::kw_static)) {
     errorAtCur("'static' is not allowed at namespace scope; a declaration is "
                "private to its module unless it is exported");
-    return nullptr;
+    // The declaration is kept, as if it were written without the word.
+    consume();
   }
 
   uint32_t FirstGlobalExpr = Ctx.getNextExprId();
@@ -2494,6 +2526,12 @@ Decl *Parser::parseDeclAfterExport() {
       return nullptr;
     } else {
       consume();
+    }
+    if (cur().isOneOf(tok::equal, tok::l_brace, tok::semi)) {
+      errorAtCur("a static data member is defined where its class declares "
+                 "it, as in 'static constinit int32_t n = 0;'; only member "
+                 "functions can be defined outside their class");
+      return nullptr;
     }
     if (cur().isNot(tok::l_paren)) {
       errorAtCur("only member functions can be defined outside their class");
@@ -3030,6 +3068,18 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       PendingConstexpr = true;
       IsConstexpr = false;
     }
+    bool Recovered = false;
+    if (!IsConstinit && !IsConstexpr && declaresDataMemberAhead()) {
+      // Spec §3.3: a variable outside every function has its first value
+      // worked out when the program is compiled. Checked on as the
+      // variable it is, so that its uses are not reported too.
+      error(StaticLoc,
+            "a static data member is a variable outside every function, "
+            "whose value is worked out when the program is compiled (spec "
+            "§3.3): write 'static constinit' for a variable, 'static "
+            "constexpr' for a constant");
+      IsConstinit = Recovered = true;
+    }
     if (IsConstinit || IsConstexpr) {
       // "static constexpr int32_t N = 4;": a constant of the class, global
       // like one at namespace scope (spec §3.3). "static constinit": a
@@ -3057,6 +3107,9 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
                                          Type, Name, /*InForInit=*/false);
       if (!V)
         return nullptr;
+      // "static int32_t n;" said what is wrong already.
+      if (Recovered && V->getInitArgs().empty())
+        V = invalidVar(V);
       V->setGlobal();
       if (IsConstinit)
         V->setConstinit();
@@ -3359,6 +3412,7 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   }
   expect(tok::semi, "after the member declaration");
 
+  rejectTemplateParamName(Name.getText(), Name.getLocation());
   auto *Field =
       Ctx.create<FieldDecl>(Type, Name.getText(), Name.getLocation(), Access,
                             DefaultInit, Index, rangeFrom(Start));
@@ -4026,6 +4080,7 @@ ParamDecl *Parser::parseParam() {
       return nullptr;
     noteTravellingNames(Begin);
   }
+  rejectTemplateParamName(Name, NameLoc);
   auto *P = Ctx.create<ParamDecl>(Type, Name, NameLoc, rangeFrom(Start));
   if (Default) {
     P->setDefaultArg(Default);
@@ -4082,6 +4137,34 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
     // Taken as the name, so that the rest of the declaration is checked.
     errorAtCur("'" + cur().getText() +
                "' is a keyword in Kern; it cannot name a variable");
+  } else if (cur().is(tok::l_square) && peek().is(tok::identifier)) {
+    // "auto [a, b] = p;": a structured binding ([dcl.struct.bind]). Each
+    // name is declared all the same, so that its uses are quiet.
+    errorAtCur("structured bindings are not implemented yet; name the "
+               "object and use its members, as in 'auto p = ...; p.first'");
+    consume();
+    llvm::SmallVector<Token, 4> Names;
+    while (cur().is(tok::identifier)) {
+      Names.push_back(consume());
+      if (!tryConsume(tok::comma))
+        break;
+    }
+    skipToStmtEnd();
+    if (Names.empty())
+      return nullptr;
+    VarDecl *First = nullptr;
+    for (const Token &N : Names) {
+      VarDecl *V = invalidVar(Ctx.create<VarDecl>(
+          Type, N.getText(), N.getLocation(), VarDecl::InitStyle::Copy,
+          llvm::ArrayRef<Expr *>(), IsConstexpr, NumLocals++,
+          rangeFrom(Start)));
+      noteLocalName(V->getName());
+      if (!First)
+        First = V;
+      else
+        PendingStmts.push_back(Ctx.create<DeclStmt>(V, rangeFrom(Start)));
+    }
+    return First;
   } else if (cur().isNot(tok::identifier)) {
     errorAtCur("expected a variable name after the type");
     return nullptr;
@@ -4093,9 +4176,21 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
     V->setStaticLocal();
   if (V && IsConstinit)
     V->setConstinit();
-  if (V)
+  if (V) {
+    rejectTemplateParamName(V->getName(), V->getNameLoc());
     noteLocalName(V->getName());
+  }
   return V;
+}
+
+void Parser::rejectTemplateParamName(llvm::StringRef Name, llvm::SMLoc Loc) {
+  if (Name.empty() ||
+      (!llvm::is_contained(TemplateParams, Name) &&
+       llvm::none_of(EnclosingParams,
+                     [&](const TemplateParam &P) { return P.Name == Name; })))
+    return;
+  error(Loc, "'" + Name + "' is a parameter of the template; a declaration "
+             "inside the template cannot reuse its name");
 }
 
 // initializer:
@@ -4123,6 +4218,30 @@ VarDecl *Parser::parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
     if (!parseInitListArgs(Args))
       return nullptr;
   } else if (cur().is(tok::l_paren)) {
+    // "T f();", "T f(int32_t);", "T f(U u, V v);": C++ reads a function
+    // declaration ([dcl.fct]), which Kern has only at namespace scope and
+    // in classes. The name is still declared, so that its uses are quiet.
+    unsigned TypeLength = typeNameLength(1);
+    if (!InForInit &&
+        (peek().is(tok::r_paren) ||
+         (peek().is(tok::kw_const) && typeNameLength(2) != 0) ||
+         (TypeLength != 0 &&
+          peek(1 + TypeLength)
+              .isOneOf(tok::identifier, tok::r_paren, tok::comma, tok::star,
+                       tok::amp, tok::ampamp, tok::kw_const)))) {
+      error(Name.getLocation(),
+            "this declares a function '" + Name.getText() + "' in C++; Kern "
+            "declares functions only outside of functions, so move it there" +
+                (peek().is(tok::r_paren)
+                     ? ", or to create a value write '" + Name.getText() +
+                           "{}'"
+                     : std::string()));
+      skipToStmtEnd();
+      return invalidVar(Ctx.create<VarDecl>(
+          Type, Name.getText(), Name.getLocation(), VarDecl::InitStyle::Direct,
+          llvm::ArrayRef<Expr *>(), IsConstexpr, NumLocals++,
+          rangeFrom(Start)));
+    }
     // "T x(args);" is where C++'s most vexing parse comes from.
     errorAtCur("'" + Name.getText() + "(...)' is not a valid initializer; "
                "write '" + Name.getText() + "{...}' or '" + Name.getText() +

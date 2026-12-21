@@ -1,0 +1,2 @@
+int32_t S::g() const { return 1; }
+int32_t f(int32_t x) { return x + 2; }

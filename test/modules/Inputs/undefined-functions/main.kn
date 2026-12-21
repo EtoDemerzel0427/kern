@@ -1,0 +1,3 @@
+import lib;
+import std;
+int32_t main() { lib::S s; std::println("{} {}", s.g(), lib::f(1)); return 0; }

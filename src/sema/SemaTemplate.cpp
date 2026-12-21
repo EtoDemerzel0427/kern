@@ -1556,6 +1556,11 @@ void Sema::markUsed(const FunctionDecl *F) {
   if (!F || Unevaluated)
     return;
   const RecordDecl *R = F->getParent();
+  // Whether it is defined is known once its module has been checked.
+  if (!F->getDefinition() && !F->isExternC() && !F->isDeleted() &&
+      !F->isDefaulted() && !F->isImplicit() && !F->isPure() &&
+      !F->isInstantiated() && F->getOwningModule())
+    UsedWithoutBody.insert({F->getCanonical(), UseLoc});
   // "~T() = default;" is a function with an empty body, called like any
   // destructor; the members are destroyed after its body.
   if (R && F->isDefaulted() && !F->isDestructor()) {
@@ -5247,4 +5252,37 @@ QualType Sema::checkEnumerator(EnumeratorExpr *E, QualType Hint) {
     T = D->getUnderlyingType();
   setType(E, T);
   return T;
+}
+
+void Sema::reportUsedWithoutBody() {
+  for (auto [F, Loc] : UsedWithoutBody) {
+    if (F->getDefinition())
+      continue;
+    const RecordDecl *R = F->getParent();
+    const ModuleDecl *M = F->getOwningModule();
+    std::string Name =
+        "'" +
+        (R                                   ? R->getQualifiedName() + "::"
+         : M != CurModule && !M->isRoot() ? M->getNamespace().str() + "::"
+                                             : std::string()) +
+        (F->isConstructor()  ? std::string("constructor")
+         : F->isDestructor() ? std::string("destructor")
+                             : F->getName().str()) +
+        "'";
+    // A virtual function is used by the table of its class, which has no
+    // place in the source.
+    if (!Loc.isValid() && F->isVirtual()) {
+      error(F->getNameLoc(),
+            Name + " is never defined; a virtual function that is not pure "
+                   "needs a definition, which the table of virtual functions "
+                   "of its class refers to");
+      continue;
+    }
+    error(Loc.isValid() ? Loc : F->getNameLoc(),
+          Name + " is used but never defined; a function is defined in the "
+                 "module that declares it");
+    if (Loc.isValid())
+      note(F->getNameLoc(), Name + " is declared here");
+  }
+  UsedWithoutBody.clear();
 }

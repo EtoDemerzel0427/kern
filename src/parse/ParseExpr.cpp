@@ -1026,7 +1026,7 @@ Expr *Parser::parsePrimary() {
                                          llvm::ArrayRef<Expr *>(),
                                          rangeFrom(Start));
     }
-    if (isTypeName(cur())) {
+    if (isTypeName(cur()) || isTypeNameBeforeColons(cur(), peek())) {
       // A class name in an expression starts a value of that class.
       llvm::StringRef TypeName = consume().getText();
       // "Ts...[I]{}", "Ts...[I](x)": a value of one element of a pack of

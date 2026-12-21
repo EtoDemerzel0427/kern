@@ -109,15 +109,13 @@ int long short signed unsigned wchar_t char8_t char16_t char32_t goto register v
 // CHECK-NEXT: identifier 'char16_t'
 // CHECK-NEXT: identifier 'char32_t'
 // CHECK-NEXT: identifier 'goto'
-// CHECK-NEXT: identifier 'register'
-// CHECK-NEXT: identifier 'volatile'
+// 'register', 'volatile', 'inline' and 'explicit' only qualify a
+// declaration: after the error they are dropped, as if not written.
 // CHECK-NEXT: identifier 'typedef'
 // CHECK-NEXT: identifier 'throw'
 // CHECK-NEXT: identifier 'catch'
 // CHECK-NEXT: identifier 'noexcept'
 // CHECK-NEXT: identifier 'typeid'
-// CHECK-NEXT: identifier 'inline'
-// CHECK-NEXT: identifier 'explicit'
 // CHECK-NEXT: identifier 'new'
 // CHECK-NEXT: identifier 'NULL'
 
@@ -160,7 +158,7 @@ alignas asm thread_local co_await co_return co_yield
 // ERR-NOT: error:
 // CHECK-NEXT: identifier 'alignas'
 // CHECK-NEXT: identifier 'asm'
-// CHECK-NEXT: identifier 'thread_local'
+// 'thread_local' is dropped like 'inline'.
 // CHECK-NEXT: identifier 'co_await'
 // CHECK-NEXT: identifier 'co_return'
 // CHECK-NEXT: identifier 'co_yield'

@@ -113,7 +113,7 @@ void misuse() {
     // CHECK-DAG: :[[@LINE-6]]:41: error: a constraint has to be of type 'bool', not 'size_t'
     // CHECK-DAG: :[[@LINE-2]]:5: error: the constraint of 'not_bool' is not satisfied: 'Point' does not satisfy 'NotBool', because 'sizeof(T)' is not a 'bool'
     bool l = Loop<Point>;
-    // CHECK-DAG: :[[@LINE-7]]:31: error: checking the concept 'Loop' is more than 512 concepts deep; it probably leads to itself
+    // CHECK-DAG: :[[@LINE-7]]:38: error: a concept cannot use its own name in its definition; the name only exists after the ';'
     bool y = Equal<Point, Point>;
     // CHECK-DAG: :[[@LINE-1]]:14: error: 'Equal' takes 1 template argument, but 2 were given
     bool z = Equal;
@@ -211,3 +211,9 @@ void ordering() {
     sides(p, w);
     sides(w, p);
 }
+
+// Concepts that lead to each other are caught where one is checked.
+template <typename T> concept LoopA = LoopB<T>;
+// CHECK-DAG: :[[@LINE-1]]:31: error: checking the concept 'LoopA' is more than 512 concepts deep; it probably leads to itself
+template <typename T> concept LoopB = LoopA<T>;
+bool round() { return LoopA<Point>; }

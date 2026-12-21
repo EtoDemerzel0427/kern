@@ -1531,6 +1531,8 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
       return checkFunctionName(E, Found, Hint);
     return {};
   }
+  if (isOwnInitializerUse(E->getName(), E->getRange()))
+    return {};
   Decl *D = lookup(E->getName());
   // "&n" in a lambda that captures the constexpr variable n: the member of
   // the closure. Its other uses are the constant (checkLambda).
@@ -2452,6 +2454,8 @@ QualType Sema::checkCall(CallExpr *E) {
     Site.Name = "'" + Callee->getName().str() + "'";
     Site.NameLoc = Callee->getLoc();
     Site.ObjectRange = Callee->getRange();
+    if (isOwnInitializerUse(Callee->getName(), Callee->getRange()))
+      return {};
     Decl *D = lookup(Callee->getName());
     if (D && !isMemberNameUnambiguous(D, Callee->getName(), Callee->getLoc()))
       return {};

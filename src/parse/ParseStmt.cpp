@@ -160,6 +160,8 @@ CompoundStmt *Parser::parseCompoundStmt() {
       Body.push_back(S);
     else
       skipToStmtEnd(); // drop the broken statement and keep going
+    Body.append(PendingStmts.begin(), PendingStmts.end());
+    PendingStmts.clear();
   }
   if (!expect(tok::r_brace, "to close the block"))
     return nullptr;
@@ -229,7 +231,11 @@ Stmt *Parser::parseIfStmt() {
 
   // if (init; cond): the init is a declaration, which brings its own ';'.
   Stmt *Init = nullptr;
-  if (isStartOfDeclaration()) {
+  Expr *Cond = nullptr;
+  if (VarDecl *V = parseConditionDeclaration("if")) {
+    Init = Ctx.create<DeclStmt>(V, V->getRange());
+    Cond = Ctx.create<BoolLiteral>(true, V->getRange());
+  } else if (isStartOfDeclaration()) {
     llvm::SMLoc InitStart = cur().getLocation();
     VarDecl *Var = parseVarDecl();
     if (!Var)
@@ -237,7 +243,8 @@ Stmt *Parser::parseIfStmt() {
     Init = Ctx.create<DeclStmt>(Var, rangeFrom(InitStart));
   }
 
-  Expr *Cond = parseCondition();
+  if (!Cond)
+    Cond = parseCondition();
   if (!Cond)
     return nullptr;
   if (!expect(tok::r_paren, "after the condition"))
@@ -304,7 +311,9 @@ Stmt *Parser::parseWhileStmt() {
 
   if (!expect(tok::l_paren, "after 'while'"))
     return nullptr;
-  Expr *Cond = parseCondition();
+  VarDecl *Declared = parseConditionDeclaration("while");
+  Expr *Cond = Declared ? Ctx.create<BoolLiteral>(false, Declared->getRange())
+                        : parseCondition();
   if (!Cond)
     return nullptr;
   if (!expect(tok::r_paren, "after the condition"))
@@ -313,7 +322,55 @@ Stmt *Parser::parseWhileStmt() {
   Stmt *Body = parseStatement();
   if (!Body)
     return nullptr;
-  return Ctx.create<WhileStmt>(Cond, Body, rangeFrom(Start));
+  Stmt *Loop = Ctx.create<WhileStmt>(Cond, Body, rangeFrom(Start));
+  if (!Declared)
+    return Loop;
+  // The variable is in scope in the body, so that its uses are quiet.
+  Stmt *Both[] = {Ctx.create<DeclStmt>(Declared, Declared->getRange()), Loop};
+  return Ctx.create<CompoundStmt>(Ctx.copyArray<Stmt *>(Both),
+                                  rangeFrom(Start));
+}
+
+VarDecl *Parser::parseConditionDeclaration(llvm::StringRef Keyword) {
+  // A declaration that ends at the ')' rather than at a ';'.
+  if (!isStartOfDeclaration())
+    return nullptr;
+  unsigned Depth = 0;
+  for (unsigned I = 0;; ++I) {
+    const Token &T = peek(I);
+    if (T.isOneOf(tok::eof, tok::semi, tok::l_brace, tok::r_brace))
+      return nullptr;
+    if (T.isOneOf(tok::l_paren, tok::l_square))
+      ++Depth;
+    else if (T.isOneOf(tok::r_paren, tok::r_square) && Depth-- == 0)
+      break;
+  }
+  llvm::SMLoc Start = cur().getLocation();
+  TypeRepr *Type = parseType();
+  if (!Type || cur().isNot(tok::identifier))
+    return nullptr;
+  Token Name = consume();
+  error(Name.getLocation(),
+        Keyword == "if"
+            ? "a condition cannot declare a variable in Kern; declare it "
+              "first, as in 'if (bool " + Name.getText().str() + " = ...; " +
+                  Name.getText().str() + ")'"
+            : "a condition cannot declare a variable in Kern; declare it in "
+              "the body and leave the loop with 'break', as in 'while "
+              "(true) { bool " + Name.getText().str() + " = ...; if (!" +
+                  Name.getText().str() + ") break; ... }'");
+  // Up to the ')', which the caller expects.
+  while (cur().isNot(tok::r_paren) && cur().isNot(tok::eof)) {
+    if (cur().isOneOf(tok::l_paren, tok::l_square, tok::l_brace))
+      skipBalanced();
+    else
+      consume();
+  }
+  noteLocalName(Name.getText());
+  return invalidVar(Ctx.create<VarDecl>(
+      Type, Name.getText(), Name.getLocation(), VarDecl::InitStyle::Copy,
+      llvm::ArrayRef<Expr *>(), /*IsConstexpr=*/false, NumLocals++,
+      rangeFrom(Start)));
 }
 
 // switch-stmt:

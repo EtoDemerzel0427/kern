@@ -1,0 +1,567 @@
+// Audit of N4950 6.1-6.6, [basic.pre] to [basic.link]: declarations, the
+// one-definition rule, scopes, name lookup and linkage;
+// docs/audit/basic.names.md. test/audit/Inputs/basic-names.cpp has the
+// same programs in C++; utils/audit.py --cxx checks that clang does the
+// same. Rules that need more than one module are tested in test/modules/.
+// RUN: %audit %s
+
+//--- def2-declaration-then-definition.kn
+// [basic.def]/2.1: a function declaration without a body, then its
+// definition.
+import std;
+int32_t twice(int32_t x);
+int32_t twice(int32_t x) { return x * 2; }
+int32_t main() { std::println("{}", twice(4)); return 0; }
+//> 8
+
+//--- def2-static-member-defined-outside.kn
+// [basic.def]/2.3: a static data member declared in the class and defined
+// outside it.
+import std;
+struct S { static int32_t n; }; // expect-error: static data member
+int32_t S::n = 3; // expect-error: where its class declares it
+int32_t main() { std::println("{}", S::n); return 0; }
+// differs: §5.1 a static data member is 'static constinit' or 'static
+// constexpr', with its value in the class
+
+//--- def2-static-constinit-member.kn
+// [basic.def]/2.3: Kern's way to write a static data member with its value,
+// C++'s 'static inline'.
+import std;
+struct S { static constinit int32_t n = 4; };
+int32_t main() { S::n += 1; std::println("{}", S::n); return 0; }
+//> 5
+
+//--- def2-inline-static-member.kn
+// [basic.def]/2.3: an inline static data member is defined in the class.
+import std;
+struct S {
+    static // expect-error: static data member
+    inline int32_t n = 4; // expect-error: 'inline' is not part of Kern
+};
+int32_t main() { std::println("{}", S::n); return 0; }
+// differs: §1 no 'inline'; §5.1 'static constinit' instead
+
+//--- def5-object-of-abstract-class.kn
+// [basic.def]/5: an object of an abstract class.
+struct B { virtual int32_t f() const = 0; };
+int32_t main() {
+    B b; // expect-error: abstract
+    return 0;
+}
+
+//--- def5-class-contains-itself.kn
+// [basic.def]/5: a member of the class's own type (incomplete there).
+struct S {
+    S inner; // expect-error: S
+};
+int32_t main() { return 0; }
+
+//--- odr2-function-twice.kn
+// [basic.def.odr]/2: two definitions of one function.
+int32_t f() { return 1; }
+int32_t f() { return 2; } // expect-error: f
+int32_t main() { return 0; }
+
+//--- odr2-class-twice.kn
+// [basic.def.odr]/2: two definitions of one class.
+struct S { int32_t a; };
+struct S { int32_t b; }; // expect-error: S
+int32_t main() { return 0; }
+
+//--- odr2-variable-twice.kn
+// [basic.def.odr]/2: two definitions of one variable.
+constexpr int32_t n = 1;
+constexpr int32_t n = 2; // expect-error: n
+int32_t main() { return 0; }
+
+//--- odr11-used-never-defined.kn
+// [basic.def.odr]/11: a function that is called must be defined somewhere;
+// C++ needs no diagnostic and fails at link time.
+int32_t f(int32_t x);
+int32_t main() {
+    return f(1); // expect-error: f
+}
+
+//--- odr11-unevaluated-needs-no-definition.kn
+// [basic.def.odr]/3, 11: decltype does not evaluate its operand, so f is
+// not odr-used and needs no definition.
+import std;
+int64_t f(int32_t x);
+int32_t main() {
+    decltype(f(1)) v = 5;
+    std::println("{} {}", sizeof(decltype(f(1))), v);
+    return 0;
+}
+//> 8 5
+
+//--- odr10-lambda-uses-local-without-capture.kn
+// [basic.def.odr]/10: a local variable odr-used in a lambda that does not
+// capture it.
+int32_t main() {
+    int32_t x = 1;
+    auto f = [] { return x + 1; }; // expect-error: x
+    return f();
+}
+
+//--- odr5-lambda-reads-constant-without-capture.kn
+// [basic.def.odr]/5.2: reading a constexpr local is not an odr-use, so the
+// lambda needs no capture.
+import std;
+int32_t main() {
+    constexpr int32_t x = 41;
+    auto f = [] { return x + 1; };
+    std::println("{}", f());
+    return 0;
+}
+//> 42
+
+//--- odr5-lambda-takes-address-of-constant.kn
+// [basic.def.odr]/5: taking the address of a constexpr local is an
+// odr-use.
+int32_t main() {
+    constexpr int32_t x = 41;
+    auto f = [] { return &x; }; // expect-error: x
+    return 0;
+}
+
+//--- scope5-variable-twice-in-block.kn
+// [basic.scope.scope]/5: two variables of one name in one block.
+int32_t main() {
+    int32_t a = 1;
+    int32_t a = 2; // expect-error: a
+    return a;
+}
+
+//--- scope5-function-and-variable.kn
+// [basic.scope.scope]/5: a function and a variable of one name at namespace
+// scope.
+int32_t g() { return 1; }
+constexpr int32_t g = 2; // expect-error: g
+int32_t main() { return 0; }
+
+//--- scope4-overloads-by-return-type.kn
+// [basic.scope.scope]/4: functions that differ only in the return type
+// correspond, so they conflict.
+int32_t f(int32_t x) { return x; }
+int64_t f(int32_t x) { return x; } // expect-error: f
+int32_t main() { return 0; }
+
+//--- scope4-overloads-by-parameters.kn
+// [basic.scope.scope]/4: different parameter types do not correspond.
+import std;
+int32_t f(int32_t x) { return 1; }
+int32_t f(int64_t x) { return 2; }
+int32_t main() { std::println("{} {}", f(1), f(int64_t(1))); return 0; }
+//> 1 2
+
+//--- scope3-member-overloads-by-ref-qualifier.kn
+// [basic.scope.scope]/3: f() & and f() && do not correspond.
+import std;
+struct S {
+    int32_t f() & { return 1; }
+    int32_t f() && { return 2; }
+};
+int32_t main() { S s; std::println("{} {}", s.f(), S{}.f()); return 0; }
+//> 1 2
+
+//--- scope4-class-and-variable.kn
+// [basic.scope.scope]/4.2: a class and a variable may share a name in C++;
+// the variable hides the class.
+struct S { int32_t v; };
+constexpr int32_t S = 1; // expect-error: S
+int32_t main() { return 0; }
+// differs: §3.1 a class and a variable or function of one name
+
+//--- pdecl1-own-initializer.kn
+// [basic.scope.pdecl]/1: the name is in scope in its own initializer, so x
+// is the new, uninitialized x, not the outer one.
+int32_t main() {
+    int32_t x = 12;
+    {
+        int32_t x = x; // expect-error: x
+        return x;
+    }
+}
+// differs: §3.2 a variable named in its own initializer is an error; C++
+// reads the new, uninitialized variable (undefined behavior)
+
+//--- pdecl2-outer-name-until-locus.kn
+// [basic.scope.pdecl]/2: the outer name is visible up to the locus, so the
+// array size is the outer constant.
+import std;
+constexpr size_t n = 2;
+int32_t main() {
+    std::array<int32_t, n> n{};
+    std::println("{}", n.size());
+    return 0;
+}
+//> 2
+
+//--- pdecl3-class-name-in-own-body.kn
+// [basic.scope.pdecl]/3: a class's name is in scope inside its body.
+import std;
+struct Node {
+    int32_t v;
+    Node* next;
+};
+int32_t main() {
+    Node b{2, nullptr};
+    Node a{1, &b};
+    std::println("{}", a.next->v);
+    return 0;
+}
+//> 2
+
+//--- pdecl5-enumerator-and-outer-constant.kn
+// [basic.scope.pdecl]/5: an enumerator is in scope right after its own
+// definition, so x = x reads the outer constant.
+import std;
+constexpr int32_t x = 12;
+enum class E { x = x, y = 3 };
+int32_t main() { std::println("{}", int32_t(E::x)); return 0; }
+//> 12
+
+//--- pdecl5-enumerator-uses-earlier.kn
+// [basic.scope.pdecl]/5: a later enumerator may use an earlier one.
+import std;
+enum class E { a = 1, b = a + 1 };
+int32_t main() { std::println("{}", int32_t(E::b)); return 0; }
+//> 2
+
+//--- pdecl6-member-enum-in-member-type.kn
+// [basic.scope.pdecl]/6: a member enumeration is usable in a later member's
+// type while the class is incomplete.
+import std;
+struct X {
+    enum class E { z = 16 };
+    std::array<int32_t, size_t(E::z)> b;
+};
+int32_t main() { X x{}; std::println("{}", x.b.size()); return 0; }
+//> 16
+
+//--- pdecl8-injected-class-name.kn
+// [basic.scope.pdecl]/8: inside a class template, its name alone is the
+// current specialization.
+import std;
+template<typename T> struct Box {
+    T v;
+    Box twice() const { return Box{v + v}; }
+};
+int32_t main() { std::println("{}", Box<int32_t>{4}.twice().v); return 0; }
+//> 8
+
+//--- pdecl10-structured-binding.kn
+// [basic.scope.pdecl]/10: the names of a structured binding.
+import std;
+int32_t main() {
+    std::pair<int32_t, int32_t> p{1, 2};
+    auto [a, b] = p; // expect-error: structured bindings
+    std::println("{} {}", a, b);
+    return 0;
+}
+// differs: §3.1 structured bindings are not implemented yet
+
+//--- pdecl11-range-for-same-name.kn
+// [basic.scope.pdecl]/11: the range-for variable's locus is after the
+// range, so the range may be an outer variable of the same name.
+import std;
+int32_t main() {
+    std::array<int32_t, 3> v{1, 2, 3};
+    int32_t sum = 0;
+    for (int32_t v : v) sum += v;
+    std::println("{}", sum);
+    return 0;
+}
+//> 6
+
+//--- pdecl12-template-parameter-default-uses-earlier.kn
+// [basic.scope.pdecl]/12: a template parameter is in scope right after it.
+import std;
+template<typename T, size_t N = sizeof(T)> size_t size_of() { return N; }
+int32_t main() { std::println("{}", size_of<int64_t>()); return 0; }
+//> 8
+
+//--- pdecl13-concept-uses-itself.kn
+// [basic.scope.pdecl]/13: a concept cannot use its own name.
+template<typename T> concept C = sizeof(T) > 1 && C<T>; // expect-error: own name
+int32_t main() { return 0; }
+
+//--- block2-parameter-redeclared-in-body.kn
+// [basic.scope.block]/2.1: the outermost block of a function body cannot
+// redeclare a parameter.
+int32_t f(int32_t x) {
+    int32_t x = 1; // expect-error: x
+    return x;
+}
+int32_t main() { return f(0); }
+
+//--- block2-init-redeclared-in-branch.kn
+// [basic.scope.block]/2.2: a branch of an if cannot redeclare the variable
+// of its init-statement.
+int32_t main() {
+    if (int32_t b = 1; b > 0) {
+        int32_t b = 2; // expect-error: b
+        return b;
+    } else {
+        int32_t b = 3; // expect-error: b
+        return b;
+    }
+}
+
+//--- block2-range-for-redeclared-in-body.kn
+// [basic.scope.block]/2.2: the body of a range-based for cannot redeclare
+// the loop variable; a nested block can.
+import std;
+int32_t main() {
+    std::array<int32_t, 2> v{1, 2};
+    for (int32_t x : v) { { int32_t x = 0; } }
+    for (int32_t x : v) {
+        int32_t x = 1; // expect-error: x
+    }
+    return 0;
+}
+
+//--- stmt-condition-declaration.kn
+// [stmt.pre]/1: a condition can declare a variable.
+bool f() { return true; }
+int32_t main() {
+    if (bool b = f()) { // expect-error: a condition cannot declare
+        return b ? 0 : 1;
+    }
+    return 1;
+}
+// differs: §7.1 a condition is an expression of type bool; a variable goes
+// in the init-statement, 'if (bool b = f(); b)'
+
+//--- block2-for-init-redeclared-in-body.kn
+// [basic.scope.block]/2.2: the body of a for cannot redeclare the variable
+// of its init-statement.
+int32_t main() {
+    for (int32_t i = 0; i < 1; ++i) {
+        int32_t i = 5; // expect-error: i
+    }
+    return 0;
+}
+
+//--- block2-nested-block-hides.kn
+// [basic.scope.block]: a nested block may hide an outer name.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    {
+        int32_t x = 2;
+        std::println("{}", x);
+    }
+    std::println("{}", x);
+    return 0;
+}
+//> 2
+//> 1
+
+//--- param1-default-argument-uses-parameter.kn
+// [basic.scope.param]/1, [dcl.fct.default]/9: a default argument cannot
+// use a parameter.
+int32_t f(int32_t a, int32_t b = a) { return a + b; } // expect-error: a
+int32_t main() { return 0; }
+
+//--- lambda-capture-and-parameter-same-name.kn
+// [expr.prim.lambda.capture]/5: a capture and a parameter of one name.
+int32_t main() {
+    int32_t x = 1;
+    auto f = [x](int32_t x) { return x; }; // expect-error: x
+    return 0;
+}
+
+//--- class-member-used-before-declared.kn
+// [basic.scope.class], [class.mem]/7: a member function body is a
+// complete-class context, so it sees members declared after it.
+import std;
+struct S {
+    int32_t get() const { return v + w; }
+    int32_t v = 1;
+    int32_t w = v + 1;
+};
+int32_t main() { S s; std::println("{}", s.get()); return 0; }
+//> 3
+
+//--- class-alias-used-before-declared.kn
+// [basic.scope.pdecl]: a member alias is not in scope before its locus.
+import std;
+struct S {
+    using A = B;
+    using B = int32_t;
+    A a = 1;
+};
+int32_t main() { S s; std::println("{}", s.a); return 0; }
+//> 1
+// differs: §4.7 aliases in a class, like at namespace scope, have no order
+
+//--- class-member-changes-meaning.kn
+// [class.member.lookup]/6: a name whose lookup in the class differs before
+// and after its member declaration; ill-formed, no diagnostic required.
+using T = int32_t;
+struct S {
+    T a = 1; // expect-error: in C++ it would still be the outer 'T'
+    using T = int64_t;
+};
+int32_t main() { return 0; }
+// clang-differs: clang accepts it (no diagnostic required); g++ rejects it
+
+//--- temp-parameter-redeclared.kn
+// [basic.scope.temp]/2: a template parameter cannot be redeclared inside
+// the template.
+template<typename T> struct S {
+    int32_t T; // expect-error: T
+};
+int32_t main() { return 0; }
+
+//--- namespace-use-before-declaration.kn
+// [basic.lookup.general]/3: a namespace-scope name is found only after its
+// declaration.
+import std;
+int32_t f() { return g() + 1; }
+int32_t g() { return 1; }
+int32_t main() { std::println("{}", f()); return 0; }
+//> 2
+// differs: §2.2 declarations in a module have no order
+
+//--- member-lookup-ambiguous.kn
+// [class.member.lookup]/6: a member found in two different bases.
+struct A { int32_t x = 1; };
+struct B { int32_t x = 2; };
+struct C : A, B {};
+int32_t main() {
+    C c;
+    return c.x; // expect-error: x
+}
+
+//--- member-lookup-hides-base-overloads.kn
+// [class.member.lookup]/4: a derived member hides every base member of the
+// same name, whatever their parameters.
+struct A { int32_t f(int32_t x) { return x; } };
+struct B : A { int32_t f() { return 0; } };
+int32_t main() {
+    B b;
+    return b.f(1); // expect-error: f
+}
+
+//--- member-lookup-static-through-two-paths.kn
+// [class.member.lookup]/8 (note 4): a static member found through two
+// subobjects of the same base is not ambiguous.
+import std;
+struct V { static int32_t f() { return 7; } };
+struct L : V {};
+struct R : V {};
+struct D : L, R {};
+int32_t main() { D d; std::println("{}", d.f()); return 0; }
+//> 7
+
+//--- member-lookup-virtual-base-dominance.kn
+// [class.member.lookup]/9 (note 5): through a virtual base, the derived
+// declaration hides the base one on every path.
+import std;
+struct V { int32_t f() { return 1; } };
+struct B : virtual V { int32_t f() { return 2; } };
+struct C : virtual V {};
+struct D : B, C {};
+int32_t main() { D d; std::println("{}", d.f()); return 0; }
+//> 2
+
+//--- member-lookup-base-qualified.kn
+// [class.qual]: B::f names the base's function; a qualified call is not
+// virtual.
+import std;
+struct B { virtual int32_t f() const { return 1; } };
+struct D : B { int32_t f() const override { return 2; } };
+int32_t main() {
+    D d;
+    const B& b = d;
+    std::println("{} {}", b.f(), d.B::f());
+    return 0;
+}
+//> 2 1
+
+//--- unqual-member-hides-namespace-function.kn
+// [basic.lookup.unqual]/2: in a member function, a member hides a
+// namespace-scope function; '::' finds the latter.
+import std;
+int32_t f() { return 1; }
+struct S {
+    int32_t f() { return 2; }
+    int32_t g() { return f() * 10 + ::f(); }
+};
+int32_t main() { S s; std::println("{}", s.g()); return 0; }
+//> 21
+
+//--- unqual-local-hides-function.kn
+// [basic.lookup.unqual]: a local variable hides a function of the same
+// name.
+int32_t f() { return 1; }
+int32_t main() {
+    int32_t f = 2;
+    return f(); // expect-error: f
+}
+
+//--- unqual-base-member-before-namespace.kn
+// [basic.lookup.unqual]/2: the base class's scope is searched before the
+// namespace.
+import std;
+int32_t f() { return 1; }
+struct B { int32_t f() { return 2; } };
+struct D : B { int32_t g() { return f(); } };
+int32_t main() { D d; std::println("{}", d.g()); return 0; }
+//> 2
+
+//--- argdep-hidden-friend.kn
+// [basic.lookup.argdep]/4: a friend defined in a class is found only
+// through an argument of that class.
+import std;
+struct S { int32_t v; friend int32_t get(S s) { return s.v; } };
+int32_t main() { std::println("{}", get(S{3})); return 0; }
+//> 3
+
+//--- argdep-hidden-friend-without-argument.kn
+// [basic.lookup.argdep]/4: without an argument of the class, the friend is
+// not found.
+struct S { friend int32_t make() { return 1; } };
+int32_t main() {
+    return make(); // expect-error: make
+}
+
+//--- qual1-variable-ignored-before-colons.kn
+// [basic.lookup.qual.general]/1: before '::' only types and namespaces are
+// considered, so the local variable S does not hide the class.
+import std;
+struct S { static int32_t v() { return 1; } };
+int32_t main() {
+    int32_t S = 5;
+    std::println("{} {}", S, S::v());
+    return 0;
+}
+//> 5 1
+
+//--- link-extern-c.kn
+// [basic.link]/12, [dcl.link]: a C function by language linkage.
+import std;
+extern "C" int32_t abs(int32_t x);
+int32_t main() { std::println("{}", abs(-5)); return 0; }
+//> 5
+
+//--- link3-static-function.kn
+// [basic.link]/3.1: 'static' gives a namespace-scope function internal
+// linkage.
+static int32_t f() { return 1; } // expect-error: static
+int32_t main() { return f() - 1; }
+// differs: §2.7 a function that is not exported has internal linkage
+
+//--- link6-block-scope-function-declaration.kn
+// [basic.link]/6: a function declared at block scope.
+import std;
+int32_t g(int32_t x) { return x + 1; }
+int32_t main() {
+    int32_t g(int32_t); // expect-error: declares a function
+    std::println("{}", g(1));
+    return 0;
+}
+// differs: §3.1 functions are declared at namespace scope and in classes

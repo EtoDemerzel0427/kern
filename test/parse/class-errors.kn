@@ -64,8 +64,8 @@ void f(Members m) {
     // CHECK: class-errors.kn:[[@LINE-1]]:8: error: expected a member name after '->'
 }
 
-// The members that did parse are still there, the static one as an
-// ordinary member.
+// The members that did parse are still there, the static one as the
+// 'static constinit' member it was meant to be.
 // CHECK: RecordDecl {{.*}} struct Members
-// CHECK-NEXT: FieldDecl {{.*}} count 'int32_t' public
+// CHECK-NEXT: VarDecl {{.*}} count 'int32_t' init=none constinit
 // CHECK-NEXT: FieldDecl {{.*}} ok 'int32_t' public

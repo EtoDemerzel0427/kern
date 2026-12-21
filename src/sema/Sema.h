@@ -5,6 +5,7 @@
 #include "ast/BodyInfo.h"
 #include "sema/CodeContext.h"
 #include "sema/TemplateShape.h"
+#include "llvm/ADT/MapVector.h"
 #include <optional>
 #include <functional>
 #include "ast/Decl.h"
@@ -249,11 +250,41 @@ private:
 
   /// Adds D to the innermost scope, or reports a redefinition.
   void declare(Decl *D);
+  /// Checks the body of a loop or a branch of an if. A name declared
+  /// there, or in the block that is the body, cannot be one of the
+  /// statement's own variables, as in C++ ([basic.scope.block]/2):
+  /// "for (int32_t i = 0; ...) { int32_t i = 5; }" is an error. Without
+  /// OwnScope the statement has no variables of its own (while, do), and
+  /// the body hides names like any block.
+  void checkSubstatement(Stmt *S, bool OwnScope = true);
+  /// The scopes checkSubstatement made, whose names conflict with those
+  /// of the scope around them.
+  llvm::SmallVector<size_t, 4> SubstatementScopes;
+  /// The loop a range-based for is checked as: its body starts with the
+  /// loop variable, then the body that was written.
+  const Stmt *RangeForLoop = nullptr;
   /// Finds what a plain name refers to. Inside a member function the
   /// search goes: local scopes, then the members of the class, then
   /// namespace scope. So a local variable hides a member, and a member
-  /// hides a global, as in C++.
-  Decl *lookup(llvm::StringRef Name) const;
+  /// hides a global, as in C++. With TypesOnly, variables, functions and
+  /// data members are passed over, as for a name before "::"
+  /// ([basic.lookup.qual.general]/1).
+  Decl *lookup(llvm::StringRef Name, bool TypesOnly = false) const;
+  /// The local variables whose initializers are being checked.
+  llvm::SmallVector<const VarDecl *, 2> Initializing;
+  /// Reports Name used in the initializer of the variable it names. In C++
+  /// the name is in scope there ([basic.scope.pdecl]/1): "int x = x;"
+  /// reads the new x, which has no value yet, even when an outer x
+  /// exists. Kern declares a variable after its initializer, so the same
+  /// text would quietly read the outer one.
+  bool isOwnInitializerUse(llvm::StringRef Name, llvm::SMRange Range);
+  /// Reports a type name in a member declaration that finds a member type
+  /// declared further down while a type of that name exists outside the
+  /// class. C++ finds the outer one there, so the name would mean two
+  /// things in one class ([class.member.lookup]/6, ill-formed, no
+  /// diagnostic required); Kern finds members in any order.
+  bool changesMeaning(llvm::StringRef Name, const Decl *Found,
+                      llvm::SMRange Range);
   /// The class whose member function is being checked, or null.
   const RecordDecl *currentClass() const {
     if (CurFunction)
@@ -1056,6 +1087,13 @@ private:
   /// Checks the bodies of the instantiated functions the program uses,
   /// and those that they use in turn, until none is left.
   void checkUsedInstantiations();
+  /// Functions of the program that markUsed heard of while they had no
+  /// body yet, with where each was first used. A function is defined in
+  /// its own module (spec §2.1), so once the module is checked, one still
+  /// without a body is reported here rather than by the linker
+  /// ([basic.def.odr]/11).
+  llvm::MapVector<const FunctionDecl *, llvm::SMLoc> UsedWithoutBody;
+  void reportUsedWithoutBody();
 
   //===--- Which functions are used (SemaTemplate.cpp) --------------------===//
   //

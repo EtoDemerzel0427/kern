@@ -122,11 +122,90 @@ void Sema::declare(Decl *D) {
   // Namespace scope belongs to the module: it outlives this object, for
   // the modules that import this one.
   auto &Scope = Scopes.size() == 1 ? CurModule->Names : Scopes.back();
+  // The body of a loop or a branch cannot redeclare the statement's own
+  // variables (checkSubstatement).
+  if (!SubstatementScopes.empty() &&
+      SubstatementScopes.back() == Scopes.size() - 1)
+    if (auto Outer = Scopes[Scopes.size() - 2].find(D->getName());
+        Outer != Scopes[Scopes.size() - 2].end()) {
+      error(D->getNameLoc(), "redefinition of '" + D->getName() + "'");
+      note(Outer->second->getNameLoc(),
+           "previous definition is here, in the statement this body "
+           "belongs to");
+      return;
+    }
   auto [It, Inserted] = Scope.try_emplace(D->getName(), D);
   if (Inserted)
     return;
-  error(D->getNameLoc(), "redefinition of '" + D->getName() + "'");
-  note(It->second->getNameLoc(), "previous definition is here");
+  // At namespace scope the names are declared kind by kind, not in the
+  // order they are written: the error goes on the one written later.
+  llvm::SMLoc Later = D->getNameLoc(), Earlier = It->second->getNameLoc();
+  if (Scopes.size() == 1 && Later.getPointer() < Earlier.getPointer() &&
+      Diags.getSourceMgr().FindBufferContainingLoc(Later) ==
+          Diags.getSourceMgr().FindBufferContainingLoc(Earlier))
+    std::swap(Later, Earlier);
+  error(Later, "redefinition of '" + D->getName() + "'");
+  note(Earlier, "previous definition is here");
+}
+
+bool Sema::changesMeaning(llvm::StringRef Name, const Decl *Found,
+                          llvm::SMRange Range) {
+  // Only where the members of a class are declared: bodies, default
+  // arguments and default member initializers see the whole class in C++
+  // too.
+  if (!CurRecord || currentClass())
+    return false;
+  if (Found != CurRecord->findAlias(Name) &&
+      Found != CurRecord->findEnum(Name) &&
+      Found != CurRecord->findNested(Name))
+    return false;
+  const llvm::SourceMgr &SM = Diags.getSourceMgr();
+  llvm::SMLoc Member = Found->getNameLoc();
+  if (Member.getPointer() < Range.Start.getPointer() ||
+      SM.FindBufferContainingLoc(Member) !=
+          SM.FindBufferContainingLoc(Range.Start))
+    return false;
+  // What C++ would find instead: a type of the class around this one, or
+  // of the module.
+  const Decl *Outer = nullptr;
+  for (const RecordDecl *R = CurRecord->getParentClass(); R && !Outer;
+       R = R->getParentClass())
+    Outer = findMemberType(R, Name);
+  if (!Outer)
+    Outer = CurModule->Names.lookup(Name);
+  if (!Outer)
+    return false;
+  error(Range.Start,
+        "'" + Name + "' is the member declared further down, but in C++ "
+        "it would still be the outer '" + Name + "' here; declare the member "
+        "before its first use, or give it another name",
+        Range);
+  note(Member, "the member '" + Name + "' is declared here");
+  note(Outer->getNameLoc(), "the outer '" + Name + "' is declared here");
+  return true;
+}
+
+bool Sema::isOwnInitializerUse(llvm::StringRef Name, llvm::SMRange Range) {
+  for (const VarDecl *V : llvm::reverse(Initializing)) {
+    // Not the type in front of the name: "std::array<int32_t, n> n{};"
+    // takes the outer n's value, as in C++.
+    if (V->getName() != Name ||
+        Range.Start.getPointer() < V->getNameLoc().getPointer())
+      continue;
+    // A parameter or variable declared inside the initializer, as in a
+    // lambda there, hides it: what is found is written after its name.
+    if (Decl *D = lookup(Name);
+        llvm::isa_and_present<VarDecl, ParamDecl>(D) &&
+        D->getNameLoc().getPointer() > V->getNameLoc().getPointer())
+      return false;
+    error(Range.Start,
+          "'" + Name + "' is used in its own initializer, where in C++ the "
+          "name already means the variable being declared, which has no "
+          "value yet",
+          Range);
+    return true;
+  }
+  return false;
 }
 
 bool Sema::declaresMember(const RecordDecl *R, llvm::StringRef Name) {
@@ -368,11 +447,13 @@ void Sema::noteHiddenFriend(llvm::StringRef Name) {
         return;
 }
 
-Decl *Sema::lookup(llvm::StringRef Name) const {
+Decl *Sema::lookup(llvm::StringRef Name, bool TypesOnly) const {
   // Local scopes, innermost first.
   for (size_t I = Scopes.size(); I-- > 1;) {
     auto Found = Scopes[I].find(Name);
-    if (Found == Scopes[I].end())
+    if (Found == Scopes[I].end() ||
+        (TypesOnly && isa<VarDecl, ParamDecl, FieldDecl, FunctionDecl>(
+                          Found->second)))
       continue;
     // Inside an expansion the name of a pack is one of its elements.
     if (const auto *Pack = dyn_cast<PackDecl>(Found->second))
@@ -387,7 +468,12 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
   // Whose member types are found: the class, or for a lambda the class
   // its function belongs to, and then the classes around that one.
   const RecordDecl *Types = Class;
-  if (Class) {
+  if (Class && TypesOnly) {
+    // Inside a lambda the member types are those of the class whose
+    // member function it is written in.
+    if (const ClosureInfo *C = Class->getClosure(); C && C->Owner)
+      Types = C->Owner;
+  } else if (Class) {
     // A member of a base, unless this class has one of that name.
     Class = const_cast<Sema *>(this)->memberScope(Class, Name);
     // "Ts... elems;": one of the members it became, or all of them.
@@ -427,6 +513,8 @@ Decl *Sema::lookup(llvm::StringRef Name) const {
     const RecordDecl *R = const_cast<Sema *>(this)->memberScope(Outer, Name);
     if (Decl *T = findMemberType(R, Name))
       return T;
+    if (TypesOnly)
+      continue;
     // "static constexpr int32_t N": needs no object.
     if (VarDecl *V = R->findStaticVar(Name))
       return V;
@@ -601,7 +689,11 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
   if (const auto *N = dyn_cast<NamedTypeRepr>(T)) {
     Decl *D = nullptr;
     if (N->getQualifier().empty()) {
-      D = lookup(N->getName());
+      // Only types count: the parser makes a type of a name that a local
+      // variable hides only before "::", as in "S::make()".
+      D = lookup(N->getName(), /*TypesOnly=*/true);
+      if (D && changesMeaning(N->getName(), D, T->getRange()))
+        return {};
       // Inside a class template its name stands for the class being
       // instantiated. With arguments, "vector<U>", it is the template.
       if (N->hasTemplateArgs() && llvm::isa_and_present<TypeAliasDecl>(D)) {
@@ -1037,6 +1129,7 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   // of instantiated classes, and the bodies of the instantiated functions
   // found to be used so far.
   checkUsedInstantiations();
+  reportUsedWithoutBody();
 }
 
 bool Sema::isOwnQualifier(llvm::StringRef Qualifier) const {
@@ -4854,6 +4947,14 @@ void Sema::checkLocalVar(VarDecl *V) {
     VarDecl *V;
     ~DeclareOnExit() { S.declare(V); }
   } DeclareLast{*this, V};
+  // A variable at namespace scope or in a class is declared before any of
+  // them is checked, so it can name itself, as in "Node n{1, &n}".
+  if (!V->isGlobal())
+    Initializing.push_back(V);
+  llvm::scope_exit Initialized([&] {
+    if (!V->isGlobal())
+      Initializing.pop_back();
+  });
   // A constexpr variable's value is computed while compiling.
   llvm::SaveAndRestore<unsigned> Compiling(
       CompileTimeOnly, CompileTimeOnly + (V->isConstexpr() ? 1 : 0));
@@ -5380,6 +5481,16 @@ void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
 // Statements
 //===----------------------------------------------------------------------===//
 
+void Sema::checkSubstatement(Stmt *S, bool OwnScope) {
+  ScopeRAII Scope(*this);
+  SubstatementScopes.push_back(OwnScope ? Scopes.size() - 1 : 0);
+  llvm::scope_exit Done([&] { SubstatementScopes.pop_back(); });
+  if (auto *C = dyn_cast<CompoundStmt>(S))
+    checkCompound(C, /*NewScope=*/false);
+  else
+    checkStmt(S);
+}
+
 void Sema::checkCompound(CompoundStmt *S, bool NewScope) {
   if (NewScope)
     Scopes.emplace_back();
@@ -5450,8 +5561,7 @@ void Sema::checkStmt(Stmt *S) {
           (If->getIfKind() == IfStmt::IfKind::NotConsteval && !Then);
       if (Compiling)
         CompileTimeBranches.push_back(Body);
-      ScopeRAII BranchScope(*this);
-      checkStmt(Then ? If->getThen() : If->getElse());
+      checkSubstatement(Then ? If->getThen() : If->getElse());
       if (Compiling)
         CompileTimeBranches.pop_back();
     };
@@ -5469,21 +5579,17 @@ void Sema::checkStmt(Stmt *S) {
   case Stmt::K_While: {
     auto *W = cast<WhileStmt>(S);
     checkCondition(W->getCond());
-    ScopeRAII BodyScope(*this);
     ++LoopDepth;
-    checkStmt(W->getBody());
+    checkSubstatement(W->getBody(), /*OwnScope=*/false);
     --LoopDepth;
     return;
   }
 
   case Stmt::K_Do: {
     auto *D = cast<DoStmt>(S);
-    {
-      ScopeRAII BodyScope(*this);
-      ++LoopDepth;
-      checkStmt(D->getBody());
-      --LoopDepth;
-    }
+    ++LoopDepth;
+    checkSubstatement(D->getBody(), /*OwnScope=*/false);
+    --LoopDepth;
     // The condition is outside the body's scope, as in C++.
     checkCondition(D->getCond());
     return;
@@ -5498,9 +5604,17 @@ void Sema::checkStmt(Stmt *S) {
       checkCondition(F->getCond());
     if (F->getInc() && checkExpr(F->getInc()))
       checkDiscarded(F->getInc());
-    ScopeRAII BodyScope(*this);
     ++LoopDepth;
-    checkStmt(F->getBody());
+    if (F == RangeForLoop) {
+      // "{ T x = *it; body }": the body cannot redeclare x.
+      RangeForLoop = nullptr;
+      auto Each = cast<CompoundStmt>(F->getBody())->getBody();
+      ScopeRAII LoopVarScope(*this);
+      checkStmt(Each[0]);
+      checkSubstatement(Each[1]);
+    } else {
+      checkSubstatement(F->getBody());
+    }
     --LoopDepth;
     return;
   }
@@ -5550,6 +5664,7 @@ void Sema::checkStmt(Stmt *S) {
       declare(F->getLoopVar());
       return;
     }
+    RangeForLoop = F->getLoop();
     checkStmt(F->getLoop());
     return;
   }
@@ -6129,8 +6244,10 @@ void Sema::collectHiddenFriends(llvm::StringRef Name,
   for (Expr *Arg : Args) {
     QualType T = typeOf(Arg);
     // What is not checked yet is checked here, except what takes its type
-    // from the parameter: a literal, a braced list, a lambda, a name.
-    if (!T && !isa<IntegerLiteral>(Arg) && !isa<InitListExpr>(Arg) &&
+    // from the parameter: a literal, a braced list with no type written
+    // ("{1, 2}", not "S{1, 2}"), a lambda, a name.
+    auto *List = dyn_cast<InitListExpr>(Arg);
+    if (!T && !isa<IntegerLiteral>(Arg) && !(List && !List->getTypeRepr()) &&
         !isa<LambdaExpr>(Arg) && !isa<DeclRefExpr>(Arg))
       T = checkExpr(Arg);
     else if (!T && isa<DeclRefExpr>(Arg)) {

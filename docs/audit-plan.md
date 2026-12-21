@@ -68,3 +68,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [basic.life] | `docs/audit/basic.life.md` | `test/audit/basic-life.kn`，C++ 的在 `test/audit/Inputs/basic-life.cpp` | 2026-12-21 |
 | [class.union] | `docs/audit/class.union.md` | `test/audit/class-union.kn`，C++ 的在 `test/audit/Inputs/class-union.cpp` | 2026-12-21 |
 | [lex] | `docs/audit/lex.md` | `test/audit/lex.kn`，C++ 的在 `test/audit/Inputs/lex.cpp` | 2026-12-21 |
+| [basic] 6.1～6.6（名字、声明、ODR、作用域、查找、链接） | `docs/audit/basic.names.md` | `test/audit/basic-names.kn`，C++ 的在 `test/audit/Inputs/basic-names.cpp` | 2026-12-21 |

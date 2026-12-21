@@ -14,6 +14,7 @@ Res::~Res() { fd = 0; }
 
 struct Two { Res a; Res b; };
 
+// Defined at the end of the file, so that the calls stay calls.
 Res make();
 
 int32_t scope(bool early) {
@@ -90,3 +91,5 @@ int32_t maybe(bool c) { return c ? make().get() : 0; }
 // CHECK-NEXT: br i1 [[F]], label %cleanup, label %cleanup.done
 // CHECK: cleanup:
 // CHECK-NEXT: call void @_K3ResD(ptr {{[^,]*}}%tmp)
+
+Res make() { return Res{3}; }

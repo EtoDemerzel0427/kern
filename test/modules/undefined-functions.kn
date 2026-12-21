@@ -1,0 +1,15 @@
+// A function used but never defined is reported when the module that uses
+// it is checked ([basic.def.odr]/11), also when it is another module's: a
+// function is defined in the module that declares it, here in another of
+// its files. Also with that module read from the cache, declarations only.
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/undefined-functions %t/pkg
+// RUN: %kernc %t/pkg --cache-dir %t/cache -o %t/run && %t/run | FileCheck %s
+// RUN: echo '// edited' >> %t/pkg/main.kn
+// RUN: %kernc %t/pkg --cache-dir %t/cache -v -o %t/run 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/run | FileCheck %s
+// CHECK: 1 3
+// WARM: up to date  lib
+// RUN: sed -i.bak 's/lib::f(1))/lib::f(1) + lib::h())/' %t/pkg/main.kn
+// RUN: not %kernc %t/pkg --cache-dir %t/cache -o %t/run 2>&1 | FileCheck %s --check-prefix=ERR
+// ERR: main.kn:3:69: error: 'lib::h' is used but never defined; a function is defined in the module that declares it
+// ERR: a.kn:3:16: note: 'lib::h' is declared here
