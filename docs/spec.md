@@ -1111,7 +1111,7 @@ union Storage {                                  // optional<T> 的存储
 
 - **所有成员从同一个地址开始**，大小是最大的成员（向上取到对齐的倍数），对齐是成员里最严的。默认访问权限是 `public`。可以有构造函数、析构函数、成员函数；可以是模板，可以特化；成员可以是成员包（`Ts... alts;`，每个元素都从头开始，这就是 `variant` 的存储）。
 - **编译器不记录现在放的是哪个成员。** 读一个不是最后写入的成员是 UB，编译器不检查。换成员用 `std::construct_at(&u.value, ...)` 和 `std::destroy_at(&u.value)`（§11）。
-- **编译期执行时（§10）记录**，规则和 C++ 一样，读写不是当前成员的成员都报错，和 clang 一样（`test/sema/constexpr-union.kn`）。换成员的只有三种：初始化一个成员（构造函数、`U{x}`）、`std::construct_at`、赋值 `u.m = x`。赋值只在 `m` 的类型有平凡的默认构造函数时才换（标量、没有构造函数和默认值的类），而且只看左边的成员访问：`u.s.k = x`、`p->m = x`（就是 `(*p).m`）、成员函数里的 `m = x`（就是 `this->m`）都换；先取了地址、再通过指针写（`float* f = &u.f; *f = 1;`）不换，报错。C++20 [class.union]/6。
+- **编译期执行时（§10）记录**，规则和 C++ 一样，读写不是当前成员的成员都报错，和 clang 一样（`test/sema/constexpr-union.kn`）。换成员的只有三种：初始化一个成员（构造函数、`U{x}`）、`std::construct_at`、赋值 `u.m = x`。赋值只在 `m` 的类型有平凡的默认构造函数时才换（标量、没有构造函数和默认值、也没有 const 成员的类），而且只看左边的成员访问：`u.s.k = x`、`p->m = x`（就是 `(*p).m`）、成员函数里的 `m = x`（就是 `this->m`）都换；先取了地址、再通过指针写（`float* f = &u.f; *f = 1;`）不换，报错。C++20 [class.union]/6。
 - 常量可以是 union，或者含有 union：值是它放着的成员的值，其余的字节是零（`test/codegen/run-constexpr-union.kn`）。成员被 `std::destroy_at` 结束以后，这一部分没有值，不能做常量，报错指出是哪个成员（`h.i`），和 clang 一样。
 - **创建时放的是哪个成员**：
   - 没有构造函数的 union：`U{x}` 把 `x` 给第一个成员；`U{}` 先把所有字节清零，然后如果有成员写了默认值就用那个默认值，否则第一个成员按它的类型默认创建。`U{a, b}` 是错误。
@@ -1125,7 +1125,8 @@ union Storage {                                  // optional<T> 的存储
   - C++ 的规则是同一个意思，区别在报错时机：C++ 把这些操作定为 deleted，用到才报错；Kern 对析构函数在定义时就报，因为一个不能销毁的 union 没有用处。
 - **union 作为成员**：包着它的类按普通规则办，union 不能拷贝时这个类也不能自动拷贝，要自己写。
 - **别名规则（§11）**：通过 union 的成员读写，按"可能和任何读写重叠"处理，不参与按类型的别名优化。先 `u.value = 1`，再通过一个 `int64_t*` 写，再读 `u.value`，读到的是后写的值。clang 也是这样做的。
-- **还没有的**：没有名字的 union（成员直接成为外层类的名字）；指定成员的初始化 `U{.d = 1.0}`，所以没有构造函数的 union 只能从第一个成员开始，要从别的成员开始得写构造函数。
+- 和 C++ 不同的：缺析构函数在定义处就报（上面）；共同的开头（common initial sequence）在运行时可以经由另一个成员读，和 C++ 一样，编译期报错，也和 C++ 一样（[expr.const]/5.10）。逐条对照见 `docs/audit/class.union.md`。
+- **还没有的**：没有名字的 union（成员直接成为外层类、外层作用域的名字），在函数里和类里都报 "a union needs a name"；指定成员的初始化 `U{.d = 1.0}`，所以没有构造函数的 union 只能从第一个成员开始，要从别的成员开始得写构造函数。
 - 实现：`RecordDecl` 多了一个种类（`struct`/`class`/`union`）。KIR 里取 union 的成员还是 `field` 指令；LLVM IR 里 union 是一个大小和对齐正确的整数数组，`field` 就是原地址。
 
 测试：`test/codegen/run-unions.kn`、`run-union-templates.kn`、`ir-unions.kn`，`test/sema/unions.kn`、`test/parse/unions.kn`，跨模块：`test/modules/unions.kn`。
@@ -2425,6 +2426,7 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 | `T x(args);` | most vexing parse | `T x{args};` |
 | `T(x);` 当声明 | 和函数式转换有歧义 | 本来就是声明的话，写 `T x;` |
 | `int32_t a, *b;` | 声明符语法 | 一条声明只写一个名字 |
+| `struct S { ... } s;` | 声明符语法：一条声明既定义类又声明变量 | `struct S { ... };` 之后另写 `S s{...};` |
 | `void (*f)(int32_t);` | 声明符语法 | `using F = void(*)(int32_t); F f = ...;` |
 | `int32_t a[10];` | C 数组会退化 | `std::array<int32_t, 10> a{};` |
 | `(T)x` | C 风格转换 | `static_cast<T>(x)` 或 `T(x)` |

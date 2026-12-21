@@ -66,3 +66,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [expr.const] | `docs/audit/expr.const.md` | `test/audit/expr-const.kn`，C++ 的在 `test/audit/Inputs/expr-const.cpp`，用 `utils/audit.py --cxx` 对照 | 2026-12-20 |
 | [dcl.constexpr]、[dcl.constinit] | `docs/audit/dcl.constexpr.md` | `test/audit/dcl-constexpr.kn`，C++ 的在 `test/audit/Inputs/dcl-constexpr.cpp` | 2026-12-20 |
 | [basic.life] | `docs/audit/basic.life.md` | `test/audit/basic-life.kn`，C++ 的在 `test/audit/Inputs/basic-life.cpp` | 2026-12-21 |
+| [class.union] | `docs/audit/class.union.md` | `test/audit/class-union.kn`，C++ 的在 `test/audit/Inputs/class-union.cpp` | 2026-12-21 |

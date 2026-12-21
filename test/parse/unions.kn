@@ -20,3 +20,14 @@ struct Outer {
     union Inner { int32_t i; }; // a union inside a class is a member type
     Inner in{};
 };
+
+// A declarator after the definition (spec §13); the class is kept.
+union WithObject { int32_t i; } object{1};
+// CHECK-DAG: :[[@LINE-1]]:33: error: a class definition declares no variable; end it with ';' and declare the variable on its own: 'WithObject object{...};'
+WithObject kept{2};
+
+int32_t f() {
+    union { int32_t a; float b; };
+// CHECK-DAG: :[[@LINE-1]]:5: error: a union needs a name; a union without one, whose members become names of the scope around it, is not implemented
+    return 0;
+}

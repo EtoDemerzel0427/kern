@@ -2875,8 +2875,20 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   if (!expect(tok::r_brace, "to close the definition of '" + Name.getText() +
                                 "'"))
     return nullptr;
-  // Easy to forget, and what follows is unaffected, so the class is kept.
-  expect(tok::semi, "after the class definition");
+  // "struct S { ... } s;": C's declarator after the definition. A
+  // declaration names one thing (spec §13); the class is kept.
+  if (cur().isOneOf(tok::identifier, tok::star, tok::amp)) {
+    errorAtCur("a class definition declares no variable; end it with ';' "
+               "and declare the variable on its own: '" + Name.getText() +
+               " " + (cur().is(tok::identifier) ? cur().getText() : "x") +
+               "{...};'");
+    skipToStmtEnd();
+    if (cur().is(tok::semi))
+      consume();
+  } else {
+    // Easy to forget, and what follows is unaffected, so the class is kept.
+    expect(tok::semi, "after the class definition");
+  }
 
   auto *R = Ctx.create<RecordDecl>(Name.getText(), Name.getLocation(), Tag,
                                    Ctx.copyArray<FieldDecl *>(Fields),

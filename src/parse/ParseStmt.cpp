@@ -63,8 +63,12 @@ Stmt *Parser::parseStatement() {
   case tok::kw_class:
   case tok::kw_union:
     // C++ [class.local]; skipped whole, braces and all.
-    errorAtCur("a class inside a function is not implemented yet; declare "
-               "it at namespace scope or in a class");
+    if (cur().is(tok::kw_union) && peek().is(tok::l_brace))
+      errorAtCur("a union needs a name; a union without one, whose members "
+                 "become names of the scope around it, is not implemented");
+    else
+      errorAtCur("a class inside a function is not implemented yet; declare "
+                 "it at namespace scope or in a class");
     skipToStmtEnd();
     return nullptr;
   case tok::kw_switch:

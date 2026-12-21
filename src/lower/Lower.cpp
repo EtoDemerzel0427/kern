@@ -2437,8 +2437,11 @@ static bool hasTrivialDefaultConstructor(QualType T) {
     if (!D || !D->isDefaulted())
       return false;
   }
+  // A const member without a default value deletes it (C++
+  // [class.default.ctor]/2): nothing would give the member its value.
   for (const FieldDecl *F : R->getFields())
-    if (F->getDefaultInit() || !hasTrivialDefaultConstructor(F->getType()))
+    if (F->getDefaultInit() || F->getType().isConst() ||
+        !hasTrivialDefaultConstructor(F->getType()))
       return false;
   return true;
 }
