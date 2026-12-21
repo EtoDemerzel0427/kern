@@ -259,6 +259,8 @@ private:
   /// "[captures](params) mutable -> T { body }", at the '['.
   Expr *parseLambda();
   /// One entry of a capture list. False after an error.
+  Expr *parseCaptureInitializer();
+  bool checkFoldOperand(const Expr *E);
   bool parseLambdaCapture(llvm::SmallVectorImpl<LambdaCapture> &Captures);
 
   /// While the body of a lambda is parsed: the names it uses that are not

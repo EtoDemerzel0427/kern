@@ -19,9 +19,9 @@ template<typename... Ts> struct Pack { int32_t n = int32_t(sizeof...(Ts)); };
 template<typename T> struct Box { T v; };
 template<typename... Ts> int32_t boxes(Box<Ts>... bs) { return 0; }
 template<int32_t... Ns> int32_t total() { return (Ns + ... + 0); }
-template<typename... Ts> requires (sizeof(Ts) == 4 && ...) void four(Ts... xs) {}
-template<int32_t... Ns> requires (Ns > 0 && ...) void positive() {}
-template<typename... Ts> requires (sizeof(Ts) == 8 || ...) void some8(Ts... xs) {}
+template<typename... Ts> requires ((sizeof(Ts) == 4) && ...) void four(Ts... xs) {}
+template<int32_t... Ns> requires ((Ns > 0) && ...) void positive() {}
+template<typename... Ts> requires ((sizeof(Ts) == 8) || ...) void some8(Ts... xs) {}
 template<typename... Ts> void shadow(Ts... xs) {
   // A local variable hides the pack.
   if (true) { int32_t xs = 1; take(xs...); }
@@ -47,11 +47,11 @@ int32_t main() {
   four(1, 2.5);
   // A fold is checked one element at a time: the reason names the first
   // one that fails.
-  // CHECK-DAG: :[[@LINE-3]]:3: error: the constraint of 'four' is not satisfied: 'sizeof(Ts) == 4' is false, for 'Ts' = 'double'
+  // CHECK-DAG: :[[@LINE-3]]:3: error: the constraint of 'four' is not satisfied: '(sizeof(Ts) == 4)' is false, for 'Ts' = 'double'
   positive<1, -3>();
-  // CHECK-DAG: :[[@LINE-1]]:3: error: the constraint of 'positive' is not satisfied: 'Ns > 0' is false, for 'Ns' = '-3'
+  // CHECK-DAG: :[[@LINE-1]]:3: error: the constraint of 'positive' is not satisfied: '(Ns > 0)' is false, for 'Ns' = '-3'
   some8(1, true);
-  // CHECK-DAG: :[[@LINE-1]]:3: error: the constraint of 'some8' is not satisfied: no element of '(sizeof(Ts) == 8 || ...)' holds
+  // CHECK-DAG: :[[@LINE-1]]:3: error: the constraint of 'some8' is not satisfied: no element of '((sizeof(Ts) == 8) || ...)' holds
   shadow(1);
   Pack q;
   // CHECK-DAG: :[[@LINE-1]]:3: error: 'Pack' is a class template, and there are no values here to work out which one from; write its template arguments: 'Pack<...>'

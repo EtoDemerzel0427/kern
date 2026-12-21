@@ -158,6 +158,8 @@ template <bool B> struct Flag { int32_t v = B ? 1 : 0; };
 struct Picks { Pick<int32_t> small; Pick<int64_t> large; Flag<Key<Point>> key; };
 int32_t picked(Pick<int8_t> p, Flag<Key<Opaque>> f) { return p.v * 10 + f.v; }
 
+template<typename T> concept HasY = requires(T q) { q.y; };
+
 int32_t main() {
     static_assert(Key<Point> && !Key<Opaque> && Key<int32_t>);
     static_assert(!Hashable<int64_t>);
@@ -198,7 +200,9 @@ int32_t main() {
     Graded<Point> gp{p};
     printf(c"%d %d %d\n", gw.grade(), go.grade(), gp.grade());
     // CHECK: 0 1 2
-    bool b = requires(Point q) { q.x; } && !requires(Point q) { q.y; };
+    // Outside a template an invalid requirement is an error, so the
+    // negative case asks through a concept.
+    bool b = requires(Point q) { q.x; } && !HasY<Point>;
     printf(c"%d\n", int32_t(b));
     // CHECK: 1
     Picks ps;

@@ -1307,6 +1307,9 @@ private:
   /// the template arguments of its class: "void sort() requires
   /// Ordered<T>". One whose requirement does not hold cannot be called.
   bool checkMemberConstraint(const FunctionDecl *F, std::string *Why);
+  /// The operator() of each non-generic lambda whose requires-clause does
+  /// not hold, with the reason.
+  llvm::DenseMap<const FunctionDecl *, std::string> UnsatisfiedClosureCalls;
   bool isMemberConstraintSatisfied(const FunctionDecl *F, std::string *Why);
   /// Takes out of R, a class made from a template, the special members
   /// whose requires clause does not hold: R is then a class that does

@@ -693,6 +693,18 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
                   : Head.Params[std::min({Args.size(), PackAt,
                                           Head.Params.size() - 1})];
     const auto *Value = dyn_cast<ValueTypeRepr>(Repr);
+    // "vector<decltype(s)::type>": the parser cannot tell a member type
+    // from a member value there; a type parameter says which it is.
+    if (Value && !Param.ValueType)
+      if (const auto *Member = dyn_cast<EnumeratorExpr>(Value->getValue());
+          Member && !Member->hasTemplateArgs() &&
+          isa<DecltypeTypeRepr>(Member->getTypeRepr())) {
+        Repr = Ctx.create<NamedTypeRepr>(
+            Member->getName(), /*IsConst=*/false, Repr->getRange(),
+            llvm::StringRef(), llvm::ArrayRef<TypeRepr *>(),
+            /*HasTemplateArgs=*/false, Member->getTypeRepr());
+        Value = nullptr;
+      }
     if (Param.ValueType || Value) {
       // One of them is a value: then both have to be.
       TemplateArg Arg;
@@ -4098,6 +4110,16 @@ bool Sema::checkMemberConstraint(const FunctionDecl *F, std::string *Why) {
   // The class was settled with this one in it: its clause holds, or it has
   // been reported.
   const RecordDecl *R = F->getParent();
+  // The operator() of a lambda in a template: decided when the closure
+  // type was made.
+  if (R->isClosure()) {
+    auto It = UnsatisfiedClosureCalls.find(F);
+    if (It == UnsatisfiedClosureCalls.end())
+      return true;
+    if (Why)
+      *Why = It->second;
+    return false;
+  }
   if (isSpecial(F) && R->isKnown(Property::SpecialMembers))
     return true;
   return checkConstraintOf(F, {}, F->getRequiresClause(), Why, [&] {
@@ -4351,12 +4373,19 @@ bool Sema::checkRequirements(RequiresExpr *E, std::string *Why) {
     return false;
   };
 
+  // Outside a template an invalid requirement is an error, not 'false'
+  // ([expr.prim.req.general]/5): nothing could make it valid.
+  DiagTrap *QuietOrNot = InInstantiation ? nullptr : Trap;
+  auto TrapFor = [&](DiagTrap &Quiet) {
+    return InInstantiation ? &Quiet : QuietOrNot;
+  };
+
   // The parameters only give names to objects of some type; there never
   // are such objects. Their types depend on the template arguments, so
   // each check declares its own.
   for (const ParamDecl *Written : E->getParams()) {
     DiagTrap Quiet;
-    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, TrapFor(Quiet));
     // "Args&&... args": one for each element of the pack, as for the
     // parameters of a function.
     llvm::SmallVector<const PackDecl *, 2> Packs;
@@ -4402,7 +4431,7 @@ bool Sema::checkRequirements(RequiresExpr *E, std::string *Why) {
       continue;
     }
     DiagTrap Quiet;
-    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, TrapFor(Quiet));
     if (Req.TheKind == Requirement::Type) {
       if (!resolveType(Req.Repr) || Quiet.Errors)
         return Fail(Req.Repr->getRange(), "is not valid: " + Quiet.First);
@@ -5195,7 +5224,39 @@ QualType Sema::checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
       return {};
     return Ty;
   }
-  if (findObjectMember(R, E->getName())) {
+  if (const Decl *M = findObjectMember(R, E->getName())) {
+    // "Base::m" in a member function: this->Base::m
+    // ([class.mfct.non.static]/2).
+    const RecordDecl *Self = implicitObjectClass();
+    if (const auto *F = dyn_cast<FieldDecl>(M);
+        F && !Unevaluated && Self && !inStaticMember() &&
+        (Self == R || Self->derivesFrom(R))) {
+      askField(const_cast<RecordDecl *>(F->getParent()),
+               const_cast<FieldDecl *>(F));
+      if (!F->getType() ||
+          !checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
+        return {};
+      QualType Ty = implicitMemberType(F, E->getNameLoc(), E->getRange());
+      if (!Ty)
+        return {};
+      setTarget(E, F);
+      Ty = Ty.getNonReferenceType();
+      setType(E, Ty, /*IsLValue=*/true);
+      return Ty;
+    }
+    // "decltype(S::m)", "requires { S::m; }": an operand that is not
+    // evaluated needs no object ([expr.prim.id.general]/3.3).
+    if (const auto *F = dyn_cast<FieldDecl>(M); F && Unevaluated) {
+      askField(const_cast<RecordDecl *>(F->getParent()),
+               const_cast<FieldDecl *>(F));
+      if (!F->getType() ||
+          !checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
+        return {};
+      setTarget(E, F);
+      QualType Ty = F->getType().getNonReferenceType();
+      setType(E, Ty, /*IsLValue=*/true);
+      return Ty;
+    }
     error(E->getNameLoc(),
           "'" + Name + "' is a member that each object has; use it on an "
           "object, as in 'o." + E->getName() + "'",

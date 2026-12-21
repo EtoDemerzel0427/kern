@@ -154,6 +154,10 @@ QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
     QualType Ty = F->getType();
     return Ty && CurFunction->isConst() ? Ty.withConst() : Ty;
   }
+  // "sizeof(m)", "decltype(m)": no object is needed where nothing is
+  // evaluated ([expr.prim.id.general]/3.3).
+  if (inStaticMember() && Unevaluated)
+    return F->getType();
   if (inStaticMember()) {
     error(Loc,
           "'" + F->getName() + "' is a member of '" + Class->getName() +
@@ -882,6 +886,24 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     Call->setParent(R);
     if (!resolveSignature(Call))
       return {};
+    // "[v]() requires (sizeof(T) == 4)" in a template: the clause names
+    // only the parameters of the code around, which are known here, so it
+    // is decided once, where the closure type is made.
+    if (Expr *Clause = Call->getRequiresClause()) {
+      std::string Why;
+      bool Holds;
+      {
+        llvm::SaveAndRestore<bool> NotEvaluated(Unevaluated, true);
+        Scopes.emplace_back();
+        for (ParamDecl *P : Call->getParams())
+          if (!P->getName().empty() && P->getType())
+            Scopes.back()[P->getName()] = P;
+        Holds = isSatisfied(Clause, &Why);
+        Scopes.pop_back();
+      }
+      if (!Holds)
+        UnsatisfiedClosureCalls[Call] = Why;
+    }
     // The body sees what the enclosing function sees from outside it, and
     // the captures, as members of the closure type; not the enclosing
     // function's own scopes.

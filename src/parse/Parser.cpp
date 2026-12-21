@@ -802,6 +802,21 @@ unsigned Parser::decltypeLength(unsigned Offset) const {
     else if (Tok.is(tok::r_paren) && --Depth == 0)
       break;
   }
+  // "decltype(s)::type t": a type declared in the class, when what
+  // follows can only be a declarator. "decltype(s)::k" alone is a value.
+  unsigned End = I + 1;
+  while (peek(End).is(tok::coloncolon) && peek(End + 1).is(tok::identifier))
+    End += 2;
+  if (End != I + 1) {
+    const Token &Next = peek(End);
+    bool Declarator =
+        Next.isOneOf(tok::identifier, tok::kw_const, tok::ellipsis) ||
+        (Next.isOneOf(tok::star, tok::amp, tok::ampamp) &&
+         peek(End + 1).isOneOf(tok::identifier, tok::kw_const, tok::star,
+                               tok::amp));
+    if (Declarator)
+      return End - Offset;
+  }
   return I + 1 - Offset;
 }
 
@@ -1157,6 +1172,30 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
     }
     TypeRepr *T =
         Ctx.create<DecltypeTypeRepr>(Operand, IsConst, rangeFrom(Start));
+    // "decltype(s)::type": a type declared in that class
+    // ([expr.prim.id.qual]/3).
+    if (cur().is(tok::coloncolon) && peek().is(tok::identifier)) {
+      T = Ctx.create<DecltypeTypeRepr>(Operand, /*IsConst=*/false,
+                                       rangeFrom(Start));
+      while (cur().is(tok::coloncolon) && peek().is(tok::identifier)) {
+        consume(); // '::'
+        llvm::StringRef Name = consume().getText();
+        T = Ctx.create<NamedTypeRepr>(Name, /*IsConst=*/false,
+                                      rangeFrom(Start), llvm::StringRef(),
+                                      llvm::ArrayRef<TypeRepr *>(),
+                                      /*HasTemplateArgs=*/false, T);
+      }
+      if (tryConsume(tok::kw_const)) {
+        if (IsConst)
+          error(Start, "duplicate 'const'");
+        IsConst = true;
+      }
+      if (IsConst)
+        T = Ctx.create<NamedTypeRepr>(
+            llvm::cast<NamedTypeRepr>(T)->getName(), /*IsConst=*/true,
+            rangeFrom(Start), llvm::StringRef(), llvm::ArrayRef<TypeRepr *>(),
+            /*HasTemplateArgs=*/false, llvm::cast<NamedTypeRepr>(T)->getOuter());
+    }
     return parseTypeSuffix(T, Start);
   }
 

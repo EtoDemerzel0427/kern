@@ -72,3 +72,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [basic] 6.7～6.8（内存、对象、存储期、对齐、临时对象、类型） | `docs/audit/basic.types.md` | `test/audit/basic-types.kn`，C++ 的在 `test/audit/Inputs/basic-types.cpp` | 2026-12-21 |
 | [basic] 6.9（程序的执行、开始和结束） | `docs/audit/basic.exec.md` | `test/audit/basic-exec.kn`，C++ 的在 `test/audit/Inputs/basic-exec.cpp` | 2026-12-21 |
 | [expr] 7.1～7.4（值类别、标准转换、常用算术转换） | `docs/audit/expr.conv.md` | `test/audit/expr-conv.kn`，C++ 的在 `test/audit/Inputs/expr-conv.cpp` | 2026-12-21 |
+| [expr] 7.5（基本表达式：名字、lambda、fold、requires） | `docs/audit/expr.prim.md` | `test/audit/expr-prim.kn`，C++ 的在 `test/audit/Inputs/expr-prim.cpp` | 2026-12-21 |

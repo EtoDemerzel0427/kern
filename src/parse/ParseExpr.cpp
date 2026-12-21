@@ -313,6 +313,26 @@ Expr *Parser::parsePostfix(Expr *Base) {
       // depends on a template parameter. Kern decides by the name, so it
       // is never needed, but it may be written.
       bool SaysTemplate = tryConsume(tok::kw_template);
+      // "p->~T()", "x.~T()": an object is ended with std::destroy_at,
+      // which the compiler knows (spec §5.3).
+      if (cur().is(tok::tilde)) {
+        errorAtCur(llvm::Twine("Kern has no explicit destructor call; end "
+                               "the object with 'std::destroy_at(") +
+                   (IsArrow ? "p" : "&x") + ")'");
+        skipToStmtEnd();
+        return nullptr;
+      }
+      // "a.operator+(b)", "p->operator()(x)": the operator function named
+      // ([over.oper.general]/1).
+      if (cur().is(tok::kw_operator) && !SaysTemplate) {
+        llvm::SMLoc NameLoc = cur().getLocation();
+        llvm::StringRef OpName = parseOperatorName();
+        if (OpName.empty())
+          return nullptr;
+        Base = Ctx.create<MemberExpr>(Base, IsArrow, OpName, NameLoc,
+                                      rangeFrom(Start));
+        break;
+      }
       if (cur().isNot(tok::identifier)) {
         errorAtCur(llvm::Twine("expected a member name after '") +
                    (IsArrow ? "->" : ".") + (SaysTemplate ? "template" : "") +
@@ -338,6 +358,20 @@ Expr *Parser::parsePostfix(Expr *Base) {
               llvm::StringRef(), Ctx.copyArray<TypeRepr *>(QualArgs),
               /*HasTemplateArgs=*/true, nullptr);
         }
+      }
+      // "o.Base::operator=(x)"
+      if (!SaysTemplate && !QualifierType && cur().is(tok::coloncolon) &&
+          peek().is(tok::kw_operator)) {
+        consume(); // '::'
+        llvm::SMLoc NameLoc = cur().getLocation();
+        llvm::StringRef OpName = parseOperatorName();
+        if (OpName.empty())
+          return nullptr;
+        auto *Member = Ctx.create<MemberExpr>(Base, IsArrow, OpName, NameLoc,
+                                              rangeFrom(Start));
+        Member->setQualifier(Name.getText(), Name.getLocation());
+        Base = Member;
+        break;
       }
       bool IsQualified = !SaysTemplate && cur().is(tok::coloncolon) &&
                          peek().is(tok::identifier);
@@ -564,6 +598,15 @@ TypeRepr *Parser::parseMemberTypes(TypeRepr *Type, llvm::StringRef Qualifier,
 
 Expr *Parser::parseEnumerator(TypeRepr *Type, llvm::SMLoc Start) {
   consume(); // '::'
+  // "Base::operator=(o)", "S::operator()(x)"
+  if (cur().is(tok::kw_operator)) {
+    llvm::SMLoc NameLoc = cur().getLocation();
+    llvm::StringRef OpName = parseOperatorName();
+    if (OpName.empty())
+      return nullptr;
+    return Ctx.create<EnumeratorExpr>(Type, OpName, NameLoc,
+                                      rangeFrom(Start));
+  }
   if (cur().isNot(tok::identifier)) {
     errorAtCur("expected a name after '::'");
     return nullptr;
@@ -670,12 +713,30 @@ Expr *Parser::parseTypeTrait(llvm::SMLoc Start) {
 //   'typename' type ';'
 //   '{' expr '}' ('->' concept-name ('<' args '>')?)? ';'
 //   'requires' constraint ';'
+// An operand of a fold is a cast-expression ([expr.prim.fold]/1): one
+// term, not "args * 2" or "c ? a : b", which need parentheses. Whether
+// "(args * 2 + ...)" folds "args * 2" or "2 + ..." is not obvious, so
+// C++ makes it an error rather than pick one.
+bool Parser::checkFoldOperand(const Expr *E) {
+  if (!llvm::isa<BinaryExpr>(E) && !llvm::isa<ConditionalExpr>(E))
+    return true;
+  error(E->getLoc(), "an operand of a fold is a single term, such as 'args' "
+                     "or 'f(args)'; put this one in parentheses");
+  return false;
+}
+
 Expr *Parser::parseRequiresExpr() {
   llvm::SMLoc Start = consume().getLocation(); // 'requires'
   llvm::SmallVector<ParamDecl *, 4> Params;
   if (tryConsume(tok::l_paren)) {
     if (cur().isNot(tok::r_paren)) {
       do {
+        if (cur().is(tok::ellipsis)) {
+          errorAtCur("the parameters of 'requires' cannot end with '...': "
+                     "they name values of their types, and a C variadic "
+                     "argument has none");
+          return nullptr;
+        }
         ParamDecl *P = parseParam();
         if (!P)
           return nullptr;
@@ -713,6 +774,10 @@ Expr *Parser::parseRequiresExpr() {
       Req.E = parseExpression();
       if (!Req.E || !expect(tok::r_brace, "after the expression"))
         return nullptr;
+      // "{ e } noexcept": the lexer has said that Kern has no 'noexcept'
+      // (no function throws); the requirement holds without it.
+      if (cur().getText() == "noexcept")
+        consume();
       if (tryConsume(tok::arrow)) {
         // The name of a concept: "std::same_as<bool>", "Hashable",
         // "core::Number".
@@ -1190,7 +1255,8 @@ Expr *Parser::parsePrimary() {
       }
       llvm::SMLoc OpLoc = consume().getLocation();
       Expr *Pattern = parseBinary(Info->Prec + 1);
-      if (!Pattern || !expect(tok::r_paren, "to close the fold"))
+      if (!Pattern || !checkFoldOperand(Pattern) ||
+          !expect(tok::r_paren, "to close the fold"))
         return nullptr;
       llvm::ArrayRef<llvm::StringRef> Packs = takePackUses(Mark);
       if (!checkNamesPack(Packs, Start))
@@ -1201,6 +1267,10 @@ Expr *Parser::parsePrimary() {
     }
     Expr *Inner = parseExpression();
     if (!Inner)
+      return nullptr;
+    if (((cur().is(tok::comma) && peek().is(tok::ellipsis)) ||
+         (getBinaryOpInfo(cur().getKind()) && peek().is(tok::ellipsis))) &&
+        !checkFoldOperand(Inner))
       return nullptr;
     if (cur().is(tok::comma) && peek().is(tok::ellipsis)) {
       // "(f(args), ...)": one after the other.
@@ -1234,7 +1304,7 @@ Expr *Parser::parsePrimary() {
         }
         consume();
         Other = parseBinary(Info->Prec + 1);
-        if (!Other)
+        if (!Other || !checkFoldOperand(Other))
           return nullptr;
         Right = takePackUses(Mark);
         RightCandidates = TakenCandidates;
@@ -1295,6 +1365,14 @@ Expr *Parser::parsePrimary() {
                                 rangeFrom(Start));
   }
 
+  // "operator+(a, b)": the operator function named, as any function is.
+  if (cur().is(tok::kw_operator)) {
+    llvm::StringRef Name = parseOperatorName();
+    if (Name.empty())
+      return nullptr;
+    noteNameUse(Name, rangeFrom(Start));
+    return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start));
+  }
   if (tok::isKeyword(cur().getKind()))
     errorAtCur("expected an expression; '" + cur().getText() +
                "' is a keyword in Kern, not a name");
@@ -1348,8 +1426,42 @@ void Parser::noteThisUse(llvm::SMLoc Loc) {
       L.ThisUse = Loc;
 }
 
+// The initializer of an init-capture: "= e", "{e}" or "(e)". The type
+// of the member is deduced from e, as for "auto x = e;", "auto x{e};"
+// and "auto x(e);", which all give the same type and value here: a
+// deduced type has no narrowing, and the copy is never 'explicit'.
+Expr *Parser::parseCaptureInitializer() {
+  if (tryConsume(tok::equal))
+    return parseAssignment();
+  bool Brace = cur().is(tok::l_brace);
+  tok::TokenKind Close = Brace ? tok::r_brace : tok::r_paren;
+  llvm::SMLoc Open = consume().getLocation();
+  if (cur().is(Close)) {
+    error(Open, "a capture needs a value to deduce its type from; write "
+                "one between the brackets");
+    return nullptr;
+  }
+  Expr *Init = parseAssignment();
+  if (!Init)
+    return nullptr;
+  if (cur().is(tok::comma)) {
+    errorAtCur("a capture is initialized from one value, and its type is "
+               "deduced from it");
+    // Go on with the first value, so the lambda is still checked.
+    while (cur().isNot(Close) && cur().isNot(tok::eof)) {
+      if (cur().isOneOf(tok::l_paren, tok::l_square, tok::l_brace))
+        skipBalanced();
+      else
+        consume();
+    }
+  }
+  if (!expect(Close, "after the value of the capture"))
+    return nullptr;
+  return Init;
+}
+
 // capture:
-//   identifier ('=' expression)?
+//   identifier ('=' expression | '{' expression '}' | '(' expression ')')?
 //   '&' identifier ('=' expression)?
 //   'this'
 //   '*' 'this'
@@ -1407,11 +1519,13 @@ bool Parser::parseLambdaCapture(
   // around the lambda, so the use stays for that expansion.
   if (InitPack.isValid()) {
     PackUses.resize(std::min(Mark, PackUses.size()));
-    if (!expect(tok::equal, "after the name of a pack made in the capture "
-                            "list: '..." + Name.getText().str() + " = ...'"))
+    if (!cur().isOneOf(tok::equal, tok::l_brace, tok::l_paren)) {
+      errorAtCur("expected '=', '{' or '(' after the name of a pack made in "
+                 "the capture list: '..." + Name.getText().str() + " = ...'");
       return false;
+    }
     Mark = PackUses.size();
-    C.Init = parseAssignment();
+    C.Init = parseCaptureInitializer();
     if (!C.Init)
       return false;
     C.Packs = takePackUses(Mark);
@@ -1423,14 +1537,11 @@ bool Parser::parseLambdaCapture(
     Captures.push_back(C);
     return true;
   }
-  if (tryConsume(tok::equal)) {
-    // "x = e": e belongs to the enclosing code.
-    C.Init = parseAssignment();
+  if (cur().isOneOf(tok::equal, tok::l_brace, tok::l_paren)) {
+    // "x = e", "x{e}", "x(e)": e belongs to the enclosing code.
+    C.Init = parseCaptureInitializer();
     if (!C.Init)
       return false;
-  } else if (cur().is(tok::l_brace) || cur().is(tok::l_paren)) {
-    errorAtCur("a capture with an initializer is written 'name = value'");
-    return false;
   } else {
     noteNameUse(Name.getText(), Name.getRange());
   }
@@ -1524,6 +1635,14 @@ Expr *Parser::parseLambda() {
     for (const TemplateParam &P : Params)
       noteLocalName(P.Name);
     Explicit = true;
+    // "[]<typename T> requires C<T> (T x)"
+    if (tryConsume(tok::kw_requires)) {
+      llvm::SaveAndRestore<bool> InTemplateNow(InTemplate, true);
+      Expr *Clause = parseConstraintClause();
+      if (!Clause)
+        return nullptr;
+      Requires = makeConjunction(Requires, Clause);
+    }
   }
   llvm::SaveAndRestore<bool> InTemplateNow(InTemplate, InTemplate || Explicit);
 
@@ -1606,9 +1725,20 @@ Expr *Parser::parseLambda() {
                                              llvm::SMRange(ParamsLoc,
                                                            ParamsLoc));
   }
+  // "[](auto x) requires C<decltype(x)> { ... }": a constraint on the
+  // operator() template, after the template's own requires-clause.
+  Expr *Trailing = nullptr;
   if (cur().is(tok::kw_requires)) {
-    errorAtCur("a requires-clause on a lambda is not implemented yet");
-    return nullptr;
+    if (!Explicit && InventedParams.size() == FirstInvented && !InTemplate) {
+      errorAtCur("a requires-clause is for a generic lambda or a lambda in "
+                 "a template; there are no template arguments here to "
+                 "require anything of");
+      return nullptr;
+    }
+    consume();
+    Trailing = parseConstraintClause();
+    if (!Trailing)
+      return nullptr;
   }
   if (cur().isNot(tok::l_brace)) {
     errorAtCur("expected '{' to start the body of the lambda");
@@ -1634,6 +1764,7 @@ Expr *Parser::parseLambda() {
     Call->setStatic();
   if (Consteval)
     Call->setConsteval();
+  Call->setRequiresClause(Trailing);
   Call->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   Call->setNumLocals(NumLocals);
   Decl *CallDecl = Call;

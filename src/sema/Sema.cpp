@@ -887,6 +887,8 @@ QualType Sema::decltypeOf(const Expr *E, QualType Ty) {
     Named = Body->declOf(Ref);
   else if (const auto *Member = dyn_cast<MemberExpr>(E))
     Named = Body->memberOf(Member);
+  else if (isa<EnumeratorExpr>(E)) // "decltype(S::m)", "decltype(S::k)"
+    Named = Body->get(E).Target;
   if (const auto *V = llvm::dyn_cast_if_present<VarDecl>(Named))
     Result = varType(V);
   else if (const auto *P = llvm::dyn_cast_if_present<ParamDecl>(Named))

@@ -1,9 +1,8 @@
 // Lambda syntax errors.
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
 void f() {
-    auto a = [x{1}] { return 0; };
-    // CHECK-DAG: :[[@LINE-1]]:16: error: a capture with an initializer is written 'name = value'
-    // CHECK-DAG: :[[@LINE-2]]:19: error: expected an expression
+    auto a = [x{1, 2}] { return 0; };
+    // CHECK-DAG: :[[@LINE-1]]:18: error: a capture is initialized from one value, and its type is deduced from it
 }
 void g() { auto b = []() const { return 0; }; }
 // CHECK-DAG: :[[@LINE-1]]:26: error: the operator() of a lambda is const unless the lambda is 'mutable'; 'const' is not written

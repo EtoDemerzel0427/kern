@@ -1,0 +1,621 @@
+// Audit of N4950 7.5, [expr.prim]: literals, this, parentheses, names,
+// lambdas, folds and requires-expressions; docs/audit/expr.prim.md.
+// test/audit/Inputs/expr-prim.cpp has the same programs in C++;
+// utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- literal1-string-literal-is-not-an-lvalue.kn
+// [expr.prim.literal]/1: a string literal is an lvalue, an array.
+import std;
+int32_t main() {
+    auto p = &"abc"; // expect-error: temporary
+    return 0;
+}
+// differs: §1 a string literal is a std::string_view value
+
+//--- this-in-member-function-and-initializer.kn
+// [expr.prim.this]/3, /4: 'this' in a member function and in a default
+// member initializer.
+import std;
+struct S {
+    int32_t a = 3;
+    int32_t b = this->a + 1;
+    S* self = this;
+    int32_t get() const { return this->b; }
+};
+int32_t main() {
+    S s;
+    std::println("{} {}", s.get(), s.self == &s);
+    return 0;
+}
+//> 4 true
+
+//--- this-in-static-member-function.kn
+// [expr.prim.this]/5: no 'this' in a static member function.
+struct S {
+    static int32_t f() { return this == nullptr ? 0 : 1; } // expect-error: no 'this'
+};
+int32_t main() { return 0; }
+
+//--- this-outside-a-class.kn
+// [expr.prim.this]/5: no 'this' outside a class.
+int32_t f() { return this == nullptr ? 0 : 1; } // expect-error: only be used inside
+int32_t main() { return 0; }
+
+//--- paren1-same-value-category.kn
+// [expr.prim.paren]/1: (E) has the type and value category of E.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    (x) = 2;
+    ((x)) += 3;
+    decltype((x)) r = x;
+    r = 9;
+    std::println("{} {}", x, std::same_as<decltype((x)), int32_t&>);
+    return 0;
+}
+//> 9 true
+
+//--- id3-member-without-object-evaluated.kn
+// [expr.prim.id.general]/3: a non-static member needs an object where it
+// is evaluated.
+struct S {
+    int32_t m = 0;
+    static int32_t f() { return m; } // expect-error: has no object
+};
+int32_t main() {
+    int32_t z = S::m; // expect-error: each object has
+    return 0;
+}
+
+//--- id3-member-without-object-unevaluated.kn
+// [expr.prim.id.general]/3.3: in an unevaluated operand a member can be
+// named without an object.
+import std;
+struct S {
+    int32_t m = 0;
+    static constexpr int32_t k = 5;
+    static bool f() { decltype(m) x = 1; return std::same_as<decltype(x), int32_t>; }
+};
+int32_t main() {
+    decltype(S::m) x = 4;
+    std::println("{} {} {}", x, std::same_as<decltype((S::m)), int32_t&>, std::same_as<decltype(S::k), const int32_t>);
+    std::println("{} {}", S::f(), requires { S::m; });
+    return 0;
+}
+//> 4 true true
+//> true true
+
+//--- id3-unevaluated-still-checks-access.kn
+// [expr.prim.id.general]/3.3, [class.access]: the name is still checked
+// for access.
+struct P {
+private:
+    int32_t h = 0;
+};
+int32_t main() {
+    decltype(P::h) y = 1; // expect-error: private
+    return 0;
+}
+
+//--- unqual4-implicit-move-on-return.kn
+// [expr.prim.id.unqual]/4, [class.copy.elision]/3: a returned local or
+// rvalue-reference parameter is moved; '?:' of two locals is copied.
+import std;
+struct M {
+    M() {}
+    M(const M&) { std::println("copy"); }
+    M(M&&) { std::println("move"); }
+};
+M by_value(M m) { return m; }
+M conditional(bool c) { M a; M b; return c ? a : b; }
+M by_rvalue_ref(M&& r) { return r; }
+int32_t main() {
+    by_value(M{});
+    conditional(true);
+    by_rvalue_ref(M{});
+    return 0;
+}
+//> move
+//> copy
+//> move
+
+//--- qual-static-member-through-class.kn
+// [expr.prim.id.qual]/5: S::k is the static member, an lvalue.
+import std;
+struct S {
+    static constexpr int32_t k = 5;
+    int32_t m = 6;
+    int32_t get() const { return S::m; }
+};
+int32_t main() {
+    S s;
+    std::println("{} {} {}", S::k, s.get(), &S::k == &S::k);
+    return 0;
+}
+//> 5 6 true
+
+//--- qual-base-member-in-member-function.kn
+// [expr.prim.id.qual]/5, [class.mfct.non.static]/2: 'Base::m' in a member
+// function is this->Base::m, also in a lambda that captured 'this' and
+// at compile time.
+import std;
+struct B {
+    virtual int32_t f() const { return 1; }
+    int32_t b = 10;
+    std::string s = "hi";
+};
+struct D : B {
+    int32_t b = 20;
+    int32_t f() const override { return B::f() + 1 + B::b + D::b; }
+    void set() {
+        B::b = 5;
+        auto l = [this] { return B::b + D::b; };
+        std::println("{} {}", l(), B::s);
+    }
+};
+constexpr int32_t at_compile_time() { D d; d.B::b = 1; return d.f(); }
+int32_t main() {
+    D d;
+    std::println("{}", d.f());
+    d.set();
+    std::println("{}", at_compile_time());
+    return 0;
+}
+//> 32
+//> 25 hi
+//> 23
+
+//--- qual3-decltype-nested-name.kn
+// [expr.prim.id.qual]/3: 'decltype(e)::' names the class of e.
+import std;
+struct S {
+    static constexpr int32_t k = 5;
+    using type = int32_t;
+    struct In { using deep = double; };
+};
+constexpr S s{};
+decltype(s)::type g() { return 3; }
+template<int32_t N> int32_t value() { return N; }
+int32_t main() {
+    S t;
+    std::vector<decltype(t)::type> v = {7};
+    std::println("{} {} {}", v[0], std::same_as<decltype(t)::type, int32_t>, value<decltype(t)::k>());
+    decltype(t)::type a = 3;
+    const decltype(t)::type* p = &a;
+    decltype(t)::In::deep d = 1.5;
+    std::println("{} {} {} {} {}", a, *p, d, decltype(t)::k, g());
+    return 0;
+}
+//> 7 true 5
+//> 3 3 1.5 5 3
+
+//--- qual-operator-function-id.kn
+// [over.oper.general]/1, [expr.prim.id.unqual]: an operator function is
+// named as 'operator@', alone, after '.', '->' and '::'.
+import std;
+struct B {
+    int32_t b = 0;
+    B& operator=(const B& o) { std::println("B="); b = o.b; return *this; }
+};
+struct D : B {
+    int32_t d = 0;
+    D& operator=(const D& o) { B::operator=(o); this->B::operator=(o); d = o.d; return *this; }
+};
+struct V {
+    int32_t x = 0;
+    int32_t operator()(int32_t y) const { return x + y; }
+};
+V operator+(V a, V b) { return V{a.x + b.x}; }
+bool operator==(V a, V b) { return a.x == b.x; }
+int32_t main() {
+    D a;
+    D c;
+    c.b = 3;
+    c.d = 4;
+    a = c;
+    V v = operator+(V{1}, V{2});
+    V* p = &v;
+    std::println("{} {} {} {} {} {}", a.b, a.d, v.x, operator==(v, V{3}), v.operator()(4), p->operator()(5));
+    return 0;
+}
+//> B=
+//> B=
+//> 3 4 3 true 7 8
+
+//--- dtor-explicit-call.kn
+// [expr.prim.id.dtor], [class.dtor]/14: 'x.~T()' ends the object.
+import std;
+struct D { ~D() { std::println("~D"); } };
+int32_t main() {
+    std::optional<D> o;
+    o.emplace();
+    D* p = &*o;
+    p->~D(); // expect-error: no explicit destructor call
+    return 0;
+}
+// differs: §5.3 the object is ended with std::destroy_at
+
+//--- lambda2-closure-types-are-unique.kn
+// [expr.prim.lambda.closure]/1: each lambda-expression has its own type.
+import std;
+int32_t main() {
+    auto a = [] { return 1; };
+    auto b = [] { return 1; };
+    decltype(a) c = a;
+    std::println("{} {}", std::same_as<decltype(a), decltype(b)>, c());
+    return 0;
+}
+//> false 1
+
+//--- lambda4-specifiers-at-most-once.kn
+// [expr.prim.lambda.general]/4: constexpr and consteval not both.
+int32_t main() {
+    auto f = [](int32_t x) constexpr consteval { return x; }; // expect-error: consteval
+    return 0;
+}
+
+//--- lambda-closure8-to-function-pointer.kn
+// [expr.prim.lambda.closure]/8: a lambda without captures converts to a
+// pointer to function.
+import std;
+using Unary = int32_t (*)(int32_t);
+int32_t main() {
+    Unary f = [](int32_t x) { return x + 1; };
+    std::println("{}", f(4));
+    return 0;
+}
+//> 5
+
+//--- lambda-closure9-generic-to-function-pointer.kn
+// [expr.prim.lambda.closure]/9: a generic lambda without captures converts
+// to a pointer to function; the template arguments are deduced.
+import std;
+using Unary = int32_t (*)(int32_t);
+int32_t main() {
+    Unary f = [](auto x) { return x * 2; }; // expect-error: not convert
+    return 0;
+}
+// differs: §6.1 not yet: needs [temp.deduct.funcaddr], also for '&f<...>'
+
+//--- lambda-closure13-default-constructor-and-assignment.kn
+// [expr.prim.lambda.closure]/14: without captures there is a default
+// constructor and assignment; with captures neither.
+import std;
+int32_t main() {
+    auto a = [] { return 1; };
+    decltype(a) d;
+    d = a;
+    int32_t x = 1;
+    auto b = [x] { return x; };
+    decltype(b) e; // expect-error: no default constructor
+    return 0;
+}
+
+//--- lambda-closure5-static-call-operator.kn
+// [expr.prim.lambda.closure]/5, C++23: a static lambda has a static
+// operator().
+import std;
+int32_t main() {
+    auto f = [](int32_t x) static { return x * 3; };
+    std::println("{} {}", f(2), decltype(f)::operator()(3));
+    return 0;
+}
+//> 6 9
+
+//--- lambda-constexpr-by-default.kn
+// [expr.prim.lambda.closure]/5: the operator() is constexpr when it can
+// be.
+constexpr auto square = [](int32_t n) { return n * n; };
+static_assert(square(4) == 16);
+int32_t main() { return 0; }
+
+//--- lambda-consteval.kn
+// [expr.prim.lambda.closure]/5, [expr.const]: a consteval lambda is called
+// with constants only.
+int32_t main() {
+    int32_t n = 2;
+    auto f = [](int32_t x) consteval { return x; };
+    return f(n); // expect-error: constant
+}
+
+//--- lambda-requires-clause.kn
+// [expr.prim.lambda.general]/1, [temp.pre]/9: a requires-clause after the
+// template parameters, or after the parameters.
+import std;
+template<typename T> concept Int = std::same_as<T, int32_t> || std::same_as<T, int64_t>;
+template<typename T> concept Float = std::same_as<T, double>;
+template<typename... Fs> struct overloaded : Fs... { using Fs::operator()...; };
+int32_t main() {
+    auto f = []<typename T>(T x) requires (sizeof(T) == 4) { return x; };
+    auto g = [](auto x) -> int32_t requires Int<decltype(x)> { return int32_t(x) + 1; };
+    auto h = []<typename T> requires Float<T> (T x) { return x * 2.0; };
+    overloaded o{[](auto x) requires Int<decltype(x)> { return 1; },
+                 [](auto x) requires Float<decltype(x)> { return 2; }};
+    std::println("{} {} {} {} {}", f(3), g(int64_t(4)), h(1.5), o(1), o(1.0));
+    return 0;
+}
+//> 3 5 3 1 2
+
+//--- lambda-requires-clause-not-satisfied.kn
+// [over.match.viable]/3: a call needs the constraint to hold.
+import std;
+template<typename T> concept Int = std::same_as<T, int32_t>;
+int32_t main() {
+    auto g = [](auto x) requires Int<decltype(x)> { return 1; };
+    return g(1.5); // expect-error: not satisfied
+}
+
+//--- lambda-requires-clause-in-template.kn
+// [expr.prim.lambda.general], [temp.pre]/9: a lambda in a template can be
+// constrained by the template's parameters.
+import std;
+template<typename T> int32_t pick(T v) {
+    auto f = [v]() requires (sizeof(T) == 4) { return 4; };
+    auto g = [](auto x) requires (sizeof(T) == sizeof(decltype(x))) { return 1; };
+    return f() + g(v);
+}
+template<typename T> int32_t wide(T v) {
+    auto f = [v]() requires (sizeof(T) == 4) { return 4; };
+    return f(); // expect-error: not satisfied
+}
+int32_t main() {
+    std::println("{}", pick(int32_t(7)));
+    return wide(int64_t(1));
+}
+
+//--- lambda-requires-clause-without-template.kn
+// [temp.pre]/9: a requires-clause only on a templated function.
+int32_t main() {
+    auto f = [] requires true { return 1; }; // expect-error: generic lambda
+    return 0;
+}
+
+//--- lambda-in-default-member-initializer.kn
+// [expr.prim.lambda]: a lambda in a default member initializer.
+import std;
+struct S {
+    std::function<int32_t()> f = [] { return 7; }; // expect-error: not implemented
+};
+int32_t main() { return 0; }
+// differs: §6.1 not yet
+
+//--- lambda-in-decltype.kn
+// [expr.prim.lambda.general]/2, C++20: a lambda in an unevaluated operand.
+using L = decltype([] { return 1; }); // expect-error: not implemented
+int32_t main() { return 0; }
+// differs: §6.1 not yet in a type alias; in a static_assert it works
+
+//--- capture2-redundant-with-default.kn
+// [expr.prim.lambda.capture]/2: '&x' after '&', 'x' after '='.
+int32_t main() {
+    int32_t x = 1;
+    auto a = [&, &x] { return x; }; // expect-error: already captured
+    auto b = [=, x] { return x; }; // expect-error: already captured
+    return 0;
+}
+
+//--- capture2-twice.kn
+// [expr.prim.lambda.capture]/2: a name is captured once.
+int32_t main() {
+    int32_t x = 1;
+    auto a = [x, x] { return x; }; // expect-error: captured twice
+    return 0;
+}
+
+//--- capture2-this-with-default.kn
+// [expr.prim.lambda.capture]/2: '[=, this]' and '[&, this]'.
+import std;
+struct S {
+    int32_t v = 3;
+    int32_t f() {
+        auto a = [=, this] { return v; };
+        auto b = [&, this] { return v; };
+        auto c = [*this]() mutable { v = 9; return v; };
+        return a() + b() + c() + v;
+    }
+};
+int32_t main() { S s; std::println("{}", s.f()); return 0; }
+//> 18
+
+//--- capture4-variable-outside-functions.kn
+// [expr.prim.lambda.capture]/4: only local entities are captured.
+constinit int32_t g = 1;
+int32_t main() {
+    auto a = [g] { return g; }; // expect-error: without capturing it
+    return 0;
+}
+
+//--- capture5-capture-and-parameter.kn
+// [expr.prim.lambda.capture]/5: a capture and a parameter of one name.
+int32_t main() {
+    int32_t x = 1;
+    auto a = [x](int32_t x) { return x; }; // expect-error: 'x'
+    return 0;
+}
+
+//--- capture6-init-capture-forms.kn
+// [expr.prim.lambda.capture]/6: "x = e", "x{e}", "x(e)", "&r = e", and a
+// pack "...ys = xs".
+import std;
+template<typename... Ts> int32_t sum(Ts... xs) {
+    auto f = [...ys{xs}] { return (ys + ... + 0); };
+    return f();
+}
+int32_t main() {
+    int32_t a = 1;
+    auto f = [x{a + 1}, y(a + 2), &r{a}] { r = 10; return x + y; };
+    std::unique_ptr<int32_t> p = std::make_unique<int32_t>(5);
+    auto g = [q(std::move(p))] { return *q; };
+    int32_t first = f();
+    std::println("{} {} {} {} {}", first, a, g(), p == nullptr, sum(1, 2, 3));
+    return 0;
+}
+//> 5 10 5 true 6
+
+//--- capture6-init-capture-one-value.kn
+// [expr.prim.lambda.capture]/6, [dcl.type.auto.deduct]: 'auto x{a, b}' is
+// ill-formed.
+int32_t main() {
+    int32_t a = 1;
+    auto f = [x{a, a}] { return x; }; // expect-error: one value
+    return 0;
+}
+
+//--- capture10-copy-is-made-when-the-lambda-is.kn
+// [expr.prim.lambda.capture]/10, /15: the copy is made when the lambda is
+// evaluated; mutable changes the copy.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    auto f = [x]() mutable { x += 10; return x; };
+    x = 100;
+    int32_t a = f();
+    int32_t b = f();
+    std::println("{} {} {}", a, b, x);
+    return 0;
+}
+//> 11 21 100
+
+//--- capture14-nested-lambda-captures-from-enclosing.kn
+// [expr.prim.lambda.capture]/14: an inner [=] copies what the outer one
+// refers to, when the inner one is made.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    auto outer = [&] {
+        auto inner = [=] { return x + 1; };
+        x = 5;
+        return inner();
+    };
+    int32_t r = outer();
+    std::println("{} {}", r, x);
+    return 0;
+}
+//> 2 5
+
+//--- capture15-initialization-order.kn
+// [expr.prim.lambda.capture]/15: captures are initialized in order.
+import std;
+int32_t f() { std::println("f"); return 1; }
+int32_t main() {
+    int32_t a = 0;
+    auto l = [x = f(), y = (a = 5)] { return x + y; };
+    int32_t r = l();
+    std::println("{} {}", r, a);
+    return 0;
+}
+//> f
+//> 6 5
+
+//--- capture-implicit-this.kn
+// [expr.prim.lambda.capture]/7, [depr.capture.this]: '[=]' captures 'this'
+// (deprecated).
+struct S {
+    int32_t v = 3;
+    int32_t f() {
+        auto a = [=] { return v; }; // expect-error: does not capture 'this'
+        return a();
+    }
+};
+int32_t main() { return 0; }
+// differs: §6.1 '[=]' does not capture 'this'
+
+//--- fold2-forms.kn
+// [expr.prim.fold]/2, /3, [temp.variadic]/11: unary and binary folds,
+// left and right.
+import std;
+template<typename... Ts> auto sum(Ts... xs) { return (xs + ...); }
+template<typename... Ts> auto lsub(Ts... xs) { return (... - xs); }
+template<typename... Ts> auto rsub(Ts... xs) { return (xs - ...); }
+template<typename... Ts> bool all(Ts... xs) { return (xs && ...); }
+template<typename... Ts> bool any(Ts... xs) { return (... || xs); }
+template<typename... Ts> int32_t bsum(Ts... xs) { return (100 - ... - xs); }
+template<typename... Ts> void print(Ts... xs) { (std::print("[{}]", xs), ...); std::println(""); }
+int32_t main() {
+    std::println("{} {} {} {} {} {} {} {}", sum(1, 2, 3), lsub(10, 2, 3), rsub(10, 2, 3), all(), any(), all(true, false), bsum(1, 2), bsum());
+    print(1, 2.5, 'c');
+    return 0;
+}
+//> 6 5 11 true false false 97 100
+//> [1][2.5][c]
+
+//--- fold1-operand-is-one-term.kn
+// [expr.prim.fold]/1: an operand is a cast-expression.
+template<typename... Ts> int32_t f(Ts... xs) {
+    return (xs * 2 + ...); // expect-error: single term
+}
+int32_t main() { return f(1, 2); }
+
+//--- fold3-same-operator.kn
+// [expr.prim.fold]/3: both operators of a binary fold are the same.
+template<typename... Ts> int32_t f(Ts... xs) {
+    return (1 + ... - xs); // expect-error: must be the same
+}
+int32_t main() { return f(1, 2); }
+
+//--- fold-empty-pack.kn
+// [temp.variadic]/11: an empty unary fold is only valid for &&, || and ,.
+template<typename... Ts> int32_t sum(Ts... xs) {
+    return (xs + ...); // expect-error: no elements
+}
+int32_t main() { return sum(); }
+
+//--- req-kinds-of-requirements.kn
+// [expr.prim.req.simple], [expr.prim.req.type], [expr.prim.req.compound],
+// [expr.prim.req.nested].
+import std;
+struct A { using type = int32_t; int32_t n = 0; int32_t size() const { return 3; } };
+struct B { int32_t size() const { return 3; } };
+template<typename T> concept Sized = requires(const T& t) {
+    typename T::type;
+    t.size();
+    { t.size() } -> std::same_as<int32_t>;
+    requires sizeof(T) >= 4;
+};
+int32_t main() {
+    constexpr bool r = requires { 1 + 1; };
+    std::println("{} {} {} {}", Sized<A>, Sized<B>, r, requires { requires false; });
+    return 0;
+}
+//> true false true false
+
+//--- req2-operands-not-evaluated.kn
+// [expr.prim.req.general]/2: the requirements are not evaluated.
+import std;
+int32_t f() { std::println("called"); return 1; }
+int32_t main() {
+    std::println("{}", requires { f(); });
+    return 0;
+}
+//> true
+
+//--- req4-no-default-argument.kn
+// [expr.prim.req.general]/4: a local parameter has no default argument.
+template<typename T> concept C = requires(T t = T{}) { t; }; // expect-error: no default
+int32_t main() { return 0; }
+
+//--- req4-no-ellipsis.kn
+// [expr.prim.req.general]/4: the parameters do not end with '...'.
+template<typename T> concept C = requires(T t, ...) { t; }; // expect-error: cannot end with '...'
+int32_t main() { return 0; }
+
+//--- req5-invalid-outside-template.kn
+// [expr.prim.req.general]/5: outside a template an invalid requirement
+// makes the program ill-formed.
+import std;
+struct A { int32_t size() const { return 3; } };
+template<typename T> bool has_size() { return requires(T t) { t.size(); }; }
+int32_t main() {
+    std::println("{} {}", has_size<A>(), has_size<int32_t>());
+    std::println("{}", requires(A a) { a.nothing(); }); // expect-error: no member
+    return 0;
+}
+
+//--- req-compound-noexcept.kn
+// [expr.prim.req.compound]/1: '{ e } noexcept' asks that e cannot throw.
+template<typename T> concept C = requires(T t) {
+    { t.f() } noexcept; // expect-error: 'noexcept' is not part of Kern
+};
+int32_t main() { return 0; }
+// differs: §9 there are no exceptions, so no 'noexcept'

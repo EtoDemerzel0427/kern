@@ -2197,10 +2197,15 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     return emitOverloadedOperator(E);
 
   switch (E->getKind()) {
+  case Expr::K_Enumerator: // "Shape::N", a constant of a class
   case Expr::K_DeclRef: {
-    const Decl *D = declOf(cast<DeclRefExpr>(E));
-    // A data member named inside a member function: this->m. Inside a
-    // lambda: a capture, or a member of the object it captured.
+    const Decl *D = isa<DeclRefExpr>(E) ? declOf(cast<DeclRefExpr>(E))
+                                        : Info->get(E).Target;
+    if (isa<EnumeratorExpr>(E) && !isa<FieldDecl>(D))
+      return emitGlobalAddress(cast<VarDecl>(D));
+    // A data member named inside a member function: this->m, also as
+    // "Base::m". Inside a lambda: a capture, or a member of the object it
+    // captured.
     if (const auto *F = dyn_cast<FieldDecl>(D)) {
       // In a constant outside every function, as in the type of another
       // member: there is no object.
@@ -2242,9 +2247,6 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
       return Addr;
     return notConstant(E);
   }
-
-  case Expr::K_Enumerator: // "Shape::N", a constant of a class
-    return emitGlobalAddress(cast<VarDecl>(Info->get(E).Target));
 
   case Expr::K_Call: // a call returning T& or T&& gives the object's address
     return emitCall(cast<CallExpr>(E));
@@ -2911,8 +2913,9 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
 
   case Expr::K_Enumerator: {
     const Decl *D = Info->get(E).Target;
-    // "Shape::N" and "Shape::make": static members.
-    if (isa<VarDecl>(D))
+    // "Shape::N" and "Shape::make": static members. "Base::m" in a member
+    // function: this->Base::m.
+    if (isa<VarDecl>(D) || isa<FieldDecl>(D))
       return B.load(emitLValue(E), T);
     if (const auto *F = dyn_cast<FunctionDecl>(D))
       return B.function(F);
@@ -3264,9 +3267,18 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
     }
     Args.push_back(Dest);
   }
+  // "o(a)" calls the operator() of o; "o.operator()(a)" and
+  // "S::operator()(a)" name it, as any member function is named.
+  llvm::StringRef CalleeName =
+      isa<MemberExpr>(CalleeExpr)       ? cast<MemberExpr>(CalleeExpr)->getName()
+      : isa<EnumeratorExpr>(CalleeExpr) ? cast<EnumeratorExpr>(CalleeExpr)->getName()
+      : isa<DeclRefExpr>(CalleeExpr)    ? cast<DeclRefExpr>(CalleeExpr)->getName()
+                                        : llvm::StringRef();
+  bool CallsObject =
+      Decl->getOperatorSpelling() == "()" && CalleeName != "operator()";
   // A static member function does not get the object, but it is still
   // evaluated, for what that does.
-  if (Decl->getOperatorSpelling() == "()") {
+  if (CallsObject) {
     // "o(a)": the callee is the object, whatever expression it is.
     if (Decl->isMethod())
       Args.push_back(emitThisFor(emitObjectAddress(CalleeExpr),
@@ -3302,7 +3314,7 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
   // object really is. "Shape::f()" names the function itself.
   bool Virtual = (isa<MemberExpr>(CalleeExpr) &&
                   cast<MemberExpr>(CalleeExpr)->getQualifier().empty()) ||
-                 Decl->getOperatorSpelling() == "()" ||
+                 CallsObject ||
                  (isa<DeclRefExpr>(CalleeExpr) &&
                   cast<DeclRefExpr>(CalleeExpr)->getQualifier().empty());
   // Where the call is for the default arguments it uses (Sema::checkCall).

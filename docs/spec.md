@@ -1174,6 +1174,8 @@ std::optional<decltype(f(v))> o;
 - 不加括号的变量名、参数名、成员访问（`decltype(p.y)`）给声明的类型，引用也保留；别的表达式按值类别给 `T&`、`T&&` 或 `T`。前面可以加 `const`，后面可以跟 `*`、`&`。
 - 在类里、成员函数外面，`decltype(...)` 可以用前面声明的成员，和 C++ 一样：`struct Box { int32_t v; decltype(v) w; decltype(double(v) + 1.5) d; };`。那里没有对象，`this` 不能用；用后面才声明的成员报错。
 - 写在参数后面的返回类型能看到参数，成员函数的还能看到别的成员和 `this`，和 C++ 一样：`auto add(A a, B b) -> decltype(a + b)`、`auto call(F f, Ts... args) -> decltype(f(args...))`、`auto self() -> decltype(*this)`。写在前面的返回类型看不到参数。
+- `decltype` 不求值，所以可以不带对象写数据成员，和 C++ 一样（[expr.prim.id.general]/3）：`decltype(S::m)` 是 `m` 声明的类型，静态成员函数里也可以写 `decltype(m)`；`requires { S::m; }` 也是。访问权限照样检查。
+- `decltype(e)::name` 是 `e` 的类里的成员：类型 `decltype(s)::type x;`、`decltype(s)::In::deep d;`，值 `decltype(s)::k`、`decltype(s)::f()`。后面跟着变量名（或 `*`、`&` 和变量名）时是类型，否则是值；模板实参里由模板参数决定：`vector<decltype(s)::type>` 是类型，`val<decltype(s)::k>()` 是值。
 - **用在哪里**：变量的类型、函数签名、类成员的类型、别名、模板实参，模板和非模板都可以，操作数可以调用模块里任何地方的函数：
 
 ```cpp
@@ -1388,6 +1390,7 @@ public:
 ### 5.3 析构函数
 
 - `~T()`，和 C++ 一样。因为没有异常，所有函数天然都不会抛出，也就没有 `noexcept` 这个关键字。
+- 没有显式的析构函数调用 `p->~T()`、`x.~T()`，也没有对标量的伪析构 `i.~I()`：结束一个对象用 `std::destroy_at(p)`，它是编译器内建的（§11），对标量什么也不做。写了报错并提示 `destroy_at`。
 - 析构顺序和 C++ 一样：局部变量按声明的逆序析构；一个对象先执行析构函数体，再按声明的逆序析构各个成员，最后是基类。
 - 临时对象的生命周期按 C++23 的规则，包括 range-for 的修正（P2718）：临时对象活到所在完整表达式结束，按创建的逆序析构；直接绑定到局部 `const T&` 的临时对象活到引用的作用域结束；引用绑的是临时对象的成员或基类（`const Note& r = make().b;`、`const Base& r = Derived{};`）时也一样，活下来的是整个临时对象，析构的也是它（[class.temporary]/6，`test/codegen/run-reference-temporaries.kn`）。成员不需要能复制。
 - 按值传递的参数对象属于调用方：它是调用方的临时对象，在调用所在的完整表达式结束时由调用方析构，被调用的函数不析构自己的参数。（C++ 把这一点留给各平台的 ABI 决定。）
@@ -1474,6 +1477,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - 操作数的个数由运算符决定，写错报错。`=` 和 `[]` 必须是成员函数。
 - **`!=` 不能重载**：`a != b` 永远是 `!(a == b)`，所以 `operator==` 必须返回 `bool`。C++20 也会从 `==` 生成 `!=`，但仍然允许另写一个不一致的 `operator!=`。
 - `a += b` 调用 `operator+=`，不会从 `operator+` 生成，和 C++ 一样。
+- **运算符函数也可以按名字调用**，和 C++ 一样：`a.operator+(b)`、`p->operator()(x)`、`operator+(a, b)`、`S::operator()(x)`（静态的 `operator()`），以及派生类赋值里常见的 `Base::operator=(o)`、`this->Base::operator=(o)`。按名字调用 `operator()` 就是调用这个成员函数，不会再去调用结果对象的 `operator()`。
 - 一元 `&` 对类对象照常取地址。
 - 临时的类对象可以被赋值，和 C++ 一样：`T{1} = a;`、`make() = a;`。类的 `operator=` 是成员函数，对临时对象也能调用，像 `at(v, i) = x` 这样返回代理对象的写法靠它。不想让临时对象被赋值的类，把 `operator=` 声明成 `&`（引用限定，§5.1），这时 `make() = a;` 报错。内置类型的赋值仍然要左值：`f() = 2;`（`f` 返回 `int32_t`）、`make().x = 5;` 报错，和 C++ 一样。
 - 运算符函数的操作数按对应内建运算符的顺序求值，和 C++17 一样（[over.match.oper]/2）：一般从左到右，`=`、`+=` 这类赋值先算右边（§7.1）。编译器生成的赋值也是。
@@ -1518,7 +1522,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
     - 运算符也可以：`using Num::operator+;`。`using Ts::operator()...;` 对包里每个基类各写一条，是 `overloaded` 写法要的（§8.5）。
     - 基类要是这个类的基类（直接的或间接的），否则报错。
     - 和 C++ 不同、还没有的：只能带进成员函数（和成员函数模板）；数据成员（C++ 用来改访问权限）、成员类型（`using typename B::T;`，写 `using T = typename B::T;`）报错。继承构造函数 `using B::B;` 还没有，报错。
-  - **指定基类**：`o.Shape::area()`。基类是类模板的实例、同一个模板出现了几次时，写出实参来区分：`b.Box<int32_t>::get()`。只写 `Box::get` 时取第一个 `Box`；两个不同的 `Box` 实例里的同名成员歧义时报错，错误信息写出实参（`'Box<int32_t>' and 'Box<double>'`）。
+  - **指定基类**：`o.Shape::area()`。在成员函数里不写对象也行：`Base::f()`、`Base::m` 是 `this->Base::f()`、`this->Base::m`，和 C++ 一样；捕获了 `this` 的 lambda 里也一样。基类是类模板的实例、同一个模板出现了几次时，写出实参来区分：`b.Box<int32_t>::get()`。只写 `Box::get` 时取第一个 `Box`；两个不同的 `Box` 实例里的同名成员歧义时报错，错误信息写出实参（`'Box<int32_t>' and 'Box<double>'`）。
   - lambda 的闭包类型可以做基类，和 C++ 一样（`overloaded` 的写法要这个）。
   - 基类是类模板的实例时（`template<typename T> struct Labeled : Box<T>`），基类的成员不用写 `this->` 就能用。C++ 要求写 `this->get()` 或 `typename Box<T>::value_type`，因为它在实例化之前就要检查模板；Kern 的模板在实例化时才检查，这时基类已经确定了，所以直接找得到。基类是模板参数本身（`template<typename B> struct Mixin : B`）时，基类的成员类型仍然要写 `typename B::X`：解析器靠名字判断哪些是类型，不知道 `B` 里有什么。
   - 基类在另一个模块里时，成员类型要带上类名写（`geom::Shape::Kind`），原因同上。
@@ -1624,7 +1628,9 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **`[=]` 不隐式捕获 `this`**。C++ 里 `[=]` 看起来是"全拷贝"，实际只拷贝了 `this` 指针，对象死了 lambda 就悬空了；C++20 已经把这种用法标为废弃。Kern 里在 `[=]` 的 lambda 里用成员或 `this` 报错，提示写 `[=, this]`（指针）或 `[=, *this]`（拷贝对象）。`[&]` 照旧隐式捕获 `this`。
 - **直接返回按引用捕获了局部变量的 lambda 报错**：`return [&] { return local; };`、`return [&p] {...};`（`p` 是按值的参数）。函数返回后这些变量就没了，C++ 照样编译，调用时读的是死掉的对象。只查 `return` 后面直接写的 lambda（转成 `std::function` 返回的也查）；先放进变量再返回的查不出来。捕获的是引用变量（`int32_t& r`）不报错，它引用的东西可能还活着。
 - 隐式捕获哪些变量，是在检查函数体之前从函数体里出现的名字定下来的（泛型 lambda 的函数体要等调用时才检查，所以只能这样）。结果和 C++ 一样，只有一处会多捕获：名字只出现在 `requires` 表达式里（不求值）也会被捕获。
-- **还没有**：`x{e}`、`x(e)` 形式的初始化捕获（写 `x = e`）；lambda 上的 `requires` 子句；默认成员初始化、默认参数里的 lambda；泛型 lambda 转成函数指针。
+- 初始化捕获有三种写法，和 C++ 一样：`x = e`、`x{e}`、`x(e)`，前面可以加 `&`，包可以写 `...ys{xs}`。类型都从 `e` 推出来，所以三种写法结果相同。`x{a, b}` 和 `x{}` 报错（[dcl.type.auto.deduct]）。
+- **`requires` 子句**，和 C++ 一样，可以写在两处：模板参数后面（`[]<typename T> requires C<T> (T x)`），参数表和返回类型后面（`[](auto x) -> int32_t requires C<decltype(x)> {...}`），两处都写就都要成立。泛型 lambda 的约束和函数模板的一样，参加重载决议（`overloaded` 里按约束选哪个 lambda）。模板里不是泛型的 lambda 也可以写，约束只用外层模板的参数，造闭包类型时就定下来，不成立时调用报错。既不是泛型、也不在模板里的 lambda 写 `requires` 报错，C++ 也是。
+- **还没有**：默认成员初始化、默认参数里的 lambda；类型别名里的 `decltype([]{...})`；泛型 lambda 转成函数指针（和把函数模板当作值 `FP p = twice;` 一起，要按目标类型推导模板实参，[temp.deduct.funcaddr]）。
 
 实现上，lambda 每被检查一次就造一个闭包类型（类名 `lambda`）：先算出捕获，建好成员，再在 lambda 所在的地方检查 `operator()` 的函数体（泛型的除外），函数体只看得到外层函数外面的名字（模板参数等）和自己的成员，看不到外层的局部变量。按引用捕获的成员是指针，用的时候自动解引用。符号名是外层函数的符号加上 lambda 在其中的序号（`_KZ4mainE0_6lambdaocl...`，和函数里的枚举一样）。什么都没捕获的 lambda 的 `operator()` 是 `static` 的（C++23 允许 `static operator()`，Kern 对这种 lambda 自动这样做），调用时不传对象，函数指针直接指向它；转换运算符由编译器生成，函数体就是"返回 `operator()` 的地址"，不需要 C++ 实现里常见的转发函数。普通函数里的 lambda 的 `operator()` 是内部链接；模板代码里的（包括泛型 lambda 的实例化）每个用到的模块各生成一份，链接时留一份。别的模块的 `auto` 函数为了推导返回类型在本模块检查时，里面的 lambda 的 `operator()` 也在本模块生成。函数之外的 lambda，符号名里换成常量的符号（`_KZ10_K1L.constE0_6lambdaocl...`，Itanium C++ ABI 也是按变量命名），`operator()` 和模板代码一样在每个用到它的模块生成一份：别的模块拷贝常量时也要用它。序号按声明数：每个顶层声明、类的每个成员从 0 开始。`static_assert` 和枚举的值里的 lambda 只在编译期执行，不进程序。
 
@@ -1829,7 +1835,7 @@ int64_t sum(Ts... xs) { return (int64_t(xs) + ... + 0); }
 - **函数参数包** `Ts... args`。类型里可以带修饰：`const Ts&... args`、`Ts*... ps`、`Box<Ts>... bs`。
 - **展开** `pattern...`，出现在三个地方：函数调用和构造的实参（`f(args...)`、`Point{args...}`、`std::construct_at(p, args...)`）、模板实参（`tuple<Ts...>`、`types<Box<Ts>..., bool>`）、函数参数的类型。`...` 前面是一整个式子，里面每出现一次包的名字，就换成当前这个元素：`f(g(args) * 2 ...)` 对每个元素调一次 `g`。一个式子里有两个包（`Ts` 和 `args`）时一起往前走。展开可以嵌套，里面的 `...` 在外面每个元素里完整地展开一遍。
 - **`sizeof...(Ts)`**、`sizeof...(args)`：包里有几个元素，类型是 `size_t`，是常量表达式。
-- **fold 表达式**，四种写法和 C++ 一样，括号不能省：`(args + ...)`、`(... + args)`、`(args + ... + init)`、`(init + ... + args)`。哪一边写了包的名字，哪一边就是被展开的。`(f(args), ...)` 是逗号 fold，按顺序对每个元素求值，整个式子的类型是 `void`；Kern 没有逗号运算符，逗号只能这样用。空包时只有 `&&`（得到 `true`）和 `||`（得到 `false`）有值，其余要写初值，否则在实例化时报错。fold 也可以写在 `requires` 子句里：`requires (Small<Ts> && ...)`。
+- **fold 表达式**，四种写法和 C++ 一样，括号不能省：`(args + ...)`、`(... + args)`、`(args + ... + init)`、`(init + ... + args)`。哪一边写了包的名字，哪一边就是被展开的。`(f(args), ...)` 是逗号 fold，按顺序对每个元素求值，整个式子的类型是 `void`；Kern 没有逗号运算符，逗号只能这样用。空包时只有 `&&`（得到 `true`）和 `||`（得到 `false`）有值，其余要写初值，否则在实例化时报错。包两边的操作数各是一项，和 C++ 一样（[expr.prim.fold]/1）：`(xs * 2 + ...)` 报错，要写 `((xs * 2) + ...)`；`requires ((sizeof(Ts) == 4) && ...)` 也要加括号。fold 也可以写在 `requires` 子句里：`requires (Small<Ts> && ...)`。
 - **推导**：函数参数包从它对应的那些实参推导，一个实参一个元素；包前面的参数照常推导。显式实参可以只给包的前几个，剩下的推导：`conv<int64_t, int32_t>(7, 8)`。`Box<Ts>... bs` 这样的写法逐个实参匹配。
 - **函数参数包可以不在最后**，一个函数也可以有几个函数参数包，和 C++ 一样：`template<typename... Ts> int32_t k(Ts... ts, int32_t last)`。后面还有参数的包不参与推导（[temp.deduct.call]/1），它拿几个实参，看调用走到它时它的包已经知道有几个元素：写出来的（`k<int32_t, char>(1, 'c', 7)`）、前面的参数推出来的（`f(list<Ts...>, Ts... xs, int32_t n)`），都没有就是空的（`k(5)`）。它的实参照常转换成元素的类型。`two(As... as, Bs... bs)` 调用 `two(1, 2, 3)` 时 as 为空，三个都给 bs，和 C++ 一样。类模板的成员 `f(Ts... xs, int32_t n)`（Ts 是类的包）、构造函数模板、带模板参数的 lambda、包后面带默认值的参数（`f(Ts... xs, int32_t n = 5)`）都一样（`test/codegen/run-param-packs-not-last.kn`，输出和 clang 一样）。
   - 包的长度在走到它时就定了，后面的实参不能再改它：`f(Ts... xs, list<Ts...>)` 调用 `f(1, list<int32_t>{})` 时 Ts 在 xs 处是空的，报 "'f' takes 1 argument here, but 2 were given; a parameter pack before other parameters takes only as many as its packs have, ..."，clang 和 GCC 也不接受（`test/sema/param-packs-not-last.kn`）。
@@ -2145,7 +2151,7 @@ T twice(T v) requires requires { v + v; };    // 写在参数表后面，可以�
 - 类模板：第一次用到 `Slot<K, V>` 时检查，不成立是错误。
 - 全特化：`template <> struct Slot<Tag, int32_t>` 的实参也要满足主模板的约束。
 
-**不成立和出错的区别。** 检查约束时，`requires` 表达式里的写法不合法，结果是"不成立"，不报错。但检查过程中如果要实例化别的类模板，**实例化内部**的错误是真的错误：`requires { typename Bad<T>; }` 里 `Bad<T>` 的某个成员的类型不成立，报的是 `Bad` 里面的错，不会当作"`Bad<T>` 不存在"。这和 C++ 一样（只有"直接上下文"里的失败算不成立）。函数模板的函数体不会因为被 `requires` 提到而实例化：`requires { f(v); }` 只看 `f` 能不能这样调用，函数体里的错不影响结果，也是和 C++ 一样的。约束本身不是 `bool`、concept 绕回自己，也是错误。
+**不成立和出错的区别。** 检查约束时，`requires` 表达式里的写法不合法，结果是"不成立"，不报错。这只在模板里成立：写在普通函数里的 `requires(A a) { a.nothing(); }` 不依赖任何模板实参，写错了就是错，报错，和 C++ 一样（[expr.prim.req.general]/5）；`requires { requires false; }` 这种合法但不成立的仍然是 `false`。但检查过程中如果要实例化别的类模板，**实例化内部**的错误是真的错误：`requires { typename Bad<T>; }` 里 `Bad<T>` 的某个成员的类型不成立，报的是 `Bad` 里面的错，不会当作"`Bad<T>` 不存在"。这和 C++ 一样（只有"直接上下文"里的失败算不成立）。函数模板的函数体不会因为被 `requires` 提到而实例化：`requires { f(v); }` 只看 `f` 能不能这样调用，函数体里的错不影响结果，也是和 C++ 一样的。约束本身不是 `bool`、concept 绕回自己，也是错误。
 
 **报错。** 约束不成立时，一路说到最里面不成立的那一个写法：
 
