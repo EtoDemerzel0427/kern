@@ -148,10 +148,12 @@ private:
   /// invocation, which may also be run for the value after a conversion).
   /// Immediate: the value of an immediate invocation, whose caller says
   /// itself when it is the address of an immediate function.
+  /// Without E, the object of class T made by its default constructor,
+  /// as "constexpr T x;" makes it; errors are reported at At.
   const ConstValue *runConstant(const Expr *E, QualType T,
                                 const llvm::Twine &What, bool Quiet = false,
                                 bool Constinit = false, bool Cache = true,
-                                bool Immediate = false);
+                                bool Immediate = false, llvm::SMLoc At = {});
   /// By the serial number of the record (BodyInfo::serial), not its
   /// address: a record is used again for another body, and the
   /// instances of a template share their expressions.

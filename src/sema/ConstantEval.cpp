@@ -427,14 +427,23 @@ void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
 const ConstValue *Sema::runConstant(const Expr *E, QualType T,
                                     const llvm::Twine &What, bool Quiet,
                                     bool Constinit, bool Cache,
-                                    bool Immediate) {
+                                    bool Immediate, llvm::SMLoc At) {
+  // Default constructions are not kept: one body has many.
+  Cache &= E != nullptr;
+  llvm::SMRange Range;
+  if (E) {
+    At = E->getLoc();
+    Range = E->getRange();
+  }
   auto Key = std::make_pair(Body->serial(), E);
   if (const ConstValue *Known = Cache ? ConstantRuns.lookup(Key) : nullptr)
     return Known;
   // Running needs the KIR of a program without errors. After errors,
   // only what is certain is said: the errors may be why there is no
   // value.
-  if (!RunConstant || Body->get(E).Unsound) {
+  if (!RunConstant && !E)
+    return nullptr;
+  if (!RunConstant || (E && Body->get(E).Unsound)) {
     // What a reference is bound to is an address: the guesses below are
     // about values.
     if (Quiet || T->isReference())
@@ -477,11 +486,11 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
   if (const FunctionDecl *Fn =
           Immediate ? nullptr : findImmediateAddress(Run.Value)) {
     if (!Quiet)
-      error(E->getLoc(),
+      error(At,
             What + " has to be a constant, and its value is the address of '" +
                 Fn->getName() + "', which is immediate: it has no code in "
                 "the program",
-            E->getRange());
+            Range);
     return nullptr;
   }
   if (Run.Value) {
@@ -496,13 +505,13 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
     return nullptr;
   }
   llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
-  error(E->getLoc(),
+  error(At,
         What + " has to be a constant, and " +
             (Run.Destroying ? "destroying it while compiling " : "computing it ") +
             Run.Message,
-        E->getRange());
+        Range);
   // Where it stops, unless that is where the expression is.
-  if (Run.Loc.isValid() && Run.Loc != E->getLoc())
+  if (Run.Loc.isValid() && Run.Loc != At)
     note(Run.Loc, "the computation stops here");
   for (const auto &[Loc, Text] : Run.Notes)
     note(Loc, Text);

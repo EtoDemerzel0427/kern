@@ -1049,6 +1049,18 @@ bool Parser::tryConsumeConsteval() {
   return true;
 }
 
+bool Parser::dropSpecifierOnType() {
+  if (!cur().isOneOf(tok::kw_constexpr, tok::kw_consteval, tok::kw_constinit) ||
+      !peek().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union,
+                      tok::kw_enum))
+    return false;
+  errorAtCur("'" + cur().getText() + "' goes on a variable or a function; " +
+             (peek().is(tok::kw_enum) ? "an enum" : "a class") +
+             " is neither");
+  consume();
+  return true;
+}
+
 void Parser::rejectConstevalVariable() {
   if (!std::exchange(PendingConsteval, false))
     return;
@@ -2257,6 +2269,7 @@ Decl *Parser::parseDeclAfterExport() {
   llvm::SMLoc Start = cur().getLocation();
   if (!parseDeclAttributes())
     return nullptr;
+  dropSpecifierOnType();
 
   if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union))
     return parseRecordDecl();
@@ -2929,6 +2942,7 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   size_t StartIndex = this->Index;
   if (!parseDeclAttributes(/*InClassBody=*/true))
     return nullptr;
+  dropSpecifierOnType();
 
   // "implicit" in front of a constructor or a conversion operator: it
   // converts without being asked (spec §5.2).
@@ -3888,6 +3902,14 @@ bool Parser::checkDefaultArgOrder(llvm::ArrayRef<ParamDecl *> Params) {
 }
 
 ParamDecl *Parser::parseParam() {
+  // "int32_t next(constexpr int32_t x)": as in C++, an error; the
+  // parameter is declared all the same.
+  if (cur().isOneOf(tok::kw_constexpr, tok::kw_consteval, tok::kw_constinit,
+                    tok::kw_static)) {
+    errorAtCur("a parameter cannot be '" + cur().getText() +
+               "': it is made at each call, with the value the call gives it");
+    consume();
+  }
   llvm::SMLoc Start = cur().getLocation();
   size_t Mark = PackUses.size();
   // "auto x", "const auto& x", "Key auto x", "const ds::Key auto& x": the
@@ -4002,14 +4024,14 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
   bool IsStatic = tryConsume(tok::kw_static);
   bool IsConstinit = false;
   if (cur().is(tok::kw_constinit)) {
-    if (!IsStatic) {
+    // Without 'static', reported, and the variable is declared all the
+    // same, so that its uses are not errors too.
+    if (!IsStatic)
       errorAtCur("'constinit' is for a variable that is not made each time "
                  "its declaration runs: write 'static constinit' in a "
                  "function");
-      return nullptr;
-    }
     consume();
-    IsConstinit = true;
+    IsConstinit = IsStatic;
   }
   if (IsConstinit && cur().is(tok::kw_constexpr)) {
     errorAtCur("a declaration is 'constexpr', a constant, or 'constinit', a "

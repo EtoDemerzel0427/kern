@@ -535,6 +535,10 @@ private:
   llvm::SMLoc ConstevalLoc;
   /// After the declaration of a variable: 'consteval' is for functions.
   void rejectConstevalVariable();
+  /// "constexpr struct S { ... };": reports the specifier, which C++
+  /// allows only on variables and functions, and drops it, so that the
+  /// class is declared all the same. Returns whether there was one.
+  bool dropSpecifierOnType();
   /// Whether the tokens from the cursor on, a type and then a name and
   /// '(', declare a function; "static constexpr" can start either.
   bool declaresFunctionAhead();

@@ -1,0 +1,541 @@
+// Audit of [dcl.constexpr] and [dcl.constinit] (N4950 9.2.6, 9.2.7),
+// docs/audit/dcl.constexpr.md. Each case is one rule of the clauses;
+// test/audit/Inputs/dcl-constexpr.cpp has the same program in C++, and
+// utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- p1-type-declaration.kn
+// [dcl.constexpr]/1: constexpr only on variables and functions, not on a class.
+constexpr struct Pixel { int32_t x; }; // expect-error: constexpr
+int32_t main() { return 0; }
+
+//--- p1-parameter.kn
+// [dcl.constexpr]/1, note 2: a parameter cannot be constexpr.
+int32_t next(constexpr int32_t x) { return x + 1; } // expect-error: constexpr
+int32_t main() { return next(1) - 2; }
+
+//--- p1-extern.kn
+// [dcl.constexpr]/1: constexpr only on a definition; Kern has no extern
+// declarations of variables at all (spec §12: only extern "C" functions).
+extern constexpr int32_t memsz; // expect-error: extern
+int32_t main() { return 0; }
+
+//--- p1-consteval-variable.kn
+// [dcl.constexpr]/1: consteval only on functions.
+consteval int32_t n = 1; // expect-error: consteval
+int32_t main() { return 0; }
+
+//--- p1-member-mismatch.kn
+// [dcl.constexpr]/1: every declaration of a constexpr function says constexpr.
+struct S {
+    constexpr int32_t f() const;
+};
+int32_t S::f() const { return 1; } // expect-error: constexpr
+int32_t main() { return S{}.f() - 1; }
+
+//--- p1-member-out-of-class.kn
+// [dcl.constexpr]/1: a member function declared constexpr in its class and
+// defined outside it.
+import std;
+struct S {
+    int32_t v;
+    constexpr int32_t f() const;
+};
+constexpr int32_t S::f() const { return v * 2; }
+static_assert(S{3}.f() == 6);
+int32_t main() { std::println("{}", S{4}.f()); return 0; }
+//> 8
+
+//--- p1-static-member-inline.kn
+// [dcl.constexpr]/1: a constexpr static data member is inline: one object.
+import std;
+struct S { static constexpr int32_t N = 7; };
+const int32_t* p() { return &S::N; }
+int32_t main() { std::println("{} {}", *p(), p() == &S::N); return 0; }
+//> 7 true
+
+//--- p1-pixel-example.kn
+// [dcl.constexpr]/1, example 1.
+// differs: spec §2.2 — declarations in a module do not depend on their order, so square is defined when small is computed; C++ rejects small (gcc: "used before its definition").
+import std;
+struct Pixel {
+    int32_t x;
+    int32_t y;
+    constexpr Pixel(int32_t a);
+};
+constexpr Pixel::Pixel(int32_t a) : x(a), y(x) { square(x); }
+constexpr Pixel small{2};
+constexpr void square(int32_t& x) { x *= x; }
+constexpr Pixel large{4};
+int32_t main() { std::println("{} {} {}", small.x, small.y, large.x); return 0; }
+//> 4 2 16
+
+//--- p2-consteval-destructor.kn
+// [dcl.constexpr]/2: a destructor cannot be consteval.
+struct S {
+    consteval ~S() {} // expect-error: destructor
+};
+int32_t main() { return 0; }
+
+//--- p2-consteval-constructor.kn
+// [dcl.constexpr]/2, note 3: a consteval constructor is an immediate function;
+// its call has to be a constant.
+struct S {
+    int32_t v;
+    consteval S(int32_t x) : v(x) {}
+};
+int32_t f(int32_t a) {
+    S s{a}; // expect-error: S
+    return s.v;
+}
+int32_t main() { return f(0); }
+
+//--- p2-consteval-constructor-constant.kn
+// [dcl.constexpr]/2: which it is with a constant argument.
+import std;
+struct S {
+    int32_t v;
+    consteval S(int32_t x) : v(x * 2) {}
+};
+int32_t main() { S s{21}; std::println("{}", s.v); return 0; }
+//> 42
+
+//--- p3-virtual-base.kn
+// [dcl.constexpr]/3.2: a constexpr constructor of a class with a virtual base.
+// differs: spec §10 — classes with virtual bases can be used while compiling, as in C++26 (P3533).
+import std;
+struct V { int32_t v; constexpr V(int32_t x) : v(x) {} };
+struct D : virtual V { constexpr D() : V(5) {} };
+int32_t main() { D d; std::println("{}", d.v); return 0; }
+//> 5
+
+//--- p3-examples.kn
+// [dcl.constexpr]/3, example 2: loops, assignments, --x. (abs is iabs: the C
+// library declares abs, not constexpr, in the C++ twin.)
+import std;
+constexpr int32_t square(int32_t x) { return x * x; }
+constexpr int64_t long_max() { return 2147483647; }
+constexpr int32_t iabs(int32_t x) {
+    if (x < 0)
+        x = -x;
+    return x;
+}
+constexpr int32_t prev(int32_t x) { return --x; }
+constexpr int32_t g(int32_t x, int32_t n) {
+    int32_t r = 1;
+    while (--n > 0) r *= x;
+    return r;
+}
+static_assert(square(5) == 25);
+static_assert(long_max() == 2147483647);
+static_assert(iabs(-3) == 3);
+static_assert(prev(3) == 2);
+constexpr int32_t G = g(2, 5);
+int32_t main() { std::println("{}", G); return 0; }
+//> 16
+
+//--- p3-static-local.kn
+// [dcl.constexpr]/3, example 2: a static local variable in a constexpr
+// function, not reached while compiling.
+import std;
+constexpr int32_t constant_non_42(int32_t n) {
+    if (n == 42) {
+        static int32_t value = n;
+        return value;
+    }
+    return n;
+}
+static_assert(constant_non_42(1) == 1);
+int32_t main() { std::println("{}", constant_non_42(42)); return 0; }
+//> 42
+
+//--- p3-static-local-reached.kn
+// [expr.const]/5.2: reached, the call is not a constant.
+constexpr int32_t constant_non_42(int32_t n) {
+    if (n == 42) {
+        static int32_t value = n;
+        return value;
+    }
+    return n;
+}
+static_assert(constant_non_42(42) == 42); // expect-error: static local
+int32_t main() { return 0; }
+
+//--- p3-uninit.kn
+// [dcl.constexpr]/3, example 2: an uninitialized variable.
+// differs: spec §3.2 — every variable is initialized; C++ accepts the function and rejects only an evaluation that reads s.a.
+struct A { int32_t a; };
+constexpr int32_t uninit() {
+    A s; // expect-error: s
+    return s.a;
+}
+int32_t main() { return 0; }
+
+//--- p3-never-constant.kn
+// [dcl.constexpr]/4, note 5: a constexpr function no call of which is a
+// constant is not an error.
+import std;
+int32_t g() { return 3; }
+constexpr int32_t f() { return g(); }
+int32_t main() { std::println("{}", f()); return 0; }
+//> 3
+
+//--- p3-non-literal.kn
+// [dcl.constexpr]/3 (C++23, P2448): parameters and variables of a type that
+// is not literal are allowed.
+import std;
+struct N {
+    int32_t v;
+    N(int32_t x) : v(x) {}
+    ~N() {}
+};
+constexpr int32_t get(const N& n) { return n.v; }
+constexpr int32_t make(int32_t x) { if (x < 0) { N n{x}; return n.v; } return x; }
+static_assert(make(3) == 3);
+int32_t main() { std::println("{} {}", get(N{4}), make(-1)); return 0; }
+//> 4 -1
+
+//--- p4-same-result.kn
+// [dcl.constexpr]/4: the same result while compiling as at run time.
+// differs: spec §4.2 — Kern never fuses a * b + c into one fma; clang does at run time (-ffp-contract=on) but not while compiling, so its two results differ.
+import std;
+constexpr double mix(double x, int32_t n) {
+    double r = x;
+    for (int32_t i = 0; i < n; i++) r = r * 1.5 + 0.1;
+    return r;
+}
+constexpr double C = mix(0.3, 20);
+int32_t main(int32_t argc, char**) {
+    double d = mix(0.3, 19 + argc);
+    std::println("{}", C == d);
+    return 0;
+}
+//> true
+
+//--- p4-if-consteval.kn
+// [dcl.constexpr]/4, note 4: except where the function asks which it is.
+import std;
+constexpr int32_t where() {
+    if consteval { return 1; } else { return 2; }
+}
+constexpr int32_t C = where();
+int32_t main() { std::println("{} {}", C, where()); return 0; }
+//> 1 2
+
+//--- p4-copy-elision-constant.kn
+// [dcl.constexpr]/4.2: no copy elision in a constant expression.
+import std;
+struct T {
+    int32_t copies = 0;
+    constexpr T() {}
+    constexpr T(const T& o) : copies(o.copies + 1) {}
+    constexpr T(T&& o) : copies(o.copies + 1) {}
+};
+constexpr T make() { T t; return t; }
+constexpr T C = make();
+int32_t main() { std::println("{}", C.copies); return 0; }
+//> 1
+
+//--- p4-copy-elision-runtime.kn
+// [dcl.constexpr]/4.2: at run time.
+// differs: spec §5.4 — there is no NRVO, so the return moves at run time too; C++ elides it.
+import std;
+struct T {
+    int32_t copies = 0;
+    constexpr T() {}
+    constexpr T(const T& o) : copies(o.copies + 1) {}
+    constexpr T(T&& o) : copies(o.copies + 1) {}
+};
+constexpr T make() { T t; return t; }
+int32_t main() { T t = make(); std::println("{}", t.copies); return 0; }
+//> 1
+
+//--- p5-redefinition.kn
+// [dcl.constexpr]/5, example 3: constexpr is no part of the type, so a
+// non-constexpr function with the same parameters is a redefinition.
+constexpr int32_t bar(int32_t x, int32_t y) { return x + y + x * y; }
+int32_t bar(int32_t x, int32_t y) { return x * 2 + 3 * y; } // expect-error: bar
+int32_t main() { return 0; }
+
+//--- p5-type.kn
+// [dcl.constexpr]/5: the type of a constexpr function is an ordinary one.
+import std;
+constexpr int32_t twice(int32_t x) { return x * 2; }
+using Fn = int32_t(*)(int32_t);
+int32_t main() {
+    Fn f = twice;
+    std::println("{} {}", f(4), std::is_same_v<decltype(&twice), Fn>);
+    return 0;
+}
+//> 8 true
+
+//--- p6-const.kn
+// [dcl.constexpr]/6: a constexpr object is const.
+constexpr int32_t X = 1;
+int32_t main() {
+    X = 2; // expect-error: X
+    return 0;
+}
+
+//--- p6-const-local.kn
+// [dcl.constexpr]/6: a local one too.
+int32_t main() {
+    constexpr int32_t x = 1;
+    x = 2; // expect-error: x
+    return 0;
+}
+
+//--- p6-const-type.kn
+// [dcl.constexpr]/6: its declared type is const.
+import std;
+constexpr int32_t X = 1;
+int32_t main() {
+    constexpr double d = 2.0;
+    std::println("{} {}", std::is_same_v<decltype(X), const int32_t>, std::is_same_v<decltype(d), const double>);
+    return 0;
+}
+//> true true
+
+//--- p6-initializer-missing.kn
+// [dcl.constexpr]/6, example 4: it has to be initialized.
+struct Pixel { int32_t x; int32_t y; };
+constexpr Pixel ur{1294, 1024};
+constexpr Pixel origin; // expect-error: origin
+int32_t main() { return 0; }
+
+//--- p6-default-member-values.kn
+// [dcl.constexpr]/6: by default member values, it is.
+import std;
+struct Pixel { int32_t x = 1; int32_t y = 2; };
+constexpr Pixel origin;
+int32_t main() { std::println("{} {}", origin.x, origin.y); return 0; }
+//> 1 2
+
+//--- p6-local-initializer-missing.kn
+// [dcl.constexpr]/6: a local one too.
+int32_t main() {
+    constexpr int32_t x; // expect-error: x
+    return 0;
+}
+
+//--- p6-non-constexpr-constructor.kn
+// [dcl.constexpr]/6: the initialization is a constant expression.
+struct S {
+    int32_t v;
+    S(int32_t x) : v(x) {}
+};
+constexpr S s{1}; // expect-error: S
+int32_t main() { return 0; }
+
+//--- p6-non-constexpr-destructor.kn
+// [dcl.constexpr]/6: constant destruction: a destructor that is not
+// constexpr.
+struct S {
+    int32_t v;
+    constexpr S(int32_t x) : v(x) {}
+    ~S() {}
+};
+constexpr S s{1}; // expect-error: s
+int32_t main() { return 0; }
+
+//--- p6-local-non-constexpr-destructor.kn
+// [dcl.constexpr]/6: of a local one too.
+struct S {
+    int32_t v;
+    constexpr S(int32_t x) : v(x) {}
+    ~S() {}
+};
+int32_t main() {
+    constexpr S s{1}; // expect-error: s
+    return s.v - 1;
+}
+
+//--- p6-destructor-not-constant.kn
+// [dcl.constexpr]/6: a constexpr destructor that does something not
+// constant for this object.
+int32_t hits() { return 1; }
+struct S {
+    int32_t v;
+    constexpr S(int32_t x) : v(x) {}
+    constexpr ~S() { if (v > 0) hits(); }
+};
+constexpr S a{0};
+constexpr S b{1}; // expect-error: b
+int32_t main() { return a.v; }
+
+//--- p6-reference-temporary.kn
+// [dcl.constexpr]/6: a temporary bound to a constexpr reference has constant
+// destruction.
+struct S {
+    int32_t v;
+    constexpr S(int32_t x) : v(x) {}
+    ~S() {}
+};
+constexpr const S& r = S{1}; // expect-error: S
+int32_t main() { return 0; }
+
+//--- p6-reference-temporary-ok.kn
+// [dcl.constexpr]/6: which it has with a constexpr destructor.
+// clang-differs: clang 23 says the non-trivial destruction of the extended temporary "is not yet supported"; gcc 16 accepts.
+import std;
+struct S {
+    int32_t v;
+    constexpr S(int32_t x) : v(x) {}
+    constexpr ~S() {}
+};
+constexpr const S& r = S{5};
+int32_t main() { std::println("{}", r.v); return 0; }
+//> 5
+
+//--- p6-constant-destruction-mutable.kn
+// [expr.const]/7: a mutable member does not keep the object from having
+// constant destruction when the destructor does not read it.
+struct S {
+    mutable int32_t m = 0;
+    constexpr ~S() {}
+};
+constexpr S s;
+int32_t main() { return s.m; }
+
+//--- ci1-local.kn
+// [dcl.constinit]/1: constinit only on a variable with static storage
+// duration.
+int32_t main() {
+    constinit int32_t x = 1; // expect-error: constinit
+    return x - 1;
+}
+
+//--- ci1-static-local.kn
+// [dcl.constinit]/1: a static local variable.
+import std;
+int32_t count() { static constinit int32_t n = 0; return ++n; }
+int32_t main() { count(); std::println("{}", count()); return 0; }
+//> 2
+
+//--- ci1-member.kn
+// [dcl.constinit]/1: a static data member.
+import std;
+struct S { static constinit int32_t n = 3; };
+int32_t main() { S::n++; std::println("{}", S::n); return 0; }
+//> 4
+
+//--- ci1-non-static-member.kn
+// [dcl.constinit]/1: not a non-static data member.
+struct S { constinit int32_t n = 3; }; // expect-error: constinit
+int32_t main() { return 0; }
+
+//--- ci1-function.kn
+// [dcl.constinit]/1: not a function.
+constinit int32_t f() { return 1; } // expect-error: constinit
+int32_t main() { return 0; }
+
+//--- ci2-example.kn
+// [dcl.constinit]/2, example 1: dynamic initialization is an error.
+const char* g() { return c"dynamic initialization"; }
+constexpr const char* f(bool p) { return p ? c"constant initializer" : g(); }
+constinit const char* c = f(true);
+constinit const char* d = f(false); // expect-error: d
+int32_t main() { return 0; }
+
+//--- ci2-example-ok.kn
+// [dcl.constinit]/2, example 1: the constant one.
+import std;
+const char* g() { return c"dynamic initialization"; }
+constexpr const char* f(bool p) { return p ? c"constant initializer" : g(); }
+constinit const char* c = f(true);
+int32_t main() { std::println("{}", std::string_view{c}); return 0; }
+//> constant initializer
+
+//--- p1-enum-declaration.kn
+// [dcl.constexpr]/1: nor on an enum.
+constexpr enum class Color { Red }; // expect-error: constexpr
+int32_t main() { return int32_t(Color::Red); }
+
+//--- p1-local-type-declaration.kn
+// [dcl.constexpr]/1: nor on an enum in a function.
+int32_t main() {
+    constexpr enum class E { A }; // expect-error: constexpr
+    return int32_t(E::A);
+}
+
+//--- p1-member-type-declaration.kn
+// [dcl.constexpr]/1: nor on a class in a class.
+struct Outer {
+    constexpr struct Inner { int32_t x; }; // expect-error: constexpr
+    Inner i{0};
+};
+int32_t main() { return Outer{}.i.x; }
+
+//--- p1-non-static-member.kn
+// [dcl.constexpr]/1, [class.mem]: a non-static data member cannot be constexpr.
+struct S {
+    constexpr int32_t n = 1; // expect-error: constexpr
+};
+int32_t main() { return 0; }
+
+//--- p1-static-member-no-initializer.kn
+// [dcl.constexpr]/6: a constexpr static data member is initialized.
+struct S {
+    static constexpr int32_t n; // expect-error: n
+};
+int32_t main() { return 0; }
+
+//--- p1-consteval-mismatch.kn
+// [dcl.constexpr]/1: and of a consteval function, consteval.
+struct S {
+    consteval int32_t f() const;
+};
+int32_t S::f() const { return 1; } // expect-error: consteval
+int32_t main() { return 0; }
+
+//--- p2-consteval-lambda.kn
+// [dcl.constexpr]/2, [expr.prim.lambda]: a consteval lambda.
+import std;
+int32_t main(int32_t argc, char**) {
+    auto sq = [](int32_t x) consteval { return x * x; };
+    std::println("{}", sq(5));
+    return sq(argc) - 1; // expect-error: argc
+}
+
+//--- ci1-constinit-constexpr.kn
+// [dcl.spec]/2: not with constexpr.
+constinit constexpr int32_t n = 1; // expect-error: constinit
+int32_t main() { return 0; }
+
+//--- ci1-parameter.kn
+// [dcl.constinit]/1: not a parameter.
+int32_t f(constinit int32_t x) { return x; } // expect-error: constinit
+int32_t main() { return f(0); }
+
+//--- p6-default-construction.kn
+// "T x;" of a class without constructors whose destructor is constexpr:
+// its default member values, then constant destruction.
+import std;
+struct S {
+    int32_t v = 2;
+    constexpr ~S() {}
+};
+constexpr S g;
+int32_t main() {
+    constexpr S l;
+    static constexpr S st;
+    static constinit S ci;
+    ci.v++;
+    std::println("{} {} {} {}", g.v, l.v, st.v, ci.v);
+    return 0;
+}
+//> 2 2 2 3
+
+//--- p6-default-construction-not-constant.kn
+// [dcl.constexpr]/6: constant destruction of "T x;".
+int32_t hits() { return 1; }
+struct B {
+    int32_t v = 1;
+    constexpr ~B() { if (v > 0) hits(); }
+};
+constexpr B b; // expect-error: hits
+int32_t main() {
+    constexpr B l; // expect-error: hits
+    static constinit B c;
+    return c.v - 1;
+}

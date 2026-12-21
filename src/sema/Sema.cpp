@@ -1432,28 +1432,25 @@ void Sema::checkRedeclaredDeleted(FunctionDecl *F, const FunctionDecl *First) {
 
 void Sema::checkRedeclaredConstexpr(const FunctionDecl *F,
                                     const FunctionDecl *First) {
-  // As in C++: every declaration says whether the function is constexpr,
-  // so that a reader of any of them knows.
-  if (F->isConstexpr() == First->isConstexpr()) {
-    if (F->isConsteval() != First->isConsteval()) {
-      error(F->getNameLoc(),
-            "'" + F->getName() + "' is declared " +
-                (First->isConsteval()
-                     ? "'consteval' before; this declaration has to say "
-                       "'consteval' too"
-                     : "'constexpr' before; every declaration of a "
-                       "consteval function says 'consteval'"));
-      note(First->getNameLoc(), "the first declaration is here");
-    }
+  // As in C++: every declaration says whether the function is constexpr
+  // or consteval, so that a reader of any of them knows.
+  auto Spec = [](const FunctionDecl *D) -> llvm::StringRef {
+    return D->isConsteval() ? "consteval" : D->isConstexpr() ? "constexpr" : "";
+  };
+  llvm::StringRef Was = Spec(First), Is = Spec(F);
+  if (Was == Is)
     return;
-  }
-  error(F->getNameLoc(),
-        "'" + F->getName() + "' is declared " +
-            (First->isConstexpr() ? "'constexpr' before; this declaration has "
-                                    "to say 'constexpr' too"
-                                  : "without 'constexpr' before; every "
-                                    "declaration of a constexpr function "
-                                    "says 'constexpr'"));
+  if (Was.empty() || Is == "consteval")
+    error(F->getNameLoc(),
+          "'" + F->getName() + "' is declared " +
+              (Was.empty() ? "without '" + Is.str() + "'"
+                           : "'" + Was.str() + "'") +
+              " before; every declaration of a " + Is + " function says '" +
+              Is + "'");
+  else
+    error(F->getNameLoc(), "'" + F->getName() + "' is declared '" + Was +
+                               "' before; this declaration has to say '" +
+                               Was + "' too");
   note(First->getNameLoc(), "the first declaration is here");
 }
 
@@ -4757,13 +4754,18 @@ void Sema::workOutGlobal(VarDecl *V) {
         // What is not folded here is run (spec §10).
         llvm::SaveAndRestore<std::pair<const VarDecl *, const Expr *>> Of(
             ValueOf, {V, Init});
-        if (!Value && Init && !Ty->isReference())
+        // "T x;" of a class whose value is not its members' default
+        // values alone: its destructor runs too, say.
+        if (!Value && !Ty->isReference() &&
+            (Init || (Args.empty() && Ty->isRecord())))
           Value = runConstant(Init, Ty,
                               "the " +
                                   llvm::StringRef(V->isConstinit() ? "first "
                                                                    : "") +
                                   "value of '" + V->getName() + "'",
-                              /*Quiet=*/false, V->isConstinit());
+                              /*Quiet=*/false, V->isConstinit(),
+                              /*Cache=*/true, /*Immediate=*/false,
+                              V->getNameLoc());
         if (!Value) {
           llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
           // Unless running it said why.
@@ -5189,8 +5191,10 @@ void Sema::checkLocalVar(VarDecl *V) {
       Init = Args[0];
     const ConstValue *Value =
         Init || Args.empty() ? constantValue(Init, Ty) : nullptr;
-    if (!Value && Init)
-      Value = runConstant(Init, Ty, What);
+    if (!Value && (Init || (Args.empty() && Ty->isRecord())))
+      Value = runConstant(Init, Ty, What, /*Quiet=*/false,
+                          /*Constinit=*/false, /*Cache=*/true,
+                          /*Immediate=*/false, V->getNameLoc());
     if (Value) {
       LocalConstants.push_back({V, Value, Ty});
       Body->var(V).Constant = Value;
@@ -5351,12 +5355,13 @@ void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
     // class that needs destruction, only one written so is: the first time
     // control gets here then only registers its destruction, and the
     // destructor may well do what the constructor did not.
-    if (!Value && Init &&
+    if (!Value && (Init || (Args.empty() && Ty->isRecord())) &&
         (!NeedsDestruction || V->isConstinit() || V->isConstexpr()))
       Value = runConstant(Init, Ty.withoutConst(),
                           "the first value of '" + V->getName() + "'",
                           /*Quiet=*/!V->isConstinit() && !V->isConstexpr(),
-                          /*Constinit=*/!V->isConstexpr());
+                          /*Constinit=*/!V->isConstexpr(), /*Cache=*/true,
+                          /*Immediate=*/false, V->getNameLoc());
   }
   if (V->isConstinit() && !Value) {
     if (Diags.getNumErrors() == Before)

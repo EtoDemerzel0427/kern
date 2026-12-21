@@ -309,7 +309,7 @@ C++ 对应：这样一来，不同翻译单元之间全局变量初始化顺序�
 - 常量是只读数据段里的一个对象：有地址（`&Origin` 是 `const Point*`），可以绑到 `const T&` 上，不能修改。
 - 值在编译时算出来，可以调用 `constexpr` 函数（§10）：`constexpr Point Q = make(5);`、`constexpr double Half = 1.0 / 2.0;`。结果可以是整数、`bool`、`char`、枚举、浮点数、`nullptr`、函数指针（§3.1）、lambda 的闭包对象（§6.1），以及**任意的类**，它的每个成员又是这些值，没写的成员取默认值或者零。类可以有 `constexpr` 构造函数，可以有虚函数（常量的数据里就是指向虚函数表的指针，`const Shape& r = Sq;` 调用的是 `Sq` 的函数）和虚基类。
 - 值也可以是**地址**，只要指向的对象和程序活得一样长：别的常量和它们的成员、基类部分（包括自己：`constexpr Node n{1, &n};`，构造函数里存下的 `this` 也是，两个常量也可以互相指）、`constinit` 变量（`constexpr int32_t* p = &hits;`，能改的是变量，不是这个地址）、函数里的 `static` 变量、字符串字面量里的任一位置（`c"hello" + 1`），也可以是对象末尾之后的地址。指向局部变量的地址不行，报错并提示加 `static`。
-- **需要析构的类也可以做常量**，和 C++ 一样（[expr.const] 的 constant destruction）：编译器算出值以后，接着在编译时把它析构一次。析构函数要是 `constexpr` 的；析构时改常量、调用不是 `constexpr` 的函数、留下没释放的内存，都报错（"destroying it while compiling ..."）。程序运行时从不析构常量，函数里的 `constexpr` 局部变量也一样，和 clang、gcc 一样。
+- **需要析构的类也可以做常量**，和 C++ 一样（[expr.const] 的 constant destruction）：编译器算出值以后，接着在编译时把它析构一次。不写初始值的 `constexpr T x;` 也一样，先按默认构造算出值。析构函数要是 `constexpr` 的；析构时改常量、调用不是 `constexpr` 的函数、留下没释放的内存，都报错（"destroying it while compiling ..."）。程序运行时从不析构常量，函数里的 `constexpr` 局部变量也一样，和 clang、gcc 一样。
 - 还不支持的结果：`std::optional` 这类库里的类（库函数还没标 `constexpr`，见 `docs/constexpr-plan.md` 第 4 步）。
 - 常量之间可以互相引用，**和声明的先后无关**，也可以跨模块（`cfg::Count`，要 `export`）。编译器在第一次用到一个常量时才去算它；算的过程中又要用到自己，就报"依赖自身"。
 - 整数类的常量可以用在一切需要常量的地方：模板实参、`static_assert`、`case`、别的常量的初始值。
@@ -410,6 +410,7 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
 - **复合赋值是赋值**：`a op= b` 先把 `b` 按赋值规则转成 `a` 的类型，再做运算。所以 `int64_t s; s += i32;` 可以（无损拓宽），`int32_t n; n += i64;` 报错（窄化）。移位 `<<=`、`>>=` 和指针的 `p += n` 本来就不要求两边同类型，不受影响。
 - 整数除以零、移位量 ≥ 位宽（包括负的移位量）：运行时 trap。浮点数除以零按 IEEE 754 得到无穷大或 NaN，编译期和运行时一样；在 C++ 里它是 UB，不是常量。
 - `INT_MIN / -1` 按回绕处理，结果是 `INT_MIN`；`INT_MIN % -1` 是 `0`。在 C++ 里这两个都是 UB。
+- **浮点运算不融合**：`a * b + c` 是一次乘法加一次加法，各自舍入，不合成一条 fma，-O2 也一样，所以编译期和运行时的结果相同（§10）。clang（默认 `-ffp-contract=on`）和 gcc（-O2）在运行时融合、编译期不融合，同一个 `constexpr` 函数的两个结果可能不等，C++ 标准允许这样。代价是用不上 fma 的那一点速度和精度。
 - **浮点转整数是饱和的**：超出目标范围的值取目标类型的最大或最小值，NaN 转成 `0`。在 C++ 里超出范围是 UB。
 - **`std::bit_cast<To>(from)`**（C++20）：做一个 `To`，字节和 `from` 的一样，比如 `std::bit_cast<uint64_t>(1.0)` 是 `0x3ff0000000000000`。两个类型都要能平凡拷贝（§5.4），大小要相同，否则报错，报错里写出两边各几个字节。它是编译器认得的名字，不需要 `import std;`，和 `std::allocate` 一样（§11）。运行时就是 `memcpy`，-O2 下两个标量之间是一条 LLVM `bitcast`。编译期执行时的规则见 §10。
 - **`<bit>`**（C++20、C++23）：`popcount`、`countl_zero`、`countr_zero`、`countl_one`、`countr_one`、`bit_width`、`bit_floor`、`bit_ceil`、`has_single_bit`、`rotl`、`rotr`、`byteswap`，还有 `std::endian`。结果和 libc++、libstdc++ 逐个相同。
@@ -1313,6 +1314,7 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
   - 类模板里的嵌套类不是模板，但每个实例各有一份：`List<int32_t>::iterator` 和 `List<double>::iterator` 是不同的类型。它看得见模板参数，类名 `List` 在里面指的是 `List<T>`。成员函数和外层类的一样，用到才检查、才生成。
   - 符号名里嵌套类跟在外层类后面：`int32_t geo::Shape::Size::area() const` 是 `_KN3geo_5Shape4Size4areaK`，作参数类型时是 `M` 加外层类再加名字，和类里的枚举一样。
   - 还没有的：类里的类模板（`template<class U> struct X` 写在类里）；类模板的成员（包括嵌套类的成员）在类外定义（Kern 本来就要求类模板的成员函数写在类里）；嵌套类的前置声明 `struct Inner;`（Kern 不需要前置声明）。
+- 还没有：**函数里的类**（局部类，C++ [class.local]）。写了报错说明还没实现，整个类跳过；把它写到命名空间作用域或类里。
 - **`[[no_unique_address]]`** 写在数据成员前面，和 C++20 一样，布局和 clang 相同（§5.7）。成员的类型是没有数据的类时（没有成员，或者成员全都是这样不占空间的成员），它不占空间：`struct Owner { T* p; [[no_unique_address]] D d; };` 在 `D` 没有数据时和一个指针一样大，`std::unique_ptr` 的删除器就是这样放的。它放在偏移 0；那里已经有一个同类的对象时（两个同类对象不能在同一个地址），放到已有数据之后。成员的类型有数据时，后面的成员可以放进它末尾的填充里（规则和基类一样，见 §5.7）。拷贝、赋值一个空的成员不读写任何字节，构造函数和析构函数照常调用。单独的一个空类对象仍然占一个字节。和 C++ 的差别：C++ 允许实现忽略这个属性（MSVC 就忽略，要写 `[[msvc::no_unique_address]]`），Kern 规定一定生效。
 
 ### 5.2 构造函数
@@ -2301,7 +2303,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 
 ## 10. 编译期计算
 
-- `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。命名空间作用域的 `constexpr` 常量和 `constinit` 变量见 §3.3。`constexpr` 可以写在普通函数、成员函数（包括 `static`、`virtual` 的）、构造函数、析构函数、函数模板上；一个函数的每个声明都要写或者都不写 `constexpr`，`main` 不能是 `constexpr`。
+- `constexpr` 变量和函数、`constinit`、`static_assert`，和 C++ 一样。命名空间作用域的 `constexpr` 常量和 `constinit` 变量见 §3.3。`constexpr` 可以写在普通函数、成员函数（包括 `static`、`virtual` 的）、构造函数、析构函数、函数模板上；一个函数的每个声明都要写同样的 `constexpr` 或 `consteval`，`main` 不能是 `constexpr`。和 C++ 一样报错的：`constexpr`、`consteval`、`constinit` 写在类、枚举、参数上，`constexpr` 写在非静态数据成员上；类和函数照常声明，后面不连带报错。`constexpr` 变量是 `const` 的，给它赋值报错并说明它是常量。对照 C++ 标准的审计见 `docs/audit/dcl.constexpr.md`。
 - 需要常量的地方（`static_assert`、`constexpr` 变量、`constinit` 变量的第一个值、模板实参、`case`、`if constexpr`）都可以调用 `constexpr` 函数：`static_assert(fib(10) == 55);`、`std::array<int32_t, square(4)>`。运行时会终止程序的运算（整数除以零、移位超出位宽）在编译期没有值，用在需要常量的地方会报错。溢出按回绕算，和运行时一样；浮点数转整数也和运行时一样饱和（NaN 是 0），浮点数除以零得到无穷大（§4.2）。
 - **常量表达式里能读的变量只有 `constexpr` 的**（加上这次计算里创建的对象）。C++ 里用常量初始化的 `const` 整数变量也能读（[expr.const]/3），Kern 不行，函数里和命名空间作用域一样（§3.3）：`const` 只说程序不改它，要在编译时用就写 `constexpr`。报错时注释说明 "'n' is const, not constexpr"。
 - **常量的 `mutable` 成员不是常量的一部分**（[expr.const]/4.8）：程序能改它，所以在常量表达式里读它、拷贝整个常量（union 看放着的成员）都报错，和 clang 一样。这次计算里创建的 `constexpr` 局部变量除外，它的 `mutable` 成员可以读写。

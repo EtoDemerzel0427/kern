@@ -1052,7 +1052,18 @@ bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
             E->getRange());
       return false;
     }
-    error(OpLoc, llvm::Twine("cannot ") + Action + " a const object",
+    // Which variable, when one is named: a constexpr one is const
+    // without saying so (C++ [dcl.constexpr]/6).
+    std::string Why;
+    const auto *V = Ref ? llvm::dyn_cast_or_null<VarDecl>(declOf(Ref)) : nullptr;
+    QualType VT = !V ? QualType()
+                  : V->isGlobal() ? V->getType()
+                                  : Body->var(V).Ty;
+    if (V && VT && !VT->isReference())
+      Why = V->isConstexpr()
+                ? ": '" + V->getName().str() + "' is constexpr, a constant"
+                : ": '" + V->getName().str() + "' is declared const";
+    error(OpLoc, llvm::Twine("cannot ") + Action + " a const object" + Why,
           E->getRange());
     return false;
   }

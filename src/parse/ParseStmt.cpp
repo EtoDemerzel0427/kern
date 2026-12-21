@@ -18,6 +18,7 @@ using namespace kern;
 Stmt *Parser::parseStatement() {
   llvm::SMLoc Start = cur().getLocation();
 
+  dropSpecifierOnType();
   switch (cur().getKind()) {
   case tok::l_brace:
     return parseCompoundStmt();
@@ -58,6 +59,14 @@ Stmt *Parser::parseStatement() {
     LocalTypeNames.push_back(E->getName());
     return Ctx.create<EnumDeclStmt>(E, rangeFrom(Start));
   }
+  case tok::kw_struct:
+  case tok::kw_class:
+  case tok::kw_union:
+    // C++ [class.local]; skipped whole, braces and all.
+    errorAtCur("a class inside a function is not implemented yet; declare "
+               "it at namespace scope or in a class");
+    skipToStmtEnd();
+    return nullptr;
   case tok::kw_switch:
     return parseSwitchStmt();
   case tok::kw_case:
