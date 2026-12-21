@@ -75,7 +75,9 @@ void bool char int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t
 // CHECK-NEXT: kw_const_cast 'const_cast'
 // CHECK-NEXT: kw_dynamic_cast 'dynamic_cast'
 
-int long short signed unsigned wchar_t char8_t char16_t char32_t goto register volatile typedef throw catch noexcept typeid inline explicit new NULL
+// Each alone where a name goes, so that each gives its own hint; as a type
+// they are read together (test/lex/removed-keywords.kn).
+int; long; short; signed; unsigned; wchar_t char8_t char16_t char32_t goto register volatile typedef throw catch noexcept typeid inline explicit new NULL
 
 // ERR:      error: 'int' is not part of Kern; use 'int32_t'
 // ERR:      error: 'long' is not part of Kern; use 'int64_t'
@@ -100,10 +102,15 @@ int long short signed unsigned wchar_t char8_t char16_t char32_t goto register v
 // ERR:      error: 'NULL' is not part of Kern; use 'nullptr'
 // ERR-NOT: error:
 // CHECK-NEXT: identifier 'int'
+// CHECK-NEXT: semi ';'
 // CHECK-NEXT: identifier 'long'
+// CHECK-NEXT: semi ';'
 // CHECK-NEXT: identifier 'short'
+// CHECK-NEXT: semi ';'
 // CHECK-NEXT: identifier 'signed'
+// CHECK-NEXT: semi ';'
 // CHECK-NEXT: identifier 'unsigned'
+// CHECK-NEXT: semi ';'
 // CHECK-NEXT: identifier 'wchar_t'
 // CHECK-NEXT: identifier 'char8_t'
 // CHECK-NEXT: identifier 'char16_t'

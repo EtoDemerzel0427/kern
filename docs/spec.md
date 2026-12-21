@@ -411,6 +411,10 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
 
 **删掉的类型：** `int`、`long`、`short`、`long long`、`signed`/`unsigned` 修饰符、`signed char`、`unsigned char`、`wchar_t`、`char8_t`、`char16_t`、`char32_t`、`long double`。
 
+写了这些类型（`unsigned long long`、`signed char`、`long double`）报一条错，说出 Kern 里同宽的类型（按 clang 在 64 位目标上的宽度：`long` 是 `int64_t`，`long double` 是 `double`），之后按那个类型继续检查。C++ 在 `std` 里也声明了 `std::size_t`、`std::int32_t`、`std::nullptr_t` 这些名字，Kern 的内建类型只有一个名字，写了 `std::` 报一条错，之后按内建类型继续。
+
+`float16_t` 这类扩展浮点类型（[basic.extended.fp]）没有；标准允许实现不提供，libc++ 也没有。
+
 为什么这样定：
 
 - **问题不在名字，而在宽度依赖平台，以及 typedef 在不同平台上指向不同的类型。** C++ 的 `int64_t` 在 Linux 上是 `long`，在 macOS 上是 `long long`，于是重载和模板特化在不同平台上表现不同。Kern 里每种宽度只有一个内建类型，这个问题就不存在了。
@@ -440,6 +444,7 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
 ### 4.3 指针
 
 - `T*`、`const T*`，空指针只有 `nullptr`，`0` 不能当空指针用。
+- 多级指针加 `const` 的规则和 C++ 一样（[conv.qual]）：`int32_t**` 能转成 `const int32_t* const*`，不能转成 `const int32_t**`。某一层加了 `const`，它上面的每一层（最外层除外）都得是 `const`，否则就能经由结果把一个 `const int32_t*` 存进 `int32_t*`，悄悄去掉 `const`。
 - 指针算术和 `p[i]` 和 C++ 一样，**不做检查**。
 - 没有 C 风格转换 `(T)x`。要转换就用 `static_cast`、`reinterpret_cast`、`const_cast`，或者 `std::bit_cast`。写了会报错；解析器只在括号里**整个**是一个类型（可以带 `*`、`&`、`&&`、`const`）、紧接着 `)` 时才当成这种转换，所以 `(sz<T>::value * ... * 1)`、`(Box<T>{x}).v` 这些以类型名开头的括号仍然是值。
 - `reinterpret_cast` 只改指针的类型，不改那块内存里放的是什么。通过转换出来的指针读写，要守严格别名规则（§11），否则是 UB。想把一个值的各个字节当成另一种类型来看，用 `std::bit_cast`（§4.2）。
@@ -464,7 +469,7 @@ qsort(v.data(), v.size(), 4, [](const void* a, const void* b) { ... });
 - **没有捕获的 lambda 能隐式转成函数指针**（§6.1）。转换走的是 lambda 的转换运算符，和 C++ 一样算一次用户定义转换（§5.2）。
 - 函数指针类型可以导出、做模板实参、放进 `std::vector` 和 `std::optional`。指向没有导出的函数的指针可以交给别的模块调用。
 - **函数指针可以做常量**（§3.3、§10）：`constexpr Unary P = square;`、`constinit Unary F = square;`、类的成员（`constexpr Entry E{c"sq", square};`），也可以是编译期调用函数算出来的、lambda 转成的。指向不是 `constexpr` 的函数也行，只是编译期不能经由它调用。别的模块用到一个常量时拿的是它的值的一份拷贝（§3.3），所以常量指向的函数即使没有导出也保留外部符号；指向模板实例或 lambda 的 `operator()` 时，那个函数在拷贝所在的模块生成，和模板代码一样。别的模块的常量能直接调用：`ops::table(3)`（`test/modules/constexpr-lambda.kn`）。
-- **还没有**：成员函数当值用（C++ 的 `&C::f` 和指向成员的指针，Kern 没有这类类型；报错提示改用 `[this](...) { return f(...); }`）；函数模板当值用（`Unary p = ident<int32_t>;`、按目标类型推导）；泛型 lambda 转成函数指针；调用参数多于一个候选的函数时，重载名字按参数类型挑。
+- **还没有**：成员函数当值用（C++ 的 `&C::f` 和指向成员的指针，Kern 没有这类类型，`int32_t S::* p` 这样的声明报一条错；报错提示改用 `[this](...) { return f(...); }`）；函数模板当值用（`Unary p = ident<int32_t>;`、按目标类型推导）；泛型 lambda 转成函数指针；调用参数多于一个候选的函数时，重载名字按参数类型挑。
 
 实现上，函数名当值是一条 KIR 指令 `function`（被指函数的地址），经过指针的调用是 `call.indirect`，带上函数类型；调用约定和按名字调用完全相同（§15 的类类型调用约定），所以两边的参数属性（窄整数的符号扩展等）也一样。测试：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`，跨模块和增量：`test/modules/function-pointer.kn`。
 
@@ -1032,7 +1037,7 @@ enum class Color : uint8_t { Red, Green, Blue };
 
 - **只有 `enum class`**，单独写 `enum` 是语法错误。
 - 保留 `union`，按 C++11 的 unrestricted union 处理，主要给库作者用（`std::optional`、`std::expected`、`std::variant` 都靠它实现）。读取非活跃成员是 UB；类型双关请用 `std::bit_cast`。
-- 没有位域。
+- 没有位域。写了（`uint32_t flags : 3;`）报一条错，成员按整个类型保留，用到它不再报错。
 
 **目前实现到哪里（M4k、M4l、M5）**。`enum class` 和 `union` 都已经实现，`union` 的细节在本节最后。
 

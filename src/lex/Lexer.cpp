@@ -37,6 +37,28 @@ std::vector<Token> Lexer::lexAll() {
   std::vector<Token> Tokens;
   do {
     Tokens.push_back(lex());
+    // "std::size_t", "std::int32_t": C++ declares these in std, Kern has
+    // them as built-in types. One error, then the type as if written alone.
+    size_t N = Tokens.size();
+    if (N >= 3 &&
+        Tokens.back().isOneOf(tok::kw_int8_t, tok::kw_int16_t,
+                              tok::kw_int32_t, tok::kw_int64_t,
+                              tok::kw_uint8_t, tok::kw_uint16_t,
+                              tok::kw_uint32_t, tok::kw_uint64_t,
+                              tok::kw_size_t, tok::kw_ptrdiff_t,
+                              tok::kw_nullptr_t) &&
+        Tokens[N - 2].is(tok::coloncolon) && Tokens[N - 3].is(tok::identifier) &&
+        Tokens[N - 3].getText() == "std") {
+      Diags.error(Tokens[N - 3].getLocation(),
+                  "'" + Tokens.back().getText() +
+                      "' is a built-in type in Kern, not a name in 'std'; "
+                      "write it without 'std::'");
+      Token Type = Tokens.back();
+      Tokens.resize(N - 3);
+      if (!Tokens.empty() && Tokens.back().is(tok::coloncolon))
+        Tokens.pop_back();
+      Tokens.push_back(Type);
+    }
   } while (Tokens.back().isNot(tok::eof));
   return Tokens;
 }
@@ -286,6 +308,87 @@ static const llvm::StringMap<KeywordInfo> &keywordTable() {
   return Table;
 }
 
+// "unsigned long long", "signed char", "long double", "int": C++'s
+// fundamental types spelled with removed keywords ([basic.fundamental]).
+// The words are read together and go on as the Kern type of the same width
+// (as clang has them on the 64-bit targets), with one error. Text is the
+// first word, already read.
+std::optional<Token> Lexer::lexCxxIntegerType(const char *Start,
+                                              llvm::StringRef Text) {
+  if (!llvm::is_contained({"int", "long", "short", "signed", "unsigned"}, Text))
+    return std::nullopt;
+  unsigned Int = 0, Long = 0, Short = 0, Signed = 0, Unsigned = 0, Char = 0,
+           Double = 0;
+  auto count = [&](llvm::StringRef W) {
+    unsigned *C = llvm::StringSwitch<unsigned *>(W)
+                      .Case("int", &Int)
+                      .Case("long", &Long)
+                      .Case("short", &Short)
+                      .Case("signed", &Signed)
+                      .Case("unsigned", &Unsigned)
+                      .Case("char", &Char)
+                      .Case("double", &Double)
+                      .Default(nullptr);
+    if (C)
+      ++*C;
+    return C != nullptr;
+  };
+  count(Text);
+  const char *End = Cur;
+  while (true) {
+    const char *W = End;
+    while (*W == ' ' || *W == '\t')
+      ++W;
+    const char *E = W;
+    while (isIdentContinue(*E))
+      ++E;
+    if (E == W || !count(llvm::StringRef(W, E - W)))
+      break;
+    End = E;
+  }
+  llvm::StringRef Words(Start, End - Start);
+  // One word where a name goes ("int32_t long = 1;") is left to the
+  // caller.
+  if (End == Cur) {
+    const char *Next = Cur;
+    while (*Next == ' ' || *Next == '\t')
+      ++Next;
+    if (llvm::is_contained(";,)]{}", *Next) ||
+        (*Next == '=' && Next[1] != '='))
+      return std::nullopt;
+  }
+  tok::TokenKind Kind = tok::identifier;
+  const char *Name = nullptr;
+  bool Sign = Signed + Unsigned <= 1 && Int <= 1;
+  unsigned Total = Int + Long + Short + Signed + Unsigned + Char + Double;
+  if (Double == 1 && Long == 1 && Total == 2)
+    Kind = tok::kw_double, Name = "double";
+  else if (Double || !Sign)
+    Kind = tok::identifier;
+  else if (Char == 1 && !Int && !Long && !Short && (Signed || Unsigned))
+    Kind = Unsigned ? tok::kw_uint8_t : tok::kw_int8_t,
+    Name = Unsigned ? "uint8_t" : "int8_t";
+  else if (Char)
+    Kind = tok::identifier;
+  else if (Short == 1 && !Long)
+    Kind = Unsigned ? tok::kw_uint16_t : tok::kw_int16_t,
+    Name = Unsigned ? "uint16_t" : "int16_t";
+  else if (!Short && (Long == 1 || Long == 2))
+    Kind = Unsigned ? tok::kw_uint64_t : tok::kw_int64_t,
+    Name = Unsigned ? "uint64_t" : "int64_t";
+  else if (!Short && !Long)
+    Kind = Unsigned ? tok::kw_uint32_t : tok::kw_int32_t,
+    Name = Unsigned ? "uint32_t" : "int32_t";
+  if (!Name)
+    return std::nullopt;
+  error(Start, "'" + Words + "' is not part of Kern; write '" + Name + "'" +
+                   (Kind == tok::kw_double
+                        ? "; Kern has no wider floating-point type"
+                        : ""));
+  Cur = End;
+  return Token(Kind, Words);
+}
+
 Token Lexer::lexIdentifierOrKeyword(const char *Start) {
   const char *Dollar = nullptr;
   while (isIdentContinue(*Cur) || *Cur == '$') {
@@ -306,6 +409,9 @@ Token Lexer::lexIdentifierOrKeyword(const char *Start) {
 
   // A C++ keyword that Kern dropped: report it with what to write instead,
   // then carry on as if it were an identifier to avoid a cascade of errors.
+  if (It->second.Hint)
+    if (std::optional<Token> Type = lexCxxIntegerType(Start, Text))
+      return *Type;
   if (const char *Hint = It->second.Hint) {
     error(Start, "'" + Text + "' is not part of Kern; " + Hint);
     // C++'s alternative tokens ([lex.digraph]) go on as the operator they

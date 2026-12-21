@@ -3,6 +3,7 @@
 
 #include "lex/Token.h"
 #include "llvm/ADT/Twine.h"
+#include <optional>
 #include <vector>
 
 namespace llvm {
@@ -39,6 +40,8 @@ private:
   void skipBlockComment();
 
   Token lexIdentifierOrKeyword(const char *Start);
+  std::optional<Token> lexCxxIntegerType(const char *Start,
+                                         llvm::StringRef Text);
   Token lexNumber(const char *Start);
   Token lexCharLiteral(const char *Start);
   Token lexStringLiteral(const char *Start, tok::TokenKind Kind);

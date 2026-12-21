@@ -1,0 +1,54 @@
+// C++ types and declarations that Kern does not have, found by the [basic]
+// audit of types (docs/audit/basic.types.md): each one is reported once,
+// with what to write instead, and the declaration goes on.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+// Fundamental types spelled with C++'s words: read as the Kern type of the
+// same width.
+unsigned long long big(unsigned v) { return v; }
+// CHECK-DAG: :[[@LINE-1]]:1: error: 'unsigned long long' is not part of Kern; write 'uint64_t'
+// CHECK-DAG: :[[@LINE-2]]:24: error: 'unsigned' is not part of Kern; write 'uint32_t'
+int32_t use_types() {
+    signed char a = 1;
+// CHECK-DAG: :[[@LINE-1]]:5: error: 'signed char' is not part of Kern; write 'int8_t'
+    short int b = 2;
+// CHECK-DAG: :[[@LINE-1]]:5: error: 'short int' is not part of Kern; write 'int16_t'
+    long double c = 1.5;
+// CHECK-DAG: :[[@LINE-1]]:5: error: 'long double' is not part of Kern; write 'double'; Kern has no wider floating-point type
+    uint64_t d = big(3u) + static_cast<unsigned long>(b);
+// CHECK-DAG: :[[@LINE-1]]:40: error: 'unsigned long' is not part of Kern; write 'uint64_t'
+    return int(a);
+// CHECK-DAG: :[[@LINE-1]]:12: error: 'int' is not part of Kern; write 'int32_t'
+}
+
+// C++'s names in std for the built-in types.
+std::size_t count(const std::int32_t* p) { return 0; }
+// CHECK-DAG: :[[@LINE-1]]:1: error: 'size_t' is a built-in type in Kern, not a name in 'std'; write it without 'std::'
+// CHECK-DAG: :[[@LINE-2]]:25: error: 'int32_t' is a built-in type in Kern, not a name in 'std'; write it without 'std::'
+nullptr_t none() { std::nullptr_t n = nullptr; return n; }
+// CHECK-DAG: :[[@LINE-1]]:20: error: 'nullptr_t' is a built-in type in Kern, not a name in 'std'; write it without 'std::'
+
+// Bit-fields: the member stays, with its whole type.
+struct Flags {
+    uint32_t low : 3;
+// CHECK-DAG: :[[@LINE-1]]:18: error: Kern has no bit-fields
+    uint32_t high : 5 = 1;
+// CHECK-DAG: :[[@LINE-1]]:19: error: Kern has no bit-fields
+};
+uint32_t read(const Flags& f) { return f.low + f.high; }
+
+// Pointers to members.
+struct S { int32_t x; };
+int32_t member_pointer() {
+    int32_t S::* p = &S::x;
+// CHECK-DAG: :[[@LINE-1]]:13: error: Kern has no pointers to members ('S::*')
+    return 0;
+}
+
+// Allocation functions.
+struct Pool {
+    void operator delete(void* p) {}
+// CHECK-DAG: :[[@LINE-1]]:19: error: Kern has no 'operator delete'
+};
+
+int32_t main() { return use_types() + member_pointer(); }

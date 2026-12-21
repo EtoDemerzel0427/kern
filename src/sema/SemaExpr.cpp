@@ -101,6 +101,25 @@ bool isCastable(QualType From, QualType To) {
 // Conversions
 //===----------------------------------------------------------------------===//
 
+// [conv.qual]: below the pointer converted, constness may be added at a
+// level only if every level above it, up to the pointee, is const in the
+// result: "int32_t** -> const int32_t* const*", but not "-> const int32_t**",
+// through which a const int32_t* could be stored into an int32_t*.
+static bool isQualificationConversion(QualType From, QualType To) {
+  bool ConstAbove = true;
+  while (true) {
+    if (From.isConst() && !To.isConst())
+      return false;
+    if (!From.isConst() && To.isConst() && !ConstAbove)
+      return false;
+    ConstAbove = ConstAbove && To.isConst();
+    if (!From->isPointer() || !To->isPointer())
+      return From.getType() == To.getType();
+    From = From->getPointee();
+    To = To->getPointee();
+  }
+}
+
 bool Sema::isImplicitlyConvertible(QualType From, QualType To) const {
   const Type *F = From.getType();
   const Type *T = To.getType();
@@ -136,6 +155,8 @@ bool Sema::isImplicitlyConvertible(QualType From, QualType To) const {
       return FP.getType() == TP.getType();
     if (FP.isConst() && !TP.isConst())
       return false;
+    if (FP->isPointer() && TP->isPointer())
+      return isQualificationConversion(FP, TP);
     // Circle* -> Shape*: the Shape is at the start of every Circle.
     return TP->isVoid() || FP.getType() == TP.getType() ||
            baseDistance(FP, TP) > 0;

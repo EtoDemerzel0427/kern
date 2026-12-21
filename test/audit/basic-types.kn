@@ -1,0 +1,691 @@
+// Audit of N4950 6.7-6.8 without [basic.life] (test/audit/basic-life.kn):
+// memory, objects, storage duration, alignment, temporaries, types, cv and
+// conversion ranks; docs/audit/basic.types.md. test/audit/Inputs/
+// basic-types.cpp has the same programs in C++; utils/audit.py --cxx checks
+// that clang does the same.
+// RUN: %audit %s
+
+//--- mem1-byte-is-eight-bits.kn
+// [intro.memory]/1: the byte is the unit of storage; char takes one.
+import std;
+int32_t main() {
+    std::println("{} {} {}", sizeof(char), sizeof(uint8_t), sizeof(bool));
+    return 0;
+}
+//> 1 1 1
+
+//--- mem3-bit-field.kn
+// [intro.memory]/3: bit-fields.
+struct S {
+    uint32_t a : 3; // expect-error: no bit-fields
+    uint32_t b : 5; // expect-error: no bit-fields
+};
+int32_t main() { return 0; }
+// differs: §4.6 no bit-fields
+
+//--- obj2-subobjects-inside-the-object.kn
+// [intro.object]/2, /9: a member, a base and an element lie inside the
+// object that contains them.
+import std;
+struct B { int32_t b = 1; };
+struct D : B { int32_t x = 2; std::array<int32_t, 2> a{}; };
+int32_t main() {
+    D d;
+    const uint8_t* lo = reinterpret_cast<const uint8_t*>(&d);
+    const uint8_t* hi = lo + sizeof(D);
+    const uint8_t* m = reinterpret_cast<const uint8_t*>(&d.a[1]);
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(static_cast<B*>(&d));
+    std::println("{} {}", lo <= m && m < hi, b == lo);
+    return 0;
+}
+//> true true
+
+//--- obj8-empty-class-has-size-one.kn
+// [intro.object]/8: a complete object has nonzero size.
+import std;
+struct E {};
+int32_t main() { std::println("{}", sizeof(E)); return 0; }
+//> 1
+
+//--- obj8-empty-base-takes-no-space.kn
+// [intro.object]/7, /8: a base class subobject can have zero size.
+import std;
+struct E {};
+struct D : E { int32_t x = 0; };
+int32_t main() { std::println("{}", sizeof(D)); return 0; }
+//> 4
+
+//--- obj8-no-unique-address.kn
+// [intro.object]/7.2: a [[no_unique_address]] member can have zero size.
+import std;
+struct E {};
+struct S { [[no_unique_address]] E e; int32_t x = 0; };
+int32_t main() { std::println("{}", sizeof(S)); return 0; }
+//> 4
+
+//--- obj9-two-objects-of-one-type-differ.kn
+// [intro.object]/9: two subobjects of the same type have distinct
+// addresses, so the member cannot share the empty base's address.
+import std;
+struct E {};
+struct D : E { E e; };
+int32_t main() {
+    D d;
+    const E* base = &d;
+    std::println("{} {}", sizeof(D), base != &d.e);
+    return 0;
+}
+//> 2 true
+
+//--- obj9-distinct-complete-objects.kn
+// [intro.object]/9: two complete objects have distinct addresses, even
+// empty ones.
+import std;
+struct E {};
+int32_t main() {
+    E a;
+    E b;
+    std::println("{}", &a != &b);
+    return 0;
+}
+//> true
+
+//--- obj10-allocated-storage-needs-an-object.kn
+// [intro.object]/10, [basic.life]: at compile time allocated storage holds
+// no object until one is created (implicit creation is a run-time rule).
+constexpr int32_t f() {
+    int32_t* p = std::allocate<int32_t>(1);
+    *p = 3;
+    int32_t v = *p;
+    std::deallocate(p, 1);
+    return v;
+}
+constexpr int32_t v = f(); // expect-error: no object has been created
+int32_t main() { return v; }
+// kern-only: Kern has no 'new'; the C++ twin uses std::allocator
+
+//--- indet1-scalar-without-initializer.kn
+// [basic.indet]/1: an automatic variable without initialization has an
+// indeterminate value.
+int32_t main() {
+    int32_t x; // expect-error: must be initialized
+    return 0;
+}
+// differs: §3.2 a scalar has to be initialized
+
+//--- indet1-member-without-initializer.kn
+// [basic.indet]/1: a member that is not initialized.
+struct P { int32_t x; };
+int32_t main() {
+    P p; // expect-error: no default value
+    return 0;
+}
+// differs: §3.2 'P p{}' zeroes the members without a default value
+
+//--- stc-static-local-initialized-once.kn
+// [basic.stc.static]/1, [stmt.dcl]/3: a static local is initialized the
+// first time control passes through it.
+import std;
+int32_t next() {
+    static constinit int32_t n = 0;
+    n += 1;
+    return n;
+}
+int32_t main() { next(); next(); std::println("{}", next()); return 0; }
+//> 3
+
+//--- stc-static-destroyed-at-exit.kn
+// [basic.stc.static]/2, [basic.start.term]: an unused variable with static
+// storage duration and a destructor is not removed; it is destroyed at exit.
+import std;
+struct Noisy { int32_t n; constexpr Noisy(int32_t n) : n{n} {} ~Noisy() { std::println("~{}", n); } };
+constinit Noisy unused{1};
+int32_t main() { std::println("main"); return 0; }
+//> main
+//> ~1
+
+//--- stc-automatic-destroyed-in-reverse.kn
+// [basic.stc.auto]/1, /3: automatic variables last until the end of their
+// block and are destroyed in reverse order, used or not.
+import std;
+struct Noisy { int32_t n; ~Noisy() { std::println("~{}", n); } };
+int32_t main() {
+    Noisy a{1};
+    {
+        Noisy b{2};
+        Noisy c{3};
+    }
+    std::println("end");
+    return 0;
+}
+//> ~3
+//> ~2
+//> end
+//> ~1
+
+//--- stc-thread-local.kn
+// [basic.stc.thread]: thread storage duration.
+int32_t counter() {
+    thread_local int32_t n = 0; // expect-error: thread_local
+    return n;
+}
+int32_t main() { return counter(); }
+// differs: §1 'thread_local' is reserved and not implemented
+
+//--- stc-dynamic-storage.kn
+// [basic.stc.dynamic]: storage that lasts until it is freed; Kern's library
+// functions in place of new and delete.
+import std;
+struct Noisy { int32_t n; ~Noisy() { std::println("~{}", n); } };
+int32_t main() {
+    Noisy* p = std::allocate<Noisy>(1);
+    std::construct_at(p, 7);
+    std::println("{}", p->n);
+    std::destroy_at(p);
+    std::deallocate(p, 1);
+    return 0;
+}
+//> 7
+//> ~7
+// Kern has no 'new' or 'delete' (§11); the C++ twin uses them.
+
+//--- stc-replace-operator-new.kn
+// [basic.stc.dynamic.allocation]: a program can replace the global
+// allocation function.
+void* operator new(size_t n) { return nullptr; } // expect-error: 'new'
+int32_t main() { return 0; }
+// differs: §11 no 'operator new'
+
+//--- stc-replace-operator-delete.kn
+// [basic.stc.dynamic.deallocation]: a class-specific deallocation function.
+struct S {
+    void operator delete(void* p) {} // expect-error: no 'operator delete'
+};
+int32_t main() { return 0; }
+// differs: §11 no 'operator delete'
+
+//--- align1-fundamental-alignments.kn
+// [basic.align]/1, /6: alignment of the fundamental types, a pointer, and a
+// class with the strictest member's alignment.
+import std;
+struct S { char c; int64_t x; };
+int32_t main() {
+    std::println("{} {} {} {} {}", alignof(char), alignof(int16_t), alignof(double), alignof(void*), alignof(S));
+    std::println("{}", sizeof(S));
+    return 0;
+}
+//> 1 2 8 8 8
+//> 16
+
+//--- align-alignas.kn
+// [basic.align]/3, [dcl.align]: requesting an alignment.
+struct alignas(16) V { float x; }; // expect-error: alignas
+int32_t main() { return 0; }
+// differs: §1 'alignas' is reserved and not implemented
+
+//--- temp4-destroyed-at-end-of-full-expression.kn
+// [class.temporary]/4: a temporary is destroyed at the end of the full
+// expression that creates it.
+import std;
+struct Noisy { int32_t n; ~Noisy() { std::println("~{}", n); } };
+int32_t value(const Noisy& a) { return a.n; }
+int32_t main() {
+    std::println("{}", value(Noisy{1}));
+    std::println("after");
+    return 0;
+}
+//> 1
+//> ~1
+//> after
+
+//--- temp8-reverse-order-of-construction.kn
+// [class.temporary]/8: temporaries of one full expression are destroyed in
+// reverse order of construction.
+import std;
+struct Noisy { int32_t n; ~Noisy() { std::println("~{}", n); } };
+int32_t sum(const Noisy& a, const Noisy& b) { return a.n + b.n; }
+int32_t main() {
+    int32_t s = sum(Noisy{1}, Noisy{2});
+    std::println("{}", s);
+    return 0;
+}
+//> ~2
+//> ~1
+//> 3
+
+//--- temp6-reference-extends-lifetime.kn
+// [class.temporary]/6: a temporary bound to a reference lives as long as
+// the reference.
+import std;
+struct Noisy { int32_t n; ~Noisy() { std::println("~{}", n); } };
+int32_t main() {
+    const Noisy& r = Noisy{1};
+    std::println("use {}", r.n);
+    return 0;
+}
+//> use 1
+//> ~1
+
+//--- temp6-member-of-temporary-extends-whole.kn
+// [class.temporary]/6: binding a member of a temporary extends the whole
+// object.
+import std;
+struct Noisy { int32_t n = 4; ~Noisy() { std::println("~{}", n); } };
+int32_t main() {
+    const int32_t& r = Noisy{}.n;
+    std::println("use {}", r);
+    return 0;
+}
+//> use 4
+//> ~4
+
+//--- temp6-extended-through-parentheses-and-conditional.kn
+// [class.temporary]/6.1, /6.2, note 6: a temporary in parentheses, a
+// conditional whose result is a new temporary, and a temporary bound to a
+// reference member of a temporary all live as long as the reference.
+import std;
+struct Noisy { int32_t n; ~Noisy() { std::println("~{}", n); } };
+struct Ref { const int32_t& m; };
+int32_t main() {
+    const Noisy& a = (Noisy{1});
+    bool c = true;
+    const Noisy& b = c ? Noisy{2} : Noisy{3};
+    const Ref& r = Ref{4};
+    std::println("use {} {} {}", a.n, b.n, r.m);
+    return 0;
+}
+//> use 1 2 4
+//> ~2
+//> ~1
+
+//--- temp6-extended-through-cast.kn
+// [class.temporary]/6.6: a temporary converted by static_cast to a
+// reference lives as long as the reference.
+struct Noisy { int32_t n; ~Noisy() {} };
+int32_t main() {
+    const Noisy& r = static_cast<const Noisy&>(Noisy{1}); // expect-error: an object that exists
+    return 0;
+}
+// differs: §5.7 a static_cast to a reference needs an object that exists;
+// bind the temporary to the reference directly
+
+//--- temp6-reference-parameter-until-end-of-call.kn
+// [class.temporary]/6.9: a temporary bound to a reference parameter lives
+// until the end of the full expression with the call.
+import std;
+const int32_t& same(const int32_t& x) { return x; }
+int32_t main() {
+    int32_t y = same(5) + 1;
+    std::println("{}", y);
+    return 0;
+}
+//> 6
+
+//--- temp6-returned-temporary-not-extended.kn
+// [class.temporary]/6.10: a temporary bound to the returned reference is not
+// extended; the caller gets a dangling reference.
+const int32_t& dangle() {
+    return 5; // expect-error: temporary
+}
+int32_t main() { return 0; }
+// differs: §4.4 returning a reference to a temporary is an error (clang
+// warns; C++26 makes it ill-formed, P2748)
+
+//--- temp7-range-for-initializer.kn
+// [class.temporary]/7: temporaries in the range-for initializer live until
+// the end of the loop (C++23, P2718).
+import std;
+struct Holder {
+    std::vector<int32_t> v = {1, 2};
+    ~Holder() { std::println("~Holder"); }
+    const std::vector<int32_t>& items() const { return v; }
+};
+Holder make() { return Holder{}; }
+int32_t main() {
+    for (int32_t x : make().items())
+        std::println("{}", x);
+    return 0;
+}
+//> 1
+//> 2
+//> ~Holder
+
+//--- types2-copy-bytes-of-trivially-copyable.kn
+// [basic.types.general]/2, /3: copying the bytes of a trivially copyable
+// object copies its value.
+import std;
+struct P { int32_t x; double y; };
+int32_t main() {
+    P a{3, 2.5};
+    P b{};
+    const uint8_t* from = reinterpret_cast<const uint8_t*>(&a);
+    uint8_t* to = reinterpret_cast<uint8_t*>(&b);
+    for (size_t i = 0; i < sizeof(P); ++i)
+        to[i] = from[i];
+    std::println("{} {} {}", b.x, b.y, std::is_trivially_copyable_v<P>);
+    return 0;
+}
+//> 3 2.5 true
+
+//--- types2-user-copy-is-not-trivial.kn
+// [basic.types.general]/9, [class.prop]/1: a user-provided copy constructor
+// makes a class not trivially copyable.
+import std;
+struct S { int32_t x; S(const S& o) : x{o.x} {} S(int32_t x) : x{x} {} };
+int32_t main() { std::println("{}", std::is_trivially_copyable_v<S>); return 0; }
+//> false
+
+//--- types4-padding.kn
+// [basic.types.general]/4: the object representation can include padding
+// bits that are not part of the value representation.
+import std;
+struct S { char c; int32_t x; };
+struct T { int32_t x; char c; };
+int32_t main() { std::println("{} {}", sizeof(S), sizeof(T)); return 0; }
+//> 8 8
+
+//--- types5-incomplete-class.kn
+// [basic.types.general]/5: a class declared but not defined is incomplete.
+struct S; // expect-error: does not need a forward declaration
+int32_t main() { return 0; }
+// differs: §2.2 declarations are order-independent; no forward
+// declarations
+
+//--- types5-void-cannot-be-completed.kn
+// [basic.fundamental]/14: void is incomplete and cannot be completed.
+int32_t main() {
+    size_t n = sizeof(void); // expect-error: not 'void'
+    return 0;
+}
+
+//--- types5-variable-of-type-void.kn
+// [basic.fundamental]/14, [dcl.fct]: no object has type void.
+int32_t main() {
+    void v; // expect-error: type 'void'
+    return 0;
+}
+
+//--- types10-literal-type-for-constexpr.kn
+// [basic.types.general]/10: a constexpr variable needs a literal type; a
+// class whose destructor is not constexpr is not one.
+struct S { int32_t x; ~S() {} };
+constexpr S s{1}; // expect-error: not constexpr
+int32_t main() { return 0; }
+
+//--- fund-fixed-widths.kn
+// [basic.fundamental]/1-4: the integer types and their widths; Kern names
+// each width.
+import std;
+int32_t main() {
+    std::println("{} {} {} {} {} {}", sizeof(int8_t), sizeof(int16_t), sizeof(int32_t), sizeof(int64_t), sizeof(size_t), sizeof(ptrdiff_t));
+    return 0;
+}
+//> 1 2 4 8 8 8
+
+//--- fund-int-and-long.kn
+// [basic.fundamental]/1: the standard integer types int, long, short.
+int32_t main() {
+    int x = 1; // expect-error: 'int'
+    return 0;
+}
+// differs: §4.1 only fixed-width names
+
+//--- fund-std-qualified-fixed-width.kn
+// [cstdint.syn], [support.types]: C++ declares int32_t, size_t and
+// nullptr_t in std as well.
+size_t f(std::size_t n) { return n; } // expect-error: built-in type
+int32_t main() {
+    std::int32_t x = 1; // expect-error: built-in type
+    return x;
+}
+// differs: §4.1 the built-in types have one name each
+
+//--- fund2-unsigned-arithmetic-wraps.kn
+// [basic.fundamental]/2, [expr.arith.conv]: unsigned arithmetic is modulo
+// 2^N; C++ first promotes uint8_t to int.
+import std;
+int32_t main() {
+    uint8_t a = 255;
+    uint32_t sum = a + uint8_t(1);
+    std::println("{}", sum);
+    return 0;
+}
+//> 0
+// differs: §4.2 no integer promotion, so uint8_t + uint8_t is uint8_t; C++
+// prints 256
+
+//--- fund4-signed-overflow-in-constant.kn
+// [basic.fundamental]/4, [expr.pre]/4: signed overflow is undefined in C++,
+// so it is not a constant expression.
+import std;
+constexpr int32_t m = 2147483647 + 1;
+int32_t main() { std::println("{}", m); return 0; }
+//> -2147483648
+// differs: §4.2 signed arithmetic wraps
+
+//--- fund7-character-types-are-distinct.kn
+// [basic.fundamental]/7: char is distinct from the signed and unsigned
+// one-byte integers, so they overload.
+import std;
+int32_t kind(char) { return 0; }
+int32_t kind(int8_t) { return 1; }
+int32_t kind(uint8_t) { return 2; }
+int32_t main() {
+    std::println("{} {} {}", kind('a'), kind(int8_t(1)), kind(uint8_t(1)));
+    return 0;
+}
+//> 0 1 2
+
+//--- fund7-char-arithmetic.kn
+// [basic.fundamental]/7, [conv.prom]: char is an integer type in C++.
+int32_t main() {
+    char c = 'a';
+    char d = c + 1; // expect-error: char
+    return 0;
+}
+// differs: §4.1 char is text; convert to uint8_t to compute
+
+//--- fund8-wide-character-types.kn
+// [basic.fundamental]/8, /9: wchar_t, char8_t, char16_t, char32_t.
+int32_t main() {
+    char16_t c = 1; // expect-error: char16_t
+    return 0;
+}
+// differs: §4.1 removed; UTF-8 text in char
+
+//--- fund10-bool-is-not-an-integer.kn
+// [basic.fundamental]/10, [conv.prom]/6: bool promotes to int in C++.
+int32_t main() {
+    int32_t n = true; // expect-error: bool
+    return n;
+}
+// differs: §4.2 no implicit conversion from bool
+
+//--- fund12-double-is-ieee.kn
+// [basic.fundamental]/12: float and double; Kern requires IEEE 754
+// binary32 and binary64.
+import std;
+int32_t main() {
+    std::println("{} {} {}", sizeof(float), sizeof(double), 0.1 + 0.2 == 0.3);
+    return 0;
+}
+//> 4 8 false
+
+//--- fund12-long-double.kn
+// [basic.fundamental]/12: long double.
+int32_t main() {
+    long double x = 1.0; // expect-error: 'long double' is not part of Kern
+    return 0;
+}
+// differs: §4.1 removed
+
+//--- fund14-discarded-void-expression.kn
+// [basic.fundamental]/14: an expression can be converted to void.
+import std;
+int32_t f() { std::println("f"); return 1; }
+int32_t main() {
+    static_cast<void>(f());
+    return 0;
+}
+//> f
+
+//--- fund15-nullptr-type.kn
+// [basic.fundamental]/15: the type of nullptr, which converts to any
+// pointer type; it has the size of a pointer.
+import std;
+int32_t pick(int32_t*) { return 1; }
+int32_t pick(nullptr_t) { return 2; }
+int32_t main() {
+    nullptr_t n = nullptr;
+    int32_t* p = n;
+    std::println("{} {} {}", sizeof(nullptr_t), pick(n), p == nullptr);
+    return 0;
+}
+//> 8 2 true
+
+//--- extfp-float16.kn
+// [basic.extended.fp]: optional extended floating-point types.
+import std;
+int32_t main() {
+    std::float16_t h = 1.0; // expect-error: float16_t
+    return 0;
+}
+// The types are optional: an implementation need not have them, and
+// libc++ has no <stdfloat> either.
+
+//--- comp4-object-and-first-member.kn
+// [basic.compound]/4.3: a standard-layout object and its first member are
+// pointer-interconvertible.
+import std;
+struct S { int32_t x; int32_t y; };
+int32_t main() {
+    S s{4, 5};
+    int32_t* p = reinterpret_cast<int32_t*>(&s);
+    *p = 9;
+    std::println("{}", s.x);
+    return 0;
+}
+//> 9
+
+//--- comp4-union-and-member.kn
+// [basic.compound]/4.2: a union and its members are pointer-interconvertible.
+import std;
+union U { int32_t i; float f; };
+int32_t main() {
+    U u{};
+    u.i = 3;
+    std::println("{}", *reinterpret_cast<int32_t*>(&u) + (static_cast<void*>(&u) == static_cast<void*>(&u.f) ? 1 : 0));
+    return 0;
+}
+//> 4
+
+//--- comp6-void-pointer-round-trip.kn
+// [basic.compound]/6, [expr.static.cast]/14: a pointer to void holds any
+// object pointer and converts back.
+import std;
+int32_t main() {
+    double d = 1.5;
+    void* v = &d;
+    double* back = static_cast<double*>(v);
+    std::println("{}", *back);
+    return 0;
+}
+//> 1.5
+
+//--- comp1-pointer-to-member.kn
+// [basic.compound]/1.8: pointers to non-static members.
+struct S { int32_t x; };
+int32_t main() {
+    int32_t S::* p = &S::x; // expect-error: no pointers to members
+    return 0;
+}
+// differs: §4.3 no pointers to members; a lambda that takes the object
+
+//--- comp-pointer-past-the-end.kn
+// [basic.compound]/3: a pointer past the end of an array compares equal to
+// the end.
+import std;
+int32_t main() {
+    std::array<int32_t, 3> a{1, 2, 3};
+    int32_t* p = a.data();
+    int32_t n = 0;
+    for (int32_t* q = p; q != p + 3; ++q)
+        n += *q;
+    std::println("{}", n);
+    return 0;
+}
+//> 6
+
+//--- cv1-const-object.kn
+// [basic.type.qualifier]/1: a const object cannot be modified.
+int32_t main() {
+    const int32_t x = 1;
+    x = 2; // expect-error: const
+    return 0;
+}
+
+//--- cv1-volatile.kn
+// [basic.type.qualifier]/1: volatile objects.
+int32_t main() {
+    volatile int32_t x = 1; // expect-error: volatile
+    return 0;
+}
+// differs: §1 no 'volatile'; std::volatile_load and std::volatile_store
+
+//--- cv3-const-array-elements.kn
+// [basic.type.qualifier]/3: the elements of a const array are const.
+import std;
+int32_t main() {
+    const std::array<int32_t, 2> a{1, 2};
+    a[0] = 3; // expect-error: const
+    return 0;
+}
+
+//--- cv5-adding-const-through-a-pointer.kn
+// [basic.type.qualifier]/5, [conv.qual]: a pointer converts to a pointer to
+// a more qualified type, not back.
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    const int32_t* q = p;
+    int32_t* r = q; // expect-error: const
+    return 0;
+}
+
+//--- cv5-const-below-a-const-level.kn
+// [basic.type.qualifier]/5, [conv.qual]/3: const can be added below the
+// top pointer only where every level above it is const, so that a const
+// object cannot be stored through the result into a non-const pointer.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    int32_t** pp = &p;
+    const int32_t* const* q = pp;
+    const int32_t* const* const* r = &pp;
+    std::println("{} {}", **q, ***r);
+    const int32_t** bad = pp; // expect-error: const
+    return 0;
+}
+
+//--- rank-mixed-widths.kn
+// [conv.rank], [expr.arith.conv]: the usual arithmetic conversions bring
+// both operands to the type of greater rank.
+int32_t main() {
+    int32_t a = 1;
+    int64_t b = 2;
+    int64_t c = a + b; // expect-error: int32_t
+    return 0;
+}
+// differs: §4.2 both operands have the same type
+
+//--- rank-signed-and-unsigned-compare.kn
+// [conv.rank], [expr.arith.conv]/1.5: comparing int with unsigned converts
+// the int, so -1 < 1u is false in C++.
+int32_t main() {
+    int32_t a = -1;
+    uint32_t b = 1;
+    bool lt = a < b; // expect-error: int32_t
+    return 0;
+}
+// differs: §4.2 signed and unsigned do not compare

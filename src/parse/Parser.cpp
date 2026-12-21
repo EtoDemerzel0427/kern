@@ -1351,6 +1351,15 @@ UsingMember *Parser::parseMemberUsing(AccessSpecifier Access) {
 }
 
 TypeRepr *Parser::parseTypeSuffix(TypeRepr *T, llvm::SMLoc Start) {
+  // "int32_t S::* p": a pointer to a member.
+  if (cur().is(tok::identifier) && peek().is(tok::coloncolon) &&
+      peek(2).is(tok::star)) {
+    errorAtCur("Kern has no pointers to members ('" + cur().getText() +
+               "::*'); keep a lambda that takes the object instead, as in "
+               "'[](" + cur().getText() + "& o) -> int32_t& { return o.x; }'");
+    skipToStmtEnd();
+    return nullptr;
+  }
   while (tryConsume(tok::star)) {
     bool IsPointerConst = tryConsume(tok::kw_const);
     T = Ctx.create<PointerTypeRepr>(T, IsPointerConst, rangeFrom(Start));
@@ -3399,6 +3408,15 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   // (Index is the parameter here, hence this->.)
   llvm::scope_exit Travels(
       [this, Begin = this->Index] { noteTravellingNames(Begin); });
+  // "uint32_t flags : 3;": C++'s bit-field. The member is kept whole.
+  if (cur().is(tok::colon)) {
+    errorAtCur("Kern has no bit-fields; give the member a type of the width "
+               "it needs, or keep the bits in one integer and use '&', '|' "
+               "and shifts");
+    consume();
+    if (!parseBinary(/*LowestBinaryPrec=*/1))
+      return nullptr;
+  }
   if (tryConsume(tok::equal)) {
     DefaultInit =
         cur().is(tok::l_brace) ? parseBracedList() : parseExpression();
@@ -3502,7 +3520,12 @@ llvm::StringRef Parser::parseOperatorName() {
     if (isTypeStart(Op))
       errorAtCur("a conversion operator is written without a return type in "
                  "front and inside its class: 'operator T() const { ... }'");
-    else
+    else if (Op.is(tok::kw_delete))
+      errorAtCur("Kern has no 'operator delete': memory is freed with "
+                 "'std::deallocate', and a type that needs its own "
+                 "allocation takes an allocator as a template parameter");
+    else if (!(Op.is(tok::identifier) && Op.getText() == "new"))
+      // The lexer already said what Kern has instead of 'new'.
       errorAtCur("expected an operator after 'operator'");
     return {};
   }
