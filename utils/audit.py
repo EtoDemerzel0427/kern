@@ -11,6 +11,9 @@ program says what Kern does with it:
   // expect-error: text    an error on this line whose message contains
                            text; every error of the program must be one of
                            these, and each of these must be reported.
+  // expect-error@-1: text the same, for the line one above (or @+1,
+                           below): a line ending in a backslash can
+                           hold no comment.
 
 Without --cxx the script checks only those expectations; lit runs it
 this way. With --cxx it also compiles the C++ twin of each case, the
@@ -69,9 +72,11 @@ def expectations(text):
         m = re.search(r"//> ?(.*)$", line)
         if m:
             out.append(m.group(1))
-        m = re.search(r"// expect-error:[ \t]*(.*)$", line)
+        # "// expect-error@-1: substr" expects it on another line, for a
+        # line that cannot hold a comment (one ending in a backslash).
+        m = re.search(r"// expect-error(?:@([+-]\d+))?:[ \t]*(.*)$", line)
         if m:
-            errors.append((no, m.group(1).strip()))
+            errors.append((no + int(m.group(1) or 0), m.group(2).strip()))
         m = re.search(r"// (?:clang-)?differs: (.*)$", line)
         if m:
             differs = m.group(1)

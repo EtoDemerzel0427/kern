@@ -1,0 +1,13 @@
+// A Kern keyword where C++ allows a name (spec §1), and a name starting
+// with '::': one error each, naming the cause.
+// RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+int32_t f() {
+    int32_t import = 1;
+// CHECK: :[[@LINE-1]]:13: error: 'import' is a keyword in Kern; it cannot name a variable
+    int32_t implicit = import;
+// CHECK: :[[@LINE-1]]:13: error: 'implicit' is a keyword in Kern; it cannot name a variable
+// CHECK: :[[@LINE-2]]:24: error: expected an expression; 'import' is a keyword in Kern, not a name
+    return ::f();
+// CHECK: :[[@LINE-1]]:12: error: a name starting with '::', in the global namespace, is not implemented; leave out the '::'
+}

@@ -2,6 +2,8 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "llvm/ADT/APFloat.h"
+#include "llvm/Support/Error.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
@@ -1253,7 +1255,23 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
 
   case Expr::K_FloatLiteral: {
     // 1.5 is a double and 1.5f is a float (spec §1).
-    bool IsFloat = cast<FloatLiteral>(E)->getText().ends_with_insensitive("f");
+    auto *L = cast<FloatLiteral>(E);
+    bool IsFloat = L->isFloat();
+    // A value too large for the type is an error ([lex.fcon]/3), as with
+    // integers; one too small to tell from zero rounds to it, as in C++.
+    llvm::APFloat V(IsFloat ? llvm::APFloat::IEEEsingle()
+                            : llvm::APFloat::IEEEdouble());
+    auto Status = V.convertFromString(L->getDigits(),
+                                      llvm::APFloat::rmNearestTiesToEven);
+    if (!Status) {
+      llvm::consumeError(Status.takeError());
+    } else if (*Status & llvm::APFloat::opOverflow) {
+      error(L->getLoc(),
+            "literal " + L->getText() + " is too large for '" +
+                (IsFloat ? "float" : "double") + "'",
+            L->getRange());
+      return {};
+    }
     setType(E, Ctx.getBuiltinType(IsFloat ? BuiltinTypeKind::Float
                                           : BuiltinTypeKind::Double));
     return typeOf(E);
@@ -1265,12 +1283,24 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
 
   case Expr::K_CharLiteral: {
     auto *C = cast<CharLiteral>(E);
+    if (!C->getText().starts_with("'"))
+      return {}; // u8'a' and the like: the lexer reported the prefix
     llvm::StringRef Body = C->getText().drop_front().drop_back();
     std::string Bytes;
     if (!decodeLiteralBody(Body, llvm::SMLoc::getFromPointer(Body.data()),
-                           Bytes) ||
-        Bytes.size() != 1)
+                           Bytes))
       return {}; // the lexer reported what was wrong
+    if (Bytes.size() != 1) {
+      if (!Body.starts_with("\\u") && !Body.starts_with("\\U"))
+        return {}; // 'ab': the lexer reported it
+      // A \u escape of a character beyond ASCII.
+      error(C->getLoc(),
+            "character literal must be a single ASCII character; 'char' is "
+            "one UTF-8 code unit, and this character takes " +
+                llvm::Twine(Bytes.size()) + " bytes",
+            C->getRange());
+      return {};
+    }
     setValue(C, static_cast<uint8_t>(Bytes[0]));
     setType(E, Ctx.getCharType());
     return typeOf(E);
@@ -1278,6 +1308,8 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
 
   case Expr::K_StringLiteral: {
     auto *S = cast<StringLiteral>(E);
+    if (!S->isCString() && !S->getText().starts_with("\""))
+      return {}; // u8"..." or R"(...)": the lexer reported the prefix
     // c" ... " or " ... "
     llvm::StringRef Body =
         S->getText().drop_front(S->isCString() ? 2 : 1).drop_back();

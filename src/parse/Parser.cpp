@@ -4062,7 +4062,12 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
                "type a name with 'using'");
     return nullptr;
   }
-  if (cur().isNot(tok::identifier)) {
+  if (tok::isKeyword(cur().getKind())) {
+    // "int32_t import = 0;": C++ names that are Kern keywords (spec §1).
+    // Taken as the name, so that the rest of the declaration is checked.
+    errorAtCur("'" + cur().getText() +
+               "' is a keyword in Kern; it cannot name a variable");
+  } else if (cur().isNot(tok::identifier)) {
     errorAtCur("expected a variable name after the type");
     return nullptr;
   }

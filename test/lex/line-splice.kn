@@ -1,0 +1,20 @@
+// C++ joins a line ending in a backslash to the next one ([lex.phases]/2).
+// Kern joins no lines, and reports the backslash rather than read the same
+// text another way.
+// RUN: not %kernc --dump-tokens %s 2>&1 | FileCheck %s
+
+a // a comment that C++ would carry on \
+b
+// CHECK: :[[#@LINE-2]]:40: error: a // comment cannot end in '\': in C++ it would go on into the next line
+
+// Spaces after the backslash change nothing.
+c // here too \   
+// CHECK: :[[#@LINE-1]]:15: error: a // comment cannot end in '\': in C++ it would go on into the next line
+
+d \
+e
+// CHECK: :[[#@LINE-2]]:3: error: Kern does not join lines with '\'; a statement can go on across lines as it is
+
+// A backslash inside a comment is fine.
+f // a \ b
+// CHECK-NOT: error:

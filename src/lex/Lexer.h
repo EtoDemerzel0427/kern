@@ -43,6 +43,11 @@ private:
   Token lexCharLiteral(const char *Start);
   Token lexStringLiteral(const char *Start, tok::TokenKind Kind);
   void lexEscape();
+  bool isLineSplice(const char *P) const;
+  static const char *digraphFor(const char *P);
+  bool diagnoseLiteralPrefix(llvm::StringRef Prefix);
+  Token lexRawStringLiteral(const char *Start);
+  void diagnoseLiteralSuffix();
   tok::TokenKind lexPunctuator();
   void diagnoseUnexpectedChar();
 

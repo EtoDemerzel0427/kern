@@ -28,4 +28,15 @@ const char *getSpelling(TokenKind Kind) {
   }
 }
 
+bool isKeyword(TokenKind Kind) {
+  switch (Kind) {
+#define KEYWORD(Spelling)                                                      \
+  case kw_##Spelling:                                                          \
+    return true;
+#include "basic/TokenKinds.def"
+  default:
+    return false;
+  }
+}
+
 } // namespace kern::tok

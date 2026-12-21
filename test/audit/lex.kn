@@ -1,0 +1,439 @@
+// Audit of [lex] (N4950 clause 5), docs/audit/lex.md. Each case is one rule
+// of the clause; test/audit/Inputs/lex.cpp has the same program in C++, and
+// utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- phases2-splice-comment.kn
+// [lex.phases]/2: a // comment ending in a backslash goes on into the next
+// line in C++.
+// differs: spec §1 — Kern joins no lines; it reports the backslash rather
+// than read the line after it as code.
+import std;
+int32_t main() {
+    int32_t n = 1; // add one \
+    n = n + 1;
+    // expect-error@-2: comment
+    std::println("{}", n);
+    return 0;
+}
+
+//--- phases2-splice-code.kn
+// [lex.phases]/2: a backslash at the end of a line joins it to the next.
+// differs: spec §1 — no line splicing in Kern.
+int32_t main() {
+    int32_t n = 1 + \
+        2;
+    // expect-error@-2: join
+    return n - 3;
+}
+
+//--- phases6-concatenation.kn
+// [lex.phases]/6, [lex.string]/8: adjacent string literals are joined.
+// differs: spec §1 — Kern does not join them.
+import std;
+int32_t main() {
+    std::string_view s = "ab" "cd"; // expect-error: adjacent
+    return 0;
+}
+
+//--- charset-ucn.kn
+// [lex.charset]/2, [lex.string]/10: \u, \U and \u{} name characters, written
+// as UTF-8 in an ordinary literal.
+import std;
+int32_t main() {
+    std::string_view s = "\u00e9\U0001F600\u{41}\u{1F600}";
+    std::println("{} {}", s, s.size());
+    return 0;
+}
+//> é😀A😀 11
+
+//--- charset-surrogate.kn
+// [lex.charset]/6: a universal-character-name names no surrogate.
+int32_t main() {
+    auto s = c"\uD800"; // expect-error: surrogate
+    return 0;
+}
+
+//--- charset-too-large.kn
+// [lex.charset]/6: nor anything above U+10FFFF.
+int32_t main() {
+    auto s = c"\U00110000"; // expect-error: U+10FFFF
+    return 0;
+}
+
+//--- charset-named.kn
+// [lex.charset]/3: \N{name}.
+// differs: spec §1 — named escapes are not implemented.
+int32_t main() {
+    auto s = c"\N{LATIN SMALL LETTER E WITH ACUTE}"; // expect-error: named
+    return 0;
+}
+
+//--- pptoken-maximal-munch.kn
+// [lex.pptoken]/3, example 3: x+++++y is x ++ ++ + y.
+int32_t main() {
+    int32_t x = 1;
+    int32_t y = 2;
+    return x+++++y; // expect-error: increment
+}
+
+//--- pptoken-munch-ok.kn
+// [lex.pptoken]/3: x+++y is x ++ + y.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    int32_t y = 2;
+    int32_t z = x+++y;
+    std::println("{} {}", z, x);
+    return 0;
+}
+//> 3 2
+
+//--- pptoken-less-colons.kn
+// [lex.pptoken]/3.2: <:: is < followed by :: unless :: is followed by : or >.
+// differs: spec §7.1 — Kern lexes it so, but a name starting with :: is not
+// implemented.
+import std;
+struct S { int32_t v = 4; };
+template <typename T> int32_t get() { return T{}.v; }
+int32_t main() {
+    std::println("{}", get<::S>()); // expect-error: '::'
+    return 0;
+}
+
+//--- digraph-alternative-tokens.kn
+// [lex.digraph]/2: and, or, not are &&, ||, !.
+// differs: spec §1 — Kern has none of the alternative tokens; each is an
+// error with the operator to write.
+int32_t main() {
+    bool a = true;
+    return (a and a) ? 1 : 0; // expect-error: '&&'
+}
+
+//--- digraph-reserved.kn
+// [lex.key]/2: the alternative representations are reserved.
+int32_t main() {
+    int32_t xor = 1; // expect-error: xor
+    return 0;
+}
+
+//--- digraph-punctuators.kn
+// [lex.digraph]: <% %> <: :> are { } [ ].
+// differs: spec §1 — no digraphs.
+import std;
+int32_t main() <% // expect-error: '{'
+    return 0;
+%> // expect-error: '}'
+
+//--- comment-nesting.kn
+// [lex.comment]/1: /* comments do not nest.
+// differs: spec §1 — Kern's block comments nest.
+import std;
+int32_t main() {
+    /* outer /* inner */ still a comment in Kern */
+    std::println("nested");
+    return 0;
+}
+//> nested
+
+//--- comment-markers-inside.kn
+// [lex.comment]/1: // and /* have no meaning inside a comment of the other
+// kind.
+import std;
+int32_t main() {
+    int32_t n = 1; // a /* is nothing here
+    /* nor // here */ n = n + 1;
+    std::println("{}", n);
+    return 0;
+}
+//> 2
+
+//--- name-contextual.kn
+// [lex.name]/2: final and override are identifiers outside their place.
+import std;
+struct final { int32_t override = 3; };
+int32_t main() {
+    final f{};
+    int32_t module = f.override;
+    std::println("{}", module);
+    return 0;
+}
+//> 3
+
+//--- name-import.kn
+// [lex.name]/2: import has a special meaning only in an import declaration.
+// differs: spec §1 — import is a keyword in Kern.
+int32_t main() {
+    int32_t import = 0; // expect-error: import
+    return import; // expect-error: import
+}
+
+//--- name-non-ascii.kn
+// [lex.name]/1: identifiers may use letters beyond ASCII.
+// differs: spec §1 — identifiers are ASCII.
+int32_t main() {
+    int32_t café = 0; // expect-error: ASCII
+    return 0;
+}
+
+//--- name-dollar.kn
+// [lex.name]/1: $ is not in an identifier (clang allows it as an extension).
+// clang-differs: clang accepts $ in identifiers by default.
+int32_t main() {
+    int32_t a$b = 0; // expect-error: '$'
+    return 0;
+}
+
+//--- key-thread-local.kn
+// [lex.key]/1: thread_local is a keyword.
+int32_t main() {
+    int32_t thread_local = 0; // expect-error: thread_local
+    return 0;
+}
+
+//--- key-implicit.kn
+// [lex.key]: implicit is an identifier in C++.
+// differs: spec §1 — a keyword in Kern (§5.2).
+int32_t main() {
+    int32_t implicit = 0; // expect-error: implicit
+    return implicit; // expect-error: implicit
+}
+
+//--- icon-forms.kn
+// [lex.icon]/1-2: decimal, hexadecimal, binary, separators.
+import std;
+int32_t main() {
+    std::println("{} {} {} {} {}", 1'000'000, 0x1F, 0XfF'fF, 0b1010, 0B1'0);
+    return 0;
+}
+//> 1000000 31 65535 10 2
+
+//--- icon-octal.kn
+// [lex.icon]/2: 010 is octal 8.
+// differs: spec §1 — no octal literals; a leading zero is an error.
+int32_t main() {
+    return 010; // expect-error: leading zeros
+}
+
+//--- icon-suffix.kn
+// [lex.icon]/3: 10u is unsigned int.
+// differs: spec §1 — integer literals have no suffixes.
+int32_t main() {
+    uint32_t n = 10u; // expect-error: suffix
+    return 0;
+}
+
+//--- icon-type-from-value.kn
+// [lex.icon]/3: an unsuffixed literal is the first of int, long, long long
+// it fits in.
+// differs: spec §1 — it takes the type the context asks for, int32_t if
+// none, and it is an error if it does not fit.
+int32_t main() {
+    auto n = 3000000000; // expect-error: does not fit
+    return 0;
+}
+
+//--- icon-too-large.kn
+// [lex.icon]/4: a literal too large for every integer type.
+int32_t main() {
+    uint64_t n = 18446744073709551616; // expect-error: too large
+    return 0;
+}
+
+//--- icon-largest.kn
+// [lex.icon]: the largest unsigned 64-bit value.
+import std;
+int32_t main() {
+    uint64_t n = 18446744073709551615;
+    std::println("{}", n);
+    return 0;
+}
+//> 18446744073709551615
+
+//--- ppnumber-hex-e.kn
+// [lex.ppnumber]: 0x1e+1 is one preprocessing number, and no literal.
+// differs: spec §1 — Kern has no preprocessing numbers: 0x1e, +, 1.
+import std;
+int32_t main() {
+    std::println("{}", 0x1e+1);
+    return 0;
+}
+//> 31
+
+//--- ccon-simple-escapes.kn
+// [lex.ccon]/7, table 9: the simple escape sequences.
+import std;
+int32_t main() {
+    std::string_view s = "\n\t\r\a\b\f\v\\\'\"\?\0";
+    for (char c : s)
+        std::print("{} ", static_cast<int32_t>(static_cast<uint8_t>(c)));
+    std::println("");
+    return 0;
+}
+//> 10 9 13 7 8 12 11 92 39 34 63 0 
+
+//--- ccon-hex.kn
+// [lex.ccon]/8: \x and \x{}.
+import std;
+int32_t main() {
+    std::println("{} {}", '\x41', "\x{42}C");
+    return 0;
+}
+//> A BC
+
+//--- ccon-hex-out-of-range.kn
+// [lex.ccon]/8: \x41BC is one escape, too large for a char.
+int32_t main() {
+    auto s = c"\x41BC"; // expect-error: two hexadecimal digits
+    return 0;
+}
+
+//--- ccon-octal.kn
+// [lex.ccon]/8: \101 is an octal escape.
+// differs: spec §1 — Kern has no octal escapes.
+int32_t main() {
+    char c = '\101'; // expect-error: octal
+    return 0;
+}
+
+//--- ccon-zero-then-digit.kn
+// [lex.ccon]/8: "\01" is one character, \x01.
+// differs: spec §1 — an error in Kern rather than \0 followed by 1.
+int32_t main() {
+    auto s = c"\01"; // expect-error: octal
+    return 0;
+}
+
+//--- ccon-multichar.kn
+// [lex.ccon]/2: 'ab' is conditionally supported, an int.
+// differs: spec §1 — a char literal holds one character.
+int32_t main() {
+    auto c = 'ab'; // expect-error: exactly one
+    return 0;
+}
+
+//--- ccon-non-ascii.kn
+// [lex.ccon]/3: an ordinary character literal holds one code unit.
+int32_t main() {
+    char c = '\u00e9'; // expect-error: single ASCII
+    return 0;
+}
+
+//--- ccon-prefix.kn
+// [lex.ccon]: u8'a'.
+// differs: spec §1 — no encoding prefixes; a literal is UTF-8.
+int32_t main() {
+    char c = u8'a'; // expect-error: u8
+    return 0;
+}
+
+//--- fcon-forms.kn
+// [lex.fcon]: decimal forms, exponents, the f suffix.
+import std;
+int32_t main() {
+    std::println("{} {} {} {} {} {}", 1.5, .5, 2., 1e-9, 1.5f, 1'000.0'5);
+    return 0;
+}
+//> 1.5 0.5 2 1e-09 1.5 1000.05
+
+//--- fcon-hex.kn
+// [lex.fcon]: hexadecimal floating literals, 0x1.8p3 = 1.5 * 2^3.
+import std;
+int32_t main() {
+    std::println("{} {} {} {}", 0x1.8p3, 0x.8p-1, 0x1p+2f, 0x1.fffffffffffffp1023);
+    return 0;
+}
+//> 12 0.25 4 1.7976931348623157e+308
+
+//--- fcon-hex-needs-exponent.kn
+// [lex.fcon]: a hexadecimal floating literal has an exponent.
+int32_t main() {
+    double d = 0x1.8; // expect-error: exponent
+    return 0;
+}
+
+//--- fcon-overflow.kn
+// [lex.fcon]/3: a value outside the range of the type is ill-formed.
+// clang-differs: clang and gcc warn and make it infinity.
+int32_t main() {
+    double d = 1e999; // expect-error: too large
+    return 0;
+}
+
+//--- fcon-overflow-float.kn
+// [lex.fcon]/3: the same for float.
+// clang-differs: clang and gcc warn and make it infinity.
+int32_t main() {
+    float f = 1e39f; // expect-error: too large
+    return 0;
+}
+
+//--- fcon-underflow.kn
+// [lex.fcon]/3: a value too small to tell from zero rounds to zero.
+import std;
+int32_t main() {
+    std::println("{} {}", 1e-400, 4.9e-324);
+    return 0;
+}
+//> 0 5e-324
+
+//--- fcon-long-double.kn
+// [lex.fcon]/2: 1.5L is long double.
+// differs: spec §4.1 — no long double.
+int32_t main() {
+    auto d = 1.5L; // expect-error: suffix
+    return 0;
+}
+
+//--- string-escapes.kn
+// [lex.string]/10: escapes and UTF-8 text in a string literal.
+import std;
+int32_t main() {
+    std::string_view s = "tab\there \"q\" é";
+    std::println("{} {}", s, s.size());
+    return 0;
+}
+//> tab	here "q" é 15
+
+//--- string-raw.kn
+// [lex.string]/4: raw string literals.
+// differs: spec §1 — not implemented.
+int32_t main() {
+    auto s = R"(a\b)"; // expect-error: raw
+    return 0;
+}
+
+//--- string-u8.kn
+// [lex.string]/3: u8"..." is UTF-8.
+// differs: spec §1 — every literal is UTF-8; the prefix is an error.
+int32_t main() {
+    auto s = u8"a"; // expect-error: u8
+    return 0;
+}
+
+//--- string-wide.kn
+// [lex.string]/3: L"..." is a wide literal.
+// differs: spec §1 — no wide, UTF-16 or UTF-32 literals.
+int32_t main() {
+    auto s = L"a"; // expect-error: wide
+    return 0;
+}
+
+//--- bool-nullptr.kn
+// [lex.bool], [lex.nullptr].
+import std;
+int32_t main() {
+    int32_t* p = nullptr;
+    std::println("{} {} {}", true, false, p == nullptr);
+    return 0;
+}
+//> true false true
+
+//--- ext-user-defined.kn
+// [lex.ext]: user-defined literals.
+// differs: spec §1 — not implemented; a literal takes no suffix.
+import std;
+int32_t main() {
+    auto s = "abc"s; // expect-error: user-defined
+    return 0;
+}

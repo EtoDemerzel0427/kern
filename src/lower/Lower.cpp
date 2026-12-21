@@ -2806,11 +2806,7 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
   case Expr::K_FloatLiteral: {
     // The digits are kept as written, so that 0.1f is rounded once, to
     // float, rather than through double.
-    llvm::SmallString<32> Digits;
-    for (char C : cast<FloatLiteral>(E)->getText())
-      if (C != '\'' && C != 'f' && C != 'F')
-        Digits.push_back(C);
-    return B.constFloat(T, Digits);
+    return B.constFloat(T, cast<FloatLiteral>(E)->getDigits());
   }
 
   case Expr::K_BoolLiteral:

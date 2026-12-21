@@ -865,6 +865,13 @@ Expr *Parser::parsePrimary() {
   case tok::c_string_literal: {
     bool IsCString = cur().is(tok::c_string_literal);
     llvm::StringRef Text = consume().getText();
+    // C++ joins adjacent literals ([lex.phases]/6); Kern does not (spec §1).
+    if (cur().isOneOf(tok::string_literal, tok::c_string_literal)) {
+      errorAtCur("Kern does not join adjacent string literals; write them "
+                 "as one");
+      while (cur().isOneOf(tok::string_literal, tok::c_string_literal))
+        consume();
+    }
     return Ctx.create<StringLiteral>(Text, IsCString, rangeFrom(Start));
   }
   case tok::kw_true:
@@ -1263,7 +1270,14 @@ Expr *Parser::parsePrimary() {
                                 rangeFrom(Start));
   }
 
-  errorAtCur("expected an expression");
+  if (cur().is(tok::coloncolon))
+    errorAtCur("a name starting with '::', in the global namespace, is not "
+               "implemented; leave out the '::'");
+  else if (tok::isKeyword(cur().getKind()))
+    errorAtCur("expected an expression; '" + cur().getText() +
+               "' is a keyword in Kern, not a name");
+  else
+    errorAtCur("expected an expression");
   return nullptr;
 }
 

@@ -23,3 +23,36 @@
 // A char is one UTF-8 code unit and cannot hold a multi-byte character.
 '中'
 // CHECK: :[[#@LINE-1]]:1: error: character literal must be a single ASCII character
+
+// Octal escapes: "\01" is one character, \x01, in C++. Kern has no octal,
+// and does not read the same text another way.
+"\01" "\101" "\o{1}" "\08"
+// CHECK: :[[#@LINE-1]]:2: error: Kern has no octal escapes; write \x{...}
+// CHECK: :[[#@LINE-2]]:8: error: Kern has no octal escapes; write \x{...}
+// CHECK: :[[#@LINE-3]]:15: error: Kern has no octal escapes; write \x{...}
+
+"\u12" "\U0001F60" "\u{}" "\N{SPACE}"
+// CHECK: :[[#@LINE-1]]:2: error: \u takes 4 hexadecimal digits
+// CHECK: :[[#@LINE-2]]:9: error: \U takes 8 hexadecimal digits
+// CHECK: :[[#@LINE-3]]:21: error: \u{ must have hexadecimal digits and a closing '}'
+// CHECK: :[[#@LINE-4]]:28: error: named escapes \N{...} are not implemented; write \u{...}
+
+// C++'s encoding prefixes and raw strings: one error each, and the
+// literal is one token with its prefix.
+u8"a" u"a" U'a' L"a" R"x(a"b)x" u8R"(\q)"
+// CHECK: :[[#@LINE-1]]:1: error: a literal is already UTF-8 in Kern; remove 'u8'
+// CHECK: :[[#@LINE-2]]:7: error: Kern has no UTF-16, UTF-32 or wide literals; a literal is UTF-8, written without a prefix
+// CHECK: :[[#@LINE-3]]:12: error: Kern has no UTF-16, UTF-32 or wide literals; a literal is UTF-8, written without a prefix
+// CHECK: :[[#@LINE-4]]:17: error: Kern has no UTF-16, UTF-32 or wide literals; a literal is UTF-8, written without a prefix
+// CHECK: :[[#@LINE-5]]:22: error: raw string literals are not implemented; write the characters with escapes
+// CHECK: :[[#@LINE-6]]:33: error: raw string literals are not implemented; write the characters with escapes
+
+// User-defined literals.
+"abc"s 'a'_c
+// CHECK: :[[#@LINE-1]]:6: error: user-defined literals are not implemented; 's' cannot follow a literal
+// CHECK: :[[#@LINE-2]]:11: error: user-defined literals are not implemented; '_c' cannot follow a literal
+
+// Last in the file: an unterminated raw string takes the rest of it.
+// CHECK: :[[#@LINE+2]]:1: error: raw string literals are not implemented; write the characters with escapes
+// CHECK: :[[#@LINE+1]]:1: error: unterminated raw string literal
+R"(never closed

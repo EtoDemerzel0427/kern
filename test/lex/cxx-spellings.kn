@@ -1,0 +1,40 @@
+// C++ spellings Kern does not take: each is one error, and lexing goes on
+// with the token it spells, so nothing else is reported.
+// RUN: not %kernc --dump-tokens %s 2>&1 >/dev/null | FileCheck --check-prefix=ERR %s
+// RUN: not %kernc --dump-tokens %s 2>/dev/null | FileCheck %s
+
+<% %> <: :> a<::b
+// ERR: :[[#@LINE-1]]:1: error: Kern has no digraphs; write '{'
+// ERR: :[[#@LINE-2]]:4: error: Kern has no digraphs; write '}'
+// ERR: :[[#@LINE-3]]:7: error: Kern has no digraphs; write '['
+// ERR: :[[#@LINE-4]]:10: error: Kern has no digraphs; write ']'
+// CHECK:      l_brace '<%'
+// CHECK-NEXT: r_brace '%>'
+// CHECK-NEXT: l_square '<:'
+// CHECK-NEXT: r_square ':>'
+// CHECK-NEXT: identifier 'a'
+// CHECK-NEXT: less '<'
+// CHECK-NEXT: coloncolon '::'
+// CHECK-NEXT: identifier 'b'
+
+a$b $c
+// ERR: :[[#@LINE-1]]:2: error: '$' cannot be part of a name
+// ERR: :[[#@LINE-2]]:5: error: '$' cannot be part of a name
+// CHECK-NEXT: identifier 'a$b'
+// CHECK-NEXT: identifier '$c'
+
+// An alternative token where a name goes stays a name.
+x and y; and = or;
+// ERR: :[[#@LINE-1]]:3: error: 'and' is not part of Kern; write '&&'
+// ERR: :[[#@LINE-2]]:10: error: 'and' is not part of Kern; write '&&'
+// ERR: :[[#@LINE-3]]:16: error: 'or' is not part of Kern; write '||'
+// ERR-NOT: error:
+// CHECK-NEXT: identifier 'x'
+// CHECK-NEXT: ampamp 'and'
+// CHECK-NEXT: identifier 'y'
+// CHECK-NEXT: semi ';'
+// CHECK-NEXT: identifier 'and'
+// CHECK-NEXT: equal '='
+// CHECK-NEXT: identifier 'or'
+// CHECK-NEXT: semi ';'
+// CHECK-NEXT: eof

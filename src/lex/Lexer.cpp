@@ -3,6 +3,7 @@
 #include "basic/Diagnostic.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/MemoryBuffer.h"
 
 using namespace kern;
@@ -22,6 +23,10 @@ Lexer::Lexer(const llvm::MemoryBuffer &Buffer, DiagnosticEngine &Diags)
     : Diags(Diags), BufEnd(Buffer.getBufferEnd()),
       Cur(Buffer.getBufferStart()) {
   assert(*BufEnd == '\0' && "source buffer must be null-terminated");
+  // A UTF-8 byte order mark at the start is dropped, as in C++
+  // ([lex.phases]/1.2).
+  if (llvm::StringRef(Cur, BufEnd - Cur).starts_with("\xEF\xBB\xBF"))
+    Cur += 3;
 }
 
 void Lexer::error(const char *Loc, const llvm::Twine &Msg) {
@@ -51,14 +56,49 @@ Token Lexer::lex() {
       ++Cur;
       return lexStringLiteral(Start, tok::c_string_literal);
     }
-    if (isIdentStart(C))
+    if (isIdentStart(C) || (C == '$' && isIdentContinue(Cur[1]))) {
+      const char *End = Cur;
+      while (isIdentContinue(*End))
+        ++End;
+      if (*End == '"' || *End == '\'') {
+        llvm::StringRef Prefix(Start, End - Start);
+        if (diagnoseLiteralPrefix(Prefix)) {
+          // The prefix and the literal are one token, which semantic
+          // analysis leaves alone: the error is reported.
+          Cur = End;
+          if (Prefix.ends_with("R") && *Cur == '"')
+            return lexRawStringLiteral(Start);
+          return *Cur == '"' ? lexStringLiteral(Start, tok::string_literal)
+                             : lexCharLiteral(Start);
+        }
+      }
       return lexIdentifierOrKeyword(Start);
+    }
     if (isDecimalDigit(C) || (C == '.' && isDecimalDigit(Cur[1])))
       return lexNumber(Start);
+    if (C == '\\' && isLineSplice(Cur)) {
+      error(Cur, "Kern does not join lines with '\\'; a statement can go on "
+                 "across lines as it is");
+      ++Cur;
+      continue;
+    }
     if (C == '"')
       return lexStringLiteral(Start, tok::string_literal);
     if (C == '\'')
       return lexCharLiteral(Start);
+
+    // C++'s digraphs ([lex.digraph]): reported, then taken as the token they
+    // spell. "<::" is "<" "::", as in C++ ([lex.pptoken]/3.2).
+    if (const char *Primary = digraphFor(Cur)) {
+      error(Cur, llvm::Twine("Kern has no digraphs; write '") + Primary + "'");
+      tok::TokenKind Kind = llvm::StringSwitch<tok::TokenKind>(Primary)
+                                .Case("{", tok::l_brace)
+                                .Case("}", tok::r_brace)
+                                .Case("[", tok::l_square)
+                                .Default(tok::r_square);
+      Cur += 2;
+      return formToken(Kind, Start);
+    }
 
     tok::TokenKind Kind = lexPunctuator();
     if (Kind != tok::NUM_TOKENS)
@@ -86,8 +126,20 @@ void Lexer::skipTrivia() {
       continue;
     case '/':
       if (Cur[1] == '/') {
-        while (!atEnd() && *Cur != '\n')
+        const char *Last = nullptr; // the last character not a space
+        // A CR alone ends a line too ([lex.phases]/1).
+        while (!atEnd() && *Cur != '\n' &&
+               !(*Cur == '\r' && Cur[1] != '\n')) {
+          if (*Cur != ' ' && *Cur != '\t' && *Cur != '\r')
+            Last = Cur;
           ++Cur;
+        }
+        // C++ joins the next line to this one ([lex.phases]/2), so the
+        // comment would go on there; Kern joins no lines. Rather than give
+        // the same text two meanings, it is an error.
+        if (Last && *Last == '\\')
+          error(Last, "a // comment cannot end in '\\': in C++ it would go "
+                      "on into the next line");
         continue;
       }
       if (Cur[1] == '*') {
@@ -123,9 +175,87 @@ void Lexer::skipBlockComment() {
   }
 }
 
+// The primary token of the digraph at P ("<%" is "{"), or nullptr. "%:",
+// C++'s "#", is left to be reported as a '#'.
+const char *Lexer::digraphFor(const char *P) {
+  if (P[0] == '<' && P[1] == '%')
+    return "{";
+  if (P[0] == '%' && P[1] == '>')
+    return "}";
+  if (P[0] == '<' && P[1] == ':' && P[2] != ':')
+    return "[";
+  if (P[0] == ':' && P[1] == '>')
+    return "]";
+  return nullptr;
+}
+
+// A backslash with only spaces after it on its line: C++'s line splice.
+bool Lexer::isLineSplice(const char *P) const {
+  ++P;
+  while (*P == ' ' || *P == '\t' || *P == '\r')
+    ++P;
+  return *P == '\n' || P == BufEnd;
+}
+
 //===----------------------------------------------------------------------===//
 // Identifiers and keywords
 //===----------------------------------------------------------------------===//
+
+// An identifier glued to a quote: one of C++'s encoding prefixes or a raw
+// string literal. The literal itself is then lexed as an ordinary one.
+bool Lexer::diagnoseLiteralPrefix(llvm::StringRef Prefix) {
+  const char *Loc = Prefix.data();
+  if (llvm::is_contained({"R", "u8R", "uR", "UR", "LR", "cR"}, Prefix)) {
+    error(Loc, "raw string literals are not implemented; write the "
+               "characters with escapes");
+    return true;
+  }
+  if (Prefix == "u8") {
+    error(Loc, "a literal is already UTF-8 in Kern; remove 'u8'");
+    return true;
+  }
+  if (Prefix == "u" || Prefix == "U" || Prefix == "L") {
+    error(Loc, "Kern has no UTF-16, UTF-32 or wide literals; a literal is "
+               "UTF-8, written without a prefix");
+    return true;
+  }
+  return false;
+}
+
+// Called with Cur at the quote of R"delim( ... )delim", only to find its
+// end: the literal itself has been reported.
+Token Lexer::lexRawStringLiteral(const char *Start) {
+  ++Cur;
+  const char *Delim = Cur;
+  while (!atEnd() && *Cur != '(' && *Cur != '\n' && *Cur != '"')
+    ++Cur;
+  if (*Cur != '(') {
+    Cur = Delim;
+    return formToken(tok::string_literal, Start);
+  }
+  std::string Close = (")" + llvm::StringRef(Delim, Cur - Delim) + "\"").str();
+  size_t At = llvm::StringRef(Cur, BufEnd - Cur).find(Close);
+  if (At == llvm::StringRef::npos) {
+    error(Start, "unterminated raw string literal");
+    Cur = BufEnd;
+  } else {
+    Cur += At + Close.size();
+  }
+  return formToken(tok::string_literal, Start);
+}
+
+// Letters glued to the end of a string or character literal: a C++
+// user-defined literal ("text"s).
+void Lexer::diagnoseLiteralSuffix() {
+  if (!isIdentStart(*Cur))
+    return;
+  const char *Start = Cur;
+  while (isIdentContinue(*Cur))
+    ++Cur;
+  error(Start, "user-defined literals are not implemented; '" +
+                   llvm::StringRef(Start, Cur - Start) +
+                   "' cannot follow a literal");
+}
 
 namespace {
 /// What an identifier-like spelling means: a keyword, or a C++ keyword that
@@ -157,9 +287,17 @@ static const llvm::StringMap<KeywordInfo> &keywordTable() {
 }
 
 Token Lexer::lexIdentifierOrKeyword(const char *Start) {
-  while (isIdentContinue(*Cur))
+  const char *Dollar = nullptr;
+  while (isIdentContinue(*Cur) || *Cur == '$') {
+    if (*Cur == '$' && !Dollar)
+      Dollar = Cur;
     ++Cur;
+  }
   llvm::StringRef Text(Start, Cur - Start);
+  // clang and gcc take '$' in a name; the standard does not ([lex.name]).
+  // Taken as part of the name, so that it is reported once.
+  if (Dollar)
+    error(Dollar, "'$' cannot be part of a name");
 
   const auto &Table = keywordTable();
   auto It = Table.find(Text);
@@ -170,7 +308,29 @@ Token Lexer::lexIdentifierOrKeyword(const char *Start) {
   // then carry on as if it were an identifier to avoid a cascade of errors.
   if (const char *Hint = It->second.Hint) {
     error(Start, "'" + Text + "' is not part of Kern; " + Hint);
-    return Token(tok::identifier, Text);
+    // C++'s alternative tokens ([lex.digraph]) go on as the operator they
+    // spell, so that "a and b" reports one error.
+    tok::TokenKind Alt = llvm::StringSwitch<tok::TokenKind>(Text)
+                             .Case("and", tok::ampamp)
+                             .Case("or", tok::pipepipe)
+                             .Case("not", tok::exclaim)
+                             .Case("bitand", tok::amp)
+                             .Case("bitor", tok::pipe)
+                             .Case("xor", tok::caret)
+                             .Case("compl", tok::tilde)
+                             .Case("and_eq", tok::ampequal)
+                             .Case("or_eq", tok::pipeequal)
+                             .Case("xor_eq", tok::caretequal)
+                             .Case("not_eq", tok::exclaimequal)
+                             .Default(tok::identifier);
+    // Where a name goes ("int32_t xor = 1;") it stays an identifier.
+    const char *Next = Cur;
+    while (*Next == ' ' || *Next == '\t')
+      ++Next;
+    if (llvm::is_contained(";,)]{}", *Next) ||
+        (*Next == '=' && Next[1] != '='))
+      Alt = tok::identifier;
+    return Token(Alt, Text);
   }
   return Token(It->second.Kind, Text);
 }
@@ -219,10 +379,34 @@ Token Lexer::lexNumber(const char *Start) {
 
   if (Cur[0] == '0' && (Cur[1] == 'x' || Cur[1] == 'X')) {
     Cur += 2;
-    if (!LexDigits(isHexDigit))
+    bool Any = LexDigits(isHexDigit);
+    // A hexadecimal floating literal (C++17): 0x1.8p3 is 1.5 * 2^3. The
+    // exponent is in decimal and cannot be left out, since 'e' and 'f' are
+    // hexadecimal digits.
+    bool IsFloat = false;
+    if (*Cur == '.' && Cur[1] != '.') {
+      ++Cur;
+      Any |= LexDigits(isHexDigit);
+      IsFloat = true;
+    }
+    if (!Any)
       error(Start, "hexadecimal literal has no digits");
-    DiagnoseSuffix(/*IsFloat=*/false);
-    return formToken(tok::integer_literal, Start);
+    if (*Cur == 'p' || *Cur == 'P') {
+      bool HasSign = Cur[1] == '+' || Cur[1] == '-';
+      Cur += HasSign ? 2 : 1;
+      if (!LexDigits(isDecimalDigit))
+        error(Start, "the exponent of a hexadecimal floating literal has no "
+                     "digits");
+      IsFloat = true;
+      if (*Cur == 'f' || *Cur == 'F')
+        ++Cur;
+    } else if (IsFloat) {
+      error(Start, "a hexadecimal floating literal needs an exponent: 'p' "
+                   "and a power of 2, as in 0x1.8p0");
+    }
+    DiagnoseSuffix(IsFloat);
+    return formToken(IsFloat ? tok::float_literal : tok::integer_literal,
+                     Start);
   }
 
   if (Cur[0] == '0' && (Cur[1] == 'b' || Cur[1] == 'B')) {
@@ -278,8 +462,9 @@ Token Lexer::lexNumber(const char *Start) {
 // Character and string literals
 //===----------------------------------------------------------------------===//
 
-// Called with Cur at the backslash. Supports \n \t \r \0 \\ \' \" and two
-// forms of hex escape:
+// Called with Cur at the backslash. Supports C++'s simple escapes (\n \t
+// \r \a \b \f \v \\ \' \" \?), \0, the universal character names \uHHHH,
+// \UHHHHHHHH and \u{H...} (written as UTF-8), and two forms of hex escape:
 //
 //   \xH, \xHH   one or two hex digits, as in C++. C++ lets \x swallow every
 //               hex digit that follows, so "\x41BC" is one out-of-range
@@ -292,15 +477,71 @@ void Lexer::lexEscape() {
   const char *Start = Cur;
   ++Cur;
   switch (*Cur) {
+  case '0':
+    // \0 followed by an octal digit is an octal escape in C++: "\01" is
+    // one character there, \x01.
+    if (Cur[1] >= '0' && Cur[1] <= '7') {
+      error(Start, "Kern has no octal escapes; write \\x{...}");
+      Cur += 2;
+      while (*Cur >= '0' && *Cur <= '7')
+        ++Cur;
+      return;
+    }
+    ++Cur;
+    return;
+  case '1': case '2': case '3': case '4': case '5': case '6': case '7':
+    error(Start, "Kern has no octal escapes; write \\x{...}");
+    while (*Cur >= '0' && *Cur <= '7')
+      ++Cur;
+    return;
+  case 'o':
+    error(Start, "Kern has no octal escapes; write \\x{...}");
+    ++Cur;
+    return;
   case 'n':
   case 't':
   case 'r':
-  case '0':
+  case 'a':
+  case 'b':
+  case 'f':
+  case 'v':
+  case '?':
   case '\\':
   case '\'':
   case '"':
     ++Cur;
     return;
+  case 'N':
+    error(Start, "named escapes \\N{...} are not implemented; write \\u{...}");
+    ++Cur;
+    return;
+  case 'u':
+  case 'U': {
+    // \uHHHH, \UHHHHHHHH, or \u{H...}. Whether it names a character is
+    // checked during semantic analysis.
+    unsigned Want = *Cur == 'u' ? 4 : 8;
+    ++Cur;
+    if (Want == 4 && *Cur == '{') {
+      ++Cur;
+      const char *Digits = Cur;
+      while (isHexDigit(*Cur))
+        ++Cur;
+      if (*Cur != '}' || Cur == Digits)
+        error(Start, "\\u{ must have hexadecimal digits and a closing '}'");
+      if (*Cur == '}')
+        ++Cur;
+      return;
+    }
+    unsigned N = 0;
+    while (N != Want && isHexDigit(*Cur)) {
+      ++Cur;
+      ++N;
+    }
+    if (N != Want)
+      error(Start, llvm::Twine("\\") + (Want == 4 ? "u" : "U") + " takes " +
+                       llvm::Twine(Want) + " hexadecimal digits");
+    return;
+  }
   case 'x':
     ++Cur;
     if (*Cur == '{') {
@@ -361,7 +602,9 @@ Token Lexer::lexStringLiteral(const char *Start, tok::TokenKind Kind) {
     else
       ++Cur;
   }
-  return formToken(Kind, Start);
+  Token T = formToken(Kind, Start);
+  diagnoseLiteralSuffix();
+  return T;
 }
 
 // Called with Cur at the opening single quote. A char is one UTF-8 code unit
@@ -385,7 +628,9 @@ Token Lexer::lexCharLiteral(const char *Start) {
 
   if (*Cur == '\'' && !NonAscii) {
     ++Cur;
-    return formToken(tok::char_literal, Start);
+    Token T = formToken(tok::char_literal, Start);
+    diagnoseLiteralSuffix();
+    return T;
   }
 
   // Something is wrong. Look for a closing quote later on this line to tell

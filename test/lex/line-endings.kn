@@ -1,0 +1,10 @@
+// CR LF and a CR alone end a line ([lex.phases]/1); a // comment stops
+// at either. The lines after this header end in CR LF, then in CR.
+// RUN: %kernc --dump-tokens %s 2>&1 | FileCheck %s --implicit-check-not=error:
+// CHECK: identifier 'a'
+// CHECK-NEXT: identifier 'b'
+// CHECK-NEXT: identifier 'c'
+// CHECK-NEXT: eof
+
+a // comment
+b // commentc

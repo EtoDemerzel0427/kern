@@ -21,3 +21,9 @@
 // A separator must sit between two digits: in 1'' the first ' is not part of the number, so '' lexes as an empty character literal.
 1''
 // CHECK: :[[#@LINE-1]]:2: error: empty character literal
+
+0x1.8 0x1p 0x.p1 0x1p2x
+// CHECK: :[[#@LINE-1]]:1: error: a hexadecimal floating literal needs an exponent: 'p' and a power of 2, as in 0x1.8p0
+// CHECK: :[[#@LINE-2]]:7: error: the exponent of a hexadecimal floating literal has no digits
+// CHECK: :[[#@LINE-3]]:12: error: hexadecimal literal has no digits
+// CHECK: :[[#@LINE-4]]:23: error: invalid suffix 'x' on floating-point literal; only 'f' is allowed

@@ -166,6 +166,17 @@ public:
   FloatLiteral(llvm::StringRef Text, llvm::SMRange Range)
       : Expr(K_FloatLiteral, Range), Text(Text) {}
   llvm::StringRef getText() const { return Text; }
+  /// 1.5f is a float, 1.5 a double. An f at the end is always the suffix:
+  /// a hexadecimal literal ends in the decimal digits of its exponent.
+  bool isFloat() const { return Text.ends_with_insensitive("f"); }
+  /// The digits as APFloat reads them: no separators, no suffix.
+  std::string getDigits() const {
+    std::string Digits;
+    for (char C : Text.drop_back(isFloat() ? 1 : 0))
+      if (C != '\'')
+        Digits.push_back(C);
+    return Digits;
+  }
   static bool classof(const Expr *E) { return E->getKind() == K_FloatLiteral; }
 
 private:

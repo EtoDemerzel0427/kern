@@ -19,6 +19,9 @@ const char *getTokenName(TokenKind Kind);
 /// Returns nullptr for every other kind.
 const char *getSpelling(TokenKind Kind);
 
+/// Whether Kind is a keyword (kw_if, kw_import, ...).
+bool isKeyword(TokenKind Kind);
+
 } // namespace kern::tok
 
 #endif

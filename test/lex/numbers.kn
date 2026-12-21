@@ -38,4 +38,16 @@ f(1...)
 // CHECK-NEXT: integer_literal '1'
 // CHECK-NEXT: minus '-'
 // CHECK-NEXT: integer_literal '1'
+
+// Hexadecimal floating literals (C++17): the exponent is a power of 2,
+// written in decimal, and cannot be left out. In 0x1e+1 the e is a digit.
+0x1.8p3 0x.8p-1 0x1p+2f 0X1P0 0x1'0.0'1p1'0 0x1e+1
+// CHECK-NEXT: float_literal '0x1.8p3'
+// CHECK-NEXT: float_literal '0x.8p-1'
+// CHECK-NEXT: float_literal '0x1p+2f'
+// CHECK-NEXT: float_literal '0X1P0'
+// CHECK-NEXT: float_literal '0x1'0.0'1p1'0'
+// CHECK-NEXT: integer_literal '0x1e'
+// CHECK-NEXT: plus '+'
+// CHECK-NEXT: integer_literal '1'
 // CHECK-NEXT: eof

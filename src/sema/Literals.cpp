@@ -30,7 +30,12 @@ QualType Sema::checkIntegerLiteral(IntegerLiteral *L, QualType Hint,
 
   uint64_t Value = 0;
   if (Text.getAsInteger(Radix, Value)) {
-    // The lexer already rejected malformed literals, so this is overflow.
+    // Letters glued to the end (10u): the lexer reported them.
+    if (llvm::any_of(Text, [&](char C) {
+          return !llvm::isHexDigit(C) || llvm::hexDigitValue(C) >= Radix;
+        }))
+      return {};
+    // Otherwise it is overflow.
     error(L->getLoc(), "integer literal is too large for any integer type",
           L->getRange());
     return {};
@@ -94,6 +99,67 @@ bool Sema::decodeLiteralBody(llvm::StringRef Body, llvm::SMLoc BodyLoc,
     case 'r':
       Out.push_back('\r');
       break;
+    case 'a':
+      Out.push_back('\a');
+      break;
+    case 'b':
+      Out.push_back('\b');
+      break;
+    case 'f':
+      Out.push_back('\f');
+      break;
+    case 'v':
+      Out.push_back('\v');
+      break;
+    case '?':
+      Out.push_back('?');
+      break;
+    case 'u':
+    case 'U': {
+      // \uHHHH, \UHHHHHHHH or \u{H...}, written as UTF-8 ([lex.charset]);
+      // the lexer has checked the shape.
+      bool Braced = C == 'u' && P != End && *P == '{';
+      if (Braced)
+        ++P;
+      unsigned Max = Braced ? ~0u : C == 'u' ? 4 : 8, N = 0;
+      uint64_t Value = 0;
+      while (P != End && N != Max && llvm::isHexDigit(*P)) {
+        if (Value <= 0x10FFFF)
+          Value = Value * 16 + llvm::hexDigitValue(*P);
+        ++P;
+        ++N;
+      }
+      if (Braced && P != End && *P == '}')
+        ++P;
+      llvm::SMLoc Loc = llvm::SMLoc::getFromPointer(
+          BodyLoc.getPointer() + (EscapeStart - Body.begin()));
+      if (Value > 0x10FFFF || (Value >= 0xD800 && Value <= 0xDFFF)) {
+        error(Loc, "\\" + llvm::Twine(C) +
+                       " names no character: Unicode has none above U+10FFFF, "
+                       "and U+D800 to U+DFFF are surrogates");
+        return false;
+      }
+      char Bytes[4];
+      char *Q = Bytes;
+      auto Put = [&](uint64_t B) { *Q++ = static_cast<char>(B); };
+      if (Value < 0x80) {
+        Put(Value);
+      } else if (Value < 0x800) {
+        Put(0xC0 | Value >> 6);
+        Put(0x80 | (Value & 0x3F));
+      } else if (Value < 0x10000) {
+        Put(0xE0 | Value >> 12);
+        Put(0x80 | (Value >> 6 & 0x3F));
+        Put(0x80 | (Value & 0x3F));
+      } else {
+        Put(0xF0 | Value >> 18);
+        Put(0x80 | (Value >> 12 & 0x3F));
+        Put(0x80 | (Value >> 6 & 0x3F));
+        Put(0x80 | (Value & 0x3F));
+      }
+      Out.append(Bytes, Q);
+      break;
+    }
     case '0':
       Out.push_back('\0');
       break;

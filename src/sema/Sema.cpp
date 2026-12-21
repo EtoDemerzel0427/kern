@@ -4563,10 +4563,7 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
     const auto *Literal = dyn_cast<FloatLiteral>(E);
     if (!Literal)
       return nullptr;
-    std::string Digits = Negative ? "-" : "";
-    for (char C : Literal->getText())
-      if (C != '\'' && C != 'f' && C != 'F')
-        Digits += C;
+    std::string Digits = (Negative ? "-" : "") + Literal->getDigits();
     ConstValue *V = Make(ConstValue::Float);
     V->Digits = Ctx.copyString(Digits);
     return V;

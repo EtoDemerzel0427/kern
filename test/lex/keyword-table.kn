@@ -121,7 +121,51 @@ int long short signed unsigned wchar_t char8_t char16_t char32_t goto register v
 // CHECK-NEXT: identifier 'new'
 // CHECK-NEXT: identifier 'NULL'
 
-int32 int32_tt Class classes _this NULLPTR Null news inline_
+// C++'s alternative tokens: an error, then the operator they spell.
+and or not bitand bitor xor compl and_eq or_eq xor_eq not_eq
+
+// ERR:      error: 'and' is not part of Kern; write '&&'
+// ERR:      error: 'or' is not part of Kern; write '||'
+// ERR:      error: 'not' is not part of Kern; write '!'
+// ERR:      error: 'bitand' is not part of Kern; write '&'
+// ERR:      error: 'bitor' is not part of Kern; write '|'
+// ERR:      error: 'xor' is not part of Kern; write '^'
+// ERR:      error: 'compl' is not part of Kern; write '~'
+// ERR:      error: 'and_eq' is not part of Kern; write '&='
+// ERR:      error: 'or_eq' is not part of Kern; write '|='
+// ERR:      error: 'xor_eq' is not part of Kern; write '^='
+// ERR:      error: 'not_eq' is not part of Kern; write '!='
+// ERR-NOT: error:
+// CHECK-NEXT: ampamp 'and'
+// CHECK-NEXT: pipepipe 'or'
+// CHECK-NEXT: exclaim 'not'
+// CHECK-NEXT: amp 'bitand'
+// CHECK-NEXT: pipe 'bitor'
+// CHECK-NEXT: caret 'xor'
+// CHECK-NEXT: tilde 'compl'
+// CHECK-NEXT: ampequal 'and_eq'
+// CHECK-NEXT: pipeequal 'or_eq'
+// CHECK-NEXT: caretequal 'xor_eq'
+// CHECK-NEXT: exclaimequal 'not_eq'
+
+// C++ keywords for what Kern does not have yet.
+alignas asm thread_local co_await co_return co_yield
+
+// ERR:      error: 'alignas' is not part of Kern; 'alignas' is not implemented
+// ERR:      error: 'asm' is not part of Kern; Kern has no inline assembly
+// ERR:      error: 'thread_local' is not part of Kern; Kern has no threads yet
+// ERR:      error: 'co_await' is not part of Kern; Kern has no coroutines
+// ERR:      error: 'co_return' is not part of Kern; Kern has no coroutines
+// ERR:      error: 'co_yield' is not part of Kern; Kern has no coroutines
+// ERR-NOT: error:
+// CHECK-NEXT: identifier 'alignas'
+// CHECK-NEXT: identifier 'asm'
+// CHECK-NEXT: identifier 'thread_local'
+// CHECK-NEXT: identifier 'co_await'
+// CHECK-NEXT: identifier 'co_return'
+// CHECK-NEXT: identifier 'co_yield'
+
+int32 int32_tt Class classes _this NULLPTR Null news inline_ andy orx not_ xor2 asm_
 
 // CHECK-NEXT: identifier 'int32'
 // CHECK-NEXT: identifier 'int32_tt'
@@ -132,4 +176,9 @@ int32 int32_tt Class classes _this NULLPTR Null news inline_
 // CHECK-NEXT: identifier 'Null'
 // CHECK-NEXT: identifier 'news'
 // CHECK-NEXT: identifier 'inline_'
+// CHECK-NEXT: identifier 'andy'
+// CHECK-NEXT: identifier 'orx'
+// CHECK-NEXT: identifier 'not_'
+// CHECK-NEXT: identifier 'xor2'
+// CHECK-NEXT: identifier 'asm_'
 // CHECK-NEXT: eof
