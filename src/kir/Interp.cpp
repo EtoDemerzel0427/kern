@@ -348,6 +348,10 @@ private:
                  bool Creating = false, bool OnlyUse = false);
   /// The object P points to, when it is only used as an object
   /// (Allocation::isOpaque): named, a member function called on it.
+  /// The first mutable member C holds, in it or in its members.
+  static const FieldDecl *mutableIn(const Cell &C);
+  /// Fails: the computation reads M of the constant A.
+  Cell *readsMutable(const Allocation &A, const FieldDecl *M);
   Cell *use(const Pointer &P, const llvm::Twine &What) {
     return navigate(P, /*Write=*/false, What, /*Creating=*/false,
                     /*OnlyUse=*/true);
@@ -357,6 +361,9 @@ private:
   static std::string whyUnknown(const UnknownRef &U);
   /// Where the variable the opaque allocation A is of is declared.
   void noteDeclared(const Allocation &A);
+  /// For a variable that is const but not constexpr: why its value is
+  /// not known while compiling.
+  void noteConstNotConstexpr(const Decl *D);
   /// Op::Unknown: the allocation of each, made once in a computation.
   std::map<std::pair<const Decl *, int>, uint32_t> Unknowns;
   /// P moved out through the bases it is in, to the object that is not a
@@ -402,6 +409,10 @@ private:
   /// are). Other paths that could meet depend on the layout and are not
   /// treated as one.
   bool sameAddress(const Pointer &L, const Pointer &R);
+  /// Where P points in its allocation, in bytes, by the layout the program
+  /// has. False if that is not known: P passes through a virtual base of
+  /// a base, or an object that is not there.
+  bool byteOffset(const Pointer &P, uint64_t &Out);
   /// Whether P points one past the end of an object or an array.
   bool isPastEnd(const Pointer &P) {
     uint32_t Index;
@@ -752,8 +763,32 @@ void Interp::noteDeclared(const Allocation &A) {
   const Decl *D = A.NotConstant;
   if (A.Unknown)
     D = A.Unknown->D;
-  if (D)
-    noteAt(D->getNameLoc(), "'" + D->getName() + "' is declared here");
+  if (!D)
+    return;
+  noteAt(D->getNameLoc(), "'" + D->getName() + "' is declared here");
+  noteConstNotConstexpr(D);
+}
+
+/// Whether D is a variable declared const, not constexpr: its type as
+/// written, which is all a local variable has here (its type is recorded
+/// with the function's body).
+static bool isConstNotConstexpr(const Decl *D) {
+  const auto *V = llvm::dyn_cast_or_null<VarDecl>(D);
+  if (!V || V->isConstexpr() || V->isConstinit())
+    return false;
+  if (QualType T = V->getType())
+    return T.isConst() && !T->isReference();
+  const TypeRepr *R = V->getTypeRepr();
+  return R && R->isConst() && R->getKind() != TypeRepr::K_Reference;
+}
+
+void Interp::noteConstNotConstexpr(const Decl *D) {
+  // C++ uses the value of a const integer variable with a constant
+  // initializer; Kern only that of a constexpr one (spec §10).
+  if (isConstNotConstexpr(D))
+    noteAt(D->getNameLoc(), "'" + D->getName() + "' is const, not "
+                            "constexpr: only a constexpr variable has its "
+                            "value while compiling");
 }
 
 Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
@@ -803,10 +838,13 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
     return nullptr;
   }
   if (A.NotConstant) {
+    bool Const = isConstNotConstexpr(A.NotConstant);
     fail(llvm::Twine("uses '") + A.NotConstant->getName() +
-         "', whose value is not a constant: the program can change it");
+         "', whose value is not a constant" +
+         (Const ? "" : ": the program can change it"));
     noteAt(A.NotConstant->getNameLoc(),
            "'" + A.NotConstant->getName() + "' is declared here");
+    noteConstNotConstexpr(A.NotConstant);
     return nullptr;
   }
   if (A.Pending) {
@@ -827,6 +865,14 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
     fail("modifies " + A.Name + ", which is a constant");
     return nullptr;
   }
+  // A mutable member of a constant from outside the computation: the
+  // program can change it, so its value is not part of the constant
+  // (C++ [expr.const]/4.8, /5.12). The copy the compiler keeps of a value
+  // (constObjectAlloc) is read only to copy it into a variable.
+  bool ReadsConstant = !Write && !Creating && A.ReadOnly &&
+                       (A.Var || A.Static || A.LocalConstant) &&
+                       What.isSingleStringRef() &&
+                       What.getSingleStringRef() == "reads";
   auto Living = [&](const Cell &X, bool Whole) {
     if (X.Life == Cell::Alive)
       return true;
@@ -868,6 +914,11 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
       }
       activateMember(*C, Index);
     }
+    if (ReadsConstant && C->K == Cell::Record) {
+      llvm::ArrayRef<FieldDecl *> Fields = C->Ty->getRecordDecl()->getFields();
+      if (Index < Fields.size() && Fields[Index]->isMutable())
+        return readsMutable(A, Fields[Index]);
+    }
     C = &C->Elems[Index];
   }
   if (P.PastEnd) {
@@ -876,7 +927,37 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
   }
   if (!Creating && !Living(*C, P.Path.empty()))
     return nullptr;
+  // Read whole, as a copy of a union or of a class copied bit by bit is.
+  if (ReadsConstant)
+    if (const FieldDecl *M = mutableIn(*C))
+      return readsMutable(A, M);
   return C;
+}
+
+const FieldDecl *Interp::mutableIn(const Cell &C) {
+  if (C.K == Cell::Array)
+    return C.Elems.empty() ? nullptr : mutableIn(C.Elems[0]);
+  if (C.K != Cell::Record || C.Life != Cell::Alive)
+    return nullptr;
+  llvm::ArrayRef<FieldDecl *> Fields = C.Ty->getRecordDecl()->getFields();
+  bool Union = C.Ty->getRecordDecl()->isUnion();
+  for (size_t I = 0; I != C.Elems.size(); ++I) {
+    // Of a union, only the member it holds is read.
+    if (Union && int(I) != C.Active)
+      continue;
+    if (I < Fields.size() && Fields[I]->isMutable())
+      return Fields[I];
+    if (const FieldDecl *M = mutableIn(C.Elems[I]))
+      return M;
+  }
+  return nullptr;
+}
+
+Cell *Interp::readsMutable(const Allocation &A, const FieldDecl *M) {
+  fail("reads mutable member '" + M->getName() + "' of " + A.Name +
+       "; the program can change it, so it is not a part of the constant");
+  noteAt(A.Loc, A.Name + " is declared here");
+  return nullptr;
 }
 
 bool Interp::outermost(Pointer &P) {
@@ -1032,6 +1113,54 @@ bool Interp::sameAddress(const Pointer &L, const Pointer &R) {
     return true;
   };
   return AtStart(L) && AtStart(R);
+}
+
+bool Interp::byteOffset(const Pointer &P, uint64_t &Out) {
+  if (P.isNull() || P.Fn)
+    return false;
+  const Cell *C = &Allocs[P.Alloc].Root;
+  uint64_t At = 0;
+  for (size_t K = 0; K != P.Path.size(); ++K) {
+    uint32_t Index = P.Path[K];
+    if (C->Life != Cell::Alive)
+      return false;
+    if (C->K == Cell::Array) {
+      At += Index * getLayout(C->Ty).Size;
+      // One past the last element.
+      if (Index == C->Elems.size() && K + 1 == P.Path.size() && !P.PastEnd) {
+        Out = At;
+        return true;
+      }
+    } else if (C->K == Cell::Record) {
+      const RecordDecl *R = C->Ty->getRecordDecl();
+      const RecordLayout &L = getRecordLayout(R);
+      llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+      if (Index < Fields.size()) {
+        if (Fields[Index]->isVirtualBase())
+          return false;
+        At += L.FieldOffsets[Index];
+      } else {
+        // A virtual base, after the members of the whole object.
+        llvm::SmallVector<const RecordDecl *, 4> Virtual;
+        R->getVirtualBases(Virtual);
+        if (C->Base || Index - Fields.size() >= Virtual.size())
+          return false;
+        At += L.getVBaseOffset(Virtual[Index - Fields.size()]);
+      }
+    } else {
+      return false;
+    }
+    if (Index >= C->Elems.size())
+      return false;
+    C = &C->Elems[Index];
+  }
+  if (P.PastEnd) {
+    if (C->K == Cell::Array)
+      return false;
+    At += getLayout(C->Ty).Size;
+  }
+  Out = At;
+  return true;
 }
 
 bool Interp::offset(const Pointer &P, int64_t N, Pointer &Out) {
@@ -1421,6 +1550,15 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
     C->Int64 = V.P.PastEnd;
     return C;
   }
+  // The object the computation makes is the variable's.
+  if (A.Kind == Allocation::Result)
+    if (const VarDecl *Var = Host.getResultVariable()) {
+      ConstValue *C = Make(ConstValue::Address);
+      C->Var = Var;
+      C->Path = Ctx.copyArray(llvm::ArrayRef<uint32_t>(V.P.Path));
+      C->Int64 = V.P.PastEnd;
+      return C;
+    }
   // The objects of the computation itself are gone once it is over.
   if (A.Kind == Allocation::Local || A.Kind == Allocation::Temporary ||
       A.Kind == Allocation::Result) {
@@ -1707,7 +1845,16 @@ bool Interp::compare(Op O, const RValue &L, const RValue &R, QualType T,
                     " with the address of another object, and C++ leaves "
                     "open whether they are equal");
       }
-      Result = (L.P == R.P || sameAddress(L.P, R.P)) == (O == Op::Eq);
+      // Two pointers into one object are equal when they are at the same
+      // place in it, as in the program: one past the end of a member and
+      // the next member, a class and its first member, the members of a
+      // union.
+      bool Same = L.P == R.P || sameAddress(L.P, R.P);
+      uint64_t LAt, RAt;
+      if (!Same && L.P.Alloc == R.P.Alloc && byteOffset(L.P, LAt) &&
+          byteOffset(R.P, RAt))
+        Same = LAt == RAt;
+      Result = Same == (O == Op::Eq);
     } else {
       // Ordered as C++ [expr.rel] says: elements of one array by index;
       // members of one object (not a union), and anything in them, by the

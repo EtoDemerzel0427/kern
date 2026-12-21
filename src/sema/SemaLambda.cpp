@@ -64,6 +64,9 @@ bool Sema::hasThisOf(const RecordDecl *R) const {
   // 'this' of a derived class is also one of its base.
   if (const ClosureInfo *C = currentClosure())
     return C->ThisField && C->Owner && C->Owner->derivesFrom(R);
+  // The object being created, in a default member initializer.
+  if (!CurFunction && DefaultInitClass)
+    return DefaultInitClass->derivesFrom(R);
   return CurFunction && CurFunction->isMethod() && currentClass() &&
          currentClass()->derivesFrom(R);
 }
@@ -566,15 +569,22 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   // variables among them are captured; without, each has to be in the
   // capture list. A constexpr variable of a built-in type is a constant
   // the body can use as it is, as in C++ (where using its value is not an
-  // "odr-use").
+  // "odr-use"), unless the body takes its address.
   llvm::SmallVector<Decl *, 2> Constants;
   // The static local variables of enclosing functions the body names.
   llvm::SmallVector<StaticLocalRef, 2> Statics;
   for (const NameUse &U : E->getUses()) {
-    if (Captured(U.Name))
-      continue;
-    if (auto *V = llvm::dyn_cast_or_null<VarDecl>(lookup(U.Name));
-        V && !V->isGlobal() && V->isConstexpr() && varType(V)) {
+    // Also when the lambda captures it, for the uses of its value: only
+    // "&n" is the member of the closure, as in C++, where only an odr-use
+    // names the capture.
+    bool Constant = false;
+    Decl *Found = lookup(U.Name);
+    if (auto *C = llvm::dyn_cast_or_null<ConstantDecl>(Found)) {
+      // One an enclosing lambda has: the same constant here.
+      Constants.push_back(C);
+      Constant = true;
+    } else if (auto *V = llvm::dyn_cast_or_null<VarDecl>(Found);
+               V && !V->isGlobal() && V->isConstexpr() && varType(V)) {
       QualType T = varType(V);
       if (T->isInteger() || T->isBool() || T->isChar() || T->isEnum()) {
         if (std::optional<llvm::APSInt> Value =
@@ -582,10 +592,12 @@ QualType Sema::checkLambda(LambdaExpr *E) {
           Constants.push_back(Ctx.create<ConstantDecl>(
               V->getName(), V->getNameLoc(), T.withoutConst(),
               Value->getZExtValue()));
-          continue;
+          Constant = true;
         }
       }
     }
+    if (Captured(U.Name) || (Constant && !U.AddressTaken))
+      continue;
     if (auto *V = llvm::dyn_cast_or_null<VarDecl>(lookup(U.Name));
         V && V->isStaticLocal()) {
       if (llvm::any_of(Statics,
@@ -626,7 +638,12 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     }
     const Decl *Source;
     QualType Type;
-    if (!findCaptureSource(U.Name, Source, Type))
+    // "&n" of a constexpr variable that an enclosing lambda captured: that
+    // capture, not the constant.
+    if (llvm::isa_and_present<ConstantDecl>(Found) && currentClosure())
+      if (const FieldDecl *F = currentClass()->findField(U.Name))
+        Found = const_cast<FieldDecl *>(F);
+    if (!captureSourceOf(Found, Source, Type))
       continue; // a global, a function, a member, ...: not captured
     if (Default == LambdaExpr::Default::None) {
       error(U.Range.Start,

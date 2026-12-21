@@ -38,6 +38,11 @@ public:
   /// Null if unknown.
   virtual const ConstValue *getLocalConstant(const VarDecl *V,
                                              QualType &Type) = 0;
+  /// The variable at namespace scope or of a class whose value the
+  /// computation gives, if it is one: the result is that variable's
+  /// object, and its address, as 'this' of a constructor, is the
+  /// variable's ("constexpr Node n{};" whose constructor keeps 'this').
+  virtual const VarDecl *getResultVariable() { return nullptr; }
 };
 
 /// How far the interpreter goes before it gives up, as clang's

@@ -1,0 +1,46 @@
+// A member read before it has a value (spec §5.2): in a default member
+// initializer or a constructor's initializer list, a member that comes
+// later, the member itself, any member in the value of a base or of a
+// delegating constructor, another member of a union. Taking its address,
+// binding a reference to it and unevaluated uses are fine, as in C++.
+// clang warns of some of these (-Wuninitialized); Kern makes all of them
+// errors, as it does reading any variable without a value.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+
+struct A { int32_t y = x + 1; int32_t x = 2; };
+// CHECK-DAG: :[[@LINE-1]]:24: error: 'x' is read before it has a value: members are made in the order they are declared, and 'x' comes after 'y'
+// CHECK-DAG: :[[@LINE-2]]:31: note: 'x' is declared here
+struct B { int32_t y = this->x + 1; int32_t x; B() : x(3) {} };
+// CHECK-DAG: :[[@LINE-1]]:24: error: 'x' is read before it has a value
+struct C { int32_t y; int32_t x; C() : y(x + 1), x(2) {} };
+// CHECK-DAG: :[[@LINE-1]]:42: error: 'x' is read before it has a value
+struct Self { int32_t x = x; };
+// CHECK-DAG: :[[@LINE-1]]:27: error: 'x' is read in its own initializer, before it has a value
+struct Vec { size_t n = v.size(); std::vector<int32_t> v; };
+// CHECK-DAG: :[[@LINE-1]]:25: error: 'v' is read before it has a value
+struct Mv { std::string a = std::move(b); std::string b = "x"; };
+// CHECK-DAG: :[[@LINE-1]]:39: error: 'b' is read before it has a value
+struct Base { int32_t k; Base(int32_t k) : k(k) {} };
+struct D : Base { int32_t m = 1; D() : Base(m) {} };
+// CHECK-DAG: :[[@LINE-1]]:45: error: 'm' is read before it has a value: the base class 'Base' is made first, before every member
+struct Del { int32_t m; Del(int32_t v) : m(v) {} Del() : Del(m) {} };
+// CHECK-DAG: :[[@LINE-1]]:62: error: 'm' is read before it has a value: the constructor the object is handed to has not made it yet
+union U { int32_t a; int32_t b = a; };
+// CHECK-DAG: :[[@LINE-1]]:34: error: 'a' is read, but the union does not hold it: it is being given 'b'
+
+// Not reads.
+int32_t take(const int32_t& r) { return r; }
+struct Ok {
+    int32_t a = 1;
+    const int32_t* p = &later;
+    const int32_t& r = later;
+    int32_t b = a + take(later) + int32_t(sizeof(decltype(later)));
+    const int32_t* q = &(this->later);
+    int32_t later = 3;
+    Ok() {}
+    Ok(int32_t) : a(later == 0 ? 1 : 2) {}
+};
+// CHECK-DAG: :[[@LINE-2]]:21: error: 'later' is read before it has a value
+
+int32_t main() { return 0; }

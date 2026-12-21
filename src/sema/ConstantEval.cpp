@@ -339,8 +339,10 @@ std::optional<llvm::APSInt> Sema::evaluateConstant(const Expr *E,
     }
     return std::nullopt;
   }
-  // What is not computed here, such as a call, is run (spec §10).
-  QualType T = (Info.Converted ? Info.Converted : Info.Ty).withoutConst();
+  // What is not computed here, such as a call, is run (spec §10). Of the
+  // type it has after its conversion: an object converted to an integer
+  // by an 'implicit' conversion operator gives the integer.
+  QualType T = Body->typeOf(E).withoutConst();
   const ConstValue *Value = runConstant(E, T, What);
   if (!Value)
     return std::nullopt;
@@ -378,14 +380,44 @@ void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
     note(Named->getNameLoc(), "'" + Named->getName() + "' is declared here");
     return;
   }
+  // Outside every function, in a default member initializer computed on
+  // its own: the object's members, 'this', its member functions.
+  auto NoObject = [&] {
+    if (Held && !Held->empty())
+      for (auto I = Held->rbegin(); I != Held->rend(); ++I)
+        if (I->TheKind == HeldDiag::Error) {
+          I->NoObject = true;
+          break;
+        }
+  };
   if (llvm::isa_and_present<FieldDecl>(Named) && !CurFunction) {
     error(Culprit->getLoc(),
           What + " has to be a constant, and '" + Named->getName() +
               "' is a member of an object, and there is no object here",
           Culprit->getRange());
+    NoObject();
     note(Named->getNameLoc(), "'" + Named->getName() + "' is declared here");
     return;
   }
+  if (!CurFunction && isa<ThisExpr>(Culprit)) {
+    error(Culprit->getLoc(),
+          What + " has to be a constant, and it uses 'this', and there is no "
+                 "object here",
+          Culprit->getRange());
+    NoObject();
+    return;
+  }
+  if (const auto *Call = dyn_cast<CallExpr>(Culprit); Call && !CurFunction)
+    if (const FunctionDecl *Callee = Body->calleeOf(Call);
+        Callee && Callee->isMethod() && !Callee->isStatic()) {
+      error(Culprit->getLoc(),
+            What + " has to be a constant, and it calls '" +
+                Callee->getName() + "', a member function, and there is no "
+                "object here",
+            Culprit->getRange());
+      NoObject();
+      return;
+    }
   error(Culprit->getLoc(),
         What + " has to be a constant, and this cannot be computed while "
                "compiling",
@@ -394,7 +426,8 @@ void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
 
 const ConstValue *Sema::runConstant(const Expr *E, QualType T,
                                     const llvm::Twine &What, bool Quiet,
-                                    bool Constinit, bool Cache) {
+                                    bool Constinit, bool Cache,
+                                    bool Immediate) {
   auto Key = std::make_pair(Body->serial(), E);
   if (const ConstValue *Known = Cache ? ConstantRuns.lookup(Key) : nullptr)
     return Known;
@@ -432,7 +465,25 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
   }
   bool Destroy = !Constinit && T->isRecord() &&
                  T->getRecordDecl()->needsDestruction();
-  ConstantRun Run = RunConstant(E, T, *Body, CurFunction, Destroy);
+  ConstantRun Run;
+  {
+    llvm::SaveAndRestore<const VarDecl *> Result(
+        ResultVariable, ValueOf.second == E ? ValueOf.first : nullptr);
+    Run = RunConstant(E, T, *Body, CurFunction, Destroy);
+  }
+  // The address of an immediate function is no permitted result of a
+  // constant expression (C++ [expr.const]/13): the function has no code
+  // in the program.
+  if (const FunctionDecl *Fn =
+          Immediate ? nullptr : findImmediateAddress(Run.Value)) {
+    if (!Quiet)
+      error(E->getLoc(),
+            What + " has to be a constant, and its value is the address of '" +
+                Fn->getName() + "', which is immediate: it has no code in "
+                "the program",
+            E->getRange());
+    return nullptr;
+  }
   if (Run.Value) {
     if (Cache)
       ConstantRuns[Key] = Run.Value;

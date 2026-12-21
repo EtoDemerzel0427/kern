@@ -4,6 +4,7 @@
 #include "ast/BodyInfo.h"
 #include "ast/Decl.h"
 #include "ast/Dependencies.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/SMLoc.h"
@@ -52,6 +53,9 @@ struct QuestionContext {
     std::string Msg;
     std::vector<llvm::SMRange> Ranges;
     bool Harmless = false;
+    /// The error is that the computation needs an object it does not
+    /// have: a member, 'this' (Sema::computeWholeObject).
+    bool NoObject = false;
   };
   std::vector<HeldDiag> *Held = nullptr;
   /// The code being checked is never run: what it calls does not count as
@@ -129,6 +133,20 @@ struct PieceContext {
   /// type it is, DeclaringField: only those before it can.
   const RecordDecl *UnevaluatedClass = nullptr;
   const FieldDecl *DeclaringField = nullptr;
+  /// The default member initializers of this class are being checked:
+  /// a member named on its own and 'this' are of the object being
+  /// created, as in C++ ("int32_t area = width * height;").
+  const RecordDecl *DefaultInitClass = nullptr;
+  /// While the value of a member or a base is checked, in a constructor or
+  /// a default member initializer (Sema::EarlyUseScope): the members of
+  /// this class from the one with index FirstUnmade on have no value yet,
+  /// and the uses of them so far, by name or as "this->x". Those that
+  /// only take the address or bind a reference are in NotReads; the rest
+  /// read a member before it is made.
+  const RecordDecl *MakingClass = nullptr;
+  unsigned FirstUnmade = 0;
+  llvm::SmallVector<std::pair<const Expr *, const FieldDecl *>, 2> EarlyUses;
+  llvm::SmallPtrSet<const Expr *, 2> NotReads;
   /// The operand of the decltype being worked out: a call there may
   /// return a class that is not complete, as in C++.
   const Expr *DecltypeOperand = nullptr;

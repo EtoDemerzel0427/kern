@@ -1,0 +1,1000 @@
+// Audit of [expr.const] (N4950 7.7), docs/audit/expr.const.md. Each case
+// is one rule of the clause; test/audit/Inputs/expr-const.cpp has the same
+// program in C++, and utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- p2-constinit-non-literal.kn
+// [expr.const]/2.2: a constexpr constructor can initialize an object whose
+// class has a destructor that is not constexpr.
+import std;
+struct S {
+    int32_t v;
+    constexpr S(int32_t x) : v(x) {}
+    ~S() {}
+};
+constinit S s{3};
+int32_t main() { std::println("{}", s.v); return 0; }
+//> 3
+
+//--- p3-const-local.kn
+// [expr.const]/3, /4: a const integral variable initialized by a constant
+// is usable in constant expressions.
+// differs: spec §10 — in Kern only constexpr variables are, as at namespace scope (§3.3).
+int32_t main() {
+    const size_t n = 5;
+    static_assert(n == 5); // expect-error: 'n'
+    return 0;
+}
+
+//--- p3-const-local-not-constant.kn
+// [expr.const]/4: not if its initializer is not a constant.
+int32_t f(int32_t a) {
+    const int32_t n = a;
+    static_assert(n == 1); // expect-error: 'n'
+    return n;
+}
+int32_t main() { return f(1) - 1; }
+
+//--- p3-plain-local.kn
+// [expr.const]/3: a variable that is neither constexpr nor const is not
+// potentially-constant.
+int32_t main() {
+    int32_t n = 5;
+    static_assert(n == 5); // expect-error: 'n'
+    return 0;
+}
+
+//--- p3-const-double-local.kn
+// [expr.const]/3: only integral and enumeration types; a const double is
+// not usable in constant expressions.
+int32_t main() {
+    const double d = 1.0;
+    static_assert(d == 1.0); // expect-error: 'd'
+    return 0;
+}
+
+//--- p4-string-literal.kn
+// [expr.const]/4.6: string literal objects.
+import std;
+constexpr std::string_view s = "abc";
+static_assert(s[1] == 'b');
+int32_t main() { std::println("{}", s); return 0; }
+//> abc
+
+//--- p4-extended-temporary.kn
+// [expr.const]/4.7: a temporary bound to a constexpr reference.
+import std;
+constexpr const int32_t& r = 5;
+static_assert(r == 5);
+int32_t main() { std::println("{}", r); return 0; }
+//> 5
+
+//--- p4-mutable-member.kn
+// [expr.const]/4.8: only non-mutable subobjects of a constant.
+struct M { mutable int32_t m; int32_t k; };
+constexpr M cm{1, 2};
+static_assert(cm.k == 2);
+static_assert(cm.m == 1); // expect-error: 'cm'
+int32_t main() { return 0; }
+
+//--- p5.1-this.kn
+// [expr.const]/5.1: reading through 'this' outside a constexpr function
+// that is being evaluated.
+struct S {
+    int32_t v = 1;
+    int32_t f() {
+        constexpr int32_t a = v; // expect-error: '*this'
+        return a;
+    }
+};
+int32_t main() { S s{}; return s.f() - 1; }
+
+//--- p5.2-static-local.kn
+// [expr.const]/5.2: passing through a static variable that is not usable
+// in constant expressions.
+constexpr int32_t f() {
+    static int32_t n = 0;
+    return n;
+}
+static_assert(f() == 0); // expect-error: 'n'
+int32_t main() { return 0; }
+
+//--- p5.2-static-constexpr-local.kn
+// [expr.const]/5.2 and its example: static variables that are usable in
+// constant expressions are allowed (C++23 P2647).
+import std;
+constexpr int32_t f() {
+    static constexpr int32_t x = 5;
+    static constexpr std::array<int32_t, 2> c = {1, 2};
+    return x + c[1];
+}
+static_assert(f() == 7);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 7
+
+//--- p5.2-static-const-local.kn
+// [expr.const]/5.2's example: a static const integral variable with a
+// constant initializer is usable in constant expressions.
+// differs: spec §10 — in Kern only constexpr variables are.
+constexpr int32_t f() {
+    static const int32_t x = 5;
+    return x;
+}
+static_assert(f() == 5); // expect-error: 'x'
+int32_t main() { return 0; }
+
+//--- p5.2-static-not-reached.kn
+// [expr.const]/5.2: only a declaration that control flow passes through.
+import std;
+constexpr int32_t f(bool b) {
+    if (b) {
+        static int32_t n = 0;
+        return ++n;
+    }
+    return 10;
+}
+static_assert(f(false) == 10);
+int32_t main() { std::println("{} {}", f(true), f(false)); return 0; }
+//> 1 10
+
+//--- p5.3-non-constexpr-call.kn
+// [expr.const]/5.3: an invocation of a function that is not constexpr.
+int32_t g() { return 1; }
+constexpr int32_t f() { return g(); }
+static_assert(f() == 1); // expect-error: 'g'
+int32_t main() { return 0; }
+
+//--- p5.3-non-constexpr-not-reached.kn
+// [expr.const]/5.3: only an invocation that is evaluated.
+import std;
+int32_t g() { return 1; }
+constexpr int32_t f(bool b) { return b ? g() : 2; }
+static_assert(f(false) == 2);
+int32_t main() { std::println("{}", f(true)); return 0; }
+//> 1
+
+//--- p5.4-undefined.kn
+// [expr.const]/5.4: an invocation of a constexpr function that is not
+// defined.
+constexpr int32_t h();
+static_assert(h() == 1); // expect-error: 'h'
+int32_t main() { return 0; }
+
+//--- p5.6-virtual-unknown.kn
+// [expr.const]/5.6, /8 and its example: a virtual call on a reference
+// whose dynamic type is constexpr-unknown.
+struct Swim {
+    constexpr int32_t phelps() { return 28; }
+    virtual constexpr int32_t lochte() { return 12; }
+    int32_t coughlin = 12;
+};
+void splash(Swim& swam) {
+    static_assert(swam.phelps() == 28);
+    static_assert(Swim{}.lochte() == 12);
+    static_assert(swam.lochte() == 12); // expect-error: 'Swim::lochte'
+}
+int32_t main() { return 0; }
+
+//--- p5.7-steps.kn
+// [expr.const]/5.7: an evaluation that exceeds the implementation's limits.
+constexpr int32_t loop() {
+    int32_t i = 0;
+    while (i >= 0) { i = i + 1; i = i - 1; }
+    return i;
+}
+static_assert(loop() == 0); // expect-error: steps
+int32_t main() { return 0; }
+
+//--- p5.7-depth.kn
+// [expr.const]/5.7: recursion past the depth limit.
+constexpr int32_t down(int32_t n) { return n == 0 ? 0 : down(n - 1); }
+static_assert(down(100000) == 0); // expect-error: depth
+int32_t main() { return 0; }
+
+//--- p5.8-signed-overflow.kn
+// [expr.const]/5.8: signed overflow is undefined in C++, so not constant.
+// differs: spec §4.2 — Kern wraps, at compile time as at run time.
+import std;
+constexpr int32_t m = 2147483647;
+constexpr int32_t x = m + 1;
+int32_t main() { std::println("{}", x); return 0; }
+//> -2147483648
+
+//--- p5.8-divide-by-zero.kn
+// [expr.const]/5.8: division by zero.
+constexpr int32_t div(int32_t a, int32_t b) { return a / b; }
+static_assert(div(1, 0) == 0); // expect-error: divides by zero
+int32_t main() { return 0; }
+
+//--- p5.8-int-min-divide.kn
+// [expr.const]/5.8: INT_MIN / -1 overflows, undefined in C++.
+// differs: spec §4.2 — Kern wraps, the result is INT_MIN.
+import std;
+constexpr int32_t div(int32_t a, int32_t b) { return a / b; }
+constexpr int32_t x = div(-2147483647 - 1, -1);
+int32_t main() { std::println("{}", x); return 0; }
+//> -2147483648
+
+//--- p5.8-shift-width.kn
+// [expr.const]/5.8: shifting by the width or more.
+constexpr int32_t shl(int32_t a, int32_t b) { return a << b; }
+static_assert(shl(1, 32) == 0); // expect-error: shift
+int32_t main() { return 0; }
+
+//--- p5.8-shift-negative-amount.kn
+// [expr.const]/5.8: shifting by a negative amount.
+constexpr int32_t shl(int32_t a, int32_t b) { return a << b; }
+static_assert(shl(1, -1) == 0); // expect-error: shift
+int32_t main() { return 0; }
+
+//--- p5.8-shift-negative-value.kn
+// [expr.shift]: since C++20 shifting a negative value left is defined.
+import std;
+constexpr int32_t shl(int32_t a, int32_t b) { return a << b; }
+static_assert(shl(-1, 1) == -2);
+static_assert(shl(1, 31) == -2147483647 - 1);
+int32_t main() { std::println("{} {}", shl(-1, 1), shl(-3, 2)); return 0; }
+//> -2 -12
+
+//--- p5.8-pointer-out-of-range.kn
+// [expr.const]/5.8, [expr.add]: a pointer before the start or past the
+// one-past-the-end position of an array.
+import std;
+constexpr int32_t f(int32_t k) {
+    std::array<int32_t, 2> a{};
+    int32_t* p = a.data() + k;
+    return 0;
+}
+static_assert(f(2) == 0);
+static_assert(f(3) == 0); // expect-error:
+int32_t main() { return 0; }
+
+//--- p5.8-null-dereference.kn
+// [expr.const]/5.8: dereferencing a null pointer.
+constexpr int32_t f(const int32_t* p) { return *p; }
+static_assert(f(nullptr) == 0); // expect-error: null
+int32_t main() { return 0; }
+
+//--- p5.8-float-divide-by-zero.kn
+// [expr.const]/5.8, [expr.mul]: floating-point division by zero is
+// undefined in C++.
+// differs: spec §4.2 — Kern follows IEEE 754 (infinity), at compile time as at run time.
+import std;
+constexpr double div(double a, double b) { return a / b; }
+constexpr double x = div(1.0, 0.0);
+int32_t main() { std::println("{} {}", x, x == div(1.0, 0.0)); return 0; }
+//> inf true
+
+//--- p5.8-float-to-int-out-of-range.kn
+// [expr.const]/5.8, [conv.fpint]: a floating value out of the range of the
+// integer type.
+// differs: spec §4.2 — Kern saturates, at compile time as at run time.
+import std;
+constexpr int32_t x = int32_t(1e10);
+int32_t main() { std::println("{}", x); return 0; }
+//> 2147483647
+
+//--- p5.9-read-constinit.kn
+// [expr.const]/5.9: reading a variable that is not usable in constant
+// expressions.
+constinit int32_t g = 1;
+static_assert(g == 1); // expect-error: 'g'
+int32_t main() { return 0; }
+
+//--- p5.9-read-within.kn
+// [expr.const]/5.9.2: an object whose lifetime began within the evaluation.
+import std;
+constexpr int32_t f() {
+    int32_t a = 3;
+    int32_t& r = a;
+    r = r + 1;
+    return a;
+}
+static_assert(f() == 4);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 4
+
+//--- p5.10-inactive-member.kn
+// [expr.const]/5.10: reading a member of a union that is not active.
+union U { int32_t a; float f; };
+constexpr float read() {
+    U u{};
+    u.a = 1;
+    return u.f;
+}
+static_assert(read() == 0.0f); // expect-error:
+int32_t main() { return 0; }
+
+//--- p5.11-indeterminate.kn
+// [expr.const]/5.11: reading an object that has no value. In Kern only
+// storage from std::allocate can be read before it has one: variables and
+// members must be initialized (spec §3.2, §5.2).
+constexpr int32_t f() {
+    int32_t* p = std::allocate<int32_t>(1);
+    int32_t r = *p;
+    std::deallocate(p, 1);
+    return r;
+}
+static_assert(f() == 0); // expect-error:
+int32_t main() { return 0; }
+
+//--- p5.12-mutable-union-copy.kn
+// [expr.const]/5.12: copying a union whose active member is mutable, when
+// the union is not created within the evaluation.
+union U { mutable int32_t m; };
+constexpr U a{1};
+constexpr U b = a; // expect-error:
+int32_t main() { return 0; }
+
+//--- p5.13-lambda-odr-use.kn
+// [expr.const]/5.13 and its example: in a lambda, a variable of the
+// enclosing function that is used without being odr-used is fine; taking
+// its address is an odr-use.
+// clang-differs: clang 23 accepts j; the standard's example and gcc 16 reject it.
+void g() {
+    constexpr int32_t n = 0;
+    auto l = [=] {
+        constexpr int32_t i = n;
+        constexpr int32_t j = *&n; // expect-error: the lambda's object
+        return i + j;
+    };
+}
+int32_t main() { return 0; }
+
+//--- p5.14-from-void-pointer.kn
+// [expr.const]/5.14: a conversion from void* to a pointer to an object.
+// differs: spec §10 — as in C++26 (P2738), allowed when the pointer points to an object of that type.
+import std;
+constexpr int32_t f() {
+    int32_t x = 1;
+    void* p = &x;
+    return *static_cast<int32_t*>(p);
+}
+static_assert(f() == 1);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 1
+
+//--- p5.14-from-void-pointer-wrong-type.kn
+// [expr.const]/5.14: and not to an object of another type (in C++26 too).
+constexpr float f() {
+    int32_t x = 1;
+    void* p = &x;
+    return *static_cast<float*>(p);
+}
+static_assert(f() == 1.0f); // expect-error:
+int32_t main() { return 0; }
+
+//--- p5.15-reinterpret-cast.kn
+// [expr.const]/5.15: reinterpret_cast.
+constexpr uint32_t f() {
+    int32_t x = 1;
+    return *reinterpret_cast<uint32_t*>(&x);
+}
+static_assert(f() == 1); // expect-error: reinterpret_cast
+int32_t main() { return 0; }
+
+//--- p5.16-modify-outside.kn
+// [expr.const]/5.16: modifying an object whose lifetime began outside the
+// evaluation.
+constinit int32_t g = 0;
+constexpr int32_t bump() { return ++g; }
+static_assert(bump() == 1); // expect-error: 'g'
+int32_t main() { return 0; }
+
+//--- p5.16-example.kn
+// [expr.const]/5's example 4.
+import std;
+constinit int32_t x = 0;
+struct A {
+    constexpr A(bool b) : m(b ? 42 : x) {}
+    int32_t m;
+};
+constexpr int32_t v = A(true).m;
+constexpr int32_t w = A(false).m; // expect-error: 'x'
+constexpr int32_t f1(int32_t k) {
+    constexpr int32_t x = k; // expect-error: 'k'
+    return x;
+}
+constexpr int32_t f2(int32_t k) {
+    int32_t x = k;
+    return x;
+}
+constexpr int32_t incr(int32_t& n) { return ++n; }
+constexpr int32_t g(int32_t k) {
+    constexpr int32_t x = incr(k); // expect-error: 'k'
+    return x;
+}
+constexpr int32_t h(int32_t k) {
+    int32_t x = incr(k);
+    return x;
+}
+constexpr int32_t y = h(1);
+static_assert(y == 2 && v == 42);
+int32_t main() { return 0; }
+
+//--- p5.17-destroy-outside.kn
+// [expr.const]/5.17: destroying an object whose lifetime began outside the
+// evaluation.
+struct D {
+    int32_t v = 1;
+    constexpr ~D() {}
+};
+constinit D gd{};
+constexpr bool f() {
+    std::destroy_at(&gd);
+    return true;
+}
+static_assert(f()); // expect-error: 'gd'
+int32_t main() { return 0; }
+
+//--- p5.18-leak.kn
+// [expr.const]/5.18, /5.20: storage allocated and not deallocated within
+// the evaluation.
+constexpr int32_t f() {
+    int32_t* p = std::allocate<int32_t>(1);
+    std::construct_at(p, 1);
+    return *p;
+}
+static_assert(f() == 1); // expect-error:
+int32_t main() { return 0; }
+
+//--- p5.18-balanced.kn
+// [expr.const]/5.18, /5.20, /6: allocation, construct_at, destroy_at and
+// deallocation within the evaluation.
+import std;
+constexpr int32_t f() {
+    int32_t* p = std::allocate<int32_t>(2);
+    std::construct_at(p, 1);
+    std::construct_at(p + 1, 2);
+    int32_t r = p[0] + p[1];
+    std::destroy_at(p);
+    std::destroy_at(p + 1);
+    std::deallocate(p, 2);
+    return r;
+}
+static_assert(f() == 3);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 3
+
+//--- p5.21-deallocate-not-allocated.kn
+// [expr.const]/5.19, /5.21: deallocating storage that was not allocated
+// within the evaluation.
+constexpr bool f() {
+    int32_t x = 1;
+    std::deallocate(&x, 1);
+    return true;
+}
+static_assert(f()); // expect-error:
+int32_t main() { return 0; }
+
+//--- p5.24-unspecified-compare.kn
+// [expr.const]/5.24: a relational comparison whose result is unspecified.
+constexpr bool f() {
+    int32_t a = 1;
+    int32_t b = 2;
+    return &a < &b;
+}
+static_assert(f()); // expect-error:
+int32_t main() { return 0; }
+
+//--- p5.24-past-end-equality.kn
+// [expr.const]/5.24: whether the end of one object is the start of
+// another is unspecified.
+struct T { int32_t a; int32_t b; };
+constexpr bool f() {
+    int32_t a = 1;
+    int32_t b = 2;
+    return &a + 1 == &b;
+}
+static_assert(!f()); // expect-error:
+int32_t main() { return 0; }
+
+//--- p5.24-specified-compare.kn
+// [expr.const]/5.24, [expr.rel]: members of one object compare in the
+// order they are declared.
+import std;
+struct T { int32_t a; int32_t b; };
+constexpr bool f() {
+    T t{1, 2};
+    return &t.a < &t.b && &t.a + 1 == &t.b;
+}
+static_assert(f());
+int32_t main() { std::println("{}", f()); return 0; }
+//> true
+
+//--- p5.26-dynamic-cast-unknown.kn
+// [expr.const]/5.26: dynamic_cast on an object whose dynamic type is
+// constexpr-unknown.
+struct B {
+    virtual constexpr int32_t k() const { return 1; }
+};
+constexpr const void* top(const B& b) { return dynamic_cast<const void*>(&b); }
+void f(const B& b) {
+    static_assert(top(b) != nullptr); // expect-error:
+}
+int32_t main() { return 0; }
+
+//--- p5.26-dynamic-cast-known.kn
+// [expr.const]/5.26: dynamic_cast on an object created within the
+// evaluation.
+import std;
+struct B {
+    int32_t x = 1;
+    virtual constexpr int32_t k() const { return 1; }
+};
+struct C {
+    int32_t y = 2;
+    virtual constexpr int32_t j() const { return 2; }
+};
+struct D : B, C {};
+constexpr bool f() {
+    D d{};
+    const C& c = d;
+    return dynamic_cast<const void*>(&c) == static_cast<const void*>(&d);
+}
+static_assert(f());
+int32_t main() { std::println("{}", f()); return 0; }
+//> true
+
+//--- p7-union-copy.kn
+// [expr.const]/7: copying a union copies its active member.
+import std;
+union U { int32_t a; float f; };
+constexpr float f() {
+    U u{};
+    u.f = 2.0f;
+    U v = u;
+    return v.f;
+}
+static_assert(f() == 2.0f);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 2
+
+//--- p8-captured-constant.kn
+// [expr.const]/8's example: a lambda that reads a const local without
+// capturing it.
+import std;
+constexpr auto olympic_mile() {
+    constexpr int32_t ledecky = 1500;
+    return [] { return ledecky; };
+}
+static_assert(olympic_mile()() == 1500);
+int32_t main() { std::println("{}", olympic_mile()()); return 0; }
+//> 1500
+
+//--- p8-unknown-reference.kn
+// [expr.const]/8's example: what can be done with a reference whose object
+// is constexpr-unknown.
+struct Swim {
+    constexpr int32_t phelps() { return 28; }
+    int32_t coughlin = 12;
+};
+constexpr int32_t how_many(Swim& swam) {
+    Swim* p = &swam;
+    return (p + 1 - 1)->phelps();
+}
+void splash(Swim& swam) {
+    static_assert(swam.phelps() == 28);
+    static_assert((&swam)->phelps() == 28);
+    Swim* pswam = &swam;
+    static_assert(pswam->phelps() == 28); // expect-error: 'pswam'
+    static_assert(how_many(swam) == 28);
+    static_assert(swam.coughlin == 12); // expect-error: 'swam'
+}
+int32_t main() { return 0; }
+
+//--- p9-destructor-not-constexpr.kn
+// [expr.const]/9: a constexpr variable needs constant destruction.
+struct N {
+    int32_t v;
+    constexpr N(int32_t x) : v(x) {}
+    ~N() {}
+};
+constexpr N n{1}; // expect-error:
+int32_t main() { return 0; }
+
+//--- p9-destructor-modifies.kn
+// [expr.const]/9: destroying it must itself be a constant expression.
+constinit int32_t count = 0;
+struct N {
+    int32_t v;
+    constexpr N(int32_t x) : v(x) {}
+    constexpr ~N() { ++count; }
+};
+constexpr N n{1}; // expect-error:
+int32_t main() { return 0; }
+
+//--- p9-destructor-constexpr.kn
+// [expr.const]/9: a constexpr destructor that only touches the object.
+import std;
+struct N {
+    int32_t v;
+    constexpr N(int32_t x) : v(x) {}
+    constexpr ~N() { v = 0; }
+};
+constexpr N n{1};
+int32_t main() { std::println("{}", n.v); return 0; }
+//> 1
+
+//--- p12-class-to-enumerator.kn
+// [expr.const]/12.1: a user-defined conversion in a converted constant
+// expression (an enumerator of an enum with a fixed underlying type).
+import std;
+struct A {
+    int32_t v;
+    implicit constexpr operator int32_t() const { return v; }
+};
+enum class E : int32_t { X = A{3} };
+template <int32_t N> struct T { static constexpr int32_t value = N; };
+static_assert(T<A{4}>::value == 4);
+int32_t main() { std::println("{}", int32_t(E::X)); return 0; }
+//> 3
+
+//--- p12-narrowing-template-argument.kn
+// [expr.const]/12.7: no narrowing conversion in a converted constant
+// expression.
+template <uint8_t N> struct T {};
+T<300> t; // expect-error:
+int32_t main() { return 0; }
+
+//--- p12-fitting-template-argument.kn
+// [expr.const]/12.7, [dcl.init.list]: converting a constant whose value
+// fits is not narrowing.
+// differs: spec §4.2 — Kern converts implicitly only between types that keep every value.
+template <uint8_t N> struct T { static constexpr uint8_t value = N; };
+constexpr int32_t five = 5;
+int32_t main() { return T<five>::value; } // expect-error:
+
+//--- p12-float-template-argument.kn
+// [expr.const]/12: a floating-integral conversion is not allowed.
+template <int32_t N> struct T {};
+T<1.0> t; // expect-error:
+int32_t main() { return 0; }
+
+//--- p12-case-narrowing.kn
+// [expr.const]/12.7: a case value that does not fit.
+// differs: spec §4.2 — C++ promotes the condition to int first, so 300 fits; Kern has no promotions.
+int32_t f(uint8_t c) {
+    switch (c) {
+    case 300: return 1; // expect-error:
+    default: return 0;
+    }
+}
+int32_t main() { return f(1); }
+
+//--- p13-pointer-to-local.kn
+// [expr.const]/13.3: a constant cannot point to an automatic variable.
+int32_t main() {
+    int32_t x = 1;
+    constexpr int32_t* p = &x; // expect-error:
+    return 0;
+}
+
+//--- p13-pointer-to-static-local.kn
+// [expr.const]/13.3: it can point to a static one.
+import std;
+int32_t main() {
+    static constinit int32_t x = 1;
+    constexpr int32_t* p = &x;
+    *p = 4;
+    std::println("{}", x);
+    return 0;
+}
+//> 4
+
+//--- p13-past-end.kn
+// [expr.const]/13.3: or past the end of one.
+import std;
+constexpr std::array<int32_t, 2> a = {1, 2};
+constexpr const int32_t* e = a.data() + 2;
+int32_t main() { std::println("{}", e - a.data()); return 0; }
+//> 2
+
+//--- p13-immediate-function-pointer.kn
+// [expr.const]/13's example 7: a pointer to an immediate function is not
+// a permitted result.
+using Fn = int32_t (*)();
+consteval int32_t f() { return 42; }
+consteval Fn g() { return f; }
+consteval int32_t h(Fn p = g()) { return p(); }
+constexpr int32_t r = h();
+constexpr Fn e = g(); // expect-error:
+int32_t main() { return r - 42; }
+
+//--- p13-reference-to-temporary-in-function.kn
+// [expr.const]/13: a temporary bound to a local constexpr reference does
+// not have static storage duration.
+int32_t main() {
+    constexpr const int32_t& r = 5; // expect-error:
+    return 0;
+}
+
+//--- p13-heap-pointer.kn
+// [expr.const]/13.3: a constant cannot point to allocated storage.
+constexpr int32_t* make() {
+    int32_t* p = std::allocate<int32_t>(1);
+    std::construct_at(p, 1);
+    return p;
+}
+constexpr int32_t* p = make(); // expect-error:
+int32_t main() { return 0; }
+
+//--- p14-floating-point.kn
+// [expr.const]/14: compile time and run time give the same floating-point
+// results.
+import std;
+constexpr double c = 1.0 + 0.2 - 0.1 - 0.1;
+double run(double one) { return one + 0.2 - 0.1 - 0.1; }
+int32_t main() { std::println("{} {}", c == run(1.0), int32_t(c)); return 0; }
+//> true 0
+
+//--- p18-immediate-escalation.kn
+// [expr.const]/18's example 9 (P2564). Kern cannot take the address of a
+// function template yet (spec §8.6), so the calls of id are in lambdas,
+// whose call operators escalate the same way (/17.1).
+import std;
+consteval int32_t id(int32_t i) { return i; }
+constexpr char id(char c) { return c; }
+template <class T> constexpr int32_t f(T t) { return int32_t(t) + id(t); }
+using CharFn = int32_t (*)(char);
+using IntFn = int32_t (*)(int32_t);
+constinit CharFn a = [](char c) { return int32_t(c) + int32_t(id(c)); };
+static_assert(f(3) == 6);
+template <class T> constexpr int32_t g(T t) { return t + id(42); }
+template <class T, class F> constexpr bool is_not(T t, F f) { return !f(t); }
+consteval bool is_even(int32_t i) { return i % 2 == 0; }
+static_assert(is_not(5, is_even));
+struct A {
+    int32_t x;
+    int32_t y = id(x);
+};
+template <class T> constexpr int32_t k(int32_t) { return A{42}.y; }
+int32_t main() { std::println("{} {}", g(1), k<int32_t>(0)); return 0; }
+//> 43 42
+
+//--- p18-immediate-address.kn
+// [expr.const]/18's example 9: f<int> is an immediate function, so its
+// address cannot be taken. Here the call operator of a lambda (/17.1).
+consteval int32_t id(int32_t i) { return i; }
+using IntFn = int32_t (*)(int32_t);
+constinit IntFn b = [](int32_t t) { return t + id(t); }; // expect-error:
+int32_t main() { return 0; }
+
+//--- p18-default-argument-escalation.kn
+// [expr.const]/18's example 9: an immediate invocation in a default
+// argument makes the caller immediate.
+consteval int32_t id(int32_t i) { return i; }
+constinit int32_t x = 0;
+template <class T> constexpr T h(T t = id(x)) { return t; }
+template <class T> constexpr T hh() { return h<T>(); }
+int32_t main() {
+    int32_t i = hh<int32_t>(); // expect-error:
+    return i;
+}
+
+//--- p19-manifestly-constant-evaluated.kn
+// [expr.const]/19: which initializers are manifestly constant-evaluated;
+// is_constant_evaluated() is true there.
+import std;
+constexpr bool ice() {
+    if consteval { return true; } else { return false; }
+}
+template <bool B> struct X { static constexpr bool value = B; };
+constexpr int32_t f() {
+    int32_t m = ice() ? 13 : 17;
+    return m;
+}
+constexpr bool c = ice();
+constinit bool ci = ice();
+int32_t main() {
+    bool r = ice();
+    int32_t p = f();
+    if constexpr (ice()) { std::println("if constexpr: true"); }
+    std::println("{} {} {} {}", X<ice()>::value, c, ci, r);
+    std::println("{} {}", p, f() + 0);
+    return 0;
+}
+//> if constexpr: true
+//> true true true false
+//> 17 17
+
+//--- p19-const-local.kn
+// [expr.const]/19.5: the initializer of a variable usable in constant
+// expressions is manifestly constant-evaluated, also when the function
+// runs in the program.
+// differs: spec §10 — a const variable is not usable in constant expressions in Kern.
+import std;
+constexpr bool ice() {
+    if consteval { return true; } else { return false; }
+}
+constexpr int32_t f() {
+    const int32_t n = ice() ? 13 : 17;
+    return n;
+}
+int32_t main() { std::println("{}", f()); return 0; }
+//> 17
+
+//--- p19-constant-function-call.kn
+// [expr.const]/19: a constexpr variable's initializer is evaluated at
+// compile time, so f() there takes the compile-time branch.
+import std;
+constexpr bool ice() {
+    if consteval { return true; } else { return false; }
+}
+constexpr int32_t f() {
+    int32_t m = ice() ? 13 : 17;
+    return m;
+}
+int32_t main() {
+    constexpr int32_t a = f();
+    int32_t b = f();
+    std::println("{} {}", a, b);
+    return 0;
+}
+//> 13 17
+
+//--- p19-constraint.kn
+// [expr.const]/19.4: an atomic constraint is manifestly constant-evaluated.
+import std;
+constexpr bool ice() {
+    if consteval { return true; } else { return false; }
+}
+template <class T> concept C = ice();
+static_assert(C<int32_t>);
+int32_t main() { std::println("{}", C<int32_t>); return 0; }
+//> true
+
+//--- p20-needed.kn
+// [expr.const]/20: a constexpr function template named in a constant
+// expression is instantiated there.
+import std;
+template <class T> constexpr size_t sz() { return sizeof(T); }
+static_assert(sizeof(std::array<int32_t, sz<int64_t>()>) == 32);
+int32_t main() { std::println("{}", sizeof(std::array<int32_t, sz<int16_t>()>)); return 0; }
+//> 8
+
+//--- p4-mutable-member-local.kn
+// [expr.const]/5.9.2, /5.16: a constexpr variable of the function being
+// evaluated begins its lifetime within the evaluation, so its mutable
+// member can be read and written.
+import std;
+struct M { mutable int32_t m; int32_t k; };
+constexpr int32_t f() {
+    constexpr M cm{1, 2};
+    cm.m = 5;
+    return cm.m;
+}
+static_assert(f() == 5);
+int32_t main() { std::println("{}", f()); return 0; }
+//> 5
+
+//--- p4-mutable-member-copy.kn
+// [expr.const]/4.8: copying a constant reads its mutable member too.
+struct M { mutable int32_t m; int32_t k; };
+constexpr M g{1, 2};
+constexpr M h = g; // expect-error: mutable member 'm'
+int32_t main() { return 0; }
+
+//--- p5.13-lambda-address.kn
+// [expr.const]/5.13, [expr.prim.lambda.capture]: '&n' odr-uses n, so a
+// default capture captures it, and the address is the capture's; the
+// other uses are of the constant.
+import std;
+int32_t main() {
+    constexpr int32_t n = 3;
+    auto copy = [=] { constexpr int32_t i = n; return &n != nullptr ? *&n + i : 0; };
+    auto ref = [&] { return &n; };
+    auto nested = [&] { return [&] { return *&n; }(); };
+    std::println("{} {} {}", copy(), ref() == &n, nested());
+    return 0;
+}
+//> 6 true 3
+
+//--- p5.13-lambda-address-not-captured.kn
+// [expr.prim.lambda.capture]: without a capture, '&n' is an error.
+int32_t main() {
+    constexpr int32_t n = 3;
+    auto l = [] { return *&n; }; // expect-error: does not capture it
+    return l();
+}
+
+//--- p5.24-same-address.kn
+// [expr.eq]: pointers into one object are equal when they represent the
+// same address: one past a member and the next member, an object and its
+// first member, rows of a nested array; not across padding.
+import std;
+struct T { int32_t a; int32_t b; };
+struct P { char c; int32_t i; };
+struct B1 { int32_t x; };
+struct D : B1 { int32_t y; };
+constexpr bool f() {
+    T t{1, 2};
+    P p{'a', 2};
+    D d{};
+    std::array<std::array<int32_t, 2>, 2> a{};
+    return &t.a + 1 == &t.b && static_cast<void*>(&t) == static_cast<void*>(&t.a) &&
+           static_cast<void*>(&p.c + 1) != static_cast<void*>(&p.i) &&
+           static_cast<void*>(static_cast<B1*>(&d)) == static_cast<void*>(&d) &&
+           a[0].data() + 2 == a[1].data();
+}
+static_assert(f());
+int32_t main() { std::println("{}", f()); return 0; }
+//> true
+
+//--- p13-own-address.kn
+// [expr.const]/13.3: a constant can hold its own address, also as 'this'
+// of its constructor.
+import std;
+struct P {
+    const P* self;
+    constexpr P() : self(this) {}
+};
+constexpr P p{};
+static_assert(p.self == &p);
+int32_t main() { std::println("{}", p.self == &p); return 0; }
+//> true
+
+//--- p15-aggregate-immediate.kn
+// [expr.const]/15: an aggregate initialization that evaluates a default
+// member initializer with an immediate-escalating expression is itself an
+// immediate invocation, so A{42} is a constant.
+// clang-differs: clang 23 and gcc 16 compute id(x) on its own and reject A{42}.
+import std;
+consteval int32_t id(int32_t i) { return i; }
+struct A {
+    int32_t x;
+    int32_t y = id(x);
+};
+int32_t main() { std::println("{}", A{42}.y); return 0; }
+//> 42
+
+//--- p15-aggregate-immediate-not-constant.kn
+// [expr.const]/15: A{n} with a parameter n is an immediate invocation that
+// is not a constant expression.
+consteval int32_t id(int32_t i) { return i; }
+struct A {
+    int32_t x;
+    int32_t y = id(x);
+};
+int32_t f(int32_t n) { return A{n}.y; } // expect-error: reads 'n', a parameter
+int32_t main() { return f(1); }
+
+//--- p17.2-defaulted-constructor.kn
+// [expr.const]/17.2: a defaulted constructor, written or not, is
+// immediate-escalating: the default member value id(x) makes it an
+// immediate function, so "S s;" is a constant.
+import std;
+consteval int32_t id(int32_t i) { return i; }
+struct S { int32_t x = 1; int32_t y = id(x); S() = default; };
+struct U { S s; int32_t z = id(s.y) + 1; U() = default; };
+int32_t main() {
+    S s;
+    U u;
+    std::println("{} {}", s.y, u.z);
+    return 0;
+}
+//> 1 2
+
+//--- p5.5-instantiated-not-suitable.kn
+// [expr.const]/5.5: an instantiation of a constexpr function template
+// that calls a function that is not constexpr is still a constexpr
+// function, but calling it in a constant expression is an error.
+int32_t plain(int32_t x) { return x; }
+template <typename T> constexpr T twice(T x) { return plain(x) * 2; }
+int32_t main() {
+    constexpr int32_t v = twice(3); // expect-error: 'plain'
+    return twice(4) - 8;
+}
+
+//--- p17.3-template-escalates.kn
+// [expr.const]/17.3, /18: an instantiation of a constexpr function
+// template that calls a consteval function with its parameter becomes an
+// immediate function, so it can only be called in a constant expression.
+import std;
+consteval int32_t id(int32_t i) { return i; }
+template <typename T> constexpr T f(T t) { return t + id(t); }
+int32_t main(int32_t argc, char**) {
+    constexpr int32_t a = f(4);
+    std::println("{}", a);
+    return f(argc); // expect-error: 'f'
+}

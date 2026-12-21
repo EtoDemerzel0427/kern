@@ -987,6 +987,7 @@ Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
                                 Referent->getRecordDecl(), E->getLoc()))
         return nullptr;
     }
+    noteNotRead(E);
     return E;
   case ImplicitConversion::BindTemporary:
     // The value is put in a temporary object and the reference refers to
@@ -1488,6 +1489,12 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
     return {};
   }
   Decl *D = lookup(E->getName());
+  // "&n" in a lambda that captures the constexpr variable n: the member of
+  // the closure. Its other uses are the constant (checkLambda).
+  if (llvm::isa_and_present<ConstantDecl>(D) && E->isAddressOperand())
+    if (const RecordDecl *Class = currentClass(); Class && Class->getClosure())
+      if (const FieldDecl *F = Class->findField(E->getName()))
+        D = const_cast<FieldDecl *>(F);
   if (D && !isMemberNameUnambiguous(D, E->getName(), E->getLoc()))
     return {};
   if (!D) {
@@ -1552,6 +1559,7 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
     Ty = implicitMemberType(F, E->getLoc(), E->getRange());
     if (!Ty)
       return {};
+    noteMemberUse(E, F);
   } else if (const auto *T = dyn_cast<TemplateDecl>(D);
              T && isa<FunctionDecl>(T->getPattern())) {
     error(E->getLoc(),
@@ -1673,8 +1681,9 @@ QualType Sema::checkFunctionName(Expr *E, llvm::StringRef Name,
 QualType Sema::checkThis(ThisExpr *E) {
   // Inside a lambda, the object of the member function it is in.
   const RecordDecl *R = implicitObjectClass();
-  if (!R || !CurFunction) {
-    error(E->getLoc(), "'this' can only be used inside a member function");
+  if (!R || (!CurFunction && !DefaultInitClass)) {
+    error(E->getLoc(), "'this' can only be used inside a member function "
+                       "or a default member initializer");
     return {};
   }
   if (inStaticMember()) {
@@ -1800,6 +1809,7 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
             Operand->getRange());
       return {};
     }
+    noteNotRead(Operand);
     // The pointee keeps the object's constness: &c is "const T*".
     QualType Result = Ctx.getPointerType(Full);
     setType(E, Result);
@@ -3313,6 +3323,8 @@ QualType Sema::checkMember(MemberExpr *E) {
   setTarget(E, F);
   if (!F->getType())
     return {};
+  if (E->isArrow() && isa<ThisExpr>(ignoreParens(E->getBase())))
+    noteMemberUse(E, F);
 
   // A reference member names the object it is bound to, which has nothing
   // to do with this one being const or a temporary ([expr.ref]/6).
@@ -3340,6 +3352,10 @@ QualType Sema::checkInitList(InitListExpr *E) {
       checkExpr(Arg);
     return {};
   }
+  // An aggregate initialization: where the immediate invocations of the
+  // default member values it uses start among PendingImmediates.
+  const RecordDecl *Aggregate = nullptr;
+  size_t DefaultsBefore = 0;
   // A list that Sema built for "T x{...}" already carries its type.
   QualType Ty = E->getTypeRepr()
                     ? resolveOrDeduceType(E->getTypeRepr(), argsOf(E))
@@ -3572,6 +3588,8 @@ QualType Sema::checkInitList(InitListExpr *E) {
       if (!Converted)
         Valid = false;
     }
+    Aggregate = R;
+    DefaultsBefore = PendingImmediates.size();
     // The default values of the members left out, computed for this
     // initialization. A union given a value holds its first member.
     if (Valid && !Elements && !(R->isUnion() && !Args.empty())) {
@@ -3659,6 +3677,10 @@ QualType Sema::checkInitList(InitListExpr *E) {
   if (!Valid)
     return {};
   setType(E, Ty);
+  // What those cannot compute on their own makes the whole initialization
+  // an immediate invocation ([expr.const]/15).
+  if (Aggregate)
+    computeWholeObject(Aggregate, E, DefaultsBefore, closingBraceOf(E));
   return Ty;
 }
 
@@ -4674,4 +4696,76 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
   setTarget(E, Best);
   markUsed(Best);
   return true;
+}
+
+//===--- Members used before they are made --------------------------------===//
+
+Sema::EarlyUseScope::EarlyUseScope(Sema &S, const RecordDecl *R,
+                                   const FieldDecl *Made)
+    : S(S), Made(Made), OuterClass(S.MakingClass), OuterFirst(S.FirstUnmade),
+      OuterUses(std::move(S.EarlyUses)), OuterNotReads(std::move(S.NotReads)) {
+  S.EarlyUses.clear();
+  S.NotReads.clear();
+  S.MakingClass = R;
+  // A union has none of its members before it is given one; a base and
+  // the constructor a delegating one hands the object to come before
+  // every member.
+  S.FirstUnmade = Made && !R->isUnion() && Made->getParent() == R &&
+                          !Made->isBase()
+                      ? Made->getIndex()
+                      : 0;
+}
+
+Sema::EarlyUseScope::~EarlyUseScope() {
+  llvm::SmallPtrSet<const FieldDecl *, 2> Reported;
+  for (auto [E, F] : S.EarlyUses) {
+    if (S.NotReads.count(E) || !Reported.insert(F).second)
+      continue;
+    std::string Name = "'" + F->getName().str() + "'";
+    std::string Why;
+    if (F == Made)
+      Why = Name + " is read in its own initializer, before it has a value";
+    else if (!Made)
+      Why = Name + " is read before it has a value: the constructor the "
+                   "object is handed to has not made it yet";
+    else if (Made->isBase())
+      Why = Name + " is read before it has a value: the " +
+            S.describeField(Made) + " is made first, before every member";
+    else if (S.MakingClass->isUnion())
+      Why = Name + " is read, but the union does not hold it: it is being "
+                   "given '" + Made->getName().str() + "'";
+    else
+      Why = Name + " is read before it has a value: members are made in the "
+                   "order they are declared, and " + Name + " comes after '" +
+            Made->getName().str() + "'";
+    S.error(E->getLoc(), Why, E->getRange());
+    if (F != Made)
+      S.note(F->getLoc(), Name + " is declared here");
+  }
+  S.MakingClass = OuterClass;
+  S.FirstUnmade = OuterFirst;
+  S.EarlyUses = std::move(OuterUses);
+  S.NotReads = std::move(OuterNotReads);
+}
+
+void Sema::noteMemberUse(const Expr *E, const FieldDecl *F) {
+  if (!MakingClass || Unevaluated || F->getParent() != MakingClass ||
+      F->getIndex() < FirstUnmade)
+    return;
+  EarlyUses.push_back({E, F});
+}
+
+void Sema::noteNotRead(const Expr *E) {
+  if (!MakingClass || EarlyUses.empty())
+    return;
+  // "&m.part" takes the address of a part of m, which reads nothing.
+  E = ignoreParens(const_cast<Expr *>(E));
+  while (const auto *M = dyn_cast<MemberExpr>(E)) {
+    if (M->isArrow() && isa<ThisExpr>(ignoreParens(M->getBase())))
+      break; // "this->m" itself
+    if (M->isArrow())
+      return;
+    E = ignoreParens(M->getBase());
+  }
+  NotReads.insert(E);
 }

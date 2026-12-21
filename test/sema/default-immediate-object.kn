@@ -1,0 +1,34 @@
+// Immediate invocations in default member initializers that use the
+// object (spec §10): computed on their own they have no object, so the
+// whole object is computed while compiling when C++ says so: an aggregate
+// initialization ([expr.const]/15) and a defaulted constructor, written or
+// not ([expr.const]/17.2). A constructor the user writes does not become
+// immediate, as in C++, and says why the call cannot be computed.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+consteval int32_t id(int32_t i) { return i; }
+
+struct A { int32_t x; int32_t y = id(x); };
+struct S { int32_t x = 1; int32_t y = id(x); S() = default; };
+struct T { int32_t x = 2; int32_t y = id(x); };
+constexpr A ca{4};
+static_assert(ca.y == 4 && A{5}.y == 5);
+
+int32_t fine() { A a{6}; S s; T t; return a.y + s.y + t.y; }
+
+int32_t param(int32_t n) { return A{n}.y; }
+// CHECK-DAG: :[[@LINE-1]]:35: error: the value of this initialization has to be a constant, and computing it reads 'n', a parameter, which only exists when the function is called
+// CHECK-DAG: :[[@LINE-2]]:38: note: this initialization is an immediate invocation, computed while compiling as a whole: a default member value it uses needs consteval 'id' with the object ([expr.const]/15)
+
+struct User {
+    int32_t x;
+    int32_t y = id(this->x);
+    // CHECK-DAG: :[[@LINE-1]]:20: error: the value of this call of consteval 'id' has to be a constant, and it uses 'this', and there is no object here
+    int32_t z = id(get());
+    // CHECK-DAG: :[[@LINE-1]]:20: error: the value of this call of consteval 'id' has to be a constant, and it calls 'get', a member function, and there is no object here
+    int32_t w = id(x);
+    // CHECK-DAG: :[[@LINE-1]]:20: error: the value of this call of consteval 'id' has to be a constant, and 'x' is a member of an object, and there is no object here
+    constexpr int32_t get() const { return x; }
+    User(int32_t v) : x(v) {}
+};
+
+int32_t main() { return fine(); }

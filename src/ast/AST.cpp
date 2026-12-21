@@ -1026,3 +1026,13 @@ void kern::BodyInfo::forEachExtendedByMember(
     }
   }
 }
+
+bool kern::hasMutableMember(QualType T) {
+  T = getBaseElementType(T);
+  if (!T || !T->isRecord())
+    return false;
+  for (const FieldDecl *F : T->getRecordDecl()->getFields())
+    if (F->isMutable() || (F->getType() && hasMutableMember(F->getType())))
+      return true;
+  return false;
+}

@@ -71,6 +71,10 @@ bool Sema::canEscalate(const FunctionDecl *F) {
     return false;
   if (F->isInClosure())
     return true;
+  // A defaulted special member function ([expr.const]/17.2), unless its
+  // class has virtual bases, which leave it no constexpr constructors.
+  if (F->isDefaulted())
+    return !F->getParent() || !F->getParent()->hasVirtualBases();
   return F->isInstantiated() &&
          (F->isConstexpr() || F->getCanonical()->isConstexpr());
 }
@@ -130,7 +134,7 @@ const ConstValue *Sema::runImmediate(const Expr *E, QualType T,
   // Its value is a temporary of the program, destroyed when the program
   // runs, not while compiling (hence "Constinit").
   return runConstant(E, T, What, /*Quiet=*/false, /*Constinit=*/true,
-                     /*Cache=*/false);
+                     /*Cache=*/false, /*Immediate=*/true);
 }
 
 void Sema::coverImmediates(llvm::SMRange Range) {
@@ -142,11 +146,7 @@ void Sema::coverImmediates(llvm::SMRange Range) {
   });
 }
 
-namespace {
-
-/// Whether V is, or holds, the address of an immediate function, which
-/// has none in the program.
-const FunctionDecl *findImmediateAddress(const ConstValue *V) {
+const FunctionDecl *Sema::findImmediateAddress(const ConstValue *V) {
   if (!V)
     return nullptr;
   if (V->TheKind == ConstValue::Function && V->Fn &&
@@ -157,8 +157,6 @@ const FunctionDecl *findImmediateAddress(const ConstValue *V) {
       return F;
   return nullptr;
 }
-
-} // namespace
 
 void Sema::checkImmediateCall(const Expr *E, const FunctionDecl *F,
                               QualType T) {
@@ -288,8 +286,10 @@ void Sema::computeImmediateBuiltin(const Expr *E, QualType T,
 void Sema::checkImmediateDefault(const RecordDecl *R, llvm::SMLoc Loc) {
   // A constructor the compiler writes makes each member its own way; an
   // immediate one among those is asked about for that member.
+  // A defaulted one is immediate when what it does for the members is
+  // ([expr.const]/17.2), and then makes the whole object.
   const FunctionDecl *Ctor = R->getDefaultConstructor();
-  if (!Ctor || Ctor->isDefaulted())
+  if (!Ctor || (Ctor->isDefaulted() && !isImmediateFunction(Ctor)))
     return;
   UseComputation U;
   U.TheKind = UseComputation::DefaultObject;
@@ -330,6 +330,88 @@ void Sema::computeImmediateDefault(const RecordDecl *R,
                        {}});
   for (const auto &[Loc, Text] : Run.Notes)
     P.Diags.push_back({HeldDiag::Note, Loc, Text, {}});
+  PendingImmediates.push_back(std::move(P));
+}
+
+void Sema::computeWholeObject(const RecordDecl *R, const InitListExpr *E,
+                               size_t Before, llvm::SMLoc Loc) {
+  if (PendingImmediates.size() <= Before || inImmediateContext() ||
+      !RunConstant)
+    return;
+  // Only what needs the object: the rest cannot be computed with it
+  // either, and is said best where it is.
+  bool NeedsObject = false;
+  for (size_t I = Before; I != PendingImmediates.size(); ++I)
+    for (const HeldDiag &D : PendingImmediates[I].Diags)
+      NeedsObject |= D.NoObject;
+  if (!NeedsObject)
+    return;
+  // Made without an expression, the object can only be computed in a
+  // program that can run; in one with errors, what the members would say
+  // is beside the point, as the whole is what C++ computes.
+  if (!E && !isWhole()) {
+    PendingImmediates.resize(Before);
+    return;
+  }
+  const FunctionDecl *Callee = PendingImmediates[Before].Callee;
+  std::string Why =
+      E ? "this initialization is an immediate invocation, computed while "
+          "compiling as a whole: a default member value it uses needs " +
+              (Callee ? describeImmediate(Callee) : std::string("an immediate "
+                                                                "function")) +
+              " with the object ([expr.const]/15)"
+        : "the constructor the compiler writes for '" + R->getName().str() +
+              "' is an immediate function, so the object is computed while "
+              "compiling as a whole: a default member value needs " +
+              (Callee ? describeImmediate(Callee) : std::string("an immediate "
+                                                                "function")) +
+              " with the object ([expr.const]/17.2)";
+  std::vector<HeldDiag> Diags;
+  const ConstValue *V = nullptr;
+  if (E) {
+    V = runImmediate(E, R->getType(), "the value of this initialization",
+                     Diags);
+  } else if (!Body->defaultValueOf(R)) {
+    ConstantRun Run =
+        RunConstant(nullptr, R->getType(), *Body, CurFunction, false);
+    V = Run.Value;
+    if (!V && (Run.NotConstant || !Run.Message.empty())) {
+      Diags.push_back({HeldDiag::Error, Loc,
+                       "an object of '" + R->getName().str() +
+                           "' made without a value has to be a constant, "
+                           "and computing it " +
+                           (Run.NotConstant ? std::string("needs what is only "
+                                                          "known when the "
+                                                          "program runs")
+                                            : Run.Message),
+                       {}});
+      if (Run.Loc.isValid() && Run.Loc != Loc)
+        Diags.push_back(
+            {HeldDiag::Note, Run.Loc, "the computation stops here", {}});
+      for (const auto &[At, Text] : Run.Notes)
+        Diags.push_back({HeldDiag::Note, At, Text, {}});
+    }
+  } else {
+    V = Body->defaultValueOf(R);
+  }
+  if (V && findImmediateAddress(V))
+    V = nullptr; // reported in their place below, by what made it
+  if (V) {
+    PendingImmediates.resize(Before);
+    if (E)
+      Body->setImmediate(E, V);
+    else
+      Body->setDefaultValue(R, V);
+    return;
+  }
+  // Errors elsewhere: what is pending says enough.
+  if (Diags.empty())
+    return;
+  Diags.push_back({HeldDiag::Note, Loc, Why, {}});
+  PendingImmediates.resize(Before);
+  PendingImmediate P{Loc, E ? E->getRange() : llvm::SMRange(Loc, Loc), Callee,
+                     std::move(Diags)};
+  P.AtUse = true;
   PendingImmediates.push_back(std::move(P));
 }
 

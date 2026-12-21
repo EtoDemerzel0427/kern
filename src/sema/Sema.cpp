@@ -1511,6 +1511,7 @@ void Sema::checkDefaultMemberInits(RecordDecl *R) {
   PieceSwitch Own(*this);
   llvm::SaveAndRestore<UseSet *> Uses(CurUses, Deps ? &Deps->of(R) : CurUses);
   llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
+  DefaultInitClass = R;
   Body = Ctx.createBodyInfo(R->getFirstExpr(), R->getNumExprs());
   FunctionScopeBase = Scopes.size();
   R->setBodyInfo(Body);
@@ -1527,6 +1528,7 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
     // Its immediate invocations are computed where it is used (CWG2631),
     // by each constructor and aggregate initialization that uses it.
     DeferScope Defer(*this, F);
+    EarlyUseScope Early(*this, R, F);
     bool Checked = !checkExpr(Init, F->getType()).isNull();
     if (Defer.found())
       F->setComputedPerUse();
@@ -2245,6 +2247,7 @@ const FieldDecl *Sema::findVirtualBaseField(const RecordDecl *R,
 
 void Sema::checkMemberInits(FunctionDecl *Ctor) {
   if (Ctor->isDelegating()) {
+    EarlyUseScope Early(*this, Ctor->getParent(), nullptr);
     checkDelegation(Ctor);
     return;
   }
@@ -2320,6 +2323,9 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     }
 
     unsigned Written = &MI - Ctor->getMemberInits().begin();
+    std::optional<EarlyUseScope> Early;
+    if (Valid && Field)
+      Early.emplace(*this, R, Field);
     if (!Valid || !Field->getType()) {
       for (Expr *Arg : Args)
         checkExpr(Arg);
@@ -4591,9 +4597,12 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
   if (const auto *Ref = llvm::dyn_cast_or_null<DeclRefExpr>(E)) {
     const auto *Other = llvm::dyn_cast_or_null<VarDecl>(Body->declOf(Ref));
     // Not a constinit variable: what it holds can have changed. Nor a
-    // reference, whose value is an address.
+    // reference, whose value is an address. Nor a value with a mutable
+    // member, which is not a part of the constant: copying it is an error
+    // the computation reports.
     return Other && Other->isGlobal() && Other->isConstexpr() &&
-                   Other->getType() && !Other->getType()->isReference()
+                   Other->getType() && !Other->getType()->isReference() &&
+                   !hasMutableMember(Other->getType())
                ? Other->getValue()
                : nullptr;
   }
@@ -4746,6 +4755,8 @@ void Sema::workOutGlobal(VarDecl *V) {
           }
         }
         // What is not folded here is run (spec §10).
+        llvm::SaveAndRestore<std::pair<const VarDecl *, const Expr *>> Of(
+            ValueOf, {V, Init});
         if (!Value && Init && !Ty->isReference())
           Value = runConstant(Init, Ty,
                               "the " +

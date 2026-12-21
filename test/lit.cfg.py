@@ -1,6 +1,7 @@
 # lit configuration for Kern. Each test is a .kn file whose // RUN: and
 # // CHECK: lines live in comments.
 import os
+import sys
 import platform
 
 import lit.formats
@@ -34,6 +35,23 @@ config.substitutions.append(
 
 config.substitutions.append(
     ("%plain_kernc", os.path.join(config.kern_tools_dir, "kernc") + " --no-cache")
+)
+
+# The audit files against the C++ standard (docs/audit-plan.md): each
+# holds many small programs, run by utils/audit.py with the same kernc
+# command as %kernc. The comparison with a C++ compiler is not part of
+# the suite: utils/audit.py --cxx runs it by hand.
+config.substitutions.append(
+    (
+        "%audit",
+        '"%s" "%s" --kernc "%s --no-cache %s"'
+        % (
+            sys.executable,
+            os.path.join(config.kern_src_root, "utils", "audit.py"),
+            os.path.join(config.kern_tools_dir, "kernc"),
+            lit_config.params.get("kernc_flags", ""),
+        ),
+    )
 )
 
 # FileCheck, not and friends come from LLVM's bin directory.

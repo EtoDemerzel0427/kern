@@ -1,0 +1,57 @@
+// Default member initializers that use the object being created (spec
+// §5.2): a member named on its own, a member function and 'this' are of
+// that object, in a constructor, in the constructor the compiler writes,
+// in an aggregate initialization and in a constant.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+import std;
+
+struct Rect {
+    int32_t w = 2;
+    int32_t h = 3;
+    int32_t area = w * h;
+    int32_t twice = double_area();
+    const Rect* self = this;
+    constexpr int32_t double_area() const { return area * 2; }
+};
+
+struct Sized {
+    int32_t n;
+    std::vector<int32_t> v = std::vector<int32_t>(size_t(n), 7);
+    Sized(int32_t k) : n(k) {}
+};
+
+struct Base { int32_t b = 10; };
+struct Derived : Base { int32_t d = b + 1; };
+
+union U { int32_t a; int32_t b = 4; };
+
+struct Holder {
+    const Holder* self;
+    constexpr Holder() : self(this) {}
+};
+
+constexpr Rect cr{};
+static_assert(cr.area == 6 && cr.twice == 12 && cr.self == &cr);
+constexpr Holder ch{};
+static_assert(ch.self == &ch);
+constexpr int32_t aggregate() { Rect r{5}; return r.area; }
+static_assert(aggregate() == 15);
+
+int32_t main() {
+    Rect r{};
+    std::println("{} {} {}", r.area, r.twice, r.self == &r);
+    // CHECK: 6 12 true
+    Rect q{4, 5};
+    std::println("{} {}", q.area, q.twice);
+    // CHECK-NEXT: 20 40
+    Sized s{3};
+    std::println("{} {}", s.v.size(), s.v[2]);
+    // CHECK-NEXT: 3 7
+    Derived d{};
+    U u{};
+    std::println("{} {}", d.d, u.b);
+    // CHECK-NEXT: 11 4
+    std::println("{} {}", aggregate(), ch.self == &ch);
+    // CHECK-NEXT: 15 true
+    return 0;
+}

@@ -1931,6 +1931,10 @@ private:
   std::vector<TranslationUnit *> Files;
 };
 
+/// Whether an object of type T has a 'mutable' member, in it or in one of
+/// its members or elements.
+bool hasMutableMember(QualType T);
+
 } // namespace kern
 
 #endif

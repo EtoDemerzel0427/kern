@@ -1788,6 +1788,13 @@ void Sema::markDefaultInitUsed(const RecordDecl *R, llvm::SMLoc Loc,
       P.Range = llvm::SMRange(MadeAt, MadeAt);
     }
   });
+  // [expr.const]/17.2: what the members cannot compute makes the
+  // constructor the compiler writes immediate, and the object a constant.
+  // Run before Blame, which says where the object is made.
+  llvm::scope_exit Whole([&] {
+    if (AtClass)
+      computeWholeObject(R, nullptr, Before, MadeAt);
+  });
   // Left out of "T{...}", it is made as from "{}": its default values are
   // part of that initialization, at its '}' (Loc).
   if (!Unevaluated)
@@ -5070,6 +5077,14 @@ void Sema::computeEnumValues(EnumDecl *E) {
     std::optional<llvm::APSInt> V;
     if (Expr *Init = Name->getInit()) {
       QualType Ty = checkExpr(Init, U).withoutConst();
+      // An object of a class with an 'implicit' conversion to the type the
+      // enum is stored as, which is a converted constant expression in
+      // C++ ([expr.const]/12).
+      Expr *Value = Init;
+      if (Ty && Ty->isRecord()) {
+        Value = convertTo(Init, U, ConversionSite::Initialization);
+        Ty = Value ? U : QualType();
+      }
       if (Ty && !Ty->isInteger()) {
         error(Init->getLoc(),
               "the value of a name of an enum is an integer, not a '" +
@@ -5082,7 +5097,7 @@ void Sema::computeEnumValues(EnumDecl *E) {
         unsigned Before = Diags.getNumErrors();
         {
           HarmlessRAII Harmless(*this);
-          V = evaluateConstant(Init, "the value of a name of an enum");
+          V = evaluateConstant(Value, "the value of a name of an enum");
           if (!V && Diags.getNumErrors() == Before) {
             llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
             error(Name->getNameLoc(),

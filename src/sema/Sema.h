@@ -100,6 +100,14 @@ public:
   std::function<ConstantRun(const Expr *E, QualType T, const BodyInfo &Info,
                             const FunctionDecl *Context, bool Destroy)>
       RunConstant;
+  /// For RunConstant: the variable at namespace scope or of a class whose
+  /// value the computation running now gives, or null
+  /// (kir::InterpHost::getResultVariable). Set by runConstant from
+  /// ValueOf, for the initializer of that variable only: a computation
+  /// the run starts on the way is of something else.
+  const VarDecl *ResultVariable = nullptr;
+  /// The variable whose value its initializer, the expression, gives.
+  std::pair<const VarDecl *, const Expr *> ValueOf;
   /// For RunConstant: the use of default code being computed (useDefault),
   /// whose place std::source_location reports. Invalid outside one.
   llvm::SMLoc useSiteLoc() const { return CurrentSite.Loc; }
@@ -138,9 +146,12 @@ private:
   /// Constinit: the first value of a constinit variable. Not Cache:
   /// E is run again, and its value not kept for it (an immediate
   /// invocation, which may also be run for the value after a conversion).
+  /// Immediate: the value of an immediate invocation, whose caller says
+  /// itself when it is the address of an immediate function.
   const ConstValue *runConstant(const Expr *E, QualType T,
                                 const llvm::Twine &What, bool Quiet = false,
-                                bool Constinit = false, bool Cache = true);
+                                bool Constinit = false, bool Cache = true,
+                                bool Immediate = false);
   /// By the serial number of the record (BodyInfo::serial), not its
   /// address: a record is used again for another body, and the
   /// instances of a template share their expressions.
@@ -243,7 +254,9 @@ private:
   Decl *lookup(llvm::StringRef Name) const;
   /// The class whose member function is being checked, or null.
   const RecordDecl *currentClass() const {
-    return CurFunction ? CurFunction->getParent() : UnevaluatedClass;
+    if (CurFunction)
+      return CurFunction->getParent();
+    return DefaultInitClass ? DefaultInitClass : UnevaluatedClass;
   }
 
   /// Calls Fn for every top-level declaration of the module, file by
@@ -470,6 +483,32 @@ private:
                                         const RecordDecl *V);
   /// "T() : T{0} {}": the constructor the object is handed to.
   void checkDelegation(FunctionDecl *Ctor);
+  /// While it lives, the members of R from index First on have no value
+  /// yet: Made is being initialized (a member or a base), or null for a
+  /// delegating constructor. A use of one that reads it is reported when
+  /// it ends, as clang's -Wuninitialized warns of it; Kern makes it an
+  /// error, as it does reading any variable without a value (spec §5.2).
+  class EarlyUseScope {
+  public:
+    EarlyUseScope(Sema &S, const RecordDecl *R, const FieldDecl *Made);
+    ~EarlyUseScope();
+    EarlyUseScope(const EarlyUseScope &) = delete;
+    EarlyUseScope &operator=(const EarlyUseScope &) = delete;
+
+  private:
+    Sema &S;
+    const FieldDecl *Made;
+    const RecordDecl *OuterClass;
+    unsigned OuterFirst;
+    decltype(PieceContext::EarlyUses) OuterUses;
+    decltype(PieceContext::NotReads) OuterNotReads;
+  };
+  /// E names member F of the object being made (EarlyUseScope).
+  void noteMemberUse(const Expr *E, const FieldDecl *F);
+  /// E is only an object whose address is taken or that a reference is
+  /// bound to: if it is a member of the object being made, or a part of
+  /// one, that is not a read.
+  void noteNotRead(const Expr *E);
   /// Whether "T x;" works for class R: through its default constructor if
   /// it has constructors, otherwise if every member has a default.
   bool isDefaultConstructible(const RecordDecl *R) const;
@@ -1869,11 +1908,24 @@ private:
   /// function context, for an invocation that is not covered by another:
   /// compute it into Body, or leave it pending.
   void computeImmediateCall(const Expr *E, const FunctionDecl *F, QualType T);
+  /// Whether V is, or holds, the address of an immediate function, which
+  /// has none in the program: the function, or null.
+  static const FunctionDecl *findImmediateAddress(const ConstValue *V);
   void computeImmediateConversion(const Expr *E, const FunctionDecl *Fn,
                                   QualType T);
   void computeImmediateBuiltin(const Expr *E, QualType T, llvm::StringRef Name);
   void computeImmediateCopyOf(const Expr *E, const FunctionDecl *Ctor,
                               QualType T);
+  /// The immediate invocations left since PendingImmediates had Before
+  /// entries are in default member initializers, and cannot be computed
+  /// on their own: they use the object. The whole object is then an
+  /// immediate invocation, computed while compiling: made without a value
+  /// by the constructor the compiler writes for R ([expr.const]/17.2,
+  /// with E null), or by the aggregate initialization E
+  /// ([expr.const]/15). Its value replaces them, or what stops it is
+  /// reported in their place.
+  void computeWholeObject(const RecordDecl *R, const InitListExpr *E,
+                          size_t Before, llvm::SMLoc Loc);
   void computeImmediateDefault(const RecordDecl *R, const FunctionDecl *Ctor,
                                llvm::SMLoc Loc);
   void pendImmediateCopy(const FunctionDecl *Fn, bool Assign, llvm::SMLoc Loc);

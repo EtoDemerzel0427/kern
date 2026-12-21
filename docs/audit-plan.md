@@ -58,3 +58,9 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 ## 顺序
 
 先审第 3～5 步碰到的条款，趁记忆还新：[expr.const]、[dcl.constexpr]、[basic.life]、[class.union]，以及它们引用的地方。然后按标准的顺序审核心语言，再审标准库，Kern 自己的规则穿插在相关的条款之后。
+
+## 进度
+
+| 条款 | 表 | 对照程序 | 日期 |
+|---|---|---|---|
+| [expr.const] | `docs/audit/expr.const.md` | `test/audit/expr-const.kn`，C++ 的在 `test/audit/Inputs/expr-const.cpp`，用 `utils/audit.py --cxx` 对照 | 2026-12-20 |

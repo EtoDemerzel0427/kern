@@ -198,6 +198,7 @@ private:
     CurSite = UseSite();
     CompileTimeBranch = 0;
     VTTValue = Value();
+    DefaultInitClass = nullptr;
     Locals.clear();
     Cleanups.clear();
     Temporaries.clear();
@@ -450,7 +451,7 @@ private:
   Value emitImplicitObject() {
     if (!ThisValue)
       return notConstant(CurExpr);
-    const RecordDecl *R = CurDecl->getParent();
+    const RecordDecl *R = thisClass();
     const ClosureInfo *C = R ? R->getClosure() : nullptr;
     if (!C)
       return ThisValue;
@@ -459,12 +460,24 @@ private:
     // "[this]" holds the pointer, "[*this]" a copy of the object.
     return F->getType()->isPointer() ? B.load(Addr, F->getType()) : Addr;
   }
-  /// The default value of member F of R, at Addr, for the use of it at
-  /// Site: by constructor Ctor (Fresh), by the one the compiler would
-  /// write (Fresh without Ctor), or by an aggregate initialization.
+  /// The default value of member F of R, at Addr in the object at Object,
+  /// for the use of it at Site: by constructor Ctor (Fresh), by the one
+  /// the compiler would write (Fresh without Ctor), or by an aggregate
+  /// initialization.
   void emitDefaultMemberInit(const RecordDecl *R, const FieldDecl *F,
-                             Value Addr, llvm::SMLoc Site, bool Fresh,
-                             const FunctionDecl *Ctor = nullptr);
+                             Value Object, Value Addr, llvm::SMLoc Site,
+                             bool Fresh, const FunctionDecl *Ctor = nullptr);
+  /// While a default member initializer of this class is lowered: the
+  /// class whose object ThisValue is, in place of the function's own.
+  const RecordDecl *DefaultInitClass = nullptr;
+  /// The class of the object a member named on its own belongs to, before
+  /// a lambda's capture of 'this' is followed. Null in a constant
+  /// expression outside every function: there is no object there.
+  const RecordDecl *thisClass() const {
+    if (DefaultInitClass)
+      return DefaultInitClass;
+    return CurDecl ? CurDecl->getParent() : nullptr;
+  }
   /// Initializes the raw storage at Dest as a copy of the object at Src,
   /// or by moving from it: with the class's copy or move constructor if it
   /// wrote one, member by member if the constructor is the compiler's, or
@@ -595,7 +608,7 @@ private:
   }
   /// The class of what emitImplicitObject gives.
   const RecordDecl *implicitObjectClass() const {
-    const RecordDecl *R = CurDecl->getParent();
+    const RecordDecl *R = thisClass();
     if (const ClosureInfo *C = R ? R->getClosure() : nullptr)
       return C->Owner;
     return R;
@@ -1398,7 +1411,7 @@ void Lowerer::Impl::emitMemberInits(const FunctionDecl *Ctor) {
         if (Init)
           emitInit(Init, Addr, F->getType());
         else if (F->getDefaultInit())
-          emitDefaultMemberInit(R, F, Addr, Ctor->getNameLoc(),
+          emitDefaultMemberInit(R, F, ThisValue, Addr, Ctor->getNameLoc(),
                                 /*Fresh=*/true, Ctor);
         else
           emitDefaultInit(Addr, F->getType());
@@ -1849,7 +1862,8 @@ void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T,
     emitVPtrBefore(R, Dest, F->getIndex());
     Value Addr = B.field(Dest, T, F->getIndex());
     if (F->getDefaultInit())
-      emitDefaultMemberInit(R, F, Addr, List ? FromList : R->getNameLoc(),
+      emitDefaultMemberInit(R, F, Dest, Addr,
+                            List ? FromList : R->getNameLoc(),
                             /*Fresh=*/!List);
     else
       emitDefaultInit(Addr, F->getType(), FromList);
@@ -1876,7 +1890,7 @@ void Lowerer::Impl::emitUnionInit(const RecordDecl *R, const Expr *Value0,
   if (const FieldDecl *F = R->getDefaultUnionMember()) {
     Value Addr = B.field(Dest, T, F->getIndex());
     B.begin(Addr, F->getType());
-    emitDefaultMemberInit(R, F, Addr, Site, Fresh);
+    emitDefaultMemberInit(R, F, Dest, Addr, Site, Fresh);
   }
   else if (!Fields.empty() && isAggregate(Fields[0]->getType()))
     emitDefaultInit(B.field(Dest, T, 0), Fields[0]->getType(),
@@ -1884,10 +1898,14 @@ void Lowerer::Impl::emitUnionInit(const RecordDecl *R, const Expr *Value0,
 }
 
 void Lowerer::Impl::emitDefaultMemberInit(const RecordDecl *R,
-                                          const FieldDecl *F, Value Addr,
-                                          llvm::SMLoc Site, bool Fresh,
+                                          const FieldDecl *F, Value Object,
+                                          Value Addr, llvm::SMLoc Site,
+                                          bool Fresh,
                                           const FunctionDecl *Ctor) {
   SiteScope Use(*this, Site, Fresh, Ctor, Fresh && !Ctor ? R : nullptr);
+  // Its members and 'this' are those of the object being made.
+  llvm::SaveAndRestore<Value> KeepThis(ThisValue, Object);
+  llvm::SaveAndRestore<const RecordDecl *> KeepClass(DefaultInitClass, R);
   // The initializer was checked with its class, not with the function
   // that is being lowered: what is known about it is recorded there.
   const BodyInfo *Outer = Info;
@@ -2035,7 +2053,8 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
     if (F->getIndex() < Args.size())
       emitInit(Args[F->getIndex()], Addr, F->getType());
     else if (F->getDefaultInit())
-      emitDefaultMemberInit(R, F, Addr, closingBraceOf(E), /*Fresh=*/false);
+      emitDefaultMemberInit(R, F, Dest, Addr, closingBraceOf(E),
+                            /*Fresh=*/false);
     else {
       // Made at the '}' (Sema::checkInitList).
       AtLoc Here(B, closingBraceOf(E));
@@ -2187,7 +2206,7 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
       // member: there is no object.
       if (!ThisValue)
         return notConstant(E);
-      const RecordDecl *R = CurDecl->getParent();
+      const RecordDecl *R = thisClass();
       if (const ClosureInfo *C = R->getClosure()) {
         if (llvm::is_contained(R->getFields(), F))
           return emitCaptured(F);

@@ -270,6 +270,9 @@ private:
   llvm::SmallVector<llvm::StringRef, 16> LambdaLocals;
   /// A use of a plain name in an expression, or in a capture list.
   void noteNameUse(llvm::StringRef Name, llvm::SMRange Range);
+  /// "&name" inside the open lambdas: marks the use of name from outside
+  /// (NameUse::AddressTaken).
+  void noteAddressTaken(llvm::StringRef Name);
   void noteThisUse(llvm::SMLoc Loc);
   void noteLocalName(llvm::StringRef Name) {
     LocalNames.push_back(Name);

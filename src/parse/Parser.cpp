@@ -608,8 +608,8 @@ bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
     // What does not start a type is a value. It ends at the first '>'
     // (or '>>', '>='), as in C++: "N > 0" has to be put in parentheses,
     // "N % 2 == 1" and "A && B" do not. A type
-    // followed by "::" or "(" is a value too: "Color::Red", a name of an
-    // enum, and "Color(2)", a conversion.
+    // followed by "::", "(" or "{" is a value too: "Color::Red", a name of
+    // an enum, and "Color(2)" and "Seed{2}", conversions.
     size_t Mark = PackUses.size();
     llvm::SMLoc ArgStart = cur().getLocation();
     TypeRepr *Arg = parseTemplateArg();
@@ -631,7 +631,8 @@ bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
 TypeRepr *Parser::parseTemplateArg() {
   unsigned TypeLength = typeNameLength();
   if ((TypeLength != 0 &&
-       (!peek(TypeLength).isOneOf(tok::coloncolon, tok::l_paren) ||
+       (!peek(TypeLength).isOneOf(tok::coloncolon, tok::l_paren,
+                                  tok::l_brace) ||
         (peek(TypeLength).is(tok::l_paren) &&
          functionTypeFollows(TypeLength)))) ||
       cur().is(tok::kw_const)) {

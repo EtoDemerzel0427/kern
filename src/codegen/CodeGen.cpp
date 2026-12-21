@@ -960,17 +960,6 @@ llvm::Constant *CodeGen::recordConstant(const ConstValue *V,
   return packConstant(Parts, SL->getSizeInBytes());
 }
 
-/// Whether an object of type T has a 'mutable' member, in it or in one of
-/// its members.
-static bool hasMutableMember(QualType T) {
-  if (!T->isRecord())
-    return false;
-  for (const FieldDecl *F : T->getRecordDecl()->getFields())
-    if (F->isMutable() || (F->getType() && hasMutableMember(F->getType())))
-      return true;
-  return false;
-}
-
 /// The variable Name of the type of its value Init: Placeholder, made
 /// first so that the value can hold the variable's own address, or one
 /// that takes its place.

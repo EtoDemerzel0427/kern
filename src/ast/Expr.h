@@ -232,6 +232,10 @@ public:
   /// For "net::http::get": the module, "net::http". Empty for a name
   /// written on its own.
   llvm::StringRef getQualifier() const { return Qualifier; }
+  /// "&n", "&(n)": the operand of '&', which uses the variable itself, not
+  /// only its value.
+  bool isAddressOperand() const { return AddressOperand; }
+  void setAddressOperand() { AddressOperand = true; }
   static bool classof(const Expr *E) { return E->getKind() == K_DeclRef; }
 
 private:
@@ -239,6 +243,7 @@ private:
   llvm::StringRef Qualifier;
   llvm::ArrayRef<TypeRepr *> TemplateArgs;
   bool HasTemplateArgs;
+  bool AddressOperand = false;
 };
 
 /// Parentheses are kept in the tree so that diagnostics can tell "(a = b)"
@@ -833,6 +838,10 @@ struct LambdaCapture {
 struct NameUse {
   llvm::StringRef Name;
   llvm::SMRange Range;
+  /// The body takes its address: "&n". That uses the variable itself, not
+  /// only its value (an odr-use in C++), so a constexpr variable is
+  /// captured like any other.
+  bool AddressTaken = false;
 };
 
 /// "[captures](params) mutable -> T { body }" (spec §6): an object of a

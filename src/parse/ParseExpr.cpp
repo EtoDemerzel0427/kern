@@ -234,6 +234,16 @@ Expr *Parser::parseUnary() {
     Expr *Operand = parseUnary();
     if (!Operand)
       return nullptr;
+    if (*Op == UnaryOp::AddrOf) {
+      const Expr *Inner = Operand;
+      while (const auto *P = llvm::dyn_cast<ParenExpr>(Inner))
+        Inner = P->getInner();
+      if (auto *Ref = llvm::dyn_cast<DeclRefExpr>(const_cast<Expr *>(Inner));
+          Ref && Ref->getQualifier().empty()) {
+        Ref->setAddressOperand();
+        noteAddressTaken(Ref->getName());
+      }
+    }
     return Ctx.create<UnaryExpr>(*Op, Operand, OpLoc, rangeFrom(Start));
   }
 
@@ -1277,6 +1287,22 @@ void Parser::noteNameUse(llvm::StringRef Name, llvm::SMRange Range) {
       continue;
     if (llvm::none_of(L.Uses, [&](const NameUse &U) { return U.Name == Name; }))
       L.Uses.push_back({Name, Range});
+  }
+}
+
+void Parser::noteAddressTaken(llvm::StringRef Name) {
+  size_t DeclaredAt = 0;
+  for (size_t I = LambdaLocals.size(); I-- > 0;)
+    if (LambdaLocals[I] == Name) {
+      DeclaredAt = I + 1;
+      break;
+    }
+  for (OpenLambda &L : OpenLambdas) {
+    if (L.LocalsBase < DeclaredAt)
+      continue;
+    for (NameUse &U : L.Uses)
+      if (U.Name == Name)
+        U.AddressTaken = true;
   }
 }
 

@@ -804,6 +804,7 @@ public:
                                      QualType &T) override {
     return S.getLocalConstant(V, T);
   }
+  const VarDecl *getResultVariable() override { return S.ResultVariable; }
 
 private:
   Sema &S;
