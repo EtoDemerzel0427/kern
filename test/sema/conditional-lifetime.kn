@@ -1,0 +1,19 @@
+// A temporary in a branch of '?:' that nothing can keep alive.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+struct B { int32_t v; };
+struct D : B {};
+struct H {
+    const B& r;
+    H(bool c, B& b) : r{c ? D{} : static_cast<B&&>(b)} {}
+    // CHECK-DAG: :[[@LINE-1]]:29: error: reference member 'r' would be bound to a temporary value
+};
+struct R { const B& r; };
+R g(bool c, B& b) {
+    return R{c ? D{} : static_cast<B&&>(b)};
+    // CHECK-DAG: :[[@LINE-1]]:18: error: reference member 'r' of the object returned is bound to a temporary value
+}
+void s(bool c, B& b) {
+    static const B& r = c ? D{} : static_cast<B&&>(b);
+    // CHECK-DAG: :[[@LINE-1]]:29: error: a static reference that may be bound to a temporary value is not implemented yet
+}
+int32_t main() { return 0; }

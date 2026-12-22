@@ -4009,9 +4009,9 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
 
 CompoundStmt *Parser::parseFunctionBody() {
   if (!SkipBodies) {
-    unsigned Before = Diags.getNumErrors();
+    unsigned Before = Diags.getNumErrors() + NumDropped;
     CompoundStmt *Body = parseCompoundStmt();
-    if (Body && Diags.getNumErrors() != Before)
+    if (Body && Diags.getNumErrors() + NumDropped != Before)
       Body->setParseErrors();
     return Body;
   }

@@ -1001,6 +1001,34 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
   return New;
 }
 
+void kern::BodyInfo::forEachBranchTemporary(
+    const Expr *E, llvm::function_ref<void(const Expr *)> Found) const {
+  while (isGLValue(E)) {
+    if (const auto *P = llvm::dyn_cast<ParenExpr>(E)) {
+      E = P->getInner();
+    } else if (const auto *C = llvm::dyn_cast<CastExpr>(E)) {
+      E = C->getOperand();
+    } else if (const auto *M = llvm::dyn_cast<MemberExpr>(E);
+               M && !M->isArrow() && !userConversionOf(E)) {
+      const auto *F =
+          llvm::dyn_cast_or_null<FieldDecl>(get(E).Target);
+      if (!F || !F->getType() || F->getType()->isReference())
+        return;
+      E = M->getBase();
+    } else if (const auto *C = llvm::dyn_cast<ConditionalExpr>(E)) {
+      for (const Expr *Branch : {C->getThen(), C->getElse()}) {
+        if (const Expr *Temp = extendedTemporary(Branch))
+          Found(Temp);
+        else
+          forEachBranchTemporary(Branch, Found);
+      }
+      return;
+    } else {
+      return;
+    }
+  }
+}
+
 void kern::BodyInfo::forEachExtendedByMember(
     const Expr *E, llvm::function_ref<void(const Expr *)> Found) const {
   while (const auto *P = llvm::dyn_cast<ParenExpr>(E))
@@ -1021,11 +1049,15 @@ void kern::BodyInfo::forEachExtendedByMember(
       forEachExtendedByMember(Args[I], Found);
       continue;
     }
-    if (const Expr *Temp = extendedTemporary(Args[I])) {
+    auto Keep = [&](const Expr *Temp) {
       Found(Temp);
       // "S{T{f()}}": what the temporary itself is bound to lives on too.
       forEachExtendedByMember(Temp, Found);
-    }
+    };
+    if (const Expr *Temp = extendedTemporary(Args[I]))
+      Keep(Temp);
+    else
+      forEachBranchTemporary(Args[I], Keep);
   }
 }
 

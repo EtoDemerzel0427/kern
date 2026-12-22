@@ -259,6 +259,9 @@ Expr *Parser::parseAssignment() {
     Expr *Then = parseExpression();
     if (!Then)
       return nullptr;
+    Then = rejectComma(Then, "a branch of '?:' is one expression");
+    if (!Then)
+      return nullptr;
     if (!expect(tok::colon, "in conditional expression"))
       return nullptr;
     Expr *Else = parseAssignment();
@@ -338,6 +341,11 @@ Expr *Parser::parseUnary() {
     consume();
     return parseUnary();
   }
+  // "throw x", "co_yield x": reported as well. The statement has no
+  // meaning without them and is dropped.
+  if (cur().is(tok::identifier) &&
+      (cur().getText() == "throw" || cur().getText() == "co_yield"))
+    return nullptr;
 
   switch (cur().getKind()) {
   case tok::kw_sizeof:
@@ -1476,6 +1484,10 @@ Expr *Parser::parsePrimary() {
         Fold->setSideOpen(RightCandidates);
       return Fold;
     }
+    Inner = rejectComma(
+        Inner, "evaluate the first expression in a statement of its own");
+    if (!Inner)
+      return nullptr;
     if (!expect(tok::r_paren, "to close the parenthesized expression"))
       return nullptr;
     return Ctx.create<ParenExpr>(Inner, rangeFrom(Start));
@@ -1524,6 +1536,13 @@ Expr *Parser::parsePrimary() {
       return nullptr;
     noteNameUse(Name, rangeFrom(Start));
     return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start));
+  }
+  if (cur().is(tok::l_brace)) {
+    // "x = {1, 2}", "f({})", "return {a, b};" (spec §3.2).
+    errorAtCur("a '{...}' here needs its type written in front of it, "
+               "'T{...}'; only an initializer, 'T x = {...}', goes without");
+    skipBalanced();
+    return nullptr;
   }
   if (cur().is(tok::kw_delete))
     errorAtCur("'delete' is not part of Kern as an operator; "
@@ -1911,9 +1930,9 @@ Expr *Parser::parseLambda() {
   CompoundStmt *Body;
   {
     llvm::SaveAndRestore<bool> ParseBody(SkipBodies, false);
-    unsigned Before = Diags.getNumErrors();
+    unsigned Before = Diags.getNumErrors() + NumDropped;
     Body = parseCompoundStmt();
-    if (Body && Diags.getNumErrors() != Before)
+    if (Body && Diags.getNumErrors() + NumDropped != Before)
       Body->setParseErrors();
   }
   if (!Body)

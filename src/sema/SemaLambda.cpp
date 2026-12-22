@@ -1051,7 +1051,7 @@ void Sema::checkReturnedReferences(const Expr *Value) {
       checkReturnedReferences(Arg);
       continue;
     }
-    if (const Expr *Temp = Body->extendedTemporary(Arg)) {
+    if (const Expr *Temp = Body->anyExtendedTemporary(Arg)) {
       error(Temp->getLoc(),
             "reference member '" + F->getName() + "' of the object returned "
             "is bound to a temporary value, which is destroyed when the "

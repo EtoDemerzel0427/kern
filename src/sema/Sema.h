@@ -982,6 +982,10 @@ private:
   /// base is wanted, which would copy only the base part. Kern asks for
   /// that to be written out (spec §5.7).
   bool isSlicing(QualType From, QualType To) const;
+  /// The one type two pointers, or a pointer and nullptr, are brought to
+  /// when they are compared or are the branches of '?:' ("composite
+  /// pointer type", [expr.type]/4). Null if there is none.
+  QualType compositePointerType(QualType A, QualType B) const;
 
   /// Converts E to type To: returns E itself, E wrapped in an
   /// ImplicitCastExpr, or null after reporting an error.

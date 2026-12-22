@@ -2653,7 +2653,7 @@ Expr *Sema::checkReferenceMemberInit(const FieldDecl *Field,
 bool Sema::checkBoundMember(const FieldDecl *Field, const Expr *Init) {
   // The temporary would be destroyed at the end of the constructor's
   // initializer, before anyone can use the object ([class.base.init]/8).
-  const Expr *Temp = Body->extendedTemporary(Init);
+  const Expr *Temp = Body->anyExtendedTemporary(Init);
   if (!Temp)
     return true;
   error(Temp->getLoc(),
@@ -4965,6 +4965,8 @@ static void appendBoundPath(const BodyInfo &Body, const Expr *E,
                             llvm::SmallVectorImpl<const FieldDecl *> &Path) {
   if (E == Temp)
     return;
+  if (const auto *P = dyn_cast<ParenExpr>(E))
+    return appendBoundPath(Body, P->getInner(), Temp, Path);
   if (const auto *C = dyn_cast<CastExpr>(E)) {
     // "static_cast<Base&&>(Derived{})": on to the base.
     const Expr *Operand = C->getOperand();
@@ -5489,11 +5491,16 @@ void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
       if (!Bound)
         Bound = Temp;
     });
+  else if (Init)
+    Body->forEachBranchTemporary(Init, [&](const Expr *Temp) { Bound = Temp; });
   if (Bound) {
     error(Bound->getLoc(),
-          "a static variable whose reference member is bound to a temporary "
-          "value is not implemented yet: the temporary would have to live as "
-          "long as the program; store it in a static variable first",
+          llvm::Twine("a static ") +
+              (Kept ? "variable whose reference member is" : "reference that "
+                                                             "may be") +
+              " bound to a temporary value is not implemented yet: the "
+              "temporary would have to live as long as the program; store it "
+              "in a static variable first",
           Bound->getRange());
     Var.Ty = {};
     return;
@@ -5850,31 +5857,42 @@ void Sema::checkStmt(Stmt *S) {
     }
     // "return std::move(local);" from a function returning "T&&" names the
     // local just the same.
-    const Expr *Named = Value;
-    while (true) {
-      if (const auto *P = dyn_cast<ParenExpr>(Named))
-        Named = P->getInner();
-      else if (const auto *M = dyn_cast<MoveExpr>(Named))
-        Named = M->getOperand();
-      else if (const auto *C = dyn_cast<CastExpr>(Named); C && isGLValue(C))
-        Named = C->getOperand(); // "static_cast<T&&>(local)"
-      else if (const auto *M = dyn_cast<MemberExpr>(Named);
-               M && !M->isArrow() && !Body->get(M).Converted &&
-               !Body->userConversionOf(M) &&
-               llvm::isa_and_nonnull<FieldDecl>(Body->get(M).Target) &&
-               !cast<FieldDecl>(Body->get(M).Target)->getType()->isReference())
-        Named = M->getBase(); // "local.x" goes with the object it is in
-      else
-        break;
-    }
-    if (!isGLValue(Named)) {
-      error(Value->getLoc(),
-            "cannot return a reference to a temporary value; it is destroyed "
-            "when '" + CurFunction->getName() + "' returns",
-            Value->getRange());
-      return;
-    }
-    if (const auto *Ref = dyn_cast<DeclRefExpr>(Named)) {
+    // So does either branch of "return c ? a : b;".
+    llvm::SmallVector<const Expr *, 4> Work{Value};
+    while (!Work.empty()) {
+      const Expr *Named = Work.pop_back_val();
+      while (true) {
+        if (const auto *P = dyn_cast<ParenExpr>(Named))
+          Named = P->getInner();
+        else if (const auto *M = dyn_cast<MoveExpr>(Named))
+          Named = M->getOperand();
+        else if (const auto *C = dyn_cast<CastExpr>(Named); C && isGLValue(C))
+          Named = C->getOperand(); // "static_cast<T&&>(local)"
+        else if (const auto *C = dyn_cast<ConditionalExpr>(Named);
+                 C && isGLValue(C)) {
+          Work.push_back(C->getElse());
+          Named = C->getThen();
+        } else if (const auto *M = dyn_cast<MemberExpr>(Named);
+                   M && !M->isArrow() && !Body->get(M).Converted &&
+                   !Body->userConversionOf(M) &&
+                   llvm::isa_and_nonnull<FieldDecl>(Body->get(M).Target) &&
+                   !cast<FieldDecl>(Body->get(M).Target)
+                        ->getType()
+                        ->isReference())
+          Named = M->getBase(); // "local.x" goes with the object it is in
+        else
+          break;
+      }
+      if (!isGLValue(Named)) {
+        error(Value->getLoc(),
+              "cannot return a reference to a temporary value; it is "
+              "destroyed when '" + CurFunction->getName() + "' returns",
+              Value->getRange());
+        return;
+      }
+      const auto *Ref = dyn_cast<DeclRefExpr>(Named);
+      if (!Ref)
+        continue;
       const Decl *D = declOf(Ref);
       QualType Ty;
       // A static one lives on, and so does one outside every function.
@@ -5883,12 +5901,14 @@ void Sema::checkStmt(Stmt *S) {
         Ty = Body->typeOf(V);
       else if (const auto *P = dyn_cast<ParamDecl>(D))
         Ty = P->getType();
-      if (Ty && !Ty->isReference())
+      if (Ty && !Ty->isReference()) {
         error(Value->getLoc(),
               "cannot return a reference to '" + Ref->getName() +
                   "'; it is destroyed when '" + CurFunction->getName() +
                   "' returns",
               Value->getRange());
+        return;
+      }
     }
     return;
   }

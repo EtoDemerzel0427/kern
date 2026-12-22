@@ -100,7 +100,7 @@ int32_t main() {
 struct P { int32_t x = 0; int32_t y = 0; };
 int32_t sum(P p) { return p.x + p.y; }
 int32_t main() {
-    return sum({1, 2}); // expect-error: expected an expression
+    return sum({1, 2}); // expect-error: a '{...}' here needs its type written in front of it
 }
 // differs: §3.2 '{...}' is not an argument
 

@@ -301,6 +301,7 @@ public:
   /// reference names only a member or base of it ("const T& r = f().m;",
   /// "const Base& r = Derived{};"). Returns the expression that makes that
   /// temporary, or null if E names an object that lives on its own.
+  /// See forEachBranchTemporary for the ones only '?:' decides about.
   const Expr *extendedTemporary(const Expr *E) const {
     if (const auto *M = llvm::dyn_cast<MemberExpr>(E);
         M && !M->isArrow() && !get(E).Converted && !userConversionOf(E) &&
@@ -315,7 +316,22 @@ public:
     // "static_cast<T&&>(f())" names the temporary, or a base of it.
     if (const auto *C = llvm::dyn_cast<CastExpr>(E); C && isGLValue(E))
       return extendedTemporary(C->getOperand());
+    // "(f().m)"
+    if (const auto *P = llvm::dyn_cast<ParenExpr>(E); P && isGLValue(E))
+      return extendedTemporary(P->getInner());
     return isGLValue(E) ? nullptr : E;
+  }
+  /// "T&& r = c ? f() : std::move(x);": a temporary that lives as long as r
+  /// if its branch is the one chosen. Calls Found with each expression that
+  /// makes such a temporary in E, what a reference is bound to.
+  void forEachBranchTemporary(
+      const Expr *E, llvm::function_ref<void(const Expr *)> Found) const;
+  /// Some temporary a reference bound to E keeps alive, or null.
+  const Expr *anyExtendedTemporary(const Expr *E) const {
+    const Expr *Temp = extendedTemporary(E);
+    if (!Temp)
+      forEachBranchTemporary(E, [&](const Expr *T) { Temp = Temp ? Temp : T; });
+    return Temp;
   }
   /// "S s{f()};" where f() gives a temporary that a reference member of s,
   /// or of a member of s, is bound to: the temporary lives as long as s

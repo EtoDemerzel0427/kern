@@ -29,7 +29,6 @@ int32_t f(int32_t n) {
   auto good = [] { return g + c; };
   for (static int32_t x : {1, 2}) {}
   // CHECK-DAG: :[[@LINE-1]]:8: error: the variable of a range-based for cannot be 'static': it is a different element each time round
-  // CHECK-DAG: :[[@LINE-2]]:33: error: expected an expression
   return good() + r;
 }
 

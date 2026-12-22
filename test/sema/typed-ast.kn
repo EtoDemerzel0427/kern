@@ -37,7 +37,7 @@ int64_t widen(int32_t a, const int32_t* p) {
     return p == nullptr ? a : p[0];
     // CHECK:      ReturnStmt
     // CHECK-NEXT:   ImplicitCastExpr {{.*}} : 'int64_t'
-    // CHECK-NEXT:     ConditionalExpr {{.*}} : 'int32_t'
+    // CHECK-NEXT:     ConditionalExpr {{.*}} : 'const int32_t' lvalue
     // CHECK-NEXT:       BinaryExpr {{.*}} '==' : 'bool'
     // CHECK-NEXT:         DeclRefExpr {{.*}} p : 'const int32_t*' lvalue
     // CHECK-NEXT:         ImplicitCastExpr {{.*}} : 'const int32_t*'

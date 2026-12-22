@@ -1,0 +1,933 @@
+// Audit of N4950 7.6.8-7.6.20: <=>, < and friends, == and !=, & ^ |, && ||,
+// ?:, co_yield, throw, = and op=, and the comma;
+// docs/audit/expr.compare.md.
+// test/audit/Inputs/expr-compare.cpp has the same programs in C++;
+// utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- spaceship4-numbers-and-enums.kn
+// [expr.spaceship]/2, /4, /5.
+import std;
+enum class E : uint8_t { A, B };
+int32_t main() {
+    int32_t a = 1;
+    uint32_t u = 4294967295;
+    double n = 0.0;
+    n = n / n;
+    static_assert(std::same_as<decltype(a <=> 2), std::strong_ordering>);
+    static_assert(std::same_as<decltype(n <=> 2.0), std::partial_ordering>);
+    std::println("{} {}", (a <=> 2) == std::strong_ordering::less, (a <=> 1) == std::strong_ordering::equal);
+    std::println("{} {}", (E::B <=> E::A) == std::strong_ordering::greater, std::is_gt(u <=> uint32_t(1)));
+    std::println("{} {}", ('a' <=> 'b') == std::strong_ordering::less, std::is_lt(1.0 <=> 2.0));
+    std::println("{} {}", (n <=> n) == std::partial_ordering::unordered, std::is_eq(-0.0 <=> 0.0));
+    return 0;
+}
+//> true true
+//> true true
+//> true true
+//> true true
+
+//--- spaceship6-pointers.kn
+// [expr.spaceship]/6: pointers of different types are brought to one.
+import std;
+struct A { int32_t a; };
+struct B { int32_t b; };
+struct D : A, B {};
+int32_t main() {
+    std::array<int32_t, 3> xs{1, 2, 3};
+    int32_t* p = xs.data();
+    const int32_t* q = p + 1;
+    D d{A{1}, B{2}};
+    B* b = &d;
+    D* whole = &d;
+    void* v = whole;
+    static_assert(std::same_as<decltype(p <=> q), std::strong_ordering>);
+    std::println("{} {} {}", std::is_lt(p <=> q), std::is_gt(q <=> p), std::is_eq(p <=> p));
+    std::println("{} {}", std::is_eq(b <=> whole), std::is_eq(whole <=> v));
+    return 0;
+}
+//> true true true
+//> true true
+
+//--- spaceship3-bool.kn
+// [expr.spaceship]/3.
+import std;
+int32_t main() {
+    auto a = true <=> 1; // expect-error: operator '<=>' cannot be applied to 'bool' and 'int32_t'
+    return 0;
+}
+
+//--- spaceship4-two-bools.kn
+// [expr.spaceship]/4: C++ compares them as numbers.
+import std;
+int32_t main() {
+    auto a = true <=> false; // expect-error: operator '<=>' cannot be applied to 'bool' and 'bool'
+    return 0;
+}
+// differs: §3.1 bool is not a number
+
+//--- spaceship7-operands.kn
+// [expr.spaceship]/6, /7: nullptr and functions have no order.
+import std;
+enum class E { A };
+enum class F { A };
+struct S { int32_t v; };
+int32_t g() { return 1; }
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    double* q = nullptr;
+    S s{1};
+    auto a = E::A <=> F::A; // expect-error: cannot be applied to 'E' and 'F'
+    auto b = E::A <=> 0; // expect-error: cannot be applied to 'E' and 'int32_t'
+    auto c = p <=> nullptr; // expect-error: cannot be applied to 'int32_t*' and 'nullptr_t'
+    auto d = nullptr <=> nullptr; // expect-error: cannot be applied to 'nullptr_t' and 'nullptr_t'
+    auto e = &g <=> &g; // expect-error: operator '<=>' cannot be applied to
+    auto f = p <=> q; // expect-error: cannot be applied to 'int32_t*' and 'double*'
+    auto h = s <=> s; // expect-error: operator '<=>' cannot be applied to 'S' and 'S'
+    auto i = (x <=> 1) <=> 2; // expect-error: operator '<=>' cannot be applied to
+    return 0;
+}
+
+//--- spaceship8-without-std.kn
+// [expr.spaceship]/8: the types of the result come from the library.
+int32_t main() {
+    int32_t a = 1;
+    auto r = a <=> 2; // expect-error: import std
+    return 0;
+}
+
+//--- spaceship1-precedence.kn
+// [expr.spaceship]/1: below the shifts, above the relational operators.
+import std;
+int32_t main() {
+    int32_t a = 1;
+    std::println("{}", a << 1 <=> 2 == std::strong_ordering::equal);
+    std::println("{}", a + 1 <=> a == std::strong_ordering::greater);
+    return 0;
+}
+//> true
+//> true
+
+//--- rel2-numbers.kn
+// [expr.rel]/2, /5, /6.
+import std;
+enum class E { A, B };
+int32_t main() {
+    double n = 0.0;
+    n = n / n;
+    uint8_t u = 200;
+    static_assert(std::same_as<decltype(u < 1), bool>);
+    std::println("{} {} {} {}", 1 < 2, 2 <= 2, 1 > 2, 1 >= 2);
+    std::println("{} {} {} {}", n < 1.0, n > 1.0, n <= n, n >= n);
+    std::println("{} {} {}", E::A < E::B, 'a' >= 'b', u > 100);
+    return 0;
+}
+//> true true false false
+//> false false false false
+//> true false true
+
+//--- rel1-chain.kn
+// [expr.rel]/1: a < b < c is (a < b) < c. The standard allows it; clang
+// takes it for a mistake and rejects it too.
+int32_t main() {
+    int32_t a = 1;
+    bool b = 0 < a < 3; // expect-error: operator '<' cannot be applied to 'bool' and 'int32_t'
+    return 0;
+}
+
+//--- rel3-operands.kn
+// [expr.rel]/3.
+enum class E { A };
+enum class F { A };
+int32_t g() { return 1; }
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    double* q = nullptr;
+    bool a = p < q; // expect-error: operator '<' cannot be applied to 'int32_t*' and 'double*'
+    bool b = p < nullptr; // expect-error: operator '<' cannot be applied to 'int32_t*' and 'nullptr_t'
+    bool c = nullptr <= nullptr; // expect-error: operator '<=' cannot be applied to 'nullptr_t' and 'nullptr_t'
+    bool d = E::A < F::A; // expect-error: operator '<' cannot be applied to 'E' and 'F'
+    bool e = E::A >= 1; // expect-error: operator '>=' cannot be applied to 'E' and 'int32_t'
+    bool f = p > 0; // expect-error: operator '>' cannot be applied to 'int32_t*' and 'int32_t'
+    return 0;
+}
+
+//--- rel3-functions-and-bool.kn
+// [expr.rel]/5: which of two functions is less is unspecified.
+int32_t g() { return 1; }
+int32_t main() {
+    bool a = &g <= &g; // expect-error: operator '<=' cannot be applied to 'int32_t(*)()' and 'int32_t(*)()'
+    bool b = false < true; // expect-error: operator '<' cannot be applied to 'bool' and 'bool'
+    return 0;
+}
+// differs: §4.3 function pointers have no order, §3.1 bool is not a number
+
+//--- rel4-pointers.kn
+// [expr.rel]/3-5.
+import std;
+struct A { int32_t a; };
+struct B { int32_t b; };
+struct D : A, B { int32_t d; int32_t e; };
+int32_t main() {
+    std::array<int32_t, 3> xs{1, 2, 3};
+    int32_t* p = xs.data();
+    const int32_t* q = p + 2;
+    D d{A{1}, B{2}, 3, 4};
+    B* b = &d;
+    int32_t* null = nullptr;
+    std::println("{} {} {} {}", p < q, q > p, p >= q, p + 3 > q);
+    std::println("{} {}", &d.d < &d.e, &d.e <= &d.d);
+    std::println("{} {} {}", b <= &d, b < &d, null <= null);
+    return 0;
+}
+//> true true false true
+//> true false
+//> true false true
+
+//--- rel4-constant.kn
+// [expr.const]/5.24: an order that is unspecified is not a constant.
+struct P { int32_t a; int32_t b; };
+constexpr P s{1, 2};
+constexpr int32_t x = 1;
+constexpr int32_t y = 2;
+static_assert(&s.a < &s.b);
+static_assert(&x != &y);
+constexpr bool c = &x < &y; // expect-error: compares the order of pointers to different objects
+int32_t main() { return 0; }
+
+//--- eq3-pointers.kn
+// [expr.eq]/3, /5.
+import std;
+struct A { int32_t a; };
+struct B { int32_t b; };
+struct D : A, B {};
+int32_t f() { return 1; }
+int32_t g() { return 2; }
+int32_t main() {
+    D d{A{1}, B{2}};
+    D* whole = &d;
+    B* b = whole;
+    const B* cb = b;
+    void* v = whole;
+    std::println("{} {} {}", b == whole, cb == whole, v == whole);
+    D* none = nullptr;
+    B* no_b = nullptr;
+    std::println("{} {} {}", none == no_b, nullptr != b, nullptr == nullptr);
+    auto fp = &f;
+    std::println("{} {} {}", fp == f, fp != g, fp == nullptr);
+    return 0;
+}
+//> true true true
+//> true true true
+//> true true false
+
+//--- type4-composite-pointer.kn
+// [expr.type]/4: neither operand has the type both are brought to.
+import std;
+struct A { int32_t a; };
+struct B { int32_t b; };
+struct D : A, B {};
+int32_t main() {
+    const D d{A{1}, B{2}};
+    B b{3};
+    B* pb = &b;
+    std::println("{} {}", &d == pb, &d != pb);
+    int32_t x = 1;
+    int32_t* p = &x;
+    const int32_t* cp = &x;
+    int32_t** pp = &p;
+    const int32_t** cpp = &cp;
+    std::println("{} {}", pp == cpp, **(true ? pp : cpp));
+    static_assert(std::same_as<decltype(true ? pp : cpp), const int32_t* const*>);
+    static_assert(std::same_as<decltype(true ? &d : pb), const B*>);
+    const void* v = &d;
+    static_assert(std::same_as<decltype(true ? v : p), const void*>);
+    return 0;
+}
+//> false true
+//> false 1
+
+//--- eq2-operands.kn
+// [expr.eq]/2, /3.
+enum class E { A };
+enum class F { A };
+struct S { int32_t v; };
+struct T {};
+int32_t f() { return 1; }
+int32_t g(int32_t x) { return x; }
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    double* q = nullptr;
+    S s{1};
+    T* t = nullptr;
+    void* v = nullptr;
+    bool a = p == q; // expect-error: operator '==' cannot be applied to 'int32_t*' and 'double*'
+    bool b = &f == &g; // expect-error: operator '==' cannot be applied to
+    bool c = E::A == F::A; // expect-error: operator '==' cannot be applied to 'E' and 'F'
+    bool d = E::A == 0; // expect-error: operator '==' cannot be applied to 'E' and 'int32_t'
+    bool e = &s == t; // expect-error: operator '==' cannot be applied to 'S*' and 'T*'
+    bool h = s == s; // expect-error: operator '==' cannot be applied to 'S' and 'S'
+    bool i = p == x; // expect-error: operator '==' cannot be applied to 'int32_t*' and 'int32_t'
+    return 0;
+}
+
+//--- eq7-numbers.kn
+// [expr.eq]/5, /7: C++ converts; 0 is a null pointer there.
+int32_t main() {
+    int32_t x = 1;
+    uint32_t u = 1;
+    int32_t* p = &x;
+    bool a = x == u; // expect-error: the operands of '==' have different types, 'int32_t' and 'uint32_t'
+    bool b = x == 1.0; // expect-error: the operands of '==' have different types, 'int32_t' and 'double'
+    bool c = true == 1; // expect-error: operator '==' cannot be applied to 'bool' and 'int32_t'
+    bool d = 'a' == 97; // expect-error: operator '==' cannot be applied to 'char' and 'int32_t'
+    bool e = p == 0; // expect-error: operator '==' cannot be applied to 'int32_t*' and 'int32_t'
+    return 0;
+}
+// differs: §4.2 both operands have the same type, §3.1 bool and char are not numbers, §4.3 0 is not a null pointer
+
+//--- bit1-values.kn
+// [expr.bit.and]/1, [expr.xor]/1, [expr.or]/1, and their precedence.
+import std;
+int32_t main() {
+    uint32_t a = 0xF0F0;
+    uint32_t b = 0xFF00;
+    int32_t n = -1;
+    int32_t m = 6;
+    std::println("{:x} {:x} {:x}", a & b, a ^ b, a | b);
+    std::println("{} {} {}", n & m, n ^ m, n | m);
+    std::println("{} {}", 1 | 6 ^ 3 & 2, (1 | 6) ^ 3);
+    return 0;
+}
+//> f000 ff0 fff0
+//> 6 -7 -1
+//> 5 4
+
+//--- bit1-operands.kn
+// The operands are integers.
+enum class E { A };
+int32_t main() {
+    double d = 1.0;
+    int32_t x = 1;
+    auto a = d & d; // expect-error: operator '&' cannot be applied to 'double' and 'double'
+    auto b = E::A | E::A; // expect-error: operator '|' cannot be applied to 'E' and 'E'
+    auto c = &x ^ x; // expect-error: operator '^' cannot be applied to 'int32_t*' and 'int32_t'
+    return 0;
+}
+
+//--- bit1-bool-and-char.kn
+int32_t main() {
+    bool b = true;
+    int32_t x = 1;
+    auto a = b & b; // expect-error: operator '&' cannot be applied to 'bool' and 'bool'
+    auto c = 'a' | 'b'; // expect-error: operator '|' cannot be applied to 'char' and 'char'
+    auto d = x & 2 == 2; // expect-error: operator '&' cannot be applied to 'int32_t' and 'bool'
+    b |= b; // expect-error: operator '|=' cannot be applied to 'bool' and 'bool'
+    return 0;
+}
+// differs: §3.1 bool and char are not numbers
+
+//--- log1-short-circuit.kn
+// [expr.log.and]/1, [expr.log.or]/1.
+import std;
+struct Flag {
+    bool on;
+    operator bool() const { return on; }
+};
+bool t(int32_t n, bool r) {
+    std::print("{} ", n);
+    return r;
+}
+int32_t main() {
+    bool a = t(1, false) && t(2, true);
+    bool b = t(3, true) || t(4, true);
+    bool c = t(5, true) || t(6, true) && t(7, false);
+    std::println("{} {} {}", a, b, c);
+    std::println("{} {}", Flag{true} && Flag{false}, Flag{false} || true);
+    static_assert(std::same_as<decltype(Flag{true} && Flag{true}), bool>);
+    return 0;
+}
+//> 1 3 5 false true true
+//> false true
+
+//--- log1-numbers-and-pointers.kn
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    bool a = x && true; // expect-error: operator '&&' cannot be applied to 'int32_t' and 'bool'
+    bool b = p || false; // expect-error: operator '||' cannot be applied to 'int32_t*' and 'bool'
+    return 0;
+}
+// differs: §7.1 only a bool, or a class that converts to one, is a condition
+
+//--- cond1-grouping.kn
+// [expr.cond]/1.
+import std;
+int32_t f(int32_t x) {
+    std::print("{} ", x);
+    return x;
+}
+int32_t main() {
+    bool c = false;
+    int32_t x = 5;
+    int32_t y = 6;
+    c ? x : y = 11;
+    (c ? x : y) += 1;
+    std::println("{} {}", x, y);
+    std::println("{}", c ? 1 : !c ? 2 : 3);
+    std::println("{}", f(1) > 0 ? f(2) : f(3));
+    return 0;
+}
+//> 5 12
+//> 2
+//> 1 2 2
+
+//--- cond2-void.kn
+// [expr.cond]/2.2.
+import std;
+void a() { std::print("a "); }
+void b() { std::print("b "); }
+void f(bool c) { return c ? a() : b(); }
+int32_t main() {
+    bool c = false;
+    c ? a() : b();
+    f(true);
+    static_assert(std::same_as<decltype(c ? a() : b()), void>);
+    std::println("");
+    return 0;
+}
+//> b a 
+
+//--- cond2-void-and-a-value.kn
+// [expr.cond]/2: both or neither.
+void a() {}
+int32_t main() {
+    bool c = false;
+    c ? a() : 1; // expect-error: the two branches of '?:' have different types, 'void' and 'int32_t'
+    return 0;
+}
+
+//--- cond4-const.kn
+// [expr.cond]/4.1, /5: an object that is const and one that is not. The
+// result names one of them.
+import std;
+struct S { int32_t v; };
+int32_t main() {
+    bool c = true;
+    S a{1};
+    const S b{2};
+    const S& r = c ? a : b;
+    a.v = 7;
+    int32_t i = 1;
+    const int32_t j = 2;
+    std::println("{} {}", r.v, &(c ? i : j) == &i);
+    static_assert(std::same_as<decltype((c ? i : j)), const int32_t&>);
+    static_assert(std::same_as<decltype((c ? a : b)), const S&>);
+    static_assert(std::same_as<decltype(c ? S{1} : b), const S>);
+    static_assert(std::same_as<decltype(c ? std::move(a) : std::move(b)), const S&&>);
+    return 0;
+}
+//> 7 true
+
+//--- cond4-base.kn
+// [expr.cond]/4.1: an object of a derived class and one of its base.
+import std;
+struct A { int32_t a; };
+struct B { int32_t b; };
+struct D : A, B {};
+struct Shape {
+    virtual int32_t sides() const { return 0; }
+    virtual ~Shape() = default;
+};
+struct Square : Shape {
+    int32_t sides() const override { return 4; }
+};
+constexpr int32_t pick(bool c) {
+    D d{A{1}, B{2}};
+    B b{4};
+    return (c ? d : b).b;
+}
+int32_t main() {
+    bool c = true;
+    D d{A{1}, B{2}};
+    B b{4};
+    B& r = c ? d : b;
+    r.b = 9;
+    static_assert(std::same_as<decltype((c ? d : b)), B&>);
+    static_assert(pick(true) == 2 && pick(false) == 4);
+    Square q{};
+    Shape s{};
+    std::println("{} {} {}", d.b, (c ? q : s).sides(), (c ? s : q).sides());
+    static_assert(std::same_as<decltype(c ? std::move(b) : std::move(d)), B&&>);
+    return 0;
+}
+//> 9 4 0
+
+//--- cond4-slicing.kn
+// [expr.cond]/4.3.2: C++ makes a copy of the base in the derived object.
+struct B { int32_t b; };
+struct D : B {};
+int32_t main() {
+    bool c = true;
+    D d{B{1}};
+    B b = c ? d : B{2}; // expect-error: the result would be a copy of only the base class part
+    return b.b;
+}
+// differs: §5.7 no slicing
+
+//--- cond4-class-conversion.kn
+// [expr.cond]/4.3.3: one branch converts to what the other is.
+import std;
+struct M {
+    int32_t v;
+    implicit M(int32_t x) : v{x} {}
+};
+struct N {
+    int32_t v;
+    implicit operator int32_t() const { return v; }
+};
+int32_t main() {
+    bool c = false;
+    M m{3};
+    int32_t i = 4;
+    N n{5};
+    M a = c ? m : i;
+    M b = c ? 8 : m;
+    int32_t d = c ? i : n;
+    std::println("{} {} {}", a.v, b.v, d);
+    static_assert(std::same_as<decltype(c ? m : i), M>);
+    static_assert(std::same_as<decltype(c ? n : i), int32_t>);
+    std::string s = "abc";
+    std::string t = c ? s : "def";
+    std::string u = c ? "x" : s;
+    std::optional<int32_t> o = c ? std::optional<int32_t>{1} : std::nullopt;
+    std::println("{} {} {}", t, u, o.has_value());
+    return 0;
+}
+//> 4 3 5
+//> def abc false
+
+//--- cond4-both-ways.kn
+// [expr.cond]/4: each converts to the other.
+struct B {
+    int32_t v;
+    implicit B(int32_t x) : v{x} {}
+    implicit B(const A& a);
+};
+struct A {
+    int32_t v;
+    A(int32_t x) : v{x} {}
+    implicit A(const B& b) : v{b.v} {}
+};
+B::B(const A& a) : v{a.v} {}
+struct C { int32_t v; };
+int32_t main() {
+    bool c = true;
+    A a{1};
+    B b{2};
+    C d{3};
+    (c ? a : b).v; // expect-error: each converts to the other
+    (c ? a : d).v; // expect-error: the two branches of '?:' have different types, 'A' and 'C'
+    return 0;
+}
+
+//--- cond5-given-up.kn
+// [expr.cond]/5, /6: two xvalues are one; otherwise it is a new object,
+// made from the branch that was chosen.
+import std;
+struct S {
+    int32_t v;
+    S(int32_t x) : v{x} {}
+    S(const S& o) : v{o.v} { std::print("copy "); }
+    S(S&& o) : v{o.v} { std::print("move "); }
+};
+int32_t main() {
+    bool c = true;
+    S a{1};
+    S b{2};
+    S&& x = c ? std::move(a) : std::move(b);
+    std::println("{}", &x == &a);
+    S r = c ? std::move(a) : std::move(b);
+    S q = c ? a : S{3};
+    S p = c ? S{4} : S{5};
+    S o = c ? std::move(a) : b;
+    std::println("{}", r.v + q.v + p.v + o.v);
+    static_assert(std::same_as<decltype(c ? std::move(a) : std::move(b)), S&&>);
+    static_assert(std::same_as<decltype(c ? std::move(a) : b), S>);
+    return 0;
+}
+//> true
+//> move copy move 7
+
+//--- cond5-extended-temporary.kn
+// [class.temporary]/6: a temporary in the branch that was chosen lives as
+// long as the reference; the branch that was not chosen makes none.
+import std;
+struct T {
+    int32_t v;
+    T(int32_t x) : v{x} {}
+    ~T() { std::print("~{} ", v); }
+};
+int32_t main() {
+    T b{1};
+    for (int32_t i = 0; i < 2; ++i) {
+        const T& r = i == 0 ? static_cast<T&&>(T{4}) : std::move(b);
+        std::println("{}", r.v);
+    }
+    return 0;
+}
+//> 4
+//> ~4 1
+//> ~1 
+
+//--- cond6-copy-that-is-deleted.kn
+// [expr.cond]/7.1: the result is initialized from the branch.
+struct S {
+    int32_t v;
+    S(int32_t x) : v{x} {}
+    S(const S&) = delete;
+};
+int32_t main() {
+    bool c = true;
+    S a{1};
+    return (c ? a : S{2}).v; // expect-error: its copy constructor is deleted
+}
+
+//--- cond7-pointers.kn
+// [expr.cond]/7.3, /7.5.
+import std;
+int32_t f(int32_t x) { return x + 1; }
+int32_t g(int32_t x) { return x + 2; }
+int32_t main() {
+    bool c = false;
+    int32_t x = 1;
+    const int32_t* q = &x;
+    auto p = c ? nullptr : &x;
+    std::println("{} {}", *p, (c ? &f : g)(1));
+    static_assert(std::same_as<decltype(c ? &x : q), const int32_t*>);
+    static_assert(std::same_as<decltype(c ? nullptr : nullptr), decltype(nullptr)>);
+    int32_t* n = c ? nullptr : nullptr;
+    std::println("{}", n == nullptr);
+    return 0;
+}
+//> 1 3
+//> true
+
+//--- cond7-different-types.kn
+// [expr.cond]/7: nothing brings these together.
+enum class E { X };
+enum class F { X };
+struct A { int32_t v; };
+int32_t main() {
+    bool c = true;
+    A a{1};
+    int32_t i = 1;
+    double d = 1.0;
+    int32_t* p = &i;
+    double* q = &d;
+    auto x1 = c ? a : i; // expect-error: have different types, 'A' and 'int32_t'
+    auto x2 = c ? E::X : F::X; // expect-error: have different types, 'E' and 'F'
+    auto x3 = c ? p : q; // expect-error: have different types, 'int32_t*' and 'double*'
+    auto x4 = c ? i : p; // expect-error: have different types, 'int32_t' and 'int32_t*'
+    auto x5 = c ? E::X : 1; // expect-error: have different types, 'E' and 'int32_t'
+    return 0;
+}
+
+//--- cond7-numbers.kn
+// [expr.cond]/7.2: C++ applies the usual arithmetic conversions.
+int32_t main() {
+    bool c = true;
+    int32_t i = 1;
+    double d = 1.0;
+    auto x1 = c ? i : d; // expect-error: have different types, 'int32_t' and 'double'
+    auto x2 = c ? i : int64_t(1); // expect-error: have different types, 'int32_t' and 'int64_t'
+    auto x3 = c ? true : 1; // expect-error: have different types, 'bool' and 'int32_t'
+    auto x4 = i ? 1 : 2; // expect-error: a condition must have type 'bool', not 'int32_t'
+    return 0;
+}
+// differs: §4.2 no conversions between numbers of different types, §7.1 a condition is a bool
+
+//--- cond1-temporaries.kn
+// Only the temporaries of the branch that was chosen are made and
+// destroyed; one a reference is bound to lives as long as it does.
+import std;
+struct T {
+    int32_t v;
+    T(int32_t x) : v{x} {}
+    ~T() { std::print("~{} ", v); }
+};
+int32_t main() {
+    bool c = false;
+    std::println("{}", (c ? T{1} : T{2}).v);
+    const T& r = c ? T{3} : T{4};
+    std::println("{}", r.v);
+    return 0;
+}
+//> 2
+//> ~2 4
+//> ~4 
+
+//--- cond-returned-reference.kn
+// A reference to a local variable through either branch; clang warns.
+constexpr int32_t kept = 1;
+const int32_t& f(bool c) {
+    const int32_t local = 1;
+    return c ? kept : local; // expect-error: cannot return a reference to 'local'
+}
+const int32_t& g(bool c, const int32_t& a) { return c ? kept : a; }
+int32_t main() { return 0; }
+// differs: §4.4 returning a reference to a local variable is an error
+
+//--- yield1-co-yield.kn
+// [expr.yield]: outside of a coroutine C++ rejects it as well.
+int32_t f(int32_t x) {
+    co_yield x; // expect-error: 'co_yield' is not part of Kern; Kern has no coroutines
+    return 1;
+}
+int32_t main() { return 0; }
+
+//--- throw1-throw.kn
+// [expr.throw]/1, [expr.cond]/2.1.
+int32_t f(int32_t x) {
+    if (x > 5)
+        throw 5; // expect-error: 'throw' is not part of Kern; Kern has no exceptions
+    return x > 0 ? x : throw x; // expect-error: 'throw' is not part of Kern; Kern has no exceptions
+}
+int32_t g() {
+    throw; // expect-error: 'throw' is not part of Kern; Kern has no exceptions
+}
+int32_t main() { return 0; }
+// differs: §9 no exceptions
+
+//--- ass1-result.kn
+// [expr.ass]/1, /2, /6: an lvalue naming the left operand; right to left.
+import std;
+int32_t main() {
+    int32_t a = 0;
+    int32_t b = 0;
+    a = b = 3;
+    (a = 4) = 5;
+    (a += 1) *= 2;
+    std::println("{} {}", a, b);
+    a = 10;
+    a -= 3;
+    a *= 2;
+    a /= 3;
+    a %= 3;
+    a |= 8;
+    a &= 12;
+    a ^= 5;
+    a <<= 2;
+    a >>= 1;
+    std::println("{}", a);
+    static_assert(std::same_as<decltype(a = 1), int32_t&>);
+    static_assert(std::same_as<decltype(a += 1), int32_t&>);
+    a = 1;
+    a += a += 2;
+    std::println("{}", a);
+    return 0;
+}
+//> 12 3
+//> 26
+//> 6
+
+//--- ass1-order.kn
+// [expr.ass]/1, /6: the right operand first; the left one once.
+import std;
+size_t at(size_t i) {
+    std::print("at{} ", i);
+    return i;
+}
+int32_t value(int32_t x) {
+    std::print("value{} ", x);
+    return x;
+}
+int32_t main() {
+    std::array<int32_t, 3> xs{1, 2, 3};
+    xs[at(0)] = value(7);
+    xs[at(1)] += value(8);
+    std::println("{} {}", xs[0], xs[1]);
+    int32_t i = 1;
+    i = i++ + 1;
+    std::println("{}", i);
+    return 0;
+}
+//> value7 at0 value8 at1 7 10
+//> 2
+
+//--- ass1-left-operand.kn
+// [expr.ass]/1: a modifiable lvalue.
+struct K { const int32_t c; };
+int32_t f() { return 1; }
+int32_t main() {
+    const int32_t c = 1;
+    int32_t a = 1;
+    K k{1};
+    K k2{2};
+    c = 2; // expect-error: cannot assign to a const object: 'c' is declared const
+    c += 2; // expect-error: a const object: 'c' is declared const
+    5 = a; // expect-error: cannot assign to a temporary value
+    f() = 2; // expect-error: cannot assign to a temporary value
+    a + 1 = 2; // expect-error: cannot assign to a temporary value
+    k = k2; // expect-error: cannot assign to an object of type 'K' because its member 'c' is const
+    f = f; // expect-error: cannot assign to a temporary value
+    return 0;
+}
+
+//--- ass3-conversions.kn
+// [expr.ass]/3.
+import std;
+struct M {
+    int32_t v;
+    implicit M(int32_t x) : v{x} {}
+};
+struct B { int32_t b; };
+struct D : B {};
+int32_t main() {
+    int64_t w = 1;
+    int32_t n = 2;
+    w = n;
+    M m{1};
+    m = 5;
+    D d{B{3}};
+    B* b = nullptr;
+    b = &d;
+    const int32_t* p = nullptr;
+    p = &n;
+    double x = 0.0;
+    x = 1.5f;
+    std::println("{} {} {} {} {}", w, m.v, b->b, *p, x);
+    p = nullptr;
+    std::println("{}", p == nullptr);
+    return 0;
+}
+//> 2 5 3 2 1.5
+//> true
+
+//--- ass3-no-conversion.kn
+// [expr.ass]/3.
+enum class E { A };
+struct S { int32_t v; };
+int32_t main() {
+    int32_t a = 1;
+    int32_t* p = &a;
+    const int32_t* q = &a;
+    E e = E::A;
+    S s{1};
+    a = p; // expect-error: cannot assign a value of type 'int32_t*' to an object of type 'int32_t'
+    p = q; // expect-error: cannot assign a value of type 'const int32_t*' to an object of type 'int32_t*'
+    e = 0; // expect-error: cannot assign a value of type 'int32_t' to an object of type 'E'
+    a = E::A; // expect-error: cannot assign a value of type 'E' to an object of type 'int32_t'
+    s = 1; // expect-error: cannot assign a value of type 'int32_t' to an object of type 'S'
+    return 0;
+}
+
+//--- ass3-narrowing.kn
+// [expr.ass]/3: these change the value without a word in C++.
+int32_t main() {
+    int32_t a = 1;
+    bool b = true;
+    uint8_t u = 1;
+    a = 1.5; // expect-error: cannot assign a value of type 'double' to an object of type 'int32_t'
+    b = 2; // expect-error: cannot assign a value of type 'int32_t' to an object of type 'bool'
+    u = a; // expect-error: cannot assign a value of type 'int32_t' to an object of type 'uint8_t'
+    u += a; // expect-error: cannot assign a value of type 'int32_t' to an object of type 'uint8_t'
+    return 0;
+}
+// differs: §4.2 only conversions that keep every value
+
+//--- ass6-compound.kn
+// [expr.ass]/6.
+import std;
+int32_t main() {
+    uint8_t u = 250;
+    u += 10;
+    uint32_t w = 1;
+    w -= 2;
+    double d = 1.0;
+    d /= 4.0;
+    d += 1.5f;
+    std::array<int32_t, 3> xs{1, 2, 3};
+    int32_t* p = xs.data();
+    p += 2;
+    p -= 1;
+    int64_t n = 1;
+    p += n;
+    std::println("{} {} {} {}", u, w, d, *p);
+    return 0;
+}
+//> 4 4294967295 1.75 3
+
+//--- ass6-operands.kn
+// [expr.ass]/6: a number, or a pointer for += and -=.
+enum class E { A };
+int32_t main() {
+    int32_t a = 1;
+    int32_t* p = &a;
+    void* v = p;
+    E e = E::A;
+    p *= 2; // expect-error: operator '*=' cannot be applied to 'int32_t*' and 'int32_t'
+    p += p; // expect-error: operator '+=' cannot be applied to 'int32_t*' and 'int32_t*'
+    p += 1.0; // expect-error: operator '+=' cannot be applied to 'int32_t*' and 'double'
+    e += 1; // expect-error: operator '+=' cannot be applied to 'E' and 'int32_t'
+    a <<= 1.0; // expect-error: operator '<<=' cannot be applied to 'int32_t' and 'double'
+    return 0;
+}
+
+//--- ass8-braces.kn
+// [expr.ass]/8: x = {v} is x = T{v}.
+struct P { int32_t x; int32_t y; };
+int32_t main() {
+    int32_t a = 1;
+    P p{1, 2};
+    a = {5}; // expect-error: a '{...}' here needs its type written in front of it
+    a = {}; // expect-error: a '{...}' here needs its type written in front of it
+    p = {3, 4}; // expect-error: a '{...}' here needs its type written in front of it
+    p = P{3, 4};
+    return 0;
+}
+// differs: §3.2 '{...}' without a type only initializes
+
+//--- comma1-operator.kn
+// [expr.comma]/1.
+int32_t g() { return 1; }
+int32_t main() {
+    int32_t a = 1;
+    int32_t b = 2;
+    a = 1, b = 2; // expect-error: Kern has no comma operator; write one statement for each expression
+    int32_t c = (g(), b); // expect-error: Kern has no comma operator; evaluate the first expression in a statement of its own
+    for (int32_t i = 0; i < 3; ++i, ++a) // expect-error: Kern has no comma operator; do the second step at the end of the loop's body
+        c += i;
+    if (g(), b == 2) // expect-error: Kern has no comma operator; evaluate the first expression before the condition
+        c += 1;
+    return g(), c; // expect-error: Kern has no comma operator; evaluate the first expression in a statement before the 'return'
+}
+// differs: §7.1 no comma operator
+
+//--- comma2-two-variables-in-a-for.kn
+// [dcl.dcl]: one error for the loop, none for the names it declares.
+int32_t main() {
+    int32_t n = 0;
+    for (int32_t i = 0, j = 9; i < j; ++i, --j) { // expect-error: a declaration introduces exactly one name
+        n += i + j;
+    }
+    return n;
+}
+// differs: §3.1 one name in a declaration
+
+//--- comma2-separators.kn
+// [expr.comma]/2: where a comma separates, it is not the operator; and in
+// a fold, which Kern has, the values are thrown away.
+import std;
+int32_t sum(int32_t a, int32_t b) { return a + b; }
+template <typename... T> void show(T... xs) { (std::print("{} ", xs), ...); }
+int32_t main() {
+    std::array<int32_t, 2> xs{1, 2};
+    show(sum(1, 2), xs[1]);
+    std::println("");
+    return 0;
+}
+//> 3 2 

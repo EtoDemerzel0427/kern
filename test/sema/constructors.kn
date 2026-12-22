@@ -99,7 +99,7 @@ void g() {
     Buf q{small};
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this call to a constructor of 'Buf' is ambiguous: more than one fits equally well
     Res r = true ? a : Res{1};
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:13: error: cannot copy an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:20: error: cannot copy an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
     Res s = make().fd;
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:13: error: cannot initialize a variable of type 'Res' with a value of type 'int32_t'
 }

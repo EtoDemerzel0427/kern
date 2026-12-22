@@ -19,6 +19,14 @@ Stmt *Parser::parseStatement() {
   llvm::SMLoc Start = cur().getLocation();
 
   dropSpecifierOnType();
+  // "co_return x;": the lexer reported the word; the statement is dropped.
+  if (cur().is(tok::identifier)) {
+    llvm::StringRef Word = cur().getText();
+    if (Word == "co_return" || Word == "co_yield" || Word == "throw")
+      return nullptr;
+    if (Word == "co_await") // "co_await x;" is checked as "x;"
+      return consume(), parseStatement();
+  }
   switch (cur().getKind()) {
   case tok::l_brace:
     return parseCompoundStmt();
@@ -141,6 +149,9 @@ Stmt *Parser::parseStatement() {
   Expr *E = parseExpression();
   if (!E)
     return nullptr;
+  E = rejectComma(E, "write one statement for each expression");
+  if (!E)
+    return nullptr;
   expect(tok::semi, "after expression");
   return Ctx.create<ExprStmt>(E, rangeFrom(Start));
 }
@@ -158,8 +169,10 @@ CompoundStmt *Parser::parseCompoundStmt() {
   while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
     if (Stmt *S = parseStatement())
       Body.push_back(S);
-    else
+    else {
       skipToStmtEnd(); // drop the broken statement and keep going
+      ++NumDropped;
+    }
     Body.append(PendingStmts.begin(), PendingStmts.end());
     PendingStmts.clear();
   }
@@ -168,8 +181,21 @@ CompoundStmt *Parser::parseCompoundStmt() {
   return Ctx.create<CompoundStmt>(Ctx.copyArray<Stmt *>(Body), rangeFrom(Start));
 }
 
+Expr *Parser::rejectComma(Expr *E, const char *Instead) {
+  if (cur().isNot(tok::comma))
+    return E;
+  errorAtCur(llvm::Twine("Kern has no comma operator; ") + Instead);
+  while (E && tryConsume(tok::comma))
+    E = parseExpression();
+  return E;
+}
+
 Expr *Parser::parseCondition() {
   Expr *Cond = parseExpression();
+  if (!Cond)
+    return nullptr;
+  Cond = rejectComma(Cond,
+                     "evaluate the first expression before the condition");
   if (!Cond)
     return nullptr;
   // "if (a = b)" is almost always a typo for "==" (spec §7.1). The syntax is
@@ -502,6 +528,27 @@ Stmt *Parser::parseDoStmt() {
 // for-init:
 //   ';' | var-decl | expression ';'
 Stmt *Parser::parseForStmt() {
+  size_t Open = Index + 1;
+  if (Stmt *Loop = parseForLoop())
+    return Loop;
+  if (Tokens[Open].isNot(tok::l_paren))
+    return nullptr;
+  // After an error inside the parentheses the whole loop is left out, body
+  // and all: the header has ';'s of its own, which end no statement, and
+  // the body uses names the header would have declared.
+  size_t At = Index;
+  Index = Open;
+  skipBalanced();
+  if (At >= Index || cur().is(tok::eof)) {
+    Index = At; // the error was in the body
+    return nullptr;
+  }
+  parseStatement();
+  ++NumDropped;
+  return Ctx.create<NullStmt>(rangeFrom(Tokens[Open - 1].getLocation()));
+}
+
+Stmt *Parser::parseForLoop() {
   llvm::SMLoc Start = cur().getLocation();
   auto Names = lambdaScope();
   consume(); // 'for'
@@ -524,6 +571,9 @@ Stmt *Parser::parseForStmt() {
     Expr *E = parseExpression();
     if (!E)
       return nullptr;
+    E = rejectComma(E, "evaluate the first expression before the loop");
+    if (!E)
+      return nullptr;
     if (!expect(tok::semi, "after the for-loop initializer"))
       return nullptr;
     Init = Ctx.create<ExprStmt>(E, rangeFrom(InitStart));
@@ -541,6 +591,9 @@ Stmt *Parser::parseForStmt() {
   Expr *Inc = nullptr;
   if (cur().isNot(tok::r_paren)) {
     Inc = parseExpression();
+    if (!Inc)
+      return nullptr;
+    Inc = rejectComma(Inc, "do the second step at the end of the loop's body");
     if (!Inc)
       return nullptr;
   }
@@ -615,6 +668,10 @@ Stmt *Parser::parseReturnStmt() {
   Expr *Value = nullptr;
   if (cur().isNot(tok::semi)) {
     Value = parseExpression();
+    if (!Value)
+      return nullptr;
+    Value = rejectComma(Value, "evaluate the first expression in a statement "
+                               "before the 'return'");
     if (!Value)
       return nullptr;
   }

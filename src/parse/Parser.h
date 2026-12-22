@@ -431,6 +431,10 @@ private:
   /// Consumes '(' '[' or '{' and everything up to the bracket that closes
   /// it.
   void skipBalanced();
+  /// After E, where C++ could go on with the comma operator: "a, b" is an
+  /// error that says what to write Instead, and goes on as b, whose value
+  /// it is in C++. Null if b cannot be read.
+  Expr *rejectComma(Expr *E, const char *Instead);
   /// V, marked as a declaration the parser reported an error in.
   VarDecl *invalidVar(VarDecl *V);
   Stmt *parseWhileStmt();
@@ -443,6 +447,7 @@ private:
   Stmt *parseUsingEnum();
   Stmt *parseDoStmt();
   Stmt *parseForStmt();
+  Stmt *parseForLoop();
   Stmt *parseRangeFor(llvm::SMLoc Start, VarDecl *LoopVar);
   Stmt *parseReturnStmt();
   /// An expression used as a condition. Rejects a bare assignment (spec §7.1).
@@ -619,6 +624,10 @@ private:
   bool ImportsParsed = false;
   bool SkipBodies = false;
   size_t Index = 0;
+  /// How many statements were left out because of an error. The error may
+  /// have been counted before the function that has it: removed keywords
+  /// are reported while the file is read.
+  unsigned NumDropped = 0;
   /// The identifiers among the tokens [Begin, Index) are written in code
   /// that other modules compile (TranslationUnit::getTravellingNames).
   void noteTravellingNames(size_t Begin);

@@ -220,6 +220,51 @@ bool Sema::isImplicitlyConvertible(QualType From, QualType To) const {
   return false;
 }
 
+QualType Sema::compositePointerType(QualType A, QualType B) const {
+  A = A.withoutConst();
+  B = B.withoutConst();
+  if (A == B || B->isNullPtr())
+    return A;
+  if (A->isNullPtr())
+    return B;
+  QualType PA = A->getPointee(), PB = B->getPointee();
+  bool EitherConst = PA.isConst() || PB.isConst();
+  auto PointerTo = [&](QualType T) {
+    return Ctx.getPointerType(EitherConst ? T.withConst() : T.withoutConst());
+  };
+  if (PA->isFunction() || PB->isFunction())
+    return {};
+  if (PA->isVoid() || baseDistance(PB, PA) > 0)
+    return PointerTo(PA);
+  if (PB->isVoid() || baseDistance(PA, PB) > 0)
+    return PointerTo(PB);
+  // "T**" and "const T**": const where either has it, and then at every
+  // level above, or a "const T*" could be stored where a "T*" is
+  // ([conv.qual]/3).
+  llvm::SmallVector<bool, 4> Const;
+  bool AboveNeeded = false;
+  unsigned Deepest = 0; // the deepest level where something was added
+  while (true) {
+    Const.push_back(PA.isConst() || PB.isConst());
+    if (PA.isConst() != PB.isConst()) {
+      AboveNeeded = true;
+      Deepest = Const.size() - 1;
+    }
+    if (!PA->isPointer() || !PB->isPointer())
+      break;
+    PA = PA->getPointee();
+    PB = PB->getPointee();
+  }
+  if (PA.getType() != PB.getType())
+    return {};
+  QualType T = PA;
+  for (unsigned I = Const.size(); I-- > 0;) {
+    bool IsConst = Const[I] || (AboveNeeded && I < Deepest);
+    T = Ctx.getPointerType(IsConst ? T.withConst() : T.withoutConst());
+  }
+  return T;
+}
+
 bool Sema::checkUnambiguousBase(const RecordDecl *Derived,
                                 const RecordDecl *Base, llvm::SMLoc Loc) {
   if (!Derived || !Base || Derived == Base ||
@@ -1992,10 +2037,10 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
 void Sema::checkOperandPair(Expr *LHS, Expr *RHS, QualType Hint) {
   if (hasLiteralType(LHS) && !hasLiteralType(RHS)) {
     QualType R = checkExpr(RHS, Hint);
-    checkExpr(LHS, R ? R : Hint);
+    checkExpr(LHS, R ? literalHint(R) : Hint);
   } else {
     QualType L = checkExpr(LHS, Hint);
-    checkExpr(RHS, hasLiteralType(RHS) && L ? L : Hint);
+    checkExpr(RHS, hasLiteralType(RHS) && L ? literalHint(L) : Hint);
   }
 }
 
@@ -2154,6 +2199,16 @@ QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
     return T->isPointer() && !T->getPointee()->isVoid() &&
            !T->getPointee()->isFunction();
   };
+  // "const T*" against "T*", a pointer to a class against one to its base,
+  // p == nullptr: both are brought to one type ([expr.type]/4).
+  auto ToOnePointerType = [&]() {
+    QualType T = compositePointerType(L, R);
+    if (!T)
+      return false;
+    implicitCast(E->getLHS(), T);
+    implicitCast(E->getRHS(), T);
+    return true;
+  };
   // Functions are not in any order: only == and != compare them.
   if (L->isFunctionPointer() || R->isFunctionPointer())
     if (Op != BinaryOp::Equal && Op != BinaryOp::NotEqual)
@@ -2203,8 +2258,8 @@ QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
     // Two floating-point numbers can also be unordered: one is a NaN.
     if (L->isArithmetic() && R->isArithmetic() && L != R)
       return Mismatch();
-    if (L == R && (L->isArithmetic() || L->isChar() || L->isPointer() ||
-                   L->isEnum()))
+    if ((L == R && (L->isArithmetic() || L->isChar() || L->isEnum())) ||
+        (L->isPointer() && R->isPointer() && ToOnePointerType()))
       return orderingType(E->getOpLoc(), L->isFloating());
     return Invalid();
 
@@ -2220,22 +2275,15 @@ QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
         return Mismatch();
       return Ctx.getBoolType();
     }
-    if (L == R && (L->isChar() || L->isPointer() || L->isEnum() ||
+    if (L == R && (L->isChar() || L->isEnum() ||
                    (IsEquality && (L->isBool() || L->isNullPtr()))))
       return Ctx.getBoolType();
-    // p == nullptr, and "T*" against "const T*": bring one side to the
-    // other's type.
-    if ((L->isPointer() || L->isNullPtr()) &&
-        (R->isPointer() || R->isNullPtr())) {
-      if (isImplicitlyConvertible(R, L)) {
-        implicitCast(E->getRHS(), L);
-        return Ctx.getBoolType();
-      }
-      if (isImplicitlyConvertible(L, R)) {
-        implicitCast(E->getLHS(), R);
-        return Ctx.getBoolType();
-      }
-    }
+    // nullptr is equal to a pointer or not; it is not in any order.
+    auto Comparable = [&](QualType T) {
+      return T->isPointer() || (IsEquality && T->isNullPtr());
+    };
+    if (Comparable(L) && Comparable(R) && ToOnePointerType())
+      return Ctx.getBoolType();
     return Invalid();
   }
 
@@ -2481,51 +2529,120 @@ QualType Sema::checkAssignment(BinaryExpr *E) {
 
 QualType Sema::checkConditional(ConditionalExpr *E, QualType Hint) {
   checkCondition(E->getCond());
-  checkOperandPair(E->getThen(), E->getElse(), Hint);
-  QualType T = typeOf(E->getThen()).withoutConst();
-  QualType F = typeOf(E->getElse()).withoutConst();
+  Expr *Then = E->getThen(), *Else = E->getElse();
+  checkOperandPair(Then, Else, Hint);
+  QualType T = typeOf(Then), F = typeOf(Else);
   if (!T || !F || !typeOf(E->getCond()))
     return {};
 
-  // Two numbers of different types are a mismatch, exactly as for a binary
-  // operator. Only pointers are brought to a common type: "c ? p : nullptr".
-  bool BothPointerLike = (T->isPointer() || T->isNullPtr()) &&
-                         (F->isPointer() || F->isNullPtr());
-  QualType Result;
-  if (T == F) {
-    Result = T;
-  } else if (!BothPointerLike) {
-    // falls through to the error below
-  } else if (isImplicitlyConvertible(F, T)) {
-    implicitCast(E->getElse(), T);
-    Result = T;
-  } else if (isImplicitlyConvertible(T, F)) {
-    implicitCast(E->getThen(), F);
-    Result = F;
-  }
-  if (!Result) {
+  // When both branches name an object, the result is whichever object was
+  // chosen, as in C++: "return a < b ? b : a;" in a function returning
+  // "const T&" refers to a or b, not to a copy.
+  auto Names = [&](QualType Ty, bool AsLValue) {
+    setType(E, Ty, AsLValue);
+    if (!AsLValue)
+      setXValue(E);
+    noteNotRead(Then);
+    noteNotRead(Else);
+    return Ty;
+  };
+  // Otherwise it is a new value. An object is made from the chosen branch
+  // right where the result is wanted.
+  auto Makes = [&](QualType Ty) {
+    if (Ty->isRecord() &&
+        (!requireCopyOrMove(Ty, Then, ConversionSite::Initialization) ||
+         !requireCopyOrMove(Ty, Else, ConversionSite::Initialization)))
+      return QualType();
+    setType(E, Ty);
+    return Ty;
+  };
+  auto Mismatch = [&](const llvm::Twine &Why = "") {
     error(E->getLoc(),
-          "the two branches of '?:' have different types, '" + toString(T) +
-              "' and '" + toString(F) + "'",
-          {E->getThen()->getRange(), E->getElse()->getRange()});
+          "the two branches of '?:' have different types, '" +
+              toString(T.withoutConst()) + "' and '" +
+              toString(F.withoutConst()) + "'" + Why,
+          {Then->getRange(), Else->getRange()});
+    return QualType();
+  };
+
+  if (T.getType() == F.getType()) {
+    // One 'const' is enough for the result.
+    QualType Either = T.isConst() ? T : F;
+    if (isLValue(Then) && isLValue(Else))
+      return Names(Either, /*AsLValue=*/true);
+    if (isXValue(Then) && isXValue(Else))
+      return Names(Either, /*AsLValue=*/false);
+    return Makes(T->isRecord() ? Either : T.withoutConst());
+  }
+
+  // Two numbers of different types are a mismatch, exactly as for a binary
+  // operator. Pointers are brought to a common type: "c ? p : nullptr".
+  auto IsPointerLike = [](QualType Ty) {
+    return Ty->isPointer() || Ty->isNullPtr();
+  };
+  if (IsPointerLike(T) && IsPointerLike(F)) {
+    QualType Common = compositePointerType(T, F);
+    if (!Common)
+      return Mismatch();
+    implicitCast(Then, Common);
+    implicitCast(Else, Common);
+    return Makes(Common);
+  }
+  if (T->isVoid() || F->isVoid() || (!T->isRecord() && !F->isRecord()))
+    return Mismatch();
+
+  // One of them is an object of a class: one branch may become what the
+  // other is ([expr.cond]/4). Best is a reference to the other's type,
+  // bound to the object itself: "c ? circle : shape" names a Shape.
+  struct Attempt {
+    ImplicitConversion C;
+    QualType Target;
+    bool Slices = false;
+  };
+  auto Try = [&](const Expr *From, const Expr *To) {
+    Attempt A;
+    QualType FromTy = typeOf(From), ToTy = typeOf(To);
+    if (isGLValue(To)) {
+      A.Target = Ctx.getReferenceType(ToTy, isXValue(To));
+      A.C = findConversion(From, A.Target, /*User=*/false);
+      if (A.C.Kind == ImplicitConversion::Bind)
+        return A;
+    }
+    A.Target = ToTy;
+    A.C = {};
+    A.Slices = isSlicing(FromTy, ToTy);
+    if (!A.Slices)
+      A.C = findConversion(From, ToTy.withoutConst());
+    return A;
+  };
+  Attempt ThenToElse = Try(Then, Else), ElseToThen = Try(Else, Then);
+  // "c ? name : "none"": a string literal becomes what it is used for, as
+  // a number does. The other branch does not become a string_view.
+  if (ThenToElse.C && ElseToThen.C) {
+    if (isa<StringLiteral>(ignoreParens(Else)))
+      ThenToElse.C = {};
+    else if (isa<StringLiteral>(ignoreParens(Then)))
+      ElseToThen.C = {};
+  }
+  if (ThenToElse.C && ElseToThen.C)
+    return Mismatch("; each converts to the other, so write the one that is "
+                    "meant");
+  if (!ThenToElse.C && !ElseToThen.C) {
+    // A Circle and a Shape that is a temporary, or a const Circle and a
+    // Shape that is not const: nothing they could both name.
+    if (ThenToElse.Slices || ElseToThen.Slices)
+      return Mismatch("; the result would be a copy of only the base class "
+                      "part of one of them");
+    return Mismatch();
+  }
+  bool ThenConverts = bool(ThenToElse.C);
+  const Attempt &A = ThenConverts ? ThenToElse : ElseToThen;
+  Expr *From = ThenConverts ? Then : Else;
+  if (!convertTo(From, A.Target, ConversionSite::Initialization))
     return {};
-  }
-  if (Result->isVoid() || Result->isNullPtr()) {
-    error(E->getLoc(), "the branches of '?:' must produce a value");
-    return {};
-  }
-  // When both branches are lvalues of exactly the same type, the result
-  // is whichever object was chosen, as in C++: "return a < b ? b : a;" in
-  // a function returning "const T&" refers to a or b, not to a copy.
-  // Otherwise it is a temporary.
-  QualType Then = typeOf(E->getThen());
-  if (isLValue(E->getThen()) && isLValue(E->getElse()) &&
-      Then == typeOf(E->getElse())) {
-    setType(E, Then, /*IsLValue=*/true);
-    return Then;
-  }
-  setType(E, Result);
-  return Result;
+  if (A.Target->isReference())
+    return Names(A.Target->getReferent(), isLValue(ThenConverts ? Else : Then));
+  return Makes(A.Target->isRecord() ? A.Target : A.Target.withoutConst());
 }
 
 void Sema::forgetLiteralType(Expr *E) {

@@ -1,0 +1,41 @@
+// A temporary in a branch of '?:' that a reference is bound to: it lives as
+// long as the reference, and is destroyed only if it was made, on every way
+// out of the scope (C++ [class.temporary]/6; docs/audit/expr.compare.md).
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+import std;
+struct B {
+    int32_t v;
+    B(int32_t x) : v{x} {}
+    ~B() { std::print("~{} ", v); }
+};
+struct D : B {
+    int32_t w;
+    D(int32_t x) : B{x}, w{x} {}
+};
+struct R { const B& r; int32_t k; };
+struct P { B b; int32_t n; };
+int32_t f(bool c, int32_t stop) {
+    B o{9};
+    for (int32_t i = 0; i < 3; ++i) {
+        B&& x = (i == 1) == c ? D{i + 20} : std::move(o);
+        if (i == stop)
+            return x.v;
+        std::print("x{} ", x.v);
+    }
+    return 0;
+}
+int32_t main() {
+    bool c = true;
+    B b{1};
+    std::println("{}", f(true, 9)); // CHECK: x9 x21 ~21 x9 ~9 0
+    std::println("{}", f(false, 0)); // CHECK-NEXT: ~20 ~9 20
+    std::println("{}", f(true, 1)); // CHECK-NEXT: x9 ~21 ~9 21
+    R r{c ? D{5} : std::move(b), 1};
+    std::println("r{}", r.r.v); // CHECK-NEXT: r5
+    const int32_t& n = (P{B{6}, 7}.n);
+    std::println("n{}", n); // CHECK-NEXT: n7
+    const int32_t& k = (c ? D{12} : std::move(b)).v;
+    std::println("k{}", k); // CHECK-NEXT: k12
+    return 0;
+    // CHECK-NEXT: ~12 ~6 ~5 ~1
+}

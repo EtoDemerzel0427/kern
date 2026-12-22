@@ -537,6 +537,9 @@ private:
   /// Has the temporary that E made at Temp destroyed when its time comes:
   /// with the locals of the scope if it is one of those above.
   void ownTemporary(const Expr *E, Value Temp);
+  /// Cleanup::Flag for a temporary of type T that was just made: none if
+  /// the code that makes it always runs.
+  Value madeFlag(QualType T);
   /// The address a reference bound to E holds: the object E names, or a
   /// temporary made to hold E's value.
   Value emitReferenceBinding(const Expr *E);
@@ -1242,6 +1245,11 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
       return;
     }
     FullExpr Scope(*this, Keep);
+    // "T&& r = c ? f() : std::move(x);": the result of f(), if it is made.
+    Info->forEachBranchTemporary(Init, [&](const Expr *Temp) {
+      ExtendedTemporaries.insert(Temp);
+      findExtendedTemporaries(Temp);
+    });
     Locals[V] = emitReferenceBinding(Init);
     return;
   }
@@ -1799,13 +1807,16 @@ void Lowerer::Impl::pushTemporary(Value Addr, QualType T, bool OwnsStorage) {
       Temporaries.push_back({Addr, T, {}, 0, {}, Storage});
     return;
   }
-  Value Flag;
-  if (ConditionalDepth != 0) {
-    // The flag is false when the function starts.
-    Flag = B.slot(Bool, "cleanup.active", /*ZeroOnEntry=*/true);
-    B.store(B.constInt(Bool, 1), Flag, Bool);
-  }
-  Temporaries.push_back({Addr, T, Flag, 0, {}, Storage});
+  Temporaries.push_back({Addr, T, madeFlag(T), 0, {}, Storage});
+}
+
+Value Lowerer::Impl::madeFlag(QualType T) {
+  if (ConditionalDepth == 0 || !needsDestruction(T))
+    return {};
+  // The flag is false when the function starts.
+  Value Flag = B.slot(Bool, "cleanup.active", /*ZeroOnEntry=*/true);
+  B.store(B.constInt(Bool, 1), Flag, Bool);
+  return Flag;
 }
 
 //===----------------------------------------------------------------------===//
@@ -2280,7 +2291,8 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
   }
 
   case Expr::K_Conditional: {
-    // Both branches are lvalues of one type: the address of the chosen one.
+    // Both branches name an object: the address of the chosen one, or of
+    // the base in it that the result names.
     const auto *C = cast<ConditionalExpr>(E);
     Block Then = B.createBlock("cond.then");
     Block Else = B.createBlock("cond.else");
@@ -2288,11 +2300,11 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     B.branch(emitRValue(C->getCond()), Then, Else);
     ++ConditionalDepth;
     B.setInsertPoint(Then);
-    Value ThenAddr = emitLValue(C->getThen());
+    Value ThenAddr = emitReferenceBinding(C->getThen());
     Block ThenEnd = B.getInsertBlock();
     B.jump(End);
     B.setInsertPoint(Else);
-    Value ElseAddr = emitLValue(C->getElse());
+    Value ElseAddr = emitReferenceBinding(C->getElse());
     Block ElseEnd = B.getInsertBlock();
     B.jump(End);
     --ConditionalDepth;
@@ -2357,7 +2369,7 @@ Value Lowerer::Impl::emitObjectAddress(const Expr *E) {
 
 void Lowerer::Impl::ownTemporary(const Expr *E, Value Temp) {
   if (ExtendedTemporaries.erase(E))
-    Cleanups.push_back({Temp, typeOf(E), {}, 0, {}, Temp});
+    Cleanups.push_back({Temp, typeOf(E), madeFlag(typeOf(E)), 0, {}, Temp});
   else
     pushTemporary(Temp, typeOf(E));
 }
@@ -3149,6 +3161,8 @@ Value Lowerer::Impl::emitConditional(const ConditionalExpr *E) {
   --ConditionalDepth;
 
   B.setInsertPoint(End);
+  if (Info->get(E).Ty->isVoid()) // "c ? f() : g()", two calls
+    return {};
   // A pointer, a null pointer and a reference are all addresses.
   QualType T = Info->get(E).Ty;
   if (T->isPointer() || T->isNullPtr())
