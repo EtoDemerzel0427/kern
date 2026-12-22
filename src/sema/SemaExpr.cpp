@@ -2,6 +2,7 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "lex/Lexer.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/Support/Error.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -1415,7 +1416,7 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
   case Expr::K_Cast:
     return checkCast(cast<CastExpr>(E));
   case Expr::K_Member:
-    return checkMember(cast<MemberExpr>(E));
+    return checkMember(cast<MemberExpr>(E), Hint);
   case Expr::K_InitList:
     if (cast<InitListExpr>(E)->isBracedList())
       return checkBracedList(cast<InitListExpr>(E), Hint);
@@ -1599,6 +1600,8 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
     if (!FunctionsByName.count(E->getName())) {
       if (Trap && !Trap->Errors)
         Trap->Undeclared = true;
+      if (Lexer::isRemovedKeyword(E->getName()))
+        return {}; // "typeid", which the lexer reported
       error(E->getLoc(), "use of undeclared name '" + E->getName() + "'",
             E->getRange());
       noteOuterMember(E->getName());
@@ -1636,6 +1639,8 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
     Ty = varType(V);
   } else if (const auto *P = dyn_cast<ParamDecl>(D)) {
     Ty = P->getType();
+    if (Ty && ConstCopies.count(P))
+      Ty = Ty.getNonReferenceType().withConst();
   } else if (const auto *F = dyn_cast<FieldDecl>(D)) {
     // In the type of a member, as in C++: the members before it.
     if (DeclaringField && !CurFunction && UnevaluatedClass &&
@@ -1836,6 +1841,18 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
     setType(E, Ctx.getBoolType());
     return Ctx.getBoolType();
   }
+  // "+[](int32_t x) { ... }": the pointer the lambda converts to.
+  if (Op == UnaryOp::Plus && Ty->isRecord() &&
+      Ty->getRecordDecl()->isClosure())
+    for (const FunctionDecl *M : Ty->getRecordDecl()->getMethods())
+      if (M->isClosureConversion() && M->getReturnType()) {
+        QualType Pointer = M->getReturnType();
+        if (!applyUserConversion(Operand, M, Pointer,
+                                 ConversionSite::Initialization))
+          return {};
+        setType(E, Pointer);
+        return Pointer;
+      }
   if ((Ty->isRecord() || Ty->isEnum()) && Op != UnaryOp::AddrOf) {
     Expr *Operands[] = {Operand};
     const FunctionDecl *F = resolveOperator(
@@ -1857,6 +1874,12 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
 
   switch (Op) {
   case UnaryOp::Plus:
+    // "+p" is p, "+f" the pointer to f ([expr.unary.op]/7).
+    if (Ty->isPointer()) {
+      setType(E, Ty);
+      return Ty;
+    }
+    [[fallthrough]];
   case UnaryOp::Minus:
     if (!Ty->isArithmetic())
       return Invalid("a number");
@@ -2607,6 +2630,8 @@ QualType Sema::checkCall(CallExpr *E) {
       if (!FunctionsByName.count(Callee->getName())) {
         if (Trap && !Trap->Errors)
           Trap->Undeclared = true;
+        if (Lexer::isRemovedKeyword(Callee->getName()))
+          return {}; // "noexcept(x)", which the lexer reported
         error(Callee->getLoc(),
               "use of undeclared name '" + Callee->getName() + "'",
               Callee->getRange());
@@ -3445,7 +3470,7 @@ const RecordDecl *Sema::qualifiedMemberScope(const MemberExpr *E,
   return nullptr;
 }
 
-QualType Sema::checkMember(MemberExpr *E) {
+QualType Sema::checkMember(MemberExpr *E, QualType Hint) {
   QualType Object;
   bool ObjectIsLValue;
   const RecordDecl *R = checkMemberObject(E, Object, ObjectIsLValue);
@@ -3486,7 +3511,33 @@ QualType Sema::checkMember(MemberExpr *E) {
   }
   if (!F) {
     // checkCall handles "o.f(x)" itself, so a member function that gets
-    // here is being used as a value.
+    // here is being used as a value: a static one is a function like any
+    // other, and the object is evaluated all the same.
+    askMethods(R, E->getName());
+    llvm::SmallVector<FunctionDecl *, 2> Static =
+        staticMethods(R, E->getName());
+    // Only one function can be meant ([over.over]/1 is about names, "S::h").
+    if (!Static.empty() &&
+        llvm::count_if(R->getMethods(), [&](const FunctionDecl *M) {
+          return M->getName() == E->getName();
+        }) > 1) {
+      error(E->getNameLoc(),
+            "'" + E->getName() + "' is overloaded; through an object it can "
+            "only be called, so name the function as '" +
+                R->getQualifiedName() + "::" + E->getName() + "'",
+            E->getRange());
+      return {};
+    }
+    if (!Static.empty()) {
+      QualType Ty = checkFunctionName(
+          E, (R->getQualifiedName() + "::" + E->getName()).str(), Static, Hint);
+      if (!Ty)
+        return {};
+      const auto *Fn = cast<FunctionDecl>(Body->get(E).Target);
+      return checkMemberAccess(R, Fn, Fn->getAccess(), E->getNameLoc(), Naming)
+                 ? Ty
+                 : QualType();
+    }
     if (hasMemberFunction(R, E->getName()))
       error(E->getNameLoc(), "'" + E->getName() +
                                  "' is a member function; it can only be "

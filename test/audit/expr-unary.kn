@@ -1,0 +1,729 @@
+// Audit of N4950 7.6.2, [expr.unary]: * & + - ! ~, ++x and --x, co_await,
+// sizeof, alignof, noexcept(e), new and delete; docs/audit/expr.unary.md.
+// test/audit/Inputs/expr-unary.cpp has the same programs in C++;
+// utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- op1-indirection.kn
+// [expr.unary.op]/1: an lvalue; "&*p" and "*&x" cancel out.
+import std;
+int32_t f(int32_t x) { return x + 1; }
+int32_t main() {
+    int32_t x = 5;
+    int32_t* p = &x;
+    int32_t** pp = &p;
+    *p = 6;
+    **pp += 1;
+    std::println("{} {} {}", x, &*p == p, *&x);
+    auto fp = &f;
+    std::println("{} {}", (*fp)(1), (**fp)(1));
+    const int32_t* c = &x;
+    std::println("{} {}", std::same_as<decltype(*p), int32_t&>, std::same_as<decltype(*c), const int32_t&>);
+    return 0;
+}
+//> 7 true 7
+//> 2 2
+//> true true
+
+//--- op1-indirection-needs-an-object-pointer.kn
+int32_t main() {
+    int32_t x = 1;
+    *x; // expect-error: operator '*' needs a pointer
+    *nullptr; // expect-error: operator '*' needs a pointer
+    const int32_t* c = &x;
+    *c = 2; // expect-error: cannot assign to a const object
+    return 0;
+}
+
+//--- op1-indirection-through-void.kn
+int32_t main() {
+    int32_t x = 1;
+    void* v = &x;
+    *v; // expect-error: cannot dereference a 'void*'
+    return 0;
+}
+
+//--- op1-indirection-of-a-lambda.kn
+// [over.built]: through the pointer the lambda converts to.
+import std;
+int32_t main() {
+    auto f = [](int32_t x) { return x + 1; };
+    std::println("{}", (*f)(1)); // expect-error: operator '*' cannot be applied to 'lambda'
+    return 0;
+}
+// differs: no built-in operators through a conversion function (spec 5.6)
+
+//--- op3-address.kn
+// /3: "pointer to T", T with its const; of a member, a static member, an
+// element, a base; "++x" and "x = 3" are lvalues.
+import std;
+struct S {
+    int32_t a = 1;
+    int32_t b = 2;
+    static constexpr int32_t k = 3;
+};
+struct D : S {};
+int32_t main() {
+    S s;
+    const S c;
+    D d;
+    auto p = &s.b;
+    auto q = &c.b;
+    auto k = &S::k;
+    std::println("{} {} {} {}", *p, *q, *k, *&d.a);
+    std::println("{} {}", std::same_as<decltype(p), int32_t*>, std::same_as<decltype(q), const int32_t*>);
+    int32_t& r = s.a;
+    std::println("{} {}", &r == &s.a, &s.k == &S::k);
+    int32_t x = 1;
+    std::println("{} {} {}", &++x == &x, &(x = 3) == &x, &(x += 1) == &x);
+    std::array<int32_t, 2> a{1, 2};
+    std::println("{}", &a[1] - &a[0]);
+    return 0;
+}
+//> 2 2 3 1
+//> true true
+//> true true
+//> true true true
+//> 1
+
+//--- op3-address-of-a-prvalue.kn
+struct S { int32_t a = 1; };
+enum class E { A };
+int32_t f() { return 1; }
+int32_t main() {
+    int32_t x = 1;
+    &1; // expect-error: cannot take the address of a temporary value
+    &f(); // expect-error: cannot take the address of a temporary value
+    &(x + 1); // expect-error: cannot take the address of a temporary value
+    &x++; // expect-error: cannot take the address of a temporary value
+    &S{}.a; // expect-error: cannot take the address of a temporary value
+    &E::A; // expect-error: cannot take the address of a temporary value
+    &nullptr; // expect-error: cannot take the address of a temporary value
+    return 0;
+}
+
+//--- op3-address-of-a-string-literal.kn
+import std;
+int32_t main() {
+    auto p = &"abc"; // expect-error: cannot take the address of a temporary value
+    return 0;
+}
+// differs: a string literal is a std::string_view, a value (spec 3.1)
+
+//--- op3-address-of-a-static-member-function.kn
+// /3.2, [expr.ref]/6.3: a function like any other, also named through an
+// object, which is evaluated.
+import std;
+struct S {
+    static int32_t g() { return 4; }
+    static int32_t h(int32_t) { return 1; }
+    static int32_t h(char) { return 2; }
+};
+using F = int32_t(*)(char);
+using G = int32_t(*)();
+S make() {
+    std::println("make");
+    return S{};
+}
+constexpr F K = &S::h;
+int32_t main() {
+    S s;
+    S* p = &s;
+    auto a = S::g;
+    auto b = &S::g;
+    auto c = s.g;
+    auto d = &p->g;
+    auto e = make().g;
+    std::println("{} {} {} {} {} {}", a(), b(), c(), d(), e(), (&S::g)());
+    F f = S::h;
+    F g = &S::h;
+    std::println("{} {} {}", f('a'), g('a'), K('a'));
+    std::println("{} {}", std::same_as<decltype(&S::g), G>, a == b);
+    return 0;
+}
+//> make
+//> 4 4 4 4 4 4
+//> 2 2 2
+//> true true
+
+//--- op3-overloaded-static-member-function-through-an-object.kn
+struct S {
+    static int32_t h(int32_t) { return 1; }
+    static int32_t h(char) { return 2; }
+};
+using F = int32_t(*)(char);
+int32_t main() {
+    S s;
+    F f = s.h; // expect-error: through an object it can only be called
+    return 0;
+}
+
+//--- op3-address-of-a-private-static-member-function.kn
+class C {
+    static int32_t g() { return 4; }
+public:
+    int32_t x = 0;
+};
+int32_t main() {
+    C c;
+    auto a = &C::g; // expect-error: is a private member
+    auto b = c.g; // expect-error: is a private member
+    return 0;
+}
+
+//--- op4-pointer-to-member.kn
+struct S {
+    int32_t a = 1;
+    int32_t m() { return 5; }
+};
+int32_t main() {
+    auto p = &S::a; // expect-error: is a member that each object has
+    auto q = &S::m; // expect-error: is a member function that is not static
+    return 0;
+}
+// differs: no pointers to members (spec 4.3)
+
+//--- op4-qualified-name-in-a-member-function.kn
+// "&a" and "&(S::a)" are the member of this object.
+import std;
+struct S {
+    int32_t a = 1;
+    int32_t* f() { return &a; }
+    int32_t* g() { return &(S::a); }
+};
+int32_t main() {
+    S s;
+    std::println("{} {}", s.f() == &s.a, s.g() == &s.a);
+    return 0;
+}
+//> true true
+
+//--- op5-overloaded-address.kn
+struct S {
+    S* operator&() { return nullptr; } // expect-error: unary '&' cannot be overloaded
+};
+int32_t main() { return 0; }
+// differs: '&' always takes the address (spec 5.6)
+
+//--- op6-address-of-an-overloaded-function.kn
+import std;
+int32_t f(int32_t x) { return x; }
+int32_t f(char x) { return 100; }
+using F = int32_t(*)(char);
+int32_t main() {
+    F p = &f;
+    F q = &(f);
+    std::println("{} {}", p('a'), q('a'));
+    return 0;
+}
+//> 100 100
+
+//--- op6-which-function-is-not-known.kn
+int32_t f(int32_t x) { return x; }
+int32_t f(char x) { return 100; }
+int32_t main() {
+    auto p = &f; // expect-error: names 2 overloaded functions
+    return 0;
+}
+
+//--- op7-plus.kn
+// /7: numbers, pointers, functions; what a lambda converts to.
+import std;
+using U = int32_t(*)(int32_t);
+int32_t f(int32_t x) { return x + 1; }
+int32_t main() {
+    int32_t x = 1;
+    int32_t* p = &x;
+    double d = 1.5;
+    std::println("{} {} {}", +x, +d, +p == p);
+    auto g = +f;
+    std::println("{}", g(1));
+    auto h = +[](int32_t v) { return v * 2; };
+    std::println("{} {}", h(4), std::same_as<decltype(h), U>);
+    h = [](int32_t v) { return v * 3; };
+    std::println("{}", h(4));
+    std::println("{} {}", std::same_as<decltype(+p), int32_t*>, std::same_as<decltype(+x), int32_t>);
+    return 0;
+}
+//> 1 1.5 true
+//> 2
+//> 8 true
+//> 12
+//> true true
+
+//--- op7-plus-of-a-lambda-that-captures.kn
+int32_t main() {
+    int32_t x = 1;
+    auto h = +[x](int32_t v) { return v * x; }; // expect-error: operator '+' cannot be applied to 'lambda'
+    return 0;
+}
+
+//--- op7-no-promotion.kn
+// The operand's own type, in C++ int.
+import std;
+int32_t main() {
+    int8_t a = 5;
+    uint8_t u = 200;
+    std::println("{} {} {}", sizeof(+a), sizeof(-a), sizeof(~u));
+    return 0;
+}
+//> 1 1 1
+// differs: no integral promotions (spec 4.2)
+
+//--- op8-minus.kn
+import std;
+int32_t main() {
+    int32_t x = 3;
+    uint32_t u = 1;
+    double d = 0.0;
+    std::println("{} {} {} {}", -x, - -x, -u, -d);
+    std::println("{} {}", -2147483648, -x * 2);
+    return 0;
+}
+//> -3 3 4294967295 -0
+//> -2147483648 -6
+
+//--- op8-minus-of-a-pointer.kn
+int32_t main() {
+    int32_t x = 0;
+    int32_t* p = &x;
+    -p; // expect-error: operator '-' needs a number
+    -nullptr; // expect-error: operator '-' needs a number
+    return 0;
+}
+
+//--- op8-minus-of-bool-and-char.kn
+int32_t main() {
+    bool b = true;
+    char c = 'a';
+    -b; // expect-error: operator '-' needs a number
+    +c; // expect-error: operator '+' needs a number
+    return 0;
+}
+// differs: bool and char are not numbers (spec 3.1)
+
+//--- op9-not.kn
+// /9: bool, or what a class converts to in a condition.
+import std;
+struct B {
+    bool v;
+    operator bool() const { return v; }
+};
+int32_t main() {
+    B b{true};
+    std::optional<int32_t> o;
+    std::println("{} {} {} {}", !true, !b, !!b, !o);
+    std::println("{}", std::same_as<decltype(!b), bool>);
+    return 0;
+}
+//> false false true true
+//> true
+
+//--- op9-not-of-a-number-or-pointer.kn
+int32_t main() {
+    int32_t x = 0;
+    int32_t* p = &x;
+    !x; // expect-error: operator '!' needs a 'bool'
+    !p; // expect-error: operator '!' needs a 'bool'
+    return 0;
+}
+// differs: no conversion to bool in a condition (spec 7.1)
+
+//--- op10-complement.kn
+import std;
+int32_t main() {
+    int32_t x = 5;
+    uint32_t u = 0;
+    std::println("{} {} {}", ~x, ~u, ~~x);
+    return 0;
+}
+//> -6 4294967295 5
+
+//--- op10-complement-of-a-float.kn
+int32_t main() {
+    ~1.5; // expect-error: operator '~' needs an integer
+    int32_t x = 0;
+    ~&x; // expect-error: operator '~' needs an integer
+    return 0;
+}
+
+//--- op-overloaded.kn
+// [over.unary]: the same operators on a class.
+import std;
+struct V {
+    int32_t x;
+    V operator-() const { return V{-x}; }
+    V operator+() const { return *this; }
+    int32_t operator*() const { return x * 100; }
+    V operator~() const { return V{~x}; }
+    bool operator!() const { return x == 0; }
+    V& operator++() { ++x; return *this; }
+    V& operator--() { --x; return *this; }
+};
+int32_t main() {
+    V v{3};
+    std::println("{} {} {} {} {}", (-v).x, (+v).x, *v, (~v).x, !v);
+    std::println("{}", (++v).x);
+    std::println("{}", (--v).x);
+    return 0;
+}
+//> -3 3 300 -4 false
+//> 4
+//> 3
+
+//--- op-through-a-conversion-function.kn
+struct W {
+    int32_t x;
+    implicit operator int32_t() const { return x; }
+};
+int32_t main() {
+    W w{3};
+    int32_t y = -w; // expect-error: operator '-' cannot be applied to 'W'
+    return y;
+}
+// differs: no built-in operators through a conversion function (spec 5.6)
+
+//--- incr1-prefix.kn
+// [expr.pre.incr]: an lvalue, the operand itself.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    ++x = 5;
+    ++++x;
+    int32_t& r = --x;
+    std::println("{} {}", x, &r == &x);
+    double d = 1.5;
+    --d;
+    float f = 1.0f;
+    ++f;
+    std::println("{} {}", d, f);
+    std::array<int32_t, 3> a{1, 2, 3};
+    int32_t* p = a.data();
+    std::println("{} {}", *++p, -*--p);
+    uint8_t u = 255;
+    ++u;
+    std::println("{}", u);
+    return 0;
+}
+//> 6 true
+//> 0.5 2
+//> 2 -1
+//> 0
+
+//--- incr1-operand.kn
+struct S {};
+enum class E { A };
+int32_t main() {
+    bool b = true;
+    ++b; // expect-error: operator '++' needs a number
+    const int32_t c = 1;
+    ++c; // expect-error: cannot increment a const object
+    ++5; // expect-error: cannot increment a temporary value
+    E e = E::A;
+    ++e; // expect-error: operator '++' cannot be applied to 'E'
+    S s;
+    ++s; // expect-error: operator '++' cannot be applied to 'S'
+    int32_t x = 1;
+    ++x++; // expect-error: cannot increment a temporary value
+    return 0;
+}
+
+//--- incr2-decrement-of-bool.kn
+int32_t main() {
+    bool b = true;
+    --b; // expect-error: operator '--' needs a number
+    return 0;
+}
+
+//--- await-co-await.kn
+int32_t main() {
+    co_await 1; // expect-error: 'co_await' is not part of Kern
+    return 0;
+}
+
+//--- sizeof1-type.kn
+import std;
+struct S { int32_t a; char c; };
+struct Empty {};
+int32_t main() {
+    std::println("{} {} {} {}", sizeof(S), sizeof(Empty), sizeof(bool), sizeof(char));
+    std::println("{} {}", sizeof(int32_t*), sizeof(std::array<int32_t, 3>));
+    return 0;
+}
+//> 8 1 1 1
+//> 8 12
+
+//--- sizeof1-expression.kn
+// The operand is not evaluated; "sizeof" binds like the other prefix
+// operators.
+import std;
+struct S {
+    int32_t a;
+    char c;
+    static constexpr int64_t k = 2;
+    int16_t get() const { return 1; }
+    size_t sizes() const { return sizeof a + sizeof(c) + sizeof(*this) + sizeof this->a; }
+};
+int32_t f() {
+    std::println("not called");
+    return 1;
+}
+constexpr S C{1, 'a'};
+constexpr size_t K = sizeof(C) + sizeof C.a;
+int32_t main() {
+    int32_t x = 1;
+    int32_t& r = x;
+    int32_t* p = nullptr;
+    S s{1, 'a'};
+    std::println("{} {} {} {}", sizeof(x), sizeof x, sizeof(s.c), sizeof(f()));
+    std::println("{} {} {} {}", sizeof r, sizeof p, sizeof *p, sizeof(p[3]));
+    std::println("{} {} {} {}", sizeof(S::a), sizeof(S::k), sizeof(S{}), sizeof(s.get()));
+    std::println("{} {} {} {}", sizeof x + 1, sizeof -x, sizeof(x) * 2, sizeof (s).c);
+    std::println("{} {} {}", sizeof(x++), x, sizeof sizeof x);
+    std::println("{} {} {} {}", sizeof 'a', sizeof true, sizeof 1.5, sizeof 1.5f);
+    std::println("{} {}", sizeof(int64_t(3)), sizeof(static_cast<int8_t>(3)));
+    std::println("{} {}", K, s.sizes());
+    std::array<int32_t, sizeof(x)> arr{};
+    static_assert(sizeof(x) == 4);
+    std::println("{}", arr.size());
+    return 0;
+}
+//> 4 4 1 4
+//> 4 8 4 4
+//> 4 8 8 2
+//> 5 4 8 1
+//> 4 1 8
+//> 1 1 8 4
+//> 8 1
+//> 12 17
+//> 4
+
+//--- sizeof1-in-a-template.kn
+import std;
+struct S { int32_t a; char c; };
+template<typename T>
+size_t one(const T& t) { return sizeof(t) + sizeof t.a; }
+template<typename... Ts>
+size_t all(Ts... xs) { return (sizeof(xs) + ... + 0); }
+int32_t main() {
+    std::println("{} {}", one(S{1, 'a'}), all(1, 'a', 2.0));
+    return 0;
+}
+//> 12 13
+
+//--- sizeof1-operand.kn
+struct S {
+    int32_t a;
+    int32_t m() { return 1; }
+    static int32_t g() { return 1; }
+};
+int32_t f(int32_t x) { return x; }
+void v() {}
+int32_t main() {
+    auto fp = f;
+    sizeof(S::m); // expect-error: is a member function that is not static
+    sizeof(y); // expect-error: use of undeclared name 'y'
+    return 0;
+}
+
+//--- sizeof1-function-or-void.kn
+struct S { static int32_t g() { return 1; } };
+int32_t f(int32_t x) { return x; }
+void v() {}
+int32_t main() {
+    auto fp = f;
+    sizeof(f); // expect-error: this is a function
+    sizeof(*fp); // expect-error: this is a function
+    sizeof(S::g); // expect-error: this is a function
+    sizeof(v()); // expect-error: 'sizeof' needs a type that objects can have, not 'void'
+    sizeof(void); // expect-error: 'sizeof' needs a type that objects can have, not 'void'
+    return 0;
+}
+
+//--- sizeof1-type-of-a-function.kn
+// [dcl.ambig.res]/2: "T()" is a type here.
+struct S {};
+int32_t main() {
+    sizeof(S()); // expect-error: asks about the type of a function
+    return 0;
+}
+
+//--- sizeof1-type-without-parentheses.kn
+int32_t main() {
+    auto a = sizeof int32_t; // expect-error: expected '(' after 'sizeof'
+    return 0;
+}
+
+//--- sizeof1-function-pointer-type.kn
+int32_t main() {
+    auto a = sizeof(int32_t(*)(int32_t)); // expect-error: a function pointer type is written through a name
+    return 0;
+}
+// differs: function pointer types are written with 'using' (spec 4.3)
+
+//--- sizeof1-lambda-does-not-capture.kn
+// [expr.prim.lambda.capture]/7: an operand that is not evaluated uses no
+// variable, so nothing is captured, and nothing has to be.
+import std;
+struct S {
+    int32_t m;
+    size_t f() const {
+        auto l = [] { return sizeof(m) + sizeof(this->m) + sizeof(get()); };
+        return l();
+    }
+    bool g() const {
+        auto l = [] { return std::same_as<decltype((m)), const int32_t&>; };
+        return l();
+    }
+    size_t h() {
+        auto l = [&] { return sizeof(m); };
+        return sizeof(l);
+    }
+    int16_t get() const { return 1; }
+};
+template<typename T>
+size_t outer(T t) {
+    auto l = [](auto y) {
+        decltype(t) z = T{};
+        return sizeof(t) + sizeof(y) + sizeof(z);
+    };
+    return l('a');
+}
+int32_t main() {
+    int32_t x = 1;
+    auto a = [] { return sizeof(x); };
+    auto b = [=] { return sizeof x; };
+    auto c = [] { decltype(x) y = 3; return y; };
+    auto d = [] { return [] { return sizeof(x); }; };
+    auto e = [=] { return sizeof(x) + size_t(x); };
+    std::println("{} {} {} {} {}", a(), b(), c(), d()(), e());
+    std::println("{} {} {} {}", sizeof(a), sizeof(b), sizeof(d), sizeof(e));
+    auto f = [] { return std::same_as<decltype((x)), int32_t&>; };
+    auto g = [=] { return std::same_as<decltype((x)), const int32_t&>; };
+    auto h = [=] mutable { return std::same_as<decltype((x)), int32_t&>; };
+    std::println("{} {} {}", f(), g(), h());
+    S s{1};
+    std::println("{} {} {} {}", s.f(), s.g(), s.h(), outer(1.5));
+    return 0;
+}
+//> 4 4 3 4 5
+//> 1 1 1 4
+//> true true true
+//> 10 true 1 17
+
+//--- sizeof1-lambda-still-has-to-capture.kn
+int32_t main() {
+    int32_t x = 1;
+    auto a = [] { return sizeof(x) + size_t(x); }; // expect-error: the lambda does not capture it
+    return 0;
+}
+
+//--- sizeof1-lambda-pack.kn
+import std;
+template<typename... Ts>
+size_t f(Ts... xs) {
+    auto l = [] { return (sizeof(xs) + ... + 0); };
+    auto m = [=] { return [] { return (sizeof(xs) + ... + 0); }; };
+    auto n = [xs...] { return [] { return (sizeof(xs) + ... + 0); }; };
+    return l() * 10000 + m()() * 100 + n()() + sizeof(l) + sizeof(m);
+}
+int32_t main() {
+    std::println("{}", f(1, 'a'));
+    return 0;
+}
+//> 50507
+
+//--- sizeof2-reference-and-padding.kn
+import std;
+struct A { int64_t x; char c; };
+struct B : A { char d; };
+int32_t main() {
+    std::println("{} {} {}", sizeof(int32_t&), sizeof(A), sizeof(std::array<A, 2>));
+    return 0;
+}
+//> 4 16 32
+
+//--- sizeof4-pack.kn
+import std;
+template<typename... Ts>
+size_t count(Ts... xs) { return sizeof...(Ts) * 10 + sizeof...(xs); }
+int32_t main() {
+    std::println("{} {}", count(), count(1, 'a', 2.0));
+    return 0;
+}
+//> 0 33
+
+//--- sizeof5-type.kn
+import std;
+int32_t main() {
+    int32_t x = 1;
+    std::println("{} {}", std::same_as<decltype(sizeof(int32_t)), size_t>, std::same_as<decltype(sizeof x), size_t>);
+    return 0;
+}
+//> true true
+
+//--- alignof1-type.kn
+import std;
+struct S { int32_t a; char c; };
+int32_t main() {
+    int64_t x = 1;
+    std::println("{} {} {}", alignof(S), alignof(const int64_t&), alignof(std::array<int64_t, 3>));
+    std::println("{} {}", alignof(decltype(x)), std::same_as<decltype(alignof(S)), size_t>);
+    return 0;
+}
+//> 4 8 8
+//> 8 true
+
+//--- alignof1-void.kn
+int32_t main() {
+    auto a = alignof(void); // expect-error: 'alignof' needs a type that objects can have, not 'void'
+    return 0;
+}
+
+//--- alignof1-expression.kn
+int32_t main() {
+    int32_t x = 1;
+    auto a = alignof(x); // expect-error: 'alignof' takes a type
+    return 0;
+}
+// clang-differs: clang only warns (an extension)
+
+//--- noexcept-operator.kn
+int32_t main() {
+    bool b = noexcept(1 + 1); // expect-error: 'noexcept' is not part of Kern
+    return 0;
+}
+// differs: no function can throw (spec 9)
+
+//--- new-delete.kn
+int32_t main() {
+    int32_t* p = new int32_t(3); // expect-error: 'new' is not part of Kern
+    delete p; // expect-error: 'delete' is not part of Kern as an operator
+    return 0;
+}
+// differs: library functions do this (spec 11)
+
+//--- new-delete-library.kn
+// What takes their place.
+// kern-only: C++ writes new and delete
+import std;
+struct S {
+    int32_t v;
+    ~S() { std::println("~{}", v); }
+};
+int32_t main() {
+    {
+        auto p = std::make_unique<S>(1);
+        std::println("{}", p->v);
+    }
+    S* q = std::allocate<S>(1);
+    std::construct_at(q, 2);
+    std::println("{}", q->v);
+    std::destroy_at(q);
+    std::deallocate(q, 1);
+    return 0;
+}
+//> 1
+//> ~1
+//> 2
+//> ~2

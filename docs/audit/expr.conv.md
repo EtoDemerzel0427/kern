@@ -64,7 +64,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [expr.type]/1 | 引用类型的表达式按被引用的类型算 | 同 | |
 | [expr.type]/2 | 非类类型的纯右值去掉 `const` | 同 | |
 | [expr.type]/3 | 复合指针类型：基类、更 `const` 的、`void*`、`nullptr` | 同 | type3-composite-pointer-type；成员指针不适用（没有成员指针，§4.3） |
-| [expr.context]/1 | 不求值的操作数 | 同（`sizeof` 无） | context1-unevaluated-operand；`sizeof(表达式)` 还没有：context1-sizeof-expression（§7.1） |
+| [expr.context]/1 | 不求值的操作数 | 同 | context1-unevaluated-operand、context1-sizeof-expression（审 7.6.2 时做的） |
 | [expr.context]/2 | 丢弃值表达式 | 同 | `[[nodiscard]]` 的返回值被丢掉时警告，`void(...)` 表示有意丢掉 |
 
 ### [conv]

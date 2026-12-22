@@ -273,6 +273,9 @@ private:
     llvm::SMLoc ThisUse;
   };
   llvm::SmallVector<OpenLambda, 2> OpenLambdas;
+  /// In the operand of decltype or sizeof, or the body of a
+  /// requires-expression (NameUse::Unevaluated).
+  bool InUnevaluated = false;
   /// The names declared inside the open lambdas that are in scope,
   /// innermost last.
   llvm::SmallVector<llvm::StringRef, 16> LambdaLocals;

@@ -931,6 +931,9 @@ struct ClosureInfo {
   /// names its members if 'this' is captured.
   const RecordDecl *Owner = nullptr;
   llvm::ArrayRef<ClosureCapture> Captures;
+  /// What '*this' is in the enclosing code, captured or not: operands that
+  /// are not evaluated can name it. Null where there is none.
+  QualType OuterObject;
   /// The member holding 'this' (a pointer) or '*this' (a copy), or null.
   const FieldDecl *ThisField = nullptr;
   /// For a generic lambda, whose operator() is checked when it is called:

@@ -247,6 +247,12 @@ Expr *Parser::parseUnary() {
     return Ctx.create<UnaryExpr>(*Op, Operand, OpLoc, rangeFrom(Start));
   }
 
+  // "co_await x": the lexer reported the word; the operand is checked.
+  if (cur().is(tok::identifier) && cur().getText() == "co_await") {
+    consume();
+    return parseUnary();
+  }
+
   switch (cur().getKind()) {
   case tok::kw_sizeof:
   case tok::kw_alignof:
@@ -634,6 +640,7 @@ Expr *Parser::parseEnumerator(TypeRepr *Type, llvm::SMLoc Start) {
 
 // type-trait:
 //   ('sizeof' | 'alignof') '(' type ')'
+//   'sizeof' unary
 //   'is_trivially_copyable_v' '<' type '>'       (after 'std' '::')
 //   'is_trivially_destructible_v' '<' type '>'
 //   'is_same_v' '<' type ',' type '>'
@@ -658,16 +665,62 @@ Expr *Parser::parseTypeTrait(llvm::SMLoc Start) {
                                       rangeFrom(Start));
   }
   if (Name.is(tok::kw_sizeof) || Name.is(tok::kw_alignof)) {
-    if (!expect(tok::l_paren, "after '" + Name.getText() + "'"))
-      return nullptr;
+    bool IsSizeOf = Name.is(tok::kw_sizeof);
+    bool HasParen = cur().is(tok::l_paren);
     // Also "geom::Point", a type of another module.
-    if (typeNameLength() == 0 && cur().isNot(tok::kw_const)) {
-      errorAtCur("'" + Name.getText() + "' of an expression is not "
-                 "implemented yet; write the type, as in '" +
-                 Name.getText() + "(int32_t)'");
+    unsigned Length = typeNameLength(HasParen ? 1 : 0);
+    const Token &Next = peek((HasParen ? 1 : 0) + Length);
+    const Token &AfterNext = peek((HasParen ? 1 : 0) + Length + 1);
+    // "sizeof(T{})", "sizeof(T(x))", "sizeof(T::n)": a value, though a
+    // type comes first. "T(*)(U)" is still a type.
+    bool IsType =
+        (Length != 0 && !Next.isOneOf(tok::l_brace, tok::coloncolon) &&
+         !(Next.is(tok::l_paren) &&
+           !(AfterNext.isOneOf(tok::star, tok::amp) &&
+             peek((HasParen ? 1 : 0) + Length + 2).is(tok::r_paren)))) ||
+        peek(HasParen ? 1 : 0).is(tok::kw_const);
+    if (!HasParen && (IsType || !IsSizeOf)) {
+      errorAtCur("expected '(' after '" + Name.getText() +
+                 "': a type is written in parentheses");
       return nullptr;
     }
+    // C++ reads "T()" here as the type of a function ([dcl.ambig.res]/2).
+    if (HasParen && Length != 0 && Next.is(tok::l_paren) &&
+        AfterNext.is(tok::r_paren) && peek(Length + 3).is(tok::r_paren)) {
+      error(peek().getLocation(),
+            "'" + Name.getText() + "(T())' asks about the type of a function "
+            "that returns a T, as in C++; write '" + Name.getText() +
+            "(T)', or 'T{}' for a value");
+      return nullptr;
+    }
+    if (!IsType && !IsSizeOf) {
+      error(peek().getLocation(),
+            "'alignof' takes a type; for that of a value write "
+            "'alignof(decltype(x))'");
+      return nullptr;
+    }
+    if (!IsType) {
+      // "sizeof x" is "sizeof(decltype(x))": of a type T& it is the size
+      // of T, so what kind of value x is makes no difference.
+      llvm::SMLoc OperandStart = cur().getLocation();
+      llvm::SaveAndRestore<bool> NotEvaluated(InUnevaluated, true);
+      Expr *Operand = parseUnary();
+      if (!Operand)
+        return nullptr;
+      Types.push_back(Ctx.create<DecltypeTypeRepr>(Operand, /*IsConst=*/false,
+                                                   rangeFrom(OperandStart)));
+      return Ctx.create<TypeTraitExpr>(TypeTrait::SizeOf,
+                                       Ctx.copyArray<TypeRepr *>(Types),
+                                       rangeFrom(Start));
+    }
+    consume(); // '('
     TypeRepr *Type = parseType();
+    if (Type && cur().is(tok::l_paren)) {
+      errorAtCur("a function pointer type is written through a name for it: "
+                 "'using Fn = R(*)(Args...);', then '" + Name.getText() +
+                 "(Fn)'");
+      return nullptr;
+    }
     if (!Type || !expect(tok::r_paren, "after the type"))
       return nullptr;
     Types.push_back(Type);
@@ -758,6 +811,7 @@ Expr *Parser::parseRequiresExpr() {
   }
   if (!expect(tok::l_brace, "to open the requirements: 'requires { ... }'"))
     return nullptr;
+  llvm::SaveAndRestore<bool> NotEvaluated(InUnevaluated, true);
   llvm::SmallVector<Requirement, 4> Requirements;
   while (cur().isNot(tok::r_brace)) {
     if (cur().is(tok::eof)) {
@@ -976,6 +1030,12 @@ Expr *Parser::parsePrimary() {
   // "{a > b}", is nested: '>' is an operator there.
   llvm::SaveAndRestore<bool> Nested(GreaterEndsValue, false);
 
+  // "new T(x)": the lexer reported the word, and what follows it is no
+  // expression.
+  if (cur().is(tok::identifier) && cur().getText() == "new" &&
+      peek().isNot(tok::r_paren) && peek().isNot(tok::comma))
+    return nullptr;
+
   switch (cur().getKind()) {
   case tok::integer_literal: {
     llvm::StringRef Text = consume().getText();
@@ -1023,7 +1083,11 @@ Expr *Parser::parsePrimary() {
                  "can be made of");
       return nullptr;
     }
-    Expr *Operand = parseExpression();
+    Expr *Operand;
+    {
+      llvm::SaveAndRestore<bool> NotEvaluated(InUnevaluated, true);
+      Operand = parseExpression();
+    }
     if (!Operand || !expect(tok::r_paren, "to close 'decltype('"))
       return nullptr;
     TypeRepr *Type = Ctx.create<DecltypeTypeRepr>(Operand, /*IsConst=*/false,
@@ -1213,7 +1277,8 @@ Expr *Parser::parsePrimary() {
     return parseNamedCast(CastKind::Dynamic);
   case tok::kw_this:
     consume();
-    noteThisUse(Start);
+    if (!InUnevaluated)
+      noteThisUse(Start);
     return Ctx.create<ThisExpr>(rangeFrom(Start));
   case tok::l_square:
     return parseLambda();
@@ -1391,7 +1456,11 @@ Expr *Parser::parsePrimary() {
     noteNameUse(Name, rangeFrom(Start));
     return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start));
   }
-  if (tok::isKeyword(cur().getKind()))
+  if (cur().is(tok::kw_delete))
+    errorAtCur("'delete' is not part of Kern as an operator; "
+               "'std::unique_ptr' destroys and frees what it owns, "
+               "'std::destroy_at' and 'std::deallocate' do one of the two");
+  else if (tok::isKeyword(cur().getKind()))
     errorAtCur("expected an expression; '" + cur().getText() +
                "' is a keyword in Kern, not a name");
   else
@@ -1417,8 +1486,15 @@ void Parser::noteNameUse(llvm::StringRef Name, llvm::SMRange Range) {
   for (OpenLambda &L : OpenLambdas) {
     if (L.LocalsBase < DeclaredAt)
       continue;
-    if (llvm::none_of(L.Uses, [&](const NameUse &U) { return U.Name == Name; }))
-      L.Uses.push_back({Name, Range});
+    auto *Seen =
+        llvm::find_if(L.Uses, [&](const NameUse &U) { return U.Name == Name; });
+    if (Seen == L.Uses.end())
+      L.Uses.push_back({Name, Range, /*AddressTaken=*/false, InUnevaluated});
+    else if (Seen->Unevaluated && !InUnevaluated) {
+      // Reported, if it is not captured, where the variable is needed.
+      Seen->Unevaluated = false;
+      Seen->Range = Range;
+    }
   }
 }
 
@@ -1608,6 +1684,7 @@ Expr *Parser::parseLambda() {
 
   // From here on the names belong to the lambda.
   OpenLambdas.push_back({LambdaLocals.size(), {}, {}});
+  llvm::SaveAndRestore<bool> Evaluated(InUnevaluated, false);
   llvm::scope_exit Close([this, Locals = LocalNames.size()] {
     LocalNames.truncate(Locals);
     LambdaLocals.truncate(OpenLambdas.back().LocalsBase);

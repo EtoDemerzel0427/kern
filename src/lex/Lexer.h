@@ -35,6 +35,10 @@ public:
   /// resetting an index.
   std::vector<Token> lexAll();
 
+  /// Whether Text is a C++ keyword that Kern dropped, which was reported
+  /// where it is written ("noexcept", "typeid").
+  static bool isRemovedKeyword(llvm::StringRef Text);
+
 private:
   void skipTrivia();
   void skipBlockComment();

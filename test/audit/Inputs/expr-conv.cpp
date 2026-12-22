@@ -106,9 +106,11 @@ int main() {
 
 //--- context1-sizeof-expression.cpp
 #include <cstddef>
+#include <print>
 int main() {
     int x = 1;
-    std::size_t n = sizeof(x);
+    std::size_t n = sizeof(++x);
+    std::println("{} {}", n, x);
 }
 
 //--- conv4-contextual-conversion-to-bool.cpp

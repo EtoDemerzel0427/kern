@@ -1161,7 +1161,11 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
       }
       return Ctx.create<DecltypeTypeRepr>(nullptr, false, rangeFrom(Start));
     }
-    Expr *Operand = parseExpression();
+    Expr *Operand;
+    {
+      llvm::SaveAndRestore<bool> NotEvaluated(InUnevaluated, true);
+      Operand = parseExpression();
+    }
     if (!Operand || !expect(tok::r_paren, "to close 'decltype('"))
       return nullptr;
     if (cur().is(tok::kw_const)) {

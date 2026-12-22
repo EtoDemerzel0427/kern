@@ -308,6 +308,11 @@ static const llvm::StringMap<KeywordInfo> &keywordTable() {
   return Table;
 }
 
+bool Lexer::isRemovedKeyword(llvm::StringRef Text) {
+  auto It = keywordTable().find(Text);
+  return It != keywordTable().end() && It->second.Hint;
+}
+
 // "unsigned long long", "signed char", "long double", "int": C++'s
 // fundamental types spelled with removed keywords ([basic.fundamental]).
 // The words are read together and go on as the Kern type of the same width

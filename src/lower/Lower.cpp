@@ -2853,6 +2853,16 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
     return B.load(emitLValue(E), T);
 
   case Expr::K_Member:
+    // "o.f", a static member function: o only for what evaluating it does.
+    if (const auto *F =
+            dyn_cast<FunctionDecl>(Info->memberOf(cast<MemberExpr>(E)))) {
+      const auto *M = cast<MemberExpr>(E);
+      if (M->isArrow())
+        emitArrow(M);
+      else
+        emitObjectAddress(M->getBase());
+      return B.function(F);
+    }
     return B.load(emitMemberAddress(cast<MemberExpr>(E)), T);
 
   case Expr::K_InitList: {

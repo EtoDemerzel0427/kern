@@ -521,9 +521,22 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
 QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
   llvm::SmallVector<QualType, 2> Types;
   for (const TypeRepr *Written : E->getTypes()) {
+    DecltypeOfFunction = false;
     QualType T = resolveType(Written);
     if (!T)
       return {};
+    // "sizeof(f)": the function, not the pointer that is its value
+    // ([expr.sizeof]/3).
+    if (DecltypeOfFunction && isa<DecltypeTypeRepr>(Written) &&
+        (E->getTrait() == TypeTrait::SizeOf ||
+         E->getTrait() == TypeTrait::AlignOf)) {
+      error(E->getLoc(),
+            llvm::Twine("'") + getSpelling(E->getTrait()) +
+                "' needs an object, and this is a function; '&' in front of "
+                "it gives a pointer to it",
+            E->getRange());
+      return {};
+    }
     Types.push_back(T);
   }
   QualType T = Types[0];

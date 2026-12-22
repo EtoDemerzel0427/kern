@@ -855,6 +855,10 @@ struct NameUse {
   /// only its value (an odr-use in C++), so a constexpr variable is
   /// captured like any other.
   bool AddressTaken = false;
+  /// Only operands that are not evaluated name it, "sizeof(n)" and
+  /// "decltype(n)": the body needs its type but not the variable, so it is
+  /// not captured ([expr.prim.lambda.capture]/7).
+  bool Unevaluated = false;
 };
 
 /// "[captures](params) mutable -> T { body }" (spec §6): an object of a

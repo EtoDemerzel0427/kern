@@ -470,6 +470,9 @@ public:
       E = P->getInner();
     if (const auto *R = llvm::dyn_cast<DeclRefExpr>(E))
       return llvm::isa_and_present<FunctionDecl>(declOf(R));
+    // "S::f" and "o.f", a static member function.
+    if (llvm::isa<EnumeratorExpr, MemberExpr>(E))
+      return llvm::isa_and_present<FunctionDecl>(get(E).Target);
     if (const auto *U = llvm::dyn_cast<UnaryExpr>(E))
       return U->getOp() == UnaryOp::Deref && typeOf(U->getOperand()) &&
              typeOf(U->getOperand())->isFunctionPointer();

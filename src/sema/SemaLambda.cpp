@@ -63,7 +63,8 @@ llvm::StringRef Sema::noThisFunction() const {
 bool Sema::hasThisOf(const RecordDecl *R) const {
   // 'this' of a derived class is also one of its base.
   if (const ClosureInfo *C = currentClosure())
-    return C->ThisField && C->Owner && C->Owner->derivesFrom(R);
+    return (C->ThisField || (Unevaluated && C->OuterObject)) && C->Owner &&
+           C->Owner->derivesFrom(R);
   // The object being created, in a default member initializer.
   if (!CurFunction && DefaultInitClass)
     return DefaultInitClass->derivesFrom(R);
@@ -96,8 +97,10 @@ QualType Sema::implicitObjectType() const {
     QualType T = R->getType();
     return CurFunction && CurFunction->isConst() ? T.withConst() : T;
   }
+  // "sizeof(m)" captures nothing: it is about the object the enclosing
+  // code has ([expr.prim.lambda.capture]/7).
   if (!C->ThisField)
-    return {};
+    return Unevaluated ? C->OuterObject : QualType();
   // "[this]": the object the pointer points to, const as it was in the
   // enclosing member function. "[*this]": the copy, const unless the
   // lambda is mutable.
@@ -125,7 +128,7 @@ bool Sema::isInsideClass(const RecordDecl *R) const {
 bool Sema::requireCapturedThis(llvm::SMLoc Loc, llvm::SMRange Range,
                                const llvm::Twine &What) {
   const ClosureInfo *C = currentClosure();
-  if (!C || C->ThisField)
+  if (!C || C->ThisField || (Unevaluated && C->OuterObject))
     return true;
   if (C->Lambda->getDefault() == LambdaExpr::Default::Copy)
     error(Loc,
@@ -154,10 +157,19 @@ QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
     QualType Ty = F->getType();
     return Ty && CurFunction->isConst() ? Ty.withConst() : Ty;
   }
+  // A pack that a lambda around this one captured, "sizeof(xs) + ...": what
+  // it has there.
+  if (const ClosureInfo *Other =
+          F->getParent() ? F->getParent()->getClosure() : nullptr) {
+    const ClosureCapture *Cap = Other->find(F);
+    if (Cap && Cap->TheKind == ClosureCapture::Ref)
+      return F->getType()->getPointee();
+    return Other->Lambda->isMutable() ? F->getType() : F->getType().withConst();
+  }
   // "sizeof(m)", "decltype(m)": no object is needed where nothing is
   // evaluated ([expr.prim.id.general]/3.3).
   if (inStaticMember() && Unevaluated)
-    return F->getType();
+    return askNamedField(F, Loc) ? F->getType() : QualType();
   if (inStaticMember()) {
     error(Loc,
           "'" + F->getName() + "' is a member of '" + Class->getName() +
@@ -597,6 +609,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   llvm::SmallVector<Decl *, 2> Constants;
   // The static local variables of enclosing functions the body names.
   llvm::SmallVector<StaticLocalRef, 2> Statics;
+  // What stands for the variables the body only asks the type of. "[=]"
+  // would hold a copy of such a variable, const unless the lambda is
+  // mutable: "decltype((x))" is about that ([expr.prim.id.unqual]/3).
+  llvm::SmallVector<ParamDecl *, 2> TypeOnly;
   for (const NameUse &U : E->getUses()) {
     // Also when the lambda captures it, for the uses of its value: only
     // "&n" is the member of the closure, as in C++, where only an odr-use
@@ -643,6 +659,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     // A pack the body expands: all of it, as "xs..." would.
     if (const PackDecl *Pack = localPack(U.Name);
         Pack && lookup(U.Name) == Pack) {
+      // "sizeof(xs) + ...": the types of its elements, as "sizeof...(xs)"
+      // needs their number; see SizeOnly.
+      if (U.Unevaluated)
+        continue;
       if (Default == LambdaExpr::Default::None) {
         error(U.Range.Start,
               "'" + U.Name + "' is a parameter pack of the enclosing code, "
@@ -669,6 +689,23 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         Found = const_cast<FieldDecl *>(F);
     if (!captureSourceOf(Found, Source, Type))
       continue; // a global, a function, a member, ...: not captured
+    if (U.Unevaluated) {
+      QualType Declared = Type;
+      if (const auto *V = dyn_cast<VarDecl>(Source))
+        Declared = varType(V);
+      else if (const auto *P = dyn_cast<ParamDecl>(Source))
+        Declared = P->getType();
+      else if (const ClosureInfo *C = currentClosure())
+        if (const ClosureCapture *Cap = C->find(cast<FieldDecl>(Source));
+            Cap && Cap->Declared)
+          Declared = Cap->Declared;
+      auto *P = Ctx.create<ParamDecl>(nullptr, U.Name, U.Range.Start, U.Range);
+      P->setType(Declared);
+      if (Default == LambdaExpr::Default::Copy && !E->isMutable())
+        ConstCopies.insert(P);
+      TypeOnly.push_back(P);
+      continue;
+    }
     if (Default == LambdaExpr::Default::None) {
       error(U.Range.Start,
             "'" + U.Name + "' is a local variable of the enclosing code, and "
@@ -695,7 +732,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     for (const NameUse &U : E->getUses()) {
       if (UsesThis)
         break;
-      if (Captured(U.Name))
+      if (Captured(U.Name) || U.Unevaluated)
         continue;
       // A member of the class rather than a capture of an enclosing
       // lambda.
@@ -757,6 +794,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   Info->Enclosing = CurFunction;
   Info->Variable = CurFunction ? nullptr : LambdaVariable;
   Info->Owner = Owner;
+  if (Owner && !inStaticMember()) {
+    llvm::SaveAndRestore<bool> AnyObject(Unevaluated, true);
+    Info->OuterObject = implicitObjectType();
+  }
   Info->Captures = Ctx.copyArray<ClosureCapture>(Captures);
   // What the enclosing code's names mean that a body checked later still
   // sees: the template parameters, which are in the scopes in front of the
@@ -784,6 +825,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   Outer.append(Constants.begin(), Constants.end());
   for (const StaticLocalRef &S : Statics)
     Outer.push_back(const_cast<VarDecl *>(S.Var));
+  Outer.append(TypeOnly.begin(), TypeOnly.end());
   Info->Outer = Ctx.copyArray<Decl *>(Outer);
   Info->StaticLocals = Ctx.copyArray<StaticLocalRef>(Statics);
 
@@ -911,7 +953,8 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         std::make_move_iterator(Scopes.begin() + FunctionScopeBase),
         std::make_move_iterator(Scopes.end()));
     Scopes.resize(FunctionScopeBase);
-    if (!Constants.empty() || !Statics.empty() || !SizeOnly.empty()) {
+    if (!Constants.empty() || !Statics.empty() || !SizeOnly.empty() ||
+        !TypeOnly.empty()) {
       Scopes.emplace_back();
       for (Decl *P : SizeOnly)
         Scopes.back()[P->getName()] = P;
@@ -919,6 +962,8 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         Scopes.back()[C->getName()] = C;
       for (const StaticLocalRef &S : Statics)
         Scopes.back()[S.Var->getName()] = const_cast<VarDecl *>(S.Var);
+      for (ParamDecl *P : TypeOnly)
+        Scopes.back()[P->getName()] = P;
     }
     {
       llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);

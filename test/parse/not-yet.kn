@@ -3,6 +3,6 @@
 // RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s
 
 void f(int32_t x) {
-    x = sizeof(x);
-    // CHECK: not-yet.kn:[[@LINE-1]]:16: error: 'sizeof' of an expression is not implemented yet; write the type, as in 'sizeof(int32_t)'
+    auto [a, b] = x;
+    // CHECK: not-yet.kn:[[@LINE-1]]:10: error: structured bindings are not implemented yet; name the object and use its members, as in 'auto p = ...; p.first'
 }

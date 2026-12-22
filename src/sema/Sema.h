@@ -710,7 +710,7 @@ private:
   QualType checkCall(CallExpr *E);
   QualType checkSubscript(SubscriptExpr *E);
   QualType checkCast(CastExpr *E);
-  QualType checkMember(MemberExpr *E);
+  QualType checkMember(MemberExpr *E, QualType Hint = {});
   QualType checkThis(ThisExpr *E);
 
   //===--- Lambdas (SemaLambda.cpp) ---------------------------------------===//
@@ -1458,6 +1458,11 @@ private:
   void forgetLiteralType(Expr *E);
   QualType checkBuiltinCall(BuiltinCallExpr *E);
   QualType checkTypeTrait(TypeTraitExpr *E);
+  /// Whether the operand of the last decltype resolved names a function.
+  bool DecltypeOfFunction = false;
+  /// In a lambda that captures by copy, the variables it only asks the
+  /// type of: they stand for the copies there would be, which are const.
+  llvm::DenseSet<const ParamDecl *> ConstCopies;
 
   //===--- Constants (ConstantEval.cpp) -----------------------------------===//
   //

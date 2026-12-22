@@ -872,6 +872,7 @@ QualType Sema::resolveDecltype(const DecltypeTypeRepr *T) {
   QualType Ty = checkExpr(E);
   if (!Ty)
     return {};
+  DecltypeOfFunction = Body->designatesFunction(E);
   QualType Result = decltypeOf(E, Ty);
   if (!Result)
     return {}; // the declaration itself was ill-formed, and said so
@@ -895,7 +896,9 @@ QualType Sema::decltypeOf(const Expr *E, QualType Ty) {
     Result = P->getType();
   else if (const auto *F = llvm::dyn_cast_if_present<FieldDecl>(Named)) {
     // In a lambda, a name it captured: the variable's declared type.
-    const ClosureInfo *C = isa<DeclRefExpr>(E) ? currentClosure() : nullptr;
+    const ClosureInfo *C = isa<DeclRefExpr>(E) && F->getParent()
+                               ? F->getParent()->getClosure()
+                               : nullptr;
     const ClosureCapture *Cap = C ? C->find(F) : nullptr;
     Result = Cap && Cap->Declared ? Cap->Declared : F->getType();
   }

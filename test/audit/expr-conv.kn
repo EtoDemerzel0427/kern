@@ -153,13 +153,16 @@ int32_t main() {
 //> 2
 
 //--- context1-sizeof-expression.kn
-// [expr.context]/1, [expr.sizeof]: sizeof of an expression.
+// [expr.context]/1, [expr.sizeof]: sizeof of an expression, which is not
+// evaluated.
+import std;
 int32_t main() {
     int32_t x = 1;
-    size_t n = sizeof(x); // expect-error: not implemented
+    size_t n = sizeof(++x);
+    std::println("{} {}", n, x);
     return 0;
 }
-// differs: §7.1 'sizeof' takes a type for now
+//> 4 1
 
 //--- conv4-contextual-conversion-to-bool.kn
 // [conv.general]/4, [stmt.pre]/4: a condition is contextually converted to
