@@ -300,7 +300,8 @@ int main() {
 
 //--- fund4-signed-overflow-in-constant.cpp
 #include <print>
-constexpr int m = 2147483647 + 1;
+constexpr int top = 2147483647;
+constexpr int m = top + 1;
 int main() { std::println("{}", m); }
 
 //--- fund7-character-types-are-distinct.cpp

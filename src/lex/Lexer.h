@@ -65,6 +65,7 @@ private:
   void error(const char *Loc, const llvm::Twine &Msg);
 
   DiagnosticEngine &Diags;
+  const char *BufStart;
   const char *BufEnd;
   const char *Cur;
 };

@@ -70,6 +70,7 @@ enum class CastKind : uint8_t {
   Reinterpret,
   Const,
   Dynamic, // dynamic_cast<void*>(p) only
+  CStyle,  // (T)x, already reported: has type T, and nothing is checked
 };
 
 const char *getSpelling(UnaryOp Op);

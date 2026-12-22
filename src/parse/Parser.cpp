@@ -1400,7 +1400,6 @@ TypeRepr *Parser::parseTypeSuffix(TypeRepr *T, llvm::SMLoc Start) {
     errorAtCur("Kern has no pointers to members ('" + cur().getText() +
                "::*'); keep a lambda that takes the object instead, as in "
                "'[](" + cur().getText() + "& o) -> int32_t& { return o.x; }'");
-    skipToStmtEnd();
     return nullptr;
   }
   while (tryConsume(tok::star)) {
@@ -3560,6 +3559,11 @@ llvm::StringRef Parser::parseOperatorName() {
     consume();
     return "operator()";
   case tok::arrow:
+    if (peek().is(tok::star)) {
+      errorAtCur("operator '->*' cannot be overloaded: Kern has no pointers "
+                 "to members");
+      return {};
+    }
     consume();
     return "operator->";
   default:

@@ -475,7 +475,8 @@ int32_t main() {
 // [basic.fundamental]/4, [expr.pre]/4: signed overflow is undefined in C++,
 // so it is not a constant expression.
 import std;
-constexpr int32_t m = 2147483647 + 1;
+constexpr int32_t top = 2147483647;
+constexpr int32_t m = top + 1;
 int32_t main() { std::println("{}", m); return 0; }
 //> -2147483648
 // differs: §4.2 signed arithmetic wraps

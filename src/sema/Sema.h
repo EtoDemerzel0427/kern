@@ -31,6 +31,11 @@ class DiagnosticEngine;
 
 /// Semantic analysis: everything the grammar cannot check.
 ///
+/// Whether the type of E comes from integer literals alone: 1, ~1, 2 * 3,
+/// 1 << n. All of it takes the type that a literal in its place would:
+/// "x & (1 << n)" is computed in the type of x.
+bool hasLiteralType(Expr *E);
+
 /// Sema walks the tree the parser built and annotates it in place. It
 /// resolves each name to its declaration, computes the type of every
 /// expression, inserts ImplicitCastExpr nodes where a value is converted, and
@@ -42,7 +47,6 @@ class DiagnosticEngine;
 ///   Sema.cpp      declarations, statements, scopes, type resolution
 ///   SemaExpr.cpp  expressions and conversions
 ///   Literals.cpp  values of integer, character and string literals
-
 class Sema : private CodeContext {
 public:
   Sema(ASTContext &Ctx, DiagnosticEngine &Diags);
@@ -955,6 +959,9 @@ private:
   /// Checks two sibling operands. An integer literal takes its type from the
   /// operand next to it, so the non-literal side is checked first.
   void checkOperandPair(Expr *LHS, Expr *RHS, QualType Hint);
+  /// "100 * 3" as a uint8_t: a value that does not fit is an error, as it
+  /// is for a literal. Only for literals; of anything else it wraps around.
+  bool checkLiteralArithmetic(BinaryExpr *E, QualType T);
   /// The result type of "LHS Op RHS" for a non-assignment operator, given
   /// that both operands are already checked. May wrap an operand in an
   /// implicit cast (pointer comparisons).

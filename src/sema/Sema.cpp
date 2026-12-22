@@ -420,7 +420,7 @@ void Sema::noteHiddenFriend(llvm::StringRef Name) {
     return;
   auto Visit = [&](auto &&Self, const RecordDecl *R) -> bool {
     for (const FunctionDecl *F : R->getFriends())
-      if (F->getName() == Name && F->getBody()) {
+      if (F->getName() == Name && (F->getBody() || F->isDeleted())) {
         note(F->getNameLoc(),
              "'" + Name + "' is a friend function defined in '" +
                  R->getName() + "'; only a call with an argument of that "
@@ -6178,7 +6178,7 @@ void Sema::resolveFriendFunctions(RecordDecl *R) {
           Match = G;
           break;
         }
-    if (F->getBody()) {
+    if (F->getBody() || F->isDeleted()) {
       // C++ would take the two for one function defined twice.
       if (Match) {
         error(F->getNameLoc(),
@@ -6321,10 +6321,11 @@ void Sema::collectHiddenFriends(llvm::StringRef Name,
   for (Expr *Arg : Args) {
     QualType T = typeOf(Arg);
     // What is not checked yet is checked here, except what takes its type
-    // from the parameter: a literal, a braced list with no type written
+    // from the parameter: a literal, or a number made from literals
+    // ("4 * 1024", "1 << n"), a braced list with no type written
     // ("{1, 2}", not "S{1, 2}"), a lambda, a name.
     auto *List = dyn_cast<InitListExpr>(Arg);
-    if (!T && !isa<IntegerLiteral>(Arg) && !(List && !List->getTypeRepr()) &&
+    if (!T && !hasLiteralType(Arg) && !(List && !List->getTypeRepr()) &&
         !isa<LambdaExpr>(Arg) && !isa<DeclRefExpr>(Arg))
       T = checkExpr(Arg);
     else if (!T && isa<DeclRefExpr>(Arg)) {
@@ -6345,7 +6346,8 @@ void Sema::collectHiddenFriends(llvm::StringRef Name,
       continue;
     askMethods(C, Name);
     for (FunctionDecl *F : C->getFriends())
-      if (F->getName() == Name && F->getBody() && F->getReturnType() &&
+      if (F->getName() == Name && (F->getBody() || F->isDeleted()) &&
+          F->getReturnType() &&
           !llvm::is_contained(Out, F))
         Out.push_back(F);
   }

@@ -75,3 +75,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [expr] 7.5（基本表达式：名字、lambda、fold、requires） | `docs/audit/expr.prim.md` | `test/audit/expr-prim.kn`，C++ 的在 `test/audit/Inputs/expr-prim.cpp` | 2026-12-21 |
 | [expr] 7.6.1（后缀表达式：下标、调用、`T(x)`、成员访问、`x++`、四种转换） | `docs/audit/expr.post.md` | `test/audit/expr-post.kn`，C++ 的在 `test/audit/Inputs/expr-post.cpp` | 2026-12-21 |
 | [expr] 7.6.2（一元表达式：`*`、`&`、`+`、`-`、`!`、`~`、`++x`、`sizeof`、`alignof`，以及 Kern 没有的 `co_await`、`noexcept(e)`、`new`、`delete`） | `docs/audit/expr.unary.md` | `test/audit/expr-unary.kn`，C++ 的在 `test/audit/Inputs/expr-unary.cpp` | 2026-12-22 |
+| [expr] 7.6.3～7.6.7（C 风格转换、`.*` 和 `->*`、乘除、加减、移位） | `docs/audit/expr.binary.md` | `test/audit/expr-binary.kn`，C++ 的在 `test/audit/Inputs/expr-binary.cpp` | 2026-12-22 |

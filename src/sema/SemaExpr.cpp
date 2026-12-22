@@ -7,6 +7,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -25,8 +26,6 @@ Expr *ignoreParens(Expr *E) {
   return E;
 }
 
-/// Whether E is an integer literal, possibly signed and parenthesized:
-/// 1, -1, (1), -(1). Such an expression takes its type from context.
 /// Whether the type of E can depend on what it is used for: a literal
 /// takes the type of the place it goes to. Anything else can be checked
 /// on its own without changing what it means.
@@ -42,14 +41,15 @@ bool dependsOnHint(const Expr *E) {
   return false;
 }
 
+/// Whether E is made of integer literals and nothing else: 1, -1, (1),
+/// 4 * 1024. Such an expression takes its type from context.
 bool isIntegerLiteralForm(Expr *E) {
-  while (true) {
-    E = ignoreParens(E);
-    auto *U = dyn_cast<UnaryExpr>(E);
-    if (!U || (U->getOp() != UnaryOp::Plus && U->getOp() != UnaryOp::Minus))
-      break;
-    E = U->getOperand();
-  }
+  E = ignoreParens(E);
+  if (auto *U = dyn_cast<UnaryExpr>(E))
+    return hasLiteralType(U) && isIntegerLiteralForm(U->getOperand());
+  if (auto *B = dyn_cast<BinaryExpr>(E))
+    return hasLiteralType(B) && isIntegerLiteralForm(B->getLHS()) &&
+           isIntegerLiteralForm(B->getRHS());
   return isa<IntegerLiteral>(E);
 }
 
@@ -121,6 +121,37 @@ bool castsAwayConst(QualType From, QualType To) {
 }
 
 } // namespace
+
+bool kern::hasLiteralType(Expr *E) {
+  E = ignoreParens(E);
+  if (isa<IntegerLiteral>(E))
+    return true;
+  if (auto *U = dyn_cast<UnaryExpr>(E))
+    return (U->getOp() == UnaryOp::Plus || U->getOp() == UnaryOp::Minus ||
+            U->getOp() == UnaryOp::BitNot) &&
+           hasLiteralType(U->getOperand());
+  if (auto *C = dyn_cast<ConditionalExpr>(E))
+    return hasLiteralType(C->getThen()) && hasLiteralType(C->getElse());
+  auto *B = dyn_cast<BinaryExpr>(E);
+  if (!B)
+    return false;
+  switch (B->getOp()) {
+  case BinaryOp::Shl:
+  case BinaryOp::Shr:
+    return hasLiteralType(B->getLHS());
+  case BinaryOp::Mul:
+  case BinaryOp::Div:
+  case BinaryOp::Rem:
+  case BinaryOp::Add:
+  case BinaryOp::Sub:
+  case BinaryOp::BitAnd:
+  case BinaryOp::BitXor:
+  case BinaryOp::BitOr:
+    return hasLiteralType(B->getLHS()) && hasLiteralType(B->getRHS());
+  default:
+    return false;
+  }
+}
 
 //===----------------------------------------------------------------------===//
 // Conversions
@@ -1959,12 +1990,12 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
 }
 
 void Sema::checkOperandPair(Expr *LHS, Expr *RHS, QualType Hint) {
-  if (isIntegerLiteralForm(LHS) && !isIntegerLiteralForm(RHS)) {
+  if (hasLiteralType(LHS) && !hasLiteralType(RHS)) {
     QualType R = checkExpr(RHS, Hint);
     checkExpr(LHS, R ? R : Hint);
   } else {
     QualType L = checkExpr(LHS, Hint);
-    checkExpr(RHS, isIntegerLiteralForm(RHS) && L ? L : Hint);
+    checkExpr(RHS, hasLiteralType(RHS) && L ? L : Hint);
   }
 }
 
@@ -1978,26 +2009,47 @@ QualType Sema::checkBinary(BinaryExpr *E, QualType Hint) {
   // about the 1.
   bool ResultIsOperandType = Op <= BinaryOp::Shr ||
                              (Op >= BinaryOp::BitAnd && Op <= BinaryOp::BitOr);
-  QualType OperandHint = ResultIsOperandType ? Hint : QualType();
+  // The type of a shift is that of its left operand, and the amount has
+  // nothing to do with it: the 1 of "1 << n" does not become a uint8_t
+  // because n is one.
+  bool IsShift = Op == BinaryOp::Shl || Op == BinaryOp::Shr;
+  QualType LHint = ResultIsOperandType ? Hint : QualType();
+  QualType RHint = IsShift ? QualType() : LHint;
   Expr *LHS = E->getLHS(), *RHS = E->getRHS();
   bool LIsLiteral = isIntegerLiteralForm(LHS);
   bool RIsLiteral = isIntegerLiteralForm(RHS);
   if (LIsLiteral && RIsLiteral) {
-    checkOperandPair(LHS, RHS, OperandHint);
+    checkOperandPair(LHS, RHS, LHint);
   } else {
     // An integer literal takes its type from the operand next to it, so
     // the other operand is checked first. If that one is an object of
     // class type, the operator is a call to an operator function, and the
     // literal takes the type of the parameter it is passed to instead.
-    QualType L = LIsLiteral ? QualType() : checkExpr(LHS, OperandHint);
-    QualType R = RIsLiteral ? QualType() : checkExpr(RHS, OperandHint);
+    // "1 << n" follows the other operand too, but has a type of its own
+    // as an argument.
+    bool LFollows = !LIsLiteral && !IsShift && hasLiteralType(LHS) &&
+                    !hasLiteralType(RHS);
+    bool RFollows = !RIsLiteral && !IsShift && hasLiteralType(RHS) &&
+                    !hasLiteralType(LHS);
+    auto HintFrom = [](QualType Other, QualType Else) {
+      return Other && Other->isInteger() ? Other.withoutConst() : Else;
+    };
+    QualType L, R;
+    if (LFollows) {
+      R = checkExpr(RHS, RHint);
+      L = checkExpr(LHS, HintFrom(R, LHint));
+    } else {
+      L = LIsLiteral ? QualType() : checkExpr(LHS, LHint);
+      R = RIsLiteral ? QualType()
+                     : checkExpr(RHS, RFollows ? HintFrom(L, RHint) : RHint);
+    }
     bool Broken = (!LIsLiteral && !L) || (!RIsLiteral && !R);
     if (!Broken && usesOperatorFunction(Op, L, R))
       return checkOverloadedBinary(E);
     if (LIsLiteral)
-      checkExpr(LHS, R ? R : OperandHint);
+      checkExpr(LHS, R && !IsShift ? R : LHint);
     if (RIsLiteral)
-      checkExpr(RHS, L ? L : OperandHint);
+      checkExpr(RHS, L ? L : RHint);
   }
   if (Op == BinaryOp::LogicalAnd || Op == BinaryOp::LogicalOr) {
     convertToBool(LHS);
@@ -2007,9 +2059,70 @@ QualType Sema::checkBinary(BinaryExpr *E, QualType Hint) {
     return {};
 
   QualType Result = checkBinaryOperands(Op, E);
+  if (Result && !checkLiteralArithmetic(E, Result))
+    return {};
   if (Result)
     setType(E, Result);
   return Result;
+}
+
+bool Sema::checkLiteralArithmetic(BinaryExpr *E, QualType T) {
+  BinaryOp Op = E->getOp();
+  if (!T->isInteger() || !isIntegerLiteralForm(E->getLHS()) ||
+      !isIntegerLiteralForm(E->getRHS()))
+    return true;
+  // "1 / 0" has no value; that is not reported here.
+  llvm::SaveAndRestore<const Expr *> Keep(NotConstant);
+  std::optional<llvm::APSInt> L = evaluate(E->getLHS());
+  std::optional<llvm::APSInt> R = evaluate(E->getRHS());
+  if (!L || !R)
+    return true;
+  // Wide enough for the exact result of every operator.
+  unsigned Width = T->getIntegerWidth();
+  auto Widen = [](const llvm::APSInt &V) {
+    llvm::APSInt W = V.extend(192);
+    W.setIsSigned(true);
+    return W;
+  };
+  llvm::APSInt A = Widen(*L), B = Widen(*R), Exact(192, /*isUnsigned=*/false);
+  switch (Op) {
+  case BinaryOp::Add:
+    Exact = A + B;
+    break;
+  case BinaryOp::Sub:
+    Exact = A - B;
+    break;
+  case BinaryOp::Mul:
+    Exact = A * B;
+    break;
+  case BinaryOp::Shl:
+  case BinaryOp::Shr:
+    if (B.isNegative() || B.uge(Width)) {
+      error(E->getOpLoc(),
+            "shift by " + llvm::toString(B, 10) + ", and '" + toString(T) +
+                "' has " + llvm::Twine(Width) + " bits",
+            E->getRange());
+      return false;
+    }
+    if (Op == BinaryOp::Shr)
+      return true;
+    // "1 << 31" is the sign bit, as in C++20; a bit past it is lost.
+    Exact = llvm::APSInt(A.shl(B.getExtValue()), /*isUnsigned=*/false);
+    if (Exact.isNonNegative() && Exact.getActiveBits() <= Width)
+      return true;
+    break;
+  default:
+    return true;
+  }
+  bool Fits = T->isSignedInteger()
+                  ? Exact.getSignificantBits() <= Width
+                  : Exact.isNonNegative() && Exact.getActiveBits() <= Width;
+  if (!Fits)
+    error(E->getOpLoc(),
+          "the value of this, " + llvm::toString(Exact, 10) +
+              ", does not fit in '" + toString(T) + "'",
+          E->getRange());
+  return Fits;
 }
 
 QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
@@ -2418,14 +2531,14 @@ QualType Sema::checkConditional(ConditionalExpr *E, QualType Hint) {
 void Sema::forgetLiteralType(Expr *E) {
   if (!isIntegerLiteralForm(E))
     return;
-  while (true) {
-    setType(E, QualType());
-    if (auto *P = dyn_cast<ParenExpr>(E))
-      E = P->getInner();
-    else if (auto *U = dyn_cast<UnaryExpr>(E))
-      E = U->getOperand();
-    else
-      return;
+  setType(E, QualType());
+  if (auto *P = dyn_cast<ParenExpr>(E))
+    forgetLiteralType(P->getInner());
+  else if (auto *U = dyn_cast<UnaryExpr>(E))
+    forgetLiteralType(U->getOperand());
+  else if (auto *B = dyn_cast<BinaryExpr>(E)) {
+    forgetLiteralType(B->getLHS());
+    forgetLiteralType(B->getRHS());
   }
 }
 
@@ -2971,6 +3084,8 @@ QualType Sema::checkReferenceCast(CastExpr *E, QualType To) {
   case CastKind::Dynamic:
   case CastKind::Functional:
     break;
+  case CastKind::CStyle:
+    llvm_unreachable("handled by checkCast");
   }
   if (!Ok) {
     std::string Msg = "cannot convert '" + toString(From) + "' to '" +
@@ -3030,6 +3145,14 @@ bool Sema::checkClassCast(const RecordDecl *From, const RecordDecl *To,
 
 QualType Sema::checkCast(CastExpr *E) {
   QualType To = resolveType(E->getTypeRepr()).withoutConst();
+  // "(T)x" is an error already. What it would convert is not another one.
+  if (E->getCastKind() == CastKind::CStyle) {
+    QualType Hint = To ? To.getNonReferenceType().withoutConst() : QualType();
+    if (!checkExpr(E->getOperand(), getRepresentation(Hint)) || !To)
+      return {};
+    setType(E, To.getNonReferenceType(), /*IsLValue=*/To->isReference());
+    return typeOf(E);
+  }
   if (To && To->isReference())
     return checkReferenceCast(E, To);
   // "static_cast<S>(x)" creates an S as "S(x)" does ([expr.static.cast]/4):
@@ -3116,6 +3239,8 @@ QualType Sema::checkCast(CastExpr *E) {
     }
     Ok = true;
     break;
+  case CastKind::CStyle:
+    llvm_unreachable("handled above");
   }
 
   if (Ok && BothPointers && From->getPointee()->isRecord() &&

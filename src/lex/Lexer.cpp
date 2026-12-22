@@ -20,8 +20,8 @@ static bool isDecimalDigit(char C) { return llvm::isDigit(C); }
 static bool isHexDigit(char C) { return llvm::isHexDigit(C); }
 
 Lexer::Lexer(const llvm::MemoryBuffer &Buffer, DiagnosticEngine &Diags)
-    : Diags(Diags), BufEnd(Buffer.getBufferEnd()),
-      Cur(Buffer.getBufferStart()) {
+    : Diags(Diags), BufStart(Buffer.getBufferStart()),
+      BufEnd(Buffer.getBufferEnd()), Cur(Buffer.getBufferStart()) {
   assert(*BufEnd == '\0' && "source buffer must be null-terminated");
   // A UTF-8 byte order mark at the start is dropped, as in C++
   // ([lex.phases]/1.2).
@@ -353,15 +353,21 @@ std::optional<Token> Lexer::lexCxxIntegerType(const char *Start,
   }
   llvm::StringRef Words(Start, End - Start);
   // One word where a name goes ("int32_t long = 1;") is left to the
-  // caller.
-  if (End == Cur) {
-    const char *Next = Cur;
-    while (*Next == ' ' || *Next == '\t')
-      ++Next;
-    if (llvm::is_contained(";,)]{}", *Next) ||
-        (*Next == '=' && Next[1] != '='))
-      return std::nullopt;
-  }
+  // caller. Alone in parentheses or in a list it is a type: "(int)x",
+  // "f(int, long)".
+  auto IsBlank = [](char C) { return C == ' ' || C == '\t'; };
+  const char *Before = Start;
+  while (Before != BufStart && IsBlank(Before[-1]))
+    --Before;
+  const char *After = End;
+  while (IsBlank(*After))
+    ++After;
+  bool InList = Before != BufStart && llvm::is_contained("(,", Before[-1]) &&
+                llvm::is_contained(",)", *After);
+  if (End == Cur && !InList &&
+      (llvm::is_contained(";,)]{}", *After) ||
+       (*After == '=' && After[1] != '=')))
+    return std::nullopt;
   tok::TokenKind Kind = tok::identifier;
   const char *Name = nullptr;
   bool Sign = Signed + Unsigned <= 1 && Int <= 1;

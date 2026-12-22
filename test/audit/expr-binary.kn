@@ -1,0 +1,564 @@
+// Audit of N4950 7.6.3-7.6.7: [expr.cast] (T)x, [expr.mptr.oper] .* and
+// ->*, [expr.mul], [expr.add], [expr.shift]; docs/audit/expr.binary.md.
+// test/audit/Inputs/expr-binary.cpp has the same programs in C++;
+// utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- cast1-cast-notation.kn
+// [expr.cast]/1, /4: a static_cast, const_cast or reinterpret_cast,
+// whichever comes first.
+int32_t main() {
+    double d = 1.5;
+    const int32_t c = 1;
+    int32_t a = (int32_t)d; // expect-error: C-style casts are not part of Kern; write 'static_cast<T>(x)' or 'T(x)'
+    int32_t* p = (int32_t*)&c; // expect-error: or 'const_cast' or 'reinterpret_cast' if that is what it does
+    (void)a; // expect-error: C-style casts are not part of Kern
+    return 0;
+}
+// differs: §4.3 no cast notation
+
+//--- cast2-parentheses-that-are-not-casts.kn
+// [expr.cast]/2, [dcl.ambig.res]: "(a) - b" subtracts, "(f)(3)" calls.
+import std;
+struct S {
+    int32_t v;
+    int32_t operator()(int32_t x) { return x + v; }
+};
+template <typename T> constexpr int32_t three = 3;
+int32_t next(int32_t x) { return x + 1; }
+int32_t main() {
+    int32_t a = 5;
+    int32_t b = 2;
+    int32_t* p = &a;
+    std::println("{} {} {} {}", (a) - b, (a) + b, (a) * b, (b) * *p);
+    std::println("{} {}", (next)(3), (S{4})(5));
+    std::println("{} {}", (int32_t(a)) + 1, (int32_t{7}) - 1);
+    std::println("{} {}", (three<int32_t>) - 1, (sizeof(int32_t)) - 1);
+    return 0;
+}
+//> 3 7 10 10
+//> 4 9
+//> 6 6
+//> 2 3
+
+//--- mptr2-pointer-to-member.kn
+// [expr.mptr.oper]/2, /3, /6.
+struct S {
+    int32_t a;
+    int32_t f() { return a; }
+};
+int32_t main() {
+    S s{1};
+    S* p = &s;
+    auto m = &S::a; // expect-error: use it on an object
+    s.*m = 2; // expect-error: no operator '.*'
+    p->*m = 3; // expect-error: no operator '->*'
+    return 0;
+}
+// differs: §4.3 no pointers to members
+
+//--- mptr1-overloaded-arrow-star.kn
+struct S {
+    int32_t operator->*(int32_t x) { return x; } // expect-error: operator '->*' cannot be overloaded
+};
+int32_t main() { return 0; }
+// differs: §5.6
+
+//--- mul1-grouping.kn
+// [expr.mul]/1, [expr.add]/1, [expr.shift]/1: left to right, and the
+// precedence of the three.
+import std;
+int32_t main() {
+    int32_t a = 100;
+    int32_t b = 10;
+    int32_t c = 3;
+    std::println("{} {} {}", a / b / c, a / b * c, a % b * c);
+    std::println("{} {} {}", a - b - c, a - (b - c), a + b * c - c);
+    std::println("{} {}", c << 2 << 1, a >> 2 >> 1);
+    std::println("{} {}", c << 1 + 2, (c << 1) + 2);
+    return 0;
+}
+//> 3 30 0
+//> 87 93 127
+//> 24 12
+//> 24 8
+
+//--- mul2-operands.kn
+// [expr.mul]/2: '*' and '/' take arithmetic types, '%' integers.
+import std;
+enum class E { A };
+int32_t main() {
+    double d = 1.5;
+    int32_t x = 3;
+    auto a = d % d; // expect-error: operator '%' cannot be applied to 'double' and 'double'
+    auto b = x % d; // expect-error: operator '%' cannot be applied
+    auto c = &x * x; // expect-error: operator '*' cannot be applied to 'int32_t*'
+    auto e = E::A * x; // expect-error: no 'operator*' is declared for them
+    auto f = nullptr * x; // expect-error: operator '*' cannot be applied
+    return 0;
+}
+
+//--- mul2-bool-and-char.kn
+// [expr.mul]/2: integral types too, promoted to int.
+int32_t main() {
+    bool b = true;
+    char c = 'a';
+    auto x = b * b; // expect-error: operator '*' cannot be applied to 'bool' and 'bool'
+    auto y = c * 2; // expect-error: operator '*' cannot be applied to 'char' and 'int32_t'
+    return 0;
+}
+// differs: §3.1 bool and char are not numbers
+
+//--- mul4-quotient-and-remainder.kn
+// /4: the quotient is truncated, and (a / b) * b + a % b is a.
+import std;
+int32_t main() {
+    int32_t a = -7;
+    int32_t b = 2;
+    std::println("{} {} {} {}", a / b, a % b, -a / -b, -a % -b);
+    std::println("{}", (a / b) * b + a % b);
+    uint32_t u = 4000000000;
+    uint32_t v = 7;
+    std::println("{} {}", u / v, u % v);
+    double x = 7.0;
+    std::println("{}", x / 2.0);
+    return 0;
+}
+//> -3 -1 -3 1
+//> -7
+//> 571428571 3
+//> 3.5
+
+//--- mul4-remainder-by-zero.kn
+// /4: undefined in C++; Kern stops the program.
+int32_t rest(int32_t a, int32_t b) { return a % b; }
+int32_t main() { return rest(5, 0); }
+// exit-code: -5
+// differs: §4.2 a remainder by zero traps
+
+//--- mul4-quotient-that-does-not-fit.kn
+// /4: -2^31 / -1 is undefined, and so is the remainder.
+import std;
+int32_t quot(int32_t a, int32_t b) { return a / b; }
+int32_t rem(int32_t a, int32_t b) { return a % b; }
+int8_t quot8(int8_t a, int8_t b) { return a / b; }
+int32_t main() {
+    std::println("{} {} {}", quot(-2147483648, -1), rem(-2147483648, -1), quot8(-128, -1));
+    return 0;
+}
+//> -2147483648 0 -128
+// kern-only: undefined in C++; §4.2 wraps around
+
+//--- mul4-floating-division-by-zero.kn
+import std;
+double div(double a, double b) { return a / b; }
+int32_t main() {
+    std::println("{} {}", div(1.0, 0.0), div(-1.0, 0.0));
+    return 0;
+}
+//> inf -inf
+
+//--- mul4-constant.kn
+// [expr.const]/5.8: what is undefined is not constant.
+constexpr int32_t zero = 0;
+constexpr int32_t a = 5 % zero; // expect-error: by zero
+int32_t main() { return 0; }
+
+//--- mul4-constant-quotient-that-does-not-fit.kn
+constexpr int32_t low = -2147483648;
+constexpr int32_t minus = -1;
+constexpr int32_t a = low / minus;
+static_assert(a == low);
+int32_t main() { return 0; }
+// differs: §4.2 wraps around, so it is a constant
+
+//--- add1-operands.kn
+// [expr.add]/1, /2: two numbers, or a pointer and an integer; two pointers
+// can only be subtracted, and only to the same type.
+struct B { int32_t x; };
+struct D : B { int32_t y; };
+enum class E { A };
+int32_t g() { return 1; }
+void f(B* b, D* d, int32_t* p, double* q, int32_t** pp, const int32_t* const* cpp) {
+    auto a1 = b - d; // expect-error: operator '-' cannot be applied to 'B*' and 'D*'
+    auto a2 = p - q; // expect-error: operator '-' cannot be applied
+    auto a3 = p + p; // expect-error: operator '+' cannot be applied
+    auto a4 = 1 - p; // expect-error: operator '-' cannot be applied
+    auto a5 = p + 1.0; // expect-error: operator '+' cannot be applied
+    auto a6 = p + E::A; // expect-error: no 'operator+' is declared for them
+    auto a7 = p - nullptr; // expect-error: operator '-' cannot be applied
+    auto a8 = nullptr + 1; // expect-error: operator '+' cannot be applied
+    auto a9 = nullptr - nullptr; // expect-error: operator '-' cannot be applied
+    auto b1 = E::A + 1; // expect-error: no 'operator+' is declared for them
+}
+int32_t main() { return 0; }
+
+//--- add1-pointers-to-void-and-functions.kn
+// /1, /2: to a completely-defined object type (gcc and clang have both as
+// an extension).
+int32_t g() { return 1; }
+void f(void* v) {
+    auto a = v + 1; // expect-error: operator '+' cannot be applied to 'void*'
+    auto b = v - v; // expect-error: operator '-' cannot be applied to 'void*'
+    auto c = g + 1; // expect-error: operator '+' cannot be applied
+    auto d = g - g; // expect-error: operator '-' cannot be applied
+}
+int32_t main() { return 0; }
+
+//--- add1-pointer-and-bool-or-char.kn
+// /1: any integral type.
+void f(int32_t* p) {
+    auto a = p + true; // expect-error: operator '+' cannot be applied to 'int32_t*' and 'bool'
+    auto b = p + 'a'; // expect-error: operator '+' cannot be applied to 'int32_t*' and 'char'
+}
+int32_t main() { return 0; }
+// differs: §3.1 bool and char are not numbers
+
+//--- add1-char-arithmetic.kn
+int32_t main() {
+    char c = 'a';
+    auto a = c + 1; // expect-error: operator '+' cannot be applied to 'char' and 'int32_t'
+    auto b = c - 'a'; // expect-error: operator '-' cannot be applied to 'char' and 'char'
+    return 0;
+}
+// differs: §3.1 write uint8_t(c)
+
+//--- add3-numbers.kn
+// /3; unsigned arithmetic is modulo 2^N.
+import std;
+int32_t main() {
+    uint32_t u = 0;
+    std::println("{} {}", u - 1, u + 4294967295);
+    double d = 0.1;
+    std::println("{} {}", d + 0.2, d - 0.3);
+    const int32_t c = 3;
+    const int32_t& r = c;
+    static_assert(std::same_as<decltype(c + r), int32_t>);
+    std::println("{}", c + r);
+    return 0;
+}
+//> 4294967295 4294967295
+//> 0.30000000000000004 -0.19999999999999998
+//> 6
+
+//--- add4-pointer-and-integer.kn
+// /4: J may be of any integer type, signed or not, on either side; one
+// past the end; "p - 1" and "p + (-1)"; the result has the type of P.
+import std;
+int32_t main() {
+    std::array<int32_t, 5> a{1, 2, 3, 4, 5};
+    int32_t* p = a.data();
+    const int32_t* e = p + 5;
+    int8_t minus = -1;
+    uint8_t three = 3;
+    uint32_t one = 1;
+    size_t two = 2;
+    int64_t minus_two = -2;
+    std::println("{} {} {} {}", *(p + 1), *(2 + p), *(e - 1), *(p + two));
+    std::println("{} {} {} {}", *(e + minus), *(e - one), *(e + minus_two), *(three + p));
+    static_assert(std::same_as<decltype(p + two), int32_t*>);
+    static_assert(std::same_as<decltype(two + e), const int32_t*>);
+    p += 2;
+    p -= minus;
+    std::println("{} {}", *p, *(p - (1 + 1)));
+    return 0;
+}
+//> 2 3 5 3
+//> 5 5 4 4
+//> 4 2
+
+//--- add4-null-and-single-objects.kn
+// /4.1, /5.1: a null pointer plus 0, minus itself; an object that is not
+// in an array counts as an array of one.
+import std;
+int32_t main() {
+    int32_t* n = nullptr;
+    int32_t zero = 0;
+    std::println("{} {} {}", n + zero == nullptr, n - zero == nullptr, n - n);
+    int32_t x = 3;
+    int32_t* q = &x + 1;
+    std::println("{} {}", q - &x, *(q - 1));
+    return 0;
+}
+//> true true 0
+//> 1 3
+
+//--- add4-out-of-the-array-in-a-constant.kn
+// /4.3: undefined, so not a constant.
+import std;
+constexpr std::array<int32_t, 3> a{1, 2, 3};
+constexpr int32_t one = 1;
+constexpr const int32_t* null = nullptr;
+constexpr const int32_t* end = a.data() + 3;
+constexpr const int32_t* after = &one + 1;
+constexpr const int32_t* still = null + 0;
+constexpr const int32_t* b1 = a.data() + 4; // expect-error: out of the array
+constexpr const int32_t* b2 = a.data() - 1; // expect-error: out of the array
+constexpr const int32_t* b3 = &one + 2; // expect-error: not in an array
+constexpr const int32_t* b4 = null + 1; // expect-error: moves a null pointer
+int32_t main() { return 0; }
+
+//--- add4-from-member-to-member.kn
+// Note 1 of /4: one past a member is not the next member.
+struct S { int32_t x; int32_t y; };
+constexpr S s{1, 2};
+constexpr int32_t y = *(&s.x + 1); // expect-error: past the end of an object
+int32_t main() { return 0; }
+
+//--- add5-pointer-difference.kn
+// /5: ptrdiff_t, in elements; 'const' of either does not matter; classes
+// of any size, also empty and abstract ones.
+import std;
+struct Three { int8_t a; int8_t b; int8_t c; };
+struct Empty {};
+struct Shape {
+    int32_t id;
+    virtual int32_t area() = 0;
+    virtual ~Shape() = default;
+};
+struct Square : Shape { int32_t area() override { return id; } };
+int32_t main() {
+    std::array<int32_t, 5> a{1, 2, 3, 4, 5};
+    int32_t* p = a.data();
+    const int32_t* e = p + 5;
+    std::println("{} {}", e - p, p - e);
+    static_assert(std::same_as<decltype(p - e), ptrdiff_t>);
+    std::array<Three, 7> t{};
+    std::println("{}", (t.data() + 7) - t.data());
+    std::array<Empty, 4> m{};
+    std::println("{}", (m.data() + 4) - m.data());
+    Square q{};
+    Shape* s = &q;
+    std::println("{}", (s + 1) - s);
+    int32_t** pp = &p;
+    std::println("{}", (pp + 1) - pp);
+    return 0;
+}
+//> 5 -5
+//> 7
+//> 4
+//> 1
+//> 1
+
+//--- add5-different-objects-in-a-constant.kn
+// /5.3: undefined, so not a constant.
+constexpr int32_t a = 1;
+constexpr int32_t b = 2;
+constexpr ptrdiff_t same = &a - &a;
+constexpr ptrdiff_t d = &a - &b; // expect-error: subtracts pointers to different objects
+int32_t main() { return 0; }
+
+//--- shift1-operands.kn
+// [expr.shift]/1: integers.
+enum class E { A };
+int32_t main() {
+    int32_t x = 1;
+    double d = 1.0;
+    auto a = x << d; // expect-error: operator '<<' cannot be applied to 'int32_t' and 'double'
+    auto b = d >> x; // expect-error: operator '>>' cannot be applied to 'double' and 'int32_t'
+    auto c = x << E::A; // expect-error: no 'operator<<' is declared for them
+    auto e = &x << 1; // expect-error: operator '<<' cannot be applied
+    return 0;
+}
+
+//--- shift1-bool-and-char.kn
+int32_t main() {
+    bool b = true;
+    int32_t x = 1;
+    auto a = b << x; // expect-error: operator '<<' cannot be applied to 'bool' and 'int32_t'
+    auto c = x << b; // expect-error: operator '<<' cannot be applied to 'int32_t' and 'bool'
+    auto d = 'a' << x; // expect-error: operator '<<' cannot be applied to 'char' and 'int32_t'
+    return 0;
+}
+// differs: §3.1 bool and char are not numbers
+
+//--- shift1-type-of-the-result.kn
+// /1: that of the left operand; the amount can have any integer type.
+import std;
+int32_t main() {
+    uint8_t n8 = 10;
+    int64_t n64 = 10;
+    int32_t x = 1;
+    int64_t y = 1;
+    static_assert(std::same_as<decltype(x << n64), int32_t>);
+    static_assert(std::same_as<decltype(y << n8), int64_t>);
+    static_assert(std::same_as<decltype(1 << n64), int32_t>);
+    static_assert(std::same_as<decltype(1 << n8), int32_t>);
+    std::println("{} {} {} {}", x << n8, y << n64, 1 << n8, 1 << n64);
+    x <<= n64;
+    y <<= n8;
+    std::println("{} {}", x, y);
+    return 0;
+}
+//> 1024 1024 1024 1024
+//> 1024 1024
+
+//--- shift1-no-promotion.kn
+// /1: a uint8_t is promoted to int first, so the bit stays.
+import std;
+int32_t main() {
+    uint8_t u = 200;
+    int8_t i = 64;
+    std::println("{} {}", u << 1, i << 1);
+    return 0;
+}
+//> 144 -128
+// differs: §4.2 no integer promotion
+
+//--- shift1-amount-out-of-range.kn
+// /1: undefined in C++; Kern stops the program.
+int32_t shift(int32_t x, int32_t n) { return x << n; }
+int32_t main() { return shift(1, 32); }
+// exit-code: -5
+// differs: §4.2 a shift by the width or more traps
+
+//--- shift1-negative-amount.kn
+int32_t shift(int32_t x, int32_t n) { return x >> n; }
+int32_t main() { return shift(1, -1); }
+// exit-code: -5
+// differs: §4.2 a shift by a negative amount traps
+
+//--- shift1-amount-wider-than-the-operand.kn
+// 2^32 + 1 is out of range, although its low 32 bits are 1.
+uint32_t shift(uint32_t x, uint64_t n) { return x << n; }
+int32_t main() { return int32_t(shift(1, 4294967297)); }
+// exit-code: -5
+// differs: §4.2 a shift by the width or more traps
+
+//--- shift1-constant.kn
+// [expr.const]/5.8: what is undefined is not constant.
+constexpr int32_t one = 1;
+constexpr int32_t width = 32;
+constexpr int32_t a = one << width; // expect-error: shifts by 32 bits, and 'int32_t' has only 32
+constexpr int32_t b = one >> width; // expect-error: shifts by 32 bits
+constexpr int32_t c = one << -one; // expect-error: shifts by -1, a negative amount
+int32_t main() { return 0; }
+
+//--- shift2-value.kn
+// /2, /3: modulo 2^N, also of a negative number and into the sign bit;
+// to the right a negative number is rounded down.
+import std;
+int32_t main() {
+    int32_t x = -5;
+    std::println("{} {} {}", x << 2, x >> 1, x >> 31);
+    int32_t big = 1073741825;
+    std::println("{} {}", big << 1, big << 2);
+    uint32_t u = 4294967291;
+    std::println("{} {}", u << 2, u >> 1);
+    constexpr int32_t top = 1 << 31;
+    constexpr int32_t neg = -1 << 3;
+    std::println("{} {}", top, neg);
+    return 0;
+}
+//> -20 -3 -1
+//> -2147483646 4
+//> 4294967276 2147483645
+//> -2147483648 -8
+
+//--- shift4-order.kn
+// /4: the left operand first. For the others C++ does not say.
+import std;
+int32_t f(int32_t x) { std::print("{} ", x); return x; }
+int32_t main() {
+    std::println("{}", f(1) << f(3));
+    std::println("{}", f(9) >> f(1));
+    int32_t i = 1;
+    std::println("{}", i++ << i);
+    return 0;
+}
+//> 1 3 8
+//> 9 1 4
+//> 4
+
+//--- shift1-closing-angle-brackets.kn
+// [temp.names]/4: ">>" in a template argument closes two lists.
+import std;
+template <int32_t N> struct Num { static constexpr int32_t v = N; };
+template <typename T> struct Box { T t; };
+int32_t main() {
+    Box<Box<Num<(16 >> 2)>>> b{};
+    std::println("{} {} {}", decltype(b.t.t)::v, Num<1 << 4>::v, sizeof(b));
+    return 0;
+}
+//> 4 16 1
+
+//--- op-overloaded.kn
+// The class's own operators, with the precedence of the built-in ones.
+import std;
+struct Pt {
+    int32_t x;
+    int32_t y;
+    friend Pt operator+(Pt a, Pt b) { return Pt{a.x + b.x, a.y + b.y}; }
+    friend Pt operator*(int32_t k, Pt p) { return Pt{k * p.x, k * p.y}; }
+    friend Pt operator*(Pt p, int32_t k) { return k * p; }
+    Pt operator<<(int32_t n) const { return Pt{x << n, y << n}; }
+    int32_t operator%(int32_t n) const { return x % n; }
+};
+int32_t main() {
+    Pt a{1, 2};
+    Pt b{3, 4};
+    Pt c = a + 2 * b * (1 + 2) << 1;
+    std::println("{} {} {}", c.x, c.y, c % 5);
+    return 0;
+}
+//> 38 52 3
+
+//--- op-deleted-friend.kn
+// [dcl.fct.def.delete]: a friend function defined as deleted in the class.
+struct Id {
+    int32_t v;
+    friend Id operator-(Id a, Id b) = delete;
+};
+int32_t main() {
+    Id a{1};
+    auto b = a - a; // expect-error: is deleted
+    return 0;
+}
+
+//--- literal-arithmetic.kn
+// A number made from literals takes the type of what it is used with, as a
+// literal does. In C++ it is an int, converted: the same value.
+import std;
+int32_t half(uint64_t x) { return int32_t(x >> 32); }
+int32_t main() {
+    uint64_t m = 0xffffffffffff;
+    size_t s = 3;
+    uint8_t n = 5;
+    std::vector<int32_t> v{};
+    v.reserve(4 * 1024);
+    v.push_back(7);
+    std::println("{} {} {}", m & (1 + 2), m & ~1, m & ~(1 << n));
+    std::println("{} {} {}", s < 2 * 2, 1 << 3 == s, true ? s : 1 + 1);
+    std::println("{} {}", v[1 - 1], half(1 << n));
+    std::println("{}", (2 * 3) * s);
+    return 0;
+}
+//> 3 281474976710654 281474976710623
+//> true false 3
+//> 7 0
+//> 18
+
+//--- literal-arithmetic-in-a-wider-type.kn
+// In C++ "1 << n" is an int whatever it goes to.
+import std;
+int32_t main() {
+    int32_t n = 40;
+    int64_t a = 1 << n;
+    uint64_t b = 60 * 60 * 24 * 365 * 1000;
+    uint64_t c = 1;
+    c |= 1 << n;
+    std::println("{} {} {}", a, b, c);
+    return 0;
+}
+//> 1099511627776 31536000000 1099511627777
+// differs: §1 a literal takes the type its context asks for
+
+//--- literal-arithmetic-that-does-not-fit.kn
+int32_t main() {
+    uint8_t a = 100 * 3; // expect-error: the value of this, 300, does not fit in 'uint8_t'
+    int32_t b = 2147483647 + 1; // expect-error: the value of this, 2147483648, does not fit in 'int32_t'
+    uint32_t c = 3 - 5; // expect-error: the value of this, -2, does not fit in 'uint32_t'
+    int32_t d = 1 << 32; // expect-error: shift by 32, and 'int32_t' has 32 bits
+    return 0;
+}
+// differs: §1 as for a literal; clang only warns

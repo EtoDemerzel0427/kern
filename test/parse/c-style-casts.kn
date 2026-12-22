@@ -1,20 +1,56 @@
 // "(T)x" is an error (spec §4.3): a type alone in parentheses, followed
 // by ')'. Parentheses that only start with a type name hold a value.
+// Each cast is reported once, and the rest of the expression is checked.
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 template <typename T> struct sz { static constexpr size_t value = sizeof(T); };
-template <typename T> struct Box { T v; };
+template <typename T> struct Box { using type = T; T v; };
+struct S { int32_t v; };
 
 template <typename T>
 size_t values() {
     return (sz<T>::value * 2) + (Box<T>{T(1)}).v;
 }
 
+int32_t one(int);
+// CHECK-DAG: :[[@LINE-1]]:13: error: 'int' is not part of Kern; write 'int32_t'
+int32_t one(int32_t x) { return x; }
+
+template <typename T>
+void in_template(int32_t x) {
+    auto a = (T)x;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: C-style casts are not part of Kern; write 'static_cast<T>(x)' or 'T(x)'
+    auto b = (typename Box<T>::type)x;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: C-style casts are not part of Kern; write 'static_cast<T>(x)' or 'T(x)'
+}
+
 int32_t main() {
     int64_t a = 5;
     int32_t b = (int32_t)a;
-    // CHECK: c-style-casts.kn:[[@LINE-1]]:17: error: C-style casts are not part of Kern; write 'static_cast<T>(x)' or 'T(x)'
+    // CHECK-DAG: :[[@LINE-1]]:17: error: C-style casts are not part of Kern; write 'static_cast<T>(x)' or 'T(x)'
     const int64_t* p = (const int64_t*)&a;
-    // CHECK: c-style-casts.kn:[[@LINE-1]]:24: error: C-style casts are not part of Kern; write 'static_cast<T>(x)' or 'T(x)'
+    // CHECK-DAG: :[[@LINE-1]]:24: error: C-style casts are not part of Kern; write 'static_cast<T>(x)', or 'const_cast' or 'reinterpret_cast' if that is what it does
+    int64_t* q = (int64_t*)p;
+    // CHECK-DAG: :[[@LINE-1]]:18: error: C-style casts are not part of Kern; write 'static_cast<T>(x)', or 'const_cast'
+    auto f = (int32_t(*)(int32_t))p;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: C-style casts are not part of Kern; write 'static_cast<T>(x)', or 'const_cast'
+    (int64_t&)*p = 6;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: C-style casts are not part of Kern; write 'static_cast<T>(x)', or 'const_cast'
+    (void)b;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: C-style casts are not part of Kern; write 'static_cast<T>(x)' or 'T(x)'
+    auto u = (unsigned)b;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: C-style casts are not part of Kern
+    // CHECK-DAG: :[[@LINE-2]]:15: error: 'unsigned' is not part of Kern; write 'uint32_t'
+    auto d = (decltype(a))b;
+    // CHECK-DAG: :[[@LINE-1]]:14: error: C-style casts are not part of Kern
+    auto s = (struct S){1};
+    // CHECK-DAG: :[[@LINE-1]]:14: error: '(T){...}' is a compound literal of C, which is not part of Kern; write 'T{...}'
+    auto t = (S){1};
+    // CHECK-DAG: :[[@LINE-1]]:14: error: '(T){...}' is a compound literal of C, which is not part of Kern; write 'T{...}'
+    int64_t c = (int64_t)missing + t.v;
+    // CHECK-DAG: :[[@LINE-1]]:17: error: C-style casts are not part of Kern
+    // CHECK-DAG: :[[@LINE-2]]:26: error: use of undeclared name 'missing'
+    static_assert((int32_t)3 == 3);
+    // CHECK-DAG: :[[@LINE-1]]:19: error: C-style casts are not part of Kern
     return int32_t(values<size_t>());
 }

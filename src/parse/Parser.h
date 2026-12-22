@@ -330,6 +330,11 @@ private:
   /// The number of tokens of the type name Offset tokens after the
   /// cursor, "int32_t", "Point" or "geom::Point"; 0 if there is none.
   unsigned typeNameLength(unsigned Offset = 0) const;
+  /// At a '(': the number of tokens of "(T)" if it starts a C-style cast,
+  /// otherwise 0.
+  unsigned cStyleCastLength() const;
+  /// Reports the cast and parses it.
+  Expr *parseCStyleCast();
   /// Parses a value written as a type followed by its arguments, "T{...}"
   /// or "T(...)", once the type name has been consumed.
   Expr *parseValueOfType(TypeRepr *Type, llvm::SMLoc Start,

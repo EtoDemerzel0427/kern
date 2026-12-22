@@ -138,6 +138,92 @@ static std::optional<BuiltinTypeKind> getCastableBuiltin(tok::TokenKind Kind) {
   return BK;
 }
 
+// "(int32_t)x" is a C-style cast, which Kern does not have (spec §4.3).
+// "(int32_t(x))" is fine: parentheses around a functional cast. It is one
+// when the type is all there is before the ')': "(Box<T>{})",
+// "(sz<T>::value * ... * 1)" and "(T::k + 1)" start with a type, but are
+// values.
+unsigned Parser::cStyleCastLength() const {
+  unsigned End = 1;
+  if (peek(End).is(tok::kw_const))
+    ++End;
+  if (peek(End).isOneOf(tok::kw_struct, tok::kw_class, tok::kw_enum,
+                        tok::kw_union))
+    ++End;
+  unsigned Name = getCastableBuiltin(peek(End).getKind()) ||
+                          isTypeName(peek(End))
+                      ? std::max(1u, typeNameLength(End))
+                      : typeNameLength(End);
+  if (Name == 0 || peek(End).is(tok::kw_auto))
+    return 0;
+  End += Name;
+  auto SkipSuffix = [&] {
+    while (peek(End).isOneOf(tok::star, tok::amp, tok::ampamp, tok::kw_const))
+      ++End;
+  };
+  SkipSuffix();
+  // "(int32_t(*)(int32_t))p": a pointer to a function.
+  if (peek(End).is(tok::l_paren) && peek(End + 1).is(tok::star) &&
+      peek(End + 2).is(tok::r_paren) && peek(End + 3).is(tok::l_paren)) {
+    unsigned Depth = 0;
+    End += 3;
+    do {
+      if (peek(End).isOneOf(tok::eof, tok::semi, tok::l_brace, tok::r_brace))
+        return 0;
+      Depth += peek(End).is(tok::l_paren);
+      Depth -= peek(End).is(tok::r_paren);
+      ++End;
+    } while (Depth != 0);
+  }
+  return peek(End).is(tok::r_paren) ? End + 1 : 0;
+}
+
+Expr *Parser::parseCStyleCast() {
+  llvm::SMLoc Start = cur().getLocation();
+  unsigned Length = cStyleCastLength();
+  // The last token of the type, and whether it is one of a pointer to a
+  // function.
+  const Token &Last = peek(Length - 2);
+  bool ToFunction = Last.is(tok::r_paren) && peek(1).isNot(tok::kw_decltype);
+  if (peek(Length).is(tok::l_brace))
+    errorAtCur("'(T){...}' is a compound literal of C, which is not part of "
+               "Kern; write 'T{...}'");
+  else if (ToFunction || Last.isOneOf(tok::star, tok::amp, tok::ampamp) ||
+           (Last.is(tok::kw_const) && peek(Length - 3).is(tok::star)))
+    errorAtCur("C-style casts are not part of Kern; write "
+               "'static_cast<T>(x)', or 'const_cast' or 'reinterpret_cast' "
+               "if that is what it does");
+  else
+    errorAtCur("C-style casts are not part of Kern; write "
+               "'static_cast<T>(x)' or 'T(x)'");
+  consume();
+  // Parse it anyway, so that the rest of the expression is still checked.
+  // A pointer to a function, which takes a 'using' in Kern, is left out.
+  TypeRepr *Type = nullptr;
+  if (ToFunction) {
+    for (unsigned I = 2; I < Length; ++I)
+      consume();
+  } else {
+    // "(struct S)x", "(const struct S)x": S names the class by itself.
+    if (peek(cur().is(tok::kw_const) ? 1 : 0)
+            .isOneOf(tok::kw_struct, tok::kw_class, tok::kw_enum,
+                     tok::kw_union)) {
+      tryConsume(tok::kw_const);
+      consume();
+    }
+    Type = parseType();
+  }
+  if (!expect(tok::r_paren, "to close the cast"))
+    return nullptr;
+  if (Type && cur().is(tok::l_brace))
+    return parseInitList(Type, Start);
+  Expr *Operand = parseUnary();
+  if (!Operand || !Type)
+    return Type ? nullptr : Operand;
+  return Ctx.create<CastExpr>(CastKind::CStyle, Type, Operand,
+                              rangeFrom(Start));
+}
+
 Expr *Parser::parseExpression() {
   llvm::SaveAndRestore<bool> Nested(GreaterEndsValue, false);
   return parseAssignment();
@@ -330,7 +416,6 @@ Expr *Parser::parsePostfix(Expr *Base) {
         errorAtCur(llvm::Twine("Kern has no explicit destructor call; end "
                                "the object with 'std::destroy_at(") +
                    (IsArrow ? "p" : "&x") + ")'");
-        skipToStmtEnd();
         return nullptr;
       }
       // "a.operator+(b)", "p->operator()(x)": the operator function named
@@ -343,6 +428,16 @@ Expr *Parser::parsePostfix(Expr *Base) {
         Base = Ctx.create<MemberExpr>(Base, IsArrow, OpName, NameLoc,
                                       rangeFrom(Start));
         break;
+      }
+      // "o.*m", "p->*m": in C++ one operator each, for a pointer to a
+      // member ([expr.mptr.oper]).
+      if (cur().is(tok::star) && !SaysTemplate) {
+        errorAtCur(llvm::Twine("Kern has no pointers to members, and no "
+                               "operator '") +
+                   (IsArrow ? "->*" : ".*") +
+                   "'; keep a lambda that takes the object instead, as in "
+                   "'[](S& o) -> int32_t& { return o.x; }'");
+        return nullptr;
       }
       if (cur().isNot(tok::identifier)) {
         errorAtCur(llvm::Twine("expected a member name after '") +
@@ -1283,34 +1378,8 @@ Expr *Parser::parsePrimary() {
   case tok::l_square:
     return parseLambda();
   case tok::l_paren: {
-    // "(int32_t)x" is a C-style cast, which Kern does not have (spec §4.3).
-    // "(int32_t(x))" is fine: parentheses around a functional cast.
-    // It is one when the type is all there is before the ')':
-    // "(Box<T>{})", "(sz<T>::value * ... * 1)" and "(T::k + 1)" start
-    // with a type, but are values.
-    bool IsCStyleCast = peek().is(tok::kw_const);
-    if (!IsCStyleCast &&
-        (getCastableBuiltin(peek().getKind()) || isTypeName(peek()))) {
-      unsigned End = 1 + std::max(1u, typeNameLength(1));
-      while (peek(End).isOneOf(tok::star, tok::amp, tok::ampamp, tok::kw_const))
-        ++End;
-      IsCStyleCast = peek(End).is(tok::r_paren);
-    }
-    if (IsCStyleCast) {
-      errorAtCur("C-style casts are not part of Kern; write "
-                 "'static_cast<T>(x)' or 'T(x)'");
-      // Parse it anyway, as if it were T(x), so that the rest of the
-      // expression is still checked.
-      consume();
-      TypeRepr *Type = parseType();
-      if (!Type || !expect(tok::r_paren, "to close the cast"))
-        return nullptr;
-      Expr *Operand = parseUnary();
-      if (!Operand)
-        return nullptr;
-      return Ctx.create<CastExpr>(CastKind::Functional, Type, Operand,
-                                  rangeFrom(Start));
-    }
+    if (cStyleCastLength() != 0)
+      return parseCStyleCast();
 
     consume();
     size_t Mark = PackUses.size();

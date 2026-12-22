@@ -299,6 +299,8 @@ const char *getCastKindName(CastKind Kind) {
     return "const_cast";
   case CastKind::Dynamic:
     return "dynamic_cast";
+  case CastKind::CStyle:
+    return "C-style";
   }
   llvm_unreachable("unknown cast kind");
 }
