@@ -1,0 +1,9 @@
+import std;
+import geom;
+
+int32_t main() {
+    const auto& [first, second] = geom::origin();
+    std::println("{} {}", first, second);
+    std::println("{} {}", geom::sum(geom::Point{3, 4}), geom::count<int32_t>());
+    return geom::count<int32_t>() - 2;
+}

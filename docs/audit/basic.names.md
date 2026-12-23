@@ -51,7 +51,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | 条款 | 规则 | 类别 | 例子 / spec |
 |---|---|---|---|
 | [basic.pre]/3～9 | 实体、名字、声明引入名字，名字相同的判定 | 同 | 下面各条 |
-| [basic.pre]/5 | 引入名字的声明种类 | 同；结构化绑定无 | pdecl10-structured-binding（§3.1）；异常声明不适用（§9） |
+| [basic.pre]/5 | 引入名字的声明种类 | 同 | pdecl10-structured-binding；异常声明不适用（§9） |
 | [basic.def]/2.1 | 没有函数体的函数声明不是定义 | 同 | def2-declaration-then-definition |
 | [basic.def]/2.2 | `extern` 变量声明 | 不适用 | 没有 `extern` 变量；`extern "C"` 只用于函数（§12） |
 | [basic.def]/2.3、2.4 | 类里的静态数据成员只是声明，类外定义 | 异 | def2-static-member-defined-outside；值写在类里：def2-static-constinit-member（§5.1） |
@@ -86,7 +86,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [basic.scope.pdecl]/5 | 枚举的名字在它自己的定义之后有效 | 同 | pdecl5-enumerator-and-outer-constant、pdecl5-enumerator-uses-earlier |
 | [basic.scope.pdecl]/6 | 声明过的成员在类还不完整时就能用 | 同 | pdecl6-member-enum-in-member-type |
 | [basic.scope.pdecl]/8 | 注入类名 | 同 | pdecl8-injected-class-name |
-| [basic.scope.pdecl]/10 | 结构化绑定 | 无 | pdecl10-structured-binding（§3.1） |
+| [basic.scope.pdecl]/10 | 结构化绑定 | 同 | pdecl10-structured-binding |
 | [basic.scope.pdecl]/11 | range-for 变量在范围表达式之后才有效 | 同 | pdecl11-range-for-same-name |
 | [basic.scope.pdecl]/12 | 模板参数在它自己之后有效 | 同 | pdecl12-template-parameter-default-uses-earlier |
 | [basic.scope.pdecl]/13 | concept 不能用自己的名字 | 同 | pdecl13-concept-uses-itself |

@@ -256,11 +256,16 @@ int32_t main() { std::println("{}", Box<int32_t>{4}.twice().v); return 0; }
 import std;
 int32_t main() {
     std::pair<int32_t, int32_t> p{1, 2};
-    auto [a, b] = p; // expect-error: structured bindings
-    std::println("{} {}", a, b);
+    int32_t a = 3;
+    {
+        auto [x, a] = p;
+        std::println("{} {}", x, a);
+    }
+    std::println("{}", a);
     return 0;
 }
-// differs: §3.1 structured bindings are not implemented yet
+//> 1 2
+//> 3
 
 //--- pdecl11-range-for-same-name.kn
 // [basic.scope.pdecl]/11: the range-for variable's locus is after the

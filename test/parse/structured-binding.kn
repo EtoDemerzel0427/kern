@@ -1,0 +1,17 @@
+// "auto [a, b] = e;" is one variable without a name, and a name for each
+// member (spec §3.5).
+// RUN: %kernc --dump-ast %s | FileCheck %s
+
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+
+int32_t f(const P& p) {
+    // CHECK: VarDecl{{.*}} [x, y] 'const auto&' init=copy
+    // CHECK-NEXT: VarDecl{{.*}} x binding
+    // CHECK-NEXT: VarDecl{{.*}} y binding
+    // CHECK-NEXT: DeclRefExpr
+    const auto& [x, y] = p;
+    return x + y;
+}

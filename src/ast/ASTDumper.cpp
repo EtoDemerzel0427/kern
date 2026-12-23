@@ -359,6 +359,10 @@ void Dumper::dumpDecl(const Decl *D) {
   case Decl::K_Var: {
     const auto *V = cast<VarDecl>(D);
     header("VarDecl", V->getLoc()) << ' ' << V->getName();
+    if (V->getBoundTo()) { // a name of a structured binding
+      OS << " binding\n";
+      return;
+    }
     type(V->getTypeRepr());
     // Once checked, "T x{a, b};" for a class is "T x = T{a, b};".
     const Expr *Folded = Info ? Info->var(V).Init : nullptr;
@@ -381,6 +385,8 @@ void Dumper::dumpDecl(const Decl *D) {
       OS << " constexpr";
     OS << '\n';
     Indent I(*this);
+    for (const VarDecl *Name : V->getBindings())
+      dump(Name);
     if (Folded) {
       dump(Folded);
       return;

@@ -1,8 +1,0 @@
-// Features planned for later milestones are rejected clearly instead of
-// producing a confusing syntax error.
-// RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s
-
-void f(int32_t x) {
-    auto [a, b] = x;
-    // CHECK: not-yet.kn:[[@LINE-1]]:10: error: structured bindings are not implemented yet; name the object and use its members, as in 'auto p = ...; p.first'
-}

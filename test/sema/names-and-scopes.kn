@@ -119,7 +119,6 @@ int32_t forms() {
 // CHECK-DAG: :[[@LINE-1]]:12: error: this declares a function 'made' in C++; Kern declares functions only outside of functions, so move it there, or to create a value write 'made{}'
     std::pair<int32_t, int32_t> p{1, 2};
     auto [first, second] = p;
-// CHECK-DAG: :[[@LINE-1]]:10: error: structured bindings are not implemented yet
     if (bool ok = first > 0) { return ok ? local(1) : 0; }
 // CHECK-DAG: :[[@LINE-1]]:14: error: a condition cannot declare a variable in Kern
     while (bool more = second > 0) { if (more) break; }

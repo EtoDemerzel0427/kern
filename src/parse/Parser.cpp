@@ -2817,6 +2817,10 @@ Decl *Parser::parseDeclAfterExport() {
     rejectDeclarator();
     return nullptr;
   }
+  if (rejectBinding("a structured binding declares names in a function; at "
+                    "namespace scope, declare the object, as in 'constexpr "
+                    "auto p = ...;'"))
+    return nullptr;
   rejectArrayAfterType();
   // "T operator+(...)": an operator function is a function whose name is
   // the keyword followed by the operator.
@@ -3771,6 +3775,9 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   } else if (cur().is(tok::l_paren)) {
     rejectDeclarator();
     return nullptr;
+  } else if (rejectBinding("a structured binding declares names in a "
+                           "function, not members of a class")) {
+    return nullptr;
   } else if (rejectArrayAfterType()) {
     if (cur().isNot(tok::identifier))
       return nullptr;
@@ -4630,6 +4637,11 @@ ParamDecl *Parser::parseParam() {
     Name = consume().getText();
   PackUses.resize(std::min(Mark, PackUses.size()));
 
+  if (Name.empty() && !Invented.Name.empty() &&
+      rejectBinding("a parameter cannot be a structured binding; give it a "
+                    "name, and take it apart in the function with 'const "
+                    "auto& [a, b] = p;'"))
+    return nullptr;
   if (cur().is(tok::l_square)) {
     errorAtCur("C array parameters are not part of Kern; pass a pointer or a "
                "'std::span'");
@@ -4722,34 +4734,9 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
     // Taken as the name, so that the rest of the declaration is checked.
     errorAtCur("'" + cur().getText() +
                "' is a keyword in Kern; it cannot name a variable");
-  } else if (cur().is(tok::l_square) && peek().is(tok::identifier)) {
-    // "auto [a, b] = p;": a structured binding ([dcl.struct.bind]). Each
-    // name is declared all the same, so that its uses are quiet.
-    errorAtCur("structured bindings are not implemented yet; name the "
-               "object and use its members, as in 'auto p = ...; p.first'");
-    consume();
-    llvm::SmallVector<Token, 4> Names;
-    while (cur().is(tok::identifier)) {
-      Names.push_back(consume());
-      if (!tryConsume(tok::comma))
-        break;
-    }
-    skipToStmtEnd();
-    if (Names.empty())
-      return nullptr;
-    VarDecl *First = nullptr;
-    for (const Token &N : Names) {
-      VarDecl *V = invalidVar(Ctx.create<VarDecl>(
-          Type, N.getText(), N.getLocation(), VarDecl::InitStyle::Copy,
-          llvm::ArrayRef<Expr *>(), IsConstexpr, NumLocals++,
-          rangeFrom(Start)));
-      noteLocalName(V->getName());
-      if (!First)
-        First = V;
-      else
-        PendingStmts.push_back(Ctx.create<DeclStmt>(V, rangeFrom(Start)));
-    }
-    return First;
+  } else if (cur().is(tok::l_square) && isBindingList()) {
+    return parseBinding(Start, Type, InForInit, IsStatic, IsConstexpr,
+                        IsConstinit);
   } else if (rejectArrayAfterType()) {
     if (cur().isNot(tok::identifier))
       return nullptr;
@@ -4772,6 +4759,140 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
     noteLocalName(V->getName());
   }
   return V;
+}
+
+bool Parser::isBindingList() const {
+  // "int32_t [N] a": the name comes after the brackets.
+  unsigned Depth = 0;
+  for (unsigned I = 0;; ++I) {
+    const Token &T = peek(I);
+    if (T.isOneOf(tok::eof, tok::semi, tok::l_brace, tok::r_brace))
+      return false;
+    if (T.is(tok::l_square))
+      ++Depth;
+    else if (T.is(tok::r_square) && --Depth == 0)
+      return peek(I + 1).isOneOf(tok::equal, tok::l_brace, tok::l_paren,
+                                 tok::colon, tok::semi, tok::comma,
+                                 tok::r_paren) &&
+             !peek(1).isOneOf(tok::integer_literal, tok::l_square);
+  }
+}
+
+bool Parser::parseBindingNames(llvm::SmallVectorImpl<Token> &Names,
+                               Token &All) {
+  Token Open = consume(); // '['
+  if (cur().is(tok::r_square)) {
+    errorAtCur("a structured binding names at least one member");
+    return false;
+  }
+  while (true) {
+    if (cur().is(tok::ellipsis)) {
+      errorAtCur("a structured binding names each member; a pack of names "
+                 "is not part of Kern");
+      return false;
+    }
+    if (tok::isKeyword(cur().getKind())) {
+      errorAtCur("'" + cur().getText() +
+                 "' is a keyword in Kern; it cannot name a variable");
+    } else if (cur().isNot(tok::identifier)) {
+      errorAtCur("expected a name for a member");
+      return false;
+    }
+    Names.push_back(consume());
+    if (cur().is(tok::l_square) && peek().is(tok::l_square)) {
+      errorAtCur("a name of a structured binding cannot have an attribute");
+      skipBalanced();
+    }
+    if (!tryConsume(tok::comma))
+      break;
+  }
+  if (cur().isNot(tok::r_square)) {
+    errorAtCur("expected ',' or ']' after the name of a member");
+    return false;
+  }
+  Token Close = consume();
+  const char *Begin = Open.getText().begin();
+  All = Token(tok::identifier,
+              llvm::StringRef(Begin, Close.getText().end() - Begin));
+  return true;
+}
+
+void Parser::addBindingNames(VarDecl *V, llvm::ArrayRef<Token> Names) {
+  llvm::SmallVector<VarDecl *, 4> Vars;
+  for (const Token &N : Names) {
+    auto *Var = Ctx.create<VarDecl>(
+        nullptr, N.getText(), N.getLocation(), VarDecl::InitStyle::None,
+        llvm::ArrayRef<Expr *>(), /*IsConstexpr=*/false, NumLocals++,
+        N.getRange());
+    if (V->isStaticLocal())
+      Var->setStaticLocal();
+    rejectTemplateParamName(Var->getName(), Var->getNameLoc());
+    noteLocalName(Var->getName());
+    Vars.push_back(Var);
+  }
+  V->setBindings(Ctx.copyArray<VarDecl *>(Vars));
+}
+
+VarDecl *Parser::makeBinding(llvm::SMLoc Start, TypeRepr *Type,
+                             const Token &All, llvm::ArrayRef<Token> Names,
+                             VarDecl::InitStyle Style,
+                             llvm::ArrayRef<Expr *> Args, bool Invalid) {
+  auto *V = Ctx.create<VarDecl>(Type, All.getText(), All.getLocation(), Style,
+                                Args, /*IsConstexpr=*/false, NumLocals++,
+                                rangeFrom(Start));
+  if (Invalid)
+    invalidVar(V);
+  addBindingNames(V, Names);
+  return V;
+}
+
+// structured-binding:
+//   'static'? 'const'? 'auto' ('&' | '&&')? '[' name (',' name)* ']'
+//       initializer ';'
+VarDecl *Parser::parseBinding(llvm::SMLoc Start, TypeRepr *Type,
+                              bool InForInit, bool IsStatic, bool IsConstexpr,
+                              bool IsConstinit) {
+  bool Invalid = false;
+  // The type is that of the whole object, and it is worked out.
+  const TypeRepr *Object = Type;
+  if (const auto *Ref = llvm::dyn_cast<ReferenceTypeRepr>(Object))
+    Object = Ref->getReferent();
+  const auto *Auto = llvm::dyn_cast<BuiltinTypeRepr>(Object);
+  if (!Auto || Auto->getBuiltinKind() != BuiltinTypeKind::Auto ||
+      Auto->getPlaceholderConstraint()) {
+    error(Start, "a structured binding is declared 'auto', 'auto&', 'const "
+                 "auto&' or 'auto&&': the names in the brackets take the "
+                 "types of the members");
+    Invalid = true;
+  } else if (IsConstexpr || IsConstinit) {
+    error(Start, llvm::Twine("a structured binding cannot be '") +
+                     (IsConstexpr ? "constexpr" : "constinit") +
+                     "'; declare the object '" +
+                     (IsConstexpr ? "constexpr" : "static constinit") +
+                     "' and bind to it with 'auto&'");
+    Invalid = true;
+  }
+  llvm::SmallVector<Token, 4> Names;
+  Token All;
+  if (!parseBindingNames(Names, All))
+    return nullptr;
+  VarDecl *V = parseVarDeclAfterName(Start, /*IsConstexpr=*/false, Type, All,
+                                     InForInit, IsStatic);
+  if (!V)
+    return nullptr;
+  if (Invalid)
+    invalidVar(V);
+  if (IsStatic)
+    V->setStaticLocal();
+  addBindingNames(V, Names);
+  return V;
+}
+
+bool Parser::rejectBinding(const char *Why) {
+  if (cur().isNot(tok::l_square) || !isBindingList())
+    return false;
+  errorAtCur(Why);
+  return true;
 }
 
 void Parser::rejectTemplateParamName(llvm::StringRef Name, llvm::SMLoc Loc) {

@@ -152,6 +152,8 @@ struct VarInfo {
   /// the members and bases to go through, outermost first, from the
   /// temporary to the object the reference names.
   llvm::ArrayRef<const FieldDecl *> BoundPath;
+  /// For a name of a structured binding: the member it stands for.
+  const BindingInfo *Binding = nullptr;
 };
 
 /// What semantic analysis finds out about one entry of a constructor's

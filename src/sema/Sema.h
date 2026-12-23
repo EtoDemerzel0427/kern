@@ -621,6 +621,15 @@ private:
   /// if nothing.
   QualType deduceReturnType(QualType Placeholder, Expr *Value);
   void checkLocalVar(VarDecl *V);
+  /// "auto [a, b] = e;", once the variable V that holds e or refers to it
+  /// is checked: finds the member each name stands for.
+  void checkBindings(VarDecl *V);
+  /// The class template std::tuple_size, if the program specialized it
+  /// for class R itself: C++ then takes an R apart by calling "get<I>".
+  const TemplateDecl *findOwnTupleSize(const RecordDecl *R, llvm::SMLoc Loc);
+  /// Whether D is a local variable or parameter whose object goes when
+  /// the function being checked returns; not a reference or static.
+  bool isInFrame(const Decl *D) const;
 
   void checkStmt(Stmt *S);
   void checkCompound(CompoundStmt *S, bool NewScope);

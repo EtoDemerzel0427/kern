@@ -42,7 +42,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | 条款 | 规则 | 类别 | 例子 / 说明 |
 |---|---|---|---|
 | [dcl.pre]/1 | 一条声明里有几个名字 | 异 | pre1-one-name（§3.1） |
-| /1、[dcl.struct.bind] | 结构化绑定 | 无 | 留到审 [dcl.struct.bind] 时 |
+| /1、[dcl.struct.bind] | 结构化绑定 | 同 | 见 `docs/audit/dcl.struct.bind.md` |
 | /1 | `asm` 声明 | 无 | 关键字保留着，写了报错（§1） |
 | /3、/12 | 属性 | — | 留到审 [dcl.attr] 时 |
 | /5 | 没有名字的声明只能是类或枚举，而且要引入名字 | 同 | pre5-names-nothing |
@@ -88,7 +88,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [dcl.type.elab] | `struct S s;`、`enum E e;` | 异 | elab1-keyword-in-front（§3.1） |
 | [dcl.type.decltype]/1 | 名字和成员按声明的类型，别的表达式按值类别 | 同 | decltype1-example-1、decltype1-operand |
 | /1 | 操作数不求值，要是一个表达式 | 同 | decltype1-operand、decltype1-needs-an-expression |
-| /1.1 | 结构化绑定的 `decltype` | 无 | 留到审 [dcl.struct.bind] 时 |
+| /1.1 | 结构化绑定的 `decltype` | 同 | members5-types、tuple4-pair-and-tuple，见 `docs/audit/dcl.struct.bind.md` |
 | /2 | 操作数是函数调用时不造临时对象，不需要析构函数 | 不适用 | decltype2-destructor：析构函数不能删除（§5.3） |
 | [dcl.spec.auto.general]/1、3、4 | `auto`、`decltype(auto)`、`auto*` 用在变量上 | 同 | auto2-example-1、auto2-pointers、auto2-not-a-pointer、auto2-const-auto-function（`auto*` 是审计中加的） |
 | /5 | 参数里的 `auto`、`auto...` | 同 | auto3-packs、auto3-pack-constraint（包是审计中加的） |

@@ -1,0 +1,27 @@
+// Structured bindings (spec §3.5) of a class of another module, and in
+// templates of another module, whose code is made where they are used.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/structured-binding %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD:      compiling geom
+// COLD-NEXT: compiling (root)
+// FIRST:      1 2
+// FIRST-NEXT: 34 1
+
+// The names go by the order of the members, so whoever binds them is
+// compiled again when it changes.
+// RUN: cp %S/Inputs/structured-binding-edits/geom-members-swapped.kn %t/src/geom/geom.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN:      compiling geom
+// AGAIN-NEXT: compiling (root)
+// SECOND:      2 1
+// SECOND-NEXT: 34 1
+
+// And when the module of the class specializes std::tuple_size for it.
+// RUN: cp %S/Inputs/structured-binding/geom/geom.kn %t/src/geom/geom.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -o %t/a
+// RUN: cp %S/Inputs/structured-binding-edits/geom-tuple-size.kn %t/src/geom/geom.kn
+// RUN: not %kernc %t/src --cache-dir %t/cache -o %t/a 2>&1 | FileCheck %s --check-prefix=OWN
+// OWN: main.kn:5:17: error: 'std::tuple_size' is specialized for 'geom::Point'

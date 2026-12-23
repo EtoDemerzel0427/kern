@@ -237,6 +237,9 @@ private:
   StaticLocalRef staticRef(const VarDecl *V) const;
   /// The address of the object static local variable V names.
   Value emitStaticAddress(const VarDecl *V);
+  /// The member of the object at Object that a name of a structured
+  /// binding stands for.
+  Value emitBound(Value Object, const BindingInfo &Bound);
   /// The start of a constructor: gives every member its initial value, in
   /// declaration order.
   void emitMemberInits(const FunctionDecl *Ctor);
@@ -1156,7 +1159,23 @@ StaticLocalRef Lowerer::Impl::staticRef(const VarDecl *V) const {
           Var.BoundPath};
 }
 
+Value Lowerer::Impl::emitBound(Value Object, const BindingInfo &Bound) {
+  // Of the storage of std::array this is the first element.
+  Value Member = emitFieldOf(Object, Bound.Class, Bound.Field);
+  if (Bound.Element == 0)
+    return Member;
+  return B.offset(Member, B.constInt(Int64, Bound.Element),
+                  Bound.Ty.withoutConst());
+}
+
 Value Lowerer::Impl::emitStaticAddress(const VarDecl *V) {
+  if (const VarDecl *Object = V->getBoundTo()) {
+    const BindingInfo *Bound = nullptr;
+    if (CurDecl->isInClosure())
+      Bound = CurDecl->getParent()->getClosure()->findStaticBinding(V);
+    return emitBound(emitStaticAddress(Object),
+                     Bound ? *Bound : *Info->var(V).Binding);
+  }
   StaticLocalRef S = staticRef(V);
   Value Addr = B.staticAddr(S);
   // A reference bound to an object that lives on its own holds its
@@ -1456,6 +1475,12 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
 
   case Stmt::K_Decl:
     emitLocalVar(cast<DeclStmt>(S)->getVar());
+    // "auto [a, b] = e;": like references, the names need no storage. A
+    // static one is found from the variable wherever it is used.
+    for (const VarDecl *Name : cast<DeclStmt>(S)->getVar()->getBindings())
+      if (!Name->isStaticLocal())
+        Locals[Name] = emitBound(Locals[Name->getBoundTo()],
+                                 *Info->var(Name).Binding);
     return;
 
   case Stmt::K_Expr: {

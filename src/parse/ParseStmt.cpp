@@ -233,8 +233,6 @@ CompoundStmt *Parser::parseCompoundStmt() {
       skipToStmtEnd(); // drop the broken statement and keep going
       ++NumDropped;
     }
-    Body.append(PendingStmts.begin(), PendingStmts.end());
-    PendingStmts.clear();
   }
   if (!expect(tok::r_brace, "to close the block"))
     return nullptr;
@@ -519,16 +517,41 @@ VarDecl *Parser::parseConditionDeclaration(llvm::StringRef Keyword) {
   unsigned Depth = 0;
   for (unsigned I = 0;; ++I) {
     const Token &T = peek(I);
-    if (T.isOneOf(tok::eof, tok::semi, tok::l_brace, tok::r_brace))
+    if (T.is(tok::eof) || (T.is(tok::semi) && Depth == 0))
       return nullptr;
-    if (T.isOneOf(tok::l_paren, tok::l_square))
+    if (T.isOneOf(tok::l_paren, tok::l_square, tok::l_brace))
       ++Depth;
-    else if (T.isOneOf(tok::r_paren, tok::r_square) && Depth-- == 0)
+    else if (T.isOneOf(tok::r_paren, tok::r_square, tok::r_brace) &&
+             Depth-- == 0)
       break;
   }
   llvm::SMLoc Start = cur().getLocation();
   TypeRepr *Type = parseType();
-  if (!Type || cur().isNot(tok::identifier))
+  if (!Type)
+    return nullptr;
+  if (cur().is(tok::l_square) && isBindingList()) {
+    // C++26's "if (auto [a, b] = f())".
+    llvm::SmallVector<Token, 4> Names;
+    Token All;
+    if (!parseBindingNames(Names, All))
+      return nullptr;
+    error(All.getLocation(),
+          Keyword == "while"
+              ? "a condition cannot declare variables in Kern; declare them in "
+                "the body and leave the loop with 'break'"
+              : "a condition cannot declare variables in Kern; declare them "
+                "first, as in '" + Keyword.str() + " (auto " +
+                    All.getText().str() + " = ...; ...)'");
+    while (cur().isNot(tok::r_paren) && cur().isNot(tok::eof)) {
+      if (cur().isOneOf(tok::l_paren, tok::l_square, tok::l_brace))
+        skipBalanced();
+      else
+        consume();
+    }
+    return makeBinding(Start, Type, All, Names, VarDecl::InitStyle::Copy, {},
+                       /*Invalid=*/true);
+  }
+  if (cur().isNot(tok::identifier))
     return nullptr;
   Token Name = consume();
   error(Name.getLocation(),

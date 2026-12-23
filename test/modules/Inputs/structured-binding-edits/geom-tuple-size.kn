@@ -1,0 +1,30 @@
+import std;
+
+export struct Point {
+    int32_t x = 1;
+    int32_t y = 2;
+};
+
+export Point& origin() {
+    static Point p{};
+    return p;
+}
+
+// The code of these is made where they are used.
+export template <typename T>
+int32_t sum(const T& t) {
+    const auto& [a, b] = t;
+    return [&a, b] { return a * 10 + b; }();
+}
+export template <typename T>
+T count() {
+    static auto [calls, step] = std::pair<T, T>{0, 1};
+    auto next = [] { calls += step; };
+    next();
+    return calls;
+}
+
+template <>
+struct std::tuple_size<Point> {
+    static constexpr size_t value = 2;
+};

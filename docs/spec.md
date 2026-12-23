@@ -44,6 +44,7 @@
 | 继承 | private/protected 继承、RTTI | 多重继承和虚继承和 C++ 一样；`override` 必须写；有虚函数的类，析构函数自动是虚的 | §5.7 |
 | RTTI | `typeid`、`dynamic_cast` | v0 没有；只有不需要 RTTI 的 `dynamic_cast<void*>` | §5.7 |
 | 返回引用 | 可以返回局部变量或临时值的引用，得到悬垂引用 | 报错 | §4.4 |
+| 结构化绑定 | 读成员，或者通过 `std::tuple_size` 调用 `get<I>` | 只读成员 | §3.5 |
 | 运算符重载 | `!=` 可以单独重载，可以和 `==` 不一致 | `!=` 永远是 `!(a == b)`，不能单独重载 | §5.6 |
 
 ---
@@ -275,7 +276,7 @@ constexpr size_t N = 16;
 - **函数只在命名空间作用域和类里声明**。C++ 把函数体里的 `int32_t g(int32_t);`、`P p();` 读成函数声明（[basic.link]/6），Kern 报错说明这一点，后面用到这个名字不再报错。
 - **说明符**（`static`、`constexpr`、`consteval`、`constinit`、`const`、`virtual`、`implicit`、`mutable`）之间不分先后，也可以写在类型后面，和 C++ 一样：`const static int32_t n = 1;`、`int32_t constexpr k = 2;`。同一个写两次报错（C++ 也不允许，clang 只警告）；`constexpr`、`consteval`、`constinit` 只能写一个。
 - **类型只写名字**，前面不加 `struct`、`class`、`enum`。C++ 的 `struct S s;`、`enum E e;` 报错，提示去掉那个词，声明照常检查。
-- **还没有结构化绑定**（`auto [a, b] = p;`）：报一条错，几个名字照样声明，后面用到它们不再报错。
+- 结构化绑定（`auto [a, b] = p;`）见 §3.5。
 
 ### 3.2 初始化：三种写法，各管一件事
 
@@ -394,6 +395,36 @@ C++ 的文法有歧义，不是任何固定 k 的 LL(k)。Kern 接受这一点�
 4. **参数和局部变量遮住同名的类型和模板**，和 C++ 一样：函数有个参数叫 `count`，`count < n` 就是比较，哪怕 `std::count` 是看得见的函数模板；有个局部变量叫 `less`，`less(a, b)` 调用的是这个变量，不是创建 `std::less`。解析器记着当前作用域里的参数和局部变量名，出了作用域就忘掉。类的数据成员还没有这样处理：成员和某个模板同名时，成员函数里的 `name < x` 仍然当成模板实参，要写 `this->name < x`。`::` 前面的名字只按类型和模块找（[basic.lookup.qual.general]/1），所以局部变量 `S` 遮不住 `S::make()` 里的类 `S`，和 C++ 一样。
 
 再加上 §3.1 的限制，C++ 里最麻烦的那几种歧义（most vexing parse、`T(x);`、C 风格转换 `(T)x` 和 `(a) - b`）都不存在了。剩下的情况要靠试探解析处理，可以参考 clang 的 `lib/Parse/ParseTentative.cpp`。
+
+### 3.5 结构化绑定
+
+`auto [a, b] = e;` 把一个对象拆开，给每个数据成员一个名字：
+
+```cpp
+auto [x, y] = p;                       // 拷贝一份 p，x、y 是这份拷贝的成员
+auto& [first, second] = q;             // first、second 就是 q 的成员
+for (const auto& [k, v] : m) { ... }
+if (auto [it, ok] = m.insert(e); ok) { ... }
+```
+
+规则只有一条：**先声明一个没有名字的变量（`auto`、`auto&`、`const auto`、`const auto&`、`auto&&`，初始化和普通变量完全一样，§3.2），括号里的名字按声明顺序依次是它的成员。** 名字不是新变量，用它们不拷贝任何东西，也不调用任何函数；对象在作用域结束时整个析构。下面这些都由此得出，和 C++ 一样：
+
+- 名字的个数必须和数据成员一样多。成员要么都在这个类里，要么都在它的同一个基类里。成员必须在当前位置能访问，所以类自己的成员函数里可以拆私有成员。
+- `std::array` 拆成元素，`std::pair`、`std::tuple` 拆成它们的成员。没有数据成员的类、union、lambda 不能拆。
+- `decltype(a)` 是成员声明的类型，对象是 `const` 时带 `const`；`mutable` 成员不带，引用成员仍然是那个引用。
+- lambda 可以按值、按引用捕获名字。`static auto [a, b] = e;` 是一个静态变量（§3.3），lambda 用它的名字不用捕获。
+- `return a;` 是拷贝，不会当成 `std::move(a)`，因为 `a` 只是另一个对象的一部分；要移动就写 `return std::move(a);`。
+- 初始值里不能用正在声明的名字。
+
+和 C++ 的差别：
+
+- **没有 `std::tuple_size`、`std::tuple_element`、`get<I>` 那套协议。** C++ 里一个类特化了 `std::tuple_size`，`auto [a, b] = e;` 就改成调用 `get<0>`、`get<1>`，`a`、`b` 绑定到它们返回的东西。同一行代码可能是在读成员，也可能在调用任意函数，看声明的地方分不出来；为一个类写齐这三样也很啰嗦。Kern 里结构化绑定只读成员。想拆一个成员私有的类，给它一个返回 struct 或 `std::tuple` 的成员函数，拆它的返回值，这样调用是写出来的。代价：靠这套协议的 C++ 类搬过来，每个拆它的地方要改成调用那个函数。为了不让同一段代码在两种语言里意思不同，特化了 `std::tuple_size` 的类拿来拆会报错，不会悄悄改成拆成员。
+- 只能在函数里用。命名空间作用域里的变量都是 `constexpr` 或 `constinit` 的（§3.3），而结构化绑定两样都不能写（C++ 到 C++26 才允许 `constexpr`）。需要的话把对象声明成 `constexpr`，再写 `auto& [a, b] = obj;`。
+- 初始化的写法照 §3.2：`auto [a, b]{p};` 和 `auto [a, b](p);` 报错，写 `=`。`auto& [a, b]{p};` 可以。
+- C++26 才有的都没有：`if (auto [a, b] = f())`（把声明放在 `;` 前面）、`auto [...xs]`、名字上的属性。
+- `const auto [a, b] = ...` 的名字不能用在常量表达式里，和别的不是 `constexpr` 的变量一样（§10）。
+
+实现：AST 里是一个 `VarDecl`，名字挂在它下面（`VarDecl::getBindings`）；语义分析给每个名字记下对应的成员（`BindingInfo`）；生成代码时名字就是那个成员的地址，和引用一样不占存储。测试：`test/audit/dcl-struct-bind.kn`、`test/modules/structured-binding.kn`、`test/parse/structured-binding.kn`。
 
 ---
 
@@ -529,7 +560,7 @@ size_t count(const std::array<T, N>& a) { return N; }
 - **类模板实参推导**：`std::array a{1, 2, 3}` 和 `std::array a = {1, 2, 3}` 是 `array<int32_t, 3>`，和 C++ 的推导指引一样，元素类型必须一致。
 - 可以做命名空间作用域的 `constexpr` 常量（查表用），放在只读数据段里。还不能在常量表达式里读元素，因为还没有 `constexpr` 函数。
 - `array<T, 0>` 占一个字节，`front()`、`back()` 报错。
-- 和 C++ 的差别：没有 `at`（§4.5 开头说过）、`rbegin`/`rend`、`<=>`、`std::get<I>`、`to_array`；没有结构化绑定。
+- 和 C++ 的差别：没有 `at`（§4.5 开头说过）、`rbegin`/`rend`、`<=>`、`std::get<I>`、`to_array`。`auto& [x, y] = a;` 给每个元素一个名字（§3.5）。
 
 #### `std::span<T>`（M6b）
 
@@ -893,7 +924,7 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
 - 元素里的键是 `const` 的：`for (auto& e : m) { e.first = 3; }` 报错。表自己在重建时要把键移到新位置，这一处用了 `const_cast`，移完紧接着就销毁旧元素。
 - `emplace(args...)` 先用实参造出一个条目 `pair<const K, V>{args...}`，再看键在不在，所以键已经在的时候也造了一次，和 C++ 一样。`try_emplace(key, args...)` 先查键，键不在时才用 `args` 造值，值直接造在表里，不经过临时对象的移动；键在的时候什么也不造，`args` 原样留着。值写成 `V{args...}`，所以聚合也能这样放进去。
 - `==`：`unordered_map` 要求 `V` 能用 `==` 比较（写在成员函数上的约束），键相同、对应的值相等就相等，和顺序无关，和 C++ 一样。
-- 和 C++ 的差别（除了上面的）：没有 `KeyEqual` 模板参数和分配器；没有用另一种类型查找（`m.find("abc")` 对 `string` 键会先造一个 `string`）；没有 `unordered_multimap`、`unordered_multiset`；没有结构化绑定，遍历时写 `e.first`、`e.second`。
+- 和 C++ 的差别（除了上面的）：没有 `KeyEqual` 模板参数和分配器；没有用另一种类型查找（`m.find("abc")` 对 `string` 键会先造一个 `string`）；没有 `unordered_multimap`、`unordered_multiset`。遍历可以写 `for (auto& [k, v] : m)`（§3.5）。
 - **`unordered_set<K, H>`**：和 `unordered_map` 用同一张表，元素就是键。有的成员：默认构造、`= {...}` 列表构造（相同的键留第一个）、拷贝、移动、赋值、`size`、`empty`、`contains`、`count`、`find`、`insert`（返回位置和"是不是这次放进去的"）、`emplace(args...)`（先造出 `K{args...}` 再查，和 C++ 一样）、`erase(key)`、`erase(iterator)`、`clear`、`reserve`、`swap`、`==`、`begin`/`end`。`std::format` 把它格式化成 `{1, 2}`，和 C++23 一样。
   - 键不能就地修改：`iterator` 和 `const_iterator` 是同一个类型，都给出 `const K&`，和 C++ 一样；`*s.find(1) = 4;` 报错。
   - 对 `K` 的要求、扩容后迭代器失效、没有桶接口、没有用另一种类型查找，都和上面的 `unordered_map` 一样。
@@ -959,7 +990,7 @@ int32_t sum = std::apply([](int32_t a, double b, const std::string& c) { ... }, 
 - 编译期能用。
 - 和 C++ 的差别：
   - 没有 `std::tie`、`std::forward_as_tuple`：原来因为类成员不能是引用写不出来，现在可以了（§4.4），还没有写。`tie` 还要求 `tuple` 能从别的 `tuple` 赋值。
-  - 没有结构化绑定（`auto [a, b] = t;`），语言还没有（§8.5）。
+  - `auto [a, b] = t;` 按顺序给每个元素一个名字（§3.5）。
   - 没有从别的 `tuple` 类型、从 `pair` 转换的构造函数，没有 `tuple_cat`：聚合没有构造函数，加上就失去了把元素直接造在成员里，理由和 `pair` 一样。
 - 测试：`test/codegen/run-std-tuple.kn`、`test/sema/std-tuple.kn`。
 
@@ -2013,7 +2044,7 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - `take(n...)` 这样 `...` 前面根本没有包的写法，以前在解析时就报错，现在只有前面连名字和成员访问都没有时（`take(1...)`）才在解析时报，其余的要到实例化时才报。
 - 一个成员访问的对象部分会被多看一遍（静默地，只为了知道类型）。对象部分本身用到了正在展开的包时（`ts.elems`，`ts` 是包），这一遍看不出类型，于是不当作成员包；所以"一组 tuple 各自的成员包"不能一次展开两层，要写成对每个 `ts` 取下标（`(ts.elems...[0] + ...)`）或者分两个函数。
 
-没有做的：成员包的默认值；结构化绑定。成员函数模板（§8.6 末尾）有了以后，`get` 可以写成成员 `t.get<I>()`，成员包就可以是 `private`；上面的例子还是非成员的 `get<I>(t)`。标准库的 `std::tuple`（§4.5）也是这样写的。
+没有做的：成员包的默认值；成员包的结构化绑定（`auto [...xs]`，C++26）。成员函数模板（§8.6 末尾）有了以后，`get` 可以写成成员 `t.get<I>()`，成员包就可以是 `private`；上面的例子还是非成员的 `get<I>(t)`。标准库的 `std::tuple`（§4.5）也是这样写的。
 
 包展开的模式里可以用外面函数的局部变量（`(keep(last, vs) && ...)` 里的 `last`），每个元素读写的都是同一个变量。每个元素有自己的一份检查记录，变量的记录在外面的函数里；以前元素的记录里找不到变量，编译器会崩溃（`test/codegen/run-pack-locals.kn`）。
 

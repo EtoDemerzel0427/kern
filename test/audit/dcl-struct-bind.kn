@@ -1,0 +1,941 @@
+// Audit of N4950 9.6 [dcl.struct.bind]: structured bindings;
+// docs/audit/dcl.struct.bind.md. test/audit/Inputs/dcl-struct-bind.cpp has
+// the same programs in C++; utils/audit.py --cxx checks that clang does the
+// same.
+// RUN: %audit %s
+
+//--- general1-copy-and-reference.kn
+// The object is copied or referred to; the names are its members.
+import std;
+struct P {
+    int32_t a = 1;
+    double b = 2.5;
+};
+int32_t main() {
+    P p{};
+    auto [a, b] = p;
+    a = 5;
+    std::println("{} {} {}", a, b, p.a);
+    auto& [c, d] = p;
+    c = 7;
+    std::println("{} {}", p.a, &c == &p.a);
+    const auto& [e, f] = p;
+    d = 0.5;
+    std::println("{} {}", e, f);
+    auto&& [g, h] = p;
+    g = 8;
+    std::println("{} {}", p.a, h);
+    return 0;
+}
+//> 5 2.5 1
+//> 7 true
+//> 7 0.5
+//> 8 0.5
+
+//--- general1-one-initialization.kn
+// One object is made and destroyed, whatever the names are used for; a
+// reference keeps a temporary alive.
+import std;
+struct Noisy {
+    int32_t v;
+    implicit Noisy(int32_t x) : v{x} { std::println("make {}", v); }
+    Noisy(const Noisy& o) : v{o.v} { std::println("copy {}", v); }
+    Noisy(Noisy&& o) : v{o.v} { std::println("move {}", v); }
+    ~Noisy() { std::println("drop {}", v); }
+};
+struct Two {
+    Noisy x;
+    Noisy y;
+};
+Two make() { return Two{1, 2}; }
+int32_t main() {
+    {
+        auto [x, y] = make();
+        std::println("use {}", y.v);
+    }
+    {
+        const auto& [x, y] = make();
+        std::println("use {}", y.v);
+    }
+    {
+        auto&& [x, y] = make();
+        std::println("use {}", x.v);
+    }
+    Two t = make();
+    auto [x, y] = t;
+    return 0;
+}
+//> make 1
+//> make 2
+//> use 2
+//> drop 2
+//> drop 1
+//> make 1
+//> make 2
+//> use 2
+//> drop 2
+//> drop 1
+//> make 1
+//> make 2
+//> use 1
+//> drop 2
+//> drop 1
+//> make 1
+//> make 2
+//> copy 1
+//> copy 2
+//> drop 2
+//> drop 1
+//> drop 2
+//> drop 1
+
+//--- general1-statements.kn
+import std;
+int32_t main() {
+    std::unordered_map<int32_t, int32_t> m{};
+    if (auto [it, ok] = m.insert(std::pair<const int32_t, int32_t>{1, 2}); ok) {
+        std::println("in {}", it->second);
+    }
+    for (auto& [k, v] : m) {
+        v += k;
+    }
+    for (const auto& [k, v] : m) {
+        std::println("{}={}", k, v);
+    }
+    for (auto [i, j] = std::pair<int32_t, int32_t>{0, 3}; i < j; ++i) {
+        std::print("{} ", i);
+    }
+    std::println("");
+    switch (auto [a, b] = std::pair<int32_t, bool>{2, true}; a) {
+    case 2:
+        std::println("two {}", b);
+        break;
+    default:
+        break;
+    }
+    std::vector<std::pair<int32_t, std::string>> vs{{{1, "a"}, {2, "b"}}};
+    for (auto&& [i, s] : vs) {
+        i *= 2;
+        s += "!";
+    }
+    for (int32_t n = 0; auto [i, s] : vs) {
+        std::println("{} {} {}", n, i, s);
+        ++n;
+    }
+    return 0;
+}
+//> in 2
+//> 1=3
+//> 0 1 2 
+//> two true
+//> 0 2 a!
+//> 1 4 b!
+
+//--- general1-loop-copies.kn
+// "auto [a, b]" in a loop is a new object each time round.
+import std;
+struct Loop {
+    int32_t i;
+    std::string s;
+    ~Loop() { std::print("~{} ", i); }
+};
+int32_t main() {
+    for (int32_t k = 0; k < 3; ++k) {
+        auto [i, s] = Loop{k, "s"};
+        if (k == 1) {
+            continue;
+        }
+        std::print("{} ", i);
+    }
+    std::println("");
+    return 0;
+}
+//> 0 ~0 ~1 2 ~2 
+
+//--- general1-type.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+int32_t main() {
+    P p{};
+    P [a, b] = p; // expect-error: a structured binding is declared 'auto'
+    auto* [c, d] = &p; // expect-error: a structured binding is declared 'auto'
+    decltype(auto) [e, f] = p; // expect-error: a structured binding is declared 'auto'
+    return a + b + c + d + e + f;
+}
+
+//--- general1-constrained.kn
+import std;
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+int32_t main() {
+    P p{};
+    std::copyable auto [a, b] = p; // expect-error: a structured binding is declared 'auto'
+    return a + b;
+}
+
+//--- general1-constexpr.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+int32_t main() {
+    constexpr auto [a, b] = P{}; // expect-error: a structured binding cannot be 'constexpr'
+    static constinit auto [c, d] = P{}; // expect-error: a structured binding cannot be 'constinit'
+    return a + b + c + d;
+}
+
+//--- general1-static.kn
+// One object for the program; lambdas use the names without capturing them.
+import std;
+struct P {
+    int32_t a = 1;
+    std::string s = "x";
+};
+P& other() {
+    static P p{};
+    return p;
+}
+P mk() {
+    std::println("mk");
+    return P{};
+}
+int32_t next() {
+    static auto [n, s] = mk();
+    static auto& [q, w] = other();
+    s += "y";
+    q += 1;
+    auto f = [] {
+        n += 1;
+        return n + int32_t(s.size()) + q;
+    };
+    auto g = [] {
+        auto h = [] { return n * 10; };
+        return h();
+    };
+    auto k = [](auto z) {
+        static_assert(std::is_same_v<decltype(n), int32_t>);
+        return n + z;
+    };
+    return f() + g() + k(1);
+}
+int32_t& ref() {
+    static auto [n, s] = P{};
+    return n;
+}
+int32_t main() {
+    std::println("{}", next());
+    std::println("{}", next());
+    ref() = 5;
+    std::println("{}", ref());
+    return 0;
+}
+//> mk
+//> 29
+//> 43
+//> 5
+
+//--- general1-namespace-scope.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+P mk() { return P{}; }
+auto [ga, gb] = mk(); // expect-error: a structured binding declares names in a function
+int32_t main() {
+    return 0;
+}
+// differs: §3.5 what is at namespace scope is a constant, and a structured binding cannot be one
+
+//--- general1-class-member.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+struct M {
+    auto [a, b] = P{}; // expect-error: not members of a class
+    int32_t z = 1;
+};
+int32_t main() {
+    return 0;
+}
+
+//--- general1-initializers.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+int32_t main() {
+    P p{};
+    auto& [a, b]{p};
+    a = 3;
+    return p.a - 3;
+}
+
+//--- general1-no-initializer.kn
+int32_t main() {
+    auto [a, b]; // expect-error: needs an initializer
+    auto& [c, d]; // expect-error: must be bound to an object
+    return 0;
+}
+
+//--- general1-list.kn
+int32_t main() {
+    auto [a, b] = {1, 2}; // expect-error: a list alone is not one
+    const auto& [c, d] = {1, 2}; // expect-error: a list alone is not one
+    return a + b + c + d;
+}
+
+//--- general1-braces-copy.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+int32_t main() {
+    P p{};
+    auto [a, b]{p}; // expect-error: needs an initializer of the form '= value'
+    return a + b - 3;
+}
+// differs: §3.2 a variable declared 'auto' is written with '='
+
+//--- general1-parentheses.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+int32_t main() {
+    P p{};
+    auto [a, b](p); // expect-error: is not a valid initializer
+    return a + b - 3;
+}
+// differs: §3.2 no initializer is written with '('
+
+//--- general1-temporary.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+P mk() { return P{}; }
+int32_t main() {
+    auto& [a, b] = mk(); // expect-error: to a temporary value
+    return a + b;
+}
+
+//--- general1-grammar.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+int32_t main() {
+    P p{};
+    auto [] = p; // expect-error: names at least one member
+    auto [a, 3] = p; // expect-error: expected a name for a member
+    auto [c d] = p; // expect-error: expected ',' or ']'
+    return 0;
+}
+
+//--- general1-pack.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+int32_t main() {
+    P p{};
+    auto [...xs] = p; // expect-error: a pack of names is not part of Kern
+    return 0;
+}
+
+//--- general1-attribute.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+int32_t main() {
+    P p{};
+    auto [a [[maybe_unused]], b] = p; // expect-error: cannot have an attribute
+    return b - 2;
+}
+// differs: §3.5 an attribute on a name is C++26
+
+//--- general1-one-declarator.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+int32_t main() {
+    P p{};
+    auto [a, b] = p, [c, d] = p; // expect-error: exactly one name
+    return 0;
+}
+
+//--- general1-parameter.kn
+import std;
+void f(auto [a, b]) {} // expect-error: a parameter cannot be a structured binding
+int32_t main() {
+    auto l = [](const auto& [a, b]) { return a; }; // expect-error: a parameter cannot be a structured binding
+    return 0;
+}
+
+//--- general1-condition.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+    implicit operator bool() const { return a < b; }
+};
+int32_t main() {
+    P p{};
+    if (auto [a, b] = p) { // expect-error: a condition cannot declare variables
+        return a + b - 3;
+    }
+    return 1;
+}
+// differs: §3.5 C++26; clang accepts it with a warning
+
+//--- general1-redeclared.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+int32_t main() {
+    P p{};
+    auto [a, a] = p; // expect-error: redefinition of 'a'
+    auto [p, q] = P{}; // expect-error: redefinition of 'p'
+    return 0;
+}
+
+//--- general1-shadowing.kn
+import std;
+int32_t main() {
+    auto [i, j] = std::pair<int32_t, int32_t>{1, 2};
+    {
+        auto [i, j] = std::pair<int32_t, int32_t>{3, 4};
+        std::println("{}", i + j);
+    }
+    std::println("{}", i + j);
+    return 0;
+}
+//> 7
+//> 3
+
+//--- general2-own-initializer.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+P pick(int32_t x) { return P{x, x}; }
+int32_t main() {
+    int32_t b = 1;
+    auto [a, c] = pick(a); // expect-error: is used in its own initializer
+    {
+        auto [d, b] = pick(b); // expect-error: is used in its own initializer
+    }
+    return b;
+}
+
+//--- array3-elements.kn
+// Kern's arrays are std::array, whose elements the names stand for.
+import std;
+constexpr int32_t sum(std::array<int32_t, 3> a) {
+    auto& [x, y, z] = a;
+    x = 10;
+    int32_t s = 0;
+    for (int32_t i : a) {
+        s += i;
+    }
+    return s + y * z;
+}
+static_assert(sum(std::array<int32_t, 3>{1, 2, 3}) == 21);
+int32_t main() {
+    std::array<std::array<int32_t, 2>, 2> aa{};
+    auto& [r0, r1] = aa;
+    auto& [r10, r11] = r1;
+    r11 = 5;
+    r0[0] = 3;
+    std::println("{} {} {}", aa[0][0], aa[1][0], aa[1][1]);
+    const std::array<std::string, 2> ss{"a", "b"};
+    auto [s, t] = ss;
+    s += t;
+    std::println("{} {}", s, ss[0]);
+    const auto& [u, v] = ss;
+    static_assert(std::is_same_v<decltype(u), const std::string>);
+    std::println("{}", &v == &ss[1]);
+    return 0;
+}
+//> 3 0 5
+//> ab a
+//> true
+
+//--- array3-count.kn
+import std;
+int32_t main() {
+    std::array<int32_t, 2> a{};
+    auto [x] = a; // expect-error: has 2 elements, and 1 name is given
+    auto [p, q, r] = a; // expect-error: has 2 elements, and 3 names are given
+    std::array<int32_t, 0> z{};
+    auto [w] = z; // expect-error: has 0 elements, and 1 name is given
+    return 0;
+}
+
+//--- tuple4-pair-and-tuple.kn
+import std;
+int32_t main() {
+    std::tuple<int32_t, std::string, double> t{1, "hi", 2.5};
+    auto& [a, b, c] = t;
+    b += "!";
+    std::println("{} {} {}", a, std::get<1>(t), c);
+    static_assert(std::is_same_v<decltype(b), std::string>);
+    const auto [d, e, f] = t;
+    static_assert(std::is_same_v<decltype(e), const std::string>);
+    int32_t n = 3;
+    std::pair<int32_t&, const int32_t> p{n, 4};
+    auto [r, k] = p;
+    r = 9;
+    static_assert(std::is_same_v<decltype(r), int32_t&>);
+    static_assert(std::is_same_v<decltype(k), const int32_t>);
+    std::println("{} {} {}", n, k, e);
+    auto [u, v] = std::pair<std::unique_ptr<int32_t>, int32_t>{
+        std::make_unique<int32_t>(4), 5};
+    std::unique_ptr<int32_t> w = std::move(u);
+    std::println("{} {} {}", *w, u == nullptr, v);
+    return 0;
+}
+//> 1 hi! 2.5
+//> 9 4 hi!
+//> 4 true 5
+
+//--- tuple4-count.kn
+import std;
+int32_t main() {
+    auto [a, b, c] = std::pair<int32_t, int32_t>{1, 2}; // expect-error: has 2 data members, and 3 names are given
+    auto [d] = std::tuple<int32_t, bool>{1, true}; // expect-error: has 2 data members, and 1 name is given
+    return 0;
+}
+
+//--- tuple4-own-tuple-size.kn
+// A class of the program that says how it is taken apart.
+import std;
+struct Celsius {
+    int32_t tenths = 215;
+    template <size_t I>
+    int32_t get() const { return I == 0 ? tenths / 10 : tenths % 10; }
+};
+template <>
+struct std::tuple_size<Celsius> {
+    static constexpr size_t value = 2;
+};
+template <size_t I>
+struct std::tuple_element<I, Celsius> {
+    using type = int32_t;
+};
+int32_t main() {
+    auto [whole, part] = Celsius{}; // expect-error: 'std::tuple_size' is specialized for 'Celsius'
+    std::println("{} {}", whole, part);
+    return 0;
+}
+// differs: §3.5 a structured binding names members and calls nothing
+
+//--- tuple4-own-partial-tuple-size.kn
+import std;
+template <typename T>
+struct Box {
+    T t;
+};
+template <typename T>
+struct std::tuple_size<Box<T>> {
+    static constexpr size_t value = 1;
+};
+int32_t main() {
+    const auto [t] = Box<int32_t>{1}; // expect-error: 'std::tuple_size' is specialized for 'Box<int32_t>'
+    return 0;
+}
+
+//--- members5-count.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+struct Empty {};
+int32_t main() {
+    P p{};
+    auto [a, b, c] = p; // expect-error: has 2 data members, and 3 names are given
+    auto [d] = p; // expect-error: has 2 data members, and 1 name is given
+    auto [e] = Empty{}; // expect-error: 'Empty' has no data members to name
+    return a + b + c + d + e;
+}
+
+//--- members5-bases.kn
+// All of them in one class: the class itself, or one base.
+import std;
+struct A {
+    int32_t a = 1;
+    std::string s = "s";
+    virtual ~A() = default;
+};
+struct B1 : virtual A {};
+struct B2 : virtual A {};
+struct D : B1, B2 {};
+struct Tag {};
+struct V {
+    int32_t a = 1;
+    std::string s = "s";
+};
+struct T : Tag, V {};
+int32_t main() {
+    D d{};
+    auto& [a, s] = d;
+    s = "zz";
+    A& r = d;
+    std::println("{} {}", a, r.s);
+    T t{};
+    auto [x, y] = t;
+    std::println("{} {}", x, y);
+    return 0;
+}
+//> 1 zz
+//> 1 s
+
+//--- members5-two-classes.kn
+struct A {
+    int32_t x = 1;
+};
+struct B : A {
+    int32_t y = 1;
+};
+struct C1 : A {};
+struct C2 : A {};
+struct C : C1, C2 {};
+int32_t main() {
+    auto [a, b] = B{}; // expect-error: are in more than one class, 'A' and 'B'
+    auto [c] = C{}; // expect-error: has more than one 'A' in it
+    return 0;
+}
+
+//--- members5-access.kn
+// As "e.m" would be here.
+import std;
+class C {
+public:
+    C() {}
+    int32_t sum() const {
+        const auto& [a, b] = *this;
+        return a + b;
+    }
+    friend int32_t product(const C& c);
+
+private:
+    int32_t a = 3;
+
+protected:
+    int32_t b = 4;
+};
+int32_t product(const C& c) {
+    auto [a, b] = c;
+    return a * b;
+}
+int32_t main() {
+    std::println("{} {}", C{}.sum(), product(C{}));
+    return 0;
+}
+//> 7 12
+
+//--- members5-private.kn
+import std;
+class C {
+public:
+    C() {}
+
+private:
+    int32_t a = 3;
+};
+int32_t main() {
+    auto [a] = C{}; // expect-error: its data member 'a' is private
+    auto [b] = std::vector<int32_t>{}; // expect-error: is private
+    return 0;
+}
+
+//--- members5-static-members.kn
+// Only the non-static ones count.
+import std;
+struct S {
+    static constexpr int32_t k = 5;
+    int32_t a = 1;
+    using T = int32_t;
+};
+int32_t main() {
+    auto [a] = S{};
+    std::println("{}", a);
+    return 0;
+}
+//> 1
+
+//--- members5-types.kn
+import std;
+struct M {
+    mutable int32_t m = 1;
+    int32_t n = 2;
+    int32_t& r;
+    int32_t* p;
+    int32_t&& x;
+};
+int32_t main() {
+    int32_t n = 9;
+    int32_t k = 6;
+    const M m{1, 2, n, &n, std::move(k)};
+    auto& [a, b, c, d, e] = m;
+    static_assert(std::is_same_v<decltype(a), int32_t>);
+    static_assert(std::is_same_v<decltype(b), const int32_t>);
+    static_assert(std::is_same_v<decltype(c), int32_t&>);
+    static_assert(std::is_same_v<decltype(d), int32_t* const>);
+    static_assert(std::is_same_v<decltype(e), int32_t&&>);
+    static_assert(std::is_same_v<decltype((b)), const int32_t&>);
+    static_assert(std::is_same_v<decltype((e)), int32_t&>);
+    static_assert(sizeof(a) == 4);
+    a = 4;
+    c = 11;
+    e += 1;
+    std::println("{} {} {} {}", m.m, n, *d, k);
+    return 0;
+}
+//> 4 11 11 7
+
+//--- members5-const.kn
+struct P {
+    int32_t a = 1;
+    int32_t b = 2;
+};
+struct Q {
+    const int32_t a = 1;
+    int32_t b = 2;
+};
+int32_t main() {
+    const auto [a, b] = P{};
+    a = 5; // expect-error: 'a' names a member of a const object
+    auto [c, d] = Q{};
+    c = 5; // expect-error: 'c' names a const member
+    d = 6;
+    const P p{};
+    auto& [e, f] = p;
+    f = 1; // expect-error: 'f' names a member of a const object
+    return 0;
+}
+
+//--- members5-union.kn
+union U {
+    int32_t a;
+    float b;
+};
+int32_t main() {
+    auto [a, b] = U{1}; // expect-error: cannot take a union apart
+    return a - 1;
+}
+
+//--- members5-lambda.kn
+int32_t main() {
+    auto l = [q = 1] { return q; };
+    auto [a] = l; // expect-error: cannot take a lambda apart
+    auto [b, c] = 5; // expect-error: the initializer has type 'int32_t'
+    return 0;
+}
+
+//--- use-capture.kn
+// [expr.prim.lambda.capture]/8: a name can be captured, by copy and by
+// reference (C++20).
+import std;
+struct P {
+    int32_t a = 5;
+    int32_t b = 7;
+};
+int32_t main() {
+    P p{};
+    auto [a, x] = p;
+    auto& [c, d] = p;
+    auto copy = [a, &c, y = x] { return a + c + y; };
+    a = 100;
+    c = 1;
+    std::println("{}", copy());
+    auto all = [&] {
+        a = 3;
+        return [&] {
+            c = 4;
+            return a + c;
+        };
+    };
+    std::println("{} {} {}", all()(), a, p.a);
+    auto held = [=]() mutable {
+        static_assert(std::is_same_v<decltype(x), int32_t>);
+        x = 0;
+        return x + a;
+    };
+    std::println("{} {}", held(), x);
+    return 0;
+}
+//> 13
+//> 7 3 4
+//> 3 7
+
+//--- use-not-captured.kn
+struct P {
+    int32_t a = 5;
+    int32_t b = 7;
+};
+int32_t main() {
+    auto [a, b] = P{};
+    auto f = [b] { return a + b; }; // expect-error: the lambda does not capture it
+    return 0;
+}
+
+//--- use-return-copies.kn
+// [class.copy.elision]/3 is about variables: a part of an object is not
+// moved from by 'return'.
+import std;
+struct Noisy {
+    int32_t v = 1;
+    Noisy() {}
+    Noisy(const Noisy& o) : v{o.v} { std::println("copy"); }
+    Noisy(Noisy&& o) : v{o.v} { std::println("move"); }
+};
+struct Two {
+    Noisy x;
+    int32_t y = 0;
+};
+Noisy first() {
+    auto [x, y] = Two{};
+    return x;
+}
+Noisy second() {
+    auto [x, y] = std::pair<Noisy, int32_t>{};
+    return x;
+}
+Noisy moved() {
+    auto [x, y] = Two{};
+    return std::move(x);
+}
+int32_t main() {
+    first();
+    second();
+    moved();
+    return 0;
+}
+//> copy
+//> copy
+//> move
+
+//--- use-dangling.kn
+struct P {
+    int32_t a = 5;
+    int32_t b = 7;
+};
+int32_t& bad() {
+    auto [a, b] = P{};
+    return a; // expect-error: cannot return a reference to 'a'
+}
+auto lam() {
+    auto [a, b] = P{};
+    return [&] { return a; }; // expect-error: the lambda refers to 'a'
+}
+int32_t& good(P& p) {
+    auto& [a, b] = p;
+    return a;
+}
+int32_t main() {
+    P p{};
+    return good(p) - 5;
+}
+// differs: §4.4 a reference to what is about to be destroyed
+
+//--- use-templates.kn
+import std;
+template <typename T>
+auto first(const T& t) {
+    auto& [a, b] = t;
+    return a;
+}
+template <typename... Ts>
+int32_t fold(Ts... ts) {
+    int32_t s = 0;
+    auto f = [&](auto p) {
+        auto [a, b] = p;
+        s += a * b;
+    };
+    (f(ts), ...);
+    return s;
+}
+struct P {
+    int32_t a = 2;
+    int32_t b = 3;
+};
+auto element(const P& p) -> decltype(auto) {
+    auto& [a, b] = p;
+    return (a);
+}
+int32_t main() {
+    std::println("{} {}", first(std::pair<int32_t, bool>{3, true}),
+                 first(std::array<std::string, 2>{"a", "b"}));
+    std::println("{}", fold(P{}, std::pair<int32_t, int32_t>{3, 4}));
+    P p{};
+    std::println("{}", &element(p) == &p.a);
+    return 0;
+}
+//> 3 a
+//> 18
+//> true
+
+//--- use-template-parameter-name.kn
+struct P {
+    int32_t a = 2;
+    int32_t b = 3;
+};
+template <typename T>
+int32_t f() {
+    auto [T, b] = P{}; // expect-error: 'T' is a parameter of the template
+    return b;
+}
+int32_t main() {
+    return 0;
+}
+
+//--- use-constant-expression.kn
+import std;
+constexpr auto make() { return std::tuple{1, 'c', 2.5}; }
+consteval int32_t compute() {
+    auto [a, b] = std::pair<int32_t, int32_t>{4, 5};
+    b++;
+    auto f = [&a, b] { return a * b; };
+    return f();
+}
+static_assert(compute() == 24);
+int32_t main() {
+    constexpr auto t = make();
+    auto& [a, b, c] = t;
+    std::println("{} {} {}", a, b, c);
+    return 0;
+}
+//> 1 c 2.5
+
+//--- use-not-constant.kn
+struct P {
+    int32_t a = 2;
+    int32_t b = 3;
+};
+int32_t main() {
+    const auto [a, b] = P{};
+    static_assert(a == 2); // expect-error: has to be a constant
+    return 0;
+}
+
+//--- use-static-reference-constant.kn
+// [expr.const]: a reference to a constant with static storage.
+struct P {
+    int32_t a = 2;
+    int32_t b = 3;
+};
+int32_t main() {
+    static constexpr P p{};
+    auto& [a, b] = p;
+    static_assert(a == 2); // expect-error: has to be a constant
+    return 0;
+}
+// differs: §10 only a constexpr variable is usable in constant expressions

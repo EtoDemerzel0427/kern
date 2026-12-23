@@ -37,9 +37,12 @@ QualType Sema::varType(const VarDecl *V) {
   // Only the static ones of an enclosing function are seen in a lambda's
   // body; it captured the others.
   if (V->isStaticLocal())
-    if (const ClosureInfo *C = currentClosure())
+    if (const ClosureInfo *C = currentClosure()) {
       if (const StaticLocalRef *S = C->findStatic(V))
         return S->Ty;
+      if (const BindingInfo *Bound = C->findStaticBinding(V))
+        return Bound->Ty;
+    }
   return Body->typeOf(V);
 }
 
@@ -618,6 +621,8 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   llvm::SmallVector<Decl *, 2> Constants;
   // The static local variables of enclosing functions the body names.
   llvm::SmallVector<StaticLocalRef, 2> Statics;
+  // The names of structured bindings among them.
+  llvm::SmallVector<const BindingInfo *, 2> StaticBindings;
   // What stands for the variables the body only asks the type of. "[=]"
   // would hold a copy of such a variable, const unless the lambda is
   // mutable: "decltype((x))" is about that ([expr.prim.id.unqual]/3).
@@ -649,12 +654,23 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       continue;
     if (auto *V = llvm::dyn_cast_or_null<VarDecl>(lookup(U.Name));
         V && V->isStaticLocal()) {
-      if (llvm::any_of(Statics,
-                       [&](const StaticLocalRef &S) { return S.Var == V; }))
-        continue;
       // Of the function the lambda is written in, or one further out
       // that an enclosing lambda already found.
       const ClosureInfo *C = currentClosure();
+      if (const VarDecl *Object = V->getBoundTo()) {
+        // "static auto [a, b] = e;": a is a member of a static variable.
+        const BindingInfo *Bound = C ? C->findStaticBinding(V) : nullptr;
+        if (!Bound)
+          Bound = Body->var(V).Binding;
+        if (!Bound)
+          continue; // an error reported before
+        if (!llvm::is_contained(StaticBindings, Bound))
+          StaticBindings.push_back(Bound);
+        V = const_cast<VarDecl *>(Object);
+      }
+      if (llvm::any_of(Statics,
+                       [&](const StaticLocalRef &S) { return S.Var == V; }))
+        continue;
       if (const StaticLocalRef *Outer = C ? C->findStatic(V) : nullptr) {
         Statics.push_back(*Outer);
       } else if (Body->typeOf(V)) {
@@ -835,9 +851,12 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   Outer.append(Constants.begin(), Constants.end());
   for (const StaticLocalRef &S : Statics)
     Outer.push_back(const_cast<VarDecl *>(S.Var));
+  for (const BindingInfo *Bound : StaticBindings)
+    Outer.push_back(const_cast<VarDecl *>(Bound->Name));
   Outer.append(TypeOnly.begin(), TypeOnly.end());
   Info->Outer = Ctx.copyArray<Decl *>(Outer);
   Info->StaticLocals = Ctx.copyArray<StaticLocalRef>(Statics);
+  Info->StaticBindings = Ctx.copyArray<const BindingInfo *>(StaticBindings);
 
   FunctionDecl *Call = nullptr;
   TemplateDecl *Generic = nullptr;
@@ -972,6 +991,9 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         Scopes.back()[C->getName()] = C;
       for (const StaticLocalRef &S : Statics)
         Scopes.back()[S.Var->getName()] = const_cast<VarDecl *>(S.Var);
+      for (const BindingInfo *Bound : StaticBindings)
+        Scopes.back()[Bound->Name->getName()] =
+            const_cast<VarDecl *>(Bound->Name);
       for (ParamDecl *P : TypeOnly)
         Scopes.back()[P->getName()] = P;
     }
@@ -1021,14 +1043,7 @@ void Sema::checkReturnedLambda(const Expr *Value) {
   // A reference variable refers to something else, which may live on.
   for (const ClosureCapture &C :
        Closure->getRecordDecl()->getClosure()->Captures) {
-    if (C.TheKind != ClosureCapture::Ref || !C.Source)
-      continue;
-    QualType T;
-    if (const auto *V = dyn_cast<VarDecl>(C.Source))
-      T = Body->typeOf(V);
-    else if (const auto *P = dyn_cast<ParamDecl>(C.Source))
-      T = P->getType();
-    if (!T || T->isReference())
+    if (C.TheKind != ClosureCapture::Ref || !C.Source || !isInFrame(C.Source))
       continue;
     error(C.Field->getNameLoc(),
           "the lambda refers to '" + C.Field->getName() +
@@ -1037,6 +1052,22 @@ void Sema::checkReturnedLambda(const Expr *Value) {
           C.Field->getRange());
     return;
   }
+}
+
+bool Sema::isInFrame(const Decl *D) const {
+  QualType T;
+  if (const auto *V = llvm::dyn_cast_or_null<VarDecl>(D)) {
+    // A static one lives on, and so does one outside every function.
+    if (V->isStaticLocal() || V->isGlobal())
+      return false;
+    // "auto& [a, b] = e;": a is where e is.
+    if (V->getBoundTo() && !isInFrame(V->getBoundTo()))
+      return false;
+    T = Body->typeOf(V);
+  } else if (const auto *P = llvm::dyn_cast_or_null<ParamDecl>(D)) {
+    T = P->getType();
+  }
+  return T && !T->isReference();
 }
 
 void Sema::checkReturnedReferences(const Expr *Value) {
@@ -1082,14 +1113,7 @@ void Sema::checkReturnedReferences(const Expr *Value) {
     const auto *Ref = dyn_cast<DeclRefExpr>(Named);
     if (!Ref || Body->userConversionOf(Named))
       continue;
-    const Decl *D = declOf(Ref);
-    QualType Ty;
-    if (const auto *V = llvm::dyn_cast_or_null<VarDecl>(D);
-        V && !V->isStaticLocal() && !V->isGlobal())
-      Ty = Body->typeOf(V);
-    else if (const auto *P = llvm::dyn_cast_or_null<ParamDecl>(D))
-      Ty = P->getType();
-    if (Ty && !Ty->isReference())
+    if (isInFrame(declOf(Ref)))
       error(Arg->getLoc(),
             "reference member '" + F->getName() + "' of the object returned "
             "is bound to '" + Ref->getName() +

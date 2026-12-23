@@ -177,8 +177,12 @@ int main() { std::println("{}", Box<int>{4}.twice().v); }
 #include <utility>
 int main() {
     std::pair<int, int> p{1, 2};
-    auto [a, b] = p;
-    std::println("{} {}", a, b);
+    int a = 3;
+    {
+        auto [x, a] = p;
+        std::println("{} {}", x, a);
+    }
+    std::println("{}", a);
 }
 
 //--- pdecl11-range-for-same-name.cpp

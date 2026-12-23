@@ -117,6 +117,12 @@ void Sema::note(llvm::SMLoc Loc, const llvm::Twine &Msg) {
 //===----------------------------------------------------------------------===//
 
 void Sema::declare(Decl *D) {
+  // "auto [a, b] = e;": the variable that holds e has no name.
+  if (const auto *V = dyn_cast<VarDecl>(D); V && !V->getBindings().empty()) {
+    for (VarDecl *Name : V->getBindings())
+      declare(Name);
+    return;
+  }
   if (D->getName().empty())
     return; // an unnamed parameter
   // Namespace scope belongs to the module: it outlives this object, for
@@ -190,7 +196,13 @@ bool Sema::isOwnInitializerUse(llvm::StringRef Name, llvm::SMRange Range) {
   for (const VarDecl *V : llvm::reverse(Initializing)) {
     // Not the type in front of the name: "std::array<int32_t, n> n{};"
     // takes the outer n's value, as in C++.
-    if (V->getName() != Name ||
+    bool Declares =
+        V->getBindings().empty()
+            ? V->getName() == Name
+            : llvm::any_of(V->getBindings(), [&](const VarDecl *Bound) {
+                return Bound->getName() == Name;
+              });
+    if (!Declares ||
         Range.Start.getPointer() < V->getNameLoc().getPointer())
       continue;
     // A parameter or variable declared inside the initializer, as in a
@@ -5391,12 +5403,160 @@ static void appendBoundPath(const BodyInfo &Body, const Expr *E,
   Path.push_back(F);
 }
 
+const TemplateDecl *Sema::findOwnTupleSize(const RecordDecl *R,
+                                           llvm::SMLoc Loc) {
+  const ModuleDecl *Std = importedStd();
+  if (!Std || R->getModule() == Std)
+    return nullptr;
+  noteName(Std, "tuple_size");
+  auto *T = llvm::dyn_cast_if_present<TemplateDecl>(
+      Std->Names.lookup("tuple_size"));
+  if (!T || !T->isClassTemplate())
+    return nullptr;
+  askSpecializations("tuple_size");
+  TemplateArg Arg(R->getType());
+  for (const ASTContext::Instantiation &I : Ctx.getInstantiations(T))
+    if (llvm::ArrayRef<TemplateArg>(I.Args) == llvm::ArrayRef(Arg))
+      return T;
+  const TemplateDecl *Partial = nullptr;
+  llvm::SmallVector<TemplateArg, 4> PartialArgs;
+  return choosePartialSpecialization(T, Arg, Loc, Partial, PartialArgs) &&
+                 Partial
+             ? T
+             : nullptr;
+}
+
+void Sema::checkBindings(VarDecl *V) {
+  llvm::ArrayRef<VarDecl *> Names = V->getBindings();
+  QualType Object = Body->var(V).Ty.getNonReferenceType();
+  llvm::SMLoc Loc = V->getNameLoc();
+  std::string TypeName = toString(Object.withoutConst());
+  if (!Object->isRecord()) {
+    error(Loc, "a structured binding names the members of an object of a "
+               "class, and the initializer has type '" + TypeName + "'");
+    return;
+  }
+  const RecordDecl *R = Object->getRecordDecl();
+  completeClass(R);
+  if (!R->isValid())
+    return;
+  if (R->isClosure()) {
+    error(Loc, "a structured binding cannot take a lambda apart: what it "
+               "captures has no order the program can rely on");
+    return;
+  }
+  if (R->isUnion()) {
+    error(Loc, "a structured binding cannot take a union apart: '" +
+                   TypeName + "' holds one of its members at a time");
+    return;
+  }
+  if (const TemplateDecl *T = findOwnTupleSize(R, Loc)) {
+    error(Loc, "'std::tuple_size' is specialized for '" + TypeName +
+                   "', so C++ would call 'get<I>' for each name; in Kern a "
+                   "structured binding only names members (spec §3.5). "
+                   "Return a struct or a 'std::tuple' of the parts from a "
+                   "function, and bind to that");
+    note(T->getNameLoc(), "'std::tuple_size' is declared here");
+    return;
+  }
+
+  // The members are all in one class: that of the object, or one base.
+  llvm::SmallVector<const RecordDecl *, 2> Holders;
+  auto Collect = [&](auto &Self, const RecordDecl *C) -> void {
+    for (const FieldDecl *F : C->getFields()) {
+      if (F->isBase()) {
+        if (const RecordDecl *Base = RecordDecl::classOf(F))
+          Self(Self, Base);
+      } else if (!llvm::is_contained(Holders, C)) {
+        Holders.push_back(C);
+      }
+    }
+  };
+  Collect(Collect, R);
+  if (Holders.empty()) {
+    error(Loc, "'" + TypeName + "' has no data members to name");
+    note(R->getNameLoc(), "'" + R->getName() + "' is declared here");
+    return;
+  }
+  if (Holders.size() > 1) {
+    error(Loc, "the data members of '" + TypeName + "' are in more than one "
+               "class, '" + Holders[0]->getName() + "' and '" +
+                   Holders[1]->getName() + "', so a structured binding "
+                   "cannot take it apart");
+    note(R->getNameLoc(), "'" + R->getName() + "' is declared here");
+    return;
+  }
+  const RecordDecl *Holder = Holders[0];
+  if (!checkUnambiguousBase(R, Holder, Loc))
+    return;
+  llvm::SmallVector<const FieldDecl *, 4> Fields;
+  for (const FieldDecl *F : Holder->getFields()) {
+    if (F->isBase())
+      continue;
+    if (!askNamedField(F, Loc))
+      return;
+    if (!F->getType())
+      return; // reported where it is declared
+    Fields.push_back(F);
+  }
+  // The elements of std::array are its members, as far as anyone who uses
+  // it can tell.
+  const FieldDecl *Storage =
+      Fields.size() == 1 && Fields[0]->getType()->isArray() ? Fields[0]
+                                                            : nullptr;
+  uint64_t Count =
+      Storage ? Storage->getType()->getArraySize() : Fields.size();
+  for (const FieldDecl *F : Fields)
+    if (!Storage && !isAccessibleHere(Holder, F->getAccess(), R)) {
+      error(Loc, "a structured binding cannot take '" + TypeName +
+                     "' apart here: its data member '" + F->getName() +
+                     "' is " + getSpelling(F->getAccess()));
+      note(F->getNameLoc(), "'" + F->getName() + "' is declared here");
+      return;
+    }
+  if (Count != Names.size()) {
+    error(Loc, "'" + TypeName + "' has " + llvm::Twine(Count) +
+                   (Storage ? " element" : " data member") +
+                   (Count == 1 ? "" : "s") + ", and " +
+                   llvm::Twine(Names.size()) +
+                   (Names.size() == 1 ? " name is" : " names are") +
+                   " given; a structured binding names every one");
+    if (!Storage)
+      note(Holder->getNameLoc(),
+           "'" + Holder->getName() + "' is declared here");
+    return;
+  }
+  for (size_t I = 0; I != Names.size(); ++I) {
+    const FieldDecl *F = Storage ? Storage : Fields[I];
+    // As "e.m" would be: a member of a const object is const, except for
+    // a mutable one and for what a reference member refers to.
+    QualType Ty = F->getType();
+    if (!Ty->isReference()) {
+      Ty = getBaseElementType(Ty);
+      if (Object.isConst() && !F->isMutable())
+        Ty = Ty.withConst();
+    }
+    auto *Bound = Ctx.create<BindingInfo>();
+    Bound->Name = Names[I];
+    Bound->Ty = Ty;
+    Bound->Class = R;
+    Bound->Field = F;
+    Bound->Element = Storage ? unsigned(I) : 0;
+    Body->var(Names[I]).Ty = Ty;
+    Body->var(Names[I]).Binding = Bound;
+  }
+}
+
 void Sema::checkLocalVar(VarDecl *V) {
   // After errors, a local left without a type, also silently because of
   // an error reported before, or of a class an error left invalid, cannot
   // be run, nor can the body it is in.
   llvm::scope_exit NoteUnsound([&] {
-    if (!isWhole() && !isSoundType(Body->var(V).Ty))
+    if (!isWhole() &&
+        (!isSoundType(Body->var(V).Ty) ||
+         llvm::any_of(V->getBindings(), [&](const VarDecl *Name) {
+           return !isSoundType(Body->var(Name).Ty);
+         })))
       ++UnsoundUses;
   });
   // Whatever goes wrong, the name is declared at the end, so that later uses
@@ -5405,7 +5565,11 @@ void Sema::checkLocalVar(VarDecl *V) {
   struct DeclareOnExit {
     Sema &S;
     VarDecl *V;
-    ~DeclareOnExit() { S.declare(V); }
+    ~DeclareOnExit() {
+      if (!V->getBindings().empty() && S.Body->var(V).Ty)
+        S.checkBindings(V);
+      S.declare(V);
+    }
   } DeclareLast{*this, V};
   // A variable at namespace scope or in a class is declared before any of
   // them is checked, so it can name itself, as in "Node n{1, &n}".
@@ -5424,6 +5588,17 @@ void Sema::checkLocalVar(VarDecl *V) {
     checkStandalone(V->getInitArgs());
     return;
   }
+  // "auto [a, b] = {1, 2};": there is no object to take apart, in C++
+  // either.
+  if (!V->getBindings().empty() && V->getInitArgs().size() == 1)
+    if (const auto *L = dyn_cast<InitListExpr>(V->getInitArgs()[0]);
+        L && L->isBracedList()) {
+      error(L->getLoc(),
+            "a structured binding takes an object apart, and a list alone is "
+            "not one; write its type in front, as in '= T{...}'",
+            L->getRange());
+      return;
+    }
 
   QualType Declared = resolveOrDeduceType(V->getTypeRepr(), V->getInitArgs(),
                                           /*AllowAuto=*/true);
@@ -6286,8 +6461,10 @@ void Sema::checkStmt(Stmt *S) {
       if (const auto *Ref = dyn_cast<DeclRefExpr>(Named)) {
         QualType DeclTy;
         // Not a static one: that lives on after the function returns.
+        // Nor a name of a structured binding: that is a part of another
+        // object, and is copied, as in C++.
         if (const auto *V = dyn_cast<VarDecl>(declOf(Ref));
-            V && !V->isStaticLocal())
+            V && !V->isStaticLocal() && !V->getBoundTo())
           DeclTy = Body->typeOf(V);
         else if (const auto *P = dyn_cast<ParamDecl>(declOf(Ref)))
           DeclTy = P->getType();
@@ -6359,15 +6536,7 @@ void Sema::checkStmt(Stmt *S) {
       const auto *Ref = dyn_cast<DeclRefExpr>(Named);
       if (!Ref)
         continue;
-      const Decl *D = declOf(Ref);
-      QualType Ty;
-      // A static one lives on, and so does one outside every function.
-      if (const auto *V = dyn_cast<VarDecl>(D);
-          V && !V->isStaticLocal() && !V->isGlobal())
-        Ty = Body->typeOf(V);
-      else if (const auto *P = dyn_cast<ParamDecl>(D))
-        Ty = P->getType();
-      if (Ty && !Ty->isReference()) {
+      if (isInFrame(declOf(Ref))) {
         error(Value->getLoc(),
               "cannot return a reference to '" + Ref->getName() +
                   "'; it is destroyed when '" + CurFunction->getName() +

@@ -477,6 +477,23 @@ private:
   /// error that says what to write Instead, and goes on as b, whose value
   /// it is in C++. Null if b cannot be read.
   Expr *rejectComma(Expr *E, const char *Instead);
+  /// Whether the '[' here starts the names of a structured binding rather
+  /// than the size of an array.
+  bool isBindingList() const;
+  /// "[a, b]" after the type of a structured binding ([dcl.struct.bind]):
+  /// the names, and the whole of it as a token that stands for the name
+  /// of the variable. False after an error, with nothing to go on with.
+  bool parseBindingNames(llvm::SmallVectorImpl<Token> &Names, Token &All);
+  /// The rest of a structured binding, after its type.
+  VarDecl *parseBinding(llvm::SMLoc Start, TypeRepr *Type, bool InForInit,
+                        bool IsStatic, bool IsConstexpr, bool IsConstinit);
+  /// The variable of a structured binding, with its names.
+  VarDecl *makeBinding(llvm::SMLoc Start, TypeRepr *Type, const Token &All,
+                       llvm::ArrayRef<Token> Names, VarDecl::InitStyle Style,
+                       llvm::ArrayRef<Expr *> Args, bool Invalid);
+  void addBindingNames(VarDecl *V, llvm::ArrayRef<Token> Names);
+  /// Where a structured binding cannot be: reports it if there is one.
+  bool rejectBinding(const char *Why);
   /// V, marked as a declaration the parser reported an error in.
   VarDecl *invalidVar(VarDecl *V);
   Stmt *parseWhileStmt();
@@ -574,9 +591,6 @@ private:
   /// The parameters of the class template whose members are being parsed:
   /// a member template cannot reuse their names.
   llvm::ArrayRef<TemplateParam> EnclosingParams;
-  /// Statements one statement turned into besides itself: the second and
-  /// later names of a structured binding. The block it is in takes them.
-  llvm::SmallVector<Stmt *, 2> PendingStmts;
   /// Reports a declaration inside a template that reuses the name of one
   /// of its parameters: "template<typename T> struct S { int32_t T; };",
   /// as C++ does ([temp.local]/6).

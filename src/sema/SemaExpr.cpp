@@ -1274,10 +1274,13 @@ bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
     // without saying so (C++ [dcl.constexpr]/6).
     std::string Why;
     const auto *V = Ref ? llvm::dyn_cast_or_null<VarDecl>(declOf(Ref)) : nullptr;
-    QualType VT = !V ? QualType()
-                  : V->isGlobal() ? V->getType()
-                                  : Body->var(V).Ty;
-    if (V && VT && !VT->isReference())
+    QualType VT = V ? varType(V) : QualType();
+    if (V && VT && V->getBoundTo())
+      Why = ": '" + V->getName().str() + "' names a " +
+            (varType(V->getBoundTo()).getNonReferenceType().isConst()
+                 ? "member of a const object"
+                 : "const member");
+    else if (V && VT && !VT->isReference())
       Why = V->isConstexpr()
                 ? ": '" + V->getName().str() + "' is constexpr, a constant"
                 : ": '" + V->getName().str() + "' is declared const";

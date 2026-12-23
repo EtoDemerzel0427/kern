@@ -340,6 +340,26 @@ public:
   bool keepsTemporaries() const { return KeepsTemporaries; }
   void setKeepsTemporaries() { KeepsTemporaries = true; }
 
+  //===--- Structured bindings (spec §3.5) --------------------------------===//
+  //
+  // "auto [a, b] = e;" is one variable, which holds e or refers to it and
+  // cannot be named, and a name for each of its members. The variable is
+  // declared like any other; what is written in the brackets, "[a, b]",
+  // stands for its name in messages. The names are variables without a
+  // type or an initializer of their own: what each stands for is found
+  // where the variable is checked (BindingInfo).
+
+  /// The names of the members, for the variable.
+  llvm::ArrayRef<VarDecl *> getBindings() const { return Bindings; }
+  void setBindings(llvm::ArrayRef<VarDecl *> Names) {
+    Bindings = Names;
+    for (VarDecl *V : Names)
+      V->BoundTo = this;
+  }
+  /// For a name: the variable it names a member of. Null for any other
+  /// variable.
+  const VarDecl *getBoundTo() const { return BoundTo; }
+
   //===--- At namespace scope (spec §3.3) ---------------------------------===//
   //
   // A constant: an object in the read-only data of the program whose
@@ -389,6 +409,8 @@ private:
   bool IsStaticLocal = false;
   bool KeepsTemporaries = false;
   bool IsGlobal = false;
+  llvm::ArrayRef<VarDecl *> Bindings;
+  const VarDecl *BoundTo = nullptr;
   TranslationUnit *File = nullptr;
   QualType Ty;
   const ConstValue *Value = nullptr;
@@ -933,6 +955,20 @@ struct StaticLocalRef {
   llvm::ArrayRef<const FieldDecl *> Path;
 };
 
+/// What a name of a structured binding stands for: a member of the object
+/// the variable (VarDecl::getBoundTo) holds or refers to.
+struct BindingInfo {
+  const VarDecl *Name = nullptr;
+  /// What decltype gives: the type the member is declared with, const if
+  /// the object is.
+  QualType Ty;
+  /// The class of the object. The member may be one of a base of it.
+  const RecordDecl *Class = nullptr;
+  const FieldDecl *Field = nullptr;
+  /// If Field is the storage of std::array: which element.
+  unsigned Element = 0;
+};
+
 struct ClosureInfo {
   const LambdaExpr *Lambda = nullptr;
   /// The function the lambda is written in: another lambda's operator()
@@ -964,6 +1000,15 @@ struct ClosureInfo {
     for (const StaticLocalRef &S : StaticLocals)
       if (S.Var == V)
         return &S;
+    return nullptr;
+  }
+  /// The names of members of those variables ("static auto [a, b] = e;")
+  /// that the body uses.
+  llvm::ArrayRef<const BindingInfo *> StaticBindings;
+  const BindingInfo *findStaticBinding(const VarDecl *Name) const {
+    for (const BindingInfo *Bound : StaticBindings)
+      if (Bound->Name == Name)
+        return Bound;
     return nullptr;
   }
 
