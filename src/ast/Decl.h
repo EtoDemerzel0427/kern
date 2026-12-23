@@ -16,7 +16,9 @@
 namespace kern {
 
 class ASTContext;
-class BodyInfo;
+namespace hir {
+class Body;
+}
 class CompoundStmt;
 class AliasDecl;
 class EnumDecl;
@@ -126,24 +128,15 @@ public:
   bool isUsed() const { return Used; }
   void setUsed() { Used = true; }
 
-  /// For a function or a class: the numbers of the expressions written in
-  /// it, First to First + Count - 1 (see Expr::getId).
-  uint32_t getFirstExpr() const { return FirstExpr; }
-  uint32_t getNumExprs() const { return NumExprs; }
-  void setExprRange(uint32_t First, uint32_t Count) {
-    FirstExpr = First;
-    NumExprs = Count;
-  }
   /// For a function: how many local variables it declares.
   unsigned getNumLocals() const { return NumLocals; }
   void setNumLocals(unsigned N) { NumLocals = N; }
-  /// What semantic analysis found out about the expressions: those of the
-  /// body of a function, or of the default member initializers of a class.
-  /// Null until that code has been checked. For a function it stays null
-  /// unless the records are being kept (Sema::KeepBodyInfo): normally the
-  /// record is handed to the lowering and then reused for the next body.
-  BodyInfo *getBodyInfo() const { return Info; }
-  void setBodyInfo(BodyInfo *I) { Info = I; }
+  /// The typed tree of code that others run, written in this declaration:
+  /// the default argument of a parameter, the default values of the members
+  /// of a class. Null until it has been checked, or if it has an error. The
+  /// body of a function is not kept: it is turned into KIR at once.
+  const hir::Body *getCode() const { return Code; }
+  void setCode(const hir::Body *B) { Code = B; }
 
 protected:
   Decl(Kind K, llvm::StringRef Name, llvm::SMLoc NameLoc, llvm::SMRange Range)
@@ -157,10 +150,8 @@ private:
   /// One bit for each Property.
   uint16_t Known = 0;
   uint16_t Asked = 0;
-  uint32_t FirstExpr = 0;
-  uint32_t NumExprs = 0;
   unsigned NumLocals = 0;
-  BodyInfo *Info = nullptr;
+  const hir::Body *Code = nullptr;
   const TemplateDecl *Template = nullptr;
   llvm::ArrayRef<TemplateArg> TemplateArgs;
   llvm::SMRange Range;
@@ -204,10 +195,9 @@ public:
     Packs = Names;
   }
   /// "int32_t base = 10": what a call that leaves the argument out
-  /// passes, or null. Its expressions are the parameter's (getFirstExpr);
-  /// what checking them found out is its BodyInfo, kept for every call.
-  /// A parameter of a function made from a template shares the
-  /// expression and has a BodyInfo of its own, made when a call first
+  /// passes, or null. What it means is the parameter's getCode, kept for
+  /// every call. A parameter of a function made from a template shares the
+  /// expression and has a meaning of its own, found out when a call first
   /// leaves the argument out.
   Expr *getDefaultArg() const { return DefaultArg; }
   void setDefaultArg(Expr *E) { DefaultArg = E; }
@@ -311,7 +301,7 @@ public:
   llvm::ArrayRef<Expr *> getInitArgs() const { return InitArgs; }
   /// Position among the local variables of the function, in the order they
   /// are written. The variable's type is recorded under this number in the
-  /// BodyInfo of the function.
+  /// CodeRecord of the function.
   unsigned getIndex() const { return Index; }
   bool isConstexpr() const { return IsConstexpr; }
   /// "constinit T x = 0;" at namespace scope, "static constinit" in a
@@ -332,7 +322,7 @@ public:
   /// the first time control passes the declaration, by one thread while
   /// any other waits, and destroyed when the program exits. Not global:
   /// it is a name of the function, and its type and first value are part
-  /// of the function's body (BodyInfo::var).
+  /// of the function's body (CodeRecord::var).
   bool isStaticLocal() const { return IsStaticLocal; }
   void setStaticLocal() { IsStaticLocal = true; }
   /// The hidden variable of a range-based for that holds what is looped
@@ -369,7 +359,7 @@ public:
   bool isGlobal() const { return IsGlobal; }
   void setGlobal() {
     IsGlobal = true;
-    Index = 0; // the one variable of its own BodyInfo
+    Index = 0; // the one variable of its own CodeRecord
   }
   TranslationUnit *getFile() const { return File; }
   void setFile(TranslationUnit *TU) { File = TU; }
@@ -1086,9 +1076,6 @@ public:
       ++N;
     return Fields.take_front(N);
   }
-  /// The first base class, once semantic analysis has resolved it; null
-  /// for a class without one.
-  const RecordDecl *getBase() const;
   /// The primary base (RecordLayout): the first base that is not virtual
   /// and has a pointer to a table, or else a virtual base that has
   /// nothing but such a pointer. It is at the start of the object and
@@ -1739,9 +1726,8 @@ private:
 };
 
 /// "static_assert(cond, "message");" at namespace scope. It names nothing;
-/// it is a declaration so that it has expressions of its own
-/// (getFirstExpr) and is checked with the rest of the module, after the
-/// constants, so it may use anything declared anywhere in the module.
+/// it is a declaration so that it is checked with the rest of the module, after
+/// the constants, so it may use anything declared anywhere in the module.
 class StaticAssertDecl : public Decl {
 public:
   StaticAssertDecl(StaticAssertStmt *Assert, llvm::SMRange Range)
@@ -1914,7 +1900,7 @@ EnumDecl *cloneEnum(const EnumDecl *Pattern, ASTContext &Ctx);
 /// below them is shared with the pattern and with every other
 /// instantiation: the type expressions as written, the function bodies and
 /// the default member initializers. What those mean for one instantiation
-/// is recorded in its BodyInfo.
+/// is a typed tree of its own (hir/Hir.h).
 /// How many elements the parameter packs of a template have for one
 /// instantiation. A template has one pack, except a partial
 /// specialization, which can have several ("template<typename... As,

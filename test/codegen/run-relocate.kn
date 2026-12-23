@@ -4,7 +4,7 @@
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
 // RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=IR
-// RUN: %kernc --dump-typed-ast %s | FileCheck %s --check-prefix=AST
+// RUN: %kernc --dump-typed-ast %s | FileCheck %s --check-prefix=TREE
 
 extern "C" int32_t printf(const char* fmt, ...);
 extern "C" void* memcpy(void* dst, const void* src, size_t n);
@@ -80,10 +80,10 @@ private:
 // IR-NOT:     @memcpy
 // IR:         ret void
 
-// AST: StaticAssertStmt {{.*}} "sizes"
-// AST: TypeTraitExpr {{.*}} sizeof 'Point' = 8 : 'size_t'
-// AST: IfStmt {{.*}} constexpr
-// AST: TypeTraitExpr {{.*}} std::is_same_v 'int32_t' 'int64_t' = 0 : 'bool'
+// What is asked and answered while compiling leaves nothing in the tree.
+// TREE-LABEL: Function main
+// TREE-NOT:     never
+// TREE:         String "points
 
 int32_t main() {
     static_assert(sizeof(Point) == 8, "sizes");

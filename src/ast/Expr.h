@@ -11,7 +11,6 @@
 
 namespace kern {
 
-class BodyInfo;
 class Decl;
 class PackDecl;
 class ParamDecl;
@@ -114,7 +113,6 @@ public:
     K_Member,
     K_InitList,
     K_This,
-    K_ObjectArg,
     K_Move,
     K_BuiltinCall,
     K_TypeTrait,
@@ -134,25 +132,16 @@ public:
   llvm::SMRange getRange() const { return Range; }
   llvm::SMLoc getLoc() const { return Range.Start; }
 
-  /// The number of the expression: expressions are numbered in the order
-  /// they are created, which for those of one function is the order they
-  /// are written in. What semantic analysis finds out about an expression
-  /// is kept under this number (see BodyInfo), not in the node.
-  uint32_t getId() const { return Id; }
-  void setId(uint32_t I) { Id = I; }
-
 protected:
   Expr(Kind K, llvm::SMRange Range) : TheKind(K), Range(Range) {}
 
 private:
   Kind TheKind;
-  uint32_t Id = 0;
   llvm::SMRange Range;
 };
 
 /// The literal keeps its spelling. Its value is computed during semantic
-/// analysis, once the context has decided the literal's type, and recorded
-/// in the BodyInfo.
+/// analysis, once the context has decided the literal's type.
 class IntegerLiteral : public Expr {
 public:
   IntegerLiteral(llvm::StringRef Text, llvm::SMRange Range)
@@ -354,7 +343,7 @@ public:
       : Expr(K_Subscript, Range), Base(Base), Args(Args),
         LBracketLoc(LBracketLoc) {}
   Expr *getBase() const { return Base; }
-  /// As written: a pack is expanded by BodyInfo::argsOf.
+  /// As written: a pack is expanded by Sema::expandArgs.
   llvm::ArrayRef<Expr *> getArgs() const { return Args; }
   /// The '[': where a call of operator[] is, as clang puts it, for its
   /// errors and the default arguments it uses (std::source_location).
@@ -422,7 +411,7 @@ private:
 /// "f(args)..." in a list of arguments: the pattern once for each element
 /// of the parameter packs it names (spec §8.5). It is what is written;
 /// what it expands to in one instantiation is a list of PackElementExpr
-/// kept with the results of checking (BodyInfo::argsOf).
+/// (Sema::expandArgs).
 class PackExpansionExpr : public Expr {
 public:
   PackExpansionExpr(Expr *Pattern, llvm::ArrayRef<llvm::StringRef> Packs,
@@ -490,30 +479,24 @@ private:
 /// its element number Index. Made by semantic analysis, once for each
 /// instantiation.
 ///
-/// The pattern is the tree of the template, shared by all elements, so
-/// what is found out about it for this element cannot be kept where the
-/// rest of the function's results are: it has a record of its own. This
-/// node's entry in the enclosing record says what the element is as a
-/// whole: its type, and how it is converted where it is used.
+/// The pattern is the tree of the template, shared by all elements. Each has
+/// a typed tree of its own.
 class PackElementExpr : public Expr {
 public:
   PackElementExpr(Expr *Pattern, llvm::ArrayRef<const PackDecl *> Packs,
-                  unsigned Index, BodyInfo *Info)
+                  unsigned Index)
       : Expr(K_PackElement, Pattern->getRange()), Pattern(Pattern),
-        Packs(Packs), Index(Index), Info(Info) {}
+        Packs(Packs), Index(Index) {}
   Expr *getPattern() const { return Pattern; }
   /// The packs that stand for their element number Index in the pattern.
   llvm::ArrayRef<const PackDecl *> getPacks() const { return Packs; }
   unsigned getIndex() const { return Index; }
-  /// The results of checking the pattern for this element.
-  BodyInfo *getInfo() const { return Info; }
   static bool classof(const Expr *E) { return E->getKind() == K_PackElement; }
 
 private:
   Expr *Pattern;
   llvm::ArrayRef<const PackDecl *> Packs;
   unsigned Index;
-  BodyInfo *Info;
 };
 
 /// "try e" (spec §9): the value in a std::expected or std::optional; if
@@ -669,8 +652,8 @@ public:
   TypeRepr *getTypeRepr() const { return Type; }
   llvm::ArrayRef<Expr *> getArgs() const { return Args; }
   /// Whether the values are given by the names of the members,
-  /// "T{.x = 1}". Once it is checked, BodyInfo::argsOf has them in the
-  /// places of the members, with null for one that is left out.
+  /// "T{.x = 1}". Sema::placeDesignated puts them in the places of the
+  /// members.
   bool isDesignated() const {
     return !Args.empty() && llvm::isa<DesignatedExpr>(Args[0]);
   }
@@ -702,22 +685,6 @@ class ThisExpr : public Expr {
 public:
   explicit ThisExpr(llvm::SMRange Range) : Expr(K_This, Range) {}
   static bool classof(const Expr *E) { return E->getKind() == K_This; }
-};
-
-/// The object of a call to a member function with an explicit object
-/// parameter, "void f(this S& self)", where no expression gives it: "*p"
-/// in "p->f()", and "*this" in "f()" inside another member function. Made
-/// by semantic analysis, never written.
-class ObjectArgExpr : public Expr {
-public:
-  ObjectArgExpr(const Expr *Callee, llvm::SMRange Range)
-      : Expr(K_ObjectArg, Range), Callee(Callee) {}
-  /// The "p->f", or the name of the function.
-  const Expr *getCallee() const { return Callee; }
-  static bool classof(const Expr *E) { return E->getKind() == K_ObjectArg; }
-
-private:
-  const Expr *Callee;
 };
 
 /// std::move(x): says that x's value is no longer needed, so it may be

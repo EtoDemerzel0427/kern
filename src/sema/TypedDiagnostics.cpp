@@ -326,11 +326,9 @@ std::string TypedChecker::CallReport::misfit(const Candidate &F) {
                       : C.HasObject && I == 0
                           ? "the object"
                           : "argument " + std::to_string(I + 1 - C.HasObject);
-  Expr *Written = Args[I].Syntax;
   return Which +
-         (Written && isIntegerLiteralForm(Written)
-              ? " is an integer literal"
-              : " has type " + quoted(Args[I].type())) +
+         (Args[I].Plain ? " is an integer literal"
+                        : " has type " + quoted(Args[I].type())) +
          ", which does not convert to '" + toString(C.paramOf(F.F, I)) + "'";
 }
 
@@ -528,11 +526,10 @@ void TypedChecker::explain(const Operand &From, const Conversion &C,
       const auto *Ctor = cast<FunctionDecl>(CT->getPattern());
       if (!Ctor->isConverting() || !Ctor->takesOneArgument())
         continue;
-      Facts Known(*this, From);
       Sema::TemplateCall Call;
       Call.NameLoc = Call.Loc = Loc;
       Call.NameRange = Call.Range = Range;
-      Call.Args = Known.Args;
+      Call.Args = From;
       llvm::SmallVector<TemplateArg, 2> Deduced;
       Sema::DeductionFailure Failure;
       if (!S.findCallTemplateArgs(CT, Call, /*Quiet=*/true, Deduced, Failure) &&
@@ -648,12 +645,7 @@ bool TypedChecker::hasExplicitConstructor(const Operand &From,
       R->getConstructorTemplates(), [&](const TemplateDecl *T) {
         if (cast<FunctionDecl>(T->getPattern())->isConverting())
           return false;
-        const FunctionDecl *F;
-        {
-          Facts Known(*this, From);
-          F = S.deduceConversion(T, Known.Args[0]);
-        }
-        return Takes(F);
+        return Takes(S.deduceConversion(T, From));
       });
 }
 

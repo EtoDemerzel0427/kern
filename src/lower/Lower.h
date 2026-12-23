@@ -58,7 +58,7 @@ public:
   std::unique_ptr<kir::Function> lowerConstant(const hir::Expr *E, QualType T,
                                                const hir::Body &Code,
                                                const FunctionDecl *Context,
-                                               const Expr *&NotConstant);
+                                               const hir::Expr *&NotConstant);
   /// For the value of a constant of class T, which C++ destroys while
   /// compiling (kir::interpret): a constant expression of type T whose
   /// body destroys the object at its result address. Loc: where the

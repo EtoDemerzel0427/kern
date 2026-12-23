@@ -469,10 +469,18 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   if (ParseOnly)
     return;
   Sema S(Ctx, Diags);
-  S.KeepBodyInfo = KeepBodyInfo;
   S.Deps = &Deps;
   // Each body becomes KIR as soon as it has been checked.
   S.OnBodyChecked = [this](const FunctionDecl *F, const hir::Body &Code) {
+    if (TypedDump && F->getOwningModule()->isRoot()) {
+      const RecordDecl *R = F->getParent();
+      *TypedDump << "Function " << (R ? R->getQualifiedName() + "::" : "")
+                 << (F->isConstructor()  ? "constructor"
+                     : F->isDestructor() ? "destructor"
+                                         : F->getName())
+                 << '\n';
+      hir::dump(Code, *TypedDump, 1);
+    }
     Timed T(Timings.Lower);
     KIR[F] = Lower.lower(F, Code);
   };

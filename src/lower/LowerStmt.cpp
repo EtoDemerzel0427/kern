@@ -222,7 +222,7 @@ void Lowerer::Impl::declare(const hir::Declare *D) {
         // "std::initializer_list<T> l = {...};" keeps its elements.
         FullExpr Scope(*this, V->keepsTemporaries());
         if (D->Init) {
-          keepMembers(D->Init);
+          keep(D->Init);
           init(D->Init, Slot, T);
         } else {
           B.zero(Slot, T); // "T x{};"
@@ -257,7 +257,7 @@ void Lowerer::Impl::declareStatic(const hir::Declare *D) {
     if (!D->Init)
       B.zero(Addr, S.Ty);
     else if (S.Ty->isReference() && S.Object) // the temporary it keeps alive
-      init(cast<hir::Temp>(wholeObject(D->Init))->Init, Addr, S.Object);
+      init(cast<hir::Temp>(hir::wholeObject(D->Init))->Init, Addr, S.Object);
     else
       init(D->Init, Addr, S.Ty);
   }
@@ -274,44 +274,14 @@ void Lowerer::Impl::declareStatic(const hir::Declare *D) {
   B.setInsertPoint(Done);
 }
 
-/// The temporary that the object at place E is, or is a part of.
-const hir::Expr *Lowerer::Impl::wholeObject(const hir::Expr *E) {
-  for (;;) {
-    if (const auto *P = dyn_cast<hir::Base>(E))
-      E = P->Object;
-    else if (const auto *M = dyn_cast<hir::Field>(E);
-             M && !M->F->getType()->isReference())
-      E = M->Object;
-    else
-      return E;
-  }
-}
-
-void Lowerer::Impl::keep(const hir::Expr *Bound) {
-  const hir::Expr *Whole = wholeObject(Bound);
-  if (const auto *T = dyn_cast<hir::Temp>(Whole)) {
-    Kept.insert(T);
-    keepMembers(T->Init); // "S{T{f()}}"
-  } else if (const auto *C = dyn_cast<hir::Cond>(Whole)) {
-    keep(C->Then);
-    keep(C->Else);
-  }
-}
-
-void Lowerer::Impl::keepMembers(const hir::Expr *E) {
-  const auto *A = dyn_cast<hir::Aggregate>(E);
-  if (!A || A->Ty->getRecordDecl()->isUnion())
-    return;
-  for (const hir::Expr *Member : A->Members)
-    if (Member && Member->isPlace())
-      keep(Member);
-    else if (Member)
-      keepMembers(Member);
+/// The temporaries that live as long as what is made from E do so.
+void Lowerer::Impl::keep(const hir::Expr *E) {
+  hir::forEachKept(E, [&](const hir::Temp *T) { Kept.insert(T); });
 }
 
 Value Lowerer::Impl::bindVariable(const VarDecl *V, const hir::Expr *E,
                                   bool Keep) {
-  const auto *T = dyn_cast<hir::Temp>(wholeObject(E));
+  const auto *T = dyn_cast<hir::Temp>(hir::wholeObject(E));
   if (!T) {
     FullExpr Scope(*this, Keep);
     keep(E);
@@ -323,7 +293,7 @@ Value Lowerer::Impl::bindVariable(const VarDecl *V, const hir::Expr *E,
   Value Slot = varSlot(Object, V);
   {
     FullExpr Scope(*this, Keep);
-    keepMembers(T->Init);
+    keep(T->Init);
     init(T->Init, Slot, Object);
   }
   llvm::SaveAndRestore<std::pair<const hir::Expr *, Value>> Is(Made, {T, Slot});

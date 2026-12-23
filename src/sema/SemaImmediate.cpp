@@ -111,7 +111,8 @@ void Sema::noteImmediate(const FunctionDecl *F) {
 }
 
 Sema::ConstantRun Sema::runDefault(const RecordDecl *R) {
-  return RunConstant(typedDefault(R->getType()), R->getType(), typedBody(), CurFunction,
+  return RunConstant(typedDefault(R->getType(), R->getNameLoc()), R->getType(),
+                     typedBody(), CurFunction,
                      /*Destroy=*/false);
 }
 
@@ -121,7 +122,7 @@ const ConstValue *Sema::runImmediate(const hir::Expr *E, QualType T,
   llvm::SaveAndRestore<std::vector<HeldDiag> *> Hold(Held, &Diags);
   // Its value is a temporary of the program, destroyed when the program
   // runs, not while compiling (hence "Constinit").
-  return runTree(E, T, What, {/*Constinit=*/true, /*Immediate=*/true});
+  return runConstant(E, T, What, {/*Constinit=*/true, /*Immediate=*/true});
 }
 
 const FunctionDecl *Sema::findImmediateAddress(const ConstValue *V) {
@@ -182,7 +183,7 @@ void Sema::checkImmediateDefault(const RecordDecl *R, llvm::SMLoc Loc) {
 void Sema::computeImmediateDefault(const RecordDecl *R,
                                    const FunctionDecl *Ctor,
                                    llvm::SMLoc UseLoc) {
-  if (Body->defaultValueOf(R) || !RunConstant || !isWhole())
+  if (typedBody().defaultObject(R) || !RunConstant || !isWhole())
     return;
   // Made the same way each time: once for the code being checked.
   ConstantRun Run =
@@ -247,7 +248,7 @@ void Sema::computeWholeObject(const RecordDecl *R, hir::Expr **E,
   if (E) {
     V = runImmediate(*E, R->getType(), "the value of this initialization",
                      Diags);
-  } else if (!Body->defaultValueOf(R)) {
+  } else if (!typedBody().defaultObject(R)) {
     ConstantRun Run =
         runDefault(R);
     V = Run.Value;
@@ -268,7 +269,7 @@ void Sema::computeWholeObject(const RecordDecl *R, hir::Expr **E,
         Diags.push_back({HeldDiag::Note, At, Text, {}});
     }
   } else {
-    V = Body->defaultValueOf(R);
+    V = typedBody().defaultObject(R);
   }
   if (V && findImmediateAddress(V))
     V = nullptr; // reported in their place below, by what made it
@@ -385,18 +386,17 @@ static std::string describeUse(const Decl *Used, const FunctionDecl *F,
                          : ", which this initialization uses");
 }
 
-void Sema::inDefaultCode(const Decl *D, const FunctionDecl *F, BodyInfo *Info,
-                         llvm::function_ref<void()> Check) {
+void Sema::inDefaultCode(const Decl *D, const FunctionDecl *F,
+                         CodeRecord &Record, llvm::function_ref<void()> Check) {
   if (const auto *P = dyn_cast<ParamDecl>(D))
-    return asDefaultArg(F->getCanonical(), P, Info, Check);
+    return asDefaultArg(F->getCanonical(), P, Record, Check);
   const RecordDecl *R = cast<FieldDecl>(D)->getParent();
   auto InClass = [&] {
     PieceSwitch Own(*this);
     llvm::SaveAndRestore<const RecordDecl *> In(CurRecord, R);
     DefaultInitClass = R;
-    Body = Info;
+    Body = &Record;
     AroundPiece = CurScope;
-    beginStatement();
     Check();
   };
   if (R->isInstantiated())
@@ -412,33 +412,31 @@ void Sema::useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
                       bool Fresh, const RecordDecl *Implicit) {
   if (DefaultUsesElsewhere)
     return;
-  const BodyInfo *Written;
+  bool IsWritten;
   if (const auto *P = dyn_cast<ParamDecl>(D)) {
     if (!P->isComputedPerUse())
       return;
-    Written = P->getBodyInfo();
+    IsWritten = P->getCode();
   } else {
     const auto *M = cast<FieldDecl>(D);
     if (!M->isComputedPerUse())
       return;
-    Written = M->getParent()->getBodyInfo();
+    IsWritten = M->getParent()->getCode();
   }
-  if (!Written)
+  if (!IsWritten) // not checked, or wrong
     return;
   // Default code used by default code: part of the use of that.
   if (!isComputedHere(nullptr))
     return;
   UseSite Outer = CurrentSite;
   if (Fresh || !CurrentSite.Loc.isValid())
-    CurrentSite = {Loc, Fresh ? F : CurFunction, Implicit, Body->whole()};
-  BodyInfo *Root = CurrentSite.Root;
+    CurrentSite = {Loc, Fresh ? F : CurFunction, Implicit, &typedBody()};
+  hir::Body *Root = CurrentSite.Root;
   // Once for each use: the code using it may be checked more than once
   // (an argument against each candidate), and it is the same use.
-  if (!Root->usedDefaultOf(CurrentSite.Loc, D)) {
-    BodyInfo *Use = Ctx.createBodyInfo();
-    *Use = *Written;
-    Use->Typed = std::make_shared<hir::Body>();
-    Root->setUsedDefault(CurrentSite.Loc, D, Use);
+  if (!Root->usedDefault(CurrentSite.Loc, D)) {
+    CodeRecord Use;
+    Root->setUsedDefault(CurrentSite.Loc, D, Use.share());
     size_t Before = PendingImmediates.size();
     // Where it is written, but as part of the same question and use.
     QuestionContext Asked = *this;
@@ -452,9 +450,6 @@ void Sema::useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
         buildTypedDefault(D, cast<FieldDecl>(D)->getDefaultInit(),
                           cast<FieldDecl>(D)->getType());
     });
-    if (!Root->Typed)
-      Root->Typed = std::make_shared<hir::Body>();
-    Root->Typed->setUsedDefault(CurrentSite.Loc, D, Use->Typed.get());
     // What cannot be computed is reported where the code is used, which
     // is what C++ computes it for, unless that is computed as a whole.
     for (size_t I = Before; I < PendingImmediates.size(); ++I) {
@@ -512,7 +507,7 @@ void Sema::useMemberDefaults(const RecordDecl *R, llvm::SMLoc Loc, bool Fresh,
   // They are checked once the class is complete, usually after the code
   // that first names it: that has to be now, to know what they compute.
   askDefaultMemberInits(R);
-  if (!R->getBodyInfo())
+  if (!R->getCode())
     return;
   if (!Ctor && !checkDefaultCircle(R, Loc, Given))
     return;

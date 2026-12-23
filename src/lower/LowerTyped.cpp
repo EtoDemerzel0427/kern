@@ -145,8 +145,7 @@ Value Lowerer::Impl::value(const hir::Expr *E) {
   case Kind::Function:
     return B.function(cast<hir::Function>(E)->F);
   case Kind::This:
-    return ThisValue ? emitImplicitObject()
-                     : notConstant(cast<hir::This>(E)->Written);
+    return ThisValue ? emitImplicitObject() : notConstant(E);
   case Kind::Read: {
     // What was just stored is known, and not loaded again.
     const hir::Expr *P = cast<hir::Read>(E)->Place;

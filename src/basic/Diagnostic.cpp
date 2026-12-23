@@ -7,8 +7,6 @@ namespace kern {
 void DiagnosticEngine::print(llvm::SourceMgr::DiagKind Kind, llvm::SMLoc Loc,
                              const llvm::Twine &Msg,
                              llvm::ArrayRef<llvm::SMRange> Ranges) {
-  if (Recording)
-    Record.push_back({Kind, Loc, Msg.str(), Ranges.vec()});
   SM.PrintMessage(OS, Loc, Kind, Msg, Ranges);
 }
 

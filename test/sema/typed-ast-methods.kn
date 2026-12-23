@@ -1,6 +1,6 @@
-// What Sema adds for member functions and references: a member named on
-// its own is an lvalue of the object, const inside a const function; a
-// reference is an lvalue of the type it refers to.
+// Member functions and references in the typed tree: a member named on its
+// own is a field of "*this", const inside a const function; a reference is
+// a place of the type it refers to.
 // RUN: %kernc --dump-typed-ast %s | FileCheck %s --strict-whitespace --match-full-lines
 
 struct Vec {
@@ -18,36 +18,34 @@ int32_t& pick(int32_t& a) {
     return r;
 }
 
-// CHECK:TranslationUnit
-// CHECK-NEXT:  RecordDecl <6:1> struct Vec
-// CHECK-NEXT:    FieldDecl <7:5> x 'int32_t' public
-// CHECK-NEXT:    FunctionDecl <8:5> dot 'int32_t' const
-// CHECK-NEXT:      ParamDecl <8:17> o 'const Vec&'
-// CHECK-NEXT:      CompoundStmt <8:37>
-// CHECK-NEXT:        ReturnStmt <8:39>
-// CHECK-NEXT:          BinaryExpr <8:46> '*' : 'int32_t'
-// CHECK-NEXT:            DeclRefExpr <8:46> x : 'const int32_t' lvalue
-// CHECK-NEXT:            MemberExpr <8:50> .x : 'const int32_t' lvalue
-// CHECK-NEXT:              DeclRefExpr <8:50> o : 'const Vec' lvalue
-// CHECK-NEXT:    FunctionDecl <9:5> scale 'void'
-// CHECK-NEXT:      ParamDecl <9:16> k 'int32_t'
-// CHECK-NEXT:    FunctionDecl <11:5> self 'Vec*'
-// CHECK-NEXT:      CompoundStmt <11:17>
-// CHECK-NEXT:        ReturnStmt <11:19>
-// CHECK-NEXT:          ThisExpr <11:26> : 'Vec*'
-// CHECK-NEXT:  FunctionDecl <14:1> Vec::scale 'void'
-// CHECK-NEXT:    ParamDecl <14:17> k 'int32_t'
-// CHECK-NEXT:    CompoundStmt <14:28>
-// CHECK-NEXT:      ExprStmt <14:30>
-// CHECK-NEXT:        BinaryExpr <14:30> '*=' : 'int32_t' lvalue
-// CHECK-NEXT:          MemberExpr <14:30> ->x : 'int32_t' lvalue
-// CHECK-NEXT:            ThisExpr <14:30> : 'Vec*'
-// CHECK-NEXT:          DeclRefExpr <14:41> k : 'int32_t' lvalue
-// CHECK-NEXT:  FunctionDecl <16:1> pick 'int32_t&'
-// CHECK-NEXT:    ParamDecl <16:15> a 'int32_t&'
-// CHECK-NEXT:    CompoundStmt <16:27>
-// CHECK-NEXT:      DeclStmt <17:5>
-// CHECK-NEXT:        VarDecl <17:5> r 'auto&' init=copy
-// CHECK-NEXT:          DeclRefExpr <17:15> a : 'int32_t' lvalue
-// CHECK-NEXT:      ReturnStmt <18:5>
-// CHECK-NEXT:        DeclRefExpr <18:12> r : 'int32_t' lvalue
+// CHECK:Function Vec::dot
+// CHECK-NEXT:  Block
+// CHECK-NEXT:    Return
+// CHECK-NEXT:      Binary * : int32_t
+// CHECK-NEXT:        Read : int32_t
+// CHECK-NEXT:          Field x : const int32_t place
+// CHECK-NEXT:            Deref : const Vec place
+// CHECK-NEXT:              This : const Vec*
+// CHECK-NEXT:        Read : int32_t
+// CHECK-NEXT:          Field x : const int32_t place
+// CHECK-NEXT:            Local o : const Vec place
+// CHECK-NEXT:Function Vec::self
+// CHECK-NEXT:  Block
+// CHECK-NEXT:    Return
+// CHECK-NEXT:      This : Vec*
+// CHECK-NEXT:Function Vec::scale
+// CHECK-NEXT:  Block
+// CHECK-NEXT:    Evaluate
+// CHECK-NEXT:      Read : int32_t
+// CHECK-NEXT:        Assign *= : int32_t place
+// CHECK-NEXT:          Field x : int32_t place
+// CHECK-NEXT:            Deref : Vec place
+// CHECK-NEXT:              This : Vec*
+// CHECK-NEXT:          Read : int32_t
+// CHECK-NEXT:            Local k : int32_t place
+// CHECK-NEXT:Function pick
+// CHECK-NEXT:  Block
+// CHECK-NEXT:    Declare r : int32_t&
+// CHECK-NEXT:      Local a : int32_t place
+// CHECK-NEXT:    Return
+// CHECK-NEXT:      Local r : int32_t place

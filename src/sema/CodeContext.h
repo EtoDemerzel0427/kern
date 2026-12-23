@@ -1,9 +1,9 @@
 #ifndef KERN_SEMA_CODECONTEXT_H
 #define KERN_SEMA_CODECONTEXT_H
 
-#include "ast/BodyInfo.h"
 #include "ast/Decl.h"
 #include "ast/Dependencies.h"
+#include "sema/CodeRecord.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -148,7 +148,7 @@ struct PlaceContext {
 struct PieceContext {
   /// The record of the code: a function body, or the default member
   /// initializers of a class.
-  BodyInfo *Body = nullptr;
+  CodeRecord *Body = nullptr;
   /// The function whose body is being checked.
   FunctionDecl *CurFunction = nullptr;
   /// The function whose return type, written behind its parameters, is
@@ -161,10 +161,6 @@ struct PieceContext {
   /// The scope the piece is written in, usually that of the template
   /// parameters: those inside it are its own.
   Scope *AroundPiece = nullptr;
-  /// The errors there were before the statement being checked, and what
-  /// had been said (Sema::buildTyped).
-  unsigned ErrorsBefore = 0;
-  size_t RecordBefore = 0;
   /// How many loops enclose the current statement.
   unsigned LoopDepth = 0;
   /// How many switch statements the statement being checked is inside of.
@@ -172,7 +168,7 @@ struct PieceContext {
   /// Inside an expansion (spec §8.5): which element each pack being
   /// expanded stands for. A name of one of these packs then means that
   /// element (Sema::lookup).
-  llvm::SmallVector<std::pair<const PackDecl *, unsigned>, 4> PackIndices;
+  PackPosition PackIndices;
 
   /// "decltype(a + 1)" in the type of a member: the members of the class
   /// can be named, as in C++, though there is no object. The member whose
@@ -200,14 +196,14 @@ struct PieceContext {
   /// The member whose default value this code is.
   const FieldDecl *DefaultOf = nullptr;
 
-  /// Outside every function, where a lambda may be written
-  /// (ClosureInfo::Variable): the declaration of the constant or
-  /// constinit variable LambdaVariable, or code that only runs while
-  /// compiling, whose expressions CompileTimeBody holds: a static_assert
-  /// at namespace or class scope, the values of an enum. Each only
-  /// while Body is that one: not in a signature checked meanwhile.
+  /// Outside every function a lambda may be written in the declaration of a
+  /// constant or constinit variable, which its type is then named after
+  /// (ClosureInfo::Variable), and in code that only runs while compiling: a
+  /// static_assert at namespace or class scope, the values of an enum.
+  /// LambdaBody is the record of that code: only while Body is that one, and
+  /// not in a signature checked meanwhile.
   const VarDecl *LambdaVariable = nullptr;
-  const BodyInfo *CompileTimeBody = nullptr;
+  const CodeRecord *LambdaBody = nullptr;
   /// Above zero while checking code that only runs while compiling: the
   /// value of a constant, of a constexpr variable, of a name of an enum,
   /// a template argument, a static_assert. A function body checked
@@ -215,7 +211,7 @@ struct PieceContext {
   unsigned CompileTimeOnly = 0;
   /// The bodies whose code being checked is in the first branch of an
   /// "if consteval" (or the second of "if !consteval"), innermost last.
-  llvm::SmallVector<const BodyInfo *, 2> CompileTimeBranches;
+  llvm::SmallVector<const CodeRecord *, 2> CompileTimeBranches;
 
   /// Set while the copy an immediate invocation makes is marked used: it
   /// is not done by the program.
@@ -237,8 +233,8 @@ struct PieceContext {
     /// has no declaration (a class without constructors made without a
     /// value).
     const RecordDecl *ImplicitConstructorOf = nullptr;
-    /// The code that keeps the records of the use.
-    BodyInfo *Root = nullptr;
+    /// The code that keeps what was computed for the use.
+    hir::Body *Root = nullptr;
   };
   UseSite CurrentSite;
   /// Set while what a constructor the compiler writes uses is marked used:

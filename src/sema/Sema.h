@@ -1,29 +1,28 @@
 #ifndef KERN_SEMA_SEMA_H
 #define KERN_SEMA_SEMA_H
 
-#include "ast/Dependencies.h"
-#include "ast/BodyInfo.h"
-#include "hir/Hir.h"
-#include "sema/CodeContext.h"
-#include "sema/TemplateShape.h"
-#include "llvm/ADT/MapVector.h"
-#include <optional>
-#include <functional>
 #include "ast/Decl.h"
+#include "ast/Dependencies.h"
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
 #include "ast/Type.h"
-#include "llvm/ADT/SmallPtrSet.h"
+#include "hir/Hir.h"
+#include "sema/CodeContext.h"
+#include "sema/Operand.h"
+#include "sema/TemplateShape.h"
 #include "llvm/ADT/APSInt.h"
-#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/SaveAndRestore.h"
+#include <functional>
+#include <optional>
 #include <vector>
 
 namespace kern {
@@ -33,15 +32,8 @@ class DiagnosticEngine;
 
 /// Semantic analysis: everything the grammar cannot check.
 ///
-/// Whether the type of E comes from integer literals alone: 1, ~1, 2 * 3,
-/// 1 << n. All of it takes the type that a literal in its place would:
-/// "x & (1 << n)" is computed in the type of x.
-bool hasLiteralType(Expr *E);
 /// Whether the type of E can depend on what it is used for.
 bool dependsOnHint(const Expr *E);
-/// Whether E is made of integer literals and nothing else: 1, -1, (1),
-/// 4 * 1024. Such an expression takes its type from context.
-bool isIntegerLiteralForm(Expr *E);
 /// "area(const Rect&)" or "get() const", for listing candidates.
 std::string describeFunction(const FunctionDecl *F);
 /// Whether a cast, "T(x)" or static_cast, turns a From into a To when
@@ -51,19 +43,29 @@ bool isSimilar(QualType A, QualType B);
 bool castsAwayConst(QualType From, QualType To);
 class TypedChecker;
 
-/// Sema walks the tree the parser built and annotates it in place. It
-/// resolves each name to its declaration, computes the type of every
-/// expression, inserts ImplicitCastExpr nodes where a value is converted, and
-/// reports every violation of the language rules. If it reports no error, the
-/// tree is fully typed and code generation can translate it without making a
-/// single decision about the language.
+/// Sema reads the syntax tree and gives each piece of code that is run a typed
+/// tree (hir/Hir.h). In that every name is the declaration it means, every
+/// expression has a type, and what C++ does without being asked, conversions,
+/// copies, temporaries, is written out. Every violation of the language rules
+/// is reported on the way. If there is none, code can be made from the typed
+/// trees without a single decision about the language.
 ///
-/// The work is split the same way as the parser:
-///   Sema.cpp      declarations, statements, scopes, type resolution
-///   SemaExpr.cpp  expressions and conversions
-///   Literals.cpp  values of integer, character and string literals
+/// The syntax tree is not changed: what is found out about a declaration is
+/// kept with it, and what is only of use while a piece of code is checked in
+/// its CodeRecord.
+///
+/// The work is split like this:
+///   Sema.cpp           declarations and statements
+///   SemaRequests.cpp   what a declaration means, when something asks
+///   SemaTemplate.cpp   templates and constraints
+///   SemaExpr.cpp       names, conversions and access: the rules themselves
+///   TypedChecker.h     expressions, translated by those rules
+///   TypedUses.cpp      what running an expression takes
+///   SemaLambda.cpp     lambdas
+///   SemaImmediate.cpp  consteval functions
+///   ConstantEval.cpp   values worked out while compiling
+///   Literals.cpp       what a literal says
 class Sema : private CodeContext {
-  /// The pilot of the typed tree (sema/TypedChecker.h).
   friend class TypedChecker;
 
 public:
@@ -93,9 +95,6 @@ public:
   /// it is only good during the call.
   std::function<void(const FunctionDecl *F, const hir::Body &Code)>
       OnBodyChecked;
-  /// Leaves the record of every function body with its function
-  /// (Decl::getBodyInfo), for --dump-typed-ast.
-  bool KeepBodyInfo = false;
 
   //===--- Running code while compiling (spec §10) ------------------------===//
 
@@ -104,7 +103,7 @@ public:
     /// The value, if there is one.
     const ConstValue *Value = nullptr;
     /// Or: something the expression names has no value while compiling.
-    const Expr *NotConstant = nullptr;
+    const hir::Expr *NotConstant = nullptr;
     /// Or: running it went wrong. What, to complete "computing it ...",
     /// where, and the calls it was in.
     std::string Message;
@@ -129,7 +128,7 @@ public:
   /// the run starts on the way is of something else.
   const VarDecl *ResultVariable = nullptr;
   /// The variable whose value its initializer, the expression, gives.
-  std::pair<const VarDecl *, const Expr *> ValueOf;
+  std::pair<const VarDecl *, const hir::Expr *> ValueOf;
   /// For RunConstant: the use of default code being computed (useDefault),
   /// whose place std::source_location reports. Invalid outside one.
   llvm::SMLoc useSiteLoc() const { return CurrentSite.Loc; }
@@ -160,38 +159,25 @@ public:
   const ConstValue *getLocalConstant(const VarDecl *V, QualType &T) const;
 
 private:
-  /// Runs E for a value of type T with RunConstant. If there is none,
-  /// reports why, as the value of What, unless Quiet. Remembered for the
-  /// record E is checked into.
-  /// Of a constant, whose value a class that needs destruction has to be
-  /// able to destroy while compiling (ConstantRun::Destroying), unless
-  /// Constinit: the first value of a constinit variable. Not Cache:
-  /// E is run again, and its value not kept for it (an immediate
-  /// invocation, which may also be run for the value after a conversion).
-  /// Immediate: the value of an immediate invocation, whose caller says
-  /// itself when it is the address of an immediate function.
-  /// Without E, the object of class T made by its default constructor,
-  /// as "constexpr T x;" makes it; errors are reported at At.
-  const ConstValue *runConstant(const Expr *E, QualType T,
-                                const llvm::Twine &What, bool Quiet = false,
-                                bool Constinit = false, bool Cache = true,
-                                llvm::SMLoc At = {});
   struct RunOptions {
+    /// It is the first value of a constinit variable. That of a constant is
+    /// also destroyed while compiling (ConstantRun::Destroying).
     bool Constinit = false;
+    /// It is the value of an immediate invocation, whose caller says itself
+    /// when it is the address of an immediate function.
     bool Immediate = false;
+    /// Reports nothing.
     bool Quiet = false;
   };
-  /// Runs E, a tree of the code being checked. Written, if it is not what E
-  /// says it was, is what messages are about.
-  const ConstValue *runTree(const hir::Expr *E, QualType T,
-                            const llvm::Twine &What, RunOptions Options,
-                            const Expr *Written = nullptr);
-  void explainNotRun(const Expr *E, const llvm::Twine &What);
-  /// By the serial number of the record (BodyInfo::serial), not its
-  /// address: a record is used again for another body, and the
-  /// instances of a template share their expressions.
-  llvm::DenseMap<std::pair<uint64_t, const Expr *>, const ConstValue *>
-      ConstantRuns;
+  /// Runs E, of the code being checked, for a value of type T with
+  /// RunConstant. If there is none, reports why, as the value of What.
+  const ConstValue *runConstant(const hir::Expr *E, QualType T,
+                                const llvm::Twine &What, RunOptions Options);
+  const ConstValue *runConstant(const hir::Expr *E, QualType T,
+                                const llvm::Twine &What) {
+    return runConstant(E, T, What, RunOptions());
+  }
+  void explainNotRun(const hir::Expr *E, const llvm::Twine &What);
   /// How many of the errors so far leave every tree whole: the value of
   /// a constant cannot be worked out, but its type is known, or a
   /// static_assert fails. Code is still made and run after them, so that
@@ -210,6 +196,8 @@ private:
   /// Whether an object of type T can be laid out: no class in it, by value
   /// or behind a pointer, was left invalid by an error.
   bool isSoundType(QualType T) const;
+  /// Whether every object in E can be, so that E can be run.
+  bool isSound(hir::Expr *E) const;
   /// Marks the code during its life as the working out of a value whose
   /// absence leaves the trees whole.
   /// Why a constant is not worked out in a program with errors.
@@ -351,8 +339,8 @@ private:
   QualType resolveType(const TypeRepr *T, bool AllowAuto = false,
                        bool AllowFunction = false);
   QualType resolveDecltype(const DecltypeTypeRepr *T);
-  /// What decltype gives for E, checked already, of type Ty.
-  QualType decltypeOf(const Expr *E, QualType Ty);
+  /// What decltype gives for O.
+  QualType decltypeOf(const Operand &O);
   /// The type of variable V as a name in the code being checked: a
   /// global's own, a local's from the body, and in a lambda, that of a
   /// static local variable of an enclosing function.
@@ -364,9 +352,9 @@ private:
   /// that call. False if it is not valid, which has been reported.
   bool checkDefaultArg(const FunctionDecl *F, ParamDecl *P, llvm::SMLoc Loc);
   void workOutDefaultArg(const FunctionDecl *F, ParamDecl *P);
-  /// Runs Check as the default argument of P, recorded in Info.
-  void asDefaultArg(const FunctionDecl *F, const ParamDecl *P, BodyInfo *Info,
-                    llvm::function_ref<void()> Check);
+  /// Runs Check as the default argument of P, into Record.
+  void asDefaultArg(const FunctionDecl *F, const ParamDecl *P,
+                    CodeRecord &Record, llvm::function_ref<void()> Check);
   /// Whether D is something the default argument being checked can only
   /// name where nothing is evaluated: a parameter in front of it, or a
   /// member that each object has. Reports it.
@@ -390,18 +378,15 @@ private:
   void rejectLaterDefaults(const FunctionDecl *F);
   /// "static T x = e;" in a function, once its type is known: whether the
   /// compiler can work out its first value, which constinit requires.
-  void checkStaticLocal(VarDecl *V, QualType Object);
-  /// What reference V, constexpr or constinit, is bound to, worked out
+  void checkStaticLocal(VarDecl *V, const hir::Expr *Init);
+  /// What reference V, constexpr or constinit, is bound to by Init, worked out
   /// while compiling: the address of an object (V's value), or for one
-  /// bound to a temporary the temporary's value (Temporary), whose type
-  /// TempTy is not null then. Null after reporting why there is none.
+  /// bound to a temporary (VarInfo::StaticObject) that one's value. Null
+  /// after reporting why there is none.
   /// Lasting: V lives as long as the program, and so does a temporary
   /// bound to it.
-  const ConstValue *referenceValue(VarDecl *V, const llvm::Twine &What,
-                                   bool Lasting, QualType &TempTy);
-  /// Whether reference initializer E binds to temporary Temp itself, not
-  /// to a member of it.
-  static bool isBoundWhole(const Expr *E, const Expr *Temp);
+  const ConstValue *referenceValue(VarDecl *V, hir::Expr *Init,
+                                   const llvm::Twine &What, bool Lasting);
   /// The steps of ConstValue::Path from an object of class R to the part
   /// Fields lead to, member by member (VarInfo::BoundPath).
   llvm::ArrayRef<uint32_t>
@@ -464,16 +449,14 @@ private:
   /// class with one cannot be assigned to.
   /// "r{x}" in a constructor's list, with r a reference member: what it is
   /// bound to, or null after an error.
-  Expr *checkReferenceMemberInit(const FieldDecl *Field, const MemberInit &MI,
-                                 llvm::ArrayRef<Expr *> Args);
+  hir::Expr *checkReferenceMemberInit(const FieldDecl *Field,
+                                      const MemberInit &MI,
+                                      llvm::ArrayRef<Expr *> Args);
   /// Reports reference member Field bound by its class to a temporary.
-  bool checkBoundMember(const FieldDecl *Field, const Expr *Init);
+  bool checkBoundMember(const FieldDecl *Field, const hir::Expr *Init);
   /// "T{}" of a class without constructors would leave a reference unbound:
   /// the member, of R or of a member of it. Null if there is none.
   const FieldDecl *findUnboundReference(const RecordDecl *R) const;
-  /// "return T{x};" with a reference member of T bound to a temporary or to
-  /// an object that dies as the function returns.
-  void checkReturnedReferences(const Expr *Value);
   const FieldDecl *findConstField(const RecordDecl *R) const;
 
   /// Resolves the return and parameter types of F. On failure the return
@@ -613,7 +596,7 @@ private:
   /// What "return Value;" makes the return type of a function declared
   /// with Placeholder ("auto", "auto&", "const auto&"); null with an error
   /// if nothing.
-  QualType deduceReturnType(QualType Placeholder, Expr *Value);
+  QualType deduceReturnType(QualType Placeholder, const Operand &Value);
   hir::Declare *checkLocalVar(VarDecl *V);
   /// "auto [a, b] = e;", once the variable V that holds e or refers to it
   /// is checked: finds the member each name stands for.
@@ -628,32 +611,24 @@ private:
   hir::Stmt *checkStmt(Stmt *S);
   hir::Stmt *checkIf(IfStmt *S);
   hir::Stmt *checkRangeFor(RangeForStmt *S);
-  void checkReturn(ReturnStmt *S);
-  /// Checks a condition and returns the expression to store back.
-  Expr *checkCondition(Expr *Cond);
+  hir::Stmt *checkReturn(ReturnStmt *S);
 
   //===--- The typed tree (SemaTyped.cpp) ---------------------------------===//
 
-  /// The code checked from here on is a statement, or the value of a
-  /// member or parameter: an error is its own only if it comes later.
-  void beginStatement();
   /// The typed tree of the code being checked (hir/Hir.h). A statement gives
   /// back its part of it; null where it has an error.
-  hir::Body &typedBody();
-  /// What the full expression E, which was just checked, means
+  hir::Body &typedBody() { return Body->typed(); }
+  /// Checks the full expression E: what it means, or null after an error
   /// (TypedChecker.h).
   enum class FullExprUse : uint8_t { Discarded, Condition, Value,
                                      Object, Returned };
   hir::Expr *buildTyped(Expr *E, FullExprUse Use, QualType T = {});
-  hir::Expr *recordTyped(const Expr *E, hir::Expr *H, std::string Why);
   /// Marks what running E takes as used, and puts the values of immediate
   /// invocations in place of them (TypedUses.cpp).
   void findUses(hir::Expr *&E);
   class UseFinder;
-  /// The same for E as runConstant computes it, for a T.
-  hir::Expr *buildTypedConstant(const Expr *E, QualType T);
-  /// An object of class T made without a value while compiling.
-  hir::Expr *typedDefault(QualType T);
+  /// An object of class T made without a value, at Loc.
+  hir::Expr *typedDefault(QualType T, llvm::SMLoc Loc);
   /// The default argument or default member value D, written in the code
   /// being checked.
   hir::Expr *buildTypedDefault(const Decl *D, Expr *E, QualType T);
@@ -671,8 +646,6 @@ private:
   }
   /// The statements that do something, as one block.
   hir::Block *typedBlock(llvm::ArrayRef<hir::Stmt *> Stmts, llvm::SMLoc Loc);
-  void compareErrors(const Expr *E, llvm::ArrayRef<HeldDiag> Said,
-                     bool Accepted, llvm::StringRef Why);
 
   /// True if control can never run off the end of S.
   bool neverFallsThrough(const Stmt *S) const;
@@ -683,44 +656,6 @@ private:
   /// are the only ones with implicit conversions (spec §4.2).
   enum class ConversionSite { Initialization, Assignment, Argument, Return };
 
-  /// Computes and stores the type of E and of everything below it. Returns
-  /// that type, or null if an error was reported.
-  ///
-  /// Hint is the type the context would like, if it has a preference. Only
-  /// integer literals look at it: a literal has no type of its own and takes
-  /// the hinted one (spec §1).
-  //===--- What is known about an expression ------------------------------===//
-  //
-  // Nothing is written into the syntax tree. What checking finds out goes
-  // into the record of the code being checked (see BodyInfo).
-
-  QualType typeOf(const Expr *E) const { return Body->typeOf(E); }
-  bool isLValue(const Expr *E) const { return Body->isLValue(E); }
-  bool isXValue(const Expr *E) const { return Body->isXValue(E); }
-  bool isGLValue(const Expr *E) const { return Body->isGLValue(E); }
-  void setType(const Expr *E, QualType T, bool IsLValue = false) {
-    Body->setType(E, T, IsLValue);
-  }
-  void setXValue(const Expr *E) { Body->setXValue(E); }
-  void setTypeFrom(const Expr *E, const Expr *Other) {
-    Body->setTypeFrom(E, Other);
-  }
-  Decl *declOf(const DeclRefExpr *E) const { return Body->declOf(E); }
-  const Decl *memberOf(const MemberExpr *E) const { return Body->memberOf(E); }
-  FunctionDecl *calleeOf(const CallExpr *E) const { return Body->calleeOf(E); }
-  const FunctionDecl *operatorOf(const Expr *E) const {
-    return Body->operatorOf(E);
-  }
-  void setTarget(const Expr *E, const Decl *D) { Body->setTarget(E, D); }
-  void setValue(const Expr *E, uint64_t V) { Body->setValue(E, V); }
-  void setObjectType(const BuiltinCallExpr *E, QualType T) {
-    Body->builtin(E).ObjectTy = T;
-  }
-
-  QualType checkExpr(Expr *E, QualType Hint = {});
-  QualType checkExprOfKind(Expr *E, QualType Hint);
-
-  QualType checkIntegerLiteral(IntegerLiteral *L, QualType Hint, bool Negated);
   /// What a literal says; none if something is wrong with it, which the
   /// lexer or this reports.
   std::optional<uint64_t> valueOf(const IntegerLiteral *L);
@@ -759,7 +694,6 @@ private:
   /// The type of F for a pointer to it, which E asks for as Name. Null
   /// after an error.
   QualType pointedToType(FunctionDecl *F, const Expr *E, llvm::StringRef Name);
-  QualType checkDeclRef(DeclRefExpr *E, QualType Hint = {});
   /// "x_v<int32_t>", "std::x_v<T>": the variable of a variable template
   /// (RecordDecl::isVariableTemplate). IsOne: E names such a template;
   /// null then only after an error.
@@ -767,13 +701,6 @@ private:
   /// Whether D is a variable template, or the variable of one named
   /// inside its own initializer.
   static bool isVariableTemplate(const Decl *D);
-  /// A function named as a value, "f" or "geom::area": a pointer to it.
-  /// Among overloads, the one whose type Hint, a function pointer type,
-  /// points to (spec §3.1).
-  /// For "C::f" and "f" used as a value: Name as it is to be shown.
-  QualType checkFunctionName(Expr *E, llvm::StringRef Name,
-                             llvm::ArrayRef<FunctionDecl *> Candidates,
-                             QualType Hint);
   /// The static member functions of R by that name.
   llvm::SmallVector<FunctionDecl *, 2>
   staticMethods(const RecordDecl *R, llvm::StringRef Name,
@@ -811,40 +738,22 @@ private:
   /// Templates, if given: their instances are candidates when the
   /// arguments fit them. With TemplatesOnly ("f<0>(v)") the functions are
   /// left out.
-  void collectHiddenFriends(llvm::StringRef Name, llvm::ArrayRef<Expr *> Args,
-                            llvm::SmallVectorImpl<FunctionDecl *> &Out,
-                            llvm::SmallVectorImpl<TemplateDecl *> *Templates =
-                                nullptr,
-                            bool TemplatesOnly = false);
+  void collectHiddenFriends(
+      llvm::StringRef Name, llvm::ArrayRef<Operand> Args,
+      llvm::SmallVectorImpl<FunctionDecl *> &Out,
+      llvm::SmallVectorImpl<TemplateDecl *> *Templates = nullptr,
+      bool TemplatesOnly = false);
   /// After "use of undeclared name": a friend function of that name
   /// defined in a class of the module, which a call only finds through
   /// its arguments.
   void noteHiddenFriend(llvm::StringRef Name);
   /// The constinit variable E names, if it does: not a constant, which
   /// is said when a constant is asked for.
-  const VarDecl *constinitNamedBy(const Expr *E) const;
-  /// Whether E names a constexpr or constinit reference.
-  bool namesReference(const Expr *E) const;
+  static const VarDecl *constinitNamedBy(const hir::Expr *E);
   /// A friend function, once its signature is known.
   void declareFriend(RecordDecl *R, FunctionDecl *F);
-  QualType checkFunctionName(DeclRefExpr *E,
-                             llvm::ArrayRef<FunctionDecl *> Candidates,
-                             QualType Hint);
   /// "R(Args...)" of a function.
   QualType functionTypeOf(const FunctionDecl *F);
-  /// "fp(x)", a call through a function pointer of type Callee.
-  QualType checkIndirectCall(CallExpr *E, QualType Callee);
-  /// The arguments of a call that match the "..." of a C function.
-  bool checkVariadicArgs(llvm::ArrayRef<Expr *> Extra);
-  QualType checkUnary(UnaryExpr *E, QualType Hint);
-  QualType checkBinary(BinaryExpr *E, QualType Hint);
-  QualType checkAssignment(BinaryExpr *E);
-  QualType checkConditional(ConditionalExpr *E, QualType Hint);
-  QualType checkCall(CallExpr *E);
-  QualType checkSubscript(SubscriptExpr *E);
-  QualType checkCast(CastExpr *E);
-  QualType checkMember(MemberExpr *E, QualType Hint = {});
-  QualType checkThis(ThisExpr *E);
   /// Whether the code E is in has 'this'; if not, says why.
   bool requireThis(const Expr *E);
   /// Whether E, of type T, names an object that can be changed; D is the
@@ -862,10 +771,8 @@ private:
   //===--- Lambdas (SemaLambda.cpp) ---------------------------------------===//
 
   /// Makes the closure type of the lambda and checks its body, unless it
-  /// is generic.
+  /// is generic: once, however often E is looked at. Null after an error.
   QualType checkLambda(LambdaExpr *E);
-  /// "return [&x] { ... };" where x is a local variable: an error.
-  void checkReturnedLambda(const Expr *Value);
   /// The closure type whose operator() is being checked, or null.
   const ClosureInfo *currentClosure() const;
   /// The class of the object a member named on its own belongs to: the
@@ -899,11 +806,6 @@ private:
   /// a pack of types and for a member pack of the class ("Ts... elems;"),
   /// which is used through 'this'.
   const PackDecl *localPack(llvm::StringRef Name) const;
-  /// Checks the left side of "o.m" or "p->m". Returns the class of the
-  /// object and says whether the object is const and whether it is an
-  /// lvalue; returns null after reporting an error.
-  const RecordDecl *checkMemberObject(MemberExpr *E, QualType &Object,
-                                      bool &ObjectIsLValue);
   /// Reports an error if the code being checked may not use a member with
   /// the given access. R declares the member; Naming is the class of the
   /// object it is used on, if any, which for a protected member has to
@@ -937,18 +839,9 @@ private:
                          AccessSpecifier Access, llvm::SMLoc UseLoc,
                          const RecordDecl *Naming = nullptr,
                          const UsingMember *Via = nullptr);
-  QualType checkInitList(InitListExpr *E);
-  /// "T x = {1, 2, 3};": Hint is T, the type the list creates (spec §3.2
-  /// ③). Only a constructor that takes a std::initializer_list is called.
-  QualType checkBracedList(InitListExpr *E, QualType Hint);
   /// Whether a T can be made from a list of elements, as "T x = {...};"
   /// does it: it has a constructor for that, or is a std::array.
   bool takesList(QualType T);
-  /// Checks "{a, b}" for an object of type T inside another '{...}' whose
-  /// type is known. It lists what the object holds: the elements of a
-  /// container, or the members of an aggregate. A constructor that takes
-  /// anything else is not called without the name of its class.
-  QualType checkNestedList(InitListExpr *E, QualType T);
   /// Reports a default value of a member of R, left out here, that is
   /// needed to make itself ([dcl.init.aggr]/13). Given is as for
   /// useMemberDefaults.
@@ -959,7 +852,7 @@ private:
   llvm::DenseMap<const FieldDecl *, llvm::SmallSetVector<const FieldDecl *, 2>>
       DefaultUses;
   /// "T{.x = 1, .z = 2}": finds the members and puts the values in their
-  /// places in argsOf(E). False after an error.
+  /// places in Slots. False after an error.
   bool placeDesignated(InitListExpr *E, QualType T,
                        llvm::SmallVectorImpl<Expr *> &Slots);
   /// Whether a T, a class without constructors, can be given these values
@@ -971,98 +864,6 @@ private:
   /// If C takes a std::initializer_list and nothing else, the type of the
   /// elements; otherwise null.
   QualType listConstructorElement(const FunctionDecl *C) const;
-  /// What a call looks like to overload resolution, and how to talk about
-  /// it in diagnostics.
-  struct CallSite {
-    llvm::SMLoc Loc;
-    /// Where the default arguments are used, if not Loc
-    /// (CallExpr::getSiteLoc).
-    llvm::SMLoc DefaultsAt;
-    llvm::SMRange Range;
-    /// The function's name, quoted: "'f'".
-    std::string Name;
-    /// Messages for "nothing fits" and "more than one fits".
-    std::string NoMatch;
-    std::string Ambiguous;
-    /// For a member function: called on an object ("o.f()") or on *this
-    /// ("f()" inside another member function), and whether that object is
-    /// const.
-    bool HasObject = false;
-    bool ObjectIsConst = false;
-    /// The object is a temporary or given up ("std::move(o).f()"): only
-    /// for "f() &&" and "f() const&" to tell apart (spec §5.1).
-    bool ObjectIsRValue = false;
-    bool ImplicitThis = false;
-    /// A member function named where there is no object to call it on:
-    /// only the static ones can be called, and NoObjectWhy says why the
-    /// others cannot.
-    bool NoObject = false;
-    std::string NoObjectWhy;
-    /// The use of an operator, "a + b". The candidates are member and
-    /// non-member functions together: a member is called on the first
-    /// operand and takes the rest as arguments, a non-member takes them
-    /// all. ObjectIsConst then describes the first operand.
-    bool OperatorCall = false;
-    /// For "a++": the candidates have one int32_t parameter more than
-    /// there are operands. It only marks the postfix form.
-    unsigned MarkerParams = 0;
-    llvm::SMLoc NameLoc;
-    llvm::SMRange ObjectRange;
-    /// The object of a member call when a candidate has an explicit object
-    /// parameter: the first of the arguments then, as for an operator.
-    Expr *Object = nullptr;
-    /// Function templates of the name that are not candidates, each with
-    /// the reason. Shown when the call fails.
-    std::vector<std::pair<llvm::SMLoc, std::string>> Notes;
-  };
-  /// Picks the function a call refers to among the candidates sharing its
-  /// name (spec §6), checks the arguments and converts them to the
-  /// parameter types. Returns null after reporting an error. Arguments beyond the
-  /// parameters of a variadic function are left for the caller.
-  FunctionDecl *resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
-                                llvm::ArrayRef<Expr *> Args,
-                                const CallSite &Site);
-
-  /// The part of checkInitList for a class with constructors: picks the
-  /// constructor the values are passed to and converts them.
-  bool checkConstructorCall(InitListExpr *E, const RecordDecl *R);
-  /// How E becomes a To where nothing asks for it: an argument, an
-  /// initializer, a return value (spec §4.2, §5.2, §6). Worked out once by
-  /// findConversion, it says both how well E fits, for overload resolution,
-  /// and what convertTo does.
-  struct ImplicitConversion {
-    enum KindTy : uint8_t {
-      None,          // E does not become a To
-      Ambiguous,     // through a function, but two fit equally well
-      Value,         // a value of type To: E itself, or widened
-      Bind,          // a reference to E itself, or to a base in it
-      BindTemporary, // a reference to a temporary made from E
-      User,          // through Fn, an 'implicit' constructor or operator
-    };
-    KindTy Kind = None;
-    /// Spec §6: 0 and 1 are exact matches, 1 the one that loses a tie
-    /// ("const T&" for an object that is not const); 2 a widening or a
-    /// conversion to a base; 3 a conversion through a function. -1 for
-    /// None.
-    int Rank = -1;
-    /// For a reference bound to a converted value: 1 if it is a "T&&",
-    /// which fits better, 2 if a "const T&". 0 otherwise.
-    int Ref = 0;
-    /// How many steps up to the base, Derived* to Base* or a Base& bound
-    /// to a Derived: the nearer base fits better, as in C++.
-    int Up = 0;
-    /// For User, and for BindTemporary through a function.
-    const FunctionDecl *Fn = nullptr;
-    explicit operator bool() const { return Rank >= 0; }
-  };
-  /// Without User, only what needs no function: what the argument of an
-  /// 'implicit' constructor may need, since one such conversion happens
-  /// at a time (spec §5.2).
-  ImplicitConversion findConversion(const Expr *E, QualType To,
-                                    bool User = true) const;
-  int conversionRank(const Expr *E, QualType To) const {
-    return findConversion(E, To).Rank;
-  }
   /// Of two candidates that the arguments fit equally well: whether A wins
   /// over B. A function wins over one made from a template, and of two
   /// made from templates the one from the more specialized template (spec
@@ -1070,15 +871,6 @@ private:
   /// more (spec §8.7). One rule for calls, conversions and the default
   /// constructor.
   bool winsTie(const FunctionDecl *A, const FunctionDecl *B);
-  /// The function that converts E to the class or from the class it is
-  /// not: an 'implicit' constructor of To taking what E is, or an
-  /// 'implicit' conversion operator of E's class giving a To. With
-  /// AllowExplicit the conversion operators need not be marked: the
-  /// conversion was asked for, as in "bool(x)" or "if (x)". Null if there
-  /// is none; Ambiguous if two are equally good.
-  const FunctionDecl *findUserConversion(const Expr *E, QualType To,
-                                         bool &Ambiguous,
-                                         bool AllowExplicit = false) const;
   /// Whether F, chosen for a call or a conversion, is deleted. Reports it.
   /// Points to where F is deleted, and says why if nobody wrote that.
   void noteDeleted(const FunctionDecl *F);
@@ -1091,15 +883,6 @@ private:
   bool checkCopySource(FunctionDecl *F, const RecordDecl *R, QualType P);
   bool rejectDeleted(const FunctionDecl *F, llvm::SMLoc Loc,
                      llvm::SMRange Range);
-  /// Hands E to Fn where it is used (see UserConversion). False after an
-  /// error.
-  bool applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
-                           ConversionSite Site);
-  /// Where a bool is asked for by the language itself - a condition, the
-  /// operands of '!', '&&' and '||' - an object of a class with "operator
-  /// bool" is converted by it, marked 'implicit' or not: asking is what
-  /// the place does. True if E is a bool afterwards.
-  bool convertToBool(Expr *E);
   /// An integer literal that is passed to a class: the type its one
   /// 'implicit' constructor from an integer takes, so that "return 5;"
   /// works for a function returning optional<uint8_t>. Hint itself
@@ -1111,54 +894,18 @@ private:
     Copy,    // an lvalue: the copy constructor runs
     Move,    // std::move(x) and the like: the move constructor runs
   };
-  InitSource classifyInit(const Expr *E);
-  /// Checks that a new object of class type T can be initialized from E,
-  /// that is, that the copy or move constructor it needs exists and is
-  /// accessible.
-  bool requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site);
   void reportNotAssignable(const RecordDecl *R, llvm::SMLoc Loc,
                            llvm::SMRange Range);
-  /// The question alone, whatever the object is initialized from.
+  /// Whether a new object of class T can be made in this way: the copy or
+  /// move constructor it needs exists and is accessible.
   bool checkCopyOrMove(QualType T, InitSource Source, ConversionSite Site,
                        llvm::SMLoc Loc, llvm::SMRange Range);
   /// The one that is chosen; null if there is none or it is deleted.
   static const FunctionDecl *copyOrMoveConstructor(const RecordDecl *R,
                                                    InitSource Source);
-  QualType checkMove(MoveExpr *E, QualType Hint);
-
-  /// Finds the operator function for an operator applied to an object of
-  /// class type or a value of an enum (spec §5.6): the member functions
-  /// named "operator@" of the first operand's class and the non-member
-  /// ones of the modules the operands lead to (forEachUserTypeIn) compete
-  /// in one overload resolution. Operands that are integer literals arrive unchecked and
-  /// take the type of the parameter they are passed to. Extra adds
-  /// candidates that are not found by name.
-  const FunctionDecl *
-  resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
-                  llvm::SMLoc OpLoc, llvm::SMRange Range,
-                  unsigned MarkerParams = 0,
-                  llvm::ArrayRef<FunctionDecl *> Extra = {},
-                  llvm::StringRef Written = {});
-  QualType checkOverloadedBinary(BinaryExpr *E);
   /// Whether "L Op R" is a call to an operator function, by the types of
   /// the operands; either is null for an integer literal.
   static bool usesOperatorFunction(BinaryOp Op, QualType L, QualType R);
-  /// "a = b" and "a += b" where a is an object of class type.
-  QualType checkClassAssignment(BinaryExpr *E);
-  /// Sets the type and value category of an expression that calls F.
-  QualType setCallResult(Expr *E, const FunctionDecl *F);
-
-  /// Checks two sibling operands. An integer literal takes its type from the
-  /// operand next to it, so the non-literal side is checked first.
-  void checkOperandPair(Expr *LHS, Expr *RHS, QualType Hint);
-  /// "100 * 3" as a uint8_t: a value that does not fit is an error, as it
-  /// is for a literal. Only for literals; of anything else it wraps around.
-  bool checkLiteralArithmetic(BinaryExpr *E, QualType T);
-  /// The result type of "LHS Op RHS" for a non-assignment operator, given
-  /// that both operands are already checked. May wrap an operand in an
-  /// implicit cast (pointer comparisons).
-  QualType checkBinaryOperands(BinaryOp Op, BinaryExpr *E);
-
   /// Whether a value of type From converts to To without being asked
   /// (spec §4.2: only lossless widening, plus the pointer conversions).
   bool isImplicitlyConvertible(QualType From, QualType To) const;
@@ -1178,23 +925,6 @@ private:
   /// when they are compared or are the branches of '?:' ("composite
   /// pointer type", [expr.type]/4). Null if there is none.
   QualType compositePointerType(QualType A, QualType B) const;
-
-  /// Converts E to type To: returns E itself, E wrapped in an
-  /// ImplicitCastExpr, or null after reporting an error.
-  Expr *convertTo(Expr *E, QualType To, ConversionSite Site);
-  /// The part of convertTo for a destination of type "T&": decides whether
-  /// the reference can refer to E directly or needs a temporary.
-  /// "int32_t& r = o;": the 'implicit' conversion operator of o that
-  /// returns a reference to the object a T& refers to
-  /// ([over.match.ref]). Null if there is none, or no best one.
-  const FunctionDecl *findReferenceConversion(const Expr *E,
-                                              QualType T) const;
-  Expr *bindReference(Expr *E, QualType RefTy, ConversionSite Site);
-  Expr *implicitCast(Expr *E, QualType To);
-
-  /// Reports an error unless E is an lvalue that may be written to.
-  bool requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
-                               const char *Action);
 
   //===--- Templates (SemaTemplate.cpp) -----------------------------------===//
   //
@@ -1390,10 +1120,12 @@ private:
   /// and no arguments are written: they are worked out from the values,
   /// as for a call of a function template. Written is the type as it is
   /// written, anything; for a type that is not a bare class template
-  /// this is resolveType. Null after an error.
+  /// this is resolveType. Null after an error; whatever is wrong with Args
+  /// has been reported as well then. Site: the "Box{3}", if it is one.
   QualType resolveOrDeduceType(const TypeRepr *Written,
                                llvm::ArrayRef<Expr *> Args,
-                               bool AllowAuto = false);
+                               bool AllowAuto = false,
+                               const Expr *Site = nullptr);
   QualType deduceClassTemplate(const TemplateDecl *T,
                                llvm::ArrayRef<Expr *> Args,
                                const TypeRepr *Written);
@@ -1411,33 +1143,18 @@ private:
                      unsigned &Conflict, TemplateArg &Other,
                      PackDeduction *Whole);
   /// What a function template is called with: "f<int32_t>(a, b)", or the
-  /// operands of an operator.
-  struct TemplateCall;
-  /// "f(a, b)" or "f<T>(a, b)" where f is a function template: finds the
-  /// template arguments and returns the function to call. Returns null
-  /// after reporting an error.
-  FunctionDecl *resolveTemplateCall(const TemplateDecl *T,
-                                    const TemplateCall &Call);
+  /// operands of an operator. For a member function template Args begins with
+  /// the object only if that is one of its parameters.
   struct TemplateCall {
     /// The template arguments that are written, and the name they follow.
     llvm::ArrayRef<TypeRepr *> Written;
     llvm::SMLoc NameLoc;
     llvm::SMRange NameRange;
-    llvm::ArrayRef<Expr *> Args;
+    llvm::ArrayRef<Operand> Args;
     llvm::SMLoc Loc;
     llvm::SMRange Range;
     /// For "a++": the parameters after those that receive an argument.
     unsigned MarkerParams = 0;
-    /// The object of a member call, for a template with an explicit object
-    /// parameter; Args does not have it.
-    Expr *Object = nullptr;
-    TemplateCall() = default;
-    /// Args: the arguments with the expansions written out.
-    TemplateCall(const DeclRefExpr *Callee, const CallExpr *E,
-                 llvm::ArrayRef<Expr *> Args);
-    TemplateCall(llvm::ArrayRef<TypeRepr *> Written, llvm::SMLoc NameLoc,
-                 llvm::SMRange NameRange, const CallExpr *E,
-                 llvm::ArrayRef<Expr *> Args);
   };
   //===--- Constraints (spec §8.7) ----------------------------------------===//
 
@@ -1485,8 +1202,6 @@ private:
   /// File. What they are stored as and their values come later.
   void declareMemberEnums(RecordDecl *R, TranslationUnit *File);
   /// What the enums declared inside R are stored as.
-  /// "Color::Red", or "Shape::N" and "Shape::make", a static member.
-  QualType checkEnumerator(EnumeratorExpr *E, QualType Hint = {});
   /// "enum class E { ... };" inside a function body.
   void checkLocalEnum(EnumDeclStmt *S);
   /// "using T = ...;" inside a function body.
@@ -1600,7 +1315,6 @@ private:
                           llvm::ArrayRef<TypeRepr *> Written,
                           llvm::SMRange Range,
                           llvm::SmallVectorImpl<TemplateArg> &Args);
-  QualType checkRequiresExpr(RequiresExpr *E);
   /// "Hashable<T>": whether C holds for what E asks about.
   std::optional<bool> holdsAsWritten(DeclRefExpr *E, const ConceptDecl *C);
 
@@ -1623,36 +1337,11 @@ private:
                             bool Quiet,
                             llvm::SmallVectorImpl<TemplateArg> &Args,
                             DeductionFailure &Failure);
-  /// The functions "f(...)" chooses among, f being a name of Mod with
-  /// function templates: the functions of that name, and for each
-  /// template the function it makes for these arguments. Returns false
-  /// after reporting an error.
-  bool collectCallCandidates(const ModuleDecl *Mod, DeclRefExpr *Callee,
-                             CallExpr *E,
-                             llvm::SmallVectorImpl<FunctionDecl *> &Out,
-                             CallSite &Site,
-                             llvm::ArrayRef<TemplateDecl *> FriendTemplates = {});
-  /// The same for "o.f(...)" or "f(...)" inside a member function, f
-  /// being a member of R: its member functions of that name, and what its
-  /// member templates of that name make for these arguments.
-  /// HasTemplateArgs: "o.f<T>(...)", which only the templates can take.
-  bool collectMemberCandidates(const RecordDecl *R, llvm::StringRef Name,
-                               const TemplateCall &Call, bool HasTemplateArgs,
-                               llvm::SmallVectorImpl<FunctionDecl *> &Out,
-                               CallSite &Site,
-                               llvm::function_ref<Expr *()> Object = nullptr);
-  /// What the two above have in common, once the templates and the
-  /// functions of the name are known.
-  bool chooseCallCandidates(llvm::ArrayRef<TemplateDecl *> Templates,
-                            llvm::ArrayRef<FunctionDecl *> Functions,
-                            const TemplateCall &Call,
-                            llvm::SmallVectorImpl<FunctionDecl *> &Out,
-                            CallSite &Site);
   void declareFunctionTemplate(TemplateDecl *T);
-  /// What constructor template T makes to take E as its one argument:
-  /// null if T does not take E (the template arguments cannot be worked
+  /// What constructor template T makes to take O as its one argument:
+  /// null if T does not take O (the template arguments cannot be worked
   /// out from it, or the constraint does not hold).
-  FunctionDecl *deduceConversion(const TemplateDecl *T, const Expr *E);
+  FunctionDecl *deduceConversion(const TemplateDecl *T, const Operand &O);
   /// The member templates of a class: what they belong to (module, file),
   /// and the checks of what is written, once for a class template.
   void declareMemberTemplates(RecordDecl *R, TranslationUnit *File);
@@ -1665,17 +1354,11 @@ private:
   /// the template parameters of the class stand for its arguments, and
   /// the name of the template for the class.
   void bindOuterClass(const RecordDecl *R);
-  /// An integer literal ("1", "-1", "(1)") that was checked on its own
-  /// goes back to having no type, so that it can take the type of the
-  /// parameter it is passed to.
-  void forgetLiteralType(Expr *E);
   /// Whether E, "std::bit_cast<To>(Arg)", can copy the bytes of a From.
   bool checkBitCast(BuiltinCallExpr *E, const Expr *Arg, QualType From,
                     QualType To);
-  QualType checkBuiltinCall(BuiltinCallExpr *E);
   /// The value of "sizeof(T)" and the like, and its type.
   std::optional<std::pair<uint64_t, QualType>> answerTrait(TypeTraitExpr *E);
-  QualType checkTypeTrait(TypeTraitExpr *E);
   /// Whether the operand of the last decltype resolved names a function.
   bool DecltypeOfFunction = false;
   /// In a lambda that captures by copy, the variables it only asks the
@@ -1689,25 +1372,25 @@ private:
   // variables, with the built-in operators and conversions between these
   // types. What calls functions runs in the KIR interpreter (spec §10).
 
-  /// The value of a checked expression, converted the way the code around
-  /// it uses it. Empty if it cannot be computed; NotConstant then names
-  /// the innermost part that is to blame.
-  std::optional<llvm::APSInt> evaluate(const Expr *E);
-  std::optional<llvm::APSInt> evaluateUnconverted(const Expr *E);
-  const Expr *NotConstant = nullptr;
+  /// The value of E. Empty if it cannot be computed here; NotConstant is
+  /// then the innermost part that is to blame.
+  std::optional<llvm::APSInt> evaluate(const hir::Expr *E);
+  std::optional<llvm::APSInt> evaluateNode(const hir::Expr *E);
+  const hir::Expr *NotConstant = nullptr;
   /// Set by evaluate: a constant at namespace scope that E names has no
   /// value, either because its value is what is being worked out (it
   /// depends on itself) or because working it out failed, which was
   /// reported where it is declared.
   const VarDecl *ValueMissing = nullptr;
-  const Expr *ValueMissingAt = nullptr;
-  /// The same, reporting an error if there is no value. What names the
-  /// expression: "the condition of 'if constexpr'".
-  std::optional<llvm::APSInt> evaluateConstant(const Expr *E,
+  const hir::Expr *ValueMissingAt = nullptr;
+  /// The value of E, computed here or run; reports an error if there is
+  /// none. What names the expression: "the condition of 'if constexpr'".
+  /// Empty for null, which has been reported.
+  std::optional<llvm::APSInt> evaluateConstant(const hir::Expr *E,
                                                const llvm::Twine &What);
   /// "What has to be a constant, and this cannot be computed": Culprit
   /// has no value while compiling.
-  void reportNotConstant(const Expr *Culprit, const llvm::Twine &What);
+  void reportNotConstant(const hir::Expr *Culprit, const llvm::Twine &What);
 
   //===--- Literals (Literals.cpp) ----------------------------------------===//
 
@@ -1724,9 +1407,9 @@ private:
   void warning(llvm::SMLoc Loc, const llvm::Twine &Msg,
                llvm::ArrayRef<llvm::SMRange> Ranges = {});
   llvm::DenseSet<const char *> Warned;
-  /// E is evaluated and its value thrown away: warns if the value is
+  /// H is evaluated and its value thrown away: warns if the value is
   /// one that is marked [[nodiscard]].
-  void checkDiscarded(const Expr *E);
+  void checkDiscarded(const hir::Expr *H);
 
   ASTContext &Ctx;
   DiagnosticEngine &Diags;
@@ -1741,17 +1424,8 @@ private:
   /// quietly null if nothing.
   const Decl *findWritten(const NamedTypeRepr *N, const ModuleDecl *Mod,
                           TranslationUnit *File);
-  /// The record all function bodies are checked into, one after another,
-  /// unless they are kept.
-  BodyInfo ScratchBody;
-  /// Whether a body is being checked into it: another one checked
-  /// meanwhile needs a record of its own.
-  bool ScratchInUse = false;
   //===--- Parameter packs (spec §8.5) ------------------------------------===//
 
-  /// A record for one element of a pack expansion in the code being
-  /// checked; its variables are those of the code around it.
-  BodyInfo *elementInfo();
   class PackElementScope;
   /// The parameter pack of that name, also where an expansion around the
   /// code being checked makes the name stand for one element.
@@ -1783,7 +1457,6 @@ private:
   std::optional<unsigned> checkPackIndexValue(PackIndexExpr *E,
                                               llvm::StringRef Name,
                                               const PackDecl *Pack);
-  QualType checkPackIndex(PackIndexExpr *E);
   /// The arguments of each parameter of a template among Args, which are
   /// in the order of the parameters, the elements of a pack in its place.
   /// A pack that is not the last parameter, which only a partial
@@ -1798,31 +1471,29 @@ private:
   /// pack; 0 if it is not.
   static unsigned packSize(const TemplateDecl *T,
                            llvm::ArrayRef<TemplateArg> Args);
-  /// The arguments of a call or of T{...} with every "pattern..."
-  /// replaced by its elements. The list is kept with the results of
-  /// checking (BodyInfo::argsOf); without an expansion it is Written.
-  /// False if an expansion is wrong, which has been reported.
-  bool expandArgs(const Expr *Owner, llvm::ArrayRef<Expr *> Written);
-  template <typename ExprT> llvm::ArrayRef<Expr *> argsOf(const ExprT *E) const {
-    return Body->argsOf(E, E->getArgs());
-  }
-  QualType checkPackElement(PackElementExpr *E, QualType Expected);
+  /// The arguments of a call or of T{...} with every "pattern..." replaced
+  /// by its elements. False if an expansion is wrong, which has been
+  /// reported; Args are then the others.
+  bool expandArgs(llvm::ArrayRef<Expr *> &Args);
   /// The pack "sizeof...(xs)" asks about; null after an error.
   const PackDecl *sizedPack(const SizeofPackExpr *E);
-  QualType checkSizeofPack(SizeofPackExpr *E);
   /// What "try e" calls, where e is a Ty, InUse if it is an lvalue.
   bool findTry(TryExpr *E, QualType Ty, bool InUse, TryInfo &Info);
-  QualType checkTry(TryExpr *E);
   /// Checks a constant at namespace scope (spec §3.3) the first time
   /// something names it, or when its turn comes. False if it is
   /// ill-formed, or if its value is being worked out right now and so
   /// depends on itself; Loc is where it was asked for.
   bool checkGlobal(VarDecl *V, llvm::SMLoc Loc);
   void workOutGlobal(VarDecl *V);
-  /// The value of an expression, or of a variable written without one,
-  /// for a constant of type T. Null if it is not something the compiler
-  /// can work out.
-  const ConstValue *constantValue(const Expr *E, QualType T);
+  /// The value of E for a constant of type T. Null if it is not something the
+  /// compiler can work out.
+  const ConstValue *constantValue(const hir::Expr *E, QualType T);
+  /// The value of variable V of type T, whose initializer is Init: worked out
+  /// here or run. Null if there is none, which is reported, unless Options
+  /// say not to, as that of What.
+  const ConstValue *variableValue(const VarDecl *V, const hir::Expr *Init,
+                                  QualType T, const llvm::Twine &What,
+                                  RunOptions Options);
   /// "optional", "expected", "unexpected": the name of the class template
   /// of the module std that T was made from. Empty for every other type.
   llvm::StringRef stdTemplateName(QualType T) const;
@@ -1842,7 +1513,6 @@ private:
   QualType orderingType(llvm::SMLoc Loc, bool Partial);
   /// Whether T is one of the two.
   bool isOrderingType(QualType T) const;
-  QualType checkFold(FoldExpr *E);
 
   /// For every instantiation, how many led to it (InstantiationDepth). A
   /// template that asks for itself with ever new arguments would go on
@@ -1889,12 +1559,11 @@ private:
   /// Reports an error if an object of R would be created: R has a pure
   /// virtual function that nothing overrides.
   /// Where the member E names is looked up, R being the class of the
-  /// object: as memberScope, or from the class "o.Base::m" names. Null
-  /// after an error.
+  /// object: as memberScope, or from the class "o.Base::m" names, which
+  /// Through is then if it is not R. Null after an error.
   const RecordDecl *qualifiedMemberScope(const MemberExpr *E,
-                                         const RecordDecl *R);
-  /// "static_cast<T&>(x)": x is the object, seen as a T.
-  QualType checkReferenceCast(CastExpr *E, QualType To);
+                                         const RecordDecl *R,
+                                         const RecordDecl *&Through);
   /// A static_cast between a class and one derived from it: to one base
   /// only, and not down from a virtual base.
   bool checkClassCast(const RecordDecl *From, const RecordDecl *To,
@@ -1950,6 +1619,9 @@ private:
   /// After "undeclared name": if a class around the current one has a
   /// member of that name, says why it cannot be used here.
   void noteOuterMember(llvm::StringRef Name);
+  /// A name that lookup did not find. (Silent if it is that of a function
+  /// whose declaration is wrong.)
+  void reportUndeclared(llvm::StringRef Name, llvm::SMRange Range);
 
   //===--- Declarations, when something asks (SemaRequests.cpp) -----------===//
   //
@@ -2065,12 +1737,12 @@ private:
            (!CompileTimeBranches.empty() && CompileTimeBranches.back() == Body);
   }
 
-  //===--- Immediate functions (spec §10, SemaImmediate.cpp) ---------------===//
+  //===--- Immediate functions (spec §10, SemaImmediate.cpp) -------------===//
   //
   // A consteval function, and one that becomes immediate (C++23 P2564),
   // has no code in the program. A call of one outside an immediate
   // function context is an immediate invocation: it is computed while
-  // compiling, and the program gets the value (BodyInfo::immediateOf). A
+  // compiling, and the program gets the value (hir::Const). A
   // call that cannot be computed is an error, unless the function it is
   // in can become immediate itself; whether it does is known once its
   // body is checked, so the errors wait until then (PendingImmediate).
@@ -2096,7 +1768,7 @@ private:
                         const std::string &What);
   /// An object of class R is made without a value: if its default
   /// constructor is immediate, the object is made while compiling, once
-  /// for the code being checked (BodyInfo::defaultValueOf).
+  /// for the code being checked (hir::Body::defaultObject).
   void checkImmediateDefault(const RecordDecl *R, llvm::SMLoc Loc);
   /// An object of class R is copied or moved, or assigned (Assign), by
   /// Fn: if Fn is immediate, outside an immediate function context that
@@ -2145,7 +1817,7 @@ private:
   // std::source_location::current() gives the location of the use. Code
   // that has them (isComputedPerUse) is checked again for each use into
   // a record of its own, which the code using it keeps
-  // (BodyInfo::usedDefaultOf).
+  // (hir::Body::usedDefault).
 
   class DeferScope {
   public:
@@ -2190,8 +1862,8 @@ private:
   /// Makes an object of class R without a value, while compiling.
   ConstantRun runDefault(const RecordDecl *R);
   /// Runs Check as the default code D, of a parameter of F or of a member,
-  /// where it is written, recorded in Info.
-  void inDefaultCode(const Decl *D, const FunctionDecl *F, BodyInfo *Info,
+  /// where it is written, into Record.
+  void inDefaultCode(const Decl *D, const FunctionDecl *F, CodeRecord &Record,
                      llvm::function_ref<void()> Check);
   /// The default member initializers of R that an object made at Loc
   /// uses: those of the members that Given (if not empty) leaves out.
@@ -2232,9 +1904,9 @@ private:
   /// statement of a case that is not the last.
   llvm::SmallPtrSet<const Stmt *, 4> Fallthroughs;
   hir::Stmt *checkSwitch(SwitchStmt *S);
-  /// Converts E, an object of a class, to the one integer, char or enum
-  /// type it converts to; an error if there is none or more than one.
-  bool convertToSwitchable(Expr *E);
+  /// The one integer, char or enum type that O, an object of a class,
+  /// converts to; null after an error if there is none or more than one.
+  QualType switchableType(const Operand &O);
   /// Whether control never gets past S to the statement after it in a
   /// case of a switch: it returns, or leaves with break or continue.
   bool leavesCase(const Stmt *S) const;

@@ -27,6 +27,8 @@ namespace {
 struct Owner {
   enum Kind { Elsewhere, Temporary, Variable } K = Elsewhere;
   const Decl *D = nullptr;
+  /// The temporary.
+  const hir::Expr *Made = nullptr;
 };
 
 } // namespace
@@ -37,7 +39,7 @@ static Owner findOwner(const hir::Expr *Place,
                        llvm::function_ref<bool(const Decl *)> IsInFrame) {
   while (true) {
     if (!Place->isPlace() || isa<hir::Temp>(Place))
-      return {Owner::Temporary, nullptr};
+      return {Owner::Temporary, nullptr, Place};
     if (const auto *F = dyn_cast<hir::Field>(Place)) {
       if (F->F->getType() && F->F->getType()->isReference())
         return {}; // bound to something else
@@ -85,8 +87,8 @@ void TypedChecker::checkReturned(hir::Expr *H, Expr *Written, QualType T) {
 
 /// "return [&] { ... };": whatever calls the lambda reads a dead object (spec
 /// §6), also where it is kept in a std::function.
-void TypedChecker::checkReturnedLambda(const LambdaExpr *E) {
-  const RecordDecl *Closure = closureOf(E)->getRecordDecl();
+void TypedChecker::checkReturnedLambda(LambdaExpr *E) {
+  const RecordDecl *Closure = S.checkLambda(E)->getRecordDecl();
   for (const ClosureCapture &C : Closure->getClosure()->Captures) {
     // A reference refers to something else, which may live on.
     if (C.TheKind != ClosureCapture::Ref || !C.Source ||
@@ -110,7 +112,8 @@ void TypedChecker::checkReturnedMembers(const hir::Expr *H, InitListExpr *E) {
       Object->Ty->getRecordDecl()->isUnion())
     return;
   llvm::SmallVector<Expr *, 8> Slots;
-  llvm::ArrayRef<Expr *> Args = S.Body->argsOf(E, E->getArgs());
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  S.expandArgs(Args);
   if (E->isDesignated()) {
     S.placeDesignated(E, Object->Ty, Slots);
     Args = Slots;
@@ -131,13 +134,14 @@ void TypedChecker::checkReturnedMembers(const hir::Expr *H, InitListExpr *E) {
     });
     if (O.K == Owner::Elsewhere)
       continue;
-    S.error(Args[I]->getLoc(),
+    const Expr *At = O.Made && O.Made->written() ? O.Made->written() : Args[I];
+    S.error(At->getLoc(),
             "reference member '" + F->getName() +
                 "' of the object returned is bound to " +
                 (O.K == Owner::Temporary ? "a temporary value"
                                          : "'" + O.D->getName().str() + "'") +
                 ", which is destroyed when the function returns",
-            Args[I]->getRange());
+            At->getRange());
   }
 }
 

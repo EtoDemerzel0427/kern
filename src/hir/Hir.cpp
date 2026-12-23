@@ -1,9 +1,8 @@
 #include "hir/Hir.h"
+#include "llvm/Support/Casting.h"
 
 using namespace kern;
 using llvm::cast;
-
-hir::PilotStats hir::Stats;
 
 static const char *nameOf(hir::Kind K) {
   switch (K) {
@@ -109,6 +108,54 @@ void hir::forEachPart(Expr *E, llvm::function_ref<void(Expr *&)> Visit) {
   case Kind::Try:
     return Visit(cast<Try>(E)->Object);
   }
+}
+
+const kern::Expr *hir::Expr::written() const {
+  const Expr *E = this;
+  while (!E->Written) {
+    if (const auto *C = llvm::dyn_cast<Convert>(E))
+      E = C->From;
+    else if (const auto *R = llvm::dyn_cast<Read>(E))
+      E = R->Place;
+    else if (const auto *T = llvm::dyn_cast<Temp>(E))
+      E = T->Init;
+    else
+      break;
+  }
+  return E->Written;
+}
+
+const hir::Expr *hir::wholeObject(const Expr *E) {
+  for (;;) {
+    if (const auto *B = llvm::dyn_cast<Base>(E))
+      E = B->Object;
+    else if (const auto *F = llvm::dyn_cast<Field>(E);
+             F && !F->F->getType()->isReference())
+      E = F->Object;
+    else
+      return E;
+  }
+}
+
+void hir::forEachKept(const Expr *E,
+                      llvm::function_ref<void(const Temp *)> Found) {
+  if (E->isPlace()) {
+    E = wholeObject(E);
+    if (const auto *T = llvm::dyn_cast<Temp>(E)) {
+      Found(T);
+      forEachKept(T->Init, Found); // "S{T{f()}}"
+    } else if (const auto *C = llvm::dyn_cast<Cond>(E)) {
+      forEachKept(C->Then, Found);
+      forEachKept(C->Else, Found);
+    }
+    return;
+  }
+  const auto *A = llvm::dyn_cast<Aggregate>(E);
+  if (!A || A->Ty->getRecordDecl()->isUnion())
+    return;
+  for (const Expr *Member : A->Members)
+    if (Member)
+      forEachKept(Member, Found);
 }
 
 void hir::dump(const Expr *E, llvm::raw_ostream &OS, unsigned Indent) {
@@ -218,7 +265,8 @@ void hir::dump(const Expr *E, llvm::raw_ostream &OS, unsigned Indent) {
     return List(cast<hir::List>(E)->Elements);
   case Kind::Assign: {
     const auto *A = cast<Assign>(E);
-    OS << (A->Op ? getSpelling(*A->Op) : "");
+    if (A->Op)
+      OS << ' ' << getSpelling(*A->Op) << '=';
     End();
     return Children({A->To, A->Value});
   }
@@ -237,7 +285,8 @@ void hir::dump(const Expr *E, llvm::raw_ostream &OS, unsigned Indent) {
         {cast<Cond>(E)->If, cast<Cond>(E)->Then, cast<Cond>(E)->Else});
   case Kind::Call: {
     const auto *C = cast<Call>(E);
-    OS << ' ' << C->F->getName() << (C->Virtual ? " virtual" : "");
+    OS << ' ' << C->F->getName()
+       << (C->Virtual && C->F->isVirtual() ? " virtual" : "");
     End();
     Children({C->Object});
     return List(C->Args);
@@ -326,23 +375,16 @@ void hir::dump(const Stmt *S, llvm::raw_ostream &OS, unsigned Indent) {
   }
 }
 
-void hir::report(llvm::raw_ostream &OS, const llvm::SourceMgr &SM) {
-  OS << "TOTAL " << Stats.Roots << ' ' << Stats.Covered << '\n';
-  auto Where = [&](llvm::SMLoc L) {
-    if (!L.isValid())
-      return std::string("?");
-    unsigned Buffer = SM.FindBufferContainingLoc(L);
-    auto [Line, Column] = SM.getLineAndColumn(L, Buffer);
-    return SM.getMemoryBuffer(Buffer)->getBufferIdentifier().str() + ":" +
-           std::to_string(Line) + ":" + std::to_string(Column);
-  };
-  for (const auto &[L, Why] : Stats.Failures)
-    OS << "FAIL " << Why << " @ " << Where(L) << '\n';
-  for (const auto &W : Stats.Wrong) {
-    OS << "WRONG " << W.What << " @ " << Where(W.Loc) << '\n';
-    for (const auto &[L, Msg] : W.Old)
-      OS << "  old " << Where(L) << ' ' << Msg << '\n';
-    for (const auto &[L, Msg] : W.New)
-      OS << "  new " << Where(L) << ' ' << Msg << '\n';
+void hir::dump(const Body &B, llvm::raw_ostream &OS, unsigned Indent) {
+  for (const Body::MemberInit &I : B.Inits) {
+    OS.indent(Indent * 2) << "Init "
+                          << (!I.F            ? "the whole object"
+                              : I.F->isBase() ? "a base"
+                                              : I.F->getName())
+                          << '\n';
+    if (I.Init)
+      dump(I.Init, OS, Indent + 1);
   }
+  if (B.Code)
+    dump(static_cast<const Stmt *>(B.Code), OS, Indent);
 }

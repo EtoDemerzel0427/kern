@@ -1831,7 +1831,6 @@ Expr *Parser::parseLambda() {
       PackNames.push_back(C.Name);
   }
   unsigned Index = NumLambdas++;
-  uint32_t FirstExpr = Ctx.getNextExprId();
   llvm::SaveAndRestore<unsigned> Locals(NumLocals, 0);
   size_t FirstInvented = InventedParams.size();
   size_t OuterPacks = PackUses.size();
@@ -2009,7 +2008,6 @@ Expr *Parser::parseLambda() {
   if (Consteval)
     Call->setConsteval();
   Call->setRequiresClause(Trailing);
-  Call->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   Call->setNumLocals(NumLocals);
   Decl *CallDecl = Call;
   if (Explicit && !checkPacksDeducible(Start, Params, Call, /*Lambda=*/true))

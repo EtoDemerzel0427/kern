@@ -1,7 +1,5 @@
 #include "ast/ASTDumper.h"
 
-#include "ast/BodyInfo.h"
-
 #include "ast/Decl.h"
 #include "ast/Expr.h"
 #include "ast/Stmt.h"
@@ -28,52 +26,9 @@ public:
     for (const Decl *D : TU.getDecls())
       dump(D);
   }
-  void dump(const Decl *D) {
-    // The expressions of a function or class are described by its record.
-    const BodyInfo *Outer = Info;
-    if (D->getBodyInfo())
-      Info = D->getBodyInfo();
-    dumpDecl(D);
-    Info = Outer;
-  }
-  void dumpDecl(const Decl *D);
+  void dump(const Decl *D);
   void dump(const Stmt *S);
-  void dump(const Expr *E) {
-    // A conversion nobody wrote is shown as a node around the expression.
-    if (const UserConversion *C = Info ? Info->userConversionOf(E) : nullptr) {
-      header("UserConversionExpr", E->getLoc()) << " : '";
-      printType(C->Converted ? C->Converted : C->Ty, OS);
-      OS << "' " << (C->Fn->isConstructor() ? "constructor" : "operator")
-         << '\n';
-      Indent I(*this);
-      BodyInfo::BeforeConversion Raw(*Info, E);
-      dump(E);
-      return;
-    }
-    if (Info && Info->get(E).Converted) {
-      header("ImplicitCastExpr", E->getLoc()) << " : '";
-      printType(Info->get(E).Converted, OS);
-      OS << "'\n";
-      Indent I(*this);
-      dumpMoved(E);
-      return;
-    }
-    dumpMoved(E);
-  }
-  /// "return local;" moves out of the variable; shown as the std::move
-  /// nobody wrote.
-  void dumpMoved(const Expr *E) {
-    if (Info && Info->get(E).Moved) {
-      header("MoveExpr", E->getLoc()) << " : '";
-      printType(Info->get(E).Ty, OS);
-      OS << "' xvalue implicit\n";
-      Indent I(*this);
-      dumpExpr(E);
-      return;
-    }
-    dumpExpr(E);
-  }
-  void dumpExpr(const Expr *E);
+  void dump(const Expr *E);
 
 private:
   /// Starts a line: indentation, the node's name and its location.
@@ -101,22 +56,6 @@ private:
     return OS << '\'';
   }
 
-  /// After semantic analysis every expression has a type; print it, and mark
-  /// lvalues. Straight out of the parser there is nothing to print.
-  llvm::raw_ostream &exprType(const Expr *E) {
-    if (Info && Info->get(E).Ty) {
-      const ExprInfo &I = Info->get(E);
-      OS << " : '";
-      printType(I.Ty, OS);
-      OS << '\'';
-      if (I.LValue)
-        OS << " lvalue";
-      else if (I.XValue)
-        OS << " xvalue";
-    }
-    return OS;
-  }
-
   struct Indent {
     explicit Indent(Dumper &D) : D(D) { ++D.Depth; }
     ~Indent() { --D.Depth; }
@@ -126,12 +65,9 @@ private:
   const llvm::SourceMgr &SM;
   llvm::raw_ostream &OS;
   unsigned Depth = 0;
-  /// What semantic analysis recorded for the code being printed, if it
-  /// has run.
-  const BodyInfo *Info = nullptr;
 };
 
-void Dumper::dumpDecl(const Decl *D) {
+void Dumper::dump(const Decl *D) {
   switch (D->getKind()) {
   case Decl::K_Function: {
     const auto *F = cast<FunctionDecl>(D);
@@ -169,25 +105,12 @@ void Dumper::dumpDecl(const Decl *D) {
       dump(P);
     if (F->getRequiresClause())
       dump(F->getRequiresClause());
-    llvm::ArrayRef<MemberInitInfo> Checked;
-    if (Info)
-      Checked = Info->getMemberInits();
     for (const MemberInit &MI : F->getMemberInits()) {
       header("MemberInit", MI.NameLoc)
           << ' ' << MI.Name << (MI.IsExpansion ? " ..." : "") << '\n';
       Indent Inner(*this);
-      // After semantic analysis the values are folded into one
-      // expression, or into one for each element of a member pack.
-      size_t I = &MI - F->getMemberInits().begin();
-      bool Any = false;
-      for (const MemberInitInfo &C : Checked)
-        if (C.Written == I && C.Init) {
-          dump(C.Init);
-          Any = true;
-        }
-      if (!Any)
-        for (const Expr *Arg : MI.Args)
-          dump(Arg);
+      for (const Expr *Arg : MI.Args)
+        dump(Arg);
     }
     if (F->getBody())
       dump(F->getBody());
@@ -364,9 +287,7 @@ void Dumper::dumpDecl(const Decl *D) {
       return;
     }
     type(V->getTypeRepr());
-    // Once checked, "T x{a, b};" for a class is "T x = T{a, b};".
-    const Expr *Folded = Info ? Info->var(V).Init : nullptr;
-    switch (Folded ? VarDecl::InitStyle::Copy : V->getInitStyle()) {
+    switch (V->getInitStyle()) {
     case VarDecl::InitStyle::None:
       OS << " init=none";
       break;
@@ -387,10 +308,6 @@ void Dumper::dumpDecl(const Decl *D) {
     Indent I(*this);
     for (const VarDecl *Name : V->getBindings())
       dump(Name);
-    if (Folded) {
-      dump(Folded);
-      return;
-    }
     for (const Expr *Arg : V->getInitArgs())
       dump(Arg);
     return;
@@ -539,36 +456,36 @@ void Dumper::dump(const Stmt *S) {
   }
 }
 
-void Dumper::dumpExpr(const Expr *E) {
+void Dumper::dump(const Expr *E) {
   switch (E->getKind()) {
   case Expr::K_IntegerLiteral:
     header("IntegerLiteral", E->getLoc())
         << ' ' << cast<IntegerLiteral>(E)->getText();
-    exprType(E) << '\n';
+    OS << '\n';
     return;
   case Expr::K_FloatLiteral:
     header("FloatLiteral", E->getLoc())
         << ' ' << cast<FloatLiteral>(E)->getText();
-    exprType(E) << '\n';
+    OS << '\n';
     return;
   case Expr::K_BoolLiteral:
     header("BoolLiteral", E->getLoc())
         << ' ' << (cast<BoolLiteral>(E)->getValue() ? "true" : "false");
-    exprType(E) << '\n';
+    OS << '\n';
     return;
   case Expr::K_CharLiteral:
     header("CharLiteral", E->getLoc())
         << ' ' << cast<CharLiteral>(E)->getText();
-    exprType(E) << '\n';
+    OS << '\n';
     return;
   case Expr::K_StringLiteral:
     header("StringLiteral", E->getLoc())
         << ' ' << cast<StringLiteral>(E)->getText();
-    exprType(E) << '\n';
+    OS << '\n';
     return;
   case Expr::K_NullptrLiteral:
     header("NullptrLiteral", E->getLoc());
-    exprType(E) << '\n';
+    OS << '\n';
     return;
   case Expr::K_DeclRef:
     header("DeclRefExpr", E->getLoc()) << ' ';
@@ -585,11 +502,11 @@ void Dumper::dumpExpr(const Expr *E) {
       }
       OS << '>';
     }
-    exprType(E) << '\n';
+    OS << '\n';
     return;
   case Expr::K_Paren: {
     header("ParenExpr", E->getLoc());
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     dump(cast<ParenExpr>(E)->getInner());
     return;
@@ -623,7 +540,7 @@ void Dumper::dumpExpr(const Expr *E) {
     OS << ']';
     if (L->isMutable())
       OS << " mutable";
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     for (const LambdaCapture &C : L->getCaptures())
       if (C.Init)
@@ -633,7 +550,7 @@ void Dumper::dumpExpr(const Expr *E) {
   }
   case Expr::K_Try: {
     header("TryExpr", E->getLoc());
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     dump(cast<TryExpr>(E)->getOperand());
     return;
@@ -643,9 +560,7 @@ void Dumper::dumpExpr(const Expr *E) {
     header("UnaryExpr", E->getLoc())
         << (isPostfix(U->getOp()) ? " postfix '" : " prefix '")
         << getSpelling(U->getOp()) << "'";
-    if (Info && Info->operatorOf(U))
-      OS << " overloaded";
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     dump(U->getOperand());
     return;
@@ -653,9 +568,7 @@ void Dumper::dumpExpr(const Expr *E) {
   case Expr::K_Binary: {
     const auto *B = cast<BinaryExpr>(E);
     header("BinaryExpr", E->getLoc()) << " '" << getSpelling(B->getOp()) << "'";
-    if (Info && Info->operatorOf(B))
-      OS << " overloaded";
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     dump(B->getLHS());
     dump(B->getRHS());
@@ -664,7 +577,7 @@ void Dumper::dumpExpr(const Expr *E) {
   case Expr::K_Conditional: {
     const auto *C = cast<ConditionalExpr>(E);
     header("ConditionalExpr", E->getLoc());
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     dump(C->getCond());
     dump(C->getThen());
@@ -675,23 +588,20 @@ void Dumper::dumpExpr(const Expr *E) {
     // Children: the callee, then the arguments.
     const auto *C = cast<CallExpr>(E);
     header("CallExpr", E->getLoc());
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     dump(C->getCallee());
-    for (const Expr *Arg : Info ? Info->argsOf(C, C->getArgs()) : C->getArgs())
+    for (const Expr *Arg : C->getArgs())
       dump(Arg);
     return;
   }
   case Expr::K_Subscript: {
     const auto *Sub = cast<SubscriptExpr>(E);
     header("SubscriptExpr", E->getLoc());
-    if (Info && Info->operatorOf(Sub))
-      OS << " overloaded";
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     dump(Sub->getBase());
-    for (const Expr *Arg :
-         Info ? Info->argsOf(Sub, Sub->getArgs()) : Sub->getArgs())
+    for (const Expr *Arg : Sub->getArgs())
       dump(Arg);
     return;
   }
@@ -699,7 +609,7 @@ void Dumper::dumpExpr(const Expr *E) {
     const auto *C = cast<CastExpr>(E);
     header("CastExpr", E->getLoc()) << ' ' << getCastKindName(C->getCastKind());
     type(C->getTypeRepr());
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     dump(C->getOperand());
     return;
@@ -708,7 +618,7 @@ void Dumper::dumpExpr(const Expr *E) {
     const auto *M = cast<MemberExpr>(E);
     header("MemberExpr", E->getLoc())
         << ' ' << (M->isArrow() ? "->" : ".") << M->getName();
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     dump(M->getBase());
     return;
@@ -718,26 +628,15 @@ void Dumper::dumpExpr(const Expr *E) {
     header("InitListExpr", E->getLoc());
     if (L->getTypeRepr())
       type(L->getTypeRepr());
-    exprType(E);
-    if (Info && Info->constructorOf(L))
-      OS << " constructor";
-    if (Info && Info->isCopy(L))
-      OS << " copy";
     OS << '\n';
     Indent I(*this);
-    for (const Expr *Arg : Info && !L->isDesignated()
-                               ? Info->argsOf(L, L->getArgs())
-                               : L->getArgs())
+    for (const Expr *Arg : L->getArgs())
       dump(Arg);
     return;
   }
-  case Expr::K_ObjectArg:
-    header("ObjectArgExpr", E->getLoc());
-    exprType(E) << '\n';
-    return;
   case Expr::K_This:
     header("ThisExpr", E->getLoc());
-    exprType(E) << '\n';
+    OS << '\n';
     return;
   case Expr::K_Move: {
     const auto *M = cast<MoveExpr>(E);
@@ -747,7 +646,7 @@ void Dumper::dumpExpr(const Expr *E) {
       printTypeRepr(T, OS);
       OS << '>';
     }
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     dump(M->getOperand());
     return;
@@ -755,9 +654,7 @@ void Dumper::dumpExpr(const Expr *E) {
   case Expr::K_Requires: {
     const auto *R = cast<RequiresExpr>(E);
     header("RequiresExpr", E->getLoc());
-    if (Info && Info->get(E).Ty)
-      OS << " = " << (Info->isSatisfied(E) ? "true" : "false");
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     for (const ParamDecl *P : R->getParams())
       dump(P);
@@ -791,19 +688,15 @@ void Dumper::dumpExpr(const Expr *E) {
   case Expr::K_PackElement: {
     const auto *P = cast<PackElementExpr>(E);
     header("PackElementExpr", E->getLoc()) << ' ' << P->getIndex();
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
-    // The pattern as it is for this element.
-    const BodyInfo *Outer = Info;
-    Info = P->getInfo();
     dump(P->getPattern());
-    Info = Outer;
     return;
   }
   case Expr::K_PackIndex: {
     const auto *X = cast<PackIndexExpr>(E);
     header("PackIndexExpr", E->getLoc());
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
     dump(X->getPack());
     dump(X->getIndex());
@@ -812,21 +705,15 @@ void Dumper::dumpExpr(const Expr *E) {
   case Expr::K_SizeofPack:
     header("SizeofPackExpr", E->getLoc())
         << ' ' << cast<SizeofPackExpr>(E)->getName();
-    exprType(E) << '\n';
+    OS << '\n';
     return;
   case Expr::K_Fold: {
     const auto *F = cast<FoldExpr>(E);
     header("FoldExpr", E->getLoc())
         << " '" << (F->getOp() ? getSpelling(*F->getOp()) : ",") << "' "
         << (F->isPackOnLeft() ? "pack-left" : "pack-right");
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
-    // Checked: what it was written out as.
-    if (Info && Info->hasExpansion(E)) {
-      for (const Expr *Element : Info->expansionOf(E))
-        dump(Element);
-      return;
-    }
     dump(F->getPattern());
     if (F->getInit())
       dump(F->getInit());
@@ -837,7 +724,7 @@ void Dumper::dumpExpr(const Expr *E) {
     header("EnumeratorExpr", E->getLoc()) << ' ';
     printTypeRepr(N->getTypeRepr(), OS);
     OS << "::" << N->getName();
-    exprType(E) << '\n';
+    OS << '\n';
     return;
   }
   case Expr::K_TypeTrait: {
@@ -845,26 +732,17 @@ void Dumper::dumpExpr(const Expr *E) {
     header("TypeTraitExpr", E->getLoc()) << ' ' << getSpelling(T->getTrait());
     for (const TypeRepr *Type : T->getTypes())
       type(Type);
-    if (Info && Info->get(E).Ty)
-      OS << " = " << Info->valueOf(T);
-    exprType(E) << '\n';
+    OS << '\n';
     return;
   }
   case Expr::K_BuiltinCall: {
     const auto *B = cast<BuiltinCallExpr>(E);
     header("BuiltinCallExpr", E->getLoc())
         << ' ' << getBuiltinName(B->getFn());
-    exprType(E) << '\n';
+    OS << '\n';
     Indent I(*this);
-    // Once checked, the values a new object is created from are the
-    // arguments of the initializer.
-    if (const Expr *Init = Info ? Info->builtinOf(B).Init : nullptr) {
-      dump(B->getArgs()[0]);
-      dump(Init);
-    } else {
-      for (const Expr *Arg : B->getArgs())
-        dump(Arg);
-    }
+    for (const Expr *Arg : B->getArgs())
+      dump(Arg);
     return;
   }
   }

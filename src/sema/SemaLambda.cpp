@@ -13,7 +13,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "sema/Sema.h"
+#include "sema/TypedChecker.h"
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
@@ -269,15 +269,12 @@ bool Sema::captureSourceOf(Decl *D, const Decl *&Source, QualType &Type) {
 }
 
 QualType Sema::checkLambda(LambdaExpr *E) {
-  if (QualType Done = typeOf(E))
+  if (QualType Done = Body ? Body->madeFor(E, PackIndices) : QualType())
     return Done;
   // Outside every function: in the declaration of a constant or a
   // constinit variable, which names its closure type, or in code that
   // only runs while compiling: a static_assert, an enum's values (spec §6.1).
-  bool OutsideFunctions =
-      !CurFunction && Body &&
-      ((LambdaVariable && Body == LambdaVariable->getBodyInfo()) ||
-       Body == CompileTimeBody);
+  bool OutsideFunctions = !CurFunction && Body && Body == LambdaBody;
   if (!OutsideFunctions &&
       (!CurFunction || !Body || SignatureOf == CurFunction)) {
     error(E->getLoc(),
@@ -392,11 +389,13 @@ QualType Sema::checkLambda(LambdaExpr *E) {
 
   // "x = e" and "&x = e": a member made from e, as "auto x = e;" and
   // "auto& x = e;" would make a variable.
-  auto InitCapture = [&](llvm::StringRef Name, llvm::SMRange Range,
-                         Expr *Init, bool ByRef) -> bool {
-    QualType T = checkExpr(Init);
-    if (!T)
+  auto InitCapture = [&](llvm::StringRef Name, llvm::SMRange Range, Expr *Init,
+                         bool ByRef) -> bool {
+    TypedChecker C(*this, typedBody());
+    Operand Value = C.settle(C.check(Init));
+    if (!Value)
       return false;
+    QualType T = Value.type();
     Wanted W{ByRef ? ClosureCapture::Ref : ClosureCapture::Copy, Name,
              Range};
     W.Init = Init;
@@ -408,7 +407,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       return false;
     }
     if (ByRef) {
-      if (!isLValue(Init)) {
+      if (!Value.isLValue()) {
         error(Init->getLoc(),
               "'&" + Name + " = ...' refers to an object, and this is a "
               "temporary value; capture it by copy: '" + Name + " = ...'",
@@ -418,9 +417,8 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       W.FieldType = Ctx.getPointerType(T);
     } else {
       W.FieldType = T.withoutConst();
-      if (!convertTo(Init, W.FieldType, ConversionSite::Initialization))
-        return false;
-      if (!checkDestroy(W.FieldType, Init->getLoc(), Init->getRange()))
+      if (!C.initialize(Value, W.FieldType) ||
+          !checkDestroy(W.FieldType, Init->getLoc(), Init->getRange()))
         return false;
     }
     Wants.push_back(W);
@@ -521,8 +519,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
           Ctx.copyArray<const PackDecl *>(Packs);
       PackCaptures.push_back(C.Name);
       for (unsigned K = 0; K != Size; ++K) {
-        auto *Element =
-            Ctx.create<PackElementExpr>(C.Init, Kept, K, elementInfo());
+        auto *Element = Ctx.create<PackElementExpr>(C.Init, Kept, K);
         if (!InitCapture(C.Name, C.Range, Element, ByRef)) {
           Valid = false;
           break;
@@ -636,11 +633,12 @@ QualType Sema::checkLambda(LambdaExpr *E) {
                V && !V->isGlobal() && V->isConstexpr() && varType(V)) {
       QualType T = varType(V);
       if (T->isInteger() || T->isBool() || T->isChar() || T->isEnum()) {
-        if (std::optional<llvm::APSInt> Value =
-                evaluate(V->getInitArgs()[0])) {
+        const VarInfo &Var = Body->var(V);
+        if (const ConstValue *Value =
+                V->isStaticLocal() ? Var.StaticInit : Var.Constant) {
           Constants.push_back(Ctx.create<ConstantDecl>(
               V->getName(), V->getNameLoc(), T.withoutConst(),
-              Value->getZExtValue()));
+              Value->TheKind == ConstValue::Int ? Value->Int64 : 0));
           Constant = true;
         }
       }
@@ -947,7 +945,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     R->setCopyAssignment(nullptr);
     R->setMoveAssignment(nullptr);
   }
-  setType(E, R->getType());
+  Body->setMadeFor(E, PackIndices, R->getType());
 
   if (ToPointer)
     ToPointer->setParent(R);
@@ -1016,32 +1014,6 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   return R->getType();
 }
 
-void Sema::checkReturnedLambda(const Expr *Value) {
-  while (const auto *P = dyn_cast<ParenExpr>(Value))
-    Value = P->getInner();
-  const auto *L = dyn_cast<LambdaExpr>(Value);
-  // The closure itself, also when it is converted: kept in a
-  // std::function it refers to the same variables.
-  QualType Closure = L ? Body->ownTypeOf(L) : QualType();
-  if (!Closure || !Closure->isRecord() ||
-      !Closure->getRecordDecl()->isClosure())
-    return;
-  // "return [&] { ... };" refers to variables that die as the function
-  // returns: whatever calls the lambda reads a dead object (spec §6).
-  // A reference variable refers to something else, which may live on.
-  for (const ClosureCapture &C :
-       Closure->getRecordDecl()->getClosure()->Captures) {
-    if (C.TheKind != ClosureCapture::Ref || !C.Source || !isInFrame(C.Source))
-      continue;
-    error(C.Field->getNameLoc(),
-          "the lambda refers to '" + C.Field->getName() +
-              "', which is destroyed when the function returns, and is "
-              "returned; capture it by copy",
-          C.Field->getRange());
-    return;
-  }
-}
-
 bool Sema::isInFrame(const Decl *D) const {
   QualType T;
   if (const auto *V = llvm::dyn_cast_or_null<VarDecl>(D)) {
@@ -1056,56 +1028,4 @@ bool Sema::isInFrame(const Decl *D) const {
     T = P->getType();
   }
   return T && !T->isReference();
-}
-
-void Sema::checkReturnedReferences(const Expr *Value) {
-  while (const auto *P = dyn_cast<ParenExpr>(Value))
-    Value = P->getInner();
-  // Only a list that binds the members itself: what a constructor does
-  // with its arguments cannot be seen from here.
-  const auto *List = dyn_cast<InitListExpr>(Value);
-  QualType T = List ? Body->ownTypeOf(List) : QualType();
-  if (!T || !T->isRecord() || Body->isCopy(List) ||
-      Body->constructorOf(List))
-    return;
-  const RecordDecl *R = T->getRecordDecl();
-  if (R->isUnion() || R->hasConstructors())
-    return;
-  llvm::ArrayRef<Expr *> Args = argsOf(List);
-  for (const FieldDecl *F : R->getFields()) {
-    if (F->isArray() || F->getIndex() >= Args.size() || !F->getType() ||
-        !Args[F->getIndex()])
-      continue;
-    const Expr *Arg = Args[F->getIndex()];
-    if (!F->getType()->isReference()) {
-      checkReturnedReferences(Arg);
-      continue;
-    }
-    if (const Expr *Temp = Body->anyExtendedTemporary(Arg)) {
-      error(Temp->getLoc(),
-            "reference member '" + F->getName() + "' of the object returned "
-            "is bound to a temporary value, which is destroyed when the "
-            "function returns",
-            Temp->getRange());
-      continue;
-    }
-    const Expr *Named = Arg;
-    while (true) {
-      if (const auto *P = dyn_cast<ParenExpr>(Named))
-        Named = P->getInner();
-      else if (const auto *M = dyn_cast<MoveExpr>(Named))
-        Named = M->getOperand();
-      else
-        break;
-    }
-    const auto *Ref = dyn_cast<DeclRefExpr>(Named);
-    if (!Ref || Body->userConversionOf(Named))
-      continue;
-    if (isInFrame(declOf(Ref)))
-      error(Arg->getLoc(),
-            "reference member '" + F->getName() + "' of the object returned "
-            "is bound to '" + Ref->getName() +
-                "', which is destroyed when the function returns",
-            Arg->getRange());
-  }
 }

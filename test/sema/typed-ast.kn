@@ -1,47 +1,67 @@
-// After semantic analysis every expression has a type, names are resolved,
-// and each implicit conversion is its own node.
-// RUN: %kernc --dump-typed-ast %s | FileCheck %s
+// What semantic analysis makes of a function: a typed tree of its own. Every
+// expression has a type and the literals have their final one; each
+// conversion, and each read of a place, is a node.
+// RUN: %kernc --dump-typed-ast %s | FileCheck %s --strict-whitespace --match-full-lines
 
 extern "C" int32_t printf(const char* fmt, ...);
 
 int64_t widen(int32_t a, const int32_t* p) {
     int8_t s = -128;
-    // CHECK:      VarDecl {{.*}} s 'int8_t'
-    // CHECK-NEXT:   UnaryExpr {{.*}} prefix '-' : 'int8_t'
-    // CHECK-NEXT:     IntegerLiteral {{.*}} 128 : 'int8_t'
     float f = 1.5f;
-    // CHECK:      FloatLiteral {{.*}} 1.5f : 'float'
 
     // Arguments matching "..." get C's default promotions.
     printf(c"%d %f %c\n", s, f, 'a');
-    // CHECK:      CallExpr {{.*}} : 'int32_t'
-    // CHECK:        StringLiteral {{.*}} : 'const char*'
-    // CHECK-NEXT:   ImplicitCastExpr {{.*}} : 'int32_t'
-    // CHECK-NEXT:     DeclRefExpr {{.*}} s : 'int8_t' lvalue
-    // CHECK-NEXT:   ImplicitCastExpr {{.*}} : 'double'
-    // CHECK-NEXT:     DeclRefExpr {{.*}} f : 'float' lvalue
-    // CHECK-NEXT:   ImplicitCastExpr {{.*}} : 'int32_t'
-    // CHECK-NEXT:     CharLiteral {{.*}} 'a' : 'char'
 
     int64_t w = a;
-    // CHECK:      VarDecl {{.*}} w 'int64_t'
-    // CHECK-NEXT:   ImplicitCastExpr {{.*}} : 'int64_t'
-    // CHECK-NEXT:     DeclRefExpr {{.*}} a : 'int32_t' lvalue
 
     // The literal takes the type of the operand next to it.
     w = w + 1;
-    // CHECK:      BinaryExpr {{.*}} '=' : 'int64_t' lvalue
-    // CHECK:        BinaryExpr {{.*}} '+' : 'int64_t'
-    // CHECK:          IntegerLiteral {{.*}} 1 : 'int64_t'
 
     return p == nullptr ? a : p[0];
-    // CHECK:      ReturnStmt
-    // CHECK-NEXT:   ImplicitCastExpr {{.*}} : 'int64_t'
-    // CHECK-NEXT:     ConditionalExpr {{.*}} : 'const int32_t' lvalue
-    // CHECK-NEXT:       BinaryExpr {{.*}} '==' : 'bool'
-    // CHECK-NEXT:         DeclRefExpr {{.*}} p : 'const int32_t*' lvalue
-    // CHECK-NEXT:         ImplicitCastExpr {{.*}} : 'const int32_t*'
-    // CHECK-NEXT:           NullptrLiteral {{.*}} : 'nullptr_t'
-    // CHECK-NEXT:       DeclRefExpr {{.*}} a : 'int32_t' lvalue
-    // CHECK-NEXT:       SubscriptExpr {{.*}} : 'const int32_t' lvalue
 }
+
+// CHECK:Function widen
+// CHECK-NEXT:  Block
+// CHECK-NEXT:    Declare s : int8_t
+// CHECK-NEXT:      Unary - : int8_t
+// CHECK-NEXT:        Int 128 : int8_t
+// CHECK-NEXT:    Declare f : float
+// CHECK-NEXT:      Float 1.5 : float
+// CHECK-NEXT:    Evaluate
+// CHECK-NEXT:      Call printf : int32_t
+// CHECK-NEXT:        String "%d %f %c\n" : const char*
+// CHECK-NEXT:        Convert : int32_t
+// CHECK-NEXT:          Read : int8_t
+// CHECK-NEXT:            Local s : int8_t place
+// CHECK-NEXT:        Convert : double
+// CHECK-NEXT:          Read : float
+// CHECK-NEXT:            Local f : float place
+// CHECK-NEXT:        Convert : int32_t
+// CHECK-NEXT:          Int 97 : char
+// CHECK-NEXT:    Declare w : int64_t
+// CHECK-NEXT:      Convert : int64_t
+// CHECK-NEXT:        Read : int32_t
+// CHECK-NEXT:          Local a : int32_t place
+// CHECK-NEXT:    Evaluate
+// CHECK-NEXT:      Read : int64_t
+// CHECK-NEXT:        Assign : int64_t place
+// CHECK-NEXT:          Local w : int64_t place
+// CHECK-NEXT:          Binary + : int64_t
+// CHECK-NEXT:            Read : int64_t
+// CHECK-NEXT:              Local w : int64_t place
+// CHECK-NEXT:            Int 1 : int64_t
+// CHECK-NEXT:    Return
+// CHECK-NEXT:      Convert : int64_t
+// CHECK-NEXT:        Cond : int32_t
+// CHECK-NEXT:          Binary == : bool
+// CHECK-NEXT:            Read : const int32_t*
+// CHECK-NEXT:              Local p : const int32_t* place
+// CHECK-NEXT:            Convert : const int32_t*
+// CHECK-NEXT:              Null : nullptr_t
+// CHECK-NEXT:          Read : int32_t
+// CHECK-NEXT:            Local a : int32_t place
+// CHECK-NEXT:          Read : int32_t
+// CHECK-NEXT:            Index : const int32_t place
+// CHECK-NEXT:              Read : const int32_t*
+// CHECK-NEXT:                Local p : const int32_t* place
+// CHECK-NEXT:              Int 0 : int32_t

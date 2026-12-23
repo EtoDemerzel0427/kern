@@ -13,7 +13,9 @@ using llvm::isa;
 hir::Expr *TypedChecker::create(QualType T, InitListExpr *E) {
   if (!S.requireComplete(T, E))
     return nullptr;
-  llvm::ArrayRef<Expr *> Args = S.Body->argsOf(E, E->getArgs());
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  if (!expand(Args))
+    return nullptr;
   llvm::SmallVector<Expr *, 8> Slots;
   if (E->isDesignated()) {
     if (!S.placeDesignated(E, T.withoutConst(), Slots)) {
@@ -25,8 +27,38 @@ hir::Expr *TypedChecker::create(QualType T, InitListExpr *E) {
   return createFrom(T, Args, E->isParenthesized(), E);
 }
 
-/// Checks each of Args for its own errors, where there is nothing to do with
-/// them.
+Operand TypedChecker::createWritten(InitListExpr *E) {
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  const auto *B = llvm::dyn_cast_or_null<BuiltinTypeRepr>(E->getTypeRepr());
+  if (!expand(Args))
+    return {};
+  if (!B || B->getBuiltinKind() != BuiltinTypeKind::Auto) {
+    QualType T = S.resolveOrDeduceType(E->getTypeRepr(), Args,
+                                       /*AllowAuto=*/false, E);
+    return T ? typed(create(T, E), E) : invalid("no type");
+  }
+  // "auto(x)": of the type "auto y = x;" would have.
+  if (Args.size() != 1) {
+    S.error(E->getLoc(),
+            "'auto(x)' makes a copy of one value, but " +
+                llvm::Twine(Args.size()) + " were given",
+            E->getRange());
+    standalone(Args);
+    return invalid("another number of values");
+  }
+  Operand O = settle(check(Args[0]));
+  if (!O)
+    return O;
+  QualType T = O.type().withoutConst();
+  if (T->isVoid()) {
+    S.error(E->getLoc(), "cannot create a value of type 'void'");
+    return invalid("a value of type void");
+  }
+  return typed(T->isRecord() ? createFrom(T, Args, E->isParenthesized(), E, {O})
+                             : value(O.E),
+               E);
+}
+
 void TypedChecker::standalone(llvm::ArrayRef<Expr *> Args) {
   for (Expr *E : Args) {
     if (auto *D = llvm::dyn_cast_or_null<DesignatedExpr>(E))
@@ -50,7 +82,8 @@ hir::Expr *TypedChecker::element(Expr *E, QualType T) {
 
 /// A T made of Args, null for a member that is skipped, for what E writes.
 hir::Expr *TypedChecker::createFrom(QualType T, llvm::ArrayRef<Expr *> Args,
-                                    bool Parenthesized, Expr *E) {
+                                    bool Parenthesized, Expr *E,
+                                    Operands Values) {
   T = T.withoutConst();
   // "T{{1, 2, 3}}" is what "= {1, 2, 3}" makes. Inside a "{...}" without a
   // type the inner one is for the first member.
@@ -65,10 +98,10 @@ hir::Expr *TypedChecker::createFrom(QualType T, llvm::ArrayRef<Expr *> Args,
   if (E != S.BaseInit && !S.requireConcrete(R, E->getLoc(), E->getRange()))
     return fail("an abstract class");
 
-  Operands Values;
   if (Args.size() == 1 && Args[0] && !untypedList(Args[0]) &&
       !dependsOnHint(Args[0])) {
-    Values.push_back(settle(check(Args[0])));
+    if (Values.empty())
+      Values.push_back(settle(check(Args[0])));
     if (!Values[0])
       return nullptr;
     // "T(T(x))": the value is the object, made in its place. Not for a
@@ -155,8 +188,7 @@ const FunctionDecl *TypedChecker::conversionTo(QualType T, const Operand &O) {
     return C->takesOneArgument() && Converts(C->getParams()[0]->getType());
   };
   auto Deduces = [&](const TemplateDecl *C) {
-    Facts Known(*this, O);
-    return S.deduceConversion(C, Known.Args[0]) != nullptr;
+    return S.deduceConversion(C, O) != nullptr;
   };
   bool Direct = R->hasConstructors()
                     ? llvm::any_of(R->getConstructorTemplates(), Deduces) ||
@@ -257,7 +289,9 @@ hir::Expr *TypedChecker::construct(QualType T, Operands &Args, Expr *E) {
 
 hir::Expr *TypedChecker::fromList(QualType T, InitListExpr *E, bool Nested) {
   const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
-  llvm::ArrayRef<Expr *> Elems = S.Body->argsOf(E, E->getArgs());
+  llvm::ArrayRef<Expr *> Elems = E->getArgs();
+  if (!expand(Elems))
+    return nullptr;
   if (!S.requireComplete(T, E))
     return nullptr;
   if (Nested && !S.takesList(T) &&

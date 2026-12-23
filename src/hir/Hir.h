@@ -10,12 +10,39 @@
 #include "llvm/Support/Allocator.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/SMLoc.h"
-#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
+#include <memory>
 
 namespace kern {
-struct TryInfo;
-}
+
+/// What "try e" calls (spec §9). The compiler knows std::optional,
+/// std::expected and std::unexpected by name and uses these members of
+/// them:
+///
+///   bool has_value() const;
+///   T& operator*();                      the value
+///   E& error();                          expected only
+///   unexpected(E&&), unexpected(const E&)
+///   expected(unexpected<E>&&)            the function's result on failure
+///   optional()                           the same for an optional: empty
+struct TryInfo {
+  const FunctionDecl *HasValue = nullptr;
+  const FunctionDecl *Deref = nullptr;
+  /// Null for an optional, like the next two.
+  const FunctionDecl *Error = nullptr;
+  const FunctionDecl *MakeUnexpected = nullptr;
+  const FunctionDecl *FromUnexpected = nullptr;
+  /// std::unexpected<E>.
+  QualType UnexpectedTy;
+  /// What the function returns.
+  QualType ResultTy;
+  /// "*o": the value where it is, inside the operand; Moves if it may be
+  /// moved from there.
+  QualType ValueTy;
+  bool Moves = false;
+};
+
+} // namespace kern
 
 /// The typed tree: what a program means, as opposed to how it was written.
 ///
@@ -96,8 +123,16 @@ struct Expr {
   /// depend on it. Null for what nobody wrote.
   const kern::Expr *Written = nullptr;
   bool isPlace() const { return Cat != Category::Value; }
+  /// That, or what a step that nobody wrote starts from.
+  const kern::Expr *written() const;
+  /// Where that is.
+  llvm::SMLoc loc() const {
+    const kern::Expr *E = written();
+    return E ? E->getLoc() : Loc;
+  }
   llvm::SMRange range() const {
-    return Written ? Written->getRange() : llvm::SMRange(Loc, Loc);
+    const kern::Expr *E = written();
+    return E ? E->getRange() : llvm::SMRange(Loc, Loc);
   }
 
 protected:
@@ -564,10 +599,12 @@ public:
   /// that differs from what is written: it has values computed for that
   /// use.
   const Body *usedDefault(llvm::SMLoc Site, const Decl *D) const {
-    return UsedDefaults.lookup({Site.getPointer(), D});
+    auto It = UsedDefaults.find({Site.getPointer(), D});
+    return It == UsedDefaults.end() ? nullptr : It->second.get();
   }
-  void setUsedDefault(llvm::SMLoc Site, const Decl *D, const Body *B) {
-    UsedDefaults[{Site.getPointer(), D}] = B;
+  void setUsedDefault(llvm::SMLoc Site, const Decl *D,
+                      std::shared_ptr<const Body> B) {
+    UsedDefaults[{Site.getPointer(), D}] = std::move(B);
   }
   /// The object of class R that is made without a value here, where a
   /// consteval constructor makes it while compiling.
@@ -588,7 +625,6 @@ public:
   //===--- Making nodes ---------------------------------------------------===//
 
   template <typename T, typename... ArgTs> T *make(ArgTs &&...Args) {
-    ++NumNodes;
     return new (Arena) T(std::forward<ArgTs>(Args)...);
   }
   ExprList list(llvm::ArrayRef<Expr *> L) {
@@ -600,14 +636,14 @@ public:
     return L.copy(Arena);
   }
   llvm::StringRef text(llvm::StringRef S) { return S.copy(Arena); }
-  unsigned NumNodes = 0;
   /// Why a part of it could not be made; empty if all is there.
   std::string Missing;
 
 private:
   llvm::BumpPtrAllocator Arena;
   llvm::DenseMap<const Decl *, Expr *> Defaults;
-  llvm::DenseMap<std::pair<const char *, const Decl *>, const Body *>
+  llvm::DenseMap<std::pair<const char *, const Decl *>,
+                 std::shared_ptr<const Body>>
       UsedDefaults;
   llvm::DenseMap<const RecordDecl *, const ConstValue *> DefaultObjects;
   llvm::DenseMap<const VarDecl *, StaticLocalRef *> Statics;
@@ -617,26 +653,19 @@ private:
 /// part may be replaced by another expression of the same type and category.
 void forEachPart(Expr *E, llvm::function_ref<void(Expr *&)> Visit);
 
+/// The object that what is at place E is, or is a part of.
+const Expr *wholeObject(const Expr *E);
+/// A temporary lives on past its full expression where a reference is bound to
+/// it or a part of it ([class.temporary]/6). Calls Found with each one that
+/// lives as long as what is made from E: a reference bound to it, if E is a
+/// place, or else the object it makes, whose reference members a "T{...}" can
+/// bind to temporaries of their own.
+void forEachKept(const Expr *E, llvm::function_ref<void(const Temp *)> Found);
+
 /// Prints the tree, one node to a line.
 void dump(const Expr *E, llvm::raw_ostream &OS, unsigned Indent = 0);
 void dump(const Stmt *S, llvm::raw_ostream &OS, unsigned Indent = 0);
-
-/// How the new checker did, for the report at the end (--typed-tree-log).
-struct PilotStats {
-  unsigned Roots = 0, Covered = 0;
-  std::vector<std::pair<llvm::SMLoc, std::string>> Failures;
-  /// What the new checker says of the statements the old one found an error
-  /// in, and what both say where they differ.
-  struct WrongCode {
-    llvm::SMLoc Loc;
-    std::string What;
-    using Messages = std::vector<std::pair<llvm::SMLoc, std::string>>;
-    Messages Old, New;
-  };
-  std::vector<WrongCode> Wrong;
-};
-extern PilotStats Stats;
-void report(llvm::raw_ostream &OS, const llvm::SourceMgr &SM);
+void dump(const Body &B, llvm::raw_ostream &OS, unsigned Indent = 0);
 
 } // namespace kern::hir
 

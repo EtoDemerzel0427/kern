@@ -43,48 +43,6 @@ std::optional<uint64_t> Sema::valueOf(const IntegerLiteral *L) {
   return Value;
 }
 
-QualType Sema::checkIntegerLiteral(IntegerLiteral *L, QualType Hint,
-                                   bool Negated) {
-  std::optional<uint64_t> Known = valueOf(L);
-  if (!Known)
-    return {};
-  uint64_t Value = *Known;
-  setValue(L, Value);
-
-  Hint = literalHint(Hint);
-  bool Hinted = Hint && Hint->isInteger();
-  QualType Ty = Hinted ? Hint.withoutConst() : Ctx.getInt32Type();
-
-  unsigned Width = Ty->getIntegerWidth();
-  bool Fits;
-  if (Ty->isSignedInteger()) {
-    uint64_t MaxMagnitude = (uint64_t(1) << (Width - 1)) - (Negated ? 0 : 1);
-    Fits = Value <= MaxMagnitude;
-  } else {
-    uint64_t Max = Width == 64 ? UINT64_MAX : (uint64_t(1) << Width) - 1;
-    Fits = Negated ? Value == 0 : Value <= Max;
-  }
-
-  if (!Fits) {
-    std::string Shown = ((Negated ? "-" : "") + L->getText()).str();
-    if (Hinted)
-      error(L->getLoc(),
-            "literal " + Shown + " does not fit in '" + toString(Ty) + "'",
-            L->getRange());
-    else
-      error(L->getLoc(),
-            "literal " + Shown +
-                " does not fit in 'int32_t', the type of an integer literal "
-                "when nothing else decides it; name the type, e.g. 'int64_t(" +
-                L->getText() + ")'",
-            L->getRange());
-    return {};
-  }
-
-  setType(L, Ty);
-  return Ty;
-}
-
 bool Sema::checkFloatLiteral(const FloatLiteral *L) {
   // 1.5 is a double and 1.5f is a float (spec §1).
   // A value too large for the type is an error ([lex.fcon]/3), as with

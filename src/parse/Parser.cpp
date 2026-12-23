@@ -1688,12 +1688,10 @@ Decl *Parser::parseTopLevelDecl() {
     return nullptr;
   case tok::kw_static_assert: {
     // Its expressions are its own, as those of a constant are.
-    uint32_t FirstExpr = Ctx.getNextExprId();
     auto *A = llvm::cast_or_null<StaticAssertStmt>(parseStaticAssert());
     if (!A)
       return nullptr;
     auto *D = Ctx.create<StaticAssertDecl>(A, A->getRange());
-    D->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
     return D;
   }
   case tok::kw_using:
@@ -2736,7 +2734,6 @@ Decl *Parser::parseDeclAfterExport() {
     consume();
   }
 
-  uint32_t FirstGlobalExpr = Ctx.getNextExprId();
   // "constinit int32_t count = 0;": a variable whose first value is known
   // when the program is compiled (spec §3.3).
   llvm::SMLoc ConstinitLoc = cur().getLocation();
@@ -3003,7 +3000,6 @@ Decl *Parser::parseDeclAfterExport() {
     V->setGlobal();
     if (IsConstinit)
       V->setConstinit();
-    V->setExprRange(FirstGlobalExpr, Ctx.getNextExprId() - FirstGlobalExpr);
   }
   if (V && (InTemplate || IsVarSpecialization))
     return wrapVariableTemplate(V, VarQualifier, VarSpecArgs,
@@ -3019,7 +3015,6 @@ RecordDecl *Parser::wrapVariableTemplate(VarDecl *V, llvm::StringRef Qualifier,
       llvm::ArrayRef<FieldDecl *>(), llvm::ArrayRef<FunctionDecl *>(),
       llvm::ArrayRef<FunctionDecl *>(), nullptr, V->getRange());
   R->setVariableTemplate();
-  R->setExprRange(V->getFirstExpr(), V->getNumExprs());
   R->setStaticVars(Ctx.copyArray<VarDecl *>({V}));
   V->setParentClass(R);
   // Said once here rather than for each variable made from it.
@@ -3047,7 +3042,6 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   // A member the parser could not read is left out: the class is not
   // what was written, and cannot be laid out or made while compiling.
   unsigned ErrorsBefore = Diags.getNumErrors();
-  uint32_t FirstExpr = Ctx.getNextExprId();
   llvm::SMLoc Start = cur().getLocation();
   tok::TokenKind Keyword = consume().getKind();
   TagKind Tag = Keyword == tok::kw_class   ? TagKind::Class
@@ -3359,7 +3353,6 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     R->setFinal();
   if (Diags.getNumErrors() != ErrorsBefore)
     R->setInvalid();
-  R->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   R->setEnums(Ctx.copyArray<EnumDecl *>(Enums));
   for (EnumDecl *E : Enums)
     E->setParentClass(R);
@@ -3499,7 +3492,6 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       // "static constexpr int32_t N = 4;": a constant of the class, global
       // like one at namespace scope (spec §3.3). "static constinit": a
       // variable of the class, whose first value is known the same way.
-      uint32_t FirstExpr = Ctx.getNextExprId();
       TypeRepr *Type = parseType();
       if (!Type)
         return nullptr;
@@ -3528,7 +3520,6 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       V->setGlobal();
       if (IsConstinit)
         V->setConstinit();
-      V->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
       V->setAccess(Access);
       return V;
     }
@@ -3969,7 +3960,6 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                              bool IsExternC, bool IsMember,
                                              llvm::StringRef OperatorName,
                                              bool OutOfClass) {
-  uint32_t FirstExpr = Ctx.getNextExprId();
   NumLocals = 0;
   // The parameters are local names until the function ends.
   auto ParamNames = lambdaScope();
@@ -4193,7 +4183,6 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   F->setConstexpr(IsConstexpr);
   if (IsConsteval)
     F->setConsteval();
-  F->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   F->setNumLocals(NumLocals);
   F->setConst(IsConst);
   F->setRefQualifier(RefQual);
@@ -4250,7 +4239,6 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
                                                    Token Name,
                                                    bool IsDestructor,
                                                    bool OutOfClass) {
-  uint32_t FirstExpr = Ctx.getNextExprId();
   NumLocals = 0;
   // The parameters are local names until the function ends.
   auto ParamNames = lambdaScope();
@@ -4448,7 +4436,6 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
                                      Ctx.copyArray<ParamDecl *>(Params), Body,
                                      /*IsExternC=*/false, /*IsVariadic=*/false,
                                      rangeFrom(Start));
-  F->setExprRange(FirstExpr, Ctx.getNextExprId() - FirstExpr);
   F->setNumLocals(NumLocals);
   F->setFunctionKind(IsDestructor ? FunctionDecl::FunctionKind::Destructor
                                   : FunctionDecl::FunctionKind::Constructor);
@@ -4654,7 +4641,6 @@ ParamDecl *Parser::parseParam() {
   // "int32_t base = 10": the value when a call leaves the argument out.
   // It is evaluated at each such call, in the module that makes it.
   Expr *Default = nullptr;
-  uint32_t FirstDefaultExpr = 0;
   if (cur().is(tok::equal)) {
     if (IsPack) {
       errorAtCur("a parameter pack cannot have a default argument");
@@ -4667,7 +4653,6 @@ ParamDecl *Parser::parseParam() {
     }
     consume();
     size_t Begin = Index;
-    FirstDefaultExpr = Ctx.getNextExprId();
     Default = cur().is(tok::l_brace) ? parseBracedList() : parseExpression();
     if (!Default)
       return nullptr;
@@ -4677,7 +4662,6 @@ ParamDecl *Parser::parseParam() {
   auto *P = Ctx.create<ParamDecl>(Type, Name, NameLoc, rangeFrom(Start));
   if (Default) {
     P->setDefaultArg(Default);
-    P->setExprRange(FirstDefaultExpr, Ctx.getNextExprId() - FirstDefaultExpr);
   }
   if (IsPack) {
     P->setPack(Packs);

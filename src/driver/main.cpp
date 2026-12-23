@@ -65,7 +65,7 @@ llvm::cl::opt<bool> DumpAST("dump-ast",
 
 llvm::cl::opt<bool> DumpTypedAST(
     "dump-typed-ast",
-    llvm::cl::desc("Print the syntax tree after semantic analysis and stop"));
+    llvm::cl::desc("Print the typed tree of each function and stop"));
 
 // On by default in a compiler built with assertions, which is the one the
 // tests run.
@@ -79,11 +79,6 @@ llvm::cl::opt<bool> VerifyKIR(
     llvm::cl::init(true)
 #endif
 );
-
-// How the new checker did (hir/Hir.h).
-llvm::cl::opt<std::string>
-    TypedTreeLog("typed-tree-log", llvm::cl::Hidden,
-                 llvm::cl::desc("Append how the new checker did to this file"));
 
 llvm::cl::opt<bool> DumpKIR(
     "dump-kir",
@@ -234,7 +229,6 @@ int main(int argc, char **argv) {
 
   llvm::SourceMgr SM;
   kern::DiagnosticEngine Diags(SM, llvm::errs());
-  Diags.Recording = !TypedTreeLog.empty();
 
   if (DumpTokens) {
     auto BufferOrErr = llvm::MemoryBuffer::getFile(InputFile);
@@ -278,21 +272,13 @@ int main(int argc, char **argv) {
   Program.getInterpLimits().Depth = ConstexprDepth;
   Program.getInterpLimits().BacktraceLimit = ConstexprBacktraceLimit;
   if (DumpTypedAST)
-    Program.keepBodyInfo();
+    Program.dumpTypedTrees(llvm::outs());
   kern::ModuleDecl *Root =
       Program.loadProgram(InputFile, /*ParseOnlyRoot=*/DumpAST);
-  if (!TypedTreeLog.empty()) {
-    std::error_code EC;
-    llvm::raw_fd_ostream Log(TypedTreeLog, EC, llvm::sys::fs::OF_Append);
-    std::string Text;
-    llvm::raw_string_ostream OS(Text);
-    kern::hir::report(OS, SM);
-    Log << Text;
-  }
   if (!Root)
     return 1;
 
-  if (DumpAST || DumpTypedAST)
+  if (DumpAST)
     for (const kern::TranslationUnit *TU : Root->getFiles())
       kern::dumpAST(*TU, SM, llvm::outs());
 

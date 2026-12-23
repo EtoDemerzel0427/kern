@@ -34,7 +34,7 @@ Lowerer::Impl::lower(const FunctionDecl *F, const hir::Body &FunctionCode) {
 std::unique_ptr<kir::Function>
 Lowerer::Impl::lowerConstant(const hir::Expr *E, QualType T,
                              const hir::Body &In, const FunctionDecl *Context,
-                             const Expr *&Culprit) {
+                             const hir::Expr *&Culprit) {
   auto Out = std::make_unique<kir::Function>(T);
   CurDecl = Context;
   Code = &In;
@@ -1038,9 +1038,8 @@ kern::Lowerer::lower(const FunctionDecl *F, const hir::Body &Code) {
 
 std::unique_ptr<kir::Function>
 kern::Lowerer::lowerConstant(const hir::Expr *E, QualType T,
-                             const hir::Body &Code,
-                             const FunctionDecl *Context,
-                             const Expr *&NotConstant) {
+                             const hir::Body &Code, const FunctionDecl *Context,
+                             const hir::Expr *&NotConstant) {
   return P->lowerConstant(E, T, Code, Context, NotConstant);
 }
 

@@ -16,11 +16,13 @@ using llvm::isa;
 // Casts
 //===----------------------------------------------------------------------===//
 
-TypedChecker::Operand TypedChecker::castTo(CastExpr *E) {
+Operand TypedChecker::castTo(CastExpr *E) {
   QualType To = S.resolveType(E->getTypeRepr()).withoutConst();
   CastKind K = E->getCastKind();
-  if (!To || K == CastKind::CStyle) // "(T)x" is an error of its own
+  if (!To || K == CastKind::CStyle) { // "(T)x" is an error of its own
+    standalone(E->getOperand());
     return invalid("no type to cast to");
+  }
   if (To->isReference())
     return castReference(E, To);
   if (To->isRecord() && K == CastKind::Static)
@@ -38,8 +40,7 @@ TypedChecker::Operand TypedChecker::castTo(CastExpr *E) {
   return castValue(E, O, To);
 }
 
-TypedChecker::Operand
-TypedChecker::castValue(CastExpr *E, const Operand &O, QualType To) {
+Operand TypedChecker::castValue(CastExpr *E, const Operand &O, QualType To) {
   CastKind K = E->getCastKind();
   QualType From = O.type().withoutConst();
   bool Pointers = From->isPointer() && To->isPointer();
@@ -108,7 +109,7 @@ TypedChecker::castValue(CastExpr *E, const Operand &O, QualType To) {
                E);
 }
 
-TypedChecker::Operand TypedChecker::castReference(CastExpr *E, QualType To) {
+Operand TypedChecker::castReference(CastExpr *E, QualType To) {
   QualType T = To->getReferent();
   CastKind K = E->getCastKind();
   Operand O = settle(check(E->getOperand()), getRepresentation(T));
@@ -185,9 +186,8 @@ TypedChecker::Operand TypedChecker::castReference(CastExpr *E, QualType To) {
   return explainCast(E, From, To, Why);
 }
 
-TypedChecker::Operand TypedChecker::explainCast(CastExpr *E, QualType From,
-                                                QualType To,
-                                                llvm::StringRef Why) {
+Operand TypedChecker::explainCast(CastExpr *E, QualType From, QualType To,
+                                  llvm::StringRef Why) {
   if (E->getCastKind() == CastKind::Dynamic && !To->isReference())
     S.error(E->getLoc(),
             "Kern has no RTTI: dynamic_cast only converts a pointer to an "
@@ -246,10 +246,12 @@ Usage usageOf(BuiltinFn Fn) {
 }
 } // namespace
 
-TypedChecker::Operand TypedChecker::builtin(BuiltinCallExpr *E) {
+Operand TypedChecker::builtin(BuiltinCallExpr *E) {
   BuiltinFn Fn = E->getFn();
   std::string Name = getBuiltinName(Fn);
-  llvm::ArrayRef<Expr *> Args = S.Body->argsOf(E, E->getArgs());
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  if (!expand(Args))
+    return {};
   if (Usage U = usageOf(Fn); Args.size() < U.Least || Args.size() > U.Most) {
     S.error(E->getLoc(), "'" + Name + "' is called as '" + U.Form + "'",
             E->getRange());
@@ -373,7 +375,7 @@ TypedChecker::Operand TypedChecker::builtin(BuiltinCallExpr *E) {
 // Packs
 //===----------------------------------------------------------------------===//
 
-TypedChecker::Operand TypedChecker::packIndex(PackIndexExpr *E) {
+Operand TypedChecker::packIndex(PackIndexExpr *E) {
   // "args...[I]", or "t.elems...[I]".
   const PackDecl *Pack = nullptr;
   llvm::StringRef Name;
@@ -399,27 +401,83 @@ TypedChecker::Operand TypedChecker::packIndex(PackIndexExpr *E) {
   return O;
 }
 
-TypedChecker::Operand TypedChecker::inTurn(FoldExpr *E) {
-  llvm::SmallVector<hir::Expr *, 4> Steps;
-  for (Expr *Element : S.Body->expansionOf(E)) {
-    Steps.push_back(discarded(Element));
-    if (!Steps.back())
-      return {};
+Operand TypedChecker::fold(FoldExpr *E) {
+  Expr *Pattern = E->getPattern(), *Whole = E->getInit();
+  bool PackOnLeft = E->isPackOnLeft();
+  llvm::SmallVector<const PackDecl *, 2> Packs;
+  unsigned Size = 0;
+  if (!E->isSideOpen()) {
+    if (!S.findPacks(E->getPacks(), E->getCandidates(), E->getOpLoc(), Packs,
+                     Size))
+      return invalid("an expansion with an error");
+  } else {
+    // "(a + ... + b)" where neither side names a pack of the template: the
+    // side with a member pack in it is the one that is expanded.
+    if (!S.collectPacks({}, E->getCandidates(), E->getOpLoc(), Packs, Size))
+      return invalid("an expansion with an error");
+    if (Packs.empty()) {
+      std::swap(Pattern, Whole);
+      PackOnLeft = false;
+      if (!S.findPacks({}, E->getInitCandidates(), E->getOpLoc(), Packs, Size))
+        return invalid("an expansion with an error");
+    }
   }
-  QualType Void = Ctx.getVoidType();
-  return typed(Steps.empty()
-                   ? static_cast<hir::Expr *>(make<hir::Simple>(
-                         hir::Kind::Zero, Void, E->getLoc()))
-                   : make<hir::Sequence>(Out.list(Steps), Void, Category::Value,
-                                         E->getLoc()),
-               E);
+  llvm::ArrayRef<const PackDecl *> Kept =
+      Ctx.copyArray<const PackDecl *>(Packs);
+  llvm::SmallVector<Expr *, 8> Elements;
+  for (unsigned K = 0; K != Size; ++K)
+    Elements.push_back(Ctx.create<PackElementExpr>(Pattern, Kept, K));
+
+  if (!E->getOp()) {
+    // "(f(args), ...)": each element in turn, for what it does.
+    QualType Void = Ctx.getVoidType();
+    if (Elements.empty())
+      return typed(make<hir::Simple>(hir::Kind::Zero, Void, E->getLoc()), E);
+    llvm::SmallVector<hir::Expr *, 4> Steps;
+    for (Expr *Element : Elements)
+      Steps.push_back(discarded(Element));
+    return llvm::is_contained(Steps, nullptr)
+               ? Operand()
+               : typed(make<hir::Sequence>(Out.list(Steps), Void,
+                                           Category::Value, E->getLoc()),
+                       E);
+  }
+
+  // Written out as the expression it stands for, which is then checked like
+  // one written by hand.
+  BinaryOp Op = *E->getOp();
+  if (Elements.empty() && !Whole) {
+    // Nothing to combine: only "and" and "or" have an answer for that.
+    if (Op != BinaryOp::LogicalAnd && Op != BinaryOp::LogicalOr) {
+      S.error(E->getOpLoc(),
+              "this fold has no elements: the parameter pack is empty here, "
+              "and only '&&' and '||' have a value for that; give a starting "
+              "value, as in '(args + ... + 0)'",
+              E->getRange());
+      return invalid("a fold of nothing");
+    }
+    Whole = Ctx.create<BoolLiteral>(Op == BinaryOp::LogicalAnd, E->getRange());
+  }
+  auto Combine = [&](Expr *L, Expr *R) -> Expr * {
+    return Ctx.create<BinaryExpr>(Op, L, R, E->getOpLoc(), E->getRange());
+  };
+  if (PackOnLeft) {
+    // a0 + (a1 + (a2 + init))
+    for (Expr *Element : llvm::reverse(Elements))
+      Whole = Whole ? Combine(Element, Whole) : Element;
+  } else {
+    // ((init + a0) + a1) + a2
+    for (Expr *Element : Elements)
+      Whole = Whole ? Combine(Whole, Element) : Element;
+  }
+  return settle(check(Whole));
 }
 
 //===----------------------------------------------------------------------===//
 // try, lambdas
 //===----------------------------------------------------------------------===//
 
-TypedChecker::Operand TypedChecker::attempt(TryExpr *E) {
+Operand TypedChecker::attempt(TryExpr *E) {
   hir::Expr *Object = adapt(check(E->getOperand()), {});
   TryInfo Calls;
   if (!Object ||
@@ -432,14 +490,10 @@ TypedChecker::Operand TypedChecker::attempt(TryExpr *E) {
                E);
 }
 
-QualType TypedChecker::closureOf(const LambdaExpr *E) {
-  return S.Body->get(E).Ty;
-}
-
-TypedChecker::Operand TypedChecker::lambda(LambdaExpr *E) {
+Operand TypedChecker::lambda(LambdaExpr *E) {
   // Its class was made where the lambda is declared; here an object of it
   // is, with a value for each thing it captures.
-  QualType T = closureOf(E);
+  QualType T = S.checkLambda(E);
   if (!T)
     return invalid("no closure type");
   llvm::SMLoc Loc = E->getLoc();

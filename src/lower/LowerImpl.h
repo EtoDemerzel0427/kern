@@ -8,7 +8,6 @@
 #include "lower/Lower.h"
 
 #include "ast/ASTContext.h"
-#include "ast/BodyInfo.h"
 #include "ast/Decl.h"
 #include "ast/Subobjects.h"
 #include "ast/Type.h"
@@ -69,7 +68,7 @@ public:
   std::unique_ptr<kir::Function> lowerConstant(const hir::Expr *E, QualType T,
                                                const hir::Body &In,
                                                const FunctionDecl *Context,
-                                               const Expr *&Culprit);
+                                               const hir::Expr *&Culprit);
   std::unique_ptr<kir::Function> lowerDestroy(QualType T,
                                               const FunctionDecl *Context,
                                               llvm::SMLoc Loc);
@@ -121,9 +120,7 @@ private:
                   : llvm::cast<FieldDecl>(D)->isComputedPerUse())) &&
            "a use of default code that computes something was not computed");
     const auto *F = dyn_cast<FieldDecl>(D);
-    return (F ? F->getParent()->getBodyInfo()
-              : cast<ParamDecl>(D)->getBodyInfo())
-        ->Typed.get();
+    return F ? F->getParent()->getCode() : D->getCode();
   }
   /// __builtin_source_location() at At: the address of a constant
   /// std::source_place for the use of default code it is in, or else for
@@ -134,8 +131,8 @@ private:
   /// "Point::Point".
   std::string sourceFunctionName(const FunctionDecl *F,
                                  const RecordDecl *Implicit) const;
-  const Expr *NotConstant = nullptr;
-  Value notConstant(const Expr *E) {
+  const hir::Expr *NotConstant = nullptr;
+  Value notConstant(const hir::Expr *E) {
     if (!NotConstant)
       NotConstant = E;
     return B.constNull();
@@ -352,9 +349,7 @@ private:
   Value bindVariable(const VarDecl *V, const hir::Expr *E, bool Keep);
   /// The temporaries that live as long as the variable being created:
   /// those a reference in it is bound to.
-  void keep(const hir::Expr *Bound);
-  static const hir::Expr *wholeObject(const hir::Expr *E);
-  void keepMembers(const hir::Expr *E);
+  void keep(const hir::Expr *E);
   llvm::SmallPtrSet<const hir::Expr *, 2> Kept;
   /// The temporary a reference variable is bound to, already made.
   std::pair<const hir::Expr *, Value> Made;

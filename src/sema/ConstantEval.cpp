@@ -1,8 +1,8 @@
 // Computing the value of an expression while compiling, and the questions
 // about types whose answers are such values (spec §8.4, §10).
-#include "sema/Sema.h"
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "sema/TypedChecker.h"
 #include "llvm/Support/SaveAndRestore.h"
 
 using namespace kern;
@@ -33,173 +33,97 @@ llvm::APSInt fromBits(uint64_t Bits, QualType T) {
 
 } // namespace
 
-std::optional<llvm::APSInt> Sema::evaluate(const Expr *E) {
-  std::optional<llvm::APSInt> V = evaluateUnconverted(E);
-  QualType Converted = Body->get(E).Converted;
-  if (V && Converted) {
-    if (isIntegral(Converted))
-      return toType(*V, Converted);
-    V.reset();
-  }
+std::optional<llvm::APSInt> Sema::evaluate(const hir::Expr *E) {
+  std::optional<llvm::APSInt> V = evaluateNode(E);
   if (!V && !NotConstant)
     NotConstant = E;
   return V;
 }
 
-std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
-  QualType T = Body->get(E).Ty.withoutConst();
+std::optional<llvm::APSInt> Sema::evaluateNode(const hir::Expr *E) {
+  QualType T = E->Ty.withoutConst();
   if (!isIntegral(T))
     return std::nullopt;
+  auto Known = [&](const ConstValue *V) -> std::optional<llvm::APSInt> {
+    return fromBits(V->TheKind == ConstValue::Int ? V->Int64 : 0, T);
+  };
 
-  switch (E->getKind()) {
-  case Expr::K_IntegerLiteral:
-    return fromBits(Body->valueOf(cast<IntegerLiteral>(E)), T);
-  case Expr::K_CharLiteral:
-    return fromBits(Body->valueOf(cast<CharLiteral>(E)), T);
-  case Expr::K_BoolLiteral:
-    return fromBits(cast<BoolLiteral>(E)->getValue(), T);
-  case Expr::K_TypeTrait:
-    return fromBits(Body->valueOf(cast<TypeTraitExpr>(E)), T);
-  case Expr::K_Requires:
-    return fromBits(Body->isSatisfied(E), T);
-  case Expr::K_Enumerator: {
-    const Decl *D = Body->get(E).Target;
-    // "Shape::N": a constant of a class, worked out where it is declared.
-    if (const auto *V = llvm::dyn_cast_or_null<VarDecl>(D)) {
-      // "Registry::count", a constinit variable: not a constant.
-      if (!V->isConstexpr()) {
-        NotConstant = E;
-        return std::nullopt;
-      }
-      // A reference's value is the address of what it is bound to, which
-      // only the interpreter follows.
-      if (V->getType() && V->getType()->isReference())
-        return std::nullopt;
-      const ConstValue *Value = V->getValue();
-      if (!Value) {
-        ValueMissing = V;
-        ValueMissingAt = E;
-        return std::nullopt;
-      }
-      if (!isIntegral(T))
-        return std::nullopt;
-      return fromBits(Value->TheKind == ConstValue::Int ? Value->Int64 : 0, T);
-    }
-    if (const auto *N = llvm::dyn_cast_or_null<EnumeratorDecl>(D))
-      return fromBits(N->getValue(), T);
+  switch (E->K) {
+  case hir::Kind::Int:
+    return fromBits(cast<hir::Int>(E)->Value, T);
+  case hir::Kind::Zero:
+    return fromBits(0, T);
+  case hir::Kind::Const:
+    if (E->isPlace())
+      return std::nullopt;
+    return Known(cast<hir::Const>(E)->V);
+  case hir::Kind::Read:
+    return evaluate(cast<hir::Read>(E)->Place);
+  case hir::Kind::Convert: {
+    std::optional<llvm::APSInt> V = evaluate(cast<hir::Convert>(E)->From);
+    return V ? std::optional(toType(*V, T)) : std::nullopt;
+  }
+
+  // What is stored somewhere. The value of a reference is the address of
+  // what it is bound to, which only the interpreter follows.
+  case hir::Kind::Global: {
+    const VarDecl *V = cast<hir::Global>(E)->V;
+    // A constinit variable is not a constant: it may have changed.
+    if (!V->isConstexpr() || !V->getType() || V->getType()->isReference())
+      return std::nullopt;
+    if (V->getValue())
+      return Known(V->getValue());
+    ValueMissing = V;
+    ValueMissingAt = E;
     return std::nullopt;
   }
-  case Expr::K_Paren:
-    return evaluate(cast<ParenExpr>(E)->getInner());
-  case Expr::K_PackElement: {
-    // The pattern has a record of its own for this element.
-    llvm::SaveAndRestore<BodyInfo *> In(Body,
-                                        cast<PackElementExpr>(E)->getInfo());
-    return evaluate(cast<PackElementExpr>(E)->getPattern());
+  case hir::Kind::Local: {
+    const auto *V = dyn_cast<VarDecl>(cast<hir::Local>(E)->D);
+    if (!V || !V->isConstexpr() || cast<hir::Local>(E)->Through)
+      return std::nullopt;
+    QualType Declared;
+    const ConstValue *Value = getLocalConstant(V, Declared);
+    return Value ? Known(Value) : std::nullopt;
   }
-  case Expr::K_PackIndex:
-    return evaluate(cast<PackIndexExpr>(E)->getPack());
-  case Expr::K_SizeofPack:
-    return fromBits(Body->get(E).Value, T);
-  case Expr::K_Fold:
-    // Written out as one expression, unless it is the comma.
-    if (cast<FoldExpr>(E)->getOp() && Body->expansionOf(E).size() == 1)
-      return evaluate(Body->expansionOf(E)[0]);
-    return std::nullopt;
-
-  case Expr::K_DeclRef: {
-    if (const auto *C = llvm::dyn_cast_or_null<ConstantDecl>(
-            Body->declOf(cast<DeclRefExpr>(E))))
-      return fromBits(C->getValue(), T);
-    if (const auto *N = llvm::dyn_cast_or_null<EnumeratorDecl>(
-            Body->declOf(cast<DeclRefExpr>(E))))
-      return fromBits(N->getValue(), T);
-    if (llvm::isa_and_present<ConceptDecl>(Body->declOf(cast<DeclRefExpr>(E))))
-      return fromBits(Body->isSatisfied(E), T);
-    // A local constexpr variable: its initializer was checked, and found
-    // to be a constant, before anything could name the variable.
-    const auto *V = llvm::dyn_cast_or_null<VarDecl>(
-        Body->declOf(cast<DeclRefExpr>(E)));
-    // A constant at namespace scope: its value was worked out where it
-    // is declared, in a module of its own perhaps.
-    if (V && V->isGlobal()) {
-      // A constinit variable is not a constant: it may have changed.
-      if (!V->isConstexpr()) {
-        NotConstant = E;
-        return std::nullopt;
-      }
-      // A reference's value is the address of what it is bound to, which
-      // only the interpreter follows.
-      if (V->getType() && V->getType()->isReference())
-        return std::nullopt;
-      const ConstValue *Value = V->getValue();
-      if (!Value) {
-        ValueMissing = V;
-        ValueMissingAt = E;
-        return std::nullopt;
-      }
-      if (!isIntegral(T))
-        return std::nullopt;
-      return fromBits(Value->TheKind == ConstValue::Int ? Value->Int64 : 0, T);
-    }
-    if (!V || !V->isConstexpr() || V->getInitArgs().size() != 1)
+  case hir::Kind::Static: {
+    const StaticLocalRef *V = cast<hir::Static>(E)->V;
+    if (!V->Var->isConstexpr() || !V->Init || !V->Ty || V->Ty->isReference())
       return std::nullopt;
-    std::optional<llvm::APSInt> Init = evaluate(V->getInitArgs()[0]);
-    if (!Init)
-      return std::nullopt;
-    return toType(*Init, T);
+    return Known(V->Init);
   }
 
-  case Expr::K_Unary: {
-    const auto *U = cast<UnaryExpr>(E);
-    if (Body->operatorOf(E))
-      return std::nullopt;
-    std::optional<llvm::APSInt> V;
-    switch (U->getOp()) {
-    case UnaryOp::Plus:
-    case UnaryOp::Minus:
-    case UnaryOp::BitNot:
-    case UnaryOp::LogicalNot:
-      V = evaluate(U->getOperand());
-      break;
-    default:
-      return std::nullopt;
-    }
+  case hir::Kind::Unary: {
+    const auto *U = cast<hir::Unary>(E);
+    std::optional<llvm::APSInt> V = evaluate(U->X);
     if (!V)
       return std::nullopt;
     // Unsigned and signed alike wrap around (spec §4.2).
-    if (U->getOp() == UnaryOp::Minus)
+    if (U->Op == UnaryOp::Minus)
       return toType(-*V, T);
-    if (U->getOp() == UnaryOp::BitNot)
+    if (U->Op == UnaryOp::BitNot)
       return toType(~*V, T);
-    if (U->getOp() == UnaryOp::LogicalNot)
+    if (U->Op == UnaryOp::LogicalNot)
       return fromBits(!V->getBoolValue(), T);
     return toType(*V, T);
   }
 
-  case Expr::K_Binary: {
-    const auto *B = cast<BinaryExpr>(E);
-    if (Body->operatorOf(E))
+  case hir::Kind::Logical: {
+    // The right side is only evaluated if the left side leaves the answer
+    // open, so it may be something that has no value.
+    const auto *B = cast<hir::Binary>(E);
+    std::optional<llvm::APSInt> L = evaluate(B->L);
+    if (!L)
       return std::nullopt;
-    BinaryOp Op = B->getOp();
-    if (Op == BinaryOp::LogicalAnd || Op == BinaryOp::LogicalOr) {
-      // The right side is only evaluated if the left side leaves the
-      // answer open, so it may be something that has no value.
-      std::optional<llvm::APSInt> L = evaluate(B->getLHS());
-      if (!L)
-        return std::nullopt;
-      if (L->getBoolValue() == (Op == BinaryOp::LogicalOr))
-        return fromBits(L->getBoolValue(), T);
-      std::optional<llvm::APSInt> R = evaluate(B->getRHS());
-      if (!R)
-        return std::nullopt;
-      return fromBits(R->getBoolValue(), T);
-    }
-    if (Op >= BinaryOp::Assign || Op == BinaryOp::Spaceship)
-      return std::nullopt;
+    if (L->getBoolValue() == (B->Op == BinaryOp::LogicalOr))
+      return fromBits(L->getBoolValue(), T);
+    std::optional<llvm::APSInt> R = evaluate(B->R);
+    return R ? std::optional(fromBits(R->getBoolValue(), T)) : std::nullopt;
+  }
 
-    std::optional<llvm::APSInt> L = evaluate(B->getLHS());
-    std::optional<llvm::APSInt> R = L ? evaluate(B->getRHS()) : std::nullopt;
+  case hir::Kind::Binary: {
+    const auto *B = cast<hir::Binary>(E);
+    std::optional<llvm::APSInt> L = evaluate(B->L);
+    std::optional<llvm::APSInt> R = L ? evaluate(B->R) : std::nullopt;
     if (!R)
       return std::nullopt;
     auto Fail = [&]() -> std::optional<llvm::APSInt> {
@@ -207,20 +131,20 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
       return std::nullopt;
     };
 
-    if (Op == BinaryOp::Shl || Op == BinaryOp::Shr) {
+    if (B->Op == BinaryOp::Shl || B->Op == BinaryOp::Shr) {
       // A shift by a negative amount, or by the width or more, stops the
       // program when it runs (spec §4.2). It has no value here either.
       if (R->isNegative() || R->uge(L->getBitWidth()))
         return Fail();
       unsigned Amount = static_cast<unsigned>(R->getZExtValue());
-      return toType(Op == BinaryOp::Shl ? *L << Amount : *L >> Amount, T);
+      return toType(B->Op == BinaryOp::Shl ? *L << Amount : *L >> Amount, T);
     }
 
     // The operands were converted to a common type when they were checked.
     if (L->getBitWidth() != R->getBitWidth() ||
         L->isUnsigned() != R->isUnsigned())
       return std::nullopt;
-    switch (Op) {
+    switch (B->Op) {
     case BinaryOp::Mul:
       return toType(*L * *R, T);
     case BinaryOp::Add:
@@ -233,7 +157,7 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
       if (R->isZero() ||
           (L->isSigned() && L->isMinSignedValue() && R->isAllOnes()))
         return Fail();
-      return toType(Op == BinaryOp::Div ? *L / *R : *L % *R, T);
+      return toType(B->Op == BinaryOp::Div ? *L / *R : *L % *R, T);
     case BinaryOp::BitAnd:
       return toType(*L & *R, T);
     case BinaryOp::BitXor:
@@ -257,40 +181,10 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
     }
   }
 
-  case Expr::K_Conditional: {
-    const auto *C = cast<ConditionalExpr>(E);
-    std::optional<llvm::APSInt> Cond = evaluate(C->getCond());
-    if (!Cond)
-      return std::nullopt;
-    std::optional<llvm::APSInt> V =
-        evaluate(Cond->getBoolValue() ? C->getThen() : C->getElse());
-    if (!V)
-      return std::nullopt;
-    return toType(*V, T);
-  }
-
-  case Expr::K_Cast: {
-    const auto *C = cast<CastExpr>(E);
-    if (C->getCastKind() != CastKind::Functional &&
-        C->getCastKind() != CastKind::Static)
-      return std::nullopt;
-    std::optional<llvm::APSInt> V = evaluate(C->getOperand());
-    if (!V)
-      return std::nullopt;
-    return toType(*V, T);
-  }
-
-  case Expr::K_InitList: {
-    // "Id{5}", and "Color(2)" where the name is not a built-in type: the
-    // value, converted; "Id{}" is zero.
-    llvm::ArrayRef<Expr *> Args =
-        Body->argsOf(E, cast<InitListExpr>(E)->getArgs());
-    if (Args.empty())
-      return fromBits(0, T);
-    std::optional<llvm::APSInt> V = evaluate(Args[0]);
-    if (!V)
-      return std::nullopt;
-    return toType(*V, T);
+  case hir::Kind::Cond: {
+    const auto *C = cast<hir::Cond>(E);
+    std::optional<llvm::APSInt> If = evaluate(C->If);
+    return If ? evaluate(If->getBoolValue() ? C->Then : C->Else) : std::nullopt;
   }
 
   default:
@@ -298,33 +192,10 @@ std::optional<llvm::APSInt> Sema::evaluateUnconverted(const Expr *E) {
   }
 }
 
-bool Sema::namesReference(const Expr *E) const {
-  // Only running follows a reference to what it is bound to.
-  const auto *Ref = dyn_cast<DeclRefExpr>(E);
-  const auto *V =
-      Ref && Body ? llvm::dyn_cast_or_null<VarDecl>(Body->declOf(Ref)) : nullptr;
-  return V && V->getType() && V->getType()->isReference();
-}
-
-const VarDecl *Sema::constinitNamedBy(const Expr *E) const {
-  while (const auto *P = llvm::dyn_cast_or_null<ParenExpr>(E))
-    E = P->getInner();
-  if (!E || !Body)
-    return nullptr;
-  const Decl *D = nullptr;
-  if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
-    D = Body->declOf(Ref);
-  else if (llvm::isa<EnumeratorExpr>(E))
-    D = Body->get(E).Target;
-  const auto *V = llvm::dyn_cast_or_null<VarDecl>(D);
-  return V && V->isConstinit() ? V : nullptr;
-}
-
-std::optional<llvm::APSInt> Sema::evaluateConstant(const Expr *E,
+std::optional<llvm::APSInt> Sema::evaluateConstant(const hir::Expr *E,
                                                    const llvm::Twine &What) {
   // Stay quiet about an expression that has an error of its own.
-  const ExprInfo &Info = Body->get(E);
-  if (!Info.Ty)
+  if (!E)
     return std::nullopt;
   NotConstant = nullptr;
   ValueMissing = nullptr;
@@ -334,165 +205,186 @@ std::optional<llvm::APSInt> Sema::evaluateConstant(const Expr *E,
   if (const VarDecl *V = ValueMissing) {
     if (V->isAsked(Property::Value)) {
       llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
-      reportCycle(V, Property::Value, ValueMissingAt->getLoc(),
-                  ValueMissingAt->getRange());
+      reportCycle(V, Property::Value, ValueMissingAt->Loc,
+                  ValueMissingAt->range());
     }
     return std::nullopt;
   }
-  // What is not computed here, such as a call, is run (spec §10). Of the
-  // type it has after its conversion: an object converted to an integer
-  // by an 'implicit' conversion operator gives the integer.
-  QualType T = Body->typeOf(E).withoutConst();
+  // What is not computed here, such as a call, is run (spec §10).
+  QualType T = E->Ty.withoutConst();
   const ConstValue *Value = runConstant(E, T, What);
   if (!Value)
     return std::nullopt;
   return fromBits(Value->TheKind == ConstValue::Int ? Value->Int64 : 0, T);
 }
 
-void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
+/// The variable E is, or null.
+static const VarDecl *variableOf(const hir::Expr *E) {
+  if (const auto *G = dyn_cast<hir::Global>(E))
+    return G->V;
+  if (const auto *S = dyn_cast<hir::Static>(E))
+    return S->V->Var;
+  if (const auto *L = dyn_cast<hir::Local>(E))
+    return dyn_cast<VarDecl>(L->D);
+  return nullptr;
+}
+
+const VarDecl *Sema::constinitNamedBy(const hir::Expr *E) {
+  if (const auto *R = llvm::dyn_cast_or_null<hir::Read>(E))
+    E = R->Place;
+  const VarDecl *V = E ? variableOf(E) : nullptr;
+  return V && V->isConstinit() ? V : nullptr;
+}
+
+void Sema::reportNotConstant(const hir::Expr *Culprit,
+                             const llvm::Twine &What) {
   llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
+  llvm::SMLoc Loc = Culprit->loc();
+  llvm::SMRange Range = Culprit->range();
   if (const VarDecl *V = constinitNamedBy(Culprit)) {
-    error(Culprit->getLoc(),
+    error(Loc,
           What + " has to be a constant, and '" + V->getName() +
               "' is a 'constinit' variable, which the program can change",
-          Culprit->getRange());
+          Range);
     note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
     return;
   }
   // A parameter or a variable of the code around: read as the
   // interpreter says it (Interp::whyUnknown).
-  const Decl *Named = nullptr;
-  if (const auto *Ref = dyn_cast<DeclRefExpr>(Culprit))
-    Named = Body->declOf(Ref);
-  const auto *Var = llvm::dyn_cast_or_null<VarDecl>(Named);
-  if (llvm::isa_and_present<ParamDecl>(Named) ||
-      (Var && !Var->isConstexpr() && !Var->isGlobal() &&
-       !Var->isStaticLocal())) {
-    error(Culprit->getLoc(),
-          What + " has to be a constant, and computing it reads '" +
-              Named->getName() + "', " +
-              (isa<ParamDecl>(Named)
-                   ? "a parameter, which only exists when the function is "
-                     "called"
-                   : "a variable of the program, which only exists when it "
-                     "runs"),
-          Culprit->getRange());
-    note(Named->getNameLoc(), "'" + Named->getName() + "' is declared here");
-    return;
+  if (const auto *L = dyn_cast<hir::Local>(Culprit)) {
+    const auto *Var = dyn_cast<VarDecl>(L->D);
+    if (!Var || !Var->isConstexpr()) {
+      error(Loc,
+            What + " has to be a constant, and computing it reads '" +
+                L->D->getName() + "', " +
+                (Var ? "a variable of the program, which only exists when it "
+                       "runs"
+                     : "a parameter, which only exists when the function is "
+                       "called"),
+            Range);
+      note(L->D->getNameLoc(), "'" + L->D->getName() + "' is declared here");
+      return;
+    }
   }
   // Outside every function, in a default member initializer computed on
   // its own: the object's members, 'this', its member functions.
-  auto NoObject = [&] {
-    if (Held && !Held->empty())
-      for (auto I = Held->rbegin(); I != Held->rend(); ++I)
-        if (I->TheKind == HeldDiag::Error) {
-          I->NoObject = true;
-          break;
-        }
-  };
-  if (llvm::isa_and_present<FieldDecl>(Named) && !CurFunction) {
-    error(Culprit->getLoc(),
-          What + " has to be a constant, and '" + Named->getName() +
-              "' is a member of an object, and there is no object here",
-          Culprit->getRange());
-    NoObject();
-    note(Named->getNameLoc(), "'" + Named->getName() + "' is declared here");
-    return;
-  }
-  if (!CurFunction && isa<ThisExpr>(Culprit)) {
-    error(Culprit->getLoc(),
-          What + " has to be a constant, and it uses 'this', and there is no "
-                 "object here",
-          Culprit->getRange());
-    NoObject();
-    return;
-  }
-  if (const auto *Call = dyn_cast<CallExpr>(Culprit); Call && !CurFunction)
-    if (const FunctionDecl *Callee = Body->calleeOf(Call);
-        Callee && Callee->isMethod() && !Callee->isStatic()) {
-      error(Culprit->getLoc(),
-            What + " has to be a constant, and it calls '" +
-                Callee->getName() + "', a member function, and there is no "
-                "object here",
-            Culprit->getRange());
-      NoObject();
+  if (!CurFunction) {
+    std::string Needs;
+    const Decl *Member = nullptr;
+    const auto *Ref = llvm::dyn_cast_or_null<DeclRefExpr>(Culprit->Written);
+    const auto *Call = llvm::dyn_cast_or_null<CallExpr>(Culprit->Written);
+    const Expr *Callee = Call ? withoutParens(Call->getCallee()) : nullptr;
+    const auto *C = dyn_cast<hir::Call>(Culprit);
+    if (isa<hir::This>(Culprit) && Culprit->Written &&
+        isa<ThisExpr>(Culprit->Written)) {
+      Needs = "it uses 'this'";
+    } else if (Ref && (isa<hir::This, hir::Field>(Culprit))) {
+      Member = llvm::dyn_cast_or_null<FieldDecl>(lookup(Ref->getName()));
+      if (Member)
+        Needs = "'" + Member->getName().str() + "' is a member of an object";
+    } else if (Call && (isa<hir::This>(Culprit) || (C && C->F->isMethod()))) {
+      llvm::StringRef Name;
+      if (const auto *R = dyn_cast<DeclRefExpr>(Callee))
+        Name = R->getName();
+      else if (const auto *Q = dyn_cast<EnumeratorExpr>(Callee))
+        Name = Q->getName();
+      else if (C)
+        Name = C->F->getName();
+      Needs = "it calls '" + Name.str() + "', a member function";
+    }
+    if (!Needs.empty()) {
+      error(Loc,
+            What + " has to be a constant, and " + Needs +
+                ", and there is no object here",
+            Range);
+      if (Held)
+        for (HeldDiag &D : llvm::reverse(*Held))
+          if (D.TheKind == HeldDiag::Error) {
+            D.NoObject = true;
+            break;
+          }
+      if (Member)
+        note(Member->getNameLoc(),
+             "'" + Member->getName() + "' is declared here");
       return;
     }
-  error(Culprit->getLoc(),
+  }
+  error(Loc,
         What + " has to be a constant, and this cannot be computed while "
                "compiling",
-        Culprit->getRange());
+        Range);
 }
 
 /// E, which has to be a constant, cannot be run: the program has errors.
 /// Only what is certain is said, as the errors may be why there is no value.
-void Sema::explainNotRun(const Expr *E, const llvm::Twine &What) {
+void Sema::explainNotRun(const hir::Expr *E, const llvm::Twine &What) {
   llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
   // The part to blame, as far as the evaluator here can tell.
-  llvm::SaveAndRestore<const Expr *> Fresh(NotConstant, nullptr);
-  if (isIntegral(Body->get(E).Ty.withoutConst()))
+  llvm::SaveAndRestore<const hir::Expr *> Fresh(NotConstant, nullptr);
+  if (isIntegral(E->Ty.withoutConst()))
     evaluate(E);
-  const Expr *Culprit = NotConstant ? NotConstant : E;
+  const hir::Expr *Culprit = NotConstant ? NotConstant : E;
+  if (const auto *R = dyn_cast<hir::Read>(Culprit))
+    Culprit = R->Place;
   const FunctionDecl *Callee = nullptr;
-  if (const auto *Call = dyn_cast<CallExpr>(Culprit))
-    Callee = Body->calleeOf(Call);
+  if (const auto *Call = dyn_cast<hir::Call>(Culprit))
+    Callee = Call->F;
+  // Only running follows a reference to what it is bound to.
+  auto NamesReference = [&] {
+    if (const auto *L = dyn_cast<hir::Local>(Culprit))
+      return L->Through;
+    const VarDecl *V = variableOf(Culprit);
+    return V && V->getType() && V->getType()->isReference();
+  };
   if (Callee && !Callee->isConstexpr() &&
       !Callee->getCanonical()->isConstexpr() && !Callee->isInClosure()) {
-    error(Culprit->getLoc(),
+    error(Culprit->Loc,
           What + " has to be a constant, and computing it calls '" +
               Callee->getName() + "', which is not constexpr",
-          Culprit->getRange());
+          Culprit->range());
     note(Callee->getNameLoc(), "'" + Callee->getName() + "' is declared here");
   } else if (!RunConstant ||
-             (isa<DeclRefExpr>(Culprit) && !namesReference(Culprit)) ||
+             (llvm::isa_and_present<DeclRefExpr>(Culprit->Written) &&
+              !NamesReference()) ||
              constinitNamedBy(Culprit)) {
     reportNotConstant(Culprit, What);
   }
 }
 
-const ConstValue *Sema::runConstant(const Expr *E, QualType T,
-                                    const llvm::Twine &What, bool Quiet,
-                                    bool Constinit, bool Cache,
-                                    llvm::SMLoc At) {
-  // Default constructions are not kept: one body has many.
-  Cache &= E != nullptr;
-  auto Key = std::make_pair(Body->serial(), E);
-  if (const ConstValue *Known = Cache ? ConstantRuns.lookup(Key) : nullptr)
-    return Known;
+bool Sema::isSound(hir::Expr *E) const {
+  auto Takes = [&](const FunctionDecl *F) {
+    return llvm::all_of(F->getParams(), [&](const ParamDecl *P) {
+      return isSoundType(P->getType());
+    });
+  };
+  if (!isSoundType(E->Ty))
+    return false;
+  // A call makes the arguments as the parameters say.
+  if (const auto *C = dyn_cast<hir::Call>(E); C && !Takes(C->F))
+    return false;
+  if (const auto *C = dyn_cast<hir::Construct>(E); C && !Takes(C->Ctor))
+    return false;
+  bool Sound = true;
+  hir::forEachPart(E,
+                   [&](hir::Expr *&Part) { Sound = Sound && isSound(Part); });
+  return Sound;
+}
+
+const ConstValue *Sema::runConstant(const hir::Expr *E, QualType T,
+                                    const llvm::Twine &What,
+                                    RunOptions Options) {
   // Running needs the KIR of a program without errors.
-  if (!RunConstant || (E && Body->get(E).Unsound)) {
+  if (!RunConstant || (!isWhole() && !isSound(const_cast<hir::Expr *>(E)))) {
     // What a reference is bound to is an address: what can be said is about
     // values.
-    if (E && !Quiet && !T->isReference())
+    if (!Options.Quiet && !T->isReference())
       explainNotRun(E, What);
     return nullptr;
   }
-  hir::Expr *Typed = E ? buildTypedConstant(E, T) : typedDefault(T);
-  if (!Typed) // there is an error in it, which has been reported
-    return nullptr;
-  if (!E)
-    Typed->Loc = At;
   llvm::SaveAndRestore<const VarDecl *> Result(
       ResultVariable, ValueOf.second == E ? ValueOf.first : nullptr);
-  const ConstValue *V =
-      runTree(Typed, T, What, {Constinit, /*Immediate=*/false, Quiet}, E);
-  if (V && Cache)
-    ConstantRuns[Key] = V;
-  return V;
-}
-
-const ConstValue *Sema::runTree(const hir::Expr *E, QualType T,
-                                const llvm::Twine &What, RunOptions Options,
-                                const Expr *Written) {
-  if (!Written)
-    Written = E->Written;
-  if (!RunConstant || (Written && Body->get(Written).Unsound)) {
-    if (Written && !Options.Quiet && !T->isReference())
-      explainNotRun(Written, What);
-    return nullptr;
-  }
-  llvm::SMLoc At = Written ? Written->getLoc() : E->Loc;
-  llvm::SMRange Range = Written ? Written->getRange() : llvm::SMRange();
+  llvm::SMLoc At = E->loc();
+  llvm::SMRange Range = E->written() ? E->range() : llvm::SMRange();
   bool Destroy = !Options.Constinit && T->isRecord() &&
                  T->getRecordDecl()->needsDestruction();
   ConstantRun Run = RunConstant(E, T, typedBody(), CurFunction, Destroy);
@@ -626,11 +518,11 @@ Sema::answerTrait(TypeTraitExpr *E) {
       // Through an 'implicit' constructor of To or a conversion operator
       // of From, which are looked for with a value of type From standing
       // in for an expression, as std::declval<From>() does in C++.
-      auto *StandIn = Ctx.create<DeclRefExpr>("", E->getRange());
-      Body->setType(StandIn, F, FromObject);
-      if (!FromObject)
-        Body->setXValue(StandIn);
-      Value = conversionRank(StandIn, To) >= 0;
+      auto *StandIn =
+          makeTyped<hir::Simple>(hir::Kind::Default, F, E->getLoc());
+      StandIn->Cat = FromObject ? hir::Category::Place : hir::Category::Given;
+      TypedChecker C(*this, typedBody());
+      Value = bool(C.convert(C.typed(StandIn, nullptr), To));
     } else if (!To->isReference()) {
       Value = isImplicitlyConvertible(F.withoutConst(), To.withoutConst());
     } else {
@@ -649,13 +541,4 @@ Sema::answerTrait(TypeTraitExpr *E) {
   }
   }
   return std::make_pair(Value, Ctx.getBuiltinType(Result));
-}
-
-QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
-  auto Answer = answerTrait(E);
-  if (!Answer)
-    return {};
-  Body->setType(E, Answer->second);
-  Body->setValue(E, Answer->first);
-  return Answer->second;
 }

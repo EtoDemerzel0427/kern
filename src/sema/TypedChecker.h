@@ -2,6 +2,7 @@
 #define KERN_SEMA_TYPEDCHECKER_H
 
 #include "hir/Hir.h"
+#include "sema/Operand.h"
 #include "sema/Sema.h"
 
 namespace kern {
@@ -19,144 +20,48 @@ Expr *withoutParens(Expr *E);
 /// "c ? a : b", is therefore no different from anything else: what came
 /// back is dropped.
 ///
-/// This is the pilot. It runs next to the old checker, after it, for each
-/// full expression that one accepted. It asks Sema what names, types and
-/// classes are, and never how an expression was checked. What it still
-/// takes from the old record: the elements of an expansion, the values of
-/// immediate invocations and the class of a lambda.
+/// It asks Sema what names, types and classes are. A caller that only wants
+/// the tree of a whole expression calls Sema::buildTyped; one that has to
+/// know the type first, as for "auto x = e;", takes the operand (check) and
+/// says what it is for afterwards (initialize, finish).
 class TypedChecker {
 public:
   TypedChecker(Sema &S, hir::Body &Out) : S(S), Ctx(S.Ctx), Out(Out) {}
 
-  /// The four things a full expression is for. Null if it is not covered.
+  //===--- Full expressions -----------------------------------------------===//
+
+  /// The things a full expression is for. Null after an error.
   hir::Expr *discarded(Expr *E);
+  hir::Expr *discarded(const Operand &O);
   hir::Expr *condition(Expr *E);
   hir::Expr *initializer(Expr *E, QualType T);
   /// "T x{a, b};"
   hir::Expr *created(InitListExpr *E, QualType T);
   hir::Expr *returned(Expr *E, QualType T);
+  hir::Expr *returned(Operand O, QualType T);
   /// What a name of a structured binding stands for, in the variable.
   hir::Expr *bound(const BindingInfo &B, llvm::SMLoc Loc);
-  /// The value of a constant expression, or of a part of one that the
-  /// compiler computes on its own: E as it is, or after Through made a T
-  /// of it.
-  hir::Expr *constant(Expr *E, QualType T, const FunctionDecl *Through);
-  /// What was in the way when one of these returned null.
-  std::string Why;
-  /// The largest parts that were checked without an error. When the whole
-  /// has one, these are still code that uses what it names.
-  llvm::SmallVector<hir::Expr *, 4> Parts;
+  /// H, one of the above, is all of a full expression: what running it takes
+  /// is found (Sema::findUses). For null, what is known of the parts is,
+  /// which are still code that uses what it names.
+  hir::Expr *finish(hir::Expr *H);
 
-private:
   //===--- Operands -------------------------------------------------------===//
 
-  /// A part of an expression that has been checked, before the code around
-  /// it has said what it is for. Most have a type of their own. The others
-  /// get theirs from that code (adapt), and are not checked again for it.
-  struct OpenNode {
-    hir::Expr *E;
-    Expr *Syntax;
-  };
-  struct Operand {
-    enum Kind : uint8_t {
-      Invalid,
-      Typed,     // E says all there is to say
-      Number,    // made of integer literals: any integer type will do
-      List,      // "{a, b}": what it makes depends on what is wanted
-      Functions, // the name of several functions
-    };
-    Kind K = Invalid;
-    /// Number: written with nothing but literals, "-1" or "2 * 3", and not
-    /// "1 << n". Only such a one waits for the parameter it is passed to.
-    bool Plain = false;
-    hir::Expr *E = nullptr;
-    Expr *Syntax = nullptr;
-    /// Number: the nodes that get the type, all the same one, operands
-    /// before what is computed from them.
-    llvm::ArrayRef<OpenNode> Open = {};
-    llvm::ArrayRef<FunctionDecl *> Overloads = {};
-
-    explicit operator bool() const { return K != Invalid; }
-    /// Null while it has none.
-    QualType type() const { return K == Typed ? E->Ty : QualType(); }
-    bool isRecord() const { return type() && type()->isRecord(); }
-    bool isPlace() const { return K == Typed && E->isPlace(); }
-    /// Names an object that stays in use.
-    bool isLValue() const {
-      return K == Typed && E->Cat == hir::Category::Place;
-    }
-  };
-  using Operands = llvm::SmallVector<Operand, 6>;
-
-  Operand typed(hir::Expr *E, Expr *Syntax) {
-    return E ? Operand{Operand::Typed, false, E, Syntax} : Operand();
-  }
+  Operand check(Expr *E);
   /// O as something that has a type: the one Want asks for if O has none
   /// of its own. Null if there is no such thing.
   hir::Expr *adapt(const Operand &O, QualType Want);
-  bool close(const Operand &O, QualType T, bool Asked);
-  llvm::ArrayRef<OpenNode> opened(llvm::ArrayRef<OpenNode> L,
-                                  llvm::ArrayRef<OpenNode> R, hir::Expr *Whole,
-                                  Expr *Written);
   /// The same, still an operand.
-  Operand settle(const Operand &O, QualType Want = {}) {
-    return typed(adapt(O, Want), O.Syntax);
+  Operand settle(const Operand &O, QualType Want = {});
+  Operand typed(hir::Expr *E, Expr *Syntax) {
+    return E ? Operand{Operand::Typed, false, E, Syntax} : Operand();
   }
-
-  //===--- Expressions ----------------------------------------------------===//
-
-  Operand check(Expr *E);
-  Operand checkKind(Expr *E);
-  Operand integer(IntegerLiteral *E);
-  Operand text(StringLiteral *E);
-  Operand name(DeclRefExpr *E);
-  Operand qualifiedName(EnumeratorExpr *E);
-  Operand unary(UnaryExpr *E);
-  Operand binary(BinaryExpr *E);
-  Operand assignment(BinaryExpr *E);
-  Operand assignClass(BinaryExpr *E, Operand To);
-  Operand conditional(ConditionalExpr *E);
-  Operand call(CallExpr *E);
-  Operand callValue(CallExpr *E, Operand Callee, Operands &Args);
-  Operand callPointer(CallExpr *E, hir::Expr *Callee, Operands &Args);
-  Operand subscript(SubscriptExpr *E);
-  Operand member(MemberExpr *E);
-  Operand move(MoveExpr *E);
-  Operand castTo(CastExpr *E);
-  /// The steps castTo is made of.
-  Operand castValue(CastExpr *E, const Operand &O, QualType To);
-  Operand castReference(CastExpr *E, QualType To);
-  Operand builtin(BuiltinCallExpr *E);
-  Operand packIndex(PackIndexExpr *E);
-  /// "(f(args), ...)"
-  Operand inTurn(FoldExpr *E);
-  Operand attempt(TryExpr *E);
-  Operand lambda(LambdaExpr *E);
-  /// The class of the lambda; null after an error.
-  QualType closureOf(const LambdaExpr *E);
-  Operand named(const Sema::Named &N, Expr *E);
-  /// A pointer to F, which E names.
-  hir::Expr *functionValue(FunctionDecl *F, Expr *E);
-  void arguments(Expr *Owner, llvm::ArrayRef<Expr *> Written, Operands &Out);
-  /// The operation on numbers and pointers, both of them values.
-  hir::Expr *arithmetic(BinaryOp Op, hir::Expr *L, hir::Expr *R,
-                        BinaryExpr *E);
-
-  //===--- Places and values ----------------------------------------------===//
-
+  /// Checks each of Args for its own errors, where there is nothing to do
+  /// with them.
+  void standalone(llvm::ArrayRef<Expr *> Args);
   /// The value of E: what is at the place, if E is one.
   hir::Expr *value(hir::Expr *E);
-  /// A place that has the object E is: a temporary, if E is a value.
-  hir::Expr *place(hir::Expr *E);
-  hir::Expr *toBase(hir::Expr *Place, const RecordDecl *Base);
-  hir::Expr *field(hir::Expr *Object, const FieldDecl *F, llvm::SMLoc Loc);
-  hir::Expr *convertValue(hir::Expr *V, QualType To, llvm::SMLoc Loc = {});
-  /// *this, as the code being checked sees it, for what E writes.
-  hir::Expr *thisObject(const Expr *E);
-  hir::Expr *thisPointer(const Expr *E);
-  /// A variable or parameter of this code, or what a lambda captured, of
-  /// type T where it is named.
-  hir::Expr *variable(const Decl *D, QualType T, llvm::SMLoc Loc);
   /// What the '.' or '->' of E follows.
   hir::Expr *objectOf(MemberExpr *E);
 
@@ -181,12 +86,6 @@ private:
     const FunctionDecl *Through = nullptr;
     explicit operator bool() const { return Rank >= 0; }
   };
-  /// "Shape s = circle;" would keep only a part of the circle.
-  bool slices(const Operand &From, QualType To) {
-    return !To->isReference() && S.isSlicing(From.type(), To);
-  }
-  /// Whether a From has a single To in it, if that is a base.
-  bool onlyOneBase(QualType From, QualType To, llvm::SMLoc Loc);
   enum FunctionUse { NoFunctions, ImplicitFunctions, AnyFunctions };
   Conversion convert(const Operand &From, QualType To,
                      FunctionUse Use = ImplicitFunctions);
@@ -195,17 +94,94 @@ private:
   hir::Expr *apply(const Operand &From, const Conversion &C,
                    ConversionSite Site = ConversionSite::Initialization);
   /// Both, for the one thing From is for.
-  hir::Expr *
-  initialize(const Operand &From, QualType To,
-             ConversionSite Site = ConversionSite::Initialization);
+  hir::Expr *initialize(const Operand &From, QualType To,
+                        ConversionSite Site = ConversionSite::Initialization);
+  /// What F, an 'implicit' constructor or a conversion operator, makes of
+  /// From: a To.
+  hir::Expr *throughFunction(const Operand &From, const FunctionDecl *F,
+                             QualType To);
+
+private:
+  using OpenNode = Operand::OpenNode;
+  /// What was in the way, in short, when something came to nothing.
+  std::string Why;
+  /// The largest parts that were checked without an error.
+  llvm::SmallVector<hir::Expr *, 4> Parts;
+
+  bool close(const Operand &O, QualType T, bool Asked);
+  llvm::ArrayRef<OpenNode> opened(llvm::ArrayRef<OpenNode> L,
+                                  llvm::ArrayRef<OpenNode> R, hir::Expr *Whole,
+                                  Expr *Written);
+
+  //===--- Expressions ----------------------------------------------------===//
+
+  Operand checkKind(Expr *E);
+  Operand integer(IntegerLiteral *E);
+  Operand text(StringLiteral *E);
+  Operand name(DeclRefExpr *E);
+  Operand qualifiedName(EnumeratorExpr *E);
+  Operand unary(UnaryExpr *E);
+  Operand binary(BinaryExpr *E);
+  Operand assignment(BinaryExpr *E);
+  Operand assignClass(BinaryExpr *E, Operand To);
+  Operand conditional(ConditionalExpr *E);
+  Operand call(CallExpr *E);
+  Operand callValue(CallExpr *E, Operand Callee, Operands &Args);
+  Operand callPointer(CallExpr *E, hir::Expr *Callee, Operands &Args);
+  Operand subscript(SubscriptExpr *E);
+  Operand member(MemberExpr *E);
+  Operand move(MoveExpr *E);
+  Operand castTo(CastExpr *E);
+  /// The steps castTo is made of.
+  Operand castValue(CastExpr *E, const Operand &O, QualType To);
+  Operand castReference(CastExpr *E, QualType To);
+  Operand builtin(BuiltinCallExpr *E);
+  Operand packIndex(PackIndexExpr *E);
+  /// "(args + ... + 0)" and "(f(args), ...)"
+  Operand fold(FoldExpr *E);
+  Operand attempt(TryExpr *E);
+  Operand lambda(LambdaExpr *E);
+  Operand named(const Sema::Named &N, Expr *E);
+  /// A pointer to F, which E names.
+  hir::Expr *functionValue(FunctionDecl *F, Expr *E);
+  /// Checks the arguments of a call. False if there is no telling how many
+  /// there are, because of an expansion with an error.
+  bool arguments(llvm::ArrayRef<Expr *> Written, Operands &Out);
+  /// Writes out the pack expansions among Args. After an error, the others
+  /// are checked on their own.
+  bool expand(llvm::ArrayRef<Expr *> &Args);
+  /// The operation on numbers and pointers, both of them values.
+  hir::Expr *arithmetic(BinaryOp Op, hir::Expr *L, hir::Expr *R,
+                        BinaryExpr *E);
+
+  //===--- Places and values ----------------------------------------------===//
+
+  /// A place that has the object E is: a temporary, if E is a value.
+  hir::Expr *place(hir::Expr *E);
+  hir::Expr *toBase(hir::Expr *Place, const RecordDecl *Base);
+  hir::Expr *field(hir::Expr *Object, const FieldDecl *F, llvm::SMLoc Loc);
+  hir::Expr *convertValue(hir::Expr *V, QualType To, llvm::SMLoc Loc = {});
+  /// *this, as the code being checked sees it, for what E writes.
+  hir::Expr *thisObject(const Expr *E);
+  hir::Expr *thisPointer(const Expr *E);
+  /// A variable or parameter of this code, or what a lambda captured, of
+  /// type T where it is named.
+  hir::Expr *variable(const Decl *D, QualType T, llvm::SMLoc Loc);
+
+  //===--- Converting -----------------------------------------------------===//
+
+  /// "Shape s = circle;" would keep only a part of the circle.
+  bool slices(const Operand &From, QualType To) {
+    return !To->isReference() && S.isSlicing(From.type(), To);
+  }
+  /// Whether a From has a single To in it, if that is a base.
+  bool onlyOneBase(QualType From, QualType To, llvm::SMLoc Loc);
   /// The value of E, a T made for Site, if E may be copied or moved.
   hir::Expr *newValue(hir::Expr *E, const Operand &Of, ConversionSite Site);
   /// The function that makes a To of From; Ambiguous if several do.
   const FunctionDecl *findFunction(const Operand &From, QualType To,
                                    FunctionUse Use, bool &Ambiguous);
   const FunctionDecl *findReferenceFunction(const Operand &From, QualType To);
-  hir::Expr *throughFunction(const Operand &From, const FunctionDecl *F,
-                             QualType To);
   hir::Expr *toBool(const Operand &From);
   /// Whether O is a bool, or an object with an operator bool.
   bool isCondition(const Operand &O);
@@ -323,10 +299,13 @@ private:
 
   //===--- Creating objects (TypedCreate.cpp) -----------------------------===//
 
-  /// "T{a, b}" and "T(a)".
+  /// "T{a, b}" and "T(a)", with the type written in front.
+  Operand createWritten(InitListExpr *E);
+  /// The same once the T is known.
   hir::Expr *create(QualType T, InitListExpr *E);
+  /// Values: what Args is, if it is one thing and known already.
   hir::Expr *createFrom(QualType T, llvm::ArrayRef<Expr *> Args,
-                        bool Parenthesized, Expr *E);
+                        bool Parenthesized, Expr *E, Operands Values = {});
   hir::Expr *createValue(QualType T, llvm::ArrayRef<Expr *> Args,
                          bool Parenthesized, Expr *E);
   hir::Expr *fromInnerList(QualType T, InitListExpr *Inner, Expr *E);
@@ -334,7 +313,6 @@ private:
                        Operands &Values, Expr *E);
   const FunctionDecl *conversionTo(QualType T, const Operand &O);
   static QualType partType(const RecordDecl *R, size_t I);
-  void standalone(llvm::ArrayRef<Expr *> Args);
   hir::Expr *construct(QualType T, Operands &Args, Expr *E);
   /// "{a, b}" where a T is wanted; Nested, as part of another list.
   hir::Expr *fromList(QualType T, InitListExpr *E, bool Nested);
@@ -370,20 +348,11 @@ private:
   /// Whether what is returned, H of type T, refers to what ends with the
   /// function.
   void checkReturned(hir::Expr *H, Expr *Written, QualType T);
-  void checkReturnedLambda(const LambdaExpr *E);
+  void checkReturnedLambda(LambdaExpr *E);
   void checkReturnedMembers(const hir::Expr *H, InitListExpr *E);
 
   //===--- The rest -------------------------------------------------------===//
 
-  /// While it lives, Sema sees these operands with the types found here:
-  /// template argument deduction and the search for friends read them from
-  /// a record. (After the pilot they would take operands.)
-  struct Facts {
-    Facts(TypedChecker &C, llvm::ArrayRef<Operand> Ops);
-    BodyInfo Seen;
-    llvm::SmallVector<Expr *, 6> Args;
-    llvm::SaveAndRestore<BodyInfo *> In;
-  };
   template <typename T, typename... ArgTs> T *make(ArgTs &&...Args) {
     return Out.make<T>(std::forward<ArgTs>(Args)...);
   }

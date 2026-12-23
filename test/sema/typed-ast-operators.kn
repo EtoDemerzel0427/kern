@@ -1,7 +1,6 @@
-// What semantic analysis adds for copies, moves and overloaded operators:
-// which expressions are rvalues that still name an object (xvalue), the
-// move the compiler inserts for "return local;", and which operators call
-// an operator function.
+// Copies, moves and overloaded operators in the typed tree: which places are
+// given up, the move that "return local;" makes, and which operators call
+// a function.
 // RUN: %kernc --dump-typed-ast %s | FileCheck %s --strict-whitespace --match-full-lines
 
 struct V {
@@ -25,42 +24,98 @@ void f(V a, V b, P p) {
     P q{p};
 }
 
-// CHECK:  FunctionDecl <19:1> make 'V'
-// CHECK-NEXT:    CompoundStmt <19:10>
-// CHECK-NEXT:      DeclStmt <19:12>
-// CHECK-NEXT:        VarDecl <19:12> v 'V' init=copy
-// CHECK-NEXT:          InitListExpr <19:12> : 'V' constructor
-// CHECK-NEXT:            IntegerLiteral <19:16> 1 : 'int32_t'
-// CHECK-NEXT:      ReturnStmt <19:20>
-// CHECK-NEXT:        MoveExpr <19:27> : 'V' xvalue implicit
-// CHECK-NEXT:          DeclRefExpr <19:27> v : 'V' lvalue
-// CHECK-NEXT:  FunctionDecl <20:1> f 'void'
-// CHECK-NEXT:    ParamDecl <20:8> a 'V'
-// CHECK-NEXT:    ParamDecl <20:13> b 'V'
-// CHECK-NEXT:    ParamDecl <20:18> p 'P'
-// CHECK-NEXT:    CompoundStmt <20:23>
-// CHECK-NEXT:      DeclStmt <21:5>
-// CHECK-NEXT:        VarDecl <21:5> c 'V' init=copy
-// CHECK-NEXT:          MoveExpr <21:11> : 'V' xvalue
-// CHECK-NEXT:            DeclRefExpr <21:21> a : 'V' lvalue
-// CHECK-NEXT:      ExprStmt <22:5>
-// CHECK-NEXT:        BinaryExpr <22:5> '=' overloaded : 'V' lvalue
-// CHECK-NEXT:          DeclRefExpr <22:5> b : 'V' lvalue
-// CHECK-NEXT:          BinaryExpr <22:9> '+' overloaded : 'V'
-// CHECK-NEXT:            DeclRefExpr <22:9> a : 'V' lvalue
-// CHECK-NEXT:            DeclRefExpr <22:13> b : 'V' lvalue
-// CHECK-NEXT:      ExprStmt <23:5>
-// CHECK-NEXT:        BinaryExpr <23:5> '=' : 'int32_t' lvalue
-// CHECK-NEXT:          SubscriptExpr <23:5> overloaded : 'int32_t' lvalue
-// CHECK-NEXT:            DeclRefExpr <23:5> b : 'V' lvalue
-// CHECK-NEXT:            IntegerLiteral <23:7> 0 : 'size_t'
-// CHECK-NEXT:          IntegerLiteral <23:12> 1 : 'int32_t'
-// CHECK-NEXT:      DeclStmt <24:5>
-// CHECK-NEXT:        VarDecl <24:5> ne 'bool' init=copy
-// CHECK-NEXT:          BinaryExpr <24:15> '!=' overloaded : 'bool'
-// CHECK-NEXT:            DeclRefExpr <24:15> a : 'V' lvalue
-// CHECK-NEXT:            DeclRefExpr <24:20> b : 'V' lvalue
-// CHECK-NEXT:      DeclStmt <25:5>
-// CHECK-NEXT:        VarDecl <25:5> q 'P' init=copy
-// CHECK-NEXT:          InitListExpr <25:5> : 'P' copy
-// CHECK-NEXT:            DeclRefExpr <25:9> p : 'P' lvalue
+// CHECK:Function V::constructor
+// CHECK-NEXT:  Init x
+// CHECK-NEXT:    Read : int32_t
+// CHECK-NEXT:      Local n : int32_t place
+// CHECK-NEXT:  Block
+// CHECK-NEXT:Function V::constructor
+// CHECK-NEXT:  Init x
+// CHECK-NEXT:    Read : int32_t
+// CHECK-NEXT:      Field x : const int32_t place
+// CHECK-NEXT:        Local o : const V place
+// CHECK-NEXT:  Block
+// CHECK-NEXT:Function V::constructor
+// CHECK-NEXT:  Init x
+// CHECK-NEXT:    Read : int32_t
+// CHECK-NEXT:      Field x : int32_t place
+// CHECK-NEXT:        Local o : V place
+// CHECK-NEXT:  Block
+// CHECK-NEXT:Function V::operator+
+// CHECK-NEXT:  Block
+// CHECK-NEXT:    Return
+// CHECK-NEXT:      Construct : V
+// CHECK-NEXT:        Binary + : int32_t
+// CHECK-NEXT:          Read : int32_t
+// CHECK-NEXT:            Field x : const int32_t place
+// CHECK-NEXT:              Deref : const V place
+// CHECK-NEXT:                This : const V*
+// CHECK-NEXT:          Read : int32_t
+// CHECK-NEXT:            Field x : const int32_t place
+// CHECK-NEXT:              Local o : const V place
+// CHECK-NEXT:Function V::operator=
+// CHECK-NEXT:  Block
+// CHECK-NEXT:    Evaluate
+// CHECK-NEXT:      Read : int32_t
+// CHECK-NEXT:        Assign : int32_t place
+// CHECK-NEXT:          Field x : int32_t place
+// CHECK-NEXT:            Deref : V place
+// CHECK-NEXT:              This : V*
+// CHECK-NEXT:          Read : int32_t
+// CHECK-NEXT:            Field x : const int32_t place
+// CHECK-NEXT:              Local o : const V place
+// CHECK-NEXT:    Return
+// CHECK-NEXT:      Deref : V place
+// CHECK-NEXT:        This : V*
+// CHECK-NEXT:Function V::operator[]
+// CHECK-NEXT:  Block
+// CHECK-NEXT:    Return
+// CHECK-NEXT:      Field x : int32_t place
+// CHECK-NEXT:        Deref : V place
+// CHECK-NEXT:          This : V*
+// CHECK-NEXT:Function V::operator==
+// CHECK-NEXT:  Block
+// CHECK-NEXT:    Return
+// CHECK-NEXT:      Binary == : bool
+// CHECK-NEXT:        Read : int32_t
+// CHECK-NEXT:          Field x : const int32_t place
+// CHECK-NEXT:            Deref : const V place
+// CHECK-NEXT:              This : const V*
+// CHECK-NEXT:        Read : int32_t
+// CHECK-NEXT:          Field x : const int32_t place
+// CHECK-NEXT:            Local o : const V place
+// CHECK-NEXT:Function make
+// CHECK-NEXT:  Block
+// CHECK-NEXT:    Declare v : V
+// CHECK-NEXT:      Construct : V
+// CHECK-NEXT:        Int 1 : int32_t
+// CHECK-NEXT:    Return
+// CHECK-NEXT:      Copy by moving : V
+// CHECK-NEXT:        Local v : V given
+// CHECK-NEXT:Function f
+// CHECK-NEXT:  Block
+// CHECK-NEXT:    Declare c : V
+// CHECK-NEXT:      Copy by moving : V
+// CHECK-NEXT:        Local a : V given
+// CHECK-NEXT:    Evaluate
+// CHECK-NEXT:      Call operator= : V place
+// CHECK-NEXT:        Local b : V place
+// CHECK-NEXT:        Temp : V given
+// CHECK-NEXT:          Call operator+ : V
+// CHECK-NEXT:            Local a : V place
+// CHECK-NEXT:            Local b : V place
+// CHECK-NEXT:    Evaluate
+// CHECK-NEXT:      Read : int32_t
+// CHECK-NEXT:        Assign : int32_t place
+// CHECK-NEXT:          Call operator[] : int32_t place
+// CHECK-NEXT:            Local b : V place
+// CHECK-NEXT:            Int 0 : size_t
+// CHECK-NEXT:          Int 1 : int32_t
+// CHECK-NEXT:    Declare ne : bool
+// CHECK-NEXT:      Unary ! : bool
+// CHECK-NEXT:        Call operator== : bool
+// CHECK-NEXT:          Local a : V place
+// CHECK-NEXT:          Local b : V place
+// CHECK-NEXT:    Declare q : P
+// CHECK-NEXT:      Copy : P
+// CHECK-NEXT:        Local p : P place

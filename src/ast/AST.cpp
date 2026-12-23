@@ -1,6 +1,5 @@
 // Names of operators and built-in types, and the type printer.
 
-#include "ast/BodyInfo.h"
 #include "ast/ASTContext.h"
 #include "ast/Decl.h"
 #include "ast/RecordLayout.h"
@@ -406,10 +405,6 @@ const kern::RecordDecl *kern::RecordDecl::classOf(const FieldDecl *F) {
   return T && T->isRecord() ? T->getRecordDecl() : nullptr;
 }
 
-const kern::RecordDecl *kern::RecordDecl::getBase() const {
-  return classOf(getBaseField());
-}
-
 bool kern::RecordDecl::derivesFrom(const RecordDecl *B) const {
   if (this == B)
     return true;
@@ -784,7 +779,6 @@ using namespace kern;
 /// What the parser recorded about a declaration, without anything semantic
 /// analysis found out.
 void copyParsedParts(Decl *To, const Decl *From) {
-  To->setExprRange(From->getFirstExpr(), From->getNumExprs());
   To->setNumLocals(From->getNumLocals());
 }
 
@@ -974,7 +968,6 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     Copy->setGlobal();
     if (V->isConstinit())
       Copy->setConstinit();
-    Copy->setExprRange(V->getFirstExpr(), V->getNumExprs());
     Copy->setAccess(V->getAccess());
     Copy->setParentClass(New);
     Statics.push_back(Copy);
@@ -982,8 +975,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
   New->setStaticVars(Ctx.copyArray<VarDecl *>(Statics));
   if (R->isVariableTemplate())
     New->setVariableTemplate();
-  // What a static_assert means for these arguments is in the BodyInfo of
-  // the new class; the condition as written is shared.
+  // The condition of a static_assert as written is shared.
   New->setStaticAsserts(R->getStaticAsserts());
   // And friends of its own: "friend bool operator==(const Box&, const
   // Box&)" is a function for each class made from the template.
@@ -1022,68 +1014,6 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
   if (Destructor)
     Destructor->setParent(New);
   return New;
-}
-
-void kern::BodyInfo::forEachBranchTemporary(
-    const Expr *E, llvm::function_ref<void(const Expr *)> Found) const {
-  while (isGLValue(E)) {
-    if (const auto *P = llvm::dyn_cast<ParenExpr>(E)) {
-      E = P->getInner();
-    } else if (const auto *C = llvm::dyn_cast<CastExpr>(E)) {
-      E = C->getOperand();
-    } else if (const auto *M = llvm::dyn_cast<MemberExpr>(E);
-               M && !M->isArrow() && !userConversionOf(E)) {
-      const auto *F =
-          llvm::dyn_cast_or_null<FieldDecl>(get(E).Target);
-      if (!F || !F->getType() || F->getType()->isReference())
-        return;
-      E = M->getBase();
-    } else if (const auto *C = llvm::dyn_cast<ConditionalExpr>(E)) {
-      for (const Expr *Branch : {C->getThen(), C->getElse()}) {
-        if (const Expr *Temp = extendedTemporary(Branch))
-          Found(Temp);
-        else
-          forEachBranchTemporary(Branch, Found);
-      }
-      return;
-    } else {
-      return;
-    }
-  }
-}
-
-void kern::BodyInfo::forEachExtendedByMember(
-    const Expr *E, llvm::function_ref<void(const Expr *)> Found) const {
-  while (const auto *P = llvm::dyn_cast<ParenExpr>(E))
-    E = P->getInner();
-  const auto *List = llvm::dyn_cast<InitListExpr>(E);
-  QualType T = List ? ownTypeOf(List) : QualType();
-  if (!T || !T->isRecord() || userConversionOf(E) || immediateOf(E) ||
-      isCopy(List) || constructorOf(List))
-    return;
-  const RecordDecl *R = T->getRecordDecl();
-  if (R->isUnion() || R->hasConstructors())
-    return;
-  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
-  bool Elements = R->getArrayStorage();
-  llvm::ArrayRef<Expr *> Args = argsOf(List, List->getArgs());
-  for (size_t I = 0; I != Args.size(); ++I) {
-    if (!Args[I]) // "T{.b = 1}" gives a no value
-      continue;
-    if (Elements || !Fields[I]->getType()->isReference()) {
-      forEachExtendedByMember(Args[I], Found);
-      continue;
-    }
-    auto Keep = [&](const Expr *Temp) {
-      Found(Temp);
-      // "S{T{f()}}": what the temporary itself is bound to lives on too.
-      forEachExtendedByMember(Temp, Found);
-    };
-    if (const Expr *Temp = extendedTemporary(Args[I]))
-      Keep(Temp);
-    else
-      forEachBranchTemporary(Args[I], Keep);
-  }
 }
 
 bool kern::hasMutableMember(QualType T) {

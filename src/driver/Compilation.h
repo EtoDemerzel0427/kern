@@ -89,10 +89,9 @@ public:
   /// The root module is last.
   std::vector<Unit> getUnits() const;
 
-  /// Keeps what semantic analysis finds out about every function body
-  /// with the function, for --dump-typed-ast. Without it that record
-  /// lasts only until the body has been turned into KIR.
-  void keepBodyInfo() { KeepBodyInfo = true; }
+  /// Prints the typed tree of each function of the root module once it has
+  /// been checked, for --dump-typed-ast.
+  void dumpTypedTrees(llvm::raw_ostream &OS) { TypedDump = &OS; }
 
   /// The KIR of a module: the functions it defines, then every function
   /// made from a template that they call, directly or through one
@@ -202,7 +201,7 @@ private:
   Times Timings;
   /// Which names each module, and each instantiation, looked up.
   Dependencies Deps;
-  bool KeepBodyInfo = false;
+  llvm::raw_ostream *TypedDump = nullptr;
   std::string RootDir;
   /// Where the module std and the modules below it are.
   std::string StdDir;
