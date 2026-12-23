@@ -3,6 +3,7 @@
 
 #include "ast/Dependencies.h"
 #include "ast/BodyInfo.h"
+#include "hir/Hir.h"
 #include "sema/CodeContext.h"
 #include "sema/TemplateShape.h"
 #include "llvm/ADT/MapVector.h"
@@ -119,8 +120,10 @@ public:
   /// computes on its own is a constant. Destroy: T is a class that needs
   /// destruction, and the value is of a constant, which is destroyed
   /// while compiling.
-  std::function<ConstantRun(const Expr *E, QualType T, const BodyInfo &Info,
-                            const FunctionDecl *Context, bool Destroy)>
+  /// Typed is what E means.
+  std::function<ConstantRun(const Expr *E, const hir::Expr *Typed, QualType T,
+                            const BodyInfo &Info, const FunctionDecl *Context,
+                            bool Destroy)>
       RunConstant;
   /// For RunConstant: the variable at namespace scope or of a class whose
   /// value the computation running now gives, or null
@@ -271,10 +274,10 @@ private:
   /// "for (int32_t i = 0; ...) { int32_t i = 5; }" is an error. Without
   /// a Statement, the outermost scope of its variables (Scope::Statement),
   /// the body hides names like any block (while, do).
-  void checkSubstatement(Stmt *S, const Scope *Statement);
+  hir::Block *checkSubstatement(Stmt *S, const Scope *Statement);
   /// A range-based for is checked as a "for" in the scope of its hidden
   /// variables, Range. The body then starts with the loop variable.
-  void checkFor(ForStmt *F, const Scope *Range = nullptr);
+  hir::Stmt *checkFor(ForStmt *F, const Scope *Range = nullptr);
   /// While the hidden variable of "for (T x : {a, b})" is checked: the
   /// std::initializer_list it refers to.
   QualType RangeListTy;
@@ -353,6 +356,9 @@ private:
   /// that call. False if it is not valid, which has been reported.
   bool checkDefaultArg(const FunctionDecl *F, ParamDecl *P, llvm::SMLoc Loc);
   void workOutDefaultArg(const FunctionDecl *F, ParamDecl *P);
+  /// Runs Check as the default argument of P, recorded in Info.
+  void asDefaultArg(const FunctionDecl *F, const ParamDecl *P, BodyInfo *Info,
+                    llvm::function_ref<void()> Check);
   /// Whether D is something the default argument being checked can only
   /// name where nothing is evaluated: a parameter in front of it, or a
   /// member that each object has. Reports it.
@@ -618,7 +624,7 @@ private:
   /// with Placeholder ("auto", "auto&", "const auto&"); null with an error
   /// if nothing.
   QualType deduceReturnType(QualType Placeholder, Expr *Value);
-  void checkLocalVar(VarDecl *V);
+  hir::Declare *checkLocalVar(VarDecl *V);
   /// "auto [a, b] = e;", once the variable V that holds e or refers to it
   /// is checked: finds the member each name stands for.
   void checkBindings(VarDecl *V);
@@ -629,17 +635,43 @@ private:
   /// the function being checked returns; not a reference or static.
   bool isInFrame(const Decl *D) const;
 
-  void checkStmt(Stmt *S);
+  hir::Stmt *checkStmt(Stmt *S);
+  hir::Stmt *checkIf(IfStmt *S);
+  hir::Stmt *checkRangeFor(RangeForStmt *S);
+  void checkReturn(ReturnStmt *S);
   /// Checks a condition and returns the expression to store back.
   Expr *checkCondition(Expr *Cond);
-  /// The pilot of the typed tree: what the full expression E, which was
-  /// just checked, means (TypedChecker.h).
+
+  //===--- The typed tree (SemaTyped.cpp) ---------------------------------===//
+
+  /// The typed tree of the code being checked (hir/Hir.h). A statement gives
+  /// back its part of it; null where it has an error.
+  hir::Body &typedBody();
+  /// What the full expression E, which was just checked, means
+  /// (TypedChecker.h).
   enum class FullExprUse : uint8_t { Discarded, Condition, Value,
                                      Object, Returned };
-  void buildTyped(Expr *E, FullExprUse Use, QualType T = {});
-  /// The errors there were before the statement being checked.
-  unsigned ErrorsBefore = 0;
-  size_t RecordBefore = 0;
+  hir::Expr *buildTyped(Expr *E, FullExprUse Use, QualType T = {});
+  hir::Expr *recordTyped(const Expr *E, hir::Expr *H, std::string Why);
+  /// The same for E as runConstant computes it, for a T.
+  hir::Expr *buildTypedConstant(const Expr *E, QualType T);
+  /// The default argument or default member value D, written in the code
+  /// being checked.
+  void buildTypedDefault(const Decl *D, Expr *E, QualType T);
+  /// The variable V, whose first value is Init.
+  hir::Declare *typedVariable(const VarDecl *V, hir::Expr *Init);
+  /// The names of a structured binding, for those that need a place.
+  void nameTypedBindings(hir::Declare *D);
+  /// What the static variable V has for storage, as far as it is known.
+  void describeStatic(const VarDecl *V);
+  /// An object of class R is made without a value by a consteval
+  /// constructor in the code being checked: it is always V.
+  void setDefaultObject(const RecordDecl *R, const ConstValue *V);
+  template <typename T, typename... ArgTs> T *makeTyped(ArgTs &&...Args) {
+    return typedBody().make<T>(std::forward<ArgTs>(Args)...);
+  }
+  /// The statements that do something, as one block.
+  hir::Block *typedBlock(llvm::ArrayRef<hir::Stmt *> Stmts, llvm::SMLoc Loc);
   void compareErrors(const Expr *E, llvm::ArrayRef<HeldDiag> Said,
                      bool Accepted, llvm::StringRef Why);
 
@@ -2127,6 +2159,11 @@ private:
   /// constructor's own, whatever it is part of.
   void useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
                   bool Fresh = false, const RecordDecl *Implicit = nullptr);
+  void computeForUse(const UseComputation &C);
+  /// Runs Check as the default code D, of a parameter of F or of a member,
+  /// where it is written, recorded in Info.
+  void inDefaultCode(const Decl *D, const FunctionDecl *F, BodyInfo *Info,
+                     llvm::function_ref<void()> Check);
   /// The default member initializers of R that an object made at Loc
   /// uses: those of the members that Given (if not empty) leaves out.
   void useMemberDefaults(const RecordDecl *R, llvm::SMLoc Loc, bool Fresh,
@@ -2170,7 +2207,7 @@ private:
   /// The [[fallthrough]] statements that are where one may be: the last
   /// statement of a case that is not the last.
   llvm::SmallPtrSet<const Stmt *, 4> Fallthroughs;
-  void checkSwitch(SwitchStmt *S);
+  hir::Stmt *checkSwitch(SwitchStmt *S);
   /// Converts E, an object of a class, to the one integer, char or enum
   /// type it converts to; an error if there is none or more than one.
   bool convertToSwitchable(Expr *E);

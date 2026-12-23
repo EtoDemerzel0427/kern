@@ -9,13 +9,13 @@ hir::PilotStats hir::Stats;
 static const char *nameOf(hir::Kind K) {
   switch (K) {
 #define KIND(X) case hir::Kind::X: return #X;
-  KIND(Local) KIND(Global) KIND(Deref) KIND(Field) KIND(Base) KIND(Index)
+  KIND(Local) KIND(Static) KIND(Global) KIND(Deref) KIND(Field) KIND(Base) KIND(Index)
   KIND(Temp) KIND(Int) KIND(Float) KIND(String) KIND(StringView) KIND(Null)
   KIND(Function) KIND(This) KIND(Read) KIND(Copy) KIND(AddrOf) KIND(Convert)
   KIND(Unary) KIND(Binary) KIND(Logical) KIND(Order) KIND(Construct)
   KIND(Aggregate) KIND(Array) KIND(List) KIND(Zero) KIND(Const) KIND(Assign)
   KIND(AssignClass) KIND(Step) KIND(Cond) KIND(Call) KIND(CallPointer)
-  KIND(Builtin) KIND(Cast) KIND(Sequence) KIND(Try)
+  KIND(Builtin) KIND(Cast) KIND(Sequence) KIND(Try) KIND(Default)
 #undef KIND
   }
   llvm_unreachable("unknown kind of node");
@@ -47,6 +47,9 @@ void hir::dump(const Expr *E, llvm::raw_ostream &OS, unsigned Indent) {
   switch (E->K) {
   case Kind::Local:
     OS << ' ' << cast<Local>(E)->D->getName();
+    return End();
+  case Kind::Static:
+    OS << ' ' << cast<Static>(E)->V->Var->getName();
     return End();
   case Kind::Global:
     OS << ' ' << cast<Global>(E)->V->getName();
@@ -81,6 +84,7 @@ void hir::dump(const Expr *E, llvm::raw_ostream &OS, unsigned Indent) {
   case Kind::Null:
   case Kind::This:
   case Kind::Zero:
+  case Kind::Default:
   case Kind::Const:
     return End();
   case Kind::Function:
@@ -166,6 +170,69 @@ void hir::dump(const Expr *E, llvm::raw_ostream &OS, unsigned Indent) {
   case Kind::Try:
     End();
     return Children({cast<Try>(E)->Object});
+  }
+}
+
+void hir::dump(const Stmt *S, llvm::raw_ostream &OS, unsigned Indent) {
+  if (!S)
+    return;
+  OS.indent(Indent * 2);
+  auto Line = [&](llvm::StringRef Name) { OS << Name << '\n'; };
+  auto Inside = [&](const auto *Part) {
+    if (Part)
+      dump(Part, OS, Indent + 1);
+  };
+  switch (S->K) {
+  case StmtKind::Block:
+    Line("Block");
+    for (const Stmt *Child : cast<Block>(S)->Stmts)
+      Inside(Child);
+    return;
+  case StmtKind::Declare: {
+    const auto *D = cast<Declare>(S);
+    OS << "Declare " << D->V->getName() << " : " << toString(D->Ty)
+       << (D->Static ? " static" : "") << (D->Constant ? " known" : "")
+       << '\n';
+    Inside(D->Init);
+    for (const Declare *Name : D->Names)
+      Inside(static_cast<const Stmt *>(Name));
+    return;
+  }
+  case StmtKind::Evaluate:
+    Line("Evaluate");
+    return Inside(cast<Evaluate>(S)->E);
+  case StmtKind::If:
+    Line(cast<If>(S)->Asks == If::Condition   ? "If"
+         : cast<If>(S)->Asks == If::Compiling ? "If compiling"
+                                              : "If running");
+    Inside(cast<If>(S)->Cond);
+    Inside(cast<If>(S)->Then);
+    if (cast<If>(S)->Else)
+      OS.indent(Indent * 2) << "Else\n";
+    return Inside(cast<If>(S)->Else);
+  case StmtKind::Switch:
+    Line(cast<Switch>(S)->Exhaustive ? "Switch exhaustive" : "Switch");
+    Inside(cast<Switch>(S)->Value);
+    for (const Switch::Section &Part : cast<Switch>(S)->Sections) {
+      OS.indent(Indent * 2) << "Case";
+      for (uint64_t V : Part.Values)
+        OS << ' ' << V;
+      Line(Part.IsDefault ? " default" : "");
+      Inside(static_cast<const Stmt *>(Part.Body));
+    }
+    return;
+  case StmtKind::Loop:
+    Line(cast<Loop>(S)->As == Loop::Do ? "Do" : "Loop");
+    Inside(cast<Loop>(S)->Cond);
+    Inside(cast<Loop>(S)->Next);
+    return Inside(cast<Loop>(S)->Body);
+  case StmtKind::Return:
+    Line("Return");
+    return Inside(cast<Return>(S)->Value);
+  case StmtKind::Break:
+    return Line("Break");
+  case StmtKind::Continue:
+    return Line("Continue");
   }
 }
 

@@ -555,6 +555,19 @@ Convention Convention::of(const FunctionType *T) {
 //   branch %7, if.then, if.end
 //
 // Blocks are numbered where two have the same name: "if.then.4".
+void Function::printLocs(llvm::raw_ostream &OS) const {
+  for (Block B : getBlockOrder())
+    for (uint32_t Id : Blocks[B.Id].Insts)
+      // (Where a temporary is put, and stored to, is nowhere in particular.)
+      if (const Inst &I = Insts[Id];
+          I.Opcode != Op::Store &&
+          !(I.Opcode == Op::Slot && I.Flags & SlotTemporary))
+      OS << "at %" << Id << ' ' << getName(Insts[Id].Opcode) << " <"
+         << llvm::StringRef(Locs[Id].isValid() ? Locs[Id].getPointer() : "?",
+                            Locs[Id].isValid() ? 12 : 1)
+         << ">" << (const void *)Locs[Id].getPointer() << '\n';
+}
+
 void Function::print(llvm::raw_ostream &OS) const {
   OS << "func "
      << (IsExit   ? (ExitOf.Owner ? getSymbolName(ExitOf)

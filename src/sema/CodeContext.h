@@ -161,6 +161,10 @@ struct PieceContext {
   /// The scope the piece is written in, usually that of the template
   /// parameters: those inside it are its own.
   Scope *AroundPiece = nullptr;
+  /// The errors there were before the statement being checked, and what
+  /// had been said (Sema::buildTyped).
+  unsigned ErrorsBefore = 0;
+  size_t RecordBefore = 0;
   /// How many loops enclose the current statement.
   unsigned LoopDepth = 0;
   /// How many switch statements the statement being checked is inside of.

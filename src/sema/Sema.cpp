@@ -1,6 +1,5 @@
 #include "sema/Sema.h"
 
-#include "sema/TypedChecker.h"
 
 #include "ast/ASTContext.h"
 #include "ast/Subobjects.h"
@@ -1678,8 +1677,9 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
     }
     if (Expr *Value =
             convertTo(Init, F->getType(), ConversionSite::Initialization);
-        Value && F->getType()->isReference())
-      checkBoundMember(F, Value);
+        Value &&
+        (!F->getType()->isReference() || checkBoundMember(F, Value)))
+      buildTypedDefault(F, Init, F->getType());
     if (Defer.found())
       F->setComputedPerUse();
   }
@@ -2361,6 +2361,8 @@ void Sema::checkDelegation(FunctionDecl *Ctor) {
   Body->addMemberInit(nullptr, Valid ? List : nullptr, 0);
   if (!Valid)
     return;
+  typedBody().Inits.push_back(
+      {nullptr, buildTyped(List, FullExprUse::Object, R->getType())});
   // C++ leaves a circle undiagnosed; the program would recurse forever.
   const FunctionDecl *Self = Ctor->getCanonical();
   const_cast<FunctionDecl *>(Self)->setDelegateTarget(Target->getCanonical());
@@ -2527,8 +2529,11 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     }
     // "r{x}" binds a reference member to x.
     if (Field->getType()->isReference()) {
-      Body->addMemberInit(Field, checkReferenceMemberInit(Field, MI, Args),
-                          Written);
+      Expr *Bound = checkReferenceMemberInit(Field, MI, Args);
+      Body->addMemberInit(Field, Bound, Written);
+      if (Bound)
+        typedBody().Inits.push_back(
+            {Field, buildTyped(Bound, FullExprUse::Value, Field->getType())});
       return;
     }
     // "m{a, b}" initializes the member the way "T m{a, b};" initializes a
@@ -2539,7 +2544,12 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     // The base is only part of the object: it may be abstract.
     llvm::SaveAndRestore<const InitListExpr *> Base(
         BaseInit, Field->isBase() ? List : nullptr);
-    Body->addMemberInit(Field, checkInitList(List) ? List : nullptr, Written);
+    bool Made = !checkInitList(List).isNull();
+    Body->addMemberInit(Field, Made ? List : nullptr, Written);
+    if (Made)
+      typedBody().Inits.push_back(
+          {Field, buildTyped(List, FullExprUse::Object,
+                             Field->getType().withoutConst())});
   };
 
   for (const MemberInit &MI : Ctor->getMemberInits()) {
@@ -4201,8 +4211,10 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   checkMembersDestroy(F);
   if (F->isConstructor())
     checkMemberInits(F); // they can use the parameters
+  llvm::SmallVector<hir::Stmt *, 32> Typed;
   for (Stmt *S : F->getBody()->getBody())
-    checkStmt(S);
+    Typed.push_back(checkStmt(S));
+  typedBody().Code = typedBlock(Typed, F->getBody()->getLoc());
   finishImmediates(F);
   // No "return value;": "auto" is void. "auto&" has nothing to refer to.
   if (F->hasPendingReturnType()) {
@@ -4316,6 +4328,7 @@ void Sema::checkSynthesizedBody(FunctionDecl *F) {
   {
     PieceSwitch Own(*this);
     Body = Info;
+    typedBody();
     CurFunction = F;
     ImmediateScope Immediates(*this);
     markUsed(F);
@@ -4788,18 +4801,17 @@ bool Sema::leavesCase(const Stmt *S) const {
   }
 }
 
-void Sema::checkSwitch(SwitchStmt *S) {
+hir::Stmt *Sema::checkSwitch(SwitchStmt *S) {
   // The variable of "switch (init; value)" is visible in every case, and
   // none of them can redeclare it.
   Scope SwitchScope(CurScope);
-  if (S->getInit())
-    checkStmt(S->getInit());
+  hir::Stmt *Init = S->getInit() ? checkStmt(S->getInit()) : nullptr;
   QualType Ty = checkExpr(S->getCond()).withoutConst();
   if (Ty && Ty->isRecord()) {
     // An object of a class that converts to one integer or enum type
     // ([conv.general]/5).
     if (!convertToSwitchable(S->getCond()))
-      return;
+      return nullptr;
     Ty = typeOf(S->getCond()).withoutConst();
   }
   if (Ty && !Ty->isInteger() && !Ty->isChar() && !Ty->isEnum()) {
@@ -4811,8 +4823,9 @@ void Sema::checkSwitch(SwitchStmt *S) {
     Ty = {};
   }
 
+  hir::Expr *Value = nullptr;
   if (Ty)
-    buildTyped(S->getCond(), FullExprUse::Value, Ty);
+    Value = buildTyped(S->getCond(), FullExprUse::Value, Ty);
 
   // "using enum" in front of the first case holds for all of them.
   for (UsingEnumStmt *U : S->getUsings())
@@ -4822,8 +4835,11 @@ void Sema::checkSwitch(SwitchStmt *S) {
   llvm::DenseMap<uint64_t, llvm::SMLoc> Seen;
   llvm::SMLoc Default;
   llvm::ArrayRef<SwitchSection> Sections = S->getSections();
+  llvm::SmallVector<hir::Switch::Section, 8> Typed;
   for (size_t I = 0; I != Sections.size(); ++I) {
     const SwitchSection &Section = Sections[I];
+    llvm::SmallVector<uint64_t, 4> Values;
+    bool IsDefault = false;
     for (const CaseLabel &L : Section.Labels) {
       if (!L.Value) {
         if (Default.isValid()) {
@@ -4831,6 +4847,7 @@ void Sema::checkSwitch(SwitchStmt *S) {
           note(Default, "the first one is here");
         }
         Default = L.Loc;
+        IsDefault = true;
         continue;
       }
       // A literal that needs more than 32 bits gets them from the value
@@ -4881,6 +4898,7 @@ void Sema::checkSwitch(SwitchStmt *S) {
         note(It->second, "it is here");
       }
       Body->setCaseValue(L.Value, Bits);
+      Values.push_back(Bits);
     }
 
     llvm::ArrayRef<Stmt *> Stmts = Section.Body->getBody();
@@ -4888,12 +4906,12 @@ void Sema::checkSwitch(SwitchStmt *S) {
     const Stmt *Final = Stmts.empty() ? nullptr : Stmts.back();
     if (Final && isa<FallthroughStmt>(Final) && !Last)
       Fallthroughs.insert(Final);
-    {
-      // The statements of a case are a scope: a variable declared in one
-      // case does not exist in the next, so no case starts in the middle
-      // of the life of an object.
-      checkSubstatement(Section.Body, CurScope);
-    }
+    // The statements of a case are a scope: a variable declared in one
+    // case does not exist in the next, so no case starts in the middle
+    // of the life of an object.
+    hir::Block *Inside = checkSubstatement(Section.Body, CurScope);
+    Typed.push_back({typedBody().copy(llvm::ArrayRef<uint64_t>(Values)),
+                     IsDefault, Inside});
     if (Final && isa<FallthroughStmt>(Final))
       continue; // allowed, or reported where it is
     // Labels with nothing after them share the statements of the next
@@ -4927,6 +4945,13 @@ void Sema::checkSwitch(SwitchStmt *S) {
     // of it would say the same thing twice.
     Body->setExhaustive(S);
   }
+  if (!Value)
+    return nullptr;
+  auto *Choice = makeTyped<hir::Switch>(
+      Value, typedBody().copy(llvm::ArrayRef<hir::Switch::Section>(Typed)),
+      Body->isExhaustive(S), S->getLoc());
+  return Init ? typedBlock({Init, Choice}, S->getLoc())
+              : static_cast<hir::Stmt *>(Choice);
 }
 
 bool Sema::convertToSwitchable(Expr *E) {
@@ -5548,7 +5573,7 @@ void Sema::checkBindings(VarDecl *V) {
   }
 }
 
-void Sema::checkLocalVar(VarDecl *V) {
+hir::Declare *Sema::checkLocalVar(VarDecl *V) {
   // After errors, a local left without a type, also silently because of
   // an error reported before, or of a class an error left invalid, cannot
   // be run, nor can the body it is in.
@@ -5587,7 +5612,7 @@ void Sema::checkLocalVar(VarDecl *V) {
   // may have errors of its own.
   if (V->isInvalid()) {
     checkStandalone(V->getInitArgs());
-    return;
+    return nullptr;
   }
   // "auto [a, b] = {1, 2};": there is no object to take apart, in C++
   // either.
@@ -5598,13 +5623,13 @@ void Sema::checkLocalVar(VarDecl *V) {
             "a structured binding takes an object apart, and a list alone is "
             "not one; write its type in front, as in '= T{...}'",
             L->getRange());
-      return;
+      return nullptr;
     }
 
   QualType Declared = resolveOrDeduceType(V->getTypeRepr(), V->getInitArgs(),
                                           /*AllowAuto=*/true);
   if (!Declared)
-    return;
+    return nullptr;
   llvm::ArrayRef<Expr *> Args = V->getInitArgs();
 
   // A variable at namespace scope or of a class can be named in its own
@@ -5632,22 +5657,22 @@ void Sema::checkLocalVar(VarDecl *V) {
          cast<InitListExpr>(Args[0])->isBracedList())) {
       error(V->getNameLoc(), "a variable declared 'decltype(auto)' needs "
                              "an initializer of the form '= value'");
-      return;
+      return nullptr;
     }
     QualType InitTy = checkExpr(Args[0]);
     if (!InitTy)
-      return;
+      return nullptr;
     if (InitTy->isVoid() || InitTy->isNullPtr()) {
       error(Args[0]->getLoc(),
             "cannot deduce a variable type from an initializer of type '" +
                 toString(InitTy) + "'",
             Args[0]->getRange());
-      return;
+      return nullptr;
     }
     Declared = decltypeOf(Args[0], InitTy);
     if (!Declared ||
         !checkPlaceholder(D, Declared, Args[0]->getLoc(), Args[0]->getRange()))
-      return;
+      return nullptr;
   }
 
   // A reference is another name for an existing object, so there is nothing
@@ -5660,14 +5685,14 @@ void Sema::checkLocalVar(VarDecl *V) {
                   "and " + llvm::Twine(Args.size()) + " values are given"
                 : "reference '" + V->getName() + "' must be bound to an "
                   "object where it is declared");
-      return;
+      return nullptr;
     }
     QualType Referent = Declared->getReferent();
     bool Deduce = hasPlaceholder(Referent);
     // The hidden variable of "for (T x : {a, b})" is told its type.
     QualType InitTy = checkExpr(Args[0], Deduce ? RangeListTy : Referent);
     if (!InitTy)
-      return;
+      return nullptr;
     if (Deduce) {
       // "auto&" takes the object's type as it is, const included;
       // "const auto&" adds const.
@@ -5676,7 +5701,7 @@ void Sema::checkLocalVar(VarDecl *V) {
               "cannot deduce a reference type from an initializer of type '" +
                   toString(InitTy) + "'",
               Args[0]->getRange());
-        return;
+        return nullptr;
       }
       // "auto&&" takes anything, like "T&&" in a function template: for
       // an object still in use it is an ordinary reference to it, for a
@@ -5689,7 +5714,7 @@ void Sema::checkLocalVar(VarDecl *V) {
               "that is still in use; write '" +
                   toString(Ctx.getReferenceType(Referent)) + "'",
               Args[0]->getRange());
-        return;
+        return nullptr;
       }
       QualType Auto;
       QualType Object = deducePlaceholder(Referent, InitTy, Auto);
@@ -5699,19 +5724,19 @@ void Sema::checkLocalVar(VarDecl *V) {
                   "', a reference to a pointer, and its initializer has type "
                   "'" + toString(InitTy) + "'",
               Args[0]->getRange());
-        return;
+        return nullptr;
       }
       if (Forwarding && isLValue(Args[0]))
         Auto = Ctx.getReferenceType(Auto);
       if (!checkPlaceholder(V->getTypeRepr(), Auto, Args[0]->getLoc(),
                             Args[0]->getRange()))
-        return;
+        return nullptr;
       Declared = Ctx.getReferenceType(
           Object, Declared->isRValueReference() && !isLValue(Args[0]));
     }
     Expr *Init = convertTo(Args[0], Declared, ConversionSite::Initialization);
     if (!Init)
-      return;
+      return nullptr;
     // Bound to a temporary or to a member or base of one, the reference
     // keeps the whole temporary alive ([class.temporary]/6); the path
     // leads from it to the object the reference names.
@@ -5740,6 +5765,8 @@ void Sema::checkLocalVar(VarDecl *V) {
           isBoundWhole(Args[0], Temp) && Declared->getReferent().isConst())
         Object = Object.withConst();
       checkStaticLocal(V, Object);
+      if (!Body->var(V).Ty)
+        return nullptr;
     } else if (V->isConstexpr() && !V->isGlobal()) {
       // What it is bound to has to be known while compiling, as in C++;
       // the program binds it as any other reference.
@@ -5752,7 +5779,12 @@ void Sema::checkLocalVar(VarDecl *V) {
         Body->var(V).Constant = C;
       }
     }
-    return;
+    if (V->isGlobal())
+      return nullptr;
+    return typedVariable(
+        V, Body->var(V).StaticInit
+               ? nullptr
+               : buildTyped(Args[0], FullExprUse::Value, Declared));
   }
 
   bool IsAuto = hasPlaceholder(Declared);
@@ -5760,7 +5792,7 @@ void Sema::checkLocalVar(VarDecl *V) {
 
   if (Declared->isVoid()) {
     error(V->getLoc(), "a variable cannot have type 'void'");
-    return;
+    return nullptr;
   }
 
   QualType Ty;
@@ -5770,7 +5802,7 @@ void Sema::checkLocalVar(VarDecl *V) {
     if (V->getInitStyle() != VarDecl::InitStyle::Copy) {
       error(V->getNameLoc(), "a variable declared 'auto' needs an initializer "
                              "of the form '= value'");
-      return;
+      return nullptr;
     }
     if (const auto *L = dyn_cast<InitListExpr>(Args[0]); L && L->isBracedList()) {
       error(Args[0]->getLoc(),
@@ -5778,17 +5810,17 @@ void Sema::checkLocalVar(VarDecl *V) {
             "makes '" + V->getName() + "' a std::initializer_list, which is "
             "rarely what was meant (spec §3.2); write the type",
             Args[0]->getRange());
-      return;
+      return nullptr;
     }
     QualType InitTy = checkExpr(Args[0]);
     if (!InitTy)
-      return;
+      return nullptr;
     if (InitTy->isVoid() || InitTy->isNullPtr()) {
       error(Args[0]->getLoc(),
             "cannot deduce a variable type from an initializer of type '" +
                 toString(InitTy) + "'",
             Args[0]->getRange());
-      return;
+      return nullptr;
     }
     QualType Auto;
     Ty = deducePlaceholder(Declared, InitTy.withoutConst(), Auto)
@@ -5799,23 +5831,23 @@ void Sema::checkLocalVar(VarDecl *V) {
                 toString(Declared.withoutConst()) + "', a pointer, and its "
                 "initializer has type '" + toString(InitTy) + "'",
             Args[0]->getRange());
-      return;
+      return nullptr;
     }
     if (!checkPlaceholder(V->getTypeRepr(), Auto, Args[0]->getLoc(),
                           Args[0]->getRange()))
-      return;
+      return nullptr;
     if (!requireConcrete(Ty, V->getNameLoc()))
-      return;
+      return nullptr;
     // The types match by construction; this checks that a class object
     // may be copied.
     if (!convertTo(Args[0], Ty, ConversionSite::Initialization)) {
       buildTyped(Args[0], FullExprUse::Value, Ty);
-      return;
+      return nullptr;
     }
   } else {
     Ty = Declared.withoutConst();
     if (!requireConcrete(Ty, V->getNameLoc()))
-      return;
+      return nullptr;
     // "T x;" for a class with constructors calls the one without
     // parameters, exactly like "T x{};".
     VarDecl::InitStyle Style = V->getInitStyle();
@@ -5826,7 +5858,7 @@ void Sema::checkLocalVar(VarDecl *V) {
     case VarDecl::InitStyle::None:
       if (Ty->isRecord() && Ty->getRecordDecl()->hasVirtualBases()) {
         reportNoDefaultConstructor(Ty->getRecordDecl(), V->getNameLoc());
-        return;
+        return nullptr;
       }
       // A scalar must be given a value. A class object may be created
       // without one if all of its members have default values (spec §3.2).
@@ -5834,7 +5866,7 @@ void Sema::checkLocalVar(VarDecl *V) {
         error(V->getNameLoc(), "variable '" + V->getName() +
                                    "' must be initialized; write '" +
                                    V->getName() + "{}' for a zero value");
-        return;
+        return nullptr;
       }
       if (Ty->getRecordDecl()->isUnion() &&
           !Ty->getRecordDecl()->hasConstructors() &&
@@ -5845,7 +5877,7 @@ void Sema::checkLocalVar(VarDecl *V) {
                   "' it holds; write '" + V->getName() +
                   "{value}' to give its first member a value, or '" +
                   V->getName() + "{}' for zero");
-        return;
+        return nullptr;
       }
       if (const FieldDecl *F = findUninitializedField(Ty->getRecordDecl());
           F && F->isArray()) {
@@ -5855,13 +5887,13 @@ void Sema::checkLocalVar(VarDecl *V) {
               "elements of '" + toString(Ty) + "' have no default value; "
               "write '" + V->getName() + "{}' to make them zero, or give "
               "them values: '" + V->getName() + "{a, b, ...}'");
-        return;
+        return nullptr;
       } else if (F && Ty->getRecordDecl()->isClosure()) {
         error(V->getNameLoc(),
               "variable '" + V->getName() + "' must be initialized: the "
               "closure type of a lambda that captures variables has no "
               "default constructor; copy another object of it");
-        return;
+        return nullptr;
       } else if (const FunctionDecl *Blocked =
                      F ? findBlockedDefault(F) : nullptr) {
         error(V->getNameLoc(), "variable '" + V->getName() +
@@ -5870,14 +5902,14 @@ void Sema::checkLocalVar(VarDecl *V) {
                                    describeFieldOf(Ty->getRecordDecl(), F) +
                                    " is " + getSpelling(Blocked->getAccess()));
         note(Blocked->getNameLoc(), "it is declared here");
-        return;
+        return nullptr;
       } else if (F && F->isBase()) {
         error(V->getNameLoc(),
               "variable '" + V->getName() + "' must be initialized: its " +
                   describeField(F) + " " +
                   lacksDefault(F->getType()->getRecordDecl()));
         note(F->getNameLoc(), "the base class is named here");
-        return;
+        return nullptr;
       } else if (const FieldDecl *Ref =
                      F ? findUnboundReference(Ty->getRecordDecl()) : nullptr) {
         error(V->getNameLoc(),
@@ -5886,14 +5918,14 @@ void Sema::checkLocalVar(VarDecl *V) {
                   "' has to be bound to an object");
         note(Ref->getNameLoc(),
              "member '" + Ref->getName() + "' is declared here");
-        return;
+        return nullptr;
       } else if (F) {
         error(V->getNameLoc(),
               "variable '" + V->getName() + "' must be initialized: member '" +
                   F->getName() + "' has no default value; write '" +
                   V->getName() + "{}' to zero the members without one");
         note(F->getNameLoc(), "member '" + F->getName() + "' is declared here");
-        return;
+        return nullptr;
       }
       markDefaultInitUsed(Ty->getRecordDecl(), V->getNameLoc());
       break;
@@ -5904,7 +5936,7 @@ void Sema::checkLocalVar(VarDecl *V) {
         setType(List, Ty);
         if (!checkInitList(List)) {
           buildTyped(List, FullExprUse::Object, Ty);
-          return;
+          return nullptr;
         }
         Body->var(V).Init = List;
         break;
@@ -5914,14 +5946,14 @@ void Sema::checkLocalVar(VarDecl *V) {
       if (Args.size() > 1) {
         error(Args[1]->getLoc(), "a variable of type '" + toString(Ty) +
                                      "' is initialized from a single value");
-        return;
+        return nullptr;
       }
       [[fallthrough]];
     case VarDecl::InitStyle::Copy: {
       if (!checkExpr(Args[0], Ty) ||
           !convertTo(Args[0], Ty, ConversionSite::Initialization)) {
         buildTyped(Args[0], FullExprUse::Value, Ty);
-        return;
+        return nullptr;
       }
       // "std::initializer_list<int32_t> l = {1, 2};": the elements live as
       // long as l, as in C++.
@@ -5933,7 +5965,7 @@ void Sema::checkLocalVar(VarDecl *V) {
   }
 
   if (!checkDestroy(Ty, V->getNameLoc()))
-    return;
+    return nullptr;
   markDestroyUsed(Ty);
 
   // The value of a constant is worked out here (ConstantEval.cpp, or by
@@ -5962,7 +5994,7 @@ void Sema::checkLocalVar(VarDecl *V) {
   } else if (V->isConstexpr() && !V->isGlobal() && !V->isStaticLocal()) {
     if (Ty->isReference()) {
       error(V->getNameLoc(), "a constexpr reference is not implemented yet");
-      return;
+      return nullptr;
     }
     const Expr *Init = Body->var(V).Init;
     if (!Init && Args.size() == 1)
@@ -5981,14 +6013,24 @@ void Sema::checkLocalVar(VarDecl *V) {
   Harmless.reset();
 
   Body->var(V).Ty = IsConst ? Ty.withConst() : Ty;
-  if (V->isStaticLocal() || V->isGlobal() || Body->var(V).Constant)
-    ; // not done where it is written
-  else if (Body->var(V).Init)
-    buildTyped(Body->var(V).Init, FullExprUse::Object, Ty);
-  else if (!Args.empty())
-    buildTyped(Args[0], FullExprUse::Value, Ty);
+  if (V->isGlobal())
+    return nullptr;
   if (V->isStaticLocal())
     checkStaticLocal(V, Ty);
+  const VarInfo &Var = Body->var(V);
+  if (!Var.Ty)
+    return nullptr;
+  hir::Expr *Init = nullptr;
+  if (Var.Constant || Var.StaticInit)
+    ; // known already
+  else if (Var.Init)
+    Init = buildTyped(Var.Init, FullExprUse::Object, Ty);
+  else if (!Args.empty())
+    Init = buildTyped(Args[0], FullExprUse::Value, Ty);
+  else if (V->getInitStyle() == VarDecl::InitStyle::None)
+    // Default arguments of a constructor are used at the variable.
+    Init = makeTyped<hir::Simple>(hir::Kind::Default, Ty, V->getNameLoc());
+  return typedVariable(V, Init);
 }
 
 const ConstValue *Sema::referenceValue(VarDecl *V, const llvm::Twine &What,
@@ -6083,6 +6125,7 @@ void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
   VarInfo &Var = Body->var(V);
   QualType Ty = Var.Ty;
   Var.StaticObject = Object;
+  describeStatic(V); // it may be named in its own first value
   if (V->keepsTemporaries()) {
     // The elements are made on the stack of the function, which they
     // would have to outlive.
@@ -6165,133 +6208,56 @@ void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
     return;
   }
   Var.StaticInit = Value;
+  describeStatic(V);
 }
 
 //===----------------------------------------------------------------------===//
 // Statements
 //===----------------------------------------------------------------------===//
 
-void Sema::checkSubstatement(Stmt *S, const Scope *Statement) {
+hir::Block *Sema::checkSubstatement(Stmt *S, const Scope *Statement) {
   Scope Own(CurScope);
   Own.Statement = Statement;
+  llvm::SmallVector<hir::Stmt *, 16> Typed;
   if (auto *C = dyn_cast<CompoundStmt>(S))
     for (Stmt *Child : C->getBody())
-      checkStmt(Child);
+      Typed.push_back(checkStmt(Child));
   else
-    checkStmt(S);
+    Typed.push_back(checkStmt(S));
+  return typedBlock(Typed, S->getLoc());
 }
 
-void Sema::checkFor(ForStmt *F, const Scope *Range) {
+hir::Stmt *Sema::checkFor(ForStmt *F, const Scope *Range) {
   Scope Own(CurScope);
-  if (F->getInit())
-    checkStmt(F->getInit());
+  hir::Stmt *Init = F->getInit() ? checkStmt(F->getInit()) : nullptr;
+  hir::Expr *Cond = nullptr, *Next = nullptr;
   if (F->getCond()) {
     checkCondition(F->getCond());
-    buildTyped(F->getCond(), FullExprUse::Condition);
+    Cond = buildTyped(F->getCond(), FullExprUse::Condition);
   }
   if (F->getInc()) {
     if (checkExpr(F->getInc()))
       checkDiscarded(F->getInc());
-    buildTyped(F->getInc(), FullExprUse::Discarded);
+    Next = buildTyped(F->getInc(), FullExprUse::Discarded);
   }
   ++LoopDepth;
+  hir::Stmt *Repeated;
   if (Range) {
     // "{ T x = *it; body }": the body cannot redeclare x.
     auto Each = cast<CompoundStmt>(F->getBody())->getBody();
     Scope LoopVar(CurScope);
     LoopVar.Statement = Range;
-    checkStmt(Each[0]);
-    checkSubstatement(Each[1], Range);
+    hir::Stmt *Variable = checkStmt(Each[0]);
+    Repeated = typedBlock({Variable, checkSubstatement(Each[1], Range)},
+                          F->getBody()->getLoc());
   } else {
-    checkSubstatement(F->getBody(), &Own);
+    Repeated = checkSubstatement(F->getBody(), &Own);
   }
   --LoopDepth;
-}
-
-/// Whether the new checker says the same of E, which has an error, as the
-/// old one just did.
-void Sema::compareErrors(const Expr *E, llvm::ArrayRef<HeldDiag> Said,
-                         bool Accepted, llvm::StringRef Why) {
-  using Kind = llvm::SourceMgr::DiagKind;
-  hir::PilotStats::WrongCode W{E->getLoc(), "", {}, {}};
-  auto Text = [](Kind K, llvm::StringRef Msg,
-                 llvm::ArrayRef<llvm::SMRange> Ranges) {
-    std::string S = (K == Kind::DK_Error ? "error: " : "note: ") + Msg.str();
-    for (llvm::SMRange R : Ranges)
-      if (R.isValid())
-        S += " [" +
-             llvm::StringRef(R.Start.getPointer(),
-                             R.End.getPointer() - R.Start.getPointer())
-                 .take_until([](char C) { return C == '\n'; })
-                 .str() +
-             "]";
-    return S;
-  };
-  for (const auto &D : llvm::ArrayRef(Diags.Record).drop_front(RecordBefore))
-    if (D.Kind != Kind::DK_Warning)
-      W.Old.push_back({D.Loc, Text(D.Kind, D.Msg, D.Ranges)});
-  bool Errors = false;
-  for (const HeldDiag &D : Said)
-    if (D.TheKind != HeldDiag::Warning) {
-      Errors |= D.TheKind == HeldDiag::Error;
-      W.New.push_back({D.Loc, Text(D.TheKind == HeldDiag::Error
-                                       ? Kind::DK_Error
-                                       : Kind::DK_Note,
-                                   D.Msg, D.Ranges)});
-    }
-  if (Errors) {
-    auto Less = [](const auto &A, const auto &B) {
-      return std::make_pair(A.first.getPointer(), llvm::StringRef(A.second)) <
-             std::make_pair(B.first.getPointer(), llvm::StringRef(B.second));
-    };
-    auto Old = W.Old, New = W.New;
-    llvm::sort(Old, Less);
-    llvm::sort(New, Less);
-    W.What = W.Old == W.New ? "SAME" : Old == New ? "REORDERED" : "DIFFERENT";
-  } else {
-    W.What = Accepted ? "ACCEPTED" : ("SILENT " + Why).str();
-  }
-  hir::Stats.Wrong.push_back(std::move(W));
-}
-
-void Sema::buildTyped(Expr *E, FullExprUse Use, QualType T) {
-  // An expression with an error: is there one for the new checker too?
-  bool Wrong = Diags.getNumErrors() > ErrorsBefore;
-  if (hir::Mode == hir::PilotMode::Off || Trap || (ErrorsBefore && !Wrong))
-    return;
-  if (!Body->Typed)
-    Body->Typed = std::make_shared<hir::Body>();
-  TypedChecker C(*this, *Body->Typed);
-  hir::Expr *H = nullptr;
-  DiagTrap Quiet;
-  std::vector<HeldDiag> Said;
-  {
-    // Where the old checker found an error, what the new one says is kept
-    // to compare; elsewhere it should have nothing to say.
-    llvm::SaveAndRestore<DiagTrap *> In(Trap, Wrong ? nullptr : &Quiet);
-    llvm::SaveAndRestore<std::vector<HeldDiag> *> Kept(Held,
-                                                       Wrong ? &Said : nullptr);
-    switch (Use) {
-    case FullExprUse::Discarded: H = C.discarded(E); break;
-    case FullExprUse::Condition: H = C.condition(E); break;
-    case FullExprUse::Value: H = C.initializer(E, T); break;
-    case FullExprUse::Object: H = C.created(cast<InitListExpr>(E), T); break;
-    case FullExprUse::Returned: H = C.returned(E, T); break;
-    }
-  }
-  if (Wrong) {
-    compareErrors(E, Said, H != nullptr, C.Why);
-    return;
-  }
-  ++hir::Stats.Roots;
-  if (!H || Quiet.Errors) {
-    hir::Stats.Failures.push_back(
-        {E->getLoc(), Quiet.Errors ? "sema: " + Quiet.First
-                                   : C.Why.empty() ? "?" : C.Why});
-    return;
-  }
-  ++hir::Stats.Covered;
-  Body->Typed->setRoot(E, H);
+  auto *Loop = makeTyped<hir::Loop>(hir::Loop::For, Cond, Next, Repeated,
+                                    F->getLoc());
+  return Init ? typedBlock({Init, Loop}, F->getLoc())
+              : static_cast<hir::Stmt *>(Loop);
 }
 
 Expr *Sema::checkCondition(Expr *Cond) {
@@ -6308,366 +6274,394 @@ Expr *Sema::checkCondition(Expr *Cond) {
   return Cond;
 }
 
-void Sema::checkStmt(Stmt *S) {
-  ErrorsBefore = Diags.getNumErrors();
-  RecordBefore = Diags.Record.size();
-  switch (S->getKind()) {
-  case Stmt::K_Compound:
-    checkSubstatement(S, /*Statement=*/nullptr);
-    return;
+hir::Stmt *Sema::checkIf(IfStmt *If) {
+  // The variable of "if (init; cond)" is visible in both branches and
+  // nowhere else.
+  Scope IfScope(CurScope);
+  hir::Stmt *Init = If->getInit() ? checkStmt(If->getInit()) : nullptr;
+  if (!If->isConsteval())
+    checkCondition(If->getCond());
+  hir::Expr *Typed = nullptr;
+  if (!If->isConsteval() && !If->isConstexpr())
+    Typed = buildTyped(If->getCond(), FullExprUse::Condition);
 
-  case Stmt::K_Decl:
-    checkLocalVar(cast<DeclStmt>(S)->getVar());
-    return;
-
-  case Stmt::K_Expr:
-    if (checkExpr(cast<ExprStmt>(S)->getExpr()))
-      checkDiscarded(cast<ExprStmt>(S)->getExpr());
-    buildTyped(cast<ExprStmt>(S)->getExpr(), FullExprUse::Discarded);
-    return;
-
-  case Stmt::K_If: {
-    auto *If = cast<IfStmt>(S);
-    // The variable of "if (init; cond)" is visible in both branches and
-    // nowhere else.
-    Scope IfScope(CurScope);
-    if (If->getInit())
-      checkStmt(If->getInit());
-    if (!If->isConsteval())
-      checkCondition(If->getCond());
-    if (!If->isConsteval() && !If->isConstexpr())
-      buildTyped(If->getCond(), FullExprUse::Condition);
-
-    // "if constexpr": the branch that is not taken is no part of the
-    // function. In an instantiation it is not checked either, which is
-    // the point: it may be code that only works for other template
-    // arguments. Code outside templates is the same for everybody who
-    // compiles it, so there both branches have to be correct.
-    bool CheckThen = true, CheckElse = true;
-    if (If->isConstexpr()) {
-      std::optional<llvm::APSInt> Cond = evaluateConstant(
-          If->getCond(), "the condition of 'if constexpr'");
-      if (Cond) {
-        Body->setValue(If->getCond(), Cond->getBoolValue());
-        if (InInstantiation)
-          (Cond->getBoolValue() ? CheckElse : CheckThen) = false;
-      }
+  // "if constexpr": the branch that is not taken is no part of the
+  // function. In an instantiation it is not checked either, which is
+  // the point: it may be code that only works for other template
+  // arguments. Code outside templates is the same for everybody who
+  // compiles it, so there both branches have to be correct.
+  bool CheckThen = true, CheckElse = true, TakeThen = false;
+  if (If->isConstexpr()) {
+    std::optional<llvm::APSInt> Cond = evaluateConstant(
+        If->getCond(), "the condition of 'if constexpr'");
+    if (Cond) {
+      TakeThen = Cond->getBoolValue();
+      Body->setValue(If->getCond(), TakeThen);
+      if (InInstantiation)
+        (TakeThen ? CheckElse : CheckThen) = false;
     }
-    // The branch of "if consteval" that runs while compiling.
-    auto Branch = [&](bool Then) {
-      bool Compiling =
-          (If->getIfKind() == IfStmt::IfKind::Consteval && Then) ||
-          (If->getIfKind() == IfStmt::IfKind::NotConsteval && !Then);
-      if (Compiling)
-        CompileTimeBranches.push_back(Body);
-      checkSubstatement(Then ? If->getThen() : If->getElse(), CurScope);
-      if (Compiling)
-        CompileTimeBranches.pop_back();
-    };
-    if (CheckThen)
-      Branch(true);
-    if (If->getElse() && CheckElse)
-      Branch(false);
+  }
+  // The branch of "if consteval" that runs while compiling.
+  auto Branch = [&](bool Then) -> hir::Stmt * {
+    bool Compiling =
+        (If->getIfKind() == IfStmt::IfKind::Consteval && Then) ||
+        (If->getIfKind() == IfStmt::IfKind::NotConsteval && !Then);
+    if (Compiling)
+      CompileTimeBranches.push_back(Body);
+    hir::Stmt *Part =
+        checkSubstatement(Then ? If->getThen() : If->getElse(), CurScope);
+    if (Compiling)
+      CompileTimeBranches.pop_back();
+    return Part;
+  };
+  hir::Stmt *Then = CheckThen ? Branch(true) : nullptr;
+  hir::Stmt *Else = If->getElse() && CheckElse ? Branch(false) : nullptr;
+  if (If->isConstexpr())
+    return typedBlock({Init, TakeThen ? Then : Else}, If->getLoc());
+  hir::Stmt *Choice = makeTyped<hir::If>(
+      If->getIfKind() == IfStmt::IfKind::Consteval ? hir::If::Compiling
+      : If->isConsteval()                          ? hir::If::Running
+                                                   : hir::If::Condition,
+      Typed, Then, Else, If->getLoc());
+  return Init ? typedBlock({Init, Choice}, If->getLoc()) : Choice;
+}
+
+hir::Stmt *Sema::checkRangeFor(RangeForStmt *F) {
+  Scope ForScope(CurScope);
+  hir::Stmt *Init = F->getInit() ? checkStmt(F->getInit()) : nullptr;
+  VarDecl *RangeVar = F->getRangeVar()->getVar();
+  if (auto *List = dyn_cast<InitListExpr>(F->getRangeExpr());
+      List && List->isBracedList()) {
+    // "for (T x : {a, b})": the range is a std::initializer_list.
+    RangeListTy = rangeListType(List, F->getLoopVar());
+    if (!RangeListTy)
+      return nullptr;
+  }
+  hir::Stmt *Over = checkStmt(F->getRangeVar());
+  RangeListTy = {};
+  QualType RangeTy = Body->var(RangeVar).Ty;
+  if (!RangeTy)
+    return nullptr;
+  RangeTy = RangeTy.getNonReferenceType();
+  const RecordDecl *Class =
+      RangeTy->isRecord() ? RangeTy->getRecordDecl() : nullptr;
+  auto Has = [&](llvm::StringRef Name) {
+    llvm::SmallVector<FunctionDecl *, 2> Methods;
+    memberOverloads(memberScope(Class, Name), Name, &Methods, nullptr);
+    return !Methods.empty();
+  };
+  if (!Class || !Has("begin") || !Has("end")) {
+    const Expr *Range = F->getRangeExpr();
+    error(Range->getLoc(),
+          "cannot loop over a value of type '" +
+              toString(RangeTy.withoutConst()) +
+              "': a range-based for calls its member functions 'begin()' "
+              "and 'end()'" +
+              (Class ? ", and '" + Class->getName() + "' has no '" +
+                           (Class->findMethod("begin") ? "end" : "begin") +
+                           "'"
+                     : llvm::Twine()),
+          Range->getRange());
+    return nullptr;
+  }
+  hir::Stmt *Begin = checkStmt(F->getBeginVar());
+  hir::Stmt *End = checkStmt(F->getEndVar());
+  if (!Body->var(F->getBeginVar()->getVar()).Ty ||
+      !Body->var(F->getEndVar()->getVar()).Ty)
+    return nullptr;
+  hir::Stmt *Loop = checkFor(F->getLoop(), CurScope);
+  return typedBlock({Init, Over, Begin, End, Loop}, F->getLoc());
+}
+
+void Sema::checkReturn(ReturnStmt *R) {
+  QualType RetTy = CurFunction->getReturnType();
+  if (!RetTy) { // a deduced return type that went wrong before
+    if (R->getValue() && !typeOf(R->getValue()))
+      checkExpr(R->getValue());
     return;
   }
-
-  case Stmt::K_StaticAssert:
-    checkStaticAssert(cast<StaticAssertStmt>(S));
+  if (CurFunction->isReturnDeduced()) {
+    // The first return says what the function returns; each of the
+    // others has to say the same, as in C++.
+    bool Pending = CurFunction->hasPendingReturnType();
+    QualType Here;
+    if (!R->getValue()) {
+      Here = Ctx.getVoidType();
+      if (Pending && !RetTy->isBuiltin(BuiltinTypeKind::Auto)) {
+        error(R->getLoc(), "'" + CurFunction->getName() + "' returns a " +
+                               (RetTy->isReference()
+                                    ? "reference, and 'return;' has "
+                                      "nothing to refer to"
+                                    : "pointer, and 'return;' has none"));
+        CurFunction->setReturnType({});
+        return;
+      }
+      if (Pending && !checkPlaceholder(CurFunction->getReturnTypeRepr(),
+                                       Here, R->getLoc(), {})) {
+        CurFunction->setReturnType({});
+        return;
+      }
+    } else {
+      QualType Placeholder =
+          Pending ? RetTy : resolveType(CurFunction->getReturnTypeRepr(),
+                                        /*AllowAuto=*/true);
+      if (!Placeholder)
+        return;
+      Here = deduceReturnType(Placeholder, R->getValue());
+      if (!Here) {
+        // Nothing is known about what the function returns, and
+        // whatever its callers make of it is not worth reporting.
+        if (Pending)
+          CurFunction->setReturnType({});
+        return;
+      }
+    }
+    if (Pending) {
+      CurFunction->setReturnType(Here);
+      RetTy = Here;
+    } else if (Here != RetTy) {
+      error(R->getValue() ? R->getValue()->getLoc() : R->getLoc(),
+            "'" + CurFunction->getName() + "' returns '" + toString(Here) +
+                "' here and '" + toString(RetTy) +
+                "' at a return before; a return type worked out from the "
+                "body has to be the same at every return",
+            R->getValue() ? R->getValue()->getRange() : llvm::SMRange());
+      return;
+    }
+  }
+  if (CurFunction->isNoreturn())
+    error(R->getLoc(), "'" + CurFunction->getName() +
+                           "' is marked '[[noreturn]]' and returns here");
+  if (!R->getValue()) {
+    if (!RetTy->isVoid())
+      error(R->getLoc(), "'" + CurFunction->getName() +
+                             "' must return a value of type '" +
+                             toString(RetTy) + "'");
     return;
+  }
+  if (RetTy->isVoid()) {
+    // "return g();" with g returning void, as in C++: generic code can
+    // pass on whatever it calls gives.
+    QualType Ty = checkExpr(R->getValue());
+    if (Ty && !Ty->isVoid())
+      error(R->getValue()->getLoc(),
+            "'" + CurFunction->getName() +
+                "' returns 'void' and cannot return a value of type '" +
+                toString(Ty) + "'",
+            R->getValue()->getRange());
+    return;
+  }
+  if (!checkExpr(R->getValue(), RetTy))
+    return;
+  // "return local;" The variable is about to be destroyed, so its
+  // value is moved out rather than copied, as in C++.
+  if (RetTy->isRecord()) {
+    const Expr *Named = R->getValue();
+    while (const auto *P = dyn_cast<ParenExpr>(Named))
+      Named = P->getInner();
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(Named)) {
+      QualType DeclTy;
+      // Not a static one: that lives on after the function returns.
+      // Nor a name of a structured binding: that is a part of another
+      // object, and is copied, as in C++.
+      if (const auto *V = dyn_cast<VarDecl>(declOf(Ref));
+          V && !V->isStaticLocal() && !V->getBoundTo())
+        DeclTy = Body->typeOf(V);
+      else if (const auto *P = dyn_cast<ParamDecl>(declOf(Ref)))
+        DeclTy = P->getType();
+      // A "T&&" variable counts too: it was bound to something its
+      // owner gave up.
+      bool IsOwnObject = DeclTy && (!DeclTy->isReference() ||
+                                    DeclTy->isRValueReference());
+      // The object need not be of the type returned: handed to an
+      // 'implicit' constructor of that type it is given up as well.
+      if (IsOwnObject && !DeclTy.getNonReferenceType().isConst() &&
+          DeclTy.getNonReferenceType()->isRecord()) {
+        Body->setImplicitMove(R->getValue());
+      }
+    }
+  }
+  Expr *Value = convertTo(R->getValue(), RetTy, ConversionSite::Return);
+  if (!Value)
+    return;
+  checkReturnedLambda(Value);
+  checkReturnedReferences(Value);
+  if (!RetTy->isReference())
+    return;
+  // The object a returned reference names must outlive the call. Two
+  // cases are certain to fail and are rejected: a temporary, and a local
+  // variable or by-value parameter of this function. (C++ accepts both
+  // and hands the caller a dangling reference.)
+  if (RetTy->isRValueReference() ? !isXValue(Value) : !isLValue(Value)) {
+    error(Value->getLoc(),
+          "cannot return a reference to a temporary value; it is destroyed "
+          "when '" + CurFunction->getName() + "' returns",
+          Value->getRange());
+    return;
+  }
+  // "return std::move(local);" from a function returning "T&&" names the
+  // local just the same.
+  // So does either branch of "return c ? a : b;".
+  llvm::SmallVector<const Expr *, 4> Work{Value};
+  while (!Work.empty()) {
+    const Expr *Named = Work.pop_back_val();
+    while (true) {
+      if (const auto *P = dyn_cast<ParenExpr>(Named))
+        Named = P->getInner();
+      else if (const auto *M = dyn_cast<MoveExpr>(Named))
+        Named = M->getOperand();
+      else if (const auto *C = dyn_cast<CastExpr>(Named); C && isGLValue(C))
+        Named = C->getOperand(); // "static_cast<T&&>(local)"
+      else if (const auto *C = dyn_cast<ConditionalExpr>(Named);
+               C && isGLValue(C)) {
+        Work.push_back(C->getElse());
+        Named = C->getThen();
+      } else if (const auto *M = dyn_cast<MemberExpr>(Named);
+                 M && !M->isArrow() && !Body->get(M).Converted &&
+                 !Body->userConversionOf(M) &&
+                 llvm::isa_and_nonnull<FieldDecl>(Body->get(M).Target) &&
+                 !cast<FieldDecl>(Body->get(M).Target)
+                      ->getType()
+                      ->isReference())
+        Named = M->getBase(); // "local.x" goes with the object it is in
+      else
+        break;
+    }
+    if (!isGLValue(Named)) {
+      error(Value->getLoc(),
+            "cannot return a reference to a temporary value; it is "
+            "destroyed when '" + CurFunction->getName() + "' returns",
+            Value->getRange());
+      return;
+    }
+    const auto *Ref = dyn_cast<DeclRefExpr>(Named);
+    if (!Ref)
+      continue;
+    if (isInFrame(declOf(Ref))) {
+      error(Value->getLoc(),
+            "cannot return a reference to '" + Ref->getName() +
+                "'; it is destroyed when '" + CurFunction->getName() +
+                "' returns",
+            Value->getRange());
+      return;
+    }
+  }
+}
+
+hir::Stmt *Sema::checkStmt(Stmt *S) {
+  ErrorsBefore = Diags.getNumErrors();
+  RecordBefore = Diags.Record.size();
+  llvm::SMLoc Loc = S->getLoc();
+  switch (S->getKind()) {
+  case Stmt::K_Compound:
+    return checkSubstatement(S, /*Statement=*/nullptr);
+
+  case Stmt::K_Decl: {
+    hir::Declare *D = checkLocalVar(cast<DeclStmt>(S)->getVar());
+    if (D) {
+      D->Loc = Loc;
+      nameTypedBindings(D);
+    }
+    return D;
+  }
+
+  case Stmt::K_Expr: {
+    Expr *E = cast<ExprStmt>(S)->getExpr();
+    if (checkExpr(E))
+      checkDiscarded(E);
+    hir::Expr *Typed = buildTyped(E, FullExprUse::Discarded);
+    return Typed ? makeTyped<hir::Evaluate>(Typed, Loc) : nullptr;
+  }
+
+  case Stmt::K_If:
+    return checkIf(cast<IfStmt>(S));
+
+  case Stmt::K_Switch:
+    return checkSwitch(cast<SwitchStmt>(S));
 
   case Stmt::K_While: {
     auto *W = cast<WhileStmt>(S);
     checkCondition(W->getCond());
-    buildTyped(W->getCond(), FullExprUse::Condition);
+    hir::Expr *Cond = buildTyped(W->getCond(), FullExprUse::Condition);
     ++LoopDepth;
-    checkSubstatement(W->getBody(), /*Statement=*/nullptr);
+    hir::Block *Repeated =
+        checkSubstatement(W->getBody(), /*Statement=*/nullptr);
     --LoopDepth;
-    return;
+    return makeTyped<hir::Loop>(hir::Loop::While, Cond, nullptr, Repeated, Loc);
   }
 
   case Stmt::K_Do: {
     auto *D = cast<DoStmt>(S);
     ++LoopDepth;
-    checkSubstatement(D->getBody(), /*Statement=*/nullptr);
+    hir::Block *Repeated =
+        checkSubstatement(D->getBody(), /*Statement=*/nullptr);
     --LoopDepth;
     // The condition is outside the body's scope, as in C++.
+    ErrorsBefore = Diags.getNumErrors();
+    RecordBefore = Diags.Record.size();
     checkCondition(D->getCond());
-    buildTyped(D->getCond(), FullExprUse::Condition);
-    return;
+    hir::Expr *Cond = buildTyped(D->getCond(), FullExprUse::Condition);
+    return makeTyped<hir::Loop>(hir::Loop::Do, Cond, nullptr, Repeated, Loc);
   }
 
   case Stmt::K_For:
-    checkFor(cast<ForStmt>(S));
-    return;
+    return checkFor(cast<ForStmt>(S));
 
-  case Stmt::K_RangeFor: {
-    auto *F = cast<RangeForStmt>(S);
-    Scope ForScope(CurScope);
-    if (F->getInit())
-      checkStmt(F->getInit());
-    VarDecl *RangeVar = F->getRangeVar()->getVar();
-    if (auto *List = dyn_cast<InitListExpr>(F->getRangeExpr());
-        List && List->isBracedList()) {
-      // "for (T x : {a, b})": the range is a std::initializer_list.
-      RangeListTy = rangeListType(List, F->getLoopVar());
-      if (!RangeListTy)
-        return;
-    }
-    checkStmt(F->getRangeVar());
-    RangeListTy = {};
-    QualType RangeTy = Body->var(RangeVar).Ty;
-    if (!RangeTy)
-      return;
-    RangeTy = RangeTy.getNonReferenceType();
-    const RecordDecl *Class =
-        RangeTy->isRecord() ? RangeTy->getRecordDecl() : nullptr;
-    auto Has = [&](llvm::StringRef Name) {
-      llvm::SmallVector<FunctionDecl *, 2> Methods;
-      memberOverloads(memberScope(Class, Name), Name, &Methods, nullptr);
-      return !Methods.empty();
-    };
-    if (!Class || !Has("begin") || !Has("end")) {
-      const Expr *Range = F->getRangeExpr();
-      error(Range->getLoc(),
-            "cannot loop over a value of type '" +
-                toString(RangeTy.withoutConst()) +
-                "': a range-based for calls its member functions 'begin()' "
-                "and 'end()'" +
-                (Class ? ", and '" + Class->getName() + "' has no '" +
-                             (Class->findMethod("begin") ? "end" : "begin") +
-                             "'"
-                       : llvm::Twine()),
-            Range->getRange());
-      return;
-    }
-    checkStmt(F->getBeginVar());
-    checkStmt(F->getEndVar());
-    if (!Body->var(F->getBeginVar()->getVar()).Ty ||
-        !Body->var(F->getEndVar()->getVar()).Ty)
-      return;
-    checkFor(F->getLoop(), CurScope);
-    return;
-  }
+  case Stmt::K_RangeFor:
+    return checkRangeFor(cast<RangeForStmt>(S));
 
   case Stmt::K_Return: {
     auto *R = cast<ReturnStmt>(S);
-    llvm::scope_exit Typed([&] {
-      if (R->getValue() && CurFunction->getReturnType())
-        buildTyped(R->getValue(), FullExprUse::Returned,
-                   CurFunction->getReturnType());
-    });
-    QualType RetTy = CurFunction->getReturnType();
-    if (!RetTy) { // a deduced return type that went wrong before
-      if (R->getValue() && !typeOf(R->getValue()))
-        checkExpr(R->getValue());
-      return;
+    checkReturn(R);
+    hir::Expr *Value = nullptr;
+    if (R->getValue() && CurFunction->getReturnType()) {
+      Value = buildTyped(R->getValue(), FullExprUse::Returned,
+                         CurFunction->getReturnType());
+      if (!Value)
+        return nullptr;
     }
-    if (CurFunction->isReturnDeduced()) {
-      // The first return says what the function returns; each of the
-      // others has to say the same, as in C++.
-      bool Pending = CurFunction->hasPendingReturnType();
-      QualType Here;
-      if (!R->getValue()) {
-        Here = Ctx.getVoidType();
-        if (Pending && !RetTy->isBuiltin(BuiltinTypeKind::Auto)) {
-          error(R->getLoc(), "'" + CurFunction->getName() + "' returns a " +
-                                 (RetTy->isReference()
-                                      ? "reference, and 'return;' has "
-                                        "nothing to refer to"
-                                      : "pointer, and 'return;' has none"));
-          CurFunction->setReturnType({});
-          return;
-        }
-        if (Pending && !checkPlaceholder(CurFunction->getReturnTypeRepr(),
-                                         Here, R->getLoc(), {})) {
-          CurFunction->setReturnType({});
-          return;
-        }
-      } else {
-        QualType Placeholder =
-            Pending ? RetTy : resolveType(CurFunction->getReturnTypeRepr(),
-                                          /*AllowAuto=*/true);
-        if (!Placeholder)
-          return;
-        Here = deduceReturnType(Placeholder, R->getValue());
-        if (!Here) {
-          // Nothing is known about what the function returns, and
-          // whatever its callers make of it is not worth reporting.
-          if (Pending)
-            CurFunction->setReturnType({});
-          return;
-        }
-      }
-      if (Pending) {
-        CurFunction->setReturnType(Here);
-        RetTy = Here;
-      } else if (Here != RetTy) {
-        error(R->getValue() ? R->getValue()->getLoc() : R->getLoc(),
-              "'" + CurFunction->getName() + "' returns '" + toString(Here) +
-                  "' here and '" + toString(RetTy) +
-                  "' at a return before; a return type worked out from the "
-                  "body has to be the same at every return",
-              R->getValue() ? R->getValue()->getRange() : llvm::SMRange());
-        return;
-      }
-    }
-    if (CurFunction->isNoreturn())
-      error(R->getLoc(), "'" + CurFunction->getName() +
-                             "' is marked '[[noreturn]]' and returns here");
-    if (!R->getValue()) {
-      if (!RetTy->isVoid())
-        error(R->getLoc(), "'" + CurFunction->getName() +
-                               "' must return a value of type '" +
-                               toString(RetTy) + "'");
-      return;
-    }
-    if (RetTy->isVoid()) {
-      // "return g();" with g returning void, as in C++: generic code can
-      // pass on whatever it calls gives.
-      QualType Ty = checkExpr(R->getValue());
-      if (Ty && !Ty->isVoid())
-        error(R->getValue()->getLoc(),
-              "'" + CurFunction->getName() +
-                  "' returns 'void' and cannot return a value of type '" +
-                  toString(Ty) + "'",
-              R->getValue()->getRange());
-      return;
-    }
-    if (!checkExpr(R->getValue(), RetTy))
-      return;
-    // "return local;" The variable is about to be destroyed, so its
-    // value is moved out rather than copied, as in C++.
-    if (RetTy->isRecord()) {
-      const Expr *Named = R->getValue();
-      while (const auto *P = dyn_cast<ParenExpr>(Named))
-        Named = P->getInner();
-      if (const auto *Ref = dyn_cast<DeclRefExpr>(Named)) {
-        QualType DeclTy;
-        // Not a static one: that lives on after the function returns.
-        // Nor a name of a structured binding: that is a part of another
-        // object, and is copied, as in C++.
-        if (const auto *V = dyn_cast<VarDecl>(declOf(Ref));
-            V && !V->isStaticLocal() && !V->getBoundTo())
-          DeclTy = Body->typeOf(V);
-        else if (const auto *P = dyn_cast<ParamDecl>(declOf(Ref)))
-          DeclTy = P->getType();
-        // A "T&&" variable counts too: it was bound to something its
-        // owner gave up.
-        bool IsOwnObject = DeclTy && (!DeclTy->isReference() ||
-                                      DeclTy->isRValueReference());
-        // The object need not be of the type returned: handed to an
-        // 'implicit' constructor of that type it is given up as well.
-        if (IsOwnObject && !DeclTy.getNonReferenceType().isConst() &&
-            DeclTy.getNonReferenceType()->isRecord()) {
-          Body->setImplicitMove(R->getValue());
-        }
-      }
-    }
-    Expr *Value = convertTo(R->getValue(), RetTy, ConversionSite::Return);
-    if (!Value)
-      return;
-    checkReturnedLambda(Value);
-    checkReturnedReferences(Value);
-    if (!RetTy->isReference())
-      return;
-    // The object a returned reference names must outlive the call. Two
-    // cases are certain to fail and are rejected: a temporary, and a local
-    // variable or by-value parameter of this function. (C++ accepts both
-    // and hands the caller a dangling reference.)
-    if (RetTy->isRValueReference() ? !isXValue(Value) : !isLValue(Value)) {
-      error(Value->getLoc(),
-            "cannot return a reference to a temporary value; it is destroyed "
-            "when '" + CurFunction->getName() + "' returns",
-            Value->getRange());
-      return;
-    }
-    // "return std::move(local);" from a function returning "T&&" names the
-    // local just the same.
-    // So does either branch of "return c ? a : b;".
-    llvm::SmallVector<const Expr *, 4> Work{Value};
-    while (!Work.empty()) {
-      const Expr *Named = Work.pop_back_val();
-      while (true) {
-        if (const auto *P = dyn_cast<ParenExpr>(Named))
-          Named = P->getInner();
-        else if (const auto *M = dyn_cast<MoveExpr>(Named))
-          Named = M->getOperand();
-        else if (const auto *C = dyn_cast<CastExpr>(Named); C && isGLValue(C))
-          Named = C->getOperand(); // "static_cast<T&&>(local)"
-        else if (const auto *C = dyn_cast<ConditionalExpr>(Named);
-                 C && isGLValue(C)) {
-          Work.push_back(C->getElse());
-          Named = C->getThen();
-        } else if (const auto *M = dyn_cast<MemberExpr>(Named);
-                   M && !M->isArrow() && !Body->get(M).Converted &&
-                   !Body->userConversionOf(M) &&
-                   llvm::isa_and_nonnull<FieldDecl>(Body->get(M).Target) &&
-                   !cast<FieldDecl>(Body->get(M).Target)
-                        ->getType()
-                        ->isReference())
-          Named = M->getBase(); // "local.x" goes with the object it is in
-        else
-          break;
-      }
-      if (!isGLValue(Named)) {
-        error(Value->getLoc(),
-              "cannot return a reference to a temporary value; it is "
-              "destroyed when '" + CurFunction->getName() + "' returns",
-              Value->getRange());
-        return;
-      }
-      const auto *Ref = dyn_cast<DeclRefExpr>(Named);
-      if (!Ref)
-        continue;
-      if (isInFrame(declOf(Ref))) {
-        error(Value->getLoc(),
-              "cannot return a reference to '" + Ref->getName() +
-                  "'; it is destroyed when '" + CurFunction->getName() +
-                  "' returns",
-              Value->getRange());
-        return;
-      }
-    }
-    return;
+    return makeTyped<hir::Return>(Value, Loc);
   }
 
   case Stmt::K_Break:
     if (LoopDepth == 0 && SwitchDepth == 0)
-      error(S->getLoc(), "'break' is only allowed inside a loop or a switch");
-    return;
+      error(Loc, "'break' is only allowed inside a loop or a switch");
+    return makeTyped<hir::Leave>(hir::StmtKind::Break, Loc);
 
   case Stmt::K_Continue:
     if (LoopDepth == 0)
-      error(S->getLoc(), "'continue' is only allowed inside a loop");
-    return;
+      error(Loc, "'continue' is only allowed inside a loop");
+    return makeTyped<hir::Leave>(hir::StmtKind::Continue, Loc);
 
-  case Stmt::K_Switch:
-    checkSwitch(cast<SwitchStmt>(S));
-    return;
+  // The rest does nothing when the program runs.
+  case Stmt::K_StaticAssert:
+    checkStaticAssert(cast<StaticAssertStmt>(S));
+    return nullptr;
 
   case Stmt::K_Fallthrough:
     if (!Fallthroughs.count(S))
-      error(S->getLoc(),
+      error(Loc,
             SwitchDepth ? "'[[fallthrough]]' has to be the last statement of "
                           "a case, with another case after it"
                         : "'[[fallthrough]]' is only allowed inside a switch");
-    return;
+    return nullptr;
 
   case Stmt::K_EnumDecl:
     checkLocalEnum(cast<EnumDeclStmt>(S));
-    return;
+    return nullptr;
 
   case Stmt::K_AliasDecl:
     checkLocalAlias(cast<AliasDeclStmt>(S));
-    return;
+    return nullptr;
 
   case Stmt::K_UsingEnum:
     checkUsingEnum(cast<UsingEnumStmt>(S));
-    return;
+    return nullptr;
 
   case Stmt::K_Null:
-    return;
+    return nullptr;
   }
+  llvm_unreachable("unknown kind of statement");
 }
 
 //===----------------------------------------------------------------------===//

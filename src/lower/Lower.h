@@ -15,6 +15,9 @@ class BodyInfo;
 class RecordDecl;
 class Expr;
 class FunctionDecl;
+namespace hir {
+struct Expr;
+}
 
 /// Turns checked function bodies into KIR, one at a time.
 ///
@@ -53,8 +56,9 @@ public:
   /// If E uses something that has no value while compiling, such as a
   /// parameter of Context or 'this', NotConstant is set to the innermost
   /// expression to blame; the function is then not to be run.
-  std::unique_ptr<kir::Function> lowerConstant(const Expr *E, QualType T,
-                                               const BodyInfo &Info,
+  std::unique_ptr<kir::Function> lowerConstant(const Expr *E,
+                                               const hir::Expr *Typed,
+                                               QualType T, const BodyInfo &Info,
                                                const FunctionDecl *Context,
                                                const Expr *&NotConstant);
   /// For the value of a constant of class T, which C++ destroys while

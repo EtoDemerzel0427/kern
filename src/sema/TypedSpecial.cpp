@@ -105,7 +105,7 @@ TypedChecker::castValue(CastExpr *E, const Operand &O, QualType To) {
                    (Classes || A->isVoid()) && A != Z);
   return typed(Promises
                    ? make<hir::Cast>(K, V, To, Category::Value, E->getLoc())
-                   : convertValue(V, To),
+                   : convertValue(V, To, E->getLoc()),
                E);
 }
 
@@ -464,7 +464,7 @@ TypedChecker::Operand TypedChecker::lambda(LambdaExpr *E) {
   for (const ClosureCapture &C : T->getRecordDecl()->getClosure()->Captures) {
     QualType Ty = C.Field->getType();
     auto Variable = [&](QualType T) {
-      return make<hir::Local>(C.Source, T, Loc);
+      return variable(C.Source, T, Loc);
     };
     hir::Expr *V = nullptr;
     switch (C.TheKind) {
@@ -478,10 +478,10 @@ TypedChecker::Operand TypedChecker::lambda(LambdaExpr *E) {
       V = V ? make<hir::AddrOf>(V, Ty, Loc) : nullptr;
       break;
     case ClosureCapture::This:
-      V = thisPointer(Loc);
+      V = thisPointer(E);
       break;
     case ClosureCapture::CopyThis:
-      V = value(thisObject(Loc));
+      V = value(thisObject(E));
       break;
     }
     if (!V)

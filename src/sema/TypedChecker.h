@@ -33,6 +33,12 @@ public:
   /// "T x{a, b};"
   hir::Expr *created(InitListExpr *E, QualType T);
   hir::Expr *returned(Expr *E, QualType T);
+  /// What a name of a structured binding stands for, in the variable.
+  hir::Expr *bound(const BindingInfo &B, llvm::SMLoc Loc);
+  /// The value of a constant expression, or of a part of one that the
+  /// compiler computes on its own: E as it is, or after Through made a T
+  /// of it.
+  hir::Expr *constant(Expr *E, QualType T, const FunctionDecl *Through);
   /// What was in the way when one of these returned null.
   std::string Why;
 
@@ -128,10 +134,13 @@ private:
   hir::Expr *place(hir::Expr *E);
   hir::Expr *toBase(hir::Expr *Place, const RecordDecl *Base);
   hir::Expr *field(hir::Expr *Object, const FieldDecl *F, llvm::SMLoc Loc);
-  hir::Expr *convertValue(hir::Expr *V, QualType To);
-  /// *this, as the code being checked sees it.
-  hir::Expr *thisObject(llvm::SMLoc Loc);
-  hir::Expr *thisPointer(llvm::SMLoc Loc);
+  hir::Expr *convertValue(hir::Expr *V, QualType To, llvm::SMLoc Loc = {});
+  /// *this, as the code being checked sees it, for what E writes.
+  hir::Expr *thisObject(const Expr *E);
+  hir::Expr *thisPointer(const Expr *E);
+  /// A variable or parameter of this code, or what a lambda captured, of
+  /// type T where it is named.
+  hir::Expr *variable(const Decl *D, QualType T, llvm::SMLoc Loc);
   /// What the '.' or '->' of E follows.
   hir::Expr *objectOf(MemberExpr *E);
 

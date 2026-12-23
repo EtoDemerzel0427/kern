@@ -95,6 +95,23 @@ hir::Expr *TypedChecker::created(InitListExpr *E, QualType T) {
   return create(T, E);
 }
 
+hir::Expr *TypedChecker::constant(Expr *E, QualType T,
+                                  const FunctionDecl *Through) {
+  if (T->isVoid())
+    return discarded(E);
+  if (Through)
+    return throughFunction(
+        settle(check(E), Through->isConstructor()
+                             ? Through->getParams()[0]->getType()
+                             : QualType()),
+        Through, T.getNonReferenceType());
+  // "T x{a}", which is written nowhere as an expression.
+  if (auto *L = dyn_cast<InitListExpr>(E);
+      L && !L->getTypeRepr() && !L->isBracedList())
+    return create(T, L);
+  return initialize(check(E), T);
+}
+
 hir::Expr *TypedChecker::returned(Expr *E, QualType T) {
   Operand O = check(E);
   if (T->isVoid())
@@ -244,22 +261,69 @@ hir::Expr *TypedChecker::field(hir::Expr *Object, const FieldDecl *F,
                           Object->Cat, Loc);
 }
 
-hir::Expr *TypedChecker::convertValue(hir::Expr *V, QualType To) {
+hir::Expr *TypedChecker::convertValue(hir::Expr *V, QualType To,
+                                      llvm::SMLoc Loc) {
   if (!V || V->Ty.getType() == To.getType())
     return V;
-  return make<hir::Convert>(V, To.withoutConst(), V->Loc);
+  return make<hir::Convert>(V, To.withoutConst(), Loc.isValid() ? Loc : V->Loc);
 }
 
-hir::Expr *TypedChecker::thisPointer(llvm::SMLoc Loc) {
+hir::Expr *TypedChecker::variable(const Decl *D, QualType T, llvm::SMLoc Loc) {
+  const auto *V = dyn_cast<VarDecl>(D);
+  if (V && V->isStaticLocal()) {
+    // One of an enclosing function, if this is a lambda.
+    const ClosureInfo *C = S.currentClosure();
+    if (V->getBoundTo()) {
+      const BindingInfo *B = C ? C->findStaticBinding(V) : nullptr;
+      if (!B)
+        B = S.Body->var(V).Binding;
+      return B ? bound(*B, Loc) : fail("a name bound to nothing");
+    }
+    const StaticLocalRef *Found = C ? C->findStatic(V) : nullptr;
+    if (!Found)
+      Found = Out.staticLocal(V);
+    return make<hir::Static>(Found, T, Loc);
+  }
+  QualType Declared = T;
+  if (V)
+    Declared = S.Body->var(V).Ty;
+  else if (const auto *P = dyn_cast<ParamDecl>(D))
+    Declared = P->getType();
+  if (!Declared)
+    return fail("a variable without a type");
+  return make<hir::Local>(D, Declared, T, Loc);
+}
+
+hir::Expr *TypedChecker::bound(const BindingInfo &B, llvm::SMLoc Loc) {
+  const VarDecl *Object = B.Name->getBoundTo();
+  const ClosureInfo *C = S.currentClosure();
+  const StaticLocalRef *Outer = C ? C->findStatic(Object) : nullptr;
+  QualType T = Outer ? Outer->Ty : S.Body->var(Object).Ty;
+  hir::Expr *E = variable(Object, T.getNonReferenceType(), Loc);
+  if (!E)
+    return nullptr;
+  E = field(toBase(E, B.Field->getParent()), B.Field, Loc);
+  // The storage of std::array names its first element.
+  if (!E || B.Element == 0)
+    return E;
+  QualType Elem = B.Ty.getNonReferenceType();
+  return make<hir::Index>(
+      make<hir::AddrOf>(E, Ctx.getPointerType(Elem), Loc),
+      make<hir::Int>(B.Element, Ctx.getBuiltinType(BuiltinTypeKind::Int64),
+                     Loc),
+      Loc);
+}
+
+hir::Expr *TypedChecker::thisPointer(const Expr *E) {
   QualType T = S.implicitObjectType();
   if (!T || S.inStaticMember())
     return fail("no object here");
-  return make<hir::Simple>(hir::Kind::This, Ctx.getPointerType(T), Loc);
+  return make<hir::This>(E, Ctx.getPointerType(T), E->getLoc());
 }
 
-hir::Expr *TypedChecker::thisObject(llvm::SMLoc Loc) {
-  hir::Expr *This = thisPointer(Loc);
-  return This ? make<hir::Deref>(This, Loc) : nullptr;
+hir::Expr *TypedChecker::thisObject(const Expr *E) {
+  hir::Expr *This = thisPointer(E);
+  return This ? make<hir::Deref>(This, E->getLoc()) : nullptr;
 }
 
 //===----------------------------------------------------------------------===//
@@ -369,7 +433,8 @@ hir::Expr *TypedChecker::apply(const Operand &From, const Conversion &C,
     return convertValue(Site == ConversionSite::Assignment
                             ? value(E)
                             : newValue(E, From, Site),
-                        Target);
+                        Target,
+                        From.Syntax ? From.Syntax->getLoc() : llvm::SMLoc());
   case Conversion::Bind:
     return Target->isRecord() ? toBase(place(E), Target->getRecordDecl())
                               : place(E);
@@ -399,6 +464,8 @@ hir::Expr *TypedChecker::newValue(hir::Expr *E, const Operand &Of,
                                  : Sema::InitSource::Copy,
                            Site, Of.Syntax->getLoc(), Of.Syntax->getRange()))
       return nullptr;
+    // "std::move(x)" is where it happens, not x.
+    return make<hir::Copy>(E, Moves, Of.Syntax->getLoc());
   }
   return value(E);
 }
@@ -497,6 +564,8 @@ TypedChecker::findReferenceFunction(const Operand &From, QualType To) {
 
 hir::Expr *TypedChecker::throughFunction(const Operand &From,
                                          const FunctionDecl *F, QualType To) {
+  if (!From)
+    return nullptr;
   llvm::SMLoc Loc = From.Syntax ? From.Syntax->getLoc() : From.E->Loc;
   if (!S.checkMemberAccess(F->getParent(), F, F->getAccess(), Loc) ||
       S.rejectDeleted(F, Loc,
@@ -506,8 +575,7 @@ hir::Expr *TypedChecker::throughFunction(const Operand &From,
     hir::Expr *Arg =
         apply(From, convert(From, F->getParams()[0]->getType(), NoFunctions),
               ConversionSite::Argument);
-    return Arg ? make<hir::Construct>(F, Out.list(Arg), To.withoutConst(),
-                                      From.E->Loc)
+    return Arg ? make<hir::Construct>(F, Out.list(Arg), To.withoutConst(), Loc)
                : nullptr;
   }
   hir::Expr *Made = callOn(F, From.E, From.Syntax);
@@ -1050,7 +1118,7 @@ TypedChecker::Operand TypedChecker::call(CallExpr *E) {
   const RecordDecl *Naming = nullptr;
   bool Virtual = false;
   auto OnThis = [&] {
-    Object = typed(thisObject(E->getLoc()), nullptr);
+    Object = typed(thisObject(E), nullptr);
     C.OnThis = true;
   };
 
@@ -1487,7 +1555,7 @@ TypedChecker::Operand TypedChecker::checkKind(Expr *E) {
   case Expr::K_Enumerator:
     return qualifiedName(cast<EnumeratorExpr>(E));
   case Expr::K_This:
-    return typed(thisPointer(Loc), E);
+    return typed(thisPointer(E), E);
   case Expr::K_Unary:
     return unary(cast<UnaryExpr>(E));
   case Expr::K_Binary:
@@ -1667,12 +1735,12 @@ TypedChecker::Operand TypedChecker::name(DeclRefExpr *E) {
       return invalid("a variable without a type");
     T = T.getNonReferenceType();
     return V->isGlobal() ? typed(make<hir::Global>(V, T, Loc), E)
-                         : typed(make<hir::Local>(V, T, Loc), E);
+                         : typed(variable(V, T, Loc), E);
   }
   if (const auto *P = dyn_cast<ParamDecl>(D)) {
     QualType T = P->getType().getNonReferenceType();
     return typed(
-        make<hir::Local>(P, S.ConstCopies.count(P) ? T.withConst() : T, Loc),
+        variable(P, S.ConstCopies.count(P) ? T.withConst() : T, Loc),
         E);
   }
   if (const auto *F = dyn_cast<FieldDecl>(D)) {
@@ -1681,9 +1749,9 @@ TypedChecker::Operand TypedChecker::name(DeclRefExpr *E) {
     if (Class && Class->getClosure() &&
         llvm::is_contained(Class->getFields(), F)) {
       QualType T = S.implicitMemberType(F, Loc, E->getRange());
-      return typed(make<hir::Local>(F, T.getNonReferenceType(), Loc), E);
+      return typed(variable(F, T.getNonReferenceType(), Loc), E);
     }
-    hir::Expr *This = thisObject(Loc);
+    hir::Expr *This = thisObject(E);
     return This ? typed(field(This, F, Loc), E) : Operand();
   }
   if (const auto *F = dyn_cast<FunctionDecl>(D)) {
@@ -1707,7 +1775,7 @@ TypedChecker::Operand TypedChecker::qualifiedName(EnumeratorExpr *E) {
                  E);
   // "Base::m" in a member function.
   if (const auto *F = llvm::dyn_cast_or_null<FieldDecl>(D)) {
-    hir::Expr *This = thisObject(E->getLoc());
+    hir::Expr *This = thisObject(E);
     return This ? typed(field(This, F, E->getLoc()), E) : Operand();
   }
   if (const auto *F = llvm::dyn_cast_or_null<FunctionDecl>(D)) {

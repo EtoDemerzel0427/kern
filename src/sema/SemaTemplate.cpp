@@ -1785,16 +1785,10 @@ bool Sema::rejectDefaultArgName(const Decl *D, llvm::StringRef Name,
   return true;
 }
 
-void Sema::workOutDefaultArg(const FunctionDecl *F, ParamDecl *P) {
-  BodyInfo *Info = Ctx.createBodyInfo(P->getFirstExpr(), P->getNumExprs());
-  bool Valid = false;
-  bool PerUse = false;
+void Sema::asDefaultArg(const FunctionDecl *F, const ParamDecl *P,
+                        BodyInfo *Info, llvm::function_ref<void()> Check) {
   inDefaultArgScope(F, [&] {
-    // Its immediate invocations are computed where it is used (CWG2631):
-    // here only whether there are any is found out.
     llvm::SaveAndRestore<BodyInfo *> In(Body, Info);
-    DeferScope Defer(*this, P);
-    unsigned Before = Diags.getNumErrors();
     llvm::SaveAndRestore<const FunctionDecl *> Of(DefaultArgOf, F);
     Scope Params(CurScope);
     for (ParamDecl *Earlier : F->getParams()) {
@@ -1803,12 +1797,27 @@ void Sema::workOutDefaultArg(const FunctionDecl *F, ParamDecl *P) {
       if (!Earlier->getName().empty() && Earlier->getPackIndex() < 0)
         CurScope->Names[Earlier->getName()] = Earlier;
     }
+    Check();
+  });
+}
+
+void Sema::workOutDefaultArg(const FunctionDecl *F, ParamDecl *P) {
+  BodyInfo *Info = Ctx.createBodyInfo(P->getFirstExpr(), P->getNumExprs());
+  bool Valid = false;
+  bool PerUse = false;
+  asDefaultArg(F, P, Info, [&] {
+    // Its immediate invocations are computed where it is used (CWG2631):
+    // here only whether there are any is found out.
+    DeferScope Defer(*this, P);
+    unsigned Before = Diags.getNumErrors();
     Expr *E = P->getDefaultArg();
     QualType T = P->getType();
     bool Checked =
         checkExpr(E, T) && convertTo(E, T, ConversionSite::Argument);
     Valid = Checked && Diags.getNumErrors() == Before;
     PerUse = Defer.found();
+    if (Valid)
+      buildTypedDefault(P, E, T);
   });
   if (PerUse)
     P->setComputedPerUse();

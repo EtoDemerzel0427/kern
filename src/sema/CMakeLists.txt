@@ -8,6 +8,7 @@ add_library(kernSema
   Literals.cpp
   ConstantEval.cpp
   TemplateShape.cpp
+  SemaTyped.cpp
   TypedChecker.cpp
   TypedSpecial.cpp
   TypedDiagnostics.cpp)

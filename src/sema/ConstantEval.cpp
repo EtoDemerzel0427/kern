@@ -478,7 +478,8 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
   {
     llvm::SaveAndRestore<const VarDecl *> Result(
         ResultVariable, ValueOf.second == E ? ValueOf.first : nullptr);
-    Run = RunConstant(E, T, *Body, CurFunction, Destroy);
+    Run = RunConstant(E, E ? buildTypedConstant(E, T) : nullptr, T, *Body,
+                      CurFunction, Destroy);
   }
   // The address of an immediate function is no permitted result of a
   // constant expression (C++ [expr.const]/13): the function has no code

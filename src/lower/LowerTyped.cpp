@@ -14,13 +14,16 @@ using hir::Kind;
 Value Lowerer::Impl::place(const hir::Expr *E, bool Assigned) {
   AtLoc Here(B, E->Loc);
   switch (E->K) {
-  case Kind::Local: {
-    const Decl *D = cast<hir::Local>(E)->D;
-    if (const auto *F = dyn_cast<FieldDecl>(D))
-      return emitCaptured(F);
-    if (const auto *V = dyn_cast<VarDecl>(D); V && V->isStaticLocal())
-      return emitStaticAddress(V);
-    return emitLocalAddress(D);
+  case Kind::Local:
+    return local(cast<hir::Local>(E));
+  case Kind::Static: {
+    const StaticLocalRef &S = *cast<hir::Static>(E)->V;
+    Value Addr = B.staticAddr(S);
+    // A reference bound to an object that lives on its own holds its
+    // address.
+    if (S.Ty->isReference() && !S.Object)
+      return B.load(Addr, Ctx.getPointerType(S.Ty->getReferent()));
+    return emitPath(Addr, S.Path);
   }
   case Kind::Global:
     return emitGlobalAddress(cast<hir::Global>(E)->V);
@@ -100,6 +103,25 @@ Value Lowerer::Impl::place(const hir::Expr *E, bool Assigned) {
   }
 }
 
+Value Lowerer::Impl::local(const hir::Local *E) {
+  const Decl *D = E->D;
+  if (const auto *F = dyn_cast<FieldDecl>(D))
+    return emitCaptured(F);
+  if (Value Addr = Locals.lookup(D))
+    return Addr;
+  // A constant expression: a local constexpr variable of the code around
+  // it has a value the interpreter knows; any other variable of that code
+  // is an object it can name but not read (C++23 P2280).
+  assert(ConstantMode && "a variable that was never declared");
+  if (const auto *V = dyn_cast<VarDecl>(D); V && V->isConstexpr()) {
+    Value Known = B.localConst(V);
+    return E->Through ? B.load(Known, Ctx.getPointerType(E->Ty)) : Known;
+  }
+  return B.unknown({E->Through ? kir::UnknownRef::Reference
+                               : kir::UnknownRef::Object,
+                    D, E->Ty.withoutConst()});
+}
+
 //===----------------------------------------------------------------------===//
 // Numbers and pointers
 //===----------------------------------------------------------------------===//
@@ -123,7 +145,8 @@ Value Lowerer::Impl::value(const hir::Expr *E) {
   case Kind::Function:
     return B.function(cast<hir::Function>(E)->F);
   case Kind::This:
-    return emitImplicitObject();
+    return ThisValue ? emitImplicitObject()
+                     : notConstant(cast<hir::This>(E)->Written);
   case Kind::Read: {
     // What was just stored is known, and not loaded again.
     const hir::Expr *P = cast<hir::Read>(E)->Place;
@@ -385,6 +408,8 @@ void Lowerer::Impl::init(const hir::Expr *E, Value Dest, QualType T) {
   AtLoc Here(B, E->Loc);
   if (T->isReference()) // a member: bound, for good
     B.store(place(E), Dest, Ctx.getPointerType(T->getReferent()));
+  else if (E->K == Kind::Default)
+    emitDefaultInit(Dest, T);
   else if (isAggregate(T))
     into(E, Dest);
   else
@@ -534,66 +559,4 @@ void Lowerer::Impl::list(const hir::List *E, Value Dest) {
           B.field(View, E->ListTy, 1), Fields[1]->getType());
   if (E->Ctor)
     emitCallTo(E->Ctor, {Dest, View});
-}
-
-//===----------------------------------------------------------------------===//
-// Temporaries that outlive their full expression
-//===----------------------------------------------------------------------===//
-
-/// The temporary that the object at place E is, or is a part of.
-static const hir::Expr *wholeObject(const hir::Expr *E) {
-  for (;;) {
-    if (const auto *P = dyn_cast<hir::Base>(E))
-      E = P->Object;
-    else if (const auto *M = dyn_cast<hir::Field>(E);
-             M && !M->F->getType()->isReference())
-      E = M->Object;
-    else
-      return E;
-  }
-}
-
-void Lowerer::Impl::keep(const hir::Expr *Bound) {
-  const hir::Expr *Whole = wholeObject(Bound);
-  if (const auto *T = dyn_cast<hir::Temp>(Whole)) {
-    Kept.insert(T);
-    keepMembers(T->Init); // "S{T{f()}}"
-  } else if (const auto *C = dyn_cast<hir::Cond>(Whole)) {
-    keep(C->Then);
-    keep(C->Else);
-  }
-}
-
-void Lowerer::Impl::keepMembers(const hir::Expr *E) {
-  const auto *A = dyn_cast<hir::Aggregate>(E);
-  if (!A || A->Ty->getRecordDecl()->isUnion())
-    return;
-  for (const hir::Expr *Member : A->Members)
-    if (Member && Member->isPlace())
-      keep(Member);
-    else if (Member)
-      keepMembers(Member);
-}
-
-Value Lowerer::Impl::bindVariable(const VarDecl *V, const hir::Expr *E,
-                                  bool Keep) {
-  const auto *T = dyn_cast<hir::Temp>(wholeObject(E));
-  if (!T) {
-    FullExpr Scope(*this, Keep);
-    keep(E);
-    return place(E);
-  }
-  // The temporary lives as long as the reference: it is created and
-  // destroyed like a local variable.
-  Value Slot = varSlot(T->Ty, V);
-  {
-    FullExpr Scope(*this, Keep);
-    keepMembers(T->Init);
-    init(T->Init, Slot, T->Ty);
-  }
-  llvm::SaveAndRestore<std::pair<const hir::Expr *, Value>> Is(Made,
-                                                               {T, Slot});
-  Value Object = place(E);
-  pushLocal(Slot, T->Ty, V);
-  return Object;
 }

@@ -309,9 +309,9 @@ void Sema::computeImmediateDefault(const RecordDecl *R,
     return;
   // Made the same way each time: once for the code being checked.
   ConstantRun Run =
-      RunConstant(nullptr, R->getType(), *Body, CurFunction, false);
+      RunConstant(nullptr, nullptr, R->getType(), *Body, CurFunction, false);
   if (Run.Value) {
-    Body->setDefaultValue(R, Run.Value);
+    setDefaultObject(R, Run.Value);
     return;
   }
   std::string What = "an object of '" + R->getName().str() +
@@ -373,7 +373,7 @@ void Sema::computeWholeObject(const RecordDecl *R, const InitListExpr *E,
                      Diags);
   } else if (!Body->defaultValueOf(R)) {
     ConstantRun Run =
-        RunConstant(nullptr, R->getType(), *Body, CurFunction, false);
+        RunConstant(nullptr, nullptr, R->getType(), *Body, CurFunction, false);
     V = Run.Value;
     if (!V && (Run.NotConstant || !Run.Message.empty())) {
       Diags.push_back({HeldDiag::Error, Loc,
@@ -401,7 +401,7 @@ void Sema::computeWholeObject(const RecordDecl *R, const InitListExpr *E,
     if (E)
       Body->setImmediate(E, V);
     else
-      Body->setDefaultValue(R, V);
+      setDefaultObject(R, V);
     return;
   }
   // Errors elsewhere: what is pending says enough.
@@ -548,6 +548,50 @@ std::string Sema::describeUse(const UseComputation &U) {
   return Member + ", which this initialization uses";
 }
 
+void Sema::computeForUse(const UseComputation &C) {
+  switch (C.TheKind) {
+  case UseComputation::Call:
+    return computeImmediateCall(C.E, C.Fn, C.T);
+  case UseComputation::Conversion:
+    return computeImmediateConversion(C.E, C.Fn, C.T);
+  case UseComputation::Builtin:
+    return computeImmediateBuiltin(C.E, C.T, C.BuiltinName);
+  case UseComputation::CopyOf:
+    return computeImmediateCopyOf(C.E, C.Fn, C.T);
+  case UseComputation::DefaultObject:
+    return computeImmediateDefault(C.R, C.Fn, C.Loc);
+  case UseComputation::Copy:
+    return pendImmediateCopy(C.Fn, C.Assign, C.Loc);
+  case UseComputation::Name:
+    PendingImmediates.push_back({C.E->getLoc(), C.E->getRange(), C.Fn, {}});
+    return;
+  case UseComputation::Default:
+    return useDefault(C.Used, C.Fn, C.Loc, C.Fresh, C.R);
+  }
+}
+
+void Sema::inDefaultCode(const Decl *D, const FunctionDecl *F, BodyInfo *Info,
+                         llvm::function_ref<void()> Check) {
+  if (const auto *P = dyn_cast<ParamDecl>(D))
+    return asDefaultArg(F->getCanonical(), P, Info, Check);
+  const RecordDecl *R = cast<FieldDecl>(D)->getParent();
+  auto InClass = [&] {
+    PieceSwitch Own(*this);
+    llvm::SaveAndRestore<const RecordDecl *> In(CurRecord, R);
+    DefaultInitClass = R;
+    Body = Info;
+    AroundPiece = CurScope;
+    Check();
+  };
+  if (R->isInstantiated())
+    return inClassOf(R, InClass);
+  ContextSwitch Switch(*this);
+  CurModule = const_cast<ModuleDecl *>(R->getModule());
+  CurFile = Switch.outer().CurFile;
+  InstantiationDepth = Switch.outer().InstantiationDepth;
+  inClassOf(R, InClass);
+}
+
 void Sema::useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
                       bool Fresh, const RecordDecl *Implicit) {
   if (DefaultUsesElsewhere)
@@ -585,45 +629,27 @@ void Sema::useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
     BodyInfo *Use = Ctx.createBodyInfo();
     *Use = *Written;
     Use->clearPerUse();
+    Use->Typed = std::make_shared<hir::Body>();
     Root->setUsedDefault(CurrentSite.Loc, D, Use);
     size_t Before = PendingImmediates.size();
-    {
-      // The default code's own: no function around it.
-      llvm::SaveAndRestore<BodyInfo *> In(Body, Use);
-      llvm::SaveAndRestore<FunctionDecl *> NoFunction(CurFunction, nullptr);
-      llvm::SaveAndRestore<unsigned> NotCompiling(CompileTimeOnly, 0);
-      for (const UseComputation &C : Written->perUse()) {
-        if (C.Owner != D)
-          continue;
-        switch (C.TheKind) {
-        case UseComputation::Call:
-          computeImmediateCall(C.E, C.Fn, C.T);
-          break;
-        case UseComputation::Conversion:
-          computeImmediateConversion(C.E, C.Fn, C.T);
-          break;
-        case UseComputation::Builtin:
-          computeImmediateBuiltin(C.E, C.T, C.BuiltinName);
-          break;
-        case UseComputation::CopyOf:
-          computeImmediateCopyOf(C.E, C.Fn, C.T);
-          break;
-        case UseComputation::DefaultObject:
-          computeImmediateDefault(C.R, C.Fn, C.Loc);
-          break;
-        case UseComputation::Copy:
-          pendImmediateCopy(C.Fn, C.Assign, C.Loc);
-          break;
-        case UseComputation::Name:
-          PendingImmediates.push_back(
-              {C.E->getLoc(), C.E->getRange(), C.Fn, {}});
-          break;
-        case UseComputation::Default:
-          useDefault(C.Used, C.Fn, C.Loc, C.Fresh, C.R);
-          break;
-        }
-      }
-    }
+    // Where it is written, but as part of the same question and use.
+    QuestionContext Asked = *this;
+    UseSite Site = CurrentSite;
+    inDefaultCode(D, F, Use, [&] {
+      static_cast<QuestionContext &>(*this) = Asked;
+      CurrentSite = Site;
+      for (const UseComputation &C : Written->perUse())
+        if (C.Owner == D)
+          computeForUse(C);
+      if (const auto *P = dyn_cast<ParamDecl>(D))
+        buildTypedDefault(P, P->getDefaultArg(), P->getType());
+      else
+        buildTypedDefault(D, cast<FieldDecl>(D)->getDefaultInit(),
+                          cast<FieldDecl>(D)->getType());
+    });
+    if (!Root->Typed)
+      Root->Typed = std::make_shared<hir::Body>();
+    Root->Typed->setUsedDefault(CurrentSite.Loc, D, Use->Typed.get());
     // What cannot be computed is reported where the code is used, which
     // is what C++ computes it for, unless that is computed as a whole.
     for (size_t I = Before; I < PendingImmediates.size(); ++I) {

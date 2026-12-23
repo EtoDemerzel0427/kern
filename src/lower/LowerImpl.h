@@ -51,7 +51,7 @@ bool hasTrivialAssignment(const RecordDecl *R);
 
 class Lowerer::Impl {
 public:
-  /// Lower from the typed trees where there are any.
+  /// Lower from the typed trees.
   bool UseTyped = false;
 
   Impl(ASTContext &Ctx, const llvm::SourceMgr &SM)
@@ -66,14 +66,16 @@ public:
     const FunctionDecl *Fn = nullptr;
     const RecordDecl *Implicit = nullptr;
     const BodyInfo *Root = nullptr;
+    const hir::Body *Code = nullptr;
   };
   /// For the next constant (Lowerer::setUseSite).
   UseSite NextSite;
 
   std::unique_ptr<kir::Function> lower(const FunctionDecl *F,
                                        const BodyInfo &FunctionInfo);
-  std::unique_ptr<kir::Function> lowerConstant(const Expr *E, QualType T,
-                                               const BodyInfo &I,
+  std::unique_ptr<kir::Function> lowerConstant(const Expr *E,
+                                               const hir::Expr *Typed,
+                                               QualType T, const BodyInfo &I,
                                                const FunctionDecl *Context,
                                                const Expr *&Culprit);
   std::unique_ptr<kir::Function> lowerDefault(QualType T,
@@ -109,7 +111,7 @@ private:
         : L(L), Saved(L.CurSite) {
       if (Fresh || !L.CurSite.Loc.isValid())
         L.CurSite = {Loc, Fresh ? Fn : L.CurDecl, Implicit,
-                     L.Info ? L.Info->whole() : nullptr};
+                     L.Info ? L.Info->whole() : nullptr, L.Code};
     }
     ~SiteScope() { L.CurSite = Saved; }
     Impl &L;
@@ -131,6 +133,14 @@ private:
                   ? llvm::cast<ParamDecl>(D)->isComputedPerUse()
                   : llvm::cast<FieldDecl>(D)->isComputedPerUse())) &&
            "a use of default code that computes something was not computed");
+    return Written;
+  }
+  /// The same for the typed tree.
+  const hir::Body *usedDefaultCode(const Decl *D,
+                                   const hir::Body *Written) const {
+    if (CurSite.Code)
+      if (const hir::Body *Use = CurSite.Code->usedDefault(CurSite.Loc, D))
+        return Use;
     return Written;
   }
   /// __builtin_source_location() at At: the address of a constant
@@ -343,8 +353,6 @@ private:
   /// Evaluates a condition as a full expression.
   Value emitCondition(const Expr *E) {
     FullExpr Scope(*this);
-    if (const hir::Expr *H = typed(E))
-      return value(H);
     return emitRValue(E);
   }
 
@@ -375,16 +383,34 @@ private:
 
   //===--- The typed tree (LowerTyped.cpp) --------------------------------===//
 
-  /// What the full expression E means, if the pilot covers it.
-  const hir::Expr *typed(const Expr *E) const {
-    return UseTyped && Info->Typed ? Info->Typed->root(E) : nullptr;
-  }
+  /// What is being lowered; null for code that is only of a declaration,
+  /// such as what destroys a variable at exit.
+  const hir::Body *Code = nullptr;
+  /// Statements (LowerStmt.cpp).
+  void run(const hir::Stmt *S);
+  void choose(const hir::If *S);
+  void select(const hir::Switch *S);
+  void loop(const hir::Loop *S);
+  /// Evaluates a condition as a full expression.
+  Value condition(const hir::Expr *E);
+  void declare(const hir::Declare *D);
+  /// "static T x = e;": initializes x the first time control gets here.
+  void declareStatic(const hir::Declare *D);
+  /// The start of a constructor: gives every member its first value, in
+  /// declaration order.
+  void memberInits(const FunctionDecl *Ctor);
+  /// Initializes the base of class R at Addr, which has virtual bases,
+  /// with Init (its default constructor if null) and VTT, the part of the
+  /// VTT for it.
+  void baseInit(const hir::Expr *Init, Value Addr, const RecordDecl *R,
+                Value VTT);
   /// The three things there are to do with an expression: take the number
   /// or pointer it is, take the address of the object it names, or make
   /// the object it is at Dest. A place that is assigned to makes the union
   /// members on the way to it active.
   Value value(const hir::Expr *E);
   Value place(const hir::Expr *E, bool Assigned = false);
+  Value local(const hir::Local *E);
   void into(const hir::Expr *E, Value Dest);
   Value evaluate(const hir::Expr *E) {
     return E->isPlace() ? place(E) : value(E);
@@ -407,6 +433,7 @@ private:
   /// The temporaries that live as long as the variable being created:
   /// those a reference in it is bound to.
   void keep(const hir::Expr *Bound);
+  static const hir::Expr *wholeObject(const hir::Expr *E);
   void keepMembers(const hir::Expr *E);
   llvm::SmallPtrSet<const hir::Expr *, 2> Kept;
   /// The temporary a reference variable is bound to, already made.

@@ -36,6 +36,7 @@ namespace kern::hir {
 enum class Kind : uint8_t {
   // Places.
   Local,  // a local variable or parameter; of a reference, what it names
+  Static, // a static local variable, likewise
   Global, // a variable at namespace scope or of a class
   Deref,  // what a pointer points to
   Field,  // a member of the object at a place
@@ -63,6 +64,7 @@ enum class Kind : uint8_t {
   Array,     // a new std::array, element by element
   List,      // a std::initializer_list, or what is made from one
   Zero,      // T{} of a number or pointer
+  Default,   // a new object of a class, made without a value: "T x;"
   Const,     // what was computed while compiling: a value, or an address
   // Either: they have the category of what they give.
   Assign,
@@ -105,9 +107,20 @@ using ExprList = llvm::ArrayRef<Expr *>;
 
 struct Local : Expr {
   const Decl *D;
-  Local(const Decl *D, QualType T, llvm::SMLoc L)
-      : Expr(Kind::Local, Category::Place, T, L), D(D) {}
+  /// D is a reference, and this the object it is bound to.
+  bool Through;
+  Local(const Decl *D, QualType Declared, QualType T, llvm::SMLoc L)
+      : Expr(Kind::Local, Category::Place, T, L), D(D),
+        Through(Declared->isReference()) {}
   KERN_HIR_NODE(Local, Local)
+};
+struct Static : Expr {
+  /// Filled in where the variable is declared, which may be after the
+  /// first use: "static Node n{&n};".
+  const StaticLocalRef *V;
+  Static(const StaticLocalRef *V, QualType T, llvm::SMLoc L)
+      : Expr(Kind::Static, Category::Place, T, L), V(V) {}
+  KERN_HIR_NODE(Static, Static)
 };
 struct Global : Expr {
   const VarDecl *V;
@@ -173,13 +186,21 @@ struct String : Expr {
     return E->K == Kind::String || E->K == Kind::StringView;
   }
 };
-/// Null, This and Zero: the type says it all.
+/// Null, Zero and Default: the type says it all.
 struct Simple : Expr {
   Simple(Kind K, QualType T, llvm::SMLoc L)
       : Expr(K, Category::Value, T, L) {}
   static bool classof(const Expr *E) {
-    return E->K == Kind::Null || E->K == Kind::This || E->K == Kind::Zero;
+    return E->K == Kind::Null || E->K == Kind::Zero || E->K == Kind::Default;
   }
+};
+struct This : Expr {
+  /// What needs the object: "this", a member "m" or a call "f()". A
+  /// constant expression that has no object is told so there.
+  const kern::Expr *Written;
+  This(const kern::Expr *Written, QualType T, llvm::SMLoc L)
+      : Expr(Kind::This, Category::Value, T, L), Written(Written) {}
+  KERN_HIR_NODE(This, This)
 };
 struct Const : Expr {
   const ConstValue *V;
@@ -376,33 +397,210 @@ struct Try : Expr {
 };
 #undef KERN_HIR_NODE
 
-/// The typed trees of one function body, one for each full expression, and
-/// the memory they are in.
+//===----------------------------------------------------------------------===//
+// Statements
+//===----------------------------------------------------------------------===//
+
+/// What a function does, in order. A Block is the one thing that is a
+/// scope: what is declared in it is destroyed where it ends. So "if (T x =
+/// f(); x.ok())" is a Block of two statements, and so is a range-based for
+/// the declarations it stands for and a loop. What only says something to
+/// the compiler, a static_assert or a using declaration, is not here, nor is
+/// the branch an "if constexpr" does not take.
+enum class StmtKind : uint8_t {
+  Block,
+  Declare,
+  Evaluate,
+  If,
+  Switch,
+  Loop,
+  Return,
+  Break,
+  Continue,
+};
+
+struct Stmt {
+  StmtKind K;
+  llvm::SMLoc Loc;
+
+protected:
+  Stmt(StmtKind K, llvm::SMLoc L) : K(K), Loc(L) {}
+};
+
+#define KERN_HIR_STMT(NAME)                                                    \
+  static bool classof(const Stmt *S) { return S->K == StmtKind::NAME; }
+
+struct Block : Stmt {
+  llvm::ArrayRef<Stmt *> Stmts;
+  Block(llvm::ArrayRef<Stmt *> S, llvm::SMLoc L)
+      : Stmt(StmtKind::Block, L), Stmts(S) {}
+  KERN_HIR_STMT(Block)
+};
+/// A local variable gets its first value.
+struct Declare : Stmt {
+  const VarDecl *V;
+  QualType Ty;
+  /// The first value; of a reference, the place it is bound to. Null for
+  /// "T x{}" of a number or pointer, which is zero, and where the value is
+  /// known already (Constant, StaticLocalRef::Init).
+  Expr *Init = nullptr;
+  /// The value of a constexpr variable that is not static.
+  const ConstValue *Constant = nullptr;
+  /// For a static variable: what its storage is.
+  const StaticLocalRef *Static = nullptr;
+  /// "auto [a, b] = e;": the names, each a reference to a member of V.
+  /// Those of a static variable are found from it where they are used.
+  llvm::ArrayRef<Declare *> Names;
+  Declare(const VarDecl *V, QualType T, llvm::SMLoc L)
+      : Stmt(StmtKind::Declare, L), V(V), Ty(T) {}
+  KERN_HIR_STMT(Declare)
+};
+struct Evaluate : Stmt {
+  Expr *E;
+  Evaluate(Expr *E, llvm::SMLoc L) : Stmt(StmtKind::Evaluate, L), E(E) {}
+  KERN_HIR_STMT(Evaluate)
+};
+struct If : Stmt {
+  /// Compiling: "if consteval", whether the code runs while compiling;
+  /// Running: whether it does not. Neither has a Cond.
+  enum Question : uint8_t { Condition, Compiling, Running };
+  Question Asks;
+  Expr *Cond;
+  /// Else may be null.
+  Stmt *Then, *Else;
+  If(Question Q, Expr *C, Stmt *T, Stmt *E, llvm::SMLoc L)
+      : Stmt(StmtKind::If, L), Asks(Q), Cond(C), Then(T), Else(E) {}
+  KERN_HIR_STMT(If)
+};
+struct Switch : Stmt {
+  /// Each runs into the next one, unless it leaves.
+  struct Section {
+    llvm::ArrayRef<uint64_t> Values;
+    bool IsDefault;
+    Block *Body;
+  };
+  Expr *Value;
+  llvm::ArrayRef<Section> Sections;
+  /// Every value there is a name for has a case: any other is an error of
+  /// the program.
+  bool Exhaustive;
+  Switch(Expr *V, llvm::ArrayRef<Section> S, bool Exhaustive, llvm::SMLoc L)
+      : Stmt(StmtKind::Switch, L), Value(V), Sections(S),
+        Exhaustive(Exhaustive) {}
+  KERN_HIR_STMT(Switch)
+};
+struct Loop : Stmt {
+  /// Do tests after the body, the others before it. Only For has a Next.
+  enum Form : uint8_t { While, Do, For };
+  Form As;
+  /// Null for "for (;;)".
+  Expr *Cond;
+  /// After the body and after "continue".
+  Expr *Next;
+  Stmt *Body;
+  Loop(Form As, Expr *C, Expr *N, Stmt *B, llvm::SMLoc L)
+      : Stmt(StmtKind::Loop, L), As(As), Cond(C), Next(N), Body(B) {}
+  KERN_HIR_STMT(Loop)
+};
+struct Return : Stmt {
+  /// Null for "return;".
+  Expr *Value;
+  Return(Expr *V, llvm::SMLoc L) : Stmt(StmtKind::Return, L), Value(V) {}
+  KERN_HIR_STMT(Return)
+};
+/// "break;" and "continue;"
+struct Leave : Stmt {
+  Leave(StmtKind K, llvm::SMLoc L) : Stmt(K, L) {}
+  static bool classof(const Stmt *S) {
+    return S->K == StmtKind::Break || S->K == StmtKind::Continue;
+  }
+};
+#undef KERN_HIR_STMT
+
+//===----------------------------------------------------------------------===//
+// One piece of code
+//===----------------------------------------------------------------------===//
+
+/// Everything one piece of code means, and the memory it is in: the body of
+/// a function, the default member values of a class, a default argument, the
+/// value of a variable outside every function.
 class Body {
 public:
+  /// The statements of a function.
+  Block *Code = nullptr;
+  /// Of a constructor: what its member initializer list gives values, in
+  /// any order. The one entry of "T() : T{0} {}", which has the other
+  /// constructor make the whole object, has no member.
+  struct MemberInit {
+    const FieldDecl *F;
+    Expr *Init;
+  };
+  std::vector<MemberInit> Inits;
+  Expr *initOf(const FieldDecl *F) const {
+    for (const MemberInit &I : Inits)
+      if (I.F == F)
+        return I.Init;
+    return nullptr;
+  }
+
+  //===--- Default code ---------------------------------------------------===//
+
+  /// The default values written in this code: of the members of the class
+  /// it is about, or of the one parameter.
+  Expr *defaultOf(const Decl *D) const { return Defaults.lookup(D); }
+  void setDefault(const Decl *D, Expr *E) { Defaults[D] = E; }
+  /// What the default code of D is where this code uses it at Site, if
+  /// that differs from what is written: it has values computed for that
+  /// use.
+  const Body *usedDefault(llvm::SMLoc Site, const Decl *D) const {
+    return UsedDefaults.lookup({Site.getPointer(), D});
+  }
+  void setUsedDefault(llvm::SMLoc Site, const Decl *D, const Body *B) {
+    UsedDefaults[{Site.getPointer(), D}] = B;
+  }
+  /// The object of class R that is made without a value here, where a
+  /// consteval constructor makes it while compiling.
+  const ConstValue *defaultObject(const RecordDecl *R) const {
+    return DefaultObjects.lookup(R);
+  }
+  void setDefaultObject(const RecordDecl *R, const ConstValue *V) {
+    DefaultObjects[R] = V;
+  }
+  /// The static local variable V of this code.
+  StaticLocalRef *staticLocal(const VarDecl *V) {
+    StaticLocalRef *&S = Statics[V];
+    if (!S)
+      S = new (Arena) StaticLocalRef{V, nullptr, {}, {}, nullptr, {}};
+    return S;
+  }
+
+  //===--- Making nodes ---------------------------------------------------===//
+
   template <typename T, typename... ArgTs> T *make(ArgTs &&...Args) {
     ++NumNodes;
     return new (Arena) T(std::forward<ArgTs>(Args)...);
   }
   ExprList list(llvm::ArrayRef<Expr *> L) { return L.copy(Arena); }
-  llvm::StringRef text(llvm::StringRef S) { return S.copy(Arena); }
-  /// What the full expression written as E means, converted to what is
-  /// wanted of it; null if the pilot did not cover it.
-  Expr *root(const kern::Expr *E) const { return Roots.lookup(E); }
-  void setRoot(const kern::Expr *E, Expr *H) { Roots[E] = H; }
-  void clear() {
-    Roots.clear();
-    Arena.Reset();
+  template <typename T> llvm::ArrayRef<T> copy(llvm::ArrayRef<T> L) {
+    return L.copy(Arena);
   }
+  llvm::StringRef text(llvm::StringRef S) { return S.copy(Arena); }
   unsigned NumNodes = 0;
+  /// Why a part of it could not be made; empty if all is there.
+  std::string Missing;
 
 private:
   llvm::BumpPtrAllocator Arena;
-  llvm::DenseMap<const kern::Expr *, Expr *> Roots;
+  llvm::DenseMap<const Decl *, Expr *> Defaults;
+  llvm::DenseMap<std::pair<const char *, const Decl *>, const Body *>
+      UsedDefaults;
+  llvm::DenseMap<const RecordDecl *, const ConstValue *> DefaultObjects;
+  llvm::DenseMap<const VarDecl *, StaticLocalRef *> Statics;
 };
 
 /// Prints the tree, one node to a line.
 void dump(const Expr *E, llvm::raw_ostream &OS, unsigned Indent = 0);
+void dump(const Stmt *S, llvm::raw_ostream &OS, unsigned Indent = 0);
 
 /// How much of the pilot runs (--typed-tree).
 enum class PilotMode : uint8_t {
@@ -416,6 +614,7 @@ extern PilotMode Mode;
 struct PilotStats {
   unsigned Roots = 0, Covered = 0, Bodies = 0, Different = 0;
   unsigned Nodes = 0;
+  bool Errors = false;
   std::vector<std::pair<llvm::SMLoc, std::string>> Failures;
   std::vector<std::string> Differences;
   /// What the new checker says of the statements the old one found an error

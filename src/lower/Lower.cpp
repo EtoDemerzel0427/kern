@@ -69,6 +69,7 @@ Lowerer::Impl::lower(const FunctionDecl *F, const BodyInfo &FunctionInfo) {
   auto Out = std::make_unique<kir::Function>(F);
   CurDecl = F;
   Info = &FunctionInfo;
+  Code = UseTyped ? FunctionInfo.Typed.get() : nullptr;
   lowerBody(F, *Out, /*Base=*/false);
   // A constructor or destructor of a class with virtual bases is also
   // made for a base of a bigger object (spec §5.7).
@@ -79,12 +80,14 @@ Lowerer::Impl::lower(const FunctionDecl *F, const BodyInfo &FunctionInfo) {
 }
 
 std::unique_ptr<kir::Function>
-Lowerer::Impl::lowerConstant(const Expr *E, QualType T, const BodyInfo &I,
+Lowerer::Impl::lowerConstant(const Expr *E, const hir::Expr *Typed, QualType T,
+                             const BodyInfo &I,
                              const FunctionDecl *Context,
                              const Expr *&Culprit) {
   auto Out = std::make_unique<kir::Function>(T);
   CurDecl = Context;
   Info = &I;
+  Code = UseTyped ? I.whole()->Typed.get() : nullptr;
   B.reset(*Out);
   BaseVariant = false;
   resetFunctionState();
@@ -103,7 +106,11 @@ Lowerer::Impl::lowerConstant(const Expr *E, QualType T, const BodyInfo &I,
   Value Result;
   {
     FullExpr Scope(*this);
-    if (ResultAddr)
+    if (UseTyped && ResultAddr)
+      into(Typed, ResultAddr);
+    else if (UseTyped)
+      Result = evaluate(Typed);
+    else if (ResultAddr)
       emitAggregate(E, ResultAddr);
     else if (T->isReference()) // the address of the object it is bound to
       Result = emitReferenceBinding(E);
@@ -121,6 +128,7 @@ Lowerer::Impl::lowerDefault(QualType T, const FunctionDecl *Context,
   auto Out = std::make_unique<kir::Function>(T);
   CurDecl = Context;
   Info = nullptr;
+  Code = nullptr;
   B.reset(*Out);
   BaseVariant = false;
   resetFunctionState();
@@ -146,6 +154,7 @@ Lowerer::Impl::lowerDestroy(QualType T, const FunctionDecl *Context,
   auto Out = std::make_unique<kir::Function>(T);
   CurDecl = Context;
   Info = nullptr;
+  Code = nullptr;
   B.reset(*Out);
   BaseVariant = false;
   resetFunctionState();
@@ -172,6 +181,7 @@ Lowerer::Impl::lowerGlobalExit(const VarDecl *V) {
       StaticLocalRef{V, nullptr, T, Object, V->getValue(), {}});
   CurDecl = nullptr;
   Info = nullptr;
+  Code = nullptr;
   B.reset(*Out);
   BaseVariant = false;
   resetFunctionState();
@@ -237,6 +247,8 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
     if (F->isSynthesized() &&
         (F == R->getCopyConstructor() || F == R->getMoveConstructor()))
       emitSynthesizedCopy(F, F == R->getMoveConstructor());
+    else if (UseTyped)
+      memberInits(F);
     else
       emitMemberInits(F);
   }
@@ -278,7 +290,9 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
     }
   }
 
-  if (F->getBody())
+  if (UseTyped && Code && Code->Code)
+    run(Code->Code);
+  else if (F->getBody())
     emitStmt(F->getBody());
 
   // Falling off the end. Sema proved this cannot happen in a function that
@@ -492,10 +506,6 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
   // destroyed with the hidden variable, after the loop.
   bool Keep = V->keepsTemporaries();
   if (T->isReference()) {
-    if (const hir::Expr *H = typed(V->getInitArgs()[0])) {
-      Locals[V] = bindVariable(V, H, Keep);
-      return;
-    }
     // A reference is bound once and never changes, so it needs no storage
     // of its own: the name simply stands for the address it was bound to.
     const Expr *Init = V->getInitArgs()[0];
@@ -548,18 +558,11 @@ void Lowerer::Impl::emitLocalVar(const VarDecl *V) {
   {
     // "std::initializer_list<T> l = {...};" keeps its elements.
     FullExpr Scope(*this, Keep);
-    const hir::Expr *H = nullptr;
-    if (Var.Init || !V->getInitArgs().empty())
-      H = typed(Var.Init ? Var.Init : V->getInitArgs()[0]);
-    if (H)
-      keepMembers(H);
-    else if (Var.Init)
+    if (Var.Init)
       findExtendedTemporaries(Var.Init);
     else if (!V->getInitArgs().empty())
       findExtendedTemporaries(V->getInitArgs()[0]);
-    if (H)
-      init(H, Slot, T);
-    else if (Var.Init) // "T x{a, b};" for a class
+    if (Var.Init) // "T x{a, b};" for a class
       emitInit(Var.Init, Slot, T);
     else if (!V->getInitArgs().empty())
       emitInit(V->getInitArgs()[0], Slot, T);
@@ -743,10 +746,6 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
   case Stmt::K_Expr: {
     const Expr *E = cast<ExprStmt>(S)->getExpr();
     FullExpr Scope(*this);
-    if (const hir::Expr *H = typed(E)) {
-      evaluate(H);
-      return;
-    }
     // The value is thrown away, but a class value still needs somewhere to
     // be built.
     if (isAggregate(typeOf(E)))
@@ -936,9 +935,7 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
     B.setInsertPoint(Inc);
     if (F->getInc()) {
       FullExpr Scope(*this);
-      if (const hir::Expr *H = typed(F->getInc()))
-        evaluate(H);
-      else if (isAggregate(typeOf(F->getInc())))
+      if (isAggregate(typeOf(F->getInc())))
         emitObjectAddress(F->getInc());
       else
         emitRValue(F->getInc());
@@ -969,14 +966,7 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
     Value Result;
     if (R->getValue()) {
       FullExpr Scope(*this);
-      const hir::Expr *H = typed(R->getValue());
-      if (H && returnsIndirectly(CurDecl))
-        into(H, ResultAddr);
-      else if (H && CurDecl->getReturnType()->isVoid()) // "return g();"
-        evaluate(H);
-      else if (H)
-        Result = evaluate(H);
-      else if (CurDecl->getReturnType()->isVoid()) // "return g();"
+      if (CurDecl->getReturnType()->isVoid()) // "return g();"
         emitRValue(R->getValue());
       else if (returnsIndirectly(CurDecl)) // built in the caller's storage
         emitAggregate(R->getValue(), ResultAddr);
@@ -1154,7 +1144,10 @@ void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T,
   }
   const RecordDecl *R = T->getRecordDecl();
   // Made by a consteval constructor: the object it made while compiling.
-  if (const ConstValue *C = Info ? Info->defaultValueOf(R) : nullptr) {
+  const ConstValue *Made = UseTyped ? Code ? Code->defaultObject(R) : nullptr
+                           : Info   ? Info->defaultValueOf(R)
+                                    : nullptr;
+  if (const ConstValue *C = Made) {
     B.copy(Dest, emitConstObject(C, T.withoutConst(), nullptr),
            T.withoutConst());
     return;
@@ -1227,6 +1220,12 @@ void Lowerer::Impl::emitDefaultMemberInit(const RecordDecl *R,
   // Its members and 'this' are those of the object being made.
   llvm::SaveAndRestore<Value> KeepThis(ThisValue, Object);
   llvm::SaveAndRestore<const RecordDecl *> KeepClass(DefaultInitClass, R);
+  if (UseTyped) {
+    llvm::SaveAndRestore<const hir::Body *> In(
+        Code, usedDefaultCode(F, R->getBodyInfo()->Typed.get()));
+    init(Code->defaultOf(F), Addr, F->getType());
+    return;
+  }
   // The initializer was checked with its class, not with the function
   // that is being lowered: what is known about it is recorded there.
   const BodyInfo *Outer = Info;
@@ -2598,6 +2597,12 @@ Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Arg
       const ParamDecl *P = F->getDefaultParam(I);
       assert(P->getDefaultArg() && P->getBodyInfo() &&
              "a call left out an argument that has no default");
+      if (UseTyped) {
+        llvm::SaveAndRestore<const hir::Body *> In(
+            Code, usedDefaultCode(P, P->getBodyInfo()->Typed.get()));
+        Full.push_back(argument(Code->defaultOf(P)));
+        continue;
+      }
       const BodyInfo *Outer = Info;
       Info = usedDefault(P, P->getBodyInfo());
       Expr *Default = P->getDefaultArg();
@@ -2915,7 +2920,7 @@ void Lowerer::Impl::emitBaseInit(const Expr *Init, Value Addr,
       From = T;
       FromClass = R;
     }
-    Src = tempSlot(From, "base.tmp");
+    Src = tempSlot(From, "tmp");
     emitAggregate(E, Src);
     pushTemporary(Src, From);
   }
@@ -3034,30 +3039,39 @@ kern::Lowerer::Lowerer(ASTContext &Ctx, const llvm::SourceMgr &SM)
 
 void kern::Lowerer::setUseSite(llvm::SMLoc Loc, const FunctionDecl *Fn,
                                const RecordDecl *Implicit) {
-  P->NextSite = {Loc, Fn, Implicit, nullptr};
+  P->NextSite = {Loc, Fn, Implicit, nullptr, nullptr};
 }
 kern::Lowerer::~Lowerer() = default;
 
-std::unique_ptr<kir::Function> kern::Lowerer::lower(const FunctionDecl *F,
-                                                    const BodyInfo &Info) {
-  if (hir::Mode < hir::PilotMode::Use || !Info.Typed)
-    return P->lower(F, Info);
-  if (hir::Mode == hir::PilotMode::Use) {
-    P->UseTyped = true;
-    auto Result = P->lower(F, Info);
-    P->UseTyped = false;
-    return Result;
-  }
-  // Both ways, and then the same text is asked of them.
-  auto Old = P->lower(F, Info);
-  P->UseTyped = true;
-  auto New = P->lower(F, Info);
-  P->UseTyped = false;
+/// Lowers from the typed tree, from the syntax tree, or both ways, and
+/// then the same code is asked of them.
+template <typename LowerT>
+static std::unique_ptr<kir::Function>
+lowerAs(bool &UseTyped, bool Complete, LowerT Lower,
+        llvm::function_ref<bool()> NotRun = [] { return false; }) {
+  auto Typed = [&] {
+    llvm::SaveAndRestore<bool> Use(UseTyped, true);
+    return Lower();
+  };
+  if (hir::Mode == hir::PilotMode::Use && Complete)
+    return Typed();
+  auto Old = Lower();
+  if (hir::Mode != hir::PilotMode::Compare || hir::Stats.Errors)
+    return Old;
+  ++hir::Stats.Bodies;
+  if (!Complete)
+    return Old;
+  auto New = Typed();
+  if (NotRun())
+    return Old;
   std::string A, B;
   llvm::raw_string_ostream OA(A), OB(B);
   Old->print(OA);
   New->print(OB);
-  ++hir::Stats.Bodies;
+  if (A == B) {
+    Old->printLocs(OA);
+    New->printLocs(OB);
+  }
   if (A != B) {
     ++hir::Stats.Different;
     hir::Stats.Differences.push_back("--- old\n" + A + "--- new\n" + B);
@@ -3065,17 +3079,42 @@ std::unique_ptr<kir::Function> kern::Lowerer::lower(const FunctionDecl *F,
   return Old;
 }
 
+std::unique_ptr<kir::Function> kern::Lowerer::lower(const FunctionDecl *F,
+                                                    const BodyInfo &Info) {
+  return lowerAs(P->UseTyped, !Info.Typed || Info.Typed->Missing.empty(),
+                 [&] { return P->lower(F, Info); });
+}
+
 std::unique_ptr<kir::Function>
-kern::Lowerer::lowerConstant(const Expr *E, QualType T, const BodyInfo &Info,
-                             const FunctionDecl *Context,
+kern::Lowerer::lowerConstant(const Expr *E, const hir::Expr *Typed, QualType T,
+                             const BodyInfo &Info, const FunctionDecl *Context,
                              const Expr *&NotConstant) {
-  return P->lowerConstant(E, T, Info, Context, NotConstant);
+  Impl::UseSite Site = P->NextSite;
+  const Expr *Before = nullptr;
+  bool First = true;
+  auto Out = lowerAs(P->UseTyped, Typed != nullptr, [&] {
+    P->NextSite = Site;
+    auto F = P->lowerConstant(E, Typed, T, Info, Context, NotConstant);
+    if (First)
+      Before = NotConstant;
+    else if (Before != NotConstant)
+      hir::Stats.Failures.push_back({E->getLoc(), "another culprit"});
+    First = false;
+    return F;
+  }, [&] { return NotConstant != nullptr; });
+  if (hir::Mode == hir::PilotMode::Compare)
+    NotConstant = Before;
+  return Out;
 }
 
 std::unique_ptr<kir::Function>
 kern::Lowerer::lowerDefault(QualType T, const FunctionDecl *Context,
                             llvm::SMLoc Loc) {
-  return P->lowerDefault(T, Context, Loc);
+  Impl::UseSite Site = P->NextSite;
+  return lowerAs(P->UseTyped, true, [&] {
+    P->NextSite = Site;
+    return P->lowerDefault(T, Context, Loc);
+  });
 }
 
 std::unique_ptr<kir::Function>

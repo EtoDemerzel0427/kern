@@ -474,11 +474,13 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   // Each body becomes KIR as soon as it has been checked.
   S.OnBodyChecked = [this](const FunctionDecl *F, const BodyInfo &Info) {
     Timed T(Timings.Lower);
+    hir::Stats.Errors = Diags.hasErrors();
     KIR[F] = Lower.lower(F, Info);
   };
-  S.RunConstant = [this, &S](const Expr *E, QualType T, const BodyInfo &Info,
-                             const FunctionDecl *Context, bool Destroy) {
-    return runConstant(S, E, T, Info, Context, Destroy);
+  S.RunConstant = [this, &S](const Expr *E, const hir::Expr *Typed, QualType T,
+                             const BodyInfo &Info, const FunctionDecl *Context,
+                             bool Destroy) {
+    return runConstant(S, E, Typed, T, Info, Context, Destroy);
   };
   {
     // Lowering runs inside checking; its share is taken out again.
@@ -813,7 +815,8 @@ private:
 };
 } // namespace
 
-Sema::ConstantRun Compilation::runConstant(Sema &S, const Expr *E, QualType T,
+Sema::ConstantRun Compilation::runConstant(Sema &S, const Expr *E,
+                                           const hir::Expr *Typed, QualType T,
                                            const BodyInfo &Info,
                                            const FunctionDecl *Context,
                                            bool Destroy) {
@@ -821,13 +824,14 @@ Sema::ConstantRun Compilation::runConstant(Sema &S, const Expr *E, QualType T,
   std::unique_ptr<kir::Function> F, D;
   {
     Timed Time(Timings.Lower);
+    hir::Stats.Errors = Diags.hasErrors();
     // Inside a use of default code: what std::source_location says.
     Lower.setUseSite(S.useSiteLoc(), S.useSiteFunction(),
                      S.useSiteImplicit());
     // Without an expression: an object of class T made without a value
     // (Sema::checkImmediateDefault).
     if (E)
-      F = Lower.lowerConstant(E, T, Info, Context, Run.NotConstant);
+      F = Lower.lowerConstant(E, Typed, T, Info, Context, Run.NotConstant);
     else
       F = Lower.lowerDefault(T, Context, T->getRecordDecl()->getNameLoc());
     if (Destroy)
