@@ -183,16 +183,6 @@ struct PieceContext {
   /// a member named on its own and 'this' are of the object being
   /// created, as in C++ ("int32_t area = width * height;").
   const RecordDecl *DefaultInitClass = nullptr;
-  /// While the value of a member or a base is checked, in a constructor or
-  /// a default member initializer (Sema::EarlyUseScope): the members of
-  /// this class from the one with index FirstUnmade on have no value yet,
-  /// and the uses of them so far, by name or as "this->x". Those that
-  /// only take the address or bind a reference are in NotReads; the rest
-  /// read a member before it is made.
-  const RecordDecl *MakingClass = nullptr;
-  unsigned FirstUnmade = 0;
-  llvm::SmallVector<std::pair<const Expr *, const FieldDecl *>, 2> EarlyUses;
-  llvm::SmallPtrSet<const Expr *, 2> NotReads;
   /// The operand of the decltype being worked out: a call there may
   /// return a class that is not complete, as in C++.
   const Expr *DecltypeOperand = nullptr;
@@ -230,12 +220,11 @@ struct PieceContext {
   /// Set while the copy an immediate invocation makes is marked used: it
   /// is not done by the program.
   bool CopyComputed = false;
-  /// Set while default code of DeferOwner is checked where it is
-  /// written: what it computes is recorded in its BodyInfo (perUse), and
+  /// Set while default code is checked where it is
+  /// written: what is to be computed is where it is used;
   /// DeferredImmediate is set if there is anything.
   unsigned DeferImmediates = 0;
   bool DeferredImmediate = false;
-  const Decl *DeferOwner = nullptr;
   /// The use of default code that source_location reports: the outermost
   /// one, since default code used by other default code is part of the
   /// same use; a constructor starts a use of its own.

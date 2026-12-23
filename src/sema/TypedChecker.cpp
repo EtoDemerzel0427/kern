@@ -110,9 +110,10 @@ hir::Expr *TypedChecker::initializer(Expr *E, QualType T) {
 }
 
 hir::Expr *TypedChecker::created(InitListExpr *E, QualType T) {
-  if (S.Body->immediateOf(E))
-    return adapt(check(E), {});
-  return create(T, E);
+  hir::Expr *H = create(T, E);
+  if (H && !H->Written)
+    H->Written = E;
+  return H;
 }
 
 hir::Expr *TypedChecker::constant(Expr *E, QualType T,
@@ -481,15 +482,8 @@ hir::Expr *TypedChecker::apply(const Operand &From, const Conversion &C,
     return fail("no conversion");
   }
   QualType Target = C.To.getNonReferenceType();
-  // Through a consteval function: computed already.
-  const ConstValue *V =
-      From.Syntax && C.K != Conversion::Bind
-          ? S.Body->convertedImmediateOf(From.Syntax)
-          : nullptr;
-  hir::Expr *E = V ? make<hir::Const>(V, Target.withoutConst(),
-                                      Category::Value, From.E->Loc)
-                 : C.Through ? throughFunction(From, C.Through, Target)
-                             : From.E;
+  hir::Expr *E =
+      C.Through ? throughFunction(From, C.Through, Target) : From.E;
   if (!E || !onlyOneBase(E->Ty, Target, From.E->Loc))
     return nullptr;
   switch (C.K) {
@@ -532,7 +526,9 @@ hir::Expr *TypedChecker::newValue(hir::Expr *E, const Operand &Of,
                            Site, Of.Syntax->getLoc(), Of.Syntax->getRange()))
       return nullptr;
     // "std::move(x)" is where it happens, not x.
-    return make<hir::Copy>(E, Moves, Of.Syntax->getLoc());
+    auto *Made = make<hir::Copy>(E, Moves, Of.Syntax->getLoc());
+    Made->Written = Of.Syntax;
+    return Made;
   }
   return value(E);
 }
@@ -642,13 +638,20 @@ hir::Expr *TypedChecker::throughFunction(const Operand &From,
     hir::Expr *Arg =
         apply(From, convert(From, F->getParams()[0]->getType(), NoFunctions),
               ConversionSite::Argument);
-    return Arg ? make<hir::Construct>(F, Out.list(Arg), To.withoutConst(), Loc)
-               : nullptr;
-  }
-  hir::Expr *Made = callOn(F, From.E, From.Syntax);
-  if (!Made || Made->Ty.getType() == To.getType())
+    if (!Arg)
+      return nullptr;
+    auto *Made =
+        make<hir::Construct>(F, Out.list(Arg), To.withoutConst(), Loc);
+    Made->Written = From.Syntax;
+    Made->Implied = true;
     return Made;
-  return convertValue(value(Made), To);
+  }
+  hir::Call *Made = callOn(F, From.E, From.Syntax);
+  if (!Made)
+    return nullptr;
+  Made->Implied = true;
+  return Made->Ty.getType() == To.getType() ? Made
+                                            : convertValue(value(Made), To);
 }
 
 const FunctionDecl *TypedChecker::boolOperator(const Operand &O) {
@@ -938,13 +941,15 @@ hir::Call *TypedChecker::makeCall(const Choice &Chosen, hir::Expr *Object,
   if (F->isMethod())
     Object = toBase(toBase(Object, Naming), F->getParent());
   QualType Ret = F->getReturnType();
-  return make<hir::Call>(F, Object, Out.list(Chosen.Args),
-                         Ret->isReference() ? Ret->getReferent()
-                                            : Ret.withoutConst(),
-                         categoryOf(Ret), E->getLoc());
+  auto *Call = make<hir::Call>(F, Object, Out.list(Chosen.Args),
+                               Ret->isReference() ? Ret->getReferent()
+                                                  : Ret.withoutConst(),
+                               categoryOf(Ret), E->getLoc());
+  Call->Written = E;
+  return Call;
 }
 
-hir::Expr *TypedChecker::callOn(const FunctionDecl *F, hir::Expr *Object,
+hir::Call *TypedChecker::callOn(const FunctionDecl *F, hir::Expr *Object,
                                 Expr *E) {
   Choice Only;
   Only.K = Choice::Found;
@@ -1322,19 +1327,12 @@ TypedChecker::Operand TypedChecker::call(CallExpr *E) {
 //===----------------------------------------------------------------------===//
 
 TypedChecker::Operand TypedChecker::check(Expr *E) {
-  // Computing while compiling is not part of the pilot; what comes out is.
-  if (const ConstValue *V = S.Body->immediateOf(E)) {
-    const ExprInfo &I = S.Body->get(E);
-    return typed(make<hir::Const>(V, I.Ty,
-                                  I.LValue   ? Category::Place
-                                  : I.XValue ? Category::Given
-                                             : Category::Value,
-                                  E->getLoc()),
-                 E);
-  }
+  size_t Before = Parts.size();
   Operand O = checkKind(E);
   if (O.K != Operand::Typed)
     return O;
+  if (!O.E->Written)
+    O.E->Written = E;
   // A class is complete before anything uses an object of it, and an object
   // that is made here is destroyed in the end, wherever it ends up. Only
   // the call that is all of a decltype makes no object
@@ -1343,6 +1341,10 @@ TypedChecker::Operand TypedChecker::check(Expr *E) {
       (O.isRecord() && !O.isPlace() && !S.isDecltypeCall(E) &&
        !S.checkDestroy(O.type(), E->getLoc(), E->getRange())))
     return invalid("an object that cannot be made");
+  if (!S.Trap) {
+    Parts.resize(Before);
+    Parts.push_back(O.E);
+  }
   return O;
 }
 

@@ -324,9 +324,6 @@ TypedChecker::Operand TypedChecker::builtin(BuiltinCallExpr *E) {
                  ? Gives(Ctx.getVoidType(), Pointee, First)
                  : invalid("nothing may destroy it");
     // The new object is created exactly as "T{values...}" would be.
-    if (Expr *Made = S.Body->builtinOf(E).Init;
-        Made && S.Body->immediateOf(Made)) // computed while compiling
-      return Gives(T, Pointee, {First, adapt(check(Made), {})});
     return Gives(T, Pointee,
                  {First, createFrom(Pointee, Args.drop_front(),
                                     /*Parenthesized=*/false, E)});

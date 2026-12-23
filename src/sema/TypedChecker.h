@@ -43,6 +43,9 @@ public:
   hir::Expr *constant(Expr *E, QualType T, const FunctionDecl *Through);
   /// What was in the way when one of these returned null.
   std::string Why;
+  /// The largest parts that were checked without an error. When the whole
+  /// has one, these are still code that uses what it names.
+  llvm::SmallVector<hir::Expr *, 4> Parts;
 
 private:
   //===--- Operands -------------------------------------------------------===//
@@ -311,7 +314,7 @@ private:
                        const FunctionDecl **Chosen = nullptr,
                        llvm::SmallVectorImpl<hir::Expr *> *Converted = nullptr);
   /// F, which takes nothing but the object: a conversion operator, "->".
-  hir::Expr *callOn(const FunctionDecl *F, hir::Expr *Object, Expr *E);
+  hir::Call *callOn(const FunctionDecl *F, hir::Expr *Object, Expr *E);
   void addMembers(Candidates &C, const RecordDecl *R, llvm::StringRef Name);
   void addFriends(Candidates &C, llvm::StringRef Name, Operands &Args);
   void addModule(Candidates &C, const ModuleDecl *M, llvm::StringRef Name);

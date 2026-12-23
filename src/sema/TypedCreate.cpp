@@ -211,7 +211,7 @@ hir::Expr *TypedChecker::aggregate(QualType T, llvm::ArrayRef<Expr *> Args,
                                           : element(Args[I], Part));
     Valid &= !Args[I] || Members.back();
   }
-  if (!Valid || !S.canLeaveOut(T, Args, E, [](const RecordDecl *) {}))
+  if (!Valid || !S.canLeaveOut(T, Args, E))
     return nullptr;
   return make<hir::Aggregate>(R->getArrayStorage() ? hir::Kind::Array
                                                    : hir::Kind::Aggregate,
@@ -249,7 +249,10 @@ hir::Expr *TypedChecker::construct(QualType T, Operands &Args, Expr *E) {
       return make<hir::Copy>(From, Found.F == R->getMoveConstructor(),
                              E->getLoc());
   }
-  return make<hir::Construct>(Found.F, Out.list(Found.Args), T, E->getLoc());
+  auto *Made =
+      make<hir::Construct>(Found.F, Out.list(Found.Args), T, E->getLoc());
+  Made->Written = E;
+  return Made;
 }
 
 hir::Expr *TypedChecker::fromList(QualType T, InitListExpr *E, bool Nested) {

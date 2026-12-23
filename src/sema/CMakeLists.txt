@@ -13,6 +13,7 @@ add_library(kernSema
   TypedCreate.cpp
   TypedLifetime.cpp
   TypedSpecial.cpp
+  TypedUses.cpp
   TypedDiagnostics.cpp)
 target_link_libraries(kernSema PUBLIC kernAST kernHIR kernLex)
 kern_link_llvm(kernSema support)

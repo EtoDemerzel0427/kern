@@ -92,14 +92,20 @@ struct Expr {
   Category Cat;
   QualType Ty;
   llvm::SMLoc Loc;
+  /// What this is the meaning of, for messages about it. Nothing else may
+  /// depend on it. Null for what nobody wrote.
+  const kern::Expr *Written = nullptr;
   bool isPlace() const { return Cat != Category::Value; }
+  llvm::SMRange range() const {
+    return Written ? Written->getRange() : llvm::SMRange(Loc, Loc);
+  }
 
 protected:
   Expr(Kind K, Category C, QualType T, llvm::SMLoc L)
       : K(K), Cat(C), Ty(T), Loc(L) {}
 };
 
-using ExprList = llvm::ArrayRef<Expr *>;
+using ExprList = llvm::MutableArrayRef<Expr *>;
 
 /// The boilerplate of a node that is always of kind KIND.
 #define KERN_HIR_NODE(NAME, KIND)                                              \
@@ -195,11 +201,12 @@ struct Simple : Expr {
   }
 };
 struct This : Expr {
-  /// What needs the object: "this", a member "m" or a call "f()". A
-  /// constant expression that has no object is told so there.
-  const kern::Expr *Written;
-  This(const kern::Expr *Written, QualType T, llvm::SMLoc L)
-      : Expr(Kind::This, Category::Value, T, L), Written(Written) {}
+  /// Needs is what needs the object: "this", a member "m" or a call "f()".
+  /// A constant expression that has no object is told so there.
+  This(const kern::Expr *Needs, QualType T, llvm::SMLoc L)
+      : Expr(Kind::This, Category::Value, T, L) {
+    Written = Needs;
+  }
   KERN_HIR_NODE(This, This)
 };
 struct Const : Expr {
@@ -272,6 +279,8 @@ struct Construct : Expr {
   const FunctionDecl *Ctor;
   /// Converted to the parameters. Those left out are default arguments.
   ExprList Args;
+  /// Nobody wrote it: a conversion.
+  bool Implied = false;
   Construct(const FunctionDecl *C, ExprList Args, QualType T, llvm::SMLoc L)
       : Expr(Kind::Construct, Category::Value, T, L), Ctor(C), Args(Args) {}
   KERN_HIR_NODE(Construct, Construct)
@@ -340,6 +349,8 @@ struct Call : Expr {
   bool Virtual = false;
   /// "a = b" and "a += b": the arguments before the object.
   bool ArgsFirst = false;
+  /// Nobody wrote it: a conversion.
+  bool Implied = false;
   /// Where the default arguments are used, if not at Loc.
   llvm::SMLoc Site;
   Call(const FunctionDecl *F, Expr *O, ExprList Args, QualType T, Category C,
@@ -580,7 +591,11 @@ public:
     ++NumNodes;
     return new (Arena) T(std::forward<ArgTs>(Args)...);
   }
-  ExprList list(llvm::ArrayRef<Expr *> L) { return L.copy(Arena); }
+  ExprList list(llvm::ArrayRef<Expr *> L) {
+    auto *Copy = Arena.Allocate<Expr *>(L.size());
+    llvm::copy(L, Copy);
+    return {Copy, L.size()};
+  }
   template <typename T> llvm::ArrayRef<T> copy(llvm::ArrayRef<T> L) {
     return L.copy(Arena);
   }
@@ -597,6 +612,10 @@ private:
   llvm::DenseMap<const RecordDecl *, const ConstValue *> DefaultObjects;
   llvm::DenseMap<const VarDecl *, StaticLocalRef *> Statics;
 };
+
+/// Calls Visit with each part of E, in the order they are evaluated in. A
+/// part may be replaced by another expression of the same type and category.
+void forEachPart(Expr *E, llvm::function_ref<void(Expr *&)> Visit);
 
 /// Prints the tree, one node to a line.
 void dump(const Expr *E, llvm::raw_ostream &OS, unsigned Indent = 0);

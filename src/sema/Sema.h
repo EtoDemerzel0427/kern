@@ -175,7 +175,18 @@ private:
   const ConstValue *runConstant(const Expr *E, QualType T,
                                 const llvm::Twine &What, bool Quiet = false,
                                 bool Constinit = false, bool Cache = true,
-                                bool Immediate = false, llvm::SMLoc At = {});
+                                llvm::SMLoc At = {});
+  struct RunOptions {
+    bool Constinit = false;
+    bool Immediate = false;
+    bool Quiet = false;
+  };
+  /// Runs E, a tree of the code being checked. Written, if it is not what E
+  /// says it was, is what messages are about.
+  const ConstValue *runTree(const hir::Expr *E, QualType T,
+                            const llvm::Twine &What, RunOptions Options,
+                            const Expr *Written = nullptr);
+  void explainNotRun(const Expr *E, const llvm::Twine &What);
   /// By the serial number of the record (BodyInfo::serial), not its
   /// address: a record is used again for another body, and the
   /// instances of a template share their expressions.
@@ -366,6 +377,8 @@ private:
   void inDefaultArgScope(const FunctionDecl *F, llvm::function_ref<void()> Check);
   /// The default arguments a call of F with NumArgs arguments uses.
   bool checkDefaultArgs(const FunctionDecl *F, size_t NumArgs, llvm::SMLoc Loc);
+  /// Such a call at Loc is in the program (useDefault).
+  void useDefaultArgs(const FunctionDecl *F, size_t NumArgs, llvm::SMLoc Loc);
   /// Layer 4: the default arguments of the functions of the module,
   /// whether or not a call uses them.
   void checkModuleDefaultArgs();
@@ -559,32 +572,12 @@ private:
                                         const RecordDecl *V);
   /// "T() : T{0} {}": the constructor the object is handed to.
   void checkDelegation(FunctionDecl *Ctor);
-  /// While it lives, the members of R from index First on have no value
-  /// yet: Made is being initialized (a member or a base), or null for a
-  /// delegating constructor. A use of one that reads it is reported when
-  /// it ends, as clang's -Wuninitialized warns of it; Kern makes it an
-  /// error, as it does reading any variable without a value (spec §5.2).
-  class EarlyUseScope {
-  public:
-    EarlyUseScope(Sema &S, const RecordDecl *R, const FieldDecl *Made);
-    ~EarlyUseScope();
-    EarlyUseScope(const EarlyUseScope &) = delete;
-    EarlyUseScope &operator=(const EarlyUseScope &) = delete;
-
-  private:
-    Sema &S;
-    const FieldDecl *Made;
-    const RecordDecl *OuterClass;
-    unsigned OuterFirst;
-    decltype(PieceContext::EarlyUses) OuterUses;
-    decltype(PieceContext::NotReads) OuterNotReads;
-  };
-  /// E names member F of the object being made (EarlyUseScope).
-  void noteMemberUse(const Expr *E, const FieldDecl *F);
-  /// E is only an object whose address is taken or that a reference is
-  /// bound to: if it is a member of the object being made, or a part of
-  /// one, that is not a read.
-  void noteNotRead(const Expr *E);
+  /// E is the first value of member or base Made of R, or with none what a
+  /// delegating constructor hands the object to. A member read in it that
+  /// the object does not have yet is an error, as is reading any variable
+  /// without a value (spec §5.2); clang's -Wuninitialized warns of it.
+  void checkEarlyReads(hir::Expr *E, const RecordDecl *R,
+                       const FieldDecl *Made);
   /// Whether "T x;" works for class R: through its default constructor if
   /// it has constructors, otherwise if every member has a default.
   bool isDefaultConstructible(const RecordDecl *R) const;
@@ -653,13 +646,17 @@ private:
                                      Object, Returned };
   hir::Expr *buildTyped(Expr *E, FullExprUse Use, QualType T = {});
   hir::Expr *recordTyped(const Expr *E, hir::Expr *H, std::string Why);
+  /// Marks what running E takes as used, and puts the values of immediate
+  /// invocations in place of them (TypedUses.cpp).
+  void findUses(hir::Expr *&E);
+  class UseFinder;
   /// The same for E as runConstant computes it, for a T.
   hir::Expr *buildTypedConstant(const Expr *E, QualType T);
   /// An object of class T made without a value while compiling.
   hir::Expr *typedDefault(QualType T);
   /// The default argument or default member value D, written in the code
   /// being checked.
-  void buildTypedDefault(const Decl *D, Expr *E, QualType T);
+  hir::Expr *buildTypedDefault(const Decl *D, Expr *E, QualType T);
   /// The variable V, whose first value is Init.
   hir::Declare *typedVariable(const VarDecl *V, hir::Expr *Init);
   /// The names of a structured binding, for those that need a place.
@@ -969,9 +966,8 @@ private:
   /// one by one: null for a member that is skipped.
   bool isListable(QualType T, llvm::ArrayRef<Expr *> Args, const Expr *E);
   /// Whether the members that Args leaves out can be made without a value,
-  /// and all of them destroyed. Made is told the class of each one that is.
-  bool canLeaveOut(QualType T, llvm::ArrayRef<Expr *> Args, const Expr *E,
-                   llvm::function_ref<void(const RecordDecl *)> Made);
+  /// and all of them destroyed.
+  bool canLeaveOut(QualType T, llvm::ArrayRef<Expr *> Args, const Expr *E);
   /// If C takes a std::initializer_list and nothing else, the type of the
   /// elements; otherwise null.
   QualType listConstructorElement(const FunctionDecl *C) const;
@@ -2079,10 +2075,13 @@ private:
   // in can become immediate itself; whether it does is known once its
   // body is checked, so the errors wait until then (PendingImmediate).
 
-  /// An immediate function context, where immediate functions are called
-  /// and named freely: code that only runs while compiling, the body of
-  /// an immediate function, and what is never evaluated.
-  bool inImmediateContext() const;
+  /// Whether F is immediate and what it gives is computed here, for the
+  /// program; with no F, a builtin or default code that is computed. Not in
+  /// an immediate function context, where immediate functions are called and
+  /// named freely: code that only runs while compiling, the body of an
+  /// immediate function, and what is never evaluated. Nor in default code
+  /// where it is written (DeferScope), which is told that there is some.
+  bool isComputedHere(const FunctionDecl *F);
   /// The functions that become immediate when their body needs one
   /// (P2564): the operator() of a lambda, and a function made from a
   /// constexpr template, which are not consteval already.
@@ -2090,19 +2089,11 @@ private:
   /// Whether F is immediate. The body of one that can become so is
   /// checked first, as clang makes such a function as soon as it is used.
   bool isImmediateFunction(const FunctionDecl *F);
-  /// A call, operator or construction E of function F has been checked:
-  /// if F is immediate, the value of E, of type T (a reference type for
-  /// an lvalue), is computed here.
-  void checkImmediateCall(const Expr *E, const FunctionDecl *F, QualType T);
-  /// The same for E's conversion function (applyUserConversion).
-  void checkImmediateConversion(const Expr *E, const UserConversion &C);
-  /// E names immediate function F other than to call it: its address,
-  /// which only code that runs while compiling may have.
-  void checkImmediateName(const Expr *E, const FunctionDecl *F);
-  /// A builtin that is consteval, giving a T: std::is_within_lifetime,
-  /// which C++26 makes so because only the compiler knows which objects
-  /// exist, and __builtin_source_location.
-  void checkImmediateBuiltin(const Expr *E, QualType T, llvm::StringRef Name);
+  /// Computes the immediate invocation E, of F if that is not a builtin,
+  /// and puts its value there. What: "this call of ...". False if there is
+  /// no value; why not is pending then.
+  bool computeImmediate(hir::Expr *&E, const FunctionDecl *F,
+                        const std::string &What);
   /// An object of class R is made without a value: if its default
   /// constructor is immediate, the object is made while compiling, once
   /// for the code being checked (BodyInfo::defaultValueOf).
@@ -2111,12 +2102,6 @@ private:
   /// Fn: if Fn is immediate, outside an immediate function context that
   /// cannot be done when the program runs.
   void checkImmediateCopy(const FunctionDecl *Fn, bool Assign);
-  /// Object E is copied or moved to a new one of class T by Ctor: if Ctor
-  /// is immediate, the copy is computed here, and true is returned
-  /// (BodyInfo::convertedImmediateOf, as for a conversion).
-  bool checkImmediateCopyOf(const Expr *E, const FunctionDecl *Ctor,
-                            QualType T);
-
   /// An immediate invocation whose value could not be computed, or the
   /// name of an immediate function, waiting for the end of the code it
   /// is in (ImmediateScope): an error then, unless an enclosing immediate
@@ -2164,16 +2149,13 @@ private:
 
   class DeferScope {
   public:
-    DeferScope(Sema &S, const Decl *Owner)
-        : S(S), Outer(S.DeferredImmediate), OuterOwner(S.DeferOwner) {
+    explicit DeferScope(Sema &S) : S(S), Outer(S.DeferredImmediate) {
       ++S.DeferImmediates;
       S.DeferredImmediate = false;
-      S.DeferOwner = Owner;
     }
     ~DeferScope() {
       --S.DeferImmediates;
       S.DeferredImmediate = Outer;
-      S.DeferOwner = OuterOwner;
     }
     /// Whether the code has anything to compute where it is used.
     bool found() const { return S.DeferredImmediate; }
@@ -2181,23 +2163,10 @@ private:
   private:
     Sema &S;
     bool Outer;
-    const Decl *OuterOwner;
   };
-  /// For the checks of immediate invocations: true while deferring, and
-  /// then C is recorded if it is to be computed (C.Fn is immediate).
-  bool deferImmediate(UseComputation C);
-  /// What the checks of immediate invocations do outside an immediate
-  /// function context, for an invocation that is not covered by another:
-  /// compute it into Body, or leave it pending.
-  void computeImmediateCall(const Expr *E, const FunctionDecl *F, QualType T);
   /// Whether V is, or holds, the address of an immediate function, which
   /// has none in the program: the function, or null.
   static const FunctionDecl *findImmediateAddress(const ConstValue *V);
-  void computeImmediateConversion(const Expr *E, const FunctionDecl *Fn,
-                                  QualType T);
-  void computeImmediateBuiltin(const Expr *E, QualType T, llvm::StringRef Name);
-  void computeImmediateCopyOf(const Expr *E, const FunctionDecl *Ctor,
-                              QualType T);
   /// The immediate invocations left since PendingImmediates had Before
   /// entries are in default member initializers, and cannot be computed
   /// on their own: they use the object. The whole object is then an
@@ -2206,11 +2175,10 @@ private:
   /// with E null), or by the aggregate initialization E
   /// ([expr.const]/15). Its value replaces them, or what stops it is
   /// reported in their place.
-  void computeWholeObject(const RecordDecl *R, const InitListExpr *E,
-                          size_t Before, llvm::SMLoc Loc);
+  void computeWholeObject(const RecordDecl *R, hir::Expr **E, size_t Before,
+                          llvm::SMLoc Loc);
   void computeImmediateDefault(const RecordDecl *R, const FunctionDecl *Ctor,
                                llvm::SMLoc Loc);
-  void pendImmediateCopy(const FunctionDecl *Fn, bool Assign, llvm::SMLoc Loc);
   /// "'sq' is consteval: it has no code in the program, ...".
   std::string immediateNameMessage(const FunctionDecl *F);
 
@@ -2221,7 +2189,6 @@ private:
                   bool Fresh = false, const RecordDecl *Implicit = nullptr);
   /// Makes an object of class R without a value, while compiling.
   ConstantRun runDefault(const RecordDecl *R);
-  void computeForUse(const UseComputation &C);
   /// Runs Check as the default code D, of a parameter of F or of a member,
   /// where it is written, recorded in Info.
   void inDefaultCode(const Decl *D, const FunctionDecl *F, BodyInfo *Info,
@@ -2231,16 +2198,11 @@ private:
   void useMemberDefaults(const RecordDecl *R, llvm::SMLoc Loc, bool Fresh,
                          const FunctionDecl *Ctor,
                          llvm::ArrayRef<bool> Given = {});
-  /// "in the default argument of 'a' of 'f', which this call uses".
-  std::string describeUse(const UseComputation &U);
   /// Runs E, an immediate invocation, for a value of type T. Null if
   /// there is none, with the reasons in Diags.
-  const ConstValue *runImmediate(const Expr *E, QualType T,
+  const ConstValue *runImmediate(const hir::Expr *E, QualType T,
                                  const llvm::Twine &What,
                                  std::vector<HeldDiag> &Diags);
-  /// Leaves out what is pending inside Range: an immediate invocation
-  /// there covers it (its value is computed with it, or not at all).
-  void coverImmediates(llvm::SMRange Range);
   void reportImmediate(PendingImmediate &P);
   /// Why F is immediate, for a note: consteval, or what its body does.
   void noteImmediate(const FunctionDecl *F);

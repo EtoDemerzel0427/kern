@@ -1626,12 +1626,20 @@ bool Sema::checkDefaultArgs(const FunctionDecl *F, size_t NumArgs,
     ParamDecl *P = F->getDefaultParam(I);
     if (!P->getDefaultArg())
       break; // the elements of a pack, which can be none
-    if (checkDefaultArg(F->getCanonical(), P, Loc))
-      useDefault(P, F, Loc);
-    else
-      Valid = false;
+    Valid &= checkDefaultArg(F->getCanonical(), P, Loc);
   }
   return Valid;
+}
+
+void Sema::useDefaultArgs(const FunctionDecl *F, size_t NumArgs,
+                          llvm::SMLoc Loc) {
+  for (size_t I = NumArgs; I < F->getParams().size(); ++I) {
+    ParamDecl *P = F->getDefaultParam(I);
+    if (!P->getDefaultArg())
+      break; // the elements of a pack, which can be none
+    if (checkDefaultArg(F->getCanonical(), P, Loc))
+      useDefault(P, F, Loc);
+  }
 }
 
 void Sema::checkDefaultMemberInits(RecordDecl *R) {
@@ -1658,8 +1666,7 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
     // Its immediate invocations are computed where it is used (CWG2631),
     // by each constructor and aggregate initialization that uses it.
     beginStatement();
-    DeferScope Defer(*this, F);
-    EarlyUseScope Early(*this, R, F);
+    DeferScope Defer(*this);
     llvm::SaveAndRestore<const FieldDecl *> Default(DefaultOf, F);
     bool Checked = !checkExpr(Init, F->getType()).isNull();
     if (Defer.found())
@@ -1680,7 +1687,7 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
             convertTo(Init, F->getType(), ConversionSite::Initialization);
         Value &&
         (!F->getType()->isReference() || checkBoundMember(F, Value)))
-      buildTypedDefault(F, Init, F->getType());
+      checkEarlyReads(buildTypedDefault(F, Init, F->getType()), R, F);
     if (Defer.found())
       F->setComputedPerUse();
   }
@@ -2363,8 +2370,9 @@ void Sema::checkDelegation(FunctionDecl *Ctor) {
   Body->addMemberInit(nullptr, Valid ? List : nullptr, 0);
   if (!Valid)
     return;
-  typedBody().Inits.push_back(
-      {nullptr, buildTyped(List, FullExprUse::Object, R->getType())});
+  hir::Expr *Whole = buildTyped(List, FullExprUse::Object, R->getType());
+  checkEarlyReads(Whole, R, nullptr);
+  typedBody().Inits.push_back({nullptr, Whole});
   // C++ leaves a circle undiagnosed; the program would recurse forever.
   const FunctionDecl *Self = Ctor->getCanonical();
   const_cast<FunctionDecl *>(Self)->setDelegateTarget(Target->getCanonical());
@@ -2444,7 +2452,6 @@ const FieldDecl *Sema::findVirtualBaseField(const RecordDecl *R,
 
 void Sema::checkMemberInits(FunctionDecl *Ctor) {
   if (Ctor->isDelegating()) {
-    EarlyUseScope Early(*this, Ctor->getParent(), nullptr);
     checkDelegation(Ctor);
     return;
   }
@@ -2521,9 +2528,10 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     }
 
     unsigned Written = &MI - Ctor->getMemberInits().begin();
-    std::optional<EarlyUseScope> Early;
-    if (Valid && Field)
-      Early.emplace(*this, R, Field);
+    auto Give = [&](hir::Expr *Value) {
+      checkEarlyReads(Value, R, Field);
+      typedBody().Inits.push_back({Field, Value});
+    };
     if (!Valid || !Field->getType()) {
       for (Expr *Arg : Args)
         checkExpr(Arg);
@@ -2535,8 +2543,7 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       Expr *Bound = checkReferenceMemberInit(Field, MI, Args);
       Body->addMemberInit(Field, Bound, Written);
       if (Bound)
-        typedBody().Inits.push_back(
-            {Field, buildTyped(Bound, FullExprUse::Value, Field->getType())});
+        Give(buildTyped(Bound, FullExprUse::Value, Field->getType()));
       return;
     }
     // "m{a, b}" initializes the member the way "T m{a, b};" initializes a
@@ -2550,9 +2557,8 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     bool Made = !checkInitList(List).isNull();
     Body->addMemberInit(Field, Made ? List : nullptr, Written);
     if (Made)
-      typedBody().Inits.push_back(
-          {Field, buildTyped(List, FullExprUse::Object,
-                             Field->getType().withoutConst())});
+      Give(buildTyped(List, FullExprUse::Object,
+                      Field->getType().withoutConst()));
   };
 
   for (const MemberInit &MI : Ctor->getMemberInits()) {
@@ -5349,8 +5355,7 @@ void Sema::workOutGlobal(VarDecl *V) {
                                                                    : "") +
                                   "value of '" + V->getName() + "'",
                               /*Quiet=*/false, V->isConstinit(),
-                              /*Cache=*/true, /*Immediate=*/false,
-                              V->getNameLoc());
+                              /*Cache=*/true, V->getNameLoc());
         if (!Value) {
           llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
           // Unless running it said why.
@@ -6007,7 +6012,7 @@ hir::Declare *Sema::checkLocalVar(VarDecl *V) {
     if (!Value && (Init || (Args.empty() && Ty->isRecord())))
       Value = runConstant(Init, Ty, What, /*Quiet=*/false,
                           /*Constinit=*/false, /*Cache=*/true,
-                          /*Immediate=*/false, V->getNameLoc());
+                          V->getNameLoc());
     if (Value) {
       LocalConstants.push_back({V, Value, Ty});
       Body->var(V).Constant = Value;
@@ -6200,7 +6205,7 @@ void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
                           "the first value of '" + V->getName() + "'",
                           /*Quiet=*/!V->isConstinit() && !V->isConstexpr(),
                           /*Constinit=*/!V->isConstexpr(), /*Cache=*/true,
-                          /*Immediate=*/false, V->getNameLoc());
+                          V->getNameLoc());
   }
   if (V->isConstinit() && !Value) {
     if (Diags.getNumErrors() == Before)

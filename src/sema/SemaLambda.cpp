@@ -383,9 +383,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         }
         if (!CheckCapture(Type, Range.Start))
           return false;
-        markCopyOrMoveUsed(R, /*IsMove=*/false);
       }
-      markDestroyUsed(Type);
       W.FieldType = Type;
     }
     Wants.push_back(W);
@@ -424,7 +422,6 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         return false;
       if (!checkDestroy(W.FieldType, Init->getLoc(), Init->getRange()))
         return false;
-      markDestroyUsed(W.FieldType);
     }
     Wants.push_back(W);
     return true;
@@ -498,8 +495,6 @@ QualType Sema::checkLambda(LambdaExpr *E) {
           Valid = false;
           continue;
         }
-        markCopyOrMoveUsed(R, /*IsMove=*/false);
-        markDestroyUsed(T);
         W.FieldType = T;
       } else {
         W.FieldType = Ctx.getPointerType(Object);

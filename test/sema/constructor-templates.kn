@@ -35,7 +35,7 @@ Num::Num(auto x) {}
 int32_t need(Only o) { return o.x; }
 void use() {
     Num n{3};
-    // CHECK-DAG: :[[@LINE-1]]:11: note: the constructor of 'Num' is used here
+    // CHECK-DAG: :[[@LINE-1]]:5: note: the constructor of 'Num' is used here
     Exp e{1, 2};
     // CHECK-DAG: :[[@LINE-1]]:5: error: 'Exp' takes 1 argument, but 2 were given
     Only o{2.5};

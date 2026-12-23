@@ -1,6 +1,7 @@
-// What a function returns must not refer to what ends with the function: a
-// temporary, or a variable or parameter of its own. (C++ accepts most of
-// this and hands the caller a dangling reference.)
+// Objects used when they are not alive, as far as the typed tree shows it:
+// what a function returns that refers to something of its own, and members
+// read before the object being made has them. (C++ accepts most of this and
+// leaves it to warnings.)
 //
 // Only what is certain is an error: a pointer, or what a constructor keeps
 // of its arguments, is not followed.
@@ -8,12 +9,17 @@
 #include "sema/TypedChecker.h"
 
 #include "ast/ASTContext.h"
+#include "llvm/ADT/MapVector.h"
 
 using namespace kern;
 using hir::Category;
 using llvm::cast;
 using llvm::dyn_cast;
 using llvm::isa;
+
+//===----------------------------------------------------------------------===//
+// Returned values
+//===----------------------------------------------------------------------===//
 
 namespace {
 
@@ -132,5 +138,104 @@ void TypedChecker::checkReturnedMembers(const hir::Expr *H, InitListExpr *E) {
                                          : "'" + O.D->getName().str() + "'") +
                 ", which is destroyed when the function returns",
             Args[I]->getRange());
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Members read before they are made
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+/// Finds the members of the object being made that an expression reads.
+class EarlyReads {
+public:
+  EarlyReads(const RecordDecl *R, unsigned FirstUnmade)
+      : R(R), FirstUnmade(FirstUnmade) {}
+  /// Where each is read first, in the order they are.
+  llvm::MapVector<const FieldDecl *, const hir::Expr *> Found;
+
+  /// Only: E is a place that something takes the address of or is bound to,
+  /// which reads nothing.
+  void visit(hir::Expr *E, bool Only) {
+    if (auto *F = dyn_cast<hir::Field>(E); F && !Only && isMember(F)) {
+      Found.insert({F->F, F});
+      return;
+    }
+    hir::forEachPart(E, [&](hir::Expr *&Part) {
+      visit(Part, isOnlyNamed(E, Part, Only));
+    });
+  }
+
+private:
+  bool isMember(const hir::Field *F) const {
+    const auto *Object = dyn_cast<hir::Deref>(F->Object);
+    return Object && isa<hir::This>(Object->Pointer) &&
+           F->F->getParent() == R && F->F->getIndex() >= FirstUnmade;
+  }
+  static bool isOnlyNamed(const hir::Expr *Whole, const hir::Expr *Part,
+                          bool Only) {
+    if (!Part->isPlace())
+      return false;
+    switch (Whole->K) {
+    case hir::Kind::AddrOf:
+      return true;
+    // A part of what is only named.
+    case hir::Kind::Field:
+    case hir::Kind::Base:
+      return Only;
+    case hir::Kind::Cond:
+      return Only && Part != cast<hir::Cond>(Whole)->If;
+    // Bound to a reference parameter or member.
+    case hir::Kind::Call:
+      return Part != cast<hir::Call>(Whole)->Object;
+    case hir::Kind::CallPointer:
+    case hir::Kind::Construct:
+    case hir::Kind::Aggregate:
+    case hir::Kind::Cast:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  const RecordDecl *R;
+  unsigned FirstUnmade;
+};
+
+} // namespace
+
+void Sema::checkEarlyReads(hir::Expr *E, const RecordDecl *R,
+                           const FieldDecl *Made) {
+  if (!E)
+    return;
+  // A union has none of its members before it is given one; a base and the
+  // constructor a delegating one hands the object to come before every
+  // member.
+  bool HasEarlier =
+      Made && !R->isUnion() && Made->getParent() == R && !Made->isBase();
+  EarlyReads Reads(R, HasEarlier ? Made->getIndex() : 0);
+  Reads.visit(E, /*Only=*/E->isPlace());
+  for (auto [F, At] : Reads.Found) {
+    std::string Name = "'" + F->getName().str() + "'";
+    std::string Why;
+    if (F == Made)
+      Why = Name + " is read in its own initializer, before it has a value";
+    else if (!Made)
+      Why = Name + " is read before it has a value: the constructor the "
+                   "object is handed to has not made it yet";
+    else if (Made->isBase())
+      Why = Name + " is read before it has a value: the " +
+            describeField(Made) + " is made first, before every member";
+    else if (R->isUnion())
+      Why = Name + " is read, but the union does not hold it: it is being "
+                   "given '" + Made->getName().str() + "'";
+    else
+      Why = Name + " is read before it has a value: members are made in the "
+                   "order they are declared, and " + Name + " comes after '" +
+            Made->getName().str() + "'";
+    error(At->Loc, Why, At->range());
+    if (F != Made)
+      note(F->getLoc(), Name + " is declared here");
   }
 }

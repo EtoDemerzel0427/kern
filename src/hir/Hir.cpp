@@ -20,6 +20,97 @@ static const char *nameOf(hir::Kind K) {
   llvm_unreachable("unknown kind of node");
 }
 
+void hir::forEachPart(Expr *E, llvm::function_ref<void(Expr *&)> Visit) {
+  auto All = [&](ExprList L) {
+    for (Expr *&Part : L)
+      if (Part)
+        Visit(Part);
+  };
+  switch (E->K) {
+  case Kind::Local:
+  case Kind::Static:
+  case Kind::Global:
+  case Kind::Int:
+  case Kind::Float:
+  case Kind::String:
+  case Kind::StringView:
+  case Kind::Null:
+  case Kind::This:
+  case Kind::Zero:
+  case Kind::Default:
+  case Kind::Const:
+  case Kind::Function:
+    return;
+  case Kind::Deref:
+    return Visit(cast<Deref>(E)->Pointer);
+  case Kind::Field:
+    return Visit(cast<Field>(E)->Object);
+  case Kind::Base:
+    return Visit(cast<Base>(E)->Object);
+  case Kind::Index:
+    Visit(cast<Index>(E)->Pointer);
+    return Visit(cast<Index>(E)->At);
+  case Kind::Temp:
+    return Visit(cast<Temp>(E)->Init);
+  case Kind::Read:
+    return Visit(cast<Read>(E)->Place);
+  case Kind::Copy:
+    return Visit(cast<Copy>(E)->Place);
+  case Kind::AddrOf:
+    return Visit(cast<AddrOf>(E)->Place);
+  case Kind::Convert:
+    return Visit(cast<Convert>(E)->From);
+  case Kind::Unary:
+    return Visit(cast<Unary>(E)->X);
+  case Kind::Binary:
+  case Kind::Logical:
+    Visit(cast<Binary>(E)->L);
+    return Visit(cast<Binary>(E)->R);
+  case Kind::Order:
+    return Visit(cast<Order>(E)->Answer);
+  case Kind::Construct:
+    return All(cast<Construct>(E)->Args);
+  case Kind::Aggregate:
+  case Kind::Array:
+    return All(cast<Aggregate>(E)->Members);
+  case Kind::List:
+    return All(cast<List>(E)->Elements);
+  case Kind::Assign:
+    Visit(cast<Assign>(E)->Value);
+    return Visit(cast<Assign>(E)->To);
+  case Kind::AssignClass:
+    Visit(cast<AssignClass>(E)->From);
+    return Visit(cast<AssignClass>(E)->To);
+  case Kind::Step:
+    return Visit(cast<Step>(E)->Place);
+  case Kind::Cond:
+    Visit(cast<Cond>(E)->If);
+    Visit(cast<Cond>(E)->Then);
+    return Visit(cast<Cond>(E)->Else);
+  case Kind::Call: {
+    auto *C = cast<Call>(E);
+    if (C->ArgsFirst)
+      All(C->Args);
+    if (C->Object)
+      Visit(C->Object);
+    if (!C->ArgsFirst)
+      All(C->Args);
+    return;
+  }
+  case Kind::CallPointer:
+    Visit(cast<CallPointer>(E)->Callee);
+    return All(cast<CallPointer>(E)->Args);
+  case Kind::Builtin:
+    return All(cast<Builtin>(E)->Args);
+  case Kind::Cast:
+    return Visit(cast<Cast>(E)->From);
+  case Kind::Sequence:
+    return All(cast<Sequence>(E)->Steps);
+  case Kind::Try:
+    return Visit(cast<Try>(E)->Object);
+  }
+}
+
 void hir::dump(const Expr *E, llvm::raw_ostream &OS, unsigned Indent) {
   OS.indent(Indent * 2);
   if (!E) {

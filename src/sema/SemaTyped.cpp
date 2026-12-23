@@ -77,8 +77,6 @@ hir::Expr *Sema::buildTyped(Expr *E, FullExprUse Use, QualType T) {
   bool Wrong = !Trap && realErrors() > ErrorsBefore;
   if (Wrong) {
     typedBody().Missing = "an error";
-    if (!Diags.Recording)
-      return nullptr;
   }
   TypedChecker C(*this, typedBody());
   hir::Expr *H = nullptr;
@@ -110,9 +108,14 @@ hir::Expr *Sema::buildTyped(Expr *E, FullExprUse Use, QualType T) {
   }
   if (Wrong) {
     compareErrors(E, Said, H != nullptr, C.Why);
+    for (hir::Expr *Part : C.Parts)
+      findUses(Part);
     return nullptr;
   }
-  return recordTyped(E, H, Quiet.Errors ? "sema: " + Quiet.First : C.Why);
+  H = recordTyped(E, H, Quiet.Errors ? "sema: " + Quiet.First : C.Why);
+  if (H)
+    findUses(H);
+  return H;
 }
 
 /// H is what E means; Why, if it was not found out.
@@ -147,10 +150,13 @@ hir::Expr *Sema::buildTypedConstant(const Expr *E, QualType T) {
     const UserConversion *Through = Body->userConversionOf(E);
     H = C.constant(const_cast<Expr *>(E), T, Through ? Through->Fn : nullptr);
   }
-  return recordTyped(E, H,
-                     Quiet.Errors ? "sema: constant: " + Quiet.First
-                     : H          ? ""
-                                  : "constant: " + C.Why);
+  H = recordTyped(E, H,
+                  Quiet.Errors ? "sema: constant: " + Quiet.First
+                  : H          ? ""
+                               : "constant: " + C.Why);
+  if (H)
+    findUses(H);
+  return H;
 }
 
 //===----------------------------------------------------------------------===//
@@ -209,7 +215,9 @@ void Sema::setDefaultObject(const RecordDecl *R, const ConstValue *V) {
   typedBody().setDefaultObject(R, V);
 }
 
-void Sema::buildTypedDefault(const Decl *D, Expr *E, QualType T) {
-  if (hir::Expr *H = buildTyped(E, FullExprUse::Value, T))
+hir::Expr *Sema::buildTypedDefault(const Decl *D, Expr *E, QualType T) {
+  hir::Expr *H = buildTyped(E, FullExprUse::Value, T);
+  if (H)
     typedBody().setDefault(D, H);
+  return H;
 }

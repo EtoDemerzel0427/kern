@@ -528,13 +528,6 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
     return false;
   if (Source == InitSource::InPlace)
     return true;
-  const RecordDecl *R = T->getRecordDecl();
-  // By a consteval constructor: the copy is computed here, from E.
-  llvm::SaveAndRestore<bool> Computed(CopyComputed);
-  if (checkImmediateCopyOf(E, copyOrMoveConstructor(R, Source),
-                           T.withoutConst()))
-    CopyComputed = true;
-  markCopyOrMoveUsed(R, Source == InitSource::Move);
   return true;
 }
 
@@ -744,7 +737,6 @@ bool Sema::findTry(TryExpr *E, QualType Ty, bool InUse, TryInfo &Info) {
     }
     if (!checkMemberAccess(Class, F, F->getAccess(), E->getTryLoc()))
       Broken = true;
-    markUsed(F);
     return F;
   };
   auto Method = [&](llvm::StringRef Name, bool OnConst) {
@@ -823,7 +815,6 @@ bool Sema::findTry(TryExpr *E, QualType Ty, bool InUse, TryInfo &Info) {
     Info.FromUnexpected =
         Use(RR, RR->getDefaultConstructor(), "the constructor without "
                                              "arguments");
-    markDefaultInitUsed(RR);
   } else {
     QualType Error = Info.Error->getReturnType()->getReferent().withoutConst();
     std::string Needed =
@@ -855,14 +846,12 @@ bool Sema::findTry(TryExpr *E, QualType Ty, bool InUse, TryInfo &Info) {
     Info.MakeUnexpected =
         Use(Unexpected, Constructor(Unexpected, Error, Move),
             "a constructor from the error");
-    markDestroyUsed(Info.UnexpectedTy);
   }
   if (Broken)
     return false;
   Info.ResultTy = Result;
   Info.ValueTy = ValueRef->getReferent();
   Info.Moves = Move;
-  markDestroyUsed(Ty);
   return true;
 }
 
@@ -1053,10 +1042,7 @@ bool Sema::applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
   if ((Fn->isConstructor() || !Fn->getReturnType()->isReference()) &&
       !checkDestroy(Conv.Ty, E->getLoc(), E->getRange()))
     return false;
-  markUsed(Fn);
-  markDestroyUsed(Conv.Ty);
   Body->setUserConversion(E, Conv);
-  checkImmediateConversion(E, Conv);
   return true;
 }
 
@@ -1192,7 +1178,6 @@ Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
                                 Referent->getRecordDecl(), E->getLoc()))
         return nullptr;
     }
-    noteNotRead(E);
     return E;
   case ImplicitConversion::BindTemporary:
     // The value is put in a temporary object and the reference refers to
@@ -1472,8 +1457,6 @@ QualType Sema::checkExpr(Expr *E, QualType Hint) {
   }
   if (UnsoundUses != UnsoundBefore || realErrors() != RealBefore)
     Body->get(E).Unsound = true;
-  if (Ty && Creates)
-    markDestroyUsed(Ty);
   return Ty;
 }
 
@@ -1859,8 +1842,6 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
   setTarget(E, N.D);
   if (N.Holds)
     setValue(E, *N.Holds);
-  if (const auto *F = dyn_cast<FieldDecl>(N.D); F && !(DefaultArgOf && !CurFunction))
-    noteMemberUse(E, F);
   setType(E, N.Ty, !N.isConstant());
   return N.Ty;
 }
@@ -1937,11 +1918,9 @@ QualType Sema::checkFunctionName(Expr *E, llvm::StringRef Name,
   QualType Fn = pointedToType(F, E, Name);
   if (!Fn)
     return {};
-  markUsed(F);
   setTarget(E, F);
   QualType Ty = Ctx.getPointerType(Fn);
   setType(E, Ty);
-  checkImmediateName(E, F);
   return Ty;
 }
 
@@ -2102,7 +2081,6 @@ QualType Sema::checkUnary(UnaryExpr *E, QualType Hint) {
             Operand->getRange());
       return {};
     }
-    noteNotRead(Operand);
     // The pointee keeps the object's constness: &c is "const T*".
     QualType Result = Ctx.getPointerType(Full);
     setType(E, Result);
@@ -2437,7 +2415,6 @@ QualType Sema::checkOverloadedBinary(BinaryExpr *E) {
     if (!F)
       return {};
     setTarget(E, F);
-    markUsed(F);
     setType(E, Ctx.getBoolType());
     return typeOf(E);
   }
@@ -2656,8 +2633,6 @@ QualType Sema::checkConditional(ConditionalExpr *E, QualType Hint) {
     setType(E, Ty, AsLValue);
     if (!AsLValue)
       setXValue(E);
-    noteNotRead(Then);
-    noteNotRead(Else);
     return Ty;
   };
   // Otherwise it is a new value. An object is made from the chosen branch
@@ -3560,7 +3535,6 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
       if (!checkMemberAccess(R, Arrow, Arrow->getAccess(), E->getNameLoc()) ||
           rejectDeleted(Arrow, E->getNameLoc(), E->getBase()->getRange()))
         return nullptr;
-      markUsed(Arrow);
       QualType Ret = Arrow->getReturnType();
       ValueIsLValue = Ret->isReference() && !Ret->isRValueReference();
       QualType Next = Ret.getNonReferenceType();
@@ -3571,8 +3545,6 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
         Chain.push_back(Arrow);
       if (!Ret->isReference() && !checkDestroy(Ret, E->getNameLoc()))
         return nullptr;
-      if (Next->isRecord())
-        markDestroyUsed(Ret);
       Base = Next;
     }
     if (!Chain.empty())
@@ -3955,9 +3927,6 @@ QualType Sema::checkMember(MemberExpr *E, QualType Hint) {
   setTarget(E, F);
   if (!F->getType())
     return {};
-  if (E->isArrow() && isa<ThisExpr>(ignoreParens(E->getBase())))
-    noteMemberUse(E, F);
-
   // A reference member names the object it is bound to, which has nothing
   // to do with this one being const or a temporary ([expr.ref]/6).
   if (F->getType()->isReference()) {
@@ -4152,8 +4121,7 @@ bool Sema::isListable(QualType Ty, llvm::ArrayRef<Expr *> Args,
 }
 
 bool Sema::canLeaveOut(QualType Ty, llvm::ArrayRef<Expr *> Args,
-                       const Expr *E,
-                       llvm::function_ref<void(const RecordDecl *)> Made) {
+                       const Expr *E) {
   const RecordDecl *R = Ty->getRecordDecl();
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
   const FieldDecl *Elements = R->getArrayStorage();
@@ -4221,7 +4189,6 @@ bool Sema::canLeaveOut(QualType Ty, llvm::ArrayRef<Expr *> Args,
     } else if (!checkEmptyInit(Member, E)) {
       return false;
     } else {
-      Made(Member);
     }
   }
   // Whoever initializes the members one by one has to be able to
@@ -4247,8 +4214,6 @@ QualType Sema::checkInitList(InitListExpr *E) {
   }
   // An aggregate initialization: where the immediate invocations of the
   // default member values it uses start among PendingImmediates.
-  const RecordDecl *Aggregate = nullptr;
-  size_t DefaultsBefore = 0;
   // A list that Sema built for "T x{...}" already carries its type.
   QualType Ty;
   if (const auto *B = llvm::dyn_cast_or_null<BuiltinTypeRepr>(E->getTypeRepr());
@@ -4429,9 +4394,6 @@ QualType Sema::checkInitList(InitListExpr *E) {
       if (!checkConstructorCall(E, R) || !R->isValid())
         return {};
       setType(E, Ty);
-      checkImmediateCall(E,
-                         llvm::dyn_cast_or_null<FunctionDecl>(Body->get(E).Target),
-                         Ty);
       return Ty;
     }
 
@@ -4484,31 +4446,13 @@ QualType Sema::checkInitList(InitListExpr *E) {
       if (!Converted)
         Valid = false;
     }
-    Aggregate = R;
-    DefaultsBefore = PendingImmediates.size();
-    // The default values of the members left out, computed for this
-    // initialization. A union given a value holds its first member.
-    if (Valid && !Elements && !(R->isUnion() && !Args.empty())) {
-      llvm::SmallVector<bool, 8> Given(Fields.size(), false);
-      for (size_t I = 0; I < std::min(Args.size(), Fields.size()); ++I)
-        Given[I] = Args[I] != nullptr;
-      useMemberDefaults(R, closingBraceOf(E), /*Fresh=*/false, nullptr,
-                        Given);
-    }
-    Valid = Valid && canLeaveOut(Ty, Args, E, [&](const RecordDecl *Member) {
-              markDefaultInitUsed(Member, closingBraceOf(E),
-                                  /*FromList=*/true);
-            });
+    Valid = Valid && canLeaveOut(Ty, Args, E);
     Valid &= R->isValid();
   }
 
   if (!Valid)
     return {};
   setType(E, Ty);
-  // What those cannot compute on their own makes the whole initialization
-  // an immediate invocation ([expr.const]/15).
-  if (Aggregate)
-    computeWholeObject(Aggregate, E, DefaultsBefore, closingBraceOf(E));
   return Ty;
 }
 
@@ -5219,7 +5163,6 @@ QualType Sema::setCallResult(Expr *E, const FunctionDecl *F) {
     UseLoc = Call->getSiteLoc(F->getOperatorSpelling() == "()" && CalleeTy &&
                               CalleeTy->isRecord());
   }
-  markUsed(F);
   // A call to a function returning "T&" names the object referred to.
   QualType Ret = F->getReturnType();
   if (Ret->isReference()) {
@@ -5229,8 +5172,6 @@ QualType Sema::setCallResult(Expr *E, const FunctionDecl *F) {
   } else {
     setType(E, Ret.withoutConst());
   }
-  // A consteval function: the call is computed here.
-  checkImmediateCall(E, F, Ret->isReference() ? Ret : typeOf(E));
   return typeOf(E);
 }
 
@@ -5501,13 +5442,8 @@ QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
     return {};
   if (!checkDestroy(Info.ElemTy, E->getLoc(), E->getRange()))
     return {};
-  markDestroyUsed(Info.ElemTy);
-  if (Info.Ctor)
-    markUsed(Info.Ctor);
   Body->setListInit(E, Info);
   setType(E, Info.Ctor ? Ty : Info.ListTy);
-  if (Info.Ctor)
-    checkImmediateCall(E, Info.Ctor, Ty);
   return typeOf(E);
 }
 
@@ -5624,78 +5560,5 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
     return false;
   }
   setTarget(E, Best);
-  markUsed(Best);
   return true;
-}
-
-//===--- Members used before they are made --------------------------------===//
-
-Sema::EarlyUseScope::EarlyUseScope(Sema &S, const RecordDecl *R,
-                                   const FieldDecl *Made)
-    : S(S), Made(Made), OuterClass(S.MakingClass), OuterFirst(S.FirstUnmade),
-      OuterUses(std::move(S.EarlyUses)), OuterNotReads(std::move(S.NotReads)) {
-  S.EarlyUses.clear();
-  S.NotReads.clear();
-  S.MakingClass = R;
-  // A union has none of its members before it is given one; a base and
-  // the constructor a delegating one hands the object to come before
-  // every member.
-  S.FirstUnmade = Made && !R->isUnion() && Made->getParent() == R &&
-                          !Made->isBase()
-                      ? Made->getIndex()
-                      : 0;
-}
-
-Sema::EarlyUseScope::~EarlyUseScope() {
-  llvm::SmallPtrSet<const FieldDecl *, 2> Reported;
-  for (auto [E, F] : S.EarlyUses) {
-    if (S.NotReads.count(E) || !Reported.insert(F).second)
-      continue;
-    std::string Name = "'" + F->getName().str() + "'";
-    std::string Why;
-    if (F == Made)
-      Why = Name + " is read in its own initializer, before it has a value";
-    else if (!Made)
-      Why = Name + " is read before it has a value: the constructor the "
-                   "object is handed to has not made it yet";
-    else if (Made->isBase())
-      Why = Name + " is read before it has a value: the " +
-            S.describeField(Made) + " is made first, before every member";
-    else if (S.MakingClass->isUnion())
-      Why = Name + " is read, but the union does not hold it: it is being "
-                   "given '" + Made->getName().str() + "'";
-    else
-      Why = Name + " is read before it has a value: members are made in the "
-                   "order they are declared, and " + Name + " comes after '" +
-            Made->getName().str() + "'";
-    S.error(E->getLoc(), Why, E->getRange());
-    if (F != Made)
-      S.note(F->getLoc(), Name + " is declared here");
-  }
-  S.MakingClass = OuterClass;
-  S.FirstUnmade = OuterFirst;
-  S.EarlyUses = std::move(OuterUses);
-  S.NotReads = std::move(OuterNotReads);
-}
-
-void Sema::noteMemberUse(const Expr *E, const FieldDecl *F) {
-  if (!MakingClass || Unevaluated || F->getParent() != MakingClass ||
-      F->getIndex() < FirstUnmade)
-    return;
-  EarlyUses.push_back({E, F});
-}
-
-void Sema::noteNotRead(const Expr *E) {
-  if (!MakingClass || EarlyUses.empty())
-    return;
-  // "&m.part" takes the address of a part of m, which reads nothing.
-  E = ignoreParens(const_cast<Expr *>(E));
-  while (const auto *M = dyn_cast<MemberExpr>(E)) {
-    if (M->isArrow() && isa<ThisExpr>(ignoreParens(M->getBase())))
-      break; // "this->m" itself
-    if (M->isArrow())
-      return;
-    E = ignoreParens(M->getBase());
-  }
-  NotReads.insert(E);
 }

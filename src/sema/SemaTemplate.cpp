@@ -1683,7 +1683,7 @@ void Sema::markCopyOrMoveUsed(const RecordDecl *R, bool IsMove) {
       checkImmediateCopy(Ctor, /*Assign=*/false);
     // "T(const T&, int32_t n = 0)": every copy passes the default, at
     // what is copied.
-    checkDefaultArgs(Ctor, 1, UseLoc);
+    useDefaultArgs(Ctor, 1, UseLoc);
     return;
   }
   for (const FieldDecl *F : R->getFields())
@@ -1814,16 +1814,16 @@ void Sema::workOutDefaultArg(const FunctionDecl *F, ParamDecl *P) {
   asDefaultArg(F, P, Info, [&] {
     // Its immediate invocations are computed where it is used (CWG2631):
     // here only whether there are any is found out.
-    DeferScope Defer(*this, P);
+    DeferScope Defer(*this);
     unsigned Before = Diags.getNumErrors();
     Expr *E = P->getDefaultArg();
     QualType T = P->getType();
     bool Checked =
         checkExpr(E, T) && convertTo(E, T, ConversionSite::Argument);
     Valid = Checked && Diags.getNumErrors() == Before;
-    PerUse = Defer.found();
     if (Valid)
       buildTypedDefault(P, E, T);
+    PerUse = Defer.found();
   });
   if (PerUse)
     P->setComputedPerUse();
@@ -1844,7 +1844,7 @@ void Sema::markDefaultInitUsed(const RecordDecl *R, llvm::SMLoc Loc,
     markUsed(Ctor);
     // "T(int32_t n = 0)": its default arguments, which the creation of
     // every such object passes.
-    checkDefaultArgs(Ctor, 0, Loc);
+    useDefaultArgs(Ctor, 0, Loc);
     return;
   }
   // Without a constructor, the members get their default values, and
@@ -3948,7 +3948,6 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
     Valid = !Pointee.isNull();
     setObjectType(E, Pointee);
     Valid = Valid && checkDestroy(Pointee, E->getLoc(), E->getRange());
-    markDestroyUsed(Pointee);
     Result = Ctx.getVoidType();
     break;
   }
@@ -4052,12 +4051,6 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
   if (!Valid)
     return {};
   setType(E, Result);
-  // The program cannot tell which objects exist; only the compiler knows,
-  // so C++26 makes is_within_lifetime consteval. A source location is
-  // for where the code that runs while compiling is used.
-  if (E->getFn() == BuiltinFn::IsWithinLifetime ||
-      E->getFn() == BuiltinFn::SourceLocation)
-    checkImmediateBuiltin(E, Result, getBuiltinName(E->getFn()));
   return Result;
 }
 

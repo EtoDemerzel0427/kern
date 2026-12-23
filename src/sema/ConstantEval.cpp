@@ -424,70 +424,85 @@ void Sema::reportNotConstant(const Expr *Culprit, const llvm::Twine &What) {
         Culprit->getRange());
 }
 
+/// E, which has to be a constant, cannot be run: the program has errors.
+/// Only what is certain is said, as the errors may be why there is no value.
+void Sema::explainNotRun(const Expr *E, const llvm::Twine &What) {
+  llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
+  // The part to blame, as far as the evaluator here can tell.
+  llvm::SaveAndRestore<const Expr *> Fresh(NotConstant, nullptr);
+  if (isIntegral(Body->get(E).Ty.withoutConst()))
+    evaluate(E);
+  const Expr *Culprit = NotConstant ? NotConstant : E;
+  const FunctionDecl *Callee = nullptr;
+  if (const auto *Call = dyn_cast<CallExpr>(Culprit))
+    Callee = Body->calleeOf(Call);
+  if (Callee && !Callee->isConstexpr() &&
+      !Callee->getCanonical()->isConstexpr() && !Callee->isInClosure()) {
+    error(Culprit->getLoc(),
+          What + " has to be a constant, and computing it calls '" +
+              Callee->getName() + "', which is not constexpr",
+          Culprit->getRange());
+    note(Callee->getNameLoc(), "'" + Callee->getName() + "' is declared here");
+  } else if (!RunConstant ||
+             (isa<DeclRefExpr>(Culprit) && !namesReference(Culprit)) ||
+             constinitNamedBy(Culprit)) {
+    reportNotConstant(Culprit, What);
+  }
+}
+
 const ConstValue *Sema::runConstant(const Expr *E, QualType T,
                                     const llvm::Twine &What, bool Quiet,
                                     bool Constinit, bool Cache,
-                                    bool Immediate, llvm::SMLoc At) {
+                                    llvm::SMLoc At) {
   // Default constructions are not kept: one body has many.
   Cache &= E != nullptr;
-  llvm::SMRange Range;
-  if (E) {
-    At = E->getLoc();
-    Range = E->getRange();
-  }
   auto Key = std::make_pair(Body->serial(), E);
   if (const ConstValue *Known = Cache ? ConstantRuns.lookup(Key) : nullptr)
     return Known;
-  // Running needs the KIR of a program without errors. After errors,
-  // only what is certain is said: the errors may be why there is no
-  // value.
-  if (!RunConstant && !E)
-    return nullptr;
+  // Running needs the KIR of a program without errors.
   if (!RunConstant || (E && Body->get(E).Unsound)) {
-    // What a reference is bound to is an address: the guesses below are
-    // about values.
-    if (Quiet || T->isReference())
-      return nullptr;
-    llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
-    // The part to blame, as far as the evaluator here can tell.
-    llvm::SaveAndRestore<const Expr *> Fresh(NotConstant, nullptr);
-    if (isIntegral(Body->get(E).Ty.withoutConst()))
-      evaluate(E);
-    const Expr *Culprit = NotConstant ? NotConstant : E;
-    const FunctionDecl *Callee = nullptr;
-    if (const auto *Call = dyn_cast<CallExpr>(Culprit))
-      Callee = Body->calleeOf(Call);
-    if (Callee && !Callee->isConstexpr() &&
-        !Callee->getCanonical()->isConstexpr() && !Callee->isInClosure()) {
-      error(Culprit->getLoc(),
-            What + " has to be a constant, and computing it calls '" +
-                Callee->getName() + "', which is not constexpr",
-            Culprit->getRange());
-      note(Callee->getNameLoc(),
-           "'" + Callee->getName() + "' is declared here");
-    } else if (!RunConstant || (isa<DeclRefExpr>(Culprit) &&
-                                !namesReference(Culprit)) ||
-               constinitNamedBy(Culprit)) {
-      reportNotConstant(Culprit, What);
-    }
+    // What a reference is bound to is an address: what can be said is about
+    // values.
+    if (E && !Quiet && !T->isReference())
+      explainNotRun(E, What);
     return nullptr;
   }
-  bool Destroy = !Constinit && T->isRecord() &&
+  hir::Expr *Typed = E ? buildTypedConstant(E, T) : typedDefault(T);
+  if (!Typed) // there is an error in it, which has been reported
+    return nullptr;
+  if (!E)
+    Typed->Loc = At;
+  llvm::SaveAndRestore<const VarDecl *> Result(
+      ResultVariable, ValueOf.second == E ? ValueOf.first : nullptr);
+  const ConstValue *V =
+      runTree(Typed, T, What, {Constinit, /*Immediate=*/false, Quiet}, E);
+  if (V && Cache)
+    ConstantRuns[Key] = V;
+  return V;
+}
+
+const ConstValue *Sema::runTree(const hir::Expr *E, QualType T,
+                                const llvm::Twine &What, RunOptions Options,
+                                const Expr *Written) {
+  if (!Written)
+    Written = E->Written;
+  if (!RunConstant || (Written && Body->get(Written).Unsound)) {
+    if (Written && !Options.Quiet && !T->isReference())
+      explainNotRun(Written, What);
+    return nullptr;
+  }
+  llvm::SMLoc At = Written ? Written->getLoc() : E->Loc;
+  llvm::SMRange Range = Written ? Written->getRange() : llvm::SMRange();
+  bool Destroy = !Options.Constinit && T->isRecord() &&
                  T->getRecordDecl()->needsDestruction();
-  ConstantRun Run;
-  if (hir::Expr *Typed = E ? buildTypedConstant(E, T) : typedDefault(T)) {
-    llvm::SaveAndRestore<const VarDecl *> Result(
-        ResultVariable, ValueOf.second == E ? ValueOf.first : nullptr);
-    Run = RunConstant(Typed, T, typedBody(), CurFunction, Destroy);
-  } else { // there is an error in it, which has been reported
-    return nullptr;
-  }
+  ConstantRun Run = RunConstant(E, T, typedBody(), CurFunction, Destroy);
   // The address of an immediate function is no permitted result of a
   // constant expression (C++ [expr.const]/13): the function has no code
   // in the program.
-  if (const FunctionDecl *Fn =
-          Immediate ? nullptr : findImmediateAddress(Run.Value)) {
-    if (!Quiet)
+  if (const FunctionDecl *Fn = Options.Immediate
+                                   ? nullptr
+                                   : findImmediateAddress(Run.Value)) {
+    if (!Options.Quiet)
       error(At,
             What + " has to be a constant, and its value is the address of '" +
                 Fn->getName() + "', which is immediate: it has no code in "
@@ -495,13 +510,8 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
             Range);
     return nullptr;
   }
-  if (Run.Value) {
-    if (Cache)
-      ConstantRuns[Key] = Run.Value;
+  if (Run.Value || Options.Quiet)
     return Run.Value;
-  }
-  if (Quiet)
-    return nullptr;
   if (Run.NotConstant) {
     reportNotConstant(Run.NotConstant, What);
     return nullptr;

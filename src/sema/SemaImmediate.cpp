@@ -27,42 +27,25 @@ using namespace kern;
 using llvm::cast;
 using llvm::dyn_cast;
 
-bool Sema::inImmediateContext() const {
-  // A default argument or default member initializer where it is
-  // written: computed where it is used.
-  if (DeferImmediates)
-    return true;
+bool Sema::isComputedHere(const FunctionDecl *F) {
   // What is never evaluated, what is only asked about, and code that only
   // runs while compiling: a constant's value, a static_assert, the first
   // branch of "if consteval", where an immediate invocation is part of
   // the computation around it (P2564 makes that part of an immediate
   // function context).
   if (Unevaluated || Trap || onlyWhileCompiling())
-    return true;
-  // The body of an immediate function: its calls run when it does.
-  return CurFunction && CurFunction->isImmediate();
-}
-
-bool Sema::deferImmediate(UseComputation C) {
-  if (!DeferImmediates)
     return false;
-  // Not evaluated, or computed with what is around it.
-  if (Unevaluated || Trap || onlyWhileCompiling())
-    return true;
-  if (C.TheKind != UseComputation::Default && C.TheKind != UseComputation::Builtin &&
-      !isImmediateFunction(C.Fn))
-    return true;
-  C.Owner = DeferOwner;
-  bool Covers = C.TheKind == UseComputation::Call ||
-                C.TheKind == UseComputation::Conversion ||
-                C.TheKind == UseComputation::Builtin ||
-                C.TheKind == UseComputation::CopyOf;
-  if (Covers)
-    Body->coverPerUse(DeferOwner, C.E->getRange());
-  if (!C.Loc.isValid() && C.E)
-    C.Loc = C.E->getLoc();
-  Body->addPerUse(C);
-  DeferredImmediate = true;
+  // The body of an immediate function: its calls run when it does.
+  if (CurFunction && CurFunction->isImmediate())
+    return false;
+  if (F && !isImmediateFunction(F))
+    return false;
+  // A default argument or default member initializer where it is written:
+  // computed where it is used.
+  if (DeferImmediates) {
+    DeferredImmediate = true;
+    return false;
+  }
   return true;
 }
 
@@ -132,23 +115,13 @@ Sema::ConstantRun Sema::runDefault(const RecordDecl *R) {
                      /*Destroy=*/false);
 }
 
-const ConstValue *Sema::runImmediate(const Expr *E, QualType T,
+const ConstValue *Sema::runImmediate(const hir::Expr *E, QualType T,
                                      const llvm::Twine &What,
                                      std::vector<HeldDiag> &Diags) {
   llvm::SaveAndRestore<std::vector<HeldDiag> *> Hold(Held, &Diags);
   // Its value is a temporary of the program, destroyed when the program
   // runs, not while compiling (hence "Constinit").
-  return runConstant(E, T, What, /*Quiet=*/false, /*Constinit=*/true,
-                     /*Cache=*/false, /*Immediate=*/true);
-}
-
-void Sema::coverImmediates(llvm::SMRange Range) {
-  if (PendingImmediates.empty() || !Range.isValid())
-    return;
-  llvm::erase_if(PendingImmediates, [&](const PendingImmediate &P) {
-    const char *At = P.Loc.getPointer();
-    return Range.Start.getPointer() <= At && At <= Range.End.getPointer();
-  });
+  return runTree(E, T, What, {/*Constinit=*/true, /*Immediate=*/true});
 }
 
 const FunctionDecl *Sema::findImmediateAddress(const ConstValue *V) {
@@ -163,129 +136,35 @@ const FunctionDecl *Sema::findImmediateAddress(const ConstValue *V) {
   return nullptr;
 }
 
-void Sema::checkImmediateCall(const Expr *E, const FunctionDecl *F,
-                              QualType T) {
-  if (!F || !T)
-    return;
-  UseComputation U;
-  U.TheKind = UseComputation::Call;
-  U.E = E;
-  U.Fn = F;
-  U.T = T;
-  if (deferImmediate(U) || inImmediateContext() || !isImmediateFunction(F))
-    return;
-  coverImmediates(E->getRange());
-  computeImmediateCall(E, F, T);
-}
-
-void Sema::computeImmediateCall(const Expr *E, const FunctionDecl *F,
-                                QualType T) {
+bool Sema::computeImmediate(hir::Expr *&E, const FunctionDecl *F,
+                            const std::string &What) {
+  // The type of a call of a function returning a reference is what that
+  // refers to.
+  QualType T = E->Cat == hir::Category::Place ? Ctx.getReferenceType(E->Ty)
+               : E->Cat == hir::Category::Given
+                   ? Ctx.getReferenceType(E->Ty, /*IsRValue=*/true)
+                   : E->Ty;
   std::vector<HeldDiag> Diags;
-  const ConstValue *V = runImmediate(
-      E, T, "the value of this call of " + describeImmediate(F), Diags);
+  const ConstValue *V = runImmediate(E, T, "the value of " + What, Diags);
+  if (const FunctionDecl *Fn = findImmediateAddress(V)) {
+    Diags.push_back({HeldDiag::Error, E->Loc,
+                     What + " gives the address of '" + Fn->getName().str() +
+                         "', which is immediate: it has no code in the "
+                         "program, so its address cannot be used when the "
+                         "program runs",
+                     {E->range()}});
+    V = nullptr;
+  }
   if (V) {
-    if (const FunctionDecl *Fn = findImmediateAddress(V)) {
-      PendingImmediate P{E->getLoc(), E->getRange(), F, {}};
-      P.Diags.push_back(
-          {HeldDiag::Error, E->getLoc(),
-           "this call of " + describeImmediate(F) +
-               " gives the address of '" + Fn->getName().str() +
-               "', which is immediate: it has no code in the program, so "
-               "its address cannot be used when the program runs",
-           {E->getRange()}});
-      PendingImmediates.push_back(std::move(P));
-      return;
-    }
-    Body->setImmediate(E, V);
-    return;
+    auto *Known = makeTyped<hir::Const>(V, E->Ty, E->Cat, E->Loc);
+    Known->Written = E->Written;
+    E = Known;
+    return true;
   }
   // Nothing to say: errors elsewhere left the code unable to run.
-  if (Diags.empty())
-    return;
-  PendingImmediates.push_back({E->getLoc(), E->getRange(), F, std::move(Diags)});
-}
-
-void Sema::checkImmediateConversion(const Expr *E, const UserConversion &C) {
-  // The value of the whole conversion: what the function gives, converted
-  // further if it needs to be.
-  QualType T = C.LValue ? Ctx.getReferenceType(C.Ty)
-                        : (C.Converted ? C.Converted : C.Ty);
-  UseComputation U;
-  U.TheKind = UseComputation::Conversion;
-  U.E = E;
-  U.Fn = C.Fn;
-  U.T = T;
-  if (deferImmediate(U) || inImmediateContext() ||
-      !isImmediateFunction(C.Fn))
-    return;
-  coverImmediates(E->getRange());
-  computeImmediateConversion(E, C.Fn, T);
-}
-
-void Sema::computeImmediateConversion(const Expr *E, const FunctionDecl *Fn,
-                                      QualType T) {
-  std::vector<HeldDiag> Diags;
-  const ConstValue *V =
-      runImmediate(E, T,
-                   "the value of this conversion by " + describeImmediate(Fn),
-                   Diags);
-  if (V && !findImmediateAddress(V)) {
-    Body->setConvertedImmediate(E, V);
-    return;
-  }
-  if (V)
-    Diags.push_back({HeldDiag::Error, E->getLoc(),
-                     "this conversion by " + describeImmediate(Fn) +
-                         " gives the address of an immediate function, "
-                         "which has no code in the program",
-                     {E->getRange()}});
-  if (Diags.empty())
-    return;
-  PendingImmediates.push_back(
-      {E->getLoc(), E->getRange(), Fn, std::move(Diags)});
-}
-
-void Sema::checkImmediateName(const Expr *E, const FunctionDecl *F) {
-  if (!F)
-    return;
-  UseComputation U;
-  U.TheKind = UseComputation::Name;
-  U.E = E;
-  U.Fn = F;
-  if (deferImmediate(U) || inImmediateContext() || !isImmediateFunction(F))
-    return;
-  // An error at the end, unless a call computed while compiling has it
-  // as an argument, or the function it is in becomes immediate.
-  PendingImmediates.push_back({E->getLoc(), E->getRange(), F, {}});
-}
-
-void Sema::checkImmediateBuiltin(const Expr *E, QualType T,
-                                 llvm::StringRef Name) {
-  UseComputation U;
-  U.TheKind = UseComputation::Builtin;
-  U.E = E;
-  U.T = T;
-  U.BuiltinName = Name;
-  if (deferImmediate(U) || inImmediateContext())
-    return;
-  coverImmediates(E->getRange());
-  computeImmediateBuiltin(E, T, Name);
-}
-
-void Sema::computeImmediateBuiltin(const Expr *E, QualType T,
-                                   llvm::StringRef Name) {
-  std::vector<HeldDiag> Diags;
-  const ConstValue *V = runImmediate(
-      E, T, "the value of this call of '" + Name + "', which is consteval,",
-      Diags);
-  if (V) {
-    Body->setImmediate(E, V);
-    return;
-  }
-  if (Diags.empty())
-    return;
-  PendingImmediates.push_back(
-      {E->getLoc(), E->getRange(), nullptr, std::move(Diags)});
+  if (!Diags.empty())
+    PendingImmediates.push_back({E->Loc, E->range(), F, std::move(Diags)});
+  return false;
 }
 
 void Sema::checkImmediateDefault(const RecordDecl *R, llvm::SMLoc Loc) {
@@ -296,15 +175,8 @@ void Sema::checkImmediateDefault(const RecordDecl *R, llvm::SMLoc Loc) {
   const FunctionDecl *Ctor = R->getDefaultConstructor();
   if (!Ctor || (Ctor->isDefaulted() && !isImmediateFunction(Ctor)))
     return;
-  UseComputation U;
-  U.TheKind = UseComputation::DefaultObject;
-  U.Fn = Ctor;
-  U.R = R;
-  U.Loc = Loc;
-  if (deferImmediate(U) || inImmediateContext() ||
-      !isImmediateFunction(Ctor))
-    return;
-  computeImmediateDefault(R, Ctor, Loc);
+  if (isComputedHere(Ctor))
+    computeImmediateDefault(R, Ctor, Loc);
 }
 
 void Sema::computeImmediateDefault(const RecordDecl *R,
@@ -338,10 +210,9 @@ void Sema::computeImmediateDefault(const RecordDecl *R,
   PendingImmediates.push_back(std::move(P));
 }
 
-void Sema::computeWholeObject(const RecordDecl *R, const InitListExpr *E,
-                               size_t Before, llvm::SMLoc Loc) {
-  if (PendingImmediates.size() <= Before || inImmediateContext() ||
-      !RunConstant)
+void Sema::computeWholeObject(const RecordDecl *R, hir::Expr **E,
+                              size_t Before, llvm::SMLoc Loc) {
+  if (PendingImmediates.size() <= Before || !RunConstant)
     return;
   // Only what needs the object: the rest cannot be computed with it
   // either, and is said best where it is.
@@ -374,7 +245,7 @@ void Sema::computeWholeObject(const RecordDecl *R, const InitListExpr *E,
   std::vector<HeldDiag> Diags;
   const ConstValue *V = nullptr;
   if (E) {
-    V = runImmediate(E, R->getType(), "the value of this initialization",
+    V = runImmediate(*E, R->getType(), "the value of this initialization",
                      Diags);
   } else if (!Body->defaultValueOf(R)) {
     ConstantRun Run =
@@ -404,7 +275,7 @@ void Sema::computeWholeObject(const RecordDecl *R, const InitListExpr *E,
   if (V) {
     PendingImmediates.resize(Before);
     if (E)
-      Body->setImmediate(E, V);
+      *E = makeTyped<hir::Const>(V, (*E)->Ty, (*E)->Cat, (*E)->Loc);
     else
       setDefaultObject(R, V);
     return;
@@ -414,57 +285,17 @@ void Sema::computeWholeObject(const RecordDecl *R, const InitListExpr *E,
     return;
   Diags.push_back({HeldDiag::Note, Loc, Why, {}});
   PendingImmediates.resize(Before);
-  PendingImmediate P{Loc, E ? E->getRange() : llvm::SMRange(Loc, Loc), Callee,
+  PendingImmediate P{Loc, E ? (*E)->range() : llvm::SMRange(Loc, Loc), Callee,
                      std::move(Diags)};
   P.AtUse = true;
   PendingImmediates.push_back(std::move(P));
 }
 
-bool Sema::checkImmediateCopyOf(const Expr *E, const FunctionDecl *Ctor,
-                                QualType T) {
-  if (Ctor->isDefaulted())
-    return false;
-  UseComputation U;
-  U.TheKind = UseComputation::CopyOf;
-  U.E = E;
-  U.Fn = Ctor;
-  U.T = T;
-  if (deferImmediate(U))
-    return isImmediateFunction(Ctor);
-  if (inImmediateContext() || !isImmediateFunction(Ctor))
-    return false;
-  coverImmediates(E->getRange());
-  computeImmediateCopyOf(E, Ctor, T);
-  return true;
-}
-
-void Sema::computeImmediateCopyOf(const Expr *E, const FunctionDecl *Ctor,
-                                  QualType T) {
-  std::vector<HeldDiag> Diags;
-  const ConstValue *V = runImmediate(
-      E, T, "the value of this copy by " + describeImmediate(Ctor), Diags);
-  if (V)
-    Body->setConvertedImmediate(E, V);
-  else if (!Diags.empty())
-    PendingImmediates.push_back(
-        {E->getLoc(), E->getRange(), Ctor, std::move(Diags)});
-}
-
 void Sema::checkImmediateCopy(const FunctionDecl *Fn, bool Assign) {
   if (CopyComputed && !Assign)
     return;
-  UseComputation U;
-  U.TheKind = UseComputation::Copy;
-  U.Fn = Fn;
-  U.Assign = Assign;
-  U.Loc = UseLoc;
-  if (deferImmediate(U) || inImmediateContext() || !isImmediateFunction(Fn))
+  if (!isComputedHere(Fn))
     return;
-  pendImmediateCopy(Fn, Assign, UseLoc);
-}
-
-void Sema::pendImmediateCopy(const FunctionDecl *Fn, bool Assign,
-                             llvm::SMLoc UseLoc) {
   // What is copied is an object of the program, whose value the compiler
   // does not have; "T{x}" with x a constant is a call of the constructor,
   // and computed as one.
@@ -539,40 +370,19 @@ void Sema::finishImmediates(FunctionDecl *F) {
 // Default code, computed where it is used
 //===----------------------------------------------------------------------===//
 
-std::string Sema::describeUse(const UseComputation &U) {
-  if (const auto *P = dyn_cast<ParamDecl>(U.Used))
+/// "in the default argument of 'a' of 'f', which this call uses".
+static std::string describeUse(const Decl *Used, const FunctionDecl *F,
+                               const RecordDecl *Implicit, bool Fresh) {
+  if (const auto *P = dyn_cast<ParamDecl>(Used))
     return "in the default argument of '" + P->getName().str() + "' of '" +
-           U.Fn->getName().str() + "', which this call uses";
+           F->getName().str() + "', which this call uses";
   std::string Member =
-      "in the default value of member '" + U.Used->getName().str() + "'";
-  if (U.R)
+      "in the default value of member '" + Used->getName().str() + "'";
+  if (Implicit)
     return Member + ", which the constructor the compiler writes for '" +
-           U.R->getName().str() + "' uses";
-  if (U.Fresh)
-    return Member + ", which this constructor uses";
-  return Member + ", which this initialization uses";
-}
-
-void Sema::computeForUse(const UseComputation &C) {
-  switch (C.TheKind) {
-  case UseComputation::Call:
-    return computeImmediateCall(C.E, C.Fn, C.T);
-  case UseComputation::Conversion:
-    return computeImmediateConversion(C.E, C.Fn, C.T);
-  case UseComputation::Builtin:
-    return computeImmediateBuiltin(C.E, C.T, C.BuiltinName);
-  case UseComputation::CopyOf:
-    return computeImmediateCopyOf(C.E, C.Fn, C.T);
-  case UseComputation::DefaultObject:
-    return computeImmediateDefault(C.R, C.Fn, C.Loc);
-  case UseComputation::Copy:
-    return pendImmediateCopy(C.Fn, C.Assign, C.Loc);
-  case UseComputation::Name:
-    PendingImmediates.push_back({C.E->getLoc(), C.E->getRange(), C.Fn, {}});
-    return;
-  case UseComputation::Default:
-    return useDefault(C.Used, C.Fn, C.Loc, C.Fresh, C.R);
-  }
+           Implicit->getName().str() + "' uses";
+  return Member + (Fresh ? ", which this constructor uses"
+                         : ", which this initialization uses");
 }
 
 void Sema::inDefaultCode(const Decl *D, const FunctionDecl *F, BodyInfo *Info,
@@ -615,15 +425,8 @@ void Sema::useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
   }
   if (!Written)
     return;
-  UseComputation U;
-  U.TheKind = UseComputation::Default;
-  U.Used = D;
-  U.Fn = F;
-  U.R = Implicit;
-  U.Loc = Loc;
-  U.Fresh = Fresh;
   // Default code used by default code: part of the use of that.
-  if (deferImmediate(U) || inImmediateContext())
+  if (!isComputedHere(nullptr))
     return;
   UseSite Outer = CurrentSite;
   if (Fresh || !CurrentSite.Loc.isValid())
@@ -634,7 +437,6 @@ void Sema::useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
   if (!Root->usedDefaultOf(CurrentSite.Loc, D)) {
     BodyInfo *Use = Ctx.createBodyInfo();
     *Use = *Written;
-    Use->clearPerUse();
     Use->Typed = std::make_shared<hir::Body>();
     Root->setUsedDefault(CurrentSite.Loc, D, Use);
     size_t Before = PendingImmediates.size();
@@ -644,9 +446,6 @@ void Sema::useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
     inDefaultCode(D, F, Use, [&] {
       static_cast<QuestionContext &>(*this) = Asked;
       CurrentSite = Site;
-      for (const UseComputation &C : Written->perUse())
-        if (C.Owner == D)
-          computeForUse(C);
       if (const auto *P = dyn_cast<ParamDecl>(D))
         buildTypedDefault(P, P->getDefaultArg(), P->getType());
       else
@@ -671,7 +470,7 @@ void Sema::useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
                              {}});
         P.AtUse = true;
       }
-      P.Diags.push_back({HeldDiag::Note, Loc, describeUse(U), {}});
+      P.Diags.push_back({HeldDiag::Note, Loc, describeUse(D, F, Implicit, Fresh), {}});
       P.Loc = Loc;
       P.Range = llvm::SMRange(Loc, Loc);
     }
