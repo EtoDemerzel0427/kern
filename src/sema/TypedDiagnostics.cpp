@@ -1,0 +1,685 @@
+// What TypedChecker says when a call or a conversion does not work out.
+//
+// Nothing is decided here. The checker answers with what it found
+// (Choice, Conversion), and these functions only read that and put it in
+// words, asking again for the few details nobody needs otherwise.
+
+#include "sema/TypedChecker.h"
+
+#include "ast/ASTContext.h"
+
+using namespace kern;
+using llvm::cast;
+using llvm::dyn_cast;
+using llvm::isa;
+
+namespace {
+
+std::string quoted(QualType T) {
+  return "'" + toString(T.withoutConst()) + "'";
+}
+
+std::string counted(size_t N, const char *Of) {
+  return std::to_string(N) + " " + Of + (N == 1 ? "" : "s");
+}
+
+/// The advice after the ';' fits a name with a single template only.
+std::string withoutAdvice(llvm::StringRef Message) {
+  return Message.split(';').first.str();
+}
+
+bool isNumeric(QualType T) {
+  return T->isArithmetic() || T->isBool() || T->isChar();
+}
+
+} // namespace
+
+//===----------------------------------------------------------------------===//
+// Where a call is, and what it is called
+//===----------------------------------------------------------------------===//
+
+TypedChecker::Places TypedChecker::placesOf(const Candidates &C) {
+  Expr *E = C.Site;
+  Places P;
+  P.Loc = P.Name = E->getLoc();
+  P.Range = P.NameRange = P.Object = E->getRange();
+  switch (C.As) {
+  case Candidates::Constructor:
+    break;
+  case Candidates::Operator:
+    if (auto *B = dyn_cast<BinaryExpr>(E)) {
+      P.Loc = B->getOpLoc();
+      P.Object = B->getLHS()->getRange();
+    } else if (auto *U = dyn_cast<UnaryExpr>(E)) {
+      P.Loc = U->getOpLoc();
+      P.Object = U->getOperand()->getRange();
+    } else if (auto *I = dyn_cast<SubscriptExpr>(E)) {
+      P.Loc = I->getLBracketLoc();
+      P.Object = I->getBase()->getRange();
+    }
+    P.Name = P.Loc;
+    break;
+  case Candidates::Function:
+  case Candidates::Object: {
+    Expr *Callee = withoutParens(cast<CallExpr>(E)->getCallee());
+    P.Name = Callee->getLoc();
+    P.NameRange = P.Object = Callee->getRange();
+    if (C.As == Candidates::Object)
+      break;
+    if (auto *M = dyn_cast<MemberExpr>(Callee)) {
+      P.Name = M->getNameLoc();
+      P.NameRange = M->getNameRange();
+      P.Object = M->getBase()->getRange();
+    } else if (auto *Q = dyn_cast<EnumeratorExpr>(Callee)) {
+      P.Name = Q->getNameLoc();
+    }
+    break;
+  }
+  }
+  return P;
+}
+
+std::string TypedChecker::nameOf(const Candidates &C) {
+  std::string Before;
+  if (C.As == Candidates::Function) {
+    Expr *Callee = withoutParens(cast<CallExpr>(C.Site)->getCallee());
+    if (auto *Ref = dyn_cast<DeclRefExpr>(Callee);
+        Ref && !Ref->getQualifier().empty())
+      Before = Ref->getQualifier().str() + "::";
+    else if (auto *Q = dyn_cast<EnumeratorExpr>(Callee))
+      Before = toString(S.resolveType(Q->getTypeRepr()).withoutConst()) + "::";
+  }
+  return "'" + Before + C.Name.str() + "'";
+}
+
+//===----------------------------------------------------------------------===//
+// Calls
+//===----------------------------------------------------------------------===//
+
+/// A call that failed, in words.
+struct TypedChecker::CallReport {
+  TypedChecker &T;
+  Sema &S;
+  const Candidates &C;
+  const Choice &Failed;
+  const Operands &Args;
+  Places At = placesOf(C);
+  std::string Name = T.nameOf(C);
+  bool IsOperator = C.As == Candidates::Operator;
+  /// Those that came furthest: the ones that may have been meant.
+  llvm::SmallVector<const Candidate *, 4> Closest;
+
+  CallReport(TypedChecker &T, const Candidates &C, const Choice &Failed,
+             const Operands &Args)
+      : T(T), S(T.S), C(C), Failed(Failed), Args(Args) {
+    for (const Candidate &F : Failed.All)
+      if (F.Reached == Failed.Reached)
+        Closest.push_back(&F);
+  }
+
+  void say();
+
+  // The errors.
+  void ambiguous();
+  void noConstructor();
+  void noOperator();
+  void notExported();
+  void noTemplate();
+  void constraint();
+  void count();
+  void object(const std::string &Why);
+  void arguments();
+  void nothingFits();
+
+  // The notes after them.
+  using Detail = llvm::function_ref<std::string(const Candidate &)>;
+  void noteCandidates(Detail Of = nullptr);
+  void noteOthers();
+  /// The one that is to blame.
+  void noteFirst() {
+    S.note(Closest[0]->F->getNameLoc(), Name + " is declared here");
+  }
+
+  std::string takes(const FunctionDecl *F);
+  std::string misfit(const Candidate &F);
+  std::string whyNoObject();
+};
+
+void TypedChecker::explain(const Candidates &C, const Choice &Failed,
+                           const Operands &Args) {
+  CallReport(*this, C, Failed, Args).say();
+}
+
+void TypedChecker::CallReport::say() {
+  if (Failed.K == Choice::Ambiguous)
+    return ambiguous();
+  if (C.Made && C.Templates.empty() &&
+      (Failed.All.empty() || Failed.Reached == Stage::Count))
+    return noConstructor();
+  if (Failed.All.empty()) {
+    if (C.Hidden)
+      return notExported();
+    if (C.Scope && !C.Written.empty() && C.Templates.empty())
+      return noTemplate();
+    IsOperator ? noOperator() : nothingFits();
+    return noteOthers();
+  }
+  switch (Failed.Reached) {
+  case Stage::Broken: // reported where it is declared
+    return;
+  case Stage::Constraint:
+    return constraint();
+  case Stage::Count:
+    return count();
+  case Stage::NeedsObject:
+    return object(
+        " here: it is not static, so it is called on an object, and " +
+        whyNoObject());
+  case Stage::ConstObject:
+    return object(C.OnThis ? " from the const member function '" +
+                                 S.CurFunction->getName().str() +
+                                 "' because " + Name + " is not const"
+                           : " on a const object because it is not a const "
+                             "member function");
+  case Stage::Qualifier:
+    return object(Closest[0]->F->getRefQualifier() ==
+                          FunctionDecl::RefQualifier::RValue
+                      ? " on an object that is still in use, because it is "
+                        "declared '&&'; give the object up with 'std::move' "
+                        "if that is meant"
+                      : " on a temporary, because it is declared '&'");
+  case Stage::Literal:
+  case Stage::Arguments:
+  case Stage::Fits:
+    return arguments();
+  }
+}
+
+void TypedChecker::CallReport::ambiguous() {
+  std::string Msg =
+      IsOperator ? "this use of operator '" + C.Name.substr(8).str() +
+                       "' is ambiguous: more than one " + Name +
+                       " fits equally well"
+      : C.Made   ? "this call to a constructor of " + Name +
+                     " is ambiguous: more than one fits equally well"
+                 : "this call to " + Name +
+                     " is ambiguous: more than one overload fits equally well";
+  S.error(At.Loc, Msg, At.Range);
+  noteCandidates();
+  noteOthers();
+}
+
+void TypedChecker::CallReport::nothingFits() {
+  S.error(At.Loc,
+          IsOperator ? "no " + Name + " accepts these operands"
+          : C.Made   ? "no constructor of " + Name + " accepts these arguments"
+                     : "no overload of " + Name + " accepts these arguments",
+          At.Range);
+}
+
+void TypedChecker::CallReport::notExported() {
+  S.error(At.Name,
+          Name + " is not exported from module '" +
+              C.Hidden->getModule()->getName() +
+              "'; only declarations marked 'export' can be used from another "
+              "module",
+          At.NameRange);
+  S.note(C.Hidden->getNameLoc(), Name + " is declared here");
+}
+
+void TypedChecker::CallReport::noTemplate() {
+  S.error(At.Name,
+          "'" + C.Name + "' is not a member template of '" +
+              C.Scope->getQualifiedName() +
+              "', so it takes no template arguments",
+          At.NameRange);
+  if (const FunctionDecl *M = C.Scope->findMethod(C.Name))
+    S.note(M->getNameLoc(), "'" + C.Name + "' is declared here");
+}
+
+void TypedChecker::CallReport::constraint() {
+  if (Closest.size() == 1) {
+    S.error(At.Loc,
+            Name + " cannot be called: its constraint is not satisfied: " +
+                T.whyRefused(Closest[0]->F),
+            At.Range);
+    return noteFirst();
+  }
+  S.error(At.Loc,
+          Name + " cannot be called: the constraint of none of its overloads "
+                 "is satisfied",
+          At.Range);
+  noteOthers();
+}
+
+void TypedChecker::CallReport::count() {
+  if (IsOperator) {
+    nothingFits();
+    noteCandidates();
+    return noteOthers();
+  }
+  // The object is not counted as one, whichever way it is passed.
+  size_t Given = Args.size() - C.HasObject;
+  if (Closest.size() == 1) {
+    S.error(At.Loc,
+            Name + " takes " + takes(Closest[0]->F) + ", but " +
+                std::to_string(Given) + (Given == 1 ? " was" : " were") +
+                " given",
+            At.Range);
+    return noteFirst();
+  }
+  if (C.Refused.empty())
+    S.error(At.Loc,
+            "no overload of " + Name + " takes " + counted(Given, "argument"),
+            At.Range);
+  else // a template that was left out may take this many
+    nothingFits();
+  noteCandidates([&](const Candidate &F) { return "it takes " + takes(F.F); });
+  noteOthers();
+}
+
+/// It cannot be called on the object there is.
+void TypedChecker::CallReport::object(const std::string &Why) {
+  S.error(At.Name, "cannot call " + Name + Why, At.Object);
+  noteFirst();
+}
+
+void TypedChecker::CallReport::arguments() {
+  nothingFits();
+  noteCandidates([&](const Candidate &F) { return misfit(F); });
+  noteOthers();
+}
+
+void TypedChecker::CallReport::noteCandidates(Detail Of) {
+  for (const Candidate *F : Closest)
+    S.note(F->F->getNameLoc(), "candidate: '" + describeFunction(F->F) + "'" +
+                                   (Of ? ": " + Of(*F) : ""));
+}
+
+void TypedChecker::CallReport::noteOthers() {
+  for (const Candidate &F : Failed.All)
+    if (F.Reached == Stage::Constraint)
+      S.note(F.F->getNameLoc(), "this member function is not a candidate: its "
+                                "constraint is not satisfied: " +
+                                    T.whyRefused(F.F));
+  for (const auto &[Template, Why] : C.Refused)
+    S.note(Template->getNameLoc(),
+           "this template is not a candidate: " + withoutAdvice(Why));
+}
+
+std::string TypedChecker::CallReport::takes(const FunctionDecl *F) {
+  size_t Most = F->getParams().size() - C.Markers - F->isExplicitObject();
+  size_t Least =
+      std::min<size_t>(F->getMinArgs() - F->isExplicitObject(), Most);
+  if (F->isVariadic())
+    return "at least " + counted(Least, "argument");
+  return (Least != Most ? std::to_string(Least) + " to " : "") +
+         counted(Most, "argument");
+}
+
+/// The first argument F does not take.
+std::string TypedChecker::CallReport::misfit(const Candidate &F) {
+  size_t I = C.objectArgs(F.F);
+  while (F.Fit[I])
+    ++I;
+  std::string Which = IsOperator ? "operand " + std::to_string(I + 1)
+                      : C.HasObject && I == 0
+                          ? "the object"
+                          : "argument " + std::to_string(I + 1 - C.HasObject);
+  Expr *Written = Args[I].Syntax;
+  return Which +
+         (Written && isIntegerLiteralForm(Written)
+              ? " is an integer literal"
+              : " has type " + quoted(Args[I].type())) +
+         ", which does not convert to '" + toString(C.paramOf(F.F, I)) + "'";
+}
+
+void TypedChecker::CallReport::noConstructor() {
+  size_t Given = Args.size();
+  const RecordDecl *R = C.Made;
+  if (llvm::any_of(Failed.All, [](const Candidate &F) {
+        return F.Reached == Stage::Broken;
+      }))
+    return; // the missing one was reported
+  Expr *E = C.Site;
+  S.error(E->getLoc(),
+          Given == 0 ? "'" + R->getName() + "' has no default constructor; it "
+                       "must be created with arguments"
+                     : "'" + R->getName() + "' has no constructor taking " +
+                           counted(Given, "argument"),
+          E->getRange());
+  bool Declares = false;
+  for (const FunctionDecl *F : R->getConstructors())
+    if (!F->isImplicit()) {
+      Declares = true;
+      S.note(F->getNameLoc(), "candidate: '" + describeFunction(F) + "'");
+    }
+  std::string Class = toString(R->getType());
+  if (Given && S.takesList(R->getType()))
+    S.note(E->getLoc(), "for a '" + Class + "' of these elements write '" +
+                            Class + "{{...}}' or 'x = {...}'");
+  if (R->hasVirtualBases() && !Declares)
+    S.note(R->getNameLoc(),
+           "'" + R->getName() + "' has a virtual base, so it is not an "
+           "aggregate: its members are not given one by one, and only "
+           "constructors make its objects (spec §5.7)");
+}
+
+/// There is no operator function of the name at all.
+void TypedChecker::CallReport::noOperator() {
+  llvm::SMRange First = Args[0].Syntax->getRange();
+  if (isa<SubscriptExpr>(C.Site)) {
+    S.error(Args[0].Syntax->getLoc(),
+            "cannot index a value of type " + quoted(Args[0].type()) + ": '" +
+                Args[0].type()->getRecordDecl()->getName() +
+                "' has no 'operator[]'",
+            First);
+    return;
+  }
+  auto TypeOf = [&](const Operand &O) {
+    return quoted(O.type() ? O.type() : T.Ctx.getInt32Type());
+  };
+  llvm::StringRef Asked = C.Name.substr(8);
+  llvm::StringRef Written = Asked;
+  if (auto *B = dyn_cast<BinaryExpr>(C.Site);
+      B && Asked == "<=>") // "a < b" asks for it
+    Written = getSpelling(B->getOp());
+  std::string Msg = "operator '" + Written.str() + "' cannot be applied to " +
+                    TypeOf(Args[0]);
+  if (Args.size() == 1)
+    return S.error(At.Loc, Msg + ": no '" + C.Name + "' is declared for it",
+                   First);
+  Msg += " and " + TypeOf(Args[1]) + ": ";
+  Msg += Written == Asked ? "no '" + C.Name.str() + "' is declared for them"
+                          : "'" + Written.str() + "' is worked out from '" +
+                                C.Name.str() +
+                                "', and none is declared for them";
+  S.error(At.Loc, Msg, {First, Args[1].Syntax->getRange()});
+}
+
+std::string TypedChecker::CallReport::whyNoObject() {
+  if (isa<EnumeratorExpr>(withoutParens(cast<CallExpr>(C.Site)->getCallee())))
+    return "the code here has no 'this' of '" + C.StaticOnly->getName().str() +
+           "'";
+  if (S.inStaticMember())
+    return S.noThisFunction().str() + " has none";
+  const RecordDecl *Here = S.implicitObjectClass();
+  if (Here && Here != C.StaticOnly)
+    return "'" + Here->getName().str() + "' is not a '" +
+           C.StaticOnly->getName().str() + "' and has no 'this' of one";
+  return "the lambda does not capture 'this'";
+}
+
+/// "= {a, b}" that makes no T: none of the constructors that take a list
+/// takes this one, or several do.
+void TypedChecker::explainList(QualType T, InitListExpr *E,
+                               llvm::ArrayRef<const FunctionDecl *> Closest,
+                               bool Ambiguous) {
+  std::string Name = quoted(T);
+  auto Say = [&](const std::string &Msg) {
+    S.error(E->getLoc(), Msg, E->getRange());
+  };
+  if (Closest.empty())
+    return Say(T->isRecord()
+                   ? Name + " has no constructor that takes a "
+                            "'std::initializer_list', which is the only kind "
+                            "'= {...}' calls (spec §3.2); write 'x{...}' to "
+                            "call another constructor, or to give the members "
+                            "of a class without constructors their values"
+                   : "a value of type " + Name + " is not created from a list; "
+                     "write '= value'");
+  if (Closest.size() == 1) {
+    Say("the constructor of " + Name + " that takes a "
+        "'std::initializer_list' cannot be called: its constraint is not "
+        "satisfied: " + whyRefused(Closest[0]));
+    S.note(Closest[0]->getNameLoc(), "it is declared here");
+    return;
+  }
+  Say(Ambiguous ? "this list fits more than one constructor of " + Name +
+                      " that takes a 'std::initializer_list' equally well"
+                : "no constructor of " + Name + " that takes a "
+                  "'std::initializer_list' accepts these elements");
+  for (const FunctionDecl *F : Closest)
+    S.note(F->getNameLoc(), "candidate: '" + describeFunction(F) + "'");
+}
+
+/// The name of several functions, where Want does not say which.
+void TypedChecker::explainFunctions(const Operand &Names, QualType Want) {
+  Expr *E = Names.Syntax;
+  auto *Ref = dyn_cast<DeclRefExpr>(E);
+  std::string Name =
+      Ref ? Ref->getName().str() : cast<EnumeratorExpr>(E)->getName().str();
+  S.error(E->getLoc(),
+          Want && Want->isFunctionPointer()
+              ? "no overload of '" + Name + "' has the type '" +
+                    toString(Want->getPointee().withoutConst()) + "'"
+              : "'" + Name + "' names " +
+                    std::to_string(Names.Overloads.size()) +
+                    " overloaded functions; say which one by giving the "
+                    "pointer a type: 'using Fn = R(*)(Args...); Fn p = " +
+                    Name + ";'",
+          E->getRange());
+  for (const FunctionDecl *F : Names.Overloads)
+    S.note(F->getNameLoc(),
+           "candidate: '" + toString(S.functionTypeOf(F)) + "'");
+}
+
+std::string TypedChecker::whyRefused(const FunctionDecl *F) {
+  std::string Why;
+  S.checkMemberConstraint(F, &Why);
+  return Why;
+}
+
+//===----------------------------------------------------------------------===//
+// Conversions
+//===----------------------------------------------------------------------===//
+
+void TypedChecker::explain(const Operand &From, const Conversion &C,
+                           ConversionSite Site) {
+  QualType To = C.To;
+  if (To->isReference()) {
+    if (explainReference(From, To))
+      return;
+    // What was missing is a value for the temporary it would refer to.
+    To = To->getReferent();
+  }
+  std::string F = quoted(From.type()), T = quoted(To);
+  llvm::SMLoc Loc = From.Syntax->getLoc();
+  llvm::SMRange Range = From.Syntax->getRange();
+  if (slices(From, To))
+    return S.error(Loc, "a " + F + " is not converted to its base class " + T +
+                            " implicitly: the copy would keep only the " + T +
+                            " part of it; write '" +
+                            toString(To.withoutConst()) +
+                            "{...}' if that is what is meant, or use a "
+                            "reference",
+                   Range);
+  if (C.K == Conversion::Ambiguous)
+    return S.error(Loc, "converting " + F + " to " + T + " is ambiguous: more "
+                        "than one 'implicit' constructor or conversion "
+                        "operator does it equally well; write the conversion "
+                        "out",
+                   Range);
+  std::string Msg;
+  switch (Site) {
+  case ConversionSite::Initialization:
+    Msg = "cannot initialize a variable of type " + T +
+          " with a value of type " + F;
+    break;
+  case ConversionSite::Assignment:
+    Msg = "cannot assign a value of type " + F + " to an object of type " + T;
+    break;
+  case ConversionSite::Argument:
+    Msg = "cannot pass a value of type " + F + " to a parameter of type " + T;
+    break;
+  case ConversionSite::Return:
+    Msg = "cannot return a value of type " + F + " from a function returning " +
+          T;
+    break;
+  }
+  if (std::string Advice = adviceFor(From, To); !Advice.empty())
+    Msg += "; " + Advice;
+
+  // Asked for before the error, since looking may report something itself.
+  std::vector<std::pair<const TemplateDecl *, std::string>> Refused;
+  if (To->isRecord())
+    for (const TemplateDecl *CT :
+         To->getRecordDecl()->getConstructorTemplates()) {
+      const auto *Ctor = cast<FunctionDecl>(CT->getPattern());
+      if (!Ctor->isConverting() || !Ctor->takesOneArgument())
+        continue;
+      Facts Known(*this, From);
+      Sema::TemplateCall Call;
+      Call.NameLoc = Call.Loc = Loc;
+      Call.NameRange = Call.Range = Range;
+      Call.Args = Known.Args;
+      llvm::SmallVector<TemplateArg, 2> Deduced;
+      Sema::DeductionFailure Failure;
+      if (!S.findCallTemplateArgs(CT, Call, /*Quiet=*/true, Deduced, Failure) &&
+          !Failure.Reported && !Failure.Message.empty())
+        Refused.push_back({CT, withoutAdvice(Failure.Message)});
+    }
+  S.error(Loc, Msg, Range);
+  for (const auto &[CT, Why] : Refused)
+    S.note(CT->getNameLoc(),
+           "the constructor template is not a candidate: " + Why);
+}
+
+/// Why the reference To cannot refer to From itself. False if that is not
+/// what it was to do: it takes a temporary made from From as well.
+bool TypedChecker::explainReference(const Operand &From, QualType To) {
+  QualType Ty = From.type(), Referent = To->getReferent();
+  bool Related = Ty.getType() == Referent.getType() ||
+                 Sema::baseDistance(Ty, Referent) > 0;
+  bool Takes = To->isRValueReference() || Referent.isConst();
+  // "T&& r = o;" where o gives out a T that is still in use.
+  bool InUse = !Related && To->isRValueReference() && !Referent.isConst() &&
+               findReferenceFunction(From, Referent.withConst());
+  if (!Related && Takes && !InUse)
+    return false;
+  std::string Why;
+  if (InUse)
+    Why = "what the conversion operator of " + quoted(Ty) +
+          " gives: a reference to an object that is still in use";
+  else if (To->isRValueReference() && From.isLValue())
+    Why = "an object that is still in use; write 'std::move(...)' to give its "
+          "value up";
+  else if (!To->isRValueReference() && !From.isLValue())
+    Why = "a temporary value; it needs an object to refer to. Use '" +
+          toString(Ctx.getReferenceType(Referent.withConst())) +
+          "' to accept temporaries";
+  else if (Related)
+    Why = "a const object; that would allow modifying it";
+  else
+    Why = "an object of type " + quoted(Ty) + "; the types must be the same";
+  S.error(From.Syntax->getLoc(),
+          "cannot bind a reference of type '" + toString(To) + "' to " + Why,
+          From.Syntax->getRange());
+  return true;
+}
+
+/// How to get a To from From after all, or why there is no way. Empty if
+/// there is nothing to say.
+std::string TypedChecker::adviceFor(const Operand &From, QualType To) {
+  QualType Ty = From.type();
+  std::string F = quoted(Ty), T = quoted(To);
+  std::string Bare = toString(To.withoutConst());
+  if (To->isRecord()) {
+    if (hasExplicitConstructor(From, To->getRecordDecl()))
+      return T + " has a constructor that takes this value, but it is not "
+                 "marked 'implicit', so write '" + Bare + "{...}'";
+    if (needsName(From, To->getRecordDecl()))
+      return T + " is made from a " + F + " only if it has a name, and this "
+                 "one is a temporary; store it in a variable first";
+    return "";
+  }
+  if (Ty->isRecord()) {
+    const RecordDecl *R = Ty->getRecordDecl();
+    if (R->isClosure() && To->isFunctionPointer()) {
+      if (!R->getFields().empty())
+        return "only a lambda that captures nothing converts to a pointer to "
+               "a function";
+      if (!R->getMemberTemplates().empty())
+        return "a generic lambda does not convert to a pointer to a function "
+               "yet";
+      for (const FunctionDecl *M : R->getMethods())
+        if (M->isClosureConversion() && M->getReturnType())
+          return "the lambda converts to '" + toString(M->getReturnType()) +
+                 "'";
+    }
+    bool Ambiguous = false;
+    if (findFunction(From, To, AnyFunctions, Ambiguous))
+      return F + " has a conversion operator for this, but it is not marked "
+                 "'implicit', so write '" + Bare + "(...)'";
+    return "";
+  }
+  if (To->isEnum() && Ty->isInteger())
+    return "a number becomes a value of an enum only when that is written "
+           "out: '" + Bare + "(...)'";
+  if (const auto *Text = dyn_cast<StringLiteral>(From.Syntax);
+      Text && !Text->isCString() && To->isPointer() &&
+      To->getPointee()->isChar())
+    return "a string literal is a 'std::string_view', whose characters do not "
+           "end with a '\\0'; write c\"...\" for a C string";
+  // "double d = n;": an int32_t fits, but the rule is by kind (§4.2).
+  if ((Ty->isInteger() && To->isFloating()) ||
+      (Ty->isFloating() && To->isInteger()))
+    return std::string("integers and floating-point numbers never convert "
+                       "implicitly") +
+           (Ty->isInteger() ? ", even where every value fits" : "") +
+           ", so write this one out: '" + Bare + "(...)'";
+  if (isNumeric(Ty) && isNumeric(To))
+    return "only conversions that keep every value happen implicitly, so "
+           "write this one out: '" + Bare + "(...)'";
+  return "";
+}
+
+/// Whether R has a constructor that takes From but has to be asked for.
+bool TypedChecker::hasExplicitConstructor(const Operand &From,
+                                          const RecordDecl *R) {
+  auto Takes = [&](const FunctionDecl *F) {
+    return F && !F->isConverting() && F->takesOneArgument() &&
+           F->getReturnType() &&
+           convert(From, F->getParams()[0]->getType(), NoFunctions);
+  };
+  if (llvm::any_of(R->getConstructors(), Takes))
+    return true;
+  return llvm::any_of(
+      R->getConstructorTemplates(), [&](const TemplateDecl *T) {
+        if (cast<FunctionDecl>(T->getPattern())->isConverting())
+          return false;
+        const FunctionDecl *F;
+        {
+          Facts Known(*this, From);
+          F = S.deduceConversion(T, Known.Args[0]);
+        }
+        return Takes(F);
+      });
+}
+
+/// "std::span<int32_t> s = make_vector();": "span(R&& range)" requires
+/// that R be "X&", an object with a name, and From is a temporary.
+bool TypedChecker::needsName(const Operand &From, const RecordDecl *R) {
+  if (From.isLValue() || !From.isRecord())
+    return false;
+  return llvm::any_of(
+      R->getConstructorTemplates(), [&](const TemplateDecl *T) {
+        const auto *Ctor = cast<FunctionDecl>(T->getPattern());
+        if (!Ctor->isConverting() || T->getParams().size() != 1 ||
+            !Ctor->takesOneArgument())
+          return false;
+        const auto *Ref = llvm::dyn_cast_or_null<ReferenceTypeRepr>(
+            Ctor->getParams()[0]->getTypeRepr());
+        const auto *Named = Ref && Ref->isRValue()
+                                ? dyn_cast<NamedTypeRepr>(Ref->getReferent())
+                                : nullptr;
+        if (!Named || Named->isConst() || Named->hasTemplateArgs() ||
+            Named->getName() != T->getParams()[0].Name)
+          return false;
+        auto Accepts = [&](QualType Ty) {
+          return S.checkTemplateConstraint(T, {TemplateArg(Ty)}, nullptr);
+        };
+        return !Accepts(From.type()) &&
+               Accepts(Ctx.getReferenceType(From.type(), false));
+      });
+}

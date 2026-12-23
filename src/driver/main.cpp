@@ -243,6 +243,7 @@ int main(int argc, char **argv) {
 
   llvm::SourceMgr SM;
   kern::DiagnosticEngine Diags(SM, llvm::errs());
+  Diags.Recording = kern::hir::Mode != kern::hir::PilotMode::Off;
 
   if (DumpTokens) {
     auto BufferOrErr = llvm::MemoryBuffer::getFile(InputFile);

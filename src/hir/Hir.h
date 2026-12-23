@@ -380,8 +380,15 @@ struct PilotStats {
   llvm::DenseMap<unsigned, unsigned> LegacyKinds;
   std::vector<std::pair<llvm::SMLoc, std::string>> Failures;
   std::vector<std::string> Differences;
-  /// What became of the expressions the old checker found an error in.
-  std::vector<std::pair<llvm::SMLoc, std::string>> Wrong;
+  /// What the new checker says of the statements the old one found an error
+  /// in, and what both say where they differ.
+  struct WrongCode {
+    llvm::SMLoc Loc;
+    std::string What;
+    using Messages = std::vector<std::pair<llvm::SMLoc, std::string>>;
+    Messages Old, New;
+  };
+  std::vector<WrongCode> Wrong;
 };
 extern PilotStats Stats;
 void report(llvm::raw_ostream &OS, const llvm::SourceMgr &SM);

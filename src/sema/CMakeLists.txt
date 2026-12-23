@@ -8,6 +8,7 @@ add_library(kernSema
   Literals.cpp
   ConstantEval.cpp
   TemplateShape.cpp
-  TypedChecker.cpp)
+  TypedChecker.cpp
+  TypedDiagnostics.cpp)
 target_link_libraries(kernSema PUBLIC kernAST kernHIR kernLex)
 kern_link_llvm(kernSema support)

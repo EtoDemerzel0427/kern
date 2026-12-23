@@ -7,6 +7,9 @@
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
 
+#include <string>
+#include <vector>
+
 namespace llvm {
 class raw_ostream;
 }
@@ -42,7 +45,21 @@ public:
 
   const llvm::SourceMgr &getSourceMgr() const { return SM; }
 
+  /// For the pilot of the typed tree: what was reported, to compare with
+  /// what the new checker says. Kept only if asked for.
+  struct Reported {
+    llvm::SourceMgr::DiagKind Kind;
+    llvm::SMLoc Loc;
+    std::string Msg;
+    std::vector<llvm::SMRange> Ranges;
+  };
+  bool Recording = false;
+  std::vector<Reported> Record;
+
 private:
+  void print(llvm::SourceMgr::DiagKind Kind, llvm::SMLoc Loc,
+             const llvm::Twine &Msg, llvm::ArrayRef<llvm::SMRange> Ranges);
+
   const llvm::SourceMgr &SM;
   llvm::raw_ostream &OS;
   unsigned NumErrors = 0;

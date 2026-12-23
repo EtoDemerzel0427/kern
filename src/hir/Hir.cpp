@@ -172,8 +172,13 @@ void hir::report(llvm::raw_ostream &OS, const llvm::SourceMgr &SM) {
     OS << "LEGACY " << K << ' ' << N << '\n';
   for (const auto &[L, Why] : Stats.Failures)
     OS << "FAIL " << Why << " @ " << Where(L) << '\n';
-  for (const auto &[L, What] : Stats.Wrong)
-    OS << "WRONG " << What << " @ " << Where(L) << '\n';
+  for (const auto &W : Stats.Wrong) {
+    OS << "WRONG " << W.What << " @ " << Where(W.Loc) << '\n';
+    for (const auto &[L, Msg] : W.Old)
+      OS << "  old " << Where(L) << ' ' << Msg << '\n';
+    for (const auto &[L, Msg] : W.New)
+      OS << "  new " << Where(L) << ' ' << Msg << '\n';
+  }
   for (const std::string &D : Stats.Differences)
     OS << "DIFF\n" << D << "ENDDIFF\n";
 }

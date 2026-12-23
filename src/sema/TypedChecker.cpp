@@ -1,6 +1,8 @@
 #include "sema/TypedChecker.h"
 
 #include "ast/ASTContext.h"
+#include "llvm/ADT/Sequence.h"
+#include "llvm/ADT/StringExtras.h"
 
 using namespace kern;
 using hir::Category;
@@ -9,12 +11,6 @@ using llvm::dyn_cast;
 using llvm::isa;
 
 namespace {
-
-Expr *withoutParens(Expr *E) {
-  while (auto *P = dyn_cast<ParenExpr>(E))
-    E = P->getInner();
-  return E;
-}
 
 /// "{a, b}" with no type in front of it.
 InitListExpr *untypedList(Expr *E) {
@@ -55,6 +51,12 @@ BinaryOp operationOf(BinaryOp Op) {
 
 } // namespace
 
+Expr *kern::withoutParens(Expr *E) {
+  while (auto *P = dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  return E;
+}
+
 //===----------------------------------------------------------------------===//
 // Full expressions
 //===----------------------------------------------------------------------===//
@@ -67,7 +69,21 @@ hir::Expr *TypedChecker::discarded(Expr *E) {
   return H->Ty->isRecord() ? place(H) : value(H);
 }
 
-hir::Expr *TypedChecker::condition(Expr *E) { return toBool(check(E)); }
+hir::Expr *TypedChecker::condition(Expr *E) {
+  Operand O = settle(check(E));
+  if (!O)
+    return nullptr;
+  QualType T = O.type();
+  if (T->isBool() || boolOperator(O))
+    return toBool(O);
+  S.error(E->getLoc(),
+          "a condition must have type 'bool', not '" + toString(T) + "'" +
+              (T->isPointer()   ? "; compare it with nullptr"
+               : T->isInteger() ? "; compare it with 0"
+                                : ""),
+          E->getRange());
+  return nullptr;
+}
 
 hir::Expr *TypedChecker::initializer(Expr *E, QualType T) {
   return initialize(check(E), T);
@@ -92,10 +108,11 @@ hir::Expr *TypedChecker::returned(Expr *E, QualType T) {
       else if (const auto *V = dyn_cast<VarDecl>(L->D);
                V && !V->isStaticLocal() && !V->getBoundTo())
         Declared = S.varType(V);
-      if (Declared && (!Declared->isReference() || Declared->isRValueReference()))
+      if (Declared &&
+          (!Declared->isReference() || Declared->isRValueReference()))
         L->Cat = Category::Given;
     }
-  return initialize(O, T);
+  return initialize(O, T, ConversionSite::Return);
 }
 
 //===----------------------------------------------------------------------===//
@@ -120,6 +137,7 @@ hir::Expr *TypedChecker::adapt(const Operand &O, QualType Want) {
       for (const FunctionDecl *F : O.Overloads)
         if (S.functionTypeOf(F) == Want->getPointee().withoutConst())
           return functionValue(F, O.Syntax->getLoc());
+    explainFunctions(O, Want);
     return fail("the name of several functions");
   case Operand::Number:
     break;
@@ -144,8 +162,20 @@ hir::Expr *TypedChecker::adapt(const Operand &O, QualType Want) {
       const auto *U = dyn_cast<hir::Unary>(P);
       return U && U->Op == UnaryOp::Minus && U->X == L;
     });
-    if (!Signed && L->Value > Max)
+    if (!Signed && L->Value > Max) {
+      // As it is written, "1'000".
+      llvm::StringRef Text(L->Loc.getPointer(), 80);
+      Text = Text.take_while(
+          [](char C) { return llvm::isAlnum(C) || C == '\''; });
+      std::string Shown = "literal " + (Negated ? "-" + Text : Text).str() +
+                          " does not fit in '" + toString(T) + "'";
+      if (!Want || !S.literalHint(Want)->isInteger())
+        Shown += ", the type of an integer literal when nothing else decides "
+                 "it; name the type, e.g. 'int64_t(" + Text.str() + ")'";
+      S.error(L->Loc, Shown,
+              llvm::SMRange(L->Loc, llvm::SMLoc::getFromPointer(Text.end())));
       return fail("a literal that does not fit");
+    }
   }
   return O.E;
 }
@@ -295,8 +325,11 @@ TypedChecker::Conversion TypedChecker::convert(const Operand &From, QualType To,
       if (C.Through && To->isRValueReference() && C.Through->isConversion())
         if (QualType Gives = C.Through->getReturnType();
             categoryOf(Gives) == Category::Place &&
-            Gives->getReferent().getType() == Referent.getType())
-          return Conversion();
+            Gives->getReferent().getType() == Referent.getType()) {
+          C.Through = nullptr;
+          Is(Conversion::None, -1);
+          return C;
+        }
     }
   } else if (Use != NoFunctions) {
     if ((C.Through = findReferenceFunction(From, Referent)))
@@ -308,7 +341,14 @@ TypedChecker::Conversion TypedChecker::convert(const Operand &From, QualType To,
   return C;
 }
 
-hir::Expr *TypedChecker::apply(const Operand &From, const Conversion &C) {
+hir::Expr *TypedChecker::apply(const Operand &From, const Conversion &C,
+                               ConversionSite Site) {
+  if (!From)
+    return nullptr;
+  if (!C || C.K == Conversion::Ambiguous || slices(From, C.To)) {
+    explain(From, C, Site);
+    return fail("no conversion");
+  }
   QualType Target = C.To.getNonReferenceType();
   // Through a consteval function: computed already.
   const ConstValue *V =
@@ -319,30 +359,54 @@ hir::Expr *TypedChecker::apply(const Operand &From, const Conversion &C) {
                                       Category::Value, From.E->Loc)
                  : C.Through ? throughFunction(From, C.Through, Target)
                              : From.E;
+  if (!E || !onlyOneBase(E->Ty, Target, From.E->Loc))
+    return nullptr;
   switch (C.K) {
   case Conversion::None:
-    return fail("no conversion");
   case Conversion::Ambiguous:
-    return fail("an ambiguous conversion");
+    break;
   case Conversion::Value:
-    return convertValue(value(E), Target);
+    return convertValue(Site == ConversionSite::Assignment
+                            ? value(E)
+                            : newValue(E, From, Site),
+                        Target);
   case Conversion::Bind:
     return Target->isRecord() ? toBase(place(E), Target->getRecordDecl())
                               : place(E);
   case Conversion::BindTemporary:
     return place(C.Through ? E : convertValue(value(E), Target));
   }
-  llvm_unreachable("unknown kind of conversion");
+  llvm_unreachable("no such conversion is applied");
 }
 
-hir::Expr *TypedChecker::initialize(const Operand &From, QualType To) {
+bool TypedChecker::onlyOneBase(QualType From, QualType To, llvm::SMLoc Loc) {
+  if (From->isPointer() && To->isPointer()) {
+    From = From->getPointee();
+    To = To->getPointee();
+  }
+  return !From->isRecord() || !To->isRecord() ||
+         S.checkUnambiguousBase(From->getRecordDecl(), To->getRecordDecl(),
+                                Loc);
+}
+
+hir::Expr *TypedChecker::newValue(hir::Expr *E, const Operand &Of,
+                                  ConversionSite Site) {
+  // A temporary is made where the new object is wanted.
+  if (E && E->Ty->isRecord() && E->isPlace() && !isa<hir::Temp>(E)) {
+    bool Moves = E->Cat == Category::Given && !E->Ty.isConst();
+    if (!S.checkCopyOrMove(E->Ty,
+                           Moves ? Sema::InitSource::Move
+                                 : Sema::InitSource::Copy,
+                           Site, Of.Syntax->getLoc(), Of.Syntax->getRange()))
+      return nullptr;
+  }
+  return value(E);
+}
+
+hir::Expr *TypedChecker::initialize(const Operand &From, QualType To,
+                                    ConversionSite Site) {
   Operand O = settle(From, To);
-  if (!O)
-    return nullptr;
-  // "Shape s = circle;" would keep only a part of the circle.
-  if (!To->isReference() && S.isSlicing(O.type(), To))
-    return fail("slicing");
-  return apply(O, convert(O, To));
+  return O ? apply(O, convert(O, To), Site) : nullptr;
 }
 
 const FunctionDecl *TypedChecker::findFunction(const Operand &From, QualType To,
@@ -433,11 +497,17 @@ TypedChecker::findReferenceFunction(const Operand &From, QualType To) {
 
 hir::Expr *TypedChecker::throughFunction(const Operand &From,
                                          const FunctionDecl *F, QualType To) {
+  llvm::SMLoc Loc = From.Syntax ? From.Syntax->getLoc() : From.E->Loc;
+  if (!S.checkMemberAccess(F->getParent(), F, F->getAccess(), Loc) ||
+      S.rejectDeleted(F, Loc,
+                      From.Syntax ? From.Syntax->getRange() : llvm::SMRange()))
+    return nullptr;
   if (F->isConstructor()) {
     if (F->isImmediate())
       return fail("a consteval function");
     hir::Expr *Arg =
-        apply(From, convert(From, F->getParams()[0]->getType(), NoFunctions));
+        apply(From, convert(From, F->getParams()[0]->getType(), NoFunctions),
+              ConversionSite::Argument);
     return Arg ? make<hir::Construct>(F, Out.list(Arg), To.withoutConst(),
                                       From.E->Loc)
                : nullptr;
@@ -448,22 +518,24 @@ hir::Expr *TypedChecker::throughFunction(const Operand &From,
   return convertValue(value(Made), To);
 }
 
-hir::Expr *TypedChecker::toBool(const Operand &O) {
-  hir::Expr *E = adapt(O, {});
-  if (!E)
-    return nullptr;
-  if (E->Ty->isBool())
-    return value(E);
+const FunctionDecl *TypedChecker::boolOperator(const Operand &O) {
   bool Ambiguous = false;
-  Operand Object = typed(E, O.Syntax);
   const FunctionDecl *F =
-      E->Ty->isRecord()
-          ? findFunction(Object, Ctx.getBoolType(), AnyFunctions, Ambiguous)
-          : nullptr;
+      O.isRecord() ? findFunction(O, Ctx.getBoolType(), AnyFunctions, Ambiguous)
+                   : nullptr;
   // Only "operator bool": what converts to a number is no condition.
-  if (!F || !F->getReturnType().getNonReferenceType()->isBool())
-    return fail("a condition that is not a bool");
-  return value(throughFunction(Object, F, Ctx.getBoolType()));
+  return F && F->getReturnType().getNonReferenceType()->isBool() ? F : nullptr;
+}
+
+hir::Expr *TypedChecker::toBool(const Operand &From) {
+  Operand O = settle(From);
+  if (!O)
+    return nullptr;
+  if (O.type()->isBool())
+    return value(O.E);
+  const FunctionDecl *F = boolOperator(O);
+  return F ? value(throughFunction(O, F, Ctx.getBoolType()))
+           : fail("a condition that is not a bool");
 }
 
 //===----------------------------------------------------------------------===//
@@ -475,7 +547,8 @@ bool TypedChecker::instantiate(Candidates &C, Operands &Args) {
     return true;
   // "max<int64_t>(a, 1)" has nothing to work out: the arguments wait for
   // the parameters.
-  bool Only = C.Templates.size() == 1 && C.Functions.empty();
+  bool Only = C.Templates.size() == 1 && C.Functions.empty() &&
+              C.As != Candidates::Operator;
   llvm::ArrayRef<TemplateParam> Params = C.Templates[0].first->getParams();
   bool Complete = Only && !C.Written.empty() &&
                   C.Written.size() == Params.size() &&
@@ -488,21 +561,38 @@ bool TypedChecker::instantiate(Candidates &C, Operands &Args) {
       if (O.K == Operand::Number && !O.Plain && !(O = settle(O)))
         return false;
 
+  Places At = placesOf(C);
   Facts Known(*this, Args);
   for (auto [T, Member] : C.Templates) {
     bool OnObject = Member && C.HasObject &&
                     !cast<FunctionDecl>(T->getPattern())->isExplicitObject();
     Sema::TemplateCall Call;
     Call.Written = C.Written;
-    Call.NameLoc = Call.Loc = C.Site->getLoc();
-    Call.NameRange = Call.Range = C.Site->getRange();
+    Call.Loc = At.Loc;
+    Call.Range = At.Range;
+    Call.NameLoc = At.Name;
+    Call.NameRange = At.NameRange;
     Call.Args = llvm::ArrayRef<Expr *>(Known.Args).drop_front(OnObject);
     Call.MarkerParams = C.Markers;
     llvm::SmallVector<TemplateArg, 2> Deduced;
     Sema::DeductionFailure Failure;
-    if (!S.findCallTemplateArgs(T, Call, /*Quiet=*/!Only, Deduced, Failure))
+    if (!S.findCallTemplateArgs(T, Call, /*Quiet=*/!Only, Deduced, Failure)) {
+      if (Failure.Reported)
+        return false;
+      if (Only) {
+        // A constructor has nowhere to write template arguments.
+        S.error(Failure.Loc,
+                C.Made ? llvm::StringRef(Failure.Message).split(';').first
+                       : llvm::StringRef(Failure.Message),
+                Failure.Range);
+        if (Failure.NoteDecl)
+          S.note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+        return false;
+      }
+      C.Refused.push_back({T, std::move(Failure.Message)});
       continue;
-    FunctionDecl *F = S.instantiateFunction(T, Deduced, C.Site->getLoc());
+    }
+    FunctionDecl *F = S.instantiateFunction(T, Deduced, At.Name);
     if (!F)
       return false;
     if (!C.Made || !takesOwnClass(F, C.Made))
@@ -511,50 +601,60 @@ bool TypedChecker::instantiate(Candidates &C, Operands &Args) {
   return true;
 }
 
-TypedChecker::Choice TypedChecker::resolve(Candidates &C, Operands &Args) {
-  Choice Result;
-  if (llvm::any_of(Args, [](const Operand &O) { return !O; }) ||
-      !instantiate(C, Args))
-    return Result;
+TypedChecker::Stage TypedChecker::judge(const FunctionDecl *F,
+                                        const Candidates &C,
+                                        const Operands &Args) {
+  if (!F->getReturnType())
+    return Stage::Broken;
+  if (!S.checkMemberConstraint(F, nullptr))
+    return Stage::Constraint;
 
-  // The object of a member function is not one of its parameters.
-  auto Skip = [&](const FunctionDecl *F) -> size_t {
-    return C.HasObject && isMember(F);
-  };
-  auto ParamOf = [&](const FunctionDecl *F, size_t Arg) -> QualType {
-    if (Arg < Skip(F) || Arg - Skip(F) >= F->getParams().size() - C.Markers)
-      return {};
-    return F->getParams()[Arg - Skip(F)]->getType();
-  };
+  bool LacksObject = C.StaticOnly && F->isExplicitObject();
+  size_t Params = F->getParams().size() - LacksObject;
+  size_t Given = Args.size() - C.objectArgs(F);
+  if (Params < C.Markers)
+    return Stage::Count;
+  size_t Most = Params - C.Markers;
+  if (Given < std::min<size_t>(F->getMinArgs() - LacksObject, Most) ||
+      (Given > Most && !F->isVariadic()))
+    return Stage::Count;
 
-  // Which of them can be called like this at all.
-  const Operand *Object = C.HasObject ? &Args[0] : nullptr;
-  bool OnConst = Object && Object->type() && Object->type().isConst();
-  bool OnRValue = Object && !Object->isLValue();
-  llvm::SmallVector<const FunctionDecl *, 8> Fitting;
-  for (const FunctionDecl *F : C.Functions) {
-    if (!F->getReturnType() || F->getParams().size() < C.Markers ||
-        !S.checkMemberConstraint(F, nullptr))
-      continue;
-    size_t Given = Args.size() - Skip(F);
-    size_t Most = F->getParams().size() - C.Markers;
-    if (Given < std::min<size_t>(F->getMinArgs(), Most) ||
-        (Given > Most && !F->isVariadic()))
-      continue;
-    if (C.StaticOnly && (F->isMethod() || F->isExplicitObject()))
-      continue;
-    if (Object && F->isMethod() && !F->acceptsObject(OnConst, OnRValue))
-      continue;
-    Fitting.push_back(F);
+  if (C.StaticOnly && (F->isMethod() || LacksObject))
+    return Stage::NeedsObject;
+  if (C.HasObject && F->isMethod()) {
+    if (Args[0].type().isConst() && !F->isConst())
+      return Stage::ConstObject;
+    if (!F->acceptsObject(false, !Args[0].isLValue()))
+      return Stage::Qualifier;
   }
+  return Stage::Arguments;
+}
+
+void TypedChecker::compare(const Candidates &C, Operands &Args,
+                           Choice &Result) {
+  // Which of them could be meant.
+  llvm::SmallVector<Candidate *, 8> Left;
+  for (const FunctionDecl *F : C.Functions)
+    Result.All.push_back({F, judge(F, C, Args), {}});
+  auto Keep = [&](Stage At) {
+    Left.clear();
+    for (Candidate &F : Result.All) {
+      Result.Reached = std::max(Result.Reached, F.Reached);
+      if (F.Reached == At)
+        Left.push_back(&F);
+    }
+  };
+  Keep(Stage::Arguments);
 
   // A literal has no type to rank, but it is only ever a number, which
   // mostly leaves one candidate: "Buf{5}" is not Buf(const Buf&).
-  if (Fitting.size() > 1) {
-    auto TakesNumber = [&](const FunctionDecl *F, size_t Arg) {
-      if (Arg < Skip(F))
+  if (Left.size() > 1) {
+    auto Takes = [&](const FunctionDecl *F, size_t I) {
+      if (Args[I].K != Operand::Number || !Args[I].Plain)
+        return true;
+      if (I < C.objectArgs(F))
         return false;
-      QualType P = ParamOf(F, Arg);
+      QualType P = C.paramOf(F, I);
       if (!P)
         return true;
       if (P->isReference() && !P->isRValueReference() &&
@@ -563,94 +663,135 @@ TypedChecker::Choice TypedChecker::resolve(Candidates &C, Operands &Args) {
       P = P.getNonReferenceType();
       return P->isRecord() ? S.literalHint(P)->isInteger() : !P->isPointer();
     };
-    llvm::SmallVector<const FunctionDecl *, 8> Left;
-    for (const FunctionDecl *F : Fitting)
-      if (llvm::all_of(llvm::enumerate(Args), [&](const auto &A) {
-            return A.value().K != Operand::Number || !A.value().Plain ||
-                   TakesNumber(F, A.index());
-          }))
-        Left.push_back(F);
-    if (!Left.empty())
-      Fitting = std::move(Left);
+    auto TakesAll = [&](const Candidate *F) {
+      return llvm::all_of(llvm::seq<size_t>(0, Args.size()),
+                          [&](size_t I) { return Takes(F->F, I); });
+    };
+    if (llvm::any_of(Left, TakesAll)) {
+      for (Candidate *F : Left)
+        if (!TakesAll(F))
+          F->Reached = Stage::Literal;
+      Keep(Stage::Arguments);
+    }
   }
-  if (Fitting.empty())
-    return Result;
+  if (Left.empty())
+    return;
 
   // An argument without a type gets that of its parameter, if there is only
   // one it can be.
+  bool Only = Left.size() == 1;
   for (size_t I = 0; I != Args.size(); ++I) {
     QualType Common;
     bool Agree = true;
-    for (const FunctionDecl *F : Fitting) {
-      QualType P = ParamOf(F, I);
-      if (P && Fitting.size() > 1)
+    for (const Candidate *F : Left) {
+      QualType P = C.paramOf(F->F, I);
+      if (P && !Only)
         P = P.getNonReferenceType().withoutConst();
       Agree &= P && (!Common || Common == P);
       Common = P;
     }
-    if (!(Args[I] = settle(Args[I], Agree ? Common : QualType())))
-      return Result;
+    Args[I] = settle(Args[I], Agree ? Common : QualType());
+  }
+  if (!Only && llvm::any_of(Args, [](const Operand &O) { return !O; })) {
+    Result.Reached = Stage::Broken; // nothing to add to that
+    return;
   }
 
   // How well each argument fits each candidate.
-  struct Viable {
-    const FunctionDecl *F;
-    llvm::SmallVector<Conversion, 6> Fit;
-  };
-  llvm::SmallVector<Viable, 4> All;
-  for (const FunctionDecl *F : Fitting) {
-    Viable V{F, {}};
-    if (Skip(F)) {
-      Conversion OnObject;
-      OnObject.Rank = !OnConst && F->isConst() ? 1 : 0;
-      if (OnRValue && F->getRefQualifier() != FunctionDecl::RefQualifier::None)
-        OnObject.Ref =
-            F->getRefQualifier() == FunctionDecl::RefQualifier::RValue ? 1 : 2;
-      V.Fit.push_back(OnObject);
+  for (Candidate *F : Left) {
+    if (C.objectArgs(F->F)) {
+      Conversion Object;
+      Object.Rank = !Args[0].type().isConst() && F->F->isConst() ? 1 : 0;
+      auto Qualifier = F->F->getRefQualifier();
+      if (!Args[0].isLValue() && Qualifier != FunctionDecl::RefQualifier::None)
+        Object.Ref = Qualifier == FunctionDecl::RefQualifier::RValue ? 1 : 2;
+      F->Fit.push_back(Object);
     }
-    for (size_t I = Skip(F); I != Args.size(); ++I)
-      if (QualType P = ParamOf(F, I))
-        V.Fit.push_back(convert(Args[I], P));
-    if (llvm::all_of(V.Fit, [](const Conversion &C) { return bool(C); }))
-      All.push_back(std::move(V));
+    for (size_t I = F->Fit.size(); I != Args.size(); ++I)
+      if (QualType P = C.paramOf(F->F, I))
+        F->Fit.push_back(convert(Args[I], P));
+    if (llvm::all_of(F->Fit, [](const Conversion &C) { return bool(C); }))
+      F->Reached = Stage::Fits;
+  }
+  // With one there is nothing to choose, and what is wrong with it can be
+  // said for each argument (apply).
+  if (Only) {
+    Result.K = Choice::Found;
+    Result.F = Left[0]->F;
+    return;
   }
 
   // The best is worse than no other on any argument, and better on one.
-  auto Compare = [](const Conversion &A, const Conversion &B) {
+  Keep(Stage::Fits);
+  auto Order = [](const Conversion &A, const Conversion &B) {
     if (A.Rank != B.Rank)
       return A.Rank - B.Rank;
     if (A.Up && B.Up && A.Up != B.Up) // the nearer base
       return A.Up - B.Up;
     return A.Ref && B.Ref ? A.Ref - B.Ref : 0;
   };
-  auto Beats = [&](const Viable &A, const Viable &B) {
+  auto Beats = [&](const Candidate &A, const Candidate &B) {
     bool Better = false;
     for (auto [Mine, Other] : llvm::zip(A.Fit, B.Fit)) {
-      if (int Order = Compare(Mine, Other); Order > 0)
+      if (Order(Mine, Other) > 0)
         return false;
-      else
-        Better |= Order < 0;
+      Better |= Order(Mine, Other) < 0;
     }
     return Better || S.winsTie(A.F, B.F);
   };
-  auto Best = llvm::find_if(All, [&](const Viable &V) {
-    return llvm::all_of(All, [&](const Viable &Other) {
-      return &V == &Other || Beats(V, Other);
-    });
-  });
-  Result.K = All.empty() ? Choice::NoMatch : Choice::Ambiguous;
-  if (Best == All.end() || Best->F->isDeleted())
-    return Result;
+  for (const Candidate *F : Left)
+    if (llvm::all_of(Left, [&](const Candidate *Other) {
+          return F == Other || Beats(*F, *Other);
+        })) {
+      Result.K = Choice::Found;
+      Result.F = F->F;
+      return;
+    }
+  if (!Left.empty())
+    Result.K = Choice::Ambiguous;
+}
 
-  Result.F = Best->F;
-  size_t First = Skip(Best->F);
-  for (size_t I = First; I != Best->Fit.size(); ++I) {
-    hir::Expr *Arg = apply(Args[I], Best->Fit[I]);
-    if (!Arg)
-      return Result;
-    Result.Args.push_back(Arg);
+bool TypedChecker::mayUse(const Candidates &C, const FunctionDecl *F) {
+  Places At = placesOf(C);
+  if (S.rejectDeleted(F, At.Loc, At.Range))
+    return false;
+  if (C.Made) {
+    if (S.isAccessibleHere(C.Made, F->getAccess(), C.Made) ||
+        (F->getAccess() == AccessSpecifier::Protected && C.Site == S.BaseInit))
+      return true;
+    S.error(At.Loc, "this constructor of '" + C.Made->getName() + "' is " +
+                        getSpelling(F->getAccess()), At.Range);
+    S.note(F->getNameLoc(), "it is declared here");
+    return false;
   }
-  Result.K = Choice::Found;
+  if (!F->getParent() || F->isInClosure() || F->isFriend())
+    return true;
+  // Through "using Base::f;" the name has the access of that declaration.
+  Sema::MemberAccess Named = Sema::accessViaUsing(C.Naming, F, F->getParent());
+  return S.checkMemberAccess(Named.Class, F, Named.Access, At.Name,
+                             C.As == Candidates::Operator ? nullptr : C.Naming,
+                             Named.Via);
+}
+
+TypedChecker::Choice TypedChecker::resolve(Candidates &C, Operands &Args) {
+  Choice Result;
+  bool Broken = llvm::any_of(Args, [](const Operand &O) { return !O; });
+  if (!C.Templates.empty() && (Broken || !instantiate(C, Args)))
+    return Result;
+  compare(C, Args, Result);
+  if (!Result) {
+    if (!Broken || Result.Reached != Stage::Broken)
+      explain(C, Result, Args);
+    return Result;
+  }
+  const Candidate &Best = *llvm::find_if(
+      Result.All, [&](const Candidate &F) { return F.F == Result.F; });
+  for (size_t I = C.objectArgs(Best.F); I != Best.Fit.size(); ++I)
+    Result.Args.push_back(
+        apply(Args[I], Best.Fit[I], ConversionSite::Argument));
+  if (Broken || llvm::is_contained(Result.Args, nullptr) ||
+      !mayUse(C, Result.F))
+    Result.K = Choice::NoMatch;
   return Result;
 }
 
@@ -678,14 +819,15 @@ hir::Expr *TypedChecker::callOn(const FunctionDecl *F, hir::Expr *Object,
   if (F->isMethod())
     return makeCall(Only, place(Object), E);
   // "operator bool(this const T& self)"
-  Only.Args.push_back(initialize(typed(Object, nullptr),
-                                 F->getParams()[0]->getType()));
+  Only.Args.push_back(initialize(typed(Object, E),
+                                 F->getParams()[0]->getType(),
+                                 ConversionSite::Argument));
   return Only.Args[0] ? makeCall(Only, nullptr, E) : nullptr;
 }
 
 void TypedChecker::addMembers(Candidates &C, const RecordDecl *R,
                               llvm::StringRef Name) {
-  R = S.memberScope(R, Name);
+  C.Scope = R = S.memberScope(R, Name);
   if (C.Written.empty())
     Sema::collectMethods(R, Name, C.Functions);
   llvm::SmallVector<TemplateDecl *, 2> Templates;
@@ -705,10 +847,14 @@ void TypedChecker::addModule(Candidates &C, const ModuleDecl *M,
     Add(M->Functions, [&](FunctionDecl *F) {
       if (M == S.CurModule || F->getCanonical()->isExported())
         C.Functions.push_back(F);
+      else if (!C.Hidden)
+        C.Hidden = F;
     });
   Add(M->FunctionTemplates, [&](TemplateDecl *T) {
     if (M == S.CurModule || T->isExported())
       C.Templates.push_back({T, false});
+    else if (!C.Hidden)
+      C.Hidden = T;
   });
 }
 
@@ -730,12 +876,15 @@ TypedChecker::Operand TypedChecker::callOperator(
     llvm::SmallVectorImpl<hir::Expr *> *Converted) {
   std::string Name = ("operator" + Spelling).str();
   Candidates C;
+  C.As = Candidates::Operator;
+  C.Name = Name;
   C.Site = E;
   C.Markers = Markers;
   C.Functions.append(Extra.begin(), Extra.end());
   if (Args[0].isRecord()) {
     C.HasObject = true;
-    addMembers(C, Args[0].type()->getRecordDecl(), Name);
+    C.Naming = Args[0].type()->getRecordDecl();
+    addMembers(C, C.Naming, Name);
   }
   // The others are in the modules of the types of the operands, so that
   // "a + b" means the same wherever it is written.
@@ -769,11 +918,28 @@ TypedChecker::Operand TypedChecker::callOperator(
 
 bool TypedChecker::variadic(llvm::ArrayRef<Operand> Extra,
                             llvm::SmallVectorImpl<hir::Expr *> &Out) {
-  // The C convention: small integers as int, float as double.
+  bool Valid = true;
   for (const Operand &O : Extra) {
     hir::Expr *V = value(adapt(O, {}));
-    if (!V)
-      return false;
+    if (!V) {
+      Valid = false;
+      continue;
+    }
+    std::string Why;
+    if (V->Ty->isVoid())
+      Why = "a 'void' value cannot be passed as an argument";
+    else if (V->Ty->isRecord())
+      Why = "a class object cannot be passed to a C variadic function";
+    else if (V->Ty->isEnum()) // nothing says what it is to be read as
+      Why = "a value of the enum '" + toString(V->Ty.withoutConst()) +
+            "' cannot be passed to a C variadic function; convert it, as in "
+            "'int32_t(...)'";
+    if (!Why.empty()) {
+      S.error(O.Syntax->getLoc(), Why, O.Syntax->getRange());
+      Valid = false;
+      continue;
+    }
+    // The C convention: small integers as int, float as double.
     if (V->Ty->isBuiltin(BuiltinTypeKind::Float))
       V = convertValue(V, Ctx.getDoubleType());
     else if (V->Ty->isBool() || V->Ty->isChar() ||
@@ -781,20 +947,16 @@ bool TypedChecker::variadic(llvm::ArrayRef<Operand> Extra,
       V = convertValue(V, Ctx.getInt32Type());
     Out.push_back(V);
   }
-  return true;
+  return Valid;
 }
 
-bool TypedChecker::arguments(Expr *Owner, llvm::ArrayRef<Expr *> Written,
+void TypedChecker::arguments(Expr *Owner, llvm::ArrayRef<Expr *> Written,
                              Operands &Out) {
   // "f(xs...)" is written out as "f(xs[0], xs[1])".
   Written = S.Body->argsOf(Owner, Written).drop_front(
       S.Body->hasObjectArg(Owner));
-  for (Expr *E : Written) {
+  for (Expr *E : Written)
     Out.push_back(check(E));
-    if (!Out.back())
-      return false;
-  }
-  return true;
 }
 
 TypedChecker::Operand TypedChecker::callPointer(CallExpr *E, hir::Expr *Callee,
@@ -804,14 +966,21 @@ TypedChecker::Operand TypedChecker::callPointer(CallExpr *E, hir::Expr *Callee,
   llvm::SmallVector<hir::Expr *, 6> Passed;
   size_t NumParams = Fn->getParams().size();
   if (Args.size() < NumParams ||
-      (Args.size() > NumParams && !Fn->isVariadic()))
+      (Args.size() > NumParams && !Fn->isVariadic())) {
+    S.error(E->getLoc(),
+            "a function of type '" + toString(QualType(Fn)) + "' takes " +
+                (Fn->isVariadic() ? "at least " : "") + llvm::Twine(NumParams) +
+                (NumParams == 1 ? " argument" : " arguments") + ", but " +
+                llvm::Twine(Args.size()) +
+                (Args.size() == 1 ? " was" : " were") + " given",
+            E->getRange());
     return invalid("another number of arguments");
-  for (size_t I = 0; I != NumParams; ++I) {
-    Passed.push_back(initialize(Args[I], Fn->getParams()[I]));
-    if (!Passed.back())
-      return {};
   }
-  if (!variadic(llvm::ArrayRef<Operand>(Args).drop_front(NumParams), Passed))
+  for (size_t I = 0; I != NumParams; ++I)
+    Passed.push_back(
+        initialize(Args[I], Fn->getParams()[I], ConversionSite::Argument));
+  if (!variadic(llvm::ArrayRef<Operand>(Args).drop_front(NumParams), Passed) ||
+      llvm::is_contained(Passed, nullptr))
     return {};
   QualType Ret = Fn->getReturnType();
   return typed(make<hir::CallPointer>(
@@ -830,12 +999,39 @@ TypedChecker::Operand TypedChecker::callValue(CallExpr *E, Operand Callee,
     return {};
   if (X->Ty->isFunctionPointer())
     return callPointer(E, X, Args);
-  if (!X->Ty->isRecord())
+  Expr *Written = withoutParens(E->getCallee());
+  if (!X->Ty->isRecord()) {
+    // Something with a name is said by its name.
+    if (auto *Ref = dyn_cast<DeclRefExpr>(Written))
+      S.error(Ref->getLoc(), "'" + Ref->getName() + "' is not a function",
+              Ref->getRange());
+    else if (auto *M = dyn_cast<MemberExpr>(Written))
+      S.error(M->getNameLoc(),
+              "'" + M->getName() + "' is a data member, not a function");
+    else
+      S.error(Written->getLoc(),
+              "a value of type '" + toString(X->Ty.withoutConst()) +
+                  "' cannot be called",
+              Written->getRange());
     return invalid("what is called is no function");
+  }
   Candidates C;
+  C.As = Candidates::Object;
+  C.Name = "operator()";
   C.Site = E;
   C.HasObject = true;
-  addMembers(C, X->Ty->getRecordDecl(), "operator()");
+  C.Naming = X->Ty->getRecordDecl();
+  if (const RecordDecl *R = S.memberScope(C.Naming, C.Name);
+      !Sema::hasMemberFunction(R, C.Name)) {
+    S.error(Written->getLoc(),
+            "an object of type '" + toString(X->Ty.withoutConst()) +
+                "' cannot be called: '" + R->getName() +
+                "' has no 'operator()'",
+            Written->getRange());
+    S.note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+    return invalid("no operator()");
+  }
+  addMembers(C, C.Naming, C.Name);
   Args.insert(Args.begin(), typed(X, Callee.Syntax));
   Choice Found = resolve(C, Args);
   if (!Found)
@@ -851,18 +1047,17 @@ TypedChecker::Operand TypedChecker::callValue(CallExpr *E, Operand Callee,
 
 TypedChecker::Operand TypedChecker::call(CallExpr *E) {
   Operands Args;
-  if (!arguments(E, E->getArgs(), Args))
-    return {};
+  arguments(E, E->getArgs(), Args);
   Expr *Callee = withoutParens(E->getCallee());
   Candidates C;
   C.Site = E;
   // The object, for a member function, and the base it is named through.
   Operand Object;
   const RecordDecl *Naming = nullptr;
-  bool ImplicitThis = false, Virtual = false;
+  bool Virtual = false;
   auto OnThis = [&] {
     Object = typed(thisObject(E->getLoc()), nullptr);
-    ImplicitThis = true;
+    C.OnThis = true;
   };
 
   if (auto *Ref = dyn_cast<DeclRefExpr>(Callee);
@@ -874,11 +1069,16 @@ TypedChecker::Operand TypedChecker::call(CallExpr *E) {
     if (llvm::isa_and_present<VarDecl>(D) || Sema::isVariableTemplate(D))
       return callValue(E, check(Ref), Args);
     C.Written = Ref->getTemplateArgs();
-    addModule(C, M, Ref->getName());
+    C.Name = Ref->getName();
+    addModule(C, M, C.Name);
+    if (C.Functions.empty() && C.Templates.empty()) {
+      S.lookupModuleFunctions(M, C.Name, Ref->getRange(), C.Functions);
+      return invalid("no such function");
+    }
   } else if (Ref) {
     Virtual = true;
     C.Written = Ref->getTemplateArgs();
-    llvm::StringRef Name = Ref->getName();
+    llvm::StringRef Name = C.Name = Ref->getName();
     Decl *D = S.lookup(Name);
     auto *F = llvm::dyn_cast_if_present<FunctionDecl>(D);
     auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
@@ -890,7 +1090,7 @@ TypedChecker::Operand TypedChecker::call(CallExpr *E) {
                                                      : nullptr;
     if (Owner) {
       const RecordDecl *Here = S.implicitObjectClass();
-      C.StaticOnly =
+      bool NoObject =
           !S.hasThisOf(Owner) &&
           (S.inStaticMember() || !Here || !Here->derivesFrom(Owner) ||
            llvm::any_of(Owner->getMethods(),
@@ -903,23 +1103,40 @@ TypedChecker::Operand TypedChecker::call(CallExpr *E) {
                                  cast<FunctionDecl>(M->getPattern())
                                      ->isStatic();
                         }));
-      if (!C.StaticOnly)
+      if (NoObject)
+        C.StaticOnly = Owner;
+      else
         OnThis();
-      addMembers(C, C.StaticOnly ? Owner : Here, Name);
+      addMembers(C, NoObject ? Owner : Here, Name);
     } else {
       if (D)
         addModule(C, S.CurModule, Name);
-      addFriends(C, Name, Args);
+      if (llvm::all_of(Args, [](const Operand &O) { return bool(O); }))
+        addFriends(C, Name, Args);
+      if (!D && C.Functions.empty() && C.Templates.empty()) {
+        S.error(Ref->getLoc(), "use of undeclared name '" + Name + "'",
+                Ref->getRange());
+        S.noteOuterMember(Name);
+        return invalid("no such function");
+      }
     }
   } else if (auto *M = dyn_cast<MemberExpr>(Callee)) {
     hir::Expr *Of = objectOf(M);
     if (!Of)
       return {};
-    const RecordDecl *R = S.qualifiedMemberScope(M, Of->Ty->getRecordDecl());
+    C.Name = M->getName();
+    C.Naming = Of->Ty->getRecordDecl();
+    const RecordDecl *R = S.qualifiedMemberScope(M, C.Naming);
     if (!R)
       return invalid("no such member");
-    if (!Sema::hasMemberFunction(R, M->getName()))
-      return callValue(E, check(M), Args);
+    if (!Sema::hasMemberFunction(R, C.Name)) {
+      if (R->findField(C.Name) && !M->hasTemplateArgs())
+        return callValue(E, check(M), Args);
+      S.error(M->getNameLoc(), "'" + R->getName() +
+                                   "' has no member function '" + C.Name + "'");
+      S.note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      return invalid("no such member function");
+    }
     if (!M->getQualifier().empty())
       Naming = S.Body->get(M).NamingClass;
     Virtual = M->getQualifier().empty();
@@ -930,16 +1147,17 @@ TypedChecker::Operand TypedChecker::call(CallExpr *E) {
              Q && S.namesMemberFunction(Q)) {
     const RecordDecl *R = S.resolveType(Q->getTypeRepr())->getRecordDecl();
     C.Written = Q->getTemplateArgs();
+    C.Name = Q->getName();
     if (S.hasThisOf(R))
       OnThis();
     else
-      C.StaticOnly = true;
+      C.StaticOnly = R;
     addMembers(C, R, Q->getName());
   } else {
     return callValue(E, check(Callee), Args);
   }
 
-  if (ImplicitThis && !Object)
+  if (C.OnThis && !Object)
     return {};
   if (Object) {
     C.HasObject = true;
@@ -956,7 +1174,7 @@ TypedChecker::Operand TypedChecker::call(CallExpr *E) {
       !variadic(llvm::ArrayRef<Operand>(Args).drop_front(Fixed), Found.Args))
     return {};
   // A static function is not given the object, which is still evaluated.
-  bool Evaluated = Found.F->isMethod() || (Found.F->isStatic() && !ImplicitThis);
+  bool Evaluated = Found.F->isMethod() || (Found.F->isStatic() && !C.OnThis);
   hir::Call *Call = makeCall(Found, Object && Evaluated ? Object.E : nullptr,
                              E, Naming);
   if (!Call)
@@ -1057,11 +1275,8 @@ hir::Expr *TypedChecker::createFrom(QualType T, llvm::ArrayRef<Expr *> Args,
 
   if (R->hasConstructors()) {
     if (Values.empty())
-      for (Expr *Arg : Args) {
+      for (Expr *Arg : Args)
         Values.push_back(check(Arg));
-        if (!Values.back())
-          return nullptr;
-      }
     return construct(T, Values, E);
   }
 
@@ -1074,8 +1289,9 @@ hir::Expr *TypedChecker::createFrom(QualType T, llvm::ArrayRef<Expr *> Args,
       return nullptr;
     if (Whole.isRecord() && Whole.type()->getRecordDecl()->derivesFrom(R)) {
       if (Whole.type()->getRecordDecl() == R)
-        return value(Whole.E);
-      return value(toBase(place(Whole.E), R));
+        return newValue(Whole.E, Whole, ConversionSite::Initialization);
+      return newValue(toBase(place(Whole.E), R), Whole,
+                      ConversionSite::Initialization);
     }
     if (Values.empty())
       Values.push_back(Whole);
@@ -1116,6 +1332,8 @@ hir::Expr *TypedChecker::createFrom(QualType T, llvm::ArrayRef<Expr *> Args,
 hir::Expr *TypedChecker::construct(QualType T, Operands &Args, Expr *E) {
   const RecordDecl *R = T->getRecordDecl();
   Candidates C;
+  C.As = Candidates::Constructor;
+  C.Name = R->getName();
   C.Site = E;
   C.Made = R;
   for (FunctionDecl *F : R->getConstructors())
@@ -1187,11 +1405,19 @@ hir::Expr *TypedChecker::fromList(QualType T, InitListExpr *E, bool Nested) {
           BestRank = Worst;
         }
       }
+      if (Best.size() != 1) {
+        explainList(T, E, Best.empty() ? Found : Best, !Best.empty());
+        return fail("no constructor takes the list");
+      }
       Found = std::move(Best);
     }
-    if (Found.size() != 1)
+    if (Found.empty() || !S.checkMemberConstraint(Found[0], nullptr)) {
+      explainList(T, E, Found, false);
       return fail("no constructor takes the list");
+    }
     Ctor = Found[0];
+    if (!S.checkMemberAccess(R, Ctor, Ctor->getAccess(), E->getLoc()))
+      return nullptr;
     if (Ctor->isImmediate())
       return fail("a consteval function");
     ListTy = Ctor->getParams()[0]->getType().getNonReferenceType()
@@ -1307,6 +1533,8 @@ TypedChecker::Operand TypedChecker::checkKind(Expr *E) {
     if (L->isBracedList())
       return Operand{Operand::List, false, nullptr, L};
     QualType T = S.Body->ownTypeOf(L); // the type that is written
+    if (!T && L->getTypeRepr())
+      T = S.resolveType(L->getTypeRepr());
     return T ? typed(create(T, L), E) : invalid("no type");
   }
   case Expr::K_PackElement: {
@@ -1401,13 +1629,17 @@ TypedChecker::Operand TypedChecker::name(DeclRefExpr *E) {
     const ModuleDecl *M;
     if (!S.findModule(E->getQualifier(), E->getRange(), M))
       return invalid("no such module");
-    if (auto *V = llvm::dyn_cast_or_null<VarDecl>(M->Names.lookup(E->getName())))
+    if (auto *V =
+            llvm::dyn_cast_or_null<VarDecl>(M->Names.lookup(E->getName())))
       return typed(make<hir::Global>(V, V->getType().getNonReferenceType(),
                                      Loc),
                    E);
     Candidates C;
     addModule(C, M, E->getName());
-    return names(C.Functions, E);
+    if (C.Functions.empty())
+      S.lookupModuleFunctions(M, E->getName(), E->getRange(), C.Functions);
+    return C.Functions.empty() ? invalid("no such function")
+                               : names(C.Functions, E);
   }
   Decl *D = S.lookup(E->getName());
   if (!D)
@@ -1556,10 +1788,10 @@ TypedChecker::Operand TypedChecker::unary(UnaryExpr *E) {
         !(T->isPointer() && !T->getPointee()->isVoid() &&
           !T->getPointee()->isFunction()))
       return invalid("no such operator");
-    return typed(make<hir::Step>(O.E,
-                                 Op == UnaryOp::PreInc || Op == UnaryOp::PostInc,
-                                 isPostfix(Op), T, Loc),
-                 E);
+    return typed(
+        make<hir::Step>(O.E, Op == UnaryOp::PreInc || Op == UnaryOp::PostInc,
+                        isPostfix(Op), T, Loc),
+        E);
   }
   llvm_unreachable("unknown unary operator");
 }
@@ -1673,12 +1905,14 @@ hir::Expr *TypedChecker::arithmetic(BinaryOp Op, hir::Expr *L, hir::Expr *R,
   }
   // A comparison.
   bool Equality = Op == BinaryOp::Equal || Op == BinaryOp::NotEqual;
-  QualType Answer = Op == BinaryOp::Spaceship
-                        ? S.orderingType(E->getOpLoc(), A->isFloating())
-                        : Ctx.getBoolType();
+  auto Answer = [&] {
+    return Op == BinaryOp::Spaceship
+               ? S.orderingType(E->getOpLoc(), A->isFloating())
+               : Ctx.getBoolType();
+  };
   if (Alike && (A->isArithmetic() || A->isChar() || A->isEnum() ||
                 (Equality && (A->isBool() || A->isNullPtr()))))
-    return Is(Answer);
+    return Is(Answer());
   auto Pointer = [&](QualType T) {
     return T->isPointer() || (Equality && T->isNullPtr());
   };
@@ -1686,7 +1920,7 @@ hir::Expr *TypedChecker::arithmetic(BinaryOp Op, hir::Expr *L, hir::Expr *R,
     if (QualType Common = S.compositePointerType(A, B)) {
       L = convertValue(L, Common);
       R = convertValue(R, Common);
-      return Is(Answer);
+      return Is(Answer());
     }
   return fail("no such operator");
 }
@@ -1704,6 +1938,10 @@ TypedChecker::Operand TypedChecker::assignClass(BinaryExpr *E, Operand To) {
     for (FunctionDecl *F : {R->getCopyAssignment(), R->getMoveAssignment()})
       if (F && F->isImplicit())
         Implicit.push_back(F);
+    if (Declared.empty() && Implicit.empty()) {
+      S.reportNotAssignable(R, E->getOpLoc(), E->getLHS()->getRange());
+      return invalid("no assignment");
+    }
     // A class that is copied bit by bit is stored like a number.
     if (Declared.empty() && R->hasTrivialCopy()) {
       Operand O = settle(From, T);
@@ -1711,7 +1949,10 @@ TypedChecker::Operand TypedChecker::assignClass(BinaryExpr *E, Operand To) {
         return {};
       Conversion C = convert(O, T);
       hir::Expr *V = C && O.isPlace() && !C.Through ? O.E
-                                                    : place(apply(O, C));
+                                                    : place(apply(
+                                                          O, C,
+                                                          ConversionSite::
+                                                              Assignment));
       return V ? typed(make<hir::Assign>(std::nullopt, place(To.E), V, T,
                                          E->getLoc()),
                        E)
@@ -1727,6 +1968,20 @@ TypedChecker::Operand TypedChecker::assignClass(BinaryExpr *E, Operand To) {
                                 &F, &Converted);
   if (!Result)
     return {};
+  // "shape = circle" through the copy assignment of Shape.
+  if (F->getParent() == R && F->getParams().size() == 1 &&
+      F->getParams()[0]->getType()->isReference() &&
+      F->getParams()[0]->getType()->getReferent().getType() == T.getType() &&
+      S.isSlicing(Args[1].type(), T)) {
+    std::string To = "'" + toString(T) + "'";
+    S.error(Args[1].Syntax->getLoc(),
+            "assigning a '" + toString(Args[1].type().withoutConst()) +
+                "' to a " + To + " would copy only the " + To +
+                " part of it; write '" + toString(T) +
+                "{...}' if that is what is meant",
+            Args[1].Syntax->getRange());
+    return invalid("slicing");
+  }
   if (F->isDefaulted())
     return typed(make<hir::AssignClass>(
                      place(To.E), Converted.back(),
@@ -1766,12 +2021,12 @@ TypedChecker::Operand TypedChecker::assignment(BinaryExpr *E) {
   std::optional<BinaryOp> Op;
   hir::Expr *V;
   if (Plain) {
-    V = initialize(From, T);
+    V = initialize(From, T, ConversionSite::Assignment);
   } else {
     Op = operationOf(E->getOp());
     bool IsShift = *Op == BinaryOp::Shl || *Op == BinaryOp::Shr;
     V = !IsShift && T->isArithmetic() && From.type()->isArithmetic()
-            ? initialize(From, T)
+            ? initialize(From, T, ConversionSite::Assignment)
             : value(From.E);
     // "a + b" has to be valid, and give a's type back (spec §4.2).
     hir::Expr *Sum = V ? arithmetic(*Op, value(To.E), V, E) : nullptr;
@@ -1786,7 +2041,7 @@ TypedChecker::Operand TypedChecker::assignment(BinaryExpr *E) {
 
 TypedChecker::Operand TypedChecker::conditional(ConditionalExpr *E) {
   llvm::SMLoc Loc = E->getLoc();
-  hir::Expr *If = toBool(check(E->getCond()));
+  hir::Expr *If = condition(E->getCond());
   Operand Then = check(E->getThen()), Else = check(E->getElse());
   if (!If || !Then || !Else)
     return {};
@@ -1807,7 +2062,17 @@ TypedChecker::Operand TypedChecker::conditional(ConditionalExpr *E) {
     return A && B ? typed(make<hir::Cond>(If, A, B, Ty, C, Loc), E) : Operand();
   };
   auto Makes = [&](hir::Expr *A, hir::Expr *B, QualType Ty) {
-    return Is(value(A), value(B), Ty, Category::Value);
+    return Is(newValue(A, Then, ConversionSite::Initialization),
+              newValue(B, Else, ConversionSite::Initialization), Ty,
+              Category::Value);
+  };
+  auto Mismatch = [&](const char *Why = "") {
+    S.error(Loc,
+            "the two branches of '?:' have different types, '" +
+                toString(T.withoutConst()) + "' and '" +
+                toString(F.withoutConst()) + "'" + Why,
+            {E->getThen()->getRange(), E->getElse()->getRange()});
+    return invalid("two types");
   };
 
   if (T.getType() == F.getType()) {
@@ -1824,10 +2089,10 @@ TypedChecker::Operand TypedChecker::conditional(ConditionalExpr *E) {
     QualType Common = S.compositePointerType(T, F);
     return Common ? Makes(convertValue(value(Then.E), Common),
                           convertValue(value(Else.E), Common), Common)
-                  : invalid("two pointers without a common type");
+                  : Mismatch();
   }
-  if (!T->isRecord() && !F->isRecord())
-    return invalid("two types");
+  if (T->isVoid() || F->isVoid() || (!T->isRecord() && !F->isRecord()))
+    return Mismatch();
 
   // One becomes what the other is ([expr.cond]/4): best a reference to it.
   auto Become = [&](const Operand &From, const Operand &To) {
@@ -1849,8 +2114,14 @@ TypedChecker::Operand TypedChecker::conditional(ConditionalExpr *E) {
     else if (isa<StringLiteral>(withoutParens(E->getThen())))
       ElseAs = {};
   }
-  if (bool(ThenAs) == bool(ElseAs))
-    return invalid("two types");
+  if (ThenAs && ElseAs)
+    return Mismatch("; each converts to the other, so write the one that is "
+                    "meant");
+  if (!ThenAs && !ElseAs)
+    return S.isSlicing(T, F) || S.isSlicing(F, T)
+               ? Mismatch("; the result would be a copy of only the base class "
+                          "part of one of them")
+               : Mismatch();
   const Conversion &C = ThenAs ? ThenAs : ElseAs;
   hir::Expr *A = ThenAs ? apply(Then, C) : Then.E;
   hir::Expr *B = ThenAs ? Else.E : apply(Else, C);
@@ -1861,7 +2132,8 @@ TypedChecker::Operand TypedChecker::conditional(ConditionalExpr *E) {
 
 TypedChecker::Operand TypedChecker::subscript(SubscriptExpr *E) {
   Operands Args{settle(check(E->getBase()))};
-  if (!Args[0] || !arguments(E, E->getArgs(), Args))
+  arguments(E, E->getArgs(), Args);
+  if (!Args[0])
     return {};
   if (Args[0].isRecord()) {
     Operand Result = callOperator("[]", Args, E);
@@ -1894,8 +2166,13 @@ hir::Expr *TypedChecker::objectOf(MemberExpr *E) {
           F->acceptsObject(Const, X->Cat != Category::Place) &&
           (!Arrow || (!Const && Arrow->takesConstObject())))
         Arrow = F;
-    if (!Arrow || !(X = callOn(Arrow, X, E->getBase())))
+    if (!Arrow)
       return fail("no operator->");
+    if (!S.checkMemberAccess(X->Ty->getRecordDecl(), Arrow, Arrow->getAccess(),
+                             E->getNameLoc()) ||
+        S.rejectDeleted(Arrow, E->getNameLoc(), E->getBase()->getRange()) ||
+        !(X = callOn(Arrow, X, E->getBase())))
+      return nullptr;
   }
   if (!X->Ty->isPointer() || !X->Ty->getPointee()->isRecord())
     return fail("no pointer to an object");
@@ -1930,8 +2207,24 @@ TypedChecker::Operand TypedChecker::move(MoveExpr *E) {
       return {};
     if (categoryOf(As) == Category::Place)
       Cat = Category::Place;
+    std::string Name =
+        "'std::forward<" + toString(As) + ">' hands on an object ";
     As = As.getNonReferenceType();
     O = settle(O, As);
+    if (!O)
+      return O;
+    std::string Why;
+    if (O.type().getType() != As.getType() ||
+        (O.type().isConst() && !As.isConst()))
+      Why = "of type '" + toString(As) + "', but this one is of type '" +
+            toString(O.type()) + "'";
+    else if (Cat == Category::Place && !O.isLValue())
+      Why = "that is still in use, but this is a value that was given up or a "
+            "temporary";
+    if (!Why.empty()) {
+      S.error(E->getLoc(), Name + Why, E->getOperand()->getRange());
+      return invalid("forwarding something else");
+    }
   }
   // The same object; what changed is what may be done with it. A value
   // has nothing to give up.
@@ -1962,5 +2255,14 @@ TypedChecker::Operand TypedChecker::castTo(CastExpr *E) {
   if (S.isImplicitlyConvertible(O.type(), To) ||
       isCastable(O.type().withoutConst(), To))
     return typed(convertValue(value(O.E), To), E);
-  return typed(value(apply(O, convert(O, To, AnyFunctions))), E);
+  Conversion C = convert(O, To, AnyFunctions);
+  if (C && C.K != Conversion::Ambiguous)
+    return typed(value(apply(O, C)), E);
+  S.error(E->getLoc(),
+          "cannot convert '" + toString(O.type().withoutConst()) + "' to '" +
+              toString(To) + "' with " +
+              (K == CastKind::Functional ? "a function-style cast"
+                                         : getCastKindName(K)),
+          E->getOperand()->getRange());
+  return invalid("no conversion");
 }

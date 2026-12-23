@@ -26,18 +26,6 @@ Expr *ignoreParens(Expr *E) {
   return E;
 }
 
-/// Whether E is made of integer literals and nothing else: 1, -1, (1),
-/// 4 * 1024. Such an expression takes its type from context.
-bool isIntegerLiteralForm(Expr *E) {
-  E = ignoreParens(E);
-  if (auto *U = dyn_cast<UnaryExpr>(E))
-    return hasLiteralType(U) && isIntegerLiteralForm(U->getOperand());
-  if (auto *B = dyn_cast<BinaryExpr>(E))
-    return hasLiteralType(B) && isIntegerLiteralForm(B->getLHS()) &&
-           isIntegerLiteralForm(B->getRHS());
-  return isa<IntegerLiteral>(E);
-}
-
 /// "a += b" is checked as "a + b".
 BinaryOp getUnderlyingOp(BinaryOp Op) {
   switch (Op) {
@@ -95,6 +83,16 @@ bool castsAwayConst(QualType From, QualType To) {
 }
 
 } // namespace
+
+bool kern::isIntegerLiteralForm(Expr *E) {
+  E = ignoreParens(E);
+  if (auto *U = dyn_cast<UnaryExpr>(E))
+    return hasLiteralType(U) && isIntegerLiteralForm(U->getOperand());
+  if (auto *B = dyn_cast<BinaryExpr>(E))
+    return hasLiteralType(B) && isIntegerLiteralForm(B->getLHS()) &&
+           isIntegerLiteralForm(B->getRHS());
+  return isa<IntegerLiteral>(E);
+}
 
 /// Whether the type of E can depend on what it is used for: a literal
 /// takes the type of the place it goes to. Anything else can be checked
@@ -526,10 +524,38 @@ Sema::InitSource Sema::classifyInit(const Expr *E) {
 
 bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
   InitSource Source = classifyInit(E);
+  if (!checkCopyOrMove(T, Source, Site, E->getLoc(), E->getRange()))
+    return false;
   if (Source == InitSource::InPlace)
     return true;
   const RecordDecl *R = T->getRecordDecl();
-  if (!checkSettled(R, E->getLoc(), E->getRange()))
+  // By a consteval constructor: the copy is computed here, from E.
+  llvm::SaveAndRestore<bool> Computed(CopyComputed);
+  if (checkImmediateCopyOf(E, copyOrMoveConstructor(R, Source),
+                           T.withoutConst()))
+    CopyComputed = true;
+  markCopyOrMoveUsed(R, Source == InitSource::Move);
+  return true;
+}
+
+const FunctionDecl *Sema::copyOrMoveConstructor(const RecordDecl *R,
+                                                InitSource Source) {
+  // Moving falls back to copying for a class without a move constructor,
+  // but not for one whose move constructor is deleted: as in C++, that
+  // one is chosen, and choosing it is the error.
+  if (Source == InitSource::Move)
+    if (const FunctionDecl *Move = R->getMoveConstructor();
+        Move || R->isDeleted(RecordDecl::SM_MoveCtor))
+      return Move;
+  return R->getCopyConstructor();
+}
+
+bool Sema::checkCopyOrMove(QualType T, InitSource Source, ConversionSite Site,
+                           llvm::SMLoc Loc, llvm::SMRange Range) {
+  if (Source == InitSource::InPlace)
+    return true;
+  const RecordDecl *R = T->getRecordDecl();
+  if (!checkSettled(R, Loc, Range))
     return false;
   static const char *const CopyActions[] = {"copy", "copy", "pass a copy of",
                                             "return a copy of"};
@@ -538,27 +564,15 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
                            : CopyActions[static_cast<int>(Site)];
   const char *Operation = Source == InitSource::Move ? "moved" : "copied";
 
-  // Moving falls back to copying for a class without a move constructor,
-  // but not for one whose move constructor is deleted: as in C++, that
-  // one is chosen, and choosing it is the error.
-  const FunctionDecl *Ctor = nullptr;
-  bool Deleted = false;
-  if (Source == InitSource::Move) {
-    Ctor = R->getMoveConstructor();
-    Deleted = !Ctor && R->isDeleted(RecordDecl::SM_MoveCtor);
-  }
-  if (!Ctor && !Deleted) {
-    Ctor = R->getCopyConstructor();
-    Deleted = !Ctor && R->isDeleted(RecordDecl::SM_CopyCtor);
-  }
-  if (Deleted) {
-    bool Move = Source == InitSource::Move &&
-                R->isDeleted(RecordDecl::SM_MoveCtor);
-    error(E->getLoc(),
+  const FunctionDecl *Ctor = copyOrMoveConstructor(R, Source);
+  bool Move = Source == InitSource::Move &&
+              R->isDeleted(RecordDecl::SM_MoveCtor);
+  if (!Ctor && (Move || R->isDeleted(RecordDecl::SM_CopyCtor))) {
+    error(Loc,
           llvm::Twine("cannot ") + Action + " an object of type '" +
               toString(T.withoutConst()) + "' because its " +
               (Move ? "move" : "copy") + " constructor is deleted",
-          E->getRange());
+          Range);
     for (const FunctionDecl *C : R->getConstructors())
       if (C->isDeleted() && C->getParams().size() == 1 &&
           C->getParams()[0]->getType() &&
@@ -618,37 +632,28 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
         }
       }
     }
-    error(E->getLoc(),
+    error(Loc,
           llvm::Twine("cannot ") + Action + " an object of type '" +
               toString(T.withoutConst()) + "' because " + Why,
-          E->getRange());
+          Range);
     return false;
   }
   if (!isAccessibleHere(R, Ctor->getAccess(), R)) {
-    error(E->getLoc(),
+    error(Loc,
           llvm::Twine("cannot ") + Action + " an object of type '" +
               toString(T.withoutConst()) + "' because its " +
               (Ctor == R->getMoveConstructor() ? "move" : "copy") +
               " constructor is " +
               (Ctor->getAccess() == AccessSpecifier::Private ? "private"
                                                              : "protected"),
-          E->getRange());
+          Range);
     note(Ctor->getNameLoc(), "it is declared here");
     return false;
   }
   // What a variable or a member is made as is destroyed with that, which
   // is asked there.
-  if (Site != ConversionSite::Initialization &&
-      !checkDestroy(T, E->getLoc(), E->getRange()))
-    return false;
-  // By a consteval constructor: the copy is computed here, from E.
-  if (checkImmediateCopyOf(E, Ctor, T.withoutConst())) {
-    llvm::SaveAndRestore<bool> Computed(CopyComputed, true);
-    markCopyOrMoveUsed(R, Source == InitSource::Move);
-    return true;
-  }
-  markCopyOrMoveUsed(R, Source == InitSource::Move);
-  return true;
+  return Site == ConversionSite::Initialization ||
+         checkDestroy(T, Loc, Range);
 }
 
 QualType Sema::checkMove(MoveExpr *E, QualType Hint) {
@@ -983,9 +988,6 @@ const FunctionDecl *Sema::findUserConversion(const Expr *E, QualType To,
   Ambiguous = !Found.empty();
   return nullptr;
 }
-
-/// "f(int32_t, double) const"
-static std::string describeFunction(const FunctionDecl *F);
 
 bool Sema::rejectDeleted(const FunctionDecl *F, llvm::SMLoc Loc,
                          llvm::SMRange Range) {
@@ -2472,6 +2474,50 @@ QualType Sema::checkOverloadedBinary(BinaryExpr *E) {
   return setCallResult(E, F);
 }
 
+/// Says what stands in the way.
+void Sema::reportNotAssignable(const RecordDecl *R, llvm::SMLoc Loc,
+                               llvm::SMRange Range) {
+  std::string Why;
+  if (const FieldDecl *F = findConstField(R)) {
+    Why = "its " + describeField(F) +
+          (F->getType()->isReference()
+               ? " is a reference, which cannot be bound again (a pointer "
+                 "can be changed)"
+               : " is const");
+  } else if (R->hasUserSpecialMember()) {
+    Why = "'" + R->getName().str() +
+          "' declares a destructor or a copy or move operation, and then "
+          "gets only the ones it declares (spec §5.4); it declares no "
+          "assignment operator";
+  } else if (R->isUnion()) {
+    for (const FieldDecl *F : R->getFields())
+      if (RecordDecl::classOf(F) &&
+          !RecordDecl::classOf(F)->hasTrivialCopy()) {
+        Why = "'" + R->getName().str() + "' is a union and its member '" +
+              F->getName().str() + "' cannot be assigned as bytes; a "
+              "union with such a member has only the operations it "
+              "declares";
+        break;
+      }
+  } else {
+    for (const FieldDecl *F : R->getFields()) {
+      if (!RecordDecl::classOf(F))
+        continue;
+      const FunctionDecl *Op =
+          RecordDecl::classOf(F)->getCopyAssignment();
+      if (Op && isAccessibleFromOwner(F, Op))
+        continue;
+      Why = Op ? "the assignment operator of its " + describeField(F) +
+                     " is " + getSpelling(Op->getAccess())
+               : "its " + describeField(F) + " cannot be assigned to";
+      break;
+    }
+  }
+  error(Loc, "cannot assign to an object of type '" + toString(R->getType()) +
+                 "' because " + Why,
+        Range);
+}
+
 QualType Sema::checkClassAssignment(BinaryExpr *E) {
   Expr *LHS = E->getLHS(), *RHS = E->getRHS();
   QualType L = typeOf(LHS).withoutConst();
@@ -2513,47 +2559,7 @@ QualType Sema::checkClassAssignment(BinaryExpr *E) {
       Implicit.push_back(F);
 
   if (Declared.empty() && Implicit.empty()) {
-    // Say what stands in the way.
-    std::string Why;
-    if (const FieldDecl *F = findConstField(R)) {
-      Why = "its " + describeField(F) +
-            (F->getType()->isReference()
-                 ? " is a reference, which cannot be bound again (a pointer "
-                   "can be changed)"
-                 : " is const");
-    } else if (R->hasUserSpecialMember()) {
-      Why = "'" + R->getName().str() +
-            "' declares a destructor or a copy or move operation, and then "
-            "gets only the ones it declares (spec §5.4); it declares no "
-            "assignment operator";
-    } else if (R->isUnion()) {
-      for (const FieldDecl *F : R->getFields())
-        if (RecordDecl::classOf(F) &&
-            !RecordDecl::classOf(F)->hasTrivialCopy()) {
-          Why = "'" + R->getName().str() + "' is a union and its member '" +
-                F->getName().str() + "' cannot be assigned as bytes; a "
-                "union with such a member has only the operations it "
-                "declares";
-          break;
-        }
-    } else {
-      for (const FieldDecl *F : R->getFields()) {
-        if (!RecordDecl::classOf(F))
-          continue;
-        const FunctionDecl *Op =
-            RecordDecl::classOf(F)->getCopyAssignment();
-        if (Op && isAccessibleFromOwner(F, Op))
-          continue;
-        Why = Op ? "the assignment operator of its " + describeField(F) +
-                       " is " + getSpelling(Op->getAccess())
-                 : "its " + describeField(F) + " cannot be assigned to";
-        break;
-      }
-    }
-    error(E->getOpLoc(),
-          "cannot assign to an object of type '" + toString(L) +
-              "' because " + Why,
-          LHS->getRange());
+    reportNotAssignable(R, E->getOpLoc(), LHS->getRange());
     checkExpr(RHS, L);
     return {};
   }
@@ -4486,8 +4492,7 @@ QualType Sema::checkInitList(InitListExpr *E) {
   return Ty;
 }
 
-/// "area(const Rect&)" or "get() const", for listing candidates.
-static std::string describeFunction(const FunctionDecl *F) {
+std::string kern::describeFunction(const FunctionDecl *F) {
   std::string S = F->getName().str() + "(";
   for (size_t I = 0; I != F->getParams().size(); ++I) {
     if (I)

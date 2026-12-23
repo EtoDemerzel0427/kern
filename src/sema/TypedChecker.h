@@ -6,6 +6,9 @@
 
 namespace kern {
 
+/// Looks through parentheses.
+Expr *withoutParens(Expr *E);
+
 /// Checks an expression by translating it: what comes back is the typed
 /// tree of what it means (hir/Hir.h), or nothing if it means nothing.
 ///
@@ -104,7 +107,7 @@ private:
   Operand legacy(Expr *E);
   Operand names(llvm::ArrayRef<FunctionDecl *> Functions, Expr *E);
   hir::Expr *functionValue(const FunctionDecl *F, llvm::SMLoc Loc);
-  bool arguments(Expr *Owner, llvm::ArrayRef<Expr *> Written, Operands &Out);
+  void arguments(Expr *Owner, llvm::ArrayRef<Expr *> Written, Operands &Out);
   /// The operation on numbers and pointers, both of them values.
   hir::Expr *arithmetic(BinaryOp Op, hir::Expr *L, hir::Expr *R,
                         BinaryExpr *E);
@@ -145,39 +148,105 @@ private:
     const FunctionDecl *Through = nullptr;
     explicit operator bool() const { return Rank >= 0; }
   };
+  /// "Shape s = circle;" would keep only a part of the circle.
+  bool slices(const Operand &From, QualType To) {
+    return !To->isReference() && S.isSlicing(From.type(), To);
+  }
+  /// Whether a From has a single To in it, if that is a base.
+  bool onlyOneBase(QualType From, QualType To, llvm::SMLoc Loc);
   enum FunctionUse { NoFunctions, ImplicitFunctions, AnyFunctions };
   Conversion convert(const Operand &From, QualType To,
                      FunctionUse Use = ImplicitFunctions);
-  hir::Expr *apply(const Operand &From, const Conversion &C);
+  using ConversionSite = Sema::ConversionSite;
+  /// Null after saying why it cannot be done.
+  hir::Expr *apply(const Operand &From, const Conversion &C,
+                   ConversionSite Site = ConversionSite::Initialization);
   /// Both, for the one thing From is for.
-  hir::Expr *initialize(const Operand &From, QualType To);
+  hir::Expr *
+  initialize(const Operand &From, QualType To,
+             ConversionSite Site = ConversionSite::Initialization);
+  /// The value of E, a T made for Site, if E may be copied or moved.
+  hir::Expr *newValue(hir::Expr *E, const Operand &Of, ConversionSite Site);
   /// The function that makes a To of From; Ambiguous if several do.
   const FunctionDecl *findFunction(const Operand &From, QualType To,
                                    FunctionUse Use, bool &Ambiguous);
   const FunctionDecl *findReferenceFunction(const Operand &From, QualType To);
   hir::Expr *throughFunction(const Operand &From, const FunctionDecl *F,
                              QualType To);
-  hir::Expr *toBool(const Operand &O);
+  hir::Expr *toBool(const Operand &From);
+  /// The operator a class object is a condition through.
+  const FunctionDecl *boolOperator(const Operand &O);
 
   //===--- Calls ----------------------------------------------------------===//
 
+  static bool isMember(const FunctionDecl *F) {
+    return F->isMethod() || F->isStatic();
+  }
   /// What a call chooses among. The object of a member function, if there
   /// is one, is the first argument; that is all the difference there is
   /// between "o.f(a)", "f(a)" and "o + a".
   struct Candidates {
+    /// What is written: "f(a)", "o(a)", "o + a", "T{a}".
+    enum Form : uint8_t { Function, Object, Operator, Constructor };
+    Form As = Function;
+    llvm::StringRef Name;
+    Expr *Site = nullptr;
     llvm::SmallVector<FunctionDecl *, 8> Functions;
     /// Each with whether it is a member of the class of the object.
     llvm::SmallVector<std::pair<const TemplateDecl *, bool>, 2> Templates;
+    /// The templates that make no function for these arguments, and why.
+    llvm::SmallVector<std::pair<const TemplateDecl *, std::string>, 0> Refused;
+    /// One of the name that is not exported.
+    const Decl *Hidden = nullptr;
     llvm::ArrayRef<TypeRepr *> Written;
     bool HasObject = false;
-    /// Named where there is no object: only static ones can be called.
-    bool StaticOnly = false;
+    /// The object is *this, and not written.
+    bool OnThis = false;
+    /// The class of the object as it is written, "o.f()": protected members
+    /// are used through it.
+    const RecordDecl *Naming = nullptr;
+    /// Where members of the name were found: that class or a base of it.
+    const RecordDecl *Scope = nullptr;
+    /// Members of this class, named where there is no object of it: only
+    /// static ones can be called.
+    const RecordDecl *StaticOnly = nullptr;
     /// Parameters that only mark "a++".
     unsigned Markers = 0;
-    Expr *Site = nullptr;
     /// For constructors: copying a T is what its copy constructor is for,
     /// and no constructor template.
     const RecordDecl *Made = nullptr;
+
+    /// The object of a member function is not one of its parameters.
+    size_t objectArgs(const FunctionDecl *F) const {
+      return HasObject && isMember(F);
+    }
+    /// The type of the parameter that takes argument I, if there is one.
+    QualType paramOf(const FunctionDecl *F, size_t I) const {
+      size_t First = objectArgs(F);
+      return I < First || I - First >= F->getParams().size() - Markers
+                 ? QualType()
+                 : F->getParams()[I - First]->getType();
+    }
+  };
+  /// How far a candidate gets: the first thing in its way, in the order
+  /// they are looked at. What a failed call says is about those that got
+  /// furthest.
+  enum class Stage : uint8_t {
+    Broken, // its declaration has an error
+    Constraint,
+    Count, // of the arguments
+    NeedsObject,
+    ConstObject,
+    Qualifier, // "f() &&" on an object in use
+    Literal,   // does not take a number where one is written
+    Arguments,
+    Fits,
+  };
+  struct Candidate {
+    const FunctionDecl *F;
+    Stage Reached;
+    /// For each argument, from Arguments on.
+    llvm::SmallVector<Conversion, 6> Fit;
   };
   struct Choice {
     enum Kind : uint8_t { NoMatch, Ambiguous, Found };
@@ -185,14 +254,20 @@ private:
     const FunctionDecl *F = nullptr;
     /// What is passed to F, converted to its parameters.
     llvm::SmallVector<hir::Expr *, 6> Args;
+    /// All there were, and the furthest one of them got.
+    llvm::SmallVector<Candidate, 4> All;
+    Stage Reached = Stage::Broken;
     explicit operator bool() const { return K == Found; }
   };
+  /// The function a call is to, with its arguments; or none, after saying
+  /// why. In steps: which could be meant, which fits best, and whether that
+  /// one may be used.
   Choice resolve(Candidates &C, Operands &Args);
+  Stage judge(const FunctionDecl *F, const Candidates &C, const Operands &Args);
+  void compare(const Candidates &C, Operands &Args, Choice &Result);
+  bool mayUse(const Candidates &C, const FunctionDecl *F);
   /// Adds the functions the templates make for these arguments.
   bool instantiate(Candidates &C, Operands &Args);
-  static bool isMember(const FunctionDecl *F) {
-    return F->isMethod() || F->isStatic();
-  }
   /// Object is null if there is none; it goes through Naming, "o.B::f()".
   hir::Call *makeCall(const Choice &Chosen, hir::Expr *Object, Expr *E,
                       const RecordDecl *Naming = nullptr);
@@ -219,6 +294,28 @@ private:
   /// "{a, b}" where a T is wanted; Nested, as part of another list.
   hir::Expr *fromList(QualType T, InitListExpr *E, bool Nested);
   hir::Expr *element(Expr *E, QualType T);
+
+  //===--- What is wrong (TypedDiagnostics.cpp) ---------------------------===//
+
+  /// Where the parts of a call are.
+  struct Places {
+    llvm::SMLoc Loc, Name;
+    llvm::SMRange Range, NameRange, Object;
+  };
+  static Places placesOf(const Candidates &C);
+  std::string nameOf(const Candidates &C);
+  struct CallReport;
+  void explain(const Candidates &C, const Choice &Failed, const Operands &Args);
+  void explainList(QualType T, InitListExpr *E,
+                   llvm::ArrayRef<const FunctionDecl *> Closest,
+                   bool Ambiguous);
+  void explainFunctions(const Operand &Names, QualType Want);
+  std::string whyRefused(const FunctionDecl *F);
+  void explain(const Operand &From, const Conversion &C, ConversionSite Site);
+  bool explainReference(const Operand &From, QualType To);
+  std::string adviceFor(const Operand &From, QualType To);
+  bool hasExplicitConstructor(const Operand &From, const RecordDecl *R);
+  bool needsName(const Operand &From, const RecordDecl *R);
 
   //===--- The rest -------------------------------------------------------===//
 

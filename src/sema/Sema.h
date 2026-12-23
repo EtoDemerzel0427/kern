@@ -38,6 +38,11 @@ class DiagnosticEngine;
 bool hasLiteralType(Expr *E);
 /// Whether the type of E can depend on what it is used for.
 bool dependsOnHint(const Expr *E);
+/// Whether E is made of integer literals and nothing else: 1, -1, (1),
+/// 4 * 1024. Such an expression takes its type from context.
+bool isIntegerLiteralForm(Expr *E);
+/// "area(const Rect&)" or "get() const", for listing candidates.
+std::string describeFunction(const FunctionDecl *F);
 /// Whether a cast, "T(x)" or static_cast, turns a From into a To when
 /// nothing does it unasked.
 bool isCastable(QualType From, QualType To);
@@ -651,6 +656,9 @@ private:
   void buildTyped(Expr *E, FullExprUse Use, QualType T = {});
   /// The errors there were before the statement being checked.
   unsigned ErrorsBefore = 0;
+  size_t RecordBefore = 0;
+  void compareErrors(const Expr *E, llvm::ArrayRef<HeldDiag> Said,
+                     bool Accepted, llvm::StringRef Why);
 
   /// True if control can never run off the end of S.
   bool neverFallsThrough(const Stmt *S) const;
@@ -1035,6 +1043,14 @@ private:
   /// that is, that the copy or move constructor it needs exists and is
   /// accessible.
   bool requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site);
+  void reportNotAssignable(const RecordDecl *R, llvm::SMLoc Loc,
+                           llvm::SMRange Range);
+  /// The question alone, whatever the object is initialized from.
+  bool checkCopyOrMove(QualType T, InitSource Source, ConversionSite Site,
+                       llvm::SMLoc Loc, llvm::SMRange Range);
+  /// The one that is chosen; null if there is none or it is deleted.
+  static const FunctionDecl *copyOrMoveConstructor(const RecordDecl *R,
+                                                   InitSource Source);
   QualType checkMove(MoveExpr *E, QualType Hint);
 
   /// Finds the operator function for an operator applied to an object of

@@ -5812,8 +5812,10 @@ void Sema::checkLocalVar(VarDecl *V) {
       return;
     // The types match by construction; this checks that a class object
     // may be copied.
-    if (!convertTo(Args[0], Ty, ConversionSite::Initialization))
+    if (!convertTo(Args[0], Ty, ConversionSite::Initialization)) {
+      buildTyped(Args[0], FullExprUse::Value, Ty);
       return;
+    }
   } else {
     Ty = Declared.withoutConst();
     if (!requireConcrete(Ty, V->getNameLoc()))
@@ -5904,8 +5906,10 @@ void Sema::checkLocalVar(VarDecl *V) {
         // "T x{a, b};" is checked, and later compiled, as "T x = T{a, b};".
         auto *List = Ctx.create<InitListExpr>(nullptr, Args, V->getRange());
         setType(List, Ty);
-        if (!checkInitList(List))
+        if (!checkInitList(List)) {
+          buildTyped(List, FullExprUse::Object, Ty);
           return;
+        }
         Body->var(V).Init = List;
         break;
       }
@@ -5918,10 +5922,11 @@ void Sema::checkLocalVar(VarDecl *V) {
       }
       [[fallthrough]];
     case VarDecl::InitStyle::Copy: {
-      if (!checkExpr(Args[0], Ty))
+      if (!checkExpr(Args[0], Ty) ||
+          !convertTo(Args[0], Ty, ConversionSite::Initialization)) {
+        buildTyped(Args[0], FullExprUse::Value, Ty);
         return;
-      if (!convertTo(Args[0], Ty, ConversionSite::Initialization))
-        return;
+      }
       // "std::initializer_list<int32_t> l = {1, 2};": the elements live as
       // long as l, as in C++.
       if (const ListInit *L = Body->listInitOf(Args[0]); L && !L->Ctor)
@@ -6192,6 +6197,52 @@ void Sema::checkCompound(CompoundStmt *S, bool NewScope) {
     Scopes.pop_back();
 }
 
+/// Whether the new checker says the same of E, which has an error, as the
+/// old one just did.
+void Sema::compareErrors(const Expr *E, llvm::ArrayRef<HeldDiag> Said,
+                         bool Accepted, llvm::StringRef Why) {
+  using Kind = llvm::SourceMgr::DiagKind;
+  hir::PilotStats::WrongCode W{E->getLoc(), "", {}, {}};
+  auto Text = [](Kind K, llvm::StringRef Msg,
+                 llvm::ArrayRef<llvm::SMRange> Ranges) {
+    std::string S = (K == Kind::DK_Error ? "error: " : "note: ") + Msg.str();
+    for (llvm::SMRange R : Ranges)
+      if (R.isValid())
+        S += " [" +
+             llvm::StringRef(R.Start.getPointer(),
+                             R.End.getPointer() - R.Start.getPointer())
+                 .take_until([](char C) { return C == '\n'; })
+                 .str() +
+             "]";
+    return S;
+  };
+  for (const auto &D : llvm::ArrayRef(Diags.Record).drop_front(RecordBefore))
+    if (D.Kind != Kind::DK_Warning)
+      W.Old.push_back({D.Loc, Text(D.Kind, D.Msg, D.Ranges)});
+  bool Errors = false;
+  for (const HeldDiag &D : Said)
+    if (D.TheKind != HeldDiag::Warning) {
+      Errors |= D.TheKind == HeldDiag::Error;
+      W.New.push_back({D.Loc, Text(D.TheKind == HeldDiag::Error
+                                       ? Kind::DK_Error
+                                       : Kind::DK_Note,
+                                   D.Msg, D.Ranges)});
+    }
+  if (Errors) {
+    auto Less = [](const auto &A, const auto &B) {
+      return std::make_pair(A.first.getPointer(), llvm::StringRef(A.second)) <
+             std::make_pair(B.first.getPointer(), llvm::StringRef(B.second));
+    };
+    auto Old = W.Old, New = W.New;
+    llvm::sort(Old, Less);
+    llvm::sort(New, Less);
+    W.What = W.Old == W.New ? "SAME" : Old == New ? "REORDERED" : "DIFFERENT";
+  } else {
+    W.What = Accepted ? "ACCEPTED" : ("SILENT " + Why).str();
+  }
+  hir::Stats.Wrong.push_back(std::move(W));
+}
+
 void Sema::buildTyped(Expr *E, FullExprUse Use, QualType T) {
   // An expression with an error: is there one for the new checker too?
   bool Wrong = Diags.getNumErrors() > ErrorsBefore;
@@ -6202,8 +6253,13 @@ void Sema::buildTyped(Expr *E, FullExprUse Use, QualType T) {
   TypedChecker C(*this, *Body->Typed);
   hir::Expr *H = nullptr;
   DiagTrap Quiet;
+  std::vector<HeldDiag> Said;
   {
-    llvm::SaveAndRestore<DiagTrap *> In(Trap, &Quiet);
+    // Where the old checker found an error, what the new one says is kept
+    // to compare; elsewhere it should have nothing to say.
+    llvm::SaveAndRestore<DiagTrap *> In(Trap, Wrong ? nullptr : &Quiet);
+    llvm::SaveAndRestore<std::vector<HeldDiag> *> Kept(Held,
+                                                       Wrong ? &Said : nullptr);
     switch (Use) {
     case FullExprUse::Discarded: H = C.discarded(E); break;
     case FullExprUse::Condition: H = C.condition(E); break;
@@ -6213,9 +6269,7 @@ void Sema::buildTyped(Expr *E, FullExprUse Use, QualType T) {
     }
   }
   if (Wrong) {
-    hir::Stats.Wrong.push_back({E->getLoc(), H && !Quiet.Errors
-                                                 ? "ACCEPTED"
-                                                 : "rejected: " + C.Why});
+    compareErrors(E, Said, H != nullptr, C.Why);
     return;
   }
   ++hir::Stats.Roots;
@@ -6247,6 +6301,7 @@ Expr *Sema::checkCondition(Expr *Cond) {
 
 void Sema::checkStmt(Stmt *S) {
   ErrorsBefore = Diags.getNumErrors();
+  RecordBefore = Diags.Record.size();
   switch (S->getKind()) {
   case Stmt::K_Compound:
     checkCompound(cast<CompoundStmt>(S), /*NewScope=*/true);
