@@ -44,10 +44,10 @@ public:
     S.CurModule = const_cast<ModuleDecl *>(T->getModule());
     S.CurFile = T->getFile();
 
-    // Scope 0 is namespace scope, which lives in the module. Scope 1 holds
-    // what the template parameters stand for. Local scopes come on top.
-    S.Scopes.resize(2);
-    S.FunctionScopeBase = 2;
+    // The outermost scope holds what the template parameters stand for.
+    // Local scopes come inside it.
+    Params.emplace(S.CurScope);
+    S.AroundPiece = S.CurScope;
     // A member template of a class made from a template sees the
     // arguments of its class as well.
     S.bindOuterClass(T->getOuterClass());
@@ -57,12 +57,13 @@ public:
     // "fact<N - 1>" is the template, and "fact" the variable.
     if (const auto *R = dyn_cast<RecordDecl>(Instance);
         R && !R->isVariableTemplate())
-      S.Scopes[1][T->getName()] = S.Ctx.create<TypeAliasDecl>(
+      Params->Names[T->getName()] = S.Ctx.create<TypeAliasDecl>(
           T->getName(), T->getNameLoc(), R->getType());
   }
 
 private:
   ContextSwitch Switch;
+  std::optional<Scope> Params;
 };
 
 void Sema::bindTemplateParams(llvm::ArrayRef<TemplateParam> Params,
@@ -79,13 +80,13 @@ void Sema::bindTemplateParams(llvm::ArrayRef<TemplateParam> Params,
     if (!Params[I].IsPack) {
       // Fewer arguments: a default being worked out names the ones before.
       if (!ByParam[I].empty())
-        Scopes.back()[Name] = Make(Name, ByParam[I][0]);
+        CurScope->Names[Name] = Make(Name, ByParam[I][0]);
       continue;
     }
     llvm::SmallVector<Decl *, 4> Elements;
     for (const TemplateArg &Arg : ByParam[I])
       Elements.push_back(Make(Name, Arg));
-    Scopes.back()[Name] =
+    CurScope->Names[Name] =
         Ctx.create<PackDecl>(Name, Loc, Ctx.copyArray<Decl *>(Elements));
   }
 }
@@ -95,7 +96,7 @@ void Sema::bindOuterClass(const RecordDecl *R) {
   // the code the lambda is written in.
   if (const ClosureInfo *C = R ? R->getClosure() : nullptr) {
     for (Decl *D : C->Outer)
-      Scopes.back()[D->getName()] = D;
+      CurScope->Names[D->getName()] = D;
     CurRecord = C->Owner;
     return;
   }
@@ -107,7 +108,7 @@ void Sema::bindOuterClass(const RecordDecl *R) {
     return;
   const TemplateDecl *T = R->getPatternTemplate();
   bindTemplateParams(T->getParams(), R->getPatternArgs(), T->getNameLoc());
-  Scopes.back()[T->getName()] =
+  CurScope->Names[T->getName()] =
       Ctx.create<TypeAliasDecl>(T->getName(), T->getNameLoc(), R->getType());
 }
 
@@ -134,7 +135,7 @@ QualType Sema::resolveFunctionType(const FunctionTypeRepr *T) {
   llvm::SmallVector<QualType, 4> Params;
   // "void(int32_t p, decltype(p)*)": a name says something only to the
   // types of the parameters after it.
-  ScopeRAII Names(*this);
+  Scope Names(CurScope);
   auto Add = [&](const TypeRepr *Repr) {
     QualType P = resolveType(Repr);
     if (P && P->isVoid()) {
@@ -158,7 +159,7 @@ QualType Sema::resolveFunctionType(const FunctionTypeRepr *T) {
                                         Param->getRange().Start,
                                         Param->getRange());
         P->setType(Params.back());
-        Scopes.back()[Name] = P;
+        CurScope->Names[Name] = P;
       }
       continue;
     }
@@ -177,9 +178,9 @@ QualType Sema::resolveFunctionType(const FunctionTypeRepr *T) {
 }
 
 const PackDecl *Sema::findPack(llvm::StringRef Name) const {
-  for (size_t I = Scopes.size(); I-- > 1;)
-    if (auto It = Scopes[I].find(Name); It != Scopes[I].end())
-      return dyn_cast<PackDecl>(It->second);
+  for (const Scope &S : scopesWithin(CurScope))
+    if (const Decl *D = S.Names.lookup(Name))
+      return dyn_cast<PackDecl>(D);
   // "Ts... elems;" of the class this code is in, or in a lambda, of the
   // class whose member function it is written in.
   const RecordDecl *Class = currentClass();
@@ -540,14 +541,13 @@ public:
   ConstraintScope(Sema &S, const ModuleDecl *Module, TranslationUnit *File,
                   llvm::ArrayRef<TemplateParam> Params,
                   llvm::ArrayRef<TemplateArg> Args, llvm::SMLoc Loc)
-      : S(S), Switch(S) {
+      : S(S), Switch(S), Names(S.CurScope) {
     Switch.keepQuestion();
     S.CurModule = const_cast<ModuleDecl *>(Module);
     S.CurFile = File;
     S.Body = &Own;
     S.InInstantiation = true;
-    S.Scopes.resize(2);
-    S.FunctionScopeBase = 2;
+    S.AroundPiece = &Names;
     S.bindTemplateParams(Params, Args, Loc);
     ++S.ConstraintDepth;
   }
@@ -556,6 +556,7 @@ public:
 private:
   Sema &S;
   ContextSwitch Switch;
+  Scope Names;
   BodyInfo Own;
 };
 
@@ -610,9 +611,9 @@ QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner,
       Named.push_back(Params[J]);
       Values.push_back(Earlier[J]);
     }
-    ConstraintScope Scope(*this, Owner->getModule(),
-                          T ? T->getFile() : cast<ConceptDecl>(Owner)->getFile(),
-                          Named, Values, Owner->getNameLoc());
+    ConstraintScope In(*this, Owner->getModule(),
+                       T ? T->getFile() : cast<ConceptDecl>(Owner)->getFile(),
+                       Named, Values, Owner->getNameLoc());
     if (T)
       bindOuterClass(T->getOuterClass());
     Trap = nullptr;
@@ -627,9 +628,9 @@ QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner,
   {
     // In the module, the file and the class the template is written in,
     // whoever asks.
-    ConstraintScope Scope(*this, Owner->getModule(),
-                          T ? T->getFile() : cast<ConceptDecl>(Owner)->getFile(),
-                          {}, {}, Owner->getNameLoc());
+    ConstraintScope In(*this, Owner->getModule(),
+                       T ? T->getFile() : cast<ConceptDecl>(Owner)->getFile(),
+                       {}, {}, Owner->getNameLoc());
     CurRecord = Outer;
     Trap = nullptr;
     InInstantiation = false;
@@ -785,10 +786,10 @@ bool Sema::appendDefaultArg(const TemplateHead &Head,
   size_t I = Index.value_or(Args.size());
   size_t Before = Args.size();
   const auto *T = dyn_cast<TemplateDecl>(Head.Owner);
-  ConstraintScope Scope(*this, Head.Owner->getModule(),
-                        T ? T->getFile()
-                          : cast<ConceptDecl>(Head.Owner)->getFile(),
-                        Head.Params.take_front(I), Args, Range.Start);
+  ConstraintScope In(*this, Head.Owner->getModule(),
+                     T ? T->getFile()
+                       : cast<ConceptDecl>(Head.Owner)->getFile(),
+                     Head.Params.take_front(I), Args, Range.Start);
   if (T)
     bindOuterClass(T->getOuterClass());
   TemplateHead One = Head;
@@ -1013,8 +1014,8 @@ bool Sema::matchPartialSpecialization(const TemplateDecl *PS,
   llvm::SmallVector<TemplateArg, 4> Substituted;
   DiagTrap Quiet;
   {
-    ConstraintScope Scope(*this, PS->getModule(), PS->getFile(),
-                          PS->getParams(), Own, PS->getNameLoc());
+    ConstraintScope In(*this, PS->getModule(), PS->getFile(),
+                       PS->getParams(), Own, PS->getNameLoc());
     llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
     llvm::SMRange Range(PS->getNameLoc(), PS->getNameLoc());
     if (!resolveTemplateArgs(PS->getPrimary(), Written, Range, Substituted))
@@ -1711,7 +1712,7 @@ void Sema::inDefaultArgScope(const FunctionDecl *F,
   // variables, no 'this' (C++ allows neither), its own record. It runs in
   // the program, whatever asked for it.
   auto InOwnScope = [&] {
-    FunctionScopeBase = Scopes.size();
+    AroundPiece = CurScope;
     CurRecord = R;
     Check();
   };
@@ -1735,7 +1736,6 @@ void Sema::inDefaultArgScope(const FunctionDecl *F,
     CurFile = F->getBodyFile() ? F->getBodyFile() : Switch.outer().CurFile;
     CurUses = Deps ? &Deps->of(R ? static_cast<const Decl *>(R) : F) : nullptr;
     InstantiationDepth = Switch.outer().InstantiationDepth;
-    Scopes.resize(1);
     InOwnScope();
   }
 }
@@ -1791,12 +1791,12 @@ void Sema::workOutDefaultArg(const FunctionDecl *F, ParamDecl *P) {
     DeferScope Defer(*this, P);
     unsigned Before = Diags.getNumErrors();
     llvm::SaveAndRestore<const FunctionDecl *> Of(DefaultArgOf, F);
-    ScopeRAII Params(*this);
+    Scope Params(CurScope);
     for (ParamDecl *Earlier : F->getParams()) {
       if (Earlier == P)
         break;
       if (!Earlier->getName().empty() && Earlier->getPackIndex() < 0)
-        Scopes.back()[Earlier->getName()] = Earlier;
+        CurScope->Names[Earlier->getName()] = Earlier;
     }
     Expr *E = P->getDefaultArg();
     QualType T = P->getType();
@@ -4222,18 +4222,18 @@ bool Sema::isMemberConstraintSatisfied(const FunctionDecl *F,
                                        std::string *Why) {
   const RecordDecl *R = F->getParent();
   const TemplateDecl *T = R->getPatternTemplate();
-  ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
-                        R->getPatternArgs(), F->getNameLoc());
+  ConstraintScope In(*this, T->getModule(), T->getFile(), T->getParams(),
+                     R->getPatternArgs(), F->getNameLoc());
   CurRecord = R;
   UnevaluatedClass = R;
   // As in the class: its name alone is the class made from the template.
-  Scopes.back()[T->getName()] =
+  CurScope->Names[T->getName()] =
       Ctx.create<TypeAliasDecl>(T->getName(), T->getNameLoc(), R->getType());
   // The clause can name the parameters of the function.
-  Scopes.emplace_back();
+  Scope Params(CurScope);
   for (ParamDecl *P : F->getParams())
     if (!P->getName().empty() && P->getType())
-      Scopes.back()[P->getName()] = P;
+      CurScope->Names[P->getName()] = P;
   return isSatisfied(F->getRequiresClause(), Why);
 }
 
@@ -4250,8 +4250,8 @@ bool Sema::checkTemplateConstraint(const TemplateDecl *T,
 bool Sema::isTemplateConstraintSatisfied(const TemplateDecl *T,
                                          llvm::ArrayRef<TemplateArg> Args,
                                          std::string *Why) {
-  ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
-                        Args, T->getNameLoc());
+  ConstraintScope In(*this, T->getModule(), T->getFile(), T->getParams(),
+                     Args, T->getNameLoc());
   bindOuterClass(T->getOuterClass());
   // Its expressions are not evaluated, so they can name the data members
   // of the class without an object, as in C++.
@@ -4260,8 +4260,8 @@ bool Sema::isTemplateConstraintSatisfied(const TemplateDecl *T,
   // What is written after the parameters of a function can name them.
   // One whose type does not exist for these arguments has no name here;
   // the type is reported when the function is made.
+  Scope Params(CurScope);
   if (T->clauseNamesParams()) {
-    Scopes.emplace_back();
     for (const ParamDecl *Written :
          cast<FunctionDecl>(T->getPattern())->getParams()) {
       DiagTrap Quiet;
@@ -4273,7 +4273,7 @@ bool Sema::isTemplateConstraintSatisfied(const TemplateDecl *T,
                                       Written->getName(), Written->getNameLoc(),
                                       Written->getRange());
       P->setType(Ty);
-      Scopes.back()[P->getName()] = P;
+      CurScope->Names[P->getName()] = P;
     }
   }
   return isSatisfied(T->getRequiresClause(), Why);
@@ -4293,8 +4293,8 @@ bool Sema::isConceptSatisfied(const ConceptDecl *C,
   std::string Inner;
   bool Satisfied;
   {
-    ConstraintScope Scope(*this, C->getModule(), C->getFile(), C->getParams(),
-                          Args, C->getNameLoc());
+    ConstraintScope In(*this, C->getModule(), C->getFile(), C->getParams(),
+                       Args, C->getNameLoc());
     Satisfied = isSatisfied(C->getConstraint(), Why ? &Inner : nullptr);
   }
   if (!Satisfied && Why) {
@@ -4452,11 +4452,7 @@ bool Sema::isSatisfied(Expr *E, std::string *Why) {
 
 bool Sema::checkRequirements(RequiresExpr *E, std::string *Why) {
   llvm::SaveAndRestore InUnevaluated(Unevaluated, true);
-  Scopes.emplace_back();
-  struct Pop {
-    Sema &S;
-    ~Pop() { S.Scopes.pop_back(); }
-  } PopScope{*this};
+  Scope Params(CurScope);
 
   auto Fail = [&](llvm::SMRange Range, const llvm::Twine &Reason) {
     if (Why)
@@ -4504,7 +4500,7 @@ bool Sema::checkRequirements(RequiresExpr *E, std::string *Why) {
     }
     if (Written->getName().empty())
       continue;
-    Scopes.back()[Written->getName()] =
+    CurScope->Names[Written->getName()] =
         Written->isPack()
             ? Ctx.create<PackDecl>(Written->getName(), Written->getNameLoc(),
                                    Ctx.copyArray<Decl *>(Elements))
@@ -4814,8 +4810,8 @@ void Sema::workOutAlias(AliasDecl *A) {
     // for a member, inside its class.
     // What naming the type looks up belongs to the alias: every module
     // that uses the name depends on it.
-    ConstraintScope Scope(*this, A->getModule(), A->getFile(), {}, {},
-                          A->getNameLoc());
+    ConstraintScope In(*this, A->getModule(), A->getFile(), {}, {},
+                       A->getNameLoc());
     CurUses = Deps ? &Deps->of(A) : nullptr;
     // A mistake in it is a mistake, also when the first to ask is a
     // requires-expression.
@@ -4872,8 +4868,8 @@ QualType Sema::resolveAliasTemplate(const TemplateDecl *T,
   unsigned Before = Diags.getNumErrors();
   QualType Ty;
   {
-    ConstraintScope Scope(*this, T->getModule(), T->getFile(), T->getParams(),
-                          Args, T->getNameLoc());
+    ConstraintScope In(*this, T->getModule(), T->getFile(), T->getParams(),
+                       Args, T->getNameLoc());
     llvm::SaveAndRestore Deeper(AliasDepth, AliasDepth + 1);
     Ty = resolveType(cast<AliasDecl>(T->getPattern())->getTarget(),
                      /*AllowAuto=*/false, /*AllowFunction=*/true);
@@ -5155,8 +5151,8 @@ void Sema::workOutEnumValues(EnumDecl *E) {
   {
     // In the module and the file the enum is written in, whoever asks.
     // What the values look up belongs to the enum.
-    ConstraintScope Scope(*this, E->getModule(), E->getFile(), {}, {},
-                          E->getNameLoc());
+    ConstraintScope In(*this, E->getModule(), E->getFile(), {}, {},
+                       E->getNameLoc());
     CurUses = Deps ? &Deps->of(Owner) : nullptr;
     Trap = nullptr;
     Unevaluated = false;
@@ -5191,8 +5187,8 @@ void Sema::computeEnumValues(EnumDecl *E) {
   // Between the braces the names before the one being given a value can
   // be written on their own, and are integers there, as in C++:
   // "All = Read | Write". A lambda in a value sees them as well.
-  ScopeRAII Names(*this);
-  llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase, Scopes.size());
+  Scope Names(CurScope);
+  llvm::SaveAndRestore<Scope *> Around(AroundPiece, CurScope);
 
   llvm::StringMap<const EnumeratorDecl *> Seen;
   // The value the next name gets if none is written; empty after the
@@ -5270,7 +5266,7 @@ void Sema::computeEnumValues(EnumDecl *E) {
     Name->setValue(V->getZExtValue());
     Name->setValued();
     if (New)
-      Scopes.back()[Name->getName()] = Ctx.create<ConstantDecl>(
+      CurScope->Names[Name->getName()] = Ctx.create<ConstantDecl>(
           Name->getName(), Name->getNameLoc(), U, Name->getValue());
     if (*V == llvm::APSInt::getMaxValue(Width, !Signed))
       Next.reset();

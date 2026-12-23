@@ -1,0 +1,15 @@
+// The scopes of a lambda's body are its own: that they are as deep as those
+// of the loop around it says nothing about which names it may declare.
+// RUN: %kernc %s -o %t && %t
+int32_t main() {
+    int32_t sum = 0;
+    // The scopes of the lambda's body are as deep as the loop's.
+    for (int32_t i = 0; i != 2; ++i) {
+        auto l = [](int32_t a) { { int32_t a = 5; { int32_t a = 6; { int32_t a = 7; { int32_t a = 8; return a; } } } } };
+        sum += l(3);
+    }
+    // A function whose return type is worked out in the middle of a loop.
+    for (int32_t i = 0; i != 2; ++i)
+        sum += [i] { { int32_t i = 1; { int32_t i = 2; { int32_t i = 3; return i; } } } }();
+    return sum - 22;
+}

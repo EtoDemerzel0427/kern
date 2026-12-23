@@ -7,6 +7,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/iterator_range.h"
 #include "llvm/Support/SMLoc.h"
 #include <string>
 #include <utility>
@@ -84,12 +85,49 @@ struct QuestionContext {
   UseSet *CurUses = nullptr;
 };
 
+/// The names one block declares, and the scope around it. A lookup walks
+/// outwards, which is all C++ shadowing needs. Namespace scope is no
+/// Scope: its names live in the module, and the outermost one has nothing
+/// around it.
+///
+/// A scope is entered where the object is made and left where it ends, so
+/// the chain is always that of the C++ calls that check the code. Whoever
+/// has to remember a place in it keeps a pointer to the scope.
+class Scope {
+public:
+  explicit Scope(Scope *&Current) : Outer(Current), Current(Current) {
+    Current = this;
+  }
+  ~Scope() { Current = Outer; }
+  Scope(const Scope &) = delete;
+  Scope &operator=(const Scope &) = delete;
+
+  Scope *const Outer;
+  llvm::StringMap<Decl *> Names;
+  /// In the body of a statement that declares variables of its own: the
+  /// outermost scope of those. The body cannot declare their names again,
+  /// though it is a scope inside theirs ([basic.scope.block]/2).
+  const Scope *Statement = nullptr;
+
+private:
+  Scope *&Current;
+};
+
+/// The scopes from Inner outwards, up to Around, which is not one of them.
+inline auto scopesWithin(const Scope *Inner, const Scope *Around = nullptr) {
+  struct Iterator {
+    const Scope *At;
+    const Scope &operator*() const { return *At; }
+    void operator++() { At = At->Outer; }
+    bool operator!=(const Iterator &Other) const { return At != Other.At; }
+  };
+  return llvm::make_range(Iterator{Inner}, Iterator{Around});
+}
+
 /// Where the code being checked is written: what its names mean.
 struct PlaceContext {
-  /// One map per nested block; Scopes[0] is namespace scope, which lives
-  /// in the module. A lookup walks from the innermost scope outwards,
-  /// which is all C++ shadowing needs.
-  std::vector<llvm::StringMap<Decl *>> Scopes;
+  /// The innermost scope; null at namespace scope.
+  Scope *CurScope = nullptr;
   ModuleDecl *CurModule = nullptr;
   /// The file the declaration being checked is in.
   TranslationUnit *CurFile = nullptr;
@@ -120,9 +158,9 @@ struct PieceContext {
   /// parameters in front of that one are in scope there, but have no value
   /// yet ([dcl.fct.default]/9).
   const FunctionDecl *DefaultArgOf = nullptr;
-  /// Where the scopes of the function being checked start in Scopes; the
-  /// ones in front belong to the namespace and the template parameters.
-  size_t FunctionScopeBase = 1;
+  /// The scope the piece is written in, usually that of the template
+  /// parameters: those inside it are its own.
+  Scope *AroundPiece = nullptr;
   /// How many loops enclose the current statement.
   unsigned LoopDepth = 0;
   /// How many switch statements the statement being checked is inside of.

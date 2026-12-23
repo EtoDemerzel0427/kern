@@ -261,36 +261,18 @@ private:
 
   //===--- Scopes ---------------------------------------------------------===//
 
-  struct ScopeRAII {
-    explicit ScopeRAII(Sema &S) : S(S) { S.Scopes.emplace_back(); }
-    ~ScopeRAII() { S.Scopes.pop_back(); }
-    Sema &S;
-  };
-
   /// Adds D to the innermost scope, or reports a redefinition.
   void declare(Decl *D);
   /// Checks the body of a loop or a branch of an if. A name declared
   /// there, or in the block that is the body, cannot be one of the
   /// statement's own variables, as in C++ ([basic.scope.block]/2):
   /// "for (int32_t i = 0; ...) { int32_t i = 5; }" is an error. Without
-  /// OwnScope the statement has no variables of its own (while, do), and
-  /// the body hides names like any block.
-  /// The statement's variables are those of the scope around the body, or
-  /// of all scopes from Scopes[Outer] on.
-  void checkSubstatement(Stmt *S, bool OwnScope = true, size_t Outer = 0);
-  /// The scopes of such bodies: the names declared in Scopes[Inner]
-  /// conflict with those of Scopes[Outer] and up to it, which are the
-  /// statement's own. More than one level lies between them only in "for
-  /// (init; T x : range)", which is several statements in one.
-  struct SubstatementScope {
-    size_t Inner, Outer;
-  };
-  llvm::SmallVector<SubstatementScope, 4> SubstatementScopes;
-  /// The loop a range-based for is checked as: its body starts with the
-  /// loop variable, then the body that was written.
-  const Stmt *RangeForLoop = nullptr;
-  /// The scope in Scopes of that loop's init-statement and range.
-  size_t RangeForScope = 0;
+  /// a Statement, the outermost scope of its variables (Scope::Statement),
+  /// the body hides names like any block (while, do).
+  void checkSubstatement(Stmt *S, const Scope *Statement);
+  /// A range-based for is checked as a "for" in the scope of its hidden
+  /// variables, Range. The body then starts with the loop variable.
+  void checkFor(ForStmt *F, const Scope *Range = nullptr);
   /// While the hidden variable of "for (T x : {a, b})" is checked: the
   /// std::initializer_list it refers to.
   QualType RangeListTy;
@@ -646,7 +628,6 @@ private:
   bool isInFrame(const Decl *D) const;
 
   void checkStmt(Stmt *S);
-  void checkCompound(CompoundStmt *S, bool NewScope);
   /// Checks a condition and returns the expression to store back.
   Expr *checkCondition(Expr *Cond);
   /// The pilot of the typed tree: what the full expression E, which was

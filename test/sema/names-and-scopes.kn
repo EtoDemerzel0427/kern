@@ -126,4 +126,28 @@ int32_t forms() {
     return Counter::count + first + second + made().get();
 }
 
+// The body of a statement cannot declare the statement's own variables
+// again, and a lambda in the body is a function with statements of its own.
+int32_t substatements() {
+    for (int32_t i = 0; i != 2; ++i) {
+        auto l = [] {
+            for (int32_t k = 0; k != 2; ++k) {
+                int32_t k = 5;
+// CHECK-DAG: :[[@LINE-1]]:25: error: redefinition of 'k'
+            }
+            if (int32_t n = 1; n == 1) {
+                { int32_t n = 2; }
+                int32_t n = 3;
+// CHECK-DAG: :[[@LINE-1]]:25: error: redefinition of 'n'
+            }
+            for (int32_t y = 0; int32_t z : {1, 2}) { int32_t y = z; }
+// CHECK-DAG: :[[@LINE-1]]:63: error: redefinition of 'y'
+            int32_t i = 4;
+        };
+        int32_t i = 3;
+// CHECK-DAG: :[[@LINE-1]]:17: error: redefinition of 'i'
+    }
+    return 0;
+}
+
 int32_t main() { return 0; }

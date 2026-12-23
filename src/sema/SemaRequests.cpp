@@ -87,7 +87,6 @@ void Sema::whereWritten(const Decl *D, llvm::function_ref<void()> WorkOut) {
       if (C->isSpecialization())
         askSpecialization(const_cast<RecordDecl *>(C));
   ContextSwitch Switch(*this);
-  Scopes.resize(1);
   CurModule = const_cast<ModuleDecl *>(CheckedModule);
   CurFile = WrittenIn.lookup(D);
   CurUses = Deps ? &Deps->of(CheckedModule) : nullptr;

@@ -129,27 +129,26 @@ void Sema::declare(Decl *D) {
     return; // an unnamed parameter
   // Namespace scope belongs to the module: it outlives this object, for
   // the modules that import this one.
-  auto &Scope = Scopes.size() == 1 ? CurModule->Names : Scopes.back();
+  auto &Names = CurScope ? CurScope->Names : CurModule->Names;
   // The body of a loop or a branch cannot redeclare the statement's own
   // variables (checkSubstatement).
-  if (!SubstatementScopes.empty() &&
-      SubstatementScopes.back().Inner == Scopes.size() - 1)
-    for (size_t I = SubstatementScopes.back().Outer; I != Scopes.size() - 1;
-         ++I)
-      if (auto Outer = Scopes[I].find(D->getName()); Outer != Scopes[I].end()) {
+  if (CurScope && CurScope->Statement)
+    for (const Scope &Own :
+         scopesWithin(CurScope->Outer, CurScope->Statement->Outer))
+      if (const Decl *Outer = Own.Names.lookup(D->getName())) {
         error(D->getNameLoc(), "redefinition of '" + D->getName() + "'");
-        note(Outer->second->getNameLoc(),
+        note(Outer->getNameLoc(),
              "previous definition is here, in the statement this body "
              "belongs to");
         return;
       }
-  auto [It, Inserted] = Scope.try_emplace(D->getName(), D);
+  auto [It, Inserted] = Names.try_emplace(D->getName(), D);
   if (Inserted)
     return;
   // At namespace scope the names are declared kind by kind, not in the
   // order they are written: the error goes on the one written later.
   llvm::SMLoc Later = D->getNameLoc(), Earlier = It->second->getNameLoc();
-  if (Scopes.size() == 1 && Later.getPointer() < Earlier.getPointer() &&
+  if (!CurScope && Later.getPointer() < Earlier.getPointer() &&
       Diags.getSourceMgr().FindBufferContainingLoc(Later) ==
           Diags.getSourceMgr().FindBufferContainingLoc(Earlier))
     std::swap(Later, Earlier);
@@ -464,9 +463,9 @@ void Sema::noteHiddenFriend(llvm::StringRef Name) {
 
 Decl *Sema::lookup(llvm::StringRef Name, bool TypesOnly) const {
   // Local scopes, innermost first.
-  for (size_t I = Scopes.size(); I-- > 1;) {
-    auto Found = Scopes[I].find(Name);
-    if (Found == Scopes[I].end() ||
+  for (const Scope &S : scopesWithin(CurScope)) {
+    auto Found = S.Names.find(Name);
+    if (Found == S.Names.end() ||
         (TypesOnly && isa<VarDecl, ParamDecl, FieldDecl, FunctionDecl>(
                           Found->second)))
       continue;
@@ -1021,7 +1020,6 @@ void Sema::declareNames(ModuleDecl &M) {
 }
 
 void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
-  ScopeRAII NamespaceScope(*this);
   CurModule = &M;
   CheckedModule = &M;
   this->InterfaceOnly = InterfaceOnly;
@@ -1142,7 +1140,7 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
         PieceSwitch Own(*this);
         Body = Ctx.createBodyInfo(A->getFirstExpr(), A->getNumExprs());
         CompileTimeBody = Body;
-        FunctionScopeBase = Scopes.size();
+        AroundPiece = CurScope;
         checkStaticAssert(A->getAssert());
       }
     });
@@ -1646,7 +1644,7 @@ void Sema::checkDefaultMemberInits(RecordDecl *R) {
   llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
   DefaultInitClass = R;
   Body = Ctx.createBodyInfo(R->getFirstExpr(), R->getNumExprs());
-  FunctionScopeBase = Scopes.size();
+  AroundPiece = CurScope;
   R->setBodyInfo(Body);
   checkDefaultMemberInitsImpl(R);
 }
@@ -2862,7 +2860,7 @@ bool Sema::resolveSignature(FunctionDecl *F) {
   auto ResolveParams = [&] {
     bool Valid = true;
     // "f(int32_t a, decltype(a) b)": the ones in front are in scope.
-    ScopeRAII Earlier(*this);
+    Scope Earlier(CurScope);
     for (ParamDecl *P : F->getParams()) {
       // One of the parameters "Ts... args" stands for: the packs in its
       // type mean their element of that number.
@@ -2887,7 +2885,7 @@ bool Sema::resolveSignature(FunctionDecl *F) {
       }
       P->setType(PT);
       if (!P->getName().empty() && P->getPackIndex() < 0)
-        Scopes.back()[P->getName()] = P;
+        CurScope->Names[P->getName()] = P;
       Valid &= !PT.isNull();
     }
     return Valid;
@@ -2903,13 +2901,13 @@ bool Sema::resolveSignature(FunctionDecl *F) {
   if (Deduced) {
     Ret = resolveType(RetRepr, /*AllowAuto=*/true);
   } else if (Trailing) {
-    ScopeRAII Params(*this);
+    Scope Params(CurScope);
     for (ParamDecl *P : F->getParams())
       if (!P->getName().empty() && P->getPackIndex() < 0)
-        Scopes.back()[P->getName()] = P;
+        CurScope->Names[P->getName()] = P;
     for (const ParamDecl *Pack : F->getPackPatterns())
       if (!Pack->getName().empty())
-        Scopes.back()[Pack->getName()] = packOfParams(F, Pack);
+        CurScope->Names[Pack->getName()] = packOfParams(F, Pack);
     llvm::SaveAndRestore<FunctionDecl *> In(CurFunction, F);
     llvm::SaveAndRestore<BodyInfo *> NoBody(Body, nullptr);
     llvm::SaveAndRestore<const FunctionDecl *> Sig(SignatureOf, F);
@@ -4176,9 +4174,8 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
 
   // Parameters live in the same scope as the outermost block of the body,
   // so a local variable cannot reuse a parameter's name, as in C++.
-  FunctionScopeBase = Scopes.size();
-  Scopes.emplace_back();
-  llvm::scope_exit PopScope([&] { Scopes.pop_back(); });
+  AroundPiece = CurScope;
+  Scope Outermost(CurScope);
   for (ParamDecl *P : F->getParams()) {
     if (P->getPackIndex() < 0)
       declare(P);
@@ -4204,7 +4201,8 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   checkMembersDestroy(F);
   if (F->isConstructor())
     checkMemberInits(F); // they can use the parameters
-  checkCompound(F->getBody(), /*NewScope=*/false);
+  for (Stmt *S : F->getBody()->getBody())
+    checkStmt(S);
   finishImmediates(F);
   // No "return value;": "auto" is void. "auto&" has nothing to refer to.
   if (F->hasPendingReturnType()) {
@@ -4413,7 +4411,6 @@ void Sema::checkBodyElsewhere(FunctionDecl *F, ModuleDecl *Home,
   // F's errors are errors, also when the call that asked was only a
   // question of whether some code is valid.
   ContextSwitch Switch(*this);
-  Scopes.resize(1);
   CurModule = Home;
   CurFile = File;
   CurUses = Switch.outer().CurUses;
@@ -4554,9 +4551,8 @@ bool Sema::checkPlaceholder(const TypeRepr *Written, QualType Auto,
   bool Holds;
   {
     // In the constraint the name "auto" is the type found.
-    Scopes.emplace_back();
-    llvm::scope_exit Leave([&] { Scopes.pop_back(); });
-    Scopes.back()["auto"] = Ctx.create<TypeAliasDecl>(
+    Scope Names(CurScope);
+    CurScope->Names["auto"] = Ctx.create<TypeAliasDecl>(
         "auto", Placeholder->getRange().Start, Auto);
     // The constraint of a template is checked again for other arguments.
     llvm::SaveAndRestore<BodyInfo *> In(Body, Ctx.createBodyInfo());
@@ -4795,7 +4791,7 @@ bool Sema::leavesCase(const Stmt *S) const {
 void Sema::checkSwitch(SwitchStmt *S) {
   // The variable of "switch (init; value)" is visible in every case, and
   // none of them can redeclare it.
-  ScopeRAII SwitchScope(*this);
+  Scope SwitchScope(CurScope);
   if (S->getInit())
     checkStmt(S->getInit());
   QualType Ty = checkExpr(S->getCond()).withoutConst();
@@ -4896,7 +4892,7 @@ void Sema::checkSwitch(SwitchStmt *S) {
       // The statements of a case are a scope: a variable declared in one
       // case does not exist in the next, so no case starts in the middle
       // of the life of an object.
-      checkSubstatement(Section.Body);
+      checkSubstatement(Section.Body, CurScope);
     }
     if (Final && isa<FallthroughStmt>(Final))
       continue; // allowed, or reported where it is
@@ -5053,7 +5049,7 @@ void Sema::checkUsingEnum(UsingEnumStmt *S) {
   auto *E = const_cast<EnumDecl *>(T->getEnumDecl());
   completeEnum(E);
   for (EnumeratorDecl *Name : E->getEnumerators()) {
-    auto [It, New] = Scopes.back().try_emplace(Name->getName(), Name);
+    auto [It, New] = CurScope->Names.try_emplace(Name->getName(), Name);
     if (New || It->second == Name)
       continue;
     error(S->getLoc(),
@@ -5239,7 +5235,7 @@ void Sema::workOutGlobal(VarDecl *V) {
     V->setBodyInfo(Body);
     // The scope the variable is declared in while it is checked; at
     // namespace scope it has been declared.
-    Scopes.resize(2);
+    Scope Own(CurScope);
 
     // A constant of a class sees the names of the class, and in one made
     // from a template what the template parameters stand for.
@@ -5249,7 +5245,7 @@ void Sema::workOutGlobal(VarDecl *V) {
     llvm::SaveAndRestore<BodyInfo *> OwnBody(Body, V->getBodyInfo());
     // A lambda in it is named after it (ClosureInfo::Variable).
     llvm::SaveAndRestore<const VarDecl *> InVariable(LambdaVariable, V);
-    llvm::SaveAndRestore<size_t> ScopeBase(FunctionScopeBase, Scopes.size());
+    llvm::SaveAndRestore<Scope *> Around(AroundPiece, CurScope);
     llvm::SaveAndRestore<unsigned> Compiling(CompileTimeOnly,
                                              CompileTimeOnly + 1);
     unsigned Before = Diags.getNumErrors();
@@ -6175,26 +6171,41 @@ void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
 // Statements
 //===----------------------------------------------------------------------===//
 
-void Sema::checkSubstatement(Stmt *S, bool OwnScope, size_t Outer) {
-  ScopeRAII Scope(*this);
-  size_t Inner = Scopes.size() - 1;
-  SubstatementScopes.push_back(
-      OwnScope ? SubstatementScope{Inner, Outer ? Outer : Inner - 1}
-               : SubstatementScope{0, 0});
-  llvm::scope_exit Done([&] { SubstatementScopes.pop_back(); });
+void Sema::checkSubstatement(Stmt *S, const Scope *Statement) {
+  Scope Own(CurScope);
+  Own.Statement = Statement;
   if (auto *C = dyn_cast<CompoundStmt>(S))
-    checkCompound(C, /*NewScope=*/false);
+    for (Stmt *Child : C->getBody())
+      checkStmt(Child);
   else
     checkStmt(S);
 }
 
-void Sema::checkCompound(CompoundStmt *S, bool NewScope) {
-  if (NewScope)
-    Scopes.emplace_back();
-  for (Stmt *Child : S->getBody())
-    checkStmt(Child);
-  if (NewScope)
-    Scopes.pop_back();
+void Sema::checkFor(ForStmt *F, const Scope *Range) {
+  Scope Own(CurScope);
+  if (F->getInit())
+    checkStmt(F->getInit());
+  if (F->getCond()) {
+    checkCondition(F->getCond());
+    buildTyped(F->getCond(), FullExprUse::Condition);
+  }
+  if (F->getInc()) {
+    if (checkExpr(F->getInc()))
+      checkDiscarded(F->getInc());
+    buildTyped(F->getInc(), FullExprUse::Discarded);
+  }
+  ++LoopDepth;
+  if (Range) {
+    // "{ T x = *it; body }": the body cannot redeclare x.
+    auto Each = cast<CompoundStmt>(F->getBody())->getBody();
+    Scope LoopVar(CurScope);
+    LoopVar.Statement = Range;
+    checkStmt(Each[0]);
+    checkSubstatement(Each[1], Range);
+  } else {
+    checkSubstatement(F->getBody(), &Own);
+  }
+  --LoopDepth;
 }
 
 /// Whether the new checker says the same of E, which has an error, as the
@@ -6304,7 +6315,7 @@ void Sema::checkStmt(Stmt *S) {
   RecordBefore = Diags.Record.size();
   switch (S->getKind()) {
   case Stmt::K_Compound:
-    checkCompound(cast<CompoundStmt>(S), /*NewScope=*/true);
+    checkSubstatement(S, /*Statement=*/nullptr);
     return;
 
   case Stmt::K_Decl:
@@ -6321,7 +6332,7 @@ void Sema::checkStmt(Stmt *S) {
     auto *If = cast<IfStmt>(S);
     // The variable of "if (init; cond)" is visible in both branches and
     // nowhere else.
-    ScopeRAII IfScope(*this);
+    Scope IfScope(CurScope);
     if (If->getInit())
       checkStmt(If->getInit());
     if (!If->isConsteval())
@@ -6351,7 +6362,7 @@ void Sema::checkStmt(Stmt *S) {
           (If->getIfKind() == IfStmt::IfKind::NotConsteval && !Then);
       if (Compiling)
         CompileTimeBranches.push_back(Body);
-      checkSubstatement(Then ? If->getThen() : If->getElse());
+      checkSubstatement(Then ? If->getThen() : If->getElse(), CurScope);
       if (Compiling)
         CompileTimeBranches.pop_back();
     };
@@ -6371,7 +6382,7 @@ void Sema::checkStmt(Stmt *S) {
     checkCondition(W->getCond());
     buildTyped(W->getCond(), FullExprUse::Condition);
     ++LoopDepth;
-    checkSubstatement(W->getBody(), /*OwnScope=*/false);
+    checkSubstatement(W->getBody(), /*Statement=*/nullptr);
     --LoopDepth;
     return;
   }
@@ -6379,7 +6390,7 @@ void Sema::checkStmt(Stmt *S) {
   case Stmt::K_Do: {
     auto *D = cast<DoStmt>(S);
     ++LoopDepth;
-    checkSubstatement(D->getBody(), /*OwnScope=*/false);
+    checkSubstatement(D->getBody(), /*Statement=*/nullptr);
     --LoopDepth;
     // The condition is outside the body's scope, as in C++.
     checkCondition(D->getCond());
@@ -6387,44 +6398,13 @@ void Sema::checkStmt(Stmt *S) {
     return;
   }
 
-  case Stmt::K_For: {
-    auto *F = cast<ForStmt>(S);
-    // Read before anything else is checked, which may be a function with
-    // a range-based for of its own.
-    bool IsRangeFor = F == RangeForLoop;
-    size_t Outer = RangeForScope;
-    if (IsRangeFor)
-      RangeForLoop = nullptr;
-    ScopeRAII ForScope(*this);
-    if (F->getInit())
-      checkStmt(F->getInit());
-    if (F->getCond())
-      checkCondition(F->getCond());
-    if (F->getCond())
-      buildTyped(F->getCond(), FullExprUse::Condition);
-    if (F->getInc() && checkExpr(F->getInc()))
-      checkDiscarded(F->getInc());
-    if (F->getInc())
-      buildTyped(F->getInc(), FullExprUse::Discarded);
-    ++LoopDepth;
-    if (IsRangeFor) {
-      // "{ T x = *it; body }": the body cannot redeclare x.
-      auto Each = cast<CompoundStmt>(F->getBody())->getBody();
-      ScopeRAII LoopVarScope(*this);
-      SubstatementScopes.push_back({Scopes.size() - 1, Outer});
-      checkStmt(Each[0]);
-      SubstatementScopes.pop_back();
-      checkSubstatement(Each[1], /*OwnScope=*/true, Outer);
-    } else {
-      checkSubstatement(F->getBody());
-    }
-    --LoopDepth;
+  case Stmt::K_For:
+    checkFor(cast<ForStmt>(S));
     return;
-  }
 
   case Stmt::K_RangeFor: {
     auto *F = cast<RangeForStmt>(S);
-    ScopeRAII ForScope(*this);
+    Scope ForScope(CurScope);
     if (F->getInit())
       checkStmt(F->getInit());
     VarDecl *RangeVar = F->getRangeVar()->getVar();
@@ -6432,22 +6412,14 @@ void Sema::checkStmt(Stmt *S) {
         List && List->isBracedList()) {
       // "for (T x : {a, b})": the range is a std::initializer_list.
       RangeListTy = rangeListType(List, F->getLoopVar());
-      if (!RangeListTy) {
-        ScopeRAII BodyScope(*this);
-        declare(F->getLoopVar());
+      if (!RangeListTy)
         return;
-      }
     }
     checkStmt(F->getRangeVar());
     RangeListTy = {};
     QualType RangeTy = Body->var(RangeVar).Ty;
-    if (!RangeTy) {
-      // The loop variable is declared all the same, so that its uses in
-      // the body are not reported one by one.
-      ScopeRAII BodyScope(*this);
-      declare(F->getLoopVar());
+    if (!RangeTy)
       return;
-    }
     RangeTy = RangeTy.getNonReferenceType();
     const RecordDecl *Class =
         RangeTy->isRecord() ? RangeTy->getRecordDecl() : nullptr;
@@ -6468,21 +6440,14 @@ void Sema::checkStmt(Stmt *S) {
                              "'"
                        : llvm::Twine()),
             Range->getRange());
-      ScopeRAII BodyScope(*this);
-      declare(F->getLoopVar());
       return;
     }
     checkStmt(F->getBeginVar());
     checkStmt(F->getEndVar());
     if (!Body->var(F->getBeginVar()->getVar()).Ty ||
-        !Body->var(F->getEndVar()->getVar()).Ty) {
-      ScopeRAII BodyScope(*this);
-      declare(F->getLoopVar());
+        !Body->var(F->getEndVar()->getVar()).Ty)
       return;
-    }
-    RangeForLoop = F->getLoop();
-    RangeForScope = Scopes.size() - 1;
-    checkStmt(F->getLoop());
+    checkFor(F->getLoop(), CurScope);
     return;
   }
 

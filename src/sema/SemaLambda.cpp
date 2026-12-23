@@ -231,9 +231,9 @@ bool Sema::findCaptureSource(llvm::StringRef Name, const Decl *&Source,
 const PackDecl *Sema::localPack(llvm::StringRef Name) const {
   // Only the function's parameter packs are among its own scopes; the
   // packs of types are in the template's, in front of them.
-  for (size_t I = Scopes.size(); I-- > FunctionScopeBase;)
-    if (auto It = Scopes[I].find(Name); It != Scopes[I].end())
-      return dyn_cast<PackDecl>(It->second);
+  for (const Scope &S : scopesWithin(CurScope, AroundPiece))
+    if (const Decl *D = S.Names.lookup(Name))
+      return dyn_cast<PackDecl>(D);
   if (currentClosure())
     if (const RecordDecl *Closure = currentClass())
       return Closure->findFieldPack(Name);
@@ -829,9 +829,11 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   // sees: the template parameters, which are in the scopes in front of the
   // function's own.
   llvm::SmallVector<Decl *, 8> Outer;
-  for (size_t I = 1; I < FunctionScopeBase && I < Scopes.size(); ++I)
-    for (auto &Entry : Scopes[I])
+  for (const Scope &S : scopesWithin(AroundPiece))
+    for (auto &Entry : S.Names)
       Outer.push_back(Entry.second);
+  // Where they are bound again the last one of a name counts.
+  std::reverse(Outer.begin(), Outer.end());
   // The packs of the enclosing code the lambda does not capture: the body
   // can still say how many elements they have, "sizeof...(xs)", which does
   // not use them, as in C++. Every other use of one is a capture.
@@ -839,9 +841,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   if (const ClosureInfo *C = currentClosure(); C && currentClass())
     for (PackDecl *P : currentClass()->getFieldPacks())
       Sizes[P->getName()] = P;
-  for (size_t I = FunctionScopeBase; I < Scopes.size(); ++I)
-    for (auto &Entry : Scopes[I])
-      if (isa<PackDecl>(Entry.second))
+  llvm::StringSet<> Seen;
+  for (const Scope &S : scopesWithin(CurScope, AroundPiece))
+    for (auto &Entry : S.Names)
+      if (isa<PackDecl>(Entry.second) && Seen.insert(Entry.first()).second)
         Sizes[Entry.first()] = Entry.second;
   llvm::SmallVector<Decl *, 2> SizeOnly;
   for (auto &Entry : Sizes)
@@ -965,12 +968,11 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       bool Holds;
       {
         llvm::SaveAndRestore<bool> NotEvaluated(Unevaluated, true);
-        Scopes.emplace_back();
+        Scope Params(CurScope);
         for (ParamDecl *P : Call->getParams())
           if (!P->getName().empty() && P->getType())
-            Scopes.back()[P->getName()] = P;
+            CurScope->Names[P->getName()] = P;
         Holds = isSatisfied(Clause, &Why);
-        Scopes.pop_back();
       }
       if (!Holds)
         UnsatisfiedClosureCalls[Call] = Why;
@@ -978,26 +980,20 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     // The body sees what the enclosing function sees from outside it, and
     // the captures, as members of the closure type; not the enclosing
     // function's own scopes.
-    std::vector<llvm::StringMap<Decl *>> Hidden(
-        std::make_move_iterator(Scopes.begin() + FunctionScopeBase),
-        std::make_move_iterator(Scopes.end()));
-    Scopes.resize(FunctionScopeBase);
-    if (!Constants.empty() || !Statics.empty() || !SizeOnly.empty() ||
-        !TypeOnly.empty()) {
-      Scopes.emplace_back();
+    {
+      llvm::SaveAndRestore<Scope *> Outside(CurScope, AroundPiece);
+      Scope Others(CurScope);
       for (Decl *P : SizeOnly)
-        Scopes.back()[P->getName()] = P;
+        Others.Names[P->getName()] = P;
       for (Decl *C : Constants)
-        Scopes.back()[C->getName()] = C;
+        Others.Names[C->getName()] = C;
       for (const StaticLocalRef &S : Statics)
-        Scopes.back()[S.Var->getName()] = const_cast<VarDecl *>(S.Var);
+        Others.Names[S.Var->getName()] = const_cast<VarDecl *>(S.Var);
       for (const BindingInfo *Bound : StaticBindings)
-        Scopes.back()[Bound->Name->getName()] =
+        Others.Names[Bound->Name->getName()] =
             const_cast<VarDecl *>(Bound->Name);
       for (ParamDecl *P : TypeOnly)
-        Scopes.back()[P->getName()] = P;
-    }
-    {
+        Others.Names[P->getName()] = P;
       llvm::SaveAndRestore<DiagTrap *> NoTrap(Trap, nullptr);
       llvm::SaveAndRestore<bool> Evaluated(Unevaluated, false);
       // Also where the enclosing function of another module is checked
@@ -1006,9 +1002,6 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       llvm::SaveAndRestore<bool> MakeCode(OnlyForReturnType, false);
       checkFunctionBody(Call);
     }
-    Scopes.resize(FunctionScopeBase);
-    for (auto &Scope : Hidden)
-      Scopes.push_back(std::move(Scope));
     // "auto" that could not be worked out leaves no type to convert to.
     if (ToPointer && Call->getReturnType() &&
         !Call->hasPendingReturnType()) {
