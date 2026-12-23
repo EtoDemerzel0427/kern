@@ -485,9 +485,9 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
     KIR[F] = Lower.lower(F, Code);
   };
   S.RunConstant = [this, &S](const hir::Expr *E, QualType T,
-                             const hir::Body &Code,
-                             const FunctionDecl *Context, bool Destroy) {
-    return runConstant(S, E, T, Code, Context, Destroy);
+                             const hir::Body &Code, const FunctionDecl *Context,
+                             const VarDecl *Result, bool Destroy) {
+    return runConstant(S, E, T, Code, Context, Result, Destroy);
   };
   {
     // Lowering runs inside checking; its share is taken out again.
@@ -779,10 +779,11 @@ namespace {
 /// What the interpreter asks of a compilation.
 class Host : public kir::InterpHost {
 public:
-  Host(Sema &S,
-       llvm::DenseMap<const FunctionDecl *, std::unique_ptr<kir::Function>>
-           &KIR)
-      : S(S), KIR(KIR) {}
+  Host(
+      Sema &S,
+      llvm::DenseMap<const FunctionDecl *, std::unique_ptr<kir::Function>> &KIR,
+      const VarDecl *Result)
+      : S(S), KIR(KIR), Result(Result) {}
 
   const kir::Function *getFunction(const FunctionDecl *F,
                                    Missing &Why) override {
@@ -814,17 +815,19 @@ public:
                                      QualType &T) override {
     return S.getLocalConstant(V, T);
   }
-  const VarDecl *getResultVariable() override { return S.ResultVariable; }
+  const VarDecl *getResultVariable() override { return Result; }
 
 private:
   Sema &S;
   llvm::DenseMap<const FunctionDecl *, std::unique_ptr<kir::Function>> &KIR;
+  const VarDecl *Result;
 };
 } // namespace
 
 Sema::ConstantRun Compilation::runConstant(Sema &S, const hir::Expr *E,
                                            QualType T, const hir::Body &Code,
                                            const FunctionDecl *Context,
+                                           const VarDecl *Result,
                                            bool Destroy) {
   Sema::ConstantRun Run;
   std::unique_ptr<kir::Function> F, D;
@@ -839,7 +842,7 @@ Sema::ConstantRun Compilation::runConstant(Sema &S, const hir::Expr *E,
   }
   if (Run.NotConstant)
     return Run;
-  Host H(S, KIR);
+  Host H(S, KIR, Result);
   kir::InterpFailure Failure;
   Run.Value = kir::interpret(*F, Ctx, H, Limits, Failure, D.get());
   if (!Run.Value) {

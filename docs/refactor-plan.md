@@ -170,6 +170,21 @@
    - 代码量：`src` 里语法树、带类型的树、语义分析、Lower 四块合计，从开始前的 37,736 行变成 36,532 行。
    - 速度：编译到 KIR 的指令数和第 1 步之前比，8 个程序平均少 2.3%（-10.4% 到 +1.0%），内存峰值不变或减少，最多少 26%。第 3 步时两套检查器并存多出来的部分没有了。
 
+### E. 语义分析的状态字段
+
+**已完成（2026-12-23）。** D 做完以后，`Sema` 上还有一批"检查到一半"的状态字段散在 `CodeContext` 外面。先查了每个字段是什么，再定放在哪里，没有一律搬进 `CodeContext`：
+
+| 它是什么 | 放在哪里 | 这次处理的字段 |
+|---|---|---|
+| 某一次调用的参数或返回值，借字段传递 | 改成真的参数和返回值，字段删掉 | `NotConstant`、`ValueMissing`、`ValueMissingAt`、`DecltypeOfFunction`、`RangeListTy`、`ValueOf`、`ResultVariable`、`SpecializationAsked`、`ReportingValue`、`CopyComputed` |
+| 随"在检查哪段代码"变 | `CodeContext`，切换时整体换掉，不会漏 | `Initializing`、`UseLoc` |
+| 查有没有绕回自己，或者没完没了，不管中间隔着什么代码 | 留在 `Sema`，集中在"What is under way"一节 | `ConstraintDepth`、`AliasDepth`、`OpenConstraints`、`ConstraintLedToItself`、`Settling`、`AskedWhileSettling` |
+
+- 第一类搬进 `CodeContext` 也能避免漏保存，但仍然是"调用者先设好、被调用者去读"，两者的关系在代码里看不出来。改成参数以后，编译器能检查有没有传。例如算一个表达式的值，现在返回 `Evaluation`：值，或者是哪一部分算不出来。
+- 查出一个真的 bug，已改：`int32_t x = h(2);` 检查到一半要先看模板函数 `h` 的返回类型，`h` 里用的全局常量 `x` 被当成正在初始化的那个，误报"used in its own initializer"。原因就是 `Initializing` 没有随代码切换（`test/sema/names-of-other-code.kn`）。
+- `PendingImmediates` 有意不放进上下文：默认实参里算不出来的立即调用，要交给使用它的那段代码。
+- 比对：和改之前的编译器比 `test/`（不含 `audit/`）和审计时写的出错程序，诊断和 LLVM IR 全部相同。`SaveAndRestore` 从 101 处减到 81 处。
+
 迁移期间标准审计暂停，之后从 9.7 [enum] 继续。
 
 ## 做法

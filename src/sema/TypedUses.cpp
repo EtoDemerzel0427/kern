@@ -151,16 +151,16 @@ void Sema::UseFinder::copy(hir::Expr *&E, size_t Before) {
       R, C->IsMove ? InitSource::Move : InitSource::Copy);
   // By a consteval constructor: the copy is computed here, and not one of
   // those the program makes.
-  llvm::SaveAndRestore<bool> Computed(S.CopyComputed);
+  bool Computed = false;
   if (Ctor && !Ctor->isDefaulted()) {
     if (S.isComputedHere(Ctor)) {
       compute(E, Ctor, "this copy by " + S.describeImmediate(Ctor), Before);
-      S.CopyComputed = true;
+      Computed = true;
     } else if (S.DeferImmediates && S.isImmediateFunction(Ctor)) {
-      S.CopyComputed = true;
+      Computed = true;
     }
   }
-  S.markCopyOrMoveUsed(R, C->IsMove);
+  S.markCopyOrMoveUsed(R, C->IsMove, Computed);
 }
 
 void Sema::UseFinder::list(hir::List *E) {

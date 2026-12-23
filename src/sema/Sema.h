@@ -98,6 +98,18 @@ public:
 
   //===--- Running code while compiling (spec §10) ------------------------===//
 
+  /// What computing the value of an expression without running it came to.
+  struct Evaluation {
+    /// Empty if it cannot be computed here.
+    std::optional<llvm::APSInt> Value;
+    /// Then the innermost part that is to blame.
+    const hir::Expr *NotConstant = nullptr;
+    /// Set if that is a constant at namespace scope that has no value,
+    /// either because its value is what is being worked out (it depends on
+    /// itself) or because working it out failed, which was reported where
+    /// it is declared. Running the expression would not find one either.
+    const hir::Global *Unknown = nullptr;
+  };
   /// What running a constant expression came to.
   struct ConstantRun {
     /// The value, if there is one.
@@ -117,18 +129,12 @@ public:
   /// and the interpreter. Without it only what ConstantEval.cpp computes on
   /// its own is a constant. Destroy: T is a class that needs destruction,
   /// and the value is of a constant, which is destroyed while compiling.
+  /// Result: the variable at namespace scope or of a class whose value this
+  /// is, or null (kir::InterpHost::getResultVariable).
   std::function<ConstantRun(const hir::Expr *E, QualType T,
-                            const hir::Body &Code,
-                            const FunctionDecl *Context, bool Destroy)>
+                            const hir::Body &Code, const FunctionDecl *Context,
+                            const VarDecl *Result, bool Destroy)>
       RunConstant;
-  /// For RunConstant: the variable at namespace scope or of a class whose
-  /// value the computation running now gives, or null
-  /// (kir::InterpHost::getResultVariable). Set by runConstant from
-  /// ValueOf, for the initializer of that variable only: a computation
-  /// the run starts on the way is of something else.
-  const VarDecl *ResultVariable = nullptr;
-  /// The variable whose value its initializer, the expression, gives.
-  std::pair<const VarDecl *, const hir::Expr *> ValueOf;
   /// For RunConstant: the use of default code being computed (useDefault),
   /// whose place std::source_location reports. Invalid outside one.
   llvm::SMLoc useSiteLoc() const { return CurrentSite.Loc; }
@@ -168,6 +174,8 @@ private:
     bool Immediate = false;
     /// Reports nothing.
     bool Quiet = false;
+    /// It is the value of this variable, at namespace scope or of a class.
+    const VarDecl *Result = nullptr;
   };
   /// Runs E, of the code being checked, for a value of type T with
   /// RunConstant. If there is none, reports why, as the value of What.
@@ -198,12 +206,12 @@ private:
   bool isSoundType(QualType T) const;
   /// Whether every object in E can be, so that E can be run.
   bool isSound(hir::Expr *E) const;
-  /// Marks the code during its life as the working out of a value whose
-  /// absence leaves the trees whole.
   /// Why a constant is not worked out in a program with errors.
   static constexpr const char *OtherErrors =
       ": computing it runs code of the program, which waits until the "
       "other errors are fixed";
+  /// Marks the code during its life as the working out of a value whose
+  /// absence leaves the trees whole.
   struct HarmlessRAII {
     explicit HarmlessRAII(Sema &S) : Saved(S.ValueOnly, true) {}
     llvm::SaveAndRestore<bool> Saved;
@@ -260,6 +268,32 @@ private:
     PieceContext Outer;
   };
 
+  //===--- What is under way ----------------------------------------------===//
+  //
+  // Not part of the context, and never put aside with it: these ask whether
+  // something leads back to itself, or on without an end, through whatever
+  // code lies in between.
+
+  static constexpr unsigned MaxInstantiationDepth = 512;
+  /// How many constraints are being checked, each because of the one before.
+  unsigned ConstraintDepth = 0;
+  /// How many alias templates are being written out inside one another.
+  unsigned AliasDepth = 0;
+  /// The constraints among those that belong to a declaration.
+  struct OpenConstraint {
+    const Decl *D;
+    llvm::ArrayRef<TemplateArg> Args;
+  };
+  llvm::SmallVector<OpenConstraint, 4> OpenConstraints;
+  /// One of them was asked about again, until the outermost is done.
+  bool ConstraintLedToItself = false;
+  /// The classes whose special members are being worked out, up to where
+  /// the requires clauses on them have been checked, and the one among them
+  /// that was asked about in the middle of that. Such a question has no
+  /// answer yet, and the class whose clause led to it reports it.
+  llvm::SmallPtrSet<const RecordDecl *, 4> Settling;
+  const RecordDecl *AskedWhileSettling = nullptr;
+
   //===--- Scopes ---------------------------------------------------------===//
 
   /// Adds D to the innermost scope, or reports a redefinition.
@@ -274,12 +308,10 @@ private:
   /// A range-based for is checked as a "for" in the scope of its hidden
   /// variables, Range. The body then starts with the loop variable.
   hir::Stmt *checkFor(ForStmt *F, const Scope *Range = nullptr);
-  /// While the hidden variable of "for (T x : {a, b})" is checked: the
-  /// std::initializer_list it refers to.
-  QualType RangeListTy;
-  /// That type: the elements have one type, as when C++ deduces "auto";
-  /// literals take the type of the others, or that of the loop variable.
-  /// Null after an error.
+  /// The std::initializer_list that the hidden variable of
+  /// "for (T x : {a, b})" refers to: the elements have one type, as when C++
+  /// deduces "auto"; literals take the type of the others, or that of the
+  /// loop variable. Null after an error.
   QualType rangeListType(InitListExpr *List, const VarDecl *LoopVar);
   /// Finds what a plain name refers to. Inside a member function the
   /// search goes: local scopes, then the members of the class, then
@@ -288,8 +320,6 @@ private:
   /// data members are passed over, as for a name before "::"
   /// ([basic.lookup.qual.general]/1).
   Decl *lookup(llvm::StringRef Name, bool TypesOnly = false) const;
-  /// The local variables whose initializers are being checked.
-  llvm::SmallVector<const VarDecl *, 2> Initializing;
   /// Reports Name used in the initializer of the variable it names. In C++
   /// the name is in scope there ([basic.scope.pdecl]/1): "int x = x;"
   /// reads the new x, which has no value yet, even when an outer x
@@ -338,7 +368,10 @@ private:
   /// (spec §3.1). No object has a function type.
   QualType resolveType(const TypeRepr *T, bool AllowAuto = false,
                        bool AllowFunction = false);
-  QualType resolveDecltype(const DecltypeTypeRepr *T);
+  /// OfFunction, if given, is set if the operand names a function: the type
+  /// is the pointer that is its value, and some ask about the function.
+  QualType resolveDecltype(const DecltypeTypeRepr *T,
+                           bool *OfFunction = nullptr);
   /// What decltype gives for O.
   QualType decltypeOf(const Operand &O);
   /// The type of variable V as a name in the code being checked: a
@@ -597,7 +630,11 @@ private:
   /// with Placeholder ("auto", "auto&", "const auto&"); null with an error
   /// if nothing.
   QualType deduceReturnType(QualType Placeholder, const Operand &Value);
-  hir::Declare *checkLocalVar(VarDecl *V);
+  /// ListType: the std::initializer_list that the hidden variable of
+  /// "for (T x : {a, b})" refers to.
+  hir::Declare *checkLocalVar(VarDecl *V, QualType ListType = {});
+  /// "T x = e;" as a statement.
+  hir::Stmt *checkDecl(DeclStmt *S, QualType ListType = {});
   /// "auto [a, b] = e;", once the variable V that holds e or refers to it
   /// is checked: finds the member each name stands for.
   void checkBindings(VarDecl *V);
@@ -1051,14 +1088,13 @@ private:
   /// the compiler provides, which has no body of its own, the functions
   /// it calls for the members of the class are used instead.
   void markUsed(const FunctionDecl *F);
-  /// The expression being checked, or the one checked last: where a
-  /// function that markUsed hears of for the first time is used.
-  llvm::SMLoc UseLoc;
   /// "'vector<T>::resize' is used here", and so on for the function that
   /// use is in, up to code that was not made from a template.
   void noteUses(const FunctionDecl *F);
-  /// An object of class R is copied, or moved if IsMove.
-  void markCopyOrMoveUsed(const RecordDecl *R, bool IsMove);
+  /// An object of class R is copied, or moved if IsMove. Computed: while
+  /// compiling, and not by the program.
+  void markCopyOrMoveUsed(const RecordDecl *R, bool IsMove,
+                          bool Computed = false);
   /// The same for assignment.
   void markAssignUsed(const RecordDecl *R, bool IsMove);
   /// An object of class R is created without an initializer.
@@ -1158,7 +1194,6 @@ private:
   };
   //===--- Constraints (spec §8.7) ----------------------------------------===//
 
-  unsigned ConstraintDepth = 0;
   class ConstraintScope;
   /// Makes the names of template parameters stand for the arguments, in
   /// the innermost scope.
@@ -1227,8 +1262,6 @@ private:
                           const TemplateDecl *Where);
   llvm::DenseMap<const NamedTypeRepr *, const TypeRepr *> ExpandedAliases;
   class AliasExpander;
-  /// How many alias templates are being written out inside one another.
-  unsigned AliasDepth = 0;
   /// What a member function of a class made from a template requires of
   /// the template arguments of its class: "void sort() requires
   /// Ordered<T>". One whose requirement does not hold cannot be called.
@@ -1241,12 +1274,6 @@ private:
   /// whose requires clause does not hold: R is then a class that does
   /// not declare them, and gets the compiler's if it declares none.
   void dropUnsatisfiedSpecialMembers(RecordDecl *R);
-  /// The classes whose special members are being worked out, up to where
-  /// the requires clauses on them have been checked, and the one among them
-  /// that was asked about in the middle of that. Such a question has no answer yet, and the class whose clause led
-  /// to it reports it.
-  llvm::SmallPtrSet<const RecordDecl *, 4> Settling;
-  const RecordDecl *AskedWhileSettling = nullptr;
   /// Before objects of R are copied, moved, assigned or destroyed: whether
   /// that is known. False, after an error, while the requires clauses
   /// that decide it are being checked.
@@ -1259,12 +1286,6 @@ private:
   bool checkConstraintOf(const Decl *D, llvm::ArrayRef<TemplateArg> Args,
                          const Expr *Clause, std::string *Why,
                          llvm::function_ref<bool()> Check);
-  struct OpenConstraint {
-    const Decl *D;
-    llvm::ArrayRef<TemplateArg> Args;
-  };
-  llvm::SmallVector<OpenConstraint, 4> OpenConstraints;
-  bool ConstraintLedToItself = false;
   /// Before a type trait says how objects of R are copied or destroyed:
   /// makes sure that is settled. False, after an error, if it is being
   /// settled right now, so that the answer would depend on itself.
@@ -1359,8 +1380,6 @@ private:
                     QualType To);
   /// The value of "sizeof(T)" and the like, and its type.
   std::optional<std::pair<uint64_t, QualType>> answerTrait(TypeTraitExpr *E);
-  /// Whether the operand of the last decltype resolved names a function.
-  bool DecltypeOfFunction = false;
   /// In a lambda that captures by copy, the variables it only asks the
   /// type of: they stand for the copies there would be, which are const.
   llvm::DenseSet<const ParamDecl *> ConstCopies;
@@ -1372,17 +1391,10 @@ private:
   // variables, with the built-in operators and conversions between these
   // types. What calls functions runs in the KIR interpreter (spec §10).
 
-  /// The value of E. Empty if it cannot be computed here; NotConstant is
-  /// then the innermost part that is to blame.
-  std::optional<llvm::APSInt> evaluate(const hir::Expr *E);
-  std::optional<llvm::APSInt> evaluateNode(const hir::Expr *E);
-  const hir::Expr *NotConstant = nullptr;
-  /// Set by evaluate: a constant at namespace scope that E names has no
-  /// value, either because its value is what is being worked out (it
-  /// depends on itself) or because working it out failed, which was
-  /// reported where it is declared.
-  const VarDecl *ValueMissing = nullptr;
-  const hir::Expr *ValueMissingAt = nullptr;
+  Evaluation evaluate(const hir::Expr *E) const;
+  /// Whether E failed because of such a constant; reports one that depends
+  /// on itself.
+  bool reportUnknown(const Evaluation &E);
   /// The value of E, computed here or run; reports an error if there is
   /// none. What names the expression: "the condition of 'if constexpr'".
   /// Empty for null, which has been reported.
@@ -1401,6 +1413,12 @@ private:
 
   void error(llvm::SMLoc Loc, const llvm::Twine &Msg,
              llvm::ArrayRef<llvm::SMRange> Ranges = {});
+  /// An error that says only that a value is missing: harmless where that
+  /// leaves the trees whole (ValueOnly).
+  void valueError(llvm::SMLoc Loc, const llvm::Twine &Msg,
+                  llvm::ArrayRef<llvm::SMRange> Ranges = {});
+  void report(llvm::SMLoc Loc, const llvm::Twine &Msg,
+              llvm::ArrayRef<llvm::SMRange> Ranges, bool Harmless);
   void note(llvm::SMLoc Loc, const llvm::Twine &Msg);
   /// Something that is allowed and probably a mistake. Said once for a
   /// place in the source, however many times a template is checked.
@@ -1518,7 +1536,6 @@ private:
   /// template that asks for itself with ever new arguments would go on
   /// until memory runs out, so there is a limit (C++ has one too).
   llvm::DenseMap<const Decl *, unsigned> InstantiationDepths;
-  static constexpr unsigned MaxInstantiationDepth = 512;
   /// Counts a new instantiation; false, with an error, at the limit.
   bool enterInstantiation(const TemplateDecl *T, const Decl *D,
                           llvm::SMLoc Loc);
@@ -1645,6 +1662,9 @@ private:
   /// is written, whoever asks, and with none of what the code that asks
   /// wants to know.
   void whereWritten(const Decl *D, llvm::function_ref<void()> WorkOut);
+  /// The same for what decides which class a specialization D is: its name
+  /// does not stand for the class yet.
+  void whereDeclared(const Decl *D, llvm::function_ref<void()> WorkOut);
   /// The files that the functions, classes and templates of the module
   /// are in.
   llvm::DenseMap<const Decl *, TranslationUnit *> WrittenIn;
@@ -1701,8 +1721,6 @@ private:
   /// the same, whichever of the two comes first in the source.
   void askSpecializations(llvm::StringRef Name);
   void askSpecialization(Decl *D);
-  /// The one askSpecialization is at.
-  const Decl *SpecializationAsked = nullptr;
   /// Before it is checked whether something may use what is private in R.
   void askFriendClasses(const RecordDecl *R) const;
   void askFriendFunctions(const RecordDecl *R) const;
@@ -1789,6 +1807,8 @@ private:
     /// say all there is to say.
     bool AtUse = false;
   };
+  /// Not in the context: what is pending in default code is passed on to
+  /// the code that uses it, which is another piece (useDefault).
   std::vector<PendingImmediate> PendingImmediates;
   /// For the code of a body, a default argument or a default member
   /// initializer: what of it is pending, apart from the code around it.

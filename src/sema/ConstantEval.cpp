@@ -31,16 +31,26 @@ llvm::APSInt fromBits(uint64_t Bits, QualType T) {
   return toType(llvm::APSInt(llvm::APInt(64, Bits), /*isUnsigned=*/true), T);
 }
 
+/// Computes one expression, and finds out why it has no value.
+class Evaluator {
+public:
+  explicit Evaluator(const Sema &S) : S(S) {}
+  std::optional<llvm::APSInt> evaluate(const hir::Expr *E) {
+    std::optional<llvm::APSInt> V = evaluateNode(E);
+    if (!V && !Result.NotConstant)
+      Result.NotConstant = E;
+    return V;
+  }
+  Sema::Evaluation Result;
+
+private:
+  std::optional<llvm::APSInt> evaluateNode(const hir::Expr *E);
+  const Sema &S;
+};
+
 } // namespace
 
-std::optional<llvm::APSInt> Sema::evaluate(const hir::Expr *E) {
-  std::optional<llvm::APSInt> V = evaluateNode(E);
-  if (!V && !NotConstant)
-    NotConstant = E;
-  return V;
-}
-
-std::optional<llvm::APSInt> Sema::evaluateNode(const hir::Expr *E) {
+std::optional<llvm::APSInt> Evaluator::evaluateNode(const hir::Expr *E) {
   QualType T = E->Ty.withoutConst();
   if (!isIntegral(T))
     return std::nullopt;
@@ -73,8 +83,7 @@ std::optional<llvm::APSInt> Sema::evaluateNode(const hir::Expr *E) {
       return std::nullopt;
     if (V->getValue())
       return Known(V->getValue());
-    ValueMissing = V;
-    ValueMissingAt = E;
+    Result.Unknown = cast<hir::Global>(E);
     return std::nullopt;
   }
   case hir::Kind::Local: {
@@ -82,7 +91,7 @@ std::optional<llvm::APSInt> Sema::evaluateNode(const hir::Expr *E) {
     if (!V || !V->isConstexpr() || cast<hir::Local>(E)->Through)
       return std::nullopt;
     QualType Declared;
-    const ConstValue *Value = getLocalConstant(V, Declared);
+    const ConstValue *Value = S.getLocalConstant(V, Declared);
     return Value ? Known(Value) : std::nullopt;
   }
   case hir::Kind::Static: {
@@ -127,7 +136,7 @@ std::optional<llvm::APSInt> Sema::evaluateNode(const hir::Expr *E) {
     if (!R)
       return std::nullopt;
     auto Fail = [&]() -> std::optional<llvm::APSInt> {
-      NotConstant = E;
+      Result.NotConstant = E;
       return std::nullopt;
     };
 
@@ -192,24 +201,34 @@ std::optional<llvm::APSInt> Sema::evaluateNode(const hir::Expr *E) {
   }
 }
 
+Sema::Evaluation Sema::evaluate(const hir::Expr *E) const {
+  Evaluator Run(*this);
+  Run.Result.Value = Run.evaluate(E);
+  return std::move(Run.Result);
+}
+
+bool Sema::reportUnknown(const Evaluation &E) {
+  if (!E.Unknown)
+    return false;
+  if (const VarDecl *V = E.Unknown->V; V->isAsked(Property::Value)) {
+    valueError(E.Unknown->Loc,
+               "the value of '" + V->getName() + "' depends on itself",
+               E.Unknown->range());
+    note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
+  }
+  return true;
+}
+
 std::optional<llvm::APSInt> Sema::evaluateConstant(const hir::Expr *E,
                                                    const llvm::Twine &What) {
   // Stay quiet about an expression that has an error of its own.
   if (!E)
     return std::nullopt;
-  NotConstant = nullptr;
-  ValueMissing = nullptr;
-  if (std::optional<llvm::APSInt> V = evaluate(E))
-    return V;
-  // Running it would not find the value either.
-  if (const VarDecl *V = ValueMissing) {
-    if (V->isAsked(Property::Value)) {
-      llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
-      reportCycle(V, Property::Value, ValueMissingAt->Loc,
-                  ValueMissingAt->range());
-    }
+  Evaluation Here = evaluate(E);
+  if (Here.Value)
+    return Here.Value;
+  if (reportUnknown(Here))
     return std::nullopt;
-  }
   // What is not computed here, such as a call, is run (spec §10).
   QualType T = E->Ty.withoutConst();
   const ConstValue *Value = runConstant(E, T, What);
@@ -238,14 +257,13 @@ const VarDecl *Sema::constinitNamedBy(const hir::Expr *E) {
 
 void Sema::reportNotConstant(const hir::Expr *Culprit,
                              const llvm::Twine &What) {
-  llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
   llvm::SMLoc Loc = Culprit->loc();
   llvm::SMRange Range = Culprit->range();
   if (const VarDecl *V = constinitNamedBy(Culprit)) {
-    error(Loc,
-          What + " has to be a constant, and '" + V->getName() +
-              "' is a 'constinit' variable, which the program can change",
-          Range);
+    valueError(Loc,
+               What + " has to be a constant, and '" + V->getName() +
+                   "' is a 'constinit' variable, which the program can change",
+               Range);
     note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
     return;
   }
@@ -254,14 +272,15 @@ void Sema::reportNotConstant(const hir::Expr *Culprit,
   if (const auto *L = dyn_cast<hir::Local>(Culprit)) {
     const auto *Var = dyn_cast<VarDecl>(L->D);
     if (!Var || !Var->isConstexpr()) {
-      error(Loc,
-            What + " has to be a constant, and computing it reads '" +
-                L->D->getName() + "', " +
-                (Var ? "a variable of the program, which only exists when it "
-                       "runs"
-                     : "a parameter, which only exists when the function is "
-                       "called"),
-            Range);
+      valueError(
+          Loc,
+          What + " has to be a constant, and computing it reads '" +
+              L->D->getName() + "', " +
+              (Var ? "a variable of the program, which only exists when it "
+                     "runs"
+                   : "a parameter, which only exists when the function is "
+                     "called"),
+          Range);
       note(L->D->getNameLoc(), "'" + L->D->getName() + "' is declared here");
       return;
     }
@@ -293,10 +312,10 @@ void Sema::reportNotConstant(const hir::Expr *Culprit,
       Needs = "it calls '" + Name.str() + "', a member function";
     }
     if (!Needs.empty()) {
-      error(Loc,
-            What + " has to be a constant, and " + Needs +
-                ", and there is no object here",
-            Range);
+      valueError(Loc,
+                 What + " has to be a constant, and " + Needs +
+                     ", and there is no object here",
+                 Range);
       if (Held)
         for (HeldDiag &D : llvm::reverse(*Held))
           if (D.TheKind == HeldDiag::Error) {
@@ -309,21 +328,20 @@ void Sema::reportNotConstant(const hir::Expr *Culprit,
       return;
     }
   }
-  error(Loc,
-        What + " has to be a constant, and this cannot be computed while "
-               "compiling",
-        Range);
+  valueError(Loc,
+             What + " has to be a constant, and this cannot be computed while "
+                    "compiling",
+             Range);
 }
 
 /// E, which has to be a constant, cannot be run: the program has errors.
 /// Only what is certain is said, as the errors may be why there is no value.
 void Sema::explainNotRun(const hir::Expr *E, const llvm::Twine &What) {
-  llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
   // The part to blame, as far as the evaluator here can tell.
-  llvm::SaveAndRestore<const hir::Expr *> Fresh(NotConstant, nullptr);
+  const hir::Expr *Culprit = E;
   if (isIntegral(E->Ty.withoutConst()))
-    evaluate(E);
-  const hir::Expr *Culprit = NotConstant ? NotConstant : E;
+    if (const hir::Expr *Part = evaluate(E).NotConstant)
+      Culprit = Part;
   if (const auto *R = dyn_cast<hir::Read>(Culprit))
     Culprit = R->Place;
   const FunctionDecl *Callee = nullptr;
@@ -338,10 +356,10 @@ void Sema::explainNotRun(const hir::Expr *E, const llvm::Twine &What) {
   };
   if (Callee && !Callee->isConstexpr() &&
       !Callee->getCanonical()->isConstexpr() && !Callee->isInClosure()) {
-    error(Culprit->Loc,
-          What + " has to be a constant, and computing it calls '" +
-              Callee->getName() + "', which is not constexpr",
-          Culprit->range());
+    valueError(Culprit->Loc,
+               What + " has to be a constant, and computing it calls '" +
+                   Callee->getName() + "', which is not constexpr",
+               Culprit->range());
     note(Callee->getNameLoc(), "'" + Callee->getName() + "' is declared here");
   } else if (!RunConstant ||
              (llvm::isa_and_present<DeclRefExpr>(Culprit->Written) &&
@@ -381,13 +399,12 @@ const ConstValue *Sema::runConstant(const hir::Expr *E, QualType T,
       explainNotRun(E, What);
     return nullptr;
   }
-  llvm::SaveAndRestore<const VarDecl *> Result(
-      ResultVariable, ValueOf.second == E ? ValueOf.first : nullptr);
   llvm::SMLoc At = E->loc();
   llvm::SMRange Range = E->written() ? E->range() : llvm::SMRange();
   bool Destroy = !Options.Constinit && T->isRecord() &&
                  T->getRecordDecl()->needsDestruction();
-  ConstantRun Run = RunConstant(E, T, typedBody(), CurFunction, Destroy);
+  ConstantRun Run =
+      RunConstant(E, T, typedBody(), CurFunction, Options.Result, Destroy);
   // The address of an immediate function is no permitted result of a
   // constant expression (C++ [expr.const]/13): the function has no code
   // in the program.
@@ -395,11 +412,13 @@ const ConstValue *Sema::runConstant(const hir::Expr *E, QualType T,
                                    ? nullptr
                                    : findImmediateAddress(Run.Value)) {
     if (!Options.Quiet)
-      error(At,
-            What + " has to be a constant, and its value is the address of '" +
-                Fn->getName() + "', which is immediate: it has no code in "
-                "the program",
-            Range);
+      valueError(
+          At,
+          What + " has to be a constant, and its value is the address of '" +
+              Fn->getName() +
+              "', which is immediate: it has no code in "
+              "the program",
+          Range);
     return nullptr;
   }
   if (Run.Value || Options.Quiet)
@@ -408,12 +427,12 @@ const ConstValue *Sema::runConstant(const hir::Expr *E, QualType T,
     reportNotConstant(Run.NotConstant, What);
     return nullptr;
   }
-  llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
-  error(At,
-        What + " has to be a constant, and " +
-            (Run.Destroying ? "destroying it while compiling " : "computing it ") +
-            Run.Message,
-        Range);
+  valueError(At,
+             What + " has to be a constant, and " +
+                 (Run.Destroying ? "destroying it while compiling "
+                                 : "computing it ") +
+                 Run.Message,
+             Range);
   // Where it stops, unless that is where the expression is.
   if (Run.Loc.isValid() && Run.Loc != At)
     note(Run.Loc, "the computation stops here");
@@ -426,21 +445,23 @@ std::optional<std::pair<uint64_t, QualType>>
 Sema::answerTrait(TypeTraitExpr *E) {
   llvm::SmallVector<QualType, 2> Types;
   for (const TypeRepr *Written : E->getTypes()) {
-    DecltypeOfFunction = false;
-    QualType T = resolveType(Written, /*AllowAuto=*/false,
-                             E->getTrait() == TypeTrait::IsSame);
+    bool OfFunction = false;
+    const auto *Decltype = dyn_cast<DecltypeTypeRepr>(Written);
+    QualType T = Decltype && !Decltype->isAuto()
+                     ? resolveDecltype(Decltype, &OfFunction)
+                     : resolveType(Written, /*AllowAuto=*/false,
+                                   E->getTrait() == TypeTrait::IsSame);
     if (!T)
       return std::nullopt;
     // "decltype(f)" is the function's type here, not the pointer it is
     // elsewhere.
-    if (DecltypeOfFunction && isa<DecltypeTypeRepr>(Written) &&
-        E->getTrait() == TypeTrait::IsSame && T->isFunctionPointer())
+    if (OfFunction && E->getTrait() == TypeTrait::IsSame &&
+        T->isFunctionPointer())
       T = T->getPointee();
     // "sizeof(f)": the function, not the pointer that is its value
     // ([expr.sizeof]/3).
-    if (DecltypeOfFunction && isa<DecltypeTypeRepr>(Written) &&
-        (E->getTrait() == TypeTrait::SizeOf ||
-         E->getTrait() == TypeTrait::AlignOf)) {
+    if (OfFunction && (E->getTrait() == TypeTrait::SizeOf ||
+                       E->getTrait() == TypeTrait::AlignOf)) {
       error(E->getLoc(),
             llvm::Twine("'") + getSpelling(E->getTrait()) +
                 "' needs an object, and this is a function; '&' in front of "

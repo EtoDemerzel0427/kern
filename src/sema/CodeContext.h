@@ -26,6 +26,12 @@ namespace kern {
 /// code has its default value, and a field added here cannot be forgotten
 /// where the switching is done.
 ///
+/// Three kinds of state are not here. What one call wants to know or found
+/// out is its argument or its result, never a field that the caller sets
+/// and the callee reads. What asks whether something leads back to itself,
+/// through whatever code lies in between, is in Sema ("What is under way").
+/// And what is found out about the program is kept for good.
+///
 /// It comes in three parts, since some switches are for less than all:
 /// what the code that asked wants, where the code is written, and the one
 /// piece of running code being checked there.
@@ -64,10 +70,9 @@ struct QuestionContext {
   bool Unevaluated = false;
   /// Whether a missing value would leave the trees whole: while working
   /// out the value of a constant or the condition of a static_assert,
-  /// not while checking some other code that needs.
+  /// not while checking some other code that needs. Sema::valueError
+  /// then reports one.
   bool ValueOnly = false;
-  /// Whether the error being reported is about a missing value.
-  bool ReportingValue = false;
   /// Checking the body of a function of another module only for its
   /// return type: its code is that module's, not made here.
   bool OnlyForReturnType = false;
@@ -131,6 +136,11 @@ struct PlaceContext {
   ModuleDecl *CurModule = nullptr;
   /// The file the declaration being checked is in.
   TranslationUnit *CurFile = nullptr;
+  /// The local variables whose initializers the code is in, innermost
+  /// last. Their names are declared after that (Sema::isOwnInitializerUse).
+  /// A lambda in an initializer is inside it too, though its body does not
+  /// see the scopes around it.
+  llvm::SmallVector<const VarDecl *, 2> Initializing;
   /// The class whose member types and member function signatures are
   /// being resolved, outside of any function body.
   const RecordDecl *CurRecord = nullptr;
@@ -161,6 +171,10 @@ struct PieceContext {
   /// The scope the piece is written in, usually that of the template
   /// parameters: those inside it are its own.
   Scope *AroundPiece = nullptr;
+  /// How far checking the piece has got: the expression being checked, or
+  /// whose uses are being marked. A function that is used for the first
+  /// time is used here.
+  llvm::SMLoc UseLoc;
   /// How many loops enclose the current statement.
   unsigned LoopDepth = 0;
   /// How many switch statements the statement being checked is inside of.
@@ -213,9 +227,6 @@ struct PieceContext {
   /// "if consteval" (or the second of "if !consteval"), innermost last.
   llvm::SmallVector<const CodeRecord *, 2> CompileTimeBranches;
 
-  /// Set while the copy an immediate invocation makes is marked used: it
-  /// is not done by the program.
-  bool CopyComputed = false;
   /// Set while default code is checked where it is
   /// written: what is to be computed is where it is used;
   /// DeferredImmediate is set if there is anything.

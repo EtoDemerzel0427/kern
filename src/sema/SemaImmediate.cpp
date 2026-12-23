@@ -112,7 +112,7 @@ void Sema::noteImmediate(const FunctionDecl *F) {
 
 Sema::ConstantRun Sema::runDefault(const RecordDecl *R) {
   return RunConstant(typedDefault(R->getType(), R->getNameLoc()), R->getType(),
-                     typedBody(), CurFunction,
+                     typedBody(), CurFunction, /*Result=*/nullptr,
                      /*Destroy=*/false);
 }
 
@@ -293,8 +293,6 @@ void Sema::computeWholeObject(const RecordDecl *R, hir::Expr **E,
 }
 
 void Sema::checkImmediateCopy(const FunctionDecl *Fn, bool Assign) {
-  if (CopyComputed && !Assign)
-    return;
   if (!isComputedHere(Fn))
     return;
   // What is copied is an object of the program, whose value the compiler
@@ -331,12 +329,9 @@ void Sema::reportImmediate(PendingImmediate &P) {
   }
   for (HeldDiag &D : P.Diags)
     switch (D.TheKind) {
-    case HeldDiag::Error: {
-      llvm::SaveAndRestore<bool> Value(ValueOnly, D.Harmless);
-      llvm::SaveAndRestore<bool> Reporting(ReportingValue, D.Harmless);
-      error(D.Loc, D.Msg, D.Ranges);
+    case HeldDiag::Error:
+      report(D.Loc, D.Msg, D.Ranges, D.Harmless);
       break;
-    }
     case HeldDiag::Warning:
       warning(D.Loc, D.Msg, D.Ranges);
       break;

@@ -1,0 +1,28 @@
+// A variable's own name in its initializer is an error, but only in the
+// initializer: code checked in the middle of it that is written elsewhere,
+// here a function whose return type is asked for and a class made from a
+// template, means its own names by them.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+import std;
+
+constexpr int32_t x = 40;
+int32_t function() {
+    int32_t x = add(2);
+    return x;
+}
+template <typename T> auto add(T t) { return x + t; }
+
+int32_t member() {
+    int32_t x = Holder<int32_t>{}.get() + 1;
+    return x;
+}
+template <typename T> struct Holder {
+    T a = x;
+    T get() const { return a; }
+};
+
+int32_t main() {
+    // CHECK: 42 41
+    std::println("{} {}", function(), member());
+    return 0;
+}

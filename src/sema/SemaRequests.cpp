@@ -82,16 +82,20 @@ void Sema::whereWritten(const Decl *D, llvm::function_ref<void()> WorkOut) {
     return;
   }
   // In a specialization, the name of the template is the class itself.
-  if (R && D != SpecializationAsked)
+  if (R)
     for (const RecordDecl *C = R; C; C = C->getParentClass())
       if (C->isSpecialization())
         askSpecialization(const_cast<RecordDecl *>(C));
+  whereDeclared(D, WorkOut);
+}
+
+void Sema::whereDeclared(const Decl *D, llvm::function_ref<void()> WorkOut) {
   ContextSwitch Switch(*this);
   CurModule = const_cast<ModuleDecl *>(CheckedModule);
   CurFile = WrittenIn.lookup(D);
   CurUses = Deps ? &Deps->of(CheckedModule) : nullptr;
   InstantiationDepth = Switch.outer().InstantiationDepth;
-  inClassOf(R, WorkOut);
+  inClassOf(dyn_cast<RecordDecl>(D), WorkOut);
 }
 
 //===----------------------------------------------------------------------===//
@@ -353,8 +357,7 @@ void Sema::askSpecialization(Decl *D) {
   // in C++.
   if (D->isKnown(Property::Specialized) || D->isAsked(Property::Specialized))
     return;
-  llvm::SaveAndRestore<const Decl *> Asked(SpecializationAsked, D);
-  whereWritten(D, [&] {
+  whereDeclared(D, [&] {
     // What it is for is not code of the class.
     CurRecord = nullptr;
     ask(D, Property::Specialized, [&] {

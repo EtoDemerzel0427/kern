@@ -726,9 +726,6 @@ std::optional<uint64_t> Sema::checkValueArg(Expr *E, QualType ParamTy) {
 QualType Sema::instantiateClass(const TemplateDecl *T,
                                 llvm::ArrayRef<TemplateArg> Args,
                                 llvm::SMLoc Loc) {
-  // Checking the template's code moves UseLoc; what is used next by the
-  // code that asked for this is used where that code is.
-  llvm::SaveAndRestore<llvm::SMLoc> KeepUse(UseLoc);
   if (needsNewStack()) {
     QualType Result;
     onNewStack([&] { Result = instantiateClass(T, Args, Loc); });
@@ -1328,9 +1325,6 @@ void Sema::forEachClassInside(RecordDecl *R,
 FunctionDecl *Sema::instantiateFunction(const TemplateDecl *T,
                                         llvm::ArrayRef<TemplateArg> Args,
                                         llvm::SMLoc Loc) {
-  // Checking the template's code moves UseLoc; what is used next by the
-  // code that asked for this is used where that code is.
-  llvm::SaveAndRestore<llvm::SMLoc> KeepUse(UseLoc);
   if (needsNewStack()) {
     FunctionDecl *Result = nullptr;
     onNewStack([&] { Result = instantiateFunction(T, Args, Loc); });
@@ -1399,9 +1393,6 @@ void Sema::checkInstantiatedMemberInits(RecordDecl *R) {
 }
 
 void Sema::checkInstantiatedBody(FunctionDecl *F) {
-  // Checking the template's code moves UseLoc; what is used next by the
-  // code that asked for this is used where that code is.
-  llvm::SaveAndRestore<llvm::SMLoc> KeepUse(UseLoc);
   ask(F, Property::Body, [&] { workOutInstantiatedBody(F); });
 }
 
@@ -1526,7 +1517,7 @@ void Sema::noteUses(const FunctionDecl *F) {
   }
 }
 
-void Sema::markCopyOrMoveUsed(const RecordDecl *R, bool IsMove) {
+void Sema::markCopyOrMoveUsed(const RecordDecl *R, bool IsMove, bool Computed) {
   markDestroyUsed(R->getType());
   if (R->hasTrivialCopy())
     return;
@@ -1540,7 +1531,7 @@ void Sema::markCopyOrMoveUsed(const RecordDecl *R, bool IsMove) {
     return;
   if (!Ctor->isDefaulted() || Ctor->isSynthesized()) {
     markUsed(Ctor);
-    if (!Unevaluated)
+    if (!Unevaluated && !Computed)
       checkImmediateCopy(Ctor, /*Assign=*/false);
     // "T(const T&, int32_t n = 0)": every copy passes the default, at
     // what is copied.
@@ -4668,11 +4659,10 @@ void Sema::computeEnumValues(EnumDecl *E) {
           HarmlessRAII Harmless(*this);
           V = evaluateConstant(Value, "the value of a name of an enum");
           if (!V && Diags.getNumErrors() == Before) {
-            llvm::SaveAndRestore<bool> Reporting(ReportingValue, true);
-            error(Name->getNameLoc(),
-                  "the compiler cannot work out the value of '" +
-                      Name->getName() + "'" +
-                      llvm::StringRef(isWhole() ? "" : OtherErrors));
+            valueError(Name->getNameLoc(),
+                       "the compiler cannot work out the value of '" +
+                           Name->getName() + "'" +
+                           llvm::StringRef(isWhole() ? "" : OtherErrors));
           }
         }
         bool Fits = !V || (Signed ? (V->isSigned()

@@ -196,7 +196,8 @@ private:
   /// Runs a constant expression for semantic analysis (Sema::RunConstant).
   Sema::ConstantRun runConstant(Sema &S, const hir::Expr *E, QualType T,
                                 const hir::Body &Code,
-                                const FunctionDecl *Context, bool Destroy);
+                                const FunctionDecl *Context,
+                                const VarDecl *Result, bool Destroy);
   Lowerer Lower;
   Times Timings;
   /// Which names each module, and each instantiation, looked up.
