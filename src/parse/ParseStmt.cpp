@@ -22,11 +22,24 @@ Stmt *Parser::parseStatement() {
   // "co_return x;": the lexer reported the word; the statement is dropped.
   if (cur().is(tok::identifier)) {
     llvm::StringRef Word = cur().getText();
-    if (Word == "co_return" || Word == "co_yield" || Word == "throw")
+    if (Word == "co_return" || Word == "co_yield" || Word == "throw" ||
+        Word == "goto" || Word == "typedef")
       return nullptr;
     if (Word == "co_await") // "co_await x;" is checked as "x;"
       return consume(), parseStatement();
+    if (peek().is(tok::colon)) {
+      // "again: ...": the statement behind it is parsed as ever.
+      errorAtCur("Kern has no labels, since it has no 'goto'; write a loop, "
+                 "or leave with 'break', 'continue' or 'return'");
+      consume();
+      consume();
+      if (cur().is(tok::r_brace))
+        return Ctx.create<NullStmt>(rangeFrom(Start));
+      return parseStatement();
+    }
   }
+  if (rejectAttributes())
+    return parseStatement();
   switch (cur().getKind()) {
   case tok::l_brace:
     return parseCompoundStmt();
@@ -81,6 +94,39 @@ Stmt *Parser::parseStatement() {
     return nullptr;
   case tok::kw_switch:
     return parseSwitchStmt();
+  case tok::kw_extern:
+    errorAtCur("an 'extern' declaration belongs outside of functions");
+    return nullptr;
+  case tok::kw_namespace:
+    errorAtCur("Kern has no namespace aliases; write the name of the module");
+    return nullptr;
+  case tok::kw_else:
+    errorAtCur("this 'else' belongs to no 'if'");
+    consume();
+    parseStatement();
+    ++NumDropped;
+    return Ctx.create<NullStmt>(rangeFrom(Start));
+  case tok::kw_try: {
+    if (peek().isNot(tok::l_brace))
+      break;
+    // "try { ... } catch (...) { ... }": the lexer reported "catch". The
+    // block is checked; the handlers, whose variables have no meaning
+    // here, are not.
+    consume();
+    Stmt *Block = parseCompoundStmt();
+    if (cur().isNot(tok::identifier) || cur().getText() != "catch")
+      errorAtCur("a 'try' block needs a 'catch' in C++, and Kern has no "
+                 "exceptions; 'try' stands in front of an expression");
+    while (cur().is(tok::identifier) && cur().getText() == "catch") {
+      consume();
+      if (cur().is(tok::l_paren))
+        skipBalanced();
+      if (cur().is(tok::l_brace))
+        skipBalanced();
+    }
+    ++NumDropped;
+    return Block;
+  }
   case tok::kw_case:
   case tok::kw_default:
     // No jumping into the middle of a loop or a block (Duff's device).
@@ -89,17 +135,8 @@ Stmt *Parser::parseStatement() {
     return nullptr;
   case tok::l_square:
     if (peek(1).is(tok::l_square)) {
-      // The only attribute so far.
-      consume();
-      consume();
-      if (cur().isNot(tok::identifier) || cur().getText() != "fallthrough") {
-        errorAtCur("unknown attribute; the only one is '[[fallthrough]]'");
-        return nullptr;
-      }
-      consume();
-      if (!expect(tok::r_square, "to close the attribute") ||
-          !expect(tok::r_square, "to close the attribute"))
-        return nullptr;
+      // rejectAttributes left only "[[fallthrough]]".
+      skipBalanced();
       expect(tok::semi, "after '[[fallthrough]]'");
       return Ctx.create<FallthroughStmt>(rangeFrom(Start));
     }
@@ -239,10 +276,99 @@ Stmt *Parser::parseStaticAssert() {
 }
 
 // if-stmt:
-//   'if' 'constexpr'? '(' (var-decl)? expression ')' statement
+//   'if' 'constexpr'? '(' init-statement? expression ')' statement
 //   ('else' statement)?
 //   'if' '!'? 'consteval' compound-stmt ('else' compound-stmt)?
+Stmt *Parser::leaveOutStatement(size_t First, size_t Open) {
+  if (Tokens[Open].isNot(tok::l_paren))
+    return nullptr;
+  size_t At = Index;
+  Index = Open;
+  skipBalanced();
+  if (At >= Index || cur().is(tok::eof)) {
+    Index = At; // the error was in the body
+    return nullptr;
+  }
+  // "if (using T = ...; c)": T is a type in what is left out.
+  size_t Known = LocalTypeNames.size();
+  llvm::scope_exit Forget([&] { LocalTypeNames.resize(Known); });
+  if (Tokens[Open + 1].is(tok::kw_using) &&
+      Tokens[Open + 2].is(tok::identifier))
+    LocalTypeNames.push_back(Tokens[Open + 2].getText());
+  if (Tokens[First].is(tok::kw_switch) && cur().is(tok::l_brace))
+    skipBalanced(); // "case" means nothing without the switch
+  else
+    parseStatement();
+  if (Tokens[First].is(tok::kw_if) && tryConsume(tok::kw_else))
+    parseStatement();
+  ++NumDropped;
+  return Ctx.create<NullStmt>(rangeFrom(Tokens[First].getLocation()));
+}
+
+bool Parser::headerHasSemi() const {
+  unsigned Depth = 0;
+  for (unsigned I = 0;; ++I) {
+    const Token &T = peek(I);
+    if (T.is(tok::eof))
+      return false;
+    if (T.isOneOf(tok::l_paren, tok::l_square, tok::l_brace))
+      ++Depth;
+    else if (T.isOneOf(tok::r_paren, tok::r_square, tok::r_brace) &&
+             Depth-- == 0)
+      return false;
+    else if (T.is(tok::semi) && Depth == 0)
+      return true;
+  }
+}
+
+bool Parser::parseInitStatement(Stmt *&Init, const char *Before) {
+  llvm::SMLoc Start = cur().getLocation();
+  if (tryConsume(tok::semi))
+    return true; // "if (; cond)"
+  if (cur().is(tok::kw_using)) {
+    errorAtCur("a type alias inside a function is not implemented yet; "
+               "declare it at namespace scope or in a class");
+    return false;
+  }
+  if (isStartOfDeclaration()) {
+    VarDecl *Var = parseVarDecl(/*InForInit=*/true);
+    if (!Var)
+      return false;
+    Init = Ctx.create<DeclStmt>(Var, rangeFrom(Start));
+    return true;
+  }
+  Expr *E = parseExpression();
+  if (E)
+    E = rejectComma(E, Before);
+  if (!E || !expect(tok::semi, "after the first statement in the parentheses"))
+    return false;
+  Init = Ctx.create<ExprStmt>(E, rangeFrom(Start));
+  return true;
+}
+
+bool Parser::rejectAttributes() {
+  bool Any = false;
+  while (cur().is(tok::l_square) && peek().is(tok::l_square) &&
+         peek(2).is(tok::identifier) &&
+         !(peek(2).getText() == "fallthrough" && peek(3).is(tok::r_square))) {
+    error(peek(2).getLocation(),
+          "unknown attribute; the only one for a statement is "
+          "'[[fallthrough]]'");
+    skipBalanced();
+    Any = true;
+  }
+  return Any;
+}
+
 Stmt *Parser::parseIfStmt() {
+  size_t First = Index;
+  size_t Open = First + (peek().is(tok::kw_constexpr) ? 2 : 1);
+  if (Stmt *If = parseIfHeaderAndBranches())
+    return If;
+  return leaveOutStatement(First, Open);
+}
+
+Stmt *Parser::parseIfHeaderAndBranches() {
   llvm::SMLoc Start = cur().getLocation();
   auto Names = lambdaScope();
   consume(); // 'if'
@@ -255,18 +381,18 @@ Stmt *Parser::parseIfStmt() {
   if (!expect(tok::l_paren, IsConstexpr ? "after 'if constexpr'" : "after 'if'"))
     return nullptr;
 
-  // if (init; cond): the init is a declaration, which brings its own ';'.
   Stmt *Init = nullptr;
   Expr *Cond = nullptr;
+  if (headerHasSemi() &&
+      !parseInitStatement(Init, "evaluate the first expression before the "
+                                "'if'"))
+    return nullptr;
   if (VarDecl *V = parseConditionDeclaration("if")) {
+    // In scope in both branches, so that its uses are quiet.
+    if (Init)
+      return nullptr;
     Init = Ctx.create<DeclStmt>(V, V->getRange());
     Cond = Ctx.create<BoolLiteral>(true, V->getRange());
-  } else if (isStartOfDeclaration()) {
-    llvm::SMLoc InitStart = cur().getLocation();
-    VarDecl *Var = parseVarDecl();
-    if (!Var)
-      return nullptr;
-    Init = Ctx.create<DeclStmt>(Var, rangeFrom(InitStart));
   }
 
   if (!Cond)
@@ -331,6 +457,13 @@ Stmt *Parser::parseIfConsteval(llvm::SMLoc Start) {
 // while-stmt:
 //   'while' '(' expression ')' statement
 Stmt *Parser::parseWhileStmt() {
+  size_t First = Index;
+  if (Stmt *Loop = parseWhileHeaderAndBody())
+    return Loop;
+  return leaveOutStatement(First, First + 1);
+}
+
+Stmt *Parser::parseWhileHeaderAndBody() {
   auto Names = lambdaScope();
   llvm::SMLoc Start = cur().getLocation();
   consume(); // 'while'
@@ -377,7 +510,11 @@ VarDecl *Parser::parseConditionDeclaration(llvm::StringRef Keyword) {
     return nullptr;
   Token Name = consume();
   error(Name.getLocation(),
-        Keyword == "if"
+        Keyword == "switch"
+            ? "the value to switch on cannot be a declaration in Kern; declare "
+              "it first, as in 'switch (auto " + Name.getText().str() +
+                  " = ...; " + Name.getText().str() + ")'"
+        : Keyword == "if"
             ? "a condition cannot declare a variable in Kern; declare it "
               "first, as in 'if (bool " + Name.getText().str() + " = ...; " +
                   Name.getText().str() + ")'"
@@ -400,19 +537,42 @@ VarDecl *Parser::parseConditionDeclaration(llvm::StringRef Keyword) {
 }
 
 // switch-stmt:
-//   'switch' '(' expression ')' '{' section* '}'
+//   'switch' '(' init-statement? expression ')' '{' section* '}'
 // section:
 //   label+ statement*
 // label:
 //   'case' expression ':' | 'default' ':'
 Stmt *Parser::parseSwitchStmt() {
+  size_t First = Index;
+  if (Stmt *Switch = parseSwitchHeaderAndBody())
+    return Switch;
+  return leaveOutStatement(First, First + 1);
+}
+
+Stmt *Parser::parseSwitchHeaderAndBody() {
   auto Names = lambdaScope();
   llvm::SMLoc Start = cur().getLocation();
   consume(); // 'switch'
 
   if (!expect(tok::l_paren, "after 'switch'"))
     return nullptr;
-  Expr *Cond = parseExpression();
+  Stmt *Init = nullptr;
+  if (headerHasSemi() &&
+      !parseInitStatement(Init, "evaluate the first expression before the "
+                                "'switch'"))
+    return nullptr;
+  Expr *Cond = nullptr;
+  if (VarDecl *V = parseConditionDeclaration("switch")) {
+    if (Init)
+      return nullptr;
+    Init = Ctx.create<DeclStmt>(V, V->getRange());
+    Cond = Ctx.create<DeclRefExpr>(V->getName(), V->getRange());
+  } else {
+    Cond = parseExpression();
+    if (Cond)
+      Cond = rejectComma(Cond, "evaluate the first expression before the "
+                               "'switch'");
+  }
   if (!Cond)
     return nullptr;
   if (!expect(tok::r_paren, "after the value to switch on"))
@@ -433,7 +593,7 @@ Stmt *Parser::parseSwitchStmt() {
   bool Broken = false;
   while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
     llvm::SmallVector<CaseLabel, 4> Labels;
-    while (cur().isOneOf(tok::kw_case, tok::kw_default)) {
+    while (rejectAttributes(), cur().isOneOf(tok::kw_case, tok::kw_default)) {
       llvm::SMLoc Loc = cur().getLocation();
       Expr *Value = nullptr;
       if (consume().is(tok::kw_case)) {
@@ -447,6 +607,13 @@ Stmt *Parser::parseSwitchStmt() {
           continue;
         }
       }
+      if (Value && cur().is(tok::ellipsis)) {
+        errorAtCur("Kern has no ranges of cases, a GNU extension of C++; "
+                   "write a 'case' for each value, or use 'if'");
+        consume();
+        if (!parseExpression())
+          Broken = true;
+      }
       expect(tok::colon, Value ? "after the value of a case"
                                : "after 'default'");
       Labels.push_back({Value, Loc});
@@ -459,7 +626,8 @@ Stmt *Parser::parseSwitchStmt() {
 
     llvm::SMLoc BodyStart = cur().getLocation();
     llvm::SmallVector<Stmt *, 8> Body;
-    while (!cur().isOneOf(tok::kw_case, tok::kw_default, tok::r_brace,
+    while (rejectAttributes(),
+           !cur().isOneOf(tok::kw_case, tok::kw_default, tok::r_brace,
                           tok::eof)) {
       if (Stmt *S = parseStatement())
         Body.push_back(S);
@@ -475,7 +643,7 @@ Stmt *Parser::parseSwitchStmt() {
   }
   if (!expect(tok::r_brace, "to close the switch"))
     return nullptr;
-  return Ctx.create<SwitchStmt>(Cond, Ctx.copyArray<UsingEnumStmt *>(Usings),
+  return Ctx.create<SwitchStmt>(Init, Cond, Ctx.copyArray<UsingEnumStmt *>(Usings),
                                 Ctx.copyArray<SwitchSection>(Sections),
                                 rangeFrom(Start));
 }
@@ -531,21 +699,7 @@ Stmt *Parser::parseForStmt() {
   size_t Open = Index + 1;
   if (Stmt *Loop = parseForLoop())
     return Loop;
-  if (Tokens[Open].isNot(tok::l_paren))
-    return nullptr;
-  // After an error inside the parentheses the whole loop is left out, body
-  // and all: the header has ';'s of its own, which end no statement, and
-  // the body uses names the header would have declared.
-  size_t At = Index;
-  Index = Open;
-  skipBalanced();
-  if (At >= Index || cur().is(tok::eof)) {
-    Index = At; // the error was in the body
-    return nullptr;
-  }
-  parseStatement();
-  ++NumDropped;
-  return Ctx.create<NullStmt>(rangeFrom(Tokens[Open - 1].getLocation()));
+  return leaveOutStatement(Open - 1, Open);
 }
 
 Stmt *Parser::parseForLoop() {
@@ -558,6 +712,7 @@ Stmt *Parser::parseForLoop() {
 
   Stmt *Init = nullptr;
   llvm::SMLoc InitStart = cur().getLocation();
+  rejectAttributes();
   if (tryConsume(tok::semi)) {
     // no initializer
   } else if (isStartOfDeclaration()) {
@@ -565,8 +720,11 @@ Stmt *Parser::parseForLoop() {
     if (!Var)
       return nullptr;
     if (cur().is(tok::colon))
-      return parseRangeFor(Start, Var);
+      return parseRangeFor(Start, nullptr, Var);
     Init = Ctx.create<DeclStmt>(Var, rangeFrom(InitStart));
+  } else if (cur().is(tok::identifier) && peek().is(tok::identifier)) {
+    errorAtCur("unknown type name '" + cur().getText() + "'");
+    return nullptr;
   } else {
     Expr *E = parseExpression();
     if (!E)
@@ -574,9 +732,27 @@ Stmt *Parser::parseForLoop() {
     E = rejectComma(E, "evaluate the first expression before the loop");
     if (!E)
       return nullptr;
+    if (cur().is(tok::colon)) {
+      error(InitStart, "the variable of a range-based for is a new one and "
+                       "needs its type, as in 'for (auto x : v)'");
+      return nullptr;
+    }
     if (!expect(tok::semi, "after the for-loop initializer"))
       return nullptr;
     Init = Ctx.create<ExprStmt>(E, rangeFrom(InitStart));
+  }
+
+  // "for (init; T x : range)" (C++20): one ';', and a variable behind it.
+  if (!headerHasSemi() && (rejectAttributes(), isStartOfDeclaration())) {
+    VarDecl *Var = parseVarDecl(/*InForInit=*/true);
+    if (!Var)
+      return nullptr;
+    if (cur().isNot(tok::colon)) {
+      errorAtCur("expected ':' and what to loop over, or a ';' after the "
+                 "condition");
+      return nullptr;
+    }
+    return parseRangeFor(Start, Init, Var);
   }
 
   Expr *Cond = nullptr;
@@ -607,10 +783,16 @@ Stmt *Parser::parseForLoop() {
 }
 
 // range-for:
-//   'for' '(' type identifier ':' expression ')' statement
-Stmt *Parser::parseRangeFor(llvm::SMLoc Start, VarDecl *LoopVar) {
+//   'for' '(' init-statement? type identifier ':' range ')' statement
+// range:
+//   expression | '{' (expression (',' expression)*)? '}'
+Stmt *Parser::parseRangeFor(llvm::SMLoc Start, Stmt *Init, VarDecl *LoopVar) {
   llvm::SMLoc Colon = consume().getLocation();
-  Expr *Range = parseExpression();
+  Expr *Range =
+      cur().is(tok::l_brace) ? parseBracedList() : parseExpression();
+  if (Range)
+    Range = rejectComma(Range, "evaluate the first expression before the "
+                               "loop");
   if (!Range)
     return nullptr;
   if (!expect(tok::r_paren, "to close the for-loop header"))
@@ -655,7 +837,7 @@ Stmt *Parser::parseRangeFor(llvm::SMLoc Start, VarDecl *LoopVar) {
                                             Body->getRange());
   auto *Loop = Ctx.create<ForStmt>(nullptr, Cond, Inc, LoopBody,
                                    rangeFrom(Start));
-  return Ctx.create<RangeForStmt>(RangeVar, BeginVar, EndVar, Loop, LoopVar,
+  return Ctx.create<RangeForStmt>(Init, RangeVar, BeginVar, EndVar, Loop, LoopVar,
                                   Range, rangeFrom(Start));
 }
 

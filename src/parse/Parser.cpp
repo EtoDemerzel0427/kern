@@ -3295,7 +3295,9 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     // No return type in front: "operator T()", which turns the object
     // into a T.
     Token Op = consume();
-    if (!isTypeStart(cur())) {
+    if (typeNameLength() == 0 &&
+        !cur().isOneOf(tok::kw_const, tok::kw_typename, tok::kw_decltype,
+                       tok::kw_auto)) {
       error(Op.getLocation(),
             "an operator function needs its return type in front, as in "
             "'bool operator==(...)'; only a conversion operator, 'operator "

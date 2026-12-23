@@ -423,6 +423,24 @@ private:
   Stmt *parseStatement();
   CompoundStmt *parseCompoundStmt();
   Stmt *parseIfStmt();
+  Stmt *parseIfHeaderAndBranches();
+  /// After a statement "word (...)" at token First failed: if the error
+  /// was inside the parentheses, which open at token Open, the whole
+  /// statement is left out, body and all. The header has ';'s of its own,
+  /// which end no statement, and the body uses names the header would
+  /// have declared. Null, moving nothing, if the error was elsewhere.
+  Stmt *leaveOutStatement(size_t First, size_t Open);
+  /// Whether there is a ';' between here and the ')' that closes the
+  /// header of the statement, outside of any brackets.
+  bool headerHasSemi() const;
+  /// The "init;" of "if (init; cond)", "switch (init; value)" and
+  /// "for (init; T x : range)": a declaration, an expression or nothing,
+  /// with the ';'. False after an error.
+  bool parseInitStatement(Stmt *&Init, const char *Before);
+  /// "[[likely]]" and the like in front of a statement or a label: an
+  /// error for each, and they are passed over. "[[fallthrough]]" is not
+  /// one of them. Returns whether there were any.
+  bool rejectAttributes();
   Stmt *parseIfConsteval(llvm::SMLoc Start);
   /// "consteval" where "constexpr" would go: an error, then taken as
   /// "constexpr".
@@ -438,17 +456,19 @@ private:
   /// V, marked as a declaration the parser reported an error in.
   VarDecl *invalidVar(VarDecl *V);
   Stmt *parseWhileStmt();
+  Stmt *parseWhileHeaderAndBody();
   /// "if (bool b = f())", "while (T x = next())": a variable declared in
   /// the condition, which Kern does not have. Reports it and returns the
   /// variable (invalid, so its uses are quiet), with the tokens up to the
   /// ')' consumed; null, consuming nothing, if this is no such thing.
   VarDecl *parseConditionDeclaration(llvm::StringRef Keyword);
   Stmt *parseSwitchStmt();
+  Stmt *parseSwitchHeaderAndBody();
   Stmt *parseUsingEnum();
   Stmt *parseDoStmt();
   Stmt *parseForStmt();
   Stmt *parseForLoop();
-  Stmt *parseRangeFor(llvm::SMLoc Start, VarDecl *LoopVar);
+  Stmt *parseRangeFor(llvm::SMLoc Start, Stmt *Init, VarDecl *LoopVar);
   Stmt *parseReturnStmt();
   /// An expression used as a condition. Rejects a bare assignment (spec §7.1).
   Expr *parseCondition();

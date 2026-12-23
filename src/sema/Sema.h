@@ -260,13 +260,29 @@ private:
   /// "for (int32_t i = 0; ...) { int32_t i = 5; }" is an error. Without
   /// OwnScope the statement has no variables of its own (while, do), and
   /// the body hides names like any block.
-  void checkSubstatement(Stmt *S, bool OwnScope = true);
-  /// The scopes checkSubstatement made, whose names conflict with those
-  /// of the scope around them.
-  llvm::SmallVector<size_t, 4> SubstatementScopes;
+  /// The statement's variables are those of the scope around the body, or
+  /// of all scopes from Scopes[Outer] on.
+  void checkSubstatement(Stmt *S, bool OwnScope = true, size_t Outer = 0);
+  /// The scopes of such bodies: the names declared in Scopes[Inner]
+  /// conflict with those of Scopes[Outer] and up to it, which are the
+  /// statement's own. More than one level lies between them only in "for
+  /// (init; T x : range)", which is several statements in one.
+  struct SubstatementScope {
+    size_t Inner, Outer;
+  };
+  llvm::SmallVector<SubstatementScope, 4> SubstatementScopes;
   /// The loop a range-based for is checked as: its body starts with the
   /// loop variable, then the body that was written.
   const Stmt *RangeForLoop = nullptr;
+  /// The scope in Scopes of that loop's init-statement and range.
+  size_t RangeForScope = 0;
+  /// While the hidden variable of "for (T x : {a, b})" is checked: the
+  /// std::initializer_list it refers to.
+  QualType RangeListTy;
+  /// That type: the elements have one type, as when C++ deduces "auto";
+  /// literals take the type of the others, or that of the loop variable.
+  /// Null after an error.
+  QualType rangeListType(InitListExpr *List, const VarDecl *LoopVar);
   /// Finds what a plain name refers to. Inside a member function the
   /// search goes: local scopes, then the members of the class, then
   /// namespace scope. So a local variable hides a member, and a member
@@ -2044,6 +2060,9 @@ private:
   /// statement of a case that is not the last.
   llvm::SmallPtrSet<const Stmt *, 4> Fallthroughs;
   void checkSwitch(SwitchStmt *S);
+  /// Converts E, an object of a class, to the one integer, char or enum
+  /// type it converts to; an error if there is none or more than one.
+  bool convertToSwitchable(Expr *E);
   /// Whether control never gets past S to the statement after it in a
   /// case of a switch: it returns, or leaves with break or continue.
   bool leavesCase(const Stmt *S) const;

@@ -215,11 +215,13 @@ private:
 /// "range" live until the loop is over (C++23, P2718).
 class RangeForStmt : public Stmt {
 public:
-  RangeForStmt(DeclStmt *RangeVar, DeclStmt *BeginVar, DeclStmt *EndVar,
-               ForStmt *Loop, VarDecl *LoopVar, Expr *RangeExpr,
+  RangeForStmt(Stmt *Init, DeclStmt *RangeVar, DeclStmt *BeginVar,
+               DeclStmt *EndVar, ForStmt *Loop, VarDecl *LoopVar, Expr *RangeExpr,
                llvm::SMRange Range)
-      : Stmt(K_RangeFor, Range), RangeVar(RangeVar), BeginVar(BeginVar),
-        EndVar(EndVar), Loop(Loop), LoopVar(LoopVar), RangeExpr(RangeExpr) {}
+      : Stmt(K_RangeFor, Range), Init(Init), RangeVar(RangeVar),
+        BeginVar(BeginVar), EndVar(EndVar), Loop(Loop), LoopVar(LoopVar), RangeExpr(RangeExpr) {}
+  /// "for (init; T x : range)"; may be null.
+  Stmt *getInit() const { return Init; }
   DeclStmt *getRangeVar() const { return RangeVar; }
   DeclStmt *getBeginVar() const { return BeginVar; }
   DeclStmt *getEndVar() const { return EndVar; }
@@ -231,6 +233,7 @@ public:
   static bool classof(const Stmt *S) { return S->getKind() == K_RangeFor; }
 
 private:
+  Stmt *Init;
   DeclStmt *RangeVar;
   DeclStmt *BeginVar;
   DeclStmt *EndVar;
@@ -303,9 +306,12 @@ struct SwitchSection {
 /// switch (cond) { case a: ... default: ... }
 class SwitchStmt : public Stmt {
 public:
-  SwitchStmt(Expr *Cond, llvm::ArrayRef<UsingEnumStmt *> Usings,
+  SwitchStmt(Stmt *Init, Expr *Cond, llvm::ArrayRef<UsingEnumStmt *> Usings,
              llvm::ArrayRef<SwitchSection> Sections, llvm::SMRange Range)
-      : Stmt(K_Switch, Range), Cond(Cond), Usings(Usings), Sections(Sections) {}
+      : Stmt(K_Switch, Range), Init(Init), Cond(Cond), Usings(Usings),
+        Sections(Sections) {}
+  /// "switch (init; value)"; may be null.
+  Stmt *getInit() const { return Init; }
   Expr *getCond() const { return Cond; }
   /// "switch (c) { using enum Color; case Red: ...": what is written
   /// before the first case. It holds for every case.
@@ -321,6 +327,7 @@ public:
   static bool classof(const Stmt *S) { return S->getKind() == K_Switch; }
 
 private:
+  Stmt *Init;
   Expr *Cond;
   llvm::ArrayRef<UsingEnumStmt *> Usings;
   llvm::ArrayRef<SwitchSection> Sections;

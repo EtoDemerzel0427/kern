@@ -4918,6 +4918,96 @@ QualType Sema::listConstructorElement(const FunctionDecl *C) const {
   return Args.size() == 1 && !Args[0].IsValue ? Args[0].Ty : QualType();
 }
 
+QualType Sema::rangeListType(InitListExpr *List, const VarDecl *LoopVar) {
+  const ModuleDecl *Std = importedStd();
+  if (!Std) {
+    error(List->getLoc(),
+          "a loop over '{...}' goes over a 'std::initializer_list', and this "
+          "file does not import 'std'; add 'import std;' at the top of the "
+          "file",
+          List->getRange());
+    return {};
+  }
+  noteName(Std, "initializer_list");
+  const auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(
+      Std->Names.lookup("initializer_list"));
+  if (!Template) {
+    error(List->getLoc(), "the standard library has no 'initializer_list'",
+          List->getRange());
+    return {};
+  }
+  if (!expandArgs(List, List->getArgs()))
+    return {};
+  llvm::ArrayRef<Expr *> Elems = argsOf(List);
+  QualType Elem;
+  const Expr *First = nullptr;
+  bool Valid = true;
+  auto Take = [&](Expr *E, QualType Ty) {
+    if (!Ty) {
+      Valid = false;
+      return;
+    }
+    Ty = Ty.withoutConst();
+    if (Elem && Ty != Elem) {
+      error(E->getLoc(),
+            "the elements of a loop over '{...}' have one type, and this one "
+            "is of type '" + toString(Ty) + "', not '" + toString(Elem) + "'",
+            E->getRange());
+      note(First->getLoc(), "the first one is here");
+      Valid = false;
+    } else if (!Elem) {
+      Elem = Ty;
+      First = E;
+    }
+  };
+  for (Expr *E : Elems) {
+    if (const auto *Inner = dyn_cast<InitListExpr>(E);
+        Inner && Inner->isBracedList()) {
+      error(E->getLoc(), "'{...}' does not say what it creates; write its "
+                         "type in front of it, 'T{...}'",
+            E->getRange());
+      Valid = false;
+    } else if (!hasLiteralType(E)) {
+      Take(E, checkExpr(E));
+    }
+  }
+  if (!Valid)
+    return {};
+  if (!Elem || !Elem->isInteger()) {
+    // Only literals, or nothing at all: the loop variable decides.
+    const TypeRepr *Written = LoopVar->getTypeRepr();
+    while (const auto *Ref = dyn_cast<ReferenceTypeRepr>(Written))
+      Written = Ref->getReferent();
+    QualType Var;
+    if (const auto *B = dyn_cast<BuiltinTypeRepr>(Written);
+        B && B->getBuiltinKind() != BuiltinTypeKind::Auto)
+      Var = Ctx.getBuiltinType(B->getBuiltinKind());
+    else if (isa<NamedTypeRepr>(Written)) // "T", an alias
+      Var = resolveType(const_cast<TypeRepr *>(Written));
+    if (Var)
+      Var = Var.getNonReferenceType().withoutConst();
+    if (Var && !Var->isInteger())
+      Var = {};
+    for (Expr *E : Elems)
+      if (hasLiteralType(E))
+        Take(E, checkExpr(E, Var));
+    if (!Valid)
+      return {};
+  }
+  if (!Elem || Elem->isVoid() || Elem->isNullPtr()) {
+    error(List->getLoc(),
+          Elem ? "a loop cannot go over values of type '" + toString(Elem) +
+                     "'"
+               : "a loop over '{}' has no elements to take a type from",
+          List->getRange());
+    return {};
+  }
+  TemplateArg Arg;
+  Arg.Ty = Elem;
+  return instantiateClass(Template, Ctx.copyArray(llvm::ArrayRef(Arg)),
+                          List->getLoc());
+}
+
 QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
   setType(E, {});
   bool Valid = expandArgs(E, E->getArgs());

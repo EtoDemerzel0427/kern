@@ -1605,7 +1605,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   - 默认值里不能写 lambda（§6.1）。
 - **`= delete`** 和 C++ 一样，可以写在任何函数上，包括普通函数、成员函数、构造函数、运算符和函数模板：被删除的函数照常参加重载决议，选中它就报错，并指向声明。典型用法是 `int32_t half(double) = delete;` 挡住会隐式转换的调用，以及删掉拷贝操作（§5.4）。取被删除函数的地址也报错。`= delete` 只能写在第一个声明上，被删除的函数不能有函数体。析构函数不能 `= delete`：Kern 的对象生命周期结束时总要析构。
 - 没有 C 风格变参，`extern "C"` 声明除外。传给 `...` 的实参按 C 的调用约定提升：比 32 位窄的整数、`bool`、`char` 提升为 `int32_t`，`float` 提升为 `double`。
-- **有返回值的函数，每条执行路径都必须以 `return` 结束**，否则是编译错误。在 C++ 里走到函数末尾是 UB。检查只看语句结构，不看条件的值，例外有两个：`while (true)` 和 `for (;;)` 里面没有 `break` 就认为不会结束；调用 `[[noreturn]]` 函数的语句（`std::panic(...);`）之后也不会继续。`main` 保留 C++ 的特例，走到末尾等于 `return 0`。函数体里有解析器读不懂、丢掉的语句时不做这个检查，`[[noreturn]]` 函数的检查也一样：丢掉的可能正是 `return`，再报一个"走到末尾"只是重复同一个错误。
+- **有返回值的函数，每条执行路径都必须以 `return` 结束**，否则是编译错误。在 C++ 里走到函数末尾是 UB。检查只看语句结构，不看条件的值，例外有两个：条件就写着 `true` 的循环（`while (true)`、`do ... while (true)`、`for (; true;)`）和 `for (;;)`，里面没有 `break` 就认为不会结束；调用 `[[noreturn]]` 函数的语句（`std::panic(...);`）之后也不会继续。`main` 保留 C++ 的特例，走到末尾等于 `return 0`。函数体里有解析器读不懂、丢掉的语句时不做这个检查，`[[noreturn]]` 函数的检查也一样：丢掉的可能正是 `return`，再报一个"走到末尾"只是重复同一个错误。
 - 没有 `inline` 关键字。模块内没有 ODR 问题，跨模块的内联由编译器决定：-O1 及以上用 ThinLTO，按整个程序的调用图决定把哪些函数内联到别的模块里（§15）。
 - 命名空间作用域的 `static`（内部链接）去掉了，因为不 `export` 就已经是模块私有的。
 - 保留属性 `[[nodiscard]]`、`[[noreturn]]`、`[[no_unique_address]]`、`[[maybe_unused]]`、`[[fallthrough]]`、`[[deprecated]]`。C++23 的 `[[assume(条件)]]` 还没有，写了报"未知的属性"。已经实现的是前两个、`[[no_unique_address]]`（§5.1）和 `[[fallthrough]]`（§7.3）：
@@ -1687,8 +1687,9 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 
 ### 7.2 控制流
 
-- `if`、`if (init; cond)`、`if constexpr`、`while`、`do-while`、C 风格 `for`、range-for `for (auto& x : v)`，都和 C++ 一样。
-- `for` 的循环体、range-for 的循环体、`if` 的分支不能再声明这条语句自己的变量（`for (int32_t i = 0; ...) { int32_t i = 5; }`），和 C++ 一样报重定义（[basic.scope.block]/2）；里面再套一层块就可以。`while`、`do` 的循环体可以遮住外面的名字，和普通的块一样。
+- `if`、`if (init; cond)`、`if constexpr`、`while`、`do-while`、C 风格 `for`、range-for `for (auto& x : v)`，都和 C++ 一样。`init` 可以是一个声明、一个表达式，或者空的（`if (; b)`）；还不能是类型别名。
+- 条件里不能声明变量：C++ 的 `if (T x = f())` 写成 `if (T x = f(); x)`，条件是什么写在明处；`while (T x = f())` 把声明放进循环体，用 `break` 离开。
+- `for` 的循环体、range-for 的循环体、`if` 的分支、`switch` 的每个 `case` 不能再声明这条语句自己的变量（`for (int32_t i = 0; ...) { int32_t i = 5; }`），和 C++ 一样报重定义（[basic.scope.block]/2）；里面再套一层块就可以。`while`、`do` 的循环体可以遮住外面的名字，和普通的块一样。
 - 返回 `void` 的函数里可以写 `return g();`，只要 `g()` 也是 `void`，和 C++ 一样。泛型代码靠它把调用的结果原样交出去，不用区分有没有返回值。
 - **range-for** 的含义和 C++ 的定义一样，就是下面这段代码，编译器也是照这样展开的（`--dump-ast` 能看到）：
 
@@ -1702,9 +1703,11 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   - `v` 必须是有成员函数 `begin()` 和 `end()` 的类。迭代器可以是指针，也可以是有 `*`、`++`、`==` 的类；`begin()` 和 `end()` 的返回类型可以不同（C++17 起）。C++ 还接受 C 数组和非成员的 `begin(v)`/`end(v)`（靠 ADL），Kern 两样都没有。
   - `v` 是 `const` 时调用的是 `const` 的 `begin()`，元素也就是 `const` 的：`for (auto& x : c)` 里的 `x` 改不了。
   - `v` 这个表达式里的临时对象都活到循环结束（C++23，P2718），所以 `for (auto x : f().items())` 没有悬垂引用。提前 `break`、`return` 时它们照常析构。
-  - 循环变量不能是 `constexpr`。还没有 C++20 的 `for (init; x : v)`。
+  - 循环变量不能是 `constexpr`。
+  - `for (init; T x : v)`（C++20）：`init` 和 `if` 的一样，它的变量活到循环结束，循环变量和循环体不能再声明同名的。
+  - `for (T x : {a, b, c})` 循环一个 `std::initializer_list`，要导入 `std`。元素是 `const` 的，活到循环结束。元素的类型要相同，和 C++ 一样；字面量没有自己的类型（§1），跟着别的元素走，全是字面量时跟着循环变量走：`for (uint8_t x : {1, 255})`、`for (int64_t x : {1, 5000000000})`。后一个在 C++ 里报错，因为 `1` 是 `int`、`5000000000` 是 `long`。
 - 局部变量可以写 `auto&& r = e;`：`e` 是还在用的对象时 `r` 是它的普通引用，是一个值时 `r` 是右值引用，这个值活到 `r` 的作用域结束。
-- **没有 `goto`。**
+- **没有 `goto`**，也就没有标签。
 
 ### 7.3 switch
 
@@ -1718,7 +1721,8 @@ switch (c) {
 
 - 每个非空的 `case` 必须以 `break`、`return`、`continue`、panic 结束，或者写明 `[[fallthrough]]`，否则报错。
 - 对 `enum class` 做 `switch` 时，如果没有 `default`，就必须覆盖所有枚举值，否则报错。
-- 只能对整数、`char` 和 `enum class` 做 `switch`。
+- 只能对整数、`char` 和 `enum class` 做 `switch`，或者对一个类对象：它要有 `implicit` 的转换运算符，而且只能转换到其中一个类型，和 C++ 一样。
+- `switch (init; value)` 里的 `init` 和 `if` 的一样（§7.2），它的变量在每个 `case` 里可见。
 
 **目前实现到哪里（M4j、M4k）**。三种 `switch` 都已经实现；以 panic 结尾还没有（要等标准库）。枚举的部分见 §4.6，其余细节：
 
@@ -1727,10 +1731,10 @@ switch (c) {
 - **最后一个 case 也要结束**，不能靠"后面没有了"。这样以后在它后面再加一个 case 不会改变它的含义。最后一个 case 里写 `[[fallthrough]]` 是错误。
 - **`[[fallthrough]];` 只能是一个 case 的最后一条语句**。写在别处（`if` 里面、语句中间）报错。
 - **每个 case 的语句是一个作用域**。`case 1: int32_t v = 1; break; case 2: return v;` 里第二个 `v` 是未声明的名字。C++ 里这是"跳过了变量的初始化"的错误，要自己加花括号；这里不存在一个 case 从别的对象的生命期中间开始的情况，`[[fallthrough]]` 之前本 case 的局部对象先析构。
-- **case 的值是常量表达式**，可以用模板的值参数和 `sizeof`。它的类别要和 `switch` 的值一样（整数对整数，`char` 对 `char`），宽度不要求一样，但值必须是那个类型能表示的：对 `uint8_t` 写 `case 256:` 或 `case -1:` 报错，而不是像 C++ 那样悄悄截断成永远匹配不上或者匹配到别的值。同一个值出现两次报错；在模板里是实例化时才知道值，那时报。
+- **case 的值是常量表达式**，可以用模板的值参数和 `sizeof`。它的类别要和 `switch` 的值一样（整数对整数，`char` 对 `char`），宽度不要求一样，但值必须是那个类型能表示的：对 `uint8_t` 写 `case 256:` 或 `case -1:` 报错，而不是像 C++ 那样悄悄截断成永远匹配不上或者匹配到别的值。32 位和 64 位整数的 `switch` 里，`case` 的字面量就是那个类型的，所以 `int64_t` 可以直接写 `case 5000000000:`。没有 GNU 扩展的 `case 1 ... 5:`。同一个值出现两次报错；在模板里是实例化时才知道值，那时报。
 - **`case`/`default` 只能直接写在 `switch` 的花括号里**，不能在里面的循环或块里（Duff's device）。`default` 最多一个，位置不限。
 - **`break` 离开 `switch`，`continue` 作用于外面的循环**，和 C++ 一样。两者要析构的局部对象范围不同。
-- `switch (init; cond)` 还没有。`bool` 不能 `switch`，报错里建议用 `if`。
+- `bool` 不能 `switch`，报错里建议用 `if`。
 - 生成的代码：KIR 里是一条 `switch` 指令，LLVM IR 里也是一条，用跳转表、二分还是比较链由 LLVM 决定。
 
 测试：`test/codegen/run-switch.kn`、`test/sema/switch.kn`、`test/parse/switch.kn`、`test/kir/switch.kn`。

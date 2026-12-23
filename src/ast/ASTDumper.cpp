@@ -465,6 +465,8 @@ void Dumper::dump(const Stmt *S) {
     const auto *For = cast<RangeForStmt>(S);
     header("RangeForStmt", S->getLoc()) << '\n';
     Indent I(*this);
+    if (For->getInit())
+      dump(For->getInit());
     dump(For->getRangeVar());
     dump(For->getBeginVar());
     dump(For->getEndVar());
@@ -483,6 +485,8 @@ void Dumper::dump(const Stmt *S) {
     const auto *Sw = cast<SwitchStmt>(S);
     header("SwitchStmt", S->getLoc()) << '\n';
     Indent I(*this);
+    if (Sw->getInit())
+      dump(Sw->getInit());
     dump(Sw->getCond());
     for (const UsingEnumStmt *U : Sw->getUsings())
       dump(U);

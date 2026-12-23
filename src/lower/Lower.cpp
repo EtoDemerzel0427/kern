@@ -1476,6 +1476,8 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
     //          └─ else ────────┴─> end
     const auto *Sw = cast<SwitchStmt>(S);
     llvm::ArrayRef<SwitchSection> Sections = Sw->getSections();
+    if (Sw->getInit())
+      emitStmt(Sw->getInit());
     Value V = emitCondition(Sw->getCond());
     Block End = B.createBlock("switch.end");
     Block Default = End;
@@ -1655,6 +1657,8 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
     // The hidden variables are locals of the statement: emitStmt
     // destroys them when the loop is over.
     const auto *F = cast<RangeForStmt>(S);
+    if (F->getInit())
+      emitStmt(F->getInit());
     emitStmt(F->getRangeVar());
     emitStmt(F->getBeginVar());
     emitStmt(F->getEndVar());

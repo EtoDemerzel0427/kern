@@ -125,15 +125,16 @@ void Sema::declare(Decl *D) {
   // The body of a loop or a branch cannot redeclare the statement's own
   // variables (checkSubstatement).
   if (!SubstatementScopes.empty() &&
-      SubstatementScopes.back() == Scopes.size() - 1)
-    if (auto Outer = Scopes[Scopes.size() - 2].find(D->getName());
-        Outer != Scopes[Scopes.size() - 2].end()) {
-      error(D->getNameLoc(), "redefinition of '" + D->getName() + "'");
-      note(Outer->second->getNameLoc(),
-           "previous definition is here, in the statement this body "
-           "belongs to");
-      return;
-    }
+      SubstatementScopes.back().Inner == Scopes.size() - 1)
+    for (size_t I = SubstatementScopes.back().Outer; I != Scopes.size() - 1;
+         ++I)
+      if (auto Outer = Scopes[I].find(D->getName()); Outer != Scopes[I].end()) {
+        error(D->getNameLoc(), "redefinition of '" + D->getName() + "'");
+        note(Outer->second->getNameLoc(),
+             "previous definition is here, in the statement this body "
+             "belongs to");
+        return;
+      }
   auto [It, Inserted] = Scope.try_emplace(D->getName(), D);
   if (Inserted)
     return;
@@ -4306,8 +4307,8 @@ QualType Sema::deduceReturnType(QualType Placeholder, Expr *Value) {
 }
 
 // A deliberately simple, purely structural analysis. It never looks at the
-// value of a condition, except that "while (true)" and "for (;;)" without a
-// break are known not to finish.
+// value of a condition, except that a loop whose condition is the word "true",
+// or which has none, is known not to finish without a break.
 bool Sema::neverFallsThrough(const Stmt *S) const {
   // Whether a loop body contains a break that leaves this very loop.
   struct BreakFinder {
@@ -4336,6 +4337,47 @@ bool Sema::neverFallsThrough(const Stmt *S) const {
       }
     }
   } Breaks{*Body};
+  // Whether S goes on somewhere other than behind the function: a
+  // "continue" of the loop around it, or a "break" where BreakCounts.
+  struct Finder {
+    const BodyInfo &Info;
+    bool find(const Stmt *S, bool BreakCounts) const {
+      if (!S)
+        return false;
+      switch (S->getKind()) {
+      case Stmt::K_Break:
+        return BreakCounts;
+      case Stmt::K_Continue:
+        return true;
+      case Stmt::K_Compound:
+        for (const Stmt *Child : cast<CompoundStmt>(S)->getBody())
+          if (find(Child, BreakCounts))
+            return true;
+        return false;
+      case Stmt::K_If: {
+        const auto *If = cast<IfStmt>(S);
+        if (If->isConstexpr())
+          return find(Info.takesThen(If) ? If->getThen() : If->getElse(),
+                      BreakCounts);
+        return find(If->getThen(), BreakCounts) ||
+               find(If->getElse(), BreakCounts);
+      }
+      case Stmt::K_Switch:
+        // A break in there leaves the inner switch only.
+        for (const SwitchSection &Section :
+             cast<SwitchStmt>(S)->getSections())
+          if (find(Section.Body, /*BreakCounts=*/false))
+            return true;
+        return false;
+      default:
+        return false; // a loop keeps both
+      }
+    }
+  } Leaves{*Body};
+  auto IsTrue = [](const Expr *Cond) {
+    const auto *L = dyn_cast<BoolLiteral>(Cond);
+    return L && L->getValue();
+  };
 
   switch (S->getKind()) {
   case Stmt::K_Return:
@@ -4365,15 +4407,22 @@ bool Sema::neverFallsThrough(const Stmt *S) const {
   }
   case Stmt::K_While: {
     const auto *W = cast<WhileStmt>(S);
-    const auto *Cond = dyn_cast<BoolLiteral>(W->getCond());
-    return Cond && Cond->getValue() && !Breaks.find(W->getBody());
+    return IsTrue(W->getCond()) && !Breaks.find(W->getBody());
   }
   case Stmt::K_For: {
     const auto *F = cast<ForStmt>(S);
-    return !F->getCond() && !Breaks.find(F->getBody());
+    return (!F->getCond() || IsTrue(F->getCond())) &&
+           !Breaks.find(F->getBody());
   }
-  case Stmt::K_Do:
-    return neverFallsThrough(cast<DoStmt>(S)->getBody());
+  case Stmt::K_Do: {
+    // The body runs at least once, so a body that always returns is
+    // enough, if nothing in it leaves the loop or goes to the condition.
+    const auto *D = cast<DoStmt>(S);
+    if (IsTrue(D->getCond()))
+      return !Breaks.find(D->getBody());
+    return neverFallsThrough(D->getBody()) &&
+           !Leaves.find(D->getBody(), /*BreakCounts=*/true);
+  }
   case Stmt::K_Switch: {
     // Every case ends by leaving (checkSwitch), so control gets past the
     // switch only if no case matches or one leaves with 'break'. A
@@ -4384,41 +4433,6 @@ bool Sema::neverFallsThrough(const Stmt *S) const {
     const auto *Sw = cast<SwitchStmt>(S);
     if (!Sw->hasDefault() && !Body->isExhaustive(Sw))
       return false;
-    struct Finder {
-      const BodyInfo &Info;
-      bool find(const Stmt *S, bool BreakCounts) const {
-        if (!S)
-          return false;
-        switch (S->getKind()) {
-        case Stmt::K_Break:
-          return BreakCounts;
-        case Stmt::K_Continue:
-          return true;
-        case Stmt::K_Compound:
-          for (const Stmt *Child : cast<CompoundStmt>(S)->getBody())
-            if (find(Child, BreakCounts))
-              return true;
-          return false;
-        case Stmt::K_If: {
-          const auto *If = cast<IfStmt>(S);
-          if (If->isConstexpr())
-            return find(Info.takesThen(If) ? If->getThen() : If->getElse(),
-                        BreakCounts);
-          return find(If->getThen(), BreakCounts) ||
-                 find(If->getElse(), BreakCounts);
-        }
-        case Stmt::K_Switch:
-          // A break in there leaves the inner switch only.
-          for (const SwitchSection &Section :
-               cast<SwitchStmt>(S)->getSections())
-            if (find(Section.Body, /*BreakCounts=*/false))
-              return true;
-          return false;
-        default:
-          return false; // a loop keeps both
-        }
-      }
-    } Leaves{*Body};
     for (const SwitchSection &Section : Sw->getSections())
       if (Leaves.find(Section.Body, /*BreakCounts=*/true))
         return false;
@@ -4454,7 +4468,19 @@ bool Sema::leavesCase(const Stmt *S) const {
 }
 
 void Sema::checkSwitch(SwitchStmt *S) {
+  // The variable of "switch (init; value)" is visible in every case, and
+  // none of them can redeclare it.
+  ScopeRAII SwitchScope(*this);
+  if (S->getInit())
+    checkStmt(S->getInit());
   QualType Ty = checkExpr(S->getCond()).withoutConst();
+  if (Ty && Ty->isRecord()) {
+    // An object of a class that converts to one integer or enum type
+    // ([conv.general]/5).
+    if (!convertToSwitchable(S->getCond()))
+      return;
+    Ty = typeOf(S->getCond()).withoutConst();
+  }
   if (Ty && !Ty->isInteger() && !Ty->isChar() && !Ty->isEnum()) {
     error(S->getCond()->getLoc(),
           "cannot switch on a value of type '" + toString(Ty) +
@@ -4464,8 +4490,7 @@ void Sema::checkSwitch(SwitchStmt *S) {
     Ty = {};
   }
 
-  // "using enum" in front of the first case: a scope around all of them.
-  ScopeRAII UsingScope(*this);
+  // "using enum" in front of the first case holds for all of them.
   for (UsingEnumStmt *U : S->getUsings())
     checkUsingEnum(U);
 
@@ -4484,7 +4509,11 @@ void Sema::checkSwitch(SwitchStmt *S) {
         Default = L.Loc;
         continue;
       }
-      QualType LabelTy = checkExpr(L.Value).withoutConst();
+      // A literal that needs more than 32 bits gets them from the value
+      // the switch is on.
+      bool Wide = Ty && Ty->isInteger() && Ty->getIntegerWidth() >= 32;
+      QualType LabelTy =
+          checkExpr(L.Value, Wide ? Ty : QualType()).withoutConst();
       if (!LabelTy || !Ty)
         continue;
       // The kind has to be the same; the width does not, since the value
@@ -4539,7 +4568,7 @@ void Sema::checkSwitch(SwitchStmt *S) {
       // The statements of a case are a scope: a variable declared in one
       // case does not exist in the next, so no case starts in the middle
       // of the life of an object.
-      checkCompound(Section.Body, /*NewScope=*/true);
+      checkSubstatement(Section.Body);
     }
     if (Final && isa<FallthroughStmt>(Final))
       continue; // allowed, or reported where it is
@@ -4574,6 +4603,40 @@ void Sema::checkSwitch(SwitchStmt *S) {
     // of it would say the same thing twice.
     Body->setExhaustive(S);
   }
+}
+
+bool Sema::convertToSwitchable(Expr *E) {
+  QualType From = typeOf(E);
+  requireComplete(From, nullptr);
+  llvm::SmallVector<QualType, 2> Types;
+  for (const FunctionDecl *M : From->getRecordDecl()->getMethods()) {
+    if (!M->isConversion() || !M->isConverting() || !M->getReturnType() ||
+        !M->acceptsObject(From.isConst(), !isLValue(E)))
+      continue;
+    QualType To = M->getReturnType().getNonReferenceType().withoutConst();
+    if ((To->isInteger() || To->isBool() || To->isChar() || To->isEnum()) &&
+        !llvm::is_contained(Types, To))
+      Types.push_back(To);
+  }
+  if (Types.size() == 1) {
+    bool Ambiguous = false;
+    if (const FunctionDecl *Fn = findUserConversion(E, Types[0], Ambiguous))
+      return applyUserConversion(E, Fn, Types[0],
+                                 ConversionSite::Initialization);
+  }
+  std::string All;
+  for (QualType T : Types)
+    All += (All.empty() ? "'" : ", '") + toString(T) + "'";
+  error(E->getLoc(),
+        "cannot switch on a value of type '" + toString(From.withoutConst()) +
+            "': " +
+            (Types.size() > 1
+                 ? "it converts to more than one type (" + All +
+                       "); write which one is meant"
+                 : "it has no 'implicit' conversion to an integer, a char "
+                   "or an enum"),
+        E->getRange());
+  return false;
 }
 
 void Sema::resolveUnderlyingType(EnumDecl *E) {
@@ -5084,7 +5147,8 @@ void Sema::checkLocalVar(VarDecl *V) {
     }
     QualType Referent = Declared->getReferent();
     bool Deduce = Referent->isBuiltin(BuiltinTypeKind::Auto);
-    QualType InitTy = checkExpr(Args[0], Deduce ? QualType() : Referent);
+    // The hidden variable of "for (T x : {a, b})" is told its type.
+    QualType InitTy = checkExpr(Args[0], Deduce ? RangeListTy : Referent);
     if (!InitTy)
       return;
     if (Deduce) {
@@ -5550,9 +5614,12 @@ void Sema::checkStaticLocal(VarDecl *V, QualType Object) {
 // Statements
 //===----------------------------------------------------------------------===//
 
-void Sema::checkSubstatement(Stmt *S, bool OwnScope) {
+void Sema::checkSubstatement(Stmt *S, bool OwnScope, size_t Outer) {
   ScopeRAII Scope(*this);
-  SubstatementScopes.push_back(OwnScope ? Scopes.size() - 1 : 0);
+  size_t Inner = Scopes.size() - 1;
+  SubstatementScopes.push_back(
+      OwnScope ? SubstatementScope{Inner, Outer ? Outer : Inner - 1}
+               : SubstatementScope{0, 0});
   llvm::scope_exit Done([&] { SubstatementScopes.pop_back(); });
   if (auto *C = dyn_cast<CompoundStmt>(S))
     checkCompound(C, /*NewScope=*/false);
@@ -5666,6 +5733,12 @@ void Sema::checkStmt(Stmt *S) {
 
   case Stmt::K_For: {
     auto *F = cast<ForStmt>(S);
+    // Read before anything else is checked, which may be a function with
+    // a range-based for of its own.
+    bool IsRangeFor = F == RangeForLoop;
+    size_t Outer = RangeForScope;
+    if (IsRangeFor)
+      RangeForLoop = nullptr;
     ScopeRAII ForScope(*this);
     if (F->getInit())
       checkStmt(F->getInit());
@@ -5674,13 +5747,14 @@ void Sema::checkStmt(Stmt *S) {
     if (F->getInc() && checkExpr(F->getInc()))
       checkDiscarded(F->getInc());
     ++LoopDepth;
-    if (F == RangeForLoop) {
+    if (IsRangeFor) {
       // "{ T x = *it; body }": the body cannot redeclare x.
-      RangeForLoop = nullptr;
       auto Each = cast<CompoundStmt>(F->getBody())->getBody();
       ScopeRAII LoopVarScope(*this);
+      SubstatementScopes.push_back({Scopes.size() - 1, Outer});
       checkStmt(Each[0]);
-      checkSubstatement(Each[1]);
+      SubstatementScopes.pop_back();
+      checkSubstatement(Each[1], /*OwnScope=*/true, Outer);
     } else {
       checkSubstatement(F->getBody());
     }
@@ -5691,8 +5765,21 @@ void Sema::checkStmt(Stmt *S) {
   case Stmt::K_RangeFor: {
     auto *F = cast<RangeForStmt>(S);
     ScopeRAII ForScope(*this);
+    if (F->getInit())
+      checkStmt(F->getInit());
     VarDecl *RangeVar = F->getRangeVar()->getVar();
+    if (auto *List = dyn_cast<InitListExpr>(F->getRangeExpr());
+        List && List->isBracedList()) {
+      // "for (T x : {a, b})": the range is a std::initializer_list.
+      RangeListTy = rangeListType(List, F->getLoopVar());
+      if (!RangeListTy) {
+        ScopeRAII BodyScope(*this);
+        declare(F->getLoopVar());
+        return;
+      }
+    }
     checkStmt(F->getRangeVar());
+    RangeListTy = {};
     QualType RangeTy = Body->var(RangeVar).Ty;
     if (!RangeTy) {
       // The loop variable is declared all the same, so that its uses in
@@ -5734,6 +5821,7 @@ void Sema::checkStmt(Stmt *S) {
       return;
     }
     RangeForLoop = F->getLoop();
+    RangeForScope = Scopes.size() - 1;
     checkStmt(F->getLoop());
     return;
   }
