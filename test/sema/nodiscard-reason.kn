@@ -1,0 +1,33 @@
+// [[nodiscard("why")]] and [[nodiscard]] on what makes an object (spec §6).
+// The places are the ones clang warns at.
+// RUN: %kernc %s -o %t 2>&1 | FileCheck %s --implicit-check-not=warning: --implicit-check-not=error:
+
+struct [[nodiscard("it holds the lock")]] Lock {
+    int32_t v;
+    Lock(int32_t x) : v{x} {}
+};
+struct File {
+    int32_t v;
+    [[nodiscard("closed at once")]] File(int32_t x) : v{x} {}
+    File() : v{0} {}
+    [[nodiscard]] operator bool() const { return v != 0; }
+};
+[[nodiscard("an error code")]] int32_t f() { return 1; }
+
+int32_t main() {
+    f();
+    // CHECK: :[[@LINE-1]]:5: warning: the value 'f' returns is thrown away, {{.*}}: an error code
+    Lock{1};
+    // CHECK: :[[@LINE-1]]:5: warning: {{.*}}'Lock'{{.*}}: it holds the lock
+    File{1};
+    // CHECK: :[[@LINE-1]]:5: warning: {{.*}}'File'{{.*}}: closed at once
+    File{};
+    File file{2};
+    bool(file);
+    // CHECK: :[[@LINE-1]]:10: warning:
+    Lock lock{1};
+    lock;
+    void(Lock{2});
+    void(f());
+    return 0;
+}

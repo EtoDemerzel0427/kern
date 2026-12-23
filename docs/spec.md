@@ -90,7 +90,7 @@
 - 一个**模块**就是一个目录下的所有 `.kn` 文件，不递归进子目录。文件本身不写模块声明。
 - 模块名由它相对包根的路径决定：`<root>/net/http/` 就是模块 `net.http`。
 - **每个模块自动就是同名的命名空间**：模块 `net.http` 里的声明都在命名空间 `net::http` 里。包根目录本身是一个模块，对应全局命名空间，`main` 写在这里。
-- **没有 `namespace` 声明**，但可以用 `namespace h = net::http;` 起别名。
+- **没有 `namespace` 声明**，但可以用 `namespace h = net::http;` 起别名（还没实现，M3c）。
 - **以 `::` 开头的名字在全局命名空间里**，和 C++ 一样；全局命名空间就是根模块。所以 `::f` 是根模块的 `f`，就像 `geom::f` 是模块 `geom` 的 `f`：根模块没有自己的命名空间名字，`::` 就是它的限定。用处和 C++ 一样：成员或局部变量挡住了同名的函数时，`::size(n)` 仍然找到模块里的那个。
   - `::geom::area` 和 `geom::area` 相同：模块的路径本来就从全局命名空间开始。`::` 后面的第一个名字只按根模块的名字和模块路径找，不会是嵌套类或者模板参数，和 C++ 里 `::` 跳过内层作用域一样。
   - 别的模块不能导入根模块，所以只有根模块能用 `::f` 这种名字，别的模块里写报错。（`test/modules/global-qualifier.kn`）
@@ -112,7 +112,7 @@ export int32_t fetch_status(std::string_view url) {
 - `import` 只能写在文件开头，只对当前文件生效。
 - `export` 加在声明前面，表示导出给其他模块，写法和 C++20 一样。没有 `export` 的声明只在模块内可见。
 - `export import a.b;` 表示把 `a.b` 转发导出，和 C++20 一样。
-- `using net::http::get;` 可以在任何作用域使用。`using namespace` 只能用在函数体内部。
+- `using net::http::get;` 可以在任何作用域使用。`using namespace` 只能用在函数体内部。两样都还没实现（M3c），写了报错，说明要写全模块名。
 - 模块之间**不能有循环依赖**。
 - 模块内的声明**与声明顺序无关**，不需要前向声明。
 
@@ -160,7 +160,7 @@ clang 的头文件模型是文件粒度：改一个头文件，包含它的所�
 | 文件 | 内容 |
 |---|---|
 | `geom.o` | 目标文件。-O1 及以上是 `geom.bc`，给 ThinLTO 读的 LLVM bitcode，最后的目标文件在子目录 `lto/` 里（§15） |
-| `geom.stamp` | 生成这个目标文件时的情况：编译器的版本、源码的哈希、import 了哪些模块、用到的每个外部名字当时的哈希、自己每个名字的哈希 |
+| `geom.stamp` | 生成这个目标文件时的情况：编译器的版本、源码的哈希、import 了哪些模块、用到的每个外部名字当时的哈希、自己每个名字的哈希、声明的 `extern "C"` 函数怎么传参（§12） |
 | `geom.kni` | 给人看的：每个名字的哈希、声明、它还牵连到哪些名字。编译器不读它 |
 
 构建时从根模块开始，对每个模块：
@@ -213,7 +213,7 @@ clang 的头文件模型是文件粒度：改一个头文件，包含它的所�
 还没有做的：
 
 - 标准库目前只有 `optional` 和 `expected`（§9）。`std::move`、`std::forward`、§11 的四个内存函数和几个类型 trait 仍然是解析器认识的内建名字，不写 `import std;` 也能用；别的 `std::` 名字都要先 `import std;`。
-- `export import`、`namespace h = net::http;`、`using`：解析器认得，报 "not implemented yet"。
+- `export import`、`namespace h = net::http;`、`using`：解析器认得，报 "not implemented yet"，并说出现在该怎么写。
 - `kern.toml`：还不需要，包根由命令行参数决定。
 - 链接结果的缓存：还没有做。
 
@@ -1281,7 +1281,7 @@ std::vector<int32_t>::iterator it = v.begin();
 - 名字不能和类的其他成员相同，也不能和类同名。和命名空间作用域的别名一样不分先后，绕回自己报错，没被用到的也检查。C++ 里成员声明（函数体、默认实参、默认成员初始值之外）只看得见前面声明的成员，所以 `using A = B; using B = int32_t;` 在 C++ 里是错的，Kern 接受。一种情况报错：类外面也有这个名字的类型，类里在成员别名（或嵌套的类、枚举）声明之前就用到了它。C++ 在那里找到的是外面的类型，之后才是成员，同一个名字在类里有两个意思（[class.member.lookup]/6，不要求报错，g++ 报，clang 不报），Kern 一律是成员，结果会和 clang 不同。
 - 类模板的每个实例各有一份，`Box<int32_t>::value_type` 和 `Box<bool>::value_type` 是不同的类型；别名里的错误在实例化时针对这组实参报告，和 C++ 一样。右边可以用 `decltype`（§4.7）。
 - 有了它，类型特征就能照 C++ 的写法写：`std::remove_reference_t`、`std::remove_const_t`、`std::remove_cvref_t`（`lib/std/type_traits.kn`，主模板加偏特化，`type` 成员）。标准库容器有 C++ 的成员类型：`value_type`、`size_type`、`reference`、`pointer`、`iterator`、`const_iterator` 等，`unordered_map` 有 `key_type`、`mapped_type`，`expected` 有 `error_type`。
-- 还没有的：类里的别名模板（`template<class U> using rebind = ...;`）；`using a::b;` 和 `using namespace`。
+- 还没有的：类里的别名模板（`template<class U> using rebind = ...;`）；`using a::b;` 和 `using namespace`（§2.2）。
 
 **函数里的别名。** `using T = int32_t;` 可以写在函数体的任何一个块里，也可以是 `if`、`switch`、`for` 括号里的第一条语句（C++23）。从声明处到块结束有效，先声明后使用；内层块可以再声明一个同名的，也可以用变量遮住它。模板里的别名可以依赖模板参数，每个实例各算一次。和 C++ 一样，函数里不能声明别名模板。
 
@@ -1578,6 +1578,8 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
     - 名字的访问权限是 using 声明所在那一段的：`private: using A::f;` 让 `f` 在派生类里是私有的，`public: using P::h;` 让 protected 的 `h` 变成公有的。访问出错时 note 指向那条 using 声明。
     - 运算符也可以：`using Num::operator+;`。`using Ts::operator()...;` 对包里每个基类各写一条，是 `overloaded` 写法要的（§8.5）。
     - 基类要是这个类的基类（直接的或间接的），否则报错。
+    - 写 using 声明的地方必须能访问这个名字的**每一个**重载，否则报错；同一个基类的同一个名字带进来两次也报错。都和 C++ 一样。
+    - 一条 using 声明只写一个名字，`using A::f, B::g;` 报错（§13）。
     - 和 C++ 不同、还没有的：只能带进成员函数（和成员函数模板）；数据成员（C++ 用来改访问权限）、成员类型（`using typename B::T;`，写 `using T = typename B::T;`）报错。继承构造函数 `using B::B;` 还没有，报错。
   - **指定基类**：`o.Shape::area()`。在成员函数里不写对象也行：`Base::f()`、`Base::m` 是 `this->Base::f()`、`this->Base::m`，和 C++ 一样；捕获了 `this` 的 lambda 里也一样。基类是类模板的实例、同一个模板出现了几次时，写出实参来区分：`b.Box<int32_t>::get()`。只写 `Box::get` 时取第一个 `Box`；两个不同的 `Box` 实例里的同名成员歧义时报错，错误信息写出实参（`'Box<int32_t>' and 'Box<double>'`）。
   - lambda 的闭包类型可以做基类，和 C++ 一样（`overloaded` 的写法要这个）。
@@ -1659,13 +1661,20 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **有返回值的函数，每条执行路径都必须以 `return` 结束**，否则是编译错误。在 C++ 里走到函数末尾是 UB。检查只看语句结构，不看条件的值，例外有两个：条件就写着 `true` 的循环（`while (true)`、`do ... while (true)`、`for (; true;)`）和 `for (;;)`，里面没有 `break` 就认为不会结束；调用 `[[noreturn]]` 函数的语句（`std::panic(...);`）之后也不会继续。`main` 保留 C++ 的特例，走到末尾等于 `return 0`。函数体里有解析器读不懂、丢掉的语句时不做这个检查，`[[noreturn]]` 函数的检查也一样：丢掉的可能正是 `return`，再报一个"走到末尾"只是重复同一个错误。
 - 没有 `inline` 关键字。模块内没有 ODR 问题，跨模块的内联由编译器决定：-O1 及以上用 ThinLTO，按整个程序的调用图决定把哪些函数内联到别的模块里（§15）。
 - 命名空间作用域的 `static`（内部链接）去掉了，因为不 `export` 就已经是模块私有的。
-- 保留属性 `[[nodiscard]]`、`[[noreturn]]`、`[[no_unique_address]]`、`[[maybe_unused]]`、`[[fallthrough]]`、`[[deprecated]]`。C++23 的 `[[assume(条件)]]` 还没有，写了报"未知的属性"。已经实现的是前两个、`[[no_unique_address]]`（§5.1）和 `[[fallthrough]]`（§7.3）：
-  - **`[[nodiscard]]`** 写在函数前面（`export`、`template<...>` 之后，返回类型之前），或者写在类的 `struct`/`class` 关键字、枚举的 `enum class` 后面：`struct [[nodiscard]] Status { ... };`、`enum class [[nodiscard]] Err { ... };`。位置和 C++ 一样。函数必须有返回值。
-  - 一条表达式语句（以及 `for` 的第三部分）把这样的值丢掉时，编译器给**警告**，程序照样编译。对函数：调用的结果被丢掉。对类和枚举：一个刚算出来的这种类型的值被丢掉，也就是某个函数或运算符按值返回的；写一个变量的名字、或者 `Status{2};` 这样自己造一个不算。括号不改变结果，`?:` 的两个分支也算。
+- **属性**有 `[[nodiscard]]`、`[[noreturn]]`、`[[deprecated]]`、`[[no_unique_address]]`（§5.1）、`[[fallthrough]]`（§7.3）、`[[likely]]` 和 `[[unlikely]]`（§7.2）。
+  - **不认识的属性是错误**，包括编译器厂商的（`[[gnu::noinline]]`）。C++ 忽略它们，拼错的 `[[nodiscrad]]` 也就悄悄没了作用。
+  - 一次可以写几个，`[[nodiscard, deprecated("...")]]` 或者 `[[nodiscard]] [[deprecated]]`；同一个写两遍、空的 `[[]]` 报错。
+  - **每样东西只有一个位置**：函数、变量、数据成员写在声明最前面（`export`、`template<...>` 之后）；类和枚举写在 `struct`/`class`/`enum class` 后面；类型别名和枚举里的名字写在名字后面（`using Id [[deprecated]] = int32_t;`、`Crimson [[deprecated]] = 5`）。C++ 有好几个位置，写在哪里属于谁不容易看出来。参数、lambda、一般的局部变量没有属性。
+  - **属性写在第一次声明上**，成员函数是类里的那次，后面的声明可以重复，不写也算有。只写在后面的声明上报错：调用的人看的是第一次声明。C++ 只对 `[[noreturn]]` 这样要求。
+  - 没有 **`[[maybe_unused]]`**：Kern 不对没用到的名字给警告，它没有东西可关；没用到的参数不写名字就行。以后加了这种警告再加它。
+  - 没有 **`[[assume(条件)]]`**：条件不成立就是 UB，而且没有任何检查会发现。写 `if (!条件) { std::panic("..."); }`，后面的代码同样能靠这个条件优化，代价是一次判断。
+  - **`[[nodiscard]]`** 写在函数前面（`export`、`template<...>` 之后，返回类型之前），或者写在类的 `struct`/`class` 关键字、枚举的 `enum class` 后面：`struct [[nodiscard]] Status { ... };`、`enum class [[nodiscard]] Err { ... };`。函数必须有返回值。也可以写在构造函数和转换运算符前面：`[[nodiscard]] Lock(Mutex& m);`，造出来就扔掉的 `Lock{m};` 会警告。不能写在析构函数前面。
+  - 可以说原因，警告里会带上：`[[nodiscard("里面是错误码")]]`。
+  - 一条表达式语句（以及 `for` 的第三部分）把这样的值丢掉时，编译器给**警告**，程序照样编译。对函数：调用的结果被丢掉。对类和枚举：一个刚算出来的这种类型的值被丢掉，不管是函数返回的，还是 `Status{2};` 这样当场造的；写一个变量的名字不算。括号不改变结果，`?:` 的两个分支也算。
   - **确实不要这个值就写 `void(f());`**。`void(e)` 和 `static_cast<void>(e)` 对 `e` 求值然后丢掉，这是它们唯一的用途。
-  - 警告是编译器的第一种警告。它在检查函数体时给出，所以没有重编的模块（§2.4 的缓存）不会再报一遍，和 make 下的 C++ 一样。模板里的同一处只报一次，不管实例化了多少个。还没有 `-Werror`。
+  - 警告只有两种，这个和 `[[deprecated]]` 的。它们在检查代码时给出，所以没有重编的模块（§2.4 的缓存）不会再报一遍，和 make 下的 C++ 一样。模板里的同一处只报一次，不管实例化了多少个。还没有 `-Werror`。
   - **`[[noreturn]]`** 写在函数前面，包括 `extern "C"` 声明：`[[noreturn]] extern "C" void abort();`。函数的返回类型必须是 `void`。和 C++ 不同的是 Kern **检查它说的是不是真的**：函数体里不能有 `return`，也不能走到末尾（判断方法和"有返回值的函数必须 return"是同一个），否则是错误。C++ 里 `[[noreturn]]` 函数返回了是 UB。`extern "C"` 的声明没有函数体，只能相信。
-  - 构造函数、析构函数、转换运算符前面不能写属性；属性不能带参数（`[[nodiscard("原因")]]`）。
+  - **`[[deprecated]]`**、`[[deprecated("改用 g")]]` 可以写在函数、构造函数、类、枚举、枚举里的名字、类型别名、数据成员、常量和静态变量、它们的模板上，函数里的别名也行。用到它的地方给警告，带上原因。自己也标了 `[[deprecated]]` 的声明里面用它不警告，旧接口之间可以互相调用。
 
 #### 显式对象参数（C++23 的 deducing this）
 
@@ -1775,6 +1784,15 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   - `for (init; T x : v)`（C++20）：`init` 和 `if` 的一样，它的变量活到循环结束，循环变量和循环体不能再声明同名的。
   - `for (T x : {a, b, c})` 循环一个 `std::initializer_list`，要导入 `std`。元素是 `const` 的，活到循环结束。元素的类型要相同，和 C++ 一样；字面量没有自己的类型（§1），跟着别的元素走，全是字面量时跟着循环变量走：`for (uint8_t x : {1, 255})`、`for (int64_t x : {1, 5000000000})`。后一个在 C++ 里报错，因为 `1` 是 `int`、`5000000000` 是 `long`。
 - 局部变量可以写 `auto&& r = e;`：`e` 是还在用的对象时 `r` 是它的普通引用，是一个值时 `r` 是右值引用，这个值活到 `r` 的作用域结束。
+- **`[[likely]]`、`[[unlikely]]`** 告诉编译器哪条路常走，编译器把常走的排在一起，少跳转。可以写在 `if`、`else` 的分支前面，`while`、`for`、range-for 的循环体前面，`case` 和 `default` 标签前面：
+
+  ```cpp
+  if (n < 0) [[unlikely]] { return error(n); }
+  switch (kind) { [[likely]] case Kind::Data: ... }
+  ```
+
+  - 程序的结果不变。`else [[unlikely]]` 等于说第一个分支常走。
+  - 和 C++ 不同：没有"选"可言的地方报错，C++ 允许写在任何语句上，然后忽略。包括普通语句、`do` 的循环体（至少执行一次）、`if constexpr`（编译时就选好了）。两个分支标成一样的也报错。
 - **没有 `goto`**，也就没有标签。
 
 ### 7.3 switch
@@ -2545,6 +2563,12 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 
 - `extern "C"` 声明的函数按 C ABI 调用，只有这种声明可以带 `...`。
 - `export extern "C"` 定义的函数按 C ABI 导出，名字不做修饰。
+- **每个声明各写各的 `extern "C"`**，同一个函数的每次声明都要写。没有 `extern "C" { ... }` 块，它是为了包住 C 头文件；没有 `extern "C++"`，不写就是 Kern 的函数。变量不能是 `extern "C"`。
+- C 的函数只有名字，没有重载：`extern "C"` 函数不能和同名的 Kern 函数一起重载（C++ 允许一个 C 函数和几个 C++ 函数同名），也不能是模板或成员函数。
+- **整个程序里，同名的 `extern "C"` 是同一个函数**，链接器只看名字。两个模块声明得不一样，按 C ABI 传参的方式也不同时（一个写 `int32_t`，一个写 `double`），编译报错；传法相同就可以，`int32_t` 和 `uint32_t`、不同类型的指针都算相同。C++ 里这是不要求诊断的错误，程序会照样链接，然后算错（`test/modules/extern-c.kn`）。
+- 函数指针的类型不记它是不是 C 的函数，所以 Kern 的函数、没有捕获的 lambda 可以直接传给 C 的 `qsort`。clang、gcc 也这样，标准说那是两种类型。
+- 还没有的：`extern "C"` 函数按值传递或返回类对象。C ABI 对它们有一套按大小分的规则，现在写了报错，用指针。
+- 没有 `asm`，要写汇编就放在 C 或汇编文件里，用 `extern "C"` 声明。
 - 类的布局和 clang 相同（§5.7）。没有基类和虚函数的 POD 类按成员声明顺序排列，只要成员类型兼容，就能和 C 结构体对应上。
 - 普通 Kern 函数的名字修饰方案由编译器自己定。
 
@@ -2573,6 +2597,10 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 | `if (a = b)` | 赋值当条件 | 先赋值，再单独写条件 |
 | `a, b` | 逗号运算符 | 拆成两条语句 |
 | `goto` | — | 结构化控制流 |
+| `using A::f, B::g;` | 一条声明只写一个名字 | 分成两条 |
+| `extern "C" { ... }` | 为了包住 C 头文件 | 每个声明前面写 `extern "C"`（§12） |
+| `[[assume(x)]]` | 不成立就是 UB，没有检查 | `if (!(x)) { std::panic("..."); }`（§6） |
+| 不认识的属性 | 拼错了没人知道 | 只写 §6 列出的 |
 | `0` / `NULL` 当空指针 | — | `nullptr` |
 | `throw` / `catch` | 没有异常 | `std::expected` + `try` |
 | `new` / `delete` | — | §11 |

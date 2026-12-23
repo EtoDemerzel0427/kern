@@ -946,7 +946,7 @@ int32_t main() {
 //--- dcl1-other-declarations.kn
 int32_t main() {
     extern int32_t z; // expect-error: an 'extern' declaration belongs outside of functions
-    namespace n = std; // expect-error: Kern has no namespace aliases
+    namespace n = std; // expect-error: namespace aliases are not implemented yet
     using T = int32_t;
     typedef int32_t U; // expect-error: 'typedef' is not part of Kern
     struct S { int32_t a; }; // expect-error: a class inside a function is not implemented yet
@@ -997,18 +997,13 @@ int32_t main() {
 }
 
 //--- attributes.kn
-// [[likely]] and the others are for [dcl.attr]: one error each, and the
-// statement is checked.
+// More of them are in dcl-attr.kn.
 int32_t main() {
     int32_t x = 1;
     if (x > 0) [[likely]] { x = 2; } else [[unlikely]] { x = 3; }
-    // expect-error@-1: unknown attribute
-    // expect-error@-2: unknown attribute
     switch (x) {
-        [[likely]] case 2: break; // expect-error: unknown attribute
+        [[likely]] case 2: break;
         default: break;
     }
-    [[maybe_unused]] int32_t y = 4; // expect-error: unknown attribute
-    return y - 4;
+    return x - 2;
 }
-// differs: 6

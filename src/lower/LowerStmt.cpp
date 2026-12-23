@@ -74,6 +74,7 @@ void Lowerer::Impl::choose(const hir::If *S) {
   Block Then = B.createBlock("if.then");
   Block End = B.createBlock("if.end");
   Block Else = S->Else ? B.createBlock("if.else") : End;
+  B.setHint(Then, S->Hint);
   switch (S->Asks) {
   case hir::If::Condition:
     B.branch(condition(S->Cond), Then, Else);
@@ -118,6 +119,7 @@ void Lowerer::Impl::select(const hir::Switch *S) {
   llvm::SmallVector<std::pair<uint64_t, Block>, 8> Cases;
   for (const hir::Switch::Section &Part : S->Sections) {
     Blocks.push_back(B.createBlock("switch.case"));
+    B.setHint(Blocks.back(), Part.Hint);
     for (uint64_t Value : Part.Values)
       Cases.push_back({Value, Blocks.back()});
     if (Part.IsDefault)
@@ -158,6 +160,7 @@ void Lowerer::Impl::loop(const hir::Loop *S) {
   }
   Block Next = IsFor ? B.createBlock("for.inc") : Cond;
   Block End = Named(2);
+  B.setHint(Body, S->Hint);
 
   auto Test = [&] {
     B.setInsertPoint(Cond);

@@ -1319,12 +1319,9 @@ int main() {
 int main() {
     int32_t x = 1;
     if (x > 0) [[likely]] { x = 2; } else [[unlikely]] { x = 3; }
-
-
     switch (x) {
         [[likely]] case 2: break;
         default: break;
     }
-    [[maybe_unused]] int32_t y = 4;
-    return y - 4;
+    return x - 2;
 }

@@ -1,0 +1,368 @@
+// Audit of N4950 9.8 [basic.namespace] and 9.9 [namespace.udecl]; docs/audit/
+// namespace.md. test/audit/Inputs/namespace.cpp has the same programs in C++;
+// utils/audit.py --cxx checks that clang does the same. What takes more than
+// one module is in test/modules.
+// RUN: %audit %s
+
+//--- def-named.kn
+namespace n { int32_t f() { return 1; } } // expect-error: there is no 'namespace' declaration in Kern
+int32_t main() {
+    return 0;
+}
+// differs: §2.1 the directory a file is in is its namespace
+
+//--- def-nested.kn
+namespace a::b { int32_t f() { return 1; } } // expect-error: there is no 'namespace' declaration in Kern
+int32_t main() {
+    return 0;
+}
+// differs: §2.1 the directory a file is in is its namespace
+
+//--- def-inline.kn
+inline namespace v1 { int32_t f() { return 0; } }
+// expect-error@-1: 'inline' is not part of Kern
+// expect-error@-2: there is no 'namespace' declaration in Kern
+int32_t main() {
+    return 0;
+}
+// differs: §2.1 the directory a file is in is its namespace
+
+//--- def-unnamed.kn
+namespace { int32_t f() { return 1; } } // expect-error: there is no 'namespace' declaration in Kern
+int32_t main() {
+    return 0;
+}
+// differs: §2.2 what is not exported is private to its module
+
+//--- def-in-function.kn
+int32_t main() {
+    namespace n { } // expect-error: there is no 'namespace' declaration in Kern
+    return 0;
+}
+
+//--- alias.kn
+import std;
+namespace s = std; // expect-error: namespace aliases are not implemented yet
+int32_t main() {
+    namespace t = std; // expect-error: namespace aliases are not implemented yet
+    return 0;
+}
+// differs: §2.6 not implemented yet
+
+//--- udir.kn
+import std;
+using namespace std; // expect-error: 'using namespace' is not implemented yet
+int32_t main() {
+    using namespace std; // expect-error: 'using namespace' is not implemented yet
+    return 0;
+}
+// differs: §2.6 not implemented yet
+
+//--- udecl-namespace.kn
+import std;
+using std::vector; // expect-error: a using-declaration for a name of a module is not implemented yet
+int32_t f() { return 0; }
+int32_t main() {
+    using std::println; // expect-error: a using-declaration for a name of a module is not implemented yet
+    using ::f; // expect-error: a using-declaration for a name of a module is not implemented yet
+    return 0;
+}
+// differs: §2.6 not implemented yet
+
+//--- global-qualified.kn
+// [namespace.qual]: '::f' is the one outside, whatever hides it.
+import std;
+int32_t f() { return 1; }
+struct S {
+    int32_t f() const { return 2; }
+    int32_t both() const { return ::f() * 10 + f(); }
+};
+int32_t main() {
+    S s{};
+    std::println("{}", s.both());
+    return 0;
+}
+//> 12
+
+//--- member1-overloads.kn
+// /1, /11: every overload of the name; a declaration of the class with the
+// same parameters hides the one of the base.
+import std;
+struct A {
+    int32_t f(int32_t x) const { return x; }
+    int32_t f(bool b) const { return 100; }
+    int32_t f() const { return 7; }
+};
+struct D : A {
+    using A::f;
+    int32_t f(bool b) const { return 200; }
+};
+int32_t main() {
+    D d{};
+    std::println("{} {} {}", d.f(3), d.f(true), d.f());
+    return 0;
+}
+//> 3 200 7
+
+//--- member1-cv-ref.kn
+// What differs in const is not the same function.
+import std;
+struct A {
+    int32_t f() const { return 1; }
+    int32_t f() { return 2; }
+};
+struct D : A {
+    using A::f;
+    int32_t f() { return 3; }
+};
+int32_t main() {
+    D d{};
+    const D c{};
+    std::println("{} {}", d.f(), c.f());
+    return 0;
+}
+//> 3 1
+
+//--- member1-virtual.kn
+// An overrider hides the function it overrides.
+import std;
+struct A {
+    virtual int32_t f() const { return 1; }
+    virtual int32_t f(int32_t x) const { return x; }
+    virtual ~A() {}
+};
+struct D : A {
+    using A::f;
+    int32_t f() const override { return 2; }
+};
+int32_t main() {
+    D d{};
+    const A& a = d;
+    std::println("{} {} {}", d.f(), d.f(5), a.f());
+    return 0;
+}
+//> 2 5 2
+
+//--- member1-indirect-base.kn
+import std;
+struct A { int32_t f() const { return 4; } };
+struct B : A { int32_t f(int32_t x) const { return x; } };
+struct D : B {
+    using A::f;
+    int32_t f(bool b) const { return 8; }
+};
+int32_t main() {
+    D d{};
+    std::println("{} {}", d.f(), d.f(true));
+    return 0;
+}
+//> 4 8
+
+//--- member1-pack.kn
+import std;
+struct A { int32_t operator()(int32_t x) const { return x; } };
+struct B { int32_t operator()(bool b) const { return 50; } };
+template <typename... Ts>
+struct both : Ts... { using Ts::operator()...; };
+int32_t main() {
+    both<A, B> o{};
+    std::println("{} {}", o(1), o(true));
+    return 0;
+}
+//> 1 50
+
+//--- member1-list.kn
+struct A { int32_t f(int32_t x) const { return x; } };
+struct B { int32_t g() const { return 0; } };
+struct D : A, B {
+    using A::f, B::g; // expect-error: write a separate using-declaration for each member
+};
+int32_t main() {
+    D d{};
+    return d.g();
+}
+// differs: §13 a declaration introduces one name
+
+//--- member2-inheriting-constructors.kn
+struct B { int32_t v; B(int32_t x) : v{x} {} };
+struct D : B {
+    using B::B; // expect-error: inheriting constructors ('using B::B;') are not in Kern yet
+};
+int32_t main() {
+    return 0;
+}
+// differs: §5.7 not implemented yet
+
+//--- member3-not-a-base.kn
+struct A { int32_t f() const { return 0; } };
+struct D {
+    using A::f; // expect-error: 'A' is not a base of 'D'
+};
+struct E {
+    using E::g; // expect-error: 'E' is not a base of 'E'
+    int32_t g() const { return 0; }
+};
+int32_t main() {
+    return 0;
+}
+
+//--- member3-no-such-member.kn
+struct A { int32_t f() const { return 0; } };
+struct D : A {
+    using A::g; // expect-error: 'A' has no member named 'g'
+};
+int32_t main() {
+    return 0;
+}
+
+//--- member4-destructor.kn
+struct B { ~B() {} };
+struct D : B {
+    using B::~B; // expect-error: expected the name of a member
+};
+int32_t main() {
+    return 0;
+}
+
+//--- member5-template-arguments.kn
+struct B { template <typename T> int32_t f() const { return 0; } };
+struct D : B {
+    using B::f<int32_t>; // expect-error: expected ';' after the using-declaration
+};
+int32_t main() {
+    return 0;
+}
+
+//--- member5-template.kn
+import std;
+struct B {
+    template <typename T> int32_t f(T x) const { return 1; }
+};
+struct D : B {
+    using B::f;
+    int32_t f(bool b) const { return 2; }
+};
+int32_t main() {
+    D d{};
+    std::println("{} {}", d.f(1.5), d.f(true));
+    return 0;
+}
+//> 1 2
+
+//--- member8-twice.kn
+struct B { int32_t f() const { return 0; } };
+struct D : B {
+    using B::f;
+    using B::f; // expect-error: 'f' of 'B' is brought in twice
+};
+int32_t main() {
+    return 0;
+}
+
+//--- member9-outside-class.kn
+struct B { int32_t f() const { return 0; } };
+int32_t main() {
+    using B::f; // expect-error: it does not bring in a single name
+    return 0;
+}
+
+//--- member-data.kn
+// Naming a member that is not a function only changes its access.
+struct B {
+protected:
+    int32_t x = 3;
+};
+struct D : B {
+    using B::x; // expect-error: 'x' is not a member function of 'B'
+};
+int32_t main() {
+    return 0;
+}
+// differs: §5.7 only member functions
+
+//--- member-type.kn
+struct B { using T = int32_t; enum class E { A }; };
+struct D : B {
+    using B::T; // expect-error: a member type of a base is one of this class already
+    using B::E; // expect-error: a member type of a base is one of this class already
+};
+int32_t main() {
+    return 0;
+}
+// differs: §5.7 only member functions
+
+//--- member-type-is-inherited.kn
+import std;
+struct B { using T = int32_t; };
+struct D : B { T v = 1; };
+int32_t main() {
+    D::T n = 2;
+    std::println("{} {}", D{}.v, n);
+    return 0;
+}
+//> 1 2
+
+//--- member17-private.kn
+// Every function of the name has to be accessible where it is named.
+class A {
+    int32_t f(int32_t x) const { return x; }
+public:
+    int32_t f() const { return 0; }
+};
+class B {
+    int32_t g() const { return 0; }
+};
+struct D : A, B {
+    using A::f; // expect-error: 'f' is a private member of 'A'
+    using B::g; // expect-error: 'g' is a private member of 'B'
+};
+int32_t main() {
+    return 0;
+}
+
+//--- member17-through-a-using.kn
+// The access of a name that a using-declaration made private.
+struct A { int32_t f() const { return 0; } };
+class B : public A {
+    using A::f;
+};
+struct D : B {
+    using B::f; // expect-error: 'f' is a private member of 'B'
+};
+int32_t main() {
+    return 0;
+}
+
+//--- member17-friend.kn
+import std;
+class A {
+    friend struct D;
+    int32_t f() const { return 6; }
+};
+struct D : A {
+    using A::f;
+};
+int32_t main() {
+    std::println("{}", D{}.f());
+    return 0;
+}
+//> 6
+
+//--- member19-access.kn
+// /19: the name has the access of the using-declaration.
+import std;
+struct A {
+    int32_t open() const { return 1; }
+protected:
+    int32_t half() const { return 2; }
+};
+struct D : A {
+    using A::half;
+private:
+    using A::open;
+};
+int32_t main() {
+    std::println("{}", D{}.half());
+    const A& a = D{};
+    return D{}.open(); // expect-error: 'open' is a private member of 'D'
+}

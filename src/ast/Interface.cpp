@@ -429,6 +429,25 @@ private:
       Text += D->isExported() ? "export " : "module ";
   }
 
+  /// The attributes that a module using D is told about.
+  static void appendAttributes(const Decl *D, std::string &Text) {
+    const DeclAttributes *A = D->getAttributes();
+    if (!A)
+      return;
+    auto Append = [&](llvm::StringRef Name, llvm::StringRef Reason) {
+      Text += "[[" + Name.str();
+      if (!Reason.empty())
+        Text += "(\"" + Reason.str() + "\")";
+      Text += "]] ";
+    };
+    if (A->Nodiscard)
+      Append("nodiscard", A->NodiscardReason);
+    if (A->Noreturn)
+      Append("noreturn", {});
+    if (A->Deprecated)
+      Append("deprecated", A->DeprecatedReason);
+  }
+
   /// A template, whose code is made in the modules that use it: all of
   /// it, bodies included. What the bodies look up is known once they are
   /// instantiated, and is then a dependency of whoever uses the instance.
@@ -463,6 +482,7 @@ private:
   void describeAlias(const AliasDecl *A, std::string &Text,
                      std::vector<unsigned> &Edges, unsigned Indent) {
     appendHead(A, A->getAccess(), Text, Indent);
+    appendAttributes(A, Text);
     Text += "using " + A->getName().str() + " = " + typeText(A->getType()) +
             "\n";
     addType(A->getType(), Edges);
@@ -474,14 +494,15 @@ private:
     else
       appendHead(E, E->getAccess(), Text, Indent);
     Text += "enum class ";
-    if (E->isNodiscard())
-      Text += "[[nodiscard]] ";
+    appendAttributes(E, Text);
     Text +=
         E->getQualifiedName() + " : " + toString(E->getUnderlyingType()) + " {";
-    for (const EnumeratorDecl *Value : E->getEnumerators())
-      Text += (Value == E->getEnumerators().front() ? " " : ", ") +
-              Value->getName().str() + " = " +
-              std::to_string(Value->getValue());
+    for (const EnumeratorDecl *Value : E->getEnumerators()) {
+      Text += Value == E->getEnumerators().front() ? " " : ", ";
+      appendAttributes(Value, Text);
+      Text +=
+          Value->getName().str() + " = " + std::to_string(Value->getValue());
+    }
     Text += " }\n";
   }
 
@@ -548,6 +569,7 @@ private:
   void describeVar(const VarDecl *V, std::string &Text,
                    std::vector<unsigned> &Edges, unsigned Indent) {
     appendHead(V, V->getAccess(), Text, Indent);
+    appendAttributes(V, Text);
     if (Indent)
       Text += "static ";
     if (V->isConstexpr())
@@ -601,10 +623,7 @@ private:
       Text += "consteval ";
     else if (F->isConstexpr() || Canon->isConstexpr())
       Text += "constexpr ";
-    if (F->isNodiscard())
-      Text += "[[nodiscard]] ";
-    if (F->isNoreturn())
-      Text += "[[noreturn]] ";
+    appendAttributes(F, Text);
     if (!F->isConstructor() && !F->isDestructor()) {
       if (F->isReturnDeduced())
         Text += "auto(" + typeText(F->getReturnType()) + ") ";
@@ -662,8 +681,9 @@ private:
       Text.append(Indent, ' ');
     else
       appendHead(R, R->getAccess(), Text, Indent);
-    Text += std::string(R->isClosure() ? "lambda" : R->getTagName()) + " " +
-            R->getQualifiedName();
+    Text += std::string(R->isClosure() ? "lambda" : R->getTagName()) + " ";
+    appendAttributes(R, Text);
+    Text += R->getQualifiedName();
     if (R->isFinal())
       Text += " final";
     Text += '\n';
@@ -681,6 +701,7 @@ private:
         Text += "mutable ";
       if (Field->isNoUniqueAddress())
         Text += "[[no_unique_address]] ";
+      appendAttributes(Field, Text);
       QualType FT = Field->getType();
       Text += typeText(getBaseElementType(FT)) + " " + Field->getName().str();
       if (FT && FT->isArray())

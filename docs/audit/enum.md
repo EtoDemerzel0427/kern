@@ -34,7 +34,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | 条款 | 内容 | 类别 | 例子和说明 |
 |---|---|---|---|
 | [dcl.enum]/1 | 语法：底层类型、末尾的逗号、没有名字的枚举 | 同 | enum1-forms、enum1-no-name、enum1-commas |
-| /1 | 属性 | 同 | enum1-nodiscard；`[[maybe_unused]]`、`[[deprecated]]` 和名字上的属性，无（§6） |
+| /1 | 属性 | 同 | enum1-nodiscard；其他的见 `docs/audit/dcl.attr.md` |
 | /1 | 定义的同时声明变量 | 异 | enum1-declares-variable（§4.6） |
 | /1 | `constexpr`、`static` 等说明符 | 同 | enum1-specifiers |
 | /2 | 不限作用域的 `enum`，`enum struct` | 异 | enum1-unscoped、enum1-enum-struct（§4.6） |

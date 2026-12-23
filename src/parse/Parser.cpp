@@ -22,6 +22,11 @@ Parser::Parser(llvm::MutableArrayRef<Token> Tokens, ASTContext &Ctx,
 
 // "struct [[nodiscard]] Name": where the name is.
 static size_t afterAttributes(llvm::ArrayRef<Token> Tokens, size_t I) {
+  // "alignas(16)": the lexer reports it, and it is dropped.
+  if (I + 1 < Tokens.size() && Tokens[I].getText() == "alignas" &&
+      Tokens[I + 1].is(tok::l_paren))
+    while (I < Tokens.size() && Tokens[I++].isNot(tok::r_paren))
+      ;
   while (I + 1 < Tokens.size() && Tokens[I].is(tok::l_square) &&
          Tokens[I + 1].is(tok::l_square)) {
     while (I < Tokens.size() &&
@@ -113,6 +118,11 @@ static llvm::StringRef templateHeadName(llvm::ArrayRef<Token> Tokens,
         SkipBalanced(tok::l_paren, tok::r_paren);
       if (J < Tokens.size() && Tokens[J].is(tok::l_brace))
         SkipBalanced(tok::l_brace, tok::r_brace);
+      continue;
+    }
+    // "[[deprecated("why")]]" has parentheses of its own.
+    if (size_t After = afterAttributes(Tokens, J); After != J) {
+      J = After;
       continue;
     }
     if (Tokens[J].isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
@@ -290,7 +300,8 @@ void Parser::skimDeclarations(llvm::ArrayRef<Token> Tokens,
     // "using Id = uint64_t;", also after "template<...>". Directly
     // inside a class, "Class::Id".
     if (Tokens[I].is(tok::kw_using) && Tokens[I + 1].is(tok::identifier) &&
-        I + 2 < Tokens.size() && Tokens[I + 2].is(tok::equal))
+        afterAttributes(Tokens, I + 2) < Tokens.size() &&
+        Tokens[afterAttributes(Tokens, I + 2)].is(tok::equal))
       AddType(Tokens[I + 1].getText());
     // "void show(const Printable auto& v)": a function at namespace scope
     // with 'auto' among its parameters is a template too.
@@ -355,100 +366,162 @@ void Parser::namesOf(const DeclSkeleton &S, llvm::StringSet<> &Types,
   }
 }
 
-bool Parser::parseAttributes(bool &Nodiscard, bool *Noreturn,
-                             bool *NoUniqueAddress) {
-  while (cur().is(tok::l_square) && peek().is(tok::l_square)) {
-    consume();
-    consume();
-    llvm::StringRef Name = cur().getText();
-    if (cur().isNot(tok::identifier)) {
-      errorAtCur("expected the name of an attribute after '[['");
-      return false;
-    }
-    if (Name == "nodiscard") {
-      Nodiscard = true;
-    } else if (Name == "noreturn") {
-      if (!Noreturn) {
-        errorAtCur("'[[noreturn]]' goes in front of a function");
-        return false;
-      }
-      *Noreturn = true;
-    } else if (Name == "no_unique_address") {
-      if (!NoUniqueAddress) {
-        errorAtCur("'[[no_unique_address]]' goes in front of a data member "
-                   "of a class");
-        return false;
-      }
-      *NoUniqueAddress = true;
-    } else if (Name == "maybe_unused" || Name == "deprecated") {
-      errorAtCur("'[[" + Name + "]]' is not implemented yet");
-      return false;
-    } else if (Name == "fallthrough") {
-      errorAtCur("'[[fallthrough]];' is a statement at the end of a case "
-                 "of a switch");
-      return false;
-    } else {
-      errorAtCur("unknown attribute '" + Name +
-                 "'; the attributes are '[[nodiscard]]', '[[noreturn]]', "
-                 "'[[no_unique_address]]' and '[[fallthrough]]'");
-      return false;
-    }
-    consume();
-    if (cur().is(tok::l_paren)) {
-      errorAtCur("an attribute with arguments is not implemented yet");
-      return false;
-    }
-    if (!expect(tok::r_square, "to close the attribute") ||
-        !expect(tok::r_square, "to close the attribute"))
-      return false;
-  }
-  return true;
+std::string Parser::describeOtherAttribute(llvm::StringRef Name) const {
+  std::string Shown = "'[[" + Name.str() + "]]'";
+  if (Name == "fallthrough")
+    return "'[[fallthrough]];' is a statement at the end of a case of a "
+           "switch";
+  if (Name == "likely" || Name == "unlikely")
+    return Shown + " goes in front of a branch of an 'if', the body of a "
+                   "'while' or 'for', or a 'case'";
+  // A promise nobody checks, and undefined behaviour if it is wrong.
+  if (Name == "assume")
+    return "Kern has no '[[assume]]', which is undefined behaviour where the "
+           "condition is false; check it instead: 'if (!(...)) { "
+           "std::panic(c\"...\"); }'";
+  if (Name == "maybe_unused")
+    return "Kern does not warn about names that are not used, so there is "
+           "nothing for '[[maybe_unused]]' to turn off; remove it";
+  return "unknown attribute '" + Name.str() +
+         "'; the attributes of a declaration are '[[nodiscard]]', "
+         "'[[noreturn]]', '[[deprecated]]' and '[[no_unique_address]]'";
 }
 
-bool Parser::parseDeclAttributes(bool InClassBody) {
-  PendingNoUniqueAddress = false;
-  if (cur().isNot(tok::l_square) || peek().isNot(tok::l_square))
-    return true;
-  llvm::SMLoc Loc = cur().getLocation();
-  bool Nodiscard = false, Noreturn = false, NoUniqueAddress = false;
-  if (!parseAttributes(Nodiscard, &Noreturn, &NoUniqueAddress))
-    return false;
-  if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
-    error(Loc, "for a class the attribute goes behind '" + cur().getText() +
-                   "': '" + cur().getText() + " [[nodiscard]] Name'");
+// attribute:
+//   identifier ('(' string-literal ')')?
+bool Parser::parseAttribute(DeclAttributes &A) {
+  if (cur().isNot(tok::identifier)) {
+    errorAtCur("expected the name of an attribute");
     return false;
   }
-  // A function: the type it returns and its name follow.
-  bool IsFunction = false;
-  for (unsigned I = 0; !peek(I).isOneOf(tok::eof, tok::semi, tok::l_brace,
-                                         tok::equal, tok::r_brace);
-       ++I)
-    if (peek(I).is(tok::l_paren)) {
-      // Not a constructor, a destructor or a conversion operator.
-      IsFunction = I != 0 && cur().isNot(tok::kw_operator) &&
-                   cur().isNot(tok::kw_implicit) && cur().isNot(tok::tilde) &&
-                   !(I == 1 && cur().is(tok::identifier));
-      break;
-    }
-  if (NoUniqueAddress) {
-    if (IsFunction || Nodiscard || Noreturn || !InClassBody) {
-      error(Loc, "'[[no_unique_address]]' goes in front of a data member of "
+  Token Name = consume();
+  llvm::StringRef Text = Name.getText();
+  bool *Known = Text == "nodiscard"           ? &A.Nodiscard
+                : Text == "noreturn"          ? &A.Noreturn
+                : Text == "no_unique_address" ? &A.NoUniqueAddress
+                : Text == "deprecated"        ? &A.Deprecated
+                                              : nullptr;
+  if (!Known) {
+    std::string Full = Text.str();
+    if (cur().is(tok::coloncolon) && peek().is(tok::identifier))
+      Full += "::" + peek().getText().str();
+    error(Name.getLocation(), describeOtherAttribute(Full));
+    return false;
+  }
+  if (*Known)
+    error(Name.getLocation(), "'[[" + Text + "]]' is written twice");
+  *Known = true;
+  if (cur().isNot(tok::l_paren))
+    return true;
+  llvm::StringRef *Reason = Text == "nodiscard"    ? &A.NodiscardReason
+                            : Text == "deprecated" ? &A.DeprecatedReason
+                                                   : nullptr;
+  if (!Reason) {
+    errorAtCur("'[[" + Text + "]]' takes no arguments");
+    return false;
+  }
+  consume();
+  if (cur().isNot(tok::string_literal)) {
+    errorAtCur("expected a string literal that says why, as in '[[" + Text +
+               "(\"...\")]]'");
+    return false;
+  }
+  // Shown as written: nothing reads its bytes.
+  *Reason = consume().getText().drop_front().drop_back();
+  return expect(tok::r_paren, "after the reason");
+}
+
+DeclAttributes Parser::parseAttributes() {
+  DeclAttributes A;
+  // The lexer has said that there is no 'alignas'.
+  if (cur().is(tok::identifier) && cur().getText() == "alignas" &&
+      peek().is(tok::l_paren)) {
+    consume();
+    skipBalanced();
+  }
+  while (cur().is(tok::l_square) && peek().is(tok::l_square)) {
+    if (!A.Loc.isValid())
+      A.Loc = cur().getLocation();
+    size_t Open = Index;
+    consume();
+    consume();
+    bool Good = parseAttribute(A);
+    while (Good && tryConsume(tok::comma))
+      Good = parseAttribute(A);
+    if (Good && expect(tok::r_square, "to close the attribute") &&
+        expect(tok::r_square, "to close the attribute"))
+      continue;
+    // What it goes with is parsed all the same.
+    Index = Open;
+    skipBalanced();
+  }
+  return A;
+}
+
+DeclAttributes Parser::parseTypeAttributes(const char *Of) {
+  DeclAttributes A = parseAttributes();
+  if (A.Noreturn)
+    error(A.Loc, "'[[noreturn]]' goes in front of a function");
+  if (A.NoUniqueAddress)
+    error(A.Loc, "'[[no_unique_address]]' goes in front of a data member of "
                  "a class");
-      return false;
-    }
-    PendingNoUniqueAddress = true;
-    return true;
+  if (A.Nodiscard && Of)
+    error(A.Loc, "'[[nodiscard]]' goes in front of a function that returns a "
+                 "value, or behind 'struct' for a class; " +
+                     llvm::Twine(Of) + " can only be '[[deprecated]]'");
+  A.Nodiscard &= !Of;
+  A.Noreturn = A.NoUniqueAddress = false;
+  return A;
+}
+
+void Parser::rejectAttributesOfType(DeclAttributes &A) {
+  if (!A.Loc.isValid())
+    return;
+  const char *Name = A.Nodiscard ? "nodiscard" : "deprecated";
+  if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union))
+    error(A.Loc, "for a class the attribute goes behind '" + cur().getText() +
+                     "': '" + cur().getText() + " [[" + Name + "]] Name'");
+  else if (cur().is(tok::kw_enum))
+    error(A.Loc, "for an enum the attribute goes behind 'enum class': 'enum "
+                 "class [[" +
+                     llvm::Twine(Name) + "]] Name'");
+  else if (cur().is(tok::kw_using))
+    error(A.Loc, "for a type alias the attribute goes behind its name: "
+                 "'using Name [[deprecated]] = type;'");
+  else
+    return;
+  A = {};
+}
+
+void Parser::setAttributes(Decl *D, const DeclAttributes &A) {
+  if (A.Nodiscard || A.Noreturn || A.Deprecated)
+    D->setAttributes(Ctx.create<DeclAttributes>(A));
+}
+
+void Parser::applyAttributes(Decl *D, DeclAttributes A) {
+  if (!D || !A.Loc.isValid())
+    return;
+  if (auto *T = llvm::dyn_cast<TemplateDecl>(D))
+    D = T->getPattern();
+  auto *F = llvm::dyn_cast<FunctionDecl>(D);
+  auto *Member = llvm::dyn_cast<FieldDecl>(D);
+  if (A.Nodiscard && (!F || F->isDestructor())) {
+    error(A.Loc, "'[[nodiscard]]' goes in front of a function that returns a "
+                 "value, or behind 'struct' for a class");
+    A.Nodiscard = false;
   }
-  if (!IsFunction) {
-    error(Loc, Noreturn
-                   ? "'[[noreturn]]' goes in front of a function"
-                   : "'[[nodiscard]]' goes in front of a function that "
-                     "returns a value, or behind 'struct' for a class");
-    return false;
+  if (A.Noreturn && (!F || F->isConstructor() || F->isDestructor())) {
+    error(A.Loc, "'[[noreturn]]' goes in front of a function");
+    A.Noreturn = false;
   }
-  PendingNodiscard = Nodiscard;
-  PendingNoreturn = Noreturn;
-  return true;
+  if (A.NoUniqueAddress && !Member) {
+    error(A.Loc, "'[[no_unique_address]]' goes in front of a data member of "
+                 "a class");
+    A.NoUniqueAddress = false;
+  }
+  if (A.NoUniqueAddress)
+    Member->setNoUniqueAddress();
+  setAttributes(D, A);
 }
 
 void Parser::checkSkimmed(llvm::SMLoc Loc, llvm::StringRef Name,
@@ -1533,8 +1606,15 @@ UsingMember *Parser::parseMemberUsing(AccessSpecifier Access) {
     return nullptr;
   std::string BaseText(BaseBegin, PrevEnd.getPointer() - BaseBegin);
   if (cur().isNot(tok::coloncolon)) {
-    errorAtCur("expected '::' and a member of the base, as in 'using " +
-               BaseText + "::name;'");
+    // "using Base::Kind;", a type of the base.
+    if (size_t Last = BaseText.rfind("::"); Last != std::string::npos)
+      errorAtCur("a using-declaration in a class names member functions of a "
+                 "base; a member type of a base is one of this class already, "
+                 "or write 'using " +
+                 BaseText.substr(Last + 2) + " = " + BaseText + ";'");
+    else
+      errorAtCur("expected '::' and a member of the base, as in 'using " +
+                 BaseText + "::name;'");
     return nullptr;
   }
   consume();
@@ -1697,7 +1777,8 @@ Decl *Parser::parseTopLevelDecl() {
     return nullptr;
   case tok::kw_namespace:
     if (peek().is(tok::identifier) && peek(2).is(tok::equal))
-      errorAtCur("namespace aliases are not implemented yet");
+      errorAtCur("namespace aliases are not implemented yet; write the name "
+                 "of the module");
     else
       errorAtCur("there is no 'namespace' declaration in Kern: the "
                  "directory a file is in is its namespace");
@@ -1711,11 +1792,11 @@ Decl *Parser::parseTopLevelDecl() {
     return D;
   }
   case tok::kw_using:
-    if ((peek().is(tok::identifier) && peek(2).is(tok::equal)) ||
+    if ((peek().is(tok::identifier) &&
+         peek(2).isOneOf(tok::equal, tok::l_square)) ||
         peek().is(tok::kw_enum))
       break;
-    errorAtCur("'using' gives a type another name: 'using Name = type;'; it "
-               "does not bring in a name of something else");
+    rejectNamespaceUsing();
     return nullptr;
   default:
     break;
@@ -2268,6 +2349,10 @@ void Parser::parseTemplateFriend(
 Decl *Parser::parseFriend(llvm::StringRef ClassName,
                           llvm::SmallVectorImpl<TypeRepr *> &Types) {
   llvm::SMLoc FriendLoc = consume().getLocation();
+  if (cur().is(tok::l_square) && peek().is(tok::l_square)) {
+    errorAtCur("attributes go in front of 'friend'");
+    skipBalanced();
+  }
   // "friend class X;", "friend X;": a class whose members get access.
   bool Keyword = cur().isOneOf(tok::kw_class, tok::kw_struct, tok::kw_union);
   if (Keyword)
@@ -2335,6 +2420,23 @@ bool Parser::checkFriendFunction(llvm::SMLoc FriendLoc, FunctionDecl *F) {
 
 // alias-decl:
 //   'using' identifier '=' type ';'
+void Parser::rejectNamespaceUsing() {
+  // "using namespace std;" and "using std::println;"
+  if (peek().is(tok::kw_namespace))
+    errorAtCur("'using namespace' is not implemented yet; write the name of "
+               "the module in front of each name, as in 'std::println'");
+  else if (isTypeName(peek())) // "using Color::Red;"
+    errorAtCur("'using' gives a type another name, 'using Name = type;', or "
+               "brings in all the names of an enum, 'using enum Color;'; it "
+               "does not bring in a single name");
+  else if (peek().isOneOf(tok::identifier, tok::coloncolon))
+    errorAtCur("a using-declaration for a name of a module is not "
+               "implemented yet; write the name with its module, as in "
+               "'std::println'");
+  else
+    errorAtCur("'using' gives a type another name: 'using Name = type;'");
+}
+
 Decl *Parser::parseAlias(bool Local) {
   if (!Local && peek().is(tok::kw_enum)) {
     errorAtCur("'using enum' is written inside a function; at namespace "
@@ -2343,15 +2445,19 @@ Decl *Parser::parseAlias(bool Local) {
     return nullptr;
   }
   llvm::SMLoc Start = consume().getLocation(); // 'using'
-  if (cur().isNot(tok::identifier) || peek().isNot(tok::equal)) {
-    error(Start, "'using' gives a type another name, 'using Name = type;', or "
-                 "brings in all the names of an enum, 'using enum Color;'; it "
-                 "does not bring in a single name");
+  if (cur().isNot(tok::identifier) ||
+      !(peek().is(tok::equal) ||
+        (peek().is(tok::l_square) && peek(2).is(tok::l_square)))) {
+    --Index;
+    rejectNamespaceUsing();
     return nullptr;
   }
   Token Name = consume();
   rejectTemplateParamName(Name.getText(), Name.getLocation());
-  consume(); // '='
+  // "using Id [[deprecated]] = int32_t;"
+  DeclAttributes Attributes = parseTypeAttributes("a type alias");
+  if (!expect(tok::equal, "after the name of an alias"))
+    return nullptr;
   if (!Local)
     checkSkimmed(Name.getLocation(), Name.getText(), /*Template=*/false);
   // What follows '=' can only be a type, so "T::Kind" needs no 'typename'
@@ -2393,8 +2499,10 @@ Decl *Parser::parseAlias(bool Local) {
   }
   if (!expect(tok::semi, "after the type of an alias"))
     return nullptr;
-  return Ctx.create<AliasDecl>(Name.getText(), Name.getLocation(), Target,
-                               rangeFrom(Start));
+  auto *Alias = Ctx.create<AliasDecl>(Name.getText(), Name.getLocation(),
+                                      Target, rangeFrom(Start));
+  setAttributes(Alias, Attributes);
+  return Alias;
 }
 
 bool Parser::functionTypeFollows(unsigned Offset) const {
@@ -2462,7 +2570,9 @@ unsigned Parser::declaratorName(unsigned Offset) const {
 bool Parser::rejectArrayAfterType() {
   if (cur().isNot(tok::l_square))
     return false;
-  errorAtCur("C arrays are not part of Kern; use 'std::array<T, N>'");
+  errorAtCur(peek().is(tok::l_square)
+                 ? "attributes go in front of the declaration"
+                 : "C arrays are not part of Kern; use 'std::array<T, N>'");
   while (cur().is(tok::l_square))
     skipBalanced();
   return true;
@@ -2610,9 +2720,7 @@ Decl *Parser::parseEnum(bool Local) {
     errorAtCur("Kern only has 'enum class'");
     return nullptr;
   }
-  bool Nodiscard = false;
-  if (!parseAttributes(Nodiscard))
-    return nullptr;
+  DeclAttributes Attributes = parseTypeAttributes();
   if (cur().isNot(tok::identifier)) {
     errorAtCur("expected the name of the enum");
     return nullptr;
@@ -2648,6 +2756,8 @@ Decl *Parser::parseEnum(bool Local) {
       return nullptr;
     }
     Token E = consume();
+    // "Red [[deprecated]] = 1"
+    DeclAttributes OfName = parseTypeAttributes("a name of an enum");
     Expr *Init = nullptr;
     if (tryConsume(tok::equal)) {
       Init = parseExpression();
@@ -2657,6 +2767,7 @@ Decl *Parser::parseEnum(bool Local) {
     Enumerators.push_back(Ctx.create<EnumeratorDecl>(
         E.getText(), E.getLocation(), Init,
         llvm::SMRange(E.getLocation(), PrevEnd)));
+    setAttributes(Enumerators.back(), OfName);
     if (tryConsume(tok::comma))
       continue;
     if (cur().isNot(tok::identifier))
@@ -2679,7 +2790,7 @@ Decl *Parser::parseEnum(bool Local) {
   auto *Enum = Ctx.create<EnumDecl>(
       Name.getText(), Name.getLocation(), Underlying,
       Ctx.copyArray<EnumeratorDecl *>(Enumerators), rangeFrom(Start));
-  Enum->setNodiscard(Nodiscard);
+  setAttributes(Enum, Attributes);
   return Enum;
 }
 
@@ -2726,8 +2837,14 @@ Decl *Parser::parseDeclAfterExport() {
     return parseTemplateDecl();
 
   llvm::SMLoc Start = cur().getLocation();
-  if (!parseDeclAttributes())
-    return nullptr;
+  DeclAttributes Attributes = parseAttributes();
+  rejectAttributesOfType(Attributes);
+  Decl *D = parseDeclAfterAttributes(Start);
+  applyAttributes(D, Attributes);
+  return D;
+}
+
+Decl *Parser::parseDeclAfterAttributes(llvm::SMLoc Start) {
   orderSpecifiers();
   if (cur().isNot(tok::kw_extern))
     rejectMemberSpecifiers("a declaration outside of a class");
@@ -2752,6 +2869,10 @@ Decl *Parser::parseDeclAfterExport() {
       return nullptr;
     }
     consume();
+    if (cur().is(tok::kw_template)) {
+      errorAtCur("an extern \"C\" function cannot be a template");
+      return nullptr;
+    }
     if (cur().is(tok::l_brace)) {
       errorAtCur("extern \"C\" blocks are not supported; write extern \"C\" in "
                  "front of each declaration");
@@ -3083,9 +3204,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   const char *TagName = Tag == TagKind::Class   ? "class"
                         : Tag == TagKind::Union ? "union"
                                                 : "struct";
-  bool Nodiscard = false;
-  if (!parseAttributes(Nodiscard))
-    return nullptr;
+  DeclAttributes Attributes = parseTypeAttributes();
 
   // "struct std::hash<Point>": the template may be another module's.
   // Also for a partial specialization: "template<typename T> struct
@@ -3278,7 +3397,9 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
         continue;
       }
       // "using Shape::area;": the base's member functions of that name.
-      if (!(peek().is(tok::identifier) && peek(2).is(tok::equal))) {
+      // Behind the name of an alias there can be attributes.
+      if (!(peek().is(tok::identifier) &&
+            (peek(2).is(tok::equal) || peek(2).is(tok::l_square)))) {
         if (UsingMember *U = parseMemberUsing(Access))
           Usings.push_back(U);
         else
@@ -3298,12 +3419,18 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       parseTemplateFriend(FriendTemplates);
       continue;
     }
-    if (cur().is(tok::kw_friend)) {
+    if (Tokens[afterAttributes(Tokens, Index)].is(tok::kw_friend)) {
+      DeclAttributes OfFriend = parseAttributes();
+      size_t Before = FriendTypes.size();
       if (Decl *D = parseFriend(Name.getText(), FriendTypes)) {
+        applyAttributes(D, OfFriend);
         if (auto *T = llvm::dyn_cast<TemplateDecl>(D))
           FriendFunctionTemplates.push_back(T);
         else
           Friends.push_back(llvm::cast<FunctionDecl>(D));
+      } else if (FriendTypes.size() != Before && OfFriend.Loc.isValid()) {
+        error(OfFriend.Loc, "a friend class has no attributes here; they go "
+                            "where the class is defined");
       }
       continue;
     }
@@ -3381,7 +3508,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
                                    Ctx.copyArray<FunctionDecl *>(Methods),
                                    Ctx.copyArray<FunctionDecl *>(Constructors),
                                    Destructor, rangeFrom(Start));
-  R->setNodiscard(Nodiscard);
+  setAttributes(R, Attributes);
   if (IsFinalClass)
     R->setFinal();
   if (Diags.getNumErrors() != ErrorsBefore)
@@ -3437,8 +3564,17 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   llvm::SaveAndRestore<unsigned> Lambdas(NumLambdas, 0);
   llvm::SMLoc Start = cur().getLocation();
   size_t StartIndex = this->Index;
-  if (!parseDeclAttributes(/*InClassBody=*/true))
-    return nullptr;
+  DeclAttributes Attributes = parseAttributes();
+  rejectAttributesOfType(Attributes);
+  Decl *D =
+      parseMemberAfterAttributes(Start, StartIndex, Access, Index, ClassName);
+  applyAttributes(D, Attributes);
+  return D;
+}
+
+Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
+                                         AccessSpecifier Access, unsigned Index,
+                                         llvm::StringRef ClassName) {
   orderSpecifiers();
   dropSpecifierOnType();
   dropElaborated();
@@ -3489,6 +3625,9 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       F->setAccess(Access);
     return F;
   }
+  case tok::kw_extern:
+    errorAtCur("an 'extern' declaration belongs outside of classes");
+    return nullptr;
   case tok::kw_constinit:
     errorAtCur("a data member that is not static is part of each object; "
                "'constinit' is for a variable outside every function: write "
@@ -3888,7 +4027,6 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
                             DefaultInit, Index, rangeFrom(Start));
   Field->setPack(FieldPacks);
   Field->setBound(Bound);
-  Field->setNoUniqueAddress(std::exchange(PendingNoUniqueAddress, false));
   return Field;
 }
 
@@ -3997,8 +4135,6 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   // The parameters are local names until the function ends.
   auto ParamNames = lambdaScope();
   NumLambdas = 0;
-  bool Nodiscard = std::exchange(PendingNodiscard, false);
-  bool Noreturn = std::exchange(PendingNoreturn, false);
   bool IsConstexpr = std::exchange(PendingConstexpr, false);
   bool IsConsteval = std::exchange(PendingConsteval, false);
   consume(); // '('
@@ -4211,8 +4347,6 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                                      Name.getLocation(),
                                      Ctx.copyArray<ParamDecl *>(Params), Body,
                                      IsExternC, IsVariadic, rangeFrom(Start));
-  F->setNodiscard(Nodiscard);
-  F->setNoreturn(Noreturn);
   F->setConstexpr(IsConstexpr);
   if (IsConsteval)
     F->setConsteval();
@@ -4537,6 +4671,13 @@ bool Parser::checkDefaultArgOrder(llvm::ArrayRef<ParamDecl *> Params) {
 }
 
 ParamDecl *Parser::parseParam() {
+  if (cur().is(tok::l_square) && peek().is(tok::l_square)) {
+    error(peek(2).getLocation(),
+          peek(2).getText() == "maybe_unused"
+              ? "a parameter that is not used has no name: leave the name out"
+              : "a parameter has no attributes");
+    skipBalanced();
+  }
   // "int32_t next(constexpr int32_t x)": as in C++, an error; the
   // parameter is declared all the same.
   rejectMemberSpecifiers("a parameter");
@@ -4988,7 +5129,9 @@ VarDecl *Parser::parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
         Ctx.copyArray<Expr *>(Args), IsConstexpr, NumLocals++,
         rangeFrom(Start)));
   } else if (cur().is(tok::l_square)) {
-    errorAtCur("C arrays are not part of Kern; use 'std::array<T, N>'");
+    errorAtCur(peek().is(tok::l_square)
+                   ? "attributes go in front of the declaration"
+                   : "C arrays are not part of Kern; use 'std::array<T, N>'");
     while (cur().is(tok::l_square))
       skipBalanced();
     return invalidVar(parseVarDeclAfterName(Start, IsConstexpr, Type, Name,

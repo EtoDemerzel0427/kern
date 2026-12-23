@@ -29,7 +29,7 @@ namespace n { }
 namespace alias = a::b;
 // CHECK: modules.kn:[[@LINE-1]]:1: error: namespace aliases are not implemented yet
 using a::b;
-// CHECK: modules.kn:[[@LINE-1]]:1: error: 'using' gives a type another name: 'using Name = type;'; it does not bring in a name of something else
+// CHECK: modules.kn:[[@LINE-1]]:1: error: a using-declaration for a name of a module is not implemented yet; write the name with its module, as in 'std::println'
 export export int32_t twice();
 // CHECK: modules.kn:[[@LINE-1]]:8: error: expected a type
 export;

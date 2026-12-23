@@ -3,6 +3,7 @@
 
 #include "ast/Decl.h"
 #include "ast/Expr.h"
+#include "ast/Stmt.h"
 #include "ast/Type.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -514,6 +515,8 @@ struct If : Stmt {
   Expr *Cond;
   /// Else may be null.
   Stmt *Then, *Else;
+  /// Of the first branch.
+  Likelihood Hint = Likelihood::None;
   If(Question Q, Expr *C, Stmt *T, Stmt *E, llvm::SMLoc L)
       : Stmt(StmtKind::If, L), Asks(Q), Cond(C), Then(T), Else(E) {}
   KERN_HIR_STMT(If)
@@ -524,6 +527,7 @@ struct Switch : Stmt {
     llvm::ArrayRef<uint64_t> Values;
     bool IsDefault;
     Block *Body;
+    Likelihood Hint;
   };
   Expr *Value;
   llvm::ArrayRef<Section> Sections;
@@ -544,6 +548,8 @@ struct Loop : Stmt {
   /// After the body and after "continue".
   Expr *Next;
   Stmt *Body;
+  /// Of the body.
+  Likelihood Hint = Likelihood::None;
   Loop(Form As, Expr *C, Expr *N, Stmt *B, llvm::SMLoc L)
       : Stmt(StmtKind::Loop, L), As(As), Cond(C), Next(N), Body(B) {}
   KERN_HIR_STMT(Loop)

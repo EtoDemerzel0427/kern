@@ -219,7 +219,7 @@ int32_t main() {
 //--- stc5-extern.kn
 void f(extern int32_t a) { } // expect-error: a parameter cannot be 'extern'
 struct S {
-    extern int32_t n; // expect-error: expected a type
+    extern int32_t n; // expect-error: an 'extern' declaration belongs outside of classes
 };
 int32_t main() {
     return 0;

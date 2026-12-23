@@ -142,6 +142,10 @@ struct PlaceContext {
   /// The class whose member types and member function signatures are
   /// being resolved, outside of any function body.
   const RecordDecl *CurRecord = nullptr;
+  /// The declaration whose own type or value is being worked out, where
+  /// that is not in CurFunction or CurRecord: a function's signature, a
+  /// member, an alias, a variable, an enum or one of its names.
+  const Decl *Resolving = nullptr;
   /// Whether the code being checked is an instantiation of a template.
   bool InInstantiation = false;
   /// The enum whose values are being worked out: between its braces its

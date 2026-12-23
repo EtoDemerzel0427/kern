@@ -58,6 +58,7 @@ void Sema::UseFinder::visit(hir::Expr *&E) {
   case hir::Kind::Function: {
     const FunctionDecl *F = cast<hir::Function>(E)->F;
     S.markUsed(F);
+    S.warnDeprecated(F, E->Loc);
     // An error at the end, unless a call computed while compiling has it
     // as an argument, or the function it is in becomes immediate.
     if (S.isComputedHere(F))
@@ -124,6 +125,7 @@ void Sema::UseFinder::call(const FunctionDecl *F, size_t NumArgs,
   S.useDefaultArgs(F, NumArgs, Site);
   S.UseLoc = Site;
   S.markUsed(F);
+  S.warnDeprecated(F, Site);
 }
 
 /// E calls F: an immediate invocation, if F is an immediate function.

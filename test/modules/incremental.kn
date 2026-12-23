@@ -114,4 +114,5 @@
 // STAMP-NEXT: use {{[0-9a-f]+}} leaf one
 // STAMP-NEXT: use {{[0-9a-f]+}} mid Box
 // STAMP-NEXT: use {{[0-9a-f]+}} mid weight
+// STAMP-NEXT: extern i32(p,...) printf
 // STAMP-NEXT: name

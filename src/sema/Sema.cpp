@@ -76,7 +76,8 @@ void Sema::warning(llvm::SMLoc Loc, const llvm::Twine &Msg,
                      std::vector<llvm::SMRange>(Ranges.begin(), Ranges.end())});
     return;
   }
-  if (!Warned.insert(Loc.getPointer()).second)
+  // Once for each place, however often its code is instantiated.
+  if (!Warned.insert({Loc.getPointer(), llvm::hash_value(Msg.str())}).second)
     return;
   Diags.warning(Loc, Msg, Ranges);
 }
@@ -88,29 +89,66 @@ void Sema::checkDiscarded(const hir::Expr *H) {
     H = R->Place;
   if (H->Ty->isVoid())
     return;
-  llvm::SMLoc Loc = H->loc();
-  const char *Fix = "; if that is meant, say so with 'void(...)' around it";
-  if (const auto *C = dyn_cast<hir::Call>(H); C && C->F->isNodiscard()) {
-    warning(Loc,
-            "the value '" + C->F->getName() +
-                "' returns is thrown away, and the function is marked "
-                "'[[nodiscard]]'" +
-                Fix,
+  auto Warn = [&](const std::string &What, llvm::StringRef Marked,
+                  const Decl *D, const char *Else = "") {
+    llvm::StringRef Reason = D->getAttributes()->NodiscardReason;
+    warning(H->loc(),
+            What + " is thrown away, and " + Marked +
+                " is marked '[[nodiscard]]'" +
+                (Reason.empty() ? std::string(Else) : ": " + Reason.str()) +
+                "; if that is meant, say so with 'void(...)' around it",
             H->range());
+  };
+  if (const auto *C = dyn_cast<hir::Call>(H); C && C->F->isNodiscard())
+    return Warn("the value '" + C->F->getName().str() + "' returns",
+                "the function", C->F);
+  std::string Type = "'" + toString(H->Ty.withoutConst()) + "'";
+  if (const auto *C = dyn_cast<hir::Construct>(H); C && C->Ctor->isNodiscard())
+    return Warn("this object of type " + Type, "the constructor", C->Ctor);
+  // A value of a class or enum marked [[nodiscard]] that was computed or
+  // built here; naming an object is not that.
+  const Decl *D = H->Ty->isRecord() ? (const Decl *)H->Ty->getRecordDecl()
+                  : H->Ty->isEnum() ? H->Ty->getEnumDecl()
+                                    : nullptr;
+  if (!D || !D->isNodiscard() || H->isPlace())
     return;
-  }
-  // A value of a class or enum marked [[nodiscard]] that was computed here:
-  // a call returned it. Naming an object or building one is not that.
-  bool Marked = H->Ty->isRecord()
-                    ? H->Ty->getRecordDecl()->isNodiscard()
-                    : H->Ty->isEnum() && H->Ty->getEnumDecl()->isNodiscard();
-  if (Marked && !H->isPlace() && isa<hir::Call, hir::CallPointer, hir::Cond>(H))
-    warning(Loc,
-            "this value of type '" + toString(H->Ty.withoutConst()) +
-                "' is thrown away, and the type is marked '[[nodiscard]]': "
-                "it says whether something worked" +
-                Fix,
-            H->range());
+  if (isa<hir::Call, hir::CallPointer, hir::Cond>(H))
+    Warn("this value of type " + Type, "the type", D,
+         ": it says whether something worked");
+  else if (isa<hir::Construct, hir::Aggregate, hir::List>(H) ||
+           H->K == hir::Kind::Default)
+    Warn("this object of type " + Type, "the type", D);
+}
+
+void Sema::warnDeprecated(const Decl *D, llvm::SMLoc Loc) {
+  if (const auto *T = dyn_cast<TemplateDecl>(D))
+    D = T->getPattern();
+  if (!D->isDeprecated())
+    return;
+  // What is deprecated can use what else is ([dcl.attr.deprecated]).
+  auto Within = [](const RecordDecl *R) {
+    for (; R; R = R->getParentClass())
+      if (R->isDeprecated())
+        return true;
+    return false;
+  };
+  if (Resolving && Resolving->isDeprecated())
+    return;
+  for (const FunctionDecl *F :
+       {(const FunctionDecl *)CurFunction,
+        llvm::dyn_cast_or_null<FunctionDecl>(Resolving)})
+    if (F && (F->isDeprecated() || F->getCanonical()->isDeprecated() ||
+              Within(F->getParent())))
+      return;
+  if (Within(CurRecord) || Within(currentClass()))
+    return;
+  const auto *F = dyn_cast<FunctionDecl>(D);
+  llvm::StringRef Reason = D->getAttributes()->DeprecatedReason;
+  std::string What =
+      F && F->isConstructor()
+          ? "this constructor of '" + F->getParent()->getName().str() + "'"
+          : "'" + D->getName().str() + "'";
+  warning(Loc, What + " is deprecated" + (Reason.empty() ? "" : ": ") + Reason);
 }
 
 void Sema::note(llvm::SMLoc Loc, const llvm::Twine &Msg) {
@@ -728,6 +766,7 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
     if (AliasDecl *A = R->findAlias(N->getName())) {
       if (!checkMemberAccess(R, A, A->getAccess(), T->getRange().Start))
         return {};
+      warnDeprecated(A, T->getRange().Start);
       QualType Ty = resolveAlias(A, T->getRange().Start);
       if (!Ty)
         return {};
@@ -751,6 +790,7 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
     }
     if (!checkMemberAccess(R, E, E->getAccess(), T->getRange().Start))
       return {};
+    warnDeprecated(E, T->getRange().Start);
     if (!askUnderlyingType(const_cast<EnumDecl *>(E), T->getRange().Start))
       return {};
     return N->isConst() ? E->getType().withConst() : E->getType();
@@ -788,6 +828,8 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
       }
     }
 
+    if (D)
+      warnDeprecated(D, T->getRange().Start);
     QualType Result;
     auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
     if (Template && Template->isAliasTemplate()) {
@@ -1304,6 +1346,7 @@ QualType Sema::resolveFieldType(FieldDecl *F) {
   for (const PackDecl *Pack : Packs)
     PackIndices.push_back({Pack, unsigned(F->getPackIndex())});
   llvm::SaveAndRestore<const FieldDecl *> Declaring(DeclaringField, F);
+  llvm::SaveAndRestore<const Decl *> Its(Resolving, F);
   QualType Ty = resolveType(F->getTypeRepr());
   PackIndices.resize(OuterPacks);
   return Ty;
@@ -1383,6 +1426,21 @@ void Sema::setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty) {
   }
 }
 
+bool Sema::checkUsingAccess(const RecordDecl *Declaring, const UsingMember *U) {
+  llvm::SmallVector<FunctionDecl *, 4> Methods;
+  llvm::SmallVector<TemplateDecl *, 2> Templates;
+  memberOverloads(Declaring, U->Name, &Methods, &Templates);
+  for (const TemplateDecl *T : Templates)
+    Methods.push_back(cast<FunctionDecl>(T->getPattern()));
+  for (const FunctionDecl *F : Methods) {
+    MemberAccess A = accessViaUsing(Declaring, F, F->getParent());
+    if (A.Class && !checkMemberAccess(A.Class, F, A.Access, U->NameLoc,
+                                      /*Naming=*/nullptr, A.Via))
+      return false;
+  }
+  return true;
+}
+
 void Sema::resolveUsings(RecordDecl *R) {
   llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
   for (UsingMember *U : R->getUsings()) {
@@ -1444,6 +1502,20 @@ void Sema::resolveUsings(RecordDecl *R) {
       note(Own->getNameLoc(), "'" + U->Name + "' is declared here");
       continue;
     }
+    const UsingMember *Same = nullptr;
+    for (const UsingMember *Other : R->getUsings())
+      if (Other != U && Other->Class == B && Other->Name == U->Name)
+        Same = Other;
+    if (Same) {
+      error(U->NameLoc,
+            "'" + U->Name + "' of '" + B->getName() + "' is brought in twice");
+      note(Same->NameLoc, "the first using-declaration is here");
+      continue;
+    }
+    // Every function of the name has to be accessible, as in C++: the
+    // declaration would open the ones that are not to everybody.
+    if (!checkUsingAccess(D, U))
+      continue;
     U->Class = B;
   }
 }
@@ -1656,6 +1728,28 @@ void Sema::checkRedeclaredConstexpr(const FunctionDecl *F,
                                "' before; this declaration has to say '" +
                                Was + "' too");
   note(First->getNameLoc(), "the first declaration is here");
+}
+
+void Sema::checkRedeclaredAttributes(FunctionDecl *F,
+                                     const FunctionDecl *First) {
+  // They are for the callers, who see the first declaration. A later one may
+  // repeat them, and has them in any case: the body of a [[noreturn]]
+  // function is checked against its promise.
+  if (const DeclAttributes *A = F->getAttributes()) {
+    const char *Added = A->Nodiscard && !First->isNodiscard()     ? "nodiscard"
+                        : A->Noreturn && !First->isNoreturn()     ? "noreturn"
+                        : A->Deprecated && !First->isDeprecated() ? "deprecated"
+                                                                  : nullptr;
+    if (Added) {
+      error(A->Loc,
+            "'[[" + llvm::Twine(Added) +
+                "]]' is written on the first declaration of '" + F->getName() +
+                "'" +
+                (F->getQualifier().empty() ? "" : ", the one in the class"));
+      note(First->getNameLoc(), "the first declaration is here");
+    }
+  }
+  F->setAttributes(First->getAttributes());
 }
 
 void Sema::rejectLaterDefaults(const FunctionDecl *F) {
@@ -2874,6 +2968,7 @@ static const char *comparisonHint(const FunctionDecl *F) {
 }
 
 bool Sema::resolveSignature(FunctionDecl *F) {
+  llvm::SaveAndRestore<const Decl *> Types(Resolving, F);
   // "auto f() -> T" arrives here with T as its return type. A lone "auto",
   // "auto&" or "const auto&" means the body says what it is.
   // A constructor or destructor has no return type; it behaves as void.
@@ -3025,7 +3120,7 @@ bool Sema::resolveSignature(FunctionDecl *F) {
                            "so it returns nothing: its type is 'void'");
     return false;
   }
-  if (F->isNodiscard() && Ret->isVoid()) {
+  if (F->isNodiscard() && Ret->isVoid() && !F->isConstructor()) {
     error(F->getNameLoc(), "'" + F->getName() + "' is marked "
                            "'[[nodiscard]]' and returns nothing");
     return false;
@@ -3678,12 +3773,19 @@ void Sema::declareFunction(FunctionDecl *F) {
     // Same name, same parameters: the same function declared again, as in
     // a prototype followed by its definition.
     if (!haveSameSignature(Prev, F)) {
-      error(F->getNameLoc(),
-            "'" + F->getName() + "' is declared again with the same "
-            "parameters but a different " +
-                (Prev->getReturnType() != F->getReturnType() ? "return type"
-                                                             : "linkage") +
-                "; overloads must differ in their parameters");
+      if (Prev->getReturnType() != F->getReturnType())
+        error(
+            F->getNameLoc(),
+            "'" + F->getName() +
+                "' is declared again with the same "
+                "parameters but a different return type; overloads must differ "
+                "in their parameters");
+      else
+        error(F->getNameLoc(),
+              "'" + F->getName() + "' is declared " +
+                  (F->isExternC() ? "without" : "with") +
+                  " 'extern \"C\"' before; every declaration of a C function "
+                  "says 'extern \"C\"'");
       note(Prev->getNameLoc(), "previous declaration is here");
       F->setReturnType({});
     } else if (Prev->getBody() && F->getBody()) {
@@ -3694,6 +3796,7 @@ void Sema::declareFunction(FunctionDecl *F) {
       rejectLaterDefaults(F);
       checkRedeclaredDeleted(F, Prev);
       checkRedeclaredConstexpr(F, Prev);
+      checkRedeclaredAttributes(F, Prev);
       F->setCanonical(Prev);
       if (F->getBody())
         Prev->setDefinition(F);
@@ -4137,6 +4240,7 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
   rejectLaterDefaults(F);
   checkRedeclaredDeleted(F, Decl);
   checkRedeclaredConstexpr(F, Decl);
+  checkRedeclaredAttributes(F, Decl);
   bool Deleted = F->isDeleted(); // reported above
   F->setCanonical(Decl);
   if (F->getBody() || F->isDefaulted() || Deleted)
@@ -4952,7 +5056,7 @@ hir::Stmt *Sema::checkSwitch(SwitchStmt *S) {
     // of the life of an object.
     hir::Block *Inside = checkSubstatement(Section.Body, CurScope);
     Typed.push_back({typedBody().copy(llvm::ArrayRef<uint64_t>(Values)),
-                     IsDefault, Inside});
+                     IsDefault, Inside, Section.Hint});
     if (Final && isa<FallthroughStmt>(Final))
       continue; // allowed, or reported where it is
     // Labels with nothing after them share the statements of the next
@@ -5098,11 +5202,15 @@ void Sema::checkLocalAlias(AliasDeclStmt *S) {
   // can depend on.
   const AliasDecl *A = S->getDecl();
   QualType T;
-  if (A->getTarget()) // null after a syntax error
+  if (A->getTarget()) { // null after a syntax error
+    llvm::SaveAndRestore<const Decl *> Its(Resolving, A);
     T = resolveType(A->getTarget(), /*AllowAuto=*/false,
                     /*AllowFunction=*/true);
+  }
   // Declared after an error too, so that its uses are not reported.
-  declare(Ctx.create<TypeAliasDecl>(A->getName(), A->getNameLoc(), T));
+  auto *Local = Ctx.create<TypeAliasDecl>(A->getName(), A->getNameLoc(), T);
+  Local->setAttributes(A->getAttributes());
+  declare(Local);
 }
 
 void Sema::checkUsingEnum(UsingEnumStmt *S) {
@@ -5313,6 +5421,7 @@ void Sema::workOutGlobal(VarDecl *V) {
     llvm::SaveAndRestore<CodeRecord *> OwnBody(Body, &Record);
     // A lambda in it is named after it (ClosureInfo::Variable).
     llvm::SaveAndRestore<const VarDecl *> InVariable(LambdaVariable, V);
+    llvm::SaveAndRestore<const Decl *> Its(Resolving, V);
     llvm::SaveAndRestore<const CodeRecord *> InBody(LambdaBody, &Record);
     llvm::SaveAndRestore<Scope *> Around(AroundPiece, CurScope);
     llvm::SaveAndRestore<unsigned> Compiling(CompileTimeOnly,
@@ -6135,6 +6244,7 @@ hir::Stmt *Sema::checkFor(ForStmt *F, const Scope *Range) {
   --LoopDepth;
   auto *Loop = makeTyped<hir::Loop>(hir::Loop::For, Cond, Next, Repeated,
                                     F->getLoc());
+  Loop->Hint = F->getHint();
   return Init ? typedBlock({Init, Loop}, F->getLoc())
               : static_cast<hir::Stmt *>(Loop);
 }
@@ -6184,12 +6294,14 @@ hir::Stmt *Sema::checkIf(IfStmt *If) {
   hir::Stmt *Else = If->getElse() && CheckElse ? Branch(false) : nullptr;
   if (If->isConstexpr())
     return typedBlock({Init, TakeThen ? Then : Else}, If->getLoc());
-  hir::Stmt *Choice = makeTyped<hir::If>(
-      If->getIfKind() == IfStmt::IfKind::Consteval ? hir::If::Compiling
-      : If->isConsteval()                          ? hir::If::Running
-                                                   : hir::If::Condition,
-      Typed, Then, Else, If->getLoc());
-  return Init ? typedBlock({Init, Choice}, If->getLoc()) : Choice;
+  auto *Choice = makeTyped<hir::If>(If->getIfKind() == IfStmt::IfKind::Consteval
+                                        ? hir::If::Compiling
+                                    : If->isConsteval() ? hir::If::Running
+                                                        : hir::If::Condition,
+                                    Typed, Then, Else, If->getLoc());
+  Choice->Hint = If->getHint();
+  return Init ? typedBlock({Init, Choice}, If->getLoc())
+              : static_cast<hir::Stmt *>(Choice);
 }
 
 hir::Stmt *Sema::checkDecl(DeclStmt *S, QualType ListType) {
@@ -6353,7 +6465,10 @@ hir::Stmt *Sema::checkStmt(Stmt *S) {
     hir::Block *Repeated =
         checkSubstatement(W->getBody(), /*Statement=*/nullptr);
     --LoopDepth;
-    return makeTyped<hir::Loop>(hir::Loop::While, Cond, nullptr, Repeated, Loc);
+    auto *Loop =
+        makeTyped<hir::Loop>(hir::Loop::While, Cond, nullptr, Repeated, Loc);
+    Loop->Hint = W->getHint();
+    return Loop;
   }
 
   case Stmt::K_Do: {

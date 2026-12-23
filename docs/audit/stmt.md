@@ -45,7 +45,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [stmt.pre]/1 | 语句按顺序执行 | 同 | |
 | /1 | 初始化语句：声明、表达式、空语句 | 同 | if3-init、switch7-init、ranged1-init（审计中改的） |
 | /1 | 初始化语句是 `using T = ...;`（C++23） | 同 | if3-alias（审 [dcl.typedef] 时加的） |
-| /1 | 语句前面的属性 | 异 | attributes：语句的属性只有 `[[fallthrough]]`；其他的留到审 [dcl.attr] 时 |
+| /1 | 语句前面的属性 | 异 | attributes；没有东西可选的语句不能写 `[[likely]]`，见 `docs/audit/dcl.attr.md` |
 | /1 | `try` 块 | 异 | try-block：没有异常（§9） |
 | /4、6、7 | 条件是一个声明：`if (T x = f())` | 异 | pre5-declaration-as-condition（§7.2） |
 | /5 | 条件转成 `bool` | 同 | pre4-condition-converts、pre5-class-without-bool |
@@ -114,6 +114,5 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 ## 留下的问题
 
-- `[[likely]]`、`[[unlikely]]`、`[[maybe_unused]]`、`[[assume]]` 留到审 [dcl.attr] 时。
 - 函数里的类留到审 [class.local] 时。
 - `std::initializer_list l = {1, 2};`（省略模板实参）还推导不出来，要写 `std::initializer_list<int32_t>`。留到审 [over.match.class.deduct] 时。

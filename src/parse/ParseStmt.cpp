@@ -106,7 +106,11 @@ Stmt *Parser::parseStatement() {
     errorAtCur("'friend' is written inside the class that gives access");
     return nullptr;
   case tok::kw_namespace:
-    errorAtCur("Kern has no namespace aliases; write the name of the module");
+    errorAtCur(peek().is(tok::identifier) && peek(2).is(tok::equal)
+                   ? "namespace aliases are not implemented yet; write the "
+                     "name of the module"
+                   : "there is no 'namespace' declaration in Kern: the "
+                     "directory a file is in is its namespace");
     return nullptr;
   case tok::kw_else:
     errorAtCur("this 'else' belongs to no 'if'");
@@ -366,14 +370,64 @@ bool Parser::parseInitStatement(Stmt *&Init, const char *Before) {
   return true;
 }
 
+/// "[[likely]]" at the cursor.
+static bool isLikelihood(const Token &Open, const Token &Second,
+                         const Token &Name) {
+  return Open.is(tok::l_square) && Second.is(tok::l_square) &&
+         Name.is(tok::identifier) &&
+         (Name.getText() == "likely" || Name.getText() == "unlikely");
+}
+
+bool Parser::atLikelyLabel() const {
+  unsigned I = 0;
+  while (isLikelihood(peek(I), peek(I + 1), peek(I + 2)) &&
+         peek(I + 3).is(tok::r_square) && peek(I + 4).is(tok::r_square))
+    I += 5;
+  return I != 0 && peek(I).isOneOf(tok::kw_case, tok::kw_default);
+}
+
+void Parser::parseLikelihood(Likelihood &Hint) {
+  while (isLikelihood(cur(), peek(), peek(2))) {
+    const Token &Name = peek(2);
+    if (Hint != Likelihood::None)
+      error(Name.getLocation(), "'[[likely]]' or '[[unlikely]]' is said "
+                                "once");
+    else if (peek(3).isNot(tok::r_square))
+      error(peek(3).getLocation(), "'[[" + Name.getText() +
+                                       "]]' stands alone and takes no "
+                                       "arguments");
+    Hint =
+        Name.getText() == "likely" ? Likelihood::Likely : Likelihood::Unlikely;
+    skipBalanced();
+  }
+}
+
 bool Parser::rejectAttributes() {
   bool Any = false;
+  // The lexer has said that there is no 'alignas'.
+  if (cur().is(tok::identifier) && cur().getText() == "alignas" &&
+      peek().is(tok::l_paren)) {
+    consume();
+    skipBalanced();
+    Any = true;
+  }
   while (cur().is(tok::l_square) && peek().is(tok::l_square) &&
-         peek(2).is(tok::identifier) &&
+         !atLikelyLabel() &&
          !(peek(2).getText() == "fallthrough" && peek(3).is(tok::r_square))) {
-    error(peek(2).getLocation(),
-          "unknown attribute; the only one for a statement is "
-          "'[[fallthrough]]'");
+    llvm::StringRef Name = peek(2).getText();
+    if (peek(2).isNot(tok::identifier))
+      error(peek(2).getLocation(), "expected the name of an attribute");
+    else if (Name == "nodiscard" || Name == "noreturn" ||
+             Name == "deprecated" || Name == "no_unique_address")
+      error(peek(2).getLocation(),
+            "'[[" + Name +
+                "]]' does not go in front of a statement or a "
+                "local variable");
+    else if (Name == "fallthrough")
+      error(peek(3).getLocation(), "'[[fallthrough]]' stands alone and takes "
+                                   "no arguments");
+    else
+      error(peek(2).getLocation(), describeOtherAttribute(Name));
     skipBalanced();
     Any = true;
   }
@@ -422,6 +476,9 @@ Stmt *Parser::parseIfHeaderAndBranches() {
   if (!expect(tok::r_paren, "after the condition"))
     return nullptr;
 
+  llvm::SMLoc ThenLoc = cur().getLocation();
+  Likelihood OfThen = Likelihood::None, OfElse = Likelihood::None;
+  parseLikelihood(OfThen);
   Stmt *Then = parseStatement();
   if (!Then)
     return nullptr;
@@ -429,14 +486,25 @@ Stmt *Parser::parseIfHeaderAndBranches() {
   // An 'else' binds to the nearest 'if', which falls out of the recursion.
   Stmt *Else = nullptr;
   if (tryConsume(tok::kw_else)) {
+    llvm::SMLoc ElseLoc = cur().getLocation();
+    parseLikelihood(OfElse);
+    if (OfElse != Likelihood::None && OfElse == OfThen)
+      error(ElseLoc, "both branches of this 'if' are marked the same; one of "
+                     "them is taken less often than the other");
     Else = parseStatement();
     if (!Else)
       return nullptr;
   }
-  return Ctx.create<IfStmt>(
-      Init, Cond, Then, Else,
-      IsConstexpr ? IfStmt::IfKind::Constexpr : IfStmt::IfKind::Plain,
-      rangeFrom(Start));
+  if (IsConstexpr && (OfThen != Likelihood::None || OfElse != Likelihood::None))
+    error(OfThen != Likelihood::None ? ThenLoc : Else->getLoc(),
+          "the branch of an 'if constexpr' is chosen while compiling, so none "
+          "is likely or unlikely");
+  auto *If = Ctx.create<IfStmt>(Init, Cond, Then, Else,
+                                IsConstexpr ? IfStmt::IfKind::Constexpr
+                                            : IfStmt::IfKind::Plain,
+                                rangeFrom(Start));
+  If->setHint(OfThen != Likelihood::None ? OfThen : opposite(OfElse));
+  return If;
 }
 
 // "if consteval { ... } else { ... }": braces around both branches, as in
@@ -498,10 +566,13 @@ Stmt *Parser::parseWhileHeaderAndBody() {
   if (!expect(tok::r_paren, "after the condition"))
     return nullptr;
 
+  Likelihood Hint = Likelihood::None;
+  parseLikelihood(Hint);
   Stmt *Body = parseStatement();
   if (!Body)
     return nullptr;
-  Stmt *Loop = Ctx.create<WhileStmt>(Cond, Body, rangeFrom(Start));
+  auto *Loop = Ctx.create<WhileStmt>(Cond, Body, rangeFrom(Start));
+  Loop->setHint(Hint);
   if (!Declared)
     return Loop;
   // The variable is in scope in the body, so that its uses are quiet.
@@ -638,7 +709,14 @@ Stmt *Parser::parseSwitchHeaderAndBody() {
   bool Broken = false;
   while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
     llvm::SmallVector<CaseLabel, 4> Labels;
-    while (rejectAttributes(), cur().isOneOf(tok::kw_case, tok::kw_default)) {
+    Likelihood Hint = Likelihood::None;
+    auto AtLabel = [&] {
+      rejectAttributes();
+      if (atLikelyLabel())
+        parseLikelihood(Hint);
+      return cur().isOneOf(tok::kw_case, tok::kw_default);
+    };
+    while (AtLabel()) {
       llvm::SMLoc Loc = cur().getLocation();
       Expr *Value = nullptr;
       if (consume().is(tok::kw_case)) {
@@ -672,8 +750,8 @@ Stmt *Parser::parseSwitchHeaderAndBody() {
     llvm::SMLoc BodyStart = cur().getLocation();
     llvm::SmallVector<Stmt *, 8> Body;
     while (rejectAttributes(),
-           !cur().isOneOf(tok::kw_case, tok::kw_default, tok::r_brace,
-                          tok::eof)) {
+           !atLikelyLabel() && !cur().isOneOf(tok::kw_case, tok::kw_default,
+                                              tok::r_brace, tok::eof)) {
       if (Stmt *S = parseStatement())
         Body.push_back(S);
       else
@@ -681,10 +759,10 @@ Stmt *Parser::parseSwitchHeaderAndBody() {
     }
     if (Labels.empty())
       continue; // after an error
-    Sections.push_back(
-        {Ctx.copyArray<CaseLabel>(Labels),
-         Ctx.create<CompoundStmt>(Ctx.copyArray<Stmt *>(Body),
-                                  rangeFrom(BodyStart))});
+    Sections.push_back({Ctx.copyArray<CaseLabel>(Labels),
+                        Ctx.create<CompoundStmt>(Ctx.copyArray<Stmt *>(Body),
+                                                 rangeFrom(BodyStart)),
+                        Hint});
   }
   if (!expect(tok::r_brace, "to close the switch"))
     return nullptr;
@@ -843,10 +921,14 @@ Stmt *Parser::parseForLoop() {
   if (!expect(tok::r_paren, "to close the for-loop header"))
     return nullptr;
 
+  Likelihood Hint = Likelihood::None;
+  parseLikelihood(Hint);
   Stmt *Body = parseStatement();
   if (!Body)
     return nullptr;
-  return Ctx.create<ForStmt>(Init, Cond, Inc, Body, rangeFrom(Start));
+  auto *Loop = Ctx.create<ForStmt>(Init, Cond, Inc, Body, rangeFrom(Start));
+  Loop->setHint(Hint);
+  return Loop;
 }
 
 // range-for:
@@ -864,6 +946,8 @@ Stmt *Parser::parseRangeFor(llvm::SMLoc Start, Stmt *Init, VarDecl *LoopVar) {
     return nullptr;
   if (!expect(tok::r_paren, "to close the for-loop header"))
     return nullptr;
+  Likelihood Hint = Likelihood::None;
+  parseLikelihood(Hint);
   Stmt *Body = parseStatement();
   if (!Body)
     return nullptr;
@@ -904,6 +988,7 @@ Stmt *Parser::parseRangeFor(llvm::SMLoc Start, Stmt *Init, VarDecl *LoopVar) {
                                             Body->getRange());
   auto *Loop = Ctx.create<ForStmt>(nullptr, Cond, Inc, LoopBody,
                                    rangeFrom(Start));
+  Loop->setHint(Hint);
   return Ctx.create<RangeForStmt>(Init, RangeVar, BeginVar, EndVar, Loop, LoopVar,
                                   Range, rangeFrom(Start));
 }

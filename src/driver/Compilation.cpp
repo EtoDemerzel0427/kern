@@ -160,12 +160,13 @@ std::vector<Compilation::Unit> Compilation::getUnits() const {
 
 // The stamp of a module, one fact per line:
 //
-//   kern-stamp 2
+//   kern-stamp 3
 //   compiler <id>
 //   source <hash>
 //   import <namespace>               for each module it imports
 //   use <hash> <namespace> <name>    for each name of another module that
 //                                    its code depends on
+//   extern <convention> <name>       for each extern "C" function it declares
 //   name <hash> <name>               for each name it declares
 bool Compilation::markBuilt(const ModuleDecl *M) {
   const ModuleState &State = Modules.find(M->getNamespace())->second;
@@ -175,12 +176,14 @@ bool Compilation::markBuilt(const ModuleDecl *M) {
   llvm::sys::path::append(Ignore, ".gitignore");
   if (!llvm::sys::fs::exists(Ignore))
     writeFileAtomically(Ignore, "*\n");
-  std::string Stamp = "kern-stamp 2\ncompiler " + CompilerID + "\nsource " +
+  std::string Stamp = "kern-stamp 3\ncompiler " + CompilerID + "\nsource " +
                       State.SourceHash + "\n";
   for (const std::string &Namespace : State.Imports)
     Stamp += "import " + Namespace + "\n";
   for (const ModuleState::Use &Use : State.Uses)
     Stamp += "use " + Use.Hash + " " + Use.Namespace + " " + Use.Name + "\n";
+  for (const ModuleState::ExternC &F : State.Externs)
+    Stamp += "extern " + F.Convention + " " + F.Name + "\n";
   std::vector<std::string> Names;
   for (const auto &Entry : State.NameHashes)
     Names.push_back("name " + Entry.second + " " + Entry.first().str() + "\n");
@@ -211,7 +214,7 @@ bool Compilation::isUpToDate(llvm::StringRef Namespace) {
 
   llvm::SmallVector<llvm::StringRef, 16> Lines;
   (*Stamp)->getBuffer().split(Lines, '\n', -1, /*KeepEmpty=*/false);
-  if (Lines.size() < 3 || Lines[0] != "kern-stamp 2" ||
+  if (Lines.size() < 3 || Lines[0] != "kern-stamp 3" ||
       Lines[1] != "compiler " + CompilerID ||
       Lines[2] != "source " + State.SourceHash)
     return false;
@@ -236,6 +239,7 @@ bool Compilation::isUpToDate(llvm::StringRef Namespace) {
   };
   std::vector<std::string> Imports;
   std::vector<ModuleState::Use> Uses;
+  std::vector<ModuleState::ExternC> Externs;
   llvm::StringMap<std::string> Names;
   for (llvm::StringRef Line : llvm::ArrayRef(Lines).drop_front(3)) {
     if (Line.consume_front("import ")) {
@@ -248,6 +252,9 @@ bool Compilation::isUpToDate(llvm::StringRef Namespace) {
       if (!Load(Other) || hashOf(Other, Name) != Hash)
         return false;
       Uses.push_back({Other.str(), Name.str(), Hash.str()});
+    } else if (Line.consume_front("extern ")) {
+      auto [Convention, Name] = Line.split(' ');
+      Externs.push_back({Name.str(), Convention.str(), {}});
     } else if (Line.consume_front("name ")) {
       auto [Hash, Name] = Line.split(' ');
       Names[Name] = Hash.str();
@@ -260,7 +267,59 @@ bool Compilation::isUpToDate(llvm::StringRef Namespace) {
   Now.NameHashes = std::move(Names);
   Now.Imports = std::move(Imports);
   Now.Uses = std::move(Uses);
+  Now.Externs = std::move(Externs);
   return true;
+}
+
+/// What the C calling convention makes of a type. "const void*" and "const
+/// char*" are passed alike, and a program may well declare a C function
+/// with the one where the standard library has the other.
+static std::string conventionOf(QualType T) {
+  T = getRepresentation(T);
+  if (T->isVoid())
+    return "v";
+  if (T->isFloating())
+    return T->isBuiltin(BuiltinTypeKind::Float) ? "f" : "d";
+  if (T->isBool() || T->isChar())
+    return "i8";
+  if (T->isInteger())
+    return "i" + std::to_string(T->getIntegerWidth());
+  return "p";
+}
+
+static std::string conventionOf(const FunctionDecl *F) {
+  std::string Text = conventionOf(F->getReturnType()) + "(";
+  for (const ParamDecl *P : F->getParams())
+    Text +=
+        (P == F->getParams().front() ? "" : ",") + conventionOf(P->getType());
+  return Text + (F->isVariadic() ? ",...)" : ")");
+}
+
+void Compilation::checkExternC() {
+  llvm::StringMap<std::pair<const ModuleState::ExternC *, llvm::StringRef>>
+      Seen;
+  auto Shown = [](llvm::StringRef Namespace) {
+    return Namespace.empty() ? std::string("the root module")
+                             : "module '" + dotted(Namespace) + "'";
+  };
+  for (const std::string &Namespace : Order)
+    for (const ModuleState::ExternC &F :
+         Modules.find(Namespace)->second.Externs) {
+      auto [It, New] = Seen.try_emplace(F.Name, &F, Namespace);
+      auto [First, Where] = It->second;
+      if (New || First->Convention == F.Convention)
+        continue;
+      // Reported at the one there is a place for; a module that is up to
+      // date has not been parsed.
+      bool Here = F.Loc.isValid();
+      Diags.error(Here ? F.Loc : First->Loc,
+                  "'" + F.Name + "' is declared 'extern \"C\"' in " +
+                      Shown(Here ? Where : llvm::StringRef(Namespace)) +
+                      " too, with other types; it is one function, known to "
+                      "the linker by its name alone");
+      if (Here && First->Loc.isValid())
+        Diags.note(First->Loc, "the other declaration is here");
+    }
 }
 
 std::vector<std::string> Compilation::listSources(llvm::StringRef Dir) {
@@ -308,7 +367,10 @@ ModuleDecl *Compilation::loadProgram(llvm::StringRef Input,
     llvm::sys::path::append(Dir, ".kern");
     CacheDir = std::string(Dir);
   }
-  return loadModule("", Files, ParseOnlyRoot)->Decl.get();
+  ModuleDecl *Root = loadModule("", Files, ParseOnlyRoot)->Decl.get();
+  if (!Diags.hasErrors())
+    checkExternC();
+  return Root;
 }
 
 const ModuleDecl *Compilation::resolveImport(const ImportDecl &Import,
@@ -522,7 +584,16 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
               llvm::dyn_cast<RecordDecl>(Made[InstantiationsWithExits]))
         VisitClass(VisitClass, R);
   }
-  if (InterfaceOnly || Diags.hasErrors())
+  if (Diags.hasErrors())
+    return;
+  State.Externs.clear();
+  for (const TranslationUnit *TU : M->getFiles())
+    for (const Decl *D : TU->getDecls())
+      if (const auto *F = llvm::dyn_cast<FunctionDecl>(D);
+          F && F->isExternC() && F->getReturnType())
+        State.Externs.push_back(
+            {F->getName().str(), conventionOf(F), F->getNameLoc()});
+  if (InterfaceOnly)
     return;
   for (const TranslationUnit *TU : M->getFiles())
     for (const ImportDecl &Import : TU->getImports())

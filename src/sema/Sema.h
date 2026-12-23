@@ -392,6 +392,7 @@ private:
   void checkRedeclaredConstexpr(const FunctionDecl *F,
                                 const FunctionDecl *First);
   /// A default argument written on a declaration other than the first.
+  void checkRedeclaredAttributes(FunctionDecl *F, const FunctionDecl *First);
   void rejectLaterDefaults(const FunctionDecl *F);
   /// "static T x = e;" in a function, once its type is known: whether the
   /// compiler can work out its first value, which constinit requires.
@@ -514,6 +515,9 @@ private:
                                      const RecordDecl *Declaring);
   /// Checks the using-declarations of R and finds their bases.
   void resolveUsings(RecordDecl *R);
+  /// Whether every function that U brings in from Declaring is accessible
+  /// where U is written.
+  bool checkUsingAccess(const RecordDecl *Declaring, const UsingMember *U);
 
   /// Instantiation can go 512 levels deep (MaxInstantiationDepth), and a
   /// level takes more of the stack than a thread has for that. When more
@@ -1419,10 +1423,13 @@ private:
   /// place in the source, however many times a template is checked.
   void warning(llvm::SMLoc Loc, const llvm::Twine &Msg,
                llvm::ArrayRef<llvm::SMRange> Ranges = {});
-  llvm::DenseSet<const char *> Warned;
+  llvm::DenseSet<std::pair<const char *, uint64_t>> Warned;
   /// H is evaluated and its value thrown away: warns if the value is
   /// one that is marked [[nodiscard]].
   void checkDiscarded(const hir::Expr *H);
+  /// Warns that the declaration D, used at Loc, is '[[deprecated]]', if it
+  /// is and the code around the use is not itself.
+  void warnDeprecated(const Decl *D, llvm::SMLoc Loc);
 
   ASTContext &Ctx;
   DiagnosticEngine &Diags;

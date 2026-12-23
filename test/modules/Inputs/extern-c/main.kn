@@ -1,0 +1,4 @@
+import lib;
+import fits;
+import std;
+int32_t main() { std::println("{}", lib::via_lib() + fits::via_fits()); return 0; }

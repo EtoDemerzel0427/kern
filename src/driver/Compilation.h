@@ -155,6 +155,16 @@ private:
       std::string Namespace, Name, Hash;
     };
     std::vector<Use> Uses;
+    /// An extern "C" function the module declares. The linker has nothing
+    /// but the name to go by, so every module has to mean the same by it.
+    struct ExternC {
+      std::string Name;
+      /// How a call passes the arguments and gets the result.
+      std::string Convention;
+      /// Invalid if the module has not been parsed.
+      llvm::SMLoc Loc;
+    };
+    std::vector<ExternC> Externs;
   };
 
   ModuleState *loadModule(llvm::StringRef Namespace,
@@ -163,6 +173,9 @@ private:
   /// InterfaceOnly the function bodies are skipped.
   void parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
                    bool ParseOnly);
+  /// Reports the extern "C" functions that two modules declare in ways that
+  /// cannot both be right.
+  void checkExternC();
   /// Decides whether the cached object file of a module can be used
   /// again, loading the modules its stamp says it imports on the way.
   bool isUpToDate(llvm::StringRef Namespace);

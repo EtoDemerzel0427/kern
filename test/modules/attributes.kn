@@ -1,0 +1,9 @@
+// The attributes of a declaration are part of the interface: a module that uses
+// it is compiled again when one is added, and warns (spec §2.4, §6).
+// RUN: rm -rf %t && mkdir %t && cp -r %S/Inputs/attributes/. %t && rm -r %t/marked
+// RUN: %kernc %t --cache-dir %t/cache -o %t/run 2>&1 | FileCheck %s --check-prefix=NONE --allow-empty
+// NONE-NOT: warning
+// RUN: cp %S/Inputs/attributes/marked/a.kn %t/lib/a.kn
+// RUN: %kernc %t --cache-dir %t/cache -o %t/run 2>&1 | FileCheck %s
+// CHECK-DAG: main.kn:2:18: warning: this value of type 'lib::S' is thrown away{{.*}}: look
+// CHECK-DAG: main.kn:2:38: warning: 'old' is deprecated: use make

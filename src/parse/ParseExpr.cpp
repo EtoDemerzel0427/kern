@@ -1981,7 +1981,9 @@ Expr *Parser::parseLambda() {
       return nullptr;
   }
   if (cur().isNot(tok::l_brace)) {
-    errorAtCur("expected '{' to start the body of the lambda");
+    errorAtCur(cur().is(tok::l_square) && peek().is(tok::l_square)
+                   ? "a lambda has no attributes"
+                   : "expected '{' to start the body of the lambda");
     return nullptr;
   }
   CompoundStmt *Body;

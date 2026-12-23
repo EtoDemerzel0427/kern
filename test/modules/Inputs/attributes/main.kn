@@ -1,0 +1,2 @@
+import lib;
+int32_t main() { lib::make(); return lib::old() - 1; }

@@ -1,0 +1,509 @@
+// Audit of N4950 9.10 [dcl.asm], 9.11 [dcl.link] and 9.12 [dcl.attr];
+// docs/audit/dcl.attr.md. test/audit/Inputs/dcl-attr.cpp has the same programs
+// in C++; utils/audit.py --cxx checks that clang does the same. The warnings
+// are in test/sema/nodiscard.kn and deprecated.kn.
+// RUN: %audit %s
+
+//--- asm-declaration.kn
+asm(""); // expect-error: 'asm' is not part of Kern
+int32_t main() {
+    return 0;
+}
+// differs: §1 no inline assembly
+
+//--- link-declare-and-define.kn
+import std;
+extern "C" int32_t abs(int32_t x);
+extern "C" int32_t twice(int32_t x) { return 2 * x; }
+int32_t main() {
+    std::println("{} {}", abs(-3), twice(4));
+    return 0;
+}
+//> 3 8
+
+//--- link2-block.kn
+extern "C" { // expect-error: extern "C" blocks are not supported
+int32_t atoi(const char* s);
+}
+int32_t main() {
+    return 0;
+}
+// differs: §12 written in front of each declaration
+
+//--- link2-other-languages.kn
+extern "C++" int32_t f() { return 0; } // expect-error: only extern "C" is supported
+int32_t main() {
+    return 0;
+}
+// differs: §12 a function without 'extern "C"' is Kern's
+
+//--- link2-unknown-language.kn
+extern "Rust" int32_t f(); // expect-error: only extern "C" is supported
+extern "" int32_t g(); // expect-error: only extern "C" is supported
+int32_t main() {
+    return 0;
+}
+
+//--- link3-variable.kn
+extern "C" constinit int32_t shared = 3; // expect-error: extern "C" can only be applied to a function
+int32_t main() {
+    return 0;
+}
+// differs: §12 only functions
+
+//--- link4-in-function.kn
+int32_t main() {
+    extern "C" int32_t abs(int32_t x); // expect-error: an 'extern' declaration belongs outside of functions
+    return 0;
+}
+
+//--- link4-in-class.kn
+struct S {
+    extern "C" int32_t f(); // expect-error: an 'extern' declaration belongs outside of classes
+};
+int32_t main() {
+    return 0;
+}
+
+//--- link5-every-declaration.kn
+extern "C" int32_t g(int32_t x);
+int32_t g(int32_t x) { return x + 1; } // expect-error: every declaration of a C function says 'extern "C"'
+int32_t main() {
+    return 0;
+}
+// differs: §12 C++ lets a later declaration leave it out
+
+//--- link5-later.kn
+int32_t g(int32_t x);
+extern "C" int32_t g(int32_t x) { return x + 1; } // expect-error: 'g' is declared without 'extern "C"' before
+int32_t main() {
+    return 0;
+}
+
+//--- link5-again.kn
+import std;
+extern "C" int32_t abs(int32_t x);
+extern "C" int32_t abs(int32_t y);
+int32_t main() {
+    std::println("{}", abs(-3));
+    return 0;
+}
+//> 3
+
+//--- link6-overloaded.kn
+extern "C" int32_t f(int32_t x) { return x; }
+extern "C" int32_t f(bool b) { return 0; } // expect-error: 'f' cannot be overloaded because one of the declarations is extern "C"
+int32_t main() {
+    return 0;
+}
+
+//--- link6-return-type.kn
+extern "C" int32_t f(int32_t x);
+extern "C" int64_t f(int32_t x); // expect-error: a different return type
+int32_t main() {
+    return 0;
+}
+
+//--- link6-beside-a-cxx-overload.kn
+extern "C" int32_t f(int32_t x) { return x; }
+int32_t f(bool b) { return 0; } // expect-error: 'f' cannot be overloaded because one of the declarations is extern "C"
+int32_t main() {
+    return 0;
+}
+// differs: §6 an extern "C" function is not overloaded
+
+//--- link7-static.kn
+extern "C" static int32_t f() { return 0; } // expect-error: 'static' is not allowed at namespace scope
+int32_t main() {
+    return 0;
+}
+
+//--- link-template.kn
+extern "C" template <typename T> int32_t f(T x) { return 0; } // expect-error: an extern "C" function cannot be a template
+int32_t main() {
+    return 0;
+}
+
+//--- link-pointers.kn
+// A C function is given a function; Kern keeps no language in its type.
+import std;
+using Compare = int32_t(*)(const void*, const void*);
+extern "C" void qsort(void* base, size_t n, size_t size, Compare compare);
+extern "C" int32_t up(const void* a, const void* b) {
+    return *static_cast<const int32_t*>(a) - *static_cast<const int32_t*>(b);
+}
+int32_t main() {
+    std::array<int32_t, 3> v{3, 1, 2};
+    qsort(v.data(), 3, 4, up);
+    std::println("{} {} {}", v[0], v[1], v[2]);
+    qsort(v.data(), 3, 4, [](const void* a, const void* b) { return up(b, a); });
+    std::println("{} {} {}", v[0], v[1], v[2]);
+    return 0;
+}
+//> 1 2 3
+//> 3 2 1
+
+//--- link-class-by-value.kn
+struct P { int32_t a; };
+extern "C" int32_t f(P p) { return p.a; } // expect-error: passing or returning a class by value in an extern "C" function is not implemented yet
+int32_t main() {
+    return 0;
+}
+// differs: §12 not implemented yet
+
+//--- grammar1-lists.kn
+import std;
+[[nodiscard, deprecated("old")]] int32_t f() { return 1; }
+[[nodiscard]] [[deprecated]] int32_t g() { return 2; }
+int32_t main() {
+    std::println("{}", f() + g());
+    return 0;
+}
+//> 3
+
+//--- grammar1-empty.kn
+[[]] int32_t f() { return 0; } // expect-error: expected the name of an attribute
+int32_t main() {
+    return f();
+}
+// differs: §6 says nothing
+
+//--- grammar1-using.kn
+[[using gnu: noinline]] int32_t f() { return 0; } // expect-error: expected the name of an attribute
+int32_t main() {
+    return f();
+}
+// differs: §6 no attributes of vendors
+
+//--- grammar4-twice.kn
+[[nodiscard, nodiscard]] int32_t f() { return 0; } // expect-error: '[[nodiscard]]' is written twice
+int32_t main() {
+    return f();
+}
+// differs: §6 the second says nothing new
+
+//--- grammar5-behind-name.kn
+int32_t main() {
+    int32_t x [[deprecated]] = 0; // expect-error: attributes go in front of the declaration
+    return x;
+}
+// differs: §6 one place for each
+
+//--- grammar5-class.kn
+[[nodiscard]] struct S { int32_t v; }; // expect-error: for a class the attribute goes behind 'struct'
+[[nodiscard]] enum class E { A }; // expect-error: for an enum the attribute goes behind 'enum class'
+[[deprecated]] using T = int32_t; // expect-error: for a type alias the attribute goes behind its name
+int32_t main() {
+    return 0;
+}
+
+//--- grammar5-nothing-to-mark.kn
+[[deprecated]] static_assert(true); // expect-error: expected a type
+struct S {
+    friend class T;
+};
+class T { int32_t v; };
+int32_t main() {
+    return 0;
+}
+
+//--- grammar5-lambda.kn
+int32_t main() {
+    auto f = [] [[nodiscard]] () { return 0; }; // expect-error: a lambda has no attributes
+    return 0;
+}
+// differs: §6 not implemented
+
+//--- grammar6-unknown.kn
+[[sparkly]] int32_t f() { return 0; } // expect-error: unknown attribute 'sparkly'
+[[gnu::noinline]] int32_t g() { return 0; } // expect-error: unknown attribute 'gnu::noinline'
+[[carries_dependency]] int32_t h() { return 0; } // expect-error: unknown attribute 'carries_dependency'
+int32_t main() {
+    return f() + g() + h();
+}
+// differs: §6 C++ ignores what it does not know, and with it a misspelling
+
+//--- grammar7-two-brackets.kn
+// "[[" where no attribute can be: C++ gives up, Kern reads the lambda.
+import std;
+int32_t main() {
+    std::array<int32_t, 2> a{4, 5};
+    std::println("{}", a[[] { return size_t(1); }()]);
+    return 0;
+}
+//> 5
+// differs: §6 nothing else can be meant
+
+//--- align.kn
+struct alignas(16) S { int32_t v = 1; }; // expect-error: 'alignas' is not part of Kern
+struct T {
+    alignas(8) int32_t v = 1; // expect-error: 'alignas' is not part of Kern
+};
+int32_t main() {
+    alignas(8) int32_t x = 0; // expect-error: 'alignas' is not part of Kern
+    return x;
+}
+// differs: §1 not implemented
+
+//--- assume.kn
+int32_t f(int32_t x) {
+    [[assume(x > 0)]]; // expect-error: Kern has no '[[assume]]'
+    return x / 2;
+}
+int32_t main() {
+    return 0;
+}
+// differs: §6 undefined behaviour if it is wrong
+
+//--- deprecated-uses.kn
+import std;
+struct [[deprecated("use New")]] Old { int32_t v = 3; };
+enum class [[deprecated]] Kind { X, Y };
+enum class Color { Red, Crimson [[deprecated("use Red")]] = 5 };
+using Id [[deprecated]] = int32_t;
+[[deprecated]] constexpr int32_t K = 4;
+[[deprecated]] constinit int32_t Count = 1;
+struct S {
+    [[deprecated]] int32_t a = 6;
+    [[deprecated]] static constexpr int32_t s = 7;
+    [[deprecated]] int32_t f() const { return 8; }
+};
+template <typename T> struct [[deprecated]] Box { T v; };
+template <typename T> [[deprecated("why")]] T same(T x) { return x; }
+int32_t main() {
+    Old o{};
+    Id id = 2;
+    S s{};
+    Box<int32_t> b{9};
+    using Local [[deprecated]] = int32_t;
+    Local n = 10;
+    std::println("{} {} {} {} {} {}", o.v, int32_t(Kind::Y), int32_t(Color::Crimson), id, K, Count);
+    std::println("{} {} {} {} {} {}", s.a, S::s, s.f(), b.v, same(1), n);
+    return 0;
+}
+//> 3 1 5 2 4 1
+//> 6 7 8 9 1 10
+
+//--- deprecated1-reason.kn
+[[deprecated(1)]] int32_t f() { return 0; } // expect-error: expected a string literal that says why
+[[deprecated()]] int32_t g() { return 0; } // expect-error: expected a string literal that says why
+int32_t main() {
+    return 0;
+}
+
+//--- deprecated2-concept.kn
+template <typename T>
+concept [[deprecated]] C = true; // expect-error: expected the name of the concept
+int32_t main() {
+    return 0;
+}
+
+//--- deprecated-friend.kn
+struct S {
+    [[deprecated]] friend int32_t g(const S& s) { return 0; }
+};
+int32_t main() {
+    S s{};
+    return g(s);
+}
+
+//--- fallthrough.kn
+import std;
+int32_t f(int32_t x) {
+    int32_t n = 0;
+    switch (x) {
+        case 1: n += 1; [[fallthrough]];
+        case 2: n += 2; break;
+        default: break;
+    }
+    return n;
+}
+int32_t main() {
+    std::println("{} {} {}", f(1), f(2), f(3));
+    return 0;
+}
+//> 3 2 0
+
+//--- fallthrough1-where.kn
+int32_t main() {
+    switch (1) {
+        case 1: return 0;
+        default: break; [[fallthrough]]; // expect-error: [[fallthrough]]
+    }
+    [[fallthrough]]; // expect-error: '[[fallthrough]]' is only allowed inside a switch
+    return 0;
+}
+
+//--- fallthrough1-argument.kn
+int32_t main() {
+    switch (1) {
+        case 1: // expect-error: this case runs into the next one
+            [[fallthrough("why")]]; // expect-error: '[[fallthrough]]' stands alone
+        default: return 0;
+    }
+}
+
+//--- likelihood.kn
+import std;
+int32_t f(int32_t x) {
+    if (x == 1) [[unlikely]] return 1;
+    else if (x == 2) [[likely]] return 2;
+    else return 3;
+}
+int32_t g(int32_t x) {
+    switch (x) {
+        case 1: [[likely]] case 2: return 5;
+        case 3: { return 6; }
+        [[unlikely]] case 4: return 7;
+        default: return 8;
+    }
+}
+int32_t main() {
+    int32_t s = 0;
+    for (int32_t i = 0; i < 3; ++i) [[likely]] s += i;
+    std::array<int32_t, 2> a{10, 20};
+    for (int32_t x : a) [[unlikely]] { s += x; }
+    while (s > 30) [[likely]] { --s; }
+    std::println("{} {} {} {} {} {} {}", f(1), f(2), f(3), g(1), g(2), g(4), s);
+    return 0;
+}
+//> 1 2 3 5 5 7 30
+
+//--- likelihood1-arguments.kn
+int32_t main() {
+    if (true) [[likely(1)]] { return 0; } // expect-error: '[[likely]]' stands alone
+    return 1;
+}
+
+//--- likelihood1-both.kn
+int32_t main() {
+    if (true) [[likely]] [[unlikely]] { return 0; } // expect-error: is said once
+    return 1;
+}
+
+//--- likelihood2-elsewhere.kn
+// Where nothing is chosen the mark means nothing.
+int32_t main() {
+    int32_t i = 0;
+    [[likely]] i = 1; // expect-error: '[[likely]]' goes in front of a branch
+    do [[likely]] { ++i; } while (i < 3); // expect-error: '[[likely]]' goes in front of a branch
+    if constexpr (true) [[likely]] { ++i; } // expect-error: the branch of an 'if constexpr' is chosen while compiling
+    if (i > 0) [[likely]] { return 0; } else [[likely]] { return 1; } // expect-error: both branches of this 'if' are marked the same
+}
+// differs: §6 C++ allows it on any statement
+
+//--- maybe-unused.kn
+struct [[maybe_unused]] S { }; // expect-error: Kern does not warn about names that are not used
+int32_t f([[maybe_unused]] int32_t x) { return 0; } // expect-error: a parameter that is not used has no name
+int32_t main() {
+    [[maybe_unused]] int32_t y = 2; // expect-error: Kern does not warn about names that are not used
+    return f(1);
+}
+// differs: §6 there is no such warning
+
+//--- nodiscard-places.kn
+import std;
+struct [[nodiscard("why")]] R { int32_t v = 1; };
+enum class [[nodiscard("why")]] E { A };
+struct G {
+    [[nodiscard]] G(int32_t x) : v{x} {}
+    [[nodiscard]] static int32_t s() { return 2; }
+    [[nodiscard]] implicit operator int32_t() const { return v; }
+    int32_t v;
+};
+[[nodiscard("look at it")]] int32_t f() { return 3; }
+template <typename T> [[nodiscard]] T id(T x) { return x; }
+int32_t main() {
+    G g{4};
+    int32_t n = g;
+    static_cast<void>(f());
+    std::println("{} {} {} {}", R{}.v, G::s(), n, id(5));
+    return 0;
+}
+//> 1 2 4 5
+
+//--- nodiscard-not-a-function.kn
+[[nodiscard]] constexpr int32_t K = 1; // expect-error: '[[nodiscard]]' goes in front of a function
+struct S {
+    [[nodiscard]] int32_t a = 0; // expect-error: '[[nodiscard]]' goes in front of a function
+};
+enum class E { A [[nodiscard]] }; // expect-error: a name of an enum can only be '[[deprecated]]'
+int32_t main() {
+    [[nodiscard]] return 0; // expect-error: '[[nodiscard]]' does not go in front of a statement
+}
+
+//--- nodiscard-nothing.kn
+[[nodiscard]] void f() {} // expect-error: 'f' is marked '[[nodiscard]]' and returns nothing
+int32_t main() {
+    return 0;
+}
+// differs: §6 clang warns
+
+//--- nodiscard2-later.kn
+struct S { int32_t f() const; };
+[[nodiscard]] int32_t S::f() const { return 0; } // expect-error: written on the first declaration of 'f', the one in the class
+int32_t main() {
+    return 0;
+}
+// differs: §6 what callers see is the first declaration
+
+//--- noreturn.kn
+import std;
+[[noreturn]] void die(int32_t n);
+int32_t f(int32_t x) {
+    if (x > 0) {
+        return x;
+    }
+    die(x);
+}
+void die(int32_t n) {
+    std::exit(n);
+}
+int32_t main() {
+    return f(1) - 1;
+}
+
+//--- noreturn1-later.kn
+void die();
+[[noreturn]] void die() { while (true) {} } // expect-error: '[[noreturn]]' is written on the first declaration of 'die'
+int32_t main() {
+    return 0;
+}
+
+//--- noreturn1-argument.kn
+[[noreturn("x")]] void die() { while (true) {} } // expect-error: '[[noreturn]]' takes no arguments
+int32_t main() {
+    return 0;
+}
+
+//--- noreturn2-returns.kn
+[[noreturn]] void f(bool b) {
+    if (b) {
+        return; // expect-error: 'f' is marked '[[noreturn]]' and returns here
+    }
+} // expect-error: 'f' is marked '[[noreturn]]', and control can reach its end
+int32_t main() {
+    return 0;
+}
+// differs: §6 undefined behaviour in C++, an error in Kern
+
+//--- no-unique-address.kn
+import std;
+struct Empty {};
+struct A { [[no_unique_address]] Empty e; int32_t v = 1; };
+struct B { [[no_unique_address]] Empty e; [[no_unique_address]] Empty f; };
+int32_t main() {
+    std::println("{} {}", sizeof(A), sizeof(B));
+    return 0;
+}
+//> 4 2
+
+//--- no-unique-address1-static.kn
+struct Empty {};
+struct S {
+    [[no_unique_address]] static constexpr Empty e{}; // expect-error: '[[no_unique_address]]' goes in front of a data member
+};
+[[no_unique_address]] constexpr int32_t K = 1; // expect-error: '[[no_unique_address]]' goes in front of a data member
+int32_t main() {
+    return 0;
+}

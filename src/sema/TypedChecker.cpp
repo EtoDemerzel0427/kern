@@ -1559,6 +1559,7 @@ Operand TypedChecker::named(const Sema::Named &N, Expr *E) {
   if (!N.D)
     return Operand{Operand::Functions, false, nullptr, E, {},
                    Ctx.copyArray<FunctionDecl *>(N.Functions)};
+  S.warnDeprecated(N.D, Loc);
   if (N.isConstant()) {
     uint64_t Value = N.Holds ? *N.Holds
                      : isa<ConstantDecl>(N.D)
@@ -2183,6 +2184,7 @@ Operand TypedChecker::member(MemberExpr *E) {
                                      Member.type(), Member.E->Cat, E->getLoc()),
                  E);
   }
+  S.warnDeprecated(F, E->getNameLoc());
   return typed(field(toBase(Object, Through), F, E->getLoc()), E);
 }
 

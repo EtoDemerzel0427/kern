@@ -208,6 +208,10 @@ private:
   llvm::Value *emitStaticBegin(const StaticLocalRef &S);
 
   void emitFunction(const kir::Function &F);
+  /// How often a branch or a switch goes to each of Targets, or null if the
+  /// source does not say.
+  llvm::MDNode *branchWeights(const kir::Function &F,
+                              llvm::ArrayRef<uint32_t> Targets);
   /// Returns the value the instruction computes, or null if it has none.
   llvm::Value *emitInst(const kir::Function &F, const kir::Inst &I);
 
@@ -1161,6 +1165,23 @@ llvm::Function *CodeGen::getBaseVariant(const FunctionDecl *F) {
   return Fn;
 }
 
+llvm::MDNode *CodeGen::branchWeights(const kir::Function &F,
+                                     llvm::ArrayRef<uint32_t> Targets) {
+  // Each step is the 2000 to 1 that LLVM takes "expected" to mean.
+  constexpr uint32_t Unlikely = 1, Unmarked = 2000, Likely = 2000 * 2000;
+  llvm::SmallVector<uint32_t, 8> Weights;
+  bool Differ = false;
+  for (uint32_t Target : Targets) {
+    Likelihood H = F.getHint({Target});
+    Weights.push_back(H == Likelihood::Likely     ? Likely
+                      : H == Likelihood::Unlikely ? Unlikely
+                                                  : Unmarked);
+    Differ |= Weights.back() != Weights.front();
+  }
+  return Differ ? llvm::MDBuilder(Context).createBranchWeights(Weights)
+                : nullptr;
+}
+
 void CodeGen::emitFunction(const kir::Function &F) {
   const FunctionDecl *Decl = F.getDecl();
   TrapBlock = nullptr;
@@ -1243,12 +1264,17 @@ void CodeGen::emitFunction(const kir::Function &F) {
         B.CreateBr(Blocks[I.A]);
         break;
       case Op::Branch:
-        B.CreateCondBr(Values[I.A], Blocks[I.B], Blocks[I.C]);
+        B.CreateCondBr(Values[I.A], Blocks[I.B], Blocks[I.C],
+                       branchWeights(F, {I.B, I.C}));
         break;
       case Op::Switch: {
         llvm::ArrayRef<uint32_t> Ops = F.getOperands(I.B, 1 + I.C * 2);
         auto *Ty = llvm::cast<llvm::IntegerType>(valueType(F.getType(I.Ty)));
-        llvm::SwitchInst *Sw = B.CreateSwitch(Values[I.A], Blocks[Ops[0]], I.C);
+        llvm::SmallVector<uint32_t, 8> Targets{Ops[0]};
+        for (unsigned C = 0; C != I.C; ++C)
+          Targets.push_back(Ops[2 + C * 2]);
+        llvm::SwitchInst *Sw = B.CreateSwitch(Values[I.A], Blocks[Ops[0]], I.C,
+                                              branchWeights(F, Targets));
         for (unsigned C = 0; C != I.C; ++C)
           Sw->addCase(llvm::ConstantInt::get(Ty, F.getInt(Ops[1 + C * 2])),
                       Blocks[Ops[2 + C * 2]]);

@@ -9,14 +9,25 @@
 [[nodiscard]] constexpr int32_t Value = 3;
 // CHECK-DAG: :[[@LINE-1]]:1: error: '{{\[\[}}nodiscard]]' goes in front of a function that returns a value, or behind 'struct' for a class
 [[maybe_unused]] int32_t a() { return 1; }
-// CHECK-DAG: :[[@LINE-1]]:3: error: '{{\[\[}}maybe_unused]]' is not implemented yet
+// CHECK-DAG: :[[@LINE-1]]:3: error: Kern does not warn about names that are not used, so there is nothing for '{{\[\[}}maybe_unused]]' to turn off; remove it
 [[sparkly]] int32_t b() { return 1; }
-// CHECK-DAG: :[[@LINE-1]]:3: error: unknown attribute 'sparkly'; the attributes are '{{\[\[}}nodiscard]]', '{{\[\[}}noreturn]]', '{{\[\[}}no_unique_address]]' and '{{\[\[}}fallthrough]]'
-[[nodiscard("why")]] int32_t c() { return 1; }
-// CHECK-DAG: :[[@LINE-1]]:12: error: an attribute with arguments is not implemented yet
+// CHECK-DAG: :[[@LINE-1]]:3: error: unknown attribute 'sparkly'; the attributes of a declaration are '{{\[\[}}nodiscard]]', '{{\[\[}}noreturn]]', '{{\[\[}}deprecated]]' and '{{\[\[}}no_unique_address]]'
+[[noreturn("why")]] void c() { while (true) {} }
+// CHECK-DAG: :[[@LINE-1]]:11: error: '{{\[\[}}noreturn]]' takes no arguments
+[[nodiscard(1)]] int32_t d() { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:13: error: expected a string literal that says why, as in '{{\[\[}}nodiscard("...")]]'
+[[deprecated, deprecated]] int32_t e() { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:15: error: '{{\[\[}}deprecated]]' is written twice
+// An attribute that is wrong is left out, and the function is there.
+int32_t uses() { return b() + d() + e(); }
 struct S {
-    [[nodiscard]] S() {}
+    [[nodiscard]] S() : v{0} {}
+    [[noreturn]] S(int32_t x) : v{x} { while (true) {} }
+    // CHECK-DAG: :[[@LINE-1]]:5: error: '{{\[\[}}noreturn]]' goes in front of a function
+    [[nodiscard]] ~S() {}
     // CHECK-DAG: :[[@LINE-1]]:5: error: '{{\[\[}}nodiscard]]' goes in front of a function that returns a value, or behind 'struct' for a class
+    [[no_unique_address]] static constexpr int32_t n = 1;
+    // CHECK-DAG: :[[@LINE-1]]:5: error: '{{\[\[}}no_unique_address]]' goes in front of a data member of a class
     [[nodiscard]] int32_t v;
     // CHECK-DAG: :[[@LINE-1]]:5: error: '{{\[\[}}nodiscard]]' goes in front of a function that returns a value, or behind 'struct' for a class
     [[nodiscard]] int32_t get() const { return 1; }
@@ -32,7 +43,34 @@ struct S {
 // CHECK-DAG: :[[@LINE-1]]:29: error: 'falls' is marked '{{\[\[}}noreturn]]', and control can reach its end; it has to end in a call of a function that does not return, or loop forever
 [[noreturn]] void loops() { while (true) {} }
 struct [[noreturn]] S { int32_t v; };
-// CHECK-DAG: :[[@LINE-1]]:10: error: '{{\[\[}}noreturn]]' goes in front of a function
+// CHECK-DAG: :[[@LINE-1]]:8: error: '{{\[\[}}noreturn]]' goes in front of a function
+struct Later { [[nodiscard]] int32_t a() const; int32_t b() const; };
+int32_t Later::a() const { return 1; }
+[[nodiscard]] int32_t Later::b() const { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:1: error: '{{\[\[}}nodiscard]]' is written on the first declaration of 'b', the one in the class
+[[noreturn]] void declared();
+void declared() {}
+// CHECK-DAG: :[[@LINE-1]]:19: error: 'declared' is marked '{{\[\[}}noreturn]]', and control can reach its end; it has to end in a call of a function that does not return, or loop forever
+[[deprecated]] enum class Front { A };
+// CHECK-DAG: :[[@LINE-1]]:1: error: for an enum the attribute goes behind 'enum class': 'enum class {{\[\[}}deprecated]] Name'
+[[deprecated]] using Id = int32_t;
+// CHECK-DAG: :[[@LINE-1]]:1: error: for a type alias the attribute goes behind its name: 'using Name {{\[\[}}deprecated]] = type;'
+int32_t parameter([[maybe_unused]] int32_t x) { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:21: error: a parameter that is not used has no name: leave the name out
+void statements(int32_t x) {
+    [[assume(x > 0)]];
+    // CHECK-DAG: :[[@LINE-1]]:7: error: Kern has no '{{\[\[}}assume]]', which is undefined behaviour where the condition is false; check it instead
+    [[likely]] x = 1;
+    // CHECK-DAG: :[[@LINE-1]]:7: error: '{{\[\[}}likely]]' goes in front of a branch of an 'if', the body of a 'while' or 'for', or a 'case'
+    if (x > 0) [[likely]] { x = 2; } else [[likely]] { x = 3; }
+    // CHECK-DAG: :[[@LINE-1]]:43: error: both branches of this 'if' are marked the same; one of them is taken less often than the other
+    if constexpr (sizeof(int32_t) == 4) [[likely]] { x = 4; }
+    // CHECK-DAG: :[[@LINE-1]]:41: error: the branch of an 'if constexpr' is chosen while compiling, so none is likely or unlikely
+    int32_t y [[deprecated]] = 1;
+    // CHECK-DAG: :[[@LINE-1]]:15: error: attributes go in front of the declaration
+    auto f = [] [[nodiscard]] () { return 1; };
+    // CHECK-DAG: :[[@LINE-1]]:17: error: a lambda has no attributes
+}
 int32_t after() {
     loops();
 }

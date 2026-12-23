@@ -461,6 +461,11 @@ private:
   /// error for each, and they are passed over. "[[fallthrough]]" is not
   /// one of them. Returns whether there were any.
   bool rejectAttributes();
+  /// Reads "[[likely]]" and "[[unlikely]]" into Hint. The caller is in front
+  /// of a statement or a label that can have one.
+  void parseLikelihood(Likelihood &Hint);
+  /// Whether "[[likely]] case" or the like is ahead: it belongs to the label.
+  bool atLikelyLabel() const;
   Stmt *parseIfConsteval(llvm::SMLoc Start);
   /// "consteval" where "constexpr" would go: an error, then taken as
   /// "constexpr".
@@ -637,10 +642,6 @@ private:
   llvm::SmallVector<InventedParam, 2> InventedParams;
   /// Why 'auto' cannot be a parameter type where the parser is. Null
   /// where it can: in the parameters of a function at namespace scope.
-  /// "[[nodiscard]]" was written in front of the declaration being
-  /// parsed, and nothing has taken it yet.
-  bool PendingNodiscard = false;
-  bool PendingNoreturn = false;
   /// "constexpr" was written in front of the function being parsed.
   bool PendingConstexpr = false;
   /// "consteval" was written: the function that follows is consteval
@@ -660,13 +661,32 @@ private:
   /// Whether a data member follows: a type and a name, then '=', '{' or
   /// ';'.
   bool declaresDataMemberAhead();
-  bool PendingNoUniqueAddress = false;
-  /// Parses "[[name]] [[name]]...". False after an error.
-  bool parseAttributes(bool &Nodiscard, bool *Noreturn = nullptr,
-                       bool *NoUniqueAddress = nullptr);
-  /// The attributes in front of a declaration at namespace scope or in a
-  /// class, which only a function can have. False after an error.
-  bool parseDeclAttributes(bool InClassBody = false);
+  /// Parses "[[name, name("why")]] [[name]]...". One that is not known, or
+  /// not written the way it has to be, is reported and left out.
+  DeclAttributes parseAttributes();
+  bool parseAttribute(DeclAttributes &A);
+  /// What is wrong with an attribute called Name where none of the known
+  /// ones of a declaration is written.
+  std::string describeOtherAttribute(llvm::StringRef Name) const;
+  /// Those behind 'struct', 'enum class' or the name of an alias or of a
+  /// name of an enum: Of says which, for the last two, which have no
+  /// '[[nodiscard]]'.
+  DeclAttributes parseTypeAttributes(const char *Of = nullptr);
+  /// Reports attributes written in front of a class, an enum or an alias,
+  /// whose place is further in.
+  void rejectAttributesOfType(DeclAttributes &A);
+  void setAttributes(Decl *D, const DeclAttributes &A);
+  /// 'using' that is neither an alias nor in a class.
+  void rejectNamespaceUsing();
+  /// Gives D the attributes written in front of it. One that D cannot have is
+  /// reported and left out.
+  void applyAttributes(Decl *D, DeclAttributes A);
+  /// What follows the attributes of a declaration at namespace scope and of
+  /// a member. Start is where the whole declaration begins.
+  Decl *parseDeclAfterAttributes(llvm::SMLoc Start);
+  Decl *parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
+                                   AccessSpecifier Access, unsigned Index,
+                                   llvm::StringRef ClassName);
   const char *NoAutoParams =
       "'auto' as a parameter type makes a function a template, which this "
       "one cannot be";

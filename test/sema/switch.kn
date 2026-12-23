@@ -90,7 +90,7 @@ int32_t k(int32_t n) {
 }
 
 // CHECK-DAG: {{.*}}:49:9: error: a statement in a switch has to come after a 'case' or 'default'
-// CHECK-DAG: {{.*}}:53:7: error: unknown attribute; the only one for a statement is '{{\[\[}}fallthrough]]'
+// CHECK-DAG: {{.*}}:53:7: error: '{{\[\[}}nodiscard]]' does not go in front of a statement or a local variable
 // CHECK-DAG: {{.*}}:54:5: error: 'case' is only allowed directly inside the braces of a switch
 // CHECK-DAG: {{.*}}:6:9: error: this case runs into the next one; end it with 'break', 'return' or 'continue', or with '{{\[\[}}fallthrough]];' if that is meant
 // CHECK-DAG: {{.*}}:14:9: error: there is a case for the value 1 already

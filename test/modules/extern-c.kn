@@ -1,0 +1,13 @@
+// An extern "C" function is known by its name alone, so two modules that
+// declare one have to mean the same function (spec §12, [dcl.link]/6). Types
+// that are passed alike are fine; the standard library has its own idea of
+// memcmp. It is noticed also when one of the modules is up to date.
+// RUN: rm -rf %t && mkdir %t && cp -r %S/Inputs/extern-c/. %t && rm -r %t/bad
+// RUN: %kernc %t --cache-dir %t/cache -o %t/run && %t/run | FileCheck %s
+// CHECK: 3
+// RUN: cp %S/Inputs/extern-c/bad/main.kn %t/main.kn
+// RUN: not %kernc %t --cache-dir %t/cache -o %t/run 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: not %kernc %t --cache-dir %t/cache -o %t/run 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: not %kernc --no-cache %t -o %t/run 2>&1 | FileCheck %s --check-prefixes=BAD,BOTH
+// BAD: other/a.kn:1:20: error: 'shared' is declared 'extern "C"' in module 'lib' too, with other types; it is one function, known to the linker by its name alone
+// BOTH: lib/a.kn:1:20: note: the other declaration is here

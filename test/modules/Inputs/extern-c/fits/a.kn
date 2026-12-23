@@ -1,0 +1,5 @@
+// Passed alike, and that is all the linker needs.
+struct T { int32_t v; };
+extern "C" uint32_t shared(uint32_t x);
+extern "C" int32_t memcmp(const T* a, const T* b, size_t n);
+export int32_t via_fits() { T a{1}; T b{1}; return int32_t(shared(2)) + memcmp(&a, &b, 4); }

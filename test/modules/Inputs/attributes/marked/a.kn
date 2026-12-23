@@ -1,0 +1,3 @@
+export struct [[nodiscard("look")]] S { int32_t v; };
+export [[deprecated("use make")]] int32_t old() { return 1; }
+export S make() { return S{1}; }

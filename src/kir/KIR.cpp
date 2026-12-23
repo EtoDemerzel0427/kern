@@ -574,7 +574,10 @@ void Function::print(llvm::raw_ostream &OS) const {
   };
 
   for (Block B : getBlockOrder()) {
-    OS << BlockName(B.Id) << ":\n";
+    OS << BlockName(B.Id) << ":";
+    if (Blocks[B.Id].Hint != Likelihood::None)
+      OS << (Blocks[B.Id].Hint == Likelihood::Likely ? " likely" : " unlikely");
+    OS << '\n';
     for (uint32_t Id : Blocks[B.Id].Insts) {
       const Inst &I = Insts[Id];
       OS << "  ";

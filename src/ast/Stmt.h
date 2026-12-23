@@ -7,6 +7,16 @@
 
 namespace kern {
 
+/// "[[likely]]" and "[[unlikely]]" in front of a branch, the body of a loop
+/// or a case: how often it is taken, compared with the others.
+enum class Likelihood : uint8_t { None, Likely, Unlikely };
+
+inline Likelihood opposite(Likelihood H) {
+  return H == Likelihood::Likely     ? Likelihood::Unlikely
+         : H == Likelihood::Unlikely ? Likelihood::Likely
+                                     : H;
+}
+
 class EnumDecl;
 class Expr;
 class TypeRepr;
@@ -160,9 +170,14 @@ public:
   Expr *getCond() const { return Cond; }
   Stmt *getThen() const { return Then; }
   Stmt *getElse() const { return Else; }
+  /// Whether the first branch is '[[likely]]'. A mark on the other one says
+  /// the opposite about this one.
+  Likelihood getHint() const { return Hint; }
+  void setHint(Likelihood H) { Hint = H; }
   static bool classof(const Stmt *S) { return S->getKind() == K_If; }
 
 private:
+  Likelihood Hint = Likelihood::None;
   Stmt *Init;
   Expr *Cond;
   Stmt *Then;
@@ -176,9 +191,13 @@ public:
       : Stmt(K_While, Range), Cond(Cond), Body(Body) {}
   Expr *getCond() const { return Cond; }
   Stmt *getBody() const { return Body; }
+  /// "while (c) [[unlikely]] { ... }"
+  Likelihood getHint() const { return Hint; }
+  void setHint(Likelihood H) { Hint = H; }
   static bool classof(const Stmt *S) { return S->getKind() == K_While; }
 
 private:
+  Likelihood Hint = Likelihood::None;
   Expr *Cond;
   Stmt *Body;
 };
@@ -206,9 +225,13 @@ public:
   Expr *getCond() const { return Cond; }
   Expr *getInc() const { return Inc; }
   Stmt *getBody() const { return Body; }
+  /// "for (...) [[unlikely]] { ... }"
+  Likelihood getHint() const { return Hint; }
+  void setHint(Likelihood H) { Hint = H; }
   static bool classof(const Stmt *S) { return S->getKind() == K_For; }
 
 private:
+  Likelihood Hint = Likelihood::None;
   Stmt *Init;
   Expr *Cond;
   Expr *Inc;
@@ -315,6 +338,8 @@ struct CaseLabel {
 struct SwitchSection {
   llvm::ArrayRef<CaseLabel> Labels;
   CompoundStmt *Body;
+  /// "[[likely]] case 1:"
+  Likelihood Hint = Likelihood::None;
 };
 
 /// switch (cond) { case a: ... default: ... }

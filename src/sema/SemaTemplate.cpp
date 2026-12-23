@@ -4254,6 +4254,7 @@ void Sema::workOutAlias(AliasDecl *A) {
     {
       InstantiationScope Scope(*this, Parent);
       CurRecord = Parent;
+      Resolving = A;
       NamedByMemberAlias = true;
       Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
                        /*AllowFunction=*/true);
@@ -4273,6 +4274,7 @@ void Sema::workOutAlias(AliasDecl *A) {
     Unevaluated = false;
     InInstantiation = false;
     CurRecord = A->getParentClass();
+    Resolving = A;
     Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
                      /*AllowFunction=*/true);
   }
@@ -4325,6 +4327,7 @@ QualType Sema::resolveAliasTemplate(const TemplateDecl *T,
     ConstraintScope In(*this, T->getModule(), T->getFile(), T->getParams(),
                        Args, T->getNameLoc());
     llvm::SaveAndRestore Deeper(AliasDepth, AliasDepth + 1);
+    Resolving = T->getPattern();
     Ty = resolveType(cast<AliasDecl>(T->getPattern())->getTarget(),
                      /*AllowAuto=*/false, /*AllowFunction=*/true);
   }
@@ -4628,6 +4631,7 @@ void Sema::workOutEnumValues(EnumDecl *E) {
 
 void Sema::computeEnumValues(EnumDecl *E) {
   llvm::SaveAndRestore<const EnumDecl *> Valued(EnumBeingValued, E);
+  llvm::SaveAndRestore<const Decl *> Its(Resolving, E);
   llvm::SaveAndRestore<unsigned> Compiling(CompileTimeOnly, CompileTimeOnly + 1);
   // Outside functions, a lambda in a value only ever runs while compiling,
   // as one in a static_assert; it is named after no variable.
@@ -4650,6 +4654,8 @@ void Sema::computeEnumValues(EnumDecl *E) {
       llvm::APSInt(llvm::APInt(Width, 0), !Signed);
   bool Guessing = false;
   for (EnumeratorDecl *Name : E->getEnumerators()) {
+    if (!E->isDeprecated())
+      Resolving = Name;
     auto [It, New] = Seen.insert({Name->getName(), Name});
     if (!New) {
       error(Name->getNameLoc(), "'" + E->getName() + "' has a name '" +

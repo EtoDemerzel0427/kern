@@ -811,8 +811,7 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
   New->setFunctionKind(F->getFunctionKind());
   New->setMemberInits(F->getMemberInits());
   New->setConstructorIndex(F->getConstructorIndex());
-  New->setNodiscard(F->isNodiscard());
-  New->setNoreturn(F->isNoreturn());
+  New->setAttributes(F->getAttributes());
   New->setConstexpr(F->isConstexpr());
   if (F->isConsteval())
     New->setConsteval();
@@ -858,9 +857,11 @@ kern::EnumDecl *kern::cloneEnum(const EnumDecl *Pattern, ASTContext &Ctx) {
       Pattern->getName(), Pattern->getNameLoc(), Pattern->getUnderlyingRepr(),
       Ctx.copyArray<EnumeratorDecl *>(Names), Pattern->getRange());
   New->setAccess(Pattern->getAccess());
-  New->setNodiscard(Pattern->isNodiscard());
-  for (EnumeratorDecl *N : Names)
-    N->setParent(New);
+  New->setAttributes(Pattern->getAttributes());
+  for (size_t I = 0; I != Names.size(); ++I) {
+    Names[I]->setParent(New);
+    Names[I]->setAttributes(Pattern->getEnumerators()[I]->getAttributes());
+  }
   return New;
 }
 
@@ -881,6 +882,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
           F->getTypeRepr(), F->getName(), F->getNameLoc(), F->getAccess(),
           F->getDefaultInit(), Fields.size(), F->getRange()));
       Fields.back()->setNoUniqueAddress(F->isNoUniqueAddress());
+      Fields.back()->setAttributes(F->getAttributes());
       Fields.back()->setMutable(F->isMutable());
       if (F->isBase())
         Fields.back()->setBase();
@@ -915,7 +917,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
       Ctx.copyArray<FunctionDecl *>(Methods),
       Ctx.copyArray<FunctionDecl *>(Constructors), Destructor, R->getRange());
   copyParsedParts(New, R);
-  New->setNodiscard(R->isNodiscard());
+  New->setAttributes(R->getAttributes());
   if (R->isFinal())
     New->setFinal();
   New->setFieldPacks(Ctx.copyArray<PackDecl *>(FieldPacks));
@@ -935,6 +937,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     auto *Copy = Ctx.create<AliasDecl>(A->getName(), A->getNameLoc(),
                                        A->getTarget(), A->getRange());
     Copy->setAccess(A->getAccess());
+    Copy->setAttributes(A->getAttributes());
     Copy->setParentClass(New);
     Aliases.push_back(Copy);
   }
@@ -970,6 +973,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     if (V->isConstinit())
       Copy->setConstinit();
     Copy->setAccess(V->getAccess());
+    Copy->setAttributes(V->getAttributes());
     Copy->setParentClass(New);
     Statics.push_back(Copy);
   }

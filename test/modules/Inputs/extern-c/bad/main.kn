@@ -1,0 +1,3 @@
+import lib;
+import other;
+int32_t main() { return lib::via_lib() + other::via_other(); }

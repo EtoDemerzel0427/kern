@@ -64,6 +64,24 @@ enum class Property : uint8_t {
 };
 
 /// Base class of everything that introduces a name.
+/// What the attributes in front of a declaration, or behind 'struct' and
+/// 'enum class', say (spec §6).
+struct DeclAttributes {
+  /// Where the first one is written; invalid if there is none.
+  llvm::SMLoc Loc;
+  /// "[[nodiscard]]": a value of this type, or one this function returns,
+  /// should not be thrown away.
+  bool Nodiscard = false;
+  /// "[[noreturn]]": a call of the function never comes back.
+  bool Noreturn = false;
+  /// "[[no_unique_address]]": an empty member takes no space.
+  bool NoUniqueAddress = false;
+  /// "[[deprecated]]": using the declaration gets a warning.
+  bool Deprecated = false;
+  /// "[[nodiscard("why")]]": the text between the quotes as written.
+  llvm::StringRef NodiscardReason, DeprecatedReason;
+};
+
 class Decl {
 public:
   enum Kind : uint8_t {
@@ -109,10 +127,12 @@ public:
     Template = T;
     TemplateArgs = Args;
   }
-  /// "struct [[nodiscard]] Name": a value of the class that a call
-  /// returns should not be thrown away.
-  bool isNodiscard() const { return Nodiscard; }
-  void setNodiscard(bool N = true) { Nodiscard = N; }
+  /// Null, as for most declarations, if it has none.
+  const DeclAttributes *getAttributes() const { return Attributes; }
+  void setAttributes(const DeclAttributes *A) { Attributes = A; }
+  bool isNodiscard() const { return Attributes && Attributes->Nodiscard; }
+  bool isNoreturn() const { return Attributes && Attributes->Noreturn; }
+  bool isDeprecated() const { return Attributes && Attributes->Deprecated; }
 
   /// Whether P has been worked out, or is being worked out right now.
   bool isKnown(Property P) const { return Known & (1u << unsigned(P)); }
@@ -145,13 +165,13 @@ protected:
 private:
   Kind TheKind;
   bool Exported = false;
-  bool Nodiscard = false;
   bool Used = false;
   /// One bit for each Property.
   uint16_t Known = 0;
   uint16_t Asked = 0;
   unsigned NumLocals = 0;
   const hir::Body *Code = nullptr;
+  const DeclAttributes *Attributes = nullptr;
   const TemplateDecl *Template = nullptr;
   llvm::ArrayRef<TemplateArg> TemplateArgs;
   llvm::SMRange Range;
@@ -663,12 +683,6 @@ public:
   /// Marked 'implicit' (spec §5.2): a constructor with one parameter, or
   /// a conversion operator, that converts without being asked.
   bool isConverting() const { return IsConverting; }
-  /// "[[nodiscard]]": what the function returns should not be thrown away.
-  bool isNodiscard() const { return Nodiscard; }
-  void setNodiscard(bool N = true) { Nodiscard = N; }
-  /// "[[noreturn]]": a call of the function never comes back.
-  bool isNoreturn() const { return Noreturn; }
-  void setNoreturn(bool N = true) { Noreturn = N; }
   /// "constexpr int f()": the function may be called where a constant is
   /// needed (spec §10). Its body is kept in a module that is only read for
   /// its declarations, since another module may run it.
@@ -782,8 +796,6 @@ private:
   bool IsConverting = false;
   bool IsConversion = false;
   bool Internal = false;
-  bool Nodiscard = false;
-  bool Noreturn = false;
   bool ReturnDeduced = false;
   TranslationUnit *BodyFile = nullptr;
   llvm::StringRef Qualifier;
@@ -1860,11 +1872,6 @@ public:
   QualType getUnderlyingType() const { return Underlying; }
   void setUnderlyingType(QualType T) { Underlying = T; }
 
-  /// "enum class [[nodiscard]] Status": a call that returns one is not to
-  /// be thrown away.
-  bool isNodiscard() const { return Nodiscard; }
-  void setNodiscard(bool N = true) { Nodiscard = N; }
-
   /// "geom::Color"; just the name in the root module.
   std::string getQualifiedName() const;
 
@@ -1888,7 +1895,6 @@ public:
   static bool classof(const Decl *D) { return D->getKind() == K_Enum; }
 
 private:
-  bool Nodiscard = false;
   TypeRepr *UnderlyingRepr;
   llvm::ArrayRef<EnumeratorDecl *> Enumerators;
   TranslationUnit *File = nullptr;

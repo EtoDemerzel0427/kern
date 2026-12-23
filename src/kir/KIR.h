@@ -2,6 +2,7 @@
 #define KERN_KIR_KIR_H
 
 #include "ast/Decl.h"
+#include "ast/Stmt.h"
 #include "ast/Type.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -389,6 +390,8 @@ struct Inst {
 struct BlockData {
   const char *Name;
   std::vector<uint32_t> Insts;
+  /// Compared with the other blocks a branch or a switch can go to.
+  Likelihood Hint = Likelihood::None;
 };
 
 class Function {
@@ -441,6 +444,7 @@ public:
   size_t getNumInsts() const { return Insts.size(); }
   const BlockData &getBlock(Block B) const { return Blocks[B.Id]; }
   size_t getNumBlocks() const { return Blocks.size(); }
+  Likelihood getHint(Block B) const { return Blocks[B.Id].Hint; }
   /// Null for index 0, which stands for an address.
   QualType getType(uint32_t Index) const { return Types[Index]; }
   uint64_t getInt(uint32_t Index) const { return Ints[Index]; }
@@ -555,6 +559,7 @@ public:
   llvm::SMLoc getLoc() const { return Loc; }
 
   Block createBlock(const char *Name);
+  void setHint(Block B, Likelihood H) { F->Blocks[B.Id].Hint = H; }
   void setInsertPoint(Block B) { Cur = B; }
   Block getInsertBlock() const { return Cur; }
   /// Whether the current block already ends in a jump or return.

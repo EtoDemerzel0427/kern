@@ -44,7 +44,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [dcl.pre]/1 | 一条声明里有几个名字 | 异 | pre1-one-name（§3.1） |
 | /1、[dcl.struct.bind] | 结构化绑定 | 同 | 见 `docs/audit/dcl.struct.bind.md` |
 | /1 | `asm` 声明 | 无 | 关键字保留着，写了报错（§1） |
-| /3、/12 | 属性 | — | 留到审 [dcl.attr] 时 |
+| /3、/12 | 属性 | 同 | 见 `docs/audit/dcl.attr.md` |
 | /5 | 没有名字的声明只能是类或枚举，而且要引入名字 | 同 | pre5-names-nothing |
 | /5 | `struct S { } s;` | 异 | 一条声明不能既定义类又声明变量（§13） |
 | /7 | 不能有 `void` 类型的对象 | 同 | pre7-void-object |
@@ -112,4 +112,3 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 - 省略类模板实参时，构造函数的参数是包的（`template <typename... Ts> struct A { A(Ts...); };`）、`std::initializer_list l = {1, 2};`、别名模板还推导不出来，也没有推导指引。留到审 [over.match.class.deduct] 时。
 - 取函数模板的地址（`Fn p = &f;`）留到审 [over.over] 时。
-- `[[maybe_unused]]` 这些属性留到审 [dcl.attr] 时。

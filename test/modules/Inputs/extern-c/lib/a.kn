@@ -1,0 +1,2 @@
+extern "C" int32_t shared(int32_t x) { return x; }
+export int32_t via_lib() { return shared(1); }

@@ -1,0 +1,49 @@
+// [[likely]] and [[unlikely]] (spec §7.2): the weights of the branches.
+// RUN: %kernc --dump-kir %s | FileCheck %s --check-prefix=KIR
+// RUN: %kernc -O0 --emit-llvm %s -o - | FileCheck %s
+// RUN: %kernc -O2 --emit-llvm %s -o - | FileCheck %s --check-prefix=OPT
+
+// The optimizer has them too.
+extern "C" void a();
+extern "C" void b();
+export void kept(int32_t x) { if (x > 0) [[unlikely]] { a(); } else { b(); } a(); }
+// OPT: define void @_K4kept{{.*}}
+// OPT: br i1 {{.*}}, !prof ![[KEPT:[0-9]+]]
+// OPT: ![[KEPT]] = !{!"branch_weights", i32 1, i32 2000}
+
+int32_t one(int32_t x) { if (x > 0) [[likely]] { return 1; } else { return 2; } }
+// KIR: if.then.1: likely
+// CHECK: @_K3one
+// CHECK: br i1 {{.*}}, !prof ![[LIKELY:[0-9]+]]
+
+// The mark on the second branch says the opposite about the first.
+int32_t other(int32_t x) { if (x > 0) { return 1; } else [[unlikely]] { return 2; } }
+// KIR: if.then.1: likely
+// CHECK: br i1 {{.*}}, !prof ![[LIKELY]]
+
+int32_t loop(int32_t x) { while (x > 0) [[unlikely]] { --x; } return x; }
+// KIR: while.body.2: unlikely
+// CHECK: br i1 {{.*}}, label %while.body, label %while.end, !prof ![[UNLIKELY:[0-9]+]]
+
+int32_t cases(int32_t x) {
+    switch (x) {
+    case 1: return 1;
+    [[unlikely]] case 2: return 2;
+    [[likely]] default: return 3;
+    }
+}
+// KIR: switch.case.{{[0-9]+}}: likely
+// KIR: switch.case.{{[0-9]+}}: unlikely
+// CHECK: switch i32
+// CHECK: ], !prof ![[SWITCH:[0-9]+]]
+
+// Nothing is said, nothing is written.
+int32_t plain(int32_t x) { if (x > 0) { return 1; } return 2; }
+// CHECK: @_K5plain
+// CHECK-NOT: !prof
+// CHECK: ret i32
+int32_t main() { return one(1) + other(1) + loop(1) + cases(1) + plain(1); }
+
+// CHECK-DAG: ![[LIKELY]] = !{!"branch_weights", i32 4000000, i32 2000}
+// CHECK-DAG: ![[UNLIKELY]] = !{!"branch_weights", i32 1, i32 2000}
+// CHECK-DAG: ![[SWITCH]] = !{!"branch_weights", i32 4000000, i32 2000, i32 1}

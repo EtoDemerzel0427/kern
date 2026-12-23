@@ -2,6 +2,8 @@
 // warning, 'void(...)' says it is meant, and the program still compiles.
 // std::optional and std::expected are marked.
 // RUN: %kernc %s -o %t 2>&1 | FileCheck %s --implicit-check-not=warning: --implicit-check-not=error:
+// RUN: %kernc %s -o %t 2>&1 | grep -c warning: | FileCheck %s --check-prefix=COUNT
+// COUNT: {{^}}14{{$}}
 // RUN: %t | FileCheck %s --check-prefix=OUT
 // OUT: 4 0 1
 
@@ -83,6 +85,7 @@ int32_t main() {
     Status s = check();
     s;
     Status{2};
+    // CHECK-DAG: :[[@LINE-1]]:5: warning: this object of type 'Status' is thrown away, and the type is marked '{{\[\[}}nodiscard]]'; if that is meant, say so with 'void(...)' around it
     std::optional<int32_t> o = find(2);
     o = find(3);
     int32_t n = count() + b.get();
