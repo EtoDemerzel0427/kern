@@ -407,15 +407,20 @@ QualType Sema::checkPackElement(PackElementExpr *E, QualType Expected) {
   return typeOf(E);
 }
 
-QualType Sema::checkSizeofPack(SizeofPackExpr *E) {
+const PackDecl *Sema::sizedPack(const SizeofPackExpr *E) {
   // Not lookup(): inside an expansion of the pack its name is an element.
   const PackDecl *Pack = findPack(E->getName());
-  if (!Pack) {
+  if (!Pack)
     error(E->getNameLoc(),
           "'" + E->getName() + "' is not a parameter pack; 'sizeof...' says "
           "how many elements a pack has");
+  return Pack;
+}
+
+QualType Sema::checkSizeofPack(SizeofPackExpr *E) {
+  const PackDecl *Pack = sizedPack(E);
+  if (!Pack)
     return {};
-  }
   setValue(E, Pack->getElements().size());
   setType(E, Ctx.getBuiltinType(BuiltinTypeKind::Size));
   return typeOf(E);
@@ -4634,16 +4639,6 @@ std::optional<bool> Sema::holdsAsWritten(DeclRefExpr *E,
   return isConceptSatisfied(C, Args, nullptr);
 }
 
-QualType Sema::checkConceptId(DeclRefExpr *E, const ConceptDecl *C) {
-  setTarget(E, const_cast<ConceptDecl *>(C));
-  std::optional<bool> Holds = holdsAsWritten(E, C);
-  if (!Holds)
-    return {};
-  setType(E, Ctx.getBoolType());
-  setValue(E, *Holds);
-  return Ctx.getBoolType();
-}
-
 //===----------------------------------------------------------------------===//
 // Which constraint requires more (spec §8.7)
 //===----------------------------------------------------------------------===//
@@ -5305,40 +5300,27 @@ void Sema::computeEnumValues(EnumDecl *E) {
   }
 }
 
-QualType Sema::checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
-                                 QualType Hint) {
+bool Sema::resolveStaticMember(EnumeratorExpr *E, const RecordDecl *R,
+                               Named &N) {
   std::string Name = R->getQualifiedName() + "::" + E->getName().str();
   // "Circle::origin" may be a member of Shape.
   R = memberScope(R, E->getName());
-  if (VarDecl *V = R->findStaticVar(E->getName())) {
-    if (!checkMemberAccess(R, V, V->getAccess(), E->getNameLoc()) ||
-        !checkGlobal(V, E->getLoc()))
-      return {};
-    setTarget(E, V);
-    QualType Ty = V->getType().getNonReferenceType();
-    setType(E, Ty, /*IsLValue=*/true);
-    return Ty;
-  }
+  if (VarDecl *V = R->findStaticVar(E->getName()))
+    return checkMemberAccess(R, V, V->getAccess(), E->getNameLoc()) &&
+           checkGlobal(V, E->getLoc()) && N.is(V, V->getType());
   askMethods(R, E->getName());
   if (hasMemberFunction(R, E->getName())) {
-    llvm::SmallVector<FunctionDecl *, 2> Static =
-        staticMethods(R, E->getName(), E->isAddressOperand());
-    if (Static.empty()) {
+    N.Functions = staticMethods(R, E->getName(), E->isAddressOperand());
+    if (N.Functions.empty()) {
       // C++ has "&Class::f", a pointer to a member function; Kern does
       // not (spec §3.1).
       error(E->getNameLoc(),
             "'" + Name + "' is a member function that is not static, which "
             "cannot be used as a value; a lambda can call it",
             E->getRange());
-      return {};
+      return false;
     }
-    QualType Ty = checkFunctionName(E, Name, Static, Hint);
-    if (!Ty)
-      return {};
-    const auto *F = cast<FunctionDecl>(Body->get(E).Target);
-    if (!checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
-      return {};
-    return Ty;
+    return true;
   }
   if (const Decl *M = findObjectMember(R, E->getName())) {
     // "Base::m" in a member function: this->Base::m
@@ -5351,14 +5333,8 @@ QualType Sema::checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
                const_cast<FieldDecl *>(F));
       if (!F->getType() ||
           !checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
-        return {};
-      QualType Ty = implicitMemberType(F, E->getNameLoc(), E->getRange());
-      if (!Ty)
-        return {};
-      setTarget(E, F);
-      Ty = Ty.getNonReferenceType();
-      setType(E, Ty, /*IsLValue=*/true);
-      return Ty;
+        return false;
+      return N.is(F, implicitMemberType(F, E->getNameLoc(), E->getRange()));
     }
     // "decltype(S::m)", "requires { S::m; }": an operand that is not
     // evaluated needs no object ([expr.prim.id.general]/3.3).
@@ -5367,39 +5343,36 @@ QualType Sema::checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
                const_cast<FieldDecl *>(F));
       if (!F->getType() ||
           !checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
-        return {};
-      setTarget(E, F);
-      QualType Ty = F->getType().getNonReferenceType();
-      setType(E, Ty, /*IsLValue=*/true);
-      return Ty;
+        return false;
+      return N.is(F, F->getType());
     }
     error(E->getNameLoc(),
           "'" + Name + "' is a member that each object has; use it on an "
           "object, as in 'o." + E->getName() + "'",
           E->getRange());
-    return {};
+    return false;
   }
   error(E->getNameLoc(),
         "'" + R->getQualifiedName() + "' has no static member '" +
             E->getName() + "'",
         E->getRange());
   note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
-  return {};
+  return false;
 }
 
-QualType Sema::checkEnumerator(EnumeratorExpr *E, QualType Hint) {
+bool Sema::resolveName(EnumeratorExpr *E, Named &N) {
   QualType T = resolveType(E->getTypeRepr()).withoutConst();
   if (!T)
-    return {};
+    return false;
   if (T->isRecord())
-    return checkStaticMember(E, T->getRecordDecl(), Hint);
+    return resolveStaticMember(E, T->getRecordDecl(), N);
   if (!T->isEnum()) {
     error(E->getNameLoc(),
           "'" + toString(T) + "' is not an enum or a class; '::' after the "
           "name of a type is for the names of an enum and the static "
           "members of a class",
           E->getRange());
-    return {};
+    return false;
   }
   auto *D = const_cast<EnumDecl *>(T->getEnumDecl());
   completeEnum(D);
@@ -5409,7 +5382,7 @@ QualType Sema::checkEnumerator(EnumeratorExpr *E, QualType Hint) {
           "'" + D->getName() + "' has no name '" + E->getName() + "'",
           E->getRange());
     note(D->getNameLoc(), "'" + D->getName() + "' is declared here");
-    return {};
+    return false;
   }
   if (!Name->isValued()) {
     // Only while the enum is being completed: a name used for its own
@@ -5421,21 +5394,41 @@ QualType Sema::checkEnumerator(EnumeratorExpr *E, QualType Hint) {
             "code runs while the values of '" + D->getName() + "' are worked "
             "out, before that of '" + E->getName() + "'",
             E->getRange());
-      return {};
+      return false;
     }
     error(E->getNameLoc(),
           "the value of '" + E->getName() + "' is not known yet here; a name "
           "of an enum can use the names before it",
           E->getRange());
-    return {};
+    return false;
   }
-  setTarget(E, Name);
   // Between the braces of its enum a name has the type the enum is
   // stored as, as in C++: "All = Flags::Read | Flags::Write".
   if (D == EnumBeingValued)
     T = D->getUnderlyingType();
-  setType(E, T);
-  return T;
+  return N.is(Name, T);
+}
+
+QualType Sema::checkEnumerator(EnumeratorExpr *E, QualType Hint) {
+  Named N;
+  if (!resolveName(E, N))
+    return {};
+  if (!N.D) {
+    const RecordDecl *R = resolveType(E->getTypeRepr())->getRecordDecl();
+    QualType Ty = checkFunctionName(
+        E, (R->getQualifiedName() + "::" + E->getName()).str(), N.Functions,
+        Hint);
+    if (!Ty)
+      return {};
+    const auto *F = cast<FunctionDecl>(Body->get(E).Target);
+    return checkMemberAccess(memberScope(R, E->getName()), F, F->getAccess(),
+                             E->getNameLoc())
+               ? Ty
+               : QualType();
+  }
+  setTarget(E, N.D);
+  setType(E, N.Ty, !N.isConstant());
+  return N.Ty;
 }
 
 void Sema::reportUsedWithoutBody() {

@@ -10,6 +10,7 @@ add_library(kernSema
   TemplateShape.cpp
   SemaTyped.cpp
   TypedChecker.cpp
+  TypedCreate.cpp
   TypedSpecial.cpp
   TypedDiagnostics.cpp)
 target_link_libraries(kernSema PUBLIC kernAST kernHIR kernLex)

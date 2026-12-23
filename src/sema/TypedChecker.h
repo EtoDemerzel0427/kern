@@ -6,6 +6,8 @@
 
 namespace kern {
 
+/// E if it is "{a, b}" with no type in front of it.
+InitListExpr *untypedList(Expr *E);
 /// Looks through parentheses.
 Expr *withoutParens(Expr *E);
 
@@ -48,6 +50,10 @@ private:
   /// A part of an expression that has been checked, before the code around
   /// it has said what it is for. Most have a type of their own. The others
   /// get theirs from that code (adapt), and are not checked again for it.
+  struct OpenNode {
+    hir::Expr *E;
+    Expr *Syntax;
+  };
   struct Operand {
     enum Kind : uint8_t {
       Invalid,
@@ -62,8 +68,9 @@ private:
     bool Plain = false;
     hir::Expr *E = nullptr;
     Expr *Syntax = nullptr;
-    /// Number: the nodes that get the type, all the same one.
-    hir::ExprList Open = {};
+    /// Number: the nodes that get the type, all the same one, operands
+    /// before what is computed from them.
+    llvm::ArrayRef<OpenNode> Open = {};
     llvm::ArrayRef<FunctionDecl *> Overloads = {};
 
     explicit operator bool() const { return K != Invalid; }
@@ -84,6 +91,10 @@ private:
   /// O as something that has a type: the one Want asks for if O has none
   /// of its own. Null if there is no such thing.
   hir::Expr *adapt(const Operand &O, QualType Want);
+  bool close(const Operand &O, QualType T, bool Asked);
+  llvm::ArrayRef<OpenNode> opened(llvm::ArrayRef<OpenNode> L,
+                                  llvm::ArrayRef<OpenNode> R, hir::Expr *Whole,
+                                  Expr *Written);
   /// The same, still an operand.
   Operand settle(const Operand &O, QualType Want = {}) {
     return typed(adapt(O, Want), O.Syntax);
@@ -113,14 +124,14 @@ private:
   Operand castValue(CastExpr *E, const Operand &O, QualType To);
   Operand castReference(CastExpr *E, QualType To);
   Operand builtin(BuiltinCallExpr *E);
-  Operand templateId(DeclRefExpr *E);
   Operand packIndex(PackIndexExpr *E);
   /// "(f(args), ...)"
   Operand inTurn(FoldExpr *E);
   Operand attempt(TryExpr *E);
   Operand lambda(LambdaExpr *E);
-  Operand names(llvm::ArrayRef<FunctionDecl *> Functions, Expr *E);
-  hir::Expr *functionValue(const FunctionDecl *F, llvm::SMLoc Loc);
+  Operand named(const Sema::Named &N, Expr *E);
+  /// A pointer to F, which E names.
+  hir::Expr *functionValue(FunctionDecl *F, Expr *E);
   void arguments(Expr *Owner, llvm::ArrayRef<Expr *> Written, Operands &Out);
   /// The operation on numbers and pointers, both of them values.
   hir::Expr *arithmetic(BinaryOp Op, hir::Expr *L, hir::Expr *R,
@@ -191,6 +202,10 @@ private:
   hir::Expr *throughFunction(const Operand &From, const FunctionDecl *F,
                              QualType To);
   hir::Expr *toBool(const Operand &From);
+  /// Whether O is a bool, or an object with an operator bool.
+  bool isCondition(const Operand &O);
+  /// Whether O names an object that can be changed; if not, says why.
+  bool mayChange(const Operand &O, llvm::SMLoc Loc, const char *Action);
   /// The operator a class object is a condition through.
   const FunctionDecl *boolOperator(const Operand &O);
 
@@ -301,12 +316,20 @@ private:
   bool variadic(llvm::ArrayRef<Operand> Extra,
                 llvm::SmallVectorImpl<hir::Expr *> &Out);
 
-  //===--- Creating objects -----------------------------------------------===//
+  //===--- Creating objects (TypedCreate.cpp) -----------------------------===//
 
   /// "T{a, b}" and "T(a)".
   hir::Expr *create(QualType T, InitListExpr *E);
   hir::Expr *createFrom(QualType T, llvm::ArrayRef<Expr *> Args,
-                        bool Parenthesized, InitListExpr *List, Expr *E);
+                        bool Parenthesized, Expr *E);
+  hir::Expr *createValue(QualType T, llvm::ArrayRef<Expr *> Args,
+                         bool Parenthesized, Expr *E);
+  hir::Expr *fromInnerList(QualType T, InitListExpr *Inner, Expr *E);
+  hir::Expr *aggregate(QualType T, llvm::ArrayRef<Expr *> Args,
+                       Operands &Values, Expr *E);
+  const FunctionDecl *conversionTo(QualType T, const Operand &O);
+  static QualType partType(const RecordDecl *R, size_t I);
+  void standalone(llvm::ArrayRef<Expr *> Args);
   hir::Expr *construct(QualType T, Operands &Args, Expr *E);
   /// "{a, b}" where a T is wanted; Nested, as part of another list.
   hir::Expr *fromList(QualType T, InitListExpr *E, bool Nested);

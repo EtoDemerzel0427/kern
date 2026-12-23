@@ -24,8 +24,7 @@ TypedChecker::Operand TypedChecker::castTo(CastExpr *E) {
   if (To->isReference())
     return castReference(E, To);
   if (To->isRecord() && K == CastKind::Static)
-    return typed(createFrom(To, E->getOperand(), /*Parenthesized=*/true,
-                            nullptr, E),
+    return typed(createFrom(To, E->getOperand(), /*Parenthesized=*/true, E),
                  E);
   // A literal takes the type it is cast to: uint8_t(300) does not fit.
   Operand O = settle(check(E->getOperand()), getRepresentation(To));
@@ -330,7 +329,7 @@ TypedChecker::Operand TypedChecker::builtin(BuiltinCallExpr *E) {
       return Gives(T, Pointee, {First, adapt(check(Made), {})});
     return Gives(T, Pointee,
                  {First, createFrom(Pointee, Args.drop_front(),
-                                    /*Parenthesized=*/false, nullptr, E)});
+                                    /*Parenthesized=*/false, E)});
   case BuiltinFn::IsWithinLifetime:
     if (!Pointee || Pointee->isVoid() || Pointee->isFunction())
       return Wrong(0, "the argument of '" + Name +
@@ -374,25 +373,8 @@ TypedChecker::Operand TypedChecker::builtin(BuiltinCallExpr *E) {
 }
 
 //===----------------------------------------------------------------------===//
-// Names of templates, packs
+// Packs
 //===----------------------------------------------------------------------===//
-
-/// "Hashable<T>", whether the concept holds, or "x_v<T>", a variable.
-TypedChecker::Operand TypedChecker::templateId(DeclRefExpr *E) {
-  bool Hidden = false, IsVariable = false;
-  if (const ConceptDecl *C = S.findConcept(E->getQualifier(), E->getName(),
-                                           E->getRange(), &Hidden)) {
-    std::optional<bool> Holds = S.holdsAsWritten(E, C);
-    return Holds ? typed(make<hir::Int>(*Holds, Ctx.getBoolType(), E->getLoc()),
-                         E)
-                 : Operand();
-  }
-  const VarDecl *V = Hidden ? nullptr : S.findTemplateVariable(E, IsVariable);
-  return V ? typed(make<hir::Global>(V, V->getType().getNonReferenceType(),
-                                     E->getLoc()),
-                   E)
-           : invalid("no variable of that name");
-}
 
 TypedChecker::Operand TypedChecker::packIndex(PackIndexExpr *E) {
   // "args...[I]", or "t.elems...[I]".

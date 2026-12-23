@@ -724,6 +724,44 @@ private:
   QualType checkExprOfKind(Expr *E, QualType Hint);
 
   QualType checkIntegerLiteral(IntegerLiteral *L, QualType Hint, bool Negated);
+  /// What a literal says; none if something is wrong with it, which the
+  /// lexer or this reports.
+  std::optional<uint64_t> valueOf(const IntegerLiteral *L);
+  std::optional<char> valueOf(const CharLiteral *C);
+  std::optional<std::string> valueOf(const StringLiteral *S);
+  bool checkFloatLiteral(const FloatLiteral *L);
+  /// What a name in an expression means: one declaration, or functions,
+  /// of which what the value is for says the one.
+  struct Named {
+    const Decl *D = nullptr;
+    /// What it is where it is named: a member of a const object is const.
+    QualType Ty;
+    llvm::SmallVector<FunctionDecl *, 2> Functions;
+    /// D is a concept: whether it holds.
+    std::optional<bool> Holds;
+    /// False if the declaration has no type, after an error in it.
+    bool is(const Decl *Found, QualType T) {
+      D = Found;
+      Ty = T.getNonReferenceType();
+      return !Ty.isNull();
+    }
+    /// A value the compiler knows, and no object.
+    bool isConstant() const {
+      return llvm::isa<ConstantDecl, EnumeratorDecl, ConceptDecl>(D);
+    }
+  };
+  /// These return false after an error. "x", "std::x", "x_v<T>":
+  bool resolveName(DeclRefExpr *E, Named &N);
+  /// "Color::Red", "S::make":
+  bool resolveName(EnumeratorExpr *E, Named &N);
+  bool resolveStaticMember(EnumeratorExpr *E, const RecordDecl *R, Named &N);
+  /// "o.x" where the class R of o or a base of it has x; Naming is that of
+  /// o as it is written. Ty is that of the declaration.
+  bool resolveMember(MemberExpr *E, const RecordDecl *R,
+                     const RecordDecl *Naming, Named &N);
+  /// The type of F for a pointer to it, which E asks for as Name. Null
+  /// after an error.
+  QualType pointedToType(FunctionDecl *F, const Expr *E, llvm::StringRef Name);
   QualType checkDeclRef(DeclRefExpr *E, QualType Hint = {});
   /// "x_v<int32_t>", "std::x_v<T>": the variable of a variable template
   /// (RecordDecl::isVariableTemplate). IsOne: E names such a template;
@@ -810,6 +848,19 @@ private:
   QualType checkCast(CastExpr *E);
   QualType checkMember(MemberExpr *E, QualType Hint = {});
   QualType checkThis(ThisExpr *E);
+  /// Whether the code E is in has 'this'; if not, says why.
+  bool requireThis(const Expr *E);
+  /// Whether E, of type T, names an object that can be changed; D is the
+  /// variable or captured member if E is just its name.
+  bool mayChange(const Expr *E, QualType T, bool IsLValue, const Decl *D,
+                 llvm::SMLoc OpLoc, const char *Action);
+  /// The operator Op of E does not take an L and an R.
+  void reportOperands(const BinaryExpr *E, BinaryOp Op, QualType L,
+                      QualType R);
+  /// Whether the T that E computes from two known values can hold the
+  /// result; if not, says so.
+  bool checkLiteralArithmetic(const BinaryExpr *E, QualType T,
+                              const llvm::APSInt &L, const llvm::APSInt &R);
 
   //===--- Lambdas (SemaLambda.cpp) ---------------------------------------===//
 
@@ -912,7 +963,15 @@ private:
       DefaultUses;
   /// "T{.x = 1, .z = 2}": finds the members and puts the values in their
   /// places in argsOf(E). False after an error.
-  bool placeDesignated(InitListExpr *E, QualType T);
+  bool placeDesignated(InitListExpr *E, QualType T,
+                       llvm::SmallVectorImpl<Expr *> &Slots);
+  /// Whether a T, a class without constructors, can be given these values
+  /// one by one: null for a member that is skipped.
+  bool isListable(QualType T, llvm::ArrayRef<Expr *> Args, const Expr *E);
+  /// Whether the members that Args leaves out can be made without a value,
+  /// and all of them destroyed. Made is told the class of each one that is.
+  bool canLeaveOut(QualType T, llvm::ArrayRef<Expr *> Args, const Expr *E,
+                   llvm::function_ref<void(const RecordDecl *)> Made);
   /// If C takes a std::initializer_list and nothing else, the type of the
   /// elements; otherwise null.
   QualType listConstructorElement(const FunctionDecl *C) const;
@@ -1432,8 +1491,6 @@ private:
   /// What the enums declared inside R are stored as.
   /// "Color::Red", or "Shape::N" and "Shape::make", a static member.
   QualType checkEnumerator(EnumeratorExpr *E, QualType Hint = {});
-  QualType checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
-                             QualType Hint);
   /// "enum class E { ... };" inside a function body.
   void checkLocalEnum(EnumDeclStmt *S);
   /// "using T = ...;" inside a function body.
@@ -1550,7 +1607,6 @@ private:
   QualType checkRequiresExpr(RequiresExpr *E);
   /// "Hashable<T>": whether C holds for what E asks about.
   std::optional<bool> holdsAsWritten(DeclRefExpr *E, const ConceptDecl *C);
-  QualType checkConceptId(DeclRefExpr *E, const ConceptDecl *C);
 
   /// Why the template arguments of a call could not be found.
   struct DeductionFailure {
@@ -1755,6 +1811,8 @@ private:
     return Body->argsOf(E, E->getArgs());
   }
   QualType checkPackElement(PackElementExpr *E, QualType Expected);
+  /// The pack "sizeof...(xs)" asks about; null after an error.
+  const PackDecl *sizedPack(const SizeofPackExpr *E);
   QualType checkSizeofPack(SizeofPackExpr *E);
   /// What "try e" calls, where e is a Ty, InUse if it is an lvalue.
   bool findTry(TryExpr *E, QualType Ty, bool InUse, TryInfo &Info);

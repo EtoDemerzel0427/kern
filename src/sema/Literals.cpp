@@ -3,6 +3,7 @@
 #include "ast/ASTContext.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/Error.h"
 
 using namespace kern;
 
@@ -10,8 +11,7 @@ using namespace kern;
 // asks for, or int32_t when the context has no preference, and it is an error
 // if the value does not fit (spec §1). "Negated" says the literal is the
 // operand of a unary minus, so that -128 fits in int8_t although 128 does not.
-QualType Sema::checkIntegerLiteral(IntegerLiteral *L, QualType Hint,
-                                   bool Negated) {
+std::optional<uint64_t> Sema::valueOf(const IntegerLiteral *L) {
   // Drop the digit separators, then let LLVM parse the digits.
   llvm::SmallString<32> Digits;
   for (char C : L->getText())
@@ -34,12 +34,21 @@ QualType Sema::checkIntegerLiteral(IntegerLiteral *L, QualType Hint,
     if (llvm::any_of(Text, [&](char C) {
           return !llvm::isHexDigit(C) || llvm::hexDigitValue(C) >= Radix;
         }))
-      return {};
+      return std::nullopt;
     // Otherwise it is overflow.
     error(L->getLoc(), "integer literal is too large for any integer type",
           L->getRange());
-    return {};
+    return std::nullopt;
   }
+  return Value;
+}
+
+QualType Sema::checkIntegerLiteral(IntegerLiteral *L, QualType Hint,
+                                   bool Negated) {
+  std::optional<uint64_t> Known = valueOf(L);
+  if (!Known)
+    return {};
+  uint64_t Value = *Known;
   setValue(L, Value);
 
   Hint = literalHint(Hint);
@@ -74,6 +83,60 @@ QualType Sema::checkIntegerLiteral(IntegerLiteral *L, QualType Hint,
 
   setType(L, Ty);
   return Ty;
+}
+
+bool Sema::checkFloatLiteral(const FloatLiteral *L) {
+  // 1.5 is a double and 1.5f is a float (spec §1).
+  // A value too large for the type is an error ([lex.fcon]/3), as with
+  // integers; one too small to tell from zero rounds to it, as in C++.
+  llvm::APFloat V(L->isFloat() ? llvm::APFloat::IEEEsingle()
+                               : llvm::APFloat::IEEEdouble());
+  auto Status =
+      V.convertFromString(L->getDigits(), llvm::APFloat::rmNearestTiesToEven);
+  if (!Status) {
+    llvm::consumeError(Status.takeError());
+    return true;
+  }
+  if (!(*Status & llvm::APFloat::opOverflow))
+    return true;
+  error(L->getLoc(),
+        "literal " + L->getText() + " is too large for '" +
+            (L->isFloat() ? "float" : "double") + "'",
+        L->getRange());
+  return false;
+}
+
+std::optional<char> Sema::valueOf(const CharLiteral *C) {
+  if (!C->getText().starts_with("'"))
+    return std::nullopt; // u8'a' and the like: the lexer reported the prefix
+  llvm::StringRef Body = C->getText().drop_front().drop_back();
+  std::string Bytes;
+  if (!decodeLiteralBody(Body, llvm::SMLoc::getFromPointer(Body.data()),
+                         Bytes))
+    return std::nullopt; // the lexer reported what was wrong
+  if (Bytes.size() == 1)
+    return Bytes[0];
+  // A \u escape of a character beyond ASCII. ('ab': the lexer reported it.)
+  if (Body.starts_with("\\u") || Body.starts_with("\\U"))
+    error(C->getLoc(),
+          "character literal must be a single ASCII character; 'char' is "
+          "one UTF-8 code unit, and this character takes " +
+              llvm::Twine(Bytes.size()) + " bytes",
+          C->getRange());
+  return std::nullopt;
+}
+
+std::optional<std::string> Sema::valueOf(const StringLiteral *S) {
+  if (!S->isCString() && !S->getText().starts_with("\""))
+    return std::nullopt; // u8"..." or R"(...)": the lexer reported the prefix
+  // c" ... " or " ... "
+  llvm::StringRef Body =
+      S->getText().drop_front(S->isCString() ? 2 : 1).drop_back();
+  std::string Bytes;
+  if (!decodeLiteralBody(Body, llvm::SMLoc::getFromPointer(Body.data()),
+                         Bytes))
+    return std::nullopt;
+  return Bytes;
 }
 
 bool Sema::decodeLiteralBody(llvm::StringRef Body, llvm::SMLoc BodyLoc,

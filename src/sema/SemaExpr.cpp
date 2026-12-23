@@ -1251,7 +1251,14 @@ Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
 
 bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
                                    const char *Action) {
-  if (!isLValue(E)) {
+  const auto *Ref = dyn_cast<DeclRefExpr>(ignoreParens(const_cast<Expr *>(E)));
+  return mayChange(E, typeOf(E), isLValue(E), Ref ? declOf(Ref) : nullptr,
+                   OpLoc, Action);
+}
+
+bool Sema::mayChange(const Expr *E, QualType T, bool IsLValue, const Decl *D,
+                     llvm::SMLoc OpLoc, const char *Action) {
+  if (!IsLValue) {
     error(OpLoc,
           llvm::Twine("cannot ") + Action +
               " a temporary value; the operand must name an object: a "
@@ -1259,10 +1266,9 @@ bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
           E->getRange());
     return false;
   }
-  if (typeOf(E).isConst()) {
+  if (T.isConst()) {
     // A copy a lambda holds, which its operator() sees as const.
-    const auto *Ref = dyn_cast<DeclRefExpr>(ignoreParens(const_cast<Expr *>(E)));
-    const auto *F = Ref ? llvm::dyn_cast_or_null<FieldDecl>(declOf(Ref)) : nullptr;
+    const auto *F = llvm::dyn_cast_or_null<FieldDecl>(D);
     const ClosureInfo *C = currentClosure();
     if (F && C && C->find(F) && CurFunction->isConst() &&
         !F->getType().isConst()) {
@@ -1279,7 +1285,7 @@ bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
     // Which variable, when one is named: a constexpr one is const
     // without saying so (C++ [dcl.constexpr]/6).
     std::string Why;
-    const auto *V = Ref ? llvm::dyn_cast_or_null<VarDecl>(declOf(Ref)) : nullptr;
+    const auto *V = llvm::dyn_cast_or_null<VarDecl>(D);
     QualType VT = V ? varType(V) : QualType();
     if (V && VT && V->getBoundTo())
       Why = ": '" + V->getName().str() + "' names a " +
@@ -1481,26 +1487,11 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
                                /*Negated=*/false);
 
   case Expr::K_FloatLiteral: {
-    // 1.5 is a double and 1.5f is a float (spec §1).
     auto *L = cast<FloatLiteral>(E);
-    bool IsFloat = L->isFloat();
-    // A value too large for the type is an error ([lex.fcon]/3), as with
-    // integers; one too small to tell from zero rounds to it, as in C++.
-    llvm::APFloat V(IsFloat ? llvm::APFloat::IEEEsingle()
-                            : llvm::APFloat::IEEEdouble());
-    auto Status = V.convertFromString(L->getDigits(),
-                                      llvm::APFloat::rmNearestTiesToEven);
-    if (!Status) {
-      llvm::consumeError(Status.takeError());
-    } else if (*Status & llvm::APFloat::opOverflow) {
-      error(L->getLoc(),
-            "literal " + L->getText() + " is too large for '" +
-                (IsFloat ? "float" : "double") + "'",
-            L->getRange());
+    if (!checkFloatLiteral(L))
       return {};
-    }
-    setType(E, Ctx.getBuiltinType(IsFloat ? BuiltinTypeKind::Float
-                                          : BuiltinTypeKind::Double));
+    setType(E, Ctx.getBuiltinType(L->isFloat() ? BuiltinTypeKind::Float
+                                               : BuiltinTypeKind::Double));
     return typeOf(E);
   }
 
@@ -1509,42 +1500,20 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     return typeOf(E);
 
   case Expr::K_CharLiteral: {
-    auto *C = cast<CharLiteral>(E);
-    if (!C->getText().starts_with("'"))
-      return {}; // u8'a' and the like: the lexer reported the prefix
-    llvm::StringRef Body = C->getText().drop_front().drop_back();
-    std::string Bytes;
-    if (!decodeLiteralBody(Body, llvm::SMLoc::getFromPointer(Body.data()),
-                           Bytes))
-      return {}; // the lexer reported what was wrong
-    if (Bytes.size() != 1) {
-      if (!Body.starts_with("\\u") && !Body.starts_with("\\U"))
-        return {}; // 'ab': the lexer reported it
-      // A \u escape of a character beyond ASCII.
-      error(C->getLoc(),
-            "character literal must be a single ASCII character; 'char' is "
-            "one UTF-8 code unit, and this character takes " +
-                llvm::Twine(Bytes.size()) + " bytes",
-            C->getRange());
+    std::optional<char> V = valueOf(cast<CharLiteral>(E));
+    if (!V)
       return {};
-    }
-    setValue(C, static_cast<uint8_t>(Bytes[0]));
+    setValue(E, static_cast<uint8_t>(*V));
     setType(E, Ctx.getCharType());
     return typeOf(E);
   }
 
   case Expr::K_StringLiteral: {
     auto *S = cast<StringLiteral>(E);
-    if (!S->isCString() && !S->getText().starts_with("\""))
-      return {}; // u8"..." or R"(...)": the lexer reported the prefix
-    // c" ... " or " ... "
-    llvm::StringRef Body =
-        S->getText().drop_front(S->isCString() ? 2 : 1).drop_back();
-    std::string Bytes;
-    if (!decodeLiteralBody(Body, llvm::SMLoc::getFromPointer(Body.data()),
-                           Bytes))
+    std::optional<std::string> Bytes = valueOf(S);
+    if (!Bytes)
       return {};
-    this->Body->setBytes(S, Ctx.copyString(Bytes));
+    this->Body->setBytes(S, Ctx.copyString(*Bytes));
     if (S->isCString()) {
       setType(E, Ctx.getPointerType(Ctx.getCharType().withConst()));
       return typeOf(E);
@@ -1713,33 +1682,38 @@ VarDecl *Sema::findTemplateVariable(DeclRefExpr *E, bool &IsOne) {
   return checkGlobal(V, E->getLoc()) ? V : nullptr;
 }
 
-QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
+bool Sema::resolveName(DeclRefExpr *E, Named &N) {
   // "Hashable<T>": whether the concept holds, a bool.
   bool Hidden = false;
   if (const ConceptDecl *C = findConcept(E->getQualifier(), E->getName(),
-                                         E->getRange(), &Hidden))
-    return checkConceptId(E, C);
+                                         E->getRange(), &Hidden)) {
+    N.Holds = holdsAsWritten(E, C);
+    return N.Holds && N.is(C, Ctx.getBoolType());
+  }
   if (Hidden)
-    return {};
+    return false;
   // "x_v<int32_t>": a variable made from a template.
   bool IsVariableTemplate;
-  VarDecl *Variable = findTemplateVariable(E, IsVariableTemplate);
-  if (Variable) {
-    setTarget(E, Variable);
-    setType(E, Variable->getType().getNonReferenceType(), /*IsLValue=*/true);
-    return typeOf(E);
-  }
+  if (VarDecl *V = findTemplateVariable(E, IsVariableTemplate))
+    return N.is(V, V->getType());
   if (IsVariableTemplate)
-    return {};
+    return false;
+  auto NoTemplate = [&](const std::string &Name) {
+    error(E->getLoc(),
+          "'" + Name + "' is a function template; using one as a value is "
+          "not implemented yet, so wrap the call in a lambda",
+          E->getRange());
+    return false;
+  };
   // "geom::area" outside a call. Functions are all a module has at
   // namespace scope besides classes, and a function can only be called.
   if (!E->getQualifier().empty()) {
     const ModuleDecl *Mod;
-    llvm::SmallVector<FunctionDecl *, 2> Found;
     if (!findModule(E->getQualifier(), E->getRange(), Mod))
-      return {};
+      return false;
     // "std::nullopt": a constant of the module.
-    if (auto *V = llvm::dyn_cast_or_null<VarDecl>(Mod->Names.lookup(E->getName()))) {
+    if (auto *V =
+            llvm::dyn_cast_or_null<VarDecl>(Mod->Names.lookup(E->getName()))) {
       noteName(Mod, E->getName());
       if (Mod != CurModule && !V->isExported()) {
         error(E->getLoc(),
@@ -1748,28 +1722,17 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
                   "can be used from another module",
               E->getRange());
         note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
-        return {};
+        return false;
       }
-      if (!checkGlobal(V, E->getLoc()))
-        return {};
-      setTarget(E, V);
-      setType(E, V->getType(), /*IsLValue=*/true);
-      return V->getType();
+      return checkGlobal(V, E->getLoc()) && N.is(V, V->getType());
     }
-    if (Mod->FunctionTemplates.count(E->getName())) {
-      error(E->getLoc(),
-            "'" + E->getQualifier() + "::" + E->getName() +
-                "' is a function template; using one as a value is not "
-                "implemented yet, so wrap the call in a lambda",
-            E->getRange());
-      return {};
-    }
-    if (lookupModuleFunctions(Mod, E->getName(), E->getRange(), Found))
-      return checkFunctionName(E, Found, Hint);
-    return {};
+    if (Mod->FunctionTemplates.count(E->getName()))
+      return NoTemplate((E->getQualifier() + "::" + E->getName()).str());
+    return lookupModuleFunctions(Mod, E->getName(), E->getRange(),
+                                 N.Functions);
   }
   if (isOwnInitializerUse(E->getName(), E->getRange()))
-    return {};
+    return false;
   Decl *D = lookup(E->getName());
   // "&n" in a lambda that captures the constexpr variable n: the member of
   // the closure. Its other uses are the constant (checkLambda).
@@ -1778,26 +1741,26 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
       if (const FieldDecl *F = Class->findField(E->getName()))
         D = const_cast<FieldDecl *>(F);
   if (D && !isMemberNameUnambiguous(D, E->getName(), E->getLoc()))
-    return {};
+    return false;
   if (!D) {
-    if (!FunctionsByName.count(E->getName())) {
-      if (Trap && !Trap->Errors)
-        Trap->Undeclared = true;
-      if (Lexer::isRemovedKeyword(E->getName()))
-        return {}; // "typeid", which the lexer reported
-      bool FuncName = E->getName() == "__func__" ||
-                      E->getName() == "__FUNCTION__" ||
-                      E->getName() == "__PRETTY_FUNCTION__";
-      error(E->getLoc(),
-            "use of undeclared name '" + E->getName() + "'" +
-                (FuncName ? "; the name of the function is "
-                            "'std::source_location::current()"
-                            ".function_name()'"
-                          : ""),
-            E->getRange());
-      noteOuterMember(E->getName());
-    }
-    return {};
+    if (FunctionsByName.count(E->getName()))
+      return false;
+    if (Trap && !Trap->Errors)
+      Trap->Undeclared = true;
+    if (Lexer::isRemovedKeyword(E->getName()))
+      return false; // "typeid", which the lexer reported
+    bool FuncName = E->getName() == "__func__" ||
+                    E->getName() == "__FUNCTION__" ||
+                    E->getName() == "__PRETTY_FUNCTION__";
+    error(E->getLoc(),
+          "use of undeclared name '" + E->getName() + "'" +
+              (FuncName ? "; the name of the function is "
+                          "'std::source_location::current()"
+                          ".function_name()'"
+                        : ""),
+          E->getRange());
+    noteOuterMember(E->getName());
+    return false;
   }
   if (isa<PackDecl>(D)) {
     error(E->getLoc(),
@@ -1805,36 +1768,28 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
           "values and has to be expanded with '...', as in 'f(" +
               E->getName() + "...)'",
           E->getRange());
-    return {};
+    return false;
   }
-  setTarget(E, D);
 
   // A template parameter that is a value: a constant, not an object.
-  if (const auto *C = dyn_cast<ConstantDecl>(D)) {
-    setType(E, C->getType());
-    return C->getType();
-  }
+  if (const auto *C = dyn_cast<ConstantDecl>(D))
+    return N.is(D, C->getType());
   // A name of an enum that "using enum" brought in.
-  if (const auto *N = dyn_cast<EnumeratorDecl>(D)) {
-    QualType T = N->getParent()->getType();
-    setType(E, T);
-    return T;
-  }
-
-  QualType Ty;
-  if (auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal()) {
-    if (!checkGlobal(V, E->getLoc()))
-      return {};
-    Ty = V->getType();
-  } else if (const auto *V = dyn_cast<VarDecl>(D)) {
-    Ty = varType(V);
-  } else if (const auto *P = dyn_cast<ParamDecl>(D)) {
+  if (const auto *Name = dyn_cast<EnumeratorDecl>(D))
+    return N.is(D, Name->getParent()->getType());
+  if (auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal())
+    return checkGlobal(V, E->getLoc()) && N.is(D, V->getType());
+  if (const auto *V = dyn_cast<VarDecl>(D))
+    return N.is(D, varType(V));
+  if (const auto *P = dyn_cast<ParamDecl>(D)) {
     if (!Unevaluated && rejectDefaultArgName(P, P->getName(), E->getRange()))
-      return {};
-    Ty = P->getType();
-    if (Ty && ConstCopies.count(P))
-      Ty = Ty.getNonReferenceType().withConst();
-  } else if (const auto *F = dyn_cast<FieldDecl>(D)) {
+      return false;
+    QualType Ty = P->getType();
+    return N.is(D, Ty && ConstCopies.count(P)
+                       ? Ty.getNonReferenceType().withConst()
+                       : Ty);
+  }
+  if (const auto *F = dyn_cast<FieldDecl>(D)) {
     // In the type of a member, as in C++: the members before it.
     if (DeclaringField && !CurFunction && UnevaluatedClass &&
         llvm::is_contained(UnevaluatedClass->getFields(), DeclaringField) &&
@@ -1844,50 +1799,41 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
             "'" + F->getName() + "' is declared further down; 'decltype' "
             "can only ask about the members before it",
             E->getRange());
-      return {};
+      return false;
     }
     // A member of a base, named on its own, may be private to it.
     if (F->getParent() && !F->getParent()->isClosure() &&
         !checkMemberAccess(F->getParent(), F, F->getAccess(), E->getLoc(),
                            implicitObjectClass()))
-      return {};
+      return false;
     if (DefaultArgOf && !CurFunction) {
       // "sizeof(m)" needs no object.
       if (!Unevaluated) {
         rejectDefaultArgName(F, F->getName(), E->getRange());
-        return {};
+        return false;
       }
-      if (!askNamedField(F, E->getLoc()))
-        return {};
-      Ty = F->getType().getNonReferenceType();
-      setType(E, Ty, /*IsLValue=*/true);
-      return Ty;
+      return askNamedField(F, E->getLoc()) && N.is(D, F->getType());
     }
     // "this->member", or what a lambda captured.
-    Ty = implicitMemberType(F, E->getLoc(), E->getRange());
-    if (!Ty)
-      return {};
-    noteMemberUse(E, F);
-  } else if (const auto *T = dyn_cast<TemplateDecl>(D);
-             T && isa<FunctionDecl>(T->getPattern())) {
-    error(E->getLoc(),
-          "'" + E->getName() + "' is a function template; using one as a "
-          "value is not implemented yet, so wrap the call in a lambda",
-          E->getRange());
-    return {};
-  } else if (!isa<FunctionDecl>(D)) {
+    return N.is(D, implicitMemberType(F, E->getLoc(), E->getRange()));
+  }
+  if (const auto *T = dyn_cast<TemplateDecl>(D);
+      T && isa<FunctionDecl>(T->getPattern()))
+    return NoTemplate(E->getName().str());
+  const auto *F = dyn_cast<FunctionDecl>(D);
+  if (!F) {
     error(E->getLoc(),
           "'" + E->getName() + "' is a " +
               (isa<TemplateDecl>(D) ? "template" : "type") + ", not a value",
           E->getRange());
-    return {};
-  } else if (const auto *F = cast<FunctionDecl>(D);
-             F->isStatic() && F->getParent() && !F->isInClosure()) {
-    // A static member function: a pointer to it, as to any function.
-    return checkFunctionName(E, staticMethods(F->getParent(), E->getName()),
-                             Hint);
-  } else if (cast<FunctionDecl>(D)->isMethod() ||
-             cast<FunctionDecl>(D)->isExplicitObject()) {
+    return false;
+  }
+  // A static member function: a pointer to it, as to any function.
+  if (F->isStatic() && F->getParent() && !F->isInClosure()) {
+    N.Functions = staticMethods(F->getParent(), E->getName());
+    return true;
+  }
+  if (F->isMethod() || F->isExplicitObject()) {
     // C++ has "&Class::f", a pointer to a member function; Kern does
     // not (spec §3.1).
     error(E->getLoc(),
@@ -1895,20 +1841,28 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
           "as a value; a lambda can call it: '[this](...) { return " +
               E->getName() + "(...); }'",
           E->getRange());
-    return {};
-  } else {
-    // checkCall handles a function name in callee position itself.
-    noteName(CurModule, E->getName());
-    askFunctions(CurModule, E->getName());
-    return checkFunctionName(E, CurModule->Functions.lookup(E->getName()),
-                             Hint);
+    return false;
   }
-  if (!Ty)
-    return {}; // the declaration itself was ill-formed
-  // Naming a "T&" variable gives the T it refers to.
-  Ty = Ty.getNonReferenceType();
-  setType(E, Ty, /*IsLValue=*/true);
-  return Ty;
+  // checkCall handles a function name in callee position itself.
+  noteName(CurModule, E->getName());
+  askFunctions(CurModule, E->getName());
+  llvm::append_range(N.Functions, CurModule->Functions.lookup(E->getName()));
+  return true;
+}
+
+QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
+  Named N;
+  if (!resolveName(E, N))
+    return {};
+  if (!N.D)
+    return checkFunctionName(E, N.Functions, Hint);
+  setTarget(E, N.D);
+  if (N.Holds)
+    setValue(E, *N.Holds);
+  if (const auto *F = dyn_cast<FieldDecl>(N.D); F && !(DefaultArgOf && !CurFunction))
+    noteMemberUse(E, F);
+  setType(E, N.Ty, !N.isConstant());
+  return N.Ty;
 }
 
 QualType Sema::functionTypeOf(const FunctionDecl *F) {
@@ -1919,6 +1873,21 @@ QualType Sema::functionTypeOf(const FunctionDecl *F) {
     Params.push_back(P->getType());
   }
   return Ctx.getFunctionType(F->getReturnType(), Params, F->isVariadic());
+}
+
+QualType Sema::pointedToType(FunctionDecl *F, const Expr *E,
+                             llvm::StringRef Name) {
+  if (!F->getReturnType())
+    return {}; // its declaration is broken, which was reported
+  if (F->isDeleted()) {
+    error(E->getLoc(), "'" + Name + "' is deleted; there is no function to "
+                       "point to", E->getRange());
+    noteDeleted(F);
+    return {};
+  }
+  // "auto f()": the type is known once the body is checked.
+  return requireReturnType(F, E->getLoc(), E->getRange()) ? functionTypeOf(F)
+                                                          : QualType();
 }
 
 QualType Sema::checkFunctionName(DeclRefExpr *E,
@@ -1965,18 +1934,7 @@ QualType Sema::checkFunctionName(Expr *E, llvm::StringRef Name,
       return {};
     }
   }
-  if (!F->getReturnType())
-    return {}; // its declaration is broken, which was reported
-  if (F->isDeleted()) {
-    error(E->getLoc(), "'" + Name + "' is deleted; there is no function to "
-                       "point to", E->getRange());
-    noteDeleted(F);
-    return {};
-  }
-  // "auto f()": the type is known once the body is checked.
-  if (!requireReturnType(F, E->getLoc(), E->getRange()))
-    return {};
-  QualType Fn = functionTypeOf(F);
+  QualType Fn = pointedToType(F, E, Name);
   if (!Fn)
     return {};
   markUsed(F);
@@ -1987,13 +1945,13 @@ QualType Sema::checkFunctionName(Expr *E, llvm::StringRef Name,
   return Ty;
 }
 
-QualType Sema::checkThis(ThisExpr *E) {
+bool Sema::requireThis(const Expr *E) {
   // Inside a lambda, the object of the member function it is in.
   const RecordDecl *R = implicitObjectClass();
   if (!R || (!CurFunction && !DefaultInitClass)) {
     error(E->getLoc(), "'this' can only be used inside a member function "
                        "or a default member initializer");
-    return {};
+    return false;
   }
   if (inStaticMember()) {
     if (outermostFunction()->isExplicitObject())
@@ -2002,11 +1960,15 @@ QualType Sema::checkThis(ThisExpr *E) {
     else
       error(E->getLoc(), noThisFunction() + " has no 'this': it is not "
                                             "called on an object");
-    return {};
+    return false;
   }
-  if (!requireCapturedThis(E->getLoc(), E->getRange(),
-                           "'this' is the object of the enclosing member "
-                           "function"))
+  return requireCapturedThis(E->getLoc(), E->getRange(),
+                             "'this' is the object of the enclosing member "
+                             "function");
+}
+
+QualType Sema::checkThis(ThisExpr *E) {
+  if (!requireThis(E))
     return {};
   setType(E, Ctx.getPointerType(implicitObjectType()));
   return typeOf(E);
@@ -2246,7 +2208,6 @@ QualType Sema::checkBinary(BinaryExpr *E, QualType Hint) {
 }
 
 bool Sema::checkLiteralArithmetic(BinaryExpr *E, QualType T) {
-  BinaryOp Op = E->getOp();
   if (!T->isInteger() || !isIntegerLiteralForm(E->getLHS()) ||
       !isIntegerLiteralForm(E->getRHS()))
     return true;
@@ -2254,8 +2215,13 @@ bool Sema::checkLiteralArithmetic(BinaryExpr *E, QualType T) {
   llvm::SaveAndRestore<const Expr *> Keep(NotConstant);
   std::optional<llvm::APSInt> L = evaluate(E->getLHS());
   std::optional<llvm::APSInt> R = evaluate(E->getRHS());
-  if (!L || !R)
-    return true;
+  return !L || !R || checkLiteralArithmetic(E, T, *L, *R);
+}
+
+bool Sema::checkLiteralArithmetic(const BinaryExpr *E, QualType T,
+                                  const llvm::APSInt &L,
+                                  const llvm::APSInt &R) {
+  BinaryOp Op = E->getOp();
   // Wide enough for the exact result of every operator.
   unsigned Width = T->getIntegerWidth();
   auto Widen = [](const llvm::APSInt &V) {
@@ -2263,7 +2229,7 @@ bool Sema::checkLiteralArithmetic(BinaryExpr *E, QualType T) {
     W.setIsSigned(true);
     return W;
   };
-  llvm::APSInt A = Widen(*L), B = Widen(*R), Exact(192, /*isUnsigned=*/false);
+  llvm::APSInt A = Widen(L), B = Widen(R), Exact(192, /*isUnsigned=*/false);
   switch (Op) {
   case BinaryOp::Add:
     Exact = A + B;
@@ -2304,31 +2270,41 @@ bool Sema::checkLiteralArithmetic(BinaryExpr *E, QualType T) {
   return Fits;
 }
 
-QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
-  QualType L = typeOf(E->getLHS()).withoutConst();
-  QualType R = typeOf(E->getRHS()).withoutConst();
-  const char *Spelling = getSpelling(E->getOp());
-
-  auto Invalid = [&]() {
-    error(E->getOpLoc(),
-          llvm::Twine("operator '") + Spelling +
-              "' cannot be applied to '" + toString(L) + "' and '" +
-              toString(R) + "'",
-          {E->getLHS()->getRange(), E->getRHS()->getRange()});
-    return QualType();
+void Sema::reportOperands(const BinaryExpr *E, BinaryOp Op, QualType L,
+                          QualType R) {
+  std::string Spelling = std::string("'") + getSpelling(E->getOp()) + "'";
+  std::string Left = "'" + toString(L.withoutConst()) + "'";
+  std::string Right = "'" + toString(R.withoutConst()) + "'";
+  bool Whole = Op == BinaryOp::Rem || Op == BinaryOp::BitAnd ||
+               Op == BinaryOp::BitXor || Op == BinaryOp::BitOr;
+  bool Converts = Op != BinaryOp::Shl && Op != BinaryOp::Shr &&
+                  Op != BinaryOp::LogicalAnd && Op != BinaryOp::LogicalOr;
+  auto Fits = [&](QualType T) {
+    return Whole ? T->isInteger() : T->isArithmetic();
   };
   // Both operands are numbers of different types. C++ would convert one of
   // them silently; Kern asks the programmer to choose (spec §4.2).
-  auto Mismatch = [&]() {
-    error(E->getOpLoc(),
-          llvm::Twine("the operands of '") + Spelling +
-              "' have different types, '" + toString(L) + "' and '" +
-              toString(R) +
-              "'; there are no implicit conversions between operands, so "
-              "convert one of them explicitly",
-          {E->getLHS()->getRange(), E->getRHS()->getRange()});
+  bool Mismatch = Converts && Fits(L) && Fits(R) &&
+                  L.withoutConst() != R.withoutConst();
+  error(E->getOpLoc(),
+        Mismatch
+            ? "the operands of " + Spelling + " have different types, " + Left +
+                  " and " + Right +
+                  "; there are no implicit conversions between operands, so "
+                  "convert one of them explicitly"
+            : "operator " + Spelling + " cannot be applied to " + Left +
+                  " and " + Right,
+        {E->getLHS()->getRange(), E->getRHS()->getRange()});
+}
+
+QualType Sema::checkBinaryOperands(BinaryOp Op, BinaryExpr *E) {
+  QualType L = typeOf(E->getLHS()).withoutConst();
+  QualType R = typeOf(E->getRHS()).withoutConst();
+  auto Invalid = [&] {
+    reportOperands(E, Op, L, R);
     return QualType();
   };
+  auto Mismatch = Invalid;
   auto IsObjectPointer = [](QualType T) {
     return T->isPointer() && !T->getPointee()->isVoid() &&
            !T->getPointee()->isFunction();
@@ -3875,22 +3851,12 @@ const RecordDecl *Sema::qualifiedMemberScope(const MemberExpr *E,
   return nullptr;
 }
 
-QualType Sema::checkMember(MemberExpr *E, QualType Hint) {
-  QualType Object;
-  bool ObjectIsLValue;
-  const RecordDecl *R = checkMemberObject(E, Object, ObjectIsLValue);
-  if (!R)
-    return {};
-  // The member may be one of a base; R is the class of the object.
-  const RecordDecl *Naming = R;
-  R = qualifiedMemberScope(E, R);
-  if (!R)
-    return {};
-
+bool Sema::resolveMember(MemberExpr *E, const RecordDecl *R,
+                         const RecordDecl *Naming, Named &N) {
   const FieldDecl *F = R->findField(E->getName());
   // The class may not be complete, behind a pointer.
   if (F && !askNamedField(F, E->getLoc()))
-    return {};
+    return false;
   if (const PackDecl *Pack = F ? nullptr : R->findFieldPack(E->getName())) {
     // "t.elems": inside an expansion, the member that is its element.
     F = llvm::cast_if_present<FieldDecl>(currentElement(Pack));
@@ -3900,20 +3866,14 @@ QualType Sema::checkMember(MemberExpr *E, QualType Hint) {
             "members and has to be expanded with '...', or one of them taken "
             "with '...[I]'",
             E->getRange());
-      return {};
+      return false;
     }
   }
   // "o.N" of "static constexpr int32_t N": the constant of the class. The
   // object is evaluated all the same, as in C++.
-  if (VarDecl *V = F ? nullptr : R->findStaticVar(E->getName())) {
-    if (!checkMemberAccess(R, V, V->getAccess(), E->getNameLoc()) ||
-        !checkGlobal(V, E->getLoc()))
-      return {};
-    setTarget(E, V);
-    QualType Ty = V->getType().getNonReferenceType();
-    setType(E, Ty, /*IsLValue=*/true);
-    return Ty;
-  }
+  if (VarDecl *V = F ? nullptr : R->findStaticVar(E->getName()))
+    return checkMemberAccess(R, V, V->getAccess(), E->getNameLoc()) &&
+           checkGlobal(V, E->getLoc()) && N.is(V, V->getType());
   if (!F) {
     // checkCall handles "o.f(x)" itself, so a member function that gets
     // here is being used as a value: a static one is a function like any
@@ -3931,17 +3891,11 @@ QualType Sema::checkMember(MemberExpr *E, QualType Hint) {
             "only be called, so name the function as '" +
                 R->getQualifiedName() + "::" + E->getName() + "'",
             E->getRange());
-      return {};
+      return false;
     }
     if (!Static.empty()) {
-      QualType Ty = checkFunctionName(
-          E, (R->getQualifiedName() + "::" + E->getName()).str(), Static, Hint);
-      if (!Ty)
-        return {};
-      const auto *Fn = cast<FunctionDecl>(Body->get(E).Target);
-      return checkMemberAccess(R, Fn, Fn->getAccess(), E->getNameLoc(), Naming)
-                 ? Ty
-                 : QualType();
+      N.Functions = std::move(Static);
+      return true;
     }
     if (hasMemberFunction(R, E->getName()))
       error(E->getNameLoc(), "'" + E->getName() +
@@ -3951,10 +3905,10 @@ QualType Sema::checkMember(MemberExpr *E, QualType Hint) {
       error(E->getNameLoc(), "'" + R->getName() + "' has no member named '" +
                                  E->getName() + "'");
     note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
-    return {};
+    return false;
   }
   if (!checkMemberAccess(R, F, F->getAccess(), E->getNameLoc(), Naming))
-    return {};
+    return false;
   // The storage of std::array: naming it gives only the first element,
   // which is how the library itself gets at the elements.
   if (F->isArray() && (!CurModule || CurModule->getNamespace() != "std")) {
@@ -3962,8 +3916,42 @@ QualType Sema::checkMember(MemberExpr *E, QualType Hint) {
           "'" + E->getName() + "' is the storage of '" + toString(R->getType()) +
               "'; use 'data()', '[]' or a range-for",
           E->getRange());
-    return {};
+    return false;
   }
+  return N.is(F, F->getType());
+}
+
+QualType Sema::checkMember(MemberExpr *E, QualType Hint) {
+  QualType Object;
+  bool ObjectIsLValue;
+  const RecordDecl *R = checkMemberObject(E, Object, ObjectIsLValue);
+  if (!R)
+    return {};
+  // The member may be one of a base; R is the class of the object.
+  const RecordDecl *Naming = R;
+  R = qualifiedMemberScope(E, R);
+  if (!R)
+    return {};
+
+  Named N;
+  if (!resolveMember(E, R, Naming, N))
+    return {};
+  if (!N.D) {
+    QualType Ty = checkFunctionName(
+        E, (R->getQualifiedName() + "::" + E->getName()).str(), N.Functions,
+        Hint);
+    const FunctionDecl *Fn = N.Functions[0];
+    return Ty && checkMemberAccess(R, Fn, Fn->getAccess(), E->getNameLoc(),
+                                   Naming)
+               ? Ty
+               : QualType();
+  }
+  if (isa<VarDecl>(N.D)) {
+    setTarget(E, N.D);
+    setType(E, N.Ty, /*IsLValue=*/true);
+    return N.Ty;
+  }
+  const auto *F = cast<FieldDecl>(N.D);
   setTarget(E, F);
   if (!F->getType())
     return {};
@@ -4028,12 +4016,9 @@ QualType Sema::checkNestedList(InitListExpr *E, QualType T) {
   return checkInitList(E);
 }
 
-bool Sema::placeDesignated(InitListExpr *E, QualType T) {
+bool Sema::placeDesignated(InitListExpr *E, QualType T,
+                           llvm::SmallVectorImpl<Expr *> &Slots) {
   const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
-  auto Fail = [&] {
-    checkStandalone(E->getArgs());
-    return false;
-  };
   if (!R || R->hasConstructors() || R->getArrayStorage()) {
     error(E->getArgs()[0]->getLoc(),
           "'." + cast<DesignatedExpr>(E->getArgs()[0])->getName() +
@@ -4043,9 +4028,8 @@ bool Sema::placeDesignated(InitListExpr *E, QualType T) {
                : R->hasConstructors() ? "has constructors"
                                       : "has elements, not members"),
           E->getArgs()[0]->getRange());
-    return Fail();
+    return false;
   }
-  llvm::SmallVector<Expr *, 8> Slots;
   const DesignatedExpr *Last = nullptr;
   for (Expr *Arg : E->getArgs()) {
     auto *D = cast<DesignatedExpr>(Arg);
@@ -4061,18 +4045,18 @@ bool Sema::placeDesignated(InitListExpr *E, QualType T) {
                      ? ""
                      : "; the members of a base cannot be named here"));
       note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
-      return Fail();
+      return false;
     }
     size_t Index = Member->getIndex();
     if (Index < Slots.size() && Slots[Index]) {
       error(D->getNameLoc(),
             "member '" + D->getName() + "' is given a value twice");
-      return Fail();
+      return false;
     }
     if (R->isUnion() && Last) {
       error(D->getNameLoc(), "a union holds one member at a time, and '" +
                                  Last->getName() + "' is given a value here");
-      return Fail();
+      return false;
     }
     if (Index < Slots.size()) {
       error(D->getNameLoc(),
@@ -4081,13 +4065,174 @@ bool Sema::placeDesignated(InitListExpr *E, QualType T) {
                 "written in the order of the members");
       note(Member->getNameLoc(),
            "member '" + D->getName() + "' is declared here");
-      return Fail();
+      return false;
     }
     Slots.resize(Index + 1);
     Slots[Index] = D->getValue();
     Last = D;
   }
-  Body->setExpansion(E, Ctx.copyArray<Expr *>(Slots));
+  return true;
+}
+
+bool Sema::isListable(QualType Ty, llvm::ArrayRef<Expr *> Args,
+                      const Expr *E) {
+  const RecordDecl *R = Ty->getRecordDecl();
+  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  const FieldDecl *Elements = R->getArrayStorage();
+  size_t Slots = !Elements             ? Fields.size()
+                 : Elements->getType() ? Elements->getType()->getArraySize()
+                                       : 0;
+  // A class with virtual bases has the compiler's default constructor
+  // when it can (declareSpecialMembers), so here it has none.
+  if (R->hasVirtualBases()) {
+    reportNoDefaultConstructor(R, E->getLoc(), E->getRange());
+    return false;
+  }
+
+  // A class with bases is an aggregate too, as in C++17: the values go
+  // to the bases first, in order, then to the members (the bases are
+  // the first members, FieldDecl::isBase). "Circle{}" gives every
+  // member, the bases too, its default.
+  // Nor is one with virtual functions (spec §5.5), as in C++: its
+  // objects hold more than its members.
+  if (R->isPolymorphic() && !Args.empty()) {
+    error(E->getLoc(),
+          "'" + R->getName() + "' has virtual functions, so it is not "
+          "initialized member by member from a list; give it a "
+          "constructor");
+    return false;
+  }
+  // The closure type of a lambda that captures something, as in C++:
+  // only the lambda expression makes one, or a copy.
+  if (R->isClosure() && !Fields.empty()) {
+    error(E->getLoc(),
+          "the closure type of a lambda that captures variables has no "
+          "constructor: an object of it is made by its lambda expression "
+          "or copied from another one");
+    return false;
+  }
+  // "T{}" gives every member its default, or zero, which needs no
+  // access to them: in C++ that is value-initialization.
+  for (const FieldDecl *F : Fields)
+    if (!Args.empty() && F->getAccess() != AccessSpecifier::Public) {
+      error(E->getLoc(),
+            "'" + R->getName() + "' cannot be initialized from a list "
+            "because its member '" + F->getName() + "' is not public; give '" + R->getName() + "' a constructor");
+      return false;
+    }
+  if (R->isUnion() && Args.size() > 1 && Args[0]) {
+    error(Args[1]->getLoc(),
+          "a union holds one member at a time: '" + R->getName() +
+              "{value}' gives its first member, '" + Fields[0]->getName() +
+              "', a value, and '" + R->getName() +
+              "{.name = value}' another one");
+    note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+    return false;
+  }
+  if (Args.size() > Slots) {
+    // The bases take values too, before the members.
+    size_t Bases = Elements ? 0 : R->getBaseFields().size();
+    size_t Members = Slots - Bases;
+    auto Count = [](size_t N, const char *One, const char *Many) {
+      return (N == 0 ? std::string("no ") + Many
+                     : std::to_string(N) + " " + (N == 1 ? One : Many));
+    };
+    error(Args[Slots]->getLoc(),
+          "too many values for '" +
+              (Elements ? toString(Ty) : R->getName().str()) +
+              "', which has " +
+              (Elements ? Count(Slots, "element", "elements")
+               : Bases  ? Count(Bases, "base", "bases") + " and " +
+                             Count(Members, "member", "members")
+                        : Count(Members, "member", "members")));
+    note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+    return false;
+  }
+  return true;
+}
+
+bool Sema::canLeaveOut(QualType Ty, llvm::ArrayRef<Expr *> Args,
+                       const Expr *E,
+                       llvm::function_ref<void(const RecordDecl *)> Made) {
+  const RecordDecl *R = Ty->getRecordDecl();
+  llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
+  const FieldDecl *Elements = R->getArrayStorage();
+  size_t Slots = !Elements             ? Fields.size()
+                 : Elements->getType() ? Elements->getType()->getArraySize()
+                                       : 0;
+  // The members without a value are created from their defaults. In a
+  // union that is one member: the one with a default value, or else
+  // the first.
+  for (size_t I = 0; I < Slots; ++I) {
+    if (I < Args.size() && Args[I])
+      continue;
+    const FieldDecl *F = Elements ? Elements : Fields[I];
+    if (Elements && I != Args.size())
+      break; // the same for each element
+    if (R->isUnion() &&
+        (!Args.empty() || I != 0 || R->getDefaultUnionMember()))
+      break;
+    if (F->getDefaultInit() || !F->getType())
+      continue;
+    const FieldDecl *Unbound =
+        F->getType()->isReference() ? F
+        : RecordDecl::classOf(F)
+            ? findUnboundReference(RecordDecl::classOf(F))
+            : nullptr;
+    if (Unbound) {
+      error(E->getLoc(), "reference member '" + Unbound->getName() +
+                             "' of '" + Unbound->getParent()->getName() +
+                             "' is not bound to an object; give it one");
+      note(Unbound->getNameLoc(),
+           "member '" + Unbound->getName() + "' is declared here");
+      return false;
+    }
+    const RecordDecl *Member = RecordDecl::classOf(F);
+    if (!Member)
+      continue;
+    if (Member->hasConstructors() && !findDefaultConstructor(Member) &&
+        Elements) {
+      error(E->getLoc(),
+            "'" + toString(Ty) + "' has " + llvm::Twine(Slots) +
+                " elements and " + llvm::Twine(Args.size()) +
+                (Args.size() == 1 ? " value is" : " values are") +
+                " given; the others would be made with the default "
+                "constructor of '" + Member->getName() + "', " +
+                (Member->hasAmbiguousDefault()
+                     ? "and it " + lacksDefault(Member)
+                     : "which it does not have"));
+      return false;
+    } else if (Member->hasConstructors() && !findDefaultConstructor(Member)) {
+      if (F->isBase()) {
+        error(E->getLoc(), "no value is given for the base '" +
+                               toString(F->getType()) + "' of '" +
+                               R->getName() + "', and '" +
+                               Member->getName() + "' " +
+                               lacksDefault(Member));
+        note(F->getLoc(), "the base is named here");
+      } else {
+        error(E->getLoc(), "no value is given for member '" + F->getName() +
+                               "', and '" + Member->getName() + "' " +
+                               lacksDefault(Member));
+        note(F->getNameLoc(),
+             "member '" + F->getName() + "' is declared here");
+      }
+      return false;
+    } else if (!checkEmptyInit(Member, E)) {
+      return false;
+    } else {
+      Made(Member);
+    }
+  }
+  // Whoever initializes the members one by one has to be able to
+  // destroy them, as in C++ ([dcl.init.aggr]).
+  if (!R->isUnion())
+    for (const FieldDecl *F : Fields)
+      if (!checkDestroy(F->getType(), E->getLoc(), E->getRange())) {
+        note(F->isBase() ? F->getLoc() : F->getNameLoc(),
+             "it is the " + describeField(F) + " of '" + R->getName() + "'");
+        return false;
+      }
   return true;
 }
 
@@ -4130,8 +4275,14 @@ QualType Sema::checkInitList(InitListExpr *E) {
   // Whether it has constructors, and which.
   if (!requireComplete(Ty, E))
     return {};
-  if (E->isDesignated() && !placeDesignated(E, Ty))
-    return {};
+  if (E->isDesignated()) {
+    llvm::SmallVector<Expr *, 8> Slots;
+    if (!placeDesignated(E, Ty, Slots)) {
+      checkStandalone(E->getArgs());
+      return {};
+    }
+    Body->setExpansion(E, Ctx.copyArray<Expr *>(Slots));
+  }
   // "T{{1, 2, 3}}": the T that "T x = {1, 2, 3};" makes (spec §3.2). Inside
   // a '{...}' without a type the inner one is for the first member.
   if (!E->isBracedList() && argsOf(E).size() == 1 &&
@@ -4216,7 +4367,6 @@ QualType Sema::checkInitList(InitListExpr *E) {
     size_t Slots = !Elements ? Fields.size()
                    : ArrayTy ? ArrayTy->getArraySize()
                              : 0;
-    auto SlotField = [&](size_t I) { return Elements ? Elements : Fields[I]; };
     // The type of the value slot I takes: an element, or a member.
     auto SlotType = [&](size_t I) {
       return Elements ? (ArrayTy ? ArrayTy->getElementType() : QualType())
@@ -4307,75 +4457,12 @@ QualType Sema::checkInitList(InitListExpr *E) {
       }
     }
 
-    // A class with virtual bases has the compiler's default constructor
-    // when it can (declareSpecialMembers), so here it has none.
-    if (R->hasVirtualBases()) {
-      reportNoDefaultConstructor(R, E->getLoc(), E->getRange());
+    // What cannot be listed at all is not looked at one by one.
+    if (R->hasVirtualBases() || (R->isClosure() && !Fields.empty())) {
+      isListable(Ty, Args, E);
       return {};
     }
-
-    // A class with bases is an aggregate too, as in C++17: the values go
-    // to the bases first, in order, then to the members (the bases are
-    // the first members, FieldDecl::isBase). "Circle{}" gives every
-    // member, the bases too, its default.
-    // Nor is one with virtual functions (spec §5.5), as in C++: its
-    // objects hold more than its members.
-    if (R->isPolymorphic() && !Args.empty()) {
-      error(E->getLoc(),
-            "'" + R->getName() + "' has virtual functions, so it is not "
-            "initialized member by member from a list; give it a "
-            "constructor");
-      for (Expr *Arg : Args)
-        if (Arg && !typeOf(Arg))
-          checkExpr(Arg);
-      return {};
-    }
-    // The closure type of a lambda that captures something, as in C++:
-    // only the lambda expression makes one, or a copy.
-    if (R->isClosure() && !Fields.empty()) {
-      error(E->getLoc(),
-            "the closure type of a lambda that captures variables has no "
-            "constructor: an object of it is made by its lambda expression "
-            "or copied from another one");
-      return {};
-    }
-    // "T{}" gives every member its default, or zero, which needs no
-    // access to them: in C++ that is value-initialization.
-    for (const FieldDecl *F : Fields)
-      if (!Args.empty() && F->getAccess() != AccessSpecifier::Public) {
-        error(E->getLoc(),
-              "'" + R->getName() + "' cannot be initialized from a list "
-              "because its member '" + F->getName() + "' is not public; give '" + R->getName() + "' a constructor");
-        Valid = false;
-        break;
-      }
-    if (Valid && R->isUnion() && Args.size() > 1 && !E->isDesignated()) {
-      error(Args[1]->getLoc(),
-            "a union holds one member at a time: '" + R->getName() +
-                "{value}' gives its first member, '" + Fields[0]->getName() +
-                "', a value, and '" + R->getName() +
-                "{.name = value}' another one");
-      note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
-      Valid = false;
-    } else if (Valid && Args.size() > Slots) {
-      // The bases take values too, before the members.
-      size_t Bases = Elements ? 0 : R->getBaseFields().size();
-      size_t Members = Slots - Bases;
-      auto Count = [](size_t N, const char *One, const char *Many) {
-        return (N == 0 ? std::string("no ") + Many
-                       : std::to_string(N) + " " + (N == 1 ? One : Many));
-      };
-      error(Args[Slots]->getLoc(),
-            "too many values for '" +
-                (Elements ? toString(Ty) : R->getName().str()) +
-                "', which has " +
-                (Elements ? Count(Slots, "element", "elements")
-                 : Bases  ? Count(Bases, "base", "bases") + " and " +
-                               Count(Members, "member", "members")
-                          : Count(Members, "member", "members")));
-      note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
-      Valid = false;
-    }
+    Valid = isListable(Ty, Args, E);
     for (unsigned I = 0; I != Args.size(); ++I) {
       if (!Args[I]) // "T{.b = 1}" gives a no value
         continue;
@@ -4408,81 +4495,10 @@ QualType Sema::checkInitList(InitListExpr *E) {
       useMemberDefaults(R, closingBraceOf(E), /*Fresh=*/false, nullptr,
                         Given);
     }
-    // The members without a value are created from their defaults. In a
-    // union that is one member: the one with a default value, or else
-    // the first.
-    for (size_t I = 0; Valid && I < Slots; ++I) {
-      if (I < Args.size() && Args[I])
-        continue;
-      const FieldDecl *F = SlotField(I);
-      if (Elements && I != Args.size())
-        break; // the same for each element
-      if (R->isUnion() &&
-          (!Args.empty() || I != 0 || R->getDefaultUnionMember()))
-        break;
-      if (F->getDefaultInit() || !F->getType())
-        continue;
-      const FieldDecl *Unbound =
-          F->getType()->isReference() ? F
-          : RecordDecl::classOf(F)
-              ? findUnboundReference(RecordDecl::classOf(F))
-              : nullptr;
-      if (Unbound) {
-        error(E->getLoc(), "reference member '" + Unbound->getName() +
-                               "' of '" + Unbound->getParent()->getName() +
-                               "' is not bound to an object; give it one");
-        note(Unbound->getNameLoc(),
-             "member '" + Unbound->getName() + "' is declared here");
-        Valid = false;
-        break;
-      }
-      const RecordDecl *Member = RecordDecl::classOf(F);
-      if (!Member)
-        continue;
-      if (Member->hasConstructors() && !findDefaultConstructor(Member) &&
-          Elements) {
-        error(E->getLoc(),
-              "'" + toString(Ty) + "' has " + llvm::Twine(Slots) +
-                  " elements and " + llvm::Twine(Args.size()) +
-                  (Args.size() == 1 ? " value is" : " values are") +
-                  " given; the others would be made with the default "
-                  "constructor of '" + Member->getName() + "', " +
-                  (Member->hasAmbiguousDefault()
-                       ? "and it " + lacksDefault(Member)
-                       : "which it does not have"));
-        Valid = false;
-      } else if (Member->hasConstructors() && !findDefaultConstructor(Member)) {
-        if (F->isBase()) {
-          error(E->getLoc(), "no value is given for the base '" +
-                                 toString(F->getType()) + "' of '" +
-                                 R->getName() + "', and '" +
-                                 Member->getName() + "' " +
-                                 lacksDefault(Member));
-          note(F->getLoc(), "the base is named here");
-        } else {
-          error(E->getLoc(), "no value is given for member '" + F->getName() +
-                                 "', and '" + Member->getName() + "' " +
-                                 lacksDefault(Member));
-          note(F->getNameLoc(),
-               "member '" + F->getName() + "' is declared here");
-        }
-        Valid = false;
-      } else if (!checkEmptyInit(Member, E)) {
-        Valid = false;
-      } else {
-        markDefaultInitUsed(Member, closingBraceOf(E), /*FromList=*/true);
-      }
-    }
-    // Whoever initializes the members one by one has to be able to
-    // destroy them, as in C++ ([dcl.init.aggr]).
-    if (Valid && !R->isUnion())
-      for (const FieldDecl *F : Fields)
-        if (!checkDestroy(F->getType(), E->getLoc(), E->getRange())) {
-          note(F->isBase() ? F->getLoc() : F->getNameLoc(),
-               "it is the " + describeField(F) + " of '" + R->getName() + "'");
-          Valid = false;
-          break;
-        }
+    Valid = Valid && canLeaveOut(Ty, Args, E, [&](const RecordDecl *Member) {
+              markDefaultInitUsed(Member, closingBraceOf(E),
+                                  /*FromList=*/true);
+            });
     Valid &= R->isValid();
   }
 
