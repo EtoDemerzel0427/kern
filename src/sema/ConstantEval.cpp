@@ -518,14 +518,15 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
   return nullptr;
 }
 
-QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
+std::optional<std::pair<uint64_t, QualType>>
+Sema::answerTrait(TypeTraitExpr *E) {
   llvm::SmallVector<QualType, 2> Types;
   for (const TypeRepr *Written : E->getTypes()) {
     DecltypeOfFunction = false;
     QualType T = resolveType(Written, /*AllowAuto=*/false,
                              E->getTrait() == TypeTrait::IsSame);
     if (!T)
-      return {};
+      return std::nullopt;
     // "decltype(f)" is the function's type here, not the pointer it is
     // elsewhere.
     if (DecltypeOfFunction && isa<DecltypeTypeRepr>(Written) &&
@@ -541,7 +542,7 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
                 "' needs an object, and this is a function; '&' in front of "
                 "it gives a pointer to it",
             E->getRange());
-      return {};
+      return std::nullopt;
     }
     Types.push_back(T);
   }
@@ -550,7 +551,7 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
   bool IsObject = !T->isVoid() && !T->isReference();
   // The answer depends on the members.
   if (!requireComplete(T, E, getSpelling(E->getTrait())))
-    return {};
+    return std::nullopt;
 
   uint64_t Value = 0;
   BuiltinTypeKind Result = BuiltinTypeKind::Bool;
@@ -564,11 +565,11 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
             llvm::Twine("'") + getSpelling(E->getTrait()) +
                 "' needs a type that objects can have, not 'void'",
             E->getRange());
-      return {};
+      return std::nullopt;
     }
     // A class with an ill-formed member has been reported.
     if (!hasLayout(T))
-      return {};
+      return std::nullopt;
     TypeLayout L = getLayout(T);
     Value = E->getTrait() == TypeTrait::SizeOf ? L.Size : L.Align;
     Result = BuiltinTypeKind::Size;
@@ -578,12 +579,12 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
     // Copying the bytes copies the object, and nothing has to be done
     // when it goes away.
     if (R && !settleSpecialMembers(R, E))
-      return {};
+      return std::nullopt;
     Value = IsObject && (!R || R->isTriviallyCopyable());
     break;
   case TypeTrait::IsTriviallyDestructible:
     if (R && !settleSpecialMembers(R, E))
-      return {};
+      return std::nullopt;
     // Not one whose destructor only some code may call, as in C++.
     Value = !T->isVoid() &&
             (!R || (!R->needsDestruction() && isDestructibleAnywhere(T)));
@@ -594,7 +595,7 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
   case TypeTrait::IsPolymorphic:
     // Whether the class has virtual functions, of its own or of a base.
     if (R && !settleSpecialMembers(R, E))
-      return {};
+      return std::nullopt;
     Value = R && R->isPolymorphic();
     break;
   case TypeTrait::IsConvertible: {
@@ -635,8 +636,14 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
     break;
   }
   }
-  QualType Ty = Ctx.getBuiltinType(Result);
-  Body->setType(E, Ty);
-  Body->setValue(E, Value);
-  return Ty;
+  return std::make_pair(Value, Ctx.getBuiltinType(Result));
+}
+
+QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
+  auto Answer = answerTrait(E);
+  if (!Answer)
+    return {};
+  Body->setType(E, Answer->second);
+  Body->setValue(E, Answer->first);
+  return Answer->second;
 }

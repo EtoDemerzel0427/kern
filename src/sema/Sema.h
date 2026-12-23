@@ -46,6 +46,8 @@ std::string describeFunction(const FunctionDecl *F);
 /// Whether a cast, "T(x)" or static_cast, turns a From into a To when
 /// nothing does it unasked.
 bool isCastable(QualType From, QualType To);
+bool isSimilar(QualType A, QualType B);
+bool castsAwayConst(QualType From, QualType To);
 class TypedChecker;
 
 /// Sema walks the tree the parser built and annotates it in place. It
@@ -690,8 +692,9 @@ private:
   QualType checkIntegerLiteral(IntegerLiteral *L, QualType Hint, bool Negated);
   QualType checkDeclRef(DeclRefExpr *E, QualType Hint = {});
   /// "x_v<int32_t>", "std::x_v<T>": the variable of a variable template
-  /// (RecordDecl::isVariableTemplate). Null type if E names none.
-  QualType checkVariableTemplateId(DeclRefExpr *E, bool &IsOne);
+  /// (RecordDecl::isVariableTemplate). IsOne: E names such a template;
+  /// null then only after an error.
+  VarDecl *findTemplateVariable(DeclRefExpr *E, bool &IsOne);
   /// Whether D is a variable template, or the variable of one named
   /// inside its own initializer.
   static bool isVariableTemplate(const Decl *D);
@@ -1511,6 +1514,8 @@ private:
                           llvm::SMRange Range,
                           llvm::SmallVectorImpl<TemplateArg> &Args);
   QualType checkRequiresExpr(RequiresExpr *E);
+  /// "Hashable<T>": whether C holds for what E asks about.
+  std::optional<bool> holdsAsWritten(DeclRefExpr *E, const ConceptDecl *C);
   QualType checkConceptId(DeclRefExpr *E, const ConceptDecl *C);
 
   /// Why the template arguments of a call could not be found.
@@ -1578,7 +1583,12 @@ private:
   /// goes back to having no type, so that it can take the type of the
   /// parameter it is passed to.
   void forgetLiteralType(Expr *E);
+  /// Whether E, "std::bit_cast<To>(Arg)", can copy the bytes of a From.
+  bool checkBitCast(BuiltinCallExpr *E, const Expr *Arg, QualType From,
+                    QualType To);
   QualType checkBuiltinCall(BuiltinCallExpr *E);
+  /// The value of "sizeof(T)" and the like, and its type.
+  std::optional<std::pair<uint64_t, QualType>> answerTrait(TypeTraitExpr *E);
   QualType checkTypeTrait(TypeTraitExpr *E);
   /// Whether the operand of the last decltype resolved names a function.
   bool DecltypeOfFunction = false;
@@ -1683,6 +1693,10 @@ private:
   /// The index of "pack...[I]", checked against the length of the pack.
   std::optional<unsigned> checkPackIndexValue(Expr *Index, const PackDecl *Pack,
                                               llvm::SMLoc Loc);
+  /// The same of E, "Name...[I]"; Pack is what the name was found to be.
+  std::optional<unsigned> checkPackIndexValue(PackIndexExpr *E,
+                                              llvm::StringRef Name,
+                                              const PackDecl *Pack);
   QualType checkPackIndex(PackIndexExpr *E);
   /// The arguments of each parameter of a template among Args, which are
   /// in the order of the parameters, the elements of a pack in its place.
@@ -1708,6 +1722,8 @@ private:
   }
   QualType checkPackElement(PackElementExpr *E, QualType Expected);
   QualType checkSizeofPack(SizeofPackExpr *E);
+  /// What "try e" calls, where e is a Ty, InUse if it is an lvalue.
+  bool findTry(TryExpr *E, QualType Ty, bool InUse, TryInfo &Info);
   QualType checkTry(TryExpr *E);
   /// Checks a constant at namespace scope (spec §3.3) the first time
   /// something names it, or when its turn comes. False if it is

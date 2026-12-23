@@ -577,7 +577,7 @@ void Sema::useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
     return;
   UseSite Outer = CurrentSite;
   if (Fresh || !CurrentSite.Loc.isValid())
-    CurrentSite = {Loc, Fresh ? F : CurFunction, Implicit, Body};
+    CurrentSite = {Loc, Fresh ? F : CurFunction, Implicit, Body->whole()};
   BodyInfo *Root = CurrentSite.Root;
   // Once for each use: the code using it may be checked more than once
   // (an argument against each candidate), and it is the same use.

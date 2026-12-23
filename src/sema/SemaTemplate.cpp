@@ -306,6 +306,20 @@ std::optional<unsigned> Sema::checkPackIndexValue(Expr *Index,
   return unsigned(*I);
 }
 
+std::optional<unsigned> Sema::checkPackIndexValue(PackIndexExpr *E,
+                                                  llvm::StringRef Name,
+                                                  const PackDecl *Pack) {
+  if (!Pack || (!Pack->getElements().empty() &&
+                isa<TypeAliasDecl>(Pack->getElements()[0]))) {
+    error(E->getEllipsisLoc(),
+          "'...[' takes one element of a pack of values, and '" + Name +
+              "' is " + (Pack ? "a pack of types" : "not a pack"),
+          E->getPack()->getRange());
+    return std::nullopt;
+  }
+  return checkPackIndexValue(E->getIndex(), Pack, E->getEllipsisLoc());
+}
+
 QualType Sema::checkPackIndex(PackIndexExpr *E) {
   // "args...[I]", "elems...[I]" or "t.elems...[I]".
   const PackDecl *Pack = nullptr;
@@ -323,16 +337,7 @@ QualType Sema::checkPackIndex(PackIndexExpr *E) {
       return {};
     Pack = R->findFieldPack(Name);
   }
-  if (!Pack || (!Pack->getElements().empty() &&
-                isa<TypeAliasDecl>(Pack->getElements()[0]))) {
-    error(E->getEllipsisLoc(),
-          "'...[' takes one element of a pack of values, and '" + Name +
-              "' is " + (Pack ? "a pack of types" : "not a pack"),
-          E->getPack()->getRange());
-    return {};
-  }
-  std::optional<unsigned> I =
-      checkPackIndexValue(E->getIndex(), Pack, E->getEllipsisLoc());
+  std::optional<unsigned> I = checkPackIndexValue(E, Name, Pack);
   if (!I)
     return {};
   // The name, with the pack standing for that element.
@@ -1869,7 +1874,7 @@ void Sema::markDefaultInitUsed(const RecordDecl *R, llvm::SMLoc Loc,
     useMemberDefaults(R, FromList ? Loc : R->getNameLoc(),
                       /*Fresh=*/!FromList, nullptr);
   if (AtClass) {
-    CurrentSite = {R->getNameLoc(), nullptr, R, Body};
+    CurrentSite = {R->getNameLoc(), nullptr, R, Body->whole()};
     Loc = R->getNameLoc();
   }
   // A union holds one member: the one with a default value, or else the
@@ -3783,6 +3788,53 @@ void Sema::declareMemberTemplates(RecordDecl *R, TranslationUnit *File) {
 // The memory functions (spec §11)
 //===----------------------------------------------------------------------===//
 
+bool Sema::checkBitCast(BuiltinCallExpr *E, const Expr *Arg, QualType From,
+                        QualType To) {
+  // The object's bytes are copied: each type has to be one whose
+  // objects are nothing but their bytes, and the sizes have to match.
+  auto Copyable = [&](QualType T, const char *Role) {
+    if (T->isVoid() || T->isReference() || T->isFunction()) {
+      error(Role[0] == 'm' ? E->getTypeArg()->getRange().Start
+                           : Arg->getLoc(),
+            "'std::bit_cast' " + llvm::Twine(Role) + " objects, not a '" +
+                toString(T) + "'",
+            Role[0] == 'm' ? E->getTypeArg()->getRange()
+                           : Arg->getRange());
+      return false;
+    }
+    if (!requireComplete(T, E) || !hasLayout(T))
+      return false;
+    const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
+    if (R && !settleSpecialMembers(R, E))
+      return false;
+    if (R && !R->isTriviallyCopyable()) {
+      error(Role[0] == 'm' ? E->getTypeArg()->getRange().Start
+                           : Arg->getLoc(),
+            "'std::bit_cast' copies bytes, so it " + llvm::Twine(Role) +
+                " trivially copyable types only, and '" + toString(T) +
+                "' is not: copying one runs code (spec §5.4)",
+            Role[0] == 'm' ? E->getTypeArg()->getRange()
+                           : Arg->getRange());
+      note(R->getNameLoc(), "'" + R->getName() + "' is declared here");
+      return false;
+    }
+    return true;
+  };
+  if (!Copyable(To.withoutConst(), "makes") || !Copyable(From, "reads"))
+    return false;
+  uint64_t ToSize = getLayout(To).Size, FromSize = getLayout(From).Size;
+  if (ToSize != FromSize) {
+    error(E->getLoc(),
+          "'std::bit_cast' makes a '" + toString(To) + "' (" +
+              llvm::Twine(ToSize) + " bytes) from a '" + toString(From) +
+              "' (" + llvm::Twine(FromSize) + " bytes): the two have to "
+              "be of one size",
+          E->getRange());
+    return false;
+  }
+  return true;
+}
+
 QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
   if (!expandArgs(E, E->getArgs())) {
     for (Expr *Arg : argsOf(E))
@@ -3911,48 +3963,8 @@ QualType Sema::checkBuiltinCall(BuiltinCallExpr *E) {
     if (!To || !From)
       return {};
     From = From.withoutConst();
-    // The object's bytes are copied: each type has to be one whose
-    // objects are nothing but their bytes, and the sizes have to match.
-    auto Copyable = [&](QualType T, const char *Role) {
-      if (T->isVoid() || T->isReference() || T->isFunction()) {
-        error(Role[0] == 'm' ? E->getTypeArg()->getRange().Start
-                             : Args[0]->getLoc(),
-              "'std::bit_cast' " + llvm::Twine(Role) + " objects, not a '" +
-                  toString(T) + "'",
-              Role[0] == 'm' ? E->getTypeArg()->getRange()
-                             : Args[0]->getRange());
-        return false;
-      }
-      if (!requireComplete(T, E) || !hasLayout(T))
-        return false;
-      const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
-      if (R && !settleSpecialMembers(R, E))
-        return false;
-      if (R && !R->isTriviallyCopyable()) {
-        error(Role[0] == 'm' ? E->getTypeArg()->getRange().Start
-                             : Args[0]->getLoc(),
-              "'std::bit_cast' copies bytes, so it " + llvm::Twine(Role) +
-                  " trivially copyable types only, and '" + toString(T) +
-                  "' is not: copying one runs code (spec §5.4)",
-              Role[0] == 'm' ? E->getTypeArg()->getRange()
-                             : Args[0]->getRange());
-        note(R->getNameLoc(), "'" + R->getName() + "' is declared here");
-        return false;
-      }
-      return true;
-    };
-    if (!Copyable(To.withoutConst(), "makes") || !Copyable(From, "reads"))
+    if (!checkBitCast(E, Args[0], From, To))
       return {};
-    uint64_t ToSize = getLayout(To).Size, FromSize = getLayout(From).Size;
-    if (ToSize != FromSize) {
-      error(E->getLoc(),
-            "'std::bit_cast' makes a '" + toString(To) + "' (" +
-                llvm::Twine(ToSize) + " bytes) from a '" + toString(From) +
-                "' (" + llvm::Twine(FromSize) + " bytes): the two have to "
-                "be of one size",
-            E->getRange());
-      return {};
-    }
     setObjectType(E, From);
     Result = To.withoutConst();
     break;
@@ -4597,21 +4609,28 @@ QualType Sema::checkRequiresExpr(RequiresExpr *E) {
   return Ctx.getBoolType();
 }
 
-QualType Sema::checkConceptId(DeclRefExpr *E, const ConceptDecl *C) {
-  setTarget(E, const_cast<ConceptDecl *>(C));
+std::optional<bool> Sema::holdsAsWritten(DeclRefExpr *E,
+                                         const ConceptDecl *C) {
   if (!E->hasTemplateArgs()) {
     error(E->getLoc(),
           "'" + E->getName() + "' is a concept; say what it is asked about: '" +
               E->getName() + "<...>'",
           E->getRange());
-    return {};
+    return std::nullopt;
   }
   llvm::SmallVector<TemplateArg, 2> Args;
   if (!resolveConceptArgs(C, E->getTemplateArgs(), E->getRange(), Args))
+    return std::nullopt;
+  return isConceptSatisfied(C, Args, nullptr);
+}
+
+QualType Sema::checkConceptId(DeclRefExpr *E, const ConceptDecl *C) {
+  setTarget(E, const_cast<ConceptDecl *>(C));
+  std::optional<bool> Holds = holdsAsWritten(E, C);
+  if (!Holds)
     return {};
-  bool Holds = isConceptSatisfied(C, Args, nullptr);
   setType(E, Ctx.getBoolType());
-  setValue(E, Holds);
+  setValue(E, *Holds);
   return Ctx.getBoolType();
 }
 

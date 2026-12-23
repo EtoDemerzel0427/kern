@@ -503,8 +503,6 @@ hir::Expr *TypedChecker::throughFunction(const Operand &From,
                       From.Syntax ? From.Syntax->getRange() : llvm::SMRange()))
     return nullptr;
   if (F->isConstructor()) {
-    if (F->isImmediate())
-      return fail("a consteval function");
     hir::Expr *Arg =
         apply(From, convert(From, F->getParams()[0]->getType(), NoFunctions),
               ConversionSite::Argument);
@@ -798,10 +796,6 @@ TypedChecker::Choice TypedChecker::resolve(Candidates &C, Operands &Args) {
 hir::Call *TypedChecker::makeCall(const Choice &Chosen, hir::Expr *Object,
                                   Expr *E, const RecordDecl *Naming) {
   const FunctionDecl *F = Chosen.F;
-  if (F->isImmediate() || F->getCanonical()->isImmediate())
-    return fail("a consteval function");
-  if (ElementDepth && Chosen.Args.size() < F->getParams().size())
-    return fail("default arguments in an expansion");
   if (F->isMethod())
     Object = toBase(toBase(Object, Naming), F->getParent());
   QualType Ret = F->getReturnType();
@@ -1348,10 +1342,6 @@ hir::Expr *TypedChecker::construct(QualType T, Operands &Args, Expr *E) {
   Choice Found = resolve(C, Args);
   if (!Found)
     return fail("no constructor fits");
-  if (Found.F->isImmediate())
-    return fail("a consteval function");
-  if (ElementDepth && Found.Args.size() < Found.F->getParams().size())
-    return fail("default arguments in an expansion");
 
   if (Found.F == R->getCopyConstructor() ||
       Found.F == R->getMoveConstructor()) {
@@ -1418,8 +1408,6 @@ hir::Expr *TypedChecker::fromList(QualType T, InitListExpr *E, bool Nested) {
     Ctor = Found[0];
     if (!S.checkMemberAccess(R, Ctor, Ctor->getAccess(), E->getLoc()))
       return nullptr;
-    if (Ctor->isImmediate())
-      return fail("a consteval function");
     ListTy = Ctor->getParams()[0]->getType().getNonReferenceType()
                  .withoutConst();
   }
@@ -1452,18 +1440,6 @@ TypedChecker::Operand TypedChecker::check(Expr *E) {
                  E);
   }
   return checkKind(E);
-}
-
-TypedChecker::Operand TypedChecker::legacy(Expr *E) {
-  const ExprInfo &I = S.Body->get(E);
-  if (!I.Ty)
-    return invalid("nothing is known about it");
-  HandedBack.insert(E);
-  return typed(make<hir::Legacy>(E, S.Body, I.Ty,
-                                 I.LValue   ? Category::Place
-                                 : I.XValue ? Category::Given
-                                            : Category::Value),
-               E);
 }
 
 TypedChecker::Operand TypedChecker::checkKind(Expr *E) {
@@ -1541,7 +1517,6 @@ TypedChecker::Operand TypedChecker::checkKind(Expr *E) {
     // The pattern, where the names of the packs are one element of each.
     auto *P = cast<PackElementExpr>(E);
     llvm::SaveAndRestore<BodyInfo *> In(S.Body, P->getInfo());
-    llvm::SaveAndRestore<unsigned> Deeper(ElementDepth, ElementDepth + 1);
     size_t Outer = S.PackIndices.size();
     for (const PackDecl *D : P->getPacks())
       S.PackIndices.push_back({D, P->getIndex()});
@@ -1564,10 +1539,41 @@ TypedChecker::Operand TypedChecker::checkKind(Expr *E) {
       return S.Body->expansionOf(E).empty()
                  ? invalid("an expansion with an error")
                  : settle(check(S.Body->expansionOf(E)[0]));
-    return legacy(E);
-  default:
-    return legacy(E);
+    return inTurn(cast<FoldExpr>(E));
+  case Expr::K_PackIndex:
+    return packIndex(cast<PackIndexExpr>(E));
+  case Expr::K_BuiltinCall:
+    return builtin(cast<BuiltinCallExpr>(E));
+  case Expr::K_TypeTrait: {
+    auto Answer = S.answerTrait(cast<TypeTraitExpr>(E));
+    return Answer ? typed(make<hir::Int>(Answer->first, Answer->second, Loc), E)
+                  : Operand();
   }
+  case Expr::K_Requires: // nothing between its braces is ever run
+    return typed(make<hir::Int>(
+                     S.checkRequirements(cast<RequiresExpr>(E), nullptr),
+                     Ctx.getBoolType(), Loc),
+                 E);
+  case Expr::K_Try:
+    return attempt(cast<TryExpr>(E));
+  case Expr::K_Lambda:
+    return lambda(cast<LambdaExpr>(E));
+  case Expr::K_Designated:
+    S.error(Loc,
+            "'." + cast<DesignatedExpr>(E)->getName() +
+                " = value' gives a member of a class without constructors its "
+                "value, and this does not create one",
+            E->getRange());
+    return invalid("a designated initializer on its own");
+  case Expr::K_PackExpansion:
+    S.error(cast<PackExpansionExpr>(E)->getEllipsisLoc(),
+            "'...' expands a parameter pack into a list of arguments: of a "
+            "call, of 'T{...}', or of a template; one value is expected here");
+    return invalid("an expansion on its own");
+  case Expr::K_ObjectArg:
+    break;
+  }
+  llvm_unreachable("not an expression of its own");
 }
 
 TypedChecker::Operand TypedChecker::integer(IntegerLiteral *E) {
@@ -1622,9 +1628,8 @@ TypedChecker::names(llvm::ArrayRef<FunctionDecl *> Functions, Expr *E) {
 
 TypedChecker::Operand TypedChecker::name(DeclRefExpr *E) {
   llvm::SMLoc Loc = E->getLoc();
-  // "x_v<int32_t>" and "Hashable<T>".
   if (E->hasTemplateArgs())
-    return legacy(E);
+    return templateId(E);
   if (!E->getQualifier().empty()) {
     const ModuleDecl *M;
     if (!S.findModule(E->getQualifier(), E->getRange(), M))
@@ -1644,10 +1649,15 @@ TypedChecker::Operand TypedChecker::name(DeclRefExpr *E) {
   Decl *D = S.lookup(E->getName());
   if (!D)
     return invalid("no such name");
+  // "&n" in a lambda that captures the constexpr variable n: the member of
+  // the closure. Its other uses are the constant.
+  if (const RecordDecl *Class = S.currentClass();
+      isa<ConstantDecl>(D) && E->isAddressOperand() && Class &&
+      Class->getClosure())
+    if (const FieldDecl *F = Class->findField(E->getName()))
+      D = const_cast<FieldDecl *>(F);
   if (const auto *C = dyn_cast<ConstantDecl>(D))
-    return E->isAddressOperand()
-               ? legacy(E)
-               : typed(make<hir::Int>(C->getValue(), C->getType(), Loc), E);
+    return typed(make<hir::Int>(C->getValue(), C->getType(), Loc), E);
   if (const auto *N = dyn_cast<EnumeratorDecl>(D))
     return typed(make<hir::Int>(N->getValue(), N->getParent()->getType(), Loc),
                  E);
@@ -1695,15 +1705,19 @@ TypedChecker::Operand TypedChecker::qualifiedName(EnumeratorExpr *E) {
     return typed(make<hir::Global>(V, V->getType().getNonReferenceType(),
                                    E->getLoc()),
                  E);
-  if (const auto *F = llvm::dyn_cast_or_null<FunctionDecl>(D))
-  {
+  // "Base::m" in a member function.
+  if (const auto *F = llvm::dyn_cast_or_null<FieldDecl>(D)) {
+    hir::Expr *This = thisObject(E->getLoc());
+    return This ? typed(field(This, F, E->getLoc()), E) : Operand();
+  }
+  if (const auto *F = llvm::dyn_cast_or_null<FunctionDecl>(D)) {
     llvm::SmallVector<FunctionDecl *, 2> Static =
         S.staticMethods(F->getParent(), E->getName());
     if (Static.empty()) // one with an explicit object
       return typed(functionValue(F, E->getLoc()), E);
     return names(Static, E);
   }
-  return legacy(E);
+  return invalid("no such member");
 }
 
 TypedChecker::Operand TypedChecker::unary(UnaryExpr *E) {
@@ -2189,8 +2203,21 @@ TypedChecker::Operand TypedChecker::member(MemberExpr *E) {
   const FieldDecl *F = R->findField(E->getName());
   if (const PackDecl *Pack = F ? nullptr : R->findFieldPack(E->getName()))
     F = llvm::cast_if_present<FieldDecl>(S.currentElement(Pack));
-  if (!F) // "o.N", "o.f": a static member
-    return legacy(E);
+  if (!F) {
+    // "o.N", "o.f": a static member. The object is evaluated all the same.
+    Operand Member;
+    if (const VarDecl *V = R->findStaticVar(E->getName()))
+      Member = typed(make<hir::Global>(V, V->getType().getNonReferenceType(),
+                                       E->getLoc()),
+                     E);
+    else if (auto Static = S.staticMethods(R, E->getName()); !Static.empty())
+      Member = names(Static, E);
+    if (Member.K != Operand::Typed)
+      return invalid("no such member");
+    return typed(make<hir::Sequence>(Out.list({Object, Member.E}),
+                                     Member.type(), Member.E->Cat, E->getLoc()),
+                 E);
+  }
   if (!E->getQualifier().empty())
     Object = toBase(Object, S.Body->get(E).NamingClass);
   return typed(field(Object, F, E->getLoc()), E);
@@ -2236,33 +2263,4 @@ TypedChecker::Operand TypedChecker::move(MoveExpr *E) {
   if (O && O.K != Operand::List)
     O.Syntax = E;
   return O;
-}
-
-TypedChecker::Operand TypedChecker::castTo(CastExpr *E) {
-  QualType To = S.resolveType(E->getTypeRepr()).withoutConst();
-  CastKind K = E->getCastKind();
-  if (!To || (K != CastKind::Static && K != CastKind::Functional))
-    return legacy(E);
-  if (To->isRecord() && K == CastKind::Static)
-    return typed(createFrom(To, E->getOperand(), /*Parenthesized=*/true,
-                            nullptr, E),
-                 E);
-  if (To->isReference() || To->isVoid() || To->isPointer())
-    return legacy(E);
-  Operand O = settle(check(E->getOperand()), getRepresentation(To));
-  if (!O)
-    return O;
-  if (S.isImplicitlyConvertible(O.type(), To) ||
-      isCastable(O.type().withoutConst(), To))
-    return typed(convertValue(value(O.E), To), E);
-  Conversion C = convert(O, To, AnyFunctions);
-  if (C && C.K != Conversion::Ambiguous)
-    return typed(value(apply(O, C)), E);
-  S.error(E->getLoc(),
-          "cannot convert '" + toString(O.type().withoutConst()) + "' to '" +
-              toString(To) + "' with " +
-              (K == CastKind::Functional ? "a function-style cast"
-                                         : getCastKindName(K)),
-          E->getOperand()->getRange());
-  return invalid("no conversion");
 }

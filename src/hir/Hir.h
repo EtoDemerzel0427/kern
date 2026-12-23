@@ -13,6 +13,10 @@
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
+namespace kern {
+struct TryInfo;
+}
+
 /// The typed tree: what a program means, as opposed to how it was written.
 ///
 /// The syntax tree says "a + b". This one says which function that calls,
@@ -67,9 +71,10 @@ enum class Kind : uint8_t {
   Cond,
   Call,
   CallPointer,
-  // The pilot does not cover E: it is lowered the old way, as it is before
-  // any conversion.
-  Legacy,
+  Builtin,  // a function the compiler implements itself
+  Cast,     // what only a cast that is written does
+  Sequence, // one after the other
+  Try,      // the value inside, or the function returns
 };
 
 enum class Category : uint8_t {
@@ -328,12 +333,46 @@ struct CallPointer : Expr {
       : Expr(Kind::CallPointer, C, T, L), Callee(F), Args(Args) {}
   KERN_HIR_NODE(CallPointer, CallPointer)
 };
-struct Legacy : Expr {
-  const kern::Expr *E;
-  const BodyInfo *Info;
-  Legacy(const kern::Expr *E, const BodyInfo *I, QualType T, Category C)
-      : Expr(Kind::Legacy, C, T, E->getLoc()), E(E), Info(I) {}
-  KERN_HIR_NODE(Legacy, Legacy)
+struct Builtin : Expr {
+  BuiltinFn Fn;
+  /// What it works on: what is allocated, created, destroyed or read.
+  QualType Object;
+  /// Of std::construct_at the pointer and the new object.
+  ExprList Args;
+  Builtin(BuiltinFn Fn, QualType Object, ExprList Args, QualType T,
+          llvm::SMLoc L)
+      : Expr(Kind::Builtin, Category::Value, T, L), Fn(Fn), Object(Object),
+        Args(Args) {}
+  KERN_HIR_NODE(Builtin, Builtin)
+};
+/// A pointer or a place seen as another type, on the word of whoever wrote
+/// the cast. By CastKind:
+///  - Static: from void*, or to a class derived from the one From has;
+///    also to a base, where the object has to be alive;
+///  - Reinterpret;
+///  - Dynamic: the whole object a pointer points into.
+struct Cast : Expr {
+  CastKind How;
+  Expr *From;
+  Cast(CastKind How, Expr *From, QualType T, Category C, llvm::SMLoc L)
+      : Expr(Kind::Cast, C, T, L), How(How), From(From) {}
+  KERN_HIR_NODE(Cast, Cast)
+};
+/// Each step for what it does; the last one is also what this is, unless
+/// the type is void.
+struct Sequence : Expr {
+  ExprList Steps;
+  Sequence(ExprList Steps, QualType T, Category C, llvm::SMLoc L)
+      : Expr(Kind::Sequence, C, T, L), Steps(Steps) {}
+  KERN_HIR_NODE(Sequence, Sequence)
+};
+/// "try e": the value in the object, or the function returns.
+struct Try : Expr {
+  Expr *Object;
+  const TryInfo *Calls;
+  Try(Expr *O, const TryInfo *Calls, QualType T, Category C, llvm::SMLoc L)
+      : Expr(Kind::Try, C, T, L), Object(O), Calls(Calls) {}
+  KERN_HIR_NODE(Try, Try)
 };
 #undef KERN_HIR_NODE
 
@@ -377,7 +416,6 @@ extern PilotMode Mode;
 struct PilotStats {
   unsigned Roots = 0, Covered = 0, Bodies = 0, Different = 0;
   unsigned Nodes = 0;
-  llvm::DenseMap<unsigned, unsigned> LegacyKinds;
   std::vector<std::pair<llvm::SMLoc, std::string>> Failures;
   std::vector<std::string> Differences;
   /// What the new checker says of the statements the old one found an error

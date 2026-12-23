@@ -97,6 +97,10 @@ struct TryInfo {
   QualType UnexpectedTy;
   /// What the function returns.
   QualType ResultTy;
+  /// "*o": the value where it is, inside the operand; Moves if it may be
+  /// moved from there.
+  QualType ValueTy;
+  bool Moves = false;
 };
 
 /// "T x = {1, 2, 3};" (spec §3.2 ③): the elements are created in an
@@ -612,6 +616,11 @@ public:
   void setOverlay(BodyInfo *Outer) {
     Enclosing = Outer;
     Overlay = true;
+  }
+  /// The record of the function or initializer this one is a part of.
+  BodyInfo *whole() { return Enclosing ? Enclosing->whole() : this; }
+  const BodyInfo *whole() const {
+    return Enclosing ? Enclosing->whole() : this;
   }
   /// The typed trees of the body (hir/Hir.h), while the pilot runs.
   std::shared_ptr<hir::Body> Typed;

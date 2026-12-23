@@ -1,0 +1,494 @@
+// The parts of TypedChecker for what looks like a call or a name but is
+// neither: casts, the functions the compiler implements itself, lambdas,
+// packs, and questions that are answered while compiling.
+
+#include "sema/TypedChecker.h"
+
+#include "ast/ASTContext.h"
+
+using namespace kern;
+using hir::Category;
+using llvm::cast;
+using llvm::dyn_cast;
+using llvm::isa;
+
+//===----------------------------------------------------------------------===//
+// Casts
+//===----------------------------------------------------------------------===//
+
+TypedChecker::Operand TypedChecker::castTo(CastExpr *E) {
+  QualType To = S.resolveType(E->getTypeRepr()).withoutConst();
+  CastKind K = E->getCastKind();
+  if (!To || K == CastKind::CStyle) // "(T)x" is an error of its own
+    return invalid("no type to cast to");
+  if (To->isReference())
+    return castReference(E, To);
+  if (To->isRecord() && K == CastKind::Static)
+    return typed(createFrom(To, E->getOperand(), /*Parenthesized=*/true,
+                            nullptr, E),
+                 E);
+  // A literal takes the type it is cast to: uint8_t(300) does not fit.
+  Operand O = settle(check(E->getOperand()), getRepresentation(To));
+  if (!O)
+    return O;
+  if (To->isVoid() && (K == CastKind::Static || K == CastKind::Functional))
+    return typed(make<hir::Sequence>(
+                     Out.list(O.isRecord() ? place(O.E) : value(O.E)), To,
+                     Category::Value, E->getLoc()),
+                 E);
+  return castValue(E, O, To);
+}
+
+TypedChecker::Operand
+TypedChecker::castValue(CastExpr *E, const Operand &O, QualType To) {
+  CastKind K = E->getCastKind();
+  QualType From = O.type().withoutConst();
+  bool Pointers = From->isPointer() && To->isPointer();
+  bool DropsConst = Pointers && castsAwayConst(From, To);
+  QualType A = Pointers ? From->getPointee().withoutConst() : QualType();
+  QualType Z = Pointers ? To->getPointee().withoutConst() : QualType();
+  // An integer as large as an address.
+  auto HoldsAddress = [](QualType T) {
+    return T->isInteger() && T->getIntegerWidth() == 64;
+  };
+
+  bool Ok = false;
+  switch (K) {
+  case CastKind::Functional:
+  case CastKind::Static:
+    // Everything implicit, every conversion between numbers, void* back to
+    // a pointer to an object, and down to a derived class: that the object
+    // is one is the programmer's promise, as in C++.
+    Ok = S.isImplicitlyConvertible(From, To) || isCastable(From, To) ||
+         (Pointers && !DropsConst &&
+          ((A->isVoid() && !Z->isFunction()) ||
+           (K == CastKind::Static && Sema::baseDistance(Z, A) > 0)));
+    if (!Ok)
+      if (Conversion C = convert(O, To, AnyFunctions);
+          C && C.K != Conversion::Ambiguous)
+        return typed(value(apply(O, C)), E);
+    break;
+  case CastKind::Reinterpret:
+    Ok = (Pointers && !DropsConst) ||
+         (From->isPointer() && HoldsAddress(To)) ||
+         (HoldsAddress(From) && To->isPointer()) ||
+         // To its own type: the same value ([expr.reinterpret.cast]/2).
+         (From.getType() == To.getType() &&
+          (To->isInteger() || To->isBool() || To->isChar() || To->isEnum()));
+    break;
+  case CastKind::Const:
+    Ok = Pointers && !Z->isFunction() && isSimilar(From, To);
+    break;
+  case CastKind::Dynamic:
+    // Where the whole object starts, which the table of virtual functions
+    // records, needs no RTTI.
+    Ok = Pointers && Z->isVoid() && !DropsConst && A->isRecord() &&
+         A->getRecordDecl()->isPolymorphic();
+    break;
+  case CastKind::CStyle:
+    llvm_unreachable("handled by castTo");
+  }
+  if (!Ok)
+    return explainCast(E, O.type().withoutConst(), To,
+                       DropsConst && K != CastKind::Const
+                           ? "; removing 'const' takes a const_cast"
+                           : "");
+  bool Classes = Pointers && A->isRecord() && Z->isRecord();
+  if (Classes && K != CastKind::Reinterpret &&
+      !S.checkClassCast(A->getRecordDecl(), Z->getRecordDecl(), E))
+    return invalid("no single base");
+
+  hir::Expr *V = value(O.E);
+  bool Promises = K == CastKind::Dynamic ||
+                  (K == CastKind::Reinterpret && Pointers) ||
+                  (K == CastKind::Static && Pointers &&
+                   (Classes || A->isVoid()) && A != Z);
+  return typed(Promises
+                   ? make<hir::Cast>(K, V, To, Category::Value, E->getLoc())
+                   : convertValue(V, To),
+               E);
+}
+
+TypedChecker::Operand TypedChecker::castReference(CastExpr *E, QualType To) {
+  QualType T = To->getReferent();
+  CastKind K = E->getCastKind();
+  Operand O = settle(check(E->getOperand()), getRepresentation(T));
+  if (!O)
+    return O;
+  QualType From = O.type();
+  bool Moves = To->isRValueReference();
+  // "T&" names an object in use, "T&&" one that is given up too. A
+  // temporary is made for the rest.
+  bool Exists = O.isLValue() || (Moves && O.isPlace());
+  bool TakesTemporary = Moves || T.isConst();
+  bool Classes = From->isRecord() && T->isRecord();
+  bool Same = From.getType() == T.getType();
+  bool Up = Classes && !Same &&
+            From->getRecordDecl()->derivesFrom(T->getRecordDecl());
+  bool Down = Classes && !Same &&
+              T->getRecordDecl()->derivesFrom(From->getRecordDecl());
+  bool DropsConst = From.isConst() && !T.isConst();
+
+  hir::Expr *Object = nullptr;
+  switch (K) {
+  case CastKind::Static:
+    if (Classes && !S.checkClassCast(From->getRecordDecl(), T->getRecordDecl(),
+                                     E))
+      return invalid("no single base");
+    if (DropsConst)
+      break;
+    if (Exists ? Same || Up || Down
+               : TakesTemporary && !O.isLValue() && (Same || Up))
+      Object = Down ? make<hir::Cast>(K, O.E, T, O.E->Cat, E->getLoc())
+               : Up ? toBase(place(O.E), T->getRecordDecl())
+                    : place(O.E);
+    else if (!Same && !Classes && TakesTemporary &&
+             S.isImplicitlyConvertible(From.withoutConst(), T.withoutConst()))
+      Object = place(convertValue(value(O.E), T));
+    break;
+  case CastKind::Const:
+    // The same object. A temporary is one for the cast only if it is of a
+    // class ([expr.const.cast]/4).
+    if (isSimilar(From, T) && (Exists || (Moves && From->isRecord())))
+      Object = place(O.E);
+    break;
+  case CastKind::Reinterpret:
+    if (Exists && !DropsConst && !castsAwayConst(From, T))
+      Object = Same ? O.E : make<hir::Cast>(K, O.E, T, O.E->Cat, E->getLoc());
+    break;
+  case CastKind::Dynamic:
+  case CastKind::Functional:
+    break;
+  case CastKind::CStyle:
+    llvm_unreachable("handled by castTo");
+  }
+  if (Object) {
+    Object->Ty = T;
+    Object->Cat = Moves ? Category::Given : Category::Place;
+    return typed(Object, E);
+  }
+
+  std::string Why;
+  if (K == CastKind::Dynamic)
+    Why = ": Kern has no RTTI, and dynamic_cast only gives a 'void*' "
+          "(spec §5.7)";
+  else if (DropsConst && K != CastKind::Const &&
+           (Same || Up || Down || K == CastKind::Reinterpret))
+    Why = "; removing 'const' takes a const_cast";
+  else if (!Exists && !Moves)
+    Why = ": the operand is a temporary value, and '" + toString(To) +
+          "' names an object that lives on";
+  else if (K == CastKind::Const)
+    Why = ", which only adds or removes 'const'";
+  else if (K == CastKind::Static)
+    Why = ": it goes between a class and one derived from it, or to the "
+          "same type";
+  return explainCast(E, From, To, Why);
+}
+
+TypedChecker::Operand TypedChecker::explainCast(CastExpr *E, QualType From,
+                                                QualType To,
+                                                llvm::StringRef Why) {
+  if (E->getCastKind() == CastKind::Dynamic && !To->isReference())
+    S.error(E->getLoc(),
+            "Kern has no RTTI: dynamic_cast only converts a pointer to an "
+            "object of a class with virtual functions to 'void*', which "
+            "points to the whole object it is part of (spec §5.7)",
+            E->getRange());
+  else
+    S.error(E->getLoc(),
+            "cannot convert '" + toString(From) + "' to '" + toString(To) +
+                "' with " +
+                (E->getCastKind() == CastKind::Functional
+                     ? "a function-style cast"
+                     : getCastKindName(E->getCastKind())) +
+                Why,
+            E->getOperand()->getRange());
+  return invalid("no such cast");
+}
+
+//===----------------------------------------------------------------------===//
+// Functions the compiler implements itself
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// How a builtin function is called.
+struct Usage {
+  size_t Least, Most;
+  std::string Form;
+};
+
+Usage usageOf(BuiltinFn Fn) {
+  std::string Name = getBuiltinName(Fn);
+  switch (Fn) {
+  case BuiltinFn::Allocate:
+    return {1, 1, "std::allocate<T>(count)"};
+  case BuiltinFn::Deallocate:
+    return {2, 2, "std::deallocate(pointer, count)"};
+  case BuiltinFn::ConstructAt:
+    return {1, ~size_t(0), "std::construct_at(pointer, values...)"};
+  case BuiltinFn::DestroyAt:
+    return {1, 1, "std::destroy_at(pointer)"};
+  case BuiltinFn::IsWithinLifetime:
+    return {1, 1, "std::is_within_lifetime(pointer)"};
+  case BuiltinFn::SourceLocation:
+    return {0, 0, Name + "()"};
+  case BuiltinFn::BitCast:
+    return {1, 1, "std::bit_cast<To>(from)"};
+  case BuiltinFn::PopCount:
+  case BuiltinFn::CountLeadingZeros:
+  case BuiltinFn::CountTrailingZeros:
+  case BuiltinFn::ByteSwap:
+    return {1, 1, Name + "(x)"};
+  case BuiltinFn::MulHigh:
+    return {2, 2, Name + "(a, b)"};
+  }
+  llvm_unreachable("unknown builtin");
+}
+} // namespace
+
+TypedChecker::Operand TypedChecker::builtin(BuiltinCallExpr *E) {
+  BuiltinFn Fn = E->getFn();
+  std::string Name = getBuiltinName(Fn);
+  llvm::ArrayRef<Expr *> Args = S.Body->argsOf(E, E->getArgs());
+  if (Usage U = usageOf(Fn); Args.size() < U.Least || Args.size() > U.Most) {
+    S.error(E->getLoc(), "'" + Name + "' is called as '" + U.Form + "'",
+            E->getRange());
+    return invalid("a wrong number of arguments");
+  }
+  auto Gives = [&](QualType T, QualType Object,
+                   llvm::ArrayRef<hir::Expr *> Made) {
+    return llvm::is_contained(Made, nullptr)
+               ? Operand()
+               : typed(make<hir::Builtin>(Fn, Object, Out.list(Made), T,
+                                          E->getLoc()),
+                       E);
+  };
+  auto Wrong = [&](size_t I, const llvm::Twine &What) {
+    S.error(Args[I]->getLoc(), What, Args[I]->getRange());
+    return invalid("a wrong argument");
+  };
+  auto Count = [&](size_t I) {
+    return initialize(check(Args[I]), Ctx.getBuiltinType(BuiltinTypeKind::Size),
+                      ConversionSite::Argument);
+  };
+  // The T it is given in angle brackets.
+  auto Written = [&](const char *Role) -> QualType {
+    QualType T = S.resolveType(E->getTypeArg());
+    if (!T || !(T->isVoid() || T->isReference()) || !Role)
+      return T;
+    S.error(E->getTypeArg()->getRange().Start,
+            llvm::Twine(Role) + " of type '" + toString(T) + "'",
+            E->getTypeArg()->getRange());
+    return {};
+  };
+  if (Fn == BuiltinFn::Allocate) {
+    QualType T = Written("cannot allocate memory for objects");
+    return T ? Gives(Ctx.getPointerType(T.withoutConst()), T.withoutConst(),
+                     Count(0))
+             : invalid("no type to allocate");
+  }
+  if (Fn == BuiltinFn::SourceLocation) {
+    // The address of the place, a constant in read-only data.
+    const RecordDecl *R = S.sourceLocationClass(E);
+    return R ? Gives(Ctx.getPointerType(R->getType().withConst()), {}, {})
+             : Operand();
+  }
+
+  hir::Expr *First = adapt(check(Args[0]), {});
+  if (!First)
+    return {};
+  if (Fn == BuiltinFn::BitCast) { // it reads the object, wherever that is
+    QualType To = Written(nullptr), From = First->Ty.withoutConst();
+    return To && S.checkBitCast(E, Args[0], From, To)
+               ? Gives(To.withoutConst(), From, place(First))
+               : invalid("no bytes to copy");
+  }
+  First = value(First);
+  QualType T = First->Ty.withoutConst();
+  std::string Not = ", not a '" + toString(T) + "'";
+  QualType Pointee = T->isPointer() ? T->getPointee() : QualType();
+  switch (Fn) {
+  case BuiltinFn::Deallocate:
+    if (!Pointee)
+      return Wrong(0, "the first argument of '" + Name +
+                          "' has to be a pointer to the memory" + Not);
+    return Gives(Ctx.getVoidType(), Pointee, {First, Count(1)});
+  case BuiltinFn::ConstructAt:
+  case BuiltinFn::DestroyAt:
+    if (!Pointee || Pointee->isVoid() || Pointee.isConst())
+      return Wrong(0, "the first argument of '" + Name +
+                          "' has to be a pointer to an object that is not "
+                          "const" + Not);
+    if (Fn == BuiltinFn::DestroyAt)
+      return S.checkDestroy(Pointee, E->getLoc(), E->getRange())
+                 ? Gives(Ctx.getVoidType(), Pointee, First)
+                 : invalid("nothing may destroy it");
+    // The new object is created exactly as "T{values...}" would be.
+    if (Expr *Made = S.Body->builtinOf(E).Init;
+        Made && S.Body->immediateOf(Made)) // computed while compiling
+      return Gives(T, Pointee, {First, adapt(check(Made), {})});
+    return Gives(T, Pointee,
+                 {First, createFrom(Pointee, Args.drop_front(),
+                                    /*Parenthesized=*/false, nullptr, E)});
+  case BuiltinFn::IsWithinLifetime:
+    if (!Pointee || Pointee->isVoid() || Pointee->isFunction())
+      return Wrong(0, "the argument of '" + Name +
+                          "' has to be a pointer to an object" + Not);
+    return Gives(Ctx.getBoolType(), Pointee, First);
+  case BuiltinFn::PopCount:
+  case BuiltinFn::CountLeadingZeros:
+  case BuiltinFn::CountTrailingZeros:
+    if (!T->isInteger() || T->isSignedInteger())
+      return Wrong(0, "'" + Name + "' takes an unsigned integer" + Not);
+    return Gives(Ctx.getInt32Type(), T, First);
+  case BuiltinFn::ByteSwap:
+    if (!T->isInteger())
+      return Wrong(0, "'" + Name + "' takes an integer" + Not);
+    return Gives(T, T, First);
+  case BuiltinFn::MulHigh: {
+    hir::Expr *Second = value(adapt(check(Args[1]), T));
+    if (!Second)
+      return {};
+    QualType R = Second->Ty.withoutConst();
+    for (size_t I : {0, 1})
+      if (QualType Ty = I == 0 ? T : R;
+          !Ty->isInteger() || Ty->isSignedInteger())
+        return Wrong(I, "'" + Name + "' takes unsigned integers, not a '" +
+                            toString(Ty) + "'");
+    if (T != R) {
+      S.error(E->getLoc(),
+              "'" + Name + "' takes two unsigned integers of one type" + Not +
+                  " and a '" + toString(R) + "'",
+              E->getRange());
+      return invalid("two types");
+    }
+    return Gives(T, T, {First, Second});
+  }
+  case BuiltinFn::Allocate:
+  case BuiltinFn::SourceLocation:
+  case BuiltinFn::BitCast:
+    break;
+  }
+  llvm_unreachable("unknown builtin");
+}
+
+//===----------------------------------------------------------------------===//
+// Names of templates, packs
+//===----------------------------------------------------------------------===//
+
+/// "Hashable<T>", whether the concept holds, or "x_v<T>", a variable.
+TypedChecker::Operand TypedChecker::templateId(DeclRefExpr *E) {
+  bool Hidden = false, IsVariable = false;
+  if (const ConceptDecl *C = S.findConcept(E->getQualifier(), E->getName(),
+                                           E->getRange(), &Hidden)) {
+    std::optional<bool> Holds = S.holdsAsWritten(E, C);
+    return Holds ? typed(make<hir::Int>(*Holds, Ctx.getBoolType(), E->getLoc()),
+                         E)
+                 : Operand();
+  }
+  const VarDecl *V = Hidden ? nullptr : S.findTemplateVariable(E, IsVariable);
+  return V ? typed(make<hir::Global>(V, V->getType().getNonReferenceType(),
+                                     E->getLoc()),
+                   E)
+           : invalid("no variable of that name");
+}
+
+TypedChecker::Operand TypedChecker::packIndex(PackIndexExpr *E) {
+  // "args...[I]", or "t.elems...[I]".
+  const PackDecl *Pack = nullptr;
+  llvm::StringRef Name;
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E->getPack())) {
+    Name = Ref->getName();
+    Pack = S.findPack(Name);
+  } else {
+    auto *M = cast<MemberExpr>(E->getPack());
+    Name = M->getName();
+    hir::Expr *Object = objectOf(M);
+    if (!Object)
+      return {};
+    Pack = Object->Ty->getRecordDecl()->findFieldPack(Name);
+  }
+  std::optional<unsigned> I = S.checkPackIndexValue(E, Name, Pack);
+  if (!I)
+    return {};
+  // The name, where the pack stands for that element.
+  S.PackIndices.push_back({Pack, *I});
+  Operand O = check(E->getPack());
+  S.PackIndices.pop_back();
+  O.Syntax = E;
+  return O;
+}
+
+TypedChecker::Operand TypedChecker::inTurn(FoldExpr *E) {
+  llvm::SmallVector<hir::Expr *, 4> Steps;
+  for (Expr *Element : S.Body->expansionOf(E)) {
+    Steps.push_back(discarded(Element));
+    if (!Steps.back())
+      return {};
+  }
+  QualType Void = Ctx.getVoidType();
+  return typed(Steps.empty()
+                   ? static_cast<hir::Expr *>(make<hir::Simple>(
+                         hir::Kind::Zero, Void, E->getLoc()))
+                   : make<hir::Sequence>(Out.list(Steps), Void, Category::Value,
+                                         E->getLoc()),
+               E);
+}
+
+//===----------------------------------------------------------------------===//
+// try, lambdas
+//===----------------------------------------------------------------------===//
+
+TypedChecker::Operand TypedChecker::attempt(TryExpr *E) {
+  hir::Expr *Object = adapt(check(E->getOperand()), {});
+  TryInfo Calls;
+  if (!Object ||
+      !S.findTry(E, Object->Ty, Object->Cat == Category::Place, Calls))
+    return {};
+  return typed(make<hir::Try>(place(Object), Ctx.create<TryInfo>(Calls),
+                              Calls.ValueTy,
+                              Calls.Moves ? Category::Given : Category::Place,
+                              E->getLoc()),
+               E);
+}
+
+TypedChecker::Operand TypedChecker::lambda(LambdaExpr *E) {
+  // Its class was made where the lambda is declared; here an object of it
+  // is, with a value for each thing it captures.
+  QualType T = S.Body->get(E).Ty;
+  if (!T)
+    return invalid("no closure type");
+  llvm::SMLoc Loc = E->getLoc();
+  llvm::SmallVector<hir::Expr *, 4> Members;
+  for (const ClosureCapture &C : T->getRecordDecl()->getClosure()->Captures) {
+    QualType Ty = C.Field->getType();
+    auto Variable = [&](QualType T) {
+      return make<hir::Local>(C.Source, T, Loc);
+    };
+    hir::Expr *V = nullptr;
+    switch (C.TheKind) {
+    case ClosureCapture::Copy:
+      V = C.Init ? initializer(const_cast<Expr *>(C.Init), Ty)
+                 : value(Variable(Ty));
+      break;
+    case ClosureCapture::Ref: // the member is a pointer
+      V = C.Init ? adapt(check(const_cast<Expr *>(C.Init)), {})
+                 : Variable(Ty->getPointee());
+      V = V ? make<hir::AddrOf>(V, Ty, Loc) : nullptr;
+      break;
+    case ClosureCapture::This:
+      V = thisPointer(Loc);
+      break;
+    case ClosureCapture::CopyThis:
+      V = value(thisObject(Loc));
+      break;
+    }
+    if (!V)
+      return {};
+    Members.push_back(V);
+  }
+  return typed(make<hir::Aggregate>(hir::Kind::Aggregate, Out.list(Members),
+                                    Loc, T, Loc),
+               E);
+}

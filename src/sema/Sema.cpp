@@ -6290,9 +6290,7 @@ void Sema::buildTyped(Expr *E, FullExprUse Use, QualType T) {
                                    : C.Why.empty() ? "?" : C.Why});
     return;
   }
-  hir::Stats.Covered += C.HandedBack.empty();
-  for (const Expr *L : C.HandedBack)
-    ++hir::Stats.LegacyKinds[L->getKind()];
+  ++hir::Stats.Covered;
   Body->Typed->setRoot(E, H);
 }
 

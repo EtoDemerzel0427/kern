@@ -20,7 +20,7 @@ Value Lowerer::Impl::place(const hir::Expr *E, bool Assigned) {
       return emitCaptured(F);
     if (const auto *V = dyn_cast<VarDecl>(D); V && V->isStaticLocal())
       return emitStaticAddress(V);
-    return Locals.lookup(D);
+    return emitLocalAddress(D);
   }
   case Kind::Global:
     return emitGlobalAddress(cast<hir::Global>(E)->V);
@@ -81,11 +81,19 @@ Value Lowerer::Impl::place(const hir::Expr *E, bool Assigned) {
     return call(cast<hir::Call>(E));
   case Kind::CallPointer:
     return callPointer(cast<hir::CallPointer>(E));
-  case Kind::Legacy: {
-    const auto *L = cast<hir::Legacy>(E);
-    llvm::SaveAndRestore<const BodyInfo *> In(Info, L->Info);
-    BodyInfo::BeforeConversion Raw(*Info, L->E);
-    return emitLValue(L->E);
+  case Kind::Sequence:
+    return place(allButLast(cast<hir::Sequence>(E)));
+  case Kind::Try: {
+    const auto *T = cast<hir::Try>(E);
+    return emitTry(place(T->Object), *T->Calls);
+  }
+  case Kind::Cast: {
+    const auto *C = cast<hir::Cast>(E);
+    Value Object = place(C->From);
+    if (C->How == CastKind::Reinterpret)
+      return B.reinterpret(Object);
+    return emitDerivedAddress(Object, C->Ty->getRecordDecl(),
+                              C->From->Ty->getRecordDecl());
   }
   default:
     llvm_unreachable("a value is not a place");
@@ -183,15 +191,77 @@ Value Lowerer::Impl::value(const hir::Expr *E) {
     return call(cast<hir::Call>(E));
   case Kind::CallPointer:
     return callPointer(cast<hir::CallPointer>(E));
-  case Kind::Legacy: {
-    const auto *L = cast<hir::Legacy>(E);
-    llvm::SaveAndRestore<const BodyInfo *> In(Info, L->Info);
-    BodyInfo::BeforeConversion Raw(*Info, L->E);
-    return emitOwnRValue(L->E);
+  case Kind::Sequence: {
+    const hir::Expr *Last = allButLast(cast<hir::Sequence>(E));
+    if (!E->Ty->isVoid())
+      return value(Last);
+    evaluate(Last);
+    return {};
+  }
+  case Kind::Builtin:
+    return builtin(cast<hir::Builtin>(E));
+  case Kind::Cast: {
+    const auto *C = cast<hir::Cast>(E);
+    Value P = value(C->From);
+    if (C->How == CastKind::Reinterpret)
+      return B.reinterpret(P);
+    if (C->How == CastKind::Dynamic)
+      return emitCompleteObject(P, C->From->Ty->getPointee().withoutConst());
+    return emitStaticPointerCast(P, C->From->Ty, C->Ty);
   }
   default:
     llvm_unreachable("not a number or a pointer");
   }
+}
+
+/// Does all the steps but the last one, which it gives back.
+const hir::Expr *Lowerer::Impl::allButLast(const hir::Sequence *E) {
+  for (const hir::Expr *Step : E->Steps.drop_back())
+    evaluate(Step);
+  return E->Steps.back();
+}
+
+Value Lowerer::Impl::builtin(const hir::Builtin *E) {
+  QualType T = E->Object;
+  if (E->Fn == BuiltinFn::SourceLocation)
+    return emitSourceLocation(E->Loc, E->Ty->getPointee());
+  if (E->Fn == BuiltinFn::BitCast) {
+    Value Dest = tempSlot(E->Ty, "bit_cast");
+    B.bitCast(Dest, E->Ty, place(E->Args[0]), T);
+    pushTemporary(Dest, E->Ty);
+    return B.load(Dest, E->Ty);
+  }
+  Value First = value(E->Args[0]);
+  switch (E->Fn) {
+  case BuiltinFn::Allocate:
+    return B.allocate(First, T);
+  case BuiltinFn::Deallocate:
+    B.deallocate(First, value(E->Args[1]));
+    return {};
+  case BuiltinFn::ConstructAt:
+    B.begin(First, T);
+    init(E->Args[1], First, T);
+    return First;
+  case BuiltinFn::DestroyAt:
+    emitDestroyAt(First, T);
+    return {};
+  case BuiltinFn::IsWithinLifetime:
+    return B.isWithinLifetime(First, Bool);
+  case BuiltinFn::PopCount:
+    return B.countBits(Op::PopCount, First, T, E->Ty);
+  case BuiltinFn::CountLeadingZeros:
+    return B.countBits(Op::CountLeadingZeros, First, T, E->Ty);
+  case BuiltinFn::CountTrailingZeros:
+    return B.countBits(Op::CountTrailingZeros, First, T, E->Ty);
+  case BuiltinFn::ByteSwap:
+    return B.unary(Op::ByteSwap, First, T);
+  case BuiltinFn::MulHigh:
+    return B.binary(Op::MulHigh, First, value(E->Args[1]), T);
+  case BuiltinFn::SourceLocation:
+  case BuiltinFn::BitCast:
+    break;
+  }
+  llvm_unreachable("unknown builtin");
 }
 
 Value Lowerer::Impl::assign(const hir::Assign *E, bool WantAddress) {
@@ -367,11 +437,11 @@ void Lowerer::Impl::into(const hir::Expr *E, Value Dest) {
   case Kind::CallPointer:
     callPointer(cast<hir::CallPointer>(E), Dest);
     return;
-  case Kind::Legacy: {
-    const auto *L = cast<hir::Legacy>(E);
-    llvm::SaveAndRestore<const BodyInfo *> In(Info, L->Info);
-    BodyInfo::BeforeConversion Raw(*Info, L->E);
-    emitAggregate(L->E, Dest);
+  case Kind::Sequence:
+    return into(allButLast(cast<hir::Sequence>(E)), Dest);
+  case Kind::Builtin: { // std::bit_cast<Class>(x)
+    const auto *C = cast<hir::Builtin>(E);
+    B.bitCast(Dest, C->Ty, place(C->Args[0]), C->Object);
     return;
   }
   default:

@@ -1441,9 +1441,7 @@ void Lowerer::Impl::emitLambda(const LambdaExpr *E, Value Dest) {
                    [&](const Cleanup &C) { return C.Partial == Object; });
 }
 
-Value Lowerer::Impl::emitTry(const TryExpr *E) {
-  const TryInfo &T = Info->tryOf(E);
-  Value Object = emitObjectAddress(E->getOperand());
+Value Lowerer::Impl::emitTry(Value Object, const TryInfo &T) {
   Block Fail = B.createBlock("try.fail");
   Block HasValue = B.createBlock("try.value");
   B.branch(emitCallTo(T.HasValue, {Object}), HasValue, Fail);
@@ -1644,7 +1642,8 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     return emitLValue(foldOf(E));
 
   case Expr::K_Try:
-    return emitTry(cast<TryExpr>(E));
+    return emitTry(emitObjectAddress(cast<TryExpr>(E)->getOperand()),
+                   Info->tryOf(cast<TryExpr>(E)));
 
   case Expr::K_Unary: {
     const auto *U = cast<UnaryExpr>(E);
@@ -1807,6 +1806,10 @@ Value Lowerer::Impl::emitAssignedAddress(const Expr *LHS) {
   for (const Expr *E = LHS;;) {
     if (const auto *P = dyn_cast<ParenExpr>(E)) {
       E = P->getInner();
+      continue;
+    }
+    if (const auto *I = dyn_cast<PackIndexExpr>(E)) { // "u.alts...[1]"
+      E = I->getPack();
       continue;
     }
     if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
@@ -2045,20 +2048,13 @@ Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
     return Ptr;
   }
   case BuiltinFn::DestroyAt: {
-    Value Ptr = emitRValue(argsOf(E)[0]);
-    // The object may be of a class derived from T: its destructor is the
-    // one in the table.
-    if (T->isRecord() && T->getRecordDecl()->isPolymorphic())
-      emitCallTo(T->getRecordDecl()->getDestructor(), {Ptr}, /*Virtual=*/true);
-    else if (needsDestruction(T))
-      emitDestroy(Ptr, T);
-    B.finish(Ptr, T);
+    emitDestroyAt(emitRValue(argsOf(E)[0]), T);
     return {};
   }
   case BuiltinFn::IsWithinLifetime:
     return B.isWithinLifetime(emitRValue(argsOf(E)[0]), Bool);
   case BuiltinFn::SourceLocation:
-    return emitSourceLocation(E);
+    return emitSourceLocation(E->getLoc(), typeOf(E)->getPointee());
   case BuiltinFn::BitCast: {
     QualType To = typeOf(E);
     Value Dest = tempSlot(To, "bit_cast");
@@ -2082,6 +2078,16 @@ Value Lowerer::Impl::emitBuiltinCall(const BuiltinCallExpr *E) {
   }
   }
   llvm_unreachable("unknown builtin");
+}
+
+void Lowerer::Impl::emitDestroyAt(Value Ptr, QualType T) {
+  // The object may be of a class derived from T: its destructor is the
+  // one in the table.
+  if (T->isRecord() && T->getRecordDecl()->isPolymorphic())
+    emitCallTo(T->getRecordDecl()->getDestructor(), {Ptr}, /*Virtual=*/true);
+  else if (needsDestruction(T))
+    emitDestroy(Ptr, T);
+  B.finish(Ptr, T);
 }
 
 void Lowerer::Impl::emitBitCast(const BuiltinCallExpr *E, Value Dest) {
@@ -2292,48 +2298,49 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
       return {};
     }
     if (cast<CastExpr>(E)->getCastKind() == CastKind::Dynamic) {
-      // Null stays null; there is no table to read then.
-      Value P = emitRValue(Operand);
-      Block NotNull = B.createBlock("cast.notnull");
-      Block Done = B.createBlock("cast.end");
-      Block Before = B.getInsertBlock();
-      B.branch(B.binary(Op::Eq, P, B.constNull(), QualType()), Done, NotNull);
-      B.setInsertPoint(NotNull);
-      Value Whole = B.completeObject(
-          P, typeOf(Operand)->getPointee().withoutConst());
-      B.jump(Done);
-      B.setInsertPoint(Done);
-      return B.phi({}, {{P, Before}, {Whole, NotNull}});
+      return emitCompleteObject(emitRValue(Operand),
+                                typeOf(Operand)->getPointee().withoutConst());
     }
     // Between pointer types: marked, for a computation while compiling.
     if (cast<CastExpr>(E)->getCastKind() == CastKind::Reinterpret &&
         typeOf(Operand)->isPointer() && T->isPointer())
       return B.reinterpret(emitRValue(Operand));
-    // A static_cast of a pointer to an object outside its lifetime to
-    // another class is undefined (C++ [basic.life]/6.4); an implicit
-    // conversion to a base that is not virtual is not.
     QualType From = typeOf(Operand);
     if (cast<CastExpr>(E)->getCastKind() == CastKind::Static &&
-        From->isPointer() && T->isPointer() &&
-        From->getPointee()->isRecord() && T->getPointee()->isRecord() &&
-        From->getPointee()->getRecordDecl() !=
-            T->getPointee()->getRecordDecl()) {
-      Value P = emitRValue(Operand);
-      B.alive(P, From->getPointee().withoutConst());
-      return emitConversion(P, From, T);
-    }
-    // From void*, to an object that has ended.
-    if (cast<CastExpr>(E)->getCastKind() == CastKind::Static &&
-        From->isPointer() && From->getPointee()->isVoid() && T->isPointer() &&
-        !T->getPointee()->isVoid() && !T->getPointee()->isFunction()) {
-      Value P = emitRValue(Operand);
-      B.alive(P, T->getPointee().withoutConst(), /*OrNotMade=*/true);
-      return emitConversion(P, From, T);
-    }
+        From->isPointer() && T->isPointer())
+      return emitStaticPointerCast(emitRValue(Operand), From, T);
     return emitConversion(emitRValue(Operand), From, T);
   }
   }
   llvm_unreachable("unknown expression kind");
+}
+
+/// dynamic_cast<void*>(P): the object of the class T at P is a part of.
+Value Lowerer::Impl::emitCompleteObject(Value P, QualType T) {
+  // Null stays null; there is no table to read then.
+  Block NotNull = B.createBlock("cast.notnull");
+  Block Done = B.createBlock("cast.end");
+  Block Before = B.getInsertBlock();
+  B.branch(B.binary(Op::Eq, P, B.constNull(), QualType()), Done, NotNull);
+  B.setInsertPoint(NotNull);
+  Value Whole = B.completeObject(P, T);
+  B.jump(Done);
+  B.setInsertPoint(Done);
+  return B.phi({}, {{P, Before}, {Whole, NotNull}});
+}
+
+Value Lowerer::Impl::emitStaticPointerCast(Value P, QualType From, QualType T) {
+  QualType A = From->getPointee().withoutConst();
+  QualType Z = T->getPointee().withoutConst();
+  // Of a pointer to an object outside its lifetime to another class, this
+  // is undefined (C++ [basic.life]/6.4); an implicit conversion to a base
+  // that is not virtual is not.
+  if (A->isRecord() && Z->isRecord() && A->getRecordDecl() != Z->getRecordDecl())
+    B.alive(P, A);
+  // From void*, to an object that has ended.
+  else if (A->isVoid() && !Z->isVoid() && !Z->isFunction())
+    B.alive(P, Z, /*OrNotMade=*/true);
+  return emitConversion(P, From, T);
 }
 
 Value Lowerer::Impl::emitUnary(const UnaryExpr *E) {
@@ -2528,10 +2535,10 @@ std::string Lowerer::Impl::sourceFunctionName(const FunctionDecl *F,
   return Name;
 }
 
-Value Lowerer::Impl::emitSourceLocation(const Expr *E) {
+Value Lowerer::Impl::emitSourceLocation(llvm::SMLoc At, QualType PlaceTy) {
   // Inside default code: where it is used.
   bool AtUse = CurSite.Loc.isValid();
-  llvm::SMLoc Loc = AtUse ? CurSite.Loc : E->getLoc();
+  llvm::SMLoc Loc = AtUse ? CurSite.Loc : At;
   std::string Function =
       AtUse ? sourceFunctionName(CurSite.Fn, CurSite.Implicit)
             : sourceFunctionName(CurDecl, nullptr);
@@ -2558,7 +2565,7 @@ Value Lowerer::Impl::emitSourceLocation(const Expr *E) {
   const ConstValue *Members[] = {Text(File), Text(Function), Number(Line),
                                  Number(Column)};
   Place->Members = Ctx.copyArray(llvm::ArrayRef<const ConstValue *>(Members));
-  QualType T = typeOf(E)->getPointee().withoutConst();
+  QualType T = PlaceTy.withoutConst();
   return B.constObject({nullptr, CurDecl, T, T, Place, {}});
 }
 

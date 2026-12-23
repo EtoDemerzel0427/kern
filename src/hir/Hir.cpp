@@ -15,7 +15,7 @@ static const char *nameOf(hir::Kind K) {
   KIND(Unary) KIND(Binary) KIND(Logical) KIND(Order) KIND(Construct)
   KIND(Aggregate) KIND(Array) KIND(List) KIND(Zero) KIND(Const) KIND(Assign)
   KIND(AssignClass) KIND(Step) KIND(Cond) KIND(Call) KIND(CallPointer)
-  KIND(Legacy)
+  KIND(Builtin) KIND(Cast) KIND(Sequence) KIND(Try)
 #undef KIND
   }
   llvm_unreachable("unknown kind of node");
@@ -152,8 +152,20 @@ void hir::dump(const Expr *E, llvm::raw_ostream &OS, unsigned Indent) {
     End();
     Children({cast<CallPointer>(E)->Callee});
     return List(cast<CallPointer>(E)->Args);
-  case Kind::Legacy:
-    return End();
+  case Kind::Builtin:
+    OS << ' ' << getBuiltinName(cast<Builtin>(E)->Fn);
+    End();
+    return List(cast<Builtin>(E)->Args);
+  case Kind::Cast:
+    OS << ' ' << getCastKindName(cast<Cast>(E)->How);
+    End();
+    return Children({cast<Cast>(E)->From});
+  case Kind::Sequence:
+    End();
+    return List(cast<Sequence>(E)->Steps);
+  case Kind::Try:
+    End();
+    return Children({cast<Try>(E)->Object});
   }
 }
 
@@ -168,8 +180,6 @@ void hir::report(llvm::raw_ostream &OS, const llvm::SourceMgr &SM) {
     return SM.getMemoryBuffer(Buffer)->getBufferIdentifier().str() + ":" +
            std::to_string(Line) + ":" + std::to_string(Column);
   };
-  for (auto [K, N] : Stats.LegacyKinds)
-    OS << "LEGACY " << K << ' ' << N << '\n';
   for (const auto &[L, Why] : Stats.Failures)
     OS << "FAIL " << Why << " @ " << Where(L) << '\n';
   for (const auto &W : Stats.Wrong) {

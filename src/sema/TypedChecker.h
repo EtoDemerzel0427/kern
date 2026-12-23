@@ -19,8 +19,9 @@ Expr *withoutParens(Expr *E);
 ///
 /// This is the pilot. It runs next to the old checker, after it, for each
 /// full expression that one accepted. It asks Sema what names, types and
-/// classes are, and never how an expression was checked, but for the few
-/// kinds of expressions it hands back to it (hir::Legacy).
+/// classes are, and never how an expression was checked. What it still
+/// takes from the old record: the elements of an expansion, the values of
+/// immediate invocations and the class of a lambda.
 class TypedChecker {
 public:
   TypedChecker(Sema &S, hir::Body &Out) : S(S), Ctx(S.Ctx), Out(Out) {}
@@ -34,8 +35,6 @@ public:
   hir::Expr *returned(Expr *E, QualType T);
   /// What was in the way when one of these returned null.
   std::string Why;
-  /// The expressions handed back to the old checker.
-  llvm::SmallPtrSet<const Expr *, 4> HandedBack;
 
 private:
   //===--- Operands -------------------------------------------------------===//
@@ -104,7 +103,16 @@ private:
   Operand member(MemberExpr *E);
   Operand move(MoveExpr *E);
   Operand castTo(CastExpr *E);
-  Operand legacy(Expr *E);
+  /// The steps castTo is made of.
+  Operand castValue(CastExpr *E, const Operand &O, QualType To);
+  Operand castReference(CastExpr *E, QualType To);
+  Operand builtin(BuiltinCallExpr *E);
+  Operand templateId(DeclRefExpr *E);
+  Operand packIndex(PackIndexExpr *E);
+  /// "(f(args), ...)"
+  Operand inTurn(FoldExpr *E);
+  Operand attempt(TryExpr *E);
+  Operand lambda(LambdaExpr *E);
   Operand names(llvm::ArrayRef<FunctionDecl *> Functions, Expr *E);
   hir::Expr *functionValue(const FunctionDecl *F, llvm::SMLoc Loc);
   void arguments(Expr *Owner, llvm::ArrayRef<Expr *> Written, Operands &Out);
@@ -310,6 +318,9 @@ private:
                    llvm::ArrayRef<const FunctionDecl *> Closest,
                    bool Ambiguous);
   void explainFunctions(const Operand &Names, QualType Want);
+  /// Why follows "cannot convert A to B with static_cast".
+  Operand explainCast(CastExpr *E, QualType From, QualType To,
+                      llvm::StringRef Why);
   std::string whyRefused(const FunctionDecl *F);
   void explain(const Operand &From, const Conversion &C, ConversionSite Site);
   bool explainReference(const Operand &From, QualType To);
@@ -344,8 +355,6 @@ private:
   Sema &S;
   ASTContext &Ctx;
   hir::Body &Out;
-  /// Inside one element of an expansion.
-  unsigned ElementDepth = 0;
 };
 
 } // namespace kern

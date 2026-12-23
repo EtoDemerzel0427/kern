@@ -108,7 +108,8 @@ private:
               const RecordDecl *Implicit = nullptr)
         : L(L), Saved(L.CurSite) {
       if (Fresh || !L.CurSite.Loc.isValid())
-        L.CurSite = {Loc, Fresh ? Fn : L.CurDecl, Implicit, L.Info};
+        L.CurSite = {Loc, Fresh ? Fn : L.CurDecl, Implicit,
+                     L.Info ? L.Info->whole() : nullptr};
     }
     ~SiteScope() { L.CurSite = Saved; }
     Impl &L;
@@ -132,10 +133,10 @@ private:
            "a use of default code that computes something was not computed");
     return Written;
   }
-  /// __builtin_source_location() at E: the address of a constant
+  /// __builtin_source_location() at At: the address of a constant
   /// std::source_place for the use of default code it is in, or else for
-  /// E.
-  Value emitSourceLocation(const Expr *E);
+  /// At.
+  Value emitSourceLocation(llvm::SMLoc At, QualType PlaceTy);
   /// How std::source_location::function_name names F: "geom::Shape::area"
   /// (spec §10). The constructor the compiler would write for Implicit is
   /// "Point::Point".
@@ -393,6 +394,8 @@ private:
   Value argument(const hir::Expr *E);
   Value call(const hir::Call *E, Value Dest = {});
   Value callPointer(const hir::CallPointer *E, Value Dest = {});
+  Value builtin(const hir::Builtin *E);
+  const hir::Expr *allButLast(const hir::Sequence *E);
   Value assign(const hir::Assign *E, bool WantAddress);
   Value step(const hir::Step *E, bool WantAddress);
   Value choose(const hir::Cond *E, QualType T,
@@ -567,6 +570,8 @@ private:
   /// The value an object of scalar type T has when it is zero.
   Value emitZeroValue(QualType T);
 
+  Value emitCompleteObject(Value P, QualType T);
+  Value emitStaticPointerCast(Value P, QualType From, QualType T);
   Value emitUnary(const UnaryExpr *E);
   Value emitIncDec(const UnaryExpr *E, bool WantAddress);
   Value emitBinary(const BinaryExpr *E);
@@ -577,6 +582,8 @@ private:
   /// value for every other call.
   Value emitCall(const CallExpr *E, Value Dest = {});
   Value emitBuiltinCall(const BuiltinCallExpr *E);
+  /// std::destroy_at(Ptr).
+  void emitDestroyAt(Value Ptr, QualType T);
   /// std::bit_cast E: its result, made in the storage at Dest.
   void emitBitCast(const BuiltinCallExpr *E, Value Dest);
   /// Evaluates the arguments of a call to F, left to right, and appends
@@ -601,7 +608,7 @@ private:
                            Value Dest = {});
   /// "try e": returns the address of the value, after the code that
   /// returns from the function if there is none.
-  Value emitTry(const TryExpr *E);
+  Value emitTry(Value Object, const TryInfo &T);
   /// The address of the part of the object at Object, of class From,
   /// that is its base To (From itself, or a class it derives from).
   Value emitBaseAddress(Value Object, const RecordDecl *From,

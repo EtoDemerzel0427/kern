@@ -60,9 +60,11 @@ bool isNumericLike(QualType T) {
   return T->isArithmetic() || T->isBool() || T->isChar();
 }
 
+} // namespace
+
 /// Whether the types differ in nothing but the 'const' at each level of
 /// pointers ([conv.qual]/2, "similar").
-bool isSimilar(QualType A, QualType B) {
+bool kern::isSimilar(QualType A, QualType B) {
   while (A->isPointer() && B->isPointer()) {
     A = A->getPointee();
     B = B->getPointee();
@@ -72,7 +74,7 @@ bool isSimilar(QualType A, QualType B) {
 
 /// Whether From has a 'const' below its first pointer that To does not
 /// have there: only a const_cast may do that ([expr.const.cast]/7).
-bool castsAwayConst(QualType From, QualType To) {
+bool kern::castsAwayConst(QualType From, QualType To) {
   while (From->isPointer() && To->isPointer()) {
     From = From->getPointee();
     To = To->getPointee();
@@ -81,8 +83,6 @@ bool castsAwayConst(QualType From, QualType To) {
   }
   return false;
 }
-
-} // namespace
 
 bool kern::isIntegerLiteralForm(Expr *E) {
   E = ignoreParens(E);
@@ -712,11 +712,8 @@ llvm::StringRef Sema::stdTemplateName(QualType T) const {
   return Template->getName();
 }
 
-QualType Sema::checkTry(TryExpr *E) {
-  Expr *Operand = E->getOperand();
-  QualType Ty = checkExpr(Operand);
-  if (!Ty)
-    return {};
+bool Sema::findTry(TryExpr *E, QualType Ty, bool InUse, TryInfo &Info) {
+  const Expr *Operand = E->getOperand();
   llvm::StringRef Kind = stdTemplateName(Ty);
   bool IsExpected = Kind == "expected";
   if (!IsExpected && Kind != "optional") {
@@ -724,11 +721,11 @@ QualType Sema::checkTry(TryExpr *E) {
           "'try' takes a 'std::expected' or a 'std::optional', not a value "
           "of type '" + toString(Ty.withoutConst()) + "'",
           Operand->getRange());
-    return {};
+    return false;
   }
   const RecordDecl *R = Ty->getRecordDecl();
   if (!R->isValid())
-    return {};
+    return false;
 
   // The members of the library classes that 'try' is made of (see
   // TryInfo). Not finding one means the library is not the one this
@@ -781,24 +778,23 @@ QualType Sema::checkTry(TryExpr *E) {
     return Found;
   };
 
-  TryInfo Info;
   bool OnConst = Ty.isConst();
   // What is in a temporary is taken out of it; what is in an object with
   // a name is copied, unless the operand is "std::move(x)".
-  bool Move = !isLValue(Operand) && !OnConst;
+  bool Move = !InUse && !OnConst;
   Info.HasValue = Use(R, Method("has_value", /*OnConst=*/true), "'has_value()'");
   Info.Deref = Use(R, Method("operator*", OnConst), "'operator*()'");
   if (IsExpected)
     Info.Error = Use(R, Method("error", OnConst), "'error()'");
   if (Broken)
-    return {};
+    return false;
   QualType ValueRef = Info.Deref->getReturnType();
   if (!ValueRef->isReference() ||
       (IsExpected && !Info.Error->getReturnType()->isReference())) {
     error(E->getTryLoc(), "'try' needs 'operator*()' and 'error()' of '" +
                               toString(Ty.withoutConst()) +
                               "' to return references");
-    return {};
+    return false;
   }
 
   // The function gives up here if there is no value, so it has to be
@@ -818,7 +814,7 @@ QualType Sema::checkTry(TryExpr *E) {
              CurFunction->getName().str() + "' returns '" +
              (Result ? toString(Result) : std::string("void")) + "'";
     error(E->getTryLoc(), Msg, Operand->getRange());
-    return QualType();
+    return false;
   };
   if (!IsExpected) {
     if (ResultKind != "optional")
@@ -854,7 +850,7 @@ QualType Sema::checkTry(TryExpr *E) {
     }
     Use(RR, Info.FromUnexpected, "a constructor from 'std::unexpected&&'");
     if (Broken)
-      return {};
+      return false;
     Info.UnexpectedTy = Unexpected->getType();
     Info.MakeUnexpected =
         Use(Unexpected, Constructor(Unexpected, Error, Move),
@@ -862,17 +858,25 @@ QualType Sema::checkTry(TryExpr *E) {
     markDestroyUsed(Info.UnexpectedTy);
   }
   if (Broken)
-    return {};
+    return false;
   Info.ResultTy = Result;
+  Info.ValueTy = ValueRef->getReferent();
+  Info.Moves = Move;
   markDestroyUsed(Ty);
-  Body->setTry(E, Info);
+  return true;
+}
 
-  // "*o": the value where it is, inside the operand.
-  QualType Value = ValueRef->getReferent();
-  setType(E, Value, /*IsLValue=*/true);
-  if (Move)
+QualType Sema::checkTry(TryExpr *E) {
+  Expr *Operand = E->getOperand();
+  QualType Ty = checkExpr(Operand);
+  TryInfo Info;
+  if (!Ty || !findTry(E, Ty, isLValue(Operand), Info))
+    return {};
+  Body->setTry(E, Info);
+  setType(E, Info.ValueTy, /*IsLValue=*/true);
+  if (Info.Moves)
     setXValue(E);
-  return Value;
+  return Info.ValueTy;
 }
 
 bool Sema::convertToBool(Expr *E) {
@@ -1639,7 +1643,7 @@ bool Sema::isVariableTemplate(const Decl *D) {
          cast<RecordDecl>(T->getPattern())->isVariableTemplate();
 }
 
-QualType Sema::checkVariableTemplateId(DeclRefExpr *E, bool &IsOne) {
+VarDecl *Sema::findTemplateVariable(DeclRefExpr *E, bool &IsOne) {
   IsOne = false;
   const Decl *D = nullptr;
   const ModuleDecl *Mod = CurModule;
@@ -1665,7 +1669,7 @@ QualType Sema::checkVariableTemplateId(DeclRefExpr *E, bool &IsOne) {
   const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
   if (!T || !T->isClassTemplate() ||
       !cast<RecordDecl>(T->getPattern())->isVariableTemplate())
-    return {};
+    return nullptr;
   IsOne = true;
   if (Mod)
     noteName(Mod, E->getName());
@@ -1676,25 +1680,25 @@ QualType Sema::checkVariableTemplateId(DeclRefExpr *E, bool &IsOne) {
               "used from another module",
           E->getRange());
     note(T->getNameLoc(), "'" + E->getName() + "' is declared here");
-    return {};
+    return nullptr;
   }
   // Reported where it is written.
   if (cast<RecordDecl>(T->getPattern())->getTemplateVariable()->isInvalid())
-    return {};
+    return nullptr;
   if (!E->hasTemplateArgs()) {
     error(E->getLoc(),
           "'" + E->getName() + "' is a variable template; say which "
           "variable: '" + E->getName() + "<...>'",
           E->getRange());
-    return {};
+    return nullptr;
   }
   // The class it is kept as: made from the template, or a specialization.
   llvm::SmallVector<TemplateArg, 2> Args;
   if (!resolveTemplateArgs(T, E->getTemplateArgs(), E->getRange(), Args))
-    return {};
+    return nullptr;
   QualType Ty = instantiateClass(T, Args, E->getLoc());
   if (!Ty)
-    return {};
+    return nullptr;
   const RecordDecl *R = Ty->getRecordDecl();
   VarDecl *V = R->getTemplateVariable();
   if (!V) {
@@ -1704,14 +1708,9 @@ QualType Sema::checkVariableTemplateId(DeclRefExpr *E, bool &IsOne) {
           "variable of the variable template '" + E->getName() + "'",
           E->getRange());
     note(R->getNameLoc(), "it is written here");
-    return {};
+    return nullptr;
   }
-  if (!checkGlobal(V, E->getLoc()))
-    return {};
-  setTarget(E, V);
-  Ty = V->getType().getNonReferenceType();
-  setType(E, Ty, /*IsLValue=*/true);
-  return Ty;
+  return checkGlobal(V, E->getLoc()) ? V : nullptr;
 }
 
 QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
@@ -1724,9 +1723,14 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
     return {};
   // "x_v<int32_t>": a variable made from a template.
   bool IsVariableTemplate;
-  QualType Variable = checkVariableTemplateId(E, IsVariableTemplate);
+  VarDecl *Variable = findTemplateVariable(E, IsVariableTemplate);
+  if (Variable) {
+    setTarget(E, Variable);
+    setType(E, Variable->getType().getNonReferenceType(), /*IsLValue=*/true);
+    return typeOf(E);
+  }
   if (IsVariableTemplate)
-    return Variable;
+    return {};
   // "geom::area" outside a call. Functions are all a module has at
   // namespace scope besides classes, and a function can only be called.
   if (!E->getQualifier().empty()) {

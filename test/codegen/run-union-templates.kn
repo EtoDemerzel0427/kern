@@ -28,6 +28,15 @@ union Cell<bool> {
     int32_t wide = 77;
 };
 
+// Assigning to an element of the pack makes it the active member
+// ([class.union.general]/5), here where 'none' was.
+constexpr int64_t switched() {
+    OneOf<int32_t, int64_t> u;
+    u.alts...[1] = 5;
+    return u.alts...[1];
+}
+static_assert(switched() == 5);
+
 struct Outer {
     int32_t tag;
     Cell<int64_t> cell;
