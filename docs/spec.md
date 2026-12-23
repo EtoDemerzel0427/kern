@@ -2492,6 +2492,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
   - 报错，并说出是哪个对象、为什么不知道：读它（"computing it reads 'n', a parameter, which only exists when the function is called"；引用说 "the object 'r' refers to, which is only known when the function is called"；还有 `'*this'`）、写它、给出它的地址做常量的值、通过它调用虚函数（它真正是哪个类不知道，C++ 规定的；对 `final` 类和局部变量也一样，clang 同样报错，gcc 不报）、把引用或 `this` 绑定的对象转成派生类、找它的虚基类。
   - 地址比较：同一个对象里的照常比较（`&s.v == &s.v`、`&s.v < &s.arr[0]`）；引用或 `this` 绑定的对象可能是任何一个对象，和别的对象、和 `nullptr` 比较报错。按值的参数和局部变量是确定的对象，可以和别的对象比较。这些和 clang 一致；gcc 更严，同一个对象里的比较也报错。
   - 和 clang 的差别：在不是 `constexpr` 的成员函数里，常量表达式通过 `this` 调用成员函数（`constexpr int32_t c = capacity();`），P2280 允许，gcc 接受，Kern 接受；clang 23 还不接受。
+  - 复制一个里面什么值都没有的对象不算读值，所以可以按值传给编译期执行的函数：没有捕获的 lambda、空类、成员和基类全是空类的类（`test/codegen/run-constexpr-empty-copy.kn`）。有任何一个数据成员的对象，以及联合体，仍然报错。
   - 指针参数不在 P2280 里：`p->k()` 要读 `p` 的值，报错，和 C++ 一样。
   - 测试：`test/sema/unknown-references.kn`（除上面那一处，和 clang 拒绝同样的地方）、`test/codegen/run-unknown-references.kn`（输出和 gcc 相同，-O0 和 -O2）。
 - 报"不是常量"时说出原因：参数和局部变量说 "computing it reads 'n', a parameter, which only exists when the function is called"、"a variable of the program, which only exists when it runs"，并指出声明的地方，和 clang 的 "read of variable whose value is not known" 相当。

@@ -529,6 +529,18 @@ private:
 // Memory
 //===----------------------------------------------------------------------===//
 
+/// Whether an object of type T has no value in it: a class without members,
+/// or whose members and bases are all such. A union has the one that says
+/// which member it holds.
+static bool holdsNothing(QualType T) {
+  if (T && T->isArray())
+    return T->getArraySize() == 0 || holdsNothing(T->getElementType());
+  return T && T->isRecord() && !T->getRecordDecl()->isUnion() &&
+         llvm::all_of(T->getRecordDecl()->getFields(), [](const FieldDecl *F) {
+           return holdsNothing(F->getType());
+         });
+}
+
 Cell Interp::makeCell(QualType T, bool AsBase) {
   if (T && T->isArray())
     return makeArray(T->getElementType(), T->getArraySize());
@@ -2572,7 +2584,10 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
   case Op::Copy: {
     if (R[I.A].P == R[I.B].P)
       return true;
-    Cell *Src = navigate(R[I.B].P, /*Write=*/false, "reads");
+    // Copying an object with nothing in it reads nothing, so it can be one
+    // of the program, whose value is not known.
+    Cell *Src = navigate(R[I.B].P, /*Write=*/false, "reads",
+                         /*Creating=*/false, /*OnlyUse=*/holdsNothing(T));
     if (!Src)
       return false;
     Cell Copy = *Src;
