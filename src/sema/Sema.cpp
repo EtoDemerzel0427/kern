@@ -1,5 +1,7 @@
 #include "sema/Sema.h"
 
+#include "sema/TypedChecker.h"
+
 #include "ast/ASTContext.h"
 #include "ast/Subobjects.h"
 #include "basic/Diagnostic.h"
@@ -4813,6 +4815,9 @@ void Sema::checkSwitch(SwitchStmt *S) {
     Ty = {};
   }
 
+  if (Ty)
+    buildTyped(S->getCond(), FullExprUse::Value, Ty);
+
   // "using enum" in front of the first case holds for all of them.
   for (UsingEnumStmt *U : S->getUsings())
     checkUsingEnum(U);
@@ -5975,6 +5980,12 @@ void Sema::checkLocalVar(VarDecl *V) {
   Harmless.reset();
 
   Body->var(V).Ty = IsConst ? Ty.withConst() : Ty;
+  if (V->isStaticLocal() || V->isGlobal() || Body->var(V).Constant)
+    ; // not done where it is written
+  else if (Body->var(V).Init)
+    buildTyped(Body->var(V).Init, FullExprUse::Object, Ty);
+  else if (!Args.empty())
+    buildTyped(Args[0], FullExprUse::Value, Ty);
   if (V->isStaticLocal())
     checkStaticLocal(V, Ty);
 }
@@ -6181,6 +6192,45 @@ void Sema::checkCompound(CompoundStmt *S, bool NewScope) {
     Scopes.pop_back();
 }
 
+void Sema::buildTyped(Expr *E, FullExprUse Use, QualType T) {
+  // An expression with an error: is there one for the new checker too?
+  bool Wrong = Diags.getNumErrors() > ErrorsBefore;
+  if (hir::Mode == hir::PilotMode::Off || Trap || (ErrorsBefore && !Wrong))
+    return;
+  if (!Body->Typed)
+    Body->Typed = std::make_shared<hir::Body>();
+  TypedChecker C(*this, *Body->Typed);
+  hir::Expr *H = nullptr;
+  DiagTrap Quiet;
+  {
+    llvm::SaveAndRestore<DiagTrap *> In(Trap, &Quiet);
+    switch (Use) {
+    case FullExprUse::Discarded: H = C.discarded(E); break;
+    case FullExprUse::Condition: H = C.condition(E); break;
+    case FullExprUse::Value: H = C.initializer(E, T); break;
+    case FullExprUse::Object: H = C.created(cast<InitListExpr>(E), T); break;
+    case FullExprUse::Returned: H = C.returned(E, T); break;
+    }
+  }
+  if (Wrong) {
+    hir::Stats.Wrong.push_back({E->getLoc(), H && !Quiet.Errors
+                                                 ? "ACCEPTED"
+                                                 : "rejected: " + C.Why});
+    return;
+  }
+  ++hir::Stats.Roots;
+  if (!H || Quiet.Errors) {
+    hir::Stats.Failures.push_back(
+        {E->getLoc(), Quiet.Errors ? "sema: " + Quiet.First
+                                   : C.Why.empty() ? "?" : C.Why});
+    return;
+  }
+  hir::Stats.Covered += C.HandedBack.empty();
+  for (const Expr *L : C.HandedBack)
+    ++hir::Stats.LegacyKinds[L->getKind()];
+  Body->Typed->setRoot(E, H);
+}
+
 Expr *Sema::checkCondition(Expr *Cond) {
   QualType Ty = checkExpr(Cond);
   if (!Ty || Ty->isBool() || convertToBool(Cond))
@@ -6196,6 +6246,7 @@ Expr *Sema::checkCondition(Expr *Cond) {
 }
 
 void Sema::checkStmt(Stmt *S) {
+  ErrorsBefore = Diags.getNumErrors();
   switch (S->getKind()) {
   case Stmt::K_Compound:
     checkCompound(cast<CompoundStmt>(S), /*NewScope=*/true);
@@ -6208,6 +6259,7 @@ void Sema::checkStmt(Stmt *S) {
   case Stmt::K_Expr:
     if (checkExpr(cast<ExprStmt>(S)->getExpr()))
       checkDiscarded(cast<ExprStmt>(S)->getExpr());
+    buildTyped(cast<ExprStmt>(S)->getExpr(), FullExprUse::Discarded);
     return;
 
   case Stmt::K_If: {
@@ -6219,6 +6271,8 @@ void Sema::checkStmt(Stmt *S) {
       checkStmt(If->getInit());
     if (!If->isConsteval())
       checkCondition(If->getCond());
+    if (!If->isConsteval() && !If->isConstexpr())
+      buildTyped(If->getCond(), FullExprUse::Condition);
 
     // "if constexpr": the branch that is not taken is no part of the
     // function. In an instantiation it is not checked either, which is
@@ -6260,6 +6314,7 @@ void Sema::checkStmt(Stmt *S) {
   case Stmt::K_While: {
     auto *W = cast<WhileStmt>(S);
     checkCondition(W->getCond());
+    buildTyped(W->getCond(), FullExprUse::Condition);
     ++LoopDepth;
     checkSubstatement(W->getBody(), /*OwnScope=*/false);
     --LoopDepth;
@@ -6273,6 +6328,7 @@ void Sema::checkStmt(Stmt *S) {
     --LoopDepth;
     // The condition is outside the body's scope, as in C++.
     checkCondition(D->getCond());
+    buildTyped(D->getCond(), FullExprUse::Condition);
     return;
   }
 
@@ -6289,8 +6345,12 @@ void Sema::checkStmt(Stmt *S) {
       checkStmt(F->getInit());
     if (F->getCond())
       checkCondition(F->getCond());
+    if (F->getCond())
+      buildTyped(F->getCond(), FullExprUse::Condition);
     if (F->getInc() && checkExpr(F->getInc()))
       checkDiscarded(F->getInc());
+    if (F->getInc())
+      buildTyped(F->getInc(), FullExprUse::Discarded);
     ++LoopDepth;
     if (IsRangeFor) {
       // "{ T x = *it; body }": the body cannot redeclare x.
@@ -6373,6 +6433,11 @@ void Sema::checkStmt(Stmt *S) {
 
   case Stmt::K_Return: {
     auto *R = cast<ReturnStmt>(S);
+    llvm::scope_exit Typed([&] {
+      if (R->getValue() && CurFunction->getReturnType())
+        buildTyped(R->getValue(), FullExprUse::Returned,
+                   CurFunction->getReturnType());
+    });
     QualType RetTy = CurFunction->getReturnType();
     if (!RetTy) { // a deduced return type that went wrong before
       if (R->getValue() && !typeOf(R->getValue()))

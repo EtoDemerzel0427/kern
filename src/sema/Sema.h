@@ -36,6 +36,12 @@ class DiagnosticEngine;
 /// 1 << n. All of it takes the type that a literal in its place would:
 /// "x & (1 << n)" is computed in the type of x.
 bool hasLiteralType(Expr *E);
+/// Whether the type of E can depend on what it is used for.
+bool dependsOnHint(const Expr *E);
+/// Whether a cast, "T(x)" or static_cast, turns a From into a To when
+/// nothing does it unasked.
+bool isCastable(QualType From, QualType To);
+class TypedChecker;
 
 /// Sema walks the tree the parser built and annotates it in place. It
 /// resolves each name to its declaration, computes the type of every
@@ -49,6 +55,9 @@ bool hasLiteralType(Expr *E);
 ///   SemaExpr.cpp  expressions and conversions
 ///   Literals.cpp  values of integer, character and string literals
 class Sema : private CodeContext {
+  /// The pilot of the typed tree (sema/TypedChecker.h).
+  friend class TypedChecker;
+
 public:
   Sema(ASTContext &Ctx, DiagnosticEngine &Diags);
 
@@ -635,6 +644,13 @@ private:
   void checkCompound(CompoundStmt *S, bool NewScope);
   /// Checks a condition and returns the expression to store back.
   Expr *checkCondition(Expr *Cond);
+  /// The pilot of the typed tree: what the full expression E, which was
+  /// just checked, means (TypedChecker.h).
+  enum class FullExprUse : uint8_t { Discarded, Condition, Value,
+                                     Object, Returned };
+  void buildTyped(Expr *E, FullExprUse Use, QualType T = {});
+  /// The errors there were before the statement being checked.
+  unsigned ErrorsBefore = 0;
 
   /// True if control can never run off the end of S.
   bool neverFallsThrough(const Stmt *S) const;

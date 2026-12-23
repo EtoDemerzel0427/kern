@@ -9,7 +9,12 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/Casting.h"
 #include <atomic>
+#include <memory>
 #include <vector>
+
+namespace kern::hir {
+class Body;
+}
 
 namespace kern {
 
@@ -234,6 +239,7 @@ public:
     Dense.assign(Count, ExprInfo());
     Vars.assign(NumLocals, VarInfo());
     Enclosing = nullptr;
+    Overlay = false;
     Extra.clear();
     Strings.clear();
     Builtins.clear();
@@ -248,11 +254,13 @@ public:
     DefaultValues.clear();
     UsedDefaults.clear();
     PerUse.clear();
+    Typed.reset();
   }
 
   /// Whether the expression is written in the code this is about.
   bool contains(const Expr *E) const {
-    return E->getId() - First < Dense.size();
+    return E->getId() - First < Dense.size() ||
+           (Overlay && Enclosing->contains(E));
   }
   ExprInfo &get(const Expr *E) {
     uint32_t Index = E->getId() - First;
@@ -582,6 +590,7 @@ public:
     WithObject.insert(E);
   }
   /// Takes the object out again, for a call that is checked once more.
+  bool hasObjectArg(const Expr *E) const { return WithObject.count(E); }
   void dropObjectArg(const Expr *E) {
     if (WithObject.erase(E))
       Expansions[E] = Expansions[E].drop_front();
@@ -599,6 +608,13 @@ public:
   /// out about its expressions, but the variables are those of the code
   /// around the expansion: their records are in Outer.
   void setEnclosing(BodyInfo *Outer) { Enclosing = Outer; }
+  /// This record stands in for Outer, for the few expressions it has.
+  void setOverlay(BodyInfo *Outer) {
+    Enclosing = Outer;
+    Overlay = true;
+  }
+  /// The typed trees of the body (hir/Hir.h), while the pilot runs.
+  std::shared_ptr<hir::Body> Typed;
   /// A constant at namespace scope is not a variable of this code: its
   /// type is kept with it.
   QualType typeOf(const VarDecl *V) const {
@@ -624,6 +640,7 @@ private:
   llvm::DenseMap<uint32_t, ExprInfo> Extra;
   std::vector<VarInfo> Vars;
   BodyInfo *Enclosing = nullptr;
+  bool Overlay = false;
   std::vector<MemberInitInfo> MemberInits;
   // Kept apart because few expressions are of these kinds.
   llvm::DenseMap<uint32_t, llvm::StringRef> Strings;

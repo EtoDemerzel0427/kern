@@ -16,6 +16,7 @@
 // A --dump-* or --emit-* option stops the pipeline early and prints what
 // that stage produced.
 
+#include "hir/Hir.h"
 #include "ast/ASTContext.h"
 #include "ast/ASTDumper.h"
 #include "ast/Decl.h"
@@ -78,6 +79,20 @@ llvm::cl::opt<bool> VerifyKIR(
     llvm::cl::init(true)
 #endif
 );
+
+// The pilot of the typed tree (hir/Hir.h).
+llvm::cl::opt<kern::hir::PilotMode, true> TypedTree(
+    "typed-tree", llvm::cl::Hidden,
+    llvm::cl::location(kern::hir::Mode),
+    llvm::cl::values(
+        clEnumValN(kern::hir::PilotMode::Off, "off", "Do without"),
+        clEnumValN(kern::hir::PilotMode::Build, "build", "Only make it"),
+        clEnumValN(kern::hir::PilotMode::Use, "use", "Lower from it"),
+        clEnumValN(kern::hir::PilotMode::Compare, "compare",
+                   "Lower both ways and compare")));
+llvm::cl::opt<std::string>
+    TypedTreeLog("typed-tree-log", llvm::cl::Hidden,
+                 llvm::cl::desc("Append what the pilot did to this file"));
 
 llvm::cl::opt<bool> DumpKIR(
     "dump-kir",
@@ -274,6 +289,14 @@ int main(int argc, char **argv) {
     Program.keepBodyInfo();
   kern::ModuleDecl *Root =
       Program.loadProgram(InputFile, /*ParseOnlyRoot=*/DumpAST);
+  if (!TypedTreeLog.empty()) {
+    std::error_code EC;
+    llvm::raw_fd_ostream Log(TypedTreeLog, EC, llvm::sys::fs::OF_Append);
+    std::string Text;
+    llvm::raw_string_ostream OS(Text);
+    kern::hir::report(OS, SM);
+    Log << Text;
+  }
   if (!Root)
     return 1;
 

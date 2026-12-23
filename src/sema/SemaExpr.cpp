@@ -26,21 +26,6 @@ Expr *ignoreParens(Expr *E) {
   return E;
 }
 
-/// Whether the type of E can depend on what it is used for: a literal
-/// takes the type of the place it goes to. Anything else can be checked
-/// on its own without changing what it means.
-bool dependsOnHint(const Expr *E) {
-  while (const auto *P = dyn_cast<ParenExpr>(E))
-    E = P->getInner();
-  if (isa<IntegerLiteral>(E) || isa<BinaryExpr>(E))
-    return true;
-  if (const auto *U = dyn_cast<UnaryExpr>(E))
-    return dependsOnHint(U->getOperand());
-  if (const auto *C = dyn_cast<ConditionalExpr>(E))
-    return dependsOnHint(C->getThen()) || dependsOnHint(C->getElse());
-  return false;
-}
-
 /// Whether E is made of integer literals and nothing else: 1, -1, (1),
 /// 4 * 1024. Such an expression takes its type from context.
 bool isIntegerLiteralForm(Expr *E) {
@@ -87,17 +72,6 @@ bool isNumericLike(QualType T) {
   return T->isArithmetic() || T->isBool() || T->isChar();
 }
 
-/// Whether a cast, "T(x)" or static_cast, turns a From into a To when
-/// nothing does it unasked. An enum goes to and from the integers only:
-/// that is what it is stored as.
-bool isCastable(QualType From, QualType To) {
-  return (isNumericLike(From) && isNumericLike(To)) ||
-         (From->isEnum() && To->isInteger()) ||
-         (From->isInteger() && To->isEnum()) ||
-         // Whether it is not null, asked for ([conv.bool]).
-         ((From->isPointer() || From->isNullPtr()) && To->isBool());
-}
-
 /// Whether the types differ in nothing but the 'const' at each level of
 /// pointers ([conv.qual]/2, "similar").
 bool isSimilar(QualType A, QualType B) {
@@ -121,6 +95,32 @@ bool castsAwayConst(QualType From, QualType To) {
 }
 
 } // namespace
+
+/// Whether the type of E can depend on what it is used for: a literal
+/// takes the type of the place it goes to. Anything else can be checked
+/// on its own without changing what it means.
+bool kern::dependsOnHint(const Expr *E) {
+  while (const auto *P = dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  if (isa<IntegerLiteral>(E) || isa<BinaryExpr>(E))
+    return true;
+  if (const auto *U = dyn_cast<UnaryExpr>(E))
+    return dependsOnHint(U->getOperand());
+  if (const auto *C = dyn_cast<ConditionalExpr>(E))
+    return dependsOnHint(C->getThen()) || dependsOnHint(C->getElse());
+  return false;
+}
+
+/// Whether a cast, "T(x)" or static_cast, turns a From into a To when
+/// nothing does it unasked. An enum goes to and from the integers only:
+/// that is what it is stored as.
+bool kern::isCastable(QualType From, QualType To) {
+  return (isNumericLike(From) && isNumericLike(To)) ||
+         (From->isEnum() && To->isInteger()) ||
+         (From->isInteger() && To->isEnum()) ||
+         // Whether it is not null, asked for ([conv.bool]).
+         ((From->isPointer() || From->isNullPtr()) && To->isBool());
+}
 
 bool kern::hasLiteralType(Expr *E) {
   E = ignoreParens(E);
