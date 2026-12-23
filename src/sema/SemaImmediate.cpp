@@ -127,6 +127,11 @@ void Sema::noteImmediate(const FunctionDecl *F) {
   }
 }
 
+Sema::ConstantRun Sema::runDefault(const RecordDecl *R) {
+  return RunConstant(typedDefault(R->getType()), R->getType(), typedBody(), CurFunction,
+                     /*Destroy=*/false);
+}
+
 const ConstValue *Sema::runImmediate(const Expr *E, QualType T,
                                      const llvm::Twine &What,
                                      std::vector<HeldDiag> &Diags) {
@@ -309,7 +314,7 @@ void Sema::computeImmediateDefault(const RecordDecl *R,
     return;
   // Made the same way each time: once for the code being checked.
   ConstantRun Run =
-      RunConstant(nullptr, nullptr, R->getType(), *Body, CurFunction, false);
+      runDefault(R);
   if (Run.Value) {
     setDefaultObject(R, Run.Value);
     return;
@@ -373,7 +378,7 @@ void Sema::computeWholeObject(const RecordDecl *R, const InitListExpr *E,
                      Diags);
   } else if (!Body->defaultValueOf(R)) {
     ConstantRun Run =
-        RunConstant(nullptr, nullptr, R->getType(), *Body, CurFunction, false);
+        runDefault(R);
     V = Run.Value;
     if (!V && (Run.NotConstant || !Run.Message.empty())) {
       Diags.push_back({HeldDiag::Error, Loc,
@@ -581,6 +586,7 @@ void Sema::inDefaultCode(const Decl *D, const FunctionDecl *F, BodyInfo *Info,
     DefaultInitClass = R;
     Body = Info;
     AroundPiece = CurScope;
+    beginStatement();
     Check();
   };
   if (R->isInstantiated())

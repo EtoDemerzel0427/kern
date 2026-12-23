@@ -476,8 +476,6 @@ public:
   void getSuccessors(Block B, llvm::SmallVectorImpl<Block> &Out) const;
 
   void print(llvm::raw_ostream &OS) const;
-  /// Where each instruction comes from, to compare two versions of it.
-  void printLocs(llvm::raw_ostream &OS) const;
 
 private:
   friend class Builder;

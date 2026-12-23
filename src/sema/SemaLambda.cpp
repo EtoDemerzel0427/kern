@@ -1014,7 +1014,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         else if (Call->isImmediate())
           ToPointer->setEscalation(Call->getEscalation(), Call);
         if (OnBodyChecked && isBodySound(Call))
-          OnBodyChecked(ToPointer, *Body);
+          OnBodyChecked(ToPointer, typedBody());
       }
     }
   }

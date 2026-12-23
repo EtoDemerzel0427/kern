@@ -437,6 +437,9 @@ void Lowerer::Impl::into(const hir::Expr *E, Value Dest) {
     B.copy(Dest, emitConstObject(cast<hir::Const>(E)->V, T, nullptr), T);
     return;
   }
+  case Kind::Default:
+    emitDefaultInit(Dest, E->Ty);
+    return;
   case Kind::Aggregate:
   case Kind::Array:
     return aggregate(cast<hir::Aggregate>(E), Dest);
@@ -479,7 +482,7 @@ void Lowerer::Impl::aggregate(const hir::Aggregate *E, Value Dest) {
   hir::ExprList Given = E->Members;
   if (R->isUnion()) {
     if (Given.empty()) {
-      emitUnionInit(R, nullptr, Dest, E->End, /*Fresh=*/false);
+      emitUnionInit(R, Dest, E->End, /*Fresh=*/false);
       return;
     }
     const FieldDecl *F = R->getFields()[Given.size() - 1];

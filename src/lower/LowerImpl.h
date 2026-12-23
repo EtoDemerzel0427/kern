@@ -1,18 +1,15 @@
 #ifndef KERN_LOWER_LOWERIMPL_H
 #define KERN_LOWER_LOWERIMPL_H
 
-// The inside of the Lowerer. Lower.cpp reads the syntax tree and its
-// BodyInfo; LowerTyped.cpp reads the typed tree (hir/Hir.h). What they
-// share, which knows nothing of either, is storage, destruction and
-// copying.
+// The inside of the Lowerer. LowerStmt.cpp has the statements and
+// variables, LowerTyped.cpp the expressions, Lower.cpp what they share:
+// storage, destruction and copying.
 
 #include "lower/Lower.h"
 
 #include "ast/ASTContext.h"
 #include "ast/BodyInfo.h"
 #include "ast/Decl.h"
-#include "ast/Expr.h"
-#include "ast/Stmt.h"
 #include "ast/Subobjects.h"
 #include "ast/Type.h"
 #include "hir/Hir.h"
@@ -51,36 +48,28 @@ bool hasTrivialAssignment(const RecordDecl *R);
 
 class Lowerer::Impl {
 public:
-  /// Lower from the typed trees.
-  bool UseTyped = false;
-
   Impl(ASTContext &Ctx, const llvm::SourceMgr &SM)
       : Ctx(Ctx), SM(SM), Bool(Ctx.getBoolType()), Int32(Ctx.getInt32Type()),
         Int64(Ctx.getBuiltinType(BuiltinTypeKind::Int64)) {}
 
   /// The use of default code being lowered, as Sema::UseSite: where
-  /// std::source_location says it is, and the code whose record has what
-  /// the use computed (BodyInfo::usedDefaultOf).
+  /// std::source_location says it is, and the code that knows what the use
+  /// computed (hir::Body::usedDefault).
   struct UseSite {
     llvm::SMLoc Loc;
     const FunctionDecl *Fn = nullptr;
     const RecordDecl *Implicit = nullptr;
-    const BodyInfo *Root = nullptr;
     const hir::Body *Code = nullptr;
   };
   /// For the next constant (Lowerer::setUseSite).
   UseSite NextSite;
 
   std::unique_ptr<kir::Function> lower(const FunctionDecl *F,
-                                       const BodyInfo &FunctionInfo);
-  std::unique_ptr<kir::Function> lowerConstant(const Expr *E,
-                                               const hir::Expr *Typed,
-                                               QualType T, const BodyInfo &I,
+                                       const hir::Body &FunctionCode);
+  std::unique_ptr<kir::Function> lowerConstant(const hir::Expr *E, QualType T,
+                                               const hir::Body &In,
                                                const FunctionDecl *Context,
                                                const Expr *&Culprit);
-  std::unique_ptr<kir::Function> lowerDefault(QualType T,
-                                              const FunctionDecl *Context,
-                                              llvm::SMLoc Loc);
   std::unique_ptr<kir::Function> lowerDestroy(QualType T,
                                               const FunctionDecl *Context,
                                               llvm::SMLoc Loc);
@@ -110,20 +99,18 @@ private:
               const RecordDecl *Implicit = nullptr)
         : L(L), Saved(L.CurSite) {
       if (Fresh || !L.CurSite.Loc.isValid())
-        L.CurSite = {Loc, Fresh ? Fn : L.CurDecl, Implicit,
-                     L.Info ? L.Info->whole() : nullptr, L.Code};
+        L.CurSite = {Loc, Fresh ? Fn : L.CurDecl, Implicit, L.Code};
     }
     ~SiteScope() { L.CurSite = Saved; }
     Impl &L;
     UseSite Saved;
   };
-  /// The record to lower default code D (a parameter or member), written
-  /// with record Written, by: that of this use, which has what it
-  /// computed, if there is one.
-  const BodyInfo *usedDefault(const Decl *D, const BodyInfo *Written) const {
-    if (CurSite.Root)
-      if (const BodyInfo *U = CurSite.Root->usedDefaultOf(CurSite.Loc, D))
-        return U;
+  /// The code that has default code D, a parameter or member: that of this
+  /// use, if there is one, with what it computed, or what is written.
+  const hir::Body *defaultCode(const Decl *D) const {
+    if (CurSite.Code)
+      if (const hir::Body *Use = CurSite.Code->usedDefault(CurSite.Loc, D))
+        return Use;
     // Sema computes every use in code that runs in the program; code
     // that only runs while compiling computes it as it runs.
     assert((ConstantMode || CompileTimeBranch ||
@@ -133,15 +120,10 @@ private:
                   ? llvm::cast<ParamDecl>(D)->isComputedPerUse()
                   : llvm::cast<FieldDecl>(D)->isComputedPerUse())) &&
            "a use of default code that computes something was not computed");
-    return Written;
-  }
-  /// The same for the typed tree.
-  const hir::Body *usedDefaultCode(const Decl *D,
-                                   const hir::Body *Written) const {
-    if (CurSite.Code)
-      if (const hir::Body *Use = CurSite.Code->usedDefault(CurSite.Loc, D))
-        return Use;
-    return Written;
+    const auto *F = dyn_cast<FieldDecl>(D);
+    return (F ? F->getParent()->getBodyInfo()
+              : cast<ParamDecl>(D)->getBodyInfo())
+        ->Typed.get();
   }
   /// __builtin_source_location() at At: the address of a constant
   /// std::source_place for the use of default code it is in, or else for
@@ -153,36 +135,10 @@ private:
   std::string sourceFunctionName(const FunctionDecl *F,
                                  const RecordDecl *Implicit) const;
   const Expr *NotConstant = nullptr;
-  /// The expression being lowered, innermost.
-  const Expr *CurExpr = nullptr;
   Value notConstant(const Expr *E) {
     if (!NotConstant)
       NotConstant = E;
     return B.constNull();
-  }
-  /// In a constant expression: the address of variable or parameter D of
-  /// the code around it, an object the computation can name but not read
-  /// (C++23 P2280); for a reference, the object it is bound to. Null if D
-  /// is neither.
-  Value emitUnknown(const Decl *D) {
-    QualType T;
-    if (const auto *P = dyn_cast<ParamDecl>(D))
-      T = P->getType();
-    else if (const auto *V = dyn_cast<VarDecl>(D))
-      T = Info->var(V).Ty;
-    if (!T)
-      return Value();
-    if (T->isReference())
-      return B.unknown(
-          {kir::UnknownRef::Reference, D, T->getReferent().withoutConst()});
-    return B.unknown({kir::UnknownRef::Object, D, T.withoutConst()});
-  }
-  /// The address of local variable or parameter D: its storage, or in a
-  /// constant expression an unknown object.
-  Value emitLocalAddress(const Decl *D) {
-    if (Value Addr = Locals.lookup(D))
-      return Addr;
-    return ConstantMode ? emitUnknown(D) : Value();
   }
   void resetFunctionState() {
     CurSite = UseSite();
@@ -200,39 +156,10 @@ private:
   //===--- Types ----------------------------------------------------------===//
 
   /// Whether values of this type live in memory rather than being passed
-  /// around as values. Scalars are computed as values (emitRValue). Class
+  /// around as values. Scalars are computed as values (value). Class
   /// objects are instead built directly in the storage they are meant for
-  /// (emitAggregate), which is how clang does it too.
+  /// (into), which is how clang does it too.
   static bool isAggregate(QualType T) { return T->isRecord(); }
-
-  //===--- Functions and statements ---------------------------------------===//
-
-  /// Emits S in a scope of its own: the variables it declares are
-  /// destroyed when it is left. A declaration is the exception; its
-  /// variable belongs to the scope around it.
-  void emitStmt(const Stmt *S);
-  void emitStmtImpl(const Stmt *S);
-  /// For the body of an if or a loop, which is a scope even when it is a
-  /// single declaration.
-  void emitScoped(const Stmt *S) {
-    size_t Mark = Cleanups.size();
-    emitStmt(S);
-    popCleanupsTo(Mark);
-  }
-  void emitLocalVar(const VarDecl *V);
-  /// "static T x = e;": initializes x the first time control gets here.
-  void emitStaticLocal(const VarDecl *V);
-  /// Static local variable V as the current function names it: one of its
-  /// own, or in a lambda, one of an enclosing function.
-  StaticLocalRef staticRef(const VarDecl *V) const;
-  /// The address of the object static local variable V names.
-  Value emitStaticAddress(const VarDecl *V);
-  /// The member of the object at Object that a name of a structured
-  /// binding stands for.
-  Value emitBound(Value Object, const BindingInfo &Bound);
-  /// The start of a constructor: gives every member its initial value, in
-  /// declaration order.
-  void emitMemberInits(const FunctionDecl *Ctor);
 
   //===--- Destruction ----------------------------------------------------===//
   //
@@ -350,12 +277,6 @@ private:
     size_t Mark;
     bool Keep;
   };
-  /// Evaluates a condition as a full expression.
-  Value emitCondition(const Expr *E) {
-    FullExpr Scope(*this);
-    return emitRValue(E);
-  }
-
   /// What a call instruction to a function that returns Ret gives back:
   /// nothing for a class, which is built at the address passed first, and
   /// an address for a reference.
@@ -383,8 +304,7 @@ private:
 
   //===--- The typed tree (LowerTyped.cpp) --------------------------------===//
 
-  /// What is being lowered; null for code that is only of a declaration,
-  /// such as what destroys a variable at exit.
+  /// What is being lowered; null for what only destroys an object.
   const hir::Body *Code = nullptr;
   /// Statements (LowerStmt.cpp).
   void run(const hir::Stmt *S);
@@ -441,21 +361,6 @@ private:
 
   //===--- Expressions ----------------------------------------------------===//
 
-  /// Evaluates E and returns its value. If E names an object, this reads it.
-  Value emitRValue(const Expr *E);
-  /// The same before any implicit conversion of E is applied.
-  Value emitOwnRValue(const Expr *E);
-  /// Evaluates E, which must name an object, and returns the object's
-  /// address.
-  Value emitLValue(const Expr *E);
-  /// Evaluates E, of class type, and leaves the result in the storage at
-  /// Dest.
-  void emitAggregate(const Expr *E, Value Dest);
-  /// The address of the object E denotes. If E is a temporary of class
-  /// type, it is first evaluated into a fresh stack slot.
-  Value emitObjectAddress(const Expr *E);
-  /// Initializes the storage at Dest from E, whatever kind of type T is.
-  void emitInit(const Expr *E, Value Dest, QualType T);
   /// Gives the storage at Dest the value an object of type T has when no
   /// initializer is written for it.
   /// FromList: an object "T{...}" leaves out, made as from "{}" there,
@@ -473,20 +378,10 @@ private:
   /// What an immediate invocation that gives a reference was computed
   /// to: the address of an object that lives as long as the program.
   Value emitConstAddress(const ConstValue *C, QualType Referent);
-  void emitInitList(const InitListExpr *E, Value Dest);
-  /// "T x = {1, 2, 3};" (spec §3.2 ③): the elements in an array on the
-  /// stack, which dies with the full expression, a std::initializer_list
-  /// that views them, and the constructor called with it.
-  void emitBracedList(const InitListExpr *E, const ListInit &L, Value Dest);
-  /// Site and Fresh: for the default value of a member, as for
-  /// emitDefaultMemberInit.
-  void emitUnionInit(const RecordDecl *R, const Expr *Given, Value Dest,
-                     llvm::SMLoc Site, bool Fresh, size_t Member = 0);
-  /// Initializes member F of an object of class R, at Addr, from the
-  /// default written for it in the class.
-  /// A lambda (spec §6): its closure object, built in Dest member by
-  /// member from what it captures.
-  void emitLambda(const LambdaExpr *E, Value Dest);
+  /// Makes a union without a value for any member. Site and Fresh are as
+  /// for emitDefaultMemberInit.
+  void emitUnionInit(const RecordDecl *R, Value Dest, llvm::SMLoc Site,
+                     bool Fresh);
   /// Inside the operator() of a lambda: the address of the object the
   /// capture F holds, or refers to.
   Value emitCaptured(const FieldDecl *F) {
@@ -500,8 +395,6 @@ private:
   /// The address of the object a member named on its own belongs to:
   /// 'this', or inside a lambda the object it captured.
   Value emitImplicitObject() {
-    if (!ThisValue)
-      return notConstant(CurExpr);
     const RecordDecl *R = thisClass();
     const ClosureInfo *C = R ? R->getClosure() : nullptr;
     if (!C)
@@ -556,83 +449,26 @@ private:
   }
   /// The object variable V at namespace scope or of a class names.
   Value emitGlobalAddress(const VarDecl *V);
-  Value emitMemberAddress(const MemberExpr *E);
-  /// "p->m": the pointer to the object, and its type.
-  Value emitArrow(const MemberExpr *E);
-  QualType arrowType(const MemberExpr *E) const {
-    llvm::ArrayRef<const FunctionDecl *> Chain = Info->arrowChainOf(E);
-    return Chain.empty()
-               ? typeOf(E->getBase())
-               : Chain.back()->getReturnType().getNonReferenceType();
-  }
   /// "u.m = x" and "u.s.k = x" make the union members on the left the ones
   /// their unions hold, when their types have a trivial default
-  /// constructor (C++ [class.union]/6): the member accesses to watch for
-  /// while the left side is emitted, and what was found.
-  llvm::SmallPtrSet<const Expr *, 2> AssignedMembers;
-  llvm::SmallVector<std::tuple<Value, QualType, unsigned>, 2> Activations;
-  /// Emits the address of the left side of an assignment, noting the
-  /// union members it makes active; emitActivations then makes them so,
+  /// constructor (C++ [class.union]/6): those found while the left side is
+  /// computed (place, with Assigned). emitActivations then makes them so,
   /// once the right side is computed too.
-  Value emitAssignedAddress(const Expr *LHS);
+  llvm::SmallVector<std::tuple<Value, QualType, unsigned>, 2> Activations;
   void emitActivations();
-  /// "S s{f()};" where f() gives a temporary that a reference member of s is
-  /// bound to: it lives as long as s ([class.temporary]/6), not just to
-  /// the end of the full expression. These are the expressions that make
-  /// such temporaries in the initializer being emitted.
-  llvm::SmallPtrSet<const Expr *, 2> ExtendedTemporaries;
-  void findExtendedTemporaries(const Expr *E) {
-    Info->forEachExtendedByMember(
-        E, [&](const Expr *Temp) { ExtendedTemporaries.insert(Temp); });
-  }
-  /// Has the temporary that E made at Temp destroyed when its time comes:
-  /// with the locals of the scope if it is one of those above.
-  void ownTemporary(const Expr *E, Value Temp);
   /// Cleanup::Flag for a temporary of type T that was just made: none if
   /// the code that makes it always runs.
   Value madeFlag(QualType T);
-  /// The address a reference bound to E holds: the object E names, or a
-  /// temporary made to hold E's value.
-  Value emitReferenceBinding(const Expr *E);
   /// The value an object of scalar type T has when it is zero.
   Value emitZeroValue(QualType T);
 
   Value emitCompleteObject(Value P, QualType T);
   Value emitStaticPointerCast(Value P, QualType From, QualType T);
-  Value emitUnary(const UnaryExpr *E);
-  Value emitIncDec(const UnaryExpr *E, bool WantAddress);
-  Value emitBinary(const BinaryExpr *E);
-  Value emitAssignment(const BinaryExpr *E, bool WantAddress);
-  Value emitLogical(const BinaryExpr *E);
-  Value emitConditional(const ConditionalExpr *E);
-  /// Dest receives the result of a call that returns a class; it has no
-  /// value for every other call.
-  Value emitCall(const CallExpr *E, Value Dest = {});
-  Value emitBuiltinCall(const BuiltinCallExpr *E);
   /// std::destroy_at(Ptr).
   void emitDestroyAt(Value Ptr, QualType T);
-  /// std::bit_cast E: its result, made in the storage at Dest.
-  void emitBitCast(const BuiltinCallExpr *E, Value Dest);
-  /// Evaluates the arguments of a call to F, left to right, and appends
-  /// them to Out.
-  /// "fp(x)": a call through a function pointer.
-  Value emitIndirectCall(const CallExpr *E, Value Dest);
-  void emitCallArgs(llvm::ArrayRef<QualType> Params,
-                    llvm::ArrayRef<Expr *> Args,
-                    llvm::SmallVectorImpl<Value> &Out);
-  void emitCallArgs(const FunctionDecl *F, llvm::ArrayRef<Expr *> Args,
-                    llvm::SmallVectorImpl<Value> &Out);
-  /// An operator applied to an object of class type: a call to the
-  /// operator function semantic analysis chose. Dest is as for emitCall.
-  Value emitOverloadedOperator(const Expr *E, Value Dest = {});
   /// Assigns the object at Src to the one at Dest with the copy or move
   /// assignment operator of their class.
   void emitAssign(Value Dest, Value Src, QualType T, bool IsMove);
-  /// E where it is handed to an 'implicit' constructor or to a conversion
-  /// operator (spec §5.2). Dest is as for emitCall. Returns what the call
-  /// instruction gives: an address if the function returns a reference.
-  Value emitUserConversion(const Expr *E, const UserConversion &C,
-                           Value Dest = {});
   /// "try e": returns the address of the value, after the code that
   /// returns from the function if there is none.
   Value emitTry(Value Object, const TryInfo &T);
@@ -642,8 +478,7 @@ private:
                         const RecordDecl *To);
   /// The address of member F of the object at Object, of class R; F may
   /// be a member of a base of R.
-  Value emitFieldOf(Value Object, const RecordDecl *R, const FieldDecl *F,
-                    const RecordDecl *Naming = nullptr);
+  Value emitFieldOf(Value Object, const RecordDecl *R, const FieldDecl *F);
   /// The address of the object of class Derived that the base at Base,
   /// of class To, is in.
   Value emitDerivedAddress(Value Base, const RecordDecl *Derived,
@@ -653,24 +488,6 @@ private:
   /// object, and a null pointer stays null.
   Value emitClassPointerConversion(Value P, const RecordDecl *From,
                                    const RecordDecl *To);
-  /// The address a member function F is called with when the object is
-  /// at Object and of class R: that of the base of R that F belongs to.
-  Value emitThisFor(Value Object, const RecordDecl *R, const FunctionDecl *F,
-                    const RecordDecl *Naming = nullptr) {
-    if (Naming && R) {
-      Object = emitBaseAddress(Object, R, Naming);
-      R = Naming;
-    }
-    return F->getParent() && R ? emitBaseAddress(Object, R, F->getParent())
-                               : Object;
-  }
-  /// The class of what emitImplicitObject gives.
-  const RecordDecl *implicitObjectClass() const {
-    const RecordDecl *R = thisClass();
-    if (const ClosureInfo *C = R ? R->getClosure() : nullptr)
-      return C->Owner;
-    return R;
-  }
   /// While the members of an object of class R at Object are created in
   /// order: before member I, the object becomes one of class R for calls
   /// of virtual functions, once its base is made (spec §5.7). I is the
@@ -685,10 +502,6 @@ private:
     else
       B.setVPtr(Object, R->getType());
   }
-  /// Runs a constructor on the raw storage at Dest; with VTT, its version
-  /// for a base (emitCallTo).
-  void emitConstructorCall(const FunctionDecl *Ctor, Value Dest,
-                           llvm::ArrayRef<Expr *> Args, Value VTT = Value());
   /// The call instruction itself. This is the one place a function is
   /// referred to, so it is also where a function made from a template is
   /// found to be needed. VTT is given for a constructor or destructor of
@@ -696,12 +509,6 @@ private:
   /// part of the VTT for that base, and its version for a base runs.
   Value emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Args,
                    bool Virtual = false, Value VTT = Value());
-  /// Initializes the base of class R at Addr, which has virtual bases,
-  /// from Init (its default constructor if null), with VTT, the part of
-  /// the VTT for it.
-  void emitBaseInit(const Expr *Init, Value Addr, const RecordDecl *R,
-                    Value VTT);
-
   /// The operation itself, once both operands are values.
   Value emitBinaryOp(BinaryOp Op, Value L, Value R, QualType LT, QualType RT);
   /// Pointer plus or minus a number of elements.
@@ -709,41 +516,8 @@ private:
                           QualType IndexTy, bool Negate);
   Value emitConversion(Value V, QualType From, QualType To);
 
-  //===--- What semantic analysis found out -------------------------------===//
-
-  QualType typeOf(const Expr *E) const { return Info->typeOf(E); }
-  bool isLValue(const Expr *E) const { return Info->isLValue(E); }
-  bool isXValue(const Expr *E) const { return Info->isXValue(E); }
-  bool isGLValue(const Expr *E) const { return Info->isGLValue(E); }
-  const Decl *declOf(const DeclRefExpr *E) const { return Info->declOf(E); }
-  const Decl *memberOf(const MemberExpr *E) const { return Info->memberOf(E); }
-  const FunctionDecl *calleeOf(const CallExpr *E) const {
-    return Info->calleeOf(E);
-  }
-  const FunctionDecl *operatorOf(const Expr *E) const {
-    return Info->operatorOf(E);
-  }
-  const FunctionDecl *constructorOf(const InitListExpr *E) const {
-    return Info->constructorOf(E);
-  }
-  bool isCopy(const InitListExpr *E) const { return Info->isCopy(E); }
-  /// The arguments with every "pattern..." written out (spec §8.5).
-  template <typename ExprT> llvm::ArrayRef<Expr *> argsOf(const ExprT *E) const {
-    return Info->argsOf(E, E->getArgs());
-  }
-  /// What a fold with an operator was written out as.
-  const Expr *foldOf(const Expr *E) const { return Info->expansionOf(E)[0]; }
-  template <typename LiteralT> auto valueOf(const LiteralT *E) const {
-    return Info->valueOf(E);
-  }
-  llvm::StringRef bytesOf(const StringLiteral *E) const {
-    return Info->bytesOf(E);
-  }
-
   ASTContext &Ctx;
   const llvm::SourceMgr &SM;
-  /// The record of the code the expression being lowered belongs to.
-  const BodyInfo *Info = nullptr;
   kir::Builder B;
   QualType Bool, Int32, Int64;
 

@@ -89,10 +89,9 @@ public:
   Dependencies *Deps = nullptr;
 
   /// Called with each function whose body has been checked, right after,
-  /// as long as the program has had no errors. Info is what was found out
-  /// about the body. It is only good during the call unless KeepBodyInfo
-  /// is set: the next body is recorded in the same memory.
-  std::function<void(const FunctionDecl *F, const BodyInfo &Info)>
+  /// as long as the program has had no errors. Code is what the body does;
+  /// it is only good during the call.
+  std::function<void(const FunctionDecl *F, const hir::Body &Code)>
       OnBodyChecked;
   /// Leaves the record of every function body with its function
   /// (Decl::getBodyInfo), for --dump-typed-ast.
@@ -114,16 +113,14 @@ public:
     /// It went wrong destroying the value: "destroying it ...".
     bool Destroying = false;
   };
-  /// Runs E, checked into Info inside function Context (null outside
-  /// every function), to a value of type T. Set by the driver, which has
-  /// the KIR and the interpreter. Without it only what ConstantEval.cpp
-  /// computes on its own is a constant. Destroy: T is a class that needs
-  /// destruction, and the value is of a constant, which is destroyed
-  /// while compiling.
-  /// Typed is what E means.
-  std::function<ConstantRun(const Expr *E, const hir::Expr *Typed, QualType T,
-                            const BodyInfo &Info, const FunctionDecl *Context,
-                            bool Destroy)>
+  /// Runs E, part of Code, inside function Context (null outside every
+  /// function), to a value of type T. Set by the driver, which has the KIR
+  /// and the interpreter. Without it only what ConstantEval.cpp computes on
+  /// its own is a constant. Destroy: T is a class that needs destruction,
+  /// and the value is of a constant, which is destroyed while compiling.
+  std::function<ConstantRun(const hir::Expr *E, QualType T,
+                            const hir::Body &Code,
+                            const FunctionDecl *Context, bool Destroy)>
       RunConstant;
   /// For RunConstant: the variable at namespace scope or of a class whose
   /// value the computation running now gives, or null
@@ -644,6 +641,9 @@ private:
 
   //===--- The typed tree (SemaTyped.cpp) ---------------------------------===//
 
+  /// The code checked from here on is a statement, or the value of a
+  /// member or parameter: an error is its own only if it comes later.
+  void beginStatement();
   /// The typed tree of the code being checked (hir/Hir.h). A statement gives
   /// back its part of it; null where it has an error.
   hir::Body &typedBody();
@@ -655,6 +655,8 @@ private:
   hir::Expr *recordTyped(const Expr *E, hir::Expr *H, std::string Why);
   /// The same for E as runConstant computes it, for a T.
   hir::Expr *buildTypedConstant(const Expr *E, QualType T);
+  /// An object of class T made without a value while compiling.
+  hir::Expr *typedDefault(QualType T);
   /// The default argument or default member value D, written in the code
   /// being checked.
   void buildTypedDefault(const Decl *D, Expr *E, QualType T);
@@ -2159,6 +2161,8 @@ private:
   /// constructor's own, whatever it is part of.
   void useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
                   bool Fresh = false, const RecordDecl *Implicit = nullptr);
+  /// Makes an object of class R without a value, while compiling.
+  ConstantRun runDefault(const RecordDecl *R);
   void computeForUse(const UseComputation &C);
   /// Runs Check as the default code D, of a parameter of F or of a member,
   /// where it is written, recorded in Info.

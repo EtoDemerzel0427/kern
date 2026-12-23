@@ -3,7 +3,6 @@
 using namespace kern;
 using llvm::cast;
 
-hir::PilotMode hir::Mode = hir::PilotMode::Off;
 hir::PilotStats hir::Stats;
 
 static const char *nameOf(hir::Kind K) {
@@ -237,8 +236,7 @@ void hir::dump(const Stmt *S, llvm::raw_ostream &OS, unsigned Indent) {
 }
 
 void hir::report(llvm::raw_ostream &OS, const llvm::SourceMgr &SM) {
-  OS << "TOTAL " << Stats.Roots << ' ' << Stats.Covered << ' ' << Stats.Bodies
-     << ' ' << Stats.Different << '\n';
+  OS << "TOTAL " << Stats.Roots << ' ' << Stats.Covered << '\n';
   auto Where = [&](llvm::SMLoc L) {
     if (!L.isValid())
       return std::string("?");
@@ -256,6 +254,4 @@ void hir::report(llvm::raw_ostream &OS, const llvm::SourceMgr &SM) {
     for (const auto &[L, Msg] : W.New)
       OS << "  new " << Where(L) << ' ' << Msg << '\n';
   }
-  for (const std::string &D : Stats.Differences)
-    OS << "DIFF\n" << D << "ENDDIFF\n";
 }

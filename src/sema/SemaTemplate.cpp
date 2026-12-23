@@ -1790,6 +1790,7 @@ void Sema::asDefaultArg(const FunctionDecl *F, const ParamDecl *P,
   inDefaultArgScope(F, [&] {
     llvm::SaveAndRestore<BodyInfo *> In(Body, Info);
     llvm::SaveAndRestore<const FunctionDecl *> Of(DefaultArgOf, F);
+    beginStatement();
     Scope Params(CurScope);
     for (ParamDecl *Earlier : F->getParams()) {
       if (Earlier == P)

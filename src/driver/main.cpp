@@ -80,19 +80,10 @@ llvm::cl::opt<bool> VerifyKIR(
 #endif
 );
 
-// The pilot of the typed tree (hir/Hir.h).
-llvm::cl::opt<kern::hir::PilotMode, true> TypedTree(
-    "typed-tree", llvm::cl::Hidden,
-    llvm::cl::location(kern::hir::Mode),
-    llvm::cl::values(
-        clEnumValN(kern::hir::PilotMode::Off, "off", "Do without"),
-        clEnumValN(kern::hir::PilotMode::Build, "build", "Only make it"),
-        clEnumValN(kern::hir::PilotMode::Use, "use", "Lower from it"),
-        clEnumValN(kern::hir::PilotMode::Compare, "compare",
-                   "Lower both ways and compare")));
+// How the new checker did (hir/Hir.h).
 llvm::cl::opt<std::string>
     TypedTreeLog("typed-tree-log", llvm::cl::Hidden,
-                 llvm::cl::desc("Append what the pilot did to this file"));
+                 llvm::cl::desc("Append how the new checker did to this file"));
 
 llvm::cl::opt<bool> DumpKIR(
     "dump-kir",
@@ -243,7 +234,7 @@ int main(int argc, char **argv) {
 
   llvm::SourceMgr SM;
   kern::DiagnosticEngine Diags(SM, llvm::errs());
-  Diags.Recording = kern::hir::Mode != kern::hir::PilotMode::Off;
+  Diags.Recording = !TypedTreeLog.empty();
 
   if (DumpTokens) {
     auto BufferOrErr = llvm::MemoryBuffer::getFile(InputFile);

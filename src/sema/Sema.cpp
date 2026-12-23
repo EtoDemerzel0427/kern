@@ -1657,6 +1657,7 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
       continue;
     // Its immediate invocations are computed where it is used (CWG2631),
     // by each constructor and aggregate initialization that uses it.
+    beginStatement();
     DeferScope Defer(*this, F);
     EarlyUseScope Early(*this, R, F);
     llvm::SaveAndRestore<const FieldDecl *> Default(DefaultOf, F);
@@ -2332,6 +2333,7 @@ void Sema::declareUnionSpecialMembers(RecordDecl *R) {
 }
 
 void Sema::checkDelegation(FunctionDecl *Ctor) {
+  beginStatement();
   const RecordDecl *R = Ctor->getParent();
   llvm::ArrayRef<MemberInit> Inits = Ctor->getMemberInits();
   const MemberInit &MI = Inits[0];
@@ -2460,6 +2462,7 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
   // One member gets its value from the values written for it.
   auto InitOne = [&](const MemberInit &MI, const FieldDecl *Field,
                      llvm::ArrayRef<Expr *> Args) {
+    beginStatement();
     bool Valid = true;
     if (Field && Field->isVirtualBase()) {
       const RecordDecl *V = RecordDecl::classOf(Field);
@@ -4254,7 +4257,7 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
           "can reach its end; it has to end in a call of a function that "
           "does not return, or loop forever");
 
-  const BodyInfo &Info = *Body;
+  hir::Body &Code = typedBody();
   Own.reset();
 
   // The body goes on to the next stage at once, while what was found out
@@ -4262,10 +4265,10 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   // the body was the first to name are checked before that: code that
   // creates such an object evaluates them.
   checkInstantiatedMemberInits();
-  if (!Sound())
+  if (!Sound() || !Code.Missing.empty())
     UnsoundBodies.insert(F);
   else if (OnBodyChecked && !OnlyForReturnType)
-    OnBodyChecked(F, Info);
+    OnBodyChecked(F, Code);
 }
 
 void Sema::checkMembersDestroy(const FunctionDecl *F) {
@@ -4366,7 +4369,7 @@ void Sema::checkSynthesizedBody(FunctionDecl *F) {
   if (!isWhole() && !isSoundType(R->getType()))
     UnsoundBodies.insert(F);
   else if (OnBodyChecked && !OnlyForReturnType)
-    OnBodyChecked(F, *Info);
+    OnBodyChecked(F, *Info->Typed);
 }
 
 bool Sema::requireReturnType(FunctionDecl *F, llvm::SMLoc Loc,
@@ -6549,8 +6552,7 @@ void Sema::checkReturn(ReturnStmt *R) {
 }
 
 hir::Stmt *Sema::checkStmt(Stmt *S) {
-  ErrorsBefore = Diags.getNumErrors();
-  RecordBefore = Diags.Record.size();
+  beginStatement();
   llvm::SMLoc Loc = S->getLoc();
   switch (S->getKind()) {
   case Stmt::K_Compound:
@@ -6597,8 +6599,7 @@ hir::Stmt *Sema::checkStmt(Stmt *S) {
         checkSubstatement(D->getBody(), /*Statement=*/nullptr);
     --LoopDepth;
     // The condition is outside the body's scope, as in C++.
-    ErrorsBefore = Diags.getNumErrors();
-    RecordBefore = Diags.Record.size();
+    beginStatement();
     checkCondition(D->getCond());
     hir::Expr *Cond = buildTyped(D->getCond(), FullExprUse::Condition);
     return makeTyped<hir::Loop>(hir::Loop::Do, Cond, nullptr, Repeated, Loc);

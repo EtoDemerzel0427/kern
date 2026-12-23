@@ -11,6 +11,11 @@ using namespace kern;
 using llvm::cast;
 using llvm::dyn_cast;
 
+void Sema::beginStatement() {
+  ErrorsBefore = realErrors();
+  RecordBefore = Diags.Record.size();
+}
+
 hir::Body &Sema::typedBody() {
   BodyInfo *Whole = Body->whole();
   if (!Whole->Typed)
@@ -68,10 +73,13 @@ void Sema::compareErrors(const Expr *E, llvm::ArrayRef<HeldDiag> Said,
 }
 
 hir::Expr *Sema::buildTyped(Expr *E, FullExprUse Use, QualType T) {
-  if (hir::Mode == hir::PilotMode::Off)
-    return nullptr;
   // An expression with an error: is there one for the new checker too?
-  bool Wrong = !Trap && Diags.getNumErrors() > ErrorsBefore;
+  bool Wrong = !Trap && realErrors() > ErrorsBefore;
+  if (Wrong) {
+    typedBody().Missing = "an error";
+    if (!Diags.Recording)
+      return nullptr;
+  }
   TypedChecker C(*this, typedBody());
   hir::Expr *H = nullptr;
   DiagTrap Quiet;
@@ -102,7 +110,7 @@ hir::Expr *Sema::buildTyped(Expr *E, FullExprUse Use, QualType T) {
   }
   if (Wrong) {
     compareErrors(E, Said, H != nullptr, C.Why);
-    return H;
+    return nullptr;
   }
   return recordTyped(E, H, Quiet.Errors ? "sema: " + Quiet.First : C.Why);
 }
@@ -116,15 +124,20 @@ hir::Expr *Sema::recordTyped(const Expr *E, hir::Expr *H, std::string Why) {
   }
   if (Why.empty())
     Why = "?";
-  if (!Diags.getNumErrors() && !Trap)
+  if (!Diags.hasErrors() && !Trap) {
     hir::Stats.Failures.push_back({E->getLoc(), Why});
+    error(E->getLoc(), "this is a bug of the compiler: " + Why, E->getRange());
+  }
   typedBody().Missing = Why;
   return nullptr;
 }
 
+hir::Expr *Sema::typedDefault(QualType T) {
+  return makeTyped<hir::Simple>(hir::Kind::Default, T,
+                                T->getRecordDecl()->getNameLoc());
+}
+
 hir::Expr *Sema::buildTypedConstant(const Expr *E, QualType T) {
-  if (hir::Mode == hir::PilotMode::Off)
-    return nullptr;
   TypedChecker C(*this, typedBody());
   DiagTrap Quiet;
   hir::Expr *H;
@@ -168,8 +181,6 @@ hir::Declare *Sema::typedVariable(const VarDecl *V, hir::Expr *Init) {
 }
 
 void Sema::nameTypedBindings(hir::Declare *D) {
-  if (hir::Mode == hir::PilotMode::Off)
-    return;
   TypedChecker C(*this, typedBody());
   llvm::SmallVector<hir::Declare *, 4> Names;
   for (const VarDecl *Name : D->V->getBindings()) {

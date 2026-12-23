@@ -602,21 +602,10 @@ private:
 void dump(const Expr *E, llvm::raw_ostream &OS, unsigned Indent = 0);
 void dump(const Stmt *S, llvm::raw_ostream &OS, unsigned Indent = 0);
 
-/// How much of the pilot runs (--typed-tree).
-enum class PilotMode : uint8_t {
-  Off,
-  Build,   // make the typed trees, and lower the old way
-  Use,     // lower from them
-  Compare, // lower both ways and report where the results differ
-};
-extern PilotMode Mode;
-/// What the pilot did, for the report at the end.
+/// How the new checker did, for the report at the end (--typed-tree-log).
 struct PilotStats {
-  unsigned Roots = 0, Covered = 0, Bodies = 0, Different = 0;
-  unsigned Nodes = 0;
-  bool Errors = false;
+  unsigned Roots = 0, Covered = 0;
   std::vector<std::pair<llvm::SMLoc, std::string>> Failures;
-  std::vector<std::string> Differences;
   /// What the new checker says of the statements the old one found an error
   /// in, and what both say where they differ.
   struct WrongCode {

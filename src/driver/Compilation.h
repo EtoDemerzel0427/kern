@@ -195,9 +195,8 @@ private:
   size_t InstantiationsWithExits = 0;
   kir::InterpLimits Limits;
   /// Runs a constant expression for semantic analysis (Sema::RunConstant).
-  Sema::ConstantRun runConstant(Sema &S, const Expr *E,
-                                const hir::Expr *Typed, QualType T,
-                                const BodyInfo &Info,
+  Sema::ConstantRun runConstant(Sema &S, const hir::Expr *E, QualType T,
+                                const hir::Body &Code,
                                 const FunctionDecl *Context, bool Destroy);
   Lowerer Lower;
   Times Timings;

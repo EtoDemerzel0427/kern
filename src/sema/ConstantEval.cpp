@@ -475,11 +475,12 @@ const ConstValue *Sema::runConstant(const Expr *E, QualType T,
   bool Destroy = !Constinit && T->isRecord() &&
                  T->getRecordDecl()->needsDestruction();
   ConstantRun Run;
-  {
+  if (hir::Expr *Typed = E ? buildTypedConstant(E, T) : typedDefault(T)) {
     llvm::SaveAndRestore<const VarDecl *> Result(
         ResultVariable, ValueOf.second == E ? ValueOf.first : nullptr);
-    Run = RunConstant(E, E ? buildTypedConstant(E, T) : nullptr, T, *Body,
-                      CurFunction, Destroy);
+    Run = RunConstant(Typed, T, typedBody(), CurFunction, Destroy);
+  } else { // there is an error in it, which has been reported
+    return nullptr;
   }
   // The address of an immediate function is no permitted result of a
   // constant expression (C++ [expr.const]/13): the function has no code
