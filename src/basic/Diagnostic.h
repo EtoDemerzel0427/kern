@@ -7,8 +7,9 @@
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
 
+#include <deque>
 #include <string>
-#include <vector>
+#include <utility>
 
 namespace llvm {
 class raw_ostream;
@@ -25,6 +26,7 @@ class DiagnosticEngine {
 public:
   DiagnosticEngine(const llvm::SourceMgr &SM, llvm::raw_ostream &OS)
       : SM(SM), OS(OS) {}
+  ~DiagnosticEngine() { finishSteps(); }
 
   void error(llvm::SMLoc Loc, const llvm::Twine &Msg,
              llvm::ArrayRef<llvm::SMRange> Ranges = {});
@@ -32,6 +34,15 @@ public:
                llvm::ArrayRef<llvm::SMRange> Ranges = {});
   void note(llvm::SMLoc Loc, const llvm::Twine &Msg,
             llvm::ArrayRef<llvm::SMRange> Ranges = {});
+
+  /// A note on one step of what led to the last error, reported from the
+  /// innermost step outwards. Of a long way only the steps at both ends are
+  /// printed, and how many are between them, so the last steps are held
+  /// back until something else is reported or finishSteps is called.
+  void noteStep(llvm::SMLoc Loc, const llvm::Twine &Msg);
+  void finishSteps();
+  /// How many steps are printed for one error; 0 for all.
+  void setStepLimit(unsigned Limit) { StepLimit = Limit; }
 
   unsigned getNumErrors() const { return NumErrors; }
   /// Records an error that was reported some other way, such as a file
@@ -52,6 +63,13 @@ private:
   const llvm::SourceMgr &SM;
   llvm::raw_ostream &OS;
   unsigned NumErrors = 0;
+  unsigned StepLimit = 10;
+  /// The steps since the last error: how many were printed at once, how
+  /// many are left out, from where, and the last ones, not printed yet.
+  unsigned FirstSteps = 0;
+  unsigned StepsLeftOut = 0;
+  llvm::SMLoc LeftOutLoc;
+  std::deque<std::pair<llvm::SMLoc, std::string>> LastSteps;
   llvm::DenseSet<const char *> ErrorLocs;
 };
 

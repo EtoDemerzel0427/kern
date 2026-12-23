@@ -4421,7 +4421,7 @@ bool Sema::requireReturnType(FunctionDecl *F, llvm::SMLoc Loc,
     return false;
   }
   if (F->isInstantiated()) {
-    checkInstantiatedBody(F);
+    needInstantiatedBody(F);
   } else {
     // Only a function of this module can have a deduced return type
     // and be called (resolveSignature).
@@ -4514,7 +4514,7 @@ const FunctionDecl *Sema::prepareBody(const FunctionDecl *Decl) {
     return F;
   }
   if (F->isInstantiated()) {
-    checkInstantiatedBody(F);
+    needInstantiatedBody(F);
     return F;
   }
   // A lambda's operator() is checked with the lambda.

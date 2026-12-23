@@ -28,7 +28,7 @@ int32_t top(T x) {
 }
 int32_t main() { return top(1); }
 // CHECK:      used-here.kn:16:9: error: static assertion failed: boom
-// CHECK:      used-here.kn:12:16: note: 'Call<int32_t>::inner' is used here
-// CHECK:      used-here.kn:22:13: note: 'Call<int32_t>::operator()' is used here
-// CHECK:      used-here.kn:27:12: note: 'with' is used here
-// CHECK:      used-here.kn:29:25: note: 'top' is used here
+// CHECK:      used-here.kn:12:16: note: in the instantiation of 'Call<int32_t>::inner<1>' requested here
+// CHECK:      used-here.kn:22:13: note: in the instantiation of 'Call<int32_t>::operator()<1>' requested here
+// CHECK:      used-here.kn:27:12: note: in the instantiation of 'with<2, Call<int32_t>>' requested here
+// CHECK:      used-here.kn:29:25: note: in the instantiation of 'top<int32_t>' requested here

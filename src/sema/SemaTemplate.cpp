@@ -679,30 +679,33 @@ bool Sema::appendDefaultArg(const TemplateHead &Head,
   return false;
 }
 
+/// The name of something made from a template, with its arguments.
+static std::string instanceName(const Decl *D) {
+  if (const auto *R = dyn_cast<RecordDecl>(D))
+    return R->getQualifiedName();
+  std::string Name;
+  if (const RecordDecl *Parent = cast<FunctionDecl>(D)->getParent())
+    Name = Parent->getQualifiedName() + "::";
+  Name += D->getName().str() + "<";
+  // The arguments without the length kept in front of a pack.
+  bool First = true;
+  for (llvm::ArrayRef<TemplateArg> ForParam :
+       argsByParam(D->getTemplate()->getParams(), D->getTemplateArgs()))
+    for (const TemplateArg &Arg : ForParam) {
+      Name += (First ? "" : ", ") + toString(Arg);
+      First = false;
+    }
+  return Name + ">";
+}
+
 void Sema::noteInstantiation(const Decl *D, unsigned ErrorsBefore) {
   llvm::SMLoc Loc = Ctx.getInstantiationLoc(D);
   if (Diags.getNumErrors() == ErrorsBefore || !Loc.isValid())
     return;
-  std::string Name;
-  if (const auto *R = dyn_cast<RecordDecl>(D)) {
-    Name = R->getQualifiedName();
-  } else {
-    if (const RecordDecl *Parent = cast<FunctionDecl>(D)->getParent())
-      Name = Parent->getQualifiedName() + "::";
-    // The arguments without the length kept in front of a pack.
-    Name += D->getName().str() + "<";
-    bool First = true;
-    for (llvm::ArrayRef<TemplateArg> ForParam :
-         argsByParam(D->getTemplate()->getParams(), D->getTemplateArgs()))
-      for (const TemplateArg &Arg : ForParam) {
-        Name += (First ? "" : ", ") + toString(Arg);
-        First = false;
-      }
-    Name += ">";
-  }
   // The error has been reported, whatever the code that asked does with
   // its own (Trap, Held): this goes with it.
-  Diags.note(Loc, "in the instantiation of '" + Name + "' requested here");
+  Diags.noteStep(Loc, "in the instantiation of '" + instanceName(D) +
+                          "' requested here");
 }
 
 std::optional<uint64_t> Sema::checkValueArg(Expr *E, QualType ParamTy) {
@@ -1396,6 +1399,16 @@ void Sema::checkInstantiatedBody(FunctionDecl *F) {
   ask(F, Property::Body, [&] { workOutInstantiatedBody(F); });
 }
 
+void Sema::needInstantiatedBody(FunctionDecl *F) {
+  unsigned ErrorsBefore = Diags.getNumErrors();
+  checkInstantiatedBody(F);
+  if (Diags.getNumErrors() != ErrorsBefore && Ctx.getFirstUse(F).Loc.isValid())
+    return noteUses(F);
+  noteInstantiation(F->getTemplate() ? static_cast<const Decl *>(F)
+                                     : F->getParent(),
+                    ErrorsBefore);
+}
+
 void Sema::workOutInstantiatedBody(FunctionDecl *F) {
   // An instance's code is made by the module that uses it, also when it
   // is first used inside a body checked only for its return type (one of
@@ -1404,7 +1417,6 @@ void Sema::workOutInstantiatedBody(FunctionDecl *F) {
   // A member function is checked with the template arguments of its class.
   const Decl *Instance = F->getTemplate() ? static_cast<const Decl *>(F)
                                           : F->getParent();
-  unsigned ErrorsBefore = Diags.getNumErrors();
   {
     InstantiationScope Scope(*this, Instance, F);
     if (F->getBody() && F->getReturnType())
@@ -1412,21 +1424,18 @@ void Sema::workOutInstantiatedBody(FunctionDecl *F) {
   }
   // The initializers of classes that the body was the first to name.
   checkInstantiatedMemberInits();
-  // For a member of a class template: the code that called it, which
-  // says more than where the class was first named.
-  if (Diags.getNumErrors() != ErrorsBefore && F->getParent() &&
-      Ctx.getFirstUse(F).Loc.isValid())
-    noteUses(F);
-  else
-    noteInstantiation(Instance, ErrorsBefore);
 }
 
 void Sema::checkUsedInstantiations() {
   checkInstantiatedMemberInits();
   // In the order they were first used, which is the order their errors
   // are best reported in. Checking one body adds the functions it uses.
-  while (FunctionDecl *F = Ctx.takeUsedInstantiation())
+  while (FunctionDecl *F = Ctx.takeUsedInstantiation()) {
+    unsigned ErrorsBefore = Diags.getNumErrors();
     checkInstantiatedBody(F);
+    if (Diags.getNumErrors() != ErrorsBefore)
+      noteUses(F);
+  }
 }
 
 //===----------------------------------------------------------------------===//
@@ -1499,21 +1508,30 @@ void Sema::markUsed(const FunctionDecl *F) {
 }
 
 void Sema::noteUses(const FunctionDecl *F) {
-  for (unsigned Depth = 0; F && Depth != 8; ++Depth) {
+  // A function whose body was needed for its return type can have been
+  // used first by one that it uses itself.
+  llvm::SmallPtrSet<const FunctionDecl *, 8> Said;
+  while (F && Said.insert(F).second) {
     ASTContext::FirstUse Use = Ctx.getFirstUse(F);
     if (!Use.Loc.isValid())
       return;
     const RecordDecl *R = F->getParent();
-    if (R && (F->isConstructor() || F->isDestructor()))
-      Diags.note(Use.Loc,
-                 llvm::Twine("the ") +
-                     (F->isConstructor() ? "constructor" : "destructor") +
-                     " of '" + R->getQualifiedName() + "' is used here");
+    if (F->getTemplate())
+      Diags.noteStep(Use.Loc, "in the instantiation of '" + instanceName(F) +
+                                  "' requested here");
+    else if (R && (F->isConstructor() || F->isDestructor()))
+      Diags.noteStep(Use.Loc,
+                     llvm::Twine("the ") +
+                         (F->isConstructor() ? "constructor" : "destructor") +
+                         " of '" + R->getQualifiedName() + "' is used here");
     else
-      Diags.note(Use.Loc,
-                 "'" + (R ? R->getQualifiedName() + "::" : std::string()) +
-                     F->getName() + "' is used here");
+      Diags.noteStep(Use.Loc,
+                     "'" + (R ? R->getQualifiedName() + "::" : std::string()) +
+                         F->getName() + "' is used here");
     F = Use.In;
+    // Still being checked, it says what led to it when it is done.
+    if (F && F->isAsked(Property::Body))
+      return;
   }
 }
 
@@ -3725,6 +3743,7 @@ bool Sema::isConceptSatisfied(const ConceptDecl *C,
                               std::string *Why) {
   // A concept that leads to itself: "concept A = A<T*>".
   if (ConstraintDepth >= MaxInstantiationDepth) {
+    ConstraintLedToItself = true;
     error(C->getNameLoc(), "checking the concept '" + C->getName() +
                                "' is more than " +
                                llvm::Twine(MaxInstantiationDepth) +
@@ -3737,6 +3756,11 @@ bool Sema::isConceptSatisfied(const ConceptDecl *C,
     ConstraintScope In(*this, C->getModule(), C->getFile(), C->getParams(),
                        Args, C->getNameLoc());
     Satisfied = isSatisfied(C->getConstraint(), Why ? &Inner : nullptr);
+  }
+  if (ConstraintLedToItself) {
+    Inner = "it leads to itself";
+    if (ConstraintDepth == 0 && OpenConstraints.empty())
+      ConstraintLedToItself = false;
   }
   if (!Satisfied && Why) {
     // "'Point' does not satisfy 'Hashable'", or for several arguments

@@ -2103,7 +2103,8 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - 类模板实参推导（CTAD）：`Box b{1};` 不行，要写 `Box<int32_t> b{1};`。
 - 依赖名字的 `typename`：成员类型是类里的枚举和别名，写法见 §4.6（`typename T::Kind`、`typename C::value_type`）。`o.template f<T>(x)` 可以写，但不需要（§8.6 末尾）。
 - 有些报错消息里实例化出来的类只写了模板名（`'Box' has no member`）。
-- 类模板的成员函数体出错时，后面的 note 指向用到这个成员函数的地方（`'Box<S>::doubled' is used here`）。位置和 clang 一样是调用的名字：`o.f(x)` 指 `f`，`o(x)` 指 `(`，其他调用指开头。以前这个位置是"最后检查的那个式子"：调用的实参检查完、或者调用途中要实例化另一个模板之后，它指到实参上，甚至指回自己的参数，note 链因此会绕圈（`test/sema/used-here.kn`）。那个地方如果又在另一个模板函数体里，就接着往外指，直到不是模板的代码，最多 8 层。所以 `std::vector` 内部的报错能一路指回用户写的那一行。函数模板仍然是 "in the instantiation of ... requested here"。
+- 类模板的成员函数体出错时，后面的 note 指向用到这个成员函数的地方（`'Box<S>::doubled' is used here`）。位置和 clang 一样是调用的名字：`o.f(x)` 指 `f`，`o(x)` 指 `(`，其他调用指开头。以前这个位置是"最后检查的那个式子"：调用的实参检查完、或者调用途中要实例化另一个模板之后，它指到实参上，甚至指回自己的参数，note 链因此会绕圈（`test/sema/used-here.kn`）。那个地方如果又在另一个模板函数体里，就接着往外指，直到不是模板的代码，所以 `std::vector` 内部的报错能一路指回用户写的那一行。函数模板的函数体出错时一样往外指，写成 "in the instantiation of ... requested here"，带上模板实参；以前只指一层。
+- 从模板里的错误往外指的 note，一个错误最多列 10 条：最里面 5 条和最外面 5 条，中间用一条 note 说明省略了几层。`-ftemplate-backtrace-limit=N` 改这个数，0 是全部列出，和编译期求值的 `-fconstexpr-backtrace-limit` 一样。以前模板无限递归会列出全部 512 层。概念无限递归时，原因也只说 "it leads to itself"，不再把 512 层理由写成一行（`test/sema/instantiation-chain.kn`）。
 - `--dump-typed-ast` 按检查的先后打印主模块的每个函数体，用到的模板实例排在后面。
 
 #### 成员函数模板（M6b）

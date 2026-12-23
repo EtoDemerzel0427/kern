@@ -1059,6 +1059,8 @@ private:
   /// class. Any module's Sema can do this: an instantiation is checked in
   /// the context of its template.
   void checkInstantiatedBody(FunctionDecl *F);
+  /// The same in the middle of other code that cannot go on without it.
+  void needInstantiatedBody(FunctionDecl *F);
   void workOutInstantiatedBody(FunctionDecl *F);
   /// Checks the bodies of the instantiated functions the program uses,
   /// and those that they use in turn, until none is left.
@@ -1088,8 +1090,9 @@ private:
   /// the compiler provides, which has no body of its own, the functions
   /// it calls for the members of the class are used instead.
   void markUsed(const FunctionDecl *F);
-  /// "'vector<T>::resize' is used here", and so on for the function that
-  /// use is in, up to code that was not made from a template.
+  /// After an error in the body of F: "'vector<T>::resize' is used here",
+  /// and so on for the function that use is in, up to code that was not
+  /// made from a template.
   void noteUses(const FunctionDecl *F);
   /// An object of class R is copied, or moved if IsMove. Computed: while
   /// compiling, and not by the program.

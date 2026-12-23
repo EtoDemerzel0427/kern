@@ -112,6 +112,11 @@ llvm::cl::opt<unsigned> ConstexprBacktraceLimit(
     llvm::cl::desc("How many calls an error while compiling shows; 0 for "
                    "all"),
     llvm::cl::init(10));
+llvm::cl::opt<unsigned> TemplateBacktraceLimit(
+    "ftemplate-backtrace-limit",
+    llvm::cl::desc("How many of the templates that led to an error are "
+                   "shown; 0 for all"),
+    llvm::cl::init(10));
 
 llvm::cl::opt<bool>
     NoLTO("fno-lto",
@@ -229,6 +234,7 @@ int main(int argc, char **argv) {
 
   llvm::SourceMgr SM;
   kern::DiagnosticEngine Diags(SM, llvm::errs());
+  Diags.setStepLimit(TemplateBacktraceLimit);
 
   if (DumpTokens) {
     auto BufferOrErr = llvm::MemoryBuffer::getFile(InputFile);

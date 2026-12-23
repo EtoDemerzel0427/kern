@@ -1,0 +1,84 @@
+// What led to an error inside templates is said up to the code that is no
+// template. Of a long way only the steps at both ends are, and how many are
+// between them, however each step leads to the next: a member type, a call
+// of a member function or of a function template, or the return type of one.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not="requested here" --implicit-check-not="is used here" --implicit-check-not=error:
+// RUN: not %kernc -ftemplate-backtrace-limit=3 %s 2>&1 | FileCheck %s --check-prefix=THREE
+// RUN: not %kernc -ftemplate-backtrace-limit=0 %s 2>&1 | FileCheck %s --check-prefix=ALL --implicit-check-not="not shown"
+
+template <typename T> struct Type { using t = typename Type<T*>::t; };
+Type<int32_t>::t of_type() { return 0; }
+// CHECK: :9:{{[0-9]+}}: error: instantiating 'Type' here is more than 512
+// CHECK-COUNT-5: :9:56: note: in the instantiation of 'Type<int32_t{{\*+}}>' requested here
+// CHECK: :9:56: note: (502 steps not shown; -ftemplate-backtrace-limit=0 shows all)
+// CHECK: :9:56: note: in the instantiation of 'Type<int32_t****>' requested here
+// CHECK: :9:56: note: in the instantiation of 'Type<int32_t***>' requested here
+// CHECK: :9:56: note: in the instantiation of 'Type<int32_t**>' requested here
+// CHECK: :9:56: note: in the instantiation of 'Type<int32_t*>' requested here
+// CHECK: :10:1: note: in the instantiation of 'Type<int32_t>' requested here
+
+// THREE: error: instantiating 'Type' here
+// THREE-NEXT: template <
+// THREE-NEXT: ^
+// THREE-NEXT: note: in the instantiation of 'Type<
+// THREE: (509 steps not shown;
+// THREE: 'Type<int32_t*>'
+// THREE: 'Type<int32_t>'
+
+// ALL-COUNT-512: note: in the instantiation of 'Type<
+
+// Ten steps are all said.
+template <int32_t N> struct Ten { using t = typename Ten<N - 1>::t; };
+template <> struct Ten<0> {};
+Ten<10>::t of_ten() { return 0; }
+// CHECK: error: 'Ten<0>' has no member type 't'
+// CHECK-COUNT-9: note: in the instantiation of 'Ten<{{[1-9]}}>' requested here
+// CHECK: :[[@LINE-3]]:1: note: in the instantiation of 'Ten<10>' requested here
+
+template <int32_t N> auto returned() { return returned<N + 1>(); }
+int32_t of_returned() { return returned<0>(); }
+// CHECK: error: instantiating 'returned' here is more than 512
+// CHECK-COUNT-5: 'returned<{{[0-9][0-9][0-9]}}>' requested here
+// CHECK: (502 steps not shown;
+// CHECK-COUNT-4: 'returned<{{[1-4]}}>' requested here
+// CHECK: :[[@LINE-5]]:32: note: in the instantiation of 'returned<0>' requested here
+
+// The bodies below are checked after the code that uses them.
+template <int32_t N> int32_t called() { return called<N + 1>(); }
+int32_t of_called() { return called<0>(); }
+template <int32_t N> struct Member { int32_t f() { return Member<N + 1>{}.f(); } };
+int32_t of_member() { return Member<0>{}.f(); }
+
+template <typename T> int32_t inner(T t) { return t.nothing(); }
+template <typename T> int32_t middle(T t) {
+    auto l = [&](auto x) { return inner(x); };
+    return l(t);
+}
+template <typename T> struct Box { T v; Box(T a) : v(a) { middle(a); } };
+int32_t mixed() { Box<int32_t> b{1}; return b.v; }
+
+// The reason a constraint fails is not a list of 512 reasons either.
+template <typename T> concept First = requires { requires Second<T*>; };
+template <typename T> concept Second = First<T*>;
+template <First T> int32_t constrained(T t) { return 1; }
+int32_t of_constrained() { return constrained(1); }
+// CHECK: error: checking the concept '{{.*}}' is more than 512 concepts deep
+// CHECK: :[[@LINE-2]]:35: error: the constraint of 'constrained' is not satisfied: it leads to itself
+
+// CHECK: error: type 'int32_t' has no members
+// CHECK: note: in the instantiation of 'inner<int32_t>' requested here
+// CHECK: note: in the instantiation of 'lambda::operator()<int32_t>' requested here
+// CHECK: note: in the instantiation of 'middle<int32_t>' requested here
+// CHECK: :58:19: note: the constructor of 'Box<int32_t>' is used here
+// CHECK: error: instantiating 'called' here is more than 512
+// CHECK-COUNT-5: 'called<{{[0-9][0-9][0-9]}}>' requested here
+// CHECK: (502 steps not shown;
+// CHECK-COUNT-4: 'called<{{[1-4]}}>' requested here
+// CHECK: :48:30: note: in the instantiation of 'called<0>' requested here
+// CHECK: error: instantiating 'Member' here is more than 512
+// CHECK-COUNT-5: 'Member<{{[0-9][0-9][0-9]}}>::f' is used here
+// CHECK: (502 steps not shown;
+// CHECK-COUNT-4: 'Member<{{[1-4]}}>::f' is used here
+// CHECK: :50:42: note: 'Member<0>::f' is used here
+
+int32_t main() { return 0; }
