@@ -1816,6 +1816,10 @@ public:
   /// Whether the value has been worked out.
   bool isValued() const { return Valued; }
   void setValued(bool V = true) { Valued = V; }
+  /// An error left it without one: getValue is a guess, for the names that
+  /// follow, and no code may use it.
+  bool isGuessed() const { return Guessed; }
+  void setGuessed() { Guessed = true; }
   static bool classof(const Decl *D) { return D->getKind() == K_Enumerator; }
 
 private:
@@ -1823,6 +1827,7 @@ private:
   const EnumDecl *Parent = nullptr;
   uint64_t Value = 0;
   bool Valued = false;
+  bool Guessed = false;
 };
 
 /// "enum class Color : uint8_t { Red, Green, Blue };" (spec §4.6).

@@ -846,6 +846,7 @@ Sema::ConstantRun Compilation::runConstant(Sema &S, const hir::Expr *E,
   kir::InterpFailure Failure;
   Run.Value = kir::interpret(*F, Ctx, H, Limits, Failure, D.get());
   if (!Run.Value) {
+    Run.OfErrors = Failure.OfErrors;
     Run.Message = std::move(Failure.Message);
     Run.Loc = Failure.Loc;
     Run.Notes = std::move(Failure.Notes);

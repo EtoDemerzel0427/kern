@@ -636,8 +636,9 @@ public:
     return L.copy(Arena);
   }
   llvm::StringRef text(llvm::StringRef S) { return S.copy(Arena); }
-  /// Why a part of it could not be made; empty if all is there.
-  std::string Missing;
+  /// It cannot be run: there is an error in it, or it uses something that
+  /// an error left without a type, a layout or a value it needs.
+  bool Broken = false;
 
 private:
   llvm::BumpPtrAllocator Arena;

@@ -285,7 +285,7 @@ std::optional<unsigned> Sema::checkPackIndexValue(Expr *Index,
     if (!Value)
       return std::nullopt;
     std::optional<llvm::APSInt> V =
-        evaluateConstant(Value, "the index of a pack");
+        requireConstant(Value, "the index of a pack");
     if (!V)
       return std::nullopt;
     if (V->isNegative()) {
@@ -721,8 +721,7 @@ std::optional<uint64_t> Sema::checkValueArg(Expr *E, QualType ParamTy) {
       O ? C.initialize(O, ParamTy, ConversionSite::Argument) : nullptr);
   if (!Value)
     return std::nullopt;
-  std::optional<llvm::APSInt> V =
-      evaluateConstant(Value, "a template argument");
+  std::optional<llvm::APSInt> V = requireConstant(Value, "a template argument");
   return V ? std::optional(V->getZExtValue()) : std::nullopt;
 }
 
@@ -1684,9 +1683,8 @@ void Sema::workOutDefaultArg(const FunctionDecl *F, ParamDecl *P) {
     // Its immediate invocations are computed where it is used (CWG2631):
     // here only whether there are any is found out.
     DeferScope Defer(*this);
-    unsigned Before = Diags.getNumErrors();
     Valid = buildTypedDefault(P, P->getDefaultArg(), P->getType()) &&
-            Diags.getNumErrors() == Before;
+            !Record.typed().Broken;
     PerUse = Defer.found();
   });
   if (PerUse)
@@ -4647,7 +4645,9 @@ void Sema::computeEnumValues(EnumDecl *E) {
   llvm::StringMap<const EnumeratorDecl *> Seen;
   // The value the next name gets if none is written; empty after the
   // largest value of the type.
-  std::optional<llvm::APSInt> Next = llvm::APSInt(llvm::APInt(Width, 0), !Signed);
+  std::optional<llvm::APSInt> Next =
+      llvm::APSInt(llvm::APInt(Width, 0), !Signed);
+  bool Guessing = false;
   for (EnumeratorDecl *Name : E->getEnumerators()) {
     auto [It, New] = Seen.insert({Name->getName(), Name});
     if (!New) {
@@ -4676,19 +4676,8 @@ void Sema::computeEnumValues(EnumDecl *E) {
               Init->getRange());
       }
       if ((Value = C.finish(Value))) {
-        // What goes wrong running it only means there is no value, as
-        // for a constant: the rest of the program is compiled on.
-        unsigned Before = Diags.getNumErrors();
-        {
-          HarmlessRAII Harmless(*this);
-          V = evaluateConstant(Value, "the value of a name of an enum");
-          if (!V && Diags.getNumErrors() == Before) {
-            valueError(Name->getNameLoc(),
-                       "the compiler cannot work out the value of '" +
-                           Name->getName() + "'" +
-                           llvm::StringRef(isWhole() ? "" : OtherErrors));
-          }
-        }
+        // Without a value the rest of the program is compiled on.
+        V = evaluateConstant(Value, "the value of a name of an enum");
         bool Fits = !V || (Signed ? (V->isSigned()
                                          ? V->getSignificantBits() <= Width
                                          : V->getActiveBits() < Width)
@@ -4716,14 +4705,18 @@ void Sema::computeEnumValues(EnumDecl *E) {
                 E->getName() + "' as a wider type");
     }
     // After an error the names go on from zero: one error, not one per
-    // name that follows.
+    // name that follows. None of them has a value anyone can use.
+    Guessing = !V || (Guessing && !Name->getInit());
+    if (Guessing)
+      Name->setGuessed();
     if (!V)
       V = llvm::APSInt(llvm::APInt(Width, 0), !Signed);
     Name->setValue(V->getZExtValue());
     Name->setValued();
     if (New)
-      CurScope->Names[Name->getName()] = Ctx.create<ConstantDecl>(
-          Name->getName(), Name->getNameLoc(), U, Name->getValue());
+      CurScope->Names[Name->getName()] =
+          Ctx.create<ConstantDecl>(Name->getName(), Name->getNameLoc(),
+                                   Guessing ? QualType() : U, Name->getValue());
     if (*V == llvm::APSInt::getMaxValue(Width, !Signed))
       Next.reset();
     else
@@ -4834,6 +4827,8 @@ bool Sema::resolveName(EnumeratorExpr *E, Named &N) {
           E->getRange());
     return false;
   }
+  if (Name->isGuessed())
+    return false; // reported where its value is written
   // Between the braces of its enum a name has the type the enum is
   // stored as, as in C++: "All = Flags::Read | Flags::Write".
   if (D == EnumBeingValued)

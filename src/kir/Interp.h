@@ -68,6 +68,9 @@ struct InterpFailure {
   /// 'f(3)'", and anything else worth saying, such as where a variable is
   /// declared.
   std::vector<std::pair<llvm::SMLoc, std::string>> Notes;
+  /// It needs something that has an error, which has been reported: there
+  /// is nothing more to say, and no message.
+  bool OfErrors = false;
   /// It stopped while destroying the value, not while computing it.
   bool Destroying = false;
 };

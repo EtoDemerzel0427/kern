@@ -859,7 +859,8 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
     return N.is(D, C->getType());
   // A name of an enum that "using enum" brought in.
   if (const auto *Name = dyn_cast<EnumeratorDecl>(D))
-    return N.is(D, Name->getParent()->getType());
+    return N.is(D,
+                Name->isGuessed() ? QualType() : Name->getParent()->getType());
   if (auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal())
     return checkGlobal(V, E->getLoc()) && N.is(D, V->getType());
   if (const auto *V = dyn_cast<VarDecl>(D))

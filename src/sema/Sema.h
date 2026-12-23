@@ -123,6 +123,9 @@ public:
     std::vector<std::pair<llvm::SMLoc, std::string>> Notes;
     /// It went wrong destroying the value: "destroying it ...".
     bool Destroying = false;
+    /// Or: it needs something that has an error, which has been reported.
+    /// There is no message: it is not said again.
+    bool OfErrors = false;
   };
   /// Runs E, part of Code, inside function Context (null outside every
   /// function), to a value of type T. Set by the driver, which has the KIR
@@ -146,9 +149,6 @@ public:
   /// into KIR (OnBodyChecked) if the program has no errors. Returns the
   /// declaration with the body, or null if there is none.
   const FunctionDecl *prepareBody(const FunctionDecl *F);
-  /// Whether every error so far is harmless: the program can still be
-  /// turned into KIR and run.
-  bool isWhole() const;
   /// Whether F's body was checked and can be run: checking it found no
   /// error, and nothing it uses is left broken by errors elsewhere. Only
   /// such bodies become KIR, so a constant that runs nothing else can be
@@ -185,37 +185,21 @@ private:
                                 const llvm::Twine &What) {
     return runConstant(E, T, What, RunOptions());
   }
-  void explainNotRun(const hir::Expr *E, const llvm::Twine &What);
-  /// How many of the errors so far leave every tree whole: the value of
-  /// a constant cannot be worked out, but its type is known, or a
-  /// static_assert fails. Code is still made and run after them, so that
-  /// every such error of a program is reported at once.
-  unsigned HarmlessErrors = 0;
-  /// Errors that are not harmless, without those of the function bodies
-  /// checked in the middle of other code (a constant runs one first):
-  /// they make that body unsound, not the code that asked for it.
-  unsigned realErrors() const;
-  unsigned ErrorsOfNestedBodies = 0;
-  /// Counts the uses, after an error, of something that error left
-  /// without a type or a layout: code that saw one cannot be run.
-  unsigned UnsoundUses = 0;
+  /// The code being checked cannot be run (hir::Body::Broken).
+  void markBroken();
   /// Checked bodies that cannot be run (isBodySound).
   llvm::DenseSet<const FunctionDecl *> UnsoundBodies;
   /// Whether an object of type T can be laid out: no class in it, by value
   /// or behind a pointer, was left invalid by an error.
   bool isSoundType(QualType T) const;
-  /// Whether every object in E can be, so that E can be run.
+  /// Whether an object of type T can be made without a constructor: no
+  /// default value it takes has an error. A constructor is code of its own.
+  bool hasSoundDefaults(QualType T) const;
+  /// The same for the members of R, which a constructor of it makes.
+  bool hasSoundMembers(const RecordDecl *R) const;
+  /// Whether E can be run, as far as what it is made of tells: the code of
+  /// the functions it calls has an answer of its own (isBodySound).
   bool isSound(hir::Expr *E) const;
-  /// Why a constant is not worked out in a program with errors.
-  static constexpr const char *OtherErrors =
-      ": computing it runs code of the program, which waits until the "
-      "other errors are fixed";
-  /// Marks the code during its life as the working out of a value whose
-  /// absence leaves the trees whole.
-  struct HarmlessRAII {
-    explicit HarmlessRAII(Sema &S) : Saved(S.ValueOnly, true) {}
-    llvm::SaveAndRestore<bool> Saved;
-  };
   /// The local constexpr variables whose values are known, innermost
   /// last, with their types. A function made from a template has its own
   /// values for the same variables; they come after those of a function
@@ -1403,6 +1387,9 @@ private:
   /// Empty for null, which has been reported.
   std::optional<llvm::APSInt> evaluateConstant(const hir::Expr *E,
                                                const llvm::Twine &What);
+  /// The same for a value that the code being checked cannot do without.
+  std::optional<llvm::APSInt> requireConstant(const hir::Expr *E,
+                                              const llvm::Twine &What);
   /// "What has to be a constant, and this cannot be computed": Culprit
   /// has no value while compiling.
   void reportNotConstant(const hir::Expr *Culprit, const llvm::Twine &What);
@@ -1416,12 +1403,11 @@ private:
 
   void error(llvm::SMLoc Loc, const llvm::Twine &Msg,
              llvm::ArrayRef<llvm::SMRange> Ranges = {});
-  /// An error that says only that a value is missing: harmless where that
-  /// leaves the trees whole (ValueOnly).
+  /// An error that says only that something has no value, or that a
+  /// static_assert fails. The code it is in can still be run, unless it
+  /// needs the value (requireConstant).
   void valueError(llvm::SMLoc Loc, const llvm::Twine &Msg,
                   llvm::ArrayRef<llvm::SMRange> Ranges = {});
-  void report(llvm::SMLoc Loc, const llvm::Twine &Msg,
-              llvm::ArrayRef<llvm::SMRange> Ranges, bool Harmless);
   void note(llvm::SMLoc Loc, const llvm::Twine &Msg);
   /// Something that is allowed and probably a mistake. Said once for a
   /// place in the source, however many times a template is checked.

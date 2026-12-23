@@ -123,8 +123,8 @@ hir::Expr *TypedChecker::created(InitListExpr *E, QualType T) {
 hir::Expr *TypedChecker::finish(hir::Expr *H) {
   if (H) {
     S.findUses(H);
-    if (!S.isWhole() && !S.Trap && !S.Held && !S.isSound(H))
-      ++S.UnsoundUses;
+    if (S.Diags.hasErrors() && !S.Held && !S.isSound(H))
+      S.markBroken();
     return H;
   }
   if (S.Trap || S.Unevaluated)
@@ -132,8 +132,7 @@ hir::Expr *TypedChecker::finish(hir::Expr *H) {
   if (!S.Diags.hasErrors() && !S.Held)
     S.error(Parts.empty() ? S.UseLoc : Parts.back()->Loc,
             "this is a bug of the compiler: " + (Why.empty() ? "?" : Why));
-  ++S.UnsoundUses;
-  Out.Missing = Why.empty() ? "an error" : Why;
+  Out.Broken = true;
   for (hir::Expr *Part : Parts)
     S.findUses(Part);
   return nullptr;

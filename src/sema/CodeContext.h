@@ -59,7 +59,6 @@ struct QuestionContext {
     llvm::SMLoc Loc;
     std::string Msg;
     std::vector<llvm::SMRange> Ranges;
-    bool Harmless = false;
     /// The error is that the computation needs an object it does not
     /// have: a member, 'this' (Sema::computeWholeObject).
     bool NoObject = false;
@@ -68,11 +67,6 @@ struct QuestionContext {
   /// The code being checked is never run: what it calls does not count as
   /// used, so nothing is compiled because of it.
   bool Unevaluated = false;
-  /// Whether a missing value would leave the trees whole: while working
-  /// out the value of a constant or the condition of a static_assert,
-  /// not while checking some other code that needs. Sema::valueError
-  /// then reports one.
-  bool ValueOnly = false;
   /// Checking the body of a function of another module only for its
   /// return type: its code is that module's, not made here.
   bool OnlyForReturnType = false;

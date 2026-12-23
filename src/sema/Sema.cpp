@@ -37,18 +37,21 @@ void Sema::onNewStack(llvm::function_ref<void()> Fn) {
   });
 }
 
+void Sema::markBroken() {
+  if (Body && !Trap)
+    typedBody().Broken = true;
+}
+
 void Sema::error(llvm::SMLoc Loc, const llvm::Twine &Msg,
                  llvm::ArrayRef<llvm::SMRange> Ranges) {
-  report(Loc, Msg, Ranges, /*Harmless=*/false);
+  // Held, it is an error of the code only if it is let through.
+  if (!Held)
+    markBroken();
+  valueError(Loc, Msg, Ranges);
 }
 
 void Sema::valueError(llvm::SMLoc Loc, const llvm::Twine &Msg,
                       llvm::ArrayRef<llvm::SMRange> Ranges) {
-  report(Loc, Msg, Ranges, /*Harmless=*/ValueOnly);
-}
-
-void Sema::report(llvm::SMLoc Loc, const llvm::Twine &Msg,
-                  llvm::ArrayRef<llvm::SMRange> Ranges, bool Harmless) {
   if (Trap) {
     if (Trap->Errors++ == 0)
       Trap->First = Msg.str();
@@ -56,12 +59,9 @@ void Sema::report(llvm::SMLoc Loc, const llvm::Twine &Msg,
   }
   if (Held) {
     Held->push_back({HeldDiag::Error, Loc, Msg.str(),
-                     std::vector<llvm::SMRange>(Ranges.begin(), Ranges.end()),
-                     Harmless});
+                     std::vector<llvm::SMRange>(Ranges.begin(), Ranges.end())});
     return;
   }
-  if (Harmless)
-    ++HarmlessErrors;
   Diags.error(Loc, Msg, Ranges);
 }
 
@@ -1712,7 +1712,6 @@ static bool isListOnStack(const hir::Expr *H) {
 }
 
 void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
-  unsigned ErrorsBefore = realErrors();
   std::optional<ImmediateScope> Immediates(std::in_place, *this);
   for (FieldDecl *F : R->getFields()) {
     Expr *Init = F->getDefaultInit();
@@ -1744,15 +1743,13 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
   }
   finishImmediates(nullptr);
   Immediates.reset();
-  // An initializer with an error leaves no way to make an object of the
-  // class: code that makes one cannot be turned into KIR or run.
-  if (realErrors() != ErrorsBefore)
-    R->setInvalid();
   // Checked once the class is complete, so they may ask for its size, and
   // for a class made from a template, for each one, as in C++. They are
   // code of the class, also when it is completed for a function that
   // uses it.
   llvm::SaveAndRestore<const CodeRecord *> InAssert(LambdaBody, Body);
+  // One that is wrong does not keep an object from being made.
+  llvm::SaveAndRestore<bool> OfDefaults(typedBody().Broken);
   for (StaticAssertStmt *A : R->getStaticAsserts())
     checkStaticAssert(A);
 }
@@ -4168,28 +4165,10 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   // and they go to its module as well. That is also the module whose set
   // they belong in when the body is checked because something else, a
   // constant say, runs it first.
-  // Whether the body can be run: no error, and nothing broken used.
-  unsigned ErrorsAtStart = realErrors();
-  unsigned UnsoundAtStart = UnsoundUses;
-  auto Sound = [&] {
-    if (realErrors() != ErrorsAtStart || UnsoundUses != UnsoundAtStart ||
-        F->getBody()->hasParseErrors())
-      return false;
-    // What it returns, and its parameters, are made and destroyed here.
-    if (!isWhole()) {
-      if (!isSoundType(F->getReturnType()))
-        return false;
-      for (const ParamDecl *P : F->getParams())
-        if (!isSoundType(P->getType()))
-          return false;
-    }
-    // A constructor or destructor deals with every member, also through
-    // default member initializers and destructors not written here.
-    if (const RecordDecl *R = F->getParent();
-        R && !isWhole() && (F->isConstructor() || F->isDestructor()))
-      return isSoundType(R->getType());
-    return true;
-  };
+  CodeRecord Record(F->getNumLocals());
+  Body = &Record;
+  if (F->getBody()->hasParseErrors())
+    markBroken();
   // It uses its class, and it makes and destroys its parameters and what
   // it returns.
   if (const RecordDecl *R = F->getParent(); R && !R->isClosure())
@@ -4197,12 +4176,6 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   for (const ParamDecl *P : F->getParams())
     requireComplete(P->getType(), nullptr);
   requireComplete(F->getReturnType(), nullptr);
-  // Afterwards, the body's own errors and broken uses are its own: the
-  // code around it, if any, only calls it.
-  llvm::scope_exit Contain([&] {
-    ErrorsOfNestedBodies += realErrors() - ErrorsAtStart;
-    UnsoundUses = UnsoundAtStart;
-  });
   llvm::SaveAndRestore<UseSet *> BodyUses(CurUses);
   if (Deps && !F->isInstantiated() && !F->isInClosure() &&
       (F->isConstexpr() || F->getCanonical()->isConstexpr())) {
@@ -4214,8 +4187,6 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
     Uses.Also = Home ? &Deps->of(Home) : nullptr;
     CurUses = &Uses;
   }
-  CodeRecord Record(F->getNumLocals());
-  Body = &Record;
 
   UseLoc = F->getNameLoc();
 
@@ -4298,7 +4269,24 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   // the body was the first to name are checked before that: code that
   // creates such an object evaluates them.
   checkInstantiatedMemberInits();
-  if (!Sound() || !Record.typed().Missing.empty())
+  // What it returns, and its parameters, are made and destroyed here. A
+  // constructor or destructor deals with every member, also through
+  // default member initializers and destructors not written here.
+  auto IsSound = [&] {
+    if (Record.typed().Broken)
+      return false;
+    if (!Diags.hasErrors())
+      return true;
+    const RecordDecl *R = F->getParent();
+    return isSoundType(F->getReturnType()) &&
+           llvm::all_of(
+               F->getParams(),
+               [&](const ParamDecl *P) { return isSoundType(P->getType()); }) &&
+           (!R || (!F->isConstructor() && !F->isDestructor()) ||
+            isSoundType(R->getType())) &&
+           (!F->isConstructor() || hasSoundMembers(R));
+  };
+  if (!IsSound())
     UnsoundBodies.insert(F);
   else if (OnBodyChecked && !OnlyForReturnType)
     OnBodyChecked(F, Record.typed());
@@ -4397,7 +4385,9 @@ void Sema::checkSynthesizedBody(FunctionDecl *F) {
   // template too.
   checkInstantiatedMemberInits();
   // Made from the members: it can be run if the class can be laid out.
-  if (!isWhole() && !isSoundType(R->getType()))
+  if (Diags.hasErrors() &&
+      (Record.typed().Broken || !isSoundType(R->getType()) ||
+       (F == R->getDefaultConstructor() && !hasSoundMembers(R))))
     UnsoundBodies.insert(F);
   else if (OnBodyChecked && !OnlyForReturnType)
     OnBodyChecked(F, Record.typed());
@@ -4464,12 +4454,6 @@ void Sema::checkBodyElsewhere(FunctionDecl *F, ModuleDecl *Home,
   InstantiationDepth = Switch.outer().InstantiationDepth;
   OnlyForReturnType = OnlyType;
   checkFunctionBody(F);
-}
-
-bool Sema::isWhole() const { return Diags.getNumErrors() == HarmlessErrors; }
-
-unsigned Sema::realErrors() const {
-  return Diags.getNumErrors() - HarmlessErrors - ErrorsOfNestedBodies;
 }
 
 bool Sema::isSoundType(QualType T) const {
@@ -4902,7 +4886,7 @@ hir::Stmt *Sema::checkSwitch(SwitchStmt *S) {
         continue;
       }
       std::optional<llvm::APSInt> V =
-          evaluateConstant(C.finish(C.value(Label.E)), "the value of a case");
+          requireConstant(C.finish(C.value(Label.E)), "the value of a case");
       if (!V)
         continue;
       unsigned Width = Ty->getIntegerWidth();
@@ -4963,7 +4947,7 @@ hir::Stmt *Sema::checkSwitch(SwitchStmt *S) {
     std::string Missing;
     unsigned Count = 0;
     for (const EnumeratorDecl *Name : Ty->getEnumDecl()->getEnumerators())
-      if (!Seen.count(Name->getValue()) && ++Count <= 4)
+      if (!Name->isGuessed() && !Seen.count(Name->getValue()) && ++Count <= 4)
         Missing += (Missing.empty() ? "'" : ", '") + Name->getName().str() + "'";
     if (Count > 4)
       Missing += " and " + std::to_string(Count - 4) + " more";
@@ -5297,7 +5281,6 @@ void Sema::workOutGlobal(VarDecl *V) {
     llvm::SaveAndRestore<Scope *> Around(AroundPiece, CurScope);
     llvm::SaveAndRestore<unsigned> Compiling(CompileTimeOnly,
                                              CompileTimeOnly + 1);
-    unsigned Before = Diags.getNumErrors();
     bool DeclaresFunction = false;
     if (V->getTypeRepr() && V->getInitArgs().empty() &&
         !findPlaceholder(V->getTypeRepr()))
@@ -5326,8 +5309,7 @@ void Sema::workOutGlobal(VarDecl *V) {
       // Whether there is a value or not, the variable has its type.
       if (Ty)
         V->setType(V->isConstexpr() ? Ty.withConst() : Ty);
-      HarmlessRAII Harmless(*this);
-      if (Typed && Ty && Diags.getNumErrors() == Before) {
+      if (Typed && Ty && !Record.typed().Broken) {
         std::string What =
             (V->isConstinit() ? "the first value of '" : "the value of '") +
             V->getName().str() + "'";
@@ -5352,17 +5334,9 @@ void Sema::workOutGlobal(VarDecl *V) {
                 pathOfFields(Var.StaticObject->getRecordDecl(), Var.BoundPath);
           Value = Address;
         }
-        if (!Value) {
-          // Unless running it said why.
-          if (Diags.getNumErrors() == Before)
-            valueError(V->getNameLoc(),
-                       "the compiler cannot work out the " +
-                           llvm::StringRef(V->isConstinit() ? "first " : "") +
-                           "value of '" + V->getName() + "'" +
-                           llvm::StringRef(isWhole() ? "" : OtherErrors));
-        } else {
+        // If there is none, it has been said why.
+        if (Value)
           V->setValue(Value);
-        }
       }
     }
     });
@@ -5387,7 +5361,6 @@ void Sema::checkStaticAssert(StaticAssertStmt *A) {
   }
   if (!Typed)
     return;
-  HarmlessRAII Harmless(*this);
   std::optional<llvm::APSInt> Cond =
       evaluateConstant(Typed, "the condition of a static_assert");
   if (Cond && !Cond->getBoolValue())
@@ -5559,12 +5532,12 @@ hir::Declare *Sema::checkLocalVar(VarDecl *V, QualType ListType) {
   // an error reported before, or of a class an error left invalid, cannot
   // be run, nor can the body it is in.
   llvm::scope_exit NoteUnsound([&] {
-    if (!isWhole() &&
+    if (Diags.hasErrors() &&
         (!isSoundType(Body->var(V).Ty) ||
          llvm::any_of(V->getBindings(), [&](const VarDecl *Name) {
            return !isSoundType(Body->var(Name).Ty);
          })))
-      ++UnsoundUses;
+      markBroken();
   });
   // Whatever goes wrong, the name is declared at the end, so that later uses
   // do not each report "undeclared name" on top of the real error. A null
@@ -5753,7 +5726,6 @@ hir::Declare *Sema::checkLocalVar(VarDecl *V, QualType ListType) {
     } else if (V->isConstexpr() && !V->isGlobal()) {
       // What it is bound to has to be known while compiling, as in C++;
       // the program binds it as any other reference.
-      HarmlessRAII Harmless(*this);
       if (const ConstValue *Bound =
               referenceValue(V, Init, "the initializer of a constexpr variable",
                              /*Lasting=*/false)) {
@@ -5943,7 +5915,6 @@ hir::Declare *Sema::checkLocalVar(VarDecl *V, QualType ListType) {
   VarInfo &Var = Body->var(V);
   if (V->isConstexpr() && !V->isGlobal() && !V->isStaticLocal()) {
     // A value that cannot be worked out leaves the variable whole.
-    HarmlessRAII Harmless(*this);
     Var.Constant = variableValue(V, Init, Ty,
                                  "the initializer of a constexpr variable", {});
     if (Var.Constant)
@@ -5952,9 +5923,6 @@ hir::Declare *Sema::checkLocalVar(VarDecl *V, QualType ListType) {
   Var.Ty = IsConst ? Ty.withConst() : Ty;
   if (V->isStaticLocal()) {
     Var.StaticObject = Ty;
-    std::optional<HarmlessRAII> Harmless;
-    if (V->isConstexpr())
-      Harmless.emplace(*this);
     checkStaticLocal(V, Init);
     if (!Var.Ty)
       return nullptr;
@@ -5967,15 +5935,7 @@ const ConstValue *Sema::referenceValue(VarDecl *V, hir::Expr *Init,
   const VarInfo &Var = Body->var(V);
   const auto *Temp = dyn_cast<hir::Temp>(hir::wholeObject(Init));
   if (!Temp) {
-    unsigned Before = Diags.getNumErrors();
-    const ConstValue *Value =
-        runConstant(Init, Var.Ty, What, {/*Constinit=*/!V->isConstexpr()});
-    if (!Value && Diags.getNumErrors() == Before) {
-      valueError(V->getNameLoc(),
-                 "the compiler cannot work out " + What +
-                     llvm::StringRef(isWhole() ? "" : OtherErrors));
-    }
-    return Value;
+    return runConstant(Init, Var.Ty, What, {/*Constinit=*/!V->isConstexpr()});
   }
   llvm::SMLoc Loc = Temp->loc();
   llvm::SMRange Range = Temp->range();
@@ -6067,7 +6027,6 @@ void Sema::checkStaticLocal(VarDecl *V, const hir::Expr *Init) {
   // control gets to the declaration. The same values as there (spec
   // §3.3); a reference is always bound when control gets there.
   const ConstValue *Value = nullptr;
-  unsigned Before = Diags.getNumErrors();
   bool MustBeKnown = V->isConstinit() || V->isConstexpr();
   bool NeedsDestruction =
       Ty->isRecord() && Ty->getRecordDecl()->needsDestruction();
@@ -6093,10 +6052,6 @@ void Sema::checkStaticLocal(VarDecl *V, const hir::Expr *Init) {
                            /*Immediate=*/false, /*Quiet=*/!MustBeKnown});
   }
   if (V->isConstinit() && !Value) {
-    if (Diags.getNumErrors() == Before)
-      error(V->getNameLoc(), "the compiler cannot work out the first value "
-                             "of '" + V->getName() + "'" +
-                                 llvm::StringRef(isWhole() ? "" : OtherErrors));
     Var.Ty = {};
     return;
   }
@@ -6168,7 +6123,7 @@ hir::Stmt *Sema::checkIf(IfStmt *If) {
   bool CheckThen = true, CheckElse = true, TakeThen = false;
   if (If->isConstexpr()) {
     std::optional<llvm::APSInt> Cond =
-        evaluateConstant(Typed, "the condition of 'if constexpr'");
+        requireConstant(Typed, "the condition of 'if constexpr'");
     if (Cond) {
       TakeThen = Cond->getBoolValue();
       Body->setSo(If, TakeThen);

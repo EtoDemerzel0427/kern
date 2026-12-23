@@ -111,6 +111,12 @@ void Sema::noteImmediate(const FunctionDecl *F) {
 }
 
 Sema::ConstantRun Sema::runDefault(const RecordDecl *R) {
+  if (Diags.hasErrors() &&
+      (!isSoundType(R->getType()) || !hasSoundDefaults(R->getType()))) {
+    ConstantRun Run;
+    Run.OfErrors = true;
+    return Run;
+  }
   return RunConstant(typedDefault(R->getType(), R->getNameLoc()), R->getType(),
                      typedBody(), CurFunction, /*Result=*/nullptr,
                      /*Destroy=*/false);
@@ -163,7 +169,9 @@ bool Sema::computeImmediate(hir::Expr *&E, const FunctionDecl *F,
     return true;
   }
   // Nothing to say: errors elsewhere left the code unable to run.
-  if (!Diags.empty())
+  if (Diags.empty())
+    markBroken();
+  else
     PendingImmediates.push_back({E->Loc, E->range(), F, std::move(Diags)});
   return false;
 }
@@ -183,13 +191,17 @@ void Sema::checkImmediateDefault(const RecordDecl *R, llvm::SMLoc Loc) {
 void Sema::computeImmediateDefault(const RecordDecl *R,
                                    const FunctionDecl *Ctor,
                                    llvm::SMLoc UseLoc) {
-  if (typedBody().defaultObject(R) || !RunConstant || !isWhole())
+  if (typedBody().defaultObject(R) || !RunConstant)
     return;
   // Made the same way each time: once for the code being checked.
   ConstantRun Run =
       runDefault(R);
   if (Run.Value) {
     setDefaultObject(R, Run.Value);
+    return;
+  }
+  if (Run.OfErrors) {
+    markBroken();
     return;
   }
   std::string What = "an object of '" + R->getName().str() +
@@ -223,13 +235,6 @@ void Sema::computeWholeObject(const RecordDecl *R, hir::Expr **E,
       NeedsObject |= D.NoObject;
   if (!NeedsObject)
     return;
-  // Made without an expression, the object can only be computed in a
-  // program that can run; in one with errors, what the members would say
-  // is beside the point, as the whole is what C++ computes.
-  if (!E && !isWhole()) {
-    PendingImmediates.resize(Before);
-    return;
-  }
   const FunctionDecl *Callee = PendingImmediates[Before].Callee;
   std::string Why =
       E ? "this initialization is an immediate invocation, computed while "
@@ -281,7 +286,7 @@ void Sema::computeWholeObject(const RecordDecl *R, hir::Expr **E,
       setDefaultObject(R, V);
     return;
   }
-  // Errors elsewhere: what is pending says enough.
+  // Because of errors elsewhere: what is pending says enough.
   if (Diags.empty())
     return;
   Diags.push_back({HeldDiag::Note, Loc, Why, {}});
@@ -330,7 +335,7 @@ void Sema::reportImmediate(PendingImmediate &P) {
   for (HeldDiag &D : P.Diags)
     switch (D.TheKind) {
     case HeldDiag::Error:
-      report(D.Loc, D.Msg, D.Ranges, D.Harmless);
+      error(D.Loc, D.Msg, D.Ranges);
       break;
     case HeldDiag::Warning:
       warning(D.Loc, D.Msg, D.Ranges);
@@ -445,6 +450,8 @@ void Sema::useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
         buildTypedDefault(D, cast<FieldDecl>(D)->getDefaultInit(),
                           cast<FieldDecl>(D)->getType());
     });
+    if (Use.typed().Broken)
+      markBroken();
     // What cannot be computed is reported where the code is used, which
     // is what C++ computes it for, unless that is computed as a whole.
     for (size_t I = Before; I < PendingImmediates.size(); ++I) {

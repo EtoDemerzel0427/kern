@@ -237,6 +237,14 @@ std::optional<llvm::APSInt> Sema::evaluateConstant(const hir::Expr *E,
   return fromBits(Value->TheKind == ConstValue::Int ? Value->Int64 : 0, T);
 }
 
+std::optional<llvm::APSInt> Sema::requireConstant(const hir::Expr *E,
+                                                  const llvm::Twine &What) {
+  std::optional<llvm::APSInt> Value = evaluateConstant(E, What);
+  if (!Value)
+    markBroken();
+  return Value;
+}
+
 /// The variable E is, or null.
 static const VarDecl *variableOf(const hir::Expr *E) {
   if (const auto *G = dyn_cast<hir::Global>(E))
@@ -334,39 +342,20 @@ void Sema::reportNotConstant(const hir::Expr *Culprit,
              Range);
 }
 
-/// E, which has to be a constant, cannot be run: the program has errors.
-/// Only what is certain is said, as the errors may be why there is no value.
-void Sema::explainNotRun(const hir::Expr *E, const llvm::Twine &What) {
-  // The part to blame, as far as the evaluator here can tell.
-  const hir::Expr *Culprit = E;
-  if (isIntegral(E->Ty.withoutConst()))
-    if (const hir::Expr *Part = evaluate(E).NotConstant)
-      Culprit = Part;
-  if (const auto *R = dyn_cast<hir::Read>(Culprit))
-    Culprit = R->Place;
-  const FunctionDecl *Callee = nullptr;
-  if (const auto *Call = dyn_cast<hir::Call>(Culprit))
-    Callee = Call->F;
-  // Only running follows a reference to what it is bound to.
-  auto NamesReference = [&] {
-    if (const auto *L = dyn_cast<hir::Local>(Culprit))
-      return L->Through;
-    const VarDecl *V = variableOf(Culprit);
-    return V && V->getType() && V->getType()->isReference();
-  };
-  if (Callee && !Callee->isConstexpr() &&
-      !Callee->getCanonical()->isConstexpr() && !Callee->isInClosure()) {
-    valueError(Culprit->Loc,
-               What + " has to be a constant, and computing it calls '" +
-                   Callee->getName() + "', which is not constexpr",
-               Culprit->range());
-    note(Callee->getNameLoc(), "'" + Callee->getName() + "' is declared here");
-  } else if (!RunConstant ||
-             (llvm::isa_and_present<DeclRefExpr>(Culprit->Written) &&
-              !NamesReference()) ||
-             constinitNamedBy(Culprit)) {
-    reportNotConstant(Culprit, What);
-  }
+bool Sema::hasSoundMembers(const RecordDecl *R) const {
+  if (R->getCode() && R->getCode()->Broken)
+    return false;
+  return llvm::all_of(R->getFields(), [&](const FieldDecl *F) {
+    QualType T = F->getType();
+    while (T && T->isArray())
+      T = T->getElementType();
+    return hasSoundDefaults(T);
+  });
+}
+
+bool Sema::hasSoundDefaults(QualType T) const {
+  return !T || !T->isRecord() || T->getRecordDecl()->hasConstructors() ||
+         hasSoundMembers(T->getRecordDecl());
 }
 
 bool Sema::isSound(hir::Expr *E) const {
@@ -382,6 +371,10 @@ bool Sema::isSound(hir::Expr *E) const {
     return false;
   if (const auto *C = dyn_cast<hir::Construct>(E); C && !Takes(C->Ctor))
     return false;
+  if ((E->K == hir::Kind::Aggregate || E->K == hir::Kind::Array ||
+       E->K == hir::Kind::Default) &&
+      !hasSoundDefaults(E->Ty))
+    return false;
   bool Sound = true;
   hir::forEachPart(E,
                    [&](hir::Expr *&Part) { Sound = Sound && isSound(Part); });
@@ -391,14 +384,9 @@ bool Sema::isSound(hir::Expr *E) const {
 const ConstValue *Sema::runConstant(const hir::Expr *E, QualType T,
                                     const llvm::Twine &What,
                                     RunOptions Options) {
-  // Running needs the KIR of a program without errors.
-  if (!RunConstant || (!isWhole() && !isSound(const_cast<hir::Expr *>(E)))) {
-    // What a reference is bound to is an address: what can be said is about
-    // values.
-    if (!Options.Quiet && !T->isReference())
-      explainNotRun(E, What);
+  // What is wrong with it has been reported.
+  if (Diags.hasErrors() && !isSound(const_cast<hir::Expr *>(E)))
     return nullptr;
-  }
   llvm::SMLoc At = E->loc();
   llvm::SMRange Range = E->written() ? E->range() : llvm::SMRange();
   bool Destroy = !Options.Constinit && T->isRecord() &&
@@ -421,7 +409,10 @@ const ConstValue *Sema::runConstant(const hir::Expr *E, QualType T,
           Range);
     return nullptr;
   }
-  if (Run.Value || Options.Quiet)
+  if (Run.OfErrors && !Diags.hasErrors())
+    valueError(At, "this is a bug of the compiler: " + What +
+                       " depends on an error that has not been reported");
+  if (Run.Value || Run.OfErrors || Options.Quiet)
     return Run.Value;
   if (Run.NotConstant) {
     reportNotConstant(Run.NotConstant, What);

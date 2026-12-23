@@ -257,6 +257,12 @@ private:
     }
     return false;
   }
+  /// It cannot go on because of an error that has been reported.
+  bool failOfErrors() {
+    if (!Failed)
+      Failure.OfErrors = Failed = true;
+    return false;
+  }
   /// Whether Fr runs code written in the module std: a function of it, a
   /// member of one of its classes, or a function made from one of its
   /// templates.
@@ -1393,11 +1399,7 @@ bool Interp::globalAlloc(const VarDecl *V, uint32_t &Id) {
   }
   Cell C;
   if (!T || !fromConstValue(Value, T.withoutConst(), C)) {
-    if (!Failed) {
-      fail("uses '" + V->getName() +
-           "', whose value the compiler could not work out");
-      noteAt(V->getNameLoc(), "'" + V->getName() + "' is declared here");
-    }
+    failOfErrors();
     return false;
   }
   Allocs[Id].Root = std::move(C);
@@ -1454,12 +1456,8 @@ bool Interp::temporaryAlloc(const VarDecl *V, uint32_t &Id) {
     Allocs[Id].Root = makeCell(T);
     return true;
   }
-  if (!T || !fromConstValue(V->getTemporaryValue(), T.withoutConst(), C)) {
-    if (!Failed)
-      fail("uses '" + V->getName() +
-           "', whose value the compiler could not work out");
-    return false;
-  }
+  if (!T || !fromConstValue(V->getTemporaryValue(), T.withoutConst(), C))
+    return failOfErrors();
   Allocs[Id].Root = std::move(C);
   Allocs[Id].ReadOnly = true;
   return true;
@@ -1476,8 +1474,7 @@ bool Interp::constObjectAlloc(const ConstValue *Init, QualType T,
                           Var ? Var->getNameLoc() : llvm::SMLoc());
     Cell Value;
     if (!fromConstValue(Init, T, Value))
-      return fail("uses " + Name +
-                  ", whose value the compiler could not work out");
+      return failOfErrors();
     Allocs[It->second].Root = std::move(Value);
     Allocs[It->second].ReadOnly = true;
     if (!Var)
@@ -2319,9 +2316,7 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
       break;
     case InterpHost::Missing::Errors:
       // Its body has errors, or uses something that has: reported there.
-      return fail("calls '" + nameOf(Callee) +
-                  "', which cannot run until the errors in it, or in what "
-                  "it uses, are fixed");
+      return failOfErrors();
     case InterpHost::Missing::BeingChecked:
       fail("calls '" + nameOf(Callee) + "' from inside its own body, "
            "which is not compiled until it has been checked");
