@@ -219,12 +219,19 @@ private:
 class FunctionTypeRepr : public TypeRepr {
 public:
   FunctionTypeRepr(TypeRepr *Return, llvm::ArrayRef<TypeRepr *> Params,
-                   bool IsVariadic, llvm::SMRange Range)
+                   llvm::ArrayRef<llvm::StringRef> Names, bool IsVariadic,
+                   llvm::SMRange Range)
       : TypeRepr(K_Function, /*IsConst=*/false, Range), Return(Return),
-        Params(Params), IsVariadic(IsVariadic) {}
+        Params(Params), Names(Names), IsVariadic(IsVariadic) {}
 
   TypeRepr *getReturnType() const { return Return; }
   llvm::ArrayRef<TypeRepr *> getParams() const { return Params; }
+  /// The name written with parameter I, which only a 'decltype' in the
+  /// ones after it can use. Empty if there is none, or a pack is in front
+  /// of it.
+  llvm::StringRef getParamName(size_t I) const {
+    return I < Names.size() ? Names[I] : llvm::StringRef();
+  }
   /// "...", for a C function that takes more arguments.
   bool isVariadic() const { return IsVariadic; }
 
@@ -233,6 +240,7 @@ public:
 private:
   TypeRepr *Return;
   llvm::ArrayRef<TypeRepr *> Params;
+  llvm::ArrayRef<llvm::StringRef> Names;
   bool IsVariadic;
 };
 

@@ -1,0 +1,1010 @@
+// Audit of N4950 9.3 [dcl.decl]: declarators, the names of types without
+// one, what tells a declaration from an expression, pointers, references,
+// arrays, functions and default arguments; docs/audit/dcl.decl.md.
+// test/audit/Inputs/dcl-decl.cpp has the same programs in C++;
+// utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- general1-c-declarators.kn
+int32_t f(int32_t x) { return x; }
+struct S {
+    int32_t (*cb)(int32_t); // expect-error: Kern has no declarators written around a name
+};
+int32_t apply(int32_t (*g)(int32_t), int32_t x) { return g(x); } // expect-error: Kern has no declarators written around a name
+int32_t (*pick(int32_t x))(int32_t) { return nullptr; } // expect-error: a function that returns one is 'auto f(...) -> R(*)(Args...)'
+int32_t main() {
+    int32_t (*fp)(int32_t) = &f; // expect-error: Kern has no declarators written around a name
+    int32_t (x) = 3; // expect-error: Kern has no parentheses around the name in a declaration
+    int32_t a[3] = {1, 2, 3}; // expect-error: C arrays are not part of Kern
+    int32_t (*pa)[3]; // expect-error: C arrays are not part of Kern, nor pointers and references to them
+    return 0;
+}
+// differs: 3.1
+
+//--- general1-type-first.kn
+int32_t f(int32_t x) { return x; }
+int32_t(*)(int32_t) gp() { return &f; } // expect-error: Kern has no declarators written around a name
+int32_t[3] ga() {} // expect-error: C arrays are not part of Kern
+// expect-error@-1: control can reach the end of 'ga'
+void g(int32_t(*)(int32_t) p) {} // expect-error: give the function pointer type a name to declare 'p' with it
+void h(int32_t[3] a) {} // expect-error: C array parameters are not part of Kern
+int32_t main() {
+    int32_t(*)(int32_t) p = &f; // expect-error: Kern has no declarators written around a name
+    int32_t[3] a; // expect-error: C arrays are not part of Kern
+    return 0;
+}
+
+//--- general4-trailing-requires.kn
+template <typename T> auto f(T a) -> bool requires (sizeof(T) == 4) { return true; }
+template <typename T> struct S {
+    int32_t g() requires (sizeof(T) == 4) { return 1; }
+    int32_t g() requires (sizeof(T) == 8) { return 2; }
+};
+int32_t main() {
+    return f(1) && S<int32_t>{}.g() == 1 && S<int64_t>{}.g() == 2 ? 0 : 1;
+}
+
+//--- general4-requires-where.kn
+void f1(int32_t a) requires true {} // expect-error: a requires-clause is for a function template
+template <typename T> auto f3(T a) requires true -> bool { return true; } // expect-error: the return type comes before the requires-clause
+using P = void(*)() requires true; // expect-error: a requires-clause constrains a template
+int32_t main() {
+    return 0;
+}
+
+//--- name1-abstract.kn
+import std;
+int32_t inc(int32_t x) { return x + 1; }
+int32_t unnamed(int32_t(*)(int32_t)) { return 3; }
+auto pick() -> int32_t(*)(int32_t) { return &inc; }
+template <typename T = int32_t(*)(int32_t)> struct Holds { T t; };
+int32_t main() {
+    using Fp = int32_t(*)(int32_t);
+    static_assert(sizeof(int32_t(*)(int32_t)) == 8);
+    static_assert(std::is_same_v<int32_t(*)(int32_t), Fp>);
+    static_assert(std::is_same_v<int32_t(**)(int32_t), Fp*>);
+    static_assert(std::is_same_v<int32_t(*&)(int32_t), Fp&>);
+    static_assert(std::is_same_v<int32_t(*const)(int32_t), const Fp>);
+    std::println("{} {} {}", unnamed(inc), pick()(4), static_cast<int32_t(*)(int32_t)>(inc)(6));
+    Holds<> h{inc};
+    std::println("{}", h.t(9));
+    return 0;
+}
+//> 3 5 7
+//> 10
+
+//--- ambig1-declaration-or-cast.kn
+struct S {
+    implicit S(int32_t x) {}
+};
+struct E {};
+int32_t main() {
+    double a = 1.0;
+    S x(int32_t(a)); // expect-error: is not a valid initializer
+    E e(); // expect-error: this declares a function 'e' in C++
+    return 0;
+}
+// differs: 3.2
+
+//--- ambig2-type-or-expression.kn
+import std;
+template <typename T> struct X {};
+template <int32_t N> struct Y {};
+int32_t main() {
+    X<int32_t()> a{};
+    Y<int32_t(1)> d{};
+    int8_t v = 1;
+    size_t n = sizeof(int32_t(v));
+    int32_t k = (int32_t(v)) + 1;
+    std::println("{} {}", n, k);
+    return 0;
+}
+//> 4 2
+
+//--- ambig2-the-type-wins.kn
+template <typename T> struct X {};
+template <int32_t N> struct Y {};
+int32_t main() {
+    X<int32_t(1)> b{}; // expect-error: template parameter 'T' of 'X' is a type, but a value was given
+    Y<int32_t()> c{}; // expect-error: parameter 'N' of 'Y'
+    size_t n = sizeof(int32_t()); // expect-error: asks about the type of a function
+    return 0;
+}
+
+//--- ptr1-const.kn
+import std;
+int32_t main() {
+    const int32_t ci = 10;
+    const int32_t* pc = &ci;
+    const int32_t* const cpc = pc;
+    const int32_t** ppc = &pc;
+    int32_t i = 1;
+    int32_t* p = &i;
+    int32_t* const cp = &i;
+    int32_t const* const c3 = &ci;
+    i = ci;
+    *cp = ci;
+    pc++;
+    pc = cpc;
+    pc = p;
+    ppc = &pc;
+    std::println("{} {} {} {}", i, *pc, **ppc, *c3);
+    return 0;
+}
+//> 10 10 10 10
+
+//--- ptr1-const-wrong.kn
+int32_t main() {
+    const int32_t ci = 10;
+    const int32_t* pc = &ci;
+    const int32_t* const cpc = pc;
+    const int32_t** ppc = &pc;
+    int32_t i = 1;
+    int32_t* p = &i;
+    int32_t* const cp = &i;
+    ci = 1; // expect-error: cannot assign to
+    ci++; // expect-error: const
+    *pc = 2; // expect-error: cannot assign to
+    cp = &i; // expect-error: cannot assign to
+    cpc++; // expect-error: const
+    p = pc; // expect-error: cannot
+    ppc = &p; // expect-error: cannot
+    return 0;
+}
+
+//--- ptr4-to-a-reference.kn
+import std;
+using A = int32_t&;
+template <typename T> struct B { T* p; T* q; }; // expect-error: there are no pointers to references
+int32_t main() {
+    int32_t i = 0;
+    A* p = &i; // expect-error: there are no pointers to references
+    B<int32_t&> b{};
+    return 0;
+}
+
+//--- ref1-example-1.kn
+import std;
+constinit std::array<int32_t, 20> v = {};
+void f(double& a) { a += 3.14; }
+int32_t& g(int32_t i) { return v[static_cast<size_t>(i)]; }
+struct Link {
+    Link* next = nullptr;
+};
+constinit Link* first = nullptr;
+void h(Link*& p) {
+    p->next = first;
+    first = p;
+    p = nullptr;
+}
+int32_t main() {
+    double d = 0.0;
+    f(d);
+    g(3) = 7;
+    Link one;
+    Link* q = &one;
+    h(q);
+    std::println("{} {} {} {}", d, v[3], q == nullptr, first == &one);
+    first = nullptr;
+    return 0;
+}
+//> 3.14 7 true true
+
+//--- ref5-wrong.kn
+import std;
+using A = int32_t&;
+using V = void;
+int32_t main() {
+    const A aref = 3; // expect-error: cannot bind
+    int32_t i = 0;
+    int32_t& n; // expect-error: reference
+    V& v = i; // expect-error: there are no references to 'void'
+    int32_t&* pr = &i; // expect-error: '*'
+    int32_t& const cr = i; // expect-error: 'const'
+    std::array<int32_t, 2>& & rr = i; // expect-error: '&'
+    return 0;
+}
+
+//--- ref6-collapsing.kn
+import std;
+template <typename T> int32_t f(T& x) { return 1; }
+template <typename T> bool g(T&& x) { return std::is_same_v<T, int32_t&>; }
+int32_t main() {
+    int32_t i = 1;
+    using L = int32_t&;
+    using R = int32_t&&;
+    L& r1 = i;
+    const L& r2 = i;
+    const L&& r3 = i;
+    R& r4 = i;
+    R&& r5 = 5;
+    decltype(r2)& r6 = i;
+    decltype(r2)&& r7 = i;
+    static_assert(std::is_same_v<decltype(r1), int32_t&>);
+    static_assert(std::is_same_v<decltype(r2), int32_t&>);
+    static_assert(std::is_same_v<decltype(r3), int32_t&>);
+    static_assert(std::is_same_v<decltype(r4), int32_t&>);
+    static_assert(std::is_same_v<decltype(r5), int32_t&&>);
+    static_assert(std::is_same_v<decltype(r6), int32_t&>);
+    static_assert(std::is_same_v<decltype(r7), int32_t&>);
+    std::println("{} {} {}", f<int32_t&>(i), g(i), g(1));
+    return 0;
+}
+//> 1 true false
+
+//--- mptr1.kn
+struct X {
+    int32_t a;
+    void f(int32_t x) {}
+};
+using P = int32_t X::*; // expect-error: member
+int32_t main() {
+    return 0;
+}
+// differs: 3.1
+
+//--- array1-std-array.kn
+import std;
+int32_t main() {
+    std::array<int32_t, 0> z = {};
+    std::array<std::array<std::array<int32_t, 7>, 5>, 3> x3 = {};
+    x3[1][2][3] = 4;
+    const std::array<int32_t, 5> ca = {1, 2, 3, 4, 5};
+    static_assert(std::is_same_v<decltype(ca[0]), const int32_t&>);
+    static_assert(sizeof(x3) == 3 * 5 * 7 * 4);
+    std::println("{} {} {}", z.size(), x3[1][2][3], ca[4]);
+    return 0;
+}
+//> 0 4 5
+
+//--- array1-size-wrong.kn
+import std;
+int32_t main() {
+    int32_t n = 3;
+    std::array<int32_t, static_cast<size_t>(n)> d = {}; // expect-error: 'n'
+    std::array<int32_t, -1> e = {}; // expect-error: -1
+    return 0;
+}
+
+//--- fct2-trailing-return.kn
+import std;
+auto a() -> int32_t { return 1; }
+auto b(int32_t x) -> int32_t(*)(int32_t) {
+    return [](int32_t y) { return y + 1; };
+}
+auto c(int32_t& x) -> int32_t& { return x; }
+template <typename T, typename U> auto add(T t, U u) -> decltype(t + u) { return t + u; }
+struct S {
+    int32_t n;
+    auto get() const -> const int32_t& { return n; }
+    auto set(int32_t v) -> void;
+};
+auto S::set(int32_t v) -> void { n = v; }
+auto same(int32_t x) -> auto { return x; }
+int32_t main() {
+    int32_t v = 2;
+    c(v) = 5;
+    S s{1};
+    s.set(9);
+    std::println("{} {} {} {} {} {}", a(), b(0)(1), v, add(1, 2), s.get(), same(3));
+    return 0;
+}
+//> 1 2 5 3 9 3
+
+//--- fct2-trailing-needs-auto.kn
+int32_t a() -> int32_t { return 1; } // expect-error: a trailing return type requires 'auto'
+auto* b() -> int32_t* { return nullptr; } // expect-error: a trailing return type requires 'auto'
+const auto c() -> int32_t { return 1; } // expect-error: a trailing return type requires 'auto'
+decltype(auto) e() -> int32_t { return 1; } // expect-error: a trailing return type requires 'auto'
+int32_t main() {
+    return 0;
+}
+
+//--- fct4-void.kn
+using V = void;
+void f(void x) {} // expect-error: a parameter cannot have type 'void'
+void g(int32_t, void) {} // expect-error: a parameter cannot have type 'void'
+void h(const void) {} // expect-error: 'void'
+template <typename T> void t(T) {} // expect-error: 'void'
+int32_t main() {
+    t<void>();
+    return 0;
+}
+
+//--- fct4-void-list.kn
+int32_t f(void) { return 1; } // expect-error: a function without parameters is written with '()', not '(void)'
+int32_t main() {
+    return 0;
+}
+// differs: 6
+
+//--- fct4-variadic.kn
+import std;
+extern "C" int32_t snprintf(char* buffer, size_t size, const char* format, ...);
+int32_t main() {
+    std::array<char, 32> text = {};
+    int32_t n = snprintf(text.data(), 32, c"%d-%s", 42, c"x");
+    std::println("{} {}", n, text[1]);
+    return 0;
+}
+//> 4 2
+
+//--- fct4-variadic-c-only.kn
+int32_t f(int32_t n, ...) { return n; } // expect-error: only the declaration of an extern "C" function can end with '...'
+int32_t g(...) { return 1; } // expect-error: only the declaration of an extern "C" function can end with '...'
+int32_t h(int32_t n...) { return n; } // expect-error: only the declaration of an extern "C" function can end with '...'
+int32_t main() {
+    auto l = [](int32_t n, ...) { return n; }; // expect-error: a lambda cannot take C variadic arguments
+    return 0;
+}
+// differs: 6
+
+//--- fct5-parameter-types.kn
+import std;
+void f(int32_t x);
+struct S {
+    void m(int32_t a) const;
+};
+void f(const int32_t x) { std::println("{}", x); }
+void S::m(const int32_t a) const { std::println("{}", a); }
+int32_t pointed(const int32_t p, const int32_t* q) { return p + *q; }
+int32_t main() {
+    f(1);
+    S{}.m(2);
+    static_assert(std::is_same_v<decltype(f), void(int32_t)>);
+    static_assert(std::is_same_v<int32_t(int32_t), int32_t(const int32_t)>);
+    static_assert(!std::is_same_v<int32_t(int32_t), int32_t(int32_t&)>);
+    static_assert(std::is_same_v<int32_t(*)(const int32_t p, decltype(p)*), int32_t(*)(int32_t, const int32_t*)>);
+    int32_t n = 4;
+    int32_t r = static_cast<int32_t(*)(const int32_t p, decltype(p)*)>(pointed)(3, &n);
+    std::println("{}", r);
+    return 0;
+}
+//> 1
+//> 2
+//> 7
+
+//--- fct5-same-function.kn
+void f(char*) {}
+void f(char* const p) {} // expect-error: redefinition of 'f'
+void g(int32_t) {}
+void g(const int32_t) {} // expect-error: redefinition of 'g'
+int32_t main() {
+    return 0;
+}
+
+//--- fct5-earlier-parameters.kn
+import std;
+auto f(int32_t a, decltype(a) b) { return a + b; }
+template <typename T> void g(T a, decltype(a) b = T{}) { std::println("{} {}", a, b); }
+int32_t main() {
+    std::println("{}", f(1, 2));
+    g(3);
+    g(2.5, 1.5);
+    auto l = [](auto x, decltype(x) y) { return x + y; };
+    std::println("{}", l(3, 4));
+    return 0;
+}
+//> 3
+//> 3 0
+//> 2.5 1.5
+//> 7
+
+//--- fct6-explicit-object.kn
+import std;
+struct C {
+    int32_t n;
+    int32_t f(this C& self) { return self.n; }
+    int32_t f(this const C& self) { return self.n * 10; }
+    int32_t f(this C&& self) { return self.n * 100; }
+    template <typename Self> auto&& g(this Self&& self, int32_t k) { return self.n; }
+    void h(this C self) { self.n = 7; }
+    int32_t all() { return f() + this->f(); }
+    int32_t all() const { return f(); }
+    int32_t defined(this const C& self, int32_t k = 5);
+    int32_t many(this auto const& self, auto... xs) { return self.n + (xs + ... + 0); }
+};
+int32_t C::defined(this const C& self, int32_t k) { return self.n + k; }
+struct D : public C {
+    int32_t m = 8;
+};
+int32_t main() {
+    C c{4};
+    const C k{5};
+    c.h();
+    c.g(42) += 1;
+    C* p = &c;
+    std::println("{} {} {} {}", c.f(), k.f(), C{6}.f(), p->f());
+    std::println("{} {} {} {}", c.all(), k.all(), c.defined(), c.many(1, 2));
+    D d{C{1}, 2};
+    d.g(0) = 3;
+    std::println("{} {}", d.f(), std::is_same_v<decltype(d.g(0)), int32_t&>);
+    return 0;
+}
+//> 5 50 600 5
+//> 10 50 10 8
+//> 3 true
+
+//--- fct6-derived-self.kn
+import std;
+struct Shape {
+    template <typename Self> int32_t twice(this const Self& self) { return self.area() * 2; }
+    template <typename Self> Self& named(this Self& self, std::string s) {
+        self.name = std::move(s);
+        return self;
+    }
+    std::string name;
+};
+struct Square : public Shape {
+    int32_t side = 3;
+    int32_t area() const { return side * side; }
+};
+int32_t main() {
+    Square s;
+    s.named("sq").side = 5;
+    std::println("{} {}", s.name, s.twice());
+    return 0;
+}
+//> sq 50
+
+//--- fct6-operators.kn
+import std;
+struct P {
+    int32_t v = 1;
+};
+struct H {
+    P p;
+    H() = default;
+    H(const H&) = default;
+    P* operator->(this H& self) { return &self.p; }
+    const P* operator->(this const H& self) { return &self.p; }
+    implicit operator int32_t(this const H& self) { return self.p.v; }
+    H& operator=(this H& self, const H& o) {
+        self.p.v = o.p.v + 100;
+        return self;
+    }
+    H& operator+=(this H& self, int32_t k) {
+        self.p.v += k;
+        return self;
+    }
+    H& operator++(this H& self) {
+        self.p.v += 1;
+        return self;
+    }
+    int32_t operator()(this const H& self, int32_t k) { return self.p.v * k; }
+    int32_t operator[](this const H& self, int32_t i, int32_t j) { return self.p.v + i + j; }
+    bool operator!(this const H& self) { return self.p.v == 0; }
+};
+struct Out {
+    H h;
+};
+int32_t main() {
+    H h;
+    h->v = 5;
+    const H c;
+    int32_t x = h;
+    std::println("{} {} {}", x, c->v, h->v);
+    H g;
+    g = h;
+    g += 2;
+    ++g;
+    std::println("{} {} {} {}", g->v, g(2), g[1, 2], !g);
+    Out a;
+    Out b;
+    a = b;
+    std::println("{}", a.h->v);
+    return 0;
+}
+//> 5 1 5
+//> 108 216 111 false
+//> 101
+
+//--- fct6-copies-and-moves.kn
+import std;
+struct L {
+    std::string s;
+    L(std::string v) : s(std::move(v)) {}
+    L(const L& o) : s(o.s + "+copy") {}
+    L(L&& o) : s(std::move(o.s)) { o.s = "gone"; }
+    ~L() { std::println("~{}", s); }
+    void by_value(this L self) { std::println("in {}", self.s); }
+    std::string take(this L&& self) { return std::move(self.s); }
+};
+int32_t main() {
+    L l{"a"};
+    l.by_value();
+    std::move(l).by_value();
+    L{"t"}.by_value();
+    std::println("end");
+    return 0;
+}
+//> in a+copy
+//> ~a+copy
+//> in a
+//> ~a
+//> in t
+//> ~t
+//> end
+//> ~gone
+
+//--- fct6-through-bases.kn
+import std;
+struct V {
+    int32_t v = 7;
+    int32_t get(this const V& self) { return self.v; }
+    virtual ~V() = default;
+};
+struct L : public virtual V {
+    int32_t l = 1;
+};
+struct R : public virtual V {
+    int32_t r = 2;
+};
+struct M : public L, public R {
+    int32_t sum(this const M& self) { return self.get() + self.l + self.r; }
+    int32_t inside() const { return get() + 1; }
+};
+int32_t main() {
+    M m;
+    std::println("{} {} {}", m.get(), m.sum(), m.inside());
+    return 0;
+}
+//> 7 10 8
+
+//--- fct6-by-value-from-derived.kn
+struct B {
+    int32_t n = 1;
+    int32_t f(this B self) { return self.n; }
+};
+struct D : public B {
+    int32_t m = 2;
+};
+int32_t main() {
+    D d;
+    return d.f(); // expect-error: a 'D' is not converted to its base class 'B' implicitly
+}
+// differs: 5.7
+
+//--- fct6-address.kn
+import std;
+struct C {
+    int32_t n = 3;
+    int32_t f(this const C& self, int32_t k) { return self.n * k; }
+};
+int32_t main() {
+    auto p = &C::f;
+    static_assert(std::is_same_v<decltype(p), int32_t(*)(const C&, int32_t)>);
+    C c;
+    std::println("{}", p(c, 5));
+    return 0;
+}
+//> 15
+
+//--- fct6-address-wrong.kn
+struct C {
+    int32_t n = 3;
+    int32_t f(this const C& self) { return self.n; }
+};
+int32_t main() {
+    auto p = C::f; // expect-error: 'C::f' is a member function that is not static
+    int32_t x = C::f(); // expect-error: cannot call 'C::f' here
+    return 0;
+}
+
+//--- fct6-lambdas.kn
+import std;
+struct T {
+    int32_t n = 5;
+    int32_t go() {
+        auto f = [this](this auto self, int32_t k) -> int32_t {
+            if (k == 0) {
+                return n;
+            }
+            return self(k - 1) + n;
+        };
+        return f(2);
+    }
+};
+int32_t main() {
+    auto fib = [](this auto self, int32_t n) -> int32_t { return n < 2 ? n : self(n - 1) + self(n - 2); };
+    int32_t x = 3;
+    auto c = [x](this const auto& self) { return std::is_same_v<decltype((x)), const int32_t&>; };
+    auto d = [x](this auto& self) {
+        x += 1;
+        return x;
+    };
+    d();
+    std::vector<int32_t> out;
+    auto down = [&out](this const auto& self, int32_t n) -> void {
+        if (n != 0) {
+            out.push_back(n);
+            self(n - 1);
+        }
+    };
+    down(4);
+    std::println("{} {} {} {} {}", fib(10), c(), d(), out.size(), T{}.go());
+    std::function<int32_t(int32_t)> fac = [](this auto self, int32_t n) -> int32_t {
+        return n <= 1 ? 1 : n * self(n - 1);
+    };
+    std::println("{}", fac(5));
+    return 0;
+}
+// clang-differs: clang 23 crashes on it; g++ 16 prints the same
+//> 55 true 5 4 15
+//> 120
+
+//--- fct6-lambdas-wrong.kn
+int32_t main() {
+    int32_t x = 3;
+    auto a = [x](this const auto& self) { x = 1; }; // expect-error: cannot assign to 'x'
+    a();
+    auto b = [](this auto self) mutable {}; // expect-error: a lambda with an explicit object parameter cannot be 'mutable'
+    auto c = [](this auto self) static {}; // expect-error: a lambda with an explicit object parameter cannot be 'static'
+    return 0;
+}
+
+//--- fct6-lambda-other-type.kn
+int32_t main() {
+    int32_t x = 3;
+    auto i = [x](this int32_t s) { return x; }; // expect-error: this lambda captures something
+    return i();
+}
+
+//--- fct6-while-compiling.kn
+struct V {
+    int32_t x = 3;
+    constexpr int32_t twice(this V self) { return self.x * 2; }
+    consteval int32_t now(this const V& self) { return self.x; }
+};
+constexpr int32_t K = V{4}.twice();
+static_assert(K == 8);
+static_assert(V{5}.now() == 5);
+static_assert([](this auto self, int32_t n) -> int32_t { return n == 0 ? 1 : n * self(n - 1); }(5) == 120);
+int32_t main() {
+    return 0;
+}
+
+//--- fct6-where.kn
+struct S {
+    int32_t n = 0;
+    void a(int32_t x, this S& self) {} // expect-error: 'this' in front of a parameter
+    static void b(this S& self) {} // expect-error: cannot be static
+    virtual void c(this S& self) {} // expect-error: cannot be virtual
+    void d(this S& self) const {} // expect-error: 'const' after the parameters is about 'this'
+    S(this S& self) {} // expect-error: 'this' in front of a parameter
+    void f(this S& self = 1) {} // expect-error: has no default argument
+};
+void g(this int32_t x) {} // expect-error: 'this' in front of a parameter
+int32_t main() {
+    return 0;
+}
+
+//--- fct6-no-this.kn
+struct S {
+    int32_t n = 0;
+    int32_t a(this S& self) { return n; } // expect-error: use it on that parameter, as in 'self.n'
+    int32_t b(this S& self) { return this->n; } // expect-error: has no 'this'
+    int32_t c(this S& self) { return a(); } // expect-error: cannot call 'a' here
+};
+int32_t main() {
+    const S c;
+    c.a(); // expect-error: cannot bind a reference of type 'S&' to a const object
+    S{}.a(); // expect-error: cannot bind a reference of type 'S&' to a temporary
+    return 0;
+}
+
+//--- fct6-same-signature.kn
+struct S {
+    void k(this S& self) {}
+    void k() {} // expect-error: declared both with and without an explicit object parameter
+    void s(this S& self, int32_t x) {}
+    static void s(int32_t x) {} // expect-error: declared both with and without an explicit object parameter
+    void m(this S&& self) {}
+    void m() & {}
+};
+struct B {
+    virtual void f() {}
+};
+struct D : public B {
+    void f(this D& self) {} // expect-error: 'f' has an explicit object parameter, so it cannot override 'B::f'
+};
+int32_t main() {
+    return 0;
+}
+
+//--- fct7-function-type-uses.kn
+import std;
+using F = int32_t(int32_t);
+int32_t sq(int32_t x) { return x * x; }
+F* gp() { return &sq; }
+int32_t apply(F* f, int32_t x) { return f(x); }
+int32_t main() {
+    std::println("{} {}", gp()(3), apply(sq, 4));
+    return 0;
+}
+//> 9 16
+
+//--- fct7-function-type-wrong.kn
+using F = int32_t(int32_t);
+F r1() {} // expect-error: is a function type
+template <typename T> struct Two {
+    T a; // expect-error: is a function type
+    T b;
+};
+constexpr size_t N = sizeof(Two<F>);
+int32_t main() {
+    return 0;
+}
+
+//--- fct7-cv-function-type.kn
+using FIC = int32_t(int32_t) const; // expect-error: is the type of a member function
+using FR = int32_t(int32_t) &; // expect-error: is the type of a member function
+int32_t main() {
+    return 0;
+}
+// differs: 4.3
+
+//--- fct11-function-by-alias.kn
+using F = void();
+F fv; // expect-error: a function is declared with its parameters written out
+int32_t main() {
+    return 0;
+}
+// differs: 4.3
+
+//--- fct13-types-defined-there.kn
+void f(struct T { int32_t a; } t) {} // expect-error: a type cannot be defined in the type of a parameter
+enum class E { A } g() { return E::A; } // expect-error: an enum definition declares nothing else
+struct Q { int32_t a; } h() { return Q{1}; } // expect-error: a class cannot be defined in the return type
+int32_t main() {
+    return 0;
+}
+
+//--- fct14-noexcept.kn
+void f() noexcept {} // expect-error: 'noexcept' is not part of Kern
+using P = void(*)() noexcept; // expect-error: 'noexcept' is not part of Kern
+int32_t main() {
+    return 0;
+}
+// differs: 6
+
+//--- fct17-parameter-names.kn
+int32_t f(int32_t, double, const int32_t&) { return 1; }
+int32_t g(int32_t a, int32_t a) { return a; } // expect-error: redefinition of 'a'
+int32_t main() {
+    return f(1, 2.0, 3);
+}
+
+//--- fct22-abbreviated.kn
+import std;
+template <typename T> concept C1 = sizeof(T) == 4;
+template <typename T> concept C2 = sizeof(T) == 8;
+void g1(const C1 auto* p, C2 auto& q) { std::println("g1 {} {}", *p, q); }
+void g2(C1 auto&... xs) { std::println("g2 {}", sizeof...(xs)); }
+template <typename T, C1 U> void g(T x, U y, C2 auto z) { std::println("g {} {} {}", x, y, z); }
+int32_t main() {
+    int32_t a = 1;
+    double d = 2.5;
+    const double e = 3.5;
+    g1(&a, d);
+    g1(&a, e);
+    g2(a, a);
+    g(1.5, a, d);
+    g<int64_t, int32_t, double>(1, 2, 3.5);
+    return 0;
+}
+//> g1 1 2.5
+//> g1 1 3.5
+//> g2 2
+//> g 1.5 1 2.5
+//> g 1 2 3.5
+
+//--- fct22-auto-inside.kn
+import std;
+void f(std::vector<auto> v) {} // expect-error: 'auto'
+void h(decltype(auto) x) {} // expect-error: 'decltype(auto)'
+int32_t main() {
+    return 0;
+}
+
+//--- fct23-packs.kn
+import std;
+template <typename... Ts> int32_t f(Ts...) { return static_cast<int32_t>(sizeof...(Ts)); }
+template <typename T> using Fn = T(*)(int32_t, int32_t);
+template <typename... T> int32_t g(Fn<T>... t) { return static_cast<int32_t>(sizeof...(t)); }
+int32_t h(auto...) { return 1; }
+int32_t add(int32_t a, int32_t b) { return a + b; }
+double subtract(int32_t a, int32_t b) { return static_cast<double>(a - b); }
+int32_t main() {
+    std::println("{} {} {}", f(1, 2), g(add, subtract), h(1));
+    return 0;
+}
+//> 2 2 1
+
+//--- fct23-packs-wrong.kn
+void f(int32_t... x) {} // expect-error: pack
+int32_t main() {
+    return 0;
+}
+
+//--- default1-example-1.kn
+import std;
+constinit int32_t ga = 1;
+int32_t f(int32_t x) { return x * 10; }
+int32_t g(int32_t x = f(ga)) { return x; }
+void point(int32_t = 3, int32_t = 4);
+void point(int32_t x, int32_t y) { std::println("{} {}", x, y); }
+int32_t main() {
+    point(1, 2);
+    point(1);
+    point();
+    ga = 2;
+    {
+        int32_t ga = 3;
+        std::println("{}", g());
+    }
+    return 0;
+}
+//> 1 2
+//> 1 4
+//> 3 4
+//> 20
+
+//--- default3-order.kn
+int32_t f(int32_t a = 1, int32_t b) { return b; } // expect-error: default
+template <typename... T> int32_t g(int32_t n, T... x = 1) { return n; } // expect-error: a parameter pack cannot have a default argument
+int32_t main() {
+    return 0;
+}
+
+//--- default3-pack-after.kn
+template <typename... T> struct C {
+    int32_t f(int32_t n = 0, T... x) { return n; }
+};
+int32_t main() {
+    C<int32_t> c{};
+    return c.f(0, 1);
+}
+
+//--- default4-twice.kn
+void g(int32_t a = 1);
+void g(int32_t a = 1) {} // expect-error: default
+struct C {
+    void f(int32_t i = 3);
+};
+void C::f(int32_t i = 3) {} // expect-error: default
+int32_t main() {
+    return 0;
+}
+
+//--- default4-added-later.kn
+struct C {
+    void g(int32_t i, int32_t j = 99);
+};
+void C::g(int32_t i = 88, int32_t j) {} // expect-error: default
+int32_t main() {
+    return 0;
+}
+// differs: 6
+
+//--- default5-type.kn
+struct S {
+    S(int32_t x) {}
+};
+void h(int32_t& r = 5) {} // expect-error: cannot bind
+void i(const int32_t& r = 5) {}
+void j(int32_t x = nope) {} // expect-error: use of undeclared name 'nope'
+void k(S s = 1) {} // expect-error: cannot
+int32_t main() {
+    return 0;
+}
+
+//--- default7-local-variable.kn
+int32_t main() {
+    int32_t i = 1;
+    auto m = [](int32_t x = i) { return x; }; // expect-error: 'i'
+    return 0;
+}
+
+//--- default8-this.kn
+struct A {
+    void f(A* p = this) {} // expect-error: 'this' can only be used inside a member function
+};
+int32_t main() {
+    return 0;
+}
+
+//--- default9-parameter.kn
+constinit int32_t a = 1;
+int32_t f(int32_t a, int32_t b = a) { return b; } // expect-error: 'a' is another parameter of the function
+int32_t main() {
+    return 0;
+}
+
+//--- default9-not-evaluated.kn
+import std;
+constinit double a = 1.0;
+size_t f(int32_t a, size_t b = sizeof(a)) { return b; }
+struct X {
+    int32_t a = 0;
+    static constinit int32_t b = 4;
+    size_t m4(size_t n = sizeof(a)) { return n; }
+    int32_t m2(int32_t i = b) { return i; }
+    int32_t m5(int32_t n = X{3}.a) { return n; }
+};
+int32_t main() {
+    std::println("{} {} {} {}", f(1), X{}.m4(), X{}.m2(), X{}.m5());
+    return 0;
+}
+//> 4 4 4 3
+
+//--- default9-member.kn
+constinit int32_t a = 1;
+struct X {
+    int32_t a = 2;
+    int32_t k() { return a; }
+    int32_t m1(int32_t i = a) { return i; } // expect-error: 'a' is a member that each object has
+    int32_t m2(int32_t i = k()) { return i; } // expect-error: cannot call 'k' here
+};
+int32_t main() {
+    return 0;
+}
+
+//--- default9-access.kn
+class C {
+    static constexpr int32_t K = 3;
+
+public:
+    static int32_t f(int32_t x = K) { return x; }
+};
+int32_t h(int32_t x = C::K) { return x; } // expect-error: private
+int32_t main() {
+    return C::f();
+}
+
+//--- default9-function-pointer.kn
+int32_t f(int32_t x = 0) { return x; }
+using A = int32_t(*)(int32_t);
+using B = int32_t(*)();
+int32_t main() {
+    A p = &f;
+    p(); // expect-error: 1 argument
+    B q = &f; // expect-error: cannot
+    return 0;
+}
+
+//--- default9-function-type.kn
+using D = int32_t(*)(int32_t x = 1); // expect-error: a function type has no default arguments
+int32_t main() {
+    return 0;
+}
+
+//--- default10-virtual.kn
+import std;
+struct A {
+    virtual void f(int32_t a = 7) { std::println("A{}", a); }
+    virtual ~A() = default;
+};
+struct B : public A {
+    void f(int32_t a) override { std::println("B{}", a); }
+};
+int32_t main() {
+    B b;
+    A* pa = &b;
+    pa->f();
+    return 0;
+}
+//> B7
+
+//--- default10-not-inherited.kn
+struct A {
+    virtual void f(int32_t a = 7) {}
+};
+struct B : public A {
+    void f(int32_t a) override {}
+};
+int32_t main() {
+    B b;
+    b.f(); // expect-error: 1 argument
+    return 0;
+}

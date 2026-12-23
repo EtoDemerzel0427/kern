@@ -27,7 +27,7 @@ int32_t wrongType(int32_t a = "text") { return a; }
 
 // Earlier parameters and local variables are not visible (as in C++).
 int32_t earlier(int32_t a, int32_t b = a) { return b; }
-// CHECK-DAG: :[[@LINE-1]]:40: error: use of undeclared name 'a'
+// CHECK-DAG: :[[@LINE-1]]:40: error: 'a' is another parameter of the function; a default argument is worked out before the parameters have their values, so it cannot use one
 
 int32_t self(int32_t n = self()) { return n; }
 // CHECK-DAG: :[[@LINE-1]]:26: error: the default argument of parameter 'n' of 'self' is needed to work out itself

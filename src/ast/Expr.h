@@ -114,6 +114,7 @@ public:
     K_Member,
     K_InitList,
     K_This,
+    K_ObjectArg,
     K_Move,
     K_BuiltinCall,
     K_TypeTrait,
@@ -403,6 +404,9 @@ public:
     TemplateArgs = Args;
     HasTemplateArgs = true;
   }
+  /// "&Shape::f"
+  bool isAddressOperand() const { return AddressOperand; }
+  void setAddressOperand() { AddressOperand = true; }
   static bool classof(const Expr *E) { return E->getKind() == K_Enumerator; }
 
 private:
@@ -411,6 +415,7 @@ private:
   llvm::SMLoc NameLoc;
   llvm::ArrayRef<TypeRepr *> TemplateArgs;
   bool HasTemplateArgs = false;
+  bool AddressOperand = false;
 };
 
 /// "f(args)..." in a list of arguments: the pattern once for each element
@@ -670,6 +675,22 @@ class ThisExpr : public Expr {
 public:
   explicit ThisExpr(llvm::SMRange Range) : Expr(K_This, Range) {}
   static bool classof(const Expr *E) { return E->getKind() == K_This; }
+};
+
+/// The object of a call to a member function with an explicit object
+/// parameter, "void f(this S& self)", where no expression gives it: "*p"
+/// in "p->f()", and "*this" in "f()" inside another member function. Made
+/// by semantic analysis, never written.
+class ObjectArgExpr : public Expr {
+public:
+  ObjectArgExpr(const Expr *Callee, llvm::SMRange Range)
+      : Expr(K_ObjectArg, Range), Callee(Callee) {}
+  /// The "p->f", or the name of the function.
+  const Expr *getCallee() const { return Callee; }
+  static bool classof(const Expr *E) { return E->getKind() == K_ObjectArg; }
+
+private:
+  const Expr *Callee;
 };
 
 /// std::move(x): says that x's value is no longer needed, so it may be

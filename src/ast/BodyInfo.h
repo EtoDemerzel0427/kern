@@ -573,6 +573,17 @@ public:
   void setExpansion(const Expr *E, llvm::ArrayRef<Expr *> Elements) {
     Expansions[E] = Elements;
   }
+  /// The arguments of a call to "f(this S& self, ...)", with the object in
+  /// front of those that are written.
+  void setArgsWithObject(const Expr *E, llvm::ArrayRef<Expr *> Args) {
+    Expansions[E] = Args;
+    WithObject.insert(E);
+  }
+  /// Takes the object out again, for a call that is checked once more.
+  void dropObjectArg(const Expr *E) {
+    if (WithObject.erase(E))
+      Expansions[E] = Expansions[E].drop_front();
+  }
 
   //===--- Declarations inside the code -----------------------------------===//
 
@@ -618,6 +629,7 @@ private:
   llvm::DenseMap<const Expr *, uint64_t> CaseValues;
   llvm::DenseSet<const Stmt *> Exhaustive;
   llvm::DenseMap<const Expr *, llvm::ArrayRef<Expr *>> Expansions;
+  llvm::DenseSet<const Expr *> WithObject;
   llvm::DenseMap<uint32_t, UserConversion> UserConvs;
   llvm::DenseMap<uint32_t, TryInfo> Tries;
   llvm::DenseMap<uint32_t, ListInit> Lists;

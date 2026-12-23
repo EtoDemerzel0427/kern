@@ -24,7 +24,7 @@ struct V {
     V operator*(bool b) const { return V{x}; }
     V operator%(int64_t k) const { return V{x}; }
     V operator%(int64_t k, ...) const;
-    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: an operator function cannot be variadic
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:28: error: only the declaration of an extern "C" function can end with '...'
 private:
     V operator/(const V& o) const { return V{1}; }
 };

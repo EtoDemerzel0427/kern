@@ -1,0 +1,22 @@
+// Member functions with an explicit object parameter (spec §6) of another
+// module: how one is called is part of the interface of its class.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/explicit-object %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=OUT
+// COLD:      compiling geo
+// COLD-NEXT: compiling (root)
+// OUT:       113 3 1
+// OUT-NEXT:  6
+
+// 'H', as in the Itanium C++ ABI, tells them from the functions without.
+// RUN: %plain_kernc %t/src --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define {{.*}} @_KN3geo_5Point3sumH.rk
+
+// "this const Point&" becomes "this Point": the caller now makes a copy,
+// so it is compiled again.
+// RUN: cp %S/Inputs/explicit-object-edits/geo-by-value.kn %t/src/geo/geo.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=OUT
+// AGAIN:      compiling geo
+// AGAIN-NEXT: compiling (root)

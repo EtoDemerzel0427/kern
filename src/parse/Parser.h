@@ -215,6 +215,24 @@ private:
   /// "(A, B)" or "(*)(A, B)" behind the return type Return, which starts at
   /// Start.
   TypeRepr *parseFunctionTypeSuffix(TypeRepr *Return, llvm::SMLoc Start);
+  /// A type where no name follows it, which can be written as one of a
+  /// pointer to a function: "int32_t(*)(int32_t)".
+  TypeRepr *parseTypeId(bool AfterTypename = false);
+  /// Whether a type is written as a pointer to a function.
+  static bool isFunctionPointer(const TypeRepr *T);
+  /// Whether the parameter being parsed can be "this S& self", and whether
+  /// it was.
+  bool ObjectParamAllowed = false, ObjectParamSeen = false;
+  /// Skips "noexcept" and "noexcept(...)", which the lexer reported.
+  void dropNoexcept();
+  /// Where the name is in "(*name)", "(&name)" or "(name)" starting at
+  /// Offset; 0 if that is not what is there.
+  unsigned declaratorName(unsigned Offset) const;
+  /// Reports a C++ declarator around a name, "int32_t (*fp)(int32_t)", and
+  /// skips it. Returns the name, or the token here if there is none.
+  Token rejectDeclarator();
+  /// "int32_t[3] a": reports it and skips the brackets.
+  bool rejectArrayAfterType();
   /// "= default_delete<T>" after the name of a template parameter, if it
   /// is there. False after an error.
   bool parseTemplateParamDefault(TemplateParam &P);

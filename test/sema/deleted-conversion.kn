@@ -1,0 +1,27 @@
+// A deleted constructor, conversion operator or operator-> that an implicit
+// use chooses is an error there, as in a call that is written.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+struct N {
+    implicit N(int32_t x) {}
+    implicit N(bool b) = delete;
+};
+struct C {
+    implicit operator int32_t() const = delete;
+    C* operator->() = delete;
+    int32_t m = 0;
+};
+void f(N n) {}
+
+int32_t main() {
+    f(1);
+    f(true);
+    // CHECK: :[[@LINE-1]]:7: error: this calls 'N(bool)', which is deleted
+    N n = false;
+    // CHECK: :[[@LINE-1]]:11: error: this calls 'N(bool)', which is deleted
+    C c;
+    int32_t x = c;
+    // CHECK: :[[@LINE-1]]:17: error: this calls 'operator int32_t() const', which is deleted
+    c->m = 1;
+    // CHECK: :[[@LINE-1]]:8: error: this calls 'operator->()', which is deleted
+    return 0;
+}

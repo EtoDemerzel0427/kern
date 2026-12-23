@@ -556,10 +556,9 @@ int32_t main() {
 
 //--- sizeof1-function-pointer-type.kn
 int32_t main() {
-    auto a = sizeof(int32_t(*)(int32_t)); // expect-error: a function pointer type is written through a name
-    return 0;
+    auto a = sizeof(int32_t(*)(int32_t));
+    return a == 8 ? 0 : 1;
 }
-// differs: function pointer types are written with 'using' (spec 4.3)
 
 //--- sizeof1-lambda-does-not-capture.kn
 // [expr.prim.lambda.capture]/7: an operand that is not evaluated uses no

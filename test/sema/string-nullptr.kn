@@ -1,0 +1,16 @@
+// A null pointer is no text: C++23 deletes the constructors that would
+// read from it.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+
+size_t length(std::string_view s) { return s.size(); }
+
+int32_t main() {
+    size_t n = length(nullptr);
+    // CHECK: :[[@LINE-1]]:{{[0-9]+}}: error: {{.*}}deleted
+    std::string_view v = nullptr;
+    // CHECK: :[[@LINE-1]]:{{[0-9]+}}: error: {{.*}}deleted
+    std::string s = nullptr;
+    // CHECK: :[[@LINE-1]]:{{[0-9]+}}: error: {{.*}}deleted
+    return 0;
+}

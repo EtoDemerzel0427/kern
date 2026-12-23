@@ -52,12 +52,16 @@ const FunctionDecl *Sema::outermostFunction() const {
 
 bool Sema::inStaticMember() const {
   const FunctionDecl *F = outermostFunction();
-  return F && (F->isStatic() || F->isFriend()) && F->getParent();
+  return F && (F->isStatic() || F->isFriend() || F->isExplicitObject()) &&
+         F->getParent();
 }
 
 llvm::StringRef Sema::noThisFunction() const {
   const FunctionDecl *F = outermostFunction();
-  return F && F->isFriend() ? "a friend function" : "a static member function";
+  return F && F->isFriend() ? "a friend function"
+         : F && F->isExplicitObject()
+             ? "a member function with an explicit object parameter"
+             : "a static member function";
 }
 
 bool Sema::hasThisOf(const RecordDecl *R) const {
@@ -73,11 +77,13 @@ bool Sema::hasThisOf(const RecordDecl *R) const {
 }
 
 llvm::SmallVector<FunctionDecl *, 2>
-Sema::staticMethods(const RecordDecl *R, llvm::StringRef Name) {
+Sema::staticMethods(const RecordDecl *R, llvm::StringRef Name,
+                    bool ExplicitObject) {
   askMethods(R, Name);
   llvm::SmallVector<FunctionDecl *, 2> Found;
   for (FunctionDecl *M : R->getMethods())
-    if (M->getName() == Name && M->isStatic())
+    if (M->getName() == Name &&
+        (M->isStatic() || (ExplicitObject && M->isExplicitObject())))
       Found.push_back(M);
   return Found;
 }
@@ -174,7 +180,10 @@ QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
     error(Loc,
           "'" + F->getName() + "' is a member of '" + Class->getName() +
               "' that each object has, and " + noThisFunction() +
-              " has no object; use it on one, as in 'o." + F->getName() + "'",
+              (outermostFunction()->isExplicitObject()
+                   ? " has no 'this'; use it on that parameter, as in 'self."
+                   : " has no object; use it on one, as in 'o.") +
+              F->getName() + "'",
           Range);
     return {};
   }
@@ -350,7 +359,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   auto CaptureVariable = [&](ClosureCapture::Kind Kind, llvm::StringRef Name,
                              llvm::SMRange Range, const Decl *Source,
                              QualType Type) -> bool {
-    if (!Type)
+    if (!Type || rejectDefaultArgName(Source, Name, Range))
       return false;
     Wanted W{Kind, Name, Range, Source};
     if (Kind == ClosureCapture::Ref) {
@@ -745,7 +754,8 @@ QualType Sema::checkLambda(LambdaExpr *E) {
                           llvm::is_contained(currentClass()->getFields(),
                                              cast<FieldDecl>(D)))) ||
                        (isa<FunctionDecl>(D) &&
-                        cast<FunctionDecl>(D)->isMethod()) ||
+                        (cast<FunctionDecl>(D)->isMethod() ||
+                         cast<FunctionDecl>(D)->isExplicitObject())) ||
                        (isa<TemplateDecl>(D) &&
                         cast<TemplateDecl>(D)->getOuterClass()));
     }
@@ -865,7 +875,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   // be to it; the conversion operator gets its type once the return type
   // of operator() is known.
   FunctionDecl *ToPointer = nullptr;
-  if (Call && Fields.empty()) {
+  if (Call && Fields.empty() && !Call->isExplicitObject()) {
     Call->setStatic();
     ToPointer = Ctx.create<FunctionDecl>(
         nullptr, "operator fn", E->getLoc(), llvm::ArrayRef<ParamDecl *>(),

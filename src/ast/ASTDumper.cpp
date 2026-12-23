@@ -149,6 +149,8 @@ void Dumper::dumpDecl(const Decl *D) {
       OS << " const";
     if (F->isStatic())
       OS << " static";
+    if (F->isExplicitObject())
+      OS << " explicit-object";
     if (F->isFriend())
       OS << " friend";
     if (F->isConstexpr())
@@ -721,6 +723,10 @@ void Dumper::dumpExpr(const Expr *E) {
       dump(Arg);
     return;
   }
+  case Expr::K_ObjectArg:
+    header("ObjectArgExpr", E->getLoc());
+    exprType(E) << '\n';
+    return;
   case Expr::K_This:
     header("ThisExpr", E->getLoc());
     exprType(E) << '\n';

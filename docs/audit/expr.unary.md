@@ -46,7 +46,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [expr.pre.incr]/1、2 | 操作数是能改的左值，结果是它自己；`bool` 不行 | 同 | incr1-prefix、incr1-operand、incr2-decrement-of-bool |
 | [expr.await] | `co_await` | 不适用 | await-co-await：没有协程 |
 | [expr.sizeof]/1 | 类型或者不求值的表达式；不能是函数、`void` | 同 | sizeof1-type、sizeof1-expression（审计中改的）、sizeof1-in-a-template、sizeof1-operand、sizeof1-function-or-void、sizeof1-type-of-a-function、sizeof1-type-without-parentheses |
-| /1 | `sizeof(int32_t(*)(int32_t))` | 异 | sizeof1-function-pointer-type：函数指针类型先用 `using` 起名字（§4.3） |
+| /1 | `sizeof(int32_t(*)(int32_t))` | 同 | sizeof1-function-pointer-type（审 [dcl.decl] 时加的） |
 | [expr.prim.lambda.capture]/7 | 不求值的操作数不引起捕获 | 同 | sizeof1-lambda-does-not-capture、sizeof1-lambda-pack（审计中改的）、sizeof1-lambda-still-has-to-capture |
 | [expr.sizeof]/2 | 引用给被引用的类型的大小；类算上末尾的填充 | 同 | sizeof2-reference-and-padding |
 | /3 | 函数、数组不转成指针 | 同（函数），不适用（C 数组） | sizeof1-function-or-void |

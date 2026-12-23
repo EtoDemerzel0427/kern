@@ -707,7 +707,7 @@ int main() {
 #include <cstdint>
 int main() {
     auto a = sizeof(int32_t(*)(int32_t));
-    return 0;
+    return a == 8 ? 0 : 1;
 }
 
 //--- sizeof1-lambda-does-not-capture.cpp

@@ -975,6 +975,13 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
     B.store(Arg, Slot, T);
     Locals[P] = Slot;
   }
+  // "[x](this auto self) { ... }": what the lambda captured is in self.
+  if (F->isExplicitObject() && F->isInClosure()) {
+    const ParamDecl *Self = F->getParams()[0];
+    if (QualType T = Self->getType().getNonReferenceType(); T->isRecord())
+      ThisValue =
+          emitBaseAddress(Locals[Self], T->getRecordDecl(), F->getParent());
+  }
 
   if (F->isConstructor()) {
     const RecordDecl *R = F->getParent();
@@ -2215,6 +2222,13 @@ Value Lowerer::Impl::emitLValue(const Expr *E) {
     return emitOverloadedOperator(E);
 
   switch (E->getKind()) {
+  case Expr::K_ObjectArg: {
+    // "p->f()", "f()" on 'this', for "f(this S& self)".
+    const Expr *Callee = cast<ObjectArgExpr>(E)->getCallee();
+    if (const auto *Member = dyn_cast<MemberExpr>(Callee))
+      return emitArrow(Member);
+    return emitImplicitObject();
+  }
   case Expr::K_Enumerator: // "Shape::N", a constant of a class
   case Expr::K_DeclRef: {
     const Decl *D = isa<DeclRefExpr>(E) ? declOf(cast<DeclRefExpr>(E))
@@ -2962,6 +2976,9 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
   case Expr::K_This:
     return emitImplicitObject();
 
+  case Expr::K_ObjectArg:
+    llvm_unreachable("an object of class type (emitAggregate)");
+
   case Expr::K_Cast: {
     const Expr *Operand = Info->operandOf(cast<CastExpr>(E));
     if (OwnGLValue) // a cast to a reference
@@ -3328,7 +3345,9 @@ Value Lowerer::Impl::emitCall(const CallExpr *E, Value Dest) {
       Decl->getOperatorSpelling() == "()" && CalleeName != "operator()";
   // A static member function does not get the object, but it is still
   // evaluated, for what that does.
-  if (CallsObject) {
+  if (Decl->isExplicitObject()) {
+    // The object is the first of the arguments (Sema::checkCall).
+  } else if (CallsObject) {
     // "o(a)": the callee is the object, whatever expression it is.
     if (Decl->isMethod())
       Args.push_back(emitThisFor(emitObjectAddress(CalleeExpr),

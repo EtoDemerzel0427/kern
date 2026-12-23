@@ -98,4 +98,3 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 ## 留下的问题
 
 - 类对象经过转换函数使用内建运算符（`w < 1`、`c ? w1 : w2` 里两个类各自转成 `int32_t`）还没有，和一元、算术运算符一起留到审 [over] 时，见 `expr.unary.md`。
-- `int32_t (*fp)() = &f;` 这种 C++ 写法的函数指针变量报的是"没有声明的名字 `fp`"，没有说 Kern 的写法。留到审 [dcl.decl] 时。

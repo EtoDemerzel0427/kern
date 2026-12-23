@@ -42,6 +42,8 @@ public:
             size_ += 1;
         }
     }
+    /// There is no text at a null pointer (C++23).
+    implicit string_view(nullptr_t none) = delete;
 
     constexpr size_t size() const { return size_; }
     constexpr size_t length() const { return size_; }

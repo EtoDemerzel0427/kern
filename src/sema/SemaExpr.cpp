@@ -953,7 +953,7 @@ const FunctionDecl *Sema::findUserConversion(const Expr *E, QualType To,
         continue;
       // On an object that is not const, the operator that is not const
       // fits better, as for any member function (spec §6).
-      int Object = !From.isConst() && M->isConst() ? 1 : 0;
+      int Object = !From.isConst() && M->takesConstObject() ? 1 : 0;
       // What it gives is what is wanted, or converts to it as a number
       // or pointer does.
       QualType Value = Result.getNonReferenceType();
@@ -980,10 +980,25 @@ const FunctionDecl *Sema::findUserConversion(const Expr *E, QualType To,
   return nullptr;
 }
 
+/// "f(int32_t, double) const"
+static std::string describeFunction(const FunctionDecl *F);
+
+bool Sema::rejectDeleted(const FunctionDecl *F, llvm::SMLoc Loc,
+                         llvm::SMRange Range) {
+  if (!F->isDeleted())
+    return false;
+  // "void f(double) = delete;": it was the best fit, and that is the error.
+  error(Loc, "this calls '" + describeFunction(F) + "', which is deleted",
+        Range);
+  note(F->getCanonical()->getNameLoc(), "it is deleted here");
+  return true;
+}
+
 bool Sema::applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
                                ConversionSite Site) {
   const RecordDecl *R = Fn->getParent();
-  if (!checkMemberAccess(R, Fn, Fn->getAccess(), E->getLoc()))
+  if (!checkMemberAccess(R, Fn, Fn->getAccess(), E->getLoc()) ||
+      rejectDeleted(Fn, E->getLoc(), E->getRange()))
     return false;
   UserConversion Conv;
   Conv.Fn = Fn;
@@ -1180,7 +1195,10 @@ bool Sema::requireModifiableLValue(const Expr *E, llvm::SMLoc OpLoc,
       error(OpLoc,
             llvm::Twine("cannot ") + Action + " '" + F->getName() +
                 "': the lambda holds a copy of it, which it can only "
-                "change if it is 'mutable'",
+                "change if " +
+                (CurFunction->isExplicitObject()
+                     ? "its explicit object parameter is not const"
+                     : "it is 'mutable'"),
             E->getRange());
       return false;
     }
@@ -1499,6 +1517,8 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     return checkInitList(cast<InitListExpr>(E));
   case Expr::K_This:
     return checkThis(cast<ThisExpr>(E));
+  case Expr::K_ObjectArg: // its type is known when it is made
+    return typeOf(E);
   case Expr::K_Lambda:
     return checkLambda(cast<LambdaExpr>(E));
   case Expr::K_Move:
@@ -1714,6 +1734,8 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
   } else if (const auto *V = dyn_cast<VarDecl>(D)) {
     Ty = varType(V);
   } else if (const auto *P = dyn_cast<ParamDecl>(D)) {
+    if (!Unevaluated && rejectDefaultArgName(P, P->getName(), E->getRange()))
+      return {};
     Ty = P->getType();
     if (Ty && ConstCopies.count(P))
       Ty = Ty.getNonReferenceType().withConst();
@@ -1734,6 +1756,18 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
         !checkMemberAccess(F->getParent(), F, F->getAccess(), E->getLoc(),
                            implicitObjectClass()))
       return {};
+    if (DefaultArgOf && !CurFunction) {
+      // "sizeof(m)" needs no object.
+      if (!Unevaluated) {
+        rejectDefaultArgName(F, F->getName(), E->getRange());
+        return {};
+      }
+      if (!askNamedField(F, E->getLoc()))
+        return {};
+      Ty = F->getType().getNonReferenceType();
+      setType(E, Ty, /*IsLValue=*/true);
+      return Ty;
+    }
     // "this->member", or what a lambda captured.
     Ty = implicitMemberType(F, E->getLoc(), E->getRange());
     if (!Ty)
@@ -1757,7 +1791,8 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
     // A static member function: a pointer to it, as to any function.
     return checkFunctionName(E, staticMethods(F->getParent(), E->getName()),
                              Hint);
-  } else if (cast<FunctionDecl>(D)->isMethod()) {
+  } else if (cast<FunctionDecl>(D)->isMethod() ||
+             cast<FunctionDecl>(D)->isExplicitObject()) {
     // C++ has "&Class::f", a pointer to a member function; Kern does
     // not (spec §3.1).
     error(E->getLoc(),
@@ -1866,8 +1901,12 @@ QualType Sema::checkThis(ThisExpr *E) {
     return {};
   }
   if (inStaticMember()) {
-    error(E->getLoc(), noThisFunction() + " has no 'this': it is not "
-                                          "called on an object");
+    if (outermostFunction()->isExplicitObject())
+      error(E->getLoc(), noThisFunction() + " has no 'this'; the object is "
+                                            "that parameter");
+    else
+      error(E->getLoc(), noThisFunction() + " has no 'this': it is not "
+                                            "called on an object");
     return {};
   }
   if (!requireCapturedThis(E->getLoc(), E->getRange(),
@@ -2660,6 +2699,7 @@ void Sema::forgetLiteralType(Expr *E) {
 }
 
 QualType Sema::checkCall(CallExpr *E) {
+  Body->dropObjectArg(E);
   if (!expandArgs(E, E->getArgs())) {
     for (Expr *Arg : argsOf(E))
       checkExpr(Arg);
@@ -2684,6 +2724,14 @@ QualType Sema::checkCall(CallExpr *E) {
   bool CallsObject = false;
   // "fp(x)": a call through a function pointer.
   QualType Indirect;
+  // The object where a candidate takes it as a parameter, "f(this S&)":
+  // the expression that is written, or what "p->" or 'this' point to.
+  auto PointedTo = [&](QualType T) -> Expr * {
+    auto *Object = Ctx.create<ObjectArgExpr>(CalleeExpr, Site.ObjectRange);
+    setType(Object, T, /*IsLValue=*/true);
+    return Object;
+  };
+  auto OnThis = [&]() -> Expr * { return PointedTo(implicitObjectType()); };
   auto CallObject = [&](QualType Object) {
     if (!Object)
       return;
@@ -2724,7 +2772,8 @@ QualType Sema::checkCall(CallExpr *E) {
             R, "operator()",
             TemplateCall({}, CalleeExpr->getLoc(), CalleeExpr->getRange(), E,
                          argsOf(E)),
-            /*HasTemplateArgs=*/false, Candidates, Site))
+            /*HasTemplateArgs=*/false, Candidates, Site,
+            [&] { return CalleeExpr; }))
       return;
     MemberOf = R;
     Site.HasObject = CallsObject = true;
@@ -2824,8 +2873,8 @@ QualType Sema::checkCall(CallExpr *E) {
         return {};
       if (!collectMemberCandidates(implicitObjectClass(), Callee->getName(),
                                    {Callee, E, argsOf(E)},
-                                   Callee->hasTemplateArgs(), Candidates,
-                                   Site))
+                                   Callee->hasTemplateArgs(), Candidates, Site,
+                                   OnThis))
         return {};
       Site.HasObject = Site.ImplicitThis = true;
       Site.ObjectIsConst = implicitObjectType().isConst();
@@ -2917,7 +2966,10 @@ QualType Sema::checkCall(CallExpr *E) {
                      TemplateCall(Callee->getTemplateArgs(),
                                   Callee->getNameLoc(), Callee->getNameRange(),
                                   E, argsOf(E)),
-                     Callee->hasTemplateArgs(), Candidates, Site)) {
+                     Callee->hasTemplateArgs(), Candidates, Site, [&] {
+                       return Callee->isArrow() ? PointedTo(Object)
+                                                : Callee->getBase();
+                     })) {
         return {};
       } else {
         MemberOf = R;
@@ -2940,7 +2992,9 @@ QualType Sema::checkCall(CallExpr *E) {
             R, Qualified->getName(),
             TemplateCall(Qualified->getTemplateArgs(), Qualified->getNameLoc(),
                          Qualified->getRange(), E, argsOf(E)),
-            Qualified->hasTemplateArgs(), Candidates, Site))
+            Qualified->hasTemplateArgs(), Candidates, Site,
+            hasThisOf(R) ? llvm::function_ref<Expr *()>(OnThis)
+                         : llvm::function_ref<Expr *()>()))
       return {};
     if (hasThisOf(R)) {
       Site.HasObject = Site.ImplicitThis = true;
@@ -2967,10 +3021,19 @@ QualType Sema::checkCall(CallExpr *E) {
   Site.NoMatch = "no overload of " + Site.Name + " accepts these arguments";
   Site.Ambiguous = "this call to " + Site.Name +
                    " is ambiguous: more than one overload fits equally well";
+  llvm::SmallVector<Expr *, 8> WithObject;
+  if (Site.Object) {
+    WithObject.push_back(Site.Object);
+    WithObject.append(argsOf(E).begin(), argsOf(E).end());
+  }
   FunctionDecl *F = resolveOverload(
-      Candidates, argsOf(E), Site);
+      Candidates, Site.Object ? llvm::ArrayRef<Expr *>(WithObject) : argsOf(E),
+      Site);
   if (!F)
     return {};
+  // From here on the object is one of the arguments of the call.
+  if (F->isExplicitObject())
+    Body->setArgsWithObject(E, Ctx.copyArray<Expr *>(WithObject));
   // Access is checked for the function that was chosen, as in C++, in
   // the class that declares it: a base's, for one inherited.
   const RecordDecl *Declaring =
@@ -3407,7 +3470,7 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
             !M->acceptsObject(Base.isConst(), !ValueIsLValue))
           continue;
         // An object that is not const prefers the one that is not.
-        if (!Arrow || (!Base.isConst() && Arrow->isConst()))
+        if (!Arrow || (!Base.isConst() && Arrow->takesConstObject()))
           Arrow = M;
       }
       if (!Arrow)
@@ -3419,7 +3482,8 @@ const RecordDecl *Sema::checkMemberObject(MemberExpr *E, QualType &Object,
               E->getBase()->getRange());
         return nullptr;
       }
-      if (!checkMemberAccess(R, Arrow, Arrow->getAccess(), E->getNameLoc()))
+      if (!checkMemberAccess(R, Arrow, Arrow->getAccess(), E->getNameLoc()) ||
+          rejectDeleted(Arrow, E->getNameLoc(), E->getBase()->getRange()))
         return nullptr;
       markUsed(Arrow);
       QualType Ret = Arrow->getReturnType();
@@ -4190,14 +4254,14 @@ QualType Sema::checkInitList(InitListExpr *E) {
   return Ty;
 }
 
-namespace {
-
 /// "area(const Rect&)" or "get() const", for listing candidates.
-std::string describeFunction(const FunctionDecl *F) {
+static std::string describeFunction(const FunctionDecl *F) {
   std::string S = F->getName().str() + "(";
   for (size_t I = 0; I != F->getParams().size(); ++I) {
     if (I)
       S += ", ";
+    if (I == 0 && F->isExplicitObject())
+      S += "this ";
     S += toString(F->getParams()[I]->getType());
   }
   if (F->isVariadic())
@@ -4211,8 +4275,6 @@ std::string describeFunction(const FunctionDecl *F) {
     S += F->isConst() ? "&&" : " &&";
   return S;
 }
-
-} // namespace
 
 FunctionDecl *
 Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
@@ -4269,12 +4331,16 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
   // so its parameters start at the second one.
   // So is a static operator[], which does not get it.
   auto ObjectArgs = [&](const FunctionDecl *F) -> size_t {
-    return Site.OperatorCall && (F->isMethod() || F->isStatic()) ? 1 : 0;
+    return (Site.OperatorCall || Site.Object) &&
+                   (F->isMethod() || F->isStatic())
+               ? 1
+               : 0;
   };
   // A static member function is not called on the object, which is only
   // evaluated.
   auto HasObject = [&](const FunctionDecl *F) {
-    return !F->isStatic() && (Site.HasObject || ObjectArgs(F) != 0);
+    return !F->isStatic() && !F->isExplicitObject() &&
+           (Site.HasObject || ObjectArgs(F) != 0);
   };
   // The parameters that receive an argument.
   // Of those, the ones the call passes an argument to; the rest take
@@ -4292,15 +4358,8 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
   // Once a function is chosen: whether it may be, and the default
   // arguments it is called with.
   auto WithDefaults = [&](FunctionDecl *F) -> FunctionDecl * {
-    if (F->isDeleted()) {
-      // "void f(double) = delete;": it was the best fit, and that is
-      // the error.
-      error(Site.Loc,
-            "this calls '" + describeFunction(F) + "', which is deleted",
-            Site.Range);
-      note(F->getCanonical()->getNameLoc(), "it is deleted here");
+    if (rejectDeleted(F, Site.Loc, Site.Range))
       return nullptr;
-    }
     return checkDefaultArgs(F, Passed(F) + Site.MarkerParams,
                             Site.DefaultsAt.isValid() ? Site.DefaultsAt
                                                       : Site.Loc)
@@ -4315,6 +4374,10 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       continue;
     size_t NumParams = F->getParams().size() - Site.MarkerParams + ObjectArgs(F);
     size_t Needed = MinArgs(F) + ObjectArgs(F);
+    if (Site.NoObject && F->isExplicitObject()) {
+      --NumParams;
+      --Needed;
+    }
     if ((Args.size() >= Needed && Args.size() <= NumParams) ||
         (F->isVariadic() && Args.size() > NumParams))
       Fitting.push_back(F);
@@ -4325,8 +4388,10 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       NoteCandidates(Usable);
     } else if (Usable.size() == 1) {
       const FunctionDecl *F = Usable[0];
-      size_t NumParams = F->getParams().size();
-      size_t Needed = F->getMinArgs();
+      // The object is not counted as one, whichever way it is passed.
+      size_t NumParams = F->getParams().size() - F->isExplicitObject();
+      size_t Needed = F->getMinArgs() - F->isExplicitObject();
+      size_t Given = Args.size() - (Site.Object ? 1 : 0);
       std::string Range =
           Needed != NumParams && !F->isVariadic()
               ? (llvm::Twine(Needed) + " to ").str()
@@ -4337,8 +4402,8 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
             Site.Name + " takes " + (F->isVariadic() ? "at least " : "") +
                 Range + llvm::Twine(NumParams) +
                 (NumParams == 1 ? " argument" : " arguments") + ", but " +
-                llvm::Twine(Args.size()) +
-                (Args.size() == 1 ? " was" : " were") + " given",
+                llvm::Twine(Given) + (Given == 1 ? " was" : " were") +
+                " given",
             Site.Range);
       note(F->getNameLoc(), Site.Name + " is declared here");
     } else {
@@ -4347,15 +4412,17 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
       if (Site.Notes.empty())
         error(Site.Loc,
               "no overload of " + Site.Name + " takes " +
-                  llvm::Twine(Args.size()) +
-                  (Args.size() == 1 ? " argument" : " arguments"),
+                  llvm::Twine(Args.size() - (Site.Object ? 1 : 0)) +
+                  (Args.size() - (Site.Object ? 1 : 0) == 1 ? " argument"
+                                                            : " arguments"),
               Site.Range);
       else
         error(Site.Loc, "no overload of " + Site.Name + " accepts these arguments",
               Site.Range);
       for (const FunctionDecl *F : Usable) {
-        size_t NumParams = F->getParams().size() - Site.MarkerParams;
-        size_t Needed = MinArgs(F);
+        size_t NumParams = F->getParams().size() - Site.MarkerParams -
+                           F->isExplicitObject();
+        size_t Needed = MinArgs(F) - F->isExplicitObject();
         std::string Count =
             F->isVariadic() ? "at least " + std::to_string(Needed)
             : Needed != NumParams
@@ -4376,11 +4443,14 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
 
   // Step 1b: without an object, only the static member functions.
   if (Site.NoObject) {
+    auto NeedsObject = [](const FunctionDecl *F) {
+      return F->isMethod() || F->isExplicitObject();
+    };
     const FunctionDecl *First = nullptr;
     for (const FunctionDecl *F : Fitting)
-      if (!First && F->isMethod())
+      if (!First && NeedsObject(F))
         First = F;
-    llvm::erase_if(Fitting, [](const FunctionDecl *F) { return F->isMethod(); });
+    llvm::erase_if(Fitting, NeedsObject);
     if (Fitting.empty()) {
       error(Site.NameLoc,
             "cannot call " + Site.Name + " here: it is not static, so it "
@@ -4585,7 +4655,8 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
     }
     // The object a member function is called on counts as an argument:
     // on an object that is not const, the non-const overload fits better.
-    bool OnObject = Site.HasObject && !F->isStatic();
+    bool OnObject =
+        Site.HasObject && !F->isStatic() && !F->isExplicitObject();
     Rank.push_back(OnObject && !Site.ObjectIsConst && F->isConst() ? 1 : 0);
     Ref.push_back(OnObject ? ObjectRef() : 0);
     Up.push_back(0);
@@ -4612,10 +4683,13 @@ Sema::resolveOverload(llvm::ArrayRef<FunctionDecl *> Candidates,
           isIntegerLiteralForm(Arg) || !typeOf(Arg)
               ? std::string("is an integer literal")
               : "has type '" + toString(typeOf(Arg).withoutConst()) + "'";
+      std::string Which =
+          (Site.OperatorCall ? "operand " : "argument ") +
+          llvm::utostr(Shown - (Site.Object && F->isExplicitObject()));
+      if (Site.Object && F->isExplicitObject() && Param == 0)
+        Which = "the object";
       note(F->getNameLoc(),
-           "candidate: '" + describeFunction(F) + "': " +
-               (Site.OperatorCall ? "operand " : "argument ") +
-               llvm::Twine(Shown).str() + " " + Given +
+           "candidate: '" + describeFunction(F) + "': " + Which + " " + Given +
                ", which does not convert to '" +
                toString(F->getParams()[Param]->getType()) + "'");
     }
@@ -4764,7 +4838,9 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
     return true;
   };
   for (const TemplateDecl *T : MemberTemplates)
-    if (!TryTemplate(T, Operands.drop_front()))
+    if (!TryTemplate(T, cast<FunctionDecl>(T->getPattern())->isExplicitObject()
+                            ? Operands
+                            : Operands.drop_front()))
       return nullptr;
   for (const ModuleDecl *Mod : Modules) {
     // Also when there is none: one declared later would be a candidate.
@@ -4864,7 +4940,7 @@ Sema::resolveOperator(llvm::StringRef Spelling, llvm::ArrayRef<Expr *> Operands,
   FunctionDecl *F = resolveOverload(Candidates, Operands, Site);
   if (!F)
     return nullptr;
-  if (F->isMethod() || F->isStatic()) {
+  if (F->isMethod() || F->isStatic() || F->isExplicitObject()) {
     MemberAccess Named = accessViaUsing(R, F, F->getParent());
     if (!checkMemberAccess(Named.Class, F, Named.Access, OpLoc, nullptr,
                            Named.Via))

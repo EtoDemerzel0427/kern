@@ -586,6 +586,8 @@ private:
       Text += "extern \"C\" ";
     if (F->isStatic())
       Text += "static ";
+    if (F->isExplicitObject())
+      Text += "explicit-object ";
     if (F->isVirtual())
       Text += "virtual ";
     // Kern's spelling: a constructor or conversion function converts

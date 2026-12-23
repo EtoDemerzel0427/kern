@@ -1,0 +1,16 @@
+import std;
+import geo;
+
+struct Named : public geo::Point {
+    std::string name = "n";
+};
+
+int32_t main() {
+    Named n;
+    n.move(1).move(1, 1);
+    n.at(true) += 100;
+    const geo::Point p;
+    std::println("{} {} {}", n.at(true), p.sum(), p.at(false));
+    std::println("{}", geo::countdown(6));
+    return 0;
+}

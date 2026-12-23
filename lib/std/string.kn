@@ -54,6 +54,7 @@ public:
         string_view all = text;
         build(all.data(), all.size());
     }
+    implicit string(nullptr_t none) = delete;
     constexpr string(size_t count, char c) {
         if (count > 23) {
             adopt(new_block(count + 1), count, count);

@@ -132,6 +132,9 @@ QualType Sema::resolveFunctionType(const FunctionTypeRepr *T) {
   QualType Ret = resolveType(T->getReturnType());
   bool Valid = !Ret.isNull();
   llvm::SmallVector<QualType, 4> Params;
+  // "void(int32_t p, decltype(p)*)": a name says something only to the
+  // types of the parameters after it.
+  ScopeRAII Names(*this);
   auto Add = [&](const TypeRepr *Repr) {
     QualType P = resolveType(Repr);
     if (P && P->isVoid()) {
@@ -149,6 +152,14 @@ QualType Sema::resolveFunctionType(const FunctionTypeRepr *T) {
     const auto *X = dyn_cast<PackExpansionTypeRepr>(Param);
     if (!X) {
       Add(Param);
+      if (llvm::StringRef Name = T->getParamName(Params.size() - 1);
+          !Name.empty() && Params.back()) {
+        auto *P = Ctx.create<ParamDecl>(const_cast<TypeRepr *>(Param), Name,
+                                        Param->getRange().Start,
+                                        Param->getRange());
+        P->setType(Params.back());
+        Scopes.back()[Name] = P;
+      }
       continue;
     }
     llvm::SmallVector<const PackDecl *, 2> Packs;
@@ -1743,6 +1754,32 @@ bool Sema::checkDefaultArg(const FunctionDecl *F, ParamDecl *P,
   return P->getBodyInfo();
 }
 
+bool Sema::rejectDefaultArgName(const Decl *D, llvm::StringRef Name,
+                                llvm::SMRange Range) {
+  if (!DefaultArgOf)
+    return false;
+  if (const auto *P = dyn_cast<ParamDecl>(D)) {
+    if (!llvm::is_contained(DefaultArgOf->getParams(), P))
+      return false;
+    error(Range.Start,
+          "'" + Name + "' is another parameter of the function; a default "
+          "argument is worked out before the parameters have their values, so "
+          "it cannot use one",
+          Range);
+    note(P->getNameLoc(), "it is declared here");
+    return true;
+  }
+  const auto *M = dyn_cast<FieldDecl>(D);
+  if (!M || CurFunction || !M->getParent() || M->getParent()->isClosure())
+    return false;
+  error(Range.Start,
+        "'" + Name + "' is a member that each object has; a default argument "
+        "has no 'this', so it cannot use one",
+        Range);
+  note(M->getNameLoc(), "it is declared here");
+  return true;
+}
+
 void Sema::workOutDefaultArg(const FunctionDecl *F, ParamDecl *P) {
   BodyInfo *Info = Ctx.createBodyInfo(P->getFirstExpr(), P->getNumExprs());
   bool Valid = false;
@@ -1753,6 +1790,14 @@ void Sema::workOutDefaultArg(const FunctionDecl *F, ParamDecl *P) {
     llvm::SaveAndRestore<BodyInfo *> In(Body, Info);
     DeferScope Defer(*this, P);
     unsigned Before = Diags.getNumErrors();
+    llvm::SaveAndRestore<const FunctionDecl *> Of(DefaultArgOf, F);
+    ScopeRAII Params(*this);
+    for (ParamDecl *Earlier : F->getParams()) {
+      if (Earlier == P)
+        break;
+      if (!Earlier->getName().empty() && Earlier->getPackIndex() < 0)
+        Scopes.back()[Earlier->getName()] = Earlier;
+    }
     Expr *E = P->getDefaultArg();
     QualType T = P->getType();
     bool Checked =
@@ -2489,6 +2534,15 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                                 llvm::SmallVectorImpl<TemplateArg> &Args,
                                 DeductionFailure &Failure) {
   const auto *Pattern = cast<FunctionDecl>(T->getPattern());
+  // "f(this Self&& self, U x)": the object is the first argument.
+  if (Pattern->isExplicitObject() && Call.Object) {
+    llvm::SmallVector<Expr *, 8> WithObject{Call.Object};
+    WithObject.append(Call.Args.begin(), Call.Args.end());
+    TemplateCall Whole = Call;
+    Whole.Args = WithObject;
+    Whole.Object = nullptr;
+    return findCallTemplateArgs(T, Whole, Quiet, Args, Failure);
+  }
   llvm::ArrayRef<TemplateParam> TParams = T->getParams();
   size_t NumParams = TParams.size();
   // Args has a place for each parameter. The elements of a pack,
@@ -3061,7 +3115,8 @@ bool Sema::collectMemberCandidates(const RecordDecl *R, llvm::StringRef Name,
                                    const TemplateCall &Call,
                                    bool HasTemplateArgs,
                                    llvm::SmallVectorImpl<FunctionDecl *> &Out,
-                                   CallSite &Site) {
+                                   CallSite &Site,
+                                   llvm::function_ref<Expr *()> Object) {
   // The nearest class, R or a base, that has a member of the name.
   R = memberScope(R, Name);
   llvm::SmallVector<TemplateDecl *, 2> Templates;
@@ -3070,6 +3125,16 @@ bool Sema::collectMemberCandidates(const RecordDecl *R, llvm::StringRef Name,
   llvm::SmallVector<FunctionDecl *, 2> Functions;
   if (!HasTemplateArgs)
     collectMethods(R, Name, Functions);
+  if (Object &&
+      (llvm::any_of(Functions,
+                    [](const FunctionDecl *F) {
+                      return F->isExplicitObject();
+                    }) ||
+       llvm::any_of(Templates, [](const TemplateDecl *T) {
+         const auto *F = dyn_cast<FunctionDecl>(T->getPattern());
+         return F && F->isExplicitObject();
+       })))
+    Site.Object = Object();
   if (Templates.empty()) {
     if (HasTemplateArgs) {
       error(Call.NameLoc,
@@ -3082,6 +3147,11 @@ bool Sema::collectMemberCandidates(const RecordDecl *R, llvm::StringRef Name,
     }
     Out.append(Functions.begin(), Functions.end());
     return true;
+  }
+  if (Site.Object) {
+    TemplateCall OnObject = Call;
+    OnObject.Object = Site.Object;
+    return chooseCallCandidates(Templates, Functions, OnObject, Out, Site);
   }
   return chooseCallCandidates(Templates, Functions, Call, Out, Site);
 }
@@ -5206,7 +5276,7 @@ QualType Sema::checkStaticMember(EnumeratorExpr *E, const RecordDecl *R,
   askMethods(R, E->getName());
   if (hasMemberFunction(R, E->getName())) {
     llvm::SmallVector<FunctionDecl *, 2> Static =
-        staticMethods(R, E->getName());
+        staticMethods(R, E->getName(), E->isAddressOperand());
     if (Static.empty()) {
       // C++ has "&Class::f", a pointer to a member function; Kern does
       // not (spec §3.1).

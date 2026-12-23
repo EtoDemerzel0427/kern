@@ -530,8 +530,12 @@ Decl *Sema::lookup(llvm::StringRef Name, bool TypesOnly) const {
     // A data member of the class around this one, which needs an object
     // of that class: C++ finds it, and the use is an error (see
     // noteOuterMember). Nothing further out is found instead.
+    // In a default argument of a member function it is this class's.
     if (Outer != Types && findObjectMember(R, Name))
       return nullptr;
+    if (DefaultArgOf && !CurFunction)
+      if (const Decl *M = findObjectMember(R, Name))
+        return const_cast<Decl *>(M);
   }
   noteName(CurModule, Name);
   const_cast<Sema *>(this)->askFunctions(CurModule, Name);
@@ -541,6 +545,13 @@ Decl *Sema::lookup(llvm::StringRef Name, bool TypesOnly) const {
 //===----------------------------------------------------------------------===//
 // Types
 //===----------------------------------------------------------------------===//
+
+void Sema::errorInType(const TypeRepr *T, const llvm::Twine &Msg) {
+  if (!Trap && !Held && !CurFunction && CurRecord &&
+      CurRecord->isInstantiated() && !TypeErrorsIn.insert(CurRecord).second)
+    return;
+  error(T->getRange().Start, Msg, T->getRange());
+}
 
 QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto,
                            bool AllowFunction) {
@@ -554,10 +565,9 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto,
   if (!AllowFunction) {
     std::string Name = toString(Result.withoutConst());
     std::string Pointer = toString(Ctx.getPointerType(Result.withoutConst()));
-    error(T->getRange().Start,
-          "'" + Name + "' is a function type, and no object or value has "
-          "one; a pointer to such a function is '" + Pointer + "'",
-          T->getRange());
+    errorInType(T, "'" + Name + "' is a function type, and no object or "
+                   "value has one; a pointer to such a function is '" +
+                       Pointer + "'");
     return {};
   }
   // "const" means nothing for a function, as in C++.
@@ -612,8 +622,7 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
     if (!Referent)
       return {};
     if (Referent->isVoid()) {
-      error(T->getRange().Start, "there are no references to 'void'",
-            T->getRange());
+      errorInType(T, "there are no references to 'void'");
       return {};
     }
     // Reference collapsing, as in C++: when a template parameter stands
@@ -631,10 +640,9 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
     if (!Pointee)
       return {};
     if (Pointee->isReference()) {
-      error(T->getRange().Start,
-            "there are no pointers to references: '" + toString(Pointee) +
-                "' is not an object that has an address of its own",
-            T->getRange());
+      errorInType(T, "there are no pointers to references: '" +
+                         toString(Pointee) +
+                         "' is not an object that has an address of its own");
       return {};
     }
     QualType Result = Ctx.getPointerType(Pointee);
@@ -2754,6 +2762,8 @@ bool Sema::resolveSignature(FunctionDecl *F) {
   // members and 'this', as in C++; so they come first then.
   auto ResolveParams = [&] {
     bool Valid = true;
+    // "f(int32_t a, decltype(a) b)": the ones in front are in scope.
+    ScopeRAII Earlier(*this);
     for (ParamDecl *P : F->getParams()) {
       // One of the parameters "Ts... args" stands for: the packs in its
       // type mean their element of that number.
@@ -2768,10 +2778,17 @@ bool Sema::resolveSignature(FunctionDecl *F) {
       QualType PT = resolveType(P->getTypeRepr());
       PackIndices.resize(Outer);
       if (PT && PT->isVoid()) {
-        error(P->getLoc(), "a parameter cannot have type 'void'");
+        if (P->getName().empty() && F->getParams().size() == 1 &&
+            !P->getTypeRepr()->isConst() && !F->isInstantiated())
+          error(P->getLoc(), "a function without parameters is written with "
+                             "'()', not '(void)'");
+        else
+          error(P->getLoc(), "a parameter cannot have type 'void'");
         PT = {};
       }
       P->setType(PT);
+      if (!P->getName().empty() && P->getPackIndex() < 0)
+        Scopes.back()[P->getName()] = P;
       Valid &= !PT.isNull();
     }
     return Valid;
@@ -2834,12 +2851,30 @@ bool Sema::resolveSignature(FunctionDecl *F) {
     return false;
   }
 
+  // The members of a closure are const where its object is: with "this
+  // const auto& self", as in any other member function that is const.
+  if (F->isExplicitObject() && F->isInClosure()) {
+    QualType Self = F->getParams()[0]->getType();
+    F->setConst(Self.getNonReferenceType().isConst());
+    const RecordDecl *Closure = F->getParent();
+    QualType Class = Self.getNonReferenceType();
+    if (!Closure->getFields().empty() &&
+        !(Class->isRecord() && Class->getRecordDecl()->derivesFrom(Closure))) {
+      error(F->getParams()[0]->getLoc(),
+            "this lambda captures something, so its explicit object "
+            "parameter is the lambda itself, as in 'this auto& self', not "
+            "a '" + toString(Class.withoutConst()) + "'");
+      return false;
+    }
+  }
+
   F->setReturnType(Ret);
   return true;
 }
 
 bool Sema::haveSameParams(const FunctionDecl *A, const FunctionDecl *B) {
   if (A->getParams().size() != B->getParams().size() ||
+      A->isExplicitObject() != B->isExplicitObject() ||
       A->isVariadic() != B->isVariadic() || A->isConst() != B->isConst() ||
       A->getRefQualifier() != B->getRefQualifier())
     return false;
@@ -2999,6 +3034,21 @@ void Sema::buildVTable(RecordDecl *R) {
   for (FunctionDecl *M : R->getMethods()) {
     if (!M->getReturnType() || M->isStatic())
       continue;
+    if (M->isExplicitObject()) {
+      // It would be the overrider, and there is no 'this' for it to be
+      // chosen by ([class.virtual]/2).
+      for (const FunctionDecl *C : Candidates)
+        if (C->getName() == M->getName() && clashesWithObjectParam(M, C)) {
+          error(M->getNameLoc(),
+                "'" + M->getName() + "' has an explicit object parameter, so "
+                "it cannot override '" + C->getParent()->getQualifiedName() +
+                    "::" + C->getName() + "'");
+          note(C->getNameLoc(), "the virtual function is declared here");
+          M->setReturnType({});
+          break;
+        }
+      continue;
+    }
     llvm::SmallVector<const FunctionDecl *, 2> Matches;
     for (const FunctionDecl *C : Candidates)
       if (!C->isDestructor() && C->getName() == M->getName() &&
@@ -3540,6 +3590,21 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
       M->setReturnType({});
       return;
     }
+    // "f(this S& self)" and "f()": the same function to every call, unless
+    // the objects they take differ ([basic.scope.scope]/3).
+    if (Prev->getName() == M->getName() && Prev->getReturnType() &&
+        Prev->isExplicitObject() != M->isExplicitObject() &&
+        clashesWithObjectParam(M->isExplicitObject() ? M : Prev,
+                               M->isExplicitObject() ? Prev : M) &&
+        sameConstraint(Prev->getRequiresClause(), M->getRequiresClause())) {
+      error(M->getNameLoc(),
+            "'" + M->getName() + "' with these parameters is declared both "
+            "with and without an explicit object parameter; a call could not "
+            "choose between them");
+      note(Prev->getNameLoc(), "the other declaration is here");
+      M->setReturnType({});
+      return;
+    }
     // "f() &" and "f() const": with the same parameters either all have
     // '&' or '&&' or none do, as in C++, since a call on an rvalue could
     // not choose between "f() &&" and "f() const".
@@ -3599,16 +3664,34 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
         return Fail("only 'operator()' and 'operator[]' can have default "
                     "arguments: an operator is always given all its "
                     "operands");
+  // These are not called by overload resolution among functions, but by
+  // what the language does with an object of the class.
+  if (F->isExplicitObject() && !IsPattern &&
+      (F->isConversion() || F->getOperatorSpelling() == "->" ||
+       F->getOperatorSpelling() == "=")) {
+    QualType Object = F->getParams()[0]->getType();
+    if (!Object->isReference() || Object->getReferent().getType() !=
+                                      R->getType().getType())
+      return Fail("the explicit object parameter of a conversion operator, "
+                  "'operator=' or 'operator->' is a reference to the class, "
+                  "as in 'this const " + R->getName() + "& self'");
+  }
   if (F->isConversion()) {
     if (!IsPattern && F->getReturnType()->isVoid())
       return Fail("a conversion operator cannot convert to 'void'");
     return true;
   }
   llvm::StringRef Op = F->getOperatorSpelling();
+  if (Op == "->" && IsPattern && F->isExplicitObject())
+    return Fail("'operator->' whose explicit object parameter is a template "
+                "parameter is not implemented yet; write one for the class, "
+                "'this " + R->getName() + "& self', and one for "
+                "'this const " + R->getName() + "& self'");
   if (Op == "->") {
     // "p->m" is "(p.operator->())->m": the operator says where the
     // object is.
-    if (!R || !F->getParams().empty() || F->isVariadic())
+    if (!R || F->getParams().size() != F->isExplicitObject() ||
+        F->isVariadic())
       return Fail("'operator->' is a member function without parameters");
     // Or where to ask next: an object with an 'operator->' of its own,
     // which is checked where it is used, when its class is complete.
@@ -3638,7 +3721,7 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
     return true;
 
   // The number of operands, counting the object of a member function.
-  size_t Operands = Params.size() + (R ? 1 : 0);
+  size_t Operands = Params.size() + (R && !F->isExplicitObject() ? 1 : 0);
   bool Unary = Op == "+" || Op == "-" || Op == "*" || Op == "!" || Op == "~";
   bool Binary = Op != "!" && Op != "~";
   if (Op == "++" || Op == "--") {
@@ -3718,7 +3801,7 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
   // assignment operator or the move assignment operator.
   bool IsCopyOrMove = false, IsMove = false;
   if (Op == "=") {
-    QualType P = Params[0]->getType();
+    QualType P = Params.back()->getType();
     IsCopyOrMove =
         P.getNonReferenceType().getType() == R->getType().getType();
     IsMove = IsCopyOrMove && P->isRValueReference();
@@ -3745,6 +3828,35 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
   else if (IsCopyOrMove)
     R->setCopyAssignment(F);
   return true;
+}
+
+bool Sema::clashesWithObjectParam(const FunctionDecl *Explicit,
+                                  const FunctionDecl *Other) {
+  llvm::ArrayRef<ParamDecl *> Ps = Explicit->getParams();
+  if (Ps.empty() || Ps.size() != Other->getParams().size() + 1 ||
+      Explicit->isVariadic() != Other->isVariadic())
+    return false;
+  for (size_t I = 0; I != Other->getParams().size(); ++I)
+    if (Ps[I + 1]->getType().withoutConst() !=
+        Other->getParams()[I]->getType().withoutConst())
+      return false;
+  if (Other->isStatic())
+    return true;
+  QualType Object = Ps[0]->getType();
+  QualType Referent = Object.getNonReferenceType();
+  bool IsConst = Object->isReference() && Referent.isConst();
+  if (Referent.getType() != Explicit->getParent()->getType().getType() ||
+      IsConst != Other->isConst())
+    return false;
+  switch (Other->getRefQualifier()) {
+  case FunctionDecl::RefQualifier::None:
+    return true;
+  case FunctionDecl::RefQualifier::LValue:
+    return Object->isReference() && !Object->isRValueReference();
+  case FunctionDecl::RefQualifier::RValue:
+    return Object->isRValueReference();
+  }
+  return false;
 }
 
 void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
@@ -5012,7 +5124,21 @@ void Sema::workOutGlobal(VarDecl *V) {
     llvm::SaveAndRestore<unsigned> Compiling(CompileTimeOnly,
                                              CompileTimeOnly + 1);
     unsigned Before = Diags.getNumErrors();
-    if (!V->isConstexpr() && !V->isConstinit()) {
+    bool DeclaresFunction = false;
+    if (V->getTypeRepr() && V->getInitArgs().empty() &&
+        !findPlaceholder(V->getTypeRepr()))
+      if (QualType T = resolveType(V->getTypeRepr(), /*AllowAuto=*/false,
+                                   /*AllowFunction=*/true);
+          T && T->isFunction()) {
+        // "using F = void(); F f;"
+        DeclaresFunction = true;
+        error(V->getNameLoc(),
+              "'" + toString(T) + "' is a function type; a function is "
+              "declared with its parameters written out, and a pointer to "
+              "one has the type '" + toString(Ctx.getPointerType(T)) + "'");
+      }
+    if (DeclaresFunction) {
+    } else if (!V->isConstexpr() && !V->isConstinit()) {
       // Spec §3.3: no code runs before main, so that the order in which
       // modules are initialized can never matter.
       error(V->getNameLoc(),

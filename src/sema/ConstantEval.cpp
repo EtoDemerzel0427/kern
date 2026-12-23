@@ -522,9 +522,15 @@ QualType Sema::checkTypeTrait(TypeTraitExpr *E) {
   llvm::SmallVector<QualType, 2> Types;
   for (const TypeRepr *Written : E->getTypes()) {
     DecltypeOfFunction = false;
-    QualType T = resolveType(Written);
+    QualType T = resolveType(Written, /*AllowAuto=*/false,
+                             E->getTrait() == TypeTrait::IsSame);
     if (!T)
       return {};
+    // "decltype(f)" is the function's type here, not the pointer it is
+    // elsewhere.
+    if (DecltypeOfFunction && isa<DecltypeTypeRepr>(Written) &&
+        E->getTrait() == TypeTrait::IsSame && T->isFunctionPointer())
+      T = T->getPointee();
     // "sizeof(f)": the function, not the pointer that is its value
     // ([expr.sizeof]/3).
     if (DecltypeOfFunction && isa<DecltypeTypeRepr>(Written) &&

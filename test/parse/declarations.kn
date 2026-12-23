@@ -2,7 +2,7 @@
 
 extern "C" void* malloc(size_t n);
 auto h() -> int64_t { return 0; }
-void k(int32_t, const char* const p, ...);
+extern "C" void k(int32_t, const char* const p, ...);
 constexpr size_t N = 16;
 
 void locals() {
@@ -26,9 +26,9 @@ void locals() {
 // CHECK-NEXT:    CompoundStmt <4:21>
 // CHECK-NEXT:      ReturnStmt <4:23>
 // CHECK-NEXT:        IntegerLiteral <4:30> 0
-// CHECK-NEXT:  FunctionDecl <5:1> k 'void' variadic
-// CHECK-NEXT:    ParamDecl <5:8> <unnamed> 'int32_t'
-// CHECK-NEXT:    ParamDecl <5:17> p 'const char* const'
+// CHECK-NEXT:  FunctionDecl <5:1> k 'void' extern_c variadic
+// CHECK-NEXT:    ParamDecl <5:19> <unnamed> 'int32_t'
+// CHECK-NEXT:    ParamDecl <5:28> p 'const char* const'
 // CHECK-NEXT:  VarDecl <6:1> N 'size_t' init=copy constexpr
 // CHECK-NEXT:    IntegerLiteral <6:22> 16
 // CHECK-NEXT:  FunctionDecl <8:1> locals 'void'

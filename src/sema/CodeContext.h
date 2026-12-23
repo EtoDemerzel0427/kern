@@ -116,6 +116,10 @@ struct PieceContext {
   /// The function whose return type, written behind its parameters, is
   /// being worked out: CurFunction is it, but its body is not checked.
   const FunctionDecl *SignatureOf = nullptr;
+  /// The function a default argument of which is being checked. The
+  /// parameters in front of that one are in scope there, but have no value
+  /// yet ([dcl.fct.default]/9).
+  const FunctionDecl *DefaultArgOf = nullptr;
   /// Where the scopes of the function being checked start in Scopes; the
   /// ones in front belong to the namespace and the template parameters.
   size_t FunctionScopeBase = 1;

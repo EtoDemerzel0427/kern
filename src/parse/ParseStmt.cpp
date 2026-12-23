@@ -153,7 +153,22 @@ Stmt *Parser::parseStatement() {
     break;
   }
 
-  if (isStartOfDeclaration()) {
+  // "int32_t (*fp)(int32_t) = &f;", "int32_t (x) = 3;": declarations in
+  // C++, and the last could only assign to a temporary otherwise.
+  bool CDeclarator = false;
+  if (unsigned Length = typeNameLength(); Length != 0) {
+    if (unsigned Name = declaratorName(Length))
+      CDeclarator =
+          Name == Length + 1
+              ? peek(Name + 2).is(tok::equal)
+              : peek(Name + 2).isOneOf(tok::l_paren, tok::l_square, tok::equal,
+                                       tok::semi, tok::l_brace);
+    // "int32_t(*)(int32_t) p"
+    CDeclarator |= peek(Length).is(tok::l_paren) &&
+                   peek(Length + 1).is(tok::star) &&
+                   peek(Length + 2).is(tok::r_paren);
+  }
+  if (CDeclarator || isStartOfDeclaration()) {
     VarDecl *Var = parseVarDecl();
     if (!Var)
       return nullptr;

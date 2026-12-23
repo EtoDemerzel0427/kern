@@ -846,6 +846,8 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
     New->setConversion();
   if (F->isStatic())
     New->setStatic();
+  if (F->isExplicitObject())
+    New->setExplicitObject();
   if (F->isFriend())
     New->setFriend();
   return New;

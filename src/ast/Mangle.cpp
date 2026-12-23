@@ -302,6 +302,8 @@ std::string kern::getSymbolName(const FunctionDecl *F) {
   }
   else
     mangleName(F, Name);
+  if (F->isExplicitObject())
+    Name += 'H';
   if (F->isConst())
     Name += 'K';
   if (F->getRefQualifier() == FunctionDecl::RefQualifier::LValue)

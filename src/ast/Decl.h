@@ -477,7 +477,7 @@ public:
   /// A member function, which is called on an object: not a free
   /// function and not a static member.
   bool isMethod() const {
-    return Parent != nullptr && !IsStatic && !IsFriend;
+    return Parent != nullptr && !IsStatic && !IsFriend && !IsExplicitObject;
   }
   /// "friend bool operator==(const P&, const P&);" written in class P. It
   /// is not a member: it has no 'this', and member lookup does not find
@@ -493,6 +493,12 @@ public:
   /// ordinary function.
   bool isStatic() const { return IsStatic; }
   void setStatic() { IsStatic = true; }
+  /// "int32_t f(this const S& self)": a member function that takes the
+  /// object it is called on as its first parameter (C++23). It has no
+  /// 'this', so isMethod is false, and is called as an ordinary function
+  /// is, but only on an object, so isStatic is false as well.
+  bool isExplicitObject() const { return IsExplicitObject; }
+  void setExplicitObject() { IsExplicitObject = true; }
   /// "operator R(*)(Args...)() const" of a lambda that captures nothing:
   /// the compiler makes it, and its code, which gives the address of the
   /// static operator().
@@ -524,13 +530,23 @@ public:
   void setRefQualifier(RefQualifier Q) { RefQual = Q; }
   /// Whether the function can be called on an object of this kind.
   bool acceptsObject(bool IsConst, bool IsRValue) const {
-    if (IsConst && !this->IsConst)
+    if (IsConst && !takesConstObject())
       return false;
-    if (RefQual == RefQualifier::RValue)
+    RefQualifier Q = RefQual;
+    if (IsExplicitObject)
+      Q = getParams()[0]->getType()->isRValueReference() ? RefQualifier::RValue
+                                                         : RefQualifier::LValue;
+    if (Q == RefQualifier::RValue)
       return IsRValue;
-    if (RefQual == RefQualifier::LValue)
-      return !IsRValue || this->IsConst;
+    if (Q == RefQualifier::LValue)
+      return !IsRValue || takesConstObject();
     return true;
+  }
+  /// "f() const", or "f(this const S& self)".
+  bool takesConstObject() const {
+    return IsExplicitObject
+               ? getParams()[0]->getType().getNonReferenceType().isConst()
+               : IsConst;
   }
   /// How many arguments a call has to pass: the parameters in front of
   /// the first one with a default argument. Those are written on the
@@ -766,6 +782,7 @@ private:
   bool IsConst = false;
   RefQualifier RefQual = RefQualifier::None;
   bool IsStatic = false;
+  bool IsExplicitObject = false;
   bool IsFriend = false;
   bool IsClosureConversion = false;
   AccessSpecifier Access = AccessSpecifier::Public;

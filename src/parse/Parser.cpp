@@ -655,6 +655,10 @@ TypeRepr *Parser::parseTemplateArg() {
     TypeRepr *Type = parseType();
     if (Type && cur().is(tok::l_paren) && functionTypeFollows(0))
       Type = parseFunctionTypeSuffix(Type, Start);
+    if (Type && cur().is(tok::l_square)) {
+      errorAtCur("C arrays are not part of Kern; use 'std::array<T, N>'");
+      return nullptr;
+    }
     return Type;
   }
   llvm::SMLoc Start = cur().getLocation();
@@ -672,7 +676,7 @@ bool Parser::parseTemplateParamDefault(TemplateParam &P) {
     return false;
   }
   if (!P.ValueType) {
-    P.Default = parseType();
+    P.Default = parseTypeId();
     return P.Default != nullptr;
   }
   P.Default = parseTemplateArg();
@@ -2274,6 +2278,11 @@ bool Parser::checkFriendFunction(llvm::SMLoc FriendLoc, FunctionDecl *F) {
                      "'static'");
     return false;
   }
+  if (F->isExplicitObject()) {
+    error(FriendLoc, "a friend function is not a member, so it has no "
+                     "explicit object parameter");
+    return false;
+  }
   if (F->isConst() ||
       F->getRefQualifier() != FunctionDecl::RefQualifier::None) {
     error(FriendLoc, "a friend function is not a member and has no object, "
@@ -2337,6 +2346,14 @@ Decl *Parser::parseAlias(bool Local) {
     if (!Target)
       return nullptr;
   }
+  if (cur().is(tok::l_square)) {
+    errorAtCur("C arrays are not part of Kern; use 'std::array<T, N>'");
+    return nullptr;
+  }
+  if (cur().is(tok::kw_requires)) {
+    errorAtCur("a requires-clause constrains a template; a type has none");
+    return nullptr;
+  }
   if (!expect(tok::semi, "after the type of an alias"))
     return nullptr;
   return Ctx.create<AliasDecl>(Name.getText(), Name.getLocation(), Target,
@@ -2349,7 +2366,8 @@ bool Parser::functionTypeFollows(unsigned Offset) const {
                    tok::kw_typename))
     return true;
   if (Next.is(tok::star))
-    return peek(Offset + 2).isOneOf(tok::r_paren, tok::kw_const);
+    return peek(Offset + 2).isOneOf(tok::r_paren, tok::kw_const, tok::star,
+                                    tok::amp, tok::ampamp);
   unsigned Length = typeNameLength(Offset + 1);
   if (Length == 0)
     return false;
@@ -2360,6 +2378,86 @@ bool Parser::functionTypeFollows(unsigned Offset) const {
   const Token &After = peek(Offset + 1 + Length);
   return !(After.is(tok::coloncolon) &&
            peek(Offset + 2 + Length).is(tok::identifier));
+}
+
+TypeRepr *Parser::parseTypeId(bool AfterTypename) {
+  TypeRepr *Type = parseType(AfterTypename);
+  // "int32_t(*)(int32_t)", without a name.
+  unsigned I = 2;
+  if (!Type || cur().isNot(tok::l_paren) || peek().isNot(tok::star))
+    return Type;
+  while (peek(I).isOneOf(tok::star, tok::kw_const, tok::amp, tok::ampamp))
+    ++I;
+  if (peek(I).is(tok::r_paren) && peek(I + 1).is(tok::l_paren))
+    return parseFunctionTypeSuffix(Type, Type->getRange().Start);
+  return Type;
+}
+
+bool Parser::isFunctionPointer(const TypeRepr *T) {
+  while (true) {
+    if (const auto *R = llvm::dyn_cast<ReferenceTypeRepr>(T))
+      T = R->getReferent();
+    else if (const auto *P = llvm::dyn_cast<PointerTypeRepr>(T))
+      T = P->getPointee();
+    else
+      return llvm::isa<FunctionTypeRepr>(T);
+  }
+}
+
+void Parser::dropNoexcept() {
+  // The lexer has said that Kern has no 'noexcept'.
+  while (cur().is(tok::identifier) && cur().getText() == "noexcept") {
+    consume();
+    if (cur().is(tok::l_paren))
+      skipBalanced();
+  }
+}
+
+unsigned Parser::declaratorName(unsigned Offset) const {
+  if (peek(Offset).isNot(tok::l_paren))
+    return 0;
+  unsigned I = Offset + 1;
+  while (peek(I).isOneOf(tok::star, tok::amp, tok::ampamp, tok::kw_const))
+    ++I;
+  return peek(I).is(tok::identifier) && peek(I + 1).is(tok::r_paren) ? I : 0;
+}
+
+bool Parser::rejectArrayAfterType() {
+  if (cur().isNot(tok::l_square))
+    return false;
+  errorAtCur("C arrays are not part of Kern; use 'std::array<T, N>'");
+  while (cur().is(tok::l_square))
+    skipBalanced();
+  return true;
+}
+
+Token Parser::rejectDeclarator() {
+  unsigned NameAt = declaratorName(0);
+  if (NameAt == 0) {
+    errorAtCur("Kern has no declarators written around a name; give the "
+               "function pointer type a name of its own: 'using Fn = "
+               "R(*)(Args...);', then 'Fn p'; a function that returns one is "
+               "'auto f(...) -> R(*)(Args...)'");
+    return cur();
+  }
+  Token Name = peek(NameAt);
+  std::string N = Name.getText().str();
+  if (peek(NameAt + 2).is(tok::l_paren))
+    errorAtCur("Kern has no declarators written around a name; give the "
+               "function pointer type a name of its own: 'using Fn = "
+               "R(*)(Args...);', then 'Fn " + N + "'");
+  else if (peek(NameAt + 2).is(tok::l_square))
+    errorAtCur("C arrays are not part of Kern, nor pointers and references to "
+               "them; use 'std::array<T, N>', as in 'std::array<T, N>& " + N +
+               "'");
+  else
+    errorAtCur("Kern has no parentheses around the name in a declaration; "
+               "write '" + N + "' without them");
+  for (unsigned I = 0; I != NameAt + 2; ++I)
+    consume();
+  while (cur().isOneOf(tok::l_paren, tok::l_square))
+    skipBalanced();
+  return Name;
 }
 
 // function-type:
@@ -2374,15 +2472,28 @@ TypeRepr *Parser::parseFunctionTypeSuffix(TypeRepr *Return,
                                           llvm::SMLoc Start) {
   consume(); // '('
   bool IsPointer = false, ConstPointer = false;
+  llvm::SmallVector<std::pair<tok::TokenKind, bool>, 2> Outer;
   if (cur().is(tok::star)) {
     consume();
     IsPointer = true;
     ConstPointer = tryConsume(tok::kw_const);
+    // "R(**)(A)", "R(*&)(A)": a pointer or a reference to one.
+    while (cur().isOneOf(tok::star, tok::amp, tok::ampamp)) {
+      if (!Outer.empty() && Outer.back().first != tok::star) {
+        errorAtCur("'" + cur().getText() + "' cannot follow a reference in a "
+                   "type");
+        return nullptr;
+      }
+      tok::TokenKind Kind = consume().getKind();
+      Outer.push_back({Kind, Kind == tok::star && tryConsume(tok::kw_const)});
+    }
     if (!expect(tok::r_paren, "after '(*' of a function pointer type") ||
         !expect(tok::l_paren, "and the parameter types after '(*)'"))
       return nullptr;
   }
   llvm::SmallVector<TypeRepr *, 4> Params;
+  llvm::SmallVector<llvm::StringRef, 4> Names;
+  bool AfterPack = false;
   bool IsVariadic = false;
   if (cur().isNot(tok::r_paren)) {
     do {
@@ -2392,10 +2503,17 @@ TypeRepr *Parser::parseFunctionTypeSuffix(TypeRepr *Return,
       }
       llvm::SMLoc ParamStart = cur().getLocation();
       size_t Mark = PackUses.size();
-      TypeRepr *Param = parseType();
+      TypeRepr *Param = parseTypeId();
       if (!Param)
         return nullptr;
-      tryConsume(tok::identifier); // a name says nothing about the type
+      llvm::StringRef Name;
+      if (cur().is(tok::identifier))
+        Name = consume().getText();
+      if (cur().is(tok::equal)) {
+        errorAtCur("a function type has no default arguments; they belong "
+                   "to the declaration of a function");
+        return nullptr;
+      }
       // "R(Args...)": a parameter for each element of the pack.
       if (cur().is(tok::ellipsis)) {
         llvm::SMLoc Ellipsis = consume().getLocation();
@@ -2404,17 +2522,35 @@ TypeRepr *Parser::parseFunctionTypeSuffix(TypeRepr *Return,
           return nullptr;
         Param = Ctx.create<PackExpansionTypeRepr>(Param, Packs,
                                                   rangeFrom(ParamStart));
+        AfterPack = true;
       }
       Params.push_back(Param);
+      if (!AfterPack)
+        Names.push_back(Name);
     } while (tryConsume(tok::comma));
   }
   if (!expect(tok::r_paren, "to close the parameter types"))
     return nullptr;
+  dropNoexcept();
+  if (cur().isOneOf(tok::kw_const, tok::amp, tok::ampamp)) {
+    errorAtCur("a function type with '" + cur().getText() + "' is the type "
+               "of a member function, for pointers to members, which Kern "
+               "does not have");
+    return nullptr;
+  }
   TypeRepr *Result = Ctx.create<FunctionTypeRepr>(
-      Return, Ctx.copyArray<TypeRepr *>(Params), IsVariadic, rangeFrom(Start));
+      Return, Ctx.copyArray<TypeRepr *>(Params),
+      Ctx.copyArray<llvm::StringRef>(Names), IsVariadic, rangeFrom(Start));
   if (IsPointer)
     Result = Ctx.create<PointerTypeRepr>(Result, ConstPointer,
                                          rangeFrom(Start));
+  for (auto [Kind, IsConst] : Outer) {
+    if (Kind == tok::star)
+      Result = Ctx.create<PointerTypeRepr>(Result, IsConst, rangeFrom(Start));
+    else
+      Result = Ctx.create<ReferenceTypeRepr>(
+          Result, /*IsRValue=*/Kind == tok::ampamp, rangeFrom(Start));
+  }
   return Result;
 }
 
@@ -2479,7 +2615,17 @@ Decl *Parser::parseEnum(bool Local) {
   }
   if (!expect(tok::r_brace, "to close the enum"))
     return nullptr;
-  expect(tok::semi, "after an enum");
+  if (cur().isOneOf(tok::identifier, tok::star, tok::amp)) {
+    errorAtCur("an enum definition declares nothing else; end it with ';' and "
+               "write its name, '" + Name.getText() + "', where it is used");
+    skipToStmtEnd();
+    if (cur().is(tok::semi))
+      consume();
+    else if (cur().is(tok::l_brace))
+      skipBalanced();
+  } else {
+    expect(tok::semi, "after an enum");
+  }
   return Ctx.create<EnumDecl>(Name.getText(), Name.getLocation(), Underlying,
                               Ctx.copyArray<EnumeratorDecl *>(Enumerators),
                               rangeFrom(Start));
@@ -2647,10 +2793,10 @@ Decl *Parser::parseDeclAfterExport() {
     return nullptr;
 
   if (cur().is(tok::l_paren)) {
-    errorAtCur("a declarator cannot be parenthesized; give a function pointer "
-               "type a name with 'using'");
+    rejectDeclarator();
     return nullptr;
   }
+  rejectArrayAfterType();
   // "T operator+(...)": an operator function is a function whose name is
   // the keyword followed by the operator.
   Token Name = cur();
@@ -3156,7 +3302,16 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     return nullptr;
   // "struct S { ... } s;": C's declarator after the definition. A
   // declaration names one thing (spec §13); the class is kept.
-  if (cur().isOneOf(tok::identifier, tok::star, tok::amp)) {
+  if (cur().is(tok::identifier) && peek().is(tok::l_paren)) {
+    errorAtCur("a class cannot be defined in the return type of a function; "
+               "end it with ';' and write '" + Name.getText() + " " +
+               cur().getText() + "(...)' after it");
+    skipToStmtEnd();
+    if (cur().isOneOf(tok::semi, tok::r_brace))
+      consume();
+    else if (cur().is(tok::l_brace))
+      skipBalanced();
+  } else if (cur().isOneOf(tok::identifier, tok::star, tok::amp)) {
     errorAtCur("a class definition declares no variable; end it with ';' "
                "and declare the variable on its own: '" + Name.getText() +
                " " + (cur().is(tok::identifier) ? cur().getText() : "x") +
@@ -3377,6 +3532,11 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     }
     // Kept static after an error, so that what follows is not reported
     // as if it were not.
+    if (F->isExplicitObject()) {
+      error(StaticLoc, "a member function with an explicit object parameter "
+                       "is called on an object, so it cannot be static");
+      return D;
+    }
     F->setStatic();
     if (F->isOperator() && F->getOperatorSpelling() != "()" &&
         F->getOperatorSpelling() != "[]")
@@ -3439,6 +3599,11 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     if (F->isStatic()) {
       error(VirtualLoc, "a static member function cannot be virtual: it has "
                         "no object to choose by");
+      return D;
+    }
+    if (F->isExplicitObject()) {
+      error(VirtualLoc, "a member function with an explicit object parameter "
+                        "cannot be virtual");
       return D;
     }
     F->setVirtualWritten();
@@ -3506,7 +3671,7 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
     F->setAccess(Access);
     // The declaration has been read to its end, so it is kept after this
     // error: nothing has to be skipped.
-    if (!F->getParams().empty() || F->isVariadic()) {
+    if (F->getParams().size() != F->isExplicitObject() || F->isVariadic()) {
       error(Op.getLocation(), "a conversion operator takes no parameters: "
                               "it converts the object it is called on");
       return F;
@@ -3582,6 +3747,13 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
       errorAtCur("expected '(' after the operator name");
       return nullptr;
     }
+  } else if (cur().is(tok::l_paren)) {
+    rejectDeclarator();
+    return nullptr;
+  } else if (rejectArrayAfterType()) {
+    if (cur().isNot(tok::identifier))
+      return nullptr;
+    Name = consume();
   } else if (cur().isNot(tok::identifier)) {
     errorAtCur("expected a member name after the type");
     return nullptr;
@@ -3789,6 +3961,9 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
                    : nullptr);
   llvm::SmallVector<ParamDecl *, 8> Params;
   bool IsVariadic = false;
+  llvm::SMLoc ObjectLoc = cur().getLocation();
+  ObjectParamAllowed = IsMember || OutOfClass;
+  ObjectParamSeen = false;
   if (cur().isNot(tok::r_paren)) {
     do {
       if (tryConsume(tok::ellipsis)) {
@@ -3797,18 +3972,49 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
           errorAtCur("'...' must be the last parameter");
           return nullptr;
         }
+        // va_list is not part of Kern, so nothing could be done with
+        // them (spec §6).
+        if (!IsExternC) {
+          error(Tokens[Index - 1].getLocation(),
+                "only the declaration of an extern \"C\" function can end "
+                "with '...'; to take any number of arguments write "
+                "'auto... args'");
+          IsVariadic = false;
+        }
         break;
       }
       ParamDecl *P = parseParam();
       if (!P)
         return nullptr;
       Params.push_back(P);
+      // "f(int32_t n...)", which C++26 takes back.
+      if (cur().is(tok::ellipsis) && !P->isPack()) {
+        if (IsExternC)
+          errorAtCur("write a ',' in front of '...'");
+        else
+          errorAtCur("only the declaration of an extern \"C\" function can end "
+                     "with '...'; to take any number of arguments write "
+                     "'auto... args'");
+        consume();
+        IsVariadic = IsExternC;
+        break;
+      }
     } while (tryConsume(tok::comma));
   }
+  bool ExplicitObject = std::exchange(ObjectParamSeen, false);
+  ObjectParamAllowed = false;
   if (!checkDefaultArgOrder(Params))
     return nullptr;
   if (!expect(tok::r_paren, "to close the parameter list"))
     return nullptr;
+  if (ExplicitObject &&
+      cur().isOneOf(tok::kw_const, tok::amp, tok::ampamp)) {
+    errorAtCur("'" + cur().getText() + "' after the parameters is about "
+               "'this', which a function with an explicit object parameter "
+               "does not have; write it in the type of that parameter");
+    consume();
+    tryConsume(tok::amp) || tryConsume(tok::ampamp);
+  }
 
   bool IsConst = false;
   if (cur().is(tok::kw_const)) {
@@ -3830,6 +4036,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
     RefQual = consume().is(tok::amp) ? FunctionDecl::RefQualifier::LValue
                                      : FunctionDecl::RefQualifier::RValue;
   }
+  dropNoexcept();
 
   // auto f() -> T
   if (cur().is(tok::arrow)) {
@@ -3841,15 +4048,22 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
       return nullptr;
     }
     consume();
-    ReturnType = parseType();
+    ReturnType = parseTypeId();
     if (!ReturnType)
       return nullptr;
   }
+  dropNoexcept();
 
   // "double area() const override", "void f() final", "= 0".
   bool IsOverride = false, IsFinal = false, IsPure = false;
   if (IsMember && !parseVirtSpecifiers(IsOverride, IsFinal, IsPure))
     return nullptr;
+  if (ExplicitObject && (IsOverride || IsFinal || IsPure)) {
+    error(ObjectLoc, "a member function with an explicit object parameter "
+                     "cannot be virtual, so it is never 'override', 'final' "
+                     "or '= 0'");
+    IsOverride = IsFinal = IsPure = false;
+  }
 
   // "void sort() requires Ordered<T>"
   Expr *Requires = nullptr;
@@ -3864,6 +4078,11 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
     Requires = parseConstraintClause();
     if (!Requires)
       return nullptr;
+    if (cur().is(tok::arrow)) {
+      errorAtCur("the return type comes before the requires-clause: "
+                 "'auto f(T x) -> R requires C<T>'");
+      return nullptr;
+    }
   }
 
   CompoundStmt *Body = nullptr;
@@ -3920,6 +4139,8 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   F->setNumLocals(NumLocals);
   F->setConst(IsConst);
   F->setRefQualifier(RefQual);
+  if (ExplicitObject)
+    F->setExplicitObject();
   if (IsDefaulted)
     F->setDefaulted();
   if (IsDeleted)
@@ -4022,6 +4243,7 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
     errorAtCur(llvm::Twine("a ") + What + " cannot be 'const'");
     return nullptr;
   }
+  dropNoexcept();
   // "~Circle() override": allowed, as in C++, though the destructor of a
   // class with virtual functions is virtual anyway (spec §5.7).
   bool IsOverride = false, IsFinal = false, IsPure = false;
@@ -4243,6 +4465,18 @@ ParamDecl *Parser::parseParam() {
                "': it is made at each call, with the value the call gives it");
     consume();
   }
+  // "this S& self"
+  bool IsObject = cur().is(tok::kw_this);
+  if (IsObject) {
+    if (!ObjectParamAllowed)
+      errorAtCur("'this' in front of a parameter makes it the object a member "
+                 "function or a lambda is called on, so it is only for the "
+                 "first parameter of one of those");
+    else
+      ObjectParamSeen = true;
+    consume();
+  }
+  ObjectParamAllowed = false;
   llvm::SMLoc Start = cur().getLocation();
   size_t Mark = PackUses.size();
   // "auto x", "const auto& x", "Key auto x", "const ds::Key auto& x": the
@@ -4273,10 +4507,36 @@ ParamDecl *Parser::parseParam() {
     }
     AutoName = Invented.Name;
   }
-  TypeRepr *Type = parseType();
+  // "f(struct S { ... } s)"
+  if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union,
+                    tok::kw_enum)) {
+    unsigned Brace = 1;
+    while (peek(Brace).isNot(tok::eof) &&
+           !peek(Brace).isOneOf(tok::l_brace, tok::l_paren, tok::r_paren,
+                                tok::comma, tok::semi))
+      ++Brace;
+    if (peek(Brace).is(tok::l_brace)) {
+      errorAtCur("a type cannot be defined in the type of a parameter; define "
+                 "it on its own, in front of the function");
+      for (; Brace != 0; --Brace)
+        consume();
+      skipBalanced();
+      return nullptr;
+    }
+  }
+  TypeRepr *Type = parseTypeId();
   AutoName = {};
   if (!Type)
     return nullptr;
+  // "int32_t(*)(int32_t) f" is not C++: the name goes inside, and there
+  // the type needs one of its own in Kern.
+  if (Tokens[Index - 1].is(tok::r_paren) && cur().is(tok::identifier) &&
+      isFunctionPointer(Type)) {
+    errorAtCur("give the function pointer type a name to declare '" +
+               cur().getText() + "' with it: 'using Fn = R(*)(Args...);', "
+               "then 'Fn " + cur().getText() + "'");
+    return nullptr;
+  }
   if (IsAuto) {
     Invented.IsPack = cur().is(tok::ellipsis);
     if (Invented.IsPack && Invented.Constraint) {
@@ -4296,6 +4556,11 @@ ParamDecl *Parser::parseParam() {
   if (IsPack) {
     Packs = IsAuto ? Ctx.copyArray<llvm::StringRef>(Invented.Name)
                    : takePackUses(Mark);
+    if (IsObject) {
+      errorAtCur("the object a function is called on is one parameter, not a "
+                 "pack");
+      return nullptr;
+    }
     if (Packs.empty()) {
       errorAtCur("a parameter pack has a type that names a template "
                  "parameter pack, as in 'template<typename... Ts>' and "
@@ -4317,8 +4582,7 @@ ParamDecl *Parser::parseParam() {
     return nullptr;
   }
   if (cur().is(tok::l_paren)) {
-    errorAtCur("a declarator cannot be parenthesized; give a function pointer "
-               "type a name with 'using'");
+    rejectDeclarator();
     return nullptr;
   }
   // "int32_t base = 10": the value when a call leaves the argument out.
@@ -4328,6 +4592,11 @@ ParamDecl *Parser::parseParam() {
   if (cur().is(tok::equal)) {
     if (IsPack) {
       errorAtCur("a parameter pack cannot have a default argument");
+      return nullptr;
+    }
+    if (IsObject) {
+      errorAtCur("the object a function is called on has no default "
+                 "argument: every call gives it");
       return nullptr;
     }
     consume();
@@ -4388,9 +4657,11 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
     return nullptr;
 
   if (cur().is(tok::l_paren)) {
-    errorAtCur("a declarator cannot be parenthesized; give a function pointer "
-               "type a name with 'using'");
-    return nullptr;
+    Token Name = rejectDeclarator();
+    if (Name.isNot(tok::identifier))
+      return nullptr;
+    return invalidVar(parseVarDeclAfterName(Start, IsConstexpr, nullptr, Name,
+                                            InForInit, IsStatic));
   }
   if (tok::isKeyword(cur().getKind())) {
     // "int32_t import = 0;": C++ names that are Kern keywords (spec §1).
@@ -4425,6 +4696,12 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
         PendingStmts.push_back(Ctx.create<DeclStmt>(V, rangeFrom(Start)));
     }
     return First;
+  } else if (rejectArrayAfterType()) {
+    if (cur().isNot(tok::identifier))
+      return nullptr;
+    Token Name = consume();
+    return invalidVar(parseVarDeclAfterName(Start, IsConstexpr, nullptr, Name,
+                                            InForInit, IsStatic));
   } else if (cur().isNot(tok::identifier)) {
     errorAtCur("expected a variable name after the type");
     return nullptr;

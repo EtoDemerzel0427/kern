@@ -332,6 +332,9 @@ Expr *Parser::parseUnary() {
         Ref->setAddressOperand();
         noteAddressTaken(Ref->getName());
       }
+      if (auto *Member =
+              llvm::dyn_cast<EnumeratorExpr>(const_cast<Expr *>(Inner)))
+        Member->setAddressOperand();
     }
     return Ctx.create<UnaryExpr>(*Op, Operand, OpLoc, rangeFrom(Start));
   }
@@ -653,7 +656,7 @@ Expr *Parser::parseNamedCast(CastKind Kind) {
 
   if (!expect(tok::less, "after '" + Keyword + "'"))
     return nullptr;
-  TypeRepr *Type = parseType();
+  TypeRepr *Type = parseTypeId();
   if (!Type)
     return nullptr;
   if (!consumeTemplateClose("after the target type"))
@@ -817,13 +820,7 @@ Expr *Parser::parseTypeTrait(llvm::SMLoc Start) {
                                        rangeFrom(Start));
     }
     consume(); // '('
-    TypeRepr *Type = parseType();
-    if (Type && cur().is(tok::l_paren)) {
-      errorAtCur("a function pointer type is written through a name for it: "
-                 "'using Fn = R(*)(Args...);', then '" + Name.getText() +
-                 "(Fn)'");
-      return nullptr;
-    }
+    TypeRepr *Type = parseTypeId();
     if (!Type || !expect(tok::r_paren, "after the type"))
       return nullptr;
     Types.push_back(Type);
@@ -849,7 +846,10 @@ Expr *Parser::parseTypeTrait(llvm::SMLoc Start) {
                              "': the type it is asked about"))
     return nullptr;
   do {
-    TypeRepr *Type = parseType();
+    llvm::SMLoc ArgStart = cur().getLocation();
+    TypeRepr *Type = parseTypeId();
+    if (Type && cur().is(tok::l_paren))
+      Type = parseFunctionTypeSuffix(Type, ArgStart);
     if (!Type)
       return nullptr;
     Types.push_back(Type);
@@ -1052,7 +1052,7 @@ Expr *Parser::parseBuiltinCall(llvm::SMLoc Start) {
                     : "after 'std::bit_cast': the type to make, as in "
                       "'std::bit_cast<uint64_t>(x)'"))
       return nullptr;
-    TypeArg = parseType();
+    TypeArg = parseTypeId();
     if (!TypeArg || !consumeTemplateClose("after the type"))
       return nullptr;
   } else if (cur().is(tok::less)) {
@@ -1323,7 +1323,7 @@ Expr *Parser::parsePrimary() {
                                "the argument was declared with, as in "
                                "'std::forward<T>(x)'"))
           return nullptr;
-        TypeRepr *Type = parseType();
+        TypeRepr *Type = parseTypeId();
         if (!Type || !consumeTemplateClose("after the type") ||
             !expect(tok::l_paren, "after 'std::forward<...>'"))
           return nullptr;
@@ -1831,13 +1831,18 @@ Expr *Parser::parseLambda() {
 
   llvm::SmallVector<ParamDecl *, 4> CallParams;
   llvm::SMLoc ParamsLoc = cur().getLocation();
+  bool ExplicitObject = false;
   if (tryConsume(tok::l_paren)) {
     llvm::SaveAndRestore<const char *> AutoParams(NoAutoParams, nullptr);
+    ObjectParamAllowed = true;
+    ObjectParamSeen = false;
     if (cur().isNot(tok::r_paren)) {
       do {
         if (cur().is(tok::ellipsis)) {
-          errorAtCur("a lambda cannot take C variadic arguments");
-          return nullptr;
+          errorAtCur("a lambda cannot take C variadic arguments; to take any "
+                     "number of arguments write 'auto... args'");
+          consume();
+          break;
         }
         ParamDecl *P = parseParam();
         if (!P)
@@ -1845,9 +1850,11 @@ Expr *Parser::parseLambda() {
         CallParams.push_back(P);
         noteLocalName(P->getName());
       } while (tryConsume(tok::comma));
+      ExplicitObject = std::exchange(ObjectParamSeen, false);
       if (!checkDefaultArgOrder(CallParams))
         return nullptr;
     }
+    ObjectParamAllowed = false;
     if (!expect(tok::r_paren, "to close the parameter list"))
       return nullptr;
   } else if (Explicit) {
@@ -1881,6 +1888,14 @@ Expr *Parser::parseLambda() {
       return nullptr;
     }
   }
+  if (ExplicitObject && (Static || Mutable)) {
+    error(ParamsLoc, llvm::Twine("a lambda with an explicit object parameter "
+                                 "cannot be '") +
+                         (Static ? "static" : "mutable") +
+                         "': the type of that parameter says how the lambda "
+                         "is used");
+    return nullptr;
+  }
   if (Static && Mutable) {
     error(StaticLoc, "a static lambda has no object for 'mutable' to "
                      "change; write one of the two");
@@ -1891,6 +1906,7 @@ Expr *Parser::parseLambda() {
                      "captures; leave out 'static' or the captures");
     return nullptr;
   }
+  dropNoexcept();
   if (cur().is(tok::kw_const)) {
     errorAtCur("the operator() of a lambda is const unless the lambda is "
                "'mutable'; 'const' is not written");
@@ -1899,7 +1915,7 @@ Expr *Parser::parseLambda() {
   // Without "-> T" the body says what the lambda returns.
   TypeRepr *ReturnType = nullptr;
   if (tryConsume(tok::arrow)) {
-    ReturnType = parseType();
+    ReturnType = parseTypeId();
     if (!ReturnType)
       return nullptr;
   } else {
@@ -1942,7 +1958,10 @@ Expr *Parser::parseLambda() {
       ReturnType, "operator()", Start, Ctx.copyArray<ParamDecl *>(CallParams),
       Body, /*IsExternC=*/false, /*IsVariadic=*/false, rangeFrom(Start));
   // A static operator() has no object to be const.
-  Call->setConst(!Mutable && !Static);
+  // With "this const auto& self" the parameter says whether it is.
+  Call->setConst(!Mutable && !Static && !ExplicitObject);
+  if (ExplicitObject)
+    Call->setExplicitObject();
   if (Static)
     Call->setStatic();
   if (Consteval)

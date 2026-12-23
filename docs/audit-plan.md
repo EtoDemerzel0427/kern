@@ -79,3 +79,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [expr] 7.6.8～7.6.20（`<=>`、关系、相等、按位运算、逻辑与和逻辑或、`?:`、`co_yield`、`throw`、赋值和复合赋值、逗号），第 7 章到此审完 | `docs/audit/expr.compare.md` | `test/audit/expr-compare.kn`，C++ 的在 `test/audit/Inputs/expr-compare.cpp` | 2026-12-22 |
 | [stmt] 第 8 章（标签、表达式语句、块、`if`、`switch`、循环、跳转、声明语句） | `docs/audit/stmt.md` | `test/audit/stmt.kn`，C++ 的在 `test/audit/Inputs/stmt.cpp` | 2026-12-22 |
 | [dcl.pre]、[dcl.spec] 9.1～9.2（`static_assert`、说明符、类型别名、`decltype`、`auto`、省略类模板的实参） | `docs/audit/dcl.spec.md` | `test/audit/dcl-spec.kn`，C++ 的在 `test/audit/Inputs/dcl-spec.cpp` | 2026-12-22 |
+| [dcl.decl] 9.3（声明符、没有名字的类型、指针、引用、数组、函数、显式对象参数、默认实参） | `docs/audit/dcl.decl.md` | `test/audit/dcl-decl.kn`，C++ 的在 `test/audit/Inputs/dcl-decl.cpp` | 2026-12-22 |

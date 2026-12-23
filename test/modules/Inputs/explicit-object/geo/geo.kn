@@ -1,0 +1,20 @@
+import std;
+
+export struct Point {
+    int32_t x = 1;
+    int32_t y = 2;
+    int32_t sum(this const Point& self);
+    Point& move(this Point& self, int32_t dx, int32_t dy = 10) {
+        self.x += dx;
+        self.y += dy;
+        return self;
+    }
+    template <typename Self> auto&& at(this Self&& self, bool second) {
+        return second ? self.y : self.x;
+    }
+};
+int32_t Point::sum(this const Point& self) { return self.x + self.y; }
+
+export constexpr auto countdown = [](this auto self, int32_t n) -> int32_t {
+    return n == 0 ? 0 : 1 + self(n - 1);
+};

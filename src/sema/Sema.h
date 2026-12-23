@@ -354,6 +354,11 @@ private:
   /// that call. False if it is not valid, which has been reported.
   bool checkDefaultArg(const FunctionDecl *F, ParamDecl *P, llvm::SMLoc Loc);
   void workOutDefaultArg(const FunctionDecl *F, ParamDecl *P);
+  /// Whether D is something the default argument being checked can only
+  /// name where nothing is evaluated: a parameter in front of it, or a
+  /// member that each object has. Reports it.
+  bool rejectDefaultArgName(const Decl *D, llvm::StringRef Name,
+                            llvm::SMRange Range);
   /// Runs Check in the scope of the default arguments of F: what they
   /// look up, and no function around them.
   void inDefaultArgScope(const FunctionDecl *F, llvm::function_ref<void()> Check);
@@ -388,6 +393,15 @@ private:
   pathOfFields(const RecordDecl *R, llvm::ArrayRef<const FieldDecl *> Fields);
   QualType resolveTypeOnly(const TypeRepr *T, bool AllowAuto);
   QualType resolveFunctionType(const FunctionTypeRepr *T);
+  /// An error in a type that cannot be made, such as a pointer to a
+  /// reference. In a class made from a template it is given once: every
+  /// member with a "T*" would say the same about the T that was chosen.
+  void errorInType(const TypeRepr *T, const llvm::Twine &Msg);
+  llvm::DenseSet<const RecordDecl *> TypeErrorsIn;
+  /// Whether a call cannot tell "f(this S& self)" from the member function
+  /// Other, which has no explicit object parameter.
+  static bool clashesWithObjectParam(const FunctionDecl *Explicit,
+                                     const FunctionDecl *Other);
 
   /// Resolves the member types of a class and checks them.
   /// Finds the template and the arguments of a specialization and puts
@@ -671,8 +685,9 @@ private:
                              llvm::ArrayRef<FunctionDecl *> Candidates,
                              QualType Hint);
   /// The static member functions of R by that name.
-  llvm::SmallVector<FunctionDecl *, 2> staticMethods(const RecordDecl *R,
-                                                     llvm::StringRef Name);
+  llvm::SmallVector<FunctionDecl *, 2>
+  staticMethods(const RecordDecl *R, llvm::StringRef Name,
+                bool ExplicitObject = false);
   /// Whether the code being checked has 'this' pointing to an R: inside a
   /// member function of R that is not static, or a lambda in one that
   /// captured it.
@@ -863,6 +878,9 @@ private:
     unsigned MarkerParams = 0;
     llvm::SMLoc NameLoc;
     llvm::SMRange ObjectRange;
+    /// The object of a member call when a candidate has an explicit object
+    /// parameter: the first of the arguments then, as for an operator.
+    Expr *Object = nullptr;
     /// Function templates of the name that are not candidates, each with
     /// the reason. Shown when the call fails.
     std::vector<std::pair<llvm::SMLoc, std::string>> Notes;
@@ -931,6 +949,9 @@ private:
   const FunctionDecl *findUserConversion(const Expr *E, QualType To,
                                          bool &Ambiguous,
                                          bool AllowExplicit = false) const;
+  /// Whether F, chosen for a call or a conversion, is deleted. Reports it.
+  bool rejectDeleted(const FunctionDecl *F, llvm::SMLoc Loc,
+                     llvm::SMRange Range);
   /// Hands E to Fn where it is used (see UserConversion). False after an
   /// error.
   bool applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
@@ -1255,6 +1276,9 @@ private:
     llvm::SMRange Range;
     /// For "a++": the parameters after those that receive an argument.
     unsigned MarkerParams = 0;
+    /// The object of a member call, for a template with an explicit object
+    /// parameter; Args does not have it.
+    Expr *Object = nullptr;
     TemplateCall() = default;
     /// Args: the arguments with the expansions written out.
     TemplateCall(const DeclRefExpr *Callee, const CallExpr *E,
@@ -1464,7 +1488,8 @@ private:
   bool collectMemberCandidates(const RecordDecl *R, llvm::StringRef Name,
                                const TemplateCall &Call, bool HasTemplateArgs,
                                llvm::SmallVectorImpl<FunctionDecl *> &Out,
-                               CallSite &Site);
+                               CallSite &Site,
+                               llvm::function_ref<Expr *()> Object = nullptr);
   /// What the two above have in common, once the templates and the
   /// functions of the name are known.
   bool chooseCallCandidates(llvm::ArrayRef<TemplateDecl *> Templates,
