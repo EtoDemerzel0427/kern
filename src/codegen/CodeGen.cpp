@@ -531,7 +531,8 @@ llvm::Constant *CodeGen::getTable(const SubobjectGraph &X, int C,
       }
       // An immediate function has no code: a call through the table is
       // computed while compiling, from the compiler's own table.
-      if (S.Final.Fn->isImmediate() ||
+      // Nor does a deleted one, which no program calls.
+      if (S.Final.Fn->isImmediate() || S.Final.Fn->isDeleted() ||
           S.Final.Fn->getCanonical()->isImmediate()) {
         Slots.push_back(llvm::ConstantPointerNull::get(B.getPtrTy()));
         continue;

@@ -468,6 +468,11 @@ private:
   /// Consumes '(' '[' or '{' and everything up to the bracket that closes
   /// it.
   void skipBalanced();
+  /// At the 'try' of "f() try { } catch (E e) { }", a function whose body
+  /// catches exceptions: skips the word, so that the body is parsed.
+  /// Returns whether it was there; skipHandlers goes over what follows.
+  bool skipFunctionTry();
+  void skipHandlers();
   /// After E, where C++ could go on with the comma operator: "a, b" is an
   /// error that says what to write Instead, and goes on as b, whose value
   /// it is in C++. Null if b cannot be read.

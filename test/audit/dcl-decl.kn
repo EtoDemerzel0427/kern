@@ -671,7 +671,7 @@ struct S {
     static void b(this S& self) {} // expect-error: cannot be static
     virtual void c(this S& self) {} // expect-error: cannot be virtual
     void d(this S& self) const {} // expect-error: 'const' after the parameters is about 'this'
-    S(this S& self) {} // expect-error: 'this' in front of a parameter
+    S(this const S& self) {} // expect-error: 'this' in front of a parameter
     void f(this S& self = 1) {} // expect-error: has no default argument
 };
 void g(this int32_t x) {} // expect-error: 'this' in front of a parameter

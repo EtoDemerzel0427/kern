@@ -565,7 +565,7 @@ bool Sema::requireCopyOrMove(QualType T, const Expr *E, ConversionSite Site) {
           C->getParams()[0]->getType()->isRValueReference() == Move &&
           C->getParams()[0]->getType().getNonReferenceType().getType() ==
               R->getType().getType())
-        note(C->getNameLoc(), "it is deleted here");
+        noteDeleted(C);
     return false;
   }
   if (!Ctor) {
@@ -881,8 +881,9 @@ bool Sema::convertToBool(Expr *E) {
   // not thereby a condition (spec §7.1).
   if (!Fn || !Fn->getReturnType().getNonReferenceType()->isBool())
     return false;
-  return applyUserConversion(E, Fn, Ctx.getBoolType(),
-                             ConversionSite::Initialization);
+  // Where it cannot be used that is reported, and there is nothing to add.
+  applyUserConversion(E, Fn, Ctx.getBoolType(), ConversionSite::Initialization);
+  return true;
 }
 
 QualType Sema::literalHint(QualType Hint) const {
@@ -993,8 +994,20 @@ bool Sema::rejectDeleted(const FunctionDecl *F, llvm::SMLoc Loc,
   // "void f(double) = delete;": it was the best fit, and that is the error.
   error(Loc, "this calls '" + describeFunction(F) + "', which is deleted",
         Range);
-  note(F->getCanonical()->getNameLoc(), "it is deleted here");
+  noteDeleted(F);
   return true;
+}
+
+void Sema::noteDeleted(const FunctionDecl *F) {
+  F = F->getCanonical();
+  auto It = WhyDeleted.find(F);
+  if (!F->isDefaulted())
+    note(F->getNameLoc(), "it is deleted here");
+  else // by refuseDefault, maybe while another module was checked
+    note(F->getNameLoc(),
+         "it is '= default' here, and the compiler cannot write it " +
+             (It == WhyDeleted.end() ? "for these template arguments"
+                                     : "because " + It->second));
 }
 
 bool Sema::applyUserConversion(Expr *E, const FunctionDecl *Fn, QualType To,
@@ -1763,7 +1776,15 @@ QualType Sema::checkDeclRef(DeclRefExpr *E, QualType Hint) {
         Trap->Undeclared = true;
       if (Lexer::isRemovedKeyword(E->getName()))
         return {}; // "typeid", which the lexer reported
-      error(E->getLoc(), "use of undeclared name '" + E->getName() + "'",
+      bool FuncName = E->getName() == "__func__" ||
+                      E->getName() == "__FUNCTION__" ||
+                      E->getName() == "__PRETTY_FUNCTION__";
+      error(E->getLoc(),
+            "use of undeclared name '" + E->getName() + "'" +
+                (FuncName ? "; the name of the function is "
+                            "'std::source_location::current()"
+                            ".function_name()'"
+                          : ""),
             E->getRange());
       noteOuterMember(E->getName());
     }
@@ -1940,7 +1961,7 @@ QualType Sema::checkFunctionName(Expr *E, llvm::StringRef Name,
   if (F->isDeleted()) {
     error(E->getLoc(), "'" + Name + "' is deleted; there is no function to "
                        "point to", E->getRange());
-    note(F->getCanonical()->getNameLoc(), "it is deleted here");
+    noteDeleted(F);
     return {};
   }
   // "auto f()": the type is known once the body is checked.

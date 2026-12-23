@@ -995,6 +995,27 @@ void Parser::skipToStmtEnd() {
   }
 }
 
+bool Parser::skipFunctionTry() {
+  if (!cur().is(tok::kw_try) || !peek().isOneOf(tok::l_brace, tok::colon))
+    return false;
+  consume();
+  return true;
+}
+
+void Parser::skipHandlers() {
+  // The lexer reports 'catch'.
+  if (cur().isNot(tok::identifier) || cur().getText() != "catch")
+    errorAtCur("a function body starts with '{'; 'try' is an expression in "
+               "Kern, which has no exceptions");
+  while (cur().is(tok::identifier) && cur().getText() == "catch") {
+    consume();
+    if (cur().is(tok::l_paren))
+      skipBalanced();
+    if (cur().is(tok::l_brace))
+      skipBalanced();
+  }
+}
+
 void Parser::skipBalanced() {
   unsigned Depth = 0;
   do {
@@ -4054,6 +4075,14 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   }
   dropNoexcept();
 
+  if ((!IsMember || OutOfClass) && cur().is(tok::identifier) &&
+      (cur().getText() == "override" || cur().getText() == "final")) {
+    errorAtCur("'" + cur().getText() + "' is written " +
+               (OutOfClass ? "in the class, where the function is declared"
+                           : "on a member function that overrides a virtual "
+                             "one; this function is not a member"));
+    consume();
+  }
   // "double area() const override", "void f() final", "= 0".
   bool IsOverride = false, IsFinal = false, IsPure = false;
   if (IsMember && !parseVirtSpecifiers(IsOverride, IsFinal, IsPure))
@@ -4095,6 +4124,19 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   llvm::SaveAndRestore<bool> ParseBody(
       SkipBodies, SkipBodies && InventedParams.empty() && !DeducesReturn &&
                       !IsConstexpr);
+  bool HasTry = !IsPure && skipFunctionTry();
+  if (!IsPure && cur().is(tok::colon)) {
+    errorAtCur("only a constructor has a member initializer list");
+    do {
+      consume(); // the ':' or a ','
+      if (cur().is(tok::identifier))
+        consume();
+      if (cur().isOneOf(tok::l_brace, tok::l_paren))
+        skipBalanced();
+    } while (cur().is(tok::comma));
+    if (cur().isNot(tok::l_brace))
+      return nullptr;
+  }
   if (IsPure) {
     if (cur().is(tok::l_brace)) {
       errorAtCur("a pure virtual function has no body: '= 0' says the "
@@ -4102,10 +4144,12 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
       return nullptr;
     }
     expect(tok::semi, "after '= 0'");
-  } else if (cur().is(tok::l_brace)) {
+  } else if (cur().is(tok::l_brace) || HasTry) {
     Body = parseFunctionBody();
     if (!Body)
       return nullptr;
+    if (HasTry)
+      skipHandlers();
   } else if (cur().is(tok::equal) && peek().is(tok::kw_delete)) {
     // "void f(double) = delete;": any function, so that a call that would
     // convert to another overload's parameters is an error instead.
@@ -4113,6 +4157,13 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
     consume();
     IsDeleted = true;
     expect(tok::semi, "after '= delete'");
+  } else if (!IsMember && cur().is(tok::equal)) {
+    errorAtCur(peek().is(tok::kw_default)
+                   ? "only a constructor, a destructor or an assignment "
+                     "operator can be '= default'"
+                   : "expected the body of the function; after '=' only "
+                     "'delete' can follow here");
+    return nullptr;
   } else if (IsMember && tryConsume(tok::equal)) {
     // "T& operator=(const T&) = default;". Semantic analysis checks that
     // the function is one the compiler knows how to write.
@@ -4279,6 +4330,7 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
   llvm::SmallVector<MemberInit, 8> Inits;
   CompoundStmt *Body = nullptr;
   bool IsDefaulted = false, IsDeleted = false;
+  bool HasTry = skipFunctionTry();
   if (cur().is(tok::equal) && peek().is(tok::kw_delete)) {
     // "T(const T&) = delete;": the object cannot be made that way.
     if (IsDestructor) {
@@ -4376,6 +4428,8 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
       Body = parseFunctionBody();
       if (!Body)
         return nullptr;
+      if (HasTry)
+        skipHandlers();
     } else if (!expect(tok::semi, llvm::Twine("after ") + What +
                                       " declaration")) {
       return nullptr;

@@ -283,7 +283,8 @@ void kern::getTableFunctions(const RecordDecl *X,
       llvm::SmallVector<VTableSlot, 8> Slots;
       getTableSlots(G, N, Slots);
       for (const VTableSlot &S : Slots)
-        if (!S.Final.Fn->isPure() && !llvm::is_contained(Out, S.Final.Fn))
+        if (!S.Final.Fn->isPure() && !S.Final.Fn->isDeleted() &&
+            !llvm::is_contained(Out, S.Final.Fn))
           Out.push_back(S.Final.Fn);
     }
   };

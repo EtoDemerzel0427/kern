@@ -878,7 +878,7 @@ struct S {
     static void b(this S& self) {}
     virtual void c(this S& self) {}
     void d(this S& self) const {}
-    S(this S& self) {}
+    S(this const S& self) {}
     void f(this S& self = 1) {}
 };
 void g(this int32_t x) {}

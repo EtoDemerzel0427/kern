@@ -430,6 +430,9 @@ private:
   void checkRecordCycles(RecordDecl *R);
   /// The members it reported.
   std::vector<FieldDecl *> CircularFields;
+  /// Why a function written "= default" in a class template is deleted in
+  /// a class made from it: what stops the compiler from writing it.
+  llvm::DenseMap<const FunctionDecl *, std::string> WhyDeleted;
   /// Takes the type away from them, which breaks the circle for everything
   /// that walks the members of a class.
   void breakRecordCycles();
@@ -971,6 +974,15 @@ private:
                                          bool &Ambiguous,
                                          bool AllowExplicit = false) const;
   /// Whether F, chosen for a call or a conversion, is deleted. Reports it.
+  /// Points to where F is deleted, and says why if nobody wrote that.
+  void noteDeleted(const FunctionDecl *F);
+  /// The compiler cannot write F, which R declares "= default".
+  void refuseDefault(RecordDecl *R, FunctionDecl *F, std::string Why);
+  /// The same for "T() = default;" in a class made from a template.
+  void refuseDefaultConstructor(RecordDecl *R);
+  /// "T(T&)", "T(const T&&)" and the same for operator=: copying leaves the
+  /// other object alone, and moving empties one that can be changed.
+  bool checkCopySource(FunctionDecl *F, const RecordDecl *R, QualType P);
   bool rejectDeleted(const FunctionDecl *F, llvm::SMLoc Loc,
                      llvm::SMRange Range);
   /// Hands E to Fn where it is used (see UserConversion). False after an

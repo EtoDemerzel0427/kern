@@ -1,0 +1,697 @@
+// Audit of N4950 9.5 [dcl.fct.def]: function definitions, functions that
+// are '= default' or '= delete', and coroutines; docs/audit/dcl.fct.def.md.
+// test/audit/Inputs/dcl-fct-def.cpp has the same programs in C++;
+// utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- general1-bodies.kn
+import std;
+int32_t largest(int32_t a, int32_t b, int32_t c) {
+    int32_t m = (a > b) ? a : b;
+    return (m > c) ? m : c;
+}
+auto half(double x) -> double { return x / 2.0; }
+struct S {
+    int32_t v;
+    S(int32_t x) : v{x} {}
+    int32_t get() const;
+};
+int32_t S::get() const { return v; }
+int32_t main() {
+    S s{4};
+    std::println("{} {} {}", largest(1, 5, 3), half(3.0), s.get());
+    return 0;
+}
+//> 5 1.5 4
+
+//--- general1-function-try.kn
+struct S {
+    int32_t x;
+    S() try : x{1} {} catch (int32_t e) {} // expect-error: 'catch' is not part of Kern
+};
+int32_t f() try { return 1; } catch (int32_t e) { return 2; } // expect-error: 'catch' is not part of Kern
+int32_t main() {
+    return f();
+}
+// differs: 9
+
+//--- general1-try-alone.kn
+int32_t f() try { return 1; }
+int32_t main() { // expect-error: a function body starts with '{'
+    return f();
+}
+
+//--- general1-override-outside.kn
+struct B { virtual void f() {} };
+struct D : B { void f() override; };
+void D::f() override {} // expect-error: 'override' is written in the class
+void g() override {} // expect-error: this function is not a member
+void h() final; // expect-error: this function is not a member
+int32_t main() {
+    return 0;
+}
+
+//--- general2-only-outside-functions.kn
+int32_t main() {
+    int32_t inner(int32_t x) { return x; } // expect-error: Kern declares functions only outside of functions
+    return 0;
+}
+
+//--- general2-abstract.kn
+struct A { virtual void f() = 0; };
+A declared();
+void deleted(A a) = delete;
+void defined(A a) {} // expect-error: cannot create an object of 'A', which is abstract
+int32_t main() {
+    return 0;
+}
+
+//--- general2-class-defined-later.kn
+int32_t get(S s) { return s.v; }
+struct S { int32_t v = 3; };
+int32_t main() {
+    return get(S{});
+}
+// exit-code: 3
+// differs: 2.2
+
+//--- general4-initializers.kn
+int32_t f() : x{1} { return 1; } // expect-error: only a constructor has a member initializer list
+struct S {
+    int32_t x = 0;
+    void g() : x{1} {} // expect-error: only a constructor has a member initializer list
+};
+int32_t main() {
+    return 0;
+}
+
+//--- general6-unnamed.kn
+int32_t second(int32_t, int32_t b) { return b; }
+int32_t main() {
+    return second(1, 2);
+}
+// exit-code: 2
+
+//--- general8-func.kn
+import std;
+void f() {
+    std::println("{}", __func__); // expect-error: the name of the function is 'std::source_location::current().function_name()'
+}
+int32_t main() {
+    f();
+    return 0;
+}
+// differs: 10
+
+//--- general8-source-location.kn
+import std;
+void f() { std::println("{}", std::source_location::current().function_name()); }
+int32_t main() {
+    f();
+    return 0;
+}
+//> f
+// kern-only: the spelling of the name is up to the compiler; clang says "void f()"
+
+//--- default1-which.kn
+int32_t f() = default; // expect-error: can be '= default'
+struct S {
+    int32_t x = 0;
+    void g() = default; // expect-error: can be '= default'
+    S(int32_t a) = default; // expect-error: only the default constructor
+    bool operator!() const = default; // expect-error: can be '= default'
+    S& operator+=(const S&) = default; // expect-error: can be '= default'
+};
+int32_t main() {
+    return 0;
+}
+
+//--- default1-default-argument.kn
+struct S {
+    S(int32_t a = 0) = default; // expect-error: only the default constructor
+};
+struct T {
+    T() = default;
+    T(const T&, int32_t n = 0) = default; // expect-error: takes only the object to copy or move from
+};
+int32_t main() {
+    return 0;
+}
+
+//--- default1-comparison.kn
+struct P {
+    int32_t x = 1;
+    bool operator==(const P&) const = default; // expect-error: a comparison is written out
+};
+int32_t main() {
+    P a;
+    P b;
+    return a == b ? 0 : 1;
+}
+// differs: 5.6
+
+//--- default1-template.kn
+struct S {
+    int32_t x = 1;
+    template<typename T> S(T) = default; // expect-error: a constructor template cannot be '= default'
+};
+int32_t main() {
+    return 0;
+}
+
+//--- default2-return-type.kn
+struct A { void operator=(const A&) = default; }; // expect-error: declared as 'A& operator=(...)'
+struct B { B operator=(const B&) = default; }; // expect-error: declared as 'B& operator=(...)'
+struct C { C& operator=(C) = default; }; // expect-error: only the copy assignment operator
+struct D { auto operator=(const D&) = default; }; // expect-error: declared as 'D& operator=(...)'
+int32_t main() {
+    return 0;
+}
+
+//--- default2-const-operator.kn
+struct A { A& operator=(const A&) const = default; }; // expect-error: declared as 'A& operator=(...)'
+int32_t main() {
+    return 0;
+}
+// differs: 5.4
+
+//--- default2-ref-qualified.kn
+struct S {
+    int32_t x = 3;
+    S() = default;
+    S(const S&) = default;
+    S& operator=(const S&) & = default;
+};
+int32_t main() {
+    S a;
+    S b;
+    a.x = 5;
+    b = a;
+    return b.x;
+}
+// exit-code: 5
+
+//--- default2-ref-qualified-temporary.kn
+struct S {
+    int32_t x = 3;
+    S() = default;
+    S(const S&) = default;
+    S& operator=(const S&) & = default;
+};
+int32_t main() {
+    S a;
+    S{} = a; // expect-error: cannot call 'operator=' on a temporary
+    return 0;
+}
+
+//--- default2-explicit-object.kn
+struct S {
+    int32_t x = 3;
+    S() = default;
+    S(const S&) = default;
+    S& operator=(this S& self, const S&) = default;
+};
+int32_t main() {
+    S a;
+    S b;
+    a.x = 5;
+    b = a;
+    return b.x;
+}
+// exit-code: 5
+
+//--- default2-copy-from-non-const.kn
+struct S {
+    int32_t x = 0;
+    S() = default;
+    S(S&) = default; // expect-error: a copy constructor takes 'const S&', not 'S&'
+    S& operator=(S&) = default; // expect-error: a copy assignment operator takes 'const S&', not 'S&'
+};
+int32_t main() {
+    return 0;
+}
+// differs: 5.4
+
+//--- default2-const-is-kept.kn
+struct Thief {
+    int32_t x = 1;
+    Thief() = default;
+    Thief(Thief& o) : x{o.x} { o.x = 0; } // expect-error: copying does not change the other object
+};
+struct Holder {
+    Thief t;
+    Holder() = default;
+    Holder(const Holder&) = default;
+};
+int32_t main() {
+    const Holder a;
+    Holder b = a;
+    return a.t.x;
+}
+
+//--- default2-move-from-const.kn
+struct S {
+    int32_t x = 0;
+    S() = default;
+    S(const S&&) = default; // expect-error: a move constructor takes 'S&&', not 'const S&&'
+};
+int32_t main() {
+    S a;
+    S b = static_cast<S&&>(a);
+    return 0;
+}
+
+//--- default3-constexpr.kn
+struct S {
+    int32_t x = 7;
+    S() = default;
+    S(const S&) = default;
+};
+constexpr S a;
+constexpr S b = a;
+static_assert(b.x == 7);
+int32_t main() {
+    return 0;
+}
+
+//--- default5-member-by-member.kn
+import std;
+struct Loud {
+    int32_t n;
+    Loud(int32_t x) : n{x} {}
+    Loud(const Loud& o) : n{o.n} { std::println("copy {}", n); }
+    Loud(Loud&& o) : n{o.n} { std::println("move {}", n); }
+    Loud& operator=(const Loud& o) { n = o.n; std::println("assign {}", n); return *this; }
+    Loud& operator=(Loud&& o) { n = o.n; std::println("move-assign {}", n); return *this; }
+    ~Loud() { std::println("end {}", n); }
+};
+struct Two {
+    Loud a{1};
+    Loud b{2};
+    Two() = default;
+    Two(const Two&) = default;
+    Two(Two&&) = default;
+    Two& operator=(const Two&) = default;
+    Two& operator=(Two&&) = default;
+    ~Two() = default;
+};
+int32_t main() {
+    Two x;
+    Two y = x;
+    Two z = std::move(x);
+    y = z;
+    z = std::move(y);
+    return 0;
+}
+//> copy 1
+//> copy 2
+//> move 1
+//> move 2
+//> assign 1
+//> assign 2
+//> move-assign 1
+//> move-assign 2
+//> end 2
+//> end 1
+//> end 2
+//> end 1
+//> end 2
+//> end 1
+
+//--- default5-cannot-be-written.kn
+import std;
+struct A {
+    std::unique_ptr<int32_t> p;
+    A() = default;
+    A(const A&) = default; // expect-error: the copy constructor of 'A' cannot be '= default' because its member 'p' cannot be copied
+};
+struct B {
+    int32_t& r;
+    B(int32_t& x) : r{x} {}
+    B(const B&) = default;
+    B& operator=(const B&) = default; // expect-error: because its member 'r' is a reference
+};
+struct C {
+    const int32_t k = 1;
+    C() = default;
+    C& operator=(C&&) = default; // expect-error: because its member 'k' is const
+};
+struct D {
+    int32_t& r;
+    D() = default; // expect-error: this constructor does not initialize member 'r'
+};
+int32_t main() {
+    return 0;
+}
+// differs: 5.4
+
+//--- default5-in-a-template.kn
+import std;
+template<typename T>
+struct Box {
+    T v;
+    Box(T x) : v{std::move(x)} {}
+    Box(const Box&) = default;
+    Box(Box&&) = default;
+    Box& operator=(const Box&) = default;
+    Box& operator=(Box&&) = default;
+};
+struct Holder { Box<std::unique_ptr<int32_t>> b; };
+int32_t main() {
+    Box<std::unique_ptr<int32_t>> a{std::make_unique<int32_t>(3)};
+    Box<std::unique_ptr<int32_t>> b = std::move(a);
+    a = std::move(b);
+    Box<std::string> s{"text"};
+    Box<std::string> t = s;
+    std::println("{} {}", *a.v, t.v);
+    std::println("{}", std::copy_constructible<Box<std::string>>);
+    std::println("{}", std::copy_constructible<Box<std::unique_ptr<int32_t>>>);
+    std::println("{}", std::move_constructible<Box<std::unique_ptr<int32_t>>>);
+    std::println("{}", std::copy_constructible<Holder>);
+    return 0;
+}
+//> 3 text
+//> true
+//> false
+//> true
+//> false
+
+//--- default5-in-a-template-used.kn
+import std;
+template<typename T>
+struct Box {
+    T v;
+    Box(T x) : v{std::move(x)} {}
+    Box(const Box&) = default;
+    Box& operator=(const Box&) = default;
+};
+int32_t main() {
+    Box<std::unique_ptr<int32_t>> a{nullptr};
+    Box<std::unique_ptr<int32_t>> b = a; // expect-error: because its copy constructor is deleted
+    Box<std::unique_ptr<int32_t>> c{a}; // expect-error: which is deleted
+    a = a; // expect-error: which is deleted
+    return 0;
+}
+
+//--- default5-template-default-constructor.kn
+import std;
+struct N { int32_t v; N(int32_t x) : v{x} {} };
+template<typename T>
+struct Box {
+    T v;
+    Box() = default;
+    Box(T x) : v{x} {}
+};
+template<typename T> struct Derived : T { Derived() = default; };
+template<typename T> struct Outer {
+    struct Inner { T v; Inner() = default; };
+};
+int32_t main() {
+    Box<N> b{N{3}};
+    std::println("{} {}", std::default_initializable<Box<N>>, std::default_initializable<Box<std::string>>);
+    std::println("{} {}", std::default_initializable<Derived<N>>, std::default_initializable<Outer<N>::Inner>);
+    return b.v.v;
+}
+//> false true
+//> false false
+// exit-code: 3
+
+//--- default5-template-default-constructor-used.kn
+struct N { int32_t v; N(int32_t x) : v{x} {} };
+template<typename T> struct Box { T v; Box() = default; };
+template<typename T> struct Derived : virtual T { Derived() = default; };
+int32_t main() {
+    Box<N> b; // expect-error: this calls 'Box()', which is deleted
+    Derived<N> d; // expect-error: this calls 'Derived()', which is deleted
+    return 0;
+}
+
+//--- default5-move-falls-back.kn
+import std;
+struct CopyOnly {
+    int32_t x = 5;
+    CopyOnly() = default;
+    CopyOnly(const CopyOnly&) = default;
+    CopyOnly(CopyOnly&&) = delete;
+};
+template<typename T>
+struct Box {
+    T v;
+    Box() = default;
+    Box(const Box&) = default;
+    Box(Box&&) = default;
+};
+int32_t main() {
+    Box<CopyOnly> a;
+    Box<CopyOnly> b = std::move(a);
+    return b.v.x;
+}
+// exit-code: 5
+
+//--- default5-outside.kn
+struct S {
+    int32_t x = 3;
+    S();
+    S(const S&);
+    S& operator=(const S&);
+    ~S();
+};
+S::S() = default; // expect-error: '= default' is written in the class
+S::S(const S&) = default; // expect-error: '= default' is written in the class
+S& S::operator=(const S&) = default; // expect-error: '= default' is written in the class
+S::~S() = default; // expect-error: '= default' is written in the class
+int32_t main() {
+    S a;
+    S b = a;
+    b = a;
+    return 0;
+}
+// differs: 5.4
+
+//--- default5-private.kn
+struct S {
+    static S make() { return S{}; }
+private:
+    int32_t x = 1;
+    S() = default;
+    S(const S&) = default;
+};
+int32_t main() {
+    S a = S::make();
+    S b; // expect-error: is private
+    S c = a; // expect-error: its copy constructor is private
+    return 0;
+}
+
+//--- default5-virtual-assignment.kn
+struct B {
+    int32_t x = 0;
+    B() = default;
+    B(const B&) = default;
+    virtual ~B() = default;
+    virtual B& operator=(const B&) = default; // expect-error: a virtual assignment operator cannot be '= default'
+};
+int32_t main() {
+    B a;
+    B b;
+    b = a;
+    return b.x;
+}
+// differs: 5.4
+
+//--- default5-trivial.kn
+import std;
+struct A {
+    int32_t x = 0;
+    A() = default;
+    A(const A&) = default;
+    A& operator=(const A&) = default;
+    ~A() = default;
+};
+struct B {
+    int32_t x = 0;
+    B() = default;
+    B(const B& o) : x{o.x} {}
+};
+int32_t main() {
+    std::println("{} {}", std::is_trivially_copyable_v<A>, std::is_trivially_copyable_v<B>);
+    return 0;
+}
+//> true false
+
+//--- delete2-call.kn
+int32_t half(int32_t x) { return x / 2; }
+int32_t half(double) = delete;
+struct S {
+    void g() = delete;
+    auto h() = delete;
+};
+int32_t main() {
+    S s;
+    s.g(); // expect-error: which is deleted
+    s.h(); // expect-error: which is deleted
+    half(2);
+    return half(2.5); // expect-error: this calls 'half(double)', which is deleted
+}
+
+//--- delete2-address.kn
+using F = int32_t(*)(int32_t);
+using G = int32_t(*)(double);
+int32_t f(int32_t x) { return x; }
+int32_t f(double) = delete;
+int32_t main() {
+    F p = &f;
+    G q = &f; // expect-error: 'f' is deleted; there is no function to point to
+    return p(0);
+}
+
+//--- delete2-not-evaluated.kn
+void f(int32_t) = delete;
+int32_t g() = delete;
+struct S { S() = delete; };
+int32_t main() {
+    using T = decltype(f(1)); // expect-error: which is deleted
+    size_t n = sizeof(g()); // expect-error: which is deleted
+    using U = decltype(S()); // expect-error: which is deleted
+    return 0;
+}
+
+//--- delete2-in-a-concept.kn
+import std;
+void f(int32_t) = delete;
+void f(double) {}
+template<typename T> concept Takes = requires(T t) { f(t); };
+int32_t main() {
+    std::println("{} {}", Takes<int32_t>, Takes<double>);
+    return 0;
+}
+//> false true
+
+//--- delete2-conversion.kn
+struct S {
+    operator bool() const = delete;
+    implicit operator int32_t() const { return 4; }
+};
+int32_t main() {
+    S s;
+    if (s) { // expect-error: this calls 'operator bool() const', which is deleted
+        return 1;
+    }
+    return s;
+}
+
+//--- delete2-virtual.kn
+struct B {
+    virtual int32_t f() = delete;
+    virtual int32_t g() { return 3; }
+};
+struct D : B {
+    int32_t f() override = delete;
+    int32_t g() override { return 4; }
+};
+int32_t main() {
+    D d;
+    B& b = d;
+    return b.g();
+}
+// exit-code: 4
+
+//--- delete2-virtual-mismatch.kn
+struct B {
+    virtual void f() = delete;
+    virtual void g() {}
+};
+struct D : B {
+    void f() override {} // expect-error: 'f' overrides 'B::f', and is not deleted while that is
+    void g() override = delete; // expect-error: 'g' overrides 'B::g', and is deleted while that is not
+};
+int32_t main() {
+    return 0;
+}
+
+//--- delete3-only-double.kn
+struct OnlyDouble {
+    double d;
+    OnlyDouble() = delete;
+    template<typename T> OnlyDouble(T) = delete;
+    OnlyDouble(double x) : d{x} {}
+};
+int32_t main() {
+    OnlyDouble a{1.5};
+    OnlyDouble b{1}; // expect-error: which is deleted
+    OnlyDouble c; // expect-error: which is deleted
+    return 0;
+}
+
+//--- delete3-move-only.kn
+import std;
+struct MoveOnly {
+    int32_t v = 6;
+    MoveOnly() = default;
+    MoveOnly(const MoveOnly&) = delete;
+    MoveOnly(MoveOnly&&) = default;
+    MoveOnly& operator=(const MoveOnly&) = delete;
+    MoveOnly& operator=(MoveOnly&&) = default;
+    ~MoveOnly() = default;
+};
+int32_t main() {
+    MoveOnly p;
+    MoveOnly q = std::move(p);
+    p = std::move(q);
+    MoveOnly r = p; // expect-error: because its copy constructor is deleted
+    return p.v;
+}
+
+//--- delete3-new.kn
+struct S {
+    void* operator new(size_t n) = delete; // expect-error: 'new' is not part of Kern
+};
+int32_t main() {
+    return 0;
+}
+// differs: 11
+
+//--- delete3-destructor.kn
+struct S {
+    ~S() = delete; // expect-error: a destructor cannot be deleted
+};
+int32_t main() {
+    return 0;
+}
+// differs: 6
+
+//--- delete4-not-first.kn
+struct S {
+    S();
+    void f();
+};
+S::S() = delete; // expect-error: only its first declaration can make it '= delete'
+void S::f() = delete; // expect-error: only its first declaration can make it '= delete'
+void g();
+void g() = delete; // expect-error: only its first declaration can make it '= delete'
+int32_t main() {
+    return 0;
+}
+
+//--- delete4-body.kn
+void f() = delete;
+void f() {} // expect-error: 'f' is deleted; it cannot have a body
+int32_t main() {
+    return 0;
+}
+
+//--- delete4-specialization.kn
+template<typename T> int32_t f(T x) { return 1; }
+int32_t f(double) = delete;
+int32_t main() {
+    f(1);
+    return f(1.0); // expect-error: which is deleted
+}
+
+//--- coroutine1-none.kn
+struct Task {};
+Task f() { co_return; } // expect-error: Kern has no coroutines
+Task g() { co_yield 1; } // expect-error: Kern has no coroutines
+int32_t main() {
+    return 0;
+}

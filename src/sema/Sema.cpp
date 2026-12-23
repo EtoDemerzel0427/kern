@@ -1852,6 +1852,8 @@ void Sema::declareConstructor(RecordDecl *R, FunctionDecl *C) {
       return;
     }
     if (SameClass) {
+      if (!checkCopySource(C, R, P))
+        return;
       IsCopyOrMove = true;
       if (C->isDeleted())
         R->setDeleted(P->isRValueReference() ? RecordDecl::SM_MoveCtor
@@ -1892,6 +1894,25 @@ void Sema::declareConstructor(RecordDecl *R, FunctionDecl *C) {
       return;
     }
   }
+}
+
+bool Sema::checkCopySource(FunctionDecl *F, const RecordDecl *R, QualType P) {
+  if (!P->isReference() || P->isRValueReference() != P->getReferent().isConst())
+    return true;
+  bool Move = P->isRValueReference(), Assign = !F->isConstructor();
+  std::string Name = R->getName().str();
+  error(F->getNameLoc(),
+        Move ? "a move " + std::string(Assign ? "assignment operator"
+                                              : "constructor") +
+                   " takes '" + Name + "&&', not 'const " + Name +
+                   "&&': it empties the other object, and cannot empty one "
+                   "that is const"
+             : "a copy " + std::string(Assign ? "assignment operator"
+                                              : "constructor") +
+                   " takes 'const " + Name + "&', not '" + Name +
+                   "&': copying does not change the other object");
+  F->setReturnType({});
+  return false;
 }
 
 FunctionDecl *Sema::createImplicitMember(RecordDecl *R,
@@ -1955,6 +1976,76 @@ void Sema::declareSpecialMembers(RecordDecl *R) {
     Declare();
   else
     whereWritten(R, Declare);
+}
+
+void Sema::refuseDefault(RecordDecl *R, FunctionDecl *F, std::string Why) {
+  bool IsCtor = F->isConstructor();
+  bool IsMove = F == R->getMoveConstructor() || F == R->getMoveAssignment();
+  auto Copy = IsCtor ? RecordDecl::SM_CopyCtor : RecordDecl::SM_CopyAssign;
+  auto Move = IsCtor ? RecordDecl::SM_MoveCtor : RecordDecl::SM_MoveAssign;
+  // In a class made from a template "= default" stands for what the
+  // template arguments allow, so there it is deleted. In any other class
+  // the function was asked for and cannot exist: a mistake.
+  if (!R->isInstantiated()) {
+    error(F->getNameLoc(),
+          llvm::Twine("the ") + (IsMove ? "move " : "copy ") +
+              (IsCtor ? "constructor" : "assignment operator") + " of " +
+              (R->isUnion() ? "union '" : "'") + R->getName() +
+              "' cannot be '= default' because " + Why);
+    if (!IsCtor)
+      F->setReturnType({});
+  } else if (IsMove && (R->isDeleted(Copy) ||
+                        (IsCtor ? R->getCopyConstructor()
+                                : R->getCopyAssignment()))) {
+    // Objects are copied instead, as in C++ ([over.match.funcs]/8).
+    R->dropSpecialMember(F);
+    return;
+  } else {
+    F->setDeleted();
+    WhyDeleted[F] = std::move(Why);
+    R->setDeleted(IsMove ? Move : Copy);
+  }
+  if (IsCtor)
+    IsMove ? R->setMoveConstructor(nullptr) : R->setCopyConstructor(nullptr);
+  else
+    IsMove ? R->setMoveAssignment(nullptr) : R->setCopyAssignment(nullptr);
+}
+
+void Sema::refuseDefaultConstructor(RecordDecl *R) {
+  // Elsewhere checkMemberInits reports the member.
+  if (!R->isInstantiated() || R->isUnion())
+    return;
+  for (FunctionDecl *C : R->getConstructors()) {
+    if (!C->isDefaulted() || C->isImplicit() || !C->getParams().empty() ||
+        C->isDeleted())
+      continue;
+    for (const FieldDecl *F : R->getFields()) {
+      if (F->getDefaultInit() || !F->getType() || F->isVirtualBase())
+        continue;
+      const RecordDecl *M = RecordDecl::classOf(F);
+      const FunctionDecl *Blocked = findBlockedDefault(F);
+      if (M && isDefaultConstructible(M) && !Blocked)
+        continue;
+      C->setDeleted();
+      WhyDeleted[C] =
+          "its " + describeField(F) +
+          (Blocked ? " has a default constructor it may not use"
+                   : " has no default value");
+      break;
+    }
+    // The whole object makes these, wherever in its bases they are.
+    llvm::SmallVector<const RecordDecl *, 4> Virtual;
+    R->getVirtualBases(Virtual);
+    for (const RecordDecl *V : Virtual) {
+      if (C->isDeleted())
+        break;
+      if (isDefaultConstructible(V) && !findBlockedVirtualDefault(R, V))
+        continue;
+      C->setDeleted();
+      WhyDeleted[C] = "its virtual base '" + V->getName().str() +
+                      "' cannot be made without arguments";
+    }
+  }
 }
 
 void Sema::workOutSpecialMembers(RecordDecl *R) {
@@ -2046,6 +2137,7 @@ void Sema::workOutSpecialMembers(RecordDecl *R) {
 
   dropUnsatisfiedSpecialMembers(R);
   Settling.erase(R);
+  refuseDefaultConstructor(R);
   if (R->isUnion()) {
     declareUnionSpecialMembers(R);
     return;
@@ -2086,58 +2178,37 @@ void Sema::workOutSpecialMembers(RecordDecl *R) {
     // The class manages itself: it gets nothing it did not declare. What
     // it declared "= default" works member by member, so the members have
     // to support it.
-    if (FunctionDecl *Copy = R->getCopyConstructor();
-        RValueRefField && Copy && Copy->isDefaulted()) {
-      error(Copy->getNameLoc(),
-            "the copy constructor of '" + R->getName() + "' cannot be "
-            "'= default' because its " + describeField(RValueRefField) +
-                " is an rvalue reference");
-      R->setCopyConstructor(nullptr);
-    }
-    for (auto [Field, Member] : Members) {
-      FunctionDecl *Copy = R->getCopyConstructor();
-      if (Copy && Copy->isDefaulted() && !CanCopy(Field, Member)) {
-        error(Copy->getNameLoc(),
-              "the copy constructor of '" + R->getName() + "' cannot be "
-              "'= default' because its " + describeField(Field) +
-                  " cannot be copied");
-        R->setCopyConstructor(nullptr);
-      }
-      FunctionDecl *Move = R->getMoveConstructor();
-      if (Move && Move->isDefaulted() && !CanMove(Field, Member)) {
-        error(Move->getNameLoc(),
-              "the move constructor of '" + R->getName() + "' cannot be "
-              "'= default' because its " + describeField(Field) +
-                  " cannot be moved");
-        R->setMoveConstructor(nullptr);
-      }
-    }
+    auto Defaulted = [](FunctionDecl *F) { return F && F->isDefaulted(); };
+    if (RValueRefField && Defaulted(R->getCopyConstructor()))
+      refuseDefault(R, R->getCopyConstructor(),
+                    "its " + describeField(RValueRefField) +
+                        " is an rvalue reference");
+    for (auto [Field, Member] : Members)
+      if (Defaulted(R->getCopyConstructor()) && !CanCopy(Field, Member))
+        refuseDefault(R, R->getCopyConstructor(),
+                      "its " + describeField(Field) + " cannot be copied");
+    for (auto [Field, Member] : Members)
+      if (Defaulted(R->getMoveConstructor()) && !CanMove(Field, Member))
+        refuseDefault(R, R->getMoveConstructor(),
+                      "its " + describeField(Field) + " cannot be moved");
     // The same for the assignment operators.
     for (bool IsMove : {false, true}) {
       FunctionDecl *Op =
           IsMove ? R->getMoveAssignment() : R->getCopyAssignment();
-      if (!Op || !Op->isDefaulted())
+      if (!Defaulted(Op))
         continue;
       const FieldDecl *Culprit = ConstField;
       for (auto [Field, Member] : Members)
         if (!Culprit && !(IsMove ? CanMoveAssign(Field, Member)
                                  : CanCopyAssign(Field, Member)))
           Culprit = Field;
-      if (!Culprit)
-        continue;
-      error(Op->getNameLoc(),
-            llvm::Twine("the ") + (IsMove ? "move" : "copy") +
-                " assignment operator of '" + R->getName() +
-                "' cannot be '= default' because its member '" +
-                Culprit->getName() +
-                (Culprit != ConstField             ? "' cannot be assigned to"
-                 : Culprit->getType()->isReference() ? "' is a reference"
-                                                     : "' is const"));
-      Op->setReturnType({});
-      if (IsMove)
-        R->setMoveAssignment(nullptr);
-      else
-        R->setCopyAssignment(nullptr);
+      if (Culprit)
+        refuseDefault(R, Op,
+                      "its " + describeField(Culprit) +
+                          (Culprit != ConstField ? " cannot be assigned to"
+                           : Culprit->getType()->isReference()
+                               ? " is a reference"
+                               : " is const"));
     }
     return;
   }
@@ -2209,36 +2280,23 @@ void Sema::declareUnionSpecialMembers(RecordDecl *R) {
          "member '" + NeedsDestruction->getName() + "' is declared here");
   }
 
-  auto Refuse = [&](FunctionDecl *F, const char *What) {
+  auto Check = [&](FunctionDecl *F) {
     if (!F || !F->isDefaulted() || F->isImplicit())
-      return false;
-    const FieldDecl *Culprit = NeedsCare;
-    bool IsAssign = !F->isConstructor();
-    if (IsAssign && ConstField)
-      Culprit = ConstField;
-    if (!Culprit)
-      return false;
-    error(F->getNameLoc(),
-          llvm::Twine("the ") + What + " of union '" + R->getName() +
-              "' cannot be '= default' because its member '" +
-              Culprit->getName() +
-              (Culprit == ConstField && IsAssign
-                   ? "' is const"
-                   : "' cannot be copied as bytes; write what the operation "
-                     "does for the member the union holds"));
-    if (IsAssign)
-      F->setReturnType({});
-    return true;
+      return;
+    bool IsConst = !F->isConstructor() && ConstField;
+    if (const FieldDecl *Culprit = IsConst ? ConstField : NeedsCare)
+      refuseDefault(R, F,
+                    "its " + describeField(Culprit) +
+                        (IsConst ? " is const"
+                                 : " cannot be copied as bytes; write what "
+                                   "the operation does for the member the "
+                                   "union holds"));
   };
   if (R->hasUserSpecialMember()) {
-    if (Refuse(R->getCopyConstructor(), "copy constructor"))
-      R->setCopyConstructor(nullptr);
-    if (Refuse(R->getMoveConstructor(), "move constructor"))
-      R->setMoveConstructor(nullptr);
-    if (Refuse(R->getCopyAssignment(), "copy assignment operator"))
-      R->setCopyAssignment(nullptr);
-    if (Refuse(R->getMoveAssignment(), "move assignment operator"))
-      R->setMoveAssignment(nullptr);
+    Check(R->getCopyConstructor());
+    Check(R->getMoveConstructor());
+    Check(R->getCopyAssignment());
+    Check(R->getMoveAssignment());
     return;
   }
   if (NeedsCare)
@@ -2710,12 +2768,38 @@ const FieldDecl *Sema::findConstField(const RecordDecl *R) const {
   return nullptr;
 }
 
+/// What to do instead of defaulting a comparison, which C++ allows.
+static const char *comparisonHint(const FunctionDecl *F) {
+  return llvm::StringSwitch<const char *>(F->getName())
+      .Cases({"operator==", "operator!=", "operator<=>", "operator<",
+              "operator>", "operator<=", "operator>="},
+             "; a comparison is written out: Kern does not write one member "
+             "by member yet")
+      .Default("");
+}
+
 bool Sema::resolveSignature(FunctionDecl *F) {
   // "auto f() -> T" arrives here with T as its return type. A lone "auto",
   // "auto&" or "const auto&" means the body says what it is.
   // A constructor or destructor has no return type; it behaves as void.
   const TypeRepr *RetRepr = F->getReturnTypeRepr();
   bool Deduced = findPlaceholder(RetRepr) != nullptr;
+  // "auto f() = delete;": nothing returns from it.
+  if (Deduced && F->isDeleted()) {
+    Deduced = false;
+    RetRepr = nullptr;
+  }
+  if (Deduced && F->isDefaulted()) {
+    error(F->getNameLoc(),
+          F->getName() == "operator="
+              ? llvm::Twine("a defaulted assignment operator is declared as "
+                            "'") + F->getParent()->getName() +
+                    "& operator=(...)'"
+              : llvm::Twine("only a constructor, a destructor or an "
+                            "assignment operator can be '= default'") +
+                    comparisonHint(F));
+    return false;
+  }
   if (Deduced) {
     std::string Name = "'" + F->getName().str() + "'";
     llvm::SMLoc Loc = RetRepr->getRange().Start;
@@ -3094,6 +3178,17 @@ void Sema::buildVTable(RecordDecl *R) {
                                       : "is not consteval while that is") +
                     ": an override is consteval exactly when the function "
                     "it overrides is");
+          note(Over->getNameLoc(), Name + " is declared here");
+        }
+        // Whether a call through the base is an error would depend on the
+        // class of the object ([class.virtual]/16).
+        if (M->isDeleted() != Over->isDeleted()) {
+          error(M->getNameLoc(),
+                "'" + M->getName() + "' overrides " + Name + ", and " +
+                    (M->isDeleted() ? "is deleted while that is not"
+                                    : "is not deleted while that is") +
+                    ": a call through the base class cannot tell which of "
+                    "them it reaches");
           note(Over->getNameLoc(), Name + " is declared here");
         }
         if (!isCovariantReturn(M->getReturnType(), Over->getReturnType(),
@@ -3806,6 +3901,12 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
     IsCopyOrMove =
         P.getNonReferenceType().getType() == R->getType().getType();
     IsMove = IsCopyOrMove && P->isRValueReference();
+    if (IsCopyOrMove && !checkCopySource(F, R, P))
+      return false;
+    if (F->isDefaulted() && (F->isVirtualWritten() || F->isOverrideWritten()))
+      return Fail("a virtual assignment operator cannot be '= default': the "
+                  "compiler's version assigns the members of this class "
+                  "only, whatever the object is; write what it does");
     if (F->isDefaulted()) {
       if (!IsCopyOrMove || !P->isReference() ||
           (!IsMove && !P->getReferent().isConst()))
@@ -3818,8 +3919,9 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
                     R->getName() + "& operator=(...)'");
     }
   } else if (F->isDefaulted()) {
-    return Fail("only a constructor, a destructor or an assignment "
-                "operator can be '= default'");
+    return Fail(std::string("only a constructor, a destructor or an "
+                            "assignment operator can be '= default'") +
+                comparisonHint(F));
   }
   if (IsCopyOrMove && F->isDeleted())
     R->setDeleted(IsMove ? RecordDecl::SM_MoveAssign
@@ -3940,9 +4042,18 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
   rejectLaterDefaults(F);
   checkRedeclaredDeleted(F, Decl);
   checkRedeclaredConstexpr(F, Decl);
+  bool Deleted = F->isDeleted(); // reported above
   F->setCanonical(Decl);
-  if (F->getBody())
+  if (F->getBody() || F->isDefaulted() || Deleted)
     Decl->setDefinition(F);
+  if (F->isDefaulted())
+    error(F->getNameLoc(), "'= default' is written in the class, where '" +
+                               Name + "' is declared: what an object of the "
+                               "class can do depends on it");
+  if (F->isDefaulted() || Deleted) {
+    F->setReturnType({});
+    return;
+  }
   // "static" is written on the declaration only, as in C++.
   if (Decl->isStatic())
     F->setStatic();
