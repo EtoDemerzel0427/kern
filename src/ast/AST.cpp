@@ -1068,6 +1068,8 @@ void kern::BodyInfo::forEachExtendedByMember(
   bool Elements = R->getArrayStorage();
   llvm::ArrayRef<Expr *> Args = argsOf(List, List->getArgs());
   for (size_t I = 0; I != Args.size(); ++I) {
+    if (!Args[I]) // "T{.b = 1}" gives a no value
+      continue;
     if (Elements || !Fields[I]->getType()->isReference()) {
       forEachExtendedByMember(Args[I], Found);
       continue;

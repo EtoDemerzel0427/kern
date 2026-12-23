@@ -17,6 +17,7 @@
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
@@ -838,6 +839,26 @@ private:
   /// "T x = {1, 2, 3};": Hint is T, the type the list creates (spec §3.2
   /// ③). Only a constructor that takes a std::initializer_list is called.
   QualType checkBracedList(InitListExpr *E, QualType Hint);
+  /// Whether a T can be made from a list of elements, as "T x = {...};"
+  /// does it: it has a constructor for that, or is a std::array.
+  bool takesList(QualType T);
+  /// Checks "{a, b}" for an object of type T inside another '{...}' whose
+  /// type is known. It lists what the object holds: the elements of a
+  /// container, or the members of an aggregate. A constructor that takes
+  /// anything else is not called without the name of its class.
+  QualType checkNestedList(InitListExpr *E, QualType T);
+  /// Reports a default value of a member of R, left out here, that is
+  /// needed to make itself ([dcl.init.aggr]/13). Given is as for
+  /// useMemberDefaults.
+  bool checkDefaultCircle(const RecordDecl *R, llvm::SMLoc Loc,
+                          llvm::ArrayRef<bool> Given);
+  /// For each member, those whose default values its own default value
+  /// uses: "int32_t n = B{}.m;".
+  llvm::DenseMap<const FieldDecl *, llvm::SmallSetVector<const FieldDecl *, 2>>
+      DefaultUses;
+  /// "T{.x = 1, .z = 2}": finds the members and puts the values in their
+  /// places in argsOf(E). False after an error.
+  bool placeDesignated(InitListExpr *E, QualType T);
   /// If C takes a std::initializer_list and nothing else, the type of the
   /// elements; otherwise null.
   QualType listConstructorElement(const FunctionDecl *C) const;
@@ -1037,6 +1058,11 @@ private:
   Expr *convertTo(Expr *E, QualType To, ConversionSite Site);
   /// The part of convertTo for a destination of type "T&": decides whether
   /// the reference can refer to E directly or needs a temporary.
+  /// "int32_t& r = o;": the 'implicit' conversion operator of o that
+  /// returns a reference to the object a T& refers to
+  /// ([over.match.ref]). Null if there is none, or no best one.
+  const FunctionDecl *findReferenceConversion(const Expr *E,
+                                              QualType T) const;
   Expr *bindReference(Expr *E, QualType RefTy, ConversionSite Site);
   Expr *implicitCast(Expr *E, QualType To);
 

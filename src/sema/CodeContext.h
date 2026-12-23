@@ -165,6 +165,8 @@ struct PieceContext {
   /// The list that initializes the base in the member initializer list
   /// being checked: the one place an abstract class is created.
   const InitListExpr *BaseInit = nullptr;
+  /// The member whose default value this code is.
+  const FieldDecl *DefaultOf = nullptr;
 
   /// Outside every function, where a lambda may be written
   /// (ClosureInfo::Variable): the declaration of the constant or

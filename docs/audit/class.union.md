@@ -51,7 +51,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | 1 | 匿名 union：成员名字进入外层作用域 | 无 | anon1-local、anon1-member：报 "a union needs a name"（§4.6 "还没有的"） |
 | 2 | 命名空间里的匿名 union 要 `static` | 无 | 同上 |
 | 3 | 声明了对象的 union 不是匿名 union | 不适用 | 定义类的同时声明变量是禁用的写法（§13）；函数里也不能定义 union（§5.1 局部类）。在命名空间里定义有名字的 union 再声明变量，和 C++ 一样 |
-| 3 注 2 | 没有构造函数的 union 的初始化见 [dcl.init.aggr] | 同 | `U{x}` 给第一个成员；指定成员的 `U{.d = x}` 还没有（§4.6） |
+| 3 注 2 | 没有构造函数的 union 的初始化见 [dcl.init.aggr] | 同 | `U{x}` 给第一个成员，`U{.d = x}` 给别的成员（审 [dcl.init] 时加的） |
 | 4 | 最多一个变体成员有默认值 | 同 | anon4-two-defaults、anon4-one-default |
 | 4 | union-like 类（有匿名 union 成员的类）的变体成员 | 无 | 随匿名 union |
 

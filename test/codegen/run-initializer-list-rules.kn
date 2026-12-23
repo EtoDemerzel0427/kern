@@ -50,14 +50,14 @@ std::optional<int32_t> get(bool ok) {
 }
 // Leaving in the middle of the list destroys the elements made so far.
 std::optional<int32_t> build(bool ok) {
-    std::vector<Loud> v = {{1}, {try get(ok)}, {2}};
+    std::vector<Loud> v = {Loud{1}, Loud{try get(ok)}, Loud{2}};
     return int32_t(v.size());
 }
 
 int32_t main() {
     // A variable that is the list keeps its elements as long as it lives.
     {
-        std::initializer_list<Loud> l = {{1}, {2}};
+        std::initializer_list<Loud> l = {Loud{1}, Loud{2}};
         std::println("in scope {}", l.begin()[1].v);
     }
     std::println("after");

@@ -60,7 +60,7 @@ int32_t main() {
     std::vector w = {1.5, 2.5};
     std::println("{:g}", w[1]);
     {
-        std::vector<Loud> loud = {{1}, Loud{2}};
+        std::vector<Loud> loud = {Loud{1}, Loud{2}};
         std::println("built {}", int32_t(loud.size()));
     }
     return 0;

@@ -449,6 +449,9 @@ Expr *Sema::convertTo(Expr *E, QualType To, ConversionSite Site) {
       Msg += "; the lambda converts to '" +
              toString(Conv->getReturnType()) + "'";
   }
+  if (To->isEnum() && From->isInteger())
+    Msg += "; a number becomes a value of an enum only when that is written "
+           "out: " + T.substr(0, T.size() - 1) + "(...)'";
   if (From->isRecord() && !To->isRecord()) {
     bool Ambiguous = false;
     if (findUserConversion(E, To, Ambiguous, /*AllowExplicit=*/true))
@@ -1101,10 +1104,20 @@ Sema::ImplicitConversion Sema::findConversion(const Expr *E, QualType To,
   } else if (RValueRef || Referent.isConst()) {
     // A reference to a temporary made from E: the value widened, or what
     // a function makes of it.
-    if (isImplicitlyConvertible(From, Referent))
+    if (isImplicitlyConvertible(From, Referent)) {
       Set(Kind::BindTemporary, 2);
-    else
+    } else {
       Through(Referent.withoutConst(), Kind::BindTemporary);
+      // "T&& r = o;" where o gives out a reference to a T still in use.
+      if (C.Fn && RValueRef && C.Fn->isConversion() &&
+          C.Fn->getReturnType()->isReference() &&
+          !C.Fn->getReturnType()->isRValueReference() &&
+          C.Fn->getReturnType()->getReferent().getType() == Referent.getType())
+        C = {};
+    }
+  } else if (User) {
+    if ((C.Fn = findReferenceConversion(E, Referent)))
+      Set(Kind::Bind, 3);
   }
   // A temporary made first is bound better by a "T&&", as one that needs
   // no conversion is ([over.ics.rank]/3.2.3), so that
@@ -1114,6 +1127,32 @@ Sema::ImplicitConversion Sema::findConversion(const Expr *E, QualType To,
   if (C.Rank >= 2)
     C.Ref = RValueRef || !Referent.isConst() ? 1 : 2;
   return C;
+}
+
+const FunctionDecl *Sema::findReferenceConversion(const Expr *E,
+                                                  QualType T) const {
+  QualType From = typeOf(E);
+  if (!From || !From->isRecord())
+    return nullptr;
+  auto &S = *const_cast<Sema *>(this);
+  S.requireComplete(From, nullptr);
+  const FunctionDecl *Best = nullptr;
+  for (const FunctionDecl *M : From->getRecordDecl()->getMethods()) {
+    if (!M->isConversion() || !M->isConverting() || !M->getReturnType() ||
+        !M->getReturnType()->isReference() ||
+        M->getReturnType()->isRValueReference() ||
+        !M->acceptsObject(From.isConst(), !isLValue(E)))
+      continue;
+    QualType Given = M->getReturnType()->getReferent();
+    if (Given.getType() != T.getType() || (Given.isConst() && !T.isConst()) ||
+        !S.checkMemberConstraint(M, nullptr))
+      continue;
+    // On an object that is not const, the operator that is not const fits
+    // better.
+    if (!Best || (Best->takesConstObject() && !M->takesConstObject()))
+      Best = M;
+  }
+  return Best;
 }
 
 Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
@@ -1144,11 +1183,27 @@ Expr *Sema::bindReference(Expr *E, QualType RefTy, ConversionSite Site) {
   default:
     break;
   }
-  if (!Related && (RefTy->isRValueReference() || Referent.isConst()))
+  // "T& r = o;", "T&& r = o;" with the conversion operator of o.
+  bool ToLValue = false;
+  if (!Related && !Referent.isConst()) {
+    ImplicitConversion Through = findConversion(E, RefTy);
+    if (Through.Kind == ImplicitConversion::Bind)
+      return applyUserConversion(E, Through.Fn, Referent, Site) ? E : nullptr;
+    ToLValue = RefTy->isRValueReference() && !Through &&
+               findReferenceConversion(E, Referent.withConst());
+  }
+  if (!Related && !ToLValue &&
+      (RefTy->isRValueReference() || Referent.isConst()))
     return convertTo(E, Referent.withoutConst(), Site);
 
   std::string Ref = "'" + toString(RefTy) + "'";
-  if (RefTy->isRValueReference() && isLValue(E))
+  if (ToLValue)
+    error(E->getLoc(),
+          "cannot bind a reference of type " + Ref + " to what the conversion "
+              "operator of '" + toString(From.withoutConst()) +
+              "' gives: a reference to an object that is still in use",
+          E->getRange());
+  else if (RefTy->isRValueReference() && isLValue(E))
     error(E->getLoc(),
           "cannot bind a reference of type " + Ref +
               " to an object that is still in use; write "
@@ -1329,8 +1384,10 @@ const RecordDecl *Sema::sourceLocationClass(const Expr *E) {
 
 void Sema::checkStandalone(llvm::ArrayRef<Expr *> Exprs) {
   for (Expr *E : Exprs)
-    if (auto *L = dyn_cast<InitListExpr>(E))
+    if (auto *L = dyn_cast<InitListExpr>(E); L && !L->getTypeRepr())
       checkStandalone(L->getArgs());
+    else if (auto *D = dyn_cast<DesignatedExpr>(E))
+      checkStandalone(D->getValue());
     else
       checkExpr(E);
 }
@@ -1531,6 +1588,14 @@ QualType Sema::checkExprOfKind(Expr *E, QualType Hint) {
     return checkRequiresExpr(cast<RequiresExpr>(E));
   case Expr::K_Enumerator:
     return checkEnumerator(cast<EnumeratorExpr>(E), Hint);
+  case Expr::K_Designated:
+    error(E->getLoc(),
+          "'." + cast<DesignatedExpr>(E)->getName() +
+              " = value' gives a member of a class without constructors its "
+              "value, and this does not create one",
+          E->getRange());
+    checkExpr(cast<DesignatedExpr>(E)->getValue());
+    return {};
   case Expr::K_PackExpansion:
     error(cast<PackExpansionExpr>(E)->getEllipsisLoc(),
           "'...' expands a parameter pack into a list of arguments: of a "
@@ -3892,7 +3957,110 @@ QualType Sema::checkMember(MemberExpr *E, QualType Hint) {
   return Ty;
 }
 
+/// Whether E is "{...}" with no type in front of it.
+static bool isUntypedList(const Expr *E) {
+  const auto *List = llvm::dyn_cast_or_null<InitListExpr>(E);
+  return List && List->isBracedList();
+}
+
+bool Sema::takesList(QualType T) {
+  const RecordDecl *R = T && T->isRecord() ? T->getRecordDecl() : nullptr;
+  if (!R)
+    return false;
+  if (!R->hasConstructors())
+    return R->getArrayStorage() != nullptr;
+  return llvm::any_of(R->getConstructors(), [&](const FunctionDecl *C) {
+    return !listConstructorElement(C).isNull();
+  });
+}
+
+QualType Sema::checkNestedList(InitListExpr *E, QualType T) {
+  T = T.getNonReferenceType().withoutConst();
+  if (!requireComplete(T, E))
+    return {};
+  if (takesList(T))
+    return checkBracedList(E, T);
+  if (T->isRecord() && T->getRecordDecl()->hasConstructors() &&
+      !E->getArgs().empty()) {
+    error(E->getLoc(),
+          "a '{...}' without a type lists the elements of a container or the "
+          "members of a class without constructors; to call a constructor of "
+          "'" + toString(T) + "' write '" + toString(T) + "{...}'",
+          E->getRange());
+    checkStandalone(E->getArgs());
+    return {};
+  }
+  setType(E, T);
+  return checkInitList(E);
+}
+
+bool Sema::placeDesignated(InitListExpr *E, QualType T) {
+  const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
+  auto Fail = [&] {
+    checkStandalone(E->getArgs());
+    return false;
+  };
+  if (!R || R->hasConstructors() || R->getArrayStorage()) {
+    error(E->getArgs()[0]->getLoc(),
+          "'." + cast<DesignatedExpr>(E->getArgs()[0])->getName() +
+              " = value' gives a member of a class without constructors its "
+              "value; '" + toString(T) + "' " +
+              (!R                     ? "is not a class"
+               : R->hasConstructors() ? "has constructors"
+                                      : "has elements, not members"),
+          E->getArgs()[0]->getRange());
+    return Fail();
+  }
+  llvm::SmallVector<Expr *, 8> Slots;
+  const DesignatedExpr *Last = nullptr;
+  for (Expr *Arg : E->getArgs()) {
+    auto *D = cast<DesignatedExpr>(Arg);
+    const FieldDecl *Member = nullptr;
+    for (const FieldDecl *F : R->getFields())
+      if (!F->isBase() && F->getName() == D->getName())
+        Member = F;
+    if (!Member) {
+      error(D->getNameLoc(),
+            "'" + R->getName() + "' has no member '" + D->getName() +
+                "' of its own to give a value" +
+                (R->getBaseFields().empty()
+                     ? ""
+                     : "; the members of a base cannot be named here"));
+      note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      return Fail();
+    }
+    size_t Index = Member->getIndex();
+    if (Index < Slots.size() && Slots[Index]) {
+      error(D->getNameLoc(),
+            "member '" + D->getName() + "' is given a value twice");
+      return Fail();
+    }
+    if (R->isUnion() && Last) {
+      error(D->getNameLoc(), "a union holds one member at a time, and '" +
+                                 Last->getName() + "' is given a value here");
+      return Fail();
+    }
+    if (Index < Slots.size()) {
+      error(D->getNameLoc(),
+            "member '" + D->getName() + "' comes before '" + Last->getName() +
+                "' in '" + R->getName() + "'; the values are worked out and "
+                "written in the order of the members");
+      note(Member->getNameLoc(),
+           "member '" + D->getName() + "' is declared here");
+      return Fail();
+    }
+    Slots.resize(Index + 1);
+    Slots[Index] = D->getValue();
+    Last = D;
+  }
+  Body->setExpansion(E, Ctx.copyArray<Expr *>(Slots));
+  return true;
+}
+
 QualType Sema::checkInitList(InitListExpr *E) {
+  // (A second check starts from what is written again.)
+  if (E->isDesignated())
+    Body->setExpansion(E, E->getArgs());
   if (!expandArgs(E, E->getArgs())) {
     for (Expr *Arg : argsOf(E))
       checkExpr(Arg);
@@ -3921,14 +4089,43 @@ QualType Sema::checkInitList(InitListExpr *E) {
   }
   Ty = Ty.withoutConst();
   if (!Ty) {
-    for (Expr *Arg : argsOf(E))
-      checkExpr(Arg);
+    checkStandalone(argsOf(E));
     return {};
   }
   setType(E, {}); // stays null unless everything below succeeds
   // Whether it has constructors, and which.
   if (!requireComplete(Ty, E))
     return {};
+  if (E->isDesignated() && !placeDesignated(E, Ty))
+    return {};
+  // "T{{1, 2, 3}}": the T that "T x = {1, 2, 3};" makes (spec §3.2). Inside
+  // a '{...}' without a type the inner one is for the first member.
+  if (!E->isBracedList() && argsOf(E).size() == 1 &&
+      isUntypedList(argsOf(E)[0]) && !E->isDesignated()) {
+    auto *List = cast<InitListExpr>(argsOf(E)[0]);
+    if (!takesList(Ty)) {
+      if (stdTemplateName(Ty) == "initializer_list")
+        error(E->getLoc(),
+              "a 'std::initializer_list' only refers to its elements, which "
+              "would be gone at the end of this expression; declare it, "
+              "'std::initializer_list<T> x = {...};'",
+              E->getRange());
+      else
+        error(List->getLoc(),
+              "'T{{...}}' makes a container from a list of elements, and '" +
+                  toString(Ty) + "' has no constructor that takes a "
+                  "'std::initializer_list'; write '" + toString(Ty) +
+                  "{...}'",
+              List->getRange());
+      checkStandalone(List->getArgs());
+      return {};
+    }
+    if (!checkBracedList(List, Ty))
+      return {};
+    Body->setCopy(E);
+    setType(E, Ty);
+    return Ty;
+  }
 
   llvm::ArrayRef<Expr *> Args = argsOf(E);
   bool Valid = true;
@@ -3996,7 +4193,8 @@ QualType Sema::checkInitList(InitListExpr *E) {
     // Meters: the type is written out, so the operator need not be
     // 'implicit', as for a conversion to a type that is not a class. A
     // way of creating a Meters from f directly comes first, as in C++.
-    if (Args.size() == 1 && !dependsOnHint(Args[0])) {
+    if (Args.size() == 1 && !E->isDesignated() && !isUntypedList(Args[0]) &&
+        !dependsOnHint(Args[0])) {
       QualType ArgTy = typeOf(Args[0]) ? typeOf(Args[0]) : checkExpr(Args[0]);
       if (!ArgTy)
         return {};
@@ -4056,7 +4254,8 @@ QualType Sema::checkInitList(InitListExpr *E) {
     // "T{x}" where x is itself a T copies or moves x, as in C++, instead
     // of initializing the first member with it.
     bool FirstChecked = false;
-    if (Args.size() == 1 && !isIntegerLiteralForm(Args[0])) {
+    if (Args.size() == 1 && !E->isDesignated() && !isUntypedList(Args[0]) &&
+        !isIntegerLiteralForm(Args[0])) {
       QualType ArgTy =
           typeOf(Args[0])
               ? typeOf(Args[0])
@@ -4093,7 +4292,7 @@ QualType Sema::checkInitList(InitListExpr *E) {
             "initialized member by member from a list; give it a "
             "constructor");
       for (Expr *Arg : Args)
-        if (!typeOf(Arg))
+        if (Arg && !typeOf(Arg))
           checkExpr(Arg);
       return {};
     }
@@ -4116,11 +4315,12 @@ QualType Sema::checkInitList(InitListExpr *E) {
         Valid = false;
         break;
       }
-    if (Valid && R->isUnion() && Args.size() > 1) {
+    if (Valid && R->isUnion() && Args.size() > 1 && !E->isDesignated()) {
       error(Args[1]->getLoc(),
             "a union holds one member at a time: '" + R->getName() +
                 "{value}' gives its first member, '" + Fields[0]->getName() +
-                "', a value");
+                "', a value, and '" + R->getName() +
+                "{.name = value}' another one");
       note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
       Valid = false;
     } else if (Valid && Args.size() > Slots) {
@@ -4143,6 +4343,8 @@ QualType Sema::checkInitList(InitListExpr *E) {
       Valid = false;
     }
     for (unsigned I = 0; I != Args.size(); ++I) {
+      if (!Args[I]) // "T{.b = 1}" gives a no value
+        continue;
       QualType FieldTy = Valid && I < Slots ? SlotType(I) : QualType();
       Expr *Converted = nullptr;
       // (Checked already as well: the values a template's arguments
@@ -4152,6 +4354,9 @@ QualType Sema::checkInitList(InitListExpr *E) {
                                (typeOf(Args[I]) &&
                                 !isIntegerLiteralForm(Args[I]))
                            ? typeOf(Args[I])
+                       : FieldTy && isUntypedList(Args[I])
+                           ? checkNestedList(cast<InitListExpr>(Args[I]),
+                                             FieldTy)
                            : checkExpr(Args[I], FieldTy);
       if (ArgTy && FieldTy)
         Converted = convertTo(Args[I], FieldTy, ConversionSite::Initialization);
@@ -4165,18 +4370,21 @@ QualType Sema::checkInitList(InitListExpr *E) {
     if (Valid && !Elements && !(R->isUnion() && !Args.empty())) {
       llvm::SmallVector<bool, 8> Given(Fields.size(), false);
       for (size_t I = 0; I < std::min(Args.size(), Fields.size()); ++I)
-        Given[I] = true;
+        Given[I] = Args[I] != nullptr;
       useMemberDefaults(R, closingBraceOf(E), /*Fresh=*/false, nullptr,
                         Given);
     }
     // The members without a value are created from their defaults. In a
     // union that is one member: the one with a default value, or else
     // the first.
-    for (size_t I = Args.size(); Valid && I < Slots; ++I) {
+    for (size_t I = 0; Valid && I < Slots; ++I) {
+      if (I < Args.size() && Args[I])
+        continue;
       const FieldDecl *F = SlotField(I);
       if (Elements && I != Args.size())
         break; // the same for each element
-      if (R->isUnion() && (I != 0 || R->getDefaultUnionMember()))
+      if (R->isUnion() &&
+          (!Args.empty() || I != 0 || R->getDefaultUnionMember()))
         break;
       if (F->getDefaultInit() || !F->getType())
         continue;
@@ -5092,7 +5300,7 @@ QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
     // The elements are checked anyway, for their own errors.
     for (Expr *Elem : Elems)
       if (!typeOf(Elem) && !isa<InitListExpr>(Elem))
-        checkExpr(Elem);
+        checkStandalone(Elem);
     return QualType();
   };
   if (!Valid)
@@ -5108,17 +5316,13 @@ QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
   requireComplete(Ty, nullptr);
 
   // "std::array<int32_t, 3> a = {1, 2, 3};" gives the elements their
-  // values, as "a{1, 2, 3}" does (spec §3.2 ③). An element written
-  // "{...}" is "E{...}", as in a list.
+  // values, as "a{1, 2, 3}" does (spec §3.2 ③).
   if (const RecordDecl *R = Ty->isRecord() ? Ty->getRecordDecl() : nullptr;
       R && !R->hasConstructors() && R->getArrayStorage()) {
     QualType Elem = getBaseElementType(R->getArrayStorage()->getType());
     for (Expr *Arg : Elems)
-      if (auto *Inner = dyn_cast<InitListExpr>(Arg);
-          Inner && Inner->isBracedList()) {
-        setType(Inner, Elem);
-        Valid &= !checkInitList(Inner).isNull();
-      }
+      if (isUntypedList(Arg))
+        Valid &= !checkNestedList(cast<InitListExpr>(Arg), Elem).isNull();
     if (!Valid)
       return {};
     setType(E, Ty);
@@ -5229,13 +5433,12 @@ QualType Sema::checkBracedList(InitListExpr *E, QualType Hint) {
   }
   Info.ElemTy = ListArgs[0].Ty;
 
-  // Each element is created as by "Elem e = value;", or "Elem{...}" for
-  // one written "{...}".
+  // Each element is created as by "Elem e = value;", or from what it holds
+  // for one written "{...}".
   for (Expr *Elem : Elems) {
-    if (auto *Inner = dyn_cast<InitListExpr>(Elem); Inner &&
-                                                    Inner->isBracedList()) {
-      setType(Inner, Info.ElemTy);
-      Valid &= !checkInitList(Inner).isNull();
+    if (isUntypedList(Elem)) {
+      Valid &=
+          !checkNestedList(cast<InitListExpr>(Elem), Info.ElemTy).isNull();
       continue;
     }
     if (!checkExpr(Elem, Info.ElemTy) ||
@@ -5333,6 +5536,11 @@ bool Sema::checkConstructorCall(InitListExpr *E, const RecordDecl *R) {
       for (const FunctionDecl *C : Ctors)
         if (C->getReturnType() && !C->isImplicit())
           note(C->getNameLoc(), "candidate: '" + describeFunction(C) + "'");
+      if (!Args.empty() && takesList(R->getType()))
+        note(E->getLoc(), "for a '" + toString(R->getType()) +
+                              "' of these elements write '" +
+                              toString(R->getType()) + "{{...}}' or "
+                              "'x = {...}'");
       // "Agg{base, 1}" where Agg would be an aggregate in C++ but for its
       // virtual base.
       if (R->hasVirtualBases() && llvm::none_of(Ctors, [](const FunctionDecl *C) {

@@ -41,7 +41,7 @@ std::optional<int32_t> get(bool ok) {
 
 // Leaving in the middle destroys the elements made so far, last first.
 std::optional<int32_t> build(bool ok) {
-    std::array<Loud, 3> a = {{1}, {2}, {try get(ok)}};
+    std::array<Loud, 3> a = {Loud{1}, Loud{2}, Loud{try get(ok)}};
     return a[2].v;
 }
 

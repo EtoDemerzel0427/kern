@@ -1952,6 +1952,17 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
           return {};
         }
     }
+  // "Box{.value = 1}": the members the values are for.
+  llvm::SmallVector<llvm::StringRef, 4> Members;
+  llvm::SmallVector<Expr *, 4> Values;
+  if (!List)
+    for (Expr *Arg : Args)
+      if (const auto *D = dyn_cast<DesignatedExpr>(Arg)) {
+        Members.push_back(D->getName());
+        Values.push_back(D->getValue());
+      }
+  if (!Members.empty())
+    Args = Values;
   // The values first: their types are what there is to go by. A literal
   // has the type it has on its own.
   bool Valid = true;
@@ -1971,7 +1982,8 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
     return {};
   llvm::SMLoc Loc = Written->getRange().Start;
   // "Box{b}" with b a Box<int32_t> is a copy of b, as in C++.
-  if (!List && Args.size() == 1 && typeOf(Args[0])->isRecord()) {
+  if (!List && Members.empty() && Args.size() == 1 &&
+      typeOf(Args[0])->isRecord()) {
     const RecordDecl *R = typeOf(Args[0])->getRecordDecl();
     if (R->getTemplate() == T)
       return R->getType();
@@ -2050,6 +2062,8 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
     return Named->getTemplateArgs()[0];
   };
   for (const FunctionDecl *Ctor : Pattern->getConstructors()) {
+    if (!Members.empty())
+      break; // reported once the class is known, or below
     if (List) {
       if (const TypeRepr *Elem = ListElement(Ctor)) {
         Params.assign(Args.size(), Elem);
@@ -2066,7 +2080,7 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
   }
   for (const TemplateDecl *CT : Pattern->getConstructorTemplates()) {
     const auto *Ctor = cast<FunctionDecl>(CT->getPattern());
-    if (List || Ctor->hasParamPacks())
+    if (List || !Members.empty() || Ctor->hasParamPacks())
       continue;
     TemplateDecl *&Guide = DeductionGuides[CT];
     if (!Guide) {
@@ -2101,6 +2115,13 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
             std::pair{I, TemplateArg::value(CountTy, Args.size())});
       }
     }
+  } else if (!Members.empty() && !Pattern->hasConstructors()) {
+    Params.clear();
+    for (llvm::StringRef Member : Members)
+      for (const FieldDecl *F : Pattern->getFields())
+        if (!F->isBase() && F->getName() == Member)
+          Params.push_back(F->getTypeRepr());
+    Try(Params);
   } else if (!List && !Pattern->hasConstructors() && !Pattern->isUnion() &&
              HasPack) {
     // "overloaded{f, g}", "tuple{1, 2.5}": an aggregate whose last member

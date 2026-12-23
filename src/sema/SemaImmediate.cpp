@@ -647,6 +647,34 @@ void Sema::useDefault(const Decl *D, const FunctionDecl *F, llvm::SMLoc Loc,
   CurrentSite = Outer;
 }
 
+bool Sema::checkDefaultCircle(const RecordDecl *R, llvm::SMLoc Loc,
+                              llvm::ArrayRef<bool> Given) {
+  if (!DefaultOf || Unevaluated)
+    return true;
+  for (const FieldDecl *M : R->getFields()) {
+    if (!M->getDefaultInit() ||
+        (M->getIndex() < Given.size() && Given[M->getIndex()]) ||
+        (R->isUnion() && M != R->getDefaultUnionMember()))
+      continue;
+    DefaultUses[DefaultOf].insert(M);
+    // Whether M leads back to the member this is the value of.
+    llvm::SmallSetVector<const FieldDecl *, 8> Reached;
+    Reached.insert(M);
+    for (size_t I = 0; I != Reached.size(); ++I)
+      if (auto It = DefaultUses.find(Reached[I]); It != DefaultUses.end())
+        Reached.insert(It->second.begin(), It->second.end());
+    if (!Reached.count(DefaultOf))
+      continue;
+    error(Loc, "the default value of member '" + DefaultOf->getName() +
+                   "' makes an object that needs the default value of '" +
+                   DefaultOf->getName() + "' again, without end");
+    note(M->getNameLoc(),
+         "it uses the default value of member '" + M->getName() + "'");
+    return false;
+  }
+  return true;
+}
+
 void Sema::useMemberDefaults(const RecordDecl *R, llvm::SMLoc Loc, bool Fresh,
                              const FunctionDecl *Ctor,
                              llvm::ArrayRef<bool> Given) {
@@ -654,6 +682,8 @@ void Sema::useMemberDefaults(const RecordDecl *R, llvm::SMLoc Loc, bool Fresh,
   // that first names it: that has to be now, to know what they compute.
   askDefaultMemberInits(R);
   if (!R->getBodyInfo())
+    return;
+  if (!Ctor && !checkDefaultCircle(R, Loc, Given))
     return;
   const RecordDecl *Implicit = Fresh && !Ctor ? R : nullptr;
   for (const FieldDecl *M : R->getFields()) {

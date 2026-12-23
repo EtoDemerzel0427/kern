@@ -52,8 +52,8 @@ void f(Members m) {
     // CHECK: class-errors.kn:[[@LINE-1]]:12: error: expected a variable name after the type
     int32_t x = (Members)m;
     // CHECK: class-errors.kn:[[@LINE-1]]:17: error: C-style casts are not part of Kern
-    Members o{.ok = 1};
-    // CHECK: class-errors.kn:[[@LINE-1]]:15: error: designated initializers are not implemented yet
+    Members o{.ok{1}};
+    // CHECK: class-errors.kn:[[@LINE-1]]:18: error: expected '=' after '.ok'
     m.;
     // CHECK: class-errors.kn:[[@LINE-1]]:7: error: expected a member name after '.'
     int32_t& & rr = x;

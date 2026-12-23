@@ -1054,7 +1054,8 @@ void Sema::checkReturnedReferences(const Expr *Value) {
     return;
   llvm::ArrayRef<Expr *> Args = argsOf(List);
   for (const FieldDecl *F : R->getFields()) {
-    if (F->isArray() || F->getIndex() >= Args.size() || !F->getType())
+    if (F->isArray() || F->getIndex() >= Args.size() || !F->getType() ||
+        !Args[F->getIndex()])
       continue;
     const Expr *Arg = Args[F->getIndex()];
     if (!F->getType()->isReference()) {

@@ -123,4 +123,4 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 ## 留下的问题
 
-- 实参写成 `{...}`（`f({1, 2})`、`o[{1, 2}]`）：重载决议要给花括号列表排转换的先后（[over.ics.list]），审 [over] 和 [dcl.init.list] 时做。
+- 实参写成 `{...}`（`f({1, 2})`、`o[{1, 2}]`）：审 [dcl.init] 时决定不做，要写出类型，理由见 `docs/audit/dcl.init.md`。

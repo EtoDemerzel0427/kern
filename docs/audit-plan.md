@@ -80,3 +80,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [stmt] 第 8 章（标签、表达式语句、块、`if`、`switch`、循环、跳转、声明语句） | `docs/audit/stmt.md` | `test/audit/stmt.kn`，C++ 的在 `test/audit/Inputs/stmt.cpp` | 2026-12-22 |
 | [dcl.pre]、[dcl.spec] 9.1～9.2（`static_assert`、说明符、类型别名、`decltype`、`auto`、省略类模板的实参） | `docs/audit/dcl.spec.md` | `test/audit/dcl-spec.kn`，C++ 的在 `test/audit/Inputs/dcl-spec.cpp` | 2026-12-22 |
 | [dcl.decl] 9.3（声明符、没有名字的类型、指针、引用、数组、函数、显式对象参数、默认实参） | `docs/audit/dcl.decl.md` | `test/audit/dcl-decl.kn`，C++ 的在 `test/audit/Inputs/dcl-decl.cpp` | 2026-12-22 |
+| [dcl.init] 9.4（没有初始值、清零、聚合、按名字给成员值、引用、列表、窄化） | `docs/audit/dcl.init.md` | `test/audit/dcl-init.kn`，C++ 的在 `test/audit/Inputs/dcl-init.cpp` | 2026-12-22 |

@@ -429,8 +429,8 @@ private:
   void emitBracedList(const InitListExpr *E, const ListInit &L, Value Dest);
   /// Site and Fresh: for the default value of a member, as for
   /// emitDefaultMemberInit.
-  void emitUnionInit(const RecordDecl *R, const Expr *Value0, Value Dest,
-                     llvm::SMLoc Site, bool Fresh);
+  void emitUnionInit(const RecordDecl *R, const Expr *Given, Value Dest,
+                     llvm::SMLoc Site, bool Fresh, size_t Member = 0);
   /// Initializes member F of an object of class R, at Addr, from the
   /// default written for it in the class.
   /// A lambda (spec §6): its closure object, built in Dest member by
@@ -1900,15 +1900,16 @@ void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T,
 // gets it. Without: every byte is zero, and then the member that has a
 // default value is given it, or else the first member is created the way
 // its type is without a value.
-void Lowerer::Impl::emitUnionInit(const RecordDecl *R, const Expr *Value0,
-                                  Value Dest, llvm::SMLoc Site, bool Fresh) {
+void Lowerer::Impl::emitUnionInit(const RecordDecl *R, const Expr *Given,
+                                  Value Dest, llvm::SMLoc Site, bool Fresh,
+                                  size_t Member) {
   QualType T = R->getType();
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
   // Initializing a member makes it the one the union holds (kir::Op::Begin).
-  if (Value0) {
-    Value Addr = B.field(Dest, T, 0);
-    B.begin(Addr, Fields[0]->getType());
-    emitInit(Value0, Addr, Fields[0]->getType());
+  if (Given) {
+    Value Addr = B.field(Dest, T, Member);
+    B.begin(Addr, Fields[Member]->getType());
+    emitInit(Given, Addr, Fields[Member]->getType());
     return;
   }
   B.zero(Dest, T);
@@ -2035,8 +2036,10 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
     return;
   }
   if (R->isUnion()) {
-    emitUnionInit(R, Args.empty() ? nullptr : Args[0], Dest,
-                  closingBraceOf(E), /*Fresh=*/false);
+    // "U{x}" is for the first member, "U{.b = x}" for b.
+    size_t Member = Args.empty() ? 0 : Args.size() - 1;
+    emitUnionInit(R, Args.empty() ? nullptr : Args.back(), Dest,
+                  closingBraceOf(E), /*Fresh=*/false, Member);
     return;
   }
   unsigned Object = ++NumPartialObjects;
@@ -2075,7 +2078,7 @@ void Lowerer::Impl::emitInitList(const InitListExpr *E, Value Dest) {
     return;
   }
   buildParts(R, typeOf(E), Dest, nullptr, [&](const FieldDecl *F, Value Addr) {
-    if (F->getIndex() < Args.size())
+    if (F->getIndex() < Args.size() && Args[F->getIndex()])
       emitInit(Args[F->getIndex()], Addr, F->getType());
     else if (F->getDefaultInit())
       emitDefaultMemberInit(R, F, Dest, Addr, closingBraceOf(E),
@@ -2932,6 +2935,8 @@ Value Lowerer::Impl::emitOwnRValue(const Expr *E) {
   }
   case Expr::K_PackExpansion:
     llvm_unreachable("an expansion is replaced by its elements");
+  case Expr::K_Designated:
+    llvm_unreachable("argsOf has the value in the place of its member");
   case Expr::K_Lambda:
     llvm_unreachable("a lambda is an object of class type (emitAggregate)");
 

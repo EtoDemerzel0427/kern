@@ -121,6 +121,7 @@ public:
     K_Requires,
     K_Enumerator,
     K_PackExpansion,
+    K_Designated,
     K_PackElement,
     K_SizeofPack,
     K_PackIndex,
@@ -447,6 +448,25 @@ private:
   llvm::SMLoc EllipsisLoc;
 };
 
+/// ".x = value" in "Point{.x = 1, .y = 2}": the value of the member x. Only
+/// an argument of an InitListExpr is one, and then all its arguments are.
+class DesignatedExpr : public Expr {
+public:
+  DesignatedExpr(llvm::StringRef Name, llvm::SMLoc NameLoc, Expr *Value,
+                 llvm::SMRange Range)
+      : Expr(K_Designated, Range), Name(Name), NameLoc(NameLoc), Value(Value) {
+  }
+  llvm::StringRef getName() const { return Name; }
+  llvm::SMLoc getNameLoc() const { return NameLoc; }
+  Expr *getValue() const { return Value; }
+  static bool classof(const Expr *E) { return E->getKind() == K_Designated; }
+
+private:
+  llvm::StringRef Name;
+  llvm::SMLoc NameLoc;
+  Expr *Value;
+};
+
 /// "args...[I]", "t.elems...[I]": element number I of a pack. The pack is
 /// a name or a member access; I is a constant expression.
 class PackIndexExpr : public Expr {
@@ -648,6 +668,12 @@ public:
       : Expr(K_InitList, Range), Type(Type), Args(Args) {}
   TypeRepr *getTypeRepr() const { return Type; }
   llvm::ArrayRef<Expr *> getArgs() const { return Args; }
+  /// Whether the values are given by the names of the members,
+  /// "T{.x = 1}". Once it is checked, BodyInfo::argsOf has them in the
+  /// places of the members, with null for one that is left out.
+  bool isDesignated() const {
+    return !Args.empty() && llvm::isa<DesignatedExpr>(Args[0]);
+  }
   /// Whether it was written with parentheses, "T(x)". For a class that
   /// is the same as "T{x}". For anything else it is a conversion the
   /// programmer asked for, like "double(x)", which matters in a template,
@@ -656,8 +682,9 @@ public:
   void setParenthesized() { IsParenthesized = true; }
   /// "T x = {1, 2, 3};": a list of elements, with no type written, for a
   /// constructor that takes a std::initializer_list (spec §3.2 ③). Inside
-  /// one, an element written "{a, b}" is also one of these; it means
-  /// "E{a, b}" for the element type E.
+  /// one, an element written "{a, b}" is also one of these: the elements of
+  /// a container, or the members of an aggregate. So is the only argument
+  /// of "T{{1, 2, 3}}", which makes a T from the list.
   bool isBracedList() const { return IsBracedList; }
   void setBracedList() { IsBracedList = true; }
   static bool classof(const Expr *E) { return E->getKind() == K_InitList; }

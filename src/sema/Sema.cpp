@@ -1648,6 +1648,7 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
     // by each constructor and aggregate initialization that uses it.
     DeferScope Defer(*this, F);
     EarlyUseScope Early(*this, R, F);
+    llvm::SaveAndRestore<const FieldDecl *> Default(DefaultOf, F);
     bool Checked = !checkExpr(Init, F->getType()).isNull();
     if (Defer.found())
       F->setComputedPerUse();
@@ -5066,7 +5067,7 @@ const ConstValue *Sema::constantValue(const Expr *E, QualType T) {
       Members.push_back(All);
       continue;
     }
-    if (F->getIndex() < Args.size()) {
+    if (F->getIndex() < Args.size() && Args[F->getIndex()]) {
       Member = constantValue(Args[F->getIndex()], F->getType());
     } else if (F->getDefaultInit()) {
       // Checked with the class, which keeps what was found out.
@@ -5366,9 +5367,12 @@ void Sema::checkLocalVar(VarDecl *V) {
   // to initialize: it is bound, once, to the object its initializer names.
   if (Declared->isReference()) {
     if (Args.size() != 1) {
-      error(V->getNameLoc(), "reference '" + V->getName() +
-                                 "' must be bound to an object where it is "
-                                 "declared");
+      error(V->getNameLoc(),
+            Args.size() > 1
+                ? "reference '" + V->getName() + "' is bound to one object, "
+                  "and " + llvm::Twine(Args.size()) + " values are given"
+                : "reference '" + V->getName() + "' must be bound to an "
+                  "object where it is declared");
       return;
     }
     QualType Referent = Declared->getReferent();

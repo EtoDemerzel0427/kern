@@ -719,7 +719,9 @@ void Dumper::dumpExpr(const Expr *E) {
       OS << " copy";
     OS << '\n';
     Indent I(*this);
-    for (const Expr *Arg : Info ? Info->argsOf(L, L->getArgs()) : L->getArgs())
+    for (const Expr *Arg : Info && !L->isDesignated()
+                               ? Info->argsOf(L, L->getArgs())
+                               : L->getArgs())
       dump(Arg);
     return;
   }
@@ -765,6 +767,13 @@ void Dumper::dumpExpr(const Expr *E) {
         dump(Req.E);
       }
     }
+    return;
+  }
+  case Expr::K_Designated: {
+    const auto *D = cast<DesignatedExpr>(E);
+    header("DesignatedExpr", E->getLoc()) << " ." << D->getName() << '\n';
+    Indent I(*this);
+    dump(D->getValue());
     return;
   }
   case Expr::K_PackExpansion: {

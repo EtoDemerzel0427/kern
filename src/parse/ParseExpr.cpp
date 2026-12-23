@@ -597,6 +597,11 @@ Expr *Parser::parseBracedList() {
   return List;
 }
 
+static constexpr llvm::StringLiteral UntypedBraces =
+    "a '{...}' here needs its type written in front of it: 'T{...}', or "
+    "'T{{...}}' for a container made from a list of elements; only an "
+    "initializer, 'T x = {...}', goes without";
+
 bool Parser::parseInitListArgs(llvm::SmallVectorImpl<Expr *> &Args,
                                bool InBracedList) {
   // After an error inside the list, move past the list's own '}'. Left in
@@ -621,15 +626,53 @@ bool Parser::parseInitListArgs(llvm::SmallVectorImpl<Expr *> &Args,
 
   if (cur().isNot(tok::r_brace)) {
     do {
-      if (cur().is(tok::period)) {
-        errorAtCur("designated initializers are not implemented yet; list "
-                   "the values in member order");
+      // ".x = value": the member it is for, by name.
+      std::optional<Token> Member;
+      llvm::SMLoc Start = cur().getLocation();
+      if (tryConsume(tok::period)) {
+        if (cur().isNot(tok::identifier)) {
+          errorAtCur("expected the name of a member after '.'");
+          return Fail();
+        }
+        Member = consume();
+        if (cur().isNot(tok::equal)) {
+          errorAtCur("expected '=' after '." + Member->getText() +
+                     "': a member is given its value as '." +
+                     Member->getText() + " = value'");
+          return Fail();
+        }
+        consume();
+      }
+      if (!Args.empty() &&
+          Member.has_value() != llvm::isa<DesignatedExpr>(Args[0])) {
+        error(Start, "a list gives either every value with the name of its "
+                     "member, '.x = value', or none");
         return Fail();
       }
-      Expr *Arg = InBracedList && cur().is(tok::l_brace) ? parseBracedList()
-                                                         : parseArgument();
+      // "T{{1, 2, 3}}" makes a T from a list, the only argument.
+      Expr *Arg;
+      if (cur().is(tok::l_brace) &&
+          (InBracedList || (Args.empty() && !Member))) {
+        Arg = parseBracedList();
+        if (Arg && !InBracedList && cur().is(tok::comma) &&
+            peek().isNot(tok::r_brace)) {
+          error(Start, UntypedBraces);
+          return Fail();
+        }
+      } else {
+        Arg = parseArgument();
+      }
       if (!Arg)
         return Fail();
+      if (Member) {
+        if (const auto *X = llvm::dyn_cast<PackExpansionExpr>(Arg)) {
+          error(X->getEllipsisLoc(), "a member takes one value, not a pack");
+          return Fail();
+        }
+        Arg = Ctx.create<DesignatedExpr>(Member->getText(),
+                                         Member->getLocation(), Arg,
+                                         rangeFrom(Start));
+      }
       Args.push_back(Arg);
       // "{a, b,}": a comma may end the list, as in C++.
     } while (tryConsume(tok::comma) && cur().isNot(tok::r_brace));
@@ -1539,8 +1582,7 @@ Expr *Parser::parsePrimary() {
   }
   if (cur().is(tok::l_brace)) {
     // "x = {1, 2}", "f({})", "return {a, b};" (spec §3.2).
-    errorAtCur("a '{...}' here needs its type written in front of it, "
-               "'T{...}'; only an initializer, 'T x = {...}', goes without");
+    errorAtCur(UntypedBraces);
     skipBalanced();
     return nullptr;
   }

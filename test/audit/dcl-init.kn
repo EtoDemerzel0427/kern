@@ -1,0 +1,870 @@
+// Audit of N4950 9.4 [dcl.init]: what an object holds without a value,
+// aggregates, references and lists; docs/audit/dcl.init.md.
+// test/audit/Inputs/dcl-init.cpp has the same programs in C++;
+// utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- general1-parenthesized.kn
+struct A { int32_t x; int32_t y; };
+int32_t main() {
+    int32_t c(3); // expect-error: 'c(...)' is not a valid initializer
+    A a(1, 2); // expect-error: 'a(...)' is not a valid initializer
+    return 0;
+}
+// differs: 3.2
+
+//--- general1-functional-is-the-same.kn
+import std;
+struct A { int32_t x; int32_t y = 7; };
+int32_t main() {
+    auto a = A(1, 2);
+    auto b = A(1);
+    auto c = A();
+    std::println("{} {} {} {} {}", a.y, b.y, c.x, int32_t(), int32_t{});
+}
+//> 2 7 0 0 0
+
+//--- general5-extern-in-a-block.kn
+int32_t main() {
+    extern int32_t x = 3; // expect-error: an 'extern' declaration belongs outside of functions
+    return 0;
+}
+
+//--- general6-zero.kn
+import std;
+struct A { int32_t x; double d; bool b; int32_t* p; A* q; };
+struct N { std::string s; A a; std::array<int32_t, 3> r; };
+struct V { int32_t k; virtual int32_t f() { return k; } };
+struct P {
+    int32_t g() const { return k; }
+private:
+    int32_t k;
+};
+enum class E { a, b };
+int32_t main() {
+    A a{};
+    N n{};
+    auto t = N();
+    V v{};
+    P p{};
+    E e{};
+    const char* s{};
+    std::array<A, 2> z{};
+    std::println("{} {} {} {} {}", a.x, a.d, a.b, a.p == nullptr, a.q == nullptr);
+    std::println("{} {} {} {} {}", n.a.x, n.r[2], t.r[1], v.f(), p.g());
+    std::println("{} {} {}", e == E::a, s == nullptr, z[1].x);
+}
+//> 0 0 false true true
+//> 0 0 0 0 0
+//> true true 0
+
+//--- general7-left-without-a-value.kn
+struct A { int32_t x; };
+struct C { A a; };
+int32_t main() {
+    A a; // expect-error: member 'x' has no default value
+    C c; // expect-error: member 'a' has no default value
+    int32_t k; // expect-error: variable 'k' must be initialized
+    int32_t* q; // expect-error: variable 'q' must be initialized
+    return 0;
+}
+// differs: 3.2
+
+//--- general8-const-default.kn
+struct A { int32_t x = 1; int32_t y = 2; };
+struct B { int32_t x; B() : x{4} {} };
+struct C { B b; };
+struct D { };
+struct E : public A { };
+struct F { D d; };
+int32_t main() {
+    const A a;
+    const B b;
+    const C c;
+    const D d;
+    const E e;
+    const F f;
+    return a.x + b.x + c.b.x + e.y - 11;
+}
+
+//--- general8-const-needs-values.kn
+struct A { int32_t x; };
+int32_t main() {
+    const A a; // expect-error: must be initialized
+    const int32_t k; // expect-error: must be initialized
+    return 0;
+}
+
+//--- general9-constructor-that-is-provided.kn
+struct A { int32_t x = 5; A() {} };
+struct B { A a; int32_t n; };
+int32_t main() {
+    B b{};
+    return b.a.x + b.n - 5;
+}
+
+//--- general10-references.kn
+struct R { int32_t& r; };
+struct Q { R r; };
+int32_t main() {
+    R a{}; // expect-error: reference member 'r' of 'R' is not bound to an object
+    Q q{}; // expect-error: reference member 'r' of 'R' is not bound to an object
+    R b; // expect-error: reference member 'r' has to be bound
+    int32_t& z{}; // expect-error: must be bound to an object where it is declared
+    int32_t& w; // expect-error: must be bound to an object where it is declared
+    auto g = R(); // expect-error: reference member 'r' of 'R' is not bound to an object
+    return 0;
+}
+
+//--- general16-no-copy-of-a-temporary.kn
+import std;
+struct S {
+    int32_t v;
+    implicit S(int32_t x) : v{x} {}
+    S(const S&) = delete;
+};
+struct T { implicit operator S() const { return S(9); } };
+S make(int32_t k) { return k; }
+int32_t main() {
+    S s = 3;
+    S t = T{};
+    S w = S(S(S(4)));
+    std::println("{} {} {} {}", s.v, t.v, w.v, make(8).v);
+}
+//> 3 9 4 8
+
+//--- general16-explicit-constructor.kn
+struct U { int32_t v; U(int32_t x) : v{x} {} };
+int32_t main() {
+    U u{5};
+    U bad = 5; // expect-error: it is not marked 'implicit'
+    return 0;
+}
+
+//--- general16-narrowing-in-parentheses.kn
+struct A { int32_t x; };
+int32_t main() {
+    auto b = A(1.5); // expect-error: integers and floating-point numbers never convert implicitly
+    return 0;
+}
+// differs: 4.2
+
+//--- general16-deleted-conversion.kn
+struct N {
+    implicit N(int32_t x) {}
+    implicit N(bool b) = delete;
+};
+int32_t main() {
+    N a = 1;
+    N n = false; // expect-error: which is deleted
+    return 0;
+}
+
+//--- general16-nullptr-to-bool.kn
+int32_t main() {
+    bool b{nullptr}; // expect-error: cannot initialize a variable of type 'bool'
+    return 0;
+}
+// differs: 4.2
+
+//--- general21-same-member-twice.kn
+struct A { int32_t x; int32_t y; };
+int32_t main() {
+    A a{.x = 1, .x = 2}; // expect-error: member 'x' is given a value twice
+    return 0;
+}
+// clang-differs: clang takes it as an extension, with a warning
+
+//--- aggr1-not-an-aggregate.kn
+struct A { A() {} int32_t x = 1; };
+struct B { virtual int32_t f() { return 1; } int32_t x = 1; };
+struct C {
+    int32_t x = 1;
+private:
+    int32_t y = 1;
+};
+struct E { E() = default; int32_t x = 1; };
+int32_t main() {
+    A a{1}; // expect-error: no constructor of 'A' accepts these arguments
+    B b{1}; // expect-error: 'B' has virtual functions
+    C c{1}; // expect-error: its member 'y' is not public
+    E e{1}; // expect-error: no constructor of 'E' accepts these arguments
+    return 0;
+}
+
+//--- aggr3-designated.kn
+import std;
+int32_t p(int32_t x) {
+    std::println("p{}", x);
+    return x;
+}
+struct Base { int32_t b = 8; };
+struct A : public Base {
+    int32_t x;
+    std::string s;
+    int32_t y = x + 1;
+    int32_t z;
+};
+A make() { return A{.x = 5, .z = 6}; }
+struct Pair { int32_t j; int32_t k; };
+constexpr Pair q{.k = 3};
+static_assert(q.j == 0 && q.k == 3);
+constinit Pair g{.k = 4,};
+struct Holder {
+    Pair inner{.j = 6};
+    Pair other;
+    Holder() : other{.k = 7} {}
+};
+int32_t main() {
+    A a{.x = p(1), .s = "hi", .z = p(2)};
+    std::println("{} {} {} {} {}", a.b, a.x, a.s, a.y, a.z);
+    A b = A{.y = 4};
+    std::println("{} [{}] {} {}", b.x, b.s, b.y, b.z);
+    std::println("{} {} {} {}", make().y, make().z, g.j, g.k);
+    Holder h;
+    std::println("{} {} {} {}", h.inner.j, h.inner.k, h.other.j, h.other.k);
+}
+//> p1
+//> p2
+//> 8 1 hi 2 2
+//> 0 [] 4 0
+//> 6 6 0 4
+//> 6 0 0 7
+
+//--- aggr3-designated-template.kn
+import std;
+template <typename T>
+struct Box { T a; T b; int32_t n = 3; };
+template <typename T>
+Box<T> make(T v) { return Box<T>{.b = v}; }
+int32_t main() {
+    auto x = Box{.a = 1.5, .b = 2.5};
+    std::println("{} {} {} {}", x.b, x.n, make(4).b, make(2.5).a);
+}
+//> 2.5 3 4 0
+
+//--- aggr3-designated-wrong.kn
+struct Base { int32_t b = 8; };
+struct A : public Base { int32_t x; int32_t y; };
+struct C { int32_t x; C(int32_t k) : x{k} {} };
+struct R { int32_t n; int32_t& r; };
+struct P {
+    int32_t a;
+private:
+    int32_t b = 1;
+};
+int32_t main() {
+    A c{.q = 1}; // expect-error: 'A' has no member 'q'
+    A d{.b = 1}; // expect-error: the members of a base cannot be named here
+    A e{.x = 1.5}; // expect-error: never convert implicitly
+    C i{.x = 1}; // expect-error: 'C' has constructors
+    int32_t j{.x = 1}; // expect-error: this does not create one
+    R k{.n = 1}; // expect-error: reference member 'r' of 'R' is not bound to an object
+    P m{.a = 1}; // expect-error: its member 'b' is not public
+    return 0;
+}
+
+//--- aggr3-designated-order.kn
+struct A { int32_t x; int32_t y; };
+int32_t main() {
+    A a{.y = 2, .x = 1}; // expect-error: member 'x' comes before 'y' in 'A'
+    return 0;
+}
+// clang-differs: clang takes it as an extension, with a warning
+
+//--- aggr3-designated-mixed.kn
+struct A { int32_t x; int32_t y; };
+int32_t main() {
+    A h{.x = 1, 2}; // expect-error: a list gives either every value with the name of its member, '.x = value', or none
+    return 0;
+}
+// clang-differs: clang takes it as an extension, with a warning
+
+//--- aggr4-designated-braces.kn
+struct A { int32_t x; int32_t y; };
+int32_t main() {
+    A n{.x{1}}; // expect-error: expected '=' after '.x'
+    return 0;
+}
+// differs: 5.5
+
+//--- aggr4-nested.kn
+import std;
+struct A {
+    int32_t x;
+    struct B { int32_t i; int32_t j; };
+    B b;
+};
+struct base1 { int32_t b1; int32_t b2 = 42; };
+struct base2 { int32_t b3; base2() : b3{42} {} };
+struct derived : public base1, public base2 { int32_t d; };
+int32_t main() {
+    A a{1, A::B{2, 3}};
+    std::println("{} {} {}", a.x, a.b.i, a.b.j);
+    derived d1{base1{1, 2}, base2{}, 4};
+    derived d2{base1{}, base2{}, 4};
+    std::println("{} {} {} {}", d1.b1, d1.b2, d1.b3, d1.d);
+    std::println("{} {} {} {}", d2.b1, d2.b2, d2.b3, d2.d);
+}
+//> 1 2 3
+//> 1 2 42 4
+//> 0 42 42 4
+
+//--- aggr4-nested-without-a-type.kn
+struct B { int32_t i; int32_t j; };
+struct A { int32_t x; B b; };
+int32_t main() {
+    A a{1, {2, 3}}; // expect-error: a '{...}' here needs its type written in front of it
+    return 0;
+}
+// differs: 3.2
+
+//--- aggr5-left-out.kn
+import std;
+struct S { int32_t a; const char* b; int32_t c; char d = b[a]; };
+struct D { D(int32_t x) {} };
+struct H { int32_t n; std::vector<int32_t> v; };
+int32_t main() {
+    S ss{1, c"asdf"};
+    H h{4};
+    std::println("{} {} {}", ss.c, ss.d, h.v.size());
+}
+//> 0 s 0
+
+//--- aggr5-left-out-wrong.kn
+struct D { D(int32_t x) {} };
+struct H { int32_t n; D d; };
+int32_t main() {
+    H h{4}; // expect-error: no value is given for member 'd'
+    H i{.n = 4}; // expect-error: no value is given for member 'd'
+    return 0;
+}
+
+//--- aggr7-order.kn
+import std;
+int32_t p(int32_t x) {
+    std::println("{}", x);
+    return x;
+}
+struct A { int32_t a; int32_t b; int32_t c = p(9); };
+struct C { C(int32_t a, int32_t b, int32_t c) {} };
+int32_t main() {
+    A a{p(1), p(2)};
+    C c{p(3), p(4), p(5)};
+    std::vector<int32_t> v = {p(6), p(7)};
+}
+//> 1
+//> 2
+//> 9
+//> 3
+//> 4
+//> 5
+//> 6
+//> 7
+
+//--- aggr9-destructor.kn
+struct P {
+protected:
+    ~P() {}
+};
+struct Q : public P { int32_t n; };
+int32_t main() {
+    Q r{}; // expect-error: cannot be destroyed here: its destructor is protected
+    return 0;
+}
+
+//--- aggr11-static-member.kn
+import std;
+struct A { int32_t i; static constinit int32_t s = 9; int32_t j; };
+int32_t main() {
+    A a{1, 2};
+    std::println("{} {}", a.j, A::s);
+}
+//> 2 9
+
+//--- aggr12-too-many.kn
+import std;
+struct P { int32_t x; int32_t y; };
+int32_t main() {
+    P p{1, 2, 3}; // expect-error: too many values for 'P', which has 2 members
+    std::array<int32_t, 3> a = {1, 2, 3, 4}; // expect-error: which has 3 elements
+    return 0;
+}
+
+//--- aggr13-default-needs-itself.kn
+struct B {
+    int32_t n = B{}.n; // expect-error: the default value of member 'n' makes an object that needs the default value of 'n' again
+};
+int32_t main() { return 0; }
+
+//--- aggr13-default-needs-itself-for-another-member.kn
+struct K {
+    int32_t z = 1;
+    int32_t y = K{2}.z; // expect-error: the default value of member 'y' makes an object
+};
+int32_t main() { return 0; }
+
+//--- aggr13-default-given.kn
+struct C { int32_t k = 1; int32_t j = C{.j = 5}.j; };
+int32_t main() {
+    C c{};
+    return c.j - 5;
+}
+
+//--- aggr14-empty-member.kn
+import std;
+struct S { };
+struct A { S s1; int32_t i1; S s2; int32_t i2; S s3; int32_t i3; };
+int32_t main() {
+    S s;
+    A a{S{}, 0, s, 5};
+    std::println("{} {}", a.i2, a.i3);
+}
+//> 5 0
+
+//--- aggr16-brace-elision.kn
+struct P { int32_t x; int32_t y; };
+struct Q { P a; P b; };
+int32_t main() {
+    Q q{1, 2, 3, 4}; // expect-error: too many values for 'Q'
+    return 0;
+}
+// differs: 5.5
+
+//--- aggr20-union.kn
+import std;
+union U { int32_t a; double d; const char* b; };
+constexpr U k{.d = 1.5};
+static_assert(k.d == 1.5);
+int32_t main() {
+    U a{1};
+    U b = a;
+    U f{.d = 2.5};
+    U g = U{.b = nullptr};
+    std::println("{} {} {}", b.a, f.d, g.b == nullptr);
+}
+//> 1 2.5 true
+
+//--- aggr20-union-wrong.kn
+union U { int32_t a; double d; };
+int32_t main() {
+    U c = 1; // expect-error: cannot initialize a variable of type 'U'
+    U d{0, 1.5}; // expect-error: a union holds one member at a time
+    U e{1.5}; // expect-error: never convert implicitly
+    U g{.a = 1, .d = 1.5}; // expect-error: a union holds one member at a time
+    return 0;
+}
+
+//--- string1-char-array.kn
+import std;
+int32_t main() {
+    std::array<char, 4> a{"abc"}; // expect-error: cannot initialize a variable of type 'char'
+    return 0;
+}
+// differs: 4.5
+
+//--- ref3-missing.kn
+int32_t main() {
+    int32_t& r; // expect-error: must be bound to an object where it is declared
+    return 0;
+}
+
+//--- ref5-lvalue.kn
+import std;
+struct A { int32_t n = 1; };
+struct B : public A {
+    int32_t v = 5;
+    implicit operator int32_t&() { return v; }
+};
+template <typename T>
+struct Ref {
+    T* p;
+    implicit operator T&() const { return *p; }
+};
+void add(int32_t& x) { x += 1; }
+void add(double& x) { x += 1.0; }
+int32_t main() {
+    B b;
+    A& ra = b;
+    const A& rca = b;
+    int32_t& ir = b;
+    ir = 9;
+    add(b);
+    std::string s = "a";
+    Ref<std::string> r{&s};
+    std::string& t = r;
+    t += "b";
+    std::println("{} {} {} {}", ra.n, rca.n, b.v, s);
+}
+//> 1 1 10 ab
+
+//--- ref5-lvalue-wrong.kn
+struct Y {
+    int32_t k = 1;
+    implicit operator const int32_t&() const { return k; }
+};
+int32_t main() {
+    const double cd = 1.0;
+    int32_t i = 2;
+    Y y;
+    double& rd2 = 2.0; // expect-error: to a temporary value
+    double& rd3 = i; // expect-error: the types must be the same
+    double& rd4 = cd; // expect-error: to a const object
+    int32_t& c = y; // expect-error: the types must be the same
+    return 0;
+}
+
+//--- ref5-rvalue.kn
+import std;
+struct A { int32_t n = 1; };
+struct B : public A { };
+B f() { return B{}; }
+struct X { implicit operator B() { return B{}; } };
+int32_t main() {
+    const A& a = f();
+    A&& r = f();
+    X x;
+    B&& z = x;
+    int32_t i = 42;
+    int32_t&& rr = static_cast<int32_t&&>(i);
+    rr = 1;
+    std::println("{} {} {} {}", a.n, r.n, z.n, i);
+}
+//> 1 1 1 1
+
+//--- ref5-rvalue-to-a-base.kn
+struct A { int32_t n = 1; };
+struct B : public A { };
+struct X { implicit operator B() { return B{}; } };
+int32_t main() {
+    X x;
+    const A& q = x; // expect-error: cannot initialize a variable of type 'A' with a value of type 'X'
+    return 0;
+}
+// differs: 5.2
+
+//--- ref5-rvalue-wrong.kn
+struct Banana { int32_t n = 1; };
+struct Alaska {
+    Banana b;
+    implicit operator Banana&() { return b; }
+};
+struct X {
+    int32_t k = 1;
+    implicit operator int32_t&() { return k; }
+};
+int32_t main() {
+    double d = 2.0;
+    X x;
+    double&& r = d; // expect-error: to an object that is still in use
+    Banana&& b = Alaska{}; // expect-error: a reference to an object that is still in use
+    int32_t&& i = x; // expect-error: a reference to an object that is still in use
+    return 0;
+}
+
+//--- ref5-const-temporary.kn
+struct Banana { int32_t n = 1; };
+const Banana make() { return Banana{}; }
+int32_t main() {
+    Banana&& b = make();
+    b.n = 3;
+    return b.n - 3;
+}
+// differs: 5.2
+
+//--- ref5-widened.kn
+import std;
+int32_t main() {
+    int32_t i = 2;
+    const int64_t& l = i;
+    int64_t&& m = i;
+    i = 4;
+    m = 7;
+    std::println("{} {} {}", i, l, m);
+}
+//> 4 2 7
+
+//--- ref5-list.kn
+import std;
+struct A { int32_t x; int32_t y; };
+int32_t main() {
+    const std::vector<int32_t>& v = {1, 2};
+    std::println("{}", v.size());
+}
+//> 2
+
+//--- list1-places.kn
+import std;
+struct A { int32_t x; int32_t y; };
+void f(A a) {}
+A g() {
+    return {1, 2}; // expect-error: needs its type written in front of it
+}
+int32_t main() {
+    f({1, 2}); // expect-error: needs its type written in front of it
+    A a{};
+    a = {3, 4}; // expect-error: needs its type written in front of it
+    a = {}; // expect-error: needs its type written in front of it
+    return 0;
+}
+// differs: 3.2
+
+//--- list1-list-expression.kn
+import std;
+size_t count(const std::vector<int32_t>& v) { return v.size(); }
+std::vector<std::string> names() { return std::vector<std::string>{{"a", "b", "z"}}; }
+struct S {
+    std::vector<int32_t> v;
+    std::string s{{'x', 'y'}};
+    S(int32_t a) : v{{a, 2, 3}} {}
+};
+int32_t main() {
+    std::println("{} {}", count(std::vector<int32_t>{{1, 2, 3}}), names().size());
+    std::vector<int32_t> w{{3, 5}};
+    w = std::vector<int32_t>{{4, 5, 6, 7}};
+    S s{7};
+    std::println("{} {} {}", w.size(), s.v[0], s.s);
+    std::array<int32_t, 3> a{{1, 2, 3}};
+    std::println("{}", a[2]);
+}
+//> 3 3
+//> 4 7 xy
+//> 3
+
+//--- list1-list-of-two-strings.kn
+import std;
+int32_t main() {
+    std::vector<std::string> v = std::vector<std::string>{{"a", "b"}};
+    std::println("{} {}", v.size(), v[1]);
+}
+//> 2 b
+// differs: 3.2
+
+//--- list1-list-expression-wrong.kn
+import std;
+struct P { int32_t x; };
+int32_t main() {
+    P p{{1}}; // expect-error: 'T{{...}}' makes a container from a list of elements
+    std::vector<int32_t> v{1, 2, 3}; // expect-error: 'vector' has no constructor taking 3 arguments
+    return 0;
+}
+// differs: 3.2
+
+//--- list1-two-braces-for-a-number.kn
+int32_t main() {
+    int32_t i{{1}}; // expect-error: a value of type 'int32_t' is not created from a list
+    return 0;
+}
+// clang-differs: clang takes it; g++ says "too many braces around scalar initializer"
+
+//--- list1-initializer-list-of-a-list.kn
+import std;
+int32_t main() {
+    std::initializer_list<int32_t> l{{1, 2}}; // expect-error: which would be gone at the end of this expression
+    return 0;
+}
+
+//--- list3-aggregate-after-equals.kn
+struct A { int32_t x; int32_t y; };
+int32_t main() {
+    A a = {1, 2}; // expect-error: which is the only kind '= {...}' calls
+    A b = {.x = 1}; // expect-error: which is the only kind '= {...}' calls
+    int32_t c = {1}; // expect-error: is not created from a list
+    return 0;
+}
+// differs: 3.2
+
+//--- list3-same-class.kn
+import std;
+struct A { int32_t x; };
+struct D : public A { int32_t y; };
+struct H { A a; };
+int32_t main() {
+    A a{3};
+    A b{a};
+    D d{a, 4};
+    A c{d};
+    H h{a};
+    std::println("{} {} {} {}", b.x, d.x, c.x, h.a.x);
+}
+//> 3 3 3 3
+
+//--- list3-empty.kn
+import std;
+struct S {
+    int32_t w;
+    S(std::initializer_list<int32_t> l) : w{3} {}
+    S() : w{1} {}
+};
+int32_t main() {
+    S t{};
+    S u = {1};
+    std::vector<int32_t> v = {};
+    std::println("{} {} {}", t.w, u.w, v.size());
+}
+//> 1 3 0
+
+//--- list3-empty-after-equals.kn
+import std;
+struct S {
+    int32_t w;
+    S(std::initializer_list<int32_t> l) : w{3} {}
+    S() : w{1} {}
+};
+int32_t main() {
+    S s = {};
+    std::println("{}", s.w);
+}
+//> 3
+// differs: 3.2
+
+//--- list3-best-constructor.kn
+import std;
+struct S {
+    int32_t w;
+    S(std::initializer_list<double> l) : w{1} {}
+    S(std::initializer_list<int32_t> l) : w{2} {}
+};
+int32_t main() {
+    S s = {1.0, 2.0};
+    S t = {1, 2};
+    std::println("{} {}", s.w, t.w);
+}
+//> 1 2
+
+//--- list3-direct-does-not-prefer-lists.kn
+import std;
+int32_t main() {
+    std::vector<int32_t> v{3, 5};
+    std::println("{}", v.size());
+}
+//> 3
+// differs: 3.2
+
+//--- list3-inside-a-list.kn
+import std;
+struct P { int32_t x; int32_t y = 9; };
+struct Q { P p; std::vector<int32_t> v; };
+int32_t main() {
+    std::vector<std::vector<int32_t>> v = {{3, 5}, {2}, {}};
+    std::println("{} {} {}", v[0].size(), v[1].size(), v[2].size());
+    std::vector<std::string> s = {{'a', 'b'}, "z", {}};
+    std::println("{} {} [{}]", s[0], s[1], s[2]);
+    std::vector<Q> q = {{{1, 2}, {3, 4}}, {{5}, {}}, {}};
+    std::println("{} {} {} {} {}", q[0].p.y, q[0].v.size(), q[1].p.x, q[1].p.y, q[2].p.y);
+    std::unordered_map<std::string, P> m = {{"a", {1, 2}}, {"b", {.x = 4}}};
+    std::println("{} {}", m["a"].y, m["b"].y);
+    std::vector<P> d = {{.x = 1}, {.x = 2, .y = 3}};
+    std::println("{} {}", d[0].y, d[1].y);
+}
+//> 2 1 0
+//> ab z []
+//> 2 2 5 9 9
+//> 2 9
+//> 9 3
+
+//--- list3-inside-a-list-constructor.kn
+import std;
+struct K { int32_t n; K(int32_t x) : n{x} {} };
+int32_t main() {
+    std::vector<K> v = {{1}, K{2}}; // expect-error: to call a constructor of 'K' write 'K{...}'
+    return 0;
+}
+// clang-differs: clang takes it; g++ refuses the explicit constructor, as [over.match.list] says
+
+//--- list3-inside-a-list-two-arguments.kn
+import std;
+struct K { int32_t n; K(int32_t x, int32_t y) : n{x + y} {} };
+int32_t main() {
+    std::vector<K> v = {{1, 2}}; // expect-error: to call a constructor of 'K' write 'K{...}'
+    return 0;
+}
+// differs: 3.2
+
+//--- list3-enum.kn
+import std;
+enum class H : uint32_t { Invalid = 0 };
+int32_t main() {
+    H a = H(42);
+    std::println("{}", static_cast<uint32_t>(a));
+    H h{42}; // expect-error: a number becomes a value of an enum only when that is written out: 'H(...)'
+}
+// differs: 4.6
+
+//--- list3-enum-wrong.kn
+enum class H : uint8_t { Invalid = 0 };
+struct A { H b; };
+void f(H h) {}
+int32_t main() {
+    H c = {42}; // expect-error: a value of type 'H' is not created from a list
+    H e{-1}; // expect-error: cannot initialize a variable of type 'H'
+    H k = 42; // expect-error: cannot initialize a variable of type 'H'
+    H z{1.5}; // expect-error: cannot initialize a variable of type 'H'
+    f(42); // expect-error: cannot pass a value of type 'int32_t' to a parameter of type 'H'
+    return 0;
+}
+
+//--- list3-scalars.kn
+import std;
+int32_t main() {
+    int32_t j{1};
+    int32_t k{};
+    int32_t** pp{};
+    std::println("{} {} {}", j, k, pp == nullptr);
+}
+//> 1 0 true
+
+//--- list5-initializer-list.kn
+import std;
+struct X {
+    size_t n;
+    X(std::initializer_list<double> v) : n{v.size()} {}
+};
+int32_t main() {
+    std::initializer_list<int32_t> i3 = {1, 2, 3};
+    X x = {1.0, 2.0};
+    int32_t sum = 0;
+    for (int32_t v : i3) {
+        sum += v;
+    }
+    std::println("{} {}", sum, x.n);
+}
+//> 6 2
+
+//--- list6-member-initializer-list.kn
+import std;
+struct A {
+    std::initializer_list<int32_t> i4;
+    A() : i4{{1, 2, 3}} {} // expect-error: which would be gone at the end of this expression
+};
+int32_t main() { return 0; }
+
+//--- list7-narrowing.kn
+int32_t main() {
+    int32_t x = 999;
+    const int32_t y = 999;
+    int8_t c2{x}; // expect-error: only conversions that keep every value happen implicitly
+    int8_t c3{y}; // expect-error: only conversions that keep every value happen implicitly
+    uint8_t uc2{-1}; // expect-error: literal -1 does not fit in 'uint8_t'
+    uint32_t u1{-1}; // expect-error: literal -1 does not fit in 'uint32_t'
+    int32_t ii{2.0}; // expect-error: never convert implicitly
+    float f1{x}; // expect-error: never convert implicitly
+    return 0;
+}
+
+//--- list7-narrowing-everywhere.kn
+int32_t main() {
+    int32_t x = 999;
+    int8_t c1 = x; // expect-error: only conversions that keep every value happen implicitly
+    return 0;
+}
+// differs: 4.2
+
+//--- list7-constants.kn
+int32_t main() {
+    const int32_t z = 99;
+    int8_t c4{z}; // expect-error: only conversions that keep every value happen implicitly
+    float f2{7}; // expect-error: never convert implicitly
+    return 0;
+}
+// differs: 4.2
