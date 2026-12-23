@@ -134,8 +134,19 @@ hir::Expr *TypedChecker::constant(Expr *E, QualType T,
 
 hir::Expr *TypedChecker::returned(Expr *E, QualType T) {
   Operand O = check(E);
-  if (T->isVoid())
-    return adapt(O, {});
+  if (T->isVoid()) {
+    // "return g();" with g returning void, as in C++: generic code can pass
+    // on whatever it calls gives.
+    O = settle(O);
+    if (!O || O.type()->isVoid())
+      return O.E;
+    S.error(E->getLoc(),
+            "'" + S.CurFunction->getName() +
+                "' returns 'void' and cannot return a value of type '" +
+                toString(O.type()) + "'",
+            E->getRange());
+    return fail("a value where none is returned");
+  }
   // "return local;" moves: the variable is about to be destroyed.
   if (T->isRecord() && O.isRecord() && isa<DeclRefExpr>(withoutParens(E)))
     if (auto *L = dyn_cast<hir::Local>(O.E); L && !L->Ty.isConst()) {
@@ -149,7 +160,10 @@ hir::Expr *TypedChecker::returned(Expr *E, QualType T) {
           (!Declared->isReference() || Declared->isRValueReference()))
         L->Cat = Category::Given;
     }
-  return initialize(O, T, ConversionSite::Return);
+  hir::Expr *H = initialize(O, T, ConversionSite::Return);
+  if (H)
+    checkReturned(H, E, T);
+  return H;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1318,7 +1332,18 @@ TypedChecker::Operand TypedChecker::check(Expr *E) {
                                   E->getLoc()),
                  E);
   }
-  return checkKind(E);
+  Operand O = checkKind(E);
+  if (O.K != Operand::Typed)
+    return O;
+  // A class is complete before anything uses an object of it, and an object
+  // that is made here is destroyed in the end, wherever it ends up. Only
+  // the call that is all of a decltype makes no object
+  // ([dcl.type.decltype]).
+  if (!S.requireComplete(O.type(), E) ||
+      (O.isRecord() && !O.isPlace() && !S.isDecltypeCall(E) &&
+       !S.checkDestroy(O.type(), E->getLoc(), E->getRange())))
+    return invalid("an object that cannot be made");
+  return O;
 }
 
 TypedChecker::Operand TypedChecker::checkKind(Expr *E) {
@@ -1355,7 +1380,8 @@ TypedChecker::Operand TypedChecker::checkKind(Expr *E) {
                  E);
   case Expr::K_Paren: {
     Operand O = check(cast<ParenExpr>(E)->getInner());
-    if (O.K != Operand::List)
+    // A list and a name are asked for as such, without the parentheses.
+    if (O.K != Operand::List && O.K != Operand::Functions)
       O.Syntax = E;
     return O;
   }

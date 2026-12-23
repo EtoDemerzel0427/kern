@@ -435,10 +435,14 @@ TypedChecker::Operand TypedChecker::attempt(TryExpr *E) {
                E);
 }
 
+QualType TypedChecker::closureOf(const LambdaExpr *E) {
+  return S.Body->get(E).Ty;
+}
+
 TypedChecker::Operand TypedChecker::lambda(LambdaExpr *E) {
   // Its class was made where the lambda is declared; here an object of it
   // is, with a value for each thing it captures.
-  QualType T = S.Body->get(E).Ty;
+  QualType T = closureOf(E);
   if (!T)
     return invalid("no closure type");
   llvm::SMLoc Loc = E->getLoc();

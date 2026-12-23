@@ -129,6 +129,8 @@ private:
   Operand inTurn(FoldExpr *E);
   Operand attempt(TryExpr *E);
   Operand lambda(LambdaExpr *E);
+  /// The class of the lambda; null after an error.
+  QualType closureOf(const LambdaExpr *E);
   Operand named(const Sema::Named &N, Expr *E);
   /// A pointer to F, which E names.
   hir::Expr *functionValue(FunctionDecl *F, Expr *E);
@@ -359,6 +361,14 @@ private:
   std::string adviceFor(const Operand &From, QualType To);
   bool hasExplicitConstructor(const Operand &From, const RecordDecl *R);
   bool needsName(const Operand &From, const RecordDecl *R);
+
+  //===--- Returned values (TypedLifetime.cpp) ----------------------------===//
+
+  /// Whether what is returned, H of type T, refers to what ends with the
+  /// function.
+  void checkReturned(hir::Expr *H, Expr *Written, QualType T);
+  void checkReturnedLambda(const LambdaExpr *E);
+  void checkReturnedMembers(const hir::Expr *H, InitListExpr *E);
 
   //===--- The rest -------------------------------------------------------===//
 

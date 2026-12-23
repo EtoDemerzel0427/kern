@@ -11,6 +11,7 @@ add_library(kernSema
   SemaTyped.cpp
   TypedChecker.cpp
   TypedCreate.cpp
+  TypedLifetime.cpp
   TypedSpecial.cpp
   TypedDiagnostics.cpp)
 target_link_libraries(kernSema PUBLIC kernAST kernHIR kernLex)
