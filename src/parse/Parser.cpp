@@ -192,8 +192,9 @@ void Parser::skimDeclarations(llvm::ArrayRef<Token> Tokens,
       Opening = {};
     }
     if (Tokens[I].is(tok::kw_enum) && Tokens[I + 1].is(tok::kw_class)) {
-      if (I + 2 < Tokens.size() && Tokens[I + 2].is(tok::identifier))
-        AddType(Tokens[I + 2].getText());
+      size_t Name = afterAttributes(Tokens, I + 2);
+      if (Name < Tokens.size() && Tokens[Name].is(tok::identifier))
+        AddType(Tokens[Name].getText());
       ++I;
       continue;
     }
@@ -1135,10 +1136,17 @@ bool Parser::tryConsumeConsteval() {
 }
 
 bool Parser::dropSpecifierOnType() {
-  if (!cur().isOneOf(tok::kw_constexpr, tok::kw_consteval, tok::kw_constinit) ||
+  if (!cur().isOneOf(tok::kw_constexpr, tok::kw_consteval, tok::kw_constinit,
+                     tok::kw_static) ||
       !peek().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union,
                       tok::kw_enum))
     return false;
+  if (cur().is(tok::kw_static)) {
+    // "static struct S s;" is a variable.
+    const Token &After = peek(peek(2).is(tok::kw_class) ? 4 : 3);
+    if (!After.isOneOf(tok::l_brace, tok::colon) && After.getText() != "final")
+      return false;
+  }
   errorAtCur("'" + cur().getText() + "' goes on a variable or a function; " +
              (peek().is(tok::kw_enum) ? "an enum" : "a class") +
              " is neither");
@@ -1203,12 +1211,17 @@ void Parser::orderSpecifiers() {
 }
 
 bool Parser::dropElaborated() {
+  // "enum class E e;" is an error in C++ too, where it is "enum E e;".
+  unsigned Words =
+      cur().is(tok::kw_enum) && peek().isOneOf(tok::kw_class, tok::kw_struct)
+          ? 2
+          : 1;
   if (!cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union,
                      tok::kw_enum) ||
-      peek().isNot(tok::identifier) || !isTypeName(peek()))
+      peek(Words).isNot(tok::identifier) || !isTypeName(peek(Words)))
     return false;
-  unsigned Length = typeNameLength(1);
-  const Token &After = peek(1 + Length);
+  unsigned Length = typeNameLength(Words);
+  const Token &After = peek(Words + Length);
   // "struct R final {", "class Box<T> {", "enum E : int32_t" are something
   // else.
   if (Length == 0 || After.getText() == "final" ||
@@ -1216,8 +1229,11 @@ bool Parser::dropElaborated() {
                      tok::kw_const, tok::greater, tok::comma, tok::r_paren))
     return false;
   errorAtCur("a type is named by its name alone in Kern; leave out '" +
-             cur().getText() + "' in front of '" + peek().getText() + "'");
-  consume();
+             cur().getText() +
+             (Words == 2 ? " " + peek().getText().str() : std::string()) +
+             "' in front of '" + peek(Words).getText() + "'");
+  for (unsigned I = 0; I != Words; ++I)
+    consume();
   return true;
 }
 
@@ -1698,8 +1714,8 @@ Decl *Parser::parseTopLevelDecl() {
     if ((peek().is(tok::identifier) && peek(2).is(tok::equal)) ||
         peek().is(tok::kw_enum))
       break;
-    errorAtCur("'using' is only implemented for type aliases: 'using Name = "
-               "type;'");
+    errorAtCur("'using' gives a type another name: 'using Name = type;'; it "
+               "does not bring in a name of something else");
     return nullptr;
   default:
     break;
@@ -2328,11 +2344,13 @@ Decl *Parser::parseAlias(bool Local) {
   }
   llvm::SMLoc Start = consume().getLocation(); // 'using'
   if (cur().isNot(tok::identifier) || peek().isNot(tok::equal)) {
-    error(Start, "'using' is only implemented for type aliases: 'using Name "
-                 "= type;'");
+    error(Start, "'using' gives a type another name, 'using Name = type;', or "
+                 "brings in all the names of an enum, 'using enum Color;'; it "
+                 "does not bring in a single name");
     return nullptr;
   }
   Token Name = consume();
+  rejectTemplateParamName(Name.getText(), Name.getLocation());
   consume(); // '='
   if (!Local)
     checkSkimmed(Name.getLocation(), Name.getText(), /*Template=*/false);
@@ -2592,11 +2610,19 @@ Decl *Parser::parseEnum(bool Local) {
     errorAtCur("Kern only has 'enum class'");
     return nullptr;
   }
+  bool Nodiscard = false;
+  if (!parseAttributes(Nodiscard))
+    return nullptr;
   if (cur().isNot(tok::identifier)) {
     errorAtCur("expected the name of the enum");
     return nullptr;
   }
   Token Name = consume();
+  if (cur().is(tok::coloncolon)) {
+    error(Name.getLocation(), "an enum of a class is defined inside the class");
+    return nullptr;
+  }
+  rejectTemplateParamName(Name.getText(), Name.getLocation());
   if (!Local)
     checkSkimmed(Name.getLocation(), Name.getText(), /*Template=*/false);
   TypeRepr *Underlying = nullptr;
@@ -2606,8 +2632,10 @@ Decl *Parser::parseEnum(bool Local) {
       return nullptr;
   }
   if (cur().is(tok::semi)) {
-    errorAtCur("an enum is declared together with its names; nothing at "
-               "namespace scope has to be declared before it is used");
+    errorAtCur(std::string("an enum is declared together with its names") +
+               (Local ? ""
+                      : "; nothing at namespace scope or in a class has "
+                        "to be declared before it is used"));
     return nullptr;
   }
   if (!expect(tok::l_brace, "to open the list of names"))
@@ -2629,8 +2657,11 @@ Decl *Parser::parseEnum(bool Local) {
     Enumerators.push_back(Ctx.create<EnumeratorDecl>(
         E.getText(), E.getLocation(), Init,
         llvm::SMRange(E.getLocation(), PrevEnd)));
-    if (!tryConsume(tok::comma))
+    if (tryConsume(tok::comma))
+      continue;
+    if (cur().isNot(tok::identifier))
       break;
+    errorAtCur("expected ',' between two names of an enum");
   }
   if (!expect(tok::r_brace, "to close the enum"))
     return nullptr;
@@ -2645,9 +2676,11 @@ Decl *Parser::parseEnum(bool Local) {
   } else {
     expect(tok::semi, "after an enum");
   }
-  return Ctx.create<EnumDecl>(Name.getText(), Name.getLocation(), Underlying,
-                              Ctx.copyArray<EnumeratorDecl *>(Enumerators),
-                              rangeFrom(Start));
+  auto *Enum = Ctx.create<EnumDecl>(
+      Name.getText(), Name.getLocation(), Underlying,
+      Ctx.copyArray<EnumeratorDecl *>(Enumerators), rangeFrom(Start));
+  Enum->setNodiscard(Nodiscard);
+  return Enum;
 }
 
 // concept-decl:
@@ -3240,7 +3273,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       if (peek().is(tok::kw_enum)) {
         errorAtCur("'using enum' is written inside a function; inside a "
                    "class it would make the names of the enum members of "
-                   "the class, which is not implemented");
+                   "the class");
         skipToStmtEnd();
         continue;
       }

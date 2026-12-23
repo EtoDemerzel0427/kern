@@ -675,7 +675,13 @@ private:
 
   /// Where a value is being converted to a declared type. These four places
   /// are the only ones with implicit conversions (spec §4.2).
-  enum class ConversionSite { Initialization, Assignment, Argument, Return };
+  enum class ConversionSite {
+    Initialization,
+    Assignment,
+    Argument,
+    Return,
+    Enumerator, ///< the value of a name of an enum
+  };
 
   /// What a literal says; none if something is wrong with it, which the
   /// lexer or this reports.
@@ -1913,6 +1919,9 @@ private:
   /// statement of a case that is not the last.
   llvm::SmallPtrSet<const Stmt *, 4> Fallthroughs;
   hir::Stmt *checkSwitch(SwitchStmt *S);
+  /// The integer types, bool, char and enums that O, an object of a class,
+  /// converts to on its own.
+  llvm::SmallVector<QualType, 2> integralConversions(const Operand &O);
   /// The one integer, char or enum type that O, an object of a class,
   /// converts to; null after an error if there is none or more than one.
   QualType switchableType(const Operand &O);

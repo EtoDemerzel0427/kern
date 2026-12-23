@@ -1,0 +1,775 @@
+// Audit of N4950 9.7 [enum]: enumerations and 'using enum';
+// docs/audit/enum.md. test/audit/Inputs/enum.cpp has the same programs in
+// C++; utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- enum1-forms.kn
+// With and without a type, names and a comma at the end; without names every
+// value of the type is still one of the enum.
+import std;
+enum class A : uint8_t { X, Y = 5, Z, };
+enum class B { One };
+enum class Empty {};
+enum class Byte : uint8_t {};
+int32_t main() {
+    Empty e = Empty(7);
+    Byte b = Byte(200);
+    Empty zero{};
+    std::println("{} {} {} {}", uint8_t(A::Z), int32_t(B::One), int32_t(e), uint8_t(b));
+    std::println("{} {} {}", sizeof(Byte), sizeof(Empty), zero == Empty());
+    return 0;
+}
+//> 6 0 7 200
+//> 1 4 true
+
+//--- enum1-no-name.kn
+enum class { X }; // expect-error: expected the name of the enum
+int32_t main() {
+    return 0;
+}
+
+//--- enum1-commas.kn
+enum class A { X,, Y }; // expect-error: expected a name of the enum
+enum class B { , }; // expect-error: expected a name of the enum
+enum class C { X Y }; // expect-error: expected ',' between two names of an enum
+int32_t main() {
+    return 0;
+}
+
+//--- enum1-unscoped.kn
+enum E { A }; // expect-error: Kern only has 'enum class'
+int32_t main() {
+    return 0;
+}
+// differs: §4.6 the names of a plain enum land in the scope around it and turn into integers
+
+//--- enum1-enum-struct.kn
+enum struct E { A }; // expect-error: write 'enum class'
+int32_t main() {
+    return 0;
+}
+// differs: §4.6 one spelling
+
+//--- enum1-declares-variable.kn
+enum class A { X } a = A::X; // expect-error: an enum definition declares nothing else
+int32_t main() {
+    return 0;
+}
+// differs: §4.6 as for a class
+
+//--- enum1-elaborated.kn
+enum class E { X };
+int32_t main() {
+    enum E e = E::X; // expect-error: leave out 'enum' in front of 'E'
+    return int32_t(e);
+}
+// differs: §3.1 a type is named by its name alone
+
+//--- enum1-elaborated-class.kn
+enum class E { X };
+int32_t main() {
+    enum class E e = E::X; // expect-error: leave out 'enum class' in front of 'E'
+    return int32_t(e);
+}
+
+//--- enum1-specifiers.kn
+constexpr enum class E { X }; // expect-error: 'constexpr' goes on a variable or a function; an enum is neither
+int32_t main() {
+    return 0;
+}
+
+//--- enum1-nodiscard.kn
+// [[nodiscard]] is a warning, here and in C++.
+import std;
+enum class [[nodiscard]] Status { Ok, Bad };
+Status work() { return Status::Bad; }
+struct S {
+    enum class [[nodiscard]] Kind { A = 3 };
+    Kind kind() const { return Kind::A; }
+};
+int32_t main() {
+    static_cast<void>(work());
+    S s{};
+    std::println("{}", int32_t(s.kind()));
+    return 0;
+}
+//> 3
+
+//--- enum2-underlying-type.kn
+// Any integer type, through an alias, with a const that means nothing, or from
+// an expression.
+import std;
+using Byte = uint8_t;
+using ConstShort = const int16_t;
+constexpr int64_t big() { return 5000000000; }
+enum class A : Byte { X = 255 };
+enum class B : const uint8_t { X };
+enum class C : ConstShort { X };
+enum class D : size_t { X = 18446744073709551615 };
+enum class E : int64_t { Min = -9223372036854775807 - 1, Big = big() };
+enum class F : decltype(big()) { X };
+template <typename T> struct Box {
+    enum class K : T { A = 1, B };
+};
+int32_t main() {
+    std::println("{} {} {} {}", sizeof(A), sizeof(B), sizeof(C), sizeof(F));
+    std::println("{} {} {}", size_t(D::X), int64_t(E::Min), int64_t(E::Big));
+    std::println("{} {}", sizeof(Box<int8_t>::K), int64_t(Box<int64_t>::K::B));
+    return 0;
+}
+//> 1 1 2 8
+//> 18446744073709551615 -9223372036854775808 5000000000
+//> 1 2
+
+//--- enum2-underlying-not-integer.kn
+struct S {};
+enum class A { X };
+enum class B : A { Y }; // expect-error: an enum is stored as an integer, not as 'A'
+enum class C : S { Y }; // expect-error: an enum is stored as an integer, not as 'S'
+enum class D : void { Y }; // expect-error: an enum is stored as an integer, not as 'void'
+enum class E : double { Y }; // expect-error: an enum is stored as an integer, not as 'double'
+enum class F : int32_t* { Y }; // expect-error: an enum is stored as an integer, not as 'int32_t*'
+int32_t main() {
+    return 0;
+}
+
+//--- enum2-underlying-auto.kn
+enum class B : auto { Y }; // expect-error: 'auto' is not allowed here
+int32_t main() {
+    return 0;
+}
+
+//--- enum2-underlying-bool.kn
+enum class B : bool { No, Yes }; // expect-error: an enum is stored as an integer, not as 'bool'; write 'uint8_t'
+int32_t main() {
+    return 0;
+}
+// differs: §4.6 bool is not an integer type in Kern
+
+//--- enum2-underlying-char.kn
+enum class C : char { A, B }; // expect-error: an enum is stored as an integer, not as 'char'; write 'uint8_t'
+int32_t main() {
+    return 0;
+}
+// differs: §4.6 char is not an integer type in Kern
+
+//--- enum2-character-codes.kn
+import std;
+enum class Side : uint8_t { Buy = uint8_t('B'), Sell = uint8_t('S') };
+int32_t main() {
+    std::println("{}", char(uint8_t(Side::Sell)));
+    return 0;
+}
+//> S
+
+//--- enum2-values.kn
+// Zero, one more than the name before, or what is written.
+import std;
+enum class E : int8_t { A, B, C = 10, D, F = -3, G, H, I, J = C, K };
+int32_t main() {
+    std::println("{} {} {} {} {}", int8_t(E::A), int8_t(E::B), int8_t(E::D), int8_t(E::G), int8_t(E::I));
+    std::println("{} {}", int8_t(E::K), E::J == E::C);
+    return 0;
+}
+//> 0 1 11 -2 0
+//> 11 true
+
+//--- enum2-point-of-declaration.kn
+// A name is declared after its value: 'x = x' is the x outside.
+import std;
+constexpr int32_t x = 12;
+enum class E { x = x, y = x + 1 };
+enum class F { F = 4, G };
+int32_t main() {
+    constexpr int32_t y = 20;
+    enum class L { y = y, z = y + 1 };
+    std::println("{} {} {}", int32_t(E::x), int32_t(E::y), int32_t(F::G));
+    std::println("{} {}", int32_t(L::y), int32_t(L::z));
+    return 0;
+}
+//> 12 13 5
+//> 20 21
+
+//--- enum2-converted-constant.kn
+// The value is converted to the underlying type if it fits, also what an
+// object of a class converts to.
+import std;
+struct W {
+    int32_t v;
+    constexpr implicit operator int32_t() const { return v; }
+};
+struct Two {
+    constexpr implicit operator int32_t() const { return 1; }
+    constexpr implicit operator uint8_t() const { return 2; }
+};
+constexpr int32_t five = 5;
+constexpr uint64_t big = 7;
+enum class E : uint8_t { A = five, B = big, C = W{9}, D = int64_t(3), F = Two{} };
+enum class G { A = W{300}, B };
+int32_t main() {
+    std::println("{} {} {} {}", uint8_t(E::A), uint8_t(E::B), uint8_t(E::C), uint8_t(E::D));
+    std::println("{} {}", uint8_t(E::F), int32_t(G::B));
+    return 0;
+}
+//> 5 7 9 3
+//> 2 301
+
+//--- enum2-does-not-fit.kn
+struct W {
+    int32_t v;
+    constexpr implicit operator int32_t() const { return v; }
+};
+constexpr int32_t n = 300;
+enum class A : uint8_t { C = 256 }; // expect-error: literal 256 does not fit in 'uint8_t'
+enum class B : uint8_t { C = n }; // expect-error: the value 300 is not a value of type 'uint8_t'
+enum class C : uint8_t { C = W{300} }; // expect-error: the value 300 is not a value of type 'uint8_t'
+enum class D : uint8_t { C = -1 }; // expect-error: literal -1 does not fit in 'uint8_t'
+enum class E { C = 2147483647 + 1 }; // expect-error: does not fit in 'int32_t'
+int32_t main() {
+    return 0;
+}
+
+//--- enum2-wrong-value.kn
+enum class F { X };
+struct W {
+    constexpr implicit operator F() const { return F::X; }
+};
+int32_t f() { return 1; }
+enum class A { C = 1.0 }; // expect-error: the value of a name of an enum is an integer, not a 'double'
+enum class B { C = nullptr }; // expect-error: the value of a name of an enum is an integer, not a 'nullptr_t'
+enum class C { C = F::X }; // expect-error: the value of a name of an enum is an integer, not a 'F'; convert it
+enum class D { C = W{} }; // expect-error: a value of type 'W' does not convert to 'int32_t'
+enum class E { C = f() }; // expect-error: computing it calls 'f', which is not constexpr
+enum class G { C = 1 / 0 }; // expect-error: computing it divides by zero
+int32_t main() {
+    return 0;
+}
+
+//--- enum2-bool-and-char-values.kn
+enum class E {
+    C = true, // expect-error: is an integer, not a 'bool'; convert it
+    D = 'a', // expect-error: is an integer, not a 'char'; convert it
+};
+int32_t main() {
+    return 0;
+}
+// differs: §4.2 bool and char do not turn into integers on their own
+
+//--- enum2-duplicate.kn
+enum class E { A, B, A }; // expect-error: 'E' has a name 'A' already
+int32_t main() {
+    return 0;
+}
+
+//--- enum3-opaque.kn
+import std;
+enum class E : uint8_t; // expect-error: an enum is declared together with its names
+int32_t main() {
+    return 0;
+}
+// differs: §2 declarations have no order, so nothing is declared before its definition
+
+//--- enum3-no-order.kn
+// What an opaque declaration is for in C++.
+import std;
+E f(E e) { return e; }
+enum class E : uint8_t { A = 3 };
+int32_t main() {
+    std::println("{}", uint8_t(f(E::A)));
+    return 0;
+}
+//> 3
+// differs: §2 C++ needs a declaration of E before f
+
+//--- enum4-redefined.kn
+enum class E { A };
+enum class E { B }; // expect-error: redefinition of 'E'
+int32_t main() {
+    return 0;
+}
+
+//--- enum4-out-of-class.kn
+struct S {
+    enum class E : int32_t { X };
+};
+enum class S::F : int32_t { Y }; // expect-error: an enum of a class is defined inside the class
+int32_t main() {
+    return 0;
+}
+
+//--- enum5-type-inside.kn
+// Up to the closing brace a name has the underlying type, then that of the enum.
+import std;
+enum class E : uint8_t { A = 1, B = decltype(A)(7), C = sizeof(A), D = int32_t(E::A) + 1 };
+int32_t main() {
+    static_assert(std::is_same_v<decltype(E::A), E>);
+    static_assert(sizeof(E::A) == 1);
+    std::println("{} {} {}", uint8_t(E::B), uint8_t(E::C), uint8_t(E::D));
+    return 0;
+}
+//> 7 1 2
+
+//--- enum5-arithmetic-inside.kn
+import std;
+enum class E : int64_t { A = 1, B = A << 40, C = ~A, D = -A, F = (A | 2) * 3 };
+int32_t main() {
+    std::println("{} {} {} {}", int64_t(E::B), int64_t(E::C), int64_t(E::D), int64_t(E::F));
+    return 0;
+}
+//> 1099511627776 -2 -1 9
+
+//--- enum5-no-promotion.kn
+import std;
+enum class E : uint8_t { A = 200, B = 100, C = (A + B) / 2 };
+int32_t main() {
+    std::println("{}", uint8_t(E::C));
+    return 0;
+}
+//> 22
+// differs: §4.2 'A + B' is a uint8_t, which wraps, and not an int
+
+//--- enum5-one-too-many.kn
+enum class A : uint8_t { X = 255, Y }; // expect-error: 'Y' would be one more than the largest value of type 'uint8_t'
+enum class B { X = 2147483647, Y }; // expect-error: 'Y' would be one more than the largest value of type 'int32_t'
+enum class C : uint64_t { X = 18446744073709551615, Y }; // expect-error: 'Y' would be one more than the largest value of type 'uint64_t'
+int32_t main() {
+    return 0;
+}
+
+//--- enum8-values.kn
+// Every value of the underlying type is one of the enum.
+import std;
+enum class E : uint8_t { A, B };
+int32_t main() {
+    E e = E(200);
+    E f = static_cast<E>(77);
+    std::println("{} {} {}", uint8_t(e), uint8_t(f), e > f);
+    return 0;
+}
+//> 200 77 true
+
+//--- enum10-no-conversion.kn
+enum class E { A };
+int32_t main() {
+    int32_t x = E::A; // expect-error: cannot initialize a variable of type 'int32_t' with a value of type 'E'
+    E y = 0; // expect-error: cannot initialize a variable of type 'E' with a value of type 'int32_t'
+    if (E::A) { // expect-error: a condition must have type 'bool', not 'E'
+        return 1;
+    }
+    bool b = E::A == 0; // expect-error: operator '==' cannot be applied to 'E' and 'int32_t'
+    return int32_t(E::A + 1); // expect-error: operator '+' cannot be applied to 'E' and 'int32_t'
+}
+
+//--- enum10-list.kn
+enum class E { A };
+int32_t main() {
+    E x{0}; // expect-error: a number becomes a value of an enum only when that is written out
+    return int32_t(x);
+}
+// differs: §4.6 braces initialize, they do not convert
+
+//--- enum10-explicit.kn
+import std;
+enum class E : int8_t { A = -1, B = 1 };
+enum class F : uint8_t { X, Y };
+int32_t main() {
+    std::println("{} {} {}", int64_t(E::A), uint32_t(E::A), uint8_t(E::A));
+    std::println("{}", F(int8_t(E::B)) == F::Y);
+    return 0;
+}
+//> -1 4294967295 255
+//> true
+
+//--- enum10-explicit-other.kn
+enum class E { A, B };
+enum class F { X, Y };
+int32_t main() {
+    F f = static_cast<F>(E::B); // expect-error: cannot convert 'E' to 'F' with static_cast
+    bool b = bool(E::B); // expect-error: cannot convert 'E' to 'bool'
+    double d = double(E::B); // expect-error: cannot convert 'E' to 'double'
+    E e = static_cast<E>(1.9); // expect-error: cannot convert 'double' to 'E' with static_cast
+    return 0;
+}
+// differs: §4.6 an enum converts to integers and from them; the rest goes through one
+
+//--- enum10-comparisons.kn
+import std;
+enum class E : int8_t { A = -1, B = 1 };
+int32_t main() {
+    std::println("{} {} {}", E::A < E::B, E::A == E::A, E::A >= E::B);
+    std::println("{}", (E::A <=> E::B) == std::strong_ordering::less);
+    return 0;
+}
+//> true true false
+//> true
+
+//--- enum10-overloads.kn
+// A type of its own.
+import std;
+enum class E : uint8_t { A = 1 };
+void f(E e) { std::println("E"); }
+void f(uint8_t e) { std::println("uint8_t"); }
+void f(int32_t e) { std::println("int32_t"); }
+int32_t main() {
+    f(E::A);
+    f(uint8_t(E::A));
+    f(1);
+    return 0;
+}
+//> E
+//> uint8_t
+//> int32_t
+
+//--- enum10-names-are-values.kn
+import std;
+enum class E { A, B };
+int32_t main() {
+    const E& r = E::B;
+    E e = E::A;
+    E& s = e;
+    s = E::B;
+    std::println("{} {}", int32_t(r), int32_t(e));
+    return 0;
+}
+//> 1 1
+
+//--- enum10-names-are-not-objects.kn
+enum class E { A, B };
+int32_t main() {
+    const E* p = &E::A; // expect-error: cannot take the address of a temporary value
+    E::A = E::B; // expect-error: cannot assign to a temporary value
+    return 0;
+}
+
+//--- enum11-scope.kn
+// The names are found after the enum's own, also through a derived class.
+import std;
+struct X {
+    enum class Direction { Left = 1, Right = 2 };
+    int32_t f(int32_t i) const { return i == int32_t(Direction::Left) ? 0 : 1; }
+};
+struct Y : X {
+    Direction d = Direction::Right;
+};
+int32_t main() {
+    Y y{};
+    X::Direction d = X::Direction::Left;
+    std::println("{} {} {}", y.f(1), int32_t(d), int32_t(Y::Direction::Right));
+    return 0;
+}
+//> 0 1 2
+
+//--- enum11-scope-errors.kn
+enum class E { A };
+struct X {
+    enum class D { Left };
+};
+class C {
+    enum class K { A };
+public:
+    K get() const { return K::A; }
+};
+int32_t main() {
+    int32_t a = int32_t(A); // expect-error: use of undeclared name 'A'
+    E b = E::B; // expect-error: 'E' has no name 'B'
+    X x{};
+    auto d = x.D::Left; // expect-error: 'D' is not 'X' or a base class of it
+    C c{};
+    auto k = c.get();
+    C::K j = k; // expect-error: 'K' is a private member of 'C'
+    return 0;
+}
+
+//--- enum11-hidden-by-variable.kn
+// In front of '::' only types and namespaces count.
+import std;
+enum class Color { Red = 4 };
+int32_t main() {
+    Color Color = Color::Red;
+    enum class E { A, B = 4 };
+    {
+        int32_t E = 3;
+        std::println("{} {}", E + int32_t(E::B), int32_t(Color));
+        auto f = [=] { return E + int32_t(E::B); };
+        std::println("{}", f());
+    }
+    return 0;
+}
+//> 7 4
+//> 7
+
+//--- enum11-local-in-lambda.kn
+// The types and the names of a function are those of the lambdas in it; they
+// are not captured.
+import std;
+enum class E { A = 1 };
+template <typename T> int32_t each() {
+    enum class E { A = int32_t(sizeof(T)), B };
+    auto f = [] { return int32_t(E::B); };
+    return f();
+}
+int32_t main() {
+    enum class E { A = 2, B = 5 };
+    using Wide = int64_t;
+    auto f = [] { return int32_t(E::A); };
+    auto g = [](auto x, E e) -> E {
+        Wide w = x;
+        return w == 3 ? e : E::A;
+    };
+    auto h = [] {
+        enum class E { A = 7 };
+        auto inner = [] { return int32_t(E::A); };
+        return inner();
+    };
+    std::println("{} {} {}", f(), int32_t(g(3, E::B)), h());
+    {
+        enum class E { A = 3 };
+        auto k = [] { return int32_t(E::A); };
+        std::println("{} {} {}", k(), each<int8_t>(), each<int64_t>());
+    }
+    return 0;
+}
+//> 2 5 7
+//> 3 2 9
+
+//--- enum11-template-parameter-name.kn
+template <typename T> int32_t f() {
+    enum class T { A }; // expect-error: 'T' is a parameter of the template
+    return 0;
+}
+template <typename T> struct S {
+    enum class T { A }; // expect-error: 'T' is a parameter of the template
+};
+template <typename T> int32_t g() {
+    using T = int32_t; // expect-error: 'T' is a parameter of the template
+    return 0;
+}
+int32_t main() {
+    return 0;
+}
+
+//--- enum11-template-argument.kn
+import std;
+enum class E { A, B };
+template <E V> int32_t f() { return int32_t(V) + 10; }
+template <typename T, T V> int32_t g() { return int32_t(V) + 20; }
+template <typename T> int32_t names() { return int32_t(T::B); }
+int32_t main() {
+    std::println("{} {} {}", f<E::B>(), g<E, E::A>(), names<E>());
+    return 0;
+}
+//> 11 20 1
+
+//--- enum-switch-any-value.kn
+// exit-code: -5
+import std;
+enum class E : uint8_t { A, B };
+int32_t f(E e) {
+    switch (e) {
+    case E::A: return 1;
+    case E::B: return 2;
+    }
+}
+int32_t main() {
+    return f(E::A) + f(E::B) + f(E(9));
+}
+// kern-only: §4.6 a switch with every name stops the program at any other value; undefined behaviour in C++
+
+//--- udecl1-function.kn
+import std;
+enum class Fruit { Orange, Apple = 5 };
+using F = Fruit;
+struct T {
+    enum class K { X = 8 };
+    using G = Fruit;
+};
+int32_t main() {
+    using enum Fruit;
+    using enum Fruit;
+    Fruit f = Apple;
+    {
+        using enum T::K;
+        using enum F;
+        std::println("{} {}", int32_t(X), f == Orange);
+    }
+    {
+        using enum T::G;
+        std::println("{}", int32_t(Apple));
+    }
+    return 0;
+}
+//> 8 false
+//> 5
+
+//--- udecl1-not-an-enum.kn
+struct P {};
+class C {
+    enum class K { A };
+};
+int32_t main() {
+    using enum P; // expect-error: 'using enum' takes the name of an enum, and 'P' is not one
+    using enum C::K; // expect-error: 'K' is a private member of 'C'
+    return 0;
+}
+
+//--- udecl1-keyword.kn
+enum class Fruit { Orange };
+int32_t main() {
+    using enum class Fruit; // expect-error: expected the name of an enum after 'using enum'
+    return 0;
+}
+
+//--- udecl1-dependent.kn
+import std;
+enum class Fruit { Orange, Apple = 5 };
+template <typename T> int32_t f() {
+    using enum T;
+    return int32_t(Apple);
+}
+int32_t main() {
+    std::println("{}", f<Fruit>());
+    return 0;
+}
+//> 5
+// differs: §4.6 the body of a template is checked once its arguments are known
+
+//--- udecl2-hides.kn
+// As the declaration of each name would.
+import std;
+int32_t Apple() { return 3; }
+enum class Fruit { Orange, Apple = 5 };
+struct S {
+    int32_t Apple = 2;
+    int32_t f() const {
+        using enum Fruit;
+        return int32_t(Apple) + this->Apple;
+    }
+};
+int32_t main() {
+    int32_t Orange = 9;
+    {
+        using enum Fruit;
+        std::println("{} {} {}", int32_t(Apple), int32_t(Orange), ::Apple());
+    }
+    S s{};
+    std::println("{} {} {}", Apple(), Orange, s.f());
+    return 0;
+}
+//> 5 0 3
+//> 3 9 7
+
+//--- udecl2-conflicts.kn
+enum class Fruit { Orange, Apple };
+enum class Color { Red, Orange };
+int32_t f(int32_t Apple) {
+    using enum Fruit; // expect-error: brings in the name 'Apple' of 'Fruit', but this block has declared 'Apple' already
+    return Apple;
+}
+int32_t main() {
+    using enum Fruit;
+    using enum Color; // expect-error: brings in the name 'Orange' of 'Color', but this block has declared 'Orange' already
+    return 0;
+}
+
+//--- udecl2-after-use.kn
+enum class Fruit { Orange, Apple = 5 };
+int32_t main() {
+    Fruit f = Apple; // expect-error: use of undeclared name 'Apple'
+    using enum Fruit;
+    return 0;
+}
+
+//--- udecl2-switch.kn
+import std;
+enum class Fruit { Orange, Apple = 5 };
+int32_t f(Fruit x) {
+    switch (x) {
+        using enum Fruit;
+    case Orange: {
+        auto other = [] { return Apple; };
+        return int32_t(other());
+    }
+    case Apple: return 2;
+    }
+    return 3;
+}
+int32_t main() {
+    std::println("{} {}", f(Fruit::Orange), f(Fruit::Apple));
+    return 0;
+}
+//> 5 2
+
+//--- udecl2-lambda.kn
+// The names are constants: no capture. A capture of the same name comes first,
+// and so does a variable further in.
+import std;
+enum class Fruit { Orange, Apple = 5 };
+template <typename T> int32_t h() {
+    using enum Fruit;
+    auto f = [](T x) { return int32_t(Apple) + int32_t(x); };
+    return f(T(1));
+}
+int32_t main() {
+    using enum Fruit;
+    auto f = [] {
+        auto g = [] { return Apple; };
+        return g();
+    };
+    auto same = [](auto x) { return x == Apple; };
+    auto other = [k = Apple](Fruit x) -> decltype(Apple) { return x == k ? Orange : Apple; };
+    std::println("{} {} {} {}", int32_t(f()), same(Apple), int32_t(other(Apple)), h<int64_t>());
+    auto mine = [Apple = 9] { return Apple; };
+    auto theirs = [Apple = 9](auto x) { return Apple + x; };
+    std::println("{} {}", mine(), theirs(1));
+    {
+        int32_t Apple = 3;
+        constexpr int32_t Orange = 1;
+        auto copy = [=] { return Apple + Orange; };
+        std::println("{}", copy());
+    }
+    return 0;
+}
+//> 5 true 0 6
+//> 9 10
+//> 4
+
+//--- udecl2-lambda-variable-between.kn
+enum class Fruit { Orange, Apple = 5 };
+int32_t main() {
+    using enum Fruit;
+    {
+        int32_t Apple = 1;
+        auto f = [] { return Apple; }; // expect-error: 'Apple' is a local variable of the enclosing code, and the lambda does not capture it
+        return 0;
+    }
+}
+
+//--- udecl3-class.kn
+enum class Fruit { Orange, Apple = 5 };
+struct S {
+    using enum Fruit; // expect-error: 'using enum' is written inside a function
+    Fruit f = Fruit::Apple;
+};
+int32_t main() {
+    return 0;
+}
+// differs: §4.6 the names would become members of the class
+
+//--- udecl3-namespace.kn
+enum class Fruit { Orange, Apple = 5 };
+using enum Fruit; // expect-error: 'using enum' is written inside a function
+int32_t main() {
+    return 0;
+}
+// differs: §4.6 the names would become names of the whole module
+
+//--- udecl-one-name.kn
+enum class Fruit { Orange, Apple = 5 };
+struct S {
+    using Fruit::Apple; // expect-error: for a name of an enum write 'static constexpr Fruit Apple = Fruit::Apple;'
+};
+int32_t main() {
+    using Fruit::Apple; // expect-error: it does not bring in a single name
+    return 0;
+}
+// differs: §4.6 a constant does it: 'constexpr Fruit Apple = Fruit::Apple;'

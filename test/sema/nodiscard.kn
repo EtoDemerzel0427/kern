@@ -10,11 +10,17 @@ import std;
 
 enum class Err { Bad };
 struct [[nodiscard]] Status { int32_t code; };
+enum class [[nodiscard]] Code { Ok, Bad };
 struct Plain { int32_t v; };
 
 [[nodiscard]] int32_t count() { return 3; }
 int32_t loose() { return 4; }
 Status check() { return Status{0}; }
+Code run() { return Code::Ok; }
+template <typename T> struct Job {
+    enum class [[nodiscard]] State { Done };
+    State state() const { return State::Done; }
+};
 std::expected<int32_t, Err> parse(int32_t x) {
     if (x < 0) { return std::unexpected<Err>{Err::Bad}; }
     return x;
@@ -64,6 +70,13 @@ int32_t main() {
     for (int32_t i = 0; i < 1; count()) { i += 1; }
     // CHECK-DAG: :[[@LINE-1]]:32: warning: the value 'count' returns is thrown away, and the function is marked '{{\[\[}}nodiscard]]'; if that is meant, say so with 'void(...)' around it
 
+    run();
+    // CHECK-DAG: :[[@LINE-1]]:5: warning: this value of type 'Code' is thrown away, and the type is marked '{{\[\[}}nodiscard]]': it says whether something worked; if that is meant, say so with 'void(...)' around it
+    Job<int32_t>{}.state();
+    // CHECK-DAG: :[[@LINE-1]]:5: warning: this value of type 'Job<int32_t>::State' is thrown away
+
+    void(run());
+    Code::Ok;
     void(count());
     void(check());
     void(parse(1));

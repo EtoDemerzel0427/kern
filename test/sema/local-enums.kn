@@ -7,7 +7,7 @@ enum class Size { Small, Red };
 // Between the braces a name of the enum is an integer, also written
 // with the enum in front; a name of another enum is not.
 enum class Flags : uint8_t { A = 1, B = 2, AB = A | B, C = AB + 1, D = Flags::A, E = Color::Red };
-// CHECK-DAG: :[[@LINE-1]]:86: error: the value of a name of an enum is an integer, not a 'Color'; convert it, as in 'int32_t(...)'
+// CHECK-DAG: :[[@LINE-1]]:86: error: the value of a name of an enum is an integer, not a 'Color'; convert it, as in 'uint8_t(...)'
 enum class Later { A = B, B };
 // CHECK-DAG: :[[@LINE-1]]:24: error: use of undeclared name 'B'
 struct Point { int32_t x; };

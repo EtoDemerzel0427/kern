@@ -1092,15 +1092,15 @@ int32_t n = int32_t(c);            // 转成整数要写出来
 Color d = Color(n);                // 反过来也是
 ```
 
-- **写法**。`enum class 名字 : 整数类型 { ... };`，`: 类型` 可以不写，默认是 `int32_t`。最后一个名字后面可以有逗号。可以写在命名空间作用域（可以 `export`）、类里面和函数里面。没有前置声明：命名空间作用域里本来就不讲声明顺序。
-- **值**。不写就是前一个加一，第一个是 0。写出来的值是整数常量表达式。花括号里面，前面的名字可以直接写，在那里它们是底层类型的整数，和 C++ 一样：`All = Read | Write | Exec`、`Next = All + 1`；写成 `Perm::Read` 也一样是整数。也可以用别的枚举、别的模块的枚举（要转成整数：`High = int8_t(Color::Blue) + 1`）。值必须是底层类型能表示的；"前一个加一"超出范围也报错，不回绕。两个名字可以是同一个值，名字不能重复。
+- **写法**。`enum class 名字 : 整数类型 { ... };`，`: 类型` 可以不写，默认是 `int32_t`。`char` 和 `bool` 不是整数类型（§4.2），所以不能写在这里；要存字符，写 `enum class Side : uint8_t { Buy = uint8_t('B') };`。最后一个名字后面可以有逗号。名字前面可以写 `[[nodiscard]]`（§6）。定义枚举的同时不能声明变量，和类一样。可以写在命名空间作用域（可以 `export`）、类里面和函数里面。没有前置声明：命名空间作用域里本来就不讲声明顺序。
+- **值**。不写就是前一个加一，第一个是 0。写出来的值是整数常量表达式，也可以是能隐式转成整数的类对象。花括号里面，前面的名字可以直接写，在那里它们是底层类型的整数，和 C++ 一样：`All = Read | Write | Exec`、`Next = All + 1`；写成 `Perm::Read` 也一样是整数。也可以用别的枚举、别的模块的枚举（要转成整数：`High = int8_t(Color::Blue) + 1`）。值必须是底层类型能表示的；"前一个加一"超出范围也报错，不回绕。两个名字可以是同一个值，名字不能重复。
 - **值可以调用函数**（§10）：`constexpr` 函数、成员函数、构造函数、函数模板、别的模块的函数，也可以直接写 lambda（`Cyan = [](int32_t x) { return x - 1; }(4)`，它只在编译时执行，也能用前面的名字，和在花括号里一样是整数）。函数写在哪里都行，包括写在枚举后面、和枚举在同一个类里的 `static` 成员函数。值在第一次用到时才算，不管用到它的是类成员的类型、函数签名还是特化的实参（§2、§4.7）。和 C++ 的差别都来自"声明顺序无关"（§2）：C++ 要求函数在枚举之前定义好，类里的枚举不能调用这个类自己的函数（那时类还不完整，clang、gcc 都报错）。会报错的情况：
   - 函数在执行时读同一个枚举里还没算出的名字（`A = later()`，`later` 读 `Order::B`），报在函数里读的地方。函数体只检查一次，所以即使那一处在这次执行里走不到也报错。
   - 绕回自己：函数签名用到这个值，值又调用这个函数（"the signature of 'f' depends on itself"）；类成员的类型用到这个值，值又要这个类的 `sizeof`。
   - 执行出错（除以零、调用不是 `constexpr` 的函数）和别的常量一样报出经过的调用，不影响别的值继续算。
 - **名字写在类型后面**：`Color::Red`，别的模块写 `gfx::Color::Red`。类型可以是别名，也可以是模板参数（`T::A`，实例化时 `T` 必须是枚举）。
 - **是一个独立的类型**。`f(Color)` 和 `f(uint8_t)` 是两个重载，符号名里是枚举的名字。`sizeof`、对齐、传参方式和底层类型一样。
-- **不和别的类型互相隐式转换**，包括它自己的底层类型。显式转换只有和整数之间的：`int32_t(c)`、`Color(n)`、`static_cast`。转成 `bool`、`char`、浮点要先转成整数。`Color{2}` 不行，花括号是初始化，不是转换。
+- **不和别的类型互相隐式转换**，包括它自己的底层类型。显式转换只有和整数之间的：`int32_t(c)`、`Color(n)`、`static_cast`。转成 `bool`、`char`、浮点、别的枚举要先转成整数。`Color{2}` 不行，花括号是初始化，不是转换。
 - **能做的运算**：同一个枚举之间的六种比较（按值比），赋值、拷贝、`?:`。没有内置的算术和位运算。
 - **其余的运算靠运算符函数**（§5.6）。枚举没有成员，所以都是非成员函数，写在枚举所在的模块：
 
@@ -1129,7 +1129,9 @@ Color d = Color(n);                // 反过来也是
   }
   ```
 
-  带进来的名字和局部变量遵守同样的规则：内层块可以遮住外层的，同一个块里和已有的名字重复报错（同一个枚举 `using` 两次不算）。它们是常量，不能赋值、不能取地址。只能写在函数里：写在命名空间作用域等于把名字给了整个模块，写在类里是让它们成为类的成员，这两种都没有做。
+  带进来的名字和局部变量遵守同样的规则：内层块可以遮住外层的，同一个块里和已有的名字重复报错（同一个枚举 `using` 两次不算）。它们是常量，不能赋值、不能取地址。在函数里的 lambda 中也能用，不用捕获。模板里可以写 `using enum T;`，函数体在实参确定之后才检查（C++ 不允许）。
+
+  **只能写在函数里**，这是有意的。写在命名空间作用域等于把名字给了整个模块，和不要普通 `enum` 是同一个理由。写在类里会让它们成为类的成员：`S::Apple` 和 `Fruit::Apple` 成了同一个值的两个名字，派生类和类的使用者也都看得见；成员函数里各写一行 `using enum` 就够了。也没有只带进一个名字的 `using Fruit::Apple;`，它和一个常量没有区别：`constexpr Fruit Apple = Fruit::Apple;`，在类里加 `static`。
 - **类里的枚举**。
 
   ```cpp
@@ -1153,8 +1155,6 @@ Color d = Color(n);                // 反过来也是
   - 函数模板的参数写成 `typename C::Kind` 时不参与推导（很多类都可以有一个叫 `Kind` 的成员），`C` 要显式给：`code<Token>(k)`。
   - 符号名里是 `M`、类、枚举名：`over(Token::Kind)` 是 `_K4over.M5Token4Kind`，和 `over(Token, Kind)` 的 `_K4over.5Token.4Kind` 分得开。
   - 模块：枚举是类的一部分。用到 `lex::Token::Kind` 就依赖 `Token`；改一个值，用到这个类的模块都重编；只改成员函数体，只重编自己。
-- **还没有的**：类里和命名空间作用域的 `using enum`；类里嵌套的类。
-
 实现上枚举只存在到语义分析为止：KIR 和后端看到的是底层整数类型。别名分析（TBAA）也按底层类型算，所以通过 `reinterpret_cast` 得到的 `uint8_t*` 读一个 `Color` 是有定义的。
 
 测试：`test/codegen/run-enums.kn`、`test/sema/enums.kn`、`test/parse/enums.kn`、`test/parse/enums-not-yet.kn`、`test/modules/enums.kn`；运算符函数：`test/codegen/run-enum-operators.kn`、`test/sema/enum-operators.kn`、`test/modules/enum-operators.kn`；模板值参数：`test/codegen/run-enum-template-values.kn`、`test/sema/enum-template-values.kn`、`test/modules/enum-template-values.kn`；函数里的枚举和 `using enum`：`test/codegen/run-local-enums.kn`、`test/sema/local-enums.kn`；类里的枚举：`test/codegen/run-member-enums.kn`、`test/sema/member-enums.kn`、`test/modules/member-enums.kn`。
@@ -1660,8 +1660,8 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - 没有 `inline` 关键字。模块内没有 ODR 问题，跨模块的内联由编译器决定：-O1 及以上用 ThinLTO，按整个程序的调用图决定把哪些函数内联到别的模块里（§15）。
 - 命名空间作用域的 `static`（内部链接）去掉了，因为不 `export` 就已经是模块私有的。
 - 保留属性 `[[nodiscard]]`、`[[noreturn]]`、`[[no_unique_address]]`、`[[maybe_unused]]`、`[[fallthrough]]`、`[[deprecated]]`。C++23 的 `[[assume(条件)]]` 还没有，写了报"未知的属性"。已经实现的是前两个、`[[no_unique_address]]`（§5.1）和 `[[fallthrough]]`（§7.3）：
-  - **`[[nodiscard]]`** 写在函数前面（`export`、`template<...>` 之后，返回类型之前），或者写在类的 `struct`/`class` 关键字后面：`struct [[nodiscard]] Status { ... };`。位置和 C++ 一样。函数必须有返回值。
-  - 一条表达式语句（以及 `for` 的第三部分）把这样的值丢掉时，编译器给**警告**，程序照样编译。对函数：调用的结果被丢掉。对类：一个刚算出来的这种类型的值被丢掉，也就是某个函数或运算符按值返回的；写一个变量的名字、或者 `Status{2};` 这样自己造一个不算。括号不改变结果，`?:` 的两个分支也算。
+  - **`[[nodiscard]]`** 写在函数前面（`export`、`template<...>` 之后，返回类型之前），或者写在类的 `struct`/`class` 关键字、枚举的 `enum class` 后面：`struct [[nodiscard]] Status { ... };`、`enum class [[nodiscard]] Err { ... };`。位置和 C++ 一样。函数必须有返回值。
+  - 一条表达式语句（以及 `for` 的第三部分）把这样的值丢掉时，编译器给**警告**，程序照样编译。对函数：调用的结果被丢掉。对类和枚举：一个刚算出来的这种类型的值被丢掉，也就是某个函数或运算符按值返回的；写一个变量的名字、或者 `Status{2};` 这样自己造一个不算。括号不改变结果，`?:` 的两个分支也算。
   - **确实不要这个值就写 `void(f());`**。`void(e)` 和 `static_cast<void>(e)` 对 `e` 求值然后丢掉，这是它们唯一的用途。
   - 警告是编译器的第一种警告。它在检查函数体时给出，所以没有重编的模块（§2.4 的缓存）不会再报一遍，和 make 下的 C++ 一样。模板里的同一处只报一次，不管实例化了多少个。还没有 `-Werror`。
   - **`[[noreturn]]`** 写在函数前面，包括 `extern "C"` 声明：`[[noreturn]] extern "C" void abort();`。函数的返回类型必须是 `void`。和 C++ 不同的是 Kern **检查它说的是不是真的**：函数体里不能有 `return`，也不能走到末尾（判断方法和"有返回值的函数必须 return"是同一个），否则是错误。C++ 里 `[[noreturn]]` 函数返回了是 UB。`extern "C"` 的声明没有函数体，只能相信。
@@ -1691,6 +1691,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **捕获**：`x`（拷贝）、`&x`（引用）、`x = e` 和 `&x = e`（用 `e` 初始化的成员，`x = std::move(p)` 把只能移动的对象放进去）、`this`、`*this`（对象的拷贝），开头可以写默认捕获 `[=]` 或 `[&]`，后面再跟单独的捕获。规则和 C++ 一样：同一个名字捕获两次、`[=, x]`、`[&, &x]` 报错；命名空间作用域的常量不用捕获；按值捕获不能拷贝的对象报错，提示改成引用或者 `x = std::move(x)`；lambda 里的 lambda 捕获的是外层 lambda 捕获的东西。
 - **只在不求值的地方提到的变量不用捕获**（`sizeof`、`decltype`、`requires` 表达式的操作数），和 C++ 一样：`[] { return sizeof(x); }` 可以写，`[=]`、`[&]` 也不会因此捕获 `x`，闭包不会变大；类的成员和 `this` 同样。`decltype((x))` 按"假如捕获了"来算：`[=]` 而且不是 `mutable` 的 lambda 里是 `const T&`，别的是 `T&`。`x` 在同一个 lambda 里还有求值的用法时，照常要捕获。
 - **`constexpr` 局部变量**（整数、`bool`、`char`、枚举）在 lambda 里直接当常量用，不用捕获，和 C++ 一样（用它的值不算 odr-use）。取它的地址（`&n`、`*&n`）是 odr-use，要捕获：`[=]`、`[&]` 会因此捕获它，地址是捕获的那份（按值捕获时是闭包里的拷贝），没有捕获报错；嵌套的 lambda 也一样。这时同一个 lambda 里只用值的地方仍然是常量（`test/audit/expr-const.kn` 的 p5.13）。
+- **外层函数里声明的枚举、类型别名，和 `using enum` 带进来的名字**，在 lambda 里直接用，不用捕获，和 C++ 一样。同名的捕获，以及在更里层的块里声明的变量，优先于它们。
 - **捕获了东西的闭包不能赋值**，可以拷贝、移动（成员都能的话），和 C++ 一样；什么都没捕获的可以赋值。
 - 模板里的 lambda，参数可以用外层的参数包：`[](void* p, Args... args)`，参数个数跟着包走。
 - **捕获参数包**，和 C++20 一样：`[xs...]`（每个元素拷贝一份）、`[&xs...]`（引用）、`[...ys = std::move(xs)]`（每个元素各用一个表达式初始化，`ys` 在函数体里是包）；`[=]`、`[&]` 在函数体展开包时捕获整个包；包的展开里的 `[x]`（`([&total, xs] { total += xs; }(), ...)`）捕获当前那一个元素。函数体里只写 `sizeof...(xs)` 不算用到包，不用捕获，和 C++ 一样。类的成员包（§8.5 `Ts... elems;`）和别的成员一样通过 `this` 用。报错的情况：`[xs]` 不在展开里（提示写 `xs...`）、没捕获就展开、捕获类型的包（`[Ts...]`）、`[...ys...]`（`test/codegen/run-lambda-packs.kn`、`test/sema/lambda-packs.kn`）。
@@ -1709,7 +1710,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **`requires` 子句**，和 C++ 一样，可以写在两处：模板参数后面（`[]<typename T> requires C<T> (T x)`），参数表和返回类型后面（`[](auto x) -> int32_t requires C<decltype(x)> {...}`），两处都写就都要成立。泛型 lambda 的约束和函数模板的一样，参加重载决议（`overloaded` 里按约束选哪个 lambda）。模板里不是泛型的 lambda 也可以写，约束只用外层模板的参数，造闭包类型时就定下来，不成立时调用报错。既不是泛型、也不在模板里的 lambda 写 `requires` 报错，C++ 也是。
 - **还没有**：默认成员初始化、默认参数里的 lambda；类型别名里的 `decltype([]{...})`；泛型 lambda 转成函数指针（和把函数模板当作值 `FP p = twice;` 一起，要按目标类型推导模板实参，[temp.deduct.funcaddr]）。
 
-实现上，lambda 每被检查一次就造一个闭包类型（类名 `lambda`）：先算出捕获，建好成员，再在 lambda 所在的地方检查 `operator()` 的函数体（泛型的除外），函数体只看得到外层函数外面的名字（模板参数等）和自己的成员，看不到外层的局部变量。按引用捕获的成员是指针，用的时候自动解引用。符号名是外层函数的符号加上 lambda 在其中的序号（`_KZ4mainE0_6lambdaocl...`，和函数里的枚举一样）。什么都没捕获的 lambda 的 `operator()` 是 `static` 的（C++23 允许 `static operator()`，Kern 对这种 lambda 自动这样做），调用时不传对象，函数指针直接指向它；转换运算符由编译器生成，函数体就是"返回 `operator()` 的地址"，不需要 C++ 实现里常见的转发函数。普通函数里的 lambda 的 `operator()` 是内部链接；模板代码里的（包括泛型 lambda 的实例化）每个用到的模块各生成一份，链接时留一份。别的模块的 `auto` 函数为了推导返回类型在本模块检查时，里面的 lambda 的 `operator()` 也在本模块生成。函数之外的 lambda，符号名里换成常量的符号（`_KZ10_K1L.constE0_6lambdaocl...`，Itanium C++ ABI 也是按变量命名），`operator()` 和模板代码一样在每个用到它的模块生成一份：别的模块拷贝常量时也要用它。序号按声明数：每个顶层声明、类的每个成员从 0 开始。`static_assert` 和枚举的值里的 lambda 只在编译期执行，不进程序。
+实现上，lambda 每被检查一次就造一个闭包类型（类名 `lambda`）：先算出捕获，建好成员，再在 lambda 所在的地方检查 `operator()` 的函数体（泛型的除外），函数体只看得到外层函数外面的名字（模板参数等）、外层函数里的类型和 `using enum` 的名字（`ClosureInfo::LocalNames`），和自己的成员，看不到外层的局部变量。按引用捕获的成员是指针，用的时候自动解引用。符号名是外层函数的符号加上 lambda 在其中的序号（`_KZ4mainE0_6lambdaocl...`，和函数里的枚举一样）。什么都没捕获的 lambda 的 `operator()` 是 `static` 的（C++23 允许 `static operator()`，Kern 对这种 lambda 自动这样做），调用时不传对象，函数指针直接指向它；转换运算符由编译器生成，函数体就是"返回 `operator()` 的地址"，不需要 C++ 实现里常见的转发函数。普通函数里的 lambda 的 `operator()` 是内部链接；模板代码里的（包括泛型 lambda 的实例化）每个用到的模块各生成一份，链接时留一份。别的模块的 `auto` 函数为了推导返回类型在本模块检查时，里面的 lambda 的 `operator()` 也在本模块生成。函数之外的 lambda，符号名里换成常量的符号（`_KZ10_K1L.constE0_6lambdaocl...`，Itanium C++ ABI 也是按变量命名），`operator()` 和模板代码一样在每个用到它的模块生成一份：别的模块拷贝常量时也要用它。序号按声明数：每个顶层声明、类的每个成员从 0 开始。`static_assert` 和枚举的值里的 lambda 只在编译期执行，不进程序。
 
 测试：`test/codegen/run-lambda.kn`、`run-lambda-generic.kn`，`test/sema/lambda.kn`，`test/parse/lambda.kn`，跨模块和缓存：`test/modules/lambda.kn`。
 

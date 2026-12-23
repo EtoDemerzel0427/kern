@@ -162,7 +162,8 @@ private:
     if (Tok.isNot(tok::identifier))
       return false;
     llvm::StringRef Name = Tok.getText();
-    if (llvm::is_contained(TemplateParams, Name) || isLocalTypeName(Name))
+    if (llvm::is_contained(TemplateParams, Name) ||
+        isLocalTypeName(Name, IgnoreLocals))
       return true;
     // A parameter or local variable hides a class of the same name, as in
     // C++: "bool less(...)" inside a function that has a parameter "less".
@@ -559,13 +560,14 @@ private:
     size_t Before;
   };
   llvm::SmallVector<LocalType, 2> LocalTypeNames;
-  bool isLocalTypeName(llvm::StringRef Name) const {
+  bool isLocalTypeName(llvm::StringRef Name, bool IgnoreLocals = false) const {
     for (const LocalType &T : llvm::reverse(LocalTypeNames))
       if (T.Name == Name)
-        return !llvm::is_contained(
-            llvm::drop_begin(LocalNames,
-                             std::min(T.Before, LocalNames.size())),
-            Name);
+        return IgnoreLocals ||
+               !llvm::is_contained(
+                   llvm::drop_begin(LocalNames,
+                                    std::min(T.Before, LocalNames.size())),
+                   Name);
     return false;
   }
   void noteLocalType(llvm::StringRef Name) {

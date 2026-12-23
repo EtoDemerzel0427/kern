@@ -858,6 +858,7 @@ kern::EnumDecl *kern::cloneEnum(const EnumDecl *Pattern, ASTContext &Ctx) {
       Pattern->getName(), Pattern->getNameLoc(), Pattern->getUnderlyingRepr(),
       Ctx.copyArray<EnumeratorDecl *>(Names), Pattern->getRange());
   New->setAccess(Pattern->getAccess());
+  New->setNodiscard(Pattern->isNodiscard());
   for (EnumeratorDecl *N : Names)
     N->setParent(New);
   return New;

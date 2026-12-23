@@ -995,6 +995,9 @@ struct ClosureInfo {
   /// The names of members of those variables ("static auto [a, b] = e;")
   /// that the body uses.
   llvm::ArrayRef<const BindingInfo *> StaticBindings;
+  /// What else the scopes of the enclosing functions declare that needs no
+  /// capture, innermost first: types, and the names "using enum" brought in.
+  llvm::ArrayRef<Decl *> LocalNames;
   const BindingInfo *findStaticBinding(const VarDecl *Name) const {
     for (const BindingInfo *Bound : StaticBindings)
       if (Bound->Name == Name)
@@ -1857,6 +1860,11 @@ public:
   QualType getUnderlyingType() const { return Underlying; }
   void setUnderlyingType(QualType T) { Underlying = T; }
 
+  /// "enum class [[nodiscard]] Status": a call that returns one is not to
+  /// be thrown away.
+  bool isNodiscard() const { return Nodiscard; }
+  void setNodiscard(bool N = true) { Nodiscard = N; }
+
   /// "geom::Color"; just the name in the root module.
   std::string getQualifiedName() const;
 
@@ -1880,6 +1888,7 @@ public:
   static bool classof(const Decl *D) { return D->getKind() == K_Enum; }
 
 private:
+  bool Nodiscard = false;
   TypeRepr *UnderlyingRepr;
   llvm::ArrayRef<EnumeratorDecl *> Enumerators;
   TranslationUnit *File = nullptr;

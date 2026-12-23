@@ -58,7 +58,7 @@ enum class Fwd;
 
 // CHECK-DAG: {{.*}}:55:6: error: Kern only has 'enum class'
 // CHECK-DAG: {{.*}}:56:6: error: write 'enum class'; 'enum struct' means the same in C++ and Kern keeps one spelling
-// CHECK-DAG: {{.*}}:57:15: error: an enum is declared together with its names; nothing at namespace scope has to be declared before it is used
+// CHECK-DAG: {{.*}}:57:15: error: an enum is declared together with its names; nothing at namespace scope or in a class has to be declared before it is used
 // CHECK-DAG: {{.*}}:10:20: error: an enum is stored as an integer, not as 'double'
 // CHECK-DAG: {{.*}}:6:24: error: 'Dup' has a name 'A' already
 // CHECK-DAG: {{.*}}:6:18: note: it is here

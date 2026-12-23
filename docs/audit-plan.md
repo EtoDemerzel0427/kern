@@ -83,3 +83,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [dcl.init] 9.4（没有初始值、清零、聚合、按名字给成员值、引用、列表、窄化） | `docs/audit/dcl.init.md` | `test/audit/dcl-init.kn`，C++ 的在 `test/audit/Inputs/dcl-init.cpp` | 2026-12-22 |
 | [dcl.fct.def] 9.5（函数定义、`= default`、`= delete`、协程） | `docs/audit/dcl.fct.def.md` | `test/audit/dcl-fct-def.kn`，C++ 的在 `test/audit/Inputs/dcl-fct-def.cpp` | 2026-12-22 |
 | [dcl.struct.bind] 9.6（结构化绑定） | `docs/audit/dcl.struct.bind.md` | `test/audit/dcl-struct-bind.kn`，C++ 的在 `test/audit/Inputs/dcl-struct-bind.cpp` | 2026-12-22 |
+| [enum] 9.7（枚举、`using enum`） | `docs/audit/enum.md` | `test/audit/enum.kn`，C++ 的在 `test/audit/Inputs/enum.cpp` | 2026-12-23 |

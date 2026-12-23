@@ -99,10 +99,12 @@ void Sema::checkDiscarded(const hir::Expr *H) {
             H->range());
     return;
   }
-  // A value of a class marked [[nodiscard]] that was computed here: a
-  // call returned it. Naming an object or building one is not that.
-  if (H->Ty->isRecord() && H->Ty->getRecordDecl()->isNodiscard() &&
-      !H->isPlace() && isa<hir::Call, hir::CallPointer, hir::Cond>(H))
+  // A value of a class or enum marked [[nodiscard]] that was computed here:
+  // a call returned it. Naming an object or building one is not that.
+  bool Marked = H->Ty->isRecord()
+                    ? H->Ty->getRecordDecl()->isNodiscard()
+                    : H->Ty->isEnum() && H->Ty->getEnumDecl()->isNodiscard();
+  if (Marked && !H->isPlace() && isa<hir::Call, hir::CallPointer, hir::Cond>(H))
     warning(Loc,
             "this value of type '" + toString(H->Ty.withoutConst()) +
                 "' is thrown away, and the type is marked '[[nodiscard]]': "
@@ -488,14 +490,33 @@ void Sema::noteHiddenFriend(llvm::StringRef Name) {
         return;
 }
 
+/// What Name is in the functions around a lambda, if its body can use it
+/// without a capture; null if a capture has the name.
+static Decl *findAroundLambda(const ClosureInfo &Lambda, llvm::StringRef Name,
+                              bool TypesOnly) {
+  if (!TypesOnly && llvm::any_of(Lambda.Captures, [&](const ClosureCapture &C) {
+        return C.Field->getName() == Name;
+      }))
+    return nullptr;
+  for (Decl *D : Lambda.LocalNames)
+    if (D->getName() == Name && !(TypesOnly && isa<EnumeratorDecl>(D)))
+      return D;
+  return nullptr;
+}
+
 Decl *Sema::lookup(llvm::StringRef Name, bool TypesOnly) const {
   // Local scopes, innermost first.
   for (const Scope &S : scopesWithin(CurScope)) {
     auto Found = S.Names.find(Name);
     if (Found == S.Names.end() ||
-        (TypesOnly && isa<VarDecl, ParamDecl, FieldDecl, FunctionDecl>(
-                          Found->second)))
+        (TypesOnly &&
+         isa<VarDecl, ParamDecl, FieldDecl, FunctionDecl, EnumeratorDecl>(
+             Found->second))) {
+      if (Decl *D =
+              S.Lambda ? findAroundLambda(*S.Lambda, Name, TypesOnly) : nullptr)
+        return D;
       continue;
+    }
     // Inside an expansion the name of a pack is one of its elements.
     if (const auto *Pack = dyn_cast<PackDecl>(Found->second))
       if (Decl *Element = currentElement(Pack))
@@ -1383,8 +1404,14 @@ void Sema::resolveUsings(RecordDecl *R) {
     if (!B || B == R || !R->derivesFrom(B)) {
       error(U->Base->getRange().Start,
             "'" + toString(Ty.withoutConst()) + "' is not a base of '" +
-                R->getName() + "'; a using-declaration in a class names "
-                "members of one of its bases",
+                R->getName() + "'; " +
+                (Ty->isEnum()
+                     ? "for a name of an enum write 'static constexpr " +
+                           toString(Ty.withoutConst()) + " " + U->Name.str() +
+                           " = " + toString(Ty.withoutConst()) +
+                           "::" + U->Name.str() + ";'"
+                     : std::string("a using-declaration in a class names "
+                                   "members of one of its bases")),
             U->Base->getRange());
       continue;
     }
@@ -4968,7 +4995,7 @@ hir::Stmt *Sema::checkSwitch(SwitchStmt *S) {
               : static_cast<hir::Stmt *>(Choice);
 }
 
-QualType Sema::switchableType(const Operand &O) {
+llvm::SmallVector<QualType, 2> Sema::integralConversions(const Operand &O) {
   QualType From = O.type();
   requireComplete(From, nullptr);
   llvm::SmallVector<QualType, 2> Types;
@@ -4981,6 +5008,12 @@ QualType Sema::switchableType(const Operand &O) {
         !llvm::is_contained(Types, To))
       Types.push_back(To);
   }
+  return Types;
+}
+
+QualType Sema::switchableType(const Operand &O) {
+  QualType From = O.type();
+  llvm::SmallVector<QualType, 2> Types = integralConversions(O);
   if (Types.size() == 1)
     return Types[0];
   std::string All;
@@ -5004,7 +5037,10 @@ void Sema::resolveUnderlyingType(EnumDecl *E) {
   QualType U = resolveType(E->getUnderlyingRepr()).withoutConst();
   if (U && !U->isInteger())
     error(E->getUnderlyingRepr()->getRange().Start,
-          "an enum is stored as an integer, not as '" + toString(U) + "'",
+          "an enum is stored as an integer, not as '" + toString(U) + "'" +
+              (U->isChar() || U->isBool()
+                   ? "; write 'uint8_t', and 'uint8_t(...)' around a value"
+                   : ""),
           E->getUnderlyingRepr()->getRange());
   else if (U)
     E->setUnderlyingType(U);

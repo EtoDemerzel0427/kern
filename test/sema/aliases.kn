@@ -34,7 +34,7 @@ template <> struct Boxed<int32_t> { };
 // CHECK-DAG: :[[@LINE-1]]:20: error: 'Boxed' is not a class template, so there is nothing to specialize
 
 using a::b;
-// CHECK-DAG: :[[@LINE-1]]:1: error: 'using' is only implemented for type aliases: 'using Name = type;'
+// CHECK-DAG: :[[@LINE-1]]:1: error: 'using' gives a type another name: 'using Name = type;'; it does not bring in a name of something else
 struct S {
     using value = int32_t;
     value v = 0;

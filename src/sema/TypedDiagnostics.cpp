@@ -504,6 +504,10 @@ void TypedChecker::explain(const Operand &From, const Conversion &C,
     Msg = "cannot initialize a variable of type " + T +
           " with a value of type " + F;
     break;
+  case ConversionSite::Enumerator:
+    Msg = "the value of a name of an enum is an integer, and a value of type " +
+          F + " does not convert to " + T;
+    break;
   case ConversionSite::Assignment:
     Msg = "cannot assign a value of type " + F + " to an object of type " + T;
     break;

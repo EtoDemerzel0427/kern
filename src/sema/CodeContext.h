@@ -107,6 +107,10 @@ public:
   /// outermost scope of those. The body cannot declare their names again,
   /// though it is a scope inside theirs ([basic.scope.block]/2).
   const Scope *Statement = nullptr;
+  /// Around the body of a lambda: where a name means what it does in the
+  /// functions the lambda is written in (ClosureInfo::LocalNames), unless
+  /// this scope has it.
+  const ClosureInfo *Lambda = nullptr;
 
 private:
   Scope *&Current;

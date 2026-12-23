@@ -851,6 +851,15 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     Outer.push_back(const_cast<VarDecl *>(Bound->Name));
   Outer.append(TypeOnly.begin(), TypeOnly.end());
   Info->Outer = Ctx.copyArray<Decl *>(Outer);
+  // The types declared in the functions around, and the names of enums.
+  llvm::SmallVector<Decl *, 4> Locals;
+  for (const Scope &S : scopesWithin(CurScope, AroundPiece))
+    for (auto &Entry : S.Names)
+      if (isa<EnumDecl, TypeAliasDecl, EnumeratorDecl>(Entry.second))
+        Locals.push_back(Entry.second);
+  if (const ClosureInfo *C = currentClosure())
+    Locals.append(C->LocalNames.begin(), C->LocalNames.end());
+  Info->LocalNames = Ctx.copyArray<Decl *>(Locals);
   Info->StaticLocals = Ctx.copyArray<StaticLocalRef>(Statics);
   Info->StaticBindings = Ctx.copyArray<const BindingInfo *>(StaticBindings);
 
@@ -976,6 +985,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     {
       llvm::SaveAndRestore<Scope *> Outside(CurScope, AroundPiece);
       Scope Others(CurScope);
+      Others.Lambda = Info;
       for (Decl *P : SizeOnly)
         Others.Names[P->getName()] = P;
       for (Decl *C : Constants)

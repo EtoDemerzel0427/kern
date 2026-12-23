@@ -97,6 +97,7 @@ void Sema::bindOuterClass(const RecordDecl *R) {
   if (const ClosureInfo *C = R ? R->getClosure() : nullptr) {
     for (Decl *D : C->Outer)
       CurScope->Names[D->getName()] = D;
+    CurScope->Lambda = C;
     CurRecord = C->Owner;
     return;
   }
@@ -4664,7 +4665,10 @@ void Sema::computeEnumValues(EnumDecl *E) {
       // C++ ([expr.const]/12).
       hir::Expr *Value = nullptr;
       if (O.isRecord()) {
-        Value = C.initialize(O, U);
+        // Its value has to fit, as that of an integer does.
+        llvm::SmallVector<QualType, 2> Gives = integralConversions(O);
+        bool One = Gives.size() == 1 && Gives[0]->isInteger();
+        Value = C.initialize(O, One ? Gives[0] : U, ConversionSite::Enumerator);
       } else if (O && O.type()->isInteger()) {
         Value = C.value(O.E);
       } else if (O) {
@@ -4672,7 +4676,9 @@ void Sema::computeEnumValues(EnumDecl *E) {
         error(Init->getLoc(),
               "the value of a name of an enum is an integer, not a '" +
                   toString(Ty) + "'" +
-                  (Ty->isEnum() ? "; convert it, as in 'int32_t(...)'" : ""),
+                  (Ty->isEnum() || Ty->isBool() || Ty->isChar()
+                       ? "; convert it, as in '" + toString(U) + "(...)'"
+                       : ""),
               Init->getRange());
       }
       if ((Value = C.finish(Value))) {

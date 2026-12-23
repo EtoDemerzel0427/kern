@@ -473,8 +473,11 @@ private:
       Text.append(Indent, ' ');
     else
       appendHead(E, E->getAccess(), Text, Indent);
-    Text += "enum class " + E->getQualifiedName() + " : " +
-            toString(E->getUnderlyingType()) + " {";
+    Text += "enum class ";
+    if (E->isNodiscard())
+      Text += "[[nodiscard]] ";
+    Text +=
+        E->getQualifiedName() + " : " + toString(E->getUnderlyingType()) + " {";
     for (const EnumeratorDecl *Value : E->getEnumerators())
       Text += (Value == E->getEnumerators().front() ? " " : ", ") +
               Value->getName().str() + " = " +
