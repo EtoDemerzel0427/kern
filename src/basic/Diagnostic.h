@@ -2,6 +2,7 @@
 #define KERN_BASIC_DIAGNOSTIC_H
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
@@ -34,6 +35,10 @@ public:
   /// that cannot be read and so has no location to point at.
   void countError() { ++NumErrors; }
   bool hasErrors() const { return NumErrors != 0; }
+  /// Whether an error was reported at exactly this place.
+  bool hasErrorAt(llvm::SMLoc Loc) const {
+    return ErrorLocs.contains(Loc.getPointer());
+  }
 
   const llvm::SourceMgr &getSourceMgr() const { return SM; }
 
@@ -41,6 +46,7 @@ private:
   const llvm::SourceMgr &SM;
   llvm::raw_ostream &OS;
   unsigned NumErrors = 0;
+  llvm::DenseSet<const char *> ErrorLocs;
 };
 
 } // namespace kern

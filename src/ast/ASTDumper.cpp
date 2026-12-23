@@ -339,7 +339,8 @@ void Dumper::dumpDecl(const Decl *D) {
     const auto *A = cast<AliasDecl>(D);
     header("AliasDecl", D->getLoc())
         << (A->isExported() ? " export " : " ") << D->getName() << " '";
-    printTypeRepr(A->getTarget(), OS);
+    if (A->getTarget())
+      printTypeRepr(A->getTarget(), OS);
     OS << "'\n";
     return;
   }
@@ -406,6 +407,9 @@ void Dumper::dump(const Stmt *S) {
   }
   case Stmt::K_EnumDecl:
     dump(cast<EnumDeclStmt>(S)->getDecl());
+    return;
+  case Stmt::K_AliasDecl:
+    dump(cast<AliasDeclStmt>(S)->getDecl());
     return;
   case Stmt::K_UsingEnum:
     header("UsingEnumStmt", S->getLoc()) << " '";

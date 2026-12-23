@@ -38,7 +38,7 @@ std::optional<BuiltinTypeKind> getBuiltinTypeKind(tok::TokenKind Kind);
 class Parser {
 public:
   /// Tokens must end with an eof token, as Lexer::lexAll guarantees.
-  Parser(llvm::ArrayRef<Token> Tokens, ASTContext &Ctx,
+  Parser(llvm::MutableArrayRef<Token> Tokens, ASTContext &Ctx,
          DiagnosticEngine &Diags);
 
   /// What a file declares, read before it is parsed: Kern has no order
@@ -162,8 +162,7 @@ private:
     if (Tok.isNot(tok::identifier))
       return false;
     llvm::StringRef Name = Tok.getText();
-    if (llvm::is_contained(TemplateParams, Name) ||
-        llvm::is_contained(LocalTypeNames, Name))
+    if (llvm::is_contained(TemplateParams, Name) || isLocalTypeName(Name))
       return true;
     // A parameter or local variable hides a class of the same name, as in
     // C++: "bool less(...)" inside a function that has a parameter "less".
@@ -294,8 +293,10 @@ private:
   /// when it ends.
   auto lambdaScope() {
     return llvm::scope_exit([this, Size = LambdaLocals.size(),
-                             Locals = LocalNames.size()] {
+                             Locals = LocalNames.size(),
+                             Types = LocalTypeNames.size()] {
       LambdaLocals.truncate(Size);
+      LocalTypeNames.truncate(Types);
       LocalNames.truncate(Locals);
     });
   }
@@ -497,7 +498,8 @@ private:
   /// Parses "arg, arg, ...)" after the opening parenthesis of a call.
   bool parseCallArgs(llvm::SmallVectorImpl<Expr *> &Args);
 
-  llvm::ArrayRef<Token> Tokens;
+  /// Not const: orderSpecifiers puts "const static" in one order.
+  llvm::MutableArrayRef<Token> Tokens;
   llvm::StringSet<> TypeNames;
   /// The classes of the modules this file can name, by namespace.
   llvm::StringMap<const llvm::StringSet<> *> ModuleTypeNames;
@@ -510,7 +512,25 @@ private:
   llvm::SmallVector<llvm::StringRef, 2> TemplateParams;
   /// The enums declared in the blocks being parsed, innermost last. A
   /// block forgets its own when it ends.
-  llvm::SmallVector<llvm::StringRef, 2> LocalTypeNames;
+  struct LocalType {
+    llvm::StringRef Name;
+    /// How many LocalNames there were: a variable of the same name declared
+    /// after the type, in a block inside, hides it.
+    size_t Before;
+  };
+  llvm::SmallVector<LocalType, 2> LocalTypeNames;
+  bool isLocalTypeName(llvm::StringRef Name) const {
+    for (const LocalType &T : llvm::reverse(LocalTypeNames))
+      if (T.Name == Name)
+        return !llvm::is_contained(
+            llvm::drop_begin(LocalNames,
+                             std::min(T.Before, LocalNames.size())),
+            Name);
+    return false;
+  }
+  void noteLocalType(llvm::StringRef Name) {
+    LocalTypeNames.push_back({Name, LocalNames.size()});
+  }
   /// The types declared inside the class being parsed and the classes
   /// around it (ClassScope).
   llvm::SmallVector<llvm::StringRef, 2> ClassTypeNames;
@@ -571,6 +591,8 @@ private:
     llvm::StringRef Name;
     /// "Key<name>", null for a plain 'auto'.
     Expr *Constraint;
+    /// "auto... xs": any number of arguments, each of its own type.
+    bool IsPack;
   };
   /// Those of the function being parsed.
   llvm::SmallVector<InventedParam, 2> InventedParams;
@@ -620,8 +642,25 @@ private:
     llvm::SMLoc Start;
     llvm::SMRange Range;
   };
-  /// "using Name = type;", at 'using'.
-  Decl *parseAlias();
+  /// "using Name = type;", at 'using'. Local: in a function, where it is
+  /// a name of the block.
+  Decl *parseAlias(bool Local = false);
+  /// The same as a statement.
+  Stmt *parseLocalAlias();
+  /// How many tokens at Offset are "C auto", "C<A> decltype(auto)": a
+  /// placeholder with a concept in front. 0 if they are not.
+  unsigned constrainedAutoLength(unsigned Offset) const;
+  /// The specifiers in front of a declaration can come in any order in
+  /// C++: "const static", "constinit static". Puts those here in the order
+  /// the parser reads them; one that is written twice is an error.
+  /// One behind the type, "int32_t static x", counts as well.
+  void orderSpecifiers();
+  /// "struct R r", "enum E e": C++'s other way of naming a type. Reports
+  /// the keyword and goes past it; false if this is not one.
+  bool dropElaborated();
+  /// "mutable", "virtual", "implicit" and "extern" in front of something
+  /// that is not a member of a class. What names it: "a parameter".
+  void rejectMemberSpecifiers(const char *What);
   /// Local: in a function, where it is a name of the block.
   Decl *parseEnum(bool Local = false);
   /// After a type in an expression: "::Name" makes it a name of an enum.

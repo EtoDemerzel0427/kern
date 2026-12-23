@@ -590,6 +590,14 @@ private:
   /// known, as for a call from inside the body before its first return.
   bool requireReturnType(FunctionDecl *F, llvm::SMLoc Loc,
                          llvm::SMRange Range = {});
+  /// The type "const auto*" stands for when it is matched against From, and
+  /// in Auto what its "auto" does. Null if From has another shape: a type
+  /// that is not a pointer for "auto*".
+  QualType deducePlaceholder(QualType Pattern, QualType From, QualType &Auto);
+  /// Whether Auto satisfies the concept in front of the placeholder in
+  /// Written, "C auto x"; true without one. Reports it if not.
+  bool checkPlaceholder(const TypeRepr *Written, QualType Auto,
+                        llvm::SMLoc Loc, llvm::SMRange Range);
   /// What "return Value;" makes the return type of a function declared
   /// with Placeholder ("auto", "auto&", "const auto&"); null with an error
   /// if nothing.
@@ -1307,6 +1315,8 @@ private:
                              QualType Hint);
   /// "enum class E { ... };" inside a function body.
   void checkLocalEnum(EnumDeclStmt *S);
+  /// "using T = ...;" inside a function body.
+  void checkLocalAlias(AliasDeclStmt *S);
   /// How many enums each function has declared so far.
   llvm::DenseMap<const FunctionDecl *, unsigned> LocalEnumCounts;
   /// "using enum Color;": declares the names of the enum in the innermost

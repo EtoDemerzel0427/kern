@@ -102,6 +102,21 @@ const char *getBuiltinTypeName(BuiltinTypeKind Kind) {
   llvm_unreachable("unknown builtin type kind");
 }
 
+const TypeRepr *findPlaceholder(const TypeRepr *T) {
+  while (T) {
+    if (const auto *R = llvm::dyn_cast<ReferenceTypeRepr>(T))
+      T = R->getReferent();
+    else if (const auto *P = llvm::dyn_cast<PointerTypeRepr>(T))
+      T = P->getPointee();
+    else
+      break;
+  }
+  if (const auto *B = llvm::dyn_cast_if_present<BuiltinTypeRepr>(T))
+    return B->getBuiltinKind() == BuiltinTypeKind::Auto ? T : nullptr;
+  const auto *D = llvm::dyn_cast_if_present<DecltypeTypeRepr>(T);
+  return D && D->isAuto() ? T : nullptr;
+}
+
 void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS) {
   if (const auto *B = llvm::dyn_cast<BuiltinTypeRepr>(T)) {
     if (B->isConst())
@@ -347,8 +362,14 @@ bool kern::isEmptyClass(QualType T) {
 }
 
 bool kern::FunctionDecl::hasPendingReturnType() const {
-  return ReturnDeduced && ReturnTy &&
-         ReturnTy.getNonReferenceType()->isBuiltin(BuiltinTypeKind::Auto);
+  return ReturnDeduced && ReturnTy && hasPlaceholder(ReturnTy);
+}
+
+bool kern::hasPlaceholder(QualType T) {
+  T = T.getNonReferenceType();
+  while (T->isPointer())
+    T = T->getPointee();
+  return T->isBuiltin(BuiltinTypeKind::Auto);
 }
 
 bool kern::FieldDecl::takesNoRoom() const {

@@ -626,7 +626,7 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
   }
 
   if (const auto *P = dyn_cast<PointerTypeRepr>(T)) {
-    QualType Pointee = resolveType(P->getPointee(), /*AllowAuto=*/false,
+    QualType Pointee = resolveType(P->getPointee(), AllowAuto,
                                    /*AllowFunction=*/true);
     if (!Pointee)
       return {};
@@ -784,6 +784,8 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
         return {};
     } else if (const auto *Alias = llvm::dyn_cast_if_present<TypeAliasDecl>(D)) {
       Result = Alias->getType();
+      if (!Result) // an alias in a function whose type was reported
+        return {};
     } else if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
       Result = R->getType();
     } else if (auto *E = llvm::dyn_cast_if_present<EnumDecl>(D)) {
@@ -1869,7 +1871,10 @@ void Sema::declareConstructor(RecordDecl *R, FunctionDecl *C) {
   // same parameter types could never be chosen between. Compared with those
   // whose parameters are known; the others are compared with it later.
   for (FunctionDecl *Other : R->getConstructors()) {
-    if (Other != C && Other->getReturnType() && haveSameSignature(Other, C)) {
+    // Two that require different things of the class are told apart by
+    // which requirement holds, as member functions are.
+    if (Other != C && Other->getReturnType() && haveSameSignature(Other, C) &&
+        sameConstraint(Other->getRequiresClause(), C->getRequiresClause())) {
       error(C->getNameLoc(), "'" + R->getName() +
                                  "' already has a constructor with these "
                                  "parameters");
@@ -2701,14 +2706,7 @@ bool Sema::resolveSignature(FunctionDecl *F) {
   // "auto&" or "const auto&" means the body says what it is.
   // A constructor or destructor has no return type; it behaves as void.
   const TypeRepr *RetRepr = F->getReturnTypeRepr();
-  const TypeRepr *AutoRepr = RetRepr;
-  if (const auto *Ref = llvm::dyn_cast_if_present<ReferenceTypeRepr>(RetRepr))
-    AutoRepr = Ref->getReferent();
-  const auto *RetBuiltin = llvm::dyn_cast_if_present<BuiltinTypeRepr>(AutoRepr);
-  const auto *RetDecltype = llvm::dyn_cast_if_present<DecltypeTypeRepr>(RetRepr);
-  bool Deduced =
-      (RetBuiltin && RetBuiltin->getBuiltinKind() == BuiltinTypeKind::Auto) ||
-      (RetDecltype && RetDecltype->isAuto());
+  bool Deduced = findPlaceholder(RetRepr) != nullptr;
   if (Deduced) {
     std::string Name = "'" + F->getName().str() + "'";
     llvm::SMLoc Loc = RetRepr->getRange().Start;
@@ -2729,12 +2727,6 @@ bool Sema::resolveSignature(FunctionDecl *F) {
                  "other modules see only its declaration, and a type worked "
                  "out from the body would make a change to the body a change "
                  "to the interface");
-      return false;
-    }
-    if (isa<ReferenceTypeRepr>(RetRepr) &&
-        cast<ReferenceTypeRepr>(RetRepr)->isRValue()) {
-      error(Loc, "'auto&&' as a return type is not implemented; write "
-                 "'auto', 'auto&' or 'const auto&'");
       return false;
     }
     if (!F->getQualifier().empty() || (F->isMethod() && !F->getBody())) {
@@ -3012,6 +3004,17 @@ void Sema::buildVTable(RecordDecl *R) {
       if (!C->isDestructor() && C->getName() == M->getName() &&
           haveSameParams(C, M))
         Matches.push_back(C);
+    // An override returns what the function it overrides returns, so the
+    // type has to be written ([dcl.spec.auto.general]/14).
+    if ((!Matches.empty() || M->isVirtualWritten()) &&
+        findPlaceholder(M->getReturnTypeRepr())) {
+      error(M->getNameLoc(),
+            "'" + M->getName() + "' is a virtual function, so its return "
+            "type is written out: a function that overrides it has to "
+            "return the same");
+      M->setReturnType({});
+      continue;
+    }
     if (!Matches.empty()) {
       bool Keyword = M->isOverrideWritten() || M->isFinal();
       for (const FunctionDecl *Over : Matches) {
@@ -3967,12 +3970,18 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   finishImmediates(F);
   // No "return value;": "auto" is void. "auto&" has nothing to refer to.
   if (F->hasPendingReturnType()) {
-    if (F->getReturnType()->isReference())
-      error(F->getBody()->getRange().End,
-            "'" + F->getName() + "' returns a reference worked out from "
-            "its return statements, and has none that returns a value");
-    F->setReturnType(F->getReturnType()->isReference() ? QualType()
-                                                       : Ctx.getVoidType());
+    QualType Pending = F->getReturnType();
+    llvm::SMLoc End = F->getBody()->getRange().End;
+    bool Ok = Pending->isBuiltin(BuiltinTypeKind::Auto);
+    if (!Ok)
+      error(End, llvm::Twine("'") + F->getName() + "' returns a " +
+                     (Pending->isReference() ? "reference" : "pointer") +
+                     " worked out from its return statements, and has none "
+                     "that returns a value");
+    else
+      Ok = checkPlaceholder(F->getReturnTypeRepr(), Ctx.getVoidType(), End,
+                            {});
+    F->setReturnType(Ok ? Ctx.getVoidType() : QualType());
   }
   if (!F->getReturnType()) {
     UnsoundBodies.insert(F);
@@ -4276,6 +4285,56 @@ const ConstValue *Sema::getLocalConstant(const VarDecl *V, QualType &T) const {
   return nullptr;
 }
 
+QualType Sema::deducePlaceholder(QualType Pattern, QualType From,
+                                 QualType &Auto) {
+  if (Pattern->isBuiltin(BuiltinTypeKind::Auto)) {
+    // "const auto*" does not match a pointer to a function.
+    if (Pattern.isConst() && From->isFunction())
+      return {};
+    Auto = Pattern.isConst() ? From.withoutConst() : From;
+    return Pattern.isConst() ? From.withConst() : From;
+  }
+  if (!From->isPointer())
+    return {};
+  QualType Pointee =
+      deducePlaceholder(Pattern->getPointee(), From->getPointee(), Auto);
+  if (!Pointee)
+    return {};
+  QualType Result = Ctx.getPointerType(Pointee);
+  return Pattern.isConst() ? Result.withConst() : Result;
+}
+
+bool Sema::checkPlaceholder(const TypeRepr *Written, QualType Auto,
+                            llvm::SMLoc Loc, llvm::SMRange Range) {
+  const TypeRepr *Placeholder = findPlaceholder(Written);
+  Expr *Constraint =
+      Placeholder ? Placeholder->getPlaceholderConstraint() : nullptr;
+  if (!Constraint || !Auto)
+    return true;
+  unsigned ErrorsBefore = Diags.getNumErrors();
+  std::string Why;
+  bool Holds;
+  {
+    // In the constraint the name "auto" is the type found.
+    Scopes.emplace_back();
+    llvm::scope_exit Leave([&] { Scopes.pop_back(); });
+    Scopes.back()["auto"] = Ctx.create<TypeAliasDecl>(
+        "auto", Placeholder->getRange().Start, Auto);
+    // The constraint of a template is checked again for other arguments.
+    llvm::SaveAndRestore<BodyInfo *> In(Body, Ctx.createBodyInfo());
+    Holds = isSatisfied(Constraint, &Why);
+  }
+  std::string Text;
+  llvm::raw_string_ostream OS(Text);
+  OS << (isa<DecltypeTypeRepr>(Placeholder) ? "decltype(auto)" : "auto");
+  if (!Holds && Diags.getNumErrors() == ErrorsBefore)
+    error(Loc,
+          "the type worked out for '" + Text +
+              "' does not satisfy its concept: " + Why,
+          Range);
+  return Holds;
+}
+
 QualType Sema::deduceReturnType(QualType Placeholder, Expr *Value) {
   QualType ValueTy = typeOf(Value) ? typeOf(Value) : checkExpr(Value);
   if (!ValueTy)
@@ -4290,20 +4349,48 @@ QualType Sema::deduceReturnType(QualType Placeholder, Expr *Value) {
   // lvalue, the declared type for a name.
   if (const auto *D = llvm::dyn_cast_if_present<DecltypeTypeRepr>(
           CurFunction->getReturnTypeRepr());
-      D && D->isAuto())
-    return decltypeOf(Value, ValueTy);
-  if (!Placeholder->isReference()) // "auto": the value, without const
-    return ValueTy.withoutConst();
-  if (ValueTy->isVoid()) {
+      D && D->isAuto()) {
+    QualType Ty = decltypeOf(Value, ValueTy);
+    return checkPlaceholder(D, Ty, Value->getLoc(), Value->getRange())
+               ? Ty
+               : QualType();
+  }
+  QualType Pattern = Placeholder.getNonReferenceType();
+  if (Placeholder->isReference() && ValueTy->isVoid()) {
     error(Value->getLoc(), "cannot return a reference to 'void'",
           Value->getRange());
     return {};
   }
-  // "auto&" refers to the object as it is, const included; "const auto&"
-  // adds const.
-  bool AddConst = Placeholder->getReferent().isConst();
-  return Ctx.getReferenceType(
-      QualType(ValueTy.getType(), ValueTy.isConst() || AddConst), false);
+  // "auto": the value, without const. "auto&" refers to the object as it
+  // is, const included; "const auto&" adds const.
+  QualType Auto;
+  QualType Ty = deducePlaceholder(
+      Pattern, Placeholder->isReference() ? ValueTy : ValueTy.withoutConst(),
+      Auto);
+  if (!Ty) {
+    error(Value->getLoc(),
+          "'" + CurFunction->getName() + "' returns a pointer, '" +
+              toString(Pattern) + "', and this value has type '" +
+              toString(ValueTy) + "'",
+          Value->getRange());
+    return {};
+  }
+  if (Placeholder->isReference()) {
+    // "auto&&" is an ordinary reference to an object still in use.
+    bool Forwarding = Placeholder->isRValueReference() &&
+                      Pattern->isBuiltin(BuiltinTypeKind::Auto) &&
+                      !Pattern.isConst() && isLValue(Value);
+    if (Forwarding)
+      Auto = Ctx.getReferenceType(Auto);
+    Ty = Ctx.getReferenceType(Ty,
+                              Placeholder->isRValueReference() && !Forwarding);
+  } else {
+    Ty = Ty.withoutConst();
+  }
+  return checkPlaceholder(CurFunction->getReturnTypeRepr(), Auto,
+                          Value->getLoc(), Value->getRange())
+             ? Ty
+             : QualType();
 }
 
 // A deliberately simple, purely structural analysis. It never looks at the
@@ -4696,6 +4783,18 @@ void Sema::checkLocalEnum(EnumDeclStmt *S) {
   // The values can use what the function has declared so far.
   E->setKnown(Property::Type);
   ask(E, Property::Value, [&] { computeEnumValues(E); });
+}
+
+void Sema::checkLocalAlias(AliasDeclStmt *S) {
+  // Resolved for each function made from a template, whose arguments it
+  // can depend on.
+  const AliasDecl *A = S->getDecl();
+  QualType T;
+  if (A->getTarget()) // null after a syntax error
+    T = resolveType(A->getTarget(), /*AllowAuto=*/false,
+                    /*AllowFunction=*/true);
+  // Declared after an error too, so that its uses are not reported.
+  declare(Ctx.create<TypeAliasDecl>(A->getName(), A->getNameLoc(), T));
 }
 
 void Sema::checkUsingEnum(UsingEnumStmt *S) {
@@ -5101,7 +5200,7 @@ void Sema::checkLocalVar(VarDecl *V) {
   if (V->isGlobal()) {
     QualType Written = Declared->isReference() ? Declared->getReferent()
                                                : Declared;
-    if (!Written->isBuiltin(BuiltinTypeKind::Auto) &&
+    if (!hasPlaceholder(Written) &&
         !isa<DecltypeTypeRepr>(V->getTypeRepr()))
       V->setType(Declared->isReference()
                      ? Declared
@@ -5132,7 +5231,8 @@ void Sema::checkLocalVar(VarDecl *V) {
       return;
     }
     Declared = decltypeOf(Args[0], InitTy);
-    if (!Declared)
+    if (!Declared ||
+        !checkPlaceholder(D, Declared, Args[0]->getLoc(), Args[0]->getRange()))
       return;
   }
 
@@ -5146,7 +5246,7 @@ void Sema::checkLocalVar(VarDecl *V) {
       return;
     }
     QualType Referent = Declared->getReferent();
-    bool Deduce = Referent->isBuiltin(BuiltinTypeKind::Auto);
+    bool Deduce = hasPlaceholder(Referent);
     // The hidden variable of "for (T x : {a, b})" is told its type.
     QualType InitTy = checkExpr(Args[0], Deduce ? RangeListTy : Referent);
     if (!InitTy)
@@ -5164,17 +5264,33 @@ void Sema::checkLocalVar(VarDecl *V) {
       // "auto&&" takes anything, like "T&&" in a function template: for
       // an object still in use it is an ordinary reference to it, for a
       // value given up an rvalue reference.
-      bool Forwarding = Declared->isRValueReference() && !Referent.isConst();
+      bool Forwarding = Declared->isRValueReference() &&
+                        !Referent.isConst() && !Referent->isPointer();
       if (Declared->isRValueReference() && !Forwarding && isLValue(Args[0])) {
         error(Args[0]->getLoc(),
-              "'const auto&&' cannot be bound to an object that is still in "
-              "use; write 'const auto&'",
+              "'" + toString(Declared) + "' cannot be bound to an object "
+              "that is still in use; write '" +
+                  toString(Ctx.getReferenceType(Referent)) + "'",
               Args[0]->getRange());
         return;
       }
+      QualType Auto;
+      QualType Object = deducePlaceholder(Referent, InitTy, Auto);
+      if (!Object) {
+        error(Args[0]->getLoc(),
+              "'" + V->getName() + "' is declared '" + toString(Declared) +
+                  "', a reference to a pointer, and its initializer has type "
+                  "'" + toString(InitTy) + "'",
+              Args[0]->getRange());
+        return;
+      }
+      if (Forwarding && isLValue(Args[0]))
+        Auto = Ctx.getReferenceType(Auto);
+      if (!checkPlaceholder(V->getTypeRepr(), Auto, Args[0]->getLoc(),
+                            Args[0]->getRange()))
+        return;
       Declared = Ctx.getReferenceType(
-          QualType(InitTy.getType(), InitTy.isConst() || Referent.isConst()),
-          Declared->isRValueReference() && !isLValue(Args[0]));
+          Object, Declared->isRValueReference() && !isLValue(Args[0]));
     }
     Expr *Init = convertTo(Args[0], Declared, ConversionSite::Initialization);
     if (!Init)
@@ -5222,7 +5338,7 @@ void Sema::checkLocalVar(VarDecl *V) {
     return;
   }
 
-  bool IsAuto = Declared->isBuiltin(BuiltinTypeKind::Auto);
+  bool IsAuto = hasPlaceholder(Declared);
   bool IsConst = Declared.isConst() || V->isConstexpr();
 
   if (Declared->isVoid()) {
@@ -5257,7 +5373,20 @@ void Sema::checkLocalVar(VarDecl *V) {
             Args[0]->getRange());
       return;
     }
-    Ty = InitTy.withoutConst();
+    QualType Auto;
+    Ty = deducePlaceholder(Declared, InitTy.withoutConst(), Auto)
+             .withoutConst();
+    if (!Ty) {
+      error(Args[0]->getLoc(),
+            "'" + V->getName() + "' is declared '" +
+                toString(Declared.withoutConst()) + "', a pointer, and its "
+                "initializer has type '" + toString(InitTy) + "'",
+            Args[0]->getRange());
+      return;
+    }
+    if (!checkPlaceholder(V->getTypeRepr(), Auto, Args[0]->getLoc(),
+                          Args[0]->getRange()))
+      return;
     if (!requireConcrete(Ty, V->getNameLoc()))
       return;
     // The types match by construction; this checks that a class object
@@ -5841,10 +5970,18 @@ void Sema::checkStmt(Stmt *S) {
       QualType Here;
       if (!R->getValue()) {
         Here = Ctx.getVoidType();
-        if (Pending && RetTy->isReference()) {
-          error(R->getLoc(), "'" + CurFunction->getName() + "' returns a "
-                             "reference, and 'return;' has nothing to "
-                             "refer to");
+        if (Pending && !RetTy->isBuiltin(BuiltinTypeKind::Auto)) {
+          error(R->getLoc(), "'" + CurFunction->getName() + "' returns a " +
+                                 (RetTy->isReference()
+                                      ? "reference, and 'return;' has "
+                                        "nothing to refer to"
+                                      : "pointer, and 'return;' has none"));
+          CurFunction->setReturnType({});
+          return;
+        }
+        if (Pending && !checkPlaceholder(CurFunction->getReturnTypeRepr(),
+                                         Here, R->getLoc(), {})) {
+          CurFunction->setReturnType({});
           return;
         }
       } else {
@@ -6025,6 +6162,10 @@ void Sema::checkStmt(Stmt *S) {
 
   case Stmt::K_EnumDecl:
     checkLocalEnum(cast<EnumDeclStmt>(S));
+    return;
+
+  case Stmt::K_AliasDecl:
+    checkLocalAlias(cast<AliasDeclStmt>(S));
     return;
 
   case Stmt::K_UsingEnum:

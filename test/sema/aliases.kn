@@ -45,7 +45,9 @@ struct S {
 
 void f() {
     using Local = int32_t;
-    // CHECK-DAG: :[[@LINE-1]]:5: error: a type alias inside a function is not implemented yet; declare it at namespace scope or in a class
+    using Local = Boxed<int32_t>;
+    // CHECK-DAG: :[[@LINE-1]]:11: error: redefinition of 'Local'
+    // CHECK-DAG: :[[@LINE-3]]:11: note: previous
     Boxed b{};
     // CHECK-DAG: :[[@LINE-1]]:5: error: 'Boxed' is an alias template; say which type: 'Boxed<...>'
     Boxed<int32_t, int32_t> c{};

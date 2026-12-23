@@ -1,0 +1,16 @@
+// Aliases inside functions and "C auto" (spec §3.2, §4.7) in templates of
+// another module: the names mean what they mean where they are written.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/placeholders %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=OUT
+// COLD-DAG:  compiling lib
+// COLD-DAG:  compiling other
+// COLD-DAG:  compiling (root)
+// OUT:       3 8 8 6
+
+// The concept a body names changes: the instances made of it are checked
+// again.
+// RUN: sed -e 's/== 4;/== 8;/' %S/Inputs/placeholders/lib/lib.kn > %t/src/lib/lib.kn
+// RUN: not %kernc %t/src --cache-dir %t/cache -o %t/a 2>&1 | FileCheck %s --check-prefix=CHANGED
+// CHANGED:   error: the type worked out for 'auto' does not satisfy its concept: 'int32_t' does not satisfy 'Word'

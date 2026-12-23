@@ -69,20 +69,22 @@ Stmt *Parser::parseStatement() {
   case tok::kw_using:
     if (peek().is(tok::kw_enum))
       return parseUsingEnum();
-    errorAtCur("a type alias inside a function is not implemented yet; "
-               "declare it at namespace scope or in a class");
-    return nullptr;
+    return parseLocalAlias();
   case tok::kw_enum: {
+    if (dropElaborated())
+      return parseStatement();
     auto *E = llvm::cast_or_null<EnumDecl>(parseEnum(/*Local=*/true));
     if (!E)
       return nullptr;
     // A type from here to the end of the block.
-    LocalTypeNames.push_back(E->getName());
+    noteLocalType(E->getName());
     return Ctx.create<EnumDeclStmt>(E, rangeFrom(Start));
   }
   case tok::kw_struct:
   case tok::kw_class:
   case tok::kw_union:
+    if (dropElaborated())
+      return parseStatement();
     // C++ [class.local]; skipped whole, braces and all.
     if (cur().is(tok::kw_union) && peek().is(tok::l_brace))
       errorAtCur("a union needs a name; a union without one, whose members "
@@ -96,6 +98,12 @@ Stmt *Parser::parseStatement() {
     return parseSwitchStmt();
   case tok::kw_extern:
     errorAtCur("an 'extern' declaration belongs outside of functions");
+    return nullptr;
+  case tok::kw_template:
+    errorAtCur("a template cannot be declared inside a function, as in C++");
+    return nullptr;
+  case tok::kw_friend:
+    errorAtCur("'friend' is written inside the class that gives access");
     return nullptr;
   case tok::kw_namespace:
     errorAtCur("Kern has no namespace aliases; write the name of the module");
@@ -199,7 +207,7 @@ CompoundStmt *Parser::parseCompoundStmt() {
   llvm::SMLoc Start = cur().getLocation();
   consume(); // '{'
   llvm::scope_exit Forget(
-      [&, Size = LocalTypeNames.size()] { LocalTypeNames.resize(Size); });
+      [&, Size = LocalTypeNames.size()] { LocalTypeNames.truncate(Size); });
   auto Names = lambdaScope();
 
   llvm::SmallVector<Stmt *, 16> Body;
@@ -291,10 +299,10 @@ Stmt *Parser::leaveOutStatement(size_t First, size_t Open) {
   }
   // "if (using T = ...; c)": T is a type in what is left out.
   size_t Known = LocalTypeNames.size();
-  llvm::scope_exit Forget([&] { LocalTypeNames.resize(Known); });
+  llvm::scope_exit Forget([&] { LocalTypeNames.truncate(Known); });
   if (Tokens[Open + 1].is(tok::kw_using) &&
       Tokens[Open + 2].is(tok::identifier))
-    LocalTypeNames.push_back(Tokens[Open + 2].getText());
+    noteLocalType(Tokens[Open + 2].getText());
   if (Tokens[First].is(tok::kw_switch) && cur().is(tok::l_brace))
     skipBalanced(); // "case" means nothing without the switch
   else
@@ -326,9 +334,8 @@ bool Parser::parseInitStatement(Stmt *&Init, const char *Before) {
   if (tryConsume(tok::semi))
     return true; // "if (; cond)"
   if (cur().is(tok::kw_using)) {
-    errorAtCur("a type alias inside a function is not implemented yet; "
-               "declare it at namespace scope or in a class");
-    return false;
+    Init = parseLocalAlias();
+    return Init != nullptr;
   }
   if (isStartOfDeclaration()) {
     VarDecl *Var = parseVarDecl(/*InForInit=*/true);
@@ -648,6 +655,24 @@ Stmt *Parser::parseSwitchHeaderAndBody() {
                                 rangeFrom(Start));
 }
 
+Stmt *Parser::parseLocalAlias() {
+  llvm::SMLoc Start = cur().getLocation();
+  Token Name = peek();
+  bool Named = Name.is(tok::identifier) && peek(2).is(tok::equal);
+  auto *A = llvm::cast_or_null<AliasDecl>(parseAlias(/*Local=*/true));
+  if (!A) {
+    if (!Named)
+      return nullptr;
+    // Known as a type all the same, so that its uses are quiet.
+    skipToStmtEnd();
+    A = Ctx.create<AliasDecl>(Name.getText(), Name.getLocation(), nullptr,
+                              rangeFrom(Start));
+  }
+  // A type from here to the end of the block.
+  noteLocalType(A->getName());
+  return Ctx.create<AliasDeclStmt>(A, rangeFrom(Start));
+}
+
 // using-enum:
 //   'using' 'enum' type ';'
 Stmt *Parser::parseUsingEnum() {
@@ -715,6 +740,10 @@ Stmt *Parser::parseForLoop() {
   rejectAttributes();
   if (tryConsume(tok::semi)) {
     // no initializer
+  } else if (cur().is(tok::kw_using)) {
+    Init = parseLocalAlias();
+    if (!Init)
+      return nullptr;
   } else if (isStartOfDeclaration()) {
     VarDecl *Var = parseVarDecl(/*InForInit=*/true);
     if (!Var)

@@ -273,6 +273,8 @@ constexpr size_t N = 16;
 - **函数指针类型只能用 `using` 起别名**：`using Callback = void(*)(int32_t);`。不能直接写在变量或参数声明里。函数类型 `R(Args...)` 还可以做模板实参（`std::function<int32_t(int32_t)>`）。见 §4.3。
 - C 风格的数组声明符 `int32_t a[10];` 不存在，用 `std::array<int32_t, 10>`（§4.5）。
 - **函数只在命名空间作用域和类里声明**。C++ 把函数体里的 `int32_t g(int32_t);`、`P p();` 读成函数声明（[basic.link]/6），Kern 报错说明这一点，后面用到这个名字不再报错。
+- **说明符**（`static`、`constexpr`、`consteval`、`constinit`、`const`、`virtual`、`implicit`、`mutable`）之间不分先后，也可以写在类型后面，和 C++ 一样：`const static int32_t n = 1;`、`int32_t constexpr k = 2;`。同一个写两次报错（C++ 也不允许，clang 只警告）；`constexpr`、`consteval`、`constinit` 只能写一个。
+- **类型只写名字**，前面不加 `struct`、`class`、`enum`。C++ 的 `struct S s;`、`enum E e;` 报错，提示去掉那个词，声明照常检查。
 - **还没有结构化绑定**（`auto [a, b] = p;`）：报一条错，几个名字照样声明，后面用到它们不再报错。
 
 ### 3.2 初始化：三种写法，各管一件事
@@ -288,6 +290,7 @@ std::vector<int32_t> v = {1, 2, 3};     // ③ 列表初始化
 - ③ `T x = {elems...};`：只会匹配接受 `std::initializer_list<E>` 的构造函数，以及 `std::array<T, N>`（给它的元素赋初值，见 §4.5）。
 - **`T x(args);` 这种写法不存在**，所以没有 most vexing parse。
 - `auto x = {1, 2};` 和 `auto x{1};` 不允许，避免 C++ 里推导出 `initializer_list` 的意外。
+- `auto` 可以放在指针里，和 C++ 一样：`auto* p = &x;`、`const auto* q = &x;`、`auto** pp = &p;`、`auto*& r = p;`。初始值不是指针时报错，`auto* p = nullptr;` 也推不出来。前面可以写一个 concept：`Small auto x = f();`、`const Same<int32_t> auto& y = x;`、`Ref decltype(auto) z = (x);`，推出来的类型不满足时报错并说明为什么（§8.7）。变量、循环变量、返回类型、lambda 的 `-> C auto` 都可以。
 - 花括号里最后一个值后面可以有逗号（`{a, b,}`），和 C++ 一样，一行一个值时方便增删；`{,}` 不行。
 
 **③ 的细节（M6b）。**
@@ -1244,7 +1247,11 @@ std::vector<int32_t>::iterator it = v.begin();
 - 名字不能和类的其他成员相同，也不能和类同名。和命名空间作用域的别名一样不分先后，绕回自己报错，没被用到的也检查。C++ 里成员声明（函数体、默认实参、默认成员初始值之外）只看得见前面声明的成员，所以 `using A = B; using B = int32_t;` 在 C++ 里是错的，Kern 接受。一种情况报错：类外面也有这个名字的类型，类里在成员别名（或嵌套的类、枚举）声明之前就用到了它。C++ 在那里找到的是外面的类型，之后才是成员，同一个名字在类里有两个意思（[class.member.lookup]/6，不要求报错，g++ 报，clang 不报），Kern 一律是成员，结果会和 clang 不同。
 - 类模板的每个实例各有一份，`Box<int32_t>::value_type` 和 `Box<bool>::value_type` 是不同的类型；别名里的错误在实例化时针对这组实参报告，和 C++ 一样。右边可以用 `decltype`（§4.7）。
 - 有了它，类型特征就能照 C++ 的写法写：`std::remove_reference_t`、`std::remove_const_t`、`std::remove_cvref_t`（`lib/std/type_traits.kn`，主模板加偏特化，`type` 成员）。标准库容器有 C++ 的成员类型：`value_type`、`size_type`、`reference`、`pointer`、`iterator`、`const_iterator` 等，`unordered_map` 有 `key_type`、`mapped_type`，`expected` 有 `error_type`。
-- 还没有的：类里的别名模板（`template<class U> using rebind = ...;`）；函数里的 `using`；`using a::b;` 和 `using namespace`。
+- 还没有的：类里的别名模板（`template<class U> using rebind = ...;`）；`using a::b;` 和 `using namespace`。
+
+**函数里的别名。** `using T = int32_t;` 可以写在函数体的任何一个块里，也可以是 `if`、`switch`、`for` 括号里的第一条语句（C++23）。从声明处到块结束有效，先声明后使用；内层块可以再声明一个同名的，也可以用变量遮住它。模板里的别名可以依赖模板参数，每个实例各算一次。和 C++ 一样，函数里不能声明别名模板。
+
+和 C++ 不同的两处：同一个作用域里把同一个别名写两遍报错，哪怕类型相同（C++ 允许，为的是同一个 `typedef` 从几个头文件里进来，Kern 没有头文件）；右边不能定义类型（`using D = struct { ... };`），直接写 `struct D { ... };`。
 
 函数模板也一样：§8.6 比较两个模板时把别名换成它代表的类型，`f(Twin<T>)` 和 `f(pair<T, T>)` 是重复定义。
 
@@ -1374,6 +1381,7 @@ public:
 ```
 
 - 转换运算符 `operator T()` 也默认是 explicit 的，要隐式转换就标 `implicit`。
+- 没有 C++20 的 `explicit(条件)`，也没有 `implicit(条件)`。要按模板参数决定能不能隐式转换，写两个构造函数，用 `requires` 分开：`implicit Box(T x) requires (sizeof(T) <= 4)` 和 `Box(T x) requires (sizeof(T) > 4)`。参数相同、`requires` 子句不同的构造函数是两个不同的构造函数，和成员函数一样。
 - 每次隐式转换**最多经过一次**用户定义的转换。
 
 **目前实现到哪里（M5）**。两种都已经实现：
@@ -1568,7 +1576,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 ## 6. 函数
 
 - 写法和 C++ 一样：返回类型写在前面，或者用尾置返回类型。
-- **返回类型可以从函数体推导**（M7）：`auto f()`、`auto& f()`、`const auto& f()`，规则和 C++14 一样。第一条带值的 `return` 定下类型（`auto` 去掉 `const` 和引用；`auto&` 保留 `const`），以后每条 `return` 推出的类型都必须相同，否则报错；没有带值的 `return` 时是 `void`。函数可以在推出类型之后递归调用自己，之前调用报错。`return nullptr;` 推不出类型。
+- **返回类型可以从函数体推导**（M7）：`auto f()`、`auto& f()`、`const auto& f()`、`auto* f()`、`auto&& f()`、`decltype(auto) f()`，前面可以有 concept（`Small auto f()`），规则和 C++14 一样。第一条带值的 `return` 定下类型（`auto` 去掉 `const` 和引用；`auto&` 保留 `const`），以后每条 `return` 推出的类型都必须相同，否则报错；没有带值的 `return` 时是 `void`。函数可以在推出类型之后递归调用自己，之前调用报错。`return nullptr;` 推不出类型。`auto&&` 按转发引用推：返回还在用的对象时是 `T&`，返回 `std::move(x)` 时是 `T&&`。虚函数的返回类型要写出来，和 C++ 一样：覆盖它的函数要返回同样的类型。
   - 调用的地方需要知道类型时，被调用的函数体会被提前检查，所以函数写在调用之后也可以（Kern 的声明本来就不分先后）。
   - **导出的普通函数、导出的类的成员函数不能这样写**，要写出返回类型：别的模块只看声明，类型来自函数体，就等于把函数体变成了接口的一部分，改函数体就要重编所有用户。模板（包括类模板的成员、成员函数模板）、没导出的函数、lambda 可以。和 C++ 不同的地方只有这一条。导出的模板的特化随模板导出，规则一样；只有根模块里的特化例外（`std::formatter<Point>` 写在程序里时 `auto parse(...)` 可以），因为没有模块 import 根模块。
   - 函数体是在别的时候才检查的（约束问到它的返回类型时，比如 `std::format` 的 `formattable` 问用户 `format` 的返回类型），这时用到的模板实例和编译器写的成员照常生成代码：以前它们被当成"只为返回类型检查"的那部分，不生成代码，又不会再检查一次，编译期调用它们时报"在自己的函数体里调用自己"。
@@ -1687,7 +1695,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 
 ### 7.2 控制流
 
-- `if`、`if (init; cond)`、`if constexpr`、`while`、`do-while`、C 风格 `for`、range-for `for (auto& x : v)`，都和 C++ 一样。`init` 可以是一个声明、一个表达式，或者空的（`if (; b)`）；还不能是类型别名。
+- `if`、`if (init; cond)`、`if constexpr`、`while`、`do-while`、C 风格 `for`、range-for `for (auto& x : v)`，都和 C++ 一样。`init` 可以是一个声明、一个表达式，或者空的（`if (; b)`）；也可以是一个类型别名（C++23）。
 - 条件里不能声明变量：C++ 的 `if (T x = f())` 写成 `if (T x = f(); x)`，条件是什么写在明处；`while (T x = f())` 把声明放进循环体，用 `break` 离开。
 - `for` 的循环体、range-for 的循环体、`if` 的分支、`switch` 的每个 `case` 不能再声明这条语句自己的变量（`for (int32_t i = 0; ...) { int32_t i = 5; }`），和 C++ 一样报重定义（[basic.scope.block]/2）；里面再套一层块就可以。`while`、`do` 的循环体可以遮住外面的名字，和普通的块一样。
 - 返回 `void` 的函数里可以写 `return g();`，只要 `g()` 也是 `void`，和 C++ 一样。泛型代码靠它把调用的结果原样交出去，不用区分有没有返回值。
@@ -1900,7 +1908,7 @@ int32_t zip(pair<As, Bs>... ps); // 每个实参给 As、Bs 各一个元素
 
 - 类模板、别名模板、变量模板的主模板只能有一个包，并且必须是最后一个模板参数（偏特化见 §8.6），和 C++ 一样。
 - 函数模板里包后面的参数，如果既没有默认值，函数参数里也没有能推出它的地方（只出现在 `typename B::type`、`decltype` 里不算），在声明处就报错："template parameter 'B' comes after the parameter pack 'As', so it cannot be written in a call; ..."（`test/sema/packs-anywhere.kn`）。C++ 规定这种模板不合法（[temp.param]/14），clang 和 GCC 收下声明，到每次调用时才失败。
-- `auto... args` 还没有，要写成 `template<typename... Ts>` 加 `Ts... args`。
+- `auto... args` 是 `template<typename... Ts>` 加 `Ts... args` 的简写，和 C++ 一样；`Small auto... args` 要求每个实参都满足 `Small`。函数、成员函数、lambda 都可以。
 - 带约束的包（`template<Small... Ts>`）还没有，约束写成 `requires (Small<Ts> && ...)`。
 - 展开只能出现在上面三个地方，外加成员包的初始化（`elems{vs}...`，见下面）、基类列表和类里的 `using` 声明（见下面），以及 lambda 的捕获（§6.1）。
 

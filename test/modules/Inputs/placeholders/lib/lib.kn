@@ -1,0 +1,20 @@
+import std;
+
+// Not exported: only the bodies of lib name it.
+template <typename T> concept Word = sizeof(T) == 4;
+export template <typename T> concept Small = sizeof(T) <= 4;
+
+struct Cell { int32_t n; };
+template <typename T> auto* address(T& x) { return &x; }
+
+export template <typename T> Small auto shrink(T x) {
+    using Wide = T;
+    using Local = Cell;
+    Wide w = x;
+    Local c{static_cast<int32_t>(w) + 1};
+    Word auto r = c.n;
+    auto* p = address(r);
+    return *p;
+}
+export template <typename T> Word auto same(T x) { return x; }
+export int32_t total(Small auto... xs) { return (0 + ... + xs); }

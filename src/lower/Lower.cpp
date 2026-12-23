@@ -1466,6 +1466,7 @@ void Lowerer::Impl::emitStmtImpl(const Stmt *S) {
   case Stmt::K_Null:
   case Stmt::K_StaticAssert:
   case Stmt::K_EnumDecl:
+  case Stmt::K_AliasDecl:
   case Stmt::K_UsingEnum:
   case Stmt::K_Fallthrough: // the switch below sees it
     return;

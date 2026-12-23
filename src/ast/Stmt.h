@@ -31,6 +31,7 @@ public:
     K_Switch,
     K_Fallthrough,
     K_EnumDecl,
+    K_AliasDecl,
     K_UsingEnum,
     K_RangeFor,
   };
@@ -89,6 +90,19 @@ public:
 
 private:
   EnumDecl *D;
+};
+
+/// "using T = int32_t;" inside a function: a name for the type until the
+/// end of the block.
+class AliasDeclStmt : public Stmt {
+public:
+  AliasDeclStmt(AliasDecl *D, llvm::SMRange Range)
+      : Stmt(K_AliasDecl, Range), D(D) {}
+  AliasDecl *getDecl() const { return D; }
+  static bool classof(const Stmt *S) { return S->getKind() == K_AliasDecl; }
+
+private:
+  AliasDecl *D;
 };
 
 /// "using enum Color;": the names of the enum can be written on their

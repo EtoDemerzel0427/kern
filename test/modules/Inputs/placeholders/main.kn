@@ -1,0 +1,10 @@
+import std;
+import lib;
+import other;
+
+struct Cell { double d; }; // not lib's
+
+int32_t main() {
+    const lib::Small auto& a = other::twice(4);
+    std::println("{} {} {} {}", lib::shrink(2.5), lib::shrink(7), a, lib::total(1, 2, 3));
+}

@@ -277,10 +277,9 @@ int32_t main() {
 
 //--- if3-alias.kn
 int32_t main() {
-    if (using T = int32_t; true) { T x = 1; } // expect-error: a type alias inside a function is not implemented yet
+    if (using T = int32_t; true) { T x = 1; }
     return 0;
 }
-// differs: 7.2
 
 //--- if5-consteval.kn
 import std;
@@ -948,7 +947,7 @@ int32_t main() {
 int32_t main() {
     extern int32_t z; // expect-error: an 'extern' declaration belongs outside of functions
     namespace n = std; // expect-error: Kern has no namespace aliases
-    using T = int32_t; // expect-error: a type alias inside a function is not implemented yet
+    using T = int32_t;
     typedef int32_t U; // expect-error: 'typedef' is not part of Kern
     struct S { int32_t a; }; // expect-error: a class inside a function is not implemented yet
     int32_t a = 1, b = 2; // expect-error: a declaration introduces exactly one name

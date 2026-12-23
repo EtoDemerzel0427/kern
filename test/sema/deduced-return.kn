@@ -19,7 +19,7 @@ auto& temp() { return 5; }
 auto& none() { }
 // CHECK-DAG: :[[@LINE-1]]:17: error: 'none' returns a reference worked out from its return statements, and has none that returns a value
 auto&& fwd() { return 1; }
-// CHECK-DAG: :[[@LINE-1]]:1: error: 'auto&&' as a return type is not implemented; write 'auto', 'auto&' or 'const auto&'
+// CHECK-DAG: :[[@LINE-1]]:23: error: cannot return a reference to a temporary value; it is destroyed when 'fwd' returns
 struct S {
     auto f();
     // CHECK-DAG: :[[@LINE-1]]:5: error: a member function whose return type is worked out from its body is defined inside its class

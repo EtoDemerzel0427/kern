@@ -424,6 +424,26 @@ Token Lexer::lexIdentifierOrKeyword(const char *Start) {
     if (std::optional<Token> Type = lexCxxIntegerType(Start, Text))
       return *Type;
   if (const char *Hint = It->second.Hint) {
+    if (Text == "explicit") {
+      // "explicit(sizeof(T) > 4) Box(T)", skipped with its condition.
+      const char *Open = Cur;
+      while (*Open == ' ' || *Open == '\t')
+        ++Open;
+      const char *Close = Open;
+      unsigned Depth = 0;
+      while (*Open == '(' && *Close) {
+        Depth += *Close == '(';
+        if (*Close++ == ')' && --Depth == 0)
+          break;
+      }
+      if (Close != Open) {
+        error(Start, "'explicit(condition)' is not part of Kern; write the "
+                     "constructor twice, one of them 'implicit', each with a "
+                     "requires-clause that says when it is meant");
+        Cur = Close;
+        return lex();
+      }
+    }
     error(Start, "'" + Text + "' is not part of Kern; " + Hint);
     // C++'s alternative tokens ([lex.digraph]) go on as the operator they
     // spell, so that "a and b" reports one error.

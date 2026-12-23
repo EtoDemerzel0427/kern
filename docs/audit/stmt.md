@@ -44,7 +44,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 |---|---|---|---|
 | [stmt.pre]/1 | 语句按顺序执行 | 同 | |
 | /1 | 初始化语句：声明、表达式、空语句 | 同 | if3-init、switch7-init、ranged1-init（审计中改的） |
-| /1 | 初始化语句是 `using T = ...;`（C++23） | 无 | if3-alias：函数里还没有类型别名（§3.1） |
+| /1 | 初始化语句是 `using T = ...;`（C++23） | 同 | if3-alias（审 [dcl.typedef] 时加的） |
 | /1 | 语句前面的属性 | 异 | attributes：语句的属性只有 `[[fallthrough]]`；其他的留到审 [dcl.attr] 时 |
 | /1 | `try` 块 | 异 | try-block：没有异常（§9） |
 | /4、6、7 | 条件是一个声明：`if (T x = f())` | 异 | pre5-declaration-as-condition（§7.2） |
@@ -104,7 +104,8 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [stmt.return.coroutine] | `co_return` | 无 | 没有协程 |
 | [stmt.goto]/1 | `goto` | 异 | label1-goto（§7.2） |
 | [stmt.dcl]/1 | 里层的声明遮住外层的 | 同 | block1-scopes |
-| /1 | 函数里的类型别名、类 | 无 | dcl1-other-declarations；留到审 [dcl.typedef]、[class.local] 时 |
+| /1 | 函数里的类型别名 | 同 | 见 `dcl.spec.md` |
+| /1 | 函数里的类 | 无 | dcl1-other-declarations；留到审 [class.local] 时 |
 | /1 | 函数里的 `extern` 声明、函数声明、命名空间别名 | 异 | dcl1-other-declarations（§3.1、§2） |
 | /2 | 不能跳过变量的初始化 | 同 | dcl2-jump-past-a-variable |
 | /2 | 一个 `case` 里的变量在下一个 `case` 里 | 异 | dcl2-each-case-a-scope：每个 `case` 是一个作用域（§7.3） |
@@ -114,6 +115,5 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 ## 留下的问题
 
 - `[[likely]]`、`[[unlikely]]`、`[[maybe_unused]]`、`[[assume]]` 留到审 [dcl.attr] 时。
-- 函数里的类型别名和类留到审 [dcl.typedef]、[class.local] 时。
+- 函数里的类留到审 [class.local] 时。
 - `std::initializer_list l = {1, 2};`（省略模板实参）还推导不出来，要写 `std::initializer_list<int32_t>`。留到审 [over.match.class.deduct] 时。
-- `for (std::integral auto x : v)`：变量的类型还不能写成带约束的 `auto`，普通变量也不行。留到审 [dcl.spec.auto] 时。

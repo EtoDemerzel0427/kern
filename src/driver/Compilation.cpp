@@ -431,7 +431,7 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   // Step 2: the imports of every file, and the modules they name. Those
   // are loaded to the end before this module goes on.
   std::vector<std::unique_ptr<Parser>> Parsers;
-  for (const std::vector<Token> &FileTokens : Tokens) {
+  for (std::vector<Token> &FileTokens : Tokens) {
     Parsers.push_back(std::make_unique<Parser>(FileTokens, Ctx, Diags));
     Parsers.back()->setSkipBodies(InterfaceOnly);
     for (ImportDecl &Import : Parsers.back()->parseImports())

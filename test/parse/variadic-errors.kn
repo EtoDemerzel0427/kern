@@ -7,8 +7,6 @@ void c(int32_t... xs) {}
 // CHECK-DAG: :[[@LINE-1]]:15: error: a parameter pack has a type that names a template parameter pack, as in 'template<typename... Ts>' and 'Ts... args'
 template<typename T> void d(T... xs) {}
 // CHECK-DAG: :[[@LINE-1]]:30: error: a parameter pack has a type that names a template parameter pack, as in 'template<typename... Ts>' and 'Ts... args'
-template<typename... Ts> void e(auto... xs) {}
-// CHECK-DAG: :[[@LINE-1]]:37: error: 'auto...' is not implemented yet; name the pack: 'template<typename... Ts>' and 'Ts... args'
 template<typename... Ts> int32_t f(Ts... xs) { return (xs + ... - 1); }
 // CHECK-DAG: :[[@LINE-1]]:65: error: the operator on both sides of '...' in a fold must be the same
 template<typename... Ts, typename U> struct g {};

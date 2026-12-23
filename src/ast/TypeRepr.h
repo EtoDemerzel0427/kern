@@ -58,6 +58,11 @@ public:
   Kind getKind() const { return TheKind; }
   bool isConst() const { return IsConst; }
   llvm::SMRange getRange() const { return Range; }
+  /// "C auto", "C<A> decltype(auto)": the condition "C<auto, A>" on the
+  /// type worked out for the placeholder, in which the name "auto" stands
+  /// for that type (Sema::checkPlaceholder). Null without one.
+  Expr *getPlaceholderConstraint() const { return Constraint; }
+  void setPlaceholderConstraint(Expr *E) { Constraint = E; }
 
 protected:
   TypeRepr(Kind K, bool IsConst, llvm::SMRange Range)
@@ -67,6 +72,7 @@ private:
   Kind TheKind;
   bool IsConst;
   llvm::SMRange Range;
+  Expr *Constraint = nullptr;
 };
 
 class BuiltinTypeRepr : public TypeRepr {
@@ -251,6 +257,10 @@ public:
 private:
   Expr *Operand;
 };
+
+/// The "auto" or "decltype(auto)" in "const auto*&", or null if every part
+/// of the type is written.
+const TypeRepr *findPlaceholder(const TypeRepr *T);
 
 /// Prints the type the way a C++ programmer would write it.
 void printTypeRepr(const TypeRepr *T, llvm::raw_ostream &OS);

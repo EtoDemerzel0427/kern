@@ -280,6 +280,10 @@ TypeLayout getScalarLayout(QualType T);
 /// one byte, which nothing reads or writes.
 bool isEmptyClass(QualType T);
 
+/// "auto", "const auto*", "auto&": what the type is stays open until
+/// something is matched against it (Sema::deducePlaceholder).
+bool hasPlaceholder(QualType T);
+
 /// Calls Visit for every class and enum that T is made of: T itself,
 /// what it points or refers to, and the template arguments of each such
 /// class, at any depth. Visit gets the module the type is named after and

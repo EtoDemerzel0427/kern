@@ -11,7 +11,7 @@
 
 using namespace kern;
 
-Parser::Parser(llvm::ArrayRef<Token> Tokens, ASTContext &Ctx,
+Parser::Parser(llvm::MutableArrayRef<Token> Tokens, ASTContext &Ctx,
                DiagnosticEngine &Diags)
     : Tokens(Tokens), PrevEnd(Tokens.front().getLocation()), Ctx(Ctx),
       Diags(Diags) {
@@ -485,6 +485,20 @@ unsigned Parser::conceptNameLength(unsigned Offset) const {
   return I - Offset;
 }
 
+unsigned Parser::constrainedAutoLength(unsigned Offset) const {
+  unsigned Name = conceptNameLength(Offset);
+  if (Name == 0)
+    return 0;
+  if (peek(Offset + Name).is(tok::kw_auto))
+    return Name + 1;
+  if (peek(Offset + Name).is(tok::kw_decltype) &&
+      peek(Offset + Name + 1).is(tok::l_paren) &&
+      peek(Offset + Name + 2).is(tok::kw_auto) &&
+      peek(Offset + Name + 3).is(tok::r_paren))
+    return Name + 4;
+  return 0;
+}
+
 bool Parser::parseConceptName(ConceptName &Out) {
   Out.Start = cur().getLocation();
   std::string Qualifier;
@@ -839,7 +853,7 @@ unsigned Parser::typeNameLength(unsigned Offset) const {
     Name = Q.Name.getText();
   }
   if (Length == 0)
-    return 0;
+    return First == Offset ? constrainedAutoLength(Offset) : 0;
   Length += First;
   // "Ts...[I]": a type picked from a pack by index.
   if (Length == First + 1 && peek(Length).is(tok::ellipsis) &&
@@ -927,6 +941,11 @@ bool Parser::expect(tok::TokenKind Kind, const llvm::Twine &Context) {
 }
 
 void Parser::error(llvm::SMLoc Loc, const llvm::Twine &Msg) {
+  // A word the lexer rejected is not reported again for being in the way.
+  if (Diags.hasErrorAt(Loc)) {
+    Diags.countError();
+    return;
+  }
   Diags.error(Loc, Msg);
 }
 
@@ -1109,8 +1128,97 @@ void Parser::rejectConstevalVariable() {
                       "computed while compiling; a constant is 'constexpr'");
 }
 
+void Parser::orderSpecifiers() {
+  // Where the parser expects each of them.
+  static const tok::TokenKind Order[] = {
+      tok::kw_virtual,   tok::kw_implicit,  tok::kw_mutable,
+      tok::kw_static,    tok::kw_constinit, tok::kw_constexpr,
+      tok::kw_consteval, tok::kw_const};
+  auto Rank = [&](const Token &T) {
+    return llvm::find(Order, T.getKind()) - std::begin(Order);
+  };
+  size_t End = Index;
+  while (Rank(Tokens[End]) != std::size(Order))
+    ++End;
+  // "int32_t static x": moved in front of the type, with a 'const' among
+  // them. A 'const' alone is part of the type (parseType).
+  if (unsigned Length = typeNameLength(End - Index)) {
+    size_t Behind = End + Length;
+    size_t Stop = Behind;
+    bool Any = false;
+    for (; Rank(Tokens[Stop]) != std::size(Order); ++Stop)
+      Any |= Tokens[Stop].isNot(tok::kw_const);
+    // "int32_t implicit = 1;": meant as the name, which has its own error.
+    if (Any && Tokens[Stop].isOneOf(tok::identifier, tok::star, tok::amp,
+                                    tok::ampamp, tok::kw_operator)) {
+      std::rotate(Tokens.begin() + End, Tokens.begin() + Behind,
+                  Tokens.begin() + Stop);
+      End += Stop - Behind;
+    }
+  }
+  if (End - Index < 2)
+    return;
+  // One written twice goes to the front, where it is passed over.
+  auto Run = Tokens.slice(Index, End - Index);
+  llvm::SmallVector<Token, 4> Again, Once;
+  for (const Token &T : Run) {
+    bool Seen = llvm::any_of(
+        Once, [&](const Token &O) { return O.getKind() == T.getKind(); });
+    (Seen ? Again : Once).push_back(T);
+  }
+  llvm::stable_sort(Once, [&](const Token &A, const Token &B) {
+    return Rank(A) < Rank(B);
+  });
+  llvm::copy(Again, Run.begin());
+  llvm::copy(Once, Run.begin() + Again.size());
+  for (size_t N = Again.size(); N != 0; --N) {
+    errorAtCur("'" + cur().getText() + "' is written twice");
+    ++Index;
+  }
+}
+
+bool Parser::dropElaborated() {
+  if (!cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union,
+                     tok::kw_enum) ||
+      peek().isNot(tok::identifier) || !isTypeName(peek()))
+    return false;
+  unsigned Length = typeNameLength(1);
+  const Token &After = peek(1 + Length);
+  // "struct R final {", "class Box<T> {", "enum E : int32_t" are something
+  // else.
+  if (Length == 0 || After.getText() == "final" ||
+      !After.isOneOf(tok::identifier, tok::star, tok::amp, tok::ampamp,
+                     tok::kw_const, tok::greater, tok::comma, tok::r_paren))
+    return false;
+  errorAtCur("a type is named by its name alone in Kern; leave out '" +
+             cur().getText() + "' in front of '" + peek().getText() + "'");
+  consume();
+  return true;
+}
+
+void Parser::rejectMemberSpecifiers(const char *What) {
+  while (cur().isOneOf(tok::kw_mutable, tok::kw_virtual, tok::kw_implicit,
+                       tok::kw_extern)) {
+    errorAtCur(llvm::Twine(What) + " cannot be '" + cur().getText() + "'" +
+               (cur().is(tok::kw_mutable)
+                    ? ": the word is for data members a const object can "
+                      "still change"
+                : cur().is(tok::kw_virtual)
+                    ? ": the word is for member functions a derived class "
+                      "can override"
+                : cur().is(tok::kw_implicit)
+                    ? ": the word is for constructors and conversion "
+                      "operators, inside their class"
+                    : ""));
+    consume();
+  }
+}
+
 bool Parser::isStartOfDeclaration() const {
   switch (cur().getKind()) {
+  case tok::kw_mutable: // not here, which parseVarDecl says
+  case tok::kw_virtual:
+  case tok::kw_implicit:
   case tok::kw_const:
   case tok::kw_constexpr:
   case tok::kw_consteval:
@@ -1137,12 +1245,22 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
   llvm::SMLoc Start = cur().getLocation();
 
   bool IsConst = tryConsume(tok::kw_const);
+  dropElaborated();
   // "typename T::Kind": what follows the "::" is a type as well.
   bool Typename = tryConsume(tok::kw_typename);
   // "requires { typename T::Kind; }" and "requires { typename vector<T>; }"
   // both start with the word; only the first has a member behind it.
   bool MemberNeeded = Typename;
   Typename |= AfterTypename;
+
+  // "C auto", "C<A> decltype(auto)": the type worked out has to satisfy C.
+  Expr *Constraint = nullptr;
+  if (!Typename && constrainedAutoLength(0) != 0) {
+    ConceptName C;
+    if (!parseConceptName(C))
+      return nullptr;
+    Constraint = makeConceptCheck(C, "auto");
+  }
 
   if (cur().is(tok::kw_decltype) && !MemberNeeded) {
     // "decltype(e)": the type of an expression.
@@ -1159,9 +1277,22 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
                      "cannot have 'const', '*' or '&' with it");
         return nullptr;
       }
-      return Ctx.create<DecltypeTypeRepr>(nullptr, false, rangeFrom(Start));
+      auto *T =
+          Ctx.create<DecltypeTypeRepr>(nullptr, false, rangeFrom(Start));
+      T->setPlaceholderConstraint(Constraint);
+      return T;
     }
     Expr *Operand;
+    if (cur().is(tok::r_paren)) {
+      errorAtCur("'decltype' needs the expression whose type is meant");
+      return nullptr;
+    }
+    if (unsigned Length = typeNameLength();
+        Length != 0 && peek(Length).is(tok::r_paren)) {
+      errorAtCur("'decltype' gives the type of an expression, and this is a "
+                 "type already; write it on its own");
+      return nullptr;
+    }
     {
       llvm::SaveAndRestore<bool> NotEvaluated(InUnevaluated, true);
       Operand = parseExpression();
@@ -1247,6 +1378,18 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
     return nullptr;
   }
   consume();
+  // "auto int32_t x": 'auto' from before C++11. The type is taken.
+  if (BK == BuiltinTypeKind::Auto && typeNameLength() != 0 &&
+      cur().isNot(tok::identifier) && cur().isNot(tok::kw_decltype)) {
+    errorAtCur("'auto' stands for a type that is worked out; next to '" +
+               cur().getText() + "' it says nothing and is left out");
+    BK = getBuiltinTypeKind(cur().getKind());
+    consume();
+  } else if (BK && BK != BuiltinTypeKind::Auto && cur().is(tok::kw_auto)) {
+    errorAtCur("'auto' stands for a type that is worked out; next to a type "
+               "it says nothing and is left out");
+    consume();
+  }
 
   llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
   bool HasTemplateArgs =
@@ -1316,8 +1459,10 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
   }
 
   TypeRepr *T;
-  if (BK)
+  if (BK) {
     T = Ctx.create<BuiltinTypeRepr>(*BK, IsConst, rangeFrom(Start));
+    T->setPlaceholderConstraint(Constraint);
+  }
   else if (PackIndex)
     T = Ctx.create<PackIndexTypeRepr>(Name, IsConst, PackIndex,
                                       rangeFrom(Start));
@@ -1892,7 +2037,7 @@ Decl *Parser::parseTemplateDecl() {
   Expr *Trailing = nullptr;
   if (auto *F = llvm::dyn_cast<FunctionDecl>(Pattern)) {
     for (const InventedParam &P : InventedParams) {
-      Params.push_back({P.Name, nullptr});
+      Params.push_back({P.Name, nullptr, P.IsPack});
       Requires = makeConjunction(Requires, P.Constraint);
     }
     InventedParams.clear();
@@ -1916,7 +2061,8 @@ Decl *Parser::wrapInventedParams(FunctionDecl *F,
   // In the order of C++: the template parameters, the requires-clause,
   // the 'auto' parameters, and what follows the parameter list.
   for (size_t I = FirstInvented; I < InventedParams.size(); ++I) {
-    Params.push_back({InventedParams[I].Name, nullptr});
+    Params.push_back(
+        {InventedParams[I].Name, nullptr, InventedParams[I].IsPack});
     Requires = makeConjunction(Requires, InventedParams[I].Constraint);
   }
   InventedParams.resize(std::min(FirstInvented, InventedParams.size()));
@@ -2145,8 +2291,8 @@ bool Parser::checkFriendFunction(llvm::SMLoc FriendLoc, FunctionDecl *F) {
 
 // alias-decl:
 //   'using' identifier '=' type ';'
-Decl *Parser::parseAlias() {
-  if (peek().is(tok::kw_enum)) {
+Decl *Parser::parseAlias(bool Local) {
+  if (!Local && peek().is(tok::kw_enum)) {
     errorAtCur("'using enum' is written inside a function; at namespace "
                "scope it would give the names of the enum to the whole "
                "module");
@@ -2160,10 +2306,28 @@ Decl *Parser::parseAlias() {
   }
   Token Name = consume();
   consume(); // '='
-  checkSkimmed(Name.getLocation(), Name.getText(), /*Template=*/false);
+  if (!Local)
+    checkSkimmed(Name.getLocation(), Name.getText(), /*Template=*/false);
   // What follows '=' can only be a type, so "T::Kind" needs no 'typename'
   // here, as in C++20. Writing it is allowed.
   tryConsume(tok::kw_typename);
+  if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union,
+                    tok::kw_enum) &&
+      !dropElaborated() &&
+      // "using T = struct R;"
+      !(peek().is(tok::identifier) && peek(2).is(tok::semi))) {
+    errorAtCur("a type is not defined inside an alias; give it its name "
+               "directly: '" + cur().getText() +
+               (cur().is(tok::kw_enum) ? " class " : " ") + Name.getText() +
+               " {...};'");
+    return nullptr;
+  }
+  if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union,
+                    tok::kw_enum)) {
+    errorAtCur("a type is named by its name alone in Kern; leave out '" +
+               cur().getText() + "' in front of '" + peek().getText() + "'");
+    consume();
+  }
   TypeRepr *Target = parseType(/*AfterTypename=*/true);
   if (!Target)
     return nullptr;
@@ -2366,7 +2530,15 @@ Decl *Parser::parseDeclAfterExport() {
   llvm::SMLoc Start = cur().getLocation();
   if (!parseDeclAttributes())
     return nullptr;
+  orderSpecifiers();
+  if (cur().isNot(tok::kw_extern))
+    rejectMemberSpecifiers("a declaration outside of a class");
+  if (cur().is(tok::kw_friend)) {
+    errorAtCur("'friend' is written inside the class that gives access");
+    consume();
+  }
   dropSpecifierOnType();
+  dropElaborated();
 
   if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union))
     return parseRecordDecl();
@@ -2629,7 +2801,7 @@ Decl *Parser::parseDeclAfterExport() {
     llvm::SmallVector<TemplateParam, 2> Params;
     Expr *Requires = nullptr;
     for (const InventedParam &P : InventedParams) {
-      Params.push_back({P.Name, nullptr});
+      Params.push_back({P.Name, nullptr, P.IsPack});
       Requires = makeConjunction(Requires, P.Constraint);
     }
     InventedParams.clear();
@@ -3061,13 +3233,22 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   size_t StartIndex = this->Index;
   if (!parseDeclAttributes(/*InClassBody=*/true))
     return nullptr;
+  orderSpecifiers();
   dropSpecifierOnType();
+  dropElaborated();
 
   // "implicit" in front of a constructor or a conversion operator: it
   // converts without being asked (spec §5.2).
   llvm::SMLoc ImplicitLoc;
   if (cur().is(tok::kw_implicit)) {
     ImplicitLoc = consume().getLocation();
+    if (cur().is(tok::l_paren)) {
+      error(ImplicitLoc,
+            "'implicit' takes no condition; write the constructor twice, one "
+            "of them 'implicit', each with a requires-clause that says when "
+            "it is meant");
+      skipBalanced();
+    }
     if (tryConsume(tok::kw_constexpr) || tryConsumeConsteval())
       PendingConstexpr = true;
     bool IsCtor = cur().is(tok::identifier) && cur().getText() == ClassName &&
@@ -3653,7 +3834,8 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   // auto f() -> T
   if (cur().is(tok::arrow)) {
     const auto *Leading = llvm::dyn_cast<BuiltinTypeRepr>(ReturnType);
-    if (!Leading || Leading->getBuiltinKind() != BuiltinTypeKind::Auto) {
+    if (!Leading || Leading->getBuiltinKind() != BuiltinTypeKind::Auto ||
+        Leading->isConst() || Leading->getPlaceholderConstraint()) {
       errorAtCur("a trailing return type requires 'auto' before the function "
                  "name");
       return nullptr;
@@ -3689,13 +3871,7 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
   // The body of a template is parsed even where bodies are skipped, and
   // 'auto' parameters make this function one. So is that of "auto f()":
   // what a call gives comes out of it.
-  const TypeRepr *Written = ReturnType;
-  if (const auto *Ref = llvm::dyn_cast_if_present<ReferenceTypeRepr>(Written))
-    Written = Ref->getReferent();
-  const auto *WrittenBuiltin =
-      llvm::dyn_cast_if_present<BuiltinTypeRepr>(Written);
-  bool DeducesReturn = WrittenBuiltin &&
-                       WrittenBuiltin->getBuiltinKind() == BuiltinTypeKind::Auto;
+  bool DeducesReturn = findPlaceholder(ReturnType) != nullptr;
   // So is that of a constexpr function: another module may run it.
   llvm::SaveAndRestore<bool> ParseBody(
       SkipBodies, SkipBodies && InventedParams.empty() && !DeducesReturn &&
@@ -4060,6 +4236,7 @@ bool Parser::checkDefaultArgOrder(llvm::ArrayRef<ParamDecl *> Params) {
 ParamDecl *Parser::parseParam() {
   // "int32_t next(constexpr int32_t x)": as in C++, an error; the
   // parameter is declared all the same.
+  rejectMemberSpecifiers("a parameter");
   if (cur().isOneOf(tok::kw_constexpr, tok::kw_consteval, tok::kw_constinit,
                     tok::kw_static)) {
     errorAtCur("a parameter cannot be '" + cur().getText() +
@@ -4100,19 +4277,25 @@ ParamDecl *Parser::parseParam() {
   AutoName = {};
   if (!Type)
     return nullptr;
-  if (IsAuto)
+  if (IsAuto) {
+    Invented.IsPack = cur().is(tok::ellipsis);
+    if (Invented.IsPack && Invented.Constraint) {
+      // "C auto... xs": each of them satisfies C.
+      llvm::SMRange At = Invented.Constraint->getRange();
+      Invented.Constraint = Ctx.create<FoldExpr>(
+          BinaryOp::LogicalAnd, Invented.Constraint, nullptr,
+          /*PackOnLeft=*/true, Ctx.copyArray<llvm::StringRef>(Invented.Name),
+          llvm::ArrayRef<Expr *>(), At.Start, At);
+    }
     InventedParams.push_back(Invented);
+  }
 
   // "Ts... args": a parameter for each element of the pack Ts.
   bool IsPack = cur().is(tok::ellipsis);
   llvm::ArrayRef<llvm::StringRef> Packs;
   if (IsPack) {
-    if (IsAuto) {
-      errorAtCur("'auto...' is not implemented yet; name the pack: "
-                 "'template<typename... Ts>' and 'Ts... args'");
-      return nullptr;
-    }
-    Packs = takePackUses(Mark);
+    Packs = IsAuto ? Ctx.copyArray<llvm::StringRef>(Invented.Name)
+                   : takePackUses(Mark);
     if (Packs.empty()) {
       errorAtCur("a parameter pack has a type that names a template "
                  "parameter pack, as in 'template<typename... Ts>' and "
@@ -4174,6 +4357,8 @@ ParamDecl *Parser::parseParam() {
 // var-decl:
 //   'static'? ('constinit' | 'constexpr')? type name initializer ';'
 VarDecl *Parser::parseVarDecl(bool InForInit) {
+  orderSpecifiers();
+  rejectMemberSpecifiers("a variable in a function");
   llvm::SMLoc Start = cur().getLocation();
 
   // "static T x = f();": one object, initialized the first time control
