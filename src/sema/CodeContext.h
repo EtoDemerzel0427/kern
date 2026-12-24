@@ -103,6 +103,11 @@ public:
 
   Scope *const Outer;
   llvm::StringMap<Decl *> Names;
+  /// The using-declarations of functions: a name can stand for those of
+  /// several modules. Names has one of them.
+  llvm::SmallVector<const UsingDecl *, 0> Usings;
+  /// "using namespace geom;"
+  llvm::SmallVector<const ModuleDecl *, 0> Namespaces;
   /// In the body of a statement that declares variables of its own: the
   /// outermost scope of those. The body cannot declare their names again,
   /// though it is a scope inside theirs ([basic.scope.block]/2).

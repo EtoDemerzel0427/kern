@@ -464,13 +464,38 @@ int32_t main() {
 //--- im7-reexport/base/a.kn
 export int32_t f() { return 7; }
 //--- im7-reexport/lib/a.kn
-export import base; // expect-error: 'export import' is not implemented yet
+export import base;
 //--- im7-reexport/main.kn
 import lib;
 int32_t main() {
-    return base::f() - 7; // expect-error: 'base' is not a module this file imports
+    return base::f() - 7;
 }
-// differs: §2.6 not implemented yet
+
+//--- im7-reexport-of-a-reexport/base/a.kn
+export int32_t f() { return 7; }
+//--- im7-reexport-of-a-reexport/mid/a.kn
+export import base;
+//--- im7-reexport-of-a-reexport/lib/a.kn
+export import mid;
+export int32_t g() { return base::f(); }
+//--- im7-reexport-of-a-reexport/main.kn
+import lib;
+int32_t main() {
+    return base::f() - lib::g();
+}
+
+//--- im7-reexport-not-passed-on/base/a.kn
+export int32_t f() { return 7; }
+//--- im7-reexport-not-passed-on/mid/a.kn
+export import base;
+//--- im7-reexport-not-passed-on/lib/a.kn
+import mid;
+export int32_t g() { return base::f(); }
+//--- im7-reexport-not-passed-on/main.kn
+import lib;
+int32_t main() {
+    return base::f(); // expect-error: 'base' is not a module this file imports
+}
 
 //--- im7-not-transitive/base/a.kn
 export int32_t f() { return 7; }

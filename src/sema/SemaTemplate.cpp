@@ -1005,6 +1005,21 @@ static void forEachNameIn(const TypeRepr *T,
   forEachNameInList(Named->getTemplateArgs(), Type, Value, Everywhere);
 }
 
+bool Sema::checkSpecializedName(const ModuleDecl *Mod, const TemplateDecl *T,
+                                llvm::SMRange Range) {
+  if (Mod != CurModule || Mod->declares(T))
+    return true;
+  std::string Whole =
+      (T->getModule()->getNamespace() + "::" + T->getName()).str();
+  error(Range.Start,
+        "'" + T->getName() +
+            "' is a template of another module, which a "
+            "using-declaration brought in; write '" +
+            Whole + "' to specialize it",
+        Range);
+  return false;
+}
+
 void Sema::declarePartialSpecialization(TemplateDecl *PS) {
   auto *Pattern = cast<RecordDecl>(PS->getPattern());
   llvm::SMRange NameRange(PS->getNameLoc(), PS->getNameLoc());
@@ -1022,14 +1037,9 @@ void Sema::declarePartialSpecialization(TemplateDecl *PS) {
                                 "nothing to specialize");
     return;
   }
-  if (Mod != CurModule && !T->isExported()) {
-    error(PS->getNameLoc(),
-          "'" + PS->getName() + "' is not exported from module '" +
-              Mod->getName() + "'; only declarations marked 'export' can be "
-              "used from another module");
-    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+  if (!checkExported(Mod, T, PS->getName(), NameRange) ||
+      !checkSpecializedName(Mod, T, NameRange))
     return;
-  }
   std::string Written;
   {
     llvm::raw_string_ostream OS(Written);
@@ -1152,6 +1162,8 @@ void Sema::declarePartialSpecialization(TemplateDecl *PS) {
             return;
           const Decl *D = CurModule->Names.lookup(N->getName());
           const auto *Class = llvm::dyn_cast_if_present<TemplateDecl>(D);
+          if (!D || !CurModule->declares(D))
+            return;
           if (llvm::isa_and_present<RecordDecl>(D) ||
               llvm::isa_and_present<EnumDecl>(D) ||
               (Class && Class->isClassTemplate()))
@@ -1219,14 +1231,9 @@ void Sema::declareSpecialization(RecordDecl *R) {
                                "nothing to specialize");
     return;
   }
-  if (Mod != CurModule && !T->isExported()) {
-    error(R->getNameLoc(),
-          "'" + R->getName() + "' is not exported from module '" +
-              Mod->getName() + "'; only declarations marked 'export' can be "
-              "used from another module");
-    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+  if (!checkExported(Mod, T, R->getName(), NameRange) ||
+      !checkSpecializedName(Mod, T, NameRange))
     return;
-  }
   // A class template is specialized with a class, a variable template
   // with a variable.
   if (cast<RecordDecl>(T->getPattern())->isVariableTemplate() !=
@@ -3244,6 +3251,8 @@ void Sema::checkOperatorTemplate(TemplateDecl *T) {
       return NamesClassHere(Named->getOuter());
     if (Named->getQualifier().empty() && !IsParam(Named->getName())) {
       const Decl *D = CurModule->Names.lookup(Named->getName());
+      if (D && !CurModule->declares(D))
+        D = nullptr; // of another module
       if (D && (isa<RecordDecl>(D) || isa<EnumDecl>(D)))
         return true;
       if (const auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
@@ -3509,8 +3518,14 @@ bool Sema::checkBitCast(BuiltinCallExpr *E, const Expr *Arg, QualType From,
 const ConceptDecl *Sema::findConcept(llvm::StringRef Qualifier,
                                      llvm::StringRef Name,
                                      llvm::SMRange Range, bool *Hidden) {
-  if (Qualifier.empty())
-    return llvm::dyn_cast_if_present<ConceptDecl>(lookup(Name));
+  if (Qualifier.empty()) {
+    const auto *C = llvm::dyn_cast_if_present<ConceptDecl>(lookup(Name));
+    if (C && Hidden && !isUsedNameUnambiguous(C, Name, Range)) {
+      *Hidden = true;
+      return nullptr;
+    }
+    return C;
+  }
   const ModuleDecl *Mod;
   {
     DiagTrap Quiet;
@@ -3520,17 +3535,10 @@ const ConceptDecl *Sema::findConcept(llvm::StringRef Qualifier,
   }
   noteName(Mod, Name);
   const auto *C = llvm::dyn_cast_if_present<ConceptDecl>(Mod->Names.lookup(Name));
-  if (!C || Mod == CurModule || C->isExported())
+  if (!C || Mod == CurModule || Mod->exports(Name))
     return C;
-  if (Hidden) {
-    *Hidden = true;
-    error(Range.Start,
-          "'" + Name + "' is not exported from module '" + Mod->getName() +
-              "'; only declarations marked 'export' can be used from another "
-              "module",
-          Range);
-    note(C->getNameLoc(), "'" + Name + "' is declared here");
-  }
+  if (Hidden)
+    *Hidden = !checkExported(Mod, C, Name, Range);
   return nullptr;
 }
 

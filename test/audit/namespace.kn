@@ -42,32 +42,579 @@ int32_t main() {
 
 //--- alias.kn
 import std;
-namespace s = std; // expect-error: namespace aliases are not implemented yet
+namespace s = std;
+namespace s2 = ::s;
+namespace s = std;
 int32_t main() {
-    namespace t = std; // expect-error: namespace aliases are not implemented yet
+    namespace t = std;
+    s::string a = "text";
+    t::string b = s::move(a);
+    s2::println("{}", b); //> text
     return 0;
 }
-// differs: §2.6 not implemented yet
+
+//--- alias-block/geom/a.kn
+export int32_t f() { return 1; }
+//--- alias-block/other/a.kn
+export int32_t f() { return 2; }
+//--- alias-block/main.kn
+import std;
+import geom;
+import other;
+namespace n = geom;
+int32_t main() {
+    {
+        namespace n = other;
+        auto g = [] { return n::f(); };
+        std::println("{} {}", n::f(), g()); //> 2 2
+    }
+    std::println("{}", n::f()); //> 1
+    return 0;
+}
+
+//--- alias-another-target/geom/a.kn
+export int32_t f() { return 1; }
+//--- alias-another-target/other/a.kn
+export int32_t f() { return 2; }
+//--- alias-another-target/main.kn
+import geom;
+import other;
+namespace n = geom;
+namespace n = other; // expect-error: 'n' is already short for 'geom' in this file
+int32_t main() {
+    namespace m = geom;
+    namespace m = other; // expect-error: 'm' is already short for 'geom' in this block
+    return 0;
+}
+
+//--- alias-of-nothing.kn
+int32_t f() { return n::f(); }
+namespace n = nothing; // expect-error: 'nothing' is not a module this file imports
+int32_t main() {
+    return n::f();
+}
+
+//--- alias-named-as-a-type.kn
+import std;
+struct n { };
+namespace n = std; // expect-error: 'n' would be a module and a type
+int32_t main() {
+    return 0;
+}
+
+//--- alias-in-class.kn
+import std;
+struct S {
+    namespace n = std; // expect-error: a short name for a module is written at the top of the file or inside a function
+    using namespace std; // expect-error: 'using namespace' is written inside a function
+};
+int32_t main() {
+    return 0;
+}
+
+//--- alias-each-file/lib/a.kn
+import std;
+namespace s = std;
+export int32_t f(s::string t) { return int32_t(t.size()); }
+//--- alias-each-file/main.kn
+import std;
+import lib;
+int32_t main() {
+    lib::s::string t = "a"; // expect-error: 'lib::s' is not a module this file imports
+    return 0;
+}
 
 //--- udir.kn
 import std;
-using namespace std; // expect-error: 'using namespace' is not implemented yet
 int32_t main() {
-    using namespace std; // expect-error: 'using namespace' is not implemented yet
+    using namespace std;
+    string a = "text";
+    string b = move(a);
+    println("{} {}", b, max(1, 2)); //> text 2
+    static_assert(same_as<int32_t, int32_t>);
     return 0;
 }
-// differs: §2.6 not implemented yet
 
-//--- udecl-namespace.kn
+//--- udir-at-namespace-scope.kn
 import std;
-using std::vector; // expect-error: a using-declaration for a name of a module is not implemented yet
-int32_t f() { return 0; }
+using namespace std; // expect-error: 'using namespace' is written inside a function
 int32_t main() {
-    using std::println; // expect-error: a using-declaration for a name of a module is not implemented yet
-    using ::f; // expect-error: a using-declaration for a name of a module is not implemented yet
     return 0;
 }
-// differs: §2.6 not implemented yet
+// differs: §2.6 it would give every name of the module to the whole module
+
+//--- udir-of-nothing.kn
+int32_t main() {
+    using namespace nothing; // expect-error: 'nothing' is not a module this file imports
+    return 0;
+}
+
+//--- udir-block/geom/a.kn
+export int32_t f() { return 1; }
+//--- udir-block/main.kn
+import geom;
+int32_t main() {
+    {
+        using namespace geom;
+        f();
+    }
+    return f(); // expect-error: use of undeclared name 'f'
+}
+
+//--- udir2-overloads/geom/a.kn
+export int32_t f(int32_t a) { return a; }
+export template <typename T> T twice(T a) { return a + a; }
+//--- udir2-overloads/other/a.kn
+export int32_t f(bool a) { return 100; }
+//--- udir2-overloads/main.kn
+import std;
+import geom;
+import other;
+int32_t f(int32_t a, int32_t b) { return a * b; }
+int32_t main() {
+    using namespace geom;
+    using namespace other;
+    std::println("{} {} {} {}", f(5), f(true), f(5, 6), twice(4)); //> 5 100 30 8
+    return 0;
+}
+
+//--- udir6-same-function/geom/a.kn
+export int32_t f(int32_t a) { return a; }
+//--- udir6-same-function/main.kn
+import geom;
+int32_t f(int32_t a) { return a; }
+int32_t main() {
+    using namespace geom;
+    return f(0); // expect-error: this call to 'f' is ambiguous
+}
+
+//--- udir6-two-things/geom/a.kn
+export struct P { int32_t x; };
+export constexpr int32_t Side = 1;
+//--- udir6-two-things/other/a.kn
+export int32_t Side() { return 2; }
+//--- udir6-two-things/main.kn
+import geom;
+import other;
+struct P { int32_t x; };
+int32_t main() {
+    using namespace geom;
+    using namespace other;
+    P p{1}; // expect-error: 'P' could be the one of more than one module
+    int32_t a = Side; // expect-error: 'Side' could be the one of more than one module
+    return 0;
+}
+
+//--- udir6-not-used/geom/a.kn
+export struct P { int32_t x; };
+//--- udir6-not-used/main.kn
+import geom;
+struct P { int32_t x; };
+int32_t main() {
+    using namespace geom;
+    return ::P{0}.x;
+}
+
+//--- udir3-local-names-first/geom/a.kn
+export constexpr int32_t Side = 1;
+export int32_t f() { return 1; }
+//--- udir3-local-names-first/main.kn
+import std;
+import geom;
+struct S {
+    int32_t f() { return 2; }
+    int32_t g() {
+        using namespace geom;
+        return f();
+    }
+};
+int32_t main() {
+    int32_t Side = 3;
+    using namespace geom;
+    S s;
+    std::println("{} {} {}", Side, s.g(), f()); //> 3 2 1
+    return 0;
+}
+
+//--- udir-hidden/geom/a.kn
+int32_t f() { return 1; }
+//--- udir-hidden/main.kn
+import geom;
+int32_t main() {
+    using namespace geom;
+    return f(); // expect-error: use of undeclared name 'f'
+}
+
+//--- udir-lambda/geom/a.kn
+export int32_t f(int32_t a) { return a; }
+export constexpr int32_t Side = 7;
+//--- udir-lambda/main.kn
+import std;
+import geom;
+int32_t main() {
+    using namespace geom;
+    auto g = [](auto x) { return [](auto y) { return f(y) + Side; }(x); };
+    std::println("{}", g(1)); //> 8
+    return 0;
+}
+
+//--- udecl.kn
+import std;
+using std::string;
+using std::println;
+using std::move;
+using std::same_as;
+int32_t main() {
+    using std::vector;
+    string a = "text";
+    string b = move(a);
+    vector<int32_t> v{{1, 2}};
+    println("{} {}", b, v.size()); //> text 2
+    static_assert(same_as<int32_t, int32_t>);
+    return 0;
+}
+
+//--- udecl-kinds/geom/a.kn
+export struct P { int32_t x; struct Q { int32_t y; }; };
+export constexpr int32_t Side = 7;
+export enum class Color { Red, Green };
+export template <typename T> concept Small = sizeof(T) < 4;
+export template <typename T> constexpr bool big_v = sizeof(T) >= 4;
+export template <typename T> struct Box { T v; };
+export using Id = int32_t;
+//--- udecl-kinds/main.kn
+import std;
+import geom;
+using geom::P;
+using geom::Side;
+using geom::Color;
+using geom::Small;
+using geom::big_v;
+using geom::Box;
+using geom::Id;
+struct D : P {
+    Q q;
+};
+template <Small T> int32_t f(T t) { return 1; }
+int32_t main() {
+    P p{1};
+    P::Q q{2};
+    Box<Id> b{3};
+    D d{P{1}, P::Q{4}};
+    std::println("{} {} {} {} {}", p.x, q.y, b.v, d.q.y, Side); //> 1 2 3 4 7
+    std::println("{} {} {}", Color::Green == geom::Color::Green, f('c'), big_v<int64_t>); //> true 1 true
+    return 0;
+}
+
+//--- udecl-overloads/geom/a.kn
+export int32_t f(int32_t a) { return a; }
+//--- udecl-overloads/other/a.kn
+export int32_t f(bool a) { return 100; }
+//--- udecl-overloads/main.kn
+import std;
+import geom;
+import other;
+int32_t f(int32_t a, int32_t b) { return a * b; }
+using geom::f;
+using other::f;
+int32_t main() {
+    std::println("{} {} {}", f(5), f(true), f(5, 6)); //> 5 100 30
+    return 0;
+}
+
+//--- udecl-block-hides/geom/a.kn
+export int32_t f(int32_t a) { return a; }
+export constexpr int32_t Side = 7;
+//--- udecl-block-hides/main.kn
+import std;
+import geom;
+constexpr int32_t Side = 1;
+int32_t f(int32_t a, int32_t b) { return a * b; }
+int32_t main() {
+    {
+        using geom::Side;
+        std::println("{}", Side); //> 7
+    }
+    std::println("{}", Side); //> 1
+    using geom::f;
+    f(1);
+    f(1, 2); // expect-error: 'f' takes 1 argument, but 2 were given
+    return 0;
+}
+
+//--- udecl-lambda/geom/a.kn
+export int32_t f(int32_t a) { return a; }
+export constexpr int32_t Side = 7;
+//--- udecl-lambda/main.kn
+import std;
+import geom;
+int32_t main() {
+    using geom::f;
+    using geom::Side;
+    auto g = [](auto x) { return [](auto y) { return f(y) + Side; }(x); };
+    std::println("{}", g(1)); //> 8
+    return 0;
+}
+
+//--- udecl-operator/geom/a.kn
+export struct P { int32_t x; };
+export P operator+(P a, P b) { return P{a.x + b.x}; }
+//--- udecl-operator/main.kn
+import geom;
+using geom::operator+; // expect-error: an operator function is found through the types of its operands
+int32_t main() {
+    return 0;
+}
+// differs: §2.6 operators are found without it
+
+//--- udecl1-several.kn
+import std;
+using std::string, std::vector; // expect-error: one using-declaration names one name
+int32_t main() {
+    return 0;
+}
+// differs: §13 one declaration for each name
+
+//--- udecl3-hidden/geom/a.kn
+int32_t f() { return 1; }
+//--- udecl3-hidden/main.kn
+import geom;
+using geom::f; // expect-error: 'f' is not exported from module 'geom'
+using geom::g; // expect-error: module 'geom' has no name 'g'
+int32_t main() {
+    return 0;
+}
+
+//--- udecl7-namespace/geom/deep/a.kn
+export int32_t f() { return 1; }
+//--- udecl7-namespace/main.kn
+import geom.deep;
+using geom::deep; // expect-error: 'geom::deep' is a module; 'namespace deep = geom::deep;' gives it a short name
+int32_t main() {
+    return 0;
+}
+
+//--- udecl8-twice/geom/a.kn
+export int32_t f() { return 1; }
+export constexpr int32_t Side = 7;
+export struct P { int32_t x; };
+//--- udecl8-twice/main.kn
+import geom;
+using geom::f;
+using geom::f;
+using geom::Side;
+using geom::Side;
+using geom::P;
+using geom::P;
+int32_t main() {
+    using geom::f;
+    using geom::f;
+    using geom::P;
+    using geom::P;
+    return f() - 1;
+}
+
+//--- udecl9-enumerator/geom/a.kn
+export enum class Color { Red };
+//--- udecl9-enumerator/main.kn
+import geom;
+using geom::Color::Red; // expect-error: a using-declaration takes a name of a module
+int32_t main() {
+    return 0;
+}
+// differs: §4.6 'using enum' brings in the names of an enum
+
+//--- udecl10-clash/geom/a.kn
+export struct P { int32_t x; };
+export constexpr int32_t Side = 7;
+export int32_t f() { return 1; }
+//--- udecl10-clash/main.kn
+import geom;
+struct P { int32_t y; };
+using geom::P; // expect-error: this module has another 'P'
+int32_t Side() { return 1; }
+using geom::Side; // expect-error: this module has another 'Side'
+struct f { };
+using geom::f; // expect-error: this module has another 'f'
+int32_t main() {
+    int32_t Side = 1;
+    using geom::Side; // expect-error: redefinition of 'Side'
+    return 0;
+}
+
+//--- udecl10-clash-of-two/geom/a.kn
+export struct P { int32_t x; };
+//--- udecl10-clash-of-two/other/a.kn
+export struct P { int32_t x; };
+//--- udecl10-clash-of-two/main.kn
+import geom;
+import other;
+using geom::P;
+using other::P; // expect-error: this module has another 'P'
+int32_t main() {
+    return 0;
+}
+
+//--- udecl11-same-parameters/geom/a.kn
+export int32_t f(int32_t a) { return a; }
+export template <typename T> T twice(T a) { return a + a; }
+//--- udecl11-same-parameters/main.kn
+import geom;
+int32_t f(int32_t b) { return b; }
+using geom::f; // expect-error: 'geom::f' has the parameters of a function 'f' of this module
+int32_t main() {
+    return 0;
+}
+
+//--- udecl11-two-modules/geom/a.kn
+export int32_t f(int32_t a) { return a; }
+//--- udecl11-two-modules/other/a.kn
+export int32_t f(int32_t a) { return a; }
+//--- udecl11-two-modules/main.kn
+import geom;
+import other;
+using geom::f;
+using other::f;
+int32_t main() {
+    return f(0); // expect-error: this call to 'f' is ambiguous
+}
+
+//--- udecl-exported/geom/a.kn
+export int32_t f(int32_t a) { return a; }
+export struct P { int32_t x; };
+export template <typename T> T twice(T a) { return a + a; }
+//--- udecl-exported/lib/a.kn
+import geom;
+export using geom::f;
+export using geom::P;
+using geom::twice;
+export int32_t f(int32_t a, int32_t b) { return a * b; }
+export template <typename T> T four(T a) { return twice(twice(a)); }
+//--- udecl-exported/main.kn
+import std;
+import lib;
+int32_t main() {
+    lib::P p{1};
+    std::println("{} {} {} {}", p.x, lib::f(2), lib::f(3, 4), lib::four(5)); //> 1 2 12 20
+    return 0;
+}
+
+//--- udecl-not-exported/geom/a.kn
+export int32_t f(int32_t a) { return a; }
+export struct P { int32_t x; };
+//--- udecl-not-exported/lib/a.kn
+import geom;
+using geom::f;
+using geom::P;
+//--- udecl-not-exported/main.kn
+import lib;
+int32_t main() {
+    lib::P p{1}; // expect-error: 'P' is not exported from module 'lib'
+    return lib::f(0); // expect-error: 'f' is not exported from module 'lib'
+}
+
+//--- udecl-specialize/geom/a.kn
+export template <typename T> struct Box { T v; };
+//--- udecl-specialize/main.kn
+import geom;
+struct S { };
+using geom::Box;
+template <> struct Box<S> { }; // expect-error: 'Box' is a template of another module, which a using-declaration brought in
+int32_t main() {
+    return 0;
+}
+// clang-differs: gcc rejects it, and so does clang in a namespace
+
+//--- udecl-define-member/geom/a.kn
+export struct P { int32_t f(); };
+//--- udecl-define-member/main.kn
+import geom;
+using geom::P;
+int32_t P::f() { return 1; } // expect-error: 'P' is a class of another module
+int32_t main() {
+    return 0;
+}
+
+//--- udecl-own.kn
+int32_t f() { return 0; }
+using ::f; // expect-error: 'f' is looked for in this module already
+int32_t main() {
+    using ::f;
+    return f();
+}
+// differs: §2.6 it would say nothing
+
+//--- udecl-member-comes-first.kn
+import std;
+using std::move;
+struct M {
+    int32_t move(int32_t a, int32_t b) { return a + b; }
+    int32_t g() { return move(3, 4); }
+};
+struct N : M {
+    int32_t h() {
+        auto f = [this] { return move(1, 2); };
+        return f();
+    }
+};
+int32_t main() {
+    std::string s = "text";
+    std::string t = move(s);
+    std::println("{} {} {}", t, M{}.g(), N{}.h()); //> text 7 3
+    return 0;
+}
+
+//--- udecl-own-move.kn
+import std;
+struct T { };
+int32_t move(T t) { return 1; }
+using std::move; // expect-error: this module has another 'move'
+int32_t main() {
+    return 0;
+}
+// differs: §2.6 the compiler provides std::move, which has no overloads
+
+//--- udecl-std-constraint.kn
+import std;
+using std::convertible_to;
+template <std::convertible_to<int32_t> T> int32_t f(T t) { return 1; }
+template <std::same_as<int32_t> T> int32_t f(T t) { return 2; }
+int32_t g(convertible_to<int32_t> auto t) { return 3; }
+int32_t main() {
+    std::println("{} {}", f(int16_t(1)), g(1)); //> 1 3
+    return f(std::string{}); // expect-error: no overload of 'f' accepts these arguments
+}
+
+//--- udecl-named-as-in-std/phys/a.kn
+export struct Body { int32_t x; };
+export int32_t move(Body b, int32_t by) { return b.x + by; }
+export template <typename T> concept same_as = sizeof(T) == 4;
+//--- udecl-named-as-in-std/main.kn
+import std;
+import phys;
+using phys::same_as;
+template <same_as T> int32_t f(T t) { return 7; }
+int32_t here() {
+    using phys::move;
+    return move(phys::Body{1}, 2);
+}
+int32_t nearer() {
+    using namespace std;
+    {
+        using phys::move;
+        return move(phys::Body{1}, 3);
+    }
+}
+int32_t whole() {
+    using namespace phys;
+    return move(Body{1}, 4);
+}
+using phys::move;
+int32_t main() {
+    std::println("{} {} {}", here(), nearer(), whole()); //> 3 4 5
+    std::println("{} {}", move(phys::Body{1}, 5), f(1)); //> 6 7
+    return 0;
+}
 
 //--- global-qualified.kn
 // [namespace.qual]: '::f' is the one outside, whatever hides it.

@@ -60,6 +60,16 @@ public:
       std::string Derived, Scope, Name;
     };
     std::vector<Base> Bases;
+    /// "using geom::Point;" at namespace scope: what Name is depends on
+    /// the other module.
+    struct Using {
+      std::string Qualifier, Name;
+    };
+    std::vector<Using> Usings;
+    /// "namespace h = net::http;" at namespace scope.
+    std::vector<NamespaceAlias> Aliases;
+
+    void append(const DeclSkeleton &Other);
   };
   /// Adds what Tokens declare to Out. A module made of several files skims
   /// them all into one skeleton.
@@ -69,6 +79,37 @@ public:
   /// and the member types each class gets from its bases.
   static void namesOf(const DeclSkeleton &S, llvm::StringSet<> &Types,
                       llvm::StringSet<> &Templates);
+  /// The part of that which comes from other modules, for the file of this
+  /// parser, whose declarations are S: what its using-declarations name,
+  /// and the member types of the bases that are classes of other modules.
+  /// addModuleTypeNames has said what those are. True if Types or
+  /// Templates have changed.
+  bool addImportedNames(const DeclSkeleton &S, llvm::StringSet<> &Types,
+                        llvm::StringSet<> &Templates) const;
+  /// The names after "std::" that the compiler itself provides, with or
+  /// without "import std;". Every other one is a name of the module std.
+  static bool isBuiltinStdName(llvm::StringRef Name) {
+    static const char *const Names[] = {"move",
+                                        "forward",
+                                        "allocate",
+                                        "deallocate",
+                                        "construct_at",
+                                        "destroy_at",
+                                        "is_trivially_copyable_v",
+                                        "is_trivially_destructible_v",
+                                        "is_same_v",
+                                        "same_as",
+                                        "convertible_to",
+                                        "is_polymorphic_v",
+                                        "is_within_lifetime",
+                                        "bit_cast"};
+    return llvm::is_contained(Names, Name);
+  }
+  /// Adds the names of those that the using-declarations of this parser's
+  /// file, S, bring in: "using std::move;".
+  void addUsedStdNames(const DeclSkeleton &S, llvm::StringSet<> &Names) const;
+  /// Those of all the files of the module: each of them can say "move(x)".
+  void setStdNames(const llvm::StringSet<> *Used) { UsedStdNames = Used; }
   /// The parser skims its own file; a module made of several files passes
   /// the names of all of them in.
   void addTypeNames(const llvm::StringSet<> &Names);
@@ -94,6 +135,8 @@ public:
   /// modules they name before the rest of the file is parsed, because the
   /// parser has to know which of their names are types (spec §3.4).
   llvm::MutableArrayRef<ImportDecl> parseImports();
+  /// The imports that the imported modules export, which hold here too.
+  void addImpliedImports(llvm::ArrayRef<ImportDecl> Implied);
   /// Whether a module declaration of C++ comes next, which Kern does not
   /// have: "export module geom;".
   bool atModuleDeclaration() const;
@@ -149,18 +192,10 @@ private:
   /// a type or a template. One they do not is a mistake of the compiler,
   /// reported as such rather than as a confusing parse error elsewhere.
   void checkSkimmed(llvm::SMLoc Loc, llvm::StringRef Name, bool Template);
-  /// The names after "std::" that the compiler itself provides, with or
-  /// without "import std;". Every other one is a name of the module std.
   static bool isBuiltinStdName(const Token &Tok) {
     if (Tok.isNot(tok::identifier))
       return true; // reported where the name is read
-    static const char *const Names[] = {
-        "move",       "forward",    "allocate",  "deallocate",
-        "construct_at", "destroy_at", "is_trivially_copyable_v",
-        "is_trivially_destructible_v", "is_same_v", "same_as",
-        "convertible_to", "is_polymorphic_v", "is_within_lifetime",
-        "bit_cast"};
-    return llvm::is_contained(Names, Tok.getText());
+    return isBuiltinStdName(Tok.getText());
   }
   bool isTypeName(const Token &Tok, bool IgnoreLocals = false) const {
     if (Tok.isNot(tok::identifier))
@@ -172,9 +207,12 @@ private:
     // A parameter or local variable hides a class of the same name, as in
     // C++: "bool less(...)" inside a function that has a parameter "less".
     return (TypeNames.contains(Name) ||
-            llvm::is_contained(ClassTypeNames, Name)) &&
+            llvm::is_contained(ClassTypeNames, Name) ||
+            (!UsedNamespaces.empty() && isUsedTypeName(Name))) &&
            (!isLocalName(Name) || IgnoreLocals);
   }
+  /// The same for the modules of "using namespace geom;".
+  bool isUsedTypeName(llvm::StringRef Name) const;
   /// The same for a name followed by "::", before which only types and
   /// namespaces count ([basic.lookup.qual.general]/1): a local variable S
   /// does not hide the class in "S::make()".
@@ -315,13 +353,51 @@ private:
   /// For a statement with its own scope: forgets the names declared in it
   /// when it ends.
   auto lambdaScope() {
-    return llvm::scope_exit([this, Size = LambdaLocals.size(),
-                             Locals = LocalNames.size(),
-                             Types = LocalTypeNames.size()] {
-      LambdaLocals.truncate(Size);
-      LocalTypeNames.truncate(Types);
-      LocalNames.truncate(Locals);
-    });
+    return llvm::scope_exit(
+        [this, Size = LambdaLocals.size(), Locals = LocalNames.size(),
+         Types = LocalTypeNames.size(), Aliases = NamespaceAliases.size(),
+         Usings = LocalUsings.size(), Used = UsedNamespaces.size()] {
+          NamespaceAliases.resize(Aliases);
+          LocalUsings.resize(Usings);
+          UsedNamespaces.resize(Used);
+          LambdaLocals.truncate(Size);
+          LocalTypeNames.truncate(Types);
+          LocalNames.truncate(Locals);
+        });
+  }
+  /// "namespace h = net::http;", those of the file and of the blocks
+  /// around, innermost last. "h::" is replaced where a name is read.
+  llvm::SmallVector<NamespaceAlias, 1> NamespaceAliases;
+  /// How many of them were there when the block began.
+  size_t BlockAliases = 0;
+  /// The first part of a qualifier with the alias it may be replaced.
+  llvm::StringRef expandAlias(llvm::StringRef First) const;
+  /// The same for the beginning of "h::Request".
+  std::string expandPath(llvm::StringRef Path) const;
+  /// "using geom::Point;" in the blocks around, innermost last.
+  struct LocalUsing {
+    llvm::StringRef Qualifier, Name;
+  };
+  llvm::SmallVector<LocalUsing, 1> LocalUsings;
+  const LocalUsing *findLocalUsing(llvm::StringRef Name) const;
+  /// "using namespace geom;" in the blocks around.
+  llvm::SmallVector<llvm::StringRef, 1> UsedNamespaces;
+  const llvm::StringSet<> *UsedStdNames = nullptr;
+  /// Whether "std::" stands I tokens on, also as an alias.
+  bool atStd(unsigned I = 0) const {
+    return peek(I).is(tok::identifier) && peek(I + 1).is(tok::coloncolon) &&
+           expandAlias(peek(I).getText()) == "std";
+  }
+  /// Whether the name I tokens on is one of std that the compiler
+  /// provides, written without "std::" after a using-declaration.
+  bool isUsedStdName(unsigned I = 0) const;
+  /// Reports Name, one of those, if the module has a concept or a variable
+  /// template of that name and only "using namespace std;" speaks for the
+  /// other one.
+  void rejectTwoMeanings(const Token &Name);
+  /// Those that are functions.
+  static bool isStdFunctionName(llvm::StringRef Name) {
+    return Name == "move" || Name == "forward" || findBuiltinFn(Name);
   }
   /// The parameters and local variables in scope where the parser is. A
   /// name among them is not a template: "count < n" compares, also where
@@ -520,6 +596,18 @@ private:
   Stmt *parseSwitchStmt();
   Stmt *parseSwitchHeaderAndBody();
   Stmt *parseUsingEnum();
+  /// "using geom::area;" and "using namespace geom;"
+  UsingDecl *parseUsingDecl(bool Local);
+  Stmt *parseUsingNamespace();
+  /// "namespace h = net::http;". False after an error, with nothing
+  /// consumed behind it.
+  bool parseNamespaceAlias(bool Local);
+  /// The module path at the cursor, "h::client", with an alias replaced.
+  /// Empty after an error: there is none, or it is no module this file
+  /// imports. A part of the path of one will do if PartWillDo.
+  std::string parseModulePath(const char *After, bool PartWillDo);
+  void errorNotImported(llvm::StringRef Path, llvm::SMLoc Loc,
+                        bool InAlias = false);
   Stmt *parseDoStmt();
   Stmt *parseForStmt();
   Stmt *parseForLoop();
@@ -688,6 +776,7 @@ private:
   void setAttributes(Decl *D, const DeclAttributes &A);
   /// 'using' that is neither an alias nor in a class.
   void rejectNamespaceUsing();
+  bool atUsingDecl() const;
   /// Gives D the attributes written in front of it. One that D cannot have is
   /// reported and left out.
   void applyAttributes(Decl *D, DeclAttributes A);

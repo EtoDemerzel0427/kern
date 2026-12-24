@@ -1,0 +1,92 @@
+import std;
+import lib;
+import geom;
+import shapes;
+
+using std::println;
+using std::string;
+using std::move;
+using geom::Point;
+using geom::Side;
+using geom::Side;
+using geom::counter;
+using geom::Color;
+using geom::Small;
+using geom::big_v;
+using geom::Box;
+using geom::Id;
+using geom::area;
+
+int32_t area(string s) { return int32_t(s.size()); }
+
+struct Mine : Point {
+    Size size;
+};
+
+template <Small T>
+int32_t bytes(T t) {
+    return int32_t(sizeof(T));
+}
+
+void module_scope() {
+    Point p{1, 2};
+    Point::Size size{3};
+    Box<Id> box{4};
+    counter = 5;
+    println("{} {} {} {} {}", p == Point{1, 2}, size.w, box.v, counter, Side);
+    string text = "moved";
+    string other = move(text);
+    println("{} {} {} {}", other, Color::Green == geom::Color::Green, bytes(int16_t(1)), big_v<int64_t>);
+    // The module's own overload and those of geom.
+    println("{} {} {}", area("four"), area(3), area(3, 4));
+    println("{}", second());
+}
+
+// What lib exports is the same class, function and concept.
+void facade() {
+    lib::Point p = Point{8, 9};
+    println("{} {} {} {}", p.y, lib::area(2, 3), lib::area(2, 3, 4), lib::four(5));
+    println("{} {}", lib::Small<int8_t>, lib::Box<char>{'c'}.v);
+}
+
+void blocks() {
+    {
+        // Overloads of two modules, and none of this one.
+        using geom::area;
+        using shapes::area;
+        auto f = [](int32_t x) { return area(x) + area(true); };
+        println("{} {} {}", area(2, 5), area(false), f(3));
+    }
+    {
+        using std::vector;
+        vector<int32_t> v{{1, 2, 3}};
+        using shapes::Side; // hides the constant
+        println("{} {}", v.size(), Side());
+        {
+            int32_t Side = 11;
+            println("{}", [Side] { return [Side] { return Side; }(); }());
+        }
+    }
+    {
+        using namespace geom;
+        using namespace shapes;
+        auto g = [](auto x) { return twice(x) + area(true) + area(x); };
+        println("{} {} {}", area(2, 5), area("abc"), g(3));
+        using Fn = int32_t(*)(bool);
+        Fn p = area;
+        println("{}", p(true));
+    }
+    {
+        using namespace std;
+        string a = "std";
+        string b = move(a);
+        println("{} {}", b, max(1, 2));
+    }
+}
+
+int32_t main() {
+    module_scope();
+    facade();
+    blocks();
+    return 0;
+}

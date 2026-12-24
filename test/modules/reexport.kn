@@ -1,0 +1,39 @@
+// "export import a;": whoever imports the module can use a as well, under
+// a's own name (spec §2.6).
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/reexport %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=OUT --match-full-lines
+// COLD-DAG: compiling base
+// COLD-DAG: compiling mid
+// COLD-DAG: compiling lib
+// COLD-DAG: compiling (root)
+// OUT:      7 3 8 8
+// OUT-NEXT: 5
+
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM --implicit-check-not=compiling
+// WARM: up to date (root)
+
+// mid passes on one more module. Any module that gets its imports has to
+// be looked at again: a name could mean something else now.
+// RUN: cp %S/Inputs/reexport-edits/mid-more.kn %t/src/mid/mid.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=MORE
+// RUN: %t/a | FileCheck %s --check-prefix=OUT --match-full-lines
+// MORE-DAG: up to date base
+// MORE-DAG: compiling mid
+// MORE-DAG: compiling lib
+// MORE-DAG: compiling (root)
+
+// It passes on nothing any more. The uses are errors, though the files
+// they are in have not changed.
+// RUN: cp %S/Inputs/reexport-edits/mid-less.kn %t/src/mid/mid.kn
+// RUN: not %kernc %t/src --cache-dir %t/cache -o %t/a 2>&1 | FileCheck %s --check-prefix=LESS
+// LESS: lib.kn:4:29: error: 'base' is not a module this file imports; add 'import base;' at the top of the file
+
+// The import holds for its own file alone, like any import; it is passed
+// on by the module that writes 'export' and by no other.
+// RUN: not %kernc %S/Inputs/reexport-errors --no-cache 2>&1 | FileCheck %s --check-prefix=ERR --implicit-check-not=error:
+// ERR-DAG: other.kn:1:22: error: 'base' is not a module this file imports
+// ERR-DAG: main.kn:2:22: error: 'base' is not a module this file imports
+// ERR-DAG: main.kn:3:8: error: an import must come before every declaration in the file
+// ERR-DAG: z.kn:2:22: error: 'hidden' is not exported from module 'base'

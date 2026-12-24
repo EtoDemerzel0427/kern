@@ -306,6 +306,36 @@ void Parser::skimDeclarations(llvm::ArrayRef<Token> Tokens,
         afterAttributes(Tokens, I + 2) < Tokens.size() &&
         Tokens[afterAttributes(Tokens, I + 2)].is(tok::equal))
       AddType(Tokens[I + 1].getText());
+    // "using geom::Point;", "namespace h = net::http;"
+    if (Braces.empty() && Tokens[I].is(tok::kw_using)) {
+      size_t At = I + 1;
+      At += Tokens[At].is(tok::coloncolon);
+      std::string Qualifier;
+      while (At + 2 < Tokens.size() && Tokens[At].is(tok::identifier) &&
+             Tokens[At + 1].is(tok::coloncolon)) {
+        Qualifier +=
+            (Qualifier.empty() ? "" : "::") + Tokens[At].getText().str();
+        At += 2;
+      }
+      if (!Qualifier.empty() && Tokens[At].is(tok::identifier))
+        Out.Usings.push_back(
+            {std::move(Qualifier), Tokens[At].getText().str()});
+    }
+    if (Braces.empty() && Tokens[I].is(tok::kw_namespace) &&
+        Tokens[I + 1].is(tok::identifier) && I + 3 < Tokens.size() &&
+        Tokens[I + 2].is(tok::equal)) {
+      // The text is put together where it is used (expandAlias).
+      size_t First = I + 3 + Tokens[I + 3].is(tok::coloncolon), Last = First;
+      while (Last + 2 < Tokens.size() && Tokens[Last + 1].is(tok::coloncolon))
+        Last += 2;
+      if (Tokens[First].is(tok::identifier) && Tokens[Last].is(tok::identifier))
+        Out.Aliases.push_back(
+            {Tokens[I + 1].getText(),
+             llvm::StringRef(Tokens[First].getText().data(),
+                             Tokens[Last].getText().end() -
+                                 Tokens[First].getText().data()),
+             Tokens[I + 1].getLocation()});
+    }
     // "void show(const Printable auto& v)": a function at namespace scope
     // with 'auto' among its parameters is a template too.
     if (Braces.empty() && Tokens[I].is(tok::identifier) &&
@@ -325,6 +355,14 @@ void Parser::skimDeclarations(llvm::ArrayRef<Token> Tokens,
       }
     }
   }
+}
+
+void Parser::DeclSkeleton::append(const DeclSkeleton &Other) {
+  llvm::append_range(Types, Other.Types);
+  llvm::append_range(Templates, Other.Templates);
+  llvm::append_range(Bases, Other.Bases);
+  llvm::append_range(Usings, Other.Usings);
+  llvm::append_range(Aliases, Other.Aliases);
 }
 
 void Parser::namesOf(const DeclSkeleton &S, llvm::StringSet<> &Types,
@@ -544,6 +582,124 @@ void Parser::prescanTypeNames() {
   DeclSkeleton Own;
   skimDeclarations(Tokens, Own);
   namesOf(Own, TypeNames, TemplateNames);
+  // An alias may be made from another one, whichever comes first.
+  NamespaceAliases.assign(Own.Aliases.begin(), Own.Aliases.end());
+  for (NamespaceAlias &A : NamespaceAliases) {
+    // As source text it may have spaces in it.
+    std::string Target;
+    for (char C : A.Target)
+      if (!isspace(static_cast<unsigned char>(C)))
+        Target += C;
+    A.Target = Ctx.copyString(Target);
+  }
+  for (size_t Round = 0; Round < NamespaceAliases.size(); ++Round)
+    for (NamespaceAlias &A : NamespaceAliases) {
+      auto [First, Rest] = A.Target.split("::");
+      llvm::StringRef Whole = expandAlias(First);
+      if (Whole != First && First != A.Name)
+        A.Target =
+            Rest.empty() ? Whole : Ctx.copyString((Whole + "::" + Rest).str());
+    }
+}
+
+llvm::StringRef Parser::expandAlias(llvm::StringRef First) const {
+  for (const NamespaceAlias &A : llvm::reverse(NamespaceAliases))
+    if (A.Name == First)
+      return A.Target;
+  return First;
+}
+
+std::string Parser::expandPath(llvm::StringRef Path) const {
+  auto [First, Rest] = Path.split("::");
+  std::string Whole = expandAlias(First).str();
+  return Rest.empty() ? Whole : Whole + "::" + Rest.str();
+}
+
+void Parser::addUsedStdNames(const DeclSkeleton &S,
+                             llvm::StringSet<> &Names) const {
+  for (const DeclSkeleton::Using &U : S.Usings)
+    if (isBuiltinStdName(U.Name) && expandPath(U.Qualifier) == "std")
+      Names.insert(U.Name);
+}
+
+const Parser::LocalUsing *Parser::findLocalUsing(llvm::StringRef Name) const {
+  for (const LocalUsing &U : llvm::reverse(LocalUsings))
+    if (U.Name == Name)
+      return &U;
+  return nullptr;
+}
+
+bool Parser::isUsedTypeName(llvm::StringRef Name) const {
+  return llvm::any_of(UsedNamespaces, [&](llvm::StringRef Module) {
+    const llvm::StringSet<> *Names = ModuleTypeNames.lookup(Module);
+    return Names && Names->contains(Name);
+  });
+}
+
+bool Parser::isUsedStdName(unsigned I) const {
+  // Asked for every name, and hardly any file has these.
+  if (LocalUsings.empty() && UsedNamespaces.empty() &&
+      (!UsedStdNames || UsedStdNames->empty()))
+    return false;
+  const Token &T = peek(I);
+  if (T.isNot(tok::identifier) || !isBuiltinStdName(T) ||
+      isLocalName(T.getText()) || peek(I + 1).is(tok::coloncolon))
+    return false;
+  if (const LocalUsing *U = findLocalUsing(T.getText()))
+    return U->Qualifier == "std"; // not "using geom::move;"
+  return (UsedStdNames && UsedStdNames->contains(T.getText())) ||
+         llvm::is_contained(UsedNamespaces, "std");
+}
+
+void Parser::rejectTwoMeanings(const Token &Name) {
+  if (TemplateNames.contains(Name.getText()) &&
+      !findLocalUsing(Name.getText()) &&
+      !(UsedStdNames && UsedStdNames->contains(Name.getText())))
+    error(Name.getLocation(), "'" + Name.getText() +
+                                  "' could be the one of this module or, "
+                                  "because of 'using namespace', 'std::" +
+                                  Name.getText() +
+                                  "'; write the module in front of it");
+}
+
+bool Parser::addImportedNames(const DeclSkeleton &S, llvm::StringSet<> &Types,
+                              llvm::StringSet<> &Templates) const {
+  bool Changed = false;
+  // The types declared in From in the module are declared in To here.
+  auto CopyMembers = [&](const llvm::StringSet<> &Of, llvm::StringRef From,
+                         llvm::StringRef To) {
+    std::string Prefix = (From + "::").str();
+    std::vector<std::string> Add;
+    for (const auto &Entry : Of)
+      if (Entry.getKey().starts_with(Prefix))
+        Add.push_back((To + "::" + Entry.getKey().substr(Prefix.size())).str());
+    for (const std::string &Name : Add)
+      Changed |= Types.insert(Name).second;
+  };
+  for (const DeclSkeleton::Using &U : S.Usings) {
+    std::string Module = expandPath(U.Qualifier);
+    if (const llvm::StringSet<> *Of = ModuleTypeNames.lookup(Module);
+        Of && Of->contains(U.Name)) {
+      Changed |= Types.insert(U.Name).second;
+      CopyMembers(*Of, U.Name, U.Name);
+    }
+    if (isTemplateName(Module, U.Name))
+      Changed |= Templates.insert(U.Name).second;
+  }
+  for (const DeclSkeleton::Base &B : S.Bases) {
+    // "base::Outer::Inner": the longest module path in front.
+    std::string Whole = expandPath(B.Name);
+    for (size_t At = Whole.rfind("::"); At != std::string::npos && At;
+         At = Whole.rfind("::", At - 1)) {
+      const llvm::StringSet<> *Of = ModuleTypeNames.lookup(Whole.substr(0, At));
+      std::string Class = Whole.substr(At + 2);
+      if (!Of || !Of->contains(Class))
+        continue;
+      CopyMembers(*Of, Class, B.Derived);
+      break;
+    }
+  }
+  return Changed;
 }
 
 unsigned Parser::conceptNameLength(unsigned Offset) const {
@@ -579,10 +735,14 @@ unsigned Parser::constrainedAutoLength(unsigned Offset) const {
 bool Parser::parseConceptName(ConceptName &Out) {
   Out.Start = cur().getLocation();
   std::string Qualifier;
+  if (isUsedStdName()) {
+    rejectTwoMeanings(cur());
+    Qualifier = "std";
+  }
   while (peek(1).is(tok::coloncolon) && peek(2).is(tok::identifier)) {
-    if (!Qualifier.empty())
-      Qualifier += "::";
-    Qualifier += consume().getText();
+    llvm::StringRef Part = consume().getText();
+    Qualifier +=
+        Qualifier.empty() ? expandAlias(Part).str() : "::" + Part.str();
     consume(); // '::'
   }
   Out.Qualifier = Ctx.copyString(Qualifier);
@@ -597,6 +757,20 @@ Expr *Parser::makeConceptCheck(const ConceptName &C, llvm::StringRef Param) {
   llvm::SmallVector<TypeRepr *, 2> Args;
   Args.push_back(Ctx.create<NamedTypeRepr>(Param, /*IsConst=*/false, C.Range));
   Args.append(C.Args.begin(), C.Args.end());
+  // The two the compiler provides: "std::same_as<int32_t> T".
+  if (C.Qualifier == "std" &&
+      (C.Name == "same_as" || C.Name == "convertible_to")) {
+    if (Args.size() != 2) {
+      error(C.Start, "'std::" + C.Name +
+                         "' in front of a parameter takes the "
+                         "one type to compare with, as in 'std::" +
+                         C.Name + "<int32_t>'");
+      return nullptr;
+    }
+    return Ctx.create<TypeTraitExpr>(
+        C.Name == "same_as" ? TypeTrait::IsSame : TypeTrait::IsConvertible,
+        Ctx.copyArray<TypeRepr *>(Args), C.Range);
+  }
   return Ctx.create<DeclRefExpr>(C.Name, C.Range, C.Qualifier,
                                  Ctx.copyArray<TypeRepr *>(Args),
                                  /*HasTemplateArgs=*/true);
@@ -617,8 +791,14 @@ void Parser::addTemplateNames(const llvm::StringSet<> &Names) {
 
 bool Parser::isTemplateName(llvm::StringRef Qualifier,
                             llvm::StringRef Name) const {
-  if (Qualifier.empty())
-    return TemplateNames.contains(Name);
+  if (Qualifier.empty()) {
+    if (const LocalUsing *U = findLocalUsing(Name))
+      return isTemplateName(U->Qualifier, Name);
+    return TemplateNames.contains(Name) ||
+           llvm::any_of(UsedNamespaces, [&](llvm::StringRef Module) {
+             return isTemplateName(Module, Name);
+           });
+  }
   auto Module = ModuleTemplateNames.find(Qualifier);
   return Module != ModuleTemplateNames.end() && Module->second &&
          Module->second->contains(Name);
@@ -810,9 +990,11 @@ bool Parser::peekQualifiedName(QualifiedName &Out, unsigned Offset) const {
         Module->second && Module->second->contains(peek(I).getText()) &&
         !isPartOfModuleName((Key() + "::" + peek(I).getText()).str()))
       break;
-    if (!Out.Qualifier.empty() && Out.Qualifier != "::")
-      Out.Qualifier += "::";
-    Out.Qualifier += peek(I).getText();
+    if (Out.Qualifier.empty())
+      Out.Qualifier = expandAlias(peek(I).getText()).str();
+    else
+      Out.Qualifier +=
+          (Out.Qualifier == "::" ? "" : "::") + peek(I).getText().str();
     I += 2;
   }
   Out.Qualifier = Key().str();
@@ -857,6 +1039,15 @@ void Parser::reportNotAType(const QualifiedName &Q) {
 bool Parser::isMemberTypeName(llvm::StringRef Qualifier, llvm::StringRef Class,
                               llvm::StringRef Member) const {
   const llvm::StringSet<> *Names = &TypeNames;
+  if (Qualifier.empty()) {
+    llvm::StringRef First = Class.split("::").first;
+    if (const LocalUsing *U = findLocalUsing(First))
+      return isMemberTypeName(U->Qualifier, Class, Member);
+    if (llvm::any_of(UsedNamespaces, [&](llvm::StringRef Module) {
+          return isMemberTypeName(Module, Class, Member);
+        }))
+      return true;
+  }
   if (!Qualifier.empty()) {
     auto Module = ModuleTypeNames.find(Qualifier);
     if (Module == ModuleTypeNames.end() || !Module->second)
@@ -1484,7 +1675,7 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
         errorAtCur("a name starting with '::' is one of the root module's, "
                    "and only the root module can use them");
       else
-        errorAtCur("'" + Q.Qualifier + "' is not a module this file imports");
+        errorNotImported(Q.Qualifier, cur().getLocation());
       return nullptr;
     }
     Name = Q.Name.getText();
@@ -1733,7 +1924,10 @@ TranslationUnit *Parser::parseTranslationUnit() {
       TravellingNames.end());
   return Ctx.create<TranslationUnit>(
       Ctx.copyArray<Decl *>(Decls), Imports,
-      Ctx.copyArray<llvm::StringRef>(TravellingNames));
+      Ctx.copyArray<llvm::StringRef>(TravellingNames),
+      Ctx.copyArray<NamespaceAlias>(NamespaceAliases),
+      llvm::SMRange(Tokens.front().getLocation(),
+                    Tokens.back().getEndLocation()));
 }
 
 void Parser::noteTravellingNames(size_t Begin) {
@@ -1766,11 +1960,7 @@ llvm::MutableArrayRef<ImportDecl> Parser::parseImports() {
       rejectModuleDeclaration();
       continue;
     }
-    if (cur().is(tok::kw_export)) {
-      errorAtCur("'export import' is not implemented yet");
-      skipToStmtEnd();
-      continue;
-    }
+    bool Exported = tryConsume(tok::kw_export);
     consume();
     std::string Namespace;
     llvm::SMLoc NameLoc = cur().getLocation();
@@ -1804,10 +1994,180 @@ llvm::MutableArrayRef<ImportDecl> Parser::parseImports() {
     }
     llvm::SMRange Range = {NameLoc, PrevEnd};
     expect(tok::semi, "after the import");
-    Found.push_back(ImportDecl{Ctx.copyString(Namespace), Start, Range});
+    Found.push_back(ImportDecl{Ctx.copyString(Namespace), Start, Range,
+                               /*Target=*/nullptr, Exported});
   }
   Imports = Ctx.copyArray<ImportDecl>(Found);
   return Imports;
+}
+
+void Parser::addImpliedImports(llvm::ArrayRef<ImportDecl> Implied) {
+  if (Implied.empty())
+    return;
+  llvm::SmallVector<ImportDecl, 8> All(Imports.begin(), Imports.end());
+  All.append(Implied.begin(), Implied.end());
+  Imports = Ctx.copyArray<ImportDecl>(All);
+}
+
+std::string Parser::parseModulePath(const char *After, bool PartWillDo) {
+  tryConsume(tok::coloncolon);
+  if (cur().isNot(tok::identifier)) {
+    errorAtCur(llvm::Twine("expected the name of a module ") + After);
+    return {};
+  }
+  llvm::SMLoc Start = cur().getLocation();
+  std::string Path = expandAlias(consume().getText()).str();
+  while (cur().is(tok::coloncolon) && peek().is(tok::identifier)) {
+    consume();
+    Path += "::" + consume().getText().str();
+  }
+  if (PartWillDo ? isPartOfModuleName(Path) : ModuleTypeNames.contains(Path))
+    return Path;
+  errorNotImported(Path, Start, /*InAlias=*/PartWillDo);
+  return {};
+}
+
+void Parser::errorNotImported(llvm::StringRef Path, llvm::SMLoc Loc,
+                              bool InAlias) {
+  // "h::get" with an alias h for a module that is not there: reported
+  // where the alias is declared.
+  if (!InAlias)
+    for (const NamespaceAlias &A : NamespaceAliases)
+      if ((Path == A.Target || Path.starts_with(A.Target.str() + "::")) &&
+          !isPartOfModuleName(A.Target))
+        return;
+  std::string Dotted = Path.str();
+  for (size_t At; (At = Dotted.find("::")) != std::string::npos;)
+    Dotted.replace(At, 2, ".");
+  error(Loc, "'" + Path +
+                 "' is not a module this file imports; add "
+                 "'import " +
+                 Dotted + ";' at the top of the file");
+}
+
+bool Parser::parseNamespaceAlias(bool Local) {
+  consume(); // 'namespace'
+  Token Name = consume();
+  consume(); // '='
+  Token First = peek(cur().is(tok::coloncolon));
+  std::string Target = parseModulePath("after '='", /*PartWillDo=*/true);
+  if (Target.empty()) {
+    if (Local && First.is(tok::identifier)) // its uses are quiet
+      NamespaceAliases.push_back(
+          {Name.getText(), First.getText(), Name.getLocation()});
+    return false;
+  }
+  if (!expect(tok::semi, "after the module"))
+    return false;
+  if (Local) {
+    for (const NamespaceAlias &A :
+         llvm::drop_begin(NamespaceAliases, BlockAliases))
+      if (A.Name == Name.getText() && A.Target != Target) {
+        error(Name.getLocation(), "'" + Name.getText() +
+                                      "' is already short for '" + A.Target +
+                                      "' in this block");
+        Diags.note(A.Loc, "it is declared here");
+      }
+    NamespaceAliases.push_back(
+        {Name.getText(), Ctx.copyString(Target), Name.getLocation()});
+    return true;
+  }
+  // Those of the file are known already (prescanTypeNames).
+  for (const NamespaceAlias &A : NamespaceAliases)
+    if (A.Name == Name.getText() && A.Target != Target &&
+        A.Loc.getPointer() < Name.getLocation().getPointer()) {
+      error(Name.getLocation(), "'" + Name.getText() +
+                                    "' is already short for '" + A.Target +
+                                    "' in this file");
+      Diags.note(A.Loc, "it is declared here");
+      return true;
+    }
+  if (TypeNames.contains(Name.getText()))
+    error(Name.getLocation(), "'" + Name.getText() +
+                                  "' would be a module and "
+                                  "a type; give one of them another name");
+  else if (Target != Name.getText() && isPartOfModuleName(Name.getText()))
+    error(Name.getLocation(), "'" + Name.getText() +
+                                  "' is the name of a "
+                                  "module here already; give the alias another "
+                                  "one");
+  return true;
+}
+
+UsingDecl *Parser::parseUsingDecl(bool Local) {
+  llvm::SMLoc Start = consume().getLocation(); // 'using'
+  tryConsume(tok::kw_typename);
+  // "using geom::operator+;"
+  for (unsigned I = 0; peek(I).isOneOf(tok::identifier, tok::coloncolon); ++I)
+    if (peek(I + 1).is(tok::kw_operator)) {
+      errorAtCur("an operator function is found through the types of its "
+                 "operands; there is no need to bring it in");
+      return nullptr;
+    }
+  QualifiedName Q;
+  if (!peekQualifiedName(Q)) {
+    errorAtCur("expected a name with its module, as in "
+               "'using std::println;'");
+    return nullptr;
+  }
+  std::string Whole = Q.Qualifier + "::" + Q.Name.getText().str();
+  if (!Q.IsType && isPartOfModuleName(Whole) &&
+      (!Q.ModuleKnown || ModuleTypeNames.contains(Whole))) {
+    errorAtCur("'" + Whole + "' is a module; 'namespace " + Q.Name.getText() +
+               " = " + Whole + ";' gives it a short name");
+    return nullptr;
+  }
+  if (!Q.ModuleKnown) {
+    if (Q.Qualifier == "::")
+      errorAtCur("a name starting with '::' is one of the root module's, and "
+                 "only the root module can use them");
+    else
+      errorNotImported(Q.Qualifier, cur().getLocation());
+    return nullptr;
+  }
+  for (unsigned I = 0; I + 1 != Q.NumTokens; ++I)
+    consume();
+  Token Name = consume();
+  if (cur().is(tok::coloncolon)) { // "using geom::Color::Red;"
+    errorAtCur("a using-declaration takes a name of a module; 'using enum' "
+               "brings in the names of an enum, and 'using Name = type;' "
+               "gives a type declared inside a class a name");
+    return nullptr;
+  }
+  if (cur().is(tok::comma)) {
+    errorAtCur("one using-declaration names one name; write one for each");
+    return nullptr;
+  }
+  if (!expect(tok::semi, "after the using-declaration"))
+    return nullptr;
+  bool Builtin = Q.Qualifier == "std" && isBuiltinStdName(Name);
+  llvm::StringRef Qualifier = Ctx.copyString(Q.Qualifier);
+  if (Local) {
+    LocalUsings.push_back({Qualifier, Name.getText()});
+    if (Q.IsType)
+      noteLocalType(Name.getText());
+  } else {
+    if (Q.IsType)
+      checkSkimmed(Name.getLocation(), Name.getText(), /*Template=*/false);
+  }
+  return Ctx.create<UsingDecl>(Qualifier, Name.getText(), Name.getLocation(),
+                               Builtin, rangeFrom(Start));
+}
+
+Stmt *Parser::parseUsingNamespace() {
+  llvm::SMLoc Start = consume().getLocation(); // 'using'
+  consume();                                   // 'namespace'
+  llvm::SMLoc NameStart = cur().getLocation();
+  std::string Path =
+      parseModulePath("after 'using namespace'", /*PartWillDo=*/false);
+  if (Path.empty())
+    return nullptr;
+  llvm::SMRange NameRange = rangeFrom(NameStart);
+  if (!expect(tok::semi, "after the module"))
+    return nullptr;
+  llvm::StringRef Qualifier = Ctx.copyString(Path);
+  UsedNamespaces.push_back(Qualifier);
+  return Ctx.create<UsingNamespaceStmt>(Qualifier, NameRange, rangeFrom(Start));
 }
 
 bool Parser::atModuleDeclaration() const {
@@ -1839,10 +2199,11 @@ Decl *Parser::parseTopLevelDecl() {
     errorAtCur("an import must come before every declaration in the file");
     return nullptr;
   case tok::kw_namespace:
-    if (peek().is(tok::identifier) && peek(2).is(tok::equal))
-      errorAtCur("namespace aliases are not implemented yet; write the name "
-                 "of the module");
-    else
+    if (peek().is(tok::identifier) && peek(2).is(tok::equal)) {
+      // What it says is in the names the parser makes; the tree has none.
+      RejectedWhole = parseNamespaceAlias(/*Local=*/false);
+      return nullptr;
+    } else
       errorAtCur("there is no 'namespace' declaration in Kern: the "
                  "directory a file is in is its namespace");
     return nullptr;
@@ -1859,6 +2220,8 @@ Decl *Parser::parseTopLevelDecl() {
          peek(2).isOneOf(tok::equal, tok::l_square)) ||
         peek().is(tok::kw_enum))
       break;
+    if (atUsingDecl())
+      return parseUsingDecl(/*Local=*/false);
     rejectNamespaceUsing();
     return nullptr;
   default:
@@ -1873,9 +2236,24 @@ Decl *Parser::parseTopLevelDecl() {
                      "remove 'export'");
     return parseTopLevelDecl();
   }
-  if (cur().is(tok::kw_import)) {
-    error(ExportLoc, "'export import' is not implemented yet");
-    return nullptr;
+  if (cur().is(tok::kw_import))
+    return parseTopLevelDecl(); // too far down
+  if (cur().is(tok::kw_namespace) && peek().is(tok::identifier) &&
+      peek(2).is(tok::equal)) {
+    error(ExportLoc, "a short name for a module is for the file it is written "
+                     "in; 'export import' lets other modules use the module, "
+                     "under its own name");
+    return parseTopLevelDecl();
+  }
+  if (cur().is(tok::kw_using) && atUsingDecl()) {
+    UsingDecl *U = parseUsingDecl(/*Local=*/false);
+    if (U && U->isBuiltin())
+      error(ExportLoc, "'std::" + U->getName() +
+                           "' is provided by the "
+                           "compiler; every module can use it as it is");
+    else if (U)
+      U->setExported();
+    return U;
   }
   if (cur().is(tok::l_brace)) {
     error(ExportLoc, "'export' is written in front of each declaration, not "
@@ -2410,6 +2788,8 @@ void Parser::parseTemplateFriend(
   }
   llvm::SMLoc NameStart = cur().getLocation();
   std::string Name = consume().getText().str();
+  if (cur().is(tok::coloncolon))
+    Name = expandAlias(Name).str();
   while (cur().is(tok::coloncolon) && peek().is(tok::identifier)) {
     consume();
     Name += "::" + consume().getText().str();
@@ -2497,25 +2877,30 @@ bool Parser::checkFriendFunction(llvm::SMLoc FriendLoc, FunctionDecl *F) {
   return true;
 }
 
-// alias-decl:
-//   'using' identifier '=' type ';'
+bool Parser::atUsingDecl() const {
+  // "using geom::area;", but not "using Color::Red;"
+  unsigned At = 1 + peek().is(tok::kw_typename);
+  return peek(At).is(tok::coloncolon) ||
+         (peek(At).is(tok::identifier) && peek(At + 1).is(tok::coloncolon) &&
+          !isTypeNameBeforeColons(peek(At), peek(At + 1)));
+}
+
 void Parser::rejectNamespaceUsing() {
-  // "using namespace std;" and "using std::println;"
   if (peek().is(tok::kw_namespace))
-    errorAtCur("'using namespace' is not implemented yet; write the name of "
-               "the module in front of each name, as in 'std::println'");
+    errorAtCur("'using namespace' is written inside a function; at namespace "
+               "scope it would give every name of the other module to the "
+               "whole module. 'using std::println;' brings in one name");
   else if (isTypeName(peek())) // "using Color::Red;"
     errorAtCur("'using' gives a type another name, 'using Name = type;', or "
                "brings in all the names of an enum, 'using enum Color;'; it "
                "does not bring in a single name");
-  else if (peek().isOneOf(tok::identifier, tok::coloncolon))
-    errorAtCur("a using-declaration for a name of a module is not "
-               "implemented yet; write the name with its module, as in "
-               "'std::println'");
   else
-    errorAtCur("'using' gives a type another name: 'using Name = type;'");
+    errorAtCur("'using' gives a type another name, 'using Name = type;', or "
+               "brings in a name of a module, 'using std::println;'");
 }
 
+// alias-decl:
+//   'using' identifier '=' type ';'
 Decl *Parser::parseAlias(bool Local) {
   if (!Local && peek().is(tok::kw_enum)) {
     errorAtCur("'using enum' is written inside a function; at namespace "
@@ -3092,7 +3477,7 @@ Decl *Parser::parseDeclAfterAttributes(llvm::SMLoc Start) {
     unsigned Length = 0;
     std::string Path;
     if (cur().is(tok::coloncolon)) {
-      Path = Name.getText().str();
+      Path = expandAlias(Name.getText()).str();
       while (peek(Length).is(tok::coloncolon) &&
              peek(Length + 1).is(tok::identifier)) {
         if (peek(Length + 2).is(tok::coloncolon))
@@ -3465,6 +3850,16 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
         StaticAsserts.push_back(A);
       else
         skipToStmtEnd();
+      continue;
+    }
+    if (cur().is(tok::kw_namespace) ||
+        (cur().is(tok::kw_using) && peek().is(tok::kw_namespace))) {
+      errorAtCur(cur().is(tok::kw_using)
+                     ? "'using namespace' is written inside a function, not "
+                       "in a class"
+                     : "a short name for a module is written at the top of "
+                       "the file or inside a function, not in a class");
+      skipToStmtEnd();
       continue;
     }
     if (cur().is(tok::kw_using)) {

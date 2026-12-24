@@ -1,0 +1,2 @@
+export import base;
+export int32_t h() { return 1; }

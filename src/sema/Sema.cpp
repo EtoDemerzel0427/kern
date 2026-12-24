@@ -165,6 +165,21 @@ void Sema::note(llvm::SMLoc Loc, const llvm::Twine &Msg) {
 // Scopes
 //===----------------------------------------------------------------------===//
 
+bool Sema::rejectStatementName(llvm::StringRef Name, llvm::SMLoc Loc) {
+  if (!CurScope || !CurScope->Statement)
+    return false;
+  for (const Scope &Own :
+       scopesWithin(CurScope->Outer, CurScope->Statement->Outer))
+    if (const Decl *Outer = Own.Names.lookup(Name)) {
+      error(Loc, "redefinition of '" + Name + "'");
+      note(Outer->getNameLoc(),
+           "previous definition is here, in the statement this body "
+           "belongs to");
+      return true;
+    }
+  return false;
+}
+
 void Sema::declare(Decl *D) {
   // "auto [a, b] = e;": the variable that holds e has no name.
   if (const auto *V = dyn_cast<VarDecl>(D); V && !V->getBindings().empty()) {
@@ -177,18 +192,8 @@ void Sema::declare(Decl *D) {
   // Namespace scope belongs to the module: it outlives this object, for
   // the modules that import this one.
   auto &Names = CurScope ? CurScope->Names : CurModule->Names;
-  // The body of a loop or a branch cannot redeclare the statement's own
-  // variables (checkSubstatement).
-  if (CurScope && CurScope->Statement)
-    for (const Scope &Own :
-         scopesWithin(CurScope->Outer, CurScope->Statement->Outer))
-      if (const Decl *Outer = Own.Names.lookup(D->getName())) {
-        error(D->getNameLoc(), "redefinition of '" + D->getName() + "'");
-        note(Outer->getNameLoc(),
-             "previous definition is here, in the statement this body "
-             "belongs to");
-        return;
-      }
+  if (rejectStatementName(D->getName(), D->getNameLoc()))
+    return;
   auto [It, Inserted] = Names.try_emplace(D->getName(), D);
   if (Inserted)
     return;
@@ -528,6 +533,13 @@ void Sema::noteHiddenFriend(llvm::StringRef Name) {
         return;
 }
 
+/// Whether D is a function or a template for some: a name can stand for
+/// several of those.
+static bool isFunctionOrTemplate(const Decl *D) {
+  const auto *T = dyn_cast<TemplateDecl>(D);
+  return isa<FunctionDecl>(T ? T->getPattern() : D);
+}
+
 /// What Name is in the functions around a lambda, if its body can use it
 /// without a capture; null if a capture has the name.
 static Decl *findAroundLambda(const ClosureInfo &Lambda, llvm::StringRef Name,
@@ -537,19 +549,24 @@ static Decl *findAroundLambda(const ClosureInfo &Lambda, llvm::StringRef Name,
       }))
     return nullptr;
   for (Decl *D : Lambda.LocalNames)
-    if (D->getName() == Name && !(TypesOnly && isa<EnumeratorDecl>(D)))
+    if (D->getName() == Name &&
+        !(TypesOnly &&
+          (isa<EnumeratorDecl, VarDecl>(D) || isFunctionOrTemplate(D))))
       return D;
   return nullptr;
 }
 
 Decl *Sema::lookup(llvm::StringRef Name, bool TypesOnly) const {
   // Local scopes, innermost first.
+  bool UsesNamespace = false;
   for (const Scope &S : scopesWithin(CurScope)) {
+    UsesNamespace |=
+        !S.Namespaces.empty() || (S.Lambda && !S.Lambda->Namespaces.empty());
     auto Found = S.Names.find(Name);
     if (Found == S.Names.end() ||
         (TypesOnly &&
-         isa<VarDecl, ParamDecl, FieldDecl, FunctionDecl, EnumeratorDecl>(
-             Found->second))) {
+         (isa<VarDecl, ParamDecl, FieldDecl, EnumeratorDecl>(Found->second) ||
+          isFunctionOrTemplate(Found->second)))) {
       if (Decl *D =
               S.Lambda ? findAroundLambda(*S.Lambda, Name, TypesOnly) : nullptr)
         return D;
@@ -638,7 +655,64 @@ Decl *Sema::lookup(llvm::StringRef Name, bool TypesOnly) const {
   }
   noteName(CurModule, Name);
   const_cast<Sema *>(this)->askFunctions(CurModule, Name);
-  return CurModule->Names.lookup(Name);
+  Decl *Found = CurModule->Names.lookup(Name);
+  // Whether the others have a different one is for whoever uses it to ask
+  // (isUsedNameUnambiguous).
+  if (UsesNamespace && !Found)
+    for (const ModuleDecl *Used : usedNamespaces()) {
+      noteName(Used, Name);
+      if (Decl *D = Used->Names.lookup(Name); D && Used->exports(Name))
+        return D;
+    }
+  return Found;
+}
+
+llvm::SmallVector<const ModuleDecl *, 2> Sema::usedNamespaces() const {
+  llvm::SmallVector<const ModuleDecl *, 2> Out;
+  auto Add = [&](llvm::ArrayRef<const ModuleDecl *> Modules) {
+    for (const ModuleDecl *M : Modules)
+      if (M != CurModule && !llvm::is_contained(Out, M))
+        Out.push_back(M);
+  };
+  for (const Scope &S : scopesWithin(CurScope)) {
+    Add(S.Namespaces);
+    if (S.Lambda)
+      Add(S.Lambda->Namespaces);
+  }
+  return Out;
+}
+
+bool Sema::isUsedNameUnambiguous(const Decl *D, llvm::StringRef Name,
+                                 llvm::SMRange Range) {
+  llvm::SmallVector<const ModuleDecl *, 2> Modules = usedNamespaces();
+  if (Modules.empty() || !D)
+    return true;
+  llvm::SmallVector<const Decl *, 2> Meanings;
+  if (const Decl *Own = CurModule->Names.lookup(Name))
+    Meanings.push_back(Own);
+  for (const ModuleDecl *Used : Modules) {
+    noteName(Used, Name);
+    if (const Decl *Other = Used->Names.lookup(Name);
+        Other && Used->exports(Name) && !llvm::is_contained(Meanings, Other))
+      Meanings.push_back(Other);
+  }
+  // Functions are overloads of each other. What a block or a class
+  // declares comes before all of these.
+  if (Meanings.size() < 2 || llvm::all_of(Meanings, isFunctionOrTemplate) ||
+      !llvm::is_contained(Meanings, D))
+    return true;
+  for (const Scope &S : scopesWithin(CurScope))
+    if (S.Names.count(Name) ||
+        (S.Lambda && findAroundLambda(*S.Lambda, Name, /*TypesOnly=*/false)))
+      return true;
+  error(Range.Start,
+        "'" + Name +
+            "' could be the one of more than one module, because of "
+            "'using namespace'; write the module in front of it",
+        Range);
+  for (const Decl *M : Meanings)
+    note(M->getNameLoc(), "it could be this one");
+  return false;
 }
 
 //===----------------------------------------------------------------------===//
@@ -804,6 +878,8 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
       D = lookup(N->getName(), /*TypesOnly=*/true);
       if (D && changesMeaning(N->getName(), D, T->getRange()))
         return {};
+      if (!isUsedNameUnambiguous(D, N->getName(), T->getRange()))
+        return {};
       // Inside a class template its name stands for the class being
       // instantiated. With arguments, "vector<U>", it is the template.
       if (N->hasTemplateArgs() && llvm::isa_and_present<TypeAliasDecl>(D)) {
@@ -817,15 +893,8 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
         return {};
       noteName(Mod, N->getName());
       D = Mod->Names.lookup(N->getName());
-      if (D && Mod != CurModule && !D->isExported()) {
-        error(T->getRange().Start,
-              "'" + N->getName() + "' is not exported from module '" +
-                  Mod->getName() + "'; only declarations marked 'export' can "
-                  "be used from another module",
-              T->getRange());
-        note(D->getNameLoc(), "'" + N->getName() + "' is declared here");
+      if (D && !checkExported(Mod, D, N->getName(), T->getRange()))
         return {};
-      }
     }
 
     if (D)
@@ -1117,15 +1186,110 @@ void Sema::declareNames(ModuleDecl &M) {
       declare(E);
     }
   });
+  // Once it is known which names this module declares itself.
+  forEachDecl([&](Decl *D) {
+    if (auto *U = dyn_cast<UsingDecl>(D))
+      declareUsing(U);
+  });
+}
+
+bool Sema::resolveUsing(UsingDecl *U) {
+  const ModuleDecl *Mod;
+  llvm::StringRef Name = U->getName();
+  if (!findModule(U->getQualifier(), U->getRange(), Mod))
+    return false;
+  llvm::SMRange Range(U->getNameLoc(), U->getRange().End);
+  FunctionSet Fns;
+  findFunctions(Mod, Name, /*All=*/Mod == CurModule, Fns);
+  Decl *D = !Fns.Functions.empty()   ? Fns.Functions[0]
+            : !Fns.Templates.empty() ? Fns.Templates[0]
+                                     : Mod->Names.lookup(Name);
+  if (!D) {
+    error(Range.Start,
+          (Mod->isRoot() ? std::string("the root module")
+                         : "module '" + Mod->getName() + "'") +
+              " has no name '" + Name.str() + "'",
+          Range);
+    return false;
+  }
+  if (Fns.empty() && !checkExported(Mod, D, Name, Range))
+    return false;
+  U->setTarget(Mod, D);
+  return true;
+}
+
+void Sema::declareUsing(UsingDecl *U) {
+  llvm::StringRef Name = U->getName();
+  if (isOwnQualifier(U->getQualifier())) {
+    error(U->getNameLoc(), "'" + Name +
+                               "' is looked for in this module "
+                               "already; there is nothing to bring in");
+    return;
+  }
+  if (!U->isBuiltin() && !resolveUsing(U))
+    return;
+  if (Name == "main" && CurModule->isRoot()) {
+    error(U->getNameLoc(), "'main' at the root of the program is the "
+                           "function the program starts in; it cannot come "
+                           "from another module");
+    return;
+  }
+  // One that the compiler provides has no declaration but this, and no
+  // overloads (TypedChecker::stdBuiltin).
+  Decl *D = U->isBuiltin() ? U : U->getTarget();
+  const Decl *Here = CurModule->Names.lookup(Name);
+  if (auto Own = FunctionsByName.find(Name); Own != FunctionsByName.end())
+    Here = Own->second.front();
+  bool Same = Here == D || (U->isBuiltin() && Here && isa<UsingDecl>(Here));
+  if (Here && !Same &&
+      !(isFunctionOrTemplate(D) && isFunctionOrTemplate(Here))) {
+    error(U->getNameLoc(), "this module has another '" + Name + "'; write '" +
+                               U->getQualifier() + "::" + Name +
+                               "' where it is used");
+    note(Here->getNameLoc(), "it is declared here");
+    return;
+  }
+  CurModule->Usings[Name].push_back(U);
+  if (!Here)
+    CurModule->Names[Name] = D;
+}
+
+void Sema::checkUsedOverloads(const ModuleDecl &M) {
+  for (const auto &Entry : M.Usings)
+    for (const UsingDecl *U : Entry.second) {
+      if (!U->getTarget() || !isFunctionOrTemplate(U->getTarget()))
+        continue;
+      auto Clash = [&](const Decl *Own) {
+        error(U->getNameLoc(),
+              "'" + U->getQualifier() + "::" + U->getName() +
+                  "' has the parameters of a function '" + U->getName() +
+                  "' of this module; a call could not tell them apart");
+        note(Own->getNameLoc(), "it is declared here");
+      };
+      FunctionSet Used;
+      findFunctions(U->getSource(), U->getName(), /*All=*/false, Used);
+      for (const FunctionDecl *Own : M.Functions.lookup(U->getName()))
+        if (llvm::any_of(Used.Functions, [&](const FunctionDecl *F) {
+              return Own->getReturnType() && F->getReturnType() &&
+                     haveSameParams(F, Own);
+            }))
+          Clash(Own);
+      for (const TemplateDecl *Own : M.FunctionTemplates.lookup(U->getName()))
+        if (llvm::any_of(Used.Templates, [&](const TemplateDecl *T) {
+              return isSameFunctionTemplate(T, Own);
+            }))
+          Clash(Own);
+    }
 }
 
 void Sema::checkImportedNames(ModuleDecl &M) {
   // "a::b::f" with a module a.b and a class b in module a.
   auto Check = [&](const ImportDecl &Import, const ModuleDecl *In,
                    llvm::StringRef Name) {
+    noteName(In, Name);
     const Decl *D = In->Names.lookup(Name);
     const auto *T = llvm::dyn_cast_or_null<TemplateDecl>(D);
-    if (!D || (In != &M && !D->isExported()) ||
+    if (!D || (In != &M && !In->exports(Name)) ||
         !(isa<RecordDecl, EnumDecl, AliasDecl>(D) ||
           (T && (T->isClassTemplate() || T->isAliasTemplate()))))
       return;
@@ -1247,6 +1411,8 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   // one made from now on, what may ask about any other.
   finishEarlyClasses();
   Declared = true;
+  if (!InterfaceOnly)
+    checkUsedOverloads(M);
   ForEachClass([&](RecordDecl *R) { askFriendFunctions(R); });
   ForEachClass([&](RecordDecl *R) {
     for (AliasDecl *A : R->getAliases())
@@ -1261,7 +1427,7 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   // What the modules importing this one can see is complete from here
   // on; only function bodies are left, and they are private to the module.
   for (const auto &Entry : M.Names)
-    if (auto *R = dyn_cast<RecordDecl>(Entry.second))
+    if (auto *R = dyn_cast<RecordDecl>(Entry.second); R && M.declares(R))
       M.Classes[Entry.first()] = R;
 
   // Default member initializers and default arguments.
@@ -1343,41 +1509,108 @@ bool Sema::findModule(llvm::StringRef Namespace, llvm::SMRange Range,
   return false;
 }
 
+bool Sema::checkExported(const ModuleDecl *Mod, const Decl *D,
+                         llvm::StringRef Name, llvm::SMRange Range) {
+  if (Mod == CurModule || Mod->exports(Name))
+    return true;
+  error(Range.Start,
+        "'" + Name + "' is not exported from " +
+            (Mod->isRoot() ? "the root module"
+                           : "module '" + Mod->getName() + "'") +
+            "; only declarations marked 'export' can be used from another "
+            "module",
+        Range);
+  if (auto It = Mod->Usings.find(Name);
+      !Mod->declares(D) && It != Mod->Usings.end())
+    D = It->second.front();
+  note(D->getNameLoc(), "'" + Name + "' is declared here");
+  return false;
+}
+
+void Sema::findFunctions(const ModuleDecl *Mod, llvm::StringRef Name, bool All,
+                         FunctionSet &Out) {
+  // Also when there is none: one declared later would be a candidate.
+  noteName(Mod, Name);
+  askFunctions(Mod, Name);
+  bool Several = !Out.empty(); // the name in another module, before this
+  auto Add = [&](const auto &Map, auto &List) {
+    auto It = Map.find(Name);
+    if (It == Map.end())
+      return;
+    for (auto *D : It->second) {
+      const auto *F = dyn_cast<FunctionDecl>(static_cast<Decl *>(D));
+      if (!All && !(F ? static_cast<const Decl *>(F->getCanonical()) : D)
+                       ->isExported()) {
+        if (!Out.Hidden)
+          Out.Hidden = D;
+      } else if (!Several || !llvm::is_contained(List, D)) {
+        List.push_back(D);
+      }
+    }
+  };
+  Add(Mod->Functions, Out.Functions);
+  Add(Mod->FunctionTemplates, Out.Templates);
+  auto It = Mod->Usings.find(Name);
+  if (It == Mod->Usings.end())
+    return;
+  for (const UsingDecl *U : It->second) {
+    if (!U->getTarget() || !isFunctionOrTemplate(U->getTarget()))
+      continue;
+    if (!All && !U->isExported()) {
+      if (!Out.Hidden)
+        Out.Hidden = U;
+      continue;
+    }
+    // Only what that module exports, which is why Hidden stays as it is.
+    FunctionSet Used;
+    findFunctions(U->getSource(), Name, /*All=*/false, Used);
+    for (FunctionDecl *F : Used.Functions)
+      if (!llvm::is_contained(Out.Functions, F))
+        Out.Functions.push_back(F);
+    for (TemplateDecl *T : Used.Templates)
+      if (!llvm::is_contained(Out.Templates, T))
+        Out.Templates.push_back(T);
+  }
+}
+
+void Sema::findFunctionsHere(llvm::StringRef Name, FunctionSet &Out) {
+  auto AddUsings = [&](llvm::ArrayRef<const UsingDecl *> Usings) {
+    bool Any = false;
+    for (const UsingDecl *U : Usings)
+      if (U->getName() == Name) {
+        findFunctions(U->getSource(), Name, U->getSource() == CurModule, Out);
+        Any = true;
+      }
+    return Any;
+  };
+  for (const Scope &S : scopesWithin(CurScope))
+    if (AddUsings(S.Usings) || (S.Lambda && AddUsings(S.Lambda->Usings)))
+      return;
+  findFunctions(CurModule, Name, /*All=*/true, Out);
+  for (const ModuleDecl *Used : usedNamespaces())
+    findFunctions(Used, Name, /*All=*/false, Out);
+  Out.Hidden = nullptr; // one of those modules, which nobody named
+}
+
 bool Sema::lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
                                  llvm::SMRange Range,
                                  llvm::SmallVectorImpl<FunctionDecl *> &Out) {
-  noteName(Mod, Name);
-  askFunctions(Mod, Name);
-  llvm::SmallVector<FunctionDecl *, 2> All = Mod->Functions.lookup(Name);
-  std::string Shown = Mod->isRoot() ? "the root module"
-                                    : "module '" + Mod->getName() + "'";
-  const Decl *First = nullptr;
-  for (const TemplateDecl *T : Mod->FunctionTemplates.lookup(Name))
-    if (!First && Mod != CurModule && !T->isExported())
-      First = T;
-  if (!First && !All.empty())
-    First = All[0];
-  if (!First) {
-    bool IsClass = llvm::isa_and_present<RecordDecl>(Mod->Names.lookup(Name));
-    error(Range.Start,
-          IsClass ? "'" + Name + "' is a class, not a function"
-                  : Shown + " has no function named '" + Name + "'",
-          Range);
-    return false;
+  FunctionSet Fns;
+  findFunctions(Mod, Name, /*All=*/Mod == CurModule, Fns);
+  if (!Fns.Functions.empty()) {
+    llvm::append_range(Out, Fns.Functions);
+    return true;
   }
-  for (FunctionDecl *F : All)
-    if (Mod == CurModule || F->isExported())
-      Out.push_back(F);
-  if (Out.empty()) {
-    error(Range.Start,
-          "'" + Name + "' is not exported from " + Shown +
-              "; only declarations marked 'export' can be used from another "
-              "module",
-          Range);
-    note(First->getNameLoc(), "'" + Name + "' is declared here");
-    return false;
-  }
-  return true;
+  if (Fns.Hidden && Fns.Templates.empty())
+    return checkExported(Mod, Fns.Hidden, Name, Range);
+  bool IsClass = llvm::isa_and_present<RecordDecl>(Mod->Names.lookup(Name));
+  error(Range.Start,
+        IsClass ? "'" + Name + "' is a class, not a function"
+                : (Mod->isRoot() ? "the root module"
+                                 : "module '" + Mod->getName() + "'") +
+                      " has no function named '" + Name + "'",
+        Range);
+  return false;
 }
 
 QualType Sema::resolveFieldType(FieldDecl *F) {
@@ -4225,6 +4458,13 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
     error(F->getQualifierLoc(), "'" + F->getQualifier() + "' is not a class");
     return;
   }
+  if (!CurModule->declares(R)) {
+    error(F->getQualifierLoc(), "'" + F->getQualifier() +
+                                    "' is a class of another module; its "
+                                    "member functions are defined there");
+    F->setReturnType({});
+    return;
+  }
   // From here on F is a member in every respect: its body sees the other
   // members and 'this'.
   F->setParent(R);
@@ -5264,6 +5504,31 @@ void Sema::checkLocalAlias(AliasDeclStmt *S) {
   auto *Local = Ctx.create<TypeAliasDecl>(A->getName(), A->getNameLoc(), T);
   Local->setAttributes(A->getAttributes());
   declare(Local);
+}
+
+void Sema::checkLocalUsing(UsingDecl *U) {
+  if ((!U->isBuiltin() && !resolveUsing(U)) ||
+      rejectStatementName(U->getName(), U->getNameLoc()))
+    return;
+  Decl *D = U->isBuiltin() ? U : U->getTarget();
+  auto [It, New] = CurScope->Names.try_emplace(U->getName(), D);
+  // Functions of several modules are overloads of each other; a function
+  // is only ever in a block because of a using-declaration.
+  if (!New && It->second != D &&
+      !(U->isBuiltin() && isa<UsingDecl>(It->second)) &&
+      !(isFunctionOrTemplate(D) && isFunctionOrTemplate(It->second))) {
+    error(U->getNameLoc(), "redefinition of '" + U->getName() + "'");
+    note(It->second->getNameLoc(), "previous definition is here");
+    return;
+  }
+  if (isFunctionOrTemplate(D))
+    CurScope->Usings.push_back(U);
+}
+
+void Sema::checkUsingNamespace(const UsingNamespaceStmt *S) {
+  const ModuleDecl *Mod;
+  if (findModule(S->getQualifier(), S->getNameRange(), Mod))
+    CurScope->Namespaces.push_back(Mod);
 }
 
 void Sema::checkUsingEnum(UsingEnumStmt *S) {
@@ -6579,6 +6844,14 @@ hir::Stmt *Sema::checkStmt(Stmt *S) {
     checkUsingEnum(cast<UsingEnumStmt>(S));
     return nullptr;
 
+  case Stmt::K_Using:
+    checkLocalUsing(cast<UsingStmt>(S)->getDecl());
+    return nullptr;
+
+  case Stmt::K_UsingNamespace:
+    checkUsingNamespace(cast<UsingNamespaceStmt>(S));
+    return nullptr;
+
   case Stmt::K_Null:
     return nullptr;
   }
@@ -6770,15 +7043,8 @@ void Sema::resolveFriendClasses(RecordDecl *R) {
         continue;
       noteName(Mod, Name);
       D = Mod->Names.lookup(Name);
-      if (D && Mod != CurModule && !D->isExported()) {
-        error(N.Range.Start,
-              "'" + Name + "' is not exported from module '" + Mod->getName() +
-                  "'; only declarations marked 'export' can be used from "
-                  "another module",
-              N.Range);
-        note(D->getNameLoc(), "'" + Name + "' is declared here");
+      if (D && !checkExported(Mod, D, Name, N.Range))
         continue;
-      }
     }
     auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
     if (!T || !T->isClassTemplate()) {

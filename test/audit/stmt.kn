@@ -944,9 +944,10 @@ int32_t main() {
 //> -7
 
 //--- dcl1-other-declarations.kn
+import std;
 int32_t main() {
     extern int32_t z; // expect-error: an 'extern' declaration belongs outside of functions
-    namespace n = std; // expect-error: namespace aliases are not implemented yet
+    namespace n = std;
     using T = int32_t;
     typedef int32_t U; // expect-error: 'typedef' is not part of Kern
     struct S { int32_t a; }; // expect-error: a class inside a function is not implemented yet

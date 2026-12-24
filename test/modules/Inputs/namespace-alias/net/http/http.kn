@@ -1,0 +1,6 @@
+export int32_t get() { return 80; }
+export struct Request { int32_t id; struct Header { int32_t n; }; };
+export template <typename T> struct Holder { T v; };
+export template <typename T> concept Small = sizeof(T) < 4;
+export template <typename T> constexpr int32_t size_of = int32_t(sizeof(T));
+export enum class Verb { Get, Put };

@@ -239,6 +239,11 @@ public:
   /// only its value.
   bool isAddressOperand() const { return AddressOperand; }
   void setAddressOperand() { AddressOperand = true; }
+  /// "move(x)" where "using std::move;" or "using namespace std;" holds:
+  /// the function of std that the compiler provides, unless the name is a
+  /// member of the class or something else that comes first.
+  bool canBeStdBuiltin() const { return StdBuiltin; }
+  void setStdBuiltin() { StdBuiltin = true; }
   static bool classof(const Expr *E) { return E->getKind() == K_DeclRef; }
 
 private:
@@ -246,6 +251,7 @@ private:
   llvm::StringRef Qualifier;
   llvm::ArrayRef<TypeRepr *> TemplateArgs;
   bool HasTemplateArgs;
+  bool StdBuiltin = false;
   bool AddressOperand = false;
 };
 
@@ -766,6 +772,10 @@ inline llvm::SMLoc closingBraceOf(const Expr *E) {
     return llvm::SMLoc::getFromPointer(P - 1);
   return R.End;
 }
+
+/// Which function "std::allocate" is; none for move and forward, which are
+/// a MoveExpr.
+std::optional<BuiltinFn> findBuiltinFn(llvm::StringRef Name);
 
 class BuiltinCallExpr : public Expr {
 public:

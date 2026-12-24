@@ -987,28 +987,21 @@ void TypedChecker::addMembers(Candidates &C, const RecordDecl *R,
 void TypedChecker::addModule(Candidates &C, const ModuleDecl *M,
                              llvm::StringRef Name, bool InTemplates) {
   bool All = M == S.CurModule || (InTemplates && S.InInstantiation);
-  // Also when there is none: one declared later would be a candidate.
+  // The use set may outlive the text of the name.
   if (S.Deps)
-    S.noteName(M, S.Deps->save(Name));
-  S.askFunctions(M, Name);
-  auto Add = [&](const auto &Map, auto Each) {
-    if (auto It = Map.find(Name); It != Map.end())
-      for (auto *D : It->second)
-        Each(D);
-  };
+    Name = S.Deps->save(Name);
+  Sema::FunctionSet Fns;
+  S.findFunctions(M, Name, All, Fns);
+  addFunctions(C, Fns);
+}
+
+void TypedChecker::addFunctions(Candidates &C, const Sema::FunctionSet &Fns) {
   if (C.Written.empty())
-    Add(M->Functions, [&](FunctionDecl *F) {
-      if (All || F->getCanonical()->isExported())
-        C.Functions.push_back(F);
-      else if (!C.Hidden)
-        C.Hidden = F;
-    });
-  Add(M->FunctionTemplates, [&](TemplateDecl *T) {
-    if (All || T->isExported())
-      C.Templates.push_back({T, false});
-    else if (!C.Hidden)
-      C.Hidden = T;
-  });
+    llvm::append_range(C.Functions, Fns.Functions);
+  for (TemplateDecl *T : Fns.Templates)
+    C.Templates.push_back({T, false});
+  if (!C.Hidden)
+    C.Hidden = Fns.Hidden;
 }
 
 void TypedChecker::addFriends(Candidates &C, llvm::StringRef Name,
@@ -1206,11 +1199,56 @@ Operand TypedChecker::callValue(CallExpr *E, Operand Callee, Operands &Args) {
   return typed(Call, E);
 }
 
+Expr *TypedChecker::stdBuiltin(CallExpr *E, DeclRefExpr *Ref, bool &Failed) {
+  llvm::StringRef Name = Ref->getName();
+  const Decl *D = S.lookup(Name);
+  auto Fail = [&](const llvm::Twine &Msg) {
+    S.error(Ref->getLoc(), Msg, E->getRange());
+    Failed = true;
+    return nullptr;
+  };
+  if (D && !isa<UsingDecl>(D)) {
+    // A variable, or a member of the class. Beside a function at namespace
+    // scope "using namespace std;" makes two of it.
+    const auto *F = dyn_cast<FunctionDecl>(D);
+    const auto *T = dyn_cast<TemplateDecl>(D);
+    if ((!F && !T) || (F && F->getParent()) || (T && T->getOuterClass()))
+      return nullptr;
+    return Fail("'" + Name +
+                "' could be a function of the program or, "
+                "because of 'using namespace', 'std::" +
+                Name + "'; write the module in front of it");
+  }
+  llvm::ArrayRef<TypeRepr *> Types = Ref->getTemplateArgs();
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  std::optional<BuiltinFn> Fn = findBuiltinFn(Name);
+  bool TakesType = Name == "forward" || Fn == BuiltinFn::Allocate ||
+                   Fn == BuiltinFn::BitCast;
+  if (Types.size() != TakesType)
+    return Fail("'std::" + Name + "' takes " +
+                (TakesType ? "one template argument, the type"
+                           : "no template arguments"));
+  TypeRepr *Type = TakesType ? Types[0] : nullptr;
+  if (Fn)
+    return S.Ctx.create<BuiltinCallExpr>(*Fn, Type, Args, E->getRange());
+  if (Args.size() != 1)
+    return Fail("'std::" + Name + "' takes one argument");
+  return S.Ctx.create<MoveExpr>(Args[0], E->getRange(), Type);
+}
+
 Operand TypedChecker::call(CallExpr *E) {
+  Expr *Callee = withoutParens(E->getCallee());
+  if (auto *Ref = dyn_cast<DeclRefExpr>(Callee);
+      Ref && Ref->canBeStdBuiltin()) {
+    bool Failed = false;
+    if (Expr *Std = stdBuiltin(E, Ref, Failed))
+      return checkKind(Std);
+    if (Failed)
+      return invalid("a name of several modules");
+  }
   Operands Args;
   if (!arguments(E->getArgs(), Args))
     return {};
-  Expr *Callee = withoutParens(E->getCallee());
   Candidates C;
   C.Site = E;
   // The object, for a member function, and the base it is named through.
@@ -1246,6 +1284,8 @@ Operand TypedChecker::call(CallExpr *E) {
     Decl *D = S.lookup(Name);
     if (D && !S.isMemberNameUnambiguous(D, Name, Ref->getLoc()))
       return invalid("a member of several bases");
+    if (!S.isUsedNameUnambiguous(D, Name, Ref->getRange()))
+      return invalid("a name of several modules");
     auto *F = llvm::dyn_cast_if_present<FunctionDecl>(D);
     auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
     if (Sema::isVariableTemplate(D) ||
@@ -1281,8 +1321,11 @@ Operand TypedChecker::call(CallExpr *E) {
         OnThis();
       addMembers(C, NoObject ? Owner : Here, Name);
     } else {
-      if (D)
-        addModule(C, S.CurModule, Name);
+      if (D) {
+        Sema::FunctionSet Fns;
+        S.findFunctionsHere(Name, Fns);
+        addFunctions(C, Fns);
+      }
       if (llvm::all_of(Args, [](const Operand &O) { return bool(O); }))
         addFriends(C, Name, Args);
       if (!D && C.Functions.empty() && C.Templates.empty()) {

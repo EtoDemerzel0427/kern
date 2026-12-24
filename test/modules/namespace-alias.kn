@@ -1,0 +1,21 @@
+// "namespace h = net::http;": a short name for a module, for the file or
+// the block it is written in (spec §2.6).
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/namespace-alias %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=OUT --match-full-lines
+// COLD:     compiling (root)
+// OUT:      1 2 3 80
+// OUT-NEXT: moved 6 1
+// OUT-NEXT: 8 true
+// OUT-NEXT: 6 6
+// OUT-NEXT: 80 81
+
+// In lib the name stands for another module now. The text of the template
+// that uses it is the same, but not what it means.
+// RUN: cp %S/Inputs/namespace-alias-edits/lib-tcp.kn %t/src/lib/lib.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=EDIT
+// RUN: %t/a | FileCheck %s --check-prefix=TCP --match-full-lines
+// EDIT-DAG: compiling lib
+// EDIT-DAG: compiling (root)
+// TCP:      80 7

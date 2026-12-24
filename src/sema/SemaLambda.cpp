@@ -852,14 +852,41 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   Outer.append(TypeOnly.begin(), TypeOnly.end());
   Info->Outer = Ctx.copyArray<Decl *>(Outer);
   // The types declared in the functions around, and the names of enums.
+  // A variable in between, which would need a capture, hides them; a type
+  // it hides is still what stands before "::".
+  auto IsType = [](const Decl *D) {
+    const auto *T = dyn_cast<TemplateDecl>(D);
+    return isa<EnumDecl, TypeAliasDecl, AliasDecl, RecordDecl>(
+        T ? T->getPattern() : D);
+  };
   llvm::SmallVector<Decl *, 4> Locals;
-  for (const Scope &S : scopesWithin(CurScope, AroundPiece))
-    for (auto &Entry : S.Names)
-      if (isa<EnumDecl, TypeAliasDecl, EnumeratorDecl>(Entry.second))
+  llvm::SmallVector<const UsingDecl *, 0> Usings;
+  llvm::StringMap<const Scope *> DeclaredIn;
+  for (const Scope &S : scopesWithin(CurScope, AroundPiece)) {
+    for (auto &Entry : S.Names) {
+      if (!DeclaredIn.try_emplace(Entry.first(), &S).second &&
+          !IsType(Entry.second))
+        continue;
+      const auto *V = dyn_cast<VarDecl>(Entry.second);
+      if (V ? V->isGlobal()
+            : !isa<ParamDecl, FieldDecl, PackDecl, ConstantDecl>(Entry.second))
         Locals.push_back(Entry.second);
-  if (const ClosureInfo *C = currentClosure())
-    Locals.append(C->LocalNames.begin(), C->LocalNames.end());
+    }
+    for (const UsingDecl *U : S.Usings)
+      if (DeclaredIn.lookup(U->getName()) == &S)
+        Usings.push_back(U);
+  }
+  if (const ClosureInfo *C = currentClosure()) {
+    for (Decl *D : C->LocalNames)
+      if (!DeclaredIn.count(D->getName()) || IsType(D))
+        Locals.push_back(D);
+    for (const UsingDecl *U : C->Usings)
+      if (!DeclaredIn.count(U->getName()))
+        Usings.push_back(U);
+  }
   Info->LocalNames = Ctx.copyArray<Decl *>(Locals);
+  Info->Usings = Ctx.copyArray<const UsingDecl *>(Usings);
+  Info->Namespaces = Ctx.copyArray<const ModuleDecl *>(usedNamespaces());
   Info->StaticLocals = Ctx.copyArray<StaticLocalRef>(Statics);
   Info->StaticBindings = Ctx.copyArray<const BindingInfo *>(StaticBindings);
 

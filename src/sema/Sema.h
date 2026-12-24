@@ -282,6 +282,9 @@ private:
 
   /// Adds D to the innermost scope, or reports a redefinition.
   void declare(Decl *D);
+  /// In the body of a loop or a branch: whether Name is a variable of the
+  /// statement itself, which the body cannot declare again. Reports it.
+  bool rejectStatementName(llvm::StringRef Name, llvm::SMLoc Loc);
   /// Checks the body of a loop or a branch of an if. A name declared
   /// there, or in the block that is the body, cannot be one of the
   /// statement's own variables, as in C++ ([basic.scope.block]/2):
@@ -331,11 +334,44 @@ private:
   /// Finds the module a qualified name such as "net::http::get" refers
   /// to: one the current file imports, or the current module itself.
   /// Returns false if there is none; the error has been reported.
+  bool findModule(llvm::StringRef Namespace, llvm::SMRange Range,
+                  const ModuleDecl *&Result);
   /// Whether a qualifier names the module being checked: its namespace,
   /// or "::" in the root module.
   bool isOwnQualifier(llvm::StringRef Qualifier) const;
-  bool findModule(llvm::StringRef Namespace, llvm::SMRange Range,
-                  const ModuleDecl *&Result);
+  /// Whether the code being checked can use D, what Name is in Mod: it is
+  /// this module, or Mod exports the name. Reports it if not.
+  bool checkExported(const ModuleDecl *Mod, const Decl *D, llvm::StringRef Name,
+                     llvm::SMRange Range);
+  /// The functions a name stands for, and the function templates.
+  struct FunctionSet {
+    llvm::SmallVector<FunctionDecl *, 4> Functions;
+    llvm::SmallVector<TemplateDecl *, 2> Templates;
+    /// One that is not exported, or the using-declaration that is not.
+    const Decl *Hidden = nullptr;
+    bool empty() const { return Functions.empty() && Templates.empty(); }
+  };
+  /// Those Name is in Mod, declared there or brought in by a
+  /// using-declaration: all, or what other modules can use.
+  void findFunctions(const ModuleDecl *Mod, llvm::StringRef Name, bool All,
+                     FunctionSet &Out);
+  /// Those Name is when written on its own in the code being checked: the
+  /// ones of the innermost using-declarations inside the function, else
+  /// those of the module and of each "using namespace".
+  void findFunctionsHere(llvm::StringRef Name, FunctionSet &Out);
+  /// The modules of the "using namespace" the code is in the scope of.
+  llvm::SmallVector<const ModuleDecl *, 2> usedNamespaces() const;
+  /// Whether Name, written on its own, is one thing: false, reported, if
+  /// this module and a "using namespace", or two of those, have different
+  /// ones. D is what lookup() has found.
+  bool isUsedNameUnambiguous(const Decl *D, llvm::StringRef Name,
+                             llvm::SMRange Range);
+  /// Finds what a using-declaration names; false after an error.
+  bool resolveUsing(UsingDecl *U);
+  void declareUsing(UsingDecl *U);
+  /// The functions of this module against those that using-declarations
+  /// brought in: two with the same parameters could not be told apart.
+  void checkUsedOverloads(const ModuleDecl &M);
   /// The functions named Name that the current file can use from Mod.
   /// Returns false after reporting that there are none.
   bool lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
@@ -430,6 +466,10 @@ private:
   void declareSpecialization(RecordDecl *R);
   /// "template<typename R, typename... Args> class function<R(Args...)>"
   /// (spec §8.3): checks it and enters it with its primary template.
+  /// Whether T can be specialized by its name in Mod: not on its own if a
+  /// using-declaration brought it in, as in C++. Reports it.
+  bool checkSpecializedName(const ModuleDecl *Mod, const TemplateDecl *T,
+                            llvm::SMRange Range);
   void declarePartialSpecialization(TemplateDecl *T);
   /// Whether a partial specialization is for these arguments of its
   /// primary template, and if so what its own parameters stand for.
@@ -1246,6 +1286,8 @@ private:
   /// "using enum Color;": declares the names of the enum in the innermost
   /// scope.
   void checkUsingEnum(UsingEnumStmt *S);
+  void checkLocalUsing(UsingDecl *U);
+  void checkUsingNamespace(const UsingNamespaceStmt *S);
   /// The type an alias template stands for with these arguments.
   QualType resolveAliasTemplate(const TemplateDecl *T,
                                 llvm::ArrayRef<TemplateArg> Args,

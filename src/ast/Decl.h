@@ -25,6 +25,7 @@ class EnumDecl;
 class Expr;
 class FieldDecl;
 class ModuleDecl;
+class UsingDecl;
 class RecordDecl;
 class StaticAssertStmt;
 struct RecordLayout;
@@ -98,7 +99,8 @@ public:
     K_Enum,
     K_Enumerator,
     K_Pack,
-    K_StaticAssert
+    K_StaticAssert,
+    K_Using
   };
 
   Kind getKind() const { return TheKind; }
@@ -1008,8 +1010,13 @@ struct ClosureInfo {
   /// that the body uses.
   llvm::ArrayRef<const BindingInfo *> StaticBindings;
   /// What else the scopes of the enclosing functions declare that needs no
-  /// capture, innermost first: types, and the names "using enum" brought in.
+  /// capture, innermost first: types, and what "using enum" and
+  /// using-declarations brought in.
   llvm::ArrayRef<Decl *> LocalNames;
+  /// Of those that are functions, all the using-declarations.
+  llvm::ArrayRef<const UsingDecl *> Usings;
+  /// The modules of "using namespace geom;" there.
+  llvm::ArrayRef<const ModuleDecl *> Namespaces;
   const BindingInfo *findStaticBinding(const VarDecl *Name) const {
     for (const BindingInfo *Bound : StaticBindings)
       if (Bound->Name == Name)
@@ -1575,6 +1582,20 @@ struct ImportDecl {
   /// The module the name refers to. Set when the module has been loaded;
   /// null if it could not be.
   const ModuleDecl *Target = nullptr;
+  /// "export import a.b;": a file that imports this module can use a.b too.
+  bool Exported = false;
+  /// Not written in the file: a module it imports exports the import. Loc
+  /// and Range are those of the import that is written.
+  bool Implied = false;
+};
+
+/// "namespace h = net::http;" at namespace scope: "h::get" in this file is
+/// "net::http::get". The parser puts the module in place of it.
+struct NamespaceAlias {
+  llvm::StringRef Name;
+  /// With the aliases in it replaced.
+  llvm::StringRef Target;
+  llvm::SMLoc Loc;
 };
 
 /// The root of the tree: everything declared in one source file.
@@ -1582,10 +1603,14 @@ class TranslationUnit {
 public:
   explicit TranslationUnit(llvm::ArrayRef<Decl *> Decls,
                            llvm::MutableArrayRef<ImportDecl> Imports = {},
-                           llvm::ArrayRef<llvm::StringRef> TravellingNames = {})
-      : Decls(Decls), Imports(Imports), TravellingNames(TravellingNames) {}
+                           llvm::ArrayRef<llvm::StringRef> TravellingNames = {},
+                           llvm::ArrayRef<NamespaceAlias> Aliases = {},
+                           llvm::SMRange Extent = {})
+      : Decls(Decls), Imports(Imports), TravellingNames(TravellingNames),
+        Aliases(Aliases), Extent(Extent) {}
   llvm::ArrayRef<Decl *> getDecls() const { return Decls; }
   /// The imports of this file. They apply to this file only (spec §2.2).
+  /// Those the imported modules export are among them, at the end.
   llvm::MutableArrayRef<ImportDecl> getImports() const { return Imports; }
   /// Every identifier written in code of this file that other modules
   /// compile: templates, and default member initializers. Sorted, each
@@ -1594,11 +1619,16 @@ public:
   llvm::ArrayRef<llvm::StringRef> getTravellingNames() const {
     return TravellingNames;
   }
+  llvm::ArrayRef<NamespaceAlias> getAliases() const { return Aliases; }
+  /// The text of the file.
+  llvm::SMRange getExtent() const { return Extent; }
 
 private:
   llvm::ArrayRef<Decl *> Decls;
   llvm::MutableArrayRef<ImportDecl> Imports;
   llvm::ArrayRef<llvm::StringRef> TravellingNames;
+  llvm::ArrayRef<NamespaceAlias> Aliases;
+  llvm::SMRange Extent;
 };
 
 /// A name for a type. For now only semantic analysis creates these, to
@@ -1964,6 +1994,41 @@ Decl *cloneSignature(const Decl *Pattern, ASTContext &Ctx,
 /// A module: all source files in one directory (spec §2.1). It is the unit
 /// of compilation, and its name is also the namespace its declarations
 /// live in.
+/// "using geom::area;": the name area of the module geom is a name of this
+/// module, or of the block it is written in, too, whatever it is there: a
+/// type, a constant, a concept, or functions that then take part in
+/// overload resolution beside those declared here (spec §2.2).
+class UsingDecl : public Decl {
+public:
+  UsingDecl(llvm::StringRef Qualifier, llvm::StringRef Name,
+            llvm::SMLoc NameLoc, bool Builtin, llvm::SMRange Range)
+      : Decl(K_Using, Name, NameLoc, Range), Qualifier(Qualifier),
+        Builtin(Builtin) {}
+  /// The module as written: "geom".
+  llvm::StringRef getQualifier() const { return Qualifier; }
+  /// One of the names of std that the compiler provides, "std::move". The
+  /// parser reads its uses.
+  bool isBuiltin() const { return Builtin; }
+
+  /// The module, and what the name is there: for functions one of them,
+  /// for a name that is itself from a using-declaration what that one
+  /// names. Null until semantic analysis has found them, and if there is
+  /// no such name.
+  const ModuleDecl *getSource() const { return Source; }
+  Decl *getTarget() const { return Target; }
+  void setTarget(const ModuleDecl *M, Decl *D) {
+    Source = M;
+    Target = D;
+  }
+  static bool classof(const Decl *D) { return D->getKind() == K_Using; }
+
+private:
+  llvm::StringRef Qualifier;
+  bool Builtin;
+  const ModuleDecl *Source = nullptr;
+  Decl *Target = nullptr;
+};
+
 class ModuleDecl {
 public:
   /// Namespace is "net::http" for the module in <root>/net/http, and empty
@@ -1991,7 +2056,18 @@ public:
   /// templates, and the first function of each name. This is the outermost
   /// scope of name lookup while the module is checked, and again whenever
   /// one of its templates is instantiated from another module.
+  /// For one that a using-declaration brought in it is the declaration of
+  /// the other module.
   llvm::StringMap<Decl *> Names;
+  /// The using-declarations of each name. A name can have several, and
+  /// functions of this module as well.
+  llvm::StringMap<llvm::SmallVector<UsingDecl *, 1>> Usings;
+  /// Whether other modules can use Name of this one. For functions,
+  /// whether they can use one of them.
+  bool exports(llvm::StringRef Name) const;
+  /// Whether D, what Name is here, is declared here: not by another module
+  /// and named here by a using-declaration.
+  bool declares(const Decl *D) const { return D->getModule() == this; }
   /// The specializations written in this module that are in effect.
   std::vector<RecordDecl *> Specializations;
   /// The same for partial specializations.

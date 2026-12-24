@@ -18,6 +18,8 @@
 // REACH-NOT:  needs: {{.*}}helper
 // RUN: FileCheck %s --check-prefix=USES --input-file %t/O*/_root.stamp
 // USES:     use {{[0-9a-f]+}} init Config
+// USES-NEXT: use (none) init import:
+// USES-NEXT: use (none) reach import:
 // USES-NEXT: use {{[0-9a-f]+}} reach make
 // USES-NOT: use
 

@@ -8,7 +8,7 @@
 python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=c++23" test/audit/module.kn
 ```
 
-结果：59 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。
+结果：61 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。
 
 类别：**同** = 和 C++ 一样；**异** = 有意不同，spec 里写明了；**无** = 还没实现；**不适用** = Kern 没有这个语言特性。
 
@@ -29,10 +29,6 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - **`import` 总在文件开头**；C++ 只要求模块单元这样。
 - **没有 `export { ... }`**，每个声明各写各的（§2.2）。
 - **没导出的运算符在所有模板里都看得见**（§5.6）；C++ 要看实例化是从哪个模块来的。
-
-## 还没有的
-
-- **`export import`**，里程碑 M3c。
 
 ## 逐条
 
@@ -59,7 +55,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /1 | 属性 | 异 | im2-attribute：不能写 |
 | /2 | 导入，重复导入 | 同 | im2-twice、im2-missing、im2-with-colons、im-name-without-module |
 | /5 | 头文件单元 | 不适用 | im3-header-unit |
-| /7 | `export import` | 无 | im7-reexport（§2.6） |
+| /7 | `export import` | 同 | im7-reexport、im7-reexport-of-a-reexport、im7-reexport-not-passed-on；缓存见 `test/modules/reexport.kn` |
 | /7 | 导入不传递 | 同 | im7-not-transitive |
 | /8 | 实现单元自动有接口的导入 | 异 | im8-each-file（§2.6） |
 | /9、/10 | 不能导入自己，不能循环 | 同 | im9-itself、im10-cycle |

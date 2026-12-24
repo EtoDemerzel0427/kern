@@ -1,0 +1,1 @@
+export int32_t get() { return 6; }

@@ -1,0 +1,4 @@
+import mid;
+int32_t k() { return base::f(); }
+export import lib;
+int32_t main() { return mid::j(); }

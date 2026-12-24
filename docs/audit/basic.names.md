@@ -113,7 +113,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [class.member.lookup]/6 | 类里查找的结果在类完整前后不同 | 同（报错，同 g++） | class-member-changes-meaning（clang 不报） |
 | [class.member.lookup]/8 | 经两条路径找到的静态成员不二义 | 同 | member-lookup-static-through-two-paths |
 | [class.member.lookup]/9 | 虚基类：派生的声明在每条路径上都挡住 | 同 | member-lookup-virtual-base-dominance |
-| [basic.lookup.unqual]/1、2 | using 指示 | 无 | `using namespace` 还没有（§2.6） |
+| [basic.lookup.unqual]/1、2 | using 指示 | 同 | 只能写在函数里（§2.6）；例子见 `namespace.md` |
 | [basic.lookup.unqual]/2 | 局部、成员、基类、命名空间依次找 | 同 | unqual-local-hides-function、unqual-member-hides-namespace-function、unqual-base-member-before-namespace |
 | [basic.lookup.unqual] | 不带限定的名字找到外层命名空间 | 异 | 只在本模块里找，子模块看不见根模块的名字（§2.6） |
 | [basic.lookup.argdep] | 按实参找函数（ADL） | 异 | 没有 ADL（§2.6）；运算符按操作数找（§5.6）；类里定义的友元按实参找，和 C++ 一样：argdep-hidden-friend、argdep-hidden-friend-without-argument；跨模块：`test/modules/friends.kn` |
@@ -121,7 +121,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [class.qual] | `B::f` 指基类的函数，不是虚调用 | 同 | member-lookup-base-qualified |
 | [namespace.qual] | 命名空间成员的限定查找 | 异 | `geom::f` 找的是模块导出的（§2.6）；开头的 `::` 是根模块（§2.1，`test/modules/global-qualifier.kn`）；内联命名空间不适用 |
 | [basic.lookup.elab] | 详细类型说明符 `struct S* p` | 不适用 | 类和变量不同名，不需要 |
-| [basic.lookup.udir] | using 指示、命名空间别名里的查找 | 无 | 还没有（§2.6） |
+| [basic.lookup.udir] | using 指示、命名空间别名里的查找 | 同 | 见 `namespace.md` |
 
 ### [basic.link]
 

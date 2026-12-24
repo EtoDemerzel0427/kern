@@ -1,0 +1,44 @@
+// "using geom::area;" at namespace scope, exported from there, and in a
+// block, and "using namespace geom;" in a block (spec §2.6).
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/using-names %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=OUT --match-full-lines
+// COLD:     compiling (root)
+// OUT:      true 3 4 5 7
+// OUT-NEXT: moved true 2 true
+// OUT-NEXT: 4 9 12
+// OUT-NEXT: 12
+// OUT-NEXT: 9 6 24 20
+// OUT-NEXT: true c
+// OUT-NEXT: 10 50 109
+// OUT-NEXT: 3 3
+// OUT-NEXT: 11
+// OUT-NEXT: 10 3 115
+// OUT-NEXT: 100
+// OUT-NEXT: std 2
+
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM --implicit-check-not=compiling
+// WARM: up to date (root)
+
+// geom::area gets an overload: a call through lib could mean that one.
+// RUN: cp %S/Inputs/using-names-edits/geom-overload.kn %t/src/geom/geom.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=OVERLOAD
+// OVERLOAD-DAG: compiling geom
+// OVERLOAD-DAG: compiling lib
+// OVERLOAD-DAG: compiling (root)
+
+// lib's twice is another function now, and the root module compiles the
+// template that calls it.
+// RUN: cp %S/Inputs/using-names-edits/lib-own.kn %t/src/lib/lib.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=OWN
+// RUN: %t/a | FileCheck %s --check-prefix=FOUR
+// OWN-DAG: up to date geom
+// OWN-DAG: compiling lib
+// OWN-DAG: compiling (root)
+// FOUR:    9 6 24 625
+
+// RUN: cp %S/Inputs/using-names-edits/lib-hidden.kn %t/src/lib/lib.kn
+// RUN: not %kernc %t/src --cache-dir %t/cache -o %t/a 2>&1 | FileCheck %s --check-prefix=HIDDEN
+// HIDDEN: main.kn:47:5: error: 'Point' is not exported from module 'lib'
+// HIDDEN: lib.kn:4:13: note: 'Point' is declared here

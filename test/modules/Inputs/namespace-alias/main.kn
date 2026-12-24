@@ -1,0 +1,40 @@
+import std;
+import lib;
+import net.http;
+import net.tcp;
+
+// In any order, like every declaration; the target can be the beginning
+// of the names of several modules.
+struct Mine : web::Request {
+    Header header;
+};
+namespace web = n::http;
+namespace n = net;
+namespace n = net;
+namespace s = std;
+
+template <web::Small T>
+int32_t bytes(T t) {
+    return web::size_of<T>;
+}
+
+int32_t main() {
+    web::Request r{1};
+    web::Request::Header head{2};
+    web::Holder<int32_t> held{3};
+    s::println("{} {} {} {}", r.id, head.n, held.v, web::get());
+    s::string text = "moved";
+    s::string other = s::move(text);
+    s::println("{} {} {}", other, n::tcp::get(), bytes(int8_t(1)));
+    static_assert(s::same_as<decltype(r), net::http::Request>);
+    auto twice = []<typename T>(T a) requires requires { { a + a } -> s::same_as<T>; } { return a + a; };
+    s::println("{} {}", twice(4), web::Verb::Put == net::http::Verb::Put);
+    {
+        // Inside a block it hides the one of the file.
+        namespace web = net::tcp;
+        auto f = [] { return web::get(); };
+        s::println("{} {}", web::get(), f());
+    }
+    s::println("{} {}", web::get(), lib::plus(1));
+    return 0;
+}

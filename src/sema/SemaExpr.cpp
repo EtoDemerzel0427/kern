@@ -741,15 +741,11 @@ VarDecl *Sema::findTemplateVariable(DeclRefExpr *E, bool &IsOne) {
   IsOne = true;
   if (Mod)
     noteName(Mod, E->getName());
-  if (Mod && Mod != CurModule && !T->isExported()) {
-    error(E->getLoc(),
-          "'" + E->getName() + "' is not exported from module '" +
-              Mod->getName() + "'; only declarations marked 'export' can be "
-              "used from another module",
-          E->getRange());
-    note(T->getNameLoc(), "'" + E->getName() + "' is declared here");
+  if (Mod && !checkExported(Mod, T, E->getName(), E->getRange()))
     return nullptr;
-  }
+  if (E->getQualifier().empty() &&
+      !isUsedNameUnambiguous(D, E->getName(), E->getRange()))
+    return nullptr;
   // Reported where it is written.
   if (cast<RecordDecl>(T->getPattern())->getTemplateVariable()->isInvalid())
     return nullptr;
@@ -814,18 +810,13 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
     if (auto *V =
             llvm::dyn_cast_or_null<VarDecl>(Mod->Names.lookup(E->getName()))) {
       noteName(Mod, E->getName());
-      if (Mod != CurModule && !V->isExported()) {
-        error(E->getLoc(),
-              "'" + E->getName() + "' is not exported from module '" +
-                  Mod->getName() + "'; only declarations marked 'export' "
-                  "can be used from another module",
-              E->getRange());
-        note(V->getNameLoc(), "'" + V->getName() + "' is declared here");
+      if (!checkExported(Mod, V, E->getName(), E->getRange()))
         return false;
-      }
       return checkGlobal(V, E->getLoc()) && N.is(V, V->getType());
     }
-    if (Mod->FunctionTemplates.count(E->getName()))
+    FunctionSet Fns;
+    findFunctions(Mod, E->getName(), /*All=*/true, Fns);
+    if (!Fns.Templates.empty())
       return NoTemplate((E->getQualifier() + "::" + E->getName()).str());
     return lookupModuleFunctions(Mod, E->getName(), E->getRange(),
                                  N.Functions);
@@ -840,6 +831,8 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
       if (const FieldDecl *F = Class->findField(E->getName()))
         D = const_cast<FieldDecl *>(F);
   if (D && !isMemberNameUnambiguous(D, E->getName(), E->getLoc()))
+    return false;
+  if (!isUsedNameUnambiguous(D, E->getName(), E->getRange()))
     return false;
   if (!D) {
     reportUndeclared(E->getName(), E->getRange());
@@ -904,6 +897,14 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
   if (const auto *T = dyn_cast<TemplateDecl>(D);
       T && isa<FunctionDecl>(T->getPattern()))
     return NoTemplate(E->getName().str());
+  if (isa<UsingDecl>(D)) {
+    error(E->getLoc(),
+          "'std::" + E->getName() +
+              "' is provided by the compiler; it can "
+              "be called, but it is no value",
+          E->getRange());
+    return false;
+  }
   const auto *F = dyn_cast<FunctionDecl>(D);
   if (!F) {
     error(E->getLoc(),
@@ -928,9 +929,9 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
     return false;
   }
   // checkCall handles a function name in callee position itself.
-  noteName(CurModule, E->getName());
-  askFunctions(CurModule, E->getName());
-  llvm::append_range(N.Functions, CurModule->Functions.lookup(E->getName()));
+  FunctionSet Fns;
+  findFunctionsHere(E->getName(), Fns);
+  llvm::append_range(N.Functions, Fns.Functions);
   return true;
 }
 

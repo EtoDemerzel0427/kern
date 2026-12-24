@@ -1,0 +1,5 @@
+// The using-declarations of main.kn hold in every file of the module.
+int32_t second() {
+    Point p{1, 2};
+    return p.x + area(2) + Side;
+}

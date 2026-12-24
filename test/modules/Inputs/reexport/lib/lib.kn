@@ -1,0 +1,4 @@
+// Passes on mid, and with it base.
+export import mid;
+import own;
+export int32_t h() { return base::f() + own::g(); }

@@ -52,6 +52,8 @@ public:
       if (HasBodies)
         addHash(Run, "run:" + Name.str(), Out);
     }
+    if (unsigned Passed = importsNode(); !Nodes[Passed].Content.empty())
+      addHash(Passed, "import:", Out);
     return Out;
   }
 
@@ -116,6 +118,20 @@ private:
     return {It->second, New};
   }
 
+  /// The imports a module that imports this one gets with it.
+  unsigned importsNode() {
+    std::vector<llvm::StringRef> Passed;
+    for (const TranslationUnit *TU : M.getFiles())
+      for (const ImportDecl &Import : TU->getImports())
+        if (Import.Exported && !llvm::is_contained(Passed, Import.Namespace))
+          Passed.push_back(Import.Namespace);
+    std::sort(Passed.begin(), Passed.end());
+    unsigned N = getNode("imports", "import:").first;
+    for (llvm::StringRef Name : Passed)
+      Nodes[N].Content += ("export import " + Name + "\n").str();
+    return N;
+  }
+
   /// A name at the namespace scope of a module. For another module that
   /// is one hash, which already covers what the name leads to there.
   unsigned nameNode(const ModuleDecl *Mod, llvm::StringRef Name) {
@@ -137,6 +153,16 @@ private:
     std::string Text;
     std::vector<unsigned> Edges;
     const Decl *D = M.Names.lookup(Name);
+    // What a using-declaration names is described where it is declared.
+    if (auto It = M.Usings.find(Name); It != M.Usings.end())
+      for (const UsingDecl *U : It->second) {
+        Text += (U->isExported() ? "export using " : "module using ") +
+                U->getQualifier().str() + "::" + Name.str() + "\n";
+        if (U->getSource())
+          Edges.push_back(nameNode(U->getSource(), Name));
+      }
+    if (D && (!M.declares(D) || llvm::isa<UsingDecl>(D)))
+      D = nullptr;
     if (const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
         T && (T->isClassTemplate() || T->isAliasTemplate())) {
       describeTemplate(T, Text, 0);
@@ -192,6 +218,8 @@ private:
     std::string Text;
     std::vector<unsigned> Edges = {nameNode(&M, Name)};
     const Decl *D = M.Names.lookup(Name);
+    if (D && (!M.declares(D) || llvm::isa<UsingDecl>(D)))
+      D = nullptr;
     if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(D)) {
       addConstexprCode(R, Text, Edges);
     } else if (!llvm::isa_and_present<TemplateDecl>(D)) {
@@ -397,6 +425,21 @@ private:
   // The descriptions. Each writes one line per part at the given indent,
   // a member with its access, and adds the edges of what it writes.
 
+  /// What the parser made of a name because of something elsewhere in the
+  /// file or module: "h" with "namespace h = net::http;", and "move" with
+  /// "using std::move;".
+  void appendMeaning(llvm::StringRef Name,
+                     llvm::ArrayRef<NamespaceAlias> Aliases,
+                     std::string &Text) {
+    for (const NamespaceAlias &A : Aliases)
+      if (A.Name == Name)
+        Text += ("=" + A.Target).str();
+    if (auto It = M.Usings.find(Name); It != M.Usings.end())
+      for (const UsingDecl *U : It->second)
+        if (U->isBuiltin())
+          Text += "=std";
+  }
+
   /// The tokens of a piece of source, one space apart: what it says, not
   /// how it is laid out or commented.
   void appendTokens(llvm::SMRange Range, std::string &Text) {
@@ -410,6 +453,7 @@ private:
             Range.End.getPointer() - Range.Start.getPointer()));
     Lexer L(*Buffer, LexDiags);
     bool First = true;
+    llvm::ArrayRef<NamespaceAlias> Aliases = aliasesAt(Range.Start);
     for (const Token &T : L.lexAll()) {
       if (T.is(tok::eof))
         break;
@@ -417,7 +461,18 @@ private:
         Text += ' ';
       First = false;
       Text += T.getText();
+      if (T.is(tok::identifier))
+        appendMeaning(T.getText(), Aliases, Text);
     }
+  }
+
+  /// Those of the file that Loc is in.
+  llvm::ArrayRef<NamespaceAlias> aliasesAt(llvm::SMLoc Loc) const {
+    for (const TranslationUnit *TU : M.getFiles())
+      if (Loc.getPointer() >= TU->getExtent().Start.getPointer() &&
+          Loc.getPointer() < TU->getExtent().End.getPointer())
+        return TU->getAliases();
+    return {};
   }
 
   static void appendHead(const Decl *D, AccessSpecifier Access,

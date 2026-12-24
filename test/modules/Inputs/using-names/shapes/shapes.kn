@@ -1,0 +1,2 @@
+export int32_t area(bool full) { return full ? 100 : 50; }
+export int32_t Side() { return 3; }

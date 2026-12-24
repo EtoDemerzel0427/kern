@@ -840,6 +840,80 @@ int main() {
     return base::f() - 7;
 }
 
+//--- im7-reexport-of-a-reexport/base.cppm
+module;
+#include <cstddef>
+#include <cstdint>
+#include <print>
+export module base;
+namespace base {
+export int32_t f() { return 7; }
+}
+//--- im7-reexport-of-a-reexport/mid.cppm
+module;
+#include <cstddef>
+#include <cstdint>
+#include <print>
+export module mid;
+export import base;
+namespace mid {
+}
+//--- im7-reexport-of-a-reexport/lib.cppm
+module;
+#include <cstddef>
+#include <cstdint>
+#include <print>
+export module lib;
+export import mid;
+namespace lib {
+export int32_t g() { return base::f(); }
+}
+//--- im7-reexport-of-a-reexport/main.cpp
+#include <cstddef>
+#include <cstdint>
+#include <print>
+import lib;
+int main() {
+    return base::f() - lib::g();
+}
+
+//--- im7-reexport-not-passed-on/base.cppm
+module;
+#include <cstddef>
+#include <cstdint>
+#include <print>
+export module base;
+namespace base {
+export int32_t f() { return 7; }
+}
+//--- im7-reexport-not-passed-on/mid.cppm
+module;
+#include <cstddef>
+#include <cstdint>
+#include <print>
+export module mid;
+export import base;
+namespace mid {
+}
+//--- im7-reexport-not-passed-on/lib.cppm
+module;
+#include <cstddef>
+#include <cstdint>
+#include <print>
+export module lib;
+import mid;
+namespace lib {
+export int32_t g() { return base::f(); }
+}
+//--- im7-reexport-not-passed-on/main.cpp
+#include <cstddef>
+#include <cstdint>
+#include <print>
+import lib;
+int main() {
+    return base::f();
+}
+
 //--- im7-not-transitive/base.cppm
 module;
 #include <cstddef>

@@ -167,6 +167,11 @@ private:
     std::vector<ExternC> Externs;
   };
 
+  /// The modules a file can use because modules it imports, Imports, say
+  /// "export import".
+  static std::vector<ImportDecl>
+  getImpliedImports(llvm::ArrayRef<ImportDecl> Imports);
+
   ModuleState *loadModule(llvm::StringRef Namespace,
                           llvm::ArrayRef<std::string> Files, bool ParseOnly);
   /// Lexes, parses and checks a module whose source has been read. With

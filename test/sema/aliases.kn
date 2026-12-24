@@ -34,7 +34,7 @@ template <> struct Boxed<int32_t> { };
 // CHECK-DAG: :[[@LINE-1]]:20: error: 'Boxed' is not a class template, so there is nothing to specialize
 
 using a::b;
-// CHECK-DAG: :[[@LINE-1]]:1: error: a using-declaration for a name of a module is not implemented yet; write the name with its module, as in 'std::println'
+// CHECK-DAG: :[[@LINE-1]]:7: error: 'a' is not a module this file imports; add 'import a;' at the top of the file
 struct S {
     using value = int32_t;
     value v = 0;

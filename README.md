@@ -124,7 +124,7 @@ build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用�
 
 - M9 标准库补全（方案和进度见 `docs/std-plan.md`）：`consteval` 函数、`std::source_location`；`std::bit_cast` 和 `<bit>`；`to_chars`；`format`、`print`、`println`，格式串在编译期检查；`tuple`、`variant` 和 `visit`；`unordered_set`；`flat_map`、`flat_set` 和 multi 版本。和 libc++、libstdc++ 的速度对照在 `docs/spec.md` §4.5。
 
-还没有的：`export import`、命名空间别名、`using a::b`、函数里面的 `using`、`= default` 的 `operator<=>`、转换运算符模板、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`。里程碑见 `docs/spec.md` §15。
+还没有的：`= default` 的 `operator<=>`、转换运算符模板、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`。里程碑见 `docs/spec.md` §15。
 
 接下来：整理代码结构（`docs/refactor-plan.md` 的 B 部分），然后对照 C++ 标准逐条审计（`docs/audit-plan.md`）。
 

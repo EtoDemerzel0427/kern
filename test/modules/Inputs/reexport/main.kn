@@ -1,0 +1,16 @@
+import std;
+import lib;
+
+// A class of base as a base class: its member types are known too.
+struct D : base::P {
+    Q q;
+};
+
+int32_t main() {
+    base::P p{base::f()};
+    base::P::Q q{3};
+    std::println("{} {} {} {}", p.x, q.y, base::twice<int32_t>(4), lib::h());
+    D d{base::P{1}, base::P::Q{5}};
+    std::println("{}", d.q.y);
+    return 0;
+}

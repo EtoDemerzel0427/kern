@@ -9,7 +9,6 @@ import std
 import 5;
 // CHECK: modules.kn:[[@LINE-1]]:8: error: expected a module name after 'import': 'import net.http;'
 export import std;
-// CHECK: modules.kn:[[@LINE-1]]:1: error: 'export import' is not implemented yet
 
 export struct Point { int32_t x; };
 export int32_t f(Point p) { return p.x; }
@@ -26,10 +25,17 @@ import std;
 // CHECK: modules.kn:[[@LINE-1]]:1: error: an import must come before every declaration in the file
 namespace n { }
 // CHECK: modules.kn:[[@LINE-1]]:1: error: there is no 'namespace' declaration in Kern: the directory a file is in is its namespace
-namespace alias = a::b;
-// CHECK: modules.kn:[[@LINE-1]]:1: error: namespace aliases are not implemented yet
+namespace alias = c::d;
+// CHECK: modules.kn:[[@LINE-1]]:19: error: 'c::d' is not a module this file imports; add 'import c.d;' at the top of the file
 using a::b;
-// CHECK: modules.kn:[[@LINE-1]]:1: error: a using-declaration for a name of a module is not implemented yet; write the name with its module, as in 'std::println'
+// CHECK: modules.kn:[[@LINE-1]]:7: error: 'a' is not a module this file imports; add 'import a;' at the top of the file
+export namespace s = std;
+// CHECK: modules.kn:[[@LINE-1]]:1: error: a short name for a module is for the file it is written in
+using std::vector, std::string;
+// CHECK: modules.kn:[[@LINE-1]]:18: error: one using-declaration names one name; write one for each
+export using std::vector;
+export import std;
+// CHECK: modules.kn:[[@LINE-1]]:8: error: an import must come before every declaration in the file
 export export int32_t twice();
 // CHECK: modules.kn:[[@LINE-1]]:8: error: 'export' is written once, in front of the whole declaration, outside of classes and functions
 export;
@@ -39,12 +45,17 @@ void locals() {
     other::Thing t;
     // CHECK: modules.kn:[[@LINE-1]]:5: error: 'other' is not a module this file imports
     Point p = std::make();
+    using std::string;
+    using namespace std;
 }
 
 
 // CHECK: TranslationUnit
 // CHECK-NEXT: ImportDecl <6:1> std
 // CHECK-NEXT: ImportDecl <7:1> std
+// CHECK-NEXT: ImportDecl <11:1> export std
+// CHECK-NEXT: NamespaceAlias {{.*}} alias = c::d
+// CHECK-NEXT: NamespaceAlias {{.*}} s = std
 // CHECK-NEXT: RecordDecl {{.*}} export struct Point
 // CHECK-NEXT: FieldDecl
 // CHECK-NEXT: FunctionDecl {{.*}} export f 'int32_t'
@@ -52,3 +63,5 @@ void locals() {
 // CHECK: FunctionDecl {{.*}} g 'int32_t'
 // CHECK: FunctionDecl {{.*}} S::m 'int32_t'
 // CHECK: DeclRefExpr {{.*}} std::make
+// CHECK: UsingDecl {{.*}} std::string
+// CHECK: UsingNamespaceStmt {{.*}} std

@@ -22,7 +22,12 @@ public:
     OS << "TranslationUnit\n";
     Indent I(*this);
     for (const ImportDecl &Import : TU.getImports())
-      header("ImportDecl", Import.Loc) << ' ' << Import.Namespace << '\n';
+      if (!Import.Implied)
+        header("ImportDecl", Import.Loc)
+            << (Import.Exported ? " export " : " ") << Import.Namespace << '\n';
+    for (const NamespaceAlias &A : TU.getAliases())
+      header("NamespaceAlias", A.Loc)
+          << ' ' << A.Name << " = " << A.Target << '\n';
     for (const Decl *D : TU.getDecls())
       dump(D);
   }
@@ -260,6 +265,11 @@ void Dumper::dump(const Decl *D) {
     }
     return;
   }
+  case Decl::K_Using:
+    header("UsingDecl", D->getLoc())
+        << (D->isExported() ? " export " : " ")
+        << cast<UsingDecl>(D)->getQualifier() << "::" << D->getName() << '\n';
+    return;
   case Decl::K_Alias: {
     const auto *A = cast<AliasDecl>(D);
     header("AliasDecl", D->getLoc())
@@ -335,6 +345,13 @@ void Dumper::dump(const Stmt *S) {
     return;
   case Stmt::K_AliasDecl:
     dump(cast<AliasDeclStmt>(S)->getDecl());
+    return;
+  case Stmt::K_Using:
+    dump(cast<UsingStmt>(S)->getDecl());
+    return;
+  case Stmt::K_UsingNamespace:
+    header("UsingNamespaceStmt", S->getLoc())
+        << ' ' << cast<UsingNamespaceStmt>(S)->getQualifier() << '\n';
     return;
   case Stmt::K_UsingEnum:
     header("UsingEnumStmt", S->getLoc()) << " '";

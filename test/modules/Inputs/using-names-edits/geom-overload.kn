@@ -1,0 +1,13 @@
+export struct Point { int32_t x; int32_t y; struct Size { int32_t w; }; };
+export bool operator==(const Point& a, const Point& b) { return a.x == b.x && a.y == b.y; }
+export int32_t area(int32_t a) { return a * a; }
+export int32_t area(int32_t a, int32_t b, bool c) { return 0; }
+export int32_t area(int32_t a, int32_t b) { return a * b; }
+export template <typename T> T twice(T a) { return a + a; }
+export constexpr int32_t Side = 7;
+export constinit int32_t counter = 0;
+export enum class Color { Red, Green };
+export template <typename T> concept Small = sizeof(T) < 4;
+export template <typename T> constexpr bool big_v = sizeof(T) >= 4;
+export template <typename T> struct Box { T v; };
+export using Id = int32_t;

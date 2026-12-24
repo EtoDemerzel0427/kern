@@ -3,6 +3,7 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 using namespace kern;
 
@@ -69,6 +70,12 @@ Stmt *Parser::parseStatement() {
   case tok::kw_using:
     if (peek().is(tok::kw_enum))
       return parseUsingEnum();
+    if (peek().is(tok::kw_namespace))
+      return parseUsingNamespace();
+    if (atUsingDecl()) {
+      UsingDecl *U = parseUsingDecl(/*Local=*/true);
+      return U ? Ctx.create<UsingStmt>(U, rangeFrom(Start)) : nullptr;
+    }
     return parseLocalAlias();
   case tok::kw_enum: {
     if (dropElaborated())
@@ -106,11 +113,12 @@ Stmt *Parser::parseStatement() {
     errorAtCur("'friend' is written inside the class that gives access");
     return nullptr;
   case tok::kw_namespace:
-    errorAtCur(peek().is(tok::identifier) && peek(2).is(tok::equal)
-                   ? "namespace aliases are not implemented yet; write the "
-                     "name of the module"
-                   : "there is no 'namespace' declaration in Kern: the "
-                     "directory a file is in is its namespace");
+    if (peek().is(tok::identifier) && peek(2).is(tok::equal))
+      return parseNamespaceAlias(/*Local=*/true)
+                 ? Ctx.create<NullStmt>(rangeFrom(Start))
+                 : nullptr;
+    errorAtCur("there is no 'namespace' declaration in Kern: the directory a "
+               "file is in is its namespace");
     return nullptr;
   case tok::kw_else:
     errorAtCur("this 'else' belongs to no 'if'");
@@ -228,6 +236,8 @@ CompoundStmt *Parser::parseCompoundStmt() {
   llvm::scope_exit Forget(
       [&, Size = LocalTypeNames.size()] { LocalTypeNames.truncate(Size); });
   auto Names = lambdaScope();
+  llvm::SaveAndRestore<size_t> OwnAliases(BlockAliases,
+                                          NamespaceAliases.size());
 
   llvm::SmallVector<Stmt *, 16> Body;
   while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {

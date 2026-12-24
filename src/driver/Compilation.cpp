@@ -430,6 +430,29 @@ const ModuleDecl *Compilation::resolveImport(const ImportDecl &Import,
   return State->Decl.get();
 }
 
+std::vector<ImportDecl>
+Compilation::getImpliedImports(llvm::ArrayRef<ImportDecl> Imports) {
+  std::vector<ImportDecl> Implied;
+  auto IsThere = [&](llvm::StringRef Namespace) {
+    auto Names = [&](const ImportDecl &I) { return I.Namespace == Namespace; };
+    return llvm::any_of(Imports, Names) || llvm::any_of(Implied, Names);
+  };
+  for (const ImportDecl &Import : Imports) {
+    if (!Import.Target)
+      continue;
+    // Those the module itself gets this way are among its imports already.
+    for (const TranslationUnit *TU : Import.Target->getFiles())
+      for (const ImportDecl &Passed : TU->getImports())
+        if (Passed.Exported && !IsThere(Passed.Namespace)) {
+          Implied.push_back(Import);
+          Implied.back().Namespace = Passed.Namespace;
+          Implied.back().Target = Passed.Target;
+          Implied.back().Implied = true;
+        }
+  }
+  return Implied;
+}
+
 Compilation::ModuleState *
 Compilation::loadModule(llvm::StringRef Namespace,
                         llvm::ArrayRef<std::string> Files, bool ParseOnly) {
@@ -478,16 +501,14 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   // to be known before any of its files is parsed, since a file may use a
   // class that another file defines.
   std::vector<std::vector<Token>> Tokens;
-  {
-    Parser::DeclSkeleton Skeleton;
-    for (unsigned ID : State.Buffers) {
-      Timed T(Timings.Lex);
-      Tokens.push_back(Lexer(*SM.getMemoryBuffer(ID), Diags).lexAll());
-      Parser::skimDeclarations(Tokens.back(), Skeleton);
-    }
-    // Once all are read: a class gets the member types of a base that
-    // another file declares.
-    Parser::namesOf(Skeleton, State.TypeNames, State.TemplateNames);
+  std::vector<Parser::DeclSkeleton> Skeletons;
+  Parser::DeclSkeleton Skeleton;
+  for (unsigned ID : State.Buffers) {
+    Timed T(Timings.Lex);
+    Tokens.push_back(Lexer(*SM.getMemoryBuffer(ID), Diags).lexAll());
+    Skeletons.emplace_back();
+    Parser::skimDeclarations(Tokens.back(), Skeletons.back());
+    Skeleton.append(Skeletons.back());
   }
 
   // Step 2: the imports of every file, and the modules they name. Those
@@ -496,14 +517,15 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   for (std::vector<Token> &FileTokens : Tokens) {
     Parsers.push_back(std::make_unique<Parser>(FileTokens, Ctx, Diags));
     Parsers.back()->setSkipBodies(InterfaceOnly);
-    for (ImportDecl &Import : Parsers.back()->parseImports())
+    llvm::MutableArrayRef<ImportDecl> Imports = Parsers.back()->parseImports();
+    for (ImportDecl &Import : Imports)
       Import.Target = resolveImport(Import, Namespace);
+    Parsers.back()->addImpliedImports(getImpliedImports(Imports));
   }
 
-  // Step 3: parse.
+  // Step 3: what the names of this module and of the imported ones are, as
+  // far as the parser has to know.
   for (std::unique_ptr<Parser> &P : Parsers) {
-    P->addTypeNames(State.TypeNames);
-    P->addTemplateNames(State.TemplateNames);
     // "::Point" in the root module: its own names, from the global
     // namespace. No other module can see the root's.
     llvm::StringRef Own = Namespace.empty() ? "::" : Namespace;
@@ -520,11 +542,30 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
       P->addModuleTemplateNames(Import.Namespace,
                                 Imported ? &Imported->TemplateNames : nullptr);
     }
+  }
+  // Once all files are read: a class gets the member types of a base that
+  // another file declares, or another module.
+  for (bool Changed = true; Changed;) {
+    Parser::namesOf(Skeleton, State.TypeNames, State.TemplateNames);
+    Changed = false;
+    for (size_t I = 0; I != Parsers.size(); ++I)
+      Changed |= Parsers[I]->addImportedNames(Skeletons[I], State.TypeNames,
+                                              State.TemplateNames);
+  }
+  llvm::StringSet<> UsedStdNames;
+  for (size_t I = 0; I != Parsers.size(); ++I)
+    Parsers[I]->addUsedStdNames(Skeletons[I], UsedStdNames);
+
+  // Step 4: parse.
+  for (std::unique_ptr<Parser> &P : Parsers) {
+    P->addTypeNames(State.TypeNames);
+    P->addTemplateNames(State.TemplateNames);
+    P->setStdNames(&UsedStdNames);
     Timed T(Timings.Parse);
     M->addFile(P->parseTranslationUnit());
   }
 
-  // Step 4: semantic analysis of the module as a whole. It runs after
+  // Step 5: semantic analysis of the module as a whole. It runs after
   // syntax errors too: the parser drops what it could not parse, so the
   // tree is always well-formed, and the type errors in the rest are worth
   // reporting in the same run.
@@ -559,7 +600,7 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
     Timings.Check -= Timings.Lower - LowerBefore;
   }
 
-  // Step 5: what the module looks like from outside. An up-to-date module
+  // Step 6: what the module looks like from outside. An up-to-date module
   // has this in its stamp.
   // What destroys the constinit variables at exit: the module's, and the
   // static members of the classes made from templates meanwhile, which
@@ -631,6 +672,10 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
     State.Uses.push_back(
         {Other.str(), Name.second.str(), hashOf(Other, Name.second)});
   }
+  // Which imports the imported modules pass on says what a qualified name
+  // of this one means, or whether it is ambiguous.
+  for (const std::string &Imported : State.Imports)
+    State.Uses.push_back({Imported, "import:", hashOf(Imported, "import:")});
   std::sort(State.Uses.begin(), State.Uses.end(),
             [](const ModuleState::Use &A, const ModuleState::Use &B) {
               return std::tie(A.Namespace, A.Name) <

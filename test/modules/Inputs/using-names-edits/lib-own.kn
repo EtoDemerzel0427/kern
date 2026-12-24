@@ -1,0 +1,10 @@
+// The names other modules get from here, wherever they are declared.
+import geom;
+export using geom::area;
+export using geom::Point;
+export using geom::Box;
+export using geom::Small;
+export int32_t area(int32_t a, int32_t b, int32_t c) { return a * b * c; }
+template <typename T> T twice(T a) { return a * a; }
+// Compiled in the module that calls it.
+export template <typename T> T four(T a) { return twice(twice(a)); }

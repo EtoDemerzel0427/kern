@@ -1,0 +1,4 @@
+// The short names of main.kn are not known here: this one is another.
+import net.tcp;
+namespace web = net::tcp;
+int32_t second() { return web::get(); }

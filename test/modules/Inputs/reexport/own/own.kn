@@ -1,0 +1,1 @@
+export int32_t g() { return 1; }

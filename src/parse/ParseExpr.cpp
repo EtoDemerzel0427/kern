@@ -988,11 +988,12 @@ Expr *Parser::parseRequiresExpr() {
         // "core::Number".
         llvm::SMLoc TypeStart = cur().getLocation();
         llvm::StringRef Qualifier;
-        if (cur().is(tok::identifier) && cur().getText() == "std" &&
-            peek().is(tok::coloncolon)) {
+        if (atStd()) {
           Qualifier = "std";
           consume();
           consume();
+        } else if (isUsedStdName()) {
+          Qualifier = "std";
         } else if (QualifiedName Q; peekQualifiedName(Q)) {
           for (unsigned I = 0; I + 1 != Q.NumTokens; ++I)
             consume();
@@ -1079,12 +1080,7 @@ Expr *Parser::parseConstraintClause() {
 //   'std' '::' name ('<' type '>')? '(' args ')'
 Expr *Parser::parseBuiltinCall(llvm::SMLoc Start) {
   llvm::StringRef Name = consume().getText();
-  BuiltinFn Fn = Name == "allocate"       ? BuiltinFn::Allocate
-                 : Name == "deallocate"   ? BuiltinFn::Deallocate
-                 : Name == "construct_at" ? BuiltinFn::ConstructAt
-                 : Name == "destroy_at"   ? BuiltinFn::DestroyAt
-                 : Name == "bit_cast"     ? BuiltinFn::BitCast
-                                          : BuiltinFn::IsWithinLifetime;
+  BuiltinFn Fn = *findBuiltinFn(Name);
   TypeRepr *TypeArg = nullptr;
   if (Fn == BuiltinFn::Allocate || Fn == BuiltinFn::BitCast) {
     // What is allocated, or made, cannot be told from the arguments.
@@ -1125,12 +1121,7 @@ Expr *Parser::parseQualifiedPrimary(const QualifiedName &Q, llvm::SMLoc Start) {
     return nullptr;
   }
   if (!Q.ModuleKnown) {
-    std::string Dotted = Q.Qualifier;
-    for (size_t At; (At = Dotted.find("::")) != std::string::npos;)
-      Dotted.replace(At, 2, ".");
-    errorAtCur("'" + Q.Qualifier + "' is not a module this file "
-               "imports; add 'import " + Dotted + ";' at the top of "
-               "the file");
+    errorNotImported(Q.Qualifier, cur().getLocation());
     return nullptr;
   }
   // "std::map<int32_t, bool> m;" where the module has no such
@@ -1259,8 +1250,7 @@ Expr *Parser::parsePrimary() {
   }
   case tok::coloncolon: {
     // "::std::move(x)": the same as without the "::", as for every module.
-    if (peek().is(tok::identifier) && peek().getText() == "std" &&
-        peek(2).is(tok::coloncolon) && isBuiltinStdName(peek(3))) {
+    if (atStd(1) && isBuiltinStdName(peek(3))) {
       consume();
       return parsePrimary();
     }
@@ -1342,16 +1332,20 @@ Expr *Parser::parsePrimary() {
     // std::move is the one piece of the standard library the language
     // itself depends on. Until modules and templates exist to write it in
     // Kern, the compiler provides it.
-    if (cur().getText() == "std" && peek().is(tok::coloncolon) &&
-        isBuiltinStdName(peek(2))) {
-      consume();
-      consume();
-      if (cur().is(tok::identifier) &&
-          (cur().getText() == "allocate" || cur().getText() == "deallocate" ||
-           cur().getText() == "construct_at" ||
-           cur().getText() == "destroy_at" ||
-           cur().getText() == "is_within_lifetime" ||
-           cur().getText() == "bit_cast"))
+    // Without "std::", after a using-declaration, a call of one is an
+    // ordinary call for now: a member function of that name comes first,
+    // and only semantic analysis knows (TypedChecker::stdBuiltin).
+    bool WithStd = atStd() && isBuiltinStdName(peek(2));
+    bool IsUsed = !WithStd && isUsedStdName();
+    bool IsUsedFn = IsUsed && isStdFunctionName(cur().getText());
+    if (WithStd || (IsUsed && !IsUsedFn)) {
+      if (WithStd) {
+        consume();
+        consume();
+      } else {
+        rejectTwoMeanings(cur());
+      }
+      if (cur().is(tok::identifier) && findBuiltinFn(cur().getText()))
         return parseBuiltinCall(Start);
       if (cur().is(tok::identifier) &&
           (cur().getText() == "is_trivially_copyable_v" ||
@@ -1399,13 +1393,15 @@ Expr *Parser::parsePrimary() {
     // '<' always starts template arguments.
     llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
     bool HasTemplateArgs = cur().is(tok::less) && !isLocalName(Name) &&
-                           isTemplateName("", Name);
+                           (IsUsedFn || isTemplateName("", Name));
     if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
       return nullptr;
     auto *Ref =
         Ctx.create<DeclRefExpr>(Name, rangeFrom(Start), llvm::StringRef(),
                                 Ctx.copyArray<TypeRepr *>(TemplateArgs),
                                 HasTemplateArgs);
+    if (IsUsedFn && cur().is(tok::l_paren))
+      Ref->setStdBuiltin();
     noteNameUse(Name, Ref->getRange());
     // A name that is not a pack of the template can be a member pack of
     // the class.

@@ -131,6 +131,10 @@ private:
   Operand subscript(SubscriptExpr *E);
   Operand member(MemberExpr *E);
   Operand move(MoveExpr *E);
+  /// "move(x)" without "std::": the call of the one the compiler provides
+  /// that it stands for. Null if the name is a function of the program;
+  /// Failed after an error.
+  Expr *stdBuiltin(CallExpr *E, DeclRefExpr *Ref, bool &Failed);
   Operand castTo(CastExpr *E);
   /// The steps castTo is made of.
   Operand castValue(CastExpr *E, const Operand &O, QualType To);
@@ -294,6 +298,7 @@ private:
   void addMembers(Candidates &C, const RecordDecl *R, llvm::StringRef Name);
   void addFriends(Candidates &C, llvm::StringRef Name, Operands &Args);
   /// InTemplates: templates see the functions that are not exported too.
+  void addFunctions(Candidates &C, const Sema::FunctionSet &Fns);
   void addModule(Candidates &C, const ModuleDecl *M, llvm::StringRef Name,
                  bool InTemplates = false);
   bool variadic(llvm::ArrayRef<Operand> Extra,

@@ -2,14 +2,16 @@
 
 #include "ast/ASTContext.h"
 #include "ast/Decl.h"
+#include "ast/Expr.h"
 #include "ast/RecordLayout.h"
 #include "ast/Subobjects.h"
-#include "ast/Expr.h"
 #include "ast/TypeRepr.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/Support/Error.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/raw_ostream.h"
@@ -551,6 +553,34 @@ llvm::StringRef kern::FunctionDecl::getOperatorSpelling() const {
       Rest.empty() || llvm::isAlnum(Rest[0]) || Rest[0] == '_')
     return {};
   return Rest;
+}
+
+bool kern::ModuleDecl::exports(llvm::StringRef Name) const {
+  if (auto It = Usings.find(Name); It != Usings.end())
+    for (const UsingDecl *U : It->second)
+      if (U->isExported())
+        return true;
+  auto AnyOf = [&](const auto &Map) {
+    auto It = Map.find(Name);
+    return It != Map.end() && llvm::any_of(It->second, [](const Decl *D) {
+             return D->isExported();
+           });
+  };
+  if (AnyOf(Functions) || AnyOf(FunctionTemplates))
+    return true;
+  const Decl *D = Names.lookup(Name);
+  return D && declares(D) && D->isExported();
+}
+
+std::optional<kern::BuiltinFn> kern::findBuiltinFn(llvm::StringRef Name) {
+  return llvm::StringSwitch<std::optional<BuiltinFn>>(Name)
+      .Case("allocate", BuiltinFn::Allocate)
+      .Case("deallocate", BuiltinFn::Deallocate)
+      .Case("construct_at", BuiltinFn::ConstructAt)
+      .Case("destroy_at", BuiltinFn::DestroyAt)
+      .Case("bit_cast", BuiltinFn::BitCast)
+      .Case("is_within_lifetime", BuiltinFn::IsWithinLifetime)
+      .Default(std::nullopt);
 }
 
 std::string kern::ModuleDecl::getName() const {

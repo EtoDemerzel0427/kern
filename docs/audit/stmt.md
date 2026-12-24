@@ -106,7 +106,8 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [stmt.dcl]/1 | 里层的声明遮住外层的 | 同 | block1-scopes |
 | /1 | 函数里的类型别名 | 同 | 见 `dcl.spec.md` |
 | /1 | 函数里的类 | 无 | dcl1-other-declarations；留到审 [class.local] 时 |
-| /1 | 函数里的 `extern` 声明、函数声明、命名空间别名 | 异 | dcl1-other-declarations（§3.1、§2） |
+| /1 | 函数里的 `extern` 声明、函数声明 | 异 | dcl1-other-declarations（§3.1、§2） |
+| /1 | 函数里的命名空间别名 | 同 | dcl1-other-declarations；更多见 `namespace.md` |
 | /2 | 不能跳过变量的初始化 | 同 | dcl2-jump-past-a-variable |
 | /2 | 一个 `case` 里的变量在下一个 `case` 里 | 异 | dcl2-each-case-a-scope：每个 `case` 是一个作用域（§7.3） |
 | /3、4 | `static` 局部变量第一次执行到时初始化；初始化过才析构 | 同 | dcl3-static；重入见 `basic.exec.md` |

@@ -43,6 +43,8 @@ public:
     K_EnumDecl,
     K_AliasDecl,
     K_UsingEnum,
+    K_Using,
+    K_UsingNamespace,
     K_RangeFor,
   };
 
@@ -126,6 +128,36 @@ public:
 
 private:
   TypeRepr *Type;
+};
+
+/// "using geom::area;" inside a function, until the end of the block.
+class UsingStmt : public Stmt {
+public:
+  UsingStmt(UsingDecl *D, llvm::SMRange Range) : Stmt(K_Using, Range), D(D) {}
+  UsingDecl *getDecl() const { return D; }
+  static bool classof(const Stmt *S) { return S->getKind() == K_Using; }
+
+private:
+  UsingDecl *D;
+};
+
+/// "using namespace geom;" inside a function: until the end of the block,
+/// what the module exports is found as if this module declared it.
+class UsingNamespaceStmt : public Stmt {
+public:
+  UsingNamespaceStmt(llvm::StringRef Qualifier, llvm::SMRange NameRange,
+                     llvm::SMRange Range)
+      : Stmt(K_UsingNamespace, Range), Qualifier(Qualifier),
+        NameRange(NameRange) {}
+  llvm::StringRef getQualifier() const { return Qualifier; }
+  llvm::SMRange getNameRange() const { return NameRange; }
+  static bool classof(const Stmt *S) {
+    return S->getKind() == K_UsingNamespace;
+  }
+
+private:
+  llvm::StringRef Qualifier;
+  llvm::SMRange NameRange;
 };
 
 /// An expression followed by a semicolon.

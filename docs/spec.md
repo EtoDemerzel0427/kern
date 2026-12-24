@@ -90,7 +90,7 @@
 - 一个**模块**就是一个目录下的所有 `.kn` 文件，不递归进子目录。文件本身不写模块声明。
 - 模块名由它相对包根的路径决定：`<root>/net/http/` 就是模块 `net.http`。
 - **每个模块自动就是同名的命名空间**：模块 `net.http` 里的声明都在命名空间 `net::http` 里。包根目录本身是一个模块，对应全局命名空间，`main` 写在这里。
-- **没有 `namespace` 声明**，但可以用 `namespace h = net::http;` 起别名（还没实现，M3c）。
+- **没有 `namespace` 声明**，但可以用 `namespace h = net::http;` 给模块起短名字（§2.6）。
 - **以 `::` 开头的名字在全局命名空间里**，和 C++ 一样；全局命名空间就是根模块。所以 `::f` 是根模块的 `f`，就像 `geom::f` 是模块 `geom` 的 `f`：根模块没有自己的命名空间名字，`::` 就是它的限定。用处和 C++ 一样：成员或局部变量挡住了同名的函数时，`::size(n)` 仍然找到模块里的那个。
   - `::geom::area` 和 `geom::area` 相同：模块的路径本来就从全局命名空间开始。`::` 后面的第一个名字只按根模块的名字和模块路径找，不会是嵌套类或者模板参数，和 C++ 里 `::` 跳过内层作用域一样。
   - 别的模块不能导入根模块，所以只有根模块能用 `::f` 这种名字，别的模块里写报错。（`test/modules/global-qualifier.kn`）
@@ -116,15 +116,15 @@ export int32_t fetch_status(std::string_view url) {
   - 每个声明各写各的，没有 `export { ... }` 块：看一个声明就知道它导不导出。
   - 模板的特化不写 `export`，写了报错：能用模板的地方就能用它的特化。`static_assert` 没有名字可以导出，也不能写。
   - 函数先声明后定义时，`export` 写在没有函数体的那个声明上，定义上可以重复。默认实参（§6）、属性（§6）也是这样。声明和定义在两个文件里时也一样，跟文件名的先后没有关系。C++ 里看的是哪一个在前面。
-- `export import a.b;` 表示把 `a.b` 转发导出，和 C++20 一样。
-- `using net::http::get;` 可以在任何作用域使用。`using namespace` 只能用在函数体内部。两样都还没实现（M3c），写了报错，说明要写全模块名。
+- `export import a.b;` 表示把 `a.b` 转发导出，和 C++20 一样：导入这个模块的文件也能用 `a::b::…`。
+- `namespace h = net::http;` 给模块起短名字，`using net::http::get;` 带进来一个名字，都可以写在文件里或者函数里。`using namespace net::http;` 只能写在函数里。细节见 §2.6。
 - 模块之间**不能有循环依赖**。
 - 模块内的声明**与声明顺序无关**，不需要前向声明。
 
 ### 2.3 包
 
 - **包**是一个带 `kern.toml` 的目录树，它的根目录就是包根。v0 只支持一个用户包，外加编译器自带的 `core` 和 `std`。
-- `core` 里放语言本身依赖的东西：`std::expected`、`std::optional`、`std::move`、`std::forward`、类型 trait、目标平台信息。它对编译器总是可见。`std` 通过 `export import` 转发 `core` 的内容。
+- `core` 里放语言本身依赖的东西：`std::expected`、`std::optional`、`std::move`、`std::forward`、类型 trait、目标平台信息。它对编译器总是可见。（现在还没有单独的 `core`：编译器认得的几个名字见 §2.6，其余都在 `lib/std` 里。）
 - `core` 是"模块 = 命名空间"规则的唯一例外：它的声明放在命名空间 `std` 里，这样用户只需要认识 `std::`。
 
 ### 2.4 编译模型
@@ -142,7 +142,7 @@ export int32_t fetch_status(std::string_view url) {
   - 声明里提到的类，不管有没有导出，一直追下去。`export Token make();` 的调用方要知道 `Token` 多大、有没有析构函数，即使它写不出 `Token` 这个名字。
   - 类的默认成员初始值用到的名字。`int32_t n = seed();` 是在创建对象的那个模块里求值的，所以 `seed` 的签名算在这个类里。
   - 追到别的模块的名字时，算进去的是那个名字在那个模块里的哈希。`mid::Box` 里有一个 `base::Vec` 成员，`Box` 的哈希就包含 `base::Vec` 的哈希；用 `Box` 的模块没有 import `base`，`Vec` 的布局变了它照样会重编。
-- **每个模块记下自己用了哪些名字。** 语义分析每次到某个模块的命名空间作用域去查一个名字，就记一笔（模块，名字）。Kern 里不带限定的名字只在本模块里找，没有 `using`，没有 ADL，所以"代码依赖哪些外部名字"恰好就是这些查找，不会漏。唯一按实参找的是类里定义的友元函数（§5.1），它写在类里，属于类的接口，用到这个类就已经依赖它了。查了但没找到的也记，哈希记为"没有"：以后有人声明了这个名字，也算变化。
+- **每个模块记下自己用了哪些名字。** 语义分析每次到某个模块的命名空间作用域去查一个名字，就记一笔（模块，名字）。Kern 里不带限定的名字只在本模块和 `using` 写明的模块里找，没有 ADL，所以"代码依赖哪些外部名字"恰好就是这些查找，不会漏。唯一按实参找的是类里定义的友元函数（§5.1），它写在类里，属于类的接口，用到这个类就已经依赖它了。查了但没找到的也记，哈希记为"没有"：以后有人声明了这个名字，也算变化。`using geom::area;` 算本模块的一个名字，它的哈希包含 `geom::area` 的哈希。每个导入的模块还记一笔 `import:`，是它 `export import` 了哪些模块：转发的模块变了，导入它的都重编，因为 `a::b::f` 指什么可能变了。模板里用到的短名字，哈希里记的是它代表的模块。
 - **模板实例化出来的代码有自己的一份记录。** `vector<int32_t>::push` 的函数体查了哪些名字，记在这个实例化函数上，不记在碰巧第一个检查它的模块上。一个模块的依赖是它自己的记录，加上它用到的所有实例化的记录。所以模板函数体里调用了本模块一个不导出的函数，这个函数的签名变了，重编的是用到这个实例化的模块，别的不动。
 
 - **`constexpr` 函数的名字有两个哈希。** 名字自己的哈希只有签名，和别的函数一样；另一个是 `run:名字`，覆盖 `constexpr` 函数的代码，也就是函数体生成的 KIR（类就是所有 `constexpr` 成员函数的，包括写在类外面的和嵌套类的），以及这些函数体查过的名字，本模块的名字也算。函数体查过什么，单独记在这个函数上（同时也记进模块）。解释器每执行到一个函数，就给正在编译的代码记一笔 `run:名字`。所以只在运行时调用它的模块只依赖签名，在编译期执行过它的模块还依赖函数体。函数体读到的常量也是这样连上的：它是函数体查过的名字，常量的哈希包含它的初始值，初始值又执行了函数的话，还有那些函数的 `run:` 哈希。
@@ -202,12 +202,26 @@ clang 的头文件模型是文件粒度：改一个头文件，包含它的所�
 | `assert` 宏 | 内建的 `assert(cond)`，自动带上源码位置 |
 | X-macro | 等以后有了反射再说 |
 
-### 2.6 目前实现到哪里（M3a、M3b、M4a）
+### 2.6 目前实现到哪里（M3a、M3b、M3c、M4a）
 
 语言这一侧的规则以这里为准：
 
-- **名字查找**。不带限定的名字只在当前模块里找，包括根模块的名字：子模块里写 `helper()` 找不到根模块的 `helper`。其他模块的名字必须写全，`geom::area(p)`、`geom::Point p;`，而且当前文件要 `import geom;`。用全名指当前模块自己的名字不需要 import。
+- **名字查找**。不带限定的名字只在当前模块里找（加上下面的 `using`），包括根模块的名字：子模块里写 `helper()` 找不到根模块的 `helper`。其他模块的名字必须写全，`geom::area(p)`、`geom::Point p;`，而且当前文件要 `import geom;`。用全名指当前模块自己的名字不需要 import。
 - **import 是按文件算的**。同一个模块的 `a.kn` import 了 `geom`，`b.kn` 里用 `geom::` 还是要自己再写一遍。
+- **转发导入**。`export import base;` 写在模块 `lib` 里，导入 `lib` 的文件也能用 `base::f`，名字不变。可以一层层传下去；`lib` 里别的文件要用 `base`，还是要自己写 `import`。（`test/modules/reexport.kn`）
+- **模块的短名字**。`namespace h = net::http;` 以后，`h::get` 就是 `net::http::get`，类型、模板、concept、编译器提供的 `std` 名字（`s::move(x)`）都行。
+  - 写在文件里的，对这个文件有效，和 `import` 一样，写在哪一行都可以；写在函数里的，从那一行到块结束，遮住外面同名的。
+  - 右边可以是另一个短名字，也可以只是模块名的开头：`namespace n = net;` 以后写 `n::http::get`。
+  - 不能导出（`export namespace …` 报错），别的模块也看不见。**这和 C++ 不同**：C++ 的别名是命名空间的成员，整个模块、甚至别的模块都能用。短名字只是为了这个文件好写；要让别人用到模块，写 `export import`。
+  - 同一个作用域里，同一个短名字不能指两个模块；不能和本文件看得见的模块或本模块的类型同名。（`test/modules/namespace-alias.kn`）
+- **带进来一个名字**。`using geom::area;` 以后，`area` 就是 `geom::area`。
+  - 写在文件里的是本模块的一个声明，和 `using T = …;` 一样：整个模块都看得见，不分先后。带进来的函数和本模块的同名函数一起参加重载决议；参数相同的报错。带进来的不是函数，本模块又有同名的，报错。同一个名字写两遍可以。
+  - `export using geom::area;` 让别的模块能写 `lib::area`。库可以这样把几个小模块里的东西放到一个名字下面。被带进来的名字自己必须是导出的。
+  - 写在函数里的，从那一行到块结束，**遮住**外面同名的，函数也是（要外面的，就把它也 `using` 进来）。块里的 lambda 看得见，不用捕获。
+  - 运算符不用带，它按操作数找（§5.6）；写了报错。`using Color::Red;` 也不行，用 `using enum`（§4.6）。一条只写一个名字（§13）。
+  - 编译器提供的函数（`std::move`、`std::forward`、`std::allocate` 等）也可以 `using`。它们没有重载：本模块自己有函数 `move` 时，`using std::move;` 报错，C++ 会让两个一起重载。类有成员函数 `move` 时，类里写 `move(x)` 是成员，和 C++ 一样。
+  - 特化别的模块的模板要写全：`template <> struct std::hash<P>`，不能靠 `using std::hash;` 省掉 `std::`。gcc 也这样要求。（`test/modules/using-names.kn`）
+- **带进来整个模块**。`using namespace geom;` 只能写在函数里，到块结束。`geom` 导出的名字当作本模块的名字来找：局部变量、类成员、块里的 `using` 都在它前面；函数和本模块的一起重载；两个模块有同名的不同东西，用到时才报错，和 C++ 一样。**写在文件里报错，这和 C++ 不同**：那样整个模块的每个文件都会多出一大批名字，`geom` 加一个函数就可能改变这里的调用。写 `using geom::area;` 或者短名字。
 - **export**。类和函数前面可以加 `export`。别的模块用到没有导出的名字时，报的是 "'lib::hidden' is not exported"，而不是 "找不到"。类外定义的成员函数不能写 `export`，它跟着类走。导出一个类就导出了它的全部成员，成员的可见性由 `public`/`private` 决定。
 - **重载**。`geom::area(x)` 只在 `geom` 导出的 `area` 里做重载决议，没有 ADL（§6）。运算符是例外，它没有地方写 `geom::`，按操作数找，见 §5.6。类里定义的友元函数也按实参找，和 C++ 一样（§5.1）。
 - **构建缓存**（§2.4）。只在生成可执行文件时使用；`-c`、`--emit-llvm`、`--dump-*` 总是从源码处理所有模块。`--no-cache` 关掉，`--cache-dir <目录>` 换位置，`-v` 打印每个模块是重新编译了还是直接用了缓存。给的是单个文件时，根模块不进缓存（一个目录里可以有很多这样的文件），它 import 的模块照常缓存。
@@ -218,7 +232,6 @@ clang 的头文件模型是文件粒度：改一个头文件，包含它的所�
 还没有做的：
 
 - 标准库目前只有 `optional` 和 `expected`（§9）。`std::move`、`std::forward`、§11 的四个内存函数和几个类型 trait 仍然是解析器认识的内建名字，不写 `import std;` 也能用；别的 `std::` 名字都要先 `import std;`。
-- `export import`、`namespace h = net::http;`、`using`：解析器认得，报 "not implemented yet"，并说出现在该怎么写。
 - `kern.toml`：还不需要，包根由命令行参数决定。
 - 链接结果的缓存：还没有做。
 
@@ -1286,7 +1299,7 @@ std::vector<int32_t>::iterator it = v.begin();
 - 名字不能和类的其他成员相同，也不能和类同名。和命名空间作用域的别名一样不分先后，绕回自己报错，没被用到的也检查。C++ 里成员声明（函数体、默认实参、默认成员初始值之外）只看得见前面声明的成员，所以 `using A = B; using B = int32_t;` 在 C++ 里是错的，Kern 接受。一种情况报错：类外面也有这个名字的类型，类里在成员别名（或嵌套的类、枚举）声明之前就用到了它。C++ 在那里找到的是外面的类型，之后才是成员，同一个名字在类里有两个意思（[class.member.lookup]/6，不要求报错，g++ 报，clang 不报），Kern 一律是成员，结果会和 clang 不同。
 - 类模板的每个实例各有一份，`Box<int32_t>::value_type` 和 `Box<bool>::value_type` 是不同的类型；别名里的错误在实例化时针对这组实参报告，和 C++ 一样。右边可以用 `decltype`（§4.7）。
 - 有了它，类型特征就能照 C++ 的写法写：`std::remove_reference_t`、`std::remove_const_t`、`std::remove_cvref_t`（`lib/std/type_traits.kn`，主模板加偏特化，`type` 成员）。标准库容器有 C++ 的成员类型：`value_type`、`size_type`、`reference`、`pointer`、`iterator`、`const_iterator` 等，`unordered_map` 有 `key_type`、`mapped_type`，`expected` 有 `error_type`。
-- 还没有的：类里的别名模板（`template<class U> using rebind = ...;`）；`using a::b;` 和 `using namespace`（§2.2）。
+- 还没有的：类里的别名模板（`template<class U> using rebind = ...;`）。`using a::b;` 和 `using namespace` 见 §2.6。
 
 **函数里的别名。** `using T = int32_t;` 可以写在函数体的任何一个块里，也可以是 `if`、`switch`、`for` 括号里的第一条语句（C++23）。从声明处到块结束有效，先声明后使用；内层块可以再声明一个同名的，也可以用变量遮住它。模板里的别名可以依赖模板参数，每个实例各算一次。和 C++ 一样，函数里不能声明别名模板。
 
@@ -2606,6 +2619,7 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 | `a, b` | 逗号运算符 | 拆成两条语句 |
 | `goto` | — | 结构化控制流 |
 | `using A::f, B::g;` | 一条声明只写一个名字 | 分成两条 |
+| 函数外面的 `using namespace a;` | 整个模块的每个文件都多出一大批名字 | `using a::f;`、`namespace h = a;`，或者写在函数里（§2.6） |
 | `extern "C" { ... }` | 为了包住 C 头文件 | 每个声明前面写 `extern "C"`（§12） |
 | `[[assume(x)]]` | 不成立就是 UB，没有检查 | `if (!(x)) { std::panic("..."); }`（§6） |
 | 不认识的属性 | 拼错了没人知道 | 只写 §6 列出的 |
@@ -2878,7 +2892,7 @@ Kern 函数之间传递类对象时，实参是指向调用方所做拷贝的指
 | M2d（已完成） | §5.4 拷贝和移动、§5.6、§6 的重载（委托构造、`= delete`、`implicit`、默认参数、`operator<=>`、`operator()`、`operator->` 留到用得上它们的阶段） | 自己写一个 RAII 的 `Buffer`，拷贝和移动语义正确：`test/codegen/run-buffer.kn` |
 | M3a（已完成） | §2.1–2.2 的语言部分，细节见 §2.6 | 多模块、多文件的程序：`test/modules/Inputs/shapes/` |
 | M3b（已完成） | §2.4：接口哈希、构建缓存、增量编译 | 改一个模块的函数体，依赖它的模块不重编：`test/modules/incremental.kn` |
-| M3c | `export import`、命名空间别名、`using`（等 `std` 需要它们时再做，不挡 M4） | `std` 转发 `core` |
+| M3c（已完成） | `export import`、模块的短名字、`using`，细节见 §2.6 | `test/modules/reexport.kn`、`test/modules/namespace-alias.kn`、`test/modules/using-names.kn` |
 | M4a（已完成） | §8.1 的类模板和函数模板（只有类型参数）、实参推导、§11 的四个内存函数，细节见 §8.6 | 用 Kern 写出 `vector<T>`，用 `construct_at`/`destroy_at` 管理元素：`test/codegen/run-vector.kn` |
 | M4c（已完成） | `if constexpr`、`static_assert`、`sizeof`/`alignof`、§8.4 的三个 trait、整数的常量求值（§10） | `vector<T>` 对可平凡拷贝的 `T` 用 `memcpy` 扩容：`test/codegen/run-relocate.kn` |
 | M4d（已完成） | §8.1 的非类型模板参数：值实参、推导、实例化深度上限 | 固定容量的 `Ring<T, N>`：`test/codegen/run-template-values.kn` |

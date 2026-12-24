@@ -1,0 +1,5 @@
+import net.http;
+import net.tcp;
+namespace h = net::http;
+// Compiled in the module that calls it.
+export template <typename T> T plus(T a) { return a + h::get(); }
