@@ -1194,7 +1194,7 @@ void CodeGen::emitFunction(const kir::Function &F) {
     // Only here, where the function gets its body: no other module can
     // call it (spec §2.7), so the symbol stays in this object file and
     // the optimizer is free to inline every call and drop the function.
-    if ((Decl->isInternal() || Decl->isInClosure()) && !Decl->isMadeByUsers())
+    if ((Decl->isInternal() || Decl->isInLocalType()) && !Decl->isMadeByUsers())
       CurFn->setLinkage(llvm::Function::InternalLinkage);
 
     // The definition's parameter names win over the declaration's.
@@ -1743,7 +1743,7 @@ CodeGen::staticLinkage(const StaticLocalRef &S) {
   // from there. Only a function no other module can call keeps it to
   // itself.
   return S.Owner->isInternal() && !S.Owner->isMadeByUsers() &&
-                 !S.Owner->isInClosure()
+                 !S.Owner->isInLocalType()
              ? llvm::GlobalValue::InternalLinkage
              : llvm::GlobalValue::LinkOnceODRLinkage;
 }

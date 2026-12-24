@@ -1,0 +1,1586 @@
+// Audit of N4950 [class.union.anon] (11.5.2) and [class.local] (11.6): unions
+// without a name, and classes declared in functions;
+// docs/audit/class.local.md. test/audit/Inputs/class-local.cpp has the same programs
+// in C++; utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- anon-basic.kn
+import std;
+struct V { int32_t kind; union { int32_t i; float f; }; };
+int32_t main() {
+  V v{0, 7};
+  std::println("{} {}", v.i, sizeof(V));
+  v.f = 1.5f; v.kind = 1;
+  std::println("{} {}", v.f, v.kind);
+  V* p = &v; p->i = 9;
+  std::println("{}", p->i);
+}
+//> 7 8
+//> 1.5 1
+//> 9
+
+//--- anon-basic2.kn
+import std;
+struct V { int32_t kind; union { int32_t i; float f; }; };
+int32_t main() {
+  V v{0, 7};
+  std::println("{}", static_cast<const void*>(&v.i) == static_cast<const void*>(&v.f));
+}
+//> true
+
+//--- anon-designated.kn
+import std;
+struct V { union { int32_t a; float b; }; int32_t t; };
+int32_t main() {
+  V x{.a = 1, .t = 2}; V y{.b = 2.5f};
+  std::println("{} {} {} {}", x.a, x.t, y.b, y.t);
+}
+//> 1 2 2.5 0
+
+//--- anon-designated-two.kn
+import std;
+struct V { union { int32_t a; float b; }; int32_t t; };
+int32_t main() { V x{.a = 1, .b = 2.0f}; std::println("{}", x.t); } // expect-error: a union holds one member at a time, and 'a' is given a
+
+//--- anon-designated-order.kn
+import std;
+struct V { union { int32_t a; float b; }; int32_t t; };
+int32_t main() { V x{.t = 1, .b = 2.0f}; std::println("{}", x.t); } // expect-error: member 'b' comes before 't' in 'V'; the values are worked
+// clang-differs: a warning; [dcl.init.aggr]/3.1 has the members in the order of their declarations
+
+//--- anon-designated-twice.kn
+import std;
+struct V { union { int32_t a; float b; }; int32_t t; };
+int32_t main() { V x{.a = 1, .a = 2}; std::println("{}", x.t); } // expect-error: member 'a' is given a value twice
+// clang-differs: a warning; [dcl.init.aggr]/3.1 has the members in the order of their declarations
+
+//--- anon-default.kn
+import std;
+struct V { int32_t n = 4; union { int32_t a; float b = 2.5f; }; };
+struct W { int32_t n = 4; union { int32_t a = n * 2; float b; }; };
+int32_t main() {
+  V v{}; W w{}; V u; W x{3};
+  std::println("{} {} {} {}", v.b, w.a, u.b, x.a);
+}
+//> 2.5 8 2.5 6
+// clang-differs: [class.mem.general]/6 the whole class is known in a default value; g++ 16 accepts it
+
+//--- anon-default-two.kn
+import std;
+struct V { union { int32_t a = 1; float b = 2.5f; }; }; // expect-error: only one member of a union can have a default value: it is
+int32_t main() { V v{}; std::println("{}", v.a); }
+
+//--- anon-ctor.kn
+import std;
+struct V {
+  int32_t k; union { int32_t a; float b; }; int32_t z;
+  V(int32_t n) : k{0}, a{n}, z{1} {}
+  V(float x) : k{1}, b{x}, z{2} {}
+  int32_t get() const { return k == 0 ? a : int32_t(b); }
+};
+int32_t main() { V v{5}; V w{2.5f}; std::println("{} {} {}", v.get(), w.get(), w.b); }
+//> 5 2 2.5
+
+//--- anon-ctor-none.kn
+import std;
+struct V {
+  int32_t k; union { int32_t a; float b; };
+  V() : k{3} {}
+};
+int32_t main() { V v; v.a = 3; std::println("{} {}", v.k, v.a); }
+//> 3 3
+
+//--- anon-ctor-two.kn
+import std;
+struct V { union { int32_t a; float b; }; V() : a{1}, b{2.0f} {} }; // expect-error: a union holds one member at a time: 'b' cannot be
+int32_t main() { V v; std::println("{}", v.b); }
+
+//--- anon-ctor-default.kn
+import std;
+struct V { union { int32_t a = 5; float b; }; V() {} V(float x) : b{x} {} };
+int32_t main() { V v; V w{1.5f}; std::println("{} {}", v.a, w.b); }
+//> 5 1.5
+
+//--- anon-name-clash.kn
+import std;
+struct V { int32_t a; union { int32_t a; float b; }; }; // expect-error: duplicate member 'a'
+int32_t main() {}
+
+//--- anon-name-clash-two.kn
+import std;
+struct V { union { int32_t a; float b; }; union { int32_t c; float b; }; }; // expect-error: duplicate member 'b'
+int32_t main() {}
+
+//--- anon-name-clash-fn.kn
+import std;
+struct V { union { int32_t a; float b; }; int32_t a() { return 1; } }; // expect-error: 'a' is already a data member of 'V'
+int32_t main() {}
+
+//--- anon-name-of-class.kn
+import std;
+struct V { union { int32_t V; float b; }; V() : V{1} {} }; // expect-error: a data member cannot have the name of its class, 'V'
+// expect-error@-1: no constructor of 'V' accepts these arguments
+int32_t main() {}
+
+//--- anon-function.kn
+import std;
+struct V { union { int32_t a; int32_t f() { return 1; } }; }; // expect-error: a union without a name has only data members, which are
+int32_t main() {}
+
+//--- anon-static.kn
+import std;
+struct V { union { int32_t a; static constexpr int32_t n = 3; }; }; // expect-error: a union without a name has only data members, which are
+int32_t main() {}
+
+//--- anon-private.kn
+import std;
+struct V { union { int32_t a; private: float b; }; }; // expect-error: the members of a union without a name have the access that
+int32_t main() {}
+
+//--- anon-public.kn
+import std;
+struct V { union { public: int32_t a; float b; }; };
+int32_t main() { V v{3}; std::println("{}", v.a); }
+//> 3
+
+//--- anon-nested-type.kn
+import std;
+struct V { union { int32_t a; struct P { int32_t x; }; }; }; // expect-error: a union without a name has only data members, which are
+int32_t main() {}
+
+//--- anon-nested-enum.kn
+import std;
+struct V { union { int32_t a; enum class E { A }; }; }; // expect-error: a union without a name has only data members, which are
+int32_t main() {}
+
+//--- anon-nested-using.kn
+import std;
+struct V { union { int32_t a; using T = int32_t; }; }; // expect-error: a union without a name has only data members, which are
+int32_t main() {}
+
+//--- anon-static-assert.kn
+import std;
+struct V { union { int32_t a; float b; static_assert(sizeof(int32_t) == 4); }; };
+int32_t main() { V v{3}; std::println("{}", v.a); }
+//> 3
+
+//--- anon-nested.kn
+import std;
+struct V { union { union { int32_t a; float b; }; double c; }; int32_t t; };
+int32_t main() {
+  V v{.b = 1.5f, .t = 1}; std::println("{} {}", v.b, v.t);
+  v.c = 2.5; std::println("{}", v.c); v.a = 3; std::println("{}", v.a);
+  V w{7, 8}; std::println("{} {}", w.a, w.t);
+}
+//> 1.5 1
+//> 2.5
+//> 3
+//> 7 8
+
+//--- anon-in-union.kn
+import std;
+union U { union { int32_t a; float b; }; int64_t c; };
+int32_t main() { U u{.b = 1.5f}; std::println("{}", u.b); u.c = 4; std::println("{} {}", u.c, sizeof(U)); }
+//> 1.5
+//> 4 8
+
+//--- anon-empty.kn
+import std;
+struct V { union { }; int32_t a; }; // expect-error: this union has no name and no members, so it declares
+int32_t main() { V v{3}; std::println("{}", v.a); } // expect-error: cannot initialize a variable of type 'V::(anonymous union)'
+
+//--- anon-private-access.kn
+import std;
+class V { union { int32_t a; float b; }; public: V() : a{1} {} int32_t get() { return a; } };
+int32_t main() { V v; std::println("{}", v.get()); v.a = 3; } // expect-error: 'a' is a private member of 'V'
+
+//--- anon-access-ok.kn
+import std;
+class V { union { int32_t a; float b; }; public: V() : a{1} {} int32_t get() { return a; } };
+int32_t main() { V v; std::println("{}", v.get()); }
+//> 1
+
+//--- anon-base.kn
+import std;
+struct B { union { int32_t a; float b; }; };
+struct D : B { int32_t get() { return a; } };
+int32_t main() { D d{B{.a = 3}}; std::println("{} {}", d.get(), d.a); d.b = 1.5f; std::println("{}", d.B::b); }
+//> 3 3
+//> 1.5
+
+//--- anon-opt.kn
+import std;
+template <typename T> class Opt {
+public:
+  Opt() : has_{false} {}
+  Opt(const T& v) : has_{true}, value_{v} {}
+  Opt(const Opt& o) : has_{o.has_} { if (has_) std::construct_at(&value_, o.value_); }
+  Opt& operator=(const Opt&) = delete;
+  ~Opt() { if (has_) std::destroy_at(&value_); }
+  const T& get() const { return value_; }
+  bool has() const { return has_; }
+private:
+  bool has_;
+  union { T value_; };
+};
+int32_t main() {
+  Opt<std::string> a; Opt<std::string> b{std::string("hello, a long enough string")}; Opt<std::string> c = b;
+  std::println("{} {} {} {}", a.has(), b.get(), c.has(), c.get());
+  Opt<int32_t> d{4}; std::println("{}", d.get());
+}
+//> false hello, a long enough string true hello, a long enough string
+//> 4
+
+//--- anon-opt-order.kn
+import std;
+struct O { bool has; union { std::string s; }; O() : has{true}, s{"x"} {} ~O() { std::destroy_at(&s); } };
+int32_t main() { O o; std::println("{}", o.s); }
+//> x
+
+//--- anon-no-dtor.kn
+import std;
+struct O { bool has; union { std::string s; int32_t i; }; O() : has{false}, i{1} {} }; // expect-error: 'O' needs a destructor with a body: its member 's' has to
+int32_t main() { O o; std::println("{}", o.i); }
+
+//--- anon-default-dtor.kn
+import std;
+struct O { union { std::string s; int32_t i; }; O() : i{1} {} ~O() = default; }; // expect-error: 'O' needs a destructor with a body: its member 's' has to
+int32_t main() { O o; std::println("{}", o.i); }
+
+//--- anon-copy.kn
+import std;
+struct O { union { std::string s; int32_t i; }; O() : i{1} {} ~O() {} };
+int32_t main() { O o; O p = o; std::println("{}", p.i); } // expect-error: cannot copy an object of type 'O' because 'O' declares a
+
+//--- anon-copy-trivial.kn
+import std;
+struct O { union { float s; int32_t i; }; int32_t k; };
+int32_t main() { O o{.i = 3, .k = 4}; O p = o; o.i = 9; p = o; std::println("{} {}", p.i, p.k); }
+//> 9 4
+
+//--- anon-binding.kn
+import std;
+struct O { union { float s; int32_t i; }; int32_t k; };
+int32_t main() { O o{.i = 3, .k = 4}; auto [a, b] = o; std::println("{}", b); } // expect-error: a structured binding cannot take 'O' apart: it has a union
+
+//--- anon-equality.kn
+import std;
+struct O { union { float s; int32_t i; }; int32_t k; bool operator==(const O&) const = default; }; // expect-error: only a constructor, a destructor or an assignment operator
+int32_t main() { O o{.i = 3, .k = 4}; std::println("{}", o == o); }
+
+//--- anon-constexpr.kn
+import std;
+struct O {
+  int32_t k; union { float s; int32_t i; };
+  constexpr O(int32_t v) : k{0}, i{v} {}
+  constexpr O(float v) : k{1}, s{v} {}
+  constexpr int32_t get() const { return k == 0 ? i : int32_t(s * 2.0f); }
+};
+constexpr int32_t f() { O o{3}; int32_t a = o.get(); o.s = 1.5f; o.k = 1; return a * 10 + o.get(); }
+static_assert(O{4}.get() == 4 && O{2.5f}.get() == 5);
+static_assert(f() == 33);
+constexpr O c{8};
+int32_t main() { std::println("{} {}", c.i, c.get()); }
+//> 8 8
+
+//--- anon-constexpr-inactive.kn
+import std;
+struct O { union { float s; int32_t i; }; };
+constexpr O o{.i = 3};
+constexpr float x = o.s; // expect-error: the value of 'x' has to be a constant, and computing it
+int32_t main() { std::println("{}", x); }
+
+//--- anon-constexpr-none.kn
+import std;
+struct O { int32_t k; union { float s; int32_t i; }; constexpr O() : k{1} {} };
+constexpr int32_t f() { O o; o.i = 4; return o.i + o.k; }
+static_assert(f() == 5);
+int32_t main() { std::println("{}", f()); }
+//> 5
+
+//--- anon-constexpr-none-read.kn
+import std;
+struct O { int32_t k; union { float s; int32_t i; }; constexpr O() : k{1} {} };
+constexpr int32_t f() { O o; return o.i + o.k; }
+constexpr int32_t v = f(); // expect-error: the value of 'v' has to be a constant, and computing it
+int32_t main() { std::println("{}", v); }
+
+//--- anon-ref.kn
+import std;
+int32_t n = 0; // expect-error: a variable at namespace scope has its value worked out when
+struct O { union { int32_t& r; int32_t i; }; }; // expect-error: a member of a union cannot be a reference; use a pointer
+int32_t main() {}
+
+//--- anon-class-member.kn
+import std;
+struct P { int32_t x = 1; int32_t y = 2; };
+struct O { union { P p; int32_t i; }; O() : p{} {} };
+int32_t main() { O o; o.p.x = 5; std::println("{} {}", o.p.x, o.p.y); }
+//> 5 2
+
+//--- anon-lambda.kn
+import std;
+struct O { union { int32_t s; int32_t i; }; auto get() { return [this] { return i + 1; }; } };
+int32_t main() { O o{.i = 3}; std::println("{}", o.get()()); }
+//> 4
+
+//--- anon-decltype.kn
+import std;
+struct O { union { int64_t s; int32_t i; }; decltype(s) t; };
+int32_t main() { O o{.i = 3, .t = 5}; std::println("{} {}", sizeof(o.t), sizeof(O::s)); static_assert(std::is_same_v<decltype(O::i), int32_t>); }
+//> 8 8
+
+//--- anon-two.kn
+import std;
+struct O { union { int32_t a; float b; }; union { int32_t c; double d; }; };
+int32_t main() { O o{1, 2}; std::println("{} {} {}", o.a, o.c, sizeof(O)); O p{.b = 1.5f, .d = 2.5}; std::println("{} {}", p.b, p.d); }
+//> 1 2 16
+//> 1.5 2.5
+
+//--- anon-uninit.kn
+import std;
+struct O { union { int32_t a; float b; }; };
+int32_t main() { O o; o.a = 2; std::println("{}", o.a); } // expect-error: variable 'o' must be initialized: member 'a' has no default
+// differs: §3.2 a variable is initialized
+
+//--- anon-declarator.kn
+import std;
+struct O { union { int32_t a; float b; } u; }; // expect-error: a union that variables or members are made of needs a name:
+int32_t main() { O o{3}; std::println("{}", o.u.a); } // expect-error: 'O' has no member named 'u'
+// differs: §13 a class definition declares no variable
+
+//--- anon-namespace-static.kn
+import std;
+static union { int32_t a; float b; }; // expect-error: 'static' is not allowed at namespace scope; a declaration
+// expect-error@-1: a union at the top of a file needs a name; one without a
+int32_t main() { a = 3; std::println("{}", a); } // expect-error: use of undeclared name 'a'
+// differs: §4.6 a union without a name is written in a class or a function, and is not static
+
+//--- anon-namespace.kn
+import std;
+union { int32_t a; float b; }; // expect-error: a union at the top of a file needs a name; one without a
+int32_t main() {}
+
+//--- anon-mutable.kn
+import std;
+struct O { union { mutable int32_t a; float b; }; void set() const { a = 4; } };
+int32_t main() { const O o{3}; o.set(); std::println("{}", o.a); }
+//> 4
+
+//--- anon-const.kn
+import std;
+struct O { union { int32_t a; float b; }; void set() const { a = 4; } }; // expect-error: cannot assign to a const object
+int32_t main() { const O o{3}; o.set(); }
+
+//--- anon-virtual.kn
+import std;
+struct B { virtual ~B() = default; virtual int32_t f() { return 1; } };
+struct O : B { union { int32_t a; float b; }; O() : a{3} {} int32_t f() override { return a; } };
+int32_t main() { O o; B* p = &o; std::println("{}", p->f()); }
+//> 3
+
+//--- anon-ctad.kn
+import std;
+template <typename T> struct O { union { T a; float b; }; int32_t k; };
+int32_t main() { O<int64_t> o{int64_t{3}, 4}; std::println("{} {}", o.a, o.k); }
+//> 3 4
+
+//--- anon-order-init.kn
+import std;
+struct O { int32_t k; union { int32_t a; float b; }; O() : a{k}, k{1} {} }; // expect-error: member 'k' is initialized out of order; members are
+int32_t main() {}
+// differs: §5.2 members are initialized in the order they are declared
+
+//--- anon-init-by-earlier.kn
+import std;
+struct O { union { int32_t a; float b; }; int32_t k; O() : a{2}, k{a + 1} {} };
+int32_t main() { O o; std::println("{}", o.k); }
+//> 3
+
+//--- anon-copy-user.kn
+import std;
+struct O { union { int32_t a; float b; }; int32_t k; };
+O make(int32_t v) { return O{.a = v, .k = v}; }
+int32_t main() { std::vector<O> v; v.push_back(make(1)); v.push_back(make(2)); int32_t n = 0; for (const O& o : v) n += o.a * 10 + o.k; std::println("{}", n); }
+//> 33
+
+//--- anon-using-type-order.kn
+import std;
+struct O { union { T a; float b; }; using T = int32_t; };
+int32_t main() { O o{3}; std::println("{}", o.a); }
+//> 3
+// differs: §5.1 a type can be used before its definition
+
+//--- anon-friend.kn
+import std;
+class O { union { int32_t a; float b; }; public: O() : a{3} {} friend int32_t get(const O& o) { return o.a; } };
+int32_t main() { O o; std::println("{}", get(o)); }
+//> 3
+
+//--- anon-fn-basic.kn
+import std;
+int32_t main() { union { int32_t i = 3; float f; }; std::print("{} ", i); f = 1.5f; std::println("{}", f); }
+//> 3 1.5
+
+//--- anon-fn-uninit.kn
+import std;
+int32_t main() { union { int32_t i; float f; }; i = 3; std::println("{}", i); } // expect-error: nothing says which of its members this union holds; give
+// differs: §3.2 a variable is initialized
+
+//--- anon-fn-static.kn
+import std;
+int32_t main() { static union { int32_t i = 3; float f; }; std::println("{}", i); } // expect-error: a union without a name cannot be 'static'; give it a name
+// expect-error@-1: use of undeclared name 'i'
+// differs: §4.6 a union without a name is written in a class or a function, and is not static
+
+//--- anon-fn-redecl.kn
+import std;
+int32_t main() { int32_t i = 1; union { int32_t i = 3; float f; }; return i; } // expect-error: redefinition of 'i'
+
+//--- anon-fn-redecl-after.kn
+import std;
+int32_t main() { union { int32_t i = 3; float f; }; int32_t f = 1; return i; } // expect-error: redefinition of 'f'
+
+//--- anon-fn-shadow.kn
+import std;
+int32_t main() { int32_t i = 1; { union { int32_t i = 3; float f; }; std::print("{} ", i); } std::println("{}", i); }
+//> 3 1
+
+//--- anon-fn-capture-ref.kn
+import std;
+int32_t main() { union { int32_t i = 3; float f; }; auto g = [&] { return i; }; return g(); } // expect-error: 'i' is a member of a union without a name, which a lambda
+
+//--- anon-fn-capture-explicit.kn
+import std;
+int32_t main() { union { int32_t i = 3; float f; }; auto g = [i] { return i; }; return g(); } // expect-error: 'i' is a member of a union without a name, which a lambda
+
+//--- anon-fn-capture-init.kn
+import std;
+int32_t main() { union { int32_t i = 3; float f; }; auto g = [&i = i] { i += 1; }; g(); std::println("{}", i); }
+//> 4
+
+//--- anon-fn-nested.kn
+import std;
+int32_t main() { union { int32_t i; union { float f = 2.5f; char c; }; }; std::print("{} ", f); i = 4; std::print("{} ", i); c = 'x'; std::println("{}", c); }
+//> 2.5 4 x
+
+//--- anon-fn-address.kn
+import std;
+int32_t main() { union { int32_t i = 3; uint32_t u; }; int32_t* p = &i; *p = 9; int32_t& r = i; r += 1; std::println("{} {}", i, static_cast<void*>(&i) == static_cast<void*>(&u)); }
+//> 10 true
+
+//--- anon-fn-template.kn
+import std;
+template <typename T> T f(T x) { union { T v = T{}; char c; }; v = x; return v; }
+int32_t main() { std::println("{} {}", f(3), f(2.5)); }
+//> 3 2.5
+
+//--- anon-fn-constexpr.kn
+import std;
+constexpr int32_t f(int32_t k) { union { int32_t i = 0; float g; }; g = 1.0f; i = k; return i; }
+static_assert(f(4) == 4);
+int32_t main() { std::println("{}", f(5)); }
+//> 5
+
+//--- anon-fn-constexpr-bad.kn
+import std;
+constexpr int32_t f(int32_t k) { union { int32_t i = 0; float g; }; g = 1.0f; return i; }
+static_assert(f(4) == 4); // expect-error: the condition of a static_assert has to be a constant, and
+int32_t main() { return 0; }
+
+//--- anon-fn-string.kn
+import std;
+int32_t main() { union { int32_t i = 0; std::string s; }; return i; } // expect-error: member 's' of a union without a name has to be destroyed
+
+//--- anon-fn-method.kn
+import std;
+int32_t main() { union { int32_t i = 0; void f() {} }; return i; } // expect-error: a union without a name has only data members, which are
+
+//--- anon-fn-private.kn
+import std;
+int32_t main() { union { private: int32_t i = 0; }; return i; } // expect-error: the members of a union without a name have the access that
+
+//--- anon-fn-default-uses-local.kn
+import std;
+int32_t main() { int32_t x = 3; union { int32_t i = x; float f; }; return i; } // expect-error: 'x' is a variable of the function that this class is
+
+//--- anon-fn-default-uses-static.kn
+import std;
+int32_t main() { static int32_t x = 3; union { int32_t i = x + 1; float f; }; std::println("{}", i); }
+//> 4
+
+//--- anon-fn-in-lambda.kn
+import std;
+int32_t main() { auto g = [](int32_t k) { union { int32_t i = 1; float f; }; i += k; return i; }; std::println("{} {}", g(2), g(3)); }
+//> 3 4
+
+//--- anon-fn-loop.kn
+import std;
+int32_t main() { for (int32_t k = 0; k < 3; ++k) { union { int32_t i = 1; float f; }; i += k; std::print("{} ", i); } std::println(""); }
+//> 1 2 3 
+
+//--- anon-fn-sizeof.kn
+import std;
+int32_t main() { union { int32_t i = 1; double d; }; std::println("{} {}", sizeof(i), sizeof(d)); decltype(d) q = 1.5; std::println("{}", q); }
+//> 4 8
+//> 1.5
+
+//--- anon-fn-class-member.kn
+import std;
+struct P { int32_t x; int32_t y; };
+int32_t main() { union { P p = P{1, 2}; int64_t v; }; p.x = 7; std::println("{} {}", p.x, p.y); p = P{3, 4}; std::println("{}", p.y); }
+//> 7 2
+//> 4
+
+//--- anon-fn-array.kn
+import std;
+int32_t main() { union { std::array<int32_t, 2> a = std::array<int32_t, 2>{1, 2}; int64_t v; }; a[1] = 5; std::println("{} {}", a[0], a[1]); }
+//> 1 5
+
+//--- anon-fn-incr.kn
+import std;
+int32_t main() { union { int32_t i = 1; float f; }; ++i; i++; i *= 3; std::println("{}", i); }
+//> 9
+
+//--- anon-fn-const.kn
+import std;
+int32_t main() { union { const int32_t i = 1; float f; }; i = 3; return 0; } // expect-error: cannot assign to a const object: 'i' names a const member
+
+//--- anon-fn-local-class-uses.kn
+import std;
+int32_t main() { union { int32_t i = 1; float f; }; struct L { int32_t g() { return i; } }; return L{}.g(); } // expect-error: 'i' is a variable of the function that this class is
+
+//--- anon-fn-local-class-decltype.kn
+import std;
+int32_t main() { union { int32_t i = 1; float f; }; struct L { decltype(f) g = 2.5f; }; std::println("{}", L{}.g); }
+//> 2.5
+
+//--- anon-fn-empty.kn
+import std;
+int32_t main() { union { }; return 0; } // expect-error: this union has no name and no members, so it declares
+// differs: §4.6 a union without members declares nothing
+
+//--- anon-fn-declarator.kn
+import std;
+int32_t main() { union { int32_t i = 1; } u; return u.i; } // expect-error: a union that variables or members are made of needs a name:
+// expect-error@-1: use of undeclared name 'u'
+// differs: §13 a class definition declares no variable
+
+//--- anon-fn-two.kn
+import std;
+int32_t main() { union { int32_t i = 1; float f; }; union { int32_t j = 2; double d; }; std::println("{} {}", i, j); }
+//> 1 2
+
+//--- anon-fn-return.kn
+import std;
+int32_t f() { union { int32_t i = 1; float f; }; return i; }
+int32_t main() { std::println("{}", f()); }
+//> 1
+
+//--- anon-fn-param-hide.kn
+import std;
+int32_t f(int32_t i) { union { int32_t i = 1; float g; }; return i; } // expect-error: redefinition of 'i'
+int32_t main() { return f(1); }
+
+//--- anon-fn-construct.kn
+import std;
+struct T { int32_t v; T(int32_t k) : v{k} {} };
+int32_t main() { union { int32_t i = 1; T t; }; std::construct_at(&t, 5); std::println("{}", t.v); }
+//> 5
+
+//--- anon-fn-generic-lambda.kn
+import std;
+int32_t main() { auto g = [](auto k) { union { decltype(k) i = decltype(k){}; char f; }; i = k; return i; }; std::println("{} {}", g(2), g(3.5)); }
+//> 2 3.5
+
+//--- anon-fn-coalesce-type.kn
+import std;
+int32_t main() { union { int32_t i = 1; enum class E { A }; }; return 0; } // expect-error: a union without a name has only data members, which are
+
+//--- anon-fn-union-in-local-class-fn.kn
+import std;
+int32_t main() { struct L { int32_t g() { union { int32_t i = 1; float f; }; i += 2; return i; } }; std::println("{}", L{}.g()); }
+//> 3
+
+//--- local-basic.kn
+import std;
+int32_t main() {
+  struct P { int32_t x; int32_t y = 2; int32_t sum() const { return x + y; } };
+  P p{3};
+  std::println("{} {}", p.sum(), sizeof(P));
+}
+//> 5 8
+
+//--- local-ctor-dtor.kn
+import std;
+int32_t main() {
+  class T {
+  public:
+    T(int32_t n) : n_{n} { std::println("make {}", n_); }
+    ~T() { std::println("drop {}", n_); }
+  private:
+    int32_t n_;
+  };
+  T a{1};
+  { T b{2}; }
+}
+//> make 1
+//> make 2
+//> drop 2
+//> drop 1
+
+//--- local-static-local.kn
+import std;
+int32_t f() {
+  static int32_t s = 10;
+  struct L { int32_t g() { return ++s; } };
+  L l{};
+  return l.g() + l.g();
+}
+int32_t main() { std::println("{} {}", f(), f()); }
+//> 23 27
+
+//--- local-constexpr-local.kn
+import std;
+int32_t main() {
+  constexpr int32_t n = 4;
+  struct L { std::array<int32_t, size_t(n)> a{}; int32_t g() const { return n * 2; } };
+  L l{};
+  std::println("{} {}", l.a.size(), l.g());
+}
+//> 4 8
+
+//--- local-static-constexpr.kn
+import std;
+int32_t main() {
+  static constexpr int32_t n = 4;
+  static constexpr std::array<int32_t, 3> t{1, 2, 3};
+  struct L { std::array<int32_t, size_t(n)> a{}; int32_t g() const { return n * t[1]; } const int32_t* p() const { return &n; } };
+  L l{};
+  std::println("{} {} {}", l.a.size(), l.g(), *l.p());
+}
+//> 4 8 4
+
+//--- local-static-constexpr-ref.kn
+import std;
+int32_t main() {
+  static constexpr int32_t n = 4;
+  struct L { const int32_t& r() const { return n; } };
+  L l{};
+  std::println("{} {}", l.r(), &l.r() == &n);
+}
+//> 4 true
+
+//--- local-auto-var.kn
+import std;
+int32_t main() {
+  int32_t x = 1;
+  struct L { int32_t g() { return x; } }; // expect-error: 'x' is a variable of the function that this class is
+  return L{}.g();
+}
+
+//--- local-param.kn
+import std;
+int32_t f(int32_t x) {
+  struct L { int32_t y = x; }; // expect-error: 'x' is a variable of the function that this class is
+  return L{}.y;
+}
+int32_t main() { return f(1); }
+// clang-differs: [class.local]/1 a parameter of the function is not used in the class; g++ 16 rejects it
+
+//--- local-uneval.kn
+import std;
+int32_t f(double x) {
+  struct L { decltype(x) y = 1.5; size_t s() { return sizeof(x); } };
+  L l{};
+  std::println("{} {}", l.y, l.s());
+  return 0;
+}
+int32_t main() { return f(1.0); }
+//> 1.5 8
+
+//--- local-self.kn
+import std;
+int32_t main() {
+  struct Node { int32_t v; Node* next = nullptr; };
+  Node b{2}; Node a{1, &b};
+  std::println("{}", a.next->v);
+}
+//> 2
+
+//--- local-nested.kn
+import std;
+int32_t main() {
+  struct Outer {
+    enum class Kind { A, B };
+    struct Inner { int32_t v; Kind k; };
+    Inner in;
+    Inner get() const { return in; }
+  };
+  Outer o{Outer::Inner{5, Outer::Kind::B}};
+  Outer::Inner i = o.get();
+  std::println("{} {}", i.v, i.k == Outer::Kind::B);
+}
+//> 5 true
+
+//--- local-base.kn
+import std;
+struct Shape { virtual ~Shape() {} virtual int32_t area() const = 0; };
+int32_t total(const Shape& s) { return s.area(); }
+int32_t main() {
+  struct Sq : Shape { int32_t n; Sq(int32_t k) : n{k} {} int32_t area() const override { return n * n; } };
+  struct Big : Sq { Big() : Sq{10} {} };
+  Sq s{3}; Big b{};
+  std::println("{} {}", total(s), total(b));
+  std::unique_ptr<Shape> p = std::make_unique<Sq>(4);
+  std::println("{}", p->area());
+}
+//> 9 100
+//> 16
+
+//--- local-local-base-types.kn
+import std;
+int32_t main() {
+  struct A { using T = int32_t; enum class E { X, Y }; };
+  struct B : A { T v = 3; E e = E::Y; };
+  B b{};
+  B::T c = b.v;
+  std::println("{} {}", c, b.e == B::E::Y);
+}
+//> 3 true
+
+//--- local-template-fn.kn
+import std;
+template <typename T>
+T twice(T x) {
+  struct Box { T v; T get() const { return v; } T add(const Box& o) const { return v + o.v; } };
+  Box b{x};
+  return b.add(b);
+}
+int32_t main() { std::println("{} {} {}", twice(2), twice(1.5), twice(std::string{"ab"})); }
+//> 4 3 abab
+
+//--- local-template-distinct.kn
+import std;
+template <typename T>
+int32_t count() {
+  struct C { int32_t next() { static int32_t n = 0; return ++n; } };
+  return C{}.next();
+}
+int32_t main() { std::println("{} {} {}", count<int32_t>(), count<int32_t>(), count<double>()); }
+//> 1 2 1
+
+//--- local-return.kn
+import std;
+auto make(int32_t n) {
+  struct R { int32_t v; int32_t twice() const { return 2 * v; } };
+  return R{n};
+}
+int32_t main() { auto r = make(4); std::println("{} {}", r.v, r.twice()); }
+//> 4 8
+
+//--- local-vector.kn
+import std;
+import std.ranges; // expect-error: module 'std.ranges' not found: there is no directory
+int32_t main() {
+  struct P { std::string name; int32_t age; };
+  std::vector<P> v;
+  v.push_back(P{"bob", 3}); v.push_back(P{"al", 9});
+  std::ranges::sort(v, [](const P& a, const P& b) { return a.name < b.name; });
+  for (const P& p : v) std::println("{} {}", p.name, p.age);
+}
+
+//--- local-functor.kn
+import std;
+import std.ranges; // expect-error: module 'std.ranges' not found: there is no directory
+int32_t main() {
+  struct Less { bool operator()(int32_t a, int32_t b) const { return a > b; } };
+  std::vector<int32_t> v = {3, 1, 2};
+  std::ranges::sort(v, Less{});
+  std::println("{} {} {}", v[0], v[1], v[2]);
+}
+
+//--- local-access-owner.kn
+import std;
+class C {
+public:
+  int32_t run() {
+    struct L { int32_t peek(const C& c) { return c.secret_ + K::V; } struct K2 { int32_t q(const C& c) { return c.secret_; } }; };
+    return L{}.peek(*this) + L::K2{}.q(*this);
+  }
+private:
+  struct K { static constexpr int32_t V = 100; };
+  int32_t secret_ = 7;
+};
+int32_t main() { std::println("{}", C{}.run()); }
+//> 114
+
+//--- local-access-friend.kn
+import std;
+class C {
+  friend int32_t peek(const C& c);
+  int32_t s_ = 5;
+};
+int32_t peek(const C& c) { struct L { int32_t g(const C& c) { return c.s_; } }; return L{}.g(c); }
+int32_t main() { std::println("{}", peek(C{})); }
+//> 5
+
+//--- local-owner-member.kn
+import std;
+class C {
+public:
+  int32_t m = 1;
+  int32_t run() { struct L { int32_t g() { return m; } }; return L{}.g(); } // expect-error: use of undeclared name 'm'
+};
+int32_t main() { return C{}.run(); }
+
+//--- local-owner-method.kn
+import std;
+class C {
+public:
+  int32_t h() { return 1; }
+  static int32_t s() { return 2; }
+  int32_t run() { struct L { int32_t g() { return s(); } }; return L{}.g(); }
+  int32_t run2() { struct L { int32_t g() { return h(); } }; return L{}.g(); } // expect-error: cannot call 'h' here: it is not static, so it is called on
+};
+int32_t main() { return C{}.run(); }
+
+//--- local-owner-static.kn
+import std;
+class C {
+public:
+  static constexpr int32_t N = 3;
+  using T = int64_t;
+  static int32_t s() { return 2; }
+  int32_t run() { struct L { T t = 5; int32_t g() { return s() + N; } }; return L{}.g() + int32_t(sizeof(L)); }
+};
+int32_t main() { std::println("{}", C{}.run()); }
+//> 13
+
+//--- local-order-hides.kn
+import std;
+constexpr int32_t v = 1;
+int32_t main() {
+  static constexpr int32_t v = 2;
+  struct A { int32_t g() { return v; } };
+  struct B { int32_t v = 3; int32_t g() { return v; } };
+  std::println("{} {}", A{}.g(), B{}.g());
+}
+//> 2 3
+
+//--- local-before-decl.kn
+import std;
+int32_t main() {
+  L l{}; // expect-error: unknown type name 'L'
+  struct L { int32_t v = 1; };
+  return l.v;
+}
+
+//--- local-later-name.kn
+import std;
+int32_t main() {
+  struct A { int32_t g() { return s; } }; // expect-error: use of undeclared name 's'
+  static int32_t s = 1;
+  return A{}.g();
+}
+
+//--- local-uses-other-local.kn
+import std;
+int32_t main() {
+  struct A { int32_t v = 4; };
+  enum class E { X = 6 };
+  using I = int64_t;
+  struct B { A a; E e = E::X; I i = 8; int32_t g() const { A c{}; return c.v + int32_t(e); } };
+  B b{};
+  std::println("{} {}", b.g(), b.i);
+}
+//> 10 8
+
+//--- local-scope-end.kn
+import std;
+int32_t main() {
+  { struct A { int32_t v = 4; }; A a{}; std::println("{}", a.v); }
+  A b{}; // expect-error: unknown type name 'A'
+  return 0;
+}
+
+//--- local-shadow-class.kn
+import std;
+struct A { int32_t v = 1; };
+int32_t main() {
+  A x{};
+  struct A { int64_t v = 2; int64_t w = 3; };
+  A y{};
+  std::println("{} {} {}", x.v, y.v, sizeof(A));
+}
+//> 1 2 16
+
+//--- local-redefinition.kn
+import std;
+int32_t main() {
+  struct A { int32_t v = 1; };
+  struct A { int32_t v = 2; }; // expect-error: redefinition of 'A'
+  return 0;
+}
+
+//--- local-same-name-two-blocks.kn
+import std;
+int32_t main() {
+  { struct A { enum class K { P }; int32_t v = 1; }; A::K k = A::K::P; std::println("{}", k == A::K::P); }
+  { struct A { struct K { int32_t z = 9; }; int32_t v = 1; }; A::K k{}; std::println("{}", k.z); }
+}
+//> true
+//> 9
+
+//--- local-in-lambda.kn
+import std;
+int32_t main() {
+  int32_t cap = 5;
+  auto f = [cap](int32_t k) {
+    struct L { int32_t v; int32_t g() const { return v * 2; } };
+    L l{cap + k};
+    return l.g();
+  };
+  std::println("{}", f(1));
+}
+//> 12
+
+//--- local-in-lambda-capture-use.kn
+import std;
+int32_t main() {
+  int32_t cap = 5;
+  auto f = [cap]() {
+    struct L { int32_t g() const { return cap; } }; // expect-error: 'cap' is a variable of the function that this class is
+    return L{}.g();
+  };
+  return f();
+}
+
+//--- local-in-lambda-default-capture.kn
+import std;
+int32_t main() {
+  int32_t cap = 5;
+  auto f = [&]() {
+    struct L { size_t g() const { return sizeof(cap); } };
+    return L{}.g();
+  };
+  std::println("{}", f());
+}
+//> 4
+
+//--- local-in-lambda-static.kn
+import std;
+int32_t main() {
+  static int32_t s = 5;
+  constexpr int32_t c = 6;
+  auto f = []() {
+    struct L { int32_t g() const { return ++s + c; } };
+    return L{}.g();
+  };
+  std::println("{} {}", f(), s);
+}
+//> 12 6
+
+//--- local-in-generic-lambda.kn
+import std;
+int32_t main() {
+  auto f = [](auto x) {
+    struct L { decltype(x) v; decltype(x) g() const { return v + v; } };
+    return L{x}.g();
+  };
+  std::println("{} {}", f(3), f(1.25));
+}
+//> 6 2.5
+
+//--- local-lambda-inside.kn
+import std;
+int32_t main() {
+  static int32_t s = 2;
+  struct L {
+    int32_t v = 3;
+    int32_t g(int32_t k) { auto f = [this, k](auto q) { return v * k + s + q; }; return f(1); }
+    int32_t h() { return [&] { return v + s; }(); }
+  };
+  L l{};
+  std::println("{} {}", l.g(10), l.h());
+}
+//> 33 5
+
+//--- local-lambda-inside-captures-outer.kn
+import std;
+int32_t main() {
+  int32_t x = 2;
+  struct L { int32_t g() { return [x] { return x; }(); } }; // expect-error: 'x' is a variable of the function that this class is
+  return L{}.g();
+}
+
+//--- local-lambda-inside-default-capture.kn
+import std;
+int32_t main() {
+  int32_t x = 2;
+  struct L { int32_t g() { return [&] { return x; }(); } }; // expect-error: 'x' is a variable of the function that this class is
+  return L{}.g();
+}
+
+//--- local-nested-local.kn
+import std;
+int32_t main() {
+  static int32_t s = 1;
+  struct A {
+    int32_t m = 10;
+    int32_t run() {
+      static int32_t t = 5;
+      struct B { int32_t g(const A& a) { return a.m + s + t; } };
+      return B{}.g(*this);
+    }
+  };
+  std::println("{}", A{}.run());
+}
+//> 16
+
+//--- local-static-member.kn
+import std;
+int32_t main() { struct A { static constexpr int32_t N = 1; }; return A::N; } // expect-error: a class declared in a function has no static data members,
+// expect-error@-1: 'A' has no static member 'N'
+
+//--- local-static-member-var.kn
+import std;
+int32_t main() { struct A { static int32_t n; }; return 0; } // expect-error: a static data member is a variable outside every function,
+// expect-error@-1: a class declared in a function has no static data members,
+
+//--- local-static-method.kn
+import std;
+int32_t main() { struct A { static int32_t make(int32_t k) { return k + 1; } }; std::println("{}", A::make(4)); }
+//> 5
+
+//--- local-member-template.kn
+import std;
+int32_t main() { struct A { template <typename T> T id(T x) { return x; } }; return A{}.id(0); } // expect-error: a class declared in a function has no member templates, as
+// expect-error@-1: 'A' has no member function 'id'
+
+//--- local-member-auto.kn
+import std;
+int32_t main() { struct A { int32_t id(auto x) { return 0; } }; return A{}.id(0); } // expect-error: a class declared in a function has no member templates, as
+// expect-error@-1: 'A' has no member function 'id'
+
+//--- local-template-itself.kn
+import std;
+int32_t main() { template <typename T> struct A { T v; }; return 0; } // expect-error: a template cannot be declared inside a function, as in C++
+
+//--- local-friend-def.kn
+import std;
+int32_t main() { struct A { int32_t v = 1; friend int32_t g(const A& a) { return a.v; } }; return g(A{}); } // expect-error: a class declared in a function has no friend functions;
+// expect-error@-1: use of undeclared name 'g'
+
+//--- local-friend-class.kn
+import std;
+int32_t main() {
+  class B; // expect-error: a class in a function is declared by its definition: write
+  return 0;
+}
+// differs: §5.1 a class in a function is declared by its definition
+
+//--- local-out-of-class.kn
+import std;
+int32_t main() { struct A { int32_t f(); }; return 0; }
+
+//--- local-out-of-class-used.kn
+import std;
+int32_t main() { struct A { int32_t f(); }; return A{}.f(); } // expect-error: 'A::f' is used but never defined; a function is defined in
+
+//--- local-union.kn
+import std;
+int32_t main() {
+  union U { int32_t i; float f; };
+  U u{.f = 1.0f};
+  std::println("{:x}", std::bit_cast<uint32_t>(u.f));
+  struct T { bool k = true; union { int32_t a = 6; float b; }; };
+  T t{}; std::println("{}", t.a);
+}
+//> 3f800000
+//> 6
+
+//--- local-default-arg-local.kn
+import std;
+int32_t main() {
+  int32_t x = 3;
+  struct A { int32_t f(int32_t k = x) { return k; } }; // expect-error: 'x' is a variable of the function that this class is
+  return A{}.f();
+}
+
+//--- local-deduced-order.kn
+import std;
+int32_t main() {
+  struct A { auto g() { return h() + 1; } auto h() { return 4; } };
+  std::println("{}", A{}.g());
+}
+//> 5
+// differs: §5.1 the members of a class can be used in any order
+
+//--- local-constexpr-fn.kn
+import std;
+constexpr int32_t f(int32_t n) {
+  struct A { int32_t v; constexpr int32_t sq() const { return v * v; } };
+  return A{n}.sq();
+}
+static_assert(f(5) == 25);
+int32_t main() { std::array<int32_t, size_t(f(2))> a{}; std::println("{}", a.size()); }
+//> 4
+
+//--- local-static-assert.kn
+import std;
+int32_t main() {
+  constexpr int32_t n = 3;
+  struct A { int32_t v; static_assert(n == 3); static_assert(sizeof(int32_t) == 4); };
+  struct B { static_assert(n == 4, "no"); }; // expect-error: static assertion failed: no
+}
+
+//--- local-range-for.kn
+import std;
+int32_t main() {
+  struct It { int32_t i; int32_t operator*() const { return i; } It& operator++() { ++i; return *this; } bool operator==(const It& o) const { return i == o.i; } };
+  struct R { int32_t n; It begin() const { return It{0}; } It end() const { return It{n}; } };
+  for (int32_t x : R{3}) std::print("{} ", x);
+  std::println("");
+}
+//> 0 1 2 
+
+//--- local-in-loop.kn
+import std;
+int32_t main() {
+  for (int32_t i = 0; i < 3; ++i) {
+    struct C { int32_t n = 0; ~C() { std::print("d{} ", n); } };
+    C c{}; c.n = i;
+    if (i == 1) continue;
+  }
+  std::println("");
+}
+//> d0 d1 d2 
+
+//--- local-goto-switch.kn
+import std;
+int32_t main() {
+  int32_t k = 2;
+  switch (k) { case 2: { struct Q { int32_t v = 8; }; std::println("{}", Q{}.v); break; } default: break; }
+}
+//> 8
+
+//--- local-copy-move.kn
+import std;
+int32_t main() {
+  struct M { std::unique_ptr<int32_t> p; };
+  M a{std::make_unique<int32_t>(5)};
+  M b = std::move(a);
+  std::println("{} {}", *b.p, a.p == nullptr);
+  M c = b; // expect-error: cannot copy an object of type 'M' because its member 'p'
+}
+
+//--- local-binding.kn
+import std;
+int32_t main() {
+  struct P { int32_t a; double b; };
+  auto [x, y] = P{1, 2.5};
+  std::println("{} {}", x, y);
+}
+//> 1 2.5
+
+//--- local-pack.kn
+import std;
+template <typename... Ts>
+size_t f(Ts... args) {
+  struct C { std::tuple<Ts...> t; size_t n() const { return sizeof...(Ts) + sizeof...(args); } };
+  return C{std::tuple<Ts...>{args...}}.n();
+}
+int32_t main() { std::println("{}", f(1, 2.0, 'c')); }
+//> 6
+
+//--- local-pack-method.kn
+import std;
+template <typename... Ts>
+int32_t f(Ts... args) {
+  struct C { int32_t sum(Ts... xs) const { return (0 + ... + xs); } };
+  return C{}.sum(args...);
+}
+int32_t main() { std::println("{}", f(1, 2, 3)); }
+//> 6
+
+//--- local-template-param-value.kn
+import std;
+template <int32_t N>
+int32_t f() { struct C { std::array<int32_t, size_t(N)> a{}; int32_t n() const { return N; } }; return C{}.n() + int32_t(sizeof(C)); }
+int32_t main() { std::println("{} {}", f<1>(), f<4>()); }
+//> 5 20
+
+//--- local-concept.kn
+import std;
+template <typename T> concept HasGet = requires(T t) { { t.get() } -> std::same_as<int32_t>; };
+template <HasGet T> int32_t use(T t) { return t.get(); }
+int32_t main() { struct A { int32_t get() const { return 3; } }; struct B { int32_t v = 0; }; static_assert(HasGet<A> && !HasGet<B>); std::println("{}", use(A{})); }
+//> 3
+
+//--- local-in-ctor.kn
+import std;
+struct W { int32_t v = 0; W() { struct T { int32_t k = 5; }; v = T{}.k; } ~W() { struct T { int32_t k = 6; }; std::println("{}", T{}.k); } };
+int32_t main() { W w{}; std::println("{}", w.v); }
+//> 5
+//> 6
+
+//--- local-final.kn
+import std;
+int32_t main() { struct A final { int32_t v = 1; }; struct B : A { int32_t w = 2; }; return 0; } // expect-error: 'A' is 'final': no class derives from it
+
+//--- local-abstract.kn
+import std;
+int32_t main() { struct A { virtual int32_t f() = 0; }; A a{}; return 0; } // expect-error: cannot create an object of 'A', which is abstract: its
+
+//--- local-recursive-fn.kn
+import std;
+int32_t fact(int32_t n) { struct R { int32_t go(int32_t k) { return k == 0 ? 1 : k * fact(k - 1); } }; return R{}.go(n); }
+int32_t main() { std::println("{}", fact(5)); }
+//> 120
+
+//--- local-var-hides-type.kn
+import std;
+struct A { int32_t v = 1; };
+int32_t main() { int32_t A = 3; struct B { int32_t A = 4; int32_t g() { return A; } }; std::println("{} {}", A, B{}.g()); }
+//> 3 4
+
+//--- local-using-enum.kn
+import std;
+enum class Color { Red, Green };
+int32_t main() { using enum Color; struct A { Color c = Green; bool g() const { return c == Red; } }; std::println("{} {}", A{}.c == Green, A{}.g()); }
+//> true false
+
+//--- local-using-ns.kn
+import std;
+int32_t main() { using std::max; struct A { int32_t g() { return max(3, 4); } }; std::println("{}", A{}.g()); }
+//> 4
+
+//--- local-binding-static.kn
+import std;
+int32_t main() {
+  static auto [a, b] = std::pair<int32_t, int32_t>{3, 4};
+  struct L { int32_t g() { return a * b; } };
+  std::println("{}", L{}.g());
+}
+//> 12
+
+//--- local-binding-auto.kn
+import std;
+int32_t main() {
+  auto [a, b] = std::pair<int32_t, int32_t>{3, 4};
+  struct L { int32_t g() { return a; } }; // expect-error: 'a' is a variable of the function that this class is
+  return L{}.g();
+}
+
+//--- local-self-recursive-method.kn
+import std;
+int32_t main() { struct F { int32_t fib(int32_t n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } }; std::println("{}", F{}.fib(10)); }
+//> 55
+
+//--- local-forward.kn
+import std;
+int32_t main() { struct B; B* p = nullptr; struct B { int32_t v = 3; }; B b{}; p = &b; std::println("{}", p->v); } // expect-error: a class in a function is declared by its definition: write
+// expect-error@-1: use of undeclared name 'p'
+// differs: §5.1 a class in a function is declared by its definition
+
+//--- local-elaborated.kn
+import std;
+int32_t main() { struct A { int32_t v = 1; } a; return a.v; } // expect-error: a class definition declares no variable; end it with ';'
+// expect-error@-1: use of undeclared name 'a'
+// differs: §13 a class definition declares no variable
+
+//--- local-no-semi.kn
+import std;
+int32_t main() { struct A { int32_t v = 1; } return 0; } // expect-error: expected ';' after the class definition
+
+//--- local-ctad.kn
+import std;
+template <typename T> struct Box { T v; };
+int32_t main() { struct A { int32_t k = 2; }; Box b{A{}}; std::println("{}", b.v.k); }
+//> 2
+
+//--- local-requires-method.kn
+import std;
+template <typename T> int32_t f() { struct A { int32_t g() const requires (sizeof(T) == 4) { return 1; } }; return A{}.g(); } // expect-error: a requires-clause is for a function template or a member
+// expect-error@-1: 'A' has no member function 'g'
+int32_t main() { return f<int32_t>() + f<double>(); }
+
+//--- local-format.kn
+import std;
+int32_t main() { struct A { int32_t k = 2; }; std::println("{}", A{}); } // expect-error: no overload of 'std::println' accepts these arguments
+
+//--- local-param-type-name.kn
+import std;
+int32_t f(int32_t n) { struct A { int32_t n = 0; int32_t set(int32_t n2) { n = n2; return n; } }; return A{}.set(n); }
+int32_t main() { std::println("{}", f(6)); }
+//> 6
+
+//--- local-ref-to-local.kn
+import std;
+int32_t main() { int32_t x = 1; struct A { int32_t& r; void up() { ++r; } }; A a{x}; a.up(); std::println("{}", x); }
+//> 2
+
+//--- local-mutual-nested.kn
+import std;
+int32_t main() {
+  struct G { struct A { A* a = nullptr; int32_t v = 1; }; struct B { A a; int32_t g() const { return a.v; } }; };
+  G::B b{};
+  std::println("{}", b.g());
+}
+//> 1
+
+//--- local-extern-inherit-std.kn
+import std;
+int32_t main() {
+  struct E : std::vector<int32_t> { int32_t total() const { int32_t t = 0; for (int32_t x : *this) t += x; return t; } };
+  E e{}; e.push_back(3); e.push_back(4);
+  std::println("{}", e.total());
+}
+//> 7
+
+//--- local-virtual-in-template.kn
+import std;
+struct I { virtual ~I() {} virtual std::string name() const = 0; };
+template <typename T> std::unique_ptr<I> make(T v) {
+  struct Impl : I { T v; Impl(T x) : v{x} {} std::string name() const override { return std::format("{}", v); } };
+  return std::make_unique<Impl>(v);
+}
+int32_t main() { std::println("{} {}", make(3)->name(), make(2.5)->name()); }
+//> 3 2.5
+
+//--- local-type-erasure-static.kn
+import std;
+int32_t main() {
+  struct Ops { static int32_t add(int32_t a, int32_t b) { return a + b; } static int32_t mul(int32_t a, int32_t b) { return a * b; } };
+  std::array<int32_t (*)(int32_t, int32_t), 2> t{&Ops::add, &Ops::mul};
+  std::println("{} {}", t[0](3, 4), t[1](3, 4));
+}
+//> 7 12
+
+//--- local-hash-key.kn
+import std;
+template <typename T> struct Holder { T v; };
+int32_t main() {
+  struct A { int32_t k = 1; };
+  { struct A { int32_t k = 2; }; Holder<A> h{A{}}; std::println("{}", h.v.k); }
+  Holder<A> h{A{}}; std::println("{}", h.v.k);
+}
+//> 2
+//> 1
+
+//--- local-overload-two.kn
+import std;
+template <typename T> int32_t tag(T) { static int32_t n = 0; return ++n; }
+int32_t f() { struct A { int32_t v = 0; }; return tag(A{}); }
+int32_t g() { struct A { int32_t v = 0; }; return tag(A{}); }
+int32_t main() { std::println("{} {} {}", f(), f(), g()); }
+//> 1 2 1
+
+//--- local-conv.kn
+import std;
+int32_t main() { struct A { int32_t v; implicit A(int32_t x) : v{x} {} implicit operator int32_t() const { return v; } }; A a = 3; int32_t k = a; std::println("{}", k); }
+//> 3
+
+//--- local-delete.kn
+import std;
+int32_t main() { struct A { A() = default; A(const A&) = delete; }; A a{}; A b = a; return 0; } // expect-error: cannot copy an object of type 'A' because its copy
+
+//--- local-private-dtor.kn
+import std;
+class P { ~P() {} public: static void run() { struct L { void k() { P p{}; } }; L{}.k(); std::println("ok"); } };
+int32_t main() { P::run(); }
+//> ok
+
+//--- local-derive-owner.kn
+import std;
+class C {
+  int32_t p_ = 4;
+protected:
+  int32_t q_ = 6;
+public:
+  int32_t run() { struct D : C { int32_t g() { return p_ + q_; } }; return D{}.g(); }
+};
+int32_t main() { std::println("{}", C{}.run()); }
+//> 10
+
+//--- local-derived-owner-protected.kn
+import std;
+class B { protected: int32_t q_ = 6; };
+class C : public B { public: int32_t run() { struct L { int32_t g(const C& c) { return c.q_; } }; return L{}.g(*this); } };
+int32_t main() { std::println("{}", C{}.run()); }
+//> 6
+
+//--- local-outside-access.kn
+import std;
+class C { int32_t p_ = 4; };
+int32_t main() { struct L { int32_t g(const C& c) { return c.p_; } }; return L{}.g(C{}); } // expect-error: 'p_' is a private member of 'C'
+
+//--- local-private-member-out.kn
+import std;
+int32_t main() { class L { int32_t p_ = 4; }; return L{}.p_; } // expect-error: 'p_' is a private member of 'L'
+
+//--- local-enclosing-private-of-local.kn
+import std;
+int32_t main() { class L { int32_t p_ = 4; friend int32_t main(); }; return 0; } // expect-error: a class declared in a function has no friend functions;
+
+//--- local-this-in-local.kn
+import std;
+struct S { int32_t v = 1; int32_t run() { struct L { int32_t v = 2; int32_t g() { return this->v; } }; return L{}.g() * 10 + v; } };
+int32_t main() { std::println("{}", S{}.run()); }
+//> 21
+
+//--- local-lambda-ref-this.kn
+import std;
+struct S { int32_t v = 1; int32_t run() { auto f = [&] { struct L { int32_t v = 2; int32_t g() { return this->v; } }; return L{}.g(); }; return f(); } };
+int32_t main() { std::println("{}", S{}.run()); }
+//> 2
+
+//--- local-static-in-lambda-in-local.kn
+import std;
+int32_t main() {
+  static int32_t s = 1;
+  struct L { int32_t g() { auto f = [](auto k) { struct M { int32_t q() { return ++s; } }; return M{}.q() + k; }; return f(10); } };
+  std::println("{} {}", L{}.g(), s);
+}
+//> 12 2
+
+//--- local-template-owner.kn
+import std;
+template <typename T> struct V { T v; T run() { struct L { T w; T g(const V& o) const { return w + o.v; } }; return L{v}.g(*this); } };
+int32_t main() { std::println("{} {}", V<int32_t>{2}.run(), V<double>{0.25}.run()); }
+//> 4 0.5
+
+//--- local-member-template-fn.kn
+import std;
+struct V { template <typename U> U run(U u) { struct L { U w; U g() const { return w + w; } }; return L{u}.g(); } };
+int32_t main() { std::println("{} {}", V{}.run(2), V{}.run(0.25)); }
+//> 4 0.5
+
+//--- local-consteval.kn
+import std;
+int32_t main() { struct A { static consteval int32_t sq(int32_t x) { return x * x; } }; constexpr int32_t k = A::sq(4); std::println("{}", k); }
+//> 16
+
+//--- local-constexpr-obj.kn
+import std;
+int32_t main() { struct A { int32_t v; constexpr A(int32_t x) : v{x} {} constexpr int32_t g() const { return v; } }; constexpr A a{3}; static_assert(a.g() == 3); std::println("{}", a.v); }
+//> 3
+
+//--- local-template-unused-body-error.kn
+import std;
+template <typename T> int32_t f() { struct A { int32_t g() { return T{}.nope; } }; return 0; } // expect-error: type 'int32_t' has no members
+int32_t main() { return f<int32_t>(); }
+
+//--- local-decltype-fn.kn
+import std;
+template <typename T> auto mk(T v) { struct A { T v; }; return A{v}; }
+int32_t main() { using R = decltype(mk(1)); R r{4}; std::println("{}", r.v); }
+//> 4
+
+//--- local-optional-variant.kn
+import std;
+int32_t main() { struct A { int32_t k = 3; }; std::optional<A> o{A{}}; std::println("{}", o->k); }
+//> 3
+
+//--- local-func.kn
+import std;
+int32_t main() { struct A { int32_t operator()(int32_t x) const { return x + 1; } }; std::function<int32_t(int32_t)> f = A{}; std::println("{}", f(2)); }
+//> 3
+
+//--- local-alias-name.kn
+import std;
+int32_t main() { struct A { enum class K { P, Q }; }; using B = A; typename B::K k = B::K::Q; std::println("{}", k == A::K::Q); }
+//> true
+
+//--- local-anon-in-template.kn
+import std;
+template <typename T> T f(T x) { struct A { bool k = true; union { T a; int64_t b; }; }; A a{.a = x}; return a.a; }
+int32_t main() { std::println("{} {}", f(2), f(1.5)); }
+//> 2 1.5
+
+//--- local-member-init-order.kn
+import std;
+int32_t main() { struct A { int32_t a; int32_t b; A() : a{1}, b{a + 1} {} }; A x{}; std::println("{}", x.b); }
+//> 2
+
+//--- local-uninit.kn
+import std;
+int32_t main() { struct A { int32_t a; }; A x; return 0; } // expect-error: variable 'x' must be initialized: member 'a' has no default
+// differs: §3.2 a variable is initialized
+
+//--- local-attribute.kn
+import std;
+int32_t main() { struct [[nodiscard]] A { int32_t a = 1; }; auto f = [] { return A{}; }; f(); return 0; }
+
+//--- local-constexpr-in-lambda.kn
+import std;
+int32_t main() { constexpr int32_t n = 7; auto f = [] { struct A { int32_t g() const { return n; } }; return A{}.g(); }; std::println("{}", f()); }
+//> 7
+
+//--- local-class-named-as-fn.kn
+import std;
+int32_t f() { return 3; }
+int32_t main() { struct f { int32_t v = 4; }; f x{}; std::println("{}", x.v); }
+//> 4
+
+//--- local-param-name-type.kn
+import std;
+struct Q { int32_t v = 1; };
+int32_t g(Q Q) { struct L { int32_t z = 2; }; return Q.v + L{}.z; }
+int32_t main() { std::println("{}", g(Q{})); }
+//> 3
+
+//--- local-default-arg-lambda-static.kn
+import std;
+int32_t main() { static int32_t s = 3; auto f = [](int32_t k = s) { return k; }; std::println("{}", f()); } // expect-error: use of undeclared name 's'
+
+//--- local-default-arg-lambda-static2.kn
+import std;
+int32_t main() { static int32_t s = 3; auto g = [] { auto f = [](int32_t k = s) { return k; }; return f(); }; std::println("{}", g()); } // expect-error: use of undeclared name 's'
+
+//--- local-default-arg-lambda-constexpr.kn
+import std;
+int32_t main() { static constexpr int32_t s = 3; constexpr int32_t t = 4; auto f = [](int32_t k = s, int32_t j = t) { return k + j; }; std::println("{}", f()); } // expect-error: use of undeclared name 's'
+// expect-error@-1: use of undeclared name 't'
+// differs: §6.1 not implemented yet: a constant of the function in a default argument of a lambda
+
+//--- local-default-arg-lambda-local.kn
+import std;
+int32_t main() { int32_t s = 3; auto f = [](int32_t k = s) { return k; }; std::println("{}", f()); } // expect-error: 's' is a local variable of the enclosing code, and the
+
+//--- local-default-arg-class-static.kn
+import std;
+int32_t main() { static int32_t s = 3; struct A { int32_t f(int32_t k = s) { return k; } }; std::println("{}", A{}.f()); } // expect-error: 's' is a variable of the function around; a default
+
+//--- local-default-arg-class-constexpr.kn
+import std;
+int32_t main() { static constexpr int32_t s = 3; constexpr int32_t t = 4; struct A { int32_t f(int32_t k = s, int32_t j = t) { return k + j; } }; std::println("{}", A{}.f()); }
+//> 7
+
+//--- local-default-arg-class-sizeof.kn
+import std;
+int32_t main() { static int32_t s = 3; int32_t q = 1; struct A { size_t f(size_t k = sizeof(s) + sizeof(q)) { return k; } }; std::println("{}", A{}.f()); }
+//> 8
+
+//--- local-operators.kn
+import std;
+int32_t main() {
+  struct V { int32_t x; V operator+(const V& o) const { return V{x + o.x}; } bool operator==(const V& o) const { return x == o.x; } };
+  V a{1}; V b{2};
+  std::println("{} {} {}", (a + b).x, a == b, a != b);
+}
+//> 3 false true
+
+//--- local-error-in-an-unused-member.kn
+import std;
+int32_t main() { struct A { int32_t g() { return nope; } }; return 0; } // expect-error: use of undeclared name 'nope'
+
+//--- local-friend-class3.kn
+import std;
+int32_t main() {
+  class A { friend class B; int32_t v = 3; }; // expect-error: unknown type name 'B'
+  struct B { int32_t g(const A& a) { return a.v; } }; // expect-error: 'v' is a private member of 'A'
+  std::println("{}", B{}.g(A{}));
+}
+// differs: §5.1 a class in a function is declared by its definition

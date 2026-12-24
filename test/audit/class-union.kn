@@ -289,23 +289,6 @@ static_assert(f() == 38);
 int32_t main() { std::println("{}", f()); return 0; }
 //> 38
 
-//--- anon1-local.kn
-// [class.union.anon]/1: an anonymous union in a function.
-// differs: spec §4.6 — anonymous unions are not implemented yet.
-int32_t main() {
-    union { int32_t a; float f; }; // expect-error: union
-    return 0;
-}
-
-//--- anon1-member.kn
-// [class.union.anon]/1: an anonymous union member.
-// differs: spec §4.6 — anonymous unions are not implemented yet.
-struct S {
-    int32_t kind;
-    union { int32_t i; float f; }; // expect-error: union
-};
-int32_t main() { return 0; }
-
 //--- anon4-two-defaults.kn
 // [class.union.anon]/4: at most one variant member has a default member
 // initializer.

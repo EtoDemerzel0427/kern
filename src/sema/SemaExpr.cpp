@@ -856,11 +856,28 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
                 Name->isGuessed() ? QualType() : Name->getParent()->getType());
   if (auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal())
     return checkGlobal(V, E->getLoc()) && N.is(D, V->getType());
-  if (const auto *V = dyn_cast<VarDecl>(D))
+  if (const auto *V = dyn_cast<VarDecl>(D)) {
+    // The value of a constant is no use of the variable.
+    if (!Unevaluated && DefaultArgOf && V->isStaticLocal() &&
+        !currentClosure() && (E->isAddressOperand() || !localConstant(V))) {
+      error(E->getLoc(),
+            "'" + V->getName() +
+                "' is a variable of the function around; a "
+                "default argument cannot use one, as in C++. The body of the "
+                "function it belongs to can",
+            E->getRange());
+      note(V->getNameLoc(), "it is declared here");
+      return false;
+    }
     return N.is(D, varType(V));
+  }
   if (const auto *P = dyn_cast<ParamDecl>(D)) {
     if (!Unevaluated && rejectDefaultArgName(P, P->getName(), E->getRange()))
       return false;
+    if (!Unevaluated && OutOfReach.contains(P)) {
+      rejectOutOfReach(P, E->getRange());
+      return false;
+    }
     QualType Ty = P->getType();
     return N.is(D, Ty && ConstCopies.count(P)
                        ? Ty.getNonReferenceType().withConst()
@@ -870,8 +887,8 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
     // In the type of a member, as in C++: the members before it.
     if (DeclaringField && !CurFunction && UnevaluatedClass &&
         llvm::is_contained(UnevaluatedClass->getFields(), DeclaringField) &&
-        llvm::is_contained(UnevaluatedClass->getFields(), F) &&
-        F->getIndex() >= DeclaringField->getIndex()) {
+        F->getOwner() == UnevaluatedClass &&
+        F->getOutermost()->getIndex() >= DeclaringField->getIndex()) {
       error(E->getLoc(),
             "'" + F->getName() + "' is declared further down; 'decltype' "
             "can only ask about the members before it",
@@ -880,7 +897,7 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
     }
     // A member of a base, named on its own, may be private to it.
     if (F->getParent() && !F->getParent()->isClosure() &&
-        !checkMemberAccess(F->getParent(), F, F->getAccess(), E->getLoc(),
+        !checkMemberAccess(F->getOwner(), F, F->getAccess(), E->getLoc(),
                            implicitObjectClass()))
       return false;
     if (DefaultArgOf && !CurFunction) {
@@ -1165,19 +1182,15 @@ bool Sema::isAccessibleHere(const RecordDecl *R, AccessSpecifier Access,
                             const RecordDecl *Naming) const {
   // Private and protected members are for the class's own member
   // functions.
-  // CurRecord: where the members of R are declared, outside of a body.
   if (Access == AccessSpecifier::Public || isInsideClass(R) ||
       isFriendHere(R))
     return true;
-  for (const RecordDecl *C = CurRecord; C; C = C->getParentClass())
-    if (C == R)
-      return true;
   // Protected: also for the classes derived from R, on objects of their
   // own kind, as in C++. A Circle can use the protected members of the
   // Shape in a Circle, not those of some other Shape.
   if (Access == AccessSpecifier::Protected) {
     auto Derives = [&](const RecordDecl *C) {
-      for (; C; C = C->getParentClass())
+      for (; C; C = C->getClassAround())
         if (C != R && C->derivesFrom(R) &&
             (!Naming || Naming->derivesFrom(C)))
           return true;
@@ -1199,7 +1212,7 @@ bool Sema::isAccessibleFromClass(const RecordDecl *R, bool IsBase,
   if (Special->getAccess() == AccessSpecifier::Public || R->isClosure() ||
       (IsBase && Special->getAccess() == AccessSpecifier::Protected))
     return true;
-  for (const RecordDecl *C = R; C; C = C->getParentClass())
+  for (const RecordDecl *C = R; C; C = C->getClassAround())
     if (C == M || isFriendClassOf(C, M))
       return true;
   return false;
@@ -1488,7 +1501,11 @@ bool Sema::placeDesignated(InitListExpr *E, QualType T,
     auto *D = cast<DesignatedExpr>(Arg);
     const FieldDecl *Member = nullptr;
     for (const FieldDecl *F : R->getFields())
-      if (!F->isBase() && F->getName() == D->getName())
+      if (F->isBase())
+        continue;
+      else if (const RecordDecl *Union = F->getAnonymousUnion())
+        Member = Union->findField(D->getName()) ? F : Member;
+      else if (F->getName() == D->getName())
         Member = F;
     if (!Member) {
       error(D->getNameLoc(),
@@ -1501,6 +1518,12 @@ bool Sema::placeDesignated(InitListExpr *E, QualType T,
       return false;
     }
     size_t Index = Member->getIndex();
+    if (Member->getAnonymousUnion() && Index < Slots.size() && Slots[Index] &&
+        Last->getName() != D->getName()) {
+      error(D->getNameLoc(), "a union holds one member at a time, and '" +
+                                 Last->getName() + "' is given a value here");
+      return false;
+    }
     if (Index < Slots.size() && Slots[Index]) {
       error(D->getNameLoc(),
             "member '" + D->getName() + "' is given a value twice");
@@ -1522,6 +1545,14 @@ bool Sema::placeDesignated(InitListExpr *E, QualType T,
     }
     Slots.resize(Index + 1);
     Slots[Index] = D->getValue();
+    // ".i = 1" of an anonymous union is "{.i = 1}" for the union.
+    if (Member->getAnonymousUnion()) {
+      auto *List = Ctx.create<InitListExpr>(
+          nullptr, Ctx.copyArray<Expr *>(llvm::ArrayRef<Expr *>(Arg)),
+          D->getRange());
+      List->setBracedList();
+      Slots[Index] = List;
+    }
     Last = D;
   }
   return true;

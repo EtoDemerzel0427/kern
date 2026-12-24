@@ -773,7 +773,7 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
   // the list grows while it is walked.
   llvm::DenseSet<const FunctionDecl *> Seen;
   auto Use = [&](const FunctionDecl *Callee, const kir::Function *By) {
-    if ((Callee->isInstantiated() || Callee->isInClosure()) &&
+    if ((Callee->isInstantiated() || Callee->isInLocalType()) &&
         (Callee->getBody() || Callee->isClosureConversion() ||
          Callee->isSynthesized()) &&
         Seen.insert(Callee).second) {
@@ -887,7 +887,7 @@ void Compilation::discardKIR(const ModuleDecl &M) {
   // A constexpr function stays: the modules compiled later may run it.
   forEachDefinition(M, [&](const FunctionDecl *F) {
     if (!F->isConstexpr() && !F->getCanonical()->isConstexpr() &&
-        !F->isInClosure() && !F->isSynthesized())
+        !F->isInLocalType() && !F->isSynthesized())
       KIR.erase(F);
   });
   forEachGlobal(M, [&](const VarDecl *V) { GlobalExits.erase(V); });

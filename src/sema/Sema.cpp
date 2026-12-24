@@ -127,7 +127,7 @@ void Sema::warnDeprecated(const Decl *D, llvm::SMLoc Loc) {
     return;
   // What is deprecated can use what else is ([dcl.attr.deprecated]).
   auto Within = [](const RecordDecl *R) {
-    for (; R; R = R->getParentClass())
+    for (; R; R = R->getClassAround())
       if (R->isDeprecated())
         return true;
     return false;
@@ -413,7 +413,7 @@ bool Sema::isMemberNameUnambiguous(const Decl *D, llvm::StringRef Name,
     return true;
   // As lookup() goes: the class the code is in, then those around it.
   const RecordDecl *R = implicitObjectClass();
-  for (R = R ? R : CurRecord; R && R != Declared; R = R->getParentClass())
+  for (R = R ? R : CurRecord; R && R != Declared; R = R->getClassAround())
     if (R->derivesFrom(Declared))
       return checkUnambiguousMember(R, Name, Loc);
   return true;
@@ -546,8 +546,8 @@ void Sema::noteOuterMember(llvm::StringRef Name) {
     noteHiddenFriend(Name);
     return;
   }
-  for (const RecordDecl *R = Types->getParentClass(); R;
-       R = R->getParentClass())
+  for (const RecordDecl *R = Types->getClassAround(); R;
+       R = R->getClassAround())
     if (const Decl *Member = findObjectMember(R, Name)) {
       note(Member->getNameLoc(),
            "'" + Name + "' is a member of '" + R->getName() + "'; '" +
@@ -600,7 +600,7 @@ static bool isFunctionOrTemplate(const Decl *D) {
 
 /// What Name is in the functions around a lambda, if its body can use it
 /// without a capture; null if a capture has the name.
-static Decl *findAroundLambda(const ClosureInfo &Lambda, llvm::StringRef Name,
+static Decl *findAroundLambda(const Surroundings &Lambda, llvm::StringRef Name,
                               bool TypesOnly) {
   if (!TypesOnly && llvm::any_of(Lambda.Captures, [&](const ClosureCapture &C) {
         return C.Field->getName() == Name;
@@ -612,6 +612,26 @@ static Decl *findAroundLambda(const ClosureInfo &Lambda, llvm::StringRef Name,
           (isa<EnumeratorDecl, VarDecl>(D) || isFunctionOrTemplate(D))))
       return D;
   return nullptr;
+}
+
+/// What Name is in the function a class is declared in, there.
+static Decl *findAroundClass(const LocalClassInfo &Class, llvm::StringRef Name,
+                             bool TypesOnly) {
+  for (Decl *D : Class.Outer)
+    if (D->getName() == Name &&
+        !(TypesOnly &&
+          isa<VarDecl, ParamDecl, ConstantDecl, EnumeratorDecl>(D)))
+      return D;
+  return findAroundLambda(Class, Name, TypesOnly);
+}
+
+llvm::SmallVector<const LocalClassInfo *, 1> Sema::localClassesAround() const {
+  llvm::SmallVector<const LocalClassInfo *, 1> Out;
+  const RecordDecl *R = implicitObjectClass();
+  for (R = R ? R : CurRecord; R; R = R->getClassAround())
+    if (const LocalClassInfo *L = R->getLocal(); L && !R->getParentClass())
+      Out.push_back(L);
+  return Out;
 }
 
 Decl *Sema::lookup(llvm::StringRef Name, bool TypesOnly) const {
@@ -682,8 +702,20 @@ Decl *Sema::lookup(llvm::StringRef Name, bool TypesOnly) const {
   // are declared, outside of any function.
   if (!Types && !BeforeClassName)
     Types = CurRecord;
+  const LocalClassInfo *Around = nullptr;
+  auto FindAround = [&]() -> Decl * {
+    Decl *D = Around ? findAroundClass(*Around, Name, TypesOnly) : nullptr;
+    const auto *Pack = llvm::dyn_cast_if_present<PackDecl>(D);
+    Decl *Element = Pack ? currentElement(Pack) : nullptr;
+    return Element ? Element : D;
+  };
   for (const RecordDecl *Outer = Types; Outer;
-       Outer = Outer->getParentClass()) {
+       Outer = Outer->getClassAround()) {
+    // For a class declared in a function, what the function has declared
+    // comes before the members of the class that function is in.
+    if (Decl *D = FindAround())
+      return D;
+    Around = Outer->getParentClass() ? nullptr : Outer->getLocal();
     // The members of its base count as its own.
     const RecordDecl *R = const_cast<Sema *>(this)->memberScope(Outer, Name);
     if (Decl *T = findMemberType(R, Name))
@@ -714,12 +746,14 @@ Decl *Sema::lookup(llvm::StringRef Name, bool TypesOnly) const {
       if (const Decl *M = findObjectMember(R, Name))
         return const_cast<Decl *>(M);
   }
+  if (Decl *D = FindAround())
+    return D;
   noteName(CurModule, Name);
   const_cast<Sema *>(this)->askFunctions(CurModule, Name);
   Decl *Found = CurModule->Names.lookup(Name);
   // Whether the others have a different one is for whoever uses it to ask
   // (isUsedNameUnambiguous).
-  if (UsesNamespace && !Found)
+  if (!Found && (UsesNamespace || !localClassesAround().empty()))
     for (const ModuleDecl *Used : usedNamespaces()) {
       noteName(Used, Name);
       if (Decl *D = Used->Names.lookup(Name); D && Used->exports(Name))
@@ -740,6 +774,8 @@ llvm::SmallVector<const ModuleDecl *, 2> Sema::usedNamespaces() const {
     if (S.Lambda)
       Add(S.Lambda->Namespaces);
   }
+  for (const LocalClassInfo *L : localClassesAround())
+    Add(L->Namespaces);
   return Out;
 }
 
@@ -765,6 +801,9 @@ bool Sema::isUsedNameUnambiguous(const Decl *D, llvm::StringRef Name,
   for (const Scope &S : scopesWithin(CurScope))
     if (S.Names.count(Name) ||
         (S.Lambda && findAroundLambda(*S.Lambda, Name, /*TypesOnly=*/false)))
+      return true;
+  for (const LocalClassInfo *L : localClassesAround())
+    if (findAroundClass(*L, Name, /*TypesOnly=*/false))
       return true;
   error(Range.Start,
         "'" + Name +
@@ -1651,6 +1690,9 @@ void Sema::findFunctionsHere(llvm::StringRef Name, FunctionSet &Out) {
   for (const Scope &S : scopesWithin(CurScope))
     if (AddUsings(S.Usings) || (S.Lambda && AddUsings(S.Lambda->Usings)))
       return;
+  for (const LocalClassInfo *L : localClassesAround())
+    if (AddUsings(L->Usings))
+      return;
   findFunctions(CurModule, Name, /*All=*/true, Out);
   for (const ModuleDecl *Used : usedNamespaces())
     findFunctions(Used, Name, /*All=*/false, Out);
@@ -1691,7 +1733,8 @@ QualType Sema::resolveFieldType(FieldDecl *F) {
     PackIndices.push_back({Pack, unsigned(F->getPackIndex())});
   llvm::SaveAndRestore<const FieldDecl *> Declaring(DeclaringField, F);
   llvm::SaveAndRestore<const Decl *> Its(Resolving, F);
-  QualType Ty = resolveType(F->getTypeRepr());
+  const RecordDecl *Union = F->getAnonymousUnion();
+  QualType Ty = Union ? Union->getType() : resolveType(F->getTypeRepr());
   PackIndices.resize(OuterPacks);
   return Ty;
 }
@@ -1870,9 +1913,17 @@ void Sema::checkMemberNames(const RecordDecl *R) {
   llvm::append_range(Members, R->getAliases());
   llvm::append_range(Members, R->getNested());
   llvm::append_range(Members, R->getStaticVars());
-  for (const FieldDecl *F : R->getFields())
-    if (F->getPackIndex() <= 0 && !F->isBase())
-      Members.push_back(F); // one name for all the elements of a pack
+  // Those of an anonymous union are members of the class around it.
+  if (R->isAnonymous())
+    return;
+  auto AddFields = [&](auto &Self, const RecordDecl *C) -> void {
+    for (const FieldDecl *F : C->getFields())
+      if (const RecordDecl *Union = F->getAnonymousUnion())
+        Self(Self, Union);
+      else if (F->getPackIndex() <= 0 && !F->isBase())
+        Members.push_back(F); // one name for all the elements of a pack
+  };
+  AddFields(AddFields, R);
   // In the order they are written, so that the second one is reported.
   llvm::stable_sort(Members, [](const Decl *A, const Decl *B) {
     return A->getNameLoc().getPointer() < B->getNameLoc().getPointer();
@@ -2170,14 +2221,21 @@ static bool isListOnStack(const hir::Expr *H) {
 void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
   std::optional<ImmediateScope> Immediates(std::in_place, *this);
   for (FieldDecl *F : R->getFields()) {
-    Expr *Init = F->getDefaultInit();
-    if (!Init || !F->getType())
+    // It is the class around the union that has the default value.
+    if (R->getUnionMember())
+      break;
+    // Of an anonymous union: the value of the member it holds.
+    const FieldDecl *Held = F;
+    while (Held && Held->getAnonymousUnion())
+      Held = Held->getAnonymousUnion()->getDefaultUnionMember();
+    Expr *Init = Held ? Held->getDefaultInit() : nullptr;
+    if (!Init || !F->getType() || !Held->getType())
       continue;
     // Its immediate invocations are computed where it is used (CWG2631),
     // by each constructor and aggregate initialization that uses it.
     DeferScope Defer(*this);
     llvm::SaveAndRestore<const FieldDecl *> Default(DefaultOf, F);
-    hir::Expr *Value = buildTyped(Init, FullExprUse::Value, F->getType());
+    hir::Expr *Value = buildTyped(Init, FullExprUse::Value, Held->getType());
     if (Defer.found())
       F->setComputedPerUse();
     if (!Value)
@@ -2186,14 +2244,17 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
     // that made the object, and leave the member pointing at nothing.
     if (isListOnStack(Value)) {
       error(Init->getLoc(),
-            "member '" + F->getName() + "' would view elements that are "
-            "gone once the object is made: those of '{...}' live until the "
-            "end of the full expression; store them in a 'std::vector'",
+            "member '" + Held->getName() +
+                "' would view elements that are "
+                "gone once the object is made: those of '{...}' live until the "
+                "end of the full expression; store them in a 'std::vector'",
             Init->getRange());
       continue;
     }
     if (F->getType()->isReference() && !checkBoundMember(F, Value))
       continue;
+    if (Held != F)
+      Value = TypedChecker(*this, typedBody()).inUnions(Held, Value, R);
     typedBody().setDefault(F, Value);
     checkEarlyReads(Value, R, F);
   }
@@ -2213,10 +2274,13 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
 const FieldDecl *Sema::findUninitializedField(const RecordDecl *R) const {
   // A union holds the member that has a default value. Without one
   // nothing says which member a new object holds.
-  if (R->isUnion())
-    return R->getDefaultUnionMember() || R->getFields().empty()
-               ? nullptr
-               : R->getFields()[0];
+  if (R->isUnion()) {
+    if (R->getDefaultUnionMember() || R->getFields().empty())
+      return nullptr;
+    const FieldDecl *First = R->getFields()[0];
+    const RecordDecl *Inner = First->getAnonymousUnion();
+    return Inner ? findUninitializedField(Inner) : First;
+  }
   for (const FieldDecl *F : R->getFields()) {
     if (F->getDefaultInit() || !F->getType())
       continue;
@@ -2225,6 +2289,11 @@ const FieldDecl *Sema::findUninitializedField(const RecordDecl *R) const {
     if (F->isBase() && !F->getType()->getRecordDecl()->hasConstructors()) {
       if (const FieldDecl *Inner =
               findUninitializedField(F->getType()->getRecordDecl()))
+        return Inner;
+      continue;
+    }
+    if (const RecordDecl *Union = F->getAnonymousUnion()) {
+      if (const FieldDecl *Inner = findUninitializedField(Union))
         return Inner;
       continue;
     }
@@ -2252,14 +2321,16 @@ std::string Sema::describeField(const FieldDecl *F) {
   if (F->isBase())
     return "base class '" +
            (F->getType() ? toString(F->getType()) : std::string("?")) + "'";
+  if (F->getAnonymousUnion())
+    return "union without a name";
   return "member '" + F->getName().str() + "'";
 }
 
 std::string Sema::describeFieldOf(const RecordDecl *R, const FieldDecl *F) {
   // "its member 'x'", or "'B's member 'x'" for one further inside.
-  std::string Whose = F->getParent() == R
+  std::string Whose = F->getOwner() == R
                           ? std::string("its ")
-                          : "'" + F->getParent()->getName().str() + "'s ";
+                          : "'" + F->getOwner()->getName().str() + "'s ";
   return Whose + (F->isArray() ? "elements" : describeField(F));
 }
 
@@ -2510,7 +2581,7 @@ void Sema::refuseDefault(RecordDecl *R, FunctionDecl *F, std::string Why) {
   // In a class made from a template "= default" stands for what the
   // template arguments allow, so there it is deleted. In any other class
   // the function was asked for and cannot exist: a mistake.
-  if (!R->isInstantiated()) {
+  if (!R->isTemplated()) {
     error(F->getNameLoc(),
           llvm::Twine("the ") + (IsMove ? "move " : "copy ") +
               (IsCtor ? "constructor" : "assignment operator") + " of " +
@@ -2518,9 +2589,9 @@ void Sema::refuseDefault(RecordDecl *R, FunctionDecl *F, std::string Why) {
               "' cannot be '= default' because " + Why);
     if (!IsCtor)
       F->setReturnType({});
-  } else if (IsMove && (R->isDeleted(Copy) ||
-                        (IsCtor ? R->getCopyConstructor()
-                                : R->getCopyAssignment()))) {
+  } else if (IsMove &&
+             (R->isDeleted(Copy) ||
+              (IsCtor ? R->getCopyConstructor() : R->getCopyAssignment()))) {
     // Objects are copied instead, as in C++ ([over.match.funcs]/8).
     R->dropSpecialMember(F);
     return;
@@ -2570,6 +2641,51 @@ void Sema::refuseDefaultConstructor(RecordDecl *R) {
                       "' cannot be made without arguments";
     }
   }
+}
+
+void Sema::requireDestructor(const RecordDecl *R) {
+  // Nobody else destroys the members of a union, so one with a member that
+  // needs it has to have a destructor that sees to it. For a union without
+  // a name that is the destructor of the class around it.
+  const FunctionDecl *Dtor = R->getDestructor();
+  if (R->getUnionMember() || (Dtor && !Dtor->isDefaulted()))
+    return;
+  auto Find = [&](auto &Self, const RecordDecl *C) -> const FieldDecl * {
+    for (const FieldDecl *F : C->getFields()) {
+      const RecordDecl *M = RecordDecl::classOf(F);
+      if (const RecordDecl *Union = F->getAnonymousUnion()) {
+        if (const FieldDecl *Inner = Self(Self, Union))
+          return Inner;
+      } else if (M && C->isUnion() && M->needsDestruction()) {
+        return F;
+      }
+    }
+    return nullptr;
+  };
+  const FieldDecl *Member = Find(Find, R);
+  if (!Member)
+    return;
+  if (R->isAnonymous()) {
+    error(R->getNameLoc(),
+          "member '" + Member->getName() +
+              "' of a union without a name has "
+              "to be destroyed when it is the one the union holds, and nobody "
+              "does that; give the union a name and a destructor, or use "
+              "'std::variant'");
+    note(Member->getNameLoc(),
+         "member '" + Member->getName() + "' is declared here");
+    return;
+  }
+  error(Dtor ? Dtor->getNameLoc() : R->getNameLoc(),
+        (R->isUnion() ? "union '" : "'") + R->getName() +
+            "' needs a destructor with a body: its member '" +
+            Member->getName() +
+            "' has to be destroyed when it is the one the "
+            "union holds, and only the " +
+            (R->isUnion() ? "union's" : "class's") +
+            " own code knows whether it is");
+  note(Member->getNameLoc(),
+       "member '" + Member->getName() + "' is declared here");
 }
 
 void Sema::workOutSpecialMembers(RecordDecl *R) {
@@ -2662,6 +2778,7 @@ void Sema::workOutSpecialMembers(RecordDecl *R) {
   dropUnsatisfiedSpecialMembers(R);
   Settling.erase(R);
   refuseDefaultConstructor(R);
+  requireDestructor(R);
   if (R->isUnion()) {
     declareUnionSpecialMembers(R);
     return;
@@ -2776,33 +2893,15 @@ void Sema::workOutSpecialMembers(RecordDecl *R) {
 // With any other member the union has to say itself what copying and
 // destroying mean, and has only the operations it declares.
 void Sema::declareUnionSpecialMembers(RecordDecl *R) {
-  const FieldDecl *NeedsCare = nullptr, *NeedsDestruction = nullptr;
-  for (const FieldDecl *F : R->getFields()) {
-    const RecordDecl *M = RecordDecl::classOf(F);
-    if (!M)
-      continue;
-    if (!NeedsCare && !M->hasTrivialCopy())
+  const FieldDecl *NeedsCare = nullptr;
+  for (const FieldDecl *F : R->getFields())
+    if (const RecordDecl *M = RecordDecl::classOf(F);
+        M && !NeedsCare && !M->hasTrivialCopy())
       NeedsCare = F;
-    if (!NeedsDestruction && M->needsDestruction())
-      NeedsDestruction = F;
-  }
   const FieldDecl *ConstField = nullptr;
   for (const FieldDecl *F : R->getFields())
     if (F->getType() && F->getType().isConst() && !ConstField)
       ConstField = F;
-
-  // Nobody else destroys the members, so a union with a member that
-  // needs it has to have a destructor that sees to it.
-  const FunctionDecl *Dtor = R->getDestructor();
-  if (NeedsDestruction && (!Dtor || Dtor->isDefaulted())) {
-    error(Dtor ? Dtor->getNameLoc() : R->getNameLoc(),
-          "union '" + R->getName() + "' needs a destructor with a body: its "
-          "member '" + NeedsDestruction->getName() + "' has to be destroyed "
-          "when it is the one the union holds, and only the union's own "
-          "code knows whether it is");
-    note(NeedsDestruction->getNameLoc(),
-         "member '" + NeedsDestruction->getName() + "' is declared here");
-  }
 
   auto Check = [&](FunctionDecl *F) {
     if (!F || !F->isDefaulted() || F->isImplicit())
@@ -2973,6 +3072,8 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
   auto InitOne = [&](const MemberInit &MI, const FieldDecl *Field,
                      llvm::ArrayRef<Expr *> Args) {
     bool Valid = true;
+    // The member of R that it is, or that is the anonymous union it is in.
+    const FieldDecl *Whole = Field ? Field->getOutermost() : nullptr;
     if (Field && Field->isVirtualBase()) {
       const RecordDecl *V = RecordDecl::classOf(Field);
       int Rank = llvm::find(Virtual, V) - Virtual.begin();
@@ -3004,7 +3105,13 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
                             : "'" + R->getName() + "' has no data member '" +
                                   MI.Name + "'");
       Valid = false;
-    } else if (Field->getParent() == R && Initialized[Field->getIndex()]) {
+    } else if (Whole != Field && Last && Whole == Last->getOutermost() &&
+               Field != Last) {
+      error(MI.NameLoc, "a union holds one member at a time: '" + MI.Name +
+                            "' cannot be initialized as well as '" +
+                            Last->getName() + "'");
+      Valid = false;
+    } else if (Whole->getParent() == R && Initialized[Whole->getIndex()]) {
       error(MI.NameLoc,
             describeField(Field) + " is initialized more than once");
       Valid = false;
@@ -3015,10 +3122,10 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
                 "'");
       Valid = false;
     } else {
-      Initialized[Field->getIndex()] = true;
+      Initialized[Whole->getIndex()] = true;
       // Members are always initialized in the order they are declared, so
       // a list in another order would only mislead (spec §5.2).
-      if (Last && Field->getIndex() < Last->getIndex()) {
+      if (Last && Whole->getIndex() < Last->getOutermost()->getIndex()) {
         if (Field->isBase())
           error(MI.NameLoc,
                 "the " + describeField(Field) + " is initialized out of "
@@ -3057,7 +3164,8 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     if (!Value)
       return;
     checkEarlyReads(Value, R, Field);
-    typedBody().Inits.push_back({Field, Value});
+    typedBody().Inits.push_back(
+        {Whole, TypedChecker(*this, typedBody()).inUnions(Field, Value, R)});
   };
 
   for (const MemberInit &MI : Ctor->getMemberInits()) {
@@ -3111,7 +3219,7 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
             "'...' follows the initializer of '" + MI.Name +
                 "', which is not a member pack");
       if (const FieldDecl *Field = R->findField(MI.Name))
-        Initialized[Field->getIndex()] = true;
+        Initialized[Field->getOutermost()->getIndex()] = true;
       continue;
     }
     if (!MI.IsExpansion) {
@@ -3185,6 +3293,10 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
     if (F->isVirtualBase())
       continue;
     if (Initialized[F->getIndex()] || F->getDefaultInit() || !F->getType())
+      continue;
+    // An anonymous union then holds no member, as an object of a union with
+    // a constructor may.
+    if (F->getAnonymousUnion())
       continue;
     if (const FunctionDecl *Blocked = findBlockedDefault(F)) {
       error(Ctor->getNameLoc(), "this constructor does not initialize the " +
@@ -4987,6 +5099,11 @@ void Sema::checkBodyElsewhere(FunctionDecl *F, ModuleDecl *Home,
                               TranslationUnit *File, bool OnlyType) {
   // F's errors are errors, also when the call that asked was only a
   // question of whether some code is valid.
+  if (const RecordDecl *R = F->getParent(); R && R->getLocal()) {
+    // Its code is made with that of the function its class is in.
+    whereWritten(R, [&] { checkFunctionBody(F); });
+    return;
+  }
   ContextSwitch Switch(*this);
   CurModule = Home;
   CurFile = File;
@@ -5599,7 +5716,7 @@ void Sema::checkLocalEnum(EnumDeclStmt *S) {
   E->setModule(CurModule);
   E->setFile(CurFile);
   E->setType(Ctx.createEnumType(E));
-  E->setLocal(CurFunction, LocalEnumCounts[CurFunction]++);
+  E->setLocal(CurFunction, LocalTypeCounts[CurFunction]++);
   E->setUnderlyingType(Ctx.getInt32Type());
   resolveUnderlyingType(E);
   declare(E);
@@ -6048,6 +6165,14 @@ void Sema::checkBindings(VarDecl *V) {
     return;
   }
   const RecordDecl *Holder = Holders[0];
+  for (const FieldDecl *F : Holder->getFields())
+    if (F->getAnonymousUnion()) {
+      error(Loc, "a structured binding cannot take '" + TypeName +
+                     "' apart: it has a union without a name, which holds "
+                     "one of its members at a time");
+      note(F->getNameLoc(), "the union is here");
+      return;
+    }
   if (!checkUnambiguousBase(R, Holder, Loc))
     return;
   llvm::SmallVector<const FieldDecl *, 4> Fields;
@@ -6950,6 +7075,9 @@ hir::Stmt *Sema::checkStmt(Stmt *S) {
                         : "'[[fallthrough]]' is only allowed inside a switch");
     return nullptr;
 
+  case Stmt::K_RecordDecl:
+    return checkLocalClass(cast<RecordDeclStmt>(S));
+
   case Stmt::K_EnumDecl:
     checkLocalEnum(cast<EnumDeclStmt>(S));
     return nullptr;
@@ -7309,27 +7437,33 @@ bool Sema::isFriendClassOf(const RecordDecl *C, const RecordDecl *M) const {
 }
 
 bool Sema::isFriendHere(const RecordDecl *R) const {
-  const FunctionDecl *F = outermostFunction();
   // "friend void f(Box&);": the function at namespace scope.
-  if (F && !F->getParent()) {
-    const FunctionDecl *Own = F->getCanonical();
+  auto IsFriend = [this, R](const FunctionDecl *F) {
+    if (!F || F->getParent())
+      return false;
     askFriendFunctions(R);
-    if (llvm::is_contained(R->getFriendFunctions(), Own))
+    if (llvm::is_contained(R->getFriendFunctions(), F->getCanonical()))
       return true;
     // "template <typename T> friend void f(T);": every instance of f.
-    if (const TemplateDecl *T = F->getTemplate();
-        T && llvm::is_contained(R->getGrantedFriendTemplates(), T))
-      return true;
-  }
+    const TemplateDecl *T = F->getTemplate();
+    return T && llvm::is_contained(R->getGrantedFriendTemplates(), T);
+  };
   // "friend class X;": the member functions of X, and what is declared
   // in it, the classes in it included.
   auto IsFriendClass = [this, R](const RecordDecl *C) {
-    for (; C; C = C->getParentClass())
+    for (; C; C = C->getClassAround())
       if (isFriendClassOf(C, R))
         return true;
     return false;
   };
-  return (F && IsFriendClass(F->getParent())) || IsFriendClass(CurRecord);
+  const FunctionDecl *F = outermostFunction();
+  if (IsFriend(F) || (F && IsFriendClass(F->getParent())) ||
+      IsFriendClass(CurRecord))
+    return true;
+  // A class declared in a function has the access of that function.
+  return llvm::any_of(localClassesAround(), [&](const LocalClassInfo *L) {
+    return IsFriend(outermostFunction(L->Enclosing));
+  });
 }
 
 void Sema::collectHiddenFriends(

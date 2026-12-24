@@ -34,20 +34,18 @@ const ClosureInfo *Sema::currentClosure() const {
 QualType Sema::varType(const VarDecl *V) {
   if (V->isGlobal())
     return V->getType();
-  // Only the static ones of an enclosing function are seen in a lambda's
-  // body; it captured the others.
-  if (V->isStaticLocal())
-    if (const ClosureInfo *C = currentClosure()) {
-      if (const StaticLocalRef *S = C->findStatic(V))
-        return S->Ty;
-      if (const BindingInfo *Bound = C->findStaticBinding(V))
-        return Bound->Ty;
-    }
+  // Only the static ones of an enclosing function are seen in the body of
+  // a lambda, which captured the others, or in a class declared there.
+  if (V->isStaticLocal()) {
+    if (const StaticLocalRef *S = findStaticAround(V))
+      return S->Ty;
+    if (const BindingInfo *Bound = findBindingAround(V))
+      return Bound->Ty;
+  }
   return Body->typeOf(V);
 }
 
-const FunctionDecl *Sema::outermostFunction() const {
-  const FunctionDecl *F = CurFunction;
+const FunctionDecl *Sema::outermostFunction(const FunctionDecl *F) {
   while (F && F->isInClosure())
     F = F->getParent()->getClosure()->Enclosing;
   return F;
@@ -121,14 +119,15 @@ QualType Sema::implicitObjectType() const {
 
 bool Sema::isInsideClass(const RecordDecl *R) const {
   // A class declared inside R is a member of it, and has the access the
-  // members of R have (C++11).
+  // members of R have (C++11). One declared in a member function of R has
+  // the access of that function.
   auto Within = [R](const RecordDecl *C) {
-    for (; C; C = C->getParentClass())
+    for (; C; C = C->getClassAround())
       if (C == R)
         return true;
     return false;
   };
-  if (Within(currentClass()))
+  if (Within(currentClass()) || Within(CurRecord))
     return true;
   const ClosureInfo *C = currentClosure();
   return C && Within(C->Owner);
@@ -177,7 +176,7 @@ QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
   }
   // "sizeof(m)", "decltype(m)": no object is needed where nothing is
   // evaluated ([expr.prim.id.general]/3.3).
-  if (Unevaluated && (inStaticMember() || !hasThisOf(F->getParent())))
+  if (Unevaluated && (inStaticMember() || !hasThisOf(F->getOwner())))
     return askNamedField(F, Loc) ? F->getType() : QualType();
   if (inStaticMember()) {
     error(Loc,
@@ -252,7 +251,7 @@ bool Sema::captureSourceOf(Decl *D, const Decl *&Source, QualType &Type) {
     Type = Body->typeOf(V).getNonReferenceType();
     return true;
   }
-  if (auto *P = dyn_cast<ParamDecl>(D)) {
+  if (auto *P = dyn_cast<ParamDecl>(D); P && !OutOfReach.contains(P)) {
     Source = P;
     Type = P->getType().getNonReferenceType();
     return true;
@@ -330,9 +329,11 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   // The packs captured, "xs..." or "...ys = e", in order: each becomes a
   // member pack of the closure type.
   llvm::SmallVector<llvm::StringRef, 2> PackCaptures;
+  llvm::SmallVector<llvm::StringRef, 1> Rejected;
   // Also a pack with no elements, which has no member.
   auto Captured = [&](llvm::StringRef Name) -> bool {
     return llvm::is_contained(PackCaptures, Name) ||
+           llvm::is_contained(Rejected, Name) ||
            llvm::any_of(Wants, [&](const Wanted &W) { return W.Name == Name; });
   };
   auto CapturesThis = [&] {
@@ -361,6 +362,18 @@ QualType Sema::checkLambda(LambdaExpr *E) {
                              QualType Type) -> bool {
     if (!Type || rejectDefaultArgName(Source, Name, Range))
       return false;
+    if (isUnionMemberName(Source)) {
+      Rejected.push_back(Name); // its uses are not errors too
+      error(Range.Start,
+            "'" + Name +
+                "' is a member of a union without a name, which a "
+                "lambda cannot capture, as in C++; capture a reference to it, "
+                "'&" +
+                Name + " = " + Name + "', or a copy, '" + Name + " = " + Name +
+                "'",
+            Range);
+      return false;
+    }
     Wanted W{Kind, Name, Range, Source};
     if (Kind == ClosureCapture::Ref) {
       W.FieldType = Ctx.getPointerType(Type);
@@ -583,6 +596,8 @@ QualType Sema::checkLambda(LambdaExpr *E) {
               "'this', so capture 'this', or copy the member: '" + C.Name +
                   " = " + C.Name + "'",
               C.Range);
+      else if (OutOfReach.contains(D))
+        rejectOutOfReach(D, C.Range);
       else if (auto *V = dyn_cast<VarDecl>(D); V && V->isGlobal())
         error(Loc,
               "'" + C.Name + "' is a " +
@@ -612,9 +627,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   // "odr-use"), unless the body takes its address.
   llvm::SmallVector<Decl *, 2> Constants;
   // The static local variables of enclosing functions the body names.
-  llvm::SmallVector<StaticLocalRef, 2> Statics;
-  // The names of structured bindings among them.
-  llvm::SmallVector<const BindingInfo *, 2> StaticBindings;
+  StaticNames Statics;
   // What stands for the variables the body only asks the type of. "[=]"
   // would hold a copy of such a variable, const unless the lambda is
   // mutable: "decltype((x))" is about that ([expr.prim.id.unqual]/3).
@@ -629,49 +642,17 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       // One an enclosing lambda has: the same constant here.
       Constants.push_back(C);
       Constant = true;
-    } else if (auto *V = llvm::dyn_cast_or_null<VarDecl>(Found);
-               V && !V->isGlobal() && V->isConstexpr() && varType(V)) {
-      QualType T = varType(V);
-      if (T->isInteger() || T->isBool() || T->isChar() || T->isEnum()) {
-        const VarInfo &Var = Body->var(V);
-        if (const ConstValue *Value =
-                V->isStaticLocal() ? Var.StaticInit : Var.Constant) {
-          Constants.push_back(Ctx.create<ConstantDecl>(
-              V->getName(), V->getNameLoc(), T.withoutConst(),
-              Value->TheKind == ConstValue::Int ? Value->Int64 : 0));
-          Constant = true;
-        }
+    } else if (auto *V = llvm::dyn_cast_or_null<VarDecl>(Found)) {
+      if (ConstantDecl *C = localConstant(V)) {
+        Constants.push_back(C);
+        Constant = true;
       }
     }
     if (Captured(U.Name) || (Constant && !U.AddressTaken))
       continue;
     if (auto *V = llvm::dyn_cast_or_null<VarDecl>(lookup(U.Name));
         V && V->isStaticLocal()) {
-      // Of the function the lambda is written in, or one further out
-      // that an enclosing lambda already found.
-      const ClosureInfo *C = currentClosure();
-      if (const VarDecl *Object = V->getBoundTo()) {
-        // "static auto [a, b] = e;": a is a member of a static variable.
-        const BindingInfo *Bound = C ? C->findStaticBinding(V) : nullptr;
-        if (!Bound)
-          Bound = Body->var(V).Binding;
-        if (!Bound)
-          continue; // an error reported before
-        if (!llvm::is_contained(StaticBindings, Bound))
-          StaticBindings.push_back(Bound);
-        V = const_cast<VarDecl *>(Object);
-      }
-      if (llvm::any_of(Statics,
-                       [&](const StaticLocalRef &S) { return S.Var == V; }))
-        continue;
-      if (const StaticLocalRef *Outer = C ? C->findStatic(V) : nullptr) {
-        Statics.push_back(*Outer);
-      } else if (Body->typeOf(V)) {
-        const VarInfo &Var = Body->var(V);
-        Statics.push_back(
-            {V, CurFunction, Var.Ty, Var.StaticObject, Var.StaticInit,
-             Var.BoundPath});
-      }
+      addStatic(V, Statics);
       continue;
     }
     // A pack the body expands: all of it, as "xs..." would.
@@ -810,9 +791,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       Info->ThisField = F;
   }
   Info->Lambda = E;
-  Info->Enclosing = CurFunction;
   Info->Variable = CurFunction ? nullptr : LambdaVariable;
-  Info->Owner = Owner;
   if (Owner && !inStaticMember()) {
     llvm::SaveAndRestore<bool> AnyObject(Unevaluated, true);
     Info->OuterObject = implicitObjectType();
@@ -845,50 +824,15 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       SizeOnly.push_back(Entry.second);
   Outer.append(SizeOnly.begin(), SizeOnly.end());
   Outer.append(Constants.begin(), Constants.end());
-  for (const StaticLocalRef &S : Statics)
+  for (const StaticLocalRef &S : Statics.Vars)
     Outer.push_back(const_cast<VarDecl *>(S.Var));
-  for (const BindingInfo *Bound : StaticBindings)
+  for (const BindingInfo *Bound : Statics.Bindings)
     Outer.push_back(const_cast<VarDecl *>(Bound->Name));
   Outer.append(TypeOnly.begin(), TypeOnly.end());
   Info->Outer = Ctx.copyArray<Decl *>(Outer);
-  // The types declared in the functions around, and the names of enums.
-  // A variable in between, which would need a capture, hides them; a type
-  // it hides is still what stands before "::".
-  auto IsType = [](const Decl *D) {
-    const auto *T = dyn_cast<TemplateDecl>(D);
-    return isa<EnumDecl, TypeAliasDecl, AliasDecl, RecordDecl>(
-        T ? T->getPattern() : D);
-  };
-  llvm::SmallVector<Decl *, 4> Locals;
-  llvm::SmallVector<const UsingDecl *, 0> Usings;
-  llvm::StringMap<const Scope *> DeclaredIn;
-  for (const Scope &S : scopesWithin(CurScope, AroundPiece)) {
-    for (auto &Entry : S.Names) {
-      if (!DeclaredIn.try_emplace(Entry.first(), &S).second &&
-          !IsType(Entry.second))
-        continue;
-      const auto *V = dyn_cast<VarDecl>(Entry.second);
-      if (V ? V->isGlobal()
-            : !isa<ParamDecl, FieldDecl, PackDecl, ConstantDecl>(Entry.second))
-        Locals.push_back(Entry.second);
-    }
-    for (const UsingDecl *U : S.Usings)
-      if (DeclaredIn.lookup(U->getName()) == &S)
-        Usings.push_back(U);
-  }
-  if (const ClosureInfo *C = currentClosure()) {
-    for (Decl *D : C->LocalNames)
-      if (!DeclaredIn.count(D->getName()) || IsType(D))
-        Locals.push_back(D);
-    for (const UsingDecl *U : C->Usings)
-      if (!DeclaredIn.count(U->getName()))
-        Usings.push_back(U);
-  }
-  Info->LocalNames = Ctx.copyArray<Decl *>(Locals);
-  Info->Usings = Ctx.copyArray<const UsingDecl *>(Usings);
-  Info->Namespaces = Ctx.copyArray<const ModuleDecl *>(usedNamespaces());
-  Info->StaticLocals = Ctx.copyArray<StaticLocalRef>(Statics);
-  Info->StaticBindings = Ctx.copyArray<const BindingInfo *>(StaticBindings);
+  Info->StaticLocals = Ctx.copyArray<StaticLocalRef>(Statics.Vars);
+  Info->StaticBindings = Ctx.copyArray<const BindingInfo *>(Statics.Bindings);
+  rememberPlace(*Info);
 
   FunctionDecl *Call = nullptr;
   TemplateDecl *Generic = nullptr;
@@ -1017,9 +961,9 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         Others.Names[P->getName()] = P;
       for (Decl *C : Constants)
         Others.Names[C->getName()] = C;
-      for (const StaticLocalRef &S : Statics)
+      for (const StaticLocalRef &S : Statics.Vars)
         Others.Names[S.Var->getName()] = const_cast<VarDecl *>(S.Var);
-      for (const BindingInfo *Bound : StaticBindings)
+      for (const BindingInfo *Bound : Statics.Bindings)
         Others.Names[Bound->Name->getName()] =
             const_cast<VarDecl *>(Bound->Name);
       for (ParamDecl *P : TypeOnly)

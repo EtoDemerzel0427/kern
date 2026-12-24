@@ -1,0 +1,44 @@
+import std;
+
+export struct Shape {
+    virtual ~Shape() {}
+    virtual std::string name() const = 0;
+};
+
+// The class is what the function template returns.
+export template <typename T> auto make(T n) {
+    struct Made {
+        T v;
+        T scaled() const { return v * 2; }
+    };
+    return Made{n};
+}
+
+// Every module that calls it makes the class again; it is one class.
+export template <typename T> std::unique_ptr<Shape> wrap(T v) {
+    struct Wrapped : Shape {
+        T v;
+        Wrapped(T x) : v{x} {}
+        std::string name() const override { return std::format("<{}>", v); }
+    };
+    return std::make_unique<Wrapped>(v);
+}
+
+export template <typename T> int32_t calls() {
+    struct Counter {
+        int32_t next() {
+            static int32_t n = 0;
+            return ++n;
+        }
+    };
+    return Counter{}.next();
+}
+
+// Seen by nobody outside.
+export int32_t hidden(int32_t n) {
+    struct Local {
+        int32_t v;
+        int32_t get() const { return v + 1; }
+    };
+    return Local{n}.get();
+}

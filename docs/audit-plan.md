@@ -90,3 +90,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [class] 11.1～11.4.3（类的定义、性质、类名、成员的一般规则、成员函数） | `docs/audit/class.general.md` | `test/audit/class-general.kn`，C++ 的在 `test/audit/Inputs/class-general.cpp` | 2026-12-23 |
 | [class] 11.4.4～11.4.8（特殊成员函数、构造、拷贝和赋值、析构、转换） | `docs/audit/class.special.md` | `test/audit/class-special.kn`，C++ 的在 `test/audit/Inputs/class-special.cpp` | 2026-12-23 |
 | [class] 11.4.9～11.4.12（静态成员、位域、嵌套类）、6.5.2 的成员查找 | `docs/audit/class.static.md` | `test/audit/class-static.kn`，C++ 的在 `test/audit/Inputs/class-static.cpp` | 2026-12-23 |
+| [class.union.anon] 11.5.2、[class.local] 11.6（没有名字的 union、函数里的类） | `docs/audit/class.local.md` | `test/audit/class-local.kn`，C++ 的在 `test/audit/Inputs/class-local.cpp` | 2026-12-24 |

@@ -92,10 +92,8 @@ Stmt *Parser::parseStatement() {
   case tok::kw_union:
     if (dropElaborated())
       return parseStatement();
-    // C++ [class.local]; skipped whole, braces and all.
     if (cur().is(tok::kw_union) && peek().is(tok::l_brace))
-      errorAtCur("a union needs a name; a union without one, whose members "
-                 "become names of the scope around it, is not implemented");
+      return parseLocalUnion();
     else if (peek().is(tok::identifier) &&
              (peek(2).isOneOf(tok::star, tok::amp) ||
               (peek(2).is(tok::identifier) && peek(2).getText() != "final")))
@@ -106,8 +104,7 @@ Stmt *Parser::parseStatement() {
                  "' in front does not make it one: if a "
                  "variable hides the type, give one of them another name");
     else
-      errorAtCur("a class inside a function is not implemented yet; declare "
-                 "it at namespace scope or in a class");
+      return parseLocalClass();
     skipToStmtEnd();
     return nullptr;
   case tok::kw_switch:
@@ -239,6 +236,134 @@ Stmt *Parser::parseStatement() {
 
 // compound-stmt:
 //   '{' statement* '}'
+/// C++ [class.local]. The tokens are read like those of any other class; what
+/// is different is that the names in it are not known ahead.
+Stmt *Parser::parseLocalClass() {
+  llvm::SMLoc Start = cur().getLocation();
+  size_t NameAt = afterAttributes(Tokens, Index + 1);
+  if (Tokens[NameAt].isNot(tok::identifier)) {
+    parseRecordDecl(/*IsSpecialization=*/false); // says what is wrong
+    skipToStmtEnd();
+    return nullptr;
+  }
+  llvm::StringRef Name = Tokens[NameAt].getText();
+  if (Tokens[NameAt + 1].is(tok::semi)) {
+    error(Tokens[NameAt].getLocation(),
+          "a class in a function is declared by its definition: write that "
+          "here, in front of what uses '" +
+              Name + "'");
+    skipToStmtEnd();
+    return nullptr;
+  }
+
+  // The types declared inside it, under a path no other class has.
+  std::string Scope =
+      (ClassPath.empty() ? "" : ClassPath + "::") + "#" + std::to_string(Index);
+  size_t End = Index;
+  for (unsigned Depth = 0; Tokens[End].isNot(tok::eof); ++End) {
+    if (Tokens[End].is(tok::l_brace))
+      ++Depth;
+    else if (Tokens[End].is(tok::r_brace) && --Depth == 0)
+      break;
+  }
+  DeclSkeleton Inside;
+  skimDeclarations(
+      Tokens.slice(Index, std::min(End + 2, Tokens.size()) - Index), Inside);
+  for (std::string &Type : Inside.Types)
+    Type = Scope + "::" + Type;
+  for (DeclSkeleton::Base &B : Inside.Bases) {
+    B.Derived = Scope + "::" + B.Derived;
+    B.Scope = B.Scope.empty() ? Scope : Scope + "::" + B.Scope;
+    if (isLocalTypeName(llvm::StringRef(B.Name).split("::").first, true))
+      B.Name = localTypePath(B.Name);
+  }
+  namesOf(Inside, TypeNames, TemplateNames);
+  // It can name itself.
+  noteLocalType(Name, Scope + "::" + Name.str());
+
+  RecordDecl *R = insideLocalClass([&] {
+    llvm::SaveAndRestore<std::string> Path(ClassPath, Scope);
+    return parseRecordDecl(/*IsSpecialization=*/false);
+  });
+  if (!R) {
+    skipToStmtEnd();
+    return nullptr;
+  }
+  rejectLocalMembers(R);
+  return Ctx.create<RecordDeclStmt>(R, rangeFrom(Start));
+}
+
+RecordDecl *Parser::insideLocalClass(llvm::function_ref<RecordDecl *()> Parse) {
+  llvm::SaveAndRestore<bool> NotTemplate(InTemplate, false);
+  llvm::SaveAndRestore<bool> Evaluated(InUnevaluated, false);
+  llvm::SaveAndRestore<unsigned> Locals(NumLocals), Lambdas(NumLambdas);
+  llvm::SmallVector<bool, 2> Outside;
+  for (OpenLambda &L : OpenLambdas)
+    Outside.push_back(std::exchange(L.InLocalClass, true));
+  RecordDecl *R = Parse();
+  for (size_t I = 0; I != Outside.size(); ++I)
+    OpenLambdas[I].InLocalClass = Outside[I];
+  return R;
+}
+
+/// "union { int32_t i; float f; };" in a function: a class, and an object of
+/// it without a name.
+Stmt *Parser::parseLocalUnion() {
+  llvm::SMLoc Start = cur().getLocation();
+  RecordDecl *R = insideLocalClass(
+      [&] { return parseAnonymousUnion(AccessSpecifier::Public); });
+  if (!R)
+    return nullptr;
+  auto *Object = Ctx.create<VarDecl>(
+      nullptr, "", Start, VarDecl::InitStyle::None, llvm::ArrayRef<Expr *>(),
+      /*IsConstexpr=*/false, NumLocals++, R->getRange());
+  llvm::SmallVector<VarDecl *, 4> Names;
+  auto AddNames = [&](auto &Self, const RecordDecl *Union) -> void {
+    for (const FieldDecl *F : Union->getFields()) {
+      if (const RecordDecl *Inner = F->getAnonymousUnion()) {
+        Self(Self, Inner);
+        continue;
+      }
+      rejectTemplateParamName(F->getName(), F->getNameLoc());
+      noteLocalName(F->getName());
+      Names.push_back(Ctx.create<VarDecl>(
+          nullptr, F->getName(), F->getNameLoc(), VarDecl::InitStyle::None,
+          llvm::ArrayRef<Expr *>(), /*IsConstexpr=*/false, NumLocals++,
+          F->getRange()));
+    }
+  };
+  AddNames(AddNames, R);
+  Object->setBindings(Ctx.copyArray<VarDecl *>(Names));
+  return Ctx.create<RecordDeclStmt>(R, rangeFrom(Start), Object);
+}
+
+void Parser::rejectLocalMembers(RecordDecl *R) {
+  auto Reject = [&](auto List, const llvm::Twine &Msg) {
+    for (const auto *D : List) {
+      error(D->getNameLoc(), Msg);
+      R->setInvalid();
+    }
+  };
+  for (auto List : {R->getMemberTemplates(), R->getConstructorTemplates(),
+                    R->getFriendFunctionTemplates()})
+    Reject(List, "a class declared in a function has no member templates, as "
+                 "in C++; declare the class outside the function");
+  Reject(R->getStaticVars(),
+         "a class declared in a function has no static data members, as in "
+         "C++; declare the variable in the function instead, in front of the "
+         "class, which can use it");
+  Reject(R->getFriends(),
+         "a class declared in a function has no friend functions; make this "
+         "a member function");
+  R->setMemberTemplates({});
+  R->setConstructorTemplates({});
+  R->setFriendFunctionTemplates({});
+  R->setStaticVars({});
+  R->setFriends({});
+  for (RecordDecl *N : R->getNested())
+    rejectLocalMembers(N);
+}
+
 CompoundStmt *Parser::parseCompoundStmt() {
   llvm::SMLoc Start = cur().getLocation();
   consume(); // '{'

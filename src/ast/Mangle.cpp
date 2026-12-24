@@ -91,6 +91,22 @@ void mangleName(const Decl *D, std::string &Out) {
               llvm::Twine(C->Lambda->getIndex()) + "_")
                  .str();
     }
+  // A class declared in a function: the same with its number there.
+  if (const auto *R = llvm::dyn_cast<RecordDecl>(D); R && !R->getParentClass())
+    if (const LocalClassInfo *L = R->getLocal()) {
+      std::string Symbol = getSymbolName(L->Enclosing);
+      Out += ("Z" + llvm::Twine(Symbol.size()) + Symbol + "E" +
+              llvm::Twine(L->Index) + "_")
+                 .str();
+    }
+  // A union without a name: U and which one it is in its class.
+  if (const auto *R = llvm::dyn_cast<RecordDecl>(D); R && R->isAnonymous()) {
+    llvm::ArrayRef<RecordDecl *> All = R->getParentClass()
+                                           ? R->getParentClass()->getNested()
+                                           : llvm::ArrayRef<RecordDecl *>();
+    Out += ("U" + llvm::Twine(llvm::find(All, R) - All.begin()) + "_").str();
+    return;
+  }
   Out += (llvm::Twine(D->getName().size()) + D->getName()).str();
   mangleTemplateArgs(D, Out);
 }

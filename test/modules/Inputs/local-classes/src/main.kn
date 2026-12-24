@@ -1,0 +1,12 @@
+import std;
+import shape;
+import other;
+
+int32_t main() {
+    auto m = shape::make(5);
+    std::println("{} {}", m.v, m.scaled());
+    std::println("{} {} {}", shape::wrap(7)->name(), other::text(), shape::wrap(1.5)->name());
+    std::println("{} {} {}", shape::calls<int32_t>(), other::more(), shape::calls<int32_t>());
+    std::println("{}", shape::hidden(1));
+    return 0;
+}

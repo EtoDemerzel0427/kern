@@ -203,7 +203,20 @@ QualType TypedChecker::partType(const RecordDecl *R, size_t I) {
   if (const FieldDecl *Elements = R->getArrayStorage())
     return Elements->getType() ? Elements->getType()->getElementType()
                                : QualType();
-  return R->getFields()[I]->getType();
+  return memberFor(R, I)->getType();
+}
+
+/// The member that value I of "S{1, 2}" is for. If that is an anonymous
+/// union, the value is for the union's first member, as in C++, where the
+/// braces around it can be left out.
+const FieldDecl *TypedChecker::memberFor(const RecordDecl *R, size_t I) {
+  const FieldDecl *F = R->getFields()[I];
+  while (const RecordDecl *Union = F->getAnonymousUnion()) {
+    if (Union->getFields().empty())
+      break;
+    F = Union->getFields()[0];
+  }
+  return F;
 }
 
 /// A class without constructors: a value for each member, in order
@@ -237,10 +250,19 @@ hir::Expr *TypedChecker::aggregate(QualType T, llvm::ArrayRef<Expr *> Args,
   llvm::SmallVector<hir::Expr *, 8> Members;
   bool Valid = true;
   for (size_t I = 0; I != Args.size(); ++I) {
-    QualType Part = partType(R, I);
-    Members.push_back(!Args[I] || !Part ? nullptr
-                      : I < Values.size() ? initialize(Values[I], Part)
-                                          : element(Args[I], Part));
+    // "{...}" is for the member as it is, also for an anonymous union.
+    bool InUnion = Args[I] && !R->getArrayStorage() &&
+                   R->getFields()[I]->getAnonymousUnion() &&
+                   !untypedList(Args[I]);
+    QualType Part = InUnion || R->getArrayStorage()
+                        ? partType(R, I)
+                        : R->getFields()[I]->getType();
+    hir::Expr *Member = !Args[I] || !Part   ? nullptr
+                        : I < Values.size() ? initialize(Values[I], Part)
+                                            : element(Args[I], Part);
+    if (Member && InUnion)
+      Member = inUnions(memberFor(R, I), Member, R);
+    Members.push_back(Member);
     Valid &= !Args[I] || Members.back();
   }
   if (!Valid || !S.canLeaveOut(T, Args, E))

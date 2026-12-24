@@ -245,20 +245,6 @@ constexpr int f() {
 static_assert(f() == 38);
 int main() { std::println("{}", f()); }
 
-//--- anon1-local.cpp
-int main() {
-    union { int a; float f; };
-    a = 1;
-    return a - 1;
-}
-
-//--- anon1-member.cpp
-struct S {
-    int kind;
-    union { int i; float f; };
-};
-int main() { S s{0, {1}}; return s.i - 1; }
-
 //--- anon4-two-defaults.cpp
 union U {
     int x = 0;

@@ -1,0 +1,26 @@
+// The name of a member function of a class declared in a function (spec §5.1).
+// The rest is in test/audit/class-local.kn.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+import std;
+
+struct S {
+    void f() const {
+        struct L {
+            struct M {
+                void g() const { std::println("{}", std::source_location::current().function_name()); }
+            };
+        };
+        L::M{}.g();
+    }
+};
+
+int32_t main() {
+    // CHECK: S::f::L::M::g
+    S{}.f();
+    struct P {
+        ~P() { std::println("{}", std::source_location::current().function_name()); }
+    };
+    // CHECK-NEXT: main::P::~P
+    P p{};
+    return 0;
+}

@@ -173,6 +173,9 @@ public:
 
 private:
   bool isMember(const hir::Field *F) const {
+    // Through the anonymous union that a member is in.
+    if (F->F->getParent()->getUnionMember())
+      return isMember(cast<hir::Field>(F->Object));
     const auto *Object = dyn_cast<hir::Deref>(F->Object);
     return Object && isa<hir::This>(Object->Pointer) &&
            F->F->getParent() == R && F->F->getIndex() >= FirstUnmade;
@@ -217,8 +220,8 @@ void Sema::checkEarlyReads(hir::Expr *E, const RecordDecl *R,
   // constructor a delegating one hands the object to come before every
   // member.
   bool HasEarlier =
-      Made && !R->isUnion() && Made->getParent() == R && !Made->isBase();
-  EarlyReads Reads(R, HasEarlier ? Made->getIndex() : 0);
+      Made && !R->isUnion() && Made->getOwner() == R && !Made->isBase();
+  EarlyReads Reads(R, HasEarlier ? Made->getOutermost()->getIndex() : 0);
   Reads.visit(E, /*Only=*/E->isPlace());
   for (auto [F, At] : Reads.Found) {
     std::string Name = "'" + F->getName().str() + "'";
@@ -231,7 +234,7 @@ void Sema::checkEarlyReads(hir::Expr *E, const RecordDecl *R,
     else if (Made->isBase())
       Why = Name + " is read before it has a value: the " +
             describeField(Made) + " is made first, before every member";
-    else if (R->isUnion())
+    else if (R->isUnion() || F->getOutermost() == Made->getOutermost())
       Why = Name + " is read, but the union does not hold it: it is being "
                    "given '" + Made->getName().str() + "'";
     else

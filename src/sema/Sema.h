@@ -62,6 +62,7 @@ class TypedChecker;
 ///   TypedChecker.h     expressions, translated by those rules
 ///   TypedUses.cpp      what running an expression takes
 ///   SemaLambda.cpp     lambdas
+///   SemaLocalClass.cpp classes declared in functions
 ///   SemaImmediate.cpp  consteval functions
 ///   ConstantEval.cpp   values worked out while compiling
 ///   Literals.cpp       what a literal says
@@ -603,6 +604,9 @@ private:
   /// checks the ones written "= default".
   void declareSpecialMembers(RecordDecl *R);
   void workOutSpecialMembers(RecordDecl *R);
+  /// Reports a class with a union that only its own destructor can destroy,
+  /// and that has none.
+  void requireDestructor(const RecordDecl *R);
   /// The part of it for a union.
   void declareUnionSpecialMembers(RecordDecl *R);
   FunctionDecl *createImplicitMember(RecordDecl *R,
@@ -810,7 +814,10 @@ private:
   llvm::StringRef noThisFunction() const;
   /// The function the code being checked is written in, through the
   /// lambdas around it.
-  const FunctionDecl *outermostFunction() const;
+  const FunctionDecl *outermostFunction() const {
+    return outermostFunction(CurFunction);
+  }
+  static const FunctionDecl *outermostFunction(const FunctionDecl *F);
 
   /// Friends (spec §5.1). What "friend class X;" and "template<...>
   /// friend class X;" name, worked out before anything else in the
@@ -865,6 +872,15 @@ private:
   QualType checkLambda(LambdaExpr *E);
   /// The closure type whose operator() is being checked, or null.
   const ClosureInfo *currentClosure() const;
+  /// The classes declared in functions that the code being checked is in,
+  /// innermost first: it is code of a member of the first, say, and that is
+  /// declared in a member function of the second.
+  llvm::SmallVector<const LocalClassInfo *, 1> localClassesAround() const;
+  /// What the lambda or the local classes the code is in know about static
+  /// variable V of a function around them, or about a name bound to a member
+  /// of one. Null if V is of the function being checked itself.
+  const StaticLocalRef *findStaticAround(const VarDecl *V) const;
+  const BindingInfo *findBindingAround(const VarDecl *V) const;
   /// The class of the object a member named on its own belongs to: the
   /// current class, or inside a lambda the class whose member function
   /// it is written in. Null if there is none.
@@ -1298,10 +1314,35 @@ private:
   /// What the enums declared inside R are stored as.
   /// "enum class E { ... };" inside a function body.
   void checkLocalEnum(EnumDeclStmt *S);
+  hir::Stmt *checkLocalClass(RecordDeclStmt *S);
+  /// "union { int32_t i; float f; };" in a function: declares V, an object
+  /// of R, and the names of its members. Those are the members themselves,
+  /// not references to them: "f = 1.0f" makes f the one the union holds.
+  hir::Stmt *checkLocalUnion(VarDecl *V, const RecordDecl *R);
+  /// Whether D names a member of such a union.
+  bool isUnionMemberName(const Decl *D) const;
+  /// Of a class declared in a function: what stands for the function's
+  /// variables, which it can ask the type of and not use, as in C++.
+  llvm::DenseSet<const Decl *> OutOfReach;
+  void rejectOutOfReach(const Decl *D, llvm::SMRange Range);
+  /// The static local variables a lambda or a local class can use.
+  struct StaticNames {
+    llvm::SmallVector<StaticLocalRef, 2> Vars;
+    llvm::SmallVector<const BindingInfo *, 2> Bindings;
+  };
+  /// Adds V, static in the function being checked or in one around it.
+  void addStatic(const VarDecl *V, StaticNames &Out);
+  /// The constant that local variable V is to a lambda or a class in the
+  /// function: the value of a constexpr variable of a built-in type can be
+  /// used as it is, as in C++ (no "odr-use"). Null for any other.
+  ConstantDecl *localConstant(const VarDecl *V);
+  /// Writes down where a class made in the function being checked is:
+  /// everything but its variables and template parameters.
+  void rememberPlace(Surroundings &Info);
   /// "using T = ...;" inside a function body.
   void checkLocalAlias(AliasDeclStmt *S);
   /// How many enums each function has declared so far.
-  llvm::DenseMap<const FunctionDecl *, unsigned> LocalEnumCounts;
+  llvm::DenseMap<const FunctionDecl *, unsigned> LocalTypeCounts;
   /// "using enum Color;": declares the names of the enum in the innermost
   /// scope.
   void checkUsingEnum(UsingEnumStmt *S);

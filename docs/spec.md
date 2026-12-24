@@ -1207,7 +1207,26 @@ union Storage {                                  // optional<T> 的存储
 - **union 作为成员**：包着它的类按普通规则办，union 不能拷贝时这个类也不能自动拷贝，要自己写。
 - **别名规则（§11）**：通过 union 的成员读写，按"可能和任何读写重叠"处理，不参与按类型的别名优化。先 `u.value = 1`，再通过一个 `int64_t*` 写，再读 `u.value`，读到的是后写的值。clang 也是这样做的。
 - 和 C++ 不同的：缺析构函数在定义处就报（上面）；共同的开头（common initial sequence）在运行时可以经由另一个成员读，和 C++ 一样，编译期报错，也和 C++ 一样（[expr.const]/5.10）。逐条对照见 `docs/audit/class.union.md`。
-- **还没有的**：没有名字的 union（成员直接成为外层类、外层作用域的名字），在函数里和类里都报 "a union needs a name"。
+- **没有名字的 union**（C++ 的匿名 union，[class.union.anon]）。写在类里或者函数里，它的成员直接用自己的名字，像外层类的成员、函数里的变量一样：
+
+  ```cpp
+  struct Value {
+      bool is_int = true;
+      union { int64_t i = 0; double d; };      // v.i、v.d
+  };
+  int32_t main() {
+      Value v{.is_int = false, .d = 2.5};
+      union { int32_t n = 1; float f; };       // n 和 f 是同一块内存
+      f = 1.5f;                                 // 现在放的是 f
+      return 0;
+  }
+  ```
+
+  - 里面只能有数据成员、`static_assert` 和另一个没有名字的 union；没有成员函数、嵌套类型、`private`。成员的名字不能和外层的别的名字重复。
+  - 在类里，它的成员在构造函数的初始化列表、`{.d = 2.5}`、访问控制、`decltype` 里都和普通成员一样；最多一个有默认值，那就是新对象里放的。成员需要析构时，由外层类的析构函数负责，所以外层类必须写一个带函数体的析构函数。拷贝也是：有一个成员不能按字节拷贝，外层类就要自己写拷贝。
+  - 在函数里，必须有一个成员有默认值（§3.2，C++ 里可以没有）。成员不能需要析构：没有谁能写它的析构函数。lambda 不能捕获它的成员，和 C++ 一样，要写 `[&n = n]` 或者 `[n = n]`。
+  - 函数里的不能是 `static`，命名空间作用域没有这种 union（C++ 两处都可以，后者必须写 `static`）：给它一个名字，再声明变量。
+  - 结构化绑定不能拆有这种 union 的类。
 - 没有构造函数的 union 用 `U{x}` 从第一个成员开始，用 `U{.d = 1.0}` 从别的成员开始。
 - 实现：`RecordDecl` 多了一个种类（`struct`/`class`/`union`）。KIR 里取 union 的成员还是 `field` 指令；LLVM IR 里 union 是一个大小和对齐正确的整数数组，`field` 就是原地址。
 
@@ -1413,7 +1432,26 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
   - 类模板里的嵌套类不是模板，但每个实例各有一份：`List<int32_t>::iterator` 和 `List<double>::iterator` 是不同的类型。它看得见模板参数，类名 `List` 在里面指的是 `List<T>`。成员函数和外层类的一样，用到才检查、才生成。
   - 符号名里嵌套类跟在外层类后面：`int32_t geo::Shape::Size::area() const` 是 `_KN3geo_5Shape4Size4areaK`，作参数类型时是 `M` 加外层类再加名字，和类里的枚举一样。
   - 还没有的：类里的类模板（`template<class U> struct X` 写在类里）；嵌套类的前置声明 `struct Inner;` 和在外面定义 `struct Outer::Inner { ... };`（Kern 不需要前置声明，嵌套类写在外层类里）。
-- 还没有：**函数里的类**（局部类，C++ [class.local]）。写了报错说明还没实现，整个类跳过；把它写到命名空间作用域或类里。
+- **函数里的类**（局部类，C++ [class.local]）。写在函数、成员函数、lambda、模板的函数体里都可以，可以有基类、虚函数、嵌套类型、运算符，可以做模板实参、从返回 `auto` 的函数返回：
+
+  ```cpp
+  std::unique_ptr<Shape> square(double side) {
+      struct Square : Shape {
+          double side;
+          Square(double s) : side{s} {}
+          double area() const override { return side * side; }
+      };
+      return std::make_unique<Square>(side);
+  }
+  ```
+
+  - 从声明的地方到所在的块结束可以用，和变量一样；用之前要先有定义，没有前置声明（C++ 有）。类里面的名字仍然不分先后。
+  - 类里能用函数里在它前面声明的类型、枚举、`static` 变量、`constexpr` 的内建类型变量。**不能用函数的参数和普通变量**：对象可以活得比这次调用久。要用就给类一个成员。只问类型的可以（`sizeof(x)`、`decltype(x)`）。默认实参里连 `static` 变量也不能用。都和 C++ 一样。
+  - 在成员函数里声明的，能访问的和这个成员函数一样多（`private` 也可以），但没有外层对象的 `this`。
+  - 不能有静态数据成员、成员模板、带函数体的友元函数，成员函数必须在类里定义，类本身不能是模板。都是 C++ 的规则。静态变量写在函数里，类的前面。
+  - 函数模板的每个实例、泛型 lambda 的每个实例各有自己的类；`static` 变量也各有一份。它的成员函数在函数模板实例化时全部检查，没有调用的也查，和 C++ 一样。
+  - 符号名是 `Z`、函数的符号名、`E`、在函数里的序号、`_`、类名，和局部枚举一样。模块：`export` 的模板里的类是接口的一部分，改了会重编用到它的模块；普通函数里的不是。
+  - 测试：`test/audit/class-local.kn`、`test/modules/local-classes.kn`。逐条对照见 `docs/audit/class.local.md`。
 - **`[[no_unique_address]]`** 写在数据成员前面，和 C++20 一样，布局和 clang 相同（§5.7）。成员的类型是没有数据的类时（没有成员，或者成员全都是这样不占空间的成员），它不占空间：`struct Owner { T* p; [[no_unique_address]] D d; };` 在 `D` 没有数据时和一个指针一样大，`std::unique_ptr` 的删除器就是这样放的。它放在偏移 0；那里已经有一个同类的对象时（两个同类对象不能在同一个地址），放到已有数据之后。成员的类型有数据时，后面的成员可以放进它末尾的填充里（规则和基类一样，见 §5.7）。拷贝、赋值一个空的成员不读写任何字节，构造函数和析构函数照常调用。单独的一个空类对象仍然占一个字节。和 C++ 的差别：C++ 允许实现忽略这个属性（MSVC 就忽略，要写 `[[msvc::no_unique_address]]`），Kern 规定一定生效。
 
 ### 5.2 构造函数

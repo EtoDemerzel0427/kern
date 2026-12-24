@@ -77,6 +77,19 @@ void Sema::reportCycle(const Decl *D, Property P, llvm::SMLoc Loc,
 
 void Sema::whereWritten(const Decl *D, llvm::function_ref<void()> WorkOut) {
   const auto *R = dyn_cast<RecordDecl>(D);
+  if (R && R->getLocal()) {
+    // Part of the code of the function, whose record of what was looked up
+    // it shares.
+    ContextSwitch Switch(*this);
+    CurModule = const_cast<ModuleDecl *>(R->getModule());
+    CurFile = WrittenIn.lookup(R);
+    CurUses = Switch.outer().CurUses;
+    InstantiationDepth = Switch.outer().InstantiationDepth;
+    InInstantiation = R->isTemplated();
+    CurRecord = R;
+    WorkOut();
+    return;
+  }
   if (R && R->isInstantiated()) {
     inClassOf(R, WorkOut);
     return;
@@ -204,6 +217,9 @@ void Sema::askBases(const RecordDecl *R) {
 }
 
 bool Sema::askNamedField(const FieldDecl *F, llvm::SMLoc Loc) {
+  if (F->getParent() && F->getParent()->getUnionMember() &&
+      !askNamedField(F->getParent()->getUnionMember(), Loc))
+    return false;
   if (F->isKnown(Property::Type) || !F->getParent())
     return true;
   if (F->isAsked(Property::Type)) {

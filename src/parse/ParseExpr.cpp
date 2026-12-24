@@ -1618,9 +1618,10 @@ void Parser::noteNameUse(llvm::StringRef Name, llvm::SMRange Range) {
       continue;
     auto *Seen =
         llvm::find_if(L.Uses, [&](const NameUse &U) { return U.Name == Name; });
+    bool Unevaluated = InUnevaluated || L.InLocalClass;
     if (Seen == L.Uses.end())
-      L.Uses.push_back({Name, Range, /*AddressTaken=*/false, InUnevaluated});
-    else if (Seen->Unevaluated && !InUnevaluated) {
+      L.Uses.push_back({Name, Range, /*AddressTaken=*/false, Unevaluated});
+    else if (Seen->Unevaluated && !Unevaluated) {
       // Reported, if it is not captured, where the variable is needed.
       Seen->Unevaluated = false;
       Seen->Range = Range;
@@ -1636,7 +1637,7 @@ void Parser::noteAddressTaken(llvm::StringRef Name) {
       break;
     }
   for (OpenLambda &L : OpenLambdas) {
-    if (L.LocalsBase < DeclaredAt)
+    if (L.LocalsBase < DeclaredAt || L.InLocalClass)
       continue;
     for (NameUse &U : L.Uses)
       if (U.Name == Name)
@@ -1646,7 +1647,7 @@ void Parser::noteAddressTaken(llvm::StringRef Name) {
 
 void Parser::noteThisUse(llvm::SMLoc Loc) {
   for (OpenLambda &L : OpenLambdas)
-    if (!L.ThisUse.isValid())
+    if (!L.ThisUse.isValid() && !L.InLocalClass)
       L.ThisUse = Loc;
 }
 

@@ -1,0 +1,35 @@
+// Classes declared in functions, across modules (spec §5.1). One in a
+// template is part of what other modules compile against; one in another
+// function is not.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/local-classes/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD:      compiling shape
+// COLD-NEXT: compiling other
+// COLD-NEXT: compiling (root)
+// FIRST:      5 10
+// FIRST-NEXT: <7> <7> <1.5>
+// FIRST-NEXT: 1 2 3
+// FIRST-NEXT: 2
+
+// Another member: whoever holds an object is compiled again.
+// RUN: cp %S/Inputs/local-classes/edit-member.kn %t/src/shape/s.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=MEMBER
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// MEMBER:      compiling shape
+// MEMBER:      compiling (root)
+// SECOND:      5 10
+// SECOND-NEXT: <7> <7> <1.5>
+
+// The body of a member function of a class nobody outside sees.
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a
+// RUN: cp %S/Inputs/local-classes/src/shape/s.kn %t/src/shape/s.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -o %t/a
+// RUN: cp %S/Inputs/local-classes/edit-hidden.kn %t/src/shape/s.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=HIDDEN
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD --match-full-lines
+// HIDDEN:      compiling shape
+// HIDDEN-NEXT: up to date other
+// HIDDEN-NEXT: up to date (root)
+// THIRD:       11

@@ -71,6 +71,8 @@ public:
 
     void append(const DeclSkeleton &Other);
   };
+  /// Past the "[[...]]" at I, if there are any.
+  static size_t afterAttributes(llvm::ArrayRef<Token> Tokens, size_t I);
   /// Adds what Tokens declare to Out. A module made of several files skims
   /// them all into one skeleton.
   static void skimDeclarations(llvm::ArrayRef<Token> Tokens,
@@ -332,6 +334,10 @@ private:
     size_t LocalsBase;
     llvm::SmallVector<NameUse, 8> Uses;
     llvm::SMLoc ThisUse;
+    /// While a class declared in its body is parsed: the class can say what
+    /// the variables around it are, but not use them, so it is no reason to
+    /// capture one.
+    bool InLocalClass = false;
   };
   llvm::SmallVector<OpenLambda, 2> OpenLambdas;
   /// In the operand of decltype or sizeof, or the body of a
@@ -465,6 +471,9 @@ private:
   bool checkFriendFunction(llvm::SMLoc FriendLoc, FunctionDecl *F);
   void parseTemplateFriend(
       llvm::SmallVectorImpl<RecordDecl::FriendTemplateName> &Out);
+  RecordDecl *parseAnonymousUnion(AccessSpecifier Access);
+  FieldDecl *createUnionMember(RecordDecl *Union, AccessSpecifier Access,
+                               unsigned Index);
   Decl *parseMember(AccessSpecifier Access, unsigned Index,
                     llvm::StringRef ClassName);
 
@@ -667,8 +676,15 @@ private:
     /// How many LocalNames there were: a variable of the same name declared
     /// after the type, in a block inside, hides it.
     size_t Before;
+    /// For a class: what the types declared inside it are filed under in
+    /// TypeNames, as "Outer::Inner" is. Two functions can each have a class
+    /// of one name, so its place is part of this.
+    std::string Path;
   };
   llvm::SmallVector<LocalType, 2> LocalTypeNames;
+  /// "Point::Kind" with Point a class of the function being parsed: the
+  /// same with the path of the class. Else Name as it is.
+  std::string localTypePath(llvm::StringRef Name) const;
   bool isLocalTypeName(llvm::StringRef Name, bool IgnoreLocals = false) const {
     for (const LocalType &T : llvm::reverse(LocalTypeNames))
       if (T.Name == Name)
@@ -679,8 +695,8 @@ private:
                    Name);
     return false;
   }
-  void noteLocalType(llvm::StringRef Name) {
-    LocalTypeNames.push_back({Name, LocalNames.size()});
+  void noteLocalType(llvm::StringRef Name, std::string Path = {}) {
+    LocalTypeNames.push_back({Name, LocalNames.size(), std::move(Path)});
   }
   /// The types declared inside the class being parsed and the classes
   /// around it (ClassScope).
@@ -832,6 +848,14 @@ private:
   void rejectMemberSpecifiers(const char *What);
   /// Local: in a function, where it is a name of the block.
   Decl *parseEnum(bool Local = false);
+  /// "struct Point { ... };" in a function.
+  Stmt *parseLocalClass();
+  Stmt *parseLocalUnion();
+  /// Runs Parse, which reads a class in a function: its code is not code of
+  /// the function or of the lambdas around it.
+  RecordDecl *insideLocalClass(llvm::function_ref<RecordDecl *()> Parse);
+  /// Reports what such a class, or one inside it, cannot have, and drops it.
+  void rejectLocalMembers(RecordDecl *R);
   /// After a type in an expression: "::Name" makes it a name of an enum.
   Expr *parseEnumerator(TypeRepr *Type, llvm::SMLoc Start);
   /// How many tokens at Offset name a concept: "Key", "ds::Key",

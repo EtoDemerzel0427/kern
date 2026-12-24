@@ -351,6 +351,9 @@ void Lowerer::Impl::memberInits(const FunctionDecl *Ctor) {
         // The value comes from the member initializer list, else from the
         // member's default, else from its type's default constructor.
         const hir::Expr *Init = Code->initOf(F);
+        // An anonymous union may hold no member.
+        if (F->getAnonymousUnion() && !Init && !F->getDefaultInit())
+          return;
         FullExpr Scope(*this);
         if (Value VTT = vttIfNeeded(F)) {
           baseInit(Init, Addr, RecordDecl::classOf(F), VTT);

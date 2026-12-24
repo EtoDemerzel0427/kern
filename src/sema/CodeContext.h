@@ -115,7 +115,7 @@ public:
   /// Around the body of a lambda: where a name means what it does in the
   /// functions the lambda is written in (ClosureInfo::LocalNames), unless
   /// this scope has it.
-  const ClosureInfo *Lambda = nullptr;
+  const Surroundings *Lambda = nullptr;
 
 private:
   Scope *&Current;

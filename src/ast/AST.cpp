@@ -688,12 +688,24 @@ bool kern::FunctionDecl::isInClosure() const {
   return Parent && Parent->isClosure();
 }
 
+bool kern::FunctionDecl::isInLocalType() const {
+  return isInClosure() || (Parent && Parent->getLocal());
+}
+
+bool kern::RecordDecl::isLocalTemplated() const {
+  return getLocal()->Enclosing->isMadeByUsers();
+}
+
 bool kern::FunctionDecl::isMadeByUsers() const {
   for (const FunctionDecl *F = this; F;) {
     if (F->isInstantiated())
       return true;
-    if (!F->isInClosure())
+    if (!F->isInLocalType())
       return false;
+    if (const LocalClassInfo *L = F->getParent()->getLocal()) {
+      F = L->Enclosing;
+      continue;
+    }
     // A lambda in the value of a constant: every module that copies the
     // constant may need it (spec §6.1).
     const ClosureInfo *C = F->getParent()->getClosure();
@@ -707,6 +719,13 @@ bool kern::FunctionDecl::isMadeByUsers() const {
 bool kern::FunctionDecl::isMain() const {
   return !Parent && getName() == "main" &&
          (!getModule() || getModule()->isRoot());
+}
+
+const kern::FieldDecl *kern::FieldDecl::getOutermost() const {
+  const FieldDecl *F = this;
+  while (F->Parent && F->Parent->getUnionMember())
+    F = F->Parent->getUnionMember();
+  return F;
 }
 
 const kern::PackDecl *
@@ -769,7 +788,7 @@ std::string kern::EnumDecl::getQualifiedName() const {
 }
 
 std::string kern::RecordDecl::getQualifiedName() const {
-  std::string Name = getName().str();
+  std::string Name = isAnonymous() ? "(anonymous union)" : getName().str();
   // "list<int32_t>::node"
   if (ParentClass)
     Name = ParentClass->getQualifiedName() + "::" + Name;
@@ -979,6 +998,13 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     Copy->setAccess(N->getAccess());
     Copy->setParentClass(New);
     Nested.push_back(Copy);
+    // The member an anonymous union is the type of. There are no packs of
+    // them, but there can be packs in front.
+    if (const FieldDecl *Of = N->getUnionMember())
+      for (FieldDecl *F : Fields)
+        if (F->getNameLoc() == Of->getNameLoc() && F->getName().empty() &&
+            !F->isBase())
+          Copy->setUnionMember(F);
   }
   New->setNested(Ctx.copyArray<RecordDecl *>(Nested));
   // "using Ts::operator()...;" becomes one for each element of the pack.

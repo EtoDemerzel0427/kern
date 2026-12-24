@@ -540,6 +540,10 @@ public:
   void setClosureConversion() { IsClosureConversion = true; }
   /// The operator() of a lambda's closure type, or an instance of it.
   bool isInClosure() const;
+  /// Whether it is a member of a class made inside a function: a lambda's
+  /// closure type or a class declared there. Its code is made with that of
+  /// the function, in every module that needs it.
+  bool isInLocalType() const;
   /// Whether every module that uses the function makes it itself: one
   /// made from a template, or the operator() of a lambda written in one
   /// or in the value of a constant.
@@ -832,6 +836,7 @@ public:
   /// The "= value" written after the member, or null. It is used whenever
   /// an object is created without a value for this member.
   Expr *getDefaultInit() const { return DefaultInit; }
+  void setDefaultInit(Expr *E) { DefaultInit = E; }
   /// The default value calls an immediate function: as for a default
   /// argument (ParamDecl::isComputedPerUse), that is computed for each
   /// constructor and each aggregate initialization that uses it.
@@ -889,6 +894,18 @@ public:
   /// The class the member belongs to.
   const RecordDecl *getParent() const { return Parent; }
   void setParent(const RecordDecl *R) { Parent = R; }
+  /// "union { int32_t i; float f; };" in a class (C++ [class.union.anon]):
+  /// a member without a name, and i and f are named as members of the class.
+  /// The union it is made of; null for every other member.
+  RecordDecl *getAnonymousUnion() const { return AnonymousUnion; }
+  void setAnonymousUnion(RecordDecl *R) { AnonymousUnion = R; }
+  /// For a member of an anonymous union: the member of the class around
+  /// it that holds this one, through any number of them. Every other
+  /// member itself.
+  const FieldDecl *getOutermost() const;
+  /// The class whose member this is by name: getParent(), or the class
+  /// around the anonymous unions.
+  const RecordDecl *getOwner() const { return getOutermost()->getParent(); }
   static bool classof(const Decl *D) { return D->getKind() == K_Field; }
 
 private:
@@ -901,6 +918,7 @@ private:
   int PackIndex = -1;
   Expr *Bound = nullptr;
   const RecordDecl *Parent = nullptr;
+  RecordDecl *AnonymousUnion = nullptr;
   bool NoUniqueAddress = false;
   bool Mutable = false;
   bool ComputedPerUse = false;
@@ -973,32 +991,24 @@ struct BindingInfo {
   unsigned Element = 0;
 };
 
-struct ClosureInfo {
-  const LambdaExpr *Lambda = nullptr;
-  /// The function the lambda is written in: another lambda's operator()
-  /// for one inside another.
+/// Where a class is written that is made inside a function: the closure type
+/// of a lambda, or a class declared there. The names of the function are gone
+/// by the time some of its code is checked, so what they mean is kept here.
+struct Surroundings {
+  /// The function the class is written in: a lambda's operator() for one
+  /// inside a lambda.
   const FunctionDecl *Enclosing = nullptr;
-  /// Outside every function: the constant or constinit variable at
-  /// namespace scope, or static one of a class, whose initializer the
-  /// lambda is in. With neither, it is in a static_assert or in the value
-  /// of a name of an enum, and its code only ever runs while compiling.
-  const VarDecl *Variable = nullptr;
-  /// The class whose member function the lambda is written in, through
-  /// enclosing lambdas, or null. The body has its access to members, and
-  /// names its members if 'this' is captured.
+  /// The class whose member function that is, through enclosing lambdas, or
+  /// null. The code has its access to members.
   const RecordDecl *Owner = nullptr;
+  /// The variables a lambda captured; none for a class declared in a
+  /// function.
   llvm::ArrayRef<ClosureCapture> Captures;
-  /// What '*this' is in the enclosing code, captured or not: operands that
-  /// are not evaluated can name it. Null where there is none.
-  QualType OuterObject;
-  /// The member holding 'this' (a pointer) or '*this' (a copy), or null.
-  const FieldDecl *ThisField = nullptr;
-  /// For a generic lambda, whose operator() is checked when it is called:
-  /// what the names of the enclosing code it may use stand for, the
-  /// template parameters of the enclosing function and its class.
+  /// What the names of the enclosing code stand for that it can use:
+  /// template parameters, constants, static variables.
   llvm::ArrayRef<Decl *> Outer;
-  /// The static local variables of the enclosing functions the body
-  /// names; a lambda uses them without capturing them, as in C++.
+  /// The static local variables of the enclosing functions among them; they
+  /// are used without a capture, as in C++.
   llvm::ArrayRef<StaticLocalRef> StaticLocals;
   const StaticLocalRef *findStatic(const VarDecl *V) const {
     for (const StaticLocalRef &S : StaticLocals)
@@ -1007,8 +1017,14 @@ struct ClosureInfo {
     return nullptr;
   }
   /// The names of members of those variables ("static auto [a, b] = e;")
-  /// that the body uses.
+  /// among them.
   llvm::ArrayRef<const BindingInfo *> StaticBindings;
+  const BindingInfo *findStaticBinding(const VarDecl *Name) const {
+    for (const BindingInfo *Bound : StaticBindings)
+      if (Bound->Name == Name)
+        return Bound;
+    return nullptr;
+  }
   /// What else the scopes of the enclosing functions declare that needs no
   /// capture, innermost first: types, and what "using enum" and
   /// using-declarations brought in.
@@ -1017,12 +1033,26 @@ struct ClosureInfo {
   llvm::ArrayRef<const UsingDecl *> Usings;
   /// The modules of "using namespace geom;" there.
   llvm::ArrayRef<const ModuleDecl *> Namespaces;
-  const BindingInfo *findStaticBinding(const VarDecl *Name) const {
-    for (const BindingInfo *Bound : StaticBindings)
-      if (Bound->Name == Name)
-        return Bound;
-    return nullptr;
-  }
+};
+
+/// "void f() { struct S { ... }; }": C++'s local class (spec §5.1).
+struct LocalClassInfo : Surroundings {
+  /// Its number among the types declared in the function.
+  unsigned Index = 0;
+};
+
+struct ClosureInfo : Surroundings {
+  const LambdaExpr *Lambda = nullptr;
+  /// Outside every function: the constant or constinit variable at
+  /// namespace scope, or static one of a class, whose initializer the
+  /// lambda is in. With neither, it is in a static_assert or in the value
+  /// of a name of an enum, and its code only ever runs while compiling.
+  const VarDecl *Variable = nullptr;
+  /// What '*this' is in the enclosing code, captured or not: operands that
+  /// are not evaluated can name it. Null where there is none.
+  QualType OuterObject;
+  /// The member holding 'this' (a pointer) or '*this' (a copy), or null.
+  const FieldDecl *ThisField = nullptr;
 
   /// The capture a member of the closure type holds.
   const ClosureCapture *find(const FieldDecl *F) const {
@@ -1143,13 +1173,28 @@ public:
   /// Whether the way to B goes through a virtual base, so that where B is
   /// depends on the class of the whole object.
   bool isVirtualPath(const RecordDecl *B) const;
-  /// A member that is not a pack.
+  /// A member that is not a pack. One of an anonymous union in the class
+  /// is found as well (FieldDecl::getOwner).
   const FieldDecl *findField(llvm::StringRef Name) const {
-    for (const FieldDecl *F : Fields)
-      if (F->getName() == Name && !F->isPack())
+    for (const FieldDecl *F : Fields) {
+      if (const RecordDecl *Union = F->getAnonymousUnion()) {
+        if (const FieldDecl *Inner = Union->findField(Name))
+          return Inner;
+      } else if (F->getName() == Name && !F->isPack()) {
         return F;
+      }
+    }
     return nullptr;
   }
+  /// A union without a name: the member of the class around it that it is
+  /// the type of. Null for every other class.
+  const FieldDecl *getUnionMember() const { return UnionMember; }
+  void setUnionMember(FieldDecl *F) {
+    UnionMember = F;
+    F->setAnonymousUnion(this);
+  }
+  /// Whether this is a union without a name.
+  bool isAnonymous() const { return isUnion() && getName().empty(); }
   /// The member packs of a class made from a template: for "Ts... elems;"
   /// the pack 'elems', whose elements are the FieldDecls it became.
   llvm::ArrayRef<PackDecl *> getFieldPacks() const { return FieldPacks; }
@@ -1337,6 +1382,11 @@ public:
   /// Whether the class is made from a template: an instantiation, or a
   /// class declared inside one ("list<int32_t>::node").
   bool isInstantiated() const { return getInstantiation() != nullptr; }
+  /// Whether its code can depend on template arguments: also for a class
+  /// declared in a function made from a template.
+  bool isTemplated() const {
+    return isInstantiated() || (getLocal() && isLocalTemplated());
+  }
   /// The instantiation this class is, or is declared inside; null if
   /// none.
   const RecordDecl *getInstantiation() const;
@@ -1491,6 +1541,21 @@ public:
   const ClosureInfo *getClosure() const { return Closure; }
   void setClosure(const ClosureInfo *C) { Closure = C; }
   bool isClosure() const { return Closure != nullptr; }
+  /// For a class declared inside a function, and those declared inside it:
+  /// where it is. Null for every other class, a closure type included.
+  const LocalClassInfo *getLocal() const {
+    const RecordDecl *R = this;
+    while (R->ParentClass)
+      R = R->ParentClass;
+    return R->Local;
+  }
+  void setLocal(const LocalClassInfo *L) { Local = L; }
+  /// The class whose code this one is written in: the class it is declared
+  /// inside, or the one whose member function it is declared in. Null if
+  /// there is none.
+  const RecordDecl *getClassAround() const {
+    return ParentClass ? ParentClass : Local ? Local->Owner : nullptr;
+  }
   /// "template<typename T> constexpr bool x_v = ...;" (spec §8.6): a
   /// variable template is kept as a class template whose classes have
   /// one static member, the variable, with the template's name. So its
@@ -1525,6 +1590,8 @@ public:
 
 private:
   const ClosureInfo *Closure = nullptr;
+  const LocalClassInfo *Local = nullptr;
+  bool isLocalTemplated() const;
   llvm::ArrayRef<const FunctionDecl *> VTableOwners;
   const TemplateDecl *PatternTemplate = nullptr;
   llvm::ArrayRef<TemplateArg> PatternArgs;
@@ -1550,6 +1617,7 @@ private:
   llvm::ArrayRef<const TemplateDecl *> FriendClassTemplates;
   llvm::ArrayRef<const FunctionDecl *> FriendFunctions;
   const RecordDecl *ParentClass = nullptr;
+  const FieldDecl *UnionMember = nullptr;
   AccessSpecifier Access = AccessSpecifier::Public;
   FunctionDecl *Destructor;
   FunctionDecl *CopyCtor = nullptr;

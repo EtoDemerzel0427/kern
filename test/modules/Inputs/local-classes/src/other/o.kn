@@ -1,0 +1,5 @@
+import std;
+import shape;
+
+export int32_t more() { return shape::calls<int32_t>(); }
+export std::string text() { return shape::wrap(7)->name(); }

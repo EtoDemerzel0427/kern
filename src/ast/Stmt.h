@@ -41,6 +41,7 @@ public:
     K_Switch,
     K_Fallthrough,
     K_EnumDecl,
+    K_RecordDecl,
     K_AliasDecl,
     K_UsingEnum,
     K_Using,
@@ -102,6 +103,24 @@ public:
 
 private:
   EnumDecl *D;
+};
+
+/// "struct Point { ... };" inside a function: a type until the end of the
+/// block. What is written; as for an enum, each function body that is
+/// checked gets a class of its own made from it (Sema::checkLocalClass).
+class RecordDeclStmt : public Stmt {
+public:
+  RecordDeclStmt(RecordDecl *D, llvm::SMRange Range, VarDecl *Object = nullptr)
+      : Stmt(K_RecordDecl, Range), D(D), Object(Object) {}
+  RecordDecl *getDecl() const { return D; }
+  /// "union { int32_t i; float f; };": the variable without a name that it
+  /// declares; i and f are names of its members (VarDecl::getBindings).
+  VarDecl *getObject() const { return Object; }
+  static bool classof(const Stmt *S) { return S->getKind() == K_RecordDecl; }
+
+private:
+  RecordDecl *D;
+  VarDecl *Object;
 };
 
 /// "using T = int32_t;" inside a function: a name for the type until the

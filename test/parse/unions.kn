@@ -12,7 +12,7 @@ union Base : Plain {
 };
 
 union {
-// CHECK-DAG: :[[@LINE-1]]:7: error: a union needs a name; a union without one, whose members become names of the scope around it, is not implemented
+// CHECK-DAG: :[[@LINE-1]]:7: error: a union at the top of a file needs a name; one without a name is written in a class or a function, where its members become names of the scope around it
     int32_t x;
 };
 
@@ -27,7 +27,7 @@ union WithObject { int32_t i; } object{1};
 WithObject kept{2};
 
 int32_t f() {
-    union { int32_t a; float b; };
-// CHECK-DAG: :[[@LINE-1]]:5: error: a union needs a name; a union without one, whose members become names of the scope around it, is not implemented
+    static union { int32_t a = 0; float b; };
+// CHECK-DAG: :[[@LINE-1]]:12: error: a union without a name cannot be 'static'; give it a name and declare a static variable of it
     return 0;
 }

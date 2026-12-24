@@ -161,7 +161,10 @@ void Dumper::dump(const Decl *D) {
       break;
     }
     header("FieldDecl", F->getLoc()) << ' ' << F->getName();
-    type(F->getTypeRepr());
+    if (F->getAnonymousUnion())
+      OS << "union";
+    else
+      type(F->getTypeRepr());
     if (F->isPack())
       OS << " pack";
     if (F->isNoUniqueAddress())
@@ -340,6 +343,9 @@ void Dumper::dump(const Stmt *S) {
     dump(cast<DeclStmt>(S)->getVar());
     return;
   }
+  case Stmt::K_RecordDecl:
+    dump(cast<RecordDeclStmt>(S)->getDecl());
+    return;
   case Stmt::K_EnumDecl:
     dump(cast<EnumDeclStmt>(S)->getDecl());
     return;

@@ -26,6 +26,9 @@ Expr *withoutParens(Expr *E);
 /// says what it is for afterwards (initialize, finish).
 class TypedChecker {
 public:
+  /// The member that value I of "S{1, 2}" is for (TypedCreate.cpp).
+  static const FieldDecl *memberFor(const RecordDecl *R, size_t I);
+
   TypedChecker(Sema &S, hir::Body &Out) : S(S), Ctx(S.Ctx), Out(Out) {}
 
   //===--- Full expressions -----------------------------------------------===//
@@ -40,6 +43,10 @@ public:
   hir::Expr *returned(Expr *E, QualType T);
   hir::Expr *returned(Operand O, QualType T);
   /// What a name of a structured binding stands for, in the variable.
+  /// A value of member F as a value of the anonymous unions it is in: of
+  /// the member of Whole that they are.
+  hir::Expr *inUnions(const FieldDecl *F, hir::Expr *Value,
+                      const RecordDecl *Whole);
   hir::Expr *bound(const BindingInfo &B, llvm::SMLoc Loc);
   /// H, one of the above, is all of a full expression: what running it takes
   /// is found (Sema::findUses). For null, what is known of the parts is,

@@ -950,7 +950,7 @@ int32_t main() {
     namespace n = std;
     using T = int32_t;
     typedef int32_t U; // expect-error: 'typedef' is not part of Kern
-    struct S { int32_t a; }; // expect-error: a class inside a function is not implemented yet
+    struct S { int32_t a; };
     int32_t a = 1, b = 2; // expect-error: a declaration introduces exactly one name
     return 0;
 }

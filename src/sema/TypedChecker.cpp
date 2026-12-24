@@ -314,6 +314,9 @@ hir::Expr *TypedChecker::toBase(hir::Expr *Place, const RecordDecl *Base) {
 
 hir::Expr *TypedChecker::field(hir::Expr *Object, const FieldDecl *F,
                                llvm::SMLoc Loc) {
+  // A member of an anonymous union: first the union.
+  if (const FieldDecl *Union = F->getParent()->getUnionMember())
+    Object = field(Object, Union, Loc);
   bool Const = Object->Ty.isConst();
   Object = toBase(Object, F->getParent());
   // What a reference member names has nothing to do with this object.
@@ -327,6 +330,19 @@ hir::Expr *TypedChecker::field(hir::Expr *Object, const FieldDecl *F,
                           Object->Cat, Loc);
 }
 
+hir::Expr *TypedChecker::inUnions(const FieldDecl *F, hir::Expr *Value,
+                                  const RecordDecl *Whole) {
+  for (; F->getParent() != Whole && F->getParent()->getUnionMember();
+       F = F->getParent()->getUnionMember()) {
+    llvm::SmallVector<hir::Expr *, 4> Members(F->getIndex());
+    Members.push_back(Value);
+    Value =
+        make<hir::Aggregate>(hir::Kind::Aggregate, Out.list(Members),
+                             Value->Loc, F->getParent()->getType(), Value->Loc);
+  }
+  return Value;
+}
+
 hir::Expr *TypedChecker::convertValue(hir::Expr *V, QualType To,
                                       llvm::SMLoc Loc) {
   if (!V || V->Ty.getType() == To.getType())
@@ -337,19 +353,21 @@ hir::Expr *TypedChecker::convertValue(hir::Expr *V, QualType To,
 hir::Expr *TypedChecker::variable(const Decl *D, QualType T, llvm::SMLoc Loc) {
   const auto *V = dyn_cast<VarDecl>(D);
   if (V && V->isStaticLocal()) {
-    // One of an enclosing function, if this is a lambda.
-    const ClosureInfo *C = S.currentClosure();
+    // One of an enclosing function, in a lambda or a local class.
     if (V->getBoundTo()) {
-      const BindingInfo *B = C ? C->findStaticBinding(V) : nullptr;
+      const BindingInfo *B = S.findBindingAround(V);
       if (!B)
         B = S.Body->var(V).Binding;
       return B ? bound(*B, Loc) : fail("a name bound to nothing");
     }
-    const StaticLocalRef *Found = C ? C->findStatic(V) : nullptr;
+    const StaticLocalRef *Found = S.findStaticAround(V);
     if (!Found)
       Found = Out.staticLocal(V);
     return make<hir::Static>(Found, T, Loc);
   }
+  // "union { int32_t i; };": i is the member, as C++ has it.
+  if (S.isUnionMemberName(V))
+    return bound(*S.Body->var(V).Binding, Loc);
   QualType Declared = T;
   if (V)
     Declared = S.Body->var(V).Ty;
@@ -362,13 +380,13 @@ hir::Expr *TypedChecker::variable(const Decl *D, QualType T, llvm::SMLoc Loc) {
 
 hir::Expr *TypedChecker::bound(const BindingInfo &B, llvm::SMLoc Loc) {
   const VarDecl *Object = B.Name->getBoundTo();
-  const ClosureInfo *C = S.currentClosure();
-  const StaticLocalRef *Outer = C ? C->findStatic(Object) : nullptr;
+  const StaticLocalRef *Outer = S.findStaticAround(Object);
   QualType T = Outer ? Outer->Ty : S.Body->var(Object).Ty;
   hir::Expr *E = variable(Object, T.getNonReferenceType(), Loc);
   if (!E)
     return nullptr;
-  E = field(toBase(E, B.Field->getParent()), B.Field, Loc);
+  E = field(B.Class->isAnonymous() ? E : toBase(E, B.Field->getParent()),
+            B.Field, Loc);
   // The storage of std::array names its first element.
   if (!E || B.Element == 0)
     return E;
@@ -1695,7 +1713,7 @@ Operand TypedChecker::named(const Sema::Named &N, Expr *E) {
   // an object ([expr.prim.id.general]/3). This one is there for its type.
   if (!This && S.Unevaluated)
     This = make<hir::Deref>(
-        make<hir::This>(E, Ctx.getPointerType(F->getParent()->getType()), Loc),
+        make<hir::This>(E, Ctx.getPointerType(F->getOwner()->getType()), Loc),
         Loc);
   return This ? typed(field(This, F, Loc), E) : Operand();
 }

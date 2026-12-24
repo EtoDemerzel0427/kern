@@ -3,6 +3,7 @@ add_library(kernSema
   SemaExpr.cpp
   SemaTemplate.cpp
   SemaLambda.cpp
+  SemaLocalClass.cpp
   SemaRequests.cpp
   SemaImmediate.cpp
   Literals.cpp

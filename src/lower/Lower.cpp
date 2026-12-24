@@ -819,8 +819,15 @@ std::string Lowerer::Impl::sourceFunctionName(const FunctionDecl *F,
                         : std::string();
       return Outer.empty() ? "(lambda)" : Outer + "::(lambda)";
     }
-    Name = R->getQualifiedName() + "::" + (F->isDestructor() ? "~" : "") +
-           F->getName().str();
+    if (const LocalClassInfo *L = R->getLocal()) {
+      // "main::Point::area": a class of main.
+      for (; R; R = R->getParentClass())
+        Name = R->getName().str() + "::" + Name;
+      Name = sourceFunctionName(L->Enclosing, nullptr) + "::" + Name;
+    } else {
+      Name = R->getQualifiedName() + "::";
+    }
+    Name += (F->isDestructor() ? "~" : "") + F->getName().str();
   } else {
     Name = F->getName().str();
     if (const ModuleDecl *M = F->getModule(); M && !M->isRoot())

@@ -184,15 +184,20 @@ const PackDecl *Sema::findPack(llvm::StringRef Name) const {
       return dyn_cast<PackDecl>(D);
   // "Ts... elems;" of the class this code is in, or in a lambda, of the
   // class whose member function it is written in.
-  const RecordDecl *Class = currentClass();
-  if (!Class)
-    return nullptr;
-  if (const PackDecl *Pack = Class->findFieldPack(Name))
-    return Pack;
-  if (const ClosureInfo *C = Class->getClosure(); C && C->Owner)
-    return const_cast<Sema *>(this)
-        ->memberScope(C->Owner, Name)
-        ->findFieldPack(Name);
+  if (const RecordDecl *Class = currentClass()) {
+    if (const PackDecl *Pack = Class->findFieldPack(Name))
+      return Pack;
+    if (const ClosureInfo *C = Class->getClosure(); C && C->Owner)
+      if (const PackDecl *Pack = const_cast<Sema *>(this)
+                                     ->memberScope(C->Owner, Name)
+                                     ->findFieldPack(Name))
+        return Pack;
+  }
+  // Of the function that class is declared in.
+  for (const LocalClassInfo *L : localClassesAround())
+    for (const Decl *D : L->Outer)
+      if (D->getName() == Name)
+        return dyn_cast<PackDecl>(D);
   return nullptr;
 }
 
@@ -1611,6 +1616,8 @@ void Sema::inDefaultArgScope(const FunctionDecl *F,
       InOwnScope();
     }
     noteInstantiation(F, ErrorsBefore);
+  } else if (R && R->getLocal()) {
+    whereWritten(R, InOwnScope);
   } else if (R && R->isInstantiated()) {
     // A member of a class made from a template: with the class's.
     inClassOf(R, InOwnScope);
@@ -2020,9 +2027,8 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
   } else if (!Members.empty() && !Pattern->hasConstructors()) {
     Params.clear();
     for (llvm::StringRef Member : Members)
-      for (const FieldDecl *F : Pattern->getFields())
-        if (!F->isBase() && F->getName() == Member)
-          Params.push_back(F->getTypeRepr());
+      if (const FieldDecl *F = Pattern->findField(Member))
+        Params.push_back(F->getTypeRepr());
     Try(Params);
   } else if (!List && !Pattern->hasConstructors() && !Pattern->isUnion() &&
              HasPack) {
@@ -2071,9 +2077,9 @@ QualType Sema::deduceClassTemplate(const TemplateDecl *T,
   } else if (!List && !Pattern->hasConstructors() && !Pattern->isUnion()) {
     // The first members, one for each value.
     Params.clear();
-    for (const FieldDecl *F : Pattern->getFields())
-      if (Params.size() != Args.size())
-        Params.push_back(F->getTypeRepr());
+    for (size_t I = 0; I != std::min(Args.size(), Pattern->getFields().size());
+         ++I)
+      Params.push_back(TypedChecker::memberFor(Pattern, I)->getTypeRepr());
     Try(Params);
   }
 
@@ -4323,6 +4329,12 @@ void Sema::workOutAlias(AliasDecl *A) {
                        /*AllowFunction=*/true);
     }
     noteInstantiation(Parent, ErrorsBefore);
+  } else if (Parent && Parent->getLocal()) {
+    whereWritten(Parent, [&] {
+      Resolving = A;
+      Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
+                       /*AllowFunction=*/true);
+    });
   } else {
     // In the module and the file the alias is written in, whoever asks;
     // for a member, inside its class.
@@ -4656,6 +4668,14 @@ void Sema::workOutEnumValues(EnumDecl *E) {
   // up belongs to the class.
   const RecordDecl *Class = E->getParentClass();
   const Decl *Owner = Class ? static_cast<const Decl *>(Class) : E;
+  if (Class && Class->getLocal()) {
+    whereWritten(Class, [&] {
+      CodeRecord Record;
+      Body = &Record;
+      computeEnumValues(E);
+    });
+    return;
+  }
   if (Class && Class->isInstantiated()) {
     // In a class made from a template the values can depend on the
     // template arguments. They are worked out when something asks for

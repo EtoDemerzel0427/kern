@@ -268,9 +268,8 @@ private:
                         /*LowerCase=*/true) +
             "\n";
     for (const FunctionDecl *Callee : Callees)
-      if (const RecordDecl *Closure = Callee->getParent();
-          Closure && Closure->isClosure())
-        Edges.push_back(localNode(Closure));
+      if (Callee->isInLocalType())
+        Edges.push_back(localNode(outermost(Callee->getParent())));
     if (const UseSet *Uses = Deps.findBody(Def)) {
       for (const UseSet::Name &Name : Uses->Names)
         Edges.push_back(nameNode(Name.first, Name.second));
@@ -279,10 +278,19 @@ private:
     }
   }
 
+  /// The class R is declared inside, if any, at namespace scope or in a
+  /// function.
+  static const RecordDecl *outermost(const RecordDecl *R) {
+    while (R->getParentClass())
+      R = R->getParentClass();
+    return R;
+  }
+
   /// A type that has no name another module could look up: a lambda's
-  /// class or an enum declared in a function, reached through the type of
-  /// a constant or a deduced return type. A lambda's operator() is made in
-  /// every module that has the constant (spec §6.1), so its code counts.
+  /// class, or a class or an enum declared in a function, reached through
+  /// the type of a constant or a deduced return type. The member functions
+  /// are made in every module that has the constant (spec §6.1), so their
+  /// code counts.
   unsigned localNode(const Decl *D) {
     QualType T = llvm::isa<RecordDecl>(D)
                      ? llvm::cast<RecordDecl>(D)->getType()
@@ -294,10 +302,13 @@ private:
     std::vector<unsigned> Edges;
     if (const auto *R = llvm::dyn_cast<RecordDecl>(D)) {
       describeRecord(R, Text, Edges, 0);
-      llvm::SmallVector<const FunctionDecl *, 16> Members;
-      members(R, Members);
-      for (const FunctionDecl *F : Members)
-        addCode(F, Text, Edges);
+      auto AddCode = [&](auto &Self, const RecordDecl *C) -> void {
+        for (const FunctionDecl *F : C->getMemberFunctions())
+          addCode(F, Text, Edges);
+        for (const RecordDecl *N : C->getNested())
+          Self(Self, N);
+      };
+      AddCode(AddCode, R);
     } else {
       describeEnum(llvm::cast<EnumDecl>(D), Text, 0);
     }
@@ -366,8 +377,8 @@ private:
         return false;
       }
       const auto *R = llvm::cast<RecordDecl>(D);
-      if (R->isClosure())
-        Edges.push_back(localNode(R));
+      if (R->isClosure() || R->getLocal())
+        Edges.push_back(localNode(outermost(R)));
       else if (R->getTemplate() || R->isSpecialization())
         Edges.push_back(instanceNode(R));
       else if (R->getModule())
@@ -526,7 +537,7 @@ private:
     std::string Text = toString(T);
     bool Local = forEachTypeDeclIn(T, [](const Decl *D) {
       if (const auto *R = dyn_cast<RecordDecl>(D))
-        return R->isClosure();
+        return R->isClosure() || R->getLocal();
       return llvm::cast<EnumDecl>(D)->getLocalFunction() != nullptr;
     });
     if (Local)
@@ -602,9 +613,8 @@ private:
     case ConstValue::Function:
       Text += "&" + getSymbolName(V->Fn);
       // A lambda's operator() is made where the constant is.
-      if (const RecordDecl *Closure = V->Fn->getParent();
-          Closure && Closure->isClosure())
-        Edges.push_back(localNode(Closure));
+      if (V->Fn->isInLocalType())
+        Edges.push_back(localNode(outermost(V->Fn->getParent())));
       return;
     case ConstValue::Address:
       Text += "&" + (V->Var ? getSymbolName(V->Var) +
@@ -732,7 +742,7 @@ private:
   void describeRecord(const RecordDecl *R, std::string &Text,
                       std::vector<unsigned> &Edges, unsigned Indent) {
     std::string In(Indent + 2, ' ');
-    if (R->isClosure())
+    if (R->isClosure() || R->getLocal())
       Text.append(Indent, ' ');
     else
       appendHead(R, R->getAccess(), Text, Indent);

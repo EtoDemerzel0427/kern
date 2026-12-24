@@ -21,7 +21,7 @@ Parser::Parser(llvm::MutableArrayRef<Token> Tokens, ASTContext &Ctx,
 }
 
 // "struct [[nodiscard]] Name": where the name is.
-static size_t afterAttributes(llvm::ArrayRef<Token> Tokens, size_t I) {
+size_t Parser::afterAttributes(llvm::ArrayRef<Token> Tokens, size_t I) {
   // "alignas(16)": the lexer reports it, and it is dropped.
   if (I + 1 < Tokens.size() && Tokens[I].getText() == "alignas" &&
       Tokens[I + 1].is(tok::l_paren))
@@ -121,12 +121,12 @@ static llvm::StringRef templateHeadName(llvm::ArrayRef<Token> Tokens,
       continue;
     }
     // "[[deprecated("why")]]" has parentheses of its own.
-    if (size_t After = afterAttributes(Tokens, J); After != J) {
+    if (size_t After = Parser::afterAttributes(Tokens, J); After != J) {
       J = After;
       continue;
     }
     if (Tokens[J].isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
-      size_t Name = afterAttributes(Tokens, J + 1);
+      size_t Name = Parser::afterAttributes(Tokens, J + 1);
       if (Name >= Tokens.size() || Tokens[Name].isNot(tok::identifier))
         return {};
       // "struct std::hash<Box<T>>" is a template of another module.
@@ -1116,6 +1116,8 @@ bool Parser::isMemberTypeName(llvm::StringRef Qualifier, llvm::StringRef Class,
     Names = Module->second;
   }
   std::string Tail = (Class + "::" + Member).str();
+  if (Qualifier.empty() && isLocalTypeName(Class.split("::").first, true))
+    return Names->contains(localTypePath(Tail));
   // Inside "Outer::Inner", "Kind" may be Outer::Inner::Kind or
   // Outer::Kind: the innermost class that has it.
   if (Qualifier.empty())
@@ -1126,6 +1128,15 @@ bool Parser::isMemberTypeName(llvm::StringRef Qualifier, llvm::StringRef Class,
       Path = At == llvm::StringRef::npos ? llvm::StringRef() : Path.take_front(At);
     }
   return Names->contains(Tail);
+}
+
+std::string Parser::localTypePath(llvm::StringRef Name) const {
+  llvm::StringRef First = Name.split("::").first;
+  for (const LocalType &T : llvm::reverse(LocalTypeNames))
+    if (T.Name == First)
+      return T.Path.empty() ? Name.str()
+                            : T.Path + Name.drop_front(First.size()).str();
+  return Name.str();
 }
 
 Parser::ClassScope::ClassScope(Parser &P, llvm::StringRef Name)
@@ -3420,6 +3431,8 @@ Decl *Parser::parseDeclAfterAttributes(llvm::SMLoc Start) {
                "private to its module unless it is exported");
     // The declaration is kept, as if it were written without the word.
     consume();
+    if (cur().is(tok::kw_union))
+      return parseRecordDecl();
   }
 
   // "constinit int32_t count = 0;": a variable whose first value is known
@@ -3762,8 +3775,9 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   }
 
   if (Tag == TagKind::Union && cur().is(tok::l_brace)) {
-    errorAtCur("a union needs a name; a union without one, whose members "
-               "become names of the scope around it, is not implemented");
+    errorAtCur("a union at the top of a file needs a name; one without a "
+               "name is written in a class or a function, where its members "
+               "become names of the scope around it");
     return nullptr;
   }
   if (cur().isNot(tok::identifier)) {
@@ -4020,9 +4034,11 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
           .push_back(T);
     else if (auto *Enum = llvm::dyn_cast<EnumDecl>(Member))
       Enums.push_back(Enum);
-    else if (auto *Inner = llvm::dyn_cast<RecordDecl>(Member))
+    else if (auto *Inner = llvm::dyn_cast<RecordDecl>(Member)) {
       Nested.push_back(Inner);
-    else if (auto *V = llvm::dyn_cast<VarDecl>(Member))
+      if (Inner->isAnonymous())
+        Fields.push_back(createUnionMember(Inner, Access, Fields.size()));
+    } else if (auto *V = llvm::dyn_cast<VarDecl>(Member))
       StaticVars.push_back(V);
     else if (auto *Field = llvm::dyn_cast<FieldDecl>(Member))
       Fields.push_back(Field);
@@ -4113,6 +4129,117 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       T->setOuterClass(R);
     }
   return R;
+}
+
+/// "union { int32_t i; float f; };", whose members are named as if they
+/// were members of the class or variables of the block around it. It has
+/// data members and nothing else (C++ [class.union.anon]/1).
+RecordDecl *Parser::parseAnonymousUnion(AccessSpecifier Access) {
+  unsigned ErrorsBefore = Diags.getNumErrors();
+  llvm::SMLoc Start = consume().getLocation();
+  consume(); // "{"
+  llvm::SmallVector<FieldDecl *, 4> Fields;
+  llvm::SmallVector<RecordDecl *, 1> Nested;
+  llvm::SmallVector<StaticAssertStmt *, 1> StaticAsserts;
+  const FieldDecl *Default = nullptr;
+  auto RejectOther = [&](llvm::SMLoc Loc) {
+    error(Loc, "a union without a name has only data members, which are "
+               "named as members of the scope around it; give the union a "
+               "name, or declare this outside it");
+  };
+  while (cur().isNot(tok::r_brace) && cur().isNot(tok::eof)) {
+    if (tryConsume(tok::semi))
+      continue;
+    if (cur().isOneOf(tok::kw_public, tok::kw_protected, tok::kw_private)) {
+      if (cur().isNot(tok::kw_public))
+        errorAtCur("the members of a union without a name have the access "
+                   "that the union has in the class around it");
+      consume();
+      tryConsume(tok::colon);
+      continue;
+    }
+    if (cur().is(tok::kw_static_assert)) {
+      if (auto *A = llvm::cast_or_null<StaticAssertStmt>(parseStaticAssert()))
+        StaticAsserts.push_back(A);
+      else
+        skipToStmtEnd();
+      continue;
+    }
+    if (cur().isOneOf(tok::kw_using, tok::kw_template, tok::kw_friend,
+                      tok::kw_namespace, tok::kw_enum) ||
+        (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union) &&
+         peek().is(tok::identifier) &&
+         peek(2).isOneOf(tok::l_brace, tok::colon))) {
+      RejectOther(cur().getLocation());
+      skipToStmtEnd();
+      continue;
+    }
+    Decl *Member = parseMember(Access, Fields.size(), "");
+    FieldDecl *Field = llvm::dyn_cast_if_present<FieldDecl>(Member);
+    if (!Member) {
+      skipToStmtEnd();
+      continue;
+    }
+    if (auto *Inner = llvm::dyn_cast<RecordDecl>(Member);
+        Inner && Inner->isAnonymous()) {
+      Nested.push_back(Inner);
+      Field = createUnionMember(Inner, Access, Fields.size());
+    }
+    if (!Field) {
+      RejectOther(Member->getNameLoc());
+      continue;
+    }
+    if (Field->getDefaultInit()) {
+      if (Default) {
+        error(Field->getNameLoc(), "only one member of a union can have a "
+                                   "default value: it is the member a new "
+                                   "object holds");
+        Diags.note(Default->getNameLoc(), "another one has one here");
+        Field->setDefaultInit(nullptr);
+      } else {
+        Default = Field;
+      }
+    }
+    Fields.push_back(Field);
+  }
+  if (!expect(tok::r_brace, "to close the definition of the union"))
+    return nullptr;
+  if (Fields.empty() && Diags.getNumErrors() == ErrorsBefore)
+    error(Start, "this union has no name and no members, so it declares "
+                 "nothing");
+  if (cur().is(tok::identifier)) {
+    errorAtCur("a union that variables or members are made of needs a name: "
+               "write 'union U { ... };' and then 'U " +
+               cur().getText() + "'");
+    skipToStmtEnd();
+    tryConsume(tok::semi);
+  } else {
+    expect(tok::semi, "after the union");
+  }
+  auto *R = Ctx.create<RecordDecl>(
+      "", Start, TagKind::Union, Ctx.copyArray<FieldDecl *>(Fields),
+      llvm::ArrayRef<FunctionDecl *>(), llvm::ArrayRef<FunctionDecl *>(),
+      nullptr, rangeFrom(Start));
+  R->setAccess(Access);
+  R->setNested(Ctx.copyArray<RecordDecl *>(Nested));
+  for (RecordDecl *Inner : Nested)
+    Inner->setParentClass(R);
+  R->setStaticAsserts(Ctx.copyArray<StaticAssertStmt *>(StaticAsserts));
+  if (Diags.getNumErrors() != ErrorsBefore)
+    R->setInvalid();
+  return R;
+}
+
+/// The member without a name that holds the union. It has a default value
+/// if one of the union's members does: that value, for that member.
+FieldDecl *Parser::createUnionMember(RecordDecl *Union, AccessSpecifier Access,
+                                     unsigned Index) {
+  const FieldDecl *Held = Union->getDefaultUnionMember();
+  auto *F = Ctx.create<FieldDecl>(nullptr, "", Union->getNameLoc(), Access,
+                                  Held ? Held->getDefaultInit() : nullptr,
+                                  Index, Union->getRange());
+  Union->setUnionMember(F);
+  return F;
 }
 
 // field:
@@ -4383,6 +4510,8 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
     // A class declared inside this one. It is not a template itself, even
     // inside a class template: its members see the parameters of that.
     llvm::SaveAndRestore<bool> NotTemplate(InTemplate, false);
+    if (cur().is(tok::kw_union) && peek().is(tok::l_brace))
+      return parseAnonymousUnion(Access);
     RecordDecl *R = parseRecordDecl(/*IsSpecialization=*/false);
     if (!R)
       return nullptr;
@@ -5445,6 +5574,11 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
   // "static T x = f();": one object, initialized the first time control
   // gets here (spec §3.3).
   bool IsStatic = tryConsume(tok::kw_static);
+  if (cur().is(tok::kw_union) && peek().is(tok::l_brace)) {
+    errorAtCur("a union without a name cannot be 'static'; give it a name "
+               "and declare a static variable of it");
+    return nullptr;
+  }
   bool IsConstinit = false;
   if (cur().is(tok::kw_constinit)) {
     // Without 'static', reported, and the variable is declared all the

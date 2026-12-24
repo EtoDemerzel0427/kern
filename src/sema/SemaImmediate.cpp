@@ -58,7 +58,8 @@ bool Sema::canEscalate(const FunctionDecl *F) {
   // class has virtual bases, which leave it no constexpr constructors.
   if (F->isDefaulted())
     return !F->getParent() || !F->getParent()->hasVirtualBases();
-  return F->isInstantiated() &&
+  return (F->isInstantiated() ||
+          (F->getParent() && F->getParent()->isTemplated())) &&
          (F->isConstexpr() || F->getCanonical()->isConstexpr());
 }
 
@@ -399,6 +400,8 @@ void Sema::inDefaultCode(const Decl *D, const FunctionDecl *F,
     AroundPiece = CurScope;
     Check();
   };
+  if (R->getLocal())
+    return whereWritten(R, InClass);
   if (R->isInstantiated())
     return inClassOf(R, InClass);
   ContextSwitch Switch(*this);
