@@ -918,6 +918,14 @@ public:
   /// of their first use. Lambdas inside it count: their captures are
   /// uses of the names in this one.
   llvm::ArrayRef<NameUse> getUses() const { return Uses; }
+  /// The "A::m" of the body, evaluated ones only: m may be a member of the
+  /// enclosing object.
+  llvm::ArrayRef<EnumeratorExpr *> getQualifiedUses() const {
+    return QualifiedUses;
+  }
+  void setQualifiedUses(llvm::ArrayRef<EnumeratorExpr *> U) {
+    QualifiedUses = U;
+  }
   /// Where the body first uses 'this', or names it in the capture list of
   /// a lambda inside it; invalid if it does not.
   llvm::SMLoc getThisUse() const { return ThisUse; }
@@ -929,6 +937,7 @@ public:
 private:
   llvm::ArrayRef<LambdaCapture> Captures;
   llvm::ArrayRef<NameUse> Uses;
+  llvm::ArrayRef<EnumeratorExpr *> QualifiedUses;
   Decl *Call;
   llvm::SMLoc DefaultLoc;
   llvm::SMLoc ThisUse;

@@ -285,7 +285,8 @@ void Parser::skimDeclarations(llvm::ArrayRef<Token> Tokens,
             break;
           }
           if (!Base.empty())
-            Out.Bases.push_back({Opening, Around, std::move(Base)});
+            Out.Bases.push_back({Opening, Around, std::move(Base),
+                                 B < Tokens.size() && Tokens[B].is(tok::less)});
           // On to the ',' before the next base, past template arguments.
           int Depth = 0;
           while (B < Tokens.size() && Tokens[B].isNot(tok::l_brace) &&
@@ -371,6 +372,10 @@ void Parser::namesOf(const DeclSkeleton &S, llvm::StringSet<> &Types,
     Types.insert(Name);
   for (const std::string &Name : S.Templates)
     Templates.insert(Name);
+  // Inside "struct B : geom::Shape" the base is also called "Shape".
+  for (const DeclSkeleton::Base &D : S.Bases)
+    if (size_t At = D.Name.rfind("::"); At != std::string::npos && !D.Template)
+      Types.insert(D.Derived + D.Name.substr(At));
   // Copy the member types of each base into the class derived from it,
   // until nothing changes: the base may itself have one. The bases of the
   // whole module are known by now, whichever file declares them.

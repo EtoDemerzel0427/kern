@@ -1429,10 +1429,12 @@ Operand TypedChecker::call(CallExpr *E) {
     const RecordDecl *R = S.resolveType(Q->getTypeRepr())->getRecordDecl();
     C.Written = Q->getTemplateArgs();
     C.Name = Q->getName();
-    if (S.hasThisOf(R))
+    if (S.hasThisOf(R)) {
       OnThis();
-    else
+      Naming = R;
+    } else {
       C.StaticOnly = R;
+    }
     addMembers(C, R, Q->getName());
   } else {
     return callValue(E, check(Callee), Args);
@@ -1464,6 +1466,10 @@ Operand TypedChecker::call(CallExpr *E) {
     return {};
   // A static function is not given the object, which is still evaluated.
   bool Evaluated = Found.F->isMethod() || (Found.F->isStatic() && !C.OnThis);
+  // "A::f()" in a member function: on the A that *this is.
+  if (Naming && C.OnThis && Found.F->isMethod() &&
+      !S.checkUnambiguousBase(S.implicitObjectClass(), Naming, E->getLoc()))
+    return {};
   hir::Call *Call = makeCall(Found, Object && Evaluated ? Object.E : nullptr,
                              E, Naming);
   if (!Call)
@@ -1471,11 +1477,14 @@ Operand TypedChecker::call(CallExpr *E) {
   if (Assigns && Found.F->isDefaulted()) {
     const RecordDecl *R = Found.F->getParent();
     return typed(make<hir::AssignClass>(
-                     toBase(place(Object.E), R), Found.Args.back(),
-                     Found.F == R->getMoveAssignment(), Call->Ty, E->getLoc()),
+                     toBase(toBase(place(Object.E), Naming), R),
+                     Found.Args.back(), Found.F == R->getMoveAssignment(),
+                     Call->Ty, E->getLoc()),
                  E);
   }
   Call->Virtual = Virtual;
+  if (!Virtual && Found.F->isPure())
+    S.noteCalledPure(Found.F, E->getLoc());
   Call->Site = E->getSiteLoc(/*CallsObject=*/false);
   return typed(Call, E);
 }
@@ -1715,7 +1724,7 @@ Operand TypedChecker::named(const Sema::Named &N, Expr *E) {
     This = make<hir::Deref>(
         make<hir::This>(E, Ctx.getPointerType(F->getOwner()->getType()), Loc),
         Loc);
-  return This ? typed(field(This, F, Loc), E) : Operand();
+  return This ? typed(field(toBase(This, N.Through), F, Loc), E) : Operand();
 }
 
 Operand TypedChecker::name(DeclRefExpr *E) {

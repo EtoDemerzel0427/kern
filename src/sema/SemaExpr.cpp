@@ -1140,18 +1140,33 @@ void Sema::reportNotAssignable(const RecordDecl *R, llvm::SMLoc Loc,
         Range);
 }
 
+const RecordDecl *Sema::quietClassOf(EnumeratorExpr *E) {
+  // If the type is wrong, checking the expression says so.
+  DiagTrap Quiet;
+  llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+  QualType T = resolveType(E->getTypeRepr());
+  return T && T->isRecord() ? T->getRecordDecl() : nullptr;
+}
+
 bool Sema::namesMemberFunction(EnumeratorExpr *E) {
-  // Quietly: if the type is wrong, checking the expression says so.
-  QualType T;
-  {
-    DiagTrap Quiet;
-    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
-    T = resolveType(E->getTypeRepr());
-  }
-  if (!T || !T->isRecord())
+  const RecordDecl *R = quietClassOf(E);
+  return R && hasMemberFunction(memberScope(R, E->getName()), E->getName());
+}
+
+bool Sema::namesObjectMember(EnumeratorExpr *E, const RecordDecl *Self) {
+  const RecordDecl *R = quietClassOf(E);
+  if (!R || (R != Self && !Self->derivesFrom(R)))
     return false;
-  const RecordDecl *R = memberScope(T->getRecordDecl(), E->getName());
-  return hasMemberFunction(R, E->getName());
+  R = memberScope(R, E->getName());
+  llvm::SmallVector<FunctionDecl *, 4> Functions;
+  llvm::SmallVector<TemplateDecl *, 2> Templates;
+  memberOverloads(R, E->getName(), &Functions, &Templates);
+  return R->findField(E->getName()) ||
+         llvm::any_of(Functions,
+                      [](const FunctionDecl *F) { return !F->isStatic(); }) ||
+         llvm::any_of(Templates, [](const TemplateDecl *T) {
+           return !cast<FunctionDecl>(T->getPattern())->isStatic();
+         });
 }
 
 bool Sema::checkClassCast(const RecordDecl *From, const RecordDecl *To,

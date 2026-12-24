@@ -135,6 +135,7 @@ struct TypedChecker::CallReport {
   using Detail = llvm::function_ref<std::string(const Candidate &)>;
   void noteCandidates(Detail Of = nullptr);
   void noteOthers();
+  void noteHidden();
   /// The one that is to blame.
   void noteFirst() {
     S.note(Closest[0]->F->getNameLoc(), Name + " is declared here");
@@ -268,7 +269,8 @@ void TypedChecker::CallReport::count() {
                 std::to_string(Given) + (Given == 1 ? " was" : " were") +
                 " given",
             At.Range);
-    return noteFirst();
+    noteFirst();
+    return noteHidden();
   }
   if (C.Refused.empty())
     S.error(At.Loc,
@@ -278,6 +280,7 @@ void TypedChecker::CallReport::count() {
     nothingFits();
   noteCandidates([&](const Candidate &F) { return "it takes " + takes(F.F); });
   noteOthers();
+  noteHidden();
 }
 
 /// It cannot be called on the object there is.
@@ -290,6 +293,7 @@ void TypedChecker::CallReport::arguments() {
   nothingFits();
   noteCandidates([&](const Candidate &F) { return misfit(F); });
   noteOthers();
+  noteHidden();
 }
 
 void TypedChecker::CallReport::noteCandidates(Detail Of) {
@@ -307,6 +311,34 @@ void TypedChecker::CallReport::noteOthers() {
   for (const auto &[Template, Why] : C.Refused)
     S.note(Template->getNameLoc(),
            "this template is not a candidate: " + withoutAdvice(Why));
+}
+
+/// A function of a base that takes this many arguments and is not looked
+/// at: the class declares the name itself, which hides it.
+void TypedChecker::CallReport::noteHidden() {
+  if (!C.Scope || C.Made || C.Name == "operator=")
+    return;
+  for (const FieldDecl *Base : C.Scope->getBaseFields()) {
+    const RecordDecl *B = RecordDecl::classOf(Base);
+    if (!B)
+      continue;
+    llvm::SmallVector<FunctionDecl *, 4> Functions;
+    S.collectMethods(B, C.Name, Functions);
+    for (const FunctionDecl *F : Functions) {
+      size_t Given = Args.size() - C.HasObject + F->isExplicitObject();
+      if (Given < F->getMinArgs() || Given > F->getParams().size() ||
+          llvm::any_of(Failed.All,
+                       [&](const Candidate &Seen) { return Seen.F == F; }))
+        continue;
+      std::string From = F->getParent()->getName().str() + "::" + C.Name.str();
+      return S.note(F->getNameLoc(),
+                    "'" + From + "' is not looked at: '" +
+                        C.Scope->getName().str() + "' declares '" +
+                        C.Name.str() + "' itself, which hides it; 'using " +
+                        From + ";' in '" + C.Scope->getName().str() +
+                        "' brings it in");
+    }
+  }
 }
 
 std::string TypedChecker::CallReport::takes(const FunctionDecl *F) {
@@ -398,12 +430,17 @@ void TypedChecker::CallReport::noOperator() {
 }
 
 std::string TypedChecker::CallReport::whyNoObject() {
-  if (isa<EnumeratorExpr>(withoutParens(cast<CallExpr>(C.Site)->getCallee())))
+  const RecordDecl *Here = S.implicitObjectClass();
+  bool Qualified =
+      isa<EnumeratorExpr>(withoutParens(cast<CallExpr>(C.Site)->getCallee()));
+  if (Qualified && !S.inStaticMember() && S.currentClosure() && Here &&
+      Here->derivesFrom(C.StaticOnly))
+    return "the lambda does not capture 'this'";
+  if (Qualified)
     return "the code here has no 'this' of '" + C.StaticOnly->getName().str() +
            "'";
   if (S.inStaticMember())
     return S.noThisFunction().str() + " has none";
-  const RecordDecl *Here = S.implicitObjectClass();
   if (Here && Here != C.StaticOnly)
     return "'" + Here->getName().str() + "' is not a '" +
            C.StaticOnly->getName().str() + "' and has no 'this' of one";

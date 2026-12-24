@@ -1,0 +1,1353 @@
+// Audit of N4950 [class.derived] (11.7): derived classes, several bases,
+// virtual functions and abstract classes;
+// docs/audit/class.derived.md. test/audit/Inputs/class-derived.cpp has the same programs
+// in C++; utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- derived-example.kn
+import std;
+struct Base { int32_t a = 0; int32_t b = 0; int32_t c = 0; };
+struct Derived : Base { int32_t b = 0; };
+struct Derived2 : Derived { int32_t c = 0; };
+int32_t main() { Derived2 d{}; d.a = 1; d.b = 2; d.c = 3; d.Base::b = 4; Base* bp = &d; std::println("{} {} {} {} {}", d.a, d.b, d.c, bp->b, bp->c); }
+//> 1 2 3 4 0
+
+//--- derived-private.kn
+import std;
+struct B { int32_t v = 1; };
+struct D : private B { int32_t g() { return v; } }; // expect-error: only public inheritance exists in Kern; write 'public'
+int32_t main() { std::println("{}", D{}.g()); }
+// differs: §5.7 only public inheritance
+
+//--- derived-protected.kn
+import std;
+struct B { int32_t v = 1; };
+struct D : protected B { int32_t g() { return v; } }; // expect-error: only public inheritance exists in Kern; write 'public'
+int32_t main() { std::println("{}", D{}.g()); }
+// differs: §5.7 only public inheritance
+
+//--- derived-class-default.kn
+import std;
+class B { public: int32_t v = 1; };
+class D : B { public: int32_t g() { return v; } }; // expect-error: in a 'class' the base is private unless it says otherwise,
+int32_t main() { std::println("{}", D{}.g()); }
+// differs: §5.7 only public inheritance
+
+//--- derived-same-direct-twice.kn
+import std;
+struct B { int32_t v = 1; };
+struct D : B, B {}; // expect-error: 'B' is named twice as a base of 'D'
+int32_t main() { return 0; }
+
+//--- derived-same-through-alias.kn
+import std;
+struct B { int32_t v = 1; };
+using C = B;
+struct D : B, C {}; // expect-error: 'B' is named twice as a base of 'D'
+int32_t main() { return 0; }
+
+//--- derived-from-non-class.kn
+import std;
+enum class E { A };
+struct D : E {}; // expect-error: 'E' cannot be a base class: it is not a class
+int32_t main() { return 0; }
+
+//--- derived-from-int-alias.kn
+import std;
+using I = int32_t;
+struct D : I {}; // expect-error: 'int32_t' cannot be a base class: it is not a class
+int32_t main() { return 0; }
+
+//--- derived-from-union.kn
+import std;
+union U { int32_t a; };
+struct D : U {}; // expect-error: 'U' cannot be a base class: it is a union
+int32_t main() { return 0; }
+
+//--- derived-from-final.kn
+import std;
+struct B final {};
+struct D : B {}; // expect-error: 'B' is 'final': no class derives from it
+int32_t main() { return 0; }
+
+//--- derived-from-param.kn
+import std;
+template <typename T> struct D : T { int32_t g() { return this->v; } };
+struct B { int32_t v = 6; };
+int32_t main() { std::println("{}", D<B>{}.g()); }
+//> 6
+
+//--- derived-from-param-int.kn
+import std;
+template <typename T> struct D : T {}; // expect-error: 'int32_t' cannot be a base class: it is not a class
+int32_t main() { D<int32_t> d{}; return 0; }
+
+//--- derived-from-param-final.kn
+import std;
+struct B final {};
+template <typename T> struct D : T {}; // expect-error: 'B' is 'final': no class derives from it
+int32_t main() { D<B> d{}; return 0; }
+
+//--- derived-from-decltype.kn
+import std;
+struct B { int32_t v = 2; };
+B b0();
+struct D : decltype(b0()) {};
+B b0() { return B{}; }
+int32_t main() { std::println("{}", D{}.v); }
+//> 2
+
+//--- derived-pack.kn
+import std;
+struct A { int32_t f() const { return 1; } };
+struct B { int32_t g() const { return 2; } };
+template <typename... Ts> struct All : Ts... { };
+int32_t main() { All<A, B> x{}; std::println("{} {}", x.f(), x.g()); All<> e{}; std::println("{}", sizeof(e)); }
+//> 1 2
+//> 1
+
+//--- derived-pack-same.kn
+import std;
+struct A {};
+template <typename... Ts> struct All : Ts... { }; // expect-error: 'A' is named twice as a base of 'All'
+int32_t main() { All<A, A> x{}; return 0; }
+
+//--- derived-crtp.kn
+import std;
+template <typename D> struct Counted { int32_t twice() const { return 2 * static_cast<const D&>(*this).value(); } };
+struct N : Counted<N> { int32_t value() const { return 21; } };
+int32_t main() { std::println("{}", N{}.twice()); }
+//> 42
+
+//--- derived-const-base.kn
+import std;
+struct B { int32_t v = 1; };
+using CB = const B;
+struct D : CB {};
+int32_t main() { D d{}; d.v = 3; std::println("{}", d.v); }
+//> 3
+
+//--- derived-layout.kn
+import std;
+struct E {}; struct A : E { int32_t x = 0; }; struct B : E { E e; int32_t x = 0; }; struct C : A, E { };
+int32_t main() { std::println("{} {} {}", sizeof(A), sizeof(B), sizeof(int64_t)); }
+//> 4 8 8
+
+//--- derived-layout-tail.kn
+import std;
+struct A { int64_t x = 0; int8_t y = 0; int32_t g() const { return 1; } A() {} };
+struct B : A { int8_t z = 0; };
+int32_t main() { std::println("{} {}", sizeof(A), sizeof(B)); }
+//> 16 16
+
+//--- derived-conversions.kn
+import std;
+struct A { int32_t a = 1; }; struct B { int32_t b = 2; }; struct C : A, B { int32_t c = 3; };
+int32_t fa(const A& a) { return a.a; } int32_t fb(B b) { return b.b; } int32_t fp(const B* b) { return b == nullptr ? -1 : b->b; }
+int32_t main() { C c{}; C* n = nullptr; std::println("{} {} {} {}", fa(c), fb(c), fp(&c), fp(n)); } // expect-error: a 'C' is not converted to its base class 'B' implicitly:
+// differs: §5.7 a class is not converted to its base by value implicitly
+
+//--- mi-order.kn
+import std;
+struct A { A() { std::print("A "); } ~A() { std::print("~A "); } };
+struct B { B() { std::print("B "); } ~B() { std::print("~B "); } };
+struct M { M() { std::print("M "); } ~M() { std::print("~M "); } };
+struct C : A, B { M m; C() { std::print("C "); } ~C() { std::print("~C "); } };
+int32_t main() { { C c{}; } std::println(""); }
+//> A B M C ~C ~M ~B ~A 
+
+//--- mi-order-init-list.kn
+import std;
+struct A { int32_t v; A(int32_t k) : v{k} { std::print("A{} ", k); } };
+struct B { int32_t w; B(int32_t k) : w{k} { std::print("B{} ", k); } };
+struct C : A, B { C() : B{2}, A{1} {} }; // expect-error: the base class 'A' is initialized out of order; it is
+int32_t main() { C c{}; std::println(""); }
+// differs: §5.7 the bases are written in the order they are made in
+
+//--- mi-indirect-twice.kn
+import std;
+struct L { int32_t next = 0; };
+struct A : L { int32_t a = 1; }; struct B : L { int32_t b = 2; };
+struct C : A, B { void f() { A::next = 5; B::next = 6; } };
+int32_t main() { C c{}; c.f(); A& a = c; B& b = c; std::println("{} {}", a.next, b.next); }
+//> 5 6
+
+//--- mi-indirect-twice-ambiguous.kn
+import std;
+struct L { int32_t next = 0; };
+struct A : L { }; struct B : L { };
+struct C : A, B { int32_t f() { return next; } }; // expect-error: 'next' is ambiguous: 'C' has more than one 'L' in it, each
+int32_t main() { C c{}; L* l = &c; return 0; } // expect-error: 'C' has more than one 'L' in it: two of its bases each have
+
+//--- mi-direct-and-indirect.kn
+import std;
+struct L { int32_t v = 1; };
+struct A : L {};
+struct D : A, L {};
+int32_t main() { D d{}; std::println("{}", sizeof(D)); }
+//> 8
+
+//--- mi-direct-and-indirect-used.kn
+import std;
+struct L { int32_t v = 1; };
+struct A : L {};
+struct D : A, L { int32_t f() { return L::v; } }; // expect-error: 'D' has more than one 'L' in it: two of its bases each have
+int32_t main() { return D{}.f(); }
+
+//--- mi-virtual-one.kn
+import std;
+struct V { int32_t v = 1; };
+struct A : virtual V {}; struct B : virtual V {};
+struct C : A, B {};
+int32_t main() { C c; c.A::v = 7; std::println("{} {}", c.B::v, c.v); }
+//> 7 7
+
+//--- mi-virtual-and-not.kn
+import std;
+struct B { int32_t v = 0; };
+struct X : virtual B {}; struct Y : virtual B {}; struct Z : B {};
+struct AA : X, Y, Z { };
+int32_t main() { AA a; a.X::v = 1; a.Z::v = 2; std::println("{} {}", a.Y::v, a.Z::v); }
+//> 1 2
+
+//--- mi-virtual-and-not-ambiguous.kn
+import std;
+struct B { int32_t v = 0; };
+struct X : virtual B {}; struct Y : virtual B {}; struct Z : B {};
+struct AA : X, Y, Z { int32_t f() { return v; } }; // expect-error: 'v' is ambiguous: 'AA' has more than one 'B' in it, each
+int32_t main() { return 0; }
+
+//--- mi-virtual-order.kn
+import std;
+struct V { V() { std::print("V "); } ~V() { std::print("~V "); } };
+struct W { W() { std::print("W "); } ~W() { std::print("~W "); } };
+struct A : W, virtual V { A() { std::print("A "); } ~A() { std::print("~A "); } };
+int32_t main() { { A a; } std::println(""); }
+//> V W A ~A ~W ~V 
+
+//--- mi-virtual-init-ignored.kn
+import std;
+struct V { int32_t v; V(int32_t k) : v{k} { std::print("V{} ", k); } };
+struct A : virtual V { A() : V{1} {} }; struct B : virtual V { B() : V{2} {} };
+struct C : A, B { C() : V{3} {} };
+int32_t main() { C c; A a; std::println("{} {}", c.v, a.v); }
+//> V3 V1 3 1
+
+//--- mi-virtual-no-init.kn
+import std;
+struct V { int32_t v; V(int32_t k) : v{k} {} };
+struct A : virtual V { A() : V{1} {} };
+struct C : A { C() {} }; // expect-error: this constructor does not initialize the virtual base 'V',
+int32_t main() { C c; return 0; }
+
+//--- mi-virtual-keyword-order.kn
+import std;
+struct V {}; struct A : public virtual V {}; struct B : virtual public V {};
+int32_t main() { A a; B b; std::println("{}", sizeof(a) == sizeof(b)); }
+//> true
+
+//--- mi-virtual-twice-keyword.kn
+import std;
+struct V {}; struct A : virtual virtual V {}; // expect-error: expected a type
+int32_t main() { return 0; }
+
+//--- virt-poly.kn
+import std;
+struct A { virtual int32_t f() { return 1; } }; struct B : A { int32_t f() override { return 2; } }; struct C : B {}; struct P {};
+int32_t main() { C c{}; A& a = c; std::println("{} {} {}", a.f(), std::is_polymorphic_v<C>, std::is_polymorphic_v<P>); }
+//> 2 true false
+
+//--- virt-implicit-override.kn
+import std;
+struct A { virtual int32_t f() { return 1; } }; struct B : A { int32_t f() { return 2; } }; // expect-error: 'f' overrides 'A::f'; write 'override' after its parameters
+int32_t main() { B b{}; A& a = b; std::println("{}", a.f()); }
+// differs: §5.7 a function that overrides another says 'override'
+
+//--- virt-virtual-again-no-override.kn
+import std;
+struct A { virtual int32_t f() { return 1; } }; struct B : A { virtual int32_t f() { return 2; } }; // expect-error: 'f' overrides 'A::f'; write 'override' after its parameters
+int32_t main() { B b{}; A& a = b; std::println("{}", a.f()); }
+// differs: §5.7 a function that overrides another says 'override'
+
+//--- virt-virtual-and-override.kn
+import std;
+struct A { virtual int32_t f() { return 1; } }; struct B : A { virtual int32_t f() override { return 2; } };
+int32_t main() { B b{}; A& a = b; std::println("{}", a.f()); }
+//> 2
+
+//--- virt-hides-not-overrides.kn
+import std;
+struct B { virtual void f() { std::println("B"); } };
+struct D : B { void f(int32_t) { std::println("D int"); } };
+struct D2 : D { void f() override { std::println("D2"); } };
+int32_t main() { D d{}; D2 d2{}; B* bp = &d; bp->f(); bp = &d2; bp->f(); d.f(1); }
+//> B
+//> D2
+//> D int
+
+//--- virt-hidden-call.kn
+import std;
+struct B { virtual void f() {} };
+struct D : B { void f(int32_t) {} };
+int32_t main() { D d{}; d.f(); return 0; } // expect-error: 'f' takes 1 argument, but 0 were given
+
+//--- virt-const-differs.kn
+import std;
+struct B { virtual int32_t f() const { return 1; } };
+struct D : B { int32_t f() { return 2; } };
+int32_t main() { D d{}; B& b = d; std::println("{} {}", b.f(), d.f()); }
+//> 1 2
+
+//--- virt-const-differs-override.kn
+import std;
+struct B { virtual int32_t f() const { return 1; } };
+struct D : B { int32_t f() override { return 2; } }; // expect-error: 'f' is marked 'override', but no base class has a virtual
+int32_t main() { return 0; }
+
+//--- virt-param-differs-override.kn
+import std;
+struct B { virtual int32_t f(int32_t) { return 1; } };
+struct D : B { int32_t f(int64_t) override { return 2; } }; // expect-error: 'f' is marked 'override', but no base class has a virtual
+int32_t main() { return 0; }
+
+//--- virt-param-top-const.kn
+import std;
+struct B { virtual int32_t f(const int32_t a) { return a; } };
+struct D : B { int32_t f(int32_t a) override { return 2 * a; } };
+int32_t main() { D d{}; B& b = d; std::println("{}", b.f(4)); }
+//> 8
+
+//--- virt-ref-qualifier.kn
+import std;
+struct B { virtual int32_t f() & { return 1; } };
+struct D : B { int32_t f() && override { return 2; } }; // expect-error: 'f' is marked 'override', but no base class has a virtual
+int32_t main() { return 0; }
+
+//--- virt-ref-qualifier-same.kn
+import std;
+struct B { virtual int32_t f() & { return 1; } };
+struct D : B { int32_t f() & override { return 2; } };
+int32_t main() { D d{}; B& b = d; std::println("{}", b.f()); }
+//> 2
+
+//--- virt-ref-qualifier-hides.kn
+import std;
+struct B { virtual int32_t f() & { return 1; } };
+struct D : B { int32_t f() && { return 2; } };
+int32_t main() { D d{}; B& b = d; std::println("{} {}", b.f(), D{}.f()); }
+//> 1 2
+
+//--- virt-using-other.kn
+import std;
+struct A { virtual void f() { std::println("A"); } };
+struct B : virtual A { void f() override { std::println("B"); } };
+struct C : B, virtual A { using A::f; };
+int32_t main() { C c; c.f(); c.C::f(); }
+//> B
+//> A
+
+//--- virt-no-unique-final.kn
+import std;
+struct V { virtual void f() {} };
+struct A : virtual V { void f() override {} }; struct B : virtual V { void f() override {} };
+struct D : A, B {}; // expect-error: 'D' has no single function for 'V::f': 'A::f' (in D -> A)
+int32_t main() { return 0; }
+
+//--- virt-dominance.kn
+import std;
+struct V { virtual void f() { std::println("V"); } };
+struct A : virtual V { void f() override { std::println("A"); } }; struct B : virtual V {};
+struct D : A, B {};
+int32_t main() { D d; V& v = d; v.f(); d.f(); B& b = d; b.f(); }
+//> A
+//> A
+//> A
+
+//--- virt-two-copies.kn
+import std;
+struct A { virtual void f() { std::println("A"); } };
+struct B1 : A { void f() override { std::println("B1"); } }; struct B2 : A { void f() override { std::println("B2"); } };
+struct D : B1, B2 {};
+int32_t main() { D d{}; B1& x = d; B2& y = d; A& a1 = x; A& a2 = y; a1.f(); a2.f(); }
+//> B1
+//> B2
+
+//--- virt-two-copies-one-override.kn
+import std;
+struct A { virtual int32_t f() { return 1; } };
+struct B1 : A {}; struct B2 : A {};
+struct D : B1, B2 { int32_t f() override { return 9; } };
+int32_t main() { D d{}; B1& x = d; B2& y = d; std::println("{} {}", x.f(), y.f()); }
+//> 9 9
+
+//--- virt-siblings.kn
+import std;
+struct I { virtual int32_t f() = 0; }; struct J { virtual int32_t f() { return 3; } };
+struct D : I, J {};
+int32_t main() { D d{}; return 0; } // expect-error: cannot create an object of 'D', which is abstract: its
+
+//--- virt-private-override.kn
+import std;
+class B { virtual int32_t f() { return 1; } public: int32_t g() { return f(); } };
+class D : public B { int32_t f() override { return 2; } };
+int32_t main() { D d{}; B& b = d; std::println("{}", b.g()); }
+//> 2
+
+//--- final-function.kn
+import std;
+struct B { virtual void f() const final {} };
+struct D : B { void f() const override {} }; // expect-error: 'f' would override 'B::f', which is 'final'
+int32_t main() { return 0; }
+
+//--- final-function-hidden.kn
+import std;
+struct B { virtual void f() const final {} };
+struct D : B { void f() const {} }; // expect-error: 'f' would override 'B::f', which is 'final'
+int32_t main() { return 0; }
+
+//--- final-other-signature.kn
+import std;
+struct B { virtual void f() const final {} };
+struct D : B { void f() { std::println("D"); } };
+int32_t main() { D d{}; d.f(); }
+//> D
+
+//--- final-not-virtual.kn
+import std;
+struct B { void f() final {} }; // expect-error: 'f' is marked 'final', but no base class has a virtual
+int32_t main() { return 0; }
+
+//--- final-alone-overrides.kn
+import std;
+struct B { virtual int32_t f() { return 1; } };
+struct D : B { int32_t f() final { return 2; } };
+int32_t main() { D d{}; B& b = d; std::println("{}", b.f()); }
+//> 2
+
+//--- final-override-both.kn
+import std;
+struct B { virtual int32_t f() { return 1; } };
+struct D : B { int32_t f() override final { return 2; } };
+struct E : B { int32_t f() final override { return 3; } };
+int32_t main() { D d{}; E e{}; B& b = d; B& c = e; std::println("{} {}", b.f(), c.f()); }
+//> 2 3
+
+//--- final-twice.kn
+import std;
+struct B { virtual int32_t f() { return 1; } };
+struct D : B { int32_t f() override override { return 2; } }; // expect-error: 'override' is written twice
+int32_t main() { return 0; }
+
+//--- final-pure.kn
+import std;
+struct B { virtual int32_t f() final = 0; };
+int32_t main() { return 0; }
+
+//--- final-names.kn
+import std;
+struct S { int32_t override = 1; int32_t final = 2; };
+int32_t main() { S s{}; int32_t final = 3; std::println("{} {} {}", s.override, s.final, final); }
+//> 1 2 3
+
+//--- override-nothing.kn
+import std;
+struct B { void f() {} };
+struct D : B { void f() override {} }; // expect-error: 'f' is marked 'override', but no base class has a virtual
+int32_t main() { return 0; }
+
+//--- override-no-base.kn
+import std;
+struct D { void f() override {} }; // expect-error: 'f' is marked 'override', but no base class has a virtual
+int32_t main() { return 0; }
+
+//--- override-misspelt.kn
+import std;
+struct B { virtual void draw() {} };
+struct D : B { void drw() override {} }; // expect-error: 'drw' is marked 'override', but no base class has a virtual
+int32_t main() { return 0; }
+
+//--- override-out-of-class.kn
+import std;
+struct B { virtual int32_t f() { return 1; } };
+struct D : B { int32_t f() override; };
+int32_t D::f() override { return 2; } // expect-error: 'override' is written in the class, where the function is
+int32_t main() { return 0; }
+
+//--- override-out-of-class-ok.kn
+import std;
+struct B { virtual int32_t f(); };
+struct D : B { int32_t f() override; };
+int32_t B::f() { return 1; }
+int32_t D::f() { return 2; }
+int32_t main() { D d{}; B& b = d; std::println("{} {}", b.f(), b.B::f()); }
+//> 2 1
+
+//--- virtual-out-of-class.kn
+import std;
+struct B { virtual int32_t f(); };
+virtual int32_t B::f() { return 1; } // expect-error: a declaration outside of a class cannot be 'virtual': the
+int32_t main() { return 0; }
+
+//--- requires-virtual.kn
+import std;
+template <typename T> struct B { virtual int32_t f() requires (sizeof(T) == 4) { return 1; } }; // expect-error: 'f' is a virtual function, which cannot have a requires
+int32_t main() { B<int32_t> b{}; return 0; }
+
+//--- return-differs.kn
+import std;
+struct B { virtual int32_t f() { return 1; } };
+struct D : B { int64_t f() override { return 2; } }; // expect-error: 'f' returns 'int64_t', and 'B::f', which it overrides,
+int32_t main() { return 0; }
+
+//--- return-covariant.kn
+import std;
+struct B { virtual B* self() { return this; } virtual const B& ref() const { return *this; } virtual int32_t id() const { return 1; } };
+struct D : B { D* self() override { return this; } const D& ref() const override { return *this; } int32_t id() const override { return 2; } int32_t only() const { return 5; } };
+int32_t main() { D d{}; B& b = d; std::println("{} {} {} {}", b.self()->id(), d.self()->only(), b.ref().id(), d.ref().only()); }
+//> 2 5 2 5
+
+//--- return-covariant-offset.kn
+import std;
+struct X { int32_t x = 1; }; struct Y { int32_t y = 2; }; struct XY : X, Y { int32_t z = 3; };
+struct B { virtual Y* f() { return nullptr; } };
+struct D : B { XY v; XY* f() override { return &v; } };
+struct N : B { XY* f() override { return nullptr; } };
+int32_t main() { D d{}; N n{}; B& b = d; B& c = n; std::println("{} {} {}", b.f()->y, d.f()->z, c.f() == nullptr); }
+//> 2 3 true
+
+//--- return-covariant-const.kn
+import std;
+struct B { virtual const B* f() const { return this; } };
+struct D : B { D* f() const override { return nullptr; } };
+int32_t main() { D d{}; B& b = d; std::println("{}", b.f() == nullptr); }
+//> true
+
+//--- return-covariant-more-const.kn
+import std;
+struct B { virtual B* f() { return this; } };
+struct D : B { const D* f() override { return this; } }; // expect-error: 'f' returns 'const D*', and 'B::f', which it overrides,
+int32_t main() { return 0; }
+
+//--- return-covariant-value.kn
+import std;
+struct B { virtual B f() { return B{}; } };
+struct D : B { D f() override { return D{}; } }; // expect-error: 'f' returns 'D', and 'B::f', which it overrides, returns
+int32_t main() { return 0; }
+
+//--- return-covariant-unrelated.kn
+import std;
+struct X {}; struct Y {};
+struct B { virtual X* f() { return nullptr; } };
+struct D : B { Y* f() override { return nullptr; } }; // expect-error: 'f' returns 'Y*', and 'B::f', which it overrides, returns
+int32_t main() { return 0; }
+
+//--- return-covariant-ptr-ref.kn
+import std;
+struct B { virtual B* f() { return this; } };
+struct D : B { D& f() override { return *this; } }; // expect-error: 'f' returns 'D&', and 'B::f', which it overrides, returns
+int32_t main() { return 0; }
+
+//--- return-covariant-rvalue-ref.kn
+import std;
+struct B { virtual B& f() { return *this; } };
+struct D : B { D&& f() override { return std::move(*this); } }; // expect-error: 'f' returns 'D&&', and 'B::f', which it overrides, returns
+int32_t main() { return 0; }
+
+//--- return-covariant-ambiguous.kn
+import std;
+struct X {}; struct L : X {}; struct R : X {}; struct LR : L, R {};
+struct B { virtual X* f() { return nullptr; } };
+struct D : B { LR* f() override { return nullptr; } }; // expect-error: 'LR' has more than one 'X' in it, so a 'LR*' does not say
+int32_t main() { return 0; }
+
+//--- return-covariant-double-pointer.kn
+import std;
+struct B { virtual B** f() { return nullptr; } };
+struct D : B { D** f() override { return nullptr; } }; // expect-error: 'f' returns 'D**', and 'B::f', which it overrides, returns
+int32_t main() { return 0; }
+
+//--- return-covariant-later-class.kn
+import std;
+struct T; struct S { int32_t s = 1; }; // expect-error: 'T' does not need a forward declaration; a type can be used
+struct B { virtual S* f() { return nullptr; } };
+struct D : B { T* f() override; };
+struct T : S {};
+T* D::f() { return nullptr; }
+int32_t main() { return 0; }
+
+//--- return-covariant-example.kn
+import std;
+struct B { int32_t t = 0; };
+struct Base { virtual void vf1() { std::println("Base1"); } virtual void vf3() { std::println("Base3"); } virtual B* vf4() { return nullptr; } virtual B* vf5() { return nullptr; } void f() { std::println("Base f"); } };
+class D : public B { public: D() {} };
+struct Derived : Base { void vf1() override { std::println("D1"); } virtual void vf2(int32_t) {} D* vf4() override { std::println("D4"); return nullptr; } void f() { std::println("D f"); } };
+int32_t main() { Derived d{}; Base* bp = &d; bp->vf1(); bp->f(); d.f(); B* p = bp->vf4(); Derived* dp = &d; D* q = dp->vf4(); dp->vf2(1); std::println("{} {}", p == nullptr, q == nullptr); }
+//> D1
+//> Base f
+//> D f
+//> D4
+//> D4
+//> true true
+
+//--- return-auto.kn
+import std;
+struct B { virtual auto f() { return 1; } }; // expect-error: 'f' is a virtual function, so its return type is written
+int32_t main() { return 0; }
+
+//--- virtual-static.kn
+import std;
+struct B { virtual static void f() {} }; // expect-error: a static member function cannot be virtual: it has no
+int32_t main() { return 0; }
+
+//--- virtual-free.kn
+import std;
+virtual void f() {} // expect-error: a declaration outside of a class cannot be 'virtual': the
+int32_t main() { return 0; }
+
+//--- virtual-constructor.kn
+import std;
+struct B { virtual B() {} }; // expect-error: a constructor cannot be virtual: it makes an object of the
+int32_t main() { return 0; }
+
+//--- virtual-template.kn
+import std;
+struct B { template <typename T> virtual void f(T) {} }; // expect-error: a member function template cannot be virtual: each of its
+int32_t main() { return 0; }
+
+//--- virtual-template-same-name.kn
+import std;
+struct B { virtual void f(int32_t) { std::println("B"); } };
+struct D : B { template <typename T> void f(T) { std::println("D"); } };
+int32_t main() { D d{}; B& b = d; b.f(1); d.f(1); }
+//> B
+//> D
+
+//--- virtual-default-args.kn
+import std;
+struct B { virtual void f(int32_t a = 7) { std::println("B{}", a); } };
+struct D : B { void f(int32_t a) override { std::println("D{}", a); } };
+int32_t main() { D d{}; B* pb = &d; pb->f(); d.f(3); }
+//> D7
+//> D3
+
+//--- virtual-default-args-missing.kn
+import std;
+struct B { virtual void f(int32_t a = 7) {} };
+struct D : B { void f(int32_t a) override {} };
+int32_t main() { D d{}; d.f(); return 0; } // expect-error: 'f' takes 1 argument, but 0 were given
+
+//--- virtual-default-args-differ.kn
+import std;
+struct B { virtual int32_t f(int32_t a = 7) { return a; } };
+struct D : B { int32_t f(int32_t a = 8) override { return 10 * a; } };
+int32_t main() { D d{}; B& b = d; std::println("{} {}", b.f(), d.f()); }
+//> 70 80
+
+//--- virtual-not-defined.kn
+import std;
+struct B { virtual void f(); }; // expect-error: 'B::f' is never defined; a virtual function that is not
+int32_t main() { B b{}; return 0; }
+
+//--- qualified-call.kn
+import std;
+struct B { virtual void f() { std::println("B"); } };
+struct D : B { void f() override { std::println("D"); B::f(); this->B::f(); } };
+int32_t main() { D d{}; B* p = &d; p->f(); p->B::f(); d.B::f(); d.D::f(); }
+//> D
+//> B
+//> B
+//> B
+//> B
+//> D
+//> B
+//> B
+
+//--- deleted-both.kn
+import std;
+struct B { virtual void f() = delete; };
+struct D : B { void f() override = delete; };
+int32_t main() { return 0; }
+
+//--- deleted-one.kn
+import std;
+struct B { virtual void f() {} };
+struct D : B { void f() override = delete; }; // expect-error: 'f' overrides 'B::f', and is deleted while that is not: a
+int32_t main() { return 0; }
+
+//--- deleted-other.kn
+import std;
+struct B { virtual void f() = delete; };
+struct D : B { void f() override {} }; // expect-error: 'f' overrides 'B::f', and is not deleted while that is: a
+int32_t main() { return 0; }
+
+//--- consteval-one.kn
+import std;
+struct B { virtual int32_t f() const { return 1; } };
+struct D : B { consteval int32_t f() const override { return 2; } }; // expect-error: 'f' overrides 'B::f', and is consteval while that is not:
+int32_t main() { return 0; }
+
+//--- constexpr-virtual.kn
+import std;
+struct B { constexpr virtual int32_t f() const { return 1; } };
+struct D : B { constexpr int32_t f() const override { return 2; } };
+constexpr int32_t g() { D d{}; const B& b = d; return b.f(); }
+static_assert(g() == 2);
+int32_t main() { std::println("{}", g()); }
+//> 2
+
+//--- constexpr-overrides-plain.kn
+import std;
+struct B { virtual int32_t f() const { return 1; } };
+struct D : B { constexpr int32_t f() const override { return 2; } };
+constexpr D d{};
+constexpr const B* b = &d;
+static_assert(b->f() == 2);
+int32_t main() { return 0; }
+
+//--- dtor-virtual.kn
+import std;
+struct B { virtual ~B() { std::println("~B"); } }; struct D : B { ~D() override { std::println("~D"); } };
+int32_t main() { std::unique_ptr<B> p = std::make_unique<D>(); }
+//> ~D
+//> ~B
+
+//--- dtor-virtual-no-override.kn
+import std;
+struct B { virtual ~B() { std::println("~B"); } }; struct D : B { ~D() { std::println("~D"); } };
+int32_t main() { std::unique_ptr<B> p = std::make_unique<D>(); }
+//> ~D
+//> ~B
+
+//--- dtor-final.kn
+import std;
+struct B { virtual ~B() final {} }; struct D : B { }; // expect-error: the destructor of 'B' is 'final', and every class overrides
+int32_t main() { return 0; }
+
+//--- dtor-deleted.kn
+import std;
+struct B { virtual ~B() = delete; }; struct D : B { }; // expect-error: a destructor cannot be deleted: every object is destroyed
+int32_t main() { return 0; }
+// differs: §5.4 every object is destroyed
+
+//--- dtor-override-not-virtual.kn
+import std;
+struct B { }; struct D : B { ~D() override {} }; // expect-error: the destructor is marked 'override', but no base class has
+int32_t main() { return 0; }
+
+//--- dtor-pure.kn
+import std;
+struct B { virtual ~B() = 0; }; // expect-error: a pure virtual destructor is not part of Kern: a class with
+B::~B() { std::println("~B"); } // expect-error: 'B' does not declare a destructor; a destructor must be
+struct D : B { };
+int32_t main() { D d{}; }
+// differs: §5.7 no pure virtual destructor
+
+//--- abs-variable.kn
+import std;
+struct A { virtual void f() = 0; };
+int32_t main() { A a{}; return 0; } // expect-error: cannot create an object of 'A', which is abstract: its
+
+//--- abs-uses.kn
+import std;
+struct P {}; struct Sh { virtual void rotate(int32_t) = 0; virtual void draw() = 0; };
+constinit Sh* p = nullptr;
+int32_t main() { return 0; }
+
+//--- abs-param.kn
+import std;
+struct A { virtual void f() = 0; };
+void g(A a) {} // expect-error: cannot create an object of 'A', which is abstract: its
+int32_t main() { return 0; }
+
+//--- abs-return.kn
+import std;
+struct A { virtual void f() = 0; };
+A g() { std::abort(); } // expect-error: cannot create an object of 'A', which is abstract: its
+int32_t main() { return 0; }
+
+//--- abs-member.kn
+import std;
+struct A { virtual void f() = 0; };
+struct M { A a; }; // expect-error: cannot create an object of 'A', which is abstract: its
+int32_t main() { return 0; }
+
+//--- abs-pointer-ref.kn
+import std;
+struct A { virtual int32_t f() = 0; }; struct B : A { int32_t f() override { return 4; } };
+int32_t g(A& a) { return a.f(); } A* h(A* a) { return a; }
+int32_t main() { B b{}; std::println("{} {}", g(b), h(&b)->f()); }
+//> 4 4
+
+//--- abs-cast.kn
+import std;
+struct A { A(int32_t) {} virtual void f() = 0; };
+int32_t main() { static_cast<A>(3); return 0; } // expect-error: cannot create an object of 'A', which is abstract: its
+
+//--- abs-vector.kn
+import std;
+struct A { virtual void f() = 0; };
+int32_t main() { std::vector<A> v; v.resize(2); return 0; } // expect-error: 'resize' cannot be called: the constraint of none of its
+
+//--- abs-function-type.kn
+import std;
+struct A { virtual void f() = 0; };
+using F = A(A);
+int32_t main() { std::println("ok"); }
+//> ok
+
+//--- abs-inherited.kn
+import std;
+struct A { virtual void f() = 0; virtual void g() = 0; }; struct B : A { void f() override {} };
+int32_t main() { B b{}; return 0; } // expect-error: cannot create an object of 'B', which is abstract: its
+
+//--- abs-inherited-complete.kn
+import std;
+struct A { virtual int32_t f() = 0; virtual int32_t g() = 0; }; struct B : A { int32_t f() override { return 1; } }; struct C : B { int32_t g() override { return 2; } };
+int32_t main() { C c{}; A& a = c; std::println("{} {}", a.f(), a.g()); }
+//> 1 2
+
+//--- abs-pure-overrides.kn
+import std;
+struct A { virtual int32_t f() { return 1; } }; struct B : A { int32_t f() override = 0; }; struct C : B { int32_t f() override { return 3; } };
+int32_t main() { C c{}; A a{}; std::println("{} {}", a.f(), c.f()); }
+//> 1 3
+
+//--- abs-pure-overrides-object.kn
+import std;
+struct A { virtual int32_t f() { return 1; } }; struct B : A { int32_t f() override = 0; };
+int32_t main() { B b{}; return 0; } // expect-error: cannot create an object of 'B', which is abstract: its
+
+//--- abs-pure-with-body.kn
+import std;
+struct A { virtual int32_t f() = 0; }; int32_t A::f() { return 8; }
+struct B : A { int32_t f() override { return A::f() + 1; } };
+int32_t main() { B b{}; std::println("{}", b.f()); }
+//> 9
+
+//--- abs-pure-body-inline.kn
+import std;
+struct A { virtual int32_t f() = 0 { return 1; } }; // expect-error: a pure virtual function has no body: '= 0' says the classes
+int32_t main() { return 0; }
+
+//--- abs-pure-not-defined-called.kn
+import std;
+struct A { virtual int32_t f() = 0; };
+struct B : A { int32_t f() override { return A::f(); } }; // expect-error: 'A::f' is used but never defined; a function is defined in
+int32_t main() { return B{}.f(); }
+
+//--- abs-pure-not-virtual.kn
+import std;
+struct A { int32_t f() = 0; }; // expect-error: only a virtual function can be pure ('= 0'); write
+int32_t main() { return 0; }
+
+//--- abs-pure-one.kn
+import std;
+struct A { virtual int32_t f() = 1; }; // expect-error: a pure virtual function is declared with '= 0', and no
+int32_t main() { return 0; }
+
+//--- abs-new-through-template.kn
+import std;
+struct A { virtual void f() = 0; };
+template <typename T> void g() { T t{}; } // expect-error: cannot create an object of 'A', which is abstract: its
+int32_t main() { g<A>(); return 0; }
+
+//--- abs-trait.kn
+import std;
+struct A { virtual void f() = 0; }; struct B : A { void f() override {} };
+int32_t main() { std::println("{} {}", std::is_abstract_v<A>, std::is_abstract_v<B>); } // expect-error: 'is_abstract_v' is not a type in 'std'
+// differs: §11 not in the library yet
+
+//--- abs-lambda-param.kn
+import std;
+struct A { virtual void f() = 0; };
+int32_t main() { auto g = [](A a) {}; return 0; } // expect-error: cannot create an object of 'A', which is abstract: its
+
+//--- abs-catch-ctor.kn
+import std;
+struct A { A() { std::print("A "); } virtual int32_t f() = 0; }; struct B : A { B() { std::print("B "); } int32_t f() override { return 1; } };
+int32_t main() { B b{}; std::println("{}", b.f()); }
+//> A B 1
+
+//--- ctor-calls-virtual.kn
+import std;
+struct A { A() { std::print("{} ", f()); } virtual int32_t f() { return 1; } ~A() { std::print("{} ", f()); } };
+struct B : A { B() { std::print("{} ", f()); } int32_t f() override { return 2; } ~B() { std::print("{} ", f()); } };
+int32_t main() { { B b{}; } std::println(""); }
+//> 1 2 2 1 
+
+//--- ctor-virtual-base-calls.kn
+import std;
+struct V { virtual int32_t f() { return 1; } V() { std::print("{} ", f()); } };
+struct A : virtual V { A() { V& v = *this; std::print("{} ", v.f()); } int32_t f() override { return 2; } };
+struct B : A { B() { V& v = *this; std::print("{} ", v.f()); } int32_t f() override { return 3; } };
+int32_t main() { B b; std::println(""); }
+//> 1 2 3 
+
+//--- slice.kn
+import std;
+struct A { virtual int32_t f() const { return 1; } }; struct B : A { int32_t f() const override { return 2; } };
+int32_t main() { B b{}; A a = b; const A& r = b; std::println("{} {}", a.f(), r.f()); a = b; std::println("{}", a.f()); } // expect-error: a 'B' is not converted to its base class 'A' implicitly:
+// differs: §5.7 a class is not converted to its base by value implicitly
+
+//--- virt-operator.kn
+import std;
+struct A { virtual int32_t operator()(int32_t k) const { return k; } virtual bool operator==(const A& o) const { return true; } }; struct B : A { int32_t operator()(int32_t k) const override { return 2 * k; } };
+int32_t main() { B b{}; const A& a = b; std::println("{} {}", a(4), a == a); }
+//> 8 true
+
+//--- virt-template-class.kn
+import std;
+template <typename T> struct A { virtual T f(T x) const { return x; } }; template <typename T> struct B : A<T> { T f(T x) const override { return x + x; } };
+int32_t main() { B<int32_t> b{}; B<double> c{}; const A<int32_t>& x = b; const A<double>& y = c; std::println("{} {}", x.f(3), y.f(1.5)); }
+//> 6 3
+
+//--- virt-template-class-missing-override.kn
+import std;
+template <typename T> struct A { virtual T f(T x) const { return x; } }; template <typename T> struct B : A<T> { T f(T x) const { return x + x; } }; // expect-error: 'f' overrides 'A<int32_t>::f'; write 'override' after its
+int32_t main() { B<int32_t> b{}; const A<int32_t>& a = b; std::println("{}", a.f(2)); }
+// differs: §5.7 a function that overrides another says 'override'
+
+//--- virt-member-pointer.kn
+import std;
+struct A { virtual int32_t f() const { return 1; } }; struct B : A { int32_t f() const override { return 2; } };
+int32_t main() { int32_t (A::*p)() const = &A::f; B b{}; const A& a = b; std::println("{}", (a.*p)()); } // expect-error: expected a name after '::'
+// expect-error@-1: Kern has no pointers to members, and no operator '.*'; keep
+// differs: §3.1 no pointers to members
+
+//--- virt-dynamic-cast.kn
+import std;
+struct A { virtual ~A() {} }; struct B : A { int32_t k = 4; };
+int32_t main() { B b{}; A* a = &b; B* p = dynamic_cast<B*>(a); std::println("{}", p->k); } // expect-error: Kern has no RTTI: dynamic_cast only converts a pointer to
+// differs: §5.7 no RTTI
+
+//--- virt-overload-set.kn
+import std;
+struct A { virtual int32_t f(int32_t) { return 1; } virtual int32_t f(double) { return 2; } }; struct B : A { int32_t f(int32_t) override { return 3; } using A::f; };
+int32_t main() { B b{}; A& a = b; std::println("{} {} {} {}", a.f(1), a.f(1.0), b.f(1), b.f(1.0)); }
+//> 3 2 3 2
+
+//--- virt-three-levels.kn
+import std;
+struct A { virtual int32_t f() { return 1; } }; struct B : A {}; struct C : B { int32_t f() override { return 3; } }; struct D : C {}; struct E : D { int32_t f() override { return D::f() + 2; } };
+int32_t main() { E e{}; A& a = e; B& b = e; std::println("{} {}", a.f(), b.f()); }
+//> 5 5
+
+//--- virt-nested-param-type.kn
+import std;
+struct A { using T = int32_t; virtual int32_t f(T) { return 1; } }; struct B : A { using T = int64_t; int32_t f(T) override { return 2; } }; // expect-error: 'f' is marked 'override', but no base class has a virtual
+int32_t main() { return 0; }
+
+//--- dup-call-through.kn
+import std;
+struct L { int32_t n = 0; void set(int32_t k) { n = k; } int32_t get() const { return n; } };
+struct A : L { }; struct B : L { };
+struct C : A, B { void f() { A::set(5); B::set(6); std::println("{} {}", A::get(), B::get()); } };
+int32_t main() { C c{}; c.f(); std::println("{} {}", c.A::get(), c.B::n); }
+//> 5 6
+//> 5 6
+
+//--- dup-this-arrow.kn
+import std;
+struct L { int32_t n = 0; };
+struct A : L { }; struct B : L { };
+struct C : A, B { void f() { this->A::n = 5; this->B::n = 6; } int32_t g() const { return A::n * 10 + B::n; } };
+int32_t main() { C c{}; c.f(); std::println("{}", c.g()); }
+//> 56
+
+//--- dup-lambda.kn
+import std;
+struct L { int32_t n = 0; };
+struct A : L { }; struct B : L { };
+struct C : A, B { void f() { [&] { A::n = 5; B::n = 6; }(); } };
+int32_t main() { C c{}; c.f(); std::println("{} {}", c.A::n, c.B::n); }
+//> 5 6
+
+//--- dup-virtual.kn
+import std;
+struct L { virtual int32_t f() const { return n; } int32_t n = 0; };
+struct A : L { }; struct B : L { };
+struct C : A, B { int32_t f() const override { return A::f() * 10 + B::f(); } C() { A::n = 1; B::n = 2; } };
+int32_t main() { C c; const B& b = c; std::println("{}", b.f()); }
+//> 12
+
+//--- dup-virtual-ambiguous-call.kn
+import std;
+struct L { int32_t get() const { return 1; } };
+struct A : L { }; struct B : L { };
+struct C : A, B { int32_t f() const { return L::get(); } }; // expect-error: 'C' has more than one 'L' in it: two of its bases each have
+int32_t main() { return 0; }
+
+//--- dup-static-fine.kn
+import std;
+struct L { static int32_t s() { return 4; } static constexpr int32_t K = 5; using T = int32_t; };
+struct A : L { }; struct B : L { };
+struct C : A, B { int32_t f() const { T t = 1; return L::s() + s() + K + L::K + t; } };
+int32_t main() { std::println("{}", C{}.f()); }
+//> 19
+
+//--- dup-assign.kn
+import std;
+struct L { int32_t n = 0; };
+struct A : L { }; struct B : L { };
+struct C : A, B { void f(const L& l) { A::operator=(A{l}); B::operator=(B{}); B::n = 9; } };
+int32_t main() { C c{}; c.f(L{3}); std::println("{} {}", c.A::n, c.B::n); }
+//> 3 9
+
+//--- dup-assign-inner.kn
+import std;
+struct L { int32_t n = 0; };
+struct A : L { }; struct B : L { };
+struct C : A, B { };
+int32_t main() { C c{}; c.B::operator=(B{L{3}}); std::println("{} {}", c.A::n, c.B::n); }
+//> 0 3
+
+//--- dup-assign-l.kn
+import std;
+struct L { int32_t n = 0; };
+struct A : L { void set(const L& l) { L::operator=(l); } }; struct B : L { void set(const L& l) { L::operator=(l); } };
+struct C : A, B { };
+int32_t main() { C c{}; c.B::set(L{3}); c.A::set(L{4}); std::println("{} {}", c.A::n, c.B::n); }
+//> 4 3
+
+//--- dup-initializer.kn
+import std;
+struct L { int32_t n = 7; };
+struct A : L { }; struct B : L { };
+struct C : A, B { int32_t k = B::n + 1; C() { A::n = 1; } };
+int32_t main() { C c; std::println("{} {} {}", c.k, c.A::n, c.B::n); }
+//> 8 1 7
+
+//--- dup-sizeof.kn
+import std;
+struct L { int32_t n = 7; };
+struct A : L { }; struct B : L { };
+struct C : A, B { size_t f() { return sizeof(A::n) + sizeof(L::n); } }; // expect-error: 'C' has more than one 'L' in it: two of its bases each have
+int32_t main() { std::println("{}", C{}.f()); }
+
+//--- dup-anonymous-union.kn
+import std;
+struct L { bool k = true; union { int32_t n = 7; float f; }; };
+struct A : L { }; struct B : L { };
+struct C : A, B { void f() { A::n = 1; B::n = 2; } };
+int32_t main() { C c{}; c.f(); std::println("{} {}", c.A::n, c.B::n); }
+//> 1 2
+
+//--- dup-constexpr.kn
+import std;
+struct L { int32_t n = 0; constexpr void set(int32_t k) { n = k; } };
+struct A : L { }; struct B : L { };
+struct C : A, B { constexpr int32_t f() { A::n = 5; B::set(6); return A::n * 10 + B::n; } };
+constexpr int32_t g() { C c{}; return c.f(); }
+static_assert(g() == 56);
+int32_t main() { std::println("{}", g()); }
+//> 56
+
+//--- dup-template.kn
+import std;
+struct L { int32_t n = 0; };
+template <int32_t I> struct Tag : L { };
+struct C : Tag<0>, Tag<1> { void f() { Tag<0>::n = 5; Tag<1>::n = 6; } int32_t g() const { return Tag<0>::n * 10 + Tag<1>::n; } };
+int32_t main() { C c{}; c.f(); std::println("{}", c.g()); }
+//> 56
+
+//--- dup-inner-of-inner.kn
+import std;
+struct R { int32_t n = 0; }; struct L : R { }; struct A : L { }; struct B : L { };
+struct C : A, B { void f() { A::R::n = 5; B::n = 6; } }; // expect-error: 'A' has no member type 'R'
+int32_t main() { C c{}; c.f(); return 0; }
+
+//--- dup-dtor.kn
+import std;
+struct L { int32_t n = 0; ~L() { std::print("{} ", n); } };
+struct A : L { }; struct B : L { };
+struct C : A, B { C() { A::n = 1; B::n = 2; } };
+int32_t main() { { C c; } std::println(""); }
+//> 2 1 
+
+//--- pure-defined-later.kn
+import std;
+struct A { virtual int32_t f() = 0; };
+struct B : A { int32_t f() override { return A::f() + 1; } };
+int32_t A::f() { return 1; }
+int32_t main() { std::println("{}", B{}.f()); }
+//> 2
+
+//--- pure-template.kn
+import std;
+template <typename T> struct A { virtual T f() = 0; };
+struct B : A<int32_t> { int32_t f() override { return A<int32_t>::f(); } }; // expect-error: 'A<int32_t>::f' is used but never defined; a function is
+int32_t main() { return B{}.f(); }
+
+//--- pure-template-defined.kn
+import std;
+template <typename T> struct A { virtual T f() = 0; };
+template <typename T> T A<T>::f() { return T{3}; } // expect-error: a member function that is a template, or that belongs to
+struct B : A<int32_t> { int32_t f() override { return A<int32_t>::f(); } }; // expect-error: 'A<int32_t>::f' is used but never defined; a function is
+int32_t main() { std::println("{}", B{}.f()); }
+// differs: §8.1 a member of a class template is defined in the class
+
+//--- pure-qualified-object.kn
+import std;
+struct A { virtual int32_t f() = 0; }; struct B : A { int32_t f() override { return 1; } };
+int32_t main() { B b{}; A& a = b; return a.A::f(); } // expect-error: 'A::f' is used but never defined; a function is defined in
+
+//--- pure-called-in-ctor.kn
+import std;
+struct A { virtual int32_t f() = 0; A() { g(); } void g() { f(); } }; struct B : A { int32_t f() override { return 1; } };
+constexpr int32_t k = 1;
+int32_t main() { return 0; }
+
+//--- requires-override.kn
+import std;
+template <typename T> struct A { virtual int32_t f() { return 1; } };
+template <typename T> struct B : A<T> { int32_t f() requires (sizeof(T) == 4) { return 2; } }; // expect-error: 'f' is a virtual function, which cannot have a requires
+// expect-error@-1: 'f' overrides 'A<int32_t>::f'; write 'override' after its
+int32_t main() { B<int32_t> b{}; return 0; }
+
+//--- requires-override-written.kn
+import std;
+template <typename T> struct A { virtual int32_t f() { return 1; } };
+template <typename T> struct B : A<T> { int32_t f() override requires (sizeof(T) == 4) { return 2; } }; // expect-error: 'f' is a virtual function, which cannot have a requires
+int32_t main() { B<int32_t> b{}; return 0; }
+
+//--- requires-virtual-plain-class.kn
+import std;
+struct A { virtual int32_t f() requires true { return 1; } }; // expect-error: a requires-clause is for a function template or a member
+int32_t main() { return 0; }
+
+//--- dtor-final-alone.kn
+import std;
+struct B { virtual ~B() final { std::println("~B"); } };
+int32_t main() { B b{}; }
+//> ~B
+
+//--- dtor-final-in-derived.kn
+import std;
+struct A { virtual ~A() {} }; struct B : A { ~B() final {} }; struct C : B {}; // expect-error: the destructor of 'B' is 'final', and every class overrides
+int32_t main() { return 0; }
+
+//--- dtor-final-nonvirtual.kn
+import std;
+struct B { ~B() final {} }; // expect-error: the destructor is marked 'final', but no base class has
+int32_t main() { return 0; }
+
+//--- mi-same-three-way.kn
+import std;
+struct L { int32_t n = 0; };
+template <int32_t I> struct T : L {};
+struct D : T<0>, T<1>, T<2> {};
+int32_t main() { D d{}; d.T<1>::n = 4; L& l = static_cast<T<1>&>(d); std::println("{}", l.n); }
+//> 4
+
+//--- mi-cast-down.kn
+import std;
+struct A { int32_t a = 1; }; struct B { int32_t b = 2; }; struct C : A, B { int32_t c = 3; };
+int32_t main() { C c{}; B* b = &c; C* back = static_cast<C*>(b); std::println("{} {}", back == &c, back->c); B* n = nullptr; std::println("{}", static_cast<C*>(n) == nullptr); }
+//> true 3
+//> true
+
+//--- mi-cast-down-ambiguous.kn
+import std;
+struct L {int32_t n = 0;}; struct A : L { }; struct B : L { }; struct C : A, B { };
+int32_t main() { C c{}; A& a = c; L* l = &a; C* back = static_cast<C*>(l); return 0; } // expect-error: 'C' has more than one 'L' in it: two of its bases each have
+
+//--- mi-cast-down-virtual.kn
+import std;
+struct V { int32_t n = 0; }; struct A : virtual V { };
+int32_t main() { A a; V* v = &a; A* back = static_cast<A*>(v); return 0; } // expect-error: cannot cast from 'V' down to 'A': 'V' is a virtual base of
+
+//--- mi-pointer-compare.kn
+import std;
+struct A { int32_t a = 1; }; struct B { int32_t b = 2; }; struct C : A, B { };
+int32_t main() { C c{}; B* b = &c; C* p = &c; std::println("{} {}", b == p, p == b); }
+//> true true
+
+//--- cap-base-call.kn
+import std;
+struct B { int32_t n = 1; int32_t f() const { return n; } virtual int32_t v() const { return 3; } };
+struct D : B { int32_t v() const override { return 4; } int32_t g() const { return [&] { return B::f() + B::v() * 10 + B::n * 100; }(); } };
+int32_t main() { std::println("{}", D{}.g()); }
+//> 131
+
+//--- cap-base-call-nested.kn
+import std;
+struct B { int32_t n = 1; };
+struct D : B { int32_t g() { return [&] { return [&] { return B::n; }(); }(); } };
+int32_t main() { std::println("{}", D{}.g()); }
+//> 1
+
+//--- cap-base-none.kn
+import std;
+struct B { int32_t f() const { return 1; } };
+struct D : B { int32_t g() const { return [] { return B::f(); }(); } }; // expect-error: cannot call 'B::f' here: it is not static, so it is called
+int32_t main() { return D{}.g(); }
+
+//--- cap-base-copy.kn
+import std;
+struct B { int32_t f() const { return 1; } };
+struct D : B { int32_t g() const { return [=] { return B::f(); }(); } }; // expect-error: cannot call 'B::f' here: it is not static, so it is called
+int32_t main() { std::println("{}", D{}.g()); }
+// differs: §6 [=] does not capture this
+
+//--- cap-base-copy-this.kn
+import std;
+struct B { int32_t f() const { return 1; } };
+struct D : B { int32_t g() const { return [this] { return B::f(); }(); } };
+int32_t main() { std::println("{}", D{}.g()); }
+//> 1
+
+//--- cap-static-not.kn
+import std;
+struct B { static int32_t f() { return 1; } static constexpr int32_t K = 2; enum class E : int8_t { X }; };
+struct D : B { int32_t g() const { auto l = [&] { return B::f() + B::K + int32_t(B::E::X); }; std::println("{}", sizeof(l)); return l(); } };
+int32_t main() { std::println("{}", D{}.g()); }
+//> 1
+//> 3
+
+//--- cap-generic.kn
+import std;
+struct B { int32_t f(int32_t k) const { return k; } };
+struct D : B { int32_t g() const { return [&](auto x) { return B::f(x); }(5); } };
+int32_t main() { std::println("{}", D{}.g()); }
+//> 5
+
+//--- cap-static-function.kn
+import std;
+struct B { int32_t f(int32_t k) const { return k; } };
+struct D : B { static int32_t g() { return [&] { return B::f(1); }(); } }; // expect-error: cannot call 'B::f' here: it is not static, so it is called
+int32_t main() { return D::g(); }
+
+//--- cap-template-base.kn
+import std;
+template <typename T> struct B { T f(T k) const { return k; } };
+template <typename T> struct D : B<T> { T g() const { return [&] { return B<T>::f(T{5}); }(); } };
+int32_t main() { std::println("{}", D<int32_t>{}.g()); }
+//> 5
+
+//--- cap-static-bare.kn
+import std;
+struct D { int32_t f(int32_t k) const { return k; } static int32_t g() { return [&] { return f(1); }(); } }; // expect-error: cannot call 'f' here: it is not static, so it is called on
+int32_t main() { return D::g(); }
+
+//--- cap-static-bare-field.kn
+import std;
+struct D { int32_t n = 1; static int32_t g() { return [&] { return n; }(); } }; // expect-error: 'n' is a member of 'D' that each object has, and a static
+int32_t main() { return D::g(); }
+
+//--- abs-sfinae-param.kn
+import std;
+struct A { virtual void f() = 0; }; struct B : A { void f() override {} };
+template <typename T> concept ByValue = requires { T{}; };
+int32_t main() { std::println("{} {}", ByValue<A>, ByValue<B>); }
+//> false true
+
+//--- abs-vector-of.kn
+import std;
+struct A { virtual int32_t f() const = 0; virtual ~A() = default; }; struct B : A { int32_t f() const override { return 1; } };
+int32_t main() { std::vector<std::unique_ptr<A>> v; v.push_back(std::make_unique<B>()); std::println("{}", v[0]->f()); }
+//> 1
+
+//--- mi-protected-through.kn
+import std;
+struct A { protected: int32_t n = 1; void p() { n = 2; } }; struct B : A { }; struct C : A { };
+struct D : B, C { int32_t f() { B::p(); return B::n * 10 + C::n; } };
+int32_t main() { std::println("{}", D{}.f()); }
+//> 21
+
+//--- mi-virtual-diamond-qualified.kn
+import std;
+struct V { int32_t n = 0; virtual int32_t f() { return n; } }; struct A : virtual V { }; struct B : virtual V { };
+struct D : A, B { int32_t f() override { A::n = 4; return B::n + V::f() + A::f(); } };
+int32_t main() { D d; std::println("{}", d.f()); }
+//> 12
+
+//--- virt-covariant-mi.kn
+import std;
+struct X { int32_t x = 1; virtual ~X() = default; }; struct Y { int32_t y = 2; virtual ~Y() = default; }; struct Z : X, Y { };
+struct A { Z z{}; virtual Y* get() { return &z; } virtual ~A() = default; }; struct B : A { Z* get() override { return &z; } };
+int32_t main() { B b{}; A& a = b; std::println("{} {}", a.get()->y, b.get()->x); }
+//> 2 1
+
+//--- virt-hidden-overload.kn
+import std;
+struct A { virtual int32_t f(int32_t) { return 1; } virtual int32_t f(bool) { return 2; } };
+struct B : A { int32_t f(int32_t) override { return 3; } };
+int32_t main() { B b{}; A& a = b; std::println("{} {}", a.f(true), b.f(1)); }
+//> 2 3
+
+//--- virt-hidden-by-args.kn
+import std;
+struct A { int32_t f(int32_t, int32_t) { return 1; } }; struct B : A { int32_t f(int32_t) { return 3; } };
+int32_t main() { return B{}.f(1, 2); } // expect-error: 'f' takes 1 argument, but 2 were given
+
+//--- name-of-base-is-member.kn
+import std;
+struct A { int32_t n = 4; int32_t f() const { return n; } }; struct B : A { }; struct C : B { };
+int32_t main() { C c{}; const C::A& a = c; std::println("{} {}", a.f(), c.A::f()); } // expect-error: 'C::A' is not known to be a type here; if 'A' is a type
+// expect-error@-1: use of undeclared name 'a'
+// differs: §5.1 the name of a class is not a member of it
+
+//--- name-of-base-through.kn
+import std;
+struct A { int32_t n = 4; }; struct B : A { }; struct C : B { int32_t g() const { return B::A::n; } }; // expect-error: 'B' has no member type 'A'
+int32_t main() { std::println("{}", C{}.g()); }
+// differs: §5.1 the name of a class is not a member of it
+
+//--- name-of-base-nested.kn
+import std;
+struct Out { struct A { int32_t f() const { return 4; } }; }; struct B : Out::A { int32_t f() const { return A::f() + 1; } };
+int32_t main() { std::println("{}", B{}.f()); }
+//> 5
+
+//--- name-of-base-hidden.kn
+import std;
+struct Out { struct A { int32_t f() const { return 4; } }; }; struct A { int32_t f() const { return 9; } };
+struct B : Out::A { int32_t f() const { return A::f() + 1; } };
+int32_t main() { std::println("{}", B{}.f()); }
+//> 5
+
+//--- name-of-base-none.kn
+import std;
+struct A { }; struct B : A { };
+int32_t main() { A::B b{}; return 0; } // expect-error: 'A::B' is not known to be a type here; if 'B' is a type
+
+//--- object-nested-qualifier.kn
+import std;
+struct Out { struct A { int32_t n = 4; int32_t f() const { return n; } }; }; struct A { int32_t f() const { return 9; } };
+struct B : Out::A, ::A { };
+int32_t main() { B b{}; const B* p = &b; b.Out::A::n = 5; b.Out::A::operator=(b.Out::A::n == 5 ? Out::A{6} : Out::A{}); std::println("{} {}", b.Out::A::f(), p->Out::A::n); }
+//> 6 6
+
+//--- object-nested-qualifier-bad.kn
+import std;
+struct Out { struct A { int32_t n = 4; }; }; struct B { int32_t n = 1; };
+int32_t main() { B b{}; return b.Out::A::n; } // expect-error: 'Out::A' is not 'B' or a base class of it, so it has no
+
+//--- cap-pack.kn
+import std;
+struct A { int32_t f() const { return 1; } }; struct B { int32_t f() const { return 2; } };
+template <typename... Ts> struct M : Ts... { int32_t g() const { return [&] { return (Ts::f() + ...); }(); } };
+int32_t main() { M<A, B> m{}; std::println("{}", m.g()); }
+//> 3
+
+//--- dup-pack.kn
+import std;
+struct L { int32_t n = 0; }; struct A : L { }; struct B : L { };
+template <typename... Ts> struct M : Ts... { int32_t g() { int32_t k = 0; ((Ts::n = ++k), ...); return A::n * 10 + B::n; } };
+int32_t main() { M<A, B> m{}; std::println("{}", m.g()); }
+//> 12
+
+//--- cap-pack-template.kn
+import std;
+template <int32_t I> struct T { int32_t n = I; };
+template <int32_t... Is> struct M : T<Is>... { int32_t g() const { return [&] { return (T<Is>::n + ...); }(); } };
+int32_t main() { M<1, 2, 3> m{}; std::println("{}", m.g()); }
+//> 6
+
+//--- cap-pack-static.kn
+import std;
+struct A { static int32_t f() { return 1; } }; struct B { static int32_t f() { return 2; } };
+template <typename... Ts> struct M : Ts... { int32_t g() const { auto l = [&] { return (Ts::f() + ...); }; std::println("{}", sizeof(l)); return l(); } };
+int32_t main() { M<A, B> m{}; std::println("{}", m.g()); }
+//> 1
+//> 3

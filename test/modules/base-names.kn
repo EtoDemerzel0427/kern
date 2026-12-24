@@ -1,0 +1,18 @@
+// Inside a class its bases go by their own names ([class.pre]/2), also when
+// they are another module's: "Shape::area()" in a class derived from
+// geom::Shape. Also with that module read from the
+// cache, declarations only.
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/base-names %t/pkg
+// RUN: %kernc %t/pkg --cache-dir %t/cache -o %t/run && %t/run | FileCheck %s
+// RUN: echo '// edited' >> %t/pkg/main.kn
+// RUN: %kernc %t/pkg --cache-dir %t/cache -v -o %t/run 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/run | FileCheck %s
+// CHECK: 15 16 13 1 0
+// CHECK-NEXT: 1 5
+// WARM: up to date  geom
+
+// A pure virtual function that has no body can be overridden, not called.
+// RUN: sed -i.bak 's/return 0; }/return Shape::sides(); }/' %t/pkg/main.kn
+// RUN: not %kernc %t/pkg --cache-dir %t/cache -o %t/run 2>&1 | FileCheck %s --check-prefix=ERR
+// ERR: main.kn:9:45: error: 'geom::Shape::sides' is used but never defined; a function is defined in the module that declares it
+// ERR: a.kn:3:21: note: 'geom::Shape::sides' is declared here

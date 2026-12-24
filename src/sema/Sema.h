@@ -763,6 +763,9 @@ private:
     /// What it is where it is named: a member of a const object is const.
     QualType Ty;
     llvm::SmallVector<FunctionDecl *, 2> Functions;
+    /// "A::m" in a member function: A. A class can have m more than once,
+    /// in several bases, and this is the one that A has.
+    const RecordDecl *Through = nullptr;
     /// D is a concept: whether it holds.
     std::optional<bool> Holds;
     /// False if the declaration has no type, after an error in it.
@@ -805,6 +808,15 @@ private:
   bool hasThisOf(const RecordDecl *R) const;
   /// "C::f" where C is a class with member functions named f.
   bool namesMemberFunction(EnumeratorExpr *E);
+  /// The class C of "C::m"; null, and nothing reported, if C is none.
+  const RecordDecl *quietClassOf(EnumeratorExpr *E);
+  /// "C::m" where C is Self or a base of it, and m a member that each
+  /// object has: in a member function of Self, one of *this.
+  bool namesObjectMember(EnumeratorExpr *E, const RecordDecl *Self);
+  /// The same in the body of the lambda In, which is not checked yet. C may
+  /// name packs, "(Ts::m(), ...)": whether it is so for one of the elements.
+  bool mayNameObjectMember(EnumeratorExpr *E, const LambdaExpr *In,
+                           const RecordDecl *Self);
   /// Whether the function being checked, or the one the lambdas around
   /// the code are written in, is a static member function or a friend
   /// defined in its class: written in a class, without 'this'.
@@ -1141,6 +1153,12 @@ private:
   /// ([basic.def.odr]/11).
   llvm::MapVector<const FunctionDecl *, llvm::SMLoc> UsedWithoutBody;
   void reportUsedWithoutBody();
+  /// "A::f()" of a pure virtual function f, which then needs a body
+  /// ([class.abstract]/2).
+  void noteCalledPure(const FunctionDecl *F, llvm::SMLoc Loc) {
+    if (!Unevaluated && !F->getDefinition())
+      UsedWithoutBody.insert({F->getCanonical(), Loc});
+  }
 
   //===--- Which functions are used (SemaTemplate.cpp) --------------------===//
   //

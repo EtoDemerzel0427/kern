@@ -256,6 +256,50 @@ bool Sema::collectPacks(llvm::ArrayRef<llvm::StringRef> Names,
   return true;
 }
 
+bool Sema::mayNameObjectMember(EnumeratorExpr *E, const LambdaExpr *In,
+                               const RecordDecl *Self) {
+  if (namesObjectMember(E, Self))
+    return true;
+  // The packs that no expansion around the lambda has taken apart: those
+  // are expanded in its body. A pack of types is found in the type, one of
+  // values, "Tag<Is>::n", among the names the body uses.
+  llvm::SmallVector<const PackDecl *, 2> Packs;
+  auto Add = [&](llvm::StringRef Name) {
+    const PackDecl *Pack = findPack(Name);
+    if (Pack && !currentElement(Pack) && !llvm::is_contained(Packs, Pack))
+      Packs.push_back(Pack);
+  };
+  auto Collect = [&](auto &Again, const TypeRepr *T) -> void {
+    const auto *N = llvm::dyn_cast_if_present<NamedTypeRepr>(T);
+    if (!N)
+      return;
+    if (N->getQualifier().empty() && !N->getOuter())
+      Add(N->getName());
+    Again(Again, N->getOuter());
+    for (const TypeRepr *Arg : N->getTemplateArgs())
+      Again(Again, Arg);
+  };
+  Collect(Collect, E->getTypeRepr());
+  for (const NameUse &U : In->getUses())
+    Add(U.Name);
+  // Packs expanded together have the same length.
+  while (!Packs.empty()) {
+    size_t Size = Packs[0]->getElements().size();
+    auto Same = [&](const PackDecl *P) {
+      return P->getElements().size() == Size;
+    };
+    llvm::SmallVector<const PackDecl *, 2> Together;
+    llvm::copy_if(Packs, std::back_inserter(Together), Same);
+    llvm::erase_if(Packs, Same);
+    for (size_t K = 0; K != Size; ++K) {
+      PackElementScope Element(*this, Together, K);
+      if (namesObjectMember(E, Self))
+        return true;
+    }
+  }
+  return false;
+}
+
 bool Sema::findPacks(llvm::ArrayRef<llvm::StringRef> Names,
                      llvm::ArrayRef<Expr *> Candidates, llvm::SMLoc Loc,
                      llvm::SmallVectorImpl<const PackDecl *> &Packs,
@@ -4826,6 +4870,7 @@ bool Sema::resolveStaticMember(EnumeratorExpr *E, const RecordDecl *R,
   // "Circle::origin" may be a member of Shape.
   if (!checkUnambiguousMember(R, E->getName(), E->getNameLoc()))
     return false;
+  const RecordDecl *Through = R;
   R = memberScope(R, E->getName());
   if (VarDecl *V = R->findStaticVar(E->getName()))
     return checkMemberAccess(R, V, V->getAccess(), E->getNameLoc()) &&
@@ -4856,11 +4901,18 @@ bool Sema::resolveStaticMember(EnumeratorExpr *E, const RecordDecl *R,
       if (!F->getType() ||
           !checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
         return false;
+      if (!checkUnambiguousBase(Self, Through, E->getLoc()))
+        return false;
+      N.Through = Through;
       return N.is(F, implicitMemberType(F, E->getNameLoc(), E->getRange()));
     }
     // "decltype(S::m)", "requires { S::m; }": an operand that is not
     // evaluated needs no object ([expr.prim.id.general]/3.3).
     if (const auto *F = dyn_cast<FieldDecl>(M); F && Unevaluated) {
+      // In a member function it is still a member of *this.
+      if (Self && !inStaticMember() &&
+          !checkUnambiguousBase(Self, Through, E->getLoc()))
+        return false;
       askField(const_cast<RecordDecl *>(F->getParent()),
                const_cast<FieldDecl *>(F));
       if (!F->getType() ||

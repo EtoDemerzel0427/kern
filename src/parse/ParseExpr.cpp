@@ -460,12 +460,37 @@ Expr *Parser::parsePostfix(Expr *Base) {
                    "'");
         return nullptr;
       }
+      TypeRepr *QualifierType = nullptr;
+      // "s.geom::Shape::area()", "s.Outer::Shape::area()": all but the last
+      // name of the class, the rest is read below.
+      unsigned Before = 0;
+      if (QualifiedName Q; !SaysTemplate && peekQualifiedName(Q) &&
+                           Q.ModuleKnown && Q.IsType &&
+                           peek(Q.NumTokens).is(tok::coloncolon)) {
+        QualifierType = Ctx.create<NamedTypeRepr>(
+            Q.Name.getText(), /*IsConst=*/false, Q.Name.getRange(),
+            Ctx.copyString(Q.Qualifier));
+        Before = Q.NumTokens - 1;
+      }
+      for (unsigned I = 0; I != Before; ++I)
+        consume();
       Token Name = consume();
+      while (!SaysTemplate && cur().is(tok::coloncolon) &&
+             peek().is(tok::identifier) && peek(2).is(tok::coloncolon)) {
+        if (!QualifierType)
+          QualifierType = Ctx.create<NamedTypeRepr>(
+              Name.getText(), /*IsConst=*/false, Name.getRange());
+        consume(); // '::'
+        Name = consume();
+        QualifierType = Ctx.create<NamedTypeRepr>(
+            Name.getText(), /*IsConst=*/false, Name.getRange(),
+            llvm::StringRef(), llvm::ArrayRef<TypeRepr *>(),
+            /*HasTemplateArgs=*/false, QualifierType);
+      }
       // "s.Shape::area()": a member of the named class of the object.
       // "b.Box<int32_t>::get()": of the base made from a template with
       // these arguments.
       Token Qualifier;
-      TypeRepr *QualifierType = nullptr;
       if (!SaysTemplate && cur().is(tok::less) &&
           isTemplateName({}, Name.getText())) {
         unsigned Length = templateArgsLength(0);
@@ -481,7 +506,7 @@ Expr *Parser::parsePostfix(Expr *Base) {
         }
       }
       // "o.Base::operator=(x)"
-      if (!SaysTemplate && !QualifierType && cur().is(tok::coloncolon) &&
+      if (!SaysTemplate && cur().is(tok::coloncolon) &&
           peek().is(tok::kw_operator)) {
         consume(); // '::'
         llvm::SMLoc NameLoc = cur().getLocation();
@@ -491,6 +516,7 @@ Expr *Parser::parsePostfix(Expr *Base) {
         auto *Member = Ctx.create<MemberExpr>(Base, IsArrow, OpName, NameLoc,
                                               rangeFrom(Start));
         Member->setQualifier(Name.getText(), Name.getLocation());
+        Member->setQualifierType(QualifierType);
         Base = Member;
         break;
       }
@@ -768,8 +794,8 @@ Expr *Parser::parseEnumerator(TypeRepr *Type, llvm::SMLoc Start) {
     llvm::StringRef OpName = parseOperatorName(CalledConversion);
     if (OpName.empty())
       return nullptr;
-    return Ctx.create<EnumeratorExpr>(Type, OpName, NameLoc,
-                                      rangeFrom(Start));
+    return noteQualifiedUse(
+        Ctx.create<EnumeratorExpr>(Type, OpName, NameLoc, rangeFrom(Start)));
   }
   if (cur().isNot(tok::identifier)) {
     errorAtCur("expected a name after '::'");
@@ -788,7 +814,7 @@ Expr *Parser::parseEnumerator(TypeRepr *Type, llvm::SMLoc Start) {
                                        Name.getLocation(), rangeFrom(Start));
   if (HasTemplateArgs)
     E->setTemplateArgs(Ctx.copyArray<TypeRepr *>(TemplateArgs));
-  return E;
+  return noteQualifiedUse(E);
 }
 
 // type-trait:
@@ -1651,6 +1677,14 @@ void Parser::noteThisUse(llvm::SMLoc Loc) {
       L.ThisUse = Loc;
 }
 
+EnumeratorExpr *Parser::noteQualifiedUse(EnumeratorExpr *E) {
+  if (!InUnevaluated)
+    for (OpenLambda &L : OpenLambdas)
+      if (!L.InLocalClass)
+        L.QualifiedUses.push_back(E);
+  return E;
+}
+
 // The initializer of an init-capture: "= e", "{e}" or "(e)". The type
 // of the member is deduced from e, as for "auto x = e;", "auto x{e};"
 // and "auto x(e);", which all give the same type and value here: a
@@ -1814,7 +1848,7 @@ Expr *Parser::parseLambda() {
     return nullptr;
 
   // From here on the names belong to the lambda.
-  OpenLambdas.push_back({LambdaLocals.size(), {}, {}});
+  OpenLambdas.emplace_back(LambdaLocals.size());
   llvm::SaveAndRestore<bool> Evaluated(InUnevaluated, false);
   llvm::scope_exit Close([this, Locals = LocalNames.size()] {
     LocalNames.truncate(Locals);
@@ -2019,8 +2053,10 @@ Expr *Parser::parseLambda() {
     CallDecl = wrapInventedParams(Call, Params, Requires, FirstInvented, Start);
 
   OpenLambda &Own = OpenLambdas.back();
-  return Ctx.create<LambdaExpr>(
+  auto *E = Ctx.create<LambdaExpr>(
       Default, DefaultLoc, Ctx.copyArray<LambdaCapture>(Captures), CallDecl,
       Mutable, Ctx.copyArray<NameUse>(Own.Uses), Own.ThisUse, Index,
       rangeFrom(Start));
+  E->setQualifiedUses(Ctx.copyArray<EnumeratorExpr *>(Own.QualifiedUses));
+  return E;
 }

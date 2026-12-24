@@ -180,7 +180,8 @@ QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
     return askNamedField(F, Loc) ? F->getType() : QualType();
   if (inStaticMember()) {
     error(Loc,
-          "'" + F->getName() + "' is a member of '" + Class->getName() +
+          "'" + F->getName() + "' is a member of '" +
+              (C ? C->Owner : Class)->getName() +
               "' that each object has, and " + noThisFunction() +
               (outermostFunction()->isExplicitObject()
                    ? " has no 'this'; use it on that parameter, as in 'self."
@@ -726,7 +727,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   // as in C++. "[=]" does not (spec §6): the body says so where it uses
   // it.
   if (Default == LambdaExpr::Default::Ref && !CapturesThis() && Owner &&
-      (!Enclosing || Enclosing->ThisField)) {
+      !inStaticMember() && (!Enclosing || Enclosing->ThisField)) {
     bool UsesThis = E->getThisUse().isValid();
     for (const NameUse &U : E->getUses()) {
       if (UsesThis)
@@ -749,6 +750,9 @@ QualType Sema::checkLambda(LambdaExpr *E) {
                        (isa<TemplateDecl>(D) &&
                         cast<TemplateDecl>(D)->getOuterClass()));
     }
+    // "Base::f()", "Base::m".
+    for (EnumeratorExpr *Q : E->getQualifiedUses())
+      UsesThis = UsesThis || mayNameObjectMember(Q, E, Owner);
     if (UsesThis)
       Wants.push_back({ClosureCapture::This, "this", E->getRange(), nullptr,
                        nullptr, Ctx.getPointerType(implicitObjectType())});

@@ -1,0 +1,27 @@
+import std;
+import geom;
+
+// Not the one that Circle is derived from.
+struct Shape { int32_t other = 0; };
+
+struct Circle : geom::Shape {
+    int32_t area() const override { return Shape::area() * 10 + Shape::k; }
+    int32_t sides() const override { return 0; }
+    int32_t both(const Shape& s) const {
+        return s.area() + [&] { return Shape::area(); }();
+    }
+    int32_t made() const;
+};
+int32_t Circle::made() const { return Shape::make() + Shape::k; }
+
+struct Disc : Circle {
+    int32_t deep() const { return Shape::area(); }
+};
+
+int32_t main() {
+    Circle c{};
+    const geom::Shape& s = c;
+    Shape own{};
+    std::println("{} {} {} {} {}", s.area(), c.both(c), c.made(), Disc{}.deep(), own.other);
+    std::println("{} {}", c.geom::Shape::area(), c.geom::Shape::k);
+}

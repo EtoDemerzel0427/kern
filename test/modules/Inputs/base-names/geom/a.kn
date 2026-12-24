@@ -1,0 +1,7 @@
+export struct Shape {
+    virtual int32_t area() const = 0;
+    virtual int32_t sides() const = 0;
+    int32_t k = 5;
+    static int32_t make() { return 8; }
+};
+int32_t Shape::area() const { return 1; }

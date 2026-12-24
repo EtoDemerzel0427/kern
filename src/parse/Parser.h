@@ -55,9 +55,11 @@ public:
     std::vector<std::string> Templates;
     /// "struct Circle : Shape": the types declared in Shape are types of
     /// Circle too. Derived is the path of the class, Scope the path of the
-    /// class it is declared in, Name the base as written.
+    /// class it is declared in, Name the base as written, without the
+    /// template arguments it may have.
     struct Base {
       std::string Derived, Scope, Name;
+      bool Template = false;
     };
     std::vector<Base> Bases;
     /// "using geom::Point;" at namespace scope: what Name is depends on
@@ -330,9 +332,11 @@ private:
   /// declared inside it, from which semantic analysis works out what it
   /// captures (LambdaExpr::getUses).
   struct OpenLambda {
+    explicit OpenLambda(size_t LocalsBase) : LocalsBase(LocalsBase) {}
     /// Where its names start in LambdaLocals.
     size_t LocalsBase;
     llvm::SmallVector<NameUse, 8> Uses;
+    llvm::SmallVector<EnumeratorExpr *, 1> QualifiedUses;
     llvm::SMLoc ThisUse;
     /// While a class declared in its body is parsed: the class can say what
     /// the variables around it are, but not use them, so it is no reason to
@@ -352,6 +356,8 @@ private:
   /// (NameUse::AddressTaken).
   void noteAddressTaken(llvm::StringRef Name);
   void noteThisUse(llvm::SMLoc Loc);
+  /// "A::m" (LambdaExpr::getQualifiedUses). Returns E.
+  EnumeratorExpr *noteQualifiedUse(EnumeratorExpr *E);
   void noteLocalName(llvm::StringRef Name) {
     LocalNames.push_back(Name);
     if (!OpenLambdas.empty())

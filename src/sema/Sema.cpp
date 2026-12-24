@@ -481,13 +481,28 @@ const RecordDecl *Sema::declaringClass(const RecordDecl *R,
          }).Class;
 }
 
+/// Inside a class the names of its bases mean the bases ([class.pre]/2): in
+/// "struct B : geom::Shape" Shape is that one, whatever the module has under
+/// the name. Not for a class made from a template, whose name can also mean
+/// the template. From outside, "B::Shape" is not written (spec §5.1).
+static RecordDecl *findBaseNamed(const RecordDecl *R, llvm::StringRef Name) {
+  for (const FieldDecl *F : R->getBaseFields()) {
+    const RecordDecl *Base = RecordDecl::classOf(F);
+    if (!Base)
+      continue;
+    if (Base->getName() == Name && !Base->isInstantiated())
+      return const_cast<RecordDecl *>(Base);
+    if (RecordDecl *Found = findBaseNamed(Base, Name))
+      return Found;
+  }
+  return nullptr;
+}
+
 Decl *Sema::findMemberType(const RecordDecl *R, llvm::StringRef Name) {
   // A base's member types are members of the derived class too.
   const RecordDecl *C = declaringClass(R, Name);
-  if (!C)
-    return nullptr;
-  if (!declaresMember(C, Name))
-    return nullptr;
+  if (!C || !declaresMember(C, Name))
+    return R ? findBaseNamed(R, Name) : nullptr;
   if (EnumDecl *E = C->findEnum(Name))
     return E;
   if (AliasDecl *A = C->findAlias(Name))
@@ -3686,8 +3701,20 @@ void Sema::checkBases(const RecordDecl *R) {
             "from it",
             Bases[I]->getRange());
       note(Base->getNameLoc(), "'" + Base->getName() + "' is declared here");
+    } else if (const FunctionDecl *Dtor = Base->getDestructor();
+               Dtor && Dtor->isFinal()) {
+      error(Bases[I]->getLoc(),
+            "the destructor of '" + Base->getQualifiedName() +
+                "' is 'final', "
+                "and every class overrides that of its base: no class derives "
+                "from it",
+            Bases[I]->getRange());
+      note(Dtor->getNameLoc(), "it is declared here");
     }
     // "struct D : A, A": which one would 'A' mean? C++ rejects it too.
+    bool Twice = false;
+    for (size_t J = 0; J != Bases.size(); ++J)
+      Twice |= J != I && RecordDecl::classOf(Bases[J]) == Base;
     for (size_t J = 0; J != I; ++J)
       if (RecordDecl::classOf(Bases[J]) == Base) {
         error(Bases[I]->getLoc(),
@@ -3698,7 +3725,7 @@ void Sema::checkBases(const RecordDecl *R) {
       }
     // "struct D : B, A" with A also inside B: the direct A can never be
     // named or converted to. Allowed, as in C++; clang warns too.
-    if (!Bases[I]->isVirtualBase() && R->isAmbiguousBase(Base))
+    if (!Twice && !Bases[I]->isVirtualBase() && R->isAmbiguousBase(Base))
       warning(Bases[I]->getLoc(),
                     "the base '" + Base->getQualifiedName() + "' of '" +
                         R->getName() + "' cannot be reached: '" +
@@ -3792,6 +3819,13 @@ void Sema::buildVTable(RecordDecl *R) {
       M->setReturnType({});
       continue;
     }
+    if ((!Matches.empty() || M->isVirtualWritten()) && M->getRequiresClause())
+      error(
+          M->getRequiresClause()->getLoc(),
+          "'" + M->getName() +
+              "' is a virtual function, which cannot have a "
+              "requires clause: a call through a base class could not check it",
+          M->getRequiresClause()->getRange());
     if (!Matches.empty()) {
       bool Keyword = M->isOverrideWritten() || M->isFinal();
       for (const FunctionDecl *Over : Matches) {
@@ -3885,8 +3919,10 @@ void Sema::buildVTable(RecordDecl *R) {
   bool Polymorphic = AnyBasePolymorphic || !New.empty() ||
                      (Dtor && Dtor->isVirtualWritten());
   auto CheckDtorKeyword = [&] {
+    // "virtual ~B() final": no class derives from B.
     if (Dtor && !AnyBasePolymorphic &&
-        (Dtor->isOverrideWritten() || Dtor->isFinal()))
+        (Dtor->isOverrideWritten() ||
+         (Dtor->isFinal() && !Dtor->isVirtualWritten())))
       error(Dtor->getNameLoc(),
             "the destructor is marked '" +
                 llvm::StringRef(Dtor->isOverrideWritten() ? "override"
