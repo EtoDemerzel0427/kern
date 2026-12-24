@@ -31,7 +31,7 @@ namespace alias = a::b;
 using a::b;
 // CHECK: modules.kn:[[@LINE-1]]:1: error: a using-declaration for a name of a module is not implemented yet; write the name with its module, as in 'std::println'
 export export int32_t twice();
-// CHECK: modules.kn:[[@LINE-1]]:8: error: expected a type
+// CHECK: modules.kn:[[@LINE-1]]:8: error: 'export' is written once, in front of the whole declaration, outside of classes and functions
 export;
 // CHECK: modules.kn:[[@LINE-1]]:7: error: expected a type
 

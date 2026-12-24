@@ -1119,18 +1119,18 @@ struct integer_formatter_ {
     }
 };
 
-export template <> struct formatter<int8_t> : integer_formatter_<int8_t> {};
-export template <> struct formatter<int16_t> : integer_formatter_<int16_t> {};
-export template <> struct formatter<int32_t> : integer_formatter_<int32_t> {};
-export template <> struct formatter<int64_t> : integer_formatter_<int64_t> {};
-export template <> struct formatter<uint8_t> : integer_formatter_<uint8_t> {};
-export template <> struct formatter<uint16_t> : integer_formatter_<uint16_t> {};
-export template <> struct formatter<uint32_t> : integer_formatter_<uint32_t> {};
-export template <> struct formatter<uint64_t> : integer_formatter_<uint64_t> {};
-export template <> struct formatter<size_t> : integer_formatter_<size_t> {};
-export template <> struct formatter<ptrdiff_t> : integer_formatter_<ptrdiff_t> {};
+template <> struct formatter<int8_t> : integer_formatter_<int8_t> {};
+template <> struct formatter<int16_t> : integer_formatter_<int16_t> {};
+template <> struct formatter<int32_t> : integer_formatter_<int32_t> {};
+template <> struct formatter<int64_t> : integer_formatter_<int64_t> {};
+template <> struct formatter<uint8_t> : integer_formatter_<uint8_t> {};
+template <> struct formatter<uint16_t> : integer_formatter_<uint16_t> {};
+template <> struct formatter<uint32_t> : integer_formatter_<uint32_t> {};
+template <> struct formatter<uint64_t> : integer_formatter_<uint64_t> {};
+template <> struct formatter<size_t> : integer_formatter_<size_t> {};
+template <> struct formatter<ptrdiff_t> : integer_formatter_<ptrdiff_t> {};
 
-export template <>
+template <>
 struct formatter<char> {
     format_spec spec{};
 
@@ -1168,7 +1168,7 @@ struct formatter<char> {
     }
 };
 
-export template <>
+template <>
 struct formatter<bool> {
     format_spec spec{};
 
@@ -1225,10 +1225,10 @@ struct string_formatter_ {
     }
 };
 
-export template <> struct formatter<string_view> : string_formatter_ {};
-export template <> struct formatter<string> : string_formatter_ {};
-export template <> struct formatter<const char*> : string_formatter_ {};
-export template <> struct formatter<char*> : string_formatter_ {};
+template <> struct formatter<string_view> : string_formatter_ {};
+template <> struct formatter<string> : string_formatter_ {};
+template <> struct formatter<const char*> : string_formatter_ {};
+template <> struct formatter<char*> : string_formatter_ {};
 
 //===--- Floating-point numbers and pointers -----------------------------===//
 
@@ -1404,8 +1404,8 @@ struct float_formatter_ {
     }
 };
 
-export template <> struct formatter<float> : float_formatter_<float> {};
-export template <> struct formatter<double> : float_formatter_<double> {};
+template <> struct formatter<float> : float_formatter_<float> {};
+template <> struct formatter<double> : float_formatter_<double> {};
 
 /// void*, const void* and nullptr_t: "0x" and the address in hex; 'P'
 /// (C++26) in upper case. '0' pads after the "0x" (C++26).
@@ -1461,7 +1461,7 @@ struct pointer_formatter_ {
 };
 
 /// Other pointers are not formatted, as in C++, but say what to write.
-export template <typename T>
+template <typename T>
 struct formatter<T*> {
     constexpr const char* parse(format_parse_context& ctx) {
         fail_format(ctx.where(), ctx.field(),
@@ -1472,9 +1472,9 @@ struct formatter<T*> {
     constexpr format_context::iterator format(T*, format_context& ctx) const { return ctx.out(); }
 };
 
-export template <> struct formatter<const void*> : pointer_formatter_ {};
-export template <> struct formatter<void*> : pointer_formatter_ {};
-export template <> struct formatter<nullptr_t> : pointer_formatter_ {};
+template <> struct formatter<const void*> : pointer_formatter_ {};
+template <> struct formatter<void*> : pointer_formatter_ {};
+template <> struct formatter<nullptr_t> : pointer_formatter_ {};
 
 //===--- Checking a format string while compiling -----------------------------===//
 

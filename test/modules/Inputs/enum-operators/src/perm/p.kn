@@ -7,7 +7,7 @@ export Perm& operator|=(Perm& a, Perm b) { a = a | b; return a; }
 export bool operator!(Perm a) { return a == Perm::None; }
 
 // A specialization for an enum is written in the enum's module.
-export template<>
+template <>
 struct core::hash<Perm> {
     uint64_t operator()(Perm p) const { return uint64_t(uint8_t(p)) * 31; }
 };

@@ -7,7 +7,7 @@ export struct Point {
 
 // The formatter of Point is written with Point. Its members have their
 // return types written out: other modules call them.
-export template <>
+template <>
 struct std::formatter<Point> {
     bool polar = false;
     constexpr const char* parse(std::format_parse_context& ctx) {

@@ -38,42 +38,42 @@ export size_t hash_combine(size_t seed, size_t value) {
     return (seed ^ value) * 0x9e3779b97f4a7c15 + (seed >> 29);
 }
 
-export template <> struct hash<bool> {
+template <> struct hash<bool> {
     size_t operator()(bool v) const { return v ? 1 : 0; }
 };
-export template <> struct hash<char> {
+template <> struct hash<char> {
     size_t operator()(char v) const { return size_t(uint8_t(v)); }
 };
-export template <> struct hash<int8_t> {
+template <> struct hash<int8_t> {
     size_t operator()(int8_t v) const { return size_t(int64_t(v)); }
 };
-export template <> struct hash<int16_t> {
+template <> struct hash<int16_t> {
     size_t operator()(int16_t v) const { return size_t(int64_t(v)); }
 };
-export template <> struct hash<int32_t> {
+template <> struct hash<int32_t> {
     size_t operator()(int32_t v) const { return size_t(int64_t(v)); }
 };
-export template <> struct hash<int64_t> {
+template <> struct hash<int64_t> {
     size_t operator()(int64_t v) const { return size_t(v); }
 };
-export template <> struct hash<uint8_t> {
+template <> struct hash<uint8_t> {
     size_t operator()(uint8_t v) const { return size_t(v); }
 };
-export template <> struct hash<uint16_t> {
+template <> struct hash<uint16_t> {
     size_t operator()(uint16_t v) const { return size_t(v); }
 };
-export template <> struct hash<uint32_t> {
+template <> struct hash<uint32_t> {
     size_t operator()(uint32_t v) const { return size_t(v); }
 };
-export template <> struct hash<uint64_t> {
+template <> struct hash<uint64_t> {
     size_t operator()(uint64_t v) const { return size_t(v); }
 };
-export template <> struct hash<size_t> {
+template <> struct hash<size_t> {
     size_t operator()(size_t v) const { return v; }
 };
-export template <> struct hash<string_view> {
+template <> struct hash<string_view> {
     size_t operator()(string_view v) const { return hash_bytes(v.data(), v.size()); }
 };
-export template <> struct hash<string> {
+template <> struct hash<string> {
     size_t operator()(const string& v) const { return hash_bytes(v.data(), v.size()); }
 };

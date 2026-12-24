@@ -1119,6 +1119,40 @@ void Sema::declareNames(ModuleDecl &M) {
   });
 }
 
+void Sema::checkImportedNames(ModuleDecl &M) {
+  // "a::b::f" with a module a.b and a class b in module a.
+  auto Check = [&](const ImportDecl &Import, const ModuleDecl *In,
+                   llvm::StringRef Name) {
+    const Decl *D = In->Names.lookup(Name);
+    const auto *T = llvm::dyn_cast_or_null<TemplateDecl>(D);
+    if (!D || (In != &M && !D->isExported()) ||
+        !(isa<RecordDecl, EnumDecl, AliasDecl>(D) ||
+          (T && (T->isClassTemplate() || T->isAliasTemplate()))))
+      return;
+    std::string Whole =
+        (In->isRoot() ? "" : In->getNamespace().str() + "::") + Name.str();
+    error(Import.Range.Start,
+          "'" + Whole +
+              "' would be a module and a type; give one of them "
+              "another name",
+          Import.Range);
+    note(D->getNameLoc(), "the type is declared here");
+  };
+  for (const TranslationUnit *TU : M.getFiles())
+    for (const ImportDecl &Import : TU->getImports()) {
+      // The names of this module are written without it.
+      Check(Import, &M, Import.Namespace.split("::").first);
+      auto [Parent, Name] = Import.Namespace.rsplit("::");
+      if (Name.empty())
+        continue;
+      if (Parent == M.getNamespace())
+        Check(Import, &M, Name);
+      for (const ImportDecl &Other : TU->getImports())
+        if (Other.Target && Other.Namespace == Parent)
+          Check(Import, Other.Target, Name);
+    }
+}
+
 void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   CurModule = &M;
   CheckedModule = &M;
@@ -1131,6 +1165,8 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   // other and each in the order it is written, so that every mistake is
   // reported, whether or not something uses what it is in.
   declareNames(M);
+  if (!InterfaceOnly)
+    checkImportedNames(M);
   auto ForEachClass = [&](llvm::function_ref<void(RecordDecl *)> Fn) {
     forEachDecl([&](Decl *D) {
       if (auto *R = dyn_cast<RecordDecl>(D))
@@ -1159,6 +1195,16 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
     for (const TemplateParam &P : Params)
       if (P.ValueType && !P.TypeNamesParam)
         valueParamType(P, D);
+    if (InterfaceOnly)
+      return;
+    if (const auto *T = dyn_cast<TemplateDecl>(D))
+      checkConceptNames(T->getRequiresClause());
+    else if (const auto *C = dyn_cast<ConceptDecl>(D))
+      checkConceptNames(C->getConstraint());
+    else if (const auto *R = dyn_cast<RecordDecl>(D))
+      for (auto List : {R->getMemberTemplates(), R->getConstructorTemplates()})
+        for (const TemplateDecl *T : List)
+          checkConceptNames(T->getRequiresClause());
   });
   forEachDecl([&](Decl *D) {
     if (auto *T = dyn_cast<TemplateDecl>(D); T && T->isPartialSpecialization())
@@ -1692,6 +1738,17 @@ void Sema::breakRecordCycles() {
   CircularFields.clear();
 }
 
+/// Where to write what callers have to know, for a declaration F of a
+/// function that is not the one they see (Sema::askSignature).
+static std::string describeFirst(const FunctionDecl *F) {
+  std::string Name = "'" + F->getName().str() + "'";
+  if (!F->getQualifier().empty())
+    return "the first declaration of " + Name + ", the one in the class";
+  return (F->getBody() ? "the declaration without a body of "
+                       : "the first declaration of ") +
+         Name;
+}
+
 void Sema::checkRedeclaredDeleted(FunctionDecl *F, const FunctionDecl *First) {
   // As in C++: '= delete' is said on the first declaration, which every
   // call sees, and a deleted function has no body.
@@ -1741,11 +1798,8 @@ void Sema::checkRedeclaredAttributes(FunctionDecl *F,
                         : A->Deprecated && !First->isDeprecated() ? "deprecated"
                                                                   : nullptr;
     if (Added) {
-      error(A->Loc,
-            "'[[" + llvm::Twine(Added) +
-                "]]' is written on the first declaration of '" + F->getName() +
-                "'" +
-                (F->getQualifier().empty() ? "" : ", the one in the class"));
+      error(A->Loc, "'[[" + llvm::Twine(Added) + "]]' is written on " +
+                        describeFirst(F));
       note(First->getNameLoc(), "the first declaration is here");
     }
   }
@@ -1758,10 +1812,7 @@ void Sema::rejectLaterDefaults(const FunctionDecl *F) {
   // the one declaration callers see.
   for (const ParamDecl *P : F->getParams())
     if (const Expr *E = P->getDefaultArg())
-      error(E->getLoc(),
-            "a default argument is written on the first declaration of '" +
-                F->getName() + "' only" +
-                (F->getQualifier().empty() ? "" : ", the one in the class"),
+      error(E->getLoc(), "a default argument is written on " + describeFirst(F),
             E->getRange());
 }
 
@@ -3793,6 +3844,11 @@ void Sema::declareFunction(FunctionDecl *F) {
       note(Prev->getNameLoc(), "previous definition is here");
       F->setReturnType({});
     } else {
+      if (F->isExported() && !Prev->isExported()) {
+        error(F->getNameLoc(), "'export' is written on " + describeFirst(F));
+        note(Prev->getNameLoc(), "it is declared here");
+        Prev->setExported();
+      }
       rejectLaterDefaults(F);
       checkRedeclaredDeleted(F, Prev);
       checkRedeclaredConstexpr(F, Prev);
@@ -3800,9 +3856,6 @@ void Sema::declareFunction(FunctionDecl *F) {
       F->setCanonical(Prev);
       if (F->getBody())
         Prev->setDefinition(F);
-      // 'export' on any declaration of a function exports the function.
-      if (F->isExported())
-        Prev->setExported();
     }
     return;
   }
@@ -6585,12 +6638,9 @@ void Sema::computeLinkage(ModuleDecl &M) {
     // can reach it: an object file made with -c is linked by hand.
     if (F->isMain() || F->isExternC() || C->isExported())
       return true;
-    // An operator has no name in the code that uses it. Rather than
-    // tell which tokens stand for which operator function, every one
-    // stays callable once the module has any such code. (Names is empty
-    // in the root module.)
-    return Names.contains(C->getName()) ||
-           (C->isOperator() && !Names.empty());
+    // An operator has no name in the code that uses it, and the templates
+    // of any module can use it for the types of this one.
+    return Names.contains(C->getName()) || (C->isOperator() && !M.isRoot());
   };
 
   forEachDecl([&](Decl *D) {

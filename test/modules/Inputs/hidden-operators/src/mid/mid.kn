@@ -1,0 +1,3 @@
+import base;
+import lib;
+export int32_t both() { return base::sum(lib::V{1}, lib::V{2}).x; }

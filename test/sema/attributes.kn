@@ -20,6 +20,7 @@
 // CHECK-DAG: :[[@LINE-1]]:15: error: '{{\[\[}}deprecated]]' is written twice
 // An attribute that is wrong is left out, and the function is there.
 int32_t uses() { return b() + d() + e(); }
+// CHECK-DAG: :[[@LINE-1]]:37: warning: 'e' is deprecated
 struct S {
     [[nodiscard]] S() : v{0} {}
     [[noreturn]] S(int32_t x) : v{x} { while (true) {} }

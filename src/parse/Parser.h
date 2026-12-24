@@ -94,6 +94,10 @@ public:
   /// modules they name before the rest of the file is parsed, because the
   /// parser has to know which of their names are types (spec §3.4).
   llvm::MutableArrayRef<ImportDecl> parseImports();
+  /// Whether a module declaration of C++ comes next, which Kern does not
+  /// have: "export module geom;".
+  bool atModuleDeclaration() const;
+  void rejectModuleDeclaration();
 
   /// Parses the whole file. Never returns null: declarations that failed to
   /// parse are simply missing from the result.
@@ -331,6 +335,10 @@ private:
   /// What follows "requires" in front of a declaration.
   Expr *parseConstraintClause();
   Decl *parseConcept(llvm::SMLoc Start, llvm::ArrayRef<TemplateParam> Params);
+
+  /// Whether Name, "a::b", is that of a module the file imports or the
+  /// beginning of one.
+  bool isPartOfModuleName(llvm::StringRef Name) const;
 
   /// "net::http::get": a name with the module it comes from in front.
   struct QualifiedName {
@@ -592,6 +600,8 @@ private:
   /// Set when a declaration was read to its end but is rejected, so that
   /// there is nothing left of it to skip.
   bool RejectedWhole = false;
+  /// Between the braces of "export { ... }", which Kern does not have.
+  bool InExportBlock = false;
   /// Whether it is the function a member template describes: its 'auto'
   /// parameters go to that template.
   bool InMemberTemplate = false;

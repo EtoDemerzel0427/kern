@@ -465,7 +465,7 @@ int32_t main() {
 
 //--- noreturn1-later.kn
 void die();
-[[noreturn]] void die() { while (true) {} } // expect-error: '[[noreturn]]' is written on the first declaration of 'die'
+[[noreturn]] void die() { while (true) {} } // expect-error: '[[noreturn]]' is written on the declaration without a body of 'die'
 int32_t main() {
     return 0;
 }

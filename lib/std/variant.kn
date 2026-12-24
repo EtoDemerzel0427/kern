@@ -34,11 +34,11 @@
 /// The number of alternatives of a variant type: variant_size<V>::value.
 export template <typename V>
 struct variant_size;
-export template <typename... Ts>
+template <typename... Ts>
 struct variant_size<variant<Ts...>> {
     static constexpr size_t value = sizeof...(Ts);
 };
-export template <typename V>
+template <typename V>
 struct variant_size<const V> {
     static constexpr size_t value = variant_size<V>::value;
 };
@@ -48,11 +48,11 @@ constexpr size_t variant_size_v = variant_size<V>::value;
 /// The type of alternative I of a variant type.
 export template <size_t I, typename V>
 struct variant_alternative;
-export template <size_t I, typename... Ts>
+template <size_t I, typename... Ts>
 struct variant_alternative<I, variant<Ts...>> {
     using type = Ts...[I];
 };
-export template <size_t I, typename V>
+template <size_t I, typename V>
 struct variant_alternative<I, const V> {
     using type = const typename variant_alternative<I, V>::type;
 };
@@ -610,7 +610,7 @@ constexpr R visit(F&& f, Vs&&... vs) {
 /// int32_t and int64_t holding 0 hashes differently as each.
 template <typename T>
 concept hashable_ = requires(const T& value) { hash<T>{}(value); };
-export template <typename... Ts>
+template <typename... Ts>
 struct hash<variant<Ts...>> {
     size_t operator()(const variant<Ts...>& v) const
         requires (hashable_<Ts> && ...) {
@@ -619,7 +619,7 @@ struct hash<variant<Ts...>> {
         }, v));
     }
 };
-export template <>
+template <>
 struct hash<monostate> {
     size_t operator()(const monostate&) const { return 0x6d6f6e6f; }
 };

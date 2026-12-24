@@ -121,6 +121,12 @@ void Sema::askSignature(FunctionDecl *F) {
   const Decl *Where = F;
   if (F->getQualifier().empty() && F->getParent())
     Where = F->getParent();
+  // The declaration callers see is the one without a body, wherever it is:
+  // the files of a module have no order, nor do the declarations in one.
+  if (Where == F && F->getQualifier().empty() && F->getBody())
+    for (FunctionDecl *Other : FunctionsByName.lookup(F->getName()))
+      if (!Other->getBody())
+        askSignature(Other);
   whereWritten(Where, [&] {
     ask(F, Property::Type, [&] { declareSignature(F); });
   });

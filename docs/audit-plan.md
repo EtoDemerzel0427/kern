@@ -86,3 +86,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [enum] 9.7（枚举、`using enum`） | `docs/audit/enum.md` | `test/audit/enum.kn`，C++ 的在 `test/audit/Inputs/enum.cpp` | 2026-12-23 |
 | [basic.namespace] 9.8、[namespace.udecl] 9.9（命名空间、using 声明） | `docs/audit/namespace.md` | `test/audit/namespace.kn`，C++ 的在 `test/audit/Inputs/namespace.cpp` | 2026-12-23 |
 | [dcl.asm] 9.10、[dcl.link] 9.11、[dcl.attr] 9.12（`asm`、`extern "C"`、属性），第 9 章到此审完 | `docs/audit/dcl.attr.md` | `test/audit/dcl-attr.kn`，C++ 的在 `test/audit/Inputs/dcl-attr.cpp` | 2026-12-23 |
+| [module] 第 10 章（模块单元、`export`、`import`、实例化时看得见什么、可达性） | `docs/audit/module.md` | `test/audit/module.kn`，C++ 的在 `test/audit/Inputs/module.cpp` | 2026-12-23 |

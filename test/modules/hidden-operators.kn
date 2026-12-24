@@ -1,0 +1,38 @@
+// An operator function that is not exported is used by the templates of
+// other modules (spec §5.6), whichever module makes the instance, and the
+// declaration callers see is the one without a body, whatever the order of
+// the files (spec §2.2).
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/hidden-operators/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD-DAG: compiling base
+// COLD-DAG: compiling lib
+// COLD-DAG: compiling mid
+// COLD-DAG: compiling (root)
+// FIRST: 3 7 20
+
+// The body of the operator: its module and nothing else.
+// RUN: cp %S/Inputs/hidden-operators/edits-body.kn %t/src/lib/a.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// BODY-DAG: up to date base
+// BODY-DAG: compiling lib
+// BODY-DAG: up to date mid
+// BODY-DAG: up to date (root)
+// SECOND: 103 107 20
+
+// The order of the files changes nothing.
+// RUN: mv %t/src/lib/a.kn %t/src/lib/zz.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=MOVED
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
+// MOVED-DAG: up to date mid
+// MOVED-DAG: up to date (root)
+
+// The default argument: the module that leaves the argument out.
+// RUN: cp %S/Inputs/hidden-operators/edits-default.kn %t/src/lib/z.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=DEFAULT
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD --match-full-lines
+// DEFAULT-DAG: up to date mid
+// DEFAULT-DAG: compiling (root)
+// THIRD: 103 107 40

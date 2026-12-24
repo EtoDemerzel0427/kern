@@ -387,6 +387,9 @@ private:
   /// Layer 4: the default arguments of the functions of the module,
   /// whether or not a call uses them.
   void checkModuleDefaultArgs();
+  /// No import may bring a module with the name of a type that the file
+  /// sees: 'a::b::f' would mean two things.
+  void checkImportedNames(ModuleDecl &M);
   /// '= delete' on a later declaration, or a body for a deleted function.
   void checkRedeclaredDeleted(FunctionDecl *F, const FunctionDecl *First);
   void checkRedeclaredConstexpr(const FunctionDecl *F,
@@ -1322,6 +1325,12 @@ private:
   /// they are called, the same function type and the same requirements.
   bool isSameFunctionTemplate(const TemplateDecl *A, const TemplateDecl *B);
   class ConstraintOrder;
+  /// Reports the names in a constraint that should be concepts and are
+  /// not. They do not depend on what the template is used with, so this
+  /// does not wait for a use.
+  void checkConceptNames(Expr *Constraint);
+  /// Those that have been reported.
+  llvm::DenseSet<const DeclRefExpr *> NotConcepts;
   /// The concept a name with template arguments refers to, null if it is
   /// something else. One of another module that is not exported is not
   /// found; that is reported if Hidden is given, and nothing else is.

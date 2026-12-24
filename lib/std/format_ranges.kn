@@ -208,7 +208,7 @@ struct tuple_formatter_ {
     }
 };
 
-export template <typename A, typename B>
+template <typename A, typename B>
     requires formattable<A> && formattable<B>
 struct formatter<pair<A, B>> : tuple_formatter_<A, B> {
     constexpr format_context::iterator format(const pair<A, B>& p, format_context& ctx) const {
@@ -217,7 +217,7 @@ struct formatter<pair<A, B>> : tuple_formatter_<A, B> {
     }
 };
 
-export template <typename... Ts>
+template <typename... Ts>
     requires (formattable<Ts> && ...)
 struct formatter<tuple<Ts...>> : tuple_formatter_<Ts...> {
     constexpr format_context::iterator format(const tuple<Ts...>& t, format_context& ctx) const {
@@ -383,7 +383,7 @@ class range_formatter {
 
 /// The formatter of a range: a range_formatter of its elements, with the
 /// brackets of its kind (C++'s range-default-formatter).
-export template <typename R>
+template <typename R>
     requires range<const R> && formattable<range_element_<R>> &&
              (format_kind<R> == range_format::map || format_kind<R> == range_format::set ||
               format_kind<R> == range_format::sequence)
@@ -412,7 +412,7 @@ struct formatter<R> {
 /// A range of char that format_kind says is a string: written as the
 /// string its elements make, with the spec of a string; debug_string
 /// always quotes it, as '?' does ([format.range.fmtstr]).
-export template <typename R>
+template <typename R>
     requires range<const R> &&
              (format_kind<R> == range_format::string || format_kind<R> == range_format::debug_string)
 struct formatter<R> {

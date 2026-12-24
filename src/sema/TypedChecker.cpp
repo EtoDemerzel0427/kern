@@ -985,7 +985,8 @@ void TypedChecker::addMembers(Candidates &C, const RecordDecl *R,
 }
 
 void TypedChecker::addModule(Candidates &C, const ModuleDecl *M,
-                             llvm::StringRef Name) {
+                             llvm::StringRef Name, bool InTemplates) {
+  bool All = M == S.CurModule || (InTemplates && S.InInstantiation);
   // Also when there is none: one declared later would be a candidate.
   if (S.Deps)
     S.noteName(M, S.Deps->save(Name));
@@ -997,13 +998,13 @@ void TypedChecker::addModule(Candidates &C, const ModuleDecl *M,
   };
   if (C.Written.empty())
     Add(M->Functions, [&](FunctionDecl *F) {
-      if (M == S.CurModule || F->getCanonical()->isExported())
+      if (All || F->getCanonical()->isExported())
         C.Functions.push_back(F);
       else if (!C.Hidden)
         C.Hidden = F;
     });
   Add(M->FunctionTemplates, [&](TemplateDecl *T) {
-    if (M == S.CurModule || T->isExported())
+    if (All || T->isExported())
       C.Templates.push_back({T, false});
     else if (!C.Hidden)
       C.Hidden = T;
@@ -1044,8 +1045,12 @@ Operand TypedChecker::callOperator(
         Modules.push_back(Home);
       return false;
     });
+  // The code of a template sees also those that are not exported: a type
+  // works with the templates of other modules without telling everybody of
+  // its operators. Any module may be the one that makes the instance, so
+  // that cannot depend on which one asked.
   for (const ModuleDecl *M : Modules)
-    addModule(C, M, Name);
+    addModule(C, M, Name, /*InTemplates=*/true);
   addFriends(C, Name, Args);
 
   Choice Found = resolve(C, Args);

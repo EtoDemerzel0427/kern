@@ -3534,6 +3534,29 @@ const ConceptDecl *Sema::findConcept(llvm::StringRef Qualifier,
   return nullptr;
 }
 
+void Sema::checkConceptNames(Expr *E) {
+  if (!E)
+    return;
+  E = const_cast<Expr *>(withoutParens(E));
+  if (auto *B = dyn_cast<BinaryExpr>(E)) {
+    if (B->getOp() == BinaryOp::LogicalAnd ||
+        B->getOp() == BinaryOp::LogicalOr) {
+      checkConceptNames(B->getLHS());
+      checkConceptNames(B->getRHS());
+    }
+  } else if (auto *F = dyn_cast<FoldExpr>(E)) {
+    checkConceptNames(F->getPattern());
+  } else if (auto *Ref = dyn_cast<DeclRefExpr>(E);
+             Ref && Ref->hasTemplateArgs()) {
+    bool Reported = false;
+    if (!findConcept(Ref->getQualifier(), Ref->getName(), Ref->getRange(),
+                     &Reported) &&
+        !Reported && NotConcepts.insert(Ref).second)
+      error(Ref->getLoc(), "'" + Ref->getName() + "' is not a concept",
+            Ref->getRange());
+  }
+}
+
 bool Sema::resolveConceptArgs(const ConceptDecl *C,
                               llvm::ArrayRef<TypeRepr *> Written,
                               llvm::SMRange Range,
@@ -3851,7 +3874,7 @@ bool Sema::isSatisfied(Expr *E, std::string *Why) {
     // is not is a mistake in the constraint, whatever it is asked about:
     // calling it "not satisfied" would drop a candidate without a word.
     if (!C) {
-      if (!Hidden)
+      if (!Hidden && NotConcepts.insert(Ref).second)
         error(Ref->getLoc(), "'" + Ref->getName() + "' is not a concept",
               Ref->getRange());
       if (Why)

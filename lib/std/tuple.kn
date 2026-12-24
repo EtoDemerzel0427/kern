@@ -23,15 +23,15 @@
 /// The number of elements of a tuple-like type: tuple_size<T>::value.
 export template <typename T>
 struct tuple_size;
-export template <typename... Ts>
+template <typename... Ts>
 struct tuple_size<tuple<Ts...>> {
     static constexpr size_t value = sizeof...(Ts);
 };
-export template <typename A, typename B>
+template <typename A, typename B>
 struct tuple_size<pair<A, B>> {
     static constexpr size_t value = 2;
 };
-export template <typename T>
+template <typename T>
 struct tuple_size<const T> {
     static constexpr size_t value = tuple_size<T>::value;
 };
@@ -41,15 +41,15 @@ constexpr size_t tuple_size_v = tuple_size<T>::value;
 /// The type of element I of a tuple-like type.
 export template <size_t I, typename T>
 struct tuple_element;
-export template <size_t I, typename... Ts>
+template <size_t I, typename... Ts>
 struct tuple_element<I, tuple<Ts...>> {
     using type = Ts...[I];
 };
-export template <typename A, typename B>
+template <typename A, typename B>
 struct tuple_element<0, pair<A, B>> {
     using type = A;
 };
-export template <typename A, typename B>
+template <typename A, typename B>
 struct tuple_element<1, pair<A, B>> {
     using type = B;
 };

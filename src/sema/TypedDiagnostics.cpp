@@ -219,9 +219,11 @@ void TypedChecker::CallReport::nothingFits() {
 
 void TypedChecker::CallReport::notExported() {
   S.error(At.Name,
-          Name + " is not exported from module '" +
-              C.Hidden->getModule()->getName() +
-              "'; only declarations marked 'export' can be used from another "
+          Name + " is not exported from " +
+              (C.Hidden->getModule()->isRoot()
+                   ? "the root module"
+                   : "module '" + C.Hidden->getModule()->getName() + "'") +
+              "; only declarations marked 'export' can be used from another "
               "module",
           At.NameRange);
   S.note(C.Hidden->getNameLoc(), Name + " is declared here");

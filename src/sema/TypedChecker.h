@@ -293,7 +293,9 @@ private:
   hir::Call *callOn(const FunctionDecl *F, hir::Expr *Object, Expr *E);
   void addMembers(Candidates &C, const RecordDecl *R, llvm::StringRef Name);
   void addFriends(Candidates &C, llvm::StringRef Name, Operands &Args);
-  void addModule(Candidates &C, const ModuleDecl *M, llvm::StringRef Name);
+  /// InTemplates: templates see the functions that are not exported too.
+  void addModule(Candidates &C, const ModuleDecl *M, llvm::StringRef Name,
+                 bool InTemplates = false);
   bool variadic(llvm::ArrayRef<Operand> Extra,
                 llvm::SmallVectorImpl<hir::Expr *> &Out);
 

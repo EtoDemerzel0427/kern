@@ -1,0 +1,4 @@
+// The definitions: what callers have to know is on the declarations, in
+// z.kn, although this file comes first.
+int32_t scaled(int32_t x, int32_t by) { return x * by; }
+V operator+(const V& a, const V& b) { return V{a.x + b.x + 100}; }

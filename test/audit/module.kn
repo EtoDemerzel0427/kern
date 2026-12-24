@@ -1,0 +1,700 @@
+// Audit of N4950 clause 10 [module]; docs/audit/module.md. test/audit/Inputs/
+// module.cpp has the same programs in C++; utils/audit.py --cxx checks that
+// clang does the same. What the build cache does is in test/modules.
+// RUN: %audit %s
+
+//--- unit1-dotted/net/http/a.kn
+export int32_t get() { return 4; }
+//--- unit1-dotted/net/a.kn
+export int32_t get() { return 3; }
+//--- unit1-dotted/main.kn
+import net;
+import net.http;
+import std;
+int32_t main() {
+    std::println("{} {}", net::get(), net::http::get());
+    return 0;
+}
+//> 3 4
+
+//--- unit1-parent-is-not-imported/net/http/a.kn
+export int32_t get() { return 4; }
+//--- unit1-parent-is-not-imported/net/a.kn
+export int32_t get() { return 3; }
+//--- unit1-parent-is-not-imported/main.kn
+import net.http;
+int32_t main() {
+    return net::get(); // expect-error: 'net' is not a module this file imports
+}
+
+//--- unit1-several-files/geom/a.kn
+export int32_t area() { return side() * side(); }
+//--- unit1-several-files/geom/b.kn
+int32_t side() { return 3; }
+//--- unit1-several-files/main.kn
+import geom;
+import std;
+int32_t main() {
+    std::println("{}", geom::area());
+    return 0;
+}
+//> 9
+
+//--- unit1-declaration/geom/a.kn
+export module geom; // expect-error: Kern has no module declaration
+export int32_t f() { return 0; }
+//--- unit1-declaration/main.kn
+import geom;
+int32_t main() {
+    return geom::f();
+}
+// differs: §2.1
+
+//--- unit1-partition/geom/a.kn
+import :part; // expect-error: a module has no partitions
+export int32_t f() { return 0; }
+//--- unit1-partition/main.kn
+import geom;
+int32_t main() {
+    return geom::f();
+}
+// differs: §2.1
+
+//--- unit1-keyword/main.kn
+import class; // expect-error: expected a module name
+//--- unit1-keyword/b.kn
+int32_t main() {
+    return 0;
+}
+
+//--- unit1-reserved-std/std/a.kn
+export int32_t f() { return 0; }
+//--- unit1-reserved-std/main.kn
+import std;
+int32_t main() {
+    return std::f(); // expect-error: f
+}
+
+//--- unit1-class-and-module/a/x.kn
+export struct b { static int32_t f() { return 1; } };
+//--- unit1-class-and-module/a/b/x.kn
+export int32_t f() { return 2; }
+//--- unit1-class-and-module/main.kn
+import a;
+import a.b; // expect-error: 'a::b' would be a module and a type
+int32_t main() {
+    return a::b::f();
+}
+
+//--- unit1-name-of-a-module/geom/x.kn
+export int32_t f() { return 2; }
+//--- unit1-name-of-a-module/main.kn
+import geom; // expect-error: 'geom' would be a module and a type
+struct geom { static int32_t f() { return 1; } };
+int32_t main() {
+    return geom::f();
+}
+
+//--- unit1-function-named-as-a-module/geom/x.kn
+export int32_t f() { return 2; }
+//--- unit1-function-named-as-a-module/main.kn
+import geom;
+import std;
+int32_t geom() { return 1; }
+int32_t main() {
+    std::println("{} {}", geom(), geom::f());
+    return 0;
+}
+//> 1 2
+// differs: §2.1 in front of '::' there is only a module or a type
+
+//--- unit1-local-named-as-a-module/geom/x.kn
+export int32_t f() { return 2; }
+//--- unit1-local-named-as-a-module/main.kn
+import geom;
+import std;
+int32_t main() {
+    int32_t geom = 5;
+    std::println("{} {}", geom::f(), geom);
+    return 0;
+}
+//> 2 5
+
+//--- if1-kinds/lib/a.kn
+export int32_t f(int32_t x) { return x; }
+export int32_t f(bool b) { return 20; }
+export struct S { int32_t v = 3; };
+export enum class E { A, B };
+export using Id = int32_t;
+export template <typename T> using Same = T;
+export constexpr int32_t K = 4;
+export constinit int32_t Count = 5;
+export template <typename T> concept Small = sizeof(T) < 4;
+export template <typename T> T twice(T x) { return x + x; }
+export template <typename T> struct Box { T v; };
+export template <typename T> constexpr size_t size_v = sizeof(T);
+export int32_t count() { return Count; }
+//--- if1-kinds/main.kn
+import lib;
+import std;
+template <lib::Small T> int32_t pick(T x) { return 1; }
+template <typename T> int32_t pick(T x) { return 2; }
+int32_t main() {
+    lib::Id a = lib::f(1);
+    lib::Same<int32_t> b = lib::f(true);
+    ++lib::Count;
+    std::println("{} {} {} {}", a, b, lib::S{}.v, int32_t(lib::E::B));
+    std::println("{} {} {}", lib::K, lib::count(), pick(true) * 10 + pick(1));
+    std::println("{} {} {}", lib::twice(4), lib::Box<int32_t>{7}.v, lib::size_v<int64_t>);
+    return 0;
+}
+//> 1 20 3 1
+//> 4 6 12
+//> 8 7 8
+
+//--- if1-block/lib/a.kn
+export { // expect-error: in front of each declaration, not around several
+int32_t f() { return 0; }
+}
+//--- if1-block/main.kn
+import lib;
+int32_t main() {
+    return lib::f();
+}
+// differs: §2.2
+
+//--- if1-in-class/lib/a.kn
+export struct S {
+    export int32_t f() const { return 0; } // expect-error: export
+};
+//--- if1-in-class/main.kn
+import lib;
+int32_t main() {
+    return 0;
+}
+
+//--- if1-in-function/lib/a.kn
+export int32_t f() {
+    export int32_t x = 0; // expect-error: export
+    return 0;
+}
+//--- if1-in-function/main.kn
+import lib;
+int32_t main() {
+    return 0;
+}
+
+//--- if1-twice/lib/a.kn
+export export int32_t f() { return 0; } // expect-error: export
+//--- if1-twice/main.kn
+import lib;
+int32_t main() {
+    return 0;
+}
+
+//--- if1-order-of-specifiers/lib/a.kn
+constexpr export int32_t K = 0; // expect-error: export
+template <typename T> export int32_t f(T x) { return 0; } // expect-error: export
+//--- if1-order-of-specifiers/main.kn
+import lib;
+int32_t main() {
+    return 0;
+}
+
+//--- if1-static-assert/lib/a.kn
+export static_assert(true); // expect-error: a static_assert names nothing that could be exported
+//--- if1-static-assert/main.kn
+import lib;
+int32_t main() {
+    return 0;
+}
+// differs: §2.2 it has no name that another module could use
+
+//--- if1-specialization/lib/a.kn
+export template <typename T> struct Box { int32_t v = 1; };
+export template <> struct Box<bool> { int32_t v = 2; }; // expect-error: 'export' goes on the template
+//--- if1-specialization/main.kn
+import lib;
+int32_t main() {
+    return 0;
+}
+// clang-differs: N4950 10.2/1, what is exported is a name-declaration, and an explicit specialization is not; gcc rejects it
+
+//--- if1-partial-specialization/lib/a.kn
+export template <typename T> struct Box { int32_t v = 1; };
+export template <typename T> struct Box<T*> { int32_t v = 2; }; // expect-error: 'export' goes on the template
+//--- if1-partial-specialization/main.kn
+import lib;
+int32_t main() {
+    return 0;
+}
+// clang-differs: N4950 10.2/3, it declares no name; gcc rejects it
+
+//--- if1-specializations-come-along/lib/a.kn
+export template <typename T> struct Box { int32_t v = 1; };
+template <typename T> struct Box<T*> { int32_t v = 2; };
+template <> struct Box<bool> { int32_t v = 3; };
+//--- if1-specializations-come-along/main.kn
+import lib;
+import std;
+struct Mine { };
+template <> struct lib::Box<Mine> { int32_t v = 4; };
+int32_t main() {
+    std::println("{} {} {} {}", lib::Box<int32_t>{}.v, lib::Box<int32_t*>{}.v, lib::Box<bool>{}.v, lib::Box<Mine>{}.v);
+    return 0;
+}
+//> 1 2 3 4
+
+//--- if1-member-outside/lib/a.kn
+export struct S { int32_t f() const; };
+export int32_t S::f() const { return 0; } // expect-error: a member function is exported together with its class
+//--- if1-member-outside/main.kn
+import lib;
+int32_t main() {
+    return 0;
+}
+
+//--- if1-static/lib/a.kn
+export static int32_t f() { return 0; } // expect-error: 'static' is not allowed at namespace scope
+//--- if1-static/main.kn
+import lib;
+int32_t main() {
+    return 0;
+}
+
+//--- if1-extern-c/lib/a.kn
+export extern "C" int32_t abs(int32_t x);
+//--- if1-extern-c/main.kn
+import lib;
+import std;
+int32_t main() {
+    std::println("{}", lib::abs(-3));
+    return 0;
+}
+//> 3
+
+//--- if1-not-exported/lib/a.kn
+int32_t f() { return 0; }
+struct S { int32_t v; };
+template <typename T> T g(T x) { return x; }
+constexpr int32_t K = 1;
+enum class E { A };
+using Id = int32_t;
+template <typename T> concept C = true;
+//--- if1-not-exported/main.kn
+import lib;
+constinit lib::S s{1}; // expect-error: 'S' is not exported from module 'lib'
+template <lib::C T> int32_t h(T x) { return 0; } // expect-error: 'C' is not exported from module 'lib'
+int32_t main() {
+    lib::Id i = 1; // expect-error: 'Id' is not exported from module 'lib'
+    int32_t e = int32_t(lib::E::A); // expect-error: 'E' is not exported from module 'lib'
+    int32_t n = lib::K; // expect-error: 'K' is not exported from module 'lib'
+    int32_t m = lib::g(1); // expect-error: 'g' is not exported from module 'lib'
+    return lib::f(); // expect-error: 'f' is not exported from module 'lib'
+}
+
+//--- if5-alias-of-a-hidden-type/lib/a.kn
+struct Hidden { int32_t v = 6; };
+export using Shown = Hidden;
+//--- if5-alias-of-a-hidden-type/main.kn
+import lib;
+import std;
+int32_t main() {
+    lib::Shown s{};
+    std::println("{}", s.v);
+    return 0;
+}
+//> 6
+
+//--- if6-later-declaration/lib/a.kn
+export int32_t f();
+int32_t f() { return 5; }
+//--- if6-later-declaration/main.kn
+import lib;
+import std;
+int32_t main() {
+    std::println("{}", lib::f());
+    return 0;
+}
+//> 5
+
+//--- if6-exported-later/lib/a.kn
+int32_t f();
+export int32_t f() { return 0; } // expect-error: 'export' is written on the declaration without a body of 'f'
+//--- if6-exported-later/main.kn
+import lib;
+int32_t main() {
+    return lib::f();
+}
+
+//--- if6-exported-later-in-another-file/lib/a.kn
+int32_t f() { return 5; }
+//--- if6-exported-later-in-another-file/lib/b.kn
+export int32_t f();
+//--- if6-exported-later-in-another-file/main.kn
+import lib;
+import std;
+int32_t main() {
+    std::println("{}", lib::f());
+    return 0;
+}
+//> 5
+
+//--- if6-attributes-in-another-file/lib/a.kn
+int32_t f(int32_t x) { return x; }
+constexpr int32_t g() { return 2; }
+//--- if6-attributes-in-another-file/lib/b.kn
+export [[nodiscard]] int32_t f(int32_t x = 5);
+export constexpr int32_t g();
+//--- if6-attributes-in-another-file/main.kn
+import lib;
+import std;
+int32_t main() {
+    std::println("{} {}", lib::f(), lib::g());
+    return 0;
+}
+//> 5 2
+
+//--- if7-hidden-return-type/lib/a.kn
+struct Hidden { int32_t v = 6; int32_t twice() const { return 2 * v; } };
+export Hidden make() { return Hidden{}; }
+export int32_t take(Hidden h) { return h.v; }
+//--- if7-hidden-return-type/main.kn
+import lib;
+import std;
+int32_t main() {
+    auto h = lib::make();
+    using T = decltype(h);
+    T other{8};
+    std::println("{} {} {}", h.twice(), lib::take(lib::make()), other.v);
+    return 0;
+}
+//> 12 6 8
+
+//--- if8-same-name-in-two-modules/a/x.kn
+int32_t f() { return 1; }
+export int32_t fa() { return f(); }
+//--- if8-same-name-in-two-modules/b/x.kn
+int32_t f() { return 2; }
+export int32_t fb() { return f(); }
+//--- if8-same-name-in-two-modules/main.kn
+import a;
+import b;
+import std;
+int32_t f() { return 3; }
+int32_t main() {
+    std::println("{} {} {}", a::fa(), b::fb(), f());
+    return 0;
+}
+//> 1 2 3
+
+//--- if8-defined-elsewhere/lib/a.kn
+export int32_t f();
+//--- if8-defined-elsewhere/main.kn
+import lib;
+int32_t lib::f() { return 0; } // expect-error: lib
+int32_t main() {
+    return lib::f(); // expect-error: 'lib::f' is used but never defined
+}
+
+//--- im1-after-a-declaration/lib/a.kn
+export int32_t f() { return 0; }
+//--- im1-after-a-declaration/main.kn
+int32_t g() { return 0; }
+import lib; // expect-error: an import must come before every declaration in the file
+int32_t main() {
+    return g();
+}
+// differs: §2.2 C++ asks for it only in module units
+
+//--- im1-in-a-function/lib/a.kn
+export int32_t f() { return 0; }
+//--- im1-in-a-function/main.kn
+int32_t main() {
+    import lib; // expect-error: import
+    return 0;
+}
+
+//--- im2-twice/lib/a.kn
+export int32_t f() { return 7; }
+//--- im2-twice/main.kn
+import lib;
+import lib;
+import std;
+import std;
+int32_t main() {
+    std::println("{}", lib::f());
+    return 0;
+}
+//> 7
+
+//--- im2-missing/lib/a.kn
+export int32_t f() { return 7; }
+//--- im2-missing/main.kn
+import nothere; // expect-error: module 'nothere' not found
+int32_t main() {
+    return 0;
+}
+
+//--- im2-with-colons/a/b/x.kn
+export int32_t f() { return 0; }
+//--- im2-with-colons/main.kn
+import a::b; // expect-error: joined by '.'
+int32_t main() {
+    return 0;
+}
+
+//--- im2-attribute/lib/a.kn
+export int32_t f() { return 0; }
+//--- im2-attribute/main.kn
+import lib [[deprecated]]; // expect-error: attribute
+int32_t main() {
+    return 0;
+}
+
+//--- im3-header-unit/lib/a.kn
+export int32_t f() { return 0; }
+//--- im3-header-unit/main.kn
+import <vector>; // expect-error: header
+import "a.h"; // expect-error: header
+int32_t main() {
+    return 0;
+}
+
+//--- im7-reexport/base/a.kn
+export int32_t f() { return 7; }
+//--- im7-reexport/lib/a.kn
+export import base; // expect-error: 'export import' is not implemented yet
+//--- im7-reexport/main.kn
+import lib;
+int32_t main() {
+    return base::f() - 7; // expect-error: 'base' is not a module this file imports
+}
+// differs: §2.6 not implemented yet
+
+//--- im7-not-transitive/base/a.kn
+export int32_t f() { return 7; }
+//--- im7-not-transitive/lib/a.kn
+import base;
+export int32_t g() { return base::f(); }
+//--- im7-not-transitive/main.kn
+import lib;
+int32_t main() {
+    return base::f(); // expect-error: 'base' is not a module this file imports
+}
+
+//--- im8-each-file/base/a.kn
+export int32_t f() { return 7; }
+//--- im8-each-file/lib/a.kn
+import base;
+export int32_t g() { return base::f(); }
+//--- im8-each-file/lib/b.kn
+int32_t h() { return base::f(); } // expect-error: 'base' is not a module this file imports
+//--- im8-each-file/main.kn
+import lib;
+int32_t main() {
+    return 0;
+}
+// differs: §2.6 an implementation unit has what the interface imports
+
+//--- im9-itself/lib/a.kn
+import lib; // expect-error: a module cannot import itself
+export int32_t f() { return 0; }
+//--- im9-itself/main.kn
+import lib;
+int32_t main() {
+    return lib::f();
+}
+
+//--- im10-cycle/a/x.kn
+import b;
+export int32_t fa() { return 0; }
+//--- im10-cycle/b/x.kn
+import a; // expect-error: modules cannot import each other in a cycle
+export int32_t fb() { return 0; }
+//--- im10-cycle/main.kn
+import a;
+int32_t main() {
+    return a::fa();
+}
+
+//--- im-name-without-module/lib/a.kn
+export int32_t area() { return 1; }
+export struct Point { int32_t x; };
+//--- im-name-without-module/main.kn
+import lib;
+int32_t main() {
+    Point p{1}; // expect-error: Point
+    return area(); // expect-error: area
+}
+
+//--- frag-global/lib/a.kn
+module; // expect-error: Kern has no module declaration
+export int32_t f() { return 0; }
+//--- frag-global/main.kn
+import lib;
+int32_t main() {
+    return lib::f();
+}
+// differs: §2.1
+
+//--- frag-private/lib/a.kn
+export int32_t f();
+module :private; // expect-error: Kern has no module declaration
+int32_t f() { return 0; }
+//--- frag-private/main.kn
+import lib;
+int32_t main() {
+    return lib::f();
+}
+// differs: §2.1
+
+//--- ctx1-hidden-helper/lib/a.kn
+int32_t helper(int32_t x) { return x + 1; }
+struct Part { int32_t v; };
+export template <typename T> T bump(T x) {
+    Part p{helper(int32_t(x))};
+    return T(p.v);
+}
+//--- ctx1-hidden-helper/main.kn
+import lib;
+import std;
+int32_t helper(int32_t x) { return 100; }
+int32_t main() {
+    std::println("{}", lib::bump(int64_t(4)));
+    return 0;
+}
+//> 5
+
+//--- ctx1-operators-of-the-argument/lib/a.kn
+export template <typename T> bool same(const T& a, const T& b) { return a == b; }
+export template <typename T> T sum(const T& a, const T& b) { return a + b; }
+//--- ctx1-operators-of-the-argument/main.kn
+import lib;
+import std;
+struct V { int32_t x; bool operator==(const V& o) const { return x == o.x; } };
+V operator+(const V& a, const V& b) { return V{a.x + b.x}; }
+int32_t main() {
+    std::println("{} {}", lib::same(V{1}, V{1}), lib::sum(V{1}, V{2}).x);
+    return 0;
+}
+//> true 3
+
+//--- reach-not-imported-class/base/a.kn
+export struct Vec {
+    int32_t x = 1;
+    enum class Kind { A, B };
+    Kind kind() const { return Kind::B; }
+};
+export Vec operator+(const Vec& a, const Vec& b) { return Vec{a.x + b.x}; }
+//--- reach-not-imported-class/lib/a.kn
+import base;
+export base::Vec make() { return base::Vec{3}; }
+//--- reach-not-imported-class/main.kn
+import lib;
+import std;
+int32_t main() {
+    auto v = lib::make();
+    auto w = v + v;
+    std::println("{} {}", w.x, int32_t(v.kind()));
+    return 0;
+}
+//> 6 1
+
+//--- reach-hidden-operator/lib/a.kn
+export struct V { int32_t x; };
+V operator+(const V& a, const V& b) { return V{a.x + b.x}; }
+export V one() { return V{1}; }
+//--- reach-hidden-operator/main.kn
+import lib;
+int32_t main() {
+    return (lib::one() + lib::one()).x; // expect-error: +
+}
+
+//--- main-in-a-module/lib/a.kn
+export int32_t main() { return 1; }
+//--- main-in-a-module/main.kn
+import lib;
+int32_t main() {
+    return 0;
+}
+
+//--- main-exported/lib/a.kn
+export int32_t f() { return 0; }
+//--- main-exported/main.kn
+import lib;
+export int32_t main() { return lib::f(); }
+
+//--- unit-type-and-own-module/geom/a.kn
+// A class with the name of its own module, as in C++.
+export struct geom { int32_t v = 3; static int32_t f() { return 1; } };
+export int32_t f() { return 2; }
+int32_t g() { return geom::f(); }
+export int32_t h() { return g(); }
+//--- unit-type-and-own-module/main.kn
+import geom;
+import std;
+int32_t main() {
+    std::println("{} {} {} {}", geom::geom{}.v, geom::f(), geom::h(), geom::geom::f());
+    return 0;
+}
+//> 3 2 1 1
+
+//--- unit-class-of-a-module-not-visible/a/x.kn
+struct b { int32_t v; };
+export int32_t g() { return b{1}.v; }
+//--- unit-class-of-a-module-not-visible/a/b/x.kn
+export int32_t f() { return 2; }
+//--- unit-class-of-a-module-not-visible/main.kn
+import a;
+import a.b;
+import std;
+int32_t main() {
+    std::println("{} {}", a::g(), a::b::f());
+    return 0;
+}
+//> 1 2
+
+//--- ctx3-hidden-operator-in-a-template/base/a.kn
+export template <typename T> T sum(const T& a, const T& b) { return a + b; }
+//--- ctx3-hidden-operator-in-a-template/lib/a.kn
+import base;
+export struct V { int32_t x; };
+V operator+(const V& a, const V& b) { return V{a.x + b.x}; }
+export int32_t four() { return base::sum(V{1}, V{3}).x; }
+export template <typename T> int32_t twice(T x) { return base::sum(V{x}, V{x}).x; }
+//--- ctx3-hidden-operator-in-a-template/main.kn
+import lib;
+import std;
+int32_t main() {
+    std::println("{} {}", lib::four(), lib::twice(3));
+    return 0;
+}
+//> 4 6
+
+//--- ctx3-hidden-operator-asked-from-outside/base/a.kn
+export template <typename T> T sum(const T& a, const T& b) { return a + b; }
+//--- ctx3-hidden-operator-asked-from-outside/lib/a.kn
+export struct V { int32_t x; };
+V operator+(const V& a, const V& b) { return V{a.x + b.x}; }
+//--- ctx3-hidden-operator-asked-from-outside/main.kn
+import base;
+import lib;
+import std;
+int32_t main() {
+    std::println("{}", base::sum(lib::V{1}, lib::V{3}).x);
+    return 0;
+}
+//> 4
+// differs: §5.6 what a template means does not depend on who uses it
+
+//--- constraint-names/lib/a.kn
+template <typename T> concept Hidden = true;
+//--- constraint-names/main.kn
+import lib;
+template <lib::Hidden T> void f(T x) {} // expect-error: 'Hidden' is not exported from module 'lib'
+template <typename T> requires lib::Nope<T> void g(T x) {} // expect-error: Nope
+template <Nope2 T> struct S {}; // expect-error: Nope2
+int32_t main() {
+    return 0;
+}

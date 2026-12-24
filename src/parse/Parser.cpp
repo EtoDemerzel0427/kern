@@ -194,6 +194,9 @@ void Parser::skimDeclarations(llvm::ArrayRef<Token> Tokens,
   };
   for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
     if (Tokens[I].is(tok::l_brace)) {
+      // "export { ... }" is an error, and what is in it is declared.
+      if (I && Tokens[I - 1].is(tok::kw_export))
+        continue;
       Braces.push_back(Opening);
       Opening = {};
     } else if (Tokens[I].is(tok::r_brace) && !Braces.empty()) {
@@ -774,6 +777,13 @@ bool Parser::isTypeStart(const Token &Tok) const {
   return getBuiltinTypeKind(Tok.getKind()).has_value() || isTypeName(Tok);
 }
 
+bool Parser::isPartOfModuleName(llvm::StringRef Name) const {
+  return llvm::any_of(ModuleTypeNames.keys(), [&](llvm::StringRef Module) {
+    return Module.consume_front(Name) &&
+           (Module.empty() || Module.starts_with("::"));
+  });
+}
+
 bool Parser::peekQualifiedName(QualifiedName &Out, unsigned Offset) const {
   // "::f", "::Point", "::geom::area": from the global namespace, which is
   // the root module (spec §2.1). Its qualifier is "::"; a module's path is
@@ -793,10 +803,12 @@ bool Parser::peekQualifiedName(QualifiedName &Out, unsigned Offset) const {
   };
   while (peek(I + 1).is(tok::coloncolon) && peek(I + 2).is(tok::identifier)) {
     // "gfx::Color::Red": the name ends at the type, and what follows is a
-    // name of that enum.
+    // name of that enum. Unless the file imports a module of that name: then
+    // the type is one that is not exported (Sema::checkImportedNames).
     if (auto Module = ModuleTypeNames.find(Key());
         !Out.Qualifier.empty() && Module != ModuleTypeNames.end() &&
-        Module->second && Module->second->contains(peek(I).getText()))
+        Module->second && Module->second->contains(peek(I).getText()) &&
+        !isPartOfModuleName((Key() + "::" + peek(I).getText()).str()))
       break;
     if (!Out.Qualifier.empty() && Out.Qualifier != "::")
       Out.Qualifier += "::";
@@ -1488,7 +1500,10 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
     else if (cur().is(tok::identifier))
       errorAtCur("unknown type name '" + cur().getText() + "'");
     else
-      errorAtCur("expected a type");
+      errorAtCur(cur().is(tok::kw_export)
+                     ? "'export' is written once, in front of the whole "
+                       "declaration, outside of classes and functions"
+                     : "expected a type");
     return nullptr;
   }
   consume();
@@ -1699,10 +1714,17 @@ TranslationUnit *Parser::parseTranslationUnit() {
     // A stray ';' at file scope is harmless, as in C++.
     if (tryConsume(tok::semi))
       continue;
+    // The end of "export { ... }", which has been reported.
+    if (InExportBlock && tryConsume(tok::r_brace)) {
+      InExportBlock = false;
+      continue;
+    }
     RejectedWhole = false;
-    if (Decl *D = parseTopLevelDecl())
+    if (Decl *D = parseTopLevelDecl()) {
+      if (InExportBlock)
+        D->setExported();
       Decls.push_back(D);
-    else if (!RejectedWhole)
+    } else if (!RejectedWhole)
       skipToNextTopLevelDecl();
   }
   std::sort(TravellingNames.begin(), TravellingNames.end());
@@ -1737,8 +1759,13 @@ llvm::MutableArrayRef<ImportDecl> Parser::parseImports() {
   ImportsParsed = true;
   llvm::SmallVector<ImportDecl, 4> Found;
   while (cur().is(tok::kw_import) ||
-         (cur().is(tok::kw_export) && peek().is(tok::kw_import))) {
+         (cur().is(tok::kw_export) && peek().is(tok::kw_import)) ||
+         atModuleDeclaration()) {
     llvm::SMLoc Start = cur().getLocation();
+    if (atModuleDeclaration()) {
+      rejectModuleDeclaration();
+      continue;
+    }
     if (cur().is(tok::kw_export)) {
       errorAtCur("'export import' is not implemented yet");
       skipToStmtEnd();
@@ -1750,12 +1777,27 @@ llvm::MutableArrayRef<ImportDecl> Parser::parseImports() {
     bool Valid = true;
     do {
       if (cur().isNot(tok::identifier)) {
-        errorAtCur("expected a module name after 'import': 'import net.http;'");
+        errorAtCur(cur().isOneOf(tok::less, tok::string_literal)
+                       ? "Kern has no header files to import; a module is "
+                         "named, as in 'import net.http;'"
+                   : cur().is(tok::colon)
+                       ? "a module has no partitions: the files of its "
+                         "directory see each other's declarations"
+                       : "expected a module name after 'import': "
+                         "'import net.http;'");
         Valid = false;
         break;
       }
       Namespace += (Namespace.empty() ? "" : "::") + consume().getText().str();
     } while (tryConsume(tok::period));
+    if (Valid && cur().is(tok::coloncolon)) {
+      errorAtCur("the parts of a module's name are joined by '.' in an "
+                 "import: 'import net.http;'");
+      Valid = false;
+    } else if (Valid && cur().is(tok::l_square)) {
+      errorAtCur("an import has no attributes");
+      Valid = false;
+    }
     if (!Valid) {
       skipToStmtEnd();
       continue;
@@ -1768,9 +1810,30 @@ llvm::MutableArrayRef<ImportDecl> Parser::parseImports() {
   return Imports;
 }
 
+bool Parser::atModuleDeclaration() const {
+  // "module;", "module geom;", "module :private;", also behind 'export'.
+  // 'module' is a name like any other; no declaration goes on like this.
+  unsigned At = cur().is(tok::kw_export);
+  return peek(At).is(tok::identifier) && peek(At).getText() == "module" &&
+         (peek(At + 1).isOneOf(tok::semi, tok::colon) ||
+          (peek(At + 1).is(tok::identifier) &&
+           peek(At + 2).isOneOf(tok::semi, tok::period, tok::colon)));
+}
+
+void Parser::rejectModuleDeclaration() {
+  errorAtCur("Kern has no module declaration: the directory a file is in is "
+             "its module; what is not marked 'export' is private to it");
+  skipToStmtEnd();
+}
+
 Decl *Parser::parseTopLevelDecl() {
   // The lambdas of a declaration are numbered on their own (ClosureInfo).
   NumLambdas = 0;
+  if (atModuleDeclaration()) {
+    rejectModuleDeclaration();
+    RejectedWhole = true;
+    return nullptr;
+  }
   switch (cur().getKind()) {
   case tok::kw_import:
     errorAtCur("an import must come before every declaration in the file");
@@ -1814,9 +1877,25 @@ Decl *Parser::parseTopLevelDecl() {
     error(ExportLoc, "'export import' is not implemented yet");
     return nullptr;
   }
+  if (cur().is(tok::l_brace)) {
+    error(ExportLoc, "'export' is written in front of each declaration, not "
+                     "around several");
+    // What is inside is exported, and read as if each said so.
+    consume();
+    InExportBlock = true;
+    RejectedWhole = true;
+    return nullptr;
+  }
   Decl *D = parseDeclAfterExport();
   if (!D)
     return nullptr;
+  const auto *R = llvm::dyn_cast<RecordDecl>(D);
+  const auto *T = llvm::dyn_cast<TemplateDecl>(D);
+  if ((R && R->isSpecialization()) || (T && T->isPartialSpecialization())) {
+    error(ExportLoc, "a specialization is used wherever its template is; "
+                     "'export' goes on the template");
+    return D;
+  }
   if (const auto *F = llvm::dyn_cast<FunctionDecl>(D);
       F && !F->getQualifier().empty()) {
     error(ExportLoc, "a member function is exported together with its "

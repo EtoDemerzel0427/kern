@@ -1,0 +1,8 @@
+import base;
+import lib;
+import mid;
+import std;
+int32_t main() {
+    std::println("{} {} {}", mid::both(), base::sum(lib::V{3}, lib::V{4}).x, lib::scaled(2));
+    return 0;
+}

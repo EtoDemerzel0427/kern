@@ -29,6 +29,12 @@ down. So does '// clang-differs: <why>' on a case where the C++ compiler
 is the one that departs from the standard (another compiler and the
 standard's own example agree with Kern). A case with no C++ counterpart
 says '// kern-only: <why>'.
+
+A case of several files has them in sections '//--- <name>/<path>': for Kern
+the directory <name> is the program, with its modules below it; in C++ the
+.cppm files are module interfaces, each after those it imports, and
+the other files are compiled with them. The remarks about the whole case
+stand in any of its files.
 """
 
 import argparse
@@ -44,27 +50,35 @@ MARK = re.compile(r"^//--- (\S+)$")
 
 
 def split(path):
-    """Returns {stem: (first line number, text)} for the sections of path."""
+    """Returns {case: (first line number, {file: text})} for path."""
     cases = {}
-    name = None
-    lines = []
-    start = 0
+    lines = None
     with open(path, encoding="utf-8") as f:
         for no, line in enumerate(f, 1):
             m = MARK.match(line.rstrip("\n"))
             if m:
-                if name is not None:
-                    cases[name] = (start, "".join(lines))
-                name = os.path.splitext(m.group(1))[0]
-                if name in cases:
-                    sys.exit(f"{path}:{no}: case '{name}' appears twice")
-                lines = []
-                start = no + 1
-            elif name is not None:
+                case, slash, file = m.group(1).partition("/")
+                if not slash:
+                    case, file = os.path.splitext(case)[0], case
+                _, files = cases.setdefault(case, (no + 1, {}))
+                if file in files or (files and not slash):
+                    sys.exit(f"{path}:{no}: '{m.group(1)}' appears twice")
+                lines = files[file] = []
+            elif lines is not None:
                 lines.append(line)
-    if name is not None:
-        cases[name] = (start, "".join(lines))
-    return cases
+    return {case: (no, {file: "".join(l) for file, l in files.items()})
+            for case, (no, files) in cases.items()}
+
+
+def write(files, tmp):
+    """Writes the files of a case below tmp; returns their paths."""
+    paths = []
+    for file, text in files.items():
+        paths.append(os.path.join(tmp, file))
+        os.makedirs(os.path.dirname(paths[-1]), exist_ok=True)
+        with open(paths[-1], "w", encoding="utf-8") as f:
+            f.write(text)
+    return paths
 
 
 def expectations(text):
@@ -109,29 +123,34 @@ def compile_and_run(compile_cmd, exe, want_code=0):
     return True, out.splitlines(), ""
 
 
-ERROR = re.compile(r"^[^:\n]*:(\d+):\d+: error: (.*)$", re.M)
+ERROR = re.compile(r"^([^:\n]*):(\d+):\d+: error: (.*)$", re.M)
 
 
-def check_kern(kernc, name, text, tmp):
-    src = os.path.join(tmp, name + ".kn")
-    exe = os.path.join(tmp, name + ".kern")
-    with open(src, "w", encoding="utf-8") as f:
-        f.write(text)
-    want_out, want_errors, _, _ = expectations(text)
-    ok, out, err = compile_and_run(kernc + [src, "-o", exe], exe,
-                                   exit_code(text))
+def check_kern(kernc, files, tmp):
+    paths = write(files, tmp)
+    exe = os.path.join(tmp, "case.kern")
+    several = len(files) > 1
+    text = "".join(files.values())
+    want_out, _, _, _ = expectations(text)
+    want_errors = [(file if several else "", line, sub)
+                   for file, t in files.items()
+                   for line, sub in expectations(t)[1]]
+    ok, out, err = compile_and_run(
+        kernc + [tmp if several else paths[0], "-o", exe], exe, exit_code(text))
     problems = []
     if want_errors:
         if ok:
             problems.append("Kern accepts it, an error was expected")
             return False, problems
-        got = [(int(l), msg) for l, msg in ERROR.findall(err)]
-        for line, sub in want_errors:
-            if not any(l == line and sub in msg for l, msg in got):
-                problems.append(f"no error on line {line} containing '{sub}'")
-        for line, msg in got:
-            if not any(l == line and sub in msg for l, sub in want_errors):
-                problems.append(f"unexpected error on line {line}: {msg}")
+        got = [(os.path.relpath(p, tmp) if several else "", int(l), msg)
+               for p, l, msg in ERROR.findall(err)]
+        for file, line, sub in want_errors:
+            if not any((f, l) == (file, line) and sub in msg for f, l, msg in got):
+                problems.append(f"no error on line {line} {file} containing '{sub}'")
+        for file, line, msg in got:
+            if not any((f, l) == (file, line) and sub in msg
+                       for f, l, sub in want_errors):
+                problems.append(f"unexpected error on line {line} {file}: {msg}")
         if not got:
             problems.append("compilation failed without an error:\n" + err)
         return False, problems
@@ -144,13 +163,21 @@ def check_kern(kernc, name, text, tmp):
     return True, problems
 
 
-def check_cxx(cxx, name, text, kern_accepts, want_out, differs, tmp,
-              want_code=0):
-    src = os.path.join(tmp, name + ".cpp")
-    exe = os.path.join(tmp, name + ".cxx")
-    with open(src, "w", encoding="utf-8") as f:
-        f.write(text)
-    ok, out, err = compile_and_run(cxx + [src, "-o", exe], exe, want_code)
+def check_cxx(cxx, files, kern_accepts, want_out, differs, tmp, want_code=0):
+    paths = write(files, tmp)
+    exe = os.path.join(tmp, "case.cxx")
+    cmd = cxx + [f"-fprebuilt-module-path={tmp}"] if len(files) > 1 else cxx
+    ok = True
+    for i, (path, text) in enumerate(zip(paths, files.values())):
+        m = re.search(r"^export module ([\w.:]+);", text, re.M)
+        if ok and m and path.endswith(".cppm"):
+            pcm = os.path.join(tmp, m.group(1).replace(":", "-") + ".pcm")
+            code, _, err = run(cmd + ["--precompile", path, "-o", pcm])
+            ok = code == 0
+            # Not the source again: that leaves a .pcm in this directory.
+            paths[i] = pcm
+    if ok:
+        ok, out, err = compile_and_run(cmd + paths + ["-o", exe], exe, want_code)
     if not ok:
         same = not kern_accepts
         detail = "C++ rejects it" + ("" if same else ":\n" + err)
@@ -187,17 +214,19 @@ def main():
     names = [n for n in cases if not args.only or args.only in n]
 
     def one(name):
-        start, text = cases[name]
+        start, files = cases[name]
+        text = "".join(files.values())
         _, _, differs, kern_only = expectations(text)
-        with tempfile.TemporaryDirectory() as tmp:
-            accepts, problems = check_kern(kernc, name, text, tmp)
+        with tempfile.TemporaryDirectory() as tmp, \
+                tempfile.TemporaryDirectory() as cxx_tmp:
+            accepts, problems = check_kern(kernc, files, tmp)
             if args.cxx:
                 want_out = expectations(text)[0]
                 if name in twins:
                     if kern_only:
                         problems.append("marked 'kern-only' but has a C++ twin")
-                    problems += check_cxx(shlex.split(args.cxx), name, twins[name][1],
-                                          accepts, want_out, differs, tmp,
+                    problems += check_cxx(shlex.split(args.cxx), twins[name][1],
+                                          accepts, want_out, differs, cxx_tmp,
                                           exit_code(text))
                 elif not kern_only:
                     problems.append("no C++ twin")
