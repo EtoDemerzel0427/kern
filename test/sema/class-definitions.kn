@@ -9,9 +9,9 @@ struct Point { int32_t x; int32_t y = 0; };
 struct Node { int32_t value; Node next; };
 // CHECK-DAG: class-definitions.kn:[[@LINE-1]]:35: error: member 'next' makes 'Node' contain itself, so it would have infinite size
 struct A { B b; };
-// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:14: error: member 'b' makes 'B' contain itself, so it would have infinite size
+// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:14: error: member 'b' makes 'A' contain itself, so it would have infinite size
 struct B { A a; };
-// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:14: error: member 'a' makes 'A' contain itself, so it would have infinite size
+// CHECK-DAG: class-definitions.kn:[[@LINE-1]]:14: error: member 'a' makes 'B' contain itself, so it would have infinite size
 struct List { int32_t value; List* next; };
 
 struct Dup { int32_t x; double x; };

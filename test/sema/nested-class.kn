@@ -32,9 +32,9 @@ struct Field {
 };
 struct A {
   struct B { A a; };
-  // CHECK-DAG: :[[@LINE-1]]:16: error: member 'a' makes 'A' contain itself, so it would have infinite size; use a pointer
+  // CHECK-DAG: :[[@LINE-1]]:16: error: member 'a' makes 'B' contain itself, so it would have infinite size; use a pointer
   B b;
-  // CHECK-DAG: :[[@LINE-1]]:5: error: member 'b' makes 'B' contain itself, so it would have infinite size; use a pointer
+  // CHECK-DAG: :[[@LINE-1]]:5: error: member 'b' makes 'A' contain itself, so it would have infinite size; use a pointer
 };
 template <typename T> struct W {
   struct I { typename T::missing m; };

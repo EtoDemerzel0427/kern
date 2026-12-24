@@ -96,6 +96,15 @@ Stmt *Parser::parseStatement() {
     if (cur().is(tok::kw_union) && peek().is(tok::l_brace))
       errorAtCur("a union needs a name; a union without one, whose members "
                  "become names of the scope around it, is not implemented");
+    else if (peek().is(tok::identifier) &&
+             (peek(2).isOneOf(tok::star, tok::amp) ||
+              (peek(2).is(tok::identifier) && peek(2).getText() != "final")))
+      // C++'s way to name a type that something else hides (otherwise
+      // dropElaborated has taken care of it).
+      errorAtCur("'" + peek().getText() + "' is not a type here, and '" +
+                 cur().getText() +
+                 "' in front does not make it one: if a "
+                 "variable hides the type, give one of them another name");
     else
       errorAtCur("a class inside a function is not implemented yet; declare "
                  "it at namespace scope or in a class");

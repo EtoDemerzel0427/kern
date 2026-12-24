@@ -10,8 +10,8 @@ public:
 struct D {
   using X = int32_t;
   int32_t X = 0;
-  // CHECK-DAG: :[[@LINE-2]]:9: error: duplicate member 'X'
-  // CHECK-DAG: :[[@LINE-2]]:11: note: previous declaration is here
+  // CHECK-DAG: :[[@LINE-1]]:11: error: duplicate member 'X'
+  // CHECK-DAG: :[[@LINE-3]]:9: note: previous declaration is here
   using Y = Y;
   // CHECK-DAG: :[[@LINE-1]]:13: error: the alias 'Y' stands for itself
   // CHECK-DAG: :[[@LINE-2]]:9: note: 'Y' is declared here

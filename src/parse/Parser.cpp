@@ -2599,8 +2599,8 @@ Decl *Parser::parseTemplateDecl() {
   }
   if (const auto *F = llvm::dyn_cast<FunctionDecl>(Pattern)) {
     if (!F->getQualifier().empty())
-      error(Start, "the member functions of a class template have to be "
-                   "defined inside the class for now");
+      error(Start, "a member function that is a template, or that belongs to "
+                   "one, is defined inside its class");
     else if (F->isExternC())
       error(Start, "an extern \"C\" function cannot be a template");
   } else if (!llvm::isa<RecordDecl>(Pattern) &&
@@ -3015,7 +3015,9 @@ bool Parser::isFunctionPointer(const TypeRepr *T) {
 
 void Parser::dropNoexcept() {
   // The lexer has said that Kern has no 'noexcept'.
-  while (cur().is(tok::identifier) && cur().getText() == "noexcept") {
+  // Nor 'volatile', in "int32_t f() volatile {".
+  while (cur().is(tok::identifier) &&
+         (cur().getText() == "noexcept" || cur().getText() == "volatile")) {
     consume();
     if (cur().is(tok::l_paren))
       skipBalanced();
@@ -3462,8 +3464,8 @@ Decl *Parser::parseDeclAfterAttributes(llvm::SMLoc Start) {
   // "template<typename T> T Box<T>::get() { }"
   if (cur().is(tok::less) && isTemplateName("", Name.getText()) &&
       isTypeName(Name)) {
-    error(Start, "the member functions of a class template have to be "
-                 "defined inside the class for now");
+    error(Start, "a member function that is a template, or that belongs to "
+                 "one, is defined inside its class");
     return nullptr;
   }
 
@@ -3713,10 +3715,19 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
 
   // "struct Circle final : Shape": no class derives from it.
   bool IsFinalClass = false;
-  if (cur().is(tok::identifier) && cur().getText() == "final" &&
-      peek().isOneOf(tok::colon, tok::l_brace)) {
+  while (cur().is(tok::identifier) && cur().getText() == "final" &&
+         (peek().isOneOf(tok::colon, tok::l_brace) ||
+          peek().getText() == "final")) {
+    if (IsFinalClass)
+      errorAtCur("'final' is written twice");
     consume();
     IsFinalClass = true;
+  }
+  // "struct A::B { ... };"
+  if (Qualifier.empty() && cur().is(tok::coloncolon)) {
+    errorAtCur("a class that is a member of '" + Name.getText() +
+               "' is defined inside it");
+    return nullptr;
   }
 
   if (InTemplate && IsSpecialization && cur().is(tok::semi)) {
@@ -4425,6 +4436,21 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
   } else {
     consume();
   }
+  // "int32_t A::f();"
+  if (cur().is(tok::coloncolon)) {
+    errorAtCur("inside a class its members are declared by their names alone, "
+               "and those of another class cannot be declared");
+    return nullptr;
+  }
+  // "int32_t a(1);"
+  if (cur().is(tok::l_paren) &&
+      peek().isOneOf(tok::integer_literal, tok::float_literal,
+                     tok::char_literal, tok::string_literal, tok::minus,
+                     tok::kw_true, tok::kw_false, tok::kw_nullptr)) {
+    errorAtCur("the default value of a member goes after '=' or in braces: '" +
+               Name.getText() + "{...}'");
+    return nullptr;
+  }
 
   if (cur().is(tok::l_paren) && !FieldPacks.empty()) {
     error(Name.getLocation(), "a function returns one value, not a pack");
@@ -4457,11 +4483,15 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
     if (!Bound || !expect(tok::r_square, "after the number of elements"))
       return nullptr;
   }
-  if (cur().is(tok::comma)) {
+  auto rejectSecondName = [&] {
+    if (cur().isNot(tok::comma))
+      return false;
     errorAtCur("a declaration introduces exactly one name; write a separate "
                "declaration for each member");
+    return true;
+  };
+  if (rejectSecondName())
     return nullptr;
-  }
 
   if (!FieldPacks.empty() && cur().isOneOf(tok::equal, tok::l_brace)) {
     errorAtCur("a member pack cannot have a default value yet; give the "
@@ -4493,7 +4523,10 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
     if (!DefaultInit)
       return nullptr;
   }
-  expect(tok::semi, "after the member declaration");
+  if (rejectSecondName()) // "int32_t a = 1, b = 2;": a is a member
+    skipToStmtEnd();
+  else
+    expect(tok::semi, "after the member declaration");
 
   rejectTemplateParamName(Name.getText(), Name.getLocation());
   auto *Field =
@@ -5380,6 +5413,13 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
     return nullptr;
   }
   Token Name = consume();
+  // "int32_t A::f() { ... }"
+  if (cur().is(tok::coloncolon)) {
+    error(Name.getLocation(), "a member of '" + Name.getText() +
+                                  "' cannot be "
+                                  "declared or defined inside a function");
+    return nullptr;
+  }
   VarDecl *V = parseVarDeclAfterName(Start, IsConstexpr, Type, Name, InForInit,
                                      IsStatic);
   if (V && IsStatic)

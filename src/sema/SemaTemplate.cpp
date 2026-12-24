@@ -3395,19 +3395,8 @@ void Sema::declareMemberTemplates(RecordDecl *R, TranslationUnit *File) {
     if (!CheckedMemberTemplates.insert(T->getPattern()).second)
       continue;
     auto *F = cast<FunctionDecl>(T->getPattern());
-    if (const FieldDecl *Clash = R->findField(T->getName())) {
-      error(T->getNameLoc(), "'" + T->getName() + "' is already a data member "
-                             "of '" + R->getName() + "'");
-      note(Clash->getNameLoc(), "previous declaration is here");
+    if (!checkFunctionMemberName(R, T))
       continue;
-    }
-    if (const EnumDecl *Clash = R->findEnum(T->getName());
-        Clash && !F->isOperator()) {
-      error(T->getNameLoc(), "'" + T->getName() + "' is already a member type "
-                             "of '" + R->getName() + "'");
-      note(Clash->getNameLoc(), "previous declaration is here");
-      continue;
-    }
     // As at namespace scope: the same parameters, whatever they are
     // called, and the same requirements make the same template.
     for (size_t J = 0; J != I; ++J) {
@@ -3616,6 +3605,8 @@ void Sema::dropUnsatisfiedSpecialMembers(RecordDecl *R) {
     // Errors inside a constraint only make it false; this one must not
     // be lost, or the class would quietly be something else.
     if (Asked == R) {
+      if (!R->isValid()) // it contains itself, which has been reported
+        continue;
       error(F->getRequiresClause()->getLoc(),
             "this requires clause decides how objects of '" +
                 toString(R->getType()) +

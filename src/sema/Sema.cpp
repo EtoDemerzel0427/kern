@@ -1799,105 +1799,78 @@ void Sema::resolveUsings(RecordDecl *R) {
   }
 }
 
+void Sema::checkMemberNames(const RecordDecl *R) {
+  llvm::SmallVector<const Decl *, 8> Members;
+  llvm::append_range(Members, R->getEnums());
+  llvm::append_range(Members, R->getAliases());
+  llvm::append_range(Members, R->getNested());
+  llvm::append_range(Members, R->getStaticVars());
+  for (const FieldDecl *F : R->getFields())
+    if (F->getPackIndex() <= 0 && !F->isBase())
+      Members.push_back(F); // one name for all the elements of a pack
+  // In the order they are written, so that the second one is reported.
+  llvm::stable_sort(Members, [](const Decl *A, const Decl *B) {
+    return A->getNameLoc().getPointer() < B->getNameLoc().getPointer();
+  });
+  llvm::StringMap<const Decl *> Seen;
+  for (const Decl *D : Members) {
+    checkNotNamedAsClass(R, D);
+    auto [It, New] = Seen.try_emplace(D->getName(), D);
+    if (New || D->getName().empty())
+      continue;
+    error(D->getNameLoc(), "duplicate member '" + D->getName() + "'");
+    note(It->second->getNameLoc(), "previous declaration is here");
+  }
+}
+
+void Sema::checkNotNamedAsClass(const RecordDecl *R, const Decl *D) {
+  // "Token::Token" is the constructor. C++ lets a data member have the
+  // name as long as the class has no constructor. The class of a variable
+  // template holds the variable, of the same name.
+  if (D->getName() != R->getName() || R->getName().empty() ||
+      R->isVariableTemplate())
+    return;
+  const char *What = isa<FieldDecl, VarDecl>(D)           ? "data member"
+                     : isa<FunctionDecl, TemplateDecl>(D) ? "member function"
+                                                          : "member type";
+  error(D->getNameLoc(),
+        std::string("a ") + What + " cannot have the name of its class, '" +
+            R->getName().str() + "'" +
+            (isa<FunctionDecl, TemplateDecl>(D)
+                 ? "; a constructor is written without a return type"
+                 : ""));
+}
+
+bool Sema::checkFunctionMemberName(const RecordDecl *R, const Decl *D) {
+  checkNotNamedAsClass(R, D);
+  llvm::StringRef Name = D->getName();
+  const char *What = "data member";
+  const Decl *Clash = R->findField(Name);
+  if (!Clash)
+    Clash = R->findFieldPack(Name);
+  if (!Clash)
+    Clash = R->findStaticVar(Name);
+  if (!Clash) {
+    What = "member type";
+    Clash = R->findEnum(Name);
+  }
+  if (!Clash)
+    Clash = R->findAlias(Name);
+  if (!Clash)
+    Clash = R->findNested(Name);
+  if (!Clash)
+    return true;
+  error(D->getNameLoc(),
+        "'" + Name + "' is already a " + What + " of '" + R->getName() + "'");
+  note(Clash->getNameLoc(), "previous declaration is here");
+  return false;
+}
+
 void Sema::checkRecordFields(RecordDecl *R) {
   llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
-  llvm::StringMap<const EnumDecl *> Enums;
-  for (const EnumDecl *E : R->getEnums()) {
-    auto [It, Inserted] = Enums.try_emplace(E->getName(), E);
-    if (!Inserted) {
-      error(E->getNameLoc(), "duplicate member '" + E->getName() + "'");
-      note(It->second->getNameLoc(), "previous declaration is here");
-    } else if (E->getName() == R->getName()) {
-      // "Token::Token" is the constructor.
-      error(E->getNameLoc(),
-            "a member type cannot have the name of its class, '" +
-                R->getName() + "'");
-    }
-  }
-  // A member type has a name no other member of the class has.
-  for (const AliasDecl *A : R->getAliases()) {
-    const Decl *Prev = Enums.lookup(A->getName());
-    if (!Prev)
-      Prev = R->findField(A->getName());
-    if (!Prev)
-      Prev = R->findMethod(A->getName());
-    if (!Prev)
-      for (const AliasDecl *B : R->getAliases()) {
-        if (B == A)
-          break;
-        if (B->getName() == A->getName())
-          Prev = B;
-      }
-    if (Prev) {
-      error(A->getNameLoc(), "duplicate member '" + A->getName() + "'");
-      note(Prev->getNameLoc(), "previous declaration is here");
-    } else if (A->getName() == R->getName()) {
-      error(A->getNameLoc(),
-            "a member type cannot have the name of its class, '" +
-                R->getName() + "'");
-    }
-  }
-  for (const VarDecl *V : R->getStaticVars()) {
-    const Decl *Prev = Enums.lookup(V->getName());
-    if (!Prev)
-      Prev = R->findAlias(V->getName());
-    if (!Prev)
-      Prev = R->findNested(V->getName());
-    if (!Prev)
-      Prev = R->findField(V->getName());
-    if (!Prev)
-      Prev = R->findMethod(V->getName());
-    if (!Prev)
-      for (const VarDecl *W : R->getStaticVars()) {
-        if (W == V)
-          break;
-        if (W->getName() == V->getName())
-          Prev = W;
-      }
-    if (Prev) {
-      error(V->getNameLoc(), "duplicate member '" + V->getName() + "'");
-      note(Prev->getNameLoc(), "previous declaration is here");
-    }
-  }
-  for (const RecordDecl *N : R->getNested()) {
-    const Decl *Prev = Enums.lookup(N->getName());
-    if (!Prev)
-      Prev = R->findAlias(N->getName());
-    if (!Prev)
-      Prev = R->findField(N->getName());
-    if (!Prev)
-      Prev = R->findMethod(N->getName());
-    if (!Prev)
-      for (const RecordDecl *M : R->getNested()) {
-        if (M == N)
-          break;
-        if (M->getName() == N->getName())
-          Prev = M;
-      }
-    if (Prev) {
-      error(N->getNameLoc(), "duplicate member '" + N->getName() + "'");
-      note(Prev->getNameLoc(), "previous declaration is here");
-    } else if (N->getName() == R->getName()) {
-      error(N->getNameLoc(),
-            "a member type cannot have the name of its class, '" +
-                R->getName() + "'");
-    }
-  }
-  llvm::StringMap<const FieldDecl *> Seen;
-  for (FieldDecl *F : R->getFields()) {
+  for (FieldDecl *F : R->getFields())
     askField(R, F);
-    if (F->getPackIndex() > 0 || F->isBase())
-      continue; // one name for all the elements; a base has none
-    auto [It, Inserted] = Seen.try_emplace(F->getName(), F);
-    if (!Inserted) {
-      error(F->getNameLoc(), "duplicate member '" + F->getName() + "'");
-      note(It->second->getNameLoc(), "previous declaration is here");
-    } else if (auto Enum = Enums.find(F->getName()); Enum != Enums.end()) {
-      error(F->getNameLoc(), "'" + F->getName() + "' is already a member "
-                             "type of '" + R->getName() + "'");
-      note(Enum->second->getNameLoc(), "previous declaration is here");
-    }
-  }
+  checkMemberNames(R);
   // A default value says which member a new union holds, so only one
   // member can have one.
   if (R->isUnion()) {
@@ -1928,7 +1901,10 @@ void Sema::checkRecordCycles(RecordDecl *Root) {
   // Depth-first search along "has a member of class type". Path holds the
   // classes between Root and the current one; meeting one of them again
   // means a class contains itself.
+  // The error is at the member of Root that leads there: "array<B, 2> b;"
+  // in B, not the member of the array that is a B.
   llvm::SmallVector<const RecordDecl *, 8> Path;
+  const FieldDecl *First = nullptr;
   bool Reported = false;
 
   auto Visit = [&](auto &&Self, const RecordDecl *R) -> void {
@@ -1939,13 +1915,24 @@ void Sema::checkRecordCycles(RecordDecl *Root) {
       const RecordDecl *Member = RecordDecl::classOf(F);
       if (!Member)
         continue;
+      if (R == Root)
+        First = F;
       if (Member == Root) {
-        if (F->isBase())
-          error(F->getNameLoc(), "'" + Root->getName() + "' would derive "
-                                 "from itself");
+        // A class made from a template is only on the way when the circle
+        // goes through one that the program itself defines.
+        bool OnTheWay = Root->isInstantiated() &&
+                        llvm::any_of(Path, [](const RecordDecl *P) {
+                          return !P->isInstantiated();
+                        });
+        if (OnTheWay)
+          ;
+        else if (First->isBase())
+          error(First->getNameLoc(),
+                "'" + Root->getName() + "' would " +
+                    (F->isBase() ? "derive from itself" : "contain itself"));
         else
-          error(F->getNameLoc(),
-                "member '" + F->getName() + "' makes '" + Root->getName() +
+          error(First->getNameLoc(),
+                "member '" + First->getName() + "' makes '" + Root->getName() +
                     "' contain itself, so it would have infinite size; use a "
                     "pointer");
         Reported = true;
@@ -1953,7 +1940,8 @@ void Sema::checkRecordCycles(RecordDecl *Root) {
         // type, which breaks the circle for everything that walks the
         // members of a class.
         CircularFields.push_back(const_cast<FieldDecl *>(F));
-        const_cast<RecordDecl *>(R)->setInvalid();
+        for (const RecordDecl *P : Path) // each of them contains itself
+          const_cast<RecordDecl *>(P)->setInvalid();
       } else if (!llvm::is_contained(Path, Member)) {
         Self(Self, Member);
       }
@@ -1961,8 +1949,6 @@ void Sema::checkRecordCycles(RecordDecl *Root) {
     Path.pop_back();
   };
   Visit(Visit, Root);
-  if (Reported)
-    Root->setInvalid();
 }
 
 void Sema::breakRecordCycles() {
@@ -4125,18 +4111,7 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
     return;
   }
 
-  if (const FieldDecl *Clash = R->findField(M->getName())) {
-    error(M->getNameLoc(), "'" + M->getName() + "' is already a data member "
-                           "of '" + R->getName() + "'");
-    note(Clash->getNameLoc(), "previous declaration is here");
-    M->setReturnType({});
-    return;
-  }
-  if (const EnumDecl *Clash = R->findEnum(M->getName());
-      Clash && !M->isOperator()) {
-    error(M->getNameLoc(), "'" + M->getName() + "' is already a member type "
-                           "of '" + R->getName() + "'");
-    note(Clash->getNameLoc(), "previous declaration is here");
+  if (!checkFunctionMemberName(R, M)) {
     M->setReturnType({});
     return;
   }
@@ -4455,7 +4430,16 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
   for (size_t I = 1; R && I != Path.size(); ++I)
     R = R->findNested(Path[I]);
   if (!R) {
-    error(F->getQualifierLoc(), "'" + F->getQualifier() + "' is not a class");
+    // One way to write it, so that a search for "A::" finds them all.
+    const Decl *D = Path.size() == 1 ? lookup(Path.front()) : nullptr;
+    const auto *A = llvm::dyn_cast_if_present<AliasDecl>(D);
+    bool Named = A && A->getType() && isa<RecordType>(A->getType().getType());
+    error(F->getQualifierLoc(),
+          "'" + F->getQualifier() + "' is not a class" +
+              (Named ? " but another name for '" + toString(A->getType()) +
+                           "'; its member functions are defined with the name "
+                           "of the class"
+                     : std::string()));
     return;
   }
   if (!CurModule->declares(R)) {

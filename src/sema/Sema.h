@@ -485,6 +485,13 @@ private:
                                    const TemplateDecl *&Chosen,
                                    llvm::SmallVectorImpl<TemplateArg> &Own);
   void checkRecordFields(RecordDecl *R);
+  /// Each name of a class is one member; only functions share theirs,
+  /// with each other. This looks at the members that are not functions.
+  void checkMemberNames(const RecordDecl *R);
+  /// D, a member function or a template of some, against those. False,
+  /// reported, if its name is taken.
+  bool checkFunctionMemberName(const RecordDecl *R, const Decl *D);
+  void checkNotNamedAsClass(const RecordDecl *R, const Decl *D);
   /// Reports a class that contains itself by value, directly or through
   /// other classes: such an object would be infinitely large.
   void checkRecordCycles(RecordDecl *R);

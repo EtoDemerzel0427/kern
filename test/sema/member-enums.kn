@@ -10,7 +10,7 @@ struct Token {
   enum class size { S };
   enum class get { G };
   int32_t size = 0;
-  // CHECK-DAG: :[[@LINE-1]]:11: error: 'size' is already a member type of 'Token'
+  // CHECK-DAG: :[[@LINE-1]]:11: error: duplicate member 'size'
   int32_t get() { return 1; }
   // CHECK-DAG: :[[@LINE-1]]:11: error: 'get' is already a member type of 'Token'
   enum class Bad : float { F };

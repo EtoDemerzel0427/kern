@@ -35,7 +35,7 @@ template<double N> struct Array {};
 template<typename T, typename T> struct Twice {};
 // CHECK: templates.kn:[[@LINE-1]]:31: error: redefinition of template parameter 'T'
 template<typename T> T Box<T>::get() { return v; }
-// CHECK: templates.kn:[[@LINE-1]]:22: error: the member functions of a class template have to be defined inside the class for now
+// CHECK: templates.kn:[[@LINE-1]]:22: error: a member function that is a template, or that belongs to one, is defined inside its class
 template<typename T> extern "C" T cfn(T x);
 // CHECK: templates.kn:[[@LINE-1]]:1: error: an extern "C" function cannot be a template
 template<typename T> T broken(T a) { return a +; }
