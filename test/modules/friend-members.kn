@@ -1,0 +1,20 @@
+// Member functions that are friends of a class, across modules (spec
+// §5.1): of a class of another module, "friend int32_t lib::C::f(...);", and
+// member templates of an exported class, whose instances are made by the
+// module that uses them.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/friend-members/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --match-full-lines
+// COLD: compiling geo
+// CHECK: 3 3 7 9
+
+// The same with the interfaces read from the cache.
+// RUN: echo "// changed" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a | FileCheck %s --match-full-lines
+// WARM-DAG: up to date geo
+
+// RUN: cp %S/Inputs/friend-members/not-a-friend.kn %t/src/main.kn
+// RUN: not %kernc %t/src --cache-dir %t/cache -o %t/a 2>&1 | FileCheck %s --check-prefix=ERR
+// ERR: error: 'v_' is a private member of 'Ink'

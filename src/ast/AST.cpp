@@ -1067,6 +1067,16 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
   New->setMemberTemplates(CopyTemplates(R->getMemberTemplates()));
   New->setFriendFunctionTemplates(
       CopyTemplates(R->getFriendFunctionTemplates()));
+  llvm::SmallVector<RecordDecl::FriendMember, 1> FriendMembers;
+  for (const RecordDecl::FriendMember &F : R->getFriendMembers()) {
+    if (auto *T = llvm::dyn_cast<TemplateDecl>(F.Member))
+      FriendMembers.push_back({F.Class, CopyTemplates(T)[0]});
+    else
+      FriendMembers.push_back(
+          {F.Class,
+           cloneFunction(llvm::cast<FunctionDecl>(F.Member), New, Ctx, Sizes)});
+  }
+  New->setFriendMembers(Ctx.copyArray<RecordDecl::FriendMember>(FriendMembers));
   New->setConstructorTemplates(CopyTemplates(R->getConstructorTemplates()));
   for (FunctionDecl *M : Methods)
     M->setParent(New);

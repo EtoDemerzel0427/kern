@@ -315,7 +315,7 @@ bool Sema::checkCopyOrMove(QualType T, InitSource Source, ConversionSite Site,
           Range);
     return false;
   }
-  if (!isAccessibleHere(R, Ctor->getAccess(), R)) {
+  if (!isAccessibleHere(R, Ctor->getAccess(), R, R)) {
     error(Loc,
           llvm::Twine("cannot ") + Action + " an object of type '" +
               toString(T.withoutConst()) + "' because its " +
@@ -898,7 +898,7 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
     // A member of a base, named on its own, may be private to it.
     if (F->getParent() && !F->getParent()->isClosure() &&
         !checkMemberAccess(F->getOwner(), F, F->getAccess(), E->getLoc(),
-                           implicitObjectClass()))
+                           implicitObjectClass(), implicitObjectClass()))
       return false;
     if (DefaultArgOf && !CurFunction) {
       // "sizeof(m)" needs no object.
@@ -1194,7 +1194,8 @@ bool Sema::checkClassCast(const RecordDecl *From, const RecordDecl *To,
 }
 
 bool Sema::isAccessibleHere(const RecordDecl *R, AccessSpecifier Access,
-                            const RecordDecl *Naming) const {
+                            const RecordDecl *Naming,
+                            const RecordDecl *Object) const {
   // Private and protected members are for the class's own member
   // functions.
   if (Access == AccessSpecifier::Public || isInsideClass(R) ||
@@ -1206,14 +1207,27 @@ bool Sema::isAccessibleHere(const RecordDecl *R, AccessSpecifier Access,
   if (Access == AccessSpecifier::Protected) {
     auto Derives = [&](const RecordDecl *C) {
       for (; C; C = C->getClassAround())
-        if (C != R && C->derivesFrom(R) &&
-            (!Naming || Naming->derivesFrom(C)))
+        if (C != R && C->derivesFrom(R) && (!Object || Object->derivesFrom(C)))
           return true;
       return false;
     };
     const ClosureInfo *Closure = currentClosure();
     if (Derives(currentClass()) || Derives(CurRecord) ||
         (Closure && Derives(Closure->Owner)))
+      return true;
+    // And for the friends of such a class C, where the member is named in C
+    // or a class derived from it ([class.access.base]/5): "d.m" and "D::m",
+    // not "Shape::m".
+    auto DerivesOfFriend = [&](auto &Self, const RecordDecl *C) -> bool {
+      if (!C || C == R || !C->derivesFrom(R))
+        return false;
+      if (isFriendHere(C) && (!Object || Object->derivesFrom(C)))
+        return true;
+      return llvm::any_of(C->getBaseFields(), [&](const FieldDecl *F) {
+        return Self(Self, RecordDecl::classOf(F));
+      });
+    };
+    if (DerivesOfFriend(DerivesOfFriend, Naming))
       return true;
   }
   return false;
@@ -1252,7 +1266,7 @@ const FunctionDecl *Sema::findBlockedDefault(const FieldDecl *F) const {
 bool Sema::checkEmptyInit(const RecordDecl *R, const Expr *E) {
   if (R->hasConstructors()) {
     const FunctionDecl *Ctor = findDefaultConstructor(R);
-    if (!Ctor || isAccessibleHere(R, Ctor->getAccess(), R))
+    if (!Ctor || isAccessibleHere(R, Ctor->getAccess(), R, R))
       return true;
     error(E->getLoc(),
           "what this leaves out is made with the default constructor of '" +
@@ -1322,7 +1336,7 @@ bool Sema::checkDestroy(QualType T, llvm::SMLoc Loc, llvm::SMRange Range) {
   if (!checkSettled(R, Loc, Range))
     return false;
   const FunctionDecl *Dtor = R->getDestructor();
-  if (Dtor && !isAccessibleHere(R, Dtor->getAccess(), R)) {
+  if (Dtor && !isAccessibleHere(R, Dtor->getAccess(), R, R)) {
     error(Loc,
           "an object of type '" + toString(T.withoutConst()) +
               "' cannot be destroyed here: its destructor is " +
@@ -1356,9 +1370,21 @@ bool Sema::isDestructibleAnywhere(QualType T) {
 
 bool Sema::checkMemberAccess(const RecordDecl *R, const Decl *Member,
                              AccessSpecifier Access, llvm::SMLoc UseLoc,
-                             const RecordDecl *Naming, const UsingMember *Via) {
-  if (isAccessibleHere(R, Access, Naming))
+                             const RecordDecl *Naming, const RecordDecl *Object,
+                             const UsingMember *Via) {
+  const auto *F = dyn_cast<FunctionDecl>(Member);
+  bool PerObject = isa<FieldDecl>(Member) || (F && !F->isStatic());
+  if (AnyAccess ||
+      isAccessibleHere(R, Access, Naming, PerObject ? Object : nullptr))
     return true;
+  // A friend can name private types in its own signature, and which
+  // function a friend declaration means depends on the signatures.
+  if (const auto *Of = llvm::dyn_cast_if_present<FunctionDecl>(Resolving);
+      Of && !FriendsKnown && !Trap && !CurFunction && !Of->isInstantiated()) {
+    LaterAccess.push_back(
+        {Of, CurRecord, R, Member, Access, UseLoc, Naming, Object, Via});
+    return true;
+  }
   error(UseLoc, "'" + Member->getName() + "' is a " +
                     (Access == AccessSpecifier::Private ? "private"
                                                         : "protected") +
@@ -1417,7 +1443,8 @@ const RecordDecl *Sema::qualifiedMemberScope(const MemberExpr *E,
 }
 
 bool Sema::resolveMember(MemberExpr *E, const RecordDecl *R,
-                         const RecordDecl *Naming, Named &N) {
+                         const RecordDecl *Naming, const RecordDecl *Object,
+                         Named &N) {
   const FieldDecl *F = R->findField(E->getName());
   // The class may not be complete, behind a pointer.
   if (F && !askNamedField(F, E->getLoc()))
@@ -1437,7 +1464,7 @@ bool Sema::resolveMember(MemberExpr *E, const RecordDecl *R,
   // "o.N" of "static constexpr int32_t N": the constant of the class. The
   // object is evaluated all the same, as in C++.
   if (VarDecl *V = F ? nullptr : R->findStaticVar(E->getName()))
-    return checkMemberAccess(R, V, V->getAccess(), E->getNameLoc()) &&
+    return checkMemberAccess(R, V, V->getAccess(), E->getNameLoc(), Naming) &&
            checkGlobal(V, E->getLoc()) && N.is(V, V->getType());
   if (!F) {
     // checkCall handles "o.f(x)" itself, so a member function that gets
@@ -1472,7 +1499,7 @@ bool Sema::resolveMember(MemberExpr *E, const RecordDecl *R,
     note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
     return false;
   }
-  if (!checkMemberAccess(R, F, F->getAccess(), E->getNameLoc(), Naming))
+  if (!checkMemberAccess(R, F, F->getAccess(), E->getNameLoc(), Naming, Object))
     return false;
   // The storage of std::array: naming it gives only the first element,
   // which is how the library itself gets at the elements.

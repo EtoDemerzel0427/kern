@@ -669,7 +669,13 @@ hir::Expr *TypedChecker::throughFunction(const Operand &From,
   llvm::SMLoc Loc = From.loc();
   // An object that is made for this is destroyed as well.
   QualType Result = F->isConstructor() ? To : F->getReturnType();
-  if (!S.checkMemberAccess(F->getParent(), F, F->getAccess(), Loc) ||
+  // A conversion operator is called on the object it converts.
+  const RecordDecl *Of =
+      F->isConstructor() ? F->getParent()
+      : From.type() && From.type().getNonReferenceType()->isRecord()
+          ? From.type().getNonReferenceType()->getRecordDecl()
+          : nullptr;
+  if (!S.checkMemberAccess(F->getParent(), F, F->getAccess(), Loc, Of, Of) ||
       S.rejectDeleted(F, Loc, From.range()) ||
       (Result && !Result->isReference() &&
        !S.checkDestroy(Result, Loc, From.range())))
@@ -952,7 +958,7 @@ bool TypedChecker::mayUse(const Candidates &C, const FunctionDecl *F) {
   if (S.rejectDeleted(F, At.Loc, At.Range))
     return false;
   if (C.Made) {
-    if (S.isAccessibleHere(C.Made, F->getAccess(), C.Made) ||
+    if (S.isAccessibleHere(C.Made, F->getAccess(), C.Made, C.Made) ||
         (F->getAccess() == AccessSpecifier::Protected && C.Site == S.BaseInit))
       return true;
     S.error(At.Loc, "this constructor of '" + C.Made->getName() + "' is " +
@@ -964,9 +970,8 @@ bool TypedChecker::mayUse(const Candidates &C, const FunctionDecl *F) {
     return true;
   // Through "using Base::f;" the name has the access of that declaration.
   Sema::MemberAccess Named = Sema::accessViaUsing(C.Naming, F, F->getParent());
-  return S.checkMemberAccess(Named.Class, F, Named.Access, At.Name,
-                             C.As == Candidates::Operator ? nullptr : C.Naming,
-                             Named.Via);
+  return S.checkMemberAccess(Named.Class, F, Named.Access, At.Name, C.Naming,
+                             C.ObjectClass, Named.Via);
 }
 
 TypedChecker::Choice TypedChecker::resolve(Candidates &C, Operands &Args) {
@@ -1096,7 +1101,7 @@ TypedChecker::callOperator(llvm::StringRef Spelling, Operands &Args, Expr *E,
   C.Markers = Markers;
   if (Args[0].isRecord()) {
     C.HasObject = true;
-    C.Naming = Args[0].type()->getRecordDecl();
+    C.Naming = C.ObjectClass = Args[0].type()->getRecordDecl();
     addMembers(C, C.Naming, Name);
   }
   // The others are in the modules of the types of the operands, so that
@@ -1244,7 +1249,7 @@ Operand TypedChecker::callValue(CallExpr *E, Operand Callee, Operands &Args) {
   C.Name = "operator()";
   C.Site = E;
   C.HasObject = true;
-  C.Naming = X->Ty->getRecordDecl();
+  C.Naming = C.ObjectClass = X->Ty->getRecordDecl();
   if (const RecordDecl *R = S.memberScope(C.Naming, C.Name);
       !Sema::hasMemberFunction(R, C.Name)) {
     S.error(Written->getLoc(),
@@ -1328,6 +1333,7 @@ Operand TypedChecker::call(CallExpr *E) {
   auto OnThis = [&] {
     Object = typed(thisObject(E), nullptr);
     C.OnThis = true;
+    C.Naming = C.ObjectClass = S.implicitObjectClass();
   };
 
   if (auto *Ref = dyn_cast<DeclRefExpr>(Callee);
@@ -1408,10 +1414,12 @@ Operand TypedChecker::call(CallExpr *E) {
     if (!Of)
       return {};
     C.Name = M->getName();
-    C.Naming = Of->Ty->getRecordDecl();
-    const RecordDecl *R = S.qualifiedMemberScope(M, C.Naming, Naming);
+    C.Naming = C.ObjectClass = Of->Ty->getRecordDecl();
+    const RecordDecl *R = S.qualifiedMemberScope(M, C.ObjectClass, Naming);
     if (!R)
       return invalid("no such member");
+    if (Naming)
+      C.Naming = Naming;
     if (!Sema::hasMemberFunction(R, C.Name)) {
       if (R->findField(C.Name) && !M->hasTemplateArgs())
         return callValue(E, check(M), Args);
@@ -1435,6 +1443,7 @@ Operand TypedChecker::call(CallExpr *E) {
     } else {
       C.StaticOnly = R;
     }
+    C.Naming = R;
     addMembers(C, R, Q->getName());
   } else {
     return callValue(E, check(Callee), Args);
@@ -1685,10 +1694,13 @@ hir::Expr *TypedChecker::functionValue(FunctionDecl *F, Expr *E) {
   else
     Name = F->getParent()->getQualifiedName() + "::" + F->getName().str();
   QualType T = S.pointedToType(F, E, Name);
-  if (auto *Q = dyn_cast<EnumeratorExpr>(E);
-      T && Q &&
-      !S.checkMemberAccess(F->getParent(), F, F->getAccess(), Q->getNameLoc()))
-    return nullptr;
+  if (auto *Q = dyn_cast<EnumeratorExpr>(E); T && Q) {
+    const RecordDecl *Naming = S.quietClassOf(Q);
+    Sema::MemberAccess Named = Sema::accessViaUsing(Naming, F, F->getParent());
+    if (!S.checkMemberAccess(Named.Class, F, Named.Access, Q->getNameLoc(),
+                             Naming, /*Object=*/nullptr, Named.Via))
+      return nullptr;
+  }
   return T ? make<hir::Function>(F, Ctx.getPointerType(T), E->getLoc())
            : nullptr;
 }
@@ -2285,7 +2297,8 @@ hir::Expr *TypedChecker::objectOf(MemberExpr *E) {
     if (!Asked.insert(Arrow).second)
       return Wrong("'->' never gets to a pointer: the 'operator->' of " +
                    Quoted(X->Ty) + " leads back to it");
-    if (!S.checkMemberAccess(R, Arrow, Arrow->getAccess(), E->getNameLoc()) ||
+    if (!S.checkMemberAccess(R, Arrow, Arrow->getAccess(), E->getNameLoc(),
+                             X->Ty->getRecordDecl(), X->Ty->getRecordDecl()) ||
         S.rejectDeleted(Arrow, E->getNameLoc(), E->getBase()->getRange()) ||
         !(X = callOn(Arrow, X, E->getBase())))
       return nullptr;
@@ -2313,16 +2326,17 @@ Operand TypedChecker::member(MemberExpr *E) {
   if (!R)
     return invalid("no such member");
   Sema::Named N;
-  if (!S.resolveMember(E, R, Object->Ty->getRecordDecl(), N))
+  const RecordDecl *Of = Object->Ty->getRecordDecl();
+  if (!S.resolveMember(E, R, Through ? Through : Of, Of, N))
     return invalid("no such member");
   const auto *F = llvm::dyn_cast_or_null<FieldDecl>(N.D);
   if (!F) {
     // "o.N", "o.f": a static member. The object is evaluated all the same.
     Operand Member = named(N, E);
     const FunctionDecl *Fn = N.D ? nullptr : N.Functions[0];
-    if (!Member || (Fn && !S.checkMemberAccess(R, Fn, Fn->getAccess(),
-                                               E->getNameLoc(),
-                                               Object->Ty->getRecordDecl())))
+    if (!Member ||
+        (Fn && !S.checkMemberAccess(R, Fn, Fn->getAccess(), E->getNameLoc(),
+                                    Through ? Through : Of)))
       return {};
     return typed(make<hir::Sequence>(Out.list({Object, Member.E}),
                                      Member.type(), Member.E->Cat, E->getLoc()),

@@ -1,0 +1,15 @@
+import geo;
+import lib;
+import std;
+
+class Vault {
+    int32_t v_ = 9;
+    friend int32_t lib::Reader<Vault>::read(const Vault& a) const;
+};
+
+int32_t main() {
+    std::println("{} {} {} {}", geo::Pen{}.draw(geo::Ink{}),
+                 lib::Tool{}.read(geo::Ink{}),
+                 geo::Pen{}.mix(geo::Box<int32_t>{}),
+                 lib::Reader<Vault>{}.read(Vault{}));
+}

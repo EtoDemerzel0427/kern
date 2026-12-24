@@ -469,11 +469,22 @@ private:
   /// "friend class X;", "friend X;" and friend functions. Returns the
   /// function, or null for a class, which goes into Types.
   Decl *parseFriend(llvm::StringRef ClassName,
-                    llvm::SmallVectorImpl<TypeRepr *> &Types);
+                    llvm::SmallVectorImpl<RecordDecl::FriendType> &Types);
   /// Whether the 'template' here begins "template <...> friend ...".
   bool isTemplateFriend() const;
-  /// What a friend function cannot be: a member of another class, static,
-  /// const, '= default'. Marks F a friend.
+  /// "friend R C::f(...);": parses "C::f(...)" and puts C in FriendOf.
+  /// Type is null for "C::C(...)", "C::~C()" and "C::operator T()".
+  FunctionDecl *parseFriendMember(llvm::SMLoc Start, TypeRepr *Type);
+  /// Whether "C::" with a class C comes next and, for Type, one of the
+  /// functions that are written without a return type.
+  bool atFriendMember(bool HasType) const;
+  /// Between 'friend' and the end of the declaration.
+  bool AtFriend = false;
+  /// The C of the last "friend R C::f(...);"; null for another friend.
+  TypeRepr *FriendOf = nullptr;
+  /// What a friend function cannot be: static, virtual, '= default', and
+  /// const if it is no member of another class. Marks F a friend if it is
+  /// none.
   bool checkFriendFunction(llvm::SMLoc FriendLoc, FunctionDecl *F);
   void parseTemplateFriend(
       llvm::SmallVectorImpl<RecordDecl::FriendTemplateName> &Out);

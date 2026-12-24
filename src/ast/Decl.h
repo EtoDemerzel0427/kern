@@ -934,6 +934,12 @@ class PackDecl;
 /// which of them is there (spec §4.6).
 enum class TagKind : uint8_t { Struct, Class, Union };
 
+inline const char *getSpelling(TagKind Tag) {
+  return Tag == TagKind::Union   ? "union"
+         : Tag == TagKind::Class ? "class"
+                                 : "struct";
+}
+
 class LambdaExpr;
 
 /// What a closure type (LambdaExpr) holds, and where it comes from.
@@ -1314,22 +1320,30 @@ public:
   void setFriendFunctionTemplates(llvm::ArrayRef<TemplateDecl *> T) {
     FriendFunctionTemplates = T;
   }
-  /// The namespace-scope function templates the declared ones name, set by
-  /// semantic analysis: every instance of each is a friend.
+  /// The function templates the declared ones name, at namespace scope or
+  /// members of classes, set by semantic analysis: every instance of each
+  /// is a friend.
   llvm::ArrayRef<const TemplateDecl *> getGrantedFriendTemplates() const {
     return GrantedFriendTemplates;
   }
   void setGrantedFriendTemplates(llvm::ArrayRef<const TemplateDecl *> T) {
     GrantedFriendTemplates = T;
   }
-  /// "friend class X;" and "friend X;": the types as written.
-  llvm::ArrayRef<TypeRepr *> getFriendTypes() const { return FriendTypes; }
-  void setFriendTypes(llvm::ArrayRef<TypeRepr *> T) { FriendTypes = T; }
+  /// "friend class X;" and "friend X;": the type as written, and the tag in
+  /// front of it if there is one.
+  struct FriendType {
+    TypeRepr *Type;
+    std::optional<TagKind> Tag;
+  };
+  llvm::ArrayRef<FriendType> getFriendTypes() const { return FriendTypes; }
+  void setFriendTypes(llvm::ArrayRef<FriendType> T) { FriendTypes = T; }
   /// "template<typename U> friend class X;": X as written, perhaps with
   /// its module ("geo::Grid"), and where.
   struct FriendTemplateName {
     llvm::StringRef Name;
     llvm::SMRange Range;
+    /// Has the template parameters and what they require.
+    const TemplateDecl *Head;
   };
   llvm::ArrayRef<FriendTemplateName> getFriendTemplateNames() const {
     return FriendTemplateNames;
@@ -1337,9 +1351,20 @@ public:
   void setFriendTemplateNames(llvm::ArrayRef<FriendTemplateName> N) {
     FriendTemplateNames = N;
   }
+  /// "friend R C::f(...);", "friend C::C();", "template <typename U> friend
+  /// void C::f(U);": the class as written, and the function or template with
+  /// the signature that says which of them is meant.
+  struct FriendMember {
+    TypeRepr *Class;
+    Decl *Member;
+  };
+  llvm::ArrayRef<FriendMember> getFriendMembers() const {
+    return FriendMembers;
+  }
+  void setFriendMembers(llvm::ArrayRef<FriendMember> M) { FriendMembers = M; }
   /// What the friend declarations name, set by semantic analysis: the
   /// classes, the class templates whose classes are all friends, and the
-  /// functions at namespace scope.
+  /// functions, at namespace scope or members of classes.
   void setFriendClasses(llvm::ArrayRef<const RecordDecl *> R) {
     FriendClasses = R;
   }
@@ -1609,9 +1634,10 @@ private:
   llvm::ArrayRef<VarDecl *> StaticVars;
   llvm::ArrayRef<StaticAssertStmt *> StaticAsserts;
   llvm::ArrayRef<FunctionDecl *> Friends;
-  llvm::ArrayRef<TypeRepr *> FriendTypes;
+  llvm::ArrayRef<FriendType> FriendTypes;
   llvm::ArrayRef<TemplateDecl *> FriendFunctionTemplates;
   llvm::ArrayRef<const TemplateDecl *> GrantedFriendTemplates;
+  llvm::ArrayRef<FriendMember> FriendMembers;
   llvm::ArrayRef<FriendTemplateName> FriendTemplateNames;
   llvm::ArrayRef<const RecordDecl *> FriendClasses;
   llvm::ArrayRef<const TemplateDecl *> FriendClassTemplates;

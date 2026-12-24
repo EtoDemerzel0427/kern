@@ -1,0 +1,10 @@
+export class Tool {
+public:
+    template <typename T> int32_t read(const T& a) const { return a.v_; }
+    template <typename T> int32_t other(const T& a) const { return a.v_; }
+};
+
+export template <typename T> class Reader {
+public:
+    int32_t read(const T& a) const { return a.v_; }
+};

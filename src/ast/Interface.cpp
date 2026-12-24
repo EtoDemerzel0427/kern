@@ -799,7 +799,9 @@ private:
       Text += In + "friend " + T->getModule()->getNamespace().str() +
               "::" + T->getName().str() + "<>\n";
     for (const TemplateDecl *T : R->getGrantedFriendTemplates())
-      Text += In + "friend " + T->getModule()->getNamespace().str() +
+      Text += In + "friend " +
+              (T->getOuterClass() ? T->getOuterClass()->getQualifiedName()
+                                  : T->getModule()->getNamespace().str()) +
               "::" + T->getName().str() + "<>()\n";
     for (const FunctionDecl *F : R->getFriendFunctions())
       Text += In + "friend " + getSymbolName(F) + "\n";

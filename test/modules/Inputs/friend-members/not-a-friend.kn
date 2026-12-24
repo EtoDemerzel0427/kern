@@ -1,0 +1,4 @@
+import geo;
+import lib;
+
+int32_t main() { return lib::Tool{}.other(geo::Ink{}); }

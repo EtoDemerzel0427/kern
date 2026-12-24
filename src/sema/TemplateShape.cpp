@@ -100,7 +100,11 @@ const ShapeBuilder::Env &ShapeBuilder::paramsOf(const TemplateDecl *T) {
 const Shape *ShapeBuilder::of(const TypeRepr *R, const TemplateDecl *T) {
   auto [It, New] = Written.try_emplace({R, T}, nullptr);
   if (New) {
+    const RecordDecl *Around = std::exchange(Within, T->getOuterClass());
+    const RecordDecl *Before = std::exchange(First, MemberOf.lookup(T));
     const Shape *S = of(R, paramsOf(T), T->getModule(), T->getFile());
+    Within = Around;
+    First = Before;
     // The map may have grown meanwhile.
     Written[{R, T}] = S;
     return S;
@@ -206,15 +210,47 @@ const Shape *ShapeBuilder::value(const Expr *V, const Env &Names) {
   return intern(std::move(S));
 }
 
+const Shape *ShapeBuilder::memberType(const RecordDecl *R, llvm::StringRef Name,
+                                      const ModuleDecl *Mod,
+                                      TranslationUnit *File) {
+  if (const AliasDecl *A = R->findAlias(Name)) {
+    if (Depth >= MaxDepth)
+      return nullptr;
+    ++Depth;
+    const RecordDecl *Around = std::exchange(Within, R);
+    const RecordDecl *Before = std::exchange(First, nullptr);
+    const Shape *Target = of(A->getTarget(), Env(), Mod, File);
+    Within = Around;
+    First = Before;
+    --Depth;
+    return Target;
+  }
+  Shape S;
+  S.K = Shape::Named;
+  S.D = R->findNested(Name);
+  if (!S.D)
+    S.D = R->findEnum(Name);
+  return S.D ? intern(std::move(S)) : nullptr;
+}
+
 const Shape *ShapeBuilder::named(const NamedTypeRepr *N, const Env &Names,
                                  const ModuleDecl *Mod, TranslationUnit *File) {
   Shape S;
   S.Const = N->isConst();
   S.Flag = N->hasTemplateArgs();
   if (N->getOuter()) {
+    const Shape *Outer = of(N->getOuter(), Names, Mod, File);
+    // "A::I" with A a class that is not made from a template: which type
+    // that is does not depend on anything.
+    if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(Outer->D);
+        R && Outer->K == Shape::Named && Outer->Kids.empty() &&
+        !N->hasTemplateArgs())
+      if (const Shape *Member = memberType(
+              R, N->getName(), R->getModule() ? R->getModule() : Mod, File))
+        return S.Const ? withConst(Member, true) : Member;
     S.K = Shape::Member;
     S.Text = N->getName().str();
-    S.Kids.push_back(of(N->getOuter(), Names, Mod, File));
+    S.Kids.push_back(Outer);
     list(N->getTemplateArgs(), Names, Mod, File, S.Kids);
     return intern(std::move(S));
   }
@@ -227,13 +263,23 @@ const Shape *ShapeBuilder::named(const NamedTypeRepr *N, const Env &Names,
       const Shape *Arg = It->second.Shapes[0];
       return S.Const ? withConst(Arg, true) : Arg;
     }
+  if (Plain)
+    for (const RecordDecl *Class : {First, Within})
+      for (const RecordDecl *R = Class; R; R = R->getParentClass())
+        if (const Shape *Member = memberType(
+                R, N->getName(), R->getModule() ? R->getModule() : Mod, File))
+          return S.Const ? withConst(Member, true) : Member;
   const Decl *D = Find(N, Mod, File);
   // An alias is what it stands for, in the module it is written in.
   if (const auto *Alias = llvm::dyn_cast_if_present<AliasDecl>(D);
       Alias && Plain && Depth < MaxDepth) {
     ++Depth;
+    const RecordDecl *Around = std::exchange(Within, nullptr);
+    const RecordDecl *Before = std::exchange(First, nullptr);
     const Shape *Target =
         of(Alias->getTarget(), Env(), Alias->getModule(), Alias->getFile());
+    Within = Around;
+    First = Before;
     --Depth;
     return S.Const ? withConst(Target, true) : Target;
   }
@@ -265,9 +311,13 @@ const Shape *ShapeBuilder::named(const NamedTypeRepr *N, const Env &Names,
       }
       bool Before = std::exchange(Failed, false);
       ++Depth;
+      const RecordDecl *Around = std::exchange(Within, Alias->getOuterClass());
+      const RecordDecl *First1 = std::exchange(First, nullptr);
       const Shape *Target =
           of(cast<AliasDecl>(Alias->getPattern())->getTarget(), Inside,
              Alias->getModule(), Alias->getFile());
+      Within = Around;
+      First = First1;
       --Depth;
       bool Wrote = !Failed;
       Failed = Before;

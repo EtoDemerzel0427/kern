@@ -1,0 +1,19 @@
+import lib;
+
+export class Pen {
+public:
+    int32_t draw(const Ink& i) const;
+    template <typename T> int32_t mix(const Box<T>& b) const { return b.v_ + 1; }
+};
+
+export class Ink {
+    int32_t v_ = 3;
+    friend int32_t Pen::draw(const Ink& i) const;
+    template <typename T> friend int32_t lib::Tool::read(const T& a) const;
+};
+int32_t Pen::draw(const Ink& i) const { return i.v_; }
+
+export template <typename T> class Box {
+    T v_ = T(6);
+    template <typename U> friend int32_t Pen::mix(const Box<U>& b) const;
+};

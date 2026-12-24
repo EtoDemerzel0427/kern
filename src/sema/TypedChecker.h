@@ -230,9 +230,12 @@ private:
     bool HasObject = false;
     /// The object is *this, and not written.
     bool OnThis = false;
-    /// The class of the object as it is written, "o.f()": protected members
-    /// are used through it.
+    /// The class the function is named in: that of the object in "o.f()", B
+    /// in "o.B::f()" and "B::f()". What access the name gives is decided
+    /// there.
     const RecordDecl *Naming = nullptr;
+    /// The class of the object, which protected members are used through.
+    const RecordDecl *ObjectClass = nullptr;
     /// Where members of the name were found: that class or a base of it.
     const RecordDecl *Scope = nullptr;
     /// Several bases have such members, which has been reported.

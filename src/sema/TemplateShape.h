@@ -35,6 +35,7 @@ class Decl;
 class DiagnosticEngine;
 class Expr;
 class ModuleDecl;
+class RecordDecl;
 class NamedTypeRepr;
 class TemplateDecl;
 class TranslationUnit;
@@ -103,6 +104,11 @@ public:
 
   /// The parameters of T, each standing for its position.
   const Env &paramsOf(const TemplateDecl *T);
+  /// T is written in another class to name a member template of C, whose
+  /// member types can be named in it first ([class.friend]/9).
+  void namesMemberOf(const TemplateDecl *T, const RecordDecl *C) {
+    MemberOf[T] = C;
+  }
   /// A type written in template T.
   const Shape *of(const TypeRepr *R, const TemplateDecl *T);
   /// A type written in module Mod and file File, its names standing for
@@ -127,6 +133,10 @@ private:
   const Shape *named(const NamedTypeRepr *N, const Env &Names,
                      const ModuleDecl *Mod, TranslationUnit *File);
   const Shape *value(const Expr *V, const Env &Names);
+  /// The type that is the member Name of R, written out if it is an alias;
+  /// null if R declares none.
+  const Shape *memberType(const RecordDecl *R, llvm::StringRef Name,
+                          const ModuleDecl *Mod, TranslationUnit *File);
   void list(llvm::ArrayRef<TypeRepr *> Written, const Env &Names,
             const ModuleDecl *Mod, TranslationUnit *File,
             llvm::SmallVectorImpl<const Shape *> &Out);
@@ -146,6 +156,12 @@ private:
   /// The pack of an alias template was used other than as "Ts..." among
   /// template arguments: the alias cannot be written out.
   bool Failed = false;
+  /// The class that what is being written out is in: its member types can
+  /// be named there.
+  const RecordDecl *Within = nullptr;
+  /// For what namesMemberOf says: the class to look in before.
+  const RecordDecl *First = nullptr;
+  llvm::DenseMap<const TemplateDecl *, const RecordDecl *> MemberOf;
   /// How many aliases are being written out inside one another.
   unsigned Depth = 0;
 };

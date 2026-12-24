@@ -2795,7 +2795,9 @@ TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
   llvm::SMLoc FriendLoc;
   if (cur().is(tok::kw_friend))
     FriendLoc = consume().getLocation();
-  if (cur().is(tok::kw_virtual)) {
+  llvm::SaveAndRestore<bool> Friend(AtFriend, FriendLoc.isValid());
+  FriendOf = nullptr;
+  if (cur().is(tok::kw_virtual) && !AtFriend) {
     errorAtCur("a member function template cannot be virtual: each of its "
                "instances would need a place in the table of virtual "
                "functions, and they are not known when the table is made");
@@ -2858,12 +2860,33 @@ bool Parser::isTemplateFriend() const {
 //       qualified-name ';'
 void Parser::parseTemplateFriend(
     llvm::SmallVectorImpl<RecordDecl::FriendTemplateName> &Out) {
-  llvm::SMLoc Start = cur().getLocation();
-  // The parameters only say that X is a template; which one is in X.
-  while (cur().isNot(tok::kw_friend))
-    consume();
+  llvm::SMLoc Start = consume().getLocation(); // 'template'
+  llvm::SmallVector<TemplateParam, 2> Params;
+  Expr *Requires = nullptr;
+  {
+    // The names of the parameters mean nothing behind them.
+    llvm::SmallVector<llvm::StringRef, 4> Outer(TemplateParams.begin(),
+                                                TemplateParams.end());
+    size_t OuterPacks = PackNames.size(), OuterUses = PackUses.size();
+    llvm::SmallVector<llvm::StringRef, 2> TypeParams;
+    bool Read = expect(tok::less, "after 'template'") &&
+                parseTemplateParams(Start, Params, TypeParams, Requires,
+                                    /*ManyPacks=*/true);
+    if (Read && tryConsume(tok::kw_requires)) {
+      TemplateParams.append(TypeParams.begin(), TypeParams.end());
+      Expr *Clause = parseConstraintClause();
+      Read = Clause != nullptr;
+      Requires = makeConjunction(Requires, Clause);
+    }
+    TemplateParams.assign(Outer.begin(), Outer.end());
+    PackNames.resize(OuterPacks);
+    PackUses.resize(std::min(OuterUses, PackUses.size()));
+    if (!Read) {
+      skipToStmtEnd();
+      return;
+    }
+  }
   consume(); // 'friend'
-  (void)Start;
   consume(); // 'class', 'struct' or 'union' (isTemplateFriend)
   if (cur().isNot(tok::identifier)) {
     errorAtCur("expected the name of a class template after 'friend class'");
@@ -2883,34 +2906,53 @@ void Parser::parseTemplateFriend(
     skipToStmtEnd();
     return;
   }
-  Out.push_back({Ctx.copyString(Name), Range});
+  auto *Head = Ctx.create<TemplateDecl>(Ctx.copyString(Name), NameStart,
+                                        Ctx.copyArray<TemplateParam>(Params),
+                                        nullptr, Range);
+  Head->setRequiresClause(Requires);
+  Out.push_back({Head->getName(), Range, Head});
 }
 
 // friend-decl:
 //   'friend' ('class' | 'struct' | 'union')? type ';'
 //   'friend' function-decl
-Decl *Parser::parseFriend(llvm::StringRef ClassName,
-                          llvm::SmallVectorImpl<TypeRepr *> &Types) {
+Decl *
+Parser::parseFriend(llvm::StringRef ClassName,
+                    llvm::SmallVectorImpl<RecordDecl::FriendType> &Types) {
   llvm::SMLoc FriendLoc = consume().getLocation();
   if (cur().is(tok::l_square) && peek().is(tok::l_square)) {
     errorAtCur("attributes go in front of 'friend'");
     skipBalanced();
   }
   // "friend class X;", "friend X;": a class whose members get access.
-  bool Keyword = cur().isOneOf(tok::kw_class, tok::kw_struct, tok::kw_union);
-  if (Keyword)
+  std::optional<TagKind> Tag;
+  if (cur().isOneOf(tok::kw_class, tok::kw_struct, tok::kw_union)) {
+    Tag = cur().is(tok::kw_class)    ? TagKind::Class
+          : cur().is(tok::kw_struct) ? TagKind::Struct
+                                     : TagKind::Union;
     consume();
+  }
   if (unsigned Length = typeNameLength();
-      Keyword || (Length && peek(Length).is(tok::semi))) {
+      Tag || (Length && peek(Length).is(tok::semi))) {
+    // "friend class T;" with T a template parameter ([dcl.type.elab]/2).
+    if (Tag && Length == 1 &&
+        llvm::is_contained(TemplateParams, cur().getText()))
+      errorAtCur("'" + cur().getText() + "' is a template parameter, and '" +
+                 getSpelling(*Tag) +
+                 "' goes only with the name of a class; "
+                 "write 'friend " +
+                 cur().getText() + ";'");
     TypeRepr *T = parseType();
     if (!T || !expect(tok::semi, "after the friend declaration")) {
       skipToStmtEnd();
       return nullptr;
     }
-    Types.push_back(T);
+    Types.push_back({T, Tag});
     return nullptr;
   }
   // A function: not a member, whatever the access specifier above it.
+  llvm::SaveAndRestore<bool> Friend(AtFriend, true);
+  FriendOf = nullptr;
   Decl *D = parseMember(AccessSpecifier::Public, 0, ClassName);
   if (!D) {
     skipToStmtEnd();
@@ -2929,11 +2971,104 @@ Decl *Parser::parseFriend(llvm::StringRef ClassName,
   return D;
 }
 
+bool Parser::atFriendMember(bool HasType) const {
+  if (!AtFriend)
+    return false;
+  unsigned Length = typeNameLength();
+  if (!Length || peek(Length).isNot(tok::coloncolon))
+    return false;
+  if (HasType)
+    return true;
+  const Token &Next = peek(Length + 1);
+  return Next.isOneOf(tok::tilde, tok::kw_operator) ||
+         (Next.is(tok::identifier) && peek(Length + 2).is(tok::l_paren));
+}
+
+FunctionDecl *Parser::parseFriendMember(llvm::SMLoc Start, TypeRepr *Type) {
+  std::string Path;
+  TypeRepr *Class;
+  {
+    llvm::SaveAndRestore<bool> Before(TypeBeforeMember, true);
+    Class = parseType();
+  }
+  if (!Class || !expect(tok::coloncolon, "after the class"))
+    return nullptr;
+  const auto *Named = llvm::dyn_cast<NamedTypeRepr>(Class);
+  if (!Named) {
+    error(Class->getRange().Start, "expected the name of a class before '::'");
+    return nullptr;
+  }
+  for (const NamedTypeRepr *N = Named; N;
+       N = llvm::dyn_cast_or_null<NamedTypeRepr>(N->getOuter()))
+    Path = N->getName().str() + (Path.empty() ? "" : "::" + Path);
+  // The parameters can also name the types declared in that class.
+  llvm::SaveAndRestore<llvm::SmallVector<llvm::StringRef, 2>> Names(
+      ClassTypeNames);
+  for (const auto &Entry : TypeNames)
+    if (Entry.getKey().starts_with(Path + "::"))
+      ClassTypeNames.push_back(Entry.getKey().substr(Path.size() + 2));
+
+  llvm::SMLoc ClassLoc = Class->getRange().Start;
+  Token Name = cur();
+  FunctionDecl *F = nullptr;
+  if (!Type && Name.is(tok::kw_operator)) {
+    F = parseConversionOperator(Start, /*OutOfClass=*/true);
+  } else if (!Type) {
+    bool IsDestructor = tryConsume(tok::tilde);
+    Name = cur();
+    if (Name.isNot(tok::identifier) || Name.getText() != Named->getName() ||
+        peek().isNot(tok::l_paren)) {
+      errorAtCur(IsDestructor ? "expected '" + Named->getName() + "' after '~'"
+                              : "a friend function needs its return type in "
+                                "front: 'friend T " +
+                                    Path + "::" + Name.getText() + "(...)'");
+      return nullptr;
+    }
+    F = parseConstructorOrDestructor(Start, consume(), IsDestructor,
+                                     /*OutOfClass=*/true);
+  } else {
+    llvm::StringRef OperatorName;
+    if (Name.is(tok::kw_operator)) {
+      OperatorName = parseOperatorName();
+      if (OperatorName.empty())
+        return nullptr;
+    } else if (Name.is(tok::identifier)) {
+      consume();
+    }
+    if (cur().isNot(tok::l_paren)) {
+      errorAtCur("expected a member function of '" + Path +
+                 "', with its "
+                 "parameters; a friend is a function or a class");
+      return nullptr;
+    }
+    F = parseFunctionAfterName(Start, Type, Name, /*IsExternC=*/false,
+                               /*IsMember=*/true, OperatorName,
+                               /*OutOfClass=*/true);
+  }
+  if (!F)
+    return nullptr;
+  if (F->getBody() || F->isDeleted()) {
+    error(F->getNameLoc(), "a friend declaration only names a member function "
+                           "of another class; that class declares it, and it "
+                           "is defined there or outside of both");
+    return nullptr;
+  }
+  for (const ParamDecl *P : F->getParams())
+    if (P->getDefaultArg()) {
+      error(P->getLoc(), "a default argument goes where the function is "
+                         "declared, in '" +
+                             Path + "'");
+      return nullptr;
+    }
+  F->setQualifier(Ctx.copyString(Path), ClassLoc);
+  FriendOf = Class;
+  return F;
+}
+
 bool Parser::checkFriendFunction(llvm::SMLoc FriendLoc, FunctionDecl *F) {
-  if (F->isConstructor() || F->isDestructor() || F->isConversion() ||
-      !F->getQualifier().empty()) {
-    error(FriendLoc, "a member function of another class as a friend is not "
-                     "implemented yet; make the class a friend");
+  if (F->isVirtualWritten()) {
+    error(FriendLoc, "a friend declaration cannot be 'virtual': it declares "
+                     "no member of this class");
     return false;
   }
   if (F->isStatic()) {
@@ -2941,6 +3076,15 @@ bool Parser::checkFriendFunction(llvm::SMLoc FriendLoc, FunctionDecl *F) {
                      "'static'");
     return false;
   }
+  if (F->isConstructor() || F->isDestructor() || F->isConversion())
+    if (!FriendOf) {
+      error(FriendLoc, "a constructor, destructor or conversion operator of "
+                       "this class has access already; for another class C "
+                       "write 'friend C::C(...);'");
+      return false;
+    }
+  if (FriendOf && !F->isDefaulted())
+    return true;
   if (F->isExplicitObject()) {
     error(FriendLoc, "a friend function is not a member, so it has no "
                      "explicit object parameter");
@@ -3931,8 +4075,9 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   llvm::SmallVector<VarDecl *, 2> StaticVars;
   llvm::SmallVector<StaticAssertStmt *, 1> StaticAsserts;
   llvm::SmallVector<FunctionDecl *, 2> Friends;
-  llvm::SmallVector<TypeRepr *, 2> FriendTypes;
+  llvm::SmallVector<RecordDecl::FriendType, 2> FriendTypes;
   llvm::SmallVector<RecordDecl::FriendTemplateName, 1> FriendTemplates;
+  llvm::SmallVector<RecordDecl::FriendMember, 1> FriendMembers;
   llvm::SmallVector<TemplateDecl *, 2> FriendFunctionTemplates;
   llvm::SmallVector<FieldDecl *, 8> Fields;
   Fields.append(Bases.begin(), Bases.end());
@@ -4004,7 +4149,9 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       size_t Before = FriendTypes.size();
       if (Decl *D = parseFriend(Name.getText(), FriendTypes)) {
         applyAttributes(D, OfFriend);
-        if (auto *T = llvm::dyn_cast<TemplateDecl>(D))
+        if (FriendOf)
+          FriendMembers.push_back({FriendOf, D});
+        else if (auto *T = llvm::dyn_cast<TemplateDecl>(D))
           FriendFunctionTemplates.push_back(T);
         else
           Friends.push_back(llvm::cast<FunctionDecl>(D));
@@ -4019,6 +4166,10 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       if (TemplateDecl *T = parseMemberTemplate(Access, Fields.size(),
                                                 Name.getText(), ReadToEnd)) {
         auto *F = llvm::cast<FunctionDecl>(T->getPattern());
+        if (FriendOf) {
+          FriendMembers.push_back({FriendOf, T});
+          continue;
+        }
         (F->isFriend()        ? FriendFunctionTemplates
          : F->isConstructor() ? CtorTemplates
                               : MemberTemplates)
@@ -4114,9 +4265,13 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
       Ctx.copyArray<TemplateDecl *>(FriendFunctionTemplates));
   for (FunctionDecl *F : Friends)
     F->setParent(R);
-  R->setFriendTypes(Ctx.copyArray<TypeRepr *>(FriendTypes));
+  R->setFriendTypes(Ctx.copyArray<RecordDecl::FriendType>(FriendTypes));
   R->setFriendTemplateNames(
       Ctx.copyArray<RecordDecl::FriendTemplateName>(FriendTemplates));
+  R->setFriendMembers(Ctx.copyArray<RecordDecl::FriendMember>(FriendMembers));
+  for (const RecordDecl::FriendMember &F : FriendMembers)
+    if (auto *T = llvm::dyn_cast<TemplateDecl>(F.Member))
+      T->setOuterClass(R);
   if (IsSpecialization)
     R->setSpecialization(Qualifier, Ctx.copyArray<TypeRepr *>(SpecArgs));
   for (FunctionDecl *M : Methods)
@@ -4574,8 +4729,12 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
     return Result();
   }
 
+  if (atFriendMember(/*HasType=*/false))
+    return parseFriendMember(Start, nullptr);
   size_t PackMark = PackUses.size();
   TypeRepr *Type = parseType();
+  if (Type && atFriendMember(/*HasType=*/true))
+    return parseFriendMember(Start, Type);
   // "Ts... elems;": a member for each element of the pack.
   llvm::ArrayRef<llvm::StringRef> FieldPacks;
   if (Type && cur().is(tok::ellipsis)) {
@@ -4620,6 +4779,17 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
     consume();
   }
   // "int32_t A::f();"
+  if (cur().is(tok::coloncolon) && AtFriend) {
+    error(Name.getLocation(), "'" + Name.getText() + "' is not a class");
+    return nullptr;
+  }
+  // "friend int32_t f<int32_t>(...);"
+  if (cur().is(tok::less) && AtFriend) {
+    errorAtCur("one instance of a function template cannot be a friend on its "
+               "own yet; make the template one: 'template <typename U> friend "
+               "...'");
+    return nullptr;
+  }
   if (cur().is(tok::coloncolon)) {
     errorAtCur("inside a class its members are declared by their names alone, "
                "and those of another class cannot be declared");

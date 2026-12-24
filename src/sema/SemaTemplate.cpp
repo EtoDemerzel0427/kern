@@ -909,6 +909,7 @@ bool Sema::matchPartialSpecialization(const TemplateDecl *PS,
   PackDeduction Whole;
   unsigned Conflict;
   TemplateArg Other;
+  llvm::SaveAndRestore<bool> Unchecked(AnyAccess, true);
   if (!deduceArgList(PS, Written, Args, Deduced, Conflict, Other,
                      HasPack ? &Whole : nullptr))
     return false;
@@ -937,6 +938,7 @@ bool Sema::matchPartialSpecialization(const TemplateDecl *PS,
     ConstraintScope In(*this, PS->getModule(), PS->getFile(),
                        PS->getParams(), Own, PS->getNameLoc());
     llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+    AnyAccess = true;
     llvm::SMRange Range(PS->getNameLoc(), PS->getNameLoc());
     if (!resolveTemplateArgs(PS->getPrimary(), Written, Range, Substituted))
       return false;
@@ -1297,8 +1299,11 @@ void Sema::declareSpecialization(RecordDecl *R) {
     return;
   }
   llvm::SmallVector<TemplateArg, 2> Args;
-  if (!resolveTemplateArgs(T, R->getSpecArgs(), NameRange, Args))
-    return;
+  {
+    llvm::SaveAndRestore<bool> Unchecked(AnyAccess, true);
+    if (!resolveTemplateArgs(T, R->getSpecArgs(), NameRange, Args))
+      return;
+  }
   std::string Name = T->getName().str() + "<";
   for (size_t I = 0; I != Args.size(); ++I)
     Name += (I ? ", " : "") + toString(Args[I]);
@@ -4873,7 +4878,7 @@ bool Sema::resolveStaticMember(EnumeratorExpr *E, const RecordDecl *R,
   const RecordDecl *Through = R;
   R = memberScope(R, E->getName());
   if (VarDecl *V = R->findStaticVar(E->getName()))
-    return checkMemberAccess(R, V, V->getAccess(), E->getNameLoc()) &&
+    return checkMemberAccess(R, V, V->getAccess(), E->getNameLoc(), Through) &&
            checkGlobal(V, E->getLoc()) && N.is(V, V->getType());
   askMethods(R, E->getName());
   if (hasMemberFunction(R, E->getName())) {
@@ -4898,8 +4903,8 @@ bool Sema::resolveStaticMember(EnumeratorExpr *E, const RecordDecl *R,
         (Self == R || Self->derivesFrom(R))) {
       askField(const_cast<RecordDecl *>(F->getParent()),
                const_cast<FieldDecl *>(F));
-      if (!F->getType() ||
-          !checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
+      if (!F->getType() || !checkMemberAccess(R, F, F->getAccess(),
+                                              E->getNameLoc(), Through, Self))
         return false;
       if (!checkUnambiguousBase(Self, Through, E->getLoc()))
         return false;
@@ -4916,7 +4921,7 @@ bool Sema::resolveStaticMember(EnumeratorExpr *E, const RecordDecl *R,
       askField(const_cast<RecordDecl *>(F->getParent()),
                const_cast<FieldDecl *>(F));
       if (!F->getType() ||
-          !checkMemberAccess(R, F, F->getAccess(), E->getNameLoc()))
+          !checkMemberAccess(R, F, F->getAccess(), E->getNameLoc(), Through))
         return false;
       return N.is(F, F->getType());
     }

@@ -151,6 +151,12 @@ struct PlaceContext {
   /// that is not in CurFunction or CurRecord: a function's signature, a
   /// member, an alias, a variable, an enum or one of its names.
   const Decl *Resolving = nullptr;
+  /// In "friend R C::f(A a);", where CurRecord is C: the class it is
+  /// written in, whose names and access its types have as well.
+  const RecordDecl *GrantedBy = nullptr;
+  /// The arguments of a specialization, "struct hash<A::Private>", can name
+  /// what is private ([temp.spec.general]/6).
+  bool AnyAccess = false;
   /// Whether the code being checked is an instantiation of a template.
   bool InInstantiation = false;
   /// The enum whose values are being worked out: between its braces its

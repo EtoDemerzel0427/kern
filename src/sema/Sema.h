@@ -784,10 +784,11 @@ private:
   /// "Color::Red", "S::make":
   bool resolveName(EnumeratorExpr *E, Named &N);
   bool resolveStaticMember(EnumeratorExpr *E, const RecordDecl *R, Named &N);
-  /// "o.x" where the class R of o or a base of it has x; Naming is that of
-  /// o as it is written. Ty is that of the declaration.
+  /// "o.x" where the class R of o or a base of it has x; Naming and Object
+  /// are those of isAccessibleHere. Ty is that of the declaration.
   bool resolveMember(MemberExpr *E, const RecordDecl *R,
-                     const RecordDecl *Naming, Named &N);
+                     const RecordDecl *Naming, const RecordDecl *Object,
+                     Named &N);
   /// The type of F for a pointer to it, which E asks for as Name. Null
   /// after an error.
   QualType pointedToType(FunctionDecl *F, const Expr *E, llvm::StringRef Name);
@@ -838,6 +839,13 @@ private:
   /// What "friend R f(...);" names: a function at namespace scope of R's
   /// module.
   void resolveFriendFunctions(RecordDecl *R);
+  /// "friend R C::f(...);" in the class R: finds f in C and adds it to one
+  /// of the lists.
+  void
+  resolveFriendMember(const RecordDecl *R,
+                      const RecordDecl::FriendMember &Friend,
+                      llvm::SmallVectorImpl<const FunctionDecl *> &Functions,
+                      llvm::SmallVectorImpl<const TemplateDecl *> &Templates);
   /// Whether the code being checked is a friend of R.
   bool isFriendHere(const RecordDecl *R) const;
   /// The friend functions with that name defined in the classes of Args
@@ -925,16 +933,19 @@ private:
   /// which is used through 'this'.
   const PackDecl *localPack(llvm::StringRef Name) const;
   /// Reports an error if the code being checked may not use a member with
-  /// the given access. R declares the member; Naming is the class of the
-  /// object it is used on, if any, which for a protected member has to
-  /// be the class using it or one derived from that.
+  /// the given access. R declares the member; Naming and Object are those
+  /// of isAccessibleHere, Object only counting for a member that each
+  /// object has. In the signature of a function this is checked later,
+  /// when it is known whose friend the function is (checkLaterAccess).
   /// Via: the using-declaration that gives Member this access in R, if
   /// that is how it is a member of R (accessViaUsing).
   /// Whether the code being checked may use a member of R declared with
-  /// this access. Naming: the class of the object it is used on, if that
-  /// matters (protected).
+  /// this access. For a protected one it matters which class it is named in
+  /// (Naming: D in "D::m", the class of the object in "o.m"; null if it is
+  /// R) and what it is used on (Object, null if it needs no object).
   bool isAccessibleHere(const RecordDecl *R, AccessSpecifier Access,
-                        const RecordDecl *Naming) const;
+                        const RecordDecl *Naming,
+                        const RecordDecl *Object) const;
   /// The same for the functions the compiler writes for the class that F
   /// is a member or base of, using a special member of F's class.
   bool isAccessibleFromOwner(const FieldDecl *F,
@@ -956,7 +967,26 @@ private:
   bool checkMemberAccess(const RecordDecl *R, const Decl *Member,
                          AccessSpecifier Access, llvm::SMLoc UseLoc,
                          const RecordDecl *Naming = nullptr,
+                         const RecordDecl *Object = nullptr,
                          const UsingMember *Via = nullptr);
+  struct SignatureAccess {
+    const FunctionDecl *Of;
+    const RecordDecl *CurRecord;
+    const RecordDecl *R;
+    const Decl *Member;
+    AccessSpecifier Access;
+    llvm::SMLoc UseLoc;
+    const RecordDecl *Naming;
+    const RecordDecl *Object;
+    const UsingMember *Via;
+  };
+  llvm::SmallVector<SignatureAccess, 0> LaterAccess;
+  /// Whether the friend functions of the module's classes are known.
+  bool FriendsKnown = false;
+  void checkLaterAccess();
+  /// Reports an error if the member type D, found by its name alone, is a
+  /// private one of a base.
+  bool checkTypeNameAccess(const Decl *D, llvm::SMLoc Loc);
   /// Whether a T can be made from a list of elements, as "T x = {...};"
   /// does it: it has a constructor for that, or is a std::array.
   bool takesList(QualType T);

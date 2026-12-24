@@ -81,10 +81,12 @@ llvm::SmallVector<FunctionDecl *, 2>
 Sema::staticMethods(const RecordDecl *R, llvm::StringRef Name,
                     bool ExplicitObject) {
   askMethods(R, Name);
+  // Also those that a using-declaration brings from a base.
+  llvm::SmallVector<FunctionDecl *, 4> Methods;
+  memberOverloads(R, Name, &Methods, nullptr);
   llvm::SmallVector<FunctionDecl *, 2> Found;
-  for (FunctionDecl *M : R->getMethods())
-    if (M->getName() == Name &&
-        (M->isStatic() || (ExplicitObject && M->isExplicitObject())))
+  for (FunctionDecl *M : Methods)
+    if (M->isStatic() || (ExplicitObject && M->isExplicitObject()))
       Found.push_back(M);
   return Found;
 }
@@ -127,7 +129,7 @@ bool Sema::isInsideClass(const RecordDecl *R) const {
         return true;
     return false;
   };
-  if (Within(currentClass()) || Within(CurRecord))
+  if (Within(currentClass()) || Within(CurRecord) || Within(GrantedBy))
     return true;
   const ClosureInfo *C = currentClosure();
   return C && Within(C->Owner);
@@ -348,7 +350,7 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   auto CheckCapture = [&](QualType T, llvm::SMLoc Loc) -> bool {
     const RecordDecl *R = T->getRecordDecl();
     const FunctionDecl *Copy = R->getCopyConstructor();
-    if (!isAccessibleHere(R, Copy->getAccess(), R)) {
+    if (!isAccessibleHere(R, Copy->getAccess(), R, R)) {
       error(Loc, "an object of type '" + toString(T.withoutConst()) +
                      "' cannot be captured by copy: its copy constructor is " +
                      getSpelling(Copy->getAccess()));
