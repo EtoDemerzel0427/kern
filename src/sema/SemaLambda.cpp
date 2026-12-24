@@ -177,7 +177,7 @@ QualType Sema::implicitMemberType(const FieldDecl *F, llvm::SMLoc Loc,
   }
   // "sizeof(m)", "decltype(m)": no object is needed where nothing is
   // evaluated ([expr.prim.id.general]/3.3).
-  if (inStaticMember() && Unevaluated)
+  if (Unevaluated && (inStaticMember() || !hasThisOf(F->getParent())))
     return askNamedField(F, Loc) ? F->getType() : QualType();
   if (inStaticMember()) {
     error(Loc,

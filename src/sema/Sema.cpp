@@ -289,7 +289,7 @@ namespace {
 /// name ambiguous, unless they are the same declaration.
 struct LookupSet {
   const RecordDecl *Class = nullptr;
-  const RecordDecl *Other = nullptr; // another class: ambiguous
+  llvm::SmallVector<const RecordDecl *, 1> Others; // ambiguous
   llvm::SmallVector<int, 2> Subobjects;
 };
 
@@ -320,10 +320,12 @@ LookupSet lookupMember(const SubobjectGraph &G,
       if (!S.Class || Within(S, T)) {
         S = T;
       } else if (!Within(T, S)) {
-        if (S.Class != T.Class && !S.Other)
-          S.Other = T.Class;
-        else if (!S.Other)
-          S.Other = T.Other;
+        auto Add = [&](const RecordDecl *C) {
+          if (C != S.Class && !llvm::is_contained(S.Others, C))
+            S.Others.push_back(C);
+        };
+        Add(T.Class);
+        llvm::for_each(T.Others, Add);
         for (int I : T.Subobjects)
           if (!llvm::is_contained(S.Subobjects, I))
             S.Subobjects.push_back(I);
@@ -348,8 +350,8 @@ bool isPerObject(const RecordDecl *C, llvm::StringRef Name) {
 } // namespace
 
 const RecordDecl *Sema::findDeclaringClass(const RecordDecl *R,
-                                            llvm::StringRef Name,
-                                            const RecordDecl *&Other) {
+                                           llvm::StringRef Name,
+                                           MemberClasses *Others) {
   askMethods(R, Name);
   // Assignment is never taken from a base: every class has its own,
   // declared or not, as in C++.
@@ -361,26 +363,73 @@ const RecordDecl *Sema::findDeclaringClass(const RecordDecl *R,
     askMethods(C, Name);
     return declaresMember(C, Name);
   });
-  if (S.Other)
-    Other = S.Other;
-  else if (S.Subobjects.size() > 1 && isPerObject(S.Class, Name))
-    Other = S.Class; // the same class, twice in the object
+  if (Others) {
+    llvm::append_range(*Others, S.Others);
+    if (S.Others.empty() && S.Subobjects.size() > 1 &&
+        isPerObject(S.Class, Name))
+      Others->push_back(S.Class); // the same class, twice in the object
+  }
   return S.Class;
 }
 
 const RecordDecl *Sema::memberScope(const RecordDecl *R,
                                     llvm::StringRef Name) {
-  const RecordDecl *Other = nullptr;
-  const RecordDecl *C = findDeclaringClass(R, Name, Other);
+  const RecordDecl *C = findDeclaringClass(R, Name);
   return C ? C : R;
+}
+
+bool Sema::isSameMemberType(const RecordDecl *A, const RecordDecl *B,
+                            llvm::StringRef Name) {
+  auto TypeIn = [&](const RecordDecl *C) -> QualType {
+    if (AliasDecl *Alias = C->findAlias(Name))
+      return resolveAlias(Alias, Alias->getNameLoc());
+    if (const EnumDecl *E = C->findEnum(Name))
+      return E->getType();
+    const RecordDecl *Nested = C->findNested(Name);
+    return Nested ? Nested->getType() : QualType();
+  };
+  QualType First = TypeIn(A);
+  return First && First == TypeIn(B);
+}
+
+bool Sema::isMemberNameUnambiguous(const Decl *D, llvm::StringRef Name,
+                                   llvm::SMLoc Loc) {
+  const RecordDecl *Declared = nullptr;
+  if (const auto *F = dyn_cast<FieldDecl>(D))
+    Declared = F->getParent();
+  else if (const auto *F = dyn_cast<FunctionDecl>(D))
+    Declared = F->isFriend() ? nullptr : F->getParent();
+  else if (const auto *T = dyn_cast<TemplateDecl>(D))
+    Declared = T->getOuterClass();
+  else if (const auto *V = dyn_cast<VarDecl>(D))
+    Declared = V->getParentClass();
+  else if (const auto *A = dyn_cast<AliasDecl>(D))
+    Declared = A->getParentClass();
+  else if (const auto *E = dyn_cast<EnumDecl>(D))
+    Declared = E->getParentClass();
+  else if (const auto *R = dyn_cast<RecordDecl>(D))
+    Declared = R->getParentClass();
+  if (!Declared)
+    return true;
+  // As lookup() goes: the class the code is in, then those around it.
+  const RecordDecl *R = implicitObjectClass();
+  for (R = R ? R : CurRecord; R && R != Declared; R = R->getParentClass())
+    if (R->derivesFrom(Declared))
+      return checkUnambiguousMember(R, Name, Loc);
+  return true;
 }
 
 bool Sema::checkUnambiguousMember(const RecordDecl *R, llvm::StringRef Name,
                                   llvm::SMLoc Loc) {
-  const RecordDecl *Other = nullptr;
-  const RecordDecl *C = findDeclaringClass(R, Name, Other);
-  if (!C || !Other)
+  MemberClasses Others;
+  const RecordDecl *C = findDeclaringClass(R, Name, &Others);
+  // Two aliases of one type do not disagree.
+  const auto *Differs = llvm::find_if(Others, [&](const RecordDecl *Other) {
+    return Other == C || !isSameMemberType(C, Other, Name);
+  });
+  if (!C || Differs == Others.end())
     return true;
+  const RecordDecl *Other = *Differs;
   if (Other == C) {
     // "struct D : B, C" with B and C both derived from A: two A's. The
     // first base that has one makes the example.
@@ -403,11 +452,18 @@ bool Sema::checkUnambiguousMember(const RecordDecl *R, llvm::StringRef Name,
   // C++ reports the same: neither base hides the other's member. Two
   // bases made from one template are told apart by their arguments.
   std::string First = toString(C->getType()), Second = toString(Other->getType());
-  error(Loc, "'" + Name + "' is ambiguous: bases '" + First + "' and '" +
-                 Second + "' of '" + R->getName() +
-                 "' both have a member of that name; name one, as in '" +
-                 First + "::" + Name + "', or declare '" + Name + "' in '" +
-                 R->getName() + "'");
+  std::string Msg = "'" + Name.str() + "' is ambiguous: bases '" + First +
+                    "' and '" + Second + "' of '" + R->getName().str() +
+                    "' both have a member of that name; ";
+  // The class of a lambda has no name to write.
+  if (C->isClosure() || Other->isClosure())
+    Msg += "to choose between them by the arguments, write 'using Bases::" +
+           Name.str() + "...;' in '" + R->getName().str() +
+           "', where 'Bases' is the pack of its bases";
+  else
+    Msg += "name one, as in '" + First + "::" + Name.str() + "', or declare '" +
+           Name.str() + "' in '" + R->getName().str() + "'";
+  error(Loc, Msg);
   note(C->getNameLoc(), "'" + C->getName() + "' is declared here");
   note(Other->getNameLoc(), "'" + Other->getName() + "' is declared here");
   return false;
@@ -649,8 +705,11 @@ Decl *Sema::lookup(llvm::StringRef Name, bool TypesOnly) const {
     // of that class: C++ finds it, and the use is an error (see
     // noteOuterMember). Nothing further out is found instead.
     // In a default argument of a member function it is this class's.
-    if (Outer != Types && findObjectMember(R, Name))
-      return nullptr;
+    // "sizeof(m)" needs no object ([expr.prim.id.general]/3).
+    if (Outer != Types)
+      if (const Decl *M = findObjectMember(R, Name))
+        return Unevaluated && isa<FieldDecl>(M) ? const_cast<Decl *>(M)
+                                                : nullptr;
     if (DefaultArgOf && !CurFunction)
       if (const Decl *M = findObjectMember(R, Name))
         return const_cast<Decl *>(M);
@@ -837,6 +896,9 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
       return {};
     }
     // A member type of a base is one of the derived class too.
+    if (!checkUnambiguousMember(Outer->getRecordDecl(), N->getName(),
+                                T->getRange().Start))
+      return {};
     const RecordDecl *R = memberScope(Outer->getRecordDecl(), N->getName());
     // "vector<T>::value_type": an alias declared inside the class.
     if (AliasDecl *A = R->findAlias(N->getName())) {
@@ -878,7 +940,8 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
       // Only types count: the parser makes a type of a name that a local
       // variable hides only before "::", as in "S::make()".
       D = lookup(N->getName(), /*TypesOnly=*/true);
-      if (D && changesMeaning(N->getName(), D, T->getRange()))
+      if (D && (changesMeaning(N->getName(), D, T->getRange()) ||
+                !isMemberNameUnambiguous(D, N->getName(), T->getRange().Start)))
         return {};
       if (!isUsedNameUnambiguous(D, N->getName(), T->getRange()))
         return {};
@@ -2932,8 +2995,14 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       if (Field->getParent() == R)
         Initialized[Field->getIndex()] = true;
     } else if (!Field) {
-      error(MI.NameLoc,
-            "'" + R->getName() + "' has no data member '" + MI.Name + "'");
+      error(MI.NameLoc, R->findStaticVar(MI.Name)
+                            ? "'" + MI.Name +
+                                  "' is static: it is no part of the object "
+                                  "that a constructor creates, and gets its "
+                                  "value where it is "
+                                  "declared"
+                            : "'" + R->getName() + "' has no data member '" +
+                                  MI.Name + "'");
       Valid = false;
     } else if (Field->getParent() == R && Initialized[Field->getIndex()]) {
       error(MI.NameLoc,

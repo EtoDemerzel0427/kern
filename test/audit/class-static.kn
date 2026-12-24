@@ -1,0 +1,806 @@
+// Audit of N4950 11.4.9-11.4.12 ([class.static] to [class.nested.type]): static
+// members, bit-fields, allocation and nested classes, and the lookup of
+// members in several bases (6.5.2);
+// docs/audit/class.static.md. test/audit/Inputs/class-static.cpp has the same programs
+// in C++; utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- static1-forms.kn
+import std;
+struct A {
+    static constexpr int32_t limit = 3;
+    static constinit int32_t count; // expect-error: variable 'count' must be initialized; write 'count{}' for a
+    int32_t v = 0;
+    static int32_t twice(int32_t x) { return 2 * x; }
+};
+int32_t main() { return 0; }
+// differs: §3.2 a variable is initialized
+
+//--- static1-named-in-every-way.kn
+// [class.static.general]/1: through the class or an object, which is
+// evaluated.
+import std;
+struct A { static constexpr int32_t limit = 3; static constinit int32_t count = 4; static int32_t f() { return 5; } };
+A& get(A& a) { std::println("get"); return a; }
+int32_t main() {
+    A a{}; A* p = &a;
+    std::println("{} {} {}", A::limit, a.limit, p->limit);
+    std::println("{} {} {}", A::count, a.count, p->count);
+    std::println("{} {} {}", A::f(), a.f(), p->f());
+    std::println("{}", get(a).count);
+    std::println("{}", get(a).f());
+    return 0;
+}
+//> 3 3 3
+//> 4 4 4
+//> 5 5 5
+//> get
+//> 4
+//> get
+//> 5
+
+//--- static1-through-a-null-pointer-type.kn
+import std;
+struct A { static constinit int32_t count = 4; };
+struct B : A {};
+struct C : B {};
+int32_t main() { C::count = 9; B b{}; b.count += 1; std::println("{} {} {}", A::count, C::count, &B::count == &A::count); return 0; }
+//> 10 10 true
+
+//--- static1-same-names-in-the-definition.kn
+// Names in the definition of a static member are looked up in the class.
+import std;
+struct A { static constexpr int32_t a = 2; static constexpr int32_t b = a * 3; static constexpr int32_t f(int32_t x) { return x + b; } static constinit int32_t c = a + b; };
+int32_t main() { std::println("{} {} {}", A::b, A::f(1), A::c); return 0; }
+//> 6 7 8
+
+//--- static-mfct-no-this.kn
+import std;
+struct A { int32_t v = 1; void g() {} static int32_t f() { return v; } static void h() { g(); } static A* i() { return this; } }; // expect-error: 'v' is a member of 'A' that each object has, and a static
+// expect-error@-1: cannot call 'g' here: it is not static, so it is called on
+// expect-error@-2: a static member function has no 'this': it is not called on
+int32_t main() { return 0; }
+
+//--- static-mfct-with-an-object.kn
+import std;
+struct A { static int32_t f(const A& a) { return a.v; } static int32_t g(A* a) { return a->h(); } private: int32_t v = 7; int32_t h() const { return v + 1; } };
+int32_t main() { A a{}; std::println("{} {}", A::f(a), A::g(&a)); return 0; }
+//> 7 8
+
+//--- static-mfct-qualifiers.kn
+import std;
+struct A { static void f() const {} }; // expect-error: a static member function has no object, so it cannot be
+struct B { static void f() & {} }; // expect-error: a static member function has no object, so it cannot be
+struct C { static virtual void f() {} }; // expect-error: a static member function cannot be virtual: it has no
+struct D { virtual static void f() {} }; // expect-error: a static member function cannot be virtual: it has no
+int32_t main() { return 0; }
+
+//--- static-mfct-volatile.kn
+import std;
+struct A { static void f() volatile {} }; // expect-error: 'volatile' is not part of Kern; use 'std::volatile_load'
+int32_t main() { return 0; }
+
+//--- static-mfct-same-as-not-static.kn
+import std;
+struct A { static void f() {} void f() {} }; // expect-error: 'f' with these parameters is declared both static and not
+struct B { static void f() {} void f() const {} }; // expect-error: 'f' with these parameters is declared both static and not
+struct C { static void f(int32_t x) {} void f() const {} };
+int32_t main() { return 0; }
+
+//--- static-mfct-outside.kn
+import std;
+struct A { static int32_t f(); static constexpr int32_t g(); private: static constinit int32_t n = 3; };
+int32_t A::f() { return n; }
+constexpr int32_t A::g() { return 8; }
+int32_t main() { static_assert(A::g() == 8, "eight"); std::println("{}", A::f()); return 0; }
+//> 3
+
+//--- static-mfct-static-again-outside.kn
+import std;
+struct A { static int32_t f(); };
+static int32_t A::f() { return 1; } // expect-error: 'static' is not allowed at namespace scope; a declaration
+int32_t main() { return A::f() - 1; }
+
+//--- static-mfct-pointer.kn
+import std;
+struct A { static int32_t f(int32_t x) { return x + 1; } int32_t g(int32_t x) { return x; } };
+using Fn = int32_t (*)(int32_t);
+int32_t main() { Fn f = A::f; Fn g = &A::f; A a{}; Fn h = a.f; std::println("{} {} {}", f(1), g(2), h(3)); return 0; }
+//> 2 3 4
+
+//--- static-mfct-operators.kn
+import std;
+struct Add { static int32_t operator()(int32_t a, int32_t b) { return a + b; } static int32_t operator[](int32_t a) { return a; } };
+int32_t main() { std::println("{} {} {}", Add{}(1, 2), Add::operator()(3, 4), Add{}[5]); return 0; }
+//> 3 7 5
+
+//--- static-mfct-other-operators.kn
+import std;
+struct A { static bool operator==(const A& a, const A& b) { return true; } }; // expect-error: only 'operator()' and 'operator[]' can be static
+int32_t main() { return 0; }
+
+//--- static-mfct-overloads.kn
+import std;
+struct A { int32_t v = 1; static int32_t f(int32_t x) { return x; } int32_t f(double x) const { return v; } };
+int32_t main() { A a{}; std::println("{} {} {}", A::f(3), a.f(4), a.f(0.5)); return 0; }
+//> 3 4 1
+
+//--- static-mfct-overload-needs-an-object.kn
+import std;
+struct A { static int32_t f(int32_t x) { return x; } int32_t f(bool x) const { return 1; } };
+int32_t main() { return A::f(true); } // expect-error: cannot call 'A::f' here: it is not static, so it is called
+
+//--- static-data1-only-declared.kn
+import std;
+struct A { static int32_t n; }; // expect-error: a static data member is a variable outside every function,
+int32_t main() { return A::n; }
+
+//--- static-data1-defined-outside.kn
+import std;
+struct A { static int32_t n; }; // expect-error: a static data member is a variable outside every function,
+int32_t A::n = 4; // expect-error: a static data member is defined where its class declares
+int32_t main() { std::println("{}", A::n); return 0; }
+// differs: §5.1 a static data member is defined where it is declared
+
+//--- static-data1-one-object.kn
+// Not a part of the objects: their size, copies and layout.
+import std;
+struct A { int32_t v = 0; static constinit int64_t n = 1; };
+int32_t main() { A a{}; A b = a; b.n = 5; std::println("{} {} {}", sizeof(A), a.n, &a.n == &b.n); return 0; }
+//> 4 5 true
+
+//--- static-data1-mutable.kn
+import std;
+struct A { mutable static constinit int32_t n = 1; }; // expect-error: only a data member that is not static can be 'mutable'; a
+int32_t main() { return 0; }
+
+//--- static-data1-const-object.kn
+import std;
+struct A { static constinit int32_t n = 1; void f() const { n = 6; } };
+int32_t main() { const A a{}; a.f(); a.n += 1; std::println("{}", A::n); return 0; }
+//> 7
+
+//--- static-data2-its-own-class.kn
+// [class.static.data]/2, 3: the type can be the class itself.
+import std;
+struct A { int32_t v; constexpr A(int32_t v) : v{v} {} static constinit A first; }; // expect-error: 'A' has no default constructor; it must be created with
+constinit A A::first{4}; // expect-error: a static data member is defined where its class declares
+int32_t main() { std::println("{}", A::first.v); return 0; }
+
+//--- static-data2-pointer-to-its-own-class.kn
+import std;
+struct A { int32_t v = 2; static constinit A* last = nullptr; A() { last = this; } };
+int32_t main() { A a{}; A::last->v = 8; std::println("{}", a.v); return 0; }
+//> 8
+
+//--- static-data3-private-in-the-initializer.kn
+import std;
+class P { static constexpr int32_t make() { return 6; } static constexpr int32_t hidden = make() + 1; public: static constinit int32_t n = hidden; };
+int32_t main() { std::println("{}", P::n); return 0; }
+//> 7
+// differs: §10 a constexpr function can be called in its class
+
+//--- static-data3-private.kn
+import std;
+class P { static constexpr int32_t hidden = 1; static constinit int32_t n = 1; static void f() {} };
+int32_t main() { P p{}; P::f(); p.f(); p.n = 2; return P::hidden; } // expect-error: 'f' is a private member of 'P'
+// expect-error@-1: 'n' is a private member of 'P'
+// expect-error@-2: 'hidden' is a private member of 'P'
+
+//--- static-data3-protected.kn
+import std;
+struct P { protected: static constinit int32_t n = 1; static int32_t f() { return 2; } };
+struct D : P { int32_t g() { return n + P::n + f() + D::f(); } };
+int32_t main() { D d{}; std::println("{}", d.g()); return P::n; } // expect-error: 'n' is a protected member of 'P'
+
+//--- static-data4-const-without-constexpr.kn
+import std;
+struct A { static const int32_t n = 5; }; // expect-error: a static data member is a variable outside every function,
+int32_t main() { static_assert(A::n == 5, "five"); const int32_t& r = A::n; return 0; }
+
+//--- static-data4-const-changed.kn
+import std;
+struct A { static constexpr int32_t n = 5; };
+int32_t main() { A::n = 6; A a{}; a.n += 1; return 0; } // expect-error: cannot assign to a const object
+
+//--- static-data4-address.kn
+import std;
+struct A { static constexpr int32_t n = 5; };
+int32_t main() { const int32_t* p = &A::n; A a{}; std::println("{} {}", *p, p == &a.n); return 0; }
+//> 5 true
+
+//--- static-data-constexpr-without-a-value.kn
+import std;
+struct A { static constexpr int32_t n; }; // expect-error: variable 'n' must be initialized; write 'n{}' for a zero
+int32_t main() { return 0; }
+
+//--- static-data-constinit-not-a-constant.kn
+import std;
+int32_t f() { return 1; }
+struct A { static constinit int32_t n = f(); }; // expect-error: the first value of 'n' has to be a constant, and computing
+int32_t main() { return 0; }
+
+//--- static-data-of-a-template.kn
+import std;
+template <typename T> struct A { static constinit int32_t n = int32_t(sizeof(T)); };
+int32_t main() { A<char>::n += 1; std::println("{} {}", A<char>::n, A<int64_t>::n); return 0; }
+//> 2 8
+
+//--- static-data-with-destructor.kn
+import std;
+struct N { int32_t v; constexpr N(int32_t v) : v{v} {} ~N() { std::println("gone {}", v); } };
+struct A { static constinit N n{3}; };
+int32_t main() { std::println("main"); return 0; }
+//> main
+//> gone 3
+
+//--- static-data-in-a-union.kn
+import std;
+union U { int32_t a; static constexpr int32_t n = 3; static int32_t f() { return 4; } };
+int32_t main() { std::println("{} {} {}", U::n, U::f(), sizeof(U)); return 0; }
+//> 3 4 4
+
+//--- static-data-used-as-a-size.kn
+import std;
+struct A { static constexpr size_t n = 3; std::array<int32_t, n> a{}; };
+int32_t main() { std::array<char, A::n> b{}; A x{}; std::println("{} {}", x.a.size(), b.size()); return 0; }
+//> 3 3
+
+//--- static-data-hidden-in-derived.kn
+import std;
+struct A { static constinit int32_t n = 1; };
+struct B : A { static constinit int32_t n = 2; };
+int32_t main() { B b{}; std::println("{} {} {}", B::n, b.A::n, A::n); return 0; }
+//> 2 1 1
+
+//--- static-data-in-two-bases.kn
+import std;
+struct A { static constinit int32_t n = 1; };
+struct B { static constinit int32_t n = 2; };
+struct C : A, B {};
+int32_t main() { return C::n; } // expect-error: 'n' is ambiguous: bases 'A' and 'B' of 'C' both have a
+
+//--- static-data-in-one-base-twice.kn
+// The same member however it is reached ([class.member.lookup]).
+import std;
+struct A { static constinit int32_t n = 1; static int32_t f() { return 2; } };
+struct B : A {};
+struct C : A {};
+struct D : B, C {};
+int32_t main() { D d{}; std::println("{} {} {} {}", D::n, d.n, D::f(), d.f()); return 0; }
+//> 1 1 2 2
+
+//--- static-data-as-a-default-argument.kn
+import std;
+struct A { static constinit int32_t n = 1; int32_t v = n; static int32_t f(int32_t x = n) { return x; } };
+int32_t main() { A::n = 7; A a{}; std::println("{} {}", A::f(), a.v); return 0; }
+//> 7 7
+
+//--- static-data-designated.kn
+import std;
+struct A { static constexpr int32_t n = 1; int32_t v; };
+int32_t main() { A a{.v = 2}; A b{.n = 3, .v = 2}; return 0; } // expect-error: 'A' has no member 'n' of its own to give a value
+
+//--- static-data-in-the-initializer-list.kn
+import std;
+struct A { static constinit int32_t n = 1; A() : n{2} {} }; // expect-error: 'n' is static: it is no part of the object that a
+int32_t main() { return 0; }
+
+//--- static-data-thread-local.kn
+import std;
+struct A { static thread_local int32_t n; }; // expect-error: 'thread_local' is not part of Kern; Kern has no threads yet
+// expect-error@-1: a static data member is a variable outside every function,
+int32_t main() { return 0; }
+// differs: §1 no 'thread_local'
+
+//--- static-data-auto.kn
+import std;
+struct A { static constexpr auto n = 2.5; static constinit auto m = 3; };
+int32_t main() { std::println("{} {}", A::n, A::m); return 0; }
+//> 2.5 3
+
+//--- static-data-reference.kn
+import std;
+constinit int32_t g = 1;
+struct A { static constinit int32_t& r = g; };
+int32_t main() { A::r = 4; std::println("{}", g); return 0; }
+//> 4
+
+//--- static-data-order.kn
+// One that uses a later one.
+import std;
+struct A { static constexpr int32_t a = B::b + 1; struct B { static constexpr int32_t b = 2; }; };
+int32_t main() { return 0; }
+// differs: §5.1 a type can be used before its definition
+
+//--- static-data-cycle.kn
+import std;
+struct A { static constexpr int32_t a = A::b; static constexpr int32_t b = A::a; }; // expect-error: the value of 'a' depends on itself
+int32_t main() { return 0; }
+
+//--- static-data2-its-own-class-with-a-value.kn
+import std;
+struct A { int32_t v; constexpr A(int32_t v) : v{v} {} static constinit A first{4}; };
+int32_t main() { std::println("{}", A::first.v); return 0; }
+//> 4
+// differs: §5.1 the class is complete where the value is worked out
+
+//--- bit1-field.kn
+import std;
+struct A { uint32_t a : 3; uint32_t b : 5; }; // expect-error: Kern has no bit-fields; give the member a type of the width
+int32_t main() { A a{1, 2}; return int32_t(a.a + a.b) - 3; }
+// differs: §4.6 no bit-fields
+
+//--- bit1-with-a-value.kn
+import std;
+struct A { uint32_t a : 3 = 2; }; // expect-error: Kern has no bit-fields; give the member a type of the width
+int32_t main() { A a{}; std::println("{}", a.a); return 0; }
+
+//--- bit2-without-a-name.kn
+import std;
+struct A { uint32_t a : 3; uint32_t : 5; uint32_t : 0; uint32_t b : 2; }; // expect-error: Kern has no bit-fields; give the member a type of the width
+int32_t main() { return 0; }
+// differs: §4.6 no bit-fields
+
+//--- bit3-by-hand.kn
+// What Kern code does instead: masks and shifts.
+import std;
+struct Flags {
+    uint8_t bits = 0;
+    uint8_t low() const { return uint8_t(bits & 7); }
+    void setLow(uint8_t v) { bits = uint8_t((bits & ~7) | (v & 7)); }
+    bool top() const { return (bits & 0x80) != 0; }
+};
+int32_t main() { Flags f{0x83}; f.setLow(5); std::println("{} {} {}", f.low(), f.top(), f.bits); return 0; }
+//> 5 true 133
+
+//--- free1-operator-new.kn
+import std;
+struct A { static void* operator new(size_t n); static void operator delete(void* p); }; // expect-error: 'new' is not part of Kern; use 'std::make_unique' or
+// expect-error@-1: Kern has no 'operator delete': memory is freed with
+int32_t main() { return 0; }
+// differs: §11 no 'new' and 'delete'
+
+//--- free1-operator-new-not-static.kn
+import std;
+struct A { void* operator new(size_t n); }; // expect-error: 'new' is not part of Kern; use 'std::make_unique' or
+int32_t main() { return 0; }
+// differs: §11 no 'new' and 'delete'
+
+//--- free-new-and-delete.kn
+import std;
+struct A { int32_t v = 1; };
+int32_t main() { A* p = new A{}; delete p; return 0; } // expect-error: 'new' is not part of Kern; use 'std::make_unique' or
+// expect-error@-1: 'delete' is not part of Kern as an operator;
+// differs: §11 no 'new' and 'delete'
+
+//--- free-virtual-destructor.kn
+// Freeing through the base: the unique_ptr does what delete does.
+import std;
+struct B { virtual ~B() { std::println("b"); } };
+struct D : B { std::string s = "text"; ~D() { std::println("{}", s); } };
+int32_t main() { std::unique_ptr<B> p = std::make_unique<D>(); p.reset(); std::println("end"); return 0; }
+//> text
+//> b
+//> end
+
+//--- nest1-example.kn
+// [class.nest]/1
+import std;
+constinit int32_t x = 1;
+constinit int32_t y = 2;
+struct enclose {
+    int32_t x = 0;
+    static constinit int32_t s = 0;
+    struct inner {
+        void f(int32_t i) { int32_t a = int32_t(sizeof(int32_t)); s = i + a; ::nothing(); } // expect-error: the root module has no function named 'nothing'
+    };
+};
+int32_t main() { return 0; }
+
+//--- nest1-example-uses.kn
+import std;
+struct enclose {
+    int32_t x = 0;
+    static constinit int32_t s = 0;
+    struct inner {
+        void f(int32_t i) { s = i; }
+        void g(enclose* p, int32_t i) { p->x = i; }
+    };
+};
+int32_t main() { enclose e{}; enclose::inner n{}; n.f(3); n.g(&e, 4); std::println("{} {}", enclose::s, e.x); return 0; }
+//> 3 4
+
+//--- nest1-example-wrong.kn
+import std;
+struct enclose { int32_t x = 0; void m() {} struct inner { void f(int32_t i) { x = i; } void g() { m(); } }; }; // expect-error: use of undeclared name 'x'
+// expect-error@-1: cannot call 'm' here: it is not static, so it is called on
+int32_t main() { return 0; }
+
+//--- nest1-sizeof-a-member.kn
+// Unevaluated, the member of the enclosing class can be named.
+import std;
+struct enclose { int64_t x = 0; struct inner { int32_t f() { return int32_t(sizeof(x)); } }; };
+int32_t main() { enclose::inner n{}; std::println("{}", n.f()); return 0; }
+//> 8
+
+//--- nest1-not-found-outside.kn
+import std;
+struct A { struct B {}; };
+int32_t main() { B b{}; return 0; } // expect-error: unknown type name 'B'
+
+//--- nest1-no-objects-inside.kn
+import std;
+struct A { struct B { int64_t v = 1; }; int32_t w = 2; };
+int32_t main() { std::println("{} {}", sizeof(A), sizeof(A::B)); return 0; }
+//> 4 8
+
+//--- nest1-same-name-in-two.kn
+import std;
+struct Node { int32_t v = 1; };
+struct A { struct Node { int32_t w = 2; }; Node n{}; ::Node* outer = nullptr; };
+int32_t main() { A a{}; Node n{}; std::println("{} {}", a.n.w, n.v); return 0; }
+//> 2 1
+
+//--- nest1-hides-the-outer-type.kn
+import std;
+struct Node { int32_t v = 1; };
+struct A { struct Node { int32_t w = 2; }; Node n{}; int32_t f(Node x) { return x.w; } };
+int32_t main() { A a{}; std::println("{} {}", a.n.w, a.f(A::Node{5})); return 0; }
+//> 2 5
+
+//--- nest1-named-as-the-outer.kn
+import std;
+struct A { struct A {}; }; // expect-error: a member type cannot have the name of its class, 'A'
+int32_t main() { return 0; }
+
+//--- nest1-deep-named-as-the-outer.kn
+import std;
+struct A { struct B { struct A { int32_t v = 3; }; A a{}; }; };
+int32_t main() { A::B b{}; std::println("{}", b.a.v); return 0; }
+//> 3
+
+//--- nest2-members-outside.kn
+import std;
+struct E { struct I { static constinit int32_t x = 5; void f(int32_t i); I(); ~I(); int32_t v; }; };
+void E::I::f(int32_t i) { v = i; }
+E::I::I() : v{x} { std::println("make"); }
+E::I::~I() { std::println("gone {}", v); }
+int32_t main() { E::I i{}; std::println("{}", i.v); i.f(9); return 0; }
+//> make
+//> 5
+//> gone 9
+
+//--- nest2-types-in-front.kn
+import std;
+struct E { struct I { struct R { int32_t v = 1; }; R get() const; }; };
+E::I::R E::I::get() const { return R{4}; }
+int32_t main() { E::I i{}; std::println("{}", i.get().v); return 0; }
+//> 4
+
+//--- nest2-defined-later.kn
+import std;
+struct E { struct I1; struct I2; struct I1 { int32_t v = 1; }; }; // expect-error: 'I1' does not need a forward declaration; a type can be
+// expect-error@-1: 'I2' does not need a forward declaration; a type can be
+struct E::I2 { int32_t w = 2; }; // expect-error: a class that is a member of 'E' is defined inside it
+int32_t main() { E::I1 a{}; E::I2 b{}; std::println("{} {}", a.v, b.w); return 0; } // expect-error: 'E' has no member type 'I2'
+// differs: §5.1 a member class is defined in its class, and declared once
+
+//--- nest2-uses-a-later-one.kn
+import std;
+struct List { struct Node; Node* head = nullptr; struct Node { int32_t v = 1; Node* next = nullptr; }; }; // expect-error: 'Node' does not need a forward declaration; a type can be
+int32_t main() { List::Node n{}; List l{&n}; std::println("{}", l.head->v); return 0; }
+// differs: §5.1 a member class is defined in its class, and declared once
+
+//--- nest4-friend-of-a-nested.kn
+// A friend declared in a nested class is no friend of the outer one.
+import std;
+struct E { struct I { friend int32_t peek(const E& e, const I& i) { return i.v; } private: int32_t v = 6; }; private: int32_t w = 1; };
+int32_t main() { E e{}; E::I i{}; std::println("{}", peek(e, i)); return 0; }
+//> 6
+
+//--- nest-access-to-outer.kn
+import std;
+class E { int32_t w = 3; static int32_t twice(int32_t x) { return 2 * x; } public: struct I { int32_t f(const E& e) { return twice(e.w); } }; };
+int32_t main() { E e{}; E::I i{}; std::println("{}", i.f(e)); return 0; }
+//> 6
+
+//--- nest-private.kn
+import std;
+class E { struct I { int32_t v = 1; }; public: static I make() { return I{}; } };
+int32_t main() { auto i = E::make(); std::println("{}", i.v); E::I j{}; return 0; } // expect-error: 'I' is a private member of 'E'
+
+//--- nest-outer-does-not-see-private.kn
+import std;
+struct E { class I { int32_t v = 1; }; int32_t f(I i) { return i.v; } }; // expect-error: 'v' is a private member of 'I'
+int32_t main() { return 0; }
+
+//--- nest-derives-from-the-outer.kn
+import std;
+struct E { int32_t v = 1; struct I; I* i = nullptr; struct I : E { int32_t w = 2; }; }; // expect-error: 'I' does not need a forward declaration; a type can be used
+int32_t main() { E::I i{}; std::println("{} {}", i.v, i.w); return 0; }
+
+//--- nest-contains-the-outer.kn
+import std;
+struct E { int32_t v = 1; struct I { E e; }; };
+int32_t main() { E::I i{}; std::println("{} {}", i.e.v, sizeof(E::I)); return 0; }
+//> 1 4
+// differs: §5.1 a type can be used before its definition
+
+//--- nest-contains-in-a-circle.kn
+import std;
+struct E { struct I { E e; }; I i; }; // expect-error: member 'i' makes 'E' contain itself, so it would have
+// expect-error@-1: member 'e' makes 'I' contain itself, so it would have
+int32_t main() { return 0; }
+
+//--- nest-inherited.kn
+import std;
+struct B { struct N { int32_t v = 2; }; using T = N; };
+struct D : B { N n{}; };
+int32_t main() { D::N a{}; D::T b{}; D d{}; std::println("{} {} {}", a.v, b.v, d.n.v); return 0; }
+//> 2 2 2
+
+//--- nest-in-a-template.kn
+import std;
+template <typename T> struct List { struct Node { T v; Node* next = nullptr; }; Node head; };
+int32_t main() { List<int32_t> a{{1}}; List<char>::Node n{'c'}; std::println("{} {}", a.head.v, n.v); return 0; } // expect-error: 'T{{...}}' makes a container from a list of elements, and
+// differs: §3.2 'T{{...}}' is a container made from a list
+
+//--- nest-union-and-enum.kn
+import std;
+struct A { enum class K { i, d }; union U { int32_t i; double d; }; K k = K::i; U u{.i = 4}; };
+int32_t main() { A a{}; std::println("{} {}", a.k == A::K::i, a.u.i); return 0; }
+//> true 4
+
+//--- nest-through-an-object.kn
+import std;
+struct A { struct N { int32_t v = 2; }; };
+int32_t main() { A a{}; a.N n{}; return 0; } // expect-error: expected ';' after expression
+// expect-error@-1: 'A' has no member named 'N'
+// expect-error@-2: use of undeclared name 'n'
+
+//--- nest-default-initializer-in-the-outer.kn
+// The value of a member of a nested class is needed by the outer one.
+import std;
+struct A { struct N { int32_t v = 2; }; N n{}; A(N x = N{}) : n{x} {} };
+int32_t main() { A a{}; std::println("{}", a.n.v); return 0; }
+//> 2
+// differs: §5.1 the outer class can use the default values of the members of a nested one
+
+//--- nest-aggregate-argument.kn
+import std;
+struct A { struct Options { int32_t size = 4; bool fast = true; }; int32_t s; A(const Options& o = Options{}) : s{o.size} {} };
+int32_t main() { A a{}; A b{A::Options{9}}; std::println("{} {}", a.s, b.s); return 0; }
+//> 4 9
+// differs: §5.1 the outer class can use the default values of the members of a nested one
+
+//--- type1-same-rules.kn
+import std;
+struct A { using I = int32_t; enum class C { red }; struct N {}; I v = 1; };
+int32_t main() { I a = 1; C c = C::red; A::I b = 2; return 0; } // expect-error: unknown type name 'I'
+// expect-error@-1: unknown type name 'C'
+// expect-error@-2: 'C' is not a module this file imports; add 'import C;' at
+
+//--- type1-private.kn
+import std;
+class A { using I = int32_t; enum class C { red }; };
+int32_t main() { A::I a = 1; A::C c = A::C::red; return 0; } // expect-error: 'I' is a private member of 'A'
+// expect-error@-1: 'C' is a private member of 'A'
+
+//--- lookup-static-in-two-bases.kn
+import std;
+struct A { static constinit int32_t n = 1; };
+struct B { static constinit int32_t n = 2; };
+struct C : A, B { int32_t v = n; int32_t f() { return C::n; } struct In { int32_t g() { return n; } }; }; // expect-error: 'n' is ambiguous: bases 'A' and 'B' of 'C' both have a
+int32_t main() { C c{}; return C::n + c.n; } // expect-error: 'n' is ambiguous: bases 'A' and 'B' of 'C' both have a
+
+//--- lookup-static-functions-in-two-bases.kn
+import std;
+struct A { static int32_t f() { return 1; } };
+struct B { static int32_t f(int32_t x) { return x; } };
+struct C : A, B { int32_t g() { return f(1); } struct In { int32_t g() { return f(1); } }; }; // expect-error: 'f' is ambiguous: bases 'A' and 'B' of 'C' both have a
+int32_t main() { C c{}; C::f(1); c.f(1); auto p = C::f; return 0; } // expect-error: 'f' is ambiguous: bases 'A' and 'B' of 'C' both have a
+
+//--- lookup-static-template-in-two-bases.kn
+import std;
+struct A { template <typename T> static int32_t f() { return 1; } };
+struct B { template <typename T> static int32_t f() { return 2; } };
+struct C : A, B {};
+int32_t main() { return C::f<int32_t>(); } // expect-error: 'f' is ambiguous: bases 'A' and 'B' of 'C' both have a
+
+//--- lookup-types-in-two-bases.kn
+import std;
+struct A { struct K {}; enum class E { a }; using T = int32_t; };
+struct B { struct K {}; enum class E { a }; using T = int64_t; };
+struct C : A, B { K k{}; T t = 1; E e() { return A::E::a; } }; // expect-error: 'K' is ambiguous: bases 'A' and 'B' of 'C' both have a
+// expect-error@-1: 'T' is ambiguous: bases 'A' and 'B' of 'C' both have a
+// expect-error@-2: 'E' is ambiguous: bases 'A' and 'B' of 'C' both have a
+int32_t main() { C::K a{}; C::T b = 1; auto c = C::E::a; return 0; } // expect-error: 'K' is ambiguous: bases 'A' and 'B' of 'C' both have a
+// expect-error@-1: 'T' is ambiguous: bases 'A' and 'B' of 'C' both have a
+// expect-error@-2: 'E' is ambiguous: bases 'A' and 'B' of 'C' both have a
+
+//--- lookup-same-type-in-two-bases.kn
+// Two names of one type do not disagree.
+import std;
+struct A { using T = int32_t; };
+struct B { using T = int32_t; };
+struct C : A, B { T t = 1; };
+int32_t main() { C::T b = 1; C c{}; std::println("{}", c.t + b); return 0; }
+//> 2
+
+//--- lookup-same-type-in-two-of-three.kn
+import std;
+struct A { using T = int32_t; };
+struct B { using T = int32_t; };
+struct D { using T = int64_t; };
+struct C : A, B, D {};
+int32_t main() { C::T b = 1; return 0; } // expect-error: 'T' is ambiguous: bases 'A' and 'D' of 'C' both have a
+
+//--- lookup-using-chooses.kn
+import std;
+struct A { static int32_t f() { return 1; } using T = int32_t; };
+struct B { static int32_t f(int32_t x) { return x; } using T = int64_t; };
+struct C : A, B { using A::f; using B::f; using T = A::T; };
+int32_t main() { C::T t = 5; std::println("{} {}", C::f(), C::f(t)); return 0; }
+//> 1 5
+
+//--- lookup-operators-in-two-bases.kn
+import std;
+struct A { int32_t operator()(int32_t x) const { return 1; } int32_t operator+(int32_t x) const { return 1; } int32_t operator*() const { return 1; } int32_t operator[](int32_t x) const { return 1; } };
+struct B { int32_t operator()(double x) const { return 2; } int32_t operator+(double x) const { return 2; } int32_t operator*() const { return 2; } int32_t operator[](double x) const { return 2; } };
+struct C : A, B {};
+int32_t main() {
+    C c{};
+    c(1); // expect-error: 'operator()' is ambiguous: bases 'A' and 'B' of 'C' both
+    c + 1; // expect-error: 'operator+' is ambiguous: bases 'A' and 'B' of 'C' both
+    *c; // expect-error: 'operator*' is ambiguous: bases 'A' and 'B' of 'C' both
+    c[1]; // expect-error: 'operator[]' is ambiguous: bases 'A' and 'B' of 'C' both
+    return 0;
+}
+
+//--- lookup-operators-with-using.kn
+import std;
+template <typename... Fs> struct Both : Fs... { using Fs::operator()...; };
+int32_t main() { Both b{[](int32_t x) { return 1; }, [](double x) { return 2; }}; std::println("{} {}", b(1), b(1.5)); return 0; }
+//> 1 2
+
+//--- lookup-operators-without-using.kn
+import std;
+template <typename... Fs> struct Both : Fs... {};
+int32_t main() { Both b{[](int32_t x) { return 1; }, [](double x) { return 2; }}; return b(1); } // expect-error: 'operator()' is ambiguous: bases 'lambda' and 'lambda' of
+
+//--- lookup-comparison-in-two-bases.kn
+import std;
+struct A { bool operator==(int32_t x) const { return true; } };
+struct B { bool operator==(double x) const { return true; } };
+struct C : A, B {};
+int32_t main() { C c{}; return c == 1 ? 0 : 1; } // expect-error: 'operator==' is ambiguous: bases 'A' and 'B' of 'C' both
+
+//--- lookup-in-two-bases-of-the-outer.kn
+import std;
+struct A { static constinit int32_t n = 1; };
+struct B { static constinit int32_t n = 2; };
+struct O : A, B { struct In { int32_t g() { return n; } }; }; // expect-error: 'n' is ambiguous: bases 'A' and 'B' of 'O' both have a
+int32_t main() { return 0; }
+
+//--- lookup-in-a-constraint.kn
+import std;
+struct A { static int32_t f() { return 1; } };
+struct B { static int32_t f() { return 1; } };
+struct C : A, B {};
+template <typename T> concept HasF = requires { T::f(); };
+int32_t main() { std::println("{} {}", HasF<A>, HasF<C>); return 0; }
+//> true false
+
+//--- mfct-best-needs-an-object.kn
+// [over.call.func]/3: all of them compete, and then the one chosen needs
+// an object.
+import std;
+struct A { static int32_t f(int64_t x) { return 1; } int32_t f(int32_t x) const { return 2; } static int32_t g(int32_t i) { return f(i); } struct In { int32_t h(int32_t i) { return f(i); } }; }; // expect-error: cannot call 'f' here: it is not static, so it is called on
+int32_t main() { int32_t i = 1; return A::f(i); } // expect-error: cannot call 'A::f' here: it is not static, so it is called
+
+//--- mfct-static-one-is-better.kn
+import std;
+struct A { static int32_t f(int64_t x) { return 1; } int32_t f(int32_t x) const { return 2; } static int32_t f() { return 3; } int32_t f(const char* s, int32_t x) const { return 4; } int32_t h(int32_t i) const { return A::f(i); } };
+int32_t main() { int64_t i = 1; A a{}; std::println("{} {} {}", A::f(i), A::f(), a.h(1)); return 0; }
+//> 1 3 2
+
+//--- mfct-explicit-object-competes.kn
+import std;
+struct A { static int32_t f(int64_t x) { return 1; } int32_t f(this const A& self, int32_t x) { return 2; } };
+int32_t main() { int64_t j = 1; std::println("{}", A::f(j)); int32_t i = 1; return A::f(i); } // expect-error: cannot call 'A::f' here: it is not static, so it is called
+
+//--- nest-derives-from-the-outer-twice.kn
+import std;
+struct E { int32_t v = 1; int32_t f() { return v; } struct I : E { int32_t w = 2; }; struct J : E { int32_t w = 3; }; };
+int32_t main() { E::I i{}; E::J j{}; E::I::J k{}; typename E::J::I::J l = k; std::println("{} {} {} {}", i.v, i.w, j.f(), k.w); return 0; }
+//> 1 2 1 3
+// differs: §5.1 a type can be used before its definition
+
+//--- nest-derives-inside.kn
+// The outer class is complete wherever it is needed.
+import std;
+struct Shape {
+    int32_t id = 7;
+    virtual ~Shape() = default;
+    virtual int32_t area() const { return 0; }
+    struct Square : Shape { int32_t side = 3; int32_t area() const override { return side * side; } };
+    struct Unit : Square { int32_t area() const override { return 1; } };
+    static std::unique_ptr<Shape> make(bool one) { if (one) return std::make_unique<Unit>(); return std::make_unique<Square>(); }
+};
+int32_t main() { std::println("{} {} {}", Shape::make(true)->area(), Shape::make(false)->area(), Shape::Square{}.id); return 0; }
+//> 1 9 7
+// differs: §5.1 a type can be used before its definition
+
+//--- nest-derives-in-each-other.kn
+import std;
+struct A { struct X : B { int32_t x = 4; }; int32_t a = 1; };
+struct B { struct Y : A { int32_t y = 2; }; int32_t b = 3; };
+int32_t main() { A::X x{}; B::Y y{}; std::println("{} {} {} {}", x.b, x.x, y.a, y.y); return 0; }
+//> 3 4 1 2
+// differs: §5.1 a type can be used before its definition
+
+//--- nest-derives-and-is-a-member.kn
+import std;
+struct E { struct I : E {}; I i; }; // expect-error: member 'i' makes 'E' contain itself, so it would have
+// expect-error@-1: 'I' would contain itself
+int32_t main() { return 0; }
+
+//--- nest-derives-from-itself.kn
+import std;
+struct E { struct I : E::I {}; }; // expect-error: 'I' would derive from itself
+int32_t main() { return 0; }
+
+//--- nest4-friend-inside.kn
+// A friend of I that is written inside E.
+import std;
+class E { public: struct I { friend int32_t peek(const E& e, const I& i) { return e.w; } }; private: int32_t w = 5; };
+int32_t main() { E e{}; E::I i{}; std::println("{}", peek(e, i)); return 0; }
+//> 5
+
+//--- nest4-friend-outside.kn
+import std;
+class E { public: struct I { friend int32_t peek(const E& e, const I& i); friend struct F; }; private: int32_t w = 1; };
+int32_t peek(const E& e, const E::I& i) { return e.w; } // expect-error: 'w' is a private member of 'E'
+struct F { int32_t f(const E& e) { return e.w; } }; // expect-error: 'w' is a private member of 'E'
+int32_t main() { return 0; }
+
+//--- nest1-decltype-and-sizeof.kn
+import std;
+struct E { int64_t x = 0; std::string s; struct I { int32_t f() const { return int32_t(sizeof(x) + sizeof(s.size())); } decltype(x) y = 3; }; };
+int32_t main() { E::I i{}; std::println("{} {}", i.f(), i.y); return 0; }
+//> 16 3
+
+//--- nest1-private-sizeof.kn
+import std;
+struct B { private: int64_t x = 0; };
+struct E : B { struct I { int32_t f() const { return int32_t(sizeof(x)); } }; }; // expect-error: 'x' is a private member of 'B'
+int32_t main() { return 0; }
+
+//--- static-data4-const-is-a-constant.kn
+// What is wrong is said once: later uses take it as the constant it is.
+import std;
+struct A { static const size_t n = 5; std::array<int32_t, n> a{}; }; // expect-error: a static data member is a variable outside every function,
+int32_t main() { static_assert(A::n == 5, "five"); return 0; }
+// differs: §5.1 'static constexpr' is written out
+
+//--- nest-shadowed-names-in-a-circle.kn
+import std;
+struct E { using T = int32_t; struct Deep { using U = int64_t; }; struct I : E { T t = 1; Deep::U u = 2; typename I::I::I* self = nullptr; }; struct J : I { I::T k = 3; }; };
+int32_t main() { E::I::T a = 4; E::J::Deep::U b = 5; E::J j{}; std::println("{} {} {} {} {}", a, b, j.t, j.u, j.k); return 0; }
+//> 4 5 1 2 3
+// differs: §5.1 a type can be used before its definition
+
+//--- nest-derives-in-a-template.kn
+import std;
+template <typename T> struct Node { T v; struct Leaf : Node { int32_t w = 2; }; int32_t f() const { return 1; } };
+int32_t main() { Node<int32_t>::Leaf l{Node<int32_t>{5}, 6}; std::println("{} {} {}", l.v, l.w, l.f()); return 0; }
+//> 5 6 1
+// differs: §5.1 a type can be used before its definition
+
+//--- nest-many-derived-in-one.kn
+import std;
+struct E { int32_t v = 1; struct S0 : E { struct Own0 {}; }; struct S1 : E { struct Own1 {}; }; struct S2 : E { struct Own2 {}; }; struct S3 : E { struct Own3 {}; }; struct S4 : E { struct Own4 {}; }; struct S5 : E { struct Own5 {}; }; struct S6 : E { struct Own6 {}; }; struct S7 : E { struct Own7 {}; }; struct S8 : E { struct Own8 {}; }; struct S9 : E { struct Own9 {}; }; struct S10 : E { struct Own10 {}; }; struct S11 : E { struct Own11 {}; }; struct S12 : E { struct Own12 {}; }; struct S13 : E { struct Own13 {}; }; struct S14 : E { struct Own14 {}; }; struct S15 : E { struct Own15 {}; }; };
+int32_t main() { E::S3::S4 a{}; E::S5::S6::Own6 b{}; std::println("{}", a.v); return 0; }
+//> 1
+// differs: §5.1 a type can be used before its definition

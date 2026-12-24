@@ -1,0 +1,9 @@
+// A nested class derived from the class around it has the member types of
+// that class, itself among them, so the names 'E::I::I::...' have no end.
+// The names a module knows of another one stay finite, and those that are
+// written are found.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/nested-in-a-circle %t/src
+// RUN: %kernc %t/src --no-cache -o %t/a
+// RUN: %t/a | FileCheck %s
+// CHECK: 1 3 4 5 8 1

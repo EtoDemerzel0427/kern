@@ -374,9 +374,49 @@ void Parser::namesOf(const DeclSkeleton &S, llvm::StringSet<> &Types,
   // Copy the member types of each base into the class derived from it,
   // until nothing changes: the base may itself have one. The bases of the
   // whole module are known by now, whichever file declares them.
+  //
+  // In "struct E { struct I : E {}; };" that has no end: E::I has the
+  // members of E, so E::I::I is E::I again, and has them too. Of a base
+  // in such a circle nothing is taken that was copied into one of its
+  // members which is in a circle itself.
+  llvm::StringMap<std::string> Copies; // to the name that is declared
+  llvm::StringSet<> InCircle;
+  auto OriginalOf = [&](llvm::StringRef Name) {
+    auto It = Copies.find(Name);
+    return It == Copies.end() ? Name.str() : It->second;
+  };
+  auto IsEndless = [&](llvm::StringRef Name, size_t Base) {
+    if (!Copies.contains(Name))
+      return false;
+    for (size_t At = Name.find("::", Base); At != llvm::StringRef::npos;
+         At = Name.find("::", At + 2))
+      if (InCircle.contains(OriginalOf(Name.take_front(At))))
+        return true;
+    return false;
+  };
+  std::vector<std::string> BaseOf(S.Bases.size()); // found so far
+  // Whether To is From, a base of it, or in one of them, however deep.
+  auto Reaches = [&](llvm::StringRef From, llvm::StringRef To) {
+    llvm::SmallVector<std::string, 8> Work{From.str()};
+    llvm::StringSet<> Seen;
+    while (!Work.empty()) {
+      std::string At = Work.pop_back_val();
+      if (!Seen.insert(At).second)
+        continue;
+      if (At == To || To.starts_with(At + "::"))
+        return true;
+      for (size_t I = 0; I != S.Bases.size(); ++I)
+        if (!BaseOf[I].empty() &&
+            (S.Bases[I].Derived == At ||
+             llvm::StringRef(S.Bases[I].Derived).starts_with(At + "::")))
+          Work.push_back(BaseOf[I]);
+    }
+    return false;
+  };
   for (bool Changed = true; Changed;) {
     Changed = false;
-    for (const DeclSkeleton::Base &D : S.Bases) {
+    for (size_t I = 0; I != S.Bases.size(); ++I) {
+      const DeclSkeleton::Base &D = S.Bases[I];
       // The base is looked for as the name is: in the classes around the
       // derived one, innermost first, then at namespace scope.
       std::string BasePath;
@@ -384,7 +424,7 @@ void Parser::namesOf(const DeclSkeleton &S, llvm::StringSet<> &Types,
         std::string Try =
             Scope.empty() ? D.Name : (Scope + "::" + D.Name).str();
         if (Types.contains(Try)) {
-          BasePath = Try;
+          BasePath = OriginalOf(Try);
           break;
         }
         if (Scope.empty())
@@ -395,14 +435,26 @@ void Parser::namesOf(const DeclSkeleton &S, llvm::StringSet<> &Types,
       }
       if (BasePath.empty() || BasePath == D.Derived)
         continue;
+      BaseOf[I] = BasePath;
       std::string Prefix = BasePath + "::";
       llvm::SmallVector<std::string, 4> Add;
       for (const auto &Entry : Types)
         if (Entry.getKey().starts_with(Prefix))
-          Add.push_back(D.Derived + "::" +
-                        Entry.getKey().substr(Prefix.size()).str());
-      for (const std::string &Name : Add)
-        Changed |= Types.insert(Name).second;
+          Add.push_back(Entry.getKey().str());
+      if (Add.empty())
+        continue;
+      bool Circle = Reaches(BasePath, D.Derived);
+      if (Circle)
+        InCircle.insert(D.Derived);
+      for (const std::string &Name : Add) {
+        if (Circle && IsEndless(Name, Prefix.size()))
+          continue;
+        std::string New = D.Derived + "::" + Name.substr(Prefix.size());
+        if (!Types.insert(New).second)
+          continue;
+        Changed = true;
+        Copies[New] = OriginalOf(Name);
+      }
     }
   }
 }
@@ -663,8 +715,15 @@ void Parser::rejectTwoMeanings(const Token &Name) {
 }
 
 bool Parser::addImportedNames(const DeclSkeleton &S, llvm::StringSet<> &Types,
-                              llvm::StringSet<> &Templates) const {
+                              llvm::StringSet<> &Templates,
+                              DeclSkeleton &All) const {
   bool Changed = false;
+  auto AddType = [&](const std::string &Name) {
+    if (!Types.insert(Name).second)
+      return;
+    All.Types.push_back(Name);
+    Changed = true;
+  };
   // The types declared in From in the module are declared in To here.
   auto CopyMembers = [&](const llvm::StringSet<> &Of, llvm::StringRef From,
                          llvm::StringRef To) {
@@ -673,18 +732,20 @@ bool Parser::addImportedNames(const DeclSkeleton &S, llvm::StringSet<> &Types,
     for (const auto &Entry : Of)
       if (Entry.getKey().starts_with(Prefix))
         Add.push_back((To + "::" + Entry.getKey().substr(Prefix.size())).str());
-    for (const std::string &Name : Add)
-      Changed |= Types.insert(Name).second;
+    llvm::for_each(Add, AddType);
   };
   for (const DeclSkeleton::Using &U : S.Usings) {
     std::string Module = expandPath(U.Qualifier);
     if (const llvm::StringSet<> *Of = ModuleTypeNames.lookup(Module);
         Of && Of->contains(U.Name)) {
-      Changed |= Types.insert(U.Name).second;
+      AddType(U.Name);
       CopyMembers(*Of, U.Name, U.Name);
     }
     if (isTemplateName(Module, U.Name))
-      Changed |= Templates.insert(U.Name).second;
+      if (Templates.insert(U.Name).second) {
+        All.Templates.push_back(U.Name);
+        Changed = true;
+      }
   }
   for (const DeclSkeleton::Base &B : S.Bases) {
     // "base::Outer::Inner": the longest module path in front.
@@ -1383,6 +1444,14 @@ bool Parser::declaresFunctionAhead() {
     ++Length;
   return peek(Length).is(tok::kw_operator) ||
          (peek(Length).is(tok::identifier) && peek(Length + 1).is(tok::l_paren));
+}
+
+bool Parser::rejectBitField() {
+  errorAtCur("Kern has no bit-fields; give the member a type of the width it "
+             "needs, or keep the bits in one integer and use '&', '|' and "
+             "shifts");
+  consume();
+  return parseBinary(/*LowestBinaryPrec=*/1);
 }
 
 bool Parser::declaresDataMemberAhead() {
@@ -4140,17 +4209,20 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
       PendingConstexpr = true;
       IsConstexpr = false;
     }
-    bool Recovered = false;
+    bool Recovered = false, Constant = false;
     if (!IsConstinit && !IsConstexpr && declaresDataMemberAhead()) {
       // Spec §3.3: a variable outside every function has its first value
       // worked out when the program is compiled. Checked on as the
-      // variable it is, so that its uses are not reported too.
+      // variable it is, or the constant that "static const int32_t n = 5;"
+      // is in C++, so that its uses are not reported too.
+      Constant = cur().is(tok::kw_const);
       error(StaticLoc,
             "a static data member is a variable outside every function, "
             "whose value is worked out when the program is compiled (spec "
             "§3.3): write 'static constinit' for a variable, 'static "
             "constexpr' for a constant");
-      IsConstinit = Recovered = true;
+      Recovered = true;
+      (Constant ? IsConstexpr : IsConstinit) = true;
     }
     if (IsConstinit || IsConstexpr) {
       // "static constexpr int32_t N = 4;": a constant of the class, global
@@ -4404,6 +4476,9 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
     if (cur().isNot(tok::identifier))
       return nullptr;
     Name = consume();
+  } else if (cur().is(tok::colon)) { // "uint32_t : 5;"
+    rejectBitField();
+    return nullptr;
   } else if (cur().isNot(tok::identifier)) {
     errorAtCur("expected a member name after the type");
     return nullptr;
@@ -4478,14 +4553,8 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
   llvm::scope_exit Travels(
       [this, Begin = this->Index] { noteTravellingNames(Begin); });
   // "uint32_t flags : 3;": C++'s bit-field. The member is kept whole.
-  if (cur().is(tok::colon)) {
-    errorAtCur("Kern has no bit-fields; give the member a type of the width "
-               "it needs, or keep the bits in one integer and use '&', '|' "
-               "and shifts");
-    consume();
-    if (!parseBinary(/*LowestBinaryPrec=*/1))
-      return nullptr;
-  }
+  if (cur().is(tok::colon) && !rejectBitField())
+    return nullptr;
   if (tryConsume(tok::equal)) {
     DefaultInit =
         cur().is(tok::l_brace) ? parseBracedList() : parseExpression();

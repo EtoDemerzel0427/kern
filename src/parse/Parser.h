@@ -83,9 +83,10 @@ public:
   /// parser, whose declarations are S: what its using-declarations name,
   /// and the member types of the bases that are classes of other modules.
   /// addModuleTypeNames has said what those are. True if Types or
-  /// Templates have changed.
+  /// Templates have changed; what is new is added to All, the skeleton
+  /// of the whole module, too.
   bool addImportedNames(const DeclSkeleton &S, llvm::StringSet<> &Types,
-                        llvm::StringSet<> &Templates) const;
+                        llvm::StringSet<> &Templates, DeclSkeleton &All) const;
   /// The names after "std::" that the compiler itself provides, with or
   /// without "import std;". Every other one is a name of the module std.
   static bool isBuiltinStdName(llvm::StringRef Name) {
@@ -766,6 +767,9 @@ private:
   /// Whether a data member follows: a type and a name, then '=', '{' or
   /// ';'.
   bool declaresDataMemberAhead();
+  /// At the ':' of "uint32_t flags : 3;", which Kern does not have: says
+  /// so and reads the width. False if that fails.
+  bool rejectBitField();
   /// Parses "[[name, name("why")]] [[name]]...". One that is not known, or
   /// not written the way it has to be, is reported and left out.
   DeclAttributes parseAttributes();

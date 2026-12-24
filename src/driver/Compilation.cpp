@@ -546,11 +546,13 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
   // Once all files are read: a class gets the member types of a base that
   // another file declares, or another module.
   for (bool Changed = true; Changed;) {
+    // Again from what is declared: namesOf has to know what is a copy.
+    State.TypeNames.clear();
     Parser::namesOf(Skeleton, State.TypeNames, State.TemplateNames);
     Changed = false;
     for (size_t I = 0; I != Parsers.size(); ++I)
       Changed |= Parsers[I]->addImportedNames(Skeletons[I], State.TypeNames,
-                                              State.TemplateNames);
+                                              State.TemplateNames, Skeleton);
   }
   llvm::StringSet<> UsedStdNames;
   for (size_t I = 0; I != Parsers.size(); ++I)

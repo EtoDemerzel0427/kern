@@ -4804,6 +4804,8 @@ bool Sema::resolveStaticMember(EnumeratorExpr *E, const RecordDecl *R,
                                Named &N) {
   std::string Name = R->getQualifiedName() + "::" + E->getName().str();
   // "Circle::origin" may be a member of Shape.
+  if (!checkUnambiguousMember(R, E->getName(), E->getNameLoc()))
+    return false;
   R = memberScope(R, E->getName());
   if (VarDecl *V = R->findStaticVar(E->getName()))
     return checkMemberAccess(R, V, V->getAccess(), E->getNameLoc()) &&

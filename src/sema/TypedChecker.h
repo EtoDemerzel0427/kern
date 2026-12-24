@@ -228,6 +228,8 @@ private:
     const RecordDecl *Naming = nullptr;
     /// Where members of the name were found: that class or a base of it.
     const RecordDecl *Scope = nullptr;
+    /// Several bases have such members, which has been reported.
+    bool SeveralBases = false;
     /// Members of this class, named where there is no object of it: only
     /// static ones can be called.
     const RecordDecl *StaticOnly = nullptr;
@@ -241,12 +243,19 @@ private:
     size_t objectArgs(const FunctionDecl *F) const {
       return HasObject && isMember(F);
     }
+    /// The first parameter is the object, and there is none to give it.
+    bool lacksObject(const FunctionDecl *F) const {
+      return StaticOnly && F->isExplicitObject();
+    }
     /// The type of the parameter that takes argument I, if there is one.
     QualType paramOf(const FunctionDecl *F, size_t I) const {
       size_t First = objectArgs(F);
-      return I < First || I - First >= F->getParams().size() - Markers
+      if (I < First)
+        return {};
+      I += lacksObject(F) - First;
+      return I >= F->getParams().size() - Markers
                  ? QualType()
-                 : F->getParams()[I - First]->getType();
+                 : F->getParams()[I]->getType();
     }
   };
   /// How far a candidate gets: the first thing in its way, in the order

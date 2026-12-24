@@ -1,0 +1,2 @@
+export struct Base { using T = int32_t; };
+export struct E : Base { struct I : E { struct Own { T v = 4; }; }; struct J : I { int32_t w = 3; }; int32_t v = 1; };

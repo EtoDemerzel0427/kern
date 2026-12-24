@@ -779,7 +779,7 @@ TypedChecker::Stage TypedChecker::judge(const FunctionDecl *F,
   if (!S.checkMemberConstraint(F, nullptr))
     return Stage::Constraint;
 
-  bool LacksObject = C.StaticOnly && F->isExplicitObject();
+  bool LacksObject = C.lacksObject(F);
   size_t Params = F->getParams().size() - LacksObject;
   size_t Given = Args.size() - C.objectArgs(F);
   if (Params < C.Markers)
@@ -815,6 +815,14 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
     }
   };
   Keep(Stage::Arguments);
+  // "A::f(x)": those that need an object take part all the same, and one
+  // of them can be the best, which is an error ([over.call.func]/3).
+  if (C.StaticOnly && !Left.empty()) {
+    for (Candidate &F : Result.All)
+      if (F.Reached == Stage::NeedsObject)
+        F.Reached = Stage::Arguments;
+    Keep(Stage::Arguments);
+  }
 
   // A literal has no type to rank, but it is only ever a number, which
   // mostly leaves one candidate: "Buf{5}" is not Buf(const Buf&).
@@ -945,6 +953,8 @@ bool TypedChecker::mayUse(const Candidates &C, const FunctionDecl *F) {
 
 TypedChecker::Choice TypedChecker::resolve(Candidates &C, Operands &Args) {
   Choice Result;
+  if (C.SeveralBases)
+    return Result;
   bool Broken = llvm::any_of(Args, [](const Operand &O) { return !O; });
   if (!C.Templates.empty() && (Broken || !instantiate(C, Args)))
     return Result;
@@ -954,8 +964,14 @@ TypedChecker::Choice TypedChecker::resolve(Candidates &C, Operands &Args) {
       explain(C, Result, Args);
     return Result;
   }
-  const Candidate &Best = *llvm::find_if(
+  Candidate &Best = *llvm::find_if(
       Result.All, [&](const Candidate &F) { return F.F == Result.F; });
+  if (C.StaticOnly && (Best.F->isMethod() || C.lacksObject(Best.F))) {
+    Result.K = Choice::NoMatch;
+    Best.Reached = Result.Reached = Stage::NeedsObject;
+    explain(C, Result, Args);
+    return Result;
+  }
   for (size_t I = C.objectArgs(Best.F); I != Best.Fit.size(); ++I)
     Result.Args.push_back(
         apply(Args[I], Best.Fit[I], ConversionSite::Argument));
@@ -1007,6 +1023,7 @@ hir::Call *TypedChecker::callOn(const FunctionDecl *F, hir::Expr *Object,
 
 void TypedChecker::addMembers(Candidates &C, const RecordDecl *R,
                               llvm::StringRef Name) {
+  C.SeveralBases = !S.checkUnambiguousMember(R, Name, placesOf(C).Name);
   C.Scope = R = S.memberScope(R, Name);
   if (C.Written.empty())
     Sema::collectMethods(R, Name, C.Functions);

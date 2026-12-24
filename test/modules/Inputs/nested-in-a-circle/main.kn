@@ -1,0 +1,4 @@
+import std;
+import ds;
+struct F : ds::E { struct K : F { T k = 8; }; };
+int32_t main() { ds::E::I::J a{}; F::J::Own b{}; F::K::I::T c = 5; F::K d{}; std::println("{} {} {} {} {} {}", a.v, a.w, b.v, c, d.k, d.v); return 0; }

@@ -1681,23 +1681,21 @@ private:
   /// C++, lookup stops there: a member of a derived class hides every
   /// member of that name in its bases, overloads included.
   const RecordDecl *memberScope(const RecordDecl *R, llvm::StringRef Name);
+  using MemberClasses = llvm::SmallVector<const RecordDecl *, 2>;
   /// The class that declares Name among R and its bases, the bases
-  /// searched in order; null if none does. Other is set to a second
-  /// class that does, from another base: the name is ambiguous then.
+  /// searched in order; null if none does. Others gets the further
+  /// classes that do, from other bases: the name is ambiguous then.
   const RecordDecl *findDeclaringClass(const RecordDecl *R,
                                        llvm::StringRef Name,
-                                       const RecordDecl *&Other);
+                                       MemberClasses *Others = nullptr);
+  /// Whether Name is a member type of both A and B, and the same type.
+  bool isSameMemberType(const RecordDecl *A, const RecordDecl *B,
+                        llvm::StringRef Name);
   /// For a name D found by unqualified lookup: if it is a member of the
-  /// class of 'this' or of its bases, that the bases do not disagree.
+  /// class the code is in, or of one around it, that the bases do not
+  /// disagree.
   bool isMemberNameUnambiguous(const Decl *D, llvm::StringRef Name,
-                               llvm::SMLoc Loc) {
-    const auto *Field = llvm::dyn_cast<FieldDecl>(D);
-    const auto *Fn = llvm::dyn_cast<FunctionDecl>(D);
-    bool IsMember = (Field && Field->getParent()) ||
-                    (Fn && Fn->getParent());
-    const RecordDecl *R = IsMember ? implicitObjectClass() : nullptr;
-    return !R || checkUnambiguousMember(R, Name, Loc);
-  }
+                               llvm::SMLoc Loc);
   /// Reports, at Loc, a name that two bases of R declare and R does not.
   bool checkUnambiguousMember(const RecordDecl *R, llvm::StringRef Name,
                               llvm::SMLoc Loc);
