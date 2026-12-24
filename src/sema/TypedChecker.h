@@ -186,6 +186,10 @@ private:
   const FunctionDecl *findFunction(const Operand &From, QualType To,
                                    FunctionUse Use, bool &Ambiguous);
   const FunctionDecl *findReferenceFunction(const Operand &From, QualType To);
+  /// The conversion operators of From, those of its bases too, that can be
+  /// used here, and what templates of them make for a To.
+  llvm::SmallVector<const FunctionDecl *, 4>
+  conversionsOf(const Operand &From, QualType To, FunctionUse Use);
   hir::Expr *toBool(const Operand &From);
   /// Whether O is a bool, or an object with an operator bool.
   bool isCondition(const Operand &O);
@@ -290,7 +294,6 @@ private:
                       const RecordDecl *Naming = nullptr);
   Operand callOperator(llvm::StringRef Spelling, Operands &Args, Expr *E,
                        unsigned Markers = 0,
-                       llvm::ArrayRef<FunctionDecl *> Extra = {},
                        const FunctionDecl **Chosen = nullptr,
                        llvm::SmallVectorImpl<hir::Expr *> *Converted = nullptr);
   /// F, which takes nothing but the object: a conversion operator, "->".

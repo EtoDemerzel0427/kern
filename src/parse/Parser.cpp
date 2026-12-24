@@ -1827,7 +1827,8 @@ UsingMember *Parser::parseMemberUsing(AccessSpecifier Access) {
   Token Name = cur();
   llvm::StringRef Text;
   if (cur().is(tok::kw_operator)) {
-    Text = parseOperatorName();
+    Text = parseOperatorName("a class has the conversion operators of its "
+                             "bases already, without a using-declaration");
     if (Text.empty())
       return nullptr;
   } else if (cur().is(tok::identifier)) {
@@ -2733,10 +2734,8 @@ TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
     return nullptr;
   if (!checkPacksDeducible(Start, Params, F))
     return nullptr;
-  if (F->isDestructor() || F->isConversion()) {
-    error(Start, F->isDestructor() ? "a destructor cannot be a template"
-                                   : "a conversion operator template is not "
-                                     "implemented yet");
+  if (F->isDestructor()) {
+    error(Start, "a destructor cannot be a template");
     return nullptr;
   }
   // Only the special members can be what the compiler would write, and a
@@ -3393,6 +3392,14 @@ Decl *Parser::parseDeclAfterAttributes(llvm::SMLoc Start) {
     consume(); // '::'
     llvm::StringRef Path = Ctx.copyString(CtorPath);
     ClassScope InClass(*this, Path);
+    // "C::operator T() const { }": so is this one.
+    if (cur().is(tok::kw_operator) && !IsExternC && !IsConstinit) {
+      PendingConstexpr = IsConstexpr;
+      FunctionDecl *F = parseConversionOperator(Start, /*OutOfClass=*/true);
+      if (F)
+        F->setQualifier(Path, QualifierLoc);
+      return F;
+    }
     bool IsDestructor = tryConsume(tok::tilde);
     if (cur().isNot(tok::identifier) || cur().getText() != Qualifier.getText() ||
         peek().isNot(tok::l_paren)) {
@@ -4313,45 +4320,12 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
   case tok::kw_operator: {
     // No return type in front: "operator T()", which turns the object
     // into a T.
-    Token Op = consume();
-    if (typeNameLength() == 0 &&
-        !cur().isOneOf(tok::kw_const, tok::kw_typename, tok::kw_decltype,
-                       tok::kw_auto)) {
-      error(Op.getLocation(),
-            "an operator function needs its return type in front, as in "
-            "'bool operator==(...)'; only a conversion operator, 'operator "
-            "T()', starts with 'operator'");
-      return nullptr;
+    FunctionDecl *F = parseConversionOperator(Start, /*OutOfClass=*/false);
+    if (F) {
+      F->setAccess(Access);
+      if (ImplicitLoc.isValid() && F->isConversion())
+        F->setConverting();
     }
-    TypeRepr *To = parseType();
-    if (!To)
-      return nullptr;
-    if (cur().isNot(tok::l_paren)) {
-      errorAtCur("expected '()' after the type a conversion operator "
-                 "converts to");
-      return nullptr;
-    }
-    std::string Name = "operator ";
-    {
-      llvm::raw_string_ostream OS(Name);
-      printTypeRepr(To, OS);
-    }
-    FunctionDecl *F = parseFunctionAfterName(
-        Start, To, Op, /*IsExternC=*/false, /*IsMember=*/true,
-        Ctx.copyString(Name));
-    if (!F)
-      return nullptr;
-    F->setAccess(Access);
-    // The declaration has been read to its end, so it is kept after this
-    // error: nothing has to be skipped.
-    if (F->getParams().size() != F->isExplicitObject() || F->isVariadic()) {
-      error(Op.getLocation(), "a conversion operator takes no parameters: "
-                              "it converts the object it is called on");
-      return F;
-    }
-    F->setConversion();
-    if (ImplicitLoc.isValid())
-      F->setConverting();
     return F;
   }
   default:
@@ -4542,7 +4516,7 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
 // param-list:
 //   param (',' param)* (',' '...')?
 //   '...'
-llvm::StringRef Parser::parseOperatorName() {
+llvm::StringRef Parser::parseOperatorName(const char *TypeName) {
   consume(); // 'operator'
   Token Op = cur();
   switch (Op.getKind()) {
@@ -4620,8 +4594,7 @@ llvm::StringRef Parser::parseOperatorName() {
     return "operator->";
   default:
     if (isTypeStart(Op))
-      errorAtCur("a conversion operator is written without a return type in "
-                 "front and inside its class: 'operator T() const { ... }'");
+      errorAtCur(TypeName);
     else if (Op.is(tok::kw_delete))
       errorAtCur("Kern has no 'operator delete': memory is freed with "
                  "'std::deallocate', and a type that needs its own "
@@ -4631,6 +4604,45 @@ llvm::StringRef Parser::parseOperatorName() {
       errorAtCur("expected an operator after 'operator'");
     return {};
   }
+}
+
+FunctionDecl *Parser::parseConversionOperator(llvm::SMLoc Start,
+                                              bool OutOfClass) {
+  Token Op = consume();
+  if (typeNameLength() == 0 && !cur().isOneOf(tok::kw_const, tok::kw_typename,
+                                              tok::kw_decltype, tok::kw_auto)) {
+    error(Op.getLocation(),
+          "an operator function needs its return type in front, as in "
+          "'bool operator==(...)'; only a conversion operator, 'operator "
+          "T()', starts with 'operator'");
+    return nullptr;
+  }
+  TypeRepr *To = parseType();
+  if (!To)
+    return nullptr;
+  if (cur().isNot(tok::l_paren)) {
+    errorAtCur("expected '()' after the type a conversion operator "
+               "converts to");
+    return nullptr;
+  }
+  std::string Name = "operator ";
+  {
+    llvm::raw_string_ostream OS(Name);
+    printTypeRepr(To, OS);
+  }
+  FunctionDecl *F = parseFunctionAfterName(Start, To, Op, /*IsExternC=*/false,
+                                           /*IsMember=*/true,
+                                           Ctx.copyString(Name), OutOfClass);
+  if (!F)
+    return nullptr;
+  // The declaration has been read to its end, so it is kept after this
+  // error: nothing has to be skipped.
+  if (F->getParams().size() != F->isExplicitObject() || F->isVariadic())
+    error(Op.getLocation(), "a conversion operator takes no parameters: "
+                            "it converts the object it is called on");
+  else
+    F->setConversion();
+  return F;
 }
 
 FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,

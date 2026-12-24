@@ -88,3 +88,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [dcl.asm] 9.10、[dcl.link] 9.11、[dcl.attr] 9.12（`asm`、`extern "C"`、属性），第 9 章到此审完 | `docs/audit/dcl.attr.md` | `test/audit/dcl-attr.kn`，C++ 的在 `test/audit/Inputs/dcl-attr.cpp` | 2026-12-23 |
 | [module] 第 10 章（模块单元、`export`、`import`、实例化时看得见什么、可达性） | `docs/audit/module.md` | `test/audit/module.kn`，C++ 的在 `test/audit/Inputs/module.cpp` | 2026-12-23 |
 | [class] 11.1～11.4.3（类的定义、性质、类名、成员的一般规则、成员函数） | `docs/audit/class.general.md` | `test/audit/class-general.kn`，C++ 的在 `test/audit/Inputs/class-general.cpp` | 2026-12-23 |
+| [class] 11.4.4～11.4.8（特殊成员函数、构造、拷贝和赋值、析构、转换） | `docs/audit/class.special.md` | `test/audit/class-special.kn`，C++ 的在 `test/audit/Inputs/class-special.cpp` | 2026-12-23 |

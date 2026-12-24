@@ -294,6 +294,7 @@ std::string kern::getSymbolName(const FunctionDecl *F) {
     // "operator T()": cv and the type, as in the Itanium C++ ABI.
     Name += "ocv";
     mangleType(F->getReturnType(), Name);
+    mangleTemplateArgs(F, Name);
   } else if (F->isOperator()) {
     // One made from a template is another function than one written out
     // with the same parameters.

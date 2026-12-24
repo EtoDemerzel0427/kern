@@ -1,0 +1,15 @@
+import std;
+
+// Only the instances below use it.
+int32_t twice(int32_t v) { return v * 2; }
+
+export struct Base {
+    int32_t v = 4;
+    implicit operator int32_t() const;
+    template <typename T> requires std::same_as<T, double> || std::same_as<T, int64_t>
+    implicit operator T() const { return T(twice(v)); }
+    implicit virtual operator std::string() const { return std::string("base"); }
+    virtual ~Base() = default;
+};
+
+Base::operator int32_t() const { return v; }

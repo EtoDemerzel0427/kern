@@ -22,7 +22,7 @@ struct V {
     operator int32_t() const;
     implicit operator bool() const;
     int32_t operator int32_t() const;
-    // CHECK: operators.kn:[[@LINE-1]]:22: error: a conversion operator is written without a return type in front and inside its class: 'operator T() const { ... }'
+    // CHECK: operators.kn:[[@LINE-1]]:22: error: a conversion operator is written without a return type in front: 'operator T() const { ... }'
     operator 5();
     // CHECK: operators.kn:[[@LINE-1]]:5: error: an operator function needs its return type in front, as in 'bool operator==(...)'; only a conversion operator, 'operator T()', starts with 'operator'
     operator int32_t(int32_t scale) const;

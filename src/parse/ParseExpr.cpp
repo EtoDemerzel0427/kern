@@ -77,6 +77,10 @@ static std::optional<BinaryOpInfo> getBinaryOpInfo(tok::TokenKind Kind) {
 
 static const unsigned LowestBinaryPrec = 1;
 
+static const char *const CalledConversion =
+    "a conversion operator is not called by its name; write 'T(object)' to "
+    "convert an object to a T";
+
 static std::optional<BinaryOp> getAssignmentOp(tok::TokenKind Kind) {
   switch (Kind) {
   case tok::equal:
@@ -433,7 +437,7 @@ Expr *Parser::parsePostfix(Expr *Base) {
       // ([over.oper.general]/1).
       if (cur().is(tok::kw_operator) && !SaysTemplate) {
         llvm::SMLoc NameLoc = cur().getLocation();
-        llvm::StringRef OpName = parseOperatorName();
+        llvm::StringRef OpName = parseOperatorName(CalledConversion);
         if (OpName.empty())
           return nullptr;
         Base = Ctx.create<MemberExpr>(Base, IsArrow, OpName, NameLoc,
@@ -481,7 +485,7 @@ Expr *Parser::parsePostfix(Expr *Base) {
           peek().is(tok::kw_operator)) {
         consume(); // '::'
         llvm::SMLoc NameLoc = cur().getLocation();
-        llvm::StringRef OpName = parseOperatorName();
+        llvm::StringRef OpName = parseOperatorName(CalledConversion);
         if (OpName.empty())
           return nullptr;
         auto *Member = Ctx.create<MemberExpr>(Base, IsArrow, OpName, NameLoc,
@@ -761,7 +765,7 @@ Expr *Parser::parseEnumerator(TypeRepr *Type, llvm::SMLoc Start) {
   // "Base::operator=(o)", "S::operator()(x)"
   if (cur().is(tok::kw_operator)) {
     llvm::SMLoc NameLoc = cur().getLocation();
-    llvm::StringRef OpName = parseOperatorName();
+    llvm::StringRef OpName = parseOperatorName(CalledConversion);
     if (OpName.empty())
       return nullptr;
     return Ctx.create<EnumeratorExpr>(Type, OpName, NameLoc,
@@ -1570,7 +1574,7 @@ Expr *Parser::parsePrimary() {
 
   // "operator+(a, b)": the operator function named, as any function is.
   if (cur().is(tok::kw_operator)) {
-    llvm::StringRef Name = parseOperatorName();
+    llvm::StringRef Name = parseOperatorName(CalledConversion);
     if (Name.empty())
       return nullptr;
     noteNameUse(Name, rangeFrom(Start));

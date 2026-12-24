@@ -351,7 +351,9 @@ const RecordDecl *Sema::findDeclaringClass(const RecordDecl *R,
                                             llvm::StringRef Name,
                                             const RecordDecl *&Other) {
   askMethods(R, Name);
-  if (declaresMember(R, Name))
+  // Assignment is never taken from a base: every class has its own,
+  // declared or not, as in C++.
+  if (declaresMember(R, Name) || Name == "operator=")
     return R;
   askBases(R);
   SubobjectGraph G(R);
@@ -3583,7 +3585,7 @@ void Sema::buildVTable(RecordDecl *R) {
       // It would be the overrider, and there is no 'this' for it to be
       // chosen by ([class.virtual]/2).
       for (const FunctionDecl *C : Candidates)
-        if (C->getName() == M->getName() && clashesWithObjectParam(M, C)) {
+        if (haveSameName(C, M) && clashesWithObjectParam(M, C)) {
           error(M->getNameLoc(),
                 "'" + M->getName() + "' has an explicit object parameter, so "
                 "it cannot override '" + C->getParent()->getQualifiedName() +
@@ -3596,8 +3598,7 @@ void Sema::buildVTable(RecordDecl *R) {
     }
     llvm::SmallVector<const FunctionDecl *, 2> Matches;
     for (const FunctionDecl *C : Candidates)
-      if (!C->isDestructor() && C->getName() == M->getName() &&
-          haveSameParams(C, M))
+      if (!C->isDestructor() && haveSameName(C, M) && haveSameParams(C, M))
         Matches.push_back(C);
     // An override returns what the function it overrides returns, so the
     // type has to be written ([dcl.spec.auto.general]/14).
@@ -3798,18 +3799,10 @@ bool Sema::haveSameSignature(const FunctionDecl *A, const FunctionDecl *B) {
 void Sema::collectMethods(const RecordDecl *R, llvm::StringRef Name,
                           llvm::SmallVectorImpl<FunctionDecl *> &Out) {
   // The nearest class that declares the name; its overloads hide those of
-  // the bases. Assignment is never taken from a base: every class has
-  // its own, declared or not, as in C++.
+  // the bases. Assignment is not taken from a base (findDeclaringClass).
   const RecordDecl *C = Name == "operator=" ? R : declaringClass(R, Name);
-  if (!C || !declaresMember(C, Name))
-    return;
-  if (Name == "operator=") {
-    for (FunctionDecl *M : C->getMethods())
-      if (M->getName() == Name)
-        Out.push_back(M);
-    return;
-  }
-  memberOverloads(C, Name, &Out, nullptr);
+  if (C && declaresMember(C, Name))
+    memberOverloads(C, Name, &Out, nullptr);
 }
 
 namespace {
@@ -3877,6 +3870,12 @@ bool sameTemplateSignature(const TemplateDecl *A, const TemplateDecl *B) {
             templateText(Q->getTypeRepr()->getRange(), B))
       return false;
   }
+  // A conversion operator is named by the type it converts to.
+  if (F->isConversion() &&
+      (!G->isConversion() ||
+       templateText(F->getReturnTypeRepr()->getRange(), A) !=
+           templateText(G->getReturnTypeRepr()->getRange(), B)))
+    return false;
   const Expr *RA = A->getRequiresClause(), *RB = B->getRequiresClause();
   if (!RA != !RB)
     return false;
@@ -3884,6 +3883,50 @@ bool sameTemplateSignature(const TemplateDecl *A, const TemplateDecl *B) {
          templateText(RA->getRange(), A) == templateText(RB->getRange(), B);
 }
 } // namespace
+
+bool Sema::haveSameName(const FunctionDecl *A, const FunctionDecl *B) {
+  if (!A->isConversion() || !B->isConversion())
+    return A->getName() == B->getName();
+  return A->getReturnType() && A->getReturnType() == B->getReturnType();
+}
+
+void Sema::collectConversions(
+    const RecordDecl *R, llvm::SmallVectorImpl<FunctionDecl *> &Out,
+    llvm::SmallVectorImpl<TemplateDecl *> *Templates) {
+  auto Add = [&](const RecordDecl *C) {
+    for (FunctionDecl *M : C->getMethods())
+      if (M->isConversion() && !llvm::is_contained(Out, M))
+        Out.push_back(M);
+    if (Templates)
+      for (TemplateDecl *T : C->getMemberTemplates())
+        if (cast<FunctionDecl>(T->getPattern())->isConversion() &&
+            !llvm::is_contained(*Templates, T))
+          Templates->push_back(T);
+  };
+  if (R->getBaseFields().empty())
+    return Add(R);
+  SubobjectGraph G(R);
+  for (const SubobjectGraph::Node &N : G.nodes())
+    Add(N.Class);
+  llvm::SmallVector<FunctionDecl *, 4> All(Out.begin(), Out.end());
+  llvm::erase_if(Out, [&](const FunctionDecl *M) {
+    return llvm::any_of(All, [&](const FunctionDecl *Nearer) {
+      return haveSameName(Nearer, M) && Nearer->getParent() != M->getParent() &&
+             Nearer->getParent()->derivesFrom(M->getParent());
+    });
+  });
+  if (!Templates)
+    return;
+  llvm::SmallVector<TemplateDecl *, 2> AllTemplates(Templates->begin(),
+                                                    Templates->end());
+  llvm::erase_if(*Templates, [&](const TemplateDecl *T) {
+    return llvm::any_of(AllTemplates, [&](const TemplateDecl *Nearer) {
+      return Nearer->getOuterClass() != T->getOuterClass() &&
+             Nearer->getOuterClass()->derivesFrom(T->getOuterClass()) &&
+             sameTemplateSignature(Nearer, T);
+    });
+  });
+}
 
 void Sema::memberOverloads(const RecordDecl *C, llvm::StringRef Name,
                            llvm::SmallVectorImpl<FunctionDecl *> *Methods,
@@ -3911,6 +3954,10 @@ void Sema::memberOverloads(const RecordDecl *C, llvm::StringRef Name,
     memberOverloads(B, Name, Methods ? &FromBase : nullptr,
                     Templates ? &TemplatesFromBase : nullptr);
     for (FunctionDecl *M : FromBase) {
+      // "using A::operator=;" is for what else can be assigned: assigning
+      // an A would change that part of the object only.
+      if (M == B->getCopyAssignment() || M == B->getMoveAssignment())
+        continue;
       // "using A::f; int64_t f(int64_t);": the class's own f hides an f
       // of the base with the same parameters, as it would override it.
       bool Hidden = false;
@@ -3948,6 +3995,9 @@ Decl *Sema::firstMemberFunction(const RecordDecl *C, llvm::StringRef Name) {
 }
 
 bool Sema::hasMemberFunction(const RecordDecl *C, llvm::StringRef Name) {
+  // Every class has one, or a reason why it does not.
+  if (Name == "operator=")
+    return true;
   llvm::SmallVector<FunctionDecl *, 4> Methods;
   llvm::SmallVector<TemplateDecl *, 2> Templates;
   memberOverloads(C, Name, &Methods, &Templates);
@@ -4134,7 +4184,7 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
           return false;
       return true;
     };
-    if (Prev->getName() == M->getName() && Prev->getReturnType() &&
+    if (haveSameName(Prev, M) && Prev->getReturnType() &&
         Prev->isStatic() != M->isStatic() && SameParamTypes() &&
         sameConstraint(Prev->getRequiresClause(), M->getRequiresClause())) {
       error(M->getNameLoc(),
@@ -4147,7 +4197,7 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
     }
     // "f(this S& self)" and "f()": the same function to every call, unless
     // the objects they take differ ([basic.scope.scope]/3).
-    if (Prev->getName() == M->getName() && Prev->getReturnType() &&
+    if (haveSameName(Prev, M) && Prev->getReturnType() &&
         Prev->isExplicitObject() != M->isExplicitObject() &&
         clashesWithObjectParam(M->isExplicitObject() ? M : Prev,
                                M->isExplicitObject() ? Prev : M) &&
@@ -4163,7 +4213,7 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
     // "f() &" and "f() const": with the same parameters either all have
     // '&' or '&&' or none do, as in C++, since a call on an rvalue could
     // not choose between "f() &&" and "f() const".
-    if (Prev->getName() == M->getName() && Prev->getReturnType() &&
+    if (haveSameName(Prev, M) && Prev->getReturnType() &&
         (Prev->getRefQualifier() == FunctionDecl::RefQualifier::None) !=
             (M->getRefQualifier() == FunctionDecl::RefQualifier::None) &&
         Prev->getParams().size() == M->getParams().size() &&
@@ -4184,7 +4234,7 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
     }
     // Two that require different things of the class are told apart by
     // which requirement holds.
-    if (Prev->getName() == M->getName() && Prev->getReturnType() &&
+    if (haveSameName(Prev, M) && Prev->getReturnType() &&
         haveSameParams(Prev, M) && Prev->isConst() == M->isConst() &&
         sameConstraint(Prev->getRequiresClause(), M->getRequiresClause())) {
       error(M->getNameLoc(), "'" + R->getName() + "' already has a member "
@@ -4357,8 +4407,10 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
   bool IsCopyOrMove = false, IsMove = false;
   if (Op == "=") {
     QualType P = Params.back()->getType();
-    IsCopyOrMove =
-        P.getNonReferenceType().getType() == R->getType().getType();
+    // A template is never one of them: it does not take part when an
+    // object of the class is assigned (TypedChecker::instantiate).
+    IsCopyOrMove = !F->getTemplate() && !IsPattern &&
+                   P.getNonReferenceType().getType() == R->getType().getType();
     IsMove = IsCopyOrMove && P->isRValueReference();
     if (IsCopyOrMove && !checkCopySource(F, R, P))
       return false;
@@ -4463,7 +4515,7 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
     return;
   // Those of the class it can be.
   for (FunctionDecl *M : R->getMemberFunctions())
-    if (M->getName() == F->getName() || F->isConstructor())
+    if (M->getName() == F->getName() || F->isConstructor() || F->isConversion())
       askSignature(M);
   FunctionDecl *Decl = nullptr;
   if (F->isConstructor()) {
@@ -4490,7 +4542,18 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
     }
   } else {
     llvm::SmallVector<FunctionDecl *, 4> Named;
-    collectMethods(R, F->getName(), Named);
+    for (FunctionDecl *M : R->getMethods())
+      if (haveSameName(M, F))
+        Named.push_back(M);
+    if (Named.empty() && F->isConversion()) {
+      error(F->getNameLoc(), "'" + R->getName() +
+                                 "' has no conversion operator to '" +
+                                 toString(F->getReturnType()) +
+                                 "'; it must be declared inside the class");
+      note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      F->setReturnType({});
+      return;
+    }
     if (Named.empty()) {
       error(F->getNameLoc(),
             "'" + R->getName() + "' has no member function '" + F->getName() +
@@ -5380,8 +5443,10 @@ llvm::SmallVector<QualType, 2> Sema::integralConversions(const Operand &O) {
   QualType From = O.type();
   requireComplete(From, nullptr);
   llvm::SmallVector<QualType, 2> Types;
-  for (const FunctionDecl *M : From->getRecordDecl()->getMethods()) {
-    if (!M->isConversion() || !M->isConverting() || !M->getReturnType() ||
+  llvm::SmallVector<FunctionDecl *, 4> Conversions;
+  collectConversions(From->getRecordDecl(), Conversions);
+  for (const FunctionDecl *M : Conversions) {
+    if (!M->isConverting() || !M->getReturnType() ||
         !M->acceptsObject(From.isConst(), !O.isLValue()))
       continue;
     QualType To = M->getReturnType().getNonReferenceType().withoutConst();

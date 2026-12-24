@@ -150,10 +150,13 @@ hir::Expr *TypedChecker::returned(Operand O, QualType T) {
     O = settle(O);
     if (!O || O.type()->isVoid())
       return O.E;
+    const FunctionDecl *F = S.CurFunction;
     S.error(E->getLoc(),
-            "'" + S.CurFunction->getName() +
-                "' returns 'void' and cannot return a value of type '" +
-                toString(O.type()) + "'",
+            (F->isConstructor() ? "a constructor"
+             : F->isDestructor()
+                 ? "a destructor"
+                 : "'" + F->getName().str() + "' returns 'void' and") +
+                " cannot return a value of type '" + toString(O.type()) + "'",
             E->getRange());
     return fail("a value where none is returned");
   }
@@ -550,22 +553,23 @@ const FunctionDecl *TypedChecker::findFunction(const Operand &From, QualType To,
   if (Ty.getType() == To.getType())
     return nullptr;
   // How well From fits what the function is called with, and then how well
-  // what it gives fits To.
+  // what it gives fits To ([over.match.best.general]/2).
   struct Candidate {
     const FunctionDecl *F;
-    int Object, Rank;
+    int Argument, Result;
   };
   llvm::SmallVector<Candidate, 4> Found;
-  auto Consider = [&](const FunctionDecl *F, int Object, int Rank) {
-    if (Rank >= 0 && F->getReturnType() && S.checkMemberConstraint(F, nullptr))
-      Found.push_back({F, Object, Rank});
+  auto Consider = [&](const FunctionDecl *F, int Argument, int Result) {
+    if (Argument >= 0 && F->getReturnType() &&
+        S.checkMemberConstraint(F, nullptr))
+      Found.push_back({F, Argument, Result});
   };
   if (To->isRecord()) {
     const RecordDecl *R = To->getRecordDecl();
     // One conversion through a function at a time (spec §5.2).
     auto Constructor = [&](const FunctionDecl *F) {
-      Consider(F, 0, convert(From, F->getParams()[0]->getType(), NoFunctions)
-                         .Rank);
+      Consider(F, convert(From, F->getParams()[0]->getType(), NoFunctions).Rank,
+               0);
     };
     for (const FunctionDecl *F : R->getConstructors())
       if (F->isConverting())
@@ -577,9 +581,8 @@ const FunctionDecl *TypedChecker::findFunction(const Operand &From, QualType To,
       }
   }
   if (Ty->isRecord())
-    for (const FunctionDecl *F : Ty->getRecordDecl()->getMethods()) {
-      if (!F->isConversion() || !F->getReturnType() ||
-          !(F->isConverting() || Use == AnyFunctions) ||
+    for (const FunctionDecl *F : conversionsOf(From, To, Use)) {
+      if (!F->getReturnType() ||
           !F->acceptsObject(Ty.isConst(), !From.isLValue()))
         continue;
       int Object = !Ty.isConst() && F->takesConstObject() ? 1 : 0;
@@ -590,9 +593,9 @@ const FunctionDecl *TypedChecker::findFunction(const Operand &From, QualType To,
         Consider(F, Object, 2);
     }
   auto Beats = [&](const Candidate &A, const Candidate &B) {
-    if (A.F->isConversion() && B.F->isConversion() && A.Object != B.Object)
-      return A.Object < B.Object;
-    return A.Rank != B.Rank ? A.Rank < B.Rank : S.winsTie(A.F, B.F);
+    if (A.Argument != B.Argument)
+      return A.Argument < B.Argument;
+    return A.Result != B.Result ? A.Result < B.Result : S.winsTie(A.F, B.F);
   };
   for (const Candidate &C : Found)
     if (llvm::all_of(Found, [&](const Candidate &Other) {
@@ -603,14 +606,31 @@ const FunctionDecl *TypedChecker::findFunction(const Operand &From, QualType To,
   return nullptr;
 }
 
+llvm::SmallVector<const FunctionDecl *, 4>
+TypedChecker::conversionsOf(const Operand &From, QualType To, FunctionUse Use) {
+  llvm::SmallVector<FunctionDecl *, 4> Functions;
+  llvm::SmallVector<TemplateDecl *, 2> Templates;
+  Sema::collectConversions(From.type()->getRecordDecl(), Functions, &Templates);
+  auto Counts = [&](const FunctionDecl *F) {
+    return F->isConverting() || Use == AnyFunctions;
+  };
+  llvm::SmallVector<const FunctionDecl *, 4> Out;
+  llvm::copy_if(Functions, std::back_inserter(Out), Counts);
+  for (const TemplateDecl *T : Templates)
+    if (Counts(cast<FunctionDecl>(T->getPattern())))
+      if (const FunctionDecl *F = S.deduceConversionTo(T, To, From.loc()))
+        Out.push_back(F);
+  return Out;
+}
+
 const FunctionDecl *
 TypedChecker::findReferenceFunction(const Operand &From, QualType To) {
   const FunctionDecl *Best = nullptr;
   if (!From.isRecord())
     return Best;
   bool Const = From.type().isConst();
-  for (const FunctionDecl *F : From.type()->getRecordDecl()->getMethods()) {
-    if (!F->isConversion() || !F->isConverting() || !F->getReturnType() ||
+  for (const FunctionDecl *F : conversionsOf(From, To, ImplicitFunctions)) {
+    if (!F->getReturnType() ||
         categoryOf(F->getReturnType()) != Category::Place ||
         !F->acceptsObject(Const, !From.isLValue()))
       continue;
@@ -649,7 +669,12 @@ hir::Expr *TypedChecker::throughFunction(const Operand &From,
     Made->Implied = true;
     return Made;
   }
-  hir::Call *Made = callOn(F, From.E, From.Syntax);
+  // The operator may be one of a base the object has twice.
+  hir::Call *Made =
+      F->isInClosure() ||
+              onlyOneBase(From.type(), F->getParent()->getType(), Loc)
+          ? callOn(F, From.E, From.Syntax)
+          : nullptr;
   if (!Made)
     return nullptr;
   Made->Implied = true;
@@ -737,7 +762,10 @@ bool TypedChecker::instantiate(Candidates &C, Operands &Args) {
     FunctionDecl *F = S.instantiateFunction(T, Deduced, At.Name);
     if (!F)
       return false;
-    if (!C.Made || !takesOwnClass(F, C.Made))
+    // An object of the class itself is copied or moved by what is there for
+    // that, never by a template.
+    const RecordDecl *Own = C.Name == "operator=" ? C.Naming : C.Made;
+    if (!Own || !takesOwnClass(F, Own))
       C.Functions.push_back(F);
   }
   return true;
@@ -964,8 +992,12 @@ hir::Call *TypedChecker::callOn(const FunctionDecl *F, hir::Expr *Object,
   Choice Only;
   Only.K = Choice::Found;
   Only.F = F;
-  if (F->isMethod())
-    return makeCall(Only, place(Object), E);
+  if (F->isMethod()) {
+    hir::Call *Call = makeCall(Only, place(Object), E);
+    if (Call)
+      Call->Virtual = true;
+    return Call;
+  }
   // "operator bool(this const T& self)"
   Only.Args.push_back(initialize(typed(Object, E),
                                  F->getParams()[0]->getType(),
@@ -982,6 +1014,10 @@ void TypedChecker::addMembers(Candidates &C, const RecordDecl *R,
   Sema::memberOverloads(R, Name, nullptr, &Templates);
   for (const TemplateDecl *T : Templates)
     C.Templates.push_back({T, true});
+  if (Name == "operator=" && C.Written.empty())
+    for (FunctionDecl *F : {R->getCopyAssignment(), R->getMoveAssignment()})
+      if (F && F->isImplicit())
+        C.Functions.push_back(F);
 }
 
 void TypedChecker::addModule(Candidates &C, const ModuleDecl *M,
@@ -1013,17 +1049,16 @@ void TypedChecker::addFriends(Candidates &C, llvm::StringRef Name,
     C.Templates.push_back({T, false});
 }
 
-Operand TypedChecker::callOperator(
-    llvm::StringRef Spelling, Operands &Args, Expr *E, unsigned Markers,
-    llvm::ArrayRef<FunctionDecl *> Extra, const FunctionDecl **Chosen,
-    llvm::SmallVectorImpl<hir::Expr *> *Converted) {
+Operand
+TypedChecker::callOperator(llvm::StringRef Spelling, Operands &Args, Expr *E,
+                           unsigned Markers, const FunctionDecl **Chosen,
+                           llvm::SmallVectorImpl<hir::Expr *> *Converted) {
   std::string Name = ("operator" + Spelling).str();
   Candidates C;
   C.As = Candidates::Operator;
   C.Name = Name;
   C.Site = E;
   C.Markers = Markers;
-  C.Functions.append(Extra.begin(), Extra.end());
   if (Args[0].isRecord()) {
     C.HasObject = true;
     C.Naming = Args[0].type()->getRecordDecl();
@@ -1374,6 +1409,14 @@ Operand TypedChecker::call(CallExpr *E) {
     C.HasObject = true;
     Args.insert(Args.begin(), Object);
   }
+  // "Base::operator=(o)", which the compiler may have written.
+  bool Assigns = Object && C.Name == "operator=";
+  if (Assigns && !S.checkSettled(C.Scope, E->getLoc(), E->getRange()))
+    return {};
+  if (Assigns && C.Functions.empty() && C.Templates.empty()) {
+    S.reportNotAssignable(C.Scope, E->getLoc(), E->getRange());
+    return invalid("no assignment");
+  }
   Choice Found = resolve(C, Args);
   if (!Found)
     return invalid(Found.K == Choice::Ambiguous ? "an ambiguous call"
@@ -1390,6 +1433,13 @@ Operand TypedChecker::call(CallExpr *E) {
                              E, Naming);
   if (!Call)
     return {};
+  if (Assigns && Found.F->isDefaulted()) {
+    const RecordDecl *R = Found.F->getParent();
+    return typed(make<hir::AssignClass>(
+                     toBase(place(Object.E), R), Found.Args.back(),
+                     Found.F == R->getMoveAssignment(), Call->Ty, E->getLoc()),
+                 E);
+  }
   Call->Virtual = Virtual;
   Call->Site = E->getSiteLoc(/*CallsObject=*/false);
   return typed(Call, E);
@@ -1897,20 +1947,22 @@ Operand TypedChecker::assignClass(BinaryExpr *E, Operand To) {
   Operand From = check(E->getRHS());
   if (!Changes || (Plain && !S.checkSettled(R, E->getOpLoc(), E->getRange())))
     return {};
-  llvm::SmallVector<FunctionDecl *, 4> Declared, Implicit;
+  llvm::SmallVector<FunctionDecl *, 4> Declared;
+  llvm::SmallVector<TemplateDecl *, 2> Templates;
   if (Plain) {
-    Sema::collectMethods(R, "operator=", Declared);
-    for (FunctionDecl *F : {R->getCopyAssignment(), R->getMoveAssignment()})
-      if (F && F->isImplicit())
-        Implicit.push_back(F);
-    if (Declared.empty() && Implicit.empty()) {
+    Sema::memberOverloads(R, "operator=", &Declared, &Templates);
+    // They have no say in assigning an object of the class itself.
+    if (From && From.isRecord() && From.type()->getRecordDecl() == R)
+      Templates.clear();
+    if (Declared.empty() && Templates.empty() && !R->getCopyAssignment() &&
+        !R->getMoveAssignment()) {
       S.reportNotAssignable(R, E->getOpLoc(), E->getLHS()->getRange());
       return invalid("no assignment");
     }
     if (!From)
       return From;
     // A class that is copied bit by bit is stored like a number.
-    if (Declared.empty() && R->hasTrivialCopy()) {
+    if (Declared.empty() && Templates.empty() && R->hasTrivialCopy()) {
       Operand O = settle(From, T);
       if (!O)
         return {};
@@ -1933,8 +1985,8 @@ Operand TypedChecker::assignClass(BinaryExpr *E, Operand To) {
   Operands Args{To, From};
   const FunctionDecl *F = nullptr;
   llvm::SmallVector<hir::Expr *, 2> Converted;
-  Operand Result = callOperator(getSpelling(E->getOp()), Args, E, 0, Implicit,
-                                &F, &Converted);
+  Operand Result =
+      callOperator(getSpelling(E->getOp()), Args, E, 0, &F, &Converted);
   if (!Result)
     return {};
   // "shape = circle" through the copy assignment of Shape.

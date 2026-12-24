@@ -536,6 +536,15 @@ private:
   /// told apart by a call, so they are either the same function declared
   /// twice or an error.
   static bool haveSameParams(const FunctionDecl *A, const FunctionDecl *B);
+  /// Whether A and B have one name. That of a conversion operator is the
+  /// type it converts to, however it is written ([class.conv.fct]).
+  static bool haveSameName(const FunctionDecl *A, const FunctionDecl *B);
+  /// The conversion operators an object of class R has: those of R, and of
+  /// its bases as far as no class nearer the object has one to the same
+  /// type ([class.conv.fct]).
+  static void collectConversions(
+      const RecordDecl *R, llvm::SmallVectorImpl<FunctionDecl *> &Out,
+      llvm::SmallVectorImpl<TemplateDecl *> *Templates = nullptr);
   /// Every member function of R with the given name.
   static void collectMethods(const RecordDecl *R, llvm::StringRef Name,
                              llvm::SmallVectorImpl<FunctionDecl *> &Out);
@@ -1238,6 +1247,9 @@ private:
     llvm::SMRange Range;
     /// For "a++": the parameters after those that receive an argument.
     unsigned MarkerParams = 0;
+    /// For a conversion operator template, called without arguments: the
+    /// type it is to convert to.
+    QualType Result;
   };
   //===--- Constraints (spec §8.7) ----------------------------------------===//
 
@@ -1418,6 +1430,10 @@ private:
   /// null if T does not take O (the template arguments cannot be worked
   /// out from it, or the constraint does not hold).
   FunctionDecl *deduceConversion(const TemplateDecl *T, const Operand &O);
+  /// What conversion operator template T makes to convert to To
+  /// ([temp.deduct.conv]), null if it does not.
+  FunctionDecl *deduceConversionTo(const TemplateDecl *T, QualType To,
+                                   llvm::SMLoc Loc);
   /// The member templates of a class: what they belong to (module, file),
   /// and the checks of what is written, once for a class template.
   void declareMemberTemplates(RecordDecl *R, TranslationUnit *File);

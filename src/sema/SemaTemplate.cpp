@@ -2651,6 +2651,99 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                      .of(Pack->getPacks())
                : 0;
   };
+  // What the type A, given for the written type P, says about the
+  // parameters; false if it cannot be one.
+  auto Learn = [&](const TypeRepr *P, QualType A, llvm::SMLoc At,
+                   llvm::SMRange Around) {
+    const auto *Ref = dyn_cast<ReferenceTypeRepr>(P);
+    // "tuple<Ts...>&" against a pair: as in C++, deduction fails, so this
+    // template does not take part, unless the class is derived from a
+    // tuple. Conversions are not looked for: the parameter's type is not
+    // known yet. When what it names was written ("f<int32_t>(x)"), the
+    // argument is converted instead.
+    auto Open = [&](size_t I) { return !WrittenArg[I]; };
+    if (const auto *Named = dyn_cast<NamedTypeRepr>(Ref ? Ref->getReferent() : P);
+        Named && Named->hasTemplateArgs() && !Named->getOuter() &&
+        mentionsParam(Named, T, Open) && namesClassTemplate(Named, T)) {
+      QualType Object = A->isReference() ? A->getReferent() : A;
+      if (Object->isRecord() &&
+          !isMadeFrom(Object->getRecordDecl(), Named->getName()))
+        return Fail(At, Around,
+                    "'" + T->getName().str() + "' takes a '" +
+                        Named->getName().str() + "<...>' here, and '" +
+                        toString(Object.withoutConst()) +
+                        "' is not one and has no base class that is one");
+    }
+    unsigned Conflict;
+    TemplateArg Other;
+    bool Deduced = deduceTemplateArgs(T, P, A, Args, Conflict, Other, &Whole);
+    // "tuple<Ts...>" gave a whole pack. It has to agree with what was
+    // found before. What was written only starts it, as in C++
+    // ([temp.arg.explicit]/9): "n<int32_t>(list<int32_t, char>{})" makes
+    // Ts <int32_t, char>.
+    for (size_t Q = 0; Q != NumParams; ++Q) {
+      if (!TParams[Q].IsPack)
+        continue;
+      PackDeduction &W = Whole.of(T, Q);
+      bool OnlyWritten = !WholeUsed[Q] && WrittenArg[Q] && !Fixed[Q];
+      if (W.Found && !W.Conflict && !WholeUsed[Q]) {
+        WholeUsed[Q] = true;
+        llvm::ArrayRef<TemplateArg> Known = Packs[Q];
+        if (Fixed[Q] ? Known == llvm::ArrayRef<TemplateArg>(W.Elements)
+            : OnlyWritten
+                ? llvm::ArrayRef<TemplateArg>(W.Elements).take_front(
+                      Known.size()) == Known
+                : Known.empty() ||
+                      Known == llvm::ArrayRef<TemplateArg>(W.Elements)) {
+          Packs[Q] = W.Elements;
+        } else {
+          W.Conflict = true;
+          W.Other = W.Elements;
+          W.Elements = Packs[Q];
+        }
+      }
+      if (!W.Conflict)
+        continue;
+      if (Fixed[Q])
+        return Fail(At, Around,
+                    "the parameter pack '" + TParams[Q].Name.str() + "' of '" +
+                        T->getName().str() + "' is " + List(W.Elements) +
+                        " where a parameter pack before "
+                        "other parameters expands it, and this argument "
+                        "makes it " +
+                        List(W.Other));
+      if (OnlyWritten)
+        return Fail(At, Around,
+                    "the parameter pack '" + TParams[Q].Name.str() + "' of '" +
+                        T->getName().str() + "' starts with " +
+                        List(W.Elements) +
+                        " as written, and this argument "
+                        "makes it " +
+                        List(W.Other));
+      return Fail(At, Around,
+                  "the parameter pack '" + TParams[Q].Name.str() + "' of '" +
+                      T->getName().str() + "' would be " + List(W.Elements) +
+                      " for an earlier argument and " + List(W.Other) +
+                      " for this one");
+    }
+    if (!Deduced)
+      return Fail(At, Around,
+                  "template parameter '" + TParams[Conflict].Name.str() +
+                      "' of '" + T->getName().str() + "' would be '" +
+                      toString(Args[Conflict]) +
+                      "' for an earlier argument and '" + toString(Other) +
+                      "' for this one; say which: '" + T->getName().str() +
+                      "<...>(...)'");
+    return true;
+  };
+  if (Call.Result) {
+    // "operator T&()": the reference says nothing about the type.
+    const TypeRepr *P = Pattern->getReturnTypeRepr();
+    if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(P))
+      P = Ref->getReferent();
+    if (!Learn(P, Call.Result, Call.Loc, Call.Range))
+      return false;
+  }
   // Where the next argument goes: Params[J] (element K of it if it is a
   // pack), or past them, the pack at the end (element TK).
   size_t J = 0, K = 0, TK = 0;
@@ -2720,84 +2813,8 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
     } else if (!Ref || Ref->isRValue()) {
       A = A.withoutConst();
     }
-    // "tuple<Ts...>&" against a pair: as in C++, deduction fails, so this
-    // template does not take part, unless the class is derived from a
-    // tuple. Conversions are not looked for: the parameter's type is not
-    // known yet. When what it names was written ("f<int32_t>(x)"), the
-    // argument is converted instead.
-    auto Open = [&](size_t I) { return !WrittenArg[I]; };
-    if (const auto *Named = dyn_cast<NamedTypeRepr>(Ref ? Ref->getReferent() : P);
-        Named && Named->hasTemplateArgs() && !Named->getOuter() &&
-        mentionsParam(Named, T, Open) && namesClassTemplate(Named, T)) {
-      QualType Object = A->isReference() ? A->getReferent() : A;
-      if (Object->isRecord() &&
-          !isMadeFrom(Object->getRecordDecl(), Named->getName()))
-        return Fail(Arg.loc(), Arg.range(),
-                    "'" + T->getName().str() + "' takes a '" +
-                        Named->getName().str() + "<...>' here, and '" +
-                        toString(Object.withoutConst()) +
-                        "' is not one and has no base class that is one");
-    }
-    unsigned Conflict;
-    TemplateArg Other;
-    bool Deduced = deduceTemplateArgs(T, P, A, Args, Conflict, Other, &Whole);
-    // "tuple<Ts...>" gave a whole pack. It has to agree with what was
-    // found before. What was written only starts it, as in C++
-    // ([temp.arg.explicit]/9): "n<int32_t>(list<int32_t, char>{})" makes
-    // Ts <int32_t, char>.
-    for (size_t Q = 0; Q != NumParams; ++Q) {
-      if (!TParams[Q].IsPack)
-        continue;
-      PackDeduction &W = Whole.of(T, Q);
-      bool OnlyWritten = !WholeUsed[Q] && WrittenArg[Q] && !Fixed[Q];
-      if (W.Found && !W.Conflict && !WholeUsed[Q]) {
-        WholeUsed[Q] = true;
-        llvm::ArrayRef<TemplateArg> Known = Packs[Q];
-        if (Fixed[Q] ? Known == llvm::ArrayRef<TemplateArg>(W.Elements)
-            : OnlyWritten
-                ? llvm::ArrayRef<TemplateArg>(W.Elements).take_front(
-                      Known.size()) == Known
-                : Known.empty() ||
-                      Known == llvm::ArrayRef<TemplateArg>(W.Elements)) {
-          Packs[Q] = W.Elements;
-        } else {
-          W.Conflict = true;
-          W.Other = W.Elements;
-          W.Elements = Packs[Q];
-        }
-      }
-      if (!W.Conflict)
-        continue;
-      if (Fixed[Q])
-        return Fail(Arg.loc(), Arg.range(),
-                    "the parameter pack '" + TParams[Q].Name.str() + "' of '" +
-                        T->getName().str() + "' is " + List(W.Elements) +
-                        " where a parameter pack before "
-                        "other parameters expands it, and this argument "
-                        "makes it " +
-                        List(W.Other));
-      if (OnlyWritten)
-        return Fail(Arg.loc(), Arg.range(),
-                    "the parameter pack '" + TParams[Q].Name.str() + "' of '" +
-                        T->getName().str() + "' starts with " +
-                        List(W.Elements) +
-                        " as written, and this argument "
-                        "makes it " +
-                        List(W.Other));
-      return Fail(Arg.loc(), Arg.range(),
-                  "the parameter pack '" + TParams[Q].Name.str() + "' of '" +
-                      T->getName().str() + "' would be " + List(W.Elements) +
-                      " for an earlier argument and " + List(W.Other) +
-                      " for this one");
-    }
-    if (!Deduced)
-      return Fail(Arg.loc(), Arg.range(),
-                  "template parameter '" + TParams[Conflict].Name.str() +
-                      "' of '" + T->getName().str() + "' would be '" +
-                      toString(Args[Conflict]) +
-                      "' for an earlier argument and '" + toString(Other) +
-                      "' for this one; say which: '" + T->getName().str() +
-                      "<...>(...)'");
+    if (!Learn(P, A, Arg.loc(), Arg.range()))
+      return false;
     if (!InPack)
       continue;
     for (unsigned Q : Expanded) {
@@ -3078,12 +3095,23 @@ bool Sema::isAtLeastAsSpecialized(const TemplateDecl *A,
   // with a pack for those it has not got.
   // References and const are left out, as they are when a call is
   // matched.
-  auto Match = [&](ShapeMatcher &Matcher, const ParamDecl *Bp,
-                   const ParamDecl *Ap) {
-    return Matcher.match(withoutReference(Shapes.of(Bp->getTypeRepr(), B)),
-                         withoutReference(Shapes.of(Ap->getTypeRepr(), A)),
+  auto MatchTypes = [&](ShapeMatcher &Matcher, const TypeRepr *Bt,
+                        const TypeRepr *At) {
+    return Matcher.match(withoutReference(Shapes.of(Bt, B)),
+                         withoutReference(Shapes.of(At, A)),
                          /*IgnoreConst=*/true);
   };
+  auto Match = [&](ShapeMatcher &Matcher, const ParamDecl *Bp,
+                   const ParamDecl *Ap) {
+    return MatchTypes(Matcher, Bp->getTypeRepr(), Ap->getTypeRepr());
+  };
+  // Conversion operators are told apart by the type they convert to
+  // ([temp.deduct.partial]/3).
+  if (AF->isConversion() && BF->isConversion()) {
+    ShapeMatcher Matcher(Shapes, B);
+    return MatchTypes(Matcher, BF->getReturnTypeRepr(),
+                      AF->getReturnTypeRepr());
+  }
   // B's pack stands for something else in each place it is matched.
   auto Unbind = [&](ShapeMatcher &Matcher, const ParamDecl *Pack) {
     for (size_t K = 0; K != B->getParams().size(); ++K)
@@ -3361,6 +3389,18 @@ FunctionDecl *Sema::deduceConversion(const TemplateDecl *T, const Operand &O) {
   return instantiateFunction(T, Args, O.loc());
 }
 
+FunctionDecl *Sema::deduceConversionTo(const TemplateDecl *T, QualType To,
+                                       llvm::SMLoc Loc) {
+  TemplateCall Call;
+  Call.NameLoc = Call.Loc = Loc;
+  Call.Result = To.getNonReferenceType().withoutConst();
+  llvm::SmallVector<TemplateArg, 2> Args;
+  DeductionFailure Failure;
+  if (!findCallTemplateArgs(T, Call, /*Quiet=*/true, Args, Failure))
+    return nullptr;
+  return instantiateFunction(T, Args, Loc);
+}
+
 void Sema::declareMemberTemplates(RecordDecl *R, TranslationUnit *File) {
   for (TemplateDecl *T : R->getConstructorTemplates()) {
     T->setModule(R->getModule());
@@ -3401,12 +3441,13 @@ void Sema::declareMemberTemplates(RecordDecl *R, TranslationUnit *File) {
     // called, and the same requirements make the same template.
     for (size_t J = 0; J != I; ++J) {
       const TemplateDecl *Prev = Templates[J];
-      if (Prev->getName() != T->getName() ||
-          cast<FunctionDecl>(Prev->getPattern())->isConst() != F->isConst() ||
-          cast<FunctionDecl>(Prev->getPattern())->getRefQualifier() !=
-              F->getRefQualifier() ||
-          !haveSameSignature(Prev, T) ||
-          !sameConstraint(Prev, T))
+      const auto *PF = cast<FunctionDecl>(Prev->getPattern());
+      bool SameName = PF->isConversion() && F->isConversion()
+                          ? isSameFunctionTemplate(Prev, T)
+                          : Prev->getName() == T->getName();
+      if (!SameName || PF->isConst() != F->isConst() ||
+          PF->getRefQualifier() != F->getRefQualifier() ||
+          !haveSameSignature(Prev, T) || !sameConstraint(Prev, T))
         continue;
       error(T->getNameLoc(), "redefinition of '" + T->getName() +
                                  "': '" + R->getName() + "' already has a "

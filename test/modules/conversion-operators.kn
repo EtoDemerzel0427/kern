@@ -1,0 +1,24 @@
+// Conversion operators (spec §5.2) of a class of another module: one
+// defined outside the class, a template of them, whose instances are made
+// in the module that uses them, and a virtual one, all used through a
+// derived class.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/conversion-operators %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// COLD:      compiling ds
+// COLD-NEXT: compiling (root)
+// FIRST: 4 8 derived
+
+// The symbol of an instance has the template arguments, so that it is not
+// the symbol of an operator written out for the same type.
+// RUN: %plain_kernc %t/src --no-cache --emit-llvm | FileCheck %s --check-prefix=IR
+// IR-DAG: define linkonce_odr double @_KN2ds_4Baseocvf64If64EK(
+
+// The body of the template is compiled by its users.
+// RUN: cp %S/Inputs/conversion-operators-edits/ds-template-body.kn %t/src/ds/ds.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN:      compiling ds
+// AGAIN-NEXT: compiling (root)
+// SECOND: 4 9 derived

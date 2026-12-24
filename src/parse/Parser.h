@@ -483,10 +483,17 @@ private:
                                        bool IsMember,
                                        llvm::StringRef OperatorName = {},
                                        bool OutOfClass = false);
+  /// Parses "operator T() ...", starting at the keyword. OutOfClass:
+  /// "C::operator T() ...".
+  FunctionDecl *parseConversionOperator(llvm::SMLoc Start, bool OutOfClass);
   /// Parses "operator+", "operator[]" and so on, starting at the keyword,
   /// and returns the name of the function: the same text without spaces.
-  /// Returns an empty string after reporting an error.
-  llvm::StringRef parseOperatorName();
+  /// Returns an empty string after reporting an error. TypeName is what to
+  /// say about "operator T", a conversion operator.
+  llvm::StringRef parseOperatorName(
+      const char *TypeName =
+          "a conversion operator is written without a return type in front: "
+          "'operator T() const { ... }'");
   /// Parses a constructor or destructor from its name on: "C(...)" or
   /// "~C()". Name is the class name token, already consumed.
   /// OutOfClass: "C::C(...)", which cannot be a template.

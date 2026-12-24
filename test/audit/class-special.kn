@@ -1,0 +1,1255 @@
+// Audit of N4950 11.4.4-11.4.8 ([special] to [class.conv]): special members,
+// constructors, copying, destructors and conversions;
+// docs/audit/class.special.md. test/audit/Inputs/class-special.cpp has the same programs
+// in C++; utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- special1-used-only-when-needed.kn
+// The copy of Holds would be wrong, but nobody makes one.
+import std;
+struct NoCopy { NoCopy() {} NoCopy(const NoCopy&) = delete; };
+struct Holds { NoCopy n{}; int32_t v = 3; };
+int32_t main() { Holds h{}; std::println("{}", h.v); return 0; }
+//> 3
+
+//--- special1-six-of-them.kn
+// Every special member the compiler makes, used on one class.
+import std;
+struct T {
+    std::string s = "t";
+    T() { std::println("make"); }
+    T(const T& o) : s{o.s} { std::println("copy"); }
+    T(T&& o) : s{std::move(o.s)} { std::println("move"); }
+    T& operator=(const T& o) { s = o.s; std::println("copy="); return *this; }
+    T& operator=(T&& o) { s = std::move(o.s); std::println("move="); return *this; }
+    ~T() { std::println("gone"); }
+};
+struct Holds { T t{}; };
+int32_t main() {
+    Holds a{};
+    Holds b = a;
+    Holds c = std::move(a);
+    b = c;
+    b = std::move(c);
+    return 0;
+}
+//> make
+//> copy
+//> move
+//> copy=
+//> move=
+//> gone
+//> gone
+//> gone
+
+//--- special5-defaulted-late-is-not-trivial.kn
+import std;
+struct A { A(); A(const A&) = default; int32_t v = 0; };
+A::A() {}
+int32_t main() { std::println("{}", std::is_trivially_copyable_v<A>); return 0; }
+//> true
+
+//--- ctor1-return-type.kn
+import std;
+struct A { void A() {} }; // expect-error: a member function cannot have the name of its class, 'A'; a
+int32_t main() { return 0; }
+
+//--- ctor1-outside.kn
+import std;
+struct A { int32_t v; A(int32_t v); A(); };
+A::A(int32_t v) : v{v} {}
+A::A() : A{7} {}
+int32_t main() { std::println("{} {}", A{}.v, A{2}.v); return 0; }
+//> 7 2
+
+//--- ctor1-static-virtual-const.kn
+import std;
+struct A { static A() {} }; // expect-error: a constructor cannot be static: it works on an object
+struct B { virtual B() {} }; // expect-error: a constructor cannot be virtual: it makes an object of the
+struct C { C() const {} }; // expect-error: a constructor cannot be 'const'
+struct D { D() & {} }; // expect-error: expected ';' after constructor declaration
+int32_t main() { return 0; }
+
+//--- ctor1-parameters.kn
+import std;
+struct A { int32_t v = 0; A(int32_t a, int32_t b = 2, int32_t c = 3) : v{a * 100 + b * 10 + c} {} };
+int32_t main() { std::println("{} {} {}", A(1).v, A(1, 5).v, A{1, 5, 6}.v); return 0; }
+//> 123 153 156
+
+//--- ctor1-called-as-a-member.kn
+import std;
+struct A { A() {} A(int32_t v) {} void f() { this->A(1); } }; // expect-error: 'A' has no member function 'A'
+int32_t main() { A a{}; a.A(); a.A::A(); A::A(); return 0; } // expect-error: 'A' has no member function 'A'
+// expect-error@-1: 'A' has no static member 'A'
+
+//--- ctor1-functional-notation-is-a-new-object.kn
+// In a constructor, "A(1);" makes another object.
+import std;
+struct A { int32_t v = 5; A(int32_t v) : v{v} {} A() { A(1); } };
+int32_t main() { std::println("{}", A{}.v); return 0; }
+//> 5
+
+//--- ctor1-return.kn
+import std;
+struct A { int32_t v = 1; A(bool b) { if (b) { return; } v = 2; } };
+int32_t main() { std::println("{} {}", A{true}.v, A{false}.v); return 0; }
+//> 1 2
+
+//--- ctor1-return-a-value.kn
+import std;
+struct A { A() { return 1; } }; // expect-error: a constructor cannot return a value of type 'int32_t'
+int32_t main() { return 0; }
+
+//--- ctor1-address.kn
+import std;
+struct A { A() {} };
+int32_t main() { auto p = &A::A; return 0; } // expect-error: 'A' has no static member 'A'
+
+//--- ctor4-const-object-while-made.kn
+// A const object is not const inside its constructor and destructor.
+import std;
+struct A { int32_t v = 1; A() { v = 2; set(); } void set() { v = v + 1; } ~A() { v = 0; std::println("gone {}", v); } };
+int32_t main() { const A a{}; std::println("{}", a.v); return 0; }
+//> 3
+//> gone 0
+
+//--- ctor-overloads.kn
+import std;
+struct A {
+    int32_t k = 0;
+    A(int32_t) : k{1} {}
+    A(double) : k{2} {}
+    A(std::string_view) : k{3} {}
+    A(int32_t, int32_t) : k{4} {}
+    A(std::initializer_list<int32_t>) : k{5} {}
+};
+int32_t main() { std::println("{} {} {} {}", A(1).k, A(1.5).k, A("x").k, A(1, 2).k); return 0; }
+//> 1 2 3 4
+
+//--- ctor-two-the-same.kn
+import std;
+struct A { A(int32_t a) {} A(int32_t b) {} }; // expect-error: 'A' already has a constructor with these parameters
+int32_t main() { return 0; }
+
+//--- ctor-other-class-name.kn
+import std;
+struct A { B() {} }; // expect-error: unknown type name 'B'
+int32_t main() { return 0; }
+
+//--- ctor-virtual-call-inside.kn
+// During construction the object is of the class being made.
+import std;
+struct A { A() { std::println("A {}", name()); } virtual std::string_view name() const { return "a"; } virtual ~A() { std::println("~A {}", name()); } };
+struct B : A { B() { std::println("B {}", name()); } std::string_view name() const override { return "b"; } ~B() { std::println("~B {}", name()); } };
+int32_t main() { B b{}; return 0; }
+//> A a
+//> B b
+//> ~B b
+//> ~A a
+
+//--- default1-all-parameters-have-defaults.kn
+import std;
+struct A { int32_t v; A(int32_t v = 9) : v{v} {} };
+struct H { A a; };
+int32_t main() { A a{}; A b; H h{}; std::println("{} {} {}", a.v, b.v, h.a.v); return 0; }
+//> 9 9 9
+
+//--- default1-ambiguous.kn
+import std;
+struct A { A() {} A(int32_t v = 9) {} };
+int32_t main() { A a{}; return 0; } // expect-error: this call to a constructor of 'A' is ambiguous: more than
+
+//--- default1-not-made-beside-another.kn
+import std;
+struct A { int32_t v; A(int32_t v) : v{v} {} };
+int32_t main() { A a{}; A b; return 0; } // expect-error: 'A' has no default constructor; it must be created with
+
+//--- default1-made-beside-a-template.kn
+// A constructor template counts too.
+import std;
+struct A { int32_t v = 1; template <typename T> A(T x) {} };
+int32_t main() { A a{}; return 0; } // expect-error: 'A' takes 1 argument, but 0 were given
+
+//--- default2-deleted-for-a-reference.kn
+import std;
+struct A { int32_t& r; };
+struct B { int32_t& r; B() = default; }; // expect-error: this constructor does not initialize member 'r'; add
+int32_t main() { A a{}; B b{}; return 0; } // expect-error: reference member 'r' of 'A' is not bound to an object; give
+
+//--- default2-deleted-for-const.kn
+import std;
+struct A { const int32_t c; A() = default; }; // expect-error: this constructor does not initialize member 'c'; add
+int32_t main() { A a{}; return 0; }
+
+//--- default2-const-with-a-default.kn
+import std;
+struct A { const int32_t c = 4; A() = default; };
+int32_t main() { A a{}; std::println("{}", a.c); return 0; }
+//> 4
+
+//--- default2-member-without.kn
+import std;
+struct M { M(int32_t) {} };
+struct A { M m; };
+struct B : M {};
+int32_t main() { A a{}; B b{}; return 0; } // expect-error: no value is given for member 'm', and 'M' has no default
+// expect-error@-1: no value is given for the base 'M' of 'B', and 'M' has no
+
+//--- default2-member-private.kn
+import std;
+class M { M() {} };
+struct A { M m; };
+int32_t main() { A a{}; return 0; } // expect-error: what this leaves out is made with the default constructor
+
+//--- default4-order.kn
+// Bases first, then members as declared, then the body.
+import std;
+struct P { P(std::string_view s) { std::println("{}", s); } };
+struct X { P p{"x"}; };
+struct Y { P p{"y"}; };
+struct A : X, Y { P a{"a"}; P b{"b"}; A() : b{"B"} { std::println("body"); } };
+int32_t main() { A a{}; return 0; }
+//> x
+//> y
+//> a
+//> B
+//> body
+
+//--- default5-constexpr.kn
+import std;
+struct A { int32_t v = 3; constexpr A() = default; };
+struct B { int32_t v = 4; constexpr B() {} };
+constexpr A a{};
+constexpr B b{};
+static_assert(a.v + b.v == 7, "both");
+int32_t main() { return 0; }
+
+//--- copyctor1-extra-parameters.kn
+// More parameters with defaults: still a copy constructor.
+import std;
+struct A { int32_t v = 1; A() {} A(const A& o, int32_t k = 5) : v{o.v + k} {} };
+int32_t main() { A a{}; A b = a; A c{a, 1}; std::println("{} {}", b.v, c.v); return 0; }
+//> 6 2
+
+//--- copyctor2-extra-parameters-move.kn
+import std;
+struct A { int32_t v = 1; A() {} A(A&& o, int32_t k = 5) : v{o.v + k} { o.v = 0; } };
+int32_t main() { A a{}; A b = std::move(a); std::println("{} {}", b.v, a.v); return 0; }
+//> 6 0
+
+//--- copyctor1-from-non-const.kn
+import std;
+struct A { int32_t v = 1; A() {} A(A& o) : v{o.v} { o.v = 0; } }; // expect-error: a copy constructor takes 'const A&', not 'A&': copying does
+int32_t main() { A a{}; A b{a}; std::println("{} {}", b.v, a.v); return 0; }
+// differs: §5.4 a copy takes 'const T&'
+
+//--- copyctor3-both.kn
+import std;
+struct A { int32_t v = 1; A() {} A(const A&) : v{2} {} A(A&&) : v{3} {} };
+A make() { return A{}; }
+const A& pass(const A& a) { return a; }
+int32_t main() { A a{}; A b{a}; A c{std::move(a)}; A d = make(); A e = pass(a); const A k{}; A f = std::move(k); std::println("{} {} {} {} {}", b.v, c.v, d.v, e.v, f.v); return 0; }
+//> 2 3 1 2 2
+
+//--- copyctor5-by-value.kn
+import std;
+struct A { A() {} A(A a) {} }; // expect-error: a constructor cannot take its own class by value: passing
+int32_t main() { return 0; }
+
+//--- copyctor5-template-by-value.kn
+// The template is never used to copy an A into its own parameter.
+import std;
+struct A { int32_t v = 1; A() {} template <typename T> A(T t) : v{2} {} };
+int32_t main() { A a{}; A b{a}; std::println("{}", b.v); return 0; }
+//> 1
+
+//--- copyctor5-forwarding-template-is-better.kn
+import std;
+struct A { int32_t v = 1; A() {} template <typename T> A(T&& t) : v{2} {} };
+int32_t main() { A a{}; const A k{}; A b{a}; A c{k}; A d{std::move(a)}; std::println("{} {} {}", b.v, c.v, d.v); return 0; }
+//> 1 1 1
+// differs: §8.6 an object of the class is copied by its copy constructor
+
+//--- copyctor6-not-beside-a-move.kn
+import std;
+struct A { A() {} A(A&&) {} };
+int32_t main() { A a{}; A b = a; return 0; } // expect-error: cannot copy an object of type 'A' because 'A' declares a
+
+//--- copyctor6-not-beside-a-move-assignment.kn
+import std;
+struct A { A() {} A& operator=(A&&) { return *this; } };
+int32_t main() { A a{}; A b = a; A c = std::move(a); return 0; } // expect-error: cannot copy an object of type 'A' because 'A' declares a
+// expect-error@-1: cannot move an object of type 'A' because 'A' declares a
+
+//--- copyctor6-beside-a-destructor.kn
+import std;
+struct A { int32_t v = 1; ~A() {} };
+int32_t main() { A a{}; A b = a; std::println("{}", b.v); return 0; } // expect-error: cannot copy an object of type 'A' because 'A' declares a
+// differs: §5.4 a class that declares one of the five gets no others
+
+//--- copyctor6-beside-a-copy-assignment.kn
+import std;
+struct A { int32_t v = 1; A& operator=(const A&) { return *this; } };
+int32_t main() { A a{}; A b = a; std::println("{}", b.v); return 0; } // expect-error: cannot copy an object of type 'A' because 'A' declares a
+// differs: §5.4 a class that declares one of the five gets no others
+
+//--- copyctor8-moves-fall-back-to-copies.kn
+// With a copy only, a move copies.
+import std;
+struct C { int32_t n = 0; C() {} C(const C& o) : n{o.n + 1} {} };
+struct H { C c{}; };
+int32_t main() { H a{}; H b = std::move(a); std::println("{}", b.c.n); return 0; }
+//> 1
+
+//--- copyctor10-deleted-by-a-member.kn
+import std;
+struct M { M() {} M(const M&) = delete; M(M&&) {} };
+struct A { M m{}; };
+int32_t main() { A a{}; A b = std::move(a); A c = b; return 0; } // expect-error: cannot copy an object of type 'A' because its member 'm'
+
+//--- copyctor10-deleted-by-a-base.kn
+import std;
+struct M { M() {} M(const M&) = delete; };
+struct A : M {};
+int32_t main() { A a{}; A c = a; return 0; } // expect-error: cannot copy an object of type 'A' because its base class
+
+//--- copyctor10-rvalue-reference-member.kn
+import std;
+struct A { int32_t&& r; };
+int32_t main() { A a{4}; A b = a; return 0; } // expect-error: cannot copy an object of type 'A' because its member 'r' is
+
+//--- copyctor10-defaulted-move-that-cannot.kn
+// The defaulted move cannot be made: it does not stand in the way, and a
+// move copies.
+import std;
+struct M { int32_t n = 0; M() {} M(const M& o) : n{o.n + 1} {} M(M&&) = delete; };
+template <typename T> struct A { T m{}; A() {} A(const A&) = default; A(A&&) = default; };
+int32_t main() { A<M> a{}; A<M> b = std::move(a); std::println("{}", b.m.n); return 0; }
+//> 1
+
+//--- copyctor14-memberwise.kn
+import std;
+struct N { std::string_view s; N(std::string_view s) : s{s} {} N(const N& o) : s{o.s} { std::println("{}", s); } };
+struct B1 { N n{"b1"}; };
+struct B2 { N n{"b2"}; };
+struct A : B1, B2 { N x{"x"}; std::array<N, 2> y{N{"y0"}, N{"y1"}}; int32_t z = 6; };
+int32_t main() { A a{}; A b = a; std::println("{}", b.z); return 0; }
+//> b1
+//> b2
+//> x
+//> y0
+//> y1
+//> 6
+
+//--- copyctor14-members-of-const.kn
+import std;
+struct A { const int32_t c = 2; std::string s = "k"; };
+int32_t main() { A a{}; A b = a; A d = std::move(a); std::println("{} {} {}", b.c, d.s, a.s.size()); return 0; }
+//> 2 k 0
+
+//--- copyctor14-reference-member.kn
+import std;
+struct A { int32_t& r; };
+int32_t main() { int32_t v = 1; A a{v}; A b = a; b.r = 5; std::println("{} {}", v, a.r); return 0; }
+//> 5 5
+
+//--- copyctor15-union.kn
+import std;
+union U { int32_t a; double b; };
+int32_t main() { U u{.b = 2.5}; U w = u; std::println("{}", w.b); return 0; }
+//> 2.5
+
+//--- copyctor-of-a-class-in-itself-by-pointer.kn
+import std;
+struct A { A* self = nullptr; A() { self = this; } };
+int32_t main() { A a{}; A b = a; std::println("{} {}", b.self == &a, a.self == &a); return 0; }
+//> true true
+
+//--- assign1-forms.kn
+import std;
+struct A { int32_t v = 0; A& operator=(const A& o) { v = o.v + 1; return *this; } };
+struct B { int32_t v = 0; B() = default; B(const B&) = default; B& operator=(B o) { v = o.v + 2; return *this; } };
+int32_t main() { A a{}; A a2{5}; a = a2; B b{}; B b2{}; b2.v = 5; b = b2; b = B{}; std::println("{} {}", a.v, b.v); return 0; }
+//> 6 2
+
+//--- assign1-template-is-not-one.kn
+import std;
+struct A { int32_t v = 1; template <typename T> A& operator=(const T& o) { v = 9; return *this; } };
+int32_t main() { A a{}; A b{4}; a = b; std::println("{}", a.v); a = 3; std::println("{}", a.v); return 0; }
+//> 4
+//> 9
+
+//--- assign1-non-const-parameter.kn
+import std;
+struct A { int32_t v = 1; A& operator=(A& o) { o.v = 0; return *this; } }; // expect-error: a copy assignment operator takes 'const A&', not 'A&':
+int32_t main() { A a{}; A b{}; a = b; std::println("{}", b.v); return 0; }
+// differs: §5.4 a copy takes 'const T&'
+
+//--- assign1-other-return-type.kn
+import std;
+struct A { int32_t v = 1; void operator=(const A& o) { v = o.v; } };
+int32_t main() { A a{}; A b{3}; a = b; std::println("{}", a.v); return 0; }
+//> 3
+
+//--- assign1-other-types.kn
+import std;
+struct A { int32_t v = 1; A& operator=(int32_t x) { v = x; return *this; } A& operator=(std::string_view s) { v = int32_t(s.size()); return *this; } };
+int32_t main() { A a{}; a = 5; std::println("{}", a.v); a = "abc"; std::println("{}", a.v); A b{}; b = a; std::println("{}", b.v); return 0; }
+//> 5
+//> 3
+//> 3
+
+//--- assign1-static-or-not-a-member.kn
+import std;
+struct A { int32_t v = 1; static A& operator=(const A& o); }; // expect-error: only 'operator()' and 'operator[]' can be static
+struct B { int32_t v = 1; };
+B& operator=(B& a, const B& b) { return a; } // expect-error: 'operator=' must be a member function
+int32_t main() { return 0; }
+
+//--- assign2-chain.kn
+import std;
+struct A { int32_t v = 1; };
+int32_t main() { A a{}; A b{}; A c{7}; a = b = c; (a = b).v = 9; std::println("{} {}", a.v, b.v); return 0; }
+//> 9 7
+
+//--- assign2-const-object.kn
+import std;
+struct A { int32_t v = 1; };
+int32_t main() { const A a{}; A b{}; a = b; return 0; } // expect-error: cannot assign to a const object: 'a' is declared const
+
+//--- assign2-to-a-temporary.kn
+// The assignment the compiler makes can be used on a temporary in C++.
+import std;
+struct A { int32_t v = 1; };
+int32_t main() { A b{}; A{} = b; return 0; }
+
+//--- assign2-not-beside-a-move.kn
+import std;
+struct A { int32_t v = 1; A() {} A(A&&) {} };
+int32_t main() { A a{}; A b{}; a = b; return 0; } // expect-error: cannot assign to an object of type 'A' because 'A' declares
+
+//--- assign4-not-beside-a-copy.kn
+import std;
+struct A { int32_t n = 0; A() {} A(const A& o) {} };
+int32_t main() { A a{}; A b{}; b.n = 4; a = b; std::println("{}", a.n); return 0; } // expect-error: cannot assign to an object of type 'A' because 'A' declares
+// differs: §5.4 a class that declares one of the five gets no others
+
+//--- assign7-deleted-by-members.kn
+import std;
+struct A { const int32_t c = 1; };
+struct B { int32_t& r; };
+struct M { M() {} M& operator=(const M&) = delete; };
+struct C { M m{}; };
+struct D : M {};
+int32_t main() {
+    A a{}; A a2{}; a = a2; // expect-error: cannot assign to an object of type 'A' because its member
+    int32_t v = 0; B b{v}; B b2{v}; b = b2; // expect-error: cannot assign to an object of type 'B' because its member
+    C c{}; C c2{}; c = c2; // expect-error: cannot assign to an object of type 'C' because its member
+    D d{}; D d2{}; d = d2; // expect-error: cannot assign to an object of type 'D' because its base
+    return 0;
+}
+
+//--- assign8-hides-the-one-of-the-base.kn
+import std;
+struct B { int32_t v = 1; B& operator=(int32_t x) { v = x; return *this; } };
+struct D : B { };
+int32_t main() { D d{}; d = 5; return 0; } // expect-error: cannot assign a value of type 'int32_t' to an object of
+
+//--- assign8-brought-in-by-using.kn
+import std;
+struct B { int32_t v = 1; B& operator=(int32_t x) { v = x; return *this; } };
+struct D : B { using B::operator=; };
+int32_t main() { D d{}; d = 5; std::println("{}", d.v); return 0; }
+//> 5
+
+//--- assign12-memberwise.kn
+import std;
+struct N { std::string_view s; N(std::string_view s) : s{s} {} N(const N&) = default; N& operator=(const N& o) { std::println("{} = {}", s, o.s); s = o.s; return *this; } };
+struct B1 { N n{"b1"}; };
+struct A : B1 { N x{"x"}; std::array<N, 2> y{N{"y0"}, N{"y1"}}; };
+int32_t main() { A a{}; A b{}; b.x.s = "X"; a = b; return 0; }
+//> b1 = b1
+//> x = X
+//> y0 = y0
+//> y1 = y1
+
+//--- assign12-to-itself.kn
+import std;
+struct A { std::string s = "long enough not to fit inside the object"; std::vector<int32_t> v = {1, 2}; };
+int32_t main() { A a{}; A& r = a; a = r; std::println("{} {}", a.s, a.v.size()); return 0; }
+//> long enough not to fit inside the object 2
+
+//--- assign12-move-members.kn
+import std;
+struct A { std::string s = "text"; std::vector<int32_t> v = {1, 2}; };
+int32_t main() { A a{}; A b{}; b = std::move(a); std::println("{} {} {}", b.s, a.v.size(), b.v.size()); return 0; }
+//> text 0 2
+
+//--- assign13-union.kn
+import std;
+union U { int32_t a; double b; };
+int32_t main() { U u{.b = 2.5}; U w{.a = 1}; w = u; std::println("{}", w.b); return 0; }
+//> 2.5
+
+//--- assign-virtual-base.kn
+import std;
+struct V { int32_t v = 0; };
+struct L : virtual V {};
+struct R : virtual V {};
+struct D : L, R {};
+int32_t main() { D a{}; D b{}; a.v = 4; b = a; std::println("{}", b.v); return 0; }
+//> 4
+
+//--- assign-through-a-base-reference.kn
+import std;
+struct B { int32_t v = 1; };
+struct D : B { int32_t w = 2; };
+int32_t main() { D a{}; D b{}; b.v = 5; b.w = 6; B& r = a; r = b; std::println("{} {}", a.v, a.w); return 0; } // expect-error: a 'D' is not converted to its base class 'B' implicitly:
+// differs: §5.7 no slicing without saying so
+
+//--- assign-ref-qualified.kn
+import std;
+struct A { int32_t v = 1; A() = default; A(const A&) = default; A& operator=(const A&) & = default; };
+int32_t main() { A a{}; A b{}; a = b; A{} = b; return 0; } // expect-error: cannot call 'operator=' on a temporary, because it is
+
+//--- dtor1-forms.kn
+import std;
+struct A { ~A(int32_t x) {} }; // expect-error: a destructor takes no parameters
+struct B { ~B() const {} }; // expect-error: a destructor cannot be 'const'
+struct C { static ~C() {} }; // expect-error: a destructor cannot be static: it works on an object
+struct D { int32_t ~D() {} }; // expect-error: expected a member name after the type
+struct E { ~F() {} }; // expect-error: expected the class name 'E' after '~' to declare its
+int32_t main() { return 0; }
+
+//--- dtor1-two.kn
+import std;
+struct A { ~A() {} ~A() {} }; // expect-error: 'A' already has a destructor
+int32_t main() { return 0; }
+
+//--- dtor1-template.kn
+import std;
+struct A { template <typename T> ~A() {} }; // expect-error: a destructor cannot be a template
+int32_t main() { return 0; }
+
+//--- dtor1-outside.kn
+import std;
+struct A { int32_t v = 2; ~A(); };
+A::~A() { std::println("gone {}", v); }
+int32_t main() { A a{}; return 0; }
+//> gone 2
+
+//--- dtor2-of-a-const-object.kn
+import std;
+struct A { ~A() { std::println("gone"); } };
+int32_t main() { const A a{}; return 0; }
+//> gone
+
+//--- dtor-return.kn
+// After "return" the members are still destroyed.
+import std;
+struct M { ~M() { std::println("m"); } };
+struct A { bool b; M m{}; ~A() { if (b) { std::println("early"); return; } std::println("late"); } };
+int32_t main() { A a{true}; A b{false}; return 0; }
+//> late
+//> m
+//> early
+//> m
+
+//--- dtor-return-a-value.kn
+import std;
+struct A { ~A() { return 1; } }; // expect-error: a destructor cannot return a value of type 'int32_t'
+int32_t main() { return 0; }
+
+//--- dtor-order.kn
+import std;
+struct N { std::string_view s; ~N() { std::println("{}", s); } };
+struct B1 { N n{"b1"}; };
+struct B2 { N n{"b2"}; };
+struct A : B1, B2 { N x{"x"}; N y{"y"}; ~A() { std::println("body"); } };
+int32_t main() { A a{}; return 0; }
+//> body
+//> y
+//> x
+//> b2
+//> b1
+
+//--- dtor-order-virtual-bases.kn
+import std;
+struct N { std::string_view s; ~N() { std::println("{}", s); } };
+struct V { N n{"v"}; };
+struct L : virtual V { N n{"l"}; };
+struct R : virtual V { N n{"r"}; };
+struct D : L, R { N n{"d"}; ~D() { std::println("body"); } };
+int32_t main() { D d{}; return 0; }
+//> body
+//> d
+//> r
+//> l
+//> v
+
+//--- dtor7-deleted-by-a-member.kn
+import std;
+class M { ~M() {} };
+struct A { M m; A(); };
+int32_t main() { return 0; }
+
+//--- dtor-delete.kn
+import std;
+struct A { ~A() = delete; }; // expect-error: a destructor cannot be deleted: every object is destroyed
+int32_t main() { return 0; }
+// differs: §5.3 a destructor is not deleted
+
+//--- dtor-virtual.kn
+import std;
+struct B { virtual ~B() { std::println("b"); } };
+struct D : B { ~D() { std::println("d"); } };
+int32_t main() { std::unique_ptr<B> p = std::make_unique<D>(); return 0; }
+//> d
+//> b
+
+//--- dtor-override.kn
+import std;
+struct B { virtual ~B() {} };
+struct D : B { ~D() override { std::println("d"); } };
+struct E : B { ~E() final {} };
+int32_t main() { D d{}; return 0; }
+//> d
+
+//--- dtor-override-nothing.kn
+import std;
+struct D { ~D() override {} }; // expect-error: the destructor is marked 'override', but no base class has
+int32_t main() { return 0; }
+
+//--- dtor-pure.kn
+import std;
+struct B { virtual ~B() = 0; }; // expect-error: a pure virtual destructor is not part of Kern: a class with
+B::~B() { std::println("b"); } // expect-error: 'B' does not declare a destructor; a destructor must be
+struct D : B { ~D() { std::println("d"); } };
+int32_t main() { D d{}; return 0; }
+// differs: §5.7 a destructor is not pure
+
+//--- dtor-explicit-call.kn
+import std;
+struct A { ~A() { std::println("gone"); } };
+int32_t main() { A a{}; a.~A(); return 0; } // expect-error: Kern has no explicit destructor call; end the object with
+// differs: §5.3 std::destroy_at, not 'a.~A()'
+
+//--- dtor-constexpr.kn
+import std;
+struct A { int32_t* p; constexpr A(int32_t* p) : p{p} {} constexpr ~A() { *p += 1; } };
+constexpr int32_t f() { int32_t n = 0; { A a{&n}; A b{&n}; } return n; }
+static_assert(f() == 2, "both destroyed");
+int32_t main() { return 0; }
+
+//--- dtor-calls-virtual-through-base.kn
+import std;
+struct A { virtual int32_t k() const { return 1; } virtual ~A() { std::println("{}", k()); } };
+struct B : A { int32_t k() const override { return 2; } ~B() { std::println("{}", k()); } };
+struct C final : B { int32_t k() const override { return 3; } ~C() { std::println("{}", k()); } };
+int32_t main() { C c{}; return 0; }
+//> 3
+//> 2
+//> 1
+
+//--- dtor-array-and-vector.kn
+import std;
+struct N { int32_t v; ~N() { std::println("{}", v); } };
+int32_t main() { std::array<N, 3> a{N{1}, N{2}, N{3}}; return 0; }
+//> 3
+//> 2
+//> 1
+
+//--- conv2-where.kn
+// Conversions in initializers, arguments, returns and assignments.
+import std;
+struct M { int32_t v; implicit M(int32_t v) : v{v} {} implicit operator bool() const { return v != 0; } };
+int32_t take(M m) { return m.v; }
+M give() { return 4; }
+int32_t main() { M a = 1; a = 2; bool b = a; std::println("{} {} {} {} {}", a.v, b, take(3), give().v, a ? 1 : 0); return 0; }
+//> 2 true 3 4 1
+
+//--- conv4-one-user-conversion.kn
+// [class.conv.general]/4
+import std;
+struct X { implicit operator int32_t() const { return 1; } };
+struct Y { implicit operator X() const { return X{}; } };
+int32_t main() { Y a{}; int32_t b = a; return 0; } // expect-error: cannot initialize a variable of type 'int32_t' with a value
+
+//--- conv4-one-user-conversion-by-hand.kn
+import std;
+struct X { implicit operator int32_t() const { return 6; } };
+struct Y { implicit operator X() const { return X{}; } };
+int32_t main() { Y a{}; int32_t c = X(a); std::println("{}", c); return 0; }
+//> 6
+
+//--- conv4-one-constructor.kn
+import std;
+struct A { implicit A(int32_t) {} };
+struct B { implicit B(A) {} };
+void f(B) {}
+int32_t main() { f(1); B b = 2; return 0; } // expect-error: cannot pass a value of type 'int32_t' to a parameter of
+// expect-error@-1: cannot initialize a variable of type 'B' with a value of
+
+//--- conv5-two-operators.kn
+import std;
+struct A { implicit operator int32_t() const { return 1; } implicit operator int64_t() const { return 2; } };
+int32_t main() { A a{}; int32_t i = a; int64_t l = a; std::println("{} {}", i, l); double d = a; return 0; } // expect-error: cannot initialize a variable of type 'double' with a value
+
+//--- convctor1-explicit.kn
+import std;
+struct A { int32_t v; /*explicit*/ A(int32_t v) : v{v} {} };
+void f(A a) {}
+A g() { return 1; } // expect-error: cannot return a value of type 'int32_t' from a function
+int32_t main() { A a = 1; f(2); a = 3; A b(4); A c{5}; A d = A(6); return b.v + c.v - 9 + d.v - 6; } // expect-error: 'b(...)' is not a valid initializer; write 'b{...}' or 'b =
+// expect-error@-1: cannot initialize a variable of type 'A' with a value of
+// expect-error@-2: cannot pass a value of type 'int32_t' to a parameter of
+
+//--- convctor1-explicit-right.kn
+import std;
+struct A { int32_t v; /*explicit*/ A(int32_t v) : v{v} {} };
+int32_t main() { A b(4); A c{5}; A d = A(6); A e = static_cast<A>(7); std::println("{} {} {} {}", b.v, c.v, d.v, e.v); return 0; } // expect-error: 'b(...)' is not a valid initializer; write 'b{...}' or 'b =
+// differs: §3.2 'T x{...}', not 'T x(...)'
+
+//--- convctor1-explicit-default.kn
+import std;
+struct A { /*explicit*/ A() {} };
+int32_t main() { A a = {}; return 0; } // expect-error: 'A' has no constructor that takes a
+
+//--- convctor1-explicit-several.kn
+import std;
+struct A { /*explicit*/ A(int32_t, int32_t) {} };
+int32_t main() { A a = {1, 2}; return 0; } // expect-error: 'A' has no constructor that takes a
+
+//--- convctor1-explicit-copy.kn
+import std;
+struct A { A() {} /*explicit*/ A(const A&) {} };
+void f(A a) {}
+int32_t main() { A a{}; A b{a}; f(a); return 0; }
+// differs: §5.2 a copy constructor needs no 'implicit'
+
+//--- convctor3-standard-conversions-first.kn
+import std;
+struct A { int64_t v; implicit A(int64_t v) : v{v} {} };
+int32_t main() { int32_t i = 4; A a = i; std::println("{}", a.v); return 0; }
+//> 4
+
+//--- convfct1-forms.kn
+import std;
+struct A { int32_t operator int32_t() { return 1; } }; // expect-error: a conversion operator is written without a return type in
+struct B { operator int32_t(int32_t x) { return x; } }; // expect-error: a conversion operator takes no parameters: it converts the
+struct C { static operator int32_t() { return 1; } }; // expect-error: a conversion operator cannot be static: it works on an
+struct D { operator void() {} }; // expect-error: a conversion operator cannot convert to 'void'
+struct E { operator auto() const { return 5; } };
+operator int32_t() { return 1; } // expect-error: expected a type
+int32_t main() { return 0; }
+
+//--- convfct1-to-array-or-function.kn
+import std;
+struct A { using F = int32_t(); operator F() { } }; // expect-error: 'int32_t()' is a function type, and no object or value has
+int32_t main() { return 0; }
+
+//--- convfct1-to-function-pointer.kn
+import std;
+int32_t twice(int32_t x) { return x * 2; }
+struct A { using F = int32_t (*)(int32_t); implicit operator F() const { return twice; } };
+int32_t main() { A a{}; A::F f = a; std::println("{}", f(4)); return 0; }
+//> 8
+
+//--- convfct2-explicit.kn
+import std;
+struct A { /*explicit*/ operator int32_t() const { return 3; } /*explicit*/ operator bool() const { return true; } };
+int32_t main() { A a{}; std::println("{} {} {}", int32_t(a), static_cast<int32_t>(a), a ? 1 : 2); if (a && !false) { std::println("yes"); } return 0; }
+//> 3 3 1
+//> yes
+
+//--- convfct2-explicit-wrong.kn
+import std;
+struct A { /*explicit*/ operator int32_t() const { return 3; } /*explicit*/ operator bool() const { return true; } };
+void f(int32_t x) {}
+int32_t main() { A a{}; int32_t i = a; bool b = a; f(a); return 0; } // expect-error: cannot initialize a variable of type 'int32_t' with a value
+// expect-error@-1: cannot initialize a variable of type 'bool' with a value of
+// expect-error@-2: cannot pass a value of type 'A' to a parameter of type
+
+//--- convfct4-to-its-own-class.kn
+import std;
+struct B {};
+struct A : B { operator A() const { return A{}; } operator const A&() const { return *this; } operator B() const { return B{}; } };
+int32_t main() { return 0; }
+
+//--- convfct-name-is-the-type.kn
+import std;
+struct A { int32_t v = 1; implicit operator int32_t*() { return &v; } implicit operator const char*() const { return nullptr; } };
+int32_t main() { A a{}; int32_t* p = a; *p = 7; std::println("{}", a.v); return 0; }
+//> 7
+
+//--- convfct-called-by-name.kn
+import std;
+struct A { operator int32_t() const { return 8; } };
+int32_t main() { A a{}; std::println("{}", a.operator int32_t()); return 0; } // expect-error: a conversion operator is not called by its name; write
+// differs: §5.2 written 'int32_t(a)'
+
+//--- convfct-inherited.kn
+import std;
+struct B { implicit operator int32_t() const { return 5; } };
+struct D : B {};
+struct E : B { implicit operator int32_t() const { return 6; } };
+struct F : B { implicit operator bool() const { return true; } };
+int32_t main() { D d{}; E e{}; F f{}; int32_t a = d; int32_t b = e; int32_t c = f; std::println("{} {} {}", a, b, c); return 0; }
+//> 5 6 5
+
+//--- convfct-virtual.kn
+import std;
+struct B { implicit virtual operator int32_t() const { return 5; } virtual ~B() = default; };
+struct D : B { implicit operator int32_t() const override { return 6; } };
+int32_t main() { D d{}; const B& b = d; int32_t n = b; std::println("{}", n); return 0; }
+//> 6
+
+//--- convfct-virtual-other-order.kn
+import std;
+struct B { virtual implicit operator int32_t() const { return 5; } virtual ~B() = default; };
+int32_t main() { B b{}; int32_t n = b; std::println("{}", n); return 0; }
+//> 5
+
+//--- convfct-outside.kn
+import std;
+struct A { int32_t v = 4; implicit operator int32_t() const; operator std::string() const; implicit operator int32_t*(); };
+A::operator int32_t() const { return v; }
+A::operator std::string() const { return std::string("four"); }
+A::operator int32_t*() { return &v; }
+int32_t main() { A a{}; int32_t n = a; int32_t* p = a; std::println("{} {} {}", n, std::string(a), *p); return 0; }
+//> 4 four 4
+
+//--- convfct-outside-not-declared.kn
+import std;
+struct A { int32_t v = 4; operator int32_t() const; };
+A::operator int64_t() const { return v; } // expect-error: 'A' has no conversion operator to 'int64_t'; it must be
+A::operator int32_t() { return v; } // expect-error: this definition of 'A::operator int32_t' does not match its
+int32_t main() { return 0; }
+
+//--- convfct-outside-twice.kn
+import std;
+struct A { operator int32_t() const; };
+A::operator int32_t() const { return 1; }
+A::operator int32_t() const { return 2; } // expect-error: redefinition of 'A::operator int32_t'
+int32_t main() { return 0; }
+
+//--- convfct-outside-type-in-the-class.kn
+import std;
+struct A { using N = int32_t; struct In { int32_t w = 5; }; operator N() const; implicit operator In() const; };
+A::operator N() const { return 1; }
+A::operator In() const { return In{}; }
+struct O { struct I { implicit operator int32_t() const; }; };
+O::I::operator int32_t() const { return 3; }
+int32_t main() { A a{}; A::In i = a; O::I o{}; int32_t n = o; std::println("{} {} {}", int32_t(a), i.w, n); return 0; }
+//> 1 5 3
+
+//--- convfct-outside-never-defined.kn
+import std;
+struct A { implicit operator int32_t() const; };
+int32_t main() { A a{}; int32_t n = a; return n; } // expect-error: 'A::operator int32_t' is used but never defined; a function
+
+//--- convfct-outside-implicit-again.kn
+import std;
+struct A { implicit operator int32_t() const; };
+implicit A::operator int32_t() const { return 1; } // expect-error: a declaration outside of a class cannot be 'implicit': the
+int32_t main() { return 0; }
+// differs: §5.2 'implicit' is written in the class (C++ says the same of 'explicit', which the twin leaves out)
+
+//--- convfct-overloaded-operators.kn
+// An operand converts for a built-in operator.
+import std;
+struct A { int32_t v; implicit operator int32_t() const { return v; } };
+int32_t main() { A a{3}; A b{4}; std::println("{} {} {}", a + b, a < b, -a); return 0; } // expect-error: operator '+' cannot be applied to 'A' and 'A': no
+// expect-error@-1: operator '<' cannot be applied to 'A' and 'A': '<' is
+// expect-error@-2: operator '-' cannot be applied to 'A': no 'operator-' is
+// differs: §5.6 an operand is not converted for a built-in operator
+
+//--- convfct-switch-and-index.kn
+import std;
+struct A { int32_t v; implicit operator int32_t() const { return v; } };
+int32_t main() { A a{1}; switch (a) { case 1: std::println("one"); break; default: break; } return 0; }
+//> one
+
+//--- convfct-const.kn
+import std;
+struct A { implicit operator int32_t() { return 1; } implicit operator int32_t() const { return 2; } };
+int32_t main() { A a{}; const A c{}; int32_t x = a; int32_t y = c; std::println("{} {}", x, y); return 0; }
+//> 1 2
+
+//--- convfct-ref-qualified.kn
+import std;
+struct A { std::string s = "abc"; implicit operator std::string() const& { return s; } implicit operator std::string() && { return std::string("moved"); } };
+int32_t main() { A a{}; std::string x = a; std::string y = std::move(a); std::println("{} {}", x, y); return 0; }
+//> abc moved
+
+//--- convfct-template.kn
+import std;
+struct A { template <typename T> implicit operator T() const { return T(7); } };
+int32_t main() { A a{}; int32_t i = a; double d = a; std::println("{} {}", i, d); return 0; }
+//> 7 7
+
+//--- elide-constructed-from-a-call.kn
+import std;
+struct A { A() {} A(const A&) { std::println("copy"); } A(A&&) { std::println("move"); } };
+A make() { return A{}; }
+struct H { A a; };
+int32_t main() { A a = make(); A c = A(make()); H h{make()}; return 0; }
+
+//--- elide-braces.kn
+import std;
+struct A { A() {} A(const A&) { std::println("copy"); } A(A&&) { std::println("move"); } };
+A make() { return A{}; }
+int32_t main() { A a{make()}; A b = A{make()}; A c = A{A{}}; return 0; }
+
+//--- elide-braces-move-only.kn
+import std;
+struct A { A() {} A(A&&) { std::println("move"); } };
+A make() { return A{}; }
+int32_t main() { A b = A{make()}; return 0; }
+
+//--- ctor-from-braces-same-class.kn
+import std;
+struct A { int32_t v = 1; A() {} A(const A& o) : v{o.v + 1} {} };
+int32_t main() { A a{}; A b{a}; A c = A{a}; A d = A(a); std::println("{} {} {}", b.v, c.v, d.v); return 0; }
+//> 2 2 2
+
+//--- assign1-template-and-copy.kn
+// The copy assignment is used for the class itself, also for one that is
+// not const, which "T&&" fits better.
+import std;
+struct A {
+    std::string s = "a";
+    template <typename T> A& operator=(T&& t) { s = "template"; return *this; }
+};
+int32_t main() { A a{}; A b{}; b.s = "b"; const A c{}; a = b; std::println("{}", a.s); a = c; std::println("{}", a.s); a = 1; std::println("{}", a.s); a = std::move(b); std::println("{}", a.s); return 0; }
+//> b
+//> a
+//> template
+//> b
+// differs: §5.4 an object of the class is assigned by its copy assignment
+
+//--- assign1-template-only.kn
+import std;
+struct A { int32_t v = 1; template <typename T> requires std::same_as<T, bool> A& operator=(T t) { v = 2; return *this; } };
+int32_t main() { A a{}; a = true; std::println("{}", a.v); a = 3; return 0; } // expect-error: no 'operator=' accepts these operands
+
+//--- assign1-template-does-not-copy.kn
+import std;
+struct A { A() {} ~A() {} template <typename T> A& operator=(const T& t) { return *this; } };
+int32_t main() { A a{}; A b{}; a = 1; a = b; return 0; } // expect-error: cannot assign to an object of type 'A' because 'A' declares
+// differs: §5.4 a class that declares one of the five gets no others
+
+//--- assign8-using-does-not-bring-the-copy.kn
+import std;
+struct B { int32_t v = 1; B& operator=(int32_t x) { v = x; return *this; } };
+struct D : B { using B::operator=; int32_t w = 1; };
+int32_t main() { D d{}; D e{}; e.v = 4; e.w = 5; d = e; std::println("{} {}", d.v, d.w); B b{}; d = b; return 0; } // expect-error: no 'operator=' accepts these operands
+// differs: §5.7 using does not bring in the copy assignment of the base
+
+//--- assign8-using-of-a-template.kn
+import std;
+struct B { int32_t v = 1; template <typename T> B& operator=(const T& x) { v = 9; return *this; } };
+struct D : B { using B::operator=; int32_t w = 1; };
+struct E : B { int32_t w = 1; };
+int32_t main() { D d{}; D e{}; e.w = 5; d = e; std::println("{} {}", d.v, d.w); d = 2.5; std::println("{}", d.v); E x{}; x = 2.5; return 0; } // expect-error: cannot assign a value of type 'double' to an object of type
+
+//--- assign8-called-by-name.kn
+import std;
+struct B { int32_t v = 1; };
+struct D : B { int32_t w = 2; D& operator=(const D& o) { B::operator=(o); w = o.w; return *this; } };
+int32_t main() { D a{}; D b{}; b.v = 5; b.w = 6; a.operator=(b); std::println("{} {}", a.v, a.w); return 0; }
+//> 5 6
+
+//--- convfct-hidden.kn
+// [class.conv.fct]/5: a derived class hides the operators to the same type.
+import std;
+struct X { implicit operator int32_t() const { return 1; } };
+struct Y : X { implicit operator char() const { return 'y'; } };
+struct Z : Y { using I = int32_t; implicit operator I() const { return 3; } };
+int32_t main() { Z z{}; int32_t i = z; char c = z; std::println("{} {}", i, c); return 0; }
+//> 3 y
+
+//--- convfct-inherited-ambiguous.kn
+import std;
+struct X { implicit operator int32_t() const { return 1; } };
+struct Y : X { implicit operator char() const { return 'y'; } };
+int32_t main() { Y y{}; double d = y; return 0; } // expect-error: cannot initialize a variable of type 'double' with a value
+
+//--- convfct-inherited-twice.kn
+import std;
+struct V { implicit operator int32_t() const { return 1; } };
+struct L : V {};
+struct R : V {};
+struct D : L, R {};
+int32_t main() { D d{}; int32_t i = d; return 0; } // expect-error: 'D' has more than one 'V' in it: two of its bases each have
+
+//--- convfct-inherited-from-two.kn
+import std;
+struct L { implicit operator int32_t() const { return 1; } };
+struct R { implicit operator int32_t() const { return 2; } };
+struct D : L, R {};
+int32_t main() { D d{}; int32_t i = d; return 0; } // expect-error: converting 'D' to 'int32_t' is ambiguous: more than one
+
+//--- convfct-inherited-virtual-base.kn
+import std;
+struct V { int32_t v = 4; implicit operator int32_t() const { return v; } };
+struct L : virtual V {};
+struct R : virtual V {};
+struct D : L, R {};
+int32_t main() { D d{}; d.v = 6; int32_t i = d; std::println("{}", i); return 0; }
+//> 6
+
+//--- convfct-inherited-private.kn
+import std;
+class B { implicit operator int32_t() const { return 1; } };
+struct D : B {};
+int32_t main() { D d{}; int32_t i = d; return 0; } // expect-error: 'operator int32_t' is a private member of 'B'
+
+//--- convfct-virtual-all.kn
+import std;
+struct B { virtual operator bool() const { return false; } implicit virtual operator int32_t() const = 0; virtual ~B() = default; };
+struct D : B { using N = int32_t; operator bool() const override { return true; } implicit operator N() const override { return 7; } };
+int32_t main() { D d{}; const B& b = d; int32_t n = b; std::println("{} {} {}", n, b ? 1 : 0, int32_t(b)); return 0; }
+//> 7 1 7
+
+//--- convfct-virtual-without-override.kn
+import std;
+struct B { implicit virtual operator int32_t() const { return 5; } virtual ~B() = default; };
+struct D : B { implicit operator int32_t() const { return 6; } }; // expect-error: 'operator int32_t' overrides 'B::operator int32_t'; write
+int32_t main() { D d{}; const B& b = d; int32_t n = b; std::println("{}", n); return 0; }
+// differs: §5.7 'override' has to be written
+
+//--- arrow-virtual.kn
+import std;
+struct P { int32_t v; };
+struct B { P a{1}; virtual const P* operator->() const { return &a; } virtual ~B() = default; };
+struct D : B { P b{2}; const P* operator->() const override { return &b; } };
+int32_t main() { D d{}; const B& b = d; std::println("{}", b->v); return 0; }
+//> 2
+
+//--- convfct-twice.kn
+import std;
+struct A { using N = int32_t; operator int32_t() const { return 1; } operator N() const { return 2; } }; // expect-error: 'A' already has a member function 'operator N' with these
+int32_t main() { return 0; }
+
+//--- convfct-template-kinds.kn
+import std;
+struct X { int32_t v = 3; };
+struct Any {
+    template <typename T> implicit operator T() const { return T{}; }
+};
+struct Three { int32_t a; std::string b; X c; };
+int32_t f(X x) { return x.v; }
+int32_t main() {
+    Any a{};
+    X x = a;
+    Three t{a, a, a};
+    std::println("{} {} [{}] {} {}", x.v, t.a, t.b, t.c.v, f(a));
+    return 0;
+}
+//> 3 0 [] 3 3
+
+//--- convfct-template-deduces-part.kn
+import std;
+struct E {
+    template <typename T> implicit operator std::vector<T>() const { return std::vector<T>(); }
+    template <typename T> implicit operator T*() const { return nullptr; }
+};
+int32_t main() { E e{}; std::vector<double> v = e; int32_t* p = e; std::println("{} {}", v.size(), p == nullptr); return 0; }
+//> 0 true
+
+//--- convfct-template-deduces-part-wrong.kn
+import std;
+struct E { template <typename T> implicit operator std::vector<T>() const { return std::vector<T>(); } };
+int32_t main() { E e{}; int32_t p = e; return 0; } // expect-error: cannot initialize a variable of type 'int32_t' with a value
+
+//--- convfct-template-reference.kn
+import std;
+struct A { mutable int32_t v = 1; template <typename T> requires std::same_as<T, int32_t> implicit operator T&() const { return v; } };
+int32_t main() { A a{}; int32_t& r = a; r = 8; std::println("{}", a.v); bool& b = a; return 0; } // expect-error: cannot bind a reference of type 'bool&' to an object of
+
+//--- convfct-template-explicit.kn
+import std;
+struct A { template <typename T> /*explicit*/ operator T() const { return T(3); } };
+int32_t main() { A a{}; std::println("{}", int64_t(a)); int32_t n = a; return 0; } // expect-error: cannot initialize a variable of type 'int32_t' with a value
+
+//--- convfct-template-and-plain.kn
+// The one that is not a template is taken when both fit as well.
+import std;
+struct A { implicit operator int32_t() const { return 1; } template <typename T> implicit operator T() const { return T(2); } };
+int32_t main() { A a{}; int32_t i = a; int64_t l = a; std::println("{} {}", i, l); return 0; }
+//> 1 2
+
+//--- convfct-template-inherited.kn
+import std;
+struct B { template <typename T> implicit operator T() const { return T(2); } };
+struct D : B {};
+int32_t main() { D d{}; int64_t l = d; std::println("{}", l); return 0; }
+//> 2
+
+//--- convfct-template-constrained.kn
+import std;
+template <typename T> concept Small = sizeof(T) <= 4;
+struct A { template <Small T> implicit operator T() const { return T(2); } };
+int32_t main() { A a{}; int32_t l = a; std::println("{}", l); int64_t m = a; return 0; } // expect-error: cannot initialize a variable of type 'int64_t' with a value
+
+//--- convfct-template-twice.kn
+import std;
+struct A { template <typename T> operator T() const { return T(2); } template <typename U> operator U() const { return U(3); } }; // expect-error: redefinition of 'operator U': 'A' already has a member
+int32_t main() { return 0; }
+// clang-differs: [class.mem.general]/3, one member declared twice; g++ rejects it
+
+//--- convfct-template-virtual.kn
+import std;
+struct A { template <typename T> virtual operator T() const { return T(2); } }; // expect-error: a member function template cannot be virtual: each of its
+int32_t main() { return 0; }
+
+//--- convfct-template-in-a-class-template.kn
+import std;
+template <typename U> struct Box { U u; template <typename T> implicit operator Box<T>() const { return Box<T>{T(u)}; } };
+int32_t main() { Box<int32_t> b{4}; Box<double> d = b; std::println("{}", d.u); return 0; }
+//> 4
+
+//--- convfct-constexpr-outside.kn
+import std;
+struct A { constexpr implicit operator int32_t() const; };
+constexpr A::operator int32_t() const { return 4; }
+int32_t main() { constexpr A a{}; constexpr int32_t n = a; static_assert(n == 4, "four"); return 0; }
+
+//--- convfct-outside-const-and-not.kn
+import std;
+struct A { implicit operator int32_t() const; implicit operator int32_t(); };
+A::operator int32_t() const { return 1; }
+A::operator int32_t() { return 2; }
+int32_t main() { A a{}; const A c{}; int32_t x = a; int32_t y = c; std::println("{} {}", x, y); return 0; }
+//> 2 1
+
+//--- ctor-list-of-the-same-class.kn
+// [over.best.ics]/4: a constructor for its own class takes no conversion of
+// the argument through another function.
+import std;
+struct A { int32_t v = 1; A() {} A(const A&) : v{2} {} };
+struct F { operator A() const { return A{}; } };
+int32_t main() { F f{}; A a = A(f); A b{f}; std::println("{} {}", a.v, b.v); return 0; }
+//> 1 1
+
+//--- conv5-ambiguous.kn
+import std;
+template <typename T> struct To { To() {} implicit To(const T&) {} };
+struct B { implicit operator To<B>() const { return To<B>{}; } };
+int32_t main() { B b{}; To<B> t = b; return 0; } // expect-error: converting 'B' to 'To<B>' is ambiguous: more than one
+
+//--- assign8-called-by-name-more.kn
+import std;
+struct M { M() = default; M(const M&) = default; M& operator=(const M&) { std::println("m"); return *this; } };
+struct B { M m{}; int32_t v = 1; };
+struct D : B {
+    std::string s = "d";
+    D() = default;
+    D(const D&) = default;
+    D(D&&) = default;
+    D& operator=(const D& o) { this->B::operator=(o); s = o.s; return *this; }
+    D& operator=(D&& o) { B::operator=(std::move(o)); s = std::move(o.s); return *this; }
+};
+int32_t main() { D a{}; D b{}; b.v = 7; b.s = "b"; a = b; std::println("{} {}", a.v, a.s); a = D{}; std::println("{} {}", a.v, a.s); B x{}; B y{}; x.v = 3; (y.operator=(x)).v += 1; std::println("{}", y.v); return 0; }
+//> m
+//> 7 b
+//> m
+//> 1 d
+//> m
+//> 4
+
+//--- assign8-called-by-name-wrong.kn
+import std;
+struct B { const int32_t v = 1; };
+struct D : B { D& operator=(const D& o) { B::operator=(o); return *this; } }; // expect-error: cannot assign to an object of type 'B' because its member
+int32_t main() { const std::string s = "a"; s.operator=(s); D d{}; return 0; } // expect-error: cannot call 'operator=' on a const object because it is not
+
+//--- assign8-called-by-name-defaulted.kn
+import std;
+struct B { int32_t v = 1; B() = default; B(const B&) = default; B& operator=(const B&) = default; };
+struct D : B { D() = default; D(const D&) = default; D& operator=(const D& o) { B::operator=(o); return *this; } };
+int32_t main() { D a{}; D b{}; b.v = 8; a = b; std::println("{}", a.v); return 0; }
+//> 8
+
+//--- assign-of-a-base-of-a-virtual-base.kn
+import std;
+struct V { int32_t v = 1; };
+struct L : virtual V { int32_t l = 2; };
+struct D : L { D() = default; D(const D&) = default; D& operator=(const D& o) { L::operator=(o); return *this; } };
+int32_t main() { D a{}; D b{}; b.v = 5; b.l = 6; a = b; std::println("{} {}", a.v, a.l); return 0; }
+//> 5 6
+
+//--- convfct-inherited-uses.kn
+// The bool one is const, so C++ takes the other for "d ? 1 : 0".
+import std;
+struct B { int32_t v = 2; /*explicit*/ operator bool() const { return v == 2; } implicit operator int32_t&() { return v; } };
+struct D : B {};
+void f(int32_t& r) { r = 5; }
+int32_t main() { D d{}; if (d) { std::println("true"); } f(d); std::println("{} {}", d.v, d ? 1 : 0); return 0; }
+//> true
+//> 5 0
+// differs: §5.2 a condition uses only 'operator bool'
+
+//--- convfct-inherited-switch.kn
+import std;
+struct B { enum class K { a, b }; K k = K::b; implicit operator K() const { return k; } };
+struct D : B {};
+int32_t main() { D d{}; switch (d) { case B::K::a: std::println("a"); break; case B::K::b: std::println("b"); break; } return 0; }
+//> b
+
+//--- convfct-inherited-virtual.kn
+import std;
+struct B { implicit virtual operator int32_t() const { return 1; } virtual ~B() = default; };
+struct D : B { implicit operator int32_t() const override { return 2; } };
+struct E : D {};
+int32_t main() { E e{}; int32_t a = e; const B& b = e; int32_t c = b; std::println("{} {}", a, c); return 0; }
+//> 2 2
+
+//--- convfct-template-more-special.kn
+// [temp.deduct.partial]/3: the one to T* is more specialized.
+import std;
+struct A { template <typename T> implicit operator T() const { return T(); } template <typename T> implicit operator T*() const { std::println("pointer"); return nullptr; } };
+int32_t main() { A a{}; int32_t* p = a; int32_t n = a; std::println("{} {}", n, p == nullptr); return 0; }
+//> pointer
+//> 0 true
+
+//--- convfct-template-pack.kn
+import std;
+struct A { template <typename... Ts> implicit operator std::tuple<Ts...>() const { std::println("{}", sizeof...(Ts)); return std::tuple<Ts...>(); } };
+int32_t main() { A a{}; std::tuple<int32_t, char, bool> t = a; return 0; }
+//> 3
+
+//--- convfct-template-condition.kn
+import std;
+struct A { template <typename T> requires std::same_as<T, bool> /*explicit*/ operator T() const { return true; } };
+int32_t main() { A a{}; if (a) { std::println("yes"); } return 0; }
+//> yes
+
+//--- convfct-template-to-its-own-base.kn
+import std;
+struct B { int32_t v = 1; };
+struct A : B { template <typename T> implicit operator T() const { return T{5}; } };
+int32_t main() { A a{}; const B& b = a; std::println("{}", b.v); return 0; }
+//> 1
+
+//--- convfct-template-other-errors.kn
+import std;
+struct A { template <typename T> implicit operator T() const { return T("x"); } }; // expect-error: cannot initialize a variable of type 'int32_t' with a value
+int32_t main() { A a{}; int32_t n = a; return 0; }
+
+//--- convfct-template-into-a-class.kn
+import std;
+struct X { int32_t v = 1; X() {} X(const X& o) : v{o.v + 10} {} implicit X(int32_t n) : v{n} {} };
+struct A { template <typename T> implicit operator T() const { return T(); } };
+int32_t main() { A a{}; X x = a; std::println("{}", x.v); return 0; }
+//> 1
+
+//--- conv5-better-argument.kn
+// The operator that takes the object as it is fits better than a
+// constructor that takes it by "const&".
+import std;
+template <typename T> struct To { int32_t v = 0; To() {} implicit To(const T&) : v{1} {} };
+struct B { implicit operator To<B>() { return To<B>{}; } };
+int32_t main() { B b{}; To<B> t = b; const B c{}; To<B> u = c; std::println("{} {}", t.v, u.v); return 0; }
+//> 0 1

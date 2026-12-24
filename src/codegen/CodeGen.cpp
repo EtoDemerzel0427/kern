@@ -707,8 +707,8 @@ llvm::MDNode *CodeGen::recordNode(const RecordDecl *R) {
     // An array is described by its first element, as clang does.
     QualType T = getBaseElementType(R->getFields()[I]->getType());
     // What is in a union is not known: it may be anything.
-    // So is a class with virtual functions: its pointer to the table is
-    // not among the members.
+    // So is a class with virtual functions or virtual bases: its pointer to
+    // the table is not among the members.
     llvm::MDNode *Member = !T->isRecord()
                                ? scalarNode(T)
                                : T->getRecordDecl()->isUnion() ||
@@ -1288,7 +1288,9 @@ void CodeGen::emitFunction(const kir::Function &F) {
           // The member of a member continues the path of the outer one.
           const RecordDecl *R = F.getType(I.Ty)->getRecordDecl();
           const MemberPath &Outer = Paths[I.A];
-          if (R->isUnion() || R->isPolymorphic() || Outer.InUnion) {
+          // As in recordNode: one with a pointer to a table is not
+          // described.
+          if (R->isUnion() || R->isDynamic() || Outer.InUnion) {
             Paths[Id].InUnion = true;
           } else {
             uint64_t Offset = fieldOffset(R, I.B);

@@ -1,0 +1,16 @@
+import std;
+import ds;
+
+struct Derived : ds::Base {
+    implicit operator std::string() const override { return std::string("derived"); }
+};
+
+int32_t main() {
+    Derived d{};
+    const ds::Base& b = d;
+    int32_t n = d;
+    double x = d;
+    std::string s = b;
+    std::println("{} {} {}", n, x, s);
+    return 0;
+}
