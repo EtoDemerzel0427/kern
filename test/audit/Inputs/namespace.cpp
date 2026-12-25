@@ -1536,7 +1536,8 @@ struct D : B {
     using B::B;
 };
 int main() {
-    return 0;
+    D d{3};
+    return d.v - 3;
 }
 
 //--- member3-not-a-base.cpp

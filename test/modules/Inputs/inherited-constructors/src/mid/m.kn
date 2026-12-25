@@ -1,0 +1,9 @@
+import std;
+import lib;
+
+int32_t hidden() { return 7; }
+
+export struct Derived : lib::Base { using lib::Base::Base; int32_t extra = hidden(); };
+export template <typename T> struct Wrap : T { using T::T; int32_t w = hidden() + 1; };
+export struct Both : lib::Left, lib::Right { using lib::Left::Left; using lib::Right::Right; int32_t f() const override { return l * 100 + s; } };
+export int32_t use() { Derived d{5}; Derived e{2, 3}; Wrap<lib::Base> w{1, 2, 3}; Both b{1}; return d.v() + e.v() + w.v() + b.f(); }

@@ -1884,6 +1884,23 @@ bool Sema::checkUsingAccess(const RecordDecl *Declaring, const UsingMember *U) {
   return true;
 }
 
+bool Sema::checkUsingOnce(const RecordDecl *R, const UsingMember *U,
+                          const RecordDecl *B) {
+  for (const UsingMember *Other : R->getUsings())
+    if (Other != U && Other->Class == B &&
+        (Other->Name == U->Name ||
+         (Other->NamesConstructor && U->NamesConstructor))) {
+      error(U->NameLoc, U->NamesConstructor
+                            ? "the constructors of '" + B->getName() +
+                                  "' are brought in twice"
+                            : "'" + U->Name + "' of '" + B->getName() +
+                                  "' is brought in twice");
+      note(Other->NameLoc, "the first using-declaration is here");
+      return false;
+    }
+  return true;
+}
+
 void Sema::resolveUsings(RecordDecl *R) {
   llvm::SaveAndRestore<const RecordDecl *> InClass(CurRecord, R);
   for (UsingMember *U : R->getUsings()) {
@@ -1897,7 +1914,8 @@ void Sema::resolveUsings(RecordDecl *R) {
     size_t OuterPacks = PackIndices.size();
     for (const PackDecl *Pack : Packs)
       PackIndices.push_back({Pack, unsigned(U->PackIndex)});
-    QualType Ty = resolveType(U->Base);
+    const FieldDecl *Short = findBaseByTemplateName(R, U->Base);
+    QualType Ty = Short ? Short->getType() : resolveType(U->Base);
     PackIndices.resize(OuterPacks);
     if (!Ty)
       continue;
@@ -1916,11 +1934,22 @@ void Sema::resolveUsings(RecordDecl *R) {
             U->Base->getRange());
       continue;
     }
-    if (U->Name == B->getName()) {
-      error(U->NameLoc, "inheriting constructors ('using " + B->getName() +
-                            "::" + B->getName() + ";') are not in Kern yet; "
-                            "write the constructors of '" + R->getName() +
-                            "'");
+    U->NamesConstructor |= U->Name == B->getName();
+    if (U->NamesConstructor) {
+      // [namespace.udecl]/3. Whether the declaration is private does not
+      // matter: each constructor has the access it has in B (/19).
+      if (llvm::none_of(R->getBaseFields(), [&](const FieldDecl *F) {
+            return RecordDecl::classOf(F) == B;
+          })) {
+        error(U->NameLoc, "'" + B->getName() + "' is not a direct base of '" +
+                              R->getName() +
+                              "', and only the constructors of "
+                              "a direct base can be inherited");
+        continue;
+      }
+      if (!checkUsingOnce(R, U, B))
+        continue;
+      U->Class = B;
       continue;
     }
     const RecordDecl *D = memberScope(B, U->Name);
@@ -1945,16 +1974,8 @@ void Sema::resolveUsings(RecordDecl *R) {
       note(Own->getNameLoc(), "'" + U->Name + "' is declared here");
       continue;
     }
-    const UsingMember *Same = nullptr;
-    for (const UsingMember *Other : R->getUsings())
-      if (Other != U && Other->Class == B && Other->Name == U->Name)
-        Same = Other;
-    if (Same) {
-      error(U->NameLoc,
-            "'" + U->Name + "' of '" + B->getName() + "' is brought in twice");
-      note(Same->NameLoc, "the first using-declaration is here");
+    if (!checkUsingOnce(R, U, B))
       continue;
-    }
     // Every function of the name has to be accessible, as in C++: the
     // declaration would open the ones that are not to everybody.
     if (!checkUsingAccess(D, U))
@@ -2229,6 +2250,9 @@ void Sema::checkModuleDefaultArgs() {
 bool Sema::checkDefaultArgs(const FunctionDecl *F, size_t NumArgs,
                             llvm::SMLoc Loc) {
   bool Valid = true;
+  // They are the parameters of the other one, written in its class.
+  if (F->getInheritedFrom())
+    F = F->getInheritedFrom();
   for (size_t I = NumArgs; I < F->getParams().size(); ++I) {
     ParamDecl *P = F->getDefaultParam(I);
     if (!P->getDefaultArg())
@@ -2240,6 +2264,9 @@ bool Sema::checkDefaultArgs(const FunctionDecl *F, size_t NumArgs,
 
 void Sema::useDefaultArgs(const FunctionDecl *F, size_t NumArgs,
                           llvm::SMLoc Loc) {
+  // They are the parameters of the other one, written in its class.
+  if (F->getInheritedFrom())
+    F = F->getInheritedFrom();
   for (size_t I = NumArgs; I < F->getParams().size(); ++I) {
     ParamDecl *P = F->getDefaultParam(I);
     if (!P->getDefaultArg())
@@ -2325,6 +2352,205 @@ void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
   llvm::SaveAndRestore<bool> OfDefaults(typedBody().Broken);
   for (StaticAssertStmt *A : R->getStaticAsserts())
     checkStaticAssert(A);
+}
+
+namespace {
+bool sameTemplateSignature(const TemplateDecl *A, const TemplateDecl *B);
+}
+
+/// Whether constructor F, or constructor template F, creates a C: it is one of
+/// C, or one that C inherits.
+static bool isUsableIn(const RecordDecl *C, const Decl *F) {
+  if (const auto *Fn = dyn_cast<FunctionDecl>(F))
+    if (Fn->getTemplate())
+      F = Fn->getTemplate();
+  if (const auto *T = dyn_cast<TemplateDecl>(F))
+    return llvm::is_contained(C->getUsableConstructorTemplates(), T);
+  return llvm::is_contained(C->getUsableConstructors(), F);
+}
+
+// "using B::B;" ([class.inhctor.init])
+void Sema::inheritConstructors(RecordDecl *R) {
+  llvm::SmallVector<FunctionDecl *, 8> Ctors;
+  llvm::SmallVector<TemplateDecl *, 2> Templates;
+  for (const UsingMember *U : R->getUsings()) {
+    if (!U->NamesConstructor || !U->Class)
+      continue;
+    // One of the class itself hides one of B with the same parameters that
+    // requires the same ([namespace.udecl]/14).
+    for (FunctionDecl *F : U->Class->getUsableConstructors()) {
+      // The one the compiler wrote for B is not declared: R has its own.
+      if (!F->getReturnType() || F->isImplicit() ||
+          llvm::is_contained(Ctors, F) ||
+          llvm::any_of(R->getConstructors(), [&](const FunctionDecl *Own) {
+            return Own->getReturnType() && !Own->isImplicit() &&
+                   haveSameParams(Own, F) &&
+                   sameConstraint(Own->getRequiresClause(),
+                                  F->getRequiresClause());
+          }))
+        continue;
+      // Without one of its own R has the compiler's default constructor,
+      // which hides that of B.
+      if (F->getParams().empty() && R->getConstructorTemplates().empty() &&
+          llvm::all_of(R->getConstructors(),
+                       [](const FunctionDecl *C) { return C->isImplicit(); }))
+        continue;
+      Ctors.push_back(F);
+    }
+    for (TemplateDecl *T : U->Class->getUsableConstructorTemplates())
+      if (!llvm::is_contained(Templates, T) &&
+          llvm::none_of(R->getConstructorTemplates(), [&](TemplateDecl *Own) {
+            return sameTemplateSignature(Own, T);
+          }))
+        Templates.push_back(T);
+    // What every one of them leaves without a value: a mistake in the class.
+    // If only some do, or in a class made from a template, they cannot be
+    // used (checkInherited).
+    const FieldDecl *F = nullptr;
+    auto Leaves = [&](const Decl *Ctor) {
+      if (!isUsableIn(U->Class, Ctor))
+        return true;
+      F = findLeftByInherited(R, Ctor);
+      return F != nullptr;
+    };
+    if (!R->isTemplated())
+      if (llvm::all_of(Ctors, Leaves) && llvm::all_of(Templates, Leaves) && F) {
+        error(U->NameLoc,
+              "the constructors 'using " + U->Class->getName() +
+                  "::" + U->Class->getName() + ";' brings in give the " +
+                  describeField(F) + " of '" + R->getName() + "' no value; " +
+                  (F->isBase() ? "it has no default constructor they can use"
+                               : "give it a default value"));
+        note(F->getNameLoc(), describeField(F) + " is declared here");
+        // Said once, and not again where they are used.
+        R->setInvalid();
+      }
+  }
+  R->setInheritedConstructors(Ctx.copyArray<FunctionDecl *>(Ctors),
+                              Ctx.copyArray<TemplateDecl *>(Templates));
+}
+
+bool Sema::isMadeByInherited(const RecordDecl *R, const RecordDecl *X,
+                             const Decl *F) const {
+  return llvm::any_of(R->getUsings(), [&](const UsingMember *U) {
+    return U->NamesConstructor && U->Class && isUsableIn(U->Class, F) &&
+           (U->Class == X || isMadeByInherited(U->Class, X, F));
+  });
+}
+
+const FieldDecl *Sema::findLeftByInherited(const RecordDecl *R,
+                                           const Decl *From) const {
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  R->getVirtualBases(Virtual);
+  if (!R->isAbstract())
+    for (const RecordDecl *V : Virtual)
+      if (!isMadeByInherited(R, V, From) &&
+          (!isDefaultConstructible(V) || findBlockedVirtualDefault(R, V)))
+        return const_cast<Sema *>(this)->findVirtualBaseField(R, V);
+  for (const FieldDecl *F : R->getFields()) {
+    const RecordDecl *M = RecordDecl::classOf(F);
+    if (F->getDefaultInit() || !F->getType() || F->isVirtualBase() ||
+        F->getAnonymousUnion() ||
+        (F->isBase() && isMadeByInherited(R, M, From)) ||
+        (M && isDefaultConstructible(M) && !findBlockedDefault(F)))
+      continue;
+    return F;
+  }
+  return nullptr;
+}
+
+const FunctionDecl *Sema::constructorFor(const RecordDecl *R,
+                                         const FunctionDecl *F) {
+  if (!F || F->getParent() == R)
+    return F;
+  F = F->getCanonical();
+  auto [It, New] = InheritedCtors.try_emplace({R, F}, nullptr);
+  if (!New)
+    return It->second;
+  auto *Made = Ctx.create<FunctionDecl>(
+      nullptr, R->getName(), R->getNameLoc(),
+      Ctx.copyArray<ParamDecl *>(F->getParams()), /*Body=*/nullptr,
+      /*IsExternC=*/false, /*IsVariadic=*/false, R->getRange());
+  It->second = Made;
+  Made->setFunctionKind(FunctionDecl::FunctionKind::Constructor);
+  Made->setParent(R);
+  Made->setReturnType(Ctx.getVoidType());
+  Made->setImplicit();
+  Made->setInheritedFrom(F);
+  Made->setAccess(F->getAccess());
+  Made->setAttributes(F->getAttributes());
+  Made->setConstexpr(F->isConstexpr());
+  if (F->isConsteval())
+    Made->setConsteval();
+  return Made;
+}
+
+bool Sema::checkInherited(const RecordDecl *R, const FunctionDecl *F,
+                          llvm::SMLoc Loc, llvm::SMRange Range) {
+  const RecordDecl *B = F->getParent();
+  if (B == R || !R->isValid())
+    return true;
+  // Both "A : B" and "C : B" hand it on, and each has a B of its own
+  // ([class.inhctor.init]/2).
+  auto Paths = [&](auto &Self, const RecordDecl *C) -> unsigned {
+    if (C == B)
+      return 1;
+    if (!isUsableIn(C, F))
+      return 0;
+    unsigned N = 0;
+    for (const UsingMember *U : C->getUsings())
+      if (U->NamesConstructor && U->Class)
+        for (const FieldDecl *Base : C->getBaseFields())
+          if (RecordDecl::classOf(Base) == U->Class && !Base->isVirtualBase())
+            N += Self(Self, U->Class);
+    return N;
+  };
+  if (Paths(Paths, R) > 1) {
+    error(Loc,
+          "'" + R->getName() + "' has more than one '" + B->getName() +
+              "' and inherits this constructor for each of them; write "
+              "a constructor of '" +
+              R->getName() +
+              "' that says what "
+              "each gets",
+          Range);
+    note(F->getNameLoc(), "the constructor is declared here");
+    return false;
+  }
+  if (const FieldDecl *Left = findLeftByInherited(R, F)) {
+    error(Loc,
+          "this constructor of '" + B->getName() + "', which '" + R->getName() +
+              "' inherits, gives the " + describeField(Left) + " of '" +
+              R->getName() + "' no value",
+          Range);
+    note(Left->getNameLoc(), describeField(Left) + " is declared here");
+    return false;
+  }
+  return true;
+}
+
+bool Sema::isLeftToBase(const FunctionDecl *F, const RecordDecl *R,
+                        size_t NumArgs) {
+  if (NumArgs != 1 || F->getParent() == R || F->getParams().empty())
+    return false;
+  QualType P = F->getParams()[0]->getType();
+  if (!P || !P->isReference() || !P->getReferent()->isRecord())
+    return false;
+  const RecordDecl *Of = P->getReferent()->getRecordDecl(), *B = F->getParent();
+  return (Of == B || Of->derivesFrom(B)) && (Of == R || R->derivesFrom(Of));
+}
+
+bool Sema::isNearerConstructor(const FunctionDecl *A, const FunctionDecl *B,
+                               size_t NumArgs) {
+  if (!A->isConstructor() || !B->isConstructor() ||
+      A->getParent() == B->getParent() ||
+      !A->getParent()->derivesFrom(B->getParent()) ||
+      A->getParams().size() < NumArgs || B->getParams().size() < NumArgs)
+    return false;
+  for (size_t I = 0; I != NumArgs; ++I)
+    if (A->getParams()[I]->getType() != B->getParams()[I]->getType())
+      return false;
+  return true;
 }
 
 const FieldDecl *Sema::findUninitializedField(const RecordDecl *R) const {
@@ -2448,13 +2674,32 @@ const FunctionDecl *Sema::findDefaultConstructor(const RecordDecl *R) {
     return R->getDefaultConstructor();
   if (const FunctionDecl *Ctor = R->getDefaultConstructor())
     return Ctor;
+  // One of a base, with "using B::B;", if the class declares others.
+  if (R->inheritsConstructors()) {
+    const FunctionDecl *Found = nullptr;
+    for (const FunctionDecl *C : R->getInheritedConstructors())
+      if (C->getMinArgs() == 0 && !C->isDeleted() &&
+          checkMemberConstraint(C, nullptr)) {
+        if (Found && !isNearerConstructor(Found, C, 0))
+          return nullptr;
+        Found = Found ? Found : C;
+      }
+    // (Without any, it has the compiler's, or no way to make one.)
+    if (R->getConstructors().empty() && R->getConstructorTemplates().empty())
+      return nullptr;
+    if (Found) {
+      auto *Ctor = const_cast<FunctionDecl *>(constructorFor(R, Found));
+      const_cast<RecordDecl *>(R)->setDefaultFromTemplate(Ctor);
+      return Ctor;
+    }
+  }
   // A constructor template that can be called without arguments: one
   // whose only parameter is a pack. What it makes for none is the
   // default constructor; of two, the more specialized one (spec §8.6).
   if (!LookedForDefault.insert(R).second)
     return nullptr;
   llvm::SmallVector<FunctionDecl *, 2> Found;
-  for (const TemplateDecl *T : R->getConstructorTemplates()) {
+  for (const TemplateDecl *T : R->getUsableConstructorTemplates()) {
     const auto *Pattern = cast<FunctionDecl>(T->getPattern());
     if (Pattern->getParams().size() > 1 ||
         (Pattern->getParams().size() == 1 && !Pattern->getParamPack()))
@@ -2472,6 +2717,7 @@ const FunctionDecl *Sema::findDefaultConstructor(const RecordDecl *R) {
     if (llvm::all_of(Found, [&](const FunctionDecl *Other) {
           return Other == F || winsTie(F, Other);
         })) {
+      F = const_cast<FunctionDecl *>(constructorFor(R, F));
       const_cast<RecordDecl *>(R)->setDefaultFromTemplate(F);
       return F;
     }
@@ -2843,7 +3089,11 @@ void Sema::workOutSpecialMembers(RecordDecl *R) {
   // by a constructor, which knows whether it makes a whole object
   // (spec §5.7). Without one declared, the compiler's, if every member
   // and base can be made without being told how.
-  if (R->hasVirtualBases() && !R->hasConstructors()) {
+  // One with "using B::B;" has the compiler's default constructor too:
+  // B's is not what makes it.
+  bool DeclaresNone =
+      R->getConstructors().empty() && R->getConstructorTemplates().empty();
+  if ((R->hasVirtualBases() || R->inheritsConstructors()) && DeclaresNone) {
     bool Possible = true;
     for (const FieldDecl *F : R->getFields())
       if (!F->getDefaultInit() && F->getType() &&
@@ -2870,6 +3120,8 @@ void Sema::workOutSpecialMembers(RecordDecl *R) {
       R->setConstructors(Ctx.copyArray<FunctionDecl *>(Ctors));
     }
   }
+
+  inheritConstructors(R);
 
   if (R->hasUserSpecialMember()) {
     // The class manages itself: it gets nothing it did not declare. What
@@ -3044,6 +3296,20 @@ void Sema::checkDelegation(FunctionDecl *Ctor) {
   }
 }
 
+// "Box() : Base{1}", "using Base::Base;" for a base made from "template<...>
+// struct Base": the name of the template is enough, as in C++.
+const FieldDecl *Sema::findBaseByTemplateName(const RecordDecl *R,
+                                              const TypeRepr *T) {
+  const auto *Named = dyn_cast<NamedTypeRepr>(T);
+  if (Named && Named->getQualifier().empty() && !Named->hasTemplateArgs() &&
+      !Named->getOuter())
+    for (const FieldDecl *F : R->getBaseFields())
+      if (const RecordDecl *Base = RecordDecl::classOf(F);
+          Base && Base->getTemplate() && Named->getName() == Base->getName())
+        return F;
+  return nullptr;
+}
+
 const FieldDecl *Sema::checkBaseInit(const RecordDecl *R,
                                      const MemberInit &MI) {
   const FieldDecl *BaseField = R->getBaseField();
@@ -3054,23 +3320,11 @@ const FieldDecl *Sema::checkBaseInit(const RecordDecl *R,
               "{...}', to hand the object to another constructor");
     return nullptr;
   }
-  if (MI.IsExpansion) {
-    error(MI.EllipsisLoc, "'...' follows the initializer of the base class, "
-                          "which is not a member pack");
-    return nullptr;
-  }
   for (const FieldDecl *F : R->getBaseFields())
     if (!F->getType())
       return nullptr;
-  // "Box() : Base{1}" for a base made from "template<...> struct Base":
-  // the name of the template is enough, as in C++.
-  const auto *Named = dyn_cast<NamedTypeRepr>(MI.BaseType);
-  if (Named && Named->getQualifier().empty() && !Named->hasTemplateArgs() &&
-      !Named->getOuter())
-    for (const FieldDecl *F : R->getBaseFields())
-      if (const RecordDecl *Base = RecordDecl::classOf(F);
-          Base->getTemplate() && Named->getName() == Base->getName())
-        return F;
+  if (const FieldDecl *F = findBaseByTemplateName(R, MI.BaseType))
+    return F;
   QualType Written = resolveType(MI.BaseType);
   if (!Written)
     return nullptr;
@@ -3151,6 +3405,16 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       }
       if (Field->getParent() == R)
         Initialized[Field->getIndex()] = true;
+    } else if (Field && Field->isBase() &&
+               llvm::is_contained(Virtual, RecordDecl::classOf(Field))) {
+      // [class.base.init]/3
+      std::string Name = RecordDecl::classOf(Field)->getName().str();
+      error(MI.NameLoc, "'" + Name + "' is both a base of '" + R->getName() +
+                            "' and a virtual base of one of its bases, and "
+                            "this could mean either");
+      Initialized[Field->getIndex()] = true;
+      VirtualDone.insert(RecordDecl::classOf(Field));
+      Valid = false;
     } else if (!Field) {
       error(MI.NameLoc, R->findStaticVar(MI.Name)
                             ? "'" + MI.Name +
@@ -3182,7 +3446,14 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       // Members are always initialized in the order they are declared, so
       // a list in another order would only mislead (spec §5.2).
       if (Last && Whole->getIndex() < Last->getOutermost()->getIndex()) {
-        if (Field->isBase())
+        if (Field->isBase() && Last->isBase())
+          error(MI.NameLoc, "the " + describeField(Field) +
+                                " is initialized out of "
+                                "order; bases are initialized in the order '" +
+                                R->getName() +
+                                "' names them, and it is named before the " +
+                                describeField(Last));
+        else if (Field->isBase())
           error(MI.NameLoc,
                 "the " + describeField(Field) + " is initialized out of "
                 "order; it is initialized first, before every member, so "
@@ -3249,12 +3520,49 @@ void Sema::checkMemberInits(FunctionDecl *Ctor) {
       continue;
     }
     if (MI.BaseType) {
+      auto GiveUp = [&] {
+        for (const FieldDecl *B : R->getBaseFields())
+          Initialized[B->getIndex()] = true; // not also "not initialized"
+      };
+      if (MI.IsExpansion) {
+        // "Ts{vs}...": each base gets its value from the values with every
+        // pack in them standing for the same element as in its type.
+        llvm::SmallVector<const PackDecl *, 2> Packs;
+        unsigned Size = 0;
+        if (!collectPacks(MI.Packs, MI.Candidates, MI.EllipsisLoc, Packs,
+                          Size)) {
+          GiveUp();
+          continue;
+        }
+        if (Packs.empty()) {
+          error(MI.EllipsisLoc, "'...' expands a pack, and neither the base "
+                                "class nor its values name one");
+          GiveUp();
+          continue;
+        }
+        llvm::ArrayRef<const PackDecl *> Kept =
+            Ctx.copyArray<const PackDecl *>(Packs);
+        for (unsigned K = 0; K != Size; ++K) {
+          size_t Outer = PackIndices.size();
+          for (const PackDecl *Pack : Kept)
+            PackIndices.push_back({Pack, K});
+          const FieldDecl *BaseField = checkBaseInit(R, MI);
+          PackIndices.resize(Outer);
+          if (!BaseField) {
+            GiveUp();
+            break;
+          }
+          llvm::SmallVector<Expr *, 2> Args;
+          for (Expr *Arg : MI.Args)
+            Args.push_back(Ctx.create<PackElementExpr>(Arg, Kept, K));
+          InitOne(MI, BaseField, Ctx.copyArray<Expr *>(Args));
+        }
+        continue;
+      }
       const FieldDecl *BaseField = checkBaseInit(R, MI);
       if (!BaseField) {
         checkStandalone(MI.Args);
-        if (R->getBaseField())
-          for (const FieldDecl *B : R->getBaseFields())
-            Initialized[B->getIndex()] = true; // not also "not initialized"
+        GiveUp();
         continue;
       }
       InitOne(MI, BaseField, MI.Args);
@@ -5062,6 +5370,42 @@ void Sema::checkMembersDestroy(const FunctionDecl *F) {
       Check(Field, /*Virtual=*/true);
 }
 
+// What the constructor of a base with the same parameters gives its base,
+// and a default constructor everything else.
+void Sema::checkInheritedBody(const FunctionDecl *F) {
+  const RecordDecl *R = F->getParent();
+  const FunctionDecl *From = F->getInheritedFrom();
+  llvm::SMLoc Loc = F->getNameLoc();
+  auto HandOn = [&](const FieldDecl *Field, const RecordDecl *C) {
+    const FunctionDecl *Ctor = constructorFor(C, From);
+    auto *Call =
+        Ctx.create<hir::Construct>(Ctor, hir::ExprList(), C->getType(), Loc);
+    Call->HandsOn = true;
+    markUsed(Ctor);
+    // It has these arguments, which are no constants.
+    if (isComputedHere(Ctor))
+      PendingImmediates.push_back({Loc, {}, Ctor, {}});
+    typedBody().Inits.push_back({Field, Call});
+  };
+  llvm::SmallVector<const RecordDecl *, 4> Virtual;
+  R->getVirtualBases(Virtual);
+  for (const RecordDecl *V : Virtual)
+    if (isMadeByInherited(R, V, From))
+      HandOn(findVirtualBaseField(R, V), V);
+    else if (isDefaultConstructible(V))
+      markDefaultInitUsed(V, Loc);
+  useMemberDefaults(R, Loc, /*Fresh=*/true, F);
+  for (const FieldDecl *Field : R->getFields()) {
+    const RecordDecl *M = RecordDecl::classOf(Field);
+    if (!M || Field->getDefaultInit() || Field->isVirtualBase())
+      continue;
+    if (Field->isBase() && isMadeByInherited(R, M, From))
+      HandOn(Field, M);
+    else if (!Field->getAnonymousUnion())
+      markDefaultInitUsed(M, Loc);
+  }
+}
+
 void Sema::checkSynthesizedBody(FunctionDecl *F) {
   if (!BodiesChecked.insert(F).second)
     return;
@@ -5091,14 +5435,17 @@ void Sema::checkSynthesizedBody(FunctionDecl *F) {
     for (const RecordDecl *V : Virtual)
       if (IsCopy || IsMove)
         markCopyOrMoveUsed(V, IsMove);
-      else
+      else if (!F->getInheritedFrom())
         markDefaultInitUsed(V, F->getNameLoc());
+    if (F->getInheritedFrom())
+      checkInheritedBody(F);
     for (const FieldDecl *Field : R->getFields())
       markDestroyUsed(Field->getType());
     // The default values of the members, computed for this constructor;
     // and those of members of classes without constructors, which it
     // makes inline.
-    if (!IsCopy && !IsMove && F == R->getDefaultConstructor()) {
+    if (!IsCopy && !IsMove && !F->getInheritedFrom() &&
+        F == R->getDefaultConstructor()) {
       useMemberDefaults(R, F->getNameLoc(), /*Fresh=*/true, F);
       for (const FieldDecl *Field : R->getFields())
         if (const RecordDecl *M = RecordDecl::classOf(Field);
@@ -5107,7 +5454,8 @@ void Sema::checkSynthesizedBody(FunctionDecl *F) {
     }
     // A class with virtual bases has no constexpr constructors: this one
     // cannot become immediate.
-    finishImmediates(nullptr);
+    finishImmediates(F->getInheritedFrom() && !R->hasVirtualBases() ? F
+                                                                    : nullptr);
   }
   const RecordDecl *R = F->getParent();
   // It evaluates the default member initializers, of a class made from a
@@ -5116,7 +5464,8 @@ void Sema::checkSynthesizedBody(FunctionDecl *F) {
   // Made from the members: it can be run if the class can be laid out.
   if (Diags.hasErrors() &&
       (Record.typed().Broken || !isSoundType(R->getType()) ||
-       (F == R->getDefaultConstructor() && !hasSoundMembers(R))))
+       ((F->getInheritedFrom() || F == R->getDefaultConstructor()) &&
+        !hasSoundMembers(R))))
     UnsoundBodies.insert(F);
   else if (OnBodyChecked && !OnlyForReturnType)
     OnBodyChecked(F, Record.typed());
@@ -7035,6 +7384,8 @@ hir::Stmt *Sema::checkReturn(ReturnStmt *R) {
           Pending ? RetTy : resolveType(CurFunction->getReturnTypeRepr(),
                                         /*AllowAuto=*/true);
       Value = C.settle(Value);
+      if (Value)
+        C.giveUpLocal(Value);
       Here = Placeholder && Value ? deduceReturnType(Placeholder, Value)
                                   : QualType();
       if (!Here) {

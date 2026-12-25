@@ -1,0 +1,17 @@
+// "using B::B;" across modules (spec §5.7): the constructor of the derived
+// class is made by each module that uses it, with the default arguments and
+// default member values of the modules they are written in.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/inherited-constructors/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --match-full-lines
+// COLD: compiling mid
+// CHECK: 5 6 44 4 9 7
+// CHECK-NEXT: 6 7 8 16 405 220
+
+// The same with the interfaces read from the cache.
+// RUN: echo "// changed" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a | FileCheck %s --match-full-lines
+// WARM-DAG: up to date lib
+// WARM-DAG: up to date mid

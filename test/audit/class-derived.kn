@@ -160,7 +160,7 @@ int32_t main() { { C c{}; } std::println(""); }
 import std;
 struct A { int32_t v; A(int32_t k) : v{k} { std::print("A{} ", k); } };
 struct B { int32_t w; B(int32_t k) : w{k} { std::print("B{} ", k); } };
-struct C : A, B { C() : B{2}, A{1} {} }; // expect-error: the base class 'A' is initialized out of order; it is
+struct C : A, B { C() : B{2}, A{1} {} }; // expect-error: the base class 'A' is initialized out of order; bases are
 int32_t main() { C c{}; std::println(""); }
 // differs: §5.7 the bases are written in the order they are made in
 

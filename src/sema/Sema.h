@@ -575,6 +575,49 @@ private:
                                      const RecordDecl *Declaring);
   /// Checks the using-declarations of R and finds their bases.
   void resolveUsings(RecordDecl *R);
+  /// Whether U is the only one of R that names what it names in base B.
+  bool checkUsingOnce(const RecordDecl *R, const UsingMember *U,
+                      const RecordDecl *B);
+
+  //===--- "using B::B;" --------------------------------------------------===//
+  // Overload resolution looks at the constructors of the bases themselves
+  // (RecordDecl::getUsableConstructors), with their parameters, their
+  // default arguments, what they require and their access. Only for the one
+  // that is chosen does the compiler write a constructor of the derived
+  // class (constructorFor).
+
+  /// Collects the constructors R has from its bases.
+  void inheritConstructors(RecordDecl *R);
+  /// The constructor of R that creates one the way F does: F itself, or for
+  /// one of a base the function that hands the arguments to it.
+  const FunctionDecl *constructorFor(const RecordDecl *R,
+                                     const FunctionDecl *F);
+  llvm::DenseMap<std::pair<const RecordDecl *, const FunctionDecl *>,
+                 const FunctionDecl *>
+      InheritedCtors;
+  /// Whether F, a constructor R has from a base, can create an R.
+  bool checkInherited(const RecordDecl *R, const FunctionDecl *F,
+                      llvm::SMLoc Loc, llvm::SMRange Range);
+  /// Whether inherited constructor F of R makes base X of R: it is handed
+  /// on through X. F may be a constructor template, for all made from it.
+  bool isMadeByInherited(const RecordDecl *R, const RecordDecl *X,
+                         const Decl *F) const;
+  /// The first member or other base that From, a constructor or constructor
+  /// template that "using B::B;" brings into R, leaves without a value.
+  const FieldDecl *findLeftByInherited(const RecordDecl *R,
+                                       const Decl *From) const;
+  /// Whether constructor F of a base of R takes a part of an R, so that with
+  /// this one argument it is no candidate for creating an R: the object is
+  /// copied, or it is only a base ([over.match.funcs.general]/8).
+  static bool isLeftToBase(const FunctionDecl *F, const RecordDecl *R,
+                           size_t NumArgs);
+  /// Whether A is a constructor of a class derived from B's and takes the
+  /// arguments the same way, which decides if nothing else does
+  /// ([over.match.best.general]/2.7).
+  static bool isNearerConstructor(const FunctionDecl *A, const FunctionDecl *B,
+                                  size_t NumArgs);
+  /// What the body of F, made by constructorFor, does.
+  void checkInheritedBody(const FunctionDecl *F);
   /// Whether every function that U brings in from Declaring is accessible
   /// where U is written.
   bool checkUsingAccess(const RecordDecl *Declaring, const UsingMember *U);
@@ -1765,6 +1808,9 @@ private:
   /// "Circle() : Shape{1} {}": the member holding the base, if the type
   /// written is the base of R; reports an error otherwise.
   const FieldDecl *checkBaseInit(const RecordDecl *R, const MemberInit &MI);
+  /// The base of R that T names by the name of its template alone, or null.
+  static const FieldDecl *findBaseByTemplateName(const RecordDecl *R,
+                                                 const TypeRepr *T);
   /// Of R and the classes it derives from, nearest first, the one that
   /// declares a member called Name, of any kind; R if none does. As in
   /// C++, lookup stops there: a member of a derived class hides every

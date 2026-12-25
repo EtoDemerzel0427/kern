@@ -317,6 +317,10 @@ struct Construct : Expr {
   ExprList Args;
   /// Nobody wrote it: a conversion.
   bool Implied = false;
+  /// In a constructor that stands for one of a base (getInheritedFrom): what
+  /// that function was called with is handed on, the same objects. Args is
+  /// empty.
+  bool HandsOn = false;
   Construct(const FunctionDecl *C, ExprList Args, QualType T, llvm::SMLoc L)
       : Expr(Kind::Construct, Category::Value, T, L), Ctor(C), Args(Args) {}
   KERN_HIR_NODE(Construct, Construct)

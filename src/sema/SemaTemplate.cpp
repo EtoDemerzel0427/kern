@@ -1524,6 +1524,12 @@ void Sema::markUsed(const FunctionDecl *F) {
       !F->isDefaulted() && !F->isImplicit() && !F->isPure() &&
       !F->isInstantiated() && F->getOwningModule())
     UsedWithoutBody.insert({F->getCanonical(), UseLoc});
+  // The compiler writes it, where it is first used.
+  if (F->getInheritedFrom()) {
+    noteInstance(F->getInheritedFrom());
+    checkSynthesizedBody(const_cast<FunctionDecl *>(F));
+    return;
+  }
   // "~T() = default;" is a function with an empty body, called like any
   // destructor; the members are destroyed after its body.
   if (R && F->isDefaulted() && !F->isDestructor()) {

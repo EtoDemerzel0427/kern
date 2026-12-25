@@ -501,7 +501,7 @@ QualType Sema::literalHint(QualType Hint) const {
   // Constructor templates are not asked: they take the literal as
   // whatever type it is given, so they have no type to give it.
   QualType Found;
-  for (const FunctionDecl *Ctor : R->getConstructors()) {
+  for (const FunctionDecl *Ctor : R->getUsableConstructors()) {
     if (!Ctor->isConverting() || !Ctor->getReturnType())
       continue;
     QualType P =
@@ -1519,7 +1519,7 @@ bool Sema::takesList(QualType T) {
     return false;
   if (!R->hasConstructors())
     return R->getArrayStorage() != nullptr;
-  return llvm::any_of(R->getConstructors(), [&](const FunctionDecl *C) {
+  return llvm::any_of(R->getUsableConstructors(), [&](const FunctionDecl *C) {
     return !listConstructorElement(C).isNull();
   });
 }

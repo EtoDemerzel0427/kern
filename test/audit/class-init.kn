@@ -1,0 +1,1738 @@
+// Audit of N4950 [class.init], [class.cdtor] (11.9): initialization, construction, copy elision;
+// docs/audit/class.init.md. test/audit/Inputs/class-init.cpp has the same programs
+// in C++; utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- init1-default-ctor.kn
+import std;
+struct A { int32_t n = 3; A() { n += 1; } };
+int32_t main() { A a; A b{}; std::unique_ptr<A> p = std::make_unique<A>(); std::println("{} {} {}", a.n, b.n, p->n); }
+//> 4 4 4
+
+//--- init1-array-elements-in-order.kn
+import std;
+struct A { int32_t n; implicit A(int32_t x) : n{x} { std::println("A {}", x); } ~A() { std::println("~A {}", n); } };
+int32_t main() { std::array<A, 3> a = {1, 2, 3}; std::println("-"); }
+//> A 1
+//> A 2
+//> A 3
+//> -
+//> ~A 3
+//> ~A 2
+//> ~A 1
+
+//--- init1-array-default.kn
+import std;
+struct A { A() { std::println("A"); } };
+int32_t main() { std::array<A, 2> a; }
+//> A
+//> A
+
+//--- init1-array-no-default.kn
+import std;
+struct A { implicit A(int32_t x) {} };
+int32_t main() { std::array<A, 2> a = {1}; } // expect-error: 'std::array<A, 2>' has 2 elements and 1 value is given; the
+
+//--- expl1-parentheses.kn
+import std;
+struct C { double re; double im; C(double r) : re{r}, im{0.0} {} C(double r, double i) : re{r}, im{i} {} };
+int32_t main() { C a = C(1.0); C b = C(1.0, 2.0); C c{3.0}; C d = b; std::println("{} {} {} {}", a.re, b.im, c.re, d.im); }
+//> 1 2 3 2
+
+//--- expl1-equals-needs-implicit.kn
+import std;
+struct C { double re; /*explicit*/ C(double r) : re{r} {} };
+int32_t main() { C a = 1.0; } // expect-error: cannot initialize a variable of type 'C' with a value of
+
+//--- expl1-equals-implicit.kn
+import std;
+struct C { double re; implicit C(double r) : re{r} {} };
+double f(C c) { return c.re; }
+int32_t main() { C a = 1.0; std::println("{} {}", a.re, f(2.5)); }
+//> 1 2.5
+
+//--- expl1-operator-no-default.kn
+import std;
+struct C { C(int32_t n) {} };
+int32_t main() { C c; } // expect-error: 'C' has no default constructor; it must be created with
+
+//--- expl2-aggregate-of-classes.kn
+import std;
+struct C { double re; implicit C(double r) : re{r} {} C() : re{-1.0} {} };
+struct X { int32_t i; C c; float f = 0.0f; };
+int32_t main() { X x = {99, 77.7}; X y{1, C{}}; std::println("{} {} {}", x.i, x.c.re, y.c.re); } // expect-error: 'X' has no constructor that takes a
+// differs: §3.2 '= {...}' of a class only calls a constructor that takes a list
+
+//--- expl2-aggregate-explicit-element.kn
+import std;
+struct C { double re; /*explicit*/ C(double r) : re{r} {} };
+struct X { int32_t i; C c; };
+int32_t main() { X x = {99, 77.7}; } // expect-error: 'X' has no constructor that takes a
+
+//--- mem1-forms.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v(x) {} };
+struct D : A { int32_t a; int32_t b; D(int32_t x) : A(x), a{x + 1}, b(x + 2) {} };
+int32_t main() { D d{1}; std::println("{} {} {}", d.v, d.a, d.b); }
+//> 1 2 3
+
+//--- mem2-unknown-name.kn
+import std;
+struct A { int32_t v; A() : v{1}, w{2} {} }; // expect-error: 'A' has no data member 'w'
+int32_t main() {}
+
+//--- mem2-name-of-class-elsewhere.kn
+import std;
+struct B { int32_t v = 1; };
+struct A { A() : B{} {} }; // expect-error: 'A' has no base class; a member initializer list names its
+int32_t main() {}
+
+//--- mem2-indirect-base.kn
+import std;
+struct A { int32_t v = 1; };
+struct B : A {};
+struct C : B { C() : A{} {} }; // expect-error: 'A' is not a base class of 'C', whose bases are 'B'; a
+int32_t main() {}
+
+//--- mem2-alias-of-base.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} };
+using global_A = A;
+struct B : A { B() : global_A{3} {} };
+int32_t main() { B b; std::println("{}", b.v); }
+//> 3
+
+//--- mem2-member-hides-base.kn
+import std;
+struct A { int32_t v = 1; };
+struct B : A { int32_t A2 = 0; B() : A{5}, A2{3} {} };
+int32_t main() { B b; std::println("{} {}", b.v, b.A2); }
+//> 5 3
+
+//--- mem2-scope-of-class.kn
+import std;
+struct A { struct K { int32_t k; }; K m; A() : m{K{4}} {} };
+int32_t main() { A a; std::println("{}", a.m.k); }
+//> 4
+
+//--- mem2-static-member.kn
+import std;
+struct A { static constinit int32_t s = 0; A() : s{1} {} }; // expect-error: 's' is static: it is no part of the object that a
+int32_t main() {}
+
+//--- mem3-virtual-and-direct.kn
+import std;
+struct A { A() {} };
+struct B : virtual A {};
+struct C : A, B { C() : A{} {} }; // expect-error: 'A' is both a base of 'C' and a virtual base of one of its
+int32_t main() { C c; }
+
+//--- mem5-twice.kn
+import std;
+struct A { int32_t v; A() : v{1}, v{2} {} }; // expect-error: member 'v' is initialized more than once
+int32_t main() {}
+
+//--- mem5-base-twice.kn
+import std;
+struct B { int32_t v; B(int32_t x) : v{x} {} };
+struct A : B { A() : B{1}, B{2} {} }; // expect-error: base class 'B' is initialized more than once
+int32_t main() {}
+
+//--- mem6-delegate-alone.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} A() : A{1}, v{2} {} }; // expect-error: a constructor that hands the object to another one
+int32_t main() {}
+
+//--- mem6-delegate-chain.kn
+import std;
+struct A { int32_t v; A() : A{1} { std::println("()"); } A(int32_t x) : A{x, 2} { std::println("(int)"); } A(int32_t x, int32_t y) : v{x + y} { std::println("(int, int)"); } };
+int32_t main() { A a; std::println("{}", a.v); }
+//> (int, int)
+//> (int)
+//> ()
+//> 3
+
+//--- mem6-delegate-circle.kn
+import std;
+struct A { A(int32_t x) : A{true} {} A(bool b) : A{1} {} }; // expect-error: this constructor hands the object to itself, directly or
+int32_t main() {}
+
+//--- mem6-delegate-to-itself.kn
+import std;
+struct A { A(int32_t x) : A{x} {} }; // expect-error: this constructor hands the object to itself, directly or
+int32_t main() {}
+
+//--- mem7-narrowing.kn
+import std;
+struct A { int8_t v; A(int32_t x) : v{x} {} }; // expect-error: cannot initialize a variable of type 'int8_t' with a value
+int32_t main() {}
+
+//--- mem7-empty-parentheses.kn
+import std;
+struct A { int32_t v; double d; std::string s; A() : v(), d{}, s() {} };
+int32_t main() { A a; std::println("{} {} '{}'", a.v, a.d, a.s); }
+//> 0 0 ''
+
+//--- mem7-explicit-allowed.kn
+import std;
+struct E { int32_t n; /*explicit*/ E(int32_t x) : n{x} {} };
+struct A { E e; A() : e{4} {} };
+int32_t main() { A a; std::println("{}", a.e.n); }
+//> 4
+
+//--- mem8-const-member.kn
+import std;
+struct A { const int32_t c; A(int32_t x) : c{x} {} };
+int32_t main() { A a{3}; std::println("{}", a.c); }
+//> 3
+
+//--- mem8-const-member-missing.kn
+import std;
+struct A { const int32_t c; A() {} }; // expect-error: this constructor does not initialize member 'c'; add
+int32_t main() {}
+
+//--- mem8-reference-member-missing.kn
+import std;
+struct A { int32_t& c; A() {} }; // expect-error: this constructor does not initialize member 'c'; add
+int32_t main() {}
+
+//--- mem8-reference-to-temporary.kn
+import std;
+struct A { const int32_t& c; A() : c{42} {} }; // expect-error: reference member 'c' would be bound to a temporary value,
+int32_t main() {}
+
+//--- mem9-default-member-init.kn
+import std;
+struct A { int32_t i = 5; int32_t j = i + 1; A() {} A(int32_t x) : i{x} {} };
+int32_t main() { A a; A b{9}; std::println("{} {} {} {}", a.i, a.j, b.i, b.j); }
+//> 5 6 9 10
+
+//--- mem9-reference-default-temporary.kn
+import std;
+struct A { const int32_t& v = 42; A() {} }; // expect-error: reference member 'v' would be bound to a temporary value,
+int32_t main() {}
+
+//--- mem9-class-default-ctor.kn
+import std;
+struct M { M() { std::println("M"); } };
+struct A { M m; A() { std::println("A"); } };
+int32_t main() { A a; }
+//> M
+//> A
+
+//--- mem9-member-no-default.kn
+import std;
+struct M { M(int32_t x) {} };
+struct A { M m; A() {} }; // expect-error: this constructor does not initialize member 'm'; add
+int32_t main() {}
+
+//--- mem9-scalar-left-out.kn
+import std;
+struct A { int32_t v; A() {} }; // expect-error: this constructor does not initialize member 'v'; add
+int32_t main() { A a; }
+// differs: §5.2 every member gets a value
+
+//--- mem9-anonymous-union.kn
+import std;
+struct A { union { int32_t a; float b; }; int32_t c = 1; A() {} A(int32_t x) : a{x} {} };
+int32_t main() { A a; A b{4}; std::println("{} {}", a.c, b.a); }
+//> 1 4
+
+//--- mem9-union-default.kn
+import std;
+union U { int32_t a = 7; float b; U() {} U(float f) : b{f} {} };
+int32_t main() { U u; U v{2.5f}; std::println("{} {}", u.a, v.b); }
+//> 7 2.5
+
+//--- mem10-init-overrides-default.kn
+import std;
+int32_t f() { std::println("f"); return 1; }
+struct A { int32_t i = f(); A(int32_t x) : i{x} {} A() {} };
+int32_t main() { A a{3}; std::println("{}", a.i); A b; }
+//> 3
+//> f
+
+//--- mem11-virtual-base-destroyed.kn
+import std;
+struct N { std::string_view s; N(std::string_view x) : s{x} { std::println("{}", s); } ~N() { std::println("~{}", s); } };
+struct V : N { V() : N{"V"} {} };
+struct A : virtual V { N n{"A"}; };
+struct B : virtual V { N n{"B"}; };
+struct C : A, B { N m{"C"}; C() { std::println("body"); } };
+int32_t main() { C c; }
+//> V
+//> A
+//> B
+//> C
+//> body
+//> ~C
+//> ~B
+//> ~A
+//> ~V
+
+//--- mem13-order.kn
+import std;
+struct N { N(std::string_view s) { std::println("{}", s); } };
+struct B1 : N { B1() : N{"B1"} {} };
+struct B2 : N { B2() : N{"B2"} {} };
+struct D : B1, B2 { N x; N y{"y"}; N z; D() : B1{}, B2{}, x{"x"}, z{"z"} { std::println("body"); } };
+int32_t main() { D d; }
+//> B1
+//> B2
+//> x
+//> y
+//> z
+//> body
+
+//--- mem13-order-written-otherwise.kn
+import std;
+struct A { int32_t a; int32_t b; A() : b{1}, a{2} {} }; // expect-error: member 'a' is initialized out of order; members are
+int32_t main() { A a; std::println("{} {}", a.a, a.b); }
+// differs: §5.2 the list is written in the order the members are made in
+
+//--- mem15-names-parameter-and-member.kn
+import std;
+struct A { int32_t v; int32_t w; A(int32_t v) : v{v}, w{this->v + v} {} };
+int32_t main() { A a{2}; std::println("{} {}", a.v, a.w); }
+//> 2 4
+
+//--- mem16-member-function-called.kn
+import std;
+struct A { int32_t v; int32_t w; int32_t twice() const { return v * 2; } A(int32_t x) : v{x}, w{twice()} {} };
+int32_t main() { A a{2}; std::println("{}", a.w); }
+//> 4
+
+//--- mem18-pack.kn
+import std;
+struct X { int32_t x; X(int32_t n) : x{n} {} };
+struct Y { int32_t y; Y(int32_t n) : y{n} {} };
+template <typename... Ts> struct D : Ts... { D(int32_t n) : Ts{n}... {} };
+int32_t main() { D<X, Y> d{3}; std::println("{} {}", d.x, d.y); }
+//> 3 3
+
+//--- mem18-pack-values.kn
+import std;
+struct X { int32_t x; X(int32_t n) : x{n} {} };
+struct Y { int32_t y; Y(int32_t n) : y{n} {} };
+template <typename... Ts> struct D : Ts... { D(const Ts&... ts) : Ts{ts}... {} };
+int32_t main() { D<X, Y> d{X{1}, Y{2}}; std::println("{} {}", d.x, d.y); }
+//> 1 2
+
+//--- mem-temporaries-end-each.kn
+import std;
+struct T { int32_t n; T(int32_t x) : n{x} { std::println("T {}", n); } ~T() { std::println("~T {}", n); } };
+struct A { int32_t a; int32_t b; A() : a{T{1}.n}, b{T{2}.n} { std::println("body"); } };
+int32_t main() { A a; }
+//> T 1
+//> ~T 1
+//> T 2
+//> ~T 2
+//> body
+
+//--- mem-return-in-constructor.kn
+import std;
+struct A { int32_t n; A(bool b) : n{1} { if (b) { return; } n = 2; } };
+int32_t main() { A a{true}; A b{false}; std::println("{} {}", a.n, b.n); }
+//> 1 2
+
+//--- cd1-base-pointer-before.kn
+import std;
+struct X { int32_t i = 0; };
+struct Y : X { Y() {} };
+struct A { int32_t a = 0; };
+struct B : A { int32_t j = 1; Y y; int32_t* p = &y.i; A* pa = this; };
+int32_t main() { B b; std::println("{} {}", b.p == &b.y.i, b.pa == &b); }
+//> true true
+
+//--- cd2-value-not-from-this.kn
+import std;
+struct C { int32_t c; C() : c{0} { no_opt(this); } static void no_opt(C* p) { p->c = 100; } };
+int32_t main() { C c; std::println("{}", c.c); }
+//> 100
+
+//--- cd4-virtual-in-constructor.kn
+import std;
+struct V { virtual void f() { std::println("V::f"); } virtual void g() { std::println("V::g"); } };
+struct A : virtual V { void f() override { std::println("A::f"); } };
+struct B : virtual V { void g() override { std::println("B::g"); } B(V* v, A* a) { f(); g(); v->g(); a->f(); } };
+struct D : A, B { void f() override { std::println("D::f"); } void g() override { std::println("D::g"); } D() : B{this, this} {} };
+int32_t main() { D d; }
+//> V::f
+//> B::g
+//> B::g
+//> V::f
+
+//--- cd4-virtual-in-destructor.kn
+import std;
+struct A { virtual void f() { std::println("A::f"); } virtual ~A() { f(); } };
+struct B : A { void f() override { std::println("B::f"); } ~B() { f(); } };
+struct C : B { void f() override { std::println("C::f"); } };
+int32_t main() { C c; }
+//> B::f
+//> A::f
+
+//--- cd4-virtual-in-member-init.kn
+import std;
+struct A { virtual int32_t f() { return 1; } };
+struct B : A { int32_t f() override { return 2; } int32_t n; int32_t m = f(); B() : n{f()} {} };
+struct C : B { int32_t f() override { return 3; } };
+int32_t main() { C c; std::println("{} {}", c.n, c.m); }
+//> 2 2
+
+//--- cd4-pure-called.kn
+import std;
+struct A { virtual void f() = 0; A() { g(); } void g() { std::println("g"); } };
+struct B : A { void f() override {} };
+int32_t main() { B b; }
+//> g
+
+//--- cd6-dynamic-cast-void.kn
+import std;
+struct V { virtual void f() {} };
+struct A : V { A() { std::println("{}", dynamic_cast<void*>(this) == this); } };
+struct P { virtual void g() {} int32_t n = 0; };
+struct B : P, A { };
+int32_t main() { B b; }
+//> true
+
+//--- ce1-return-value.kn
+import std;
+struct T { T() { std::println("T"); } T(const T&) { std::println("copy"); } T(T&&) { std::println("move"); } ~T() { std::println("~T"); } };
+T f() { return T{}; }
+int32_t main() { T t = f(); T u = T{T{}}; }
+//> T
+//> T
+//> ~T
+//> ~T
+
+//--- ce1-immovable.kn
+import std;
+struct T { int32_t n; T(int32_t x) : n{x} {} T(const T&) = delete; };
+T f(int32_t x) { return T{x}; }
+T g() { return f(4); }
+int32_t main() { T t = g(); std::println("{}", t.n); }
+//> 4
+
+//--- ce1-nrvo.kn
+import std;
+struct T { int32_t n = 1; T() { std::println("T"); } T(const T& o) : n{o.n} { std::println("copy"); } T(T&& o) : n{o.n} { std::println("move"); } };
+T f() { T t; t.n = 5; return t; }
+int32_t main() { T t = f(); std::println("{}", t.n); }
+//> T
+//> move
+//> 5
+// differs: §5.4 a returned local variable is moved, never made in place
+
+//--- ce1-parameter.kn
+import std;
+struct T { T() {} T(const T&) { std::println("copy"); } T(T&&) { std::println("move"); } };
+T f(T t) { return t; }
+int32_t main() { T t = f(T{}); }
+//> move
+
+//--- ce1-global-not-moved.kn
+import std;
+struct T { T() {} T(const T&) { std::println("copy"); } T(T&&) { std::println("move"); } };
+T f() { static T t; return t; }
+int32_t main() { T t = f(); }
+//> copy
+
+//--- ce3-return-local-moves.kn
+import std;
+std::unique_ptr<int32_t> f() { std::unique_ptr<int32_t> p = std::make_unique<int32_t>(3); return p; }
+std::optional<std::unique_ptr<int32_t>> g() { std::unique_ptr<int32_t> p = std::make_unique<int32_t>(4); return p; }
+int32_t main() { std::println("{} {}", *f(), **g()); }
+//> 3 4
+
+//--- ce3-const-local-copies.kn
+import std;
+struct T { T() {} T(const T&) { std::println("copy"); } T(T&&) { std::println("move"); } };
+T f(bool b) { const T t; T u; if (b) { return t; } return u; }
+int32_t main() { T t = f(true); }
+//> copy
+
+//--- ce3-rvalue-reference-parameter.kn
+import std;
+struct T { T() {} T(const T&) { std::println("copy"); } T(T&&) { std::println("move"); } };
+T f(T&& t) { return t; }
+int32_t main() { T t = f(T{}); }
+//> move
+
+//--- ce3-immovable-local.kn
+import std;
+struct T { T() {} T(const T&) = delete; };
+T f() { T t; return t; } // expect-error: cannot move an object of type 'T' because its copy
+int32_t main() { f(); }
+
+//--- ce3-parenthesized.kn
+import std;
+struct T { T() {} T(const T&) { std::println("copy"); } T(T&&) { std::println("move"); } };
+T f(T t) { return (t); }
+int32_t main() { T t = f(T{}); }
+//> move
+
+//--- ce3-base-local.kn
+import std;
+struct B { int32_t n = 1; B() {} B(const B&) { std::println("copy"); } B(B&&) { std::println("move"); } };
+struct D : B { };
+B f() { D d; return B{d}; }
+int32_t main() { B b = f(); }
+//> copy
+
+//--- ce3-conversion.kn
+import std;
+struct W { std::string s; implicit W(std::string&& x) : s{std::move(x)} { std::println("&&"); } implicit W(const std::string& x) : s{x} { std::println("const&"); } };
+W f() { std::string s{"a"}; return s; }
+int32_t main() { W w = f(); std::println("{}", w.s); }
+//> &&
+//> a
+
+//--- ce3-lambda.kn
+import std;
+struct T { T() {} T(const T&) { std::println("copy"); } T(T&&) { std::println("move"); } };
+int32_t main() { auto f = [] { T t; return t; }; T a = f(); T b; auto g = [b] { return b; }; T c = g(); }
+//> move
+//> copy
+//> copy
+// differs: §5.4 a returned local variable is moved, never made in place
+
+//--- ip-pack-with-other-base.kn
+import std;
+struct O { O(int32_t x) { std::println("O {}", x); } };
+struct X { X(int32_t n) { std::println("X {}", n); } };
+struct Y { Y(std::string_view n) { std::println("Y {}", n); } };
+template <typename... Ts> struct D : O, Ts... { int32_t m; template <typename... Us> D(int32_t x, const Us&... us) : O{x}, Ts{us}..., m{x} {} };
+int32_t main() { D<X, Y> d{7, 1, "a"}; D<> e{8}; std::println("{} {}", d.m, e.m); }
+//> O 7
+//> X 1
+//> Y a
+//> O 8
+//> 7 8
+
+//--- ip-pack-template-base.kn
+import std;
+template <typename T> struct Box { T v; Box(T x) : v{x} {} };
+template <typename... Ts> struct D : Box<Ts>... { D(Ts... ts) : Box<Ts>{ts}... {} };
+int32_t main() { D<int32_t, double> d{1, 2.5}; std::println("{} {}", d.Box<int32_t>::v, d.Box<double>::v); }
+//> 1 2.5
+
+//--- ip-pack-no-dots.kn
+import std;
+struct X { X(int32_t n) {} };
+template <typename... Ts> struct D : Ts... { D(int32_t n) : Ts{n} {} }; // expect-error: 'Ts' is a parameter pack; it stands for several types and
+int32_t main() { D<X> d{1}; }
+
+//--- ip-pack-lengths.kn
+import std;
+struct X { X(int32_t n) {} };
+template <typename... Ts> struct D : Ts... { template <typename... Us> D(Us... us) : Ts{us}... {} }; // expect-error: the packs 'Ts' and 'us' are expanded together but have 1
+int32_t main() { D<X> d{1, 2}; }
+
+//--- ip-not-a-pack.kn
+import std;
+struct X { X(int32_t n) {} };
+struct D : X { D(int32_t n) : X{n}... {} }; // expect-error: '...' expands a pack, and neither the base class nor its
+int32_t main() { D d{1}; }
+
+//--- ip-pack-empty-values.kn
+import std;
+struct X { X() { std::println("X"); } };
+struct Y { Y() { std::println("Y"); } };
+template <typename... Ts> struct D : Ts... { D() : Ts{}... {} };
+int32_t main() { D<X, Y> d; }
+//> X
+//> Y
+
+//--- mem16-member-function-before-bases.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} };
+struct B : A { int32_t j; int32_t f() { return 4; } B() : A{f()}, j{f()} {} }; // expect-error: 'f' is called on the object before its base class 'A' is
+int32_t main() { B b; }
+// differs: §5.2 reading what has no value yet is an error
+
+//--- mem16-member-function-static.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} };
+struct B : A { static int32_t f() { return 4; } B() : A{f()} {} };
+int32_t main() { B b; std::println("{}", b.v); }
+//> 4
+
+//--- cd1-member-before-construction.kn
+import std;
+struct X { int32_t i = 1; };
+struct A { int32_t v; A(int32_t* p) : v{0} {} };
+struct B : A { X x; B() : A{&x.i} {} };
+int32_t main() { B b; std::println("{}", b.v); }
+//> 0
+
+//--- cd3-convert-to-base-before.kn
+import std;
+struct A {};
+struct C : A {};
+struct X { X(A* p) {} };
+struct E : C, X { E() : X{this} {} };
+int32_t main() { E e; }
+
+//--- inh-attributes.kn
+import std;
+struct A { [[deprecated("old")]] A(int32_t x) {} [[nodiscard]] A(bool b) {} };
+struct D : A { using A::A; };
+int32_t main() { D d{1}; }
+
+//--- inh-ctad.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+template <typename T> struct D : A<T> { using A<T>::A; };
+int32_t main() { D d{4}; std::println("{}", d.v); } // expect-error: the template arguments of 'D' cannot be worked out from
+
+//--- inh-ctad-own.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+template <typename T> struct D : A<T> { using A<T>::A; D(T x, T y) : A<T>{x + y} {} };
+int32_t main() { D d{4, 5}; std::println("{}", d.v); }
+//> 9
+
+//--- inh-escalated.kn
+import std;
+consteval int32_t sq(int32_t x) { return x * x; }
+template <typename T> struct A { T v; constexpr A(T x) : v{sq(x)} {} };
+struct D : A<int32_t> { using A<int32_t>::A; };
+int32_t main() { D d{4}; std::println("{}", d.v); }
+//> 16
+
+//--- inh-escalated-not-constant.kn
+import std;
+consteval int32_t sq(int32_t x) { return x * x; }
+template <typename T> struct A { T v; constexpr A(T x) : v{sq(x)} {} };
+struct D : A<int32_t> { using A<int32_t>::A; };
+int32_t main() { int32_t n = 4; D d{n}; } // expect-error: the value of this call of 'D', an immediate function, has
+
+//--- inh-source-location.kn
+import std;
+struct A { uint32_t line; A(int32_t x, std::source_location l = std::source_location::current()) : line{l.line()} {} };
+struct D : A { using A::A; };
+int32_t main() {
+    D d{4};
+    A a{4};
+    std::println("{}", a.line - d.line);
+}
+//> 1
+
+//--- inh-constant-global.kn
+import std;
+struct A { int32_t v; constexpr A(int32_t x) : v{x} {} };
+struct D : A { using A::A; std::string s = "abc"; };
+constinit D d{4};
+int32_t main() { d.v += 1; std::println("{} {}", d.v, d.s); }
+//> 5 abc
+
+//--- inh-many-forms.kn
+import std;
+struct A { int32_t v; implicit A(int32_t x) : v{x} {} };
+struct D : A { using A::A; };
+struct H { D d; std::array<D, 2> a; };
+int32_t f(const D& d) { return d.v; }
+int32_t main() { H h{1, std::array<D, 2>{2, 3}}; std::vector<D> v = {4, 5}; D x = true ? D{6} : D{7}; std::println("{} {} {} {} {}", h.d.v, h.a[1].v, v[1].v, x.v, f(8)); }
+//> 1 3 5 6 8
+
+//--- mem16-function-of-made-base.kn
+import std;
+struct A { int32_t v = 3; int32_t f() const { return v; } };
+struct C { int32_t c; C(int32_t x) : c{x} {} };
+struct D : A, C { D() : A{}, C{f()} {} };
+int32_t main() { D d; std::println("{}", d.c); }
+//> 3
+
+//--- mem16-function-of-unmade-base.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} int32_t f() const { return v; } };
+struct D : A { D() : A{f()} {} }; // expect-error: 'f' is called on the object before its base class 'A' is
+int32_t main() { D d; }
+// differs: §5.2 reading what has no value yet is an error
+
+//--- mem16-function-on-other-object.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} int32_t f() const { return v; } };
+struct D : A { D() : A{A{4}.f()} {} D(const D& o) : A{o.f() + 1} {} };
+int32_t main() { D d; D e{d}; std::println("{}", e.v); }
+//> 5
+
+//--- ip-pack-virtual.kn
+import std;
+struct X { X() {} X(int32_t n) { std::println("X {}", n); } };
+struct Y { Y() {} Y(int32_t n) { std::println("Y {}", n); } };
+template <typename... Ts> struct D : virtual Ts... { D(int32_t n) : Ts{n}... {} };
+int32_t main() { D<X, Y> d{1}; }
+//> X 1
+//> Y 1
+
+//--- ip-pack-wrong-order.kn
+import std;
+struct X { X() {} X(int32_t n) {} };
+struct Y { Y() {} Y(int32_t n) {} };
+template <typename... Ts> struct D : Ts... { D(int32_t n) : Y{n}, X{n} {} }; // expect-error: the base class 'X' is initialized out of order; bases are
+int32_t main() { D<X, Y> d{1}; }
+// differs: §5.7 the bases are written in the order they are made in
+
+//--- ip-pack-bad-value.kn
+import std;
+struct X { X(int32_t n) {} };
+struct Y { Y(std::string_view n) {} };
+template <typename... Ts> struct D : Ts... { D(int32_t n) : Ts{n}... {} }; // expect-error: no constructor of 'Y' accepts these arguments
+int32_t main() { D<X, Y> d{1}; }
+
+//--- mem8-virtual-base-of-abstract.kn
+import std;
+struct V { int32_t v; V(int32_t x) : v{x} {} };
+struct A : virtual V { virtual void f() = 0; A() {} };
+struct B : A { B() : V{4} {} void f() override {} };
+int32_t main() { B b; std::println("{}", b.v); }
+//> 4
+
+//--- mem7-virtual-base-only-most-derived.kn
+import std;
+struct V { int32_t v; V(int32_t x) : v{x} { std::println("V {}", x); } };
+struct A : virtual V { A(int32_t x) : V{x} {} };
+struct B : A { B() : V{1}, A{2} {} };
+int32_t main() { B b; A a{3}; }
+//> V 1
+//> V 3
+
+//--- mem2-inherited-member.kn
+import std;
+struct A { int32_t v = 0; };
+struct B : A { B() : v{1} {} }; // expect-error: 'B' has no data member 'v'
+int32_t main() {}
+
+//--- mem7-list-of-elements.kn
+import std;
+struct A { std::vector<int32_t> v; std::array<int32_t, 2> a; A() : v{{1, 2, 3}}, a{4, 5} {} };
+int32_t main() { A x; std::println("{} {}", x.v.size(), x.a[1]); }
+//> 3 5
+
+//--- mem7-parentheses-count.kn
+import std;
+struct A { std::vector<int32_t> v; A() : v(3, 7) {} };
+int32_t main() { A x; std::println("{} {}", x.v.size(), x.v[2]); }
+//> 3 7
+
+//--- mem7-aggregate-member.kn
+import std;
+struct P { int32_t x; int32_t y; };
+struct A { P p; P q; A() : p{1, 2}, q{.x = 3, .y = 4} {} };
+int32_t main() { A a; std::println("{} {}", a.p.y, a.q.x); }
+//> 2 3
+
+//--- mem-reference-member.kn
+import std;
+struct A { int32_t& r; A(int32_t& x) : r{x} {} };
+int32_t main() { int32_t n = 1; A a{n}; a.r = 5; std::println("{}", n); }
+//> 5
+
+//--- mem-constexpr.kn
+import std;
+struct B { int32_t b; constexpr B(int32_t x) : b{x} {} };
+struct A : B { int32_t v; constexpr A(int32_t x) : A{x, 1} { v += 10; } constexpr A(int32_t x, int32_t y) : B{y}, v{x} {} };
+constexpr A a{5};
+static_assert(a.v == 15 && a.b == 1);
+int32_t main() {}
+
+//--- mem-delegate-private.kn
+import std;
+class A { public: A() : A{1} {} int32_t v; private: A(int32_t x) : v{x} {} };
+int32_t main() { A a; std::println("{}", a.v); }
+//> 1
+
+//--- mem-delegate-template.kn
+import std;
+struct A { int32_t v; template <typename T> A(T a, T b) : v{static_cast<int32_t>(a + b)} {} A(double x) : A{x, x} {} };
+int32_t main() { A a{1.5}; std::println("{}", a.v); }
+//> 3
+
+//--- mem-list-in-destructor.kn
+import std;
+struct A { int32_t v = 1; ~A() : v{2} {} }; // expect-error: a destructor has no member initializer list
+// expect-error@-1: expected a type
+int32_t main() {}
+
+//--- mem-list-in-function.kn
+import std;
+struct A { int32_t v = 1; void f() : v{2} {} }; // expect-error: only a constructor has a member initializer list
+int32_t main() {}
+
+//--- mem-defined-outside.kn
+import std;
+struct B { int32_t b; B(int32_t x); };
+struct A : B { int32_t v; A(int32_t x); };
+B::B(int32_t x) : b{x} {}
+A::A(int32_t x) : B{x + 1}, v{x} {}
+int32_t main() { A a{1}; std::println("{} {}", a.b, a.v); }
+//> 2 1
+
+//--- mem-self-read.kn
+import std;
+struct A { int32_t v; A() : v{v} {} }; // expect-error: 'v' is read in its own initializer, before it has a value
+int32_t main() {}
+// differs: §5.2 reading what has no value yet is an error
+
+//--- cd-virtual-in-constexpr.kn
+import std;
+struct A { int32_t seen; constexpr A() : seen{0} { seen = f(); } constexpr virtual int32_t f() const { return 1; } };
+struct B : A { constexpr B() {} constexpr int32_t f() const override { return 2; } };
+constexpr B b;
+static_assert(b.seen == 1 && b.f() == 2);
+int32_t main() {}
+
+//--- cd4-through-other-function.kn
+import std;
+struct A { A() { call(*this); } virtual ~A() = default; virtual int32_t f() const { return 1; } static void call(const A& a) { std::println("{}", a.f()); } };
+struct B : A { B() { call(*this); } int32_t f() const override { return 2; } };
+struct C : B { int32_t f() const override { return 3; } };
+int32_t main() { C c; A::call(c); }
+//> 1
+//> 2
+//> 3
+
+//--- cd6-dynamic-cast-to-derived.kn
+import std;
+struct A { virtual void f() {} };
+template <typename T> void look(A* a) { std::println("{}", dynamic_cast<T*>(a) != nullptr); } // expect-error: Kern has no RTTI: dynamic_cast only converts a pointer to
+struct C : A { C() { look<C>(this); } };
+struct D : C { D() { look<D>(this); look<C>(this); } };
+int32_t main() { D d; }
+// differs: §5.7 no RTTI
+
+//--- cd-lambda-in-constructor.kn
+import std;
+struct A { int32_t v; std::function<int32_t()> f; A(int32_t x) : v{x}, f{[this] { return v; }} {} };
+int32_t main() { A a{4}; a.v = 6; std::println("{}", a.f()); }
+//> 6
+
+//--- ce1-throw-away.kn
+import std;
+struct T { T() { std::println("T"); } T(T&&) { std::println("move"); } ~T() { std::println("~T"); } };
+void f(T t) { std::println("f"); }
+T g() { return T{}; }
+int32_t main() { f(g()); f(T{}); g(); std::println("end"); }
+//> T
+//> f
+//> ~T
+//> T
+//> f
+//> ~T
+//> T
+//> ~T
+//> end
+
+//--- ce1-conditional.kn
+import std;
+struct T { int32_t n; T(int32_t x) : n{x} {} T(T&& o) : n{o.n} { std::println("move"); } };
+T f(bool b) { return b ? T{1} : T{2}; }
+int32_t main() { T t = f(false); std::println("{}", t.n); }
+//> 2
+
+//--- ce1-member-of-aggregate.kn
+import std;
+struct T { int32_t n; T(int32_t x) : n{x} {} T(const T&) = delete; };
+struct P { T a; T b; };
+T f(int32_t x) { return T{x}; }
+P g() { return P{f(1), T{2}}; }
+int32_t main() { P p = g(); std::println("{} {}", p.a.n, p.b.n); }
+//> 1 2
+
+//--- ce2-constexpr.kn
+import std;
+struct T { int32_t moves = 0; constexpr T() {} constexpr T(T&& o) : moves{o.moves + 1} {} };
+constexpr T f() { return T{}; }
+constexpr T t = f();
+static_assert(t.moves == 0);
+int32_t main() {}
+
+//--- ce3-member-not-moved.kn
+import std;
+struct T { T() {} T(const T&) { std::println("copy"); } T(T&&) { std::println("move"); } };
+struct H { T t; T get() { return t; } };
+T f() { H h; return h.t; }
+int32_t main() { H h; T a = h.get(); T b = f(); }
+//> copy
+//> copy
+
+//--- ce3-reference-return.kn
+import std;
+int32_t& f(int32_t&& x) { return x; } // expect-error: 'x' is a 'int32_t&&', which can refer to a temporary value,
+int32_t main() {}
+
+//--- ce3-to-base.kn
+import std;
+struct B { B() {} B(const B&) { std::println("copy"); } B(B&&) { std::println("move"); } };
+struct D : B {};
+B f() { D d; return d; } // expect-error: a 'D' is not converted to its base class 'B' implicitly:
+int32_t main() { B b = f(); }
+// differs: §5.7 an object is not cut down to its base implicitly
+
+//--- ce3-loop-local.kn
+import std;
+struct T { int32_t n; T(int32_t x) : n{x} {} T(T&& o) : n{o.n + 100} {} ~T() { std::println("~{}", n); } };
+T f() { for (int32_t i = 0; i < 3; ++i) { T t{i}; if (i == 1) { return t; } } return T{9}; }
+int32_t main() { T t = f(); std::println("got"); }
+//> ~0
+//> ~1
+//> got
+//> ~101
+// differs: §5.4 a returned local variable is moved, never made in place
+
+//--- inh1-basic.kn
+import std;
+struct B { int32_t n; implicit B(int32_t x) : n{x} {} B(int32_t x, int32_t y) : n{x * y} {} };
+struct D : B { using B::B; int32_t m = 7; };
+int32_t main() { D a{3}; D b{4, 5}; D c = 6; std::println("{} {} {} {}", a.n, b.n, c.n, c.m); }
+//> 3 20 6 7
+
+//--- inh1-standard-example.kn
+import std;
+struct B1 { int32_t v; B1(int32_t x) : v{x} { std::println("B1 {}", x); } };
+int32_t get() { std::println("get"); return 5; }
+struct D1 : B1 { using B1::B1; int32_t x = 0; int32_t y = get(); };
+int32_t main() { D1 d{6}; std::println("{} {} {}", d.v, d.x, d.y); }
+//> B1 6
+//> get
+//> 6 0 5
+
+//--- inh1-default-of-derived-missing.kn
+import std;
+struct B1 { B1(int32_t x) {} };
+struct D1 : B1 { using B1::B1; int32_t x = 0; };
+int32_t main() { D1 e; } // expect-error: 'D1' has no default constructor; it must be created with
+
+//--- inh1-member-without-default.kn
+import std;
+struct B1 { B1(int32_t x) {} };
+struct R { R(int32_t x) {} };
+struct D2 : B1 { using B1::B1; R r; }; // expect-error: the constructors 'using B1::B1;' brings in give the member
+int32_t main() { D2 f{1}; }
+
+//--- inh1-reference-member.kn
+import std;
+struct B1 { B1(int32_t x) {} };
+struct D2 : B1 { using B1::B1; int32_t& r; }; // expect-error: the constructors 'using B1::B1;' brings in give the member
+int32_t main() { D2 f{1}; }
+
+//--- inh1-scalar-member.kn
+import std;
+struct B1 { B1(int32_t x) {} };
+struct D2 : B1 { using B1::B1; int32_t r; }; // expect-error: the constructors 'using B1::B1;' brings in give the member
+int32_t main() { D2 f{1}; }
+// differs: §5.2 every member gets a value
+
+//--- inh1-other-base-default.kn
+import std;
+struct A { A(int32_t x) { std::println("A {}", x); } };
+struct M { M() { std::println("M"); } ~M() { std::println("~M"); } };
+struct N { N() { std::println("N"); } ~N() { std::println("~N"); } };
+struct D : A, M { using A::A; N n; ~D() { std::println("~D"); } };
+int32_t main() { D d{1}; }
+//> A 1
+//> M
+//> N
+//> ~D
+//> ~N
+//> ~M
+
+//--- inh1-other-base-no-default.kn
+import std;
+struct A { A(int32_t x) {} };
+struct M { M(bool b) {} };
+struct D : A, M { using A::A; }; // expect-error: the constructors 'using A::A;' brings in give the base
+int32_t main() { D d{1}; }
+
+//--- inh1-virtual-standard.kn
+import std;
+struct A { A(int32_t x) { std::println("A {}", x); } };
+struct B : A { using A::A; };
+struct V1 : virtual B { using B::B; int32_t p = 1; };
+struct V2 : virtual B { using B::B; int32_t q = 2; };
+struct D2 : V1, V2 { using V1::V1; using V2::V2; };
+int32_t main() { D2 d{3}; std::println("{} {}", d.p, d.q); V1 v{9}; }
+//> A 3
+//> 1 2
+//> A 9
+
+//--- inh2-several-subobjects.kn
+import std;
+struct A { int32_t n; A(int32_t x) : n{x} {} };
+struct B1 : A { using A::A; };
+struct B2 : A { using A::A; };
+struct D : B1, B2 { using B1::B1; using B2::B2; };
+int32_t main() { D d{1}; } // expect-error: 'D' has more than one 'A' and inherits this constructor for
+
+//--- inh2-same-base-one-using.kn
+import std;
+struct A { int32_t n; A(int32_t x) : n{x} {} A() : n{-1} {} };
+struct B1 : A { using A::A; };
+struct B2 : A { using A::A; };
+struct D : B1, B2 { using B1::B1; };
+int32_t main() { D d{1}; std::println("{} {}", d.B1::n, d.B2::n); }
+//> 1 -1
+
+//--- inh-two-bases-overload.kn
+import std;
+struct A { A() {} A(int32_t x) { std::println("A int"); } };
+struct B { B() {} B(std::string_view x) { std::println("B sv"); } };
+struct D : A, B { using A::A; using B::B; };
+int32_t main() { D a{1}; D b{"x"}; }
+//> A int
+//> B sv
+
+//--- inh-two-bases-ambiguous.kn
+import std;
+struct A { A() {} A(int32_t x) {} };
+struct B { B() {} B(int32_t x) {} };
+struct D : A, B { using A::A; using B::B; };
+int32_t main() { D a{1}; } // expect-error: this call to a constructor of 'D' is ambiguous: more than
+
+//--- inh-two-bases-own-resolves.kn
+import std;
+struct A { A() {} A(int32_t x) { std::println("A"); } };
+struct B { B() {} B(int32_t x) { std::println("B"); } };
+struct D : A, B { using A::A; using B::B; D(int32_t x) : A{x}, B{x} { std::println("D"); } };
+int32_t main() { D a{1}; }
+//> A
+//> B
+//> D
+
+//--- inh-own-hides.kn
+import std;
+struct A { A(int32_t x) { std::println("A int"); } A(bool b) { std::println("A bool"); } };
+struct D : A { using A::A; D(int32_t x) : A{x > 0} { std::println("D"); } };
+int32_t main() { D a{1}; D b{true}; }
+//> A bool
+//> D
+//> A bool
+
+//--- inh-chain.kn
+import std;
+struct A { A(int32_t x) { std::println("A {}", x); } };
+struct M : A { using A::A; int32_t m = 2; };
+struct D : M { using M::M; int32_t d = 3; };
+int32_t main() { D x{1}; std::println("{} {}", x.m, x.d); }
+//> A 1
+//> 2 3
+
+//--- inh-chain-not-direct.kn
+import std;
+struct A { A(int32_t x) {} };
+struct M : A { using A::A; };
+struct D : M { using A::A; }; // expect-error: 'A' is not a direct base of 'D', and only the constructors
+int32_t main() { D x{1}; } // expect-error: no constructor of 'D' accepts these arguments
+
+//--- inh-chain-private-link.kn
+import std;
+struct A { A(int32_t x) {} };
+struct M : A { M() : A{1} {} };
+struct D : M { using M::M; };
+int32_t main() { D x{1}; } // expect-error: no constructor of 'D' accepts these arguments
+
+//--- inh-by-value-not-copied.kn
+import std;
+struct P { P() { std::println("P"); } P(const P& o) { std::println("copy"); } P(P&& o) { std::println("move"); } ~P() { std::println("~P"); } };
+struct A { A(P p, int32_t n) { std::println("A {}", n); } };
+struct M : A { using A::A; };
+struct D : M { using M::M; };
+int32_t main() { D x{P{}, 4}; std::println("end"); }
+//> P
+//> A 4
+//> ~P
+//> end
+
+//--- inh-by-value-lvalue.kn
+import std;
+struct P { P() { std::println("P"); } P(const P& o) { std::println("copy"); } P(P&& o) { std::println("move"); } ~P() { std::println("~P"); } };
+struct A { A(P p) { std::println("A"); } };
+struct D : A { using A::A; ~D() { std::println("~D"); } };
+int32_t main() { P p; D x{p}; D y{std::move(p)}; std::println("end"); }
+//> P
+//> copy
+//> A
+//> ~P
+//> move
+//> A
+//> ~P
+//> end
+//> ~D
+//> ~D
+//> ~P
+
+//--- inh-reference-params.kn
+import std;
+struct A { int32_t& r; std::unique_ptr<int32_t> p; A(int32_t& x, std::unique_ptr<int32_t>&& q) : r{x}, p{std::move(q)} {} };
+struct D : A { using A::A; };
+int32_t main() { int32_t n = 1; D d{n, std::make_unique<int32_t>(5)}; d.r = 8; std::println("{} {}", n, *d.p); }
+//> 8 5
+
+//--- inh-param-changed.kn
+import std;
+struct A { int32_t v; std::string s; A(int32_t x, std::string t) : v{0}, s{} { x += 1; t += "!"; v = x; s = std::move(t); } };
+struct D : A { using A::A; };
+int32_t main() { D d{1, std::string{"ab"}}; std::println("{} {}", d.v, d.s); }
+//> 2 ab!
+
+//--- inh-default-args.kn
+import std;
+int32_t next() { static int32_t n = 0; n += 1; return n; }
+struct A { int32_t a; int32_t b; A(int32_t x, int32_t y = next()) : a{x}, b{y} {} };
+struct D : A { using A::A; };
+int32_t main() { D d{1}; D e{2}; D f{3, 9}; std::println("{} {} {}", d.b, e.b, f.b); }
+//> 1 2 9
+
+//--- inh-explicit.kn
+import std;
+struct A { /*explicit*/ A(int32_t x) {} };
+struct D : A { using A::A; };
+int32_t main() { D d = 1; } // expect-error: cannot initialize a variable of type 'D' with a value of
+
+//--- inh-implicit-argument.kn
+import std;
+struct A { int32_t v; implicit A(int32_t x) : v{x} {} };
+struct D : A { using A::A; };
+int32_t f(D d) { return d.v; }
+D g() { return 4; }
+int32_t main() { std::println("{} {}", f(3), g().v); }
+//> 3 4
+
+//--- inh-default-of-base-with-own.kn
+import std;
+struct A { int32_t v; A() : v{5} {} A(int32_t x) : v{x} {} };
+struct D : A { using A::A; D(int32_t a, int32_t b) : A{a + b} {} int32_t m = 1; };
+int32_t main() { D d; D e{1, 2}; D f{}; std::println("{} {} {}", d.v, e.v, f.v); }
+//> 5 3 5
+
+//--- inh-default-of-base-default-arg.kn
+import std;
+struct A { int32_t v; A(int32_t x = 6) : v{x} {} };
+struct D : A { using A::A; };
+struct E : A { using A::A; E(bool a, bool b) : A{1} {} };
+int32_t main() { D d; E e; D f{1}; E g{2}; std::println("{} {} {} {}", d.v, e.v, f.v, g.v); }
+//> 6 6 1 2
+
+//--- inh-default-deleted-in-derived.kn
+import std;
+struct A { A() {} A(int32_t x) {} };
+struct D : A { using A::A; D() = delete; };
+int32_t main() { D a{1}; D d; } // expect-error: this calls 'D()', which is deleted
+
+//--- inh-default-of-member.kn
+import std;
+struct A { int32_t v; A() : v{5} {} A(int32_t x) : v{x} {} };
+struct D : A { using A::A; D(int32_t a, int32_t b) : A{a + b} {} };
+struct H { D d; };
+struct K : D { K() {} };
+int32_t main() { H h; K k; std::println("{} {}", h.d.v, k.v); }
+//> 5 5
+
+//--- inh-not-aggregate.kn
+import std;
+struct A { int32_t x = 0; };
+struct D : A { using A::A; int32_t y = 0; };
+int32_t main() { D d{1, 2}; } // expect-error: 'D' has no constructor taking 2 arguments
+
+//--- inh-of-aggregate-default.kn
+import std;
+struct A { int32_t x = 3; };
+struct D : A { using A::A; int32_t y = 4; };
+int32_t main() { D d; D e{}; std::println("{} {}", d.x, e.y); }
+//> 3 4
+
+//--- inh-copy-from-base.kn
+import std;
+struct A { A(int32_t x) {} };
+struct D : A { using A::A; };
+int32_t main() { A a{1}; D d{a}; } // expect-error: no constructor of 'D' accepts these arguments
+
+//--- inh-copy-from-base-template.kn
+import std;
+struct A { A(int32_t x) {} template <typename T> A(const T& t) { std::println("T"); } };
+struct D : A { using A::A; };
+int32_t main() { A a{1}; D d{a}; } // expect-error: no constructor of 'D' accepts these arguments
+
+//--- inh-copy-with-more.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} A(const A& o, int32_t n) : v{o.v + n} {} };
+struct D : A { using A::A; };
+int32_t main() { A a{1}; D d{a, 5}; std::println("{}", d.v); }
+//> 6
+
+//--- inh-copy-with-default-arg.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} A(const A& o, int32_t n = 2) : v{o.v + n} {} };
+struct D : A { using A::A; };
+int32_t main() { D a{1}; D d{a, 5}; D e{a}; std::println("{} {}", d.v, e.v); }
+//> 6 3
+
+//--- inh-copy-itself.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} };
+struct D : A { using A::A; };
+int32_t main() { D a{1}; D d{a}; D e = std::move(a); std::println("{} {}", d.v, e.v); }
+//> 1 1
+
+//--- inh-template-base.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{std::move(x)} {} };
+template <typename T> struct D : A<T> { using A<T>::A; int32_t m = 1; };
+int32_t main() { D<int32_t> d{1}; D<std::string> e{std::string{"s"}}; std::println("{} {} {}", d.v, e.v, e.m); }
+//> 1 s 1
+
+//--- inh-template-base-parameter.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} };
+template <typename T> struct Mixin : T { using T::T; int32_t twice() const { return this->v * 2; } };
+int32_t main() { Mixin<A> d{4}; std::println("{}", d.twice()); }
+//> 8
+
+//--- inh-through-alias.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} };
+using Base = A;
+struct D : Base { using Base::Base; };
+struct E : Base { using Base::A; };
+int32_t main() { D d{4}; E e{5}; std::println("{} {}", d.v, e.v); }
+//> 4 5
+
+//--- inh-template-with-arguments-name.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+struct D : A<int32_t> { using A<int32_t>::A; };
+struct E : A<int32_t> { using A::A; };
+int32_t main() { D d{4}; E e{5}; std::println("{} {}", d.v, e.v); }
+//> 4 5
+
+//--- inh-pack.kn
+import std;
+struct A { int32_t a; A() : a{0} {} A(int32_t x) : a{x} {} };
+struct B { bool b; B() : b{false} {} B(bool x) : b{x} {} };
+template <typename... Ts> struct D : Ts... { using Ts::Ts...; };
+int32_t main() { D<A, B> d{4}; D<A, B> e{true}; std::println("{} {} {}", d.a, d.b, e.b); }
+//> 4 false true
+
+//--- inh-constructor-template.kn
+import std;
+struct A { size_t n; template <typename... Ts> A(const Ts&... xs) : n{sizeof...(Ts)} {} };
+struct D : A { using A::A; int32_t m = 3; };
+int32_t main() { D d{1, 2.5, 'c'}; D e{1, 2}; std::println("{} {} {}", d.n, e.n, e.m); }
+//> 3 2 3
+
+//--- inh-constructor-template-own-first.kn
+import std;
+struct A { template <typename T> A(T x) { std::println("A"); } A() {} };
+struct D : A { using A::A; template <typename T> D(T x) { std::println("D"); } };
+int32_t main() { D d{1}; }
+//> D
+
+//--- inh-function-beats-template.kn
+import std;
+struct A { A() {} A(int32_t x) { std::println("A"); } };
+struct D : A { using A::A; template <typename T> D(T x) { std::println("D"); } };
+int32_t main() { D d{1}; D e{true}; }
+//> A
+//> D
+
+//--- inh-nearer-with-default.kn
+import std;
+struct A { A() {} A(int32_t x, int32_t y = 0) { std::println("A"); } };
+struct D : A { using A::A; D(int32_t x) { std::println("D"); } };
+int32_t main() { D d{1}; D e{1, 2}; }
+//> D
+//> A
+
+//--- inh-requires.kn
+import std;
+template <typename T> struct A { A(T x) requires (sizeof(T) == 4) { std::println("4"); } A(T x) requires (sizeof(T) == 8) { std::println("8"); } };
+template <typename T> struct D : A<T> { using A<T>::A; };
+int32_t main() { D<int32_t> d{1}; D<int64_t> e{2}; }
+//> 4
+//> 8
+
+//--- inh-requires-none.kn
+import std;
+template <typename T> struct A { A(T x) requires (sizeof(T) == 4) {} };
+template <typename T> struct D : A<T> { using A<T>::A; };
+int32_t main() { D<int64_t> e{int64_t{2}}; } // expect-error: no constructor of 'D' accepts these arguments
+
+//--- inh-constexpr.kn
+import std;
+struct A { int32_t v; constexpr A(int32_t x) : v{x * 2} {} };
+struct D : A { using A::A; int32_t m = v + 1; };
+constexpr D d{4};
+static_assert(d.v == 8 && d.m == 9);
+constexpr size_t f(int32_t n) { D x{n}; return static_cast<size_t>(x.m); }
+int32_t main() { std::array<int32_t, f(1)> a{}; std::println("{}", a.size()); }
+//> 3
+
+//--- inh-not-constexpr.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x * 2} {} };
+struct D : A { using A::A; };
+constexpr D d{4}; // expect-error: the value of 'd' has to be a constant, and computing it
+int32_t main() {}
+
+//--- inh-constexpr-member-is-not.kn
+import std;
+int32_t get() { return 3; }
+struct A { int32_t v; constexpr A(int32_t x) : v{x * 2} {} };
+struct D : A { using A::A; int32_t m = get(); };
+constexpr D d{4}; // expect-error: the value of 'd' has to be a constant, and computing it
+int32_t main() {}
+
+//--- inh-consteval.kn
+import std;
+struct A { int32_t v; consteval A(int32_t x) : v{x * 2} {} };
+struct D : A { using A::A; };
+int32_t main() { D d{4}; std::println("{}", d.v); }
+//> 8
+
+//--- inh-consteval-not-constant.kn
+import std;
+struct A { int32_t v; consteval A(int32_t x) : v{x * 2} {} };
+struct D : A { using A::A; };
+int32_t main() { int32_t n = 4; D d{n}; } // expect-error: the value of this call of consteval 'D' has to be a
+
+//--- inh-deleted.kn
+import std;
+struct A { A(int32_t x) = delete; A(double x) {} };
+struct D : A { using A::A; };
+int32_t main() { D d{1}; } // expect-error: this calls 'A(int32_t)', which is deleted
+
+//--- inh-private-using.kn
+import std;
+struct A { A(int32_t x) { std::println("A"); } };
+class D : public A { using A::A; };
+int32_t main() { D d{1}; }
+//> A
+
+//--- inh-protected.kn
+import std;
+class A { protected: A(int32_t x) {} public: A() {} };
+class D : public A { public: using A::A; };
+int32_t main() { D d{1}; } // expect-error: this constructor of 'A' is protected
+
+//--- inh-protected-inside.kn
+import std;
+class A { protected: A(int32_t x) { std::println("A"); } };
+class D : public A { public: using A::A; static D make() { return D{1}; } };
+int32_t main() { D d = D::make(); }
+//> A
+
+//--- inh-private.kn
+import std;
+class A { A(int32_t x) {} public: A() {} };
+class D : public A { public: using A::A; static D make() { return D{1}; } }; // expect-error: this constructor of 'A' is private
+int32_t main() { D::make(); }
+
+//--- inh-private-friend.kn
+import std;
+class A { A(int32_t x) { std::println("A"); } friend int32_t main(); };
+class D : public A { public: using A::A; };
+int32_t main() { D d{1}; }
+//> A
+
+//--- inh-initializer-list.kn
+import std;
+struct A { size_t n; A(std::initializer_list<int32_t> l) : n{l.size()} {} };
+struct D : A { using A::A; int32_t m = 2; };
+int32_t main() { D d = {1, 2, 3}; std::println("{} {}", d.n, d.m); }
+//> 3 2
+
+//--- inh-vector.kn
+import std;
+struct V : std::vector<int32_t> { using std::vector<int32_t>::vector; int64_t sum() const { int64_t s = 0; for (int32_t x : *this) { s += x; } return s; } };
+int32_t main() { V v = {1, 2, 3}; V w; w.push_back(4); std::println("{} {} {}", v.sum(), w.sum(), v.size()); }
+//> 6 4 3
+
+//--- inh-derived-again.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} { std::println("A"); } };
+struct D : A { using A::A; int32_t m = 2; ~D() { std::println("~D"); } };
+struct E : D { E() : D{7} { std::println("E {} {}", v, m); } };
+int32_t main() { E e; }
+//> A
+//> E 7 2
+//> ~D
+
+//--- inh-delegate.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} };
+struct D : A { using A::A; int32_t m = 2; D(bool b) : D{b ? 10 : 20} { m = 5; } };
+int32_t main() { D d{true}; std::println("{} {}", d.v, d.m); }
+//> 10 5
+
+//--- inh-virtual-base-of-base.kn
+import std;
+struct V { int32_t v; V() : v{1} { std::println("V"); } V(int32_t x) : v{x} { std::println("V {}", x); } virtual ~V() = default; };
+struct A : virtual V { int32_t a; A(int32_t x) : V{100}, a{x} { std::println("A {}", x); } };
+struct D : A { using A::A; int32_t d = 3; };
+struct E : D { using D::D; };
+int32_t main() { D x{5}; E y{6}; std::println("{} {} {} {}", x.v, x.a, y.v, y.a); }
+//> V
+//> A 5
+//> V
+//> A 6
+//> 1 5 1 6
+
+//--- inh-virtual-base-no-default.kn
+import std;
+struct V { V(int32_t x) {} };
+struct A : virtual V { A(int32_t x) : V{100} {} };
+struct D : A { using A::A; }; // expect-error: the constructors 'using A::A;' brings in give the base
+int32_t main() { D x{5}; }
+
+//--- inh-virtual-diamond-values.kn
+import std;
+struct A { int32_t n; A(int32_t x) : n{x} { std::println("A {}", x); } };
+struct B : A { using A::A; std::string s = "b"; };
+struct V1 : virtual B { using B::B; int32_t p = n + 1; };
+struct V2 : virtual B { using B::B; int32_t q = n + 2; };
+struct D : V1, V2 { using V1::V1; using V2::V2; std::string t = "d"; };
+struct E : D { E() : B{20}, D{30} {} };
+int32_t main() { D d{3}; E e; std::println("{} {} {} {} {} {}", d.p, d.q, d.s, d.t, e.p, e.n); B& b = d; std::println("{}", b.n); }
+//> A 3
+//> A 20
+//> 4 5 b d 21 20
+//> 3
+
+//--- inh-virtual-function-during.kn
+import std;
+struct A { A(int32_t x) { f(); } virtual void f() const { std::println("A::f"); } virtual ~A() = default; };
+struct M { M() {} };
+struct D : A { using A::A; void f() const override { std::println("D::f"); } int32_t m = g(); int32_t g() const { f(); return 1; } };
+int32_t main() { D d{1}; const A& a = d; a.f(); }
+//> A::f
+//> D::f
+//> D::f
+
+//--- inh-abstract.kn
+import std;
+struct A { A(int32_t x) {} virtual void f() const = 0; };
+struct D : A { using A::A; };
+int32_t main() { D d{1}; } // expect-error: cannot create an object of 'D', which is abstract: its
+
+//--- inh-abstract-implemented.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} virtual int32_t f() const = 0; virtual ~A() = default; };
+struct D : A { using A::A; int32_t f() const override { return v; } };
+int32_t main() { std::unique_ptr<A> p = std::make_unique<D>(9); std::println("{}", p->f()); }
+//> 9
+
+//--- inh-local-class.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} };
+int32_t main() { struct D : A { using A::A; int32_t m = 3; }; D d{1}; std::println("{} {}", d.v, d.m); }
+//> 1 3
+
+//--- inh-template-member-without-value.kn
+import std;
+template <typename T> struct A { A(T x) {} };
+template <typename T> struct D : A<T> { using A<T>::A; T& r; D(T& x, bool b) : A<T>{x}, r{x} {} };
+int32_t main() { int32_t n = 1; D<int32_t> d{n, true}; std::println("{}", d.r); }
+//> 1
+
+//--- inh-template-member-without-value-used.kn
+import std;
+template <typename T> struct A { A(T x, T y) {} };
+template <typename T> struct D : A<T> { using A<T>::A; T& r; D(T& x) : A<T>{x, x}, r{x} {} };
+int32_t main() { D<int32_t> d{1, 2}; } // expect-error: this constructor of 'A', which 'D' inherits, gives the
+
+//--- inh-twice.kn
+import std;
+struct A { A(int32_t x) {} };
+struct D : A { using A::A; using A::A; }; // expect-error: the constructors of 'A' are brought in twice
+int32_t main() {}
+
+//--- inh-two-constructions.kn
+import std;
+struct T { std::string n; T(std::string_view s) : n{s} {} T(const T&) = delete; ~T() { std::println("~{}", n); } };
+struct A { A(const T& t) { std::println("A {}", t.n); } };
+struct D : A { using A::A; };
+int32_t main() { D d{T{"x"}}; std::println("end"); }
+//> A x
+//> ~x
+//> end
+
+//--- inh-operator-new-like.kn
+import std;
+struct A { int32_t v; A(int32_t x, int32_t y) : v{x + y} {} };
+struct D : A { using A::A; };
+int32_t main() { std::vector<D> v; v.emplace_back(1, 2); v.push_back(D{3, 4}); std::println("{} {}", v[0].v, v[1].v); }
+//> 3 7
+
+//--- inh-traits.kn
+import std;
+struct A { A(int32_t x) {} A(int32_t x, bool y) = delete; };
+struct D : A { using A::A; };
+int32_t main() { std::println("{} {} {}", requires { D{1}; }, requires { D{1, true}; }, requires { D{}; }); } // expect-error: this calls 'A(int32_t, bool)', which is deleted
+// expect-error@-1: 'D' has no default constructor; it must be created with
+
+//--- inh-of-type-in-class.kn
+import std;
+struct A { struct K { int32_t k = 1; }; A(K x) { std::println("{}", x.k); } };
+struct D : A { using A::A; };
+int32_t main() { D d{A::K{4}}; }
+//> 4
+
+//--- inh-destroyed-members.kn
+import std;
+struct M { int32_t n; M(int32_t x) : n{x} { std::println("M {}", x); } ~M() { std::println("~M {}", n); } };
+struct A { M a; A(int32_t x) : a{x} {} };
+struct D : A { using A::A; M d{2}; };
+int32_t main() { D d{1}; std::println("end"); }
+//> M 1
+//> M 2
+//> end
+//> ~M 2
+//> ~M 1
+
+//--- inh-not-a-base.kn
+import std;
+struct A { A(int32_t x) {} };
+struct D { using A::A; }; // expect-error: 'A' is not a base of 'D'; a using-declaration in a class
+int32_t main() {}
+
+//--- inh-return.kn
+import std;
+struct A { int32_t v; implicit A(int32_t x) : v{x} { std::println("A"); } A(const A&) = delete; };
+struct D : A { using A::A; };
+D f() { return D{3}; }
+int32_t main() { D d = f(); std::println("{}", d.v); }
+//> A
+//> 3
+
+//--- inh-nearer-only-for-the-same-types.kn
+import std;
+struct A { A(int32_t x) {} };
+struct D : A { using A::A; D(int32_t& x) : A{x} {} };
+int32_t main() { int32_t n = 1; D d{n}; } // expect-error: this call to a constructor of 'D' is ambiguous: more than
+// clang-differs: the parameters have different types, so neither is better ([over.match.best.general]/2.8)
+
+//--- inh-try-optional.kn
+import std;
+struct A { int32_t v; implicit A(int32_t x) : v{x} {} };
+struct D : A { using A::A; };
+std::optional<D> f(bool b) { if (b) { return D{2}; } return std::nullopt; }
+int32_t main() { std::println("{}", f(true)->v); }
+//> 2
+
+//--- inh-empty-base-class.kn
+import std;
+struct A { A(int32_t x) { std::println("{}", x); } };
+struct D : A { using A::A; };
+int32_t main() { D d{1}; std::println("{} {}", sizeof(D), sizeof(A)); }
+//> 1
+//> 1 1
+
+//--- inh-many-parameters.kn
+import std;
+struct A { double s; A(int8_t a, float b, bool c, const std::string& d, std::string e, int64_t* p, char f) : s{double(a) + double(b) + (c ? 1.0 : 0.0) + double(d.size()) + double(e.size()) + double(*p)} { *p = 0; std::println("{}", f); } };
+struct M : A { using A::A; };
+struct D : M { using M::M; };
+int32_t main() { int64_t n = 100; std::string s{"abc"}; D d{int8_t(1), 2.5f, true, s, std::string{"xy"}, &n, 'q'}; std::println("{} {}", d.s, n); }
+//> q
+//> 109.5 0
+
+//--- inh-virtual-by-value.kn
+import std;
+struct P { int32_t n; P(int32_t x) : n{x} {} P(const P& o) : n{o.n} { std::println("copy"); } P(P&& o) : n{o.n} { std::println("move"); } ~P() { std::println("~P"); } };
+struct V { int32_t v; V(P p) : v{p.n} { std::println("V"); } };
+struct A : virtual V { using V::V; };
+struct B : virtual V { using V::V; };
+struct D : A, B { using A::A; using B::B; };
+int32_t main() { D d{P{3}}; std::println("{}", d.v); }
+//> V
+//> ~P
+//> 3
+
+//--- inh-of-virtual-and-direct.kn
+import std;
+struct R { int32_t r; R() : r{0} {} R(int32_t x) : r{x} { std::println("R {}", x); } };
+struct A : virtual R { int32_t a; A(int32_t x, int32_t y) : R{x}, a{y} {} };
+struct D : A { using A::A; using R2 = R; };
+struct E : D, virtual R { using D::D; E(bool b) : R{8}, D{1, 2} {} };
+int32_t main() { E e{3, 4}; std::println("{} {}", e.r, e.a); E f{true}; std::println("{} {}", f.r, f.a); }
+//> 0 4
+//> R 8
+//> 8 2
+
+//--- inh-requires-hides.kn
+import std;
+template <typename T> struct A { A(T x) { std::println("A"); } };
+template <typename T> struct D : A<T> { using A<T>::A; D(T x) requires (sizeof(T) == 8) : A<T>{x} { std::println("D"); } };
+int32_t main() { D<int32_t> d{1}; D<int64_t> e{int64_t{2}}; }
+//> A
+//> A
+//> D
+
+//--- inh-copy-of-derived-from-derived.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} template <typename T> A(T&& t) requires (!std::is_same_v<std::remove_cvref_t<T>, A>) : v{-1} { std::println("T"); } };
+struct D : A { using A::A; };
+int32_t main() { D d{1}; D e{d}; const D& c = d; D f{c}; D g{std::move(e)}; std::println("{} {}", f.v, g.v); }
+//> 1 1
+
+//--- inh-convert-base-value.kn
+import std;
+struct A { int32_t v; implicit A(int32_t x) : v{x} {} };
+struct D : A { using A::A; };
+void f(D d) { std::println("{}", d.v); }
+int32_t main() { A a{3}; f(a); } // expect-error: cannot pass a value of type 'A' to a parameter of type 'D'
+
+//--- inh-nested-default-init.kn
+import std;
+struct A { std::string s; A(std::string x) : s{std::move(x)} {} };
+struct D : A { using A::A; std::string t = s + "!"; std::string_view u = t; };
+int32_t main() { D d{std::string{"hello"}}; std::println("{} {} {}", d.s, d.t, d.u); }
+//> hello hello! hello!
+
+//--- inh-early-read-in-default.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} };
+struct D : A { using A::A; int32_t a = b; int32_t b = 1; }; // expect-error: 'b' is read before it has a value: members are made in the
+int32_t main() { D d{1}; }
+// differs: §5.2 reading what has no value yet is an error
+
+//--- inh-union-member.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} };
+struct D : A { using A::A; union { int32_t i; float f = 2.5f; }; };
+int32_t main() { D d{1}; std::println("{}", d.f); }
+//> 2.5
+
+//--- inh-class-in-class.kn
+import std;
+struct Out { struct A { int32_t v; A(int32_t x) : v{x} {} }; struct D : A { using A::A; }; };
+int32_t main() { Out::D d{6}; std::println("{}", d.v); }
+//> 6
+
+//--- inh-interleaved-using-method.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} int32_t f(int32_t x) const { return x + v; } };
+struct D : A { using A::A; using A::f; int32_t f(bool b) const { return b ? 1 : 0; } };
+int32_t main() { D d{6}; std::println("{} {}", d.f(1), d.f(true)); }
+//> 7 1
+
+//--- inh-name-of-base-still-usable.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} };
+struct D : A { using A::A; A make() const { return A{v + 1}; } };
+int32_t main() { D d{6}; A a = d.make(); A b{4}; std::println("{} {}", a.v, b.v); }
+//> 7 4
+
+//--- inh-private-hides-nothing.kn
+import std;
+struct A { int32_t v; A(int32_t x) : v{x} {} };
+class D : public A { public: using A::A; private: D(int32_t x, int32_t y) : A{x + y} {} };
+int32_t main() { D d{6, 1}; } // expect-error: this constructor of 'D' is private
+
+//--- ce3-rvalue-return.kn
+import std;
+int32_t&& f(int32_t&& x) { return x; }
+int32_t main() { std::println("{}", f(3)); }
+//> 3
+
+//--- ce3-rvalue-return-of-value.kn
+import std;
+int32_t&& f(int32_t x) { return x; } // expect-error: cannot return a reference to 'x'; it is destroyed when 'f'
+int32_t main() {}
+// differs: §4.4 no reference to a local variable is returned
+
+//--- ce3-lvalue-return.kn
+import std;
+int32_t& f(int32_t&& x) { return x; } // expect-error: 'x' is a 'int32_t&&', which can refer to a temporary value,
+int32_t main() {}
+
+//--- ce3-lvalue-return-paren.kn
+import std;
+int32_t& f(int32_t&& x) { return (x); } // expect-error: 'x' is a 'int32_t&&', which can refer to a temporary value,
+int32_t main() {}
+
+//--- ce3-const-lvalue-return.kn
+import std;
+const int32_t& f(int32_t&& x) { return x; }
+int32_t main() { std::println("{}", f(3)); }
+//> 3
+
+//--- ce3-lvalue-return-local-reference.kn
+import std;
+int32_t& f(int32_t& y) { int32_t&& x = std::move(y); return x; } // expect-error: 'x' is a 'int32_t&&', which can refer to a temporary value,
+int32_t main() {}
+
+//--- ce3-lvalue-return-member.kn
+import std;
+struct P { int32_t n; };
+int32_t& f(P&& x) { return x.n; }
+int32_t main() { std::println("{}", f(P{3})); }
+//> 3
+
+//--- ce3-decltype-auto.kn
+import std;
+decltype(auto) f(int32_t&& x) { return x; }
+decltype(auto) g(int32_t&& x) { return (x); }
+int32_t main() { static_assert(std::is_same_v<decltype(f(1)), int32_t&&>); static_assert(std::is_same_v<decltype(g(1)), int32_t&&>); }
+
+//--- ce3-auto-refref.kn
+import std;
+auto&& f(int32_t&& x) { return x; }
+int32_t main() { static_assert(std::is_same_v<decltype(f(1)), int32_t&&>); }
+
+//--- ce3-lvalue-return-template.kn
+import std;
+template <typename T> T& f(T&& x) { return x; }
+int32_t main() { int32_t n = 1; std::println("{}", f(n)); }
+//> 1
+
+//--- ce3-lvalue-return-template-rvalue.kn
+import std;
+template <typename T> std::remove_reference_t<T>& f(T&& x) { return x; } // expect-error: 'x' is a 'int32_t&&', which can refer to a temporary value,
+int32_t main() { std::println("{}", f(3)); }
+
+//--- ce3-lvalue-return-cast.kn
+import std;
+int32_t& f(int32_t&& x) { return static_cast<int32_t&>(x); }
+int32_t main() { std::println("{}", f(3)); }
+//> 3
+
+//--- ce3-lvalue-return-lambda.kn
+import std;
+int32_t main() { auto f = [](int32_t&& x) -> int32_t& { return x; }; } // expect-error: 'x' is a 'int32_t&&', which can refer to a temporary value,
+
+//--- ce3-lambda-captured-local.kn
+import std;
+struct T { T() {} T(const T&) { std::println("copy"); } T(T&&) { std::println("move"); } };
+int32_t main() { T t; auto f = [&] { return t; }; T u = f(); }
+//> copy
+
+//--- ce3-static-local-reference.kn
+import std;
+struct T { T() {} T(const T&) { std::println("copy"); } T(T&&) { std::println("move"); } };
+T f(T& r) { T& t = r; return t; }
+int32_t main() { T t; T u = f(t); }
+//> copy
+
+//--- ce3-lvalue-return-of-value.kn
+import std;
+int32_t& f(int32_t x) { return x; } // expect-error: cannot return a reference to 'x'; it is destroyed when 'f'
+const int32_t& g(int32_t x) { return x; } // expect-error: cannot return a reference to 'x'; it is destroyed when 'g'
+int32_t main() {}
+
+//--- ce3-converted-by-rvalue-operator.kn
+import std;
+struct W { implicit operator int32_t() && { return 1; } implicit operator int32_t() const& { return 2; } };
+int32_t f() { W w; return w; }
+int32_t g() { W w; return static_cast<int32_t>(w); }
+int32_t main() { std::println("{} {}", f(), g()); }
+//> 1 2
+
+//--- ce3-auto-return.kn
+import std;
+auto f(int32_t x) { return x; }
+auto g(std::string s) { return s; }
+auto* h(int32_t* p) { return p; }
+int32_t main() { std::println("{} {} {}", f(1), g(std::string{"a"}), h(nullptr) == nullptr); }
+//> 1 a true

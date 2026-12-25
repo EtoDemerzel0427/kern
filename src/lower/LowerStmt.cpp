@@ -386,8 +386,7 @@ void Lowerer::Impl::baseInit(const hir::Expr *Init, Value Addr,
   AtLoc Here(B, Init->Loc);
   if (const auto *C = dyn_cast<hir::Construct>(Init)) {
     llvm::SmallVector<Value, 8> Args{Addr};
-    for (const hir::Expr *Arg : C->Args)
-      Args.push_back(argument(Arg));
+    constructArgs(C, Args);
     emitCallTo(C->Ctor, Args, /*Virtual=*/false, VTT);
     return;
   }

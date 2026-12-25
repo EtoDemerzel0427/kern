@@ -1,0 +1,23 @@
+import std;
+
+int32_t next() {
+    static int32_t n = 40;
+    n += 1;
+    return n;
+}
+
+export class Base {
+public:
+    implicit Base(int32_t v) : v_{v} {}
+    Base(int32_t a, int32_t b);
+    Base(std::string_view s, int32_t v = next()) : v_{v} { v_ += static_cast<int32_t>(s.size()); }
+    template <typename T> Base(T a, T b, T c) : v_{static_cast<int32_t>(a + b + c)} {}
+    int32_t v() const { return v_; }
+private:
+    int32_t v_;
+};
+Base::Base(int32_t a, int32_t b) : v_{a * b} {}
+
+export struct Root { int32_t r; constexpr Root(int32_t x) : r{x} {} virtual int32_t f() const { return r; } virtual ~Root() = default; };
+export struct Left : virtual Root { using Root::Root; int32_t l = r + 1; };
+export struct Right : virtual Root { using Root::Root; int32_t s = r + 2; };

@@ -1,0 +1,18 @@
+import std;
+import lib;
+import mid;
+
+struct Mine : mid::Derived { using Derived::Derived; };
+
+int32_t main() {
+    mid::Derived a{5};
+    mid::Derived b{2, 3};
+    mid::Derived c{"abc"};
+    mid::Derived d{"abc", 1};
+    mid::Derived e = 9;
+    mid::Wrap<mid::Derived> w{1.0, 2.0, 3.5};
+    Mine m{2, 8};
+    mid::Both x{3};
+    std::println("{} {} {} {} {} {}", a.v(), b.v(), c.v(), d.v(), e.v(), e.extra);
+    std::println("{} {} {} {} {} {}", w.v(), w.extra, w.w, m.v(), x.f(), mid::use());
+}

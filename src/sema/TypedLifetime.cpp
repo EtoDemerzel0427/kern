@@ -146,7 +146,7 @@ void TypedChecker::checkReturnedMembers(const hir::Expr *H, InitListExpr *E) {
 }
 
 //===----------------------------------------------------------------------===//
-// Members read before they are made
+// The object used before it is made
 //===----------------------------------------------------------------------===//
 
 namespace {
@@ -158,6 +158,8 @@ public:
       : R(R), FirstUnmade(FirstUnmade) {}
   /// Where each is read first, in the order they are.
   llvm::MapVector<const FieldDecl *, const hir::Expr *> Found;
+  /// The member functions called on it.
+  llvm::SmallVector<const hir::Call *, 2> Calls;
 
   /// Only: E is a place that something takes the address of or is bound to,
   /// which reads nothing.
@@ -166,19 +168,29 @@ public:
       Found.insert({F->F, F});
       return;
     }
+    if (auto *C = dyn_cast<hir::Call>(E); C && C->Object && C->F->isMethod()) {
+      const hir::Expr *Object = C->Object;
+      while (const auto *B = dyn_cast<hir::Base>(Object))
+        Object = B->Object;
+      if (isThis(Object))
+        Calls.push_back(C);
+    }
     hir::forEachPart(E, [&](hir::Expr *&Part) {
       visit(Part, isOnlyNamed(E, Part, Only));
     });
   }
 
 private:
+  static bool isThis(const hir::Expr *E) {
+    const auto *Object = dyn_cast<hir::Deref>(E);
+    return Object && isa<hir::This>(Object->Pointer);
+  }
   bool isMember(const hir::Field *F) const {
     // Through the anonymous union that a member is in.
     if (F->F->getParent()->getUnionMember())
       return isMember(cast<hir::Field>(F->Object));
-    const auto *Object = dyn_cast<hir::Deref>(F->Object);
-    return Object && isa<hir::This>(Object->Pointer) &&
-           F->F->getParent() == R && F->F->getIndex() >= FirstUnmade;
+    return isThis(F->Object) && F->F->getParent() == R &&
+           F->F->getIndex() >= FirstUnmade;
   }
   static bool isOnlyNamed(const hir::Expr *Whole, const hir::Expr *Part,
                           bool Only) {
@@ -223,6 +235,25 @@ void Sema::checkEarlyReads(hir::Expr *E, const RecordDecl *R,
       Made && !R->isUnion() && Made->getOwner() == R && !Made->isBase();
   EarlyReads Reads(R, HasEarlier ? Made->getOutermost()->getIndex() : 0);
   Reads.visit(E, /*Only=*/E->isPlace());
+  // [class.base.init]/16. A function of a base that is made already does no
+  // harm.
+  if (Made && Made->isBase())
+    for (const hir::Call *C : Reads.Calls) {
+      auto Holds = [&](const FieldDecl *F) {
+        const RecordDecl *B = RecordDecl::classOf(F);
+        return (F->isVirtualBase() || F->getIndex() < Made->getIndex()) && B &&
+               (B == C->F->getParent() || B->derivesFrom(C->F->getParent()));
+      };
+      if (llvm::any_of(R->getBaseFields(), Holds))
+        continue;
+      error(C->Loc,
+            "'" + C->F->getName() + "' is called on the object before its " +
+                describeField(Made) +
+                " is made; a function that needs no "
+                "object can be 'static'",
+            C->range());
+      note(C->F->getNameLoc(), "'" + C->F->getName() + "' is declared here");
+    }
   for (auto [F, At] : Reads.Found) {
     std::string Name = "'" + F->getName().str() + "'";
     std::string Why;

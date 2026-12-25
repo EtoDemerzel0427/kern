@@ -190,10 +190,11 @@ const FunctionDecl *TypedChecker::conversionTo(QualType T, const Operand &O) {
   auto Deduces = [&](const TemplateDecl *C) {
     return S.deduceConversion(C, O) != nullptr;
   };
-  bool Direct = R->hasConstructors()
-                    ? llvm::any_of(R->getConstructorTemplates(), Deduces) ||
-                          llvm::any_of(R->getConstructors(), Takes)
-                    : !R->getFields().empty() && Converts(partType(R, 0));
+  bool Direct =
+      R->hasConstructors()
+          ? llvm::any_of(R->getUsableConstructorTemplates(), Deduces) ||
+                llvm::any_of(R->getUsableConstructors(), Takes)
+          : !R->getFields().empty() && Converts(partType(R, 0));
   bool Ambiguous = false;
   return Direct ? nullptr : findFunction(O, T, AnyFunctions, Ambiguous);
 }
@@ -280,14 +281,15 @@ hir::Expr *TypedChecker::construct(QualType T, Operands &Args, Expr *E) {
   C.Name = R->getName();
   C.Site = E;
   C.Made = R;
-  for (FunctionDecl *F : R->getConstructors())
-    C.Functions.push_back(F);
+  for (FunctionDecl *F : R->getUsableConstructors())
+    if (!S.isLeftToBase(F, R, Args.size()))
+      C.Functions.push_back(F);
   // Those the compiler declared are not in that list.
   if (Args.size() == 1)
     for (FunctionDecl *F : {R->getCopyConstructor(), R->getMoveConstructor()})
       if (F && F->isImplicit())
         C.Functions.push_back(F);
-  for (const TemplateDecl *CT : R->getConstructorTemplates())
+  for (const TemplateDecl *CT : R->getUsableConstructorTemplates())
     C.Templates.push_back({CT, false});
   Choice Found = resolve(C, Args);
   if (!Found)
@@ -303,8 +305,8 @@ hir::Expr *TypedChecker::construct(QualType T, Operands &Args, Expr *E) {
       return make<hir::Copy>(From, Found.F == R->getMoveConstructor(),
                              E->getLoc());
   }
-  auto *Made =
-      make<hir::Construct>(Found.F, Out.list(Found.Args), T, E->getLoc());
+  auto *Made = make<hir::Construct>(S.constructorFor(R, Found.F),
+                                    Out.list(Found.Args), T, E->getLoc());
   Made->Written = E;
   return Made;
 }
@@ -340,7 +342,7 @@ hir::Expr *TypedChecker::fromList(QualType T, InitListExpr *E, bool Nested) {
   if (S.stdTemplateName(T) != "initializer_list") {
     llvm::SmallVector<const FunctionDecl *, 2> Found;
     if (R)
-      for (const FunctionDecl *F : R->getConstructors())
+      for (const FunctionDecl *F : R->getUsableConstructors())
         if (S.listConstructorElement(F))
           Found.push_back(F);
     if (Found.size() > 1) {
@@ -375,7 +377,9 @@ hir::Expr *TypedChecker::fromList(QualType T, InitListExpr *E, bool Nested) {
       return fail("no constructor takes the list");
     }
     Ctor = Found[0];
-    if (!S.checkMemberAccess(R, Ctor, Ctor->getAccess(), E->getLoc()))
+    if (!S.checkMemberAccess(Ctor->getParent(), Ctor, Ctor->getAccess(),
+                             E->getLoc(), R, R) ||
+        !S.checkInherited(R, Ctor, E->getLoc(), E->getRange()))
       return nullptr;
     ListTy = Ctor->getParams()[0]->getType().getNonReferenceType()
                  .withoutConst();
@@ -389,6 +393,7 @@ hir::Expr *TypedChecker::fromList(QualType T, InitListExpr *E, bool Nested) {
     if (!Made.back())
       return nullptr;
   }
-  return make<hir::List>(Out.list(Made), ListTy, ElemTy, Ctor,
-                         Ctor ? T : ListTy, E->getLoc());
+  return make<hir::List>(Out.list(Made), ListTy, ElemTy,
+                         S.constructorFor(R, Ctor), Ctor ? T : ListTy,
+                         E->getLoc());
 }

@@ -142,6 +142,28 @@ hir::Expr *TypedChecker::returned(Expr *E, QualType T) {
   return returned(check(E), T);
 }
 
+/// "return local;" gives the object up: the variable is about to be
+/// destroyed, and what a "T&&" refers to was given to the function
+/// ([expr.prim.id.unqual]/4). The declared type of the variable, or null if
+/// O is something else.
+QualType TypedChecker::giveUpLocal(const Operand &O) {
+  if (O.K != Operand::Typed || !isa<DeclRefExpr>(withoutParens(O.Syntax)))
+    return {};
+  auto *L = dyn_cast<hir::Local>(O.E);
+  if (!L)
+    return {};
+  QualType Declared;
+  if (const auto *P = dyn_cast<ParamDecl>(L->D))
+    Declared = P->getType();
+  else if (const auto *V = dyn_cast<VarDecl>(L->D);
+           V && !V->isStaticLocal() && !V->getBoundTo())
+    Declared = S.varType(V);
+  if (!Declared || (Declared->isReference() && !Declared->isRValueReference()))
+    return {};
+  L->Cat = Category::Given;
+  return Declared;
+}
+
 hir::Expr *TypedChecker::returned(Operand O, QualType T) {
   Expr *E = O.Syntax;
   if (T->isVoid()) {
@@ -160,19 +182,25 @@ hir::Expr *TypedChecker::returned(Operand O, QualType T) {
             E->getRange());
     return fail("a value where none is returned");
   }
-  // "return local;" moves: the variable is about to be destroyed.
-  if (T->isRecord() && O.isRecord() && isa<DeclRefExpr>(withoutParens(E)))
-    if (auto *L = dyn_cast<hir::Local>(O.E); L && !L->Ty.isConst()) {
-      QualType Declared;
-      if (const auto *P = dyn_cast<ParamDecl>(L->D))
-        Declared = P->getType();
-      else if (const auto *V = dyn_cast<VarDecl>(L->D);
-               V && !V->isStaticLocal() && !V->getBoundTo())
-        Declared = S.varType(V);
-      if (Declared &&
-          (!Declared->isReference() || Declared->isRValueReference()))
-        L->Cat = Category::Given;
+  QualType Declared = giveUpLocal(O);
+  if (Declared && T->isReference() && !T->isRValueReference() &&
+      !T.getNonReferenceType().isConst()) {
+    if (!Declared->isReference()) {
+      checkReturned(O.E, E, T);
+      return fail("a reference to a local variable");
     }
+    std::string Name = cast<hir::Local>(O.E)->D->getName().str();
+    S.error(E->getLoc(),
+            "'" + Name + "' is a '" + toString(Declared) +
+                "', which can refer to a temporary value, and is returned as "
+                "a '" +
+                toString(T) +
+                "', which says that the object lives "
+                "on; return a '" +
+                toString(Declared) + "'",
+            E->getRange());
+    return fail("an rvalue reference returned as an lvalue");
+  }
   hir::Expr *H = initialize(O, T, ConversionSite::Return);
   if (H)
     checkReturned(H, E, T);
@@ -589,12 +617,13 @@ const FunctionDecl *TypedChecker::findFunction(const Operand &From, QualType To,
       Consider(F, convert(From, F->getParams()[0]->getType(), NoFunctions).Rank,
                0);
     };
-    for (const FunctionDecl *F : R->getConstructors())
-      if (F->isConverting())
+    for (const FunctionDecl *F : R->getUsableConstructors())
+      if (F->isConverting() && !S.isLeftToBase(F, R, 1))
         Constructor(F);
-    for (const TemplateDecl *T : R->getConstructorTemplates())
+    for (const TemplateDecl *T : R->getUsableConstructorTemplates())
       if (cast<FunctionDecl>(T->getPattern())->isConverting()) {
-        if (const FunctionDecl *F = S.deduceConversion(T, From))
+        if (const FunctionDecl *F = S.deduceConversion(T, From);
+            F && !S.isLeftToBase(F, R, 1))
           Constructor(F);
       }
   }
@@ -613,7 +642,10 @@ const FunctionDecl *TypedChecker::findFunction(const Operand &From, QualType To,
   auto Beats = [&](const Candidate &A, const Candidate &B) {
     if (A.Argument != B.Argument)
       return A.Argument < B.Argument;
-    return A.Result != B.Result ? A.Result < B.Result : S.winsTie(A.F, B.F);
+    if (A.Result != B.Result)
+      return A.Result < B.Result;
+    return S.winsTie(A.F, B.F) ||
+           (!S.winsTie(B.F, A.F) && S.isNearerConstructor(A.F, B.F, 1));
   };
   for (const Candidate &C : Found)
     if (llvm::all_of(Found, [&](const Candidate &Other) {
@@ -671,12 +703,13 @@ hir::Expr *TypedChecker::throughFunction(const Operand &From,
   QualType Result = F->isConstructor() ? To : F->getReturnType();
   // A conversion operator is called on the object it converts.
   const RecordDecl *Of =
-      F->isConstructor() ? F->getParent()
+      F->isConstructor() ? To->getRecordDecl()
       : From.type() && From.type().getNonReferenceType()->isRecord()
           ? From.type().getNonReferenceType()->getRecordDecl()
           : nullptr;
   if (!S.checkMemberAccess(F->getParent(), F, F->getAccess(), Loc, Of, Of) ||
       S.rejectDeleted(F, Loc, From.range()) ||
+      (F->isConstructor() && !S.checkInherited(Of, F, Loc, From.range())) ||
       (Result && !Result->isReference() &&
        !S.checkDestroy(Result, Loc, From.range())))
     return nullptr;
@@ -687,8 +720,8 @@ hir::Expr *TypedChecker::throughFunction(const Operand &From,
     // "implicit T(int32_t v, int32_t base = 10)": the rest are defaults.
     if (!Arg || !S.checkDefaultArgs(F, 1, Loc))
       return nullptr;
-    auto *Made =
-        make<hir::Construct>(F, Out.list(Arg), To.withoutConst(), Loc);
+    auto *Made = make<hir::Construct>(S.constructorFor(Of, F), Out.list(Arg),
+                                      To.withoutConst(), Loc);
     Made->Written = From.Syntax;
     Made->Implied = true;
     return Made;
@@ -789,7 +822,8 @@ bool TypedChecker::instantiate(Candidates &C, Operands &Args) {
     // An object of the class itself is copied or moved by what is there for
     // that, never by a template.
     const RecordDecl *Own = C.Name == "operator=" ? C.Naming : C.Made;
-    if (!Own || !takesOwnClass(F, Own))
+    if (!Own || (!takesOwnClass(F, Own) &&
+                 !S.isLeftToBase(F, Own, C.Made ? Args.size() : 0)))
       C.Functions.push_back(F);
   }
   return true;
@@ -939,7 +973,9 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
         return false;
       Better |= Order(Mine, Other) < 0;
     }
-    return Better || S.winsTie(A.F, B.F);
+    return Better || S.winsTie(A.F, B.F) ||
+           (C.Made && !S.winsTie(B.F, A.F) &&
+            S.isNearerConstructor(A.F, B.F, Args.size()));
   };
   for (const Candidate *F : Left)
     if (llvm::all_of(Left, [&](const Candidate *Other) {
@@ -958,11 +994,15 @@ bool TypedChecker::mayUse(const Candidates &C, const FunctionDecl *F) {
   if (S.rejectDeleted(F, At.Loc, At.Range))
     return false;
   if (C.Made) {
-    if (S.isAccessibleHere(C.Made, F->getAccess(), C.Made, C.Made) ||
+    // One from "using B::B;" has the access it has in B.
+    const RecordDecl *Of = F->getParent();
+    if (S.isAccessibleHere(Of, F->getAccess(), C.Made, C.Made) ||
         (F->getAccess() == AccessSpecifier::Protected && C.Site == S.BaseInit))
-      return true;
-    S.error(At.Loc, "this constructor of '" + C.Made->getName() + "' is " +
-                        getSpelling(F->getAccess()), At.Range);
+      return S.checkInherited(C.Made, F, At.Loc, At.Range);
+    S.error(At.Loc,
+            "this constructor of '" + Of->getName() + "' is " +
+                getSpelling(F->getAccess()),
+            At.Range);
     S.note(F->getNameLoc(), "it is declared here");
     return false;
   }

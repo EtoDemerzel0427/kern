@@ -35,10 +35,6 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - **`using ::f;` 写在命名空间作用域报错**，因为没有作用（udecl-own）；C++ 接受。
 - **类里的 using 声明只带进成员函数**（§5.7）。C++ 还可以用它改数据成员的访问权限，或者带进成员类型；后者本来就能直接用。
 
-## 还没有的
-
-- **继承构造函数 `using B::B;`**。派生类要把构造函数一个个写出来，这是现在比 C++ 麻烦的地方。
-
 ## 逐条
 
 | 条款 | 内容 | 类别 | 例子和说明 |
@@ -60,7 +56,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [namespace.udecl]/1 | 类里：带进来所有重载，包括隔了一层的基类的 | 同 | member1-overloads、member1-cv-ref、member1-virtual、member1-indirect-base |
 | /1 | 包展开 | 同 | member1-pack |
 | /1 | 一条写几个 | 异 | member1-list（§13） |
-| /1、/2 | 继承构造函数 | 无 | member2-inheriting-constructors（§5.7） |
+| /1、/2 | 继承构造函数 | 同 | member2-inheriting-constructors；审 11.9 时加的，见 `docs/audit/class.init.md` |
 | /3 | 必须是基类的名字，而且要有 | 同 | member3-not-a-base、member3-no-such-member |
 | /4 | 不能是析构函数 | 同 | member4-destructor |
 | /5 | 不能带模板实参；可以是成员模板 | 同 | member5-template-arguments、member5-template |

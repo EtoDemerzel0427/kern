@@ -415,6 +415,20 @@ void Lowerer::Impl::init(const hir::Expr *E, Value Dest, QualType T) {
     B.store(value(E), Dest, T);
 }
 
+void Lowerer::Impl::constructArgs(const hir::Construct *C,
+                                  llvm::SmallVectorImpl<Value> &Args) {
+  for (const hir::Expr *Arg : C->Args)
+    Args.push_back(argument(Arg));
+  if (!C->HandsOn)
+    return;
+  for (const ParamDecl *P : C->Ctor->getParams()) {
+    QualType T = P->getType();
+    Args.push_back(kir::passedByAddress(T) || T->isReference()
+                       ? Locals[P]
+                       : B.load(Locals[P], T));
+  }
+}
+
 void Lowerer::Impl::into(const hir::Expr *E, Value Dest) {
   AtLoc Here(B, E->Loc);
   switch (E->K) {
@@ -426,8 +440,7 @@ void Lowerer::Impl::into(const hir::Expr *E, Value Dest) {
   case Kind::Construct: {
     const auto *C = cast<hir::Construct>(E);
     llvm::SmallVector<Value, 8> Args{Dest};
-    for (const hir::Expr *Arg : C->Args)
-      Args.push_back(argument(Arg));
+    constructArgs(C, Args);
     emitCallTo(C->Ctor, Args);
     return;
   }

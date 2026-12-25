@@ -1927,6 +1927,10 @@ UsingMember *Parser::parseMemberUsing(AccessSpecifier Access) {
   U->Name = Text;
   U->NameLoc = Name.getLocation();
   U->Access = Access;
+  // [class.qual]/2.2: "using B::B;", "using ds::Box<T>::Box;", "using T::T;".
+  // Through an alias of the base only semantic analysis can tell.
+  const auto *Named = llvm::dyn_cast<NamedTypeRepr>(Base);
+  U->NamesConstructor = Named && Named->getName() == Text;
   // "using Ts::operator()...;": one for each element of the pack.
   if (cur().is(tok::ellipsis)) {
     llvm::SMLoc Ellipsis = consume().getLocation();
@@ -5430,6 +5434,7 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
         // also of a class of another module the parser does not know.
         TypeRepr *BaseType = nullptr;
         llvm::SMLoc BaseLoc = cur().getLocation();
+        size_t Mark = PackUses.size();
         if (!Delegates &&
             (isTypeName(cur()) || cur().is(tok::coloncolon) ||
              (cur().is(tok::identifier) && peek().is(tok::coloncolon)))) {
@@ -5440,7 +5445,6 @@ FunctionDecl *Parser::parseConstructorOrDestructor(llvm::SMLoc Start,
           errorAtCur("expected a member name in the member initializer list");
           return nullptr;
         }
-        size_t Mark = PackUses.size();
         Token Member = BaseType ? Token() : consume();
         llvm::StringRef Shown =
             BaseType ? llvm::StringRef("Base") : Member.getText();

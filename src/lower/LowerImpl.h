@@ -608,6 +608,11 @@ private:
   /// virtual bases: copying or moving each base and member.
   void emitSynthesizedCopy(const FunctionDecl *Ctor, bool IsMove);
   void lowerBody(const FunctionDecl *F, kir::Function &Out, bool Base);
+  /// The arguments of a constructor, after what is in Args already. With
+  /// HandsOn, those the current function was called with: an object passed
+  /// by value is the caller's to destroy, so its address is all it takes.
+  void constructArgs(const hir::Construct *C,
+                     llvm::SmallVectorImpl<Value> &Args);
 
   /// Local variables that need destruction, oldest first.
   llvm::SmallVector<Cleanup, 16> Cleanups;

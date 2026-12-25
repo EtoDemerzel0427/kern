@@ -299,7 +299,14 @@ std::string kern::getSymbolName(const FunctionDecl *F) {
   // "static void f(P)" of P are two functions.
   if (F->isFriend())
     Name += 'F';
-  if (F->isConstructor()) {
+  if (const FunctionDecl *From = F->getInheritedFrom()) {
+    // "using B::B;": the constructor of this class that hands its arguments
+    // to that one of B.
+    Name += "Ci";
+    mangleModule(From->getOwningModule(), Name);
+    mangleClassPath(From->getParent(), Name);
+    mangleTemplateArgs(From, Name);
+  } else if (F->isConstructor()) {
     // One made from a constructor template is another constructor than
     // one written out with the same parameters.
     Name += 'C';

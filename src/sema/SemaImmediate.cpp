@@ -54,6 +54,9 @@ bool Sema::canEscalate(const FunctionDecl *F) {
     return false;
   if (F->isInClosure())
     return true;
+  // One that hands its arguments to an immediate constructor of a base.
+  if (F->getInheritedFrom())
+    return !F->getParent()->hasVirtualBases();
   // A defaulted special member function ([expr.const]/17.2), unless its
   // class has virtual bases, which leave it no constexpr constructors.
   if (F->isDefaulted())

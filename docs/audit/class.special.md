@@ -149,6 +149,6 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [over.built] | 操作数为内建运算符转换 | 异 | convfct-overloaded-operators（§5.6） |
 | [stmt.switch]/2 | `switch` | 同 | convfct-switch-and-index |
 
-## 还没有的
+## 后来补上的
 
-- 继承构造函数 `using B::B;`，留到审 [class.inhctor.init] 时，就在这一章后面。
+- 继承构造函数 `using B::B;`，见 `docs/audit/class.init.md`。

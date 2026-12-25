@@ -381,7 +381,7 @@ void TypedChecker::CallReport::noConstructor() {
                            counted(Given, "argument"),
           E->getRange());
   bool Declares = false;
-  for (const FunctionDecl *F : R->getConstructors())
+  for (const FunctionDecl *F : R->getUsableConstructors())
     if (!F->isImplicit()) {
       Declares = true;
       S.note(F->getNameLoc(), "candidate: '" + describeFunction(F) + "'");
@@ -565,7 +565,7 @@ void TypedChecker::explain(const Operand &From, const Conversion &C,
   std::vector<std::pair<const TemplateDecl *, std::string>> Refused;
   if (To->isRecord())
     for (const TemplateDecl *CT :
-         To->getRecordDecl()->getConstructorTemplates()) {
+         To->getRecordDecl()->getUsableConstructorTemplates()) {
       const auto *Ctor = cast<FunctionDecl>(CT->getPattern());
       if (!Ctor->isConverting() || !Ctor->takesOneArgument())
         continue;
@@ -682,14 +682,14 @@ bool TypedChecker::hasExplicitConstructor(const Operand &From,
            F->getReturnType() &&
            convert(From, F->getParams()[0]->getType(), NoFunctions);
   };
-  if (llvm::any_of(R->getConstructors(), Takes))
+  if (llvm::any_of(R->getUsableConstructors(), Takes))
     return true;
-  return llvm::any_of(
-      R->getConstructorTemplates(), [&](const TemplateDecl *T) {
-        if (cast<FunctionDecl>(T->getPattern())->isConverting())
-          return false;
-        return Takes(S.deduceConversion(T, From));
-      });
+  return llvm::any_of(R->getUsableConstructorTemplates(),
+                      [&](const TemplateDecl *T) {
+                        if (cast<FunctionDecl>(T->getPattern())->isConverting())
+                          return false;
+                        return Takes(S.deduceConversion(T, From));
+                      });
 }
 
 /// "std::span<int32_t> s = make_vector();": "span(R&& range)" requires
@@ -698,7 +698,7 @@ bool TypedChecker::needsName(const Operand &From, const RecordDecl *R) {
   if (From.isLValue() || !From.isRecord())
     return false;
   return llvm::any_of(
-      R->getConstructorTemplates(), [&](const TemplateDecl *T) {
+      R->getUsableConstructorTemplates(), [&](const TemplateDecl *T) {
         const auto *Ctor = cast<FunctionDecl>(T->getPattern());
         if (!Ctor->isConverting() || T->getParams().size() != 1 ||
             !Ctor->takesOneArgument())

@@ -448,7 +448,8 @@ struct MemberInit {
   TypeRepr *BaseType = nullptr;
   /// "elems{vs}...": one entry for each element of the member pack
   /// 'elems', with the packs named in the values standing for the same
-  /// element. Packs and Candidates are as in PackExpansionExpr.
+  /// element. "Ts{vs}...": the same for the bases that BaseType names. Packs
+  /// and Candidates are as in PackExpansionExpr.
   bool IsExpansion = false;
   llvm::SMLoc EllipsisLoc;
   llvm::ArrayRef<llvm::StringRef> Packs;
@@ -546,13 +547,15 @@ public:
   bool isInLocalType() const;
   /// Whether every module that uses the function makes it itself: one
   /// made from a template, or the operator() of a lambda written in one
-  /// or in the value of a constant.
+  /// or in the value of a constant, or a constructor taken over from a base
+  /// (getInheritedFrom).
   bool isMadeByUsers() const;
   /// A constructor the compiler writes the body of: the default, copy or
   /// move constructor of a class with virtual bases that declares none,
   /// or declares it "= default". Unlike those of other classes it is a
   /// function of its own: it has a version for a whole object and one
-  /// for a base (spec §5.7).
+  /// for a base (spec §5.7). Also the default constructor of a class that
+  /// declares none and has "using B::B;", and those it has from that.
   bool isSynthesized() const;
   /// Meaningful for member functions only.
   AccessSpecifier getAccess() const { return Access; }
@@ -635,6 +638,13 @@ public:
   const FunctionDecl *getDelegateTarget() const { return DelegateTarget; }
   void setDelegateTarget(const FunctionDecl *F) { DelegateTarget = F; }
   void setMemberInits(llvm::ArrayRef<MemberInit> I) { Inits = I; }
+  /// For a constructor the class has from "using B::B;": the constructor of
+  /// B it stands for. The compiler writes one for each that is used
+  /// (Sema::constructorFor). It has the parameters of the other one, the
+  /// same declarations, and hands them on as they are; the other bases and
+  /// the members get what a default constructor gives them.
+  const FunctionDecl *getInheritedFrom() const { return InheritedFrom; }
+  void setInheritedFrom(const FunctionDecl *F) { InheritedFrom = F; }
   /// Position among the constructors of the class, in declaration order.
   unsigned getConstructorIndex() const { return CtorIndex; }
   void setConstructorIndex(unsigned I) { CtorIndex = I; }
@@ -781,6 +791,7 @@ private:
   const FunctionDecl *Canonical = nullptr;
   mutable const FunctionDecl *Definition = nullptr;
   const FunctionDecl *DelegateTarget = nullptr;
+  const FunctionDecl *InheritedFrom = nullptr;
   llvm::ArrayRef<MemberInit> Inits;
   unsigned CtorIndex = 0;
   FunctionKind FnKind = FunctionKind::Function;
@@ -1085,6 +1096,8 @@ struct UsingMember {
   /// made from the template, which element this one is (-1 otherwise).
   llvm::ArrayRef<llvm::StringRef> Packs;
   int PackIndex = -1;
+  /// "using B::B;": the constructors of B create objects of this class too.
+  bool NamesConstructor = false;
   /// The base, once semantic analysis has checked the declaration; null
   /// before, or if it is wrong.
   const RecordDecl *Class = nullptr;
@@ -1246,7 +1259,37 @@ public:
   /// by member (spec §5.5). One that does is only ever created through
   /// them.
   bool hasConstructors() const {
-    return !Constructors.empty() || !ConstructorTemplates.empty();
+    return !Constructors.empty() || !ConstructorTemplates.empty() ||
+           inheritsConstructors();
+  }
+  /// Whether there is a "using B::B;", with which the class is not an
+  /// aggregate even if B has no constructors.
+  bool inheritsConstructors() const {
+    return llvm::any_of(
+        Usings, [](const UsingMember *U) { return U->NamesConstructor; });
+  }
+  /// The constructors and constructor templates of the bases that "using
+  /// B::B;" names, without those a constructor of the class itself hides.
+  /// Their class is still the base. Set with the special members.
+  llvm::ArrayRef<FunctionDecl *> getInheritedConstructors() const {
+    return InheritedConstructors;
+  }
+  llvm::ArrayRef<TemplateDecl *> getInheritedConstructorTemplates() const {
+    return InheritedConstructorTemplates;
+  }
+  void setInheritedConstructors(llvm::ArrayRef<FunctionDecl *> C,
+                                llvm::ArrayRef<TemplateDecl *> T) {
+    InheritedConstructors = C;
+    InheritedConstructorTemplates = T;
+  }
+  /// All that can create an object: the class's own, then those.
+  auto getUsableConstructors() const {
+    return llvm::concat<FunctionDecl *const>(Constructors,
+                                             InheritedConstructors);
+  }
+  auto getUsableConstructorTemplates() const {
+    return llvm::concat<TemplateDecl *const>(ConstructorTemplates,
+                                             InheritedConstructorTemplates);
   }
   /// The constructor that takes no arguments, or null. Without one
   /// declared, what a constructor template makes for no arguments
@@ -1391,7 +1434,7 @@ public:
   void setUsings(llvm::ArrayRef<UsingMember *> U) { Usings = U; }
   bool hasUsing(llvm::StringRef Name) const {
     for (const UsingMember *U : Usings)
-      if (U->Name == Name)
+      if (U->Name == Name && !U->NamesConstructor)
         return true;
     return false;
   }
@@ -1626,6 +1669,8 @@ private:
   llvm::ArrayRef<TemplateDecl *> MemberTemplates;
   llvm::ArrayRef<FunctionDecl *> Constructors;
   llvm::ArrayRef<TemplateDecl *> ConstructorTemplates;
+  llvm::ArrayRef<FunctionDecl *> InheritedConstructors;
+  llvm::ArrayRef<TemplateDecl *> InheritedConstructorTemplates;
   FunctionDecl *DefaultFromTemplate = nullptr;
   llvm::ArrayRef<EnumDecl *> Enums;
   llvm::ArrayRef<AliasDecl *> Aliases;

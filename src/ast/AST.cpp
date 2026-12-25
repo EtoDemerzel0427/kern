@@ -433,8 +433,11 @@ bool kern::RecordDecl::findBasePath(
 }
 
 bool kern::FunctionDecl::isSynthesized() const {
-  return isConstructor() && isDefaulted() && getParent() &&
-         getParent()->hasVirtualBases();
+  if (!isConstructor() || !getParent())
+    return false;
+  return InheritedFrom ||
+         (isDefaulted() && (getParent()->hasVirtualBases() ||
+                            (isImplicit() && getParams().empty())));
 }
 
 bool kern::RecordDecl::isAmbiguousBase(const RecordDecl *B) const {
@@ -701,7 +704,7 @@ bool kern::FunctionDecl::isMadeByUsers() const {
     if (F->isInstantiated())
       return true;
     if (!F->isInLocalType())
-      return false;
+      return F->getInheritedFrom();
     if (const LocalClassInfo *L = F->getParent()->getLocal()) {
       F = L->Enclosing;
       continue;

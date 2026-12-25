@@ -773,7 +773,8 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
   // the list grows while it is walked.
   llvm::DenseSet<const FunctionDecl *> Seen;
   auto Use = [&](const FunctionDecl *Callee, const kir::Function *By) {
-    if ((Callee->isInstantiated() || Callee->isInLocalType()) &&
+    if ((Callee->isInstantiated() || Callee->isInLocalType() ||
+         Callee->getInheritedFrom()) &&
         (Callee->getBody() || Callee->isClosureConversion() ||
          Callee->isSynthesized()) &&
         Seen.insert(Callee).second) {

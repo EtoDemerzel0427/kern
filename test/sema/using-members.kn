@@ -8,8 +8,8 @@ struct Other { void g() {} };
 
 struct D1 : A { using Other::g; };
 // CHECK: using-members.kn:[[@LINE-1]]:23: error: 'Other' is not a base of 'D1'; a using-declaration in a class names members of one of its bases
-struct D2 : A { using A::A; };
-// CHECK: using-members.kn:[[@LINE-1]]:26: error: inheriting constructors ('using A::A;') are not in Kern yet; write the constructors of 'D2'
+struct Mid : A {}; struct D2 : Mid { using A::A; };
+// CHECK: using-members.kn:[[@LINE-1]]:47: error: 'A' is not a direct base of 'D2', and only the constructors of a direct base can be inherited
 struct D3 : A { using A::m; };
 // CHECK: using-members.kn:[[@LINE-1]]:26: error: 'm' is not a member function of 'A'; a using-declaration in a class names member functions in Kern
 struct D4 : A { using A::nope; };

@@ -42,6 +42,7 @@ public:
   hir::Expr *created(InitListExpr *E, QualType T);
   hir::Expr *returned(Expr *E, QualType T);
   hir::Expr *returned(Operand O, QualType T);
+  QualType giveUpLocal(const Operand &O);
   /// What a name of a structured binding stands for, in the variable.
   /// A value of member F as a value of the anonymous unions it is in: of
   /// the member of Whole that they are.
