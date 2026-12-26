@@ -1,0 +1,19 @@
+import std;
+
+export template <typename T> struct Box {
+    int32_t which;
+    Box(const T& x) : which{1} {}
+    template <typename U> Box(const T& x, U y) : which{2} {}
+    Box(const T& x, double y) : which{3} {}
+};
+
+export template <typename T> T twice(T x) { return x + x; }
+export int32_t twice(int32_t x) { return -x; }
+template <typename T> T hidden(T x) { return x * T(3); }
+export using Unary = int32_t(*)(int32_t);
+export template <typename T> auto of_hidden() {
+    using Fn = T(*)(T);
+    Fn f = hidden;
+    return f;
+}
+export int32_t run(Unary f, int32_t x) { return f(x); }

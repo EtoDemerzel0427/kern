@@ -77,18 +77,21 @@ bool Sema::hasThisOf(const RecordDecl *R) const {
          currentClass()->derivesFrom(R);
 }
 
-llvm::SmallVector<FunctionDecl *, 2>
-Sema::staticMethods(const RecordDecl *R, llvm::StringRef Name,
-                    bool ExplicitObject) {
+bool Sema::staticMethods(const RecordDecl *R, llvm::StringRef Name,
+                         bool HasTemplateArgs, Named &N, bool ExplicitObject) {
   askMethods(R, Name);
   // Also those that a using-declaration brings from a base.
   llvm::SmallVector<FunctionDecl *, 4> Methods;
-  memberOverloads(R, Name, &Methods, nullptr);
-  llvm::SmallVector<FunctionDecl *, 2> Found;
-  for (FunctionDecl *M : Methods)
-    if (M->isStatic() || (ExplicitObject && M->isExplicitObject()))
-      Found.push_back(M);
-  return Found;
+  llvm::SmallVector<TemplateDecl *, 2> Templates;
+  memberOverloads(R, Name, HasTemplateArgs ? nullptr : &Methods, &Templates);
+  auto Usable = [&](const FunctionDecl *M) {
+    return M->isStatic() || (ExplicitObject && M->isExplicitObject());
+  };
+  llvm::copy_if(Methods, std::back_inserter(N.Functions), Usable);
+  for (const TemplateDecl *T : Templates)
+    if (Usable(cast<FunctionDecl>(T->getPattern())))
+      N.Templates.push_back(T);
+  return !N.Functions.empty() || !N.Templates.empty();
 }
 
 const RecordDecl *Sema::implicitObjectClass() const {

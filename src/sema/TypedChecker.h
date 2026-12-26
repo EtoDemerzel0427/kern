@@ -129,6 +129,8 @@ public:
                              QualType To);
 
 private:
+  // Chooses among the ways of making an object as a call does.
+  friend class Sema;
   using OpenNode = Operand::OpenNode;
   /// What was in the way, in short, when something came to nothing.
   std::string Why;
@@ -175,6 +177,9 @@ private:
   Operand named(const Sema::Named &N, Expr *E);
   /// A pointer to F, which E names.
   hir::Expr *functionValue(FunctionDecl *F, Expr *E);
+  /// Which function the name of several is where a Want is wanted.
+  FunctionDecl *chooseFunction(const Operand &O, QualType Want,
+                               bool *Ambiguous = nullptr);
   /// Checks the arguments of a call. False if there is no telling how many
   /// there are, because of an expansion with an error.
   bool arguments(llvm::ArrayRef<Expr *> Written, Operands &Out);
@@ -407,7 +412,7 @@ private:
   void explainList(QualType T, InitListExpr *E,
                    llvm::ArrayRef<const FunctionDecl *> Closest,
                    bool Ambiguous);
-  void explainFunctions(const Operand &Names, QualType Want);
+  void explainFunctions(const Operand &Names, QualType Want, bool Ambiguous);
   /// Why follows "cannot convert A to B with static_cast".
   Operand explainCast(CastExpr *E, QualType From, QualType To,
                       llvm::StringRef Why);

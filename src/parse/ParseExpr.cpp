@@ -802,12 +802,11 @@ Expr *Parser::parseEnumerator(TypeRepr *Type, llvm::SMLoc Start) {
     return nullptr;
   }
   Token Name = consume();
-  // "Box::make<int32_t>(x)": '<' after the name of a member function
-  // template starts its arguments.
+  // "Box::make<int32_t>(x)", "&Box::make<int32_t>": as in "o.get<0>()".
   llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
-  bool HasTemplateArgs =
-      cur().is(tok::less) && isMemberTemplateName(Name.getText()) &&
-      templateArgsLength(0) != 0 && peek(templateArgsLength(0)).is(tok::l_paren);
+  bool HasTemplateArgs = cur().is(tok::less) &&
+                         isMemberTemplateName(Name.getText()) &&
+                         templateArgsLength(0) != 0;
   if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
     return nullptr;
   auto *E = Ctx.create<EnumeratorExpr>(Type, Name.getText(),

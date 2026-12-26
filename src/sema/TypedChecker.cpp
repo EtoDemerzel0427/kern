@@ -236,15 +236,13 @@ hir::Expr *TypedChecker::adapt(const Operand &O, QualType Want) {
       return Made;
     }
     return nullptr;
-  case Operand::Functions:
-    if (Want && Want->isFunctionPointer())
-      for (FunctionDecl *F : O.Overloads)
-        if (F->getReturnType() &&
-            S.requireReturnType(F, O.Syntax->getLoc(), O.Syntax->getRange()) &&
-            S.functionTypeOf(F) == Want->getPointee().withoutConst())
-          return functionValue(F, O.Syntax);
-    explainFunctions(O, Want);
+  case Operand::Functions: {
+    bool Ambiguous = false;
+    if (FunctionDecl *F = chooseFunction(O, Want, &Ambiguous))
+      return functionValue(F, O.Syntax);
+    explainFunctions(O, Want, Ambiguous);
     return fail("the name of several functions");
+  }
   case Operand::Number:
     break;
   }
@@ -456,9 +454,9 @@ TypedChecker::Conversion TypedChecker::convert(const Operand &From, QualType To,
   Conversion C;
   C.To = To;
   QualType Ty = From.type();
-  if (!Ty || !To)
+  if ((!Ty && From.K != Operand::Functions) || !To)
     return C;
-  C.OfPointer = Ty->isPointer();
+  C.OfPointer = Ty && Ty->isPointer();
   auto Is = [&](Conversion::Kind K, int Rank) {
     C.K = K;
     C.Rank = Rank;
@@ -483,6 +481,22 @@ TypedChecker::Conversion TypedChecker::convert(const Operand &From, QualType To,
           std::max(Sema::baseDistance(Gives.getNonReferenceType(), Target), 0);
     }
   };
+
+  // The name of several functions is the one of the type that is asked for
+  // ([over.ics.user]/3, [over.over]).
+  if (From.K == Operand::Functions) {
+    if (To->isReference() && !To->isRValueReference() &&
+        !To->getReferent().isConst())
+      return C;
+    Conversion::Kind K =
+        To->isReference() ? Conversion::BindTemporary : Conversion::Value;
+    QualType Target = To.getNonReferenceType().withoutConst();
+    if (Target->isRecord())
+      Through(Target, K);
+    else if (Target->isFunctionPointer() && chooseFunction(From, Target))
+      Is(K, 0);
+    return C;
+  }
 
   if (!To->isReference()) {
     if (Ty->isPointer() && To->isPointer()) {
@@ -582,6 +596,12 @@ hir::Expr *TypedChecker::apply(const Operand &From, const Conversion &C,
                                ConversionSite Site) {
   if (!From)
     return nullptr;
+  if (From.K == Operand::Functions) {
+    Operand O = settle(From, C.Through ? C.Through->getParams()[0]->getType()
+                             : C.K == Conversion::Ambiguous ? QualType()
+                                                            : C.To);
+    return O ? apply(O, convert(O, C.To), Site) : nullptr;
+  }
   if (!C || C.K == Conversion::Ambiguous || slices(From, C.To)) {
     explain(From, C, Site);
     return fail("no conversion");
@@ -640,6 +660,9 @@ hir::Expr *TypedChecker::newValue(hir::Expr *E, const Operand &Of,
 
 hir::Expr *TypedChecker::initialize(const Operand &From, QualType To,
                                     ConversionSite Site) {
+  // What a class is made from can depend on its constructors.
+  if (From.K == Operand::Functions)
+    return apply(From, convert(From, To), Site);
   Operand O = settle(From, To);
   return O ? apply(O, convert(O, To), Site) : nullptr;
 }
@@ -648,7 +671,7 @@ const FunctionDecl *TypedChecker::findFunction(const Operand &From, QualType To,
                                                FunctionUse Use, bool &Ambiguous,
                                                bool ForRef) {
   QualType Ty = From.type();
-  if (Ty.getType() == To.getType())
+  if (Ty && Ty.getType() == To.getType())
     return nullptr;
   // How well From fits what the function is called with, and then how well
   // what it gives fits To ([over.match.best.general]/2).
@@ -678,7 +701,7 @@ const FunctionDecl *TypedChecker::findFunction(const Operand &From, QualType To,
           Constructor(F);
       }
   }
-  if (Ty->isRecord())
+  if (Ty && Ty->isRecord())
     for (const FunctionDecl *F : conversionsOf(From, To, Use)) {
       if (!F->getReturnType() ||
           !F->acceptsObject(Ty.isConst(), !From.isLValue()))
@@ -1020,6 +1043,18 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
       Agree &= P && (!Common || Common == P);
       Common = P;
     }
+    // So does the name of several functions, unless the function it turns
+    // out to be is what decides among the candidates.
+    if (Args[I].K == Operand::Functions &&
+        (!Agree || !Common.getNonReferenceType()->isFunctionPointer()) &&
+        (llvm::any_of(Left,
+                      [&](const Candidate *F) {
+                        QualType P = C.paramOf(*F, I);
+                        return P &&
+                               P.getNonReferenceType()->isFunctionPointer();
+                      }) ||
+         !chooseFunction(Args[I], {})))
+      continue;
     Args[I] = settle(Args[I], Agree ? Common : QualType());
   }
   if (!Only && llvm::any_of(Args, [](const Operand &O) { return !O; })) {
@@ -1408,9 +1443,19 @@ Operand TypedChecker::callValue(CallExpr *E, Operand Callee, Operands &Args) {
   if (Callee.K == Operand::Functions) {
     Candidates C;
     C.Site = E;
-    C.Name = Callee.Overloads[0]->getName();
-    C.Naming = C.StaticOnly = Callee.Overloads[0]->getParent();
-    C.Functions.append(Callee.Overloads.begin(), Callee.Overloads.end());
+    const FunctionNames &Names = *Callee.Names;
+    if (!Names.Functions.empty()) {
+      C.Name = Names.Functions[0]->getName();
+      C.StaticOnly = Names.Functions[0]->getParent();
+    } else {
+      C.Name = Names.Templates[0]->getName();
+      C.StaticOnly = Names.Templates[0]->getOuterClass();
+    }
+    C.Naming = C.StaticOnly;
+    C.Functions.append(Names.Functions.begin(), Names.Functions.end());
+    for (const TemplateDecl *T : Names.Templates)
+      C.Templates.push_back({T, false});
+    C.Written = Names.Written;
     Choice Found = resolve(C, Args);
     return Found ? typed(makeCall(Found, nullptr, E), E)
                  : invalid("no function fits");
@@ -1880,6 +1925,15 @@ Operand TypedChecker::text(StringLiteral *E) {
               : Operand();
 }
 
+FunctionDecl *TypedChecker::chooseFunction(const Operand &O, QualType Want,
+                                           bool *Ambiguous) {
+  const FunctionType *Wanted = nullptr;
+  if (Want && Want.getNonReferenceType()->isFunctionPointer())
+    Wanted =
+        cast<FunctionType>(Want.getNonReferenceType()->getPointee().getType());
+  return S.chooseFunction(*O.Names, Wanted, O.loc(), O.range(), Ambiguous);
+}
+
 hir::Expr *TypedChecker::functionValue(FunctionDecl *F, Expr *E) {
   auto *Ref = dyn_cast<DeclRefExpr>(E);
   std::string Name;
@@ -1904,11 +1958,15 @@ hir::Expr *TypedChecker::functionValue(FunctionDecl *F, Expr *E) {
 /// What a name stands for: a constant, an object, or functions.
 Operand TypedChecker::named(const Sema::Named &N, Expr *E) {
   llvm::SMLoc Loc = E->getLoc();
-  if (!N.D && N.Functions.size() == 1)
+  if (!N.D && N.Functions.size() == 1 && N.Templates.empty())
     return typed(functionValue(N.Functions[0], E), E);
-  if (!N.D)
-    return Operand{Operand::Functions, false, nullptr, E, {},
-                   Ctx.copyArray<FunctionDecl *>(N.Functions)};
+  if (!N.D) {
+    Operand O{Operand::Functions, false, nullptr, E};
+    O.Names = Ctx.create<FunctionNames>(FunctionNames{
+        Ctx.copyArray<FunctionDecl *>(N.Functions),
+        Ctx.copyArray<const TemplateDecl *>(N.Templates), N.Written});
+    return O;
+  }
   S.warnDeprecated(N.D, Loc);
   if (N.isConstant()) {
     uint64_t Value = N.Holds ? *N.Holds

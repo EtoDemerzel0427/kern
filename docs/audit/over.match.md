@@ -1,6 +1,6 @@
 # [over] 审计（一）：重载决议
 
-对照 N4950 的 12.1 [over.pre] 和 12.2 [over.match]，2026-12-25。12.2.2.9 [over.match.class.deduct]（省略类模板的实参）和 12.3～12.6 是下一块。做法见 `docs/audit-plan.md`。
+对照 N4950 的 12.1 [over.pre] 和 12.2 [over.match]，2026-12-25。12.2.2.9 [over.match.class.deduct]（省略类模板的实参）在 `over.deduct.md`，12.3～12.6 在 `over.over.md`。做法见 `docs/audit-plan.md`。
 
 对照程序在 `test/audit/over-match.kn`（Kern）和 `test/audit/Inputs/over-match.cpp`（C++）。手动对照：
 
@@ -92,5 +92,4 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 ## 留下的问题
 
-- 实参是有重载的函数名、候选不止一个时（rank-overloaded-function-name），Kern 还不会按参数类型挑。下一块审 [over.over] 时做。
-- 省略类模板的实参时有几个构造函数能推导，Kern 不在它们之间选。下一块审 [over.match.class.deduct] 时做。
+没有。审的时候留下的两条已经在下一块做完：实参是有重载的函数名时按候选的参数类型挑（rank-overloaded-function-name，`over.over.md`）；省略类模板的实参时在几个构造函数之间选（`over.deduct.md`）。

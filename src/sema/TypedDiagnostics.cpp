@@ -370,7 +370,9 @@ std::string TypedChecker::CallReport::misfit(const Candidate &F) {
                           : "argument " + std::to_string(I + 1 - C.HasObject);
   return Which +
          (Args[I].Plain ? " is an integer literal"
-                        : " has type " + quoted(Args[I].type())) +
+          : Args[I].K == Operand::Functions
+              ? " is the name of several functions"
+              : " has type " + quoted(Args[I].type())) +
          ", which does not convert to '" + toString(C.paramOf(F, I)) + "'";
 }
 
@@ -489,24 +491,42 @@ void TypedChecker::explainList(QualType T, InitListExpr *E,
 }
 
 /// The name of several functions, where Want does not say which.
-void TypedChecker::explainFunctions(const Operand &Names, QualType Want) {
-  Expr *E = Names.Syntax;
+void TypedChecker::explainFunctions(const Operand &O, QualType Want,
+                                    bool Ambiguous) {
+  Expr *E = O.Syntax;
+  const FunctionNames &Names = *O.Names;
   auto *Ref = dyn_cast<DeclRefExpr>(E);
   std::string Name =
       Ref ? Ref->getName().str() : cast<EnumeratorExpr>(E)->getName().str();
-  S.error(E->getLoc(),
-          Want && Want->isFunctionPointer()
-              ? "no overload of '" + Name + "' has the type '" +
-                    toString(Want->getPointee().withoutConst()) + "'"
-              : "'" + Name + "' names " +
-                    std::to_string(Names.Overloads.size()) +
-                    " overloaded functions; say which one by giving the "
-                    "pointer a type: 'using Fn = R(*)(Args...); Fn p = " +
-                    Name + ";'",
-          E->getRange());
-  for (const FunctionDecl *F : Names.Overloads)
+  std::string Say = "by giving the pointer a type: 'using Fn = "
+                    "R(*)(Args...); Fn p = " +
+                    Name + ";'";
+  size_t Count = Names.Functions.size() + Names.Templates.size();
+  std::string Message;
+  if (Want && Want->isFunctionPointer()) {
+    std::string T = "'" + toString(Want->getPointee().withoutConst()) + "'";
+    Message = Ambiguous ? "more than one '" + Name + "' has the type " + T +
+                              ", and none of them is the most specialized"
+              : Count == 1
+                  ? "the template '" + Name + "' makes no function of type " + T
+                  : "no overload of '" + Name + "' has the type " + T;
+  } else if (Count != 1) {
+    Message = "'" + Name + "' names " + std::to_string(Count) +
+              " overloaded functions; say which one " + Say;
+  } else {
+    Message = "'" + Name +
+              "' is a function template; say which function of "
+              "it is meant with its template arguments, '" +
+              Name + "<...>', or " + Say;
+  }
+  S.error(E->getLoc(), Message, E->getRange());
+  for (const FunctionDecl *F : Names.Functions)
     S.note(F->getNameLoc(),
            "candidate: '" + toString(S.functionTypeOf(F)) + "'");
+  for (const TemplateDecl *T : Names.Templates)
+    S.note(T->getNameLoc(),
+           Count == 1 ? "'" + T->getName() + "' is declared here"
+                      : "candidate: the template '" + T->getName() + "'");
 }
 
 std::string TypedChecker::whyRefused(const FunctionDecl *F) {

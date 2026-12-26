@@ -1,0 +1,954 @@
+// Audit of N4950 [over.over], [over.oper], [over.built], [over.literal] (12.3-12.6);
+// docs/audit/over.over.md. test/audit/Inputs/over-over.cpp has the same programs
+// in C++; utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- ov-init.kn
+import std;
+using Fi = int32_t (*)(int32_t); using Fd = int32_t (*)(double);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { Fi p = f; Fd q = &f; Fi r{f}; std::println("{} {} {}", p(0), q(0.0), r(0)); }
+//> 1 2 1
+
+//--- ov-assign.kn
+import std;
+using Fi = int32_t (*)(int32_t); using Fd = int32_t (*)(double);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { Fi p = nullptr; Fd q = nullptr; p = f; q = &f; std::println("{} {}", p(0), q(0.0)); }
+//> 1 2
+
+//--- ov-param.kn
+import std;
+using Fi = int32_t (*)(int32_t); using Fd = int32_t (*)(double);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t g(Fi p) { return p(0); } int32_t h(Fd p) { return p(0.0); }
+int32_t main() { std::println("{} {} {}", g(f), h(&f), g((&f))); }
+//> 1 2 1
+
+//--- ov-param-overloaded.kn
+import std;
+using Fi = int32_t (*)(int32_t); using Fd = int32_t (*)(double);
+int32_t f(int32_t) { return 1; } int32_t f(int64_t) { return 2; }
+int32_t g(Fi p) { return p(0); } int32_t g(Fd p) { return p(0.0); }
+int32_t main() { std::println("{} {}", g(f), g(&f)); }
+//> 1 1
+
+//--- ov-param-overloaded-both.kn
+import std;
+using Fi = int32_t (*)(int32_t); using Fd = int32_t (*)(double);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t g(Fi p) { return p(0); } int32_t g(Fd p) { return p(0.0); }
+int32_t main() { std::println("{}", g(f)); } // expect-error: this call to 'g' is ambiguous: more than one overload fits
+
+//--- ov-param-overloaded-count.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t g(Fi p, int32_t n) { return p(n); } int32_t g(Fi p, std::string_view s) { return 7; } int32_t g(int32_t n) { return n; }
+int32_t main() { std::println("{} {} {}", g(f, 1), g(f, "a"), g(4)); }
+//> 1 7 4
+
+//--- ov-return.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+Fi get() { return f; } Fi get2() { return &f; }
+int32_t main() { std::println("{} {}", get()(0), get2()(0)); }
+//> 1 1
+
+//--- ov-static-cast.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { std::println("{} {}", static_cast<Fi>(f)(0), static_cast<Fi>(&f)(0)); }
+//> 1 1
+
+//--- ov-functional-cast.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { std::println("{} {}", Fi(f)(0), Fi(&f)(0)); }
+//> 1 1
+
+//--- ov-auto.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { auto p = f; } // expect-error: 'f' names 2 overloaded functions; say which one by giving
+
+//--- ov-auto-single.kn
+import std;
+int32_t f(int32_t) { return 1; }
+int32_t main() { auto p = f; auto q = &f; std::println("{} {}", p(0), q(0)); }
+//> 1 1
+
+//--- ov-no-match.kn
+import std;
+using Fc = int32_t (*)(const char*);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { Fc p = f; } // expect-error: no overload of 'f' has the type 'int32_t(const char*)'
+
+//--- ov-no-match-return-type.kn
+import std;
+using Fi = int64_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { Fi p = f; } // expect-error: no overload of 'f' has the type 'int64_t(int32_t)'
+
+//--- ov-exact-type-only.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t&) { return 1; } int32_t f(const int32_t&) { return 2; }
+int32_t main() { Fi p = f; } // expect-error: no overload of 'f' has the type 'int32_t(int32_t)'
+
+//--- ov-top-level-const.kn
+import std;
+using Fi = int32_t (*)(const int32_t);
+int32_t f(const int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { Fi p = f; std::println("{}", p(0)); }
+//> 1
+
+//--- ov-parens.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { Fi p = (f); Fi q = &(f); Fi r = (&f); std::println("{} {} {}", p(0), q(0), r(0)); }
+//> 1 1 1
+
+//--- ov-ternary.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; } int32_t g(int32_t) { return 3; }
+int32_t main() { Fi p = true ? f : g; }
+// differs: §4.3 the other operand says which function it is
+
+//--- ov-ternary-single.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t g(int32_t) { return 3; }
+int32_t main() { bool b = true; Fi p = b ? f : g; std::println("{}", p(0)); }
+//> 1
+
+//--- ov-compare-equal.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { Fi p = f; std::println("{}", p == static_cast<Fi>(f)); }
+//> true
+
+//--- ov-static-member.kn
+import std;
+using Fi = int32_t (*)(int32_t); using Fd = int32_t (*)(double);
+struct A { static int32_t f(int32_t) { return 1; } static int32_t f(double) { return 2; } static Fi own() { return f; } };
+int32_t main() { Fi p = A::f; Fd q = &A::f; std::println("{} {} {}", p(0), q(0.0), A::own()(0)); }
+//> 1 2 1
+
+//--- ov-static-and-member.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+struct A { static int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; } };
+int32_t main() { Fi p = &A::f; Fi q = A::f; std::println("{} {}", p(0), q(0)); }
+//> 1 1
+
+//--- ov-static-member-through-object.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+struct A { static int32_t f(int32_t) { return 1; } static int32_t f(double) { return 2; } };
+int32_t main() { A a; Fi p = a.f; std::println("{}", p(0)); } // expect-error: 'f' is overloaded; through an object it can only be called,
+
+//--- ov-static-member-inherited.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+struct A { static int32_t f(int32_t) { return 1; } static int32_t f(double) { return 2; } }; struct B : A { };
+int32_t main() { Fi p = B::f; std::println("{}", p(0)); }
+//> 1
+
+//--- ov-private-overload.kn
+import std;
+using Fi = int32_t (*)(int32_t); using Fd = int32_t (*)(double);
+class A { public: static int32_t f(int32_t) { return 1; } private: static int32_t f(double) { return 2; } };
+int32_t main() { Fi p = A::f; Fd q = A::f; } // expect-error: 'f' is a private member of 'A'
+
+//--- ov-deleted.kn
+import std;
+using Fi = int32_t (*)(int32_t); using Fd = int32_t (*)(double);
+int32_t f(int32_t) { return 1; } int32_t f(double) = delete;
+int32_t main() { Fi p = f; Fd q = f; } // expect-error: 'f' is deleted; there is no function to point to
+
+//--- ov-member-init.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+struct A { Fi p = f; }; struct B { Fi p; B() : p{f} {} }; struct C { Fi p; };
+int32_t main() { A a; B b; C c{f}; C d{.p = &f}; std::println("{} {} {} {}", a.p(0), b.p(0), c.p(0), d.p(0)); }
+//> 1 1 1 1
+
+//--- ov-array-init.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; } int32_t g(int32_t) { return 3; }
+int32_t main() { std::array<Fi, 2> a{f, g}; std::println("{} {}", a[0](0), a[1](0)); }
+//> 1 3
+
+//--- ov-ctor-param.kn
+import std;
+using Fi = int32_t (*)(int32_t); using Fd = int32_t (*)(double);
+int32_t f(int32_t) { return 1; } int32_t f(int64_t) { return 2; }
+struct A { int32_t v; A(Fi p) : v{p(0)} {} A(Fd p) : v{9} {} A(int32_t n) : v{n} {} };
+int32_t main() { A a{f}; std::println("{}", a.v); }
+//> 1
+
+//--- ov-implicit-ctor.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(int64_t) { return 2; }
+struct A { int32_t v; implicit A(Fi p) : v{p(0)} {} };
+int32_t g(const A& a) { return a.v; }
+int32_t main() { std::println("{}", g(f)); }
+//> 1
+
+//--- ov-std-function.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(int64_t) { return 2; }
+int32_t main() { std::function<int32_t(int32_t)> g = f; } // expect-error: 'f' names 2 overloaded functions; say which one by giving
+
+//--- ov-std-function-single.kn
+import std;
+int32_t f(int32_t n) { return n + 1; }
+int32_t main() { std::function<int32_t(int32_t)> g = f; std::println("{}", g(1)); }
+//> 2
+
+//--- ov-tmpl-param-deduce.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+template <typename F> int32_t call(F g) { return g(0); }
+int32_t main() { std::println("{}", call(f)); } // expect-error: template parameter 'F' of 'call' cannot be worked out from
+
+//--- ov-tmpl-param-deduce-by-one.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+template <typename T> using Fn = int32_t (*)(T);
+template <typename T> int32_t call(T n, Fn<T> g) { return g(n); }
+int32_t main() { std::println("{} {}", call(0, f), call(0.5, f)); }
+//> 1 2
+
+//--- ov-tmpl-param-deduce-set.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(int32_t, int32_t) { return 2; }
+template <typename T> using Fn = int32_t (*)(T);
+template <typename T> int32_t call(Fn<T> g) { return g(T{}); }
+int32_t main() { std::println("{}", call(f)); }
+//> 1
+
+//--- ov-tmpl-param-deduce-set-both.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+template <typename T> using Fn = int32_t (*)(T);
+template <typename T> int32_t call(Fn<T> g) { return g(T{}); }
+int32_t main() { std::println("{}", call(f)); } // expect-error: template parameter 'T' of 'call' cannot be worked out from
+
+//--- ov-tmpl-value-arg.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+template <Fi P> int32_t call() { return P(0); } // expect-error: a template parameter that is a value has an integer type,
+int32_t main() { std::println("{} {}", call<f>(), call<&f>()); }
+// differs: §8.1 a value argument is not a function pointer
+
+//--- tf-init.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <typename T> T ident(T x) { return x; }
+int32_t main() { Fi p = ident<int32_t>; Fi q = &ident<int32_t>; std::println("{} {}", p(3), q(4)); }
+//> 3 4
+
+//--- tf-deduce.kn
+import std;
+using Fi = int32_t (*)(int32_t); using Fd = double (*)(double);
+template <typename T> T ident(T x) { return x; }
+int32_t main() { Fi p = ident; Fd q = &ident; Fi r{ident}; std::println("{} {} {}", p(3), q(0.5), r(2)); }
+//> 3 0.5 2
+
+//--- tf-auto-explicit.kn
+import std;
+template <typename T> T ident(T x) { return x; }
+int32_t main() { auto p = ident<int32_t>; auto q = &ident<double>; std::println("{} {}", p(3), q(0.5)); }
+//> 3 0.5
+
+//--- tf-auto-not-enough.kn
+import std;
+template <typename T> T ident(T x) { return x; }
+int32_t main() { auto p = ident; } // expect-error: 'ident' is a function template; say which function of it is
+
+//--- tf-auto-return-only.kn
+import std;
+template <typename R, typename T> R conv(T x) { return R(x); }
+int32_t main() { auto p = conv<int64_t, int32_t>; std::println("{}", p(3)); }
+//> 3
+
+//--- tf-partly-written.kn
+import std;
+using F = int64_t (*)(int32_t);
+template <typename R, typename T> R conv(T x) { return R(x); }
+int32_t main() { F p = conv<int64_t>; std::println("{}", p(3)); }
+//> 3
+
+//--- tf-param.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <typename T> T ident(T x) { return x; }
+int32_t g(Fi p) { return p(5); }
+int32_t main() { std::println("{} {} {}", g(ident), g(&ident), g(ident<int32_t>)); }
+//> 5 5 5
+
+//--- tf-param-overloaded.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <typename T> T ident(T x) { return x; }
+int32_t g(Fi p) { return p(5); } int32_t g(int32_t n) { return n; }
+int32_t main() { std::println("{} {}", g(ident), g(1)); }
+//> 5 1
+
+//--- tf-return.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <typename T> T ident(T x) { return x; }
+Fi get() { return ident; } Fi get2() { return ident<int32_t>; }
+int32_t main() { std::println("{} {}", get()(3), get2()(4)); }
+//> 3 4
+
+//--- tf-assign.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <typename T> T ident(T x) { return x; }
+int32_t main() { Fi p = nullptr; p = ident; std::println("{}", p(3)); p = &ident<int32_t>; std::println("{}", p(4)); }
+//> 3
+//> 4
+
+//--- tf-static-cast.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <typename T> T ident(T x) { return x; }
+int32_t main() { std::println("{} {}", static_cast<Fi>(ident)(3), static_cast<Fi>(&ident<int32_t>)(4)); }
+//> 3 4
+
+//--- tf-fn-beats-template.kn
+import std;
+using Fi = int32_t (*)(int32_t); using Fd = int32_t (*)(double);
+int32_t f(int32_t) { return 1; } template <typename T> int32_t f(T) { return 2; }
+int32_t main() { Fi p = f; Fd q = f; Fi r = f<int32_t>; Fi s = f<>; std::println("{} {} {} {}", p(0), q(0.0), r(0), s(0)); }
+//> 1 2 2 2
+
+//--- tf-more-specialized.kn
+import std;
+using Fp = int32_t (*)(int32_t*); using Fi = int32_t (*)(int32_t);
+template <typename T> int32_t f(T) { return 1; } template <typename T> int32_t f(T*) { return 2; }
+int32_t main() { Fp p = f; Fi q = f; std::println("{} {}", p(nullptr), q(0)); }
+//> 2 1
+
+//--- tf-constrained.kn
+import std;
+template <typename T> concept Int = std::same_as<T, int32_t>; template <typename T> concept Fl = std::same_as<T, double>;
+using Fi = int32_t (*)(int32_t); using Fd = int32_t (*)(double);
+template <typename T> int32_t f(T) { return 1; } template <typename T> requires Int<T> int32_t f(T) { return 2; }
+int32_t main() { Fi p = f; Fd q = f; std::println("{} {}", p(0), q(0.0)); }
+//> 2 1
+
+//--- tf-constraint-fails.kn
+import std;
+template <typename T> concept Int = std::same_as<T, int32_t>; template <typename T> concept Fl = std::same_as<T, double>;
+using Fd = int32_t (*)(double);
+template <typename T> requires Int<T> int32_t f(T) { return 2; }
+int32_t main() { Fd q = f; } // expect-error: the template 'f' makes no function of type 'int32_t(double)'
+
+//--- tf-ambiguous.kn
+import std;
+using F = int32_t (*)(int32_t*, int32_t*);
+template <typename T, typename U> int32_t f(T*, U) { return 1; } template <typename T, typename U> int32_t f(T, U*) { return 2; }
+int32_t main() { F p = f; } // expect-error: more than one 'f' has the type 'int32_t(int32_t*,
+
+//--- tf-no-match.kn
+import std;
+using F = int32_t (*)(int32_t*);
+template <typename T> int32_t f(T, T) { return 1; }
+int32_t main() { F p = f; } // expect-error: the template 'f' makes no function of type
+
+//--- tf-return-type-mismatch.kn
+import std;
+using F = bool (*)(int32_t);
+template <typename T> T ident(T x) { return x; }
+int32_t main() { F p = ident; } // expect-error: the template 'ident' makes no function of type
+
+//--- tf-auto-return.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <typename T> auto twice(T x) { return x + x; }
+int32_t main() { Fi p = twice<int32_t>; auto q = twice<int32_t>; std::println("{} {}", p(2), q(3)); }
+//> 4 6
+
+//--- tf-auto-return-deduce.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <typename T> auto twice(T x) { return x + x; }
+int32_t main() { Fi p = twice; std::println("{}", p(2)); }
+//> 4
+
+//--- tf-default-arg.kn
+import std;
+template <typename T = int32_t> T zero() { return T{}; }
+int32_t main() { auto p = zero<>; auto q = zero<double>; std::println("{} {}", p(), q()); }
+//> 0 0
+
+//--- tf-value-param.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <int32_t N> int32_t add(int32_t x) { return x + N; }
+int32_t main() { Fi p = add<5>; auto q = &add<6>; std::println("{} {}", p(1), q(1)); }
+//> 6 7
+
+//--- tf-reference-param.kn
+import std;
+using F = void (*)(int32_t&);
+template <typename T> void inc(T& x) { x += 1; }
+int32_t main() { F p = inc; int32_t n = 1; p(n); std::println("{}", n); }
+//> 2
+
+//--- tf-const-ref-param.kn
+import std;
+using F = bool (*)(const int32_t&, const int32_t&);
+template <typename T> bool less(const T& a, const T& b) { return a < b; }
+int32_t main() { F p = less; std::println("{}", p(1, 2)); }
+//> true
+
+//--- tf-to-template-param.kn
+import std;
+template <typename T> T ident(T x) { return x; }
+template <typename F> int32_t call(F f) { return f(3); }
+int32_t main() { std::println("{} {}", call(ident<int32_t>), call(&ident<int32_t>)); }
+//> 3 3
+
+//--- tf-to-template-param-open.kn
+import std;
+template <typename T> T ident(T x) { return x; }
+template <typename F> int32_t call(F f) { return f(3); }
+int32_t main() { std::println("{}", call(ident)); } // expect-error: template parameter 'F' of 'call' cannot be worked out from
+
+//--- tf-template-value-arg.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <typename T> T ident(T x) { return x; }
+template <Fi P> int32_t call() { return P(5); } // expect-error: a template parameter that is a value has an integer type,
+int32_t main() { std::println("{} {}", call<ident<int32_t>>(), call<ident>()); }
+// differs: §8.1 a value argument is not a function pointer
+
+//--- tf-std-function.kn
+import std;
+template <typename T> T ident(T x) { return x; }
+int32_t main() { std::function<int32_t(int32_t)> f = ident<int32_t>; std::println("{}", f(3)); }
+//> 3
+
+//--- tf-member-static.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+struct A { template <typename T> static T ident(T x) { return x; } };
+int32_t main() { Fi p = A::ident; Fi q = &A::ident<int32_t>; auto r = A::ident<int32_t>; std::println("{} {} {}", p(1), q(2), r(3)); }
+//> 1 2 3
+
+//--- tf-member-static-inside.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+struct A { template <typename T> static T ident(T x) { return x; } static Fi get() { return ident; } static Fi get2() { return ident<int32_t>; } };
+int32_t main() { std::println("{} {}", A::get()(1), A::get2()(2)); }
+//> 1 2
+
+//--- tf-static-of-class-template.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <typename T> struct A { static T ident(T x) { return x; } };
+int32_t main() { Fi p = A<int32_t>::ident; auto q = &A<int32_t>::ident; std::println("{} {}", p(1), q(2)); }
+//> 1 2
+
+//--- tf-in-template.kn
+import std;
+template <typename T> T ident(T x) { return x; }
+template <typename T> T use(T x) { auto p = &ident<T>; return p(x); }
+int32_t main() { std::println("{} {}", use(3), use(0.5)); }
+//> 3 0.5
+
+//--- tf-in-template-alias.kn
+import std;
+template <typename T> using Fn = T (*)(T);
+template <typename T> T ident(T x) { return x; }
+template <typename T> T use(T x) { Fn<T> p = ident<T>; Fn<T> q = ident; return p(q(x)); }
+int32_t main() { std::println("{} {}", use(3), use(0.5)); }
+//> 3 0.5
+
+//--- tf-compare.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <typename T> T ident(T x) { return x; }
+int32_t main() { Fi p = ident; std::println("{} {}", p == ident<int32_t>, p == &ident<int32_t>); }
+//> true true
+
+//--- tf-call-pointer.kn
+import std;
+template <typename T> T ident(T x) { return x; }
+int32_t main() { std::println("{} {}", (&ident<int32_t>)(3), (&ident)(4)); }
+//> 3 4
+
+//--- tf-ternary.kn
+import std;
+template <typename T> T a(T x) { return x; } template <typename T> T b(T x) { return x + x; }
+int32_t main() { bool c = false; auto p = c ? a<int32_t> : b<int32_t>; std::println("{}", p(3)); }
+//> 6
+
+//--- tf-specialization.kn
+import std;
+using Fi = int32_t (*)(int32_t); using Fd = int32_t (*)(double);
+template <typename T> int32_t f(T) { return 1; } template <> int32_t f<int32_t>(int32_t) { return 2; } // expect-error: only a class template or a variable template can be
+int32_t main() { Fi p = f; Fd q = f; std::println("{} {}", p(0), q(0.0)); }
+// differs: §8.3 no function template is specialized; write an overload
+
+//--- tf-variadic.kn
+import std;
+using F = int32_t (*)(int32_t, double);
+template <typename... Ts> int32_t count(Ts...) { return int32_t(sizeof...(Ts)); }
+int32_t main() { F p = count; F q = count<int32_t, double>; std::println("{} {}", p(1, 0.5), q(1, 0.5)); }
+//> 2 2
+
+//--- tf-unused-body-error.kn
+import std;
+template <typename T> int32_t bad(T x) { return x.nothing(); } // expect-error: type 'int32_t' has no members
+int32_t main() { auto p = bad<int32_t>; }
+
+//--- tf-decltype.kn
+import std;
+template <typename T> T ident(T x) { return x; }
+int32_t main() { decltype(&ident<int32_t>) p = ident<int32_t>; std::println("{}", p(3)); }
+//> 3
+
+//--- tf-constexpr.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+template <typename T> constexpr T twice(T x) { return x + x; }
+constexpr int32_t run(Fi f) { return f(4); }
+int32_t main() { constexpr int32_t n = run(twice); static_assert(run(twice<int32_t>) == 8); std::println("{}", n); }
+//> 8
+
+//--- tf-consteval-address.kn
+import std;
+template <typename T> consteval T twice(T x) { return x + x; }
+int32_t main() { auto p = twice<int32_t>; } // expect-error: 'twice' is consteval: it has no code in the program, so
+
+//--- tf-std-name.kn
+import std;
+using F = const int32_t& (*)(const int32_t&, const int32_t&);
+int32_t main() { F p = std::max<int32_t>; std::println("{}", p(1, 2)); }
+//> 2
+
+//--- tf-discard.kn
+import std;
+template <typename T> T ident(T x) { return x; }
+int32_t main() { ident<int32_t>; }
+
+//--- tf-instantiated-once.kn
+import std;
+template <typename T> int32_t next(T) { static int32_t n = 0; n += 1; return n; }
+int32_t main() { auto p = next<int32_t>; next(1); std::println("{} {}", p(0), next(5)); }
+//> 2 3
+
+//--- tf-bool.kn
+import std;
+template <typename T> T ident(T x) { return x; }
+int32_t main() { auto p = ident<int32_t>; if (p != nullptr) { std::println("set"); } }
+//> set
+
+//--- oper-member-static.kn
+import std;
+struct A { int32_t v = 1; static A operator+(const A& a, const A& b) { return a; } }; // expect-error: only 'operator()' and 'operator[]' can be static
+int32_t main() { }
+
+//--- oper-static-call.kn
+import std;
+struct A { static int32_t operator()(int32_t n) { return n + 1; } static int32_t operator[](int32_t n) { return n + 2; } };
+int32_t main() { A a; std::println("{} {} {}", a(1), a[1], A::operator()(3)); }
+//> 2 3 4
+
+//--- oper-no-class-param.kn
+import std;
+int32_t operator+(int32_t a, int32_t b) { return a; } // expect-error: an operator function needs a parameter of class or enum
+int32_t main() { }
+
+//--- oper-pointer-param.kn
+import std;
+struct A { }; bool operator+(A* a, int32_t b) { return true; } // expect-error: an operator function needs a parameter of class or enum
+int32_t main() { }
+
+//--- oper-default-argument.kn
+import std;
+struct A { int32_t v = 1; }; A operator+(const A& a, int32_t n = 1) { return a; } // expect-error: only 'operator()' and 'operator[]' can have default
+int32_t main() { }
+
+//--- oper-default-argument-call.kn
+import std;
+struct A { int32_t operator()(int32_t n = 4) { return n; } int32_t operator[](int32_t a, int32_t b = 5) { return a + b; } };
+int32_t main() { A a; std::println("{} {} {}", a(), a(1), a[1]); }
+//> 4 1 6
+
+//--- oper-too-many.kn
+import std;
+struct A { }; A operator+(const A& a, const A& b, const A& c) { return a; } // expect-error: 'operator+' takes one or two parameters
+int32_t main() { }
+
+//--- oper-too-few.kn
+import std;
+struct A { }; A operator/(const A& a) { return a; } // expect-error: 'operator/' takes two parameters
+int32_t main() { }
+
+//--- oper-unary-binary.kn
+import std;
+struct A { int32_t v = 1; A operator-() const { return A{-v}; } A operator-(const A& o) const { return A{v - o.v}; } A& operator*(){ return *this; } A operator*(int32_t n) const { return A{v * n}; } };
+int32_t main() { A a{3}; A b = -a; A c = a - b; A d = a * 2; A e = *a; std::println("{} {} {} {}", b.v, c.v, d.v, e.v); }
+//> -3 6 6 3
+
+//--- oper-names.kn
+import std;
+struct A { int32_t v = 0; };
+A operator%(const A& a, const A& b) { return A{a.v % b.v}; } A operator^(const A& a, const A& b) { return A{a.v ^ b.v}; }
+A operator<<(const A& a, int32_t n) { return A{a.v << n}; } A operator>>(const A& a, int32_t n) { return A{a.v >> n}; }
+A operator~(const A& a) { return A{~a.v}; } bool operator!(const A& a) { return a.v == 0; }
+A& operator%=(A& a, int32_t n) { a.v %= n; return a; } A& operator<<=(A& a, int32_t n) { a.v <<= n; return a; } A& operator>>=(A& a, int32_t n) { a.v >>= n; return a; }
+A& operator^=(A& a, int32_t n) { a.v ^= n; return a; } A& operator|=(A& a, int32_t n) { a.v |= n; return a; } A& operator&=(A& a, int32_t n) { a.v &= n; return a; }
+int32_t main() { A a{13}; A b{5}; std::println("{} {} {} {} {} {}", (a % b).v, (a ^ b).v, (a << 1).v, (a >> 1).v, (~a).v, !a); a %= 7; a <<= 3; a >>= 1; a ^= 1; a |= 2; a &= 30; std::println("{}", a.v); }
+//> 3 8 26 6 -14 false
+//> 26
+
+//--- oper-explicit-call.kn
+import std;
+struct A { int32_t v = 1; A operator+(const A& o) const { return A{v + o.v}; } }; A operator-(const A& a, const A& b) { return A{a.v - b.v}; }
+int32_t main() { A a{5}; A b{2}; std::println("{} {}", a.operator+(b).v, operator-(a, b).v); }
+//> 7 3
+
+//--- oper-no-new-names.kn
+import std;
+struct A { int32_t operator**(int32_t n) { return n; } }; // expect-error: expected '(' after the operator name
+int32_t main() { }
+
+//--- oper-dot.kn
+import std;
+struct A { int32_t operator.() { return 1; } }; // expect-error: expected an operator after 'operator'
+int32_t main() { }
+
+//--- oper-scope.kn
+import std;
+struct A { }; int32_t operator::(const A& a, const A& b) { return 1; } // expect-error: expected an operator after 'operator'
+int32_t main() { }
+
+//--- oper-ternary.kn
+import std;
+struct A { int32_t operator?:(int32_t n) { return n; } }; // expect-error: expected an operator after 'operator'
+int32_t main() { }
+
+//--- oper-comma.kn
+import std;
+struct A { int32_t v; }; A operator,(const A& a, const A& b) { return A{a.v + b.v}; } // expect-error: operator ',' cannot be overloaded
+int32_t main() { A a{1}; A b{2}; std::println("{}", (a, b).v); } // expect-error: Kern has no comma operator; evaluate the first expression
+// differs: §5.6 not an operator that can be overloaded
+
+//--- oper-logical.kn
+import std;
+struct A { bool v; }; bool operator&&(const A& a, const A& b) { return a.v; } // expect-error: operator '&&' cannot be overloaded
+int32_t main() { A a{true}; A b{false}; std::println("{}", a && b); } // expect-error: operator '&&' cannot be applied to 'A' and 'A'
+// differs: §5.6 not an operator that can be overloaded
+
+//--- oper-new-delete.kn
+import std;
+struct A { static void* operator new(size_t n) { return nullptr; } }; // expect-error: 'new' is not part of Kern; use 'std::make_unique' or
+int32_t main() { }
+// differs: §11 no 'new' and 'delete'
+
+//--- oper-assign-nonmember.kn
+import std;
+struct A { }; A& operator=(A& a, int32_t n) { return a; } // expect-error: 'operator=' must be a member function
+int32_t main() { }
+
+//--- oper-subscript-nonmember.kn
+import std;
+struct A { }; int32_t operator[](A& a, int32_t n) { return n; } // expect-error: 'operator[]' must be a member function
+int32_t main() { }
+
+//--- oper-call-nonmember.kn
+import std;
+struct A { }; int32_t operator()(A& a, int32_t n) { return n; } // expect-error: 'operator()' must be a member function
+int32_t main() { }
+
+//--- oper-arrow-nonmember.kn
+import std;
+struct B { int32_t v = 1; }; struct A { B* p; }; B* operator->(const A& a) { return a.p; } // expect-error: 'operator->' is a member function without parameters
+int32_t main() { }
+
+//--- oper-compound-value.kn
+import std;
+struct A { int32_t v = 1; }; void operator+=(A& a, int32_t n) { a.v += n; }
+int32_t main() { A a; a += 2; std::println("{}", a.v); }
+//> 3
+
+//--- oper-assign-hidden-in-derived.kn
+import std;
+struct A { int32_t v = 0; A& operator=(int32_t n) { v = n; return *this; } }; struct B : A { };
+int32_t main() { B b; b = 3; } // expect-error: cannot assign a value of type 'int32_t' to an object of
+
+//--- oper-assign-hidden-using.kn
+import std;
+struct A { int32_t v = 0; A& operator=(int32_t n) { v = n; return *this; } }; struct B : A { using A::operator=; };
+int32_t main() { B b; b = 3; std::println("{}", b.v); }
+//> 3
+
+//--- oper-assign-virtual.kn
+import std;
+struct B { int32_t v = 0; virtual int32_t operator=(int32_t n) { v = n; return v; } virtual B& operator=(const B& b) { std::println("B"); return *this; } };
+struct D : B { int32_t operator=(int32_t n) override { std::println("D int"); return n; } D& operator=(const B& b) override { std::println("D from B"); return *this; } };
+int32_t main() { D d1; D d2; B& b = d1; b = 99; b = d2; d1 = d2; } // expect-error: assigning a 'D' to a 'B' would copy only the 'B' part of
+// differs: §5.7 no copy of only the base class part
+
+//--- oper-call-many.kn
+import std;
+struct A { int32_t operator()() const { return 0; } int32_t operator()(int32_t a, int32_t b, int32_t c) const { return a + b + c; } template <typename... Ts> size_t operator()(std::string_view s, const Ts&... ts) const { return sizeof...(ts); } };
+int32_t main() { A a; std::println("{} {} {}", a(), a(1, 2, 3), a("x", 1, 2.5)); }
+//> 0 6 2
+
+//--- oper-subscript-zero.kn
+import std;
+struct A { int32_t operator[]() const { return 7; } int32_t operator[](int32_t a, int32_t b) const { return a * b; } };
+int32_t main() { A a; std::println("{} {}", a[], a[3, 4]); }
+//> 7 12
+
+//--- oper-subscript-pack.kn
+import std;
+struct A { template <typename... Ts> size_t operator[](Ts... ts) const { return sizeof...(ts); } };
+int32_t main() { A a; std::println("{} {}", a[1], a[1, 2, 3]); }
+//> 1 3
+
+//--- oper-subscript-braces.kn
+import std;
+struct K { int32_t a; int32_t b; }; struct A { int32_t operator[](const K& k) const { return k.a + k.b; } };
+int32_t main() { A a; std::println("{}", a[{1, 2}]); } // expect-error: a '{...}' here needs its type written in front of it:
+// differs: §3.2 a '{...}' without a type is only an initializer
+
+//--- oper-subscript-on-builtin.kn
+import std;
+struct X { int32_t operator[](int32_t n) { return n; } };
+int32_t main() { X x; std::array<int32_t, 3> a = {1, 2, 3}; std::println("{} {}", x[1], a[x[1]]); } // expect-error: no 'operator[]' accepts these operands
+// differs: §5.6 operands are not converted for a built-in operator
+
+//--- oper-arrow-chain.kn
+import std;
+struct V { int32_t n = 7; }; struct A { V v; V* operator->() { return &v; } }; struct B { A a; A& operator->() { return a; } }; struct C { B b; B& operator->() { return b; } };
+int32_t main() { C c; std::println("{} {}", c->n, c.operator->().operator->().operator->()->n); }
+//> 7 7
+
+//--- oper-arrow-params.kn
+import std;
+struct A { int32_t* operator->(int32_t n) { return nullptr; } }; // expect-error: 'operator->' is a member function without parameters
+int32_t main() { }
+
+//--- oper-arrow-returns-int.kn
+import std;
+struct A { int32_t operator->() { return 1; } }; // expect-error: 'operator->' returns a pointer to the object whose members
+int32_t main() { A a; int32_t n = a->x; } // expect-error: cannot use '->' on a const object of type 'A' because its
+
+//--- oper-inc-both.kn
+import std;
+struct X { int32_t v = 0; X& operator++() { v += 1; std::println("pre"); return *this; } X operator++(int32_t) { X o = *this; v += 10; std::println("post"); return o; } };
+struct Y { int32_t v = 0; }; Y& operator++(Y& y) { std::println("free pre"); return y; } Y operator++(Y& y, int32_t) { std::println("free post"); return y; }
+int32_t main() { X a; Y b; ++a; a++; ++b; b++; a.operator++(); a.operator++(0); operator++(b); operator++(b, 0); std::println("{}", a.v); }
+//> pre
+//> post
+//> free pre
+//> free post
+//> pre
+//> post
+//> free pre
+//> free post
+//> 22
+
+//--- oper-inc-marker-value.kn
+import std;
+struct X { int32_t operator++(int32_t n) { return n; } };
+int32_t main() { X a; std::println("{} {}", a++, a.operator++(9)); }
+//> 0 9
+
+//--- oper-inc-marker-type.kn
+import std;
+struct X { X operator++(int64_t) { return X{}; } }; // expect-error: the postfix form of 'operator++' is marked by a parameter
+int32_t main() { }
+
+//--- oper-inc-marker-default.kn
+import std;
+struct X { X operator++(int32_t n = 0) { return X{}; } }; // expect-error: only 'operator()' and 'operator[]' can have default
+int32_t main() { }
+
+//--- oper-inc-post-only.kn
+import std;
+struct X { X operator++(int32_t) { return X{}; } };
+int32_t main() { X x; ++x; } // expect-error: no 'operator++' accepts these operands
+
+//--- oper-inc-pre-only.kn
+import std;
+struct X { X& operator++() { return *this; } };
+int32_t main() { X x; x++; } // expect-error: no 'operator++' accepts these operands
+
+//--- oper-cannot-overload-by-return.kn
+import std;
+struct A { int32_t v; }; int32_t operator+(const A& a, const A& b) { return 1; } bool operator+(const A& a, const A& b) { return true; } // expect-error: 'operator+' is declared again with the same parameters but
+int32_t main() { }
+
+//--- oper-plus-does-not-give-compound.kn
+import std;
+struct A { int32_t v; A operator+(const A& o) const { return A{v + o.v}; } };
+int32_t main() { A a{1}; a += a; } // expect-error: operator '+=' cannot be applied to 'A' and 'A': no
+
+//--- oper-inc-not-from-plus.kn
+import std;
+struct A { int32_t v; A& operator+=(int32_t n) { v += n; return *this; } };
+int32_t main() { A a{1}; ++a; } // expect-error: operator '++' cannot be applied to 'A': no 'operator++' is
+
+//--- oper-explicit-object.kn
+import std;
+struct A { int32_t v; A operator+(this const A& self, int32_t n) { return A{self.v + n}; } int32_t operator()(this const A& self, int32_t n) { return self.v * n; } int32_t operator[](this const A& self, int32_t n) { return self.v - n; } };
+int32_t main() { A a{5}; std::println("{} {} {}", (a + 1).v, a(2), a[3]); }
+//> 6 10 2
+
+//--- oper-constexpr.kn
+import std;
+struct A { int32_t v; constexpr A operator+(const A& o) const { return A{v + o.v}; } };
+int32_t main() { constexpr A a = A{1} + A{2}; static_assert(a.v == 3); std::println("{}", a.v); }
+//> 3
+
+//--- oper-template.kn
+import std;
+template <typename T> struct V { T v; }; template <typename T, typename U> int64_t operator+(const V<T>& a, const V<U>& b) { return int64_t(a.v) + int64_t(b.v); }
+int32_t main() { V<int32_t> a{1}; V<int64_t> b{2}; std::println("{}", a + b); }
+//> 3
+
+//--- oper-address-of-operator.kn
+import std;
+struct A { int32_t v; }; int32_t operator+(const A& a, const A& b) { return a.v + b.v; }
+using F = int32_t (*)(const A&, const A&);
+int32_t main() { F p = operator+; F q = &operator+; std::println("{} {}", p(A{1}, A{2}), q(A{3}, A{4})); }
+//> 3 7
+
+//--- oper-conversion-call.kn
+import std;
+struct A { int32_t v; implicit operator int32_t() const { return v; } };
+int32_t main() { A a{3}; std::println("{}", a.operator int32_t()); } // expect-error: a conversion operator is not called by its name; write
+// differs: §5.6 a conversion operator is not called by its name
+
+//--- oper-virtual.kn
+import std;
+struct B { virtual int32_t operator()(int32_t n) const { return n; } virtual int32_t operator+(int32_t n) const { return n; } }; struct D : B { int32_t operator()(int32_t n) const override { return n * 2; } int32_t operator+(int32_t n) const override { return n * 3; } };
+int32_t main() { D d; const B& b = d; std::println("{} {}", b(2), b + 2); }
+//> 4 6
+
+//--- oper-enum.kn
+import std;
+enum class E : int32_t { A = 1, B = 2 }; E operator|(E a, E b) { return static_cast<E>(static_cast<int32_t>(a) | static_cast<int32_t>(b)); } E& operator|=(E& a, E b) { a = a | b; return a; }
+int32_t main() { E e = E::A; e |= E::B; std::println("{}", static_cast<int32_t>(e)); }
+//> 3
+
+//--- oper-shortcircuit-lost.kn
+import std;
+struct A { bool v; /*explicit*/ operator bool() const { return v; } };
+bool say() { std::println("say"); return true; }
+int32_t main() { A a{false}; if (a && say()) { } A b{true}; if (b || say()) { } }
+
+//--- oper-spaceship-nonmember.kn
+import std;
+struct A { int32_t v; }; std::strong_ordering operator<=>(const A& a, const A& b) { return a.v <=> b.v; }
+int32_t main() { A a{1}; A b{2}; std::println("{} {} {}", a < b, a >= b, a <= b); }
+//> true false true
+
+//--- oper-co-await.kn
+import std;
+struct A { }; int32_t operator co_await(A a) { return 1; } // expect-error: 'co_await' is not part of Kern; Kern has no coroutines
+int32_t main() { }
+// differs: §1 no coroutines
+
+//--- built-assign-compound-bool.kn
+import std;
+int32_t main() { bool b = true; b &= false; std::println("{}", b); } // expect-error: operator '&=' cannot be applied to 'bool' and 'bool'
+// differs: §3.1 bool is not a number
+
+//--- built-ptr-arith-class-index.kn
+import std;
+struct I { int32_t v; implicit operator int32_t() const { return v; } };
+int32_t main() { std::array<int32_t, 3> a = {1, 2, 3}; I i{1}; std::println("{}", a[i]); } // expect-error: no 'operator[]' accepts these operands
+// differs: §5.6 operands are not converted for a built-in operator
+
+//--- built-not-class.kn
+import std;
+struct B { bool v; /*explicit*/ operator bool() const { return v; } };
+int32_t main() { B b{true}; std::println("{} {} {}", !b, b && b, b || b); }
+//> false true true
+
+//--- built-enum-ternary.kn
+import std;
+enum class E { A, B };
+int32_t main() { bool c = true; E e = c ? E::A : E::B; std::println("{} {}", e == E::A, e < E::B); }
+//> true true
+
+//--- built-function-pointer-compare.kn
+import std;
+int32_t f() { return 1; } int32_t g() { return 1; }
+int32_t main() { auto p = f; auto q = g; std::println("{} {}", p == f, p != nullptr); }
+//> true true
+
+//--- built-nullptr-compare.kn
+import std;
+int32_t main() { std::println("{} {}", nullptr == nullptr, nullptr != nullptr); }
+//> true false
+
+//--- lit-integer.kn
+import std;
+constexpr unsigned long long operator""_km(unsigned long long n) { return n * 1000; } // expect-error: 'unsigned long long' is not part of Kern; write 'uint64_t'
+// expect-error@-1: user-defined literals are not implemented; '_km' cannot
+// expect-error@-2: expected an operator after 'operator'
+int32_t main() { std::println("{}", 3_km); } // expect-error: invalid suffix '_km' on integer literal; integer literals
+// differs: §1 user-defined literals are not implemented
+
+//--- lit-float.kn
+import std;
+long double operator""_half(long double d) { return d / 2; } // expect-error: 'long double' is not part of Kern; write 'double'; Kern has
+// expect-error@-1: user-defined literals are not implemented; '_half' cannot
+// expect-error@-2: expected an operator after 'operator'
+int32_t main() { std::println("{}", double(3.0_half)); } // expect-error: invalid suffix '_half' on floating-point literal; only 'f'
+// differs: §1 user-defined literals are not implemented
+
+//--- lit-string.kn
+import std;
+size_t operator""_len(const char* s, size_t n) { return n; } // expect-error: user-defined literals are not implemented; '_len' cannot
+// expect-error@-1: expected an operator after 'operator'
+int32_t main() { std::println("{}", "abc"_len); } // expect-error: user-defined literals are not implemented; '_len' cannot
+// differs: §1 user-defined literals are not implemented
+
+//--- lit-char.kn
+import std;
+int32_t operator""_code(char c) { return int32_t(uint8_t(c)); } // expect-error: user-defined literals are not implemented; '_code' cannot
+// expect-error@-1: expected an operator after 'operator'
+int32_t main() { std::println("{}", 'a'_code); } // expect-error: user-defined literals are not implemented; '_code' cannot
+// differs: §1 user-defined literals are not implemented
+
+//--- lit-suffix-unknown.kn
+import std;
+int32_t main() { auto n = 3_zz; } // expect-error: invalid suffix '_zz' on integer literal; integer literals
+
+//--- lit-std-s.kn
+import std;
+using namespace std::string_literals; // expect-error: 'using namespace' is written inside a function; at
+int32_t main() { auto s = "abc"s; std::println("{}", s.size()); } // expect-error: user-defined literals are not implemented; 's' cannot
+// differs: §1 user-defined literals are not implemented
+
+//--- oper-unary-amp.kn
+import std;
+struct A { int32_t v; int32_t operator&() const { return 5; } }; // expect-error: unary '&' cannot be overloaded; it always takes the address
+int32_t main() { A a{1}; std::println("{}", &a); } // expect-error: the value of this conversion by consteval
+// differs: §5.6 not an operator that can be overloaded

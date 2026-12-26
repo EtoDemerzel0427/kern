@@ -1,0 +1,694 @@
+// Audit of N4950 [over.match.class.deduct] (12.2.2.9): the arguments of a class template;
+// docs/audit/over.deduct.md. test/audit/Inputs/over-deduct.cpp has the same programs
+// in C++; utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- ct-basic.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+int32_t main() { A a{1}; A b{2.5}; auto c = A(3); auto d = A{true}; A e = A(4); static_assert(std::same_as<decltype(a), A<int32_t>>); static_assert(std::same_as<decltype(b), A<double>>); std::println("{} {} {} {} {}", a.v, b.v, c.v, d.v, e.v); }
+//> 1 2.5 3 true 4
+
+//--- ct-copy-init.kn
+import std;
+template <typename T> struct A { T v; implicit A(T x) : v{x} {} };
+int32_t main() { A a = 1; static_assert(std::same_as<decltype(a), A<int32_t>>); std::println("{}", a.v); }
+//> 1
+
+//--- ct-copy-init-explicit.kn
+import std;
+template <typename T> struct A { T v; /*explicit*/ A(T x) : v{x} {} };
+int32_t main() { A a = 1; } // expect-error: cannot initialize a variable of type 'A<int32_t>' with a
+
+//--- ct-std-example-1.kn
+import std;
+template <typename T> struct A { implicit A(T) { } };
+template <typename T> struct B { T* p; B(T* x) : p{x} {} };
+int32_t main() { int32_t n = 1; B b{&n}; static_assert(std::same_as<decltype(b), B<int32_t>>); A a{b}; static_assert(std::same_as<decltype(a), A<B<int32_t>>>); }
+
+//--- ct-more-specialized-ctor.kn
+import std;
+template <typename T> struct Box { T v; };
+template <typename T> struct E { int32_t w; E(const T&) : w{1} {} E(const Box<T>&) : w{2} {} };
+int32_t main() { Box<int32_t> b{1}; E e{b}; static_assert(std::same_as<decltype(e), E<int32_t>>); std::println("{}", e.w); E f{3}; std::println("{}", f.w); }
+//> 2
+//> 1
+
+//--- ct-pointer-ctor.kn
+import std;
+template <typename T> struct A { int32_t w; A(T) : w{1} {} A(T*) : w{2} {} };
+int32_t main() { int32_t n = 0; A a{&n}; static_assert(std::same_as<decltype(a), A<int32_t>>); std::println("{}", a.w); }
+//> 2
+
+//--- ct-literal-choice.kn
+import std;
+template <typename T> struct A { int32_t w; A(T, int64_t) : w{1} {} A(int32_t, T) : w{2} {} };
+int32_t main() { A a{1, int64_t(2)}; } // expect-error: 'A' could be 'A<int32_t>' or 'A<int64_t>' here; write the
+
+//--- ct-exact-over-conversion.kn
+import std;
+template <typename T> struct A { int32_t w; A(T, int64_t) : w{1} {} A(T, int32_t) : w{2} {} };
+int32_t main() { A a{1.5, 2}; static_assert(std::same_as<decltype(a), A<double>>); std::println("{}", a.w); }
+//> 2
+
+//--- ct-nondeduced-conversion.kn
+import std;
+template <typename T> struct A { T v; int64_t n; A(T x, int64_t y) : v{x}, n{y} {} };
+int32_t main() { int32_t k = 5; A a{1.5, k}; std::println("{} {}", a.v, a.n); }
+//> 1.5 5
+
+//--- ct-not-viable-ctor-dropped.kn
+import std;
+template <typename T> struct A { int32_t w; A(T, const char*) : w{1} {} A(int32_t, T) : w{2} {} };
+int32_t main() { A a{1, 2.5}; static_assert(std::same_as<decltype(a), A<double>>); std::println("{}", a.w); }
+//> 2
+
+//--- ct-array-of-ambiguous.kn
+import std;
+template <typename T, typename U> struct A { int32_t w; A(T, U*) : w{1} {} A(T*, U) : w{2} {} };
+int32_t main() { int32_t n = 0; A a{&n, &n}; } // expect-error: 'A' could be 'A<int32_t*, int32_t>' or 'A<int32_t,
+
+//--- ct-copy.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+int32_t main() { A a{1}; A b{a}; A c{a}; A d = a; auto e = A(a); static_assert(std::same_as<decltype(b), A<int32_t>>); static_assert(std::same_as<decltype(c), A<int32_t>>); static_assert(std::same_as<decltype(d), A<int32_t>>); static_assert(std::same_as<decltype(e), A<int32_t>>); std::println("{}", d.v); }
+//> 1
+
+//--- ct-copy-derived.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} }; struct D : A<int32_t> { D() : A<int32_t>(4) {} };
+int32_t main() { D d; A a{d}; std::println("{} {}", std::same_as<decltype(a), A<int32_t>>, std::same_as<decltype(a), A<D>>); }
+//> false true
+
+//--- ct-copy-const.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+int32_t main() { const A a{1}; A b{a}; b.v = 2; static_assert(std::same_as<decltype(b), A<int32_t>>); std::println("{}", b.v); }
+//> 2
+
+//--- ct-copy-move.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{std::move(x)} {} };
+int32_t main() { A a{std::string("x")}; A b{std::move(a)}; static_assert(std::same_as<decltype(b), A<std::string>>); std::println("{}", b.v); }
+//> x
+
+//--- ct-aggregate-copy.kn
+import std;
+template <typename T> struct A { T v; };
+int32_t main() { A<int32_t> a{1}; A b{a}; static_assert(std::same_as<decltype(b), A<int32_t>>); std::println("{}", b.v); }
+//> 1
+
+//--- ct-aggregate.kn
+import std;
+template <typename T, typename U> struct P { T a; U b; };
+int32_t main() { P p{1, 2.5}; P q{true, 'c'}; static_assert(std::same_as<decltype(p), P<int32_t, double>>); static_assert(std::same_as<decltype(q), P<bool, char>>); std::println("{} {}", p.b, q.a); }
+//> 2.5 true
+
+//--- ct-aggregate-parens.kn
+import std;
+template <typename T, typename U> struct P { T a; U b; };
+int32_t main() { P p{1, 2.5}; static_assert(std::same_as<decltype(p), P<int32_t, double>>); std::println("{}", p.b); }
+//> 2.5
+
+//--- ct-aggregate-designated.kn
+import std;
+template <typename T> struct A { T x; T y; };
+int32_t main() { A a{.x = 1, .y = 2}; std::println("{}", a.y); }
+//> 2
+
+//--- ct-aggregate-default-member.kn
+import std;
+template <typename T> struct A { T x; int32_t n = 5; };
+int32_t main() { A a{1.5}; std::println("{} {}", a.x, a.n); }
+//> 1.5 5
+
+//--- ct-aggregate-nested-braces.kn
+import std;
+template <typename T> struct A { T x; T y; }; template <typename T> struct C { A<T> a; T b; };
+int32_t main() { C c{A<int32_t>{1, 2}, 3}; static_assert(std::same_as<decltype(c), C<int32_t>>); std::println("{}", c.b); }
+//> 3
+
+//--- ct-aggregate-nested-list.kn
+import std;
+template <typename T> struct S { T x; T y; };
+int32_t main() { struct R { }; S s{{1}, 2}; std::println("{}", s.y); } // expect-error: a '{...}' here needs its type written in front of it:
+// expect-error@-1: use of undeclared name 's'
+// differs: §3.2 a '{...}' without a type is only an initializer
+
+//--- ct-aggregate-brace-elision.kn
+import std;
+template <typename T> struct A { T x; T y; }; template <typename T> struct C { A<int32_t> a; T b; };
+int32_t main() { C c{1, 2, 3.5}; static_assert(std::same_as<decltype(c), C<double>>); std::println("{}", c.b); } // expect-error: too many values for 'C', which has 2 members
+// differs: §5.5 every member has a value of its own
+
+//--- ct-aggregate-inconsistent.kn
+import std;
+template <typename T> struct A { T x; T y; };
+int32_t main() { A a{1, 2.5}; } // expect-error: the template arguments of 'A' cannot be worked out from
+
+//--- ct-aggregate-dependent-elision.kn
+import std;
+template <typename T> struct A { T x; T y; }; template <typename T> struct D { A<T> a; T b; };
+int32_t main() { D d{1, 2, 3}; } // expect-error: too many values for 'D', which has 2 members
+
+//--- ct-aggregate-base.kn
+import std;
+template <typename T> struct B { T b; }; template <typename T> struct D : B<T> { T d; };
+int32_t main() { D d{B<int32_t>{1}, 2}; static_assert(std::same_as<decltype(d), D<int32_t>>); std::println("{}", d.b); }
+//> 1
+
+//--- ct-aggregate-with-other-ctor.kn
+import std;
+template <typename T> struct A { T v; A() : v{} {} A(int32_t, T x) : v{x} {} };
+int32_t main() { A a{1, 2.5}; std::println("{}", a.v); }
+//> 2.5
+
+//--- ct-default-args.kn
+import std;
+template <typename T = int32_t> struct A { T v{}; };
+int32_t main() { A a; A b{}; auto c = A{}; A<> d; static_assert(std::same_as<decltype(a), A<int32_t>>); static_assert(std::same_as<decltype(b), A<int32_t>>); std::println("{} {}", c.v, d.v); }
+//> 0 0
+
+//--- ct-default-args-ctor.kn
+import std;
+template <typename T, typename U = int64_t> struct A { T v; U u; A(T x) : v{x}, u{7} {} };
+int32_t main() { A a{1}; static_assert(std::same_as<decltype(a), A<int32_t, int64_t>>); std::println("{}", a.u); }
+//> 7
+
+//--- ct-default-ctor-params.kn
+import std;
+template <typename T> struct A { T v; int32_t n; A(T x, int32_t k = 9) : v{x}, n{k} {} };
+int32_t main() { A a{1.5}; A b{2.5, 3}; std::println("{} {}", a.n, b.n); }
+//> 9 3
+
+//--- ct-default-dependent.kn
+import std;
+template <typename T, typename U = T> struct A { T v; U u; A(T x) : v{x}, u{x} {} };
+int32_t main() { A a{3}; static_assert(std::same_as<decltype(a), A<int32_t, int32_t>>); std::println("{}", a.u); }
+//> 3
+
+//--- ct-nothing-to-deduce.kn
+import std;
+template <typename T> struct A { T v{}; };
+int32_t main() { A a; } // expect-error: 'A' is a class template, and there are no values here to
+
+//--- ct-value-param.kn
+import std;
+template <int32_t N> struct Tag { }; template <int32_t N> struct A { int32_t v; A(Tag<N>) : v{N} {} };
+int32_t main() { A a{Tag<6>{}}; std::println("{}", a.v); }
+//> 6
+
+//--- ct-value-param-default.kn
+import std;
+template <typename T, int32_t N = 3> struct A { T v; A(T x) : v{x} {} int32_t n() { return N; } };
+int32_t main() { A a{1}; std::println("{}", a.n()); }
+//> 3
+
+//--- ct-std-example-array-elision.kn
+import std;
+template <typename T, size_t N> struct A { T array[N]; }; // expect-error: C arrays are not part of Kern; use 'std::array<T, N>'
+int32_t main() { A a{{1, 2, 3}}; static_assert(std::same_as<decltype(a), A<int32_t, 3>>); }
+// differs: §4.5 no C arrays
+
+//--- ct-forwarding.kn
+import std;
+template <typename T> struct A { A(T&&) { } };
+int32_t main() { int32_t n = 1; A a{n}; } // expect-error: no constructor of 'A' accepts these arguments
+
+//--- ct-forwarding-rvalue.kn
+import std;
+template <typename T> struct A { T v; A(T&& x) : v{x} {} };
+int32_t main() { A a{5}; std::println("{}", a.v); }
+//> 5
+
+//--- ct-std-example-forward.kn
+import std;
+template <typename T> struct A { int32_t w; template <typename U> A(T&&, U&&, int32_t*) : w{1} {} A(T&&, int32_t*) : w{2} {} };
+int32_t main() { int32_t i = 0; int32_t* ip = &i; A a{0, 0, ip}; static_assert(std::same_as<decltype(a), A<int32_t>>); A b{i, 0, ip}; } // expect-error: cannot bind a reference of type 'int32_t&&' to an object
+
+//--- ct-const-ref.kn
+import std;
+template <typename T> struct A { T v; A(const T& x) : v{x} {} };
+int32_t main() { const std::string s{"a"}; A a{s}; static_assert(std::same_as<decltype(a), A<std::string>>); std::println("{}", a.v); }
+//> a
+
+//--- ct-ref-and-rref.kn
+import std;
+template <typename T> struct A { int32_t w; A(const T&) : w{1} {} A(T&&) : w{2} {} };
+int32_t main() { std::string s{"a"}; A a{s}; A b{std::string{"b"}}; std::println("{} {}", a.w, b.w); }
+//> 1 2
+
+//--- ct-nonconst-ref.kn
+import std;
+template <typename T> struct A { T* p; A(T& x) : p{&x} {} };
+int32_t main() { int32_t n = 1; const int32_t c = 2; A a{n}; A b{c}; static_assert(std::same_as<decltype(b), A<const int32_t>>); std::println("{} {}", *a.p, *b.p); }
+//> 1 2
+
+//--- ct-string-literal.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+int32_t main() { A a{"abc"}; std::println("{}", a.v); }
+//> abc
+
+//--- ct-ctor-template.kn
+import std;
+template <typename T> struct A { T v; template <typename U> A(T x, U) : v{x} {} };
+int32_t main() { A a{1, 2.5}; std::println("{}", a.v); }
+//> 1
+
+//--- ct-ctor-template-vs-plain.kn
+import std;
+template <typename T> struct A { int32_t w; A(T, int32_t) : w{1} {} template <typename U> A(T, U) : w{2} {} };
+int32_t main() { A a{1.5, 2}; A b{1.5, true}; std::println("{} {}", a.w, b.w); }
+//> 1 2
+
+//--- ct-ctor-template-only-own.kn
+import std;
+template <typename T> struct A { template <typename U> A(U) { } };
+int32_t main() { A a{1}; } // expect-error: the template arguments of 'A' cannot be worked out from
+
+//--- ct-class-requires.kn
+import std;
+template <typename T> concept Int = std::same_as<T, int32_t>; template <typename T> concept Fl = std::same_as<T, double>;
+template <typename T> requires Int<T> struct A { T v; A(T x) : v{x} {} };
+int32_t main() { A a{1}; A b{2.5}; } // expect-error: the template arguments of 'A' cannot be worked out from
+
+//--- ct-ctor-requires.kn
+import std;
+template <typename T> struct A { T v; A(T x) requires std::same_as<T, int32_t> : v{x} {} A(T x) requires std::same_as<T, double> : v{x} {} };
+int32_t main() { A a{1}; A b{2.5}; std::println("{} {}", a.v, b.v); A c{'c'}; } // expect-error: the template arguments of 'A' cannot be worked out from
+
+//--- ct-ctor-requires-more.kn
+import std;
+template <typename T> concept Int = std::same_as<T, int32_t>; template <typename T> concept Fl = std::same_as<T, double>;
+template <typename T> struct A { int32_t w; A(T) : w{1} {} A(T) requires Fl<T> : w{2} {} };
+int32_t main() { A a{1}; A b{2.5}; std::println("{} {}", a.w, b.w); }
+//> 1 2
+
+//--- ct-deleted-ctor.kn
+import std;
+template <typename T> struct A { A(T) = delete; A(T, int32_t) {} };
+int32_t main() { A a{1}; } // expect-error: this calls 'A(int32_t)', which is deleted
+
+//--- ct-private-ctor.kn
+import std;
+template <typename T> class A { A(T) {} public: A(T, int32_t) {} };
+int32_t main() { A a{1}; } // expect-error: this constructor of 'A' is private
+
+//--- ct-variadic-ctor.kn
+import std;
+template <typename... Ts> struct A { size_t n; A(Ts...) : n{sizeof...(Ts)} {} };
+int32_t main() { A a{1, 2.5, true}; static_assert(std::same_as<decltype(a), A<int32_t, double, bool>>); A b{1}; std::println("{} {}", a.n, b.n); }
+//> 3 1
+
+//--- ct-variadic-ctor-const-ref.kn
+import std;
+template <typename... Ts> struct A { size_t n; A(const Ts&...) : n{sizeof...(Ts)} {} };
+int32_t main() { int32_t k = 1; A a{k, std::string{"x"}}; static_assert(std::same_as<decltype(a), A<int32_t, std::string>>); std::println("{}", a.n); }
+//> 2
+
+//--- ct-variadic-ctor-head.kn
+import std;
+template <typename T, typename... Ts> struct A { size_t n; A(T, Ts...) : n{sizeof...(Ts)} {} };
+int32_t main() { A a{1, 2.5, true}; A b{1}; static_assert(std::same_as<decltype(b), A<int32_t>>); std::println("{} {}", a.n, b.n); }
+//> 2 0
+
+//--- ct-variadic-ctor-empty.kn
+import std;
+template <typename... Ts> struct A { size_t n; A(Ts...) : n{sizeof...(Ts)} {} };
+int32_t main() { A a{}; A b; static_assert(std::same_as<decltype(a), A<>>); std::println("{} {}", a.n, b.n); }
+//> 0 0
+
+//--- ct-variadic-ctor-forward.kn
+import std;
+template <typename T> struct A { T v; template <typename... Us> A(T x, Us&&... us) : v{x} {} };
+int32_t main() { A a{1, 2.5, true}; std::println("{}", a.v); }
+//> 1
+
+//--- ct-variadic-tuple.kn
+import std;
+int32_t main() { std::tuple t{1, 2.5, true}; std::tuple u{1}; static_assert(std::same_as<decltype(t), std::tuple<int32_t, double, bool>>); std::println("{} {}", std::get<1>(t), std::get<0>(u)); }
+//> 2.5 1
+
+//--- ct-pack-values.kn
+import std;
+template <int32_t... Is> struct Seq { }; template <int32_t... Is> struct A { int32_t n; A(Seq<Is...>) : n{(0 + ... + Is)} {} };
+int32_t main() { A a{Seq<1, 2, 3>{}}; std::println("{}", a.n); }
+//> 6
+
+//--- ct-pair.kn
+import std;
+int32_t main() { std::pair p{1, 2.5}; std::pair q{p}; static_assert(std::same_as<decltype(q), std::pair<int32_t, double>>); std::println("{}", q.second); }
+//> 2.5
+
+//--- ct-vector-list.kn
+import std;
+int32_t main() { std::vector v = {1, 2, 3}; static_assert(std::same_as<decltype(v), std::vector<int32_t>>); std::println("{}", v.size()); }
+//> 3
+
+//--- ct-vector-braces.kn
+import std;
+int32_t main() { std::vector v{1, 2, 3}; std::println("{}", v.size()); } // expect-error: the template arguments of 'vector' cannot be worked out
+// differs: §3.2 'T{...}' is the constructor, '= {...}' and 'T{{...}}' the list
+
+//--- ct-vector-copy.kn
+import std;
+int32_t main() { std::vector v = {1, 2, 3}; std::vector w = v; auto x = std::vector(v); static_assert(std::same_as<decltype(x), std::vector<int32_t>>); std::println("{} {}", w.size(), x.size()); }
+//> 3 3
+
+//--- ct-vector-iterators.kn
+import std;
+int32_t main() { std::vector v = {1, 2, 3}; auto w = std::vector(v.begin(), v.end()); static_assert(std::same_as<decltype(w), std::vector<int32_t>>); std::println("{}", w.size()); } // expect-error: cannot pass a value of type 'int32_t*' to a parameter of
+// differs: §4.5 a vector is not made from two iterators
+
+//--- ct-vector-count.kn
+import std;
+int32_t main() { auto v = std::vector(3, 1.5); static_assert(std::same_as<decltype(v), std::vector<double>>); std::println("{}", v.size()); }
+//> 3
+
+//--- ct-initializer-list.kn
+import std;
+int32_t main() { std::initializer_list l = {1, 2}; static_assert(std::same_as<decltype(l), std::initializer_list<int32_t>>); std::println("{}", l.size()); }
+//> 2
+
+//--- ct-initializer-list-braces.kn
+import std;
+int32_t main() { std::initializer_list l{1, 2}; std::println("{}", l.size()); } // expect-error: the template arguments of 'initializer_list' cannot be
+// differs: §3.2 'T{...}' is the constructor, '= {...}' and 'T{{...}}' the list
+
+//--- ct-list-ctor-preferred.kn
+import std;
+template <typename T> struct A { int32_t w; implicit A(std::initializer_list<T>) : w{1} {} A(T, T) : w{2} {} };
+int32_t main() { A a = {1, 2}; A b{1, 2}; std::println("{} {}", a.w, b.w); }
+//> 1 2
+// differs: §3.2 'T{...}' is the constructor, '= {...}' and 'T{{...}}' the list
+
+//--- ct-list-one-instance.kn
+import std;
+int32_t main() { std::vector v = {1, 2}; std::vector w = {v, v}; static_assert(std::same_as<decltype(w), std::vector<std::vector<int32_t>>>); std::println("{}", w.size()); }
+//> 2
+
+//--- ct-list-mixed.kn
+import std;
+int32_t main() { std::vector v = {1, 2.5}; } // expect-error: the template arguments of 'vector' cannot be worked out
+// differs: §3.2 'T{...}' is the constructor, '= {...}' and 'T{{...}}' the list
+
+//--- ct-span.kn
+import std;
+int32_t main() { std::array<int32_t, 3> a = {1, 2, 3}; std::span s{a}; std::println("{}", s.size()); } // expect-error: the template arguments of 'span' cannot be worked out from
+
+//--- ct-unique-ptr.kn
+import std;
+int32_t main() { int32_t* p = nullptr; std::unique_ptr u{p}; }
+// differs: §8.8 a pointer is to one object, never to an array
+
+//--- ct-optional.kn
+import std;
+int32_t main() { std::optional o{5}; std::optional p = o; static_assert(std::same_as<decltype(p), std::optional<int32_t>>); std::println("{}", *p); }
+//> 5
+
+//--- ct-optional-copy-init.kn
+import std;
+int32_t main() { std::optional o = 5; std::println("{}", *o); }
+//> 5
+
+//--- ct-function.kn
+import std;
+int32_t f(int32_t n) { return n; }
+int32_t main() { std::function g = f; std::println("{}", g(2)); } // expect-error: the template arguments of 'function' cannot be worked out
+// differs: §8.8 no deduction guides
+
+//--- ct-function-lambda.kn
+import std;
+int32_t main() { std::function g = [](int32_t n) { return n + 1; }; std::println("{}", g(2)); } // expect-error: the template arguments of 'function' cannot be worked out
+// differs: §8.8 no deduction guides
+
+//--- ct-overloaded.kn
+import std;
+template <typename... Ts> struct over : Ts... { using Ts::operator()...; };
+int32_t main() { over o{[](int32_t) { return 1; }, [](double) { return 2; }}; std::println("{} {}", o(1), o(1.5)); }
+//> 1 2
+
+//--- ct-lambda-member.kn
+import std;
+template <typename F> struct Defer { F f; Defer(F g) : f{g} {} ~Defer() { f(); } };
+int32_t main() { Defer d{[] { std::println("bye"); }}; std::println("hi"); }
+//> hi
+//> bye
+
+//--- ct-alias-template.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} }; template <typename T> using B = A<T>;
+int32_t main() { B b{3}; static_assert(std::same_as<decltype(b), A<int32_t>>); std::println("{}", b.v); } // expect-error: 'B' is an alias template; say which type: 'B<...>'
+// differs: §8.8 no deduction through an alias template
+
+//--- ct-alias-template-partial.kn
+import std;
+template <typename T, typename U> struct A { T t; U u; A(T x, U y) : t{x}, u{y} {} }; template <typename T> using B = A<T, bool>;
+int32_t main() { B b{3, true}; static_assert(std::same_as<decltype(b), A<int32_t, bool>>); std::println("{}", b.t); } // expect-error: 'B' is an alias template; say which type: 'B<...>'
+// differs: §8.8 no deduction through an alias template
+
+//--- ct-guide.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} }; A(bool) -> A<int32_t>; // expect-error: Kern has no deduction guides (spec §8.8): template
+int32_t main() { A a{true}; std::println("{}", a.v); }
+// differs: §8.8 no deduction guides
+
+//--- ct-guide-aggregate.kn
+import std;
+template <typename T> struct A { T v; }; template <typename T> A(T) -> A<T>; // expect-error: Kern has no deduction guides (spec §8.8): template
+int32_t main() { A a{1}; std::println("{}", a.v); }
+// differs: §8.8 no deduction guides
+
+//--- ct-functional-cast.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} int32_t twice() { return v * 2; } };
+int32_t main() { std::println("{} {}", A(3).twice(), A{4}.twice()); }
+//> 6 8
+
+//--- ct-return.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} }; auto f(int32_t n) { return A(n); }
+int32_t main() { std::println("{}", f(2).v); }
+//> 2
+
+//--- ct-param-not-allowed.kn
+import std;
+template <typename T> struct A { T v; }; int32_t f(A a) { return 1; } // expect-error: 'A' is a class template; say which one: 'A<...>'
+int32_t main() { }
+
+//--- ct-member-not-allowed.kn
+import std;
+template <typename T> struct A { T v; }; struct B { A a{1}; }; // expect-error: 'A' is a class template; say which one: 'A<...>'
+int32_t main() { }
+
+//--- ct-pointer-not-allowed.kn
+import std;
+template <typename T> struct A { T v; };
+int32_t main() { A<int32_t> a{1}; A* p = &a; } // expect-error: 'A' is a class template; say which one: 'A<...>'
+
+//--- ct-const-var.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+int32_t main() { const A a{1}; constexpr int32_t k = 2; static_assert(std::same_as<decltype(a), const A<int32_t>>); std::println("{}", a.v); }
+//> 1
+
+//--- ct-static-global.kn
+import std;
+template <typename T> struct A { T v; constexpr A(T x) : v{x} {} };
+constexpr A g{5}; static_assert(std::same_as<decltype(g), const A<int32_t>>);
+int32_t main() { static A s{6}; std::println("{} {}", g.v, s.v); }
+//> 5 6
+
+//--- ct-multi-declarators.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+int32_t main() { A a{1}; A b{2}; std::println("{} {}", a.v, b.v); }
+//> 1 2
+
+//--- ct-multi-declarators-differ.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+int32_t main() { A a{1}; a = A{2.5}; } // expect-error: cannot assign a value of type 'A<double>' to an object of
+
+//--- ct-inside-class.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} A same() { return A(v); } auto other() { return A<double>(2.5); } };
+int32_t main() { A a{1}; std::println("{} {}", a.same().v, a.other().v); }
+//> 1 2.5
+
+//--- ct-new.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+int32_t main() { auto p = new A(5); std::println("{}", p->v); delete p; } // expect-error: 'new' is not part of Kern; use 'std::make_unique' or
+// expect-error@-1: 'delete' is not part of Kern as an operator;
+// expect-error@-2: use of undeclared name 'p'
+// differs: §11 no 'new' and 'delete'
+
+//--- ct-partial-spec-ignored.kn
+import std;
+template <typename T> struct A { int32_t w; A(T) : w{1} {} }; template <typename T> struct A<T*> { int32_t w; A(T*) : w{2} {} };
+int32_t main() { int32_t n = 0; A a{&n}; static_assert(std::same_as<decltype(a), A<int32_t*>>); std::println("{}", a.w); }
+//> 2
+
+//--- ct-spec-ctor-ignored.kn
+import std;
+template <typename T> struct A { A(T) {} }; template <> struct A<bool> { A(int32_t, int32_t) {} };
+int32_t main() { A a{1, 2}; } // expect-error: the template arguments of 'A' cannot be worked out from
+
+//--- ct-member-class-type.kn
+import std;
+template <typename T> struct A { struct In { T v; }; A(In) {} };
+int32_t main() { A<int32_t>::In i{1}; A a{i}; } // expect-error: the template arguments of 'A' cannot be worked out from
+
+//--- ct-nested-template.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} }; template <typename T> struct W { A<T> a; W(A<T> x) : a{x} {} };
+int32_t main() { W w{A(3)}; static_assert(std::same_as<decltype(w), W<int32_t>>); std::println("{}", w.a.v); }
+//> 3
+
+//--- ct-in-template.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+template <typename T> auto wrap(T x) { return A{x}; }
+int32_t main() { auto w = wrap(wrap(1)); static_assert(std::same_as<decltype(w), A<int32_t>>); }
+
+//--- ct-range.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+int32_t main() { std::vector<int32_t> v = {1, 2}; for (int32_t n : v) { A a{n}; std::println("{}", a.v); } }
+//> 1
+//> 2
+
+//--- ct-function-arg.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} }; int32_t g(const A<int32_t>& a) { return a.v; }
+int32_t main() { std::println("{}", g(A(7))); }
+//> 7
+
+//--- ct-structured.kn
+import std;
+template <typename T, typename U> struct P { T a; U b; };
+int32_t main() { auto [x, y] = P{1, 2.5}; std::println("{} {}", x, y); }
+//> 1 2.5
+
+//--- ct-implicit-only-copy-init.kn
+import std;
+template <typename T> struct A { int32_t w; implicit A(T) : w{1} {} /*explicit*/ A(T*) : w{2} {} };
+int32_t main() { int32_t n = 0; A a = 1; std::println("{}", a.w); A b{&n}; std::println("{}", b.w); }
+//> 1
+//> 2
+
+//--- ct-explicit-chosen-copy-init.kn
+import std;
+template <typename T> struct A { int32_t w; implicit A(T) : w{1} {} /*explicit*/ A(T*) : w{2} {} };
+int32_t main() { int32_t n = 0; A a = &n; std::println("{} {}", a.w, std::same_as<decltype(a), A<int32_t*>>); }
+//> 1 true
+
+//--- ct-overloaded-arg.kn
+import std;
+using Fi = int32_t (*)(int32_t);
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; } template <typename T> struct A { T v; int32_t r; A(T x, Fi g) : v{x}, r{g(0)} {} };
+int32_t main() { A a{1, f}; std::println("{}", a.r); }
+//> 1
+
+//--- ct-braces-arg.kn
+import std;
+struct K { int32_t a; int32_t b; }; template <typename T> struct A { T v; int32_t r; A(T x, K k) : v{x}, r{k.a + k.b} {} };
+int32_t main() { A a{1, {2, 3}}; std::println("{}", a.r); } // expect-error: a '{...}' here needs its type written in front of it:
+// expect-error@-1: use of undeclared name 'a'
+// differs: §3.2 a '{...}' without a type is only an initializer
+
+//--- ct-inherited-ctors.kn
+import std;
+template <typename T> struct B { T v; B(T x) : v{x} {} }; template <typename T> struct D : B<T> { using B<T>::B; };
+int32_t main() { D d{1}; } // expect-error: the template arguments of 'D' cannot be worked out from
+
+//--- ct-local-hides.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} };
+int32_t main() { int32_t A = 3; std::println("{}", A); }
+//> 3
+
+//--- ct-member-type-param.kn
+import std;
+template <typename T> struct A { using value_type = T; value_type v; A(T x, value_type y) : v{y} {} };
+int32_t main() { A a{1, 2}; std::println("{}", a.v); }
+//> 2
+
+//--- ct-class-pack-and-more.kn
+import std;
+template <typename T, typename... R> struct A { int32_t n; A(T, R...) : n{int32_t(sizeof...(R))} {} };
+int32_t main() { A a{1, 2.5, 'c'}; A b{1}; static_assert(std::same_as<decltype(a), A<int32_t, double, char>>); std::println("{} {}", a.n, b.n); }
+//> 2 0
+
+//--- ct-copy-over-forward.kn
+import std;
+template <typename T> struct A { T v; A(const A&) = default; A(A&&) = default; A(T x) : v{x} {} };
+int32_t main() { A a{1}; A b{a}; A c{std::move(a)}; std::println("{}", c.v); }
+//> 1
+
+//--- ct-injected-pointer.kn
+import std;
+template <typename T> struct A { T v; implicit A(A<T>* p) : v{p->v} {} A(T x) : v{x} {} };
+int32_t main() { A a{1}; A b{&a}; std::println("{}", std::same_as<decltype(b), A<int32_t>>); }
+//> true
+
+//--- ct-injected-in-static.kn
+import std;
+template <typename T> struct A { T v; static A make(T x) { A r{x}; return r; } A() : v{} {} A(T x) : v{x} {} };
+int32_t main() { auto a = A<int32_t>::make(3); std::println("{}", a.v); }
+//> 3
+
+//--- ct-ctor-over-ctor-template.kn
+import std;
+template <typename T> struct A { int32_t w; A(T, int32_t) : w{1} {} template <typename U> A(T, U) : w{2} {} };
+int32_t main() { A a{1, 2}; A b{1, 2.5}; std::println("{} {}", a.w, b.w); }
+//> 1 2
+
+//--- ct-own-params-unknown.kn
+import std;
+template <typename T, typename U> struct A { T t; U u; template <typename X, typename Y> A(std::pair<X, Y> p) requires std::same_as<X, T> && std::same_as<Y, U> : t{p.first}, u{p.second} {} };
+int32_t main() { A a{std::pair{1, 2}}; } // expect-error: the template arguments of 'A' cannot be worked out from
+
+//--- ct-class-pack.kn
+import std;
+template <typename... Ts> struct A { int32_t n; A(Ts... xs) : n{int32_t(sizeof...(Ts))} {} };
+int32_t main() { A a{1, 2.5}; A b{a}; A c{a, a}; A d{}; std::println("{} {} {} {}", a.n, b.n, c.n, d.n); }
+//> 2 2 2 0
+
+//--- ct-overload-set.kn
+import std;
+template <typename... Ts> struct O : Ts... { using Ts::operator()...; };
+int32_t main() { O o{[](int32_t x) { return 1; }, [](double x) { return 2; }}; std::println("{} {}", o(1), o(1.5)); }
+//> 1 2
+
+//--- ct-in-expression.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} friend bool operator==(const A& a, const A& b) { return a.v == b.v; } };
+int32_t main() { std::println("{}", A{1} == A{1}); }
+//> true
+
+//--- ct-union.kn
+import std;
+template <typename T> union U { T a; int64_t b; };
+int32_t main() { U u{.a = 1.5}; static_assert(std::same_as<decltype(u), U<double>>); }
+
+//--- ct-nested-array.kn
+import std;
+template <typename T, size_t N> struct A { std::array<T, N> d; };
+int32_t main() { A a{std::array{1, 2, 3}}; static_assert(std::same_as<decltype(a), A<int32_t, 3>>); }
+
+//--- ct-elided.kn
+import std;
+template <typename T> struct A { T v; A(T x) : v{x} {} ~A() { std::println("~"); } A(const A& o) : v{o.v} { std::println("copy"); } A(A&& o) : v{o.v} { std::println("move"); } };
+A<int32_t> mk() { return A<int32_t>{1}; }
+int32_t main() { A a = mk(); A b{mk()}; }
+//> ~
+//> ~
+
+//--- ct-list-of-members.kn
+import std;
+template <typename T> struct P { T a; };
+int32_t main() { P<int32_t> a = {1}; P b = {a}; static_assert(std::same_as<decltype(b), P<int32_t>>); } // expect-error: 'P<int32_t>' has no constructor that takes a
+// differs: §3.2 '= {...}' is only for a list of elements

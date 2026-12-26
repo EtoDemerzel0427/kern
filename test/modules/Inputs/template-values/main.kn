@@ -1,0 +1,13 @@
+import std;
+import box;
+
+int32_t main() {
+    box::Unary p = box::twice;
+    auto q = box::twice<int64_t>;
+    std::println("{} {} {}", p(4), q(5), box::run(box::twice, 6));
+    std::println("{} {}", box::of_hidden<int32_t>()(7), box::of_hidden<double>()(1.5));
+    box::Box a{1};
+    box::Box b{true, 2.5};
+    std::println("{} {} {}", a.which, b.which, std::same_as<decltype(b), box::Box<bool>>);
+    return 0;
+}

@@ -911,10 +911,9 @@ int32_t main() {
     int32_t x = 3;
     static_assert(std::is_same_v<Fint, int32_t>);
     static_assert(std::is_same_v<decltype(f(&x)), int32_t>);
-    Fn p = &f; // expect-error: 'f' is a function template; using one as a value is not implemented yet
-    return 0;
+    Fn p = &f;
+    return p(&x) - 3;
 }
-// differs: 8.6
 
 //--- auto14-virtual.kn
 struct S {

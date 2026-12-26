@@ -832,6 +832,9 @@ private:
     /// What it is where it is named: a member of a const object is const.
     QualType Ty;
     llvm::SmallVector<FunctionDecl *, 2> Functions;
+    /// "f" or "f<int32_t>", with the arguments that are written.
+    llvm::SmallVector<const TemplateDecl *, 1> Templates;
+    llvm::ArrayRef<TypeRepr *> Written;
     /// "A::m" in a member function: A. A class can have m more than once,
     /// in several bases, and this is the one that A has.
     const RecordDecl *Through = nullptr;
@@ -868,10 +871,11 @@ private:
   /// Whether D is a variable template, or the variable of one named
   /// inside its own initializer.
   static bool isVariableTemplate(const Decl *D);
-  /// The static member functions of R by that name.
-  llvm::SmallVector<FunctionDecl *, 2>
-  staticMethods(const RecordDecl *R, llvm::StringRef Name,
-                bool ExplicitObject = false);
+  /// Puts the static member functions of R by that name into N, only those
+  /// made from templates for "f<int32_t>". False if there are none.
+  bool staticMethods(const RecordDecl *R, llvm::StringRef Name,
+                     bool HasTemplateArgs, Named &N,
+                     bool ExplicitObject = false);
   /// Whether the code being checked has 'this' pointing to an R: inside a
   /// member function of R that is not static, or a lambda in one that
   /// captured it.
@@ -1349,13 +1353,22 @@ private:
   /// written, anything; for a type that is not a bare class template
   /// this is resolveType. Null after an error; whatever is wrong with Args
   /// has been reported as well then. Site: the "Box{3}", if it is one.
+  /// CopyInit: it is "Box b = 3;", which only an 'implicit' constructor does.
   QualType resolveOrDeduceType(const TypeRepr *Written,
                                llvm::ArrayRef<Expr *> Args,
                                bool AllowAuto = false,
-                               const Expr *Site = nullptr);
+                               const Expr *Site = nullptr,
+                               bool CopyInit = false);
   QualType deduceClassTemplate(const TemplateDecl *T,
                                llvm::ArrayRef<Expr *> Args,
-                               const TypeRepr *Written);
+                               const TypeRepr *Written, bool CopyInit);
+  class ClassDeduction;
+  /// The guide (ClassDeduction.cpp) with these arguments, its parameters
+  /// resolved; null if there is no such function. NamesMember: they name
+  /// types of the class.
+  FunctionDecl *signatureOfGuide(const TemplateDecl *Guide,
+                                 llvm::ArrayRef<TemplateArg> Args,
+                                 llvm::SMLoc Loc, bool NamesMember);
   bool deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P, QualType A,
                           llvm::MutableArrayRef<TemplateArg> Deduced,
                           unsigned &Conflict, TemplateArg &Other,
@@ -1385,6 +1398,10 @@ private:
     /// For a conversion operator template, called without arguments: the
     /// type it is to convert to.
     QualType Result;
+    /// "f" where it is not called ([temp.deduct.funcaddr]): the type the
+    /// function is to have, or nothing but what is written to go by.
+    bool NameOnly = false;
+    const FunctionType *Wanted = nullptr;
   };
   //===--- Constraints (spec §8.7) ----------------------------------------===//
 
@@ -1590,6 +1607,19 @@ private:
   /// null if T does not take O (the template arguments cannot be worked
   /// out from it, or the constraint does not hold).
   FunctionDecl *deduceConversion(const TemplateDecl *T, const Operand &O);
+  /// The function of that name with the type Wanted, or if that is null the
+  /// only one it can be ([over.over]). Null if there is none, or more than
+  /// one, which Ambiguous says if it is there.
+  FunctionDecl *chooseFunction(const FunctionNames &Names,
+                               const FunctionType *Wanted, llvm::SMLoc Loc,
+                               llvm::SMRange Range, bool *Ambiguous = nullptr);
+  /// The type a parameter written P of T is given by the name of several
+  /// functions: that of the only one P could take, or null
+  /// ([temp.deduct.call]/6).
+  QualType typeOfFunctionFor(const TemplateDecl *T, const TypeRepr *P,
+                             llvm::ArrayRef<TemplateArg> Known,
+                             const Operand &O);
+  bool couldTake(const TemplateDecl *T, const TypeRepr *P, QualType A);
   /// What conversion operator template T makes to convert to To
   /// ([temp.deduct.conv]), null if it does not.
   FunctionDecl *deduceConversionTo(const TemplateDecl *T, QualType To,
@@ -1598,9 +1628,6 @@ private:
   /// and the checks of what is written, once for a class template.
   void declareMemberTemplates(RecordDecl *R, TranslationUnit *File);
   llvm::DenseSet<const Decl *> CheckedMemberTemplates;
-  /// For class template argument deduction: a constructor template with
-  /// the parameters of its class in front of its own.
-  llvm::DenseMap<const TemplateDecl *, TemplateDecl *> DeductionGuides;
   /// Inside a member template of class R, which may be null: the types
   /// and constants of the class are seen. If it is made from a template,
   /// the template parameters of the class stand for its arguments, and

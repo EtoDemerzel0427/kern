@@ -70,7 +70,7 @@ void types() {
     Box<int32_t&> r;
     // CHECK: templates.kn:[[@LINE-1]]:19: error: variable 'r' must be initialized: reference member 'value' has to be bound to an object
     int32_t n = add;
-    // CHECK: templates.kn:[[@LINE-1]]:17: error: 'add' is a function template; using one as a value is not implemented yet, so wrap the call in a lambda
+    // CHECK: templates.kn:[[@LINE-1]]:17: error: 'add' is a function template; say which function of it is meant with its template arguments, 'add<...>', or by giving the pointer a type: 'using Fn = R(*)(Args...); Fn p = add;'
 
     // Two instantiations of one template are different types.
     Box<int32_t> i{1};

@@ -34,7 +34,7 @@ int32_t main() {
     Wide d = &over;
     // CHECK-DAG: :[[@LINE-1]]:15: error: no overload of 'over' has the type 'int32_t(int64_t, int64_t)'
     auto e = ident;
-    // CHECK-DAG: :[[@LINE-1]]:14: error: 'ident' is a function template; using one as a value is not implemented yet, so wrap the call in a lambda
+    // CHECK-DAG: :[[@LINE-1]]:14: error: 'ident' is a function template; say which function of it is meant with its template arguments, 'ident<...>', or by giving the pointer a type: 'using Fn = R(*)(Args...); Fn p = ident;'
     Unary f = square;
     void* v = f;
     // CHECK-DAG: :[[@LINE-1]]:15: error: cannot initialize a variable of type 'void*' with a value of type 'int32_t(*)(int32_t)'

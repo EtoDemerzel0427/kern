@@ -98,7 +98,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /8 | 几个 `return` 推出的类型要一样 | 同 | auto8-returns-agree |
 | /9 | 没有 `return` 时是 `void`，`auto*`、`auto&` 报错 | 同 | auto9-return-nothing |
 | /11 | 类型知道之前不能用；第一个 `return` 之后可以递归 | 同 | auto11-recursion、auto11-not-known-yet |
-| /12 | 用到函数模板时才推返回类型 | 同 | auto12-template-address；取函数模板的地址还没有 |
+| /12 | 用到函数模板时才推返回类型 | 同 | auto12-template-address |
 | /13 | 重新声明时占位符要一样 | 不适用 | 函数只声明一次（§3.1） |
 | /10 | 导出的函数用 `auto` 做返回类型 | 异 | 要写出来（§6） |
 | /14 | 虚函数的返回类型不能推导 | 同 | auto14-virtual（审计中改的） |
@@ -110,5 +110,5 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 ## 留下的问题
 
-- 省略类模板实参时，构造函数的参数是包的（`template <typename... Ts> struct A { A(Ts...); };`）、`std::initializer_list l = {1, 2};`、别名模板还推导不出来，也没有推导指引。留到审 [over.match.class.deduct] 时。
-- 取函数模板的地址（`Fn p = &f;`）留到审 [over.over] 时。
+- （已完成）省略类模板实参时，参数是包的构造函数、`std::initializer_list l = {1, 2};`：`over.deduct.md`。别名模板和推导指引决定不做（§8.8）。
+- （已完成）取函数模板的地址：`over.over.md`。

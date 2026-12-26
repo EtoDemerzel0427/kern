@@ -3283,6 +3283,21 @@ bool Parser::rejectArrayAfterType() {
 }
 
 Token Parser::rejectDeclarator() {
+  // "Box(T) -> Box<T>;"
+  unsigned End = 0, Depth = 0;
+  do {
+    if (peek(End).is(tok::l_paren))
+      ++Depth;
+    else if (peek(End).is(tok::r_paren))
+      --Depth;
+    ++End;
+  } while (Depth != 0 && peek(End).isNot(tok::eof));
+  if (peek(End).is(tok::arrow)) {
+    errorAtCur("Kern has no deduction guides (spec §8.8): template arguments "
+               "that the constructors do not give are written, 'Box<int32_t>'; "
+               "or write a function that makes the object");
+    return cur();
+  }
   unsigned NameAt = declaratorName(0);
   if (NameAt == 0) {
     errorAtCur("Kern has no declarators written around a name; give the "

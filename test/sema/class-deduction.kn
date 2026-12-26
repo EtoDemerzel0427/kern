@@ -10,10 +10,13 @@ template <typename T> struct Same { T a; T b; };
 template <typename T, size_t N> struct Sized { T v; };
 template <typename T> struct Either {
     int64_t v;
-    Either(const T& a) : v{0} {}
-    Either(const Box<T>& a) : v{1} {}
+    Either(T a, int64_t b) : v{0} {}
+    Either(int32_t a, T b) : v{1} {}
 };
-template <typename... Ts> struct Many { int32_t n; };
+template <typename... Ts> struct Many { Ts... n; int32_t last; };
+template <typename T> struct Word { Word(T x) requires std::same_as<T, bool> {} };
+Same(bool, int32_t) -> Same<int32_t>;
+// CHECK-DAG: :[[@LINE-1]]:5: error: Kern has no deduction guides (spec §8.8)
 
 Box global() { return Box<int32_t>{1}; }
 // CHECK-DAG: :[[@LINE-1]]:1: error: 'Box' is a class template; say which one: 'Box<...>'
@@ -29,10 +32,13 @@ int32_t main() {
     // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'Same' cannot be worked out from these values; write them: 'Same<...>'
     Sized s{3};
     // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'Sized' cannot be worked out from this value; write them: 'Sized<...>'
-    Either e{Box<int32_t>{2}};
-    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Either' could be 'Either<Box<int32_t>>' or 'Either<int32_t>' here; write the template arguments
-    Many m{1};
-    // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'Many' cannot be worked out from this value; write them: 'Many<...>'
+    Either e{1, int64_t(2)};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Either' could be 'Either<int32_t>' or 'Either<int64_t>' here; write the template arguments
+    Many m{true, 1};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'Many' cannot be worked out from these values; write them: 'Many<...>'
+    Word w{1};
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'Word' cannot be worked out from this value; write them: 'Word<...>'
+    // CHECK-DAG: :[[@LINE-24]]:37: note: not with this constructor: the constraint of 'Word' is not satisfied
     std::expected x{5};
     // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'expected' cannot be worked out from this value; write them: 'expected<...>'
     std::optional o{std::nullopt};
@@ -41,5 +47,9 @@ int32_t main() {
     // CHECK-DAG: :[[@LINE-1]]:9: error: 'Box' is a class template; say which one: 'Box<...>'
     Box* p = nullptr;
     // CHECK-DAG: :[[@LINE-1]]:5: error: 'Box' is a class template; say which one: 'Box<...>'
+    Same few{1, 2, 3};
+    // CHECK-DAG: :[[@LINE-1]]:20: error: too many values for 'Same', which has 2 members
+    Same named{.a = 1, .c = 2};
+    // CHECK-DAG: :[[@LINE-1]]:25: error: 'Same' has no member 'c' of its own to give a value
     return 0;
 }

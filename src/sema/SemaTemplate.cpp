@@ -1867,7 +1867,7 @@ void Sema::markDestroyUsed(QualType T) {
 
 QualType Sema::resolveOrDeduceType(const TypeRepr *Written,
                                    llvm::ArrayRef<Expr *> Args, bool AllowAuto,
-                                   const Expr *Site) {
+                                   const Expr *Site, bool CopyInit) {
   QualType Ty;
   const TemplateDecl *Template;
   {
@@ -1882,295 +1882,12 @@ QualType Sema::resolveOrDeduceType(const TypeRepr *Written,
   if (Site)
     Ty = Body->madeFor(Site, PackIndices);
   if (!Ty) {
-    Ty = deduceClassTemplate(Template, Args, Written);
+    Ty = deduceClassTemplate(Template, Args, Written, CopyInit);
     if (Site && Ty)
       Body->setMadeFor(Site, PackIndices, Ty);
   }
   const auto *Named = dyn_cast<NamedTypeRepr>(Written);
   return Ty && Named && Named->isConst() ? Ty.withConst() : Ty;
-}
-
-QualType Sema::deduceClassTemplate(const TemplateDecl *T,
-                                   llvm::ArrayRef<Expr *> Args,
-                                   const TypeRepr *Written) {
-  // "std::vector v = {1, 2, 3};": the elements are the values, and the
-  // ways of creating the object are its constructors that take a
-  // std::initializer_list, each element against the type of the elements.
-  InitListExpr *List = Args.size() == 1 ? untypedList(Args[0]) : nullptr;
-  if (List) {
-    Args = List->getArgs();
-    if (!expandArgs(Args))
-      return {};
-    for (Expr *Arg : Args)
-      if (untypedList(Arg)) {
-        error(Arg->getLoc(),
-              "the template arguments of '" + T->getName() +
-                  "' cannot be worked out from an element written "
-                  "'{...}'; write them: '" +
-                  T->getName() + "<...>'",
-              Arg->getRange());
-        return {};
-      }
-  }
-  // "Box{.value = 1}": the members the values are for.
-  llvm::SmallVector<llvm::StringRef, 4> Members;
-  llvm::SmallVector<Expr *, 4> Values;
-  if (!List)
-    for (Expr *Arg : Args)
-      if (const auto *D = dyn_cast<DesignatedExpr>(Arg)) {
-        Members.push_back(D->getName());
-        Values.push_back(D->getValue());
-      }
-  if (!Members.empty())
-    Args = Values;
-  // The values first: their types are what there is to go by. A literal
-  // has the type it has on its own.
-  bool Valid = true;
-  TypedChecker C(*this, typedBody());
-  llvm::SmallVector<QualType, 4> Types;
-  for (Expr *Arg : Args) {
-    if (isa<PackExpansionExpr>(Arg)) {
-      error(Arg->getLoc(),
-            "the template arguments of '" + T->getName() +
-                "' cannot be worked out from a pack; write them: '" +
-                T->getName() + "<...>'",
-            Arg->getRange());
-      Valid = false;
-    } else if (Operand O = C.settle(C.check(Arg))) {
-      Types.push_back(O.type());
-    } else {
-      Valid = false;
-    }
-  }
-  if (!Valid) {
-    C.finish(nullptr);
-    return {};
-  }
-  llvm::SMLoc Loc = Written->getRange().Start;
-  // "Box{b}" with b a Box<int32_t> is a copy of b, as in C++.
-  if (!List && Members.empty() && Args.size() == 1 && Types[0]->isRecord()) {
-    const RecordDecl *R = Types[0]->getRecordDecl();
-    if (R->getTemplate() == T)
-      return R->getType();
-  }
-
-  const auto *Pattern = cast<RecordDecl>(T->getPattern());
-  size_t NumParams = T->getParams().size();
-  bool HasPack = NumParams != 0 && T->getParams().back().IsPack;
-  // What one way of creating an object says the arguments are: the
-  // parameters of a constructor, or the members of a class without
-  // constructors, against the values.
-  llvm::SmallVector<llvm::SmallVector<TemplateArg, 2>, 2> Found;
-  // Guide: for a constructor template, the parameters of the class and
-  // then its own, which are worked out as well and then dropped.
-  // Known: a parameter that is not worked out from a value, as its index
-  // and what it stands for.
-  auto Try = [&](llvm::ArrayRef<const TypeRepr *> Params,
-                 const TemplateDecl *Guide = nullptr,
-                 const TemplateDecl *CtorTemplate = nullptr,
-                 std::optional<std::pair<unsigned, TemplateArg>> Known = {}) {
-    if (Params.size() != Args.size() || HasPack)
-      return;
-    if (!Guide)
-      Guide = T;
-    llvm::SmallVector<TemplateArg, 2> Deduced(Guide->getParams().size());
-    if (Known)
-      Deduced[Known->first] = Known->second;
-    for (size_t I = 0; I != Args.size(); ++I) {
-      // Passing by value or to "const T&" drops the const of the value.
-      QualType A = Types[I];
-      const auto *Ref = dyn_cast<ReferenceTypeRepr>(Params[I]);
-      if (!Ref || Ref->isRValue())
-        A = A.withoutConst();
-      unsigned Conflict;
-      TemplateArg Other;
-      if (!deduceTemplateArgs(Guide, Params[I], A, Deduced, Conflict, Other))
-        return;
-    }
-    for (const TemplateArg &Arg : Deduced)
-      if (Arg.isNull())
-        return;
-    llvm::SmallVector<TemplateArg, 2> ClassArgs(Deduced.begin(),
-                                                Deduced.begin() + NumParams);
-    // What the constructor template requires holds for these arguments,
-    // or it is not a way of creating the object. That is asked of the
-    // class it would be a member of.
-    if (CtorTemplate && CtorTemplate->getRequiresClause()) {
-      QualType Class = instantiateClass(T, ClassArgs, Loc);
-      if (!Class)
-        return;
-      const RecordDecl *R = Class->getRecordDecl();
-      size_t Index = llvm::find(Pattern->getConstructorTemplates(),
-                                CtorTemplate) -
-                     Pattern->getConstructorTemplates().begin();
-      llvm::ArrayRef<TemplateArg> Own(Deduced);
-      if (!checkTemplateConstraint(R->getConstructorTemplates()[Index],
-                                   Own.drop_front(NumParams), nullptr))
-        return;
-    }
-    if (!llvm::is_contained(Found, ClassArgs))
-      Found.push_back(std::move(ClassArgs));
-  };
-  llvm::SmallVector<const TypeRepr *, 4> Params;
-  // The element type in "initializer_list<T>", "const initializer_list<T>&".
-  auto ListElement = [](const FunctionDecl *Ctor) -> const TypeRepr * {
-    if (!Ctor->takesOneArgument())
-      return nullptr;
-    const TypeRepr *P = Ctor->getParams()[0]->getTypeRepr();
-    if (const auto *Ref = llvm::dyn_cast_or_null<ReferenceTypeRepr>(P))
-      P = Ref->getReferent();
-    const auto *Named = llvm::dyn_cast_or_null<NamedTypeRepr>(P);
-    if (!Named || Named->getName() != "initializer_list" ||
-        Named->getTemplateArgs().size() != 1 ||
-        (!Named->getQualifier().empty() && Named->getQualifier() != "std"))
-      return nullptr;
-    return Named->getTemplateArgs()[0];
-  };
-  for (const FunctionDecl *Ctor : Pattern->getConstructors()) {
-    if (!Members.empty())
-      break; // reported once the class is known, or below
-    if (List) {
-      if (const TypeRepr *Elem = ListElement(Ctor)) {
-        Params.assign(Args.size(), Elem);
-        Try(Params);
-      }
-      continue;
-    }
-    if (Ctor->hasParamPacks())
-      continue;
-    Params.clear();
-    for (const ParamDecl *P : Ctor->getParams())
-      Params.push_back(P->getTypeRepr());
-    Try(Params);
-  }
-  for (const TemplateDecl *CT : Pattern->getConstructorTemplates()) {
-    const auto *Ctor = cast<FunctionDecl>(CT->getPattern());
-    if (List || !Members.empty() || Ctor->hasParamPacks())
-      continue;
-    TemplateDecl *&Guide = DeductionGuides[CT];
-    if (!Guide) {
-      llvm::SmallVector<TemplateParam, 4> Both(T->getParams().begin(),
-                                               T->getParams().end());
-      Both.append(CT->getParams().begin(), CT->getParams().end());
-      Guide = Ctx.create<TemplateDecl>(T->getName(), T->getNameLoc(),
-                                       Ctx.copyArray<TemplateParam>(Both),
-                                       const_cast<Decl *>(T->getPattern()),
-                                       T->getRange());
-      Guide->setModule(T->getModule());
-      Guide->setFile(T->getFile());
-    }
-    Params.clear();
-    for (const ParamDecl *P : Ctor->getParams())
-      Params.push_back(P->getTypeRepr());
-    Try(Params, Guide, CT);
-  }
-  // "std::array a{1, 2, 3}", "std::array a = {1, 2, 3}": each value
-  // against the type of the elements, and N is how many there are, as
-  // C++'s deduction guide for std::array says.
-  const FieldDecl *Elements = Pattern->getArrayStorage();
-  if (Elements && !Pattern->hasConstructors()) {
-    const auto *Bound = dyn_cast<DeclRefExpr>(Elements->getBound());
-    for (unsigned I = 0; Bound && I != NumParams; ++I) {
-      const TemplateParam &P = T->getParams()[I];
-      if (P.Name != Bound->getName() || !P.ValueType || P.TypeNamesParam)
-        continue;
-      if (QualType CountTy = valueParamType(P, T); CountTy && !Args.empty()) {
-        Params.assign(Args.size(), Elements->getTypeRepr());
-        Try(Params, nullptr, nullptr,
-            std::pair{I, TemplateArg::value(CountTy, Args.size())});
-      }
-    }
-  } else if (!Members.empty() && !Pattern->hasConstructors()) {
-    Params.clear();
-    for (llvm::StringRef Member : Members)
-      if (const FieldDecl *F = Pattern->findField(Member))
-        Params.push_back(F->getTypeRepr());
-    Try(Params);
-  } else if (!List && !Pattern->hasConstructors() && !Pattern->isUnion() &&
-             HasPack) {
-    // "overloaded{f, g}", "tuple{1, 2.5}": an aggregate whose last member
-    // (or base) is a pack takes the values left after the others, each
-    // against its type, as C++20 does. A pack anywhere else, or a second
-    // one, says nothing.
-    llvm::ArrayRef<FieldDecl *> Fields = Pattern->getFields();
-    llvm::StringRef PackName = T->getParams().back().Name;
-    size_t Head = Fields.size() - (Fields.empty() ? 0 : 1);
-    bool Shape = !Fields.empty() && Fields.back()->isPack() &&
-                 Fields.back()->getPacks().size() == 1 &&
-                 Fields.back()->getPacks()[0] == PackName &&
-                 Args.size() >= Head &&
-                 llvm::none_of(Fields.drop_back(), [](const FieldDecl *F) {
-                   return F->isPack();
-                 });
-    llvm::SmallVector<TemplateArg, 4> Deduced(NumParams);
-    llvm::SmallVector<TemplateArg, 4> Elements;
-    size_t Slot = NumParams - 1;
-    unsigned Conflict;
-    TemplateArg Other;
-    for (size_t I = 0; Shape && I != Args.size(); ++I) {
-      // Each value is passed by value, so its const is dropped.
-      QualType A = Types[I].withoutConst();
-      if (I < Head) {
-        Shape = deduceTemplateArgs(T, Fields[I]->getTypeRepr(), A, Deduced,
-                                   Conflict, Other);
-        continue;
-      }
-      Deduced[Slot] = {};
-      Shape = deduceTemplateArgs(T, Fields.back()->getTypeRepr(), A, Deduced,
-                                 Conflict, Other) &&
-              !Deduced[Slot].isNull();
-      if (Shape)
-        Elements.push_back(Deduced[Slot]);
-    }
-    for (size_t I = 0; Shape && I != Slot; ++I)
-      Shape = !Deduced[I].isNull();
-    if (Shape) {
-      llvm::SmallVector<TemplateArg, 4> ClassArgs(Deduced.begin(),
-                                                  Deduced.begin() + Slot);
-      ClassArgs.append(Elements.begin(), Elements.end());
-      Found.push_back(std::move(ClassArgs));
-    }
-  } else if (!List && !Pattern->hasConstructors() && !Pattern->isUnion()) {
-    // The first members, one for each value.
-    Params.clear();
-    for (size_t I = 0; I != std::min(Args.size(), Pattern->getFields().size());
-         ++I)
-      Params.push_back(TypedChecker::memberFor(Pattern, I)->getTypeRepr());
-    Try(Params);
-  }
-
-  auto Name = [&](llvm::ArrayRef<TemplateArg> List) {
-    std::string Out = T->getName().str() + "<";
-    for (const TemplateArg &Arg : List)
-      Out += (Out.back() == '<' ? "" : ", ") + toString(Arg);
-    return Out + ">";
-  };
-  if (Found.empty()) {
-    if (Args.empty())
-      error(Loc,
-            "'" + T->getName() + "' is a class template, and there are no "
-            "values here to work out which one from; write its template "
-            "arguments: '" + T->getName() + "<...>'",
-            Written->getRange());
-    else
-      error(Loc,
-            "the template arguments of '" + T->getName() +
-                "' cannot be worked out from " +
-                (Args.size() == 1 ? "this value" : "these values") +
-                "; write them: '" + T->getName() + "<...>'",
-            Written->getRange());
-    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
-    return {};
-  }
-  if (Found.size() > 1) {
-    error(Loc,
-          "'" + T->getName() + "' could be '" + Name(Found[0]) + "' or '" +
-              Name(Found[1]) + "' here; write the template arguments",
-          Written->getRange());
-    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
-    return {};
-  }
-  return instantiateClass(T, Found[0], Loc);
 }
 
 Sema::PackDeduction &Sema::PackDeduction::of(const TemplateDecl *T,
@@ -2442,7 +2159,10 @@ bool Sema::isForwardingReference(const TemplateDecl *T, const TypeRepr *P) {
   if (!Named || Named->isConst() || Named->getOuter() ||
       Named->hasTemplateArgs() || !Named->getQualifier().empty())
     return false;
-  for (const TemplateParam &Param : T->getParams())
+  // Not one of the class that a guide is for ([temp.deduct.call]/3).
+  const TemplateDecl *Class = T->getGuideFor();
+  for (const TemplateParam &Param :
+       T->getParams().drop_front(Class ? Class->getParams().size() : 0))
     if (Param.Name == Named->getName())
       return !Param.ValueType;
   return false;
@@ -2621,7 +2341,8 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   };
   if (Complete && !Quiet)
     return Constrained();
-  size_t NumArgs = Call.Args.size();
+  size_t NumArgs =
+      Call.Wanted ? Call.Wanted->getParams().size() : Call.Args.size();
   // "Ts... xs, int32_t n": a parameter pack before other parameters.
   // Which parameter each argument is for depends on its length, known
   // only on the way (Place below), and so is how many there are.
@@ -2634,15 +2355,16 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
   // follows (those are always passed). Nothing is worked out from them,
   // as in C++.
   size_t MinNeeded = Needed;
-  if (!ClassPack.value_or(0))
+  if (!ClassPack.value_or(0) && !Call.NameOnly)
     for (size_t I = 0; I != Params.size(); ++I)
       if (Params[I]->getDefaultArg()) {
         MinNeeded = I;
         break;
       }
   NumArgs += Call.MarkerParams;
-  bool Fits = Interior || (AtLeast ? NumArgs >= MinNeeded
-                                   : NumArgs >= MinNeeded && NumArgs <= Needed);
+  bool Fits = Interior || (Call.NameOnly && !Call.Wanted) ||
+              (AtLeast ? NumArgs >= MinNeeded
+                       : NumArgs >= MinNeeded && NumArgs <= Needed);
   NumArgs -= Call.MarkerParams;
   if (!Fits)
     return Fail(Call.Loc, Call.Range,
@@ -2798,6 +2520,11 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                       "<...>(...)'");
     return true;
   };
+  if (Call.Wanted) {
+    const TypeRepr *P = Pattern->getReturnTypeRepr();
+    if (P && !Learn(P, Call.Wanted->getReturnType(), Call.Loc, Call.Range))
+      return false;
+  }
   if (Call.Result) {
     // "operator T&()": the reference says nothing about the type.
     const TypeRepr *P = Pattern->getReturnTypeRepr();
@@ -2824,7 +2551,7 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
     return true;
   };
   for (size_t I = 0; I != NumArgs; ++I) {
-    const Operand &Arg = Call.Args[I];
+    const Operand &Arg = Call.Wanted ? Operand() : Call.Args[I];
     if (!Place())
       return false;
     bool InPack = J >= Params.size();
@@ -2860,9 +2587,21 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
     // Passing by value or to "const T&" or "X<T>&&" drops the argument's
     // own const; "T&" refers to the argument as it is.
     // A number made of literals is an int32_t here.
-    QualType A = Arg.K == Operand::Number ? Ctx.getInt32Type() : Arg.type();
+    QualType A = Call.Wanted                ? Call.Wanted->getParams()[I]
+                 : Arg.K == Operand::Number ? Ctx.getInt32Type()
+                 : Arg.K == Operand::Functions
+                     ? typeOfFunctionFor(T, P, Args, Arg)
+                     : Arg.type();
     const auto *Ref = dyn_cast<ReferenceTypeRepr>(P);
-    if (isForwardingReference(T, P)) {
+    if (Call.Wanted) {
+      // The type of a parameter against the type of a parameter
+      // ([temp.deduct.type]/10).
+      if (isForwardingReference(T, P) && A->isReference() &&
+          !A->isRValueReference())
+        P = Ref->getReferent();
+    } else if (!A) {
+      // It says nothing.
+    } else if (isForwardingReference(T, P)) {
       // "T&&" with T a parameter of this template takes anything, as in
       // C++: for an object that is still in use T is "X&", and "T&&"
       // then is "X&" as well; for anything else T is "X".
@@ -2875,7 +2614,7 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
     } else if (!Ref || Ref->isRValue()) {
       A = A.withoutConst();
     }
-    if (!Learn(P, A, Arg.loc(), Arg.range()))
+    if (A && !Learn(P, A, Arg.loc(), Arg.range()))
       return false;
     if (!InPack)
       continue;
@@ -2898,7 +2637,7 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
       Packs[Q].push_back(Args[Q]);
     }
   }
-  if (Interior) {
+  if (Interior && (!Call.NameOnly || Call.Wanted)) {
     // The parameters the arguments did not get to: those with a default
     // can go without, the others are missing.
     size_t Taken = NumArgs, Missing = 0;
@@ -3449,6 +3188,150 @@ FunctionDecl *Sema::deduceConversion(const TemplateDecl *T, const Operand &O) {
   if (!findCallTemplateArgs(T, Call, /*Quiet=*/true, Args, Failure))
     return nullptr;
   return instantiateFunction(T, Args, O.loc());
+}
+
+FunctionDecl *Sema::signatureOfGuide(const TemplateDecl *Guide,
+                                     llvm::ArrayRef<TemplateArg> Args,
+                                     llvm::SMLoc Loc, bool NamesMember) {
+  const TemplateDecl *T = Guide->getGuideFor();
+  auto Made = [&](const RecordDecl *Class) -> FunctionDecl * {
+    auto *F = cast<FunctionDecl>(
+        cloneSignature(Guide->getPattern(), Ctx, packSizes(Guide, Args)));
+    F->setTemplate(Guide, Ctx.copyArray<TemplateArg>(Args));
+    F->setModule(Guide->getModule());
+    ConstraintScope In(*this, Guide->getModule(), Guide->getFile(),
+                       Guide->getParams(), Args, Loc);
+    DiagTrap Quiet;
+    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+    if (Class) {
+      bindOuterClass(Class);
+      CurRecord = Class;
+    }
+    return resolveSignature(F) && !Quiet.Errors ? F : nullptr;
+  };
+  if (!NamesMember)
+    if (FunctionDecl *F = Made(nullptr))
+      return F;
+  // "typename A<T>::value_type" is there once the class is.
+  llvm::SmallVector<TemplateArg, 4> Own;
+  auto ByParam = argsByParam(Guide->getParams(), Args);
+  for (size_t I = 0; I != T->getParams().size(); ++I) {
+    if (T->getParams()[I].IsPack && I + 1 != T->getParams().size())
+      return nullptr;
+    llvm::append_range(Own, ByParam[I]);
+  }
+  QualType Class = instantiateClass(T, Own, Loc);
+  return Class ? Made(Class->getRecordDecl()) : nullptr;
+}
+
+FunctionDecl *Sema::chooseFunction(const FunctionNames &Names,
+                                   const FunctionType *Wanted, llvm::SMLoc Loc,
+                                   llvm::SMRange Range, bool *Ambiguous) {
+  llvm::SmallVector<FunctionDecl *, 4> Found;
+  // The parameters first: what "auto" stands for may take checking a body.
+  auto Fits = [&](FunctionDecl *F) {
+    if (!F->getReturnType())
+      return false;
+    if (!Wanted)
+      return true;
+    llvm::SmallVector<QualType, 4> Params;
+    for (const ParamDecl *P : F->getParams())
+      Params.push_back(P->getType());
+    return Ctx.getFunctionType(Wanted->getReturnType(), Params, F->isVariadic())
+                   .getType() == Wanted &&
+           requireReturnType(F, Loc, Range) &&
+           functionTypeOf(F).getType() == Wanted;
+  };
+  for (FunctionDecl *F : Names.Functions)
+    if (checkMemberConstraint(F, nullptr) && Fits(F))
+      Found.push_back(F);
+  for (const TemplateDecl *T : Names.Templates) {
+    TemplateCall Call;
+    Call.Written = Names.Written;
+    Call.NameLoc = Call.Loc = Loc;
+    Call.NameRange = Call.Range = Range;
+    Call.NameOnly = true;
+    Call.Wanted = Wanted;
+    llvm::SmallVector<TemplateArg, 2> Args;
+    DeductionFailure Failure;
+    if (findCallTemplateArgs(T, Call, /*Quiet=*/true, Args, Failure))
+      if (FunctionDecl *F = instantiateFunction(T, Args, Loc); F && Fits(F))
+        Found.push_back(F);
+  }
+  for (FunctionDecl *F : Found)
+    if (llvm::all_of(Found, [&](FunctionDecl *Other) {
+          return F == Other || (Wanted && winsTie(F, Other));
+        }))
+      return F;
+  if (Ambiguous)
+    *Ambiguous = !Found.empty();
+  return nullptr;
+}
+
+/// Whether a value of type A is one that a parameter written P could take,
+/// as far as that can be seen from what is written.
+bool Sema::couldTake(const TemplateDecl *T, const TypeRepr *P, QualType A) {
+  if (const auto *Ref = dyn_cast<ReferenceTypeRepr>(P))
+    return couldTake(T, Ref->getReferent(),
+                     A->isReference() ? A->getReferent() : A);
+  if (const auto *Named = dyn_cast<NamedTypeRepr>(P))
+    if (Named->hasTemplateArgs())
+      if (const TypeRepr *Expanded = expandAliasRepr(Named, T))
+        return couldTake(T, Expanded, A);
+  if (const auto *Ptr = dyn_cast<PointerTypeRepr>(P))
+    return A->isPointer() && couldTake(T, Ptr->getPointee(), A->getPointee());
+  if (const auto *Builtin = dyn_cast<BuiltinTypeRepr>(P))
+    return Builtin->getBuiltinKind() == BuiltinTypeKind::Auto ||
+           Ctx.getBuiltinType(Builtin->getBuiltinKind()).getType() ==
+               A.getType();
+  const auto *Fn = dyn_cast<FunctionTypeRepr>(P);
+  if (!Fn)
+    return true;
+  const auto *G = dyn_cast<FunctionType>(A.getType());
+  if (!G || G->isVariadic() != Fn->isVariadic() ||
+      !couldTake(T, Fn->getReturnType(), G->getReturnType()))
+    return false;
+  llvm::ArrayRef<TypeRepr *> Params = Fn->getParams();
+  bool Tail = !Params.empty() && isa<PackExpansionTypeRepr>(Params.back());
+  if (Tail)
+    Params = Params.drop_back();
+  if (Tail ? G->getParams().size() < Params.size()
+           : G->getParams().size() != Params.size())
+    return false;
+  for (size_t I = 0; I != Params.size(); ++I)
+    if (!couldTake(T, Params[I], G->getParams()[I]))
+      return false;
+  return true;
+}
+
+QualType Sema::typeOfFunctionFor(const TemplateDecl *T, const TypeRepr *P,
+                                 llvm::ArrayRef<TemplateArg> Known,
+                                 const Operand &O) {
+  auto TypeOf = [&](FunctionDecl *F) {
+    return requireReturnType(F, O.loc(), O.range())
+               ? Ctx.getPointerType(functionTypeOf(F))
+               : QualType();
+  };
+  if (FunctionDecl *F = chooseFunction(*O.Names, nullptr, O.loc(), O.range()))
+    return TypeOf(F);
+  if (!O.Names->Templates.empty())
+    return {};
+  QualType Only;
+  for (FunctionDecl *F : O.Names->Functions) {
+    QualType A = TypeOf(F);
+    if (!A || !couldTake(T, P, A))
+      continue;
+    llvm::SmallVector<TemplateArg, 4> Deduced(Known);
+    unsigned Conflict;
+    TemplateArg Other;
+    PackDeduction Whole;
+    if (!deduceTemplateArgs(T, P, A, Deduced, Conflict, Other, &Whole))
+      continue;
+    if (Only)
+      return {};
+    Only = A;
+  }
+  return Only;
 }
 
 FunctionDecl *Sema::deduceConversionTo(const TemplateDecl *T, QualType To,
@@ -4889,8 +4772,9 @@ bool Sema::resolveStaticMember(EnumeratorExpr *E, const RecordDecl *R,
            checkGlobal(V, E->getLoc()) && N.is(V, V->getType());
   askMethods(R, E->getName());
   if (hasMemberFunction(R, E->getName())) {
-    N.Functions = staticMethods(R, E->getName(), E->isAddressOperand());
-    if (N.Functions.empty()) {
+    N.Written = E->getTemplateArgs();
+    if (!staticMethods(R, E->getName(), E->hasTemplateArgs(), N,
+                       E->isAddressOperand())) {
       // C++ has "&Class::f", a pointer to a member function; Kern does
       // not (spec §3.1).
       error(E->getNameLoc(),

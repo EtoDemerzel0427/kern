@@ -1915,6 +1915,19 @@ public:
   const RecordDecl *getOuterClass() const { return OuterClass; }
   void setOuterClass(const RecordDecl *R) { OuterClass = R; }
 
+  /// For a function that stands for one way of making an object of a class
+  /// template (ClassDeduction.cpp): that template, whose parameters are the
+  /// first ones of this.
+  const TemplateDecl *getGuideFor() const { return GuideFor; }
+  /// What the guide is made from. Between two that fit equally well the
+  /// later kind is chosen ([over.match.best]).
+  enum class GuideKind : uint8_t { ConstructorTemplate, Constructor, Copy };
+  GuideKind getGuideKind() const { return Guide; }
+  void setGuideFor(const TemplateDecl *T, GuideKind K) {
+    GuideFor = T;
+    Guide = K;
+  }
+
   static bool classof(const Decl *D) { return D->getKind() == K_Template; }
 
 private:
@@ -1925,6 +1938,8 @@ private:
   TranslationUnit *File = nullptr;
   const RecordDecl *OuterClass = nullptr;
   const TemplateDecl *Primary = nullptr;
+  const TemplateDecl *GuideFor = nullptr;
+  GuideKind Guide = GuideKind::Constructor;
 };
 
 /// "static_assert(cond, "message");" at namespace scope. It names nothing;

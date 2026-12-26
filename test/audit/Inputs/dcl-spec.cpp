@@ -1137,7 +1137,7 @@ int main() {
     static_assert(std::is_same_v<Fint, int32_t>);
     static_assert(std::is_same_v<decltype(f(&x)), int32_t>);
     Fn p = &f;
-    return 0;
+    return p(&x) - 3;
 }
 
 //--- auto14-virtual.cpp

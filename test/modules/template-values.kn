@@ -1,0 +1,20 @@
+// Templates of another module: a function template named as a value (spec
+// §4.3), also one that only its own module can name, and a class template
+// whose arguments are worked out (spec §8.8).
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/template-values %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -o %t/a
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// FIRST:      8 10 12
+// FIRST-NEXT: 21 4.5
+// FIRST-NEXT: 1 2 true
+
+// A function and a constructor that fit better are added: the code that
+// chose among the others is compiled again.
+// RUN: cp %S/Inputs/template-values-edits/box.kn %t/src/box/box.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// AGAIN:       compiling (root)
+// SECOND:      -4 10 -6
+// SECOND-NEXT: 21 4.5
+// SECOND-NEXT: 1 3 true

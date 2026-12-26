@@ -9,6 +9,9 @@
 // CHECK-NEXT: 2 5 6 5 10 42
 // CHECK-NEXT: 1 c 2.5 1
 // CHECK-NEXT: 0 1 5
+// CHECK-NEXT: 1 2 0 7
+// CHECK-NEXT: 3 2 1
+// CHECK-NEXT: 0 4 2.5
 
 import std;
 
@@ -35,6 +38,24 @@ std::expected<int32_t, Err> f(int32_t x) {
 template <typename T> T pick(T a, uint8_t b) { return a + T(b); }
 template <typename T> struct Tagged { T v; uint8_t tag; Tagged(const T& a, uint8_t t) : v{a}, tag{t} {} };
 
+// Several constructors: chosen as for a call.
+template <typename T> struct Either {
+    int32_t which;
+    Either(const T& a) : which{0} {}
+    Either(const Box<T>& a) : which{1} {}
+    template <typename U> Either(T a, U b) : which{2} {}
+};
+template <typename T, typename U = T, size_t N = 7> struct Sized {
+    T v;
+    Sized(T x, int32_t n = 1) : v{x} {}
+    size_t size() const { return N; }
+};
+template <typename... Ts> struct Count {
+    int32_t n;
+    Count(Ts... xs) : n{int32_t(sizeof...(Ts))} {}
+};
+template <typename T = int32_t> struct Cell { T v; };
+
 int32_t main() {
     Tagged tagged{pick(1, 6), 200};
     std::println("{} {}", tagged.v, int32_t(tagged.tag));
@@ -54,5 +75,10 @@ int32_t main() {
     std::println("{} {} {} {} {} {}", w.v.y, w.n, int32_t(w.small), t.v, one.v, *o + 1);
     std::println("{} {:c} {:g} {}", nested.a.v, nested.b.a, nested.b.b, int32_t(u.error() == Err::Bad));
     std::println("{} {} {}", int32_t(f(-1).error()), int32_t(f(0).error()), *f(5));
+    std::println("{} {} {} {}", Either{Box{1}}.which, Either{1, 'c'}.which, Either{1}.which, Sized{2.5}.size());
+    Count three{1, true, 2.5};
+    std::println("{} {} {}", three.n, Count{'a', 'b'}.n, Count{three}.n - 2);
+    std::initializer_list l = {1, 2, 3, 4};
+    std::println("{} {} {}", Cell{}.v, l.size(), Cell{.v = 2.5}.v);
     return 0;
 }

@@ -812,12 +812,13 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
     return N.is(V, V->getType());
   if (IsVariableTemplate)
     return false;
-  auto NoTemplate = [&](const std::string &Name) {
-    error(E->getLoc(),
-          "'" + Name + "' is a function template; using one as a value is "
-          "not implemented yet, so wrap the call in a lambda",
-          E->getRange());
-    return false;
+  N.Written = E->getTemplateArgs();
+  // "f<int32_t>" is only ever made from a template.
+  auto Take = [&](const FunctionSet &Fns) {
+    if (!E->hasTemplateArgs())
+      llvm::append_range(N.Functions, Fns.Functions);
+    llvm::append_range(N.Templates, Fns.Templates);
+    return !N.Functions.empty() || !N.Templates.empty();
   };
   // "geom::area" outside a call. Functions are all a module has at
   // namespace scope besides classes, and a function can only be called.
@@ -835,10 +836,8 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
     }
     FunctionSet Fns;
     findFunctions(Mod, E->getName(), /*All=*/true, Fns);
-    if (!Fns.Templates.empty())
-      return NoTemplate((E->getQualifier() + "::" + E->getName()).str());
-    return lookupModuleFunctions(Mod, E->getName(), E->getRange(),
-                                 N.Functions);
+    return Take(Fns) ||
+           lookupModuleFunctions(Mod, E->getName(), E->getRange(), N.Functions);
   }
   if (isOwnInitializerUse(E->getName(), E->getRange()))
     return false;
@@ -930,9 +929,6 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
     // "this->member", or what a lambda captured.
     return N.is(D, implicitMemberType(F, E->getLoc(), E->getRange()));
   }
-  if (const auto *T = dyn_cast<TemplateDecl>(D);
-      T && isa<FunctionDecl>(T->getPattern()))
-    return NoTemplate(E->getName().str());
   if (isa<UsingDecl>(D)) {
     error(E->getLoc(),
           "'std::" + E->getName() +
@@ -942,6 +938,12 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
     return false;
   }
   const auto *F = dyn_cast<FunctionDecl>(D);
+  const RecordDecl *Owner = F ? F->getParent() : nullptr;
+  if (const auto *T = dyn_cast<TemplateDecl>(D);
+      T && isa<FunctionDecl>(T->getPattern())) {
+    F = cast<FunctionDecl>(T->getPattern());
+    Owner = T->getOuterClass();
+  }
   if (!F) {
     error(E->getLoc(),
           "'" + E->getName() + "' is a " +
@@ -950,8 +952,8 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
     return false;
   }
   // A static member function: a pointer to it, as to any function.
-  if (F->isStatic() && F->getParent() && !F->isInClosure()) {
-    N.Functions = staticMethods(F->getParent(), E->getName());
+  if (F->isStatic() && Owner && !F->isInClosure()) {
+    staticMethods(Owner, E->getName(), E->hasTemplateArgs(), N);
     return true;
   }
   if (F->isMethod() || F->isExplicitObject()) {
@@ -967,8 +969,7 @@ bool Sema::resolveName(DeclRefExpr *E, Named &N) {
   // checkCall handles a function name in callee position itself.
   FunctionSet Fns;
   findFunctionsHere(E->getName(), Fns);
-  llvm::append_range(N.Functions, Fns.Functions);
-  return true;
+  return Take(Fns);
 }
 
 QualType Sema::functionTypeOf(const FunctionDecl *F) {
@@ -1485,10 +1486,10 @@ bool Sema::resolveMember(MemberExpr *E, const RecordDecl *R,
     // here is being used as a value: a static one is a function like any
     // other, and the object is evaluated all the same.
     askMethods(R, E->getName());
-    llvm::SmallVector<FunctionDecl *, 2> Static =
-        staticMethods(R, E->getName());
+    Named Static;
+    staticMethods(R, E->getName(), E->hasTemplateArgs(), Static);
     // Only one function can be meant ([over.over]/1 is about names, "S::h").
-    if (!Static.empty() &&
+    if (!Static.Functions.empty() &&
         llvm::count_if(R->getMethods(), [&](const FunctionDecl *M) {
           return M->getName() == E->getName();
         }) > 1) {
@@ -1499,8 +1500,8 @@ bool Sema::resolveMember(MemberExpr *E, const RecordDecl *R,
             E->getRange());
       return false;
     }
-    if (!Static.empty()) {
-      N.Functions = std::move(Static);
+    if (!Static.Functions.empty()) {
+      N.Functions = std::move(Static.Functions);
       return true;
     }
     if (hasMemberFunction(R, E->getName()))
@@ -1797,9 +1798,15 @@ std::string kern::describeFunction(const FunctionDecl *F) {
 
 bool Sema::winsTie(const FunctionDecl *A, const FunctionDecl *B) {
   const TemplateDecl *TA = A->getTemplate(), *TB = B->getTemplate();
-  if (TA && TB && TA != TB)
-    return compareSpecialization(TA, TB) < 0 ||
-           (haveSameSignature(TA, TB) && compareConstraints(TA, TB) < 0);
+  if (TA && TB && TA != TB) {
+    int Order = compareSpecialization(TA, TB);
+    if (!Order && haveSameSignature(TA, TB))
+      Order = compareConstraints(TA, TB);
+    // Two ways of making an object, whose class is being worked out.
+    if (!Order && TA->getGuideFor() && TB->getGuideFor())
+      return TA->getGuideKind() > TB->getGuideKind();
+    return Order < 0;
+  }
   if (!TA && !TB)
     return haveSameParams(A, B) && A->isConst() == B->isConst() &&
            A->getRefQualifier() == B->getRefQualifier() &&

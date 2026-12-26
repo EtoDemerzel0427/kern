@@ -101,13 +101,16 @@ hir::Expr *TypedChecker::createFrom(QualType T, llvm::ArrayRef<Expr *> Args,
   if (Args.size() == 1 && Args[0] && !untypedList(Args[0]) &&
       !dependsOnHint(Args[0])) {
     if (Values.empty())
-      Values.push_back(settle(check(Args[0])));
+      Values.push_back(check(Args[0]));
+    // The name of several functions waits for the parameter it is passed to.
+    if (Values[0].K != Operand::Functions)
+      Values[0] = settle(Values[0]);
     if (!Values[0])
       return nullptr;
     // "T(T(x))": the value is the object, made in its place. Not for a
     // base, whose object is not a whole one.
     const Operand &O = Values[0];
-    if (O.type().getType() == T.getType() && !O.isPlace() &&
+    if (O.isRecord() && O.type().getType() == T.getType() && !O.isPlace() &&
         !isa<hir::Cond>(O.E) && E != S.BaseInit)
       return O.E;
     if (const FunctionDecl *F = conversionTo(T, O))
@@ -231,7 +234,8 @@ hir::Expr *TypedChecker::aggregate(QualType T, llvm::ArrayRef<Expr *> Args,
   if (Args.size() == 1 && !untypedList(Args[0]) &&
       !(List && List->isDesignated())) {
     Operand Whole = Values.empty() ? check(Args[0]) : Values[0];
-    if (Whole.K != Operand::Number || !Whole.Plain)
+    if (Whole.K != Operand::Functions &&
+        (Whole.K != Operand::Number || !Whole.Plain))
       Whole = settle(Whole,
                      R->getFields().empty() ? QualType() : partType(R, 0));
     if (!Whole)

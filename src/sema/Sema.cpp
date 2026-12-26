@@ -6743,8 +6743,10 @@ hir::Declare *Sema::checkLocalVar(VarDecl *V, QualType ListType) {
       return nullptr;
     }
 
-  QualType Declared = resolveOrDeduceType(V->getTypeRepr(), V->getInitArgs(),
-                                          /*AllowAuto=*/true);
+  QualType Declared =
+      resolveOrDeduceType(V->getTypeRepr(), V->getInitArgs(),
+                          /*AllowAuto=*/true, /*Site=*/nullptr,
+                          V->getInitStyle() == VarDecl::InitStyle::Copy);
   if (!Declared)
     return nullptr;
   llvm::ArrayRef<Expr *> Args = V->getInitArgs();

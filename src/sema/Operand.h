@@ -5,6 +5,15 @@
 
 namespace kern {
 
+/// The functions a name stands for, "f", and those that can be made for it,
+/// "f<int32_t>".
+struct FunctionNames {
+  llvm::ArrayRef<FunctionDecl *> Functions;
+  llvm::ArrayRef<const TemplateDecl *> Templates;
+  /// "f<int32_t>": what is written for the parameters of a template.
+  llvm::ArrayRef<TypeRepr *> Written;
+};
+
 /// A part of an expression that has been checked, before the code around it
 /// has said what it is for. Most have a type of their own. The others get
 /// theirs from that code (TypedChecker::adapt), and are not checked again for
@@ -32,7 +41,8 @@ struct Operand {
   /// Number: the nodes that get the type, all the same one, operands before
   /// what is computed from them.
   llvm::ArrayRef<OpenNode> Open = {};
-  llvm::ArrayRef<FunctionDecl *> Overloads = {};
+  /// Functions: what the name could be.
+  const FunctionNames *Names = nullptr;
 
   explicit operator bool() const { return K != Invalid; }
   /// Null while it has none.
